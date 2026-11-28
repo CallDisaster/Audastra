@@ -35,6 +35,7 @@ private slots:
     void SendsMapSettingsAndFollowsEdits();
     void ReportsCameraThatNeverGetsAFrame();
     void ReportsGameWithoutLiveLink();
+    void ReportsDayNightOverridingSun();
 };
 
 void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
@@ -234,6 +235,47 @@ void WarVKLiveLinkControllerTests::ReportsGameWithoutLiveLink() {
     QVERIFY(problems.last().at(1).toString().contains(QStringLiteral("2 盏点光这一局没有建")));
     QCOMPARE(link.OmittedObjects(), std::size_t{2});
     QCOMPARE(link.StatusText(), QStringLiteral("WarVK 联动：已断开"));
+}
+
+void WarVKLiveLinkControllerTests::ReportsDayNightOverridingSun() {
+    const auto pairing = War3Map::Services::CreateWarVKLiveLinkPairing();
+    QVERIFY(pairing.Succeeded());
+    WarVKLiveLinkFakeServer server(pairing.value->pipeName);
+    std::vector<std::string> settings{WarVKCommand("lightingCycle.setCelestialMotionEnabled", "b:0"),
+        WarVKCommand("sun.setDirection", "r:0;r:0;r:-1")};
+    auto started = WarVKLiveLinkController::Start(pairing.value->pipeName,
+        [&] { return War3Map::Result<MapState>::Success({settings, {}}); });
+    QVERIFY(started.Succeeded());
+    auto& link = **started.value;
+    QSignalSpy problems(&link, &WarVKLiveLinkController::Problem);
+    server.Accept();
+    QVERIFY(server.Read()["type"] == "hello");
+    // welcome 里天体运行开着是常态（编辑器还没发设置），不提示。
+    server.Write(WarVKWelcome(1));
+    QTRY_COMPARE(link.CurrentState(), WarVKLiveLinkController::State::Linked);
+    auto batch = server.Read();
+    QVERIFY(batch["type"] == "batch");
+    // 回执报天体运行已关：不提示；按时间调色开着，但编辑器没发太阳颜色，也不提示。
+    server.Write(Json{{"type", "ack"}, {"seq", batch["seq"]}, {"mapEpoch", 1}, {"celestialMotionEnabled", false},
+        {"timeColorGradingEnabled", true}, {"results", Json::array({Json{{"ok", true}}, Json{{"ok", true}}})}});
+    // 之后地图脚本又打开了天体运行：下一条回执报开，提示一次，再报不重复。
+    settings.push_back(WarVKCommand("camera.setLimits", "r:6000;r:16"));
+    link.SettingsChanged();
+    batch = server.Read();
+    QVERIFY(batch["type"] == "batch");
+    QCOMPARE(problems.size(), 0);
+    server.Write(Json{{"type", "ack"}, {"seq", batch["seq"]}, {"mapEpoch", 1}, {"celestialMotionEnabled", true},
+        {"timeColorGradingEnabled", true}, {"results", Json::array({Json{{"ok", true}}})}});
+    QTRY_COMPARE(problems.size(), 1);
+    QCOMPARE(problems.last().at(0).toString(), QStringLiteral("WARVK_LIVELINK_DAY_NIGHT_ON"));
+    QVERIFY(problems.last().at(1).toString().contains(QStringLiteral("太阳方向")));
+    settings.back() = WarVKCommand("camera.setLimits", "r:7000;r:16");
+    link.SettingsChanged();
+    batch = server.Read();
+    server.Write(Json{{"type", "ack"}, {"seq", batch["seq"]}, {"mapEpoch", 1}, {"celestialMotionEnabled", true},
+        {"results", Json::array({Json{{"ok", true}}})}});
+    QTest::qWait(200);
+    QCOMPARE(problems.size(), 1);
 }
 
 QTEST_GUILESS_MAIN(WarVKLiveLinkControllerTests)

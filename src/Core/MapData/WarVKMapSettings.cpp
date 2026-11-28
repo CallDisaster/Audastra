@@ -343,10 +343,10 @@ Result<std::vector<std::string>> WarVKInitCommands(const WarVKMapSettings& setti
         const double azimuth = settings.sunDirection->azimuth * kDegrees, elevation = settings.sunDirection->elevation * kDegrees;
         const double x = -std::cos(elevation) * std::cos(azimuth), y = -std::cos(elevation) * std::sin(azimuth);
         const double z = -std::sin(elevation);
-        commands.push_back("warvk:v1;sun.setDirection;r:" + Component(x) + ";r:" + Component(y) + ";r:" + Component(z));
+        commands.push_back(std::string(kWarVKSunDirectionCommand) + "r:" + Component(x) + ";r:" + Component(y) + ";r:" + Component(z));
     }
     if (const auto& sun = settings.sunColor)
-        commands.push_back("warvk:v1;sun.setColorIntensity;r:" + Number(sun->red) + ";r:" + Number(sun->green) + ";r:"
+        commands.push_back(std::string(kWarVKSunColorCommand) + "r:" + Number(sun->red) + ";r:" + Number(sun->green) + ";r:"
             + Number(sun->blue) + ";r:" + Number(sun->intensity));
     return Output::Success(std::move(commands));
 }

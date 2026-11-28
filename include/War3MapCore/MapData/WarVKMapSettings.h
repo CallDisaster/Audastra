@@ -158,6 +158,9 @@ struct TerrainGridSnapshot;
 // GetLocalizedHotkey 查询串：协议版本（WarVK 接管时非零，未接管为 0，先读它再看各条结果才有意义）、
 // 最近一次指令的错误码（0 为接受）。
 inline constexpr std::string_view kWarVKProtocolQuery = "warvk:v1;system.protocolVersion";
+// 太阳方向、太阳颜色命令的开头（WarVKInitCommands 写出，存图与联动同一份文本）。
+inline constexpr std::string_view kWarVKSunDirectionCommand = "warvk:v1;sun.setDirection;";
+inline constexpr std::string_view kWarVKSunColorCommand = "warvk:v1;sun.setColorIntensity;";
 inline constexpr std::string_view kWarVKLastErrorQuery = "warvk:v1;system.lastErrorCode";
 
 } // namespace War3Map::MapData

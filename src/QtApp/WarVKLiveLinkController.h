@@ -18,7 +18,7 @@ namespace War3Map::QtApp {
 
 // 一局测试的 WarVK 联动在界面线程的一侧。连接与收发都在 Core 客户端的工作线程里；本对象只在界面线程整理事件：
 // 握手或游戏里重进地图时整份发送地图 WarVK 设置、点光和视口镜头，改动时补发差异、镜头变化时发最新的一份，
-// 命令被拒或镜头被游戏夹住时报告问题，给状态栏一句连接状态，并留着游戏回传的实际镜头供核对。
+// 命令被拒、镜头被游戏夹住或游戏的昼夜开关会覆盖发去的太阳时报告问题，给状态栏一句连接状态，并留着游戏回传的实际镜头供核对。
 // 业务判断（发什么、何时复原）在 Core 的 PlanWarVKLiveLinkUpdate；这里不另写一套。
 class WarVKLiveLinkController final : public QObject {
     Q_OBJECT
@@ -77,6 +77,7 @@ private:
     std::optional<Services::WarVKLiveLinkCameraState> gameCamera_;
     std::optional<Services::WarVKLiveLinkCamera> sentCamera_;
     std::set<std::string> reportedClamps_; // 每个被夹的镜头字段一局只报一次
+    Services::WarVKLiveLinkDayNightOverride reportedDayNight_; // 昼夜开关覆盖太阳：每项一局只报一次
     QTimer cameraRetry_;
     int cameraRetries_ = 0;
     bool cameraFromViewport_ = false;   // 正在补取的是视口里的改动：最终取不到要报告

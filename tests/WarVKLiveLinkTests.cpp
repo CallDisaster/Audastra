@@ -227,6 +227,23 @@ void TestPointLightPlan() {
     Require(PlanWarVKLiveLinkUpdate(*state.value, movedState, false).entries.size() == 3, "object edits alone do not reset");
 }
 
+void TestDayNightOverrides() {
+    // 只在报“开”且编辑器发过对应的太阳设置时算覆盖；没报、报关或没发太阳都不算。
+    MapData::WarVKMapSettings settings;
+    settings.sunDirection = MapData::WarVKSunDirection{0, 45};
+    const auto direction = WarVKLiveLinkMapStateOf(settings);
+    Require(direction.Succeeded(), "sun direction state");
+    Require(WarVKLiveLinkDayNightOverrides(*direction.value, true, true) == WarVKLiveLinkDayNightOverride{true, false},
+        "celestial motion overrides a sent sun direction; grading has no sun color to override");
+    Require(WarVKLiveLinkDayNightOverrides(*direction.value, false, std::nullopt) == WarVKLiveLinkDayNightOverride{},
+        "reported off or missing is no override");
+    settings.sunColor = MapData::WarVKSunColor{};
+    const auto both = WarVKLiveLinkMapStateOf(settings);
+    Require(both.Succeeded() && WarVKLiveLinkDayNightOverrides(*both.value, true, true) == WarVKLiveLinkDayNightOverride{true, true},
+        "both switches on override both sun settings");
+    Require(WarVKLiveLinkDayNightOverrides({}, true, true) == WarVKLiveLinkDayNightOverride{}, "nothing sent, nothing overridden");
+}
+
 void TestClientAgainstFakeServer() {
     const auto pairing = CreateWarVKLiveLinkPairing();
     Require(pairing.Succeeded(), "pairing for client test");
@@ -410,6 +427,7 @@ int main() {
         TestSettingsUpdatePlan();
         TestCameraFromEditor();
         TestPointLightPlan();
+        TestDayNightOverrides();
         TestClientAgainstFakeServer();
         TestRejectedPeers();
         std::cout << "WarVKLiveLink: all scenarios passed\n";

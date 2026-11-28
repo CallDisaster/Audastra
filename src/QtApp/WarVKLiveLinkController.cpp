@@ -105,6 +105,20 @@ void WarVKLiveLinkController::Handle(const Services::WarVKLiveLinkEvent& event) 
     case Kind::Ack:
         // 序号对不上的是旧地图代数的迟到回执，已整份重发，不再报告。
         if (event.messageType.empty()) return;
+        // 回执里的昼夜开关是执行后的状态。welcome、epoch 时编辑器还没发设置，开着是常态，不在那里判断。
+        if (const auto overrides = Services::WarVKLiveLinkDayNightOverrides(sent_, event.celestialMotionEnabled,
+                event.timeColorGradingEnabled); overrides != Services::WarVKLiveLinkDayNightOverride{}) {
+            if (overrides.sunDirection && !reportedDayNight_.sunDirection) {
+                reportedDayNight_.sunDirection = true;
+                emit Problem(QStringLiteral("WARVK_LIVELINK_DAY_NIGHT_ON"),
+                    tr("游戏里的天体运行开着（地图脚本或游戏里的设置打开的），会每帧覆盖编辑器发去的太阳方向。"));
+            }
+            if (overrides.sunColor && !reportedDayNight_.sunColor) {
+                reportedDayNight_.sunColor = true;
+                emit Problem(QStringLiteral("WARVK_LIVELINK_DAY_NIGHT_ON"),
+                    tr("游戏里的按时间调色开着（地图脚本或游戏里的设置打开的），会每帧覆盖编辑器发去的太阳颜色。"));
+            }
+        }
         for (const auto& result : event.results) {
             // 游戏的镜头上限（1.27a 远裁剪面与距离默认 10000）：编辑器视口看得比游戏远。
             for (const auto& field : result.clamped)

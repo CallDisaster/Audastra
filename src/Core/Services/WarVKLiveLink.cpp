@@ -276,6 +276,16 @@ WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkUpdate(
     return update;
 }
 
+WarVKLiveLinkDayNightOverride WarVKLiveLinkDayNightOverrides(const WarVKLiveLinkMapState& sent,
+    std::optional<bool> celestialMotionEnabled, std::optional<bool> timeColorGradingEnabled) {
+    const auto sends = [&sent](std::string_view prefix) {
+        return std::any_of(sent.settings.begin(), sent.settings.end(),
+            [prefix](const std::string& command) { return command.starts_with(prefix); });
+    };
+    return {celestialMotionEnabled == true && sends(MapData::kWarVKSunDirectionCommand),
+        timeColorGradingEnabled == true && sends(MapData::kWarVKSunColorCommand)};
+}
+
 struct WarVKLiveLinkClient::State {
     std::wstring pipeName;
     WarVKLiveLinkClientOptions options;

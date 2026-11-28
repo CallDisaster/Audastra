@@ -183,6 +183,16 @@ struct WarVKLiveLinkMapState {
 [[nodiscard]] WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkUpdate(
     const WarVKLiveLinkMapState& previous, const WarVKLiveLinkMapState& current, bool full);
 
+// 游戏回报的昼夜开关（welcome、ack 里的 celestialMotionEnabled、timeColorGradingEnabled）为开，而编辑器已发出
+// 太阳方向或太阳颜色：开着的那项会每帧覆盖它（天体运行覆盖方向，按时间调色覆盖颜色）。地图脚本或游戏里的设置
+// 可能在编辑器关掉之后又打开了它们。没报或报关时不算。
+struct WarVKLiveLinkDayNightOverride {
+    bool sunDirection = false, sunColor = false;
+    bool operator==(const WarVKLiveLinkDayNightOverride&) const = default;
+};
+[[nodiscard]] WarVKLiveLinkDayNightOverride WarVKLiveLinkDayNightOverrides(const WarVKLiveLinkMapState& sent,
+    std::optional<bool> celestialMotionEnabled, std::optional<bool> timeColorGradingEnabled);
+
 // 编辑器视口镜头：War3RenderCameraV2 的字段（眼睛 = 目标 + 距离·(cos仰角·cos偏航, cos仰角·sin偏航, sin仰角)），
 // 加上从完成帧量出的水平视角与沿视线的近、远裁剪距离。
 struct WarVKLiveLinkEditorView {
