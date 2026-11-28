@@ -11,7 +11,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -126,6 +128,51 @@ void TestSettingsUpdatePlan() {
     const std::vector<std::string> removed{before[0], before[2]};
     auto cleared = PlanWarVKLiveLinkSettingsUpdate(before, removed, false);
     Require(cleared.reset && cleared.entries == global(removed), "a cleared setting resets and resends everything");
+}
+
+void Close(double actual, double expected, const std::string& message) { Require(std::abs(actual - expected) < 1e-9, message); }
+
+void TestCameraFromEditor() {
+    // 实测表上的点照搬，表内插值，表外按两端斜率外推。
+    Close(WarVKLiveLinkFieldOfView(34.2), 40, "first measured point");
+    Close(WarVKLiveLinkFieldOfView(58.7), 71.4, "middle measured point");
+    Close(WarVKLiveLinkFieldOfView(51.15), 61.6, "interpolated between points");
+    Close(WarVKLiveLinkFieldOfView(68.4 + 7.7), 85.3 + 11, "extrapolated above the table");
+    Close(WarVKLiveLinkFieldOfView(34.2 - 9.4), 40 - 11.8, "extrapolated below the table");
+
+    // 编辑器：眼睛在目标正东、仰角 56°；魔兽：朝西（180°）、俯仰 304°。
+    constexpr double kPi = 3.14159265358979323846;
+    WarVKLiveLinkEditorView view;
+    view.targetX = 512; view.targetY = -256; view.targetZ = 150; view.distance = 1650;
+    view.yawRadians = 0; view.pitchRadians = 56 * kPi / 180;
+    view.horizontalFieldOfView = 58.7; view.aspect = 16.0 / 9.0; view.nearZ = 1; view.farZ = 1000000;
+    auto camera = WarVKLiveLinkCameraFromEditor(view, 100.0, {});
+    Require(camera.Succeeded(), "editor view converts");
+    Close(camera.value->targetX, 512, "target x"); Close(camera.value->targetY, -256, "target y");
+    Close(camera.value->zOffset, 50, "z offset above the ground");
+    Close(camera.value->rotation, 180, "rotation faces from the eye to the target");
+    Close(camera.value->angleOfAttack, 304, "angle of attack looks down");
+    Close(camera.value->targetDistance, 1650, "distance kept");
+    Close(camera.value->fieldOfView, 71.4, "field of view from the measured table");
+    Close(camera.value->farZ, 10000, "far plane capped at the game default limit");
+    Close(camera.value->nearZ, 100, "near plane raised to the game minimum");
+    Close(camera.value->aspect, 16.0 / 9.0, "aspect kept");
+    // 眼睛在正南：朝北（90°）；目标低于地面或没有地形时 zOffset 为 0，太高时夹在 4096。
+    view.yawRadians = -kPi / 2;
+    Close(WarVKLiveLinkCameraFromEditor(view, std::nullopt, {}).value->rotation, 90, "eye south faces north");
+    Close(WarVKLiveLinkCameraFromEditor(view, std::nullopt, {}).value->zOffset, 0, "no terrain, no offset");
+    Close(WarVKLiveLinkCameraFromEditor(view, 200.0, {}).value->zOffset, 0, "target below the ground clamps to 0");
+    view.targetZ = 10000;
+    Close(WarVKLiveLinkCameraFromEditor(view, 0.0, {}).value->zOffset, 4096, "high target clamps to 4096");
+    // 地图放宽了镜头上限时，远、近裁剪面跟着上限走。
+    camera = WarVKLiveLinkCameraFromEditor(view, 0.0, {300000, 4});
+    Close(camera.value->farZ, 300000, "far plane follows the map camera limit");
+    Close(camera.value->nearZ, 4, "near plane follows the map camera limit");
+    view.distance = 0;
+    Require(!WarVKLiveLinkCameraFromEditor(view, 0.0, {}).Succeeded(), "zero distance rejected");
+    view.distance = 1650;
+    view.horizontalFieldOfView = std::numeric_limits<double>::quiet_NaN();
+    Require(!WarVKLiveLinkCameraFromEditor(view, 0.0, {}).Succeeded(), "non-finite view rejected");
 }
 
 void TestClientAgainstFakeServer() {
@@ -309,6 +356,7 @@ int main() {
         TestPairingAndFrames();
         TestEntriesAndMerging();
         TestSettingsUpdatePlan();
+        TestCameraFromEditor();
         TestClientAgainstFakeServer();
         TestRejectedPeers();
         std::cout << "WarVKLiveLink: all scenarios passed\n";

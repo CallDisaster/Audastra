@@ -52,4 +52,11 @@ struct ViewRaySegment {
 [[nodiscard]] Result<ViewRaySegment> MakeViewRayFromLogical(
     const ViewProjectionFrame& frame, const ViewLogicalMetrics& metrics, LogicalViewPoint point);
 
+// 完成帧的镜头参数：视口宽度上的水平视角（度，按投影中心在视口中心计）、宽高比（物理宽 / 高），
+// 以及沿中心视线从 eye 起算的近、远裁剪距离。eye 由调用方给（同一帧相机的眼睛）；矩阵或尺寸无效时失败。
+struct ViewLens {
+    double horizontalFieldOfView = 0, aspect = 0, nearZ = 0, farZ = 0;
+};
+[[nodiscard]] Result<ViewLens> MeasureViewLens(const ViewProjectionFrame& frame, const std::array<double, 3>& eye);
+
 } // namespace War3Map::Render

@@ -154,6 +154,8 @@ public:
 
 signals:
     void RenderPluginFailed(const War3Map::Modules::RenderPluginFailure& failure);
+    // 世界视口的镜头已提交（转发 WorldViewport::MinimapCameraChanged；视口在世界页首次打开时才创建）。
+    void ViewportCameraChanged();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;

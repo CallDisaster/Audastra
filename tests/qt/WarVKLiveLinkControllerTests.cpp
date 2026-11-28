@@ -5,6 +5,7 @@
 #include <QSignalSpy>
 #include <QtTest>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,10 +43,12 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     const auto sun = WarVKCommand("sun.setDirection", "r:0;r:0;r:-1");
     std::vector<std::string> settings{limits, sun};
     bool readable = true;
+    War3Map::Services::WarVKLiveLinkCamera viewport;
+    viewport.targetDistance = 2400;
     auto started = WarVKLiveLinkController::Start(pairing.value->pipeName, [&]() -> War3Map::Result<std::vector<std::string>> {
         if (!readable) return War3Map::Result<std::vector<std::string>>::Failure("Test", "TEST_SETTINGS_UNREADABLE", "读不出");
         return War3Map::Result<std::vector<std::string>>::Success(settings);
-    });
+    }, [&] { return std::optional<War3Map::Services::WarVKLiveLinkCamera>(viewport); });
     QVERIFY(started.Succeeded());
     auto& link = **started.value;
     QSignalSpy status(&link, &WarVKLiveLinkController::StatusChanged);
@@ -63,6 +66,9 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     auto batch = server.Read();
     QVERIFY(batch["type"] == "batch");
     QCOMPARE(Commands(batch), settings);
+    // 握手后紧跟当前视口镜头。
+    auto camera = server.Read();
+    QVERIFY(camera["type"] == "camera" && camera["targetDistance"] == 2400.0);
 
     // 游戏拒绝的命令记成警告，写明是哪条命令和原因。
     server.Write(Json{{"type", "ack"}, {"seq", batch["seq"]}, {"mapEpoch", 1},
@@ -72,6 +78,29 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     QVERIFY(problems.last().at(1).toString().contains(QString::fromStdString(sun)));
     QVERIFY(problems.last().at(1).toString().contains(QStringLiteral("sun locked")));
 
+    // 镜头被游戏夹住：每个字段一局只报一次。游戏回传的实际镜头留着供核对。
+    server.Write(Json{{"type", "ack"}, {"seq", camera["seq"]}, {"mapEpoch", 1},
+        {"results", Json::array({Json{{"ok", true}, {"clamped", Json::array({"farZ"})}}})}});
+    QTRY_COMPARE(problems.size(), 2);
+    QCOMPARE(problems.last().at(0).toString(), QStringLiteral("WARVK_LIVELINK_CAMERA_CLAMPED"));
+    QVERIFY(problems.last().at(1).toString().contains(QStringLiteral("farZ")));
+    viewport.targetDistance = 2600;
+    link.CameraChanged();
+    camera = server.Read();
+    QVERIFY(camera["type"] == "camera" && camera["targetDistance"] == 2600.0);
+    server.Write(Json{{"type", "ack"}, {"seq", camera["seq"]}, {"mapEpoch", 1},
+        {"results", Json::array({Json{{"ok", true}, {"clamped", Json::array({"farZ"})}}})}});
+    Json state{{"type", "cameraState"}, {"targetX", 0}, {"targetY", 0}, {"targetZ", 64}, {"zOffset", 0}, {"rotation", 90},
+        {"angleOfAttack", 304}, {"targetDistance", 2600}, {"roll", 0}, {"fieldOfView", 70}, {"farZ", 10000}, {"nearZ", 100},
+        {"width", 1902}, {"height", 963}, {"viewport", Json::array({0, 0, 1902, 963})}};
+    state["view"] = Json::array();
+    state["projection"] = Json::array();
+    for (int i = 0; i < 16; ++i) { state["view"].push_back(i); state["projection"].push_back(-i); }
+    server.Write(state);
+    QTRY_VERIFY(link.GameCamera().has_value());
+    QCOMPARE(link.GameCamera()->targetZ, 64.0);
+    QCOMPARE(problems.size(), 2);
+
     // 没变就不发；只改了一条就只发这一条。
     link.SettingsChanged();
     QVERIFY(server.Quiet(std::chrono::milliseconds(150)));
@@ -79,16 +108,17 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     link.SettingsChanged();
     QCOMPARE(Commands(server.Read()), std::vector<std::string>{settings[1]});
 
-    // 清掉一项设置：先复原，再整份发剩下的。
+    // 清掉一项设置：先复原，再整份发剩下的，复原撤掉的镜头也重发。
     settings.erase(settings.begin());
     link.SettingsChanged();
     QVERIFY(server.Read()["type"] == "reset");
     QCOMPARE(Commands(server.Read()), settings);
+    QVERIFY(server.Read()["type"] == "camera");
 
     // 设置读不出时不发，记警告。
     readable = false;
     link.SettingsChanged();
-    QCOMPARE(problems.size(), 2);
+    QCOMPARE(problems.size(), 3);
     QCOMPARE(problems.last().at(0).toString(), QStringLiteral("TEST_SETTINGS_UNREADABLE"));
     readable = true;
 
@@ -99,6 +129,8 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     batch = server.Read();
     QVERIFY(batch["mapEpoch"] == 2);
     QCOMPARE(Commands(batch), settings);
+    camera = server.Read();
+    QVERIFY(camera["type"] == "camera" && camera["mapEpoch"] == 2);
 
     // 游戏一侧断开。
     server.Close();
@@ -106,7 +138,7 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     QCOMPARE(status.last().at(0).toString(), QStringLiteral("WarVK 联动：已断开"));
     QVERIFY(!link.EndReason().isEmpty());
     link.GameEnded();
-    QCOMPARE(problems.size(), 2);
+    QCOMPARE(problems.size(), 3);
 }
 
 void WarVKLiveLinkControllerTests::ReportsGameWithoutLiveLink() {

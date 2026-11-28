@@ -9,11 +9,13 @@ namespace {
 QString Text(const std::string& text) { return QString::fromStdString(text); }
 } // namespace
 
-WarVKLiveLinkController::WarVKLiveLinkController(SettingsSource settings) : settings_(std::move(settings)) {}
+WarVKLiveLinkController::WarVKLiveLinkController(SettingsSource settings, CameraSource camera)
+    : settings_(std::move(settings)), camera_(std::move(camera)) {}
 
-Result<std::unique_ptr<WarVKLiveLinkController>> WarVKLiveLinkController::Start(std::wstring pipeName, SettingsSource settings) {
+Result<std::unique_ptr<WarVKLiveLinkController>> WarVKLiveLinkController::Start(std::wstring pipeName, SettingsSource settings,
+    CameraSource camera) {
     using Output = Result<std::unique_ptr<WarVKLiveLinkController>>;
-    std::unique_ptr<WarVKLiveLinkController> controller(new WarVKLiveLinkController(std::move(settings)));
+    std::unique_ptr<WarVKLiveLinkController> controller(new WarVKLiveLinkController(std::move(settings), std::move(camera)));
     Services::WarVKLiveLinkClientOptions options;
     auto* self = controller.get();
     // 工作线程里只投递一次唤醒；本对象析构时先停客户端（等工作线程结束），再由 QObject 丢弃未处理的投递。
@@ -47,6 +49,10 @@ void WarVKLiveLinkController::SettingsChanged() {
     if (state_ == State::Linked) SendSettings(false);
 }
 
+void WarVKLiveLinkController::CameraChanged() {
+    if (state_ == State::Linked) SendCamera();
+}
+
 void WarVKLiveLinkController::GameEnded() {
     if (state_ == State::Ended || !client_) return;
     const bool everLinked = state_ == State::Linked;
@@ -74,17 +80,24 @@ void WarVKLiveLinkController::Handle(const Services::WarVKLiveLinkEvent& event) 
         state_ = State::Linked;
         sentSettings_.clear();
         SendSettings(true);
+        SendCamera();
         emit StatusChanged(StatusText());
         return;
     case Kind::Epoch:
         // 游戏里重进了地图：此前发过的都作废，整份重发。
         sentSettings_.clear();
         SendSettings(true);
+        SendCamera();
         return;
     case Kind::Ack:
         // 序号对不上的是旧地图代数的迟到回执，已整份重发，不再报告。
         if (event.messageType.empty()) return;
         for (const auto& result : event.results) {
+            // 游戏的镜头上限（1.27a 远裁剪面与距离默认 10000）：编辑器视口看得比游戏远。
+            for (const auto& field : result.clamped)
+                if (reportedClamps_.insert(field).second)
+                    emit Problem(QStringLiteral("WARVK_LIVELINK_CAMERA_CLAMPED"),
+                        tr("游戏把镜头的 %1 夹在了上限内，游戏里看不到视口这么远；可在地图的 WarVK 设置里放宽镜头上限。").arg(Text(field)));
             if (result.ok || result.coalesced) continue;
             const auto what = result.command.empty() ? Text(event.messageType) : Text(result.command);
             emit Problem(QStringLiteral("WARVK_LIVELINK_REJECTED"),
@@ -92,6 +105,7 @@ void WarVKLiveLinkController::Handle(const Services::WarVKLiveLinkEvent& event) 
         }
         return;
     case Kind::CameraState:
+        gameCamera_ = event.cameraState;
         return;
     case Kind::Disconnected:
         if (state_ == State::Ended) return;
@@ -118,6 +132,13 @@ void WarVKLiveLinkController::SendSettings(bool full) {
         return;
     }
     sentSettings_ = *current.value;
+    // 复原也撤掉了联动设过的镜头，重发当前视口。
+    if (update.reset) SendCamera();
+}
+
+void WarVKLiveLinkController::SendCamera() {
+    if (!client_ || !camera_) return;
+    if (const auto camera = camera_()) client_->PostCamera(*camera);
 }
 
 } // namespace War3Map::QtApp

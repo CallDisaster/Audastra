@@ -160,6 +160,29 @@ Result<ViewRaySegment> MakeViewRay(const ViewProjectionFrame& frame, PhysicalVie
     }
 }
 
+Result<ViewLens> MeasureViewLens(const ViewProjectionFrame& frame, const std::array<double, 3>& eye) {
+    const double width = frame.physicalWidth, height = frame.physicalHeight;
+    const auto center = MakeViewRay(frame, {width / 2, height / 2});
+    if (!center.Succeeded() || !center.value) return {std::nullopt, center.diagnostics};
+    const auto left = MakeViewRay(frame, {0, height / 2});
+    if (!left.Succeeded() || !left.value) return {std::nullopt, left.diagnostics};
+    const auto& a = center.value->ray.direction;
+    const auto& b = left.value->ray.direction;
+    const double cosine = std::clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1.0, 1.0);
+    const auto distance = [&eye](const std::array<double, 3>& point) {
+        return std::hypot(point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]);
+    };
+    ViewLens lens;
+    lens.horizontalFieldOfView = 2 * std::acos(cosine) * 180.0 / 3.14159265358979323846;
+    lens.aspect = width / height;
+    lens.nearZ = distance(center.value->ray.origin);
+    lens.farZ = distance(center.value->farPoint);
+    if (!std::isfinite(lens.horizontalFieldOfView) || lens.horizontalFieldOfView <= 0 || lens.horizontalFieldOfView >= 180
+        || !std::isfinite(lens.nearZ) || !std::isfinite(lens.farZ) || lens.farZ <= lens.nearZ)
+        return Result<ViewLens>::Failure("ViewRay", "VIEW_LENS_INVALID", "完成帧的投影量不出有效的视角与裁剪距离。");
+    return Result<ViewLens>::Success(lens);
+}
+
 Result<PhysicalViewPoint> LogicalToPhysicalViewPoint(const ViewProjectionFrame& frame,
     const ViewLogicalMetrics& metrics, LogicalViewPoint point) {
     try {

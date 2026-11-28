@@ -124,6 +124,24 @@ void TestViewComposition() {
     VectorNear(lowerLeft.ray.origin, {12, 19, 29.5}, "左下方应沿世界 -Y/-Z 偏移");
 }
 
+void TestViewLens() {
+    // Perspective()：xScale=1 即水平半角 45°，near 2、far 10；宽高比 400:200。
+    const auto lens = MeasureViewLens(Frame(Perspective()), {0, 0, 0});
+    Require(lens.Succeeded(), "透视帧应量出镜头参数");
+    Near(lens.value->horizontalFieldOfView, 90, "水平视角错误", 1e-4);
+    Near(lens.value->aspect, 2, "宽高比错误");
+    Near(lens.value->nearZ, 2, "近裁剪距离错误", 1e-5);
+    Near(lens.value->farZ, 10, "远裁剪距离错误", 1e-5);
+    // 镜头平移、转向后视角与裁剪距离不变（从各自的 eye 量）。
+    const Matrix view{0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, -20, -30, -10, 1};
+    const auto moved = MeasureViewLens(Frame(Product(view, Perspective())), {10, 20, 30});
+    Require(moved.Succeeded(), "组合矩阵应量出镜头参数");
+    Near(moved.value->horizontalFieldOfView, 90, "组合矩阵水平视角错误", 1e-4);
+    Near(moved.value->nearZ, 2, "组合矩阵近裁剪距离错误", 1e-5);
+    Near(moved.value->farZ, 10, "组合矩阵远裁剪距离错误", 1e-5);
+    Rejected(MeasureViewLens(Frame(Perspective(), 0, 200), {0, 0, 0}), "VIEW_RAY_VIEWPORT_INVALID");
+}
+
 void TestLogicalPixelsAndDpr() {
     for (const auto dpr : {1.0, 1.25, 1.5, 2.0}) {
         const ViewLogicalMetrics metrics{320, 160, dpr};
@@ -338,6 +356,7 @@ int main() {
         TestOrthographicCoordinatesAndIdentity();
         TestPerspectiveAndOriginalFloatMatrix();
         TestViewComposition();
+        TestViewLens();
         TestLogicalPixelsAndDpr();
         TestFailuresHaveNoPartialRay();
         TestTerrainNearFarClipping();

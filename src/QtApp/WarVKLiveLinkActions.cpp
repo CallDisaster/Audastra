@@ -1,7 +1,12 @@
 #include "MainWindow.h"
 
-#include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "WorldModule.h"
+#include "WorldViewport.h"
 
+#include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/Render/TerrainPicking.h"
+
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
 
@@ -19,7 +24,32 @@ void MainWindow::StartWarVKLiveLink(std::wstring pipeName) {
         if (!current.Succeeded() || !current.value) return {std::nullopt, current.diagnostics};
         return War3Map::MapData::WarVKInitCommands(*current.value);
     };
-    auto started = WarVKLiveLinkController::Start(std::move(pipeName), std::move(settings));
+    // 视口镜头换成魔兽字段；没打开世界页、还没有完成帧或换了地图时不发。
+    auto camera = [this, source]() -> std::optional<War3Map::Services::WarVKLiveLinkCamera> {
+        auto* viewport = worldModule_ ? worldModule_->Viewport() : nullptr;
+        if (project_->sourceArchivePath_ != source || !viewport || !viewport->RendererReady()) return std::nullopt;
+        const auto lens = viewport->CompletedViewLens();
+        if (!lens.Succeeded() || !lens.value) return std::nullopt;
+        const auto current = viewport->Camera();
+        War3Map::Services::WarVKLiveLinkEditorView view;
+        view.targetX = current.targetX; view.targetY = current.targetY; view.targetZ = current.targetZ;
+        view.distance = current.distance; view.yawRadians = current.yawRadians; view.pitchRadians = current.pitchRadians;
+        view.horizontalFieldOfView = lens.value->horizontalFieldOfView; view.aspect = lens.value->aspect;
+        view.nearZ = lens.value->nearZ; view.farZ = lens.value->farZ;
+        std::optional<double> ground;
+        if (const auto* edits = project_->MapEdits())
+            if (const auto terrain = edits->Terrain())
+                if (const auto height = War3Map::Render::SampleTerrainHeight(*terrain, view.targetX, view.targetY)) ground = *height;
+        War3Map::Services::WarVKLiveLinkCameraLimits limits;
+        if (const auto settings = project_->QueryWarVKMapSettings(); settings.Succeeded() && settings.value && settings.value->cameraLimits) {
+            limits.maxDistance = settings.value->cameraLimits->maxDistance;
+            limits.nearClip = settings.value->cameraLimits->nearClip;
+        }
+        auto converted = War3Map::Services::WarVKLiveLinkCameraFromEditor(view, ground, limits);
+        if (!converted.Succeeded() || !converted.value) return std::nullopt;
+        return *converted.value;
+    };
+    auto started = WarVKLiveLinkController::Start(std::move(pipeName), std::move(settings), std::move(camera));
     if (!started.Succeeded() || !started.value) {
         for (const auto& diagnostic : started.diagnostics)
             project_->AddDiagnostic(tr("警告"), tr("WarVK 联动"), QString::fromStdString(diagnostic.code),
@@ -31,6 +61,8 @@ void MainWindow::StartWarVKLiveLink(std::wstring pipeName) {
     auto* link = warvkLiveLink_.get();
     // WarVK 设置存在地图成员里，改动经导入表发布；与上次发出的相同时不发。
     connect(project_.get(), &War3Map::QtProject::EditorProject::ImportsChanged, link, &WarVKLiveLinkController::SettingsChanged);
+    if (worldModule_)
+        connect(worldModule_, &War3Map::Modules::WorldModule::ViewportCameraChanged, link, &WarVKLiveLinkController::CameraChanged);
     connect(link, &WarVKLiveLinkController::Problem, this, [this](const QString& code, const QString& message) {
         project_->AddDiagnostic(tr("警告"), tr("WarVK 联动"), code, message);
     });
@@ -58,5 +90,19 @@ QJsonObject MainWindow::WarVKLiveLinkStatusJson() const {
         {"pending_entries", static_cast<double>(status.pendingEntries)},
         {"batches_in_flight", static_cast<double>(status.batchesInFlight)}};
     if (!warvkLiveLink_->EndReason().isEmpty()) result.insert("end_reason", warvkLiveLink_->EndReason());
+    // 游戏回传的实际镜头与矩阵：W1 验收时与编辑器视口比较，定下换算公式。
+    if (const auto& game = warvkLiveLink_->GameCamera()) {
+        const auto numbers = [](const auto& values) {
+            QJsonArray array;
+            for (const double value : values) array.append(value);
+            return array;
+        };
+        const auto& c = game->camera;
+        result.insert("game_camera", QJsonObject{{"target_x", c.targetX}, {"target_y", c.targetY}, {"target_z", game->targetZ},
+            {"z_offset", c.zOffset}, {"rotation", c.rotation}, {"angle_of_attack", c.angleOfAttack},
+            {"target_distance", c.targetDistance}, {"roll", c.roll}, {"field_of_view", c.fieldOfView}, {"far_z", c.farZ},
+            {"near_z", c.nearZ}, {"width", game->width}, {"height", game->height}, {"viewport", numbers(game->viewport)},
+            {"view", numbers(game->view)}, {"projection", numbers(game->projection)}});
+    }
     return result;
 }

@@ -58,6 +58,15 @@ void WorldViewport::SubmitCamera() {
         emit AnimationCameraChanged();
 }
 
+Result<Render::ViewLens> WorldViewport::CompletedViewLens() const {
+    const auto frame = ReadPickingFrame();
+    if (!frame.Succeeded() || !frame.value) return {std::nullopt, frame.diagnostics};
+    const double horizontal = camera_.distance * std::cos(camera_.pitchRadians);
+    const std::array<double, 3> eye{camera_.targetX + horizontal * std::cos(camera_.yawRadians),
+        camera_.targetY + horizontal * std::sin(camera_.yawRadians), camera_.targetZ + camera_.distance * std::sin(camera_.pitchRadians)};
+    return Render::MeasureViewLens(*frame.value, eye);
+}
+
 void WorldViewport::ResetCamera() {
     camera_ = homeCamera_; SubmitCamera();
 }

@@ -191,6 +191,51 @@ WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkSettingsUpdate(
     return update;
 }
 
+double WarVKLiveLinkFieldOfView(double horizontalDegrees) {
+    // WarVK 计划第 9 节，S3 第二轮实测（1.27a）：FIELD_OF_VIEW 与窗口宽度上的实际水平视角。
+    static constexpr std::array<std::pair<double, double>, 5> kMeasured{{
+        {34.2, 40}, {43.6, 51.8}, {58.7, 71.4}, {60.7, 74.3}, {68.4, 85.3}}};
+    std::size_t segment = 0;
+    while (segment + 2 < kMeasured.size() && horizontalDegrees > kMeasured[segment + 1].first) ++segment;
+    const auto [x0, y0] = kMeasured[segment];
+    const auto [x1, y1] = kMeasured[segment + 1];
+    return y0 + (horizontalDegrees - x0) * (y1 - y0) / (x1 - x0);
+}
+
+Result<WarVKLiveLinkCamera> WarVKLiveLinkCameraFromEditor(const WarVKLiveLinkEditorView& view,
+    std::optional<double> groundZ, const WarVKLiveLinkCameraLimits& limits) {
+    using Output = Result<WarVKLiveLinkCamera>;
+    for (const double value : {view.targetX, view.targetY, view.targetZ, view.distance, view.yawRadians, view.pitchRadians,
+             view.horizontalFieldOfView, view.aspect, view.nearZ, view.farZ, limits.maxDistance, limits.nearClip})
+        if (!std::isfinite(value)) return Output::Failure(std::string(kSubsystem), "LIVELINK_CAMERA_VALUE", "视口镜头有非有限的值。");
+    if (groundZ && !std::isfinite(*groundZ))
+        return Output::Failure(std::string(kSubsystem), "LIVELINK_CAMERA_VALUE", "目标点的地面高度不是有限值。");
+    if (view.distance <= 0 || view.aspect <= 0 || view.horizontalFieldOfView <= 0 || view.horizontalFieldOfView >= 180
+        || view.farZ <= view.nearZ || limits.maxDistance <= 0 || limits.nearClip <= 0)
+        return Output::Failure(std::string(kSubsystem), "LIVELINK_CAMERA_RANGE", "视口镜头的距离、视角、宽高比或裁剪面越界。");
+    constexpr double kDegrees = 180.0 / 3.14159265358979323846;
+    const auto turn = [](double degrees) {
+        const auto wrapped = std::fmod(degrees, 360.0);
+        return wrapped < 0 ? wrapped + 360.0 : wrapped;
+    };
+    WarVKLiveLinkCamera camera;
+    camera.targetX = view.targetX;
+    camera.targetY = view.targetY;
+    // 魔兽的目标点高度 = 地面 + ZOFFSET，游戏把 ZOFFSET 夹在 [0, 4096]。
+    camera.zOffset = groundZ ? std::clamp(view.targetZ - *groundZ, 0.0, 4096.0) : 0.0;
+    // 编辑器的偏航是从目标指向眼睛，魔兽的方位是视线朝向：差 180°。仰角向上为正，魔兽俯仰 304° 即向下 56°。
+    camera.rotation = turn(view.yawRadians * kDegrees + 180.0);
+    camera.angleOfAttack = turn(-view.pitchRadians * kDegrees);
+    camera.targetDistance = view.distance;
+    camera.roll = 0;
+    camera.fieldOfView = std::clamp(WarVKLiveLinkFieldOfView(view.horizontalFieldOfView), 10.0, 170.0);
+    camera.farZ = (std::min)(view.farZ, limits.maxDistance);
+    camera.nearZ = (std::max)(view.nearZ, limits.nearClip);
+    if (camera.nearZ >= camera.farZ) camera.nearZ = limits.nearClip;
+    camera.aspect = view.aspect;
+    return Output::Success(camera);
+}
+
 struct WarVKLiveLinkClient::State {
     std::wstring pipeName;
     WarVKLiveLinkClientOptions options;

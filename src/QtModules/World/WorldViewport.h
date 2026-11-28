@@ -219,6 +219,8 @@ public:
     // Camera() 是当前请求状态；完成帧实际使用的相机只以 CaptureCompletedFrame 回执为准。
     [[nodiscard]] War3RenderCameraV2 Camera() const noexcept { return camera_; }
     [[nodiscard]] Result<War3RenderCameraV2> ReadCamera(std::uint64_t expectedRevision) const;
+    // 最近完成帧的水平视角、宽高比与近远裁剪距离（眼睛按当前请求相机计；拖动途中可能差一帧）。
+    [[nodiscard]] Result<Render::ViewLens> CompletedViewLens() const;
     // 当前完成帧四角在相机目标高度平面的投影；射线不相交时不画范围框。
     [[nodiscard]] std::vector<std::array<double, 2>> MinimapCameraOutline() const;
     [[nodiscard]] Status CheckCameraChange(const War3RenderCameraV2& camera, std::uint64_t expectedRevision) const;

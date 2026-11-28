@@ -165,4 +165,29 @@ struct WarVKLiveLinkSettingsUpdate {
 [[nodiscard]] WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkSettingsUpdate(
     std::span<const std::string> previous, std::span<const std::string> current, bool full);
 
+// 编辑器视口镜头：War3RenderCameraV2 的字段（眼睛 = 目标 + 距离·(cos仰角·cos偏航, cos仰角·sin偏航, sin仰角)），
+// 加上从完成帧量出的水平视角与沿视线的近、远裁剪距离。
+struct WarVKLiveLinkEditorView {
+    double targetX = 0, targetY = 0, targetZ = 0, distance = 0, yawRadians = 0, pitchRadians = 0;
+    double horizontalFieldOfView = 0; // 度：视口宽度上的水平视角
+    double aspect = 0;                // 视口宽 / 高
+    double nearZ = 0, farZ = 0;
+};
+
+// 游戏能接受的镜头范围：地图 WarVK 设置的镜头上限（camera.setLimits），没设时为 1.27a 的默认值。
+struct WarVKLiveLinkCameraLimits {
+    double maxDistance = 10000;
+    double nearClip = 100;
+};
+
+// 游戏窗口宽度上的水平视角（度）对应的魔兽 FIELD_OF_VIEW。用 WarVK 计划第 9 节的实测表分段插值，表外按两端斜率外推；
+// 公式在 W1 验收时用 cameraState 回传的矩阵定下后替换。
+[[nodiscard]] double WarVKLiveLinkFieldOfView(double horizontalDegrees);
+
+// 视口镜头换成魔兽镜头字段：方位 = 偏航 + 180°，俯仰 = −仰角（落在 0..360），距离照搬（超出游戏上限时由回执报告被夹），
+// 目标点高度差记为 zOffset（groundZ 为编辑器地形在目标点的高度；夹在游戏的 [0, 4096]，没有地形时为 0），
+// 远裁剪面不超过镜头上限，近裁剪面不小于游戏下限。输入非有限或越界时失败。
+[[nodiscard]] Result<WarVKLiveLinkCamera> WarVKLiveLinkCameraFromEditor(const WarVKLiveLinkEditorView& view,
+    std::optional<double> groundZ, const WarVKLiveLinkCameraLimits& limits);
+
 } // namespace War3Map::Services
