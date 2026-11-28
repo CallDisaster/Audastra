@@ -443,6 +443,21 @@ void TestWarVKCloudSeaUsesTheSavedTerrain() {
     const auto below = Script::BuildMapScript(request);
     Require(!below.Succeeded() && below.FinalScript() == nullptr && anyCode(below, "WARVK_CLOUD_SEA_BELOW_GROUND"),
         "a cloud sea at or below the box bottom refuses the build");
+
+    // 点光：正常保存写进受管初始化；联动测试的副本（omitWarVKObjects）只去掉点光，设置命令与云海照写。
+    request.editedMapMembers = {{"audastra\\warvk.ini",
+        bytes("schema=1\ncamera.limits=300000,4\ncloud.sea=500,0.5\nlight.point.3=128,-64.5,200,700,1,0.2,0.1,2\n")}};
+    const auto lit = Script::BuildMapScript(request);
+    const auto create = std::string("GetLocalizedHotkey( \"warvk:v1;pointLight.create;r:128;r:-64.5;r:200;r:700;r:1;r:0.2;r:0.1;r:2\" )");
+    Require(lit.Succeeded() && lit.generated.text.find(create) != std::string::npos,
+        "a normal save creates the point light in the managed init");
+    request.omitWarVKObjects = true;
+    const auto linked = Script::BuildMapScript(request);
+    Require(linked.Succeeded() && linked.generated.text.find("pointLight.") == std::string::npos
+        && linked.generated.text.find("warvk:v1;camera.setLimits;r:300000;r:4") != std::string::npos
+        && linked.generated.text.find("localFog.createBox") != std::string::npos,
+        "the live link test copy omits only the point lights");
+    request.omitWarVKObjects = false;
 }
 
 } // namespace
