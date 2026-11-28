@@ -34,6 +34,8 @@ struct ApplicationServicePreferences {
     std::optional<QString> mapTestWindowMode;
     std::optional<bool> mapTestCursorLock;
     std::optional<QString> mapTestRenderer;
+    // 作者的测试是否与游戏里的 WarVK 联动（发地图光照设置与视口镜头）。
+    std::optional<bool> mapTestWarVKLiveLink;
     std::optional<bool> recoveryEnabled;
     std::optional<int> recoveryIntervalMinutes;
     std::optional<QString> worldEffectQuality;

@@ -1,6 +1,7 @@
 // WarVK 实机联动（W1）编辑器一端的离线测试：本进程扮演游戏一侧的假管道服务端，按 WarVK 计划文档附录的字段收发。
 // 不启动游戏，不连接任何真实 WarVK。
 #include "War3MapCore/Services/WarVKLiveLink.h"
+#include "support/WarVKLiveLinkFakeServer.h"
 
 #include <Windows.h>
 
@@ -23,71 +24,11 @@ using namespace War3Map::Services;
 using Json = nlohmann::json;
 using namespace std::chrono_literals;
 
-void Require(bool condition, const std::string& message) {
-    if (!condition) throw std::runtime_error(message);
-}
+void Require(bool condition, const std::string& message) { Testing::RequireLiveLink(condition, message); }
 
-std::string Command(std::string_view name, std::string_view parameters = {}) {
-    return "warvk:v1;" + std::string(name) + (parameters.empty() ? "" : ";" + std::string(parameters));
-}
+std::string Command(std::string_view name, std::string_view parameters = {}) { return Testing::WarVKCommand(name, parameters); }
 
-// 游戏一侧的假服务端：单实例、FIRST_PIPE_INSTANCE、拒绝远程客户端，核对客户端进程号（与 WarVK 的设置相同）。
-class FakeServer {
-public:
-    explicit FakeServer(const std::wstring& name) {
-        pipe_ = CreateNamedPipeW((L"\\\\.\\pipe\\" + name).c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 64 * 1024, 64 * 1024, 0, nullptr);
-        Require(pipe_ != INVALID_HANDLE_VALUE, "create fake server pipe");
-    }
-    ~FakeServer() { Close(); }
-    void Accept() {
-        const BOOL connected = ConnectNamedPipe(pipe_, nullptr);
-        Require(connected || GetLastError() == ERROR_PIPE_CONNECTED, "fake server accepts the editor");
-        ULONG client = 0;
-        Require(GetNamedPipeClientProcessId(pipe_, &client) && client == GetCurrentProcessId(), "client pid is the paired editor");
-    }
-    Json Read() {
-        std::uint8_t header[4];
-        ReadExact(header, 4);
-        const std::uint32_t length = header[0] | (header[1] << 8) | (header[2] << 16) | (static_cast<std::uint32_t>(header[3]) << 24);
-        Require(length > 0 && length <= kWarVKLiveLinkFrameMaxBytes, "frame length in range");
-        std::string text(length, '\0');
-        ReadExact(text.data(), length);
-        return Json::parse(text);
-    }
-    void Write(const Json& message) {
-        const auto frame = EncodeWarVKLiveLinkFrame(message.dump());
-        Require(frame.Succeeded(), "encode server frame");
-        DWORD written = 0;
-        Require(WriteFile(pipe_, frame.value->data(), static_cast<DWORD>(frame.value->size()), &written, nullptr)
-            && written == frame.value->size(), "server write");
-    }
-    // 等一段时间仍没有新数据。
-    bool Quiet(std::chrono::milliseconds wait) {
-        std::this_thread::sleep_for(wait);
-        DWORD available = 0;
-        Require(PeekNamedPipe(pipe_, nullptr, 0, nullptr, &available, nullptr), "peek fake server pipe");
-        return available == 0;
-    }
-    void Close() {
-        if (pipe_ != INVALID_HANDLE_VALUE) {
-            DisconnectNamedPipe(pipe_);
-            CloseHandle(pipe_);
-            pipe_ = INVALID_HANDLE_VALUE;
-        }
-    }
-private:
-    void ReadExact(void* data, std::size_t size) {
-        auto* out = static_cast<char*>(data);
-        while (size) {
-            DWORD read = 0;
-            Require(ReadFile(pipe_, out, static_cast<DWORD>(size), &read, nullptr) && read > 0, "server read");
-            out += read;
-            size -= read;
-        }
-    }
-    HANDLE pipe_ = INVALID_HANDLE_VALUE;
-};
+using FakeServer = Testing::WarVKLiveLinkFakeServer;
 
 WarVKLiveLinkEvent WaitEvent(WarVKLiveLinkClient& client, std::vector<WarVKLiveLinkEvent>& seen, WarVKLiveLinkEventKind kind,
     std::chrono::milliseconds timeout = 5s) {
@@ -103,10 +44,7 @@ WarVKLiveLinkEvent WaitEvent(WarVKLiveLinkClient& client, std::vector<WarVKLiveL
     }
 }
 
-Json Welcome(std::int64_t epoch, std::uint32_t pid = GetCurrentProcessId()) {
-    return Json{{"type", "welcome"}, {"version", 1}, {"gamePid", pid}, {"mapEpoch", epoch}, {"width", 1902}, {"height", 963},
-        {"celestialMotionEnabled", true}, {"timeColorGradingEnabled", false}};
-}
+Json Welcome(std::int64_t epoch, std::uint32_t pid = GetCurrentProcessId()) { return Testing::WarVKWelcome(epoch, pid); }
 
 void TestPairingAndFrames() {
     const auto pairing = CreateWarVKLiveLinkPairing();
@@ -167,6 +105,29 @@ void TestEntriesAndMerging() {
     Require(bounded.size() == 3, "a create is a boundary");
 }
 
+void TestSettingsUpdatePlan() {
+    const std::vector<std::string> before{Command("camera.setLimits", "r:300000;r:4"), Command("sun.setDirection", "r:0;r:0;r:-1"),
+        Command("sun.setColorIntensity", "r:1;r:1;r:1;r:1")};
+    const auto global = [](const std::vector<std::string>& commands) {
+        std::vector<WarVKLiveLinkEntry> entries;
+        for (const auto& command : commands) entries.push_back({{}, command});
+        return entries;
+    };
+    auto full = PlanWarVKLiveLinkSettingsUpdate({}, before, true);
+    Require(!full.reset && full.entries == global(before), "full send is every command as a global entry");
+    Require(PlanWarVKLiveLinkSettingsUpdate(before, before, false).entries.empty(), "nothing changed, nothing sent");
+    auto changed = before;
+    changed[1] = Command("sun.setDirection", "r:0.5;r:0;r:-1");
+    auto partial = PlanWarVKLiveLinkSettingsUpdate(before, changed, false);
+    Require(!partial.reset && partial.entries == global({changed[1]}), "only the changed command is sent");
+    auto added = before;
+    added.push_back(Command("lightingCycle.setCelestialMotionEnabled", "b:0"));
+    Require(PlanWarVKLiveLinkSettingsUpdate(before, added, false).entries == global({added.back()}), "a new command is sent alone");
+    const std::vector<std::string> removed{before[0], before[2]};
+    auto cleared = PlanWarVKLiveLinkSettingsUpdate(before, removed, false);
+    Require(cleared.reset && cleared.entries == global(removed), "a cleared setting resets and resends everything");
+}
+
 void TestClientAgainstFakeServer() {
     const auto pairing = CreateWarVKLiveLinkPairing();
     Require(pairing.Succeeded(), "pairing for client test");
@@ -221,7 +182,8 @@ void TestClientAgainstFakeServer() {
     server.Write(Json{{"type", "ack"}, {"seq", batch["seq"]}, {"mapEpoch", 1}, {"results", Json::array({
         Json{{"ok", true}, {"id", create.id}}, Json{{"ok", true}, {"id", create.id}}, Json{{"ok", false}, {"error", "sun disabled by map"}}})}});
     const auto merged = WaitEvent(client, seen, WarVKLiveLinkEventKind::Ack);
-    Require(merged.results.size() == 3 && !merged.results[2].ok && merged.results[2].error == "sun disabled by map", "failed entry reported");
+    Require(merged.results.size() == 3 && !merged.results[2].ok && merged.results[2].error == "sun disabled by map"
+        && merged.results[2].command == sun.command && created.results[0].command == create.command, "failed entry reported with its command");
 
     // 镜头：在途上限 1，只留最新的一份。
     WarVKLiveLinkCamera camera;
@@ -346,6 +308,7 @@ int main() {
     try {
         TestPairingAndFrames();
         TestEntriesAndMerging();
+        TestSettingsUpdatePlan();
         TestClientAgainstFakeServer();
         TestRejectedPeers();
         std::cout << "WarVKLiveLink: all scenarios passed\n";

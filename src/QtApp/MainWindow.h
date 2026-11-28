@@ -15,6 +15,7 @@
 #include "Shell/ShellWindow.h"
 #include "RecentMapsStore.h"
 #include "RecentMapsList.h"
+#include "WarVKLiveLinkController.h"
 #include <QPointer>
 
 #include <array>
@@ -254,6 +255,10 @@ private:
     void TestMap();
     // 启动单人测试；成功返回空串，否则返回原因。interactive 为 false 时不弹窗（供助手调用）。
     QString StartMapTest(bool interactive, bool hiddenDesktop = false);
+    // WarVK 联动（WarVKLiveLinkActions.cpp）：作者按的测试勾了联动时，游戏启动后连上游戏里的 WarVK。
+    void StartWarVKLiveLink(std::wstring pipeName);
+    void EndWarVKLiveLink();
+    [[nodiscard]] QJsonObject WarVKLiveLinkStatusJson() const;
     // Agent 进游戏测试：map_test_start / map_test_stop / map_test_eval（MapTestAgentActions.cpp）。
     QJsonObject MapTestTool(const QString& name, const QJsonObject& arguments);
     QJsonObject MapTestSteps(const QJsonObject& arguments);
@@ -361,6 +366,7 @@ private:
     QAction* buildMapAction_ = nullptr;
     QAction* testMapAction_ = nullptr;
     std::shared_ptr<War3Map::Script::MapTestLaunchLease> mapTestLease_;
+    std::unique_ptr<War3Map::QtApp::WarVKLiveLinkController> warvkLiveLink_;
     // 助手启动测试时带的场景：启动前交给工程编进测试副本；启动后记下结果文件，供 map_test_result 读回。
     std::optional<War3Map::Services::MapTestScenarioRequest> pendingMapTestScenario_;
     struct MapTestScenarioRun {
@@ -457,6 +463,7 @@ private:
     bool mapDropQueued_ = false;
     QLabel* breadcrumb_ = nullptr;
     QLabel* statusModCount_ = nullptr;
+    QLabel* statusLiveLink_ = nullptr;
     QLabel* statusConfig_ = nullptr;
 
     using PendingImport = War3Map::QtProject::PendingImport;

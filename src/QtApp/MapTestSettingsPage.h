@@ -42,6 +42,7 @@ private:
     QCheckBox* slkEnabled_ = nullptr;
     QComboBox* windowMode_ = nullptr;
     QCheckBox* cursorLock_ = nullptr;
+    QCheckBox* warvkLiveLink_ = nullptr; // 只在显示 WarVK 功能的构建里创建
     QComboBox* renderer_ = nullptr;
     QLabel* legacyBackupInspection_ = nullptr;
     QPushButton* legacyBackupBrowse_ = nullptr;

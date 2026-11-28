@@ -43,6 +43,8 @@ qt_add_executable(war3-map-editor WIN32
     MapTestActions.cpp
     ErrorReportActions.cpp
     MapTestAgentActions.cpp
+    WarVKLiveLinkActions.cpp
+    WarVKLiveLinkController.cpp WarVKLiveLinkController.h
     WindowFrameCapture.cpp WindowFrameCapture.h
     MapTestReloadActions.cpp
     MapTestLuaFileReload.cpp

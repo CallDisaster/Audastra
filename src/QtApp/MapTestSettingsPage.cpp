@@ -1,6 +1,7 @@
 #include "MapTestSettingsPage.h"
 #include "War3MapCore/HLua/Framework.h"
 #include "War3MapCore/Services/ExternalDependencies.h"
+#include "War3MapCore/ProductFeatures.h"
 #include "../QtCommon/LocalConsentPreference.h"
 #include "../QtCommon/MapBackupPaths.h"
 #include "../QtCommon/MapTestDisplayPreference.h"
@@ -158,6 +159,12 @@ MapTestSettingsPage::MapTestSettingsPage(
     cursorLock_->setObjectName(QStringLiteral("mapTestCursorLock"));
     cursorLock_->setChecked(display.cursorLock);
     testForm->addRow(cursorLock_);
+    if (WarVKFeaturesShown()) {
+        warvkLiveLink_ = new QCheckBox(tr("测试时 WarVK 联动"), testGroup);
+        warvkLiveLink_->setObjectName(QStringLiteral("mapTestWarVKLiveLink"));
+        warvkLiveLink_->setChecked(stored.value(QStringLiteral("mapTest/warvkLiveLink"), false).toBool());
+        testForm->addRow(warvkLiveLink_);
+    }
     hluaFrameworkRoot_=new QLineEdit(stored.value("hlua/frameworkRoot").toString(),testGroup);
     hluaFrameworkRoot_->setObjectName("hluaFrameworkRoot");
     testForm->addRow(tr("h-lua 框架目录"),DirectoryRow(hluaFrameworkRoot_,"hluaFrameworkRootBrowse",tr("选择 h-lua 框架目录"),installationRoot,testGroup));
@@ -281,6 +288,7 @@ Agent::ApplicationServicePreferences MapTestSettingsPage::Preferences() const {
     preferences.mapTestSlk = slkEnabled_->isChecked();
     preferences.mapTestWindowMode = windowMode_->currentData().toString();
     preferences.mapTestCursorLock = cursorLock_->isChecked();
+    if (warvkLiveLink_) preferences.mapTestWarVKLiveLink = warvkLiveLink_->isChecked();
     preferences.mapTestRenderer = renderer_->currentData().toString();
     return preferences;
 }

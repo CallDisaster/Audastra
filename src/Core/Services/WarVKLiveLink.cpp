@@ -173,6 +173,24 @@ void MergeWarVKLiveLinkEntries(std::vector<WarVKLiveLinkEntry>& pending, std::sp
     }
 }
 
+WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkSettingsUpdate(
+    std::span<const std::string> previous, std::span<const std::string> current, bool full) {
+    WarVKLiveLinkSettingsUpdate update;
+    const auto all = [&] { for (const auto& command : current) update.entries.push_back({{}, command}); };
+    if (full) { all(); return update; }
+    const auto removed = std::any_of(previous.begin(), previous.end(), [&](const std::string& old) {
+        return std::none_of(current.begin(), current.end(), [&](const std::string& now) { return CommandName(now) == CommandName(old); });
+    });
+    if (removed) {
+        update.reset = true;
+        all();
+        return update;
+    }
+    for (const auto& command : current)
+        if (std::find(previous.begin(), previous.end(), command) == previous.end()) update.entries.push_back({{}, command});
+    return update;
+}
+
 struct WarVKLiveLinkClient::State {
     std::wstring pipeName;
     WarVKLiveLinkClientOptions options;
@@ -182,7 +200,11 @@ struct WarVKLiveLinkClient::State {
     mutable std::mutex mutex;
     std::deque<Outgoing> outgoing;
     std::optional<WarVKLiveLinkCamera> pendingCamera;
-    std::map<std::uint64_t, std::string> inFlight; // seq → 请求类型（不含镜头）
+    struct InFlightRequest {
+        std::string type;
+        std::vector<std::string> commands; // batch 发出的命令，回执按顺序对上
+    };
+    std::map<std::uint64_t, InFlightRequest> inFlight; // seq → 请求（不含镜头）
     std::map<std::uint64_t, bool> camerasInFlight;
     std::vector<WarVKLiveLinkEvent> events;
     std::uint64_t nextSeq = 1;
@@ -376,24 +398,26 @@ void WarVKLiveLinkClient::State::Run() {
                     auto& item = outgoing.front();
                     if (auto* batch = std::get_if<std::vector<WarVKLiveLinkEntry>>(&item)) {
                         Json entries = Json::array();
+                        InFlightRequest request{"batch", {}};
                         const auto count = (std::min)(batch->size(), kWarVKLiveLinkBatchMaxEntries);
                         for (std::size_t i = 0; i < count; ++i) {
                             Json entry{{"command", (*batch)[i].command}};
                             if (!(*batch)[i].id.empty()) entry["id"] = (*batch)[i].id;
                             entries.push_back(std::move(entry));
+                            request.commands.push_back((*batch)[i].command);
                         }
                         message = Json{{"type", "batch"}, {"seq", seq}, {"mapEpoch", mapEpoch}, {"entries", std::move(entries)}};
                         batch->erase(batch->begin(), batch->begin() + static_cast<std::ptrdiff_t>(count));
                         if (batch->empty()) outgoing.pop_front();
-                        inFlight.emplace(seq, "batch");
+                        inFlight.emplace(seq, std::move(request));
                     } else if (const auto* clock = std::get_if<ClockRequest>(&item)) {
                         message = Json{{"type", "clock"}, {"seq", seq}, {"mapEpoch", mapEpoch}, {"hold", clock->hold}, {"hours", clock->hours}};
                         outgoing.pop_front();
-                        inFlight.emplace(seq, "clock");
+                        inFlight.emplace(seq, InFlightRequest{"clock", {}});
                     } else {
                         message = Json{{"type", "reset"}, {"seq", seq}, {"mapEpoch", mapEpoch}};
                         outgoing.pop_front();
-                        inFlight.emplace(seq, "reset");
+                        inFlight.emplace(seq, InFlightRequest{"reset", {}});
                     }
                 } else if (pendingCamera && camerasInFlight.size() < options.maxCamerasInFlight) {
                     const auto seq = nextSeq++;
@@ -484,7 +508,9 @@ void WarVKLiveLinkClient::State::Run() {
             {
                 std::lock_guard lock(mutex);
                 if (const auto found = inFlight.find(event.seq); found != inFlight.end()) {
-                    event.messageType = found->second;
+                    event.messageType = found->second.type;
+                    const auto& commands = found->second.commands;
+                    for (std::size_t i = 0; i < event.results.size() && i < commands.size(); ++i) event.results[i].command = commands[i];
                     inFlight.erase(found);
                 } else if (camerasInFlight.erase(event.seq)) {
                     event.messageType = "camera";

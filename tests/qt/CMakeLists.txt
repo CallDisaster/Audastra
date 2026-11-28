@@ -821,6 +821,17 @@ war3map_deploy_fonts(war3-map-test-settings-tests)
 set_tests_properties(qt-map-test-settings PROPERTIES TIMEOUT 45
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")
 
+qt_add_executable(war3-map-warvk-live-link-controller-tests WarVKLiveLinkControllerTests.cpp
+    "${PROJECT_SOURCE_DIR}/src/QtApp/WarVKLiveLinkController.cpp"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/WarVKLiveLinkController.h")
+target_include_directories(war3-map-warvk-live-link-controller-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp")
+target_link_libraries(war3-map-warvk-live-link-controller-tests PRIVATE War3MapEditor::Core audastra-json Qt6::Test)
+target_compile_definitions(war3-map-warvk-live-link-controller-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-map-warvk-live-link-controller-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME qt-warvk-live-link-controller COMMAND war3-map-warvk-live-link-controller-tests)
+set_tests_properties(qt-warvk-live-link-controller PROPERTIES TIMEOUT 45
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")
+
 qt_add_executable(war3-map-recovery-settings-tests RecoverySettingsTests.cpp
     "${PROJECT_SOURCE_DIR}/src/QtApp/RecoverySettingsPage.cpp")
 target_include_directories(war3-map-recovery-settings-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp")

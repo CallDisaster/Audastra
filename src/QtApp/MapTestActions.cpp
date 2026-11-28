@@ -15,6 +15,7 @@
 #include "War3MapCore/Script/MapTestToolchain.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/ProductFeatures.h"
 #include "ErrorReportEnvironment.h"
 
 #include <QDir>
@@ -202,6 +203,16 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
     request.handwrittenLuaHotReload = settings.value("mapTest/hotReloadEnabled", true).toBool();
     // 窗口方式、限制鼠标与渲染方式只用于作者自己按的测试；助手的后台测试一律普通窗口、不抢鼠标。
     const auto display = interactive ? QtCommon::ReadMapTestDisplay(settings) : Services::MapTestDisplay{};
+    // WarVK 联动也只给作者自己按的测试：配对在启动前生成，管道名经启动器的环境变量交给游戏。
+    // 配对失败不挡测试，只记一条警告。
+    std::optional<Services::WarVKLiveLinkPairing> liveLink;
+    if (interactive && War3Map::WarVKFeaturesShown() && settings.value(QStringLiteral("mapTest/warvkLiveLink"), false).toBool()) {
+        auto pairing = Services::CreateWarVKLiveLinkPairing();
+        if (pairing.Succeeded() && pairing.value) liveLink = std::move(*pairing.value);
+        else for (const auto& diagnostic : pairing.diagnostics)
+            project_->AddDiagnostic(tr("警告"), tr("WarVK 联动"), QString::fromStdString(diagnostic.code),
+                QString::fromStdString(diagnostic.message));
+    }
     if (!snapshot) request.expectedInputSha256 = project_->archiveSession_->SourceSha256();
     {
         // 运行日志：本次测试用到的全部目录与选项，出问题时不必再问作者怎么配置的。
@@ -218,7 +229,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
             + (hiddenDesktop ? "；不可见" : "")
             + "\n窗口 " + std::string(Services::MapTestWindowModeName(display.windowMode))
             + "，渲染 " + std::string(Services::MapTestRendererName(display.renderer))
-            + (display.cursorLock ? "，鼠标限制在窗口内" : ""));
+            + (display.cursorLock ? "，鼠标限制在窗口内" : "") + (liveLink ? "；WarVK 联动" : ""));
     }
 
     QProgressDialog dialog(tr("正在准备测试地图…"), QString(), 0, 0, this);
@@ -260,6 +271,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
                 // 看不见的测试优先用隐身窗口（1.27a 上照常绘制、能截图），否则开在不可见桌面上。
                 artifact.value->cloakedWindow = hiddenDesktop;
                 artifact.value->display = display;
+                if (liveLink) artifact.value->gameEnvironment = liveLink->environment;
                 launched = Script::LaunchMapTest(*artifact.value, update);
             }
         } catch (const std::exception&) {
@@ -295,6 +307,11 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
     }
     // 仅用户点击测试时发起游戏；预检、SHA与复制均在低优先级worker完成。
     mapTestLease_ = launched.value->lease;
+    if (liveLink) StartWarVKLiveLink(std::move(liveLink->pipeName));
+    else {
+        warvkLiveLink_.reset();
+        statusLiveLink_->hide();
+    }
     mapTestRunName_ = runName; mapTestCaptures_ = 0; mapTestGameShotRetryAt_ = 0;
     War3Map::RunLog::Info("测试", "已启动：启动器进程 " + std::to_string(launched.value->launcherProcessId)
         + "，测试地图 " + War3Map::IO::PathUtf8(artifact.value->testMap));
@@ -382,6 +399,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
             luaRuntimeMailbox_.reset(); luaReloadController_.reset();
             luaFileReload_ = false; luaFileQueue_.clear();
             mapTestLease_.reset();
+            EndWarVKLiveLink();
             if (luaReloadAction_) luaReloadAction_->setEnabled(false);
             UpdateLuaReloadPending();
         }

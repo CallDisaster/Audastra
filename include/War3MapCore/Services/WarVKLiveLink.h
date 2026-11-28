@@ -77,6 +77,7 @@ struct WarVKLiveLinkCameraState {
 struct WarVKLiveLinkResult {
     bool ok = false;
     std::string id;
+    std::string command;                 // batch 回执：按顺序对上的发出命令（其他回执为空）
     std::string error;
     std::optional<std::int64_t> warvkId; // 新建成功时 WarVK 给的 id
     bool coalesced = false;              // 被同批后一条覆盖
@@ -153,5 +154,15 @@ private:
 // 把待发命令并入待发区：设置类命令与同一对象、同名的上一条待发命令合并（只留后来的，位置也移到后面），
 // 但不跨过新建、销毁等边界。独立出来供测试。
 void MergeWarVKLiveLinkEntries(std::vector<WarVKLiveLinkEntry>& pending, std::span<const WarVKLiveLinkEntry> entries);
+
+// 地图 WarVK 设置（MapData::WarVKInitCommands 的文本，存图与联动共用）改动后要发的内容。
+// full：握手或重进地图后整份发送。否则只发文本变了的命令；有命令消失（设置被清掉）时，
+// 设置命令无法“撤销”，于是先复原（reset 撤掉联动做过的一切并恢复它改过的字段），再整份发送。
+struct WarVKLiveLinkSettingsUpdate {
+    bool reset = false;
+    std::vector<WarVKLiveLinkEntry> entries;
+};
+[[nodiscard]] WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkSettingsUpdate(
+    std::span<const std::string> previous, std::span<const std::string> current, bool full);
 
 } // namespace War3Map::Services

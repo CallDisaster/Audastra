@@ -187,7 +187,8 @@ QJsonObject MainWindow::MapTestScenarioResult(const QJsonObject& arguments) {
     };
     auto runtime = readRuntime(mapTestLease_);
     if (!mapTestScenario_) return QJsonObject{{"ok", true}, {"runtime_evidence", runtime},
-        {"game_running", mapTestLease_ && mapTestLease_->IsActive()}, {"scenario_present", false}};
+        {"game_running", mapTestLease_ && mapTestLease_->IsActive()}, {"scenario_present", false},
+        {"warvk_live_link", WarVKLiveLinkStatusJson()}};
     const int wait = std::clamp(arguments.value("wait_ms").toInt(30000), 0, 600000);
     // 等待期间照常处理事件，别的请求可能结束或重开测试：只看开始等待时的这一局。
     const auto scenario = *mapTestScenario_;
@@ -216,7 +217,7 @@ QJsonObject MainWindow::MapTestScenarioResult(const QJsonObject& arguments) {
     }
     runtime = readRuntime(lease);
     QJsonObject result{{"ok", true}, {"game_running", running},
-        {"runtime_evidence", runtime},
+        {"runtime_evidence", runtime}, {"warvk_live_link", WarVKLiveLinkStatusJson()},
         {"result_file", QString::fromStdWString(scenario.resultPath.wstring())}};
     if (!report) {
         result.insert("started", false); result.insert("finished", false); result.insert("written", false);

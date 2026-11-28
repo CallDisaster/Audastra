@@ -336,9 +336,14 @@ void MainWindow::BuildStatusBar() {
     breadcrumb_->setObjectName("breadcrumb");
     statusModCount_ = new QLabel(tr("修改: 0"));
     statusConfig_ = new QLabel(tr("未加载配置"));
+    // WarVK 联动状态只在作者的测试开了联动时显示。
+    statusLiveLink_ = new QLabel;
+    statusLiveLink_->setObjectName(QStringLiteral("warvkLiveLinkStatus"));
     AddStatusWidget(breadcrumb_);
     AddStatusWidget(statusModCount_);
     AddStatusWidget(statusConfig_);
+    AddStatusWidget(statusLiveLink_);
+    statusLiveLink_->hide();
 }
 
 void MainWindow::BuildDiagnosticsView() {
