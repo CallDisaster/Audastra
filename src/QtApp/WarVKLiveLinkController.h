@@ -4,6 +4,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QTimer>
 
 #include <atomic>
 #include <functional>
@@ -24,7 +25,7 @@ class WarVKLiveLinkController final : public QObject {
 public:
     // 取当前地图要联动的内容（Services::WarVKLiveLinkMapStateOf）。地图已换或设置读不出时返回失败，此时不发送。
     using SettingsSource = std::function<Result<Services::WarVKLiveLinkMapState>()>;
-    // 取当前视口镜头（已换成魔兽字段）；没有视口或换算失败时为空，此时不发。
+    // 取当前视口镜头（已换成魔兽字段）；没有视口、新镜头的帧还没画完或换算失败时为空，此时不发，稍后补发。
     using CameraSource = std::function<std::optional<Services::WarVKLiveLinkCamera>()>;
     enum class State { Waiting, Linked, Ended };
 
@@ -35,7 +36,7 @@ public:
 
     // 地图 WarVK 设置可能变了（导入表变化时调用）；与上次发出的相同则不发。
     void SettingsChanged();
-    // 视口镜头变了；客户端只留最新的一份，拖动时不堆积。
+    // 视口镜头变了；客户端只留最新的一份，拖动时不堆积。镜头刚提交、帧还没画完时取不到，每 50 毫秒补取一次，最多 2 秒。
     void CameraChanged();
     // 测试游戏已退出：断开并停止等待。
     void GameEnded();
@@ -48,6 +49,7 @@ public:
     // 游戏最近回传的实际镜头与矩阵（W1 验收时用来定换算公式）。
     [[nodiscard]] const std::optional<Services::WarVKLiveLinkCameraState>& GameCamera() const noexcept { return gameCamera_; }
     // 最近一次交给客户端发出的视口镜头（换算后的魔兽字段），与 GameCamera 对照。
+    // 客户端会合并还没写出的镜头，管道上实际写出的是其中最后一个。
     [[nodiscard]] const std::optional<Services::WarVKLiveLinkCamera>& SentCamera() const noexcept { return sentCamera_; }
 
 signals:
@@ -60,6 +62,7 @@ private:
     void Drain();
     void Handle(const Services::WarVKLiveLinkEvent& event);
     void SendSettings(bool full);
+    void RequestCamera();
     void SendCamera();
 
     SettingsSource settings_;
@@ -73,6 +76,8 @@ private:
     std::optional<Services::WarVKLiveLinkCameraState> gameCamera_;
     std::optional<Services::WarVKLiveLinkCamera> sentCamera_;
     std::set<std::string> reportedClamps_; // 每个被夹的镜头字段一局只报一次
+    QTimer cameraRetry_;
+    int cameraRetries_ = 0;
 };
 
 } // namespace War3Map::QtApp

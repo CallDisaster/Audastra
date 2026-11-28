@@ -7,10 +7,19 @@ namespace Services = War3Map::Services;
 
 namespace {
 QString Text(const std::string& text) { return QString::fromStdString(text); }
+// 视口提交新镜头后要等这一帧画完才能换算：每 50 毫秒补取一次，最多 40 次（2 秒）。
+constexpr int kCameraRetryMilliseconds = 50;
+constexpr int kCameraRetries = 40;
 } // namespace
 
 WarVKLiveLinkController::WarVKLiveLinkController(SettingsSource settings, CameraSource camera, std::size_t omittedObjects)
-    : settings_(std::move(settings)), camera_(std::move(camera)), omittedObjects_(omittedObjects) {}
+    : settings_(std::move(settings)), camera_(std::move(camera)), omittedObjects_(omittedObjects) {
+    cameraRetry_.setSingleShot(true);
+    cameraRetry_.setInterval(kCameraRetryMilliseconds);
+    connect(&cameraRetry_, &QTimer::timeout, this, [this] {
+        if (state_ == State::Linked) SendCamera();
+    });
+}
 
 Result<std::unique_ptr<WarVKLiveLinkController>> WarVKLiveLinkController::Start(std::wstring pipeName, SettingsSource settings,
     CameraSource camera, std::size_t omittedObjects) {
@@ -51,7 +60,7 @@ void WarVKLiveLinkController::SettingsChanged() {
 }
 
 void WarVKLiveLinkController::CameraChanged() {
-    if (state_ == State::Linked) SendCamera();
+    if (state_ == State::Linked) RequestCamera();
 }
 
 void WarVKLiveLinkController::GameEnded() {
@@ -60,6 +69,7 @@ void WarVKLiveLinkController::GameEnded() {
     client_->Stop();
     Drain();
     state_ = State::Ended;
+    cameraRetry_.stop();
     endReason_ = tr("测试游戏已退出。");
     // 勾了联动但整局都没连上：游戏里没有启用 WarVK 联动，或版本不支持。副本没建的点光这一局也就没有建。
     if (!everLinked)
@@ -83,14 +93,14 @@ void WarVKLiveLinkController::Handle(const Services::WarVKLiveLinkEvent& event) 
         state_ = State::Linked;
         sent_ = {};
         SendSettings(true);
-        SendCamera();
+        RequestCamera();
         emit StatusChanged(StatusText());
         return;
     case Kind::Epoch:
         // 游戏里重进了地图：此前发过的都作废，整份重发。
         sent_ = {};
         SendSettings(true);
-        SendCamera();
+        RequestCamera();
         return;
     case Kind::Ack:
         // 序号对不上的是旧地图代数的迟到回执，已整份重发，不再报告。
@@ -113,6 +123,7 @@ void WarVKLiveLinkController::Handle(const Services::WarVKLiveLinkEvent& event) 
     case Kind::Disconnected:
         if (state_ == State::Ended) return;
         state_ = State::Ended;
+        cameraRetry_.stop();
         endReason_ = Text(event.message);
         emit StatusChanged(StatusText());
         return;
@@ -136,14 +147,26 @@ void WarVKLiveLinkController::SendSettings(bool full) {
     }
     sent_ = *current.value;
     // 复原也撤掉了联动设过的镜头，重发当前视口。
-    if (update.reset) SendCamera();
+    if (update.reset) RequestCamera();
+}
+
+void WarVKLiveLinkController::RequestCamera() {
+    cameraRetries_ = kCameraRetries;
+    SendCamera();
 }
 
 void WarVKLiveLinkController::SendCamera() {
     if (!client_ || !camera_) return;
     if (const auto camera = camera_()) {
+        cameraRetry_.stop();
         client_->PostCamera(*camera);
         sentCamera_ = *camera;
+        return;
+    }
+    // 取不到（多半是新镜头的帧还没画完）：稍后补取。拖动时计时器在跑就不重置，拖动中照样每 50 毫秒发出最新的一份。
+    if (state_ == State::Linked && cameraRetries_ > 0 && !cameraRetry_.isActive()) {
+        --cameraRetries_;
+        cameraRetry_.start();
     }
 }
 

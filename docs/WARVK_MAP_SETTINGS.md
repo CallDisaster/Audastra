@@ -67,5 +67,5 @@ WarVK 的日夜循环会每帧覆盖地图给的太阳：天体运行开着时�
   - `celestial_motion`、`time_color_grading` 取 `default`、`on` 或 `off`，`default` 表示不设置。
   - 一次调用记一条撤销。
 - `map_warvk_far_doodad_set` 标记或取消单个装饰物类型；已有 16 个时，标记第 17 个会被拒绝。
-- `map_test_result` 的 `warvk_live_link` 给出联动状态、副本没建的点光数（`omitted_objects`）编辑器最近发出的视口镜头（`sent_camera`）和游戏回传的实际镜头（`game_camera`，含 view/projection 矩阵）。
+- `map_test_result` 的 `warvk_live_link` 给出联动状态、副本没建的点光数（`omitted_objects`）、编辑器交给客户端发出的最后一个视口镜头（`sent_camera`）和游戏回传的实际镜头（`game_camera`，含 view/projection 矩阵）。
 - `map_test_prepare_warvk_link` 只准备、不启动：用当前编辑内容生成联动测试副本（JASS 地图），编辑器开始等游戏连接，10 分钟内没连上就放弃。返回副本路径与 SHA-256、交给游戏的三个环境变量（`WARVK_LIVELINK`、`WARVK_LIVELINK_PEER`、`WARVK_LIVELINK_PIPE`）、副本没建的点光数，以及 `needs_launcher`：这张图正常测试时是否要由编辑器的启动器装入自带 Lua、扩展运行库、外部依赖或旧平台插件（清单在 `launcher_needs`）。游戏由调用方带着这三个变量在别处启动；副本在联动结束或下一次测试开始时清理。

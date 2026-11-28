@@ -47,10 +47,14 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     bool readable = true;
     War3Map::Services::WarVKLiveLinkCamera viewport;
     viewport.targetDistance = 2400;
+    int framePending = 0; // 视口新镜头的帧还没画完的次数：这几次取不到镜头
     auto started = WarVKLiveLinkController::Start(pairing.value->pipeName, [&]() -> War3Map::Result<MapState> {
         if (!readable) return War3Map::Result<MapState>::Failure("Test", "TEST_SETTINGS_UNREADABLE", "读不出");
         return War3Map::Result<MapState>::Success({settings, lights});
-    }, [&] { return std::optional<War3Map::Services::WarVKLiveLinkCamera>(viewport); });
+    }, [&]() -> std::optional<War3Map::Services::WarVKLiveLinkCamera> {
+        if (framePending > 0) { --framePending; return std::nullopt; }
+        return viewport;
+    });
     QVERIFY(started.Succeeded());
     auto& link = **started.value;
     QSignalSpy status(&link, &WarVKLiveLinkController::StatusChanged);
@@ -104,6 +108,17 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     QTRY_VERIFY(link.GameCamera().has_value());
     QCOMPARE(link.GameCamera()->targetZ, 64.0);
     QCOMPARE(problems.size(), 2);
+
+    // 镜头刚提交时帧还没画完、取不到：稍后补发，不丢这次改动。
+    viewport.targetDistance = 1650;
+    framePending = 3;
+    link.CameraChanged();
+    QTRY_VERIFY(!server.Quiet(std::chrono::milliseconds(0)));
+    camera = server.Read();
+    QVERIFY(camera["type"] == "camera" && camera["targetDistance"] == 1650.0);
+    QCOMPARE(framePending, 0);
+    QVERIFY(link.SentCamera() && link.SentCamera()->targetDistance == 1650.0);
+    server.Write(Json{{"type", "ack"}, {"seq", camera["seq"]}, {"mapEpoch", 1}, {"results", Json::array({Json{{"ok", true}}})}});
 
     // 没变就不发；只改了一条就只发这一条。
     link.SettingsChanged();
