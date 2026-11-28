@@ -1,6 +1,7 @@
 qt_add_library(War3MapQtModuleMapSettings STATIC
     MapSettingsModule.cpp MapSettingsLayout.cpp MapPlayerEnumDelegate.cpp MapSettingsModule.h MapPlayerEnumDelegate.h
-    MapTechPage.cpp MapTechPage.h MapRandomTableDialogs.cpp MapRandomTableDialogs.h MapWarVKPage.cpp MapWarVKPage.h)
+    MapTechPage.cpp MapTechPage.h MapRandomTableDialogs.cpp MapRandomTableDialogs.h MapWarVKPage.cpp MapWarVKPage.h
+    WarVKPointLightTable.cpp WarVKPointLightTable.h)
 add_library(War3MapEditor::QtModuleMapSettings ALIAS War3MapQtModuleMapSettings)
 target_include_directories(War3MapQtModuleMapSettings PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(War3MapQtModuleMapSettings PUBLIC

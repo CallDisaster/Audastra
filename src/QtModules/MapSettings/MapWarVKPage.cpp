@@ -3,9 +3,7 @@
 #include "Icons/IconProvider.h"
 #include "ObjectNames.h"
 #include "ProjectObjectCatalog.h"
-
-#include "War3MapCore/MapData/MapDataEditSession.h"
-#include "War3MapCore/MapData/TerrainEditing.h"
+#include "WarVKPointLightTable.h"
 
 #include <QCheckBox>
 #include <QColorDialog>
@@ -14,7 +12,6 @@
 #include <QIcon>
 #include <QPixmap>
 #include <QFormLayout>
-#include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -23,13 +20,11 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
-#include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <cmath>
-#include <set>
 
 namespace War3Map::Modules {
 namespace {
@@ -37,10 +32,6 @@ using MapData::WarVKInitTiming;
 constexpr double kDefaultDistance = 300000, kDefaultNearClip = 4;
 constexpr double kDefaultAzimuth = 0, kDefaultElevation = 45;
 constexpr double kDefaultCloudTop = 1000, kDefaultCloudCover = 0.9;
-// 新点光放在地图中心、地面以上 300。
-constexpr double kDefaultPointLightHeight = 300;
-// 点光表的列：X、Y、Z、半径、颜色、强度。
-constexpr int kPointLightColumns = 6, kPointLightColorColumn = 4;
 
 // 数值框只显示有限位小数：显示值没被改动时沿用设置里的原值，避免改别的项时顺带把 Agent 写的精确值截短。
 double Kept(double current, const QDoubleSpinBox* box) {
@@ -211,29 +202,10 @@ MapWarVKPage::MapWarVKPage(QtProject::EditorProject& project, QObject* context, 
     farLayout->addLayout(farButtons);
     caption(tr("远景装饰物"), QStringLiteral("doodad.far"), farBox);
 
-    // 点光：一行一盏，数值格直接改，颜色格双击选色；每次改动是一条撤销记录。
-    auto* lightsBox = new QWidget(this);
-    auto* lightsLayout = new QVBoxLayout(lightsBox);
-    lightsLayout->setContentsMargins(0, 0, 0, 0);
-    pointLights_ = new QTableWidget(0, kPointLightColumns, lightsBox);
-    pointLights_->setObjectName(QStringLiteral("mapWarVKPointLights"));
-    pointLights_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    pointLights_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-    pointLights_->setMinimumHeight(140);
-    lightsLayout->addWidget(pointLights_);
-    auto* lightButtons = new QHBoxLayout;
-    pointLightCount_ = new QLabel(lightsBox);
-    pointLightCount_->setObjectName(QStringLiteral("mapWarVKPointLightCount"));
-    lightButtons->addWidget(pointLightCount_);
-    lightButtons->addStretch();
-    addPointLight_ = new QPushButton(tr("添加点光"), lightsBox);
-    addPointLight_->setObjectName(QStringLiteral("mapWarVKAddPointLight"));
-    lightButtons->addWidget(addPointLight_);
-    removePointLight_ = new QPushButton(tr("删除点光"), lightsBox);
-    removePointLight_->setObjectName(QStringLiteral("mapWarVKRemovePointLight"));
-    lightButtons->addWidget(removePointLight_);
-    lightsLayout->addLayout(lightButtons);
-    caption(tr("点光"), QStringLiteral("light.point"), lightsBox);
+    // 点光：与世界页“点光”面板同一张表（显示离地高度）；每次改动是一条撤销记录。
+    pointLights_ = new WarVKPointLightTable(project_,
+        [this](MapData::WarVKMapSettings next, const QString& label) { Commit(std::move(next), label); }, this);
+    caption(tr("点光"), QStringLiteral("light.point"), pointLights_);
 
     problem_ = new QLabel(this);
     problem_->setObjectName(QStringLiteral("mapWarVKProblem"));
@@ -278,54 +250,6 @@ MapWarVKPage::MapWarVKPage(QtProject::EditorProject& project, QObject* context, 
             if (std::erase(next.farDoodadTypes, code)) ++removed;
         }
         if (removed) Commit(std::move(next), tr("取消 %1 个远景装饰物").arg(removed));
-    });
-    connect(pointLights_, &QTableWidget::cellChanged, this, [this](int row, int column) {
-        if (row < 0 || row >= static_cast<int>(current_.pointLights.size()) || column == kPointLightColorColumn) return;
-        auto next = current_;
-        auto& light = next.pointLights[static_cast<std::size_t>(row)];
-        double* fields[kPointLightColumns]{&light.x, &light.y, &light.z, &light.radius, nullptr, &light.intensity};
-        *fields[column] = pointLights_->item(row, column)->data(Qt::EditRole).toDouble();
-        Commit(std::move(next), tr("修改点光 %1").arg(light.id));
-    });
-    connect(pointLights_, &QTableWidget::cellDoubleClicked, this, [this](int row, int column) {
-        if (row < 0 || row >= static_cast<int>(current_.pointLights.size()) || column != kPointLightColorColumn) return;
-        const auto& old = current_.pointLights[static_cast<std::size_t>(row)];
-        const auto chosen = QColorDialog::getColor(QColor::fromRgbF(static_cast<float>(old.red), static_cast<float>(old.green),
-            static_cast<float>(old.blue)), this, tr("点光颜色"));
-        if (!chosen.isValid()) return;
-        auto next = current_;
-        auto& light = next.pointLights[static_cast<std::size_t>(row)];
-        light.red = chosen.redF(); light.green = chosen.greenF(); light.blue = chosen.blueF();
-        Commit(std::move(next), tr("修改点光 %1 的颜色").arg(light.id));
-    });
-    connect(pointLights_, &QTableWidget::itemSelectionChanged, this, [this] {
-        removePointLight_->setEnabled(pointLights_->selectionModel()->hasSelection());
-    });
-    connect(addPointLight_, &QPushButton::clicked, this, [this] {
-        auto next = current_;
-        MapData::WarVKPointLight light;
-        light.id = MapData::NextWarVKPointLightId(current_);
-        light.z = kDefaultPointLightHeight;
-        if (const auto ground = project_.QueryWarVKMapGround(); ground.Succeeded() && ground.value) {
-            light.x = (ground.value->west + ground.value->east) / 2;
-            light.y = (ground.value->south + ground.value->north) / 2;
-            const auto* edits = project_.MapEdits();
-            const auto terrain = edits ? edits->Terrain() : nullptr;
-            const auto height = terrain ? MapData::SampleGroundHeight(*terrain, light.x, light.y) : std::nullopt;
-            light.z = (height ? *height : ground.value->lowest) + kDefaultPointLightHeight;
-        }
-        next.pointLights.push_back(light);
-        Commit(std::move(next), tr("添加点光 %1").arg(light.id));
-    });
-    connect(removePointLight_, &QPushButton::clicked, this, [this] {
-        std::set<std::uint64_t> ids;
-        for (const auto& index : pointLights_->selectionModel()->selectedRows())
-            if (index.row() < static_cast<int>(current_.pointLights.size()))
-                ids.insert(current_.pointLights[static_cast<std::size_t>(index.row())].id);
-        if (ids.empty()) return;
-        auto next = current_;
-        std::erase_if(next.pointLights, [&ids](const MapData::WarVKPointLight& light) { return ids.contains(light.id); });
-        Commit(std::move(next), tr("删除 %n 盏点光", nullptr, static_cast<int>(ids.size())));
     });
     // 待保存导入被其他入口改动（资源页替换、物编勾选在草稿期间提交）时重新读取。
     connect(&project_, &QtProject::EditorProject::ImportsChanged, this, &MapWarVKPage::Fill);
@@ -373,8 +297,9 @@ void MapWarVKPage::Fill() {
     const bool ok = read.Succeeded() && read.value;
     for (QWidget* widget : std::initializer_list<QWidget*>{limits_, distance_, near_, timing_, sky_, sunDirection_, azimuth_,
              elevation_, sunColor_, sunColorButton_, intensity_, celestial_, grading_, cloudSea_, cloudTop_, cloudCover_, far_,
-             removeFar_, pointLights_, addPointLight_, removePointLight_})
+             removeFar_})
         widget->setEnabled(ok);
+    pointLights_->SetAvailable(ok);
     problem_->setVisible(!ok);
     if (!ok) {
         problem_->setText(read.diagnostics.empty() ? tr("无法读取 WarVK 设置。")
@@ -469,37 +394,7 @@ void MapWarVKPage::Fill() {
     }
     farCount_->setText(QStringLiteral("%1 / %2").arg(current_.farDoodadTypes.size()).arg(MapData::kWarVKMaxFarDoodadTypes));
     removeFar_->setEnabled(false);
-
-    {
-        const QSignalBlocker lightsBlocker(pointLights_);
-        pointLights_->setHorizontalHeaderLabels(raw_
-            ? QStringList{QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("z"), QStringLiteral("radius"),
-                QStringLiteral("rgb"), QStringLiteral("intensity")}
-            : QStringList{tr("X"), tr("Y"), tr("Z"), tr("半径"), tr("颜色"), tr("强度")});
-        pointLights_->setRowCount(static_cast<int>(current_.pointLights.size()));
-        for (int row = 0; row < pointLights_->rowCount(); ++row) {
-            const auto& light = current_.pointLights[static_cast<std::size_t>(row)];
-            pointLights_->setVerticalHeaderItem(row, new QTableWidgetItem(raw_ ? QString::number(light.id)
-                : tr("点光 %1").arg(light.id)));
-            const double values[kPointLightColumns]{light.x, light.y, light.z, light.radius, 0, light.intensity};
-            for (int column = 0; column < kPointLightColumns; ++column) {
-                auto* item = new QTableWidgetItem;
-                if (column == kPointLightColorColumn) {
-                    const auto color = QColor::fromRgbF(static_cast<float>(light.red), static_cast<float>(light.green),
-                        static_cast<float>(light.blue));
-                    item->setFlags(item->flags() & ~Qt::ItemIsEditable);
-                    item->setData(Qt::DecorationRole, color);
-                    item->setText(color.name());
-                } else {
-                    item->setData(Qt::EditRole, values[column]);
-                }
-                pointLights_->setItem(row, column, item);
-            }
-        }
-    }
-    pointLightCount_->setText(QStringLiteral("%1 / %2").arg(current_.pointLights.size()).arg(MapData::kWarVKMaxPointLights));
-    addPointLight_->setEnabled(current_.pointLights.size() < MapData::kWarVKMaxPointLights);
-    removePointLight_->setEnabled(false);
+    pointLights_->Show(current_, raw_);
 }
 
 void MapWarVKPage::Commit(MapData::WarVKMapSettings next, const QString& label) {

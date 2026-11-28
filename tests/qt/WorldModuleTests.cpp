@@ -861,6 +861,7 @@ private slots:
     void TerrainTextureSlotCliffAppendRejectsStale_data();
     void TerrainTextureSlotCliffAppendRejectsStale();
     void SurfaceMaterialPanelEditsTableInPlaceWithAssetUndo();
+    void PointLightPanelKeepsHeightAboveGround();
     void TerrainTextureSlotWorkerRejectsStale_data();
     void TerrainTextureSlotWorkerRejectsStale();
     void TerrainTextureSlotWorkerSurvivesModuleDestruction();
@@ -5687,6 +5688,7 @@ void WorldModuleTests::ShadowRelationMemoTracksAttachGenerationsAndSessionIdenti
 #include "TerrainBlockWorldCases.h"
 #include "WorldTerrainModelReloadCases.h"
 #include "WorldSurfaceMaterialPanelCases.h"
+#include "WorldPointLightCases.h"
 
 int main(int argc, char** argv) {
     if (qEnvironmentVariable("FORGE_H1_CAPTURE_DIR").isEmpty()) qputenv("QT_QPA_PLATFORM", "offscreen");

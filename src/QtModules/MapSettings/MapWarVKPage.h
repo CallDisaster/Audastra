@@ -10,10 +10,10 @@ class QDoubleSpinBox;
 class QLabel;
 class QListWidget;
 class QPushButton;
-class QTableWidget;
 namespace War3Map::QtProject { class EditorProject; }
 
 namespace War3Map::Modules {
+class WarVKPointLightTable;
 // 地图设置“WarVK”页：镜头限制（镜头远距上限、近裁剪）、指令执行时机、天空模型、太阳方向与颜色、昼夜光照开关、云海、远景装饰物类型和点光。
 // 每次改动经工程共用的 WarVK 设置命令提交，是地图设置撤销栈上的一条记录；物编装饰物的“远景”勾选改的是同一设置。
 class MapWarVKPage final : public QWidget {
@@ -56,10 +56,7 @@ private:
     QListWidget* far_ = nullptr;
     QLabel* farCount_ = nullptr;
     QPushButton* removeFar_ = nullptr;
-    QTableWidget* pointLights_ = nullptr;
-    QLabel* pointLightCount_ = nullptr;
-    QPushButton* addPointLight_ = nullptr;
-    QPushButton* removePointLight_ = nullptr;
+    WarVKPointLightTable* pointLights_ = nullptr;
     QLabel* problem_ = nullptr;
 };
 } // namespace War3Map::Modules

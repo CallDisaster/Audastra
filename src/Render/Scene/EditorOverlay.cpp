@@ -18,9 +18,29 @@ void Line(OverlayLines& lines, const std::array<float, 3>& from, const std::arra
     lines.push_back({{from[0], from[1], from[2]}, {to[0], to[1], to[2]}, {color[0], color[1], color[2]}});
 }
 
-float Ground(const MapData::TerrainGridSnapshot* terrain, double x, double y) {
-    if (!terrain) return 0;
-    return SampleTerrainHeight(*terrain, x, y).value_or(0.0f);
+float Ground(const MapData::TerrainGridSnapshot* terrain, double x, double y, float outside = 0.0f) {
+    if (!terrain) return outside;
+    return SampleTerrainHeight(*terrain, x, y).value_or(outside);
+}
+
+// 贴地圆：采不到地面的点取 outside。
+void Circle(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
+    double centerX, double centerY, double radius, const OverlayColor& color, float lift, float outside) {
+    if (!std::isfinite(centerX) || !std::isfinite(centerY) || !std::isfinite(radius) || !(radius > 0)
+        || std::abs(centerX) + radius > kMaximumCoordinate || std::abs(centerY) + radius > kMaximumCoordinate) return;
+    const double circumference = 2.0 * 3.14159265358979323846 * radius;
+    const int segments = std::clamp(static_cast<int>(std::ceil(circumference / 32.0)), 24, 512);
+    const auto at = [&](int step) {
+        const double angle = 2.0 * 3.14159265358979323846 * step / segments;
+        const double x = centerX + std::cos(angle) * radius, y = centerY + std::sin(angle) * radius;
+        return std::array<float, 3>{static_cast<float>(x), static_cast<float>(y), Ground(terrain, x, y, outside) + lift};
+    };
+    auto previous = at(0);
+    for (int step = 1; step <= segments; ++step) {
+        const auto point = at(step);
+        Line(lines, previous, point, color);
+        previous = point;
+    }
 }
 
 } // namespace
@@ -55,21 +75,7 @@ void AppendGroundRectangle(OverlayLines& lines, const MapData::TerrainGridSnapsh
 
 void AppendGroundCircle(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
     double centerX, double centerY, double radius, const OverlayColor& color, float lift) {
-    if (!std::isfinite(centerX) || !std::isfinite(centerY) || !std::isfinite(radius) || !(radius > 0)
-        || std::abs(centerX) + radius > kMaximumCoordinate || std::abs(centerY) + radius > kMaximumCoordinate) return;
-    const double circumference = 2.0 * 3.14159265358979323846 * radius;
-    const int segments = std::clamp(static_cast<int>(std::ceil(circumference / 32.0)), 24, 512);
-    const auto at = [&](int step) {
-        const double angle = 2.0 * 3.14159265358979323846 * step / segments;
-        const double x = centerX + std::cos(angle) * radius, y = centerY + std::sin(angle) * radius;
-        return std::array<float, 3>{static_cast<float>(x), static_cast<float>(y), Ground(terrain, x, y) + lift};
-    };
-    auto previous = at(0);
-    for (int step = 1; step <= segments; ++step) {
-        const auto point = at(step);
-        Line(lines, previous, point, color);
-        previous = point;
-    }
+    Circle(lines, terrain, centerX, centerY, radius, color, lift, 0.0f);
 }
 
 void AppendCameraMarker(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
@@ -112,6 +118,29 @@ void AppendCameraMarker(OverlayLines& lines, const MapData::TerrainGridSnapshot*
 
 OverlayColor RegionOverlayColor(const MapData::RegionRecord& region) {
     return {region.colorBgra[2] / 255.0f, region.colorBgra[1] / 255.0f, region.colorBgra[0] / 255.0f};
+}
+
+void AppendPointLightMarker(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
+    double x, double y, double z, double radius, const OverlayColor& color) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
+    const auto px = static_cast<float>(x), py = static_cast<float>(y), pz = static_cast<float>(z);
+    constexpr float arm = 24.0f;
+    Line(lines, {px - arm, py, pz}, {px + arm, py, pz}, color);
+    Line(lines, {px, py - arm, pz}, {px, py + arm, pz}, color);
+    Line(lines, {px, py, pz - arm}, {px, py, pz + arm}, color);
+    const auto ground = terrain ? SampleTerrainHeight(*terrain, x, y) : std::nullopt;
+    if (!ground) return;
+    Line(lines, {px, py, *ground}, {px, py, pz}, color);
+    Circle(lines, terrain, x, y, radius, color, 4.0f, *ground);
+}
+
+OverlayColor PointLightOverlayColor(double red, double green, double blue) {
+    const auto channel = [](double value) { return std::isfinite(value) ? std::clamp(value, 0.0, 1.0) : 0.0; };
+    const double r = channel(red), g = channel(green), b = channel(blue);
+    const double brightest = std::max({r, g, b});
+    if (!(brightest > 0)) return {1.0f, 1.0f, 1.0f};
+    const auto lifted = [brightest](double value) { return static_cast<float>(0.2 + 0.8 * value / brightest); };
+    return {lifted(r), lifted(g), lifted(b)};
 }
 
 } // namespace War3Map::Render

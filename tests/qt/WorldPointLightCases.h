@@ -1,0 +1,130 @@
+#pragma once
+
+// 世界页点光面板：视口单击添加/移动，存绝对 z、表里显示离地高度，移动时保持离地高度；
+// 改动是地图设置撤销栈上的一步，焦点在面板里时世界页撤销作用于它；只改 WarVK 设置不重读地形。
+// 在 WorldModuleTests.cpp 末尾包含。
+#include "WarVKPointLightTable.h"
+#include "WorldPointLightPanel.h"
+
+#include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/Render/EditorOverlay.h"
+
+#include <QTableWidget>
+
+namespace {
+template <typename Point>
+bool SamePoint(const Point& point, std::array<float, 3> expected) {
+    return std::abs(point[0] - expected[0]) < 1e-3f && std::abs(point[1] - expected[1]) < 1e-3f
+        && std::abs(point[2] - expected[2]) < 1e-3f;
+}
+bool SameColor(const Render::OverlayColor& color, Render::OverlayColor expected) {
+    return std::abs(color[0] - expected[0]) < 1e-5f && std::abs(color[1] - expected[1]) < 1e-5f
+        && std::abs(color[2] - expected[2]) < 1e-5f;
+}
+} // namespace
+
+void WorldModuleTests::PointLightPanelKeepsHeightAboveGround() {
+    if (!War3Map::WarVKFeaturesShown()) QSKIP("WarVK 入口隐藏的构建没有点光面板");
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    // 5×5 顶点，地面随 x 每格（128）升 100：x=0 处 100，x=256 处 300。
+    auto grid = FlatGrid(5, 5);
+    grid->header.mainTileset = 'A'; grid->header.groundTilesets = {"Ldrt"}; grid->header.cliffTilesets = {"Cldi"};
+    for (std::size_t i = 0; i < grid->vertices.size(); ++i)
+        grid->vertices[i].groundHeightRaw = static_cast<std::uint16_t>(8192 + 400 * (i % 5));
+    const auto terrain = MapData::SerializeMapTerrain(*grid); QVERIFY(terrain.Succeeded());
+    const auto shown = MapData::ParseMapTerrain(*terrain.value); QVERIFY(shown.Succeeded());
+    const auto display = shown.value->Snapshot(); QVERIFY(display);
+    const std::vector<MapArchiveMember> members{{"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes},
+        {"war3map.w3e", *terrain.value}};
+    const auto mapPath = directory.filePath(QStringLiteral("point-lights.w3x"));
+    QVERIFY(WriteVerifiedArchive(mapPath.toStdWString(), members).Succeeded());
+    auto archive = MapArchiveSession::Open(mapPath.toStdWString()); QVERIFY(archive.Succeeded());
+    QtProject::EditorProject project;
+    project.sourceArchivePath_ = mapPath.toStdWString();
+    project.archiveSession_ = std::make_unique<MapArchiveSession>(std::move(*archive.value));
+    project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromArchive(*project.archiveSession_));
+    project.mapEdits_ = std::make_unique<MapData::MapDataEditSession>(*project.mapDocument_);
+    QVERIFY(project.mapEdits_->AttachTerrain(*terrain.value).Succeeded());
+    project.ResetEditTracking(); QVERIFY(project.editTrackingReady_);
+    auto* settingsUndo = project.mapSettingsUndoStack_; QVERIFY(settingsUndo);
+
+    BackendState state; activeBackend = &state;
+    WorldModule module(project, &backend); auto* page = module.Widget(); state.viewport = module.Viewport();
+    page->resize(1280, 800); page->show();
+    auto* viewport = module.Viewport();
+    auto* dock = page->findChild<QDockWidget*>(QStringLiteral("worldPointLightDock"));
+    auto* panel = page->findChild<WorldPointLightPanel*>(QStringLiteral("worldPointLightPanel"));
+    auto* add = page->findChild<QPushButton*>(QStringLiteral("worldPointLightAdd"));
+    auto* move = page->findChild<QPushButton*>(QStringLiteral("worldPointLightMove"));
+    QVERIFY(dock && panel && add && move);
+    auto* table = panel->findChild<QTableWidget*>(QStringLiteral("mapWarVKPointLights")); QVERIFY(table);
+    QTRY_VERIFY(viewport->VertexCount() > 0);
+    const auto terrainSubmits = state.terrainSubmits;
+    const auto lights = [&] { return panel->Settings().pointLights; };
+
+    // 在视口添加：单击一次即结束放置；新灯离地 300（绝对 z = 100 + 300），选中，焦点在表里时撤销作用于它。
+    QVERIFY(!move->isEnabled());
+    add->click();
+    QVERIFY(add->isChecked() && viewport->Placing());
+    emit viewport->PlaceRequested(0, 64, false);
+    QVERIFY(!add->isChecked() && !viewport->Placing());
+    QTRY_COMPARE(lights().size(), std::size_t{1});
+    QCOMPARE(lights().front().x, 0.0);
+    QCOMPARE(lights().front().z, 400.0);
+    QCOMPARE(table->item(0, 2)->data(Qt::EditRole).toDouble(), 300.0);
+    QCOMPARE(panel->Table()->SelectedIds(), std::vector<std::uint64_t>{lights().front().id});
+    QCOMPARE(settingsUndo->count(), 1);
+    QCOMPARE(module.UndoStack(), settingsUndo);
+
+    // 标记：灯处十字、灯到地面（100）的竖线、贴地半径圈；圈上落在地形外的点取灯下地面高度，不落到 z=0。
+    const Render::OverlayColor picked{0, 1, 0};
+    Render::OverlayLines lines;
+    panel->AppendOverlay(lines, display.get(), picked);
+    QVERIFY(lines.size() > 24);
+    QVERIFY(std::all_of(lines.begin(), lines.end(), [&](const auto& line) { return SameColor({line.color[0], line.color[1], line.color[2]}, picked); }));
+    QVERIFY(std::any_of(lines.begin(), lines.end(), [](const auto& line) { return SamePoint(line.from, {0, 64, 100}) && SamePoint(line.to, {0, 64, 400}); }));
+    QVERIFY(std::any_of(lines.begin(), lines.end(), [](const auto& line) { return SamePoint(line.from, {600, 64, 104}); }));
+    Render::OverlayLines outside;
+    Render::AppendPointLightMarker(outside, display.get(), 5000, 5000, 300, 600, picked);
+    QCOMPARE(outside.size(), std::size_t{3});
+    // 暗灯、黑灯也看得见：只取色相，亮度提满并掺白。
+    QVERIFY(SameColor(Render::PointLightOverlayColor(0.1, 0, 0), {1.0f, 0.2f, 0.2f}));
+    QVERIFY(SameColor(Render::PointLightOverlayColor(0, 0, 0), {1.0f, 1.0f, 1.0f}));
+    QVERIFY(SameColor(Render::PointLightOverlayColor(0.25, 0.25, 0.25), {1.0f, 1.0f, 1.0f}));
+
+    // 移到单击处：保持离地 300，x=256 处地面 300 → z 600。
+    QVERIFY(move->isEnabled());
+    move->click();
+    QVERIFY(move->isChecked() && viewport->Placing());
+    emit viewport->PlaceRequested(256, 64, false);
+    QTRY_COMPARE(lights().front().x, 256.0);
+    QCOMPARE(lights().front().z, 600.0);
+    QCOMPARE(lights().size(), std::size_t{1});
+
+    // 表里改离地高度与 X：改 X 时保持离地高度。
+    table->item(0, 2)->setData(Qt::EditRole, 50.0);
+    QTRY_COMPARE(lights().front().z, 350.0);
+    table->item(0, 0)->setData(Qt::EditRole, 0.0);
+    QTRY_COMPARE(lights().front().x, 0.0);
+    QCOMPARE(lights().front().z, 150.0);
+    QCOMPARE(table->item(0, 2)->data(Qt::EditRole).toDouble(), 50.0);
+
+    // 撤销走地图设置撤销栈（与地图设置 WarVK 页同一份设置）。
+    QCOMPARE(settingsUndo->count(), 4);
+    settingsUndo->undo();
+    QTRY_COMPARE(lights().front().x, 256.0);
+    QCOMPARE(lights().front().z, 350.0);
+
+    // Esc 退出放置，不改动；焦点离开面板后世界页撤销回到地图数据栈。
+    add->click();
+    QVERIFY(viewport->Placing());
+    QTest::keyClick(viewport, Qt::Key_Escape);
+    QVERIFY(!add->isChecked() && !viewport->Placing());
+    QCOMPARE(lights().size(), std::size_t{1});
+    viewport->setFocus();
+    QCOMPARE(module.UndoStack(), project.mapDataUndoStack_);
+
+    // 只改了 WarVK 设置：不重读地形。
+    QTest::qWait(100);
+    QCOMPARE(state.terrainSubmits, terrainSubmits);
+}

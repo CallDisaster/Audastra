@@ -7,6 +7,7 @@ qt_add_library(War3MapQtModuleWorld STATIC WorldModule.cpp WorldModule.h WorldMo
     WorldAuxiliaryEditing.cpp WorldAuxiliaryDialog.cpp WorldAuxiliaryDialog.h
     WorldStartLocations.cpp WorldStartLocations.h
     WorldPanels.cpp WorldToolbarLayout.cpp WorldPanelWidgets.cpp WorldPanelWidgets.h WorldTerrainPanel.cpp WorldTerrainBounds.cpp WorldTerrainResize.cpp WorldTerrainBlockTools.cpp WorldTerrainHeightfield.cpp WorldPlacementImport.cpp WorldPathingBrush.cpp WorldInspector.cpp WorldSurfaceMaterialPanel.cpp WorldSurfaceMaterialPanel.h
+    WorldPointLightPanel.cpp WorldPointLightPanel.h WorldPointLights.cpp
     WorldModelPreview.cpp WorldModelPreview.h
     WorldAnimationPlayer.cpp WorldAnimationPlayer.h WorldPlaybackClock.h WorldAnimationInstances.cpp WorldViewportAnimation.cpp WorldModuleAnimation.cpp WorldModuleInstances.cpp
     WorldAnimationDiagnostics.cpp WorldAnimationDiagnostics.h WorldInstanceTiming.h WorldAnimationPrefetch.cpp
@@ -31,7 +32,8 @@ qt_add_library(War3MapQtModuleWorld STATIC WorldModule.cpp WorldModule.h WorldMo
 add_library(War3MapEditor::QtModuleWorld ALIAS War3MapQtModuleWorld)
 target_include_directories(War3MapQtModuleWorld PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # 摆放面板复用物编的物体目录控件与条目（同一选择器，不另写一套）。
+# 点光面板复用地图设置 WarVK 页的点光表（同一张表，不另写一套）。
 target_link_libraries(War3MapQtModuleWorld PUBLIC War3MapEditor::QtProject War3MapEditor::QtShell War3MapEditor::QtModuleObjects
-    War3MapEditor::RenderSupport Qt6::Widgets)
+    War3MapEditor::QtModuleMapSettings War3MapEditor::RenderSupport Qt6::Widgets)
 target_compile_definitions(War3MapQtModuleWorld PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_options(War3MapQtModuleWorld PRIVATE /W4 /permissive- /utf-8)

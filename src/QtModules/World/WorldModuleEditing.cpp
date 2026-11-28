@@ -27,6 +27,8 @@
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QAction>
+#include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QInputDialog>
@@ -1558,6 +1560,8 @@ void WorldModule::UpdateOverlay() {
         pendingPlacements_.AppendLines(lines, *binding, placementCompletedScene_.get(), placementCompletedFrame_.get(),
             [this](const auto& row) { return worldSelection_.Flags(row).visible; });
     if (scatter_ && CurrentTool() == Tool::Scatter) scatter_->AppendOverlay(lines);
+    if (pointLightPanel_ && pointLightDock_ && pointLightDock_->toggleViewAction()->isChecked())
+        pointLightPanel_->AppendOverlay(lines, terrain, kSelected);
     startLocationOverlaySubmitted_ = viewport_->SetOverlayLines(std::move(lines)) && StartLocationsCurrent();
     UpdateSelectionCircles();
 }

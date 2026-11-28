@@ -22,6 +22,7 @@
 #include "WorldGeosetLimitMarks.h"
 #include "WorldPlacementModels.h"
 #include "WorldPlacementPending.h"
+#include "WorldPointLightPanel.h"
 #include "WorldInstanceTiming.h"
 #include "RenderPluginFailure.h"
 #include "TerrainWaterEditPreparation.h"
@@ -108,7 +109,8 @@ public:
     ~WorldModule() override;
     [[nodiscard]] Shell::ModuleInfo Info() const override;
     [[nodiscard]] QWidget* Widget() override;
-    [[nodiscard]] QUndoStack* UndoStack() override; // 与实例、区域、设置共用地图数据撤销栈
+    // 与实例、区域、设置共用地图数据撤销栈；焦点在点光面板里时是 WarVK 设置所在的地图设置撤销栈。
+    [[nodiscard]] QUndoStack* UndoStack() override;
     void AttachHost(Shell::ModuleHost* host) override { host_ = host; }
     // 材质面板的图片选择用共用资源选择器（与物编、界面编辑、触发器同一份索引）。
     void SetResourcePickerFactory(ObjectResourcePickerFactory factory);
@@ -210,6 +212,12 @@ private:
     static void LogWorldLoadWarnings(const char* what, const std::vector<Diagnostic>& diagnostics);
     [[nodiscard]] std::shared_ptr<const Render::SurfaceMaterialTable> ReadSurfaceMaterials() const;
     void ReloadSurfaceMaterials();
+    // 只改了 WarVK 设置：点光面板自己重读；天空模型变了才重新捕获模型场景，地形不动。
+    void ReloadWarVKSettings();
+    // 点光视口放置（WorldPointLights.cpp）：与摆放、地形块粘贴共用视口摆放模式，单击一次即结束。
+    void StartPointLightPlacing(WorldPointLightPanel::Placement placement);
+    // releaseViewport 为 false 时视口摆放模式已归别的工具，只清本模式的状态。
+    void StopPointLightPlacing(bool releaseViewport);
     [[nodiscard]] bool RefreshEnvironment(); // 已改为完整重新读取时返回 true
     void CaptureAuxiliary(const MapDocument& document);
     // 界面框架（WorldPanels.cpp）：顶栏工具、左侧工具面板（场景目录 / 摆放 / 地形笔刷）、状态栏。
@@ -400,6 +408,9 @@ private:
     QDockWidget* inspectorDock_ = nullptr;
     QDockWidget* materialDock_ = nullptr;             // 仅 WarVK 入口显示时
     WorldSurfaceMaterialPanel* materialPanel_ = nullptr;
+    QDockWidget* pointLightDock_ = nullptr;           // 仅 WarVK 入口显示时
+    WorldPointLightPanel* pointLightPanel_ = nullptr;
+    std::optional<WorldPointLightPanel::Placement> pointLightPlacing_; // 等待单击地面的点光放置
     std::optional<MapData::PlacementId> materialFollowed_; // 材质面板上次跟随的摆放
     ObjectResourcePickerFactory resourcePickerFactory_;
     QJsonObject retainedViewState_;

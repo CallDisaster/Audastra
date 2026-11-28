@@ -645,12 +645,17 @@ void WorldModule::ConnectEditing() {
     connect(viewport_, &WorldViewport::TerrainBlockSelectionCancelled, this, [this] { StopTerrainBlockTool(); UpdateToolState(); });
     connect(viewport_, &WorldViewport::GroundClicked, this, &WorldModule::SelectGround);
     connect(viewport_, &WorldViewport::PlaceRequested, this, [this](double x, double y, bool snap) {
-        if (terrainBlockPasting_) PasteTerrainBlock(x, y); else PlaceAt(x, y, snap);
+        if (pointLightPlacing_) {
+            const auto placement = *pointLightPlacing_;
+            StopPointLightPlacing(true); UpdateToolState();
+            if (pointLightPanel_) pointLightPanel_->PlaceAt(placement, x, y);
+        } else if (terrainBlockPasting_) PasteTerrainBlock(x, y); else PlaceAt(x, y, snap);
     });
     connect(viewport_, &WorldViewport::PlacementHovered, this, &WorldModule::PreviewAt);
     connect(viewport_, &WorldViewport::PlacementHoverLost, this, &WorldModule::HidePreview);
     connect(viewport_, &WorldViewport::PlacingCancelled, this, [this] {
-        if (terrainBlockPasting_) { StopTerrainBlockTool(); UpdateToolState(); } else StopPlacing();
+        if (pointLightPlacing_) { StopPointLightPlacing(false); UpdateToolState(); }
+        else if (terrainBlockPasting_) { StopTerrainBlockTool(); UpdateToolState(); } else StopPlacing();
     });
     connect(viewport_, &WorldViewport::MoveStarted, this, &WorldModule::StartDrag);
     connect(viewport_, &WorldViewport::MoveDragged, this, &WorldModule::DragSelection);
@@ -785,6 +790,9 @@ WorldModule::Tool WorldModule::CurrentTool() const {
 
 void WorldModule::UpdateToolState() {
     if (!selectTool_) return;
+    // 别的工具接管或关掉了视口摆放模式：点光放置随之结束，不再动视口。
+    if (pointLightPlacing_ && (CurrentTool() != Tool::Select || terrainBlockPasting_ || pasting_ || !viewport_ || !viewport_->Placing()))
+        StopPointLightPlacing(false);
     const auto tool = CurrentTool();
     {
         const QSignalBlocker blocker(selectTool_);
@@ -814,6 +822,11 @@ void WorldModule::UpdateToolState() {
 void WorldModule::UpdateToolHint() {
     if (!selectionStatus_ || !toolSubtitle_) return;
     const auto syncDockHeader = qScopeGuard([this] { SyncToolDockTitle(); });
+    if (pointLightPlacing_) {
+        toolSubtitle_->setText(*pointLightPlacing_ == WorldPointLightPanel::Placement::Add
+            ? tr("点光 · 单击地面添加，Esc 取消") : tr("点光 · 单击地面移过去，Esc 取消"));
+        return;
+    }
     if (terrainBlockSelecting_ || terrainBlockPasting_) {
         toolSubtitle_->setText(terrainBlockPasting_ ? tr("地形块粘贴 · 绝对高度") : tr("拖动框选地形 · Ctrl+C / Ctrl+V"));
         return;

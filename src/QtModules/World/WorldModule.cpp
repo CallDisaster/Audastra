@@ -37,6 +37,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QEvent>
+#include <QAction>
+#include <QApplication>
 #include <QCheckBox>
 #include <QElapsedTimer>
 #include <QHBoxLayout>
@@ -274,6 +276,8 @@ WorldModule::WorldModule(QtProject::EditorProject& project, const War3RenderPlug
         // 只动了界面描述、脚本或声音时场景不变，不整体重读（重读会清掉全部地形与模型）。
         using Use = QtProject::EditorProject::ImportUse;
         if (project_.ImportChangeOnly({Use::UiDescription, Use::Script, Use::Sound})) return;
+        // 只改了 WarVK 设置（点光、天空、太阳……）：不重读地形与模型。
+        if (project_.ImportChangeOnly({Use::UiDescription, Use::Script, Use::Sound, Use::WarVKSettings})) { ReloadWarVKSettings(); return; }
         // 只改了材质表：重读表，模型按新材质换变体，地形不动。
         if (project_.ImportChangeOnly({Use::UiDescription, Use::Script, Use::Sound, Use::SurfaceMaterial})) ReloadSurfaceMaterials();
         else Refresh();
@@ -321,7 +325,14 @@ WorldModule::~WorldModule() {
     delete page_.data();
 }
 
-QUndoStack* WorldModule::UndoStack() { return project_.mapDataUndoStack_; }
+QUndoStack* WorldModule::UndoStack() {
+    // 外壳在每次焦点变化时重新取撤销栈：点光面板里撤销的是点光（WarVK 设置在地图设置撤销栈上）。
+    // 应用不在前台时取窗口记住的焦点。
+    QWidget* focus = QApplication::focusWidget();
+    if (!focus && page_) focus = page_->window()->focusWidget();
+    if (pointLightPanel_ && pointLightPanel_->isAncestorOf(focus)) return project_.mapSettingsUndoStack_;
+    return project_.mapDataUndoStack_;
+}
 
 Shell::ModuleInfo WorldModule::Info() const {
     return {"world", tr("世界"), "lucide/map", QKeySequence(Qt::ALT | Qt::Key_9)};
@@ -400,7 +411,17 @@ QWidget* WorldModule::Widget() {
         materialPanel_ = new WorldSurfaceMaterialPanel(project_, worldDockHost_);
         materialPanel_->SetResourcePickerFactory(resourcePickerFactory_);
         materialDock_ = dock("worldMaterialDock", tr("材质"), materialPanel_, Qt::RightDockWidgetArea);
-        worldDockHost_->tabifyDockWidget(inspectorDock_, materialDock_); inspectorDock_->raise();
+        worldDockHost_->tabifyDockWidget(inspectorDock_, materialDock_);
+        // 点光：同一张点光表加视口放置；面板关掉时视口不画点光标记。
+        pointLightPanel_ = new WorldPointLightPanel(project_, worldDockHost_);
+        pointLightDock_ = dock("worldPointLightDock", tr("点光"), pointLightPanel_, Qt::RightDockWidgetArea);
+        worldDockHost_->tabifyDockWidget(inspectorDock_, pointLightDock_); inspectorDock_->raise();
+        connect(pointLightPanel_, &WorldPointLightPanel::OverlayChanged, this, &WorldModule::UpdateOverlay);
+        connect(pointLightDock_->toggleViewAction(), &QAction::toggled, this, [this] { UpdateOverlay(); });
+        connect(pointLightPanel_, &WorldPointLightPanel::PlacementRequested, this, &WorldModule::StartPointLightPlacing);
+        connect(pointLightPanel_, &WorldPointLightPanel::PlacementCancelRequested, this, [this] {
+            if (pointLightPlacing_) { StopPointLightPlacing(true); UpdateToolState(); }
+        });
     }
     // 资源浏览器与属性面板标题固定为功能名；场景目录的紧凑标题取决于它是否与其他面板成组。
     // 任一面板浮动、移动或拆出分组都会使停靠布局重排，所以在停靠宿主每次重排后统一同步，

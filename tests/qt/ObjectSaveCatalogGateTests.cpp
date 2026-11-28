@@ -261,6 +261,9 @@ void UnrelatedImportsKeepObjectCatalog() {
         && QtProject::EditorProject::ClassifyImport("Sound\\a.wav") == Use::Sound
         && QtProject::EditorProject::ClassifyImport("WarVK\\materials.ini") == Use::SurfaceMaterial
         && QtProject::EditorProject::ClassifyImport("warvk/Materials.INI") == Use::SurfaceMaterial
+        && QtProject::EditorProject::ClassifyImport("audastra\\warvk.ini") == Use::WarVKSettings
+        && QtProject::EditorProject::ClassifyImport("Audastra/WarVK.INI") == Use::WarVKSettings
+        && QtProject::EditorProject::ClassifyImport("other\\warvk.ini") == Use::Other
         && QtProject::EditorProject::ClassifyImport("WarVK\\Materials\\rock.png") == Use::Texture
         && QtProject::EditorProject::ClassifyImport("other\\materials.ini") == Use::Other
         && QtProject::EditorProject::ClassifyImport("Units\\UnitData.slk") == Use::Other
