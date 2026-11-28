@@ -10,6 +10,8 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <string_view>
 #include <stdexcept>
 #include <limits>
 
@@ -345,6 +347,21 @@ int wmain(int argc, wchar_t** argv) {
             && evidence.value->mapSha256 == evidencePlan.testMapSha256 && evidence.value->processId == observed.value->launcherProcessId,
             "original launch identity, nonce, map, VM and final acknowledgement match");
         Success(observed.value->lease->Cleanup(), "evidence run cleanup");
+        // 宿主给的环境变量到达游戏进程，同名的继承值以宿主为准；编辑器自己的环境不变。
+        Require(SetEnvironmentVariableW(L"WARVK_LIVELINK_PIPE", L"stale-editor-value"), "set inherited stale value");
+        auto paired = evidencePlan;
+        paired.gameMapCopy = task("game-environment");
+        paired.arguments = {L"--environment", (temp.root / "game-environment.txt").wstring(), L"0"};
+        paired.gameEnvironment = {{L"WARVK_LIVELINK_PIPE", L"WarVKLiveLink_1_00ff"}};
+        auto pairedRun = Script::detail::LaunchVerifiedMapTestPlan(paired); Success(pairedRun, "launch with extra game environment");
+        WaitTerminal(pairedRun.value->lease);
+        Success(pairedRun.value->lease->Cleanup(), "extra environment run cleanup");
+        std::ifstream pairedMarker(temp.root / "game-environment.txt", std::ios::binary);
+        const std::string pairedValue((std::istreambuf_iterator<char>(pairedMarker)), std::istreambuf_iterator<char>());
+        wchar_t own[64]{};
+        Require(pairedValue == "WarVKLiveLink_1_00ff" && GetEnvironmentVariableW(L"WARVK_LIVELINK_PIPE", own, 64)
+            && std::wstring_view(own) == L"stale-editor-value", "host value overrides the inherited one only in the game tree");
+        SetEnvironmentVariableW(L"WARVK_LIVELINK_PIPE", nullptr);
         Require(observed.value->lease->QueryRuntimeEvidence().Succeeded(), "own test evidence survives normal map cleanup");
         plan.gameMapCopy = task("owned-changed-bootstrap");
         { std::ofstream changed(plan.runtimeBootstrap, std::ios::binary | std::ios::trunc); changed << "changed bootstrap"; }

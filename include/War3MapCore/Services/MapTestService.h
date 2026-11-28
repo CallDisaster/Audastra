@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace War3Map::Services {
@@ -109,6 +110,9 @@ struct MapTestArtifact {
     // 自动要求后台运行能力（1.27a）；身份不符则拒绝，不能静默切换到不可见桌面。
     bool cloakedWindow = false;
     MapTestDisplay display;
+    // 宿主额外交给游戏进程树的环境变量（如 WarVK 联动的配对）。键不能为空、不能含 =，不能是 AUDASTRA_TEST_*；
+    // 与继承环境同名的键以这里为准。不改编辑器自己的环境。
+    std::vector<std::pair<std::wstring, std::wstring>> gameEnvironment;
     std::filesystem::path externalDependenciesDirectory;
     std::vector<ExternalDependencyFile> externalDependencyFiles;
     // 旧平台插件（KKWE Dz）：没有入口导出，由启动组件在游戏进程启动时按 SHA 装入。
@@ -162,6 +166,8 @@ struct MapTestLaunchPlan {
     bool cloakedWindow = false;
     // 实际采用的显示设置（看不见的测试已退回默认）。无边框与限制鼠标由启动组件在游戏进程里处理，只在 1.27a 上提供。
     MapTestDisplay display;
+    // 见 MapTestArtifact::gameEnvironment，启动时并入子进程环境。
+    std::vector<std::pair<std::wstring, std::wstring>> gameEnvironment;
 };
 
 // 核验所选游戏和本轮短路径复制目标；不启动进程、不写安装配置或注册表。

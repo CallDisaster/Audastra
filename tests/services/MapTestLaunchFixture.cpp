@@ -147,6 +147,15 @@ int wmain(int argc, wchar_t** argv) {
         std::ofstream file(marker, std::ios::binary); file << "original fixture reported its own test evidence";
         return file ? 0 : 72;
     }
+    // 宿主额外交给游戏进程树的环境变量（WarVK 联动配对）原样写进标记文件。
+    if (mode == L"--environment") {
+        wchar_t value[512]{};
+        const auto length = GetEnvironmentVariableW(L"WARVK_LIVELINK_PIPE", value, 512);
+        if (!length || length >= 512) return 73;
+        std::ofstream file(marker, std::ios::binary);
+        for (DWORD i = 0; i < length; ++i) file.put(value[i] < 128 ? static_cast<char>(value[i]) : '?');
+        return file ? 0 : 74;
+    }
     if (mode == L"--child") {
         Sleep(static_cast<DWORD>(milliseconds));
         std::ofstream file(marker, std::ios::binary); file << "child completed naturally";

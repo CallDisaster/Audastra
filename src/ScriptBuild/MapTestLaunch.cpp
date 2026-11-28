@@ -727,6 +727,10 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
         for (const wchar_t* row = inherited; *row; row += wcslen(row) + 1) {
             const auto keyLength = wcslen(Audastra::Runtime32::kRuntimeTestEnvironment);
             if (_wcsnicmp(row, Audastra::Runtime32::kRuntimeTestEnvironment, keyLength) == 0 && row[keyLength] == L'=') continue;
+            // 宿主给的同名变量（如 WarVK 联动配对）以宿主为准。
+            if (std::any_of(plan.gameEnvironment.begin(), plan.gameEnvironment.end(), [row](const auto& extra) {
+                    return _wcsnicmp(row, extra.first.c_str(), extra.first.size()) == 0 && row[extra.first.size()] == L'=';
+                })) continue;
             environmentRows.emplace_back(row);
         }
         FreeEnvironmentStringsW(inherited);
@@ -734,6 +738,7 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
     const auto& nonce = rawState->runtimeEvidence->Nonce();
     const auto entry = std::wstring(Audastra::Runtime32::kRuntimeTestEnvironment) + L"=" + std::wstring(nonce.begin(), nonce.end());
     environmentRows.push_back(entry);
+    for (const auto& [key, value] : plan.gameEnvironment) environmentRows.push_back(key + L"=" + value);
     std::sort(environmentRows.begin(), environmentRows.end(), [](const auto& a, const auto& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
     for (const auto& row : environmentRows) { environment.insert(environment.end(), row.begin(), row.end()); environment.push_back(0); }
     environment.push_back(0);

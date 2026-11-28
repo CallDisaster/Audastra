@@ -22,6 +22,7 @@ add_library(War3MapCore STATIC
     Services/MapTestWorkspace.cpp
     Services/LuaTestMailboxSession.cpp
     Services/RuntimeTestSession.cpp
+    Services/WarVKLiveLink.cpp
     ProjectStore.cpp
     EditRevision.cpp
     VerifiedFile.cpp

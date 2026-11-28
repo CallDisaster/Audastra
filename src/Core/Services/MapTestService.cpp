@@ -254,6 +254,12 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
     plan.useOwnedLuaRuntime = artifact.useOwnedLuaRuntime;
     plan.enableLuaHotReload = artifact.enableLuaHotReload;
     plan.hiddenDesktop = artifact.hiddenDesktop;
+    for (const auto& [key, value] : artifact.gameEnvironment) {
+        if (key.empty() || key.find(L'=') != std::wstring::npos || value.find(L'\0') != std::wstring::npos
+            || _wcsnicmp(key.c_str(), L"AUDASTRA_TEST_", 14) == 0)
+            return Fail<MapTestLaunchPlan>("MAP_TEST_GAME_ENVIRONMENT", "额外环境变量的名字无效或占用了测试保留前缀。");
+    }
+    plan.gameEnvironment = artifact.gameEnvironment;
     const auto gameSha = Sha256File(plan.executable), moduleSha = Sha256File(game / L"Game.dll");
     if (!gameSha.Succeeded() || !moduleSha.Succeeded())
         return Fail<MapTestLaunchPlan>("MAP_TEST_GAME_IDENTITY", "无法核对所选游戏启动文件的身份。");

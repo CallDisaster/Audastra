@@ -1,0 +1,157 @@
+#pragma once
+
+#include "War3MapCore/Types.h"
+
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+// WarVK 实机联动（W1）的编辑器一端：编辑器用 map-test 启动游戏时给出管道名，游戏里的 WarVK 建管道，
+// 编辑器连上去发光照命令和视口镜头。协议以 WarVK 计划文档附录“编辑器与 WarVK 对接的字段”为准：
+// 每条消息是小端 uint32 长度加 UTF-8 JSON（1 字节到 1 MiB）。界面、MCP 和以后的命令行共用这一份客户端。
+namespace War3Map::Services {
+
+inline constexpr int kWarVKLiveLinkProtocolVersion = 1;
+inline constexpr std::size_t kWarVKLiveLinkFrameMaxBytes = 1u << 20;
+inline constexpr std::size_t kWarVKLiveLinkBatchMaxEntries = 256;
+
+// 一局测试的配对。管道名由编辑器给：map-test 先起 32 位启动器，再由启动器创建游戏，编辑器拿不到游戏进程号。
+// 启动器把环境变量原样传给游戏（只去掉 AUDASTRA_TEST_*）。
+struct WarVKLiveLinkPairing {
+    std::wstring pipeName; // WarVKLiveLink_<编辑器进程号>_<128 位随机数的 32 位十六进制>
+    std::uint32_t peerProcessId = 0;
+    // WARVK_LIVELINK=1、WARVK_LIVELINK_PEER=<编辑器进程号>、WARVK_LIVELINK_PIPE=<管道名>。
+    std::vector<std::pair<std::wstring, std::wstring>> environment;
+};
+[[nodiscard]] Result<WarVKLiveLinkPairing> CreateWarVKLiveLinkPairing();
+
+// 分帧。编码拒绝空消息和超过 1 MiB 的消息。
+[[nodiscard]] Result<std::vector<std::byte>> EncodeWarVKLiveLinkFrame(std::string_view json);
+class WarVKLiveLinkFrameReader {
+public:
+    // 追加收到的字节，完整的消息移入 frames。长度为 0 或超过上限时失败，此后不再解析（连接应断开）。
+    [[nodiscard]] Status Append(std::span<const std::byte> bytes, std::vector<std::string>& frames);
+private:
+    std::vector<std::byte> buffer_;
+    bool failed_ = false;
+};
+
+// 一条 warvk:v1 命令。id 是编辑器对象的十进制 id（64 位，JSON 里用字符串）；全局命令留空，消息里不带 id。
+// 设置类命令（名字最后一段以 set 开头）在同一对象上只留最后一条；新建、销毁等是合并边界。
+struct WarVKLiveLinkEntry {
+    std::string id;
+    std::string command;
+    bool operator==(const WarVKLiveLinkEntry&) const = default;
+};
+// 发出前的命令检查（与 WarVK 命令表的文本限制相同）：warvk:v1; 开头、ASCII 可见字符、至多 512 字节、16 个参数；
+// id 为空或十进制数字。
+[[nodiscard]] Status ValidateWarVKLiveLinkEntry(const WarVKLiveLinkEntry& entry);
+
+// 魔兽镜头对象的字段（角度用度，坐标与裁剪面用世界单位），外加编辑器视口的宽高比。
+struct WarVKLiveLinkCamera {
+    double targetX = 0, targetY = 0, zOffset = 0;
+    double rotation = 90, angleOfAttack = 304, targetDistance = 1650, roll = 0;
+    double fieldOfView = 70, farZ = 5000, nearZ = 100, aspect = 4.0 / 3.0;
+    bool operator==(const WarVKLiveLinkCamera&) const = default;
+};
+
+// 游戏实际采用的镜头（含被镜头边界夹住后的目标点与 targetZ）和这一帧的矩阵。
+// view / projection 是 D3D 行矩阵，按行平铺；行向量顺序 world * view * projection。
+struct WarVKLiveLinkCameraState {
+    WarVKLiveLinkCamera camera;
+    double targetZ = 0;
+    int width = 0, height = 0;
+    std::array<double, 4> viewport{};
+    std::array<double, 16> view{}, projection{};
+};
+
+struct WarVKLiveLinkResult {
+    bool ok = false;
+    std::string id;
+    std::string error;
+    std::optional<std::int64_t> warvkId; // 新建成功时 WarVK 给的 id
+    bool coalesced = false;              // 被同批后一条覆盖
+    std::vector<std::string> clamped;    // 镜头字段被游戏夹住的名字
+};
+
+enum class WarVKLiveLinkEventKind {
+    Welcome,      // 握手完成，可以发命令；随后应整份发送当前状态
+    Epoch,        // 游戏里重进了地图：旧代数的命令都已失效，应整份重发
+    Ack,          // 一条消息的逐条结果
+    CameraState,  // 游戏实际镜头
+    Disconnected, // 连接结束（游戏退出、对方断开或协议错误），message 说明原因
+};
+
+struct WarVKLiveLinkEvent {
+    WarVKLiveLinkEventKind kind = WarVKLiveLinkEventKind::Disconnected;
+    std::int64_t mapEpoch = 0;
+    int width = 0, height = 0;
+    std::uint32_t gamePid = 0;
+    std::optional<bool> celestialMotionEnabled, timeColorGradingEnabled;
+    std::string messageType; // Ack 对应的请求类型：batch / camera / clock / reset
+    std::uint64_t seq = 0;
+    std::vector<WarVKLiveLinkResult> results;
+    std::optional<WarVKLiveLinkCameraState> cameraState;
+    std::string message;
+};
+
+struct WarVKLiveLinkClientOptions {
+    // 等游戏建管道的时间：游戏启动和读图都要时间。
+    std::chrono::milliseconds connectTimeout{std::chrono::minutes(10)};
+    // 发出未回执的上限；超出时新命令留在待发区里合并，不堆积。
+    std::size_t maxBatchesInFlight = 4;
+    std::size_t maxCamerasInFlight = 2;
+    // 有新事件时在工作线程里调用（只用来唤醒拥有者，例如投递到界面线程；不要在里面调用客户端）。
+    std::function<void()> wake;
+};
+
+struct WarVKLiveLinkClientStatus {
+    bool connected = false;  // 管道已连上
+    bool welcomed = false;   // 已收到 welcome，命令可以发出
+    bool finished = false;   // 连接已结束
+    std::int64_t mapEpoch = 0;
+    std::uint32_t gamePid = 0;
+    std::size_t pendingEntries = 0, batchesInFlight = 0, camerasInFlight = 0;
+};
+
+// 一条持久连接。所有管道读写都在工作线程里，Post* 只入队、不阻塞调用线程。
+// 收到 welcome 之前不发命令（之前入队的在握手后发出）；epoch 时清掉待发区与在途记录，等拥有者整份重发。
+class WarVKLiveLinkClient final {
+public:
+    // pipeName 是不带 \\.\pipe\ 前缀的管道名。连接在工作线程里等待，失败以 Disconnected 事件报告。
+    [[nodiscard]] static Result<std::unique_ptr<WarVKLiveLinkClient>> Start(std::wstring pipeName,
+        WarVKLiveLinkClientOptions options = {});
+    ~WarVKLiveLinkClient();
+    WarVKLiveLinkClient(const WarVKLiveLinkClient&) = delete;
+    WarVKLiveLinkClient& operator=(const WarVKLiveLinkClient&) = delete;
+
+    // 逐条检查后入队；有一条不合格就整批拒绝，不入队。
+    [[nodiscard]] Status Post(std::span<const WarVKLiveLinkEntry> entries);
+    void PostCamera(const WarVKLiveLinkCamera& camera); // 只留最新的一份
+    void PostClock(bool hold, double hours);
+    void PostReset();
+    [[nodiscard]] std::vector<WarVKLiveLinkEvent> TakeEvents();
+    [[nodiscard]] WarVKLiveLinkClientStatus Snapshot() const;
+    // 断开连接并结束工作线程（析构时自动调用）。
+    void Stop();
+
+private:
+    WarVKLiveLinkClient();
+    struct State;
+    std::shared_ptr<State> state_;
+};
+
+// 把待发命令并入待发区：设置类命令与同一对象、同名的上一条待发命令合并（只留后来的，位置也移到后面），
+// 但不跨过新建、销毁等边界。独立出来供测试。
+void MergeWarVKLiveLinkEntries(std::vector<WarVKLiveLinkEntry>& pending, std::span<const WarVKLiveLinkEntry> entries);
+
+} // namespace War3Map::Services
