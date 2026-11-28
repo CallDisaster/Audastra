@@ -55,7 +55,7 @@ QString TestStage(std::string_view stage) {
 
 void MainWindow::TestMap() { (void)StartMapTest(true); }
 
-QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
+QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLiveLinkPreparedTest* prepareOnly) {
     // 界面启动时弹出说明；助手调用时只返回原因，不出现需要点击的窗口。
     const auto fail = [this, interactive](const QString& title, const QString& text, bool warning = true) {
         if (interactive) {
@@ -76,10 +76,14 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
         return busy(tr("已结束后台测试，请再点一次“测试”。"));
     }
     if (!project_->archiveSession_ || project_->sourceArchivePath_.empty()) return busy(tr("请先打开一张地图，再运行测试。"));
+    if (const auto linked = LiveLinkPreparedBusy(); !linked.isEmpty()) return busy(linked);
     QSettings settings;
     const bool hlua=HasHLuaProject();
     const bool ownedLua = project_->luaMapTarget_
         && project_->luaMapTarget_->dialect == Script::LuaMapSaveDialect::Classic127YDWE;
+    // 只准备的联动测试由别处启动游戏，用不上编辑器的 Lua 邮箱与热重载；Lua 地图也写不出 WarVK 初始化。
+    if (prepareOnly && (hlua || project_->luaMapTarget_))
+        return tr("WarVK 联动测试的准备只支持 JASS 地图。");
     const bool testHotReload = ownedLua && settings.value("mapTest/hotReloadEnabled", true).toBool();
     luaTestGenerated_.reset(); luaTestMapBinding_.clear(); luaReloadController_.reset();
     luaTestInstalledBindings_.reset();
@@ -126,15 +130,20 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
         cleanupUnstarted(false);
         return fail(tr("地图测试未启动"), tr("代码草稿未能提交，请查看触发器模块中的诊断。原图和当前编辑均保留。"));
     }
-    // WarVK 联动也只给作者自己按的测试：配对在启动前生成，管道名经启动器的环境变量交给游戏。
-    // 配对失败不挡测试，只记一条警告。
+    // WarVK 联动也只给作者自己按的测试，或明确要求只准备联动测试的调用：配对在启动前生成，
+    // 管道名经启动器（或调用方）的环境变量交给游戏。作者的测试配对失败不挡测试，只记一条警告。
     std::optional<Services::WarVKLiveLinkPairing> liveLink;
-    if (interactive && War3Map::WarVKFeaturesShown() && settings.value(QStringLiteral("mapTest/warvkLiveLink"), false).toBool()) {
+    if (War3Map::WarVKFeaturesShown() && (prepareOnly
+            || (interactive && settings.value(QStringLiteral("mapTest/warvkLiveLink"), false).toBool()))) {
         auto pairing = Services::CreateWarVKLiveLinkPairing();
         if (pairing.Succeeded() && pairing.value) liveLink = std::move(*pairing.value);
         else for (const auto& diagnostic : pairing.diagnostics)
             project_->AddDiagnostic(tr("警告"), tr("WarVK 联动"), QString::fromStdString(diagnostic.code),
                 QString::fromStdString(diagnostic.message));
+    }
+    if (prepareOnly && !liveLink) {
+        cleanupUnstarted(false);
+        return tr("WarVK 联动配对没有建立，未准备测试副本；请查看问题列表。");
     }
     // 这一局确实开了联动时，点光以联动为准：测试副本不建（由联动建），避免游戏里建两遍。设置类指令照写。
     std::size_t omittedObjects = 0;
@@ -279,7 +288,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
                 artifact.value->cloakedWindow = hiddenDesktop;
                 artifact.value->display = display;
                 if (liveLink) artifact.value->gameEnvironment = liveLink->environment;
-                launched = Script::LaunchMapTest(*artifact.value, update);
+                if (!prepareOnly) launched = Script::LaunchMapTest(*artifact.value, update);
             }
         } catch (const std::exception&) {
             if (reporter) (void)reporter->UnhandledException(QtFeedback::ExceptionBoundary::SaveWorker, true);
@@ -300,7 +309,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
     project_->AddDiagnostics(artifact.diagnostics);
     project_->AddDiagnostics(workspaceReady.diagnostics);
     project_->AddDiagnostics(launched.diagnostics);
-    if (!artifact.Succeeded() || !workspaceReady.Succeeded() || !launched.Succeeded()) {
+    if (!artifact.Succeeded() || !workspaceReady.Succeeded() || (!prepareOnly && !launched.Succeeded())) {
         const auto& diagnostics = !artifact.Succeeded() ? artifact.diagnostics
             : !workspaceReady.Succeeded() ? workspaceReady.diagnostics : launched.diagnostics;
         // 失败原因是第一条错误；附带的说明（如本次装入了哪个插件）排在它后面，不能顶替它。
@@ -311,6 +320,46 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
         if (workspaceReady.Succeeded()) cleanupUnstarted(false);
         War3Map::RunLog::Error("测试", "未启动：" + detail.toStdString());
         return fail(tr("地图测试未启动"), detail + tr("\n原图和当前编辑均保留。"));
+    }
+    // 新一局测试接管联动：上一次只准备的副本不再需要。
+    ReleaseLiveLinkPreparedFiles();
+    if (prepareOnly) {
+        // 只准备：副本与目录留到联动结束，游戏由调用方带着配对的环境变量在别处启动。
+        const auto& prepared = *artifact.value;
+        prepareOnly->testMap = prepared.testMap;
+        prepareOnly->testMapSha256 = prepared.testMapSha256;
+        prepareOnly->gameRoot = prepared.gameRoot;
+        prepareOnly->environment = liveLink->environment;
+        prepareOnly->omittedObjects = omittedObjects;
+        // 与启动计划判断是否经过启动器的条件一致（显示方式另算，不属于地图的需要）。
+        if (prepared.useOwnedLuaRuntime) prepareOnly->launcherNeeds << tr("自带 Lua 运行环境");
+        if (!prepared.runtimeRoot.empty())
+            prepareOnly->launcherNeeds << tr("扩展运行库 %1").arg(QString::fromStdWString(prepared.runtimeRoot.wstring()));
+        for (const auto& file : prepared.externalDependencyFiles)
+            prepareOnly->launcherNeeds << tr("外部依赖 %1").arg(QString::fromStdWString(file.path.filename().wstring()));
+        for (const auto& file : prepared.legacyPluginFiles)
+            prepareOnly->launcherNeeds << tr("旧平台插件 %1").arg(QString::fromStdWString(file.path.filename().wstring()));
+        liveLinkPreparedFiles_ = *workspace.value;
+        // 上一局的清理定时器认的是自己的租约：清掉旧租约，它不会把这次的联动当成自己那局结束掉。
+        mapTestLease_.reset();
+        StartWarVKLiveLink(std::move(liveLink->pipeName), omittedObjects);
+        if (auto* link = warvkLiveLink_.get()) {
+            connect(link, &War3Map::QtApp::WarVKLiveLinkController::StatusChanged, this,
+                [this, link, files = liveLinkPreparedFiles_] {
+                    if (link->CurrentState() == War3Map::QtApp::WarVKLiveLinkController::State::Ended && liveLinkPreparedFiles_ == files)
+                        ReleaseLiveLinkPreparedFiles();
+                });
+        } else {
+            ReleaseLiveLinkPreparedFiles();
+            return tr("WarVK 联动没能开始等待连接，测试副本已清理；请查看问题列表。");
+        }
+        War3Map::RunLog::Info("测试", "已准备 WarVK 联动测试副本，不启动游戏：" + War3Map::IO::PathUtf8(prepared.testMap)
+            + "（SHA-256 " + prepared.testMapSha256 + "）" + (prepareOnly->launcherNeeds.isEmpty() ? std::string()
+                : "；正常测试需要启动器装入：" + prepareOnly->launcherNeeds.join(QStringLiteral("、")).toStdString()));
+        project_->savingMap_ = false;
+        UpdateExportAvailability();
+        ShowStatusMessage(tr("已准备 WarVK 联动测试副本 · 等游戏连接 · 原图与当前编辑保留"));
+        return {};
     }
     // 仅用户点击测试时发起游戏；预检、SHA与复制均在低优先级worker完成。
     mapTestLease_ = launched.value->lease;

@@ -395,7 +395,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "imports_add", "imports_get", "imports_list", "imports_remove", "lua_file_read", "lua_file_write", "lua_files_delete", "lua_files_list",
         "lua_folder_link", "lua_folder_reconnect", "lua_folder_review", "lua_folder_unlink",
         "lua_test_hot_reload", "lua_test_reload_result",
-        "map_custom_settings_edit", "map_custom_settings_get", "map_runtime_query", "map_runtime_set", "map_settings_get", "map_settings_set", "map_test_capture", "map_test_eval", "map_test_result", "map_test_start", "map_test_stop",
+        "map_custom_settings_edit", "map_custom_settings_get", "map_runtime_query", "map_runtime_set", "map_settings_get", "map_settings_set", "map_test_capture", "map_test_eval", "map_test_prepare_warvk_link", "map_test_result", "map_test_start", "map_test_stop",
         "map_warvk_far_doodad_set", "map_warvk_get", "map_warvk_set",
         "object_resource_inspect", "object_resource_query", "object_resource_state",
         "objects_apply_text", "objects_create", "objects_delete", "objects_field_options", "objects_get", "objects_list", "objects_set_fields",
@@ -410,7 +410,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "world_surface_material_set", "world_surface_material_validate", "world_viewport_camera_read", "world_viewport_camera_set", "world_viewport_capture", "world_viewport_capture_result"};
     QCOMPARE(Names(f.tools->Tools()), expected);
     QCOMPARE(f.tools->RegisteredToolNames(), expected);
-    QCOMPARE(expected.size(), qsizetype{120});
+    QCOMPARE(expected.size(), qsizetype{121});
     const auto previewDefinition = Mcp::MinimapPreviewToolDefinition();
     QCOMPARE(previewDefinition.permission, Mcp::ToolPermission::Query);
     for (const auto& value : f.tools->Tools()) {
@@ -2398,6 +2398,17 @@ void LiveEditorToolsTests::LuaFileToolsShareAssetUndoAndRejectStaleText() {
     QCOMPARE(ErrorCode(tooLong), QString("MAP_TEST_ARGUMENT_INVALID"));
     QVERIFY(tooLong.value("diagnostics").toArray()[0].toObject().value("message").toString().contains("当前 65537 字符"));
     QCOMPARE(launches, 3);
+    // 只准备的联动测试：核对工程身份与修订后原样交给宿主，宿主的 code/message 转成统一失败格式。
+    QString preparedName;
+    f.tools->SetMapTestHandler([&preparedName](const QString& name, const QJsonObject&) {
+        preparedName = name;
+        return QJsonObject{{"ok", false}, {"code", "MAP_TEST_PREPARE_REJECTED"}, {"message", "只支持 JASS 地图"}};
+    });
+    auto stalePrepare = f.Context(); stalePrepare.insert("expected_revision", "9999");
+    QCOMPARE(ErrorCode(f.tools->Invoke("map_test_prepare_warvk_link", stalePrepare)), QString("LIVE_EDITOR_REVISION_CONFLICT"));
+    QVERIFY(preparedName.isEmpty());
+    QCOMPARE(ErrorCode(f.tools->Invoke("map_test_prepare_warvk_link", f.Context())), QString("MAP_TEST_PREPARE_REJECTED"));
+    QCOMPARE(preparedName, QStringLiteral("map_test_prepare_warvk_link"));
 
     QtProject::AssetState ambiguous;
     ambiguous.edits.push_back({path, path}); ambiguous.edits.push_back({path, path});

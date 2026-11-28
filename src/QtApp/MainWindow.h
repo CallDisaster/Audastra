@@ -33,7 +33,7 @@ namespace War3Map::Modules { class WorldFrameRecorder; }
 namespace War3Map::QtFeedback { class FeedbackClient; class ProgramIssueReporter; }
 namespace War3Map::QtUpdate { class UpdateClient; struct PreparedUpdate; }
 namespace War3Map::Script { class MapTestLaunchLease; }
-namespace War3Map::Services { struct MapCreateOptions; }
+namespace War3Map::Services { struct MapCreateOptions; class MapTestWorkspaceLease; }
 namespace War3Map::Agent { struct RecoveryPreferences; }
 namespace War3Map::QtProject { class LegacyMapBackupCheck; }
 namespace War3Map::HLua { enum class BuildTarget; }
@@ -253,12 +253,27 @@ private:
     std::uint64_t runtimeCompatibilityGeneration_ = 0, runtimeCompatibilitySerial_ = 0;
     bool runtimeCompatibilityRunning_ = false;
     void TestMap();
+    // 只准备、不启动的 WarVK 联动测试（map_test_prepare_warvk_link）：游戏由调用方在别处带着这些环境变量启动。
+    struct WarVKLiveLinkPreparedTest {
+        std::filesystem::path testMap;
+        std::string testMapSha256;
+        std::filesystem::path gameRoot;
+        std::vector<std::pair<std::wstring, std::wstring>> environment;
+        std::size_t omittedObjects = 0;
+        // 这张图正常测试时要由编辑器的启动器装入的东西（自带 Lua、扩展运行库、外部依赖、旧平台插件）；为空时不需要启动器。
+        QStringList launcherNeeds;
+    };
     // 启动单人测试；成功返回空串，否则返回原因。interactive 为 false 时不弹窗（供助手调用）。
-    QString StartMapTest(bool interactive, bool hiddenDesktop = false);
+    // prepareOnly 非空时只准备联动测试副本、开始等游戏连接，不启动游戏；结果写进 prepareOnly。
+    QString StartMapTest(bool interactive, bool hiddenDesktop = false, WarVKLiveLinkPreparedTest* prepareOnly = nullptr);
     // WarVK 联动（WarVKLiveLinkActions.cpp）：作者按的测试勾了联动时，游戏启动后连上游戏里的 WarVK。
     void StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedObjects);
     void EndWarVKLiveLink();
     [[nodiscard]] QJsonObject WarVKLiveLinkStatusJson() const;
+    // 只准备的联动测试留着的副本目录：联动结束或下一次测试开始时按目录租约清理。
+    void ReleaseLiveLinkPreparedFiles();
+    // 上一次只准备的联动测试，游戏还连着时返回原因（新测试会断开它）；否则为空。
+    [[nodiscard]] QString LiveLinkPreparedBusy() const;
     // Agent 进游戏测试：map_test_start / map_test_stop / map_test_eval（MapTestAgentActions.cpp）。
     QJsonObject MapTestTool(const QString& name, const QJsonObject& arguments);
     QJsonObject MapTestSteps(const QJsonObject& arguments);
@@ -367,6 +382,7 @@ private:
     QAction* testMapAction_ = nullptr;
     std::shared_ptr<War3Map::Script::MapTestLaunchLease> mapTestLease_;
     std::unique_ptr<War3Map::QtApp::WarVKLiveLinkController> warvkLiveLink_;
+    std::shared_ptr<War3Map::Services::MapTestWorkspaceLease> liveLinkPreparedFiles_;
     // 助手启动测试时带的场景：启动前交给工程编进测试副本；启动后记下结果文件，供 map_test_result 读回。
     std::optional<War3Map::Services::MapTestScenarioRequest> pendingMapTestScenario_;
     struct MapTestScenarioRun {

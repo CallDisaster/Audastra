@@ -158,6 +158,25 @@ QJsonObject MainWindow::MapTestTool(const QString& name, const QJsonObject& argu
                 {"reads", static_cast<int>(mapTestScenario_->plan.reads.size())}});
         return result;
     }
+    if (name == QLatin1String("map_test_prepare_warvk_link")) {
+        pendingMapTestScenario_.reset();
+        WarVKLiveLinkPreparedTest prepared;
+        const auto rejected = StartMapTest(false, true, &prepared);
+        if (!rejected.isEmpty()) return Failure("MAP_TEST_PREPARE_REJECTED", rejected);
+        QJsonObject environment;
+        for (const auto& [key, value] : prepared.environment)
+            environment.insert(QString::fromStdWString(key), QString::fromStdWString(value));
+        return {{"ok", true}, {"prepared", true}, {"started", false},
+            {"test_map", QString::fromStdWString(prepared.testMap.wstring())},
+            {"test_map_sha256", QString::fromStdString(prepared.testMapSha256)},
+            {"game_root", QString::fromStdWString(prepared.gameRoot.wstring())},
+            {"environment", environment},
+            {"omitted_objects", static_cast<double>(prepared.omittedObjects)},
+            {"needs_launcher", !prepared.launcherNeeds.isEmpty()},
+            {"launcher_needs", QJsonArray::fromStringList(prepared.launcherNeeds)},
+            {"connect_timeout_seconds", 600},
+            {"warvk_live_link", WarVKLiveLinkStatusJson()}};
+    }
     if (name == QLatin1String("map_test_result")) return MapTestScenarioResult(arguments);
     if (name == QLatin1String("map_test_capture")) return MapTestCapture(arguments);
     if (name == QLatin1String("map_test_stop")) {

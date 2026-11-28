@@ -1896,6 +1896,11 @@ private:
                 {"project_identity", projectIdentity_}, {"revision", QString::number(project_.editRevision_.Revision())},
                 {"changes", QJsonObject{{"files", removed.size()}, {"items", items}}}};
         }
+        return ForwardMapTest(name, arguments);
+    }
+
+    // 地图测试工具交给宿主（主窗口）执行；宿主只给 code/message 时转成统一的失败格式。
+    QJsonObject ForwardMapTest(const QString& name, const QJsonObject& arguments) {
         if (!mapTest_) return Mcp::Failure("MAP_TEST_UNAVAILABLE", "宿主尚未接通地图测试。");
         QScopedValueRollback approval(project_.LuaSaveConsent().deletionSha256, arguments.value("lua_delete_sha256").toString().toStdString());
         QScopedValueRollback allowPrompt(project_.LuaSaveConsent().allowPrompt, false);
@@ -2359,6 +2364,20 @@ private:
                 });
         }
         // 正式版不注册 WarVK 工具；地图里已有的设置照常保存。
+        if (WarVKFeaturesShown())
+            AddTool("map_test_prepare_warvk_link",
+                "只准备、不启动的 WarVK 联动测试：用当前编辑内容生成测试副本（与“测试”相同的准备流程，联动副本不建点光，由联动建），"
+                "编辑器开始等游戏连接（10 分钟内不连上即放弃），游戏由调用方带着返回的 environment 在别处启动。"
+                "返回 test_map 与 test_map_sha256、environment（WARVK_LIVELINK、WARVK_LIVELINK_PEER、WARVK_LIVELINK_PIPE）、"
+                "omitted_objects，以及 needs_launcher / launcher_needs（这张图正常测试时要由编辑器启动器装入的东西，不经启动器时须自行处理）。"
+                "副本在联动结束或下一次测试开始时清理；连上后用 map_test_result 读 warvk_live_link（含 game_camera）。只支持 JASS 地图",
+                Mcp::ToolPermission::External, Schema(IdentityProperties(), {"project_identity", "expected_revision"}),
+                [this](const QJsonObject& arguments) -> QJsonObject {
+                    if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
+                    const auto check = CheckContext(arguments, false, false);
+                    if (!check.value("ok").toBool()) return check;
+                    return ForwardMapTest("map_test_prepare_warvk_link", arguments);
+                });
         if (WarVKFeaturesShown()) for (auto definition : LiveWarVKTools()) {
             auto properties = IdentityProperties();
             for (auto field = definition.properties.begin(); field != definition.properties.end(); ++field)

@@ -5,10 +5,12 @@
 
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/Render/TerrainPicking.h"
+#include "War3MapCore/Services/MapTestWorkspace.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
+#include <QThread>
 
 using War3Map::QtApp::WarVKLiveLinkController;
 
@@ -77,6 +79,30 @@ void MainWindow::StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedOb
 
 void MainWindow::EndWarVKLiveLink() {
     if (warvkLiveLink_) warvkLiveLink_->GameEnded();
+}
+
+void MainWindow::ReleaseLiveLinkPreparedFiles() {
+    auto files = std::move(liveLinkPreparedFiles_);
+    liveLinkPreparedFiles_.reset();
+    if (!files) return;
+    // 清理按创建时的目录/文件身份核对（大图要算 SHA），放在工作线程；游戏还开着副本时删不掉的保留并报告。
+    const auto result = std::make_shared<War3Map::Status>();
+    auto* worker = QThread::create([files, result] {
+        try {
+            *result = files->Cleanup(true);
+        } catch (...) {
+            *result = War3Map::Status::Failure("Map.Test", "MAP_TEST_CLEANUP_EXCEPTION", "联动测试副本清理未能完成，未确认的文件已保留。");
+        }
+    });
+    connect(worker, &QThread::finished, this, [this, result] { project_->AddDiagnostics(result->diagnostics); });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start(QThread::LowPriority);
+}
+
+QString MainWindow::LiveLinkPreparedBusy() const {
+    if (!liveLinkPreparedFiles_ || !warvkLiveLink_
+        || warvkLiveLink_->CurrentState() != WarVKLiveLinkController::State::Linked) return {};
+    return tr("上一次准备的 WarVK 联动测试游戏还连着，请先退出那局游戏再测试。");
 }
 
 QJsonObject MainWindow::WarVKLiveLinkStatusJson() const {

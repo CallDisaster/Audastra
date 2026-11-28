@@ -1,6 +1,6 @@
 # WarVK 地图设置
 
-“地图设置 → WarVK”保存给 WarVK 渲染器用的地图级设置：镜头限制、执行时机、天空模型、太阳方向与颜色、昼夜光照开关、云海和远景装饰物。设置存在地图内的编辑器成员 `audastra\warvk.ini`（`schema=1`），游戏本身不读它；每次重新生成脚本时，编辑器按设置写出一段受管的 JASS 初始化代码。物体编辑器中装饰物的“远景”勾选改的是同一份设置。
+“地图设置 → WarVK”保存给 WarVK 渲染器用的地图级设置：镜头限制、执行时机、天空模型、太阳方向与颜色、昼夜光照开关、云海、远景装饰物和点光。设置存在地图内的编辑器成员 `audastra\warvk.ini`（`schema=1`），游戏本身不读它；每次重新生成脚本时，编辑器按设置写出一段受管的 JASS 初始化代码。物体编辑器中装饰物的“远景”勾选改的是同一份设置。
 
 每次修改是地图设置撤销栈上的一条记录。有未保存的设置改动时，保存必须真正重建脚本；没有可用的脚本工具链就拒绝保存，不会悄悄保留旧脚本。Lua 地图暂不支持写出这些设置，保存时报 `WARVK_LUA_UNSUPPORTED`。
 
@@ -17,6 +17,7 @@
 | `sun.direction` | 太阳方向 | `方位角,仰角`（度）；方位角 0–360（不含 360），仰角 -90–90 | `sun.setDirection;r:x;r:y;r:z` |
 | `sun.color` | 太阳颜色、太阳强度 | `红,绿,蓝,强度`；颜色各 0–1，强度 0–10 | `sun.setColorIntensity;r:红;r:绿;r:蓝;r:强度` |
 | `cloud.sea` | 云海、云海顶高、云海覆盖度 | `顶高,覆盖度`；顶高为世界 z（绝对值不超过 1000000），覆盖度 0–1 | `localFog.createBox;r:cx;r:cy;r:cz;r:sx;r:sy;r:sz;r:覆盖度;r:0.15` |
+| `light.point.<编号>` | 点光表的一行 | `x,y,z,半径,红,绿,蓝,强度`；编号为非零十进制整数，坐标绝对值不超过 1000000，半径 1–100000，颜色各 0–1，强度 0–100；最多 16 盏 | `pointLight.create;r:x;r:y;r:z;r:半径;r:红;r:绿;r:蓝;r:强度` |
 
 每条指令前面都带 `warvk:v1;`。省略的键不写指令，WarVK 保持自己的默认值（两个光照开关例外，见下）。越界、格式错误、未知键或重复键都整份拒绝，不截断、不改成边界值。天空模型路径按 MPQ 路径上限计算，含结尾 0 共 260 字节。
 
@@ -43,7 +44,17 @@ WarVK 的日夜循环会每帧覆盖地图给的太阳：天体运行开着时�
 
 ## 写出的脚本
 
-受管函数 `AudastraWarVKInit` 先用 `GetLocalizedHotkey("warvk:v1;system.protocolVersion")` 读取协议版本，存入 `AudastraWarVKProtocol`；WarVK 接管时它非零，未接管时为 0。随后逐条 `call Preloader( "…" )`：镜头限制、远景类型、两个光照开关（实际写出值）、太阳方向、太阳颜色。设了云海时接着写 `set AudastraWarVKCloudSea = GetLocalizedHotkey( "warvk:v1;localFog.createBox;…" )`，保存雾盒 id（未接管时为 0）。每条指令和云海之后都用 `warvk:v1;system.lastErrorCode` 把结果码存入 `AudastraWarVKErrors[序号]`，序号按实际写出的顺序从 0 编起，0 表示被接受。最后调用 `SetSkyModel`。默认时机下函数由计时器调用，结束时销毁计时器。
+受管函数 `AudastraWarVKInit` 先用 `GetLocalizedHotkey("warvk:v1;system.protocolVersion")` 读取协议版本，存入 `AudastraWarVKProtocol`；WarVK 接管时它非零，未接管时为 0。随后逐条 `call Preloader( "…" )`：镜头限制、远景类型、两个光照开关（实际写出值）、太阳方向、太阳颜色。设了云海时接着写 `set AudastraWarVKCloudSea = GetLocalizedHotkey( "warvk:v1;localFog.createBox;…" )`，保存雾盒 id（未接管时为 0）。然后按编号顺序逐盏 `call GetLocalizedHotkey( "warvk:v1;pointLight.create;…" )` 建点光；点光的 id 不存进变量，触发器操作不到这些点光。每条指令、云海和每盏点光之后都用 `warvk:v1;system.lastErrorCode` 把结果码存入 `AudastraWarVKErrors[序号]`，序号按实际写出的顺序从 0 编起，0 表示被接受。最后调用 `SetSkyModel`。默认时机下函数由计时器调用，结束时销毁计时器。
+
+## 点光
+
+“点光”表一行一盏：X、Y、Z、半径、颜色、强度，数值格直接改，颜色格双击选色；添加的点光放在地图中心、离地 300。半径默认 600，颜色默认白，强度默认 1。每次添加、修改或删除是一条撤销记录。
+
+## 测试时联动
+
+“设置 → 地图测试”里的“测试时 WarVK 联动”（默认关）只用于自己按的测试，AI 助手在后台跑的测试不联动。勾上后，编辑器经命名管道连上测试游戏里的 WarVK：握手和游戏里重进地图时整份发送上面的设置和点光，之后只发改动；世界视口的镜头换成魔兽镜头字段一并发出。状态栏显示等待、已连接或已断开；命令被拒或镜头被游戏夹住时记入问题列表。联动要游戏一侧的 WarVK 支持；整局没连上时问题列表会说明。
+
+真的联动的那一局，测试副本不建点光，改由联动按编辑器编号建，避免同一盏点光建两遍；设置指令和云海照写。这一局没连上时，问题列表会说明地图里的点光这一局没有建。正常保存和不联动的测试照常写完整初始化。
 
 ## AI 助手与 MCP
 
@@ -51,7 +62,10 @@ WarVK 的日夜循环会每帧覆盖地图给的太阳：天体运行开着时�
 - `map_warvk_set` 只改请求里给出的项：
   - `camera_limits`、`sun_direction`、`sun_color`、`cloud_sea` 都是带 `enabled` 的对象，`enabled:false` 表示取消。`cloud_sea` 取 `top`（世界 z）与 `cover`（0–1）。
   - `far_doodad_types` 整表替换。
+  - `point_lights` 整表替换点光：每项必须有 `x`、`y`、`z`，其余取默认；给了 `id`（十进制字符串）的保留编号，没给的分配比现有编号都大的新编号。`map_warvk_get` 的 `point_lights` 每项另带新建指令文本 `create_command`。
   - `sky_model` 传空串表示取消，正斜杠按反斜杠写。
   - `celestial_motion`、`time_color_grading` 取 `default`、`on` 或 `off`，`default` 表示不设置。
   - 一次调用记一条撤销。
 - `map_warvk_far_doodad_set` 标记或取消单个装饰物类型；已有 16 个时，标记第 17 个会被拒绝。
+- `map_test_result` 的 `warvk_live_link` 给出联动状态、副本没建的点光数（`omitted_objects`）和游戏回传的实际镜头（`game_camera`，含 view/projection 矩阵）。
+- `map_test_prepare_warvk_link` 只准备、不启动：用当前编辑内容生成联动测试副本（JASS 地图），编辑器开始等游戏连接，10 分钟内没连上就放弃。返回副本路径与 SHA-256、交给游戏的三个环境变量（`WARVK_LIVELINK`、`WARVK_LIVELINK_PEER`、`WARVK_LIVELINK_PIPE`）、副本没建的点光数，以及 `needs_launcher`：这张图正常测试时是否要由编辑器的启动器装入自带 Lua、扩展运行库、外部依赖或旧平台插件（清单在 `launcher_needs`）。游戏由调用方带着这三个变量在别处启动；副本在联动结束或下一次测试开始时清理。
