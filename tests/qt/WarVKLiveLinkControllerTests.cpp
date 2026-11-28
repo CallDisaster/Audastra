@@ -33,6 +33,7 @@ class WarVKLiveLinkControllerTests final : public QObject {
     Q_OBJECT
 private slots:
     void SendsMapSettingsAndFollowsEdits();
+    void ReportsCameraThatNeverGetsAFrame();
     void ReportsGameWithoutLiveLink();
 };
 
@@ -175,6 +176,45 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     QVERIFY(!link.EndReason().isEmpty());
     link.GameEnded();
     QCOMPARE(problems.size(), 3);
+}
+
+void WarVKLiveLinkControllerTests::ReportsCameraThatNeverGetsAFrame() {
+    const auto pairing = War3Map::Services::CreateWarVKLiveLinkPairing();
+    QVERIFY(pairing.Succeeded());
+    WarVKLiveLinkFakeServer server(pairing.value->pipeName);
+    const std::vector<std::string> settings{WarVKCommand("camera.setLimits", "r:6000;r:16")};
+    War3Map::Services::WarVKLiveLinkCamera viewport;
+    viewport.targetDistance = 1650;
+    bool frameReady = false; // 视口一直没有画完的帧（世界页没开、最小化或渲染停住）
+    auto started = WarVKLiveLinkController::Start(pairing.value->pipeName,
+        [&] { return War3Map::Result<MapState>::Success({settings, {}}); },
+        [&]() -> std::optional<War3Map::Services::WarVKLiveLinkCamera> {
+            if (!frameReady) return std::nullopt;
+            return viewport;
+        });
+    QVERIFY(started.Succeeded());
+    auto& link = **started.value;
+    QSignalSpy problems(&link, &WarVKLiveLinkController::Problem);
+    server.Accept();
+    QVERIFY(server.Read()["type"] == "hello");
+    server.Write(WarVKWelcome(1));
+    QTRY_COMPARE(link.CurrentState(), WarVKLiveLinkController::State::Linked);
+    QVERIFY(server.Read()["type"] == "batch");
+    // 握手时取不到镜头（世界页可能没开）：补取 2 秒后安静放弃，不报告。
+    QVERIFY(server.Quiet(std::chrono::milliseconds(0)));
+    QTest::qWait(2400);
+    QCOMPARE(problems.size(), 0);
+    // 视口里换了镜头却一直没有完成帧：2 秒后记一条，只记一次。
+    link.CameraChanged();
+    QTRY_COMPARE_WITH_TIMEOUT(problems.size(), 1, 5000);
+    QCOMPARE(problems.last().at(0).toString(), QStringLiteral("WARVK_LIVELINK_CAMERA_NOT_SENT"));
+    QVERIFY(server.Quiet(std::chrono::milliseconds(0)) && !link.SentCamera());
+    // 视口恢复后再动镜头：照常发出。
+    frameReady = true;
+    link.CameraChanged();
+    const auto camera = server.Read();
+    QVERIFY(camera["type"] == "camera" && camera["targetDistance"] == 1650.0);
+    QCOMPARE(problems.size(), 1);
 }
 
 void WarVKLiveLinkControllerTests::ReportsGameWithoutLiveLink() {

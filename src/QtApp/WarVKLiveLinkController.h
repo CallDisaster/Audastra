@@ -36,7 +36,8 @@ public:
 
     // 地图 WarVK 设置可能变了（导入表变化时调用）；与上次发出的相同则不发。
     void SettingsChanged();
-    // 视口镜头变了；客户端只留最新的一份，拖动时不堆积。镜头刚提交、帧还没画完时取不到，每 50 毫秒补取一次，最多 2 秒。
+    // 视口镜头变了；客户端只留最新的一份，拖动时不堆积。镜头刚提交、帧还没画完时取不到，每 50 毫秒补取一次，最多 2 秒；
+    // 仍取不到就在问题列表里记一条（握手、重进地图和复原时世界页可能没开，那几处取不到不报）。
     void CameraChanged();
     // 测试游戏已退出：断开并停止等待。
     void GameEnded();
@@ -62,7 +63,7 @@ private:
     void Drain();
     void Handle(const Services::WarVKLiveLinkEvent& event);
     void SendSettings(bool full);
-    void RequestCamera();
+    void RequestCamera(bool fromViewport = false);
     void SendCamera();
 
     SettingsSource settings_;
@@ -78,6 +79,8 @@ private:
     std::set<std::string> reportedClamps_; // 每个被夹的镜头字段一局只报一次
     QTimer cameraRetry_;
     int cameraRetries_ = 0;
+    bool cameraFromViewport_ = false;   // 正在补取的是视口里的改动：最终取不到要报告
+    bool cameraDropReported_ = false;   // 已报过一次，发出成功前不再重复
 };
 
 } // namespace War3Map::QtApp

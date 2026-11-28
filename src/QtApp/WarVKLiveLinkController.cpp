@@ -60,7 +60,7 @@ void WarVKLiveLinkController::SettingsChanged() {
 }
 
 void WarVKLiveLinkController::CameraChanged() {
-    if (state_ == State::Linked) RequestCamera();
+    if (state_ == State::Linked) RequestCamera(true);
 }
 
 void WarVKLiveLinkController::GameEnded() {
@@ -150,8 +150,9 @@ void WarVKLiveLinkController::SendSettings(bool full) {
     if (update.reset) RequestCamera();
 }
 
-void WarVKLiveLinkController::RequestCamera() {
+void WarVKLiveLinkController::RequestCamera(bool fromViewport) {
     cameraRetries_ = kCameraRetries;
+    if (fromViewport) cameraFromViewport_ = true;
     SendCamera();
 }
 
@@ -159,15 +160,26 @@ void WarVKLiveLinkController::SendCamera() {
     if (!client_ || !camera_) return;
     if (const auto camera = camera_()) {
         cameraRetry_.stop();
+        cameraFromViewport_ = cameraDropReported_ = false;
         client_->PostCamera(*camera);
         sentCamera_ = *camera;
         return;
     }
+    if (state_ != State::Linked) return;
     // 取不到（多半是新镜头的帧还没画完）：稍后补取。拖动时计时器在跑就不重置，拖动中照样每 50 毫秒发出最新的一份。
-    if (state_ == State::Linked && cameraRetries_ > 0 && !cameraRetry_.isActive()) {
-        --cameraRetries_;
-        cameraRetry_.start();
+    if (cameraRetries_ > 0) {
+        if (!cameraRetry_.isActive()) {
+            --cameraRetries_;
+            cameraRetry_.start();
+        }
+        return;
     }
+    if (!cameraFromViewport_ || cameraDropReported_) return;
+    cameraFromViewport_ = false;
+    cameraDropReported_ = true;
+    emit Problem(QStringLiteral("WARVK_LIVELINK_CAMERA_NOT_SENT"),
+        tr("视口换了镜头，但 2 秒内都没有画完的帧，镜头没能发给游戏，游戏里的镜头没有跟上。"
+           "世界页最小化或渲染停住时会这样；视口恢复后再动一下镜头即可。"));
 }
 
 } // namespace War3Map::QtApp
