@@ -39,6 +39,7 @@ struct ScriptSaveInputSources {
     std::string scriptMember;
     std::uint64_t documentRevision = 0;
     bool allowMissingToolchain = false; // 仅供可安全沿用源脚本的事务。
+    bool omitWarVKObjects = false;      // 联动测试的副本，见 MapScriptBuildRequest::omitWarVKObjects
 };
 
 // UI、CLI、MCP共用相同的逐文件声明语法及有界路径规则；不读取声明指向的来源。

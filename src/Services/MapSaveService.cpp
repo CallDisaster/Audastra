@@ -166,6 +166,7 @@ void RebuildScript(MapSaveTask& task, const MapSaveService::Progress& progress) 
     request.toolchain = frozen.toolchain;
     request.luaTarget = frozen.luaTarget ? frozen.luaTarget->Profile() : nullptr;
     request.luaTestOptions = frozen.luaTestOptions;
+    request.omitWarVKObjects = frozen.omitWarVKObjects;
     if (frozen.luaTarget) request.selectedLuaSettings = frozen.luaTarget->SelectedSettings();
     request.toolchain.preprocessCache = nullptr;
     request.toolchain.onStage = [&progress](std::string_view stage) { Report(progress, stage); };

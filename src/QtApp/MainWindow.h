@@ -256,7 +256,7 @@ private:
     // 启动单人测试；成功返回空串，否则返回原因。interactive 为 false 时不弹窗（供助手调用）。
     QString StartMapTest(bool interactive, bool hiddenDesktop = false);
     // WarVK 联动（WarVKLiveLinkActions.cpp）：作者按的测试勾了联动时，游戏启动后连上游戏里的 WarVK。
-    void StartWarVKLiveLink(std::wstring pipeName);
+    void StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedObjects);
     void EndWarVKLiveLink();
     [[nodiscard]] QJsonObject WarVKLiveLinkStatusJson() const;
     // Agent 进游戏测试：map_test_start / map_test_stop / map_test_eval（MapTestAgentActions.cpp）。

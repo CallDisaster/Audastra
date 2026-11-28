@@ -640,7 +640,7 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
     const bool runtimeChanged = !savedRuntime || runtimeApproval(savedRuntime->scopes) != runtimeApproval(frozenScopes);
     // 带测试场景的副本和运行库批准变化都需要重建本次脚本。
     const bool hasChanges = triggerDirty_ || objectChanges || editsImports || runtimeChanged || (mapEdits_ && mapEdits_->IsDirty())
-        || luaMapTarget_ || testScenario_;
+        || luaMapTarget_ || testScenario_ || testOmitWarVKObjects_;
     QtCommon::DiagnosticTimingScope referencesTiming("save-prepare-object-references");
     const auto objectNames = triggerDocument_ && hasChanges ? ActivePreplacedNames(*triggerDocument_)
         : Result<std::vector<std::string>>::Success({});

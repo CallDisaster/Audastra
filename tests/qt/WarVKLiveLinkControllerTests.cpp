@@ -14,6 +14,7 @@ using War3Map::Testing::WarVKCommand;
 using War3Map::Testing::WarVKLiveLinkFakeServer;
 using War3Map::Testing::WarVKWelcome;
 using Json = nlohmann::json;
+using MapState = War3Map::Services::WarVKLiveLinkMapState;
 
 namespace {
 
@@ -42,12 +43,13 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     const auto limits = WarVKCommand("camera.setLimits", "r:6000;r:16");
     const auto sun = WarVKCommand("sun.setDirection", "r:0;r:0;r:-1");
     std::vector<std::string> settings{limits, sun};
+    std::vector<War3Map::MapData::WarVKPointLight> lights;
     bool readable = true;
     War3Map::Services::WarVKLiveLinkCamera viewport;
     viewport.targetDistance = 2400;
-    auto started = WarVKLiveLinkController::Start(pairing.value->pipeName, [&]() -> War3Map::Result<std::vector<std::string>> {
-        if (!readable) return War3Map::Result<std::vector<std::string>>::Failure("Test", "TEST_SETTINGS_UNREADABLE", "读不出");
-        return War3Map::Result<std::vector<std::string>>::Success(settings);
+    auto started = WarVKLiveLinkController::Start(pairing.value->pipeName, [&]() -> War3Map::Result<MapState> {
+        if (!readable) return War3Map::Result<MapState>::Failure("Test", "TEST_SETTINGS_UNREADABLE", "读不出");
+        return War3Map::Result<MapState>::Success({settings, lights});
     }, [&] { return std::optional<War3Map::Services::WarVKLiveLinkCamera>(viewport); });
     QVERIFY(started.Succeeded());
     auto& link = **started.value;
@@ -122,13 +124,30 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     QCOMPARE(problems.last().at(0).toString(), QStringLiteral("TEST_SETTINGS_UNREADABLE"));
     readable = true;
 
+    // 点光：新建条目带编辑器 id，文本与存图初始化是同一个函数；改半径只发半径。
+    lights.push_back(War3Map::MapData::WarVKPointLight{7, 64, 64, 120});
+    link.SettingsChanged();
+    batch = server.Read();
+    QVERIFY(batch["entries"].size() == 1 && batch["entries"][0]["id"] == "7"
+        && batch["entries"][0]["command"] == War3Map::MapData::WarVKPointLightCreateCommand(lights[0]));
+    // 前面几批没回执，在途已满（4 批）：回执这一批，下一批才会发出。
+    server.Write(Json{{"type", "ack"}, {"seq", batch["seq"]}, {"mapEpoch", 1},
+        {"results", Json::array({Json{{"ok", true}, {"id", "7"}, {"warvkId", 1}}})}});
+    lights[0].radius = 900;
+    link.SettingsChanged();
+    batch = server.Read();
+    QVERIFY(batch["entries"].size() == 1 && batch["entries"][0]["id"] == "7"
+        && batch["entries"][0]["command"] == "warvk:v1;pointLight.setRadius;d:7;r:900");
+
     // 游戏里重进地图：整份重发。
     server.Write(Json{{"type", "epoch"}, {"mapEpoch", 2}, {"width", 1902}, {"height", 963}});
     // 重发由界面线程处理事件后发出：转事件循环，等游戏一侧收到数据再读。
     QTRY_VERIFY(!server.Quiet(std::chrono::milliseconds(0)));
     batch = server.Read();
-    QVERIFY(batch["mapEpoch"] == 2);
-    QCOMPARE(Commands(batch), settings);
+    QVERIFY(batch["mapEpoch"] == 2 && batch["entries"].size() == settings.size() + 1
+        && batch["entries"][0]["command"] == settings[0] && !batch["entries"][0].contains("id")
+        && batch["entries"][1]["id"] == "7"
+        && batch["entries"][1]["command"] == War3Map::MapData::WarVKPointLightCreateCommand(lights[0]));
     camera = server.Read();
     QVERIFY(camera["type"] == "camera" && camera["mapEpoch"] == 2);
 
@@ -145,7 +164,7 @@ void WarVKLiveLinkControllerTests::ReportsGameWithoutLiveLink() {
     const auto pairing = War3Map::Services::CreateWarVKLiveLinkPairing();
     QVERIFY(pairing.Succeeded());
     auto started = WarVKLiveLinkController::Start(pairing.value->pipeName,
-        [] { return War3Map::Result<std::vector<std::string>>::Success({}); });
+        [] { return War3Map::Result<MapState>::Success({}); }, {}, 2);
     QVERIFY(started.Succeeded());
     auto& link = **started.value;
     QSignalSpy problems(&link, &WarVKLiveLinkController::Problem);
@@ -154,6 +173,9 @@ void WarVKLiveLinkControllerTests::ReportsGameWithoutLiveLink() {
     QCOMPARE(link.CurrentState(), WarVKLiveLinkController::State::Ended);
     QCOMPARE(problems.size(), 1);
     QCOMPARE(problems.last().at(0).toString(), QStringLiteral("WARVK_LIVELINK_NEVER_CONNECTED"));
+    // 副本没建的点光这一局也没有建，要说清楚。
+    QVERIFY(problems.last().at(1).toString().contains(QStringLiteral("2 盏点光这一局没有建")));
+    QCOMPARE(link.OmittedObjects(), std::size_t{2});
     QCOMPARE(link.StatusText(), QStringLiteral("WarVK 联动：已断开"));
 }
 

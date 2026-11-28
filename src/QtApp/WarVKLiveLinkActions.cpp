@@ -12,17 +12,17 @@
 
 using War3Map::QtApp::WarVKLiveLinkController;
 
-void MainWindow::StartWarVKLiveLink(std::wstring pipeName) {
+void MainWindow::StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedObjects) {
     warvkLiveLink_.reset();
     // 只发这张地图的设置：编辑器里换了地图后，旧游戏不再收到别的地图的设置。
     const auto source = project_->sourceArchivePath_;
-    auto settings = [this, source]() -> War3Map::Result<std::vector<std::string>> {
+    auto settings = [this, source]() -> War3Map::Result<War3Map::Services::WarVKLiveLinkMapState> {
         if (project_->sourceArchivePath_ != source)
-            return War3Map::Result<std::vector<std::string>>::Failure("WarVK.LiveLink", "WARVK_LIVELINK_MAP_CHANGED",
+            return War3Map::Result<War3Map::Services::WarVKLiveLinkMapState>::Failure("WarVK.LiveLink", "WARVK_LIVELINK_MAP_CHANGED",
                 "编辑器里已换成别的地图。");
         const auto current = project_->QueryWarVKMapSettings();
         if (!current.Succeeded() || !current.value) return {std::nullopt, current.diagnostics};
-        return War3Map::MapData::WarVKInitCommands(*current.value);
+        return War3Map::Services::WarVKLiveLinkMapStateOf(*current.value);
     };
     // 视口镜头换成魔兽字段；没打开世界页、还没有完成帧或换了地图时不发。
     auto camera = [this, source]() -> std::optional<War3Map::Services::WarVKLiveLinkCamera> {
@@ -49,7 +49,7 @@ void MainWindow::StartWarVKLiveLink(std::wstring pipeName) {
         if (!converted.Succeeded() || !converted.value) return std::nullopt;
         return *converted.value;
     };
-    auto started = WarVKLiveLinkController::Start(std::move(pipeName), std::move(settings), std::move(camera));
+    auto started = WarVKLiveLinkController::Start(std::move(pipeName), std::move(settings), std::move(camera), omittedObjects);
     if (!started.Succeeded() || !started.value) {
         for (const auto& diagnostic : started.diagnostics)
             project_->AddDiagnostic(tr("警告"), tr("WarVK 联动"), QString::fromStdString(diagnostic.code),
@@ -88,7 +88,9 @@ QJsonObject MainWindow::WarVKLiveLinkStatusJson() const {
             : state == WarVKLiveLinkController::State::Waiting ? "waiting" : "ended"},
         {"game_pid", static_cast<double>(status.gamePid)}, {"map_epoch", static_cast<double>(status.mapEpoch)},
         {"pending_entries", static_cast<double>(status.pendingEntries)},
-        {"batches_in_flight", static_cast<double>(status.batchesInFlight)}};
+        {"batches_in_flight", static_cast<double>(status.batchesInFlight)},
+        // 这一局测试副本没有建、交给联动建的点光数。
+        {"omitted_objects", static_cast<double>(warvkLiveLink_->OmittedObjects())}};
     if (!warvkLiveLink_->EndReason().isEmpty()) result.insert("end_reason", warvkLiveLink_->EndReason());
     // 游戏回传的实际镜头与矩阵：W1 验收时与编辑器视口比较，定下换算公式。
     if (const auto& game = warvkLiveLink_->GameCamera()) {

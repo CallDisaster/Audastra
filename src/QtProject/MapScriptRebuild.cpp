@@ -193,7 +193,10 @@ EditorProject::ScriptRebuild EditorProject::PrepareScriptRebuild(MapSaveJob& job
             [&](const PendingImport& item) { return AssetKey(item.archivePath) == warvkKey; })
         || std::any_of(assetEdits_.begin(), assetEdits_.end(),
             [&](const AssetEdit& edit) { return AssetKey(edit.from) == warvkKey || AssetKey(edit.to) == warvkKey; });
-    sources.allowMissingToolchain = !testScenarioPlan_ && !triggerDirty_ && !(mapEdits_ && mapEdits_->IsDirty()) && !warvkPending;
+    // 联动测试的副本要真正重建受管初始化段（去掉点光），不能沿用源脚本。
+    sources.omitWarVKObjects = testOmitWarVKObjects_;
+    sources.allowMissingToolchain = !testScenarioPlan_ && !triggerDirty_ && !(mapEdits_ && mapEdits_->IsDirty()) && !warvkPending
+        && !testOmitWarVKObjects_;
 
     job.preserveUnaffectedScript = !testScenarioPlan_;
     optionsTiming.Finish();

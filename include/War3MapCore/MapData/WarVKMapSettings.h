@@ -3,6 +3,7 @@
 #include "War3MapCore/Types.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -28,6 +29,10 @@ inline constexpr double kWarVKSunIntensityMax = 10;
 // localFog.createBox：坐标绝对值上限；云海盒的水平全尺寸取地图宽高的 1.5 倍并限在 4096–200000，
 // 盒底在地图最低地面以下 100，羽化固定 0.15，覆盖度即雾盒密度（云海只用 0–1）。
 inline constexpr double kWarVKCoordinateMax = 1000000;
+// pointLight.create：WarVK 最多 16 盏点光；半径 1–100000（WarVK 要求大于 0，命令按 3 位小数写），颜色各分量 0–1，
+// 强度 0–100（WarVK 只要求非负；上限防止误填）。
+inline constexpr std::size_t kWarVKMaxPointLights = 16;
+inline constexpr double kWarVKPointLightRadiusMin = 1, kWarVKPointLightRadiusMax = 100000, kWarVKPointLightIntensityMax = 100;
 inline constexpr double kWarVKCloudSeaSizeMin = 4096, kWarVKCloudSeaSizeMax = 200000, kWarVKCloudSeaSizeScale = 1.5;
 inline constexpr double kWarVKCloudSeaGroundMargin = 100, kWarVKCloudSeaFeather = 0.15;
 
@@ -72,6 +77,19 @@ struct WarVKCloudSeaBox {
     double cover = 0, feather = kWarVKCloudSeaFeather;
 };
 
+// 点光：W1 的最小光源对象。id 是编辑器对象 id（非零，地图内唯一），联动用它认对象；坐标是世界坐标。
+// 初始化只建、不把返回的 WarVK id 存进全局变量，所以触发器引用不到放置的点光，联动测试的副本也才可以不建、
+// 改由联动建（见 MapScriptBuildRequest::omitWarVKObjects）。哪天要让触发器操作放置的点光，这就不够了：
+// 需要“按编辑器 id 认领已有对象”，得改 WarVK 的命令格式，先与渲染一侧商量。
+struct WarVKPointLight {
+    std::uint64_t id = 0;
+    double x = 0, y = 0, z = 0;
+    double radius = 600;
+    double red = 1, green = 1, blue = 1;
+    double intensity = 1;
+    bool operator==(const WarVKPointLight&) const = default;
+};
+
 // 受管指令的执行时机：默认在地图初始化完成后的 0 秒计时器里（原版镜头控制器已建立）；也可放在 main 开头。
 enum class WarVKInitTiming { AfterInitialization, MainStart };
 
@@ -91,9 +109,12 @@ struct WarVKMapSettings {
     std::optional<bool> celestialMotion;
     std::optional<bool> timeColorGrading;
     std::optional<WarVKCloudSea> cloudSea;
+    // 按 id 升序、不重复，最多 16 盏。
+    std::vector<WarVKPointLight> pointLights;
     [[nodiscard]] bool HasCommands() const noexcept {
         return cameraLimits.has_value() || !farDoodadTypes.empty() || !skyModel.empty() || sunDirection.has_value()
-            || sunColor.has_value() || celestialMotion.has_value() || timeColorGrading.has_value() || cloudSea.has_value();
+            || sunColor.has_value() || celestialMotion.has_value() || timeColorGrading.has_value() || cloudSea.has_value()
+            || !pointLights.empty();
     }
     bool operator==(const WarVKMapSettings&) const = default;
 };
@@ -124,6 +145,16 @@ struct TerrainGridSnapshot;
 [[nodiscard]] Result<WarVKCloudSeaBox> WarVKCloudSeaBoxFor(const WarVKCloudSea& sea, const WarVKMapGround& ground);
 // localFog.createBox 查询串（不含引号），GetLocalizedHotkey 返回雾盒 id。
 [[nodiscard]] std::string WarVKCloudSeaQuery(const WarVKCloudSeaBox& box);
+// 点光的 warvk:v1 命令文本（不含引号），存图和联动共用这一份，数值统一 3 位小数（与 WarVK 的 R2S 封装相同）。
+// create 是 GetLocalizedHotkey 查询（返回 WarVK id）：存图初始化原样写出，联动把它作为该编辑器 id 的新建条目发送，
+// 两条路径的文本逐字相同。联动的修改与删除用 d:<编辑器 id> 指对象，由联动层换成 WarVK id。
+[[nodiscard]] std::string WarVKPointLightCreateCommand(const WarVKPointLight& light);
+[[nodiscard]] std::string WarVKPointLightPositionCommand(const WarVKPointLight& light);
+[[nodiscard]] std::string WarVKPointLightColorCommand(const WarVKPointLight& light);
+[[nodiscard]] std::string WarVKPointLightRadiusCommand(const WarVKPointLight& light);
+[[nodiscard]] std::string WarVKPointLightDestroyCommand(std::uint64_t id);
+// 新点光的 id：比已有的最大 id 大 1（没有时为 1）。
+[[nodiscard]] std::uint64_t NextWarVKPointLightId(const WarVKMapSettings& settings) noexcept;
 // GetLocalizedHotkey 查询串：协议版本（WarVK 接管时非零，未接管为 0，先读它再看各条结果才有意义）、
 // 最近一次指令的错误码（0 为接受）。
 inline constexpr std::string_view kWarVKProtocolQuery = "warvk:v1;system.protocolVersion";

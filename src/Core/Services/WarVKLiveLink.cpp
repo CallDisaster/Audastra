@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -234,6 +235,46 @@ Result<WarVKLiveLinkCamera> WarVKLiveLinkCameraFromEditor(const WarVKLiveLinkEdi
     if (camera.nearZ >= camera.farZ) camera.nearZ = limits.nearClip;
     camera.aspect = view.aspect;
     return Output::Success(camera);
+}
+
+std::vector<WarVKLiveLinkEntry> PlanWarVKLiveLinkPointLights(
+    std::span<const MapData::WarVKPointLight> previous, std::span<const MapData::WarVKPointLight> current, bool full) {
+    std::vector<WarVKLiveLinkEntry> entries;
+    const auto find = [](std::span<const MapData::WarVKPointLight> lights, std::uint64_t id) {
+        return std::find_if(lights.begin(), lights.end(), [id](const MapData::WarVKPointLight& light) { return light.id == id; });
+    };
+    if (!full)
+        for (const auto& old : previous)
+            if (find(current, old.id) == current.end())
+                entries.push_back({std::to_string(old.id), MapData::WarVKPointLightDestroyCommand(old.id)});
+    for (const auto& light : current) {
+        const auto id = std::to_string(light.id);
+        const auto before = full ? previous.end() : find(previous, light.id);
+        if (before == previous.end()) {
+            entries.push_back({id, MapData::WarVKPointLightCreateCommand(light)});
+            continue;
+        }
+        for (const auto command : {&MapData::WarVKPointLightPositionCommand, &MapData::WarVKPointLightColorCommand,
+                 &MapData::WarVKPointLightRadiusCommand}) {
+            auto now = command(light);
+            if (now != command(*before)) entries.push_back({id, std::move(now)});
+        }
+    }
+    return entries;
+}
+
+Result<WarVKLiveLinkMapState> WarVKLiveLinkMapStateOf(const MapData::WarVKMapSettings& settings) {
+    auto commands = MapData::WarVKInitCommands(settings);
+    if (!commands.Succeeded() || !commands.value) return {std::nullopt, commands.diagnostics};
+    return Result<WarVKLiveLinkMapState>::Success({std::move(*commands.value), settings.pointLights});
+}
+
+WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkUpdate(
+    const WarVKLiveLinkMapState& previous, const WarVKLiveLinkMapState& current, bool full) {
+    auto update = PlanWarVKLiveLinkSettingsUpdate(previous.settings, current.settings, full);
+    auto objects = PlanWarVKLiveLinkPointLights(previous.pointLights, current.pointLights, full || update.reset);
+    update.entries.insert(update.entries.end(), std::make_move_iterator(objects.begin()), std::make_move_iterator(objects.end()));
+    return update;
 }
 
 struct WarVKLiveLinkClient::State {

@@ -54,6 +54,9 @@ struct MapScriptBuildRequest {
     // 保存服务已验证的明确语言选择，只在luaTarget存在时借用；其他成员仍取最终视图。
     std::span<const std::byte> selectedLuaSettings;
     LuaTriggerBuildOptions luaTestOptions;
+    // 联动测试的副本：WarVK 对象（点光）以联动为准，受管初始化段不建；设置类指令照写。
+    // 只在这一局确实给游戏设了 WARVK_LIVELINK=1 时由测试启动方打开，正常保存不用。
+    bool omitWarVKObjects = false;
 };
 
 struct MapScriptBuildResult {

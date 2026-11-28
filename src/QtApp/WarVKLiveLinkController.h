@@ -16,20 +16,21 @@
 namespace War3Map::QtApp {
 
 // 一局测试的 WarVK 联动在界面线程的一侧。连接与收发都在 Core 客户端的工作线程里；本对象只在界面线程整理事件：
-// 握手或游戏里重进地图时整份发送地图 WarVK 设置和视口镜头，设置改动时补发差异、镜头变化时发最新的一份，
+// 握手或游戏里重进地图时整份发送地图 WarVK 设置、点光和视口镜头，改动时补发差异、镜头变化时发最新的一份，
 // 命令被拒或镜头被游戏夹住时报告问题，给状态栏一句连接状态，并留着游戏回传的实际镜头供核对。
-// 业务判断（发什么、何时复原）在 Core 的 PlanWarVKLiveLinkSettingsUpdate；这里不另写一套。
+// 业务判断（发什么、何时复原）在 Core 的 PlanWarVKLiveLinkUpdate；这里不另写一套。
 class WarVKLiveLinkController final : public QObject {
     Q_OBJECT
 public:
-    // 取当前地图的 WarVK 设置命令（MapData::WarVKInitCommands）。地图已换或设置读不出时返回失败，此时不发送。
-    using SettingsSource = std::function<Result<std::vector<std::string>>()>;
+    // 取当前地图要联动的内容（Services::WarVKLiveLinkMapStateOf）。地图已换或设置读不出时返回失败，此时不发送。
+    using SettingsSource = std::function<Result<Services::WarVKLiveLinkMapState>()>;
     // 取当前视口镜头（已换成魔兽字段）；没有视口或换算失败时为空，此时不发。
     using CameraSource = std::function<std::optional<Services::WarVKLiveLinkCamera>()>;
     enum class State { Waiting, Linked, Ended };
 
+    // omittedObjects：这一局测试副本没有建、交给联动建的点光数（联动测试的副本不建对象）。
     [[nodiscard]] static Result<std::unique_ptr<WarVKLiveLinkController>> Start(std::wstring pipeName, SettingsSource settings,
-        CameraSource camera = {});
+        CameraSource camera = {}, std::size_t omittedObjects = 0);
     ~WarVKLiveLinkController() override;
 
     // 地图 WarVK 设置可能变了（导入表变化时调用）；与上次发出的相同则不发。
@@ -43,6 +44,7 @@ public:
     [[nodiscard]] QString StatusText() const;
     [[nodiscard]] Services::WarVKLiveLinkClientStatus ClientStatus() const;
     [[nodiscard]] const QString& EndReason() const noexcept { return endReason_; }
+    [[nodiscard]] std::size_t OmittedObjects() const noexcept { return omittedObjects_; }
     // 游戏最近回传的实际镜头与矩阵（W1 验收时用来定换算公式）。
     [[nodiscard]] const std::optional<Services::WarVKLiveLinkCameraState>& GameCamera() const noexcept { return gameCamera_; }
 
@@ -52,7 +54,7 @@ signals:
     void Problem(const QString& code, const QString& message);
 
 private:
-    WarVKLiveLinkController(SettingsSource settings, CameraSource camera);
+    WarVKLiveLinkController(SettingsSource settings, CameraSource camera, std::size_t omittedObjects);
     void Drain();
     void Handle(const Services::WarVKLiveLinkEvent& event);
     void SendSettings(bool full);
@@ -64,7 +66,8 @@ private:
     std::atomic<bool> drainQueued_{false};
     State state_ = State::Waiting;
     QString endReason_;
-    std::vector<std::string> sentSettings_;
+    Services::WarVKLiveLinkMapState sent_;
+    std::size_t omittedObjects_ = 0;
     std::optional<Services::WarVKLiveLinkCameraState> gameCamera_;
     std::set<std::string> reportedClamps_; // 每个被夹的镜头字段一局只报一次
 };

@@ -9,13 +9,14 @@ namespace {
 QString Text(const std::string& text) { return QString::fromStdString(text); }
 } // namespace
 
-WarVKLiveLinkController::WarVKLiveLinkController(SettingsSource settings, CameraSource camera)
-    : settings_(std::move(settings)), camera_(std::move(camera)) {}
+WarVKLiveLinkController::WarVKLiveLinkController(SettingsSource settings, CameraSource camera, std::size_t omittedObjects)
+    : settings_(std::move(settings)), camera_(std::move(camera)), omittedObjects_(omittedObjects) {}
 
 Result<std::unique_ptr<WarVKLiveLinkController>> WarVKLiveLinkController::Start(std::wstring pipeName, SettingsSource settings,
-    CameraSource camera) {
+    CameraSource camera, std::size_t omittedObjects) {
     using Output = Result<std::unique_ptr<WarVKLiveLinkController>>;
-    std::unique_ptr<WarVKLiveLinkController> controller(new WarVKLiveLinkController(std::move(settings), std::move(camera)));
+    std::unique_ptr<WarVKLiveLinkController> controller(
+        new WarVKLiveLinkController(std::move(settings), std::move(camera), omittedObjects));
     Services::WarVKLiveLinkClientOptions options;
     auto* self = controller.get();
     // 工作线程里只投递一次唤醒；本对象析构时先停客户端（等工作线程结束），再由 QObject 丢弃未处理的投递。
@@ -60,10 +61,12 @@ void WarVKLiveLinkController::GameEnded() {
     Drain();
     state_ = State::Ended;
     endReason_ = tr("测试游戏已退出。");
-    // 勾了联动但整局都没连上：游戏里没有启用 WarVK 联动，或版本不支持。
+    // 勾了联动但整局都没连上：游戏里没有启用 WarVK 联动，或版本不支持。副本没建的点光这一局也就没有建。
     if (!everLinked)
-        emit Problem(QStringLiteral("WARVK_LIVELINK_NEVER_CONNECTED"),
-            tr("这局测试没有连上 WarVK 联动：游戏里没有启用 WarVK，或 WarVK 版本不支持联动。"));
+        emit Problem(QStringLiteral("WARVK_LIVELINK_NEVER_CONNECTED"), omittedObjects_
+            ? tr("这局测试没有连上 WarVK 联动（游戏里没有启用 WarVK，或 WarVK 版本不支持联动），"
+                 "地图里的 %n 盏点光这一局没有建：联动测试的副本不建点光，由联动建。", nullptr, static_cast<int>(omittedObjects_))
+            : tr("这局测试没有连上 WarVK 联动：游戏里没有启用 WarVK，或 WarVK 版本不支持联动。"));
     emit StatusChanged(StatusText());
 }
 
@@ -78,14 +81,14 @@ void WarVKLiveLinkController::Handle(const Services::WarVKLiveLinkEvent& event) 
     switch (event.kind) {
     case Kind::Welcome:
         state_ = State::Linked;
-        sentSettings_.clear();
+        sent_ = {};
         SendSettings(true);
         SendCamera();
         emit StatusChanged(StatusText());
         return;
     case Kind::Epoch:
         // 游戏里重进了地图：此前发过的都作废，整份重发。
-        sentSettings_.clear();
+        sent_ = {};
         SendSettings(true);
         SendCamera();
         return;
@@ -118,20 +121,20 @@ void WarVKLiveLinkController::Handle(const Services::WarVKLiveLinkEvent& event) 
 
 void WarVKLiveLinkController::SendSettings(bool full) {
     if (!client_) return;
-    const auto current = settings_ ? settings_() : Result<std::vector<std::string>>::Success({});
+    const auto current = settings_ ? settings_() : Result<Services::WarVKLiveLinkMapState>::Success({});
     if (!current.Succeeded() || !current.value) {
         for (const auto& diagnostic : current.diagnostics)
             emit Problem(Text(diagnostic.code), tr("WarVK 设置没有发给游戏：%1").arg(Text(diagnostic.message)));
         return;
     }
-    const auto update = Services::PlanWarVKLiveLinkSettingsUpdate(sentSettings_, *current.value, full);
+    const auto update = Services::PlanWarVKLiveLinkUpdate(sent_, *current.value, full);
     if (update.reset) client_->PostReset();
     if (const auto posted = client_->Post(update.entries); !posted.Succeeded()) {
         for (const auto& diagnostic : posted.diagnostics)
             emit Problem(Text(diagnostic.code), tr("WarVK 设置没有发给游戏：%1").arg(Text(diagnostic.message)));
         return;
     }
-    sentSettings_ = *current.value;
+    sent_ = *current.value;
     // 复原也撤掉了联动设过的镜头，重发当前视口。
     if (update.reset) SendCamera();
 }

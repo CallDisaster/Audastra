@@ -214,8 +214,9 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     auto cameras = ParseMember<MapData::CamerasDocument>(archive, edits, removals, "war3map.w3c", [](auto bytes) { return MapData::ParseCameras(bytes); }, diagnostics, capturedInputs);
     auto sounds = ParseMember<MapData::SoundsDocument>(archive, edits, removals, "war3map.w3s", [](auto bytes) { return MapData::ParseSounds(bytes); }, diagnostics, capturedInputs);
     auto strings = ParseMember<MapData::StringTableDocument>(archive, edits, removals, "war3map.wts", [](auto bytes) { return MapData::ParseStringTable(bytes); }, diagnostics, capturedInputs);
-    const auto warvk = ParseMember<MapData::WarVKMapSettings>(archive, edits, removals, MapData::kWarVKSettingsMember,
+    auto warvk = ParseMember<MapData::WarVKMapSettings>(archive, edits, removals, MapData::kWarVKSettingsMember,
         [](auto bytes) { return MapData::ParseWarVKMapSettings(bytes); }, diagnostics, capturedInputs);
+    if (warvk && request.omitWarVKObjects) warvk->pointLights.clear();
     if (luaMode && warvk && warvk->HasCommands())
         diagnostics.push_back({DiagnosticSeverity::Error, "Script.Build", "WARVK_LUA_UNSUPPORTED",
             "Lua 地图暂不支持写出 WarVK 初始化指令；请清空 地图设置 → WarVK 后再保存，或改用 JASS 地图。", {}});

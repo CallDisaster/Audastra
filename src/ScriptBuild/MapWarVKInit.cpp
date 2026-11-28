@@ -77,6 +77,14 @@ void WriteWarVKInitFunction(MapContext& context) {
         out.Line("set AudastraWarVKErrors[" + std::to_string(commands.value->size()) + "] = GetLocalizedHotkey( "
             + QuoteJassString(MapData::kWarVKLastErrorQuery) + " )");
     }
+    // 点光：返回 WarVK id 的查询（文本与联动发的逐字相同），照常记录结果码。返回的 id 不存进全局变量，
+    // 触发器引用不到放置的点光；联动测试的副本据此可以不建，改由联动建。
+    auto errorIndex = commands.value->size() + (cloudSea ? 1 : 0);
+    for (const auto& light : settings->pointLights) {
+        out.Line("call GetLocalizedHotkey( " + QuoteJassString(MapData::WarVKPointLightCreateCommand(light)) + " )");
+        out.Line("set AudastraWarVKErrors[" + std::to_string(errorIndex++) + "] = GetLocalizedHotkey( "
+            + QuoteJassString(MapData::kWarVKLastErrorQuery) + " )");
+    }
     if (!settings->skyModel.empty()) out.Line("call SetSkyModel( " + QuoteJassString(settings->skyModel) + " )");
     if (timer) out.Line("call DestroyTimer( GetExpiredTimer() )");
     out.End();

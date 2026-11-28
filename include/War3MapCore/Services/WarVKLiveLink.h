@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/Types.h"
 
 #include <array>
@@ -164,6 +165,23 @@ struct WarVKLiveLinkSettingsUpdate {
 };
 [[nodiscard]] WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkSettingsUpdate(
     std::span<const std::string> previous, std::span<const std::string> current, bool full);
+
+// 点光（编辑器对象）改动后要发的条目，条目 id 是编辑器 id。full：整份新建。否则先删消失的，再建新出现的，
+// 位置、颜色强度、半径的命令文本变了的各发一条设置。新建文本与存图初始化是同一个函数
+// （MapData::WarVKPointLightCreateCommand），两条路径逐字相同。
+[[nodiscard]] std::vector<WarVKLiveLinkEntry> PlanWarVKLiveLinkPointLights(
+    std::span<const MapData::WarVKPointLight> previous, std::span<const MapData::WarVKPointLight> current, bool full);
+
+// 联动要跟随的地图内容：设置类命令（MapData::WarVKInitCommands）与对象（点光）。
+struct WarVKLiveLinkMapState {
+    std::vector<std::string> settings;
+    std::vector<MapData::WarVKPointLight> pointLights;
+    bool operator==(const WarVKLiveLinkMapState&) const = default;
+};
+[[nodiscard]] Result<WarVKLiveLinkMapState> WarVKLiveLinkMapStateOf(const MapData::WarVKMapSettings& settings);
+// 整体计划：先设置后对象，与存图初始化的顺序相同。设置需要复原时，复原也撤掉了联动建的对象，对象整份重建。
+[[nodiscard]] WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkUpdate(
+    const WarVKLiveLinkMapState& previous, const WarVKLiveLinkMapState& current, bool full);
 
 // 编辑器视口镜头：War3RenderCameraV2 的字段（眼睛 = 目标 + 距离·(cos仰角·cos偏航, cos仰角·sin偏航, sin仰角)），
 // 加上从完成帧量出的水平视角与沿视线的近、远裁剪距离。

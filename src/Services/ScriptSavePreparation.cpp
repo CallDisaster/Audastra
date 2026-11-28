@@ -342,6 +342,7 @@ Result<ScriptSavePreparationState> PrepareScriptSaveInputs(
         frozen.layers = std::move(sources.layers);
         frozen.scriptMember = std::move(sources.scriptMember);
         frozen.documentRevision = sources.documentRevision;
+        frozen.omitWarVKObjects = sources.omitWarVKObjects;
         frozen.toolchain.uiRoot = sources.uiRoot.empty() ? sources.toolRoot : sources.uiRoot;
         if (capability.layout) {
             frozen.toolchain.toolRoot = capability.layout->root;

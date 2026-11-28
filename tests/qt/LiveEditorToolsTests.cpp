@@ -3535,6 +3535,32 @@ void LiveEditorToolsTests::WarVKSettingsUseSettingsUndoAndRefuseSeventeenth() {
     const auto cloudOff = f.tools->Invoke("map_warvk_set", noCloud);
     QVERIFY2(cloudOff.value("ok").toBool(), qPrintable(Explain(cloudOff)));
     QVERIFY(!cloudOff.value("cloud_sea").toObject().value("enabled").toBool() && !f.project.QueryWarVKMapSettings().value->cloudSea);
+
+    // 点光：整表替换，一次一条撤销；给 id 的保留、不给的分配新 id；get 给出新建命令文本；第 17 盏拒绝且不入栈。
+    auto lights = f.Context();
+    lights.insert("point_lights", QJsonArray{QJsonObject{{"x", 128}, {"y", -64.5}, {"z", 200}, {"radius", 700}},
+        QJsonObject{{"id", "9"}, {"x", 0}, {"y", 0}, {"z", 50}, {"red", 0.5}}});
+    const auto undoBeforeLights = settingsUndo->count();
+    const auto lit = f.tools->Invoke("map_warvk_set", lights);
+    QVERIFY2(lit.value("ok").toBool(), qPrintable(Explain(lit)));
+    QCOMPARE(settingsUndo->count(), undoBeforeLights + 1);
+    const auto shown = lit.value("point_lights").toArray();
+    QCOMPARE(shown.size(), 2);
+    QCOMPARE(shown[0].toObject().value("id").toString(), QStringLiteral("9"));
+    QCOMPARE(shown[0].toObject().value("red").toDouble(), 0.5);
+    QCOMPARE(shown[1].toObject().value("id").toString(), QStringLiteral("10"));
+    QCOMPARE(shown[1].toObject().value("create_command").toString(),
+        QStringLiteral("warvk:v1;pointLight.create;r:128;r:-64.5;r:200;r:700;r:1;r:1;r:1;r:1"));
+    QCOMPARE(lit.value("point_light_limit").toInt(), 16);
+    QJsonArray seventeen;
+    for (int i = 0; i < 17; ++i) seventeen.append(QJsonObject{{"x", i}, {"y", 0}, {"z", 0}});
+    auto tooManyLights = f.Context(); tooManyLights.insert("point_lights", seventeen);
+    QVERIFY(!f.tools->Invoke("map_warvk_set", tooManyLights).value("ok").toBool());
+    auto badRadius = f.Context();
+    badRadius.insert("point_lights", QJsonArray{QJsonObject{{"x", 0}, {"y", 0}, {"z", 0}, {"radius", 0.5}}});
+    QVERIFY(!f.tools->Invoke("map_warvk_set", badRadius).value("ok").toBool());
+    QCOMPARE(settingsUndo->count(), undoBeforeLights + 1);
+    QCOMPARE(f.project.QueryWarVKMapSettings().value->pointLights.size(), std::size_t{2});
 }
 
 QTEST_MAIN(LiveEditorToolsTests)

@@ -101,6 +101,25 @@ bool ParseNumbers(std::string_view value, std::span<double> output) {
 }
 
 constexpr double kDegrees = 3.14159265358979323846 / 180.0;
+
+Status ValidatePointLight(const WarVKPointLight& light) {
+    const auto name = "点光 " + std::to_string(light.id);
+    if (light.id == 0) return Fail("WARVK_POINT_LIGHT_ID", "点光 id 不能为 0。");
+    if (!InRange(light.x, -kWarVKCoordinateMax, kWarVKCoordinateMax) || !InRange(light.y, -kWarVKCoordinateMax, kWarVKCoordinateMax)
+        || !InRange(light.z, -kWarVKCoordinateMax, kWarVKCoordinateMax))
+        return Fail("WARVK_POINT_LIGHT_POSITION_RANGE", name + " 的坐标绝对值须在 1000000 以内。");
+    if (!InRange(light.radius, kWarVKPointLightRadiusMin, kWarVKPointLightRadiusMax))
+        return Fail("WARVK_POINT_LIGHT_RADIUS_RANGE", name + " 的半径须在 1–100000 之间。");
+    if (!InRange(light.red, 0, 1) || !InRange(light.green, 0, 1) || !InRange(light.blue, 0, 1))
+        return Fail("WARVK_POINT_LIGHT_COLOR_RANGE", name + " 的颜色各分量须在 0–1 之间。");
+    if (!InRange(light.intensity, 0, kWarVKPointLightIntensityMax))
+        return Fail("WARVK_POINT_LIGHT_INTENSITY_RANGE", name + " 的强度须在 0–100 之间。");
+    for (const double value : {light.x, light.y, light.z, light.radius, light.red, light.green, light.blue, light.intensity})
+        if (!Writable(value)) return Fail("WARVK_POINT_LIGHT_NUMBER", name + " 的数值无法写成十进制数。");
+    return Status::Ok();
+}
+
+std::string PointLightObject(std::uint64_t id) { return "d:" + std::to_string(id); }
 } // namespace
 
 Status ValidateWarVKMapSettings(const WarVKMapSettings& settings) {
@@ -148,6 +167,14 @@ Status ValidateWarVKMapSettings(const WarVKMapSettings& settings) {
             return Fail("WARVK_SUN_NUMBER", "太阳颜色或强度无法写成十进制数。");
     }
     if (settings.cloudSea) if (auto valid = ValidateCloudSea(*settings.cloudSea); !valid.Succeeded()) return valid;
+    if (settings.pointLights.size() > kWarVKMaxPointLights)
+        return Fail("WARVK_POINT_LIGHTS_LIMIT", "点光最多 16 盏，当前 " + std::to_string(settings.pointLights.size())
+            + " 盏；请先删掉多余的。");
+    for (std::size_t i = 0; i < settings.pointLights.size(); ++i) {
+        if (auto valid = ValidatePointLight(settings.pointLights[i]); !valid.Succeeded()) return valid;
+        if (i && settings.pointLights[i - 1].id >= settings.pointLights[i].id)
+            return Fail("WARVK_POINT_LIGHT_ORDER", "点光须按 id 升序且不重复（点光 " + std::to_string(settings.pointLights[i].id) + "）。");
+    }
     if (settings.timing != WarVKInitTiming::AfterInitialization && settings.timing != WarVKInitTiming::MainStart)
         return Fail("WARVK_TIMING_INVALID", "未知的 WarVK 指令执行时机。");
     return Status::Ok();
@@ -235,6 +262,18 @@ Result<WarVKMapSettings> ParseWarVKMapSettings(std::span<const std::byte> bytes)
             if (!ParseNumbers(value, numbers))
                 return fail("WARVK_CLOUD_SEA_NUMBER", "cloud.sea 须为“顶高,覆盖度”两个十进制数。");
             settings.cloudSea = WarVKCloudSea{numbers[0], numbers[1]};
+        } else if (key.starts_with("light.point.")) {
+            const auto digits = key.substr(std::string_view("light.point.").size());
+            WarVKPointLight light;
+            const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), light.id);
+            if (digits.empty() || digits.front() == '0' || parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size())
+                return fail("WARVK_POINT_LIGHT_ID", "点光键“" + std::string(key) + "”须为 light.point.<非零十进制 id>。");
+            double numbers[8]{};
+            if (!ParseNumbers(value, numbers))
+                return fail("WARVK_POINT_LIGHT_NUMBER", std::string(key) + " 须为“x,y,z,半径,红,绿,蓝,强度”八个十进制数。");
+            light.x = numbers[0]; light.y = numbers[1]; light.z = numbers[2]; light.radius = numbers[3];
+            light.red = numbers[4]; light.green = numbers[5]; light.blue = numbers[6]; light.intensity = numbers[7];
+            settings.pointLights.push_back(light);
         } else if (key == "lighting.celestialMotion" || key == "lighting.timeColorGrading") {
             const auto enabled = ParseSwitch(value);
             if (!enabled) return fail("WARVK_LIGHTING_SWITCH", std::string(key) + " 只能是 0 或 1；不设置时省略该行。");
@@ -244,6 +283,9 @@ Result<WarVKMapSettings> ParseWarVKMapSettings(std::span<const std::byte> bytes)
         }
     }
     if (!schema) return fail("WARVK_SETTINGS_SCHEMA", "WarVK 设置缺少 schema=1。");
+    // 键不重复已保证 id 不重复；按 id 排序后与写出顺序一致。
+    std::sort(settings.pointLights.begin(), settings.pointLights.end(),
+        [](const WarVKPointLight& a, const WarVKPointLight& b) { return a.id < b.id; });
     const auto valid = ValidateWarVKMapSettings(settings);
     if (!valid.Succeeded()) return {std::nullopt, valid.diagnostics};
     return Output::Success(std::move(settings));
@@ -270,6 +312,12 @@ Result<std::vector<std::byte>> SerializeWarVKMapSettings(const WarVKMapSettings&
     if (settings.celestialMotion) text += std::string("lighting.celestialMotion=") + (*settings.celestialMotion ? "1" : "0") + "\n";
     if (settings.timeColorGrading) text += std::string("lighting.timeColorGrading=") + (*settings.timeColorGrading ? "1" : "0") + "\n";
     if (settings.cloudSea) text += "cloud.sea=" + Number(settings.cloudSea->top) + "," + Number(settings.cloudSea->cover) + "\n";
+    for (const auto& light : settings.pointLights)
+        text += "light.point." + std::to_string(light.id) + "=" + Number(light.x) + "," + Number(light.y) + "," + Number(light.z) + ","
+            + Number(light.radius) + "," + Number(light.red) + "," + Number(light.green) + "," + Number(light.blue) + ","
+            + Number(light.intensity) + "\n";
+    if (text.size() > kWarVKSettingsMaxBytes)
+        return Output::Failure(std::string(kDomain), "WARVK_SETTINGS_SIZE", "WarVK 设置写出后超过 4KiB；请减少点光或远景类型。");
     const auto* first = reinterpret_cast<const std::byte*>(text.data());
     return Output::Success(std::vector<std::byte>(first, first + text.size()));
 }
@@ -343,6 +391,34 @@ Result<WarVKCloudSeaBox> WarVKCloudSeaBoxFor(const WarVKCloudSea& sea, const War
         || !InRange(box.centerZ, -kWarVKCoordinateMax, kWarVKCoordinateMax))
         return fail("WARVK_CLOUD_SEA_RANGE", "云海盒中心超出 WarVK 坐标范围（绝对值 1000000）。");
     return Output::Success(box);
+}
+
+std::string WarVKPointLightCreateCommand(const WarVKPointLight& light) {
+    return "warvk:v1;pointLight.create;r:" + Meters(light.x) + ";r:" + Meters(light.y) + ";r:" + Meters(light.z)
+        + ";r:" + Meters(light.radius) + ";r:" + Meters(light.red) + ";r:" + Meters(light.green) + ";r:" + Meters(light.blue)
+        + ";r:" + Meters(light.intensity);
+}
+
+std::string WarVKPointLightPositionCommand(const WarVKPointLight& light) {
+    return "warvk:v1;pointLight.setPosition;" + PointLightObject(light.id) + ";r:" + Meters(light.x) + ";r:" + Meters(light.y)
+        + ";r:" + Meters(light.z);
+}
+
+std::string WarVKPointLightColorCommand(const WarVKPointLight& light) {
+    return "warvk:v1;pointLight.setColorIntensity;" + PointLightObject(light.id) + ";r:" + Meters(light.red) + ";r:"
+        + Meters(light.green) + ";r:" + Meters(light.blue) + ";r:" + Meters(light.intensity);
+}
+
+std::string WarVKPointLightRadiusCommand(const WarVKPointLight& light) {
+    return "warvk:v1;pointLight.setRadius;" + PointLightObject(light.id) + ";r:" + Meters(light.radius);
+}
+
+std::string WarVKPointLightDestroyCommand(std::uint64_t id) { return "warvk:v1;pointLight.destroy;" + PointLightObject(id); }
+
+std::uint64_t NextWarVKPointLightId(const WarVKMapSettings& settings) noexcept {
+    std::uint64_t largest = 0;
+    for (const auto& light : settings.pointLights) largest = (std::max)(largest, light.id);
+    return largest + 1;
 }
 
 std::string WarVKCloudSeaQuery(const WarVKCloudSeaBox& box) {

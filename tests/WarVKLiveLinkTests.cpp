@@ -175,6 +175,50 @@ void TestCameraFromEditor() {
     Require(!WarVKLiveLinkCameraFromEditor(view, 0.0, {}).Succeeded(), "non-finite view rejected");
 }
 
+void TestPointLightPlan() {
+    using MapData::WarVKPointLight;
+    const std::vector<WarVKPointLight> before{WarVKPointLight{3, 128, -64.5, 200, 700, 1, 0.2, 0.1, 2},
+        WarVKPointLight{12, 0, 0, 50, 300, 0.5, 0.5, 1, 0}};
+    const auto full = PlanWarVKLiveLinkPointLights({}, before, true);
+    Require(full.size() == 2 && full[0] == WarVKLiveLinkEntry{"3", MapData::WarVKPointLightCreateCommand(before[0])}
+        && full[1] == WarVKLiveLinkEntry{"12", MapData::WarVKPointLightCreateCommand(before[1])}, "full send creates every light");
+    Require(PlanWarVKLiveLinkPointLights(before, before, false).empty(), "unchanged lights send nothing");
+    auto moved = before;
+    moved[0].x = 256;
+    moved[1].red = 0.25; moved[1].radius = 450;
+    const auto changed = PlanWarVKLiveLinkPointLights(before, moved, false);
+    Require(changed.size() == 3 && changed[0] == WarVKLiveLinkEntry{"3", "warvk:v1;pointLight.setPosition;d:3;r:256;r:-64.5;r:200"}
+        && changed[1] == WarVKLiveLinkEntry{"12", "warvk:v1;pointLight.setColorIntensity;d:12;r:0.25;r:0.5;r:1;r:0"}
+        && changed[2] == WarVKLiveLinkEntry{"12", "warvk:v1;pointLight.setRadius;d:12;r:450"}, "only changed fields are set");
+    auto tiny = before;
+    tiny[0].x += 0.0001;
+    Require(PlanWarVKLiveLinkPointLights(before, tiny, false).empty(), "a change below the written precision sends nothing");
+    const std::vector<WarVKPointLight> swapped{before[1], WarVKPointLight{13, 1, 2, 3}};
+    const auto replaced = PlanWarVKLiveLinkPointLights(before, swapped, false);
+    Require(replaced.size() == 2 && replaced[0] == WarVKLiveLinkEntry{"3", "warvk:v1;pointLight.destroy;d:3"}
+        && replaced[1] == WarVKLiveLinkEntry{"13", MapData::WarVKPointLightCreateCommand(swapped[1])},
+        "removed lights are destroyed before new ones are created");
+
+    // 整体：先设置后对象；设置需要复原时对象整份重建（复原撤掉了联动建的对象）。
+    MapData::WarVKMapSettings settings;
+    settings.cameraLimits = MapData::WarVKCameraLimits{300000, 4};
+    settings.pointLights = before;
+    const auto state = WarVKLiveLinkMapStateOf(settings);
+    Require(state.Succeeded() && state.value->settings == std::vector<std::string>{"warvk:v1;camera.setLimits;r:300000;r:4"}
+        && state.value->pointLights == before, "map state splits settings and objects");
+    const auto welcome = PlanWarVKLiveLinkUpdate({}, *state.value, true);
+    Require(!welcome.reset && welcome.entries.size() == 3 && welcome.entries[0].id.empty() && welcome.entries[1].id == "3",
+        "welcome sends settings first, then objects");
+    auto cleared = *state.value;
+    cleared.settings.clear();
+    const auto reset = PlanWarVKLiveLinkUpdate(*state.value, cleared, false);
+    Require(reset.reset && reset.entries.size() == 2 && reset.entries[0].command == MapData::WarVKPointLightCreateCommand(before[0]),
+        "a reset recreates the objects it removed");
+    auto movedState = *state.value;
+    movedState.pointLights = moved;
+    Require(PlanWarVKLiveLinkUpdate(*state.value, movedState, false).entries.size() == 3, "object edits alone do not reset");
+}
+
 void TestClientAgainstFakeServer() {
     const auto pairing = CreateWarVKLiveLinkPairing();
     Require(pairing.Succeeded(), "pairing for client test");
@@ -357,6 +401,7 @@ int main() {
         TestEntriesAndMerging();
         TestSettingsUpdatePlan();
         TestCameraFromEditor();
+        TestPointLightPlan();
         TestClientAgainstFakeServer();
         TestRejectedPeers();
         std::cout << "WarVKLiveLink: all scenarios passed\n";

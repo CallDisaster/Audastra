@@ -560,6 +560,8 @@ public:
     // 下一次测试副本保存要编进的测试场景（只进本次脚本生成用的触发器副本）；生成后记下结果文件与读取计划。
     std::optional<Services::MapTestScenarioRequest> testScenario_;
     std::optional<Services::MapTestScenarioPlan> testScenarioPlan_;
+    // 下一次测试副本保存不建 WarVK 对象（点光以联动为准）；测试启动方在保存前后设置与清除。
+    bool testOmitWarVKObjects_ = false;
     std::unique_ptr<Trigger::UiCatalog> uiCatalog_;
     std::unique_ptr<Trigger::TriggerDocument> triggerDocument_;
     Trigger::GuiConversionSnapshots guiConversionSnapshots_;

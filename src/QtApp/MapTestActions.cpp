@@ -126,8 +126,23 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
         cleanupUnstarted(false);
         return fail(tr("地图测试未启动"), tr("代码草稿未能提交，请查看触发器模块中的诊断。原图和当前编辑均保留。"));
     }
+    // WarVK 联动也只给作者自己按的测试：配对在启动前生成，管道名经启动器的环境变量交给游戏。
+    // 配对失败不挡测试，只记一条警告。
+    std::optional<Services::WarVKLiveLinkPairing> liveLink;
+    if (interactive && War3Map::WarVKFeaturesShown() && settings.value(QStringLiteral("mapTest/warvkLiveLink"), false).toBool()) {
+        auto pairing = Services::CreateWarVKLiveLinkPairing();
+        if (pairing.Succeeded() && pairing.value) liveLink = std::move(*pairing.value);
+        else for (const auto& diagnostic : pairing.diagnostics)
+            project_->AddDiagnostic(tr("警告"), tr("WarVK 联动"), QString::fromStdString(diagnostic.code),
+                QString::fromStdString(diagnostic.message));
+    }
+    // 这一局确实开了联动时，点光以联动为准：测试副本不建（由联动建），避免游戏里建两遍。设置类指令照写。
+    std::size_t omittedObjects = 0;
+    if (liveLink && !hlua)
+        if (const auto warvk = project_->QueryWarVKMapSettings(); warvk.Succeeded() && warvk.value)
+            omittedObjects = warvk.value->pointLights.size();
     const bool scenario = pendingMapTestScenario_.has_value();
-    const bool snapshot = hlua || scenario || project_->HasUnsavedMapChanges() || project_->luaMapTarget_
+    const bool snapshot = hlua || scenario || omittedObjects > 0 || project_->HasUnsavedMapChanges() || project_->luaMapTarget_
         || settingsModule_->HasPendingDraft() || soundsModule_->HasPendingDraft();
     auto input = project_->sourceArchivePath_;
     std::optional<Services::MapTestScenarioPlan> scenarioPlan;
@@ -156,12 +171,14 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
         }
         input = inputDirectory / L"input.w3x";
         project_->testScenario_ = pendingMapTestScenario_;
+        project_->testOmitWarVKObjects_ = omittedObjects > 0;
         const auto firstDiagnostic = project_->diagnosticsModel_->rowCount();
         const bool saved = hlua ? BuildHLuaMap(input,War3Map::HLua::BuildTarget::Test) : RunMapSave(input, false, true, true, testHotReload,
             Services::TerrainMinimapSaveChoice::Automatic, false, Services::MapRuntimeSavePurpose::Normal,
             MinimapRiskSave::Decline);
         scenarioPlan = std::move(project_->testScenarioPlan_);
         project_->testScenario_.reset(); project_->testScenarioPlan_.reset();
+        project_->testOmitWarVKObjects_ = false;
         auto frozen = Services::FreezeMapTestWorkspace(inputDirectory);
         if (frozen.Succeeded() && frozen.value) inputLease = std::move(*frozen.value);
         else project_->AddDiagnostics(frozen.diagnostics);
@@ -203,16 +220,6 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
     request.handwrittenLuaHotReload = settings.value("mapTest/hotReloadEnabled", true).toBool();
     // 窗口方式、限制鼠标与渲染方式只用于作者自己按的测试；助手的后台测试一律普通窗口、不抢鼠标。
     const auto display = interactive ? QtCommon::ReadMapTestDisplay(settings) : Services::MapTestDisplay{};
-    // WarVK 联动也只给作者自己按的测试：配对在启动前生成，管道名经启动器的环境变量交给游戏。
-    // 配对失败不挡测试，只记一条警告。
-    std::optional<Services::WarVKLiveLinkPairing> liveLink;
-    if (interactive && War3Map::WarVKFeaturesShown() && settings.value(QStringLiteral("mapTest/warvkLiveLink"), false).toBool()) {
-        auto pairing = Services::CreateWarVKLiveLinkPairing();
-        if (pairing.Succeeded() && pairing.value) liveLink = std::move(*pairing.value);
-        else for (const auto& diagnostic : pairing.diagnostics)
-            project_->AddDiagnostic(tr("警告"), tr("WarVK 联动"), QString::fromStdString(diagnostic.code),
-                QString::fromStdString(diagnostic.message));
-    }
     if (!snapshot) request.expectedInputSha256 = project_->archiveSession_->SourceSha256();
     {
         // 运行日志：本次测试用到的全部目录与选项，出问题时不必再问作者怎么配置的。
@@ -229,7 +236,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
             + (hiddenDesktop ? "；不可见" : "")
             + "\n窗口 " + std::string(Services::MapTestWindowModeName(display.windowMode))
             + "，渲染 " + std::string(Services::MapTestRendererName(display.renderer))
-            + (display.cursorLock ? "，鼠标限制在窗口内" : "") + (liveLink ? "；WarVK 联动" : ""));
+            + (display.cursorLock ? "，鼠标限制在窗口内" : "") + (liveLink ? "；WarVK 联动" + (omittedObjects ? "（副本不建 " + std::to_string(omittedObjects) + " 盏点光）" : std::string()) : std::string()));
     }
 
     QProgressDialog dialog(tr("正在准备测试地图…"), QString(), 0, 0, this);
@@ -307,7 +314,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop) {
     }
     // 仅用户点击测试时发起游戏；预检、SHA与复制均在低优先级worker完成。
     mapTestLease_ = launched.value->lease;
-    if (liveLink) StartWarVKLiveLink(std::move(liveLink->pipeName));
+    if (liveLink) StartWarVKLiveLink(std::move(liveLink->pipeName), omittedObjects);
     else {
         warvkLiveLink_.reset();
         statusLiveLink_->hide();

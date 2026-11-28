@@ -53,6 +53,7 @@ struct MapSaveScriptSnapshot {
     std::string scriptMember;
     std::uint64_t documentRevision = 0;
     Script::LuaTriggerBuildOptions luaTestOptions;
+    bool omitWarVKObjects = false; // 见 MapScriptBuildRequest::omitWarVKObjects
 };
 
 // 单次地图保存的冻结输入与可核验结果。保留源归档完整快照副本，后台任务不借用

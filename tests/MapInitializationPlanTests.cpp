@@ -1,6 +1,7 @@
 #include "War3MapCore/Script/MapInitializationPlan.h"
 #include "War3MapCore/MapData/GeneratedObjectSymbol.h"
 #include "War3MapCore/MapData/MapTerrain.h"
+#include "War3MapCore/Services/WarVKLiveLink.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
 
 #include <algorithm>
@@ -671,6 +672,83 @@ void WarVKSunHoldAndCloudSea() {
     Require(!tooTall.Succeeded() && hasCode(tooTall.diagnostics, "WARVK_CLOUD_SEA_TOO_TALL"), "too tall cloud sea blocks generation");
 }
 
+void WarVKPointLights() {
+    using MapData::WarVKMapSettings;
+    using MapData::WarVKPointLight;
+    const auto parse = [](std::string_view text) {
+        return MapData::ParseWarVKMapSettings(std::span(reinterpret_cast<const std::byte*>(text.data()), text.size()));
+    };
+    // 设置：每盏一行 light.point.<id>，按 id 升序写出，往返不变；不进 Preloader 设置指令。
+    WarVKMapSettings settings;
+    settings.pointLights = {WarVKPointLight{3, 128, -64.5, 200, 700, 1, 0.2, 0.1, 2}, WarVKPointLight{12, 0, 0, 50, 300, 0.5, 0.5, 1, 0}};
+    const auto bytes = MapData::SerializeWarVKMapSettings(settings);
+    Require(bytes.Succeeded() && std::string(reinterpret_cast<const char*>(bytes.value->data()), bytes.value->size())
+        == "schema=1\ntiming=timer\nlight.point.3=128,-64.5,200,700,1,0.2,0.1,2\nlight.point.12=0,0,50,300,0.5,0.5,1,0\n",
+        "point lights are one settings line each");
+    const auto parsed = MapData::ParseWarVKMapSettings(*bytes.value);
+    Require(parsed.Succeeded() && *parsed.value == settings && settings.HasCommands()
+        && MapData::WarVKInitCommands(settings).value->empty(), "point lights round-trip and are not Preloader settings");
+    const auto reordered = parse("schema=1\nlight.point.12=0,0,50,300,0.5,0.5,1,0\nlight.point.3=128,-64.5,200,700,1,0.2,0.1,2\n");
+    Require(reordered.Succeeded() && *reordered.value == settings, "lines in any order read back sorted by id");
+    Require(MapData::NextWarVKPointLightId(settings) == 13 && MapData::NextWarVKPointLightId({}) == 1, "next id follows the largest");
+    // 命令文本：3 位小数；修改与删除用 d:<编辑器 id>。
+    const auto& light = settings.pointLights.front();
+    Require(MapData::WarVKPointLightCreateCommand(light) == "warvk:v1;pointLight.create;r:128;r:-64.5;r:200;r:700;r:1;r:0.2;r:0.1;r:2"
+        && MapData::WarVKPointLightPositionCommand(light) == "warvk:v1;pointLight.setPosition;d:3;r:128;r:-64.5;r:200"
+        && MapData::WarVKPointLightColorCommand(light) == "warvk:v1;pointLight.setColorIntensity;d:3;r:1;r:0.2;r:0.1;r:2"
+        && MapData::WarVKPointLightRadiusCommand(light) == "warvk:v1;pointLight.setRadius;d:3;r:700"
+        && MapData::WarVKPointLightDestroyCommand(3) == "warvk:v1;pointLight.destroy;d:3", "point light command text");
+    WarVKPointLight fine{1, 0.12345, 0, 0, 600.0004, 0.33333, 0, 0, 1};
+    Require(MapData::WarVKPointLightCreateCommand(fine) == "warvk:v1;pointLight.create;r:0.123;r:0;r:0;r:600;r:0.333;r:0;r:0;r:1",
+        "command numbers use three decimals");
+    // 越界、缺项、id 不合规拒绝；第 17 盏拒绝，不截断。
+    for (const auto* bad : {"schema=1\nlight.point.0=0,0,0,600,1,1,1,1\n", "schema=1\nlight.point.01=0,0,0,600,1,1,1,1\n",
+             "schema=1\nlight.point.x=0,0,0,600,1,1,1,1\n", "schema=1\nlight.point.=0,0,0,600,1,1,1,1\n",
+             "schema=1\nlight.point.1=0,0,0,600,1,1,1\n", "schema=1\nlight.point.1=0,0,0,0,1,1,1,1\n",
+             "schema=1\nlight.point.1=0,0,0,600,1.5,1,1,1\n", "schema=1\nlight.point.1=0,0,0,600,1,1,1,-1\n",
+             "schema=1\nlight.point.1=2000000,0,0,600,1,1,1,1\n", "schema=1\nlight.point.1=0,0,0,600,1,1,1,101\n"})
+        Require(!parse(bad).Succeeded(), "malformed or out-of-range point light refused");
+    WarVKMapSettings many;
+    for (std::uint64_t id = 1; id <= 17; ++id) many.pointLights.push_back(WarVKPointLight{id});
+    Require(!MapData::ValidateWarVKMapSettings(many).Succeeded(), "a 17th point light is refused");
+    many.pointLights.pop_back();
+    Require(MapData::ValidateWarVKMapSettings(many).Succeeded(), "16 point lights are accepted");
+    std::swap(many.pointLights[0], many.pointLights[1]);
+    Require(!MapData::ValidateWarVKMapSettings(many).Succeeded(), "point lights must be ordered by id");
+
+    // JASS：点光在设置指令之后、天空模型之前，用 GetLocalizedHotkey 建，不存全局，照常记录结果码。
+    // 两条路径的新建文本逐字相同：联动整份发送时的新建条目，就是脚本里 GetLocalizedHotkey 的参数。
+    WarVKMapSettings scripted = settings;
+    scripted.sunDirection = MapData::WarVKSunDirection{0, 6};
+    scripted.skyModel = "Sky\\Sea.mdx";
+    Fixture fixture;
+    Trigger::TriggerDocument triggers; Trigger::UiCatalog catalog;
+    fixture.inputs.triggers = &triggers; fixture.inputs.catalog = &catalog;
+    fixture.inputs.warvk = &scripted;
+    const auto generated = GenerateMapScript(fixture.inputs);
+    Require(generated.Succeeded(), "point light script generates");
+    const auto& script = generated.text;
+    const auto entries = Services::PlanWarVKLiveLinkPointLights({}, scripted.pointLights, true);
+    Require(entries.size() == 2 && entries[0].id == "3" && entries[1].id == "12", "live link creates each light under its editor id");
+    const auto first = script.find("call GetLocalizedHotkey( \"" + entries[0].command + "\" )");
+    const auto second = script.find("call GetLocalizedHotkey( \"" + entries[1].command + "\" )");
+    const auto direction = script.find("call Preloader( \"warvk:v1;sun.setDirection;");
+    const auto firstError = script.find("set AudastraWarVKErrors[2] = GetLocalizedHotkey( \"warvk:v1;system.lastErrorCode\" )");
+    const auto secondError = script.find("set AudastraWarVKErrors[3] = GetLocalizedHotkey( \"warvk:v1;system.lastErrorCode\" )");
+    const auto sky = script.find("call SetSkyModel( \"Sky\\\\Sea.mdx\" )");
+    Require(direction != std::string::npos && first != std::string::npos && second != std::string::npos
+        && direction < first && first < firstError && firstError < second && second < secondError && secondError < sky,
+        "point lights follow the settings, record results and precede the sky model; text equals the live link create");
+    Require(script.find("pointLight.create") != std::string::npos && script.find("AudastraWarVKPointLight") == std::string::npos,
+        "created point light ids are not kept in globals");
+    // 只有点光时也写受管段（联动测试的副本由 MapScriptBuildRequest::omitWarVKObjects 去掉点光）。
+    WarVKMapSettings lightsOnly; lightsOnly.pointLights = settings.pointLights;
+    fixture.inputs.warvk = &lightsOnly;
+    const auto onlyLights = GenerateMapScript(fixture.inputs);
+    Require(onlyLights.Succeeded() && onlyLights.text.find("function AudastraWarVKInit") != std::string::npos,
+        "point lights alone still write the managed function");
+}
+
 } // namespace
 
 int main() {
@@ -685,6 +763,7 @@ int main() {
         RegionAmbientSoundInitialization();
         WarVKManagedInitialization();
         WarVKSunHoldAndCloudSea();
+        WarVKPointLights();
         std::cout << "Map initialization plan: owned facts, ordering, identity and refusal tests passed.\n";
         return 0;
     } catch (const std::exception& error) {
