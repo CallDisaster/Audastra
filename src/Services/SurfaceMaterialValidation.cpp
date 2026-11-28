@@ -319,9 +319,13 @@ SurfaceMaterialValidation ValidateSurfaceMaterials(const SurfaceMaterialTableDoc
             if (key.name == "mask" && resolution.use.masked) {
                 const auto first = std::find(resolution.use.used.begin(), resolution.use.used.end(), true);
                 const auto fallback = resolution.names[static_cast<std::size_t>(first - resolution.use.used.begin())];
-                for (std::size_t d = checked; d < type.diagnostics.size(); ++d)
-                    if (type.diagnostics[d].severity == DiagnosticSeverity::Error)
-                        type.diagnostics[d].message += "游戏里会退回只用 R→A 第一套细节集 " + fallback + "。";
+                for (std::size_t d = checked; d < type.diagnostics.size(); ++d) {
+                    auto& message = type.diagnostics[d].message;
+                    if (type.diagnostics[d].severity != DiagnosticSeverity::Error) continue;
+                    // 读取失败的原因来自读取方，末尾不一定有句号。
+                    if (!message.ends_with("。") && !message.ends_with(".")) message += "。";
+                    message += "游戏里会退回只用 R→A 第一套细节集 " + fallback + "。";
+                }
             }
             // 遮罩没有 alpha（或处处为 255）时 WarVK 把 A 当作 0：A 通道配的细节集不会出现。
             const auto& mask = type.images.back();

@@ -496,6 +496,19 @@ void LayeredDetailValidate() {
     const auto& lostType = lostChecked.types.front().diagnostics;
     const auto missing = std::find_if(lostType.begin(), lostType.end(), [](const auto& item) { return item.code == "SURFACE_MATERIAL_IMAGE_MISSING"; });
     Require(missing != lostType.end() && missing->message.ends_with("游戏里会退回只用 R→A 第一套细节集 rock。"), "遮罩找不到时说明退回");
+    // 读取方给的原因没有句号时先补上再接说明。
+    auto locked = sources;
+    locked.readImage = [](std::string_view) {
+        SurfaceMaterialImageSource source;
+        source.state = SurfaceMaterialImageSource::State::Failed;
+        source.problems.push_back({DiagnosticSeverity::Error, "Test", "LOCKED", "合成读取失败", std::nullopt});
+        return source;
+    };
+    const auto lockedType = ValidateSurfaceMaterials(lost, "D001", locked).types.front().diagnostics;
+    const auto unreadable = std::find_if(lockedType.begin(), lockedType.end(),
+        [](const auto& item) { return item.code == "SURFACE_MATERIAL_IMAGE_UNREADABLE"; });
+    Require(unreadable != lockedType.end() && unreadable->message.ends_with("合成读取失败。游戏里会退回只用 R→A 第一套细节集 rock。"),
+        "原因末尾补句号");
 }
 }
 
