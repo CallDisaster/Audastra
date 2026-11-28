@@ -7,6 +7,8 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <map>
+#include <set>
 #include <utility>
 
 namespace War3Map::Services {
@@ -24,6 +26,8 @@ constexpr float kTangentMeanTolerance = 0.15f;
 constexpr float kGlossyRoughness = 0.05f;
 // 细节图平均值低于此值时“像素 ÷ 平均值”会失控。
 constexpr float kDetailMeanLow = 0.02f;
+// 遮罩 alpha 的最小值不低于此值时算“处处为 255”：WarVK 把这种遮罩的 A 当作 0。
+constexpr float kOpaqueAlpha = 254.5f / 255.0f;
 
 Diagnostic Make(DiagnosticSeverity severity, std::string code, std::string message) {
     return {severity, std::string(kSurfaceMaterialSubsystem), std::move(code), std::move(message), std::nullopt};
@@ -83,6 +87,43 @@ void CheckStats(std::string_view key, const Render::SurfaceMaterialPixelStats& s
 void Prefix(std::vector<Diagnostic>& out, const std::vector<Diagnostic>& items, const std::string& prefix) {
     for (auto item : items) { item.message = prefix + item.message; out.push_back(std::move(item)); }
 }
+
+// 一张图的检查：key 为报告里的键，check 为检查规则用的键（细节集图片换成对应的单套细节键）。
+void CheckImage(const std::string& key, std::string_view check, const std::string& path, const std::string& where,
+    const SurfaceMaterialValidationSources& sources, std::vector<SurfaceMaterialImageReport>& images, std::vector<Diagnostic>& out) {
+    auto& report = images.emplace_back();
+    report.key = key;
+    report.path = path;
+    // 游戏一侧按扩展名决定拷不拷：不在之列的图在游戏里不生效，内容再对也没用。
+    if (!Render::SurfaceMaterialImageExtensionAccepted(path)) {
+        out.push_back(Make(DiagnosticSeverity::Error, "SURFACE_MATERIAL_IMAGE_EXTENSION",
+            where + "游戏一侧只拷扩展名为 .tga .png .jpg .jpeg .bmp 的图，这张在游戏里不生效。"));
+        return;
+    }
+    // 游戏一侧按表里的原始字节到地图里找文件；1.27a 里非 ASCII 路径能否找到没有验证过。
+    if (std::any_of(path.begin(), path.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; }))
+        out.push_back(Make(DiagnosticSeverity::Warning, "SURFACE_MATERIAL_IMAGE_PATH_NOT_ASCII",
+            where + "路径含非 ASCII 字符，游戏里能否找到这张图没有验证过；建议只用字母、数字和 _ - . \\。"));
+    auto source = sources.readImage(path);
+    report.state = source.state;
+    if (source.state == State::Missing) {
+        out.push_back(Make(DiagnosticSeverity::Error, "SURFACE_MATERIAL_IMAGE_MISSING", where + "不在地图里，也不在待导入文件里。"));
+        return;
+    }
+    if (source.state == State::Failed || !source.bytes) {
+        const auto reason = source.problems.empty() ? std::string("读取失败。") : source.problems.front().message;
+        out.push_back(Make(DiagnosticSeverity::Error, "SURFACE_MATERIAL_IMAGE_UNREADABLE", where + reason));
+        return;
+    }
+    const std::span<const std::byte> bytes(source.bytes->data(), source.bytes->size());
+    report.inspection = sources.cache ? sources.cache->Inspect(check, path, bytes)
+        : std::make_shared<const SurfaceMaterialImageInspection>(InspectSurfaceMaterialImage(check, path, bytes));
+    Prefix(out, report.inspection->diagnostics, where);
+}
+std::size_t Errors(const std::vector<Diagnostic>& items) {
+    return static_cast<std::size_t>(std::count_if(items.begin(), items.end(),
+        [](const Diagnostic& item) { return item.severity == DiagnosticSeverity::Error; }));
+}
 }
 
 SurfaceMaterialImageInspection InspectSurfaceMaterialImage(std::string_view key, std::string_view path,
@@ -117,7 +158,10 @@ SurfaceMaterialImageInspection InspectSurfaceMaterialImage(std::string_view key,
         if (!std::has_single_bit(header.width) || !std::has_single_bit(header.height))
             d.push_back(Make(DiagnosticSeverity::Info, "SURFACE_MATERIAL_IMAGE_NOT_POWER_OF_TWO", Size(header) + "：不是 2 的幂。"));
     }
-    if (header.format == SurfaceMaterialImageFormat::Jpeg && key != "detailAlbedo")
+    if (header.format == SurfaceMaterialImageFormat::Jpeg && key == "mask")
+        d.push_back(Make(DiagnosticSeverity::Info, "SURFACE_MATERIAL_IMAGE_JPEG",
+            "遮罩建议用 PNG：JPEG 没有 alpha（A 通道不算权重），块状失真也会让各层的分界发花。"));
+    else if (header.format == SurfaceMaterialImageFormat::Jpeg && key != "detailAlbedo")
         d.push_back(Make(DiagnosticSeverity::Info, "SURFACE_MATERIAL_IMAGE_JPEG",
             "法线和 ORM 建议用 PNG：JPEG 的块状失真在这类图上看得出来。"));
     const auto pixels = static_cast<std::uint64_t>(header.width) * header.height;
@@ -176,6 +220,7 @@ std::size_t SurfaceMaterialValidation::Count(DiagnosticSeverity severity) const 
     std::size_t count = 0;
     for (const auto& item : table) count += item.severity == severity;
     for (const auto& type : types) for (const auto& item : type.diagnostics) count += item.severity == severity;
+    for (const auto& detail : details) for (const auto& item : detail.diagnostics) count += item.severity == severity;
     return count;
 }
 
@@ -184,10 +229,49 @@ SurfaceMaterialValidation ValidateSurfaceMaterials(const SurfaceMaterialTableDoc
     SurfaceMaterialValidation out;
     out.table = document.Table().warnings;
     const auto sections = document.Sections();
+    const auto sets = document.DetailSets();
     for (const auto& section : sections)
         if (section.headers > 1)
             out.table.push_back(Make(DiagnosticSeverity::Info, "SURFACE_MATERIAL_SECTION_MERGED",
                 "[" + section.rawcode + "] 有 " + std::to_string(section.headers) + " 个同名节，读表时合并；改动写在最后出现该键的那一行。"));
+    for (const auto& set : sets)
+        if (set.headers > 1)
+            out.table.push_back(Make(DiagnosticSeverity::Info, "SURFACE_MATERIAL_SECTION_MERGED",
+                "[detail:" + set.name + "] 有 " + std::to_string(set.headers) + " 个同名节，读表时合并；改动写在最后出现该键的那一行。"));
+
+    // 细节集先校验：类型要据此提醒它用到的细节集有错误。
+    std::map<std::string, std::vector<std::string>, std::less<>> users;
+    std::set<std::string, std::less<>> wanted;
+    for (const auto& section : sections) {
+        const auto resolution = ResolveSurfaceMaterialDetails(section, sets);
+        for (const auto& name : resolution.names) {
+            if (name.empty()) continue;
+            auto& list = users[name];
+            if (std::find(list.begin(), list.end(), section.rawcode) == list.end()) list.push_back(section.rawcode);
+            if (section.rawcode == rawcode) wanted.insert(name);
+        }
+    }
+    for (const auto& set : sets) {
+        if (!rawcode.empty() && !wanted.contains(set.name)) continue;
+        auto& detail = out.details.emplace_back();
+        detail.name = set.name;
+        if (const auto found = users.find(set.name); found != users.end()) detail.users = found->second;
+        const std::string prefix = "[detail:" + set.name + "] ";
+        if (detail.users.empty())
+            detail.diagnostics.push_back(Make(DiagnosticSeverity::Info, "SURFACE_MATERIAL_DETAIL_SET_UNUSED",
+                prefix + "没有类型的 detailSets 写它，不进游戏。"));
+        if (!set.HasImages())
+            detail.diagnostics.push_back(Make(DiagnosticSeverity::Warning, "SURFACE_MATERIAL_DETAIL_SET_EMPTY",
+                prefix + "没有任何图片，写它的通道都不用。"));
+        if (!sources.readImage) continue;
+        for (std::size_t i = 0; i < Render::kSurfaceMaterialDetailKeys.size(); ++i) {
+            const auto& key = Render::kSurfaceMaterialDetailKeys[i];
+            if (key.kind != Render::SurfaceMaterialKeyKind::Image || !set.values[i] || set.values[i]->empty()) continue;
+            CheckImage(std::string(key.name), Render::SurfaceMaterialDetailImageKey(key.name), *set.values[i],
+                prefix + std::string(key.label) + " " + *set.values[i] + "：", sources, detail.images, detail.diagnostics);
+        }
+    }
+
     for (const auto& section : sections) {
         if (!rawcode.empty() && section.rawcode != rawcode) continue;
         auto& type = out.types.emplace_back();
@@ -211,40 +295,33 @@ SurfaceMaterialValidation ValidateSurfaceMaterials(const SurfaceMaterialTableDoc
                 type.diagnostics.push_back(Make(DiagnosticSeverity::Warning, "SURFACE_MATERIAL_WATER_NOT_BLEND",
                     prefix + "水面材质的模型没有 Blend 层，游戏里保持原样显示。"));
         }
+        const auto resolution = ResolveSurfaceMaterialDetails(section, sets);
+        if (resolution.use.masked)
+            type.diagnostics.push_back(Make(DiagnosticSeverity::Info, "SURFACE_MATERIAL_DETAIL_MASK_PREVIEW",
+                prefix + "按遮罩混合细节集只在游戏里显示；编辑器视口不画这一类型的细节层。"));
+        for (std::size_t c = 0; c < resolution.names.size(); ++c) {
+            if (!resolution.use.used[c]) continue;
+            const auto detail = std::find_if(out.details.begin(), out.details.end(),
+                [&](const SurfaceMaterialDetailValidation& item) { return item.name == resolution.names[c]; });
+            if (detail == out.details.end()) continue;
+            if (const auto errors = Errors(detail->diagnostics))
+                type.diagnostics.push_back(Make(DiagnosticSeverity::Warning, "SURFACE_MATERIAL_DETAIL_SET_ERRORS",
+                    prefix + "用到的细节集 " + detail->name + " 有 " + std::to_string(errors) + " 个错误。"));
+        }
         if (!sources.readImage) continue;
         for (std::size_t i = 0; i < Render::kSurfaceMaterialKeys.size(); ++i) {
             const auto& key = Render::kSurfaceMaterialKeys[i];
             if (key.kind != Render::SurfaceMaterialKeyKind::Image || !section.values[i] || section.values[i]->empty()) continue;
-            auto& report = type.images.emplace_back();
-            report.key = std::string(key.name);
-            report.path = *section.values[i];
-            const auto where = prefix + std::string(Label(key.name)) + " " + report.path + "：";
-            // 游戏一侧按扩展名决定拷不拷：不在之列的图在游戏里不生效，内容再对也没用。
-            if (!Render::SurfaceMaterialImageExtensionAccepted(report.path)) {
-                type.diagnostics.push_back(Make(DiagnosticSeverity::Error, "SURFACE_MATERIAL_IMAGE_EXTENSION",
-                    where + "游戏一侧只拷扩展名为 .tga .png .jpg .jpeg .bmp 的图，这张在游戏里不生效。"));
-                continue;
-            }
-            // 游戏一侧按表里的原始字节到地图里找文件；1.27a 里非 ASCII 路径能否找到没有验证过。
-            if (std::any_of(report.path.begin(), report.path.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; }))
-                type.diagnostics.push_back(Make(DiagnosticSeverity::Warning, "SURFACE_MATERIAL_IMAGE_PATH_NOT_ASCII",
-                    where + "路径含非 ASCII 字符，游戏里能否找到这张图没有验证过；建议只用字母、数字和 _ - . \\。"));
-            auto source = sources.readImage(report.path);
-            report.state = source.state;
-            if (source.state == State::Missing) {
-                type.diagnostics.push_back(Make(DiagnosticSeverity::Error, "SURFACE_MATERIAL_IMAGE_MISSING",
-                    where + "不在地图里，也不在待导入文件里。"));
-                continue;
-            }
-            if (source.state == State::Failed || !source.bytes) {
-                const auto reason = source.problems.empty() ? std::string("读取失败。") : source.problems.front().message;
-                type.diagnostics.push_back(Make(DiagnosticSeverity::Error, "SURFACE_MATERIAL_IMAGE_UNREADABLE", where + reason));
-                continue;
-            }
-            const std::span<const std::byte> bytes(source.bytes->data(), source.bytes->size());
-            report.inspection = sources.cache ? sources.cache->Inspect(key.name, report.path, bytes)
-                : std::make_shared<const SurfaceMaterialImageInspection>(InspectSurfaceMaterialImage(key.name, report.path, bytes));
-            Prefix(type.diagnostics, report.inspection->diagnostics, where);
+            CheckImage(std::string(key.name), key.name, *section.values[i],
+                prefix + std::string(Label(key.name)) + " " + *section.values[i] + "：", sources, type.images, type.diagnostics);
+            // 遮罩没有 alpha（或处处为 255）时 WarVK 把 A 当作 0：A 通道配的细节集不会出现。
+            const auto& mask = type.images.back();
+            constexpr std::size_t kAlpha = Render::kSurfaceMaterialDetailChannels - 1;
+            if (key.name == "mask" && resolution.use.masked && resolution.use.used[kAlpha] && mask.inspection
+                && mask.inspection->stats && mask.inspection->stats->channels[kAlpha].minimum >= kOpaqueAlpha)
+                type.diagnostics.push_back(Make(DiagnosticSeverity::Warning, "SURFACE_MATERIAL_MASK_NO_ALPHA",
+                    prefix + "遮罩没有 alpha（或 alpha 处处为 255），WarVK 按 A 为 0 算：A 通道的细节集 "
+                        + resolution.names[kAlpha] + " 不会出现。"));
         }
     }
     return out;

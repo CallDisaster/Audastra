@@ -326,6 +326,169 @@ void GameSideRules() {
     auto removed = one;
     Require(removed.RemoveSection("D001").Succeeded() && !SurfaceMaterialStopsApplying(one, removed, "D001"), "整节删除不提醒");
 }
+
+// 分层细节的读表规则（与 WarVK 的 ParseTable 一致）：读完整张表才按名字找细节集；整行无效的 detailSets 不算写过；
+// 找不到或没有图的细节集只跳过该通道；两套以上没有 mask 只用第一套；写了 detailSets 时单套细节键不起作用。
+void LayeredDetailParse() {
+    const std::string text =
+        "[D001]\n"
+        "normal = n.png\n"
+        "detailNormal = dn.png\n"
+        "mask = m.tga\n"
+        "detailSets = rock, grass, -, sand\n"
+        "[detail:rock]\n"
+        "normal = rock_n.png\n"
+        "scale = 80\n"
+        "[ detail: grass ]\n"
+        "albedo = grass_a.png\n"
+        "[detail:sand]\n"
+        "; 没有图\n"
+        "[D002]\n"
+        "detailSets = rock, grass\n"
+        "[D003]\n"
+        "detailSets = rock\n"
+        "[D004]\n"
+        "detailNormal = x.png\n"
+        "detailSets = a,,b\n"
+        "[D005]\n"
+        "normal = n.png\n"
+        "mask = m.tga\n"
+        "[D006]\n"
+        "mask = m.tga\n"
+        "detailSets = -, missing\n"
+        "[detail :bad]\n"
+        "[detail:bad name]\n"
+        "[Detail:x]\n";
+    const auto table = Render::ParseSurfaceMaterialTable(text);
+    const auto d001 = table.Find("D001");
+    Require(d001 && d001->normalPath == "n.png" && d001->detailNormalPath.empty() && d001->detailScale == 256,
+        "按遮罩混合时视口不带细节图，单套细节键被替换");
+    const auto d002 = table.Find("D002");
+    Require(d002 && d002->detailNormalPath == "rock_n.png" && d002->detailAlbedoPath.empty() && d002->detailScale == 80,
+        "两套以上没有遮罩时只用第一套（含它的 scale）");
+    const auto d003 = table.Find("D003");
+    Require(d003 && d003->detailNormalPath == "rock_n.png" && d003->normalPath.empty(), "只有 detailSets 的类型生效");
+    const auto d004 = table.Find("D004");
+    Require(d004 && d004->detailNormalPath == "x.png", "整行无效的 detailSets 当没写，单套细节照常");
+    Require(table.Find("D005") && !table.Find("D006"), "一个细节集也没用上且没有别的图时整节忽略");
+    const auto count = [&](std::string_view code) {
+        return std::count_if(table.warnings.begin(), table.warnings.end(), [&](const auto& item) { return item.code == code; });
+    };
+    const auto invalid = std::find_if(table.warnings.begin(), table.warnings.end(),
+        [](const auto& item) { return item.code == "SURFACE_MATERIAL_DETAIL_SETS_INVALID"; });
+    Require(invalid != table.warnings.end() && invalid->severity == DiagnosticSeverity::Error
+        && invalid->message.find("[D004]") != std::string::npos, "整行无效是错误并点名类型");
+    Require(count("SURFACE_MATERIAL_DETAIL_SET_EMPTY") == 1 && count("SURFACE_MATERIAL_DETAIL_SET_MISSING") == 1, "没有图、找不到");
+    Require(count("SURFACE_MATERIAL_DETAIL_SETS_NEED_MASK") == 1 && count("SURFACE_MATERIAL_DETAIL_REPLACED") == 1, "缺遮罩、被替换");
+    Require(count("SURFACE_MATERIAL_MASK_UNUSED") == 2 && count("SURFACE_MATERIAL_NO_IMAGES") == 1, "遮罩不起作用两处，D006 没有图");
+    Require(count("SURFACE_MATERIAL_LINE_INVALID") == 3, "坏节名三行：冒号前有空格、名字含空格、前缀大写");
+
+    const auto read = Render::ReadSurfaceMaterialDetailSets(" a , - , b ");
+    Require(read.problem.empty() && read.channels == Render::SurfaceMaterialDetailChannelNames{"a", "", "b", ""}, "去空白，- 为空通道");
+    Require(!Render::ReadSurfaceMaterialDetailSets("a, b, c, d, e").problem.empty(), "超过 4 项整行无效");
+    Require(!Render::ReadSurfaceMaterialDetailSets("a, b,").problem.empty(), "末尾多一个逗号是空项");
+    Require(!Render::ReadSurfaceMaterialDetailSets("a, b c").problem.empty(), "名字不合规则整行无效");
+    Require(Render::ReadSurfaceMaterialDetailSets("-").problem.empty(), "全是 - 合规（只是没有分层）");
+    Require(Render::SurfaceMaterialDetailSetsText({"a", "", "b", ""}) == "a, -, b", "写出时去掉末尾空通道");
+    Require(Render::SurfaceMaterialDetailName(std::string(64, 'x')) && !Render::SurfaceMaterialDetailName(std::string(65, 'x')),
+        "名字最长 64");
+
+    std::string many;
+    for (int i = 0; i < 65; ++i) many += "[detail:s" + std::to_string(i) + "]\nnormal=a.png\n";
+    const auto full = SurfaceMaterialTableDocument::Parse(many);
+    Require(full.DetailSets().size() == 64 && HasCode(full.Table().warnings, "SURFACE_MATERIAL_LINE_INVALID"), "第 65 套被忽略");
+    auto fullDocument = full;
+    Require(HasCode(fullDocument.AddDetailSet("t"), "SURFACE_MATERIAL_DETAIL_SETS_FULL"), "满 64 套不能再加");
+}
+
+void LayeredDetailDocument() {
+    // 新细节集放在最后一个细节集之后（紧挨下一节头的注释属于下一节），前后各空一行。
+    auto after = SurfaceMaterialTableDocument::Parse("[detail:a]\nnormal=a.png\n\n; 类型\n[D001]\ndetailSets=a\n");
+    Require(after.AddDetailSet("b").Succeeded(), "加在最后一个细节集之后");
+    Require(after.Text() == "[detail:a]\nnormal=a.png\n\n[detail:b]\n\n; 类型\n[D001]\ndetailSets=a\n", "位置与空行");
+    Require(after.SetDetail("b", "normal", "b.png").Succeeded() && after.SetDetail("b", "scale", "+80").Succeeded(), "写键");
+    Require(after.Text() == "[detail:a]\nnormal=a.png\n\n[detail:b]\nnormal=b.png\nscale=80\n\n; 类型\n[D001]\ndetailSets=a\n",
+        "键紧跟节头，数值规整");
+    Require(HasCode(after.AddDetailSet("b"), "SURFACE_MATERIAL_DETAIL_SET_EXISTS"), "同名拒绝");
+    Require(HasCode(after.AddDetailSet("b c"), "SURFACE_MATERIAL_DETAIL_NAME_INVALID"), "坏名字拒绝");
+    Require(HasCode(after.SetDetail("b", "scale", "4"), "SURFACE_MATERIAL_VALUE_INVALID"), "scale 超范围拒绝");
+    Require(HasCode(after.SetDetail("b", "detailNormal", "x.png"), "SURFACE_MATERIAL_KEY_UNKNOWN"), "细节集没有类型的键");
+    // 没有细节集时放在第一个类型节（连同紧挨它的注释）之前；空表直接写节头。
+    auto before = SurfaceMaterialTableDocument::Parse("; 头注释\n\n; D001 的注释\n[D001]\nnormal=n.png\n");
+    Require(before.AddDetailSet("a").Succeeded()
+        && before.Text() == "; 头注释\n\n[detail:a]\n\n; D001 的注释\n[D001]\nnormal=n.png\n", "放在第一个类型之前");
+    auto empty = SurfaceMaterialTableDocument::Parse("");
+    Require(empty.SetDetail("a", "orm", "o.png").Succeeded() && empty.Text() == "[detail:a]\r\norm=o.png\r\n", "空表新建");
+    // 同名合并、坏值保留之前的有效值。
+    const auto merged = SurfaceMaterialTableDocument::Parse("[detail:a]\nscale=80\nfoo=1\n[detail:a]\nscale=1\nnormal=n.png\n");
+    const auto set = merged.DetailSet("a");
+    Require(set && set->headers == 2 && set->values[3] == std::optional<std::string>("80") && set->invalid[3]
+        && set->unknownKeys == std::vector<std::string>{"foo"} && set->HasImages(), "细节集合并");
+
+    // detailSets 写出时规整，不产生空项。
+    auto type = SurfaceMaterialTableDocument::Parse("[D001]\nnormal=n.png\n");
+    Require(type.Set("D001", "detailSets", " a,-,b ").Succeeded() && type.Section("D001")->values[KeyIndex("detailSets")] == "a, -, b",
+        "规整为 a, -, b");
+    Require(HasCode(type.Set("D001", "detailSets", "a,,b"), "SURFACE_MATERIAL_VALUE_INVALID"), "空项拒绝");
+    Require(HasCode(type.Set("D001", "detailSets", "-"), "SURFACE_MATERIAL_VALUE_INVALID"), "全空拒绝");
+
+    // 还写在 detailSets 里的细节集不能删；删时紧挨下一节头的注释保留。
+    auto used = SurfaceMaterialTableDocument::Parse("[detail:a]\nnormal=a.png\n\n; 类型\n[D001]\ndetailSets=a\n[D002]\ndetailSets=-, a\n");
+    const auto refused = used.RemoveDetailSet("a");
+    Require(HasCode(refused, "SURFACE_MATERIAL_DETAIL_SET_IN_USE") && refused.diagnostics.front().message.find("[D001]、[D002]") != std::string::npos,
+        "在用时拒绝并列出类型");
+    Require(used.DetailSetUsers("a") == std::vector<std::string>{"D001", "D002"}, "用到它的类型");
+    Require(used.Unset("D001", "detailSets").Succeeded() && used.Unset("D002", "detailSets").Succeeded()
+        && used.RemoveDetailSet("a").Succeeded() && used.Text() == "; 类型\n[D001]\n[D002]\n", "不再用后可删");
+    Require(HasCode(used.RemoveDetailSet("a"), "SURFACE_MATERIAL_DETAIL_SET_MISSING"), "删不存在的细节集报错");
+
+    // 生效判断带上细节集：只有 detailSets 的类型在细节集删去唯一的图后不再生效。
+    auto layered = SurfaceMaterialTableDocument::Parse("[detail:a]\nnormal=a.png\n[D001]\ndetailSets=a\nmask=m.png\n[D002]\nnormal=n.png\ndetailSets=a\n");
+    const auto sections = layered.Sections();
+    Require(SurfaceMaterialSectionApplies(sections[0], layered.DetailSets()), "只有 detailSets 的类型生效");
+    Require(!SurfaceMaterialSectionApplies(sections[0], {}), "细节集找不到时不生效（mask 不算图片）");
+    const auto beforeEdit = layered;
+    Require(layered.UnsetDetail("a", "normal").Succeeded(), "删去细节集唯一的图");
+    const auto stops = SurfaceMaterialStopsApplying(beforeEdit, layered, {});
+    Require(stops && stops->message.starts_with("[D001] 改后") && stops->message.find("[D002]") == std::string::npos,
+        "只提醒不再生效的 D001");
+    Require(!SurfaceMaterialStopsApplying(beforeEdit, layered, "D002"), "按类型检查");
+}
+
+void LayeredDetailValidate() {
+    const auto document = SurfaceMaterialTableDocument::Parse(
+        "[detail:rock]\nnormal=Synthetic\\flat.tga\n"
+        "[detail:moss]\nalbedo=Synthetic\\missing.png\n"
+        "[detail:idle]\norm=Synthetic\\flat.tga\n"
+        "[D001]\nmask=Synthetic\\mask.tga\ndetailSets=rock, -, -, moss\n"
+        "[D002]\nnormal=Synthetic\\flat.tga\n");
+    const auto flat = std::make_shared<const std::vector<std::byte>>(Filled(4, 4, {128, 128, 255, 255}));
+    const auto mask = std::make_shared<const std::vector<std::byte>>(Filled(4, 4, {255, 0, 0, 255}));
+    SurfaceMaterialValidationSources sources;
+    sources.readImage = [&](std::string_view path) {
+        SurfaceMaterialImageSource source;
+        if (path == "Synthetic\\flat.tga") { source.state = SurfaceMaterialImageSource::State::Found; source.bytes = flat; }
+        if (path == "Synthetic\\mask.tga") { source.state = SurfaceMaterialImageSource::State::Found; source.bytes = mask; }
+        return source;
+    };
+    const auto all = ValidateSurfaceMaterials(document, {}, sources);
+    Require(all.details.size() == 3, "三套细节集都校验");
+    const auto& rock = all.details[0];
+    Require(rock.name == "rock" && rock.users == std::vector<std::string>{"D001"} && rock.images.size() == 1
+        && rock.images[0].key == "normal" && HasCode(rock.diagnostics, "SURFACE_MATERIAL_NORMAL_FLAT"), "细节集的图按单套细节键检查");
+    Require(rock.diagnostics.front().message.starts_with("[detail:rock] 细节法线 Synthetic\\flat.tga："), "诊断带细节集名、键名与路径");
+    Require(HasCode(all.details[1].diagnostics, "SURFACE_MATERIAL_IMAGE_MISSING"), "细节集的图不存在");
+    Require(HasCode(all.details[2].diagnostics, "SURFACE_MATERIAL_DETAIL_SET_UNUSED") && all.details[2].users.empty(), "没有类型用到");
+    const auto& d001 = all.types[0];
+    Require(HasCode(d001.diagnostics, "SURFACE_MATERIAL_DETAIL_MASK_PREVIEW"), "按遮罩混合时说明视口不画");
+    Require(HasCode(d001.diagnostics, "SURFACE_MATERIAL_MASK_NO_ALPHA"), "遮罩 alpha 处处 255 而 A 通道配了细节集");
+    Require(HasCode(d001.diagnostics, "SURFACE_MATERIAL_DETAIL_SET_ERRORS"), "用到的细节集有错误");
+    Require(d001.images.size() == 1 && d001.images[0].key == "mask" && d001.images[0].inspection, "遮罩图照常检查");
+    Require(all.types[1].diagnostics.empty() || !HasCode(all.types[1].diagnostics, "SURFACE_MATERIAL_DETAIL_MASK_PREVIEW"), "D002 不分层");
+    Require(all.Count(DiagnosticSeverity::Error) == 1, "唯一的错误是 moss 的图不存在");
+    const auto one = ValidateSurfaceMaterials(document, "D001", sources);
+    Require(one.types.size() == 1 && one.details.size() == 2, "只校验一种类型时带上它写的细节集");
+}
 }
 
 int main() {
@@ -338,6 +501,9 @@ int main() {
         InspectImages();
         ValidateTable();
         GameSideRules();
+        LayeredDetailParse();
+        LayeredDetailDocument();
+        LayeredDetailValidate();
         std::cout << "SurfaceMaterialTests passed\n";
         return 0;
     } catch (const std::exception& error) {

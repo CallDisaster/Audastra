@@ -136,24 +136,28 @@ std::shared_ptr<const SurfaceMaterialSnapshot> CaptureSurfaceMaterialSnapshot(co
     const SurfaceMaterialTypeIndex index(project);
     for (const auto& entry : index.Placements()) snapshot->types.emplace(entry.first, index.Info(entry.first));
     std::size_t used = 0;
+    const auto capture = [&](const std::string& value) {
+        const auto key = EditorProject::AssetKey(QString::fromStdString(value));
+        if (snapshot->images.contains(key)) return;
+        auto source = ReadSurfaceMaterialImage(project, value);
+        if (source.bytes && used + source.bytes->size() > imageBudget) {
+            source.state = Services::SurfaceMaterialImageSource::State::Failed;
+            source.bytes.reset();
+            source.problems.push_back({DiagnosticSeverity::Warning, std::string(Services::kSurfaceMaterialSubsystem),
+                "SURFACE_MATERIAL_SNAPSHOT_BUDGET", "材质图片合计超过本次校验的读取预算，这张没有检查。", std::nullopt});
+        }
+        if (source.bytes) used += source.bytes->size();
+        snapshot->images.emplace(key, std::move(source));
+    };
     for (const auto& section : snapshot->document.Sections()) {
         snapshot->types.try_emplace(section.rawcode, index.Info(section.rawcode));
-        for (std::size_t i = 0; i < Render::kSurfaceMaterialKeys.size(); ++i) {
-            if (Render::kSurfaceMaterialKeys[i].kind != Render::SurfaceMaterialKeyKind::Image || !section.values[i]) continue;
-            const auto path = QString::fromStdString(*section.values[i]);
-            const auto key = EditorProject::AssetKey(path);
-            if (snapshot->images.contains(key)) continue;
-            auto source = ReadSurfaceMaterialImage(project, *section.values[i]);
-            if (source.bytes && used + source.bytes->size() > imageBudget) {
-                source.state = Services::SurfaceMaterialImageSource::State::Failed;
-                source.bytes.reset();
-                source.problems.push_back({DiagnosticSeverity::Warning, std::string(Services::kSurfaceMaterialSubsystem),
-                    "SURFACE_MATERIAL_SNAPSHOT_BUDGET", "材质图片合计超过本次校验的读取预算，这张没有检查。", std::nullopt});
-            }
-            if (source.bytes) used += source.bytes->size();
-            snapshot->images.emplace(key, std::move(source));
-        }
+        for (std::size_t i = 0; i < Render::kSurfaceMaterialKeys.size(); ++i)
+            if (Render::kSurfaceMaterialKeys[i].kind == Render::SurfaceMaterialKeyKind::Image && section.values[i]) capture(*section.values[i]);
     }
+    // 细节集的图片（遮罩已在类型的图片键里）。
+    for (const auto& set : snapshot->document.DetailSets())
+        for (std::size_t i = 0; i < Render::kSurfaceMaterialDetailKeys.size(); ++i)
+            if (Render::kSurfaceMaterialDetailKeys[i].kind == Render::SurfaceMaterialKeyKind::Image && set.values[i]) capture(*set.values[i]);
     return snapshot;
 }
 

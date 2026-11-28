@@ -1,4 +1,5 @@
 #include "WorldSurfaceMaterialPanel.h"
+#include "WorldSurfaceMaterialPanelShared.h"
 
 #include "AssetOwnedPayload.h"
 #include "War3MapCore/Hash.h"
@@ -23,6 +24,7 @@
 #include <QScrollArea>
 #include <QSlider>
 #include <QSplitter>
+#include <QTabWidget>
 #include <QThread>
 #include <QTimer>
 #include <QToolButton>
@@ -32,27 +34,96 @@
 
 #include <algorithm>
 #include <cmath>
-#include <map>
-#include <set>
 #include <span>
 
 namespace War3Map::Modules {
-namespace {
 using Render::SurfaceMaterialKeyKind;
 using Render::kSurfaceMaterialKeys;
 using QtProject::EditorProject;
 
-constexpr int kSliderSteps = 1000;
+namespace MaterialPanel {
+QString Text(std::string_view text) { return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())); }
+
+bool LogScale(const Render::SurfaceMaterialKey& key) { return key.minimum > 0 && key.maximum / key.minimum > 100; }
+
+double SliderValue(const Render::SurfaceMaterialKey& key, int position) {
+    const double t = std::clamp(position, 0, kSliderSteps) / static_cast<double>(kSliderSteps);
+    if (LogScale(key)) return key.minimum * std::pow(key.maximum / key.minimum, t);
+    return key.minimum + t * (key.maximum - key.minimum);
+}
+
+int SliderPosition(const Render::SurfaceMaterialKey& key, double value) {
+    value = std::clamp(value, static_cast<double>(key.minimum), static_cast<double>(key.maximum));
+    const double t = LogScale(key)
+        ? std::log(value / key.minimum) / std::log(key.maximum / key.minimum)
+        : (value - key.minimum) / (key.maximum - key.minimum);
+    return static_cast<int>(std::lround(t * kSliderSteps));
+}
+
+bool SameNumber(const Render::SurfaceMaterialKey& key, double number, const std::optional<std::string>& written) {
+    const auto current = written ? Render::ParseSurfaceMaterialNumber(*written, key) : std::nullopt;
+    const double before = current ? *current : key.defaultValue;
+    return std::abs(number - before) <= 1e-6 * std::max(1.0, std::abs(before));
+}
+
+void SetWritten(QWidget* widget, bool written) {
+    const auto current = widget ? widget->property("materialWritten") : QVariant();
+    if (!widget || (current.isValid() && current.toBool() == written)) return;
+    widget->setProperty("materialWritten", written);
+    WorldUi::Repolish(widget);
+}
+
+QToolButton* IconButton(QWidget* parent, const char* icon, const QString& tip, const QString& name) {
+    auto* button = new QToolButton(parent);
+    button->setIcon(UiKit::SvgIcon(QString::fromLatin1(icon)));
+    button->setToolTip(tip); button->setAccessibleName(tip);
+    button->setObjectName(name); button->setAutoRaise(true);
+    return button;
+}
+
+void ShowDiagnosticItems(QListWidget* list, const std::vector<const Diagnostic*>& items) {
+    for (const auto* item : items) {
+        auto* row = new QListWidgetItem(Text(item->message), list);
+        row->setToolTip(Text(item->code));
+        const char* icon = item->severity == DiagnosticSeverity::Error ? "lucide/circle-x"
+            : item->severity == DiagnosticSeverity::Warning ? "lucide/triangle-alert" : "lucide/info";
+        row->setIcon(UiKit::SvgIcon(QString::fromLatin1(icon)));
+    }
+}
+
+QString ProblemText(const std::vector<const Diagnostic*>& items, std::size_t* errors) {
+    std::size_t error = 0, warning = 0;
+    for (const auto* item : items) {
+        error += item->severity == DiagnosticSeverity::Error;
+        warning += item->severity == DiagnosticSeverity::Warning;
+    }
+    if (errors) *errors = error;
+    QStringList problems;
+    if (error) problems.push_back(QObject::tr("%1 错").arg(error));
+    if (warning) problems.push_back(QObject::tr("%1 提醒").arg(warning));
+    return problems.join(QStringLiteral(" · "));
+}
+
+std::vector<const Diagnostic*> TaggedDiagnostics(const std::vector<Diagnostic>& own, const std::vector<Diagnostic>& table,
+    const std::string& tag) {
+    std::vector<const Diagnostic*> items;
+    for (const auto& item : own) items.push_back(&item);
+    for (const auto& item : table) if (item.message.find(tag) != std::string::npos) items.push_back(&item);
+    return items;
+}
+} // namespace MaterialPanel
+
+namespace {
+using namespace MaterialPanel;
+
 constexpr int kRawcodeRole = Qt::UserRole;
 // 图片按作者原文件名导入到这个目录（与 Agent 命令文档建议的位置一致）。
 constexpr auto kImportFolder = "WarVK\\Materials\\";
 enum Filter { All, WithMaterial, WithProblems, WithoutMaterial };
 
-QString Text(std::string_view text) { return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())); }
 std::size_t KeyIndex(std::string_view name) {
     return static_cast<std::size_t>(Render::FindSurfaceMaterialKey(name) - kSurfaceMaterialKeys.data());
 }
-bool LogScale(const Render::SurfaceMaterialKey& key) { return key.name == "detailScale"; }
 QString Category(Services::SurfaceMaterialTypeCategory category) {
     using Kind = Services::SurfaceMaterialTypeCategory;
     switch (category) {
@@ -63,28 +134,19 @@ QString Category(Services::SurfaceMaterialTypeCategory category) {
     }
     return QObject::tr("未知类型");
 }
-QString Shader(const std::optional<Services::SurfaceMaterialSection>& section) {
+QString Shader(const std::optional<Services::SurfaceMaterialSection>& section,
+    const std::vector<Services::SurfaceMaterialDetailSet>& sets) {
     if (!section) return {};
-    // 表面着色没有图片时 WarVK 与编辑器都忽略整节。
-    if (!Services::SurfaceMaterialSectionApplies(*section)) return QObject::tr("不生效");
+    // 表面着色没有图片（也没有用上的细节集）时 WarVK 与编辑器都忽略整节。
+    if (!Services::SurfaceMaterialSectionApplies(*section, sets)) return QObject::tr("不生效");
     const auto& value = section->values[KeyIndex("shader")];
     return value && *value == "water" ? QObject::tr("水面") : QObject::tr("表面");
 }
-// 一个类型的全部诊断：类型级与图片级，加上表级里点名这一类型的（同名节、没有图片等）。列表计数与详情共用。
+// 一个类型的全部诊断：类型级与图片级，加上表级里点名这一类型的（同名节、没有图片、细节集解析等）。列表计数与详情共用。
 std::vector<const Diagnostic*> TypeDiagnostics(const Services::SurfaceMaterialValidation& validation, std::string_view code) {
-    std::vector<const Diagnostic*> items;
-    for (const auto& type : validation.types)
-        if (type.rawcode == code) for (const auto& item : type.diagnostics) items.push_back(&item);
-    const auto tag = "[" + std::string(code) + "]";
-    for (const auto& item : validation.table)
-        if (item.message.find(tag) != std::string::npos) items.push_back(&item);
-    return items;
-}
-void SetWritten(QWidget* widget, bool written) {
-    const auto current = widget ? widget->property("materialWritten") : QVariant();
-    if (!widget || (current.isValid() && current.toBool() == written)) return;
-    widget->setProperty("materialWritten", written);
-    WorldUi::Repolish(widget);
+    static const std::vector<Diagnostic> none;
+    const auto type = std::find_if(validation.types.begin(), validation.types.end(), [&](const auto& item) { return item.rawcode == code; });
+    return TaggedDiagnostics(type != validation.types.end() ? type->diagnostics : none, validation.table, "[" + std::string(code) + "]");
 }
 // 导入名：已只含 ASCII 字母、数字和 _ - . 时原样用。否则其余字符换成“_”，并在主名后加内容哈希前 8 位：
 // 同长的中文名不会撞成同一个名字（撞名会改掉别的类型在用的图），同一份内容仍得到同一个名字。
@@ -106,13 +168,7 @@ QString AsciiFileName(const QString& name, std::span<const std::byte> bytes) {
     const auto tag = hash.Succeeded() && hash.value ? QString::fromStdString(hash.value->substr(0, 8)) : QStringLiteral("00000000");
     return base + QLatin1Char('_') + tag + suffix;
 }
-QToolButton* IconButton(QWidget* parent, const char* icon, const QString& tip, const QString& name) {
-    auto* button = new QToolButton(parent);
-    button->setIcon(UiKit::SvgIcon(QString::fromLatin1(icon)));
-    button->setToolTip(tip); button->setAccessibleName(tip);
-    button->setObjectName(name); button->setAutoRaise(true);
-    return button;
-}
+QString ArchivePath(QString value) { value = value.trimmed(); value.replace(QLatin1Char('/'), QLatin1Char('\\')); return value; }
 } // namespace
 
 WorldSurfaceMaterialPanel::WorldSurfaceMaterialPanel(EditorProject& project, QWidget* parent)
@@ -121,18 +177,22 @@ WorldSurfaceMaterialPanel::WorldSurfaceMaterialPanel(EditorProject& project, QWi
     setProperty("worldPanel", true);
     auto* column = new QVBoxLayout(this);
     column->setContentsMargins(10, 10, 10, 10); column->setSpacing(8);
+    tabs_ = new QTabWidget(this); tabs_->setObjectName(QStringLiteral("worldMaterialTabs")); tabs_->setDocumentMode(true);
+    auto* typePage = new QWidget; typePage->setObjectName(QStringLiteral("worldMaterialTypePage")); typePage->setProperty("worldPanel", true);
+    auto* typeColumn = new QVBoxLayout(typePage);
+    typeColumn->setContentsMargins(0, 8, 0, 0); typeColumn->setSpacing(8);
 
     auto* filterRow = new QHBoxLayout; filterRow->setSpacing(6);
-    search_ = new QLineEdit(this); search_->setObjectName(QStringLiteral("worldMaterialSearch"));
+    search_ = new QLineEdit(typePage); search_->setObjectName(QStringLiteral("worldMaterialSearch"));
     search_->setPlaceholderText(tr("搜索名称或四字码")); search_->setClearButtonEnabled(true);
     UiKit::InstallSearchIcon(search_);
-    filter_ = new QComboBox(this); filter_->setObjectName(QStringLiteral("worldMaterialFilter"));
+    filter_ = new QComboBox(typePage); filter_->setObjectName(QStringLiteral("worldMaterialFilter"));
     filter_->addItem(tr("全部类型"), All); filter_->addItem(tr("有材质"), WithMaterial);
     filter_->addItem(tr("有问题"), WithProblems); filter_->addItem(tr("没有材质"), WithoutMaterial);
     filterRow->addWidget(search_, 1); filterRow->addWidget(filter_);
-    column->addLayout(filterRow);
+    typeColumn->addLayout(filterRow);
 
-    auto* split = new QSplitter(Qt::Vertical, this); split->setObjectName(QStringLiteral("worldMaterialSplit"));
+    auto* split = new QSplitter(Qt::Vertical, typePage); split->setObjectName(QStringLiteral("worldMaterialSplit"));
     split->setChildrenCollapsible(false);
     types_ = new QTreeWidget(split); types_->setObjectName(QStringLiteral("worldMaterialTypes"));
     types_->setColumnCount(4); types_->setHeaderLabels({tr("类型"), tr("摆放"), tr("材质"), tr("问题")});
@@ -164,75 +224,49 @@ WorldSurfaceMaterialPanel::WorldSurfaceMaterialPanel(EditorProject& project, QWi
         if (key.name == "shader") section(tr("着色"));
         else if (key.name == "normal") section(tr("图片"));
         else if (key.name == "normalY") section(tr("参数"));
-        auto& field = fields_[i];
-        const auto name = Text(key.name);
-        field.label = new QLabel(Text(key.label), editor_);
-        field.label->setObjectName(QStringLiteral("worldFieldLabel")); field.label->setWordWrap(true);
-        field.label->setToolTip(name);
-        field.reset = IconButton(editor_, "lucide/rotate-ccw", tr("删去 %1（用默认值）").arg(name),
-            QStringLiteral("worldMaterialReset_") + name);
-        connect(field.reset, &QToolButton::clicked, this, [this, i] { SetValue(current_, i, std::nullopt); });
-        auto* value = new QWidget(editor_);
-        auto* line = new QHBoxLayout(value); line->setContentsMargins(0, 0, 0, 0); line->setSpacing(4);
+        else if (key.name == "mask") section(tr("分层细节"));
+        FieldHandlers handlers;
+        handlers.reset = [this, i] { SetValue(current_, i, std::nullopt); };
         if (key.kind == SurfaceMaterialKeyKind::Image) {
-            field.path = new QLineEdit(value); field.path->setObjectName(QStringLiteral("worldMaterialPath"));
-            field.path->setReadOnly(true); field.path->setAccessibleName(Text(key.label));
-            line->addWidget(field.path, 1);
-            auto* choose = IconButton(value, "lucide/folder-open", tr("从地图或游戏文件里选"), QStringLiteral("worldMaterialChoose_") + name);
-            auto* import = IconButton(value, "lucide/file-plus-2", tr("导入本机图片"), QStringLiteral("worldMaterialImport_") + name);
-            line->addWidget(choose); line->addWidget(import);
-            connect(choose, &QToolButton::clicked, this, [this, i] { ChooseImage(i); });
-            connect(import, &QToolButton::clicked, this, [this, i] { ImportImage(i); });
-            field.reset->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/x")));
-            field.reset->setToolTip(tr("清除 %1").arg(name)); field.reset->setAccessibleName(field.reset->toolTip());
+            handlers.choose = [this, i] {
+                if (current_.isEmpty()) return;
+                // 写给打开选择器时的那一类型（选择期间面板换了类型也不会写错地方）。
+                ChooseImage(fields_[i].path, [this, i, code = current_](const QString& value) {
+                    const auto path = ArchivePath(value);
+                    return SetValue(code, i, path.isEmpty() ? std::nullopt : std::optional<QString>(path));
+                });
+            };
+            handlers.import = [this, i] {
+                // 写给点“导入”时的那一类型：文件对话框期间面板换了类型也不会写错地方。
+                const auto rawcode = current_;
+                if (rawcode.isEmpty()) return;
+                const auto name = std::string(kSurfaceMaterialKeys[i].name);
+                ImportImage(rawcode, tr("导入材质 %1 的%2").arg(rawcode, Text(kSurfaceMaterialKeys[i].label)),
+                    [name, code = rawcode.toStdString()](Services::SurfaceMaterialTableDocument& document, const std::string& archive) {
+                        return document.Set(code, name, archive);
+                    });
+            };
         } else if (key.kind == SurfaceMaterialKeyKind::Choice) {
-            field.choice = new QButtonGroup(value);
-            line->addWidget(WorldUi::Segment(value, field.choice,
-                {{key.name == "shader" ? tr("表面") : QStringLiteral("OpenGL"), 0},
-                 {key.name == "shader" ? tr("水面") : QStringLiteral("DirectX"), 1}},
-                key.name == "shader" ? "worldMaterialShader" : "worldMaterialNormalY"), 1);
-            connect(field.choice, &QButtonGroup::idClicked, this, [this, i](int id) {
+            handlers.choice = [this, i](int id) {
                 // 点的就是当前生效值（含没写时的默认值）时不写：免得多一步撤销或凭空新建一节。
                 const auto& key = kSurfaceMaterialKeys[i];
                 const auto section = CurrentSection();
                 const auto& written = section ? section->values[i] : std::optional<std::string>{};
                 if ((written && *written == key.choices[1]) == (id == 1)) { ShowType(); return; }
                 SetValue(current_, i, Text(key.choices[id == 1 ? 1 : 0]));
-            });
+            };
+        } else if (key.kind == SurfaceMaterialKeyKind::Number) {
+            handlers.commit = [this, i] { CommitNumber(i); };
         } else {
-            field.slider = new QSlider(Qt::Horizontal, value); field.slider->setObjectName(QStringLiteral("worldMaterialSlider_") + name);
-            field.slider->setRange(0, kSliderSteps); field.slider->setAccessibleName(Text(key.label));
-            field.spin = new QDoubleSpinBox(value); field.spin->setObjectName(QStringLiteral("worldMaterialValue_") + name);
-            field.spin->setRange(key.minimum, key.maximum); field.spin->setKeyboardTracking(false);
-            field.spin->setDecimals(LogScale(key) ? 1 : 3);
-            field.spin->setSingleStep(LogScale(key) ? 8.0 : (key.maximum - key.minimum) / 100.0);
-            field.spin->setAccessibleName(Text(key.label));
-            line->addWidget(field.slider, 1); line->addWidget(field.spin);
-            // 拖动中只跟着显示数值，松手（或键盘、点击槽一次）才写入一步。
-            connect(field.slider, &QSlider::valueChanged, this, [this, i](int position) {
-                if (syncing_) return;
-                syncing_ = true; fields_[i].spin->setValue(SliderValue(i, position)); syncing_ = false;
-                if (!fields_[i].slider->isSliderDown()) CommitNumber(i);
-            });
-            connect(field.slider, &QSlider::sliderReleased, this, [this, i] { CommitNumber(i); });
-            connect(field.spin, &QDoubleSpinBox::valueChanged, this, [this, i](double number) {
-                if (syncing_) return;
-                syncing_ = true; fields_[i].slider->setValue(SliderPosition(i, number)); syncing_ = false;
-                CommitNumber(i);
-            });
+            handlers.commit = [this] { CommitChannels(); };
         }
-        grid->addWidget(field.label, row, 0);
-        grid->addWidget(value, row, 1);
-        grid->addWidget(field.reset, row++, 2);
+        fields_[i] = BuildField(editor_, grid, row++, key, QStringLiteral("worldMaterial"), std::move(handlers));
     }
     body->addLayout(grid);
     body->addWidget(WorldUi::SectionLabel(tr("问题"), editor_));
     diagnostics_ = new QListWidget(editor_); diagnostics_->setObjectName(QStringLiteral("worldMaterialDiagnostics"));
     diagnostics_->setWordWrap(true); diagnostics_->setMinimumHeight(72);
     body->addWidget(diagnostics_);
-    message_ = new QLabel(editor_); message_->setObjectName(QStringLiteral("worldMaterialMessage"));
-    message_->setWordWrap(true); message_->setTextFormat(Qt::PlainText); message_->hide();
-    body->addWidget(message_);
     remove_ = new QPushButton(UiKit::SvgIcon(QStringLiteral("lucide/trash-2")), tr("删除这一类型的材质"), editor_);
     remove_->setObjectName(QStringLiteral("worldMaterialRemove"));
     connect(remove_, &QPushButton::clicked, this, &WorldSurfaceMaterialPanel::RemoveCurrent);
@@ -241,7 +275,14 @@ WorldSurfaceMaterialPanel::WorldSurfaceMaterialPanel(EditorProject& project, QWi
     scroll->setWidget(editor_);
     split->addWidget(scroll);
     split->setStretchFactor(0, 2); split->setStretchFactor(1, 3);
-    column->addWidget(split, 1);
+    typeColumn->addWidget(split, 1);
+    tabs_->addTab(typePage, tr("类型"));
+    tabs_->addTab(BuildDetailPage(), tr("细节集"));
+    column->addWidget(tabs_, 1);
+    // 提交失败的原因两页共用一处显示。
+    message_ = new QLabel(this); message_->setObjectName(QStringLiteral("worldMaterialMessage"));
+    message_->setWordWrap(true); message_->setTextFormat(Qt::PlainText); message_->hide();
+    column->addWidget(message_);
 
     reloadTimer_ = new QTimer(this); reloadTimer_->setSingleShot(true); reloadTimer_->setInterval(0);
     connect(reloadTimer_, &QTimer::timeout, this, [this] { if (isVisible() && dirty_) Reload(); });
@@ -261,9 +302,130 @@ WorldSurfaceMaterialPanel::WorldSurfaceMaterialPanel(EditorProject& project, QWi
         if (stack) connect(stack, &QUndoStack::indexChanged, this, &WorldSurfaceMaterialPanel::Invalidate);
     if (project_.mapDataUndoStack_) connect(project_.mapDataUndoStack_, &QUndoStack::indexChanged, this, &WorldSurfaceMaterialPanel::Invalidate);
     ShowType();
+    ShowDetailSet();
 }
 
 WorldSurfaceMaterialPanel::~WorldSurfaceMaterialPanel() { *alive_ = false; }
+
+WorldSurfaceMaterialPanel::FieldRow WorldSurfaceMaterialPanel::BuildField(QWidget* parent, QGridLayout* grid, int row,
+    const Render::SurfaceMaterialKey& key, const QString& prefix, FieldHandlers handlers) {
+    FieldRow field;
+    const auto name = Text(key.name);
+    field.label = new QLabel(Text(key.label), parent);
+    field.label->setObjectName(QStringLiteral("worldFieldLabel")); field.label->setWordWrap(true);
+    field.label->setToolTip(name);
+    field.reset = IconButton(parent, "lucide/rotate-ccw", tr("删去 %1（用默认值）").arg(name), prefix + QStringLiteral("Reset_") + name);
+    connect(field.reset, &QToolButton::clicked, this, handlers.reset);
+    auto* value = new QWidget(parent);
+    auto* line = new QHBoxLayout(value); line->setContentsMargins(0, 0, 0, 0); line->setSpacing(4);
+    const auto* definition = &key;
+    if (key.kind == SurfaceMaterialKeyKind::Image) {
+        field.path = new QLineEdit(value); field.path->setObjectName(prefix + QStringLiteral("Path"));
+        field.path->setReadOnly(true); field.path->setAccessibleName(Text(key.label));
+        line->addWidget(field.path, 1);
+        auto* choose = IconButton(value, "lucide/folder-open", tr("从地图或游戏文件里选"), prefix + QStringLiteral("Choose_") + name);
+        auto* import = IconButton(value, "lucide/file-plus-2", tr("导入本机图片"), prefix + QStringLiteral("Import_") + name);
+        line->addWidget(choose); line->addWidget(import);
+        connect(choose, &QToolButton::clicked, this, handlers.choose);
+        connect(import, &QToolButton::clicked, this, handlers.import);
+        field.reset->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/x")));
+        field.reset->setToolTip(tr("清除 %1").arg(name)); field.reset->setAccessibleName(field.reset->toolTip());
+    } else if (key.kind == SurfaceMaterialKeyKind::Choice) {
+        field.choice = new QButtonGroup(value);
+        line->addWidget(WorldUi::Segment(value, field.choice,
+            {{key.name == "shader" ? tr("表面") : QStringLiteral("OpenGL"), 0},
+             {key.name == "shader" ? tr("水面") : QStringLiteral("DirectX"), 1}},
+            key.name == "shader" ? "worldMaterialShader" : "worldMaterialNormalY"), 1);
+        connect(field.choice, &QButtonGroup::idClicked, this, handlers.choice);
+    } else if (key.kind == SurfaceMaterialKeyKind::Number) {
+        auto* slider = field.slider = new QSlider(Qt::Horizontal, value);
+        slider->setObjectName(prefix + QStringLiteral("Slider_") + name);
+        slider->setRange(0, kSliderSteps); slider->setAccessibleName(Text(key.label));
+        auto* spin = field.spin = new QDoubleSpinBox(value); spin->setObjectName(prefix + QStringLiteral("Value_") + name);
+        spin->setRange(key.minimum, key.maximum); spin->setKeyboardTracking(false);
+        spin->setDecimals(LogScale(key) ? 1 : 3);
+        spin->setSingleStep(LogScale(key) ? 8.0 : (key.maximum - key.minimum) / 100.0);
+        spin->setAccessibleName(Text(key.label));
+        line->addWidget(slider, 1); line->addWidget(spin);
+        // 拖动中只跟着显示数值，松手（或键盘、点击槽一次）才写入一步。
+        connect(slider, &QSlider::valueChanged, this, [this, slider, spin, definition, commit = handlers.commit](int position) {
+            if (syncing_) return;
+            syncing_ = true; spin->setValue(SliderValue(*definition, position)); syncing_ = false;
+            if (!slider->isSliderDown()) commit();
+        });
+        connect(slider, &QSlider::sliderReleased, this, handlers.commit);
+        connect(spin, &QDoubleSpinBox::valueChanged, this, [this, slider, definition, commit = handlers.commit](double number) {
+            if (syncing_) return;
+            syncing_ = true; slider->setValue(SliderPosition(*definition, number)); syncing_ = false;
+            commit();
+        });
+    } else {
+        // detailSets：R、G、B、A 各一个下拉，两两一行。
+        auto* channels = new QGridLayout; channels->setContentsMargins(0, 0, 0, 0);
+        channels->setHorizontalSpacing(4); channels->setVerticalSpacing(4);
+        channels->setColumnStretch(1, 1); channels->setColumnStretch(3, 1);
+        for (std::size_t c = 0; c < field.channels.size(); ++c) {
+            const auto channel = Text(Render::SurfaceMaterialDetailChannelName(c));
+            auto* combo = field.channels[c] = new QComboBox(value);
+            combo->setObjectName(prefix + QStringLiteral("Channel_") + channel);
+            combo->setAccessibleName(tr("%1 通道细节集").arg(channel));
+            combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            combo->setMinimumContentsLength(4);
+            connect(combo, &QComboBox::activated, this, [this, commit = handlers.commit] { if (!syncing_) commit(); });
+            const int r = static_cast<int>(c / 2), col = static_cast<int>(c % 2) * 2;
+            channels->addWidget(new QLabel(channel, value), r, col);
+            channels->addWidget(combo, r, col + 1);
+        }
+        line->addLayout(channels, 1);
+        field.reset->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/x")));
+        field.reset->setToolTip(tr("删去 %1（不用分层细节）").arg(name)); field.reset->setAccessibleName(field.reset->toolTip());
+    }
+    grid->addWidget(field.label, row, 0);
+    grid->addWidget(value, row, 1);
+    grid->addWidget(field.reset, row, 2);
+    return field;
+}
+
+void WorldSurfaceMaterialPanel::ShowField(FieldRow& field, const Render::SurfaceMaterialKey& key,
+    const std::optional<std::string>& value, bool invalid) {
+    const bool written = value.has_value();
+    SetWritten(field.label, written);
+    field.reset->setEnabled(written);
+    field.label->setToolTip(invalid ? tr("%1：表里最后写的值无效，保留之前的有效值（没有时用默认值）").arg(Text(key.name))
+        : Text(key.name));
+    if (field.path) {
+        field.path->setText(written ? Text(*value) : QString());
+        field.path->setToolTip(field.path->text());
+        SetWritten(field.path, written);
+    } else if (field.choice) {
+        const int id = value && *value == key.choices[1] ? 1 : 0;
+        if (auto* button = field.choice->button(id)) button->setChecked(true);
+    } else if (field.spin) {
+        const auto parsed = value ? Render::ParseSurfaceMaterialNumber(*value, key) : std::nullopt;
+        const double number = parsed ? *parsed : key.defaultValue;
+        field.spin->setValue(number);
+        field.slider->setValue(SliderPosition(key, number));
+        field.spin->setToolTip(written ? QString() : tr("默认 %1").arg(key.defaultValue));
+        SetWritten(field.spin, written && parsed);
+    }
+}
+
+void WorldSurfaceMaterialPanel::ShowChannels(FieldRow& field, const std::optional<Services::SurfaceMaterialSection>& section) {
+    const auto sets = state_ ? state_->document.DetailSets() : std::vector<Services::SurfaceMaterialDetailSet>{};
+    const auto resolution = section ? Services::ResolveSurfaceMaterialDetails(*section, sets) : Services::SurfaceMaterialDetailResolution{};
+    for (std::size_t c = 0; c < field.channels.size(); ++c) {
+        auto* combo = field.channels[c];
+        combo->clear();
+        combo->addItem(tr("（空）"), QString());
+        for (const auto& set : sets)
+            combo->addItem(set.HasImages() ? Text(set.name) : tr("%1（没有图）").arg(Text(set.name)), Text(set.name));
+        const auto name = Text(resolution.names[c]);
+        if (!name.isEmpty() && !resolution.found[c]) combo->addItem(tr("%1（没有这套）").arg(name), name);
+        combo->setCurrentIndex(std::max(0, combo->findData(name)));
+        combo->setToolTip(!name.isEmpty() && !resolution.use.used[c] ? tr("这一通道在游戏里不用") : QString());
+        SetWritten(combo, !name.isEmpty());
+    }
+}
 
 void WorldSurfaceMaterialPanel::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
@@ -291,13 +453,13 @@ void WorldSurfaceMaterialPanel::Reload() {
     validation_.reset();
     if (!table.Succeeded() || !table.value) {
         state_.reset(); snapshot_.reset();
-        RebuildList(); ShowType();
+        RebuildList(); ShowType(); RebuildDetailList(); ShowDetailSet();
         ShowMessage(table.diagnostics.empty() ? tr("读不出材质表。") : Text(table.diagnostics.front().message), true);
         return;
     }
     state_ = std::move(*table.value);
     snapshot_ = QtProject::CaptureSurfaceMaterialSnapshot(project_, state_->document);
-    RebuildList(); ShowType();
+    RebuildList(); ShowType(); RebuildDetailList(); ShowDetailSet();
     StartValidation();
 }
 
@@ -314,7 +476,7 @@ void WorldSurfaceMaterialPanel::StartValidation() {
     connect(worker, &QThread::finished, this, [this, alive = alive_, generation, snapshot, result] {
         if (!*alive || generation != generation_ || snapshot != snapshot_) return;
         validation_ = result;
-        RebuildList(); ShowDiagnostics();
+        RebuildList(); ShowDiagnostics(); RebuildDetailList(); ShowDetailSet();
     });
     worker->start(QThread::LowPriority);
 }
@@ -331,6 +493,7 @@ void WorldSurfaceMaterialPanel::RebuildList() {
     types_->clear();
     if (snapshot_) {
         const auto sections = snapshot_->document.Sections();
+        const auto sets = snapshot_->document.DetailSets();
         const auto search = search_->text().trimmed();
         const auto filter = filter_->currentData().toInt();
         QTreeWidgetItem* selected = nullptr;
@@ -339,14 +502,10 @@ void WorldSurfaceMaterialPanel::RebuildList() {
             const auto found = std::find_if(sections.begin(), sections.end(), [&](const auto& item) { return item.rawcode == code; });
             const std::optional<Services::SurfaceMaterialSection> section = found != sections.end()
                 ? std::optional(*found) : std::nullopt;
-            std::size_t errors = 0, warnings = 0;
-            if (validation_)
-                for (const auto* item : TypeDiagnostics(*validation_, code)) {
-                    errors += item->severity == DiagnosticSeverity::Error;
-                    warnings += item->severity == DiagnosticSeverity::Warning;
-                }
+            std::size_t errors = 0;
+            const auto problems = validation_ ? ProblemText(TypeDiagnostics(*validation_, code), &errors) : QString();
             if ((filter == WithMaterial && !section) || (filter == WithoutMaterial && section)
-                || (filter == WithProblems && errors + warnings == 0)) continue;
+                || (filter == WithProblems && problems.isEmpty())) continue;
             const auto rawcode = Text(code), name = Text(info.name);
             if (!search.isEmpty() && !rawcode.contains(search, Qt::CaseInsensitive) && !name.contains(search, Qt::CaseInsensitive)) continue;
             auto* item = new QTreeWidgetItem(types_);
@@ -354,11 +513,8 @@ void WorldSurfaceMaterialPanel::RebuildList() {
             item->setData(0, kRawcodeRole, rawcode);
             item->setToolTip(0, QStringLiteral("%1 · %2").arg(rawcode, Category(info.category)));
             item->setData(1, Qt::DisplayRole, static_cast<qulonglong>(info.placements));
-            item->setText(2, Shader(section));
-            QStringList problems;
-            if (errors) problems.push_back(tr("%1 错").arg(errors));
-            if (warnings) problems.push_back(tr("%1 提醒").arg(warnings));
-            item->setText(3, section && !validation_ ? tr("校验中") : problems.join(QStringLiteral(" · ")));
+            item->setText(2, Shader(section, sets));
+            item->setText(3, section && !validation_ ? tr("校验中") : problems);
             if (errors) item->setIcon(3, UiKit::SvgIcon(QStringLiteral("lucide/circle-x")));
             if (rawcode == current_) selected = item;
         }
@@ -395,30 +551,9 @@ void WorldSurfaceMaterialPanel::ShowType() {
     }
     meta_->setText(meta.join(QStringLiteral(" · ")));
     for (std::size_t i = 0; i < kSurfaceMaterialKeys.size(); ++i) {
-        const auto& key = kSurfaceMaterialKeys[i];
-        auto& field = fields_[i];
         const auto& value = section ? section->values[i] : std::optional<std::string>{};
-        const bool written = value.has_value();
-        const bool invalid = section && section->invalid[i];
-        SetWritten(field.label, written);
-        field.reset->setEnabled(written);
-        field.label->setToolTip(invalid ? tr("%1：表里最后写的值无效，保留之前的有效值（没有时用默认值）").arg(Text(key.name))
-            : Text(key.name));
-        if (field.path) {
-            field.path->setText(written ? Text(*value) : QString());
-            field.path->setToolTip(field.path->text());
-            SetWritten(field.path, written);
-        } else if (field.choice) {
-            const int id = value && *value == key.choices[1] ? 1 : 0;
-            if (auto* button = field.choice->button(id)) button->setChecked(true);
-        } else {
-            const auto parsed = value ? Render::ParseSurfaceMaterialNumber(*value, key) : std::nullopt;
-            const double number = parsed ? *parsed : key.defaultValue;
-            field.spin->setValue(number);
-            field.slider->setValue(SliderPosition(i, number));
-            field.spin->setToolTip(written ? QString() : tr("默认 %1").arg(key.defaultValue));
-            SetWritten(field.spin, written && parsed);
-        }
+        ShowField(fields_[i], kSurfaceMaterialKeys[i], value, section && section->invalid[i]);
+        if (kSurfaceMaterialKeys[i].kind == SurfaceMaterialKeyKind::DetailSets) ShowChannels(fields_[i], section);
     }
     remove_->setEnabled(section.has_value());
     ShowDiagnostics();
@@ -429,19 +564,13 @@ void WorldSurfaceMaterialPanel::ShowDiagnostics() {
     diagnostics_->clear();
     if (current_.isEmpty() || !state_) return;
     if (!validation_) { diagnostics_->addItem(tr("校验中…")); return; }
-    for (const auto* item : TypeDiagnostics(*validation_, current_.toStdString())) {
-        auto* row = new QListWidgetItem(Text(item->message), diagnostics_);
-        row->setToolTip(Text(item->code));
-        const char* icon = item->severity == DiagnosticSeverity::Error ? "lucide/circle-x"
-            : item->severity == DiagnosticSeverity::Warning ? "lucide/triangle-alert" : "lucide/info";
-        row->setIcon(UiKit::SvgIcon(QString::fromLatin1(icon)));
-    }
+    ShowDiagnosticItems(diagnostics_, TypeDiagnostics(*validation_, current_.toStdString()));
 }
 
 bool WorldSurfaceMaterialPanel::Commit(QString rawcode, const QString& label,
     const std::function<Status(Services::SurfaceMaterialTableDocument&)>& change,
     std::vector<EditorProject::ImportPayload> images, bool replaceImages) {
-    if (!state_ || rawcode.isEmpty()) return false;
+    if (!state_) return false;
     // 改动建立在此刻读到的表上；确认框期间表可能被 Agent 改掉并重读，所以核对用的哈希先记下来，
     // 写入时对不上就拒绝，不覆盖别人的修改。
     const auto base = state_->document;
@@ -449,15 +578,15 @@ bool WorldSurfaceMaterialPanel::Commit(QString rawcode, const QString& label,
     auto document = base;
     if (const auto status = change(document); !status.Succeeded()) {
         ShowMessage(status.diagnostics.empty() ? tr("改不了。") : Text(status.diagnostics.front().message), true);
-        ShowType();
+        ShowType(); ShowDetailSet();
         return false;
     }
     if (document.Text() == base.Text() && images.empty()) return true;
-    // 删去最后一张图会让这一类型整节失效：提交前说清楚，作者确认后才写。
+    // 改动会让类型整节失效（删去最后一张图，或细节集不再可用）：提交前说清楚，作者确认后才写。
     if (const auto stops = Services::SurfaceMaterialStopsApplying(base, document, rawcode.toStdString());
         stops && QMessageBox::question(this, tr("材质将不再生效"), Text(stops->message) + tr("\n\n仍然修改？"))
             != QMessageBox::Yes) {
-        ShowType();
+        ShowType(); ShowDetailSet();
         return false;
     }
     const auto rejected = QtProject::CommitSurfaceMaterialTable(project_, expected, document, std::move(images),
@@ -470,6 +599,7 @@ bool WorldSurfaceMaterialPanel::Commit(QString rawcode, const QString& label,
 }
 
 bool WorldSurfaceMaterialPanel::SetValue(QString rawcode, std::size_t key, const std::optional<QString>& value) {
+    if (rawcode.isEmpty()) return false;
     const auto name = std::string(kSurfaceMaterialKeys[key].name);
     const auto code = rawcode.toStdString();
     return Commit(rawcode, value ? tr("修改材质 %1 的%2").arg(rawcode, Text(kSurfaceMaterialKeys[key].label))
@@ -481,41 +611,41 @@ bool WorldSurfaceMaterialPanel::SetValue(QString rawcode, std::size_t key, const
 
 void WorldSurfaceMaterialPanel::CommitNumber(std::size_t key) {
     if (syncing_ || !fields_[key].spin) return;
-    const auto& definition = kSurfaceMaterialKeys[key];
-    const double number = fields_[key].spin->value();
     const auto section = CurrentSection();
-    const auto& written = section ? section->values[key] : std::optional<std::string>{};
-    const auto current = written ? Render::ParseSurfaceMaterialNumber(*written, definition) : std::nullopt;
-    const double before = current ? *current : definition.defaultValue;
     // 与当前生效值相同（含未写时等于默认值）不写，避免拖回原处也多一步撤销。
-    if (std::abs(number - before) <= 1e-6 * std::max(1.0, std::abs(before))) { ShowType(); return; }
+    const double number = fields_[key].spin->value();
+    if (SameNumber(kSurfaceMaterialKeys[key], number, section ? section->values[key] : std::optional<std::string>{})) { ShowType(); return; }
     SetValue(current_, key, QString::number(number, 'g', 6));
 }
 
-void WorldSurfaceMaterialPanel::ChooseImage(std::size_t key) {
-    if (!pickerFactory_ || current_.isEmpty()) return;
-    auto* anchor = fields_[key].path;
+void WorldSurfaceMaterialPanel::CommitChannels() {
+    if (syncing_ || current_.isEmpty()) return;
+    const auto key = KeyIndex("detailSets");
+    Render::SurfaceMaterialDetailChannelNames names;
+    for (std::size_t c = 0; c < names.size(); ++c) names[c] = fields_[key].channels[c]->currentData().toString().toStdString();
+    const auto text = Render::SurfaceMaterialDetailSetsText(names);
+    const auto section = CurrentSection();
+    const auto& written = section ? section->values[key] : std::optional<std::string>{};
+    const auto before = written ? Render::SurfaceMaterialDetailSetsText(Render::ReadSurfaceMaterialDetailSets(*written).channels)
+                                : std::string{};
+    if (text == before) { ShowType(); return; }
+    SetValue(current_, key, text.empty() ? std::nullopt : std::optional<QString>(Text(text)));
+}
+
+void WorldSurfaceMaterialPanel::ChooseImage(QLineEdit* anchor, std::function<bool(const QString&)> commit) {
+    if (!pickerFactory_ || !anchor) return;
     auto* picker = new ObjectResourcePicker(Services::ObjectResourceField{Services::ObjectResourceKind::MaterialImage, false, true},
         anchor->text(), pickerFactory_(), this);
     picker->setObjectName(QStringLiteral("worldMaterialImagePicker"));
     picker->BrowseImports();
-    // 写给打开选择器时的那一类型（选择期间面板换了类型也不会写错地方）。
-    const auto code = current_;
-    picker->SetCommit([this, key, code, alive = alive_](const QString& value) {
-        if (!*alive) return false;
-        if (value.trimmed().isEmpty()) return SetValue(code, key, std::nullopt);
-        QString path = value.trimmed(); path.replace(QLatin1Char('/'), QLatin1Char('\\'));
-        return SetValue(code, key, path);
-    });
+    picker->SetCommit([commit = std::move(commit), alive = alive_](const QString& value) { return *alive && commit(value); });
     picker->show();
     UiKit::AnchorFieldPopup(picker, anchor);
     picker->raise();
 }
 
-void WorldSurfaceMaterialPanel::ImportImage(std::size_t key) {
-    // 写给点“导入”时的那一类型：文件对话框期间面板换了类型也不会写错地方。
-    const auto rawcode = current_;
-    if (rawcode.isEmpty()) return;
+void WorldSurfaceMaterialPanel::ImportImage(const QString& rawcode, const QString& label,
+    const std::function<Status(Services::SurfaceMaterialTableDocument&, const std::string&)>& write) {
     const auto disk = QFileDialog::getOpenFileName(this, tr("导入材质图片"), {},
         tr("材质图片 (*.png *.jpg *.jpeg *.bmp *.tga)"));
     if (disk.isEmpty()) return;
@@ -534,10 +664,12 @@ void WorldSurfaceMaterialPanel::ImportImage(std::size_t key) {
         std::span<const std::byte>(payload.value->bytes->data(), payload.value->bytes->size()));
     const auto archive = QLatin1String(kImportFolder) + fileName;
     payload.value->archivePath = archive;
+    const auto path = archive.toStdString();
+    const auto change = [&](Services::SurfaceMaterialTableDocument& document) { return write(document, path); };
     bool replace = false;
-    const auto existing = QtProject::ReadSurfaceMaterialImage(project_, archive.toStdString());
+    const auto existing = QtProject::ReadSurfaceMaterialImage(project_, path);
     if (existing.bytes && *existing.bytes == *payload.value->bytes) {
-        SetValue(rawcode, key, archive); // 地图里已有同一份文件：只改引用，不重复导入。
+        Commit(rawcode, label, change); // 地图里已有同一份文件：只改引用，不重复导入。
         return;
     }
     if (existing.state != Services::SurfaceMaterialImageSource::State::Missing) {
@@ -545,13 +677,9 @@ void WorldSurfaceMaterialPanel::ImportImage(std::size_t key) {
             != QMessageBox::Yes) return;
         replace = true;
     }
-    const auto name = std::string(kSurfaceMaterialKeys[key].name);
-    const auto code = rawcode.toStdString();
     std::vector<EditorProject::ImportPayload> images;
     images.push_back(std::move(*payload.value));
-    const bool done = Commit(rawcode, tr("导入材质 %1 的%2").arg(rawcode, Text(kSurfaceMaterialKeys[key].label)),
-        [&](Services::SurfaceMaterialTableDocument& document) { return document.Set(code, name, archive.toStdString()); },
-        std::move(images), replace);
+    const bool done = Commit(rawcode, label, change, std::move(images), replace);
     if (done && fileName != original) ShowMessage(tr("已改名为 %1 导入（游戏里非 ASCII 文件名没有验证过）。").arg(fileName), false);
 }
 
@@ -561,22 +689,6 @@ void WorldSurfaceMaterialPanel::RemoveCurrent() {
     const auto code = rawcode.toStdString();
     Commit(rawcode, tr("删除材质 %1").arg(rawcode),
         [&](Services::SurfaceMaterialTableDocument& document) { return document.RemoveSection(code); });
-}
-
-double WorldSurfaceMaterialPanel::SliderValue(std::size_t key, int position) const {
-    const auto& definition = kSurfaceMaterialKeys[key];
-    const double t = std::clamp(position, 0, kSliderSteps) / static_cast<double>(kSliderSteps);
-    if (LogScale(definition)) return definition.minimum * std::pow(definition.maximum / definition.minimum, t);
-    return definition.minimum + t * (definition.maximum - definition.minimum);
-}
-
-int WorldSurfaceMaterialPanel::SliderPosition(std::size_t key, double value) const {
-    const auto& definition = kSurfaceMaterialKeys[key];
-    value = std::clamp(value, static_cast<double>(definition.minimum), static_cast<double>(definition.maximum));
-    const double t = LogScale(definition)
-        ? std::log(value / definition.minimum) / std::log(definition.maximum / definition.minimum)
-        : (value - definition.minimum) / (definition.maximum - definition.minimum);
-    return static_cast<int>(std::lround(t * kSliderSteps));
 }
 
 void WorldSurfaceMaterialPanel::ShowMessage(const QString& text, bool error) {

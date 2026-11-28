@@ -406,11 +406,12 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "triggers_batch_delete",
         "undo_campaign", "update.status",
         "variables_batch_delete", "variables_create", "variables_delete", "variables_get", "variables_list", "variables_rename", "variables_update",
-        "world_scatter_stroke", "world_surface_material_get", "world_surface_material_list", "world_surface_material_remove",
+        "world_scatter_stroke", "world_surface_material_detail_list", "world_surface_material_detail_remove",
+        "world_surface_material_detail_set", "world_surface_material_get", "world_surface_material_list", "world_surface_material_remove",
         "world_surface_material_set", "world_surface_material_validate", "world_viewport_camera_read", "world_viewport_camera_set", "world_viewport_capture", "world_viewport_capture_result"};
     QCOMPARE(Names(f.tools->Tools()), expected);
     QCOMPARE(f.tools->RegisteredToolNames(), expected);
-    QCOMPARE(expected.size(), qsizetype{121});
+    QCOMPARE(expected.size(), qsizetype{124});
     const auto previewDefinition = Mcp::MinimapPreviewToolDefinition();
     QCOMPARE(previewDefinition.permission, Mcp::ToolPermission::Query);
     for (const auto& value : f.tools->Tools()) {
@@ -3384,6 +3385,56 @@ void LiveEditorToolsTests::SurfaceMaterialToolsEditTableInOneAssetStep() {
     QCOMPARE(tableText(), edited + "\r\n");
     auto missing = f.Context(); missing.insert("rawcode", "D009");
     QCOMPARE(ErrorCode(f.tools->Invoke("world_surface_material_remove", missing)), QString("SURFACE_MATERIAL_SECTION_MISSING"));
+
+    // 细节集：不存在时新建（没有细节集时放在第一个类型节和紧挨它的注释之前），写图和尺寸是一步撤销。
+    auto detail = f.Context(); detail.insert("name", "rock");
+    detail.insert("values", QJsonObject{{"normal", "Synthetic/a.tga"}, {"scale", 80}});
+    const auto detailed = f.tools->Invoke("world_surface_material_detail_set", detail);
+    QVERIFY2(detailed.value("ok").toBool(), qPrintable(Explain(detailed)));
+    QVERIFY(detailed.value("created").toBool() && detailed.value("has_images").toBool());
+    QCOMPARE(detailed.value("used_by").toArray().size(), 0);
+    QVERIFY(hasCode(detailed.value("diagnostics").toArray(), "SURFACE_MATERIAL_DETAIL_SET_UNUSED"));
+    QVERIFY(hasCode(detailed.value("diagnostics").toArray(), "SURFACE_MATERIAL_NORMAL_FLAT"));
+    QCOMPARE(assetUndo->count(), 4);
+    const std::string withRock = "[detail:rock]\r\nnormal=Synthetic\\a.tga\r\nscale=80\r\n\r\n" + edited + "\r\n";
+    QCOMPARE(QString::fromStdString(tableText()), QString::fromStdString(withRock));
+    // 坏名字在参数校验（name 的 pattern）这一层就被拒绝。
+    QCOMPARE(ErrorCode(f.tools->Invoke("world_surface_material_detail_set", [&] {
+        auto bad = f.Context(); bad.insert("name", "bad name"); return bad; }())), QString("LIVE_EDITOR_RPC_ERROR"));
+    QCOMPARE(assetUndo->count(), 4);
+
+    // 类型写 detailSets（数组，R 通道 rock）：读取给出各通道的解析结果。
+    auto layered = f.Context(); layered.insert("rawcode", "D001");
+    layered.insert("values", QJsonObject{{"detailSets", QJsonArray{"rock", QJsonValue(), "-"}}});
+    const auto layeredResult = f.tools->Invoke("world_surface_material_set", layered);
+    QVERIFY2(layeredResult.value("ok").toBool(), qPrintable(Explain(layeredResult)));
+    QCOMPARE(field(layeredResult, "detailSets").value("value").toString(), QStringLiteral("rock"));
+    const auto layering = layeredResult.value("detail_sets").toObject();
+    QVERIFY(layering.value("layered").toBool() && !layering.value("masked").toBool());
+    QCOMPARE(layering.value("channels").toArray().at(0).toObject().value("name").toString(), QStringLiteral("rock"));
+    QVERIFY(layering.value("channels").toArray().at(0).toObject().value("used").toBool());
+    QVERIFY(layering.value("channels").toArray().at(1).toObject().value("name").isNull());
+    QCOMPARE(assetUndo->count(), 5);
+    auto blank = f.Context(); blank.insert("rawcode", "D001"); blank.insert("values", QJsonObject{{"detailSets", "rock,,moss"}});
+    QCOMPARE(ErrorCode(f.tools->Invoke("world_surface_material_set", blank)), QString("SURFACE_MATERIAL_VALUE_INVALID"));
+
+    // 还写在 D001 里的 rock 不能删；列表给出 used_by。
+    auto removeRock = f.Context(); removeRock.insert("name", "rock");
+    QCOMPARE(ErrorCode(f.tools->Invoke("world_surface_material_detail_remove", removeRock)), QString("SURFACE_MATERIAL_DETAIL_SET_IN_USE"));
+    QCOMPARE(assetUndo->count(), 5);
+    const auto detailList = f.tools->Invoke("world_surface_material_detail_list", f.Context());
+    QVERIFY2(detailList.value("ok").toBool(), qPrintable(Explain(detailList)));
+    QCOMPARE(detailList.value("details").toArray().size(), 1);
+    QCOMPARE(detailList.value("details").toArray().at(0).toObject().value("used_by").toArray(), QJsonArray{"D001"});
+    QCOMPARE(detailList.value("detail_set_limit").toInt(), 64);
+    // 去掉 detailSets 后可删；撤销回到加细节集之前。
+    auto clearSets = f.Context(); clearSets.insert("rawcode", "D001"); clearSets.insert("values", QJsonObject{{"detailSets", QJsonValue()}});
+    QVERIFY(f.tools->Invoke("world_surface_material_set", clearSets).value("ok").toBool());
+    removeRock.insert("expected_revision", f.Context().value("expected_revision"));
+    const auto rockRemoved = f.tools->Invoke("world_surface_material_detail_remove", removeRock);
+    QVERIFY2(rockRemoved.value("ok").toBool(), qPrintable(Explain(rockRemoved)));
+    QCOMPARE(assetUndo->count(), 7);
+    QCOMPARE(tableText(), edited + "\r\n");
 }
 
 void LiveEditorToolsTests::WarVKSettingsUseSettingsUndoAndRefuseSeventeenth() {

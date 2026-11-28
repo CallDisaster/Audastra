@@ -861,6 +861,7 @@ private slots:
     void TerrainTextureSlotCliffAppendRejectsStale_data();
     void TerrainTextureSlotCliffAppendRejectsStale();
     void SurfaceMaterialPanelEditsTableInPlaceWithAssetUndo();
+    void SurfaceMaterialPanelEditsDetailSets();
     void PointLightPanelKeepsHeightAboveGround();
     void TerrainTextureSlotWorkerRejectsStale_data();
     void TerrainTextureSlotWorkerRejectsStale();

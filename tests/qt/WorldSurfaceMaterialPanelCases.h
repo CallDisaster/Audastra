@@ -5,7 +5,9 @@
 #include "ProjectSurfaceMaterials.h"
 #include "WorldSurfaceMaterialPanel.h"
 
+#include <QComboBox>
 #include <QMessageBox>
+#include <QTabWidget>
 #include <QTimer>
 #include <QTreeWidget>
 
@@ -174,4 +176,100 @@ void WorldModuleTests::SurfaceMaterialPanelEditsTableInPlaceWithAssetUndo() {
     hidden.resize(380, 760); hidden.show();
     auto* hiddenTypes = hidden.findChild<QTreeWidget*>(QStringLiteral("worldMaterialTypes")); QVERIFY(hiddenTypes);
     QTRY_VERIFY(hiddenTypes->currentItem() && hiddenTypes->currentItem()->data(0, Qt::UserRole).toString() == QStringLiteral("D002"));
+}
+
+void WorldModuleTests::SurfaceMaterialPanelEditsDetailSets() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const std::string original = "[detail:rock]\r\nnormal = Synthetic\\a.tga\r\n\r\n[D001]\r\nnormal = Synthetic\\a.tga\r\n";
+    const auto* begin = reinterpret_cast<const std::byte*>(original.data());
+    const std::vector<MapArchiveMember> members{{"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes},
+        {"war3map.doo", MapDataFixtures::EmptyDoodadsV8Sub11()},
+        {"WarVK\\materials.ini", std::vector<std::byte>(begin, begin + original.size())},
+        {"Synthetic\\a.tga", MaterialPanelTga(4, 4, {128, 128, 255, 255})}};
+    const auto mapPath = directory.filePath(QStringLiteral("material-details.w3x"));
+    QVERIFY(WriteVerifiedArchive(mapPath.toStdWString(), members).Succeeded());
+    auto archive = MapArchiveSession::Open(mapPath.toStdWString()); QVERIFY(archive.Succeeded());
+    QtProject::EditorProject project;
+    project.sourceArchivePath_ = mapPath.toStdWString();
+    project.archiveSession_ = std::make_unique<MapArchiveSession>(std::move(*archive.value));
+    project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromArchive(*project.archiveSession_));
+    project.ResetEditTracking();
+    auto* undo = project.AssetUndoStack(); QVERIFY(undo);
+    const auto tableText = [&] {
+        const auto state = QtProject::ReadSurfaceMaterialTable(project);
+        return state.Succeeded() && state.value ? QString::fromStdString(state.value->document.Text()) : QStringLiteral("<unreadable>");
+    };
+
+    WorldSurfaceMaterialPanel panel(project);
+    panel.resize(380, 760); panel.show();
+    auto* tabs = panel.findChild<QTabWidget*>(QStringLiteral("worldMaterialTabs")); QVERIFY(tabs);
+    auto* details = panel.findChild<QTreeWidget*>(QStringLiteral("worldMaterialDetailSets")); QVERIFY(details);
+    tabs->setCurrentIndex(1);
+    // 细节集列表：rock 还没有类型用到（D001 还没写 detailSets），默认选中第一套。
+    QTRY_COMPARE(details->topLevelItemCount(), 1);
+    QCOMPARE(panel.CurrentDetailSet(), QStringLiteral("rock"));
+    QCOMPARE(details->topLevelItem(0)->text(1), QStringLiteral("0"));
+    auto* scale = panel.findChild<QDoubleSpinBox*>(QStringLiteral("worldMaterialDetailValue_scale")); QVERIFY(scale);
+    QCOMPARE(scale->value(), 256.0);
+    QCOMPARE(scale->property("materialWritten").toBool(), false);
+    auto* detailDiagnostics = panel.findChild<QListWidget*>(QStringLiteral("worldMaterialDetailDiagnostics")); QVERIFY(detailDiagnostics);
+    QTRY_VERIFY(!detailDiagnostics->findItems(QStringLiteral("没有类型"), Qt::MatchContains).isEmpty());
+
+    // 改尺寸：新键接在最后一个已知键之后，沿用“ = ”；一步撤销。
+    scale->setValue(80);
+    QCOMPARE(undo->count(), 1);
+    QCOMPARE(tableText(), QStringLiteral("[detail:rock]\r\nnormal = Synthetic\\a.tga\r\nscale = 80\r\n\r\n[D001]\r\nnormal = Synthetic\\a.tga\r\n"));
+    QTRY_COMPARE(scale->property("materialWritten").toBool(), true);
+
+    // 新建一套：放在最后一个细节集之后并选中它。
+    auto* name = panel.findChild<QLineEdit*>(QStringLiteral("worldMaterialDetailName")); QVERIFY(name);
+    auto* add = panel.findChild<QPushButton*>(QStringLiteral("worldMaterialDetailAdd")); QVERIFY(add);
+    name->setText(QStringLiteral("moss"));
+    QVERIFY(add->isEnabled());
+    add->click();
+    QCOMPARE(undo->count(), 2);
+    QCOMPARE(tableText(), QStringLiteral("[detail:rock]\r\nnormal = Synthetic\\a.tga\r\nscale = 80\r\n\r\n[detail:moss]\r\n\r\n[D001]\r\nnormal = Synthetic\\a.tga\r\n"));
+    QCOMPARE(panel.CurrentDetailSet(), QStringLiteral("moss"));
+    QTRY_COMPARE(details->topLevelItemCount(), 2);
+    QVERIFY(name->text().isEmpty());
+
+    // 类型页：D001 的 R 通道选 rock，写成 detailSets；下拉里没有图的细节集带说明。
+    tabs->setCurrentIndex(0);
+    auto* types = panel.findChild<QTreeWidget*>(QStringLiteral("worldMaterialTypes")); QVERIFY(types);
+    QTRY_VERIFY(MaterialPanelRow(types, "D001"));
+    types->setCurrentItem(MaterialPanelRow(types, "D001"));
+    auto* red = panel.findChild<QComboBox*>(QStringLiteral("worldMaterialChannel_R")); QVERIFY(red);
+    QCOMPARE(red->count(), 3);
+    QVERIFY(red->itemText(2).contains(QStringLiteral("没有图")));
+    const int rock = red->findData(QStringLiteral("rock")); QVERIFY(rock > 0);
+    red->setCurrentIndex(rock);
+    emit red->activated(rock);
+    QCOMPARE(undo->count(), 3);
+    QCOMPARE(tableText(), QStringLiteral("[detail:rock]\r\nnormal = Synthetic\\a.tga\r\nscale = 80\r\n\r\n[detail:moss]\r\n\r\n"
+        "[D001]\r\nnormal = Synthetic\\a.tga\r\ndetailSets = rock\r\n"));
+    QTRY_COMPARE(red->currentData().toString(), QStringLiteral("rock"));
+    QCOMPARE(panel.findChild<QComboBox*>(QStringLiteral("worldMaterialChannel_A"))->currentData().toString(), QString());
+
+    // rock 还写在 D001 的 detailSets 里：删除被拒绝并点名 D001，表不变。
+    tabs->setCurrentIndex(1);
+    details->setCurrentItem(details->topLevelItem(0));
+    QCOMPARE(panel.CurrentDetailSet(), QStringLiteral("rock"));
+    QTRY_COMPARE(details->topLevelItem(0)->text(1), QStringLiteral("1"));
+    auto* remove = panel.findChild<QPushButton*>(QStringLiteral("worldMaterialDetailRemove")); QVERIFY(remove);
+    remove->click();
+    QCOMPARE(undo->count(), 3);
+    auto* message = panel.findChild<QLabel*>(QStringLiteral("worldMaterialMessage")); QVERIFY(message);
+    QVERIFY2(message->isVisible() && message->text().contains(QStringLiteral("[D001]")), qPrintable(message->text()));
+    // 没用到的 moss 可以删。
+    details->setCurrentItem(details->topLevelItem(1));
+    QCOMPARE(panel.CurrentDetailSet(), QStringLiteral("moss"));
+    remove->click();
+    QCOMPARE(undo->count(), 4);
+    QVERIFY(!tableText().contains(QStringLiteral("moss")));
+
+    // 撤销四步回到原表，面板跟着重读。
+    undo->undo(); undo->undo(); undo->undo(); undo->undo();
+    QCOMPARE(tableText(), QString::fromStdString(original));
+    QTRY_COMPARE(details->topLevelItemCount(), 1);
+    QTRY_COMPARE(scale->value(), 256.0);
 }

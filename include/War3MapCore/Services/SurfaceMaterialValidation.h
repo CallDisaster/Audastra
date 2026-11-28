@@ -18,7 +18,7 @@
 
 namespace War3Map::Services {
 // 材质表校验：界面、MCP 与保存前检查共用。诊断码稳定，文字为中文；“图片不存在”“格式游戏读不了”
-// “任一边超过 8192”是错误，其余是提醒或信息。不猜法线是 gl 还是 dx。
+// “任一边超过 8192”和整行无效的 detailSets 是错误，其余是提醒或信息。不猜法线是 gl 还是 dx。
 
 // 一张图的来源：Found 带字节；Missing 表示既不在地图里也不在待导入文件里；Failed 带原因。
 struct SurfaceMaterialImageSource {
@@ -36,7 +36,8 @@ struct SurfaceMaterialImageInspection {
     std::optional<Render::SurfaceMaterialPixelStats> stats; // 编辑器能解且在统计上限内时
     std::vector<Diagnostic> diagnostics;                     // 文字不含路径
 };
-// key 为图片键（normal、orm、detailNormal、detailOrm、detailAlbedo）。
+// key 为类型的图片键（normal、orm、detailNormal、detailOrm、detailAlbedo、mask）；细节集的图片按
+// Render::SurfaceMaterialDetailImageKey 换成对应的单套细节键。
 [[nodiscard]] SurfaceMaterialImageInspection InspectSurfaceMaterialImage(std::string_view key, std::string_view path,
     std::span<const std::byte> bytes);
 
@@ -72,7 +73,7 @@ struct SurfaceMaterialValidationSources {
 };
 
 struct SurfaceMaterialImageReport {
-    std::string key, path;
+    std::string key, path; // key：类型的键，或细节集的键（normal、orm、albedo）
     SurfaceMaterialImageSource::State state = SurfaceMaterialImageSource::State::Missing;
     std::shared_ptr<const SurfaceMaterialImageInspection> inspection; // Found 时
 };
@@ -82,12 +83,21 @@ struct SurfaceMaterialTypeValidation {
     std::vector<SurfaceMaterialImageReport> images;
     std::vector<Diagnostic> diagnostics; // 本类型的类型级与图片级诊断，文字带类型与路径
 };
+struct SurfaceMaterialDetailValidation {
+    std::string name;
+    std::vector<std::string> users; // detailSets 生效值里写了它的类型
+    std::vector<SurfaceMaterialImageReport> images;
+    std::vector<Diagnostic> diagnostics; // 文字带 [detail:名字] 与路径
+};
 struct SurfaceMaterialValidation {
-    std::vector<Diagnostic> table; // 表级：坏行、未知键、同名节、超过 256 种、表面类型没有图片
+    // 表级：坏行、未知键、同名节、超过 256 种类型或 64 套细节集、表面类型没有图片，以及读表时按名字找细节集的结果
+    // （找不到、没有图、两套以上没有 mask、mask 不起作用、detail* 被替换；文字带类型）。
+    std::vector<Diagnostic> table;
     std::vector<SurfaceMaterialTypeValidation> types;
+    std::vector<SurfaceMaterialDetailValidation> details;
     [[nodiscard]] std::size_t Count(DiagnosticSeverity severity) const;
 };
-// rawcode 为空时校验整表；给出时只校验这一类型（表级诊断仍全部给出）。
+// rawcode 为空时校验整表；给出时只校验这一类型和它 detailSets 里写的细节集（表级诊断仍全部给出）。
 [[nodiscard]] SurfaceMaterialValidation ValidateSurfaceMaterials(const SurfaceMaterialTableDocument& document,
     std::string_view rawcode, const SurfaceMaterialValidationSources& sources);
 }
