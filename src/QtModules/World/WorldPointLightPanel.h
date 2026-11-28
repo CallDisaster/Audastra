@@ -28,9 +28,8 @@ public:
     void Reload();
     [[nodiscard]] const MapData::WarVKMapSettings& Settings() const noexcept { return settings_; }
     [[nodiscard]] WarVKPointLightTable* Table() const noexcept { return table_; }
-    // 视口标记：每盏灯按自身色相画，选中的用 selected 色。terrain 为世界页当前显示的地形。
-    void AppendOverlay(Render::OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
-        const Render::OverlayColor& selected) const;
+    // 视口标记：每盏灯按自身色相画，选中的用 selected 色。地面取地图编辑会话的地形，与表里的离地高度同一算法。
+    void AppendOverlay(Render::OverlayLines& lines, const Render::OverlayColor& selected) const;
     // 世界模块进入或退出视口放置后同步按钮状态（不发请求信号）。
     void ShowPlacement(std::optional<Placement> placement);
     // 视口放置时单击地面 (x, y)。Move 时没有恰好选中一盏则不改动。提交后选中这盏并把焦点交给表，便于直接撤销。

@@ -33,8 +33,10 @@ void AppendCameraMarker(OverlayLines& lines, const MapData::TerrainGridSnapshot*
 // 区域颜色（文件按 BGR 保存）转为 0..1。
 [[nodiscard]] OverlayColor RegionOverlayColor(const MapData::RegionRecord& region);
 
-// WarVK 点光标记：灯处的小三维十字、灯到该点地面的竖线、地面上的半径圈（贴地；圈上落在地形外的点取灯下地面高度）。
-// z 为世界绝对高度。地形为空或灯下不在地形内时只画十字，不把竖线和圈画到 z=0。
+// WarVK 点光标记：灯处的小三维十字、灯高度上半径 R 的水平圈（淡色，球的范围）、灯到灯下地面的竖线，
+// 以及地面上实际照到的范围圈：离地 h 时半径 √(R² − h²)，贴地，圈上落在地形外的点取灯下地面高度；h ≥ R 时不画。
+// z 为世界绝对高度。terrain 用地图编辑会话的地形，按原始字段含坡道采样（与点光表算离地高度同一函数）；
+// 为空或灯下不在地形内时不画竖线和地面圈，不画到 z=0。
 void AppendPointLightMarker(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
     double x, double y, double z, double radius, const OverlayColor& color);
 

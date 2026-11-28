@@ -32,8 +32,6 @@ void WorldModuleTests::PointLightPanelKeepsHeightAboveGround() {
     for (std::size_t i = 0; i < grid->vertices.size(); ++i)
         grid->vertices[i].groundHeightRaw = static_cast<std::uint16_t>(8192 + 400 * (i % 5));
     const auto terrain = MapData::SerializeMapTerrain(*grid); QVERIFY(terrain.Succeeded());
-    const auto shown = MapData::ParseMapTerrain(*terrain.value); QVERIFY(shown.Succeeded());
-    const auto display = shown.value->Snapshot(); QVERIFY(display);
     const std::vector<MapArchiveMember> members{{"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes},
         {"war3map.w3e", *terrain.value}};
     const auto mapPath = directory.filePath(QStringLiteral("point-lights.w3x"));
@@ -76,17 +74,30 @@ void WorldModuleTests::PointLightPanelKeepsHeightAboveGround() {
     QCOMPARE(settingsUndo->count(), 1);
     QCOMPARE(module.UndoStack(), settingsUndo);
 
-    // 标记：灯处十字、灯到地面（100）的竖线、贴地半径圈；圈上落在地形外的点取灯下地面高度，不落到 z=0。
-    const Render::OverlayColor picked{0, 1, 0};
+    // 标记：灯处十字、灯高度上半径 600 的淡色水平圈、灯到地面（100）的竖线、地面上实际照到的圈
+    // （离地 300：半径 √(600² − 300²)）；圈上落在地形外的点取灯下地面高度，不落到 z=0。
+    const Render::OverlayColor picked{0, 1, 0}, faint{0, 0.55f, 0};
+    const auto color = [](const auto& line) { return Render::OverlayColor{line.color[0], line.color[1], line.color[2]}; };
     Render::OverlayLines lines;
-    panel->AppendOverlay(lines, display.get(), picked);
-    QVERIFY(lines.size() > 24);
-    QVERIFY(std::all_of(lines.begin(), lines.end(), [&](const auto& line) { return SameColor({line.color[0], line.color[1], line.color[2]}, picked); }));
+    panel->AppendOverlay(lines, picked);
+    QVERIFY(lines.size() > 48);
+    QVERIFY(std::all_of(lines.begin(), lines.end(), [&](const auto& line) { return SameColor(color(line), picked) || SameColor(color(line), faint); }));
     QVERIFY(std::any_of(lines.begin(), lines.end(), [](const auto& line) { return SamePoint(line.from, {0, 64, 100}) && SamePoint(line.to, {0, 64, 400}); }));
-    QVERIFY(std::any_of(lines.begin(), lines.end(), [](const auto& line) { return SamePoint(line.from, {600, 64, 104}); }));
+    QVERIFY(std::any_of(lines.begin(), lines.end(), [&](const auto& line) { return SamePoint(line.from, {600, 64, 400}) && SameColor(color(line), faint); }));
+    const auto reach = static_cast<float>(std::sqrt(600.0 * 600.0 - 300.0 * 300.0));
+    QVERIFY(std::any_of(lines.begin(), lines.end(), [&](const auto& line) { return SamePoint(line.from, {reach, 64, 104}) && SameColor(color(line), picked); }));
+    const auto* editTerrain = project.mapEdits_->Terrain().get();
+    // 离地不低于半径：照不到地面，不画地面圈，只有十字、水平圈与竖线。
+    Render::OverlayLines high;
+    Render::AppendPointLightMarker(high, editTerrain, 0, 64, 800, 600, picked);
+    QVERIFY(std::none_of(high.begin(), high.end(), [](const auto& line) { return std::abs(line.from[2] - 104) < 1e-3f; }));
+    QVERIFY(std::any_of(high.begin(), high.end(), [](const auto& line) { return SamePoint(line.from, {0, 64, 100}) && SamePoint(line.to, {0, 64, 800}); }));
+    // 灯下不在地形内：不画竖线和地面圈。
     Render::OverlayLines outside;
-    Render::AppendPointLightMarker(outside, display.get(), 5000, 5000, 300, 600, picked);
-    QCOMPARE(outside.size(), std::size_t{3});
+    Render::AppendPointLightMarker(outside, editTerrain, 5000, 5000, 300, 600, picked);
+    QVERIFY(std::all_of(outside.begin(), outside.end(), [&](const auto& line) {
+        return SameColor(color(line), faint) || (std::abs(line.from[0] - 5000) < 30 && std::abs(line.from[1] - 5000) < 30); }));
+    QCOMPARE(std::count_if(outside.begin(), outside.end(), [&](const auto& line) { return SameColor(color(line), picked); }), std::ptrdiff_t{3});
     // 暗灯、黑灯也看得见：只取色相，亮度提满并掺白。
     QVERIFY(SameColor(Render::PointLightOverlayColor(0.1, 0, 0), {1.0f, 0.2f, 0.2f}));
     QVERIFY(SameColor(Render::PointLightOverlayColor(0, 0, 0), {1.0f, 1.0f, 1.0f}));

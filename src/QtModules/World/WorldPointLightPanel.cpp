@@ -2,6 +2,8 @@
 #include "EditorProject.h"
 #include "WarVKPointLightTable.h"
 
+#include "War3MapCore/MapData/MapDataEditSession.h"
+
 #include <QLabel>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -75,12 +77,13 @@ void WorldPointLightPanel::Reload() {
     emit OverlayChanged();
 }
 
-void WorldPointLightPanel::AppendOverlay(Render::OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
-    const Render::OverlayColor& selected) const {
+void WorldPointLightPanel::AppendOverlay(Render::OverlayLines& lines, const Render::OverlayColor& selected) const {
+    const auto* edits = project_.MapEdits();
+    const auto terrain = edits ? edits->Terrain() : nullptr;
     const auto chosen = table_->SelectedIds();
     for (const auto& light : settings_.pointLights) {
         const bool picked = std::binary_search(chosen.begin(), chosen.end(), light.id);
-        Render::AppendPointLightMarker(lines, terrain, light.x, light.y, light.z, light.radius,
+        Render::AppendPointLightMarker(lines, terrain.get(), light.x, light.y, light.z, light.radius,
             picked ? selected : Render::PointLightOverlayColor(light.red, light.green, light.blue));
     }
 }

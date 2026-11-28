@@ -1,5 +1,6 @@
 #include "War3MapCore/Render/EditorOverlay.h"
 
+#include "War3MapCore/MapData/TerrainEditing.h"
 #include "War3MapCore/Render/TerrainPicking.h"
 
 #include <algorithm>
@@ -18,14 +19,20 @@ void Line(OverlayLines& lines, const std::array<float, 3>& from, const std::arra
     lines.push_back({{from[0], from[1], from[2]}, {to[0], to[1], to[2]}, {color[0], color[1], color[2]}});
 }
 
-float Ground(const MapData::TerrainGridSnapshot* terrain, double x, double y, float outside = 0.0f) {
-    if (!terrain) return outside;
-    return SampleTerrainHeight(*terrain, x, y).value_or(outside);
+float Ground(const MapData::TerrainGridSnapshot* terrain, double x, double y) {
+    if (!terrain) return 0;
+    return SampleTerrainHeight(*terrain, x, y).value_or(0.0f);
 }
 
-// 贴地圆：采不到地面的点取 outside。
-void Circle(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
-    double centerX, double centerY, double radius, const OverlayColor& color, float lift, float outside) {
+// 点光的地面：编辑会话地形按原始字段含坡道采样，与点光表算离地高度同一函数、同一份地形。
+std::optional<float> LightGround(const MapData::TerrainGridSnapshot* terrain, double x, double y) {
+    if (!terrain) return std::nullopt;
+    return MapData::SampleGroundHeight(*terrain, x, y, MapData::TerrainHeightSource::RawWithRamps);
+}
+
+// 圆：按周长不超过 32 单位分段，24–512 段；height(x, y) 给每个采样点的 z。
+template <typename Height>
+void Circle(OverlayLines& lines, double centerX, double centerY, double radius, const OverlayColor& color, const Height& height) {
     if (!std::isfinite(centerX) || !std::isfinite(centerY) || !std::isfinite(radius) || !(radius > 0)
         || std::abs(centerX) + radius > kMaximumCoordinate || std::abs(centerY) + radius > kMaximumCoordinate) return;
     const double circumference = 2.0 * 3.14159265358979323846 * radius;
@@ -33,7 +40,7 @@ void Circle(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
     const auto at = [&](int step) {
         const double angle = 2.0 * 3.14159265358979323846 * step / segments;
         const double x = centerX + std::cos(angle) * radius, y = centerY + std::sin(angle) * radius;
-        return std::array<float, 3>{static_cast<float>(x), static_cast<float>(y), Ground(terrain, x, y, outside) + lift};
+        return std::array<float, 3>{static_cast<float>(x), static_cast<float>(y), height(x, y)};
     };
     auto previous = at(0);
     for (int step = 1; step <= segments; ++step) {
@@ -75,7 +82,7 @@ void AppendGroundRectangle(OverlayLines& lines, const MapData::TerrainGridSnapsh
 
 void AppendGroundCircle(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
     double centerX, double centerY, double radius, const OverlayColor& color, float lift) {
-    Circle(lines, terrain, centerX, centerY, radius, color, lift, 0.0f);
+    Circle(lines, centerX, centerY, radius, color, [&](double x, double y) { return Ground(terrain, x, y) + lift; });
 }
 
 void AppendCameraMarker(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
@@ -128,10 +135,18 @@ void AppendPointLightMarker(OverlayLines& lines, const MapData::TerrainGridSnaps
     Line(lines, {px - arm, py, pz}, {px + arm, py, pz}, color);
     Line(lines, {px, py - arm, pz}, {px, py + arm, pz}, color);
     Line(lines, {px, py, pz - arm}, {px, py, pz + arm}, color);
-    const auto ground = terrain ? SampleTerrainHeight(*terrain, x, y) : std::nullopt;
+    // 球的范围：灯高度上的水平圈，淡色。
+    const OverlayColor faint{color[0] * 0.55f, color[1] * 0.55f, color[2] * 0.55f};
+    Circle(lines, x, y, radius, faint, [pz](double, double) { return pz; });
+    const auto ground = LightGround(terrain, x, y);
     if (!ground) return;
     Line(lines, {px, py, *ground}, {px, py, pz}, color);
-    Circle(lines, terrain, x, y, radius, color, 4.0f, *ground);
+    // 点光按三维距离衰减：离地 h 时照到地面的范围半径为 √(R² − h²)，h ≥ R 时照不到地面。
+    const double height = z - *ground;
+    if (!(std::abs(height) < radius)) return;
+    const float under = *ground;
+    Circle(lines, x, y, std::sqrt(radius * radius - height * height), color,
+        [&](double px2, double py2) { return LightGround(terrain, px2, py2).value_or(under) + 4.0f; });
 }
 
 OverlayColor PointLightOverlayColor(double red, double green, double blue) {

@@ -1561,7 +1561,7 @@ void WorldModule::UpdateOverlay() {
             [this](const auto& row) { return worldSelection_.Flags(row).visible; });
     if (scatter_ && CurrentTool() == Tool::Scatter) scatter_->AppendOverlay(lines);
     if (pointLightPanel_ && pointLightDock_ && pointLightDock_->toggleViewAction()->isChecked())
-        pointLightPanel_->AppendOverlay(lines, terrain, kSelected);
+        pointLightPanel_->AppendOverlay(lines, kSelected);
     startLocationOverlaySubmitted_ = viewport_->SetOverlayLines(std::move(lines)) && StartLocationsCurrent();
     UpdateSelectionCircles();
 }

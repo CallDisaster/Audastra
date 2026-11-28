@@ -17,7 +17,8 @@ namespace War3Map::QtProject { class EditorProject; }
 
 namespace War3Map::Modules {
 
-// 点 (x, y) 的地面高度：按当前地图编辑会话的地形（含坡道）采样；没有地形或不在地形内时为空。
+// 点 (x, y) 的地面高度：按当前地图编辑会话的地形（原始字段含坡道）采样；没有地形或不在地形内时为空。
+// 世界页点光标记的竖线和地面圈用同一函数、同一份地形（Render::AppendPointLightMarker）。
 [[nodiscard]] std::optional<double> WarVKPointLightGround(const QtProject::EditorProject& project, double x, double y);
 
 // WarVK 点光表：一行一盏（X、Y、离地高度、半径、颜色、强度），数值格直接改，颜色格双击选色，可在地图中心添加、删除所选。
