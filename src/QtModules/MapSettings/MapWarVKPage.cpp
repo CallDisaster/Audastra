@@ -4,6 +4,7 @@
 #include "ObjectNames.h"
 #include "ProjectObjectCatalog.h"
 
+#include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapData/TerrainEditing.h"
 
 #include <QCheckBox>
