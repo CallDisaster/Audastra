@@ -488,6 +488,14 @@ void LayeredDetailValidate() {
     Require(all.Count(DiagnosticSeverity::Error) == 1, "唯一的错误是 moss 的图不存在");
     const auto one = ValidateSurfaceMaterials(document, "D001", sources);
     Require(one.types.size() == 1 && one.details.size() == 2, "只校验一种类型时带上它写的细节集");
+    // 遮罩不在地图里：错误里说明游戏退回只用第一套。
+    const auto lost = SurfaceMaterialTableDocument::Parse(
+        "[detail:rock]\nnormal=Synthetic\\flat.tga\n[detail:moss]\nnormal=Synthetic\\flat.tga\n"
+        "[D001]\nmask=Synthetic\\lost.png\ndetailSets=-, rock, moss\n");
+    const auto lostChecked = ValidateSurfaceMaterials(lost, "D001", sources);
+    const auto& lostType = lostChecked.types.front().diagnostics;
+    const auto missing = std::find_if(lostType.begin(), lostType.end(), [](const auto& item) { return item.code == "SURFACE_MATERIAL_IMAGE_MISSING"; });
+    Require(missing != lostType.end() && missing->message.ends_with("游戏里会退回只用 R→A 第一套细节集 rock。"), "遮罩找不到时说明退回");
 }
 }
 

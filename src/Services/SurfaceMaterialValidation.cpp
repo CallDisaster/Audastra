@@ -312,8 +312,17 @@ SurfaceMaterialValidation ValidateSurfaceMaterials(const SurfaceMaterialTableDoc
         for (std::size_t i = 0; i < Render::kSurfaceMaterialKeys.size(); ++i) {
             const auto& key = Render::kSurfaceMaterialKeys[i];
             if (key.kind != Render::SurfaceMaterialKeyKind::Image || !section.values[i] || section.values[i]->empty()) continue;
+            const auto checked = type.diagnostics.size();
             CheckImage(std::string(key.name), key.name, *section.values[i],
                 prefix + std::string(Label(key.name)) + " " + *section.values[i] + "：", sources, type.images, type.diagnostics);
+            // 游戏里用不了遮罩（不在地图里、扩展名不收、读不了）时 WarVK 退回只用 R→A 第一个用上的细节集：错误里说明。
+            if (key.name == "mask" && resolution.use.masked) {
+                const auto first = std::find(resolution.use.used.begin(), resolution.use.used.end(), true);
+                const auto fallback = resolution.names[static_cast<std::size_t>(first - resolution.use.used.begin())];
+                for (std::size_t d = checked; d < type.diagnostics.size(); ++d)
+                    if (type.diagnostics[d].severity == DiagnosticSeverity::Error)
+                        type.diagnostics[d].message += "游戏里会退回只用 R→A 第一套细节集 " + fallback + "。";
+            }
             // 遮罩没有 alpha（或处处为 255）时 WarVK 把 A 当作 0：A 通道配的细节集不会出现。
             const auto& mask = type.images.back();
             constexpr std::size_t kAlpha = Render::kSurfaceMaterialDetailChannels - 1;
