@@ -85,6 +85,9 @@ std::optional<std::vector<std::byte>> UnaffectedSourceScript(const MapSaveTask& 
     std::span<const MemberReplacement> prepared, std::string_view scriptMember) {
     if (!task.preserveUnaffectedScript || !task.archive || request.luaTarget || !built.pipeline || built.luaPipeline || built.classicLuaBundle)
         return std::nullopt;
+    // 联动测试的副本去掉了受管初始化里的 WarVK 对象：源脚本里可能正带着这些对象，不能沿用。
+    // 下面的“用源状态重新生成再比较”会带上同一个开关，两边都去掉对象，比不出差别。
+    if (request.omitWarVKObjects) return std::nullopt;
     const auto& pipeline = *built.pipeline;
     // 启动和客户端身份属于构建语义；仅有历史按需批准、实际无依赖时仍可保留作者脚本。
     if (request.toolchain.mapRuntimeBoot) {
