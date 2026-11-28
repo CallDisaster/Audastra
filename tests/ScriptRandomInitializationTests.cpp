@@ -122,6 +122,14 @@ void RandomPlanKeepsCorrelatedColumnsAndReferences() {
     WriteItemTables(zeroContext);
     Require(zeroOutput.Text().find("'i001', 0") == zeroOutput.Text().npos && zeroOutput.Text().find("'i001', 40") != zeroOutput.Text().npos,
         "zero choices do not overflow classic BJ distribution array and positive weights remain literal");
+    // 原版编辑器在固定记录上也写mode0 level=0/class=0：不是随机放置，照常按固定类型创建；随机占位带它仍不支持。
+    auto fixedZero = units; MapData::UnitPlacement plain; plain.rawcode = "u001"; plain.creationId = 9; plain.random = MapData::RandomAnyUnit{};
+    fixedZero.units.push_back(plain); auto fixedInputs = inputs; fixedInputs.units = &fixedZero;
+    auto fixedPlan = CaptureMapRandomInitialization(fixedInputs);
+    Require(fixedPlan.Succeeded() && fixedPlan.value->placements.size() == 3 && !fixedPlan.value->placements.contains(3),
+        "level-0 mode0 on a real object stays a fixed record");
+    fixedZero.units.back().rawcode = "uDNR";
+    Require(HasCode(CaptureMapRandomInitialization(fixedInputs), "MAP_RANDOM_PLACEMENT_UNSUPPORTED"), "random marker with level-0 mode0 stays unsupported");
     auto badUnits = units; std::get<MapData::RandomGlobalTable>(badUnits.units.front().random).column = 3; inputs.units = &badUnits;
     Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_PLACEMENT_REFERENCE_INVALID"), "dangling column refused");
     badUnits = units; badUnits.units.front().rawcode = "bDNR";

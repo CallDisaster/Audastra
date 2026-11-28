@@ -217,6 +217,9 @@ void FixedModeZeroPreservesOwnedPlacementsAndSymbols() {
         Unit("sloc", 0, 5), Unit("hfoo", 0, 8)};
     for (auto& value : fixture.units.units) value.random = MapData::RandomAnyUnit{1, 0};
     fixture.units.units.back().random = std::monostate{};
+    // 原版编辑器在固定记录上也写level=0/class=0（自带地图里物品、单位和起始位置都有）。
+    fixture.units.units[1].random = MapData::RandomAnyUnit{};
+    fixture.units.units[2].random = MapData::RandomAnyUnit{};
     fixture.inputs.queries.isItem = [](std::string_view id) { return id == "h_i_"; };
     fixture.doodads.doodads.push_back(Doodad("B_d_", 0, 123456));
     const auto source = fixture.units.Serialize();
@@ -252,7 +255,8 @@ void FixedModeZeroPreservesOwnedPlacementsAndSymbols() {
         "later provider mutation cannot turn the captured fixed record into a random table");
 
     for (const auto marker : {"uDNR", "bDNR", "iDNR"}) {
-        for (const auto& mode : std::array<MapData::RandomUnitConfig, 2>{std::monostate{}, MapData::RandomAnyUnit{1, 0}}) {
+        for (const auto& mode : std::array<MapData::RandomUnitConfig, 3>{
+                 std::monostate{}, MapData::RandomAnyUnit{1, 0}, MapData::RandomAnyUnit{}}) {
             fixture.units.units = {Unit(marker, 0, 1)};
             fixture.units.units.front().random = mode;
             Rejected(BuildMapInitializationPlan(fixture.inputs), "MAP_INIT_RANDOM_PLACEMENT_UNSUPPORTED");
@@ -260,7 +264,7 @@ void FixedModeZeroPreservesOwnedPlacementsAndSymbols() {
     }
     for (const auto ordinary : {"I_u_", "h_i_", "sloc"}) {
         for (const auto& mode : std::array<MapData::RandomUnitConfig, 6>{
-                 MapData::RandomAnyUnit{}, MapData::RandomAnyUnit{-1, 0}, MapData::RandomAnyUnit{2, 0},
+                 MapData::RandomAnyUnit{-1, 0}, MapData::RandomAnyUnit{2, 0}, MapData::RandomAnyUnit{0, 1},
                  MapData::RandomAnyUnit{1, 1}, MapData::RandomGlobalTable{9, 2}, MapData::RandomCustomTable{}}) {
             fixture.units.units = {Unit(ordinary, 0, 1)};
             fixture.units.units.front().random = mode;
@@ -344,7 +348,7 @@ void RefusesUnimplementedDataWithoutLosingRecords() {
     Rejected(BuildMapInitializationPlan(fixture.inputs), "MAP_INIT_RANDOM_TABLE_UNSUPPORTED");
     fixture.settings.custom->randomItems.clear();
     fixture.units.units = {Unit("hfoo", 0, 3)};
-    fixture.units.units[0].random = MapData::RandomAnyUnit{};
+    fixture.units.units[0].random = MapData::RandomAnyUnit{2, 0};
     Rejected(BuildMapInitializationPlan(fixture.inputs), "MAP_INIT_RANDOM_PLACEMENT_UNSUPPORTED");
     fixture.units.units[0].random = std::monostate{};
     fixture.units.units[0].itemSets.push_back({{{"ratf", 100}}});

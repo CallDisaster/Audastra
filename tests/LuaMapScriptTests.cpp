@@ -455,18 +455,17 @@ int main(int argc, char** argv) {
         plan = fixture.plan; plan.sounds[0].sound.pitchVariance = 0.1f; Reject(fixture, plan, fixture.target, "LUA_SOUND_PARAMETER_UNSUPPORTED");
         plan = fixture.plan; plan.sounds[0].sound.minDistance = std::bit_cast<float>(MapData::kSoundDefaultRealBits);
         Reject(fixture, plan, fixture.target, "LUA_SOUND_DEFAULT_GROUP_MIXED");
-        plan = fixture.plan; plan.units[0].placement.random = MapData::RandomAnyUnit{};
-        Reject(fixture, plan, fixture.target, "LUA_MAP_RANDOM_DROP_UNSUPPORTED");
         for (const auto marker : {"uDNR", "bDNR", "iDNR"}) {
-            for (const auto& mode : std::array<MapData::RandomUnitConfig, 2>{std::monostate{}, MapData::RandomAnyUnit{1, 0}}) {
+            for (const auto& mode : std::array<MapData::RandomUnitConfig, 3>{
+                     std::monostate{}, MapData::RandomAnyUnit{1, 0}, MapData::RandomAnyUnit{}}) {
                 plan = fixture.plan; plan.units[0].placement.rawcode = marker; plan.units[0].placement.random = mode;
                 Reject(fixture, plan, fixture.target, "LUA_MAP_RANDOM_DROP_UNSUPPORTED");
             }
         }
         for (const auto index : {std::size_t{0}, std::size_t{3}, fixture.plan.units.size() - 1}) {
-            for (const auto& mode : std::array<MapData::RandomUnitConfig, 5>{
+            for (const auto& mode : std::array<MapData::RandomUnitConfig, 6>{
                      MapData::RandomAnyUnit{-1, 0}, MapData::RandomAnyUnit{2, 0}, MapData::RandomAnyUnit{1, 1},
-                     MapData::RandomGlobalTable{9, 2}, MapData::RandomCustomTable{}}) {
+                     MapData::RandomAnyUnit{0, 1}, MapData::RandomGlobalTable{9, 2}, MapData::RandomCustomTable{}}) {
                 plan = fixture.plan; plan.units[index].placement.random = mode;
                 Reject(fixture, plan, fixture.target, "LUA_MAP_RANDOM_DROP_UNSUPPORTED");
             }
@@ -476,6 +475,11 @@ int main(int argc, char** argv) {
         const auto legacyModes = GenerateLuaMapScript(plan, fixture.document, fixture.catalog, fixture.target);
         Require(legacyModes.Succeeded() && legacyModes.text == generated.text,
             "fixed mode-1 and proven default mode0 must create the same Lua without source normalization");
+        // 原版编辑器写在固定记录上的level=0/class=0同样是固定记录。
+        plan = fixture.plan;
+        for (auto& record : plan.units) record.placement.random = MapData::RandomAnyUnit{};
+        const auto levelZero = GenerateLuaMapScript(plan, fixture.document, fixture.catalog, fixture.target);
+        Require(levelZero.Succeeded() && levelZero.text == generated.text, "level-0 mode0 on real objects creates the same Lua");
         plan = fixture.plan; plan.units[5].waygateRegionSymbol.reset(); Reject(fixture, plan, fixture.target, "LUA_MAP_WAYGATE_UNBOUND");
         plan = fixture.plan; plan.settings.mapName = "TRIGSTR_999"; Reject(fixture, plan, fixture.target, "LUA_MAP_STRING_UNRESOLVED");
         auto target = fixture.target;
