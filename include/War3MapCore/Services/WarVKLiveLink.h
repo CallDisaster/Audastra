@@ -198,8 +198,8 @@ struct WarVKLiveLinkCameraLimits {
     double nearClip = 100;
 };
 
-// 游戏窗口宽度上的水平视角（度）对应的魔兽 FIELD_OF_VIEW。用 WarVK 计划第 9 节的实测表分段插值，表外按两端斜率外推；
-// 公式在 W1 验收时用 cameraState 回传的矩阵定下后替换。
+// 编辑器视口的水平视角（度）对应的魔兽 FIELD_OF_VIEW：使游戏画面的水平范围与视口相同（公式见实现，由 W1 验收的投影矩阵定出）。
+// 游戏把 4:3 的画面拉伸到窗口，所以物体的横纵比例只在游戏窗口宽高比约 16:9 时与视口一致；对齐的是看到的范围。
 [[nodiscard]] double WarVKLiveLinkFieldOfView(double horizontalDegrees);
 
 // 视口镜头换成魔兽镜头字段：方位 = 偏航 + 180°，俯仰 = −仰角（落在 0..360），距离照搬（超出游戏上限时由回执报告被夹），

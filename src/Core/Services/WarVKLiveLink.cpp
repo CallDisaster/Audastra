@@ -193,14 +193,13 @@ WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkSettingsUpdate(
 }
 
 double WarVKLiveLinkFieldOfView(double horizontalDegrees) {
-    // WarVK 计划第 9 节，S3 第二轮实测（1.27a）：FIELD_OF_VIEW 与窗口宽度上的实际水平视角。
-    static constexpr std::array<std::pair<double, double>, 5> kMeasured{{
-        {34.2, 40}, {43.6, 51.8}, {58.7, 71.4}, {60.7, 74.3}, {68.4, 85.3}}};
-    std::size_t segment = 0;
-    while (segment + 2 < kMeasured.size() && horizontalDegrees > kMeasured[segment + 1].first) ++segment;
-    const auto [x0, y0] = kMeasured[segment];
-    const auto [x1, y1] = kMeasured[segment + 1];
-    return y0 + (horizontalDegrees - x0) * (y1 - y0) / (x1 - x0);
+    // W1 验收（1.27a，cameraState 回传的投影矩阵）：竖直视角 = 0.4902613 × FIELD_OF_VIEW，P00 = 9/16 × P11；
+    // 游戏按 4:3 画再拉伸到窗口，换窗口尺寸投影不变。水平半角 = atan(1/P00)，令它等于视口的水平半角，反解 FIELD_OF_VIEW。
+    constexpr double kVerticalPerFieldOfView = 0.4902613;
+    constexpr double kHorizontalOverVertical = 0.5625;
+    constexpr double kDegrees = 180.0 / 3.14159265358979323846;
+    const double halfHorizontal = horizontalDegrees / 2 / kDegrees;
+    return 2 * std::atan(kHorizontalOverVertical * std::tan(halfHorizontal)) * kDegrees / kVerticalPerFieldOfView;
 }
 
 Result<WarVKLiveLinkCamera> WarVKLiveLinkCameraFromEditor(const WarVKLiveLinkEditorView& view,

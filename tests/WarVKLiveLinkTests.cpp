@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -133,12 +134,19 @@ void TestSettingsUpdatePlan() {
 void Close(double actual, double expected, const std::string& message) { Require(std::abs(actual - expected) < 1e-9, message); }
 
 void TestCameraFromEditor() {
-    // 实测表上的点照搬，表内插值，表外按两端斜率外推。
-    Close(WarVKLiveLinkFieldOfView(34.2), 40, "first measured point");
-    Close(WarVKLiveLinkFieldOfView(58.7), 71.4, "middle measured point");
-    Close(WarVKLiveLinkFieldOfView(51.15), 61.6, "interpolated between points");
-    Close(WarVKLiveLinkFieldOfView(68.4 + 7.7), 85.3 + 11, "extrapolated above the table");
-    Close(WarVKLiveLinkFieldOfView(34.2 - 9.4), 40 - 11.8, "extrapolated below the table");
+    // W1 验收时游戏回传的 FIELD_OF_VIEW 与投影 P00：P00 对应的水平视角换算回去，应得到同一个 FIELD_OF_VIEW。
+    constexpr double kRadiansToDegrees = 180.0 / 3.14159265358979323846;
+    for (const auto [fieldOfView, p00] : std::array<std::pair<double, double>, 3>{{
+             {69.97444152832031, 1.8224483728408813}, {55.017791748046875, 2.345407247543335},
+             {64.71507263183594, 1.9794377088546753}}}) {
+        const double horizontal = 2 * std::atan(1 / p00) * kRadiansToDegrees;
+        Require(std::abs(WarVKLiveLinkFieldOfView(horizontal) - fieldOfView) < 1e-4, "field of view matches the game projection");
+    }
+    // 与早先 S3 实测表（水平视角 → FIELD_OF_VIEW）相差不到 0.3°；视角越宽，FIELD_OF_VIEW 越大。
+    for (const auto [horizontal, measured] : std::array<std::pair<double, double>, 5>{{
+             {34.2, 40}, {43.6, 51.8}, {58.7, 71.4}, {60.7, 74.3}, {68.4, 85.3}}})
+        Require(std::abs(WarVKLiveLinkFieldOfView(horizontal) - measured) < 0.3, "close to the earlier measured table");
+    Require(WarVKLiveLinkFieldOfView(40) < WarVKLiveLinkFieldOfView(41), "wider view, larger field of view");
 
     // 编辑器：眼睛在目标正东、仰角 56°；魔兽：朝西（180°）、俯仰 304°。
     constexpr double kPi = 3.14159265358979323846;
@@ -153,7 +161,7 @@ void TestCameraFromEditor() {
     Close(camera.value->rotation, 180, "rotation faces from the eye to the target");
     Close(camera.value->angleOfAttack, 304, "angle of attack looks down");
     Close(camera.value->targetDistance, 1650, "distance kept");
-    Close(camera.value->fieldOfView, 71.4, "field of view from the measured table");
+    Close(camera.value->fieldOfView, WarVKLiveLinkFieldOfView(58.7), "field of view from the horizontal view angle");
     Close(camera.value->farZ, 10000, "far plane capped at the game default limit");
     Close(camera.value->nearZ, 100, "near plane raised to the game minimum");
     Close(camera.value->aspect, 16.0 / 9.0, "aspect kept");
