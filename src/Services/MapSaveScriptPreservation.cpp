@@ -85,9 +85,9 @@ std::optional<std::vector<std::byte>> UnaffectedSourceScript(const MapSaveTask& 
     std::span<const MemberReplacement> prepared, std::string_view scriptMember) {
     if (!task.preserveUnaffectedScript || !task.archive || request.luaTarget || !built.pipeline || built.luaPipeline || built.classicLuaBundle)
         return std::nullopt;
-    // 联动测试的副本去掉了受管初始化里的 WarVK 对象：源脚本里可能正带着这些对象，不能沿用。
-    // 下面的“用源状态重新生成再比较”会带上同一个开关，两边都去掉对象，比不出差别。
-    if (request.omitWarVKObjects) return std::nullopt;
+    // 联动测试的副本这一次真去掉了 WarVK 对象：源脚本可能正建着它们，不能沿用。当前一个对象都没有时
+    // 副本与正常保存相同，照常按下面的比较判断（源状态一律按正常保存生成），和不联动的测试等价。
+    if (built.omittedWarVKObjects > 0) return std::nullopt;
     const auto& pipeline = *built.pipeline;
     // 启动和客户端身份属于构建语义；仅有历史按需批准、实际无依赖时仍可保留作者脚本。
     if (request.toolchain.mapRuntimeBoot) {
@@ -105,6 +105,7 @@ std::optional<std::vector<std::byte>> UnaffectedSourceScript(const MapSaveTask& 
         if (!Unchanged(task, name)) return std::nullopt;
 
     auto source = request;
+    source.omitWarVKObjects = false;
     source.finalSaveMembers.reset();
     source.editedMapMembers.clear();
     source.removedMapMembers.clear();
@@ -120,10 +121,7 @@ std::optional<std::vector<std::byte>> UnaffectedSourceScript(const MapSaveTask& 
     const bool templates = pipeline.templateWholeChunk || pipeline.templateExpressions > 0;
     // 档案已冻结时，完整构建里的生成器用相同输入；借用这一次实际生成结果作比较。
     // 未冻结档案时 compile=false 的 include 解析路径不同，仍保留原单独生成核对。
-    if (!templates || !source.toolchain.layout) {
-        const auto regenerated = Script::BuildMapScript(source);
-        if (!regenerated.generated.Succeeded() || regenerated.generated.text != built.generated.text) return std::nullopt;
-    }
+    if ((!templates || !source.toolchain.layout) && !Script::GeneratedTextMatchesSource(source, built)) return std::nullopt;
     if (templates) {
         // 模板还会读物编（slk 库、技能命令串）：用源地图状态完整构建一次，最终脚本相同才算不受影响。
         source.compile = true;

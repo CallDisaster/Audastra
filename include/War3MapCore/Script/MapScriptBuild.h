@@ -69,6 +69,8 @@ struct MapScriptBuildResult {
     // 实际 wholechunk 使用的原始/最终来源；也供 native 三方祖先核验使用。
     // 拒绝路径可保留诊断快照；有此值不授予跳过模板或保存权限。
     std::optional<SlkMapSourceSnapshot> slkSources;
+    // omitWarVKObjects 时这一次实际没有建的 WarVK 对象数（点光）；没要求省略时为 0。
+    std::size_t omittedWarVKObjects = 0;
 
     // 生成成功，且（要求编译时）语法检查通过。
     [[nodiscard]] bool Succeeded() const noexcept;
@@ -77,6 +79,12 @@ struct MapScriptBuildResult {
 };
 
 [[nodiscard]] MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request);
+
+// 保存时判断改动是否影响游戏脚本的生成文本一步：source 是用源地图状态（不含待保存修改）构造的请求，
+// 一律按正常保存（不省略 WarVK 对象）重新生成，与本次生成文本相同才返回 true。
+// 本次省略了 WarVK 对象时返回 false：源脚本可能正建着这些对象，联动测试副本不能沿用它。
+// 源里有对象、当前已删光时，源按正常保存生成带对象，比较自然不同，不被省略开关掩盖。
+[[nodiscard]] bool GeneratedTextMatchesSource(MapScriptBuildRequest source, const MapScriptBuildResult& built);
 
 // 根据已解析W3I语言选择成员；Lua固定war3map.lua，经典JASS保持原位置。
 [[nodiscard]] std::string MapScriptMemberName(const MapArchiveSession& archive);

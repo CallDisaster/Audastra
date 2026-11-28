@@ -460,6 +460,66 @@ void TestWarVKCloudSeaUsesTheSavedTerrain() {
     request.omitWarVKObjects = false;
 }
 
+// 联动测试副本能否沿用源脚本：源状态一律按正常保存生成；这一次真去掉了对象就不沿用。
+void TestLiveLinkCopyComparesSourceAsNormalSave() {
+    Scratch scratch;
+    Write(scratch.Path() / "ui/config", "base\n");
+    Write(scratch.Path() / "ui/base/define.txt", "[TriggerTypes]\ninteger=0,1,1,整数,integer\n");
+    Write(scratch.Path() / "ui/base/event.txt", "[TimerEvent]\n");
+    Write(scratch.Path() / "ui/base/condition.txt", "[AndMultiple]\nreturns=boolean\n");
+    Write(scratch.Path() / "ui/base/action.txt", "[DoNothing]\n");
+    Write(scratch.Path() / "ui/base/call.txt", "[GetLastCreated]\nreturns=unit\n");
+    auto catalog = Trigger::UiCatalog::Load(scratch.Path());
+    Require(catalog.Succeeded(), "synthetic UI catalog should load");
+    const auto bytes = [](std::string_view text) {
+        const auto* first = reinterpret_cast<const std::byte*>(text.data());
+        return std::vector<std::byte>(first, first + text.size());
+    };
+    const auto withLight = bytes("schema=1\ncamera.limits=300000,4\nlight.point.3=128,-64.5,200,700,1,0.2,0.1,2\n");
+    const auto withoutLight = bytes("schema=1\ncamera.limits=300000,4\n");
+    const auto write = [&](std::string_view name, const std::vector<std::byte>& warvk) {
+        const std::vector<MapArchiveMember> members{{"war3map.w3i", SettingsWithoutRandomTables()},
+            {"war3mapUnits.doo", MapDataFixtures::EmptyUnitsV8Sub11()}, {"war3map.doo", MapDataFixtures::EmptyDoodadsV8Sub11()},
+            {"war3map.w3e", FlatTerrain()}, {"audastra\\warvk.ini", warvk}};
+        const auto path = scratch.Path() / std::string(name);
+        Require(WriteVerifiedArchive(path, members).Succeeded(), "write synthetic WarVK archive");
+        return path;
+    };
+    auto litArchive = MapArchiveSession::Open(write("lit.mpq", withLight));
+    auto darkArchive = MapArchiveSession::Open(write("dark.mpq", withoutLight));
+    Require(litArchive.Succeeded() && darkArchive.Succeeded(), "open synthetic WarVK archives");
+    const auto& lit = *litArchive.value;
+    const auto& dark = *darkArchive.value;
+    Trigger::TriggerDocument triggers;
+    const auto request = [&](const MapArchiveSession& archive, bool omit) {
+        Script::MapScriptBuildRequest value;
+        value.archive = &archive; value.triggers = &triggers; value.catalog = &*catalog.value;
+        value.compile = false; value.omitWarVKObjects = omit;
+        return value;
+    };
+    // 源里有点光、当前也有：这一次去掉了 1 盏，不沿用。
+    auto current = request(lit, true);
+    const auto kept = Script::BuildMapScript(current);
+    Require(kept.Succeeded() && kept.omittedWarVKObjects == 1 && !Script::GeneratedTextMatchesSource(request(lit, true), kept),
+        "a copy that left out lights the source script creates never keeps the source script");
+    // 源里有点光、当前已删光：源按正常保存生成带点光，与本次不同，不沿用。
+    current.editedMapMembers = {{"audastra\\warvk.ini", withoutLight}};
+    const auto removed = Script::BuildMapScript(current);
+    Require(removed.Succeeded() && removed.omittedWarVKObjects == 0
+        && removed.generated.text.find("camera.setLimits") != std::string::npos
+        && !Script::GeneratedTextMatchesSource(request(lit, true), removed),
+        "removing every light still counts as a change against the normally saved source");
+    // 源和当前都没有点光：联动副本与正常保存相同，照常可以沿用，和不联动的测试等价。
+    const auto plain = Script::BuildMapScript(request(dark, true));
+    Require(plain.Succeeded() && plain.omittedWarVKObjects == 0 && Script::GeneratedTextMatchesSource(request(dark, true), plain)
+        && Script::GeneratedTextMatchesSource(request(dark, false), Script::BuildMapScript(request(dark, false))),
+        "without WarVK objects a live link copy is judged like a normal test");
+    // 正常保存不省略：带点光也照常比较。
+    const auto normal = Script::BuildMapScript(request(lit, false));
+    Require(normal.omittedWarVKObjects == 0 && Script::GeneratedTextMatchesSource(request(lit, false), normal),
+        "a normal save with lights compares as before");
+}
+
 } // namespace
 
 int main() {
@@ -468,6 +528,7 @@ int main() {
         TestFinalDoodadsReachJassWithoutCreatingNativeDecorationsTwice();
         TestExtendedTypedInputs();
         TestWarVKCloudSeaUsesTheSavedTerrain();
+        TestLiveLinkCopyComparesSourceAsNormalSave();
         std::cout << "MapScriptOverlay: edited typed data generated into config/main\n";
         return 0;
     } catch (const std::exception& error) {

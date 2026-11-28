@@ -121,6 +121,13 @@ const std::string* MapScriptBuildResult::FinalScript() const noexcept {
     return Succeeded() && pipeline && pipeline->Succeeded() ? &pipeline->script : nullptr;
 }
 
+bool GeneratedTextMatchesSource(MapScriptBuildRequest source, const MapScriptBuildResult& built) {
+    if (built.omittedWarVKObjects > 0) return false;
+    source.omitWarVKObjects = false;
+    const auto regenerated = BuildMapScript(source);
+    return regenerated.generated.Succeeded() && regenerated.generated.text == built.generated.text;
+}
+
 std::string MapScriptMemberName(const MapArchiveSession& archive) {
     if (archive.HasMember("war3map.w3i")) {
         const auto bytes = archive.ReadMember("war3map.w3i");
@@ -216,7 +223,10 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     auto strings = ParseMember<MapData::StringTableDocument>(archive, edits, removals, "war3map.wts", [](auto bytes) { return MapData::ParseStringTable(bytes); }, diagnostics, capturedInputs);
     auto warvk = ParseMember<MapData::WarVKMapSettings>(archive, edits, removals, MapData::kWarVKSettingsMember,
         [](auto bytes) { return MapData::ParseWarVKMapSettings(bytes); }, diagnostics, capturedInputs);
-    if (warvk && request.omitWarVKObjects) warvk->pointLights.clear();
+    if (warvk && request.omitWarVKObjects) {
+        result.omittedWarVKObjects = warvk->pointLights.size();
+        warvk->pointLights.clear();
+    }
     if (luaMode && warvk && warvk->HasCommands())
         diagnostics.push_back({DiagnosticSeverity::Error, "Script.Build", "WARVK_LUA_UNSUPPORTED",
             "Lua 地图暂不支持写出 WarVK 初始化指令；请清空 地图设置 → WarVK 后再保存，或改用 JASS 地图。", {}});
