@@ -118,6 +118,18 @@ QJsonObject MainWindow::WarVKLiveLinkStatusJson() const {
         // 这一局测试副本没有建、交给联动建的点光数。
         {"omitted_objects", static_cast<double>(warvkLiveLink_->OmittedObjects())}};
     if (!warvkLiveLink_->EndReason().isEmpty()) result.insert("end_reason", warvkLiveLink_->EndReason());
+    // 发出的镜头与游戏回传的实际镜头同一组字段名，便于逐项对照。
+    const auto cameraFields = [](const War3Map::Services::WarVKLiveLinkCamera& c) {
+        return QJsonObject{{"target_x", c.targetX}, {"target_y", c.targetY}, {"z_offset", c.zOffset}, {"rotation", c.rotation},
+            {"angle_of_attack", c.angleOfAttack}, {"target_distance", c.targetDistance}, {"roll", c.roll},
+            {"field_of_view", c.fieldOfView}, {"far_z", c.farZ}, {"near_z", c.nearZ}};
+    };
+    // 编辑器最近一次发出的视口镜头（已换成魔兽字段；aspect 是编辑器视口的宽高比）。
+    if (const auto& sent = warvkLiveLink_->SentCamera()) {
+        auto fields = cameraFields(*sent);
+        fields.insert("aspect", sent->aspect);
+        result.insert("sent_camera", fields);
+    }
     // 游戏回传的实际镜头与矩阵：W1 验收时与编辑器视口比较，定下换算公式。
     if (const auto& game = warvkLiveLink_->GameCamera()) {
         const auto numbers = [](const auto& values) {
@@ -125,12 +137,12 @@ QJsonObject MainWindow::WarVKLiveLinkStatusJson() const {
             for (const double value : values) array.append(value);
             return array;
         };
-        const auto& c = game->camera;
-        result.insert("game_camera", QJsonObject{{"target_x", c.targetX}, {"target_y", c.targetY}, {"target_z", game->targetZ},
-            {"z_offset", c.zOffset}, {"rotation", c.rotation}, {"angle_of_attack", c.angleOfAttack},
-            {"target_distance", c.targetDistance}, {"roll", c.roll}, {"field_of_view", c.fieldOfView}, {"far_z", c.farZ},
-            {"near_z", c.nearZ}, {"width", game->width}, {"height", game->height}, {"viewport", numbers(game->viewport)},
-            {"view", numbers(game->view)}, {"projection", numbers(game->projection)}});
+        auto fields = cameraFields(game->camera);
+        fields.insert("target_z", game->targetZ);
+        fields.insert("width", game->width); fields.insert("height", game->height);
+        fields.insert("viewport", numbers(game->viewport));
+        fields.insert("view", numbers(game->view)); fields.insert("projection", numbers(game->projection));
+        result.insert("game_camera", fields);
     }
     return result;
 }

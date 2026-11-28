@@ -47,6 +47,8 @@ public:
     [[nodiscard]] std::size_t OmittedObjects() const noexcept { return omittedObjects_; }
     // 游戏最近回传的实际镜头与矩阵（W1 验收时用来定换算公式）。
     [[nodiscard]] const std::optional<Services::WarVKLiveLinkCameraState>& GameCamera() const noexcept { return gameCamera_; }
+    // 最近一次交给客户端发出的视口镜头（换算后的魔兽字段），与 GameCamera 对照。
+    [[nodiscard]] const std::optional<Services::WarVKLiveLinkCamera>& SentCamera() const noexcept { return sentCamera_; }
 
 signals:
     void StatusChanged(const QString& text);
@@ -69,6 +71,7 @@ private:
     Services::WarVKLiveLinkMapState sent_;
     std::size_t omittedObjects_ = 0;
     std::optional<Services::WarVKLiveLinkCameraState> gameCamera_;
+    std::optional<Services::WarVKLiveLinkCamera> sentCamera_;
     std::set<std::string> reportedClamps_; // 每个被夹的镜头字段一局只报一次
 };
 

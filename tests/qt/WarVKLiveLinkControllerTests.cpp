@@ -71,6 +71,8 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     // 握手后紧跟当前视口镜头。
     auto camera = server.Read();
     QVERIFY(camera["type"] == "camera" && camera["targetDistance"] == 2400.0);
+    // 发出的镜头留着，map_test_result 与游戏回传的镜头一起给出。
+    QVERIFY(link.SentCamera() && *link.SentCamera() == viewport);
 
     // 游戏拒绝的命令记成警告，写明是哪条命令和原因。
     server.Write(Json{{"type", "ack"}, {"seq", batch["seq"]}, {"mapEpoch", 1},

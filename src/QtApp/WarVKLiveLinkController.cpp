@@ -141,7 +141,10 @@ void WarVKLiveLinkController::SendSettings(bool full) {
 
 void WarVKLiveLinkController::SendCamera() {
     if (!client_ || !camera_) return;
-    if (const auto camera = camera_()) client_->PostCamera(*camera);
+    if (const auto camera = camera_()) {
+        client_->PostCamera(*camera);
+        sentCamera_ = *camera;
+    }
 }
 
 } // namespace War3Map::QtApp
