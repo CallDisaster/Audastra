@@ -34,6 +34,17 @@ TerrainLighting TerrainLightingFrom(const SceneLight* terrainLight) {
     return lighting;
 }
 
+void ApplySceneLight(War3RenderEnvironmentV2& values, const SceneLight* unitLight) {
+    // 默认中性光与地表默认光一致。
+    const TerrainLighting neutral;
+    const auto toward = unitLight ? unitLight->towardLight : neutral.towardLight;
+    CopyColor(values.lightColor, unitLight ? unitLight->diffuse : neutral.diffuse, 16.0f);
+    CopyColor(values.ambientColor, unitLight ? unitLight->ambient : neutral.ambient, 16.0f);
+    const auto length = std::sqrt(toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]);
+    const auto& direction = std::isfinite(length) && length > 1e-6f ? toward : neutral.towardLight;
+    std::copy(direction.begin(), direction.end(), values.towardLight);
+}
+
 void ApplySceneFog(SceneEnvironment& environment, const MapData::MapEnvironmentSettings* settings, bool terrainFog) {
     std::erase_if(environment.notes, [](const Diagnostic& note) { return note.code.starts_with("SCENE_FOG_"); });
     auto& v = environment.values;
@@ -62,14 +73,7 @@ SceneEnvironment BuildSceneEnvironment(const SceneLight* unitLight, const MapDat
     SceneEnvironment output;
     auto& v = output.values;
     v.structSize = sizeof(War3RenderEnvironmentV2);
-    // 默认中性光与地表默认光一致。
-    const TerrainLighting neutral;
-    const auto toward = unitLight ? unitLight->towardLight : neutral.towardLight;
-    CopyColor(v.lightColor, unitLight ? unitLight->diffuse : neutral.diffuse, 16.0f);
-    CopyColor(v.ambientColor, unitLight ? unitLight->ambient : neutral.ambient, 16.0f);
-    const auto length = std::sqrt(toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]);
-    const auto& direction = std::isfinite(length) && length > 1e-6f ? toward : neutral.towardLight;
-    std::copy(direction.begin(), direction.end(), v.towardLight);
+    ApplySceneLight(v, unitLight);
 
     ApplySceneFog(output, settings, terrainFog);
 

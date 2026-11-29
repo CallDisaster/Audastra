@@ -43,6 +43,10 @@ constexpr float kStaticShadowDarkness = 0.5f;
     const MapData::MapEnvironmentSettings* settings, bool terrainFog, const MapData::TerrainGridSnapshot& grid,
     std::optional<std::span<const std::byte>> shadowMap);
 
+// 模型光照（光向、直射光、环境光）按单位昼夜光填写；为空时用与地表默认 TerrainLighting 一致的中性灰光。
+// 颜色夹到插件接受的 0..16，光向长度无效时退回中性光向。
+void ApplySceneLight(War3RenderEnvironmentV2& values, const SceneLight* unitLight);
+
 // 只按地图设置重算雾（替换此前的雾说明），光照与阴影保持不变；地图设置修改后无需重读地形。
 void ApplySceneFog(SceneEnvironment& environment, const MapData::MapEnvironmentSettings* settings, bool terrainFog);
 

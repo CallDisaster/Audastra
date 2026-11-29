@@ -1,0 +1,162 @@
+// 世界视口 WarVK 光照预览：warvk:v1 命令按顺序套成光照输入，以及由世界光照填出的场景环境。
+
+#include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/Render/WarVKLightingPreview.h"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace War3Map;
+using namespace War3Map::Render;
+
+namespace {
+
+void Require(bool condition, const std::string& message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+bool Near(float actual, float expected, float tolerance = 1e-6f) { return std::abs(actual - expected) <= tolerance; }
+
+bool HasNote(const WarVKLightingInputs& inputs, std::string_view code) {
+    for (const auto& note : inputs.notes)
+        if (note.code == code) return true;
+    return false;
+}
+
+WarVKLightingInputs Apply(std::vector<std::string> commands) { return ApplyWarVKLightingCommands(commands); }
+
+// 编辑器自管设置生成的初始化命令：太阳方向、颜色强度，以及因此按关写出的两个循环开关。
+void ManagedCommands() {
+    MapData::WarVKMapSettings settings;
+    settings.sunDirection = MapData::WarVKSunDirection{135, 40};
+    settings.sunColor = MapData::WarVKSunColor{1, 0.9, 0.8, 1.5};
+    settings.farDoodadTypes = {"LTlt"};
+    const auto commands = MapData::WarVKInitCommands(settings);
+    Require(commands.Succeeded(), "managed commands built");
+    const auto inputs = ApplyWarVKLightingCommands(*commands.value);
+    Require(inputs.notes.empty(), "managed commands apply without notes");
+    const double azimuth = 135 * 3.14159265358979323846 / 180, elevation = 40 * 3.14159265358979323846 / 180;
+    const auto& sun = inputs.settings.sun;
+    Require(Near(sun.direction.x, static_cast<float>(-std::cos(elevation) * std::cos(azimuth)), 1e-3f)
+        && Near(sun.direction.y, static_cast<float>(-std::cos(elevation) * std::sin(azimuth)), 1e-3f)
+        && Near(sun.direction.z, static_cast<float>(-std::sin(elevation)), 1e-3f) && sun.direction.w == 0, "sun direction");
+    Require(Near(sun.color.x, 1) && Near(sun.color.y, 0.9f) && Near(sun.color.z, 0.8f) && Near(sun.intensity, 1.5f), "sun colour");
+    const auto& dayNight = inputs.settings.dayNight;
+    Require(!dayNight.celestialMotionEnabled && !dayNight.timeColorGradingEnabled && !dayNight.enabled,
+        "a set sun turns the cycle off as the managed commands say");
+    Require(!inputs.heldHours && WarVKPreviewDefaultHours(inputs) == kWarVKPreviewDefaultHours, "no held time: 08:00");
+}
+
+// 后写的覆盖先写的：dayNight.setEnabled 一次改三个开关，之后的循环命令只改其中一个。
+void OrderAndClock() {
+    auto inputs = Apply({"warvk:v1;dayNight.setEnabled;b:0", "warvk:v1;lightingCycle.setCelestialMotionEnabled;b:1"});
+    Require(!inputs.settings.dayNight.enabled && inputs.settings.dayNight.celestialMotionEnabled
+        && !inputs.settings.dayNight.timeColorGradingEnabled, "later cycle command overrides one flag");
+    inputs = Apply({"warvk:v1;dayNight.setTime;r:24"});
+    Require(inputs.heldHours && *inputs.heldHours == 0, "24 h holds at 0");
+    inputs = Apply({"warvk:v1;lightingClock.holdTime;r:18.5", "warvk:v1;dayNight.setSpeed;r:2"});
+    Require(!inputs.heldHours && inputs.settings.dayNight.clockMode == war3_lighting::ClockMode::Independent,
+        "a running clock is not held");
+    inputs = Apply({"warvk:v1;dayNight.setSpeed;r:2", "warvk:v1;lightingClock.holdTime;r:18.5"});
+    Require(inputs.heldHours && *inputs.heldHours == 18.5f && WarVKPreviewDefaultHours(inputs) == 18.5f, "held time wins");
+    inputs = Apply({"warvk:v1;lightingClock.holdTime;r:6", "warvk:v1;lightingClock.setMode;i:0"});
+    Require(!inputs.heldHours, "setMode game time releases the hold");
+    inputs = Apply({"warvk:v1;dayNight.setSpeed;r:0"});
+    Require(inputs.heldHours && *inputs.heldHours == 12, "speed 0 holds the default 12:00");
+}
+
+void ProfileAndShadows() {
+    auto inputs = Apply({"warvk:v1;lightingCycle.setColorTemperatureProfile;r:8000;r:3000;r:6000;r:2800",
+        "warvk:v1;csm.setEnabled;b:0", "warvk:v1;csm.setLayout;i:3;r:6000", "warvk:v1;csm.setTuning;r:0.001;r:200",
+        "warvk:v1;sun.setEnabled;b:0"});
+    const auto& d = inputs.settings.dayNight;
+    Require(d.customColorTemperatureProfile && d.midnightKelvin == 8000 && d.dawnKelvin == 3000 && d.noonKelvin == 6000
+        && d.duskKelvin == 2800, "colour temperature profile");
+    Require(inputs.shadowsEnabled == false && inputs.csm.cascadeCount == 3 && inputs.csm.maxDistance == 6000
+        && Near(inputs.receiver.receiverBias, 0.001f) && inputs.receiver.cascadeBlendRange == 200, "csm fields recorded");
+    Require(!inputs.settings.sun.enabled, "sun switched off");
+    inputs = Apply({"warvk:v1;lightingCycle.setColorTemperatureProfile;r:8000;r:3000;r:6000;r:2800",
+        "warvk:v1;lightingCycle.resetColorTemperatureProfile"});
+    Require(!inputs.settings.dayNight.customColorTemperatureProfile && inputs.settings.dayNight.midnightKelvin == 9000
+        && inputs.settings.dayNight.duskKelvin == 2500, "profile reset");
+}
+
+// WarVK 会拒绝的命令不生效并留下说明；与光照无关的命令直接略过。
+void Rejections() {
+    const auto inputs = Apply({"warvk:v1;sun.setDirection;r:0;r:0;r:0", "warvk:v1;sun.setColorIntensity;r:-1;r:0;r:0;r:1",
+        "warvk:v1;csm.setLayout;i:5;r:1000", "warvk:v1;lightingClock.holdTime;r:25", "warvk:v1;sun.setEnabled;b:2",
+        "warvk:v1;sun.setFoo;b:1", "warvk:v1;camera.setLimits;r:20000;r:16", "warvk:v1;sun.setDirection;r:1;r:0",
+        "warvk:v1;lightingCycle.setColorTemperatureProfile;r:500;r:3000;r:6000;r:2800"});
+    const war3_lighting::LightingSettings defaults;
+    Require(inputs.settings.sun.direction.z == defaults.sun.direction.z && inputs.settings.sun.color.x == defaults.sun.color.x
+        && inputs.csm.cascadeCount == 4 && !inputs.heldHours && inputs.settings.sun.enabled
+        && !inputs.settings.dayNight.customColorTemperatureProfile, "rejected commands change nothing");
+    Require(HasNote(inputs, "WARVK_PREVIEW_COMMAND_REJECTED") && HasNote(inputs, "WARVK_PREVIEW_COMMAND_MALFORMED")
+        && HasNote(inputs, "WARVK_PREVIEW_COMMAND_UNKNOWN"), "rejections are noted");
+    Require(inputs.notes.size() == 8, "one note per skipped lighting command, none for camera.setLimits");
+}
+
+War3RenderEnvironmentV2 Base() {
+    War3RenderEnvironmentV2 base{sizeof(base), {0, 0, 1}, {0.5f, 0.5f, 0.5f}, {0.2f, 0.2f, 0.2f}, WAR3_RENDER_FOG_LINEAR,
+        100, 900, 0, {0.1f, 0.2f, 0.3f}, 0, 0, 0, 0, 0, 0, nullptr};
+    return base;
+}
+
+void Environment() {
+    const SceneLight unit{{0.3f, 0.2f, 0.9f}, {0.7f, 0.6f, 0.5f}, {0.25f, 0.3f, 0.35f}};
+    const auto base = Base();
+    // 默认设置的中午：太阳替换光 0，按时间调色写入环境光覆盖。
+    const auto noon = ResolveWarVKPreviewLight(WarVKLightingInputs{}, 12);
+    Require(noon.world.sunMode == 2 && noon.world.ambientOverride, "noon: sun mode 2 with the time ambient");
+    auto values = WarVKPreviewEnvironment(noon.world, &unit, base);
+    for (std::size_t i = 0; i < 3; ++i) {
+        const float overrideChannel = static_cast<float>((noon.world.ambientColor >> (16 - 8 * i)) & 0xFF) / 255.0f;
+        Require(values.towardLight[i] == -noon.world.sunDirection[i] && values.lightColor[i] == noon.world.sunColor[i]
+            && Near(values.ambientColor[i], overrideChannel + noon.world.sunAmbient[i]), "sun mode 2 environment");
+    }
+    Require(values.fogMode == WAR3_RENDER_FOG_LINEAR && values.fogStart == 100 && values.fogColor[2] == 0.3f, "fog kept");
+    // 环境光覆盖关着时 D3DRS_AMBIENT 取地图这一时刻的单位昼夜光。
+    auto world = noon.world;
+    world.ambientOverride = false;
+    values = WarVKPreviewEnvironment(world, &unit, base);
+    for (std::size_t i = 0; i < 3; ++i)
+        Require(Near(values.ambientColor[i], unit.ambient[i] + world.sunAmbient[i]), "map ambient without override");
+    // 太阳关闭：没有直射光，只剩环境光。
+    world.sunMode = 1;
+    values = WarVKPreviewEnvironment(world, &unit, base);
+    for (std::size_t i = 0; i < 3; ++i)
+        Require(values.lightColor[i] == 0 && Near(values.ambientColor[i], unit.ambient[i]), "sun mode 1 environment");
+    // 游戏用自己的光 0：光向与直射光取单位昼夜光。
+    world.sunMode = 0;
+    values = WarVKPreviewEnvironment(world, &unit, base);
+    for (std::size_t i = 0; i < 3; ++i)
+        Require(values.towardLight[i] == unit.towardLight[i] && values.lightColor[i] == unit.diffuse[i]
+            && Near(values.ambientColor[i], unit.ambient[i]), "sun mode 0 environment");
+    // 太阳强度超出插件范围时夹到 16。
+    world.sunMode = 2; world.sunColor[0] = 40;
+    Require(WarVKPreviewEnvironment(world, &unit, base).lightColor[0] == 16, "light colour clamped to 16");
+    // 时刻按 0..24 取，24 等同 0。
+    const auto midnight = ResolveWarVKPreviewLight(WarVKLightingInputs{}, 24);
+    const auto zero = ResolveWarVKPreviewLight(WarVKLightingInputs{}, 0);
+    Require(midnight.sun.time01 == zero.sun.time01, "24:00 is 00:00");
+}
+
+} // namespace
+
+int main() {
+    try {
+        ManagedCommands();
+        OrderAndClock();
+        ProfileAndShadows();
+        Rejections();
+        Environment();
+        std::cout << "WarVK lighting preview: managed commands, order, clock, profile, csm, rejections and environment passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

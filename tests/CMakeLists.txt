@@ -268,6 +268,14 @@ target_compile_options(war3-map-warvk-lighting-core-tests PRIVATE /W4 /permissiv
 add_test(NAME render-warvk-lighting-core COMMAND war3-map-warvk-lighting-core-tests)
 set_tests_properties(render-warvk-lighting-core PROPERTIES TIMEOUT 60)
 
+# 世界视口 WarVK 光照预览：命令套成光照输入、由世界光照填场景环境。
+add_executable(war3-map-warvk-lighting-preview-tests WarVKLightingPreviewTests.cpp)
+target_link_libraries(war3-map-warvk-lighting-preview-tests PRIVATE War3MapEditor::RenderSupport)
+target_compile_definitions(war3-map-warvk-lighting-preview-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-map-warvk-lighting-preview-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME render-warvk-lighting-preview COMMAND war3-map-warvk-lighting-preview-tests)
+set_tests_properties(render-warvk-lighting-preview PROPERTIES TIMEOUT 60)
+
 add_executable(war3-map-TerrainSpecialDoodadPathing-tests TerrainSpecialDoodadPathingTests.cpp)
 target_link_libraries(war3-map-TerrainSpecialDoodadPathing-tests PRIVATE War3MapEditor::Core)
 target_compile_definitions(war3-map-TerrainSpecialDoodadPathing-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)

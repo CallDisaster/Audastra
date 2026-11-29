@@ -137,13 +137,14 @@ add_library(War3MapRenderSupport STATIC
     Scene/TerrainCliffs.cpp
     Scene/DayNightLighting.cpp
     Scene/SceneEnvironment.cpp
+    Scene/WarVKLightingPreview.cpp
     Scene/ModelPicking.cpp
     Scene/ModelPickingPrecise.cpp
     Scene/ModelSurfaceIndex.cpp
     Scene/EditorOverlay.cpp)
 add_library(War3MapEditor::RenderSupport ALIAS War3MapRenderSupport)
 target_link_libraries(War3MapRenderSupport PUBLIC War3MapEditor::Core War3MapEditor::ObjectData War3RenderCore::CPU)
-target_link_libraries(War3MapRenderSupport PUBLIC War3MapEditor::RenderAdapters)
+target_link_libraries(War3MapRenderSupport PUBLIC War3MapEditor::RenderAdapters War3MapEditor::WarVKLighting)
 target_compile_definitions(War3MapRenderSupport PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(War3MapRenderSupport PRIVATE /W4 /permissive- /utf-8)
 
