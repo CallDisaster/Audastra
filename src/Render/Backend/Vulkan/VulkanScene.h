@@ -254,7 +254,10 @@ private:
     Image dummyColor_, dummyShadow_;
     Buffer dummyStorage_;
 
+    // 颜色与深度目标都带采样用途：主 pass 后深度留在 kDepthReadLayout，后面的全屏 pass 可读两者。
+    // depthSampled_ 记录设备能否采样 kDepthFormat，深度目标按它决定是否带采样用途。
     Image target_, depth_;
+    bool depthSampled_ = false;
     Buffer readback_;
     UINT width_ = 0, height_ = 0;
     Swapchain swap_;

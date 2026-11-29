@@ -10,6 +10,7 @@
 namespace War3Map::Render {
 using Vk::FromVk;
 using Vk::ImageBarrier;
+using Vk::kDepthReadLayout;
 using Vk::kFenceWait;
 using Vk::Nanoseconds;
 
@@ -131,12 +132,14 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
         vk_.vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries_, slot * 2);
     }
     // 上一帧对两张目标的附件写入要先完成并可用，本帧的布局转换（也是一次写入）才不会与之冲突（同步验证的写后写）。
+    // 深度上一帧末尾已转为 kDepthReadLayout，源阶段含片元着色器，接在那次转换和之后的采样读取后面。
     std::array<VkImageMemoryBarrier2, 2> toRender{
         ImageBarrier(target_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT),
         ImageBarrier(depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
             VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
             VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT)};
@@ -155,7 +158,7 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
     depth.imageView = depth_.view;
     depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE; // 主 pass 后的全屏 pass 要从深度重建世界坐标
     depth.clearValue.depthStencil = {1.0f, 0};
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
     rendering.renderArea = {{0, 0}, {width_, height_}};
@@ -232,12 +235,20 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
             readback = &deferred_.readback;
         } else readback = &readback_;
     }
-    if (capture || present) {
-        auto toCopy = ImageBarrier(target_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        dependency.imageMemoryBarrierCount = 1;
-        dependency.pImageMemoryBarriers = &toCopy;
+    {
+        // 深度转为片元着色器可读的布局；要截图或呈现时颜色同时转为拷贝源。
+        std::array<VkImageMemoryBarrier2, 2> afterPass{
+            ImageBarrier(depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, kDepthReadLayout,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                    | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT),
+            ImageBarrier(target_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT)};
+        dependency.imageMemoryBarrierCount = capture || present ? 2u : 1u;
+        dependency.pImageMemoryBarriers = afterPass.data();
         vk_.vkCmdPipelineBarrier2(commands, &dependency);
     }
     if (present) {
@@ -245,6 +256,7 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
         const auto image = swap_.images[imageIndex];
         auto toBlit = ImageBarrier(image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        dependency.imageMemoryBarrierCount = 1;
         dependency.pImageMemoryBarriers = &toBlit;
         vk_.vkCmdPipelineBarrier2(commands, &dependency);
         VkImageBlit blit{};

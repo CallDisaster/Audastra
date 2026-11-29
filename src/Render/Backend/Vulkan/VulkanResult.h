@@ -11,6 +11,8 @@ namespace War3Map::Render::Vk {
 
 inline constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
 inline constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
+// 主 pass 结束后深度停在这个布局：片元着色器可采样，也能继续作只读深度附件，给后面的全屏 pass 用。
+inline constexpr VkImageLayout kDepthReadLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
 inline constexpr auto kFenceWait = std::chrono::seconds(5);
 
 [[nodiscard]] inline HRESULT FromVk(VkResult result) noexcept {

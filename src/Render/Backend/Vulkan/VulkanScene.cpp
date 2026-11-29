@@ -220,6 +220,13 @@ HRESULT VulkanScene::CreateDevice(std::uint64_t adapterLuid) {
     VkPhysicalDeviceVulkan12Features enable12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     enable12.scalarBlockLayout = VK_TRUE;
     enable12.uniformBufferStandardLayout = features12.uniformBufferStandardLayout;
+    // 深度目标用只含深度的布局（DEPTH_ATTACHMENT / DEPTH_READ_ONLY），支持时显式启用。
+    enable12.separateDepthStencilLayouts = features12.separateDepthStencilLayouts;
+    {
+        VkFormatProperties depthFormat{};
+        vk_.vkGetPhysicalDeviceFormatProperties(physical_, kDepthFormat, &depthFormat);
+        depthSampled_ = (depthFormat.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+    }
     VkPhysicalDeviceVulkan13Features enable13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &enable12};
     enable13.shaderDemoteToHelperInvocation = VK_TRUE;
     enable13.dynamicRendering = VK_TRUE;
@@ -905,8 +912,10 @@ HRESULT VulkanScene::SetTarget(HWND window, UINT width, UINT height) {
         if (FAILED(hr)) return hr;
         Destroy(target_); Destroy(depth_); Destroy(readback_);
         width_ = height_ = 0;
-        hr = CreateImage(width, height, 1, kColorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, target_);
-        if (SUCCEEDED(hr)) hr = CreateImage(width, height, 1, kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, depth_);
+        hr = CreateImage(width, height, 1, kColorFormat,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, target_);
+        if (SUCCEEDED(hr)) hr = CreateImage(width, height, 1, kDepthFormat,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | (depthSampled_ ? VK_IMAGE_USAGE_SAMPLED_BIT : 0), depth_);
         if (SUCCEEDED(hr)) hr = CreateBuffer(VkDeviceSize(width) * height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, readback_);
         if (FAILED(hr)) { Destroy(target_); Destroy(depth_); Destroy(readback_); return hr; }
