@@ -3,6 +3,7 @@
 
 #include "War3MapCore/Render/GameProjection.h"
 #include "War3MapCore/Render/RenderPluginStatus.h"
+#include "War3MapCore/Render/WarVKLightingPreview.h"
 
 #include <QScopeGuard>
 #include <QThread>
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <iterator>
 #include <new>
 #include <numbers>
@@ -95,6 +97,57 @@ void WorldViewport::SubmitProjection() {
     appliedProjection_ = desired;
 }
 
+bool WorldViewport::HasSunShadowSupport() const {
+    return renderer_ && api_
+        && api_->structSize >= offsetof(War3RenderPluginApiV2, getSunShadowStatus) + sizeof(api_->getSunShadowStatus)
+        && api_->setSunShadows && api_->getSunShadowStatus
+        && (ViewportLightingCapabilities() & WAR3_RENDER_VIEWPORT_CAP_SUN_SHADOWS) != 0;
+}
+
+bool WorldViewport::SetSunShadows(std::optional<War3RenderSunShadowsV2> settings) {
+    if (settings && !settings->enabled) settings.reset();
+    sunShadows_ = std::move(settings);
+    if (!renderer_) return true; // 渲染器建好后随镜头提交
+    return SubmitSunShadows();
+}
+
+// 地面高度按将要提交的镜头与插件实际用的投影求：setCameraProjection 接受的透视投影，否则旧投影（竖直 45°、按画布宽高比）。
+bool WorldViewport::SubmitSunShadows() {
+    if (!renderer_ || (!sunShadows_ && !appliedSunShadows_)) return true;
+    if (!HasSunShadowSupport()) { appliedSunShadows_.reset(); return !sunShadows_; }
+    auto wanted = sunShadows_;
+    if (wanted) {
+        wanted->groundHintZ = 0.0f; wanted->groundHintValid = 0;
+        if (terrain_) {
+            const bool custom = appliedProjection_.mode == WAR3_RENDER_PROJECTION_PERSPECTIVE;
+            const auto pixels = PhysicalSize();
+            const double aspect = custom && appliedProjection_.aspect > 0 ? appliedProjection_.aspect
+                : pixels.height() > 0 ? static_cast<double>(pixels.width()) / pixels.height() : 0.0;
+            const double fov = custom ? appliedProjection_.verticalFovRadians : std::numbers::pi / 4.0;
+            if (const auto hint = Render::WarVKShadowGroundHint(*terrain_, camera_, fov, aspect)) {
+                wanted->groundHintZ = *hint; wanted->groundHintValid = 1;
+            }
+        }
+    }
+    if (wanted.has_value() == appliedSunShadows_.has_value()
+        && (!wanted || std::memcmp(&*wanted, &*appliedSunShadows_, sizeof(*wanted)) == 0)) return true;
+    War3RenderSunShadowsV2 off{};
+    off.structSize = sizeof(off);
+    const auto result = api_->setSunShadows(renderer_, wanted ? &*wanted : &off);
+    if (result != 0) { ReportPluginFailure("setSunShadows", result); return false; } // 插件保留上次接受的
+    appliedSunShadows_ = wanted;
+    ++sunShadowsRevision_;
+    return true;
+}
+
+std::optional<War3RenderSunShadowStatusV2> WorldViewport::SunShadowStatus() const {
+    if (!HasSunShadowSupport()) return std::nullopt;
+    War3RenderSunShadowStatusV2 status{};
+    status.structSize = sizeof(status);
+    if (api_->getSunShadowStatus(renderer_, &status) != 0) return std::nullopt;
+    return status;
+}
+
 void WorldViewport::SetGameProjection(bool enabled) {
     if (gameProjection_ == enabled) return;
     gameProjection_ = enabled;
@@ -120,7 +173,7 @@ void WorldViewport::SubmitCamera() {
         pickingSuspended_ = true; hoverTimer_.stop();
         SetStatus(tr("渲染器拒绝了视角参数"));
         ClearCoordinates(tr("视角更新失败，无法选取坐标"), true);
-    }
+    } else SubmitSunShadows(); // 地面高度跟随新镜头
     ScheduleHover();
     MarkRenderActivity();
     emit MinimapCameraChanged();

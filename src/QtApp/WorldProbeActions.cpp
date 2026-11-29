@@ -55,10 +55,17 @@ void MainWindow::SetWorldStaticModelsOnly(bool enabled) {
     if (worldModule_) worldModule_->SetStaticModelsOnly(enabled);
 }
 
+void MainWindow::PreviewWarVKLighting(float hours) {
+    if (!worldModule_) return;
+    worldModule_->SetWarVKLighting(true, false);
+    worldModule_->SetWarVKLightingHours(hours);
+}
+
 bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passive, int readyTimeoutSeconds,
     const std::filesystem::path& captureOutput, bool frameOnly, bool modelListOnly, const QString& focusHostKey,
     std::optional<std::uint32_t> sequenceIndex, std::optional<std::uint64_t> elapsedMs, std::optional<std::uint64_t> globalMs,
-    std::optional<std::array<double, 4>> cameraTarget, std::optional<float> warvkLightingHours) {
+    std::optional<std::array<double, 4>> cameraTarget, std::optional<float> warvkLightingHours,
+    std::optional<std::int32_t> warvkShadows) {
     log << QStringLiteral("world-probe-actual-qt-platform=%1").arg(QApplication::platformName());
     if (frameOnly && (passive || captureOutput.empty() || seconds != 0)) {
         log << QStringLiteral("world-probe-frame-only=refused-conflicting-or-missing-output");
@@ -97,6 +104,7 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
         // 只在本进程打开预览并定在给定时刻，不写设置；后端不支持时照旧显示并在元数据里记明。
         worldModule_->SetWarVKLighting(true, false);
         worldModule_->SetWarVKLightingHours(*warvkLightingHours);
+        if (warvkShadows) worldModule_->SetWarVKSunShadows(*warvkShadows >= 0, static_cast<std::uint32_t>(std::max(*warvkShadows, 0)));
     }
     ActivateModule("world");
     auto* page = worldModule_->Widget();
@@ -445,8 +453,30 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
             if (!worldModule_->WarVKLightingSettled()) {
                 log << QStringLiteral("world-warvk-lighting=refused-unsettled"); return false;
             }
+            // 阴影事实按帧号对上截图：等插件发布到截图这一帧或之后（设置序号不变）的事实，最多 3 秒；GPU 时间晚一两帧才有。
+            const auto capturedFrame = frame.value->view.identity.frameCount;
+            QElapsedTimer shadowWait; shadowWait.start();
+            for (auto status = viewport->SunShadowStatus(); viewport->SunShadowsRevision() && shadowWait.elapsed() < 3000
+                && (!status || status->frameCount < capturedFrame); status = viewport->SunShadowStatus()) Pump(50);
             const auto lighting = worldModule_->WarVKLightingSnapshot();
             context["warvk_lighting"] = lighting;
+            context["warvk_sun_shadows_captured_frame"] = QString::number(capturedFrame);
+            // GPU 时间：截图后同一镜头重交 24 次（每次画一帧），逐帧收投射物与接收端时间（按帧号去重）。
+            QJsonArray shadowTimings;
+            if (viewport->SunShadowsRevision()) {
+                std::uint64_t lastFrame = 0;
+                QElapsedTimer timingWait; timingWait.start();
+                for (int redraw = 0; redraw < 24 && timingWait.elapsed() < 8000; ++redraw) {
+                    (void)viewport->SetCamera(viewport->Camera(), revision);
+                    Pump(40);
+                    const auto status = viewport->SunShadowStatus();
+                    if (!status || status->frameCount <= lastFrame || !(status->flags & WAR3_RENDER_SUN_SHADOWS_GPU_TIME)) continue;
+                    lastFrame = status->frameCount;
+                    shadowTimings.append(QJsonArray{QString::number(status->frameCount),
+                        static_cast<double>(status->casterGpuNs), static_cast<double>(status->receiverGpuNs)});
+                }
+            }
+            context["warvk_sun_shadow_gpu_samples"] = shadowTimings;
             log << QStringLiteral("world-warvk-lighting=") + QString::fromUtf8(QJsonDocument(lighting).toJson(QJsonDocument::Compact));
         }
         if (!writeCapture(std::move(*frame.value), std::move(context))) return false;

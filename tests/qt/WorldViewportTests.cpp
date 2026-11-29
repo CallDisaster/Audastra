@@ -82,6 +82,9 @@ struct BackendState {
     std::vector<War3RenderEnvironmentV2> environments;
     bool rejectProjection = false;
     std::vector<War3RenderCameraProjectionV2> projections;
+    bool rejectSunShadows = false;
+    std::vector<War3RenderSunShadowsV2> sunShadows;
+    War3RenderSunShadowStatusV2 sunShadowStatus{sizeof(War3RenderSunShadowStatusV2)};
 };
 BackendState* active = nullptr;
 
@@ -174,6 +177,17 @@ std::int32_t WAR3_RENDER_CALL ViewportCaps(War3RendererHandle handle, std::uint3
 }
 std::int32_t WAR3_RENDER_CALL EnvironmentValues(War3RendererHandle handle, const War3RenderEnvironmentV2* values) {
     static_cast<BackendState*>(handle)->environments.push_back(*values);
+    return 0;
+}
+std::int32_t WAR3_RENDER_CALL SunShadows(War3RendererHandle handle, const War3RenderSunShadowsV2* settings) {
+    auto& state = *static_cast<BackendState*>(handle);
+    if (state.rejectSunShadows) return 1;
+    state.sunShadows.push_back(*settings);
+    return 0;
+}
+std::int32_t WAR3_RENDER_CALL SunShadowStatus(War3RendererHandle handle, War3RenderSunShadowStatusV2* status) {
+    *status = static_cast<BackendState*>(handle)->sunShadowStatus;
+    status->structSize = sizeof(*status);
     return 0;
 }
 std::int32_t WAR3_RENDER_CALL Projection(War3RendererHandle handle, const War3RenderCameraProjectionV2* projection) {
@@ -440,6 +454,7 @@ private slots:
     void CaptureViewPendingKeepsStaleResultWithoutProgramFailure();
     void CameraAndCompletedFrameStayBound();
     void GameProjectionFollowsSettingDistanceAndLink();
+    void SunShadowsCarryGroundHintAndFollowCapability();
     void ViewportServiceFreezesCompletedFrameAndRejectsReplacedContext();
     void CaptureRejectsUnsupportedStaleAndBudget();
     void GridCaptureBindsActualCountsAndRejectsStaleFacts();
@@ -896,6 +911,63 @@ void WorldViewportTests::GameProjectionFollowsSettingDistanceAndLink() {
     QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
     QCOMPARE(state.projections.size(), beforeUnsupported); // 插件不支持：不调用
     QCOMPARE(viewport.AppliedProjection().mode, WAR3_RENDER_PROJECTION_DEFAULT);
+}
+
+// WarVK 太阳阴影：插件声明 SUN_SHADOWS 时才提交；地面高度按将要提交的镜头与当前地形求，镜头或设置变了才重交；
+// 关时交 enabled=0；插件拒绝时保持上次接受的；能力没了不调用也读不到状态。
+void WorldViewportTests::SunShadowsCarryGroundHintAndFollowCapability() {
+    BackendState state; active = &state; auto api = backend;
+    api.getViewportLightingCapabilities = ViewportCaps; api.setCameraProjection = Projection;
+    api.setSunShadows = SunShadows; api.getSunShadowStatus = SunShadowStatus;
+    WorldViewport viewport(nullptr, &api); viewport.resize(320, 240);
+    auto fixture = MakeGridFixture();
+    QVERIFY(viewport.SetMesh(std::move(fixture.heights), kGridFixtureIndices, 17));
+    QVERIFY(viewport.SetPickingTerrain(fixture.terrain, 1, 17)); viewport.show(); QApplication::processEvents();
+    QVERIFY(viewport.RendererReady());
+    War3RenderSunShadowsV2 settings{sizeof(settings), 1, {0.6f, 0, -0.8f}, {0, 0, -1}, 0.6f, {1, 1, 1}, 4, 4000, 0.0004f, 120,
+        0, 0, 0, 0, {0, 0}};
+    const auto withoutHint = [&](War3RenderSunShadowsV2 sent) {
+        sent.groundHintZ = 0; sent.groundHintValid = 0;
+        return std::memcmp(&sent, &settings, sizeof(sent)) == 0;
+    };
+    QVERIFY(!viewport.HasSunShadowSupport()); // 能力没报：不调用
+    QVERIFY(!viewport.SetSunShadows(settings));
+    QVERIFY(state.sunShadows.empty()); QVERIFY(!viewport.AppliedSunShadows()); QVERIFY(!viewport.SunShadowStatus());
+    state.viewportCaps = WAR3_RENDER_VIEWPORT_CAP_SUN_SHADOWS; QVERIFY(viewport.HasSunShadowSupport());
+    // 镜头贴近平地（z=0）往下看：15 条视线落在目标 ±35 内，都在 256×128 的地形上，地面高度为 0，随镜头一起提交。
+    auto camera = viewport.Camera();
+    camera.targetX = 64; camera.targetY = 0; camera.targetZ = 0; camera.distance = 120; camera.pitchRadians = 1.5f;
+    QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
+    QCOMPARE(state.sunShadows.size(), std::size_t{1});
+    QCOMPARE(state.sunShadows.back().groundHintValid, 1u); QCOMPARE(state.sunShadows.back().groundHintZ, 0.0f);
+    QVERIFY(withoutHint(state.sunShadows.back()));
+    QCOMPARE(viewport.SunShadowsRevision(), std::uint64_t{1});
+    QVERIFY(viewport.AppliedSunShadows() && std::memcmp(&*viewport.AppliedSunShadows(), &state.sunShadows.back(), sizeof(settings)) == 0);
+    camera.yawRadians += 0.1f; QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
+    QVERIFY(viewport.SetSunShadows(settings));
+    QCOMPARE(state.sunShadows.size(), std::size_t{1}); // 地面高度与设置都没变：不重交
+    // 镜头拉远压低：视线大多落在小块地形外，不给地面高度并重交。
+    camera.distance = 4000; camera.pitchRadians = 0.3f; QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
+    QCOMPARE(state.sunShadows.size(), std::size_t{2});
+    QCOMPARE(state.sunShadows.back().groundHintValid, 0u); QVERIFY(withoutHint(state.sunShadows.back()));
+    // 插件拒绝：保持上次接受的设置与序号。
+    state.rejectSunShadows = true;
+    auto weaker = settings; weaker.shadowStrength = 0.3f;
+    QVERIFY(!viewport.SetSunShadows(weaker));
+    QCOMPARE(viewport.AppliedSunShadows()->shadowStrength, 0.6f); QCOMPARE(viewport.SunShadowsRevision(), std::uint64_t{2});
+    state.rejectSunShadows = false;
+    // 关：交 enabled=0 的设置；再关不重交。enabled=0 的设置等同于关。
+    QVERIFY(viewport.SetSunShadows(std::nullopt));
+    QCOMPARE(state.sunShadows.size(), std::size_t{3}); QCOMPARE(state.sunShadows.back().enabled, 0u);
+    QCOMPARE(state.sunShadows.back().structSize, std::uint32_t{sizeof(War3RenderSunShadowsV2)});
+    QVERIFY(!viewport.AppliedSunShadows()); QCOMPARE(viewport.SunShadowsRevision(), std::uint64_t{3});
+    auto disabled = settings; disabled.enabled = 0;
+    QVERIFY(viewport.SetSunShadows(disabled)); QCOMPARE(state.sunShadows.size(), std::size_t{3});
+    // 状态原样读出；能力没了读不到。
+    state.sunShadowStatus.frameCount = 9; state.sunShadowStatus.flags = WAR3_RENDER_SUN_SHADOWS_DRAWN;
+    const auto status = viewport.SunShadowStatus();
+    QVERIFY(status && status->frameCount == 9 && status->flags == WAR3_RENDER_SUN_SHADOWS_DRAWN);
+    state.viewportCaps = 0; QVERIFY(!viewport.SunShadowStatus());
 }
 
 void WorldViewportTests::ViewportServiceFreezesCompletedFrameAndRejectsReplacedContext() {

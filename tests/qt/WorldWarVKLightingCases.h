@@ -57,6 +57,8 @@ void WorldModuleTests::WarVKLightingPreviewFollowsControlsAndBackend() {
     QVERIFY(snapshot["enabled"].toBool()); QVERIFY(!snapshot["active"].toBool()); QVERIFY(!snapshot["overrideSubmitted"].toBool());
     QCOMPARE(snapshot["hours"].toDouble(), 6.25);
     QVERIFY(snapshot["environment"].isObject() && snapshot["sunDirection"].isArray());
+    const auto shadows = snapshot["sunShadows"].toObject();
+    QVERIFY(!shadows["supported"].toBool() && !shadows["requested"].toBool() && shadows["status"].isNull());
 
     module.SetWarVKLighting(false, false);
     QVERIFY(!toggle->isChecked() && !time->isEnabled() && !viewport->HasLightingOverride());

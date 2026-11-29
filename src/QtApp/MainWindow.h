@@ -178,7 +178,10 @@ public:
         const std::filesystem::path& captureOutput = {}, bool frameOnly = false, bool modelListOnly = false,
         const QString& focusHostKey = {}, std::optional<std::uint32_t> sequenceIndex = {},
         std::optional<std::uint64_t> elapsedMs = {}, std::optional<std::uint64_t> globalMs = {},
-        std::optional<std::array<double, 4>> cameraTarget = {}, std::optional<float> warvkLightingHours = {});
+        std::optional<std::array<double, 4>> cameraTarget = {}, std::optional<float> warvkLightingHours = {},
+        std::optional<std::int32_t> warvkShadows = {});
+    // 本进程打开 WarVK 光照预览（插件支持时含太阳阴影）并定在 hours（0..24），不写设置；测量长跑用。
+    void PreviewWarVKLighting(float hours);
     // 作者主动开启的可见被动测量；后台参数只用于隔离诊断，不构成可见验收。
     bool EnableWorldMeasurement(const QString& newOutputDirectory, int backgroundSeconds = 0, bool cameraTour = false,
         bool periodicEdits = false);

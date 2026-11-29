@@ -1,8 +1,10 @@
 // 世界视口 WarVK 光照预览：warvk:v1 命令按顺序套成光照输入，以及由世界光照填出的场景环境。
 
+#include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/Render/WarVKLightingPreview.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -144,6 +146,49 @@ void Environment() {
     Require(midnight.sun.time01 == zero.sun.time01, "24:00 is 00:00");
 }
 
+// 太阳阴影设置：光向、强度、色调取这一刻的太阳周期，级数/距离/偏移/过渡取 csm 命令；csm.setEnabled 关掉时 enabled=0。
+void SunShadowSettings() {
+    auto inputs = Apply({"warvk:v1;csm.setLayout;i:3;r:6000", "warvk:v1;csm.setTuning;r:0.001;r:200"});
+    const auto light = ResolveWarVKPreviewLight(inputs, 12.0f);
+    auto settings = WarVKPreviewSunShadows(inputs, light, 37.5f, 2);
+    Require(settings.structSize == sizeof(settings) && settings.enabled == 1, "shadow settings enabled by default");
+    for (std::size_t i = 0; i < 3; ++i)
+        Require(settings.castDirection[i] == light.sun.direction[i]
+            && settings.fallbackDirection[i] == light.settings.sun.direction[i], "shadow directions");
+    Require(Near(settings.shadowStrength, std::clamp(light.sun.shadowStrength, 0.0f, 1.0f)), "shadow strength from the sun cycle");
+    Require(settings.cascadeCount == 3 && settings.maxDistance == 6000 && Near(settings.receiverBias, 0.001f)
+        && settings.cascadeBlendRange == 200, "shadow layout and tuning from csm commands");
+    Require(settings.debugMode == 2 && settings.shadowResolution == 0 && settings.groundHintValid == 1
+        && settings.groundHintZ == 37.5f && settings.reserved[0] == 0 && settings.reserved[1] == 0, "shadow debug and ground hint");
+    Require(WarVKPreviewSunShadows(inputs, light, std::nullopt, 9).debugMode == 3, "debug mode clamped to 3");
+    Require(WarVKPreviewSunShadows(inputs, light, std::nullopt).groundHintValid == 0, "no ground hint when absent");
+    inputs = Apply({"warvk:v1;csm.setEnabled;b:0"});
+    Require(WarVKPreviewSunShadows(inputs, ResolveWarVKPreviewLight(inputs, 12.0f), std::nullopt).enabled == 0,
+        "csm.setEnabled false disables shadows");
+}
+
+// 地面高度：平地上 15 条视线都命中取该高度；视线大多落在地形外时不给。
+void ShadowGroundHint() {
+    MapData::TerrainGridSnapshot terrain;
+    terrain.header.width = 5; terrain.header.height = 5; terrain.header.offset = {0, 0};
+    for (std::uint32_t y = 0; y < 5; ++y) for (std::uint32_t x = 0; x < 5; ++x) {
+        MapData::TerrainVertex vertex;
+        vertex.position = {static_cast<float>(x) * 128, static_cast<float>(y) * 128, 50};
+        terrain.vertices.push_back(vertex);
+    }
+    for (std::uint32_t y = 0; y < 4; ++y) for (std::uint32_t x = 0; x < 4; ++x) {
+        const auto i = y * 5 + x;
+        terrain.tiles.push_back({{i, i + 1, i + 5, i + 6}});
+    }
+    terrain.minimum = {0, 0, 50}; terrain.maximum = {512, 512, 50};
+    War3RenderCameraV2 camera{sizeof(camera), 256, 256, 50, 300, -1.5707963f, 1.4f};
+    const auto hint = WarVKShadowGroundHint(terrain, camera, 0.7853982, 4.0 / 3.0);
+    Require(hint && Near(*hint, 50.0f, 1e-3f), "flat ground hint");
+    camera.distance = 20000; camera.pitchRadians = 0.3f;
+    Require(!WarVKShadowGroundHint(terrain, camera, 0.7853982, 4.0 / 3.0), "rays mostly off the terrain give no hint");
+    Require(!WarVKShadowGroundHint(terrain, camera, 0.0, 4.0 / 3.0), "invalid field of view gives no hint");
+}
+
 } // namespace
 
 int main() {
@@ -153,7 +198,10 @@ int main() {
         ProfileAndShadows();
         Rejections();
         Environment();
-        std::cout << "WarVK lighting preview: managed commands, order, clock, profile, csm, rejections and environment passed\n";
+        SunShadowSettings();
+        ShadowGroundHint();
+        std::cout << "WarVK lighting preview: managed commands, order, clock, profile, csm, rejections, environment, "
+            "sun shadow settings and ground hint passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

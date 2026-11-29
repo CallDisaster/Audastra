@@ -13,6 +13,7 @@
 #include "War3MapCore/Render/ModelSceneLayerRenderer.h"
 #include "War3MapCore/RenderPluginFrameMetrics.h"
 #include "War3MapCore/RenderPluginViewportLighting.h"
+#include "War3MapCore/RenderPluginSunShadows.h"
 #include "War3MapCore/Services/WorldModelBugPlaceholderService.h"
 #include "RenderPluginFailure.h"
 #include "WorldRenderAdapter.h"
@@ -184,6 +185,15 @@ public:
     // 地表与模型共用；渲染器重建时随环境自动重交。没有场景环境或插件不支持时返回 false。
     bool SetLightingOverride(std::optional<War3RenderEnvironmentV2> values);
     [[nodiscard]] bool HasLightingOverride() const noexcept { return lightingOverride_.has_value(); }
+    // WarVK 太阳阴影（RenderPluginSunShadows.h）：空或 enabled=0 = 关。地面高度（groundHint）由视口按将要提交的镜头与当前地形
+    // 补上并随镜头、地形重交；渲染器重建时自动重交。插件不支持时返回 false（关总是成功）。
+    bool SetSunShadows(std::optional<War3RenderSunShadowsV2> settings);
+    [[nodiscard]] bool HasSunShadowSupport() const;
+    // 插件最后接受的设置（含地面高度），空 = 插件里是关的；序号为本渲染器上被接受的次数，与状态的 settingsRevision 对应。
+    [[nodiscard]] const std::optional<War3RenderSunShadowsV2>& AppliedSunShadows() const noexcept { return appliedSunShadows_; }
+    [[nodiscard]] std::uint64_t SunShadowsRevision() const noexcept { return sunShadowsRevision_; }
+    // 插件最近发布的一帧阴影事实；不支持或读取失败为空。
+    [[nodiscard]] std::optional<War3RenderSunShadowStatusV2> SunShadowStatus() const;
     // 插件能按场景环境给不含烘焙光照的地表打光（grid 格式 2）。不含光照的地表只在支持时按格式 2 提交。
     [[nodiscard]] bool HasTerrainGridUnlitSupport() const;
     // 调用方原位改动了模型场景的实例变换/颜色后调用：插件支持时只重交实例，否则重交整个场景。
@@ -386,6 +396,7 @@ private:
     [[nodiscard]] std::uint32_t GridFormatFor(const Render::TerrainGroundMesh& ground) const;
     void SubmitProjection();
     void SubmitCamera();
+    bool SubmitSunShadows(); // 插件里的设置就是要的（或都关着）时为 true；被拒绝或不支持时为 false
     void ResizeRenderer();
     void SetStatus(QString text);
     [[nodiscard]] QSize PhysicalSize() const;
@@ -562,6 +573,9 @@ private:
     void NotifyAcceptedAnimationFrame();
     std::shared_ptr<const Render::SceneEnvironment> environment_;
     std::optional<War3RenderEnvironmentV2> lightingOverride_;
+    std::optional<War3RenderSunShadowsV2> sunShadows_;        // 宿主要的阴影设置（地面高度由视口补）
+    std::optional<War3RenderSunShadowsV2> appliedSunShadows_; // 插件最后接受的（含地面高度）
+    std::uint64_t sunShadowsRevision_ = 0;                    // 本渲染器上被接受的 setSunShadows 次数
     std::vector<War3RenderOverlayLineV2> overlay_;
     std::vector<War3RenderOverlayLineV2> selectionOutline_;
     std::optional<std::uint32_t> selectedInstance_;

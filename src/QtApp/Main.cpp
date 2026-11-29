@@ -188,6 +188,19 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         if (!valid || !(hours >= 0.0 && hours <= 24.0)) return 1;
         worldWarVKLightingHours = static_cast<float>(hours);
     }
+    // 太阳阴影：off 只关阴影，0..3 为 WarVK 的阴影调试模式（0 = 正常画面）；与光照预览一起用，不写入用户设置。
+    std::optional<std::int32_t> worldWarVKShadows;
+    if (const auto at = arguments.indexOf(QStringLiteral("--probe-world-warvk-shadows")); at >= 0) {
+        if (arguments.count(QStringLiteral("--probe-world-warvk-shadows")) != 1 || !worldWarVKLightingHours
+            || at + 1 >= arguments.size()) return 1;
+        if (arguments[at + 1] == QStringLiteral("off")) worldWarVKShadows = -1;
+        else {
+            bool valid = false;
+            const int mode = arguments[at + 1].toInt(&valid);
+            if (!valid || mode < 0 || mode > 3) return 1;
+            worldWarVKShadows = mode;
+        }
+    }
     std::optional<std::uint64_t> worldSequence, worldElapsed, worldGlobal;
     const auto probeClockOption = [&](const QString& option, const char* environment,
         std::optional<std::uint64_t>& output) {
@@ -364,7 +377,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             QStringList log;
             const bool probed = probeWindow.ProbeWorldInteraction(worldSeconds, log, passiveWorldProbe, worldTimeoutSeconds,
                 pathOption(u"--probe-world-output"), frameOnlyWorldProbe, modelListOnlyWorldProbe, worldFocusHostKey,
-                worldSequenceIndex, worldElapsed, worldGlobal, worldCamera, worldWarVKLightingHours);
+                worldSequenceIndex, worldElapsed, worldGlobal, worldCamera, worldWarVKLightingHours, worldWarVKShadows);
             QTextStream out(stdout);
             out.setEncoding(QStringConverter::Utf8);
             for (const QString& line : log) out << line << '\n';
@@ -430,6 +443,14 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         if (!valid || frames < 1 || frames > 4) return 1;
         War3Map::Modules::SetAnimationChainBacklogOverride(static_cast<std::uint32_t>(frames));
     }
+    // 测量对照用：本进程打开 WarVK 光照预览（含太阳阴影）并定在给定时刻（0..24 时），不写入用户设置。
+    std::optional<float> measureWarVKLightingHours;
+    if (const qsizetype at = arguments.indexOf(QStringLiteral("--measure-world-warvk-lighting")); at >= 0) {
+        bool valid = false;
+        const double hours = at + 1 < arguments.size() ? arguments[at + 1].toDouble(&valid) : -1.0;
+        if (measurementOption < 0 || !valid || !(hours >= 0.0 && hours <= 24.0)) return 1;
+        measureWarVKLightingHours = static_cast<float>(hours);
+    }
     MainWindow window(measurementOption >= 0 ? MainWindow::StartupMode::HeadlessProbe : MainWindow::StartupMode::Normal);
     window.SetSaveInProcessOnly(saveInProcessOnly);
     // 与探针共用会话级 UI 根；不改作者全局设置，旧版目录同样由 Catalog 解析。
@@ -470,7 +491,8 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             arguments[mapOption + 1].toStdWString());
         const QString measurementDirectory = measurementOption >= 0 ? arguments[measurementOption + 1] : QString{};
         const bool userOpen = measurementDirectory.isEmpty() && backgroundSeconds == 0 && !healthRequested;
-        QTimer::singleShot(0, &window, [&window, archive, measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, userOpen]() {
+        QTimer::singleShot(0, &window, [&window, archive, measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, userOpen,
+            measureWarVKLightingHours]() {
             if (!(userOpen ? window.OpenUserMapArchivePath(archive) : window.OpenMapArchivePath(archive))) {
                 if (!measurementDirectory.isEmpty()) QCoreApplication::exit(4);
                 return;
@@ -478,6 +500,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             if (!measurementDirectory.isEmpty() &&
                 !window.EnableWorldMeasurement(measurementDirectory, backgroundSeconds, cameraTour, periodicEdits))
                 QCoreApplication::exit(4);
+            else if (measureWarVKLightingHours) window.PreviewWarVKLighting(*measureWarVKLightingHours);
         });
     }
     if (workspaceOption >= 0 && workspaceOption + 1 < arguments.size()) {

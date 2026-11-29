@@ -1,6 +1,7 @@
 #include "War3MapCore/Render/WarVKLightingPreview.h"
 
 #include "War3MapCore/Render/SceneEnvironment.h"
+#include "War3MapCore/Render/TerrainPicking.h"
 
 #include <algorithm>
 #include <charconv>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace War3Map::Render {
 namespace {
@@ -226,6 +228,65 @@ War3RenderEnvironmentV2 WarVKPreviewEnvironment(const war3_lighting::WorldLighti
     }
     for (std::size_t i = 0; i < 3; ++i) values.ambientColor[i] = clampColor(ambient[i] + (world.sunMode == 2 ? world.sunAmbient[i] : 0.0f));
     return values;
+}
+
+War3RenderSunShadowsV2 WarVKPreviewSunShadows(const WarVKLightingInputs& inputs, const war3_lighting::FrameLight& light,
+    std::optional<float> groundHint, std::uint32_t debugMode) {
+    War3RenderSunShadowsV2 settings{};
+    settings.structSize = sizeof(settings);
+    settings.enabled = inputs.shadowsEnabled.value_or(true) ? 1u : 0u;
+    const auto& sun = light.sun;
+    const auto& fallback = light.settings.sun.direction;
+    for (std::size_t i = 0; i < 3; ++i) {
+        settings.castDirection[i] = sun.direction[i];
+        settings.fallbackDirection[i] = fallback[i];
+        settings.shadowTint[i] = std::isfinite(sun.shadowTint[i]) ? std::clamp(sun.shadowTint[i], 0.0f, 1.0f) : 1.0f;
+    }
+    settings.shadowStrength = std::isfinite(sun.shadowStrength) ? std::clamp(sun.shadowStrength, 0.0f, 1.0f) : 0.0f;
+    settings.cascadeCount = std::clamp<std::uint32_t>(inputs.csm.cascadeCount, 1u, 4u);
+    settings.maxDistance = inputs.csm.maxDistance;
+    settings.receiverBias = inputs.receiver.receiverBias;
+    settings.cascadeBlendRange = inputs.receiver.cascadeBlendRange;
+    settings.debugMode = std::min<std::uint32_t>(debugMode, 3u);
+    settings.shadowResolution = 0; // 插件默认 4096
+    if (groundHint && std::isfinite(*groundHint)) { settings.groundHintZ = *groundHint; settings.groundHintValid = 1; }
+    return settings;
+}
+
+std::optional<float> WarVKShadowGroundHint(const MapData::TerrainGridSnapshot& terrain, const War3RenderCameraV2& camera,
+    double verticalFovRadians, double aspect) {
+    if (!(verticalFovRadians > 0.0 && verticalFovRadians < 3.14159265358979 && aspect > 0.0 && camera.distance > 0.0)) return std::nullopt;
+    const std::array<double, 3> target{camera.targetX, camera.targetY, camera.targetZ};
+    const double pitch = camera.pitchRadians, yaw = camera.yawRadians, distance = camera.distance;
+    const std::array<double, 3> eye{target[0] + distance * std::cos(pitch) * std::cos(yaw),
+        target[1] + distance * std::cos(pitch) * std::sin(yaw), target[2] + distance * std::sin(pitch)};
+    const auto normalize = [](std::array<double, 3> v) -> std::optional<std::array<double, 3>> {
+        const double length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (!(length > 1e-9) || !std::isfinite(length)) return std::nullopt;
+        return std::array<double, 3>{v[0] / length, v[1] / length, v[2] / length};
+    };
+    // XMMatrixLookAtRH：z 轴指向镜头后方，x = up × z，y = z × x；视线朝 -z。
+    const auto back = normalize({eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]});
+    if (!back) return std::nullopt;
+    const auto right = normalize({-(*back)[1], (*back)[0], 0.0}); // (0,0,1) × back
+    if (!right) return std::nullopt;
+    const std::array<double, 3> up{(*back)[1] * (*right)[2] - (*back)[2] * (*right)[1],
+        (*back)[2] * (*right)[0] - (*back)[0] * (*right)[2], (*back)[0] * (*right)[1] - (*back)[1] * (*right)[0]};
+    const double tangent = std::tan(verticalFovRadians * 0.5);
+    std::vector<float> heights;
+    heights.reserve(15);
+    for (const double y : {0.40, 0.50, 0.60}) for (const double x : {0.30, 0.40, 0.50, 0.60, 0.70}) {
+        const double nx = (2.0 * x - 1.0) * tangent * aspect, ny = (1.0 - 2.0 * y) * tangent;
+        const auto direction = normalize({-(*back)[0] + nx * (*right)[0] + ny * up[0],
+            -(*back)[1] + nx * (*right)[1] + ny * up[1], -(*back)[2] + nx * (*right)[2] + ny * up[2]});
+        if (!direction) continue;
+        const auto picked = PickTerrainHeightPreview(terrain, {eye, *direction});
+        if (picked.Succeeded() && picked.value->hit) heights.push_back(static_cast<float>(picked.value->hit->position[2]));
+    }
+    if (heights.size() < 5) return std::nullopt;
+    std::sort(heights.begin(), heights.end());
+    const auto middle = heights.size() / 2;
+    return heights.size() % 2 ? heights[middle] : (heights[middle - 1] + heights[middle]) * 0.5f;
 }
 
 } // namespace War3Map::Render

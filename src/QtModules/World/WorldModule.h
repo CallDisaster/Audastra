@@ -171,6 +171,9 @@ public:
     [[nodiscard]] bool WarVKLightingSettled() const;
     // 当前预览时刻的 WarVK 世界光与提交给视口的光照（探针元数据、将来的 Agent 查询共用）。
     [[nodiscard]] QJsonObject WarVKLightingSnapshot() const;
+    // 太阳阴影随光照预览一起提交（地图 csm.setEnabled 关掉时不画）。enabled=false 只关阴影，debugMode 0..3 为 WarVK 的
+    // 阴影调试模式；只在本进程生效，不写设置（探针对比用）。
+    void SetWarVKSunShadows(bool enabled, std::uint32_t debugMode = 0);
     void Refresh();
 
 signals:
@@ -240,6 +243,7 @@ private:
     void TerrainLoadedForWarVKLighting(std::shared_ptr<const WorldDayNightModels> dayNight);
     // 按当前开关、插件能力与地表是否烘焙光照，提交光照覆盖或排队重建地表。
     void ApplyWarVKLighting();
+    [[nodiscard]] bool WarVKSunShadowsRequested() const;
     void QueueWarVKGroundRebuild();
     void SyncWarVKLightingControls();
     struct WarVKLightingFrame {
@@ -628,6 +632,8 @@ private:
     bool groundUnlitForWarVK_ = false;        // 当前显示的地表按 WarVK 光照预览方式构建
     std::optional<float> warvkLightingHours_; // 作者在本地图选的预览时刻
     QString warvkLightingMap_;                // warvkLightingHours_ 所属的地图
+    bool warvkSunShadows_ = true;             // 探针可在本进程关掉阴影
+    std::uint32_t warvkShadowDebug_ = 0;      // WarVK 阴影调试模式 0..3
     Render::WarVKLightingInputs warvkLightingInputs_;
     std::shared_ptr<const WorldDayNightModels> dayNight_; // 最近一次完整读取的 DNC 模型
     std::shared_ptr<const WorldTerrainHeightRules> terrainHeightRules_; // 与最后实际显示地形同时发布的只读owner及来源租约。

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "War3MapCore/Render/DayNightLighting.h"
+#include "War3MapCore/RenderPluginSunShadows.h"
 #include "War3MapCore/RenderPluginV2.h"
 #include "War3MapCore/Types.h"
 
@@ -9,10 +10,13 @@
 #include "wlc_sun.h"
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
 #include <vector>
+
+namespace War3Map::MapData { struct TerrainGridSnapshot; }
 
 namespace War3Map::Render {
 
@@ -50,5 +54,20 @@ struct WarVKLightingInputs {
 // 单位昼夜光的环境光（游戏里地形是否同样取它尚未核对）。mapUnitLight 为空时用默认中性光。颜色夹到插件接受的 0..16。
 [[nodiscard]] War3RenderEnvironmentV2 WarVKPreviewEnvironment(const war3_lighting::WorldLighting& world,
     const SceneLight* mapUnitLight, const War3RenderEnvironmentV2& base);
+
+// 预览这一刻的太阳阴影设置（RenderPluginSunShadows.h）：
+// - 投影光向、强度与色调取自这一刻的太阳周期，接收端的备用光向取自打光设置里的太阳方向；
+// - 级数、距离取自 csm.setLayout，接收端偏移与级联过渡取自 csm.setTuning；
+// - csm.setEnabled 关掉时 enabled=0，插件不画（WarVK 同样不画）；
+// - groundHint 是镜头视线中部的地面高度（WarVKShadowGroundHint），为空则不给；debugMode 0..3 照 WarVK 的阴影调试模式。
+[[nodiscard]] War3RenderSunShadowsV2 WarVKPreviewSunShadows(const WarVKLightingInputs& inputs,
+    const war3_lighting::FrameLight& light, std::optional<float> groundHint, std::uint32_t debugMode = 0);
+
+// 级联斜投影用的地面高度：屏幕 x 取 0.30、0.40、0.50、0.60、0.70，y 自上而下取 0.40、0.50、0.60，共 15 条视线与地形
+// 求交，至少 5 条命中时取中位数（偶数条取中间两条的平均），否则为空。视线按插件的镜头约定（与 ComputeSceneCamera 相同的
+// eye/target、Z 向上、RH 透视）由镜头参数直接算出，跟随将要提交的镜头而不是已完成的帧。
+// verticalFovRadians、aspect 为实际交给插件的投影（游戏投影或默认 45° 与视口宽高比）。
+[[nodiscard]] std::optional<float> WarVKShadowGroundHint(const MapData::TerrainGridSnapshot& terrain,
+    const War3RenderCameraV2& camera, double verticalFovRadians, double aspect);
 
 } // namespace War3Map::Render

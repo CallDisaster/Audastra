@@ -305,6 +305,7 @@ void WorldViewport::DestroyRenderer() {
     editorPresentationTarget_.reset(); editorPresentationRevision_ = 0;
     editorVisibilityDirty_ = static_cast<bool>(instanceVisible_);
     appliedProjection_ = {sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0}; // 新渲染器从旧投影开始
+    appliedSunShadows_.reset(); sunShadowsRevision_ = 0; // 新渲染器里阴影是关的，随镜头重交
     if (renderer_) {
         api_->destroyRenderer(renderer_);
         renderer_ = nullptr;
@@ -866,6 +867,7 @@ bool WorldViewport::SetPickingTerrain(std::shared_ptr<const MapData::TerrainGrid
         ClearCoordinates(tr("地形拾取数据与显示网格不一致，无法选取坐标"), true); return false;
     }
     terrain_ = std::move(terrain); terrainStride_ = stride;
+    SubmitSunShadows(); // 地面高度按新地形重求
     if (stride > 1) ClearCoordinates(tr("当前每 %1 格取样，暂不可精确拾取地形坐标").arg(stride), true);
     else if (api_ && !HasViewInfo()) ClearCoordinates(tr("当前渲染插件缺少完成帧回执，暂不可拾取坐标"), true);
     else ClearCoordinates(tr("悬停查看地形坐标，左键单击固定所选坐标"), true);

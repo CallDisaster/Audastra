@@ -1,5 +1,5 @@
 // 世界页的 WarVK 光照预览：地图 WarVK 设置的受管命令套成光照输入，按预览时刻求出 WarVK 的世界光照，
-// 地表按 grid 格式 2（不烘焙光照）提交，地表与模型共用同一份光照覆盖。
+// 地表按 grid 格式 2（不烘焙光照）提交，地表与模型共用同一份光照覆盖；插件支持时同时画 WarVK 的太阳阴影。
 #include "WorldModule.h"
 #include "WorldTerrainAssets.h"
 #include "WorldViewport.h"
@@ -33,6 +33,33 @@ QTime TimeOf(float hours) {
 template <typename Values>
 QJsonArray Triple(const Values& values) {
     return QJsonArray{static_cast<double>(values[0]), static_cast<double>(values[1]), static_cast<double>(values[2])};
+}
+
+QJsonObject SunShadowSettingsJson(const War3RenderSunShadowsV2& settings) {
+    return {{"castDirection", Triple(settings.castDirection)}, {"fallbackDirection", Triple(settings.fallbackDirection)},
+        {"shadowStrength", static_cast<double>(settings.shadowStrength)}, {"shadowTint", Triple(settings.shadowTint)},
+        {"cascadeCount", static_cast<int>(settings.cascadeCount)}, {"maxDistance", static_cast<double>(settings.maxDistance)},
+        {"receiverBias", static_cast<double>(settings.receiverBias)},
+        {"cascadeBlendRange", static_cast<double>(settings.cascadeBlendRange)},
+        {"debugMode", static_cast<int>(settings.debugMode)}, {"shadowResolution", static_cast<int>(settings.shadowResolution)},
+        {"groundHintZ", settings.groundHintValid ? QJsonValue(static_cast<double>(settings.groundHintZ)) : QJsonValue::Null}};
+}
+
+QJsonObject SunShadowStatusJson(const War3RenderSunShadowStatusV2& status) {
+    QJsonArray splits;
+    for (const auto split : status.splitFar) splits.append(static_cast<double>(split));
+    const auto flag = [&](std::uint32_t bit) { return (status.flags & bit) != 0; };
+    const bool timed = flag(WAR3_RENDER_SUN_SHADOWS_GPU_TIME);
+    return {{"frameCount", QString::number(status.frameCount)}, {"settingsRevision", QString::number(status.settingsRevision)},
+        {"flags", static_cast<int>(status.flags)}, {"drawn", flag(WAR3_RENDER_SUN_SHADOWS_DRAWN)}, {"gpuTime", timed},
+        {"linearCompare", flag(WAR3_RENDER_SUN_SHADOWS_LINEAR_COMPARE)}, {"oblique", flag(WAR3_RENDER_SUN_SHADOWS_OBLIQUE)},
+        {"groundHint", flag(WAR3_RENDER_SUN_SHADOWS_GROUND_HINT)}, {"unsupported", flag(WAR3_RENDER_SUN_SHADOWS_UNSUPPORTED)},
+        {"shadowResolution", static_cast<int>(status.shadowResolution)}, {"cascadeCount", static_cast<int>(status.cascadeCount)},
+        {"casterDrawCount", static_cast<int>(status.casterDrawCount)}, {"compareMode", static_cast<int>(status.compareMode)},
+        {"splitFar", splits}, {"shadowStrength", static_cast<double>(status.shadowStrength)},
+        {"obliqueZ0", static_cast<double>(status.obliqueZ0)}, {"lightDirection", Triple(status.lightDirection)},
+        {"casterGpuNs", timed ? QJsonValue(static_cast<double>(status.casterGpuNs)) : QJsonValue::Null},
+        {"receiverGpuNs", timed ? QJsonValue(static_cast<double>(status.receiverGpuNs)) : QJsonValue::Null}};
 }
 
 } // namespace
@@ -97,11 +124,26 @@ void WorldModule::ApplyWarVKLighting() {
     if (!viewport_) return;
     const bool active = WarVKLightingActive();
     if (active) {
-        (void)viewport_->SetLightingOverride(ResolveWarVKLighting().environment);
-    } else if (viewport_->HasLightingOverride()) {
-        (void)viewport_->SetLightingOverride(std::nullopt);
+        const auto frame = ResolveWarVKLighting();
+        (void)viewport_->SetLightingOverride(frame.environment);
+        auto shadows = Render::WarVKPreviewSunShadows(warvkLightingInputs_, frame.light, std::nullopt, warvkShadowDebug_);
+        if (!warvkSunShadows_) shadows.enabled = 0;
+        (void)viewport_->SetSunShadows(shadows); // 地面高度由视口按镜头补
+    } else {
+        if (viewport_->HasLightingOverride()) (void)viewport_->SetLightingOverride(std::nullopt);
+        (void)viewport_->SetSunShadows(std::nullopt);
     }
     QueueWarVKGroundRebuild();
+}
+
+void WorldModule::SetWarVKSunShadows(bool enabled, std::uint32_t debugMode) {
+    warvkSunShadows_ = enabled;
+    warvkShadowDebug_ = std::min<std::uint32_t>(debugMode, 3u);
+    ApplyWarVKLighting();
+}
+
+bool WorldModule::WarVKSunShadowsRequested() const {
+    return WarVKLightingActive() && warvkSunShadows_ && warvkLightingInputs_.shadowsEnabled.value_or(true);
 }
 
 // 当前显示的地表与预览要求的构建方式不符时（预览开关或后端能力变了）按当前原始地形重建一次。没有地表时等首次读取
@@ -114,8 +156,16 @@ void WorldModule::QueueWarVKGroundRebuild() {
 
 bool WorldModule::WarVKLightingSettled() const {
     if (!WarVKLightingActive()) return true;
-    return !worker_ && !pendingTerrainRender_ && viewport_->HasGroundMesh() && groundUnlitForWarVK_
-        && !viewport_->GroundMeshLit() && viewport_->HasLightingOverride();
+    if (!(!worker_ && !pendingTerrainRender_ && viewport_->HasGroundMesh() && groundUnlitForWarVK_
+        && !viewport_->GroundMeshLit() && viewport_->HasLightingOverride())) return false;
+    // 太阳阴影：插件支持时要等它发布一帧用当前设置（序号相同）画的事实；要阴影时这一帧须画了阴影（或报了设备不支持）。
+    if (!viewport_->HasSunShadowSupport()) return true;
+    const bool requested = WarVKSunShadowsRequested();
+    if (requested != viewport_->AppliedSunShadows().has_value()) return false;
+    if (!viewport_->SunShadowsRevision()) return true; // 一直关着，插件里没有设置
+    const auto status = viewport_->SunShadowStatus();
+    return status && status->frameCount && status->settingsRevision == viewport_->SunShadowsRevision()
+        && (!requested || (status->flags & (WAR3_RENDER_SUN_SHADOWS_DRAWN | WAR3_RENDER_SUN_SHADOWS_UNSUPPORTED)));
 }
 
 QJsonObject WorldModule::WarVKLightingSnapshot() const {
@@ -139,6 +189,16 @@ QJsonObject WorldModule::WarVKLightingSnapshot() const {
             {"diffuse", Triple(frame.unit->diffuse)}, {"ambient", Triple(frame.unit->ambient)}}) : QJsonValue::Null},
         {"environment", QJsonObject{{"towardLight", Triple(frame.environment.towardLight)},
             {"lightColor", Triple(frame.environment.lightColor)}, {"ambientColor", Triple(frame.environment.ambientColor)}}}};
+    QJsonObject shadows{{"supported", viewport_ && viewport_->HasSunShadowSupport()}, {"requested", WarVKSunShadowsRequested()},
+        {"mapEnabled", inputs.shadowsEnabled.value_or(true)}, {"debugMode", static_cast<int>(warvkShadowDebug_)}};
+    if (viewport_) {
+        shadows["hostRevision"] = QString::number(viewport_->SunShadowsRevision());
+        const auto& applied = viewport_->AppliedSunShadows();
+        shadows["applied"] = applied ? QJsonValue(SunShadowSettingsJson(*applied)) : QJsonValue::Null;
+        const auto status = viewport_->SunShadowStatus();
+        shadows["status"] = status ? QJsonValue(SunShadowStatusJson(*status)) : QJsonValue::Null;
+    }
+    snapshot["sunShadows"] = shadows;
     return snapshot;
 }
 
