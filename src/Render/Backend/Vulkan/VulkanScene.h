@@ -66,7 +66,7 @@ public:
     // 报告设备的 Vulkan API 版本（VK_MAKE_API_VERSION 编码），不冒称 D3D 功能级别。
     [[nodiscard]] UINT FeatureLevel() const noexcept { return apiVersion_; }
     // 最近一次“设备或窗口不满足要求”的原因（英文短句，静态字符串）；插件把它附在失败消息后。
-    [[nodiscard]] const char* FailureReason() const noexcept { return failureReason_; }
+    [[nodiscard]] const char* FailureReason() const noexcept { return failureReason_.data(); }
     [[nodiscard]] bool SoftwareDevice() const noexcept { return false; }
     HRESULT SetEditorVisibility(std::shared_ptr<const EditorVisibility> visibility) noexcept;
     void ClearEditorVisibility() noexcept;
@@ -187,7 +187,8 @@ private:
     };
     struct GpuTimer { std::uint64_t serial = 0; std::uint32_t frame = 0; };
 
-    HRESULT Unsupported(const char* reason) noexcept;
+    // 作者能读懂的原因（printf 格式，UTF-8，至多 255 字节，截断落在完整字符上）；返回 DXGI_ERROR_UNSUPPORTED。
+    HRESULT Unsupported(const char* format, ...) noexcept;
     HRESULT CreateDevice(std::uint64_t adapterLuid);
     HRESULT CreateSharedObjects();
     HRESULT CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, Buffer& output);
@@ -228,7 +229,7 @@ private:
     std::uint64_t timestampMask_ = 0;
     UINT apiVersion_ = 0;
     bool adapterFallback_ = false;
-    const char* failureReason_ = "";
+    std::array<char, 256> failureReason_{};
     std::array<char, 256> adapterName_{};
 
     VkCommandPool uploadPool_ = VK_NULL_HANDLE;

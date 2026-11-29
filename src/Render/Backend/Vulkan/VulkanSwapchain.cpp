@@ -9,9 +9,9 @@ using Vk::FromVk;
 
 HRESULT VulkanScene::CreateSurface(HWND window) {
     if (!surfaceExtensions_ || !swapchainExtension_)
-        return Unsupported("window output needs VK_KHR_surface, VK_KHR_win32_surface and VK_KHR_swapchain");
+        return Unsupported("显卡不满足 Vulkan 要求：窗口输出需要 VK_KHR_surface、VK_KHR_win32_surface 和 VK_KHR_swapchain");
     if (!vk_.vkGetPhysicalDeviceWin32PresentationSupportKHR(physical_, queueFamily_))
-        return Unsupported("graphics queue cannot present to windows");
+        return Unsupported("显卡不满足 Vulkan 要求：%s 的图形队列不能向窗口输出", adapterName_.data());
     VkWin32SurfaceCreateInfoKHR create{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
     create.hinstance = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(window, GWLP_HINSTANCE));
     create.hwnd = window;
@@ -20,7 +20,7 @@ HRESULT VulkanScene::CreateSurface(HWND window) {
     const auto result = vk_.vkGetPhysicalDeviceSurfaceSupportKHR(physical_, queueFamily_, swap_.surface, &supported);
     if (result != VK_SUCCESS || !supported) {
         DestroySurface();
-        return result != VK_SUCCESS ? FromVk(result) : Unsupported("graphics queue cannot present to this window");
+        return result != VK_SUCCESS ? FromVk(result) : Unsupported("显卡不满足 Vulkan 要求：%s 的图形队列不能向这个窗口输出", adapterName_.data());
     }
     swap_.window = window;
     swap_.dirty = true;
@@ -57,7 +57,7 @@ HRESULT VulkanScene::RecreateSwapchain() {
         return S_FALSE;
     }
     if (!(capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT))
-        return Unsupported("swapchain images cannot be transfer destinations");
+        return Unsupported("显卡不满足 Vulkan 要求：交换链图像不能作为拷贝目标");
     std::uint32_t formatCount = 0;
     WAR3_VK_TRY(vk_.vkGetPhysicalDeviceSurfaceFormatsKHR(physical_, swap_.surface, &formatCount, nullptr));
     std::vector<VkSurfaceFormatKHR> formats(formatCount);
@@ -70,11 +70,11 @@ HRESULT VulkanScene::RecreateSwapchain() {
             if (format.format == wanted && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { chosen = format; break; }
         if (chosen.format != VK_FORMAT_UNDEFINED) break;
     }
-    if (chosen.format == VK_FORMAT_UNDEFINED) return Unsupported("no 8-bit UNORM swapchain format");
+    if (chosen.format == VK_FORMAT_UNDEFINED) return Unsupported("显卡不满足 Vulkan 要求：窗口没有 8 位 UNORM 交换链格式");
     VkFormatProperties formatProperties{};
     vk_.vkGetPhysicalDeviceFormatProperties(physical_, chosen.format, &formatProperties);
     if (!(formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT))
-        return Unsupported("swapchain format cannot be a blit destination");
+        return Unsupported("显卡不满足 Vulkan 要求：交换链格式不能作为 blit 目标");
     std::uint32_t imageCount = std::max(capabilities.minImageCount + 1, 2u);
     if (capabilities.maxImageCount != 0) imageCount = std::min(imageCount, capabilities.maxImageCount);
     VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;

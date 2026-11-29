@@ -5,12 +5,15 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include "SpvVSMain.h"
 #include "SpvPSMain.h"
 #include "SpvVSTerrain.h"
@@ -74,11 +77,32 @@ std::uint32_t VulkanScene::MemoryType(std::uint32_t bits, VkMemoryPropertyFlags 
 
 VulkanScene::VulkanScene() : models_(std::make_unique<ModelBatch>(*this)) {}
 
+namespace {
+// 作者看到的两类原因：没有能用的驱动；有驱动但设备缺东西（后面写明缺什么）。
+constexpr char kNoDriver[] = "没有可用的 Vulkan 显卡驱动";
+#define WAR3_VK_REQUIREMENT "显卡不满足 Vulkan 要求："
+// snprintf 截断可能切在多字节字符中间：退回到最后一个完整字符之后。
+void TrimUtf8Tail(char* text, std::size_t size) noexcept {
+    auto length = std::strlen(text);
+    if (length + 1 < size) return;
+    std::size_t start = length;
+    while (start > 0 && (static_cast<unsigned char>(text[start - 1]) & 0xC0) == 0x80) --start;
+    if (start == 0) return;
+    const auto lead = static_cast<unsigned char>(text[start - 1]);
+    const std::size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+    if (length - (start - 1) < need) text[start - 1] = '\0';
+}
+} // namespace
+
 // 设备不满足要求时说明原因：记下供失败消息引用（插件状态栏），总写调试输出；WAR3_RENDER_VULKAN_TRACE=1 时也写 stderr。
-HRESULT VulkanScene::Unsupported(const char* reason) noexcept {
-    failureReason_ = reason;
-    char line[256]{};
-    std::snprintf(line, sizeof(line), "war3-render-vulkan: unsupported: %s\n", reason);
+HRESULT VulkanScene::Unsupported(const char* format, ...) noexcept {
+    std::va_list arguments;
+    va_start(arguments, format);
+    std::vsnprintf(failureReason_.data(), failureReason_.size(), format, arguments);
+    va_end(arguments);
+    TrimUtf8Tail(failureReason_.data(), failureReason_.size());
+    char line[320]{};
+    std::snprintf(line, sizeof(line), "war3-render-vulkan: unsupported: %s\n", failureReason_.data());
     OutputDebugStringA(line);
     char flag[8]{};
     if (GetEnvironmentVariableA("WAR3_RENDER_VULKAN_TRACE", flag, sizeof(flag)) && flag[0] == '1') std::fputs(line, stderr);
@@ -86,11 +110,11 @@ HRESULT VulkanScene::Unsupported(const char* reason) noexcept {
 }
 
 HRESULT VulkanScene::Initialize(bool warp, std::uint64_t adapterLuid) {
-    if (warp) return Unsupported("no software Vulkan device (WARP requested)"); // Vulkan 没有 WARP 等价物；无显卡测试继续走 D3D11。
-    if (!vk_.LoadGlobal()) return Unsupported("vulkan-1.dll not found in the system directory");
+    if (warp) return Unsupported("没有软件 Vulkan 设备（测试请求了 WARP）"); // Vulkan 没有 WARP 等价物；无显卡测试继续走 D3D11。
+    if (!vk_.LoadGlobal()) return Unsupported("%s（系统里没有 vulkan-1.dll）", kNoDriver);
     std::uint32_t loaderVersion = 0;
     if (vk_.vkEnumerateInstanceVersion(&loaderVersion) != VK_SUCCESS || loaderVersion < VK_API_VERSION_1_3)
-        return Unsupported("Vulkan loader older than 1.3");
+        return Unsupported(WAR3_VK_REQUIREMENT "Vulkan 运行库低于 1.3");
     VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     application.pApplicationName = "Audastra";
     application.pEngineName = "Audastra world view";
@@ -123,8 +147,11 @@ HRESULT VulkanScene::Initialize(bool warp, std::uint64_t adapterLuid) {
         create.enabledLayerCount = 1;
         create.ppEnabledLayerNames = &validation;
     }
-    WAR3_VK_TRY(vk_.vkCreateInstance(&create, nullptr, &instance_));
-    if (!vk_.LoadInstance(instance_)) return Unsupported("instance functions missing");
+    // 有 vulkan-1.dll 但一个驱动都没有（或驱动全被排除）时，loader 在这里报 INCOMPATIBLE_DRIVER。
+    const auto created = vk_.vkCreateInstance(&create, nullptr, &instance_);
+    if (created == VK_ERROR_INCOMPATIBLE_DRIVER) return Unsupported("%s", kNoDriver);
+    WAR3_VK_TRY(created);
+    if (!vk_.LoadInstance(instance_)) return Unsupported(WAR3_VK_REQUIREMENT "Vulkan 运行库缺少实例函数");
     if (surfaceExtensions_ && !vk_.LoadSurface(instance_)) surfaceExtensions_ = false;
     auto hr = CreateDevice(adapterLuid);
     if (FAILED(hr)) return hr;
@@ -136,7 +163,7 @@ HRESULT VulkanScene::Initialize(bool warp, std::uint64_t adapterLuid) {
 HRESULT VulkanScene::CreateDevice(std::uint64_t adapterLuid) {
     std::uint32_t count = 0;
     WAR3_VK_TRY(vk_.vkEnumeratePhysicalDevices(instance_, &count, nullptr));
-    if (count == 0) return Unsupported("no Vulkan devices");
+    if (count == 0) return Unsupported("%s", kNoDriver);
     std::vector<VkPhysicalDevice> devices(count);
     WAR3_VK_TRY(vk_.vkEnumeratePhysicalDevices(instance_, &count, devices.data()));
     const auto luidOf = [&](VkPhysicalDevice device, LUID& luid) {
@@ -173,24 +200,34 @@ HRESULT VulkanScene::CreateDevice(std::uint64_t adapterLuid) {
     }
     VkPhysicalDeviceProperties properties{};
     vk_.vkGetPhysicalDeviceProperties(physical_, &properties);
-    if (properties.apiVersion < VK_API_VERSION_1_3) return Unsupported("device below Vulkan 1.3");
+    {
+        // 先记下设备名：下面的不满足原因与帧指标都写它。
+        const auto length = std::min(strnlen(properties.deviceName, sizeof(properties.deviceName)), adapterName_.size() - 1);
+        std::copy_n(properties.deviceName, length, adapterName_.data());
+        adapterName_[length] = '\0';
+    }
+    const char* deviceName = adapterName_.data();
+    if (properties.apiVersion < VK_API_VERSION_1_3)
+        return Unsupported(WAR3_VK_REQUIREMENT "%s 只支持 Vulkan %u.%u（需要 1.3）", deviceName,
+            VK_API_VERSION_MAJOR(properties.apiVersion), VK_API_VERSION_MINOR(properties.apiVersion));
     apiVersion_ = properties.apiVersion;
     uniformAlignment_ = std::max<VkDeviceSize>(properties.limits.minUniformBufferOffsetAlignment, 16);
     timestampPeriod_ = properties.limits.timestampPeriod;
-    {
-        const auto length = std::min(std::strlen(properties.deviceName), adapterName_.size() - 1);
-        std::copy_n(properties.deviceName, length, adapterName_.data());
-    }
     VkPhysicalDeviceVulkan12Features features12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &features12};
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &features13};
     vk_.vkGetPhysicalDeviceFeatures2(physical_, &features);
     // dx 布局的结构化缓冲（36 字节步长）需要 scalarBlockLayout。
-    if (!features13.dynamicRendering || !features13.synchronization2 || !features12.scalarBlockLayout)
-        return Unsupported("dynamicRendering, synchronization2 or scalarBlockLayout missing");
     // DXC targeting SPIR-V 1.6 lowers HLSL discard to OpDemoteToHelperInvocation.
     // Vulkan 1.3 requires support, but the device feature still has to be explicitly enabled.
-    if (!features13.shaderDemoteToHelperInvocation) return Unsupported("Vulkan 1.3 shader demote missing");
+    {
+        std::string missing;
+        for (const auto& [present, name] : {std::pair{features13.dynamicRendering, "dynamicRendering"},
+                 std::pair{features13.synchronization2, "synchronization2"}, std::pair{features12.scalarBlockLayout, "scalarBlockLayout"},
+                 std::pair{features13.shaderDemoteToHelperInvocation, "shaderDemoteToHelperInvocation"}})
+            if (!present) missing += (missing.empty() ? "" : "、") + std::string(name);
+        if (!missing.empty()) return Unsupported(WAR3_VK_REQUIREMENT "%s 缺少 %s", deviceName, missing.c_str());
+    }
     std::uint32_t extensionCount = 0;
     WAR3_VK_TRY(vk_.vkEnumerateDeviceExtensionProperties(physical_, nullptr, &extensionCount, nullptr));
     std::vector<VkExtensionProperties> extensions(extensionCount);
@@ -198,13 +235,14 @@ HRESULT VulkanScene::CreateDevice(std::uint64_t adapterLuid) {
     const bool pushDescriptor = std::any_of(extensions.begin(), extensions.end(), [](const auto& extension) {
         return std::strcmp(extension.extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0;
     });
-    if (!pushDescriptor) return Unsupported("VK_KHR_push_descriptor missing");
+    if (!pushDescriptor) return Unsupported(WAR3_VK_REQUIREMENT "%s 缺少 VK_KHR_push_descriptor", deviceName);
     {
         // 模型 draw 一次推 17 个描述符（相机、层、环境、网格常量、主图、采样器、表面材质 5 图 + 采样器、蒙皮 5 缓冲）。
         VkPhysicalDevicePushDescriptorPropertiesKHR push{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
         VkPhysicalDeviceProperties2 pushProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &push};
         vk_.vkGetPhysicalDeviceProperties2(physical_, &pushProperties);
-        if (push.maxPushDescriptors < 17) return Unsupported("maxPushDescriptors below 17");
+        if (push.maxPushDescriptors < 17)
+            return Unsupported(WAR3_VK_REQUIREMENT "%s 的 maxPushDescriptors 只有 %u（需要 17）", deviceName, push.maxPushDescriptors);
     }
     swapchainExtension_ = surfaceExtensions_ && std::any_of(extensions.begin(), extensions.end(), [](const auto& extension) {
         return std::strcmp(extension.extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
@@ -216,7 +254,7 @@ HRESULT VulkanScene::CreateDevice(std::uint64_t adapterLuid) {
     queueFamily_ = UINT32_MAX;
     for (std::uint32_t index = 0; index < familyCount; ++index)
         if (families[index].queueFlags & VK_QUEUE_GRAPHICS_BIT) { queueFamily_ = index; break; }
-    if (queueFamily_ == UINT32_MAX) return Unsupported("no graphics queue");
+    if (queueFamily_ == UINT32_MAX) return Unsupported(WAR3_VK_REQUIREMENT "%s 没有图形队列", deviceName);
     const auto validBits = families[queueFamily_].timestampValidBits;
     timestampMask_ = validBits >= 64 ? ~0ull : validBits == 0 ? 0 : ((1ull << validBits) - 1);
 
@@ -254,7 +292,7 @@ HRESULT VulkanScene::CreateDevice(std::uint64_t adapterLuid) {
     device.enabledExtensionCount = swapchainExtension_ ? 2u : 1u;
     device.ppEnabledExtensionNames = deviceExtensions;
     WAR3_VK_TRY(vk_.vkCreateDevice(physical_, &device, nullptr, &device_));
-    if (!vk_.LoadDevice(device_)) return Unsupported("device functions missing");
+    if (!vk_.LoadDevice(device_)) return Unsupported(WAR3_VK_REQUIREMENT "%s 的驱动缺少设备函数", deviceName);
     if (swapchainExtension_ && !vk_.LoadSwapchain(device_)) swapchainExtension_ = false;
     vk_.vkGetDeviceQueue(device_, queueFamily_, 0, &queue_);
     vk_.vkGetPhysicalDeviceMemoryProperties(physical_, &memory_);

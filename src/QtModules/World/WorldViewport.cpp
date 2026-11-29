@@ -127,6 +127,16 @@ QJsonObject WorldViewport::BackendDiagnosticSnapshot() const {
     WorldDiagnosticJson::Text(result, "backend", injected_ ? QStringLiteral("injected") : Modules::RenderBackendKey(renderBackend_));
     WorldDiagnosticJson::Text(result, "backend_notice", backendNotice_);
     WorldDiagnosticJson::Text(result, "status_text", status_);
+    // 插件实际用的显卡（帧指标的设备名，只查元数据）；渲染器未就绪或插件没有该尾部时不写。
+    if (renderer_ && !failed_ && api_ && api_->structSize >= offsetof(War3RenderPluginApiV2, getFrameMetrics) + sizeof(api_->getFrameMetrics)
+        && api_->getFrameMetrics) {
+        War3RenderFrameMetricsPageV2 page{};
+        page.structSize = sizeof(page);
+        if (api_->getFrameMetrics(renderer_, 0, nullptr, 0, &page) == 0) {
+            const auto end = std::find(std::begin(page.adapterName), std::end(page.adapterName), '\0');
+            WorldDiagnosticJson::Text(result, "adapter", QString::fromUtf8(page.adapterName, end - std::begin(page.adapterName)));
+        }
+    }
     result.insert("api_struct_size", api_ ? QJsonValue(number(api_->structSize)) : QJsonValue{});
     result.insert("api_version", api_ && api_->structSize >= offsetof(War3RenderPluginApiV2, apiVersion) + sizeof(api_->apiVersion)
         ? QJsonValue(number(api_->apiVersion)) : QJsonValue{});

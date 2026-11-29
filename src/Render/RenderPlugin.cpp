@@ -332,9 +332,8 @@ struct Renderer {
         std::lock_guard lock(mutex);
         status.result = static_cast<std::int32_t>(error);
         status.deviceReady = 0;
-        if (reason && *reason)
-            std::snprintf(status.message, sizeof(status.message), "%s failed: 0x%08lX (%s)", kBackendName,
-                static_cast<unsigned long>(error), reason);
+        // 后端写明了原因（如 Vulkan 设备不满足要求）时只给原因，代码仍在 status.result。
+        if (reason && *reason) std::snprintf(status.message, sizeof(status.message), "%s", reason);
         else std::snprintf(status.message, sizeof(status.message), "%s failed: 0x%08lX", kBackendName, static_cast<unsigned long>(error));
         pixels.clear(); captureDone = captured;
         for (auto& ticket : rosterResults) if (ticket.state == WAR3_RENDER_ROSTER_QUEUED) {
