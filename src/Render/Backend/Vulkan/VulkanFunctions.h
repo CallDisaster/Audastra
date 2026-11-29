@@ -90,7 +90,27 @@ namespace War3Map::Render::Vk {
     X(vkCmdBindIndexBuffer) \
     X(vkCmdDraw) \
     X(vkCmdDrawIndexed) \
+    X(vkCmdClearAttachments) \
+    X(vkCreateSemaphore) \
+    X(vkDestroySemaphore) \
     X(vkCmdPushDescriptorSetKHR)
+
+// 窗口输出用的入口：实例扩展 VK_KHR_surface + VK_KHR_win32_surface、设备扩展 VK_KHR_swapchain。
+// 缺这些扩展时离屏绘制照常可用，只有挂窗口时报告不支持。
+#define WAR3_VK_SURFACE_FUNCTIONS(X) \
+    X(vkDestroySurfaceKHR) \
+    X(vkCreateWin32SurfaceKHR) \
+    X(vkGetPhysicalDeviceWin32PresentationSupportKHR) \
+    X(vkGetPhysicalDeviceSurfaceSupportKHR) \
+    X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
+    X(vkGetPhysicalDeviceSurfaceFormatsKHR)
+
+#define WAR3_VK_SWAPCHAIN_FUNCTIONS(X) \
+    X(vkCreateSwapchainKHR) \
+    X(vkDestroySwapchainKHR) \
+    X(vkGetSwapchainImagesKHR) \
+    X(vkAcquireNextImageKHR) \
+    X(vkQueuePresentKHR)
 
 struct Functions {
     void* library = nullptr;
@@ -99,12 +119,17 @@ struct Functions {
     WAR3_VK_GLOBAL_FUNCTIONS(WAR3_VK_MEMBER)
     WAR3_VK_INSTANCE_FUNCTIONS(WAR3_VK_MEMBER)
     WAR3_VK_DEVICE_FUNCTIONS(WAR3_VK_MEMBER)
+    WAR3_VK_SURFACE_FUNCTIONS(WAR3_VK_MEMBER)
+    WAR3_VK_SWAPCHAIN_FUNCTIONS(WAR3_VK_MEMBER)
 #undef WAR3_VK_MEMBER
 
     // 只加载 vulkan-1.dll 与全局入口；失败时返回 false，不抛出。
     bool LoadGlobal() noexcept;
     bool LoadInstance(VkInstance instance) noexcept;
     bool LoadDevice(VkDevice device) noexcept;
+    // 可选扩展的入口：只在对应扩展已启用时调用；缺任何一个返回 false 并把这一组全部置空。
+    bool LoadSurface(VkInstance instance) noexcept;
+    bool LoadSwapchain(VkDevice device) noexcept;
     void Unload() noexcept;
 };
 

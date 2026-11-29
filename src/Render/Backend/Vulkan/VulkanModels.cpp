@@ -37,7 +37,8 @@ HRESULT VulkanScene::ModelBatch::LoadAssets(const ModelScene& models, bool skinn
         || (skinned && (models.meshGroups.size() != models.meshes.size()
             || models.modelGroupCounts.size() != models.models.size()))
         || (models.dynamicMaterialStates && models.materialStateTextureCount != models.TextureCount())
-        || (models.explicitStaticSamplers && (skinned || models.staticSamplerFlags.size() != models.layers.size())))
+        || (models.explicitStaticSamplers && (skinned || models.staticSamplerFlags.size() != models.layers.size()))
+        || (!models.modelSurfaces.empty() && models.modelSurfaces.size() != models.models.size()))
         return E_INVALIDARG;
     if (append) {
         if (models.prefixVertices != assets.vertexCount || models.prefixIndices != assets.indexCount
@@ -53,6 +54,7 @@ HRESULT VulkanScene::ModelBatch::LoadAssets(const ModelScene& models, bool skinn
     }
     next.models = models.models; next.meshes = models.meshes; next.layers = models.layers;
     next.meshColors = models.meshColors; next.meshGroups = models.meshGroups;
+    next.surfaces = models.modelSurfaces;
     next.samplerFlags = models.staticSamplerFlags;
     if (models.explicitStaticSamplers && std::uint64_t(next.samplerFlags.capacity()) * sizeof(UINT) > models.staticSamplerBackendBudget)
         return E_INVALIDARG;
@@ -96,7 +98,8 @@ HRESULT VulkanScene::ModelBatch::SetModels(const ModelScene& models, const SkinP
     if (models.staticBase) return E_INVALIDARG;
     const auto* pose = models.initialSkin ? (latest ? latest : models.initialSkin.get()) : nullptr;
     if ((pose && (pose->sceneVersion != models.initialSkin->sceneVersion || pose->instances.size() != models.instances.size()))
-        || (!pose && (models.dynamicMaterialAlphas || models.dynamicMaterialStates))) return E_INVALIDARG;
+        || (!pose && (models.dynamicMaterialAlphas || models.dynamicMaterialStates || !models.modelSurfaces.empty())))
+        return E_INVALIDARG;
     Assets next;
     auto hr = LoadAssets(models, pose != nullptr, next, false);
     if (FAILED(hr)) return hr;
@@ -147,8 +150,9 @@ HRESULT VulkanScene::SetModelInstances(const std::vector<War3RenderModelInstance
 }
 
 void VulkanScene::ModelBatch::Bind(Frame& frame, const LayerConstants& layer, const ImagePtr& texture,
-    VkSampler sampler, const MeshConstants* mesh, const SkinSlot* slot) {
-    std::array<VkWriteDescriptorSet, 11> writes{};
+    VkSampler sampler, const MeshConstants* mesh, const SkinSlot* slot,
+    const std::array<const Image*, kModelSurfaceTextures>* surface) {
+    std::array<VkWriteDescriptorSet, 17> writes{};
     UINT count = 0;
     const auto write = [&](UINT binding, VkDescriptorType type, const VkDescriptorBufferInfo* buffer, const VkDescriptorImageInfo* image) {
         auto& w = writes[count++];
@@ -163,6 +167,15 @@ void VulkanScene::ModelBatch::Bind(Frame& frame, const LayerConstants& layer, co
     const VkDescriptorImageInfo sampling{sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
     write(16, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &image);
     write(33, VK_DESCRIPTOR_TYPE_SAMPLER, nullptr, &sampling);
+    // 表面材质 t12..t16 与细节采样器 s3（重复寻址、各向异性 8，同 D3D11 的 PSSetSamplers(3, modelSampler)）。
+    std::array<VkDescriptorImageInfo, kModelSurfaceTextures> surfaceImages{};
+    for (std::size_t i = 0; i < surfaceImages.size(); ++i) {
+        const auto* source = surface ? (*surface)[i] : nullptr;
+        surfaceImages[i] = {VK_NULL_HANDLE, source ? source->view : owner.dummyColor_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        write(static_cast<UINT>(kModelSurfaceImage + i), VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &surfaceImages[i]);
+    }
+    const VkDescriptorImageInfo detailSampling{owner.modelSamplers_[3], VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+    write(kSurfaceDetailSampler, VK_DESCRIPTOR_TYPE_SAMPLER, nullptr, &detailSampling);
     VkDescriptorBufferInfo constants{};
     std::array<VkDescriptorBufferInfo, 5> storage{};
     if (slot) {
@@ -193,6 +206,26 @@ VkPipeline VulkanScene::ModelBatch::LayerPipeline(const War3RenderModelLayerV2& 
         }
     }
     return owner.Pipeline(key);
+}
+
+bool VulkanScene::ModelBatch::ApplySurface(std::size_t model, const War3RenderModelLayerV2& layer, LayerConstants& values,
+    std::array<const Image*, kModelSurfaceTextures>& images) const {
+    images.fill(nullptr);
+    if (model >= assets.surfaces.size() || !SurfaceShadesLayer(layer)) return false;
+    const auto& surface = assets.surfaces[model];
+    const auto indices = SurfaceTextureIndices(surface);
+    std::array<bool, kModelSurfaceTextures> present{};
+    for (std::size_t i = 0; i < kModelSurfaceTextures; ++i) {
+        const auto index = indices[i];
+        if (index != WAR3_RENDER_MODEL_NO_TEXTURE && index < assets.textures.size() && assets.textures[index])
+            images[i] = assets.textures[index].get();
+        present[i] = images[i] != nullptr;
+    }
+    // 天空层的矩阵以镜头为原点，视线方向也从原点算。
+    static constexpr float kOrigin[3]{};
+    if (sky) FillSurfaceConstants(surface, present, kOrigin, values);
+    else FillSurfaceConstants(surface, present, owner.cameraEye_, values);
+    return values.surface != 0;
 }
 
 void VulkanScene::ModelBatch::Draw(Frame& frame, bool blended) {
@@ -228,6 +261,9 @@ void VulkanScene::ModelBatch::Draw(Frame& frame, bool blended) {
                 values.localLayer = firstLocalLayer + k;
                 const auto pipeline = LayerPipeline(layer, slot != nullptr);
                 owner.vk_.vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                LayerConstants layerValues{layer.alpha, layer.filterMode, layer.flags | forcedFlags, 0u};
+                std::array<const Image*, kModelSurfaceTextures> surfaceImages{};
+                const bool surface = ApplySurface(m, layer, layerValues, surfaceImages);
                 const auto draw = [&](UINT first, UINT length) {
                     const UINT end = first + length;
                     while (first < end) {
@@ -245,8 +281,9 @@ void VulkanScene::ModelBatch::Draw(Frame& frame, bool blended) {
                             }
                         }
                         const bool textured = texture != WAR3_RENDER_MODEL_NO_TEXTURE;
-                        Bind(frame, {layer.alpha, layer.filterMode, layer.flags, textured}, textured ? assets.textures[texture] : nullptr,
-                            owner.modelSamplers_[flags], &values, slot);
+                        auto runValues = layerValues; runValues.textured = textured ? 1u : 0u;
+                        Bind(frame, runValues, textured ? assets.textures[texture] : nullptr,
+                            owner.modelSamplers_[flags], &values, slot, surface ? &surfaceImages : nullptr);
                         owner.vk_.vkCmdDrawIndexed(frame.commands, mesh.indexCount, next - first, mesh.firstIndex - page.firstIndex,
                             static_cast<int>(mesh.baseVertex - page.firstVertex), first);
                         first = next;

@@ -785,22 +785,13 @@ HRESULT D3D11Scene::Draw(const War3RenderCameraV2& camera, std::vector<std::uint
         context_->Begin(gpu->disjoint.Get());
         context_->End(gpu->begin.Get());
     }
-    const auto target = XMVectorSet(camera.targetX, camera.targetY, camera.targetZ, 1);
-    const auto eye = XMVectorAdd(target, XMVectorSet(camera.distance * std::cos(camera.pitchRadians) * std::cos(camera.yawRadians),
-        camera.distance * std::cos(camera.pitchRadians) * std::sin(camera.yawRadians), camera.distance * std::sin(camera.pitchRadians), 0));
-    const auto up = XMVectorSet(0, 0, 1, 0);
-    const auto projection = XMMatrixPerspectiveFovRH(XM_PIDIV4, static_cast<float>(width_) / static_cast<float>(height_), 1.0f, 1000000.0f);
-    XMFLOAT4X4 matrix;
-    XMStoreFloat4x4(&matrix, XMMatrixLookAtRH(eye, target, up) * projection);
+    const auto cameraMatrices = ComputeSceneCamera(camera, width_, height_);
+    const auto& matrix = cameraMatrices.scene;
     const bool sky = HasSkyLayer();
-    if (sky) {
-        // 天空层以镜头为原点：同一朝向和投影，去掉平移。
-        XMFLOAT4X4 skyMatrix;
-        XMStoreFloat4x4(&skyMatrix, XMMatrixLookAtRH(XMVectorZero(), XMVectorSubtract(target, eye), up) * projection);
-        context_->UpdateSubresource(constants_.Get(), 0, nullptr, &skyMatrix, 0, 0);
-    } else context_->UpdateSubresource(constants_.Get(), 0, nullptr, &matrix, 0, 0);
+    // 天空层以镜头为原点：同一朝向和投影，去掉平移。
+    context_->UpdateSubresource(constants_.Get(), 0, nullptr, sky ? &cameraMatrices.sky : &matrix, 0, 0);
     std::memcpy(viewProjection, &matrix, sizeof(matrix));
-    cameraEye_[0] = XMVectorGetX(eye); cameraEye_[1] = XMVectorGetY(eye); cameraEye_[2] = XMVectorGetZ(eye);
+    std::copy(std::begin(cameraMatrices.eye), std::end(cameraMatrices.eye), cameraEye_);
     constexpr float background[]{0.045f, 0.060f, 0.075f, 1};
     context_->ClearRenderTargetView(targetView_.Get(), background);
     context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH, 1, 0);

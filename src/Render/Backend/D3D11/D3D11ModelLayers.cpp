@@ -1,4 +1,6 @@
 #include "D3D11Scene.h"
+#include <algorithm>
+#include <iterator>
 #include <new>
 
 namespace War3Map::Render {
@@ -87,6 +89,8 @@ void D3D11Scene::DrawModelLayers(int pass, bool groundDecals) {
             if (decal != groundDecals) continue;
             if (decal && pass != 1) continue; // typed入口保证只有blend/no-write模型，无粒子。
             if (decal) context_->RSSetState(groundDecalRasterizer_.Get());
+            // 附加层的表面材质按本帧真实镜头位置算视线（附加层自己的场景不走 Draw，不会自己更新）。
+            std::copy(std::begin(cameraEye_), std::end(cameraEye_), gpu->cameraEye_);
             gpu->DrawModels(pass); gpu->DrawParticles(pass);
             if (decal) context_->RSSetState(rasterizer_.Get()); // 后续普通层和编辑overlay恢复原状态。
         }
@@ -106,7 +110,11 @@ void D3D11Scene::DrawSkyLayers() {
     for (int pass = 0; pass < 2; ++pass)
         for (std::size_t i = 0; i < additionalModelCount_; ++i) {
             const auto& slot = additionalModels_[i];
-            if (slot.gpu && slot.accepted && slot.accepted->role == WAR3_RENDER_MODEL_LAYER_SKY) slot.gpu->DrawModels(pass);
+            if (slot.gpu && slot.accepted && slot.accepted->role == WAR3_RENDER_MODEL_LAYER_SKY) {
+                // 天空用以镜头为原点的矩阵，表面材质的视线也从原点出发。
+                std::fill(std::begin(slot.gpu->cameraEye_), std::end(slot.gpu->cameraEye_), 0.0f);
+                slot.gpu->DrawModels(pass);
+            }
         }
 }
 }

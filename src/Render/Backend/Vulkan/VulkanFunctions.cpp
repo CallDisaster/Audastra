@@ -38,6 +38,36 @@ bool Functions::LoadDevice(VkDevice device) noexcept {
     return complete;
 }
 
+bool Functions::LoadSurface(VkInstance instance) noexcept {
+    bool complete = true;
+#define WAR3_VK_LOAD(name) \
+    name = reinterpret_cast<PFN_##name>(vkGetInstanceProcAddr(instance, #name)); \
+    complete = complete && name != nullptr;
+    WAR3_VK_SURFACE_FUNCTIONS(WAR3_VK_LOAD)
+#undef WAR3_VK_LOAD
+    if (!complete) {
+#define WAR3_VK_CLEAR(name) name = nullptr;
+        WAR3_VK_SURFACE_FUNCTIONS(WAR3_VK_CLEAR)
+#undef WAR3_VK_CLEAR
+    }
+    return complete;
+}
+
+bool Functions::LoadSwapchain(VkDevice device) noexcept {
+    bool complete = true;
+#define WAR3_VK_LOAD(name) \
+    name = reinterpret_cast<PFN_##name>(vkGetDeviceProcAddr(device, #name)); \
+    complete = complete && name != nullptr;
+    WAR3_VK_SWAPCHAIN_FUNCTIONS(WAR3_VK_LOAD)
+#undef WAR3_VK_LOAD
+    if (!complete) {
+#define WAR3_VK_CLEAR(name) name = nullptr;
+        WAR3_VK_SWAPCHAIN_FUNCTIONS(WAR3_VK_CLEAR)
+#undef WAR3_VK_CLEAR
+    }
+    return complete;
+}
+
 void Functions::Unload() noexcept {
     if (library) FreeLibrary(static_cast<HMODULE>(library));
     *this = Functions{};

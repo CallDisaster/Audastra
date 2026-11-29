@@ -32,6 +32,15 @@ Lua **5.3.6**，官方源码 <https://www.lua.org/ftp/lua-5.3.6.tar.gz>，MIT �
 
 War3RenderCore 是同一作者的独立仓库，版本与逐文件哈希由 `War3RenderCore.lock.json` 固定，构建时作为源码编入编辑器。许可为 GNU GPL v3，另附依 GPLv3 第 7 条给出的“与 Audastra 组合”附加许可（见 `NOTICE.md` 与核心仓库 `COPYRIGHT.md`）。作者以版权人身份在 Audastra 中使用该核心。
 
+## Vulkan 渲染插件
+
+可选的 `war3-render-vulkan.dll` 只在构建时找到 Vulkan SDK 才编译。固定来源为 LunarG Vulkan SDK **1.4.335.0**（<https://vulkan.lunarg.com/sdk/home>），只用其中两部分：
+
+- Vulkan-Headers 1.4.335（<https://github.com/KhronosGroup/Vulkan-Headers>），Apache-2.0 许可证，仅使用头文件，编入该插件。插件运行时从系统目录加载显卡驱动随附的 `vulkan-1.dll`，不链接导入库，也不随包分发 Vulkan 加载器或验证层。
+- DirectX Shader Compiler（dxc 1.8.0.5123，<https://github.com/microsoft/DirectXShaderCompiler>），University of Illinois/NCSA 许可证，只在构建期把 `Scene.hlsl` 编译成 SPIR-V 字节码嵌入插件，不随包分发。
+
+SDK 文件不入库；构建用 `WAR3MAPEDITOR_VULKAN_SDK` 指向本机安装目录。
+
 ## WarVK
 
 运行库中注明来自 WarVK 的代码取自同一作者的 WarVK 项目（<https://github.com/CallDisaster/War3VK>，GNU GPL v3）。作者以版权人身份另行授权 Audastra 在本仓库协议下使用其持有版权的部分，见 WarVK 仓库 `LICENSE-AUDASTRA.md`。WarVK 所含的 DXVK、Dear ImGui、MinHook 等第三方组件不在该授权内，Audastra 不从中取用代码。

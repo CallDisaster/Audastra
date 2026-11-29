@@ -28,7 +28,7 @@ void VulkanScene::SetModelLayers(const ModelSceneLayers& layers) {
                 slot.result = particles ? slot.gpu->SetParticleFrame(*input->pose, *input->particleFrame)
                     : slot.gpu->SetSkinPose(*input->pose);
             } else {
-                auto gpu = std::make_unique<ModelBatch>(*this, input->role == WAR3_RENDER_MODEL_LAYER_GROUND_DECAL_PREVIEW);
+                auto gpu = std::make_unique<ModelBatch>(*this, input->role);
                 slot.result = particles ? gpu->SetParticleModels(*input->models, *input->pose, *input->particles, *input->particleFrame)
                     : gpu->SetModels(*input->models, input->pose.get());
                 if (SUCCEEDED(slot.result)) slot.gpu = std::move(gpu);
@@ -55,8 +55,21 @@ std::vector<War3RenderModelLayerStatusV2> VulkanScene::ModelLayerStatuses() cons
 void VulkanScene::DrawLayers(Frame& frame, bool blended, bool decals) {
     for (std::size_t i = 0; i < layerCount_; ++i) {
         const auto& gpu = layers_[i].gpu;
-        if (gpu && gpu->decal == decals) { gpu->Draw(frame, blended); gpu->DrawParticles(frame, blended); }
+        if (gpu && !gpu->sky && gpu->decal == decals) { gpu->Draw(frame, blended); gpu->DrawParticles(frame, blended); }
     }
+}
+bool VulkanScene::HasSkyLayer() const noexcept {
+    for (std::size_t i = 0; i < layerCount_; ++i)
+        if (layers_[i].gpu && layers_[i].accepted && layers_[i].gpu->sky) return true;
+    return false;
+}
+void VulkanScene::DrawSkyLayers(Frame& frame) {
+    // 天空自身的不透明层写深度、混合层只读深度，彼此按深度遮挡；对场景的遮挡由调用方随后清深度消除。
+    for (const bool blended : {false, true})
+        for (std::size_t i = 0; i < layerCount_; ++i) {
+            const auto& slot = layers_[i];
+            if (slot.gpu && slot.accepted && slot.gpu->sky) slot.gpu->Draw(frame, blended);
+        }
 }
 
 HRESULT VulkanScene::SetEditorVisibility(std::shared_ptr<const EditorVisibility> visibility) noexcept {

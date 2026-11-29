@@ -220,7 +220,8 @@ if(Vulkan_FOUND AND WAR3MAPEDITOR_DXC_EXECUTABLE)
     add_library(war3-render-vulkan SHARED ${_vulkan_plugin_sources}
         Backend/Vulkan/VulkanFunctions.cpp Backend/Vulkan/VulkanScene.cpp
         Backend/Vulkan/VulkanModels.cpp Backend/Vulkan/VulkanSkin.cpp Backend/Vulkan/VulkanParticles.cpp
-        Backend/Vulkan/VulkanModelLayers.cpp ${_spv_headers})
+        Backend/Vulkan/VulkanModelLayers.cpp Backend/Vulkan/VulkanSwapchain.cpp
+        Backend/Vulkan/VulkanTerrain.cpp Backend/Vulkan/VulkanDraw.cpp ${_spv_headers})
     target_include_directories(war3-render-vulkan PRIVATE "${PROJECT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}"
         ${Vulkan_INCLUDE_DIRS})
     target_compile_definitions(war3-render-vulkan PRIVATE WAR3_RENDER_PLUGIN_BUILD WAR3_RENDER_BACKEND_VULKAN

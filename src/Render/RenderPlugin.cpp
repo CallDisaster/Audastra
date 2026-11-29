@@ -26,6 +26,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <concepts>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -64,6 +65,14 @@ template<class Scene> bool DeferredCapturePending(Scene& scene) {
 template<class Scene> HRESULT TryCollectDeferredCapture(Scene& scene, std::vector<std::uint8_t>& pixels) {
     if constexpr (DeferredCaptureScene<Scene>) return scene.TryCollectCapture(pixels);
     else return E_NOTIMPL;
+}
+// 后端能说明失败原因时（Vulkan 设备或窗口不满足要求等）附在失败消息后；宿主退回 D3D11 时照原样显示。
+template<class Scene> concept FailureReasonScene = requires(const Scene& scene) {
+    { scene.FailureReason() } -> std::convertible_to<const char*>;
+};
+template<class Scene> const char* SceneFailureReason(const Scene& scene) noexcept {
+    if constexpr (FailureReasonScene<Scene>) return scene.FailureReason();
+    else return nullptr;
 }
 template<class Scene, class Timings> HRESULT DrawScene(Scene& scene, const War3RenderCameraV2& camera,
     std::vector<std::uint8_t>* capture, const std::atomic<bool>& closing, float (&viewProjection)[16], Timings* timings,
@@ -310,11 +319,14 @@ struct Renderer {
             thread.join();
         }
     }
-    void ReportFailure(HRESULT error, std::uint64_t captured) {
+    void ReportFailure(HRESULT error, std::uint64_t captured, const char* reason = nullptr) {
         std::lock_guard lock(mutex);
         status.result = static_cast<std::int32_t>(error);
         status.deviceReady = 0;
-        std::snprintf(status.message, sizeof(status.message), "%s failed: 0x%08lX", kBackendName, static_cast<unsigned long>(error));
+        if (reason && *reason)
+            std::snprintf(status.message, sizeof(status.message), "%s failed: 0x%08lX (%s)", kBackendName,
+                static_cast<unsigned long>(error), reason);
+        else std::snprintf(status.message, sizeof(status.message), "%s failed: 0x%08lX", kBackendName, static_cast<unsigned long>(error));
         pixels.clear(); captureDone = captured;
         for (auto& ticket : rosterResults) if (ticket.state == WAR3_RENDER_ROSTER_QUEUED) {
             ticket.state = WAR3_RENDER_ROSTER_REJECTED; ticket.result = static_cast<std::int32_t>(error);
@@ -396,7 +408,7 @@ struct Renderer {
                 }
                 if (SUCCEEDED(failure)) { publishGpuTimings(); collectDeferredCapture(); }
                 if (!requested) continue;
-                if (FAILED(failure)) { ReportFailure(failure, next.capture); continue; }
+                if (FAILED(failure)) { ReportFailure(failure, next.capture, SceneFailureReason(scene)); continue; }
                 const auto uploadStarted = std::chrono::steady_clock::now();
                 auto hr = scene.SetTarget(next.window, next.width, next.height);
                 if (SUCCEEDED(hr) && mesh != next.mesh) {
@@ -525,7 +537,7 @@ struct Renderer {
                 RenderScene::DrawTimings drawTimings;
                 if (SUCCEEDED(hr))
                     hr = DrawScene(scene, next.camera, capture ? &captured : nullptr, closing, viewProjection, &drawTimings, deferCapture);
-                if (FAILED(hr)) { failure = hr; ReportFailure(hr, next.capture); continue; }
+                if (FAILED(hr)) { failure = hr; ReportFailure(hr, next.capture, SceneFailureReason(scene)); continue; }
                 {
                     std::lock_guard lock(mutex);
                     status.deviceReady = 1;

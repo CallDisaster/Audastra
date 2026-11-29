@@ -35,6 +35,14 @@
 #include <vector>
 
 namespace {
+// 被测插件：默认 war3-render-d3d11.dll；--vulkan 时同一套用例跑 war3-render-vulkan.dll（硬件设备）。
+HMODULE testedPlugin = nullptr;
+bool testedVulkan = false;
+// 设备版本：D3D11 报功能级别 11.0；Vulkan 报 VK_MAKE_API_VERSION 编码的设备 API 版本，至少 1.3。
+bool ExpectedDeviceVersion(std::uint32_t level) {
+    if (!testedVulkan) return level == D3D_FEATURE_LEVEL_11_0;
+    return ((level >> 22) & 0x7f) == 1 && ((level >> 12) & 0x3ff) >= 3;
+}
 void Require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
 struct RendererOwner {
     const War3RenderPluginApiV2* api;
@@ -145,7 +153,7 @@ void TestFrameMetrics(const War3RenderPluginApiV2* api, const War3RenderCreateIn
     Require(api->getFrameMetrics(renderer.handle, 0, rows.data(), static_cast<std::uint32_t>(rows.size()), &page) == 0
         && page.count >= 2 && page.latestFrame == screenshotView.frameCount
         && page.oldestFrame != 0 && page.capacity == WAR3_RENDER_FRAME_METRICS_RING_CAPACITY
-        && page.software == info.forceWarp && page.featureLevel == D3D_FEATURE_LEVEL_11_0 && page.adapterName[0],
+        && page.software == info.forceWarp && ExpectedDeviceVersion(page.featureLevel) && page.adapterName[0],
         "metrics metadata is not the actual initialized/completed device");
     for (std::uint32_t i = 0; i < page.count; ++i) {
         const auto& row = rows[i];
@@ -373,7 +381,7 @@ void TestAtomicCapture(const War3RenderPluginApiV2* api, const War3RenderCreateI
 // 截图推迟取像素（见 RenderDeferredCapturePlugin.h）：回执身份与同步截图相同，调用时不写像素；像素随后凭票据取回，
 // 与同步截图逐字节相同；新的推迟截图使旧票据失效，取过的票据不能再取；关闭后恢复同步。
 void TestDeferredCapture(const War3RenderPluginApiV2* api, const War3RenderCreateInfoV2& info) {
-    const auto plugin = GetModuleHandleW(L"war3-render-d3d11.dll");
+    const auto plugin = testedPlugin;
     const auto setDeferred = reinterpret_cast<War3Map::Render::War3SetCapturePixelsDeferredV1>(
         GetProcAddress(plugin, War3Map::Render::kSetCapturePixelsDeferredExportV1));
     const auto collect = reinterpret_cast<War3Map::Render::War3CollectDeferredCapturePixelsV1>(
@@ -2178,7 +2186,7 @@ void TestEditorVisibility(const War3RenderPluginApiV2* api, const War3RenderCrea
             update.modelPose=&fixture.pose.base; update.particleFrame=&fixture.frame; update.expected=target; update.presentationRevision=8;
             Require(api->submitEditorVisibility(renderer.handle,&update)!=0 && capture(7)==posed,"mutually exclusive dynamic inputs replaced frame");
             // 预备/凭票提交：凭票提交与直接提交结果相同；票据用过即失效、内容版本不同时照常完整复制。
-            const auto plugin=GetModuleHandleW(L"war3-render-d3d11.dll");
+            const auto plugin=testedPlugin;
             const auto prepare=reinterpret_cast<War3Map::Render::War3PrepareEditorUpdateV1>(
                 GetProcAddress(plugin,War3Map::Render::kPrepareEditorUpdateExportV1));
             const auto submitPrepared=reinterpret_cast<War3Map::Render::War3SubmitPreparedEditorVisibilityV1>(
@@ -2279,6 +2287,8 @@ int wmain(int argc, wchar_t** argv) {
         const bool realCliffGround = argc > 1 && std::wstring_view(argv[1]) == L"--real-cliff-ground";
         const bool terrainTransitionSeams = argc > 1 && std::wstring_view(argv[1]) == L"--terrain-transition-seams";
         const bool modelSourceMips = argc > 1 && std::wstring_view(argv[1]) == L"--model-source-mips";
+        // --vulkan：同一套普通用例跑 Vulkan 插件（总是硬件设备）；不跑 D3D11 专用的故障注入与真实地表审计入口。
+        testedVulkan = argc > 1 && std::wstring_view(argv[1]) == L"--vulkan";
         for (int argument = 1; argument < argc; ++argument) {
             if (std::wstring_view(argv[argument]).starts_with(L"--terrain-transition-seams"))
                 Require(argument == 1 && terrainTransitionSeams && argc == 2,
@@ -2302,9 +2312,11 @@ int wmain(int argc, wchar_t** argv) {
         wchar_t executable[32768]{};
         const auto length = GetModuleFileNameW(nullptr, executable, 32768);
         Require(length != 0 && length < 32768, "executable path unavailable");
-        const auto dll = std::filesystem::path(executable).parent_path() / L"war3-render-d3d11.dll";
+        const auto dll = std::filesystem::path(executable).parent_path()
+            / (testedVulkan ? L"war3-render-vulkan.dll" : L"war3-render-d3d11.dll");
         module = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         Require(module != nullptr, "renderer DLL load failed");
+        testedPlugin = module;
         const auto getApi = reinterpret_cast<War3GetRenderPluginApiV2>(GetProcAddress(module, "War3MapEditor_GetRenderPluginApiV2"));
         Require(getApi != nullptr && getApi(99) == nullptr, "ABI version gate failed");
         const auto* api = getApi(WAR3_RENDER_PLUGIN_API_V2);
@@ -2389,7 +2401,7 @@ int wmain(int argc, wchar_t** argv) {
             std::cout << "real cliff ground source, production ramp/selection/coverage and same-provider frame completed\n";
             return 0;
         }
-        const bool hardware = argc > 1 && std::wstring_view(argv[1]) == L"--hardware";
+        const bool hardware = testedVulkan || (argc > 1 && std::wstring_view(argv[1]) == L"--hardware");
         const War3RenderCreateInfoV2 info{sizeof(info), 320, 240, hardware ? 0u : 1u};
         auto invalid = info; invalid.width = 0;
         Require(api->createRenderer(&invalid) == nullptr, "invalid dimensions accepted");
@@ -2406,8 +2418,10 @@ int wmain(int argc, wchar_t** argv) {
         TestStaticLayerSamplers(api, info);
         TestModelObliqueSampler(api, info);
         TestTerrainObliqueFilter(api, info);
-        TestMaterialLayerFaults(dll.parent_path(), info);
-        TestTerrainGridFault(dll.parent_path(), info);
+        if (!testedVulkan) {
+            TestMaterialLayerFaults(dll.parent_path(), info);
+            TestTerrainGridFault(dll.parent_path(), info);
+        }
         TestAdditionalModelLayer(api, info);
         TestBuildingSplatLayer(api, info);
         TestAnimationServiceWARP(api, info);
@@ -2415,12 +2429,12 @@ int wmain(int argc, wchar_t** argv) {
         TestParticleUnfoggedMaterials(api, info);
         TestOwnedStaticHelper(api, info);
         TestEditorVisibility(api, info);
-        TestParticleFaults(dll.parent_path(), module, info);
+        if (!testedVulkan) TestParticleFaults(dll.parent_path(), module, info);
         TestInstanceRoster(api, info);
-        TestInstanceRosterFaults(dll.parent_path(), info);
+        if (!testedVulkan) TestInstanceRosterFaults(dll.parent_path(), info);
         TestAssetAppend(api, info);
         TestAssetAppend(api, info, nullptr, nullptr, true);
-        TestAssetAppendFaults(dll.parent_path(), info);
+        if (!testedVulkan) TestAssetAppendFaults(dll.parent_path(), info);
         std::vector<std::uint8_t> screenshot;
         for (int round = 0; round < 2; ++round) {
             RendererOwner renderer{api, api->createRenderer(&info)};
@@ -2488,7 +2502,8 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (argc > 2) SaveBmp(argv[2], screenshot, 160, 120);
         FreeLibrary(module);
-        std::cout << "D3D11 grid, copied mesh, orbit, invalid-input preservation, resize, recreate and native close passed\n";
+        std::cout << (testedVulkan ? "Vulkan" : "D3D11")
+                  << " grid, copied mesh, orbit, invalid-input preservation, resize, recreate and native close passed\n";
         return 0;
     } catch (const std::exception& error) {
         if (module) FreeLibrary(module);

@@ -5,9 +5,13 @@
 namespace War3Map::Render {
 
 struct VulkanScene::ModelBatch {
-    explicit ModelBatch(VulkanScene& scene, bool groundDecal = false) : owner(scene), decal(groundDecal) {}
+    explicit ModelBatch(VulkanScene& scene, std::uint32_t role = WAR3_RENDER_MODEL_LAYER_MODEL)
+        : owner(scene), decal(role == WAR3_RENDER_MODEL_LAYER_GROUND_DECAL_PREVIEW), sky(role == WAR3_RENDER_MODEL_LAYER_SKY),
+          forcedFlags(sky ? WAR3_RENDER_MODEL_UNFOGGED : 0u) {}
     VulkanScene& owner;
     const bool decal;
+    const bool sky; // 天空层：由 DrawSkyLayers 以镜头为原点先画，不在普通附加层里画
+    const UINT forcedFlags; // 按角色强加的层标志（天空层：不受雾影响）
 
     using BufferPtr = std::shared_ptr<Buffer>;
     using ImagePtr = std::shared_ptr<Image>;
@@ -25,6 +29,7 @@ struct VulkanScene::ModelBatch {
         std::vector<War3RenderModelV2> models;
         Ranges meshGroups;
         std::vector<War3RenderMeshColorV2> meshColors;
+        std::vector<War3RenderModelSurfaceV2> surfaces; // 空=没有表面材质，否则与模型同序
         UINT vertexCount = 0, indexCount = 0;
         bool colors = false, alphas = false, states = false;
     };
@@ -46,13 +51,13 @@ struct VulkanScene::ModelBatch {
         std::vector<War3RenderParticleDrawV2> draws;
         std::vector<UINT> flags;
     };
-    struct LayerConstants { float alpha; UINT filter, flags, textured; };
+    using LayerConstants = ModelLayerConstants;
     struct MeshConstants {
         UINT firstGroup, localIndex, colors, alphas;
         float rgb[3]; UINT localLayer;
         UINT states, reserved[3];
     };
-    static_assert(sizeof(MeshConstants) == 48 && sizeof(LayerConstants) == 16);
+    static_assert(sizeof(MeshConstants) == 48);
 
     Assets assets;
     BufferPtr staticInstances;
@@ -106,7 +111,12 @@ struct VulkanScene::ModelBatch {
     VkPipeline LayerPipeline(const War3RenderModelLayerV2&, bool skinned);
     void Draw(Frame&, bool blended);
     void DrawParticles(Frame&, bool blended);
-    void Bind(Frame&, const LayerConstants&, const ImagePtr&, VkSampler, const MeshConstants*, const SkinSlot*);
+    // surface 非空时绑定表面材质五张图（t12..t16，缺的用占位图），否则全绑占位图。
+    void Bind(Frame&, const LayerConstants&, const ImagePtr&, VkSampler, const MeshConstants*, const SkinSlot*,
+        const std::array<const Image*, kModelSurfaceTextures>* surface = nullptr);
+    // 该层按模型表面材质着色时填常量与五张图，返回 true。
+    bool ApplySurface(std::size_t model, const War3RenderModelLayerV2&, LayerConstants&,
+        std::array<const Image*, kModelSurfaceTextures>&) const;
 };
 
 struct VulkanScene::PreparedInstanceRoster::Data {

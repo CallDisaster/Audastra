@@ -4,6 +4,7 @@
 #include "VulkanFunctions.h"
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -35,6 +36,7 @@ public:
     // adapterLuid 为 0 时选 DXGI 第 0 块显卡（与 D3D11 的系统默认一致）；指定的卡不在时退回默认。
     HRESULT Initialize(bool warp, std::uint64_t adapterLuid = 0);
     [[nodiscard]] bool AdapterFallback() const noexcept { return adapterFallback_; }
+    // window 非空时画到该窗口的交换链（FIFO，尺寸变化或过期时重建）；离屏目标照旧保留，截图从离屏目标读。
     HRESULT SetTarget(HWND window, UINT width, UINT height);
     HRESULT SetMesh(const Mesh& mesh);
     [[nodiscard]] War3RenderTerrainGridCaptureFactsV2 TerrainGridFacts() const noexcept { return terrainGridFacts_; }
@@ -63,16 +65,28 @@ public:
     [[nodiscard]] const std::array<char, 256>& AdapterName() const noexcept { return adapterName_; }
     // 报告设备的 Vulkan API 版本（VK_MAKE_API_VERSION 编码），不冒称 D3D 功能级别。
     [[nodiscard]] UINT FeatureLevel() const noexcept { return apiVersion_; }
+    // 最近一次“设备或窗口不满足要求”的原因（英文短句，静态字符串）；插件把它附在失败消息后。
+    [[nodiscard]] const char* FailureReason() const noexcept { return failureReason_; }
     [[nodiscard]] bool SoftwareDevice() const noexcept { return false; }
     HRESULT SetEditorVisibility(std::shared_ptr<const EditorVisibility> visibility) noexcept;
     void ClearEditorVisibility() noexcept;
     HRESULT SetEnvironment(const Environment& environment);
     HRESULT SetModelInstances(const std::vector<War3RenderModelInstanceV2>& instances);
     HRESULT SetOverlay(const std::vector<War3RenderVertexV2>& vertices);
+    // deferCapture：capture 非空时只把本帧拷进推迟读回缓冲即返回（capture 置空），像素随后由 TryCollectCapture 取回。
+    // 挂窗口时返回值同 D3D11 的 Present：窗口最小化等无可见区域时为 DXGI_STATUS_OCCLUDED（成功码），设备丢失为
+    // DXGI_ERROR_DEVICE_REMOVED。
     HRESULT Draw(const War3RenderCameraV2& camera, std::vector<std::uint8_t>* capture, const std::atomic<bool>& closing,
-        float (&viewProjection)[16], DrawTimings* timings = nullptr);
+        float (&viewProjection)[16], DrawTimings* timings = nullptr, bool deferCapture = false);
+    // 推迟读回：是否有一份拷贝待取。新的推迟读回替换旧的。
+    [[nodiscard]] bool CapturePending() const noexcept { return deferred_.pending; }
+    // 不等待 GPU：未拷完返回 S_FALSE（output 不变）；拷完写出 RGBA 并返回 S_OK；超过 5 秒或出错返回错误。
+    // 返回 S_FALSE 以外的结果后这份拷贝即作废。
+    HRESULT TryCollectCapture(std::vector<std::uint8_t>& output);
 
 private:
+    // 模型描述符的表面材质绑定号：t12..t16 → 28..32，s3 → 35（DXC 偏移 t+16、s+32，见 CMakeLists 的 SPIR-V 规则）。
+    static constexpr std::uint32_t kModelSurfaceImage = 28, kSurfaceDetailSampler = 35;
     struct Buffer {
         VkBuffer buffer = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -139,14 +153,37 @@ private:
         VkCommandPool pool = VK_NULL_HANDLE;
         VkCommandBuffer commands = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
+        VkSemaphore acquired = VK_NULL_HANDLE; // 交换链图像可写（挂窗口时）
         Buffer uniforms; // 每帧常量环：camera、环境与逐 draw 的地表参数
         std::vector<Buffer> extraUniforms;
         VkDeviceSize uniformOffset = 0;
         VkDescriptorBufferInfo camera{}, environment{}; // 本帧 camera/环境常量在环里的位置
+        std::uint64_t serial = 0; // 最近一次提交的序号
         bool submitted = false;
+    };
+    // 窗口输出：surface 跟随 HWND，交换链跟随窗口尺寸；每张交换链图像一个“画完可呈现”信号量。
+    struct Swapchain {
+        HWND window = nullptr;
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        VkExtent2D extent{};
+        std::vector<VkImage> images;
+        std::vector<VkSemaphore> presentable;
+        bool dirty = false; // 尺寸变化、过期或次优：下一帧前重建
+    };
+    // 推迟读回：拷贝所在的帧与提交序号；帧槽被重新等待或再次提交即说明拷贝已完成。
+    struct DeferredCapture {
+        Buffer readback;
+        UINT width = 0, height = 0;
+        std::uint32_t frame = 0;
+        std::uint64_t serial = 0;
+        std::chrono::steady_clock::time_point deadline{};
+        bool pending = false;
     };
     struct GpuTimer { std::uint64_t serial = 0; std::uint32_t frame = 0; };
 
+    HRESULT Unsupported(const char* reason) noexcept;
     HRESULT CreateDevice(std::uint64_t adapterLuid);
     HRESULT CreateSharedObjects();
     HRESULT CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, Buffer& output);
@@ -161,6 +198,13 @@ private:
     HRESULT BeginUpload(VkCommandBuffer& commands);
     HRESULT FinishUpload();
     HRESULT WaitFrames() noexcept;
+    HRESULT CreateSurface(HWND window);
+    // 按窗口当前可见尺寸重建交换链；窗口最小化（尺寸为 0）时不建，返回 S_FALSE。
+    HRESULT RecreateSwapchain();
+    void DestroySwapchain() noexcept;
+    void DestroySurface() noexcept;
+    [[nodiscard]] bool HasSkyLayer() const noexcept;
+    void DrawSkyLayers(Frame& frame);
     VkPipeline Pipeline(const PipelineKey& key);
     VkDescriptorBufferInfo Uniform(Frame& frame, const void* data, VkDeviceSize size);
     void PushBindings(Frame& frame, VkCommandBuffer commands, const Bindings& bindings);
@@ -180,6 +224,7 @@ private:
     std::uint64_t timestampMask_ = 0;
     UINT apiVersion_ = 0;
     bool adapterFallback_ = false;
+    const char* failureReason_ = "";
     std::array<char, 256> adapterName_{};
 
     VkCommandPool uploadPool_ = VK_NULL_HANDLE;
@@ -204,6 +249,7 @@ private:
     std::array<VkSampler, 4> modelSamplers_{};
     float modelAnisotropy_ = 0;
     bool depthBiasClamp_ = false, skinStorageSupported_ = false;
+    bool surfaceExtensions_ = false, swapchainExtension_ = false; // 窗口输出所需扩展已启用
     VkDeviceSize maxStorageRange_ = 0;
     Image dummyColor_, dummyShadow_;
     Buffer dummyStorage_;
@@ -211,6 +257,10 @@ private:
     Image target_, depth_;
     Buffer readback_;
     UINT width_ = 0, height_ = 0;
+    Swapchain swap_;
+    DeferredCapture deferred_;
+    std::uint64_t submitSerial_ = 0;
+    float cameraEye_[3]{}; // 本帧镜头位置（世界坐标），表面材质的视线方向用
 
     Buffer grid_;
     UINT gridCount_ = 0;

@@ -196,25 +196,16 @@ ID3D11RasterizerState* D3D11Scene::CullBackVariant(ID3D11RasterizerState* source
 void D3D11Scene::ApplyModelSurface(std::size_t model, const War3RenderModelLayerV2& layer, ModelLayerConstants& values,
     ID3D11ShaderResourceView* (&views)[5]) const {
     std::fill(std::begin(views), std::end(views), nullptr);
-    // 只给不透明与透明测试层、且受光照的层着色；混合/叠加/调制层与无光照层照旧。
-    if (model >= modelSurfaces_.size() || layer.filterMode > 1 || (layer.flags & WAR3_RENDER_MODEL_UNSHADED)) return;
+    if (model >= modelSurfaces_.size() || !SurfaceShadesLayer(layer)) return;
     const auto& surface = modelSurfaces_[model];
-    const auto view = [&](std::uint32_t index) -> ID3D11ShaderResourceView* {
-        return index != WAR3_RENDER_MODEL_NO_TEXTURE && index < modelTextures_.size() ? modelTextures_[index].Get() : nullptr;
-    };
-    views[0] = view(surface.normalTexture); views[1] = view(surface.ormTexture);
-    views[2] = view(surface.detailNormalTexture); views[3] = view(surface.detailOrmTexture);
-    views[4] = view(surface.detailAlbedoTexture);
-    if (std::all_of(std::begin(views), std::end(views), [](auto* v) { return v == nullptr; })) return;
-    values.surface = 1; values.hasNormal = views[0] ? 1u : 0u; values.hasOrm = views[1] ? 1u : 0u;
-    values.normalScale = surface.normalScale; values.normalYSign = surface.normalYSign;
-    values.roughness = surface.roughness; values.metallic = surface.metallic;
-    values.occlusion = surface.occlusion; values.specular = surface.specular;
-    std::copy(std::begin(cameraEye_), std::end(cameraEye_), values.eye);
-    values.hasDetailNormal = views[2] ? 1u : 0u; values.hasDetailOrm = views[3] ? 1u : 0u;
-    values.detailRepeat = 1.0f / surface.detailScale; values.detailStrength = surface.detailStrength;
-    values.detailMean[0] = surface.detailOrmMean[0]; values.detailMean[1] = surface.detailOrmMean[1];
-    values.hasDetailAlbedo = views[4] ? 1u : 0u; values.detailAlbedoMean = surface.detailAlbedoMean;
+    const auto indices = SurfaceTextureIndices(surface);
+    std::array<bool, kModelSurfaceTextures> present{};
+    for (std::size_t i = 0; i < kModelSurfaceTextures; ++i) {
+        const auto index = indices[i];
+        views[i] = index != WAR3_RENDER_MODEL_NO_TEXTURE && index < modelTextures_.size() ? modelTextures_[index].Get() : nullptr;
+        present[i] = views[i] != nullptr;
+    }
+    FillSurfaceConstants(surface, present, cameraEye_, values);
 }
 void D3D11Scene::DrawModels(int pass) {
     auto* instanceBuffer = skinned_ ? skinBuffers_[activeSkinBuffer_].instances.Get() : modelInstances_.Get();

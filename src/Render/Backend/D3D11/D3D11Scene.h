@@ -3,6 +3,7 @@
 #include "../../Scene/ModelSceneLayerData.h"
 #include "../../Particles/ParticleInput.h"
 #include "../../SkinPoseChanges.h"
+#include "../ModelSurfaceShading.h"
 #include "War3MapCore/RenderPluginEditorVisibility.h"
 #include "War3MapCore/RenderPluginTerrainBlight.h"
 #include "War3MapCore/RenderPluginTerrainGrid.h"
@@ -368,18 +369,7 @@ private:
     Ptr<ID3D11Buffer> overlay_;
     Ptr<ID3D11DepthStencilState> overlayDepth_;
     UINT overlayCount_ = 0;
-    // 与 Scene.hlsl 的 ModelLayer 常量布局一致；后半是表面材质，surface=0 时着色器走旧路径。
-    struct ModelLayerConstants {
-        float alpha; UINT filterMode, flags, textured;
-        UINT surface = 0, hasNormal = 0, hasOrm = 0; float normalScale = 1;
-        float normalYSign = -1, roughness = 1, metallic = 0, occlusion = 1;
-        float specular = 1, eye[3]{};
-        UINT hasDetailNormal = 0, hasDetailOrm = 0; float detailRepeat = 0, detailStrength = 0;
-        float detailMean[2]{1, 1};
-        UINT hasDetailAlbedo = 0; float detailAlbedoMean = 1;
-    };
-    static_assert(sizeof(ModelLayerConstants) == 96);
-    // 该层是否按模型的表面材质着色；是则填常量与四张图（法线、ORM、细节法线、细节 ORM）的视图。
+    // 该层是否按模型的表面材质着色；是则填常量（见 ModelSurfaceShading.h）与五张图的视图。
     void ApplyModelSurface(std::size_t model, const War3RenderModelLayerV2& layer, ModelLayerConstants& values,
         ID3D11ShaderResourceView* (&views)[5]) const;
     // 场景环境：与 Scene.hlsl 的 Environment 常量布局一致。

@@ -490,6 +490,17 @@ add_test(NAME render-d3d11-model-source-mips COMMAND war3-map-render-d3d11-tests
 set_tests_properties(render-d3d11-model-source-mips PROPERTIES TIMEOUT 60)
 add_test(NAME render-terrain-transition-seams COMMAND war3-map-render-d3d11-tests --terrain-transition-seams)
 set_tests_properties(render-terrain-transition-seams PROPERTIES TIMEOUT 60)
+# 同一套普通用例在真实显卡上跑两个后端：两者结果应一致（需要桌面会话与支持 Vulkan 1.3 的显卡）。
+add_test(NAME render-d3d11-hardware COMMAND war3-map-render-d3d11-tests --hardware)
+set_tests_properties(render-d3d11-hardware PROPERTIES TIMEOUT 120)
+if(TARGET war3-render-vulkan)
+    add_dependencies(war3-map-render-d3d11-tests war3-render-vulkan)
+    add_custom_command(TARGET war3-map-render-d3d11-tests POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:war3-render-vulkan>" "$<TARGET_FILE_DIR:war3-map-render-d3d11-tests>"
+        VERBATIM)
+    add_test(NAME render-vulkan-hardware COMMAND war3-map-render-d3d11-tests --vulkan)
+    set_tests_properties(render-vulkan-hardware PROPERTIES TIMEOUT 120)
+endif()
 
 add_executable(war3-map-terrain-tests MapTerrainTests.cpp)
 target_link_libraries(war3-map-terrain-tests PRIVATE War3MapEditor::Core)

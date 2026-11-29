@@ -1,4 +1,5 @@
 #include "VulkanModels.h"
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -26,7 +27,14 @@ HRESULT VulkanScene::ModelBatch::PrepareParticles(const ParticleFrameData& frame
         const auto hr = owner.WaitFrames(); if (FAILED(hr)) return hr;
         next.vertices = spare;
     } else {
-        const auto hr = MappedBuffer(bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, next.vertices);
+        // 顶点数逐帧小幅波动：新建时多留四分之一（按 64 KiB 取整，不超过整帧顶点硬上限），与 D3D11 相同，
+        // 免得每次略涨就重建一个数 MB 的缓冲。只写已用部分，绘制只读各批范围。
+        constexpr std::uint64_t kHardCap = kMaxParticleFrameVertices * sizeof(War3RenderParticleVertexV2);
+        constexpr std::uint64_t kAlign = 64u * 1024u;
+        const auto grown = static_cast<std::uint64_t>(bytes) + bytes / 4;
+        const auto rounded = (grown + kAlign - 1) / kAlign * kAlign;
+        const auto width = std::max<std::uint64_t>(bytes, std::min<std::uint64_t>(rounded, kHardCap));
+        const auto hr = MappedBuffer(width, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, next.vertices);
         if (FAILED(hr)) return hr;
     }
     std::memcpy(next.vertices->mapped, frame.vertices.data(), bytes);
