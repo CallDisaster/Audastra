@@ -3,6 +3,7 @@
 // 各后端只负责把五张图绑到 t12..t16、把常量写进 b2，算法只在这里一份。
 #include "War3MapCore/RenderPluginSurfaceMaterial.h"
 #include "War3MapCore/RenderPluginV2.h"
+#include "War3MapCore/RenderPluginViewportLighting.h"
 #include <DirectXMath.h>
 #include <algorithm>
 #include <array>
@@ -58,17 +59,25 @@ struct SceneCameraMatrices {
     DirectX::XMFLOAT4X4 scene, sky;
     float eye[3];
 };
+// projection 为 setCameraProjection 设定的投影；空或 DEFAULT 为旧投影（竖直 45°、按目标宽高比、near 1、far 1e6）。
+// 天空层用同一视场与宽高比，但保留旧 near/far：天空模型远大于游戏 far，画完又清深度，深度精度无关紧要。
 [[nodiscard]] inline SceneCameraMatrices ComputeSceneCamera(const War3RenderCameraV2& camera,
-    std::uint32_t width, std::uint32_t height) noexcept {
+    std::uint32_t width, std::uint32_t height, const War3RenderCameraProjectionV2* projection = nullptr) noexcept {
     using namespace DirectX;
     const auto target = XMVectorSet(camera.targetX, camera.targetY, camera.targetZ, 1);
     const auto eye = XMVectorAdd(target, XMVectorSet(camera.distance * std::cos(camera.pitchRadians) * std::cos(camera.yawRadians),
         camera.distance * std::cos(camera.pitchRadians) * std::sin(camera.yawRadians), camera.distance * std::sin(camera.pitchRadians), 0));
     const auto up = XMVectorSet(0, 0, 1, 0);
-    const auto projection = XMMatrixPerspectiveFovRH(XM_PIDIV4, static_cast<float>(width) / static_cast<float>(height), 1.0f, 1000000.0f);
+    const bool custom = projection && projection->mode == WAR3_RENDER_PROJECTION_PERSPECTIVE;
+    const float fov = custom ? projection->verticalFovRadians : XM_PIDIV4;
+    const float aspect = custom && projection->aspect > 0 ? projection->aspect
+        : static_cast<float>(width) / static_cast<float>(height);
+    const auto sceneProjection = custom ? XMMatrixPerspectiveFovRH(fov, aspect, projection->nearZ, projection->farZ)
+        : XMMatrixPerspectiveFovRH(fov, aspect, 1.0f, 1000000.0f);
+    const auto skyProjection = XMMatrixPerspectiveFovRH(fov, aspect, 1.0f, 1000000.0f);
     SceneCameraMatrices result{};
-    XMStoreFloat4x4(&result.scene, XMMatrixLookAtRH(eye, target, up) * projection);
-    XMStoreFloat4x4(&result.sky, XMMatrixLookAtRH(XMVectorZero(), XMVectorSubtract(target, eye), up) * projection);
+    XMStoreFloat4x4(&result.scene, XMMatrixLookAtRH(eye, target, up) * sceneProjection);
+    XMStoreFloat4x4(&result.sky, XMMatrixLookAtRH(XMVectorZero(), XMVectorSubtract(target, eye), up) * skyProjection);
     result.eye[0] = XMVectorGetX(eye); result.eye[1] = XMVectorGetY(eye); result.eye[2] = XMVectorGetZ(eye);
     return result;
 }

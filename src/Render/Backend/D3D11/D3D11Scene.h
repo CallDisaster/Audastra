@@ -30,6 +30,8 @@ struct Mesh {
     bool terrain = false;
     // 新入口只共享完整grid；旧32B terrainVertices/indices/batches仅保留transition。
     bool terrainGrid = false;
+    // grid 格式 2：颜色不含烘焙光照，插件按 groundZ 求法线逐顶点打光（只有 Vulkan 插件接受）。
+    bool unlitGrid = false;
     std::uint32_t gridWidth = 0, gridHeight = 0, gridGroundTextureCount = 0;
     std::vector<War3RenderTerrainGridGroundVertexV2> groundGrid;
     std::vector<War3RenderTerrainGridWaterVertexV2> waterGrid;
@@ -147,6 +149,8 @@ public:
     HRESULT SetModelInstances(const std::vector<War3RenderModelInstanceV2>& instances);
     // 编辑叠加线（成对顶点的线段列表）；空清除。
     HRESULT SetOverlay(const std::vector<War3RenderVertexV2>& vertices);
+    // setCameraProjection 的投影（见 RenderPluginViewportLighting.h），渲染线程在每次 Draw 前设置。
+    void SetProjection(const War3RenderCameraProjectionV2& projection) noexcept { projection_ = projection; }
     // deferCapture：capture 非空时只把本帧拷进暂存纹理即返回（capture 置空），像素随后由 TryCollectCapture 取回。
     HRESULT Draw(const War3RenderCameraV2& camera, std::vector<std::uint8_t>* capture, const std::atomic<bool>& closing,
         float (&viewProjection)[16], DrawTimings* timings = nullptr, bool deferCapture = false);
@@ -344,6 +348,7 @@ private:
     std::vector<War3RenderMeshColorV2> skinMeshColors_;
     std::vector<War3RenderModelSurfaceV2> modelSurfaces_; // 空=没有表面材质，否则与模型同序
     float cameraEye_[3]{}; // 本帧相机位置（世界坐标），表面材质的视线方向用
+    War3RenderCameraProjectionV2 projection_{sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0};
     std::uint32_t forcedLayerFlags_ = 0; // 附加层按角色强加的层标志（天空层：不受雾影响）
     std::vector<std::uint32_t> skinModelLayerCounts_;
     std::vector<std::uint32_t> skinChanges_; // 本次按变化记录上传的实例，复用容量

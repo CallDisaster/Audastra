@@ -21,6 +21,7 @@
 #include "SkinPoseChanges.h"
 #include "Particles/ParticleInput.h"
 #include "Scene/ModelSceneLayerData.h"
+#include "War3MapCore/RenderPluginViewportLighting.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -47,10 +48,13 @@ std::atomic<std::uint64_t> renderAdapterLuid{0};
 using RenderScene = War3Map::Render::VulkanScene;
 constexpr char kBackendName[] = "Vulkan";
 constexpr const char* kHardwareStatus = War3Map::Render::kRenderStatusVulkanHardware;
+// 地表 grid 格式 2（不含烘焙光照）只在 Vulkan 实现；D3D11 地表路径保持原样。
+constexpr bool kTerrainGridUnlit = true;
 #else
 using RenderScene = War3Map::Render::D3D11Scene;
 constexpr char kBackendName[] = "D3D11";
 constexpr const char* kHardwareStatus = War3Map::Render::kRenderStatusD3D11Hardware;
+constexpr bool kTerrainGridUnlit = false;
 #endif
 // 后端支持推迟读回（见 RenderDeferredCapturePlugin.h）时才开放推迟截图；否则开关返回无效、截图照常同步。
 template<class Scene> concept DeferredCaptureScene = requires(Scene& scene, std::vector<std::uint8_t>& pixels) {
@@ -112,8 +116,10 @@ constexpr std::int32_t kInvalid = 1, kTimeout = 2;
 std::uint64_t CpuNanoseconds(std::chrono::steady_clock::duration duration) noexcept {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
 }
+using InstanceRawcodes = std::shared_ptr<const std::vector<std::uint32_t>>;
 struct RosterCandidate {
     std::uint64_t ticket = 0, assetIdentity = 0, expectedPresentationRevision = 0, expectedLayersRevision = 0;
+    InstanceRawcodes rawcodes; // 随新 roster 一起安装；空 = 属性未知
     std::uint64_t candidateAssetIdentity = 0;
     War3RenderEditorPresentationTargetV2 expected{};
     std::shared_ptr<const ModelScene> baseModels, baseLayout, layout;
@@ -129,6 +135,7 @@ struct FrameState {
     HWND window = nullptr;
     std::uint32_t width = 640, height = 480;
     War3RenderCameraV2 camera{sizeof(War3RenderCameraV2), 0, 0, 0, 6000, -1.1f, 0.8f};
+    War3RenderCameraProjectionV2 projection{sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0};
     std::shared_ptr<const Mesh> mesh = std::make_shared<Mesh>();
     std::shared_ptr<const ModelScene> models = std::make_shared<ModelScene>();
     std::shared_ptr<const ModelScene> skinLayout; // roster baseline元数据，静态models拥有者保持驻留。
@@ -138,6 +145,8 @@ struct FrameState {
     std::shared_ptr<const ParticleSceneData> particles;
     std::shared_ptr<const ParticleFrameData> particleFrame;
     std::shared_ptr<const EditorVisibility> visibility;
+    // 主模型槽实例的 rawcode（与实例同序）；只随带属性的场景/roster 同次发布，其它模型槽替换都清空为未知。
+    InstanceRawcodes instanceRawcodes;
     std::uint64_t modelEpoch = 1, lastPresentationRevision = 0;
     std::uint64_t lastSkinSceneVersion = 0;
     std::uint64_t assetIdentity = 0;
@@ -508,7 +517,7 @@ struct Renderer {
                         }
                         state.skinLayout = roster->layout; state.skinPose = roster->pose; state.poseChanges.reset();
                         state.particleFrame = roster->particleFrame; state.visibility = roster->visibility;
-                        state.instances.reset(); ++state.modelEpoch;
+                        state.instances.reset(); state.instanceRawcodes = roster->rawcodes; ++state.modelEpoch;
                         state.lastSkinSceneVersion = roster->pose->sceneVersion;
                         state.lastPresentationRevision = roster->visibility->status.presentationRevision;
                         state.modelLayers = roster->layers; ++state.layersRevision;
@@ -517,7 +526,7 @@ struct Renderer {
                         next.skinLayout = state.skinLayout; next.skinPose = state.skinPose;
                         next.models = state.models; next.particles = state.particles; next.assetIdentity = state.assetIdentity;
                         next.particleFrame = state.particleFrame; next.visibility = state.visibility;
-                        next.instances.reset(); next.modelEpoch = state.modelEpoch;
+                        next.instances.reset(); next.instanceRawcodes = state.instanceRawcodes; next.modelEpoch = state.modelEpoch;
                         next.modelLayers = state.modelLayers; next.layersRevision = state.layersRevision;
                         models = attemptedModels = next.models; particles = attemptedParticles = next.particles;
                         attemptedPose = next.skinPose; attemptedParticleFrame = next.particleFrame;
@@ -535,8 +544,10 @@ struct Renderer {
                 const bool deferCapture = kDeferredCapture && capture && next.captureDeferred;
                 float viewProjection[16]{};
                 RenderScene::DrawTimings drawTimings;
-                if (SUCCEEDED(hr))
+                if (SUCCEEDED(hr)) {
+                    scene.SetProjection(next.projection);
                     hr = DrawScene(scene, next.camera, capture ? &captured : nullptr, closing, viewProjection, &drawTimings, deferCapture);
+                }
                 if (FAILED(hr)) { failure = hr; ReportFailure(hr, next.capture, SceneFailureReason(scene)); continue; }
                 {
                     std::lock_guard lock(mutex);
@@ -694,6 +705,39 @@ std::int32_t WAR3_RENDER_CALL SetCamera(War3RendererHandle renderer, const War3R
         !std::isfinite(camera->distance) || camera->distance < 16 || camera->distance > 400000 ||
         camera->pitchRadians < 0.05f || camera->pitchRadians > 1.5f) return kInvalid;
     return Update(renderer, [camera](auto& state) { state.camera = *camera; ++state.viewEpoch; });
+}
+// mode=DEFAULT 回到旧投影；PERSPECTIVE 的参数范围见 RenderPluginViewportLighting.h。无效输入保留旧投影。
+std::int32_t WAR3_RENDER_CALL SetCameraProjection(War3RendererHandle renderer,
+    const War3RenderCameraProjectionV2* projection) noexcept {
+    if (!projection || projection->structSize != sizeof(*projection)) return kInvalid;
+    auto value = *projection;
+    if (value.mode == WAR3_RENDER_PROJECTION_DEFAULT) {
+        value = {sizeof(value), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0};
+    } else if (value.mode != WAR3_RENDER_PROJECTION_PERSPECTIVE
+        || !std::isfinite(value.verticalFovRadians) || !std::isfinite(value.aspect)
+        || !std::isfinite(value.nearZ) || !std::isfinite(value.farZ)
+        || !(value.verticalFovRadians > 0 && value.verticalFovRadians < 3.14159265f)
+        || !(value.aspect == 0 || (value.aspect >= 0.1f && value.aspect <= 10.0f))
+        || !(value.nearZ > 0 && value.nearZ < value.farZ && value.farZ <= 1.0e7f)) return kInvalid;
+    return Update(renderer, [value](auto& state) { state.projection = value; ++state.viewEpoch; });
+}
+std::int32_t WAR3_RENDER_CALL GetViewportLightingCapabilities(War3RendererHandle renderer, std::uint32_t* flags) noexcept {
+    if (!renderer || !flags) return kInvalid;
+    *flags = WAR3_RENDER_VIEWPORT_CAP_PROJECTION | WAR3_RENDER_VIEWPORT_CAP_INSTANCE_ATTRIBUTES
+        | (kTerrainGridUnlit ? WAR3_RENDER_VIEWPORT_CAP_TERRAIN_GRID_UNLIT : 0u);
+    return 0;
+}
+// 实例属性深拷贝：count 条、reserved 为 0；count 为 0 时允许空指针。失败返回 false。
+bool CopyInstanceAttributes(const War3RenderInstanceAttributeV2* attributes, std::uint32_t count, InstanceRawcodes& output) {
+    if (count && !attributes) return false;
+    auto rawcodes = std::make_shared<std::vector<std::uint32_t>>();
+    rawcodes->reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        if (attributes[index].reserved) return false;
+        rawcodes->push_back(attributes[index].rawcode);
+    }
+    output = std::move(rawcodes);
+    return true;
 }
 std::int32_t UpdateScene(War3RendererHandle handle, std::shared_ptr<const Mesh> mesh) noexcept {
     return Update(handle, [handle, mesh = std::move(mesh)](auto& state) {
@@ -1023,7 +1067,8 @@ std::int32_t WAR3_RENDER_CALL SubmitTerrainGridFrame(War3RendererHandle renderer
     if (!borrowed || borrowed->structSize != sizeof(*borrowed)) return kInvalid;
     const auto input = *borrowed; // 先冻结计数及指针；借入正文仍只在本次调用内消费。
     const auto& ground = input.groundScene;
-    if (input.gridFormat != WAR3_RENDER_TERRAIN_GRID_FETCH_V1 || ground.structSize != sizeof(ground)
+    const bool unlit = input.gridFormat == WAR3_RENDER_TERRAIN_GRID_FETCH_UNLIT_V2;
+    if ((input.gridFormat != WAR3_RENDER_TERRAIN_GRID_FETCH_V1 && !(unlit && kTerrainGridUnlit)) || ground.structSize != sizeof(ground)
         || ground.textureCount > kMaxTerrainTextures || ground.vertexCount > kMaxTerrainVertices
         || ground.indexCount > kMaxTerrainIndices || ground.batchCount > kMaxTerrainBatches
         || input.baseQuadCount > WAR3_RENDER_TERRAIN_GRID_MAX_SOURCE_TILES
@@ -1049,7 +1094,7 @@ std::int32_t WAR3_RENDER_CALL SubmitTerrainGridFrame(War3RendererHandle renderer
             || ground.vertexCount || ground.indexCount || ground.batchCount || ground.textureCount || input.baseBatchCount
             || input.blightBatchCount) return kInvalid;
         try {
-            auto mesh = std::make_shared<Mesh>(); mesh->terrain = true; mesh->terrainGrid = true;
+            auto mesh = std::make_shared<Mesh>(); mesh->terrain = true; mesh->terrainGrid = true; mesh->unlitGrid = unlit;
             mesh->revision = ground.documentRevision;
             return UpdateScene(renderer, std::move(mesh));
         } catch (...) { return static_cast<std::int32_t>(E_OUTOFMEMORY); }
@@ -1108,7 +1153,7 @@ std::int32_t WAR3_RENDER_CALL SubmitTerrainGridFrame(War3RendererHandle renderer
         // 几何、全部像素和owned mip描述符的分配前门；最终actual门沿同一账目。
         if (geometryBytes + fixedAndScratch + uploadMetadata + rgba + descriptors + ownedTextureMetadata > kMaxTerrainBytes)
             return kInvalid;
-        auto mesh = std::make_shared<Mesh>(); mesh->terrain = true; mesh->terrainGrid = true;
+        auto mesh = std::make_shared<Mesh>(); mesh->terrain = true; mesh->terrainGrid = true; mesh->unlitGrid = unlit;
         mesh->revision = ground.documentRevision; mesh->gridWidth = input.width; mesh->gridHeight = input.height;
         mesh->gridGroundTextureCount = ground.textureCount;
         const auto copy = [](auto& output, const auto* source, std::uint32_t count) {
@@ -1247,7 +1292,8 @@ bool ValidateUnmaskedMaterialWork(const ModelScene& models, const SkinPose* pose
 }
 std::int32_t PublishModels(Renderer& renderer, std::shared_ptr<const ModelScene> models,
     std::shared_ptr<const SkinPose> pose, std::shared_ptr<const ParticleSceneData> particles,
-    std::shared_ptr<const ParticleFrameData> frame, const War3RenderEditorVisibilityUpdateV2* input) {
+    std::shared_ptr<const ParticleFrameData> frame, const War3RenderEditorVisibilityUpdateV2* input,
+    InstanceRawcodes rawcodes = {}) {
     const auto emptyLayers = std::make_shared<ModelSceneLayers>();
     FrameState frozen;
     {
@@ -1283,6 +1329,7 @@ std::int32_t PublishModels(Renderer& renderer, std::shared_ptr<const ModelScene>
         renderer.state.assetIdentity = renderer.state.skinPose ? renderer.state.skinPose->sceneVersion : 0;
         renderer.state.particles = std::move(particles); renderer.state.particleFrame = std::move(frame);
         renderer.state.instances.reset(); renderer.state.visibility = std::move(visibility);
+        renderer.state.instanceRawcodes = std::move(rawcodes);
         if (renderer.state.skinPose) renderer.state.lastSkinSceneVersion = renderer.state.skinPose->sceneVersion;
         ++renderer.state.modelEpoch;
         // 附加层只对建立时的主槽有效。正式替换主模型后不能复活旧来源的预览。
@@ -1295,7 +1342,7 @@ std::int32_t PublishModels(Renderer& renderer, std::shared_ptr<const ModelScene>
     return 0;
 }
 std::int32_t SubmitModelsImpl(War3RendererHandle renderer, const War3RenderModelSceneV2* input,
-    const War3RenderEditorVisibilityUpdateV2* visibility) noexcept {
+    const War3RenderEditorVisibilityUpdateV2* visibility, InstanceRawcodes rawcodes = {}) noexcept {
     if (!renderer || !input) return kInvalid;
     try {
         War3Map::Render::StaticSamplerSceneView samplerView;
@@ -1309,20 +1356,20 @@ std::int32_t SubmitModelsImpl(War3RendererHandle renderer, const War3RenderModel
         std::uint64_t payloadBytes = 0;
         if (!War3Map::Render::CopyStaticModelInput(*input, chains.descriptorBytes, chains.pixelBytes, *scene, payloadBytes)) return kInvalid;
         scene->textures = CopyTextureChains(chains);
-        return PublishModels(*static_cast<Renderer*>(renderer), std::move(scene), {}, {}, {}, visibility);
+        return PublishModels(*static_cast<Renderer*>(renderer), std::move(scene), {}, {}, {}, visibility, std::move(rawcodes));
     } catch (...) { return static_cast<std::int32_t>(E_OUTOFMEMORY); }
 }
 std::int32_t WAR3_RENDER_CALL SubmitModels(War3RendererHandle renderer, const War3RenderModelSceneV2* input) noexcept {
     return SubmitModelsImpl(renderer, input, nullptr);
 }
 std::int32_t SubmitSkinnedModelsImpl(War3RendererHandle handle, const War3RenderSkinnedModelSceneV2* input,
-    const War3RenderEditorVisibilityUpdateV2* visibility) noexcept {
+    const War3RenderEditorVisibilityUpdateV2* visibility, InstanceRawcodes rawcodes = {}) noexcept {
     if (!handle || !input) return kInvalid;
     try {
         auto scene = std::make_shared<ModelScene>();
         if (!CopySkinnedScene(*input, *scene)) return kInvalid;
         const auto pose = scene->initialSkin;
-        return PublishModels(*static_cast<Renderer*>(handle), std::move(scene), pose, {}, {}, visibility);
+        return PublishModels(*static_cast<Renderer*>(handle), std::move(scene), pose, {}, {}, visibility, std::move(rawcodes));
     } catch (...) { return static_cast<std::int32_t>(E_OUTOFMEMORY); }
 }
 std::int32_t WAR3_RENDER_CALL SubmitSkinnedModels(War3RendererHandle handle, const War3RenderSkinnedModelSceneV2* input) noexcept {
@@ -1535,11 +1582,24 @@ std::int32_t WAR3_RENDER_CALL GetStaticModelSamplerCapabilities(War3RendererHand
 }
 std::int32_t WAR3_RENDER_CALL SubmitEditorModelScene(War3RendererHandle handle,
     const War3RenderEditorModelSceneV2* input) noexcept {
-    if (!input || input->structSize != sizeof(*input) || input->reserved || !input->visibility
+    // 带实例属性的扩展结构按大小识别（见 RenderPluginViewportLighting.h）。
+    const bool attributed = input && input->structSize == sizeof(War3RenderEditorModelSceneAttributesV2);
+    if (!input || (input->structSize != sizeof(*input) && !attributed) || input->reserved || !input->visibility
         || (static_cast<unsigned>(input->staticModels != nullptr) + static_cast<unsigned>(input->models != nullptr)
             + static_cast<unsigned>(input->particles != nullptr)) != 1) return kInvalid;
-    if (input->staticModels) return SubmitModelsImpl(handle, input->staticModels, input->visibility);
-    if (input->models) return SubmitSkinnedModelsImpl(handle, input->models, input->visibility);
+    InstanceRawcodes rawcodes;
+    if (attributed) {
+        const auto* attributes = reinterpret_cast<const War3RenderEditorModelSceneAttributesV2*>(input)->attributes;
+        if (input->particles) { if (attributes) return kInvalid; }
+        else {
+            if (input->models && !input->models->initialPose) return kInvalid;
+            const auto count = input->staticModels ? input->staticModels->instanceCount : input->models->initialPose->instanceCount;
+            try { if (!CopyInstanceAttributes(attributes, count, rawcodes)) return kInvalid; }
+            catch (...) { return static_cast<std::int32_t>(E_OUTOFMEMORY); }
+        }
+    }
+    if (input->staticModels) return SubmitModelsImpl(handle, input->staticModels, input->visibility, std::move(rawcodes));
+    if (input->models) return SubmitSkinnedModelsImpl(handle, input->models, input->visibility, std::move(rawcodes));
     return SubmitParticleModelsImpl(handle, input->particles, input->visibility);
 }
 std::int32_t WAR3_RENDER_CALL UpdateParticleFrame(War3RendererHandle handle, const War3RenderParticleUpdateV2* input) noexcept {
@@ -1807,14 +1867,22 @@ std::int32_t PrepareEditorUpdate(War3RendererHandle handle, const War3RenderEdit
 }
 std::int32_t WAR3_RENDER_CALL SubmitEditorInstanceRoster(War3RendererHandle handle,
     const War3RenderEditorInstanceRosterV2* input, std::uint64_t* outputTicket) noexcept {
+    // 三种结构按 flags 与大小一一对应：旧 base、资产追加、带实例属性（可同时追加资产，assets 同偏移）。
+    const bool append = input && (input->flags & WAR3_RENDER_ROSTER_APPEND_ASSETS) != 0;
+    const bool attributed = input && (input->flags & WAR3_RENDER_ROSTER_INSTANCE_ATTRIBUTES) != 0;
     if (!handle || !input || !outputTicket
-        || (input->structSize != sizeof(*input) && input->structSize != sizeof(War3RenderEditorAssetRosterV2))
-        || (input->flags != 0 && input->flags != WAR3_RENDER_ROSTER_APPEND_ASSETS)
-        || (input->flags == WAR3_RENDER_ROSTER_APPEND_ASSETS) != (input->structSize == sizeof(War3RenderEditorAssetRosterV2))
+        || (input->flags & ~(WAR3_RENDER_ROSTER_APPEND_ASSETS | WAR3_RENDER_ROSTER_INSTANCE_ATTRIBUTES)) != 0
+        || input->structSize != (attributed ? sizeof(War3RenderEditorRosterAttributesV2)
+            : append ? sizeof(War3RenderEditorAssetRosterV2) : sizeof(*input))
         || input->reserved[0] || input->reserved[1] || !input->candidatePose || !input->visibility
         || input->expected.structSize < sizeof(input->expected) || !input->expectedAssetIdentity) return kInvalid;
-    const auto* assets = input->flags ? reinterpret_cast<const War3RenderEditorAssetRosterV2*>(input)->assets : nullptr;
-    if (input->flags && (!assets || assets->structSize != sizeof(*assets) || assets->reserved)) return kInvalid;
+    const auto* assets = append || attributed ? reinterpret_cast<const War3RenderEditorAssetRosterV2*>(input)->assets : nullptr;
+    if (append ? (!assets || assets->structSize != sizeof(*assets) || assets->reserved) : assets != nullptr) return kInvalid;
+    InstanceRawcodes rawcodes;
+    try {
+        if (attributed && !CopyInstanceAttributes(reinterpret_cast<const War3RenderEditorRosterAttributesV2*>(input)->attributes,
+                input->candidatePose->instanceCount, rawcodes)) return kInvalid;
+    } catch (...) { return static_cast<std::int32_t>(E_OUTOFMEMORY); }
     try {
         auto& renderer = *static_cast<Renderer*>(handle);
         FrameState frozen;
@@ -1853,7 +1921,7 @@ std::int32_t WAR3_RENDER_CALL SubmitEditorInstanceRoster(War3RendererHandle hand
         if (!particleBytes) return kInvalid;
         if (poseBytes + *particleBytes + mask.instanceCount + mask.particleDrawCount > War3Map::Render::kMaxPoseAndParticlePayloadBytes) return kInvalid;
         auto roster = std::make_shared<RosterCandidate>();
-        roster->assetIdentity = frozen.assetIdentity; roster->expected = input->expected;
+        roster->assetIdentity = frozen.assetIdentity; roster->expected = input->expected; roster->rawcodes = std::move(rawcodes);
         roster->candidateAssetIdentity = assets ? frozen.assetIdentity + 1 : frozen.assetIdentity;
         roster->expectedPresentationRevision = input->expectedPresentationRevision;
         roster->expectedLayersRevision = input->expectedLayersRevision;
@@ -2259,7 +2327,8 @@ std::int32_t WAR3_RENDER_CALL GetTerrainGridCaptureFacts(War3RendererHandle hand
         const auto& facts = renderer.capturedGridFacts; const auto& captured = facts.view;
         const auto& state = renderer.state;
         if (renderer.closing || renderer.captureActive || renderer.captureDone != state.capture
-            || !state.mesh->terrainGrid || facts.gridFormat != WAR3_RENDER_TERRAIN_GRID_FETCH_V1
+            || !state.mesh->terrainGrid || facts.gridFormat != (state.mesh->unlitGrid
+                ? WAR3_RENDER_TERRAIN_GRID_FETCH_UNLIT_V2 : WAR3_RENDER_TERRAIN_GRID_FETCH_V1)
             || captured.structSize != sizeof(captured) || captured.width != expected->width || captured.height != expected->height
             || captured.frameCount != expected->frameCount || captured.documentRevision != expected->documentRevision
             || captured.surfaceEpoch != expected->surfaceEpoch || captured.sceneEpoch != expected->sceneEpoch
@@ -2333,7 +2402,8 @@ const War3RenderPluginApiV2 api{sizeof(War3RenderPluginApiV2), WAR3_RENDER_PLUGI
     &SubmitEditorInstanceRoster, &GetEditorInstanceRosterResult, &GetEditorRosterCapabilities, &CancelEditorInstanceRoster,
     &GetModelLayerCapabilities, &GetStaticModelSamplerCapabilities,
     &GetTerrainBlightCapabilities, &SubmitTerrainBlightFrame,
-    &GetTerrainGridCapabilities, &SubmitTerrainGridFrame, &GetTerrainGridCaptureFacts};
+    &GetTerrainGridCapabilities, &SubmitTerrainGridFrame, &GetTerrainGridCaptureFacts,
+    &GetViewportLightingCapabilities, &SetCameraProjection};
 }
 extern "C" WAR3_RENDER_EXPORT const War3RenderPluginApiV2* WAR3_RENDER_CALL
 War3MapEditor_GetRenderPluginApiV2(std::uint32_t version) { return version == WAR3_RENDER_PLUGIN_API_V2 ? &api : nullptr; }

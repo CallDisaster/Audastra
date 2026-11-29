@@ -85,14 +85,46 @@ uint TerrainGridCornerIndex(uint sourceTile, uint corner) {
 float2 TerrainGridCornerUv(float4 rect, uint corner) {
     return float2((corner & 1) == 0 ? rect.x : rect.y, corner < 2 ? rect.w : rect.z);
 }
-TerrainOutput VSTerrainGrid(uint vertexId : SV_VertexID) {
+TerrainInput TerrainGridBaseInput(uint vertexId, out uint index) {
     uint corner = vertexId % 4;
     TerrainGridBaseQuad quad = terrainBaseQuads[vertexId / 4];
-    TerrainGridGround ground = terrainGroundGrid[TerrainGridCornerIndex(quad.sourceTile, corner)];
+    index = TerrainGridCornerIndex(quad.sourceTile, corner);
+    TerrainGridGround ground = terrainGroundGrid[index];
     TerrainInput input;
     input.position = float3(ground.x, ground.y, ground.groundZ);
     input.color = terrainUvOverride < -0.5 ? ground.fallbackColor : ground.textureColor;
     input.uv = TerrainGridCornerUv(float4(quad.left, quad.right, quad.top, quad.bottom), corner);
+    return input;
+}
+TerrainOutput VSTerrainGrid(uint vertexId : SV_VertexID) {
+    uint index;
+    return VSTerrain(TerrainGridBaseInput(vertexId, index), vertexId);
+}
+// 格式 2（不含烘焙光照，只有 Vulkan 编译）：法线与宿主烘焙 shade 同一规则——groundZ 中心差分、间距 128、
+// 边缘退为单侧差分；用场景环境的光向/直射光/环境光逐顶点打光（Gouraud），颜色乘 shade 后插值，像素里再乘贴图。
+float3 TerrainGridShade(uint index) {
+    uint x = index % terrainGridWidth, y = index / terrainGridWidth;
+    uint west = x > 0 ? x - 1 : x, east = x + 1 < terrainGridWidth ? x + 1 : x;
+    uint south = y > 0 ? y - 1 : y, north = y + 1 < terrainGridHeight ? y + 1 : y;
+    float slopeX = (terrainGroundGrid[y * terrainGridWidth + east].groundZ - terrainGroundGrid[y * terrainGridWidth + west].groundZ)
+        / (float(east - west) * 128.0);
+    float slopeY = (terrainGroundGrid[north * terrainGridWidth + x].groundZ - terrainGroundGrid[south * terrainGridWidth + x].groundZ)
+        / (float(north - south) * 128.0);
+    float3 normal = normalize(float3(-slopeX, -slopeY, 1.0));
+    return saturate(modelAmbient + modelDiffuse * max(dot(normal, modelTowardLight), 0.0));
+}
+TerrainOutput VSTerrainGridUnlit(uint vertexId : SV_VertexID) {
+    uint index;
+    TerrainInput input = TerrainGridBaseInput(vertexId, index);
+    input.color *= TerrainGridShade(index);
+    return VSTerrain(input, vertexId);
+}
+// 格式 2 的过渡层：32 字节顶点落在 grid 角点上，按 XY 找回角点取同一 shade。
+TerrainOutput VSTerrainUnlit(TerrainInput input, uint vertexId : SV_VertexID) {
+    float2 cell = round((input.position.xy - float2(terrainGroundGrid[0].x, terrainGroundGrid[0].y)) / 128.0);
+    uint x = (uint)clamp(cell.x, 0.0, float(terrainGridWidth - 1));
+    uint y = (uint)clamp(cell.y, 0.0, float(terrainGridHeight - 1));
+    input.color *= TerrainGridShade(y * terrainGridWidth + x);
     return VSTerrain(input, vertexId);
 }
 TerrainOutput VSTerrainGridWater(uint vertexId : SV_VertexID) {

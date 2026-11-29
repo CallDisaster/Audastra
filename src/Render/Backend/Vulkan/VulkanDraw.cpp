@@ -115,7 +115,7 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
     WAR3_VK_TRY(vk_.vkBeginCommandBuffer(commands, &begin));
 
     // 相机矩阵与 D3D11 后端逐位相同（同一份 ComputeSceneCamera）。
-    const auto cameraMatrices = ComputeSceneCamera(camera, width_, height_);
+    const auto cameraMatrices = ComputeSceneCamera(camera, width_, height_, &projection_);
     std::memcpy(viewProjection, &cameraMatrices.scene, sizeof(cameraMatrices.scene));
     std::copy(std::begin(cameraMatrices.eye), std::end(cameraMatrices.eye), cameraEye_);
     frame.uniformOffset = 0;

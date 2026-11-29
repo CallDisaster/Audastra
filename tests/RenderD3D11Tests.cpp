@@ -6,6 +6,7 @@
 #include "War3MapCore/RenderPluginMaterialAlpha.h"
 #include "War3MapCore/RenderPluginTerrainBlight.h"
 #include "War3MapCore/RenderPluginTerrainGrid.h"
+#include "War3MapCore/RenderPluginViewportLighting.h"
 #include "War3MapCore/Render/ModelSceneLayerRenderer.h"
 #include "War3MapCore/Render/BuildingSplatPreview.h"
 #include "War3MapCore/Render/WorldModelScene.h"
@@ -1648,8 +1649,23 @@ void TestMaterialLayerAlphas(const War3RenderPluginApiV2* api, const War3RenderC
     War3RenderEditorAssetRosterV2 append{}; append.base = request; append.base.structSize = sizeof(append);
     append.base.flags = WAR3_RENDER_ROSTER_APPEND_ASSETS; append.base.expected = base.target;
     append.base.expectedPresentationRevision = base.presentationRevision; append.base.expectedLayersRevision = base.layersRevision; append.assets = &suffix;
-    Require(api->submitEditorInstanceRoster(renderer.handle,&append.base,&ticket) == 0
-        && WaitInstanceRoster(renderer,ticket).state == WAR3_RENDER_ROSTER_COMPLETED,"material asset append rejected");
+    // 带实例属性的追加（assets 与追加结构同偏移）：缺属性、reserved 非零、大小不符、无追加却带资产都整次拒绝，不入队。
+    std::vector<War3RenderInstanceAttributeV2> rawcodes(21,{0x68666F6Fu,0}); rawcodes[20] = {0x6E30304Bu,0};
+    War3RenderEditorRosterAttributesV2 tagged{append.base,&suffix,rawcodes.data()};
+    tagged.base.structSize = sizeof(tagged);
+    tagged.base.flags = WAR3_RENDER_ROSTER_APPEND_ASSETS | WAR3_RENDER_ROSTER_INSTANCE_ATTRIBUTES;
+    const auto refuse = [&](const char* message) {
+        Require(api->submitEditorInstanceRoster(renderer.handle,&tagged.base,&ticket) != 0,message);
+    };
+    tagged.attributes = nullptr; refuse("attributed roster without attributes accepted"); tagged.attributes = rawcodes.data();
+    rawcodes[3].reserved = 1; refuse("attribute reserved accepted"); rawcodes[3].reserved = 0;
+    tagged.base.structSize = sizeof(append); refuse("attributed roster with the append size accepted");
+    tagged.base.structSize = sizeof(tagged);
+    tagged.base.flags = WAR3_RENDER_ROSTER_INSTANCE_ATTRIBUTES; refuse("attributed roster with assets but no append accepted");
+    tagged.base.flags |= WAR3_RENDER_ROSTER_APPEND_ASSETS;
+    Require(api->submitEditorInstanceRoster(renderer.handle,&tagged.base,&ticket) == 0
+        && WaitInstanceRoster(renderer,ticket).state == WAR3_RENDER_ROSTER_COMPLETED,"material attributed asset append rejected");
+    rawcodes.assign(21,{0xFFFFFFFFu,0}); // 输入期后由插件持有副本
     staticUploads = 2; const auto appended = capture(3,1);
     RequireWorldColor(appended,receipt.frame.view,-500,0,{191,0,64},2);
     RequireWorldColor(appended,receipt.frame.view,500,600,{0,0,255},2);
@@ -2278,6 +2294,7 @@ void TestEditorVisibility(const War3RenderPluginApiV2* api, const War3RenderCrea
 }
 
 #include "RenderTerrainGridChecks.h"
+#include "RenderViewportLightingChecks.h"
 #include "RenderD3D11TerrainTransitionTests.h"
 
 int wmain(int argc, wchar_t** argv) {
@@ -2429,6 +2446,7 @@ int wmain(int argc, wchar_t** argv) {
         TestParticleUnfoggedMaterials(api, info);
         TestOwnedStaticHelper(api, info);
         TestEditorVisibility(api, info);
+        TestInstanceAttributes(api, info);
         if (!testedVulkan) TestParticleFaults(dll.parent_path(), module, info);
         TestInstanceRoster(api, info);
         if (!testedVulkan) TestInstanceRosterFaults(dll.parent_path(), info);
@@ -2483,6 +2501,7 @@ int wmain(int argc, wchar_t** argv) {
             TestTerrainZeroAlphaContribution(renderer);
             TestModels(renderer);
             TestEnvironment(renderer);
+            TestViewportLighting(renderer);
         }
         // 真正的 HWND 路径：创建后立即关闭及 resize/detach 请求竞争。
         // CTest 的超时门禁捕获 UI join 与 DXGI SendMessage 的互等；窗口始终隐藏。

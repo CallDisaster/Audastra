@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "0.1.25",
+  "version": "0.1.26",
   "repository": "https://github.com/CallDisaster/Audastra-RenderCore.git",
-  "commit": "8f8cdc37373c4404377583d1c1bbf1deaa2cab33",
+  "commit": "5eaf8f95e74085364dc0773bc6adec6f396d46ce",
   "files": [
     {
       "path": ".gitattributes",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CMakeLists.txt",
-      "sha256": "d86a485319f495854fd50b804cec8dd137637122581967dbc12b3f2aa3e72cf8"
+      "sha256": "794c1921e56a40d57ebd3b790ddd499bed0ad798fc654b0a447919cdc1fbd6b9"
     },
     {
       "path": "COPYRIGHT.md",
@@ -26,7 +26,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "bc1eb7ff19998932b1fc144c5249aadf117b5d161682f8c2a6572f846e9a3b8a"
+      "sha256": "d2edc292c9b6725e7bd53e5cbf13ad46fbc79b717d0fcf7297c6ced5a4fb1324"
     },
     {
       "path": "docs/DRAW_ASSET_VIEW.md",
@@ -142,11 +142,15 @@
     },
     {
       "path": "include/War3MapCore/RenderPluginTerrainGrid.h",
-      "sha256": "b7a00c821898f4a9442b13eb02750e169f66da7cc5f847553584993a608f8208"
+      "sha256": "205d6ae0cfdf9a6451c998e2ba0c692b14862d590b923f6f75b3b8c9ae0a4b36"
     },
     {
       "path": "include/War3MapCore/RenderPluginV2.h",
-      "sha256": "b42db8a5aef337c8ec13fc731c64e45af8341111adf6359e99348960a3312b00"
+      "sha256": "dedd601c735b429f7200954f8607d8a5a11dfc81ea272a5a5f53c3196f8c6e8a"
+    },
+    {
+      "path": "include/War3MapCore/RenderPluginViewportLighting.h",
+      "sha256": "069ed8c0940a19cf898097f303545bceab959ad1bb7e31e46067ab242e16baf1"
     },
     {
       "path": "include/War3RenderCore/CompiledModel.h",
@@ -235,6 +239,10 @@
     {
       "path": "include/War3RenderCore/Legacy/RenderPluginV2.h",
       "sha256": "455de569f4c1026ec801feb6c9a3bd248d69a92d0eff0e247071eb1635ab9fc0"
+    },
+    {
+      "path": "include/War3RenderCore/Legacy/RenderPluginViewportLighting.h",
+      "sha256": "cdb421be618f008a7183cb45239947c68449786b0bcee9c2130560802bb7f7dd"
     },
     {
       "path": "include/War3RenderCore/Legacy/ScanDetail.h",
@@ -454,7 +462,7 @@
     },
     {
       "path": "src/RenderCore/TestTargets.cmake",
-      "sha256": "dc017cddfbe12b1ce6a2a92c730e6de64f1f906995064dcde8d4d9805c504fcb"
+      "sha256": "751d14b884fea8f1bb9d7bbd331ef7f80938fd23c8a4337d0ffd975c1e79a95d"
     },
     {
       "path": "tests/ExternalFrameTests.cpp",
@@ -610,7 +618,11 @@
     },
     {
       "path": "tests/TerrainGridContractTests.cpp",
-      "sha256": "a43d56306232a1b7f3cb32501305efd871414721c98f9448d5aa64481b2aade8"
+      "sha256": "74459da8f284bf9ba88cdedc2e21d61d6ef529fd1084003bfeb398db7e811e6e"
+    },
+    {
+      "path": "tests/ViewportLightingContractTests.cpp",
+      "sha256": "6572c3bd863cfb49fa850035403eb77eb87ceedb68dedb20f5abd2e9deadd1aa"
     },
     {
       "path": "tools/FootmanGolden.cpp",

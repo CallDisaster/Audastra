@@ -73,6 +73,8 @@ public:
     HRESULT SetEnvironment(const Environment& environment);
     HRESULT SetModelInstances(const std::vector<War3RenderModelInstanceV2>& instances);
     HRESULT SetOverlay(const std::vector<War3RenderVertexV2>& vertices);
+    // setCameraProjection 的投影（见 RenderPluginViewportLighting.h），渲染线程在每次 Draw 前设置。
+    void SetProjection(const War3RenderCameraProjectionV2& projection) noexcept { projection_ = projection; }
     // deferCapture：capture 非空时只把本帧拷进推迟读回缓冲即返回（capture 置空），像素随后由 TryCollectCapture 取回。
     // 挂窗口时返回值同 D3D11 的 Present：窗口最小化等无可见区域时为 DXGI_STATUS_OCCLUDED（成功码），设备丢失为
     // DXGI_ERROR_DEVICE_REMOVED。
@@ -127,9 +129,11 @@ private:
         std::vector<War3RenderTerrainBatchV2> baseBatches;
         UINT waterIndexCount = 0, groundTextureCount = 0;
         bool enabled = false;
+        bool unlit = false; // 格式 2：base/blight/过渡层在顶点着色器里按环境光照打光
     };
     // 一组固定管线状态；对应 D3D11 的着色器、输入布局、混合与深度状态组合。
-    enum class Vs : std::uint8_t { Main, Terrain, TerrainGrid, TerrainGridWater, Model, Skin, Particle };
+    enum class Vs : std::uint8_t { Main, Terrain, TerrainGrid, TerrainGridWater, Model, Skin, Particle,
+        TerrainGridUnlit, TerrainUnlit };
     enum class Ps : std::uint8_t { Main, Terrain, Model, Particle };
     enum class Depth : std::uint8_t { DefaultLess, LessEqualWrite, LessEqualRead, Off };
     struct PipelineKey {
@@ -243,7 +247,7 @@ private:
     VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout modelSetLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout modelPipelineLayout_ = VK_NULL_HANDLE;
-    std::array<VkShaderModule, 11> shaders_{};
+    std::array<VkShaderModule, 13> shaders_{};
     std::map<std::uint32_t, VkPipeline> pipelines_;
     VkSampler terrainSampler_ = VK_NULL_HANDLE, shadowSampler_ = VK_NULL_HANDLE, particleSampler_ = VK_NULL_HANDLE;
     std::array<VkSampler, 4> modelSamplers_{};
@@ -264,6 +268,7 @@ private:
     DeferredCapture deferred_;
     std::uint64_t submitSerial_ = 0;
     float cameraEye_[3]{}; // 本帧镜头位置（世界坐标），表面材质的视线方向用
+    War3RenderCameraProjectionV2 projection_{sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0};
 
     Buffer grid_;
     UINT gridCount_ = 0;

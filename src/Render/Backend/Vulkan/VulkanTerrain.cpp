@@ -131,9 +131,10 @@ HRESULT VulkanScene::SetMesh(const Mesh& mesh) try {
     if (SUCCEEDED(hr) && mesh.terrainGrid) {
         auto& grid = pending.grid;
         grid.enabled = true;
+        grid.unlit = mesh.unlitGrid;
         grid.baseBatches = mesh.baseBatches;
         gridFacts.structSize = sizeof(gridFacts);
-        gridFacts.gridFormat = WAR3_RENDER_TERRAIN_GRID_FETCH_V1;
+        gridFacts.gridFormat = mesh.unlitGrid ? WAR3_RENDER_TERRAIN_GRID_FETCH_UNLIT_V2 : WAR3_RENDER_TERRAIN_GRID_FETCH_V1;
         grid.groundTextureCount = mesh.gridGroundTextureCount;
         grid.waterIndexCount = static_cast<UINT>(mesh.gridWaterIndices.size());
         gridParameters.width = mesh.gridWidth; gridParameters.height = mesh.gridHeight;
@@ -234,13 +235,16 @@ void VulkanScene::DrawTerrainBatches(Frame& frame, VkCommandBuffer commands, boo
                 textureParameters.uvOverride = 1;
             }
         }
-        const auto pipeline = Pipeline({Vs::Terrain, textured ? Ps::Terrain : Ps::Main, false, textured,
+        // grid 格式 2 的过渡层按角点取 grid 法线打光，需要 grid 与其常量。
+        const bool unlit = terrainGridGpu_.enabled && terrainGridGpu_.unlit;
+        const auto pipeline = Pipeline({unlit ? Vs::TerrainUnlit : Vs::Terrain, textured ? Ps::Terrain : Ps::Main, false, textured,
             translucent ? Depth::LessEqualRead : Depth::LessEqualWrite});
         if (!pipeline) continue;
         vk_.vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         Bindings bindings;
         bindings.textureParameters = &textureParameters;
         bindings.terrainTexture = textured ? &textures_[slot] : nullptr;
+        if (unlit) { bindings.ground = &terrainGridGpu_.ground; bindings.gridConstants = &terrainGridGpu_.constants; }
         PushBindings(frame, commands, bindings);
         vk_.vkCmdDrawIndexed(commands, batch.indexCount, 1, batch.firstIndex, 0, 0);
     }
@@ -263,7 +267,8 @@ void VulkanScene::DrawTerrainGrid(Frame& frame, VkCommandBuffer commands, bool t
                 parameters.uvOverride = 1;
             }
         } else parameters.uvOverride = -1; // base VS 用 CPU 最终 fallback 颜色
-        const auto pipeline = Pipeline({water ? Vs::TerrainGridWater : Vs::TerrainGrid, textured ? Ps::Terrain : Ps::Main,
+        const auto pipeline = Pipeline({water ? Vs::TerrainGridWater : grid.unlit ? Vs::TerrainGridUnlit : Vs::TerrainGrid,
+            textured ? Ps::Terrain : Ps::Main,
             false, textured, water ? Depth::LessEqualRead : Depth::LessEqualWrite});
         if (!pipeline) return;
         vk_.vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);

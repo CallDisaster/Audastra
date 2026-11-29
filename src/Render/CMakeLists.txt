@@ -195,7 +195,7 @@ if(Vulkan_FOUND AND WAR3MAPEDITOR_DXC_EXECUTABLE)
         -fvk-b-shift 0 0 -fvk-t-shift 16 0 -fvk-s-shift 32 0 -fvk-u-shift 48 0 -O3 -WX)
     set(_spv_headers)
     foreach(_spv_entry IN ITEMS VSMain PSMain VSTerrain VSTerrainGrid VSTerrainGridWater PSTerrain
-            VSModel PSModel VSSkinnedModel VSParticle PSParticle)
+            VSModel PSModel VSSkinnedModel VSParticle PSParticle VSTerrainGridUnlit VSTerrainUnlit)
         set(_spv_source Shaders/Scene.hlsl)
         if(_spv_entry STREQUAL "VSSkinnedModel")
             set(_spv_source Shaders/SkinModel.hlsl)

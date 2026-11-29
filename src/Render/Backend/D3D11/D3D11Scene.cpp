@@ -785,7 +785,7 @@ HRESULT D3D11Scene::Draw(const War3RenderCameraV2& camera, std::vector<std::uint
         context_->Begin(gpu->disjoint.Get());
         context_->End(gpu->begin.Get());
     }
-    const auto cameraMatrices = ComputeSceneCamera(camera, width_, height_);
+    const auto cameraMatrices = ComputeSceneCamera(camera, width_, height_, &projection_);
     const auto& matrix = cameraMatrices.scene;
     const bool sky = HasSkyLayer();
     // 天空层以镜头为原点：同一朝向和投影，去掉平移。

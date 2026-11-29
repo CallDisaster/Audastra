@@ -22,6 +22,8 @@
 #include "SpvVSSkinnedModel.h"
 #include "SpvVSParticle.h"
 #include "SpvPSParticle.h"
+#include "SpvVSTerrainGridUnlit.h"
+#include "SpvVSTerrainUnlit.h"
 
 namespace War3Map::Render {
 namespace {
@@ -32,7 +34,8 @@ using Vk::kFenceWait;
 using Vk::ImageBarrier;
 constexpr VkDeviceSize kUniformRing = 4ull * 1024 * 1024;
 // 着色器模块顺序与 VulkanScene::Vs / Ps 枚举对应。
-enum ShaderIndex : std::size_t { kVSMain, kPSMain, kVSTerrain, kVSTerrainGrid, kVSTerrainGridWater, kPSTerrain, kVSModel, kPSModel, kVSSkinnedModel, kVSParticle, kPSParticle };
+enum ShaderIndex : std::size_t { kVSMain, kPSMain, kVSTerrain, kVSTerrainGrid, kVSTerrainGridWater, kPSTerrain, kVSModel, kPSModel,
+    kVSSkinnedModel, kVSParticle, kPSParticle, kVSTerrainGridUnlit, kVSTerrainUnlit };
 // 绑定号 = HLSL 寄存器号 + DXC 偏移（b+0、t+16、s+32），见 CMakeLists 的 SPIR-V 规则。
 constexpr std::uint32_t kCamera = 0, kTerrainTexture = 1, kEnvironment = 3, kGridParameters = 5;
 constexpr std::uint32_t kTerrainImage = 16, kShadowImage = 17, kGroundGrid = 24, kBaseQuads = 25, kWaterGrid = 26,
@@ -315,7 +318,7 @@ HRESULT VulkanScene::CreateSharedObjects() {
     pipelineLayout.pSetLayouts = &modelSetLayout_;
     WAR3_VK_TRY(vk_.vkCreatePipelineLayout(device_, &pipelineLayout, nullptr, &modelPipelineLayout_));
 
-    const std::array<std::pair<const unsigned char*, std::size_t>, 11> sources{{
+    const std::array<std::pair<const unsigned char*, std::size_t>, 13> sources{{
         {kSpvVSMain, sizeof(kSpvVSMain)}, {kSpvPSMain, sizeof(kSpvPSMain)}, {kSpvVSTerrain, sizeof(kSpvVSTerrain)},
         {kSpvVSTerrainGrid, sizeof(kSpvVSTerrainGrid)}, {kSpvVSTerrainGridWater, sizeof(kSpvVSTerrainGridWater)},
         {kSpvPSTerrain, sizeof(kSpvPSTerrain)},
@@ -323,7 +326,9 @@ HRESULT VulkanScene::CreateSharedObjects() {
         {kSpvPSModel, sizeof(kSpvPSModel)},
         {kSpvVSSkinnedModel, sizeof(kSpvVSSkinnedModel)},
         {kSpvVSParticle, sizeof(kSpvVSParticle)},
-        {kSpvPSParticle, sizeof(kSpvPSParticle)}}};
+        {kSpvPSParticle, sizeof(kSpvPSParticle)},
+        {kSpvVSTerrainGridUnlit, sizeof(kSpvVSTerrainGridUnlit)},
+        {kSpvVSTerrainUnlit, sizeof(kSpvVSTerrainUnlit)}}};
     for (std::size_t index = 0; index < sources.size(); ++index) {
         const auto words = Words(sources[index].first, sources[index].second);
         VkShaderModuleCreateInfo module{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -716,7 +721,7 @@ VkPipeline VulkanScene::Pipeline(const PipelineKey& key) {
         attributes[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
         attributes[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12};
         input.vertexAttributeDescriptionCount = 2;
-    } else if (key.vs == Vs::Terrain) {
+    } else if (key.vs == Vs::Terrain || key.vs == Vs::TerrainUnlit) {
         binding.stride = sizeof(War3RenderTerrainVertexV2);
         attributes[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
         attributes[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12};
@@ -797,8 +802,10 @@ VkPipeline VulkanScene::Pipeline(const PipelineKey& key) {
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dynamic.dynamicStateCount = 2;
     dynamic.pDynamicStates = dynamics;
-    const std::array<std::size_t, 7> vertexShaders{kVSMain, kVSTerrain, kVSTerrainGrid, kVSTerrainGridWater, kVSModel, kVSSkinnedModel, kVSParticle};
-    const std::array<const char*, 7> vertexNames{"VSMain", "VSTerrain", "VSTerrainGrid", "VSTerrainGridWater", "VSModel", "VSSkinnedModel", "VSParticle"};
+    const std::array<std::size_t, 9> vertexShaders{kVSMain, kVSTerrain, kVSTerrainGrid, kVSTerrainGridWater, kVSModel, kVSSkinnedModel,
+        kVSParticle, kVSTerrainGridUnlit, kVSTerrainUnlit};
+    const std::array<const char*, 9> vertexNames{"VSMain", "VSTerrain", "VSTerrainGrid", "VSTerrainGridWater", "VSModel",
+        "VSSkinnedModel", "VSParticle", "VSTerrainGridUnlit", "VSTerrainUnlit"};
     const std::array<std::size_t, 4> pixelShaders{kPSMain, kPSTerrain, kPSModel, kPSParticle};
     const std::array<const char*, 4> pixelNames{"PSMain", "PSTerrain", "PSModel", "PSParticle"};
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
@@ -821,7 +828,9 @@ VkPipeline VulkanScene::Pipeline(const PipelineKey& key) {
     create.pDepthStencilState = &depth;
     create.pColorBlendState = &blend;
     create.pDynamicState = &dynamic;
-    create.layout = key.vs >= Vs::Model ? modelPipelineLayout_ : pipelineLayout_;
+    // 模型、蒙皮与粒子用模型布局；其余（含排在枚举末尾的格式 2 地表）用共享布局，不能按枚举大小判断。
+    const bool modelLayout = key.vs == Vs::Model || key.vs == Vs::Skin || key.vs == Vs::Particle;
+    create.layout = modelLayout ? modelPipelineLayout_ : pipelineLayout_;
     VkPipeline pipeline = VK_NULL_HANDLE;
     const auto result = vk_.vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &create, nullptr, &pipeline);
     if (result != VK_SUCCESS) throw FromVk(result);
