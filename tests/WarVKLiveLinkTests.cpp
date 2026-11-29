@@ -133,6 +133,32 @@ void TestSettingsUpdatePlan() {
 
 void Close(double actual, double expected, const std::string& message) { Require(std::abs(actual - expected) < 1e-9, message); }
 
+// 联动时的近/远裁剪面从游戏回传的投影矩阵反推（D3D 左手行矩阵，与 D3DXMatrixPerspectiveFovLH 的深度两项相同）。
+void TestClipPlanesFromProjection() {
+    const auto state = [](double nearZ, double farZ) {
+        WarVKLiveLinkCameraState camera;
+        camera.projection[0] = 1.8224483728408813; camera.projection[5] = 3.2399;
+        camera.projection[10] = farZ / (farZ - nearZ); camera.projection[11] = 1;
+        camera.projection[14] = -nearZ * farZ / (farZ - nearZ);
+        camera.camera.nearZ = 7; camera.camera.farZ = 9; // 字段与矩阵不同：必须取矩阵
+        return camera;
+    };
+    for (const auto [nearZ, farZ] : std::array<std::pair<double, double>, 4>{{{100, 5000}, {16, 5000}, {4, 3000}, {100, 1.0e6}}}) {
+        const auto planes = WarVKLiveLinkClipPlanes(state(nearZ, farZ));
+        Require(planes && std::abs((*planes)[0] - nearZ) < 1e-9 * farZ && std::abs((*planes)[1] - farZ) < 1e-9 * farZ * farZ / nearZ,
+            "near and far planes recovered from the projection matrix");
+    }
+    Require(!WarVKLiveLinkClipPlanes(WarVKLiveLinkCameraState{}), "an all-zero matrix gives no planes");
+    auto flipped = state(100, 5000); flipped.projection[14] = -flipped.projection[14];
+    Require(!WarVKLiveLinkClipPlanes(flipped), "a matrix with negative near gives no planes");
+    auto reversed = state(5000, 100);
+    Require(!WarVKLiveLinkClipPlanes(reversed), "near beyond far gives no planes");
+    auto infinite = state(100, 5000); infinite.projection[10] = 1;
+    Require(!WarVKLiveLinkClipPlanes(infinite), "an infinite far plane gives no planes");
+    auto broken = state(100, 5000); broken.projection[14] = std::numeric_limits<double>::quiet_NaN();
+    Require(!WarVKLiveLinkClipPlanes(broken), "a NaN matrix gives no planes");
+}
+
 void TestCameraFromEditor() {
     // W1 验收时游戏回传的 FIELD_OF_VIEW 与投影 P00：P00 对应的水平视角换算回去，应得到同一个 FIELD_OF_VIEW。
     constexpr double kRadiansToDegrees = 180.0 / 3.14159265358979323846;
@@ -426,6 +452,7 @@ int main() {
         TestEntriesAndMerging();
         TestSettingsUpdatePlan();
         TestCameraFromEditor();
+        TestClipPlanesFromProjection();
         TestPointLightPlan();
         TestDayNightOverrides();
         TestClientAgainstFakeServer();

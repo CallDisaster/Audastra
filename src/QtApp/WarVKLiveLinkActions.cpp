@@ -90,7 +90,11 @@ void MainWindow::SyncWarVKClipPlanes() {
     if (!viewport) return;
     std::optional<std::array<double, 2>> planes;
     if (warvkLiveLink_ && warvkLiveLink_->CurrentState() == WarVKLiveLinkController::State::Linked)
-        if (const auto& game = warvkLiveLink_->GameCamera()) planes = std::array<double, 2>{game->camera.nearZ, game->camera.farZ};
+        if (const auto& game = warvkLiveLink_->GameCamera()) {
+            // 先用这一帧投影矩阵里的近/远面（地图改过镜头近裁剪面时也对）；矩阵给不出时才用镜头字段。
+            planes = War3Map::Services::WarVKLiveLinkClipPlanes(*game);
+            if (!planes) planes = std::array<double, 2>{game->camera.nearZ, game->camera.farZ};
+        }
     viewport->SetGameClipPlanes(planes);
 }
 

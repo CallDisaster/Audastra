@@ -212,6 +212,10 @@ struct WarVKLiveLinkCameraLimits {
 // 游戏的世界区是窗口宽 × 0.75 高、投影横纵比固定为 16:9，所以物体的横纵比例只在游戏窗口为 4:3（世界区为 16:9）时与视口一致；对齐的是看到的范围。
 [[nodiscard]] double WarVKLiveLinkFieldOfView(double horizontalDegrees);
 
+// 游戏这一帧的近/远裁剪面，从回传的投影矩阵反推（D3D 左手行矩阵：near = −P32/P22，far = P32/(1 − P22)）。
+// 不依赖镜头字段里的 nearZ：WarVK 只在请求过近裁剪面时才记录它。矩阵给不出有限的 0 < near < far 时返回空。
+[[nodiscard]] std::optional<std::array<double, 2>> WarVKLiveLinkClipPlanes(const WarVKLiveLinkCameraState& state);
+
 // 视口镜头换成魔兽镜头字段：方位 = 偏航 + 180°，俯仰 = −仰角（落在 0..360），距离照搬（超出游戏上限时由回执报告被夹），
 // 目标点高度差记为 zOffset（groundZ 为编辑器地形在目标点的高度；夹在游戏的 [0, 4096]，没有地形时为 0），
 // 远裁剪面不超过镜头上限，近裁剪面不小于游戏下限。输入非有限或越界时失败。

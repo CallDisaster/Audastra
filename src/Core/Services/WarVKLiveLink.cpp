@@ -192,6 +192,14 @@ WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkSettingsUpdate(
     return update;
 }
 
+std::optional<std::array<double, 2>> WarVKLiveLinkClipPlanes(const WarVKLiveLinkCameraState& state) {
+    const double p22 = state.projection[10], p32 = state.projection[14];
+    if (!std::isfinite(p22) || !std::isfinite(p32) || p22 == 0 || p22 == 1) return std::nullopt;
+    const double nearZ = -p32 / p22, farZ = p32 / (1 - p22);
+    if (!std::isfinite(nearZ) || !std::isfinite(farZ) || !(nearZ > 0) || !(nearZ < farZ)) return std::nullopt;
+    return std::array<double, 2>{nearZ, farZ};
+}
+
 double WarVKLiveLinkFieldOfView(double horizontalDegrees) {
     // W1 验收（1.27a，cameraState 回传的投影矩阵）：竖直视角 = 0.4902613 × FIELD_OF_VIEW，P00 = 9/16 × P11；
     // 游戏按 4:3 画再拉伸到窗口，换窗口尺寸投影不变。水平半角 = atan(1/P00)，令它等于视口的水平半角，反解 FIELD_OF_VIEW。
