@@ -863,6 +863,7 @@ private slots:
     void SurfaceMaterialPanelEditsTableInPlaceWithAssetUndo();
     void SurfaceMaterialPanelEditsDetailSets();
     void PointLightPanelKeepsHeightAboveGround();
+    void WarVKLightingPreviewFollowsControlsAndBackend();
     void TerrainTextureSlotWorkerRejectsStale_data();
     void TerrainTextureSlotWorkerRejectsStale();
     void TerrainTextureSlotWorkerSurvivesModuleDestruction();
@@ -5690,6 +5691,7 @@ void WorldModuleTests::ShadowRelationMemoTracksAttachGenerationsAndSessionIdenti
 #include "WorldTerrainModelReloadCases.h"
 #include "WorldSurfaceMaterialPanelCases.h"
 #include "WorldPointLightCases.h"
+#include "WorldWarVKLightingCases.h"
 
 int main(int argc, char** argv) {
     if (qEnvironmentVariable("FORGE_H1_CAPTURE_DIR").isEmpty()) qputenv("QT_QPA_PLATFORM", "offscreen");
