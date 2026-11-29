@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace War3Map::Render {
@@ -86,6 +87,11 @@ public:
     void SetProjection(const War3RenderCameraProjectionV2& projection) noexcept { projection_ = projection; }
     // setSunShadows 的设置（已由插件校验）与其序号，渲染线程在每次 Draw 前设置；序号不变时不重置级联状态。
     void SetSunShadows(const War3RenderSunShadowsV2& settings, std::uint64_t revision);
+    // 格式 2 地表的光（RenderPluginTerrainLight.h）：空 = 回到 setEnvironment 的模型光。每帧画前由插件交来，只改常量。
+    void SetTerrainLight(const War3RenderTerrainLightV2* light) noexcept {
+        if (light) terrainLight_ = *light; else terrainLight_.reset();
+        SetTerrainLightConstants(environment_, light);
+    }
     // deferCapture：capture 非空时只把本帧拷进推迟读回缓冲即返回（capture 置空），像素随后由 TryCollectCapture 取回。
     // 挂窗口时返回值同 D3D11 的 Present：窗口最小化等无可见区域时为 DXGI_STATUS_OCCLUDED（成功码），设备丢失为
     // DXGI_ERROR_DEVICE_REMOVED。
@@ -126,15 +132,6 @@ private:
         std::array<std::array<float, 4>, 16> waterCellUv{};
     };
     static_assert(sizeof(TerrainGridParameters) == 272);
-    struct EnvironmentConstants {
-        float towardLight[3], fogMode;
-        float diffuse[3], fogStart;
-        float ambient[3], fogEnd;
-        float fogColor[3], fogDensity;
-        float shadowOrigin[2], shadowScale[2];
-        float shadowDarkness, padding[3];
-    };
-    static_assert(sizeof(EnvironmentConstants) == 96);
     struct TerrainGridGpu {
         Buffer ground, water, baseQuads, waterQuads, baseIndices, blightIndices, waterIndices, constants;
         std::vector<War3RenderTerrainBatchV2> baseBatches;
@@ -293,6 +290,7 @@ private:
     Buffer overlay_;
     UINT overlayCount_ = 0;
     EnvironmentConstants environment_{};
+    std::optional<War3RenderTerrainLightV2> terrainLight_;
     Image shadow_;
 
     Buffer vertices_, indices_;

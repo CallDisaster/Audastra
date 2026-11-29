@@ -38,6 +38,7 @@
 #include <filesystem>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -85,6 +86,8 @@ struct BackendState {
     bool rejectSunShadows = false;
     std::vector<War3RenderSunShadowsV2> sunShadows;
     War3RenderSunShadowStatusV2 sunShadowStatus{sizeof(War3RenderSunShadowStatusV2)};
+    bool rejectTerrainLight = false;
+    std::vector<std::optional<War3RenderTerrainLightV2>> terrainLights; // 空 = 清除
 };
 BackendState* active = nullptr;
 
@@ -188,6 +191,12 @@ std::int32_t WAR3_RENDER_CALL SunShadows(War3RendererHandle handle, const War3Re
 std::int32_t WAR3_RENDER_CALL SunShadowStatus(War3RendererHandle handle, War3RenderSunShadowStatusV2* status) {
     *status = static_cast<BackendState*>(handle)->sunShadowStatus;
     status->structSize = sizeof(*status);
+    return 0;
+}
+std::int32_t WAR3_RENDER_CALL TerrainLight(War3RendererHandle handle, const War3RenderTerrainLightV2* light) {
+    auto& state = *static_cast<BackendState*>(handle);
+    if (state.rejectTerrainLight) return 1;
+    state.terrainLights.push_back(light ? std::optional<War3RenderTerrainLightV2>(*light) : std::nullopt);
     return 0;
 }
 std::int32_t WAR3_RENDER_CALL Projection(War3RendererHandle handle, const War3RenderCameraProjectionV2* projection) {
@@ -455,6 +464,7 @@ private slots:
     void CameraAndCompletedFrameStayBound();
     void GameProjectionFollowsSettingDistanceAndLink();
     void SunShadowsCarryGroundHintAndFollowCapability();
+    void TerrainLightFollowsCapabilityAndSkipsRepeats();
     void ViewportServiceFreezesCompletedFrameAndRejectsReplacedContext();
     void CaptureRejectsUnsupportedStaleAndBudget();
     void GridCaptureBindsActualCountsAndRejectsStaleFacts();
@@ -968,6 +978,43 @@ void WorldViewportTests::SunShadowsCarryGroundHintAndFollowCapability() {
     const auto status = viewport.SunShadowStatus();
     QVERIFY(status && status->frameCount == 9 && status->flags == WAR3_RENDER_SUN_SHADOWS_DRAWN);
     state.viewportCaps = 0; QVERIFY(!viewport.SunShadowStatus());
+}
+
+// 地表光：插件声明 TERRAIN_LIGHT 时才提交，不支持时只有“不要地表光”算成功；值没变不重交；
+// 插件拒绝时保留上次接受的；清除交空指针，再清不重交。
+void WorldViewportTests::TerrainLightFollowsCapabilityAndSkipsRepeats() {
+    BackendState state; active = &state; auto api = backend;
+    api.getViewportLightingCapabilities = ViewportCaps; api.setCameraProjection = Projection; api.setTerrainLight = TerrainLight;
+    WorldViewport viewport(nullptr, &api); viewport.resize(320, 240);
+    auto fixture = MakeGridFixture();
+    QVERIFY(viewport.SetMesh(std::move(fixture.heights), kGridFixtureIndices, 17));
+    viewport.show(); QApplication::processEvents();
+    QVERIFY(viewport.RendererReady());
+    const War3RenderTerrainLightV2 light{sizeof(War3RenderTerrainLightV2), {-0.4f, 0.6f, 0.7f}, {1.2f, 0.9f, 0.5f},
+        {0.1f, 0.15f, 0.25f}, {0, 0}};
+    QVERIFY(!viewport.HasTerrainLightSupport()); // 能力没报：不调用
+    QVERIFY(!viewport.SetTerrainLight(light));
+    QVERIFY(state.terrainLights.empty()); QVERIFY(!viewport.AppliedTerrainLight());
+    QVERIFY(viewport.SetTerrainLight(std::nullopt)); QVERIFY(state.terrainLights.empty());
+    state.viewportCaps = WAR3_RENDER_VIEWPORT_CAP_TERRAIN_LIGHT; QVERIFY(viewport.HasTerrainLightSupport());
+    QVERIFY(viewport.SetTerrainLight(light));
+    QCOMPARE(state.terrainLights.size(), std::size_t{1});
+    QVERIFY(state.terrainLights.back() && std::memcmp(&*state.terrainLights.back(), &light, sizeof(light)) == 0);
+    QVERIFY(viewport.AppliedTerrainLight() && std::memcmp(&*viewport.AppliedTerrainLight(), &light, sizeof(light)) == 0);
+    QVERIFY(viewport.SetTerrainLight(light)); QCOMPARE(state.terrainLights.size(), std::size_t{1}); // 没变不重交
+    // 插件拒绝：保留上次接受的；之后接受时再交。
+    state.rejectTerrainLight = true;
+    auto dimmer = light; dimmer.lightColor[0] = 0.5f;
+    QVERIFY(!viewport.SetTerrainLight(dimmer));
+    QCOMPARE(viewport.AppliedTerrainLight()->lightColor[0], 1.2f);
+    state.rejectTerrainLight = false;
+    QVERIFY(viewport.SetTerrainLight(dimmer)); QCOMPARE(state.terrainLights.size(), std::size_t{2});
+    QCOMPARE(viewport.AppliedTerrainLight()->lightColor[0], 0.5f);
+    // 清除：交空指针，地表回到 setEnvironment 的光；再清不重交。
+    QVERIFY(viewport.SetTerrainLight(std::nullopt));
+    QCOMPARE(state.terrainLights.size(), std::size_t{3}); QVERIFY(!state.terrainLights.back());
+    QVERIFY(!viewport.AppliedTerrainLight());
+    QVERIFY(viewport.SetTerrainLight(std::nullopt)); QCOMPARE(state.terrainLights.size(), std::size_t{3});
 }
 
 void WorldViewportTests::ViewportServiceFreezesCompletedFrameAndRejectsReplacedContext() {

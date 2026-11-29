@@ -23,6 +23,7 @@
 #include "Scene/ModelSceneLayerData.h"
 #include "War3MapCore/RenderPluginViewportLighting.h"
 #include "War3MapCore/RenderPluginSunShadows.h"
+#include "War3MapCore/RenderPluginTerrainLight.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -62,6 +63,11 @@ template<class Scene> concept SunShadowScene = requires(Scene& scene, const War3
     scene.SetSunShadows(settings, std::uint64_t{});
 };
 constexpr bool kSunShadows = SunShadowScene<RenderScene>;
+// 地表光（RenderPluginTerrainLight.h）只有实现了 SetTerrainLight 的后端（Vulkan，画格式 2 地表）报能力。
+template<class Scene> concept TerrainLightScene = requires(Scene& scene, const War3RenderTerrainLightV2* light) {
+    scene.SetTerrainLight(light);
+};
+constexpr bool kTerrainLight = TerrainLightScene<RenderScene>;
 // 后端支持推迟读回（见 RenderDeferredCapturePlugin.h）时才开放推迟截图；否则开关返回无效、截图照常同步。
 template<class Scene> concept DeferredCaptureScene = requires(Scene& scene, std::vector<std::uint8_t>& pixels) {
     scene.TryCollectCapture(pixels); scene.CapturePending();
@@ -145,6 +151,7 @@ struct FrameState {
     // 太阳阴影设置与其序号（每次接受加一，0 = 从未设置）。
     War3RenderSunShadowsV2 sunShadows{sizeof(War3RenderSunShadowsV2)};
     std::uint64_t sunShadowsRevision = 0;
+    std::optional<War3RenderTerrainLightV2> terrainLight; // 空 = 格式 2 地表用 setEnvironment 的光
     std::shared_ptr<const Mesh> mesh = std::make_shared<Mesh>();
     std::shared_ptr<const ModelScene> models = std::make_shared<ModelScene>();
     std::shared_ptr<const ModelScene> skinLayout; // roster baseline元数据，静态models拥有者保持驻留。
@@ -172,6 +179,9 @@ struct FrameState {
 };
 template<class Scene> void ApplySunShadows(Scene& scene, const FrameState& state) {
     if constexpr (SunShadowScene<Scene>) scene.SetSunShadows(state.sunShadows, state.sunShadowsRevision);
+}
+template<class Scene> void ApplyTerrainLight(Scene& scene, const FrameState& state) {
+    if constexpr (TerrainLightScene<Scene>) scene.SetTerrainLight(state.terrainLight ? &*state.terrainLight : nullptr);
 }
 // 后端交回的本帧阴影事实；没有阴影的后端只有结构大小（设置序号也是 0，因为它不接受设置）。
 template<class Timings> War3RenderSunShadowStatusV2 SunShadowFacts(const Timings& timings) noexcept {
@@ -583,6 +593,7 @@ struct Renderer {
                 if (SUCCEEDED(hr)) {
                     scene.SetProjection(next.projection);
                     ApplySunShadows(scene, next);
+                    ApplyTerrainLight(scene, next);
                     hr = DrawScene(scene, next.camera, capture ? &captured : nullptr, closing, viewProjection, &drawTimings, deferCapture);
                 }
                 if (FAILED(hr)) { failure = hr; ReportFailure(hr, next.capture, SceneFailureReason(scene)); continue; }
@@ -769,7 +780,8 @@ std::int32_t WAR3_RENDER_CALL GetViewportLightingCapabilities(War3RendererHandle
     if (!renderer || !flags) return kInvalid;
     *flags = WAR3_RENDER_VIEWPORT_CAP_PROJECTION | WAR3_RENDER_VIEWPORT_CAP_INSTANCE_ATTRIBUTES
         | (kTerrainGridUnlit ? WAR3_RENDER_VIEWPORT_CAP_TERRAIN_GRID_UNLIT : 0u)
-        | (kSunShadows ? WAR3_RENDER_VIEWPORT_CAP_SUN_SHADOWS : 0u);
+        | (kSunShadows ? WAR3_RENDER_VIEWPORT_CAP_SUN_SHADOWS : 0u)
+        | (kTerrainLight ? WAR3_RENDER_VIEWPORT_CAP_TERRAIN_LIGHT : 0u);
     return 0;
 }
 // 太阳阴影设置的范围见 RenderPluginSunShadows.h；enabled=0 时其余字段不读。
@@ -2140,6 +2152,17 @@ std::int32_t WAR3_RENDER_CALL SetEnvironment(War3RendererHandle renderer, const 
         return Update(renderer, [&published](auto& state) { state.environment = std::move(published); });
     } catch (...) { return static_cast<std::int32_t>(E_OUTOFMEMORY); }
 }
+// 地表光的范围与 setEnvironment 的模型光相同（RenderPluginTerrainLight.h）；空指针清除。
+std::int32_t WAR3_RENDER_CALL SetTerrainLight(War3RendererHandle renderer, const War3RenderTerrainLightV2* light) noexcept {
+    if (!kTerrainLight || !renderer) return kInvalid;
+    if (!light) return Update(renderer, [](auto& state) { state.terrainLight.reset(); });
+    const auto& t = *light;
+    const auto lengthSquared = t.towardLight[0] * t.towardLight[0] + t.towardLight[1] * t.towardLight[1]
+        + t.towardLight[2] * t.towardLight[2];
+    if (t.structSize != sizeof(t) || !Finite(t.towardLight, 3, -1.0e6f, 1.0e6f) || !(lengthSquared > 1.0e-12f)
+        || !Finite(t.lightColor, 3, 0, 16) || !Finite(t.ambientColor, 3, 0, 16) || t.reserved[0] || t.reserved[1]) return kInvalid;
+    return Update(renderer, [value = t](auto& state) { state.terrainLight = value; });
+}
 std::int32_t WAR3_RENDER_CALL UpdateModelInstances(War3RendererHandle handle, const War3RenderModelInstanceV2* input,
     std::uint32_t count) noexcept {
     if (!handle || (count && !input)
@@ -2483,7 +2506,7 @@ const War3RenderPluginApiV2 api{sizeof(War3RenderPluginApiV2), WAR3_RENDER_PLUGI
     &GetModelLayerCapabilities, &GetStaticModelSamplerCapabilities,
     &GetTerrainBlightCapabilities, &SubmitTerrainBlightFrame,
     &GetTerrainGridCapabilities, &SubmitTerrainGridFrame, &GetTerrainGridCaptureFacts,
-    &GetViewportLightingCapabilities, &SetCameraProjection, &SetSunShadows, &GetSunShadowStatus};
+    &GetViewportLightingCapabilities, &SetCameraProjection, &SetSunShadows, &GetSunShadowStatus, &SetTerrainLight};
 }
 extern "C" WAR3_RENDER_EXPORT const War3RenderPluginApiV2* WAR3_RENDER_CALL
 War3MapEditor_GetRenderPluginApiV2(std::uint32_t version) { return version == WAR3_RENDER_PLUGIN_API_V2 ? &api : nullptr; }

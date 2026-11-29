@@ -111,12 +111,17 @@ void WorldModule::TerrainLoadedForWarVKLighting(std::shared_ptr<const WorldDayNi
 
 WorldModule::WarVKLightingFrame WorldModule::ResolveWarVKLighting() const {
     const float hours = WarVKLightingHours();
-    WarVKLightingFrame frame{Render::ResolveWarVKPreviewLight(warvkLightingInputs_, hours), std::nullopt, {}};
-    // 环境光覆盖关着时 D3DRS_AMBIENT 取单位昼夜光的环境光；地形是否同样取它待核对。
-    if (dayNight_) frame.unit = SampleWorldLighting(*dayNight_, hours).unit;
+    WarVKLightingFrame frame{Render::ResolveWarVKPreviewLight(warvkLightingInputs_, hours), std::nullopt, std::nullopt, {}, {}};
+    // 太阳没替换光 0 时，游戏地表与模型各用自己的昼夜光（地形 / 单位 DNC）。
+    if (dayNight_) {
+        auto sampled = SampleWorldLighting(*dayNight_, hours);
+        frame.unit = std::move(sampled.unit);
+        frame.terrain = std::move(sampled.terrain);
+    }
     War3RenderEnvironmentV2 base{};
     base.structSize = sizeof(base);
     frame.environment = Render::WarVKPreviewEnvironment(frame.light.world, frame.unit ? &*frame.unit : nullptr, base);
+    frame.terrainLight = Render::WarVKPreviewTerrainLight(frame.light.world, frame.terrain ? &*frame.terrain : nullptr);
     return frame;
 }
 
@@ -127,11 +132,13 @@ void WorldModule::ApplyWarVKLighting() {
     if (active) {
         const auto frame = ResolveWarVKLighting();
         (void)viewport_->SetLightingOverride(frame.environment);
+        (void)viewport_->SetTerrainLight(frame.terrainLight); // 只作用于格式 2 地表
         auto shadows = Render::WarVKPreviewSunShadows(warvkLightingInputs_, frame.light, std::nullopt, warvkShadowDebug_);
         if (!warvkSunShadows_) shadows.enabled = 0;
         (void)viewport_->SetSunShadows(shadows); // 地面高度由视口按镜头补
     } else {
         if (viewport_->HasLightingOverride()) (void)viewport_->SetLightingOverride(std::nullopt);
+        (void)viewport_->SetTerrainLight(std::nullopt);
         (void)viewport_->SetSunShadows(std::nullopt);
     }
     QueueWarVKGroundRebuild();
@@ -194,8 +201,17 @@ QJsonObject WorldModule::WarVKLightingSnapshot() const {
         {"ambientColor", QStringLiteral("#%1").arg(world.ambientColor, 8, 16, QLatin1Char('0')).toUpper()},
         {"unitDayNight", frame.unit ? QJsonValue(QJsonObject{{"towardLight", Triple(frame.unit->towardLight)},
             {"diffuse", Triple(frame.unit->diffuse)}, {"ambient", Triple(frame.unit->ambient)}}) : QJsonValue::Null},
+        {"terrainDayNight", frame.terrain ? QJsonValue(QJsonObject{{"towardLight", Triple(frame.terrain->towardLight)},
+            {"diffuse", Triple(frame.terrain->diffuse)}, {"ambient", Triple(frame.terrain->ambient)}}) : QJsonValue::Null},
         {"environment", QJsonObject{{"towardLight", Triple(frame.environment.towardLight)},
             {"lightColor", Triple(frame.environment.lightColor)}, {"ambientColor", Triple(frame.environment.ambientColor)}}}};
+    const auto terrainLightJson = [](const std::optional<War3RenderTerrainLightV2>& light) {
+        return light ? QJsonValue(QJsonObject{{"towardLight", Triple(light->towardLight)}, {"lightColor", Triple(light->lightColor)},
+            {"ambientColor", Triple(light->ambientColor)}}) : QJsonValue::Null;
+    };
+    snapshot["terrainLight"] = QJsonObject{{"supported", viewport_ && viewport_->HasTerrainLightSupport()},
+        {"wanted", terrainLightJson(frame.terrainLight)},
+        {"applied", viewport_ ? terrainLightJson(viewport_->AppliedTerrainLight()) : QJsonValue::Null}};
     QJsonObject shadows{{"supported", viewport_ && viewport_->HasSunShadowSupport()}, {"requested", WarVKSunShadowsRequested()},
         {"mapEnabled", inputs.shadowsEnabled.value_or(true)}, {"debugMode", static_cast<int>(warvkShadowDebug_)}};
     if (viewport_) {

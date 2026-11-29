@@ -998,23 +998,8 @@ HRESULT VulkanScene::SetEnvironment(const Environment& environment) try {
         const auto uploaded = FinishUpload();
         if (FAILED(hr) || FAILED(uploaded)) { Destroy(shadow); return FAILED(hr) ? hr : uploaded; }
     }
-    EnvironmentConstants constants{};
-    const auto length = std::sqrt(v.towardLight[0] * v.towardLight[0] + v.towardLight[1] * v.towardLight[1]
-        + v.towardLight[2] * v.towardLight[2]);
-    for (int i = 0; i < 3; ++i) {
-        constants.towardLight[i] = v.towardLight[i] / length;
-        constants.diffuse[i] = v.lightColor[i];
-        constants.ambient[i] = v.ambientColor[i];
-        constants.fogColor[i] = v.fogColor[i];
-    }
-    constants.fogMode = static_cast<float>(v.fogMode);
-    constants.fogStart = v.fogStart; constants.fogEnd = v.fogEnd; constants.fogDensity = v.fogDensity;
-    if (shadow.view) {
-        constants.shadowOrigin[0] = v.shadowOriginX; constants.shadowOrigin[1] = v.shadowOriginY;
-        constants.shadowScale[0] = 1.0f / (static_cast<float>(v.shadowWidth) * v.shadowCellSize);
-        constants.shadowScale[1] = 1.0f / (static_cast<float>(v.shadowHeight) * v.shadowCellSize);
-        constants.shadowDarkness = v.shadowDarkness;
-    }
+    auto constants = MakeEnvironmentConstants(v, shadow.view != VK_NULL_HANDLE);
+    SetTerrainLightConstants(constants, terrainLight_ ? &*terrainLight_ : nullptr); // 地表光跨 setEnvironment 保留
     const auto hr = WaitFrames();
     if (FAILED(hr)) { Destroy(shadow); return hr; }
     Destroy(shadow_);

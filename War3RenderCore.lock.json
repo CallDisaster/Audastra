@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "0.1.27",
+  "version": "0.1.28",
   "repository": "https://github.com/CallDisaster/Audastra-RenderCore.git",
-  "commit": "1abbe26a296bed6b91dd620e60be37d8dad298b7",
+  "commit": "b514b0e52221dd325eafca90e0f1f96817a99d71",
   "files": [
     {
       "path": ".gitattributes",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CMakeLists.txt",
-      "sha256": "f5bf1f0f0ab71fdaf6ebaf5e85a9a28ad59fd91ea6d2bb76922240c478940961"
+      "sha256": "675c6e7b6d151972a21645a6cfdf88bb4dd85de9d10acabd4495344cf344a2e2"
     },
     {
       "path": "COPYRIGHT.md",
@@ -26,7 +26,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "3b82b168ca428627f3e63ddc3d057f8d3d5190fbd2313ae44ea7b8a6652db148"
+      "sha256": "d99ad7d43fe9429363d107af7a54d3ce96c72a5e4ed0439721f5c1fdef27785b"
     },
     {
       "path": "docs/DRAW_ASSET_VIEW.md",
@@ -134,7 +134,7 @@
     },
     {
       "path": "include/War3MapCore/RenderPluginSunShadows.h",
-      "sha256": "aa9ead7f320244c4187068bfeb20eb8c4f606255573f4215d998fed47e505d05"
+      "sha256": "ea4c54f21e8510cee73b8907a2e13a80eecd55bb8dc80c09a490ce5544c914da"
     },
     {
       "path": "include/War3MapCore/RenderPluginSurfaceMaterial.h",
@@ -146,11 +146,15 @@
     },
     {
       "path": "include/War3MapCore/RenderPluginTerrainGrid.h",
-      "sha256": "205d6ae0cfdf9a6451c998e2ba0c692b14862d590b923f6f75b3b8c9ae0a4b36"
+      "sha256": "c4ab174cf899701f9b87b3e28dff06af44bf0051c1708f197e3b9dd24f485832"
+    },
+    {
+      "path": "include/War3MapCore/RenderPluginTerrainLight.h",
+      "sha256": "a793434b2d24b9cfd46ac4eb020df8d8d2e6d940dbdb3b37294cb89e3764b96b"
     },
     {
       "path": "include/War3MapCore/RenderPluginV2.h",
-      "sha256": "ad1643805d29126b52102593cf8921d74608badcd3d9ec13de0a1066ef9bd308"
+      "sha256": "8617669360e1d46945896385cde641bef3e30b601e354f9217f726add7c5cf58"
     },
     {
       "path": "include/War3MapCore/RenderPluginViewportLighting.h",
@@ -243,6 +247,10 @@
     {
       "path": "include/War3RenderCore/Legacy/RenderPluginTerrainGrid.h",
       "sha256": "9c9fb331c9954feae179d81c7860dcb175d06b3741cc8aa9d23ffed9f7db93c9"
+    },
+    {
+      "path": "include/War3RenderCore/Legacy/RenderPluginTerrainLight.h",
+      "sha256": "3918d61e9101e6187976d529ad9a8fa16b4c28b2a8e925bfe565301db634680d"
     },
     {
       "path": "include/War3RenderCore/Legacy/RenderPluginV2.h",
@@ -470,7 +478,7 @@
     },
     {
       "path": "src/RenderCore/TestTargets.cmake",
-      "sha256": "90a309b9870dacacb47706ad90c66ab37350ec02196b8cc3176e6ad1b41e9924"
+      "sha256": "a316893b1cc3e3aae598297feb042e3f644f55227fa9b21106657a4fa1a8a468"
     },
     {
       "path": "tests/ExternalFrameTests.cpp",
@@ -622,7 +630,7 @@
     },
     {
       "path": "tests/SunShadowsContractTests.cpp",
-      "sha256": "f8e496522fd7b68fbfd6c5f6b7d3b138efbd6988424c47e377bef9d204547465"
+      "sha256": "b6520ef5bd0eb0fe49c59c2b1f8a9195f5c9d7fd9601a74a86b81dafaba05b5f"
     },
     {
       "path": "tests/TerrainBlightContractTests.cpp",
@@ -631,6 +639,10 @@
     {
       "path": "tests/TerrainGridContractTests.cpp",
       "sha256": "74459da8f284bf9ba88cdedc2e21d61d6ef529fd1084003bfeb398db7e811e6e"
+    },
+    {
+      "path": "tests/TerrainLightContractTests.cpp",
+      "sha256": "90f1a940365bcc43046527710bfca8d9068dc9d7069d04417d35ab86940f19f2"
     },
     {
       "path": "tests/ViewportLightingContractTests.cpp",

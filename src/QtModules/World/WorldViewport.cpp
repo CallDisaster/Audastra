@@ -203,6 +203,7 @@ void WorldViewport::EnsureRenderer() {
         } else {
             (void)SubmitModels(); // 模型失败不影响地形视图，状态行给出原因
             (void)SubmitEnvironment();
+            (void)SubmitTerrainLight();
             (void)SubmitOverlay();
             SubmitCamera();
             PublishPrepareLease();
@@ -306,6 +307,7 @@ void WorldViewport::DestroyRenderer() {
     editorVisibilityDirty_ = static_cast<bool>(instanceVisible_);
     appliedProjection_ = {sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0}; // 新渲染器从旧投影开始
     appliedSunShadows_.reset(); sunShadowsRevision_ = 0; // 新渲染器里阴影是关的，随镜头重交
+    appliedTerrainLight_.reset(); // 新渲染器里没有地表光，建好后重交
     if (renderer_) {
         api_->destroyRenderer(renderer_);
         renderer_ = nullptr;

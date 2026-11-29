@@ -2,6 +2,7 @@
 
 #include "War3MapCore/RenderPluginV2.h"
 #include "War3MapCore/RenderPluginTerrainBlight.h"
+#include "War3MapCore/RenderPluginTerrainLight.h"
 #include "War3MapCore/Render/ViewRay.h"
 #include "War3MapCore/Render/FrameCapture.h"
 #include "War3MapCore/Render/SceneEnvironment.h"
@@ -194,6 +195,12 @@ public:
     [[nodiscard]] std::uint64_t SunShadowsRevision() const noexcept { return sunShadowsRevision_; }
     // 插件最近发布的一帧阴影事实；不支持或读取失败为空。
     [[nodiscard]] std::optional<War3RenderSunShadowStatusV2> SunShadowStatus() const;
+    // 格式 2 地表单独的光（RenderPluginTerrainLight.h）：空 = 地表用 setEnvironment 的那一组（与模型相同）。值没变不重发，
+    // 渲染器重建时自动重交。插件不支持时返回 false（清空总是成功）。
+    bool SetTerrainLight(std::optional<War3RenderTerrainLightV2> light);
+    [[nodiscard]] bool HasTerrainLightSupport() const;
+    // 插件最后接受的地表光，空 = 插件里没设。
+    [[nodiscard]] const std::optional<War3RenderTerrainLightV2>& AppliedTerrainLight() const noexcept { return appliedTerrainLight_; }
     // 插件能按场景环境给不含烘焙光照的地表打光（grid 格式 2）。不含光照的地表只在支持时按格式 2 提交。
     [[nodiscard]] bool HasTerrainGridUnlitSupport() const;
     // 调用方原位改动了模型场景的实例变换/颜色后调用：插件支持时只重交实例，否则重交整个场景。
@@ -397,6 +404,7 @@ private:
     void SubmitProjection();
     void SubmitCamera();
     bool SubmitSunShadows(); // 插件里的设置就是要的（或都关着）时为 true；被拒绝或不支持时为 false
+    bool SubmitTerrainLight(); // 同上
     void ResizeRenderer();
     void SetStatus(QString text);
     [[nodiscard]] QSize PhysicalSize() const;
@@ -576,6 +584,8 @@ private:
     std::optional<War3RenderSunShadowsV2> sunShadows_;        // 宿主要的阴影设置（地面高度由视口补）
     std::optional<War3RenderSunShadowsV2> appliedSunShadows_; // 插件最后接受的（含地面高度）
     std::uint64_t sunShadowsRevision_ = 0;                    // 本渲染器上被接受的 setSunShadows 次数
+    std::optional<War3RenderTerrainLightV2> terrainLight_;        // 宿主要的地表光
+    std::optional<War3RenderTerrainLightV2> appliedTerrainLight_; // 插件最后接受的
     std::vector<War3RenderOverlayLineV2> overlay_;
     std::vector<War3RenderOverlayLineV2> selectionOutline_;
     std::optional<std::uint32_t> selectedInstance_;

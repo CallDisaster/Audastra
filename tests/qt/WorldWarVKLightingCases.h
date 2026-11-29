@@ -59,6 +59,9 @@ void WorldModuleTests::WarVKLightingPreviewFollowsControlsAndBackend() {
     QVERIFY(snapshot["environment"].isObject() && snapshot["sunDirection"].isArray());
     const auto shadows = snapshot["sunShadows"].toObject();
     QVERIFY(!shadows["supported"].toBool() && !shadows["requested"].toBool() && shadows["status"].isNull());
+    const auto terrainLight = snapshot["terrainLight"].toObject(); // 测试后端也不报 TERRAIN_LIGHT：没有交出地表光
+    QVERIFY(!terrainLight["supported"].toBool() && terrainLight["applied"].isNull());
+    QVERIFY(!viewport->AppliedTerrainLight());
 
     module.SetWarVKLighting(false, false);
     QVERIFY(!toggle->isChecked() && !time->isEnabled() && !viewport->HasLightingOverride());

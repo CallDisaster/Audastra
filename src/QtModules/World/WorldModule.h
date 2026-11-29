@@ -250,8 +250,10 @@ private:
     void SyncWarVKLightingControls();
     struct WarVKLightingFrame {
         war3_lighting::FrameLight light;
-        std::optional<Render::SceneLight> unit; // 地图这一时刻的单位昼夜光；没有 DNC 模型时为空
+        std::optional<Render::SceneLight> unit;    // 地图这一时刻的单位昼夜光；没有 DNC 模型时为空
+        std::optional<Render::SceneLight> terrain; // 地图这一时刻的地形昼夜光；没有 DNC 模型时为空
         War3RenderEnvironmentV2 environment{};
+        std::optional<War3RenderTerrainLightV2> terrainLight; // 空 = 地表与模型同一组光
     };
     [[nodiscard]] WarVKLightingFrame ResolveWarVKLighting() const;
     // 点光视口放置（WorldPointLights.cpp）：与摆放、地形块粘贴共用视口摆放模式，单击一次即结束。

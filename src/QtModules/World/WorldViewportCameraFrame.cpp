@@ -104,6 +104,29 @@ bool WorldViewport::HasSunShadowSupport() const {
         && (ViewportLightingCapabilities() & WAR3_RENDER_VIEWPORT_CAP_SUN_SHADOWS) != 0;
 }
 
+bool WorldViewport::HasTerrainLightSupport() const {
+    return renderer_ && api_
+        && api_->structSize >= offsetof(War3RenderPluginApiV2, setTerrainLight) + sizeof(api_->setTerrainLight)
+        && api_->setTerrainLight && (ViewportLightingCapabilities() & WAR3_RENDER_VIEWPORT_CAP_TERRAIN_LIGHT) != 0;
+}
+
+bool WorldViewport::SetTerrainLight(std::optional<War3RenderTerrainLightV2> light) {
+    terrainLight_ = std::move(light);
+    if (!renderer_) return true; // 渲染器建好后提交
+    return SubmitTerrainLight();
+}
+
+bool WorldViewport::SubmitTerrainLight() {
+    if (!renderer_ || (!terrainLight_ && !appliedTerrainLight_)) return true;
+    if (!HasTerrainLightSupport()) { appliedTerrainLight_.reset(); return !terrainLight_; }
+    if (terrainLight_.has_value() == appliedTerrainLight_.has_value()
+        && (!terrainLight_ || std::memcmp(&*terrainLight_, &*appliedTerrainLight_, sizeof(*terrainLight_)) == 0)) return true;
+    const auto result = api_->setTerrainLight(renderer_, terrainLight_ ? &*terrainLight_ : nullptr);
+    if (result != 0) { ReportPluginFailure("setTerrainLight", result); return false; } // 插件保留上次接受的
+    appliedTerrainLight_ = terrainLight_;
+    return true;
+}
+
 bool WorldViewport::SetSunShadows(std::optional<War3RenderSunShadowsV2> settings) {
     if (settings && !settings->enabled) settings.reset();
     sunShadows_ = std::move(settings);

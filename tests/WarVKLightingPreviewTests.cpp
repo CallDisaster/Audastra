@@ -2,6 +2,7 @@
 
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/Render/TerrainGroundMesh.h"
 #include "War3MapCore/Render/WarVKLightingPreview.h"
 
 #include <algorithm>
@@ -155,6 +156,43 @@ void Environment() {
     Require(midnight.sun.time01 == zero.sun.time01, "24:00 is 00:00");
 }
 
+// 地表光：太阳开着时不设（两遍的光 0 都换成太阳）；否则取地形昼夜光，太阳关只清直射光，环境光同样加
+// D3DRS_AMBIENT（覆盖色或 0）。没有地形昼夜光或它的光向朝下时用格式 1 烘焙地表的中性光。
+void TerrainLight() {
+    const SceneLight terrain{{0.2f, -0.3f, 0.8f}, {0.9f, 0.8f, 0.7f}, {0.2f, 0.25f, 0.3f}};
+    auto world = ResolveWarVKPreviewLight(WarVKLightingInputs{}, 12).world;
+    Require(world.sunMode == 2 && !WarVKPreviewTerrainLight(world, &terrain), "sun mode 2 leaves the terrain light unset");
+    world.sunMode = 0; world.ambientOverride = false;
+    auto light = WarVKPreviewTerrainLight(world, &terrain);
+    Require(light && light->structSize == sizeof(*light) && light->reserved[0] == 0 && light->reserved[1] == 0,
+        "terrain light filled");
+    for (std::size_t i = 0; i < 3; ++i)
+        Require(light->towardLight[i] == terrain.towardLight[i] && light->lightColor[i] == terrain.diffuse[i]
+            && Near(light->ambientColor[i], terrain.ambient[i]), "sun mode 0 terrain light from the terrain day/night");
+    world.sunMode = 1; world.ambientOverride = true;
+    light = WarVKPreviewTerrainLight(world, &terrain);
+    Require(light.has_value(), "sun mode 1 terrain light");
+    for (std::size_t i = 0; i < 3; ++i) {
+        const float overrideChannel = static_cast<float>((world.ambientColor >> (16 - 8 * i)) & 0xFF) / 255.0f;
+        Require(light->towardLight[i] == terrain.towardLight[i] && light->lightColor[i] == 0
+            && Near(light->ambientColor[i], overrideChannel + terrain.ambient[i]), "sun mode 1 terrain light adds the override");
+    }
+    const TerrainLighting neutral;
+    const SceneLight downward{{0.2f, 0.3f, -0.5f}, {0.9f, 0.8f, 0.7f}, {0.2f, 0.25f, 0.3f}};
+    world.sunMode = 0; world.ambientOverride = false;
+    for (const SceneLight* source : {static_cast<const SceneLight*>(nullptr), &downward}) {
+        light = WarVKPreviewTerrainLight(world, source);
+        Require(light.has_value(), "neutral terrain light present");
+        for (std::size_t i = 0; i < 3; ++i)
+            Require(light->towardLight[i] == neutral.towardLight[i] && light->lightColor[i] == neutral.diffuse[i]
+                && Near(light->ambientColor[i], neutral.ambient[i]), "neutral terrain light");
+    }
+    world.ambientOverride = true; world.ambientColor = 0xFFFFFFu;
+    const SceneLight bright{{0, 0, 1}, {40, 1, 1}, {16, 1, 1}};
+    light = WarVKPreviewTerrainLight(world, &bright);
+    Require(light && light->lightColor[0] == 16 && light->ambientColor[0] == 16, "terrain light colours clamped to 16");
+}
+
 // 太阳阴影设置：光向、强度、色调取这一刻的太阳周期，级数/距离/偏移/过渡取 csm 命令；csm.setEnabled 关掉时 enabled=0。
 void SunShadowSettings() {
     auto inputs = Apply({"warvk:v1;csm.setLayout;i:3;r:6000", "warvk:v1;csm.setTuning;r:0.001;r:200"});
@@ -207,10 +245,11 @@ int main() {
         ProfileAndShadows();
         Rejections();
         Environment();
+        TerrainLight();
         SunShadowSettings();
         ShadowGroundHint();
         std::cout << "WarVK lighting preview: managed commands, order, clock, profile, csm, rejections, environment, "
-            "sun shadow settings and ground hint passed\n";
+            "terrain light, sun shadow settings and ground hint passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

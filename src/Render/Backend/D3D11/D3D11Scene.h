@@ -4,6 +4,7 @@
 #include "../../Particles/ParticleInput.h"
 #include "../../SkinPoseChanges.h"
 #include "../ModelSurfaceShading.h"
+#include "../SceneEnvironmentConstants.h"
 #include "War3MapCore/RenderPluginEditorVisibility.h"
 #include "War3MapCore/RenderPluginTerrainBlight.h"
 #include "War3MapCore/RenderPluginTerrainGrid.h"
@@ -377,16 +378,7 @@ private:
     // 该层是否按模型的表面材质着色；是则填常量（见 ModelSurfaceShading.h）与五张图的视图。
     void ApplyModelSurface(std::size_t model, const War3RenderModelLayerV2& layer, ModelLayerConstants& values,
         ID3D11ShaderResourceView* (&views)[5]) const;
-    // 场景环境：与 Scene.hlsl 的 Environment 常量布局一致。
-    struct EnvironmentConstants {
-        float towardLight[3], fogMode;
-        float diffuse[3], fogStart;
-        float ambient[3], fogEnd;
-        float fogColor[3], fogDensity;
-        float shadowOrigin[2], shadowScale[2];
-        float shadowDarkness, padding[3];
-    };
-    static_assert(sizeof(EnvironmentConstants) == 96);
+    // 场景环境常量见 SceneEnvironmentConstants.h（与 Vulkan 共用）。
     Ptr<ID3D11Buffer> environmentConstants_;
     Ptr<ID3D11ShaderResourceView> shadow_;
     Ptr<ID3D11SamplerState> shadowSampler_;

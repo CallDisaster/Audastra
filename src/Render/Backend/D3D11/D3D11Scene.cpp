@@ -415,23 +415,7 @@ HRESULT D3D11Scene::SetEnvironment(const Environment& environment) try {
         hr = device_->CreateShaderResourceView(texture.Get(), nullptr, &shadow);
         if (FAILED(hr)) return hr;
     }
-    EnvironmentConstants constants{};
-    const auto length = std::sqrt(v.towardLight[0] * v.towardLight[0] + v.towardLight[1] * v.towardLight[1]
-        + v.towardLight[2] * v.towardLight[2]);
-    for (int i = 0; i < 3; ++i) {
-        constants.towardLight[i] = v.towardLight[i] / length;
-        constants.diffuse[i] = v.lightColor[i];
-        constants.ambient[i] = v.ambientColor[i];
-        constants.fogColor[i] = v.fogColor[i];
-    }
-    constants.fogMode = static_cast<float>(v.fogMode);
-    constants.fogStart = v.fogStart; constants.fogEnd = v.fogEnd; constants.fogDensity = v.fogDensity;
-    if (shadow) {
-        constants.shadowOrigin[0] = v.shadowOriginX; constants.shadowOrigin[1] = v.shadowOriginY;
-        constants.shadowScale[0] = 1.0f / (static_cast<float>(v.shadowWidth) * v.shadowCellSize);
-        constants.shadowScale[1] = 1.0f / (static_cast<float>(v.shadowHeight) * v.shadowCellSize);
-        constants.shadowDarkness = v.shadowDarkness;
-    }
+    const auto constants = MakeEnvironmentConstants(v, shadow != nullptr); // D3D11 不报地表光：地表光与模型相同
     context_->UpdateSubresource(environmentConstants_.Get(), 0, nullptr, &constants, 0, 0);
     shadow_ = std::move(shadow);
     return S_OK;

@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Render/DayNightLighting.h"
 #include "War3MapCore/RenderPluginSunShadows.h"
+#include "War3MapCore/RenderPluginTerrainLight.h"
 #include "War3MapCore/RenderPluginV2.h"
 #include "War3MapCore/Types.h"
 
@@ -52,11 +53,19 @@ struct WarVKLightingInputs {
 // - 太阳方向或颜色无效（sunMode 0，游戏用自己的光 0）：光向与直射光取地图这一时刻的单位昼夜光。
 // 环境光 = D3DRS_AMBIENT + 光 0 的环境光（与 1.27a 固定管线相同）：
 // - D3DRS_AMBIENT：1.27a 自己从不设，为 0；环境光覆盖开着时 WarVK 换成覆盖色，取其 8 位量化后的值；
-// - 光 0 的环境光：sunMode 2 时是 sunAmbient（地表与模型相同）；否则是游戏自己的光 0，即地图这一时刻的昼夜环境光。
-//   游戏里地表用地形昼夜光、模型用单位昼夜光，但插件的地表格式 2 与模型共用一组光照，这里两者都取单位昼夜光。
+// - 光 0 的环境光：sunMode 2 时是 sunAmbient（地表与模型相同）；否则是游戏自己的光 0，即地图这一时刻的单位昼夜环境光。
+// 这是模型的光；sunMode 不是 2 时地表另有自己的光，见 WarVKPreviewTerrainLight。
 // mapUnitLight 为空时用默认中性光。颜色夹到插件接受的 0..16。
 [[nodiscard]] War3RenderEnvironmentV2 WarVKPreviewEnvironment(const war3_lighting::WorldLighting& world,
     const SceneLight* mapUnitLight, const War3RenderEnvironmentV2& base);
+
+// 预览的地表光（RenderPluginTerrainLight.h，只作用于格式 2 地表）。1.27a 画地表时另设一次光 0，取地形昼夜光：
+// - sunMode 2：WarVK 把两遍的光 0 都换成太阳，地表与模型相同，返回空（地表用 WarVKPreviewEnvironment 的光）；
+// - sunMode 1：直射为 0，环境光 = D3DRS_AMBIENT + 地形昼夜环境光；
+// - sunMode 0：光向、直射与环境光取地形昼夜光，环境光再加 D3DRS_AMBIENT。
+// mapTerrainLight 为空或光向朝下时用与格式 1 烘焙地表相同的默认中性光（TerrainLightingFrom）。颜色夹到 0..16。
+[[nodiscard]] std::optional<War3RenderTerrainLightV2> WarVKPreviewTerrainLight(const war3_lighting::WorldLighting& world,
+    const SceneLight* mapTerrainLight);
 
 // 预览这一刻的太阳阴影设置（RenderPluginSunShadows.h）：
 // - 投影光向、强度与色调取自这一刻的太阳周期，接收端的备用光向取自打光设置里的太阳方向；

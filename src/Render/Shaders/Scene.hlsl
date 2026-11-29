@@ -23,6 +23,13 @@ cbuffer Environment : register(b3) {
     float2 shadowScale;      // 1 / (像素数 × 像素世界尺寸)
     float shadowDarkness;    // 0 = 无阴影图
     float3 environmentPadding;
+    // 格式 2 地表的光（setTerrainLight）；没设时与上面的模型光相同。光向已归一化。
+    float3 terrainTowardLight;
+    float terrainPadding0;
+    float3 terrainDiffuse;
+    float terrainPadding1;
+    float3 terrainAmbient;
+    float terrainPadding2;
 };
 Texture2D<float> shadowTexture : register(t1);
 SamplerState shadowSampler : register(s2);
@@ -115,7 +122,7 @@ float3 TerrainGridShade(uint index) {
     float slopeY = (terrainGroundGrid[north * terrainGridWidth + x].groundZ - terrainGroundGrid[south * terrainGridWidth + x].groundZ)
         / (float(north - south) * 128.0);
     float3 normal = normalize(float3(-slopeX, -slopeY, 1.0));
-    return saturate(modelAmbient + modelDiffuse * max(dot(normal, modelTowardLight), 0.0));
+    return saturate(terrainAmbient + terrainDiffuse * max(dot(normal, terrainTowardLight), 0.0));
 }
 TerrainOutput VSTerrainGridUnlit(uint vertexId : SV_VertexID) {
     uint index;
