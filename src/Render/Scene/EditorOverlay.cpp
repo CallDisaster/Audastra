@@ -1,6 +1,7 @@
 #include "War3MapCore/Render/EditorOverlay.h"
 
 #include "War3MapCore/MapData/TerrainEditing.h"
+#include "War3MapCore/Render/GameProjection.h"
 #include "War3MapCore/Render/TerrainPicking.h"
 
 #include <algorithm>
@@ -109,8 +110,9 @@ void AppendCameraMarker(OverlayLines& lines, const MapData::TerrainGridSnapshot*
     const std::array<double, 3> u{r[1] * forward[2] - r[2] * forward[1], r[2] * forward[0] - r[0] * forward[2],
         r[0] * forward[1] - r[1] * forward[0]};
     const double length = std::max(64.0, distance * 0.15);
-    const double fov = std::clamp(static_cast<double>(camera.fieldOfView), 1.0, 170.0) * kDegrees;
-    const double halfHeight = std::tan(fov * 0.5) * length, halfWidth = halfHeight * 4.0 / 3.0;
+    // 按游戏投影：竖直视场 = 0.4902613 × FIELD_OF_VIEW，画幅 16:9。
+    const double fov = GameVerticalFovRadians(std::clamp(static_cast<double>(camera.fieldOfView), 1.0, 170.0));
+    const double halfHeight = std::tan(fov * 0.5) * length, halfWidth = halfHeight * kGameProjectionAspect;
     std::array<std::array<float, 3>, 4> rim{};
     const double signs[4][2]{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
     for (int i = 0; i < 4; ++i)

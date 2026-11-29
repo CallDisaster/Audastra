@@ -1,6 +1,7 @@
 #include "WorldViewport.h"
 #include "WorldViewportInternals.h"
 
+#include "War3MapCore/Render/GameProjection.h"
 #include "War3MapCore/Render/RenderPluginStatus.h"
 
 #include <QScopeGuard>
@@ -31,9 +32,8 @@ bool SameCamera(const War3RenderCameraV2& first, const War3RenderCameraV2& secon
         first.distance == second.distance && first.yawRadians == second.yawRadians && first.pitchRadians == second.pitchRadians;
 }
 // 游戏默认镜头（1.27a）：FIELD_OF_VIEW 70°、近 100、远 5000、距离 1650。近裁剪面按 W1 实测（比约 100 更近的网格不画），
-// 16 是后来补丁 Blizzard.j 的默认值，1.27a 没有 NEARZ 字段。W1 验收：竖直视场 = 0.4902613 × FIELD_OF_VIEW，
-// 投影宽高比固定 16:9（游戏按 4:3 画再拉伸，与窗口无关）。
-constexpr double kGameFieldOfViewDegrees = 70, kGameVerticalPerFieldOfView = 0.4902613;
+// 16 是后来补丁 Blizzard.j 的默认值，1.27a 没有 NEARZ 字段。视场与宽高比按游戏投影（Render/GameProjection.h）。
+constexpr double kGameFieldOfViewDegrees = 70;
 constexpr double kGameNearZ = 100, kGameFarZ = 5000;
 constexpr float kGameDistance = 1650;
 constexpr War3RenderCameraProjectionV2 kDefaultProjection{sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0};
@@ -58,7 +58,7 @@ War3RenderCameraProjectionV2 WorldViewport::DesiredProjection() const {
     // 游戏距离内用游戏的远裁剪面，画面与游戏一致；拉得更远时远裁剪面跟着延长，地图仍看得见。
     farZ = std::min(std::max(farZ, 2.0 * static_cast<double>(camera_.distance)), 1.0e7);
     War3RenderCameraProjectionV2 projection{sizeof(projection), WAR3_RENDER_PROJECTION_PERSPECTIVE,
-        static_cast<float>(kGameVerticalPerFieldOfView * kGameFieldOfViewDegrees * std::numbers::pi / 180), 16.0f / 9.0f,
+        static_cast<float>(Render::GameVerticalFovRadians(kGameFieldOfViewDegrees)), static_cast<float>(Render::kGameProjectionAspect),
         static_cast<float>(nearZ), static_cast<float>(farZ)};
     if (!(projection.nearZ < projection.farZ)) projection.nearZ = static_cast<float>(kGameNearZ);
     return projection;

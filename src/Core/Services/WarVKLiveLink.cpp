@@ -1,5 +1,7 @@
 #include "War3MapCore/Services/WarVKLiveLink.h"
 
+#include "War3MapCore/Render/GameProjection.h"
+
 #include <Windows.h>
 #include <bcrypt.h>
 
@@ -201,13 +203,12 @@ std::optional<std::array<double, 2>> WarVKLiveLinkClipPlanes(const WarVKLiveLink
 }
 
 double WarVKLiveLinkFieldOfView(double horizontalDegrees) {
-    // W1 验收（1.27a，cameraState 回传的投影矩阵）：竖直视角 = 0.4902613 × FIELD_OF_VIEW，P00 = 9/16 × P11；
-    // 游戏按 4:3 画再拉伸到窗口，换窗口尺寸投影不变。水平半角 = atan(1/P00)，令它等于视口的水平半角，反解 FIELD_OF_VIEW。
-    constexpr double kVerticalPerFieldOfView = 0.4902613;
-    constexpr double kHorizontalOverVertical = 0.5625;
+    // 游戏投影（Render/GameProjection.h）：竖直视角 = 0.4902613 × FIELD_OF_VIEW，P00 = 9/16 × P11。
+    // 水平半角 = atan(1/P00)，令它等于视口的水平半角，反解 FIELD_OF_VIEW。
     constexpr double kDegrees = 180.0 / 3.14159265358979323846;
     const double halfHorizontal = horizontalDegrees / 2 / kDegrees;
-    return 2 * std::atan(kHorizontalOverVertical * std::tan(halfHorizontal)) * kDegrees / kVerticalPerFieldOfView;
+    return 2 * std::atan(Render::kGameProjectionInverseAspect * std::tan(halfHorizontal)) * kDegrees
+        / Render::kGameVerticalPerFieldOfView;
 }
 
 Result<WarVKLiveLinkCamera> WarVKLiveLinkCameraFromEditor(const WarVKLiveLinkEditorView& view,

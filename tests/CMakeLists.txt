@@ -276,6 +276,14 @@ target_compile_options(war3-map-warvk-lighting-preview-tests PRIVATE /W4 /permis
 add_test(NAME render-warvk-lighting-preview COMMAND war3-map-warvk-lighting-preview-tests)
 set_tests_properties(render-warvk-lighting-preview PROPERTIES TIMEOUT 60)
 
+# 地图镜头标记：视锥按游戏投影（竖直视场 0.4902613 × FOV、16:9）。
+add_executable(war3-map-editor-overlay-camera-tests EditorOverlayCameraTests.cpp)
+target_link_libraries(war3-map-editor-overlay-camera-tests PRIVATE War3MapEditor::RenderSupport)
+target_compile_definitions(war3-map-editor-overlay-camera-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-map-editor-overlay-camera-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME render-editor-overlay-camera COMMAND war3-map-editor-overlay-camera-tests)
+set_tests_properties(render-editor-overlay-camera PROPERTIES TIMEOUT 60)
+
 add_executable(war3-map-TerrainSpecialDoodadPathing-tests TerrainSpecialDoodadPathingTests.cpp)
 target_link_libraries(war3-map-TerrainSpecialDoodadPathing-tests PRIVATE War3MapEditor::Core)
 target_compile_definitions(war3-map-TerrainSpecialDoodadPathing-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)

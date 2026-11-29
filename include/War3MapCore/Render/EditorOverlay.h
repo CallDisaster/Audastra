@@ -25,7 +25,7 @@ void AppendGroundRectangle(OverlayLines& lines, const MapData::TerrainGridSnapsh
 void AppendGroundCircle(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
     double centerX, double centerY, double radius, const OverlayColor& color, float lift = 4.0f);
 
-// 镜头标记：目标点十字、视线、以及位于镜头处的视锥（按 FOV 与 4:3 画幅，长度取距离的 15%）。
+// 镜头标记：目标点十字、视线、以及位于镜头处的视锥（按游戏投影：竖直视场 0.4902613 × FOV、16:9 画幅；长度取距离的 15%）。
 // 目标高度 = 地表高度 + zOffset；角度按原版以度保存（攻击角 304 表示向下 56°）。
 void AppendCameraMarker(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
     const MapData::CameraRecord& camera, const OverlayColor& color);

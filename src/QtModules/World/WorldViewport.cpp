@@ -27,8 +27,10 @@
 
 namespace War3Map::Modules {
 namespace {
-// 原版游戏默认镜头：俯角 56°（攻击角 304°）、距离 1650、垂直 FOV 70°。后端固定 FOV 45°，
-// 按同样的地面视野换算距离：1650 × tan(35°) / tan(22.5°) ≈ 2789。yaw −90° 表示镜头在目标南侧、朝北看。
+// 编辑器默认镜头：俯角 56°（攻击角 304°），yaw −90° 表示镜头在目标南侧、朝北看。距离 2789 沿用早先把游戏
+// FIELD_OF_VIEW 70° 当作竖直视场、按后端 45° 换算的值（1650 × tan35° / tan22.5°）。按 W1 验收，游戏竖直视场其实是
+// 0.4902613 × 70° ≈ 34.3°（Render/GameProjection.h），同样地面视野只要约 1230，所以默认视图比游戏宽；
+// 打开“按游戏投影”时改用游戏的投影与开局距离 1650。
 constexpr War3RenderCameraV2 kGameCamera{sizeof(War3RenderCameraV2), 0, 0, 0, 2789.0f, -1.5707963f, 0.9773844f};
 
 bool ValidApi(const War3RenderPluginApiV2* api) {
