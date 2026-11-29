@@ -380,6 +380,8 @@ bool VulkanScene::DrawSunShadowCasters(Frame& frame, const SceneCameraMatrices& 
     shadows.data = shadows.csm.Compute(csmCamera, direction, config);
     const auto& data = shadows.data;
     if (data.cascadeCount == 0) return false;
+    ShadowCullStats cull;
+    CullShadowCasterBatches(frame, data, cull);
 
     const auto commands = frame.commands;
     if (timestamps != UINT32_MAX) vk_.vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries_, timestamps);
@@ -446,7 +448,10 @@ bool VulkanScene::DrawSunShadowCasters(Frame& frame, const SceneCameraMatrices& 
         vk_.vkCmdEndRendering(commands);
         facts.casterDrawCount += pass.draws;
         facts.splitFar[cascade] = data.cascades[cascade].splitFar;
+        if (cascade < cull.draws.size()) cull.draws[cascade] = pass.draws;
+        cull.skinnedDraws += pass.skinnedDraws;
     }
+    LogShadowCull(cull, data.cascadeCount);
     // 阴影图转为片元着色器可读（接收端在本帧稍后读）。
     auto toRead = WholeArray(ImageBarrier(shadows.map, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
         kDepthReadLayout, VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,

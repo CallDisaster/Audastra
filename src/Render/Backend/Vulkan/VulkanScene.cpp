@@ -1044,6 +1044,7 @@ VulkanScene::~VulkanScene() {
         for (auto& frame : frames_) {
             Destroy(frame.uniforms);
             for (auto& extra : frame.extraUniforms) Destroy(extra);
+            Destroy(frame.casterInstances);
             if (frame.fence) vk_.vkDestroyFence(device_, frame.fence, nullptr);
             if (frame.acquired) vk_.vkDestroySemaphore(device_, frame.acquired, nullptr);
             if (frame.pool) vk_.vkDestroyCommandPool(device_, frame.pool, nullptr);

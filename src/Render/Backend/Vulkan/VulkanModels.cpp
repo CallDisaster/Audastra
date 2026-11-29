@@ -65,6 +65,12 @@ HRESULT VulkanScene::ModelBatch::LoadAssets(const ModelScene& models, bool skinn
     const auto& indices = models.StaticIndices();
     const auto& groups = models.StaticVertexGroups();
     if (skinned && vertices.size() != groups.size()) return E_INVALIDARG;
+    // 太阳阴影逐级联裁剪：蒙皮模型每组的绑定姿态盒子；追加时沿用前缀模型的盒子，只读后缀数据建新模型。
+    if (skinned) {
+        next.skinBoxes = append ? assets.skinBoxes : SkinnedCasterBoxes{};
+        AppendSkinnedCasterBoxes(next.skinBoxes, vertices, indices, groups, models.meshes, models.meshGroups, models.models,
+            models.modelGroupCounts, models.prefixVertices, models.prefixIndices);
+    }
     if (indices.empty() && models.meshes.size() != next.meshPages.size()) return E_INVALIDARG;
     if (!indices.empty()) {
         Page page{Resource<Buffer>(), Resource<Buffer>(), models.prefixVertices, models.prefixIndices};
@@ -123,9 +129,19 @@ HRESULT VulkanScene::ModelBatch::SetModels(const ModelScene& models, const SkinP
         if (SUCCEEDED(hr) && bytes) std::memcpy(instances->mapped, models.instances.data(), bytes);
     }
     if (FAILED(hr)) return hr;
+    // 逐级联裁剪的 CPU 数据：只有静态、几何不分前后缀的场景才有（否则不裁）。
+    std::vector<War3RenderModelInstanceV2> nextCullInstances;
+    std::vector<CasterBox> nextCullBoxes;
+    if (!pose && models.prefixVertices == 0 && models.prefixIndices == 0) {
+        nextCullInstances = models.instances;
+        nextCullBoxes = BuildCasterBoxes(models.StaticVertices(), models.StaticIndices(), models.meshes, models.models);
+    }
     hr = owner.WaitFrames(); if (FAILED(hr)) return hr;
     assets = std::move(next);
     staticInstances.swap(instances);
+    cullInstances.swap(nextCullInstances);
+    cullBoxes.swap(nextCullBoxes);
+    culledCascades = 0;
     if (pose) PublishSkin(*pose, slots, nextRanges);
     else {
         skin.swap(slots); ranges.swap(nextRanges); skinCounts = {};
@@ -146,6 +162,9 @@ HRESULT VulkanScene::SetModelInstances(const std::vector<War3RenderModelInstance
     if (instances.empty()) return S_OK;
     const auto hr = WaitFrames(); if (FAILED(hr)) return hr;
     std::memcpy(models_->staticInstances->mapped, instances.data(), instances.size() * sizeof(instances[0]));
+    auto& copy = models_->cullInstances; // 逐级联裁剪按新变换判定；没有副本时该批不裁
+    if (copy.size() == instances.size()) std::copy(instances.begin(), instances.end(), copy.begin());
+    else copy.clear();
     return S_OK;
 }
 

@@ -57,7 +57,12 @@ bool VulkanScene::ModelBatch::ValidMaterialStatePose(const SkinPose& pose, const
 }
 
 HRESULT VulkanScene::ModelBatch::FillSkin(const SkinPose& pose, SkinSlot& slot, bool allocate) {
-    if (pose.instances.empty()) return S_OK;
+    slot.poseFilled = false; // 写完之前逐级联裁剪不用这一槽
+    if (pose.instances.empty()) {
+        slot.cpuInstances.clear(); slot.cpuGroups.clear();
+        slot.poseScene = pose.sceneVersion; slot.poseContent = pose.contentVersion; slot.poseFilled = true;
+        return S_OK;
+    }
     const auto upload = [&](BufferPtr& buffer, const auto& values, VkBufferUsageFlags usage) -> HRESULT {
         if (values.empty()) return S_OK;
         const auto bytes = values.size() * sizeof(values.front());
@@ -86,15 +91,22 @@ HRESULT VulkanScene::ModelBatch::FillSkin(const SkinPose& pose, SkinSlot& slot, 
             slot.materialKeys[i] = {state.textureIndex, state.samplerFlags};
         }
     }
+    // 逐级联裁剪的 CPU 副本与写给着色器的记录、组矩阵同一轮写出（同一场景版本内实例数与组数不变，复用时不再分配）。
+    slot.cpuInstances.resize(pose.instances.size());
+    slot.cpuGroups.assign(pose.groups.begin(), pose.groups.end());
     auto* packed = static_cast<Instance*>(slot.instances->mapped);
-    for (std::size_t i = 0; i < pose.instances.size(); ++i)
-        packed[i] = {pose.instances[i], pose.dynamicMaterialAlphas ? pose.layerSlices[i].first : 0,
+    for (std::size_t i = 0; i < pose.instances.size(); ++i) {
+        const Instance record{pose.instances[i], pose.dynamicMaterialAlphas ? pose.layerSlices[i].first : 0,
             pose.dynamicMaterialStates ? pose.materialStateSlices[i].first : 0};
+        packed[i] = record;
+        slot.cpuInstances[i] = record;
+    }
     auto hr = upload(slot.storage[0], pose.groups, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     if (SUCCEEDED(hr)) hr = upload(slot.storage[1], pose.alphas, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     if (SUCCEEDED(hr)) hr = upload(slot.storage[2], pose.colors, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     if (SUCCEEDED(hr)) hr = upload(slot.storage[3], pose.layerAlphas, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     if (SUCCEEDED(hr)) hr = upload(slot.storage[4], pose.materialStates, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    if (SUCCEEDED(hr)) { slot.poseScene = pose.sceneVersion; slot.poseContent = pose.contentVersion; slot.poseFilled = true; }
     return hr;
 }
 

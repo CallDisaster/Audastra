@@ -10,7 +10,10 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
+
+namespace war3_lighting { struct CsmData; }
 
 namespace War3Map::Render {
 
@@ -170,6 +173,7 @@ private:
         std::vector<Buffer> extraUniforms;
         VkDeviceSize uniformOffset = 0;
         VkDescriptorBufferInfo camera{}, environment{}; // 本帧 camera/环境常量在环里的位置
+        Buffer casterInstances; // 太阳阴影逐级联裁剪后的紧凑实例记录：每帧重写，不够时换大的
         std::uint64_t serial = 0; // 最近一次提交的序号
         bool submitted = false;
     };
@@ -317,7 +321,19 @@ private:
     // 太阳阴影（VulkanSunShadows.cpp）。
     struct SunShadows;
     struct ShadowCasterPass;
+    struct ShadowCullStats;
     std::unique_ptr<SunShadows> sunShadows_;
+    // 逐级联裁剪：本帧通过的实例记录（静态 64 字节、蒙皮 80 字节，按批次按级成段）先收在这里，再整块拷进
+    // 本帧的 casterInstances；casterSourceIndex_ 与记录逐条对应，是该记录在原批次里的实例序号。
+    std::vector<std::uint8_t> casterCompact_;
+    std::vector<UINT> casterSourceIndex_;
+    bool nonAffineCascadeLogged_ = false, cullPoseMismatchLogged_ = false;
+    std::string cullLogLast_;
+    std::uint64_t cullLogFrames_ = 0;
+    // 按本帧各级矩阵给每个批次做逐级联裁剪并填好紧凑实例缓冲；出错或设了 AUDASTRA_SUN_SHADOW_CULL=0 时全不裁。
+    void CullShadowCasterBatches(Frame& frame, const war3_lighting::CsmData& data, ShadowCullStats& stats) noexcept;
+    // 设了 AUDASTRA_SUN_SHADOW_STATS 时把本帧的裁剪数字写到 stderr（内容变了或每 120 帧一次）。
+    void LogShadowCull(const ShadowCullStats& stats, std::uint32_t cascades);
     // 本帧要画阴影时算级联、把投射物画进阴影图并返回 true；facts 记本帧的事实（不画也记设置序号与原因）。
     // ready：PrepareSunShadowResources 已成功；timestamps：投射物起止两个时间戳的序号，没有计时为 UINT32_MAX。
     // 在主 pass 之前、命令缓冲里调用。

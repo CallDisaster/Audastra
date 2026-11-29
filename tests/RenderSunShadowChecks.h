@@ -1,4 +1,5 @@
 #pragma once
+#include "War3MapCore/RenderPluginMaterialState.h"
 
 // 由 RenderD3D11Tests.cpp 在 RenderViewportLightingChecks.h 之后包含：太阳阴影（RenderPluginSunShadows.h）。
 // D3D11 不报能力、拒绝设置；Vulkan 用抬高 300 的模型方片在 z=0 的高度网格上投影，阴影位置与暗度由光向和强度独立算出。
@@ -149,7 +150,9 @@ void TestSunShadows(const RendererOwner& renderer) {
     Require((status.flags & WAR3_RENDER_SUN_SHADOWS_DRAWN) && (status.flags & WAR3_RENDER_SUN_SHADOWS_GROUND_HINT)
         && !(status.flags & WAR3_RENDER_SUN_SHADOWS_UNSUPPORTED), "sun shadow status flags");
     Require(status.shadowResolution == 2048 && status.cascadeCount >= 1 && status.cascadeCount <= 4
-        && status.casterDrawCount >= status.cascadeCount && (status.compareMode == 1 || status.compareMode == 2)
+        // 一块方片每级至多一次 draw；逐级联裁剪后照不到它的级不画。
+        && status.casterDrawCount >= 1 && status.casterDrawCount <= status.cascadeCount
+        && (status.compareMode == 1 || status.compareMode == 2)
         && ((status.flags & WAR3_RENDER_SUN_SHADOWS_LINEAR_COMPARE) != 0) == (status.compareMode == 1)
         && status.shadowStrength == 0.6f, "sun shadow status facts");
     for (std::uint32_t c = 0; c < status.cascadeCount; ++c)
@@ -182,6 +185,99 @@ void TestSunShadows(const RendererOwner& renderer) {
     Require(castsWith(2, 1.0f), "blend layer did not cast");
     Require(!castsWith(2, 0.01f), "blend layer below 4/255 cast");
     Require(!castsWith(3, 1.0f), "additive layer cast");
+
+    // 逐级联裁剪（ShadowCasterCull.h，边缘与公式另有单元测试）：五个模型各用一块方片——原投射物、x 远在外、
+    // 非均匀缩放加旋转且 y 远在外、沿光线在远端之外、朝太阳高悬在近端之外（影子落在地面 (0,-700)，必须照常投影）。
+    // 裁剪开与关（AUDASTRA_SUN_SHADOW_CULL=0）时画面与可见度调试图逐像素相同，开时投射物 draw 更少。
+    {
+        const std::array<War3RenderModelLayerV2, 5> cullLayers{layer, layer, layer, layer, layer};
+        const std::array<War3RenderModelMeshV2, 5> cullMeshes{{{0, 6, 0, 0, 1}, {0, 6, 0, 1, 1}, {0, 6, 0, 2, 1},
+            {0, 6, 0, 3, 1}, {0, 6, 0, 4, 1}}};
+        const std::array<War3RenderModelV2, 5> cullModels{{{0, 1}, {1, 1}, {2, 1}, {3, 1}, {4, 1}}};
+        const float c30 = 0.8660254f, s30 = 0.5f;
+        const std::array<War3RenderModelInstanceV2, 5> cullInstances{{
+            {0, {1,0,0,0, 0,1,0,0, 0,0,1,300}, {1,1,1}},
+            {1, {1,0,0,60000, 0,1,0,0, 0,0,1,300}, {1,1,1}},
+            {2, {c30 * 4, -s30 * 0.5f, 0, 0, s30 * 4, c30 * 0.5f, 0, -60000, 0, 0, 1, 300}, {1,1,1}},
+            {3, {1,0,0,12000, 0,1,0,0, 0,0,1,-16000}, {1,1,1}},
+            {4, {1,0,0,-3000, 0,1,0,-700, 0,0,1,4000}, {1,1,1}}}};
+        const War3RenderModelSceneV2 cullScene{sizeof(cullScene), 4, 6, 5, 5, 5, 5, 1, vertices.data(), indices.data(),
+            cullLayers.data(), cullMeshes.data(), cullModels.data(), cullInstances.data(), &texture};
+        Require(api->submitModelScene(renderer.handle, &cullScene) == 0, "sun shadow cull scene rejected");
+        Require(SetEnvironmentVariableA("AUDASTRA_SUN_SHADOW_STATS", "1") != 0, "cull stats switch not set");
+        const auto [culledFrame, culledStatus] = apply(settings);
+        const auto culledDebug = apply(visibility).first;
+        Require(SetEnvironmentVariableA("AUDASTRA_SUN_SHADOW_CULL", "0") != 0, "cull switch not set");
+        const auto [fullFrame, fullStatus] = apply(settings);
+        const auto fullDebug = apply(visibility).first;
+        SetEnvironmentVariableA("AUDASTRA_SUN_SHADOW_CULL", nullptr);
+        SetEnvironmentVariableA("AUDASTRA_SUN_SHADOW_STATS", nullptr);
+        std::cout << "sun shadow cull: caster draws " << culledStatus.casterDrawCount << " culled, "
+            << fullStatus.casterDrawCount << " without culling, " << culledStatus.cascadeCount << " cascades\n";
+        Require(culledFrame == fullFrame && culledDebug == fullDebug, "culling changed the shadowed frame");
+        Require(culledStatus.casterDrawCount < fullStatus.casterDrawCount
+            && fullStatus.casterDrawCount == 5 * fullStatus.cascadeCount, "culling did not drop caster draws");
+        Require(within(PixelAt(debug, view, 0, -700), {255, 255, 255}, 25)
+            && within(PixelAt(culledDebug, view, 0, -700), {0, 0, 0}, 25), "caster before the near side did not cast");
+    }
+    // 蒙皮批次的逐级联裁剪：一个网格两组（各一块方片），四个实例都带动态层 alpha 与动态材质状态，层为透明（Alpha 测试）。
+    // 实例 0 两组都远在 +x 外，各级都裁，材质状态取全透明贴图；实例 1 组 0 在 (0,0,300)（影子落在 (380,0)）、组 1 远在 +x 外，
+    // 只在并集盒子进得去的级画，材质状态取不透明贴图——紧凑序号若被当成原序号，它会取到实例 0 的贴图而不投影；
+    // 实例 2 经实例平移与组矩阵高悬在近端之外，影子落在 (0,-700)；实例 3 的层 alpha 为 0，不投影（(380,700) 保持亮）。
+    {
+        std::array<War3RenderSkinnedModelVertexV2, 8> skinVertices{};
+        for (std::uint32_t i = 0; i < 8; ++i) skinVertices[i] = {vertices[i % 4], i / 4};
+        const std::array<std::uint16_t, 12> skinIndices{0,1,2,1,3,2, 4,5,6,5,7,6};
+        const War3RenderModelLayerV2 skinLayer{0, 1, 1, 1.0f};
+        const War3RenderSkinnedModelMeshV2 skinMesh{{0, 12, 0, 0, 1}, 0, 2};
+        const War3RenderSkinnedModelV2 skinModel{{0, 1}, 2};
+        const std::vector<std::uint8_t> clear(16, 0);
+        const War3RenderMipRgbaV2 clearMip{sizeof(War3RenderMipRgbaV2), 2, 2, clear.size(), clear.data()};
+        const std::array<War3RenderTextureMipChainV2, 2> skinTextures{{texture,
+            {sizeof(War3RenderTextureMipChainV2), 1, 0, 1, 1, &clearMip}}};
+        const auto group = [](float x, float y, float z) { return War3RenderGroupMatrixV2{{1,0,0, 0,1,0, 0,0,1, x,y,z}}; };
+        const std::array<War3RenderGroupMatrixV2, 8> skinGroups{{group(60000, 5000, 300), group(61000, 5000, 300),
+            group(0, 0, 300), group(60000, 0, 300), group(0, 0, 4000), group(0, 0, 4000), group(0, 700, 300), group(0, 700, 300)}};
+        const std::array<War3RenderSkinnedModelInstanceV2, 4> skinInstances{{
+            {{0, {1,0,0,0, 0,1,0,0, 0,0,1,0}, {1,1,1}}, 0, 0},
+            {{0, {1,0,0,0, 0,1,0,0, 0,0,1,0}, {1,1,1}}, 2, 1},
+            {{0, {1,0,0,-3000, 0,1,0,-700, 0,0,1,0}, {1,1,1}}, 4, 2},
+            {{0, {1,0,0,0, 0,1,0,0, 0,0,1,0}, {1,1,1}}, 6, 3}}};
+        const std::array<float, 4> skinAlphas{1, 1, 1, 1};
+        const std::array<float, 4> layerAlphas{1, 1, 1, 0};
+        const std::array<War3RenderMaterialLayerSliceV2, 4> slices{{{0, 1}, {1, 1}, {2, 1}, {3, 1}}};
+        const std::array<War3RenderMaterialStateV2, 4> states{{{1, 0, {1,0,0, 0,1,0}}, {0, 0, {1,0,0, 0,1,0}},
+            {0, 0, {1,0,0, 0,1,0}}, {0, 0, {1,0,0, 0,1,0}}}};
+        War3RenderSkinStatusV2 skinStatus{sizeof(skinStatus)};
+        Require(api->getSkinStatus(renderer.handle, &skinStatus) == 0, "sun shadow skin status failed");
+        War3RenderMaterialStateSkinUpdateV2 pose{};
+        auto& plain = pose.base.base.base;
+        plain = {sizeof(pose), 4, 8, 4, (1ull << 20) + skinStatus.sceneVersion, 1, WAR3_RENDER_GROUP_LOCAL_COLUMN_3X4, 48, 0, 0,
+            skinInstances.data(), skinGroups.data(), skinAlphas.data()};
+        pose.base.layerAlphaFormat = WAR3_RENDER_DYNAMIC_LAYER_ALPHA_V1; pose.base.layerAlphaCount = 4;
+        pose.base.instanceSliceCount = 4; pose.base.layerAlphas = layerAlphas.data(); pose.base.instanceSlices = slices.data();
+        pose.materialStateFormat = WAR3_RENDER_DYNAMIC_MATERIAL_STATE_V1; pose.materialStateCount = 4;
+        pose.materialInstanceSliceCount = 4; pose.materialStates = states.data(); pose.materialInstanceSlices = slices.data();
+        const War3RenderSkinnedModelSceneV2 skinScene{sizeof(skinScene), 8, 12, 1, 1, 1, 2, skinVertices.data(),
+            skinIndices.data(), &skinLayer, &skinMesh, &skinModel, skinTextures.data(), &plain};
+        Require(api->submitSkinnedModelScene(renderer.handle, &skinScene) == 0, "sun shadow skinned cull scene rejected");
+        Require(SetEnvironmentVariableA("AUDASTRA_SUN_SHADOW_STATS", "1") != 0, "cull stats switch not set");
+        const auto [culledFrame, culledStatus] = apply(settings);
+        const auto culledDebug = apply(visibility).first;
+        Require(SetEnvironmentVariableA("AUDASTRA_SUN_SHADOW_CULL", "0") != 0, "cull switch not set");
+        const auto [fullFrame, fullStatus] = apply(settings);
+        const auto fullDebug = apply(visibility).first;
+        SetEnvironmentVariableA("AUDASTRA_SUN_SHADOW_CULL", nullptr);
+        SetEnvironmentVariableA("AUDASTRA_SUN_SHADOW_STATS", nullptr);
+        std::cout << "sun shadow skinned cull: caster draws " << culledStatus.casterDrawCount << " culled, "
+            << fullStatus.casterDrawCount << " without culling, " << culledStatus.cascadeCount << " cascades\n";
+        Require(culledFrame == fullFrame && culledDebug == fullDebug, "culling changed the skinned shadowed frame");
+        // 不裁时每级两段（实例 0 的透明贴图一段、实例 1–3 的不透明贴图一段）。
+        Require(culledStatus.casterDrawCount < fullStatus.casterDrawCount
+            && fullStatus.casterDrawCount == 2 * fullStatus.cascadeCount, "culling did not drop skinned caster draws");
+        Require(within(PixelAt(culledDebug, view, 380, 0), {0, 0, 0}, 25) && within(PixelAt(culledDebug, view, 0, -700), {0, 0, 0}, 25)
+            && within(PixelAt(culledDebug, view, 380, 700), {255, 255, 255}, 25), "skinned casters did not cast as expected");
+    }
     Require(api->submitModelScene(renderer.handle, &scene) == 0, "sun shadow caster scene restore rejected");
     // 关：像素回到不画阴影，状态不再标画了。
     War3RenderSunShadowsV2 disabled{sizeof(disabled)};
@@ -190,5 +286,6 @@ void TestSunShadows(const RendererOwner& renderer) {
     const War3RenderModelSceneV2 empty{sizeof(empty), 0, 0, 0, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
     Require(api->submitModelScene(renderer.handle, &empty) == 0, "sun shadow scene clear rejected");
     std::cout << "sun shadows: capability, invalid settings, offset shadow darkened by strength, lit ground and caster unchanged, "
-        "zero strength exact, visibility debug, blend casts and additive does not, disable restores passed\n";
+        "zero strength exact, visibility debug, blend casts and additive does not, per-cascade culling exact for static and "
+        "skinned batches with dynamic layer alpha and material state, disable restores passed\n";
 }
