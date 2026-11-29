@@ -837,7 +837,12 @@ Result<std::vector<std::shared_ptr<const Render::TerrainAtlasSnapshot>>> LoadWor
 
 WorldLighting LoadWorldLighting(Resources::ResourceResolver& resolver, char mainTileset,
     std::uint8_t lightEnvironment, float hours) {
-    WorldLighting output;
+    return SampleWorldLighting(LoadWorldDayNightModels(resolver, mainTileset, lightEnvironment), hours);
+}
+
+WorldDayNightModels LoadWorldDayNightModels(Resources::ResourceResolver& resolver, char mainTileset,
+    std::uint8_t lightEnvironment) {
+    WorldDayNightModels output;
     const auto note = [&output](std::string message) {
         output.notes.push_back({DiagnosticSeverity::Warning, "World", "WORLD_LIGHTING", std::move(message), std::nullopt});
     };
@@ -851,13 +856,26 @@ WorldLighting LoadWorldLighting(Resources::ResourceResolver& resolver, char main
     }
     for (const bool unit : {false, true}) {
         const auto path = Render::DayNightModelPath(worldEditData, mainTileset, lightEnvironment, unit);
-        auto& target = unit ? output.unit : output.terrain;
+        (unit ? output.unitPath : output.terrainPath) = path;
         auto bytes = resolver.Read(path);
         if (!bytes.Succeeded()) { note(path + " 不可用，使用默认光照。"); continue; }
         auto model = Render::ParseMdx(bytes.value->bytes);
         if (!model.Succeeded()) { note(path + " 解析失败，使用默认光照。"); continue; }
-        target = Render::SampleDayNight(*model.value, hours);
-        if (!target) note(path + " 没有平行光或 Stand 动作，使用默认光照。");
+        (unit ? output.unit : output.terrain) = std::move(*model.value);
+    }
+    return output;
+}
+
+WorldLighting SampleWorldLighting(const WorldDayNightModels& models, float hours) {
+    WorldLighting output;
+    output.notes = models.notes;
+    for (const bool unit : {false, true}) {
+        const auto& model = unit ? models.unit : models.terrain;
+        if (!model) continue;
+        auto& target = unit ? output.unit : output.terrain;
+        target = Render::SampleDayNight(*model, hours);
+        if (!target) output.notes.push_back({DiagnosticSeverity::Warning, "World", "WORLD_LIGHTING",
+            (unit ? models.unitPath : models.terrainPath) + " 没有平行光或 Stand 动作，使用默认光照。", std::nullopt});
     }
     return output;
 }

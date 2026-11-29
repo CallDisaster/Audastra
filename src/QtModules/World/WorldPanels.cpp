@@ -20,6 +20,7 @@
 #include "War3MapCore/MapData/TerrainEditing.h"
 #include "War3MapCore/Render/EditorOverlay.h"
 #include "War3MapCore/Render/TerrainPicking.h"
+#include "War3MapCore/ProductFeatures.h"
 #include "Widgets/SearchField.h"
 
 #include <QApplication>
@@ -51,6 +52,7 @@
 #include <QStackedWidget>
 #include <QStyle>
 #include <QStyledItemDelegate>
+#include <QTimeEdit>
 #include <QTreeView>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
@@ -263,6 +265,20 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
     rotationStep_->addItem(tr("自由角度"), 0.0);
     for (const auto degrees : {15, 45, 90}) rotationStep_->addItem(tr("%1°").arg(degrees), degrees * 3.141592653589793 / 180.0);
     row->addWidget(rotationStep_);
+    if (WarVKFeaturesShown()) {
+        // WarVK 光照预览：开关与预览时刻；业务在 WorldWarVKLighting.cpp。
+        warvkLightingToggle_ = ToggleButton(toolbar, "worldWarVKLighting", tr("WarVK 光照"), QString());
+        warvkLightingTime_ = new QTimeEdit(toolbar);
+        warvkLightingTime_->setObjectName(QStringLiteral("worldWarVKLightingTime"));
+        warvkLightingTime_->setDisplayFormat(QStringLiteral("HH:mm"));
+        warvkLightingTime_->setToolTip(tr("预览时刻"));
+        row->addWidget(warvkLightingToggle_); row->addWidget(warvkLightingTime_);
+        connect(warvkLightingToggle_, &QPushButton::toggled, this, [this](bool enabled) { SetWarVKLighting(enabled); });
+        connect(warvkLightingTime_, &QTimeEdit::timeChanged, this, [this](const QTime& time) {
+            SetWarVKLightingHours(static_cast<float>(time.hour()) + static_cast<float>(time.minute()) / 60.0f);
+        });
+        SyncWarVKLightingControls();
+    }
     animationPlay_ = new QPushButton(tr("播放"), toolbar);
     animationPause_ = new QPushButton(tr("暂停"), toolbar);
     animationStep_ = new QPushButton(tr("单步"), toolbar);
@@ -733,6 +749,7 @@ void WorldModule::ConnectEditing() {
         terrainToggle_->setChecked(false);
         UpdateToolState();
     });
+    connect(viewport_, &WorldViewport::RendererCreated, this, [this] { ApplyWarVKLighting(); });
     connect(viewport_, &WorldViewport::StatusChanged, this, [this](const QString& text) {
         rendererStatus_->setText(text);
         UpdateStatusIndicators();

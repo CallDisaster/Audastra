@@ -64,11 +64,26 @@ War3RenderCameraProjectionV2 WorldViewport::DesiredProjection() const {
     return projection;
 }
 
-bool WorldViewport::HasViewportProjection() const {
+std::uint32_t WorldViewport::ViewportLightingCapabilities() const {
     if (!renderer_ || !api_ || api_->structSize < offsetof(War3RenderPluginApiV2, setCameraProjection) + sizeof(api_->setCameraProjection)
-        || !api_->getViewportLightingCapabilities || !api_->setCameraProjection) return false;
+        || !api_->getViewportLightingCapabilities || !api_->setCameraProjection) return 0;
     std::uint32_t flags = 0;
-    return api_->getViewportLightingCapabilities(renderer_, &flags) == 0 && (flags & WAR3_RENDER_VIEWPORT_CAP_PROJECTION) != 0;
+    return api_->getViewportLightingCapabilities(renderer_, &flags) == 0 ? flags : 0u;
+}
+
+bool WorldViewport::HasViewportProjection() const {
+    return (ViewportLightingCapabilities() & WAR3_RENDER_VIEWPORT_CAP_PROJECTION) != 0;
+}
+
+bool WorldViewport::HasTerrainGridUnlitSupport() const {
+    return (ViewportLightingCapabilities() & WAR3_RENDER_VIEWPORT_CAP_TERRAIN_GRID_UNLIT) != 0;
+}
+
+// 不含烘焙光照的地表只在设了光照覆盖（WarVK 光照预览）且插件支持时按格式 2 提交，由插件按场景光照逐顶点打光；
+// 其余照旧按格式 1（地图读不出昼夜模型时常规地表本来就不含光照，预览关着时不能因此改变画面）。完成帧核对用同一规则。
+std::uint32_t WorldViewport::GridFormatFor(const Render::TerrainGroundMesh& ground) const {
+    return !ground.lit && lightingOverride_ && HasTerrainGridUnlitSupport()
+        ? WAR3_RENDER_TERRAIN_GRID_FETCH_UNLIT_V2 : WAR3_RENDER_TERRAIN_GRID_FETCH_V1;
 }
 
 void WorldViewport::SubmitProjection() {
@@ -367,7 +382,7 @@ Result<Render::CapturedFrameRgba> WorldViewport::CaptureCompletedFrame(std::uint
         };
         const auto expectedBits = (terrainGround->blightIndices.empty() ? 0u : WAR3_RENDER_TERRAIN_GRID_HAS_BLIGHT)
             | (terrainGround->waterQuads.empty() ? 0u : WAR3_RENDER_TERRAIN_GRID_HAS_WATER);
-        if (facts.structSize != sizeof(facts) || facts.gridFormat != WAR3_RENDER_TERRAIN_GRID_FETCH_V1
+        if (facts.structSize != sizeof(facts) || facts.gridFormat != GridFormatFor(*terrainGround)
             || facts.view.structSize != sizeof(facts.view) || facts.view.frameCount != view.frameCount
             || facts.view.documentRevision != view.documentRevision || facts.view.width != view.width || facts.view.height != view.height
             || facts.view.surfaceEpoch != view.surfaceEpoch || facts.view.sceneEpoch != view.sceneEpoch || facts.view.viewEpoch != view.viewEpoch

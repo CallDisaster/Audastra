@@ -59,6 +59,8 @@ struct WorldTerrainLoaded {
     std::shared_ptr<const Render::TerrainGroundMesh> ground;
     std::shared_ptr<const Render::TerrainCliffs> cliffs; // 只与贴图地面一起使用（地面已隐藏被覆盖的格）
     std::shared_ptr<const Render::SceneEnvironment> environment; // 模型光照、雾、静态阴影
+    bool unlitGround = false; // 地表按 WarVK 光照预览方式构建（颜色不含烘焙光照）
+    std::shared_ptr<const WorldDayNightModels> dayNight; // 完整读取时解析的 DNC 模型；编辑重建为空（沿用已有）
     std::optional<Render::TerrainWaterStyle> selectedWater; // worker 产物；UI 成功提交完成帧后才写入缓存
     // 单位浮水用：当前地形集水面高度偏移（Water.slk height × 128）与深水阈值；资源不可用时为空。
     std::optional<float> waterSurfaceOffset, deepWaterLevel;
@@ -91,16 +93,19 @@ struct WorldTerrainCache {
     std::map<std::string, Result<Resources::ResolvedResource>, std::less<>> modelFiles;
     QStringList notes; // 光照、环境等与地形内容无关的提示
     std::shared_ptr<const Render::SceneEnvironment> environment;
+    std::shared_ptr<const WorldDayNightModels> dayNight;
     WorldShadowObservation shadowObservation; // 无raw，不因编辑重建重新读取或重复发布失败诊断。
 };
 
 // 完整读取：解析地形并读取全部地表资源。地表资源可用时 *cache 为新建的缓存，否则为空。
 // blightPolicy由UI在worker开始前实际查询provider能力后传入；默认Legacy保持旧provider/minimap语义。
+// unlitGround（WarVK 光照预览且插件支持 grid 格式 2）：地表顶点色不乘光照，ground->lit 为 false。
 [[nodiscard]] Result<WorldTerrainLoaded> LoadWorldTerrain(std::span<const std::byte> bytes,
     const Result<WorldTerrainSources>& sources, const std::optional<WorldEnvironmentInputs>& environment,
     const WorldShadowInput& shadow, std::shared_ptr<WorldTerrainCache>* cache,
     Render::TerrainGroundBlightPolicy blightPolicy = Render::TerrainGroundBlightPolicy::Legacy,
-    Render::TerrainGroundRepresentation representation = Render::TerrainGroundRepresentation::Expanded);
+    Render::TerrainGroundRepresentation representation = Render::TerrainGroundRepresentation::Expanded,
+    bool unlitGround = false);
 
 // 编辑后重建：复用缓存（贴图表变化时只重读贴图）。keepCliffs 非空时不重算悬崖、沿用其覆盖格
 // （拖动中的快速预览）；为空时重新烘焙悬崖。selectedWaterFrame 仅选择 Water.slk 帧，
@@ -111,6 +116,6 @@ struct WorldTerrainCache {
     std::optional<std::uint32_t> selectedWaterFrame = std::nullopt,
     Render::TerrainGroundBlightPolicy blightPolicy = Render::TerrainGroundBlightPolicy::Legacy,
     Render::TerrainGroundRepresentation representation = Render::TerrainGroundRepresentation::Expanded,
-    const std::optional<WorldShadowContext>& shadowContext = std::nullopt);
+    const std::optional<WorldShadowContext>& shadowContext = std::nullopt, bool unlitGround = false);
 
 } // namespace War3Map::Modules

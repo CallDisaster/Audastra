@@ -1,0 +1,162 @@
+// 世界页的 WarVK 光照预览：地图 WarVK 设置的受管命令套成光照输入，按预览时刻求出 WarVK 的世界光照，
+// 地表按 grid 格式 2（不烘焙光照）提交，地表与模型共用同一份光照覆盖。
+#include "WorldModule.h"
+#include "WorldTerrainAssets.h"
+#include "WorldViewport.h"
+#include "EditorProject.h"
+
+#include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/ProductFeatures.h"
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QPushButton>
+#include <QSettings>
+#include <QSignalBlocker>
+#include <QThread>
+#include <QTime>
+#include <QTimeEdit>
+
+#include <algorithm>
+#include <cmath>
+
+namespace War3Map::Modules {
+namespace {
+
+const QString kSettingKey = QStringLiteral("world/warvkLighting");
+
+QTime TimeOf(float hours) {
+    const int minutes = std::clamp(static_cast<int>(std::lround(hours * 60.0f)), 0, 24 * 60 - 1);
+    return QTime(minutes / 60, minutes % 60);
+}
+
+template <typename Values>
+QJsonArray Triple(const Values& values) {
+    return QJsonArray{static_cast<double>(values[0]), static_cast<double>(values[1]), static_cast<double>(values[2])};
+}
+
+} // namespace
+
+bool WorldModule::WarVKLightingActive() const {
+    return warvkLighting_ && WarVKFeaturesShown() && viewport_ && viewport_->HasTerrainGridSupport()
+        && viewport_->HasTerrainGridUnlitSupport();
+}
+
+float WorldModule::WarVKLightingHours() const {
+    return warvkLightingHours_.value_or(Render::WarVKPreviewDefaultHours(warvkLightingInputs_));
+}
+
+void WorldModule::LoadWarVKLightingSetting() {
+    warvkLighting_ = QSettings{}.value(kSettingKey, false).toBool();
+}
+
+void WorldModule::SetWarVKLighting(bool enabled, bool persist) {
+    if (persist) QSettings{}.setValue(kSettingKey, enabled);
+    if (enabled == warvkLighting_) { SyncWarVKLightingControls(); return; }
+    warvkLighting_ = enabled;
+    ApplyWarVKLighting();
+}
+
+void WorldModule::SetWarVKLightingHours(float hours) {
+    if (!std::isfinite(hours)) return;
+    warvkLightingHours_ = std::clamp(hours, 0.0f, 24.0f);
+    warvkLightingMap_ = MapKey();
+    ApplyWarVKLighting();
+}
+
+void WorldModule::ReloadWarVKLightingInputs() {
+    MapData::WarVKMapSettings settings;
+    if (const auto warvk = project_.QueryWarVKMapSettings(); warvk.Succeeded() && warvk.value) settings = *warvk.value;
+    std::vector<std::string> commands;
+    if (auto built = MapData::WarVKInitCommands(settings); built.Succeeded()) commands = std::move(*built.value);
+    else LogWorldLoadWarnings("WarVK 光照预览", built.diagnostics);
+    // 2a 只套用地图自管设置写出的命令；地图脚本自己发的 warvk 命令尚未扫描。
+    warvkLightingInputs_ = Render::ApplyWarVKLightingCommands(commands);
+    if (!warvkLightingInputs_.notes.empty()) LogWorldLoadWarnings("WarVK 光照预览", warvkLightingInputs_.notes);
+}
+
+void WorldModule::TerrainLoadedForWarVKLighting(std::shared_ptr<const WorldDayNightModels> dayNight) {
+    if (dayNight) dayNight_ = std::move(dayNight);
+    if (warvkLightingMap_ != MapKey()) warvkLightingHours_.reset(); // 换图回到该图默认时刻
+    ApplyWarVKLighting();
+}
+
+WorldModule::WarVKLightingFrame WorldModule::ResolveWarVKLighting() const {
+    const float hours = WarVKLightingHours();
+    WarVKLightingFrame frame{Render::ResolveWarVKPreviewLight(warvkLightingInputs_, hours), std::nullopt, {}};
+    // 环境光覆盖关着时 D3DRS_AMBIENT 取单位昼夜光的环境光；地形是否同样取它待核对。
+    if (dayNight_) frame.unit = SampleWorldLighting(*dayNight_, hours).unit;
+    War3RenderEnvironmentV2 base{};
+    base.structSize = sizeof(base);
+    frame.environment = Render::WarVKPreviewEnvironment(frame.light.world, frame.unit ? &*frame.unit : nullptr, base);
+    return frame;
+}
+
+void WorldModule::ApplyWarVKLighting() {
+    SyncWarVKLightingControls();
+    if (!viewport_) return;
+    const bool active = WarVKLightingActive();
+    if (active) {
+        (void)viewport_->SetLightingOverride(ResolveWarVKLighting().environment);
+    } else if (viewport_->HasLightingOverride()) {
+        (void)viewport_->SetLightingOverride(std::nullopt);
+    }
+    QueueWarVKGroundRebuild();
+}
+
+// 当前显示的地表与预览要求的构建方式不符时（预览开关或后端能力变了）按当前原始地形重建一次。没有地表时等首次读取
+// 按新方式构建；已有排队的重建或笔刷进行中时，由它们按开始时的方式构建，结束后再核对。
+void WorldModule::QueueWarVKGroundRebuild() {
+    if (rawTerrain_ && viewport_ && viewport_->HasGroundMesh() && groundUnlitForWarVK_ != WarVKLightingActive()
+        && !pendingTerrainRender_ && !viewport_->StrokeActive())
+        QueueTerrainRender(rawTerrain_, false);
+}
+
+bool WorldModule::WarVKLightingSettled() const {
+    if (!WarVKLightingActive()) return true;
+    return !worker_ && !pendingTerrainRender_ && viewport_->HasGroundMesh() && groundUnlitForWarVK_
+        && !viewport_->GroundMeshLit() && viewport_->HasLightingOverride();
+}
+
+QJsonObject WorldModule::WarVKLightingSnapshot() const {
+    const auto frame = ResolveWarVKLighting();
+    const auto& world = frame.light.world;
+    const auto& inputs = warvkLightingInputs_;
+    QJsonObject snapshot{{"enabled", warvkLighting_}, {"active", WarVKLightingActive()}, {"settled", WarVKLightingSettled()},
+        {"gridUnlitSupported", viewport_ && viewport_->HasTerrainGridUnlitSupport()},
+        {"groundLit", viewport_ ? QJsonValue(viewport_->GroundMeshLit()) : QJsonValue::Null},
+        {"groundBuiltForPreview", groundUnlitForWarVK_},
+        {"overrideSubmitted", viewport_ && viewport_->HasLightingOverride()},
+        {"hours", static_cast<double>(WarVKLightingHours())},
+        {"heldHours", inputs.heldHours ? QJsonValue(static_cast<double>(*inputs.heldHours)) : QJsonValue::Null},
+        {"commandNotes", static_cast<int>(inputs.notes.size())},
+        {"time01", static_cast<double>(frame.light.sun.time01)}, {"day", frame.light.sun.day},
+        {"sunMode", static_cast<int>(world.sunMode)}, {"sunDirection", Triple(world.sunDirection)},
+        {"sunColor", Triple(world.sunColor)}, {"sunAmbient", Triple(world.sunAmbient)},
+        {"ambientOverride", world.ambientOverride},
+        {"ambientColor", QStringLiteral("#%1").arg(world.ambientColor, 8, 16, QLatin1Char('0')).toUpper()},
+        {"unitDayNight", frame.unit ? QJsonValue(QJsonObject{{"towardLight", Triple(frame.unit->towardLight)},
+            {"diffuse", Triple(frame.unit->diffuse)}, {"ambient", Triple(frame.unit->ambient)}}) : QJsonValue::Null},
+        {"environment", QJsonObject{{"towardLight", Triple(frame.environment.towardLight)},
+            {"lightColor", Triple(frame.environment.lightColor)}, {"ambientColor", Triple(frame.environment.ambientColor)}}}};
+    return snapshot;
+}
+
+void WorldModule::SyncWarVKLightingControls() {
+    if (warvkLightingToggle_) {
+        const QSignalBlocker blocker(warvkLightingToggle_);
+        warvkLightingToggle_->setChecked(warvkLighting_);
+        const bool unsupported = warvkLighting_ && viewport_ && viewport_->HasTerrainGridSupport()
+            && !viewport_->HasTerrainGridUnlitSupport();
+        warvkLightingToggle_->setToolTip(unsupported
+            ? tr("当前渲染后端不能按 WarVK 给地表打光（需要 Vulkan）")
+            : tr("按 WarVK 的日夜规则给地表和模型打光。环境光取单位昼夜模型，地形待核对"));
+    }
+    if (warvkLightingTime_) {
+        const QSignalBlocker blocker(warvkLightingTime_);
+        warvkLightingTime_->setEnabled(warvkLighting_);
+        warvkLightingTime_->setTime(TimeOf(WarVKLightingHours()));
+    }
+}
+
+} // namespace War3Map::Modules

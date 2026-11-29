@@ -207,6 +207,9 @@ void WorldViewport::EnsureRenderer() {
             SetStatus(tr("%1 正在初始化").arg(BackendName()));
             frameTimer_.start();
             Tick();
+            initializing_ = false;
+            emit RendererCreated(); // 能力要有渲染器才能查询；接收方据此复核依赖能力的设置
+            return;
         }
     }
     initializing_ = false;
@@ -461,7 +464,7 @@ bool WorldViewport::SubmitMesh() {
                 if (ground_->indices.empty()) transition.indices = nullptr;
                 if (chains.empty()) transition.textures = nullptr;
                 if (batches.empty()) transition.batches = nullptr;
-                const War3RenderTerrainGridFrameV2 frame{sizeof(War3RenderTerrainGridFrameV2), WAR3_RENDER_TERRAIN_GRID_FETCH_V1,
+                const War3RenderTerrainGridFrameV2 frame{sizeof(War3RenderTerrainGridFrameV2), GridFormatFor(*ground_),
                     ground_->sourceWidth, ground_->sourceHeight, static_cast<std::uint32_t>(ground_->groundGrid.size()),
                     static_cast<std::uint32_t>(ground_->baseQuads.size()), static_cast<std::uint32_t>(ground_->baseIndices.size()),
                     static_cast<std::uint32_t>(baseBatches.size()), static_cast<std::uint32_t>(ground_->blightIndices.size()),
@@ -604,7 +607,12 @@ Status WorldViewport::CheckCliffSamplerSupport(std::span<const Render::BakedMode
 bool WorldViewport::SubmitEnvironment() {
     if (!renderer_ || !environment_) return true;
     if (!HasEnvironmentSupport()) return false;
-    const auto descriptor = Render::DescribeSceneEnvironment(*environment_);
+    auto descriptor = Render::DescribeSceneEnvironment(*environment_);
+    if (lightingOverride_) {
+        std::copy(std::begin(lightingOverride_->towardLight), std::end(lightingOverride_->towardLight), descriptor.towardLight);
+        std::copy(std::begin(lightingOverride_->lightColor), std::end(lightingOverride_->lightColor), descriptor.lightColor);
+        std::copy(std::begin(lightingOverride_->ambientColor), std::end(lightingOverride_->ambientColor), descriptor.ambientColor);
+    }
     const auto result = api_->setEnvironment(renderer_, &descriptor);
     if (result == 0) return true;
     ReportPluginFailure("setEnvironment", result);
@@ -614,6 +622,13 @@ bool WorldViewport::SubmitEnvironment() {
 
 bool WorldViewport::SetEnvironment(std::shared_ptr<const Render::SceneEnvironment> environment) {
     environment_ = std::move(environment);
+    if (!renderer_) return !api_ || HasEnvironmentSupport();
+    return SubmitEnvironment();
+}
+
+bool WorldViewport::SetLightingOverride(std::optional<War3RenderEnvironmentV2> values) {
+    lightingOverride_ = std::move(values);
+    if (!environment_) return !lightingOverride_;
     if (!renderer_) return !api_ || HasEnvironmentSupport();
     return SubmitEnvironment();
 }

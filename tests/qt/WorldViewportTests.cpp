@@ -78,6 +78,8 @@ struct BackendState {
     War3RenderTerrainGridCaptureFactsV2 gridAccepted{sizeof(War3RenderTerrainGridCaptureFactsV2), 1};
     War3RenderViewInfoV2 gridCapturedView{sizeof(War3RenderViewInfoV2)}, gridExpected{sizeof(War3RenderViewInfoV2)};
     std::uint32_t viewportCaps = 0;
+    std::uint32_t gridSubmitFormat = 0;
+    std::vector<War3RenderEnvironmentV2> environments;
     bool rejectProjection = false;
     std::vector<War3RenderCameraProjectionV2> projections;
 };
@@ -126,8 +128,8 @@ std::int32_t WAR3_RENDER_CALL GridCapabilities(War3RendererHandle handle, War3Re
 std::int32_t WAR3_RENDER_CALL GridSubmit(War3RendererHandle handle, const War3RenderTerrainGridFrameV2* frame) {
     auto& state = *static_cast<BackendState*>(handle);
     if (state.terrainResult) return state.terrainResult;
-    state.revision = frame->groundScene.documentRevision; ++state.sceneEpoch;
-    state.gridAccepted = {sizeof(state.gridAccepted), 1, {}, frame->gridVertexCount, frame->baseQuadCount,
+    state.revision = frame->groundScene.documentRevision; ++state.sceneEpoch; state.gridSubmitFormat = frame->gridFormat;
+    state.gridAccepted = {sizeof(state.gridAccepted), frame->gridFormat, {}, frame->gridVertexCount, frame->baseQuadCount,
         frame->groundScene.vertexCount, frame->blightIndexCount, frame->blightBatchCount, frame->waterQuadCount,
         frame->groundScene.textureCount, (frame->blightIndexCount ? WAR3_RENDER_TERRAIN_GRID_HAS_BLIGHT : 0u)
             | (frame->waterQuadCount ? WAR3_RENDER_TERRAIN_GRID_HAS_WATER : 0u)};
@@ -168,6 +170,10 @@ std::int32_t WAR3_RENDER_CALL Camera(War3RendererHandle handle, const War3Render
 }
 std::int32_t WAR3_RENDER_CALL ViewportCaps(War3RendererHandle handle, std::uint32_t* flags) {
     *flags = static_cast<BackendState*>(handle)->viewportCaps;
+    return 0;
+}
+std::int32_t WAR3_RENDER_CALL EnvironmentValues(War3RendererHandle handle, const War3RenderEnvironmentV2* values) {
+    static_cast<BackendState*>(handle)->environments.push_back(*values);
     return 0;
 }
 std::int32_t WAR3_RENDER_CALL Projection(War3RendererHandle handle, const War3RenderCameraProjectionV2* projection) {
@@ -340,6 +346,42 @@ bool Bind(WorldViewport& viewport, std::uint64_t revision) {
         {-64, 64, 0, 1, 1, 1}, {64, 64, 0, 1, 1, 1}};
     return viewport.SetMesh(vertices, {0, 1, 2, 1, 3, 2}, revision);
 }
+
+// 3×2 顶点、两格（第一格隐藏底面）带水的共享 grid 地形；地表颜色不含烘焙光照。
+struct GridFixture {
+    std::shared_ptr<MapData::TerrainGridSnapshot> terrain;
+    std::vector<War3RenderVertexV2> heights;
+    std::shared_ptr<const Render::TerrainGroundMesh> ground;
+};
+const std::vector<std::uint32_t> kGridFixtureIndices{0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4};
+GridFixture MakeGridFixture() {
+    GridFixture fixture;
+    auto terrain = std::make_shared<MapData::TerrainGridSnapshot>();
+    terrain->header.width = 3; terrain->header.height = 2; terrain->header.offset = {-64, -64};
+    terrain->header.groundTilesets = {"Ldrt"}; terrain->minimum = {-64, -64, 0}; terrain->maximum = {192, 64, 0};
+    for (std::uint32_t y = 0; y < 2; ++y) for (std::uint32_t x = 0; x < 3; ++x) {
+        MapData::TerrainVertex vertex; vertex.cliffAndLayerRaw = 2; vertex.textureAndFlagsRaw = 0x60;
+        vertex.position = {-64 + static_cast<float>(x) * 128, -64 + static_cast<float>(y) * 128, 0}; vertex.waterBaseHeight = 40;
+        terrain->vertices.push_back(vertex); fixture.heights.push_back({vertex.position[0], vertex.position[1], 0, 1, 1, 1});
+    }
+    terrain->tiles = {{{0, 1, 3, 4}}, {{1, 2, 4, 5}}};
+    const auto atlas = [](std::uint32_t columns) {
+        auto value = std::make_shared<Render::TerrainAtlasSnapshot>(); value->columns = columns;
+        value->sourceWidth = value->image.width = columns; value->sourceHeight = value->image.height = 4;
+        value->image.rgba.assign(columns * 4 * 4, std::byte{255});
+        for (std::uint32_t y = 0; y < 4; ++y) for (std::uint32_t x = 0; x < columns; ++x) value->cells.push_back({x, y, x, y, 1, 1});
+        return value;
+    };
+    const std::vector<std::shared_ptr<const Render::TerrainAtlasSnapshot>> atlases{atlas(4)};
+    const std::vector<std::uint8_t> hidden{1, 0};
+    Render::TerrainWaterStyle water{0, {30, 60, 90, 100}, {80, 110, 150, 200}, {20, 40, 70, 180}, {10, 30, 60, 240}};
+    const auto built = Render::BuildTerrainGroundMesh(*terrain, atlases, {}, Render::TerrainLighting{false}, &water, hidden, atlas(8), {},
+        Render::TerrainGroundBudgetPolicy::PreserveBasePreview, Render::TerrainGroundBlightPolicy::SharedBase,
+        Render::TerrainGroundRepresentation::SharedGrid);
+    fixture.terrain = std::move(terrain);
+    if (built.Succeeded() && built.value) fixture.ground = std::make_shared<const Render::TerrainGroundMesh>(*built.value);
+    return fixture;
+}
 } // namespace
 
 namespace War3Map::Modules {
@@ -401,6 +443,7 @@ private slots:
     void ViewportServiceFreezesCompletedFrameAndRejectsReplacedContext();
     void CaptureRejectsUnsupportedStaleAndBudget();
     void GridCaptureBindsActualCountsAndRejectsStaleFacts();
+    void WarVKLightingUsesUnlitGridAndOverridesOnlyLight();
     void LayeredCaptureBindsAdditionalLayersAndRejectsMalformedReceipts_data();
     void LayeredCaptureBindsAdditionalLayersAndRejectsMalformedReceipts();
     void ModelOnlyCompletedFrameKeepsSceneAndCameraBinding();
@@ -950,31 +993,9 @@ void WorldViewportTests::GridCaptureBindsActualCountsAndRejectsStaleFacts() {
     api.getTerrainGridCapabilities = GridCapabilities; api.submitTerrainGridFrame = GridSubmit;
     api.getTerrainGridCaptureFacts = GridCaptureFacts;
     WorldViewport viewport(nullptr, &api); viewport.resize(320, 240);
-    auto terrain = std::make_shared<MapData::TerrainGridSnapshot>();
-    terrain->header.width = 3; terrain->header.height = 2; terrain->header.offset = {-64, -64};
-    terrain->header.groundTilesets = {"Ldrt"}; terrain->minimum = {-64, -64, 0}; terrain->maximum = {192, 64, 0};
-    std::vector<War3RenderVertexV2> heightVertices;
-    for (std::uint32_t y = 0; y < 2; ++y) for (std::uint32_t x = 0; x < 3; ++x) {
-        MapData::TerrainVertex vertex; vertex.cliffAndLayerRaw = 2; vertex.textureAndFlagsRaw = 0x60;
-        vertex.position = {-64 + static_cast<float>(x) * 128, -64 + static_cast<float>(y) * 128, 0}; vertex.waterBaseHeight = 40;
-        terrain->vertices.push_back(vertex); heightVertices.push_back({vertex.position[0], vertex.position[1], 0, 1, 1, 1});
-    }
-    terrain->tiles = {{{0, 1, 3, 4}}, {{1, 2, 4, 5}}};
-    const auto atlas = [](std::uint32_t columns) {
-        auto value = std::make_shared<Render::TerrainAtlasSnapshot>(); value->columns = columns;
-        value->sourceWidth = value->image.width = columns; value->sourceHeight = value->image.height = 4;
-        value->image.rgba.assign(columns * 4 * 4, std::byte{255});
-        for (std::uint32_t y = 0; y < 4; ++y) for (std::uint32_t x = 0; x < columns; ++x) value->cells.push_back({x, y, x, y, 1, 1});
-        return value;
-    };
-    const std::vector<std::shared_ptr<const Render::TerrainAtlasSnapshot>> atlases{atlas(4)};
-    const std::vector<std::uint8_t> hidden{1, 0};
-    Render::TerrainWaterStyle water{0, {30, 60, 90, 100}, {80, 110, 150, 200}, {20, 40, 70, 180}, {10, 30, 60, 240}};
-    const auto built = Render::BuildTerrainGroundMesh(*terrain, atlases, {}, Render::TerrainLighting{false}, &water, hidden, atlas(8), {},
-        Render::TerrainGroundBudgetPolicy::PreserveBasePreview, Render::TerrainGroundBlightPolicy::SharedBase,
-        Render::TerrainGroundRepresentation::SharedGrid);
-    QVERIFY(built.Succeeded()); const auto ground = std::make_shared<const Render::TerrainGroundMesh>(*built.value);
-    QVERIFY(viewport.SetMesh(std::move(heightVertices), {0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4}, 17));
+    auto fixture = MakeGridFixture(); QVERIFY(fixture.ground);
+    const auto terrain = fixture.terrain; const auto ground = fixture.ground;
+    QVERIFY(viewport.SetMesh(std::move(fixture.heights), kGridFixtureIndices, 17));
     QVERIFY(viewport.SetPickingTerrain(terrain, 1, 17)); viewport.show(); QApplication::processEvents();
     QVERIFY(viewport.SetGroundMesh(ground));
     // 共享grid本身就是可用地形，截图不能再要求冗余height VB或伪装成model-only回执。
@@ -1011,6 +1032,76 @@ void WorldViewportTests::GridCaptureBindsActualCountsAndRejectsStaleFacts() {
     state.gridFactsResult = -1; rejects("WORLD_CAPTURE_TERRAIN_FAILED"); QCOMPARE(failures.count(), 1);
     state.gridFactsResult = 0;
     QCOMPARE(sealed.accepted.waterQuadCount, 2u); QCOMPARE(sealed.accepted.view.frameCount, capture.value->view.identity.frameCount);
+}
+
+// WarVK 光照预览：设了光照覆盖且插件声明 TERRAIN_GRID_UNLIT 时，不含烘焙光照的地表按格式 2 提交，完成帧按同一格式核对；
+// 没有覆盖时（预览关着，或地图读不出昼夜模型的常规地表）照旧按格式 1。光照覆盖只替换光向、直射光与环境光，
+// 雾与静态阴影仍取地图环境，撤掉覆盖后原样恢复。
+void WorldViewportTests::WarVKLightingUsesUnlitGridAndOverridesOnlyLight() {
+    BackendState state; active = &state; auto api = backend;
+    api.submitTerrainScene = TerrainScene; api.submitTerrainMipScene = TerrainMips;
+    api.getTerrainGridCapabilities = GridCapabilities; api.submitTerrainGridFrame = GridSubmit;
+    api.getTerrainGridCaptureFacts = GridCaptureFacts; api.getViewportLightingCapabilities = ViewportCaps;
+    api.setCameraProjection = Projection; // 视口光照扩展整块提供时才读能力
+    api.setEnvironment = EnvironmentValues;
+    WorldViewport viewport(nullptr, &api); viewport.resize(320, 240);
+    auto fixture = MakeGridFixture(); QVERIFY(fixture.ground); QVERIFY(!fixture.ground->lit);
+    QVERIFY(viewport.SetMesh(std::move(fixture.heights), kGridFixtureIndices, 17));
+    QVERIFY(viewport.SetPickingTerrain(fixture.terrain, 1, 17)); viewport.show(); QApplication::processEvents();
+    QVERIFY(viewport.RendererReady());
+    const auto capturedFormat = [&](std::uint32_t expected) {
+        const auto capture = viewport.CaptureCompletedFrame(17);
+        return capture.Succeeded() && capture.value->terrainGrid && capture.value->terrainGrid->accepted.gridFormat == expected;
+    };
+    state.viewportCaps = WAR3_RENDER_VIEWPORT_CAP_TERRAIN_GRID_UNLIT; QVERIFY(viewport.HasTerrainGridUnlitSupport());
+    QVERIFY(viewport.SetGroundMesh(fixture.ground)); QVERIFY(!viewport.GroundMeshLit());
+    QCOMPARE(state.gridSubmitFormat, WAR3_RENDER_TERRAIN_GRID_FETCH_V1); QVERIFY(capturedFormat(1));
+
+    auto environment = std::make_shared<Render::SceneEnvironment>();
+    environment->values = {sizeof(War3RenderEnvironmentV2), {0, 0, 1}, {0.5f, 0.5f, 0.5f}, {0.2f, 0.2f, 0.2f},
+        WAR3_RENDER_FOG_LINEAR, 100, 900, 0, {0.1f, 0.2f, 0.3f}, 2, 2, -64, -64, 64, 0.5f, nullptr};
+    environment->shadow = {0, 255, 128, 64};
+    QVERIFY(!viewport.HasLightingOverride());
+    QVERIFY(viewport.SetEnvironment(environment)); QCOMPARE(state.environments.size(), std::size_t{1});
+    War3RenderEnvironmentV2 light{sizeof(War3RenderEnvironmentV2), {0.6f, 0, 0.8f}, {1.5f, 1.2f, 1}, {0.3f, 0.35f, 0.4f},
+        WAR3_RENDER_FOG_EXP, 1, 2, 0.01f, {1, 1, 1}, 0, 0, 0, 0, 0, 0, nullptr};
+    QVERIFY(viewport.SetLightingOverride(light)); QVERIFY(viewport.HasLightingOverride());
+    QCOMPARE(state.environments.size(), std::size_t{2});
+    const auto keepsMapFogAndShadow = [](const War3RenderEnvironmentV2& values, float fogBlue) {
+        return values.fogMode == WAR3_RENDER_FOG_LINEAR && values.fogStart == 100 && values.fogEnd == 900
+            && values.fogColor[2] == fogBlue && values.shadowWidth == 2 && values.shadowHeight == 2
+            && values.shadowDarkness == 0.5f && values.shadow;
+    };
+    const auto hasLight = [](const War3RenderEnvironmentV2& values, const War3RenderEnvironmentV2& expected) {
+        for (std::size_t i = 0; i < 3; ++i)
+            if (values.towardLight[i] != expected.towardLight[i] || values.lightColor[i] != expected.lightColor[i]
+                || values.ambientColor[i] != expected.ambientColor[i]) return false;
+        return true;
+    };
+    QVERIFY(hasLight(state.environments.back(), light)); QVERIFY(keepsMapFogAndShadow(state.environments.back(), 0.3f));
+
+    // 预览开着：不含光照的地表按格式 2。
+    QVERIFY(viewport.SetGroundMesh(fixture.ground));
+    QCOMPARE(state.gridSubmitFormat, WAR3_RENDER_TERRAIN_GRID_FETCH_UNLIT_V2); QVERIFY(capturedFormat(2));
+    // 已烘焙光照的地表即使插件支持也按格式 1，避免二次打光。
+    auto lit = std::make_shared<Render::TerrainGroundMesh>(*fixture.ground); lit->lit = true;
+    QVERIFY(viewport.SetGroundMesh(lit)); QVERIFY(viewport.GroundMeshLit());
+    QCOMPARE(state.gridSubmitFormat, WAR3_RENDER_TERRAIN_GRID_FETCH_V1); QVERIFY(capturedFormat(1));
+    // 插件不支持时照旧按格式 1。
+    state.viewportCaps = 0; QVERIFY(!viewport.HasTerrainGridUnlitSupport());
+    QVERIFY(viewport.SetGroundMesh(fixture.ground));
+    QCOMPARE(state.gridSubmitFormat, WAR3_RENDER_TERRAIN_GRID_FETCH_V1); QVERIFY(capturedFormat(1));
+    state.viewportCaps = WAR3_RENDER_VIEWPORT_CAP_TERRAIN_GRID_UNLIT;
+
+    // 地图环境变了（例如重读雾）时仍带着覆盖的光。
+    auto foggier = std::make_shared<Render::SceneEnvironment>(*environment); foggier->values.fogColor[2] = 0.6f;
+    QVERIFY(viewport.SetEnvironment(foggier));
+    QVERIFY(hasLight(state.environments.back(), light)); QVERIFY(keepsMapFogAndShadow(state.environments.back(), 0.6f));
+    // 撤掉覆盖后回到地图自己的光；地表重新提交时回到格式 1。
+    QVERIFY(viewport.SetLightingOverride(std::nullopt)); QVERIFY(!viewport.HasLightingOverride());
+    QVERIFY(hasLight(state.environments.back(), foggier->values)); QVERIFY(keepsMapFogAndShadow(state.environments.back(), 0.6f));
+    QVERIFY(viewport.SetGroundMesh(fixture.ground));
+    QCOMPARE(state.gridSubmitFormat, WAR3_RENDER_TERRAIN_GRID_FETCH_V1); QVERIFY(capturedFormat(1));
 }
 
 void WorldViewportTests::LayeredCaptureBindsAdditionalLayersAndRejectsMalformedReceipts_data() {

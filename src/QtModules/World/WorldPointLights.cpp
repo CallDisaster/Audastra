@@ -37,6 +37,8 @@ void WorldModule::StopPointLightPlacing(bool releaseViewport) {
 
 void WorldModule::ReloadWarVKSettings() {
     if (!WarVKFeaturesShown() || !page_) return;
+    ReloadWarVKLightingInputs();
+    ApplyWarVKLighting();
     std::string sky;
     if (const auto warvk = project_.QueryWarVKMapSettings(); warvk.Succeeded() && warvk.value) sky = warvk.value->skyModel;
     else LogWorldLoadWarnings("WarVK 设置", warvk.diagnostics);

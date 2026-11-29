@@ -140,4 +140,14 @@ struct WorldLighting {
 [[nodiscard]] WorldLighting LoadWorldLighting(Resources::ResourceResolver& resolver, char mainTileset,
     std::uint8_t lightEnvironment, float hours = Render::kDefaultDayNightHours);
 
+// 同一份 DNC 模型拆成两步：读取并解析一次（完整读取时），之后按任意时刻取光（WarVK 光照预览改时刻时），不再读资源。
+struct WorldDayNightModels {
+    std::optional<Render::MdxModel> terrain, unit;
+    std::string terrainPath, unitPath;
+    std::vector<Diagnostic> notes; // 读取或解析失败的原因
+};
+[[nodiscard]] WorldDayNightModels LoadWorldDayNightModels(Resources::ResourceResolver& resolver, char mainTileset,
+    std::uint8_t lightEnvironment);
+[[nodiscard]] WorldLighting SampleWorldLighting(const WorldDayNightModels& models, float hours);
+
 } // namespace War3Map::Modules

@@ -58,7 +58,7 @@ void MainWindow::SetWorldStaticModelsOnly(bool enabled) {
 bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passive, int readyTimeoutSeconds,
     const std::filesystem::path& captureOutput, bool frameOnly, bool modelListOnly, const QString& focusHostKey,
     std::optional<std::uint32_t> sequenceIndex, std::optional<std::uint64_t> elapsedMs, std::optional<std::uint64_t> globalMs,
-    std::optional<std::array<double, 4>> cameraTarget) {
+    std::optional<std::array<double, 4>> cameraTarget, std::optional<float> warvkLightingHours) {
     log << QStringLiteral("world-probe-actual-qt-platform=%1").arg(QApplication::platformName());
     if (frameOnly && (passive || captureOutput.empty() || seconds != 0)) {
         log << QStringLiteral("world-probe-frame-only=refused-conflicting-or-missing-output");
@@ -93,6 +93,11 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
     // 使用当前所有显示器的外接矩形，固定负坐标未必真的在多显示器桌面之外。
     move(screens.left() - width() - 256, screens.top() - height() - 256);
     show();
+    if (warvkLightingHours) {
+        // 只在本进程打开预览并定在给定时刻，不写设置；后端不支持时照旧显示并在元数据里记明。
+        worldModule_->SetWarVKLighting(true, false);
+        worldModule_->SetWarVKLightingHours(*warvkLightingHours);
+    }
     ActivateModule("world");
     auto* page = worldModule_->Widget();
     auto* viewport = worldModule_->Viewport();
@@ -186,6 +191,7 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
     const auto serviceReady = [&] {
         const auto* player = worldModule_->AnimationPlayer();
         if (!viewport->RendererReady() || viewport->VertexCount() == 0 || !player) return false;
+        if (warvkLightingHours && !worldModule_->WarVKLightingSettled()) return false;
         if (modelListOnly) return worldModule_->ModelDiagnosticsReady();
         return player->Ready() || (frameOnly && (completedEmptyModelScene() || worldModule_->StaticModelSceneReady()));
     };
@@ -435,6 +441,14 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
         context["map_binding"] = worldModule_->ModelDiagnosticProgressSnapshot()["binding"];
         if (!focusHostKey.isEmpty()) context["focused_host_key"] = focusHostKey;
         if (clockRequested) context["requested_accepted_animation_clock"] = clockReceipt;
+        if (warvkLightingHours) {
+            if (!worldModule_->WarVKLightingSettled()) {
+                log << QStringLiteral("world-warvk-lighting=refused-unsettled"); return false;
+            }
+            const auto lighting = worldModule_->WarVKLightingSnapshot();
+            context["warvk_lighting"] = lighting;
+            log << QStringLiteral("world-warvk-lighting=") + QString::fromUtf8(QJsonDocument(lighting).toJson(QJsonDocument::Compact));
+        }
         if (!writeCapture(std::move(*frame.value), std::move(context))) return false;
         snapshot(QStringLiteral("frame-only-end"));
         log << QStringLiteral("world-probe-outcome=frame-only-completed; interaction=false; selection-acceptance=false; author-visible-acceptance=false");

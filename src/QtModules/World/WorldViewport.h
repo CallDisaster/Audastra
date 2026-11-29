@@ -56,6 +56,8 @@ public:
         std::shared_ptr<const Render::TerrainGroundMesh> ground, std::uint64_t documentRevision,
         std::span<const Render::BakedModelMesh> cliffs = {}, bool layeredCliffs = false);
     [[nodiscard]] bool HasGroundMesh() const noexcept { return ground_ != nullptr; }
+    // 当前地表顶点色已乘光照（没有地表时按已打光处理）。
+    [[nodiscard]] bool GroundMeshLit() const noexcept { return !ground_ || ground_->lit; }
     [[nodiscard]] bool HasGroundSupport() const noexcept;
     [[nodiscard]] bool HasTerrainMips() const noexcept;
     // 可在renderer建立前只读查询编译能力；不访问GPU，不因缺少可选尾部改变旧路径。
@@ -178,6 +180,12 @@ public:
     // 场景环境（模型光照、雾、静态阴影）；渲染器重建时自动重交。插件不支持时返回 false。
     bool SetEnvironment(std::shared_ptr<const Render::SceneEnvironment> environment);
     [[nodiscard]] bool HasEnvironmentSupport() const noexcept;
+    // WarVK 光照预览：用 values 的光向、直射光与环境光替换场景环境里的光照（雾与静态阴影不变），空 = 恢复场景环境。
+    // 地表与模型共用；渲染器重建时随环境自动重交。没有场景环境或插件不支持时返回 false。
+    bool SetLightingOverride(std::optional<War3RenderEnvironmentV2> values);
+    [[nodiscard]] bool HasLightingOverride() const noexcept { return lightingOverride_.has_value(); }
+    // 插件能按场景环境给不含烘焙光照的地表打光（grid 格式 2）。不含光照的地表只在支持时按格式 2 提交。
+    [[nodiscard]] bool HasTerrainGridUnlitSupport() const;
     // 调用方原位改动了模型场景的实例变换/颜色后调用：插件支持时只重交实例，否则重交整个场景。
     bool UpdateModelInstances();
     // 编辑叠加线（选择框、区域、镜头）；渲染器重建时自动重交。插件不支持时返回 false。
@@ -268,6 +276,7 @@ public:
     [[nodiscard]] std::size_t ModelInstanceCount() const noexcept { return models_ ? models_->instances.size() : 0; }
 
 signals:
+    void RendererCreated();
     void MinimapCameraChanged();
     void PluginFailed(const War3Map::Modules::RenderPluginFailure& failure);
     void MeasurementFrameAccepted(); // 只在显式测量期间发送；观察者只留紧凑身份，不触发编辑。
@@ -373,6 +382,8 @@ private:
     bool SubmitEnvironment();
     [[nodiscard]] War3RenderCameraProjectionV2 DesiredProjection() const;
     [[nodiscard]] bool HasViewportProjection() const;
+    [[nodiscard]] std::uint32_t ViewportLightingCapabilities() const;
+    [[nodiscard]] std::uint32_t GridFormatFor(const Render::TerrainGroundMesh& ground) const;
     void SubmitProjection();
     void SubmitCamera();
     void ResizeRenderer();
@@ -550,6 +561,7 @@ private:
     AcceptedAnimationObserver acceptedAnimationObserver_;
     void NotifyAcceptedAnimationFrame();
     std::shared_ptr<const Render::SceneEnvironment> environment_;
+    std::optional<War3RenderEnvironmentV2> lightingOverride_;
     std::vector<War3RenderOverlayLineV2> overlay_;
     std::vector<War3RenderOverlayLineV2> selectionOutline_;
     std::optional<std::uint32_t> selectedInstance_;

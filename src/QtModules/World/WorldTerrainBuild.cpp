@@ -103,7 +103,7 @@ WorldShadowObservation ObserveShadow(const WorldShadowInput& input, const Result
 // 地表网格与悬崖（缓存已就绪时）。
 void Surface(WorldTerrainLoaded& loaded, WorldTerrainCache& cache, std::shared_ptr<const Render::TerrainCliffs> keepCliffs,
     const Render::TerrainWaterStyle* selectedWater, Render::TerrainGroundBlightPolicy blightPolicy,
-    Render::TerrainGroundRepresentation representation) {
+    Render::TerrainGroundRepresentation representation, bool unlitGround) {
     const auto& header = loaded.terrain->header;
     const bool groundChanged = header.groundTilesets != cache.header.groundTilesets || header.mainTileset != cache.header.mainTileset;
     const bool cliffsChanged = header.cliffTilesets != cache.header.cliffTilesets;
@@ -156,10 +156,14 @@ void Surface(WorldTerrainLoaded& loaded, WorldTerrainCache& cache, std::shared_p
     notes << Messages(selection.diagnostics);
     const std::span<const std::uint8_t> selectedGround = selection.Succeeded()
         ? std::span<const std::uint8_t>(selection.value->indices) : std::span<const std::uint8_t>{};
-    auto ground = Render::BuildTerrainGroundMesh(*loaded.terrain, cache.atlases, {}, cache.lighting,
+    // WarVK 光照预览：地表颜色不乘光照，由插件按场景环境逐顶点打光（grid 格式 2）。
+    Render::TerrainLighting unlit;
+    unlit.enabled = false;
+    auto ground = Render::BuildTerrainGroundMesh(*loaded.terrain, cache.atlases, {}, unlitGround ? unlit : cache.lighting,
         selectedWater ? selectedWater : cache.water ? &*cache.water : nullptr,
         cliffs ? std::span<const std::uint8_t>(cliffs->coveredTiles) : std::span<const std::uint8_t>{},
         cache.blightAtlas, selectedGround, Render::TerrainGroundBudgetPolicy::PreserveBasePreview, blightPolicy, representation);
+    loaded.unlitGround = unlitGround;
     if (!ground.Succeeded()) notes.prepend(WorldDiagnosticText(ground.diagnostics));
     else {
         if (ground.value->budget.reduced)
@@ -241,7 +245,7 @@ QString WorldShadowDetails(const WorldShadowObservation& shadow, const Render::S
 Result<WorldTerrainLoaded> LoadWorldTerrain(std::span<const std::byte> bytes, const Result<WorldTerrainSources>& sources,
     const std::optional<WorldEnvironmentInputs>& environmentInputs, const WorldShadowInput& shadow,
     std::shared_ptr<WorldTerrainCache>* cache, Render::TerrainGroundBlightPolicy blightPolicy,
-    Render::TerrainGroundRepresentation representation) {
+    Render::TerrainGroundRepresentation representation, bool unlitGround) {
     const auto* settings = environmentInputs ? &environmentInputs->settings : nullptr;
     if (cache) cache->reset();
     try {
@@ -282,8 +286,11 @@ Result<WorldTerrainLoaded> LoadWorldTerrain(std::span<const std::byte> bytes, co
         }
         auto& resolver = created->reader->Resolver();
         // 原版昼夜光照（地形光烘焙进地表顶点色，单位光交给模型着色器）、地图雾与静态阴影。
-        const auto lighting = LoadWorldLighting(resolver, static_cast<char>(loaded.terrain->header.mainTileset),
+        auto dayNight = LoadWorldDayNightModels(resolver, static_cast<char>(loaded.terrain->header.mainTileset),
             settings ? settings->lightEnvironment : std::uint8_t{0});
+        const auto lighting = SampleWorldLighting(dayNight, Render::kDefaultDayNightHours);
+        created->dayNight = std::make_shared<const WorldDayNightModels>(std::move(dayNight));
+        loaded.dayNight = created->dayNight;
         auto environment = Render::BuildSceneEnvironment(lighting.unit ? &*lighting.unit : nullptr,
             settings, environmentInputs && environmentInputs->terrainFog, *loaded.terrain,
             shadow.read && shadow.read->Succeeded()
@@ -297,7 +304,7 @@ Result<WorldTerrainLoaded> LoadWorldTerrain(std::span<const std::byte> bytes, co
         if (auto names = LoadWorldTerrainNames(resolver, loaded.terrain->header); names.Succeeded())
             created->names = std::move(*names.value);
         created->deepWaterLevel = LoadWorldDeepWaterLevel(resolver);
-        Surface(loaded, *created, nullptr, nullptr, blightPolicy, representation);
+        Surface(loaded, *created, nullptr, nullptr, blightPolicy, representation, unlitGround);
         if (const auto current = created->reader->VerifyCurrentSource(); !current.Succeeded())
             return {std::nullopt, current.diagnostics};
         if (created->heightRules) {
@@ -314,7 +321,7 @@ Result<WorldTerrainLoaded> LoadWorldTerrain(std::span<const std::byte> bytes, co
 Result<WorldTerrainLoaded> RebuildWorldTerrain(const MapData::TerrainGridSnapshot& raw, WorldTerrainCache& cache,
     std::shared_ptr<const Render::TerrainCliffs> keepCliffs, std::optional<std::uint32_t> selectedWaterFrame,
     Render::TerrainGroundBlightPolicy blightPolicy, Render::TerrainGroundRepresentation representation,
-    const std::optional<WorldShadowContext>& shadowContext) {
+    const std::optional<WorldShadowContext>& shadowContext, bool unlitGround) {
     try {
         if (cache.reader) {
             const auto current = cache.reader->VerifyCurrentSource();
@@ -350,7 +357,7 @@ Result<WorldTerrainLoaded> RebuildWorldTerrain(const MapData::TerrainGridSnapsho
             selected->frameSourcePath = frame.value->resource.canonicalPath;
             selected->frameSourceSha256 = std::move(frame.value->sourceSha256);
         }
-        Surface(*shaped.value, cache, std::move(keepCliffs), selected ? &*selected : nullptr, blightPolicy, representation);
+        Surface(*shaped.value, cache, std::move(keepCliffs), selected ? &*selected : nullptr, blightPolicy, representation, unlitGround);
         if (selected) {
             if (!shaped.value->ground || shaped.value->ground->waterOmitted || shaped.value->ground->waterTiles.empty())
                 return Result<WorldTerrainLoaded>::Failure("World", "WORLD_WATER_FRAME_RENDER",

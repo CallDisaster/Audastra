@@ -7,7 +7,7 @@ qt_add_library(War3MapQtModuleWorld STATIC WorldModule.cpp WorldModule.h WorldMo
     WorldAuxiliaryEditing.cpp WorldAuxiliaryDialog.cpp WorldAuxiliaryDialog.h
     WorldStartLocations.cpp WorldStartLocations.h
     WorldPanels.cpp WorldToolbarLayout.cpp WorldPanelWidgets.cpp WorldPanelWidgets.h WorldTerrainPanel.cpp WorldTerrainBounds.cpp WorldTerrainResize.cpp WorldTerrainBlockTools.cpp WorldTerrainHeightfield.cpp WorldPlacementImport.cpp WorldPathingBrush.cpp WorldInspector.cpp WorldSurfaceMaterialPanel.cpp WorldSurfaceMaterialPanel.h WorldSurfaceMaterialDetails.cpp WorldSurfaceMaterialPanelShared.h
-    WorldPointLightPanel.cpp WorldPointLightPanel.h WorldPointLights.cpp
+    WorldPointLightPanel.cpp WorldPointLightPanel.h WorldPointLights.cpp WorldWarVKLighting.cpp
     WorldModelPreview.cpp WorldModelPreview.h
     WorldAnimationPlayer.cpp WorldAnimationPlayer.h WorldPlaybackClock.h WorldAnimationInstances.cpp WorldViewportAnimation.cpp WorldModuleAnimation.cpp WorldModuleInstances.cpp
     WorldAnimationDiagnostics.cpp WorldAnimationDiagnostics.h WorldInstanceTiming.h WorldAnimationPrefetch.cpp

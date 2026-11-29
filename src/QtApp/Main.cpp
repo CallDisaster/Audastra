@@ -178,6 +178,16 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         if (!(value[3] >= 100.0)) return 1;
         worldCamera = value;
     }
+    // WarVK 光照预览：本进程打开并定在给定时刻（0..24 时），用于逐时刻截图核对；不写入用户设置。
+    std::optional<float> worldWarVKLightingHours;
+    if (const auto at = arguments.indexOf(QStringLiteral("--probe-world-warvk-lighting")); at >= 0) {
+        if (arguments.count(QStringLiteral("--probe-world-warvk-lighting")) != 1 || !headlessProbe || !frameOnlyWorldProbe
+            || worldOption < 0 || modelListOnlyWorldProbe || at + 1 >= arguments.size()) return 1;
+        bool valid = false;
+        const double hours = arguments[at + 1].toDouble(&valid);
+        if (!valid || !(hours >= 0.0 && hours <= 24.0)) return 1;
+        worldWarVKLightingHours = static_cast<float>(hours);
+    }
     std::optional<std::uint64_t> worldSequence, worldElapsed, worldGlobal;
     const auto probeClockOption = [&](const QString& option, const char* environment,
         std::optional<std::uint64_t>& output) {
@@ -354,7 +364,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             QStringList log;
             const bool probed = probeWindow.ProbeWorldInteraction(worldSeconds, log, passiveWorldProbe, worldTimeoutSeconds,
                 pathOption(u"--probe-world-output"), frameOnlyWorldProbe, modelListOnlyWorldProbe, worldFocusHostKey,
-                worldSequenceIndex, worldElapsed, worldGlobal, worldCamera);
+                worldSequenceIndex, worldElapsed, worldGlobal, worldCamera, worldWarVKLightingHours);
             QTextStream out(stdout);
             out.setEncoding(QStringConverter::Utf8);
             for (const QString& line : log) out << line << '\n';

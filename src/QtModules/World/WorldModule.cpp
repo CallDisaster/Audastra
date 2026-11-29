@@ -295,6 +295,7 @@ WorldModule::WorldModule(QtProject::EditorProject& project, const War3RenderPlug
     // 地图设置页改玩家起始位置会联动单位摆放，世界视图同样要刷新；声音不影响世界。
     for (auto* stack : {project_.mapDataUndoStack_, project_.mapSettingsUndoStack_})
         if (stack) connect(stack, &QUndoStack::indexChanged, this, &WorldModule::RefreshMapEdits);
+    LoadWarVKLightingSetting();
 }
 
 WorldModule::~WorldModule() {
@@ -657,6 +658,7 @@ void WorldModule::Refresh() {
         // 天空模型随主模型场景装好后显示；设置读不出时写进运行日志，不显示天空。
         if (const auto warvk = project_.QueryWarVKMapSettings(); warvk.Succeeded() && warvk.value) skyModelPath_ = warvk.value->skyModel;
         else LogWorldLoadWarnings("WarVK 设置", warvk.diagnostics);
+        ReloadWarVKLightingInputs();
     }
     auto result = std::make_shared<Result<WorldTerrainLoaded>>();
     auto cache = std::make_shared<std::shared_ptr<WorldTerrainCache>>();
@@ -665,8 +667,9 @@ void WorldModule::Refresh() {
         ? Render::TerrainGroundRepresentation::SharedGrid : Render::TerrainGroundRepresentation::Expanded;
     const auto blightPolicy = representation == Render::TerrainGroundRepresentation::SharedGrid || viewport_->HasTerrainBlightSupport()
         ? Render::TerrainGroundBlightPolicy::SharedBase : Render::TerrainGroundBlightPolicy::Legacy;
-    auto* worker = QThread::create([bytes = std::move(*bytes.value), sources = std::move(sources), settings, shadow = std::move(shadow), result, cache, blightPolicy, representation] {
-        *result = LoadWorldTerrain(bytes, sources, settings, shadow, cache.get(), blightPolicy, representation);
+    const bool unlitGround = WarVKLightingActive() && representation == Render::TerrainGroundRepresentation::SharedGrid;
+    auto* worker = QThread::create([bytes = std::move(*bytes.value), sources = std::move(sources), settings, shadow = std::move(shadow), result, cache, blightPolicy, representation, unlitGround] {
+        *result = LoadWorldTerrain(bytes, sources, settings, shadow, cache.get(), blightPolicy, representation, unlitGround);
     });
     worker_ = worker;
     connect(worker, &QThread::finished, this, [this, generation, result, cache, sourceRaw] {
@@ -705,6 +708,7 @@ void WorldModule::Refresh() {
         }
         const auto& ground = result->value->ground;
         const bool textured = ground && viewport_->SetGroundMesh(ground);
+        groundUnlitForWarVK_ = textured && result->value->unlitGround;
         waterFrameVisible_ = textured && !ground->waterOmitted && !ground->waterTiles.empty();
         UpdateWaterFrameControl();
         if (result->value->environment) (void)viewport_->SetEnvironment(result->value->environment); // 失败时状态行说明
@@ -720,6 +724,7 @@ void WorldModule::Refresh() {
         terrainStatus_->setText(tr("地形已就绪%1").arg(mesh.stride > 1 ? tr(" · 大地图按每 %1 格取样显示，不可笔刷").arg(mesh.stride) : QString{}));
         RecordTerrainLoad("prepared", result->diagnostics);
         shownMap_ = MapKey();
+        TerrainLoadedForWarVKLighting(result->value->dayNight);
         RefreshTerrainPalette();
         if (!pendingCamera_.isEmpty() && pendingCameraMap_ == shownMap_) (void)viewport_->RestoreCamera(pendingCamera_);
         pendingCamera_ = {}; pendingCameraMap_.clear();
@@ -1436,9 +1441,10 @@ void WorldModule::StartTerrainRender() {
     if (cliffsInLayer_ && cliffLayer_ && animation_ && !selectedWaterFrame)
         if (const auto scene = animation_->Scene())
             cliffSession = Render::AnimationSession{scene->generation, scene->documentRevision, scene->sourceIdentity};
-    auto* worker = QThread::create([request = std::move(request), cache, keepCliffs, result, cliffSession, blightPolicy, representation, shadowContext] {
+    const bool unlitGround = WarVKLightingActive() && representation == Render::TerrainGroundRepresentation::SharedGrid;
+    auto* worker = QThread::create([request = std::move(request), cache, keepCliffs, result, cliffSession, blightPolicy, representation, shadowContext, unlitGround] {
         if (request.selectedWaterFrame)
-            *result = RebuildWorldTerrain(*request.source, *cache, keepCliffs, request.selectedWaterFrame, blightPolicy, representation, shadowContext);
+            *result = RebuildWorldTerrain(*request.source, *cache, keepCliffs, request.selectedWaterFrame, blightPolicy, representation, shadowContext, unlitGround);
         else if (request.preview) {
             if (request.waterBrush || request.brush.kind == MapData::TerrainBrushKind::CliffLevel
                 || request.brush.kind == MapData::TerrainBrushKind::CornerRamp
@@ -1472,7 +1478,7 @@ void WorldModule::StartTerrainRender() {
                 if (!candidate.value->result.changed.Empty() && previewContext.terrainRelation != WorldShadowTerrainRelation::Unknown)
                     previewContext.terrainRelation = WorldShadowTerrainRelation::TerrainOrPathingEdited;
                 *result = RebuildWorldTerrain(candidate.value->terrain, *cache, nullptr, std::nullopt,
-                    blightPolicy, representation, previewContext);
+                    blightPolicy, representation, previewContext, unlitGround);
             } else {
                 auto preview = std::make_shared<MapData::TerrainGridSnapshot>(*request.source);
                 auto stroke = MapData::ApplyTerrainStroke(*preview, request.brush, request.points);
@@ -1480,9 +1486,9 @@ void WorldModule::StartTerrainRender() {
                 auto previewContext = shadowContext;
                 if (!stroke.value->Empty() && previewContext.terrainRelation != WorldShadowTerrainRelation::Unknown)
                     previewContext.terrainRelation = WorldShadowTerrainRelation::TerrainOrPathingEdited;
-                *result = RebuildWorldTerrain(*preview, *cache, keepCliffs, std::nullopt, blightPolicy, representation, previewContext);
+                *result = RebuildWorldTerrain(*preview, *cache, keepCliffs, std::nullopt, blightPolicy, representation, previewContext, unlitGround);
             }
-        } else *result = RebuildWorldTerrain(*request.source, *cache, nullptr, std::nullopt, blightPolicy, representation, shadowContext);
+        } else *result = RebuildWorldTerrain(*request.source, *cache, nullptr, std::nullopt, blightPolicy, representation, shadowContext, unlitGround);
         if (!cliffSession || !result->Succeeded() || !result->value->cliffs || result->value->cliffs == keepCliffs || !cache->reader) return;
         try {
             auto layer = PrepareWorldCliffLayer(result->value->cliffs, [&cache](std::string_view path, std::uint64_t maximum) {
@@ -1524,6 +1530,7 @@ void WorldModule::StartTerrainRender() {
             } else if (PresentTerrainRender(*result->value, preview, selectedWaterFrame.has_value(), source)
                 && selectedWaterFrame) cache->water = std::move(result->value->selectedWater);
         }
+        QueueWarVKGroundRebuild(); // 构建期间预览开关变了时补一次
         StartTerrainRender();
         UpdateWaterFrameControl();
     });
@@ -1549,6 +1556,7 @@ bool WorldModule::PresentTerrainRender(WorldTerrainLoaded& loaded, bool preview,
         return false;
     }
     terrain_ = loaded.terrain;
+    groundUnlitForWarVK_ = ground && loaded.unlitGround;
     waterSurfaceOffset_ = loaded.waterSurfaceOffset; deepWaterLevel_ = loaded.deepWaterLevel;
     terrainHeightRules_ = loaded.heightRules;
     // 拖动预览与正式提交都把新悬崖层和地面一起显示；地面隐藏的悬崖格不会出现空洞。

@@ -11,6 +11,7 @@
 #include "War3MapCore/Render/WorldModelScene.h"
 #include "War3MapCore/Render/TerrainCliffs.h"
 #include "War3MapCore/Render/TerrainPreviewMesh.h"
+#include "War3MapCore/Render/WarVKLightingPreview.h"
 #include "War3MapCore/RenderPluginV2.h"
 #include "War3MapCore/Services/WorldSelection.h"
 #include "War3MapCore/Services/WorldInstanceRegistry.h"
@@ -56,6 +57,7 @@ class QStackedWidget;
 class QThread;
 class QTreeView;
 class QModelIndex;
+class QTimeEdit;
 class QVariantAnimation;
 class QVBoxLayout;
 namespace War3Map::QtProject { class EditorProject; struct AuxiliaryEditBinding; }
@@ -66,6 +68,7 @@ namespace War3Map::Render { struct TerrainGroundMesh; struct AnimatedModelScene;
 
 namespace War3Map::Modules {
 class WorldViewport;
+struct WorldDayNightModels;
 class WorldSurfaceMaterialPanel;
 class WorldAnimationPlayer;
 class WorldPlacementPreview;
@@ -154,6 +157,20 @@ public:
     void ApplyEffectQualityFromSettings();
     // 视口投影跟随设置 world/gameProjection。
     void ApplyViewportProjectionFromSettings();
+    // WarVK 光照预览（WorldWarVKLighting.cpp，设置 world/warvkLighting）：开着且插件支持 grid 格式 2 时，地表不烘焙光照，
+    // 地表与模型按 WarVK 的规则在预览时刻打光；插件不支持时照旧显示。工具栏与将来的 Agent 接口共用这些入口。
+    // persist 为 false 时不写设置（探针等一次性用途）。
+    void SetWarVKLighting(bool enabled, bool persist = true);
+    [[nodiscard]] bool WarVKLighting() const noexcept { return warvkLighting_; }
+    [[nodiscard]] bool WarVKLightingActive() const;
+    // 预览时刻（0..24 时）。没选过时取地图默认：WarVK 命令定住的时刻，否则 08:00；换图后回到默认。
+    void SetWarVKLightingHours(float hours);
+    [[nodiscard]] float WarVKLightingHours() const;
+    [[nodiscard]] const Render::WarVKLightingInputs& WarVKLightingInputs() const noexcept { return warvkLightingInputs_; }
+    // 预览关着或后端不支持时为 true；开着时要等地表按不烘焙光照重建完、光照覆盖已提交、没有排队的地形重建。
+    [[nodiscard]] bool WarVKLightingSettled() const;
+    // 当前预览时刻的 WarVK 世界光与提交给视口的光照（探针元数据、将来的 Agent 查询共用）。
+    [[nodiscard]] QJsonObject WarVKLightingSnapshot() const;
     void Refresh();
 
 signals:
@@ -216,6 +233,21 @@ private:
     void ReloadSurfaceMaterials();
     // 只改了 WarVK 设置：点光面板自己重读；天空模型变了才重新捕获模型场景，地形不动。
     void ReloadWarVKSettings();
+    // 地图 WarVK 设置的受管命令套成光照输入；地形完成读取后接上 DNC 模型并复核预览。
+    void ReloadWarVKLightingInputs();
+    // 模块创建时读一次保存的开关；世界页界面稍后才搭，搭界面时不再读，免得冲掉此前已设的开关（探针、Agent）。
+    void LoadWarVKLightingSetting();
+    void TerrainLoadedForWarVKLighting(std::shared_ptr<const WorldDayNightModels> dayNight);
+    // 按当前开关、插件能力与地表是否烘焙光照，提交光照覆盖或排队重建地表。
+    void ApplyWarVKLighting();
+    void QueueWarVKGroundRebuild();
+    void SyncWarVKLightingControls();
+    struct WarVKLightingFrame {
+        war3_lighting::FrameLight light;
+        std::optional<Render::SceneLight> unit; // 地图这一时刻的单位昼夜光；没有 DNC 模型时为空
+        War3RenderEnvironmentV2 environment{};
+    };
+    [[nodiscard]] WarVKLightingFrame ResolveWarVKLighting() const;
     // 点光视口放置（WorldPointLights.cpp）：与摆放、地形块粘贴共用视口摆放模式，单击一次即结束。
     void StartPointLightPlacing(WorldPointLightPanel::Placement placement);
     // releaseViewport 为 false 时视口摆放模式已归别的工具，只清本模式的状态。
@@ -404,6 +436,8 @@ private:
     QPushButton* showRegions_ = nullptr;
     QPushButton* showCameras_ = nullptr;
     QComboBox* rotationStep_ = nullptr;
+    QPushButton* warvkLightingToggle_ = nullptr;
+    QTimeEdit* warvkLightingTime_ = nullptr;
     QMainWindow* worldDockHost_ = nullptr;
     QDockWidget* toolDock_ = nullptr;
     QDockWidget* assetDock_ = nullptr;
@@ -590,6 +624,12 @@ private:
     std::optional<float> waterSurfaceOffset_, deepWaterLevel_; // 与 terrain_ 同时发布，单位浮水用
     std::shared_ptr<const Render::SurfaceMaterialTable> surfaceMaterials_; // 地图 WarVK 材质表；仅 WarVK 入口显示时读取
     std::string skyModelPath_; // 地图 WarVK 设置的天空模型；仅 WarVK 入口显示时读取，空为不显示
+    bool warvkLighting_ = false;
+    bool groundUnlitForWarVK_ = false;        // 当前显示的地表按 WarVK 光照预览方式构建
+    std::optional<float> warvkLightingHours_; // 作者在本地图选的预览时刻
+    QString warvkLightingMap_;                // warvkLightingHours_ 所属的地图
+    Render::WarVKLightingInputs warvkLightingInputs_;
+    std::shared_ptr<const WorldDayNightModels> dayNight_; // 最近一次完整读取的 DNC 模型
     std::shared_ptr<const WorldTerrainHeightRules> terrainHeightRules_; // 与最后实际显示地形同时发布的只读owner及来源租约。
     std::shared_ptr<const MapData::TerrainGridSnapshot> rawTerrain_; // 对应编辑会话的不可变原始快照
     std::shared_ptr<const Render::TerrainCliffs> cliffs_; // 当前地形已烘焙的悬崖，随模型场景提交
