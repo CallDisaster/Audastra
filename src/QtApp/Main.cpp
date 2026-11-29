@@ -201,6 +201,16 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             worldWarVKShadows = mode;
         }
     }
+    // 阴影图分辨率：0（与游戏相同，默认）、2048 或 1024；与光照预览一起用，不写入用户设置。
+    std::optional<std::uint32_t> worldWarVKShadowResolution;
+    if (const auto at = arguments.indexOf(QStringLiteral("--probe-world-warvk-shadow-resolution")); at >= 0) {
+        if (arguments.count(QStringLiteral("--probe-world-warvk-shadow-resolution")) != 1 || !worldWarVKLightingHours
+            || at + 1 >= arguments.size()) return 1;
+        bool valid = false;
+        const auto resolution = arguments[at + 1].toUInt(&valid);
+        if (!valid || (resolution != 0 && resolution != 2048 && resolution != 1024)) return 1;
+        worldWarVKShadowResolution = resolution;
+    }
     // WarVK 光照命令：在地图自己的命令之后多套用一条（格式同地图设置写出的命令，如 warvk:v1;csm.setEnabled;b:0）；
     // 与光照预览一起用，只在本进程，不写地图。
     std::optional<std::string> worldWarVKCommand;
@@ -386,7 +396,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             const bool probed = probeWindow.ProbeWorldInteraction(worldSeconds, log, passiveWorldProbe, worldTimeoutSeconds,
                 pathOption(u"--probe-world-output"), frameOnlyWorldProbe, modelListOnlyWorldProbe, worldFocusHostKey,
                 worldSequenceIndex, worldElapsed, worldGlobal, worldCamera, worldWarVKLightingHours, worldWarVKShadows,
-                worldWarVKCommand);
+                worldWarVKCommand, worldWarVKShadowResolution);
             QTextStream out(stdout);
             out.setEncoding(QStringConverter::Utf8);
             for (const QString& line : log) out << line << '\n';

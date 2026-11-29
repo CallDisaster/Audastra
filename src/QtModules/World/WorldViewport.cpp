@@ -356,6 +356,9 @@ void WorldViewport::Tick() {
                 auto text = status.software ? tr("%1 · 软件渲染").arg(BackendName()) : tr("%1 · 硬件渲染").arg(BackendName());
                 if (!adapterNotice_.isEmpty()) text += QStringLiteral(" · ") + adapterNotice_;
                 if (!backendNotice_.isEmpty()) text += QStringLiteral(" · ") + backendNotice_;
+                // 作者选了非默认阴影图分辨率：阴影边缘与游戏（4096）不同。
+                if (appliedSunShadows_ && appliedSunShadows_->shadowResolution != 0 && appliedSunShadows_->shadowResolution != 4096)
+                    text += QStringLiteral(" · ") + tr("阴影与游戏不同");
                 SetStatus(text);
             }
         }

@@ -102,6 +102,29 @@ void Rejections() {
     Require(inputs.notes.size() == 8, "one note per skipped lighting command, none for camera.setLimits");
 }
 
+// csm.setLayout / setTuning 越界与 WarVK 命令分发相同：整条拒绝，两个参数都不改，保留的是之前那条合法命令的值
+// （不是默认值），并记入 notes；r:nan 在解析阶段就报错。阴影设置照常给出，取保留的值。
+void CsmRejectionsKeepPreviousValues() {
+    const auto inputs = Apply({
+        "warvk:v1;csm.setLayout;i:3;r:6000", "warvk:v1;csm.setLayout;i:5;r:7000",
+        "warvk:v1;csm.setLayout;i:2;r:5000", "warvk:v1;csm.setLayout;i:4;r:100",
+        "warvk:v1;csm.setTuning;r:0.001;r:200", "warvk:v1;csm.setTuning;r:1.5;r:300",
+        "warvk:v1;csm.setTuning;r:0.002;r:250", "warvk:v1;csm.setTuning;r:0.003;r:20000",
+        "warvk:v1;csm.setLayout;i:1;r:nan", "warvk:v1;csm.setTuning;r:nan;r:100"});
+    Require(inputs.csm.cascadeCount == 2 && inputs.csm.maxDistance == 5000, "rejected layouts keep the previous legal layout");
+    Require(Near(inputs.receiver.receiverBias, 0.002f) && inputs.receiver.cascadeBlendRange == 250,
+        "rejected tunings keep the previous legal tuning");
+    std::size_t rejected = 0, malformed = 0;
+    for (const auto& note : inputs.notes) {
+        rejected += note.code == "WARVK_PREVIEW_COMMAND_REJECTED";
+        malformed += note.code == "WARVK_PREVIEW_COMMAND_MALFORMED";
+    }
+    Require(rejected == 4 && malformed == 2 && inputs.notes.size() == 6, "four range rejections and two parse failures noted");
+    const auto settings = WarVKPreviewSunShadows(inputs, ResolveWarVKPreviewLight(inputs, 12.0f), std::nullopt);
+    Require(settings.enabled == 1 && settings.cascadeCount == 2 && settings.maxDistance == 5000
+        && Near(settings.receiverBias, 0.002f) && settings.cascadeBlendRange == 250, "shadows still drawn with the kept values");
+}
+
 War3RenderEnvironmentV2 Base() {
     War3RenderEnvironmentV2 base{sizeof(base), {0, 0, 1}, {0.5f, 0.5f, 0.5f}, {0.2f, 0.2f, 0.2f}, WAR3_RENDER_FOG_LINEAR,
         100, 900, 0, {0.1f, 0.2f, 0.3f}, 0, 0, 0, 0, 0, 0, nullptr};
@@ -234,6 +257,14 @@ void ShadowGroundHint() {
     camera.distance = 20000; camera.pitchRadians = 0.3f;
     Require(!WarVKShadowGroundHint(terrain, camera, 0.7853982, 4.0 / 3.0), "rays mostly off the terrain give no hint");
     Require(!WarVKShadowGroundHint(terrain, camera, 0.0, 4.0 / 3.0), "invalid field of view gives no hint");
+    // 中位数与 WarVK 相同：排序后取 heights[n/2]；偶数条取中间两条里较高的那条（不是平均）。
+    const auto even = WarVKShadowGroundMedian({60, 10, 40, 30, 50, 20});
+    Require(even && *even == 40.0f, "even hits take the upper middle height");
+    const auto twelve = WarVKShadowGroundMedian({7, 1, 12, 4, 9, 2, 11, 3, 8, 5, 10, 6});
+    Require(twelve && *twelve == 7.0f, "twelve hits take heights[6]");
+    const auto odd = WarVKShadowGroundMedian({5, 1, 4, 2, 3});
+    Require(odd && *odd == 3.0f, "odd hits take the middle height");
+    Require(!WarVKShadowGroundMedian({1, 2, 3, 4}), "fewer than 5 hits give no hint");
 }
 
 } // namespace
@@ -248,6 +279,7 @@ int main() {
         TerrainLight();
         SunShadowSettings();
         ShadowGroundHint();
+        CsmRejectionsKeepPreviousValues();
         std::cout << "WarVK lighting preview: managed commands, order, clock, profile, csm, rejections, environment, "
             "terrain light, sun shadow settings and ground hint passed\n";
         return 0;

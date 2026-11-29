@@ -174,6 +174,12 @@ public:
     // 太阳阴影随光照预览一起提交（地图 csm.setEnabled 关掉时不画）。enabled=false 只关阴影，debugMode 0..3 为 WarVK 的
     // 阴影调试模式；只在本进程生效，不写设置（探针对比用）。
     void SetWarVKSunShadows(bool enabled, std::uint32_t debugMode = 0);
+    // 作者的太阳阴影设置（编辑器设置 world/warvkSunShadows、world/warvkShadowResolution，不写地图）：开关默认开；阴影图
+    // 分辨率 0 = 与游戏相同（插件默认 4096），另可 2048、1024，其余值返回 false。persist 为 false 时只在本进程生效。
+    void SetWarVKSunShadowsEnabled(bool enabled, bool persist = true);
+    [[nodiscard]] bool WarVKSunShadowsEnabled() const noexcept { return warvkSunShadows_; }
+    bool SetWarVKShadowResolution(std::uint32_t resolution, bool persist = true);
+    [[nodiscard]] std::uint32_t WarVKShadowResolution() const noexcept { return warvkShadowResolution_; }
     // 探针：在地图自己的 WarVK 命令之后多套用这些命令（只在本进程，不写地图），随即重算光照预览。
     void SetWarVKExtraCommands(std::vector<std::string> commands);
     void Refresh();
@@ -446,6 +452,8 @@ private:
     QComboBox* rotationStep_ = nullptr;
     QPushButton* warvkLightingToggle_ = nullptr;
     QTimeEdit* warvkLightingTime_ = nullptr;
+    QPushButton* warvkShadowToggle_ = nullptr;
+    QComboBox* warvkShadowResolutionBox_ = nullptr;
     QMainWindow* worldDockHost_ = nullptr;
     QDockWidget* toolDock_ = nullptr;
     QDockWidget* assetDock_ = nullptr;
@@ -636,7 +644,8 @@ private:
     bool groundUnlitForWarVK_ = false;        // 当前显示的地表按 WarVK 光照预览方式构建
     std::optional<float> warvkLightingHours_; // 作者在本地图选的预览时刻
     QString warvkLightingMap_;                // warvkLightingHours_ 所属的地图
-    bool warvkSunShadows_ = true;             // 探针可在本进程关掉阴影
+    bool warvkSunShadows_ = true;             // 作者设置，探针可在本进程关掉
+    std::uint32_t warvkShadowResolution_ = 0; // 0 = 与游戏相同（4096）
     std::uint32_t warvkShadowDebug_ = 0;      // WarVK 阴影调试模式 0..3
     std::vector<std::string> warvkExtraCommands_; // 探针追加的 WarVK 命令
     Render::WarVKLightingInputs warvkLightingInputs_;

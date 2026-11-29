@@ -65,7 +65,8 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
     const std::filesystem::path& captureOutput, bool frameOnly, bool modelListOnly, const QString& focusHostKey,
     std::optional<std::uint32_t> sequenceIndex, std::optional<std::uint64_t> elapsedMs, std::optional<std::uint64_t> globalMs,
     std::optional<std::array<double, 4>> cameraTarget, std::optional<float> warvkLightingHours,
-    std::optional<std::int32_t> warvkShadows, std::optional<std::string> warvkCommand) {
+    std::optional<std::int32_t> warvkShadows, std::optional<std::string> warvkCommand,
+    std::optional<std::uint32_t> warvkShadowResolution) {
     log << QStringLiteral("world-probe-actual-qt-platform=%1").arg(QApplication::platformName());
     if (frameOnly && (passive || captureOutput.empty() || seconds != 0)) {
         log << QStringLiteral("world-probe-frame-only=refused-conflicting-or-missing-output");
@@ -104,6 +105,9 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
         // 只在本进程打开预览并定在给定时刻，不写设置；后端不支持时照旧显示并在元数据里记明。
         worldModule_->SetWarVKLighting(true, false);
         worldModule_->SetWarVKLightingHours(*warvkLightingHours);
+        // 阴影开关与分辨率不跟作者设置走：默认开、与游戏相同，只按探针参数改。
+        worldModule_->SetWarVKSunShadowsEnabled(true, false);
+        (void)worldModule_->SetWarVKShadowResolution(warvkShadowResolution.value_or(0u), false);
         if (warvkShadows) worldModule_->SetWarVKSunShadows(*warvkShadows >= 0, static_cast<std::uint32_t>(std::max(*warvkShadows, 0)));
         if (warvkCommand) worldModule_->SetWarVKExtraCommands({*warvkCommand});
     }

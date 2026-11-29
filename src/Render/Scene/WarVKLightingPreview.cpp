@@ -309,10 +309,13 @@ std::optional<float> WarVKShadowGroundHint(const MapData::TerrainGridSnapshot& t
         const auto picked = PickTerrainHeightPreview(terrain, {eye, *direction});
         if (picked.Succeeded() && picked.value->hit) heights.push_back(static_cast<float>(picked.value->hit->position[2]));
     }
+    return WarVKShadowGroundMedian(std::move(heights));
+}
+
+std::optional<float> WarVKShadowGroundMedian(std::vector<float> heights) {
     if (heights.size() < 5) return std::nullopt;
     std::sort(heights.begin(), heights.end());
-    const auto middle = heights.size() / 2;
-    return heights.size() % 2 ? heights[middle] : (heights[middle - 1] + heights[middle]) * 0.5f;
+    return heights[heights.size() / 2];
 }
 
 } // namespace War3Map::Render

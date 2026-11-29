@@ -76,10 +76,13 @@ struct WarVKLightingInputs {
     const war3_lighting::FrameLight& light, std::optional<float> groundHint, std::uint32_t debugMode = 0);
 
 // 级联斜投影用的地面高度：屏幕 x 取 0.30、0.40、0.50、0.60、0.70，y 自上而下取 0.40、0.50、0.60，共 15 条视线与地形
-// 求交，至少 5 条命中时取中位数（偶数条取中间两条的平均），否则为空。视线按插件的镜头约定（与 ComputeSceneCamera 相同的
+// 求交，命中的高度交给 WarVKShadowGroundMedian。视线按插件的镜头约定（与 ComputeSceneCamera 相同的
 // eye/target、Z 向上、RH 透视）由镜头参数直接算出，跟随将要提交的镜头而不是已完成的帧。
 // verticalFovRadians、aspect 为实际交给插件的投影（游戏投影或默认 45° 与视口宽高比）。
 [[nodiscard]] std::optional<float> WarVKShadowGroundHint(const MapData::TerrainGridSnapshot& terrain,
     const War3RenderCameraV2& camera, double verticalFovRadians, double aspect);
+
+// 命中高度的中位数，与 WarVK 相同：至少 5 条，排序后取 heights[n/2]（偶数条取中间两条里较高的那条），否则为空。
+[[nodiscard]] std::optional<float> WarVKShadowGroundMedian(std::vector<float> heights);
 
 } // namespace War3Map::Render

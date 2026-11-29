@@ -8,6 +8,7 @@
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/ProductFeatures.h"
 
+#include <QComboBox>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPushButton>
@@ -24,6 +25,10 @@ namespace War3Map::Modules {
 namespace {
 
 const QString kSettingKey = QStringLiteral("world/warvkLighting");
+const QString kShadowKey = QStringLiteral("world/warvkSunShadows");
+const QString kShadowResolutionKey = QStringLiteral("world/warvkShadowResolution");
+
+bool ValidShadowResolution(std::uint32_t resolution) { return resolution == 0 || resolution == 2048 || resolution == 1024; }
 
 QTime TimeOf(float hours) {
     const int minutes = std::clamp(static_cast<int>(std::lround(hours * 60.0f)), 0, 24 * 60 - 1);
@@ -74,7 +79,27 @@ float WorldModule::WarVKLightingHours() const {
 }
 
 void WorldModule::LoadWarVKLightingSetting() {
-    warvkLighting_ = QSettings{}.value(kSettingKey, false).toBool();
+    const QSettings settings;
+    warvkLighting_ = settings.value(kSettingKey, false).toBool();
+    warvkSunShadows_ = settings.value(kShadowKey, true).toBool();
+    const auto resolution = settings.value(kShadowResolutionKey, 0u).toUInt();
+    warvkShadowResolution_ = ValidShadowResolution(resolution) ? resolution : 0u;
+}
+
+void WorldModule::SetWarVKSunShadowsEnabled(bool enabled, bool persist) {
+    if (persist) QSettings{}.setValue(kShadowKey, enabled);
+    if (enabled == warvkSunShadows_) { SyncWarVKLightingControls(); return; }
+    warvkSunShadows_ = enabled;
+    ApplyWarVKLighting();
+}
+
+bool WorldModule::SetWarVKShadowResolution(std::uint32_t resolution, bool persist) {
+    if (!ValidShadowResolution(resolution)) { SyncWarVKLightingControls(); return false; }
+    if (persist) QSettings{}.setValue(kShadowResolutionKey, resolution);
+    if (resolution == warvkShadowResolution_) { SyncWarVKLightingControls(); return true; }
+    warvkShadowResolution_ = resolution;
+    ApplyWarVKLighting();
+    return true;
 }
 
 void WorldModule::SetWarVKLighting(bool enabled, bool persist) {
@@ -135,6 +160,7 @@ void WorldModule::ApplyWarVKLighting() {
         (void)viewport_->SetTerrainLight(frame.terrainLight); // 只作用于格式 2 地表
         auto shadows = Render::WarVKPreviewSunShadows(warvkLightingInputs_, frame.light, std::nullopt, warvkShadowDebug_);
         if (!warvkSunShadows_) shadows.enabled = 0;
+        shadows.shadowResolution = warvkShadowResolution_; // 0 = 插件默认 4096，与游戏相同
         (void)viewport_->SetSunShadows(shadows); // 地面高度由视口按镜头补
     } else {
         if (viewport_->HasLightingOverride()) (void)viewport_->SetLightingOverride(std::nullopt);
@@ -213,7 +239,9 @@ QJsonObject WorldModule::WarVKLightingSnapshot() const {
         {"wanted", terrainLightJson(frame.terrainLight)},
         {"applied", viewport_ ? terrainLightJson(viewport_->AppliedTerrainLight()) : QJsonValue::Null}};
     QJsonObject shadows{{"supported", viewport_ && viewport_->HasSunShadowSupport()}, {"requested", WarVKSunShadowsRequested()},
-        {"mapEnabled", inputs.shadowsEnabled.value_or(true)}, {"debugMode", static_cast<int>(warvkShadowDebug_)}};
+        {"mapEnabled", inputs.shadowsEnabled.value_or(true)}, {"debugMode", static_cast<int>(warvkShadowDebug_)},
+        {"userEnabled", warvkSunShadows_}, {"resolutionSetting", static_cast<int>(warvkShadowResolution_)},
+        {"matchesGame", warvkShadowResolution_ == 0}};
     if (viewport_) {
         shadows["hostRevision"] = QString::number(viewport_->SunShadowsRevision());
         const auto& applied = viewport_->AppliedSunShadows();
@@ -239,6 +267,17 @@ void WorldModule::SyncWarVKLightingControls() {
         const QSignalBlocker blocker(warvkLightingTime_);
         warvkLightingTime_->setEnabled(warvkLighting_);
         warvkLightingTime_->setTime(TimeOf(WarVKLightingHours()));
+    }
+    if (warvkShadowToggle_) {
+        const QSignalBlocker blocker(warvkShadowToggle_);
+        warvkShadowToggle_->setEnabled(warvkLighting_);
+        warvkShadowToggle_->setChecked(warvkSunShadows_);
+    }
+    if (warvkShadowResolutionBox_) {
+        const QSignalBlocker blocker(warvkShadowResolutionBox_);
+        warvkShadowResolutionBox_->setEnabled(warvkLighting_ && warvkSunShadows_);
+        const auto index = warvkShadowResolutionBox_->findData(warvkShadowResolution_);
+        warvkShadowResolutionBox_->setCurrentIndex(index >= 0 ? index : 0);
     }
 }
 

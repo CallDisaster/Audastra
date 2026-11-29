@@ -4,6 +4,7 @@
 // 不设光照覆盖，地表照旧。在 WorldModuleTests.cpp 末尾包含。
 #include "War3MapCore/ProductFeatures.h"
 
+#include <QComboBox>
 #include <QJsonObject>
 #include <QTime>
 #include <QTimeEdit>
@@ -50,6 +51,26 @@ void WorldModuleTests::WarVKLightingPreviewFollowsControlsAndBackend() {
     module.SetWarVKLightingHours(18.5f); QCOMPARE(time->time(), QTime(18, 30));
     time->setTime(QTime(6, 15)); QCOMPARE(module.WarVKLightingHours(), 6.25f);
 
+    // 太阳阴影开关与阴影图分辨率（编辑器设置；本测试只走模块入口、不写设置）：控件跟随模块；只接受与游戏相同、2048、1024。
+    auto* shadowToggle = page->findChild<QPushButton*>(QStringLiteral("worldWarVKSunShadows"));
+    auto* resolution = page->findChild<QComboBox*>(QStringLiteral("worldWarVKShadowResolution"));
+    QVERIFY(shadowToggle && resolution);
+    module.SetWarVKSunShadowsEnabled(true, false); QVERIFY(module.SetWarVKShadowResolution(0, false));
+    QVERIFY(shadowToggle->isEnabled() && shadowToggle->isChecked() && resolution->isEnabled());
+    QCOMPARE(resolution->currentData().toUInt(), 0u);
+    QVERIFY(module.SetWarVKShadowResolution(2048, false)); QCOMPARE(resolution->currentData().toUInt(), 2048u);
+    QVERIFY(!module.SetWarVKShadowResolution(512, false)); QCOMPARE(module.WarVKShadowResolution(), 2048u);
+    QCOMPARE(resolution->currentData().toUInt(), 2048u);
+    module.SetWarVKSunShadowsEnabled(false, false);
+    QVERIFY(!module.WarVKSunShadowsEnabled() && !shadowToggle->isChecked() && !resolution->isEnabled());
+    {
+        const auto shadowSnapshot = module.WarVKLightingSnapshot()["sunShadows"].toObject();
+        QVERIFY(!shadowSnapshot["userEnabled"].toBool() && !shadowSnapshot["matchesGame"].toBool());
+        QCOMPARE(shadowSnapshot["resolutionSetting"].toInt(), 2048);
+    }
+    module.SetWarVKSunShadowsEnabled(true, false); QVERIFY(module.SetWarVKShadowResolution(0, false));
+    QVERIFY(module.WarVKLightingSnapshot()["sunShadows"].toObject()["matchesGame"].toBool());
+
     // 测试后端不报 TERRAIN_GRID_UNLIT：预览不生效，不设光照覆盖，截图前也不必等。
     QVERIFY(!viewport->HasTerrainGridUnlitSupport());
     QVERIFY(!module.WarVKLightingActive()); QVERIFY(!viewport->HasLightingOverride()); QVERIFY(module.WarVKLightingSettled());
@@ -65,6 +86,7 @@ void WorldModuleTests::WarVKLightingPreviewFollowsControlsAndBackend() {
 
     module.SetWarVKLighting(false, false);
     QVERIFY(!toggle->isChecked() && !time->isEnabled() && !viewport->HasLightingOverride());
+    QVERIFY(!shadowToggle->isEnabled() && !resolution->isEnabled());
     // 关掉再开，时刻仍是本图刚选的。
     module.SetWarVKLighting(true, false); QCOMPARE(module.WarVKLightingHours(), 6.25f);
     module.SetWarVKLighting(false, false);

@@ -272,10 +272,21 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
         warvkLightingTime_->setObjectName(QStringLiteral("worldWarVKLightingTime"));
         warvkLightingTime_->setDisplayFormat(QStringLiteral("HH:mm"));
         warvkLightingTime_->setToolTip(tr("预览时刻"));
+        warvkShadowToggle_ = ToggleButton(toolbar, "worldWarVKSunShadows", tr("太阳阴影"), QString());
+        warvkShadowResolutionBox_ = new QComboBox(toolbar);
+        warvkShadowResolutionBox_->setObjectName(QStringLiteral("worldWarVKShadowResolution"));
+        warvkShadowResolutionBox_->addItem(tr("阴影图：与游戏相同（4096）"), 0u);
+        warvkShadowResolutionBox_->addItem(tr("阴影图：2048"), 2048u);
+        warvkShadowResolutionBox_->addItem(tr("阴影图：1024"), 1024u);
         row->addWidget(warvkLightingToggle_); row->addWidget(warvkLightingTime_);
+        row->addWidget(warvkShadowToggle_); row->addWidget(warvkShadowResolutionBox_);
         connect(warvkLightingToggle_, &QPushButton::toggled, this, [this](bool enabled) { SetWarVKLighting(enabled); });
         connect(warvkLightingTime_, &QTimeEdit::timeChanged, this, [this](const QTime& time) {
             SetWarVKLightingHours(static_cast<float>(time.hour()) + static_cast<float>(time.minute()) / 60.0f);
+        });
+        connect(warvkShadowToggle_, &QPushButton::toggled, this, [this](bool enabled) { SetWarVKSunShadowsEnabled(enabled); });
+        connect(warvkShadowResolutionBox_, &QComboBox::currentIndexChanged, this, [this](int index) {
+            if (index >= 0) (void)SetWarVKShadowResolution(warvkShadowResolutionBox_->itemData(index).toUInt());
         });
         SyncWarVKLightingControls();
     }
