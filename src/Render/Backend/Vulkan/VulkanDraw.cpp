@@ -83,17 +83,26 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
             }
         }
     }
-    // 拿到图像后到提交前出错：acquired 信号量会一直挂着，换一个新的，避免下次复用时等不到。
+    // 拿到图像后到提交前出错：展示引擎对 acquired 的信号还挂着。用一次只等待它的空提交把信号消费掉，
+    // 之后信号量可照常复用（设备空闲不覆盖展示引擎的信号，直接销毁不合规）；空提交失败时才换新的。
     struct AcquiredGuard {
         VulkanScene& scene; Frame& frame; bool armed;
         ~AcquiredGuard() {
             if (!armed) return;
+            const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            VkSubmitInfo consume{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            consume.waitSemaphoreCount = 1;
+            consume.pWaitSemaphores = &frame.acquired;
+            consume.pWaitDstStageMask = &stage;
+            const bool consumed = scene.vk_.vkQueueSubmit(scene.queue_, 1, &consume, VK_NULL_HANDLE) == VK_SUCCESS;
             scene.vk_.vkDeviceWaitIdle(scene.device_);
-            scene.vk_.vkDestroySemaphore(scene.device_, frame.acquired, nullptr);
-            frame.acquired = VK_NULL_HANDLE;
-            VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-            if (scene.vk_.vkCreateSemaphore(scene.device_, &create, nullptr, &frame.acquired) != VK_SUCCESS)
+            if (!consumed) {
+                scene.vk_.vkDestroySemaphore(scene.device_, frame.acquired, nullptr);
                 frame.acquired = VK_NULL_HANDLE;
+                VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+                if (scene.vk_.vkCreateSemaphore(scene.device_, &create, nullptr, &frame.acquired) != VK_SUCCESS)
+                    frame.acquired = VK_NULL_HANDLE;
+            }
             scene.swap_.dirty = true;
         }
     } acquiredGuard{*this, frame, present};

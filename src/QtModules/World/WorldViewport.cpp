@@ -171,7 +171,7 @@ void WorldViewport::EnsureRenderer() {
     attachResult_.reset(); statusCallResult_.reset(); observedStatus_.reset();
     if (!LoadPluginApi()) {
         failed_ = true;
-        SetStatus(tr("无法加载兼容的 %1 渲染插件：%2").arg(BackendName(), library_.errorString()));
+        SetStatus(tr("无法加载兼容的 %1 渲染插件：%2").arg(BackendName(), PluginLoadFailure()));
     } else {
         // 编辑器设置的显卡（或命令行 --render-adapter）；测试注入的后端不经插件选卡。
         adapterNotice_ = injected_ ? QString() : ApplyRenderAdapterPreference(library_);
@@ -217,7 +217,7 @@ bool WorldViewport::LoadPluginApi() {
         const auto wanted = backendFallback_ ? Modules::RenderBackend::D3D11 : Modules::ReadRenderBackendPreference();
         if (!LoadBackendPlugin(wanted) && wanted == Modules::RenderBackend::Vulkan) {
             // Vulkan 插件缺失或与编辑器不兼容：本视口改用 D3D11。
-            backendNotice_ = tr("Vulkan 插件无法加载，已改用 D3D11：%1").arg(library_.errorString());
+            backendNotice_ = tr("Vulkan 插件无法加载，已改用 D3D11：%1").arg(PluginLoadFailure());
             api_ = nullptr;
             if (library_.isLoaded()) library_.unload();
             backendFallback_ = true;
@@ -229,6 +229,11 @@ bool WorldViewport::LoadPluginApi() {
 
 QString WorldViewport::BackendName() const { return Modules::RenderBackendDisplayName(renderBackend_); }
 
+QString WorldViewport::PluginLoadFailure() const {
+    // DLL 已载入但接口校验不过时 QLibrary 只给 "Unknown error"，直接说明是版本不兼容。
+    return library_.isLoaded() ? tr("插件版本与编辑器不兼容") : library_.errorString();
+}
+
 void WorldViewport::FallBackToD3D11(const QString& reason) {
     backendNotice_ = tr("Vulkan 初始化失败，已改用 D3D11：%1").arg(reason);
     DestroyRenderer();
@@ -236,7 +241,9 @@ void WorldViewport::FallBackToD3D11(const QString& reason) {
     if (library_.isLoaded()) library_.unload();
     backendFallback_ = true;
     failed_ = false;
-    EnsureRenderer();
+    // 可能正处在 EnsureRenderer 末尾的 Tick 里（initializing_ 仍为真，直接重进会被挡回、视口空白），
+    // 所以排到事件循环下一轮再建 D3D11 渲染器。
+    QTimer::singleShot(0, this, [this] { EnsureRenderer(); });
 }
 
 void WorldViewport::PublishPrepareLease() {

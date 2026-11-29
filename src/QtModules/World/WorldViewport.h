@@ -472,6 +472,7 @@ private:
     // Vulkan 渲染器在出第一帧前失败：销毁它，换 D3D11 插件重建。
     void FallBackToD3D11(const QString& reason);
     [[nodiscard]] QString BackendName() const;
+    [[nodiscard]] QString PluginLoadFailure() const;
     bool initializing_ = false;
     bool failed_ = false;
     bool destroying_ = false;
