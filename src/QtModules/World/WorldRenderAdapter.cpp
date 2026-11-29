@@ -13,6 +13,7 @@ namespace War3Map::Modules {
 namespace {
 QMutex overrideMutex;
 std::optional<QString> overrideText;
+std::optional<RenderBackend> backendOverride;
 
 QString Unavailable(const RenderAdapterPreference& preference) {
     return QCoreApplication::translate("WorldRenderAdapter", "所选显卡“%1”不可用，已使用系统默认显卡")
@@ -55,6 +56,38 @@ QString ApplyRenderAdapterPreference(QLibrary& library) {
     }
     if (set(luid) != 0) missing = true;
     return missing ? Unavailable(preference) : QString();
+}
+
+std::optional<RenderBackend> ParseRenderBackend(const QString& text) {
+    if (text.compare(QStringLiteral("d3d11"), Qt::CaseInsensitive) == 0) return RenderBackend::D3D11;
+    if (text.compare(QStringLiteral("vulkan"), Qt::CaseInsensitive) == 0) return RenderBackend::Vulkan;
+    return std::nullopt;
+}
+
+QString RenderBackendKey(RenderBackend backend) {
+    return backend == RenderBackend::Vulkan ? QStringLiteral("vulkan") : QStringLiteral("d3d11");
+}
+
+QString RenderBackendDisplayName(RenderBackend backend) {
+    return backend == RenderBackend::Vulkan ? QStringLiteral("Vulkan") : QStringLiteral("D3D11");
+}
+
+QString RenderBackendPluginFile(RenderBackend backend) {
+    return backend == RenderBackend::Vulkan ? QStringLiteral("war3-render-vulkan.dll") : QStringLiteral("war3-render-d3d11.dll");
+}
+
+void SetRenderBackendOverride(RenderBackend backend) {
+    QMutexLocker lock(&overrideMutex);
+    backendOverride = backend;
+}
+
+RenderBackend ReadRenderBackendPreference() {
+    {
+        QMutexLocker lock(&overrideMutex);
+        if (backendOverride) return *backendOverride;
+    }
+    return ParseRenderBackend(QSettings{}.value(QString::fromLatin1(kRenderBackendSettingsKey)).toString())
+        .value_or(RenderBackend::D3D11);
 }
 
 } // namespace War3Map::Modules

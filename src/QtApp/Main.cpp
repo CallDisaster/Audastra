@@ -130,6 +130,18 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     const bool headlessProbe = exitAfterOpen || requireLoadedWorkspace || captureUiRequested || runtimeSaveProbe;
     if (healthRequested && headlessProbe) return 1;
     if (!headlessProbe) StartRunLog(arguments);
+    // 测量、探针与对照用（须在下面的无界面探针开图之前生效）：本进程显式选显卡（显卡键、名称片段或 default），覆盖编辑器设置，不写回设置。
+    if (const qsizetype adapterOption = arguments.indexOf(QStringLiteral("--render-adapter")); adapterOption >= 0) {
+        if (adapterOption + 1 >= arguments.size() || arguments[adapterOption + 1].startsWith(QStringLiteral("--"))) return 1;
+        War3Map::Modules::SetRenderAdapterOverride(arguments[adapterOption + 1]);
+    }
+    // 对照用：本进程的世界视口用指定渲染后端（d3d11 或 vulkan），覆盖编辑器设置，不写回设置。
+    if (const qsizetype backendOption = arguments.indexOf(QStringLiteral("--render-backend")); backendOption >= 0) {
+        const auto backend = backendOption + 1 < arguments.size()
+            ? War3Map::Modules::ParseRenderBackend(arguments[backendOption + 1]) : std::nullopt;
+        if (!backend) return 1;
+        War3Map::Modules::SetRenderBackendOverride(*backend);
+    }
     const auto worldOption = arguments.indexOf(QStringLiteral("--probe-world"));
     const auto worldTimeoutOption = arguments.indexOf(QStringLiteral("--probe-world-ready-timeout"));
     const bool passiveWorldProbe = arguments.contains(QStringLiteral("--probe-world-passive"));
@@ -387,11 +399,6 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     const int backgroundSeconds = backgroundOption >= 0 ? arguments[backgroundOption + 1].toInt(&backgroundValid) : 0;
     if (!backgroundValid || (backgroundOption >= 0 && (backgroundSeconds < 1 || backgroundSeconds > 3600))) return 1;
     if ((cameraTour || periodicEdits || onscreen) && backgroundOption < 0) return 1;
-    // 测量与对照用：本进程显式选显卡（显卡键、名称片段或 default），覆盖编辑器设置，不写回设置。
-    if (const qsizetype adapterOption = arguments.indexOf(QStringLiteral("--render-adapter")); adapterOption >= 0) {
-        if (adapterOption + 1 >= arguments.size() || arguments[adapterOption + 1].startsWith(QStringLiteral("--"))) return 1;
-        War3Map::Modules::SetRenderAdapterOverride(arguments[adapterOption + 1]);
-    }
     // 测量对照用：本进程动画求值的并行数（1–8，含调用线程），不写回设置。
     if (const qsizetype threadsOption = arguments.indexOf(QStringLiteral("--animation-threads")); threadsOption >= 0) {
         bool valid = false;

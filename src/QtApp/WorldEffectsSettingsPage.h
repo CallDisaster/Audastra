@@ -15,9 +15,12 @@ public:
     // 选定显卡的跨重启键（空 = 跟随系统）与显示名。
     [[nodiscard]] QString RenderAdapterKey() const;
     [[nodiscard]] QString RenderAdapterName() const;
+    // 渲染后端：d3d11 或 vulkan。
+    [[nodiscard]] QString RenderBackendKey() const;
 private:
     QComboBox* quality_ = nullptr;
     QComboBox* adapter_ = nullptr;
+    QComboBox* backend_ = nullptr;
 };
 
 } // namespace War3Map::QtApp

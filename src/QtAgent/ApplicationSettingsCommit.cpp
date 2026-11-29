@@ -179,6 +179,8 @@ bool ApplicationSettingsCommit::Commit(QSettings& preferences, const AgentSettin
     if (services.renderAdapterName && (services.renderAdapterName->size() > 256
         || std::any_of(services.renderAdapterName->begin(), services.renderAdapterName->end(), [](QChar c) { return c.unicode() < 32; })))
         return Fail(error, QStringLiteral("显卡名称无效。"));
+    if (services.renderBackend && *services.renderBackend != QStringLiteral("d3d11") && *services.renderBackend != QStringLiteral("vulkan"))
+        return Fail(error, QStringLiteral("渲染后端须为 D3D11 或 Vulkan。"));
     if (services.mapTestWindowMode && !Services::ParseMapTestWindowMode(services.mapTestWindowMode->toStdString()))
         return Fail(error, QStringLiteral("测试窗口方式须为窗口化、无边框窗口化或全屏。"));
     if (services.mapTestRenderer && !Services::ParseMapTestRenderer(services.mapTestRenderer->toStdString()))
@@ -229,6 +231,7 @@ bool ApplicationSettingsCommit::Commit(QSettings& preferences, const AgentSettin
     if (services.worldEffectQuality) keys.push_back({QStringLiteral("world/effectQuality"), {}, *services.worldEffectQuality});
     if (services.renderAdapter) keys.push_back({QStringLiteral("world/renderAdapter"), {}, *services.renderAdapter});
     if (services.renderAdapterName) keys.push_back({QStringLiteral("world/renderAdapterName"), {}, *services.renderAdapterName});
+    if (services.renderBackend) keys.push_back({QStringLiteral("world/renderBackend"), {}, *services.renderBackend});
     for (auto& key : keys) {
         key.before = ReadKey(preferences, key.key);
         key.changed = key.before.exists ? !Same(key.before, {true, key.written}) : !key.written.toString().isEmpty();

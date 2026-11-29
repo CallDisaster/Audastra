@@ -51,6 +51,14 @@ WorldEffectsSettingsPage::WorldEffectsSettingsPage(QWidget* parent) : QWidget(pa
     }
     adapter_->setCurrentIndex(selected >= 0 ? selected : 0);
     form->addRow(tr("显卡"), adapter_);
+    // 渲染后端：默认 D3D11；Vulkan 不可用时视口自动退回 D3D11 并在状态行说明。
+    backend_ = new QComboBox(group);
+    backend_->setObjectName(QStringLiteral("worldRenderBackend"));
+    backend_->addItem(QStringLiteral("D3D11"), QStringLiteral("d3d11"));
+    backend_->addItem(QStringLiteral("Vulkan"), QStringLiteral("vulkan"));
+    const int backend = backend_->findData(settings.value(QStringLiteral("world/renderBackend")).toString().toLower());
+    backend_->setCurrentIndex(backend >= 0 ? backend : 0);
+    form->addRow(tr("渲染后端"), backend_);
     layout->addWidget(group);
     layout->addStretch(1);
 }
@@ -58,5 +66,6 @@ WorldEffectsSettingsPage::WorldEffectsSettingsPage(QWidget* parent) : QWidget(pa
 QString WorldEffectsSettingsPage::QualityName() const { return quality_->currentData().toString(); }
 QString WorldEffectsSettingsPage::RenderAdapterKey() const { return adapter_->currentData().toString(); }
 QString WorldEffectsSettingsPage::RenderAdapterName() const { return adapter_->currentData(Qt::UserRole + 1).toString(); }
+QString WorldEffectsSettingsPage::RenderBackendKey() const { return backend_->currentData().toString(); }
 
 } // namespace War3Map::QtApp

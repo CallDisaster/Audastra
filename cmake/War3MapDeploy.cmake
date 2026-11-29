@@ -49,12 +49,17 @@ function(war3map_add_dist_target)
         return()
     endif()
     set(dist_dir "${CMAKE_BINARY_DIR}/dist/War3MapEditor")
+    # Vulkan 渲染插件只在找到 Vulkan SDK 时编译；有就随 D3D11 插件一起分发。
+    set(render_plugins "$<TARGET_FILE:war3-render-d3d11>")
+    if(TARGET war3-render-vulkan)
+        list(APPEND render_plugins "$<TARGET_FILE:war3-render-vulkan>")
+    endif()
     add_custom_target(war3map-dist
         COMMAND "${CMAKE_COMMAND}"
             "-DDIST_DIR=${dist_dir}"
             "-DWINDEPLOYQT=${WAR3MAP_WINDEPLOYQT}"
             "-DEXECUTABLES=$<TARGET_FILE:war3-map-editor>|$<TARGET_FILE:war3-map-cli>|$<TARGET_FILE:audastra-updater>"
-            "-DRUNTIME_LIBS=${WAR3MAP_RUNTIME_LIBS};$<TARGET_FILE:war3-render-d3d11>;${AUDASTRA_RUNTIME32_OUTPUT_DIR}/audastra-warcraft-launcher.exe;${AUDASTRA_RUNTIME32_OUTPUT_DIR}/audastra-warcraft-bootstrap.dll"
+            "-DRUNTIME_LIBS=${WAR3MAP_RUNTIME_LIBS};${render_plugins};${AUDASTRA_RUNTIME32_OUTPUT_DIR}/audastra-warcraft-launcher.exe;${AUDASTRA_RUNTIME32_OUTPUT_DIR}/audastra-warcraft-bootstrap.dll"
             "-DGAME_TEST_HELPERS=${AUDASTRA_RUNTIME32_OUTPUT_DIR}/audastra-warcraft-launcher.exe|${AUDASTRA_RUNTIME32_OUTPUT_DIR}/audastra-warcraft-bootstrap.dll"
             "-DFONT_DIR=${PROJECT_SOURCE_DIR}/third_party/fonts/files"
             "-DLICENSE_DIR=${PROJECT_SOURCE_DIR}/third_party/fonts/LICENSES"

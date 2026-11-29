@@ -112,6 +112,7 @@ private slots:
     void recoveryRollbackPreservesConcurrentInterval();
     void worldEffectsCommitAndRollback();
     void renderAdapterCommitAndValidation();
+    void renderBackendCommitAndValidation();
     void mapTestDisplayCommitAndValidation();
 };
 
@@ -847,6 +848,29 @@ void ApplicationSettingsCommitTests::renderAdapterCommitAndValidation() {
     QSettings actual(ini, QSettings::IniFormat);
     actual.setFallbacksEnabled(false);
     QVERIFY(actual.value(QStringLiteral("world/renderAdapter")).toString().isEmpty()); // 跟随系统。
+}
+
+// 世界视口渲染后端：只认 d3d11 / vulkan，其他值拒绝且不改已存值。
+void ApplicationSettingsCommitTests::renderBackendCommitAndValidation() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto ini = directory.filePath(QStringLiteral("backend.ini"));
+    QSettings preferences(ini, QSettings::IniFormat);
+    preferences.setFallbacksEnabled(false);
+    AgentSettingsStore store(directory.filePath(QStringLiteral("ai.json")));
+    QVERIFY(Write(store.FilePath(), originalJson));
+    ApplicationServicePreferences services;
+    QString error;
+    for (const auto& name : {QStringLiteral("vulkan"), QStringLiteral("d3d11")}) {
+        services.renderBackend = name;
+        QVERIFY2(ApplicationSettingsCommit::Commit(preferences, store, Candidate(), Preferences(), &error, {}, services), qPrintable(error));
+        QCOMPARE(preferences.value(QStringLiteral("world/renderBackend")).toString(), name);
+    }
+    for (const auto& invalid : {QStringLiteral("Vulkan"), QStringLiteral("opengl"), QString()}) {
+        services.renderBackend = invalid;
+        QVERIFY(!ApplicationSettingsCommit::Commit(preferences, store, Candidate(), Preferences(), &error, {}, services));
+        QCOMPARE(preferences.value(QStringLiteral("world/renderBackend")).toString(), QStringLiteral("d3d11"));
+    }
 }
 
 // 地图测试的显示设置：只认稳定名称，认不出的值不写入。

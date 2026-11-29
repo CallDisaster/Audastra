@@ -864,6 +864,7 @@ void MainWindow::ShowApplicationSettings() {
         services.worldEffectQuality = worldEffectsPage->QualityName();
         services.renderAdapter = worldEffectsPage->RenderAdapterKey();
         services.renderAdapterName = worldEffectsPage->RenderAdapterName();
+        services.renderBackend = worldEffectsPage->RenderBackendKey();
         if (feedbackSection) {
             if (!feedbackSection->Validate(error)) return false;
             const auto feedback = feedbackSection->Preferences();

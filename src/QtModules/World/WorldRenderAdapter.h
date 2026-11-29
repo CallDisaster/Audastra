@@ -2,6 +2,8 @@
 
 #include <QString>
 
+#include <optional>
+
 class QLibrary;
 
 namespace War3Map::Modules {
@@ -22,5 +24,19 @@ void SetRenderAdapterOverride(const QString& text);
 // 把当前偏好交给已加载的渲染插件，之后新建的渲染器按它建设备。
 // 返回给界面的说明：所选显卡不可用或插件不支持选择时非空，此时使用系统默认显卡。
 [[nodiscard]] QString ApplyRenderAdapterPreference(QLibrary& library);
+
+// 编辑器“渲染后端”设置：world/renderBackend 为 d3d11（默认）或 vulkan。Vulkan 插件加载或初始化失败时
+// 视口退回 D3D11 并在状态行说明原因；缩略图始终用 D3D11 离屏绘制。
+inline constexpr char kRenderBackendSettingsKey[] = "world/renderBackend";
+enum class RenderBackend { D3D11, Vulkan };
+// 设置值 d3d11 / vulkan（不区分大小写）；其他值返回空。
+[[nodiscard]] std::optional<RenderBackend> ParseRenderBackend(const QString& text);
+[[nodiscard]] QString RenderBackendKey(RenderBackend backend);         // d3d11 / vulkan
+[[nodiscard]] QString RenderBackendDisplayName(RenderBackend backend); // D3D11 / Vulkan
+[[nodiscard]] QString RenderBackendPluginFile(RenderBackend backend);  // 与编辑器同目录的插件文件名
+// 命令行 --render-backend：只对本进程生效并覆盖设置。
+void SetRenderBackendOverride(RenderBackend backend);
+// 设置缺失或值无效时为 D3D11。
+[[nodiscard]] RenderBackend ReadRenderBackendPreference();
 
 } // namespace War3Map::Modules

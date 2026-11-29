@@ -28,6 +28,8 @@ if (Test-Path -LiteralPath $output) { throw "Output already exists; choose a new
 $names = @('war3-map-editor.exe', 'war3-map-cli.exe', 'war3-map-mcp.exe', 'audastra-updater.exe',
     'war3-model-preview.exe', 'war3-model-animation.exe', 'war3-terrain-preview.exe', 'war3-mdx-scan.exe')
 $renderer = 'war3-render-d3d11.dll'
+# Vulkan 渲染插件只在编译时找到 Vulkan SDK 才有：有就一起打包；没有时设置里选 Vulkan 会退回 D3D11 并在状态行说明。
+$optionalRenderers = @(@('war3-render-vulkan.dll') | Where-Object { Test-Path -LiteralPath (Join-Path $binaries $_) -PathType Leaf })
 $gameTestHelpers = @('audastra-warcraft-launcher.exe', 'audastra-warcraft-bootstrap.dll')
 $agentRuntime = if ($AgentRuntimeDirectory) { (Resolve-Path -LiteralPath $AgentRuntimeDirectory).Path } else { '' }
 if ($agentRuntime) {
@@ -82,9 +84,10 @@ $mapRuntimePlan = Get-MapRuntimeDistributionStagePlan -CurrentSource $MapRuntime
 $bin = Join-Path $output 'bin'
 $licenses = Join-Path $output 'licenses'
 New-Item -ItemType Directory -Path $bin, $licenses | Out-Null
-foreach ($name in $names + $renderer + $gameTestHelpers) {
+foreach ($name in $names + $renderer + $optionalRenderers + $gameTestHelpers) {
     Copy-Item -LiteralPath (Join-Path $binaries $name) -Destination $bin
 }
+"renderers: $((@($renderer) + $optionalRenderers) -join ', ')"
 # 根目录只放引导程序 Audastra.exe（静态运行库，不需要 DLL）；它启动 bin 下的编辑器后立即退出。
 Copy-Item -LiteralPath (Join-Path $binaries 'Audastra.exe') -Destination $output
 $deployArgs = @('--release', '--verbose', '1', '--no-compiler-runtime', '--no-system-d3d-compiler',

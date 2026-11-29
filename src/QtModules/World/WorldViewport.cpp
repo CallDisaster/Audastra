@@ -124,6 +124,8 @@ QJsonObject WorldViewport::BackendDiagnosticSnapshot() const {
         {"has_animation_scene", HasAnimationScene()}, {"model_presentation_current", ModelPresentationCurrent()},
         {"gpu_timing_observed", false}, {"diagnostic_only", true}};
     WorldDiagnosticJson::Text(result, "library_path", library_.fileName());
+    WorldDiagnosticJson::Text(result, "backend", injected_ ? QStringLiteral("injected") : Modules::RenderBackendKey(renderBackend_));
+    WorldDiagnosticJson::Text(result, "backend_notice", backendNotice_);
     WorldDiagnosticJson::Text(result, "status_text", status_);
     result.insert("api_struct_size", api_ ? QJsonValue(number(api_->structSize)) : QJsonValue{});
     result.insert("api_version", api_ && api_->structSize >= offsetof(War3RenderPluginApiV2, apiVersion) + sizeof(api_->apiVersion)
@@ -169,7 +171,7 @@ void WorldViewport::EnsureRenderer() {
     attachResult_.reset(); statusCallResult_.reset(); observedStatus_.reset();
     if (!LoadPluginApi()) {
         failed_ = true;
-        SetStatus(tr("无法加载兼容的 D3D11 渲染插件：%1").arg(library_.errorString()));
+        SetStatus(tr("无法加载兼容的 %1 渲染插件：%2").arg(BackendName(), library_.errorString()));
     } else {
         // 编辑器设置的显卡（或命令行 --render-adapter）；测试注入的后端不经插件选卡。
         adapterNotice_ = injected_ ? QString() : ApplyRenderAdapterPreference(library_);
@@ -182,7 +184,7 @@ void WorldViewport::EnsureRenderer() {
                 renderer_ ? *attachResult_ : -1);
             failed_ = true;
             DestroyRenderer();
-            SetStatus(tr("D3D11 渲染窗口初始化失败"));
+            SetStatus(tr("%1 渲染窗口初始化失败").arg(BackendName()));
         } else if (!SubmitMesh()) {
             failed_ = true;
             DestroyRenderer();
@@ -192,7 +194,7 @@ void WorldViewport::EnsureRenderer() {
             (void)SubmitOverlay();
             SubmitCamera();
             PublishPrepareLease();
-            SetStatus(tr("D3D11 正在初始化"));
+            SetStatus(tr("%1 正在初始化").arg(BackendName()));
             frameTimer_.start();
             Tick();
         }
@@ -200,15 +202,41 @@ void WorldViewport::EnsureRenderer() {
     initializing_ = false;
 }
 
+bool WorldViewport::LoadBackendPlugin(Modules::RenderBackend backend) {
+    renderBackend_ = backend;
+    library_.setFileName(QDir(QCoreApplication::applicationDirPath()).filePath(Modules::RenderBackendPluginFile(backend)));
+    if (library_.load()) {
+        const auto getApi = reinterpret_cast<War3GetRenderPluginApiV2>(library_.resolve("War3MapEditor_GetRenderPluginApiV2"));
+        if (getApi) api_ = getApi(WAR3_RENDER_PLUGIN_API_V2);
+    }
+    return ValidApi(api_);
+}
+
 bool WorldViewport::LoadPluginApi() {
     if (!api_ && !injected_) {
-        library_.setFileName(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("war3-render-d3d11.dll")));
-        if (library_.load()) {
-            const auto getApi = reinterpret_cast<War3GetRenderPluginApiV2>(library_.resolve("War3MapEditor_GetRenderPluginApiV2"));
-            if (getApi) api_ = getApi(WAR3_RENDER_PLUGIN_API_V2);
+        const auto wanted = backendFallback_ ? Modules::RenderBackend::D3D11 : Modules::ReadRenderBackendPreference();
+        if (!LoadBackendPlugin(wanted) && wanted == Modules::RenderBackend::Vulkan) {
+            // Vulkan 插件缺失或与编辑器不兼容：本视口改用 D3D11。
+            backendNotice_ = tr("Vulkan 插件无法加载，已改用 D3D11：%1").arg(library_.errorString());
+            api_ = nullptr;
+            if (library_.isLoaded()) library_.unload();
+            backendFallback_ = true;
+            (void)LoadBackendPlugin(Modules::RenderBackend::D3D11);
         }
     }
     return ValidApi(api_);
+}
+
+QString WorldViewport::BackendName() const { return Modules::RenderBackendDisplayName(renderBackend_); }
+
+void WorldViewport::FallBackToD3D11(const QString& reason) {
+    backendNotice_ = tr("Vulkan 初始化失败，已改用 D3D11：%1").arg(reason);
+    DestroyRenderer();
+    api_ = nullptr;
+    if (library_.isLoaded()) library_.unload();
+    backendFallback_ = true;
+    failed_ = false;
+    EnsureRenderer();
 }
 
 void WorldViewport::PublishPrepareLease() {
@@ -276,7 +304,13 @@ void WorldViewport::Tick() {
         frameTimer_.stop();
         failed_ = true;
         const auto end = std::find(std::begin(status.message), std::end(status.message), '\0');
-        SetStatus(tr("D3D11 渲染失败：%1").arg(QString::fromUtf8(status.message, end - std::begin(status.message))));
+        const auto message = QString::fromUtf8(status.message, end - std::begin(status.message));
+        // Vulkan 在出第一帧前失败（设备或窗口不满足要求等）：退回 D3D11，原因留在状态行。之后的失败照常报告。
+        if (!injected_ && renderBackend_ == Modules::RenderBackend::Vulkan && *statusCallResult_ == 0 && status.frameCount == 0) {
+            FallBackToD3D11(message);
+            return;
+        }
+        SetStatus(tr("%1 渲染失败：%2").arg(BackendName(), message));
         hoverTimer_.stop(); ClearCoordinates(tr("渲染失败，无法选取地形坐标"), true);
         return;
     }
@@ -293,8 +327,9 @@ void WorldViewport::Tick() {
                 if (adapterNotice_.isEmpty() && std::string_view(status.message, sizeof(status.message))
                         .find(Render::kRenderAdapterFallbackMessage) != std::string_view::npos)
                     adapterNotice_ = tr("所选显卡不可用，已使用系统默认显卡");
-                auto text = status.software ? tr("D3D11 · 软件渲染") : tr("D3D11 · 硬件渲染");
+                auto text = status.software ? tr("%1 · 软件渲染").arg(BackendName()) : tr("%1 · 硬件渲染").arg(BackendName());
                 if (!adapterNotice_.isEmpty()) text += QStringLiteral(" · ") + adapterNotice_;
+                if (!backendNotice_.isEmpty()) text += QStringLiteral(" · ") + backendNotice_;
                 SetStatus(text);
             }
         }

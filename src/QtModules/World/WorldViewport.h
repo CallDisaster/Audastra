@@ -14,6 +14,7 @@
 #include "War3MapCore/RenderPluginFrameMetrics.h"
 #include "War3MapCore/Services/WorldModelBugPlaceholderService.h"
 #include "RenderPluginFailure.h"
+#include "WorldRenderAdapter.h"
 
 #include <QByteArray>
 #include <QJsonObject>
@@ -463,6 +464,14 @@ private:
     War3RendererHandle renderer_ = nullptr;
     bool injected_ = false;
     QString adapterNotice_; // 所选显卡不可用、已退回系统默认时附在状态行后的说明
+    // 当前加载的渲染后端；Vulkan 加载或初始化失败后本视口改用 D3D11，原因附在状态行后。
+    Modules::RenderBackend renderBackend_ = Modules::RenderBackend::D3D11;
+    bool backendFallback_ = false;
+    QString backendNotice_;
+    [[nodiscard]] bool LoadBackendPlugin(Modules::RenderBackend backend);
+    // Vulkan 渲染器在出第一帧前失败：销毁它，换 D3D11 插件重建。
+    void FallBackToD3D11(const QString& reason);
+    [[nodiscard]] QString BackendName() const;
     bool initializing_ = false;
     bool failed_ = false;
     bool destroying_ = false;

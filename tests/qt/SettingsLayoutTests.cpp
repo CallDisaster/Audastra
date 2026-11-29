@@ -68,7 +68,7 @@ void Capture(QWidget& dialog, const QString& pageName, const QString& fileName,
         QStringLiteral("mapTestRuntimeRoot"), QStringLiteral("mapTestSlkEnabled"),
         QStringLiteral("mapBackupDirectory"), QStringLiteral("mapBackupLimit"),
         QStringLiteral("recoveryEnabled"), QStringLiteral("recoveryIntervalMinutes"), QStringLiteral("worldEffectQuality"),
-        QStringLiteral("worldRenderAdapter")};
+        QStringLiteral("worldRenderAdapter"), QStringLiteral("worldRenderBackend")};
     for (const auto& name : names) {
         if (const auto* control = page.findChild<QWidget*>(name)) controls.insert(name, RectJson(InDialog(control, dialog)));
     }
@@ -203,7 +203,8 @@ void SettingsLayoutTests::SharedGuttersAndWrappedUpdateContent() {
                 ? QStringList{QStringLiteral("mapTestRuntimeRoot"),
                     QStringLiteral("mapBackupDirectory"), QStringLiteral("mapBackupLimit")}
                 : name == QStringLiteral("worldEffectsSettingsPage")
-                    ? QStringList{QStringLiteral("worldEffectQuality"), QStringLiteral("worldRenderAdapter")}
+                    ? QStringList{QStringLiteral("worldEffectQuality"), QStringLiteral("worldRenderAdapter"),
+                        QStringLiteral("worldRenderBackend")}
                 : QStringList{QStringLiteral("recoveryEnabled"), QStringLiteral("recoveryIntervalMinutes")};
             for (const auto& field : fields) {
                 auto* control = page->findChild<QWidget*>(field); QVERIFY(control);

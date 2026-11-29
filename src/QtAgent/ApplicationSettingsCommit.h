@@ -41,6 +41,8 @@ struct ApplicationServicePreferences {
     std::optional<QString> worldEffectQuality;
     // 世界视口用的显卡：跨重启的显卡键（空 = 跟随系统）与选择时的显示名。
     std::optional<QString> renderAdapter, renderAdapterName;
+    // 世界视口的渲染后端：d3d11 或 vulkan。
+    std::optional<QString> renderBackend;
     std::optional<QString> externalDependenciesDirectory;
 };
 
