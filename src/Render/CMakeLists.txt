@@ -185,3 +185,46 @@ target_compile_options(war3-model-animation PRIVATE /W4 /WX /permissive- /utf-8)
 add_dependencies(war3-model-animation war3-render-d3d11)
 add_custom_command(TARGET war3-model-animation POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:war3-render-d3d11>" "$<TARGET_FILE_DIR:war3-model-animation>" VERBATIM)
+
+# Vulkan 后端插件（地形、模型、蒙皮、粒子、附加层与离屏捕获）。
+# 与 war3-render-d3d11 同一份 RenderPlugin.cpp，按 WAR3_RENDER_BACKEND_VULKAN 连 VulkanScene。
+# 运行时从系统目录加载 vulkan-1.dll，DLL 不静态依赖 Vulkan；SDK 只提供头文件和 dxc。
+# V0 权宜：与后端无关的 Mesh/Environment 等辅助函数仍定义在 D3D11 源文件里，这里一起编入，V2 再拆到中立文件。
+if(Vulkan_FOUND AND WAR3MAPEDITOR_DXC_EXECUTABLE)
+    set(_spv_flags -spirv -fspv-target-env=vulkan1.3 -fvk-use-dx-layout
+        -fvk-b-shift 0 0 -fvk-t-shift 16 0 -fvk-s-shift 32 0 -fvk-u-shift 48 0 -O3 -WX)
+    set(_spv_headers)
+    foreach(_spv_entry IN ITEMS VSMain PSMain VSTerrain VSTerrainGrid VSTerrainGridWater PSTerrain
+            VSModel PSModel VSSkinnedModel VSParticle PSParticle)
+        set(_spv_source Shaders/Scene.hlsl)
+        if(_spv_entry STREQUAL "VSSkinnedModel")
+            set(_spv_source Shaders/SkinModel.hlsl)
+        elseif(_spv_entry MATCHES "Particle$")
+            set(_spv_source Shaders/Particle.hlsl)
+        endif()
+        set(_spv_profile ps_6_0)
+        set(_spv_stage_flags)
+        if(_spv_entry MATCHES "^VS")
+            set(_spv_profile vs_6_0)
+            # 顶点阶段翻转 Y：帧缓冲坐标与 D3D11 一致，三角形朝向和屏幕导数都不变。
+            set(_spv_stage_flags -fvk-invert-y)
+        endif()
+        set(_spv_header "${CMAKE_CURRENT_BINARY_DIR}/Spv${_spv_entry}.h")
+        add_custom_command(OUTPUT "${_spv_header}"
+            COMMAND "${WAR3MAPEDITOR_DXC_EXECUTABLE}" ${_spv_flags} ${_spv_stage_flags} -T ${_spv_profile} -E ${_spv_entry}
+                -Fh "${_spv_header}" -Vn "kSpv${_spv_entry}" "${CMAKE_CURRENT_SOURCE_DIR}/${_spv_source}"
+            DEPENDS Shaders/Scene.hlsl ${_spv_source} VERBATIM)
+        list(APPEND _spv_headers "${_spv_header}")
+    endforeach()
+    get_target_property(_vulkan_plugin_sources war3-render-d3d11 SOURCES)
+    add_library(war3-render-vulkan SHARED ${_vulkan_plugin_sources}
+        Backend/Vulkan/VulkanFunctions.cpp Backend/Vulkan/VulkanScene.cpp
+        Backend/Vulkan/VulkanModels.cpp Backend/Vulkan/VulkanSkin.cpp Backend/Vulkan/VulkanParticles.cpp
+        Backend/Vulkan/VulkanModelLayers.cpp ${_spv_headers})
+    target_include_directories(war3-render-vulkan PRIVATE "${PROJECT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}"
+        ${Vulkan_INCLUDE_DIRS})
+    target_compile_definitions(war3-render-vulkan PRIVATE WAR3_RENDER_PLUGIN_BUILD WAR3_RENDER_BACKEND_VULKAN
+        NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_options(war3-render-vulkan PRIVATE /W4 /permissive- /utf-8)
+    target_link_libraries(war3-render-vulkan PRIVATE d3d11 dxgi War3RenderCore::SkinInput)
+endif()

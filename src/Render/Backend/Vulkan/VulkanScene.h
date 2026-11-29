@@ -1,0 +1,247 @@
+#pragma once
+// Vulkan 后端：与 D3D11Scene 同一组公共方法、参数和 HRESULT 错误码，供 RenderPlugin.cpp 的渲染线程调用。
+#include "../D3D11/D3D11Scene.h"
+#include "VulkanFunctions.h"
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <vector>
+
+namespace War3Map::Render {
+
+class VulkanScene {
+public:
+    struct DrawTimings {
+        std::uint64_t drawCpuNs = 0, presentCpuNs = 0, readbackCpuNs = 0, completedSteadyNs = 0;
+        std::uint64_t gpuSerial = 0;
+        HRESULT presentResult = S_OK;
+    };
+    struct GpuTiming { std::uint64_t serial = 0, nanoseconds = 0; bool available = false; };
+    struct PreparedInstanceRoster {
+        struct Data;
+        std::unique_ptr<Data> data;
+        ~PreparedInstanceRoster();
+    };
+
+    VulkanScene();
+    VulkanScene(const VulkanScene&) = delete;
+    VulkanScene& operator=(const VulkanScene&) = delete;
+    ~VulkanScene();
+
+    void PollGpuTimings(std::vector<GpuTiming>& output);
+    [[nodiscard]] bool GpuTimingsPending() const noexcept;
+    // adapterLuid 为 0 时选 DXGI 第 0 块显卡（与 D3D11 的系统默认一致）；指定的卡不在时退回默认。
+    HRESULT Initialize(bool warp, std::uint64_t adapterLuid = 0);
+    [[nodiscard]] bool AdapterFallback() const noexcept { return adapterFallback_; }
+    HRESULT SetTarget(HWND window, UINT width, UINT height);
+    HRESULT SetMesh(const Mesh& mesh);
+    [[nodiscard]] War3RenderTerrainGridCaptureFactsV2 TerrainGridFacts() const noexcept { return terrainGridFacts_; }
+    HRESULT SetModels(const ModelScene& models, const SkinPose* latestPose = nullptr);
+    // changes: main 73bb5e5c 起的变化清单。Vulkan 暂不使用，每次整份上传（结果与不带清单相同）。
+    HRESULT SetSkinPose(const SkinPose& pose, const SkinPoseChangeHistory* changes = nullptr);
+    HRESULT RebindSkinRoster(const SkinPose& pose, const ModelScene& verifiedStaticLayout);
+    HRESULT PrepareInstanceRoster(std::shared_ptr<const SkinPose> pose, const ModelScene& verifiedStaticLayout,
+        std::shared_ptr<const ParticleFrameData> particles, std::shared_ptr<const EditorVisibility> visibility,
+        std::unique_ptr<PreparedInstanceRoster>& output);
+    HRESULT PrepareAssetRoster(std::shared_ptr<const ModelScene> models, std::shared_ptr<const SkinPose> pose,
+        std::shared_ptr<const ParticleSceneData> particleAssets, std::shared_ptr<const ParticleFrameData> particles,
+        std::shared_ptr<const EditorVisibility> visibility, std::unique_ptr<PreparedInstanceRoster>& output);
+    void PublishInstanceRoster(PreparedInstanceRoster& prepared) noexcept;
+    [[nodiscard]] War3RenderSkinStatusV2 SkinStatus() const noexcept;
+    HRESULT SetParticleModels(const ModelScene& models, const SkinPose& pose,
+        const ParticleSceneData& particles, const ParticleFrameData& frame);
+    HRESULT SetParticleFrame(const SkinPose& pose, const ParticleFrameData& frame,
+        const SkinPoseChangeHistory* changes = nullptr);
+    void ClearParticles() noexcept;
+    [[nodiscard]] War3RenderParticleStatusV2 ParticleStatus() const noexcept;
+    void SetModelLayers(const ModelSceneLayers& layers);
+    [[nodiscard]] std::vector<War3RenderModelLayerStatusV2> ModelLayerStatuses() const;
+    [[nodiscard]] UINT ModelInstanceCount() const noexcept;
+    [[nodiscard]] War3RenderEditorPresentationStatusV2 EditorVisibilityStatus() const noexcept;
+    [[nodiscard]] const std::array<char, 256>& AdapterName() const noexcept { return adapterName_; }
+    // 报告设备的 Vulkan API 版本（VK_MAKE_API_VERSION 编码），不冒称 D3D 功能级别。
+    [[nodiscard]] UINT FeatureLevel() const noexcept { return apiVersion_; }
+    [[nodiscard]] bool SoftwareDevice() const noexcept { return false; }
+    HRESULT SetEditorVisibility(std::shared_ptr<const EditorVisibility> visibility) noexcept;
+    void ClearEditorVisibility() noexcept;
+    HRESULT SetEnvironment(const Environment& environment);
+    HRESULT SetModelInstances(const std::vector<War3RenderModelInstanceV2>& instances);
+    HRESULT SetOverlay(const std::vector<War3RenderVertexV2>& vertices);
+    HRESULT Draw(const War3RenderCameraV2& camera, std::vector<std::uint8_t>* capture, const std::atomic<bool>& closing,
+        float (&viewProjection)[16], DrawTimings* timings = nullptr);
+
+private:
+    struct Buffer {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkDeviceSize size = 0;
+        void* mapped = nullptr;
+    };
+    struct Image {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        std::uint32_t width = 0, height = 0, mips = 1;
+    };
+    // 与 Scene.hlsl 的 TerrainTexture 常量逐字节一致（-fvk-use-dx-layout）。
+    struct TextureParameters {
+        float width, height, columns, rows;
+        float maxSampleMip, alphaBlend, isTranslucent, tapLimit;
+        float uvLeft = 0, uvRight = 0, uvTop = 0, uvBottom = 0;
+        float uvOverride = 0, uvPadding[3]{};
+    };
+    static_assert(sizeof(TextureParameters) == 64);
+    struct TerrainGridParameters {
+        std::uint32_t width = 0, height = 0, reserved[2]{};
+        std::array<std::array<float, 4>, 16> waterCellUv{};
+    };
+    static_assert(sizeof(TerrainGridParameters) == 272);
+    struct EnvironmentConstants {
+        float towardLight[3], fogMode;
+        float diffuse[3], fogStart;
+        float ambient[3], fogEnd;
+        float fogColor[3], fogDensity;
+        float shadowOrigin[2], shadowScale[2];
+        float shadowDarkness, padding[3];
+    };
+    static_assert(sizeof(EnvironmentConstants) == 96);
+    struct TerrainGridGpu {
+        Buffer ground, water, baseQuads, waterQuads, baseIndices, blightIndices, waterIndices, constants;
+        std::vector<War3RenderTerrainBatchV2> baseBatches;
+        UINT waterIndexCount = 0, groundTextureCount = 0;
+        bool enabled = false;
+    };
+    // 一组固定管线状态；对应 D3D11 的着色器、输入布局、混合与深度状态组合。
+    enum class Vs : std::uint8_t { Main, Terrain, TerrainGrid, TerrainGridWater, Model, Skin, Particle };
+    enum class Ps : std::uint8_t { Main, Terrain, Model, Particle };
+    enum class Depth : std::uint8_t { DefaultLess, LessEqualWrite, LessEqualRead, Off };
+    struct PipelineKey {
+        Vs vs; Ps ps; bool lines; bool blend; Depth depth;
+        UINT filter = 0; bool decal = false;
+        VkCullModeFlags cullMode = VK_CULL_MODE_NONE;
+        VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        [[nodiscard]] std::uint32_t Packed() const noexcept {
+            return std::uint32_t(vs) | std::uint32_t(ps) << 4 | std::uint32_t(lines) << 8 | std::uint32_t(blend) << 9
+                | std::uint32_t(depth) << 12 | filter << 16 | std::uint32_t(decal) << 20 | cullMode << 21 | std::uint32_t(frontFace) << 23;
+        }
+    };
+    // 一次 draw 的资源绑定，对应 D3D11 的 VS/PS 槽位；空槽由占位资源补齐。
+    struct Bindings {
+        const TextureParameters* textureParameters = nullptr;
+        const Image* terrainTexture = nullptr;
+        const Buffer* ground = nullptr, *baseQuads = nullptr, *water = nullptr, *waterQuads = nullptr;
+        const Buffer* gridConstants = nullptr;
+    };
+    struct Frame {
+        VkCommandPool pool = VK_NULL_HANDLE;
+        VkCommandBuffer commands = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        Buffer uniforms; // 每帧常量环：camera、环境与逐 draw 的地表参数
+        std::vector<Buffer> extraUniforms;
+        VkDeviceSize uniformOffset = 0;
+        VkDescriptorBufferInfo camera{}, environment{}; // 本帧 camera/环境常量在环里的位置
+        bool submitted = false;
+    };
+    struct GpuTimer { std::uint64_t serial = 0; std::uint32_t frame = 0; };
+
+    HRESULT CreateDevice(std::uint64_t adapterLuid);
+    HRESULT CreateSharedObjects();
+    HRESULT CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, Buffer& output);
+    HRESULT CreateDeviceBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage, Buffer& output);
+    HRESULT CreateImage(std::uint32_t width, std::uint32_t height, std::uint32_t mips, VkFormat format,
+        VkImageUsageFlags usage, Image& output);
+    HRESULT CreateTexture(const TextureRgba& source, bool exactMips, Image& output);
+    HRESULT CreateR8Texture(const std::uint8_t* pixels, std::uint32_t width, std::uint32_t height, Image& output);
+    void Destroy(Buffer& buffer) noexcept;
+    void Destroy(Image& image) noexcept;
+    void Destroy(TerrainGridGpu& grid) noexcept;
+    HRESULT BeginUpload(VkCommandBuffer& commands);
+    HRESULT FinishUpload();
+    HRESULT WaitFrames() noexcept;
+    VkPipeline Pipeline(const PipelineKey& key);
+    VkDescriptorBufferInfo Uniform(Frame& frame, const void* data, VkDeviceSize size);
+    void PushBindings(Frame& frame, VkCommandBuffer commands, const Bindings& bindings);
+    void DrawTerrainBatches(Frame& frame, VkCommandBuffer commands, bool translucent);
+    void DrawTerrainGrid(Frame& frame, VkCommandBuffer commands, bool translucent);
+    std::uint32_t MemoryType(std::uint32_t bits, VkMemoryPropertyFlags properties) const noexcept;
+
+    Vk::Functions vk_{};
+    VkInstance instance_ = VK_NULL_HANDLE;
+    VkPhysicalDevice physical_ = VK_NULL_HANDLE;
+    VkDevice device_ = VK_NULL_HANDLE;
+    VkQueue queue_ = VK_NULL_HANDLE;
+    std::uint32_t queueFamily_ = 0;
+    VkPhysicalDeviceMemoryProperties memory_{};
+    VkDeviceSize uniformAlignment_ = 256;
+    float timestampPeriod_ = 1.0f;
+    std::uint64_t timestampMask_ = 0;
+    UINT apiVersion_ = 0;
+    bool adapterFallback_ = false;
+    std::array<char, 256> adapterName_{};
+
+    VkCommandPool uploadPool_ = VK_NULL_HANDLE;
+    VkCommandBuffer uploadCommands_ = VK_NULL_HANDLE;
+    VkFence uploadFence_ = VK_NULL_HANDLE;
+    std::vector<Buffer> uploadStaging_;
+
+    std::array<Frame, 2> frames_{};
+    std::uint32_t frameIndex_ = 0;
+    VkQueryPool queries_ = VK_NULL_HANDLE;
+    std::array<GpuTimer, 8> gpuTimers_{};
+    std::size_t nextGpuTimer_ = 0;
+    std::uint64_t gpuSerial_ = 0;
+
+    VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
+    VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout modelSetLayout_ = VK_NULL_HANDLE;
+    VkPipelineLayout modelPipelineLayout_ = VK_NULL_HANDLE;
+    std::array<VkShaderModule, 11> shaders_{};
+    std::map<std::uint32_t, VkPipeline> pipelines_;
+    VkSampler terrainSampler_ = VK_NULL_HANDLE, shadowSampler_ = VK_NULL_HANDLE, particleSampler_ = VK_NULL_HANDLE;
+    std::array<VkSampler, 4> modelSamplers_{};
+    float modelAnisotropy_ = 0;
+    bool depthBiasClamp_ = false, skinStorageSupported_ = false;
+    VkDeviceSize maxStorageRange_ = 0;
+    Image dummyColor_, dummyShadow_;
+    Buffer dummyStorage_;
+
+    Image target_, depth_;
+    Buffer readback_;
+    UINT width_ = 0, height_ = 0;
+
+    Buffer grid_;
+    UINT gridCount_ = 0;
+    Buffer overlay_;
+    UINT overlayCount_ = 0;
+    EnvironmentConstants environment_{};
+    Image shadow_;
+
+    Buffer vertices_, indices_;
+    std::vector<Image> textures_;
+    std::vector<TextureParameters> textureParameters_;
+    std::vector<War3RenderTerrainBatchV2> batches_;
+    std::vector<War3RenderTerrainBlightBatchV2> blightBatches_;
+    std::uint32_t blightFirstBatch_ = 0;
+    TerrainGridGpu terrainGridGpu_;
+    War3RenderTerrainGridCaptureFactsV2 terrainGridFacts_{};
+    UINT indexCount_ = 0;
+    bool terrain_ = false;
+    struct ModelBatch;
+    std::unique_ptr<ModelBatch> models_;
+    struct LayerSlot {
+        std::shared_ptr<const ModelSceneLayerData> requested, accepted;
+        std::unique_ptr<ModelBatch> gpu;
+        HRESULT result = S_OK;
+    };
+    std::array<LayerSlot, WAR3_RENDER_MAX_MODEL_SCENE_LAYERS> layers_{};
+    std::size_t layerCount_ = 0;
+    void DrawLayers(Frame&, bool blended, bool decals);
+    HRESULT PrepareRoster(const ModelScene&, std::shared_ptr<const SkinPose>,
+        const ParticleSceneData*, std::shared_ptr<const ParticleFrameData>, std::shared_ptr<const EditorVisibility>,
+        bool append, std::unique_ptr<PreparedInstanceRoster>&);
+};
+
+} // namespace War3Map::Render
