@@ -260,6 +260,14 @@ target_compile_definitions(war3-map-mdx-declared-extents-tests PRIVATE NOMINMAX 
 target_compile_options(war3-map-mdx-declared-extents-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME render-mdx-declared-extents COMMAND war3-map-mdx-declared-extents-tests)
 
+# WarVK 光照核心在 MSVC 下的冒烟检查（逐位一致由 WarVK 一侧的测试负责）。
+add_executable(war3-map-warvk-lighting-core-tests WarVKLightingCoreTests.cpp)
+target_link_libraries(war3-map-warvk-lighting-core-tests PRIVATE War3MapEditor::WarVKLighting)
+target_compile_definitions(war3-map-warvk-lighting-core-tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-map-warvk-lighting-core-tests PRIVATE /W4 /permissive- /utf-8 /fp:precise)
+add_test(NAME render-warvk-lighting-core COMMAND war3-map-warvk-lighting-core-tests)
+set_tests_properties(render-warvk-lighting-core PROPERTIES TIMEOUT 60)
+
 add_executable(war3-map-TerrainSpecialDoodadPathing-tests TerrainSpecialDoodadPathingTests.cpp)
 target_link_libraries(war3-map-TerrainSpecialDoodadPathing-tests PRIVATE War3MapEditor::Core)
 target_compile_definitions(war3-map-TerrainSpecialDoodadPathing-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)

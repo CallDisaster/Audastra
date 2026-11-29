@@ -77,6 +77,14 @@ target_link_libraries(War3MapRenderAdapters PUBLIC War3MapEditor::Core dxgi)
 target_compile_definitions(War3MapRenderAdapters PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(War3MapRenderAdapters PRIVATE /W4 /permissive- /utf-8)
 
+# WarVK 光照核心（同一作者，按 WarVK 仓库 LICENSE-AUDASTRA.md 使用）：太阳周期与世界光照、级联阴影、接收端 UBO。
+# 算术须与 WarVK 逐字一致，只用值安全的浮点设置（/fp:precise，不把乘加收缩成 FMA）。
+add_library(War3MapWarVKLighting STATIC WarVKLighting/wlc_sun.cpp WarVKLighting/wlc_csm.cpp WarVKLighting/wlc_receiver.cpp)
+add_library(War3MapEditor::WarVKLighting ALIAS War3MapWarVKLighting)
+target_include_directories(War3MapWarVKLighting PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/WarVKLighting")
+target_compile_features(War3MapWarVKLighting PUBLIC cxx_std_17)
+target_compile_options(War3MapWarVKLighting PRIVATE /W4 /permissive- /utf-8 /fp:precise)
+
 add_library(War3MapRenderSupport STATIC
     TerrainShadowCaster.cpp
     ModelGameLimits.cpp

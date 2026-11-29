@@ -43,7 +43,7 @@ SDK 文件不入库；构建用 `WAR3MAPEDITOR_VULKAN_SDK` 指向本机安装目
 
 ## WarVK
 
-运行库中注明来自 WarVK 的代码取自同一作者的 WarVK 项目（<https://github.com/CallDisaster/War3VK>，GNU GPL v3）。作者以版权人身份另行授权 Audastra 在本仓库协议下使用其持有版权的部分，见 WarVK 仓库 `LICENSE-AUDASTRA.md`。WarVK 所含的 DXVK、Dear ImGui、MinHook 等第三方组件不在该授权内，Audastra 不从中取用代码。
+运行库与编辑器渲染部分（如 `src/Render/WarVKLighting/` 的光照核心）中注明来自 WarVK 的代码取自同一作者的 WarVK 项目（<https://github.com/CallDisaster/War3VK>，GNU GPL v3）。作者以版权人身份另行授权 Audastra 在本仓库协议下使用其持有版权的部分，见 WarVK 仓库 `LICENSE-AUDASTRA.md`。WarVK 所含的 DXVK、Dear ImGui、MinHook 等第三方组件不在该授权内，Audastra 不从中取用代码。
 
 ## AI 助手运行时
 
