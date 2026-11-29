@@ -55,8 +55,9 @@ inline void FillSurfaceConstants(const War3RenderModelSurfaceV2& surface,
 
 // 场景镜头：行主序视图投影矩阵（与 Scene.hlsl 的 row_major 一致）、天空层矩阵（以镜头为原点，同一朝向和投影）
 // 与镜头的世界位置。两后端用同一份 DirectXMath 运算，矩阵逐位相同。
+// view、projection 是 scene 的两个因子（太阳阴影的级联与接收端用），scene = view × projection 与原先同一次乘法。
 struct SceneCameraMatrices {
-    DirectX::XMFLOAT4X4 scene, sky;
+    DirectX::XMFLOAT4X4 scene, sky, view, projection;
     float eye[3];
 };
 // projection 为 setCameraProjection 设定的投影；空或 DEFAULT 为旧投影（竖直 45°、按目标宽高比、near 1、far 1e6）。
@@ -76,7 +77,10 @@ struct SceneCameraMatrices {
         : XMMatrixPerspectiveFovRH(fov, aspect, 1.0f, 1000000.0f);
     const auto skyProjection = XMMatrixPerspectiveFovRH(fov, aspect, 1.0f, 1000000.0f);
     SceneCameraMatrices result{};
-    XMStoreFloat4x4(&result.scene, XMMatrixLookAtRH(eye, target, up) * sceneProjection);
+    const auto view = XMMatrixLookAtRH(eye, target, up);
+    XMStoreFloat4x4(&result.scene, view * sceneProjection);
+    XMStoreFloat4x4(&result.view, view);
+    XMStoreFloat4x4(&result.projection, sceneProjection);
     XMStoreFloat4x4(&result.sky, XMMatrixLookAtRH(XMVectorZero(), XMVectorSubtract(target, eye), up) * skyProjection);
     result.eye[0] = XMVectorGetX(eye); result.eye[1] = XMVectorGetY(eye); result.eye[2] = XMVectorGetZ(eye);
     return result;

@@ -1,5 +1,6 @@
 #include "VulkanModels.h"
 #include "VulkanResult.h"
+#include "VulkanSunShadows.h"
 #include "War3MapCore/Render/TerrainTextureAtlas.h"
 #include <DirectXMath.h>
 #include <algorithm>
@@ -75,7 +76,7 @@ std::uint32_t VulkanScene::MemoryType(std::uint32_t bits, VkMemoryPropertyFlags 
     return UINT32_MAX;
 }
 
-VulkanScene::VulkanScene() : models_(std::make_unique<ModelBatch>(*this)) {}
+VulkanScene::VulkanScene() : models_(std::make_unique<ModelBatch>(*this)), sunShadows_(std::make_unique<SunShadows>()) {}
 
 namespace {
 // 作者看到的两类原因：没有能用的驱动；有驱动但设备缺东西（后面写明缺什么）。
@@ -277,6 +278,9 @@ HRESULT VulkanScene::CreateDevice(std::uint64_t adapterLuid) {
     modelAnisotropy_ = features.features.samplerAnisotropy ? std::min(8.f, properties.limits.maxSamplerAnisotropy) : 0.f;
     depthBiasClamp_ = features.features.depthBiasClamp != 0;
     enable.features.depthBiasClamp = features.features.depthBiasClamp;
+    // 太阳阴影的投射物管线开深度夹紧（阴影图近处被裁掉的投射物仍要写深度）；设备没有时不画阴影。
+    depthClamp_ = features.features.depthClamp != 0;
+    enable.features.depthClamp = features.features.depthClamp;
     skinStorageSupported_ = properties.limits.maxPerStageDescriptorStorageBuffers >= 5
         && properties.limits.maxDescriptorSetStorageBuffers >= 5;
     maxStorageRange_ = properties.limits.maxStorageBufferRange;
@@ -432,7 +436,7 @@ HRESULT VulkanScene::CreateSharedObjects() {
     if (timestampMask_ != 0) {
         VkQueryPoolCreateInfo pool{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         pool.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        pool.queryCount = static_cast<std::uint32_t>(gpuTimers_.size() * 2);
+        pool.queryCount = static_cast<std::uint32_t>(gpuTimers_.size() * kTimestampsPerTimer);
         // 建不出来时如实报告“无 GPU 时间”，不影响绘制。
         if (vk_.vkCreateQueryPool(device_, &pool, nullptr, &queries_) != VK_SUCCESS) queries_ = VK_NULL_HANDLE;
     }
@@ -746,6 +750,25 @@ HRESULT VulkanScene::WaitFrames() noexcept {
     return S_OK;
 }
 
+std::uint32_t VulkanScene::ModelVertexInput(bool skin, VkVertexInputBindingDescription (&bindings)[2],
+    std::array<VkVertexInputAttributeDescription, 12>& attributes) {
+    bindings[0] = {0, skin ? static_cast<std::uint32_t>(sizeof(War3RenderSkinnedModelVertexV2)) : static_cast<std::uint32_t>(sizeof(War3RenderModelVertexV2)),
+        VK_VERTEX_INPUT_RATE_VERTEX};
+    bindings[1] = {1, skin ? static_cast<std::uint32_t>(sizeof(ModelBatch::Instance)) : static_cast<std::uint32_t>(sizeof(War3RenderModelInstanceV2)),
+        VK_VERTEX_INPUT_RATE_INSTANCE};
+    UINT loc = 0;
+    const auto add = [&](UINT slot, VkFormat format, UINT offset) {
+        attributes[loc] = {loc, slot, format, offset}; ++loc;
+    };
+    add(0, VK_FORMAT_R32G32B32_SFLOAT, 0); add(0, VK_FORMAT_R32G32B32_SFLOAT, 12);
+    add(0, VK_FORMAT_R32G32_SFLOAT, 24);
+    if (skin) add(0, VK_FORMAT_R32_UINT, 32);
+    for (UINT row = 0; row < 3; ++row) add(1, VK_FORMAT_R32G32B32A32_SFLOAT, 4 + row * 16);
+    add(1, VK_FORMAT_R32G32B32_SFLOAT, 52);
+    if (skin) for (UINT field = 0; field < 4; ++field) add(1, VK_FORMAT_R32_UINT, 64 + field * 4);
+    return loc;
+}
+
 VkPipeline VulkanScene::Pipeline(const PipelineKey& key) {
     if (key.vs == Vs::Skin && !skinStorageSupported_) throw HRESULT(DXGI_ERROR_UNSUPPORTED);
     const auto packed = key.Packed();
@@ -766,20 +789,7 @@ VkPipeline VulkanScene::Pipeline(const PipelineKey& key) {
         attributes[2] = {2, 0, VK_FORMAT_R32G32_SFLOAT, 24};
         input.vertexAttributeDescriptionCount = 3;
     } else if (key.vs == Vs::Model || key.vs == Vs::Skin) {
-        const bool skin = key.vs == Vs::Skin;
-        binding.stride = skin ? sizeof(War3RenderSkinnedModelVertexV2) : sizeof(War3RenderModelVertexV2);
-        vertexBindings[1].stride = skin ? sizeof(ModelBatch::Instance) : sizeof(War3RenderModelInstanceV2);
-        UINT loc = 0;
-        const auto add = [&](UINT slot, VkFormat format, UINT offset) {
-            attributes[loc] = {loc, slot, format, offset}; ++loc;
-        };
-        add(0, VK_FORMAT_R32G32B32_SFLOAT, 0); add(0, VK_FORMAT_R32G32B32_SFLOAT, 12);
-        add(0, VK_FORMAT_R32G32_SFLOAT, 24);
-        if (skin) add(0, VK_FORMAT_R32_UINT, 32);
-        for (UINT row = 0; row < 3; ++row) add(1, VK_FORMAT_R32G32B32A32_SFLOAT, 4 + row * 16);
-        add(1, VK_FORMAT_R32G32B32_SFLOAT, 52);
-        if (skin) for (UINT field = 0; field < 4; ++field) add(1, VK_FORMAT_R32_UINT, 64 + field * 4);
-        input.vertexAttributeDescriptionCount = loc;
+        input.vertexAttributeDescriptionCount = ModelVertexInput(key.vs == Vs::Skin, vertexBindings, attributes);
     } else if (key.vs == Vs::Particle) {
         binding.stride = sizeof(War3RenderParticleVertexV2);
         attributes[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
@@ -1035,6 +1045,7 @@ HRESULT VulkanScene::SetOverlay(const std::vector<War3RenderVertexV2>& vertices)
 VulkanScene::~VulkanScene() {
     if (device_) {
         vk_.vkDeviceWaitIdle(device_);
+        DestroySunShadows();
         for (auto& [key, pipeline] : pipelines_) vk_.vkDestroyPipeline(device_, pipeline, nullptr);
         pipelines_.clear();
         layers_ = {}; models_.reset();

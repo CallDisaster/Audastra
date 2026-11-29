@@ -79,7 +79,8 @@ target_compile_options(War3MapRenderAdapters PRIVATE /W4 /permissive- /utf-8)
 
 # WarVK 光照核心（同一作者，按 WarVK 仓库 LICENSE-AUDASTRA.md 使用）：太阳周期与世界光照、级联阴影、接收端 UBO。
 # 算术须与 WarVK 逐字一致，只用值安全的浮点设置（/fp:precise，不把乘加收缩成 FMA）。
-add_library(War3MapWarVKLighting STATIC WarVKLighting/wlc_sun.cpp WarVKLighting/wlc_csm.cpp WarVKLighting/wlc_receiver.cpp)
+add_library(War3MapWarVKLighting STATIC WarVKLighting/wlc_sun.cpp WarVKLighting/wlc_csm.cpp WarVKLighting/wlc_receiver.cpp
+    WarVKLighting/wlc_caster.cpp)
 add_library(War3MapEditor::WarVKLighting ALIAS War3MapWarVKLighting)
 target_include_directories(War3MapWarVKLighting PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/WarVKLighting")
 target_compile_features(War3MapWarVKLighting PUBLIC cxx_std_17)
@@ -199,7 +200,7 @@ add_custom_command(TARGET war3-model-animation POST_BUILD
 # 与 war3-render-d3d11 同一份 RenderPlugin.cpp，按 WAR3_RENDER_BACKEND_VULKAN 连 VulkanScene。
 # 运行时从系统目录加载 vulkan-1.dll，DLL 不静态依赖 Vulkan；SDK 只提供头文件和 dxc。
 # V0 权宜：与后端无关的 Mesh/Environment 等辅助函数仍定义在 D3D11 源文件里，这里一起编入，V2 再拆到中立文件。
-if(Vulkan_FOUND AND WAR3MAPEDITOR_DXC_EXECUTABLE)
+if(Vulkan_FOUND AND WAR3MAPEDITOR_DXC_EXECUTABLE AND WAR3MAPEDITOR_GLSLANG_EXECUTABLE)
     set(_spv_flags -spirv -fspv-target-env=vulkan1.3 -fvk-use-dx-layout
         -fvk-b-shift 0 0 -fvk-t-shift 16 0 -fvk-s-shift 32 0 -fvk-u-shift 48 0 -O3 -WX)
     set(_spv_headers)
@@ -225,16 +226,40 @@ if(Vulkan_FOUND AND WAR3MAPEDITOR_DXC_EXECUTABLE)
             DEPENDS Shaders/Scene.hlsl ${_spv_source} VERBATIM)
         list(APPEND _spv_headers "${_spv_header}")
     endforeach()
+    # 太阳阴影投射物：画进负高度视口的阴影图（第 0 行是 NDC y = +1，接收端按此取样），不翻转 Y。
+    foreach(_spv_entry IN ITEMS VSShadowTerrainGrid VSShadowModel VSShadowSkinnedModel)
+        set(_spv_header "${CMAKE_CURRENT_BINARY_DIR}/Spv${_spv_entry}.h")
+        add_custom_command(OUTPUT "${_spv_header}"
+            COMMAND "${WAR3MAPEDITOR_DXC_EXECUTABLE}" ${_spv_flags} -T vs_6_0 -E ${_spv_entry}
+                -Fh "${_spv_header}" -Vn "kSpv${_spv_entry}" "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/ShadowCaster.hlsl"
+            DEPENDS Shaders/ShadowCaster.hlsl Shaders/SkinModel.hlsl Shaders/Scene.hlsl
+                WarVKLighting/shaders/wlc_shadow_caster_interface.h VERBATIM)
+        list(APPEND _spv_headers "${_spv_header}")
+    endforeach()
+    # WarVK 光照核心的 GLSL（接收端、全屏三角形、Alpha 投射物）：与 WarVK 同用 glslangValidator --target-env vulkan1.3。
+    file(GLOB _wlc_shader_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/WarVKLighting/shaders/*")
+    foreach(_wlc_shader IN ITEMS wlc_sun_receiver.frag wlc_fullscreen.vert wlc_shadow_caster.frag)
+        string(REPLACE "." "_" _wlc_name "${_wlc_shader}")
+        set(_spv_header "${CMAKE_CURRENT_BINARY_DIR}/Spv_${_wlc_name}.h")
+        add_custom_command(OUTPUT "${_spv_header}"
+            COMMAND "${WAR3MAPEDITOR_GLSLANG_EXECUTABLE}" --target-env vulkan1.3 --vn "kSpv_${_wlc_name}"
+                -o "${_spv_header}" "${CMAKE_CURRENT_SOURCE_DIR}/WarVKLighting/shaders/${_wlc_shader}"
+            DEPENDS ${_wlc_shader_sources} VERBATIM)
+        list(APPEND _spv_headers "${_spv_header}")
+    endforeach()
     get_target_property(_vulkan_plugin_sources war3-render-d3d11 SOURCES)
     add_library(war3-render-vulkan SHARED ${_vulkan_plugin_sources}
         Backend/Vulkan/VulkanFunctions.cpp Backend/Vulkan/VulkanScene.cpp
         Backend/Vulkan/VulkanModels.cpp Backend/Vulkan/VulkanSkin.cpp Backend/Vulkan/VulkanParticles.cpp
         Backend/Vulkan/VulkanModelLayers.cpp Backend/Vulkan/VulkanSwapchain.cpp
-        Backend/Vulkan/VulkanTerrain.cpp Backend/Vulkan/VulkanDraw.cpp ${_spv_headers})
+        Backend/Vulkan/VulkanTerrain.cpp Backend/Vulkan/VulkanDraw.cpp Backend/Vulkan/VulkanSunShadows.cpp
+        Backend/Vulkan/VulkanModelShadows.cpp ${_spv_headers})
     target_include_directories(war3-render-vulkan PRIVATE "${PROJECT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}"
         ${Vulkan_INCLUDE_DIRS})
     target_compile_definitions(war3-render-vulkan PRIVATE WAR3_RENDER_PLUGIN_BUILD WAR3_RENDER_BACKEND_VULKAN
         NOMINMAX WIN32_LEAN_AND_MEAN)
     target_compile_options(war3-render-vulkan PRIVATE /W4 /permissive- /utf-8)
-    target_link_libraries(war3-render-vulkan PRIVATE d3d11 dxgi War3RenderCore::SkinInput)
+    target_link_libraries(war3-render-vulkan PRIVATE d3d11 dxgi War3RenderCore::SkinInput War3MapEditor::WarVKLighting)
+elseif(Vulkan_FOUND)
+    message(STATUS "Vulkan render plugin skipped: needs dxc and glslangValidator in the Vulkan SDK Bin")
 endif()

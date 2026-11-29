@@ -7,6 +7,7 @@
 #include "War3MapCore/RenderPluginTerrainBlight.h"
 #include "War3MapCore/RenderPluginTerrainGrid.h"
 #include "War3MapCore/RenderPluginViewportLighting.h"
+#include "War3MapCore/RenderPluginSunShadows.h"
 #include "War3MapCore/Render/ModelSceneLayerRenderer.h"
 #include "War3MapCore/Render/BuildingSplatPreview.h"
 #include "War3MapCore/Render/WorldModelScene.h"
@@ -2295,6 +2296,7 @@ void TestEditorVisibility(const War3RenderPluginApiV2* api, const War3RenderCrea
 
 #include "RenderTerrainGridChecks.h"
 #include "RenderViewportLightingChecks.h"
+#include "RenderSunShadowChecks.h"
 #include "RenderD3D11TerrainTransitionTests.h"
 
 int wmain(int argc, wchar_t** argv) {
@@ -2502,6 +2504,7 @@ int wmain(int argc, wchar_t** argv) {
             TestModels(renderer);
             TestEnvironment(renderer);
             TestViewportLighting(renderer);
+            TestSunShadows(renderer);
         }
         // 真正的 HWND 路径：创建后立即关闭及 resize/detach 请求竞争。
         // CTest 的超时门禁捕获 UI join 与 DXGI SendMessage 的互等；窗口始终隐藏。

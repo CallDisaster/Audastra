@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "0.1.26",
+  "version": "0.1.27",
   "repository": "https://github.com/CallDisaster/Audastra-RenderCore.git",
-  "commit": "5eaf8f95e74085364dc0773bc6adec6f396d46ce",
+  "commit": "1abbe26a296bed6b91dd620e60be37d8dad298b7",
   "files": [
     {
       "path": ".gitattributes",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CMakeLists.txt",
-      "sha256": "794c1921e56a40d57ebd3b790ddd499bed0ad798fc654b0a447919cdc1fbd6b9"
+      "sha256": "f5bf1f0f0ab71fdaf6ebaf5e85a9a28ad59fd91ea6d2bb76922240c478940961"
     },
     {
       "path": "COPYRIGHT.md",
@@ -26,7 +26,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "d2edc292c9b6725e7bd53e5cbf13ad46fbc79b717d0fcf7297c6ced5a4fb1324"
+      "sha256": "3b82b168ca428627f3e63ddc3d057f8d3d5190fbd2313ae44ea7b8a6652db148"
     },
     {
       "path": "docs/DRAW_ASSET_VIEW.md",
@@ -133,6 +133,10 @@
       "sha256": "51eca720328b826f611e0e1140a3faa90e4c989fac60e54c14db54aa4cb62ca2"
     },
     {
+      "path": "include/War3MapCore/RenderPluginSunShadows.h",
+      "sha256": "aa9ead7f320244c4187068bfeb20eb8c4f606255573f4215d998fed47e505d05"
+    },
+    {
       "path": "include/War3MapCore/RenderPluginSurfaceMaterial.h",
       "sha256": "a38298444d63b669d2fdb70c5fe7b88481e48204e10a23b0bbda24b8e00b3bc1"
     },
@@ -146,7 +150,7 @@
     },
     {
       "path": "include/War3MapCore/RenderPluginV2.h",
-      "sha256": "dedd601c735b429f7200954f8607d8a5a11dfc81ea272a5a5f53c3196f8c6e8a"
+      "sha256": "ad1643805d29126b52102593cf8921d74608badcd3d9ec13de0a1066ef9bd308"
     },
     {
       "path": "include/War3MapCore/RenderPluginViewportLighting.h",
@@ -223,6 +227,10 @@
     {
       "path": "include/War3RenderCore/Legacy/RenderPluginStaticSamplers.h",
       "sha256": "59763c99a04c0e9bfb5ac940d0405321fe7d4f8586d90d642c4e281c4a9d570b"
+    },
+    {
+      "path": "include/War3RenderCore/Legacy/RenderPluginSunShadows.h",
+      "sha256": "e45eaed453aebb76f99a5c1548a489e78af7307e3e0b506aba472ac52716ab23"
     },
     {
       "path": "include/War3RenderCore/Legacy/RenderPluginSurfaceMaterial.h",
@@ -462,7 +470,7 @@
     },
     {
       "path": "src/RenderCore/TestTargets.cmake",
-      "sha256": "751d14b884fea8f1bb9d7bbd331ef7f80938fd23c8a4337d0ffd975c1e79a95d"
+      "sha256": "90a309b9870dacacb47706ad90c66ab37350ec02196b8cc3176e6ad1b41e9924"
     },
     {
       "path": "tests/ExternalFrameTests.cpp",
@@ -613,6 +621,10 @@
       "sha256": "d2ba04ec2bc5274d873e2bfafce5915d3ad20352d98aeec1691c5ad1b1f7e740"
     },
     {
+      "path": "tests/SunShadowsContractTests.cpp",
+      "sha256": "f8e496522fd7b68fbfd6c5f6b7d3b138efbd6988424c47e377bef9d204547465"
+    },
+    {
       "path": "tests/TerrainBlightContractTests.cpp",
       "sha256": "39da7b2859ba08559a5ccf9bdcde3b9bc7e2404f40ae3e74c88724544dfc2dc3"
     },
@@ -622,7 +634,7 @@
     },
     {
       "path": "tests/ViewportLightingContractTests.cpp",
-      "sha256": "6572c3bd863cfb49fa850035403eb77eb87ceedb68dedb20f5abd2e9deadd1aa"
+      "sha256": "aa15bca46f1505fbd183f41a9fce2074c095ab41bf5a3a04004bed65dae5e513"
     },
     {
       "path": "tools/FootmanGolden.cpp",

@@ -22,6 +22,7 @@
 #include "Particles/ParticleInput.h"
 #include "Scene/ModelSceneLayerData.h"
 #include "War3MapCore/RenderPluginViewportLighting.h"
+#include "War3MapCore/RenderPluginSunShadows.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -56,6 +57,11 @@ constexpr char kBackendName[] = "D3D11";
 constexpr const char* kHardwareStatus = War3Map::Render::kRenderStatusD3D11Hardware;
 constexpr bool kTerrainGridUnlit = false;
 #endif
+// 太阳阴影（RenderPluginSunShadows.h）只有实现了 SetSunShadows 的后端（Vulkan）报能力并画。
+template<class Scene> concept SunShadowScene = requires(Scene& scene, const War3RenderSunShadowsV2& settings) {
+    scene.SetSunShadows(settings, std::uint64_t{});
+};
+constexpr bool kSunShadows = SunShadowScene<RenderScene>;
 // 后端支持推迟读回（见 RenderDeferredCapturePlugin.h）时才开放推迟截图；否则开关返回无效、截图照常同步。
 template<class Scene> concept DeferredCaptureScene = requires(Scene& scene, std::vector<std::uint8_t>& pixels) {
     scene.TryCollectCapture(pixels); scene.CapturePending();
@@ -136,6 +142,9 @@ struct FrameState {
     std::uint32_t width = 640, height = 480;
     War3RenderCameraV2 camera{sizeof(War3RenderCameraV2), 0, 0, 0, 6000, -1.1f, 0.8f};
     War3RenderCameraProjectionV2 projection{sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0};
+    // 太阳阴影设置与其序号（每次接受加一，0 = 从未设置）。
+    War3RenderSunShadowsV2 sunShadows{sizeof(War3RenderSunShadowsV2)};
+    std::uint64_t sunShadowsRevision = 0;
     std::shared_ptr<const Mesh> mesh = std::make_shared<Mesh>();
     std::shared_ptr<const ModelScene> models = std::make_shared<ModelScene>();
     std::shared_ptr<const ModelScene> skinLayout; // roster baseline元数据，静态models拥有者保持驻留。
@@ -161,6 +170,22 @@ struct FrameState {
     bool captureDeferred = false; // 本次截图（capture 票据）推迟取像素
     std::uint64_t surfaceEpoch = 1, sceneEpoch = 1, viewEpoch = 1;
 };
+template<class Scene> void ApplySunShadows(Scene& scene, const FrameState& state) {
+    if constexpr (SunShadowScene<Scene>) scene.SetSunShadows(state.sunShadows, state.sunShadowsRevision);
+}
+// 后端交回的本帧阴影事实；没有阴影的后端只有结构大小（设置序号也是 0，因为它不接受设置）。
+template<class Timings> War3RenderSunShadowStatusV2 SunShadowFacts(const Timings& timings) noexcept {
+    if constexpr (requires { timings.sunShadows; }) return timings.sunShadows;
+    else return War3RenderSunShadowStatusV2{sizeof(War3RenderSunShadowStatusV2)};
+}
+// 时间戳读出后补上投射物与接收端两遍的 GPU 时间。
+template<class Timing> void ApplySunShadowTimes(const Timing& timing, War3RenderSunShadowStatusV2& status) noexcept {
+    if constexpr (requires { timing.shadowTimes; }) {
+        if (!timing.shadowTimes) return;
+        status.casterGpuNs = timing.casterNs; status.receiverGpuNs = timing.receiverNs;
+        status.flags |= WAR3_RENDER_SUN_SHADOWS_GPU_TIME;
+    }
+}
 War3RenderEditorPresentationTargetV2 PresentationTarget(const FrameState& state) noexcept {
     return {sizeof(War3RenderEditorPresentationTargetV2),
         state.particles ? WAR3_EDITOR_PRESENTATION_PARTICLES : state.skinPose ? WAR3_EDITOR_PRESENTATION_SKINNED : WAR3_EDITOR_PRESENTATION_STATIC,
@@ -289,6 +314,13 @@ struct Renderer {
     std::size_t metricsFirst = 0, metricsCount = 0;
     std::array<char, 256> metricsAdapterName{};
     std::uint32_t metricsFeatureLevel = 0, metricsSoftware = 0;
+    // 太阳阴影：最近发布的一帧事实。画了阴影且在计时的帧按 GPU 计时序号暂存，时间戳读出后才发布，
+    // 计时不会贴到别的帧上；较旧的帧不覆盖较新的。
+    War3RenderSunShadowStatusV2 sunShadowStatus{sizeof(War3RenderSunShadowStatusV2)};
+    std::array<std::pair<std::uint64_t, War3RenderSunShadowStatusV2>, 16> pendingSunShadows{};
+    void PublishSunShadows(const War3RenderSunShadowStatusV2& facts) noexcept {
+        if (facts.frameCount >= sunShadowStatus.frameCount) sunShadowStatus = facts;
+    }
 #ifdef WAR3_RENDER_TEST_FAULTS
     std::atomic<std::uint32_t> testFault{0};
     std::atomic<bool> testRosterGateReached{false};
@@ -380,6 +412,11 @@ struct Renderer {
                 if (gpuTimings.empty()) return;
                 std::lock_guard lock(mutex);
                 for (const auto& timing : gpuTimings) {
+                    if (auto& pending = pendingSunShadows[timing.serial % pendingSunShadows.size()]; pending.first == timing.serial) {
+                        ApplySunShadowTimes(timing, pending.second);
+                        PublishSunShadows(pending.second);
+                        pending.first = 0;
+                    }
                     for (std::size_t i = 0; i < metricsCount; ++i) {
                         const auto index = (metricsFirst + metricsCount - 1 - i) % frameMetrics.size();
                         if (frameMetricGpuSerials[index] != timing.serial) continue;
@@ -545,6 +582,7 @@ struct Renderer {
                 RenderScene::DrawTimings drawTimings;
                 if (SUCCEEDED(hr)) {
                     scene.SetProjection(next.projection);
+                    ApplySunShadows(scene, next);
                     hr = DrawScene(scene, next.camera, capture ? &captured : nullptr, closing, viewProjection, &drawTimings, deferCapture);
                 }
                 if (FAILED(hr)) { failure = hr; ReportFailure(hr, next.capture, SceneFailureReason(scene)); continue; }
@@ -622,6 +660,13 @@ struct Renderer {
                     const auto metricIndex = (metricsFirst + metricsCount) % frameMetrics.size();
                     frameMetrics[metricIndex] = metrics;
                     frameMetricGpuSerials[metricIndex] = drawTimings.gpuSerial;
+                    {
+                        auto shadowFacts = SunShadowFacts(drawTimings);
+                        shadowFacts.frameCount = status.frameCount;
+                        if ((shadowFacts.flags & WAR3_RENDER_SUN_SHADOWS_DRAWN) && drawTimings.gpuSerial)
+                            pendingSunShadows[drawTimings.gpuSerial % pendingSunShadows.size()] = {drawTimings.gpuSerial, shadowFacts};
+                        else PublishSunShadows(shadowFacts);
+                    }
                     if (metricsCount < frameMetrics.size()) ++metricsCount;
                     else metricsFirst = (metricsFirst + 1) % frameMetrics.size();
                     if (FAILED(meshError)) std::snprintf(status.message, sizeof(status.message),
@@ -723,7 +768,43 @@ std::int32_t WAR3_RENDER_CALL SetCameraProjection(War3RendererHandle renderer,
 std::int32_t WAR3_RENDER_CALL GetViewportLightingCapabilities(War3RendererHandle renderer, std::uint32_t* flags) noexcept {
     if (!renderer || !flags) return kInvalid;
     *flags = WAR3_RENDER_VIEWPORT_CAP_PROJECTION | WAR3_RENDER_VIEWPORT_CAP_INSTANCE_ATTRIBUTES
-        | (kTerrainGridUnlit ? WAR3_RENDER_VIEWPORT_CAP_TERRAIN_GRID_UNLIT : 0u);
+        | (kTerrainGridUnlit ? WAR3_RENDER_VIEWPORT_CAP_TERRAIN_GRID_UNLIT : 0u)
+        | (kSunShadows ? WAR3_RENDER_VIEWPORT_CAP_SUN_SHADOWS : 0u);
+    return 0;
+}
+// 太阳阴影设置的范围见 RenderPluginSunShadows.h；enabled=0 时其余字段不读。
+bool ValidSunShadows(const War3RenderSunShadowsV2& value) noexcept {
+    const auto direction = [](const float (&v)[3]) {
+        return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2])
+            && static_cast<double>(v[0]) * v[0] + static_cast<double>(v[1]) * v[1] + static_cast<double>(v[2]) * v[2] > 1e-12;
+    };
+    const auto unit = [](float v) { return std::isfinite(v) && v >= 0.0f && v <= 1.0f; };
+    const auto resolution = value.shadowResolution;
+    return direction(value.castDirection) && direction(value.fallbackDirection) && unit(value.shadowStrength)
+        && unit(value.shadowTint[0]) && unit(value.shadowTint[1]) && unit(value.shadowTint[2])
+        && value.cascadeCount >= 1 && value.cascadeCount <= 4
+        && std::isfinite(value.maxDistance) && value.maxDistance > 0.0f && value.maxDistance <= 1.0e6f
+        && unit(value.receiverBias)
+        && std::isfinite(value.cascadeBlendRange) && value.cascadeBlendRange >= 0.0f && value.cascadeBlendRange <= 1.0e5f
+        && value.debugMode <= 3
+        && (resolution == 0 || resolution == 512 || resolution == 1024 || resolution == 2048 || resolution == 4096)
+        && value.groundHintValid <= 1 && (!value.groundHintValid || Coordinate(value.groundHintZ))
+        && value.reserved[0] == 0 && value.reserved[1] == 0;
+}
+std::int32_t WAR3_RENDER_CALL SetSunShadows(War3RendererHandle renderer, const War3RenderSunShadowsV2* settings) noexcept {
+    if (!kSunShadows || !renderer || !settings || settings->structSize != sizeof(*settings) || settings->enabled > 1) return kInvalid;
+    auto value = *settings;
+    if (!value.enabled) value = War3RenderSunShadowsV2{sizeof(value)};
+    else if (!ValidSunShadows(value)) return kInvalid;
+    return Update(renderer, [value](auto& state) { state.sunShadows = value; ++state.sunShadowsRevision; });
+}
+std::int32_t WAR3_RENDER_CALL GetSunShadowStatus(War3RendererHandle renderer, War3RenderSunShadowStatusV2* output) noexcept {
+    if (!renderer || !output || output->structSize < sizeof(*output)) return kInvalid;
+    auto& owner = *static_cast<Renderer*>(renderer);
+    War3RenderSunShadowStatusV2 status;
+    { std::lock_guard lock(owner.mutex); status = owner.sunShadowStatus; }
+    status.structSize = sizeof(status);
+    std::memcpy(output, &status, sizeof(status)); // 更大的结构只写已知前缀
     return 0;
 }
 // 实例属性深拷贝：count 条、reserved 为 0；count 为 0 时允许空指针。失败返回 false。
@@ -2402,7 +2483,7 @@ const War3RenderPluginApiV2 api{sizeof(War3RenderPluginApiV2), WAR3_RENDER_PLUGI
     &GetModelLayerCapabilities, &GetStaticModelSamplerCapabilities,
     &GetTerrainBlightCapabilities, &SubmitTerrainBlightFrame,
     &GetTerrainGridCapabilities, &SubmitTerrainGridFrame, &GetTerrainGridCaptureFacts,
-    &GetViewportLightingCapabilities, &SetCameraProjection};
+    &GetViewportLightingCapabilities, &SetCameraProjection, &SetSunShadows, &GetSunShadowStatus};
 }
 extern "C" WAR3_RENDER_EXPORT const War3RenderPluginApiV2* WAR3_RENDER_CALL
 War3MapEditor_GetRenderPluginApiV2(std::uint32_t version) { return version == WAR3_RENDER_PLUGIN_API_V2 ? &api : nullptr; }

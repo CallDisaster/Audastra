@@ -85,6 +85,10 @@ uint TerrainGridCornerIndex(uint sourceTile, uint corner) {
 float2 TerrainGridCornerUv(float4 rect, uint corner) {
     return float2((corner & 1) == 0 ? rect.x : rect.y, corner < 2 ? rect.w : rect.z);
 }
+// 基础层第 vertexId 个顶点所在的 grid 角点（阴影投射物与 TerrainGridBaseInput 共用）。
+uint TerrainGridBaseIndex(uint vertexId) {
+    return TerrainGridCornerIndex(terrainBaseQuads[vertexId / 4].sourceTile, vertexId % 4);
+}
 TerrainInput TerrainGridBaseInput(uint vertexId, out uint index) {
     uint corner = vertexId % 4;
     TerrainGridBaseQuad quad = terrainBaseQuads[vertexId / 4];
@@ -275,10 +279,14 @@ struct ModelOutput {
     // 表面材质逐像素光照用：世界位置、世界法线、未乘光照的顶点颜色。
     float3 world : TEXCOORD5; float3 normal : TEXCOORD6; float3 tint : TEXCOORD7;
 };
+// 实例 3×4 变换把模型空间位置变到世界（阴影投射物与 VSModel 共用）。
+float3 ModelWorldPosition(float3 position, float4 row0, float4 row1, float4 row2) {
+    float4 local = float4(position, 1.0);
+    return float3(dot(row0, local), dot(row1, local), dot(row2, local));
+}
 ModelOutput VSModel(ModelInput input) {
     ModelOutput output;
-    float4 local = float4(input.position, 1.0);
-    float3 world = float3(dot(input.row0, local), dot(input.row1, local), dot(input.row2, local));
+    float3 world = ModelWorldPosition(input.position, input.row0, input.row1, input.row2);
     float3 normal = float3(dot(input.row0.xyz, input.normal), dot(input.row1.xyz, input.normal), dot(input.row2.xyz, input.normal));
     float lengthSquared = dot(normal, normal);
     normal = lengthSquared > 1e-12 ? normal * rsqrt(max(lengthSquared, 1e-12)) : float3(0, 0, 1);

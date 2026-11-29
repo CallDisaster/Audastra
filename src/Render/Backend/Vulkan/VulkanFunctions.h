@@ -80,12 +80,15 @@ namespace War3Map::Render::Vk {
     X(vkCmdCopyBuffer) \
     X(vkCmdCopyBufferToImage) \
     X(vkCmdCopyImageToBuffer) \
+    X(vkCmdCopyImage) \
     X(vkCmdBlitImage) \
     X(vkCmdBeginRendering) \
     X(vkCmdEndRendering) \
     X(vkCmdBindPipeline) \
     X(vkCmdSetViewport) \
     X(vkCmdSetScissor) \
+    X(vkCmdSetDepthBias) \
+    X(vkCmdPushConstants) \
     X(vkCmdBindVertexBuffers) \
     X(vkCmdBindIndexBuffer) \
     X(vkCmdDraw) \

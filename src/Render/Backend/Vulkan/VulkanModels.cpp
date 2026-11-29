@@ -229,71 +229,24 @@ bool VulkanScene::ModelBatch::ApplySurface(std::size_t model, const War3RenderMo
 }
 
 void VulkanScene::ModelBatch::Draw(Frame& frame, bool blended) {
-    if (!instanceCount) return;
     const auto* slot = skinStatus.active ? &skin[activeSkin] : nullptr;
-    UINT boundPage = UINT_MAX;
-    for (std::size_t m = 0; m < assets.models.size(); ++m) {
-        const auto [firstInstance, count] = ranges[m];
-        if (!count || (visibility && visibility->modelRuns[m].empty())) continue;
-        const auto& model = assets.models[m];
-        UINT firstLocalLayer = 0;
-        for (UINT j = 0; j < model.meshCount; ++j) {
-            const auto index = model.firstMesh + j;
-            const auto& mesh = assets.meshes[index];
-            const auto pageIndex = assets.meshPages[index];
-            const auto& page = assets.pages[pageIndex];
-            if (boundPage != pageIndex) {
-                const VkDeviceSize offsets[]{0, 0};
-                const VkBuffer buffers[]{page.vertices->buffer, (slot ? slot->instances : staticInstances)->buffer};
-                owner.vk_.vkCmdBindVertexBuffers(frame.commands, 0, 2, buffers, offsets);
-                owner.vk_.vkCmdBindIndexBuffer(frame.commands, page.indices->buffer, 0, VK_INDEX_TYPE_UINT16);
-                boundPage = pageIndex;
-            }
-            MeshConstants values{};
-            if (slot) {
-                const auto rgb = assets.meshColors.empty() ? War3RenderMeshColorV2{{1,1,1}} : assets.meshColors[index];
-                values = {assets.meshGroups[index].first, j, assets.colors, assets.alphas, {rgb.rgb[0],rgb.rgb[1],rgb.rgb[2]}, 0, assets.states, {}};
-            }
-            for (UINT k = 0; k < mesh.layerCount; ++k) {
-                const auto layerIndex = mesh.firstLayer + k;
-                const auto& layer = assets.layers[layerIndex];
-                if ((layer.filterMode >= 2) != blended) continue;
-                values.localLayer = firstLocalLayer + k;
-                const auto pipeline = LayerPipeline(layer, slot != nullptr);
-                owner.vk_.vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                LayerConstants layerValues{layer.alpha, layer.filterMode, layer.flags | forcedFlags, 0u};
-                std::array<const Image*, kModelSurfaceTextures> surfaceImages{};
-                const bool surface = ApplySurface(m, layer, layerValues, surfaceImages);
-                const auto draw = [&](UINT first, UINT length) {
-                    const UINT end = first + length;
-                    while (first < end) {
-                        UINT next = end, texture = layer.textureIndex;
-                        UINT flags = assets.samplerFlags.empty() ? 3u : assets.samplerFlags[layerIndex];
-                        if (assets.states) {
-                            const auto stateAt = [&](UINT i) -> const SkinSlot::MaterialKey& {
-                                return slot->materialKeys[slot->materialOffsets[i] + values.localLayer];
-                            };
-                            const auto& state = stateAt(first);
-                            texture = state.textureIndex; flags = state.samplerFlags;
-                            for (next = first + 1; next < end; ++next) {
-                                const auto& other = stateAt(next);
-                                if (other.textureIndex != texture || other.samplerFlags != flags) break;
-                            }
-                        }
-                        const bool textured = texture != WAR3_RENDER_MODEL_NO_TEXTURE;
-                        auto runValues = layerValues; runValues.textured = textured ? 1u : 0u;
-                        Bind(frame, runValues, textured ? assets.textures[texture] : nullptr,
-                            owner.modelSamplers_[flags], &values, slot, surface ? &surfaceImages : nullptr);
-                        owner.vk_.vkCmdDrawIndexed(frame.commands, mesh.indexCount, next - first, mesh.firstIndex - page.firstIndex,
-                            static_cast<int>(mesh.baseVertex - page.firstVertex), first);
-                        first = next;
-                    }
-                };
-                if (visibility) for (const auto& run : visibility->modelRuns[m]) draw(run.first, run.second);
-                else draw(firstInstance, count);
-            }
-            firstLocalLayer += mesh.layerCount;
-        }
-    }
+    LayerConstants layerValues{};
+    std::array<const Image*, kModelSurfaceTextures> surfaceImages{};
+    bool surface = false;
+    VisitDraws(frame, [&](std::size_t m, UINT, const War3RenderModelLayerV2& layer, const MeshConstants&) {
+        if ((layer.filterMode >= 2) != blended) return false;
+        const auto pipeline = LayerPipeline(layer, slot != nullptr);
+        owner.vk_.vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        layerValues = {layer.alpha, layer.filterMode, layer.flags | forcedFlags, 0u};
+        surfaceImages = {};
+        surface = ApplySurface(m, layer, layerValues, surfaceImages);
+        return true;
+    }, [&](const DrawRun& run) {
+        const bool textured = run.texture != WAR3_RENDER_MODEL_NO_TEXTURE;
+        auto runValues = layerValues; runValues.textured = textured ? 1u : 0u;
+        Bind(frame, runValues, textured ? assets.textures[run.texture] : nullptr,
+            owner.modelSamplers_[run.samplerFlags], &run.values, slot, surface ? &surfaceImages : nullptr);
+        return true;
+    });
 }
 } // namespace War3Map::Render

@@ -2,6 +2,7 @@
 // Vulkan 后端：与 D3D11Scene 同一组公共方法、参数和 HRESULT 错误码，供 RenderPlugin.cpp 的渲染线程调用。
 #include "../D3D11/D3D11Scene.h"
 #include "VulkanFunctions.h"
+#include "War3MapCore/RenderPluginSunShadows.h"
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -12,14 +13,22 @@
 
 namespace War3Map::Render {
 
+struct SceneCameraMatrices;
+
 class VulkanScene {
 public:
     struct DrawTimings {
         std::uint64_t drawCpuNs = 0, presentCpuNs = 0, readbackCpuNs = 0, completedSteadyNs = 0;
         std::uint64_t gpuSerial = 0;
         HRESULT presentResult = S_OK;
+        // 本帧太阳阴影的事实（frameCount 与 GPU 时间由插件按帧号与时间戳补上）。
+        War3RenderSunShadowStatusV2 sunShadows{sizeof(War3RenderSunShadowStatusV2)};
     };
-    struct GpuTiming { std::uint64_t serial = 0, nanoseconds = 0; bool available = false; };
+    // shadowTimes：该帧画了阴影且投射物、接收端两遍的时间戳都已读出。
+    struct GpuTiming {
+        std::uint64_t serial = 0, nanoseconds = 0; bool available = false;
+        std::uint64_t casterNs = 0, receiverNs = 0; bool shadowTimes = false;
+    };
     struct PreparedInstanceRoster {
         struct Data;
         std::unique_ptr<Data> data;
@@ -75,6 +84,8 @@ public:
     HRESULT SetOverlay(const std::vector<War3RenderVertexV2>& vertices);
     // setCameraProjection 的投影（见 RenderPluginViewportLighting.h），渲染线程在每次 Draw 前设置。
     void SetProjection(const War3RenderCameraProjectionV2& projection) noexcept { projection_ = projection; }
+    // setSunShadows 的设置（已由插件校验）与其序号，渲染线程在每次 Draw 前设置；序号不变时不重置级联状态。
+    void SetSunShadows(const War3RenderSunShadowsV2& settings, std::uint64_t revision);
     // deferCapture：capture 非空时只把本帧拷进推迟读回缓冲即返回（capture 置空），像素随后由 TryCollectCapture 取回。
     // 挂窗口时返回值同 D3D11 的 Present：窗口最小化等无可见区域时为 DXGI_STATUS_OCCLUDED（成功码），设备丢失为
     // DXGI_ERROR_DEVICE_REMOVED。
@@ -185,7 +196,9 @@ private:
         std::chrono::steady_clock::time_point deadline{};
         bool pending = false;
     };
-    struct GpuTimer { std::uint64_t serial = 0; std::uint32_t frame = 0; };
+    // 每个计时槽 6 个时间戳：整帧起止、投射物起止、接收端起止；shadows 记该帧是否写了后四个。
+    struct GpuTimer { std::uint64_t serial = 0; std::uint32_t frame = 0; bool shadows = false; };
+    static constexpr std::uint32_t kTimestampsPerTimer = 6;
 
     // 作者能读懂的原因（printf 格式，UTF-8，至多 255 字节，截断落在完整字符上）；返回 DXGI_ERROR_UNSUPPORTED。
     HRESULT Unsupported(const char* format, ...) noexcept;
@@ -211,6 +224,9 @@ private:
     [[nodiscard]] bool HasSkyLayer() const noexcept;
     void DrawSkyLayers(Frame& frame);
     VkPipeline Pipeline(const PipelineKey& key);
+    // 模型/蒙皮的顶点输入（槽 0 每顶点、槽 1 每实例），返回属性个数；主画面与阴影投射物管线共用。
+    static std::uint32_t ModelVertexInput(bool skin, VkVertexInputBindingDescription (&bindings)[2],
+        std::array<VkVertexInputAttributeDescription, 12>& attributes);
     VkDescriptorBufferInfo Uniform(Frame& frame, const void* data, VkDeviceSize size);
     void PushBindings(Frame& frame, VkCommandBuffer commands, const Bindings& bindings);
     void DrawTerrainBatches(Frame& frame, VkCommandBuffer commands, bool translucent);
@@ -254,6 +270,7 @@ private:
     std::array<VkSampler, 4> modelSamplers_{};
     float modelAnisotropy_ = 0;
     bool depthBiasClamp_ = false, skinStorageSupported_ = false;
+    bool depthClamp_ = false; // 太阳阴影的投射物管线要用深度夹紧
     bool surfaceExtensions_ = false, swapchainExtension_ = false; // 窗口输出所需扩展已启用
     VkDeviceSize maxStorageRange_ = 0;
     Image dummyColor_, dummyShadow_;
@@ -298,6 +315,21 @@ private:
     std::array<LayerSlot, WAR3_RENDER_MAX_MODEL_SCENE_LAYERS> layers_{};
     std::size_t layerCount_ = 0;
     void DrawLayers(Frame&, bool blended, bool decals);
+
+    // 太阳阴影（VulkanSunShadows.cpp）。
+    struct SunShadows;
+    struct ShadowCasterPass;
+    std::unique_ptr<SunShadows> sunShadows_;
+    // 本帧要画阴影时算级联、把投射物画进阴影图并返回 true；facts 记本帧的事实（不画也记设置序号与原因）。
+    // ready：PrepareSunShadowResources 已成功；timestamps：投射物起止两个时间戳的序号，没有计时为 UINT32_MAX。
+    // 在主 pass 之前、命令缓冲里调用。
+    bool DrawSunShadowCasters(Frame& frame, const SceneCameraMatrices& camera, War3RenderSunShadowStatusV2& facts,
+        bool ready, std::uint32_t timestamps);
+    // 世界画完、主 pass 结束后：拷出世界颜色，深度转只读，跑全屏接收端写回颜色目标（之后颜色仍是附件布局）。
+    void DrawSunShadowReceiver(Frame& frame, const SceneCameraMatrices& camera, std::uint32_t timestamps);
+    void DrawLayerShadowCasters(Frame& frame, ShadowCasterPass& pass);
+    HRESULT PrepareSunShadowResources();
+    void DestroySunShadows() noexcept;
     HRESULT PrepareRoster(const ModelScene&, std::shared_ptr<const SkinPose>,
         const ParticleSceneData*, std::shared_ptr<const ParticleFrameData>, std::shared_ptr<const EditorVisibility>,
         bool append, std::unique_ptr<PreparedInstanceRoster>&);

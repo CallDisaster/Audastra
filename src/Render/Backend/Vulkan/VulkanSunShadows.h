@@ -1,0 +1,63 @@
+#pragma once
+// 太阳阴影（RenderPluginSunShadows.h）：WarVK 的级联阴影，只有 Vulkan 后端有。
+// 每帧先把投射物画进 D32 阴影图数组（每级一层），世界画完后用 WarVK 光照核心的全屏接收端乘上阴影。
+#include "VulkanScene.h"
+#include "wlc_caster.h"
+#include "wlc_csm.h"
+#include "wlc_receiver.h"
+
+#include <array>
+#include <map>
+
+namespace War3Map::Render {
+
+// 一级投射物的绘制：命令缓冲、本级级联与阴影图边长；draws 累计本级发出的 draw 次数。
+struct VulkanScene::ShadowCasterPass {
+    VkCommandBuffer commands = VK_NULL_HANDLE;
+    const war3_lighting::CsmData* csm = nullptr;
+    std::uint32_t cascade = 0, resolution = 0;
+    std::uint32_t draws = 0;
+    // 本次 draw 的推常量（80 字节，wlc_shadow_caster.glsl 的 push_block），按投射物种类打包后推送。
+    void Push(VulkanScene& scene, bool terrain, bool alphaTested, float alphaRef) const;
+};
+
+struct VulkanScene::SunShadows {
+    enum class Caster : std::uint8_t { Terrain, Model, Skin };
+
+    War3RenderSunShadowsV2 settings{sizeof(War3RenderSunShadowsV2)};
+    std::uint64_t revision = 0;
+    war3_lighting::CsmCalculator csm;
+    std::uint64_t frameSerial = 0;
+    war3_lighting::CsmData data;
+
+    // 阴影图：D32_SFLOAT 二维数组，层数 = 级数；每层一个渲染用视图，另一个数组视图供接收端取样。
+    VkImage map = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageView arrayView = VK_NULL_HANDLE;
+    std::array<VkImageView, 4> layerViews{};
+    std::uint32_t resolution = 0, layers = 0;
+    std::uint32_t requestedResolution = 0, requestedLayers = 0; // 上次按设置尝试建的尺寸，失败后不每帧重试
+    // 接收端读的世界颜色：主 pass 画完后从颜色目标拷过来（接收端写回颜色目标，不能同时读）。
+    Image color;
+
+    VkSampler rawSampler = VK_NULL_HANDLE, compareSampler = VK_NULL_HANDLE;
+    std::uint32_t compareMode = 2; // 1 = 线性比较，2 = 先比较 2×2 再插值
+    VkDescriptorSetLayout casterSetLayout = VK_NULL_HANDLE, receiverSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout casterLayout = VK_NULL_HANDLE, receiverLayout = VK_NULL_HANDLE;
+    std::array<VkShaderModule, 3> casterShaders{}; // Terrain、Model、Skin
+    VkShaderModule alphaShader = VK_NULL_HANDLE, fullscreenShader = VK_NULL_HANDLE, receiverShader = VK_NULL_HANDLE;
+    std::map<std::uint32_t, VkPipeline> casterPipelines;
+    VkPipeline receiverPipeline = VK_NULL_HANDLE;
+    bool objects = false;     // 布局、着色器与采样器已建
+    bool supported = false;   // 设备能画（深度夹紧、深度采样）
+
+    [[nodiscard]] bool Active() const noexcept { return settings.enabled != 0; }
+    VkPipeline CasterPipeline(VulkanScene& scene, Caster caster, bool alphaTested);
+    HRESULT CreateObjects(VulkanScene& scene);
+    // 建 resolution² × layers 的阴影图与视图；失败时什么都不留。
+    HRESULT CreateMap(VulkanScene& scene, std::uint32_t resolution, std::uint32_t layers);
+    void DestroyMap(VulkanScene& scene) noexcept;
+    void Destroy(VulkanScene& scene) noexcept;
+};
+
+} // namespace War3Map::Render

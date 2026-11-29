@@ -21,10 +21,23 @@ struct SkinInput {
     uint firstLayerAlpha : TEXCOORD6;
     uint firstMaterialState : TEXCOORD7;
 };
+// 顶点所属组的局部矩阵与组变换后的模型空间位置（阴影投射物与 VSSkinnedModel 共用）。
+SkinGroup SkinGroupOf(SkinInput input) { return skinGroups[input.firstGroup + meshFirstGroup + input.group]; }
+float3 SkinGroupPosition(SkinGroup group, float3 position) {
+    return group.x * position.x + group.y * position.y + group.z * position.z + group.translation;
+}
+// 本实例本网格的 GEOA 不透明度、已求值的材质层 alpha、动态材质状态下的贴图坐标（阴影投射物与 VSSkinnedModel 共用）。
+float SkinOpacity(SkinInput input) { return saturate(skinAlphas[input.firstAlpha + meshLocalIndex]); }
+float SkinLayerAlpha(SkinInput input) { return saturate(skinLayerAlphas[input.firstLayerAlpha + modelLocalLayerIndex]); }
+float2 SkinMaterialUv(SkinInput input) {
+    MaterialState state = skinMaterialStates[input.firstMaterialState + modelLocalLayerIndex];
+    float3 uv = float3(input.uv, 1.0);
+    return float2(dot(state.uv0, uv), dot(state.uv1, uv));
+}
 ModelOutput VSSkinnedModel(SkinInput input) {
-    SkinGroup group = skinGroups[input.firstGroup + meshFirstGroup + input.group];
+    SkinGroup group = SkinGroupOf(input);
     ModelInput base;
-    base.position = group.x * input.position.x + group.y * input.position.y + group.z * input.position.z + group.translation;
+    base.position = SkinGroupPosition(group, input.position);
     base.normal = group.x * input.normal.x + group.y * input.normal.y + group.z * input.normal.z;
     // 通用预览：组矩阵3x3后归一化，再沿用现有实例法线变换；不是逆转置或原版等价。
     float lengthSquared = dot(base.normal, base.normal);
@@ -32,16 +45,12 @@ ModelOutput VSSkinnedModel(SkinInput input) {
     base.uv = input.uv; base.row0 = input.row0; base.row1 = input.row1; base.row2 = input.row2; base.tint = input.tint * (hasDynamicColors != 0 ? skinColors[input.firstAlpha + meshLocalIndex] : geosetColor);
     // 动态RGB是绝对GEOA值，不能再乘静态颜色；归一化范围由CPU严格校验。
     ModelOutput output = VSModel(base);
-    output.opacity = saturate(skinAlphas[input.firstAlpha + meshLocalIndex]);
+    output.opacity = SkinOpacity(input);
     // 已求值绝对层值，不能再乘static layerAlpha；未启用时沿用VSModel的旧静态值。
     if (hasDynamicMaterialAlphas != 0) {
-        output.resolvedLayerAlpha = saturate(skinLayerAlphas[input.firstLayerAlpha + modelLocalLayerIndex]);
+        output.resolvedLayerAlpha = SkinLayerAlpha(input);
         output.hasDynamicLayerAlpha = 1;
     }
-    if (hasDynamicMaterialStates != 0) {
-        MaterialState state = skinMaterialStates[input.firstMaterialState + modelLocalLayerIndex];
-        float3 uv = float3(input.uv, 1.0);
-        output.uv = float2(dot(state.uv0, uv), dot(state.uv1, uv));
-    }
+    if (hasDynamicMaterialStates != 0) output.uv = SkinMaterialUv(input);
     return output;
 }

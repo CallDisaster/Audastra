@@ -109,7 +109,19 @@ struct VulkanScene::ModelBatch {
     HRESULT PrepareParticles(const ParticleFrameData&, std::size_t textureCount, ParticleFrame&);
     void PublishParticles(const ParticleFrameData&, ParticleFrame&) noexcept;
     VkPipeline LayerPipeline(const War3RenderModelLayerV2&, bool skinned);
+    // 同一贴图与采样器的一段连续实例：一次 draw。
+    struct DrawRun {
+        const War3RenderModelMeshV2& mesh;
+        const MeshConstants& values;
+        UINT texture, samplerFlags, firstInstance, instanceCount;
+    };
+    // 按模型→网格→层→实例段遍历本批要画的 draw（主画面与太阳阴影投射物共用）：换页时绑顶点、实例与索引缓冲；
+    // onLayer(model, layerIndex, layer, values) 返回 false 跳过该层；onRun(run) 返回 true 时按该段发出 draw。
+    // 动态材质状态下按实例的贴图与采样器分段，显隐掩码下只画可见段。
+    template<class OnLayer, class OnRun> void VisitDraws(Frame&, OnLayer&& onLayer, OnRun&& onRun);
     void Draw(Frame&, bool blended);
+    // 太阳阴影投射物（VulkanModelShadows.cpp）：不透明层与透明测试层画进本级阴影图；天空与地面贴花层不画。
+    void DrawShadowCasters(Frame&, ShadowCasterPass&);
     void DrawParticles(Frame&, bool blended);
     // surface 非空时绑定表面材质五张图（t12..t16，缺的用占位图），否则全绑占位图。
     void Bind(Frame&, const LayerConstants&, const ImagePtr&, VkSampler, const MeshConstants*, const SkinSlot*,
@@ -118,6 +130,68 @@ struct VulkanScene::ModelBatch {
     bool ApplySurface(std::size_t model, const War3RenderModelLayerV2&, LayerConstants&,
         std::array<const Image*, kModelSurfaceTextures>&) const;
 };
+
+template<class OnLayer, class OnRun>
+void VulkanScene::ModelBatch::VisitDraws(Frame& frame, OnLayer&& onLayer, OnRun&& onRun) {
+    if (!instanceCount) return;
+    const auto* slot = skinStatus.active ? &skin[activeSkin] : nullptr;
+    UINT boundPage = UINT_MAX;
+    for (std::size_t m = 0; m < assets.models.size(); ++m) {
+        const auto [firstInstance, count] = ranges[m];
+        if (!count || (visibility && visibility->modelRuns[m].empty())) continue;
+        const auto& model = assets.models[m];
+        UINT firstLocalLayer = 0;
+        for (UINT j = 0; j < model.meshCount; ++j) {
+            const auto index = model.firstMesh + j;
+            const auto& mesh = assets.meshes[index];
+            const auto pageIndex = assets.meshPages[index];
+            const auto& page = assets.pages[pageIndex];
+            if (boundPage != pageIndex) {
+                const VkDeviceSize offsets[]{0, 0};
+                const VkBuffer buffers[]{page.vertices->buffer, (slot ? slot->instances : staticInstances)->buffer};
+                owner.vk_.vkCmdBindVertexBuffers(frame.commands, 0, 2, buffers, offsets);
+                owner.vk_.vkCmdBindIndexBuffer(frame.commands, page.indices->buffer, 0, VK_INDEX_TYPE_UINT16);
+                boundPage = pageIndex;
+            }
+            MeshConstants values{};
+            if (slot) {
+                const auto rgb = assets.meshColors.empty() ? War3RenderMeshColorV2{{1,1,1}} : assets.meshColors[index];
+                values = {assets.meshGroups[index].first, j, assets.colors, assets.alphas, {rgb.rgb[0],rgb.rgb[1],rgb.rgb[2]}, 0, assets.states, {}};
+            }
+            for (UINT k = 0; k < mesh.layerCount; ++k) {
+                const auto layerIndex = mesh.firstLayer + k;
+                const auto& layer = assets.layers[layerIndex];
+                values.localLayer = firstLocalLayer + k;
+                if (!onLayer(m, layerIndex, layer, values)) continue;
+                const auto draw = [&](UINT first, UINT length) {
+                    const UINT end = first + length;
+                    while (first < end) {
+                        UINT next = end, texture = layer.textureIndex;
+                        UINT flags = assets.samplerFlags.empty() ? 3u : assets.samplerFlags[layerIndex];
+                        if (assets.states) {
+                            const auto stateAt = [&](UINT i) -> const SkinSlot::MaterialKey& {
+                                return slot->materialKeys[slot->materialOffsets[i] + values.localLayer];
+                            };
+                            const auto& state = stateAt(first);
+                            texture = state.textureIndex; flags = state.samplerFlags;
+                            for (next = first + 1; next < end; ++next) {
+                                const auto& other = stateAt(next);
+                                if (other.textureIndex != texture || other.samplerFlags != flags) break;
+                            }
+                        }
+                        if (onRun(DrawRun{mesh, values, texture, flags, first, next - first}))
+                            owner.vk_.vkCmdDrawIndexed(frame.commands, mesh.indexCount, next - first, mesh.firstIndex - page.firstIndex,
+                                static_cast<int>(mesh.baseVertex - page.firstVertex), first);
+                        first = next;
+                    }
+                };
+                if (visibility) for (const auto& run : visibility->modelRuns[m]) draw(run.first, run.second);
+                else draw(firstInstance, count);
+            }
+            firstLocalLayer += mesh.layerCount;
+        }
+    }
+}
 
 struct VulkanScene::PreparedInstanceRoster::Data {
     std::array<ModelBatch::SkinSlot, 2> skin;

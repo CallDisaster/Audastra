@@ -56,7 +56,10 @@ if(Vulkan_FOUND)
     # 只需要 dxc 命令行编译 HLSL，不链接 dxcompiler 库（SDK 不带其 Debug 版）。
     find_program(WAR3MAPEDITOR_DXC_EXECUTABLE dxc
         HINTS "${WAR3MAPEDITOR_VULKAN_SDK}/Bin" NO_DEFAULT_PATH)
-    message(STATUS "Vulkan SDK ${Vulkan_VERSION}: ${Vulkan_INCLUDE_DIRS}; dxc: ${WAR3MAPEDITOR_DXC_EXECUTABLE}")
+    # WarVK 光照核心的 GLSL 着色器与 WarVK 用同一编译器（glslangValidator）。
+    find_program(WAR3MAPEDITOR_GLSLANG_EXECUTABLE glslangValidator
+        HINTS "${WAR3MAPEDITOR_VULKAN_SDK}/Bin" NO_DEFAULT_PATH)
+    message(STATUS "Vulkan SDK ${Vulkan_VERSION}: ${Vulkan_INCLUDE_DIRS}; dxc: ${WAR3MAPEDITOR_DXC_EXECUTABLE}; glslang: ${WAR3MAPEDITOR_GLSLANG_EXECUTABLE}")
 else()
     message(STATUS "Vulkan SDK not found; renderer shader tools unavailable")
 endif()
