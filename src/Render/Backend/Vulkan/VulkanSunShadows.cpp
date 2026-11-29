@@ -382,6 +382,13 @@ bool VulkanScene::DrawSunShadowCasters(Frame& frame, const SceneCameraMatrices& 
     if (data.cascadeCount == 0) return false;
     ShadowCullStats cull;
     CullShadowCasterBatches(frame, data, cull);
+    // 只用于测量（不进默认路径）：AUDASTRA_SUN_SHADOW_SKIP=terrain / models / all 时不画该类投射物，画面会变。
+    char skip[16]{};
+    const auto skipLength = GetEnvironmentVariableA("AUDASTRA_SUN_SHADOW_SKIP", skip, sizeof(skip));
+    const bool skipValid = skipLength > 0 && skipLength < sizeof(skip);
+    const bool skipAll = skipValid && std::strcmp(skip, "all") == 0;
+    const bool skipTerrain = skipAll || (skipValid && std::strcmp(skip, "terrain") == 0);
+    const bool skipModels = skipAll || (skipValid && std::strcmp(skip, "models") == 0);
 
     const auto commands = frame.commands;
     if (timestamps != UINT32_MAX) vk_.vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries_, timestamps);
@@ -418,33 +425,38 @@ bool VulkanScene::DrawSunShadowCasters(Frame& frame, const SceneCameraMatrices& 
             bias.enabled ? bias.slope : 0.0f);
         ShadowCasterPass pass{commands, &data, cascade, shadows.resolution};
         // 地表：grid 基础层（悬崖由悬崖模型层投影）。过渡层、荒芜与基础层同格同高，不增加遮挡；水不投影。
-        const auto& grid = terrainGridGpu_;
-        std::uint32_t baseIndices = 0;
-        for (const auto& batch : grid.baseBatches) baseIndices = std::max(baseIndices, batch.firstIndex + batch.indexCount);
-        if (grid.enabled && grid.baseIndices.buffer && baseIndices) {
-            if (const auto pipeline = shadows.CasterPipeline(*this, SunShadows::Caster::Terrain, false)) {
-                vk_.vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                const VkDescriptorBufferInfo constants{grid.constants.buffer, 0, sizeof(TerrainGridParameters)};
-                const VkDescriptorBufferInfo ground{grid.ground.buffer, 0, VK_WHOLE_SIZE}, quads{grid.baseQuads.buffer, 0, VK_WHOLE_SIZE};
-                std::array<VkWriteDescriptorSet, 3> writes{};
-                const std::array<std::pair<std::uint32_t, const VkDescriptorBufferInfo*>, 3> buffers{{
-                    {kCasterGrid, &constants}, {kCasterGround, &ground}, {kCasterQuads, &quads}}};
-                for (std::size_t i = 0; i < writes.size(); ++i) {
-                    writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                    writes[i].dstBinding = buffers[i].first; writes[i].descriptorCount = 1;
-                    writes[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-                    writes[i].pBufferInfo = buffers[i].second;
+        const auto drawTerrain = [&] {
+            const auto& grid = terrainGridGpu_;
+            std::uint32_t baseIndices = 0;
+            for (const auto& batch : grid.baseBatches) baseIndices = std::max(baseIndices, batch.firstIndex + batch.indexCount);
+            if (grid.enabled && grid.baseIndices.buffer && baseIndices) {
+                if (const auto pipeline = shadows.CasterPipeline(*this, SunShadows::Caster::Terrain, false)) {
+                    vk_.vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                    const VkDescriptorBufferInfo constants{grid.constants.buffer, 0, sizeof(TerrainGridParameters)};
+                    const VkDescriptorBufferInfo ground{grid.ground.buffer, 0, VK_WHOLE_SIZE}, quads{grid.baseQuads.buffer, 0, VK_WHOLE_SIZE};
+                    std::array<VkWriteDescriptorSet, 3> writes{};
+                    const std::array<std::pair<std::uint32_t, const VkDescriptorBufferInfo*>, 3> buffers{{
+                        {kCasterGrid, &constants}, {kCasterGround, &ground}, {kCasterQuads, &quads}}};
+                    for (std::size_t i = 0; i < writes.size(); ++i) {
+                        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                        writes[i].dstBinding = buffers[i].first; writes[i].descriptorCount = 1;
+                        writes[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                        writes[i].pBufferInfo = buffers[i].second;
+                    }
+                    vk_.vkCmdPushDescriptorSetKHR(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, shadows.casterLayout, 0,
+                        static_cast<std::uint32_t>(writes.size()), writes.data());
+                    pass.Push(*this, true, false, 0.0f);
+                    vk_.vkCmdBindIndexBuffer(commands, grid.baseIndices.buffer, 0, VK_INDEX_TYPE_UINT32);
+                    vk_.vkCmdDrawIndexed(commands, baseIndices, 1, 0, 0, 0);
+                    ++pass.draws;
                 }
-                vk_.vkCmdPushDescriptorSetKHR(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, shadows.casterLayout, 0,
-                    static_cast<std::uint32_t>(writes.size()), writes.data());
-                pass.Push(*this, true, false, 0.0f);
-                vk_.vkCmdBindIndexBuffer(commands, grid.baseIndices.buffer, 0, VK_INDEX_TYPE_UINT32);
-                vk_.vkCmdDrawIndexed(commands, baseIndices, 1, 0, 0, 0);
-                ++pass.draws;
             }
-        }
-        models_->DrawShadowCasters(frame, pass);
-        DrawLayerShadowCasters(frame, pass);
+        };
+        // 顺序（深度结果是所有片元的最小值，与顺序无关）：排序开着时先画模型（不透明在前、Alpha 测试在后，各自从近到远），
+        // 地表最后画，被模型挡住的地表片元在提前深度测试里丢掉；AUDASTRA_SUN_SHADOW_SORT=0 时照旧先画地表。
+        if (!skipTerrain && !cull.sorted) drawTerrain();
+        if (!skipModels) DrawModelShadowCasters(frame, pass, cull.sorted);
+        if (!skipTerrain && cull.sorted) drawTerrain();
         vk_.vkCmdEndRendering(commands);
         facts.casterDrawCount += pass.draws;
         facts.splitFar[cascade] = data.cascades[cascade].splitFar;

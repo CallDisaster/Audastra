@@ -52,11 +52,13 @@ void VulkanScene::ModelBatch::CullShadowCasters(const war3_lighting::CsmData& da
         ready = ready && !assets.states && cullInstances.size() == instanceCount && cullBoxes.size() == modelCount;
     }
     // 实例段越界时不裁（主画面同样按这些段画，裁剪不能改变画了哪些实例）。
+    const auto forModelRuns = [&](std::size_t m, auto&& visit) {
+        if (visibility) for (const auto& run : visibility->modelRuns[m]) visit(run.first, run.second);
+        else visit(ranges[m].first, ranges[m].second);
+    };
     const auto forEachRun = [&](auto&& visit) {
-        for (std::size_t m = 0; m < modelCount; ++m) {
-            if (visibility) for (const auto& run : visibility->modelRuns[m]) visit(m, run.first, run.second);
-            else visit(m, ranges[m].first, ranges[m].second);
-        }
+        for (std::size_t m = 0; m < modelCount; ++m)
+            forModelRuns(m, [&](UINT first, UINT length) { visit(m, first, length); });
     };
     if (ready) forEachRun([&](std::size_t, UINT first, UINT length) {
         if (first > instanceCount || length > instanceCount - first) ready = false;
@@ -96,6 +98,13 @@ void VulkanScene::ModelBatch::CullShadowCasters(const war3_lighting::CsmData& da
     }
 
     const std::size_t recordBytes = slot ? sizeof(Instance) : sizeof(War3RenderModelInstanceV2);
+    const bool sort = stats.sorted;
+    const auto timedSort = [&](auto& values) {
+        const auto start = std::chrono::steady_clock::now();
+        std::sort(values.begin(), values.end());
+        stats.sortNanoseconds += std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start).count();
+    };
     const auto cascades = std::min<std::uint32_t>(data.cascadeCount, 4u);
     for (std::uint32_t c = 0; c < cascades; ++c) {
         if (!(affineMask & (1u << c))) continue;
@@ -104,25 +113,41 @@ void VulkanScene::ModelBatch::CullShadowCasters(const war3_lighting::CsmData& da
         runs.assign(modelCount, {0u, 0u});
         casterOffsets[c] = compact.size();
         casterSourceFirst[c] = sourceIndex.size();
+        casterModelKeys.clear();
         UINT written = 0;
-        std::size_t current = modelCount;
-        forEachRun([&](std::size_t m, UINT first, UINT length) {
+        for (std::size_t m = 0; m < modelCount; ++m) {
+            // 本模型通过本级的实例：（最近裁剪 z，原序号）。不排序时保持原顺序。
+            casterScratch.clear();
+            forModelRuns(m, [&](UINT first, UINT length) {
+                for (UINT i = first; i < first + length; ++i) {
+                    ++stats.considered[c];
+                    const auto test = slot ? TestCasterInCascade(light, kCasterIdentityTransform, instanceBoxes[i])
+                                           : TestCasterInCascade(light, cullInstances[i].transform, cullBoxes[m]);
+                    if (!test.outside) casterScratch.emplace_back(test.nearest, i);
+                }
+            });
+            if (casterScratch.empty()) continue;
+            if (sort && casterScratch.size() > 1) timedSort(casterScratch);
             auto& run = runs[m];
-            if (current != m) { current = m; run.first = written; }
-            for (UINT i = first; i < first + length; ++i) {
-                ++stats.considered[c];
-                const bool outside = slot ? CasterOutsideCascade(light, kCasterIdentityTransform, instanceBoxes[i])
-                                          : CasterOutsideCascade(light, cullInstances[i].transform, cullBoxes[m]);
-                if (outside) continue;
+            run.first = written;
+            for (const auto& entry : casterScratch) {
+                const auto i = entry.second;
                 const auto* bytes = slot ? reinterpret_cast<const std::uint8_t*>(&slot->cpuInstances[i])
                                          : reinterpret_cast<const std::uint8_t*>(&cullInstances[i]);
                 compact.insert(compact.end(), bytes, bytes + recordBytes);
                 sourceIndex.push_back(i);
-                ++run.second;
-                ++written;
-                ++stats.passed[c];
             }
-        });
+            run.second = static_cast<UINT>(casterScratch.size());
+            written += run.second;
+            stats.passed[c] += run.second;
+            casterModelKeys.emplace_back(sort ? casterScratch.front().first : 0.0f, static_cast<UINT>(m));
+        }
+        if (sort && casterModelKeys.size() > 1) timedSort(casterModelKeys);
+        auto& order = casterModelOrder[c];
+        order.clear();
+        for (const auto& key : casterModelKeys) order.push_back(key.second);
+        casterNearest[c] = sort && !casterModelKeys.empty() ? casterModelKeys.front().first
+                                                            : std::numeric_limits<float>::infinity();
         culledCascades |= 1u << c;
     }
 }
@@ -137,6 +162,7 @@ void VulkanScene::CullShadowCasterBatches(Frame& frame, const war3_lighting::Csm
     clear();
     stats.enabled = EnvironmentFlag("AUDASTRA_SUN_SHADOW_CULL", true); // 设成 0 时不裁（对照与应急用）
     if (!stats.enabled) return;
+    stats.sorted = EnvironmentFlag("AUDASTRA_SUN_SHADOW_SORT", true); // 设成 0 时按原顺序画（对照用）
     const auto cascades = std::min<std::uint32_t>(data.cascadeCount, 4u);
     for (std::uint32_t c = 0; c < cascades; ++c) {
         if (AffineCasterLight(data.cascades[c].lightViewProj)) stats.affineMask |= 1u << c;
@@ -160,11 +186,11 @@ void VulkanScene::CullShadowCasterBatches(Frame& frame, const war3_lighting::Csm
             while (capacity < bytes) capacity *= 2;
             if (FAILED(CreateBuffer(capacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, frame.casterInstances))) {
-                clear(); stats.enabled = false; return;
+                clear(); stats.enabled = stats.sorted = false; return;
             }
         }
         if (bytes) std::memcpy(frame.casterInstances.mapped, compact.data(), static_cast<std::size_t>(bytes));
-    } catch (...) { clear(); stats.enabled = false; }
+    } catch (...) { clear(); stats.enabled = stats.sorted = false; }
     stats.microseconds = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
 }
 
@@ -185,7 +211,8 @@ void VulkanScene::LogShadowCull(const ShadowCullStats& stats, std::uint32_t casc
     ++cullLogFrames_;
     if (cullLogLast_ == line && cullLogFrames_ % 120 != 0) return;
     cullLogLast_ = line;
-    std::fprintf(stderr, "%s | cpu %lld us, groups %lld us\n", line, stats.microseconds, stats.groupMicroseconds);
+    std::fprintf(stderr, "%s | cpu %lld us, groups %lld us, sort %s %.1f us\n", line, stats.microseconds, stats.groupMicroseconds,
+        stats.sorted ? "on" : "off", static_cast<double>(stats.sortNanoseconds) / 1000.0);
     std::fflush(stderr);
 }
 
@@ -203,7 +230,7 @@ void VulkanScene::ModelBatch::DrawShadowCasters(Frame& frame, ShadowCasterPass& 
     InstanceSource culled;
     if (useCulled)
         culled = {frame.casterInstances.buffer, casterOffsets[pass.cascade], &casterRuns[pass.cascade],
-            owner.casterSourceIndex_.data() + casterSourceFirst[pass.cascade]};
+            owner.casterSourceIndex_.data() + casterSourceFirst[pass.cascade], &casterModelOrder[pass.cascade]};
     VisitDraws(frame, [&](std::size_t, UINT, const War3RenderModelLayerV2& layer, const MeshConstants&) {
         // 叠加与调制层不投影。1.27a 给透明层（过滤 1）和混合层（过滤 2）都开 Alpha 测试，比的是
         // 贴图 alpha × 层 alpha × GEOA，阈值分别是 192/255 与 4/255；WarVK 让开着 Alpha 测试的绘制投影，这里相同：
@@ -221,6 +248,8 @@ void VulkanScene::ModelBatch::DrawShadowCasters(Frame& frame, ShadowCasterPass& 
     }, [&](const DrawRun& run) {
         const bool textured = run.texture != WAR3_RENDER_MODEL_NO_TEXTURE;
         const bool alphaTested = transparent && textured; // 无贴图时贴图 alpha 为 1，按不透明投影
+        if ((pass.phase == ShadowCasterPass::Phase::Opaque && alphaTested)
+            || (pass.phase == ShadowCasterPass::Phase::AlphaTested && !alphaTested)) return false; // 另一遍画
         const auto pipeline = shadows.CasterPipeline(owner, caster, alphaTested);
         if (!pipeline) return false;
         if (pipeline != bound) {
@@ -258,9 +287,27 @@ void VulkanScene::ModelBatch::DrawShadowCasters(Frame& frame, ShadowCasterPass& 
     }, useCulled ? &culled : nullptr);
 }
 
-void VulkanScene::DrawLayerShadowCasters(Frame& frame, ShadowCasterPass& pass) {
+void VulkanScene::DrawModelShadowCasters(Frame& frame, ShadowCasterPass& pass, bool sorted) {
+    // 主模型批次与各模型层（与 DrawLayers 画同一组层）。
+    std::array<ModelBatch*, WAR3_RENDER_MAX_MODEL_SCENE_LAYERS + 1> batches{};
+    std::size_t count = 0;
+    batches[count++] = models_.get();
     for (std::size_t i = 0; i < layerCount_; ++i)
-        if (const auto& gpu = layers_[i].gpu) gpu->DrawShadowCasters(frame, pass); // 与 DrawLayers 画同一组层
+        if (const auto& gpu = layers_[i].gpu) batches[count++] = gpu.get();
+    if (!sorted) {
+        pass.phase = ShadowCasterPass::Phase::All;
+        for (std::size_t i = 0; i < count; ++i) batches[i]->DrawShadowCasters(frame, pass);
+        return;
+    }
+    // 深度结果是所有片元的最小值，与画的顺序无关；从近到远只让被挡住的片元在提前深度测试里丢掉。
+    const auto cascade = pass.cascade;
+    std::stable_sort(batches.begin(), batches.begin() + static_cast<std::ptrdiff_t>(count),
+        [cascade](const ModelBatch* a, const ModelBatch* b) { return a->CasterNearest(cascade) < b->CasterNearest(cascade); });
+    for (const auto phase : {ShadowCasterPass::Phase::Opaque, ShadowCasterPass::Phase::AlphaTested}) {
+        pass.phase = phase;
+        for (std::size_t i = 0; i < count; ++i) batches[i]->DrawShadowCasters(frame, pass);
+    }
+    pass.phase = ShadowCasterPass::Phase::All;
 }
 
 } // namespace War3Map::Render

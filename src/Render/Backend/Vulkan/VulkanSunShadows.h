@@ -21,6 +21,9 @@ struct VulkanScene::ShadowCasterPass {
     const war3_lighting::CsmData* csm = nullptr;
     std::uint32_t cascade = 0, resolution = 0;
     std::uint32_t draws = 0, skinnedDraws = 0;
+    // 排序开着时每级分两遍画模型：先不透明（没有 Alpha 测试）的，再 Alpha 测试的；All = 一遍全画。
+    enum class Phase : std::uint8_t { All, Opaque, AlphaTested };
+    Phase phase = Phase::All;
     // 本次 draw 的推常量（80 字节，wlc_shadow_caster.glsl 的 push_block），按投射物种类打包后推送。
     void Push(VulkanScene& scene, bool terrain, bool alphaTested, float alphaRef) const;
 };
@@ -28,6 +31,7 @@ struct VulkanScene::ShadowCasterPass {
 // 逐级联裁剪的本帧数字：只写进测试输出与探针日志（LogShadowCull），不进 ABI。
 struct VulkanScene::ShadowCullStats {
     bool enabled = false;
+    bool sorted = false;                 // 每级按光空间从近到远排序（AUDASTRA_SUN_SHADOW_SORT=0 时关，只在裁剪开着时有）
     std::uint32_t affineMask = 0;
     std::array<std::uint32_t, 4> considered{}, passed{}, draws{};
     std::uint32_t skinnedInstances = 0, skinnedDraws = 0;
@@ -36,6 +40,7 @@ struct VulkanScene::ShadowCullStats {
     std::uint32_t uncullableBatches = 0; // 缺盒子或实例副本、姿态版本对不上、实例段越界的批次
     long long microseconds = 0;          // 求盒子、判定与拷贝的 CPU 时间
     long long groupMicroseconds = 0;     // 其中求蒙皮实例世界盒子的时间
+    long long sortNanoseconds = 0;       // 其中排序的时间
 };
 
 struct VulkanScene::SunShadows {

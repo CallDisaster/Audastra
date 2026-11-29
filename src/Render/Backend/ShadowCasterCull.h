@@ -166,10 +166,17 @@ inline void AppendSkinnedCasterBoxes(SkinnedCasterBoxes& out, std::span<const Wa
 }
 
 // transform：实例的行主序 3×4（War3RenderModelInstanceV2::transform；世界盒子用 kCasterIdentityTransform）。
-// 返回 true = 整个盒子在本级之外，可以不画。
-[[nodiscard]] inline bool CasterOutsideCascade(const war3_lighting::Mat4& light, const float* transform,
+// outside = 整个盒子在本级之外，可以不画；不在外时 nearest 是盒子最近（最小）的裁剪 z，供每级按光空间从近到远排序
+// （盒子无效或结果非有限时为 +inf，排在最后）。
+struct CasterCascadeTest {
+    bool outside = false;
+    float nearest = std::numeric_limits<float>::infinity();
+};
+
+[[nodiscard]] inline CasterCascadeTest TestCasterInCascade(const war3_lighting::Mat4& light, const float* transform,
     const CasterBox& box) noexcept {
-    if (!box.valid) return false;
+    CasterCascadeTest result;
+    if (!box.valid) return result;
     float world[3];
     for (int j = 0; j < 3; ++j)
         world[j] = transform[4 * j] * box.center[0] + transform[4 * j + 1] * box.center[1]
@@ -183,12 +190,18 @@ inline void AppendSkinnedCasterBoxes(SkinnedCasterBoxes& out, std::span<const Wa
         }
         // NaN 不满足任何比较，按“不在外”处理。
         if (k < 2) {
-            if (c - e > 1.0f + kCasterCullMarginSide || c + e < -1.0f - kCasterCullMarginSide) return true;
-        } else if (c - e > 1.0f + kCasterCullMarginFar) {
-            return true; // 远端；z 的近端不裁
+            if (c - e > 1.0f + kCasterCullMarginSide || c + e < -1.0f - kCasterCullMarginSide) { result.outside = true; return result; }
+        } else {
+            if (c - e > 1.0f + kCasterCullMarginFar) { result.outside = true; return result; } // 远端；z 的近端不裁
+            if (std::isfinite(c - e)) result.nearest = c - e;
         }
     }
-    return false;
+    return result;
+}
+
+[[nodiscard]] inline bool CasterOutsideCascade(const war3_lighting::Mat4& light, const float* transform,
+    const CasterBox& box) noexcept {
+    return TestCasterInCascade(light, transform, box).outside;
 }
 
 } // namespace War3Map::Render

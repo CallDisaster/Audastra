@@ -3,6 +3,8 @@
 #include "VulkanScene.h"
 #include "../ShadowCasterCull.h"
 
+#include <limits>
+
 namespace War3Map::Render {
 
 struct VulkanScene::ModelBatch {
@@ -88,7 +90,14 @@ struct VulkanScene::ModelBatch {
     std::array<Ranges, 4> casterRuns;
     std::array<VkDeviceSize, 4> casterOffsets{};
     std::array<std::size_t, 4> casterSourceFirst{};
+    // 本级有通过实例的模型的画法顺序（排序开着时按各模型最近的实例从近到远）与本批最近的裁剪 z（批次间排序用）。
+    std::array<std::vector<UINT>, 4> casterModelOrder;
+    std::array<float, 4> casterNearest{};
+    std::vector<std::pair<float, UINT>> casterScratch, casterModelKeys;
     std::uint32_t culledCascades = 0; // 按位：本帧哪几级改画紧凑缓冲
+    [[nodiscard]] float CasterNearest(std::uint32_t cascade) const noexcept {
+        return cascade < 4 && ((culledCascades >> cascade) & 1u) ? casterNearest[cascade] : std::numeric_limits<float>::infinity();
+    }
 
     static bool ValidMaterialPose(const SkinPose&, const std::vector<UINT>&, bool) noexcept;
     static bool ValidMaterialStatePose(const SkinPose&, const std::vector<UINT>&, bool, std::size_t) noexcept;
@@ -135,12 +144,13 @@ struct VulkanScene::ModelBatch {
         UINT texture, samplerFlags, firstInstance, instanceCount;
     };
     // 太阳阴影的紧凑实例缓冲：buffer 从 offset 字节起换掉本批的实例缓冲，runs[模型] 换掉该模型的实例区间与显隐段；
-    // sourceIndex[i] 是第 i 条记录的原实例序号（动态材质状态按原序号取 CPU 的分段键）。
+    // sourceIndex[i] 是第 i 条记录的原实例序号（动态材质状态按原序号取 CPU 的分段键）；order 给出时只按它列出的模型依次画。
     struct InstanceSource {
         VkBuffer buffer = VK_NULL_HANDLE;
         VkDeviceSize offset = 0;
         const Ranges* runs = nullptr;
         const UINT* sourceIndex = nullptr;
+        const std::vector<UINT>* order = nullptr;
     };
     // 按模型→网格→层→实例段遍历本批要画的 draw（主画面与太阳阴影投射物共用）：换页时绑顶点、实例与索引缓冲；
     // onLayer(model, layerIndex, layer, values) 返回 false 跳过该层；onRun(run) 返回 true 时按该段发出 draw。
@@ -152,6 +162,7 @@ struct VulkanScene::ModelBatch {
     void DrawShadowCasters(Frame&, ShadowCasterPass&);
     // 逐级联裁剪：affineMask 里的级按盒子判定，通过的实例记录追加到 compact、原序号追加到 sourceIndex，
     // 记下本批每级那一段并置位 culledCascades。天空、贴花、缺盒子或副本、姿态版本对不上的批次不裁。
+    // stats.sorted 时每个模型的通过实例与模型顺序都按光空间最近的裁剪 z 从近到远排（结果不变，只为提前深度测试）。
     void CullShadowCasters(const war3_lighting::CsmData&, std::uint32_t affineMask, std::vector<std::uint8_t>& compact,
         std::vector<UINT>& sourceIndex, ShadowCullStats& stats);
     void DrawParticles(Frame&, bool blended);
@@ -168,7 +179,9 @@ void VulkanScene::ModelBatch::VisitDraws(Frame& frame, OnLayer&& onLayer, OnRun&
     if (!instanceCount) return;
     const auto* slot = skinStatus.active ? &skin[activeSkin] : nullptr;
     UINT boundPage = UINT_MAX;
-    for (std::size_t m = 0; m < assets.models.size(); ++m) {
+    const auto steps = source && source->order ? source->order->size() : assets.models.size();
+    for (std::size_t step = 0; step < steps; ++step) {
+        const std::size_t m = source && source->order ? (*source->order)[step] : step;
         const auto [firstInstance, count] = source ? (*source->runs)[m] : ranges[m];
         if (!count || (!source && visibility && visibility->modelRuns[m].empty())) continue;
         const auto& model = assets.models[m];

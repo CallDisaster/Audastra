@@ -56,6 +56,10 @@ void Basics() {
     const auto box = UnitBox();
     Require(AffineCasterLight(light), "ortho light is affine");
     Require(!CasterOutsideCascade(light, Translate(0, 0, 0).m, box), "centre box is inside");
+    // 最近裁剪 z：0.5 + 0.001·(z − 1)。
+    const auto centre = TestCasterInCascade(light, Translate(0, 0, 0).m, box);
+    Require(!centre.outside && std::abs(centre.nearest - 0.499f) < 1e-6f, "nearest clip depth of the centre box");
+    Require(TestCasterInCascade(light, Translate(0, 0, -100).m, box).nearest < centre.nearest, "box nearer the sun sorts first");
     Require(CasterOutsideCascade(light, Translate(102, 0, 0).m, box), "box beyond +x is culled");
     Require(CasterOutsideCascade(light, Translate(-102, 0, 0).m, box), "box beyond -x is culled");
     Require(CasterOutsideCascade(light, Translate(0, 102, 0).m, box), "box beyond +y is culled");
@@ -102,6 +106,7 @@ void InvalidInputs() {
     CasterBox box = UnitBox();
     box.valid = false;
     Require(!CasterOutsideCascade(light, Translate(1000, 0, 0).m, box), "invalid box is never culled");
+    Require(std::isinf(TestCasterInCascade(light, Translate(0, 0, 0).m, box).nearest), "invalid box sorts last");
     auto nan = Translate(1000, 0, 0);
     nan.m[3] = std::numeric_limits<float>::quiet_NaN();
     Require(!CasterOutsideCascade(light, nan.m, UnitBox()), "NaN transform is never culled");
@@ -276,6 +281,11 @@ void RandomAgainstCorners() {
         const bool clearlyOutside = lo[0] > 1.001f || hi[0] < -1.001f || lo[1] > 1.001f || hi[1] < -1.001f || lo[2] > 1.001f;
         const bool clearlyInside = !(lo[0] > 0.999f || hi[0] < -0.999f || lo[1] > 0.999f || hi[1] < -0.999f || lo[2] > 0.999f);
         const bool outside = CasterOutsideCascade(light, tilted.m, box);
+        const auto test = TestCasterInCascade(light, tilted.m, box);
+        Require(test.outside == outside, "combined test agrees (round " + std::to_string(round) + ")");
+        if (!outside)
+            Require(std::abs(test.nearest - lo[2]) <= 1e-4f * (1.0f + std::abs(lo[2])),
+                "nearest clip depth matches the corners (round " + std::to_string(round) + ")");
         if (clearlyOutside) Require(outside, "box clearly outside by its corners is culled (round " + std::to_string(round) + ")");
         if (clearlyInside) Require(!outside, "box reaching inside by its corners is kept (round " + std::to_string(round) + ")");
         Require(!outside || cornersOutside, "culled box has every corner outside (round " + std::to_string(round) + ")");
@@ -299,7 +309,7 @@ int main() {
         RandomAgainstCorners();
         RandomSkinnedAgainstCorners();
         std::cout << "shadow caster cull: sides, far, near kept, straddling, margins, non-uniform rotation, non-affine, boxes, "
-            "skinned group boxes and union, and random corner checks passed\n";
+            "skinned group boxes and union, nearest depth, and random corner checks passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAILED: " << error.what() << '\n';

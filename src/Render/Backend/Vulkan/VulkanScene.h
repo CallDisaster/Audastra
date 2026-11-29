@@ -341,7 +341,9 @@ private:
         bool ready, std::uint32_t timestamps);
     // 世界画完、主 pass 结束后：拷出世界颜色，深度转只读，跑全屏接收端写回颜色目标（之后颜色仍是附件布局）。
     void DrawSunShadowReceiver(Frame& frame, const SceneCameraMatrices& camera, std::uint32_t timestamps);
-    void DrawLayerShadowCasters(Frame& frame, ShadowCasterPass& pass);
+    // 把本级的模型投射物（主模型批次与各模型层）画进阴影图。sorted 时按批次最近的实例从近到远、先不透明后 Alpha 测试；
+    // 否则按原顺序一遍画完。
+    void DrawModelShadowCasters(Frame& frame, ShadowCasterPass& pass, bool sorted);
     HRESULT PrepareSunShadowResources();
     void DestroySunShadows() noexcept;
     HRESULT PrepareRoster(const ModelScene&, std::shared_ptr<const SkinPose>,
