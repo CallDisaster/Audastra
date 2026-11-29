@@ -120,18 +120,27 @@ void Environment() {
             && Near(values.ambientColor[i], overrideChannel + noon.world.sunAmbient[i]), "sun mode 2 environment");
     }
     Require(values.fogMode == WAR3_RENDER_FOG_LINEAR && values.fogStart == 100 && values.fogColor[2] == 0.3f, "fog kept");
-    // 环境光覆盖关着时 D3DRS_AMBIENT 取地图这一时刻的单位昼夜光。
+    // 环境光覆盖关着时 D3DRS_AMBIENT 是 1.27a 自己的 0：太阳开着只剩 sunAmbient，不再加地图的昼夜环境光。
     auto world = noon.world;
     world.ambientOverride = false;
     values = WarVKPreviewEnvironment(world, &unit, base);
     for (std::size_t i = 0; i < 3; ++i)
-        Require(Near(values.ambientColor[i], unit.ambient[i] + world.sunAmbient[i]), "map ambient without override");
-    // 太阳关闭：没有直射光，只剩环境光。
+        Require(Near(values.ambientColor[i], world.sunAmbient[i]), "sun ambient only without override");
+    // 太阳关闭：没有直射光，光 0 的环境光留游戏自己的（单位昼夜光），覆盖关着时不再加别的。
     world.sunMode = 1;
     values = WarVKPreviewEnvironment(world, &unit, base);
     for (std::size_t i = 0; i < 3; ++i)
         Require(values.lightColor[i] == 0 && Near(values.ambientColor[i], unit.ambient[i]), "sun mode 1 environment");
-    // 游戏用自己的光 0：光向与直射光取单位昼夜光。
+    // 太阳关闭且覆盖开着：D3DRS_AMBIENT（覆盖色）与光 0 的环境光相加。
+    world.ambientOverride = true;
+    values = WarVKPreviewEnvironment(world, &unit, base);
+    for (std::size_t i = 0; i < 3; ++i) {
+        const float overrideChannel = static_cast<float>((world.ambientColor >> (16 - 8 * i)) & 0xFF) / 255.0f;
+        Require(values.lightColor[i] == 0 && Near(values.ambientColor[i], overrideChannel + unit.ambient[i]),
+            "sun mode 1 adds the override to the map ambient");
+    }
+    // 游戏用自己的光 0：光向、直射光与环境光取单位昼夜光。
+    world.ambientOverride = false;
     world.sunMode = 0;
     values = WarVKPreviewEnvironment(world, &unit, base);
     for (std::size_t i = 0; i < 3; ++i)

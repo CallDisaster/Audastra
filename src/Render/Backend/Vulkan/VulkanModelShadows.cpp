@@ -16,15 +16,17 @@ void VulkanScene::ModelBatch::DrawShadowCasters(Frame& frame, ShadowCasterPass& 
     float alphaRef = 0.0f;
     VkPipeline bound = VK_NULL_HANDLE;
     VisitDraws(frame, [&](std::size_t, UINT, const War3RenderModelLayerV2& layer, const MeshConstants&) {
-        // 叠加、混合、调制层不投影。透明测试层（过滤 1）的主画面条件是 贴图 alpha × 层 alpha × GEOA < 0.75 时丢弃：
-        // 静态层 alpha 折进阈值（贴图 alpha < 0.75 / 层 alpha），层 alpha 低于 0.75 时整层都被丢弃，不投影；
-        // 动态层 alpha 与 GEOA 逐实例变化，阈值只取 0.75（与 WarVK 只比贴图 alpha 相同），为 0 时由顶点着色器整片移出。
-        if (layer.filterMode >= 2) return false;
-        transparent = layer.filterMode == 1;
-        alphaRef = 0.75f;
+        // 叠加与调制层不投影。1.27a 给透明层（过滤 1）和混合层（过滤 2）都开 Alpha 测试，比的是
+        // 贴图 alpha × 层 alpha × GEOA，阈值分别是 192/255 与 4/255；WarVK 让开着 Alpha 测试的绘制投影，这里相同：
+        // 静态层 alpha 折进阈值（贴图 alpha < 阈值 / 层 alpha），层 alpha 低于阈值时整层都被丢弃，不投影；
+        // 动态层 alpha 与 GEOA 逐实例变化，只比阈值（与 WarVK 只比贴图 alpha 相同），为 0 时由顶点着色器整片移出。
+        if (layer.filterMode >= 3) return false;
+        transparent = layer.filterMode != 0;
+        const float reference = layer.filterMode == 1 ? kTransparentAlphaRef : kBlendAlphaRef;
+        alphaRef = reference;
         if (transparent && !assets.alphas) {
-            if (!(layer.alpha >= 0.75f)) return false;
-            alphaRef = 0.75f / layer.alpha;
+            if (!(layer.alpha >= reference)) return false;
+            alphaRef = reference / layer.alpha;
         }
         return true;
     }, [&](const DrawRun& run) {

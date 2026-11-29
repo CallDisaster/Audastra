@@ -174,6 +174,8 @@ public:
     // 太阳阴影随光照预览一起提交（地图 csm.setEnabled 关掉时不画）。enabled=false 只关阴影，debugMode 0..3 为 WarVK 的
     // 阴影调试模式；只在本进程生效，不写设置（探针对比用）。
     void SetWarVKSunShadows(bool enabled, std::uint32_t debugMode = 0);
+    // 探针：在地图自己的 WarVK 命令之后多套用这些命令（只在本进程，不写地图），随即重算光照预览。
+    void SetWarVKExtraCommands(std::vector<std::string> commands);
     void Refresh();
 
 signals:
@@ -634,6 +636,7 @@ private:
     QString warvkLightingMap_;                // warvkLightingHours_ 所属的地图
     bool warvkSunShadows_ = true;             // 探针可在本进程关掉阴影
     std::uint32_t warvkShadowDebug_ = 0;      // WarVK 阴影调试模式 0..3
+    std::vector<std::string> warvkExtraCommands_; // 探针追加的 WarVK 命令
     Render::WarVKLightingInputs warvkLightingInputs_;
     std::shared_ptr<const WorldDayNightModels> dayNight_; // 最近一次完整读取的 DNC 模型
     std::shared_ptr<const WorldTerrainHeightRules> terrainHeightRules_; // 与最后实际显示地形同时发布的只读owner及来源租约。

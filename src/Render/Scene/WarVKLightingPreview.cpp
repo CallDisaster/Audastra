@@ -211,22 +211,24 @@ war3_lighting::FrameLight ResolveWarVKPreviewLight(const WarVKLightingInputs& in
 War3RenderEnvironmentV2 WarVKPreviewEnvironment(const war3_lighting::WorldLighting& world, const SceneLight* mapUnitLight,
     const War3RenderEnvironmentV2& base) {
     auto values = base;
-    ApplySceneLight(values, mapUnitLight); // sunMode 0 的光向、直射光与地图环境光
-    std::array<float, 3> ambient{values.ambientColor[0], values.ambientColor[1], values.ambientColor[2]};
+    ApplySceneLight(values, mapUnitLight); // 游戏自己的光 0：地图这一时刻的单位昼夜光
+    std::array<float, 3> lightAmbient{values.ambientColor[0], values.ambientColor[1], values.ambientColor[2]};
+    std::array<float, 3> renderAmbient{}; // D3DRS_AMBIENT
     if (world.ambientOverride) {
         for (std::size_t i = 0; i < 3; ++i)
-            ambient[i] = static_cast<float>((world.ambientColor >> (16 - 8 * i)) & 0xFFu) / 255.0f;
+            renderAmbient[i] = static_cast<float>((world.ambientColor >> (16 - 8 * i)) & 0xFFu) / 255.0f;
     }
     const auto clampColor = [](float value) { return std::isfinite(value) ? std::clamp(value, 0.0f, 16.0f) : 0.0f; };
-    if (world.sunMode == 2) {
+    if (world.sunMode == 2) { // WarVK 整个换掉光 0
         for (std::size_t i = 0; i < 3; ++i) {
             values.towardLight[i] = -world.sunDirection[i];
             values.lightColor[i] = clampColor(world.sunColor[i]);
+            lightAmbient[i] = world.sunAmbient[i];
         }
-    } else if (world.sunMode == 1) {
+    } else if (world.sunMode == 1) { // 只清直射，光 0 的环境光留游戏自己的
         std::fill(std::begin(values.lightColor), std::end(values.lightColor), 0.0f);
     }
-    for (std::size_t i = 0; i < 3; ++i) values.ambientColor[i] = clampColor(ambient[i] + (world.sunMode == 2 ? world.sunAmbient[i] : 0.0f));
+    for (std::size_t i = 0; i < 3; ++i) values.ambientColor[i] = clampColor(renderAmbient[i] + lightAmbient[i]);
     return values;
 }
 

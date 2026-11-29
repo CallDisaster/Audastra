@@ -98,6 +98,7 @@ void WorldModule::ReloadWarVKLightingInputs() {
     if (auto built = MapData::WarVKInitCommands(settings); built.Succeeded()) commands = std::move(*built.value);
     else LogWorldLoadWarnings("WarVK 光照预览", built.diagnostics);
     // 2a 只套用地图自管设置写出的命令；地图脚本自己发的 warvk 命令尚未扫描。
+    commands.insert(commands.end(), warvkExtraCommands_.begin(), warvkExtraCommands_.end());
     warvkLightingInputs_ = Render::ApplyWarVKLightingCommands(commands);
     if (!warvkLightingInputs_.notes.empty()) LogWorldLoadWarnings("WarVK 光照预览", warvkLightingInputs_.notes);
 }
@@ -139,6 +140,12 @@ void WorldModule::ApplyWarVKLighting() {
 void WorldModule::SetWarVKSunShadows(bool enabled, std::uint32_t debugMode) {
     warvkSunShadows_ = enabled;
     warvkShadowDebug_ = std::min<std::uint32_t>(debugMode, 3u);
+    ApplyWarVKLighting();
+}
+
+void WorldModule::SetWarVKExtraCommands(std::vector<std::string> commands) {
+    warvkExtraCommands_ = std::move(commands);
+    ReloadWarVKLightingInputs();
     ApplyWarVKLighting();
 }
 

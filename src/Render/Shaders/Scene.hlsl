@@ -426,7 +426,9 @@ float4 PSModel(ModelOutput input) : SV_TARGET {
     // 显式材质预览：已饱和到0的层关闭此draw，旧opaque静态alpha规则不变。
     if (input.hasDynamicLayerAlpha != 0 && resolvedLayerAlpha == 0.0) discard;
     float alpha = texel.a * resolvedLayerAlpha * saturate(input.opacity);
-    if (layerFilter == 1 && alpha < 0.75) discard;
+    // Alpha 测试与 1.27a 相同（D3DRS_ALPHAREF，比较 GREATEREQUAL）：透明层 192，混合层 4。
+    if (layerFilter == 1 && alpha < 192.0 / 255.0) discard;
+    if (layerFilter == 2 && alpha < 4.0 / 255.0) discard;
     // 不透明与透明测试写入不透明 alpha；混合模式的目标 alpha 由混合状态保持。
     if (layerFilter <= 1) alpha = 1.0;
     float3 color = texel.rgb * input.color;

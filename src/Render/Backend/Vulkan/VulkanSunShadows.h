@@ -11,6 +11,10 @@
 
 namespace War3Map::Render {
 
+// 1.27a 模型层的 Alpha 测试（D3DRS_ALPHAREF，GREATEREQUAL）：透明层 192，混合层 4；开着 Alpha 测试的层都投影。
+constexpr float kTransparentAlphaRef = 192.0f / 255.0f;
+constexpr float kBlendAlphaRef = 4.0f / 255.0f;
+
 // 一级投射物的绘制：命令缓冲、本级级联与阴影图边长；draws 累计本级发出的 draw 次数。
 struct VulkanScene::ShadowCasterPass {
     VkCommandBuffer commands = VK_NULL_HANDLE;

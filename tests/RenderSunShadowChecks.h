@@ -171,6 +171,18 @@ void TestSunShadows(const RendererOwner& renderer) {
     const auto debug = apply(visibility).first;
     Require(within(PixelAt(debug, view, 380, 0), {0, 0, 0}, 25) && within(PixelAt(debug, view, -600, 0), {255, 255, 255}, 25),
         "visibility debug view differs");
+    // 1.27a 给混合层（过滤 2）开着 Alpha 测试 4/255，所以它投影；层 alpha 低于 4/255 时整层被丢弃，不投影；加色层（过滤 3）不投影。
+    const auto castsWith = [&](std::uint32_t filter, float alpha) {
+        const War3RenderModelLayerV2 other{0, filter, 1, alpha};
+        auto changed = scene;
+        changed.layers = &other;
+        Require(api->submitModelScene(renderer.handle, &changed) == 0, "sun shadow filter scene rejected");
+        return within(PixelAt(apply(visibility).first, view, 380, 0), {0, 0, 0}, 25);
+    };
+    Require(castsWith(2, 1.0f), "blend layer did not cast");
+    Require(!castsWith(2, 0.01f), "blend layer below 4/255 cast");
+    Require(!castsWith(3, 1.0f), "additive layer cast");
+    Require(api->submitModelScene(renderer.handle, &scene) == 0, "sun shadow caster scene restore rejected");
     // 关：像素回到不画阴影，状态不再标画了。
     War3RenderSunShadowsV2 disabled{sizeof(disabled)};
     const auto [restored, after] = apply(disabled);
@@ -178,5 +190,5 @@ void TestSunShadows(const RendererOwner& renderer) {
     const War3RenderModelSceneV2 empty{sizeof(empty), 0, 0, 0, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
     Require(api->submitModelScene(renderer.handle, &empty) == 0, "sun shadow scene clear rejected");
     std::cout << "sun shadows: capability, invalid settings, offset shadow darkened by strength, lit ground and caster unchanged, "
-        "zero strength exact, visibility debug, disable restores passed\n";
+        "zero strength exact, visibility debug, blend casts and additive does not, disable restores passed\n";
 }

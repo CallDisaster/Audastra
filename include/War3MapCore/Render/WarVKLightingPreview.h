@@ -50,8 +50,11 @@ struct WarVKLightingInputs {
 // - 太阳替换光 0（sunMode 2）：光向 = −sunDirection，直射光 = sunColor；
 // - 太阳关闭（sunMode 1）：没有直射光，只剩环境光；
 // - 太阳方向或颜色无效（sunMode 0，游戏用自己的光 0）：光向与直射光取地图这一时刻的单位昼夜光。
-// 环境光 = D3DRS_AMBIENT + sunAmbient。环境光覆盖开着时 D3DRS_AMBIENT 取覆盖色按 8 位量化后的值，否则取地图这一时刻
-// 单位昼夜光的环境光（游戏里地形是否同样取它尚未核对）。mapUnitLight 为空时用默认中性光。颜色夹到插件接受的 0..16。
+// 环境光 = D3DRS_AMBIENT + 光 0 的环境光（与 1.27a 固定管线相同）：
+// - D3DRS_AMBIENT：1.27a 自己从不设，为 0；环境光覆盖开着时 WarVK 换成覆盖色，取其 8 位量化后的值；
+// - 光 0 的环境光：sunMode 2 时是 sunAmbient（地表与模型相同）；否则是游戏自己的光 0，即地图这一时刻的昼夜环境光。
+//   游戏里地表用地形昼夜光、模型用单位昼夜光，但插件的地表格式 2 与模型共用一组光照，这里两者都取单位昼夜光。
+// mapUnitLight 为空时用默认中性光。颜色夹到插件接受的 0..16。
 [[nodiscard]] War3RenderEnvironmentV2 WarVKPreviewEnvironment(const war3_lighting::WorldLighting& world,
     const SceneLight* mapUnitLight, const War3RenderEnvironmentV2& base);
 

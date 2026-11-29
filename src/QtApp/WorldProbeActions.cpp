@@ -65,7 +65,7 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
     const std::filesystem::path& captureOutput, bool frameOnly, bool modelListOnly, const QString& focusHostKey,
     std::optional<std::uint32_t> sequenceIndex, std::optional<std::uint64_t> elapsedMs, std::optional<std::uint64_t> globalMs,
     std::optional<std::array<double, 4>> cameraTarget, std::optional<float> warvkLightingHours,
-    std::optional<std::int32_t> warvkShadows) {
+    std::optional<std::int32_t> warvkShadows, std::optional<std::string> warvkCommand) {
     log << QStringLiteral("world-probe-actual-qt-platform=%1").arg(QApplication::platformName());
     if (frameOnly && (passive || captureOutput.empty() || seconds != 0)) {
         log << QStringLiteral("world-probe-frame-only=refused-conflicting-or-missing-output");
@@ -105,6 +105,7 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
         worldModule_->SetWarVKLighting(true, false);
         worldModule_->SetWarVKLightingHours(*warvkLightingHours);
         if (warvkShadows) worldModule_->SetWarVKSunShadows(*warvkShadows >= 0, static_cast<std::uint32_t>(std::max(*warvkShadows, 0)));
+        if (warvkCommand) worldModule_->SetWarVKExtraCommands({*warvkCommand});
     }
     ActivateModule("world");
     auto* page = worldModule_->Widget();
