@@ -7,6 +7,7 @@
 #include "War3MapCore/RenderPluginMaterialAlpha.h"
 #include "War3MapCore/RenderPluginMaterialState.h"
 #include "War3MapCore/RenderPluginParticleMaterial.h"
+#include "War3MapCore/RenderPluginViewportLighting.h"
 #include "War3RenderCore/PoseTypes.h"
 #include "War3RenderCore/MaterialChannels.h"
 
@@ -125,6 +126,8 @@ struct AnimationView {
     War3RenderCameraV2 camera{};
     std::uint32_t physicalWidth = 0, physicalHeight = 0;
     float conservativeMargin = 64.0f; // 世界单位；扩张六个视锥平面，边缘实例保守放行。
+    // 渲染器实际接受的投影（setCameraProjection）；DEFAULT 为旧的竖直 45°、按绘制尺寸宽高比、近 1 远 1e6。
+    War3RenderCameraProjectionV2 projection{sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0};
 };
 struct AnimationAdvance {
     std::uint64_t deltaMs = 0; // 显式时间；单次至多 1000 ms，落后时间不偷偷补成巨步

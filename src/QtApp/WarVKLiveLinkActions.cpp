@@ -16,6 +16,7 @@ using War3Map::QtApp::WarVKLiveLinkController;
 
 void MainWindow::StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedObjects) {
     warvkLiveLink_.reset();
+    SyncWarVKClipPlanes();
     // 只发这张地图的设置：编辑器里换了地图后，旧游戏不再收到别的地图的设置。
     const auto source = project_->sourceArchivePath_;
     auto settings = [this, source]() -> War3Map::Result<War3Map::Services::WarVKLiveLinkMapState> {
@@ -71,7 +72,9 @@ void MainWindow::StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedOb
     connect(link, &WarVKLiveLinkController::StatusChanged, this, [this, link](const QString& text) {
         statusLiveLink_->setText(text);
         statusLiveLink_->setToolTip(link->EndReason());
+        SyncWarVKClipPlanes();
     });
+    connect(link, &WarVKLiveLinkController::GameCameraChanged, this, [this] { SyncWarVKClipPlanes(); });
     statusLiveLink_->setText(link->StatusText());
     statusLiveLink_->setToolTip(QString());
     statusLiveLink_->show();
@@ -79,6 +82,16 @@ void MainWindow::StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedOb
 
 void MainWindow::EndWarVKLiveLink() {
     if (warvkLiveLink_) warvkLiveLink_->GameEnded();
+    SyncWarVKClipPlanes();
+}
+
+void MainWindow::SyncWarVKClipPlanes() {
+    auto* viewport = worldModule_ ? worldModule_->Viewport() : nullptr;
+    if (!viewport) return;
+    std::optional<std::array<double, 2>> planes;
+    if (warvkLiveLink_ && warvkLiveLink_->CurrentState() == WarVKLiveLinkController::State::Linked)
+        if (const auto& game = warvkLiveLink_->GameCamera()) planes = std::array<double, 2>{game->camera.nearZ, game->camera.farZ};
+    viewport->SetGameClipPlanes(planes);
 }
 
 void MainWindow::ReleaseLiveLinkPreparedFiles() {

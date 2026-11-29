@@ -289,6 +289,7 @@ void WorldViewport::DestroyRenderer() {
     modelLayerBridges_.clear(); modelLayerBridgeHandle_ = nullptr;
     editorPresentationTarget_.reset(); editorPresentationRevision_ = 0;
     editorVisibilityDirty_ = static_cast<bool>(instanceVisible_);
+    appliedProjection_ = {sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0}; // 新渲染器从旧投影开始
     if (renderer_) {
         api_->destroyRenderer(renderer_);
         renderer_ = nullptr;

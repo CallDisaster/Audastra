@@ -366,6 +366,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     if (liveLink) StartWarVKLiveLink(std::move(liveLink->pipeName), omittedObjects);
     else {
         warvkLiveLink_.reset();
+        SyncWarVKClipPlanes();
         statusLiveLink_->hide();
     }
     mapTestRunName_ = runName; mapTestCaptures_ = 0; mapTestGameShotRetryAt_ = 0;

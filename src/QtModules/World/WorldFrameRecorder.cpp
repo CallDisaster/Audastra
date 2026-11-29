@@ -229,14 +229,19 @@ QJsonObject InstanceTimingJson(const WorldInstanceTiming& t) {
         {"diagnostic_code", Text(t.diagnosticCode)}, {"completed", completed.isEmpty() ? QJsonValue{} : QJsonValue(completed)},
         {"commands", commands}};
 }
-QMatrix4x4 CameraProjection(const War3RenderCameraV2& c, const QSize& size) {
+QMatrix4x4 CameraProjection(const War3RenderCameraV2& c, const War3RenderCameraProjectionV2& lens, const QSize& size) {
     const QVector3D target(c.targetX, c.targetY, c.targetZ);
     const QVector3D eye = target + QVector3D(c.distance * std::cos(c.pitchRadians) * std::cos(c.yawRadians),
         c.distance * std::cos(c.pitchRadians) * std::sin(c.yawRadians), c.distance * std::sin(c.pitchRadians));
     QMatrix4x4 view; view.lookAt(eye, target, QVector3D(0, 0, 1));
-    QMatrix4x4 projection; projection.perspective(45.0f, static_cast<float>(size.width()) /
-        static_cast<float>(std::max(1, size.height())), 1.0f, 1000000.0f);
-    return projection * view; // XY 与后端 RH 45度透视一致；深度只做正面/裁剪资格判断。
+    // 与渲染器实际投影一致：DEFAULT 为竖直 45°、按绘制尺寸宽高比、近 1 远 1e6。
+    const bool custom = lens.mode == WAR3_RENDER_PROJECTION_PERSPECTIVE;
+    const float aspect = custom && lens.aspect > 0 ? lens.aspect
+        : static_cast<float>(size.width()) / static_cast<float>(std::max(1, size.height()));
+    QMatrix4x4 projection;
+    if (custom) projection.perspective(lens.verticalFovRadians * 180.0f / 3.14159265f, aspect, lens.nearZ, lens.farZ);
+    else projection.perspective(45.0f, aspect, 1.0f, 1000000.0f);
+    return projection * view; // XY 与后端 RH 透视一致；深度只做正面/裁剪资格判断。
 }
 bool Inside(const AnimationPickBounds& bounds, const QMatrix4x4& projection) {
     if (!bounds.available) return false;
@@ -469,7 +474,8 @@ void WorldFrameRecorder::ObserveAccepted() {
     const auto cameraHash = CameraHash(camera);
     const auto physical = frame->worldView ? QSize(static_cast<int>(frame->worldView->physicalWidth),
         static_cast<int>(frame->worldView->physicalHeight)) : state_->viewport->MeasurementPhysicalSize();
-    const auto projection = CameraProjection(camera, physical);
+    const auto lens = frame->worldView ? frame->worldView->projection : state_->viewport->AppliedProjection();
+    const auto projection = CameraProjection(camera, lens, physical);
     auto usablePose = [&](std::size_t i) {
         if (i >= frame->poses.size() || i >= frame->pickBounds.size()) return false;
         const auto& pose = frame->poses[i];

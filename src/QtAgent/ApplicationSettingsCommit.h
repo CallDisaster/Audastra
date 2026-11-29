@@ -43,6 +43,8 @@ struct ApplicationServicePreferences {
     std::optional<QString> renderAdapter, renderAdapterName;
     // 世界视口的渲染后端：d3d11 或 vulkan。
     std::optional<QString> renderBackend;
+    // 世界视口是否按游戏投影显示。
+    std::optional<bool> worldGameProjection;
     std::optional<QString> externalDependenciesDirectory;
 };
 

@@ -902,6 +902,10 @@ void WorldModule::ApplyEffectQualityFromSettings() {
     RefreshEffectBudgetStatus();
 }
 
+void WorldModule::ApplyViewportProjectionFromSettings() {
+    if (viewport_) viewport_->SetGameProjection(QSettings{}.value(QStringLiteral("world/gameProjection"), false).toBool());
+}
+
 void WorldModule::RefreshEffectBudgetStatus() {
     if (!effectBudgetStatus_) return;
     if (!animation_ || !animation_->Ready()) { effectBudgetStatus_->hide(); return; }

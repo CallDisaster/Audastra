@@ -65,6 +65,29 @@ void PerspectiveAndPadding() {
     f.frame.worldView->physicalHeight=1000; f.frame.worldView->conservativeMargin=std::numeric_limits<float>::quiet_NaN();
     Require(!CheckAnimationView(*f.frame.worldView).Succeeded(),"nonfinite padding accepted");
 }
+// 渲染器接受的自定义投影：视场、固定宽高比与近裁剪面都进视锥；绘制尺寸不再决定宽高比。
+void CustomProjection() {
+    Fixture f(4);
+    // 竖直视场 0.5991（tan 半角 0.3088），宽高比 16:9；深度 100 处半高 30.88、半宽 54.9。
+    f.frame.worldView->projection={sizeof(War3RenderCameraProjectionV2),WAR3_RENDER_PROJECTION_PERSPECTIVE,0.5991f,16.0f/9.0f,16,5000};
+    f.Position(0,0,0,40); f.Position(1,0,50,0); f.Position(2,90,0,0); f.Position(3,0,0,25);
+    f.Prepare();
+    Require(f.frame.requestVisibility==std::vector<std::uint8_t>({0,1,0,1}),"custom field of view, aspect or near plane not used");
+    f.frame.worldView->physicalWidth=4000; f.Prepare();
+    Require(f.frame.requestVisibility==std::vector<std::uint8_t>({0,1,0,1}),"fixed projection aspect followed the physical size");
+    f.frame.worldView->projection.aspect=0; f.Prepare();
+    Require(f.frame.requestVisibility[1]==1,"aspect 0 did not fall back to the physical size");
+    f.frame.worldView->physicalWidth=1000; f.Prepare();
+    Require(f.frame.requestVisibility[1]==0,"aspect 0 ignored the physical size");
+    f.frame.worldView->projection.farZ=50; f.Position(1,0,0,0); f.Prepare();
+    Require(f.frame.requestVisibility[1]==0,"custom far plane not used");
+    auto invalid=*f.frame.worldView;
+    invalid.projection.aspect=0.05f; Require(!CheckAnimationView(invalid).Succeeded(),"projection aspect outside range accepted");
+    invalid.projection.aspect=0; invalid.projection.nearZ=invalid.projection.farZ;
+    Require(!CheckAnimationView(invalid).Succeeded(),"projection near >= far accepted");
+    invalid.projection.nearZ=16; invalid.projection.mode=7; Require(!CheckAnimationView(invalid).Succeeded(),"unknown projection mode accepted");
+    invalid.projection.mode=WAR3_RENDER_PROJECTION_DEFAULT; Require(CheckAnimationView(invalid).Succeeded(),"default projection rejected");
+}
 void BoundsAndUnknowns() {
     Fixture f(1); f.Position(0,0,150,0);
     f.assets[0].visibilityBounds.available=false; f.Prepare();
@@ -150,8 +173,8 @@ void CachedTreeAndCancelledEdits() {
 }
 } // namespace
 int main() try {
-    PerspectiveAndPadding(); BoundsAndUnknowns(); DeclaredSequenceExtent(); ParticleEnvelope(); CachedTreeAndCancelledEdits();
-    std::cout << "PASS animation visibility: perspective/aspect/padding, declared/dynamic/unknown bounds, particle envelope, BVH/refit/cancellation/budget\n";
+    PerspectiveAndPadding(); CustomProjection(); BoundsAndUnknowns(); DeclaredSequenceExtent(); ParticleEnvelope(); CachedTreeAndCancelledEdits();
+    std::cout << "PASS animation visibility: perspective/aspect/padding, custom projection, declared/dynamic/unknown bounds, particle envelope, BVH/refit/cancellation/budget\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n'; return 1;

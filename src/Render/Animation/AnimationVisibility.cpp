@@ -248,16 +248,20 @@ Frustum MakeFrustum(const AnimationView& view) {
     const auto length=Length(forward); for (auto& component:forward) component/=length;
     auto right=Cross(forward,{0,0,1}); const auto rightLength=Length(right); for (auto& component:right) component/=rightLength;
     const auto up=Cross(right,forward);
-    // 与 XMMatrixPerspectiveFovRH(XM_PIDIV4,width/height,1,1000000) 一致。
-    const double vertical=std::tan(double(std::numbers::pi_v<float>/8));
-    const double horizontal=vertical*double(float(view.physicalWidth)/float(view.physicalHeight));
+    // 与 XMMatrixPerspectiveFovRH(fov,aspect,near,far) 一致；DEFAULT 为 (π/4, 绘制宽/高, 1, 1e6)。
+    const auto& projection=view.projection;
+    const bool custom=projection.mode==WAR3_RENDER_PROJECTION_PERSPECTIVE;
+    const float fov=custom ? projection.verticalFovRadians : std::numbers::pi_v<float>/4;
+    const float aspect=custom && projection.aspect>0 ? projection.aspect : float(view.physicalWidth)/float(view.physicalHeight);
+    const double vertical=std::tan(double(fov)/2);
+    const double horizontal=vertical*double(aspect);
+    const float nearDepth=custom ? projection.nearZ : 1.0f,farDepth=custom ? projection.farZ : 1000000.0f;
     Frustum result; result.margin=view.conservativeMargin;
-    result.planes[0]={forward,-Dot(forward,eye)-1};
+    result.planes[0]={forward,-Dot(forward,eye)-double(nearDepth)};
     Point back=forward; for (auto& component:back) component=-component;
-    // 深度矩阵的 float 舍入使实际远裁剪距离大于名义1e6；按 renderer 的 range/offset
+    // 深度矩阵的 float 舍入使实际远裁剪距离大于名义 far；按 renderer 的 range/offset
     // 推导有效平面并向外取，避免剔除仍通过真实 clip 测试的极远实例。
-    constexpr float nearDepth=1.0f,farDepth=1000000.0f;
-    constexpr float range=farDepth/(nearDepth-farDepth),depthOffset=nearDepth*range;
+    const float range=farDepth/(nearDepth-farDepth),depthOffset=nearDepth*range;
     const double conservativeFar=std::max(double(farDepth),double(depthOffset)/(double(range)+1));
     result.planes[1]={back,-Dot(back,eye)+conservativeFar};
     for (unsigned side=0;side<4;++side) {
@@ -300,6 +304,14 @@ Status CheckAnimationView(const AnimationView& view) {
         !std::all_of(std::begin(values),std::end(values),[](float value) { return std::isfinite(value) && std::abs(value)<=1e7f; }) ||
         std::abs(std::cos(double(camera.pitchRadians)))<1e-5)
         return AnimationFailure("ANIMATION_VIEW_INVALID","视锥相机、物理绘制尺寸或保守余量无效。");
+    // 投影与插件 setCameraProjection 的接受范围一致。
+    const auto& p=view.projection;
+    const bool defaultProjection=p.mode==WAR3_RENDER_PROJECTION_DEFAULT;
+    if (p.structSize!=sizeof(p) || (!defaultProjection && (p.mode!=WAR3_RENDER_PROJECTION_PERSPECTIVE
+        || !std::isfinite(p.verticalFovRadians) || !std::isfinite(p.aspect) || !std::isfinite(p.nearZ) || !std::isfinite(p.farZ)
+        || !(p.verticalFovRadians>0 && p.verticalFovRadians<3.14159265f) || !(p.aspect==0 || (p.aspect>=0.1f && p.aspect<=10.0f))
+        || !(p.nearZ>0 && p.nearZ<p.farZ && p.farZ<=1.0e7f))))
+        return AnimationFailure("ANIMATION_VIEW_INVALID","视锥投影的视场、宽高比或近远裁剪面无效。");
     const auto world=AnimationWorldCamera(camera);
     const Point direction{double(camera.targetX)-world.eye[0],double(camera.targetY)-world.eye[1],double(camera.targetZ)-world.eye[2]};
     if (!(Length(direction)>1e-6) || !(Length(Cross(direction,{0,0,1}))>1e-6))

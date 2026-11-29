@@ -1,6 +1,7 @@
 #include "WorldEffectsSettingsPage.h"
 #include "War3MapCore/Render/RenderAdapters.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -59,6 +60,11 @@ WorldEffectsSettingsPage::WorldEffectsSettingsPage(QWidget* parent) : QWidget(pa
     const int backend = backend_->findData(settings.value(QStringLiteral("world/renderBackend")).toString().toLower());
     backend_->setCurrentIndex(backend >= 0 ? backend : 0);
     form->addRow(tr("渲染后端"), backend_);
+    gameProjection_ = new QCheckBox(tr("按游戏投影"), group);
+    gameProjection_->setObjectName(QStringLiteral("worldGameProjection"));
+    gameProjection_->setToolTip(tr("镜头拉得比游戏远时，远裁剪面随之延长，会看到游戏里看不到的远处。"));
+    gameProjection_->setChecked(settings.value(QStringLiteral("world/gameProjection"), false).toBool());
+    form->addRow(gameProjection_);
     layout->addWidget(group);
     layout->addStretch(1);
 }
@@ -67,5 +73,6 @@ QString WorldEffectsSettingsPage::QualityName() const { return quality_->current
 QString WorldEffectsSettingsPage::RenderAdapterKey() const { return adapter_->currentData().toString(); }
 QString WorldEffectsSettingsPage::RenderAdapterName() const { return adapter_->currentData(Qt::UserRole + 1).toString(); }
 QString WorldEffectsSettingsPage::RenderBackendKey() const { return backend_->currentData().toString(); }
+bool WorldEffectsSettingsPage::GameProjection() const { return gameProjection_->isChecked(); }
 
 } // namespace War3Map::QtApp

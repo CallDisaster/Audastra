@@ -57,6 +57,8 @@ signals:
     void StatusChanged(const QString& text);
     // 命令被拒、设置读不出等，按警告记入问题列表。
     void Problem(const QString& code, const QString& message);
+    // 收到游戏回传的镜头（GameCamera 已更新）。
+    void GameCameraChanged();
 
 private:
     WarVKLiveLinkController(SettingsSource settings, CameraSource camera, std::size_t omittedObjects);

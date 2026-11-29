@@ -113,6 +113,7 @@ private slots:
     void worldEffectsCommitAndRollback();
     void renderAdapterCommitAndValidation();
     void renderBackendCommitAndValidation();
+    void worldGameProjectionCommit();
     void mapTestDisplayCommitAndValidation();
 };
 
@@ -871,6 +872,27 @@ void ApplicationSettingsCommitTests::renderBackendCommitAndValidation() {
         QVERIFY(!ApplicationSettingsCommit::Commit(preferences, store, Candidate(), Preferences(), &error, {}, services));
         QCOMPARE(preferences.value(QStringLiteral("world/renderBackend")).toString(), QStringLiteral("d3d11"));
     }
+}
+
+// 世界视口按游戏投影：布尔值照写，不提供时不改已存值。
+void ApplicationSettingsCommitTests::worldGameProjectionCommit() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto ini = directory.filePath(QStringLiteral("projection.ini"));
+    QSettings preferences(ini, QSettings::IniFormat);
+    preferences.setFallbacksEnabled(false);
+    AgentSettingsStore store(directory.filePath(QStringLiteral("ai.json")));
+    QVERIFY(Write(store.FilePath(), originalJson));
+    ApplicationServicePreferences services;
+    QString error;
+    for (const bool enabled : {true, false, true}) {
+        services.worldGameProjection = enabled;
+        QVERIFY2(ApplicationSettingsCommit::Commit(preferences, store, Candidate(), Preferences(), &error, {}, services), qPrintable(error));
+        QCOMPARE(preferences.value(QStringLiteral("world/gameProjection")).toBool(), enabled);
+    }
+    services.worldGameProjection.reset();
+    QVERIFY2(ApplicationSettingsCommit::Commit(preferences, store, Candidate(), Preferences(), &error, {}, services), qPrintable(error));
+    QCOMPARE(preferences.value(QStringLiteral("world/gameProjection")).toBool(), true);
 }
 
 // 地图测试的显示设置：只认稳定名称，认不出的值不写入。

@@ -865,6 +865,7 @@ void MainWindow::ShowApplicationSettings() {
         services.renderAdapter = worldEffectsPage->RenderAdapterKey();
         services.renderAdapterName = worldEffectsPage->RenderAdapterName();
         services.renderBackend = worldEffectsPage->RenderBackendKey();
+        services.worldGameProjection = worldEffectsPage->GameProjection();
         if (feedbackSection) {
             if (!feedbackSection->Validate(error)) return false;
             const auto feedback = feedbackSection->Preferences();
@@ -886,7 +887,7 @@ void MainWindow::ShowApplicationSettings() {
     if (dialog.exec() != QDialog::Accepted) return;
     triggersModule_->LuaScripts()->RefreshHLuaToolbar();
     ApplyRecoveryPreferences(War3Map::Agent::LoadRecoveryPreferences(QSettings{}));
-    if (worldModule_) worldModule_->ApplyEffectQualityFromSettings();
+    if (worldModule_) { worldModule_->ApplyEffectQualityFromSettings(); worldModule_->ApplyViewportProjectionFromSettings(); }
     QString productError;
     if (feedbackSection && !feedbackClient_->ApplyCommittedPreferences(feedbackSection->Preferences(), &productError))
         AddDiagnostic(tr("错误"), tr("反馈"), QStringLiteral("FEEDBACK_PREFERENCES_APPLY"), productError);

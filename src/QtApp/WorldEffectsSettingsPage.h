@@ -3,6 +3,7 @@
 #include <QWidget>
 #include <QString>
 
+class QCheckBox;
 class QComboBox;
 
 namespace War3Map::QtApp {
@@ -17,10 +18,13 @@ public:
     [[nodiscard]] QString RenderAdapterName() const;
     // 渲染后端：d3d11 或 vulkan。
     [[nodiscard]] QString RenderBackendKey() const;
+    // 世界视口按游戏投影显示（world/gameProjection）。
+    [[nodiscard]] bool GameProjection() const;
 private:
     QComboBox* quality_ = nullptr;
     QComboBox* adapter_ = nullptr;
     QComboBox* backend_ = nullptr;
+    QCheckBox* gameProjection_ = nullptr;
 };
 
 } // namespace War3Map::QtApp

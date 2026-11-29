@@ -232,6 +232,7 @@ bool ApplicationSettingsCommit::Commit(QSettings& preferences, const AgentSettin
     if (services.renderAdapter) keys.push_back({QStringLiteral("world/renderAdapter"), {}, *services.renderAdapter});
     if (services.renderAdapterName) keys.push_back({QStringLiteral("world/renderAdapterName"), {}, *services.renderAdapterName});
     if (services.renderBackend) keys.push_back({QStringLiteral("world/renderBackend"), {}, *services.renderBackend});
+    if (services.worldGameProjection) keys.push_back({QStringLiteral("world/gameProjection"), {}, *services.worldGameProjection});
     for (auto& key : keys) {
         key.before = ReadKey(preferences, key.key);
         key.changed = key.before.exists ? !Same(key.before, {true, key.written}) : !key.written.toString().isEmpty();

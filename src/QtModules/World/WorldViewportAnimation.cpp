@@ -49,6 +49,7 @@ Render::AnimationView WorldViewport::AnimationViewSnapshot() const {
     Render::AnimationView view; view.camera=camera_;
     view.physicalWidth=static_cast<std::uint32_t>(size.width());
     view.physicalHeight=static_cast<std::uint32_t>(size.height());
+    view.projection=appliedProjection_;
     return view;
 }
 bool WorldViewport::HasAnimationSupport() const noexcept { return Render::AnimationRenderer::Supported(api_); }

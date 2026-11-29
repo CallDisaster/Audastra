@@ -152,6 +152,8 @@ public:
     [[nodiscard]] Result<QJsonObject> ModelBugPlaceholderCaptureSnapshot(const Render::CapturedFrameRgba& capture) const;
     [[nodiscard]] Result<QJsonObject> ModelPremCaptureSnapshot(const Render::CapturedFrameRgba& capture) const;
     void ApplyEffectQualityFromSettings();
+    // 视口投影跟随设置 world/gameProjection。
+    void ApplyViewportProjectionFromSettings();
     void Refresh();
 
 signals:

@@ -37,6 +37,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <numbers>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -76,6 +77,9 @@ struct BackendState {
     bool gridCapabilityLostDuringCapture = false, advanceGridFrame = false;
     War3RenderTerrainGridCaptureFactsV2 gridAccepted{sizeof(War3RenderTerrainGridCaptureFactsV2), 1};
     War3RenderViewInfoV2 gridCapturedView{sizeof(War3RenderViewInfoV2)}, gridExpected{sizeof(War3RenderViewInfoV2)};
+    std::uint32_t viewportCaps = 0;
+    bool rejectProjection = false;
+    std::vector<War3RenderCameraProjectionV2> projections;
 };
 BackendState* active = nullptr;
 
@@ -160,6 +164,16 @@ std::int32_t WAR3_RENDER_CALL Camera(War3RendererHandle handle, const War3Render
     auto& state = *static_cast<BackendState*>(handle);
     if (state.rejectCamera) return 1;
     state.camera = *camera; ++state.viewEpoch;
+    return 0;
+}
+std::int32_t WAR3_RENDER_CALL ViewportCaps(War3RendererHandle handle, std::uint32_t* flags) {
+    *flags = static_cast<BackendState*>(handle)->viewportCaps;
+    return 0;
+}
+std::int32_t WAR3_RENDER_CALL Projection(War3RendererHandle handle, const War3RenderCameraProjectionV2* projection) {
+    auto& state = *static_cast<BackendState*>(handle);
+    if (state.rejectProjection) return 1;
+    state.projections.push_back(*projection); ++state.viewEpoch;
     return 0;
 }
 std::int32_t WAR3_RENDER_CALL ModelScene(War3RendererHandle handle, const War3RenderModelSceneV2* scene) {
@@ -383,6 +397,7 @@ private slots:
     void CaptureViewPendingKeepsStaleResultWithoutProgramFailure_data();
     void CaptureViewPendingKeepsStaleResultWithoutProgramFailure();
     void CameraAndCompletedFrameStayBound();
+    void GameProjectionFollowsSettingDistanceAndLink();
     void ViewportServiceFreezesCompletedFrameAndRejectsReplacedContext();
     void CaptureRejectsUnsupportedStaleAndBudget();
     void GridCaptureBindsActualCountsAndRejectsStaleFacts();
@@ -783,6 +798,61 @@ void WorldViewportTests::CameraAndCompletedFrameStayBound() {
     QVERIFY(!rejected.Succeeded());
     QCOMPARE(rejected.diagnostics.front().code, std::string("WORLD_CAMERA_REJECTED"));
     QCOMPARE(viewport.Camera().targetX, 72.0f);
+}
+
+// 按游戏投影：开关、镜头距离、联动近远面与 Home 都按约定发投影；插件拒绝或不支持时动画视锥保持旧投影。
+void WorldViewportTests::GameProjectionFollowsSettingDistanceAndLink() {
+    BackendState state; active = &state; state.viewportCaps = WAR3_RENDER_VIEWPORT_CAP_PROJECTION;
+    auto api = backend; api.getViewportLightingCapabilities = ViewportCaps; api.setCameraProjection = Projection;
+    WorldViewport viewport(nullptr, &api);
+    viewport.resize(320, 240);
+    QVERIFY(Bind(viewport, 17));
+    viewport.show(); QApplication::processEvents();
+    QVERIFY(state.projections.empty());
+    QCOMPARE(viewport.AnimationViewSnapshot().projection.mode, WAR3_RENDER_PROJECTION_DEFAULT);
+    auto camera = viewport.Camera(); camera.distance = 1000;
+    QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
+    QVERIFY(state.projections.empty());
+    viewport.SetGameProjection(true);
+    QCOMPARE(state.projections.size(), std::size_t{1});
+    const auto game = state.projections.back();
+    QCOMPARE(game.structSize, std::uint32_t{sizeof(War3RenderCameraProjectionV2)});
+    QCOMPARE(game.mode, WAR3_RENDER_PROJECTION_PERSPECTIVE);
+    QCOMPARE(game.verticalFovRadians, static_cast<float>(0.4902613 * 70 * std::numbers::pi / 180));
+    QCOMPARE(game.aspect, 16.0f / 9.0f);
+    QCOMPARE(game.nearZ, 100.0f);
+    QCOMPARE(game.farZ, 5000.0f);
+    const auto snapshot = viewport.AnimationViewSnapshot();
+    QVERIFY(std::memcmp(&snapshot.projection, &game, sizeof(game)) == 0);
+    QCOMPARE(state.camera.distance, 1000.0f);
+    camera.distance = 4000; QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
+    QCOMPARE(state.projections.back().farZ, 8000.0f); // 拉远后远裁剪面跟随
+    const auto sent = state.projections.size();
+    camera.targetX += 16; QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
+    QCOMPARE(state.projections.size(), sent); // 投影没变不重发
+    viewport.SetGameClipPlanes(std::array<double, 2>{4, 10000});
+    QCOMPARE(state.projections.back().nearZ, 4.0f);
+    QCOMPARE(state.projections.back().farZ, 10000.0f);
+    viewport.SetGameClipPlanes(std::array<double, 2>{0, 10000}); // 无效：按没有联动处理
+    QCOMPARE(state.projections.back().nearZ, 100.0f);
+    QCOMPARE(state.projections.back().farZ, 8000.0f);
+    viewport.SetGameClipPlanes(std::array<double, 2>{4, std::numeric_limits<double>::quiet_NaN()});
+    QCOMPARE(state.projections.size(), sent + 2);
+    viewport.ResetCamera();
+    QCOMPARE(viewport.Camera().distance, 1650.0f);
+    QCOMPARE(state.projections.back().farZ, 5000.0f);
+    viewport.SetGameProjection(false);
+    QCOMPARE(state.projections.back().mode, WAR3_RENDER_PROJECTION_DEFAULT);
+    QCOMPARE(viewport.AnimationViewSnapshot().projection.mode, WAR3_RENDER_PROJECTION_DEFAULT);
+    state.rejectProjection = true;
+    viewport.SetGameProjection(true);
+    QCOMPARE(viewport.AppliedProjection().mode, WAR3_RENDER_PROJECTION_DEFAULT); // 被拒绝：保持旧投影
+    QCOMPARE(viewport.AnimationViewSnapshot().projection.mode, WAR3_RENDER_PROJECTION_DEFAULT);
+    state.rejectProjection = false; state.viewportCaps = 0;
+    const auto beforeUnsupported = state.projections.size();
+    QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
+    QCOMPARE(state.projections.size(), beforeUnsupported); // 插件不支持：不调用
+    QCOMPARE(viewport.AppliedProjection().mode, WAR3_RENDER_PROJECTION_DEFAULT);
 }
 
 void WorldViewportTests::ViewportServiceFreezesCompletedFrameAndRejectsReplacedContext() {

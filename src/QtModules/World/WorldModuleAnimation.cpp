@@ -576,6 +576,7 @@ void WorldModule::SetupAnimationControls() {
     auto diagnostics = std::make_shared<WorldAnimationDiagnostics>();
     animation_=new WorldAnimationPlayer(*viewport_,this);
     ApplyEffectQualityFromSettings();
+    ApplyViewportProjectionFromSettings();
     if (modelStatus_ && !modelStatus_->property("diagnosticViewer").toBool()) {
         modelStatus_->installEventFilter(new DiagnosticViewer(modelStatus_, [this] { OpenModelDiagnostics(); }));
         modelStatus_->setProperty("diagnosticViewer", true); modelStatus_->setCursor(Qt::PointingHandCursor);

@@ -194,7 +194,8 @@ bool SameView(const Render::AnimationView& first, const Render::AnimationView& s
     const auto& a=first.camera; const auto& b=second.camera;
     return first.physicalWidth==second.physicalWidth && first.physicalHeight==second.physicalHeight
         && first.conservativeMargin==second.conservativeMargin && a.targetX==b.targetX && a.targetY==b.targetY
-        && a.targetZ==b.targetZ && a.distance==b.distance && a.yawRadians==b.yawRadians && a.pitchRadians==b.pitchRadians;
+        && a.targetZ==b.targetZ && a.distance==b.distance && a.yawRadians==b.yawRadians && a.pitchRadians==b.pitchRadians
+        && std::memcmp(&first.projection,&second.projection,sizeof(first.projection))==0;
 }
 bool NeedsView(const Render::AnimationFrame& frame, const Render::AnimationView& current) {
     return !frame.worldView || !SameView(*frame.worldView,current);

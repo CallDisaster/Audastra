@@ -12,6 +12,7 @@
 #include "War3MapCore/Render/RenderDeferredCapturePlugin.h"
 #include "War3MapCore/Render/ModelSceneLayerRenderer.h"
 #include "War3MapCore/RenderPluginFrameMetrics.h"
+#include "War3MapCore/RenderPluginViewportLighting.h"
 #include "War3MapCore/Services/WorldModelBugPlaceholderService.h"
 #include "RenderPluginFailure.h"
 #include "WorldRenderAdapter.h"
@@ -217,6 +218,15 @@ public:
     void SetTerrainBlockSelection(bool enabled);
     [[nodiscard]] bool TerrainBlockSelection() const noexcept { return terrainBlockSelection_; }
     void ResetCamera();
+    // “按游戏投影”（设置 world/gameProjection）：竖直视场 0.4902613 × 70°、宽高比固定 16:9；近/远裁剪面取联动游戏
+    // 回传的镜头（未联动为游戏默认 100 / 5000），远裁剪面不小于镜头距离的两倍。插件不支持时保持旧投影。
+    // 开着时 Home 镜头用游戏默认距离 1650。
+    void SetGameProjection(bool enabled);
+    [[nodiscard]] bool GameProjection() const noexcept { return gameProjection_; }
+    // 联动游戏回传镜头的 {近, 远} 裁剪面；空 = 没有联动，用游戏默认值。非有限或不满足 0 < 近 < 远 ≤ 1e7 时按空处理。
+    void SetGameClipPlanes(std::optional<std::array<double, 2>> nearFar);
+    // 当前渲染器实际接受的投影；从未设置、渲染器重建或插件不支持时为 DEFAULT。
+    [[nodiscard]] const War3RenderCameraProjectionV2& AppliedProjection() const noexcept { return appliedProjection_; }
     // Camera() 是当前请求状态；完成帧实际使用的相机只以 CaptureCompletedFrame 回执为准。
     [[nodiscard]] War3RenderCameraV2 Camera() const noexcept { return camera_; }
     [[nodiscard]] Result<War3RenderCameraV2> ReadCamera(std::uint64_t expectedRevision) const;
@@ -361,6 +371,9 @@ private:
     bool SubmitStaticVisibility(const Render::WorldModelScene* models, const War3RenderModelSceneV2& scene);
     bool UpdateStaticVisibility(bool transforms);
     bool SubmitEnvironment();
+    [[nodiscard]] War3RenderCameraProjectionV2 DesiredProjection() const;
+    [[nodiscard]] bool HasViewportProjection() const;
+    void SubmitProjection();
     void SubmitCamera();
     void ResizeRenderer();
     void SetStatus(QString text);
@@ -490,6 +503,9 @@ private:
     std::uint64_t revision_ = 0;
     War3RenderCameraV2 camera_{sizeof(War3RenderCameraV2), 0, 0, 0, 2048, -0.7853982f, 0.7853982f};
     War3RenderCameraV2 homeCamera_ = camera_;
+    bool gameProjection_ = false;
+    std::optional<std::array<double, 2>> gameClipPlanes_;
+    War3RenderCameraProjectionV2 appliedProjection_{sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0};
     QPointF mousePosition_;
     QPointF pressPosition_, hoverPosition_, sampledPosition_;
     Qt::MouseButton dragButton_ = Qt::NoButton;

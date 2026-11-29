@@ -269,6 +269,8 @@ private:
     // WarVK 联动（WarVKLiveLinkActions.cpp）：作者按的测试勾了联动时，游戏启动后连上游戏里的 WarVK。
     void StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedObjects);
     void EndWarVKLiveLink();
+    // 世界视口“按游戏投影”的近远面：联动连着且有游戏回传的镜头时用它，否则交还游戏默认值。
+    void SyncWarVKClipPlanes();
     [[nodiscard]] QJsonObject WarVKLiveLinkStatusJson() const;
     // 只准备的联动测试留着的副本目录：联动结束或下一次测试开始时按目录租约清理。
     void ReleaseLiveLinkPreparedFiles();

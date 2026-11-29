@@ -133,6 +133,7 @@ void WarVKLiveLinkController::Handle(const Services::WarVKLiveLinkEvent& event) 
         return;
     case Kind::CameraState:
         gameCamera_ = event.cameraState;
+        emit GameCameraChanged();
         return;
     case Kind::Disconnected:
         if (state_ == State::Ended) return;
