@@ -211,13 +211,13 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         if (!valid || (resolution != 0 && resolution != 2048 && resolution != 1024)) return 1;
         worldWarVKShadowResolution = resolution;
     }
-    // WarVK 光照命令：在地图自己的命令之后多套用一条（格式同地图设置写出的命令，如 warvk:v1;csm.setEnabled;b:0）；
-    // 与光照预览一起用，只在本进程，不写地图。
-    std::optional<std::string> worldWarVKCommand;
-    if (const auto at = arguments.indexOf(QStringLiteral("--probe-world-warvk-command")); at >= 0) {
-        if (arguments.count(QStringLiteral("--probe-world-warvk-command")) != 1 || !worldWarVKLightingHours
-            || at + 1 >= arguments.size() || arguments[at + 1].isEmpty()) return 1;
-        worldWarVKCommand = arguments[at + 1].toStdString();
+    // WarVK 光照命令：在地图自己的命令之后多套用几条（格式同地图设置写出的命令，如 warvk:v1;csm.setEnabled;b:0）；
+    // 可重复给出，按出现顺序套用。与光照预览一起用，只在本进程，不写地图。
+    std::vector<std::string> worldWarVKCommands;
+    for (qsizetype at = arguments.indexOf(QStringLiteral("--probe-world-warvk-command")); at >= 0;
+         at = arguments.indexOf(QStringLiteral("--probe-world-warvk-command"), at + 2)) {
+        if (!worldWarVKLightingHours || at + 1 >= arguments.size() || arguments[at + 1].isEmpty()) return 1;
+        worldWarVKCommands.push_back(arguments[at + 1].toStdString());
     }
     std::optional<std::uint64_t> worldSequence, worldElapsed, worldGlobal;
     const auto probeClockOption = [&](const QString& option, const char* environment,
@@ -396,7 +396,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             const bool probed = probeWindow.ProbeWorldInteraction(worldSeconds, log, passiveWorldProbe, worldTimeoutSeconds,
                 pathOption(u"--probe-world-output"), frameOnlyWorldProbe, modelListOnlyWorldProbe, worldFocusHostKey,
                 worldSequenceIndex, worldElapsed, worldGlobal, worldCamera, worldWarVKLightingHours, worldWarVKShadows,
-                worldWarVKCommand, worldWarVKShadowResolution);
+                std::move(worldWarVKCommands), worldWarVKShadowResolution);
             QTextStream out(stdout);
             out.setEncoding(QStringConverter::Utf8);
             for (const QString& line : log) out << line << '\n';

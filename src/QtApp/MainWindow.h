@@ -179,7 +179,7 @@ public:
         const QString& focusHostKey = {}, std::optional<std::uint32_t> sequenceIndex = {},
         std::optional<std::uint64_t> elapsedMs = {}, std::optional<std::uint64_t> globalMs = {},
         std::optional<std::array<double, 4>> cameraTarget = {}, std::optional<float> warvkLightingHours = {},
-        std::optional<std::int32_t> warvkShadows = {}, std::optional<std::string> warvkCommand = {},
+        std::optional<std::int32_t> warvkShadows = {}, std::vector<std::string> warvkCommands = {},
         std::optional<std::uint32_t> warvkShadowResolution = {});
     // 本进程打开 WarVK 光照预览（插件支持时含太阳阴影）并定在 hours（0..24），不写设置；测量长跑用。
     void PreviewWarVKLighting(float hours);

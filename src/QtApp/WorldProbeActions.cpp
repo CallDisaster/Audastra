@@ -65,7 +65,7 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
     const std::filesystem::path& captureOutput, bool frameOnly, bool modelListOnly, const QString& focusHostKey,
     std::optional<std::uint32_t> sequenceIndex, std::optional<std::uint64_t> elapsedMs, std::optional<std::uint64_t> globalMs,
     std::optional<std::array<double, 4>> cameraTarget, std::optional<float> warvkLightingHours,
-    std::optional<std::int32_t> warvkShadows, std::optional<std::string> warvkCommand,
+    std::optional<std::int32_t> warvkShadows, std::vector<std::string> warvkCommands,
     std::optional<std::uint32_t> warvkShadowResolution) {
     log << QStringLiteral("world-probe-actual-qt-platform=%1").arg(QApplication::platformName());
     if (frameOnly && (passive || captureOutput.empty() || seconds != 0)) {
@@ -109,7 +109,7 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
         worldModule_->SetWarVKSunShadowsEnabled(true, false);
         (void)worldModule_->SetWarVKShadowResolution(warvkShadowResolution.value_or(0u), false);
         if (warvkShadows) worldModule_->SetWarVKSunShadows(*warvkShadows >= 0, static_cast<std::uint32_t>(std::max(*warvkShadows, 0)));
-        if (warvkCommand) worldModule_->SetWarVKExtraCommands({*warvkCommand});
+        if (!warvkCommands.empty()) worldModule_->SetWarVKExtraCommands(std::move(warvkCommands));
     }
     ActivateModule("world");
     auto* page = worldModule_->Widget();
