@@ -9,6 +9,8 @@
 // 方向测试（立方阴影六个面）：灯在 (0, 0, 200)，每次一块 60×60 的小方片放在灯的一个方向上，影子必须落在方片背离灯的
 // 那一侧、对侧照常亮。方片都偏离轴线（横向偏移，影子随之偏两倍），面内任一方向镜像时影子会落到取样点另一侧。
 // ±X、±Y、下方用地面接收（镜头俯视）；镜头不能仰视，上方改用一面朝向镜头的竖墙接收（镜头低平看墙）。
+// 投影与世界页 WarVK 光照预览相同：视场 45°、近裁剪面 min(100, 镜头距离 / 16)（这里两种镜头都是 100）、远 1e6；
+// 近裁剪面 1 时低平远镜头下竖墙的深度太粗，墙上会有自遮挡细纹。
 // 设了 AUDASTRA_POINT_DIRECTION_SHOTS（目录）时把六张投影后的截图存成 point-<方向>.bmp，不投影的存成 point-<方向>-lit.bmp。
 
 War3RenderPointLightStatusV2 WaitPointLightStatus(const RendererOwner& renderer, std::uint64_t frame, std::uint64_t revision) {
@@ -227,6 +229,8 @@ void TestPointLights(const RendererOwner& renderer) {
             lights->lights[0].position[0] = 0; lights->lights[0].position[1] = 0; lights->lights[0].position[2] = 200;
         }
         const War3RenderCameraV2 low{sizeof(low), 0, 300, 700, 2500, -1.5707963f, 0.05f};
+        const War3RenderCameraProjectionV2 preview{sizeof(preview), WAR3_RENDER_PROJECTION_PERSPECTIVE, 0.78539816f, 0, 100, 1000000};
+        Require(api->setCameraProjection(renderer.handle, &preview) == 0, "direction projection rejected");
         for (const auto& direction : directions) {
             Require(api->setCamera(renderer.handle, direction.wall ? &low : &camera) == 0, "direction camera rejected");
             std::vector<War3RenderModelInstanceV2> placed{{0, {1,0,0,direction.caster[0], 0,1,0,direction.caster[1],
@@ -259,6 +263,8 @@ void TestPointLights(const RendererOwner& renderer) {
             }
         }
         Require(api->setCamera(renderer.handle, &camera) == 0, "camera restore rejected");
+        const War3RenderCameraProjectionV2 legacy{sizeof(legacy), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0};
+        Require(api->setCameraProjection(renderer.handle, &legacy) == 0, "projection restore rejected");
         apply(nullptr);
     }
     const War3RenderModelSceneV2 empty{sizeof(empty), 0, 0, 0, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};

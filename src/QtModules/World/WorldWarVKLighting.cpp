@@ -307,6 +307,14 @@ QJsonObject WorldModule::WarVKLightingSnapshot() const {
         points["status"] = status ? QJsonValue(PointLightStatusJson(*status)) : QJsonValue::Null;
     }
     snapshot["pointLights"] = points;
+    if (viewport_) {
+        // 插件实际用的投影：预览开着时近裁剪面随镜头距离（WorldViewport::DesiredProjection）。
+        const auto& projection = viewport_->AppliedProjection();
+        const bool custom = projection.mode == WAR3_RENDER_PROJECTION_PERSPECTIVE;
+        snapshot["projection"] = QJsonObject{{"mode", custom ? QStringLiteral("perspective") : QStringLiteral("default")},
+            {"nearZ", custom ? static_cast<double>(projection.nearZ) : 1.0},
+            {"farZ", custom ? static_cast<double>(projection.farZ) : 1000000.0}};
+    }
     return snapshot;
 }
 

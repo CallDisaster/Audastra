@@ -463,6 +463,7 @@ private slots:
     void CaptureViewPendingKeepsStaleResultWithoutProgramFailure();
     void CameraAndCompletedFrameStayBound();
     void GameProjectionFollowsSettingDistanceAndLink();
+    void WarVKPreviewNearPlaneFollowsDistance();
     void SunShadowsCarryGroundHintAndFollowCapability();
     void TerrainLightFollowsCapabilityAndSkipsRepeats();
     void ViewportServiceFreezesCompletedFrameAndRejectsReplacedContext();
@@ -921,6 +922,48 @@ void WorldViewportTests::GameProjectionFollowsSettingDistanceAndLink() {
     QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
     QCOMPARE(state.projections.size(), beforeUnsupported); // 插件不支持：不调用
     QCOMPARE(viewport.AppliedProjection().mode, WAR3_RENDER_PROJECTION_DEFAULT);
+}
+
+// WarVK 光照预览开着（有光照覆盖）且没按游戏投影时：近裁剪面 = min(100, 镜头距离 / 16)，不小于 1；视场 45°、
+// 画布宽高比与远裁剪面 1e6 同旧投影。预览关掉回到旧投影；按游戏投影时不受预览影响。
+void WorldViewportTests::WarVKPreviewNearPlaneFollowsDistance() {
+    BackendState state; active = &state; state.viewportCaps = WAR3_RENDER_VIEWPORT_CAP_PROJECTION;
+    auto api = backend; api.getViewportLightingCapabilities = ViewportCaps; api.setCameraProjection = Projection;
+    WorldViewport viewport(nullptr, &api);
+    viewport.resize(320, 240);
+    QVERIFY(Bind(viewport, 17));
+    viewport.show(); QApplication::processEvents();
+    auto camera = viewport.Camera(); camera.distance = 1000;
+    QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
+    QVERIFY(state.projections.empty());
+    const War3RenderEnvironmentV2 light{sizeof(War3RenderEnvironmentV2), {0.6f, 0, 0.8f}, {1.5f, 1.2f, 1}, {0.3f, 0.35f, 0.4f},
+        WAR3_RENDER_FOG_NONE, 0, 1, 0, {0, 0, 0}, 0, 0, 0, 0, 0, 0, nullptr};
+    (void)viewport.SetLightingOverride(light);
+    QCOMPARE(state.projections.size(), std::size_t{1});
+    const auto preview = state.projections.back();
+    QCOMPARE(preview.mode, WAR3_RENDER_PROJECTION_PERSPECTIVE);
+    QCOMPARE(preview.verticalFovRadians, static_cast<float>(std::numbers::pi / 4.0));
+    QCOMPARE(preview.aspect, 0.0f);
+    QCOMPARE(preview.nearZ, 62.5f);
+    QCOMPARE(preview.farZ, 1000000.0f);
+    (void)viewport.SetLightingOverride(light); // 只改光照值：投影不重发
+    QCOMPARE(state.projections.size(), std::size_t{1});
+    camera.distance = 3500; QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
+    QCOMPARE(state.projections.back().nearZ, 100.0f);
+    camera.distance = 16; QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
+    QCOMPARE(state.projections.back().nearZ, 1.0f);
+    camera.distance = 400; QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
+    QCOMPARE(state.projections.back().nearZ, 25.0f);
+    QCOMPARE(viewport.AppliedProjection().nearZ, 25.0f);
+    (void)viewport.SetLightingOverride(std::nullopt);
+    QCOMPARE(state.projections.back().mode, WAR3_RENDER_PROJECTION_DEFAULT);
+    QCOMPARE(viewport.AppliedProjection().mode, WAR3_RENDER_PROJECTION_DEFAULT);
+    viewport.SetGameProjection(true);
+    QCOMPARE(state.projections.back().nearZ, 100.0f);
+    const auto game = state.projections.size();
+    (void)viewport.SetLightingOverride(light); // 按游戏投影时预览开关不改投影
+    QCOMPARE(state.projections.size(), game);
+    QCOMPARE(state.projections.back().farZ, 5000.0f);
 }
 
 // WarVK 太阳阴影：插件声明 SUN_SHADOWS 时才提交；地面高度按将要提交的镜头与当前地形求，镜头或设置变了才重交；

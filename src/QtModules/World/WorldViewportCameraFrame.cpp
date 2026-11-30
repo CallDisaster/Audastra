@@ -54,7 +54,15 @@ bool SameParticleFrame(const War3RenderParticleStatusV2& particles, const Render
 } // namespace
 
 War3RenderCameraProjectionV2 WorldViewport::DesiredProjection() const {
-    if (!gameProjection_) return kDefaultProjection;
+    if (!gameProjection_) {
+        // WarVK 光照预览开着时近裁剪面跟镜头距离：min(100, 距离 / 16)，不小于 1；视场、宽高比与远裁剪面同旧投影。
+        // 点光接收端按深度重建位置与法线，近裁剪面 1 时远处深度太粗，投影灯照到的陡坡出碎斑；游戏距离（约 1600 起）
+        // 时与 1.27a 同为 100，拉近时跟着缩小，近看模型不被裁掉。预览关着时仍是旧投影。
+        if (!lightingOverride_) return kDefaultProjection;
+        const double nearZ = std::clamp(static_cast<double>(camera_.distance) / 16.0, 1.0, kGameNearZ);
+        return {sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_PERSPECTIVE,
+            static_cast<float>(std::numbers::pi / 4.0), 0.0f, static_cast<float>(nearZ), 1000000.0f};
+    }
     double nearZ = kGameNearZ, farZ = kGameFarZ;
     if (gameClipPlanes_) { nearZ = (*gameClipPlanes_)[0]; farZ = (*gameClipPlanes_)[1]; }
     // 游戏距离内用游戏的远裁剪面，画面与游戏一致；拉得更远时远裁剪面跟着延长，地图仍看得见。

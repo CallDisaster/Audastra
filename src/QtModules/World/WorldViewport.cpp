@@ -642,7 +642,9 @@ bool WorldViewport::SetEnvironment(std::shared_ptr<const Render::SceneEnvironmen
 }
 
 bool WorldViewport::SetLightingOverride(std::optional<War3RenderEnvironmentV2> values) {
+    const bool toggled = lightingOverride_.has_value() != values.has_value();
     lightingOverride_ = std::move(values);
+    if (toggled && renderer_ && !gameProjection_) SubmitCamera(); // 预览开关改变近裁剪面（DesiredProjection）
     if (!environment_) return !lightingOverride_;
     if (!renderer_) return !api_ || HasEnvironmentSupport();
     return SubmitEnvironment();
