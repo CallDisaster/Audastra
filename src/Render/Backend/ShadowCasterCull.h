@@ -199,6 +199,22 @@ struct CasterCascadeTest {
     return result;
 }
 
+// 点光裁剪的外接球（核心 PointCasterInRange / PointCasterOnFace 的 center 与 radius）：盒子经实例变换后的世界轴对齐盒子的
+// 中心与半对角线。它比变换后的盒子本身大，只会多画。盒子无效或结果非有限时半径为 0，核心按未知处理（总是画）。
+[[nodiscard]] inline war3_lighting::Vec4 CasterSphere(const float* transform, const CasterBox& box) noexcept {
+    war3_lighting::Vec4 sphere(0.0f, 0.0f, 0.0f, 0.0f);
+    if (!box.valid) return sphere;
+    float centre[3], half[3];
+    for (int j = 0; j < 3; ++j) {
+        centre[j] = transform[4 * j] * box.center[0] + transform[4 * j + 1] * box.center[1]
+            + transform[4 * j + 2] * box.center[2] + transform[4 * j + 3];
+        half[j] = box.half[0] * std::abs(transform[4 * j]) + box.half[1] * std::abs(transform[4 * j + 1])
+            + box.half[2] * std::abs(transform[4 * j + 2]);
+    }
+    const float radius = std::sqrt(half[0] * half[0] + half[1] * half[1] + half[2] * half[2]);
+    if (!std::isfinite(centre[0]) || !std::isfinite(centre[1]) || !std::isfinite(centre[2]) || !std::isfinite(radius)) return sphere;
+    return war3_lighting::Vec4(centre[0], centre[1], centre[2], radius);
+}
 [[nodiscard]] inline bool CasterOutsideCascade(const war3_lighting::Mat4& light, const float* transform,
     const CasterBox& box) noexcept {
     return TestCasterInCascade(light, transform, box).outside;

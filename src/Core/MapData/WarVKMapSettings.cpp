@@ -120,6 +120,18 @@ Status ValidatePointLight(const WarVKPointLight& light) {
 }
 
 std::string PointLightObject(std::uint64_t id) { return "d:" + std::to_string(id); }
+
+bool PointShadowResolution(std::uint32_t value) {
+    return value >= kWarVKPointShadowResolutionMin && value <= kWarVKPointShadowResolutionMax && (value & (value - 1)) == 0;
+}
+
+Status ValidatePointShadow(const WarVKPointShadowConfig& config) {
+    if (!PointShadowResolution(config.resolution))
+        return Fail("WARVK_POINT_SHADOW_RESOLUTION", "点光阴影图分辨率须为 128、256、512、1024 或 2048。");
+    if (!InRange(config.bias, 0, kWarVKPointShadowBiasMax) || !Writable(config.bias))
+        return Fail("WARVK_POINT_SHADOW_BIAS", "点光阴影偏移须在 0–10 之间。");
+    return Status::Ok();
+}
 } // namespace
 
 Status ValidateWarVKMapSettings(const WarVKMapSettings& settings) {
@@ -170,6 +182,7 @@ Status ValidateWarVKMapSettings(const WarVKMapSettings& settings) {
     if (settings.pointLights.size() > kWarVKMaxPointLights)
         return Fail("WARVK_POINT_LIGHTS_LIMIT", "点光最多 16 盏，当前 " + std::to_string(settings.pointLights.size())
             + " 盏；请先删掉多余的。");
+    if (settings.pointShadow) if (auto valid = ValidatePointShadow(*settings.pointShadow); !valid.Succeeded()) return valid;
     for (std::size_t i = 0; i < settings.pointLights.size(); ++i) {
         if (auto valid = ValidatePointLight(settings.pointLights[i]); !valid.Succeeded()) return valid;
         if (i && settings.pointLights[i - 1].id >= settings.pointLights[i].id)
@@ -268,12 +281,30 @@ Result<WarVKMapSettings> ParseWarVKMapSettings(std::span<const std::byte> bytes)
             const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), light.id);
             if (digits.empty() || digits.front() == '0' || parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size())
                 return fail("WARVK_POINT_LIGHT_ID", "点光键“" + std::string(key) + "”须为 light.point.<非零十进制 id>。");
+            // 第 9 项可选：投影（只写 1；没有即不投影，已有地图的写法不变）。
+            auto numbersText = value;
+            if (const auto comma = value.rfind(','); comma != std::string_view::npos && Split(value, ',').size() == 9) {
+                if (value.substr(comma + 1) != "1")
+                    return fail("WARVK_POINT_LIGHT_SHADOW", std::string(key) + " 的第 9 项（投影）只能是 1；不投影时省略。");
+                light.castsShadow = true;
+                numbersText = value.substr(0, comma);
+            }
             double numbers[8]{};
-            if (!ParseNumbers(value, numbers))
-                return fail("WARVK_POINT_LIGHT_NUMBER", std::string(key) + " 须为“x,y,z,半径,红,绿,蓝,强度”八个十进制数。");
+            if (!ParseNumbers(numbersText, numbers))
+                return fail("WARVK_POINT_LIGHT_NUMBER", std::string(key) + " 须为“x,y,z,半径,红,绿,蓝,强度[,1]”八个十进制数"
+                    "（投影时末尾加 1）。");
             light.x = numbers[0]; light.y = numbers[1]; light.z = numbers[2]; light.radius = numbers[3];
             light.red = numbers[4]; light.green = numbers[5]; light.blue = numbers[6]; light.intensity = numbers[7];
             settings.pointLights.push_back(light);
+        } else if (key == "light.pointShadow") {
+            const auto parts = Split(value, ',');
+            WarVKPointShadowConfig config;
+            const auto resolution = parts.size() == 2
+                ? std::from_chars(parts[0].data(), parts[0].data() + parts[0].size(), config.resolution) : std::from_chars_result{};
+            if (parts.size() != 2 || resolution.ec != std::errc{} || resolution.ptr != parts[0].data() + parts[0].size()
+                || !ParseNumber(parts[1], config.bias))
+                return fail("WARVK_POINT_SHADOW_NUMBER", "light.pointShadow 须为“分辨率,偏移”（整数,十进制数）。");
+            settings.pointShadow = config;
         } else if (key == "lighting.celestialMotion" || key == "lighting.timeColorGrading") {
             const auto enabled = ParseSwitch(value);
             if (!enabled) return fail("WARVK_LIGHTING_SWITCH", std::string(key) + " 只能是 0 或 1；不设置时省略该行。");
@@ -312,10 +343,12 @@ Result<std::vector<std::byte>> SerializeWarVKMapSettings(const WarVKMapSettings&
     if (settings.celestialMotion) text += std::string("lighting.celestialMotion=") + (*settings.celestialMotion ? "1" : "0") + "\n";
     if (settings.timeColorGrading) text += std::string("lighting.timeColorGrading=") + (*settings.timeColorGrading ? "1" : "0") + "\n";
     if (settings.cloudSea) text += "cloud.sea=" + Number(settings.cloudSea->top) + "," + Number(settings.cloudSea->cover) + "\n";
+    if (settings.pointShadow)
+        text += "light.pointShadow=" + std::to_string(settings.pointShadow->resolution) + "," + Number(settings.pointShadow->bias) + "\n";
     for (const auto& light : settings.pointLights)
         text += "light.point." + std::to_string(light.id) + "=" + Number(light.x) + "," + Number(light.y) + "," + Number(light.z) + ","
             + Number(light.radius) + "," + Number(light.red) + "," + Number(light.green) + "," + Number(light.blue) + ","
-            + Number(light.intensity) + "\n";
+            + Number(light.intensity) + (light.castsShadow ? ",1" : "") + "\n";
     if (text.size() > kWarVKSettingsMaxBytes)
         return Output::Failure(std::string(kDomain), "WARVK_SETTINGS_SIZE", "WarVK 设置写出后超过 4KiB；请减少点光或远景类型。");
     const auto* first = reinterpret_cast<const std::byte*>(text.data());
@@ -414,6 +447,26 @@ std::string WarVKPointLightRadiusCommand(const WarVKPointLight& light) {
 }
 
 std::string WarVKPointLightDestroyCommand(std::uint64_t id) { return "warvk:v1;pointLight.destroy;" + PointLightObject(id); }
+
+WarVKObjectCommand WarVKPointShadowConfigCommand(const WarVKPointShadowConfig& config) {
+    return {"warvk:v1;pointLight.setShadowConfig;d:", ";i:" + std::to_string(config.resolution) + ";r:" + Meters(config.bias)};
+}
+
+WarVKObjectCommand WarVKPointLightShadowCommand(bool castsShadow) {
+    return {"warvk:v1;pointLight.setShadowEnabled;d:", castsShadow ? ";b:1" : ";b:0"};
+}
+
+std::vector<std::string> WarVKPointLightInitCommands(const WarVKMapSettings& settings, std::uint64_t firstId) {
+    std::vector<std::string> commands;
+    auto id = firstId;
+    for (const auto& light : settings.pointLights) {
+        commands.push_back(WarVKPointLightCreateCommand(light));
+        if (settings.pointShadow && id == firstId) commands.push_back(WarVKPointShadowConfigCommand(*settings.pointShadow).With(id));
+        if (light.castsShadow) commands.push_back(WarVKPointLightShadowCommand(true).With(id));
+        ++id;
+    }
+    return commands;
+}
 
 std::uint64_t NextWarVKPointLightId(const WarVKMapSettings& settings) noexcept {
     std::uint64_t largest = 0;

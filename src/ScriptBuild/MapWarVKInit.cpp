@@ -65,6 +65,11 @@ void WriteWarVKInitFunction(MapContext& context) {
     out.Line("// Audastra managed: WarVK render settings (Map Settings > WarVK). Rewritten on every save.");
     out.Line("function AudastraWarVKInit takes nothing returns nothing");
     out.Begin();
+    // 点光：create 的返回值（WarVK 公开 id，失败为 0）存进局部变量，大于 0 才发引用它的命令。
+    const bool lights = !settings->pointLights.empty();
+    const bool lightConfig = lights && settings->pointShadow.has_value();
+    if (lights) out.Line("local integer audastraLight = 0");
+    if (lightConfig) out.Line("local boolean audastraLightConfig = false");
     out.Line("set AudastraWarVKProtocol = GetLocalizedHotkey( " + QuoteJassString(MapData::kWarVKProtocolQuery) + " )");
     for (std::size_t i = 0; i < commands.value->size(); ++i) {
         out.Line("call Preloader( " + QuoteJassString((*commands.value)[i]) + " )");
@@ -77,13 +82,38 @@ void WriteWarVKInitFunction(MapContext& context) {
         out.Line("set AudastraWarVKErrors[" + std::to_string(commands.value->size()) + "] = GetLocalizedHotkey( "
             + QuoteJassString(MapData::kWarVKLastErrorQuery) + " )");
     }
-    // 点光：返回 WarVK id 的查询（文本与联动发的逐字相同），照常记录结果码。返回的 id 不存进全局变量，
-    // 触发器引用不到放置的点光；联动测试的副本据此可以不建，改由联动建。
+    // 点光：返回 WarVK id 的查询（文本与联动发的逐字相同），照常记录结果码。返回的 id 只在本函数内用，不存进全局
+    // 变量，触发器引用不到放置的点光；联动测试的副本据此可以不建，改由联动建。
+    // 启用点光时，第一盏建成的灯之后发 setShadowConfig（WarVK 只有它能打开点光，要一盏活着的灯作对象参数，
+    // 分辨率与偏移是全局的，全图只发一次）；勾了投影的灯发 setShadowEnabled。两条都走 Preloader，结果码照记；
+    // 灯没建成时不发，对应的结果码槽位留 0。槽位按写出位置固定编号。
     auto errorIndex = commands.value->size() + (cloudSea ? 1 : 0);
-    for (const auto& light : settings->pointLights) {
-        out.Line("call GetLocalizedHotkey( " + QuoteJassString(MapData::WarVKPointLightCreateCommand(light)) + " )");
+    const auto recordError = [&] {
         out.Line("set AudastraWarVKErrors[" + std::to_string(errorIndex++) + "] = GetLocalizedHotkey( "
             + QuoteJassString(MapData::kWarVKLastErrorQuery) + " )");
+    };
+    const auto preload = [&](const MapData::WarVKObjectCommand& command) {
+        out.Line("call Preloader( " + QuoteJassString(command.head) + " + I2S(audastraLight) + "
+            + QuoteJassString(command.tail) + " )");
+        recordError();
+    };
+    for (const auto& light : settings->pointLights) {
+        out.Line("set audastraLight = GetLocalizedHotkey( " + QuoteJassString(MapData::WarVKPointLightCreateCommand(light)) + " )");
+        recordError();
+        if (!lightConfig && !light.castsShadow) continue;
+        out.Line("if audastraLight > 0 then");
+        out.Begin();
+        if (lightConfig) {
+            out.Line("if not audastraLightConfig then");
+            out.Begin();
+            preload(MapData::WarVKPointShadowConfigCommand(*settings->pointShadow));
+            out.Line("set audastraLightConfig = true");
+            out.End();
+            out.Line("endif");
+        }
+        if (light.castsShadow) preload(MapData::WarVKPointLightShadowCommand(true));
+        out.End();
+        out.Line("endif");
     }
     if (!settings->skyModel.empty()) out.Line("call SetSkyModel( " + QuoteJassString(settings->skyModel) + " )");
     if (timer) out.Line("call DestroyTimer( GetExpiredTimer() )");

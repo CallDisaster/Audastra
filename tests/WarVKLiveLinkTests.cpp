@@ -251,6 +251,48 @@ void TestPointLightPlan() {
     auto movedState = *state.value;
     movedState.pointLights = moved;
     Require(PlanWarVKLiveLinkUpdate(*state.value, movedState, false).entries.size() == 3, "object edits alone do not reset");
+
+    // 投影：新建的灯勾了投影紧跟 setShadowEnabled(b:1)；已有的灯改了投影发 b:1 / b:0。条目 id 与对象参数都是编辑器 id。
+    auto casting = before;
+    casting[1].castsShadow = true;
+    const auto created = PlanWarVKLiveLinkPointLights({}, casting, true);
+    Require(created.size() == 3 && created[1] == WarVKLiveLinkEntry{"12", MapData::WarVKPointLightCreateCommand(casting[1])}
+        && created[2] == WarVKLiveLinkEntry{"12", "warvk:v1;pointLight.setShadowEnabled;d:12;b:1"}, "a casting light is created then set");
+    const auto toggled = PlanWarVKLiveLinkPointLights(before, casting, false);
+    Require(toggled.size() == 1 && toggled[0] == WarVKLiveLinkEntry{"12", "warvk:v1;pointLight.setShadowEnabled;d:12;b:1"},
+        "turning shadows on sends b:1");
+    const auto untoggled = PlanWarVKLiveLinkPointLights(casting, before, false);
+    Require(untoggled.size() == 1 && untoggled[0] == WarVKLiveLinkEntry{"12", "warvk:v1;pointLight.setShadowEnabled;d:12;b:0"},
+        "turning shadows off sends b:0");
+
+    // 启用点光：有灯时在对象之后对第一盏灯发 setShadowConfig；配置不变不重发；取消启用要复原后整份发送。
+    settings.pointShadow = MapData::WarVKPointShadowConfig{512, 0.1};
+    const auto enabled = WarVKLiveLinkMapStateOf(settings);
+    Require(enabled.Succeeded() && enabled.value->pointShadow == settings.pointShadow, "map state carries the point light config");
+    const auto enabledWelcome = PlanWarVKLiveLinkUpdate({}, *enabled.value, true);
+    Require(enabledWelcome.entries.size() == 4
+        && enabledWelcome.entries[3] == WarVKLiveLinkEntry{"3", "warvk:v1;pointLight.setShadowConfig;d:3;i:512;r:0.1"},
+        "welcome sends the config after the lights, on the first light");
+    const auto turnOn = PlanWarVKLiveLinkUpdate(*state.value, *enabled.value, false);
+    Require(!turnOn.reset && turnOn.entries.size() == 1 && turnOn.entries[0].command == "warvk:v1;pointLight.setShadowConfig;d:3;i:512;r:0.1",
+        "enabling point lights sends only the config");
+    auto enabledMoved = *enabled.value;
+    enabledMoved.pointLights = moved;
+    Require(PlanWarVKLiveLinkUpdate(*enabled.value, enabledMoved, false).entries.size() == 3, "an unchanged config is not resent");
+    auto resized = *enabled.value;
+    resized.pointShadow->resolution = 2048;
+    const auto resend = PlanWarVKLiveLinkUpdate(*enabled.value, resized, false);
+    Require(resend.entries.size() == 1 && resend.entries[0].command == "warvk:v1;pointLight.setShadowConfig;d:3;i:2048;r:0.1",
+        "a changed config is resent");
+    const auto turnOff = PlanWarVKLiveLinkUpdate(*enabled.value, *state.value, false);
+    Require(turnOff.reset && turnOff.entries.size() == 3 && turnOff.entries[0].command == "warvk:v1;camera.setLimits;r:300000;r:4"
+        && turnOff.entries[1].command == MapData::WarVKPointLightCreateCommand(before[0]), "disabling point lights resets and resends");
+    auto noLights = *enabled.value;
+    noLights.pointLights.clear();
+    Require(PlanWarVKLiveLinkUpdate({}, noLights, true).entries.size() == 1, "no config without a light to carry it");
+    const auto firstLight = PlanWarVKLiveLinkUpdate(noLights, *enabled.value, false);
+    Require(firstLight.entries.size() == 3 && firstLight.entries[2].command == "warvk:v1;pointLight.setShadowConfig;d:3;i:512;r:0.1",
+        "the config follows the first light added later");
 }
 
 void TestDayNightOverrides() {

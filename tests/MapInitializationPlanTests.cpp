@@ -720,7 +720,8 @@ void WarVKPointLights() {
     std::swap(many.pointLights[0], many.pointLights[1]);
     Require(!MapData::ValidateWarVKMapSettings(many).Succeeded(), "point lights must be ordered by id");
 
-    // JASS：点光在设置指令之后、天空模型之前，用 GetLocalizedHotkey 建，不存全局，照常记录结果码。
+    // JASS：点光在设置指令之后、天空模型之前，用 GetLocalizedHotkey 建，返回值只进局部变量、不存全局，照常记录结果码；
+    // 没启用点光、也没有灯投影时不发引用它的命令。
     // 两条路径的新建文本逐字相同：联动整份发送时的新建条目，就是脚本里 GetLocalizedHotkey 的参数。
     WarVKMapSettings scripted = settings;
     scripted.sunDirection = MapData::WarVKSunDirection{0, 6};
@@ -734,8 +735,8 @@ void WarVKPointLights() {
     const auto& script = generated.text;
     const auto entries = Services::PlanWarVKLiveLinkPointLights({}, scripted.pointLights, true);
     Require(entries.size() == 2 && entries[0].id == "3" && entries[1].id == "12", "live link creates each light under its editor id");
-    const auto first = script.find("call GetLocalizedHotkey( \"" + entries[0].command + "\" )");
-    const auto second = script.find("call GetLocalizedHotkey( \"" + entries[1].command + "\" )");
+    const auto first = script.find("set audastraLight = GetLocalizedHotkey( \"" + entries[0].command + "\" )");
+    const auto second = script.find("set audastraLight = GetLocalizedHotkey( \"" + entries[1].command + "\" )");
     const auto direction = script.find("call Preloader( \"warvk:v1;sun.setDirection;");
     const auto firstError = script.find("set AudastraWarVKErrors[2] = GetLocalizedHotkey( \"warvk:v1;system.lastErrorCode\" )");
     const auto secondError = script.find("set AudastraWarVKErrors[3] = GetLocalizedHotkey( \"warvk:v1;system.lastErrorCode\" )");
@@ -745,12 +746,97 @@ void WarVKPointLights() {
         "point lights follow the settings, record results and precede the sky model; text equals the live link create");
     Require(script.find("pointLight.create") != std::string::npos && script.find("AudastraWarVKPointLight") == std::string::npos,
         "created point light ids are not kept in globals");
+    Require(script.find("local integer audastraLight = 0") != std::string::npos && script.find("audastraLightConfig") == std::string::npos
+        && script.find("if audastraLight > 0 then") == std::string::npos && script.find("setShadow") == std::string::npos,
+        "without point light config or shadows only the creates are written");
     // 只有点光时也写受管段（联动测试的副本由 MapScriptBuildRequest::omitWarVKObjects 去掉点光）。
     WarVKMapSettings lightsOnly; lightsOnly.pointLights = settings.pointLights;
     fixture.inputs.warvk = &lightsOnly;
     const auto onlyLights = GenerateMapScript(fixture.inputs);
     Require(onlyLights.Succeeded() && onlyLights.text.find("function AudastraWarVKInit") != std::string::npos,
         "point lights alone still write the managed function");
+}
+
+// 启用点光（light.pointShadow）与投影（light.point 第 9 项）：设置往返；存图时第一盏建成的灯之后发一次
+// setShadowConfig，勾了投影的灯发 setShadowEnabled，都引用 create 的返回值、大于 0 才发，结果码照记。
+void WarVKPointLightShadows() {
+    using MapData::WarVKMapSettings;
+    using MapData::WarVKPointLight;
+    const auto parse = [](std::string_view text) {
+        return MapData::ParseWarVKMapSettings(std::span(reinterpret_cast<const std::byte*>(text.data()), text.size()));
+    };
+    WarVKMapSettings settings;
+    settings.pointShadow = MapData::WarVKPointShadowConfig{512, 0.1};
+    settings.pointLights = {WarVKPointLight{3, 128, -64.5, 200, 700, 1, 0.2, 0.1, 2},
+        WarVKPointLight{5, 10, 20, 30, 400, 1, 1, 1, 1, true}, WarVKPointLight{12, 0, 0, 50, 300, 0.5, 0.5, 1, 0, true}};
+    const auto bytes = MapData::SerializeWarVKMapSettings(settings);
+    Require(bytes.Succeeded() && std::string(reinterpret_cast<const char*>(bytes.value->data()), bytes.value->size())
+        == "schema=1\ntiming=timer\nlight.pointShadow=512,0.1\nlight.point.3=128,-64.5,200,700,1,0.2,0.1,2\n"
+           "light.point.5=10,20,30,400,1,1,1,1,1\nlight.point.12=0,0,50,300,0.5,0.5,1,0,1\n",
+        "point light config and shadow flags are written");
+    const auto parsed = MapData::ParseWarVKMapSettings(*bytes.value);
+    Require(parsed.Succeeded() && *parsed.value == settings, "point light config and shadow flags round-trip");
+    const auto defaults = parse("schema=1\nlight.point.1=0,0,0,600,1,1,1,1\n");
+    Require(defaults.Succeeded() && !defaults.value->pointShadow && !defaults.value->pointLights[0].castsShadow,
+        "existing maps keep point lights disabled and not casting");
+    for (const auto* bad : {"schema=1\nlight.pointShadow=100,0.05\n", "schema=1\nlight.pointShadow=4096,0.05\n",
+             "schema=1\nlight.pointShadow=64,0.05\n", "schema=1\nlight.pointShadow=1024,11\n", "schema=1\nlight.pointShadow=1024,-1\n",
+             "schema=1\nlight.pointShadow=1024\n", "schema=1\nlight.pointShadow=1024,0.05,1\n", "schema=1\nlight.pointShadow=1024.5,0.05\n",
+             "schema=1\nlight.point.1=0,0,0,600,1,1,1,1,0\n", "schema=1\nlight.point.1=0,0,0,600,1,1,1,1,2\n",
+             "schema=1\nlight.point.1=0,0,0,600,1,1,1,1,1,1\n"})
+        Require(!parse(bad).Succeeded(), "malformed point light config or shadow flag refused");
+    for (const std::uint32_t resolution : {128u, 256u, 512u, 1024u, 2048u}) {
+        WarVKMapSettings sized; sized.pointShadow = MapData::WarVKPointShadowConfig{resolution, 10};
+        Require(MapData::ValidateWarVKMapSettings(sized).Succeeded(), "powers of two 128..2048 and bias 10 accepted");
+    }
+
+    // 命令文本：引用部分 = head + id + tail；预览用的命令序列按存图顺序取 firstId 起的 id。
+    Require(MapData::WarVKPointShadowConfigCommand(*settings.pointShadow).With(7) == "warvk:v1;pointLight.setShadowConfig;d:7;i:512;r:0.1"
+        && MapData::WarVKPointLightShadowCommand(true).With(9) == "warvk:v1;pointLight.setShadowEnabled;d:9;b:1"
+        && MapData::WarVKPointLightShadowCommand(false).With(9) == "warvk:v1;pointLight.setShadowEnabled;d:9;b:0",
+        "object command text");
+    const auto sequence = MapData::WarVKPointLightInitCommands(settings, 1);
+    Require(sequence == std::vector<std::string>{MapData::WarVKPointLightCreateCommand(settings.pointLights[0]),
+                "warvk:v1;pointLight.setShadowConfig;d:1;i:512;r:0.1", MapData::WarVKPointLightCreateCommand(settings.pointLights[1]),
+                "warvk:v1;pointLight.setShadowEnabled;d:2;b:1", MapData::WarVKPointLightCreateCommand(settings.pointLights[2]),
+                "warvk:v1;pointLight.setShadowEnabled;d:3;b:1"},
+        "managed point light sequence: config after the first light, shadow after each casting light");
+
+    Fixture fixture;
+    Trigger::TriggerDocument triggers; Trigger::UiCatalog catalog;
+    fixture.inputs.triggers = &triggers; fixture.inputs.catalog = &catalog;
+    fixture.inputs.warvk = &settings;
+    const auto generated = GenerateMapScript(fixture.inputs);
+    Require(generated.Succeeded(), "point light shadow script generates");
+    const auto& script = generated.text;
+    const auto at = [&](std::string_view text, std::size_t from = 0) { return script.find(text, from); };
+    const auto function = at("function AudastraWarVKInit takes nothing returns nothing");
+    const auto lightLocal = at("local integer audastraLight = 0");
+    const auto configLocal = at("local boolean audastraLightConfig = false");
+    const auto protocol = at("set AudastraWarVKProtocol = ");
+    Require(function < lightLocal && lightLocal < configLocal && configLocal < protocol && protocol != std::string::npos,
+        "locals open the managed function");
+    const std::string error = " = GetLocalizedHotkey( \"warvk:v1;system.lastErrorCode\" )";
+    const std::string positive = "if audastraLight > 0 then";
+    const std::string config = "call Preloader( \"warvk:v1;pointLight.setShadowConfig;d:\" + I2S(audastraLight) + \";i:512;r:0.1\" )";
+    const std::string shadow = "call Preloader( \"warvk:v1;pointLight.setShadowEnabled;d:\" + I2S(audastraLight) + \";b:1\" )";
+    std::vector<std::string> order;
+    for (std::size_t i = 0; i < 3; ++i)
+        order.push_back("set audastraLight = GetLocalizedHotkey( \"" + MapData::WarVKPointLightCreateCommand(settings.pointLights[i]) + "\" )");
+    const std::vector<std::string> expected{order[0], "set AudastraWarVKErrors[0]" + error, positive, "if not audastraLightConfig then",
+        config, "set AudastraWarVKErrors[1]" + error, "set audastraLightConfig = true", "endif", "endif",
+        order[1], "set AudastraWarVKErrors[2]" + error, positive, "if not audastraLightConfig then", config,
+        "set AudastraWarVKErrors[3]" + error, "set audastraLightConfig = true", "endif", shadow, "set AudastraWarVKErrors[4]" + error, "endif",
+        order[2], "set AudastraWarVKErrors[5]" + error, positive, "if not audastraLightConfig then", config,
+        "set AudastraWarVKErrors[6]" + error, "set audastraLightConfig = true", "endif", shadow, "set AudastraWarVKErrors[7]" + error, "endif",
+        "endfunction"};
+    std::size_t cursor = protocol;
+    for (const auto& line : expected) {
+        const auto found = at(line, cursor);
+        Require(found != std::string::npos, "managed point light line in order: " + line);
+        cursor = found + line.size();
+    }
+    Require(script.find("audastraLight", at("endfunction", protocol)) == std::string::npos, "the id stays local to the function");
 }
 
 } // namespace
@@ -768,6 +854,7 @@ int main() {
         WarVKManagedInitialization();
         WarVKSunHoldAndCloudSea();
         WarVKPointLights();
+        WarVKPointLightShadows();
         std::cout << "Map initialization plan: owned facts, ordering, identity and refusal tests passed.\n";
         return 0;
     } catch (const std::exception& error) {

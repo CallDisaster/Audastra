@@ -168,18 +168,22 @@ struct WarVKLiveLinkSettingsUpdate {
 
 // 点光（编辑器对象）改动后要发的条目，条目 id 是编辑器 id。full：整份新建。否则先删消失的，再建新出现的，
 // 位置、颜色强度、半径的命令文本变了的各发一条设置。新建文本与存图初始化是同一个函数
-// （MapData::WarVKPointLightCreateCommand），两条路径逐字相同。
+// （MapData::WarVKPointLightCreateCommand），两条路径逐字相同。新建的灯勾了投影时紧跟一条 setShadowEnabled(b:1)，
+// 已有的灯投影改了时发 b:1 或 b:0。
 [[nodiscard]] std::vector<WarVKLiveLinkEntry> PlanWarVKLiveLinkPointLights(
     std::span<const MapData::WarVKPointLight> previous, std::span<const MapData::WarVKPointLight> current, bool full);
 
-// 联动要跟随的地图内容：设置类命令（MapData::WarVKInitCommands）与对象（点光）。
+// 联动要跟随的地图内容：设置类命令（MapData::WarVKInitCommands）、对象（点光）与启用点光。
 struct WarVKLiveLinkMapState {
     std::vector<std::string> settings;
     std::vector<MapData::WarVKPointLight> pointLights;
+    std::optional<MapData::WarVKPointShadowConfig> pointShadow;
     bool operator==(const WarVKLiveLinkMapState&) const = default;
 };
 [[nodiscard]] Result<WarVKLiveLinkMapState> WarVKLiveLinkMapStateOf(const MapData::WarVKMapSettings& settings);
 // 整体计划：先设置后对象，与存图初始化的顺序相同。设置需要复原时，复原也撤掉了联动建的对象，对象整份重建。
+// 启用点光：有灯时在对象之后发 setShadowConfig，对象参数是第一盏灯的 d:<编辑器 id>（由联动层换成 WarVK id）；
+// 整份发送、配置变了或之前没有灯时才发。取消启用没有命令能做到，按设置消失处理：先复原再整份发送。
 [[nodiscard]] WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkUpdate(
     const WarVKLiveLinkMapState& previous, const WarVKLiveLinkMapState& current, bool full);
 

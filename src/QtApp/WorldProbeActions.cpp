@@ -463,25 +463,36 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
             QElapsedTimer shadowWait; shadowWait.start();
             for (auto status = viewport->SunShadowStatus(); viewport->SunShadowsRevision() && shadowWait.elapsed() < 3000
                 && (!status || status->frameCount < capturedFrame); status = viewport->SunShadowStatus()) Pump(50);
+            for (auto status = viewport->PointLightStatus(); viewport->PointLightsRevision() && shadowWait.elapsed() < 3000
+                && (!status || status->frameCount < capturedFrame); status = viewport->PointLightStatus()) Pump(50);
             const auto lighting = worldModule_->WarVKLightingSnapshot();
             context["warvk_lighting"] = lighting;
             context["warvk_sun_shadows_captured_frame"] = QString::number(capturedFrame);
-            // GPU 时间：截图后同一镜头重交 24 次（每次画一帧），逐帧收投射物与接收端时间（按帧号去重）。
-            QJsonArray shadowTimings;
-            if (viewport->SunShadowsRevision()) {
-                std::uint64_t lastFrame = 0;
+            // GPU 时间：截图后同一镜头重交 24 次（每次画一帧），逐帧收太阳投射物与接收端、立方阴影投射物的时间（按帧号去重）；
+            // 立方阴影另记该帧的投射物 draw 次数。
+            QJsonArray shadowTimings, pointTimings;
+            if (viewport->SunShadowsRevision() || viewport->PointLightsRevision()) {
+                std::uint64_t lastFrame = 0, lastPointFrame = 0;
                 QElapsedTimer timingWait; timingWait.start();
                 for (int redraw = 0; redraw < 24 && timingWait.elapsed() < 8000; ++redraw) {
                     (void)viewport->SetCamera(viewport->Camera(), revision);
                     Pump(40);
-                    const auto status = viewport->SunShadowStatus();
-                    if (!status || status->frameCount <= lastFrame || !(status->flags & WAR3_RENDER_SUN_SHADOWS_GPU_TIME)) continue;
-                    lastFrame = status->frameCount;
-                    shadowTimings.append(QJsonArray{QString::number(status->frameCount),
-                        static_cast<double>(status->casterGpuNs), static_cast<double>(status->receiverGpuNs)});
+                    if (const auto status = viewport->SunShadowStatus(); status && status->frameCount > lastFrame
+                        && (status->flags & WAR3_RENDER_SUN_SHADOWS_GPU_TIME)) {
+                        lastFrame = status->frameCount;
+                        shadowTimings.append(QJsonArray{QString::number(status->frameCount),
+                            static_cast<double>(status->casterGpuNs), static_cast<double>(status->receiverGpuNs)});
+                    }
+                    if (const auto status = viewport->PointLightStatus(); status && status->frameCount > lastPointFrame
+                        && (status->flags & WAR3_RENDER_POINT_LIGHTS_GPU_TIME)) {
+                        lastPointFrame = status->frameCount;
+                        pointTimings.append(QJsonArray{QString::number(status->frameCount),
+                            static_cast<double>(status->casterGpuNs), static_cast<int>(status->casterDrawCount)});
+                    }
                 }
             }
             context["warvk_sun_shadow_gpu_samples"] = shadowTimings;
+            context["warvk_point_shadow_gpu_samples"] = pointTimings;
             log << QStringLiteral("world-warvk-lighting=") + QString::fromUtf8(QJsonDocument(lighting).toJson(QJsonDocument::Compact));
         }
         if (!writeCapture(std::move(*frame.value), std::move(context))) return false;

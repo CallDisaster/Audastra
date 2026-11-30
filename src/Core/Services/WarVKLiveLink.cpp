@@ -260,6 +260,7 @@ std::vector<WarVKLiveLinkEntry> PlanWarVKLiveLinkPointLights(
         const auto before = full ? previous.end() : find(previous, light.id);
         if (before == previous.end()) {
             entries.push_back({id, MapData::WarVKPointLightCreateCommand(light)});
+            if (light.castsShadow) entries.push_back({id, MapData::WarVKPointLightShadowCommand(true).With(light.id)});
             continue;
         }
         for (const auto command : {&MapData::WarVKPointLightPositionCommand, &MapData::WarVKPointLightColorCommand,
@@ -267,6 +268,8 @@ std::vector<WarVKLiveLinkEntry> PlanWarVKLiveLinkPointLights(
             auto now = command(light);
             if (now != command(*before)) entries.push_back({id, std::move(now)});
         }
+        if (light.castsShadow != before->castsShadow)
+            entries.push_back({id, MapData::WarVKPointLightShadowCommand(light.castsShadow).With(light.id)});
     }
     return entries;
 }
@@ -274,14 +277,25 @@ std::vector<WarVKLiveLinkEntry> PlanWarVKLiveLinkPointLights(
 Result<WarVKLiveLinkMapState> WarVKLiveLinkMapStateOf(const MapData::WarVKMapSettings& settings) {
     auto commands = MapData::WarVKInitCommands(settings);
     if (!commands.Succeeded() || !commands.value) return {std::nullopt, commands.diagnostics};
-    return Result<WarVKLiveLinkMapState>::Success({std::move(*commands.value), settings.pointLights});
+    return Result<WarVKLiveLinkMapState>::Success({std::move(*commands.value), settings.pointLights, settings.pointShadow});
 }
 
 WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkUpdate(
     const WarVKLiveLinkMapState& previous, const WarVKLiveLinkMapState& current, bool full) {
     auto update = PlanWarVKLiveLinkSettingsUpdate(previous.settings, current.settings, full);
-    auto objects = PlanWarVKLiveLinkPointLights(previous.pointLights, current.pointLights, full || update.reset);
+    if (!full && !update.reset && previous.pointShadow && !current.pointShadow) {
+        // 没有命令能关掉点光：与设置消失相同，复原后整份发送。
+        update = PlanWarVKLiveLinkSettingsUpdate(previous.settings, current.settings, true);
+        update.reset = true;
+    }
+    const bool whole = full || update.reset;
+    auto objects = PlanWarVKLiveLinkPointLights(previous.pointLights, current.pointLights, whole);
     update.entries.insert(update.entries.end(), std::make_move_iterator(objects.begin()), std::make_move_iterator(objects.end()));
+    if (current.pointShadow && !current.pointLights.empty()
+        && (whole || previous.pointShadow != current.pointShadow || previous.pointLights.empty())) {
+        const auto anchor = current.pointLights.front().id;
+        update.entries.push_back({std::to_string(anchor), MapData::WarVKPointShadowConfigCommand(*current.pointShadow).With(anchor)});
+    }
     return update;
 }
 

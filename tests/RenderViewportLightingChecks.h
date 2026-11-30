@@ -41,7 +41,7 @@ void TestViewportLighting(const RendererOwner& renderer) {
     Require(api->getViewportLightingCapabilities(renderer.handle, &flags) == 0, "viewport lighting capabilities failed");
     const auto expectedFlags = WAR3_RENDER_VIEWPORT_CAP_PROJECTION | WAR3_RENDER_VIEWPORT_CAP_INSTANCE_ATTRIBUTES
         | (testedVulkan ? WAR3_RENDER_VIEWPORT_CAP_TERRAIN_GRID_UNLIT | WAR3_RENDER_VIEWPORT_CAP_SUN_SHADOWS
-            | WAR3_RENDER_VIEWPORT_CAP_TERRAIN_LIGHT : 0u);
+            | WAR3_RENDER_VIEWPORT_CAP_TERRAIN_LIGHT | WAR3_RENDER_VIEWPORT_CAP_POINT_LIGHTS : 0u);
     Require(flags == expectedFlags, "viewport lighting capability bits differ from the backend");
 
     // 投影：实际 MVP 与独立计算逐位相同；无效输入保留旧投影；DEFAULT 回到旧矩阵。

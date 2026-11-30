@@ -1,16 +1,19 @@
 #include "VulkanModels.h"
+#include "VulkanPointLights.h"
 #include "VulkanSunShadows.h"
 
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 
-// 模型的太阳阴影投射物：与主画面同一遍历（VisitDraws），只画开着 Alpha 测试的层；
-// 逐级联裁剪后改画本帧紧凑实例缓冲里通过本级的实例（静态与蒙皮批次都裁，判定见 ShadowCasterCull.h）。
+// 模型的阴影投射物（太阳的级与点光的立方面）：与主画面同一遍历（VisitDraws），只画开着 Alpha 测试的层；
+// 逐槽裁剪后改画本帧紧凑实例缓冲里通过本槽的实例（静态与蒙皮批次都裁；级的判定见 ShadowCasterCull.h，
+// 面的判定是核心的 PointCasterInRange 与 PointCasterOnFace）。
 namespace War3Map::Render {
 
 namespace {
@@ -22,10 +25,13 @@ bool EnvironmentFlag(const char* name, bool fallback) {
 }
 } // namespace
 
-void VulkanScene::ModelBatch::CullShadowCasters(const war3_lighting::CsmData& data, std::uint32_t affineMask,
-    std::vector<std::uint8_t>& compact, std::vector<UINT>& sourceIndex, ShadowCullStats& stats) {
+void VulkanScene::ModelBatch::CullShadowCasters(const war3_lighting::CsmData* data, std::uint32_t affineMask,
+    const war3_lighting::PointShadowPlan* point, std::vector<std::uint8_t>& compact, std::vector<UINT>& sourceIndex,
+    ShadowCullStats& stats) {
     culledCascades = 0;
-    if (sky || decal || !instanceCount || !affineMask) return;
+    if (!data) affineMask = 0;
+    const auto pointLights = point ? std::min<std::uint32_t>(point->lightCount, war3_lighting::kMaxPointShadowLights) : 0u;
+    if (sky || decal || !instanceCount || (!affineMask && !pointLights)) return;
     const auto modelCount = assets.models.size();
     const auto* slot = skinStatus.active ? &skin[activeSkin] : nullptr;
     if (slot) stats.skinnedInstances += instanceCount;
@@ -105,25 +111,22 @@ void VulkanScene::ModelBatch::CullShadowCasters(const war3_lighting::CsmData& da
         stats.sortNanoseconds += std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - start).count();
     };
-    const auto cascades = std::min<std::uint32_t>(data.cascadeCount, 4u);
-    for (std::uint32_t c = 0; c < cascades; ++c) {
-        if (!(affineMask & (1u << c))) continue;
-        const auto& light = data.cascades[c].lightViewProj;
-        auto& runs = casterRuns[c];
+    // 一个槽：test(m, i) 判定模型 m 的实例 i 在不在本槽之外，不在外时 nearest 供从近到远排序。
+    const auto cullSlot = [&](std::uint32_t target, auto&& test, std::uint32_t& considered, std::uint32_t& passed) {
+        auto& runs = casterRuns[target];
         runs.assign(modelCount, {0u, 0u});
-        casterOffsets[c] = compact.size();
-        casterSourceFirst[c] = sourceIndex.size();
+        casterOffsets[target] = compact.size();
+        casterSourceFirst[target] = sourceIndex.size();
         casterModelKeys.clear();
         UINT written = 0;
         for (std::size_t m = 0; m < modelCount; ++m) {
-            // 本模型通过本级的实例：（最近裁剪 z，原序号）。不排序时保持原顺序。
+            // 本模型通过本槽的实例：（最近距离，原序号）。不排序时保持原顺序。
             casterScratch.clear();
             forModelRuns(m, [&](UINT first, UINT length) {
                 for (UINT i = first; i < first + length; ++i) {
-                    ++stats.considered[c];
-                    const auto test = slot ? TestCasterInCascade(light, kCasterIdentityTransform, instanceBoxes[i])
-                                           : TestCasterInCascade(light, cullInstances[i].transform, cullBoxes[m]);
-                    if (!test.outside) casterScratch.emplace_back(test.nearest, i);
+                    ++considered;
+                    const CasterCascadeTest result = test(m, i);
+                    if (!result.outside) casterScratch.emplace_back(result.nearest, i);
                 }
             });
             if (casterScratch.empty()) continue;
@@ -139,20 +142,57 @@ void VulkanScene::ModelBatch::CullShadowCasters(const war3_lighting::CsmData& da
             }
             run.second = static_cast<UINT>(casterScratch.size());
             written += run.second;
-            stats.passed[c] += run.second;
+            passed += run.second;
             casterModelKeys.emplace_back(sort ? casterScratch.front().first : 0.0f, static_cast<UINT>(m));
         }
         if (sort && casterModelKeys.size() > 1) timedSort(casterModelKeys);
-        auto& order = casterModelOrder[c];
+        auto& order = casterModelOrder[target];
         order.clear();
         for (const auto& key : casterModelKeys) order.push_back(key.second);
-        casterNearest[c] = sort && !casterModelKeys.empty() ? casterModelKeys.front().first
-                                                            : std::numeric_limits<float>::infinity();
-        culledCascades |= 1u << c;
+        casterNearest[target] = sort && !casterModelKeys.empty() ? casterModelKeys.front().first
+                                                                 : std::numeric_limits<float>::infinity();
+        culledCascades |= 1u << target;
+    };
+    const auto cascades = data ? std::min<std::uint32_t>(data->cascadeCount, 4u) : 0u;
+    for (std::uint32_t c = 0; c < cascades; ++c) {
+        if (!(affineMask & (1u << c))) continue;
+        const auto& light = data->cascades[c].lightViewProj;
+        cullSlot(c, [&](std::size_t m, UINT i) {
+            return slot ? TestCasterInCascade(light, kCasterIdentityTransform, instanceBoxes[i])
+                        : TestCasterInCascade(light, cullInstances[i].transform, cullBoxes[m]);
+        }, stats.considered[c], stats.passed[c]);
+    }
+    if (!pointLights) return;
+    // 点光：每个可见实例一个外接球（各灯各面共用），按核心的距离与面判定；排序键是到灯的距离减半径。
+    instanceSpheres.resize(instanceCount);
+    forEachRun([&](std::size_t m, UINT first, UINT length) {
+        for (UINT i = first; i < first + length; ++i)
+            instanceSpheres[i] = slot ? CasterSphere(kCasterIdentityTransform, instanceBoxes[i])
+                                      : CasterSphere(cullInstances[i].transform, cullBoxes[m]);
+    });
+    const auto& settings = owner.pointLights_->core;
+    for (std::uint32_t l = 0; l < pointLights; ++l) {
+        const auto& light = point->lights[l].lightPositionRange;
+        for (std::uint32_t f = 0; f < war3_lighting::kPointShadowFaces; ++f) {
+            cullSlot(kPointCasterSlot0 + l * war3_lighting::kPointShadowFaces + f, [&](std::size_t, UINT i) {
+                const auto& sphere = instanceSpheres[i];
+                const war3_lighting::Vec4 center(sphere.x, sphere.y, sphere.z, 1.0f);
+                CasterCascadeTest result;
+                result.outside = !war3_lighting::PointCasterInRange(center, sphere.w, light, settings)
+                    || !war3_lighting::PointCasterOnFace(center, sphere.w, light, f, settings);
+                if (!result.outside && sphere.w > 0.0f) {
+                    const float dx = sphere.x - light.x, dy = sphere.y - light.y, dz = sphere.z - light.z;
+                    const float nearest = std::sqrt(dx * dx + dy * dy + dz * dz) - sphere.w;
+                    if (std::isfinite(nearest)) result.nearest = nearest;
+                }
+                return result;
+            }, stats.pointConsidered, stats.pointPassed);
+        }
     }
 }
 
-void VulkanScene::CullShadowCasterBatches(Frame& frame, const war3_lighting::CsmData& data, ShadowCullStats& stats) noexcept {
+void VulkanScene::CullShadowCasterBatches(Frame& frame, const war3_lighting::CsmData* data, const war3_lighting::PointShadowPlan* point,
+    ShadowCullStats& stats) noexcept {
     const auto start = std::chrono::steady_clock::now();
     const auto clear = [&] {
         models_->culledCascades = 0;
@@ -163,9 +203,9 @@ void VulkanScene::CullShadowCasterBatches(Frame& frame, const war3_lighting::Csm
     stats.enabled = EnvironmentFlag("AUDASTRA_SUN_SHADOW_CULL", true); // 设成 0 时不裁（对照与应急用）
     if (!stats.enabled) return;
     stats.sorted = EnvironmentFlag("AUDASTRA_SUN_SHADOW_SORT", true); // 设成 0 时按原顺序画（对照用）
-    const auto cascades = std::min<std::uint32_t>(data.cascadeCount, 4u);
+    const auto cascades = data ? std::min<std::uint32_t>(data->cascadeCount, 4u) : 0u;
     for (std::uint32_t c = 0; c < cascades; ++c) {
-        if (AffineCasterLight(data.cascades[c].lightViewProj)) stats.affineMask |= 1u << c;
+        if (AffineCasterLight(data->cascades[c].lightViewProj)) stats.affineMask |= 1u << c;
         else if (!nonAffineCascadeLogged_) {
             nonAffineCascadeLogged_ = true;
             std::fprintf(stderr, "sun shadow cull: cascade %u light matrix is not affine, that cascade is not culled\n", c);
@@ -175,10 +215,10 @@ void VulkanScene::CullShadowCasterBatches(Frame& frame, const war3_lighting::Csm
         auto& compact = casterCompact_;
         compact.clear();
         casterSourceIndex_.clear();
-        models_->CullShadowCasters(data, stats.affineMask, compact, casterSourceIndex_, stats);
+        models_->CullShadowCasters(data, stats.affineMask, point, compact, casterSourceIndex_, stats);
         for (std::size_t i = 0; i < layerCount_; ++i)
             if (const auto& gpu = layers_[i].gpu)
-                gpu->CullShadowCasters(data, stats.affineMask, compact, casterSourceIndex_, stats);
+                gpu->CullShadowCasters(data, stats.affineMask, point, compact, casterSourceIndex_, stats);
         const VkDeviceSize bytes = compact.size();
         if (bytes > frame.casterInstances.size) {
             Destroy(frame.casterInstances); // 本帧栅栏已等过，旧缓冲不在用
@@ -202,6 +242,9 @@ void VulkanScene::LogShadowCull(const ShadowCullStats& stats, std::uint32_t casc
     for (std::uint32_t c = 0; c < std::min<std::uint32_t>(cascades, 4u) && used > 0 && used < int(sizeof(line)); ++c)
         used += std::snprintf(line + used, sizeof(line) - static_cast<std::size_t>(used), " | c%u passed %u/%u draws %u", c, stats.passed[c],
             stats.considered[c], stats.draws[c]);
+    if (used > 0 && used < int(sizeof(line)) && stats.pointConsidered)
+        used += std::snprintf(line + used, sizeof(line) - static_cast<std::size_t>(used), " | point faces passed %u/%u draws %u",
+            stats.pointPassed, stats.pointConsidered, stats.pointDraws);
     if (used > 0 && used < int(sizeof(line)))
         std::snprintf(line + used, sizeof(line) - static_cast<std::size_t>(used),
             " | skinned instances %u boxed %u groups %llu (%.2f per instance) draws %u | uncullable batches %u",
@@ -225,12 +268,13 @@ void VulkanScene::ModelBatch::DrawShadowCasters(Frame& frame, ShadowCasterPass& 
     bool transparent = false;
     float alphaRef = 0.0f;
     VkPipeline bound = VK_NULL_HANDLE;
-    // 本级裁剪过：改画紧凑缓冲里本批本级那一段（通过本级的实例记录）。
-    const bool useCulled = pass.cascade < 4 && ((culledCascades >> pass.cascade) & 1u) != 0;
+    // 本槽裁剪过：改画紧凑缓冲里本批本槽那一段（通过本槽的实例记录）。
+    const auto target = pass.Slot();
+    const bool useCulled = target < kCasterCullSlots && ((culledCascades >> target) & 1u) != 0;
     InstanceSource culled;
     if (useCulled)
-        culled = {frame.casterInstances.buffer, casterOffsets[pass.cascade], &casterRuns[pass.cascade],
-            owner.casterSourceIndex_.data() + casterSourceFirst[pass.cascade], &casterModelOrder[pass.cascade]};
+        culled = {frame.casterInstances.buffer, casterOffsets[target], &casterRuns[target],
+            owner.casterSourceIndex_.data() + casterSourceFirst[target], &casterModelOrder[target]};
     VisitDraws(frame, [&](std::size_t, UINT, const War3RenderModelLayerV2& layer, const MeshConstants&) {
         // 叠加与调制层不投影。1.27a 给透明层（过滤 1）和混合层（过滤 2）都开 Alpha 测试，比的是
         // 贴图 alpha × 层 alpha × GEOA，阈值分别是 192/255 与 4/255；WarVK 让开着 Alpha 测试的绘制投影，这里相同：
@@ -250,7 +294,7 @@ void VulkanScene::ModelBatch::DrawShadowCasters(Frame& frame, ShadowCasterPass& 
         const bool alphaTested = transparent && textured; // 无贴图时贴图 alpha 为 1，按不透明投影
         if ((pass.phase == ShadowCasterPass::Phase::Opaque && alphaTested)
             || (pass.phase == ShadowCasterPass::Phase::AlphaTested && !alphaTested)) return false; // 另一遍画
-        const auto pipeline = shadows.CasterPipeline(owner, caster, alphaTested);
+        const auto pipeline = shadows.CasterPipeline(owner, caster, alphaTested, pass.point != nullptr);
         if (!pipeline) return false;
         if (pipeline != bound) {
             owner.vk_.vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -266,7 +310,10 @@ void VulkanScene::ModelBatch::DrawShadowCasters(Frame& frame, ShadowCasterPass& 
         };
         const VkDescriptorImageInfo texture{owner.modelSamplers_[run.samplerFlags],
             textured ? assets.textures[run.texture]->view : VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        // 点光的片元着色器每个投射物都挂着：不带 Alpha 测试时绑占位图（不取样）。
+        const VkDescriptorImageInfo placeholder{owner.modelSamplers_[0], owner.dummyColor_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         if (alphaTested) write(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &texture);
+        else if (pass.point) write(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &placeholder);
         VkDescriptorBufferInfo constants{};
         std::array<VkDescriptorBufferInfo, 5> storage{};
         if (slot) {
@@ -278,7 +325,7 @@ void VulkanScene::ModelBatch::DrawShadowCasters(Frame& frame, ShadowCasterPass& 
                 write(18 + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &storage[i], nullptr);
             }
         }
-        if (count) owner.vk_.vkCmdPushDescriptorSetKHR(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, shadows.casterLayout,
+        if (count) owner.vk_.vkCmdPushDescriptorSetKHR(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pass.Layout(owner),
             0, count, writes.data());
         pass.Push(owner, false, alphaTested, alphaRef);
         ++pass.draws;
@@ -300,9 +347,9 @@ void VulkanScene::DrawModelShadowCasters(Frame& frame, ShadowCasterPass& pass, b
         return;
     }
     // 深度结果是所有片元的最小值，与画的顺序无关；从近到远只让被挡住的片元在提前深度测试里丢掉。
-    const auto cascade = pass.cascade;
+    const auto target = pass.Slot();
     std::stable_sort(batches.begin(), batches.begin() + static_cast<std::ptrdiff_t>(count),
-        [cascade](const ModelBatch* a, const ModelBatch* b) { return a->CasterNearest(cascade) < b->CasterNearest(cascade); });
+        [target](const ModelBatch* a, const ModelBatch* b) { return a->CasterNearest(target) < b->CasterNearest(target); });
     for (const auto phase : {ShadowCasterPass::Phase::Opaque, ShadowCasterPass::Phase::AlphaTested}) {
         pass.phase = phase;
         for (std::size_t i = 0; i < count; ++i) batches[i]->DrawShadowCasters(frame, pass);

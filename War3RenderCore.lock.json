@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "0.1.28",
+  "version": "0.1.29",
   "repository": "https://github.com/CallDisaster/Audastra-RenderCore.git",
-  "commit": "b514b0e52221dd325eafca90e0f1f96817a99d71",
+  "commit": "e1436f256cf8a3bf093c53ddc81c112c0745d6f0",
   "files": [
     {
       "path": ".gitattributes",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CMakeLists.txt",
-      "sha256": "675c6e7b6d151972a21645a6cfdf88bb4dd85de9d10acabd4495344cf344a2e2"
+      "sha256": "59df93d2c4536b24e6578bc994f9ab046979d0f795383377d978aa4b0940ea7a"
     },
     {
       "path": "COPYRIGHT.md",
@@ -26,7 +26,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "d99ad7d43fe9429363d107af7a54d3ce96c72a5e4ed0439721f5c1fdef27785b"
+      "sha256": "3427d895ed2b236c30826af929bc8bda609ec12d24362d6f890e0d982cb035ac"
     },
     {
       "path": "docs/DRAW_ASSET_VIEW.md",
@@ -129,6 +129,10 @@
       "sha256": "48305d35d2b81b68ccbf32b28facfd2301671e886dad5f588e01ec6aef704f6c"
     },
     {
+      "path": "include/War3MapCore/RenderPluginPointLights.h",
+      "sha256": "1f4b962901c63a5e1e935edb0b910389f13307e26d033de9dab1b954916da8ff"
+    },
+    {
       "path": "include/War3MapCore/RenderPluginStaticSamplers.h",
       "sha256": "51eca720328b826f611e0e1140a3faa90e4c989fac60e54c14db54aa4cb62ca2"
     },
@@ -154,7 +158,7 @@
     },
     {
       "path": "include/War3MapCore/RenderPluginV2.h",
-      "sha256": "8617669360e1d46945896385cde641bef3e30b601e354f9217f726add7c5cf58"
+      "sha256": "d300e0ee0ecd09e2f07dce200e0d4ee736f96db36a30a88c13eb910969bcdc71"
     },
     {
       "path": "include/War3MapCore/RenderPluginViewportLighting.h",
@@ -227,6 +231,10 @@
     {
       "path": "include/War3RenderCore/Legacy/RenderPluginParticleMaterial.h",
       "sha256": "087226d486126f527e9a77c7437140298b411191aa37b74e30f4242ebbcb0ebc"
+    },
+    {
+      "path": "include/War3RenderCore/Legacy/RenderPluginPointLights.h",
+      "sha256": "c6ad0a8eefb0247516db6632fb3e4aba7d6e059abac3fe6357a042f93d8adefc"
     },
     {
       "path": "include/War3RenderCore/Legacy/RenderPluginStaticSamplers.h",
@@ -478,7 +486,7 @@
     },
     {
       "path": "src/RenderCore/TestTargets.cmake",
-      "sha256": "a316893b1cc3e3aae598297feb042e3f644f55227fa9b21106657a4fa1a8a468"
+      "sha256": "5adc6917a89e6c4fd252dacf40b93a87235942e6f99ca008cb1fd54f121a9415"
     },
     {
       "path": "tests/ExternalFrameTests.cpp",
@@ -543,6 +551,10 @@
     {
       "path": "tests/ParticleMaterialContractTests.cpp",
       "sha256": "1b5a231062da458f2dffd77599bb01fe68bd45f530240051952290861df329af"
+    },
+    {
+      "path": "tests/PointLightsContractTests.cpp",
+      "sha256": "867f043a6e87d706bc4717361debb002d5481b974f420230fdd6cab3e99bfd6a"
     },
     {
       "path": "tests/PremReadTests.cpp",
@@ -642,7 +654,7 @@
     },
     {
       "path": "tests/TerrainLightContractTests.cpp",
-      "sha256": "90f1a940365bcc43046527710bfca8d9068dc9d7069d04417d35ab86940f19f2"
+      "sha256": "4084207dbf12b75caf611afcb564d070dc705a5055d3100540059db8c3482f7e"
     },
     {
       "path": "tests/ViewportLightingContractTests.cpp",

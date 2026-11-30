@@ -125,6 +125,106 @@ void CsmRejectionsKeepPreviousValues() {
         && Near(settings.receiverBias, 0.002f) && settings.cascadeBlendRange == 250, "shadows still drawn with the kept values");
 }
 
+// 点光与 WarVK 的命令处理器相同：create 半径须大于 0（存 max(1, 半径)）、颜色与强度非负，存活上限 16，成功才发号；
+// 其余命令用 d:<id> 找灯，找不到整条拒绝；setShadowConfig 要一盏活着的灯，分辨率为 128..2048 的 2 的幂、偏移 0..10，
+// 成功时同时打开点光与点光阴影。关掉的灯留在表里。表按创建顺序，id 永不复用。
+std::size_t Rejected(const WarVKLightingInputs& inputs) {
+    return static_cast<std::size_t>(std::count_if(inputs.notes.begin(), inputs.notes.end(),
+        [](const Diagnostic& note) { return note.code == "WARVK_PREVIEW_COMMAND_REJECTED"; }));
+}
+
+// 交给插件的灯表：按创建顺序只留开着的灯，开关、边长与偏移照抄；超出插件安全上限的那盏丢掉并点名，其余照传。
+void PointLightList() {
+    Require(!WarVKPreviewPointLightList(Apply({}).pointLights), "no lights and not enabled gives no list");
+    const std::string create = "warvk:v1;pointLight.create;";
+    auto inputs = Apply({create + "r:10;r:20;r:30;r:500;r:1;r:0.5;r:0.25;r:2", create + "r:0;r:0;r:0;r:300;r:1;r:1;r:1;r:20000",
+        create + "r:-50;r:60;r:70;r:800;r:0;r:1;r:0;r:3", "warvk:v1;pointLight.setShadowConfig;d:1;i:512;r:0.25",
+        "warvk:v1;pointLight.setShadowEnabled;d:3;b:1", "warvk:v1;pointLight.setEnabled;d:1;b:0"});
+    std::vector<War3Map::Diagnostic> notes;
+    const auto list = WarVKPreviewPointLightList(inputs.pointLights, &notes);
+    Require(list && list->structSize == sizeof(War3RenderPointLightsV2)
+        && list->flags == (WAR3_RENDER_POINT_LIGHTS_ENABLED | WAR3_RENDER_POINT_LIGHTS_SHADOWS)
+        && list->shadowResolution == 512 && Near(list->shadowBias, 0.25f) && list->shadowMaxLights == 1, "list switches and cube settings");
+    Require(list->count == 1 && Near(list->lights[0].position[0], -50) && Near(list->lights[0].range, 800)
+        && Near(list->lights[0].color[1], 1) && Near(list->lights[0].intensity, 3) && list->lights[0].shadowIntensity == 1,
+        "disabled light left out, out-of-range light dropped, the rest passed on");
+    Require(notes.size() == 1 && notes[0].code == "WARVK_PREVIEW_POINT_LIGHT_RANGE" && notes[0].message.find("点光 2") != std::string::npos,
+        "the dropped light is named");
+    // 放了灯但没启用：照传灯表，开关都关（插件一盏都不画）。
+    const auto off = WarVKPreviewPointLightList(Apply({create + "r:0;r:0;r:0;r:300;r:1;r:1;r:1;r:1"}).pointLights);
+    Require(off && off->flags == 0 && off->count == 1, "lights without setShadowConfig stay off");
+}
+
+void PointLightRules() {
+    const std::string create = "warvk:v1;pointLight.create;";
+    auto inputs = Apply({});
+    const auto& none = inputs.pointLights;
+    Require(!none.lightsEnabled && !none.shadowEnabled && none.shadowResolution == 1024 && Near(none.shadowBias, 0.05f)
+        && none.shadowMaxLights == 1 && none.lights.empty(), "point light defaults");
+
+    inputs = Apply({create + "r:100;r:200;r:300;r:600;r:1;r:0.5;r:0.25;r:2", create + "r:0;r:0;r:50;r:0.5;r:0;r:0;r:0;r:0",
+        create + "r:0;r:0;r:0;r:0;r:1;r:1;r:1;r:1", create + "r:0;r:0;r:0;r:100;r:-0.1;r:1;r:1;r:1",
+        create + "r:0;r:0;r:0;r:100;r:1;r:1;r:1;r:-1", create + "r:0;r:0;r:0;r:-5;r:1;r:1;r:1;r:1",
+        create + "r:0;r:0;r:0;r:100;r:1;r:1;r:1;r:nan", create + "r:0;r:0;r:0;r:100;r:1;r:1;r:1"});
+    const auto& made = inputs.pointLights;
+    Require(made.lights.size() == 2 && made.lights[0].id == 1 && made.lights[1].id == 2, "valid creates get ids in order");
+    const auto& first = made.lights[0];
+    Require(first.active && Near(first.position[0], 100) && Near(first.position[1], 200) && Near(first.position[2], 300)
+        && Near(first.range, 600) && Near(first.color[0], 1) && Near(first.color[1], 0.5f) && Near(first.color[2], 0.25f)
+        && Near(first.intensity, 2) && first.shadowIntensity == 0, "create stores the light with no shadow");
+    Require(Near(made.lights[1].range, 1), "radius 0.5 is stored as 1");
+    Require(Rejected(inputs) == 5, "zero or negative radius, negative colour or intensity, wrong arity rejected");
+    Require(!made.lightsEnabled, "creating lights does not enable them");
+
+    std::vector<std::string> many;
+    for (int i = 0; i < 17; ++i) many.push_back(create + "r:" + std::to_string(i) + ";r:0;r:0;r:300;r:1;r:1;r:1;r:1");
+    inputs = Apply(many);
+    Require(inputs.pointLights.lights.size() == 16 && inputs.pointLights.lights.back().id == 16 && Rejected(inputs) == 1,
+        "the 17th live light is rejected");
+
+    const std::string light = create + "r:0;r:0;r:100;r:400;r:1;r:1;r:1;r:1";
+    const std::string config = "warvk:v1;pointLight.setShadowConfig;";
+    inputs = Apply({config + "d:1;i:1024;r:0.1", light, config + "d:2;i:512;r:0.2", config + "d:1;i:512;r:0.2",
+        config + "d:1;i:100;r:0.1", config + "d:1;i:4096;r:0.1", config + "d:1;i:64;r:0.1", config + "d:1;i:1024;r:11",
+        config + "d:1;i:1024;r:-0.1", config + "i:1024;r:0.1"});
+    const auto& configured = inputs.pointLights;
+    Require(configured.lightsEnabled && configured.shadowEnabled && configured.shadowResolution == 512
+        && Near(configured.shadowBias, 0.2f) && configured.shadowMaxLights == 1,
+        "shadow config needs a live light, takes a power of two 128..2048 and bias 0..10, and enables both");
+    Require(Rejected(inputs) == 8, "shadow config before any light, on an unknown id, out of range or without id rejected");
+    inputs = Apply({light, config + "d:1;i:128;r:0", config + "d:1;i:2048;r:10"});
+    Require(inputs.pointLights.shadowResolution == 2048 && Near(inputs.pointLights.shadowBias, 10) && Rejected(inputs) == 0,
+        "shadow config bounds are inclusive");
+    std::size_t malformed = 0;
+    inputs = Apply({light, config + "d:0;i:1024;r:0.1", config + "d:-1;i:1024;r:0.1", "warvk:v1;pointLight.setEnabled;i:1;b:0"});
+    for (const auto& note : inputs.notes) malformed += note.code == "WARVK_PREVIEW_COMMAND_MALFORMED";
+    Require(malformed == 2 && Rejected(inputs) == 1 && !inputs.pointLights.lightsEnabled && inputs.pointLights.lights[0].active,
+        "d:0 and d:-1 fail to parse; an i: object argument is rejected");
+
+    inputs = Apply({create + "r:0;r:0;r:100;r:400;r:1;r:1;r:1;r:1", create + "r:10;r:10;r:100;r:400;r:1;r:0;r:0;r:1",
+        "warvk:v1;pointLight.setEnabled;d:1;b:0", "warvk:v1;pointLight.setPosition;d:2;r:5;r:6;r:7",
+        "warvk:v1;pointLight.setColorIntensity;d:2;r:0;r:1;r:0;r:3", "warvk:v1;pointLight.setColorIntensity;d:2;r:0;r:-1;r:0;r:3",
+        "warvk:v1;pointLight.setRadius;d:2;r:0.25", "warvk:v1;pointLight.setRadius;d:2;r:0",
+        "warvk:v1;pointLight.setShadowEnabled;d:2;b:1", "warvk:v1;pointLight.setShadowEnabled;d:1;b:1",
+        "warvk:v1;pointLight.setShadowEnabled;d:1;b:0", "warvk:v1;pointLight.setPosition;d:9;r:0;r:0;r:0"});
+    const auto& edited = inputs.pointLights;
+    Require(edited.lights.size() == 2 && !edited.lights[0].active && edited.lights[0].shadowIntensity == 0,
+        "a disabled light stays in the list");
+    const auto& second = edited.lights[1];
+    Require(second.active && Near(second.position[0], 5) && Near(second.position[1], 6) && Near(second.position[2], 7)
+        && Near(second.color[1], 1) && Near(second.color[0], 0) && Near(second.intensity, 3) && Near(second.range, 1)
+        && second.shadowIntensity == 1, "position, colour, radius and shadow edits");
+    Require(Rejected(inputs) == 3, "negative colour, zero radius and unknown id rejected");
+
+    inputs = Apply({create + "r:0;r:0;r:100;r:400;r:1;r:1;r:1;r:1", create + "r:1;r:0;r:100;r:400;r:1;r:1;r:1;r:1",
+        "warvk:v1;pointLight.destroy;d:1", "warvk:v1;pointLight.setPosition;d:1;r:0;r:0;r:0", "warvk:v1;pointLight.destroy;d:1",
+        create + "r:2;r:0;r:100;r:400;r:1;r:1;r:1;r:1"});
+    const auto& rest = inputs.pointLights;
+    Require(rest.lights.size() == 2 && rest.lights[0].id == 2 && rest.lights[1].id == 3 && Near(rest.lights[1].position[0], 2),
+        "destroy removes the light and keeps creation order");
+    Require(Rejected(inputs) == 2, "commands on a destroyed light are rejected");
+}
+
 War3RenderEnvironmentV2 Base() {
     War3RenderEnvironmentV2 base{sizeof(base), {0, 0, 1}, {0.5f, 0.5f, 0.5f}, {0.2f, 0.2f, 0.2f}, WAR3_RENDER_FOG_LINEAR,
         100, 900, 0, {0.1f, 0.2f, 0.3f}, 0, 0, 0, 0, 0, 0, nullptr};
@@ -280,6 +380,8 @@ int main() {
         SunShadowSettings();
         ShadowGroundHint();
         CsmRejectionsKeepPreviousValues();
+        PointLightRules();
+        PointLightList();
         std::cout << "WarVK lighting preview: managed commands, order, clock, profile, csm, rejections, environment, "
             "terrain light, sun shadow settings and ground hint passed\n";
         return 0;

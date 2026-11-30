@@ -17,7 +17,7 @@ namespace {
 constexpr std::string_view kSubsystem = "Render.WarVKLightingPreview";
 constexpr std::string_view kPrefix = "warvk:v1;";
 
-// 一个参数：类型字母与原值（与 WarVK 的线格式相同：b:0/1、i:整数、r:实数、s:文本）。
+// 一个参数：类型字母与原值（与 WarVK 的线格式相同：b:0/1、i:整数、r:实数、s:文本、d:对象 id）。
 struct Argument {
     char type = 0;
     bool boolean = false;
@@ -45,6 +45,11 @@ bool Parse(std::string_view token, Argument& output) {
         return error == std::errc{} && at == end && std::isfinite(output.real);
     }
     case 's': return true;
+    case 'd': { // WireType::Id：正的十进制 int32，0 与负数在解析时即拒绝
+        const auto end = value.data() + value.size();
+        const auto [at, error] = std::from_chars(value.data(), end, output.integer);
+        return error == std::errc{} && at == end && output.integer > 0;
+    }
     default: return false;
     }
 }
@@ -87,7 +92,25 @@ bool NonNegative(float value) { return std::isfinite(value) && value >= 0.0f; }
 
 bool Lighting(std::string_view name) {
     return name.starts_with("sun.") || name.starts_with("dayNight.") || name.starts_with("lightingClock.")
-        || name.starts_with("lightingCycle.") || name.starts_with("csm.");
+        || name.starts_with("lightingCycle.") || name.starts_with("csm.") || name.starts_with("pointLight.");
+}
+
+// 点光颜色与强度（create、setColorIntensity）：颜色各分量非负、强度非负；非有限值在解析时已拒绝。
+bool PointLightColor(const Argument& red, const Argument& green, const Argument& blue, const Argument& intensity) {
+    return NonNegative(red.real) && NonNegative(green.real) && NonNegative(blue.real) && NonNegative(intensity.real);
+}
+
+// 命令里的点光对象：create 返回的公开 id（d:）。找不到（未建或已删）时 WarVK 拒绝整条命令。
+WarVKPreviewPointLight* FindPointLight(WarVKPreviewPointLights& lights, const Argument& id) {
+    if (id.type != 'd') return nullptr;
+    const auto found = std::find_if(lights.lights.begin(), lights.lights.end(),
+        [&](const WarVKPreviewPointLight& light) { return light.id == static_cast<std::uint32_t>(id.integer); });
+    return found == lights.lights.end() ? nullptr : &*found;
+}
+
+// 点光阴影图分辨率：128..2048 之间的 2 的幂。
+bool PointShadowResolution(std::int32_t value) {
+    return value >= 128 && value <= 2048 && (value & (value - 1)) == 0;
 }
 
 // WarVK HoldLightingTime：0..24，24 记为 0，时钟改为定住。
@@ -131,6 +154,52 @@ Outcome Apply(WarVKLightingInputs& inputs, const Command& command) {
             return Outcome::Rejected;
         inputs.receiver.receiverBias = a[0].real;
         inputs.receiver.cascadeBlendRange = a[1].real;
+    } else if (name.starts_with("pointLight.")) {
+        auto& p = inputs.pointLights;
+        if (name == "pointLight.create") {
+            if (!Matches(command, "rrrrrrrr") || !(a[3].real > 0.0f) || !PointLightColor(a[4], a[5], a[6], a[7])
+                || p.lights.size() >= kWarVKPreviewMaxPointLights) return Outcome::Rejected;
+            WarVKPreviewPointLight light;
+            light.id = p.nextId++;
+            light.position = {a[0].real, a[1].real, a[2].real};
+            light.range = std::max(1.0f, a[3].real);
+            light.color = {a[4].real, a[5].real, a[6].real};
+            light.intensity = a[7].real;
+            p.lights.push_back(light);
+        } else {
+            if (a.empty()) return Outcome::Rejected;
+            auto* light = FindPointLight(p, a[0]);
+            if (!light) return Outcome::Rejected;
+            if (name == "pointLight.destroy") {
+                if (a.size() != 1) return Outcome::Rejected;
+                p.lights.erase(p.lights.begin() + (light - p.lights.data()));
+            } else if (name == "pointLight.setShadowConfig") {
+                // 要一盏活着的灯，但分辨率与偏移是全局的；成功时同时打开点光与点光阴影。
+                if (!Matches(command, "dir") || !PointShadowResolution(a[1].integer) || a[2].real < 0.0f || a[2].real > 10.0f)
+                    return Outcome::Rejected;
+                p.shadowResolution = static_cast<std::uint32_t>(a[1].integer);
+                p.shadowBias = a[2].real;
+                p.lightsEnabled = p.shadowEnabled = true;
+            } else if (name == "pointLight.setEnabled") {
+                if (!Matches(command, "db")) return Outcome::Rejected;
+                light->active = a[1].boolean;
+            } else if (name == "pointLight.setPosition") {
+                if (!Matches(command, "drrr")) return Outcome::Rejected;
+                light->position = {a[1].real, a[2].real, a[3].real};
+            } else if (name == "pointLight.setColorIntensity") {
+                if (!Matches(command, "drrrr") || !PointLightColor(a[1], a[2], a[3], a[4])) return Outcome::Rejected;
+                light->color = {a[1].real, a[2].real, a[3].real};
+                light->intensity = a[4].real;
+            } else if (name == "pointLight.setRadius") {
+                if (!Matches(command, "dr") || !(a[1].real > 0.0f)) return Outcome::Rejected;
+                light->range = std::max(1.0f, a[1].real);
+            } else if (name == "pointLight.setShadowEnabled") {
+                if (!Matches(command, "db")) return Outcome::Rejected;
+                light->shadowIntensity = a[1].boolean ? 1.0f : 0.0f;
+            } else {
+                return Outcome::Unknown;
+            }
+        }
     } else if (name == "dayNight.setEnabled") {
         if (!Matches(command, "b")) return Outcome::Rejected;
         s.dayNight.enabled = s.dayNight.celestialMotionEnabled = s.dayNight.timeColorGradingEnabled = a[0].boolean;
@@ -316,6 +385,39 @@ std::optional<float> WarVKShadowGroundMedian(std::vector<float> heights) {
     if (heights.size() < 5) return std::nullopt;
     std::sort(heights.begin(), heights.end());
     return heights[heights.size() / 2];
+}
+
+
+std::optional<War3RenderPointLightsV2> WarVKPreviewPointLightList(const WarVKPreviewPointLights& lights,
+    std::vector<Diagnostic>* notes) {
+    if (lights.lights.empty() && !lights.lightsEnabled) return std::nullopt;
+    War3RenderPointLightsV2 out{};
+    out.structSize = sizeof(out);
+    out.flags = (lights.lightsEnabled ? WAR3_RENDER_POINT_LIGHTS_ENABLED : 0u) | (lights.shadowEnabled ? WAR3_RENDER_POINT_LIGHTS_SHADOWS : 0u);
+    out.shadowResolution = lights.shadowResolution;
+    out.shadowBias = lights.shadowBias;
+    out.shadowMaxLights = lights.shadowMaxLights;
+    const auto within = [](float value, float limit) { return std::isfinite(value) && std::abs(value) <= limit; };
+    for (const auto& light : lights.lights) {
+        if (!light.active) continue; // pointLight.setEnabled 关着：留在灯表里但不画
+        const bool fits = within(light.position[0], 1.0e7f) && within(light.position[1], 1.0e7f) && within(light.position[2], 1.0e7f)
+            && within(light.range, 1.0e6f) && light.range >= 1.0f && within(light.intensity, 1.0e4f)
+            && within(light.color[0], 1.0e4f) && within(light.color[1], 1.0e4f) && within(light.color[2], 1.0e4f)
+            && light.shadowIntensity >= 0.0f && light.shadowIntensity <= 1.0f;
+        if (!fits) {
+            if (notes) notes->push_back({DiagnosticSeverity::Warning, std::string(kSubsystem), "WARVK_PREVIEW_POINT_LIGHT_RANGE",
+                "点光 " + std::to_string(light.id) + " 超出预览范围（位置 1e7、半径 1e6、颜色与强度 1e4），预览不画这盏，游戏照常画",
+                std::nullopt});
+            continue;
+        }
+        if (out.count == WAR3_RENDER_POINT_LIGHT_MAX) break; // 游戏同时最多 16 盏，命令已拒绝第 17 盏
+        auto& target = out.lights[out.count++];
+        for (std::size_t i = 0; i < 3; ++i) { target.position[i] = light.position[i]; target.color[i] = light.color[i]; }
+        target.range = light.range;
+        target.intensity = light.intensity;
+        target.shadowIntensity = light.shadowIntensity;
+    }
+    return out;
 }
 
 } // namespace War3Map::Render

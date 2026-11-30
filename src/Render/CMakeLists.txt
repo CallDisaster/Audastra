@@ -80,7 +80,7 @@ target_compile_options(War3MapRenderAdapters PRIVATE /W4 /permissive- /utf-8)
 # WarVK 光照核心（同一作者，按 WarVK 仓库 LICENSE-AUDASTRA.md 使用）：太阳周期与世界光照、级联阴影、接收端 UBO。
 # 算术须与 WarVK 逐字一致，只用值安全的浮点设置（/fp:precise，不把乘加收缩成 FMA）。
 add_library(War3MapWarVKLighting STATIC WarVKLighting/wlc_sun.cpp WarVKLighting/wlc_csm.cpp WarVKLighting/wlc_receiver.cpp
-    WarVKLighting/wlc_caster.cpp)
+    WarVKLighting/wlc_caster.cpp WarVKLighting/wlc_point.cpp)
 add_library(War3MapEditor::WarVKLighting ALIAS War3MapWarVKLighting)
 target_include_directories(War3MapWarVKLighting PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/WarVKLighting")
 target_compile_features(War3MapWarVKLighting PUBLIC cxx_std_17)
@@ -236,9 +236,19 @@ if(Vulkan_FOUND AND WAR3MAPEDITOR_DXC_EXECUTABLE AND WAR3MAPEDITOR_GLSLANG_EXECU
                 WarVKLighting/shaders/wlc_shadow_caster_interface.h VERBATIM)
         list(APPEND _spv_headers "${_spv_header}")
     endforeach()
-    # WarVK 光照核心的 GLSL（接收端、全屏三角形、Alpha 投射物）：与 WarVK 同用 glslangValidator --target-env vulkan1.3。
+    # WarVK 光照核心的 GLSL（接收端只有太阳 / 太阳加点光、全屏三角形、Alpha 投射物、点光立方图投射物）：
+    # 与 WarVK 同用 glslangValidator --target-env vulkan1.3。生成的 SPIR-V 与 WarVK 逐字节比对时用的是 glslang 16.0.0；
+    # 换了版本只提醒（照常编译），换版本后要重新逐字节比对。
+    execute_process(COMMAND "${WAR3MAPEDITOR_GLSLANG_EXECUTABLE}" --version
+        OUTPUT_VARIABLE _wlc_glslang_version ERROR_QUIET RESULT_VARIABLE _wlc_glslang_result)
+    if(NOT _wlc_glslang_result EQUAL 0 OR NOT _wlc_glslang_version MATCHES "Glslang Version: [0-9]+:16\\.0\\.0")
+        string(REGEX MATCH "Glslang Version: [^\n]*" _wlc_glslang_line "${_wlc_glslang_version}")
+        message(WARNING "WarVK 光照着色器按 glslang 16.0.0 与 WarVK 逐字节比对过，这里是“${_wlc_glslang_line}”："
+            "照常编译，但换版本后须重新比对 SPIR-V")
+    endif()
     file(GLOB _wlc_shader_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/WarVKLighting/shaders/*")
-    foreach(_wlc_shader IN ITEMS wlc_sun_receiver.frag wlc_fullscreen.vert wlc_shadow_caster.frag)
+    foreach(_wlc_shader IN ITEMS wlc_sun_receiver.frag wlc_receiver.frag wlc_fullscreen.vert wlc_shadow_caster.frag
+            wlc_shadow_caster_point.frag)
         string(REPLACE "." "_" _wlc_name "${_wlc_shader}")
         set(_spv_header "${CMAKE_CURRENT_BINARY_DIR}/Spv_${_wlc_name}.h")
         add_custom_command(OUTPUT "${_spv_header}"
@@ -253,7 +263,7 @@ if(Vulkan_FOUND AND WAR3MAPEDITOR_DXC_EXECUTABLE AND WAR3MAPEDITOR_GLSLANG_EXECU
         Backend/Vulkan/VulkanModels.cpp Backend/Vulkan/VulkanSkin.cpp Backend/Vulkan/VulkanParticles.cpp
         Backend/Vulkan/VulkanModelLayers.cpp Backend/Vulkan/VulkanSwapchain.cpp
         Backend/Vulkan/VulkanTerrain.cpp Backend/Vulkan/VulkanDraw.cpp Backend/Vulkan/VulkanSunShadows.cpp
-        Backend/Vulkan/VulkanModelShadows.cpp ${_spv_headers})
+        Backend/Vulkan/VulkanModelShadows.cpp Backend/Vulkan/VulkanPointLights.cpp ${_spv_headers})
     target_include_directories(war3-render-vulkan PRIVATE "${PROJECT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}"
         ${Vulkan_INCLUDE_DIRS})
     target_compile_definitions(war3-render-vulkan PRIVATE WAR3_RENDER_PLUGIN_BUILD WAR3_RENDER_BACKEND_VULKAN

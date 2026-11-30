@@ -1,4 +1,5 @@
 #include "VulkanModels.h"
+#include "VulkanPointLights.h"
 #include "VulkanResult.h"
 #include "VulkanSunShadows.h"
 #include "../ModelSurfaceShading.h"
@@ -49,8 +50,11 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
         }
         deferred_.pending = false;
     }
-    // 太阳阴影的阴影图与颜色副本：尺寸变了要先等在途的帧，所以放在录命令之前。
+    // 相机矩阵与 D3D11 后端逐位相同（同一份 ComputeSceneCamera）。
+    const auto cameraMatrices = ComputeSceneCamera(camera, width_, height_, &projection_);
+    // 太阳阴影的阴影图与颜色副本、点光的排序与立方阴影图：尺寸变了要先等在途的帧，所以放在录命令之前。
     const bool shadowsReady = sunShadows_->Active() && SUCCEEDED(PrepareSunShadowResources());
+    const bool pointLights = PreparePointLights(cameraMatrices, measured.pointLights);
 
     // 窗口输出：先拿到一张交换链图像。窗口最小化或交换链过期时本帧只画离屏目标，照常截图。
     bool present = false;
@@ -118,8 +122,6 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
     const auto commands = frame.commands;
     WAR3_VK_TRY(vk_.vkBeginCommandBuffer(commands, &begin));
 
-    // 相机矩阵与 D3D11 后端逐位相同（同一份 ComputeSceneCamera）。
-    const auto cameraMatrices = ComputeSceneCamera(camera, width_, height_, &projection_);
     std::memcpy(viewProjection, &cameraMatrices.scene, sizeof(cameraMatrices.scene));
     std::copy(std::begin(cameraMatrices.eye), std::end(cameraMatrices.eye), cameraEye_);
     frame.uniformOffset = 0;
@@ -135,9 +137,18 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
         vk_.vkCmdResetQueryPool(commands, queries_, slot * kTimestampsPerTimer, kTimestampsPerTimer);
         vk_.vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries_, slot * kTimestampsPerTimer);
     }
-    // 太阳阴影的投射物（每级一层阴影图），在主 pass 之前画；时间戳槽 2、3 记投射物，4、5 记接收端。
-    const auto shadowTimestamps = gpu ? slot * kTimestampsPerTimer + 2 : UINT32_MAX;
-    const bool shadows = DrawSunShadowCasters(frame, cameraMatrices, measured.sunShadows, shadowsReady, shadowTimestamps);
+    // 阴影投射物在主 pass 之前画：太阳每级一层阴影图，点光每盏投影灯六面。两种共用一次裁剪（一块紧凑实例缓冲）。
+    // 时间戳槽 2、3 记太阳投射物，4、5 记接收端，6、7 记立方阴影投射物。
+    const bool shadows = ComputeSunShadowCascades(cameraMatrices, measured.sunShadows, shadowsReady);
+    const auto* pointPlan = pointLights && pointLights_->plan.lightCount && pointLights_->map ? &pointLights_->plan : nullptr;
+    ShadowCullStats cull;
+    if (shadows || pointPlan) CullShadowCasterBatches(frame, shadows ? &sunShadows_->data : nullptr, pointPlan, cull);
+    if (shadows) DrawSunShadowCasters(frame, measured.sunShadows, cull, gpu ? slot * kTimestampsPerTimer + 2 : UINT32_MAX);
+    DrawPointShadowCasters(frame, measured.pointLights, cull, gpu ? slot * kTimestampsPerTimer + 6 : UINT32_MAX);
+    if (shadows || pointPlan) LogShadowCull(cull, shadows ? sunShadows_->data.cascadeCount : 0u);
+    const bool pointShadows = pointLights_->readyMask != 0;
+    // 全屏接收端：画了太阳阴影或本帧要加点光时跑（太阳没画时太阳强度为 0，只加点光）。
+    const bool receiver = shadows || pointLights_->drawn;
     // 上一帧对两张目标的附件写入要先完成并可用，本帧的布局转换（也是一次写入）才不会与之冲突（同步验证的写后写）。
     // 深度上一帧末尾已转为 kDepthReadLayout，源阶段含片元着色器，接在那次转换和之后的采样读取后面。
     std::array<VkImageMemoryBarrier2, 2> toRender{
@@ -216,10 +227,10 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
     if (terrainGridGpu_.enabled) DrawTerrainGrid(frame, commands, true);
     else if (terrain) DrawTerrainBatches(frame, commands, true);
     models_->Draw(frame, true); models_->DrawParticles(frame, true); DrawLayers(frame, true, false);
-    if (shadows) {
-        // 世界（含半透明物体）画完：结束主 pass，接收端乘上太阳阴影；叠加线随后在新 pass 里画，深度只读（叠加线不测深度）。
+    if (receiver) {
+        // 世界（含半透明物体）画完：结束主 pass，接收端乘上太阳阴影、加上点光；叠加线随后在新 pass 里画，深度只读（叠加线不测深度）。
         vk_.vkCmdEndRendering(commands);
-        DrawSunShadowReceiver(frame, cameraMatrices, gpu ? slot * kTimestampsPerTimer + 4 : UINT32_MAX);
+        DrawShadowReceiver(frame, cameraMatrices, shadows, gpu && shadows ? slot * kTimestampsPerTimer + 4 : UINT32_MAX);
         if (overlayCount_ != 0) {
             color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             depth.imageLayout = Vk::kDepthReadLayout;
@@ -239,7 +250,7 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
             vk_.vkCmdDraw(commands, overlayCount_, 1, 0, 0);
         }
     }
-    if (!shadows || overlayCount_ != 0) vk_.vkCmdEndRendering(commands);
+    if (!receiver || overlayCount_ != 0) vk_.vkCmdEndRendering(commands);
     if (gpu) vk_.vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries_, slot * kTimestampsPerTimer + 1);
 
     // 推迟读回写进单独的缓冲，下一帧不会覆盖它；同步截图照旧用 readback_。
@@ -260,7 +271,7 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
         // 深度转为片元着色器可读的布局；要截图或呈现时颜色同时转为拷贝源。
         // 画了阴影时深度已在接收端前转为只读，这里只排在那之后的读取之后（同布局，不再转换）。
         std::array<VkImageMemoryBarrier2, 2> afterPass{
-            ImageBarrier(depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, shadows ? kDepthReadLayout : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            ImageBarrier(depth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, receiver ? kDepthReadLayout : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                 kDepthReadLayout,
                 VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
@@ -327,6 +338,7 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
     acquiredGuard.armed = false;
     if (gpu) {
         gpu->shadows = shadows;
+        gpu->points = pointShadows;
         measured.gpuSerial = gpu->serial = ++gpuSerial_;
         nextGpuTimer_ = (nextGpuTimer_ + 1) % gpuTimers_.size();
     }
@@ -403,14 +415,22 @@ void VulkanScene::PollGpuTimings(std::vector<GpuTiming>& output) {
         const auto index = (nextGpuTimer_ + k) % gpuTimers_.size();
         auto& timer = gpuTimers_[index];
         if (!timer.serial) continue;
-        // 每个时间戳两个 64 位：值与可用标志。画了阴影的帧连投射物、接收端的四个一起取。
+        // 每个时间戳两个 64 位：值与可用标志。整帧两个总取；画了太阳阴影的帧再取投射物、接收端四个，画了立方阴影的帧再取两个。
+        // 没写的时间戳永远不可用，所以按段分别取。
         std::array<std::uint64_t, kTimestampsPerTimer * 2> values{};
-        const auto queries = timer.shadows ? kTimestampsPerTimer : 2u;
-        const auto result = vk_.vkGetQueryPoolResults(device_, queries_, static_cast<std::uint32_t>(index * kTimestampsPerTimer), queries,
-            sizeof(std::uint64_t) * 2 * queries, values.data(), sizeof(std::uint64_t) * 2,
-            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
-        bool pending = result == VK_NOT_READY;
-        for (std::uint32_t query = 0; result == VK_SUCCESS && query < queries; ++query) pending |= !values[query * 2 + 1];
+        auto result = VK_SUCCESS;
+        bool pending = false;
+        const auto read = [&](std::uint32_t first, std::uint32_t queries) {
+            if (result != VK_SUCCESS) return;
+            result = vk_.vkGetQueryPoolResults(device_, queries_, static_cast<std::uint32_t>(index * kTimestampsPerTimer) + first, queries,
+                sizeof(std::uint64_t) * 2 * queries, values.data() + first * 2, sizeof(std::uint64_t) * 2,
+                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+            pending |= result == VK_NOT_READY;
+            for (std::uint32_t query = first; result == VK_SUCCESS && query < first + queries; ++query) pending |= !values[query * 2 + 1];
+        };
+        read(0, 2);
+        if (timer.shadows) read(2, 4);
+        if (timer.points) read(6, 2);
         if (pending) break;
         const auto elapsed = [&](std::uint32_t first, std::uint64_t& nanoseconds) {
             const auto begin = values[first * 2] & timestampMask_, end = values[first * 2 + 2] & timestampMask_;
@@ -423,6 +443,7 @@ void VulkanScene::PollGpuTimings(std::vector<GpuTiming>& output) {
         if (result == VK_SUCCESS) {
             timing.available = elapsed(0, timing.nanoseconds);
             timing.shadowTimes = timer.shadows && elapsed(2, timing.casterNs) && elapsed(4, timing.receiverNs);
+            timing.pointTimes = timer.points && elapsed(6, timing.pointCasterNs);
         }
         output.push_back(timing);
         timer.serial = 0;

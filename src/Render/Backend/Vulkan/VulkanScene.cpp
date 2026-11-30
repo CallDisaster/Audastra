@@ -1,5 +1,6 @@
 #include "VulkanModels.h"
 #include "VulkanResult.h"
+#include "VulkanPointLights.h"
 #include "VulkanSunShadows.h"
 #include "War3MapCore/Render/TerrainTextureAtlas.h"
 #include <DirectXMath.h>
@@ -76,7 +77,8 @@ std::uint32_t VulkanScene::MemoryType(std::uint32_t bits, VkMemoryPropertyFlags 
     return UINT32_MAX;
 }
 
-VulkanScene::VulkanScene() : models_(std::make_unique<ModelBatch>(*this)), sunShadows_(std::make_unique<SunShadows>()) {}
+VulkanScene::VulkanScene() : models_(std::make_unique<ModelBatch>(*this)), sunShadows_(std::make_unique<SunShadows>()),
+    pointLights_(std::make_unique<PointLights>()) {}
 
 namespace {
 // 作者看到的两类原因：没有能用的驱动；有驱动但设备缺东西（后面写明缺什么）。
@@ -281,6 +283,9 @@ HRESULT VulkanScene::CreateDevice(std::uint64_t adapterLuid) {
     // 太阳阴影的投射物管线开深度夹紧（阴影图近处被裁掉的投射物仍要写深度）；设备没有时不画阴影。
     depthClamp_ = features.features.depthClamp != 0;
     enable.features.depthClamp = features.features.depthClamp;
+    // 点光的立方阴影图按立方体数组取样；设备没有时不画点光（状态报 UNSUPPORTED）。
+    imageCubeArray_ = features.features.imageCubeArray != 0;
+    enable.features.imageCubeArray = features.features.imageCubeArray;
     skinStorageSupported_ = properties.limits.maxPerStageDescriptorStorageBuffers >= 5
         && properties.limits.maxDescriptorSetStorageBuffers >= 5;
     maxStorageRange_ = properties.limits.maxStorageBufferRange;
@@ -1030,6 +1035,7 @@ HRESULT VulkanScene::SetOverlay(const std::vector<War3RenderVertexV2>& vertices)
 VulkanScene::~VulkanScene() {
     if (device_) {
         vk_.vkDeviceWaitIdle(device_);
+        DestroyPointLights();
         DestroySunShadows();
         for (auto& [key, pipeline] : pipelines_) vk_.vkDestroyPipeline(device_, pipeline, nullptr);
         pipelines_.clear();

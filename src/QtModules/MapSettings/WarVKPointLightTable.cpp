@@ -4,7 +4,10 @@
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapData/TerrainEditing.h"
 
+#include <QCheckBox>
 #include <QColorDialog>
+#include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QFont>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -22,8 +25,8 @@ namespace War3Map::Modules {
 namespace {
 // 新点光离地 300。
 constexpr double kDefaultHeight = 300;
-// 列：X、Y、离地高度（原始字段为 z）、半径、颜色、强度。
-enum Column : int { kX, kY, kHeight, kRadius, kColor, kIntensity, kColumns };
+// 列：X、Y、离地高度（原始字段为 z）、半径、颜色、强度、投影。
+enum Column : int { kX, kY, kHeight, kRadius, kColor, kIntensity, kShadow, kColumns };
 
 QColor LightColor(const MapData::WarVKPointLight& light) {
     return QColor::fromRgbF(static_cast<float>(light.red), static_cast<float>(light.green), static_cast<float>(light.blue));
@@ -42,6 +45,27 @@ WarVKPointLightTable::WarVKPointLightTable(QtProject::EditorProject& project, Co
     : QWidget(parent), project_(project), commit_(std::move(commit)) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
+    // 启用单独一行（原始字段模式下是较长的 pointLight.setShadowConfig），分辨率与偏移在下一行，窄页面不出横向滚动。
+    enable_ = new QCheckBox(tr("启用点光"), this);
+    enable_->setObjectName(QStringLiteral("mapWarVKPointLightsEnabled"));
+    enable_->setToolTip(QStringLiteral("pointLight.setShadowConfig"));
+    layout->addWidget(enable_);
+    auto* config = new QHBoxLayout;
+    resolution_ = new QComboBox(this);
+    resolution_->setObjectName(QStringLiteral("mapWarVKPointShadowResolution"));
+    for (std::uint32_t size = MapData::kWarVKPointShadowResolutionMin; size <= MapData::kWarVKPointShadowResolutionMax; size *= 2)
+        resolution_->addItem(tr("阴影图 %1").arg(size), size);
+    config->addWidget(resolution_);
+    bias_ = new QDoubleSpinBox(this);
+    bias_->setObjectName(QStringLiteral("mapWarVKPointShadowBias"));
+    bias_->setRange(0, MapData::kWarVKPointShadowBiasMax);
+    bias_->setDecimals(3);
+    bias_->setSingleStep(0.01);
+    bias_->setPrefix(tr("偏移 "));
+    bias_->setKeyboardTracking(false);
+    config->addWidget(bias_);
+    config->addStretch();
+    layout->addLayout(config);
     table_ = new QTableWidget(0, kColumns, this);
     table_->setObjectName(QStringLiteral("mapWarVKPointLights"));
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -66,6 +90,9 @@ WarVKPointLightTable::WarVKPointLightTable(QtProject::EditorProject& project, Co
     connect(table_, &QTableWidget::itemSelectionChanged, this, [this] { UpdateButtons(); emit SelectionChanged(); });
     connect(add_, &QPushButton::clicked, this, &WarVKPointLightTable::AddAtCenter);
     connect(remove_, &QPushButton::clicked, this, &WarVKPointLightTable::RemoveSelected);
+    connect(enable_, &QCheckBox::toggled, this, &WarVKPointLightTable::CommitPointShadow);
+    connect(resolution_, &QComboBox::currentIndexChanged, this, &WarVKPointLightTable::CommitPointShadow);
+    connect(bias_, &QDoubleSpinBox::valueChanged, this, &WarVKPointLightTable::CommitPointShadow);
     Show({}, false);
 }
 
@@ -86,8 +113,12 @@ void WarVKPointLightTable::Show(const MapData::WarVKMapSettings& settings, bool 
         table_->clearSelection();
         table_->setHorizontalHeaderLabels(raw_
             ? QStringList{QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("z"), QStringLiteral("radius"),
-                QStringLiteral("rgb"), QStringLiteral("intensity")}
-            : QStringList{tr("X"), tr("Y"), tr("离地高度"), tr("半径"), tr("颜色"), tr("强度")});
+                QStringLiteral("rgb"), QStringLiteral("intensity"), QStringLiteral("shadow")}
+            : QStringList{tr("X"), tr("Y"), tr("离地高度"), tr("半径"), tr("颜色"), tr("强度"), tr("投影")});
+        // 游戏里同时只有 1 盏灯有立方阴影（pointShadowMaxLights = 1，没有命令能改）。
+        table_->horizontalHeaderItem(kShadow)->setToolTip(
+            tr("游戏里同时只有 1 盏投影：勾选的灯按 强度 × 颜色峰值 × 半径² / (1 + 到镜头距离²) 排序，只有第一的有阴影，"
+               "其余照常发光"));
         table_->setRowCount(static_cast<int>(shown_.pointLights.size()));
         for (int row = 0; row < table_->rowCount(); ++row) {
             const auto& light = shown_.pointLights[static_cast<std::size_t>(row)];
@@ -100,6 +131,9 @@ void WarVKPointLightTable::Show(const MapData::WarVKMapSettings& settings, bool 
                     item->setFlags(item->flags() & ~Qt::ItemIsEditable);
                     item->setData(Qt::DecorationRole, LightColor(light));
                     item->setText(LightColor(light).name());
+                } else if (column == kShadow) {
+                    item->setFlags((item->flags() & ~Qt::ItemIsEditable) | Qt::ItemIsUserCheckable);
+                    item->setCheckState(light.castsShadow ? Qt::Checked : Qt::Unchecked);
                 } else {
                     item->setData(Qt::EditRole, values[column]);
                 }
@@ -126,14 +160,34 @@ void WarVKPointLightTable::Show(const MapData::WarVKMapSettings& settings, bool 
             }
         }
     }
+    {
+        const QSignalBlocker enableBlocker(enable_), resolutionBlocker(resolution_), biasBlocker(bias_);
+        const auto config = shown_.pointShadow.value_or(MapData::WarVKPointShadowConfig{});
+        enable_->setChecked(shown_.pointShadow.has_value());
+        enable_->setText(raw_ ? QStringLiteral("pointLight.setShadowConfig") : tr("启用点光"));
+        resolution_->setCurrentIndex(resolution_->findData(config.resolution));
+        bias_->setValue(config.bias);
+    }
     count_->setText(QStringLiteral("%1 / %2").arg(shown_.pointLights.size()).arg(MapData::kWarVKMaxPointLights));
     UpdateButtons();
     emit SelectionChanged();
 }
 
+void WarVKPointLightTable::CommitPointShadow() {
+    auto next = shown_;
+    if (enable_->isChecked())
+        next.pointShadow = MapData::WarVKPointShadowConfig{resolution_->currentData().toUInt(), bias_->value()};
+    else
+        next.pointShadow.reset();
+    if (next.pointShadow == shown_.pointShadow) return;
+    const auto label = !next.pointShadow ? tr("停用点光") : !shown_.pointShadow ? tr("启用点光") : tr("修改点光阴影设置");
+    commit_(std::move(next), label);
+}
+
 void WarVKPointLightTable::SetAvailable(bool available) {
     available_ = available;
     table_->setEnabled(available);
+    enable_->setEnabled(available);
     UpdateButtons();
 }
 
@@ -166,6 +220,8 @@ void WarVKPointLightTable::SetCenterAddVisible(bool visible) { add_->setVisible(
 void WarVKPointLightTable::UpdateButtons() {
     add_->setEnabled(available_ && shown_.pointLights.size() < MapData::kWarVKMaxPointLights);
     remove_->setEnabled(available_ && table_->selectionModel()->hasSelection());
+    resolution_->setEnabled(available_ && enable_->isChecked());
+    bias_->setEnabled(available_ && enable_->isChecked());
 }
 
 void WarVKPointLightTable::EditCell(int row, int column) {
@@ -186,6 +242,10 @@ void WarVKPointLightTable::EditCell(int row, int column) {
     case kHeight: light.z = value + Ground(light).value_or(0); break;
     case kRadius: light.radius = value; break;
     case kIntensity: light.intensity = value; break;
+    case kShadow:
+        light.castsShadow = table_->item(row, column)->checkState() == Qt::Checked;
+        commit_(std::move(next), light.castsShadow ? tr("点光 %1 投影").arg(light.id) : tr("点光 %1 不投影").arg(light.id));
+        return;
     default: return;
     }
     commit_(std::move(next), tr("修改点光 %1").arg(light.id));

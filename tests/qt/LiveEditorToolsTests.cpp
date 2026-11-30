@@ -3623,6 +3623,34 @@ void LiveEditorToolsTests::WarVKSettingsUseSettingsUndoAndRefuseSeventeenth() {
     QVERIFY(!f.tools->Invoke("map_warvk_set", badRadius).value("ok").toBool());
     QCOMPARE(settingsUndo->count(), undoBeforeLights + 1);
     QCOMPARE(f.project.QueryWarVKMapSettings().value->pointLights.size(), std::size_t{2});
+
+    // 启用点光与投影：get 给出 point_light_config（默认不启用）与每盏的 casts_shadow；set 启用时缺省 1024 / 0.05，
+    // 分辨率只收 128–2048 的 2 的幂；enabled=false 取消。
+    QVERIFY(!lit.value("point_light_config").toObject().value("enabled").toBool());
+    QVERIFY(!shown[0].toObject().value("casts_shadow").toBool());
+    auto enable = f.Context();
+    enable.insert("point_light_config", QJsonObject{{"enabled", true}});
+    enable.insert("point_lights", QJsonArray{QJsonObject{{"id", "9"}, {"x", 0}, {"y", 0}, {"z", 50}, {"casts_shadow", true}}});
+    const auto enabled = f.tools->Invoke("map_warvk_set", enable);
+    QVERIFY2(enabled.value("ok").toBool(), qPrintable(Explain(enabled)));
+    const auto config = enabled.value("point_light_config").toObject();
+    QVERIFY(config.value("enabled").toBool() && config.value("resolution").toInt() == 1024 && config.value("bias").toDouble() == 0.05);
+    QVERIFY(enabled.value("point_lights").toArray()[0].toObject().value("casts_shadow").toBool());
+    QCOMPARE(settingsUndo->count(), undoBeforeLights + 2);
+    auto badSize = f.Context();
+    badSize.insert("point_light_config", QJsonObject{{"enabled", true}, {"resolution", 300}});
+    // 分辨率不在 schema 的枚举里：参数校验就拒绝，设置不变。
+    QCOMPARE(ErrorCode(f.tools->Invoke("map_warvk_set", badSize)), QString("LIVE_EDITOR_RPC_ERROR"));
+    QVERIFY(f.project.QueryWarVKMapSettings().value->pointShadow == MapData::WarVKPointShadowConfig{});
+    auto sized = f.Context();
+    sized.insert("point_light_config", QJsonObject{{"enabled", true}, {"resolution", 2048}, {"bias", 0.2}});
+    const auto resized = f.tools->Invoke("map_warvk_set", sized);
+    QVERIFY2(resized.value("ok").toBool(), qPrintable(Explain(resized)));
+    QVERIFY(f.project.QueryWarVKMapSettings().value->pointShadow == MapData::WarVKPointShadowConfig({2048, 0.2}));
+    auto disable = f.Context();
+    disable.insert("point_light_config", QJsonObject{{"enabled", false}});
+    QVERIFY(f.tools->Invoke("map_warvk_set", disable).value("ok").toBool());
+    QVERIFY(!f.project.QueryWarVKMapSettings().value->pointShadow);
 }
 
 QTEST_MAIN(LiveEditorToolsTests)

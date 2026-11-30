@@ -2,6 +2,7 @@
 
 #include "War3MapCore/RenderPluginV2.h"
 #include "War3MapCore/RenderPluginTerrainBlight.h"
+#include "War3MapCore/RenderPluginPointLights.h"
 #include "War3MapCore/RenderPluginTerrainLight.h"
 #include "War3MapCore/Render/ViewRay.h"
 #include "War3MapCore/Render/FrameCapture.h"
@@ -201,6 +202,15 @@ public:
     [[nodiscard]] bool HasTerrainLightSupport() const;
     // 插件最后接受的地表光，空 = 插件里没设。
     [[nodiscard]] const std::optional<War3RenderTerrainLightV2>& AppliedTerrainLight() const noexcept { return appliedTerrainLight_; }
+    // WarVK 点光（RenderPluginPointLights.h）：空 = 没有点光。值没变不重发，渲染器重建时自动重交。
+    // 插件不支持时返回 false（清空总是成功）。
+    bool SetPointLights(std::optional<War3RenderPointLightsV2> lights);
+    [[nodiscard]] bool HasPointLightSupport() const;
+    // 插件最后接受的灯表，空 = 插件里没有；序号为本渲染器上被接受的次数，与状态的 settingsRevision 对应。
+    [[nodiscard]] const std::optional<War3RenderPointLightsV2>& AppliedPointLights() const noexcept { return appliedPointLights_; }
+    [[nodiscard]] std::uint64_t PointLightsRevision() const noexcept { return pointLightsRevision_; }
+    // 插件最近发布的一帧点光事实；不支持或读取失败为空。
+    [[nodiscard]] std::optional<War3RenderPointLightStatusV2> PointLightStatus() const;
     // 插件能按场景环境给不含烘焙光照的地表打光（grid 格式 2）。不含光照的地表只在支持时按格式 2 提交。
     [[nodiscard]] bool HasTerrainGridUnlitSupport() const;
     // 调用方原位改动了模型场景的实例变换/颜色后调用：插件支持时只重交实例，否则重交整个场景。
@@ -273,6 +283,9 @@ public:
     [[nodiscard]] QJsonObject SaveCamera() const;
     bool RestoreCamera(const QJsonObject& state);
     [[nodiscard]] QString StatusText() const { return status_; }
+    // 地图内容的提醒（如放了点光但没启用），附在状态行后；空为不提醒。
+    void SetMapNotice(QString notice) { mapNotice_ = std::move(notice); }
+    [[nodiscard]] QString MapNotice() const { return mapNotice_; }
     // 仅读取现有后端和已观测状态；不查询/启动插件、不请求绘制，也不签收完成帧。
     [[nodiscard]] QJsonObject BackendDiagnosticSnapshot() const;
     // 状态点用：渲染器已创建且未失败 / 已失败（其余为启动中或未就绪）。
@@ -405,6 +418,7 @@ private:
     void SubmitCamera();
     bool SubmitSunShadows(); // 插件里的设置就是要的（或都关着）时为 true；被拒绝或不支持时为 false
     bool SubmitTerrainLight(); // 同上
+    bool SubmitPointLights(); // 同上
     void ResizeRenderer();
     void SetStatus(QString text);
     [[nodiscard]] QSize PhysicalSize() const;
@@ -511,6 +525,7 @@ private:
     Modules::RenderBackend renderBackend_ = Modules::RenderBackend::D3D11;
     bool backendFallback_ = false;
     QString backendNotice_;
+    QString mapNotice_;
     [[nodiscard]] bool LoadBackendPlugin(Modules::RenderBackend backend);
     // Vulkan 渲染器在出第一帧前失败：销毁它，换 D3D11 插件重建。
     void FallBackToD3D11(const QString& reason);
@@ -586,6 +601,9 @@ private:
     std::uint64_t sunShadowsRevision_ = 0;                    // 本渲染器上被接受的 setSunShadows 次数
     std::optional<War3RenderTerrainLightV2> terrainLight_;        // 宿主要的地表光
     std::optional<War3RenderTerrainLightV2> appliedTerrainLight_; // 插件最后接受的
+    std::optional<War3RenderPointLightsV2> pointLights_;        // 宿主要的点光灯表
+    std::optional<War3RenderPointLightsV2> appliedPointLights_; // 插件最后接受的
+    std::uint64_t pointLightsRevision_ = 0;                     // 本渲染器上被接受的 setPointLights 次数
     std::vector<War3RenderOverlayLineV2> overlay_;
     std::vector<War3RenderOverlayLineV2> selectionOutline_;
     std::optional<std::uint32_t> selectedInstance_;

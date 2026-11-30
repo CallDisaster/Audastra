@@ -36,12 +36,13 @@ War3RenderSunShadowStatusV2 WaitSunShadowStatus(const RendererOwner& renderer, s
     throw std::runtime_error("sun shadow status did not reach the captured frame");
 }
 
-std::array<int, 3> PixelAt(const std::vector<std::uint8_t>& pixels, const War3RenderViewInfoV2& view, float x, float y) {
+std::array<int, 3> PixelAt(const std::vector<std::uint8_t>& pixels, const War3RenderViewInfoV2& view, float x, float y,
+    float z = 0) {
     using namespace DirectX;
     XMFLOAT4X4 matrix;
     std::memcpy(&matrix, view.viewProjection, sizeof(matrix));
     XMFLOAT4 clip;
-    XMStoreFloat4(&clip, XMVector4Transform(XMVectorSet(x, y, 0, 1), XMLoadFloat4x4(&matrix)));
+    XMStoreFloat4(&clip, XMVector4Transform(XMVectorSet(x, y, z, 1), XMLoadFloat4x4(&matrix)));
     const int px = static_cast<int>(std::floor((clip.x / clip.w + 1) * 0.5f * static_cast<float>(view.width)));
     const int py = static_cast<int>(std::floor((1 - clip.y / clip.w) * 0.5f * static_cast<float>(view.height)));
     Require(clip.w > 0 && px >= 0 && py >= 0 && px < static_cast<int>(view.width) && py < static_cast<int>(view.height),

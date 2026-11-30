@@ -67,6 +67,19 @@ QJsonObject SunShadowStatusJson(const War3RenderSunShadowStatusV2& status) {
         {"receiverGpuNs", timed ? QJsonValue(static_cast<double>(status.receiverGpuNs)) : QJsonValue::Null}};
 }
 
+QJsonObject PointLightStatusJson(const War3RenderPointLightStatusV2& status) {
+    const auto flag = [&](std::uint32_t bit) { return (status.flags & bit) != 0; };
+    const bool timed = flag(WAR3_RENDER_POINT_LIGHTS_GPU_TIME);
+    return {{"frameCount", QString::number(status.frameCount)}, {"settingsRevision", QString::number(status.settingsRevision)},
+        {"flags", static_cast<int>(status.flags)}, {"drawn", flag(WAR3_RENDER_POINT_LIGHTS_DRAWN)},
+        {"shadowDrawn", flag(WAR3_RENDER_POINT_LIGHTS_SHADOW_DRAWN)}, {"gpuTime", timed},
+        {"unsupported", flag(WAR3_RENDER_POINT_LIGHTS_UNSUPPORTED)},
+        {"resolutionReduced", flag(WAR3_RENDER_POINT_LIGHTS_RESOLUTION_REDUCED)},
+        {"lightCount", static_cast<int>(status.lightCount)}, {"shadowLightCount", static_cast<int>(status.shadowLightCount)},
+        {"shadowResolution", static_cast<int>(status.shadowResolution)}, {"casterDrawCount", static_cast<int>(status.casterDrawCount)},
+        {"casterGpuNs", timed ? QJsonValue(static_cast<double>(status.casterGpuNs)) : QJsonValue::Null}};
+}
+
 } // namespace
 
 bool WorldModule::WarVKLightingActive() const {
@@ -120,12 +133,28 @@ void WorldModule::ReloadWarVKLightingInputs() {
     MapData::WarVKMapSettings settings;
     if (const auto warvk = project_.QueryWarVKMapSettings(); warvk.Succeeded() && warvk.value) settings = *warvk.value;
     std::vector<std::string> commands;
-    if (auto built = MapData::WarVKInitCommands(settings); built.Succeeded()) commands = std::move(*built.value);
-    else LogWorldLoadWarnings("WarVK 光照预览", built.diagnostics);
-    // 2a 只套用地图自管设置写出的命令；地图脚本自己发的 warvk 命令尚未扫描。
+    if (auto built = MapData::WarVKInitCommands(settings); built.Succeeded()) {
+        commands = std::move(*built.value);
+        // 点光按存图初始化的顺序：逐盏 create，启用时第一盏之后 setShadowConfig，投影的灯 setShadowEnabled；
+        // id 用预览自己从 1 起发的号（预览只模拟点光的 create）。
+        auto lights = MapData::WarVKPointLightInitCommands(settings, 1);
+        commands.insert(commands.end(), std::make_move_iterator(lights.begin()), std::make_move_iterator(lights.end()));
+    } else {
+        LogWorldLoadWarnings("WarVK 光照预览", built.diagnostics);
+    }
+    // 只套用地图自管设置写出的命令；地图脚本自己发的 warvk 命令尚未扫描。
     commands.insert(commands.end(), warvkExtraCommands_.begin(), warvkExtraCommands_.end());
     warvkLightingInputs_ = Render::ApplyWarVKLightingCommands(commands);
     if (!warvkLightingInputs_.notes.empty()) LogWorldLoadWarnings("WarVK 光照预览", warvkLightingInputs_.notes);
+    // 交给插件时超出其安全上限的灯被丢掉：逐盏记一条（游戏照常画它们）。
+    std::vector<Diagnostic> pointNotes;
+    (void)Render::WarVKPreviewPointLightList(warvkLightingInputs_.pointLights, &pointNotes);
+    if (!pointNotes.empty()) LogWorldLoadWarnings("WarVK 点光预览", pointNotes);
+    // 游戏里只有 pointLight.setShadowConfig 能打开点光：放了灯却没有它时一盏都不画，状态行提醒（入口在点光表上方）。
+    const auto& lights = warvkLightingInputs_.pointLights;
+    if (viewport_)
+        viewport_->SetMapNotice(!lights.lights.empty() && !lights.lightsEnabled
+            ? tr("地图点光未启用（没有 pointLight.setShadowConfig）") : QString());
 }
 
 void WorldModule::TerrainLoadedForWarVKLighting(std::shared_ptr<const WorldDayNightModels> dayNight) {
@@ -162,10 +191,13 @@ void WorldModule::ApplyWarVKLighting() {
         if (!warvkSunShadows_) shadows.enabled = 0;
         shadows.shadowResolution = warvkShadowResolution_; // 0 = 插件默认 4096，与游戏相同
         (void)viewport_->SetSunShadows(shadows); // 地面高度由视口按镜头补
+        // 点光：活着且开着的灯按创建顺序，插件按镜头排序、规划立方阴影（与太阳阴影开关无关）。
+        (void)viewport_->SetPointLights(Render::WarVKPreviewPointLightList(warvkLightingInputs_.pointLights));
     } else {
         if (viewport_->HasLightingOverride()) (void)viewport_->SetLightingOverride(std::nullopt);
         (void)viewport_->SetTerrainLight(std::nullopt);
         (void)viewport_->SetSunShadows(std::nullopt);
+        (void)viewport_->SetPointLights(std::nullopt);
     }
     QueueWarVKGroundRebuild();
 }
@@ -198,6 +230,17 @@ bool WorldModule::WarVKLightingSettled() const {
     if (!WarVKLightingActive()) return true;
     if (!(!worker_ && !pendingTerrainRender_ && viewport_->HasGroundMesh() && groundUnlitForWarVK_
         && !viewport_->GroundMeshLit() && viewport_->HasLightingOverride())) return false;
+    // 点光：插件支持时要等它发布一帧用当前灯表（序号相同）画的事实；灯开着时这一帧须加了点光（或报了设备不支持）。
+    if (viewport_->HasPointLightSupport()) {
+        const auto wanted = Render::WarVKPreviewPointLightList(warvkLightingInputs_.pointLights);
+        if (wanted.has_value() != viewport_->AppliedPointLights().has_value()) return false;
+        if (viewport_->PointLightsRevision()) {
+            const auto status = viewport_->PointLightStatus();
+            const bool lit = wanted && (wanted->flags & WAR3_RENDER_POINT_LIGHTS_ENABLED) && wanted->count;
+            if (!status || !status->frameCount || status->settingsRevision != viewport_->PointLightsRevision()
+                || (lit && !(status->flags & (WAR3_RENDER_POINT_LIGHTS_DRAWN | WAR3_RENDER_POINT_LIGHTS_UNSUPPORTED)))) return false;
+        }
+    }
     // 太阳阴影：插件支持时要等它发布一帧用当前设置（序号相同）画的事实；要阴影时这一帧须画了阴影（或报了设备不支持）。
     if (!viewport_->HasSunShadowSupport()) return true;
     const bool requested = WarVKSunShadowsRequested();
@@ -250,6 +293,20 @@ QJsonObject WorldModule::WarVKLightingSnapshot() const {
         shadows["status"] = status ? QJsonValue(SunShadowStatusJson(*status)) : QJsonValue::Null;
     }
     snapshot["sunShadows"] = shadows;
+    const auto wantedPoints = Render::WarVKPreviewPointLightList(inputs.pointLights);
+    QJsonObject points{{"supported", viewport_ && viewport_->HasPointLightSupport()},
+        {"mapLights", static_cast<int>(inputs.pointLights.lights.size())}, {"mapEnabled", inputs.pointLights.lightsEnabled},
+        {"wantedCount", wantedPoints ? static_cast<int>(wantedPoints->count) : 0},
+        {"wantedFlags", wantedPoints ? static_cast<int>(wantedPoints->flags) : 0},
+        {"shadowResolution", static_cast<int>(inputs.pointLights.shadowResolution)},
+        {"shadowBias", static_cast<double>(inputs.pointLights.shadowBias)}};
+    if (viewport_) {
+        points["hostRevision"] = QString::number(viewport_->PointLightsRevision());
+        points["applied"] = viewport_->AppliedPointLights().has_value();
+        const auto status = viewport_->PointLightStatus();
+        points["status"] = status ? QJsonValue(PointLightStatusJson(*status)) : QJsonValue::Null;
+    }
+    snapshot["pointLights"] = points;
     return snapshot;
 }
 

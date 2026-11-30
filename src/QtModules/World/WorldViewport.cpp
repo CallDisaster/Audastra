@@ -204,6 +204,7 @@ void WorldViewport::EnsureRenderer() {
             (void)SubmitModels(); // 模型失败不影响地形视图，状态行给出原因
             (void)SubmitEnvironment();
             (void)SubmitTerrainLight();
+            (void)SubmitPointLights();
             (void)SubmitOverlay();
             SubmitCamera();
             PublishPrepareLease();
@@ -308,6 +309,7 @@ void WorldViewport::DestroyRenderer() {
     appliedProjection_ = {sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0}; // 新渲染器从旧投影开始
     appliedSunShadows_.reset(); sunShadowsRevision_ = 0; // 新渲染器里阴影是关的，随镜头重交
     appliedTerrainLight_.reset(); // 新渲染器里没有地表光，建好后重交
+    appliedPointLights_.reset(); pointLightsRevision_ = 0; // 新渲染器里没有点光，建好后重交
     if (renderer_) {
         api_->destroyRenderer(renderer_);
         renderer_ = nullptr;
@@ -356,8 +358,13 @@ void WorldViewport::Tick() {
                 auto text = status.software ? tr("%1 · 软件渲染").arg(BackendName()) : tr("%1 · 硬件渲染").arg(BackendName());
                 if (!adapterNotice_.isEmpty()) text += QStringLiteral(" · ") + adapterNotice_;
                 if (!backendNotice_.isEmpty()) text += QStringLiteral(" · ") + backendNotice_;
-                // 作者选了非默认阴影图分辨率：阴影边缘与游戏（4096）不同。
-                if (appliedSunShadows_ && appliedSunShadows_->shadowResolution != 0 && appliedSunShadows_->shadowResolution != 4096)
+                if (!mapNotice_.isEmpty()) text += QStringLiteral(" · ") + mapNotice_;
+                // 作者选了非默认阴影图分辨率：阴影边缘与游戏（4096）不同。点光的立方阴影图建不出请求的尺寸、
+                // 插件减半后画时同样与游戏不同。
+                const bool sunDiffers = appliedSunShadows_ && appliedSunShadows_->shadowResolution != 0
+                    && appliedSunShadows_->shadowResolution != 4096;
+                const auto points = appliedPointLights_ ? PointLightStatus() : std::nullopt;
+                if (sunDiffers || (points && (points->flags & WAR3_RENDER_POINT_LIGHTS_RESOLUTION_REDUCED)))
                     text += QStringLiteral(" · ") + tr("阴影与游戏不同");
                 SetStatus(text);
             }

@@ -59,10 +59,14 @@ QJsonObject SettingsJson(QtProject::EditorProject& project) {
     for (const auto& light : value.pointLights)
         lights.append(QJsonObject{{"id", QString::number(light.id)}, {"x", light.x}, {"y", light.y}, {"z", light.z},
             {"radius", light.radius}, {"red", light.red}, {"green", light.green}, {"blue", light.blue},
-            {"intensity", light.intensity},
+            {"intensity", light.intensity}, {"casts_shadow", light.castsShadow},
             {"create_command", QString::fromStdString(MapData::WarVKPointLightCreateCommand(light))}});
     result.insert("point_lights", lights);
     result.insert("point_light_limit", static_cast<int>(MapData::kWarVKMaxPointLights));
+    // 启用点光（pointLight.setShadowConfig）：不启用时游戏里一盏点光都不画。
+    result.insert("point_light_config", value.pointShadow
+        ? QJsonObject{{"enabled", true}, {"resolution", static_cast<int>(value.pointShadow->resolution)}, {"bias", value.pointShadow->bias}}
+        : QJsonObject{{"enabled", false}});
     QJsonArray warnings;
     for (const auto& warning : MapData::WarVKSettingsWarnings(value))
         warnings.append(QJsonObject{{"code", QString::fromStdString(warning.code)}, {"message", QString::fromStdString(warning.message)}});
@@ -203,6 +207,10 @@ Result<WarVKMapSettings> Merge(WarVKMapSettings settings, const QJsonObject& arg
                 || !number("red", light.red) || !number("green", light.green) || !number("blue", light.blue)
                 || !number("intensity", light.intensity))
                 return fail("WARVK_POINT_LIGHT_NUMBER", "点光的 radius、red、green、blue、intensity 须为数值。");
+            if (const auto shadow = object.value("casts_shadow"); !shadow.isUndefined()) {
+                if (!shadow.isBool()) return fail("WARVK_POINT_LIGHT_SHADOW", "点光的 casts_shadow 须为布尔值。");
+                light.castsShadow = shadow.toBool();
+            }
             lights.push_back(light);
         }
         // 没给 id 的按出现顺序分配：比已有和请求里的最大 id 都大。
@@ -210,6 +218,26 @@ Result<WarVKMapSettings> Merge(WarVKMapSettings settings, const QJsonObject& arg
         for (auto& light : lights) if (!light.id) light.id = next++;
         std::sort(lights.begin(), lights.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
         settings.pointLights = std::move(lights);
+    }
+    if (arguments.contains("point_light_config")) {
+        const auto config = arguments.value("point_light_config").toObject();
+        const auto enabled = config.value("enabled");
+        if (!enabled.isBool()) return fail("WARVK_POINT_SHADOW_NUMBER", "point_light_config 须给出布尔值 enabled。");
+        if (!enabled.toBool()) {
+            settings.pointShadow.reset();
+        } else {
+            auto next = settings.pointShadow.value_or(MapData::WarVKPointShadowConfig{});
+            if (const auto resolution = config.value("resolution"); !resolution.isUndefined()) {
+                if (!resolution.isDouble() || resolution.toDouble() != static_cast<double>(resolution.toInt()) || resolution.toInt() <= 0)
+                    return fail("WARVK_POINT_SHADOW_RESOLUTION", "point_light_config.resolution 须为整数。");
+                next.resolution = static_cast<std::uint32_t>(resolution.toInt());
+            }
+            if (const auto bias = config.value("bias"); !bias.isUndefined()) {
+                if (!bias.isDouble()) return fail("WARVK_POINT_SHADOW_BIAS", "point_light_config.bias 须为数值。");
+                next.bias = bias.toDouble();
+            }
+            settings.pointShadow = next;
+        }
     }
     for (const auto& [name, target] : {std::pair{"celestial_motion", &settings.celestialMotion},
              std::pair{"time_color_grading", &settings.timeColorGrading}}) {
@@ -229,7 +257,8 @@ QJsonObject Rawcode() { return {{"type", "string"}, {"minLength", 4}, {"maxLengt
 std::vector<LiveWarVKTool> LiveWarVKTools() {
     std::vector<LiveWarVKTool> tools;
     tools.push_back({"map_warvk_get", "读取地图设置 → WarVK：镜头远距上限、近裁剪、执行时机、远景装饰物类型、天空模型、太阳方向与颜色、"
-        "昼夜光照开关（含实际写出值）、云海、点光（含新建命令文本）、保存时写出的指令、提醒（warnings），以及当前地形的地面范围与云海盒。",
+        "昼夜光照开关（含实际写出值）、云海、点光（含新建命令文本与投影）、启用点光（point_light_config）、保存时写出的指令、"
+        "提醒（warnings），以及当前地形的地面范围与云海盒。",
         Mcp::ToolPermission::Query, {}, {}, [](QtProject::EditorProject& project, const QJsonObject&) { return SettingsJson(project); }, {}});
     QJsonObject set{
         {"timing", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"timer", "main"}}}},
@@ -273,8 +302,15 @@ std::vector<LiveWarVKTool> LiveWarVKTools() {
                     {"z", NumberSchema(-MapData::kWarVKCoordinateMax, MapData::kWarVKCoordinateMax)},
                     {"radius", NumberSchema(MapData::kWarVKPointLightRadiusMin, MapData::kWarVKPointLightRadiusMax)},
                     {"red", NumberSchema(0, 1)}, {"green", NumberSchema(0, 1)}, {"blue", NumberSchema(0, 1)},
-                    {"intensity", NumberSchema(0, MapData::kWarVKPointLightIntensityMax)}}},
-                {"required", QJsonArray{"x", "y", "z"}}}}}}};
+                    {"intensity", NumberSchema(0, MapData::kWarVKPointLightIntensityMax)},
+                    {"casts_shadow", QJsonObject{{"type", "boolean"}}}}},
+                {"required", QJsonArray{"x", "y", "z"}}}}}},
+        {"point_light_config", QJsonObject{{"type", "object"}, {"additionalProperties", false},
+            {"properties", QJsonObject{
+                {"enabled", QJsonObject{{"type", "boolean"}}},
+                {"resolution", QJsonObject{{"type", "integer"}, {"enum", QJsonArray{128, 256, 512, 1024, 2048}}}},
+                {"bias", NumberSchema(0, MapData::kWarVKPointShadowBiasMax)}}},
+            {"required", QJsonArray{"enabled"}}}}};
     tools.push_back({"map_warvk_set", "修改地图设置 → WarVK（只改给出的项；camera_limits.enabled=false 取消镜头限制，far_doodad_types 整表替换，"
         "超过 16 个拒绝；sky_model 为天空模型路径，空串取消，超过 259 字节拒绝，正斜杠按反斜杠写；"
         "sun_direction 的 azimuth 同单位朝向（0 东、90 北），elevation 为仰角，写出光线方向向量；sun_color 各分量 0–1、强度 0–10；"
@@ -282,8 +318,11 @@ std::vector<LiveWarVKTool> LiveWarVKTools() {
         "on 会让日夜循环每帧覆盖方向/颜色（返回 warnings），time_color_grading 同时开关整个昼夜系统；"
         "cloud_sea 为云海，top 为盒顶世界 z、cover 为覆盖度 0–1，盒子按地图中心、1.5 倍地图尺寸和最低地面以下 100 计算，"
         "顶高不高于盒底或盒高超过水平尺寸时保存拒绝，见 map_warvk_get 的 map_ground 与 cloud_sea_box；"
-        "point_lights 整表替换点光（最多 16 盏），给 id 的保留、不给的分配新 id，半径默认 600、颜色默认白、强度默认 1；"
-        "保存时在受管初始化里建，触发器引用不到；开着 WarVK 联动的测试由联动建）。"
+        "point_lights 整表替换点光（最多 16 盏），给 id 的保留、不给的分配新 id，半径默认 600、颜色默认白、强度默认 1，"
+        "casts_shadow 为投影（游戏里同时只有 1 盏投影：按 强度×颜色峰值×半径²/(1+到镜头距离²) 排第一的那盏）；"
+        "保存时在受管初始化里建，触发器引用不到；开着 WarVK 联动的测试由联动建；"
+        "point_light_config 为启用点光（写 pointLight.setShadowConfig，分辨率 128–2048 的 2 的幂、默认 1024，偏移 0–10、默认 0.05），"
+        "不启用时游戏里一盏点光都不画，启用后没有命令能关回去）。"
         "一次调用是地图设置撤销栈上的一条记录。", Mcp::ToolPermission::Edit, set, {}, {},
         [](QtProject::EditorProject& project, const QJsonObject& arguments) -> QJsonObject {
             const auto current = project.QueryWarVKMapSettings();

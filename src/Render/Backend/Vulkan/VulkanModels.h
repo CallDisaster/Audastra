@@ -1,6 +1,6 @@
 #pragma once
 // Per-model GPU state. Main scene and additional layers share device objects and draw code.
-#include "VulkanScene.h"
+#include "VulkanSunShadows.h"
 #include "../ShadowCasterCull.h"
 
 #include <limits>
@@ -80,23 +80,25 @@ struct VulkanScene::ModelBatch {
     UINT activeParticle = 0;
     std::vector<ImagePtr> particleTextures;
     std::shared_ptr<const EditorVisibility> visibility;
-    // 太阳阴影逐级联裁剪（VulkanModelShadows.cpp）：静态批次留一份实例记录与每个模型的模型空间盒子，蒙皮批次用
-    // assets.skinBoxes 与活动槽的 CPU 副本。每帧画投射物前按级把通过的实例记录拷进本帧的紧凑实例缓冲：
-    // 本批本级一段从 casterOffsets[级] 字节起，casterRuns[级][模型] = 该模型在这一段里的（首个实例，个数），
-    // 这一段第 i 条的原实例序号是 casterSourceIndex_[casterSourceFirst[级] + i]。
+    // 投射物裁剪（VulkanModelShadows.cpp）：静态批次留一份实例记录与每个模型的模型空间盒子，蒙皮批次用
+    // assets.skinBoxes 与活动槽的 CPU 副本。每帧画投射物前按槽（太阳的级、点光的面，见 kCasterCullSlots）把通过的
+    // 实例记录拷进本帧的紧凑实例缓冲：本批本槽一段从 casterOffsets[槽] 字节起，casterRuns[槽][模型] = 该模型在这一段里的
+    // （首个实例，个数），这一段第 i 条的原实例序号是 casterSourceIndex_[casterSourceFirst[槽] + i]。
     std::vector<War3RenderModelInstanceV2> cullInstances;
     std::vector<CasterBox> cullBoxes;
     std::vector<CasterBox> instanceBoxes; // 蒙皮实例本帧的世界盒子（按原实例序号；只填可见实例）
-    std::array<Ranges, 4> casterRuns;
-    std::array<VkDeviceSize, 4> casterOffsets{};
-    std::array<std::size_t, 4> casterSourceFirst{};
-    // 本级有通过实例的模型的画法顺序（排序开着时按各模型最近的实例从近到远）与本批最近的裁剪 z（批次间排序用）。
-    std::array<std::vector<UINT>, 4> casterModelOrder;
-    std::array<float, 4> casterNearest{};
+    std::vector<war3_lighting::Vec4> instanceSpheres; // 点光裁剪用：每个实例世界盒子的外接球（xyz 中心，w 半径；0 = 不裁）
+    std::array<Ranges, kCasterCullSlots> casterRuns;
+    std::array<VkDeviceSize, kCasterCullSlots> casterOffsets{};
+    std::array<std::size_t, kCasterCullSlots> casterSourceFirst{};
+    // 本槽有通过实例的模型的画法顺序（排序开着时按各模型最近的实例从近到远）与本批最近的距离（批次间排序用）。
+    std::array<std::vector<UINT>, kCasterCullSlots> casterModelOrder;
+    std::array<float, kCasterCullSlots> casterNearest{};
     std::vector<std::pair<float, UINT>> casterScratch, casterModelKeys;
-    std::uint32_t culledCascades = 0; // 按位：本帧哪几级改画紧凑缓冲
-    [[nodiscard]] float CasterNearest(std::uint32_t cascade) const noexcept {
-        return cascade < 4 && ((culledCascades >> cascade) & 1u) ? casterNearest[cascade] : std::numeric_limits<float>::infinity();
+    std::uint32_t culledCascades = 0; // 按位：本帧哪几个槽改画紧凑缓冲
+    static_assert(kCasterCullSlots <= 32, "culledCascades is a 32-bit mask");
+    [[nodiscard]] float CasterNearest(std::uint32_t slot) const noexcept {
+        return slot < kCasterCullSlots && ((culledCascades >> slot) & 1u) ? casterNearest[slot] : std::numeric_limits<float>::infinity();
     }
 
     static bool ValidMaterialPose(const SkinPose&, const std::vector<UINT>&, bool) noexcept;
@@ -160,11 +162,13 @@ struct VulkanScene::ModelBatch {
     void Draw(Frame&, bool blended);
     // 太阳阴影投射物（VulkanModelShadows.cpp）：开着 Alpha 测试的层（不透明、透明、混合）画进本级阴影图；天空与地面贴花层不画。
     void DrawShadowCasters(Frame&, ShadowCasterPass&);
-    // 逐级联裁剪：affineMask 里的级按盒子判定，通过的实例记录追加到 compact、原序号追加到 sourceIndex，
-    // 记下本批每级那一段并置位 culledCascades。天空、贴花、缺盒子或副本、姿态版本对不上的批次不裁。
-    // stats.sorted 时每个模型的通过实例与模型顺序都按光空间最近的裁剪 z 从近到远排（结果不变，只为提前深度测试）。
-    void CullShadowCasters(const war3_lighting::CsmData&, std::uint32_t affineMask, std::vector<std::uint8_t>& compact,
-        std::vector<UINT>& sourceIndex, ShadowCullStats& stats);
+    // 投射物裁剪：data 非空时 affineMask 里的级按盒子判定；point 非空时各投影灯各面按外接球判定（核心
+    // PointCasterInRange、PointCasterOnFace）。通过的实例记录追加到 compact、原序号追加到 sourceIndex，
+    // 记下本批每槽那一段并置位 culledCascades。天空、贴花、缺盒子或副本、姿态版本对不上的批次不裁。
+    // stats.sorted 时每个模型的通过实例与模型顺序都从近到远排（级：光空间最近的裁剪 z；面：到灯的距离减半径；
+    // 结果不变，只为提前深度测试）。
+    void CullShadowCasters(const war3_lighting::CsmData* data, std::uint32_t affineMask, const war3_lighting::PointShadowPlan* point,
+        std::vector<std::uint8_t>& compact, std::vector<UINT>& sourceIndex, ShadowCullStats& stats);
     void DrawParticles(Frame&, bool blended);
     // surface 非空时绑定表面材质五张图（t12..t16，缺的用占位图），否则全绑占位图。
     void Bind(Frame&, const LayerConstants&, const ImagePtr&, VkSampler, const MeshConstants*, const SkinSlot*,

@@ -2,7 +2,7 @@
 // Vulkan 后端：与 D3D11Scene 同一组公共方法、参数和 HRESULT 错误码，供 RenderPlugin.cpp 的渲染线程调用。
 #include "../D3D11/D3D11Scene.h"
 #include "VulkanFunctions.h"
-#include "War3MapCore/RenderPluginSunShadows.h"
+#include "War3MapCore/RenderPluginPointLights.h"
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace war3_lighting { struct CsmData; }
+namespace war3_lighting { struct CsmData; struct PointShadowPlan; }
 
 namespace War3Map::Render {
 
@@ -25,13 +25,15 @@ public:
         std::uint64_t drawCpuNs = 0, presentCpuNs = 0, readbackCpuNs = 0, completedSteadyNs = 0;
         std::uint64_t gpuSerial = 0;
         HRESULT presentResult = S_OK;
-        // 本帧太阳阴影的事实（frameCount 与 GPU 时间由插件按帧号与时间戳补上）。
+        // 本帧太阳阴影与点光的事实（frameCount 与 GPU 时间由插件按帧号与时间戳补上）。
         War3RenderSunShadowStatusV2 sunShadows{sizeof(War3RenderSunShadowStatusV2)};
+        War3RenderPointLightStatusV2 pointLights{sizeof(War3RenderPointLightStatusV2)};
     };
-    // shadowTimes：该帧画了阴影且投射物、接收端两遍的时间戳都已读出。
+    // shadowTimes：该帧画了阴影且投射物、接收端两遍的时间戳都已读出；pointTimes：该帧画了立方阴影且其投射物的时间戳已读出。
     struct GpuTiming {
         std::uint64_t serial = 0, nanoseconds = 0; bool available = false;
         std::uint64_t casterNs = 0, receiverNs = 0; bool shadowTimes = false;
+        std::uint64_t pointCasterNs = 0; bool pointTimes = false;
     };
     struct PreparedInstanceRoster {
         struct Data;
@@ -90,6 +92,8 @@ public:
     void SetProjection(const War3RenderCameraProjectionV2& projection) noexcept { projection_ = projection; }
     // setSunShadows 的设置（已由插件校验）与其序号，渲染线程在每次 Draw 前设置；序号不变时不重置级联状态。
     void SetSunShadows(const War3RenderSunShadowsV2& settings, std::uint64_t revision);
+    // setPointLights 的灯表（已由插件校验；空 = 没有点光）与其序号，渲染线程在每次 Draw 前设置。
+    void SetPointLights(const War3RenderPointLightsV2* lights, std::uint64_t revision);
     // 格式 2 地表的光（RenderPluginTerrainLight.h）：空 = 回到 setEnvironment 的模型光。每帧画前由插件交来，只改常量。
     void SetTerrainLight(const War3RenderTerrainLightV2* light) noexcept {
         if (light) terrainLight_ = *light; else terrainLight_.reset();
@@ -197,9 +201,10 @@ private:
         std::chrono::steady_clock::time_point deadline{};
         bool pending = false;
     };
-    // 每个计时槽 6 个时间戳：整帧起止、投射物起止、接收端起止；shadows 记该帧是否写了后四个。
-    struct GpuTimer { std::uint64_t serial = 0; std::uint32_t frame = 0; bool shadows = false; };
-    static constexpr std::uint32_t kTimestampsPerTimer = 6;
+    // 每个计时槽 8 个时间戳：整帧起止、太阳投射物起止、接收端起止、立方阴影投射物起止；
+    // shadows 记该帧是否写了太阳的四个，points 记是否写了立方阴影的两个。
+    struct GpuTimer { std::uint64_t serial = 0; std::uint32_t frame = 0; bool shadows = false, points = false; };
+    static constexpr std::uint32_t kTimestampsPerTimer = 8;
 
     // 作者能读懂的原因（printf 格式，UTF-8，至多 255 字节，截断落在完整字符上）；返回 DXGI_ERROR_UNSUPPORTED。
     HRESULT Unsupported(const char* format, ...) noexcept;
@@ -272,6 +277,7 @@ private:
     float modelAnisotropy_ = 0;
     bool depthBiasClamp_ = false, skinStorageSupported_ = false;
     bool depthClamp_ = false; // 太阳阴影的投射物管线要用深度夹紧
+    bool imageCubeArray_ = false; // 点光的立方阴影图与接收端要用立方体数组
     bool surfaceExtensions_ = false, swapchainExtension_ = false; // 窗口输出所需扩展已启用
     VkDeviceSize maxStorageRange_ = 0;
     Image dummyColor_, dummyShadow_;
@@ -330,22 +336,41 @@ private:
     bool nonAffineCascadeLogged_ = false, cullPoseMismatchLogged_ = false;
     std::string cullLogLast_;
     std::uint64_t cullLogFrames_ = 0;
-    // 按本帧各级矩阵给每个批次做逐级联裁剪并填好紧凑实例缓冲；出错或设了 AUDASTRA_SUN_SHADOW_CULL=0 时全不裁。
-    void CullShadowCasterBatches(Frame& frame, const war3_lighting::CsmData& data, ShadowCullStats& stats) noexcept;
+    // 按本帧各级矩阵（data 非空时）与点光立方面（point 非空时）给每个批次裁剪投射物，填好紧凑实例缓冲；
+    // 两者共用一块缓冲，所以在画任何投射物之前一次做完。出错或设了 AUDASTRA_SUN_SHADOW_CULL=0 时全不裁。
+    void CullShadowCasterBatches(Frame& frame, const war3_lighting::CsmData* data, const war3_lighting::PointShadowPlan* point,
+        ShadowCullStats& stats) noexcept;
     // 设了 AUDASTRA_SUN_SHADOW_STATS 时把本帧的裁剪数字写到 stderr（内容变了或每 120 帧一次）。
     void LogShadowCull(const ShadowCullStats& stats, std::uint32_t cascades);
-    // 本帧要画阴影时算级联、把投射物画进阴影图并返回 true；facts 记本帧的事实（不画也记设置序号与原因）。
-    // ready：PrepareSunShadowResources 已成功；timestamps：投射物起止两个时间戳的序号，没有计时为 UINT32_MAX。
+    // 本帧要画太阳阴影时算级联并返回 true；facts 记本帧的事实（不画也记设置序号与原因）。
+    // ready：PrepareSunShadowResources 已成功。
+    bool ComputeSunShadowCascades(const SceneCameraMatrices& camera, War3RenderSunShadowStatusV2& facts, bool ready);
+    // 级联算好之后：把投射物画进阴影图。timestamps：投射物起止两个时间戳的序号，没有计时为 UINT32_MAX。
     // 在主 pass 之前、命令缓冲里调用。
-    bool DrawSunShadowCasters(Frame& frame, const SceneCameraMatrices& camera, War3RenderSunShadowStatusV2& facts,
-        bool ready, std::uint32_t timestamps);
+    void DrawSunShadowCasters(Frame& frame, War3RenderSunShadowStatusV2& facts, ShadowCullStats& cull, std::uint32_t timestamps);
     // 世界画完、主 pass 结束后：拷出世界颜色，深度转只读，跑全屏接收端写回颜色目标（之后颜色仍是附件布局）。
-    void DrawSunShadowReceiver(Frame& frame, const SceneCameraMatrices& camera, std::uint32_t timestamps);
+    // sun：本帧画了太阳阴影；点光本帧要加时换用带点光的接收端（太阳没画时太阳强度为 0，只加点光）。
+    void DrawShadowReceiver(Frame& frame, const SceneCameraMatrices& camera, bool sun, std::uint32_t timestamps);
     // 把本级的模型投射物（主模型批次与各模型层）画进阴影图。sorted 时按批次最近的实例从近到远、先不透明后 Alpha 测试；
     // 否则按原顺序一遍画完。
     void DrawModelShadowCasters(Frame& frame, ShadowCasterPass& pass, bool sorted);
+    // 把地表（grid 基础层）画进本层（太阳的级或点光的面）。
+    void DrawTerrainShadowCaster(Frame& frame, ShadowCasterPass& pass);
     HRESULT PrepareSunShadowResources();
     void DestroySunShadows() noexcept;
+    // 太阳与点光共用的投射物布局、着色器、采样器与接收端读的世界颜色副本。
+    HRESULT EnsureShadowObjects();
+    HRESULT EnsureReceiverColor();
+
+    // 点光（VulkanPointLights.cpp）。
+    struct PointLights;
+    std::unique_ptr<PointLights> pointLights_;
+    // 在 Draw 里等完本帧栅栏之后、录命令之前调用：排序灯表、规划立方阴影，按规划建立方阴影图（建不出来逐次减半）。
+    // 返回本帧接收端是否加点光；facts 记设置序号与 UNSUPPORTED。
+    bool PreparePointLights(const SceneCameraMatrices& camera, War3RenderPointLightStatusV2& facts);
+    // 主 pass 之前：清中性图，把投射物画进各投影灯的六面；facts 记灯数、投影灯数、实际边长与 draw 次数。
+    void DrawPointShadowCasters(Frame& frame, War3RenderPointLightStatusV2& facts, ShadowCullStats& cull, std::uint32_t timestamps);
+    void DestroyPointLights() noexcept;
     HRESULT PrepareRoster(const ModelScene&, std::shared_ptr<const SkinPose>,
         const ParticleSceneData*, std::shared_ptr<const ParticleFrameData>, std::shared_ptr<const EditorVisibility>,
         bool append, std::unique_ptr<PreparedInstanceRoster>&);

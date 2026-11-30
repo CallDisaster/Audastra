@@ -1,6 +1,7 @@
 #pragma once
 
 #include "War3MapCore/Render/DayNightLighting.h"
+#include "War3MapCore/RenderPluginPointLights.h"
 #include "War3MapCore/RenderPluginSunShadows.h"
 #include "War3MapCore/RenderPluginTerrainLight.h"
 #include "War3MapCore/RenderPluginV2.h"
@@ -26,9 +27,38 @@ namespace War3Map::Render {
 // 预览时刻的默认值：命令没有把时钟定住时取 08:00（对战开局）。
 inline constexpr float kWarVKPreviewDefaultHours = 8.0f;
 
+// WarVK 点光（命令处理器 pointLight.* 与灯表的规则）。灯按创建顺序排；WarVK 的排序是稳定排序，同分时按这个顺序。
+// 公开 id：create 成功才发号，从 1 开始、永不复用；其余命令用 d:<id> 引用。游戏里天气、局部雾、闪电的 create 共用
+// 同一个计数器；预览只模拟点光的 create，所以宿主喂给预览的命令流里不放其他 create，引用一律用预览自己发的号。
+inline constexpr std::size_t kWarVKPreviewMaxPointLights = 16;
+inline constexpr std::uint32_t kWarVKPreviewPointShadowResolution = 1024;
+inline constexpr float kWarVKPreviewPointShadowBias = 0.05f;
+
+struct WarVKPreviewPointLight {
+    std::uint32_t id = 0; // WarVK 分配的 id
+    bool active = true;   // pointLight.setEnabled；关掉的灯留在表里但不画
+    std::array<float, 3> position{};
+    float range = 1;      // 存的是 max(1, 给定半径)
+    std::array<float, 3> color{};
+    float intensity = 0;
+    float shadowIntensity = 0; // pointLight.setShadowEnabled：1 或 0
+};
+
+struct WarVKPreviewPointLights {
+    // 两个全局开关只有 pointLight.setShadowConfig（d:活着的灯;i:分辨率;r:偏移）成功时同时打开，没有命令能关；
+    // 都关时游戏一盏都不画。
+    bool lightsEnabled = false;
+    bool shadowEnabled = false;
+    std::uint32_t shadowResolution = kWarVKPreviewPointShadowResolution;
+    float shadowBias = kWarVKPreviewPointShadowBias;
+    std::uint32_t shadowMaxLights = 1; // 没有命令能改
+    std::vector<WarVKPreviewPointLight> lights; // 存活的灯，创建顺序，最多 16 盏
+    std::uint32_t nextId = 1;
+};
+
 // 按顺序套用 warvk:v1 命令得到的光照输入，后写的覆盖先写的。每条命令的效果与 WarVK 的命令处理器相同，
 // WarVK 会拒绝的参数同样不生效并记入 notes。只认光照相关的命令（sun.*、dayNight.*、lightingClock.*、
-// lightingCycle.*、csm.*），其余命令与预览无关，直接略过。
+// lightingCycle.*、csm.*、pointLight.*），其余命令与预览无关，直接略过。
 struct WarVKLightingInputs {
     war3_lighting::LightingSettings settings;
     // 命令把时钟定住（Held）时的时刻（0..24，24 记为 0）；没定住为空。
@@ -37,6 +67,7 @@ struct WarVKLightingInputs {
     std::optional<bool> shadowsEnabled;
     war3_lighting::CsmConfig csm;
     war3_lighting::ReceiverShadowSettings receiver;
+    WarVKPreviewPointLights pointLights;
     std::vector<Diagnostic> notes;
 };
 [[nodiscard]] WarVKLightingInputs ApplyWarVKLightingCommands(std::span<const std::string> commands);
@@ -74,6 +105,12 @@ struct WarVKLightingInputs {
 // - groundHint 是镜头视线中部的地面高度（WarVKShadowGroundHint），为空则不给；debugMode 0..3 照 WarVK 的阴影调试模式。
 [[nodiscard]] War3RenderSunShadowsV2 WarVKPreviewSunShadows(const WarVKLightingInputs& inputs,
     const war3_lighting::FrameLight& light, std::optional<float> groundHint, std::uint32_t debugMode = 0);
+
+// 预览的点光灯表（RenderPluginPointLights.h）：活着且开着的灯按创建顺序，两个全局开关、立方阴影边长与偏移照抄。
+// 插件对位置（1e7）、半径（1e6）、颜色与强度（1e4）有安全上限，WarVK 没有：超界或非有限的那一盏不交给插件，
+// 在 notes 里记一条提醒（WARVK_PREVIEW_POINT_LIGHT_RANGE）点名是哪盏，其余照传。一盏灯都没放且没启用时为空。
+[[nodiscard]] std::optional<War3RenderPointLightsV2> WarVKPreviewPointLightList(const WarVKPreviewPointLights& lights,
+    std::vector<Diagnostic>* notes = nullptr);
 
 // 级联斜投影用的地面高度：屏幕 x 取 0.30、0.40、0.50、0.60、0.70，y 自上而下取 0.40、0.50、0.60，共 15 条视线与地形
 // 求交，命中的高度交给 WarVKShadowGroundMedian。视线按插件的镜头约定（与 ComputeSceneCamera 相同的

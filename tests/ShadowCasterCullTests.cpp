@@ -1,6 +1,7 @@
 // 太阳阴影逐级联裁剪的判定（src/Render/Backend/ShadowCasterCull.h）：盒子外接范围的公式、x/y 两侧与远端裁、近端不裁、
 // 跨边缘与余量带内不裁、非均匀缩放加旋转、非仿射矩阵、模型盒子的建法、蒙皮的组盒子（多组、空组、越界、追加前缀）
-// 与组矩阵加实例变换后的世界盒子，以及与 8 个角逐个变换的随机对照（静态与蒙皮各一组）。
+// 与组矩阵加实例变换后的世界盒子，以及与 8 个角逐个变换的随机对照（静态与蒙皮各一组）；
+// 点光裁剪用的外接球：平移时就是盒子的半对角线，随机变换下 8 个角都在球内，无效盒子与非有限结果半径为 0。
 
 #include "ShadowCasterCull.h"
 
@@ -295,6 +296,36 @@ void RandomAgainstCorners() {
     std::cout << "random: " << culled << " of 20000 culled, all agree with the corners\n";
 }
 
+// 点光裁剪的外接球（核心按半径 <= 0 视为未知、总是画）。
+void Spheres() {
+    const auto box = UnitBox();
+    const auto moved = CasterSphere(Translate(10, -20, 30).m, box);
+    Require(moved.x == 10 && moved.y == -20 && moved.z == 30 && std::abs(moved.w - std::sqrt(3.0f)) < 1e-6f,
+        "translated unit box sphere is its half diagonal");
+    Require(CasterSphere(Translate(0, 0, 0).m, CasterBox{}).w == 0, "invalid box gives an unknown sphere");
+    Transform broken = Translate(0, 0, 0);
+    broken.m[3] = std::numeric_limits<float>::infinity();
+    Require(CasterSphere(broken.m, box).w == 0, "non-finite transform gives an unknown sphere");
+    std::mt19937 random(20261130u);
+    std::uniform_real_distribution<float> unit(-1.0f, 1.0f), scale(0.2f, 4.0f), angle(-3.14159f, 3.14159f);
+    for (int round = 0; round < 2000; ++round) {
+        CasterBox sample;
+        for (int i = 0; i < 3; ++i) { sample.center[i] = 50.0f * unit(random); sample.half[i] = 30.0f * std::abs(unit(random)); }
+        sample.valid = true;
+        const auto t = ScaledRotated(scale(random), scale(random), scale(random), angle(random),
+            500.0f * unit(random), 500.0f * unit(random), 200.0f * unit(random));
+        const auto sphere = CasterSphere(t.m, sample);
+        for (int corner = 0; corner < 8; ++corner) {
+            float p[3];
+            for (int i = 0; i < 3; ++i) p[i] = sample.center[i] + ((corner >> i) & 1 ? sample.half[i] : -sample.half[i]);
+            float world[3];
+            for (int j = 0; j < 3; ++j) world[j] = t.m[4 * j] * p[0] + t.m[4 * j + 1] * p[1] + t.m[4 * j + 2] * p[2] + t.m[4 * j + 3];
+            const float dx = world[0] - sphere.x, dy = world[1] - sphere.y, dz = world[2] - sphere.z;
+            Require(std::sqrt(dx * dx + dy * dy + dz * dz) <= sphere.w * (1.0f + 1e-5f) + 1e-3f, "corner outside the caster sphere");
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -308,8 +339,9 @@ int main() {
         SkinnedUnion();
         RandomAgainstCorners();
         RandomSkinnedAgainstCorners();
+        Spheres();
         std::cout << "shadow caster cull: sides, far, near kept, straddling, margins, non-uniform rotation, non-affine, boxes, "
-            "skinned group boxes and union, nearest depth, and random corner checks passed\n";
+            "skinned group boxes and union, nearest depth, random corner checks and point caster spheres passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAILED: " << error.what() << '\n';

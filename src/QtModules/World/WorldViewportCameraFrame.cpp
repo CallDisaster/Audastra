@@ -163,6 +163,39 @@ bool WorldViewport::SubmitSunShadows() {
     return true;
 }
 
+bool WorldViewport::HasPointLightSupport() const {
+    return renderer_ && api_
+        && api_->structSize >= offsetof(War3RenderPluginApiV2, setPointLights) + sizeof(api_->setPointLights) && api_->setPointLights
+        && api_->structSize >= offsetof(War3RenderPluginApiV2, getPointLightStatus) + sizeof(api_->getPointLightStatus)
+        && api_->getPointLightStatus && (ViewportLightingCapabilities() & WAR3_RENDER_VIEWPORT_CAP_POINT_LIGHTS) != 0;
+}
+
+bool WorldViewport::SetPointLights(std::optional<War3RenderPointLightsV2> lights) {
+    pointLights_ = std::move(lights);
+    if (!renderer_) return true; // 渲染器建好后提交
+    return SubmitPointLights();
+}
+
+bool WorldViewport::SubmitPointLights() {
+    if (!renderer_ || (!pointLights_ && !appliedPointLights_)) return true;
+    if (!HasPointLightSupport()) { appliedPointLights_.reset(); return !pointLights_; }
+    if (pointLights_.has_value() == appliedPointLights_.has_value()
+        && (!pointLights_ || std::memcmp(&*pointLights_, &*appliedPointLights_, sizeof(*pointLights_)) == 0)) return true;
+    const auto result = api_->setPointLights(renderer_, pointLights_ ? &*pointLights_ : nullptr);
+    if (result != 0) { ReportPluginFailure("setPointLights", result); return false; } // 插件保留上次接受的
+    appliedPointLights_ = pointLights_;
+    ++pointLightsRevision_;
+    return true;
+}
+
+std::optional<War3RenderPointLightStatusV2> WorldViewport::PointLightStatus() const {
+    if (!HasPointLightSupport()) return std::nullopt;
+    War3RenderPointLightStatusV2 status{};
+    status.structSize = sizeof(status);
+    if (api_->getPointLightStatus(renderer_, &status) != 0) return std::nullopt;
+    return status;
+}
+
 std::optional<War3RenderSunShadowStatusV2> WorldViewport::SunShadowStatus() const {
     if (!HasSunShadowSupport()) return std::nullopt;
     War3RenderSunShadowStatusV2 status{};
