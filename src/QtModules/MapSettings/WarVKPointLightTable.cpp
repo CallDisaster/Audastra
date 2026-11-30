@@ -45,9 +45,10 @@ WarVKPointLightTable::WarVKPointLightTable(QtProject::EditorProject& project, Co
     : QWidget(parent), project_(project), commit_(std::move(commit)) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    // 启用单独一行（原始字段模式下是较长的 pointLight.setShadowConfig），分辨率与偏移在下一行，窄页面不出横向滚动。
-    enable_ = new QCheckBox(tr("启用点光"), this);
-    enable_->setObjectName(QStringLiteral("mapWarVKPointLightsEnabled"));
+    // 阴影设置开关单独一行（原始字段模式下是较长的 pointLight.setShadowConfig），分辨率与偏移在下一行，窄页面不出横向滚动。
+    // 不勾时不写这条命令，游戏用 1024 与 0.05；点光本身建成即画，投影由表里的投影列决定。
+    enable_ = new QCheckBox(tr("点光阴影设置"), this);
+    enable_->setObjectName(QStringLiteral("mapWarVKPointShadowConfig"));
     enable_->setToolTip(QStringLiteral("pointLight.setShadowConfig"));
     layout->addWidget(enable_);
     auto* config = new QHBoxLayout;
@@ -164,7 +165,7 @@ void WarVKPointLightTable::Show(const MapData::WarVKMapSettings& settings, bool 
         const QSignalBlocker enableBlocker(enable_), resolutionBlocker(resolution_), biasBlocker(bias_);
         const auto config = shown_.pointShadow.value_or(MapData::WarVKPointShadowConfig{});
         enable_->setChecked(shown_.pointShadow.has_value());
-        enable_->setText(raw_ ? QStringLiteral("pointLight.setShadowConfig") : tr("启用点光"));
+        enable_->setText(raw_ ? QStringLiteral("pointLight.setShadowConfig") : tr("点光阴影设置"));
         resolution_->setCurrentIndex(resolution_->findData(config.resolution));
         bias_->setValue(config.bias);
     }
@@ -180,7 +181,7 @@ void WarVKPointLightTable::CommitPointShadow() {
     else
         next.pointShadow.reset();
     if (next.pointShadow == shown_.pointShadow) return;
-    const auto label = !next.pointShadow ? tr("停用点光") : !shown_.pointShadow ? tr("启用点光") : tr("修改点光阴影设置");
+    const auto label = !next.pointShadow ? tr("清除点光阴影设置") : !shown_.pointShadow ? tr("写入点光阴影设置") : tr("修改点光阴影设置");
     commit_(std::move(next), label);
 }
 

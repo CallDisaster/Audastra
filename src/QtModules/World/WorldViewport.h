@@ -283,9 +283,6 @@ public:
     [[nodiscard]] QJsonObject SaveCamera() const;
     bool RestoreCamera(const QJsonObject& state);
     [[nodiscard]] QString StatusText() const { return status_; }
-    // 地图内容的提醒（如放了点光但没启用），附在状态行后；空为不提醒。
-    void SetMapNotice(QString notice) { mapNotice_ = std::move(notice); }
-    [[nodiscard]] QString MapNotice() const { return mapNotice_; }
     // 仅读取现有后端和已观测状态；不查询/启动插件、不请求绘制，也不签收完成帧。
     [[nodiscard]] QJsonObject BackendDiagnosticSnapshot() const;
     // 状态点用：渲染器已创建且未失败 / 已失败（其余为启动中或未就绪）。
@@ -525,7 +522,6 @@ private:
     Modules::RenderBackend renderBackend_ = Modules::RenderBackend::D3D11;
     bool backendFallback_ = false;
     QString backendNotice_;
-    QString mapNotice_;
     [[nodiscard]] bool LoadBackendPlugin(Modules::RenderBackend backend);
     // Vulkan 渲染器在出第一帧前失败：销毁它，换 D3D11 插件重建。
     void FallBackToD3D11(const QString& reason);

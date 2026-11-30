@@ -45,8 +45,9 @@ struct WarVKPreviewPointLight {
 };
 
 struct WarVKPreviewPointLights {
-    // 两个全局开关只有 pointLight.setShadowConfig（d:活着的灯;i:分辨率;r:偏移）成功时同时打开，没有命令能关；
-    // 都关时游戏一盏都不画。
+    // 两个全局开关与 WarVK 相同：pointLight.create 成功时打开点光；setShadowEnabled(d, b:1) 与
+    // setShadowConfig（d:活着的灯;i:分辨率;r:偏移）成功时两个都打开，后者另设分辨率与偏移（不设为 1024、0.05）。
+    // 没有命令能关回去。
     bool lightsEnabled = false;
     bool shadowEnabled = false;
     std::uint32_t shadowResolution = kWarVKPreviewPointShadowResolution;

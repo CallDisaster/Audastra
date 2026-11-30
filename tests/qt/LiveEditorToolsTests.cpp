@@ -3624,7 +3624,7 @@ void LiveEditorToolsTests::WarVKSettingsUseSettingsUndoAndRefuseSeventeenth() {
     QCOMPARE(settingsUndo->count(), undoBeforeLights + 1);
     QCOMPARE(f.project.QueryWarVKMapSettings().value->pointLights.size(), std::size_t{2});
 
-    // 启用点光与投影：get 给出 point_light_config（默认不启用）与每盏的 casts_shadow；set 启用时缺省 1024 / 0.05，
+    // 点光阴影设置与投影：get 给出 point_light_config（默认不写）与每盏的 casts_shadow；set 写入时缺省 1024 / 0.05，
     // 分辨率只收 128–2048 的 2 的幂；enabled=false 取消。
     QVERIFY(!lit.value("point_light_config").toObject().value("enabled").toBool());
     QVERIFY(!shown[0].toObject().value("casts_shadow").toBool());

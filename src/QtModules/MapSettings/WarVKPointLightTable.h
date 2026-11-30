@@ -25,8 +25,8 @@ namespace War3Map::Modules {
 [[nodiscard]] std::optional<double> WarVKPointLightGround(const QtProject::EditorProject& project, double x, double y);
 
 // WarVK 点光表：一行一盏（X、Y、离地高度、半径、颜色、强度、投影），数值格直接改，颜色格双击选色，投影格勾选，
-// 可在地图中心添加、删除所选。表上方是“启用点光”（写 pointLight.setShadowConfig；不启用时游戏里一盏都不画）与
-// 全局的阴影图分辨率、偏移。
+// 可在地图中心添加、删除所选。表上方是“点光阴影设置”（勾上才写 pointLight.setShadowConfig，不写时游戏用 1024、0.05）
+// 与全局的阴影图分辨率、偏移。点光建成即画。
 // 地图设置 WarVK 页与世界页“点光”面板共用。存的 z 是世界绝对高度；表里显示和改的是离该点地面的高度，
 // 改 X/Y 时保持离地高度、按新位置的地面重算 z。原始字段模式显示并直接改存的 z，改 X/Y 不动 z。
 // 每次改动交给 commit 提交（一次一条撤销记录）；提交失败时由调用方重新 Show。

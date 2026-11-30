@@ -97,8 +97,9 @@ struct WarVKPointLight {
     bool operator==(const WarVKPointLight&) const = default;
 };
 
-// 启用点光：写出 pointLight.setShadowConfig。WarVK 只有这条命令能打开点光（同时打开点光阴影），没有命令能关；
-// 不写时游戏里一盏点光都不画。它要一盏活着的灯作对象参数，分辨率与偏移是全局的。
+// 点光阴影设置：写出 pointLight.setShadowConfig，要一盏活着的灯作对象参数，分辨率与偏移是全局的；不写时立方阴影
+// 用 1024 与 0.05。游戏里点光由 pointLight.create 建成时打开，setShadowEnabled(b:1) 与这条命令都同时打开点光
+// 和点光阴影；这些开关都没有命令能关。
 struct WarVKPointShadowConfig {
     std::uint32_t resolution = kWarVKPointShadowResolutionDefault;
     double bias = kWarVKPointShadowBiasDefault;
@@ -126,7 +127,7 @@ struct WarVKMapSettings {
     std::optional<WarVKCloudSea> cloudSea;
     // 按 id 升序、不重复，最多 16 盏。
     std::vector<WarVKPointLight> pointLights;
-    // 空 = 不启用（已有地图没有这一项，行为不变）。
+    // 空 = 不写 setShadowConfig（已有地图没有这一项，行为不变）。
     std::optional<WarVKPointShadowConfig> pointShadow;
     [[nodiscard]] bool HasCommands() const noexcept {
         return cameraLimits.has_value() || !farDoodadTypes.empty() || !skyModel.empty() || sunDirection.has_value()
@@ -178,7 +179,7 @@ struct WarVKObjectCommand {
 };
 [[nodiscard]] WarVKObjectCommand WarVKPointShadowConfigCommand(const WarVKPointShadowConfig& config);
 [[nodiscard]] WarVKObjectCommand WarVKPointLightShadowCommand(bool castsShadow);
-// 存图初始化为点光发出的命令序列（创建成功的前提下）：逐盏 create；第一盏之后（启用点光时）setShadowConfig 引用它；
+// 存图初始化为点光发出的命令序列（创建成功的前提下）：逐盏 create；第一盏之后（写了点光阴影设置时）setShadowConfig 引用它；
 // 勾了投影的灯 setShadowEnabled。灯按存图顺序取 firstId、firstId+1… 作 id。预览用它把地图设置变成命令流。
 [[nodiscard]] std::vector<std::string> WarVKPointLightInitCommands(const WarVKMapSettings& settings, std::uint64_t firstId);
 // 新点光的 id：比已有的最大 id 大 1（没有时为 1）。

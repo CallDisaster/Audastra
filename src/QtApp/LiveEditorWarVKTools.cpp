@@ -63,7 +63,7 @@ QJsonObject SettingsJson(QtProject::EditorProject& project) {
             {"create_command", QString::fromStdString(MapData::WarVKPointLightCreateCommand(light))}});
     result.insert("point_lights", lights);
     result.insert("point_light_limit", static_cast<int>(MapData::kWarVKMaxPointLights));
-    // 启用点光（pointLight.setShadowConfig）：不启用时游戏里一盏点光都不画。
+    // 点光阴影设置（pointLight.setShadowConfig）：enabled 为是否写出；不写时立方阴影用 1024 与 0.05。
     result.insert("point_light_config", value.pointShadow
         ? QJsonObject{{"enabled", true}, {"resolution", static_cast<int>(value.pointShadow->resolution)}, {"bias", value.pointShadow->bias}}
         : QJsonObject{{"enabled", false}});
@@ -257,7 +257,7 @@ QJsonObject Rawcode() { return {{"type", "string"}, {"minLength", 4}, {"maxLengt
 std::vector<LiveWarVKTool> LiveWarVKTools() {
     std::vector<LiveWarVKTool> tools;
     tools.push_back({"map_warvk_get", "读取地图设置 → WarVK：镜头远距上限、近裁剪、执行时机、远景装饰物类型、天空模型、太阳方向与颜色、"
-        "昼夜光照开关（含实际写出值）、云海、点光（含新建命令文本与投影）、启用点光（point_light_config）、保存时写出的指令、"
+        "昼夜光照开关（含实际写出值）、云海、点光（含新建命令文本与投影）、点光阴影设置（point_light_config）、保存时写出的指令、"
         "提醒（warnings），以及当前地形的地面范围与云海盒。",
         Mcp::ToolPermission::Query, {}, {}, [](QtProject::EditorProject& project, const QJsonObject&) { return SettingsJson(project); }, {}});
     QJsonObject set{
@@ -321,8 +321,9 @@ std::vector<LiveWarVKTool> LiveWarVKTools() {
         "point_lights 整表替换点光（最多 16 盏），给 id 的保留、不给的分配新 id，半径默认 600、颜色默认白、强度默认 1，"
         "casts_shadow 为投影（游戏里同时只有 1 盏投影：按 强度×颜色峰值×半径²/(1+到镜头距离²) 排第一的那盏）；"
         "保存时在受管初始化里建，触发器引用不到；开着 WarVK 联动的测试由联动建；"
-        "point_light_config 为启用点光（写 pointLight.setShadowConfig，分辨率 128–2048 的 2 的幂、默认 1024，偏移 0–10、默认 0.05），"
-        "不启用时游戏里一盏点光都不画，启用后没有命令能关回去）。"
+        "游戏里点光建成即画，投影的灯写 setShadowEnabled；"
+        "point_light_config 为点光阴影设置（enabled=true 写 pointLight.setShadowConfig，分辨率 128–2048 的 2 的幂、默认 1024，"
+        "偏移 0–10、默认 0.05；不写时用默认值，写过后没有命令能撤销）。"
         "一次调用是地图设置撤销栈上的一条记录。", Mcp::ToolPermission::Edit, set, {}, {},
         [](QtProject::EditorProject& project, const QJsonObject& arguments) -> QJsonObject {
             const auto current = project.QueryWarVKMapSettings();

@@ -358,7 +358,6 @@ void WorldViewport::Tick() {
                 auto text = status.software ? tr("%1 · 软件渲染").arg(BackendName()) : tr("%1 · 硬件渲染").arg(BackendName());
                 if (!adapterNotice_.isEmpty()) text += QStringLiteral(" · ") + adapterNotice_;
                 if (!backendNotice_.isEmpty()) text += QStringLiteral(" · ") + backendNotice_;
-                if (!mapNotice_.isEmpty()) text += QStringLiteral(" · ") + mapNotice_;
                 // 作者选了非默认阴影图分辨率：阴影边缘与游戏（4096）不同。点光的立方阴影图建不出请求的尺寸、
                 // 插件减半后画时同样与游戏不同。
                 const bool sunDiffers = appliedSunShadows_ && appliedSunShadows_->shadowResolution != 0

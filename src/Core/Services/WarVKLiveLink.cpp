@@ -284,7 +284,7 @@ WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkUpdate(
     const WarVKLiveLinkMapState& previous, const WarVKLiveLinkMapState& current, bool full) {
     auto update = PlanWarVKLiveLinkSettingsUpdate(previous.settings, current.settings, full);
     if (!full && !update.reset && previous.pointShadow && !current.pointShadow) {
-        // 没有命令能关掉点光：与设置消失相同，复原后整份发送。
+        // 没有命令能撤销点光阴影设置：与设置消失相同，复原后整份发送。
         update = PlanWarVKLiveLinkSettingsUpdate(previous.settings, current.settings, true);
         update.reset = true;
     }

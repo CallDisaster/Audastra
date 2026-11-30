@@ -173,7 +173,7 @@ struct WarVKLiveLinkSettingsUpdate {
 [[nodiscard]] std::vector<WarVKLiveLinkEntry> PlanWarVKLiveLinkPointLights(
     std::span<const MapData::WarVKPointLight> previous, std::span<const MapData::WarVKPointLight> current, bool full);
 
-// 联动要跟随的地图内容：设置类命令（MapData::WarVKInitCommands）、对象（点光）与启用点光。
+// 联动要跟随的地图内容：设置类命令（MapData::WarVKInitCommands）、对象（点光）与点光阴影设置。
 struct WarVKLiveLinkMapState {
     std::vector<std::string> settings;
     std::vector<MapData::WarVKPointLight> pointLights;
@@ -182,8 +182,9 @@ struct WarVKLiveLinkMapState {
 };
 [[nodiscard]] Result<WarVKLiveLinkMapState> WarVKLiveLinkMapStateOf(const MapData::WarVKMapSettings& settings);
 // 整体计划：先设置后对象，与存图初始化的顺序相同。设置需要复原时，复原也撤掉了联动建的对象，对象整份重建。
-// 启用点光：有灯时在对象之后发 setShadowConfig，对象参数是第一盏灯的 d:<编辑器 id>（由联动层换成 WarVK id）；
-// 整份发送、配置变了或之前没有灯时才发。取消启用没有命令能做到，按设置消失处理：先复原再整份发送。
+// 点光阴影设置：有灯时在对象之后发 setShadowConfig，对象参数是第一盏灯的 d:<编辑器 id>（由联动层换成 WarVK id）；
+// 整份发送、配置变了或之前没有灯时才发。清掉设置没有命令能做到（分辨率与偏移留在游戏里），按设置消失处理：
+// 先复原再整份发送。
 [[nodiscard]] WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkUpdate(
     const WarVKLiveLinkMapState& previous, const WarVKLiveLinkMapState& current, bool full);
 

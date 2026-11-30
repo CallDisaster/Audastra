@@ -721,7 +721,7 @@ void WarVKPointLights() {
     Require(!MapData::ValidateWarVKMapSettings(many).Succeeded(), "point lights must be ordered by id");
 
     // JASS：点光在设置指令之后、天空模型之前，用 GetLocalizedHotkey 建，返回值只进局部变量、不存全局，照常记录结果码；
-    // 没启用点光、也没有灯投影时不发引用它的命令。
+    // 没写点光阴影设置、也没有灯投影时不发引用它的命令。
     // 两条路径的新建文本逐字相同：联动整份发送时的新建条目，就是脚本里 GetLocalizedHotkey 的参数。
     WarVKMapSettings scripted = settings;
     scripted.sunDirection = MapData::WarVKSunDirection{0, 6};
@@ -757,7 +757,7 @@ void WarVKPointLights() {
         "point lights alone still write the managed function");
 }
 
-// 启用点光（light.pointShadow）与投影（light.point 第 9 项）：设置往返；存图时第一盏建成的灯之后发一次
+// 点光阴影设置（light.pointShadow）与投影（light.point 第 9 项）：设置往返；存图时第一盏建成的灯之后发一次
 // setShadowConfig，勾了投影的灯发 setShadowEnabled，都引用 create 的返回值、大于 0 才发，结果码照记。
 void WarVKPointLightShadows() {
     using MapData::WarVKMapSettings;

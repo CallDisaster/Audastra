@@ -166,6 +166,7 @@ Outcome Apply(WarVKLightingInputs& inputs, const Command& command) {
             light.color = {a[4].real, a[5].real, a[6].real};
             light.intensity = a[7].real;
             p.lights.push_back(light);
+            p.lightsEnabled = true; // 建成即打开点光（WarVK AddPointLight）
         } else {
             if (a.empty()) return Outcome::Rejected;
             auto* light = FindPointLight(p, a[0]);
@@ -196,6 +197,7 @@ Outcome Apply(WarVKLightingInputs& inputs, const Command& command) {
             } else if (name == "pointLight.setShadowEnabled") {
                 if (!Matches(command, "db")) return Outcome::Rejected;
                 light->shadowIntensity = a[1].boolean ? 1.0f : 0.0f;
+                if (a[1].boolean) p.lightsEnabled = p.shadowEnabled = true; // 打开投影时两个开关都打开；关投影不关它们
             } else {
                 return Outcome::Unknown;
             }

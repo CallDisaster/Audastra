@@ -265,7 +265,7 @@ void TestPointLightPlan() {
     Require(untoggled.size() == 1 && untoggled[0] == WarVKLiveLinkEntry{"12", "warvk:v1;pointLight.setShadowEnabled;d:12;b:0"},
         "turning shadows off sends b:0");
 
-    // 启用点光：有灯时在对象之后对第一盏灯发 setShadowConfig；配置不变不重发；取消启用要复原后整份发送。
+    // 点光阴影设置：有灯时在对象之后对第一盏灯发 setShadowConfig；配置不变不重发；清掉设置要复原后整份发送。
     settings.pointShadow = MapData::WarVKPointShadowConfig{512, 0.1};
     const auto enabled = WarVKLiveLinkMapStateOf(settings);
     Require(enabled.Succeeded() && enabled.value->pointShadow == settings.pointShadow, "map state carries the point light config");

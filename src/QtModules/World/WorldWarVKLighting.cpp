@@ -135,7 +135,7 @@ void WorldModule::ReloadWarVKLightingInputs() {
     std::vector<std::string> commands;
     if (auto built = MapData::WarVKInitCommands(settings); built.Succeeded()) {
         commands = std::move(*built.value);
-        // 点光按存图初始化的顺序：逐盏 create，启用时第一盏之后 setShadowConfig，投影的灯 setShadowEnabled；
+        // 点光按存图初始化的顺序：逐盏 create，写了阴影设置时第一盏之后 setShadowConfig，投影的灯 setShadowEnabled；
         // id 用预览自己从 1 起发的号（预览只模拟点光的 create）。
         auto lights = MapData::WarVKPointLightInitCommands(settings, 1);
         commands.insert(commands.end(), std::make_move_iterator(lights.begin()), std::make_move_iterator(lights.end()));
@@ -150,11 +150,6 @@ void WorldModule::ReloadWarVKLightingInputs() {
     std::vector<Diagnostic> pointNotes;
     (void)Render::WarVKPreviewPointLightList(warvkLightingInputs_.pointLights, &pointNotes);
     if (!pointNotes.empty()) LogWorldLoadWarnings("WarVK 点光预览", pointNotes);
-    // 游戏里只有 pointLight.setShadowConfig 能打开点光：放了灯却没有它时一盏都不画，状态行提醒（入口在点光表上方）。
-    const auto& lights = warvkLightingInputs_.pointLights;
-    if (viewport_)
-        viewport_->SetMapNotice(!lights.lights.empty() && !lights.lightsEnabled
-            ? tr("地图点光未启用（没有 pointLight.setShadowConfig）") : QString());
 }
 
 void WorldModule::TerrainLoadedForWarVKLighting(std::shared_ptr<const WorldDayNightModels> dayNight) {
@@ -296,6 +291,7 @@ QJsonObject WorldModule::WarVKLightingSnapshot() const {
     const auto wantedPoints = Render::WarVKPreviewPointLightList(inputs.pointLights);
     QJsonObject points{{"supported", viewport_ && viewport_->HasPointLightSupport()},
         {"mapLights", static_cast<int>(inputs.pointLights.lights.size())}, {"mapEnabled", inputs.pointLights.lightsEnabled},
+        {"mapShadowsEnabled", inputs.pointLights.shadowEnabled},
         {"wantedCount", wantedPoints ? static_cast<int>(wantedPoints->count) : 0},
         {"wantedFlags", wantedPoints ? static_cast<int>(wantedPoints->flags) : 0},
         {"shadowResolution", static_cast<int>(inputs.pointLights.shadowResolution)},

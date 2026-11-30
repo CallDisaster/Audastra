@@ -126,8 +126,9 @@ void CsmRejectionsKeepPreviousValues() {
 }
 
 // 点光与 WarVK 的命令处理器相同：create 半径须大于 0（存 max(1, 半径)）、颜色与强度非负，存活上限 16，成功才发号；
-// 其余命令用 d:<id> 找灯，找不到整条拒绝；setShadowConfig 要一盏活着的灯，分辨率为 128..2048 的 2 的幂、偏移 0..10，
-// 成功时同时打开点光与点光阴影。关掉的灯留在表里。表按创建顺序，id 永不复用。
+// 其余命令用 d:<id> 找灯，找不到整条拒绝；setShadowConfig 要一盏活着的灯，分辨率为 128..2048 的 2 的幂、偏移 0..10。
+// create 成功时打开点光；setShadowEnabled(b:1) 与 setShadowConfig 成功时同时打开点光与点光阴影；没有命令能关。
+// 关掉的灯留在表里。表按创建顺序，id 永不复用。
 std::size_t Rejected(const WarVKLightingInputs& inputs) {
     return static_cast<std::size_t>(std::count_if(inputs.notes.begin(), inputs.notes.end(),
         [](const Diagnostic& note) { return note.code == "WARVK_PREVIEW_COMMAND_REJECTED"; }));
@@ -150,9 +151,16 @@ void PointLightList() {
         "disabled light left out, out-of-range light dropped, the rest passed on");
     Require(notes.size() == 1 && notes[0].code == "WARVK_PREVIEW_POINT_LIGHT_RANGE" && notes[0].message.find("点光 2") != std::string::npos,
         "the dropped light is named");
-    // 放了灯但没启用：照传灯表，开关都关（插件一盏都不画）。
-    const auto off = WarVKPreviewPointLightList(Apply({create + "r:0;r:0;r:0;r:300;r:1;r:1;r:1;r:1"}).pointLights);
-    Require(off && off->flags == 0 && off->count == 1, "lights without setShadowConfig stay off");
+    // 只建了灯：画点光，不画立方阴影；分辨率与偏移是默认的 1024、0.05。
+    const std::string light = create + "r:0;r:0;r:0;r:300;r:1;r:1;r:1;r:1";
+    const auto lit = WarVKPreviewPointLightList(Apply({light}).pointLights);
+    Require(lit && lit->flags == WAR3_RENDER_POINT_LIGHTS_ENABLED && lit->count == 1 && lit->shadowResolution == 1024
+        && Near(lit->shadowBias, 0.05f), "a created light is drawn without setShadowConfig");
+    // 只给灯开投影、不写阴影设置：两个开关都开，立方阴影用默认值。
+    const auto cast = WarVKPreviewPointLightList(Apply({light, "warvk:v1;pointLight.setShadowEnabled;d:1;b:1"}).pointLights);
+    Require(cast && cast->flags == (WAR3_RENDER_POINT_LIGHTS_ENABLED | WAR3_RENDER_POINT_LIGHTS_SHADOWS)
+        && cast->shadowResolution == 1024 && Near(cast->shadowBias, 0.05f) && cast->lights[0].shadowIntensity == 1,
+        "a casting light turns shadows on with the default cube");
 }
 
 void PointLightRules() {
@@ -174,7 +182,9 @@ void PointLightRules() {
         && Near(first.intensity, 2) && first.shadowIntensity == 0, "create stores the light with no shadow");
     Require(Near(made.lights[1].range, 1), "radius 0.5 is stored as 1");
     Require(Rejected(inputs) == 5, "zero or negative radius, negative colour or intensity, wrong arity rejected");
-    Require(!made.lightsEnabled, "creating lights does not enable them");
+    Require(made.lightsEnabled && !made.shadowEnabled, "a created light turns point lights on, not their shadows");
+    inputs = Apply({create + "r:0;r:0;r:0;r:0;r:1;r:1;r:1;r:1"});
+    Require(!inputs.pointLights.lightsEnabled && Rejected(inputs) == 1, "a rejected create turns nothing on");
 
     std::vector<std::string> many;
     for (int i = 0; i < 17; ++i) many.push_back(create + "r:" + std::to_string(i) + ";r:0;r:0;r:300;r:1;r:1;r:1;r:1");
@@ -198,7 +208,7 @@ void PointLightRules() {
     std::size_t malformed = 0;
     inputs = Apply({light, config + "d:0;i:1024;r:0.1", config + "d:-1;i:1024;r:0.1", "warvk:v1;pointLight.setEnabled;i:1;b:0"});
     for (const auto& note : inputs.notes) malformed += note.code == "WARVK_PREVIEW_COMMAND_MALFORMED";
-    Require(malformed == 2 && Rejected(inputs) == 1 && !inputs.pointLights.lightsEnabled && inputs.pointLights.lights[0].active,
+    Require(malformed == 2 && Rejected(inputs) == 1 && !inputs.pointLights.shadowEnabled && inputs.pointLights.lights[0].active,
         "d:0 and d:-1 fail to parse; an i: object argument is rejected");
 
     inputs = Apply({create + "r:0;r:0;r:100;r:400;r:1;r:1;r:1;r:1", create + "r:10;r:10;r:100;r:400;r:1;r:0;r:0;r:1",
@@ -215,6 +225,10 @@ void PointLightRules() {
         && Near(second.color[1], 1) && Near(second.color[0], 0) && Near(second.intensity, 3) && Near(second.range, 1)
         && second.shadowIntensity == 1, "position, colour, radius and shadow edits");
     Require(Rejected(inputs) == 3, "negative colour, zero radius and unknown id rejected");
+    Require(edited.lightsEnabled && edited.shadowEnabled, "turning a shadow on turns both switches on");
+    inputs = Apply({light, "warvk:v1;pointLight.setShadowEnabled;d:1;b:0", "warvk:v1;pointLight.setShadowEnabled;d:9;b:1"});
+    Require(inputs.pointLights.lightsEnabled && !inputs.pointLights.shadowEnabled && Rejected(inputs) == 1,
+        "turning a shadow off, or on for an unknown light, leaves the shadow switch off");
 
     inputs = Apply({create + "r:0;r:0;r:100;r:400;r:1;r:1;r:1;r:1", create + "r:1;r:0;r:100;r:400;r:1;r:1;r:1;r:1",
         "warvk:v1;pointLight.destroy;d:1", "warvk:v1;pointLight.setPosition;d:1;r:0;r:0;r:0", "warvk:v1;pointLight.destroy;d:1",

@@ -142,21 +142,20 @@ void WorldModuleTests::PointLightPanelKeepsHeightAboveGround() {
     QTest::qWait(100);
     QCOMPARE(state.terrainSubmits, terrainSubmits);
 
-    // 放了灯但没启用：游戏里一盏都不画，状态行提醒；表上方“启用点光”一键启用（写 setShadowConfig），
-    // 分辨率与偏移随之可改；投影列勾选写 castsShadow。各是地图设置撤销栈上的一步。
-    auto* enable = panel->findChild<QCheckBox*>(QStringLiteral("mapWarVKPointLightsEnabled"));
+    // 点光建成即画；表上方“点光阴影设置”勾上才写 setShadowConfig，分辨率与偏移随之可改（不写时游戏用 1024、0.05）；
+    // 投影列勾选写 castsShadow。各是地图设置撤销栈上的一步。
+    auto* enable = panel->findChild<QCheckBox*>(QStringLiteral("mapWarVKPointShadowConfig"));
     auto* resolution = panel->findChild<QComboBox*>(QStringLiteral("mapWarVKPointShadowResolution"));
     auto* bias = panel->findChild<QDoubleSpinBox*>(QStringLiteral("mapWarVKPointShadowBias"));
     QVERIFY(enable && resolution && bias);
     QVERIFY(!enable->isChecked() && !resolution->isEnabled() && !bias->isEnabled());
-    QVERIFY(viewport->MapNotice().contains(QStringLiteral("pointLight.setShadowConfig")));
+    QVERIFY(!viewport->StatusText().contains(QStringLiteral("setShadowConfig")));
     QCOMPARE(table->columnCount(), 7);
     QVERIFY(table->item(0, 6)->flags().testFlag(Qt::ItemIsUserCheckable) && table->item(0, 6)->checkState() == Qt::Unchecked);
     const auto steps = settingsUndo->index(); // 前面撤销过一步：下一次提交会丢掉重做尾巴，按位置数
     enable->click();
     QTRY_VERIFY(panel->Settings().pointShadow.has_value());
     QVERIFY(*panel->Settings().pointShadow == MapData::WarVKPointShadowConfig{});
-    QTRY_VERIFY(viewport->MapNotice().isEmpty());
     QVERIFY(resolution->isEnabled() && bias->isEnabled());
     QCOMPARE(resolution->currentData().toUInt(), 1024u);
     resolution->setCurrentIndex(resolution->findData(512u));
@@ -168,5 +167,4 @@ void WorldModuleTests::PointLightPanelKeepsHeightAboveGround() {
     QTRY_VERIFY(!lights().front().castsShadow);
     enable->click();
     QTRY_VERIFY(!panel->Settings().pointShadow.has_value());
-    QTRY_VERIFY(!viewport->MapNotice().isEmpty());
 }
