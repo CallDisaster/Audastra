@@ -454,7 +454,8 @@ std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields
     } else if (doodad) request.tint = fields.Tint({"vertr", "dvr1"}, {"vertg", "dvg1"}, {"vertb", "dvb1"});
     if ((doodad || destructable) && !helper && ground.surfaceMaterials)
         request.surfaceMaterial = ground.surfaceMaterials->Find(placement.rawcode);
-    else {
+    // 只有单位与物品按类型缩放并贴地；装饰物与可破坏物用摆放文件里的 z 与缩放（游戏同样如此），有没有材质表都一样。
+    if (!doodad && !destructable) {
         const auto scale = unit ? fields.Value({"modelscale", "usca"}, 1) : fields.Value({"scale", "isca"}, 1);
         for (auto& axis : request.scale) axis = static_cast<float>(axis * std::clamp(scale, 0.01, 100.0));
         request.teamColor = static_cast<std::uint32_t>(std::clamp(teamColor >= 0 ? teamColor : owner, 0, 15));

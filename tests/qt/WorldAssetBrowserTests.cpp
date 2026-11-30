@@ -71,6 +71,7 @@ private slots:
     void CapturedAnimationProperties();
     void CapturedFlightHeightAndCircleFieldsKeepRawPlacements();
     void UnitsStandOnTheDisplayedGroundWhateverHeightIsStored();
+    void DoodadsKeepStoredHeightAndScaleWithoutSurfaceMaterials();
     void BoatsAndHoverUnitsFloatOnWaterLikeTheGame();
     void SelectionCircleBatchCachesNativeTextureAndKeepsDisplayHeightSeparate();
     void SelectionOutlineUsesRendererEdges();
@@ -202,6 +203,45 @@ void WorldAssetBrowserTests::CapturedFlightHeightAndCircleFieldsKeepRawPlacement
     project.objectDocuments_[0].reset(); project.nativeObjectDocuments_[0] = std::make_unique<ObjectData::NativeObjectDocument>(std::move(*native.value));
     const auto nativePreview = CapturePlacementPreview(project, ObjectData::ObjectType::Unit, units.units.front(), 0);
     QVERIFY(nativePreview); QCOMPARE(nativePreview->position[2], 500.0f); QCOMPARE(document.Units()->units.front().position[2],25.0f);
+}
+void WorldAssetBrowserTests::DoodadsKeepStoredHeightAndScaleWithoutSurfaceMaterials() {
+    // 装饰物与可破坏物按摆放文件里的 z 与缩放画（游戏同样如此），不像单位那样贴地；地图没有 WarVK 材质表时也一样。
+    QtProject::EditorProject project;
+    const auto install = [&](ObjectData::ObjectType type, const std::string& text) {
+        auto parsed = ObjectData::LniObjectCodec(type).Parse(std::as_bytes(std::span(text.data(), text.size())));
+        if (!parsed.document) return false;
+        auto& target = project.objectDocuments_[static_cast<std::size_t>(type)];
+        target.reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
+        return target != nullptr;
+    };
+    QVERIFY(install(ObjectData::ObjectType::Doodad, "[d001]\ndfil=\"Rock.mdl\"\n"));
+    QVERIFY(install(ObjectData::ObjectType::Destructable,
+        "[b001]\nbfil=\"Tree.mdl\"\n[b002]\nbcat=\"P\"\nbuch=1\nbfil=\"\"\nbptx=\"_\"\n"));
+    MapData::DoodadPlacements doodads;
+    for (const auto* rawcode : {"d001", "b001", "b002"}) {
+        auto placement = std::get<MapData::DoodadPlacement>(MakeNewPlacement(
+            rawcode[0] == 'd' ? ObjectData::ObjectType::Doodad : ObjectData::ObjectType::Destructable, rawcode, 0, {10, 20, 900}));
+        placement.scale = {2.5f, 1.5f, 3.0f};
+        doodads.doodads.push_back(std::move(placement));
+    }
+    const auto encoded = doodads.Serialize(); QVERIFY(encoded.Succeeded());
+    const std::vector<MapArchiveMember> members{{"war3map.doo", *encoded.value}};
+    const auto document = MapDocument::FromMembers(members);
+    const auto grid = FlatGround(364);
+    const WorldPlacementGround terrain{&grid};
+    QVERIFY(!terrain.surfaceMaterials);
+    const auto captured = CaptureWorldPlacements(project, document, std::nullopt, terrain);
+    QCOMPARE(captured.requests.size(), std::size_t{3});
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& request = captured.requests[i];
+        QCOMPARE(request.position, (std::array<float, 3>{10, 20, 900}));
+        QCOMPARE(request.scale, (std::array<float, 3>{2.5f, 1.5f, 3.0f}));
+        QVERIFY(request.groundAnchor != Render::ModelGroundAnchor::Ground);
+    }
+    // 寻路辅助：来源平面尺寸，位置同样不贴地。
+    QCOMPARE(captured.requests[2].position, (std::array<float, 3>{10, 20, 900}));
+    QCOMPARE(captured.requests[2].scale, (std::array<float, 3>{1, 1, 1}));
+    QVERIFY(captured.requests[2].groundAnchor != Render::ModelGroundAnchor::Ground);
 }
 void WorldAssetBrowserTests::UnitsStandOnTheDisplayedGroundWhateverHeightIsStored() {
     // 游戏只按 (x, y) 创建单位，摆放文件里的 Z 常常全是 0；地面在高处时照存的 Z 画会把单位埋到地下。
