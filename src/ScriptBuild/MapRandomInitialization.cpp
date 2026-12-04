@@ -120,12 +120,19 @@ Result<MapRandomInitialization> CaptureMapRandomInitialization(const MapScriptIn
             continue;
         }
         result.hasRandomInitialization = true;
-        if (!marker || !global || !custom) return fail(Bad("MAP_RANDOM_PLACEMENT_UNSUPPORTED", "仅开放有明确占位类别的全局随机表放置；其它随机模式继续拒绝。"));
-        const auto found = std::find_if(custom->randomUnits.begin(), custom->randomUnits.end(), [&](const auto& t) { return t.number == global->tableId; });
-        if (found == custom->randomUnits.end() || global->column < 0 || static_cast<std::size_t>(global->column) >= found->columnTypes.size())
-            return fail(Bad("MAP_RANDOM_PLACEMENT_REFERENCE_INVALID", "随机放置表编号不存在或列越界。"));
+        // 原版编辑器的两种随机放置：引用全局随机表的一列，或放置记录自带候选列表（例如中立泉水在魔法泉与生命泉间抽一个）。
+        const auto* list = std::get_if<MapData::RandomCustomTable>(&unit.random);
+        if (!marker || (!list && (!global || !custom)))
+            return fail(Bad("MAP_RANDOM_PLACEMENT_UNSUPPORTED", "仅开放有明确占位类别的全局随机表与自定义候选列表放置；其它随机模式继续拒绝。"));
         RandomPlacedObject placed; placed.kind = unit.rawcode == "iDNR" ? 2 : unit.rawcode == "bDNR" ? 1 : 0;
-        if (placed.kind != found->columnTypes[global->column]) return fail(Bad("MAP_RANDOM_PLACEMENT_CLASS_MISMATCH", "随机占位类别与表列不符。"));
+        const MapData::MapRandomUnitTable* table = nullptr;
+        if (global) {
+            const auto found = std::find_if(custom->randomUnits.begin(), custom->randomUnits.end(), [&](const auto& t) { return t.number == global->tableId; });
+            if (found == custom->randomUnits.end() || global->column < 0 || static_cast<std::size_t>(global->column) >= found->columnTypes.size())
+                return fail(Bad("MAP_RANDOM_PLACEMENT_REFERENCE_INVALID", "随机放置表编号不存在或列越界。"));
+            if (placed.kind != found->columnTypes[global->column]) return fail(Bad("MAP_RANDOM_PLACEMENT_CLASS_MISMATCH", "随机占位类别与表列不符。"));
+            table = &*found;
+        }
         if (placed.kind == 2 && (!unit.abilities.empty() || !unit.inventory.empty() || !unit.itemSets.empty() || unit.waygateRegionId != -1 || unit.droppedItemTable != -1))
             return fail(Bad("MAP_RANDOM_ITEM_UNIT_FIELDS", "随机物品携带单位初始化字段，不能静默忽略。"));
         if (!std::all_of(unit.position.begin(), unit.position.end(), [](float v) { return std::isfinite(v); }) || !std::isfinite(unit.rotation)
@@ -150,8 +157,25 @@ Result<MapRandomInitialization> CaptureMapRandomInitialization(const MapScriptIn
                 return fail(Bad("MAP_RANDOM_ABILITY_SOURCE_REQUIRED", "随机实例技能或自动施法命令缺少真实来源。"));
             placed.abilities.push_back(std::move(*facts));
         }
-        placed.typeExpression = RandomGroupSymbol(global->tableId) + "[" + std::to_string(global->column) + "]";
-        for (const auto& row : found->rows) { auto checked = CheckChoice(inputs, Raw(row.ids[global->column]), placed.kind, &placed.typeColors); if (!checked.Succeeded()) return fail(checked); }
+        if (table) {
+            placed.typeExpression = RandomGroupSymbol(global->tableId) + "[" + std::to_string(global->column) + "]";
+            for (const auto& row : table->rows) { auto checked = CheckChoice(inputs, Raw(row.ids[global->column]), placed.kind, &placed.typeColors); if (!checked.Succeeded()) return fail(checked); }
+        } else {
+            // 与原版输出相同：RandomDistReset → 逐项 RandomDistAddItem(候选, 权重) → RandomDistChoose；权重按总和比例抽，空列表不创建。
+            if (list->choices.size() > 4096 || list->choices.size() > 16384 - cells) return fail(Bad("MAP_RANDOM_CELL_BUDGET", "随机候选列表超过初始化预算。"));
+            cells += list->choices.size();
+            std::uint64_t total = 0;
+            placed.setup.push_back("call RandomDistReset(  )");
+            for (const auto& choice : list->choices) {
+                if (choice.chance < 0 || choice.chance > 100) return fail(Bad("MAP_RANDOM_ROW_INVALID", "随机候选列表概率超出0..100。"));
+                auto checked = CheckChoice(inputs, choice.rawcode, placed.kind, &placed.typeColors); if (!checked.Succeeded()) return fail(checked);
+                total += choice.chance;
+                placed.setup.push_back("call RandomDistAddItem( " + *RandomChoiceExpression(choice.rawcode, placed.kind) + ", " + std::to_string(choice.chance) + " )");
+            }
+            // 权重全为0时 RandomDistChoose 的结果取决于引擎对空范围的处理，不能确定会不会创建，拒绝。
+            if (!list->choices.empty() && !total) return fail(Bad("MAP_RANDOM_WEIGHT_EMPTY", "随机候选列表权重总和为0，不能随机选择空范围。"));
+            placed.typeExpression = "RandomDistChoose(  )";
+        }
         if (result.placements.size() >= 4096) return fail(Bad("MAP_RANDOM_PLACEMENT_BUDGET", "随机放置数量超过初始化预算。"));
         result.placements.emplace(i, std::move(placed));
     }

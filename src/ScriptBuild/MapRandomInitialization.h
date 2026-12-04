@@ -7,6 +7,8 @@ namespace War3Map::Script::detail {
 struct MapContext;
 struct RandomPlacedObject {
     std::int32_t kind = 0;
+    // 自定义候选列表放置：取类型前先写的 RandomDist 语句；全局随机表放置为空。
+    std::vector<std::string> setup;
     std::string typeExpression;
     std::map<std::string, std::int32_t> typeColors;
     std::vector<ObjectQueries::AbilityInfo> abilities;

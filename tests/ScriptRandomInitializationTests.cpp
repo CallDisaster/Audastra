@@ -168,8 +168,49 @@ void RandomPlanKeepsCorrelatedColumnsAndReferences() {
     destructables.doodads.front().flags = 0; destructables.doodads.front().rawcode = "u001";
     Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_DESTRUCTABLE_SOURCE_REQUIRED"), "global drop cannot classify ordinary units as destructables");
 }
+// 放置记录自带候选列表（原版自带地图的中立泉水即此模式），地图没有任何全局随机表。
+void CustomListPlacementMatchesOriginalEditor() {
+    using namespace War3Map::Script::detail;
+    const auto catalog = Catalog(); ObjectQuerySources source; source.standard = &catalog;
+    MapData::MapSettings settings; settings.formatVersion = 25; settings.tileset = 'L';
+    MapData::UnitPlacements units;
+    MapData::UnitPlacement fountain; fountain.rawcode = "bDNR"; fountain.creationId = 22; fountain.owner = 15;
+    fountain.position = {256, -192, 0}; fountain.rotation = 4.712389f; fountain.scale = {1, 1, 1};
+    fountain.random = MapData::RandomCustomTable{{{"b001", 50}, {std::string(4, '\0'), 50}}};
+    units.units.push_back(fountain);
+    MapData::UnitPlacement creep = fountain; creep.rawcode = "uDNR"; creep.creationId = 23; creep.position = {512, 64, 0};
+    creep.random = MapData::RandomCustomTable{{{"u001", 30}}}; units.units.push_back(creep);
+    MapScriptInputs inputs; inputs.settings = &settings; inputs.units = &units; inputs.queries = BuildObjectQueries(source);
+    auto captured = CaptureMapRandomInitialization(inputs);
+    Require(captured.Succeeded() && captured.value->placements.size() == 2 && captured.value->unitTables.empty(), "custom list needs no global random table");
+    Require(captured.value->placements.at(0).typeExpression == "RandomDistChoose(  )" && captured.value->placements.at(1).typeColors.at("u001") == 5,
+        "custom list chooses at creation time and keeps sourced type colors");
+    ScriptText out; std::vector<Diagnostic> diagnostics; MapContext context{inputs, out, diagnostics, {}, {}, *captured.value};
+    WriteUnits(context); const auto text = out.Text();
+    const auto reset = text.find("call RandomDistReset(  )"), first = text.find("call RandomDistAddItem( 'b001', 50 )"),
+        none = text.find("call RandomDistAddItem( -1, 50 )"), choose = text.find("set unitID = RandomDistChoose(  )"),
+        create = text.find("CreateUnit( p, unitID, 256.0, -192.0, 270.000 )");
+    Require(reset < first && first < none && none < choose && choose < create && create != text.npos, "original editor order: reset, weighted choices, choose, create");
+    Require(text.find("call RandomDistAddItem( 'u001', 30 )") != text.npos && text.find("if (unitID == 'u001') then") != text.npos, "unit list keeps its own choices and type color");
+    Require(text.find("'bDNR'") == text.npos && text.find("'uDNR'") == text.npos, "placeholder rawcode never created");
+    auto bad = units; std::get<MapData::RandomCustomTable>(bad.units[0].random).choices.front().rawcode = "u001"; inputs.units = &bad;
+    Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_OBJECT_CLASS_UNVERIFIED"), "building list cannot hold a plain unit");
+    bad = units; std::get<MapData::RandomCustomTable>(bad.units[0].random).choices.front().chance = 101;
+    Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_ROW_INVALID"), "chance above 100 refused");
+    bad = units; for (auto& choice : std::get<MapData::RandomCustomTable>(bad.units[0].random).choices) choice.chance = 0;
+    Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_WEIGHT_EMPTY"), "all-zero weights refused");
+    bad = units; bad.units[0].rawcode = "b001";
+    Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_PLACEMENT_UNSUPPORTED"), "list on a concrete type stays unsupported");
+    bad = units; std::get<MapData::RandomCustomTable>(bad.units[0].random).choices.clear();
+    auto empty = CaptureMapRandomInitialization(inputs);
+    Require(empty.Succeeded() && empty.value->placements.at(0).setup.size() == 1, "empty list is valid and creates nothing at run time");
+    inputs.units = &units; TriggerFixture triggers; inputs.catalog = &triggers.catalog; inputs.triggers = &triggers.document;
+    const auto generated = GenerateMapScript(inputs);
+    Require(generated.Succeeded() && generated.text.find("set unitID = RandomDistChoose(  )") != generated.text.npos
+        && generated.text.find("function InitRandomGroups") == generated.text.npos, "actual JASS path generates custom lists without random groups");
+}
 }
 int main() {
-    try { FactsArePositiveAndOwnTheirRecords(); RandomPlanKeepsCorrelatedColumnsAndReferences(); std::cout << "Random initialization source facts passed\n"; return 0; }
+    try { FactsArePositiveAndOwnTheirRecords(); RandomPlanKeepsCorrelatedColumnsAndReferences(); CustomListPlacementMatchesOriginalEditor(); std::cout << "Random initialization source facts passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

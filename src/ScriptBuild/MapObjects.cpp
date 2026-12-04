@@ -333,6 +333,7 @@ void WriteItems(MapContext& context) {
         const auto random = context.random.placements.find(index);
         const bool dynamic = random != context.random.placements.end();
         if (dynamic) {
+            for (const auto& line : random->second.setup) out.Line(line);
             out.Line("set itemID = " + random->second.typeExpression);
             out.Line("if (itemID != -1 and itemID != 0) then"); out.Begin();
         }
@@ -355,6 +356,7 @@ void WriteUnit(MapContext& context, const MapData::UnitPlacement& unit, std::siz
     const auto random = context.random.placements.find(index);
     const bool dynamic = random != context.random.placements.end();
     if (dynamic) {
+        for (const auto& line : random->second.setup) out.Line(line);
         out.Line("set unitID = " + random->second.typeExpression);
         out.Line("if (unitID != -1 and unitID != 0) then"); out.Begin();
     }
