@@ -6,6 +6,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSslConfiguration>
+#include <QSslSocket>
 #include <QTimer>
 
 #include <algorithm>
@@ -42,9 +44,10 @@ bool GateOpen(const std::shared_ptr<NetworkGate>& gate, quint64 epoch) {
 }
 
 FeedbackTransport::FeedbackTransport(QNetworkAccessManager& network, QUrl endpoint, int timeoutMs,
-    int maxReplyBytes, std::shared_ptr<NetworkGate> gate, quint64 epoch, QPointer<QNetworkReply>& activeReply)
+    int maxReplyBytes, std::shared_ptr<NetworkGate> gate, quint64 epoch, QPointer<QNetworkReply>& activeReply,
+    QList<QSslCertificate> trustedCertificates)
     : network_(network), endpoint_(std::move(endpoint)), timeoutMs_(timeoutMs), maxReplyBytes_(maxReplyBytes),
-      gate_(std::move(gate)), epoch_(epoch), activeReply_(activeReply) {}
+      gate_(std::move(gate)), epoch_(epoch), activeReply_(activeReply), trusted_(std::move(trustedCertificates)) {}
 
 bool FeedbackTransport::Configured() const noexcept {
     return ValidNetworkLimits(timeoutMs_, maxReplyBytes_) && !endpoint_.isEmpty()
@@ -80,6 +83,13 @@ Feedback::TransportResult FeedbackTransport::Send(const Feedback::Delivery& deli
     request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    if (!trusted_.isEmpty()) {
+        // 只认指定的 CA：系统根证书不参与，公共证书签的同地址服务器也不接受。
+        auto ssl = QSslConfiguration::defaultConfiguration();
+        ssl.setCaCertificates(trusted_);
+        ssl.setPeerVerifyMode(QSslSocket::VerifyPeer);
+        request.setSslConfiguration(ssl);
+    }
 
     QNetworkReply* reply = nullptr;
     {

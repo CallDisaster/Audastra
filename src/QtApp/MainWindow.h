@@ -30,7 +30,7 @@
 
 namespace War3Map::Modules { class AssetsModule; class ObjectModule; class TriggerModule; class VariablesModule; }
 namespace War3Map::Modules { class WorldFrameRecorder; }
-namespace War3Map::QtFeedback { class FeedbackClient; class ProgramIssueReporter; }
+namespace War3Map::QtFeedback { class FeedbackClient; class ProgramIssueReporter; class ErrorDialogUploadFilter; }
 namespace War3Map::QtUpdate { class UpdateClient; struct PreparedUpdate; }
 namespace War3Map::Script { class MapTestLaunchLease; }
 namespace War3Map::Services { struct MapCreateOptions; class MapTestWorkspaceLease; }
@@ -214,6 +214,13 @@ private:
     [[nodiscard]] QString FeedbackConversationSnippet() const;
     War3Map::QtFeedback::FeedbackClient* feedbackClient_ = nullptr;
     std::shared_ptr<War3Map::QtFeedback::ProgramIssueReporter> programIssueReporter_;
+    War3Map::QtFeedback::ErrorDialogUploadFilter* errorUploadFilter_ = nullptr;
+    // 报错弹窗和程序问题自动上报的请求：失败只记运行日志，不进问题列表打扰作者。
+    std::set<quint64> automaticFeedbackRequests_;
+    void InstallErrorDialogUpload();
+    // 已同意且有上报地址时直接发出程序自己起草的问题；返回 false 表示只留在本地队列。
+    bool SendProgramIssuesIfAllowed();
+    void NoteProgramIssueDrafted();
     War3Map::QtUpdate::UpdateClient* updateClient_ = nullptr;
     std::function<bool()> productUpdateExit_;
     QThread* productWorker_ = nullptr;

@@ -90,6 +90,13 @@ data:text/plain;base64,cHJpdmF0ZQ==
                 "only the exact hash lengths are exempt");
         Require(Take(CleanPrivateText(std::string(39, 'a') + "g", {}), "nonhex 40 digit token").text == "<密钥>",
             "a nonhex token of hash length remains private");
+        const std::string codes = "REPACK_SCRIPT_REJECTED, MAP_RANDOM_PLACEMENT_REFERENCE_INVALID: MAP_RANDOM_PLACEMENT_UNSUPPORTED.";
+        Require(Take(CleanPrivateText(codes, {}), "long error codes").text == codes,
+            "program error codes of 32 characters or more stay readable");
+        for (const auto& token : {std::string(32, 'A'), "MAP_" + std::string(26, 'A') + "_X", std::string("Map_Random_Placement_Unsupported_X"),
+                 "AB_CD_EF_GH_IJ_KL_MN_OP_QR_ST_UV_WX_YZ" + std::string("_") + std::string(60, 'Q')})
+            Require(Take(CleanPrivateText(token, {}), "code-like secrets").text == "<密钥>",
+                "uppercase tokens without underscores, with an overlong segment, with lowercase or overlong stay private");
         const auto hexCredentials = Take(CleanPrivateText("apiKey=" + commitHash + "\nAuthorization: Bearer " + shaHash, {}), "hex credentials");
         Require(hexCredentials.text.find(commitHash) == std::string::npos && hexCredentials.text.find(shaHash) == std::string::npos,
             "a hash-shaped value in a credential field is still removed");

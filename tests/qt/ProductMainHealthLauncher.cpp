@@ -533,11 +533,11 @@ void Bootstrap(Context& context, int argc, char* argv[]) {
     QCoreApplication::setApplicationName(QStringLiteral("Audastra"));
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("CallDisaster"), QStringLiteral("Audastra"));
     settings.setValue(QStringLiteral("update/automaticEnabled"), false);
-    settings.setValue(QStringLiteral("feedback/consent"), false);
+    settings.setValue(QStringLiteral("feedback/errorUpload"), false);
     CheckSettings(context, settings, context.receipt["settings"], "bootstrap_explicit");
     QSettings system(QSettings::IniFormat, QSettings::SystemScope, QStringLiteral("CallDisaster"), QStringLiteral("Audastra"));
     system.setValue(QStringLiteral("update/automaticEnabled"), false);
-    system.setValue(QStringLiteral("feedback/consent"), false);
+    system.setValue(QStringLiteral("feedback/errorUpload"), false);
     CheckSettings(context, system, context.receipt["settings"], "bootstrap_system", QSettings::SystemScope);
     context.receipt["preflight_paths"] = StandardPathPreflight(context);
     Require(context.mapping.mapped.load() > 0 && context.mapping.profileMapped.load() > 0

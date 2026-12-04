@@ -13,9 +13,9 @@ QString PublishedFeedbackEndpoint() {
 
 FeedbackPreferences FeedbackClient::ReadPreferences(QSettings& settings) {
     FeedbackPreferences preferences;
-    // 必须传入根group。偏好只在本机，默认关闭，不读取任何AI/地图数据。
+    // 必须传入根group。偏好只在本机，不读取任何AI/地图数据。错误日志上传默认开启，作者关过就保持关闭。
     if (!settings.group().isEmpty()) return preferences;
-    preferences.consent = QtCommon::ReadExplicitLocalConsent(settings, QStringLiteral("feedback/consent"));
+    preferences.consent = QtCommon::ReadDefaultOnLocalConsent(settings, QStringLiteral("feedback/errorUpload"));
     const auto endpoint = settings.value(QStringLiteral("feedback/endpointOverride"));
     if (endpoint.metaType().id() == QMetaType::QString) preferences.endpointOverride = endpoint.toString();
     bool converted = false;
@@ -47,7 +47,7 @@ bool FeedbackClient::WritePreferences(QSettings& settings, const FeedbackPrefere
         if (error) *error = QStringLiteral("本机设置不可写，未更新反馈同意。");
         return false;
     }
-    settings.setValue(QStringLiteral("feedback/consent"), preferences.consent);
+    settings.setValue(QStringLiteral("feedback/errorUpload"), preferences.consent);
     settings.setValue(QStringLiteral("feedback/endpointOverride"), preferences.endpointOverride);
     settings.setValue(QStringLiteral("feedback/lastSentUnixSeconds"), preferences.lastSentUnixSeconds);
     settings.sync();

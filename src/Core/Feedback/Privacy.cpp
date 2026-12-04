@@ -312,6 +312,21 @@ void ReplaceKnown(std::string& text, std::string_view value, std::string_view re
     text = std::move(out);
 }
 
+bool IsErrorCode(std::string_view token) {
+    if (token.empty() || token.size() > 96 || token.front() < 'A' || token.front() > 'Z') return false;
+    std::size_t segments = 1, length = 0;
+    for (const auto c : token) {
+        if (c == '_') {
+            if (length == 0) return false;
+            ++segments;
+            length = 0;
+        } else if ((c >= 'A' && c <= 'Z') || Digit(c)) {
+            if (++length > 24) return false;
+        } else return false;
+    }
+    return segments >= 2 && length > 0;
+}
+
 std::uint32_t Big32(std::span<const std::byte> data, std::size_t offset) {
     return (std::to_integer<std::uint32_t>(data[offset]) << 24) | (std::to_integer<std::uint32_t>(data[offset + 1]) << 16)
         | (std::to_integer<std::uint32_t>(data[offset + 2]) << 8) | std::to_integer<std::uint32_t>(data[offset + 3]);
@@ -453,7 +468,10 @@ Result<CleanText> CleanPrivateText(std::string_view text, const PrivacyContext& 
             if (hashValue.ends_with('.')) hashValue.remove_suffix(1);
             const bool hash = (hashValue.size() == 40 || hashValue.size() == 64)
                 && std::all_of(hashValue.begin(), hashValue.end(), [](char c) { return Hex(c) >= 0; });
-            const bool credential = !hash && (token.size() >= 32 || (token.size() >= 8 && (StartsInsensitive(token, "sk-")
+            // 程序自己的错误码（全大写、下划线分段，如 MAP_RANDOM_PLACEMENT_REFERENCE_INVALID）是诊断身份，不是密钥；
+            // 带小写、没有下划线或单段超长的长令牌仍按密钥清除。
+            const bool errorCode = !hash && IsErrorCode(hashValue);
+            const bool credential = !hash && !errorCode && (token.size() >= 32 || (token.size() >= 8 && (StartsInsensitive(token, "sk-")
                 || StartsInsensitive(token, "sk_") || StartsInsensitive(token, "ghp_") || StartsInsensitive(token, "github_pat_")
                 || StartsInsensitive(token, "glpat-") || StartsInsensitive(token, "akia") || StartsInsensitive(token, "bearer"))));
             if (credential) { tokens += "<密钥>"; ++result.replacements; }

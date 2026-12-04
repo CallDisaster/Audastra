@@ -471,7 +471,7 @@ void ApplicationSettingsCommitTests::localFeedbackPreferencesUseTheExistingCommi
     QString error;
     const ApplicationServicePreferences services{true, QStringLiteral("https://feedback.example.test/report")};
     QVERIFY2(ApplicationSettingsCommit::Commit(preferences, store, Candidate(), Preferences(), &error, {}, services), qPrintable(error));
-    QCOMPARE(preferences.value(QStringLiteral("feedback/consent")), QVariant(true));
+    QCOMPARE(preferences.value(QStringLiteral("feedback/errorUpload")), QVariant(true));
     QCOMPARE(preferences.value(QStringLiteral("feedback/endpointOverride")).toString(), *services.feedbackEndpoint);
     QCOMPARE(preferences.value(QStringLiteral("mcp/port")).toInt(), 23456);
     const auto exported = ApplicationSettingsTransfer::Encode(Preferences(), Candidate(), &error);
@@ -480,7 +480,7 @@ void ApplicationSettingsCommitTests::localFeedbackPreferencesUseTheExistingCommi
     QVERIFY(!Read(store.FilePath()).contains("feedback"));
     const ApplicationServicePreferences disabled{false, QString()};
     QVERIFY2(ApplicationSettingsCommit::Commit(preferences, store, Candidate(), Preferences(), &error, {}, disabled), qPrintable(error));
-    QCOMPARE(preferences.value(QStringLiteral("feedback/consent")), QVariant(false));
+    QCOMPARE(preferences.value(QStringLiteral("feedback/errorUpload")), QVariant(false));
     QVERIFY(preferences.value(QStringLiteral("feedback/endpointOverride")).toString().isEmpty());
 }
 
@@ -488,7 +488,7 @@ void ApplicationSettingsCommitTests::failedFinalSaveRestoresLocalFeedbackPrefere
     QTemporaryDir directory;
     QSettings preferences(directory.filePath(QStringLiteral("application.ini")), QSettings::IniFormat);
     Seed(preferences);
-    preferences.setValue(QStringLiteral("feedback/consent"), QByteArray("original-opaque-value"));
+    preferences.setValue(QStringLiteral("feedback/errorUpload"), QByteArray("original-opaque-value"));
     preferences.sync();
     const auto beforeIni = Read(preferences.fileName());
     AgentSettingsStore store(directory.filePath(QStringLiteral("ai.json")));
@@ -506,7 +506,7 @@ void ApplicationSettingsCommitTests::failedFinalSaveRestoresLocalFeedbackPrefere
     const ApplicationSettingsSync backend = [&](QSettings& current, ApplicationSettingsSyncStage stage, QString* diagnostic) {
         if (!Synchronize(current, stage, diagnostic)) return false;
         if (stage == ApplicationSettingsSyncStage::Write)
-            consentActuallyWritten = current.value(QStringLiteral("feedback/consent")) == QVariant(true);
+            consentActuallyWritten = current.value(QStringLiteral("feedback/errorUpload")) == QVariant(true);
         return true;
     };
     QVERIFY(!ApplicationSettingsCommit::Commit(preferences, store, oversized, Preferences(), &error, backend,
@@ -515,7 +515,7 @@ void ApplicationSettingsCommitTests::failedFinalSaveRestoresLocalFeedbackPrefere
     QVERIFY(error.contains(QStringLiteral("已恢复")));
     QCOMPARE(Read(preferences.fileName()), beforeIni);
     QCOMPARE(Read(store.FilePath()), originalJson);
-    QCOMPARE(preferences.value(QStringLiteral("feedback/consent")), QVariant(QByteArray("original-opaque-value")));
+    QCOMPARE(preferences.value(QStringLiteral("feedback/errorUpload")), QVariant(QByteArray("original-opaque-value")));
     QVERIFY(!preferences.contains(QStringLiteral("feedback/endpointOverride")));
 }
 
@@ -537,7 +537,7 @@ void ApplicationSettingsCommitTests::invalidFeedbackEndpointMakesNoChanges() {
             ApplicationServicePreferences{true, endpoint}));
         QCOMPARE(Read(preferences.fileName()), beforeIni);
         QCOMPARE(Read(store.FilePath()), originalJson);
-        QVERIFY(!preferences.contains(QStringLiteral("feedback/consent")));
+        QVERIFY(!preferences.contains(QStringLiteral("feedback/errorUpload")));
     }
 }
 

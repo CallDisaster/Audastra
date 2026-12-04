@@ -25,6 +25,8 @@ public:
     void List(quint64 request);
     void Preview(quint64 request, QString id);
     void Send(quint64 request, QString id, QString sha, QString endpoint, quint64 epoch);
+    void DraftAndSend(quint64 request, Feedback::DraftInput input, quint64 epoch);
+    void SendPendingProgramIssues(quint64 request, quint64 epoch);
     void Delete(quint64 request, QString id);
     void Export(quint64 request, QString id, QString target);
     // 不进入普通操作队列，能在网络事件循环内立即取消，不碰Core锁。
@@ -49,7 +51,12 @@ private:
     bool PublishSnapshot();
     void ScheduleRetries();
     void RetryDue();
+    struct Delivered { bool success = false; QString message; };
     void SendNow(quint64 request, const QString& id, const Review& review, bool automatic);
+    // 发送一条并返回结果，不发 Finished；由调用方汇总后再报。
+    Delivered Deliver(quint64 request, const QString& id, const Review& review, bool automatic);
+    // 取本条的完整清理结果直接确认并发送（不经界面预览）。
+    Delivered DeliverDrafted(quint64 request, const std::string& id, quint64 epoch);
     bool Available(quint64 request);
     QString Endpoint() const;
     QNetworkAccessManager& Network();

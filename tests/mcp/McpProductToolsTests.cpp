@@ -21,7 +21,7 @@ void PersistentConsentDoesNotInferUnknownValues() {
     QTemporaryDir temporary;
     Expect(temporary.isValid(), "consent fixture temporary directory");
     const auto path = temporary.filePath(QStringLiteral("consent.ini"));
-    const auto key = QStringLiteral("feedback/consent");
+    const auto key = QStringLiteral("feedback/errorUpload");
     const std::vector<QVariant> values{true, false, QStringLiteral("true"), QStringLiteral("false"),
         QStringLiteral("unknown-consent-value"), QStringLiteral("TRUE"), 1, QByteArray("true")};
     for (std::size_t index = 0; index < values.size(); ++index) {
@@ -38,6 +38,18 @@ void PersistentConsentDoesNotInferUnknownValues() {
     }
     QSettings absent(temporary.filePath(QStringLiteral("absent.ini")), QSettings::IniFormat);
     Expect(!QtCommon::ReadExplicitLocalConsent(absent, key), "absent preference inferred as consent");
+    // 错误日志上传默认开启：没写过为开；写过 false 保持关闭；异常值不推断成同意。
+    Expect(QtCommon::ReadDefaultOnLocalConsent(absent, key), "absent default-on preference read as off");
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        QSettings persisted(path, QSettings::IniFormat);
+        persisted.setValue(key, values[index]);
+        persisted.sync();
+        QSettings reopened(path, QSettings::IniFormat);
+        Expect(QtCommon::ReadDefaultOnLocalConsent(reopened, key) == (index == 0 || index == 2),
+            "default-on preference ignored an explicit value");
+        reopened.beginGroup(QStringLiteral("unrelated"));
+        Expect(!QtCommon::ReadDefaultOnLocalConsent(reopened, key), "group-scoped default-on read as consent");
+    }
 }
 void LocalOnlyDraftAndStrictSchema() {
     QTemporaryDir temporary;

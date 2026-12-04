@@ -4,6 +4,8 @@
 #include "AudastraVersion.generated.h"
 #include "../feedback/Fixtures.h"
 
+#include <algorithm>
+
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -123,6 +125,9 @@ private slots:
     void RedirectAndResponseBudgetFailClosed();
     void InvalidNetworkBudgetsStayClosedAfterGateReopens();
     void ThrowingWorkerTasksKeepTheirRequestIdsAndReleaseBusy();
+    void ErrorDialogSubmitSendsDirectlyOnlyWithConsent();
+    void PendingProgramIssuesSendOnceAndLeaveUserDraftsLocal();
+    void PublishedServerAcceptsReportWithBundledCa();
 };
 
 void FeedbackClientTests::ConsentZeroOneAndCloseClearUseRealLoopback() {
@@ -198,7 +203,9 @@ void FeedbackClientTests::EndpointValidationAndExplicitSettingsKeepConsentLocal(
     QSettings settings(path, QSettings::IniFormat);
     settings.setValue(QStringLiteral("ui/theme"), QStringLiteral("original-theme"));
     auto preferences = FeedbackClient::ReadPreferences(settings);
-    QVERIFY(!preferences.consent && preferences.endpointOverride.isEmpty());
+    // 错误日志上传默认开启：从没写过开关时为开。
+    QVERIFY(preferences.consent && preferences.endpointOverride.isEmpty());
+    preferences.consent = false;
     QCOMPARE(PublishedFeedbackEndpoint(), QString::fromUtf8(BuildInfo::FeedbackEndpoint.data(),
         static_cast<qsizetype>(BuildInfo::FeedbackEndpoint.size())));
     const QStringList invalid{QStringLiteral("http://example.invalid/feedback"), QStringLiteral("https://user:password@example.invalid/feedback"),
@@ -216,16 +223,16 @@ void FeedbackClientTests::EndpointValidationAndExplicitSettingsKeepConsentLocal(
     QSettings fresh(path, QSettings::IniFormat);
     QVERIFY(FeedbackClient::ReadPreferences(fresh) == preferences);
     QCOMPARE(fresh.value(QStringLiteral("ui/theme")).toString(), QStringLiteral("original-theme"));
-    fresh.setValue(QStringLiteral("feedback/consent"), QStringLiteral("unknown-consent-value")); fresh.sync();
+    fresh.setValue(QStringLiteral("feedback/errorUpload"), QStringLiteral("unknown-consent-value")); fresh.sync();
     QVERIFY(!FeedbackClient::ReadPreferences(fresh).consent);
     const QList<QVariant> implicitConsent{QVariant(QStringLiteral("TRUE")), QVariant(QStringLiteral("1")),
         QVariant(QStringLiteral("yes")), QVariant(1), QVariant(QByteArray("true"))};
     for (const auto& value : implicitConsent) {
-        fresh.setValue(QStringLiteral("feedback/consent"), value); fresh.sync();
+        fresh.setValue(QStringLiteral("feedback/errorUpload"), value); fresh.sync();
         QSettings explicitRead(path, QSettings::IniFormat);
         QVERIFY(!FeedbackClient::ReadPreferences(explicitRead).consent);
     }
-    fresh.setValue(QStringLiteral("feedback/consent"), QStringLiteral("true")); fresh.sync();
+    fresh.setValue(QStringLiteral("feedback/errorUpload"), QStringLiteral("true")); fresh.sync();
     QSettings explicitTrue(path, QSettings::IniFormat);
     QVERIFY(FeedbackClient::ReadPreferences(explicitTrue).consent);
     QVERIFY(!Detail::ValidateEndpoint(QStringLiteral("http://@127.0.0.1/feedback"), true));
@@ -394,6 +401,116 @@ void FeedbackClientTests::ThrowingWorkerTasksKeepTheirRequestIdsAndReleaseBusy()
         QCOMPARE(snapshots, 1);
     }
     QCOMPARE(queue.use_count(), long{1});
+}
+
+namespace {
+
+quint64 WaitFinished(QSignalSpy& finished, quint64 request, bool* success = nullptr, QString* message = nullptr) {
+    if (!QTest::qWaitFor([&] {
+        for (const auto& result : finished) if (result[0].toULongLong() == request) return true;
+        return false;
+    }, 8000)) return 0;
+    for (const auto& result : finished) if (result[0].toULongLong() == request) {
+        if (success) *success = result[1].toBool();
+        if (message) *message = result[2].toString();
+    }
+    return request;
+}
+
+DraftInput ErrorDialogInput() {
+    auto input = UserDraft();
+    input.userDescription.clear();
+    input.errorCode = "MAP_RANDOM_PLACEMENT_UNSUPPORTED";
+    input.callSite = "保存失败";
+    input.diagnostic = "原创报错弹窗正文 C:\\Users\\Synthetic User\\maps\\x.w3x";
+    input.includeLogs = true;
+    input.recentLogs = "原创运行日志\n";
+    return input;
+}
+
+} // namespace
+
+void FeedbackClientTests::ErrorDialogSubmitSendsDirectlyOnlyWithConsent() {
+    Temp temp;
+    auto queue = Take(FeedbackQueue::Open(temp.Path() / L"queue", Context()), "error dialog direct send queue");
+    Server server; QVERIFY(server.Start());
+    auto client = std::make_unique<FeedbackClient>(queue, server.Endpoint(), FeedbackPreferences{});
+    QTRY_VERIFY_WITH_TIMEOUT(!client->IsBusy(), 3000);
+    QSignalSpy finished(client.get(), &FeedbackClient::OperationFinished);
+    bool success = true;
+    // 关着时不起草、不留副本、不发送。
+    QVERIFY(WaitFinished(finished, client->SubmitAndSend(ErrorDialogInput()), &success));
+    QVERIFY(!success);
+    QCOMPARE(server.requests.size(), 0);
+    QVERIFY(Take(queue->List(), "closed consent leaves no draft").empty());
+
+    auto enabled = client->Preferences(); enabled.consent = true;
+    QVERIFY(client->ApplyCommittedPreferences(enabled));
+    QTRY_VERIFY_WITH_TIMEOUT(client->Snapshot().consent, 3000);
+    QSignalSpy sent(client.get(), &FeedbackClient::LastSentChanged);
+    QVERIFY(WaitFinished(finished, client->SubmitAndSend(ErrorDialogInput()), &success));
+    QVERIFY(success);
+    QCOMPARE(server.requests.size(), 1);
+    QVERIFY(!server.requests.front().body.contains("Synthetic User"));
+    QVERIFY(server.requests.front().body.contains("MAP_RANDOM_PLACEMENT_UNSUPPORTED"));
+    QVERIFY(server.requests.front().body.contains(QByteArray("原创运行日志")));
+    QTRY_VERIFY_WITH_TIMEOUT(client->Snapshot().entries.size() == 1
+        && client->Snapshot().entries.front().state == QueueState::Sent, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(sent.count(), 1, 3000);
+
+    // 服务器忙（429）时排队重试，结果按失败返回，不抛出第二个错误框由宿主决定。
+    server.responseCode = 429;
+    QVERIFY(WaitFinished(finished, client->SubmitAndSend(ErrorDialogInput()), &success));
+    QVERIFY(!success);
+    QCOMPARE(server.requests.size(), 2);
+    client.reset(); QTRY_COMPARE_WITH_TIMEOUT(queue.use_count(), long{1}, 3000);
+}
+
+void FeedbackClientTests::PendingProgramIssuesSendOnceAndLeaveUserDraftsLocal() {
+    Temp temp;
+    auto queue = Take(FeedbackQueue::Open(temp.Path() / L"queue", Context()), "program issue auto send queue");
+    // 上次运行留下的：一份程序问题、一份作者写了一半的反馈。
+    const auto program = Take(queue->Draft(AgentDraft(), QDateTime::currentSecsSinceEpoch()), "program issue draft");
+    const auto user = Take(queue->Draft(UserDraft(), QDateTime::currentSecsSinceEpoch()), "user draft");
+    Server server; QVERIFY(server.Start());
+    FeedbackPreferences preferences; preferences.consent = true;
+    auto client = std::make_unique<FeedbackClient>(queue, server.Endpoint(), preferences);
+    QTRY_VERIFY_WITH_TIMEOUT(client->Snapshot().consent, 3000);
+    QSignalSpy finished(client.get(), &FeedbackClient::OperationFinished);
+    bool success = false;
+    QVERIFY(WaitFinished(finished, client->SendPendingProgramIssues(), &success));
+    QVERIFY(success);
+    QCOMPARE(server.requests.size(), 1);
+    QCOMPARE(Take(queue->GetStatus(program.entry.id), "program issue sent").state, QueueState::Sent);
+    QCOMPARE(Take(queue->GetStatus(user.entry.id), "user draft stays").state, QueueState::Pending);
+    // 汇总成一条结果，不为每份报告各发一条。
+    QVERIFY(std::none_of(finished.begin(), finished.end(), [](const auto& result) { return result[0].toULongLong() == 0; }));
+    QVERIFY(WaitFinished(finished, client->SendPendingProgramIssues(), &success));
+    QVERIFY(success);
+    QCOMPARE(server.requests.size(), 1);
+    client.reset(); QTRY_COMPARE_WITH_TIMEOUT(queue.use_count(), long{1}, 3000);
+}
+
+void FeedbackClientTests::PublishedServerAcceptsReportWithBundledCa() {
+    // 只在显式给出地址时连真实服务器（发布前人工核对一次）；平时跳过，不产生网络请求。
+    const auto url = qEnvironmentVariable("AUDASTRA_FEEDBACK_LIVE_URL");
+    if (url.isEmpty()) QSKIP("AUDASTRA_FEEDBACK_LIVE_URL 未设置");
+    QVERIFY(!FeedbackCaCertificates().isEmpty());
+    Temp temp;
+    auto queue = Take(FeedbackQueue::Open(temp.Path() / L"queue", Context()), "live server queue");
+    FeedbackPreferences preferences; preferences.consent = true;
+    auto client = std::make_unique<FeedbackClient>(queue,
+        FeedbackEndpointConfig{url, 15000, 64 * 1024, FeedbackCaCertificates()}, preferences);
+    QTRY_VERIFY_WITH_TIMEOUT(client->Snapshot().consent, 3000);
+    QSignalSpy finished(client.get(), &FeedbackClient::OperationFinished);
+    auto input = ErrorDialogInput();
+    input.errorCode = "LIVE_CHECK_ORIGINAL";
+    bool success = false;
+    QString message;
+    QVERIFY(WaitFinished(finished, client->SubmitAndSend(std::move(input)), &success, &message));
+    QVERIFY2(success, qPrintable(message));
+    QTRY_VERIFY_WITH_TIMEOUT(client->Snapshot().entries.front().state == QueueState::Sent, 3000);
+    client.reset(); QTRY_COMPARE_WITH_TIMEOUT(queue.use_count(), long{1}, 3000);
 }
 
 QTEST_MAIN(FeedbackClientTests)

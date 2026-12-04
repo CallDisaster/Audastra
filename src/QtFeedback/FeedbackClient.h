@@ -2,7 +2,9 @@
 
 #include "War3MapCore/Feedback/Queue.h"
 
+#include <QList>
 #include <QObject>
+#include <QSslCertificate>
 #include <QString>
 #include <QUrl>
 
@@ -24,6 +26,8 @@ struct FeedbackEndpointConfig {
     QString publishedEndpoint;
     int requestTimeoutMs = 15000;
     int maxReplyBytes = 64 * 1024;
+    // 发布地址只认这些 CA（自建 CA，服务器用 IP、不走公共证书）；为空时按系统信任。作者改写的地址照常按系统信任。
+    QList<QSslCertificate> trustedCertificates;
 };
 
 struct LoopbackFeedbackEndpoint {
@@ -70,6 +74,11 @@ public:
     quint64 RequestPreview(const QString& reportId);
     quint64 ConfirmAndSend(const QString& reportId, const QString& previewSha256,
         const QString& reviewedEndpoint);
+    // 报错弹窗勾选了“上传错误日志”：起草后不再单独预览，按同一份清理结果直接确认并发送。
+    // 未同意时不起草、不留本地副本；同一问题已发送过不重复发送。
+    quint64 SubmitAndSend(Feedback::DraftInput input);
+    // 程序自身问题（异常、保存缺陷、渲染失败）由程序起草，同意开着时自动发送尚未发送过的。
+    quint64 SendPendingProgramIssues();
     quint64 DeleteReport(const QString& reportId);
     quint64 ExportReport(const QString& reportId, const QString& nonExistingTarget);
 
@@ -90,6 +99,10 @@ private:
 
 // 使用统一BuildInfo发布配置，默认空；不得带query或凭据。
 [[nodiscard]] QString PublishedFeedbackEndpoint();
+// 错误报告服务器的自建 CA（公开证书）。
+[[nodiscard]] QList<QSslCertificate> FeedbackCaCertificates();
+// 发布地址的信任列表；发布地址为空时返回空列表。
+[[nodiscard]] QList<QSslCertificate> PublishedFeedbackTrust();
 
 } // namespace War3Map::QtFeedback
 

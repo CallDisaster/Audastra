@@ -1,0 +1,144 @@
+#include "ErrorDialogUpload.h"
+
+#include "War3MapCore/Feedback/RunLog.h"
+
+#include <QAbstractButton>
+#include <QCheckBox>
+#include <QCryptographicHash>
+#include <QEvent>
+#include <QFile>
+#include <QMessageBox>
+#include <QPointer>
+#include <QRegularExpression>
+#include <QTextDocumentFragment>
+
+namespace War3Map::QtFeedback {
+namespace {
+
+constexpr const char* kAttachedProperty = "audastraErrorUploadAttached";
+
+// Core 的脱敏只接受合法 UTF-8 且不含控制字符（制表、换行除外）；BOM 也不收。
+QString Printable(const QString& text) {
+    QString result;
+    result.reserve(text.size());
+    for (const auto c : text) {
+        const auto u = c.unicode();
+        if ((u < 0x20 && u != '\t' && u != '\n' && u != '\r') || u == 0x7f || u == 0xfeff) continue;
+        result.push_back(c);
+    }
+    return result;
+}
+
+// 按 UTF-8 字节数截到上限以内，不切开字符；fromEnd 时保留尾部。
+std::string Bounded(const QString& text, qsizetype maxBytes, bool fromEnd = false) {
+    auto bytes = Printable(text).toUtf8();
+    if (bytes.size() <= maxBytes) return bytes.toStdString();
+    qsizetype cut = fromEnd ? bytes.size() - maxBytes : maxBytes;
+    if (fromEnd) {
+        while (cut < bytes.size() && (static_cast<unsigned char>(bytes[cut]) & 0xC0) == 0x80) ++cut;
+        return bytes.mid(cut).toStdString();
+    }
+    while (cut > 0 && (static_cast<unsigned char>(bytes[cut]) & 0xC0) == 0x80) --cut;
+    return bytes.left(cut).toStdString();
+}
+
+QString PlainText(const QString& text) {
+    return Qt::mightBeRichText(text) ? QTextDocumentFragment::fromHtml(text).toPlainText() : text;
+}
+
+} // namespace
+
+bool QualifiesForErrorUpload(const QMessageBox& box) {
+    if (box.property(ErrorDialogUploadFilter::kOptOutProperty).toBool() || box.checkBox()) return false;
+    if (box.icon() != QMessageBox::Warning && box.icon() != QMessageBox::Critical) return false;
+    bool accept = false;
+    for (auto* button : box.buttons()) {
+        const auto role = box.buttonRole(button);
+        if (role == QMessageBox::AcceptRole) accept = true;
+        else if (role != QMessageBox::ActionRole) return false; // 是/否、取消这类是在问作者，不是报错
+    }
+    return accept;
+}
+
+QStringList ErrorCodesIn(const QString& text) {
+    static const QRegularExpression code(QStringLiteral("\\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\\b"));
+    QStringList codes;
+    for (auto match = code.globalMatch(text); match.hasNext() && codes.size() < 4;) {
+        const auto value = match.next().captured();
+        if (!codes.contains(value)) codes.push_back(value);
+    }
+    return codes;
+}
+
+Feedback::DraftInput ErrorDialogDraft(const ErrorDialogContent& content, const Feedback::ApplicationInfo& application,
+    const QString& recentLogs) {
+    const auto text = PlainText(content.text);
+    const auto details = PlainText(content.details);
+    Feedback::DraftInput input;
+    input.source = Feedback::ReportSource::User;
+    input.kind = Feedback::ReportKind::Problem;
+    input.application = application;
+    const auto codes = ErrorCodesIn(text + QLatin1Char('\n') + details);
+    input.errorCode = Bounded(codes.isEmpty() ? QStringLiteral("UI_ERROR_DIALOG") : codes.join(QLatin1Char(',')), 200);
+    input.callSite = Bounded(content.title.isEmpty() ? QStringLiteral("error-dialog") : content.title, 512);
+    input.diagnostic = Bounded(details.isEmpty() ? text : text + QStringLiteral("\n\n") + details, 24 * 1024);
+    input.recentLogs = Bounded(recentLogs, 192 * 1024, true);
+    input.includeLogs = !input.recentLogs.empty();
+    return input;
+}
+
+QString RecentRunLogTail(qsizetype maxBytes) {
+    if (!RunLog::Active() || maxBytes <= 0) return {};
+    const auto files = RunLog::SessionFiles(); // 先上一段，再当前段
+    QByteArray tail;
+    for (auto it = files.rbegin(); it != files.rend() && tail.size() < maxBytes; ++it) {
+        QFile file(QString::fromStdWString(it->wstring()));
+        if (!file.open(QIODevice::ReadOnly)) continue;
+        const auto want = maxBytes - tail.size();
+        const auto size = file.size();
+        if (size > want) file.seek(size - want);
+        tail.prepend(file.read(want));
+    }
+    if (tail.size() >= maxBytes) {
+        const auto line = tail.indexOf('\n');
+        if (line >= 0) tail.remove(0, line + 1); // 从完整的一行开始
+    }
+    return QString::fromUtf8(tail);
+}
+
+ErrorDialogUploadFilter::ErrorDialogUploadFilter(ErrorDialogUploadHost host, QObject* parent)
+    : QObject(parent), host_(std::move(host)) {}
+
+bool ErrorDialogUploadFilter::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::Show) {
+        auto* box = qobject_cast<QMessageBox*>(watched);
+        if (box && !box->property(kAttachedProperty).toBool() && host_.available && host_.available()
+            && QualifiesForErrorUpload(*box))
+            Attach(box);
+    }
+    return QObject::eventFilter(watched, event);
+}
+
+void ErrorDialogUploadFilter::Attach(QMessageBox* box) {
+    box->setProperty(kAttachedProperty, true);
+    auto* check = new QCheckBox(tr("上传错误日志"), box);
+    check->setObjectName(QStringLiteral("errorDialogUpload"));
+    check->setChecked(host_.consent && host_.consent());
+    box->setCheckBox(check);
+    connect(box, &QDialog::finished, this, [this, box = QPointer<QMessageBox>(box), check = QPointer<QCheckBox>(check)](int) {
+        if (!box || !check) return;
+        const bool wanted = check->isChecked();
+        const bool current = host_.consent && host_.consent();
+        if (wanted != current && (!host_.setConsent || !host_.setConsent(wanted))) return;
+        if (!wanted || !host_.upload || uploaded_.size() >= kMaxUploadsPerRun) return;
+        const ErrorDialogContent content{box->windowTitle(), box->text(), box->detailedText()};
+        const auto key = QCryptographicHash::hash((content.title + QChar(0) + content.text + QChar(0) + content.details).toUtf8(),
+            QCryptographicHash::Sha256);
+        if (uploaded_.contains(key)) return;
+        uploaded_.insert(key);
+        const auto application = host_.application ? host_.application() : Feedback::ApplicationInfo{};
+        host_.upload(ErrorDialogDraft(content, application, RecentRunLogTail(192 * 1024)));
+    });
+}
+
+} // namespace War3Map::QtFeedback

@@ -208,6 +208,24 @@ quint64 FeedbackClient::ConfirmAndSend(const QString& reportId, const QString& s
     return request;
 }
 
+quint64 FeedbackClient::SubmitAndSend(Feedback::DraftInput input) {
+    const auto request = impl_->Begin();
+    const auto epoch = impl_->Epoch();
+    if (request) QMetaObject::invokeMethod(impl_->worker, [worker = impl_->worker, request, input = std::move(input), epoch]() mutable {
+        worker->DraftAndSend(request, std::move(input), epoch);
+    }, Qt::QueuedConnection);
+    return request;
+}
+
+quint64 FeedbackClient::SendPendingProgramIssues() {
+    const auto request = impl_->Begin();
+    const auto epoch = impl_->Epoch();
+    if (request) QMetaObject::invokeMethod(impl_->worker, [worker = impl_->worker, request, epoch] {
+        worker->SendPendingProgramIssues(request, epoch);
+    }, Qt::QueuedConnection);
+    return request;
+}
+
 quint64 FeedbackClient::DeleteReport(const QString& reportId) {
     const auto request = impl_->Begin();
     if (request) QMetaObject::invokeMethod(impl_->worker, [worker = impl_->worker, request, reportId] { worker->Delete(request, reportId); }, Qt::QueuedConnection);

@@ -137,38 +137,93 @@ void FeedbackWorker::Send(quint64 request, QString id, QString sha, QString endp
 
 void FeedbackWorker::SendNow(quint64 request, const QString& id, const Review& review, bool automatic) {
     if (!Available(request)) return;
-    if (!GateOpen(gate_, review.epoch)) {
-        emit Finished(request, false, QStringLiteral("未同意上报或同意正在更新；报告只保留在本地。"));
-        return;
-    }
+    const auto [success, message] = Deliver(request, id, review, automatic);
+    emit Finished(request, success, message);
+}
+
+FeedbackWorker::Delivered FeedbackWorker::Deliver(quint64 request, const QString& id, const Review& review, bool automatic) {
+    if (!GateOpen(gate_, review.epoch)) return {false, QStringLiteral("未同意上报或同意正在更新；报告只保留在本地。")};
     if (review.endpoint != Endpoint() || review.endpoint.isEmpty()) {
         reviewed_.erase(id);
-        emit Finished(request, false, QStringLiteral("上报通道为空或已经变化，请重新查看完整预览。"));
-        return;
+        return {false, QStringLiteral("上报通道为空或已经变化，请重新查看完整预览。")};
     }
     if (!automatic) {
         const auto confirmed = queue_->ConfirmPreview(id.toStdString(), review.sha.toStdString());
         if (!confirmed.Succeeded()) {
-            emit Finished(request, false, Message(confirmed.diagnostics));
             PublishSnapshot();
-            return;
+            return {false, Message(confirmed.diagnostics)};
         }
         reviewed_[id] = review;
     }
+    // 自建 CA 只用于发布地址；作者改写的地址按系统信任。
+    const auto trusted = preferences_.endpointOverride.isEmpty() ? configuration_.trustedCertificates : QList<QSslCertificate>{};
     FeedbackTransport transport(Network(), QUrl(Endpoint()), configuration_.requestTimeoutMs,
-        configuration_.maxReplyBytes, gate_, review.epoch, activeReply_);
+        configuration_.maxReplyBytes, gate_, review.epoch, activeReply_, trusted);
     const auto outcome = queue_->TrySend(id.toStdString(), review.sha.toStdString(), QDateTime::currentSecsSinceEpoch(), transport);
+    Delivered result;
     if (outcome.Succeeded()) {
         emit SendFinished(request, *outcome.value);
         const auto state = outcome.value->state;
         if (state != Feedback::AttemptState::RetryScheduled && state != Feedback::AttemptState::NotDue) reviewed_.erase(id);
-        emit Finished(request, state == Feedback::AttemptState::Sent,
-            QString::fromStdString(outcome.value->message));
+        result = {state == Feedback::AttemptState::Sent, QString::fromStdString(outcome.value->message)};
     } else {
         reviewed_.erase(id);
-        emit Finished(request, false, Message(outcome.diagnostics));
+        result = {false, Message(outcome.diagnostics)};
     }
     PublishSnapshot();
+    return result;
+}
+
+FeedbackWorker::Delivered FeedbackWorker::DeliverDrafted(quint64 request, const std::string& id, quint64 epoch) {
+    const auto preview = queue_->GetPreview(id);
+    if (!preview.Succeeded()) {
+        PublishSnapshot();
+        return {false, Message(preview.diagnostics)};
+    }
+    return Deliver(request, QString::fromStdString(id),
+        Review{QString::fromStdString(preview.value->delivery.previewSha256), Endpoint(), epoch}, false);
+}
+
+void FeedbackWorker::DraftAndSend(quint64 request, Feedback::DraftInput input, quint64 epoch) {
+    Enqueue([this, request, input = std::move(input), epoch] {
+        if (!Available(request)) return;
+        // 未同意时连本地副本也不留：报错弹窗取消勾选即表示不收集。
+        if (!GateOpen(gate_, epoch) || Endpoint().isEmpty()) {
+            emit Finished(request, false, QStringLiteral("未开启错误日志上传或没有上报地址，未收集报告。"));
+            return;
+        }
+        const auto draft = queue_->Draft(input, QDateTime::currentSecsSinceEpoch());
+        if (!draft.Succeeded()) { emit Finished(request, false, Message(draft.diagnostics)); return; }
+        emit DraftReady(request, *draft.value);
+        if (draft.value->entry.state != Feedback::QueueState::Pending) {
+            emit Finished(request, true, QStringLiteral("同一问题已经上报过。"));
+            PublishSnapshot();
+            return;
+        }
+        const auto [success, message] = DeliverDrafted(request, draft.value->entry.id, epoch);
+        emit Finished(request, success, message);
+    }, request);
+}
+
+void FeedbackWorker::SendPendingProgramIssues(quint64 request, quint64 epoch) {
+    Enqueue([this, request, epoch] {
+        if (!Available(request)) return;
+        if (!GateOpen(gate_, epoch) || Endpoint().isEmpty()) { emit Finished(request, true, {}); return; }
+        const auto list = queue_->List(0, 128);
+        if (!list.Succeeded()) { emit Finished(request, false, Message(list.diagnostics)); return; }
+        // 只发程序自己起草、从未尝试过的；作者自己写了一半的反馈留在本地等作者处理。一次最多 8 份。
+        std::size_t tried = 0;
+        bool success = true;
+        QString message;
+        for (const auto& entry : *list.value) {
+            if (entry.source != Feedback::ReportSource::Agent || entry.state != Feedback::QueueState::Pending
+                || entry.attempts != 0 || !entry.hasPayload || tried >= 8) continue;
+            ++tried;
+            const auto [sent, reason] = DeliverDrafted(request, entry.id, epoch);
+            if (!sent) { success = false; if (message.isEmpty()) message = reason; }
+        }
+        emit Finished(request, success, message);
+    }, request);
 }
 
 void FeedbackWorker::Delete(quint64 request, QString id) {

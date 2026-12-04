@@ -2,6 +2,8 @@
 #include "../QtCommon/ApplicationPaths.h"
 #include "FeedbackClient.h"
 #include "FeedbackDialog.h"
+#include "ErrorDialogUpload.h"
+#include "ErrorReportEnvironment.h"
 #include "ProgramIssueApplication.h"
 #include "WorldModule.h"
 #include "WorldViewport.h"
@@ -10,10 +12,12 @@
 #include "McpProductTools.h"
 #include "AudastraVersion.generated.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/VerifiedFile.h"
 #include "War3MapCore/Update/UpdateInstaller.h"
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -91,7 +95,8 @@ void MainWindow::SetupProductServices() {
             if (application) application->SetProgramIssueReporter(programIssueReporter_);
         }
         feedbackClient_ = new War3Map::QtFeedback::FeedbackClient(*queue.value,
-            War3Map::QtFeedback::FeedbackEndpointConfig{Utf8(War3Map::BuildInfo::FeedbackEndpoint)},
+            War3Map::QtFeedback::FeedbackEndpointConfig{Utf8(War3Map::BuildInfo::FeedbackEndpoint), 15000, 64 * 1024,
+                War3Map::QtFeedback::PublishedFeedbackTrust()},
             War3Map::QtFeedback::FeedbackClient::ReadPreferences(preferences), this);
         connect(feedbackClient_, &War3Map::QtFeedback::FeedbackClient::LastSentChanged, this, [this](qint64 time) {
             // 仅写时间，不用旧快照覆回同意开关或端点。
@@ -102,7 +107,12 @@ void MainWindow::SetupProductServices() {
                 AddDiagnostic(tr("错误"), tr("反馈"), QStringLiteral("FEEDBACK_SETTINGS_IO"), tr("最近上报时间未能写入本机设置。"));
         });
         connect(feedbackClient_, &War3Map::QtFeedback::FeedbackClient::OperationFinished, this,
-            [this](quint64, bool success, const QString& message) {
+            [this](quint64 request, bool success, const QString& message) {
+                // 自动上报（报错弹窗、程序问题）失败只记运行日志：离线或服务器忙时不该再弹出一条错误。
+                if (automaticFeedbackRequests_.erase(request)) {
+                    if (!success) War3Map::RunLog::Warning("feedback", message.toStdString());
+                    return;
+                }
                 if (!success) AddDiagnostic(tr("错误"), tr("反馈"), QStringLiteral("FEEDBACK_OPERATION_FAILED"), message);
             });
         // WorldModule 转发其延迟创建视口的结构化失败；连接的 QObject context 随主窗销毁。
@@ -115,10 +125,11 @@ void MainWindow::SetupProductServices() {
                     std::string_view(message.constData(), static_cast<std::size_t>(message.size())));
                 if (draft) {
                     feedbackClient_->RefreshQueue();
-                    AddDiagnostic(tr("信息"), tr("反馈"), QStringLiteral("PROGRAM_ISSUE_DRAFTED"),
-                        tr("程序问题已加入反馈队列；查看完整内容后确认发送。"));
+                    if (!SendProgramIssuesIfAllowed()) NoteProgramIssueDrafted();
                 }
             });
+        InstallErrorDialogUpload();
+        SendProgramIssuesIfAllowed(); // 上次运行崩溃时起草、还没发出去的程序问题
     } else AddDiagnostic(tr("错误"), tr("反馈"), QStringLiteral("FEEDBACK_QUEUE_UNAVAILABLE"), DiagnosticText(queue.diagnostics));
 
     updateClient_ = new War3Map::QtUpdate::UpdateClient(this);
@@ -187,8 +198,7 @@ void MainWindow::ReportProgramSaveFailures(int firstDiagnostic) {
         const auto code = project_->diagnosticsModel_->index(row, 2).data().toString().toStdString();
         if (programIssueReporter_->SaveDefect(code)) {
             feedbackClient_->RefreshQueue();
-            AddDiagnostic(tr("信息"), tr("反馈"), QStringLiteral("PROGRAM_ISSUE_DRAFTED"),
-                tr("程序问题已加入反馈队列；查看完整内容后确认发送。"));
+            if (!SendProgramIssuesIfAllowed()) NoteProgramIssueDrafted();
             break; // 一次保存失败只起草首个明确内部故障，不放大派生门禁。
         }
     }
@@ -336,6 +346,46 @@ void MainWindow::BeginProductUpdate(const War3Map::QtUpdate::PreparedUpdate& pre
         else QCoreApplication::quit(); // 结束本应用事件循环，让模态产品窗口也正常返回。
     });
     productWorker_->start(QThread::LowPriority);
+}
+
+bool MainWindow::SendProgramIssuesIfAllowed() {
+    if (!feedbackClient_ || !feedbackClient_->Preferences().consent || feedbackClient_->EffectiveEndpoint().isEmpty()) return false;
+    const auto request = feedbackClient_->SendPendingProgramIssues();
+    if (request) automaticFeedbackRequests_.insert(request);
+    return request != 0;
+}
+
+void MainWindow::NoteProgramIssueDrafted() {
+    AddDiagnostic(tr("信息"), tr("反馈"), QStringLiteral("PROGRAM_ISSUE_DRAFTED"),
+        tr("程序问题已加入反馈队列；查看完整内容后确认发送。"));
+}
+
+void MainWindow::InstallErrorDialogUpload() {
+    if (!feedbackClient_ || errorUploadFilter_) return;
+    War3Map::QtFeedback::ErrorDialogUploadHost host;
+    host.available = [this] { return feedbackClient_ && !feedbackClient_->EffectiveEndpoint().isEmpty(); };
+    host.consent = [this] { return feedbackClient_ && feedbackClient_->Preferences().consent; };
+    host.setConsent = [this](bool enabled) {
+        auto preferences = feedbackClient_->Preferences();
+        preferences.consent = enabled;
+        QSettings settings;
+        QString error;
+        if (War3Map::QtFeedback::FeedbackClient::WritePreferences(settings, preferences, &error)
+            && feedbackClient_->ApplyCommittedPreferences(preferences, &error)) return true;
+        AddDiagnostic(tr("错误"), tr("反馈"), QStringLiteral("FEEDBACK_SETTINGS_IO"), error);
+        return false;
+    };
+    host.upload = [this](War3Map::Feedback::DraftInput input) {
+        if (const auto request = feedbackClient_->SubmitAndSend(std::move(input))) automaticFeedbackRequests_.insert(request);
+    };
+    host.application = [] {
+        // 显卡只查一次；系统取 Qt 的版本描述。都不含用户名或路径。
+        static const auto adapter = War3Map::QtFeedback::PrimaryGraphicsAdapter();
+        return War3Map::Feedback::ApplicationInfo{std::string(War3Map::BuildInfo::Version), std::string(War3Map::BuildInfo::Commit),
+            (QSysInfo::prettyProductName() + QStringLiteral(" ") + QSysInfo::kernelVersion()).toStdString(), adapter};
+    };
+    errorUploadFilter_ = new War3Map::QtFeedback::ErrorDialogUploadFilter(std::move(host), this);
+    qApp->installEventFilter(errorUploadFilter_);
 }
 
 bool MainWindow::CommitProductUpdateExit() {

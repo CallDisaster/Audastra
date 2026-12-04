@@ -210,7 +210,7 @@ bool ApplicationSettingsCommit::Commit(QSettings& preferences, const AgentSettin
         {QStringLiteral("ui/dataRoot"), {}, application.uiDataRoot},
         {QStringLiteral("ui/fontFamily"), {}, application.uiFontFamily},
         {QStringLiteral("ui/theme"), {}, application.themeId}};
-    if (services.feedbackConsent) keys.push_back({QStringLiteral("feedback/consent"), {}, *services.feedbackConsent});
+    if (services.feedbackConsent) keys.push_back({QStringLiteral("feedback/errorUpload"), {}, *services.feedbackConsent});
     if (services.feedbackEndpoint) keys.push_back({QStringLiteral("feedback/endpointOverride"), {}, *services.feedbackEndpoint});
     if (services.updateAutomatic) keys.push_back({QStringLiteral("update/automaticEnabled"), {}, *services.updateAutomatic});
     if (services.updateChannel) keys.push_back({QStringLiteral("update/channel"), {}, *services.updateChannel});

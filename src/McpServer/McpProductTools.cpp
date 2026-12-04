@@ -194,7 +194,7 @@ Result<std::shared_ptr<FeedbackQueue>> ApplicationFeedbackQueue() {
     if (!ydweRoot.isEmpty()) context.paths.push_back({PathRole::Ydwe, ydweRoot.toUtf8().toStdString()});
     auto opened = FeedbackQueue::Open(std::filesystem::path(QDir(generic).filePath("CallDisaster/Audastra/feedback").toStdWString()), context);
     if (!opened.Succeeded()) return opened;
-    if (QtCommon::ReadExplicitLocalConsent(preferences, QStringLiteral("feedback/consent"))) {
+    if (QtCommon::ReadDefaultOnLocalConsent(preferences, QStringLiteral("feedback/errorUpload"))) {
         const auto restored = (*opened.value)->SetConsent(true);
         if (!restored.Succeeded()) return {{}, restored.diagnostics};
     }

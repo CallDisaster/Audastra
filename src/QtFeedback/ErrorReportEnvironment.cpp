@@ -277,6 +277,11 @@ void Terminate() {
 
 } // namespace
 
+std::string PrimaryGraphicsAdapter() {
+    const auto section = Graphics();
+    return section.rows.empty() || !section.rows.front().first.starts_with("显卡 ") ? std::string() : section.rows.front().second;
+}
+
 std::vector<Feedback::ErrorReportSection> CollectErrorReportEnvironment(const QString& buildStamp) {
     return {Program(buildStamp), System(), Processor(), Memory(), Graphics(), Screens(), Disks()};
 }
