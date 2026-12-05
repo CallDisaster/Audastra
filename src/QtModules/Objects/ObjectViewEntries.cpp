@@ -10,6 +10,7 @@
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 
+#include <QHash>
 #include <QObject>
 #include <QThread>
 #include <QVariant>
@@ -271,10 +272,16 @@ ObjectViewClassification ResolveObjectViewClassification(const QtProject::Editor
 
 QVector<ObjectViewEntry> BuildObjectViewEntries(const QtProject::EditorProject& project, QVector<ObjectViewEntry>* standardOnly) {
     QVector<ObjectViewEntry> entries;
+    // 类别+ID → 位置：地图对象覆盖同名标准对象时原位替换。每改一次物编都会整表重建，
+    // 逐条线性查找在几千个标准对象 × 几千个地图对象时要两百毫秒以上。
+    QHash<QString, qsizetype> positions;
+    const auto key = [](const ObjectViewEntry& entry) { return entry.kind + QChar(':') + entry.id; };
     if (project.standardCatalog_) {
+        const auto effective = QtProject::ProjectEffectiveObjectCatalog(project);
         for (const auto& object : project.standardCatalog_->Entries()) {
-            auto entry = StandardEntry(object, project.standardCatalog_.get(), QtProject::ProjectEffectiveObjectCatalog(project).get());
+            auto entry = StandardEntry(object, project.standardCatalog_.get(), effective.get());
             if (standardOnly) standardOnly->push_back(entry);
+            positions.insert(key(entry), entries.size());
             entries.push_back(std::move(entry));
         }
     }
@@ -282,10 +289,12 @@ QVector<ObjectViewEntry> BuildObjectViewEntries(const QtProject::EditorProject& 
         if (!document) continue;
         for (const auto& object : document->Objects()) {
             auto entry = MapEntry(project, *document, object);
-            auto existing = std::find_if(entries.begin(), entries.end(),
-                [&entry](const auto& value) { return value.id == entry.id && value.kind == entry.kind; });
-            if (existing != entries.end()) *existing = entry;
-            else entries.push_back(std::move(entry));
+            const auto found = positions.constFind(key(entry));
+            if (found != positions.cend()) entries[*found] = std::move(entry);
+            else {
+                positions.insert(key(entry), entries.size());
+                entries.push_back(std::move(entry));
+            }
         }
     }
     return entries;
