@@ -495,7 +495,7 @@ private:
             {"source_checked_in_this_call", false}};
     }
 
-    QJsonObject CheckContext(const QJsonObject& arguments, bool triggers, bool verifySources) {
+    QJsonObject CheckContext(const QJsonObject& arguments, bool triggers, bool verifySources, bool uiSources = true) {
         SyncIdentity();
         if (arguments.value("project_identity").toString() != projectIdentity_ ||
             arguments.value("expected_revision").toString() != QString::number(project_.editRevision_.Revision()))
@@ -508,7 +508,7 @@ private:
         if (verifySources) {
             const auto sources = project_.CheckProjectSources();
             if (!sources.Succeeded()) return Mcp::Failure(sources);
-            if (project_.uiCatalog_) {
+            if (project_.uiCatalog_ && uiSources) {
                 const auto config = Sha256File(Trigger::UiCatalog::ResolveUiRoot(uiRoot_) / "config");
                 if (!config.Succeeded() || configSha_.empty() || *config.value != configSha_)
                     return Mcp::Failure("LIVE_EDITOR_UI_SOURCE_CHANGED", "UI config 来源已变化；重新加载定义后再编辑。");
@@ -534,9 +534,26 @@ private:
         const auto references = project_.CaptureTriggerMapObjectReferences();
         const auto* objects = references.Succeeded() && references.value && !(*references.value)->References().empty()
             ? references.value->get() : nullptr;
+        // 改物编、声音等不改触发器的修订：编辑修订里的触发器内容指纹不变，沿用上次整份序列化得到的
+        // WTG/WCT 摘要，只换地图物体引用身份。大图触发器有数万节点，整份序列化每次要数百毫秒。
+        const auto scopes = project_.editRevision_.Current();
+        const auto triggers = scopes.find("triggers");
+        const auto& document = *project_.triggerDocument_;
+        const auto& catalog = *project_.uiCatalog_;
+        const bool tracked = project_.editTrackingReady_ && !project_.editTrackingFailed_ && triggers != scopes.end()
+            && document.HasTrustedSourceSeal() && document.UiCatalogSha256() == catalog.Sha256();
+        // 键含文档与来源 seal：保存后来源摘要变化、换文档或换 Catalog 都重新整份计算。
+        const auto contentKey = tracked ? projectIdentity_ + QLatin1Char('|') + QString::fromStdString(triggers->second)
+            + QLatin1Char('|') + QString::fromStdString(std::string(document.SourceWtgSha256()) + ':' + std::string(document.SourceWctSha256())
+                + ':' + catalog.Sha256()) + QLatin1Char('|') + QString::number(reinterpret_cast<quintptr>(&document)) : QString{};
+        if (tracked && cachedBinding_ && bindingContentKey_ == contentKey) {
+            cachedBinding_->mapObjectReferencesSha256 = objects ? objects->Identity() : std::string{};
+            bindingKey_ = key;
+            return cachedBinding_;
+        }
         const auto binding = Trigger::CaptureTriggerGraphBinding(*project_.triggerDocument_, *project_.uiCatalog_, objects);
         if (!binding.Succeeded() || !binding.value) return std::nullopt;
-        bindingKey_ = key; cachedBinding_ = *binding.value;
+        bindingKey_ = key; bindingContentKey_ = contentKey; cachedBinding_ = *binding.value;
         return cachedBinding_;
     }
     // 绑定令牌：工程身份、修订和触发器绑定合成的短串，写工具可用它代替三项身份参数。
@@ -569,11 +586,12 @@ private:
         return {};
     }
 
-    QJsonObject Write(const QJsonObject& arguments, bool triggers, const std::function<QJsonObject()>& action) {
+    // uiSources=false：写入与触发器定义无关（物编），不从磁盘重新加载整套 UI 定义来核对；保存时仍完整核对。
+    QJsonObject Write(const QJsonObject& arguments, bool triggers, const std::function<QJsonObject()>& action, bool uiSources = true) {
         if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
         QScopedValueRollback<bool> lease(busy_, true);
         if (beforeWrite_ && !beforeWrite_()) return Mcp::Failure("LIVE_EDITOR_DRAFT_REJECTED", "当前界面草稿未能提交；地图未修改。");
-        const auto check = CheckContext(arguments, triggers, true);
+        const auto check = CheckContext(arguments, triggers, true, uiSources);
         if (!check.value("ok").toBool()) return check;
         return action();
     }
@@ -2400,7 +2418,7 @@ private:
                     const auto invoke = [&] {
                         return InvokeLiveObjectTool(project_, name, arguments, State());
                     };
-                    if (write) return Write(arguments, false, invoke);
+                    if (write) return Write(arguments, false, invoke, false);
                     if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "当前地图正在执行写任务。");
                     SyncIdentity();
                     if (!project_.editTrackingReady_ || project_.editTrackingFailed_ ||
@@ -2489,7 +2507,7 @@ private:
     ProjectSearchRevisionQuery projectSearchRevision_;
     ProjectSearchPageQuery projectSearchQuery_;
     std::shared_ptr<const int> projectSearchToken_;
-    QString bindingKey_;
+    QString bindingKey_, bindingContentKey_;
     std::optional<Trigger::TriggerGraphBinding> cachedBinding_;
     QStringList registeredNames_;
     bool busy_ = false;
