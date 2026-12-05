@@ -84,11 +84,14 @@ QString DestructableCategory(const std::string& value) {
 
 } // namespace
 
-QString RootLabel(ObjectType type, bool custom) {
+QString KindName(ObjectType type) {
     static const char* const kNames[] = {"单位", "技能", "物品", "魔法效果", "科技", "装饰物", "可破坏物"};
     const auto index = static_cast<std::size_t>(type);
-    const QString name = index < std::size(kNames) ? Tr(kNames[index]) : QString{};
-    return (custom ? Tr("自定义") : Tr("标准")) + name;
+    return index < std::size(kNames) ? Tr(kNames[index]) : QString{};
+}
+
+QString RootLabel(ObjectType type, bool custom) {
+    return (custom ? Tr("自定义") : Tr("标准")) + KindName(type);
 }
 
 QStringList Classify(ObjectType type, const std::string& rawcode, const ClassificationLookup& get) {

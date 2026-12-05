@@ -60,6 +60,8 @@ public:
     [[nodiscard]] bool Supports(NativeObjectOperation operation) const noexcept;
     // 兼容旧调用者：只表示完整结构编辑能力，不包含仅允许既有值修改的v1档位。
     [[nodiscard]] bool IsEditable() const noexcept;
+    // 不能新增、复制或删除对象时给作者看的原因，写明涉及的对象；可完整编辑时为空。
+    [[nodiscard]] std::string StructureEditBlockReason() const;
     [[nodiscard]] std::size_t OriginalObjectCount() const noexcept;
     [[nodiscard]] std::size_t CustomObjectCount() const noexcept;
 
@@ -146,6 +148,7 @@ private:
     std::vector<ObjectRecord> objects_;
     std::vector<ObjectStorage> storage_;
     std::vector<Diagnostic> parseDiagnostics_;
+    std::string identityConflict_;  // 第一处重复对象/字段的作者可读说明
 };
 
 class NativeObjectCodec final : public IFormatCodec {

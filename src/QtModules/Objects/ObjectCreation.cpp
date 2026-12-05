@@ -1,4 +1,5 @@
 #include "ObjectModule.h"
+#include "ObjectClassification.h"
 #include "Widgets/ObjectTreeBrowser.h"
 
 #include "EditorProject.h"
@@ -75,8 +76,12 @@ bool ObjectModule::EnsureObjectDocument(int index) {
     };
     if (project_->objectDocuments_[index]) {
         if (!project_->objectDocuments_[index]->IsStructurallySafe()) return fail(tr("此类物编结构无法安全编辑"));
-        if (!project_->sourceArchivePath_.empty() && (!project_->nativeObjectDocuments_[index] || !project_->nativeObjectDocuments_[index]->IsEditable()))
-            return fail(tr("此类物编没有可编辑的原生基线，不能以空文件代替"));
+        const auto* native = project_->nativeObjectDocuments_[index].get();
+        if (!project_->sourceArchivePath_.empty() && (!native || !native->IsEditable())) {
+            const QString reason = native ? U8(native->StructureEditBlockReason()) : tr("地图里的这类物编文件没有读入");
+            return fail(tr("不能新建、复制或删除%1：%2")
+                .arg(ObjectDetail::KindName(static_cast<ObjectType>(index)), reason));
+        }
         return true;
     }
     if (project_->sourceArchivePath_.empty()) return fail(tr("请先打开地图，再创建此类物体"));

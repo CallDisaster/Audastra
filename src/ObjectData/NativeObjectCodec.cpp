@@ -502,10 +502,28 @@ bool NativeObjectDocument::Supports(NativeObjectOperation operation) const noexc
     case NativeObjectOperation::EditExistingValue:
         return editable_ && (version_ == kSupportedVersion || classicV1);
     case NativeObjectOperation::EditStructure:
-    case NativeObjectOperation::ReplaceFromTemplate:
         return editable_ && version_ == kSupportedVersion;
+    case NativeObjectOperation::ReplaceFromTemplate:
+        // 整类替换按生成结果重写字段，会丢掉源文件里不认识的结束标记，因此仍不授权。
+        return editable_ && version_ == kSupportedVersion && !HasUnknownEndMarkerDiagnostic(parseDiagnostics_);
     }
     return false;
+}
+
+std::string NativeObjectDocument::StructureEditBlockReason() const {
+    if (Supports(NativeObjectOperation::EditStructure)) return {};
+    if (!identityConflict_.empty()) return identityConflict_;
+    if (!structurallySafe_) {
+        const auto error = std::find_if(parseDiagnostics_.begin(), parseDiagnostics_.end(),
+            [](const Diagnostic& diagnostic) { return diagnostic.severity == DiagnosticSeverity::Error; });
+        if (error != parseDiagnostics_.end() && error->code == "native-version-unsupported")
+            return "物编文件版本 " + std::to_string(version_) + " 不受支持，只能原样保留";
+        return "物编文件结构有误" + (error == parseDiagnostics_.end() ? std::string{} : "（" + error->code + "）")
+            + "，只能原样保留";
+    }
+    if (version_ == kReadOnlyVersion3) return "物编文件是第 3 版格式（新版编辑器保存），目前只能查看";
+    if (version_ == kClassicVersion1) return "物编文件是第 1 版旧格式，只能修改已有物体的字段";
+    return "物编文件版本 " + std::to_string(version_) + " 不支持新建或删除物体";
 }
 
 std::size_t NativeObjectDocument::OriginalObjectCount() const noexcept {
@@ -531,9 +549,7 @@ Status NativeObjectDocument::RequireEditable(std::string_view operation) const {
         return Status::Failure(
             std::string(kSubsystem),
             "native-document-read-only",
-            std::string(operation) + (HasUnknownEndMarkerDiagnostic(parseDiagnostics_)
-                ? "因源文档含未知结束标记而被拒绝；原始字节仅可原样保留。"
-                : "因对象或字段身份存在歧义而被拒绝；原始字节仍可只读查看。"));
+            std::string(operation) + "因对象或字段身份存在歧义而被拒绝；原始字节仍可只读查看。");
     }
     return Status::Ok();
 }
@@ -1264,6 +1280,8 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
             const std::string objectIdentity = IdToString(effectiveId);
             if (!objectIdentities.insert(objectIdentity).second) {
                 const auto prefix = "对象 rawcode " + IdForDiagnostic(effectiveId) + " 重复；";
+                if (document->identityConflict_.empty())
+                    document->identityConflict_ = "物体 " + IdForDiagnostic(effectiveId) + " 在物编文件里出现了不止一次，无法确定改哪一个";
                 if (classicV1) fail("native-object-id-duplicate", prefix + "无法建立唯一查询身份。", objectOffset, 8);
                 else makeReadOnly("native-object-id-duplicate", prefix + "文档可逐字节往返，但禁止歧义编辑。", objectOffset, 8);
             }
@@ -1366,11 +1384,13 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
                     }
                     // 字段类型已确定值的边界，标记始终占四字节；只继续经典 v2 或 Unit v1。
                     // 两张表必须完整到达成员末尾才可保源，任何后续结构错误仍会撤销授权。
-                    // 不推测未知标记的语义，也不允许改值、复制对象或模板替换。
+                    // 不推测未知标记的语义：边界确定，编辑时按字段原样写回这四个字节（未改字段
+                    // 整段复制源字节，改值字段沿用存储的标记）；会重写字段的模板整类替换仍拒绝。
                     ++unknownEndMarkerCount;
                     if (!unknownEndMarkerDiagnostic) {
                         unknownEndMarkerDiagnostic = document->parseDiagnostics_.size();
-                        makeReadOnly("native-end-marker-unknown", reason, markerOffset, 4);
+                        document->parseDiagnostics_.push_back(MakeDiagnostic(
+                            DiagnosticSeverity::Warning, "native-end-marker-unknown", reason, markerOffset, 4));
                     }
                 }
 
@@ -1396,6 +1416,8 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
                 const std::string modificationIdentity = ModificationIdentity(publicModification.key);
                 if (!modificationIdentities.insert(modificationIdentity).second) {
                     const auto prefix = "对象 " + IdForDiagnostic(effectiveId) + " 中存在重复字段键；";
+                    if (document->identityConflict_.empty())
+                        document->identityConflict_ = "物体 " + IdForDiagnostic(effectiveId) + " 有重复的字段，无法确定改哪一个";
                     if (classicV1) fail("native-modification-duplicate", prefix + "无法建立唯一查询身份。", modificationOffset,
                         storedModification.sourceLength);
                     else makeReadOnly("native-modification-duplicate", prefix + "文档可逐字节往返，但禁止歧义编辑。", modificationOffset,
@@ -1423,7 +1445,7 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
         auto& diagnostic = document->parseDiagnostics_[*unknownEndMarkerDiagnostic];
         diagnostic.message += "共发现 " + std::to_string(unknownEndMarkerCount) + " 处未知结束标记；";
         diagnostic.message += document->structurallySafe_
-            ? "两张表边界完整，已保留全部原始字节；该物编类别只读，禁止编辑或模板替换。"
+            ? "两张表边界完整，已保留全部原始字节；编辑时这些结束标记原样写回，不能用模板整类替换。"
             : "后续结构未通过验证，禁止编辑与序列化。";
     }
 
@@ -1452,12 +1474,10 @@ Status NativeObjectCodec::Validate(const CodecDocument& document) const {
         return result;
     }
     if (!native->Supports(NativeObjectOperation::EditExistingValue)) {
-        const bool unknownMarker = HasUnknownEndMarkerDiagnostic(native->parseDiagnostics_);
         result.diagnostics.push_back(MakeDiagnostic(
             DiagnosticSeverity::Error,
-            unknownMarker ? "native-document-read-only" : "native-document-ambiguous",
-            unknownMarker ? "native 文档含未知结束标记，只允许原字节保留，禁止编辑或模板替换。"
-                          : "native 文档含有重复对象或字段键，无法建立稳定编辑身份。"));
+            "native-document-ambiguous",
+            "native 文档含有重复对象或字段键，无法建立稳定编辑身份。"));
     }
     return result;
 }

@@ -36,7 +36,8 @@ Status CommitObjectCommandPlan(EditorProject& project, const Services::ObjectCom
     if (!sources.Succeeded()) return sources;
     if (!project.sourceArchivePath_.empty() && project.nativeObjectDocuments_[index] &&
         !project.nativeObjectDocuments_[index]->IsEditable())
-        return Status::Failure("Object.Live", "OBJECT_NATIVE_OPERATION_UNSUPPORTED", "原生物编档位不支持完整结构编辑；没有放宽保存门禁。");
+        return Status::Failure("Object.Live", "OBJECT_NATIVE_OPERATION_UNSUPPORTED",
+            "原生物编档位不支持完整结构编辑：" + project.nativeObjectDocuments_[index]->StructureEditBlockReason() + "；没有放宽保存门禁。");
     std::unique_ptr<LniObjectDocument> newDocument;
     std::unique_ptr<NativeObjectDocument> newNative;
     if (!project.objectDocuments_[index]) {

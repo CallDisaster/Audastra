@@ -436,7 +436,7 @@ void TestAmbiguousIdentityIsReadOnly() {
         "duplicate identity retains its exact read-only refusal reason and code");
 }
 
-void TestUnknownEndMarkersAreReadOnly() {
+void TestUnknownEndMarkersArePreservedWhileEditing() {
     struct MarkerCase {
         ObjectType type;
         std::int32_t version;
@@ -496,68 +496,69 @@ void TestUnknownEndMarkersAreReadOnly() {
             && std::get<std::string>(first->modifications[3].value) == std::string{"A\xd6\xd0", 3}
             && std::get<std::int32_t>(last->modifications.front().value) == 7,
             "all four value types and both complete tables remain readable after an unknown marker");
+        const bool v2 = markerCase.version == 2;
         Check(document->Supports(NativeObjectOperation::PreserveSource)
-            && !document->Supports(NativeObjectOperation::EditExistingValue)
-            && !document->Supports(NativeObjectOperation::EditStructure)
-            && !document->Supports(NativeObjectOperation::ReplaceFromTemplate) && !document->IsEditable(),
-            "unknown marker only grants original-byte preservation, never edit or template authority");
+            && document->Supports(NativeObjectOperation::EditExistingValue)
+            && document->Supports(NativeObjectOperation::EditStructure) == v2 && document->IsEditable() == v2
+            && !document->Supports(NativeObjectOperation::ReplaceFromTemplate),
+            "unknown marker keeps the version's edit authority but never template replacement");
+        Check(document->StructureEditBlockReason().empty() == v2,
+            "only the v1 format, not the unknown marker, blocks structure edits");
         Check(codec.Serialize(*document).value == source, "all unknown marker bytes and neighbors roundtrip exactly");
         const auto validation = codec.Validate(*document);
-        Check(!validation.Succeeded()
-            && std::any_of(validation.diagnostics.begin(), validation.diagnostics.end(), [](const Diagnostic& diagnostic) {
-                return diagnostic.code == "native-document-read-only";
-            }) && std::none_of(validation.diagnostics.begin(), validation.diagnostics.end(), [](const Diagnostic& diagnostic) {
-                return diagnostic.code == "native-document-ambiguous";
-            }), "unknown marker is reported as read-only instead of fabricated duplicate identity");
-        const auto edit = document->SetModification(original, FixtureKey(type, "I001"), std::int32_t{99});
-        Check(!edit.Succeeded() && edit.diagnostics.size() == 1
-            && edit.diagnostics.front().code == "native-document-read-only"
-            && edit.diagnostics.front().message == "修改已有 native 字段因源文档含未知结束标记而被拒绝；原始字节仅可原样保留。",
-            "unknown marker denies value editing with its exact source-marker reason and existing code");
-        const auto requireReadOnly = [](const Status& status, std::string_view message) {
-            Check(!status.Succeeded() && status.diagnostics.size() == 1
-                && status.diagnostics.front().code == "native-document-read-only", message);
-        };
-        requireReadOnly(document->SetModification(original, FixtureKey(type, "R001"), 2.0f),
-            "unknown marker revokes existing real value editing");
-        requireReadOnly(document->SetModification(original, FixtureKey(type, "U001"), 0.5f),
-            "unknown marker revokes existing unreal value editing");
-        requireReadOnly(document->SetModification(original, FixtureKey(type, "S001"), std::string{"changed"}),
-            "unknown marker revokes existing string value editing");
-        requireReadOnly(document->SetModification(original, FixtureKey(type, "S001"), LocalizedStringValue{"changed"}),
-            "localized string values cannot bypass unknown-marker read-only authority");
-        requireReadOnly(document->SetModification(custom, FixtureKey(type, "ZZZZ", 4, 7), std::int32_t{99}),
-            "a late custom-table marker revokes every object's existing-value edit authority");
-        requireReadOnly(document->AddModification(custom, FixtureKey(type, "NEW1"), NativeValueType::Int32, std::int32_t{9}),
-            "unknown marker denies adding fields");
-        requireReadOnly(document->RemoveModification(original, FixtureKey(type, "I001")),
-            "unknown marker denies deleting fields");
-        requireReadOnly(document->AddCustomObject("H002", "hfoo"), "unknown marker denies adding custom objects");
-        requireReadOnly(document->AddOriginalObject("hrif"), "unknown marker denies adding original overrides");
-        requireReadOnly(document->CloneCustomObject(custom, "H003"), "unknown marker denies cloning objects");
-        requireReadOnly(document->DeleteCustomObject(custom), "unknown marker denies deleting custom objects");
-        requireReadOnly(document->RemoveOriginalObjectOverrides(original), "unknown marker denies removing original overrides");
+        Check(validation.Succeeded(), "unknown marker alone is a warning, not a validation failure");
+        Check(document->SetModification(original, FixtureKey(type, "I001"), std::int32_t{99}).Succeeded(),
+            "a field carrying an unknown marker can change its value");
+        Check(document->SetModification(custom, FixtureKey(type, "ZZZZ", 4, 7), std::int32_t{98}).Succeeded(),
+            "a field after a late custom-table marker can change its value");
+        Check(document->SetModification(original, FixtureKey(type, "S001"), std::string{"changed"}).Succeeded(),
+            "other fields of the same document stay editable");
+        auto edited = codec.Serialize(*document);
+        Check(edited.Succeeded() && edited.value && edited.value->size() == source.size() + 4,
+            "value edits keep every field's framing (string grows by its new bytes only)");
+        if (edited.value) {
+            const auto bytesAt = [&](std::size_t offset) {
+                return std::vector<std::byte>(edited.value->begin() + static_cast<std::ptrdiff_t>(offset),
+                    edited.value->begin() + static_cast<std::ptrdiff_t>(offset + 4));
+            };
+            if (!markerCase.onlyCustom)
+                Check(bytesAt(firstMarkerOffset) == std::vector<std::byte>(unknownMarker.begin(), unknownMarker.end()),
+                    "edited field writes back its original unknown marker");
+            Check(bytesAt(edited.value->size() - 4) == std::vector<std::byte>(binaryMarker.begin(), binaryMarker.end()),
+                "edited custom field writes back its original binary marker");
+            auto reopened = ParseOwned(codec, *edited.value);
+            Check(reopened && reopened->FindObject(original)
+                && std::get<std::int32_t>(reopened->FindObject(original)->modifications.front().value) == 99
+                && std::get<std::int32_t>(reopened->FindObject(custom)->modifications.front().value) == 98,
+                "edited values survive reopening next to preserved markers");
+        }
+        if (v2) {
+            Check(document->AddCustomObject("H002", "hfoo").Succeeded(), "unknown marker no longer blocks adding objects");
+            Check(document->CloneCustomObject(custom, "H003").Succeeded(), "unknown marker no longer blocks cloning objects");
+            Check(document->AddModification(custom, FixtureKey(type, "NEW1"), NativeValueType::Int32, std::int32_t{9}).Succeeded(),
+                "unknown marker no longer blocks adding fields");
+            const auto grown = codec.Serialize(*document);
+            auto reopened = grown.value ? ParseOwned(codec, *grown.value) : nullptr;
+            Check(reopened && reopened->FindObject(ObjectKey{type, "H002"}) && reopened->FindObject(ObjectKey{type, "H003"})
+                && reopened->IsEditable(), "structure edits around unknown markers reopen as a valid editable document");
+        } else {
+            const auto refused = document->AddCustomObject("H002", "hfoo");
+            Check(!refused.Succeeded() && refused.diagnostics.front().code == "native-v1-structure-unsupported",
+                "v1 still refuses structure edits for its own format reason");
+        }
         const auto projection = ConvertNativeObjectDataToLni(type, source);
-        Check(projection.Succeeded() && projection.value, "unknown marker still permits a read-only field projection");
+        Check(projection.Succeeded() && projection.value, "unknown marker still permits a field projection");
         if (projection.value) {
             auto lni = LniObjectCodec(type).Parse(*projection.value);
             const auto* fields = dynamic_cast<LniObjectDocument*>(lni.document.get());
-            Check(fields && !ApplyLniChangesToNative(*document, *fields).Succeeded(),
-                "projected values cannot bypass native read-only writeback authority");
+            auto baseline = ParseOwned(codec, source);
             auto modern = ParseOwned(codec, BuildFixture(type));
-            if (fields && modern) {
-                Check(!MergeGeneratedNativeWithLniEdits(*document, *fields, *modern).Succeeded(),
+            if (fields && modern && baseline) {
+                Check(!MergeGeneratedNativeWithLniEdits(*baseline, *fields, *modern).Succeeded(),
                     "unknown marker baseline cannot authorize template replacement");
-                Check(!MergeGeneratedNativeWithLniEdits(*modern, *fields, *document).Succeeded(),
+                Check(!MergeGeneratedNativeWithLniEdits(*modern, *fields, *baseline).Succeeded(),
                     "unknown marker generated member cannot authorize template replacement");
             }
-        }
-        const auto encoded = codec.Serialize(*document);
-        Check(encoded.Succeeded() && encoded.value == source, "rejected edits preserve the complete original member");
-        if (encoded.value) {
-            auto reopened = ParseOwned(codec, *encoded.value);
-            Check(reopened && !reopened->IsEditable() && codec.Serialize(*reopened).value == source,
-                "read-only marker state survives serialization and reopening");
         }
     }
 }
@@ -2069,7 +2070,7 @@ int main(int argc, char** argv) {
     TestStringEditPreservesNeighbors();
     TestFailClosedInputs();
     TestAmbiguousIdentityIsReadOnly();
-    TestUnknownEndMarkersAreReadOnly();
+    TestUnknownEndMarkersArePreservedWhileEditing();
     TestUnknownEndMarkersStillRequireCompleteBoundaries();
     TestClassicV1ExistingValueEdits();
     TestClassicV1DuplicateIdentityDenied();

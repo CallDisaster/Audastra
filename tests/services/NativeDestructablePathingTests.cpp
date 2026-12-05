@@ -461,10 +461,17 @@ void NativeDamageAndDuplicates() {
     Require(wireTag.sources[kW3b].bytes.size() == 40, "单Int32 W3B记录固定布局");
     Put32(wireTag.sources[kW3b].bytes, 24, 99); // 首条fieldId在20，wire type在24。
     Rejected(wireTag.Validate(), "native-value-type-unsupported", "未知wire type不能按Int32读");
+    Fixture plainMarker;
+    plainMarker.SetNative(Original("S002"));
+    const auto plain = plainMarker.Validate();
     Fixture endMarker;
     endMarker.SetNative(Original("S002"));
     PutId(endMarker.sources[kW3b].bytes, 32, "BAD0"); // 首条Int32值之后的结束标记。
-    Rejected(endMarker.Validate(), "TERRAIN_NATIVE_OBJECT_DOCUMENT", "只允许保源的未知尾标记不能授予通行读取资格");
+    const auto marked = endMarker.Validate();
+    Require(marked.Succeeded() == plain.Succeeded() && (!marked.Succeeded() || *marked.value == *plain.value)
+        && std::none_of(marked.diagnostics.begin(), marked.diagnostics.end(), [](const auto& diagnostic) {
+            return diagnostic.code == "TERRAIN_NATIVE_OBJECT_DOCUMENT"; }),
+        "未知尾标记边界确定，通行读取与没有该标记时相同");
     Fixture classicV1;
     classicV1.SetNative(Original("S002"));
     Put32(classicV1.sources[kW3b].bytes, 0, 1); // W3B布局相同，但本单元明确限定v2。

@@ -20,6 +20,8 @@ struct ObjectInheritanceChain;
 // 标准对象读 SLK 列；自定义对象先看自身与地图父链的字段修改（原生字段 ID），再回落到原版基础对象。
 namespace War3Map::Modules::ObjectDetail {
 
+// “单位” / “技能”等物编类别名。
+[[nodiscard]] QString KindName(ObjectData::ObjectType type);
 // “标准单位” / “自定义单位”等根文件夹名。
 [[nodiscard]] QString RootLabel(ObjectData::ObjectType type, bool custom);
 
