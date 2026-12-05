@@ -283,7 +283,7 @@ WorldModule::WorldModule(QtProject::EditorProject& project, const War3RenderPlug
         else Refresh();
     });
     connect(&project_, &QtProject::EditorProject::WorldEditStringsChanged, this, &WorldModule::Refresh);
-    connect(&project_, &QtProject::EditorProject::ObjectDocumentsReplaced, this, &WorldModule::Refresh);
+    connect(&project_, &QtProject::EditorProject::ObjectDocumentsReplaced, this, &WorldModule::ScheduleObjectDataReload);
     connect(&project_, &QtProject::EditorProject::SourceStateChanged, this, [this] {
         StopTerrainBlockTool(true);
         CancelTerrainStroke(); InvalidateWaterBrushCapture(); QueueWaterBrushCapture();
@@ -291,7 +291,7 @@ WorldModule::WorldModule(QtProject::EditorProject& project, const War3RenderPlug
         InvalidateTerrainResizeControls();
     });
     for (auto* stack : project_.objectUndoStacks_)
-        if (stack) connect(stack, &QUndoStack::indexChanged, this, &WorldModule::Refresh);
+        if (stack) connect(stack, &QUndoStack::indexChanged, this, &WorldModule::ScheduleObjectDataReload);
     // 地图设置页改玩家起始位置会联动单位摆放，世界视图同样要刷新；声音不影响世界。
     for (auto* stack : {project_.mapDataUndoStack_, project_.mapSettingsUndoStack_})
         if (stack) connect(stack, &QUndoStack::indexChanged, this, &WorldModule::RefreshMapEdits);
@@ -566,6 +566,7 @@ void WorldModule::Refresh() {
     InvalidateTerrainBoundsControls();
     InvalidateTerrainResizeControls();
     ++selectionCatalogRevision_;
+    objectModelsStale_ = false; // 整体重读按当前物编捕获模型。
     if (premPresenter_) premPresenter_->Clear();
     if (animation_) animation_->Clear();
     if (placementPreview_) placementPreview_->Clear();
@@ -1226,6 +1227,29 @@ void WorldModule::ReloadSurfaceMaterials() {
     if (terrain_ && page_ && viewport_) StartModels(generation_);
 }
 
+// 以前每次物编修改都整体重读（清空并重新读取地形和全部模型），世界页隐藏时也在后台重读一遍。
+// 地形与物编无关；模型捕获（StartModels）会按当前物编重新解析模型、建筑贴画、辅助物与目录。
+void WorldModule::ScheduleObjectDataReload() {
+    if (!objectDataReload_) {
+        objectDataReload_ = new QTimer(this);
+        objectDataReload_->setSingleShot(true);
+        connect(objectDataReload_, &QTimer::timeout, this, &WorldModule::ReloadObjectData);
+    }
+    // 一次修改会同时发出撤销栈与文档替换通知；Agent 连续修改时也只做最后一次。
+    objectDataReload_->start(150);
+}
+
+void WorldModule::ReloadObjectData() {
+    if (!page_ || !viewport_) return;
+    ++selectionCatalogRevision_; // 选择、复制与辅助物缓存按目录修订失效。
+    if (!page_->isVisible()) { objectModelsStale_ = true; return; }
+    objectModelsStale_ = false;
+    RefreshAssetBrowser();
+    UpdateInspector();
+    // 地形还没装好或整体重读排队时，模型随后会按当前物编捕获。
+    if (terrain_ && !needsRefresh_ && !worker_) StartModels(generation_);
+}
+
 void WorldModule::RefreshMapEdits() {
     if (!page_ || !viewport_) return;
     if (terrainBlockClipboard_ && !TerrainBlockClipboardCurrent()) StopTerrainBlockTool(true);
@@ -1658,6 +1682,8 @@ bool WorldModule::eventFilter(QObject* watched, QEvent* event) {
         QTimer::singleShot(0, this, &WorldModule::UpdateToolbarLayout);
     if (watched == page_ && event->type() == QEvent::Show && needsRefresh_)
         QTimer::singleShot(0, this, [this] { if (page_ && page_->isVisible() && needsRefresh_) Refresh(); });
+    else if (watched == page_ && event->type() == QEvent::Show && objectModelsStale_)
+        QTimer::singleShot(0, this, [this] { if (page_ && page_->isVisible() && objectModelsStale_) ReloadObjectData(); });
     if (watched == outliner_ && event->type() == QEvent::Show && outlinerDirty_)
         QTimer::singleShot(0, this, [this] {
             // 等 stacked page/dock 完成 Show 后再建目录；多次 Show 只消费最后状态一次。

@@ -242,6 +242,12 @@ private:
     static void LogWorldLoadWarnings(const char* what, const std::vector<Diagnostic>& diagnostics);
     [[nodiscard]] std::shared_ptr<const Render::SurfaceMaterialTable> ReadSurfaceMaterials() const;
     void ReloadSurfaceMaterials();
+    // 物编修改（字段、新建/删除、撤销重做）只影响摆放模型、建筑贴画、辅助物和名称，不碰地形：
+    // 合并同一次修改的多条通知，只重新捕获模型；页面隐藏时只记下，显示时再做。
+    void ScheduleObjectDataReload();
+    void ReloadObjectData();
+    QTimer* objectDataReload_ = nullptr;
+    bool objectModelsStale_ = false;
     // 只改了 WarVK 设置：点光面板自己重读；天空模型变了才重新捕获模型场景，地形不动。
     void ReloadWarVKSettings();
     // 地图 WarVK 设置的受管命令套成光照输入；地形完成读取后接上 DNC 模型并复核预览。
