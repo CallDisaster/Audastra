@@ -5,6 +5,7 @@
 #include "McpObjectTools.h"
 #include "McpToolInternal.h"
 
+#include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
@@ -36,6 +37,7 @@ public:
         };
     }
     Result<Services::ObjectCommandContext> Context(ObjectType type) {
+        RunLog::SlowScope slowScope("物编工具：准备上下文");
         return context_(type);
     }
 private:
@@ -43,8 +45,12 @@ private:
         // 先按查询时的工程修订拒绝过期上下文，再交给共用提交（核对当前文档并入该分类撤销栈）。
         const auto current = Context(plan.subject.type);
         if (!current.Succeeded()) return {current.diagnostics};
-        if (!current.value->document || current.value->document->DocumentFingerprint() != plan.before.DocumentFingerprint())
-            return Status::Failure("Object.Live", "OBJECT_PLAN_STALE", "命令不属于当前物编文档；地图未修改。");
+        {
+            RunLog::SlowScope slowFingerprint("物编工具：核对文档指纹");
+            if (!current.value->document || current.value->document->DocumentFingerprint() != plan.before.DocumentFingerprint())
+                return Status::Failure("Object.Live", "OBJECT_PLAN_STALE", "命令不属于当前物编文档；地图未修改。");
+        }
+        RunLog::SlowScope slowCommit("物编工具：提交修改（含界面通知）");
         return QtProject::CommitObjectCommandPlan(project_, plan);
     }
     EditorProject& project_;

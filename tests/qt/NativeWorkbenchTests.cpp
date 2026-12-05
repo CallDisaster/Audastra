@@ -42,6 +42,7 @@
 #include "Commands/MapDataCommands.h"
 
 #include "War3MapCore/Mpq/MpqWriter.h"
+#include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/Services/LuaTestMailboxSession.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
@@ -1683,6 +1684,20 @@ void NativeWorkbenchTests::OptionalRealMapObjectEditLatency() {
     if (mapPath.isEmpty()) QSKIP("AUDASTRA_EDIT_LATENCY_MAP is unset; latency is only measured on a real map");
     const auto uiRoot = qEnvironmentVariable("AUDASTRA_EDIT_LATENCY_UI"), gameRoot = qEnvironmentVariable("AUDASTRA_EDIT_LATENCY_GAME");
     QVERIFY2(!uiRoot.isEmpty() && !gameRoot.isEmpty(), "Latency probe requires the YDWE and game roots");
+    // 可选：把慢步骤记录（阈值由 AUDASTRA_SLOW_LOG_MS 调低）写进临时运行日志，结束时逐行打印各步耗时。
+    QTemporaryDir logDirectory;
+    const bool slowLog = !qEnvironmentVariableIsEmpty("AUDASTRA_EDIT_LATENCY_SLOW_LOG") && logDirectory.isValid()
+        && War3Map::RunLog::Start({NativePath(logDirectory.path()), "edit latency probe"}).Succeeded();
+    const auto printSlowLog = [&] {
+        if (!slowLog) return;
+        for (const auto& file : War3Map::RunLog::SessionFiles()) {
+            QFile log(QString::fromStdWString(file.wstring()));
+            if (!log.open(QIODevice::ReadOnly)) continue;
+            for (const auto& line : QString::fromUtf8(log.readAll()).split(QLatin1Char('\n')))
+                if (line.contains(QStringLiteral("耗时"))) qInfo("EDIT_LATENCY_SLOW %s", qPrintable(line.trimmed()));
+        }
+        War3Map::RunLog::Stop("edit latency probe finished");
+    };
     MainWindow window(MainWindow::StartupMode::HeadlessProbe);
     QVERIFY(window.UseUiDataRoot(NativePath(uiRoot)));
     QVERIFY(window.OpenGameResources(NativePath(gameRoot)));
@@ -1740,6 +1755,7 @@ void NativeWorkbenchTests::OptionalRealMapObjectEditLatency() {
     }
     while (undo->index() > undoIndex) undo->undo();
     qInfo("EDIT_LATENCY longest_event_ms_after_undo=%lld", static_cast<long long>(longestEvent(3000)));
+    printSlowLog();
 }
 
 void NativeWorkbenchTests::AgentHttpVariableToolsShareTriggerUndoAndRenderReceipts() {

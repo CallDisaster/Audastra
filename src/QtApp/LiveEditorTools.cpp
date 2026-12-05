@@ -1,5 +1,6 @@
 #include "LiveEditorTools.h"
 #include "../QtCommon/DiagnosticTimings.h"
+#include "War3MapCore/Feedback/RunLog.h"
 #include "LiveEditorAuxiliaryTools.h"
 #include "LiveEditorDiskImports.h"
 #include "LiveEditorWarVKTools.h"
@@ -506,6 +507,7 @@ private:
         if (triggers && (!project_.triggerDocument_ || !project_.uiCatalog_))
             return Mcp::Failure("LIVE_EDITOR_TRIGGERS_UNAVAILABLE", "当前地图未加载完整的触发器和 UI 定义。");
         if (verifySources) {
+            RunLog::SlowScope slowSources("Agent 写入：核对地图来源");
             const auto sources = project_.CheckProjectSources();
             if (!sources.Succeeded()) return Mcp::Failure(sources);
             if (project_.uiCatalog_ && uiSources) {
@@ -531,7 +533,11 @@ private:
         if (!project_.triggerDocument_ || !project_.uiCatalog_) return std::nullopt;
         const auto key = projectIdentity_ + QLatin1Char('|') + QString::number(project_.editRevision_.Revision());
         if (bindingKey_ == key && cachedBinding_) return cachedBinding_;
-        const auto references = project_.CaptureTriggerMapObjectReferences();
+        RunLog::SlowScope slowBinding("Agent 绑定：触发器绑定（含地图物体引用）");
+        const auto references = [&] {
+            RunLog::SlowScope slowReferences("Agent 绑定：地图物体引用");
+            return project_.CaptureTriggerMapObjectReferences();
+        }();
         const auto* objects = references.Succeeded() && references.value && !(*references.value)->References().empty()
             ? references.value->get() : nullptr;
         // 改物编、声音等不改触发器的修订：编辑修订里的触发器内容指纹不变，沿用上次整份序列化得到的
@@ -551,6 +557,7 @@ private:
             bindingKey_ = key;
             return cachedBinding_;
         }
+        RunLog::SlowScope slowSerialize("Agent 绑定：整份序列化触发器");
         const auto binding = Trigger::CaptureTriggerGraphBinding(*project_.triggerDocument_, *project_.uiCatalog_, objects);
         if (!binding.Succeeded() || !binding.value) return std::nullopt;
         bindingKey_ = key; bindingContentKey_ = contentKey; cachedBinding_ = *binding.value;
@@ -1993,12 +2000,15 @@ private:
             emit owner->Activity(QJsonObject{{"type", "tool_start"}, {"id", id}, {"tool_name", toolName}, {"title", toolTitle}});
             if (!owner) return Mcp::Failure("LIVE_EDITOR_HOST_UNAVAILABLE", "活动地图工具宿主已关闭。");
             QElapsedTimer timer; timer.start();
+            const auto slowName = "Agent 工具：" + toolName.toStdString();
+            RunLog::SlowScope slowTool(slowName);
             QJsonObject result;
             try {
                 auto expanded = arguments;
                 const auto rejected = tokenable ? ExpandBindingToken(expanded, withBinding, tokenFields) : QJsonObject{};
                 result = rejected.isEmpty() ? invoke(expanded) : rejected;
                 if (owner && result.value("ok").toBool() && result.contains("project_identity")) {
+                    RunLog::SlowScope slowToken("Agent 工具：生成新的绑定令牌");
                     const auto token = BindingToken();
                     if (!token.isEmpty()) result.insert("binding_token", token);
                 }
