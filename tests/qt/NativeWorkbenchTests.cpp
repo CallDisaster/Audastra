@@ -664,6 +664,7 @@ private slots:
     void NativeMenusAndPickersExposeRealPopupGeometry();
     void AgentHttpToolsShareLiveDocumentAndRenderReceipts();
     void OptionalRealMapAgentHttpToolsRestoreOriginalDocument();
+    void OptionalRealMapObjectEditLatency();
     void AgentHttpVariableToolsShareTriggerUndoAndRenderReceipts();
     void OptionalRealMapAgentHttpVariablesRestoreOriginalDocument();
     void AgentHttpEntityToolsShareMapDataUndoAndRenderReceipts();
@@ -1673,6 +1674,72 @@ void NativeWorkbenchTests::OptionalRealMapAgentHttpToolsRestoreOriginalDocument(
     if (qEnvironmentVariableIsEmpty("FORGE_MCP_GUI_REAL_MAP"))
         QSKIP("FORGE_MCP_GUI_REAL_MAP is unset; synthetic HTTP evidence does not establish real-map GUI evidence");
     RunAgentHttpDocumentProbe(true);
+}
+
+// 测量用（作者 12-05 反馈助手每改一次物体界面卡约 0.7 秒）：真实大图上经同一套活动工具连续改物体名称，
+// 记录每次调用耗时与随后两秒内界面线程最长的一次事件处理。只读打开，最后全部撤销，不保存。
+void NativeWorkbenchTests::OptionalRealMapObjectEditLatency() {
+    const auto mapPath = qEnvironmentVariable("AUDASTRA_EDIT_LATENCY_MAP");
+    if (mapPath.isEmpty()) QSKIP("AUDASTRA_EDIT_LATENCY_MAP is unset; latency is only measured on a real map");
+    const auto uiRoot = qEnvironmentVariable("AUDASTRA_EDIT_LATENCY_UI"), gameRoot = qEnvironmentVariable("AUDASTRA_EDIT_LATENCY_GAME");
+    QVERIFY2(!uiRoot.isEmpty() && !gameRoot.isEmpty(), "Latency probe requires the YDWE and game roots");
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.UseUiDataRoot(NativePath(uiRoot)));
+    QVERIFY(window.OpenGameResources(NativePath(gameRoot)));
+    QElapsedTimer clock;
+    clock.start();
+    QVERIFY(window.OpenMapArchivePath(NativePath(mapPath)));
+    qInfo("EDIT_LATENCY open_ms=%lld", static_cast<long long>(clock.elapsed()));
+    QTest::qWait(3000);
+    auto* project = window.project_.get();
+    QVERIFY(project->triggerDocument_ && project->uiCatalog_);
+    int kind = -1;
+    std::string id;
+    for (const int candidate : {2, 0}) {
+        const auto* document = project->objectDocuments_[candidate].get();
+        if (!document) continue;
+        for (const auto& object : document->Objects())
+            if (object.parentRawcode && !object.parentRawcode->empty()) { kind = candidate; id = object.key.rawcode; break; }
+        if (kind >= 0) break;
+    }
+    QVERIFY2(kind >= 0, "Real map has no custom item or unit");
+    auto* undo = project->objectUndoStacks_[kind];
+    const auto undoIndex = undo->index();
+    const QByteArray token = QUuid::createUuid().toByteArray(QUuid::Id128) + QUuid::createUuid().toByteArray(QUuid::Id128);
+    War3Map::QtApp::LiveEditorTools* tools = nullptr;
+    QString error;
+    QVERIFY2(window.StartAgentHttpProbe(token, tools, error) != 0 && tools, qPrintable(error));
+    const auto longestEvent = [](int windowMs) {
+        QElapsedTimer total, slice;
+        total.start();
+        qint64 longest = 0;
+        while (total.elapsed() < windowMs) {
+            slice.start();
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+            longest = std::max(longest, slice.elapsed());
+            QThread::msleep(2);
+        }
+        return longest;
+    };
+    clock.restart();
+    auto state = tools->Invoke(QStringLiteral("editor_state"), {});
+    qInfo("EDIT_LATENCY editor_state_ms=%lld", static_cast<long long>(clock.elapsed()));
+    QVERIFY(state.value("ok").toBool());
+    QString binding = state.value("binding_token").toString();
+    for (int round = 0; round < 6; ++round) {
+        const QJsonObject request{{"binding_token", binding}, {"kind", kind == 2 ? "item" : "unit"},
+            {"id", QString::fromStdString(id)},
+            {"changes", QJsonArray{QJsonObject{{"field", "unam"}, {"value", QStringLiteral("测速 %1").arg(round)}}}}};
+        clock.restart();
+        const auto edited = tools->Invoke(QStringLiteral("objects_set_fields"), request);
+        const auto callMs = clock.elapsed();
+        QVERIFY2(edited.value("ok").toBool(), qPrintable(QString::fromUtf8(QJsonDocument(edited).toJson(QJsonDocument::Compact)).left(600)));
+        binding = edited.value("binding_token").toString();
+        qInfo("EDIT_LATENCY round=%d call_ms=%lld longest_event_ms_next_2s=%lld", round,
+            static_cast<long long>(callMs), static_cast<long long>(longestEvent(2000)));
+    }
+    while (undo->index() > undoIndex) undo->undo();
+    qInfo("EDIT_LATENCY longest_event_ms_after_undo=%lld", static_cast<long long>(longestEvent(3000)));
 }
 
 void NativeWorkbenchTests::AgentHttpVariableToolsShareTriggerUndoAndRenderReceipts() {
