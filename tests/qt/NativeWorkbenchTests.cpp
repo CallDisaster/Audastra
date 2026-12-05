@@ -696,6 +696,7 @@ private slots:
     void ChangedSourceRejectsMapAndProjectSave();
     void ImportsRegisterNativeImportTable();
     void AssetEditsSaveMovesDeletesAndDisabledIcons();
+    void SameNamedButtonIconsShareOneDisabledIcon();
     void BuildCheckDoesNotSaveOrClearEdits();
     void TriggerProjectEmbedsDefinitionsAndRefusesUnbuiltScript();
     void LuaMapTargetSavesGuiTriggersAndRebindsCandidate();
@@ -5373,6 +5374,56 @@ void NativeWorkbenchTests::AssetEditsSaveMovesDeletesAndDisabledIcons() {
     QCOMPARE(paths, (QStringList{QStringLiteral("ReplaceableTextures\\CommandButtons\\BTNHero.blp"),
         QStringLiteral("ReplaceableTextures\\CommandButtonsDisabled\\DISBTNHero.blp")}));
     // 保存后暂停图标已存在，不再提示。
+    QVERIFY(project.MissingDisabledIcons().isEmpty());
+}
+
+// 不同文件夹里的同名按钮图标：游戏只按文件名找暂停图标，保存只生成一份 DIS 文件，不能出现同一成员的两个版本。
+void NativeWorkbenchTests::SameNamedButtonIconsShareOneDisabledIcon() {
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const auto source = NativePath(fixture.filePath("same-icons.w3x"));
+    const auto output = NativePath(fixture.filePath("same-icons-copy.w3x"));
+    War3Map::Image::DecodedImage icon;
+    icon.width = 4;
+    icon.height = 4;
+    for (int pixel = 0; pixel < 16; ++pixel) {
+        for (const int value : {pixel * 16, 90, 40, 255}) icon.rgba.push_back(static_cast<std::byte>(value));
+    }
+    const auto blp = War3Map::Image::EncodeBlpPaletted(icon);
+    QVERIFY(blp.Succeeded());
+    std::vector<std::byte> imp;
+    const auto u32 = [&imp](std::uint32_t value) { for (int shift = 0; shift < 32; shift += 8) imp.push_back(static_cast<std::byte>((value >> shift) & 0xFF)); };
+    const auto record = [&imp](std::string_view path) {
+        imp.push_back(std::byte{13});
+        for (const char c : path) imp.push_back(static_cast<std::byte>(c));
+        imp.push_back(std::byte{0});
+    };
+    u32(1); u32(2);
+    record("war3mapImported\\BTNSame.blp");
+    record("ReplaceableTextures\\PassiveButtons\\BTNSame.blp");
+    const std::vector<War3Map::Mpq::MpqBuildFile> files{
+        {"war3map.w3u", MinimalUnitData(420), false},
+        {"war3map.imp", imp, false},
+        {"war3mapImported\\BTNSame.blp", *blp.value, false},
+        {"ReplaceableTextures\\PassiveButtons\\BTNSame.blp", *blp.value, false},
+    };
+    QVERIFY(War3Map::Mpq::WriteMpqArchive(source, files).Succeeded());
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.OpenMapArchivePath(source));
+    auto& project = *window.project_;
+    QCOMPARE(project.MissingDisabledIcons().size(), 1);
+    QVERIFY(window.SaveMapArchiveToPath(output));
+
+    auto archive = War3Map::MapArchiveSession::Open(output);
+    QVERIFY(archive.Succeeded());
+    QVERIFY(archive.value->HasMember("ReplaceableTextures\\CommandButtonsDisabled\\DISBTNSame.blp"));
+    const auto table = War3Map::Resources::ImportTable::Parse(*archive.value->ReadMember("war3map.imp").value);
+    QVERIFY(table.Succeeded());
+    int disabledEntries = 0;
+    for (const auto& entry : table.value->Entries())
+        if (QString::fromStdString(entry.path).compare(QStringLiteral("ReplaceableTextures\\CommandButtonsDisabled\\DISBTNSame.blp"), Qt::CaseInsensitive) == 0)
+            ++disabledEntries;
+    QCOMPARE(disabledEntries, 1);
     QVERIFY(project.MissingDisabledIcons().isEmpty());
 }
 

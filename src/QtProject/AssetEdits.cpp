@@ -278,10 +278,14 @@ QStringList EditorProject::MissingDisabledIcons() const {
     QSet<QString> keys;
     for (const auto& entry : entries) keys.insert(AssetKey(entry.path));
     QStringList missing;
+    // 游戏只按文件名找暂停图标：不同文件夹的同名按钮图标共用一个 DIS 文件，只生成一次（按资源列表中第一份）。
+    QSet<QString> planned;
     for (const auto& entry : entries) {
         const QString disabled = DisabledIconPath(entry.path);
         if (disabled.isEmpty() || keys.contains(AssetKey(disabled))) continue;
         if (iconProvider_ && iconProvider_->HasGameFile(disabled)) continue;
+        if (planned.contains(AssetKey(disabled))) continue;
+        planned.insert(AssetKey(disabled));
         missing << entry.path;
     }
     return missing;

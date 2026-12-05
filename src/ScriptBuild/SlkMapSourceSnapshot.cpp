@@ -118,8 +118,9 @@ Result<SlkMapSourceSnapshot> SlkMapSourceSnapshot::Capture(const MapArchiveSessi
         std::map<std::string, const MemberReplacement*> changed;
         for (const auto& member : replacements) {
             Spend(edits, member.data.size(), limits.replacementBytes);
-            if (!changed.emplace(key(member.name), &member).second)
-                Reject("SLK_SOURCES_CONFLICT", "待保存成员有多个版本。");
+            const auto name = key(member.name);
+            if (!changed.emplace(name, &member).second)
+                Reject("SLK_SOURCES_CONFLICT", "待保存成员有多个版本：" + name);
         }
         std::set<std::string> removed;
         for (const auto& name : removals) {
