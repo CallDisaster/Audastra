@@ -193,6 +193,18 @@ public:
     void ResetProjectWatch();
     void RefreshProjectWatch();
     [[nodiscard]] Status CheckProjectSources();
+    // 一次同步写命令内（不让出事件循环）已完整核对且通过时，同一来源的后续核对直接复用结论；
+    // 作用域结束即失效。避免大图在命令入口和提交时各完整散列一遍源地图。
+    class SourceCheckReuseScope {
+    public:
+        explicit SourceCheckReuseScope(EditorProject& project) noexcept;
+        ~SourceCheckReuseScope();
+        SourceCheckReuseScope(const SourceCheckReuseScope&) = delete;
+        SourceCheckReuseScope& operator=(const SourceCheckReuseScope&) = delete;
+    private:
+        EditorProject& project_;
+        bool owner_ = false;
+    };
     // 调用方先提交当前 UI 草稿；输出与基线提交均由工程层负责。
     [[nodiscard]] Result<ProjectSaveResult> SaveProjectToPath(
         const std::filesystem::path& target, bool recovery = false);
@@ -605,6 +617,8 @@ public:
     std::map<QString, std::vector<std::pair<QString, std::pair<qint64, qint64>>>> parentWatchStamps_;
     bool sourceChangeSuspected_ = false;
     bool sourceChangeConfirmed_ = false;
+    bool sourceCheckReuse_ = false;           // SourceCheckReuseScope 有效期间
+    const void* sourceCheckedIdentity_ = nullptr; // 本作用域内已核对通过的来源对象；空表示尚未核对
     bool projectWatchLimited_ = false;
     bool projectNoticeDismissed_ = false;
     std::filesystem::path recoveryNoticePath_;

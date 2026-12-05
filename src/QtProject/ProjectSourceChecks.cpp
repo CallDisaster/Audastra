@@ -5,7 +5,26 @@
 
 namespace War3Map::QtProject {
 
+EditorProject::SourceCheckReuseScope::SourceCheckReuseScope(EditorProject& project) noexcept
+    : project_(project), owner_(!project.sourceCheckReuse_) {
+    if (!owner_) return;
+    project_.sourceCheckReuse_ = true;
+    project_.sourceCheckedIdentity_ = nullptr;
+}
+
+EditorProject::SourceCheckReuseScope::~SourceCheckReuseScope() {
+    if (!owner_) return;
+    project_.sourceCheckReuse_ = false;
+    project_.sourceCheckedIdentity_ = nullptr;
+}
+
 Status EditorProject::CheckProjectSources() {
+    // 复用只认同一来源对象和同一工程文件路径；来源被换掉或已被标为可疑时重新完整核对。
+    const void* identity = archiveSession_ ? static_cast<const void*>(archiveSession_.get())
+        : readOnlyArchive_ ? static_cast<const void*>(readOnlyArchive_.get())
+        : static_cast<const void*>(directorySnapshot_.get());
+    if (sourceCheckReuse_ && identity && sourceCheckedIdentity_ == identity
+        && !sourceChangeSuspected_ && !sourceChangeConfirmed_) return Status::Ok();
     Status result;
     const auto reject = [&](const std::string& code, const std::string& message) {
         result.diagnostics.push_back({DiagnosticSeverity::Error, "来源", code, message, std::nullopt});
@@ -57,6 +76,7 @@ Status EditorProject::CheckProjectSources() {
     const bool valid = result.Succeeded();
     sourceChangeSuspected_ = !valid;
     sourceChangeConfirmed_ = !valid;
+    if (sourceCheckReuse_) sourceCheckedIdentity_ = valid ? identity : nullptr;
     projectNoticeDismissed_ = false;
     // 文件替换可能撤销原文件 watch；显式检查后重建观察列表。
     RefreshProjectWatch();

@@ -594,13 +594,30 @@ private:
     }
 
     // uiSources=false：写入与触发器定义无关（物编），不从磁盘重新加载整套 UI 定义来核对；保存时仍完整核对。
-    QJsonObject Write(const QJsonObject& arguments, bool triggers, const std::function<QJsonObject()>& action, bool uiSources = true) {
+    // pinSource=true：本次命令内固定源地图（与保存相同的只读固定租约），入口完整散列一次，命令内的提交核对和
+    // 新令牌的预放引用捕获复用这次证明；命令结束即释放，交互期间不持有。租约不获准或失效时各处照旧完整核对。
+    QJsonObject Write(const QJsonObject& arguments, bool triggers, const std::function<QJsonObject()>& action,
+        bool uiSources = true, bool pinSource = false) {
         if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
         QScopedValueRollback<bool> lease(busy_, true);
         if (beforeWrite_ && !beforeWrite_()) return Mcp::Failure("LIVE_EDITOR_DRAFT_REJECTED", "当前界面草稿未能提交；地图未修改。");
+        struct SourcePin {
+            std::shared_ptr<MapArchiveSession> archive;
+            ~SourcePin() { if (archive) archive->ReleaseSourceCaptureLease(); }
+        } sourcePin;
+        if (pinSource && project_.archiveSession_ && !project_.archiveSession_->HasSourceCaptureLease()) {
+            RunLog::SlowScope slowPin("Agent 写入：固定并核对源地图");
+            // 失败（来源已变、无法打开）不在这里报告：下面的来源核对按原路径完整核对并给出诊断。
+            if (project_.archiveSession_->PinSourceForExactCaptures().Succeeded()) sourcePin.archive = project_.archiveSession_;
+        }
+        // 入口完整核对一次来源；命令内部提交时（如物编提交）复用这次结论，不再整份散列源地图。
+        QtProject::EditorProject::SourceCheckReuseScope sourceCheck(project_);
         const auto check = CheckContext(arguments, triggers, true, uiSources);
         if (!check.value("ok").toBool()) return check;
-        return action();
+        auto result = action();
+        // 固定期间先算好新修订的绑定（缓存按工程身份与修订），工具外层生成令牌时直接命中。
+        if (sourcePin.archive && result.value("ok").toBool()) (void)BindingToken();
+        return result;
     }
 
     QJsonObject Query(const QJsonObject& arguments) {
@@ -2428,7 +2445,7 @@ private:
                     const auto invoke = [&] {
                         return InvokeLiveObjectTool(project_, name, arguments, State());
                     };
-                    if (write) return Write(arguments, false, invoke, false);
+                    if (write) return Write(arguments, false, invoke, false, true);
                     if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "当前地图正在执行写任务。");
                     SyncIdentity();
                     if (!project_.editTrackingReady_ || project_.editTrackingFailed_ ||

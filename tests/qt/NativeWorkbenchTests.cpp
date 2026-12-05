@@ -1694,7 +1694,7 @@ void NativeWorkbenchTests::OptionalRealMapObjectEditLatency() {
             QFile log(QString::fromStdWString(file.wstring()));
             if (!log.open(QIODevice::ReadOnly)) continue;
             for (const auto& line : QString::fromUtf8(log.readAll()).split(QLatin1Char('\n')))
-                if (line.contains(QStringLiteral("耗时"))) qInfo("EDIT_LATENCY_SLOW %s", qPrintable(line.trimmed()));
+                if (line.contains(QStringLiteral("耗时"))) qInfo("EDIT_LATENCY_SLOW %s", line.trimmed().toUtf8().constData());
         }
         War3Map::RunLog::Stop("edit latency probe finished");
     };
@@ -1750,6 +1750,7 @@ void NativeWorkbenchTests::OptionalRealMapObjectEditLatency() {
         const auto callMs = clock.elapsed();
         QVERIFY2(edited.value("ok").toBool(), qPrintable(QString::fromUtf8(QJsonDocument(edited).toJson(QJsonDocument::Compact)).left(600)));
         binding = edited.value("binding_token").toString();
+        QVERIFY(!project->archiveSession_ || !project->archiveSession_->HasSourceCaptureLease());
         qInfo("EDIT_LATENCY round=%d call_ms=%lld longest_event_ms_next_2s=%lld", round,
             static_cast<long long>(callMs), static_cast<long long>(longestEvent(2000)));
     }
@@ -3626,6 +3627,8 @@ void NativeWorkbenchTests::RunAgentHttpDocumentProbe(bool realMap, AgentHttpProb
     QVERIFY2(changed.value("ok").toBool(), qPrintable(QString::fromUtf8(QJsonDocument(changed).toJson())));
     QVERIFY(changed.value("revision") != state.value("revision"));
     QVERIFY(!changed.value("saved").toBool());
+    // 物编写命令只在命令内固定源地图；返回后交互期间不持有固定租约。
+    if (project->archiveSession_) QVERIFY(!project->archiveSession_->HasSourceCaptureLease());
     QCOMPARE(project->objectDocuments_[0].get(), document);
     QCOMPARE(project->objectUndoStacks_[0], undo);
     QCOMPARE(undo->count(), undoCount + 1);

@@ -1,6 +1,7 @@
 #include "EditorProject.h"
 #include "ProjectObjectCatalog.h"
 
+#include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
@@ -98,6 +99,7 @@ EditorProject::CaptureTriggerMapObjectReferencesUncached() const {
     }
 
     std::vector<Diagnostic> diagnostics;
+    RunLog::SlowScope slowTables("预放引用：合计（生成已修改的单位/物品表、读取来源与建立引用）");
     for (const auto type : kinds) {
         const auto index = static_cast<std::size_t>(type);
         if (!objectDirty_[index]) continue;
@@ -117,9 +119,13 @@ EditorProject::CaptureTriggerMapObjectReferencesUncached() const {
         if (!encoded.Succeeded() || !encoded.value) return {{}, std::move(diagnostics)};
         replacements.push_back({std::string(ObjectData::NativeFileName(type)), std::move(*encoded.value)});
     }
-    auto frozen = CaptureProjectObjectCatalogSources(*this, classificationNames);
+    auto frozen = [&] {
+        RunLog::SlowScope slowSources("预放引用：读取分类表来源");
+        return CaptureProjectObjectCatalogSources(*this, classificationNames);
+    }();
     if (!frozen.Succeeded() || !frozen.value) return {{}, frozen.diagnostics};
     const auto classification = frozen.value->Sources();
+    RunLog::SlowScope slowCapture("预放引用：读取预放成员并建立引用");
     auto captured = Services::CaptureArchiveMapObjectReferences(*archiveSession_, war3GameRoot_, replacements, removals, &classification);
     captured.diagnostics.insert(captured.diagnostics.begin(), diagnostics.begin(), diagnostics.end());
     return captured;
