@@ -815,6 +815,7 @@ private slots:
     void PlaybackSnapshotKeepsServiceAndRetainedPictureDistinct();
     void TerrainLoadSnapshotPreservesFailureAndClearsOnRefresh_data();
     void TerrainLoadSnapshotPreservesFailureAndClearsOnRefresh();
+    void ObjectEditsKeepLoadedTerrain();
     void TerrainModelReloadKeepsCommittedEdits_data();
     void TerrainModelReloadKeepsCommittedEdits();
     void TerrainOnlySceneRequiresKnownEmptyPlacements_data();
@@ -2070,6 +2071,47 @@ void WorldModuleTests::TerrainLoadSnapshotPreservesFailureAndClearsOnRefresh() {
     QCOMPARE(prepared["vertex_count"].toString(), QStringLiteral("6"));
     QVERIFY(!prepared["completion_proven"].toBool());
     QCOMPARE(project.mapDataUndoStack_->count(), 0);
+}
+
+void WorldModuleTests::ObjectEditsKeepLoadedTerrain() {
+    // 物编修改只影响模型、建筑贴花与辅助显示；地形不依赖物编，不能因此整页重读。
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    QVERIFY(Write(directory.filePath("war3map.w3e"), TerrainBytes()));
+    QtProject::EditorProject project; project.projectRoot_ = directory.path().toStdWString();
+    auto snapshot = DirectoryWorkspace::Open(project.projectRoot_); QVERIFY(snapshot.Succeeded());
+    project.directorySnapshot_ = std::make_unique<DirectoryWorkspace>(std::move(*snapshot.value));
+    BackendState state; activeBackend = &state;
+    WorldModule module(project, &backend);
+    auto* page = module.Widget(); state.viewport = module.Viewport(); page->resize(800, 600);
+    const auto loadSnapshot = [&] { return module.PlaybackDiagnosticSnapshot()["terrain_load"].toObject(); };
+    page->show();
+    QTRY_VERIFY(loadSnapshot()["has_terrain"].toBool() && !loadSnapshot()["worker_running"].toBool());
+    const auto generation = loadSnapshot()["generation"].toString();
+    const auto stage = loadSnapshot()["stage"].toString();
+
+    // 一次修改的多个通知合并；可见时只重整模型。
+    emit project.ObjectDocumentsReplaced();
+    emit project.ObjectDocumentsReplaced();
+    QTest::qWait(400);
+    QCOMPARE(loadSnapshot()["generation"].toString(), generation);
+    QCOMPARE(loadSnapshot()["stage"].toString(), stage);
+    QVERIFY(loadSnapshot()["has_terrain"].toBool());
+
+    // 隐藏时不在后台重读；重新显示后补一次模型重整，地形仍是同一代。
+    page->hide();
+    emit project.ObjectDocumentsReplaced();
+    QTest::qWait(400);
+    QCOMPARE(loadSnapshot()["generation"].toString(), generation);
+    QVERIFY(loadSnapshot()["stage"].toString() != QStringLiteral("deferred-hidden"));
+    page->show();
+    QTest::qWait(200);
+    QCOMPARE(loadSnapshot()["generation"].toString(), generation);
+    QVERIFY(loadSnapshot()["has_terrain"].toBool());
+    QVERIFY(!module.TerrainLoadFailed());
+
+    // 换图仍整页重读。
+    project.MapDocumentChanged();
+    QTRY_VERIFY(loadSnapshot()["generation"].toString().toULongLong() > generation.toULongLong());
 }
 
 void WorldModuleTests::TerrainOnlySceneRequiresKnownEmptyPlacements_data() {
