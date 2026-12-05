@@ -91,6 +91,15 @@ public:
     // 一次撤销写入多个等级；任一等级只读、缺失或值不符合字段类型与范围时整批不写，返回原因（成功为空）。
     QString SetLevelValues(int row, const std::vector<std::pair<std::uint32_t, QString>>& values, const QString& label);
 
+    // 字段值复制粘贴：复制当前值（字符串表引用取正文）和字段值类型；粘贴走与手动修改相同的类型、范围与撤销路径。
+    struct FieldClipboard {
+        QString text;
+        QString valueType;  // 空表示外部纯文本，只按目标字段校验
+    };
+    [[nodiscard]] std::optional<FieldClipboard> CopyValueAt(int row) const;
+    // 成功返回空；只读、类型不同或值不合法时返回原因，不写入。
+    QString PasteValueAt(int row, const FieldClipboard& value);
+
     // 获取指定模型行对应的修改记录（过滤模式下自动映射）。
     [[nodiscard]] const War3Map::ObjectData::ObjectModification* ModificationAt(
         int row) const;
@@ -124,6 +133,10 @@ private:
     [[nodiscard]] std::vector<std::size_t> LevelFamily(const FieldRow& field) const;
     // 编辑文本按字段元数据转换并检查最小/最大值；setData 与多等级写入共用。
     [[nodiscard]] std::optional<War3Map::ObjectData::Value> ConvertedValue(const FieldRow& field, const QVariant& input) const;
+    // setData 与粘贴共用的写入；调用前已过写入门。
+    bool WriteValue(int row, const QVariant& input);
+    // 复制粘贴比较用的值类型：元数据类型（unreal 与 real 视为同类），无元数据时按值的存储类型。
+    [[nodiscard]] static QString ValueTypeOf(const FieldRow& field);
 
     War3Map::ObjectData::LniObjectDocument* document_ = nullptr;
     std::optional<War3Map::ObjectData::ObjectKey> object_;

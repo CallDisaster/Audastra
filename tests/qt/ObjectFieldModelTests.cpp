@@ -139,6 +139,7 @@ private slots:
     void InvalidInheritedValuesStayReadOnly();
     void NearParentValueShadowsFarParentAmbiguity();
     void LevelAutofillWritesAllLevelsAsOneUndo();
+    void FieldValuesCopyAndPasteBetweenSameTypes();
     void PairedFieldsStayAdjacentRegardlessOfEditOrder();
     void LevelCountHidesAndCarriesLevels();
 };
@@ -927,6 +928,55 @@ void ObjectFieldModelTests::PairedFieldsStayAdjacentRegardlessOfEditOrder() {
     QCOMPARE(model.index(FindRow(model, "abpy"), 3).data().toString(), QStringLiteral("2"));
     const auto text = Serialize(*document);
     QVERIFY(text.find("abpy") < text.find("alev") && text.find("alev") < text.find("abpx"));
+    undo.clear();
+}
+
+// 作者反馈：想把名字复制到描述。同类型字段之间直接粘贴，一次撤销；类型不同或值不合法时不写并说明原因。
+void ObjectFieldModelTests::FieldValuesCopyAndPasteBetweenSameTypes() {
+    Fixture fixture;
+    QVERIFY(fixture.valid);
+    auto document = Parse(ObjectType::Unit, "[u000]\n_parent=\"hfoo\"\nunam=\"自定义步兵\"\n");
+    QVERIFY(document);
+    const ObjectKey object{ObjectType::Unit, "u000"};
+    ObjectFieldModel model;
+    QUndoStack undo;
+    model.SetUndoStack(&undo);
+    model.SetContext(&fixture.catalog, &fixture.schema);
+    model.SetDocument(document.get(), &object);
+    const auto original = Serialize(*document);
+
+    const auto name = model.CopyValueAt(FindRow(model, "unam"));
+    QVERIFY(name && name->text == QStringLiteral("自定义步兵") && name->valueType == QStringLiteral("string"));
+    QVERIFY(model.PasteValueAt(FindRow(model, "utub"), *name).isEmpty());
+    QCOMPARE(model.index(FindRow(model, "utub"), 3).data(Qt::EditRole).toString(), QStringLiteral("自定义步兵"));
+    QCOMPARE(undo.count(), 1);
+
+    const auto health = model.CopyValueAt(FindRow(model, "uhpm"));
+    QVERIFY(health && health->valueType == QStringLiteral("int"));
+    QVERIFY(model.PasteValueAt(FindRow(model, "unam"), *health).contains(QStringLiteral("类型不同")));
+    QVERIFY(!model.PasteValueAt(FindRow(model, "umvs"), *health).isEmpty());
+    QCOMPARE(undo.count(), 1);
+
+    // 外部纯文本没有类型，只按目标字段校验类型与范围。
+    QVERIFY(model.PasteValueAt(FindRow(model, "uhpm"), {QStringLiteral("250"), {}}).isEmpty());
+    QCOMPARE(model.index(FindRow(model, "uhpm"), 3).data(Qt::EditRole).toString(), QStringLiteral("250"));
+    QVERIFY(!model.PasteValueAt(FindRow(model, "uhpm"), {QStringLiteral("abc"), {}}).isEmpty());
+    QVERIFY(!model.PasteValueAt(FindRow(model, "uhpm"), {QStringLiteral("200000"), {}}).isEmpty());
+    QCOMPARE(undo.count(), 2);
+    undo.undo();
+    undo.undo();
+    QCOMPARE(Serialize(*document), original);
+    undo.clear();
+
+    // 技能 real 与 unreal 都是小数，可以互相粘贴。
+    auto ability = Parse(ObjectType::Ability, "[A000]\n_parent=\"AHbz\"\n");
+    QVERIFY(ability);
+    const ObjectKey abilityKey{ObjectType::Ability, "A000"};
+    model.SetDocument(ability.get(), &abilityKey);
+    const auto cooldown = model.CopyValueAt(FindRow(model, "acdn", 1));
+    QVERIFY(cooldown && cooldown->valueType == QStringLiteral("real"));
+    QVERIFY(model.PasteValueAt(FindRow(model, "Hbz1", 1), *cooldown).isEmpty());
+    QCOMPARE(model.index(FindRow(model, "Hbz1", 1), 3).data(Qt::EditRole).toString(), QStringLiteral("8"));
     undo.clear();
 }
 

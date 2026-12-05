@@ -471,9 +471,54 @@ QString ObjectFieldModel::SetLevelValues(int row, const std::vector<std::pair<st
 }
 
 bool ObjectFieldModel::setData(const QModelIndex& index, const QVariant& input, int role) {
-    if (role == Qt::EditRole && writeGate_ && !writeGate_()) return false;
-    const auto* field = RowAt(index.row());
-    if (role != Qt::EditRole || index.column() != 3 || !field || !field->editable || !document_ || !object_) return false;
+    if (role != Qt::EditRole || index.column() != 3) return false;
+    if (writeGate_ && !writeGate_()) return false;
+    return WriteValue(index.row(), input);
+}
+
+QString ObjectFieldModel::ValueTypeOf(const FieldRow& field) {
+    if (field.definition && !field.definition->valueType.empty()) {
+        const QString type = ToQString(field.definition->valueType).toLower();
+        return type == QStringLiteral("unreal") ? QStringLiteral("real") : type;
+    }
+    if (std::holds_alternative<std::int32_t>(field.effective.value)) return QStringLiteral("int");
+    if (std::holds_alternative<float>(field.effective.value)) return QStringLiteral("real");
+    if (std::holds_alternative<bool>(field.effective.value)) return QStringLiteral("bool");
+    if (std::holds_alternative<std::string>(field.effective.value)) return QStringLiteral("string");
+    return QStringLiteral("value-%1").arg(field.effective.value.index());
+}
+
+std::optional<ObjectFieldModel::FieldClipboard> ObjectFieldModel::CopyValueAt(int row) const {
+    const auto* field = RowAt(row);
+    if (!field) return std::nullopt;
+    const auto referenced = ReferencedTextAt(row);
+    return FieldClipboard{ToQString(referenced ? *referenced : ValueToDisplayString(field->effective.value)), ValueTypeOf(*field)};
+}
+
+QString ObjectFieldModel::PasteValueAt(int row, const FieldClipboard& value) {
+    const auto* field = RowAt(row);
+    if (!field || !document_ || !object_) return tr("没有选中字段。");
+    if (!field->editable) return field->reason.isEmpty() ? tr("该字段只读。") : field->reason;
+    const QString target = ValueTypeOf(*field);
+    if (!value.valueType.isEmpty() && value.valueType != target) {
+        const auto name = [](const QString& type) {
+            if (type == QStringLiteral("string")) return tr("文本");
+            if (type == QStringLiteral("int")) return tr("整数");
+            if (type == QStringLiteral("real")) return tr("小数");
+            if (type == QStringLiteral("bool")) return tr("是/否");
+            return type;
+        };
+        return tr("类型不同（%1 → %2），未粘贴。").arg(name(value.valueType), name(target));
+    }
+    if (writeGate_ && !writeGate_()) return tr("物编目录校验未通过，未写入；原因见问题列表。");
+    if (!WriteValue(row, value.text)) return tr("值不符合该字段的类型或取值范围，未粘贴。");
+    return {};
+}
+
+bool ObjectFieldModel::WriteValue(int row, const QVariant& input) {
+    const auto* field = RowAt(row);
+    if (!field || !field->editable || !document_ || !object_) return false;
+    const QModelIndex index = this->index(row, 3);
     // 编辑框里是引用的正文；原样提交表示没有修改，保留 TRIGSTR 引用。
     if (const auto referenced = ReferencedTextAt(index.row());
         referenced && input.metaType().id() == QMetaType::QString && input.toString().toStdString() == *referenced) return true;

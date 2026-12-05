@@ -110,6 +110,9 @@ private:
     void RebuildObjectFieldCategories();
     void UpdateObjectFieldControls();
     void ShowObjectFieldContextMenu(const QPoint& pos);
+    // 字段值复制粘贴（Ctrl+C / Ctrl+V 与右键菜单）：同类型字段之间直接粘贴，外部纯文本按目标字段校验。
+    void CopyObjectFieldValue();
+    void PasteObjectFieldValue();
     // WarVK 远景装饰物勾选（ObjectWarVKFar.cpp）：只在装饰物分类显示，状态来自地图设置 → WarVK。
     [[nodiscard]] QWidget* BuildFarDoodadToggle();
     void UpdateFarDoodadToggle();

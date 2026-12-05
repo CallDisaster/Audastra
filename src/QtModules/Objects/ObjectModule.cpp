@@ -504,6 +504,13 @@ void ObjectModule::BuildPage() {
     objectFieldView_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(objectFieldView_, &QTableView::customContextMenuRequested,
         this, &ObjectModule::ShowObjectFieldContextMenu);
+    // 只在字段表本身有焦点时生效；单元格编辑框里的复制粘贴仍是文本操作。
+    for (const auto& [key, slot] : {std::pair{QKeySequence::Copy, &ObjectModule::CopyObjectFieldValue},
+             std::pair{QKeySequence::Paste, &ObjectModule::PasteObjectFieldValue}}) {
+        auto* shortcut = new QShortcut(QKeySequence(key), objectFieldView_);
+        shortcut->setContext(Qt::WidgetShortcut);
+        connect(shortcut, &QShortcut::activated, this, slot);
+    }
     objectListModel_->SetPresentationResolver([this](const ObjectRecord& record) {
         if (showRawFields_->isChecked()) return std::make_pair(U8(record.key.rawcode), QIcon{});
         for (const auto& entry : objectViewEntries_) {

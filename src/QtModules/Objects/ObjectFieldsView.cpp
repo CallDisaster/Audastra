@@ -23,6 +23,11 @@
 #include "War3MapCore/MapDocument.h"
 
 #include <QCheckBox>
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMimeData>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFrame>
@@ -479,13 +484,57 @@ void ObjectModule::ShowObjectFieldContextMenu(const QPoint& pos) {
     if (!index.isValid()) return;
     objectFieldView_->setCurrentIndex(index);
     QMenu menu(objectFieldView_);
+    auto* copy = menu.addAction(tr("复制值"));
+    copy->setShortcut(QKeySequence::Copy);
+    auto* paste = menu.addAction(tr("粘贴值"));
+    paste->setShortcut(QKeySequence::Paste);
+    paste->setEnabled(objectFieldModel_->flags(index.siblingAtColumn(3)).testFlag(Qt::ItemIsEditable));
+    menu.addSeparator();
     auto* autofill = menu.addAction(tr("自动填充等级…"));
     autofill->setEnabled(objectFieldModel_->LevelAutofillKindAt(index.row()).has_value());
     auto* reset = menu.addAction(tr("重置字段"));
     reset->setEnabled(objectFieldModel_->CanReset(index.row()));
     const auto* chosen = menu.exec(objectFieldView_->viewport()->mapToGlobal(pos));
-    if (chosen == autofill) AutofillObjectFieldLevels(index.row());
+    if (chosen == copy) CopyObjectFieldValue();
+    else if (chosen == paste) PasteObjectFieldValue();
+    else if (chosen == autofill) AutofillObjectFieldLevels(index.row());
     else if (chosen == reset) objectFieldModel_->ResetField(index.row());
+    UpdateObjectFieldControls();
+}
+
+namespace {
+constexpr auto kObjectFieldMime = "application/x-audastra-object-field";
+}
+
+void ObjectModule::CopyObjectFieldValue() {
+    const auto value = objectFieldModel_->CopyValueAt(objectFieldView_->currentIndex().row());
+    if (!value) return;
+    auto* mime = new QMimeData;
+    mime->setText(value->text);
+    mime->setData(QString::fromLatin1(kObjectFieldMime), QJsonDocument(QJsonObject{
+        {QStringLiteral("type"), value->valueType}, {QStringLiteral("text"), value->text}}).toJson(QJsonDocument::Compact));
+    QGuiApplication::clipboard()->setMimeData(mime);
+}
+
+void ObjectModule::PasteObjectFieldValue() {
+    const int row = objectFieldView_->currentIndex().row();
+    const auto* mime = QGuiApplication::clipboard()->mimeData();
+    if (row < 0 || !mime) return;
+    ObjectFieldModel::FieldClipboard value;
+    if (mime->hasFormat(QString::fromLatin1(kObjectFieldMime))) {
+        const auto json = QJsonDocument::fromJson(mime->data(QString::fromLatin1(kObjectFieldMime))).object();
+        value = {json.value(QStringLiteral("text")).toString(), json.value(QStringLiteral("type")).toString()};
+    } else if (mime->hasText()) {
+        value.text = mime->text();
+    } else {
+        return;
+    }
+    const auto* definition = objectFieldModel_->DefinitionAt(row);
+    const QString error = objectFieldModel_->PasteValueAt(row, value);
+    if (!error.isEmpty()) ShowStatus(error, 5000);
+    // 写入后字段表重建；同一字段仍在原行时保持选中，便于继续粘贴。
+    if (row < objectFieldModel_->rowCount() && objectFieldModel_->DefinitionAt(row) == definition)
+        objectFieldView_->setCurrentIndex(objectFieldModel_->index(row, 3));
     UpdateObjectFieldControls();
 }
 
