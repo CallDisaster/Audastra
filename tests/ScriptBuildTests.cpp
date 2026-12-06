@@ -1133,6 +1133,27 @@ void TestFrameworkPlugins(const std::filesystem::path& root) {
     const auto comment = CompileMapScript("// XG_Macro_Set\nfunction main takes nothing returns nothing\nendfunction\n",
         options, templates);
     Require(comment.Succeeded(), "a plugin name inside a comment does not trigger the plugin");
+    // 带 XueYue.h 的框架每次保存先建立 XG 表；模板直接读写 XG.damplus，不需要 $def。
+    WriteText(tool / "plugin" / "wave" / "include" / "XueYue.h", "// original fixture\n");
+    const auto xgLayout = ResolveScriptToolchainLayout({tool, 24, 127});
+    Require(xgLayout.Succeeded(), "layout with the framework header resolves");
+    auto xg = MakeLegacyFrameworkProfile(*xgLayout.value, *catalog.value, ui, map);
+    Require(xg.Succeeded() && xg.value->templatePreludes == std::vector<std::string>{std::string(kXgTableTemplateLibrary)}
+        && ValidateScriptToolchainProfile(*xg.value).Succeeded(), "the framework header declares the XG table prelude");
+    auto repeated = *xg.value; repeated.templatePreludes.push_back(std::string(kXgTableTemplateLibrary));
+    Require(!ValidateScriptToolchainProfile(repeated).Succeeded(), "a prelude cannot be declared twice");
+    auto unknownPrelude = *xg.value; unknownPrelude.templatePreludes = {"unimplemented-library"};
+    Require(!ValidateScriptToolchainProfile(unknownPrelude).Succeeded(), "a prelude must be an implemented template library");
+    const auto xgCaptured = CaptureScriptFrameworkInputs(*xg.value, *xgLayout.value, *catalog.value);
+    Require(xgCaptured.Succeeded(), "XG profile freezes");
+    options.layout = std::make_shared<const ScriptToolchainLayout>(*xgLayout.value);
+    options.frameworkInputs = std::make_shared<const ScriptFrameworkInputs>(*xgCaptured.value);
+    options.workDir = root / "plugin-xg-table";
+    const auto xgTable = CompileMapScript("globals\ninteger udg_value = 0\nendglobals\n"
+        "function main takes nothing returns nothing\n<? XG.damplus['mk'] = '7' ?>set udg_value = <?= XG.damplus['mk'] ?>\nendfunction\n",
+        options, templates);
+    Require(xgTable.Succeeded() && xgTable.script.find("set udg_value = 7") != std::string::npos,
+        "templates read and write XG.damplus without defining the table themselves");
 }
 
 void TestRemovalPreprocessing(const std::filesystem::path& root) {

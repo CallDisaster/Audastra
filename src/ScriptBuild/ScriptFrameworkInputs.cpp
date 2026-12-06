@@ -299,6 +299,8 @@ static void AddFrameworkPlugins(ScriptToolchainProfile& profile, const ScriptToo
     if (header("XGuserdataGC.h") && exists(compile / "userdataGC.lua"))
         profile.featureExtensions.push_back({"XGuserdataGC", "XGuserdataGC.h", std::string(kUserdataGcTemplateLibrary)});
     if (header("WenHaoJapi_xjass.h")) profile.featureExtensions.push_back({"WenHao__Japi", "WenHaoJapi_xjass.h", {}});
+    // 带 XueYue.h 的框架每次保存都在模板执行前建立 XG 表，其头文件宏与伤害系统库的模板读写 XG.damplus。
+    if (header("XueYue.h")) profile.templatePreludes.push_back(std::string(kXgTableTemplateLibrary));
     // 按正文标识符触发、尚未实现的插件：出现即拒绝。
     if (exists(compile / "XGMacro.lua")) profile.unsupportedPlugins.push_back({"XGMacro", {"XG_Macro_Set", "XG_Macro_Get"}});
     if (exists(compile / "XGStrFormat.lua"))

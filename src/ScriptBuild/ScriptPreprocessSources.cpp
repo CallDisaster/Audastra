@@ -894,6 +894,19 @@ Status VerifyScriptPreprocessSources(const ScriptPreprocessSources& sources,
     return {std::move(captured.diagnostics)};
 }
 
+std::vector<std::string> FrameworkTemplateLibraries(const ScriptPreprocessSources& sources) {
+    std::vector<std::string> libraries;
+    const auto add = [&](const std::string& library) {
+        if (!library.empty() && std::find(libraries.begin(), libraries.end(), library) == libraries.end()) libraries.push_back(library);
+    };
+    for (const auto& library : sources.entryPlan.profileTemplatePreludes) add(library);
+    for (const auto& extension : sources.entryPlan.profileFeatureExtensions) {
+        if (std::find(sources.frameworkFeatureFlags.begin(), sources.frameworkFeatureFlags.end(), extension.feature)
+            != sources.frameworkFeatureFlags.end()) add(extension.templateLibrary);
+    }
+    return libraries;
+}
+
 Jass::PreprocessResult ReplayScriptPreprocessSources(const ScriptPreprocessSources& sources) {
     const auto failed = [](std::string code, std::string message) {
         Jass::PreprocessResult result;

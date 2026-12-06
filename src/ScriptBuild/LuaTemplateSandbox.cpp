@@ -403,11 +403,20 @@ function TriggerAddAction_lua(trig, action)
 end
 )lua";
 
+// 原创实现：框架在模板执行前建立的 XG 全局表；伤害系统库在 XG.damplus 下读写可选公式。
+constexpr std::string_view kXgTableLibrary = R"lua(
+XG = { damplus = {} }
+)lua";
+
 // 把已开启的函数集定义到模板环境（栈顶）；失败时返回原因。
 std::string LoadLibraries(lua_State* lua, const std::vector<std::string>& libraries) {
     for (const auto& id : libraries) {
-        if (id != kUserdataGcTemplateLibrary) return "未知模板函数集：" + id;
-        int status = luaL_loadbufferx(lua, kUserdataGcLibrary.data(), kUserdataGcLibrary.size(), "=userdata-gc", "t");
+        std::string_view code;
+        const char* name = nullptr;
+        if (id == kUserdataGcTemplateLibrary) { code = kUserdataGcLibrary; name = "=userdata-gc"; }
+        else if (id == kXgTableTemplateLibrary) { code = kXgTableLibrary; name = "=xg-table"; }
+        else return "未知模板函数集：" + id;
+        int status = luaL_loadbufferx(lua, code.data(), code.size(), name, "t");
         if (status == LUA_OK) {
             lua_pushvalue(lua, -2); // 函数集写进模板环境
             lua_setupvalue(lua, -2, 1);

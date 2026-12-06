@@ -208,6 +208,11 @@ Result<std::string> ValidateScriptToolchainProfile(const ScriptToolchainProfile&
             !std::all_of(plugin.identifiers.begin(), plugin.identifiers.end(), identifier))
             return Fail("SCRIPT_PROFILE_PLUGIN_INVALID", "未支持插件声明需要插件名和有界的触发标识符。");
     }
+    for (std::size_t index = 0; index < profile.templatePreludes.size(); ++index) {
+        if (profile.templatePreludes[index] != kXgTableTemplateLibrary || std::find(profile.templatePreludes.begin(),
+                profile.templatePreludes.begin() + index, profile.templatePreludes[index]) != profile.templatePreludes.begin() + index)
+            return Fail("SCRIPT_PROFILE_PLUGIN_INVALID", "框架预置模板函数集必须是已实现且不重复的函数集。");
+    }
     for (std::size_t index = 0; index < profile.directives.size(); ++index) {
         const auto directive = profile.directives[index];
         if (!IsDirective(directive) || std::find(profile.directives.begin(), profile.directives.begin() + index, directive) != profile.directives.begin() + index) {
@@ -289,6 +294,10 @@ Result<std::string> ValidateScriptToolchainProfile(const ScriptToolchainProfile&
                 valid = valid && identity.Add(plugin.name) && identity.Number(plugin.identifiers.size());
                 for (const auto& name : plugin.identifiers) valid = valid && identity.Add(name);
             }
+        }
+        if (!profile.templatePreludes.empty()) {
+            valid = valid && identity.Add("War3Map.FrameworkTemplatePreludes.v1") && identity.Number(profile.templatePreludes.size());
+            for (const auto& library : profile.templatePreludes) valid = valid && identity.Add(library);
         }
         if (!profile.moduleLoaders.empty()) {
             valid = valid && identity.Add("War3Map.ModuleLoaders.v1") && identity.Number(profile.moduleLoaders.size());

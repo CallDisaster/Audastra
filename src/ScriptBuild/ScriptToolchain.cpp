@@ -795,14 +795,8 @@ PipelineResult CompileMapScript(std::string_view generated, const ToolchainOptio
     if (wholeChunk) {
         // 内置求值覆盖不了的模板：与 YDWE 保存相同，整份在 Lua 沙盒执行一次；不混用内置求值结果。
         std::vector<std::string> libraries;
-        if (options.frameworkInputs && result.frameworkPreprocessSources) {
-            const auto& sources = *result.frameworkPreprocessSources;
-            for (const auto& extension : sources.entryPlan.profileFeatureExtensions) {
-                if (!extension.templateLibrary.empty() && std::find(sources.frameworkFeatureFlags.begin(),
-                        sources.frameworkFeatureFlags.end(), extension.feature) != sources.frameworkFeatureFlags.end())
-                    libraries.push_back(extension.templateLibrary);
-            }
-        }
+        if (options.frameworkInputs && result.frameworkPreprocessSources)
+            libraries = FrameworkTemplateLibraries(*result.frameworkPreprocessSources);
         auto whole = templates.wholeChunk(preprocessed, libraries);
         templateStage.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - templateStarted);
         for (auto& diagnostic : whole.diagnostics) result.diagnostics.push_back(std::move(diagnostic));

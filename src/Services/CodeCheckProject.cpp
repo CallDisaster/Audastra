@@ -534,10 +534,7 @@ CodeCheckResult CheckGeneratedMap(CodeCheckProjectCache::Impl& owned, const std:
         if (!captured.Succeeded() || !captured.value) return fallback(Reason(captured.diagnostics, "本次草稿的框架预处理来源无法冻结。"));
         auto valid = Script::ValidateFrameworkIncludes(*owned.framework, *captured.value);
         if (!valid.Succeeded()) return fallback(Reason(valid.diagnostics, "框架包含编码尚不能绑定。"));
-        const auto& flags = captured.value->frameworkFeatureFlags;
-        for (const auto& extension : captured.value->entryPlan.profileFeatureExtensions)
-            if (!extension.templateLibrary.empty() && std::find(flags.begin(), flags.end(), extension.feature) != flags.end())
-                templateLibraries.push_back(extension.templateLibrary);
+        templateLibraries = Script::FrameworkTemplateLibraries(*captured.value);
         preprocessed = Script::ReplayScriptPreprocessSources(*captured.value);
         if (preprocessed.text != captured.value->preprocessed.text) return fallback("owned预处理回放与同次草稿捕获不一致。");
         for (const auto& source : captured.value->includes)

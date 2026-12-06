@@ -54,6 +54,8 @@ struct ScriptProfileUnsupportedPlugin {
     [[nodiscard]] bool operator==(const ScriptProfileUnsupportedPlugin&) const = default;
 };
 inline constexpr std::string_view kUserdataGcTemplateLibrary = "xueyue-userdata-gc-v1";
+// 框架保存时在模板执行前无条件建立的 XG 全局表（框架头文件与系统库的模板读写 XG.damplus）。
+inline constexpr std::string_view kXgTableTemplateLibrary = "xueyue-xg-table-v1";
 
 enum class ScriptModuleLoaderAvailability { AfterMain };
 struct ScriptProfileModuleLoader {
@@ -102,6 +104,8 @@ struct ScriptToolchainProfile {
     std::vector<ScriptProfileDirective> directives;
     std::vector<ScriptProfileFeatureExtension> featureExtensions;
     std::vector<ScriptProfileUnsupportedPlugin> unsupportedPlugins;
+    // 框架每次保存都先执行的原创模板函数集 ID（不受 $def 开关控制），在特性函数集之前加载。
+    std::vector<std::string> templatePreludes;
     std::vector<ScriptProfileModuleLoader> moduleLoaders;
     [[nodiscard]] bool operator==(const ScriptToolchainProfile&) const = default;
 };

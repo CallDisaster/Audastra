@@ -96,5 +96,7 @@ struct ScriptPreprocessSources {
     const ScriptUserSourceRequest& currentSources, const ScriptPreprocessSourceRequest& currentRequest);
 // 只消费 owned 字节，不查磁盘；遇到未绑定的候选路径明确失败。
 [[nodiscard]] Jass::PreprocessResult ReplayScriptPreprocessSources(const ScriptPreprocessSources& sources);
+// 本次模板执行要加载的原创函数集：档案的框架预置在前，再按档案顺序加上 $def 已开启特性的函数集；不重复。
+[[nodiscard]] std::vector<std::string> FrameworkTemplateLibraries(const ScriptPreprocessSources& sources);
 
 } // namespace War3Map::Script

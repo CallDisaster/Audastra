@@ -39,6 +39,7 @@ struct ScriptUserSourcePlan {
     std::vector<ScriptProfileDirective> profileDirectives;
     std::vector<ScriptProfileFeatureExtension> profileFeatureExtensions;
     std::vector<ScriptProfileUnsupportedPlugin> profileUnsupportedPlugins;
+    std::vector<std::string> profileTemplatePreludes;
     ScriptProfileEncoding profileMainEncoding = ScriptProfileEncoding::Utf8;
     std::vector<ScriptProfileSourceRoot> profileEncodingRoots;
     std::vector<ScriptProfileSourceEncoding> profileSourceEncodings;

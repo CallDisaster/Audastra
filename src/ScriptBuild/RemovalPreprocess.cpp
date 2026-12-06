@@ -138,10 +138,8 @@ static Result<Trigger::RemovalPreprocessCoverage> CaptureCoverage(
     for (const auto& file : sources.includes) result.inputBytes += file.binding.bytes;
     result.includedFileCount = included.size();
     std::vector<std::string> libraries = templates ? templates->libraries : std::vector<std::string>{};
-    if (framework) for (const auto& extension : sources.entryPlan.profileFeatureExtensions) {
-        if (!extension.templateLibrary.empty() && std::find(sources.frameworkFeatureFlags.begin(), sources.frameworkFeatureFlags.end(), extension.feature) != sources.frameworkFeatureFlags.end()
-            && std::find(libraries.begin(), libraries.end(), extension.templateLibrary) == libraries.end()) libraries.push_back(extension.templateLibrary);
-    }
+    if (framework) for (const auto& library : FrameworkTemplateLibraries(sources))
+        if (std::find(libraries.begin(), libraries.end(), library) == libraries.end()) libraries.push_back(library);
     identity += "template-host-v1\n" + (templates ? templates->identitySha256 : "builtin-context") + "\n";
     for (const auto& library : libraries) identity += "library:" + library + "\n";
     const auto hash = Sha256Text(identity); if (!hash.Succeeded()) return {{}, hash.diagnostics};

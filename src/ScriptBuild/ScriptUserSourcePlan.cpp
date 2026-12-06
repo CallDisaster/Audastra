@@ -124,7 +124,7 @@ bool Equal(const ScriptUserSourcePlan& a, const ScriptUserSourcePlan& b) {
         a.profileTargetVersionMacro != b.profileTargetVersionMacro ||
         a.profileDirectiveDialectVersion != b.profileDirectiveDialectVersion || a.profileDirectives != b.profileDirectives ||
         a.profileFeatureExtensions != b.profileFeatureExtensions || a.profileUnsupportedPlugins != b.profileUnsupportedPlugins ||
-        a.profileMainEncoding != b.profileMainEncoding || a.profileEncodingRoots != b.profileEncodingRoots ||
+        a.profileTemplatePreludes != b.profileTemplatePreludes || a.profileMainEncoding != b.profileMainEncoding || a.profileEncodingRoots != b.profileEncodingRoots ||
         a.profileSourceEncodings != b.profileSourceEncodings ||
         a.profileOrdinaryIncludeAccess != b.profileOrdinaryIncludeAccess ||
         a.orderedSystemIncludes != b.orderedSystemIncludes || a.orderedForceIncludes != b.orderedForceIncludes) return false;
@@ -180,6 +180,7 @@ Result<ScriptUserSourcePlan> CaptureScriptUserSourcePlan(const ScriptUserSourceR
             plan.profileDirectives = profile.directives;
             plan.profileFeatureExtensions = profile.featureExtensions;
             plan.profileUnsupportedPlugins = profile.unsupportedPlugins;
+            plan.profileTemplatePreludes = profile.templatePreludes;
             plan.profileMainEncoding = profile.mainEncoding;
             plan.profileEncodingRoots = profile.sourceRoots;
             plan.profileSourceEncodings = profile.sourceEncodings;
