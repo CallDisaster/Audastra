@@ -91,6 +91,7 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     War3Map::Services::MapRuntimeSavePurpose runtimePurpose, MinimapRiskSave minimapRisk) {
     War3Map::QtCommon::DiagnosticTimingScope totalTiming("save-total");
     War3Map::QtCommon::DiagnosticTimingScope prepareTiming("save-prepare");
+    saveCancelledByUser_ = false;
     // 运行日志：保存从开始到结果的全过程；失败原因同时进诊断，诊断也会记入日志。
     War3Map::RunLog::Scope runLog(testSnapshot ? "测试" : "保存", std::string(testSnapshot ? "生成测试副本 "
         : inPlace ? "保存 " : "另存为 ") + War3Map::IO::PathUtf8(inPlace ? project_->sourceArchivePath_ : target)
@@ -245,7 +246,11 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
                 tr("文件夹中已没有下列Lua文件，保存地图时将删除：\n%1").arg(files.join('\n')),
                 QMessageBox::Yes | QMessageBox::Cancel, this);
             question.setDefaultButton(QMessageBox::Cancel);
-            if (question.exec() != QMessageBox::Yes) return false;
+            if (question.exec() != QMessageBox::Yes) {
+                saveCancelledByUser_ = true;
+                runLog.Failed("作者取消：未确认删除地图 Lua");
+                return false;
+            }
             approval = luaDeletions.value->second;
         }
         job->luaFolderDeletionApproval = std::move(approval);

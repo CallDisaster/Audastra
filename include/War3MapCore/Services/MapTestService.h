@@ -127,6 +127,13 @@ struct MapTestSlkRequest {
     std::string expectedInputSha256;
 };
 
+// 测试独占目录与本次用到的安装目录的规范路径。独占目录不得经重解析点写出，也不得落在游戏、
+// 独立运行时、所用 YDWE 安装/数据或外部依赖目录内。准备测试与宿主选择测试目录共用这一条规则。
+struct MapTestLocations {
+    std::filesystem::path workspace, gameRoot, runtimeRoot, runtimeYdweRoot;
+};
+[[nodiscard]] Result<MapTestLocations> ResolveMapTestLocations(const MapTestRequest& request);
+
 // 可信内部适配器：必须核验有效物编语义，输出只写给定独占目录，禁止降级到未优化副本。
 using MapTestSlkConverter = std::function<Status(const MapTestSlkRequest&)>;
 using MapTestProgress = std::function<void(std::string_view)>;

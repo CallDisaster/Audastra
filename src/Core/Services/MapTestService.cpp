@@ -105,6 +105,43 @@ Result<std::vector<std::wstring>> BuildMapTestProviderArguments(
     return Result<Args>::Success(std::move(arguments));
 }
 
+Result<MapTestLocations> ResolveMapTestLocations(const MapTestRequest& request) {
+    std::error_code ec;
+    MapTestLocations locations;
+    locations.workspace = std::filesystem::weakly_canonical(request.workspace, ec);
+    if (ec || !OrdinaryAncestors(request.workspace))
+        return Fail<MapTestLocations>("MAP_TEST_WORKSPACE", "测试目录不得经重解析点或无效父目录写出。");
+    const auto& workspace = locations.workspace;
+    locations.gameRoot = std::filesystem::weakly_canonical(request.gameRoot, ec);
+    if (ec) return Fail<MapTestLocations>("MAP_TEST_PATH", "无法核对游戏目录。");
+    auto& runtime = locations.runtimeRoot;
+    runtime = request.useOwnedLuaRuntime ? std::filesystem::path{} : request.runtimeRoot;
+    if (!runtime.empty()) {
+        runtime = std::filesystem::weakly_canonical(runtime, ec);
+        if (ec) return Fail<MapTestLocations>("MAP_TEST_PATH", "无法核对独立运行时目录。");
+    }
+    const auto& ydwe = locations.runtimeYdweRoot = !request.useOwnedLuaRuntime && runtime.empty()
+        ? request.runtimeYdweRoot : std::filesystem::path{};
+    // 未使用的旧 UI 设置不应阻止普通地图。此处仅保护输出目录；实际加载时再严格核对路径。
+    for (const auto& configured : {MapTestYdweInstallRoot(ydwe), ydwe}) {
+        if (configured.empty() || !configured.is_absolute()) continue;
+        const auto resolved = std::filesystem::weakly_canonical(configured, ec);
+        if (ec) continue;
+        // UI 子目录可能重定向到共享数据，同时保护原设置的安装根与解析后的只读数据根。
+        if (Within(workspace, resolved))
+            return Fail<MapTestLocations>("MAP_TEST_WORKSPACE", "独占测试目录不能位于本机 YDWE 安装或数据目录内。");
+    }
+    if (request.externalDependenciesDirectory.is_absolute()) {
+        const auto resolved = std::filesystem::weakly_canonical(request.externalDependenciesDirectory, ec);
+        if (!ec && Within(workspace, resolved))
+            return Fail<MapTestLocations>("EXTERNAL_DEPENDENCY_DIRECTORY_OVERLAP",
+                "外部依赖目录不能是测试工作目录或其上级；请改选独立的外部依赖目录。");
+    }
+    if (Within(workspace, locations.gameRoot) || (!runtime.empty() && Within(workspace, runtime)))
+        return Fail<MapTestLocations>("MAP_TEST_WORKSPACE", "独占测试目录不能位于游戏或工具安装内。");
+    return Result<MapTestLocations>::Success(std::move(locations));
+}
+
 Result<MapTestArtifact> PrepareMapTest(const MapTestRequest& request,
     const MapTestSlkConverter& converter, const MapTestProgress& progress) {
     if (request.enableLuaHotReload && !request.useOwnedLuaRuntime)
@@ -116,34 +153,12 @@ Result<MapTestArtifact> PrepareMapTest(const MapTestRequest& request,
         return Fail<MapTestArtifact>("MAP_TEST_PATH", "测试输入、独占目录与游戏目录必须是绝对路径。");
     const auto input = std::filesystem::weakly_canonical(request.inputMap, ec);
     if (ec) return Fail<MapTestArtifact>("MAP_TEST_PATH", "无法核对测试输入路径。");
-    const auto workspace = std::filesystem::weakly_canonical(request.workspace, ec);
-    if (ec || !OrdinaryAncestors(request.workspace))
-        return Fail<MapTestArtifact>("MAP_TEST_WORKSPACE", "测试目录不得经重解析点或无效父目录写出。");
-    const auto game = std::filesystem::weakly_canonical(request.gameRoot, ec);
-    if (ec) return Fail<MapTestArtifact>("MAP_TEST_PATH", "无法核对游戏目录。");
-    auto runtime = request.useOwnedLuaRuntime ? std::filesystem::path{} : request.runtimeRoot;
-    if (!runtime.empty()) {
-        runtime = std::filesystem::weakly_canonical(runtime, ec);
-        if (ec) return Fail<MapTestArtifact>("MAP_TEST_PATH", "无法核对独立运行时目录。");
-    }
-    const auto ydwe = !request.useOwnedLuaRuntime && runtime.empty() ? request.runtimeYdweRoot : std::filesystem::path{};
-    // 未使用的旧 UI 设置不应阻止普通地图。此处仅保护输出目录；实际加载时再严格核对路径。
-    for (const auto& configured : {MapTestYdweInstallRoot(ydwe), ydwe}) {
-        if (configured.empty() || !configured.is_absolute()) continue;
-        const auto resolved = std::filesystem::weakly_canonical(configured, ec);
-        if (ec) continue;
-        // UI 子目录可能重定向到共享数据，同时保护原设置的安装根与解析后的只读数据根。
-        if (Within(workspace, resolved))
-            return Fail<MapTestArtifact>("MAP_TEST_WORKSPACE", "独占测试目录不能位于本机 YDWE 安装或数据目录内。");
-    }
-    if (request.externalDependenciesDirectory.is_absolute()) {
-        const auto resolved = std::filesystem::weakly_canonical(request.externalDependenciesDirectory, ec);
-        if (!ec && Within(workspace, resolved))
-            return Fail<MapTestArtifact>("EXTERNAL_DEPENDENCY_DIRECTORY_OVERLAP",
-                "外部依赖目录不能是测试工作目录或其上级；请改选独立的外部依赖目录。");
-    }
-    if (Within(workspace, game) || (!runtime.empty() && Within(workspace, runtime)))
-        return Fail<MapTestArtifact>("MAP_TEST_WORKSPACE", "独占测试目录不能位于游戏或工具安装内。");
+    auto locations = ResolveMapTestLocations(request);
+    if (!locations.Succeeded()) return {std::nullopt, std::move(locations.diagnostics)};
+    const auto& workspace = locations.value->workspace;
+    const auto& game = locations.value->gameRoot;
+    const auto& runtime = locations.value->runtimeRoot;
+    const auto& ydwe = locations.value->runtimeYdweRoot;
     const auto extension = Lower(input.extension().wstring());
     if (extension != L".w3x" && extension != L".w3m")
         return Fail<MapTestArtifact>("MAP_TEST_FORMAT", "测试输入必须是已冻结的w3x或w3m地图归档。");

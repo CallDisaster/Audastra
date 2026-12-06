@@ -453,6 +453,8 @@ private:
     [[nodiscard]] std::string ProjectFingerprint() const;
     StartupMode startupMode_ = StartupMode::Normal;
     bool saveInProcessOnly_ = false;
+    // 最近一次 RunMapSave 是否因作者在确认框里选了取消而没有写出；测试据此安静结束，不报保存失败。
+    bool saveCancelledByUser_ = false;
     War3Map::QtProject::LegacyMapBackupCheck* legacyMapBackupCheck_ = nullptr;
     bool autoRecoveryEnabled_ = true;
     bool writingRecovery_ = false;

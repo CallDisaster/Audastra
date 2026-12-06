@@ -380,6 +380,13 @@ void StaleSourceAndInstallationWorkspaceRejected() {
     Require(!PrepareMapTest(request).Succeeded() && !std::filesystem::exists(request.workspace), "stale source fails before creating workspace");
     request = f.Request("unused"); request.workspace = f.game / "test-copy";
     Require(Code(PrepareMapTest(request), "MAP_TEST_WORKSPACE"), "test workspace cannot mutate configured game installation");
+    // 宿主选目录用同一条规则：编辑器装在游戏目录里时据此改用别处。
+    const auto insideGame = ResolveMapTestLocations(request);
+    Require(!insideGame.Succeeded() && insideGame.diagnostics.back().code == "MAP_TEST_WORKSPACE",
+        "the host location probe refuses a workspace inside the game installation");
+    const auto outside = ResolveMapTestLocations(f.Request("outside-probe"));
+    Require(outside.Succeeded() && !std::filesystem::exists(f.root / "outside-probe"),
+        "the location probe accepts an ordinary workspace without creating it");
     request = f.Request("unused-runtime");
     request.runtimeRoot = f.root / "runtime-installation";
     std::filesystem::create_directory(request.runtimeRoot);

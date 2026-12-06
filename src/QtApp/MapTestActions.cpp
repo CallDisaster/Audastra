@@ -27,6 +27,7 @@
 #include <QProgressDialog>
 #include <QScopedValueRollback>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QThread>
 #include <QTimer>
 #include <QUuid>
@@ -98,7 +99,21 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     const auto runtimeRoot = settings.value(QStringLiteral("mapTest/runtimeRoot")).toString().trimmed();
     const auto runtimeYdweRoot = settings.value(QStringLiteral("ui/dataRoot")).toString().trimmed();
     if (gameRoot.isEmpty()) return fail(tr("地图测试"), tr("请在应用设置中选择 Warcraft III 安装目录。"), false);
-    const QDir testRoot(QDir(QtCommon::InstallationRoot()).filePath(QStringLiteral("test-maps")));
+    // 测试独占目录默认在安装目录的 test-maps。编辑器装在游戏或 YDWE 目录里时，测试服务不许独占目录落在那些
+    // 安装内，改用本用户应用数据目录下的 test-maps；判定与准备测试共用同一条规则。
+    const QDir testRoot = [&] {
+        const QDir installed(QDir(QtCommon::InstallationRoot()).filePath(QStringLiteral("test-maps")));
+        Services::MapTestRequest probe;
+        probe.workspace = std::filesystem::path(installed.absolutePath().toStdWString());
+        probe.gameRoot = std::filesystem::path(gameRoot.toStdWString());
+        probe.runtimeRoot = std::filesystem::path(runtimeRoot.toStdWString());
+        probe.runtimeYdweRoot = std::filesystem::path(runtimeYdweRoot.toStdWString());
+        probe.useOwnedLuaRuntime = ownedLua;
+        const auto located = Services::ResolveMapTestLocations(probe);
+        if (located.Succeeded() || located.diagnostics.empty() || located.diagnostics.back().code != "MAP_TEST_WORKSPACE")
+            return installed;
+        return QDir(QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("test-maps")));
+    }();
     const auto runName = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto runDirectory = testRoot.filePath(runName);
     std::error_code directoryError;
@@ -193,11 +208,18 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         else project_->AddDiagnostics(frozen.diagnostics);
         const auto failed = [&](const QString& summary) {
             cleanupInput(); cleanupUnstarted(true);
-            const auto errors = AppDetail::DiagnosticLines(*project_, firstDiagnostic, tr("错误"));
-            return fail(tr("地图测试未启动"), errors.isEmpty() ? summary : summary + QLatin1Char('\n') + errors.join(QLatin1Char('\n')));
+            // 写原因：先列错误；没有错误时列警告（如地形操作尚未提交）；都没有时只写结论，不留空的冒号。
+            auto reasons = AppDetail::DiagnosticLines(*project_, firstDiagnostic, tr("错误"));
+            if (reasons.isEmpty()) reasons = AppDetail::DiagnosticLines(*project_, firstDiagnostic, tr("警告"));
+            return fail(tr("地图测试未启动"), reasons.isEmpty() ? summary
+                : summary + QStringLiteral("：\n") + reasons.join(QLatin1Char('\n')));
         };
-        if (!saved || !inputLease) return failed(tr("测试副本保存失败："));
-        if (scenario && !scenarioPlan) return failed(tr("测试场景没有编进测试副本："));
+        if (!saved && saveCancelledByUser_) {
+            cleanupInput(); cleanupUnstarted(true);
+            return busy(tr("已取消测试。"));
+        }
+        if (!saved || !inputLease) return failed(tr("测试副本保存失败"));
+        if (scenario && !scenarioPlan) return failed(tr("测试场景没有编进测试副本"));
     }
     // 场景结果由游戏写到游戏目录下；目录须先存在，上一轮的结果文件不留给本轮误读。
     std::filesystem::path scenarioResult;
