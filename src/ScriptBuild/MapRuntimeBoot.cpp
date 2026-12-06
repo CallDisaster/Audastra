@@ -24,9 +24,21 @@ Result<Tokens> Lex(std::string_view script) {
     // 与保存检查共用记号上限：16 MiB 内的实际大图主脚本可超过一百万个记号。
     auto result = LexJassBounded(script, {}, Jass::JassCheckOptions{}.maxTokens);
     if (!result.Succeeded() || !result.value) return result;
-    if (std::any_of(result.value->begin(), result.value->end(), [](const auto& token) { return token.kind == TokenKind::Invalid; }))
-        return Result<Tokens>::Failure("MapRuntime", "RUNTIME_BOOT_INVALID", "主脚本包含无效词法，不能安装运行库启动。");
-    return result;
+    const auto invalid = std::find_if(result.value->begin(), result.value->end(), [](const auto& token) { return token.kind == TokenKind::Invalid; });
+    if (invalid == result.value->end()) return result;
+    // 写明位置和原字节，作者或上报日志能直接找到是哪段内容；非可见 ASCII 按 \xHH 写出。
+    std::string excerpt;
+    for (const char c : invalid->text.substr(0, 24)) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte >= 0x20 && byte < 0x7f && byte != '\\') { excerpt += c; continue; }
+        constexpr char kHex[] = "0123456789ABCDEF";
+        excerpt += "\\x"; excerpt += kHex[byte >> 4]; excerpt += kHex[byte & 15];
+    }
+    if (invalid->text.size() > 24) excerpt += "…";
+    auto failure = Result<Tokens>::Failure("MapRuntime", "RUNTIME_BOOT_INVALID", "主脚本第 " + std::to_string(invalid->line)
+        + " 行有无法识别的内容（" + excerpt + "），不能安装运行库启动。");
+    failure.diagnostics.back().origin = OriginSpan{{}, invalid->offset, invalid->text.size(), {}};
+    return failure;
 }
 bool Digest(std::string_view value) {
     return value.size() == 64 && std::all_of(value.begin(), value.end(), [](char c) {
