@@ -34,6 +34,8 @@ struct CommandDefinition {
     std::string keywords;
     std::function<CommandAvailability()> availability;
     std::function<CommandExecution()> execute;
+    // 登记这个命令的插件 id；编辑器自带为 core。
+    std::string source = "core";
 };
 
 struct CommandMatch {

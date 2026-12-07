@@ -14,12 +14,6 @@ std::string Key(std::string name) {
     for (auto& c : name) { if (c == '/') c = '\\'; else if (c >= 'A' && c <= 'Z') c += 'a' - 'A'; }
     return name;
 }
-void Replace(MapSaveTask& task, std::string name, std::vector<std::byte> bytes) {
-    const auto key = Key(name);
-    std::erase_if(task.replacements, [&](const auto& item) { return Key(item.name) == key; });
-    std::erase_if(task.removals, [&](const auto& item) { return Key(item) == key; });
-    task.replacements.push_back({std::move(name), std::move(bytes)});
-}
 }
 Result<std::string> LuaFolderDeletionIdentity(std::span<const LuaFolderFile> map, const LuaFolderSnapshot& folder) {
     const auto diff = CompareLuaFolder(map, folder);
@@ -43,7 +37,7 @@ Status PrepareLuaFolderSave(MapSaveTask& task) {
         auto current=VerifyLuaFolder(*generated.source);if(!current.Succeeded())return current;
         const auto metadata=EncodeLuaFolderLink(generated.source->root,generated.output);
         if(!metadata.Succeeded())return {metadata.diagnostics};
-        Replace(task,std::string(kLuaFolderMember),*metadata.value);
+        task.ReplaceMember(std::string(kLuaFolderMember),*metadata.value);
         const auto previous=std::move(task.beforePublish);const auto source=generated.source;
         task.beforePublish=[previous,source]{const auto checked=previous();return checked.Succeeded()?VerifyLuaFolder(*source):checked;};
         return Status::Ok();
@@ -94,17 +88,17 @@ Status PrepareLuaFolderSave(MapSaveTask& task) {
         for (const auto& file : task.luaFolderSnapshot->files) {
             const auto added = imports.Upsert(file.path, exists);
             if (!added.Succeeded()) return added;
-            Replace(task, file.path, *file.bytes);
+            task.ReplaceMember(file.path, *file.bytes);
         }
         const auto wire = imports.Serialize();
         if (!wire.Succeeded()) return {wire.diagnostics};
-        Replace(task, "war3map.imp", *wire.value);
+        task.ReplaceMember("war3map.imp", *wire.value);
     }
     // --lua-folder仅覆盖本次内容来源，不暗中改写既有关联；另存仍重定位原关联。
     if (*link.value && !task.target.empty()) {
         const auto metadata = EncodeLuaFolderLink(**link.value, task.target);
         if (!metadata.Succeeded()) return {metadata.diagnostics};
-        Replace(task, std::string(kLuaFolderMember), *metadata.value);
+        task.ReplaceMember(std::string(kLuaFolderMember), *metadata.value);
     }
     const auto previous = std::move(task.beforePublish);
     const auto snapshot = task.luaFolderSnapshot;

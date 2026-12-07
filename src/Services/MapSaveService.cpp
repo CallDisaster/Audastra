@@ -450,7 +450,7 @@ void MapSaveService::Execute(MapSaveTask& task, const Progress& progress, bool p
         if (!runtimePrepared.Succeeded()) return;
         Detail::SaveCaptureScope sourceCapture(task, Detail::SaveCaptureScope::Target::Source);
         Detail::SaveCaptureScope savedCapture(task, Detail::SaveCaptureScope::Target::Saved);
-        if (task.script || task.prepareFinalDerived || task.minimapMarkers || task.terrainShadow) {
+        if (task.script || task.prepareFinalDerived || task.minimapMarkers || task.terrainShadow || !task.participants.empty()) {
             const auto pinned = sourceCapture.Acquire();
             Append(task.diagnostics, pinned.diagnostics);
             if (!pinned.Succeeded()) return;
@@ -467,6 +467,7 @@ void MapSaveService::Execute(MapSaveTask& task, const Progress& progress, bool p
             return verified.Succeeded();
         };
         if (!verifyObjects()) return;
+        if (!RunParticipants(task, SaveHook::Validate, progress)) return;
         {
             Detail::SaveProgressStage timing(progress, "script-build");
             RebuildScript(task, progress);
@@ -491,6 +492,7 @@ void MapSaveService::Execute(MapSaveTask& task, const Progress& progress, bool p
             Append(task.diagnostics, prepared.diagnostics);
             if (!prepared.Succeeded() || HasError(task.diagnostics)) return;
         }
+        if (!RunParticipants(task, SaveHook::ContributeMembers, progress)) return;
         // 模板和派生产物可能替换成员；必须对最终列表再校验，不能只信编译前的类型。
         if (!verifyObjects()) return;
         if (task.generatedLuaTestUnit) {
@@ -508,6 +510,7 @@ void MapSaveService::Execute(MapSaveTask& task, const Progress& progress, bool p
             Append(task.diagnostics, guard.diagnostics);
             if (!guard.Succeeded()) return;
         }
+        if (!RunParticipants(task, SaveHook::Verify, progress)) return;
         const auto verifyDerived = [&]() {
             Detail::SaveProgressStage timing(progress, "derived-verify");
             if (task.minimapMarkers != frozenMarkers || task.terrainShadow != frozenShadow) {
@@ -597,6 +600,7 @@ void MapSaveService::Execute(MapSaveTask& task, const Progress& progress, bool p
             if (!checked.Succeeded()) return;
         }
         task.succeeded = true;
+        RunParticipants(task, SaveHook::AfterSave, progress);
     } catch (const std::exception&) {
         Error(task, "SAVE_INTERNAL_CPP_EXCEPTION", archiveWritten
             ? "地图已写出，但保存后处理发生异常；当前工程基线未切换，请重新打开地图。"
@@ -606,6 +610,93 @@ void MapSaveService::Execute(MapSaveTask& task, const Progress& progress, bool p
             ? "地图已写出，但保存后处理发生非标准 C++ 异常；当前工程基线未切换，请重新打开地图。"
             : "保存过程中发生非标准 C++ 异常；当前工程基线未切换，请核对目标文件状态。");
     }
+}
+
+namespace {
+std::string MemberKey(std::string_view name) {
+    std::string key(name);
+    for (auto& c : key) {
+        if (c == '/') c = '\\';
+        else if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return key;
+}
+
+std::string_view HookName(SaveHook hook) {
+    switch (hook) {
+    case SaveHook::Validate: return "plugin-validate";
+    case SaveHook::ContributeMembers: return "plugin-contribute";
+    case SaveHook::Verify: return "plugin-verify";
+    case SaveHook::AfterSave: return "plugin-after-save";
+    }
+    return "plugin";
+}
+} // namespace
+
+void MapSaveTask::ReplaceMember(std::string name, std::vector<std::byte> bytes) {
+    const auto key = MemberKey(name);
+    std::erase_if(replacements, [&](const MemberReplacement& item) { return MemberKey(item.name) == key; });
+    std::erase_if(removals, [&](const std::string& item) { return MemberKey(item) == key; });
+    replacements.push_back({std::move(name), std::move(bytes)});
+}
+
+void MapSaveTask::RemoveMember(std::string name) {
+    const auto key = MemberKey(name);
+    std::erase_if(replacements, [&](const MemberReplacement& item) { return MemberKey(item.name) == key; });
+    std::erase_if(removals, [&](const std::string& item) { return MemberKey(item) == key; });
+    removals.push_back(std::move(name));
+}
+
+Status SaveParticipantContext::CheckWrite(std::string_view member) const {
+    const auto owner = "插件“" + participant_.pluginId + "”的保存参与者“" + participant_.id + "”";
+    if (participant_.hook != SaveHook::ContributeMembers)
+        return Status::Failure("MapSave", "SAVE_PARTICIPANT_WRITE_STAGE", owner + "只能在写成员的挂点修改地图成员。");
+    const auto key = MemberKey(member);
+    const bool declared = std::any_of(participant_.writes.begin(), participant_.writes.end(),
+        [&](const std::string& item) { return MemberKey(item) == key; });
+    if (!declared)
+        return Status::Failure("MapSave", "SAVE_PARTICIPANT_WRITE_UNDECLARED",
+            owner + "试图修改未声明的成员“" + std::string(member) + "”。");
+    return Status::Ok();
+}
+
+Status SaveParticipantContext::Write(std::string member, std::vector<std::byte> bytes) {
+    auto checked = CheckWrite(member);
+    if (!checked.Succeeded()) return checked;
+    task_.ReplaceMember(std::move(member), std::move(bytes));
+    return Status::Ok();
+}
+
+Status SaveParticipantContext::Remove(std::string member) {
+    auto checked = CheckWrite(member);
+    if (!checked.Succeeded()) return checked;
+    task_.RemoveMember(std::move(member));
+    return Status::Ok();
+}
+
+bool MapSaveService::RunParticipants(MapSaveTask& task, SaveHook hook, const Progress& progress) {
+    std::optional<Detail::SaveProgressStage> timing;
+    for (const auto& participant : task.participants) {
+        const bool applies = task.testCopyOnly ? participant.testCopy : task.inPlace ? participant.inPlace : participant.candidate;
+        if (participant.hook != hook || !participant.run || !applies) continue;
+        if (!timing) timing.emplace(progress, HookName(hook));
+        Status status;
+        try {
+            SaveParticipantContext context(task, participant);
+            status = participant.run(context);
+        } catch (...) {
+            // 只记插件与参与者身份，不收集异常文字。
+            status = Status::Failure("MapSave", "SAVE_PARTICIPANT_EXCEPTION",
+                "插件“" + participant.pluginId + "”的保存参与者“" + participant.id + "”发生异常。");
+        }
+        for (auto diagnostic : status.diagnostics) {
+            if (hook == SaveHook::AfterSave && diagnostic.severity == DiagnosticSeverity::Error)
+                diagnostic.severity = DiagnosticSeverity::Warning;
+            task.diagnostics.push_back(std::move(diagnostic));
+        }
+        if (hook != SaveHook::AfterSave && !status.Succeeded()) return false;
+    }
+    return true;
 }
 
 void MapSaveService::Run(MapSaveTask& task, const Progress& progress) {

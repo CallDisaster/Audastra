@@ -7,6 +7,7 @@
 #include "War3MapCore/MapData/MapDataEditLane.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/ObjectData/ObjectTypes.h"
+#include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Types.h"
 
 #include <QObject>
@@ -409,12 +410,8 @@ public:
     [[nodiscard]] Status PrepareMapRuntimeSettings(AssetState& state, const Services::MapRuntimeSettings& settings,
         std::uint64_t expectedGeneration, std::uint64_t expectedRevision) const;
     // 编辑器自有的地图成员（运行库设置、WarVK 设置）的当前内容：待保存导入优先，其次已打开的地图或目录；不存在时为空。
-    // 被普通资源命令移动或删除、有多份来源、超出预算都报错，不回落到旧内容。
-    struct OwnedMemberSpec {
-        std::string_view member;
-        std::size_t maxBytes = 0;
-        std::string_view domain, code, label;
-    };
+    // 被普通资源命令移动或删除、有多份来源、超出预算都报错，不回落到旧内容。成员规格来自自有成员登记表。
+    using OwnedMemberSpec = Plugins::OwnedMember;
     [[nodiscard]] Result<std::optional<std::vector<std::byte>>> ReadOwnedMapMember(const OwnedMemberSpec& spec) const;
     // WarVK 渲染设置（地图成员 audastra\warvk.ini）：地图设置页、物编“远景”勾选与 Agent 命令共用。
     // 每次修改是地图设置撤销栈上的一条记录；撤销重做按设置值核对，其他操作先改了设置时不覆盖。

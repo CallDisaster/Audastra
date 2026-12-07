@@ -6,6 +6,7 @@
 #include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
+#include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Script/LuaTemplateSandbox.h"
 #include "War3MapCore/Script/ScriptQueries.h"
 #include "War3MapCore/Script/ScriptFrameworkInputs.h"
@@ -66,8 +67,11 @@ Result<std::vector<ArchiveExactMember>> CaptureInitializationInputs(const MapArc
     std::vector<std::string> names;
     std::size_t bytes = 0;
     const ArchiveExactMemberLimits limits;
-    for (const auto* name : {"war3map.w3i", "war3mapUnits.doo", "war3map.doo", "war3map.w3r",
-            "war3map.w3c", "war3map.w3s", "war3map.wts", "war3map.w3e", "audastra\\warvk.ini"}) {
+    // 地图初始化输入，加上登记为脚本输入的自有成员（如 WarVK 设置）。
+    std::vector<std::string> inputs{"war3map.w3i", "war3mapUnits.doo", "war3map.doo", "war3map.w3r",
+        "war3map.w3c", "war3map.w3s", "war3map.wts", "war3map.w3e"};
+    for (auto& member : Plugins::BuiltinOwnedMembers().ScriptInputMembers()) inputs.push_back(std::move(member));
+    for (const auto& name : inputs) {
         if (std::any_of(edits.begin(), edits.end(), [&](const auto& member) { return SameMember(member.name, name); })
             || std::any_of(removals.begin(), removals.end(), [&](const auto& member) { return SameMember(member, name); })) continue;
         for (const auto& member : archive.Members()) if (SameMember(member.name, name)) {

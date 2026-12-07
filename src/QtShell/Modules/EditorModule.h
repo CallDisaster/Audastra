@@ -26,6 +26,8 @@ struct ModuleInfo {
     QString unavailableReason;
     // 地图设置等由菜单打开的模块不占用常驻顶栏宽度；仍可导航和停靠。
     bool showInSwitcher = true;
+    // 登记这个模块的插件 id；编辑器自带为 core。
+    std::string source = "core";
 };
 
 // 跨模块定位：物体管理器、搜索、引用列表都通过它打开目标。

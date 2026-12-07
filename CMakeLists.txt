@@ -78,6 +78,7 @@ target_compile_features(War3MapWarcraftText PUBLIC cxx_std_20)
 target_compile_options(War3MapWarcraftText PRIVATE /W4 /permissive- /utf-8)
 
 add_subdirectory(src/Core)
+add_subdirectory(src/Plugins)
 add_subdirectory(src/Trigger)
 add_subdirectory(src/ObjectData)
 add_subdirectory(src/Jass)

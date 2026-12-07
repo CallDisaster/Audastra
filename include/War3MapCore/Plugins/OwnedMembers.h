@@ -1,0 +1,66 @@
+#pragma once
+// 编辑器或插件自有的地图成员：读取预算与诊断、是否影响脚本、是否作为脚本输入捕获、变更通知分派键。
+// 编辑器读取、资源分类、保存前的重建判定与脚本生成都查这一张表，不再各写一份成员名。
+
+#include "War3MapCore/Plugins/ContributionRegistry.h"
+#include "War3MapCore/Plugins/PluginManifest.h"
+
+#include <cstddef>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace War3Map::Plugins {
+
+struct OwnedMember {
+    std::string member;          // 归档内路径，保留登记时的写法
+    std::size_t maxBytes = 0;
+    std::string domain, code, label;  // 读取失败时的诊断
+    // 有待保存的修改时必须真正重建脚本：受管初始化段只存在于生成的脚本里。
+    bool affectsScript = false;
+    // 脚本生成在同一个只读租约里和地图初始化输入一起捕获。
+    bool scriptInput = false;
+    // 资源变更通知的分派键；为空时按扩展名分类。
+    std::string changeScope;
+};
+
+// 成员路径的比较键：ASCII 小写、正斜杠改成反斜杠。
+[[nodiscard]] std::string OwnedMemberKey(std::string_view path);
+
+class OwnedMemberRegistry {
+public:
+    using Entry = ContributionRegistry<OwnedMember>::Entry;
+
+    // core 之外的插件只能登记 audastra\<插件 id>\ 下的成员，或清单 legacy.members 里列出的旧路径。
+    // 同一个成员（不分大小写和斜杠）只能有一个所有者。
+    [[nodiscard]] Status Add(std::string pluginId, std::string id, OwnedMember member,
+        std::span<const std::string> legacyMembers = {});
+    void RemovePlugin(std::string_view pluginId) { entries_.RemovePlugin(pluginId); }
+
+    [[nodiscard]] const Entry* Find(std::string_view pluginId, std::string_view id) const { return entries_.Find(pluginId, id); }
+    [[nodiscard]] const Entry* FindByMember(std::string_view path) const;
+    [[nodiscard]] std::span<const Entry> Entries() const noexcept { return entries_.Ordered(); }
+    [[nodiscard]] bool AffectsScript(std::string_view path) const;
+    // 按登记顺序返回需要和初始化输入一起捕获的成员路径（登记时的写法）。
+    [[nodiscard]] std::vector<std::string> ScriptInputMembers() const;
+
+private:
+    ContributionRegistry<OwnedMember> entries_;
+};
+
+// 内置贡献的 id。
+inline constexpr std::string_view kRuntimeSettingsOwnedId = "runtime-settings";
+inline constexpr std::string_view kWarVKSettingsOwnedId = "settings";
+inline constexpr std::string_view kWarVKMaterialsOwnedId = "materials";
+inline constexpr std::string_view kWarVKSettingsChangeScope = "warvk.settings";
+inline constexpr std::string_view kWarVKMaterialsChangeScope = "warvk.materials";
+inline constexpr std::string_view kWarVKMaterialsMember = "WarVK\\materials.ini";
+inline constexpr std::size_t kWarVKMaterialsMaxBytes = 1024 * 1024;
+
+// 编辑器内置的自有成员（运行库设置；WarVK 设置与材质表在迁出前由内置的 warvk 登记）。不可修改。
+[[nodiscard]] const OwnedMemberRegistry& BuiltinOwnedMembers();
+// 内置条目，必须存在；找不到属于程序错误。
+[[nodiscard]] const OwnedMember& BuiltinOwnedMember(std::string_view pluginId, std::string_view id);
+
+} // namespace War3Map::Plugins

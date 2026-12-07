@@ -1,0 +1,282 @@
+// 插件宿主：清单解析、插件 id 与版本范围、贡献登记表、自有成员登记表、插件目录扫描。
+#include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/Plugins/ContributionRegistry.h"
+#include "War3MapCore/Plugins/OwnedMembers.h"
+#include "War3MapCore/Plugins/PluginCatalog.h"
+#include "War3MapCore/Plugins/PluginManifest.h"
+#include "War3MapCore/Render/SurfaceMaterialTable.h"
+#include "War3MapCore/Services/MapRuntimePackage.h"
+
+#include <Windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <exception>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+using namespace War3Map;
+using namespace War3Map::Plugins;
+
+void Require(bool condition, std::string_view reason) {
+    if (!condition) throw std::runtime_error(std::string(reason));
+}
+
+std::vector<std::byte> Bytes(std::string_view text) {
+    const auto* first = reinterpret_cast<const std::byte*>(text.data());
+    return {first, first + text.size()};
+}
+
+bool HasCode(const std::vector<Diagnostic>& diagnostics, std::string_view code) {
+    return std::any_of(diagnostics.begin(), diagnostics.end(), [&](const Diagnostic& item) { return item.code == code; });
+}
+
+Result<PluginManifest> Parse(std::string_view text) { return ParsePluginManifest(Bytes(text)); }
+
+class TempDirectory final {
+public:
+    TempDirectory() {
+        static std::atomic<unsigned> sequence{0};
+        path_ = std::filesystem::temp_directory_path() / ("Audastra-plugin-host-" + std::to_string(GetCurrentProcessId()) + "-"
+            + std::to_string(GetTickCount64()) + "-" + std::to_string(sequence.fetch_add(1)));
+        Require(std::filesystem::create_directories(path_), "create private test directory");
+    }
+    ~TempDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(path_, error);
+    }
+    TempDirectory(const TempDirectory&) = delete;
+    TempDirectory& operator=(const TempDirectory&) = delete;
+    [[nodiscard]] const std::filesystem::path& Path() const noexcept { return path_; }
+
+private:
+    std::filesystem::path path_;
+};
+
+void WritePlugin(const std::filesystem::path& root, std::string_view folder, std::string_view manifest) {
+    const auto directory = root / IO::PathFromUtf8(folder);
+    std::filesystem::create_directories(directory);
+    Require(IO::WriteFileBytes(directory / "plugin.json", Bytes(manifest)).Succeeded(), "write plugin manifest");
+}
+
+std::string Manifest(std::string_view id, std::string_view extra = {}) {
+    return "{\"schema\":1,\"id\":\"" + std::string(id) + "\",\"name\":\"Demo\",\"version\":\"1.2.0\",\"api\":\"^1.0\""
+        + std::string(extra) + "}";
+}
+
+void TestVersionsAndRanges() {
+    const auto version = ParsePluginVersion("1.2.3");
+    Require(version && version->major == 1 && version->minor == 2 && version->patch == 3, "three-part version");
+    Require(ParsePluginVersion("2") == PluginVersion{2, 0, 0}, "missing parts default to zero");
+    for (const auto* bad : {"", "a", "1.2.3.4", "01", "1..2", "1.-2", "1.2 "})
+        Require(!ParsePluginVersion(bad), std::string("reject version ") + bad);
+    const auto range = ParseVersionRange(">=1.0 <2.0");
+    Require(range && Satisfies(*range, {1, 0, 0}) && Satisfies(*range, {1, 9, 9}) && !Satisfies(*range, {2, 0, 0})
+            && !Satisfies(*range, {0, 9, 0}),
+        "closed range");
+    const auto caret = ParseVersionRange("^1.2");
+    Require(caret && Satisfies(*caret, {1, 2, 0}) && Satisfies(*caret, {1, 7, 0}) && !Satisfies(*caret, {1, 1, 9})
+            && !Satisfies(*caret, {2, 0, 0}),
+        "caret range keeps the major version");
+    const auto exact = ParseVersionRange("1.0.0");
+    Require(exact && Satisfies(*exact, {1, 0, 0}) && !Satisfies(*exact, {1, 0, 1}), "bare version means equal");
+    Require(!ParseVersionRange("") && !ParseVersionRange(">=x") && !ParseVersionRange("  "), "reject malformed ranges");
+    Require(FormatPluginVersion({1, 2, 3}) == "1.2.3", "format version");
+}
+
+void TestPluginIds() {
+    for (const auto* good : {"warvk", "ab", "a1", "sonne2"}) Require(ValidatePluginId(good).Succeeded(), std::string("accept id ") + good);
+    for (const auto* bad : {"a", "A1", "a-b", "a_b", "1a", "warvk.x", ""})
+        Require(HasCode(ValidatePluginId(bad).diagnostics, "PLUGIN_ID_INVALID"), std::string("reject id ") + bad);
+    Require(!ValidatePluginId(std::string(33, 'a')).Succeeded(), "reject ids longer than 32");
+    Require(ValidatePluginId(std::string(32, 'a')).Succeeded(), "accept 32-character id");
+    for (const auto* reserved : {"map", "core", "plugin", "ui", "editor", "world", "audastra", "mcp", "test"})
+        Require(HasCode(ValidatePluginId(reserved).diagnostics, "PLUGIN_ID_RESERVED"), std::string("reserve ") + reserved);
+    Require(!IsReservedPluginId("warvk"), "warvk is a plugin, not a reserved prefix");
+}
+
+void TestManifestParsing() {
+    const auto minimal = Parse(Manifest("demo"));
+    Require(minimal.Succeeded() && minimal.value->id == "demo" && minimal.value->version == PluginVersion{1, 2, 0}
+            && minimal.value->contributesJson.empty() && minimal.value->legacy.Empty(),
+        "minimal manifest");
+    const auto full = Parse(Manifest("demo",
+        ",\"publisher\":\"Team\",\"editor\":\">=0.5.14\",\"requires\":[{\"id\":\"warvk\",\"api\":\"^1.0\"}],"
+        "\"runtimes\":{\"native\":{\"dll\":\"bin/demo.dll\",\"abi\":1},\"lua\":{\"main\":\"lua/main.lua\"},"
+        "\"process\":{\"exe\":\"tools/demo.exe\",\"protocol\":\"mcp\"}},"
+        "\"permissions\":[\"map.read\",\"map.save\",\"game.env\"],"
+        "\"legacy\":{\"members\":[\"audastra\\\\old.ini\"],\"mcpToolNames\":[\"map_old_get\"]},"
+        "\"contributes\":{\"commands\":[{\"id\":\"demo.run\"}]},\"l10n\":\"i18n\",\"help\":\"help.md\""));
+    Require(full.Succeeded(), "full manifest parses");
+    Require(full.value->runtimes.size() == 3 && full.value->runtimes[2].protocol == "mcp" && full.value->runtimes[0].abi == 1,
+        "runtimes kept");
+    Require(full.value->permissions.size() == 3 && full.value->permissions[2] == PluginPermission::GameEnv, "permissions kept");
+    Require(full.value->dependencies.size() == 1 && full.value->dependencies[0].id == "warvk", "dependencies kept");
+    Require(full.value->legacy.members.size() == 1 && full.value->legacy.mcpToolNames.size() == 1, "legacy kept");
+    Require(full.value->contributesJson.find("demo.run") != std::string::npos && full.value->editor, "contributes kept verbatim");
+
+    Require(Parse("\xEF\xBB\xBF" + Manifest("demo")).Succeeded(), "UTF-8 BOM accepted");
+    Require(HasCode(Parse(Manifest("demo", ",\"contributs\":{}")).diagnostics, "PLUGIN_MANIFEST_FIELD"), "misspelled field rejected");
+    Require(HasCode(Parse("{\"schema\":2,\"id\":\"demo\"}").diagnostics, "PLUGIN_MANIFEST_SCHEMA"), "unknown schema rejected");
+    Require(HasCode(Parse("[]").diagnostics, "PLUGIN_MANIFEST_JSON"), "non-object rejected");
+    Require(HasCode(Parse("{").diagnostics, "PLUGIN_MANIFEST_JSON"), "broken JSON rejected");
+    Require(HasCode(Parse(Manifest("map")).diagnostics, "PLUGIN_ID_RESERVED"), "reserved id rejected in manifest");
+    Require(HasCode(Parse(Manifest("demo", ",\"runtimes\":{\"native\":{\"dll\":\"../x.dll\",\"abi\":1}}")).diagnostics,
+                "PLUGIN_MANIFEST_RUNTIME"),
+        "runtime path cannot leave the plugin folder");
+    Require(HasCode(Parse(Manifest("demo", ",\"runtimes\":{\"process\":{\"exe\":\"C:/x.exe\",\"protocol\":\"mcp\"}}")).diagnostics,
+                "PLUGIN_MANIFEST_RUNTIME"),
+        "absolute runtime path rejected");
+    Require(HasCode(Parse(Manifest("demo", ",\"runtimes\":{\"process\":{\"exe\":\"x.exe\",\"protocol\":\"http\"}}")).diagnostics,
+                "PLUGIN_MANIFEST_RUNTIME"),
+        "unknown process protocol rejected");
+    Require(HasCode(Parse(Manifest("demo", ",\"permissions\":[\"map.read\",\"map.read\"]")).diagnostics, "PLUGIN_MANIFEST_PERMISSION"),
+        "duplicate permission rejected");
+    Require(HasCode(Parse(Manifest("demo", ",\"permissions\":[\"everything\"]")).diagnostics, "PLUGIN_MANIFEST_PERMISSION"),
+        "unknown permission rejected");
+    Require(!Parse(Manifest("demo", ",\"requires\":[{\"id\":\"demo\",\"api\":\"^1.0\"}]")).Succeeded(), "self dependency rejected");
+    Require(HasCode(Parse("{\"schema\":1,\"id\":\"demo\",\"name\":\"Demo\",\"version\":\"1.x\",\"api\":\"^1.0\"}").diagnostics,
+                "PLUGIN_MANIFEST_VERSION"),
+        "bad version rejected");
+    Require(HasCode(Parse(Manifest("demo", ",\"help\":\"../help.md\"")).diagnostics, "PLUGIN_MANIFEST_FIELD"), "help path checked");
+    std::string large = Manifest("demo", ",\"publisher\":\"" + std::string(kManifestMaxBytes, 'x') + "\"");
+    Require(HasCode(Parse(large).diagnostics, "PLUGIN_MANIFEST_TOO_LARGE"), "oversized manifest rejected before parsing");
+}
+
+void TestContributionRegistry() {
+    const auto fill = [](bool reverse) {
+        ContributionRegistry<int> registry;
+        std::vector<std::tuple<std::string, std::string, int>> items{{"zeta", "b", 0}, {"alpha", "a", 0}, {"alpha", "b", 0},
+            {"core", "late", 10}, {"beta", "first", -5}};
+        if (reverse) std::reverse(items.begin(), items.end());
+        for (const auto& [plugin, id, order] : items) Require(registry.Add(plugin, id, order, 0).Succeeded(), "add contribution");
+        std::vector<std::string> keys;
+        for (const auto& entry : registry.Ordered()) keys.push_back(entry.pluginId + "/" + entry.id);
+        return keys;
+    };
+    const auto forward = fill(false);
+    Require(forward == fill(true), "order does not depend on registration order");
+    Require(forward == std::vector<std::string>{"beta/first", "alpha/a", "alpha/b", "zeta/b", "core/late"},
+        "order is order, then plugin id, then id");
+
+    ContributionRegistry<int> registry;
+    Require(registry.Add("demo", "x", 0, 1).Succeeded(), "first registration");
+    const auto revision = registry.Revision();
+    Require(HasCode(registry.Add("demo", "x", 0, 2).diagnostics, "PLUGIN_CONTRIBUTION_DUPLICATE"), "duplicate rejected");
+    Require(registry.Find("demo", "x")->item == 1 && registry.Revision() == revision, "duplicate does not overwrite");
+    Require(registry.Add("other", "x", 0, 3).Succeeded(), "same id in another plugin is separate");
+    Require(HasCode(registry.Add("", "x", 0, 0).diagnostics, "PLUGIN_CONTRIBUTION_INVALID"), "empty plugin id rejected");
+    registry.RemovePlugin("demo");
+    Require(!registry.Find("demo", "x") && registry.Size() == 1 && registry.Revision() > revision, "remove plugin contributions");
+}
+
+void TestOwnedMembers() {
+    const auto& builtins = BuiltinOwnedMembers();
+    Require(builtins.Entries().size() == 3, "three builtin owned members");
+    const auto* settings = builtins.FindByMember("AUDASTRA/WARVK.INI");
+    Require(settings && settings->pluginId == kWarVKPluginId && settings->id == kWarVKSettingsOwnedId,
+        "member lookup ignores case and slash direction");
+    Require(settings->item.member == MapData::kWarVKSettingsMember && settings->item.maxBytes == MapData::kWarVKSettingsMaxBytes,
+        "WarVK settings path and budget match the map data constants");
+    Require(builtins.AffectsScript("audastra\\warvk.ini") && !builtins.AffectsScript(kWarVKMaterialsMember)
+            && !builtins.AffectsScript(Services::kMapRuntimeSettingsMember),
+        "only WarVK settings force a script rebuild");
+    Require(builtins.ScriptInputMembers() == std::vector<std::string>{"audastra\\warvk.ini"},
+        "script inputs keep the registered spelling");
+    const auto& runtime = BuiltinOwnedMember(kCorePluginId, kRuntimeSettingsOwnedId);
+    Require(runtime.member == Services::kMapRuntimeSettingsMember && runtime.maxBytes == 4096 && runtime.changeScope.empty(),
+        "runtime settings match the service constant and keep extension classification");
+    const auto& materials = BuiltinOwnedMember(kWarVKPluginId, kWarVKMaterialsOwnedId);
+    Require(materials.member == Render::kSurfaceMaterialTablePath && materials.changeScope == kWarVKMaterialsChangeScope,
+        "material table path matches the render constant");
+
+    OwnedMemberRegistry registry;
+    Require(registry.Add("demo", "data", {"audastra\\demo\\data.ini", 64, "Demo", "DEMO_INVALID", "示例", false, false, {}}).Succeeded(),
+        "plugin member under its own folder");
+    Require(HasCode(registry.Add("demo", "script", {"war3map.j", 64, "Demo", "X", "x", false, false, {}}).diagnostics,
+                "PLUGIN_OWNED_MEMBER_NAMESPACE"),
+        "plugin cannot own editor members");
+    Require(HasCode(registry.Add("demo", "other", {"audastra\\other\\x.ini", 64, "Demo", "X", "x", false, false, {}}).diagnostics,
+                "PLUGIN_OWNED_MEMBER_NAMESPACE"),
+        "plugin cannot own another plugin's folder");
+    const std::vector<std::string> legacy{"OLD\\legacy.ini"};
+    Require(registry.Add("demo", "legacy", {"old/LEGACY.ini", 64, "Demo", "X", "x", false, false, {}}, legacy).Succeeded(),
+        "legacy member allowed when listed");
+    Require(HasCode(registry.Add("other", "taken", {"audastra/demo/data.ini", 64, "Demo", "X", "x", false, false, {}}).diagnostics,
+                "PLUGIN_OWNED_MEMBER_NAMESPACE"),
+        "owner check runs before duplicate check for foreign folders");
+    Require(HasCode(registry.Add("core", "taken", {"AUDASTRA\\demo\\DATA.ini", 64, "Demo", "X", "x", false, false, {}}).diagnostics,
+                "PLUGIN_OWNED_MEMBER_DUPLICATE"),
+        "a member has one owner");
+    Require(HasCode(registry.Add("demo", "empty", {"audastra\\demo\\x.ini", 0, "Demo", "X", "x", false, false, {}}).diagnostics,
+                "PLUGIN_OWNED_MEMBER_INVALID"),
+        "budget is required");
+    Require(OwnedMemberKey("A/B\\C.Ini") == "a\\b\\c.ini", "member key normalisation");
+}
+
+void TestCatalog() {
+    TempDirectory installed, user;
+    WritePlugin(installed.Path(), "demo", Manifest("demo", ",\"legacy\":{\"members\":[\"audastra\\\\demo.ini\"]}"));
+    WritePlugin(installed.Path(), "newapi", Manifest("newapi").replace(Manifest("newapi").find("^1.0"), 4, "^2.0"));
+    WritePlugin(installed.Path(), "oldeditor", Manifest("oldeditor", ",\"editor\":\">=9.0\""));
+    WritePlugin(installed.Path(), "warvk", Manifest("warvk"));
+    WritePlugin(user.Path(), "demo", Manifest("demo"));
+    WritePlugin(user.Path(), "legacyuser", Manifest("legacyuser", ",\"legacy\":{\"members\":[\"x.ini\"]}"));
+    WritePlugin(user.Path(), "mismatch", Manifest("other"));
+    WritePlugin(user.Path(), "broken", "{");
+    std::filesystem::create_directories(user.Path() / "empty");
+
+    PluginCatalogOptions options;
+    options.roots = {{PluginLocation::Installed, installed.Path()}, {PluginLocation::User, user.Path()}};
+    options.editorVersion = {0, 5, 14};
+    options.enabled = {"demo"};
+    const auto records = ScanPluginCatalog(options);
+    std::vector<std::string> ids;
+    for (const auto& record : records) ids.push_back(record.id);
+    Require(ids == std::vector<std::string>{"core", "warvk", "demo", "newapi", "oldeditor", "warvk", "broken", "demo",
+                       "legacyuser", "mismatch"},
+        "builtins first, then roots in order and folders by name; folders without plugin.json are skipped");
+    const auto state = [&](std::size_t index) { return records[index].state; };
+    Require(state(0) == PluginState::Active && state(1) == PluginState::Active, "builtins are active");
+    Require(state(2) == PluginState::NotLoaded && records[2].manifest, "enabled installed plugin is listed but not loaded");
+    Require(state(3) == PluginState::Incompatible && HasCode(records[3].diagnostics, "PLUGIN_API_INCOMPATIBLE"), "api mismatch");
+    Require(state(4) == PluginState::Incompatible && HasCode(records[4].diagnostics, "PLUGIN_EDITOR_INCOMPATIBLE"), "editor mismatch");
+    Require(state(5) == PluginState::Duplicate && HasCode(records[5].diagnostics, "PLUGIN_DUPLICATE_ID"), "builtin id wins");
+    Require(state(6) == PluginState::Invalid && HasCode(records[6].diagnostics, "PLUGIN_MANIFEST_JSON"), "broken manifest");
+    Require(state(7) == PluginState::Duplicate, "earlier root wins for the same id");
+    Require(state(8) == PluginState::Invalid && HasCode(records[8].diagnostics, "PLUGIN_LEGACY_NOT_ALLOWED"),
+        "user plugins cannot declare legacy names");
+    Require(state(9) == PluginState::Invalid && HasCode(records[9].diagnostics, "PLUGIN_FOLDER_MISMATCH"),
+        "folder name must equal the id");
+
+    options.enabled.clear();
+    Require(ScanPluginCatalog(options)[2].state == PluginState::Disabled, "not enabled");
+    options.safeMode = true;
+    Require(ScanPluginCatalog(options)[2].state == PluginState::SafeMode, "safe mode lists but skips external plugins");
+    options.maxPlugins = 1;
+    Require(ScanPluginCatalog(options).size() == 3, "scan stops at the plugin limit");
+    Require(PluginSettingsKey("demo", "x") == "plugins/demo/x", "settings namespace");
+}
+} // namespace
+
+int main() {
+    try {
+        TestVersionsAndRanges();
+        TestPluginIds();
+        TestManifestParsing();
+        TestContributionRegistry();
+        TestOwnedMembers();
+        TestCatalog();
+    } catch (const std::exception& failure) {
+        std::cerr << "FAIL: " << failure.what() << '\n';
+        return 1;
+    }
+    std::cout << "plugin host tests passed\n";
+    return 0;
+}

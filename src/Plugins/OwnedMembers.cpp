@@ -1,0 +1,101 @@
+// 自有成员登记表与内置条目。
+#include "War3MapCore/Plugins/OwnedMembers.h"
+#include "War3MapCore/Plugins/PluginManifest.h"
+
+#include "War3MapCore/MapData/WarVKMapSettings.h"
+
+#include <algorithm>
+#include <cstdlib>
+
+namespace War3Map::Plugins {
+namespace {
+// 运行库设置成员；与 Services::kMapRuntimeSettingsMember 一致（测试核对）。
+constexpr std::string_view kRuntimeSettingsMember = "audastra/runtime/settings.json";
+constexpr std::size_t kRuntimeSettingsMaxBytes = 4096;
+
+Status Fail(std::string code, std::string message) {
+    return Status::Failure("Plugins", std::move(code), std::move(message));
+}
+
+OwnedMemberRegistry MakeBuiltins() {
+    OwnedMemberRegistry registry;
+    const auto add = [&](std::string_view plugin, std::string_view id, OwnedMember member,
+                         std::span<const std::string> legacy = {}) {
+        if (!registry.Add(std::string(plugin), std::string(id), std::move(member), legacy).Succeeded()) std::abort();
+    };
+    add(kCorePluginId, kRuntimeSettingsOwnedId,
+        {std::string(kRuntimeSettingsMember), kRuntimeSettingsMaxBytes, "MapRuntime", "RUNTIME_SETTINGS_INVALID", "运行库设置",
+            false, false, {}});
+    // WarVK 迁出成插件前由编辑器代为登记；路径沿用已发布的地图格式。
+    const std::vector<std::string> warvkLegacy{std::string(MapData::kWarVKSettingsMember), std::string(kWarVKMaterialsMember)};
+    add(kWarVKPluginId, kWarVKSettingsOwnedId,
+        {std::string(MapData::kWarVKSettingsMember), MapData::kWarVKSettingsMaxBytes, "MapData.WarVK", "WARVK_SETTINGS_INVALID",
+            "WarVK 设置", true, true, std::string(kWarVKSettingsChangeScope)},
+        warvkLegacy);
+    add(kWarVKPluginId, kWarVKMaterialsOwnedId,
+        {std::string(kWarVKMaterialsMember), kWarVKMaterialsMaxBytes, "SurfaceMaterial", "SURFACE_MATERIAL_TABLE_INVALID",
+            "表面材质表", false, false, std::string(kWarVKMaterialsChangeScope)},
+        warvkLegacy);
+    return registry;
+}
+} // namespace
+
+std::string OwnedMemberKey(std::string_view path) {
+    std::string key(path);
+    for (auto& c : key) {
+        if (c == '/') c = '\\';
+        else if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return key;
+}
+
+Status OwnedMemberRegistry::Add(std::string pluginId, std::string id, OwnedMember member,
+    std::span<const std::string> legacyMembers) {
+    const auto key = OwnedMemberKey(member.member);
+    if (key.empty() || member.maxBytes == 0)
+        return Fail("PLUGIN_OWNED_MEMBER_INVALID", "插件“" + pluginId + "”登记的自有成员缺少路径或大小上限。");
+    if (pluginId != kCorePluginId) {
+        const auto prefix = "audastra\\" + pluginId + "\\";
+        const bool legacy = std::any_of(legacyMembers.begin(), legacyMembers.end(),
+            [&](const std::string& item) { return OwnedMemberKey(item) == key; });
+        if (!key.starts_with(prefix) && !legacy)
+            return Fail("PLUGIN_OWNED_MEMBER_NAMESPACE",
+                "插件“" + pluginId + "”的成员“" + member.member + "”不在 audastra\\" + pluginId + "\\ 下，也不在它的 legacy 列表里。");
+    }
+    if (const auto* owner = FindByMember(member.member))
+        return Fail("PLUGIN_OWNED_MEMBER_DUPLICATE",
+            "成员“" + member.member + "”已由插件“" + owner->pluginId + "”登记。");
+    return entries_.Add(std::move(pluginId), std::move(id), 0, std::move(member));
+}
+
+const OwnedMemberRegistry::Entry* OwnedMemberRegistry::FindByMember(std::string_view path) const {
+    const auto key = OwnedMemberKey(path);
+    for (const auto& entry : entries_.Ordered())
+        if (OwnedMemberKey(entry.item.member) == key) return &entry;
+    return nullptr;
+}
+
+bool OwnedMemberRegistry::AffectsScript(std::string_view path) const {
+    const auto* entry = FindByMember(path);
+    return entry && entry->item.affectsScript;
+}
+
+std::vector<std::string> OwnedMemberRegistry::ScriptInputMembers() const {
+    std::vector<std::string> members;
+    for (const auto& entry : entries_.Ordered())
+        if (entry.item.scriptInput) members.push_back(entry.item.member);
+    return members;
+}
+
+const OwnedMemberRegistry& BuiltinOwnedMembers() {
+    static const OwnedMemberRegistry builtins = MakeBuiltins();
+    return builtins;
+}
+
+const OwnedMember& BuiltinOwnedMember(std::string_view pluginId, std::string_view id) {
+    const auto* entry = BuiltinOwnedMembers().Find(pluginId, id);
+    if (!entry) std::abort();
+    return entry->item;
+}
+
+} // namespace War3Map::Plugins

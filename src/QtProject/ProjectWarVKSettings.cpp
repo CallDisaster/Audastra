@@ -13,8 +13,9 @@
 
 namespace War3Map::QtProject {
 namespace {
-constexpr EditorProject::OwnedMemberSpec kWarVKSettings{MapData::kWarVKSettingsMember, MapData::kWarVKSettingsMaxBytes,
-    "MapData.WarVK", "WARVK_SETTINGS_INVALID", "WarVK 设置"};
+const EditorProject::OwnedMemberSpec& WarVKSettingsSpec() {
+    return Plugins::BuiltinOwnedMember(Plugins::kWarVKPluginId, Plugins::kWarVKSettingsOwnedId);
+}
 
 Status Fail(const char* code, std::string message) { return Status::Failure("MapData.WarVK", code, std::move(message)); }
 } // namespace
@@ -54,7 +55,7 @@ private:
 };
 
 Result<MapData::WarVKMapSettings> EditorProject::QueryWarVKMapSettings() const {
-    const auto bytes = ReadOwnedMapMember(kWarVKSettings);
+    const auto bytes = ReadOwnedMapMember(WarVKSettingsSpec());
     if (!bytes.Succeeded() || !bytes.value) return {std::nullopt, bytes.diagnostics};
     return *bytes.value ? MapData::ParseWarVKMapSettings(**bytes.value) : Result<MapData::WarVKMapSettings>::Success({});
 }
@@ -73,7 +74,7 @@ Status EditorProject::PublishWarVKMapSettings(const MapData::WarVKMapSettings& s
         return Fail("WARVK_SETTINGS_STALE", "地图来源或编辑修订尚未核实，未修改 WarVK 设置。");
     const auto bytes = MapData::SerializeWarVKMapSettings(settings);
     if (!bytes.Succeeded() || !bytes.value) return {bytes.diagnostics};
-    const auto base = ReadBaseOwnedMapMember(kWarVKSettings);
+    const auto base = ReadBaseOwnedMapMember(WarVKSettingsSpec());
     if (!base.Succeeded() || !base.value) return {base.diagnostics};
     // 与地图里已有的内容相同（地图没有该文件时即为空设置）时不留待导入文件；否则以新内容覆盖。
     bool sameAsBase = settings == MapData::WarVKMapSettings{};

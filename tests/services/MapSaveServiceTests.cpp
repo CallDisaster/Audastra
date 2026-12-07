@@ -919,6 +919,109 @@ void TestFinalDerivedExceptionClosesStage() {
         "final-derived exception must use the common save exception boundary");
 }
 
+// 插件保存参与者：四个挂点的执行顺序、写集合限制、否决、异常归属与保存后通知。
+void TestPluginParticipantsRunAtFixedHooks() {
+    TempDirectory directory;
+    const auto source = Source(directory);
+    auto opened = MapArchiveSession::Open(source);
+    Require(opened.Succeeded() && opened.value, "open participant fixture");
+    const auto participant = [](std::string id, SaveHook hook, std::function<Status(SaveParticipantContext&)> run) {
+        SaveParticipant item;
+        item.pluginId = "demo"; item.id = std::move(id); item.hook = hook; item.run = std::move(run);
+        item.writes = {"audastra\\demo\\data.bin"};
+        return item;
+    };
+
+    {
+        MapSaveTask task;
+        Require(task.FreezeArchive(*opened.value).Succeeded(), "freeze participant source");
+        task.target = directory.Path() / "participants.w3x";
+        std::vector<std::string> calls;
+        task.participants.push_back(participant("check", SaveHook::Validate, [&](SaveParticipantContext& context) {
+            calls.push_back("validate");
+            // 只读挂点不能写成员。
+            const auto refused = context.Write("audastra\\demo\\data.bin", Bytes("x"));
+            Require(HasCode(refused.diagnostics, "SAVE_PARTICIPANT_WRITE_STAGE"), "validate hook cannot write");
+            return Status::Ok();
+        }));
+        task.participants.push_back(participant("write", SaveHook::ContributeMembers, [&](SaveParticipantContext& context) {
+            calls.push_back("contribute");
+            return context.Write("AUDASTRA\\demo\\DATA.bin", Bytes("plugin data"));
+        }));
+        task.participants.push_back(participant("second", SaveHook::ContributeMembers, [&](SaveParticipantContext&) {
+            calls.push_back("contribute-2");
+            return Status::Ok();
+        }));
+        task.participants.push_back(participant("verify", SaveHook::Verify, [&](SaveParticipantContext& context) {
+            calls.push_back("verify");
+            const auto& replacements = context.Task().replacements;
+            Require(std::any_of(replacements.begin(), replacements.end(),
+                        [](const MemberReplacement& item) { return item.name == "AUDASTRA\\demo\\DATA.bin"; }),
+                "verify sees the contributed member");
+            return Status::Ok();
+        }));
+        task.participants.push_back(participant("after", SaveHook::AfterSave, [&](SaveParticipantContext& context) {
+            calls.push_back("after");
+            Require(context.Saved() != nullptr, "after-save sees the reopened session");
+            const auto saved = context.Saved()->ReadMember("audastra\\demo\\data.bin");
+            Require(saved.Succeeded() && saved.value && *saved.value == Bytes("plugin data"), "contributed member was written");
+            return Status::Failure("Demo", "DEMO_NOTICE_FAILED", "通知没发出去。");
+        }));
+        task.participants.push_back(participant("skipped", SaveHook::Validate, [&](SaveParticipantContext&) {
+            calls.push_back("skipped");
+            return Status::Ok();
+        }));
+        task.participants.back().candidate = false;
+        MapSaveService::Run(task);
+        Require(task.succeeded, "after-save failures do not fail the save");
+        Require(calls == std::vector<std::string>{"validate", "contribute", "contribute-2", "verify", "after"},
+            "hooks run at fixed points in list order and respect the save kind");
+        const auto notice = std::find_if(task.diagnostics.begin(), task.diagnostics.end(),
+            [](const Diagnostic& item) { return item.code == "DEMO_NOTICE_FAILED"; });
+        Require(notice != task.diagnostics.end() && notice->severity == DiagnosticSeverity::Warning,
+            "after-save errors are reported as warnings");
+    }
+
+    const auto failing = [&](std::string name, SaveParticipant item, std::string_view code) {
+        MapSaveTask task;
+        Require(task.FreezeArchive(*opened.value).Succeeded(), "freeze failing participant source");
+        task.target = directory.Path() / (name + ".w3x");
+        task.participants.push_back(std::move(item));
+        MapSaveService::Run(task);
+        Require(!task.succeeded && !std::filesystem::exists(task.target), name + " must not write the target");
+        Require(HasCode(task.diagnostics, code), name + " must report " + std::string(code));
+    };
+    failing("undeclared", participant("bad", SaveHook::ContributeMembers,
+        [](SaveParticipantContext& context) { return context.Write("war3map.j", Bytes("x")); }),
+        "SAVE_PARTICIPANT_WRITE_UNDECLARED");
+    failing("undeclared-remove", participant("bad", SaveHook::ContributeMembers,
+        [](SaveParticipantContext& context) { return context.Remove("unmanaged.bin"); }),
+        "SAVE_PARTICIPANT_WRITE_UNDECLARED");
+    failing("veto", participant("veto", SaveHook::Verify,
+        [](SaveParticipantContext&) { return Status::Failure("Demo", "DEMO_VETO", "外部检查没通过。"); }),
+        "DEMO_VETO");
+    failing("validate", participant("check", SaveHook::Validate,
+        [](SaveParticipantContext&) { return Status::Failure("Demo", "DEMO_INVALID", "地图不符合要求。"); }),
+        "DEMO_INVALID");
+    failing("exception", participant("throws", SaveHook::Validate,
+        [](SaveParticipantContext&) -> Status { throw std::runtime_error("plugin bug"); }),
+        "SAVE_PARTICIPANT_EXCEPTION");
+
+    {
+        // 声明过的删除：成员从写出的地图里消失。
+        MapSaveTask task;
+        Require(task.FreezeArchive(*opened.value).Succeeded(), "freeze removal participant source");
+        task.target = directory.Path() / "removal.w3x";
+        auto remover = participant("remove", SaveHook::ContributeMembers,
+            [](SaveParticipantContext& context) { return context.Remove("unmanaged.bin"); });
+        remover.writes = {"UNMANAGED.BIN"};
+        task.participants.push_back(std::move(remover));
+        MapSaveService::Run(task);
+        Require(task.succeeded && task.nextSession, "declared removal saves");
+        Require(!task.nextSession->HasMember("unmanaged.bin"), "declared removal takes effect");
+    }
+}
+
 void TestAutomaticPartialArchivePreservesExistingMinimapOnSave() {
     TempDirectory directory;
     const auto source = directory.Path() / "partial-source.w3x";
@@ -2746,6 +2849,7 @@ int main() {
         TestThrowingProgressCallbackDoesNotChangeSaveResult();
         TestFinalDerivedPreparationRunsOnceAfterScriptStage();
         TestFinalDerivedExceptionClosesStage();
+        TestPluginParticipantsRunAtFixedHooks();
         TestAutomaticPartialArchivePreservesExistingMinimapOnSave();
         TestProgramExceptionsFailClosedWithoutCollectingPrivateWhat();
         TestBlightSaveRejectsStaleOrMissingTerrainPair();

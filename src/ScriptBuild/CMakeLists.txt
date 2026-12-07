@@ -122,7 +122,7 @@ add_custom_command(
         -P ${PROJECT_SOURCE_DIR}/cmake/EmbedText.cmake
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/LuaTriggerRuntime.lua ${PROJECT_SOURCE_DIR}/cmake/EmbedText.cmake
     VERBATIM)
-target_link_libraries(War3MapScriptBuild PUBLIC War3MapEditor::Core War3MapEditor::ObjectData War3MapEditor::Jass War3MapEditor::Lua War3MapTrigger)
+target_link_libraries(War3MapScriptBuild PUBLIC War3MapEditor::Core War3MapEditor::ObjectData War3MapEditor::Jass War3MapEditor::Lua War3MapTrigger War3MapEditor::Plugins)
 target_link_libraries(War3MapScriptBuild PRIVATE audastra-json audastra-lua53-sandbox)
 target_include_directories(War3MapScriptBuild PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(War3MapScriptBuild PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)

@@ -34,10 +34,11 @@ EditorProject::ImportUse EditorProject::ClassifyImport(const QString& path) {
     const QString key = AssetKey(path);
     const auto folder = QString::fromUtf8(GameUi::kUiDescriptionFolder.data(), static_cast<qsizetype>(GameUi::kUiDescriptionFolder.size())).toLower();
     if (key.startsWith(folder) && key.endsWith(QLatin1String(".json"))) return ImportUse::UiDescription;
-    if (key == AssetKey(QString::fromLatin1(Render::kSurfaceMaterialTablePath.data(),
-            static_cast<qsizetype>(Render::kSurfaceMaterialTablePath.size())))) return ImportUse::SurfaceMaterial;
-    if (key == AssetKey(QString::fromLatin1(MapData::kWarVKSettingsMember.data(),
-            static_cast<qsizetype>(MapData::kWarVKSettingsMember.size())))) return ImportUse::WarVKSettings;
+    // 自有成员按登记的变更分派键归类；没有分派键的（如运行库设置）仍按扩展名。
+    if (const auto* owned = Plugins::BuiltinOwnedMembers().FindByMember(key.toStdString())) {
+        if (owned->item.changeScope == Plugins::kWarVKMaterialsChangeScope) return ImportUse::SurfaceMaterial;
+        if (owned->item.changeScope == Plugins::kWarVKSettingsChangeScope) return ImportUse::WarVKSettings;
+    }
     const auto dot = key.lastIndexOf(QLatin1Char('.'));
     if (dot < 0 || key.indexOf(QLatin1Char('\\'), dot) >= 0) return ImportUse::Other;
     const QStringView extension = QStringView(key).mid(dot + 1);

@@ -34,6 +34,25 @@ struct MapRuntimeSaveState;
 
 inline constexpr std::size_t kMapSaveObjectTypeCount = 7;
 
+// 插件保存参与者的挂点，都在共用保存服务里的固定位置执行：
+// Validate          脚本生成之前，只读检查，error 级诊断挡住保存；
+// ContributeMembers 脚本与派生文件定稿之后，只能写或删本参与者声明的成员；
+// Verify            归档发布之前，只读复核，失败即不写出；
+// AfterSave         写出并回读成功之后的通知，诊断一律降为警告，不影响保存结果。
+enum class SaveHook : std::uint8_t { Validate, ContributeMembers, Verify, AfterSave };
+
+class SaveParticipantContext;
+
+struct SaveParticipant {
+    std::string pluginId, id;
+    SaveHook hook = SaveHook::Validate;
+    // ContributeMembers 可写或删除的成员（不分大小写和斜杠）；其余成员一律拒绝。
+    std::vector<std::string> writes;
+    // 适用的保存种类；不适用时跳过。
+    bool inPlace = true, candidate = true, testCopy = true;
+    std::function<Status(SaveParticipantContext&)> run;
+};
+
 // 可信宿主完成编辑命令、来源修订及 WPM 门禁后冻结的脚本输入。不得从 CLI/MCP
 // 提供任意成员字节直接构造此任务；将来应由共用编辑事务生成同一份最终成员视图。
 // 所有指针由任务拥有，MapScriptBuildRequest 仅在执行调用栈内按当前地址建立。
@@ -129,6 +148,13 @@ struct MapSaveTask {
     // 冻结输入并拒绝写出；源归档本身仍由归档服务独立验证。
     std::function<Status()> beforePublish;
 
+    // 插件保存参与者，宿主按登记表排好顺序后放入；同一挂点按此顺序执行。
+    std::vector<SaveParticipant> participants;
+
+    // 替换或删除一个成员：同名（不分大小写和斜杠）的旧替换和删除一并撤掉，新条目排在最后。
+    void ReplaceMember(std::string name, std::vector<std::byte> bytes);
+    void RemoveMember(std::string name);
+
     std::vector<Diagnostic> diagnostics;
     bool executed = false;
     bool succeeded = false;
@@ -155,6 +181,29 @@ private:
     bool finalDerivedActive_ = false;
 };
 
+// 保存参与者看到的任务视图：只读访问冻结任务；写入只在 ContributeMembers 挂点、只限声明的成员。
+class SaveParticipantContext final {
+public:
+    SaveParticipantContext(const SaveParticipantContext&) = delete;
+    SaveParticipantContext& operator=(const SaveParticipantContext&) = delete;
+
+    [[nodiscard]] const MapSaveTask& Task() const noexcept { return task_; }
+    [[nodiscard]] const MapArchiveSession& Source() const noexcept { return *task_.archive; }
+    // AfterSave 时为写出后重新打开的会话，其余挂点为空。
+    [[nodiscard]] const MapArchiveSession* Saved() const noexcept { return task_.nextSession.get(); }
+    [[nodiscard]] Status Write(std::string member, std::vector<std::byte> bytes);
+    [[nodiscard]] Status Remove(std::string member);
+
+private:
+    friend class MapSaveService;
+    SaveParticipantContext(MapSaveTask& task, const SaveParticipant& participant) noexcept
+        : task_(task), participant_(participant) {}
+    [[nodiscard]] Status CheckWrite(std::string_view member) const;
+
+    MapSaveTask& task_;
+    const SaveParticipant& participant_;
+};
+
 class MapSaveService final {
 public:
     using Progress = std::function<void(std::string_view stage)>;
@@ -171,6 +220,8 @@ public:
 
 private:
     static void Execute(MapSaveTask& task, const Progress& progress, bool preflight);
+    // 依次执行某个挂点上适用的参与者；返回 false 表示应停止保存。
+    static bool RunParticipants(MapSaveTask& task, SaveHook hook, const Progress& progress);
 };
 
 } // namespace War3Map::Services

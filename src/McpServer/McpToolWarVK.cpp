@@ -273,6 +273,7 @@ void RegisterWarVKTool(McpServer& server) {
     {
         ToolDefinition tool;
         tool.name = "install_generated_warvk_module";
+        tool.source = QStringLiteral("warvk");
         tool.permission = ToolPermission::Edit;
         tool.description =
             "校验固定 WarVK v1 manifest/handoff/全部生成物后，新建本地视觉 AutoTest custom trigger；不接受任意 JASS";

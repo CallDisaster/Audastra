@@ -5,10 +5,9 @@
 namespace War3Map::QtProject {
 namespace {
 using Settings = Services::MapRuntimeSettings;
-constexpr EditorProject::OwnedMemberSpec kRuntimeSettings{Services::kMapRuntimeSettingsMember, 4096,
-    "MapRuntime", "RUNTIME_SETTINGS_INVALID", "运行库设置"};
 Result<Settings> ReadSettings(const EditorProject& project) {
-    const auto bytes = project.ReadOwnedMapMember(kRuntimeSettings);
+    const auto bytes = project.ReadOwnedMapMember(
+        Plugins::BuiltinOwnedMember(Plugins::kCorePluginId, Plugins::kRuntimeSettingsOwnedId));
     if (!bytes.Succeeded()) return {{}, bytes.diagnostics};
     return *bytes.value ? Services::ParseMapRuntimeSettings(**bytes.value) : Result<Settings>::Success({});
 }

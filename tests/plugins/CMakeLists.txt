@@ -1,0 +1,5 @@
+add_executable(war3-plugin-host-tests PluginHostTests.cpp)
+target_link_libraries(war3-plugin-host-tests PRIVATE War3MapEditor::Plugins War3MapEditor::Services)
+target_compile_definitions(war3-plugin-host-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-plugin-host-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME plugins-host COMMAND war3-plugin-host-tests)

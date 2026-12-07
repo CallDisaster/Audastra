@@ -186,16 +186,16 @@ EditorProject::ScriptRebuild EditorProject::PrepareScriptRebuild(MapSaveJob& job
     sources.gameRoot = war3GameRoot_;
     if (job.archive) sources.scriptMember = Script::MapScriptMemberName(*job.archive);
     // 触发器和地图初始化有修改时必须真正重建；不能把 WTG 已保存冒充游戏脚本已更新。
-    // WarVK 设置有待保存的修改时同样：受管初始化段只存在于生成的脚本里。
-    const auto warvkKey = AssetKey(QString::fromUtf8(MapData::kWarVKSettingsMember.data(),
-        static_cast<qsizetype>(MapData::kWarVKSettingsMember.size())));
-    const bool warvkPending = std::any_of(pendingImports_.begin(), pendingImports_.end(),
-            [&](const PendingImport& item) { return AssetKey(item.archivePath) == warvkKey; })
+    // 登记为“影响脚本”的自有成员（WarVK 设置等）有待保存的修改时同样：受管初始化段只存在于生成的脚本里。
+    const auto& owned = Plugins::BuiltinOwnedMembers();
+    const auto affectsScript = [&](const QString& path) { return owned.AffectsScript(path.toStdString()); };
+    const bool ownedScriptPending = std::any_of(pendingImports_.begin(), pendingImports_.end(),
+            [&](const PendingImport& item) { return affectsScript(item.archivePath); })
         || std::any_of(assetEdits_.begin(), assetEdits_.end(),
-            [&](const AssetEdit& edit) { return AssetKey(edit.from) == warvkKey || AssetKey(edit.to) == warvkKey; });
+            [&](const AssetEdit& edit) { return affectsScript(edit.from) || affectsScript(edit.to); });
     // 联动测试的副本要真正重建受管初始化段（去掉点光），不能沿用源脚本。
     sources.omitWarVKObjects = testOmitWarVKObjects_;
-    sources.allowMissingToolchain = !testScenarioPlan_ && !triggerDirty_ && !(mapEdits_ && mapEdits_->IsDirty()) && !warvkPending
+    sources.allowMissingToolchain = !testScenarioPlan_ && !triggerDirty_ && !(mapEdits_ && mapEdits_->IsDirty()) && !ownedScriptPending
         && !testOmitWarVKObjects_;
 
     job.preserveUnaffectedScript = !testScenarioPlan_;

@@ -61,6 +61,8 @@ struct ToolDefinition {
     std::size_t maxRequestIdBytes = 0;
     // 明确由宿主生成的PNG结果转成MCP image content，正文不重复携带Base64。
     bool pngImageResult = false;
+    // 登记这个工具的插件 id；编辑器自带为 core。只供插件清单与按插件启停使用，不写进 tools/list。
+    QString source = QStringLiteral("core");
 };
 
 struct ResourceDefinition {

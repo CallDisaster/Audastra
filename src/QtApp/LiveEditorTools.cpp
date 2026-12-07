@@ -2000,6 +2000,7 @@ private:
         tool.maxResponseBytes = maxResponseBytes;
         tool.maxRequestIdBytes = maxRequestIdBytes;
         tool.pngImageResult = pngImageResult;
+        tool.source = toolSource_;
         // 带身份的工具都可改用 binding_token：schema 里这几个字段不再必填，缺失时由下面的入口检查。
         QStringList tokenFields;
         tool.inputSchema = WithBindingToken(std::move(tool.inputSchema), &tokenFields);
@@ -2408,7 +2409,8 @@ private:
                     });
                 });
         }
-        // 正式版不注册 WarVK 工具；地图里已有的设置照常保存。
+        // 正式版不注册 WarVK 工具；地图里已有的设置照常保存。WarVK 迁出成插件前由编辑器代为登记。
+        toolSource_ = QStringLiteral("warvk");
         if (WarVKFeaturesShown())
             AddTool("map_test_prepare_warvk_link",
                 "只准备、不启动的 WarVK 联动测试：用当前编辑内容生成测试副本（与“测试”相同的准备流程，联动副本不建点光，由联动建），"
@@ -2437,6 +2439,7 @@ private:
                     return check.value("ok").toBool() ? definition.query(project_, arguments) : check;
                 });
         }
+        toolSource_ = QStringLiteral("core");
         for (auto definition : Mcp::ObjectToolDefinitions()) {
             const auto name = definition.name;
             const bool write = definition.permission == Mcp::ToolPermission::Edit;
@@ -2537,6 +2540,8 @@ private:
     QString bindingKey_, bindingContentKey_;
     std::optional<Trigger::TriggerGraphBinding> cachedBinding_;
     QStringList registeredNames_;
+    // 正在登记的工具属于哪个插件；内置为 core。
+    QString toolSource_ = QStringLiteral("core");
     bool busy_ = false;
     QString projectIdentity_;
     std::filesystem::path root_, archive_, uiRoot_;

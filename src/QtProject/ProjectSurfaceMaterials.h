@@ -16,7 +16,7 @@ namespace War3Map::QtProject {
 // 地图材质表（WarVK\materials.ini）在当前工程里的读写：材质面板、Agent 命令与保存前检查共用。
 // 表和材质图片都是普通导入成员：读的是当前有效内容（待导入优先，其次已打开的地图或目录），
 // 写入走资源撤销栈，一次修改（新表正文 + 新导入的图片）是一步撤销。
-inline constexpr std::size_t kSurfaceMaterialTableMaxBytes = 1024 * 1024;
+inline constexpr std::size_t kSurfaceMaterialTableMaxBytes = Plugins::kWarVKMaterialsMaxBytes;
 
 struct SurfaceMaterialTableState {
     Services::SurfaceMaterialTableDocument document;
