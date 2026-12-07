@@ -1,5 +1,6 @@
 #include "War3MapCore/Script/MapScriptBuild.h"
 #include "War3MapCore/Script/ScriptSections.h"
+#include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapDocument.h"
@@ -526,8 +527,18 @@ void TestWarVKScriptBytesStayFixed() {
         return " " + std::string(name) + ": sha256=" + *digest.value + " expected=" + std::string(expectedSha256)
             + " actual written to " + out.string() + ";";
     };
-    const auto changed = check(false, "9ab273f58d104819a86018c5ea260327e4608558b53d2a9bfa8f689ea9c26fce", "normal")
-        + check(true, "5f1f7ba66ce9ef344599da03c8e9fda44028335ff1da1b40b373c72e2c13c5a3", "linked");
+    constexpr std::string_view normal = "9ab273f58d104819a86018c5ea260327e4608558b53d2a9bfa8f689ea9c26fce";
+    constexpr std::string_view linked = "5f1f7ba66ce9ef344599da03c8e9fda44028335ff1da1b40b373c72e2c13c5a3";
+    auto changed = check(false, normal, "normal") + check(true, linked, "linked");
+    // 作者关掉 WarVK 只关入口：脚本段照常读 warvk.ini、照常写出，两种生成逐字节不变。
+    {
+        struct Restore {
+            ~Restore() { Plugins::SetDisabledPluginEntries({}); }
+        } restore;
+        Plugins::SetDisabledPluginEntries({std::string(Plugins::kWarVKPluginId)});
+        Require(!Plugins::PluginEntriesShown(Plugins::kWarVKPluginId), "WarVK entries switched off for this check");
+        changed += check(false, normal, "normal-warvk-off") + check(true, linked, "linked-warvk-off");
+    }
     if (!changed.empty()) throw std::runtime_error("WarVK script bytes changed:" + changed);
 }
 

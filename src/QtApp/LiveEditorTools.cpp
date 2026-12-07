@@ -49,7 +49,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Render/ModelGameLimits.h"
-#include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Services/TerrainBoundsEditService.h"
 #include "War3MapCore/Services/TerrainPathingSave.h"
 #include "War3MapCore/VerifiedFile.h"
@@ -2435,7 +2435,7 @@ private:
         }
         // 正式版不注册 WarVK 工具；地图里已有的设置照常保存。WarVK 迁出成插件前由编辑器代为登记。
         toolSource_ = QStringLiteral("warvk");
-        if (WarVKFeaturesShown())
+        if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId))
             AddTool("map_test_prepare_warvk_link",
                 "只准备、不启动的 WarVK 联动测试：用当前编辑内容生成测试副本（与“测试”相同的准备流程，联动副本不建点光，由联动建），"
                 "编辑器开始等游戏连接（10 分钟内不连上即放弃），游戏由调用方带着返回的 environment 在别处启动。"
@@ -2449,7 +2449,7 @@ private:
                     if (!check.value("ok").toBool()) return check;
                     return ForwardMapTest("map_test_prepare_warvk_link", arguments);
                 });
-        if (WarVKFeaturesShown()) for (auto definition : LiveWarVKTools()) {
+        if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId)) for (auto definition : LiveWarVKTools()) {
             auto properties = IdentityProperties();
             for (auto field = definition.properties.begin(); field != definition.properties.end(); ++field)
                 properties.insert(field.key(), field.value());

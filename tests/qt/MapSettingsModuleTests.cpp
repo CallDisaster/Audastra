@@ -1,4 +1,6 @@
 #include "MapSettingsModule.h"
+#include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 #include "MapPlayerEnumDelegate.h"
 #include "EditorProject.h"
 #include "Fonts/FontLoader.h"
@@ -96,7 +98,27 @@ private slots:
     void NavigationRestoresSectionAndPreservesUnappliedDraft();
     void WarcraftPreviewUsesCurrentWtsAndExistingApplyUndo();
     void OmittedCustomTablesOfferCreation();
+    void WarVKSectionFollowsPluginSwitch();
 };
+
+// 地图设置的 WarVK 分组按登记的标题和 objectName 建；作者关掉 WarVK 后不建，地图照常可编辑。
+void MapSettingsModuleTests::WarVKSectionFollowsPluginSwitch() {
+    using namespace War3Map::Plugins;
+    if (!PluginEntriesBuilt(kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
+    struct Restore {
+        ~Restore() { SetDisabledPluginEntries({}); }
+    } restore;
+    const auto* entry = BuiltinUiContributions().Find(kWarVKPluginId, WarVKUi::kMapSettings);
+    QVERIFY(entry);
+    for (const bool disabled : {false, true}) {
+        SetDisabledPluginEntries(disabled ? std::vector<std::string>{std::string(kWarVKPluginId)} : std::vector<std::string>{});
+        const auto members = ReferencedSettingsMembers(); QVERIFY(!members.empty());
+        QtProject::EditorProject project; OpenMembers(project, members);
+        Modules::MapSettingsModule module(project); auto* page = module.Widget();
+        QCOMPARE(page->findChild<QWidget*>(QString::fromStdString(entry->item.objectName)) != nullptr, !disabled);
+        QVERIFY(page->findChild<QLineEdit*>(QStringLiteral("mapSettings_author")));
+    }
+}
 
 void MapSettingsModuleTests::WarcraftPreviewUsesCurrentWtsAndExistingApplyUndo() {
     using UiKit::WarcraftTextPreview;

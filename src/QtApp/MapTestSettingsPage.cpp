@@ -1,7 +1,7 @@
 #include "MapTestSettingsPage.h"
 #include "War3MapCore/HLua/Framework.h"
 #include "War3MapCore/Services/ExternalDependencies.h"
-#include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 #include "../QtCommon/LocalConsentPreference.h"
 #include "../QtCommon/MapBackupPaths.h"
 #include "../QtCommon/MapTestDisplayPreference.h"
@@ -159,9 +159,10 @@ MapTestSettingsPage::MapTestSettingsPage(
     cursorLock_->setObjectName(QStringLiteral("mapTestCursorLock"));
     cursorLock_->setChecked(display.cursorLock);
     testForm->addRow(cursorLock_);
-    if (WarVKFeaturesShown()) {
-        warvkLiveLink_ = new QCheckBox(tr("测试时 WarVK 联动"), testGroup);
-        warvkLiveLink_->setObjectName(QStringLiteral("mapTestWarVKLiveLink"));
+    if (const auto* entry = Plugins::ShownUiContribution(Plugins::UiSlot::MapTestSettings,
+            Plugins::kWarVKPluginId, Plugins::WarVKUi::kLiveLink)) {
+        warvkLiveLink_ = new QCheckBox(QString::fromStdString(entry->item.title), testGroup);
+        warvkLiveLink_->setObjectName(QString::fromStdString(entry->item.objectName));
         warvkLiveLink_->setChecked(stored.value(QStringLiteral("mapTest/warvkLiveLink"), false).toBool());
         testForm->addRow(warvkLiveLink_);
     }

@@ -3,7 +3,7 @@
 #include "WorldViewport.h"
 #include "EditorProject.h"
 
-#include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/PluginEntries.h"
 
 #include <QPushButton>
 
@@ -36,7 +36,7 @@ void WorldModule::StopPointLightPlacing(bool releaseViewport) {
 }
 
 void WorldModule::ReloadWarVKSettings() {
-    if (!WarVKFeaturesShown() || !page_) return;
+    if (!War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId) || !page_) return;
     ReloadWarVKLightingInputs();
     ApplyWarVKLighting();
     std::string sky;

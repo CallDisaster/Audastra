@@ -22,10 +22,19 @@ void SetPluginSafeMode(bool enabled);
 
 [[nodiscard]] std::vector<Plugins::PluginRecord> ScanEditorPlugins();
 
+// 内置插件（core 除外）可以停用入口：写设置 plugins/disabled，重启后生效。插件的数据照常读写。
+[[nodiscard]] bool CanDisablePluginEntries(const Plugins::PluginRecord& record);
+[[nodiscard]] bool PluginEntriesDisabledSetting(const QString& pluginId);
+void SetPluginEntriesDisabledSetting(const QString& pluginId, bool disabled);
+
 [[nodiscard]] QString PluginLocationLabel(Plugins::PluginLocation location);
 [[nodiscard]] QString PluginStateLabel(Plugins::PluginState state);
 // 状态之外的原因：清单无效、版本不兼容、重名的诊断，或本版本尚不加载外部插件。
 [[nodiscard]] QString PluginReason(const Plugins::PluginRecord& record);
+
+// 登记的界面入口清单（--dump-ui-contributions）：每个入口的位置、标题、objectName 和本进程是否显示，
+// 以及各内置插件入口的构建/停用状态。只读，不建界面。
+[[nodiscard]] QJsonObject UiContributionsJson();
 
 // 给 Agent 的插件列表；toolCounts 为各插件登记的 MCP 工具数。
 [[nodiscard]] QJsonObject PluginCatalogJson(const std::vector<Plugins::PluginRecord>& records,

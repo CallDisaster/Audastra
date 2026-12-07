@@ -3,7 +3,7 @@
 #include "ObjectModule.h"
 #include "EditorProject.h"
 #include "ObjectModels.h"
-#include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 
 #include <QCheckBox>
 #include <QSignalBlocker>
@@ -18,8 +18,12 @@
 namespace War3Map::Modules {
 
 QWidget* ObjectModule::BuildFarDoodadToggle() {
-    farDoodad_ = new QCheckBox(tr("远景"));
-    farDoodad_->setObjectName(QStringLiteral("objectWarVKFar"));
+    // 不带或关掉 WarVK 时不建这个勾选，地图设置里已有的远景类型照常保存。
+    const auto* entry = Plugins::ShownUiContribution(Plugins::UiSlot::ObjectFieldAction,
+        Plugins::kWarVKPluginId, Plugins::WarVKUi::kFarDoodad);
+    if (!entry) return nullptr;
+    farDoodad_ = new QCheckBox(QString::fromStdString(entry->item.title));
+    farDoodad_->setObjectName(QString::fromStdString(entry->item.objectName));
     farDoodad_->setToolTip(tr("WarVK 远景类型 · 地图设置 → WarVK"));
     farDoodad_->setVisible(false);
     connect(farDoodad_, &QCheckBox::clicked, this, [this](bool far) {
@@ -53,8 +57,7 @@ QString ObjectModule::CurrentObjectRawcode() const {
 
 void ObjectModule::UpdateFarDoodadToggle() {
     if (!farDoodad_) return;
-    const bool doodads = WarVKFeaturesShown()
-        && currentObjectType_ == static_cast<int>(ObjectData::ObjectType::Doodad) && !project_->projectRoot_.empty();
+    const bool doodads = currentObjectType_ == static_cast<int>(ObjectData::ObjectType::Doodad) && !project_->projectRoot_.empty();
     farDoodad_->setVisible(doodads);
     if (!doodads) return;
     const auto code = CurrentObjectRawcode();

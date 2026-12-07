@@ -1,11 +1,14 @@
 // 插件宿主：清单解析、插件 id 与版本范围、贡献登记表、自有成员登记表、插件目录扫描。
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/ProductFeatures.h"
 #include "War3MapCore/Plugins/ContributionRegistry.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
 #include "War3MapCore/Services/MapRuntimePackage.h"
 #include "War3MapCore/Services/SaveParticipantRegistry.h"
@@ -347,6 +350,41 @@ void TestPluginDiagnostics() {
         Require(!PluginOfSubsystem(subsystem), std::string("not a plugin subsystem: ") + subsystem);
 }
 
+// 插件入口开关：core 关不掉；关掉 warvk 只关入口，插件清单记为未启用；界面入口按位置和开关给出。
+void TestPluginEntriesAndUiContributions() {
+    struct Restore {
+        ~Restore() { SetDisabledPluginEntries({}); }
+    } restore;
+    const bool built = WarVKFeaturesShown();
+    Require(PluginEntriesShown(kCorePluginId) && PluginEntriesBuilt(kWarVKPluginId) == built
+            && PluginEntriesShown(kWarVKPluginId) == built && !PluginEntriesBuilt("demo") && !PluginEntriesShown("demo"),
+        "entries follow the build switch by default");
+    SetDisabledPluginEntries({"warvk", "core", "warvk", "demo"});
+    Require(DisabledPluginEntries() == std::vector<std::string>{"demo", "warvk"}, "disabled ids are sorted, merged, core dropped");
+    Require(PluginEntriesShown(kCorePluginId) && !PluginEntriesShown(kWarVKPluginId) && PluginEntriesDisabledByUser(kWarVKPluginId)
+            && PluginEntriesBuilt(kWarVKPluginId) == built, "core stays on, warvk entries off");
+    const auto records = BuiltinPluginRecords(PluginVersion{0, 5, 14});
+    Require(records.size() == 2 && records[0].state == PluginState::Active && records[1].id == kWarVKPluginId
+            && records[1].state == PluginState::Disabled, "catalog shows the switched-off builtin as disabled");
+
+    const auto& ui = BuiltinUiContributions();
+    std::vector<std::string> names;
+    for (const auto& entry : ui.Ordered()) {
+        Require(entry.pluginId == kWarVKPluginId && !entry.item.title.empty() && !entry.item.objectName.empty()
+                && !UiSlotName(entry.item.slot).empty(), "builtin UI entry is complete");
+        names.push_back(entry.item.objectName);
+        Require(!ShownUiContribution(entry.item.slot, entry.pluginId, entry.id), "switched-off plugin builds no UI entry");
+    }
+    Require(ui.Size() == 7, "seven WarVK UI entries");
+    std::sort(names.begin(), names.end());
+    Require(std::adjacent_find(names.begin(), names.end()) == names.end(), "object names are unique");
+    SetDisabledPluginEntries({});
+    const auto* live = ShownUiContribution(UiSlot::MapTestSettings, kWarVKPluginId, WarVKUi::kLiveLink);
+    Require((live != nullptr) == built && (!live || live->item.objectName == "mapTestWarVKLiveLink"), "entry shown when built");
+    Require(!ShownUiContribution(UiSlot::WorldDock, kWarVKPluginId, WarVKUi::kLiveLink), "entry asked from the wrong slot");
+    Require(!ShownUiContribution(UiSlot::WorldDock, kWarVKPluginId, "missing"), "unregistered entry");
+}
+
 int main() {
     try {
         TestVersionsAndRanges();
@@ -356,6 +394,7 @@ int main() {
         TestOwnedMembers();
         TestSaveParticipantRegistry();
         TestPluginDiagnostics();
+        TestPluginEntriesAndUiContributions();
         TestCatalog();
     } catch (const std::exception& failure) {
         std::cerr << "FAIL: " << failure.what() << '\n';

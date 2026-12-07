@@ -5,9 +5,12 @@
 #include "UpdateClient.h"
 #include "UpdateDialog.h"
 #include "Fonts/FontLoader.h"
+#include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 #include "Theme/ThemeManager.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
@@ -114,6 +117,7 @@ private slots:
     void init();
     void SharedGuttersAndWrappedUpdateContent_data();
     void SharedGuttersAndWrappedUpdateContent();
+    void PluginEntriesFollowSwitch();
 
 private:
     QTemporaryDir settingsRoot_;
@@ -137,6 +141,29 @@ void SettingsLayoutTests::init() {
     QSettings stored;
     stored.clear(); stored.sync();
     QCOMPARE(stored.status(), QSettings::NoError);
+}
+
+// 设置页上的 WarVK 入口按登记的标题和 objectName 建；作者关掉 WarVK 后不建（渲染后端控件只隐藏，不改写存的值）。
+void SettingsLayoutTests::PluginEntriesFollowSwitch() {
+    using namespace War3Map::Plugins;
+    if (!PluginEntriesBuilt(kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
+    struct Restore {
+        ~Restore() { SetDisabledPluginEntries({}); }
+    } restore;
+    const auto* live = BuiltinUiContributions().Find(kWarVKPluginId, WarVKUi::kLiveLink);
+    const auto* backend = BuiltinUiContributions().Find(kWarVKPluginId, WarVKUi::kRenderBackend);
+    QVERIFY(live && backend);
+    for (const bool disabled : {false, true}) {
+        SetDisabledPluginEntries(disabled ? std::vector<std::string>{std::string(kWarVKPluginId)} : std::vector<std::string>{});
+        War3Map::QtApp::MapTestSettingsPage mapTest(settingsRoot_.filePath(QStringLiteral("installation")));
+        auto* checkbox = mapTest.findChild<QCheckBox*>(QString::fromStdString(live->item.objectName));
+        QCOMPARE(checkbox != nullptr, !disabled);
+        if (checkbox) QCOMPARE(checkbox->text(), QString::fromStdString(live->item.title));
+        War3Map::QtApp::WorldEffectsSettingsPage effects;
+        auto* combo = effects.findChild<QComboBox*>(QString::fromStdString(backend->item.objectName));
+        QVERIFY(combo);
+        QCOMPARE(combo->isHidden(), disabled);
+    }
 }
 
 void SettingsLayoutTests::SharedGuttersAndWrappedUpdateContent_data() {

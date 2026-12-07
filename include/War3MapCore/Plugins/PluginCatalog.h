@@ -52,8 +52,10 @@ struct PluginCatalogOptions {
 // 内置插件在前，外部插件按目录优先级和目录名排序；结果与目录枚举顺序无关。
 [[nodiscard]] std::vector<PluginRecord> ScanPluginCatalog(const PluginCatalogOptions& options);
 
-// 插件的编辑器级设置都放在 plugins/<id>/ 下；启用列表在 plugins/enabled。
+// 插件的编辑器级设置都放在 plugins/<id>/ 下；外部插件的启用列表在 plugins/enabled，
+// 作者关掉入口的内置插件在 plugins/disabled（重启后生效，见 PluginEntries.h）。
 inline constexpr std::string_view kEnabledPluginsSettingsKey = "plugins/enabled";
+inline constexpr std::string_view kDisabledPluginsSettingsKey = "plugins/disabled";
 [[nodiscard]] std::string PluginSettingsKey(std::string_view pluginId, std::string_view key);
 
 } // namespace War3Map::Plugins

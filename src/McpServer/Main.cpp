@@ -6,6 +6,7 @@
 #include "McpHttpTransport.h"
 #include "AudastraVersion.generated.h"
 #include "../QtCommon/MapBackupPaths.h"
+#include "../QtCommon/PluginEntrySettings.h"
 
 #include <QCoreApplication>
 #include <QCommandLineParser>
@@ -43,12 +44,20 @@ int main(int argc, char* argv[]) {
     parser.addOption(httpTokenEnvOpt);
     QCommandLineOption feedbackDataOpt("feedback-data-dir", "使用显式本地反馈队列目录；不恢复用户同意、不发送网络请求", "path");
     parser.addOption(feedbackDataOpt);
+    QCommandLineOption disablePluginOpt("disable-plugin", "本进程关掉这个内置插件的工具（可重复，不写回设置）", "id");
+    parser.addOption(disablePluginOpt);
     // 帮助与 war3-map-cli 一样按 UTF-8 输出；Qt 默认按系统代码页输出，管道读取方会得到乱码。
     if (parser.parse(app.arguments()) && parser.isSet(helpOpt)) {
         std::cout << parser.helpText().toUtf8().constData() << std::flush;
         return 0;
     }
     parser.process(app);
+    // 与编辑器同一份“关掉的内置插件”设置，加本进程的 --disable-plugin；须在登记工具之前。
+    if (QString invalid; !War3Map::QtCommon::ConfigurePluginEntries(
+            War3Map::QtCommon::OpenEditorSettings(), parser.values(disablePluginOpt), &invalid)) {
+        std::cerr << "PLUGIN_ARGUMENT_INVALID: 插件 id 写法不对：" << invalid.toStdString() << '\n';
+        return 2;
+    }
 
     War3Map::Mcp::McpServer server;
     server.SetCampaignBackupOptionsProvider([] {

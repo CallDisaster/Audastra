@@ -2,6 +2,7 @@
 
 #include "../QtCommon/ApplicationPaths.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -50,6 +51,24 @@ std::vector<Plugins::PluginRecord> ScanEditorPlugins() {
     return Plugins::ScanPluginCatalog(options);
 }
 
+bool CanDisablePluginEntries(const Plugins::PluginRecord& record) {
+    return record.location == Plugins::PluginLocation::Builtin && record.id != Plugins::kCorePluginId;
+}
+
+bool PluginEntriesDisabledSetting(const QString& pluginId) {
+    return QSettings().value(Text(Plugins::kDisabledPluginsSettingsKey)).toStringList().contains(pluginId);
+}
+
+void SetPluginEntriesDisabledSetting(const QString& pluginId, bool disabled) {
+    QSettings settings;
+    auto ids = settings.value(Text(Plugins::kDisabledPluginsSettingsKey)).toStringList();
+    ids.removeAll(pluginId);
+    if (disabled) ids << pluginId;
+    ids.sort();
+    if (ids.isEmpty()) settings.remove(Text(Plugins::kDisabledPluginsSettingsKey));
+    else settings.setValue(Text(Plugins::kDisabledPluginsSettingsKey), ids);
+}
+
 QString PluginLocationLabel(Plugins::PluginLocation location) {
     switch (location) {
     case Plugins::PluginLocation::Builtin: return QObject::tr("内置");
@@ -77,7 +96,24 @@ QString PluginReason(const Plugins::PluginRecord& record) {
     for (const auto& diagnostic : record.diagnostics) messages << QString::fromStdString(diagnostic.message);
     if (messages.isEmpty() && record.state == Plugins::PluginState::NotLoaded)
         messages << QObject::tr("本版本尚不加载外部插件。");
+    if (CanDisablePluginEntries(record)
+        && PluginEntriesDisabledSetting(QString::fromStdString(record.id)) != Plugins::PluginEntriesDisabledByUser(record.id))
+        messages << QObject::tr("重启后生效。");
     return messages.join(QStringLiteral("；"));
+}
+
+QJsonObject UiContributionsJson() {
+    QJsonArray contributions;
+    for (const auto& entry : Plugins::BuiltinUiContributions().Ordered())
+        contributions.append(QJsonObject{{"plugin", QString::fromStdString(entry.pluginId)}, {"id", QString::fromStdString(entry.id)},
+            {"slot", Text(Plugins::UiSlotName(entry.item.slot))}, {"order", entry.order},
+            {"title", QString::fromStdString(entry.item.title)}, {"object_name", QString::fromStdString(entry.item.objectName)},
+            {"shown", Plugins::ShownUiContribution(entry.item.slot, entry.pluginId, entry.id) != nullptr}});
+    QJsonArray plugins;
+    for (const auto id : {Plugins::kCorePluginId, Plugins::kWarVKPluginId})
+        plugins.append(QJsonObject{{"id", Text(id)}, {"built", Plugins::PluginEntriesBuilt(id)},
+            {"disabled", Plugins::PluginEntriesDisabledByUser(id)}, {"shown", Plugins::PluginEntriesShown(id)}});
+    return {{"schema_version", 1}, {"count", contributions.size()}, {"contributions", contributions}, {"plugins", plugins}};
 }
 
 QJsonObject PluginCatalogJson(const std::vector<Plugins::PluginRecord>& records, const QMap<QString, int>& toolCounts) {

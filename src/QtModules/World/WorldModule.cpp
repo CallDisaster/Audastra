@@ -29,7 +29,7 @@
 #include "War3MapCore/MapData/TerrainRampEditing.h"
 #include "War3MapCore/Render/SceneEnvironment.h"
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
-#include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 
 #include "Icons/SvgIcons.h"
 #include "Widgets/ElidedLabel.h"
@@ -407,15 +407,21 @@ QWidget* WorldModule::Widget() {
     assetDock_ = dock("worldAssetDock", tr("资源浏览器"), assetBrowser_, Qt::LeftDockWidgetArea);
     inspectorDock_ = dock("worldInspectorDock", tr("属性"), BuildInspector(), Qt::RightDockWidgetArea);
     worldDockHost_->tabifyDockWidget(toolDock_, assetDock_); toolDock_->raise();
-    // 表面材质只在 WarVK 入口显示时提供；与属性同组，默认显示属性。
-    if (WarVKFeaturesShown()) {
+    // WarVK 的两个面板按登记的界面入口建（不带或关掉 WarVK 时不建）；与属性同组，默认显示属性。
+    using Plugins::UiSlot;
+    namespace WarVKUi = Plugins::WarVKUi;
+    if (const auto* entry = Plugins::ShownUiContribution(UiSlot::WorldDock, Plugins::kWarVKPluginId, WarVKUi::kMaterialDock)) {
         materialPanel_ = new WorldSurfaceMaterialPanel(project_, worldDockHost_);
         materialPanel_->SetResourcePickerFactory(resourcePickerFactory_);
-        materialDock_ = dock("worldMaterialDock", tr("材质"), materialPanel_, Qt::RightDockWidgetArea);
-        worldDockHost_->tabifyDockWidget(inspectorDock_, materialDock_);
+        materialDock_ = dock(entry->item.objectName.c_str(), QString::fromStdString(entry->item.title), materialPanel_,
+            Qt::RightDockWidgetArea);
+        worldDockHost_->tabifyDockWidget(inspectorDock_, materialDock_); inspectorDock_->raise();
+    }
+    if (const auto* entry = Plugins::ShownUiContribution(UiSlot::WorldDock, Plugins::kWarVKPluginId, WarVKUi::kPointLightDock)) {
         // 点光：同一张点光表加视口放置；面板关掉时视口不画点光标记。
         pointLightPanel_ = new WorldPointLightPanel(project_, worldDockHost_);
-        pointLightDock_ = dock("worldPointLightDock", tr("点光"), pointLightPanel_, Qt::RightDockWidgetArea);
+        pointLightDock_ = dock(entry->item.objectName.c_str(), QString::fromStdString(entry->item.title), pointLightPanel_,
+            Qt::RightDockWidgetArea);
         worldDockHost_->tabifyDockWidget(inspectorDock_, pointLightDock_); inspectorDock_->raise();
         connect(pointLightPanel_, &WorldPointLightPanel::OverlayChanged, this, &WorldModule::UpdateOverlay);
         connect(pointLightDock_->toggleViewAction(), &QAction::toggled, this, [this] { UpdateOverlay(); });
@@ -654,7 +660,7 @@ void WorldModule::Refresh() {
     WorldShadowInput shadow;
     shadow.context = ShadowContextFor(project_, sourceRaw.get(), shadowRelationMemo_);
     shadow.read.emplace(project_.ReadMapMember("war3map.shd"));
-    if (WarVKFeaturesShown()) {
+    if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId)) {
         surfaceMaterials_ = ReadSurfaceMaterials();
         // 天空模型随主模型场景装好后显示；设置读不出时写进运行日志，不显示天空。
         if (const auto warvk = project_.QueryWarVKMapSettings(); warvk.Succeeded() && warvk.value) skyModelPath_ = warvk.value->skyModel;
@@ -1221,7 +1227,7 @@ std::shared_ptr<const Render::SurfaceMaterialTable> WorldModule::ReadSurfaceMate
 // 材质面板或 Agent 改了材质表：地形不重读，模型场景按新表重新捕获。不能走 RefreshPlacements：
 // 动画路径按地图编辑修订判断有无变化，改材质表不动这个修订，会把这次刷新当成没变化吞掉。
 void WorldModule::ReloadSurfaceMaterials() {
-    if (!WarVKFeaturesShown()) return;
+    if (!War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId)) return;
     surfaceMaterials_ = ReadSurfaceMaterials();
     // 地形还没装好时模型尚未捕获，装好后自然按新表捕获。
     if (terrain_ && page_ && viewport_) StartModels(generation_);

@@ -865,6 +865,7 @@ private slots:
     void SurfaceMaterialPanelEditsDetailSets();
     void PointLightPanelKeepsHeightAboveGround();
     void WarVKLightingPreviewFollowsControlsAndBackend();
+    void WarVKEntriesFollowPluginSwitch();
     void TerrainTextureSlotWorkerRejectsStale_data();
     void TerrainTextureSlotWorkerRejectsStale();
     void TerrainTextureSlotWorkerSurvivesModuleDestruction();

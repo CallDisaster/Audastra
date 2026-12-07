@@ -8,11 +8,15 @@
 #include "ProgramIssueApplication.h"
 #include "McpProductTools.h"
 #include "EditorPlugins.h"
+#include "../QtCommon/PluginEntrySettings.h"
 #include "War3MapCore/Update/UpdateInstaller.h"
 
 #include "Fonts/FontLoader.h"
 
 #include <QApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
 #include <QSettings>
 #include <QCoreApplication>
 #include <QLibraryInfo>
@@ -87,6 +91,21 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     War3Map::QtCommon::StartDiagnosticHeartbeat(&application);
     const bool saveInProcessOnly = arguments.contains(QStringLiteral("--in-process-only"));
     War3Map::QtApp::ConfigureApplicationIdentity(settingsProfile);
+    // 关掉入口的内置插件：设置加本进程的 --disable-plugin（可重复，不写回设置）；须在建任何界面和工具之前。
+    {
+        QStringList disabledPlugins;
+        for (qsizetype index = 0; index < arguments.size(); ++index) {
+            if (arguments[index] != QStringLiteral("--disable-plugin")) continue;
+            if (index + 1 >= arguments.size() || arguments[index + 1].startsWith(QStringLiteral("--"))) {
+                QTextStream(stderr) << "PLUGIN_ARGUMENT_INVALID: --disable-plugin 需要插件 id。\n"; return 1;
+            }
+            disabledPlugins << arguments[++index];
+        }
+        QString invalid;
+        if (!War3Map::QtCommon::ConfigurePluginEntries(QSettings(), disabledPlugins, &invalid)) {
+            QTextStream(stderr) << "PLUGIN_ARGUMENT_INVALID: 插件 id 写法不对：" << invalid << "\n"; return 1;
+        }
+    }
 
     // Qt 自带对话框和标准按钮跟随系统中文；业务文案仍由源码中的中文 tr() 提供。
     // qt_*.qm 是元目录，覆盖 qtbase 与多媒体等模块。
@@ -145,6 +164,24 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         out.setEncoding(QStringConverter::Utf8);
         for (const QString& line : log) out << line << '\n';
         return dumped ? 0 : 4;
+    }
+    // 只读导出登记的插件界面入口后退出：不建窗口、不打开地图、不经 MCP，也不写运行日志。
+    if (const auto dumpOption = arguments.indexOf(QStringLiteral("--dump-ui-contributions")); dumpOption >= 0) {
+        if (arguments.count(QStringLiteral("--dump-ui-contributions")) != 1 || dumpOption + 1 >= arguments.size()
+            || arguments[dumpOption + 1].isEmpty() || arguments[dumpOption + 1].startsWith(QStringLiteral("--"))
+            || headlessProbe || healthRequested || workspaceOption >= 0 || arguments.contains(QStringLiteral("--open-map"))
+            || arguments.contains(QStringLiteral("--open-project")) || arguments.contains(QStringLiteral("--measure-world"))
+            || arguments.contains(QStringLiteral("--probe-world"))) return 1;
+        const auto bytes = QJsonDocument(War3Map::QtApp::UiContributionsJson()).toJson(QJsonDocument::Indented);
+        QSaveFile output(arguments[dumpOption + 1]);
+        QTextStream out(stdout);
+        out.setEncoding(QStringConverter::Utf8);
+        if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
+            out << "dump-ui-contributions=write-failed " << output.errorString() << '\n';
+            return 4;
+        }
+        out << "dump-ui-contributions=" << War3Map::QtApp::UiContributionsJson().value("count").toInt() << '\n';
+        return 0;
     }
     if (!headlessProbe) StartRunLog(arguments);
     // 测量、探针与对照用（须在下面的无界面探针开图之前生效）：本进程显式选显卡（显卡键、名称片段或 default），覆盖编辑器设置，不写回设置。

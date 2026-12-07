@@ -1,6 +1,7 @@
 #pragma once
 // 编辑器插件清单（plugin.json）：解析、校验、插件 id 与接口版本匹配。只读数据，不加载任何插件代码。
 
+#include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Types.h"
 
 #include <compare>
@@ -17,9 +18,7 @@ namespace War3Map::Plugins {
 inline constexpr std::uint32_t kManifestSchema = 1;
 inline constexpr std::size_t kManifestMaxBytes = 256 * 1024;
 inline constexpr std::string_view kManifestFileName = "plugin.json";
-// 编辑器自身登记的内置贡献都归在这个 id 下。
-inline constexpr std::string_view kCorePluginId = "core";
-inline constexpr std::string_view kWarVKPluginId = "warvk";
+// kCorePluginId、kWarVKPluginId 见 PluginEntries.h（Core 的入口开关也要用）。
 
 struct PluginVersion {
     std::uint32_t major = 0, minor = 0, patch = 0;

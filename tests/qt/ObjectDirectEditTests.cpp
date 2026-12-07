@@ -7,6 +7,8 @@
 #include "Theme/ThemeManager.h"
 #include "Widgets/ObjectTreeBrowser.h"
 
+#include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
@@ -122,6 +124,7 @@ private slots:
     void RealAudastraBatchNamesReadOnlyProjection();
     void TreeMultiSelectClonesAsOneUndoAndPrefillsBatch();
     void DeleteCustomObjectsAfterConfirmation();
+    void FarDoodadToggleFollowsPluginSwitch();
 };
 
 void ObjectDirectEditTests::RealAudastraBatchNamesReadOnlyProjection() {
@@ -281,6 +284,37 @@ void ObjectDirectEditTests::MapFieldNamesUseSharedStringResolutionWithoutWriting
     QCOMPARE(project.objectDocuments_[0]->DocumentFingerprint(), fingerprint);
     QCOMPARE(project.objectUndoStacks_[0]->count(), 0);
     QCOMPARE(project.mapDocument_->ResolveString("TRIGSTR_8").value, std::optional<std::string>(sourceBody));
+}
+
+// 物编的 WarVK“远景”勾选按登记的 objectName 建；作者关掉 WarVK 后不建。
+void ObjectDirectEditTests::FarDoodadToggleFollowsPluginSwitch() {
+    using namespace War3Map::Plugins;
+    if (!PluginEntriesBuilt(kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
+    struct Restore {
+        ~Restore() { SetDisabledPluginEntries({}); }
+    } restore;
+    const auto* entry = BuiltinUiContributions().Find(kWarVKPluginId, WarVKUi::kFarDoodad);
+    QVERIFY(entry);
+    for (const bool disabled : {false, true}) {
+        SetDisabledPluginEntries(disabled ? std::vector<std::string>{std::string(kWarVKPluginId)} : std::vector<std::string>{});
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        War3Map::QtProject::EditorProject project;
+        project.projectRoot_ = std::filesystem::path(workspace.path().toStdWString());
+        project.sourceArchivePath_ = project.projectRoot_ / "synthetic.w3x";
+        project.objectDocuments_[0] = EmptyUnitDocument();
+        QVERIFY(project.objectDocuments_[0]);
+        auto native = NativeObjectDocument::CreateEmpty(ObjectType::Unit, 2);
+        QVERIFY(native.Succeeded());
+        project.nativeObjectDocuments_[0] = std::make_unique<NativeObjectDocument>(std::move(*native.value));
+        project.objectUndoStacks_[0] = new QUndoStack(&project);
+        QVERIFY(InstallSyntheticDefinitions(project));
+        War3Map::Modules::ObjectModule module(project);
+        auto* page = module.Widget();
+        auto* toggle = page->findChild<QCheckBox*>(QString::fromStdString(entry->item.objectName));
+        QCOMPARE(toggle != nullptr, !disabled);
+        if (toggle) QCOMPARE(toggle->text(), QString::fromStdString(entry->item.title));
+    }
 }
 
 void ObjectDirectEditTests::FirstStandardFieldEditIsOneUndoableMapOverride() {

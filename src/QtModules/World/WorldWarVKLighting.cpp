@@ -6,7 +6,7 @@
 #include "EditorProject.h"
 
 #include "War3MapCore/MapData/WarVKMapSettings.h"
-#include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/PluginEntries.h"
 
 #include <QComboBox>
 #include <QJsonArray>
@@ -83,7 +83,7 @@ QJsonObject PointLightStatusJson(const War3RenderPointLightStatusV2& status) {
 } // namespace
 
 bool WorldModule::WarVKLightingActive() const {
-    return warvkLighting_ && WarVKFeaturesShown() && viewport_ && viewport_->HasTerrainGridSupport()
+    return warvkLighting_ && War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId) && viewport_ && viewport_->HasTerrainGridSupport()
         && viewport_->HasTerrainGridUnlitSupport();
 }
 

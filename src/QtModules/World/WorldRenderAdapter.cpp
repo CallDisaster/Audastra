@@ -1,6 +1,6 @@
 #include "WorldRenderAdapter.h"
 
-#include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Render/RenderAdapters.h"
 
 #include <QCoreApplication>
@@ -87,7 +87,7 @@ RenderBackend ReadRenderBackendPreference() {
         QMutexLocker lock(&overrideMutex);
         if (backendOverride) return *backendOverride;
     }
-    if (!WarVKFeaturesShown()) return RenderBackend::D3D11; // 发布版只带 D3D11 插件
+    if (!War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId)) return RenderBackend::D3D11; // 发布版只带 D3D11 插件
     return ParseRenderBackend(QSettings{}.value(QString::fromLatin1(kRenderBackendSettingsKey)).toString())
         .value_or(RenderBackend::D3D11);
 }

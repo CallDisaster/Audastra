@@ -20,7 +20,7 @@
 #include "War3MapCore/MapData/TerrainEditing.h"
 #include "War3MapCore/Render/EditorOverlay.h"
 #include "War3MapCore/Render/TerrainPicking.h"
-#include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 #include "Widgets/SearchField.h"
 
 #include <QApplication>
@@ -265,9 +265,10 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
     rotationStep_->addItem(tr("自由角度"), 0.0);
     for (const auto degrees : {15, 45, 90}) rotationStep_->addItem(tr("%1°").arg(degrees), degrees * 3.141592653589793 / 180.0);
     row->addWidget(rotationStep_);
-    if (WarVKFeaturesShown()) {
+    if (const auto* entry = Plugins::ShownUiContribution(Plugins::UiSlot::WorldToolbar,
+            Plugins::kWarVKPluginId, Plugins::WarVKUi::kLightingToolbar)) {
         // WarVK 光照预览：开关与预览时刻；业务在 WorldWarVKLighting.cpp。
-        warvkLightingToggle_ = ToggleButton(toolbar, "worldWarVKLighting", tr("WarVK 光照"), QString());
+        warvkLightingToggle_ = ToggleButton(toolbar, entry->item.objectName.c_str(), QString::fromStdString(entry->item.title), QString());
         warvkLightingTime_ = new QTimeEdit(toolbar);
         warvkLightingTime_->setObjectName(QStringLiteral("worldWarVKLightingTime"));
         warvkLightingTime_->setDisplayFormat(QStringLiteral("HH:mm"));

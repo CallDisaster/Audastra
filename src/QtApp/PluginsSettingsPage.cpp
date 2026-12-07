@@ -28,6 +28,9 @@ PluginsSettingsPage::PluginsSettingsPage(QWidget* parent) : QWidget(parent) {
     openFolder->setObjectName(QStringLiteral("pluginsOpenUserFolder"));
     auto* refresh = new QPushButton(tr("刷新"), this);
     refresh->setObjectName(QStringLiteral("pluginsRefresh"));
+    toggle_ = new QPushButton(tr("停用"), this);
+    toggle_->setObjectName(QStringLiteral("pluginsToggle"));
+    actions->addWidget(toggle_);
     actions->addWidget(openFolder);
     actions->addWidget(refresh);
     layout->addLayout(actions);
@@ -44,6 +47,8 @@ PluginsSettingsPage::PluginsSettingsPage(QWidget* parent) : QWidget(parent) {
     table_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
     layout->addWidget(table_, 1);
     connect(refresh, &QPushButton::clicked, this, [this] { Refresh(); });
+    connect(toggle_, &QPushButton::clicked, this, [this] { ToggleSelected(); });
+    connect(table_, &QTableWidget::itemSelectionChanged, this, [this] { UpdateToggle(); });
     connect(openFolder, &QPushButton::clicked, this, [] {
         const auto directory = UserPluginsDirectory();
         if (directory.isEmpty() || !QDir().mkpath(directory)) return;
@@ -53,6 +58,8 @@ PluginsSettingsPage::PluginsSettingsPage(QWidget* parent) : QWidget(parent) {
 }
 
 void PluginsSettingsPage::Refresh() {
+    const auto selected = table_->currentRow() >= 0 && table_->item(table_->currentRow(), 1)
+        ? table_->item(table_->currentRow(), 1)->text() : QString{};
     const auto records = ScanEditorPlugins();
     mode_->setText(PluginSafeMode() ? tr("安全模式：只加载内置插件。") : QString{});
     mode_->setVisible(PluginSafeMode());
@@ -67,7 +74,24 @@ void PluginsSettingsPage::Refresh() {
             if (!record.root.empty()) item->setToolTip(QString::fromStdString(IO::PathUtf8(record.root)));
             table_->setItem(row, column, item);
         }
+        table_->item(row, 1)->setData(Qt::UserRole, CanDisablePluginEntries(record));
+        if (cells[1] == selected) table_->setCurrentCell(row, 0);
     }
+    UpdateToggle();
+}
+
+void PluginsSettingsPage::UpdateToggle() {
+    const auto* id = table_->currentRow() >= 0 ? table_->item(table_->currentRow(), 1) : nullptr;
+    const bool togglable = id && id->data(Qt::UserRole).toBool();
+    toggle_->setEnabled(togglable);
+    toggle_->setText(togglable && PluginEntriesDisabledSetting(id->text()) ? tr("启用") : tr("停用"));
+}
+
+void PluginsSettingsPage::ToggleSelected() {
+    const auto* id = table_->currentRow() >= 0 ? table_->item(table_->currentRow(), 1) : nullptr;
+    if (!id || !id->data(Qt::UserRole).toBool()) return;
+    SetPluginEntriesDisabledSetting(id->text(), !PluginEntriesDisabledSetting(id->text()));
+    Refresh();
 }
 
 } // namespace War3Map::QtApp

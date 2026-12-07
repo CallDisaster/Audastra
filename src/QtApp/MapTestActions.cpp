@@ -15,7 +15,7 @@
 #include "War3MapCore/Script/MapTestToolchain.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
-#include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/PluginEntries.h"
 #include "ErrorReportEnvironment.h"
 
 #include <QDir>
@@ -148,7 +148,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     // WarVK 联动也只给作者自己按的测试，或明确要求只准备联动测试的调用：配对在启动前生成，
     // 管道名经启动器（或调用方）的环境变量交给游戏。作者的测试配对失败不挡测试，只记一条警告。
     std::optional<Services::WarVKLiveLinkPairing> liveLink;
-    if (War3Map::WarVKFeaturesShown() && (prepareOnly
+    if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId) && (prepareOnly
             || (interactive && settings.value(QStringLiteral("mapTest/warvkLiveLink"), false).toBool()))) {
         auto pairing = Services::CreateWarVKLiveLinkPairing();
         if (pairing.Succeeded() && pairing.value) liveLink = std::move(*pairing.value);

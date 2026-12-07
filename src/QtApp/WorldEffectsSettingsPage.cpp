@@ -1,5 +1,5 @@
 #include "WorldEffectsSettingsPage.h"
-#include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/Render/RenderAdapters.h"
 
 #include <QCheckBox>
@@ -60,8 +60,10 @@ WorldEffectsSettingsPage::WorldEffectsSettingsPage(QWidget* parent) : QWidget(pa
     backend_->addItem(QStringLiteral("Vulkan"), QStringLiteral("vulkan"));
     const int backend = backend_->findData(settings.value(QStringLiteral("world/renderBackend")).toString().toLower());
     backend_->setCurrentIndex(backend >= 0 ? backend : 0);
-    // 发布版不带 Vulkan 插件：不显示选项，也不改写作者在预览版里存的值。
-    if (WarVKFeaturesShown()) form->addRow(tr("渲染后端"), backend_);
+    // 不带或关掉 WarVK 时没有 Vulkan 后端可选：不显示选项，也不改写作者先前存的值。
+    if (const auto* entry = Plugins::ShownUiContribution(Plugins::UiSlot::WorldEffectsSettings,
+            Plugins::kWarVKPluginId, Plugins::WarVKUi::kRenderBackend))
+        form->addRow(QString::fromStdString(entry->item.title), backend_);
     else backend_->hide();
     gameProjection_ = new QCheckBox(tr("按游戏投影"), group);
     gameProjection_->setObjectName(QStringLiteral("worldGameProjection"));

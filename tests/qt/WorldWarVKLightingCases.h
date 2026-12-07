@@ -3,6 +3,8 @@
 // 世界页 WarVK 光照预览：打开世界页前设的开关保留；工具栏开关与预览时刻跟随模块状态，时刻控件改时刻；后端不支持 grid 格式 2 时预览不生效、
 // 不设光照覆盖，地表照旧。在 WorldModuleTests.cpp 末尾包含。
 #include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 
 #include <QComboBox>
 #include <QJsonObject>
@@ -90,4 +92,46 @@ void WorldModuleTests::WarVKLightingPreviewFollowsControlsAndBackend() {
     // 关掉再开，时刻仍是本图刚选的。
     module.SetWarVKLighting(true, false); QCOMPARE(module.WarVKLightingHours(), 6.25f);
     module.SetWarVKLighting(false, false);
+}
+
+// 世界页的 WarVK 入口（材质、点光两个面板，光照工具条）按登记的 objectName 建；作者关掉 WarVK 后都不建。
+void WorldModuleTests::WarVKEntriesFollowPluginSwitch() {
+    using namespace War3Map::Plugins;
+    if (!PluginEntriesBuilt(kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
+    struct Restore {
+        ~Restore() { SetDisabledPluginEntries({}); }
+    } restore;
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    auto grid = FlatGrid(5, 5);
+    grid->header.mainTileset = 'A'; grid->header.groundTilesets = {"Ldrt"}; grid->header.cliffTilesets = {"Cldi"};
+    const auto terrain = MapData::SerializeMapTerrain(*grid); QVERIFY(terrain.Succeeded());
+    const std::vector<MapArchiveMember> members{{"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes},
+        {"war3map.w3e", *terrain.value}};
+    const auto mapPath = directory.filePath(QStringLiteral("warvk-entries.w3x"));
+    QVERIFY(WriteVerifiedArchive(mapPath.toStdWString(), members).Succeeded());
+    for (const bool disabled : {false, true}) {
+        SetDisabledPluginEntries(disabled ? std::vector<std::string>{std::string(kWarVKPluginId)} : std::vector<std::string>{});
+        auto archive = MapArchiveSession::Open(mapPath.toStdWString()); QVERIFY(archive.Succeeded());
+        QtProject::EditorProject project;
+        project.sourceArchivePath_ = mapPath.toStdWString();
+        project.archiveSession_ = std::make_unique<MapArchiveSession>(std::move(*archive.value));
+        project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromArchive(*project.archiveSession_));
+        project.mapEdits_ = std::make_unique<MapData::MapDataEditSession>(*project.mapDocument_);
+        QVERIFY(project.mapEdits_->AttachTerrain(*terrain.value).Succeeded());
+        project.ResetEditTracking(); QVERIFY(project.editTrackingReady_);
+        BackendState state; activeBackend = &state;
+        {
+            WorldModule module(project, &backend);
+            auto* page = module.Widget(); state.viewport = module.Viewport();
+            for (const auto& entry : BuiltinUiContributions().Ordered()) {
+                if (entry.item.slot != UiSlot::WorldDock && entry.item.slot != UiSlot::WorldToolbar) continue;
+                const auto name = QString::fromStdString(entry.item.objectName);
+                QObject* built = entry.item.slot == UiSlot::WorldDock
+                    ? static_cast<QObject*>(page->findChild<QDockWidget*>(name)) : page->findChild<QPushButton*>(name);
+                QVERIFY2((built != nullptr) == !disabled, qPrintable(name));
+            }
+            QCOMPARE(module.WarVKLightingActive(), false);
+        }
+        activeBackend = nullptr;
+    }
 }

@@ -10,6 +10,7 @@
 #include "McpMapDataTools.h"
 #include "McpMapCustomSettingsTools.h"
 #include "MapSettingsModule.h"
+#include "War3MapCore/PluginEntries.h"
 #include "MapTechPage.h"
 #include "Theme/ThemeManager.h"
 #include "../support/MapCustomSettingsFixture.h"
@@ -378,7 +379,45 @@ private slots:
     void BatchDeleteTriggersVariablesAndLuaFiles();
     void WarVKSettingsUseSettingsUndoAndRefuseSeventeenth();
     void SurfaceMaterialToolsEditTableInOneAssetStep();
+    void WarVKToolsFollowPluginSwitch();
 };
+
+// 作者关掉 WarVK：WarVK 登记的工具一个都不出现，其余工具不变；插件列表里 WarVK 为未启用、工具数 0。
+void LiveEditorToolsTests::WarVKToolsFollowPluginSwitch() {
+    using namespace War3Map::Plugins;
+    if (!PluginEntriesBuilt(kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
+    struct Restore {
+        ~Restore() { SetDisabledPluginEntries({}); }
+    } restore;
+    const auto toolsOf = [](const QJsonObject& list, const QString& id) {
+        for (const auto& value : list.value("plugins").toArray())
+            if (value.toObject().value("id").toString() == id) return value.toObject();
+        return QJsonObject{};
+    };
+    QStringList enabled, warvkTools;
+    int warvkCount = 0;
+    {
+        Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+        enabled = f.tools->RegisteredToolNames();
+        const auto plugins = f.tools->Invoke("editor_plugins_list", {});
+        warvkCount = toolsOf(plugins, "warvk").value("mcp_tools").toInt();
+        QVERIFY(warvkCount > 0);
+        for (const auto& name : enabled)
+            if (name.contains(QStringLiteral("warvk"))) warvkTools << name;
+        QVERIFY(warvkTools.contains("map_warvk_get") && warvkTools.contains("map_test_prepare_warvk_link"));
+    }
+    SetDisabledPluginEntries({std::string(kWarVKPluginId)});
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    const auto disabled = f.tools->RegisteredToolNames();
+    const auto plugins = f.tools->Invoke("editor_plugins_list", {});
+    const auto warvk = toolsOf(plugins, "warvk");
+    QCOMPARE(warvk.value("state").toString(), QStringLiteral("disabled"));
+    QCOMPARE(warvk.value("mcp_tools").toInt(), 0);
+    QCOMPARE(toolsOf(plugins, "core").value("mcp_tools").toInt(), int(disabled.size()));
+    QCOMPARE(int(disabled.size()), int(enabled.size()) - warvkCount);
+    for (const auto& name : disabled) QVERIFY2(enabled.contains(name), qPrintable(name));
+    for (const auto& name : warvkTools) QVERIFY2(!disabled.contains(name), qPrintable(name));
+}
 
 void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
     Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));

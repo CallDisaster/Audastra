@@ -19,7 +19,8 @@ PluginRecord Builtin(std::string_view id, std::string name, const PluginVersion&
     record.version = FormatPluginVersion(editorVersion);
     record.publisher = "Audastra";
     record.location = PluginLocation::Builtin;
-    record.state = PluginState::Active;
+    // 作者关掉入口的内置插件记为未启用；它的数据通路照常工作（PluginEntries.h）。
+    record.state = PluginEntriesDisabledByUser(id) ? PluginState::Disabled : PluginState::Active;
     return record;
 }
 

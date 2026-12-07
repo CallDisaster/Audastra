@@ -1,5 +1,5 @@
 #include "War3MapCore/Render/ModelGameLimits.h"
-#include "War3MapCore/ProductFeatures.h"
+#include "War3MapCore/PluginEntries.h"
 
 #include <algorithm>
 #include <fstream>
@@ -37,7 +37,7 @@ std::optional<Diagnostic> GeosetGameLimitWarning(const MdxModel& model, std::str
     message += "。超过魔兽 1.27a 自身的单几何体上限（" + std::to_string(kGameGeosetMaxVertices) + " 顶点 / "
         + std::to_string(kGameGeosetMaxIndices) + " 索引），游戏里这些几何体可能不显示。";
     // WarVK 那句只在显示 WarVK 功能的构建（预览版、开发构建）里出现。
-    if (WarVKFeaturesShown())
+    if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId))
         message += "已发布的 WarVK 里它们整块不画，视野内有它们时同帧阴影还可能整帧放弃。";
     message += "请拆到每块不超过 " + std::to_string(kGameGeosetSafeVertices) + " 顶点、"
         + std::to_string(kGameGeosetSafeIndices) + " 索引。";
