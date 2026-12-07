@@ -17,7 +17,9 @@ Status Fail(std::string code, std::string message) {
     return Status::Failure("Plugins", std::move(code), std::move(message));
 }
 
-OwnedMemberRegistry MakeBuiltins() {
+} // namespace
+
+OwnedMemberRegistry MakeBuiltinOwnedMembers() {
     OwnedMemberRegistry registry;
     const auto add = [&](std::string_view plugin, std::string_view id, OwnedMember member,
                          std::span<const std::string> legacy = {}) {
@@ -38,7 +40,10 @@ OwnedMemberRegistry MakeBuiltins() {
         warvkLegacy);
     return registry;
 }
-} // namespace
+
+std::string ScriptSectionCacheMember(std::string_view pluginId) {
+    return "audastra\\" + std::string(pluginId) + "\\script-sections.json";
+}
 
 std::string OwnedMemberKey(std::string_view path) {
     std::string key(path);
@@ -87,15 +92,15 @@ std::vector<std::string> OwnedMemberRegistry::ScriptInputMembers() const {
     return members;
 }
 
-const OwnedMemberRegistry& BuiltinOwnedMembers() {
-    static const OwnedMemberRegistry builtins = MakeBuiltins();
-    return builtins;
-}
-
-const OwnedMember& BuiltinOwnedMember(std::string_view pluginId, std::string_view id) {
-    const auto* entry = BuiltinOwnedMembers().Find(pluginId, id);
-    if (!entry) std::abort();
-    return entry->item;
+Status OwnedMemberRegistry::AddScriptSectionCache(std::string_view pluginId) {
+    const auto member = ScriptSectionCacheMember(pluginId);
+    if (const auto* existing = Find(pluginId, kScriptSectionCacheOwnedId)) {
+        if (OwnedMemberKey(existing->item.member) == OwnedMemberKey(member)) return Status::Ok();
+        return Fail("PLUGIN_OWNED_MEMBER_DUPLICATE", "插件“" + std::string(pluginId) + "”的 script-sections 条目已被别的成员占用。");
+    }
+    // 插件不存在时缓存是生成输入，和地图初始化输入在同一个只读租约里读；插件在时它是生成物，不影响重建判定。
+    return Add(std::string(pluginId), std::string(kScriptSectionCacheOwnedId),
+        {member, kScriptSectionCacheMaxBytes, "Script.Sections", "SCRIPT_SECTION_CACHE_INVALID", "脚本段缓存", false, true, {}});
 }
 
 } // namespace War3Map::Plugins

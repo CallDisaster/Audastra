@@ -44,10 +44,18 @@ public:
     [[nodiscard]] bool AffectsScript(std::string_view path) const;
     // 按登记顺序返回需要和初始化输入一起捕获的成员路径（登记时的写法）。
     [[nodiscard]] std::vector<std::string> ScriptInputMembers() const;
+    // 给插件登记脚本段缓存成员（ScriptSectionCacheMember）；已登记过时直接成功。只由脚本段登记表调用。
+    [[nodiscard]] Status AddScriptSectionCache(std::string_view pluginId);
 
 private:
     ContributionRegistry<OwnedMember> entries_;
 };
+
+// 插件脚本段缓存：audastra\<插件 id>\script-sections.json。插件登记第一个脚本段时由脚本段登记表自动登记为
+// 该插件的自有成员（不影响脚本、随脚本输入一起捕获）；插件不存在时编辑器按它插回生成过的段（Script/ScriptSectionCache.h）。
+inline constexpr std::string_view kScriptSectionCacheOwnedId = "script-sections";
+inline constexpr std::size_t kScriptSectionCacheMaxBytes = 4 * 1024 * 1024;
+[[nodiscard]] std::string ScriptSectionCacheMember(std::string_view pluginId);
 
 // 内置贡献的 id。
 inline constexpr std::string_view kRuntimeSettingsOwnedId = "runtime-settings";
@@ -58,9 +66,8 @@ inline constexpr std::string_view kWarVKMaterialsChangeScope = "warvk.materials"
 inline constexpr std::string_view kWarVKMaterialsMember = "WarVK\\materials.ini";
 inline constexpr std::size_t kWarVKMaterialsMaxBytes = 1024 * 1024;
 
-// 编辑器内置的自有成员（运行库设置；WarVK 设置与材质表在迁出前由内置的 warvk 登记）。不可修改。
-[[nodiscard]] const OwnedMemberRegistry& BuiltinOwnedMembers();
-// 内置条目，必须存在；找不到属于程序错误。
-[[nodiscard]] const OwnedMember& BuiltinOwnedMember(std::string_view pluginId, std::string_view id);
+// 编辑器内置的自有成员（运行库设置；WarVK 设置与材质表在迁出前由内置的 warvk 登记），不含脚本段缓存成员。
+// 完整的内置表要等内置脚本段登记完（会补登缓存成员），见 Plugins/BuiltinPlugins.h。
+[[nodiscard]] OwnedMemberRegistry MakeBuiltinOwnedMembers();
 
 } // namespace War3Map::Plugins

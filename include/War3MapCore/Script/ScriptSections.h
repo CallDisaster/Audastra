@@ -3,12 +3,15 @@
 // 段只在锚点写自己那几行，读不到也改不了别处；输入只有它声明的自有成员和编辑器给的地形地面。
 // 登记时核对：（插件 id, 段 id）唯一；每个输入都是同一插件登记的、随脚本输入一起捕获的自有成员（core 不受此限）；
 // 同一锚点按 order → 插件 id → 段 id 的顺序写出，与登记先后无关。
+// 插件登记第一个段时，登记表给它补登脚本段缓存成员 audastra\<插件 id>\script-sections.json（core 除外）。
+// 插件在（停用也算）时每次生成都写这份缓存；插件不在时按缓存把段原样插回（Script/ScriptSectionCache.h）。
 
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/Plugins/ContributionRegistry.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Types.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -27,6 +30,12 @@ enum class ScriptAnchor : std::uint8_t {
     MainBegin,  // main 的局部变量之后、镜头边界之前
     MainEnd,    // RunInitializationTriggers 之后
 };
+inline constexpr std::size_t kScriptAnchorCount = 4;
+// 缓存里的锚点名：globals、functions、main_begin、main_end。
+[[nodiscard]] std::string_view ScriptAnchorName(ScriptAnchor anchor) noexcept;
+
+// 一个段在各锚点写出的原始文本（含缩进与换行），按 ScriptAnchor 下标；空串表示该锚点没写。
+using ScriptAnchorTexts = std::array<std::string, kScriptAnchorCount>;
 
 // 段在锚点写出时使用的接口；写出的行沿用当前缩进，Begin/End 调整缩进。
 class ScriptSectionWriter {
@@ -50,9 +59,18 @@ public:
 };
 
 // 本次生成里用到的段：实例与它所属的插件（写出时报的诊断归到这个插件名下）。
+// 插件不在时没有实例，cachedAnchors 是按缓存插回的原始文本。
 struct ScriptSectionUse {
     std::string pluginId;
     std::shared_ptr<const ScriptSectionInstance> instance;
+    std::string sectionId;
+    std::shared_ptr<const ScriptAnchorTexts> cachedAnchors;
+};
+
+// 本次生成里插件段在各锚点实际写出的文本（只记有实例的段），供写缓存用。
+struct GeneratedScriptSection {
+    std::string pluginId, sectionId;
+    ScriptAnchorTexts anchors;
 };
 
 struct ScriptSectionRequest {
@@ -83,21 +101,24 @@ struct ScriptSection {
 
 class ScriptSectionRegistry {
 public:
-    // 自有成员表须比本登记表活得久。
-    explicit ScriptSectionRegistry(const Plugins::OwnedMemberRegistry& ownedMembers) noexcept : owned_(ownedMembers) {}
+    // 自有成员表须比本登记表活得久；登记段时会往里补登插件的脚本段缓存成员。
+    explicit ScriptSectionRegistry(Plugins::OwnedMemberRegistry& ownedMembers) noexcept : owned_(ownedMembers) {}
 
     [[nodiscard]] Status Add(ScriptSection section, int order = 0);
     void RemovePlugin(std::string_view pluginId) { entries_.RemovePlugin(pluginId); }
     [[nodiscard]] std::span<const Plugins::ContributionRegistry<ScriptSection>::Entry> Ordered() const noexcept {
         return entries_.Ordered();
     }
+    // 段的输入、缓存成员、哪些成员影响脚本都查这张表。
+    [[nodiscard]] const Plugins::OwnedMemberRegistry& OwnedMembers() const noexcept { return owned_; }
 
 private:
-    const Plugins::OwnedMemberRegistry& owned_;
+    Plugins::OwnedMemberRegistry& owned_;
     Plugins::ContributionRegistry<ScriptSection> entries_;
 };
 
-// 编辑器内置的脚本段（迁出前由内置的 warvk 登记 WarVK 受管初始化）。不可修改。
+// 编辑器内置的脚本段（迁出前由内置的 warvk 登记 WarVK 受管初始化）。与 Plugins::BuiltinOwnedMembers() 同一次组装，不可修改。
+// 这里登记的是插件贡献了哪些段；生成时插件在不在另看 MapScriptBuildRequest::pluginPresent。
 [[nodiscard]] const ScriptSectionRegistry& BuiltinScriptSections();
 
 // WarVK 受管初始化段（audastra\warvk.ini）；测试用它直接给定设置。

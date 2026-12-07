@@ -8,7 +8,7 @@
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/ObjectData/ObjectTypes.h"
-#include "War3MapCore/Plugins/OwnedMembers.h"
+#include "War3MapCore/Plugins/BuiltinPlugins.h"
 #include "War3MapCore/Types.h"
 
 #include <QObject>

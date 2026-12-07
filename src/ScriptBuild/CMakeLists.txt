@@ -69,6 +69,7 @@ add_library(War3MapScriptBuild STATIC
     MapPlayers.cpp
     MapWarVKInit.cpp
     ScriptSections.cpp
+    ScriptSectionCache.cpp
     MapScript.cpp
     GuiTriggerRecovery.cpp
     GuiTriggerSource.cpp

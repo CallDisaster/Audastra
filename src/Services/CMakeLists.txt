@@ -57,6 +57,7 @@ add_library(War3MapServices STATIC
     MapRuntimePreparation.cpp
     MapRuntimeSave.cpp
     MapSaveScriptPreservation.cpp
+    ScriptSectionCacheSave.cpp
     LuaTestReloadController.cpp
     MapCreateService.cpp
     ScriptSavePreparation.cpp

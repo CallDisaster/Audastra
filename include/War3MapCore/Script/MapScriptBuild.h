@@ -10,8 +10,10 @@
 #include "War3MapCore/Script/SlkMapSourceSnapshot.h"
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace War3Map { class MapArchiveSession; }
@@ -59,6 +61,16 @@ struct MapScriptBuildRequest {
     bool omitWarVKObjects = false;
     // 插件脚本段登记表；为空时用编辑器内置的（ScriptSections.h）。
     const ScriptSectionRegistry* sections = nullptr;
+    // 登记了段的插件这次在不在（停用也算在）；为空时问 Plugins::PluginPresent。
+    // 在：照常准备、写出，并给出要写的脚本段缓存；不在：按地图里的缓存插回（ScriptSectionCache.h）。
+    std::function<bool(std::string_view pluginId)> pluginPresent;
+};
+
+// 插件在时这次生成对应的脚本段缓存成员：bytes 为空表示删掉（图里已经没有这个插件影响脚本的成员）。
+struct ScriptSectionCacheWrite {
+    std::string pluginId;
+    std::string member;
+    std::optional<std::vector<std::byte>> bytes;
 };
 
 struct MapScriptBuildResult {
@@ -73,6 +85,11 @@ struct MapScriptBuildResult {
     std::optional<SlkMapSourceSnapshot> slkSources;
     // omitWarVKObjects 时这一次实际没有建的 WarVK 对象数（点光）；没要求省略时为 0。
     std::size_t omittedWarVKObjects = 0;
+    // 插件在时要写的脚本段缓存（生成成功、没有省略对象时才给）。保存把它们并进最终成员；只读的生成不写。
+    std::vector<ScriptSectionCacheWrite> sectionCaches;
+    // 插件不在、图里又没有它的脚本段缓存，而图里有它影响脚本的成员：这次生成缺了这些插件的段。
+    // 保存只有沿用原脚本时才允许，真要写新脚本就拒绝（Services::RejectMissingScriptSections）。
+    std::vector<std::string> missingSectionPlugins;
 
     // 生成成功，且（要求编译时）语法检查通过。
     [[nodiscard]] bool Succeeded() const noexcept;

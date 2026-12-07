@@ -358,6 +358,7 @@ MapScriptResult GenerateMapScript(const MapScriptInputs& inputs) {
     const auto& document = *inputs.triggers;
     ScriptText out;
     detail::MapContext context{inputs, out, result.diagnostics, {}, {}};
+    context.generatedSections = &result.sections;
     auto random = detail::CaptureMapRandomInitialization(inputs);
     result.diagnostics.insert(result.diagnostics.end(), random.diagnostics.begin(), random.diagnostics.end());
     if (!random.Succeeded()) return result;

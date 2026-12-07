@@ -46,6 +46,15 @@ WarVK 的日夜循环会每帧覆盖地图给的太阳：天体运行开着时�
 
 受管函数 `AudastraWarVKInit` 先用 `GetLocalizedHotkey("warvk:v1;system.protocolVersion")` 读取协议版本，存入 `AudastraWarVKProtocol`；WarVK 接管时它非零，未接管时为 0。随后逐条 `call Preloader( "…" )`：镜头限制、远景类型、两个光照开关（实际写出值）、太阳方向、太阳颜色。设了云海时接着写 `set AudastraWarVKCloudSea = GetLocalizedHotkey( "warvk:v1;localFog.createBox;…" )`，保存雾盒 id（未接管时为 0）。然后按编号顺序逐盏 `call GetLocalizedHotkey( "warvk:v1;pointLight.create;…" )` 建点光；点光的 id 不存进变量，触发器操作不到这些点光。每条指令、云海和每盏点光之后都用 `warvk:v1;system.lastErrorCode` 把结果码存入 `AudastraWarVKErrors[序号]`，序号按实际写出的顺序从 0 编起，0 表示被接受。最后调用 `SetSkyModel`。默认时机下函数由计时器调用，结束时销毁计时器。
 
+### 脚本段缓存
+
+只要地图里有 `audastra\warvk.ini`，编辑器每次生成脚本时就把这一段的原文另存一份，放在地图成员 `audastra\warvk\script-sections.json` 里。存的内容有两样：WarVK 段在各个插入位置写出的原始文本，以及它依赖的输入的哈希（`warvk.ini`，设了云海时还有地形地面）。`warvk.ini` 里没有任何指令时也照样写，只是段的文本为空。地图里没有 `warvk.ini` 了，这份缓存就一起删掉。只在 WarVK 设置里关掉 WarVK（插件停用）时，生成和缓存都照常进行。联动测试的副本不写这份缓存。
+
+用不带 WarVK 的编辑器保存时，编辑器按缓存把 WarVK 段原样插回脚本，生成的脚本和带 WarVK 时逐字节相同：
+- 只有地形地面变了：照样插回，同时给出提醒 `PLUGIN_SCRIPT_CACHE_INPUT_CHANGED`，说明云海范围可能已经过时。
+- `warvk.ini` 和缓存里记的不一致，或者缓存本身损坏：拒绝保存。
+- 地图里根本没有这份缓存（比如在加入缓存之前保存过的图），而这次改动需要重建脚本：拒绝保存，错误码 `PLUGIN_SCRIPT_SECTION_UNAVAILABLE`。处理方法是装上 WarVK，或者先在带 WarVK 的编辑器里保存一次。改动不影响脚本、编辑器沿用原脚本时，这种情况照常允许保存。
+
 ## 点光
 
 “点光”表一行一盏：X、Y、离地高度、半径、颜色、强度，数值格直接改，颜色格双击选色。文件里存的 z 是世界绝对高度；表里显示和改的是离该点地面的高度，改 X、Y 时保持离地高度、按新位置的地面重算 z。“显示原始字段”时这一列显示并直接改 z；点不在地形内时这一格是绝对高度，用斜体显示。添加的点光放在地图中心、离地 300。半径默认 600，颜色默认白，强度默认 1。每次添加、修改或删除是一条撤销记录。

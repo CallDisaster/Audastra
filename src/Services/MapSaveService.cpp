@@ -12,6 +12,7 @@
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
 #include "War3MapCore/Script/ScriptSaveBundle.h"
+#include "War3MapCore/Services/ScriptSectionCacheSave.h"
 #include "LuaMapSaveTarget.h"
 #include "MapSaveScriptPreservation.h"
 #include "MapRuntimeSave.h"
@@ -324,6 +325,8 @@ void RebuildScript(MapSaveTask& task, const MapSaveService::Progress& progress) 
             task.diagnostics.push_back({DiagnosticSeverity::Info, "构建", "SCRIPT_SOURCE_PRESERVED",
                 "本次改动不影响游戏脚本，沿用地图原脚本；重建结果已通过检查（" + Seconds(task.scriptSeconds)
                     + " 秒），未写入。各阶段文件在 " + workDir});
+            // 沿用原脚本前也完整生成过一遍：插件在时照样更新它的脚本段缓存；不在的插件缺段也无妨（原脚本里有）。
+            MergeScriptSectionCaches(*task.archive, task.replacements, task.removals, result.sectionCaches);
             task.script.reset();
             return;
         }
@@ -331,11 +334,17 @@ void RebuildScript(MapSaveTask& task, const MapSaveService::Progress& progress) 
             ScriptPreservation::ReportSignatureChanges(*source.value, prepared.value->members.front().data, false,
                 task.diagnostics);
     }
+    // 要写新脚本了：不在的插件又没有缓存，新脚本会丢掉它的段，拒绝保存。
+    if (const auto missing = MissingScriptSectionDiagnostics(result.missingSectionPlugins, false); !missing.empty()) {
+        Append(task.diagnostics, missing);
+        return;
+    }
     const auto merged = frozen.luaTarget
         ? LuaMapSave::MergeCompletedScript(task, prepared.value->members)
         : Script::MergeScriptSaveMembers(task.replacements, task.removals, prepared.value->members);
     Append(task.diagnostics, merged.diagnostics);
     if (!merged.Succeeded()) return;
+    MergeScriptSectionCaches(*task.archive, task.replacements, task.removals, result.sectionCaches);
     if (result.pipeline && !result.pipeline->templateImports.empty()) {
         const auto imported = Script::MergeTemplateImportMembers(task.replacements, task.removals, result.pipeline->templateImports);
         Append(task.diagnostics, imported.diagnostics);

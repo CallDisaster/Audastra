@@ -101,7 +101,8 @@ std::string_view PluginStateName(PluginState state) {
 std::vector<PluginRecord> BuiltinPluginRecords(const PluginVersion& editorVersion) {
     std::vector<PluginRecord> records;
     records.push_back(Builtin(kCorePluginId, "Audastra", editorVersion));
-    records.push_back(Builtin(kWarVKPluginId, "WarVK", editorVersion));
+    // 构建没带的内置插件不列（编译关闭的 WarVK 不存在，不是"未启用"）。
+    if (PluginPresent(kWarVKPluginId)) records.push_back(Builtin(kWarVKPluginId, "WarVK", editorVersion));
     return records;
 }
 

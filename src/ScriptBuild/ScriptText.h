@@ -51,6 +51,12 @@ public:
         }
     }
     void Line(std::string_view text) { Put(text, true); }
+    // 原样接上一段已写好的文本（自带缩进与换行），不改缩进级别；用于按缓存插回插件段。
+    void Append(std::string_view text) {
+        if (text.empty()) return;
+        text_ += text;
+        lineStart_ = text.back() == '\n';
+    }
     // 不带缩进的整行（预处理指令、分隔注释）。
     void Raw(std::string_view text) {
         if (!lineStart_) {

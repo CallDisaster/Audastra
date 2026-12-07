@@ -21,6 +21,8 @@ struct MapContext {
     std::set<std::string> referencedObjects;
     std::vector<std::size_t> scriptedDoodadIndexes;
     MapRandomInitialization random;
+    // 插件段在各锚点实际写出的文本；为空指针时不记（例如经典 Lua 入口）。
+    std::vector<GeneratedScriptSection>* generatedSections = nullptr;
 
     [[nodiscard]] std::string Resolve(std::string_view text) const;
     [[nodiscard]] std::string RegionVariable(std::string_view name) const;

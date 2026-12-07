@@ -4,6 +4,7 @@
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/ProductFeatures.h"
 #include "War3MapCore/Plugins/ContributionRegistry.h"
+#include "War3MapCore/Plugins/BuiltinPlugins.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
@@ -12,6 +13,8 @@
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
 #include "War3MapCore/Services/MapRuntimePackage.h"
 #include "War3MapCore/Services/SaveParticipantRegistry.h"
+#include "War3MapCore/Services/ScriptSectionCacheSave.h"
+#include "War3MapCore/MapArchiveSession.h"
 
 #include <Windows.h>
 
@@ -183,7 +186,8 @@ void TestContributionRegistry() {
 
 void TestOwnedMembers() {
     const auto& builtins = BuiltinOwnedMembers();
-    Require(builtins.Entries().size() == 3, "three builtin owned members");
+    // 运行库设置、WarVK 设置、材质表，加上 WarVK 登记脚本段时自动补登的脚本段缓存。
+    Require(builtins.Entries().size() == 4, "four builtin owned members");
     const auto* settings = builtins.FindByMember("AUDASTRA/WARVK.INI");
     Require(settings && settings->pluginId == kWarVKPluginId && settings->id == kWarVKSettingsOwnedId,
         "member lookup ignores case and slash direction");
@@ -192,8 +196,12 @@ void TestOwnedMembers() {
     Require(builtins.AffectsScript("audastra\\warvk.ini") && !builtins.AffectsScript(kWarVKMaterialsMember)
             && !builtins.AffectsScript(Services::kMapRuntimeSettingsMember),
         "only WarVK settings force a script rebuild");
-    Require(builtins.ScriptInputMembers() == std::vector<std::string>{"audastra\\warvk.ini"},
-        "script inputs keep the registered spelling");
+    Require(builtins.ScriptInputMembers() == std::vector<std::string>{"audastra\\warvk\\script-sections.json", "audastra\\warvk.ini"},
+        "script inputs keep the registered spelling and include the section cache");
+    const auto& cache = BuiltinOwnedMember(kWarVKPluginId, kScriptSectionCacheOwnedId);
+    Require(cache.member == ScriptSectionCacheMember(kWarVKPluginId) && cache.member == "audastra\\warvk\\script-sections.json"
+            && !cache.affectsScript && cache.scriptInput && cache.maxBytes == kScriptSectionCacheMaxBytes,
+        "the WarVK section cache is registered from its script section, captured but not forcing a rebuild");
     const auto& runtime = BuiltinOwnedMember(kCorePluginId, kRuntimeSettingsOwnedId);
     Require(runtime.member == Services::kMapRuntimeSettingsMember && runtime.maxBytes == 4096 && runtime.changeScope.empty(),
         "runtime settings match the service constant and keep extension classification");
@@ -204,6 +212,13 @@ void TestOwnedMembers() {
     OwnedMemberRegistry registry;
     Require(registry.Add("demo", "data", {"audastra\\demo\\data.ini", 64, "Demo", "DEMO_INVALID", "示例", false, false, {}}).Succeeded(),
         "plugin member under its own folder");
+    Require(registry.AddScriptSectionCache("demo").Succeeded() && registry.AddScriptSectionCache("demo").Succeeded()
+            && registry.FindByMember("AUDASTRA/DEMO/script-sections.json")->pluginId == "demo",
+        "section cache registration is idempotent and lives in the plugin folder");
+    OwnedMemberRegistry squatted;
+    Require(squatted.Add("demo", "x", {"audastra\\demo\\script-sections.json", 64, "Demo", "X", "x", false, false, {}}).Succeeded()
+            && HasCode(squatted.AddScriptSectionCache("demo").diagnostics, "PLUGIN_OWNED_MEMBER_DUPLICATE"),
+        "a member already sitting on the cache path blocks the cache registration");
     Require(HasCode(registry.Add("demo", "script", {"war3map.j", 64, "Demo", "X", "x", false, false, {}}).diagnostics,
                 "PLUGIN_OWNED_MEMBER_NAMESPACE"),
         "plugin cannot own editor members");
@@ -359,13 +374,25 @@ void TestPluginEntriesAndUiContributions() {
     Require(PluginEntriesShown(kCorePluginId) && PluginEntriesBuilt(kWarVKPluginId) == built
             && PluginEntriesShown(kWarVKPluginId) == built && !PluginEntriesBuilt("demo") && !PluginEntriesShown("demo"),
         "entries follow the build switch by default");
+    // 三态：不存在（构建没带）/ 停用 / 启用。数据通路只看在不在，停用也算在。
+    Require(PluginPresenceOf(kCorePluginId) == PluginPresence::Enabled && PluginPresent(kCorePluginId)
+            && PluginPresenceOf("demo") == PluginPresence::Absent && !PluginPresent("demo")
+            && PluginPresenceOf(kWarVKPluginId) == (built ? PluginPresence::Enabled : PluginPresence::Absent)
+            && PluginPresent(kWarVKPluginId) == built,
+        "presence follows the build by default");
     SetDisabledPluginEntries({"warvk", "core", "warvk", "demo"});
     Require(DisabledPluginEntries() == std::vector<std::string>{"demo", "warvk"}, "disabled ids are sorted, merged, core dropped");
     Require(PluginEntriesShown(kCorePluginId) && !PluginEntriesShown(kWarVKPluginId) && PluginEntriesDisabledByUser(kWarVKPluginId)
             && PluginEntriesBuilt(kWarVKPluginId) == built, "core stays on, warvk entries off");
+    // 停用不等于不存在：带了 WarVK 的构建停用后它仍在，数据通路照常；没带的构建停用了也还是不存在。
+    Require(PluginPresent(kWarVKPluginId) == built
+            && PluginPresenceOf(kWarVKPluginId) == (built ? PluginPresence::Disabled : PluginPresence::Absent)
+            && PluginPresenceOf("demo") == PluginPresence::Absent && PluginPresenceOf(kCorePluginId) == PluginPresence::Enabled,
+        "disabling keeps a built plugin present");
     const auto records = BuiltinPluginRecords(PluginVersion{0, 5, 14});
-    Require(records.size() == 2 && records[0].state == PluginState::Active && records[1].id == kWarVKPluginId
-            && records[1].state == PluginState::Disabled, "catalog shows the switched-off builtin as disabled");
+    Require(records.size() == (built ? 2u : 1u) && records[0].id == kCorePluginId && records[0].state == PluginState::Active
+            && (!built || (records[1].id == kWarVKPluginId && records[1].state == PluginState::Disabled)),
+        "catalog shows a switched-off builtin as disabled and leaves out a builtin the build lacks");
 
     const auto& ui = BuiltinUiContributions();
     std::vector<std::string> names;
@@ -385,6 +412,53 @@ void TestPluginEntriesAndUiContributions() {
     Require(!ShownUiContribution(UiSlot::WorldDock, kWarVKPluginId, "missing"), "unregistered entry");
 }
 
+// 保存层的脚本段缓存：插件在时把这次生成的缓存并进最终成员（同字节不写、取代待保存版本、要删且源里有才删）；
+// 不在的插件缺段时，沿用原脚本才允许，要写新脚本就拒绝，错误归到插件名下。
+void TestScriptSectionCacheSave() {
+    const auto root = std::filesystem::temp_directory_path() / ("audastra-cache-save-" + std::to_string(GetCurrentProcessId()));
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code ignored; std::filesystem::remove_all(path, ignored); }
+    } cleanup{root};
+    const std::string member = ScriptSectionCacheMember(kWarVKPluginId);
+    const auto old = Bytes("{\"old\":1}\n");
+    const auto path = root / "cached.w3x";
+    Require(WriteVerifiedArchive(path, std::vector<MapArchiveMember>{{"war3map.j", Bytes("function main takes nothing returns nothing\nendfunction\n")},
+        {member, old}}).Succeeded(), "write cached archive");
+    auto archive = MapArchiveSession::Open(path);
+    Require(archive.Succeeded() && archive.value, "open cached archive");
+
+    std::vector<MemberReplacement> replacements{{"AUDASTRA/WARVK/SCRIPT-SECTIONS.JSON", Bytes("pending")}, {"other.txt", Bytes("x")}};
+    std::vector<std::string> removals{"audastra/warvk/script-sections.json"};
+    const std::vector<Script::ScriptSectionCacheWrite> same{{"warvk", member, old}};
+    Services::MergeScriptSectionCaches(*archive.value, replacements, removals, same);
+    Require(replacements.size() == 1 && replacements[0].name == "other.txt" && removals.empty(),
+        "an unchanged cache drops pending versions and writes nothing");
+
+    const auto fresh = Bytes("{\"new\":1}\n");
+    const std::vector<Script::ScriptSectionCacheWrite> changed{{"warvk", member, fresh}};
+    Services::MergeScriptSectionCaches(*archive.value, replacements, removals, changed);
+    Require(replacements.size() == 2 && replacements[1].name == member && replacements[1].data == fresh, "a changed cache is written");
+
+    const std::vector<Script::ScriptSectionCacheWrite> gone{{"warvk", member, std::nullopt}};
+    Services::MergeScriptSectionCaches(*archive.value, replacements, removals, gone);
+    Require(replacements.size() == 1 && removals == std::vector<std::string>{member}, "a dropped cache present in the source is removed");
+
+    std::vector<MemberReplacement> none;
+    std::vector<std::string> noRemovals;
+    const std::vector<Script::ScriptSectionCacheWrite> other{{"demo", ScriptSectionCacheMember("demo"), std::nullopt}};
+    Services::MergeScriptSectionCaches(*archive.value, none, noRemovals, other);
+    Require(none.empty() && noRemovals.empty(), "removing a cache the source never had records nothing");
+
+    const std::vector<std::string> missing{"warvk"};
+    Require(Services::MissingScriptSectionDiagnostics(missing, true).empty(), "a preserved script may miss an absent plugin's section");
+    const auto refused = Services::MissingScriptSectionDiagnostics(missing, false);
+    Require(refused.size() == 1 && refused[0].severity == DiagnosticSeverity::Error && refused[0].code == "PLUGIN_SCRIPT_SECTION_UNAVAILABLE"
+            && refused[0].subsystem == "plugin:warvk/构建", "a rebuilt script without the section is refused for the plugin");
+}
+
 int main() {
     try {
         TestVersionsAndRanges();
@@ -396,6 +470,7 @@ int main() {
         TestPluginDiagnostics();
         TestPluginEntriesAndUiContributions();
         TestCatalog();
+        TestScriptSectionCacheSave();
     } catch (const std::exception& failure) {
         std::cerr << "FAIL: " << failure.what() << '\n';
         return 1;

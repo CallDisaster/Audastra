@@ -127,6 +127,8 @@ struct MapScriptResult {
     std::size_t functionCount = 0;
     std::vector<MapScriptCodeSpan> authorCode;
     std::vector<MapScriptStatementSpan> statements;
+    // 插件段在各锚点实际写出的原始文本（只含有实例的段），写脚本段缓存用。
+    std::vector<GeneratedScriptSection> sections;
 
     [[nodiscard]] bool Succeeded() const noexcept {
         for (const auto& diagnostic : diagnostics) {

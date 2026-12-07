@@ -49,4 +49,14 @@ bool PluginEntriesShown(std::string_view pluginId) {
     return PluginEntriesBuilt(pluginId) && !PluginEntriesDisabledByUser(pluginId);
 }
 
+PluginPresence PluginPresenceOf(std::string_view pluginId) {
+    if (!PluginPresent(pluginId)) return PluginPresence::Absent;
+    return PluginEntriesDisabledByUser(pluginId) ? PluginPresence::Disabled : PluginPresence::Enabled;
+}
+
+bool PluginPresent(std::string_view pluginId) noexcept {
+    // 内置插件随构建：带了入口就带了它的数据通路。外部插件包要到 P3 才有。
+    return PluginEntriesBuilt(pluginId);
+}
+
 } // namespace War3Map::Plugins

@@ -1,5 +1,7 @@
 #include "War3MapCore/Script/MapScriptBuild.h"
 #include "War3MapCore/Script/ScriptSections.h"
+#include "War3MapCore/Script/ScriptSectionCache.h"
+#include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Hash.h"
@@ -13,12 +15,14 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -418,6 +422,8 @@ void TestWarVKCloudSeaUsesTheSavedTerrain() {
     request.triggers = &triggers;
     request.catalog = &*catalog.value;
     request.compile = false;
+    // 直接测 WarVK 段的生成：不管本构建带不带 WarVK，都按插件在来生成。
+    request.pluginPresent = [](std::string_view) { return true; };
     const auto bytes = [](std::string_view text) {
         const auto* first = reinterpret_cast<const std::byte*>(text.data());
         return std::vector<std::byte>(first, first + text.size());
@@ -502,10 +508,13 @@ void TestWarVKScriptBytesStayFixed() {
     auto archive = MapArchiveSession::Open(path);
     Require(archive.Succeeded(), "open synthetic full WarVK archive");
     Trigger::TriggerDocument triggers;
+    // 直接测 WarVK 段：默认按插件在生成；停用那一轮在带 WarVK 的构建里改走真实的在不在判断。
+    bool realPresence = false;
     const auto check = [&](bool omit, std::string_view expectedSha256, std::string_view name) {
         Script::MapScriptBuildRequest request;
         request.archive = &*archive.value; request.triggers = &triggers; request.catalog = &*catalog.value;
         request.compile = false; request.omitWarVKObjects = omit;
+        if (!realPresence) request.pluginPresent = [](std::string_view) { return true; };
         const auto built = Script::BuildMapScript(request);
         if (!built.Succeeded()) {
             std::string codes;
@@ -537,6 +546,7 @@ void TestWarVKScriptBytesStayFixed() {
         } restore;
         Plugins::SetDisabledPluginEntries({std::string(Plugins::kWarVKPluginId)});
         Require(!Plugins::PluginEntriesShown(Plugins::kWarVKPluginId), "WarVK entries switched off for this check");
+        realPresence = Plugins::PluginPresent(Plugins::kWarVKPluginId);
         changed += check(false, normal, "normal-warvk-off") + check(true, linked, "linked-warvk-off");
     }
     if (!changed.empty()) throw std::runtime_error("WarVK script bytes changed:" + changed);
@@ -609,6 +619,7 @@ void TestScriptSectionRegistryAndAnchors() {
     Script::MapScriptBuildRequest request;
     request.archive = &*archive.value; request.triggers = &triggers; request.catalog = &*catalog.value;
     request.compile = false; request.sections = &markers;
+    request.pluginPresent = [](std::string_view) { return true; };
     const auto built = Script::BuildMapScript(request);
     Require(built.Succeeded() && built.omittedWarVKObjects == 0, "map with a marker section builds");
     // 段在准备和写出时报的诊断都归到所属插件名下。
@@ -670,6 +681,7 @@ void TestLiveLinkCopyComparesSourceAsNormalSave() {
         Script::MapScriptBuildRequest value;
         value.archive = &archive; value.triggers = &triggers; value.catalog = &*catalog.value;
         value.compile = false; value.omitWarVKObjects = omit;
+        value.pluginPresent = [](std::string_view) { return true; };
         return value;
     };
     // 源里有点光、当前也有：这一次去掉了 1 盏，不沿用。
@@ -695,6 +707,8 @@ void TestLiveLinkCopyComparesSourceAsNormalSave() {
         "a normal save with lights compares as before");
 }
 
+#include "MapScriptSectionCacheCases.h"
+
 } // namespace
 
 int main() {
@@ -706,6 +720,7 @@ int main() {
         TestLiveLinkCopyComparesSourceAsNormalSave();
         TestWarVKScriptBytesStayFixed();
         TestScriptSectionRegistryAndAnchors();
+        TestScriptSectionCache();
         std::cout << "MapScriptOverlay: edited typed data generated into config/main\n";
         return 0;
     } catch (const std::exception& error) {
