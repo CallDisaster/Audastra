@@ -449,10 +449,19 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "world_scatter_stroke", "world_surface_material_detail_list", "world_surface_material_detail_remove",
         "world_surface_material_detail_set", "world_surface_material_get", "world_surface_material_list", "world_surface_material_remove",
         "world_surface_material_set", "world_surface_material_validate", "world_viewport_camera_read", "world_viewport_camera_set", "world_viewport_capture", "world_viewport_capture_result"};
-    QCOMPARE(Names(f.tools->Tools()), expected);
-    QCOMPARE(f.tools->RegisteredToolNames(), expected);
-    QCOMPARE(f.tools->Server().RejectedDuplicateTools(), QStringList{});
     QCOMPARE(expected.size(), qsizetype{125});
+    // 编译关闭 WarVK 的构建不登记 WarVK 的工具（联动测试准备、WarVK 设置与表面材质），其余不变。
+    const QStringList warvkTools{"map_test_prepare_warvk_link", "map_warvk_far_doodad_set", "map_warvk_get", "map_warvk_set",
+        "world_surface_material_detail_list", "world_surface_material_detail_remove", "world_surface_material_detail_set",
+        "world_surface_material_get", "world_surface_material_list", "world_surface_material_remove",
+        "world_surface_material_set", "world_surface_material_validate"};
+    QStringList built = expected;
+    if (!War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId))
+        built.removeIf([&warvkTools](const QString& name) { return warvkTools.contains(name); });
+    QCOMPARE(built.size(), War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId) ? qsizetype{125} : qsizetype{113});
+    QCOMPARE(Names(f.tools->Tools()), built);
+    QCOMPARE(f.tools->RegisteredToolNames(), built);
+    QCOMPARE(f.tools->Server().RejectedDuplicateTools(), QStringList{});
     // 插件列表：内置 core 与 warvk 两条，工具数按登记来源分开，合计等于实际登记总数。
     const auto plugins = f.tools->Invoke("editor_plugins_list", {});
     QVERIFY(plugins.value("ok").toBool());
@@ -2473,16 +2482,19 @@ void LiveEditorToolsTests::LuaFileToolsShareAssetUndoAndRejectStaleText() {
     QVERIFY(tooLong.value("diagnostics").toArray()[0].toObject().value("message").toString().contains("当前 65537 字符"));
     QCOMPARE(launches, 3);
     // 只准备的联动测试：核对工程身份与修订后原样交给宿主，宿主的 code/message 转成统一失败格式。
-    QString preparedName;
-    f.tools->SetMapTestHandler([&preparedName](const QString& name, const QJsonObject&) {
-        preparedName = name;
-        return QJsonObject{{"ok", false}, {"code", "MAP_TEST_PREPARE_REJECTED"}, {"message", "只支持 JASS 地图"}};
-    });
-    auto stalePrepare = f.Context(); stalePrepare.insert("expected_revision", "9999");
-    QCOMPARE(ErrorCode(f.tools->Invoke("map_test_prepare_warvk_link", stalePrepare)), QString("LIVE_EDITOR_REVISION_CONFLICT"));
-    QVERIFY(preparedName.isEmpty());
-    QCOMPARE(ErrorCode(f.tools->Invoke("map_test_prepare_warvk_link", f.Context())), QString("MAP_TEST_PREPARE_REJECTED"));
-    QCOMPARE(preparedName, QStringLiteral("map_test_prepare_warvk_link"));
+    // 这个工具属于 WarVK，编译关闭 WarVK 的构建里不登记。
+    if (War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId)) {
+        QString preparedName;
+        f.tools->SetMapTestHandler([&preparedName](const QString& name, const QJsonObject&) {
+            preparedName = name;
+            return QJsonObject{{"ok", false}, {"code", "MAP_TEST_PREPARE_REJECTED"}, {"message", "只支持 JASS 地图"}};
+        });
+        auto stalePrepare = f.Context(); stalePrepare.insert("expected_revision", "9999");
+        QCOMPARE(ErrorCode(f.tools->Invoke("map_test_prepare_warvk_link", stalePrepare)), QString("LIVE_EDITOR_REVISION_CONFLICT"));
+        QVERIFY(preparedName.isEmpty());
+        QCOMPARE(ErrorCode(f.tools->Invoke("map_test_prepare_warvk_link", f.Context())), QString("MAP_TEST_PREPARE_REJECTED"));
+        QCOMPARE(preparedName, QStringLiteral("map_test_prepare_warvk_link"));
+    }
 
     QtProject::AssetState ambiguous;
     ambiguous.edits.push_back({path, path}); ambiguous.edits.push_back({path, path});
@@ -3342,6 +3354,7 @@ std::vector<std::byte> SurfaceMaterialTga(int width, int height, std::array<std:
 }
 
 void LiveEditorToolsTests::SurfaceMaterialToolsEditTableInOneAssetStep() {
+    if (!War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
     Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
     const auto source = std::filesystem::path(f.outputs.filePath("material-source.w3x").toStdWString());
     const std::string original = "; 原注释\r\n[D001]\r\nnormal = Synthetic\\a.tga ; 法线\r\nfoo = 1\r\n";
@@ -3511,6 +3524,7 @@ void LiveEditorToolsTests::SurfaceMaterialToolsEditTableInOneAssetStep() {
 }
 
 void LiveEditorToolsTests::WarVKSettingsUseSettingsUndoAndRefuseSeventeenth() {
+    if (!War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
     Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
     const auto source = std::filesystem::path(f.outputs.filePath("warvk-source.w3x").toStdWString());
     const std::array<MapArchiveMember, 1> members{{{"war3mapImported\\old.mdx", {std::byte{0x4d}}}}};

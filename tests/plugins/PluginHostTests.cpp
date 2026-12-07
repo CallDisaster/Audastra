@@ -259,8 +259,11 @@ void TestCatalog() {
     const auto records = ScanPluginCatalog(options);
     std::vector<std::string> ids;
     for (const auto& record : records) ids.push_back(record.id);
-    Require(ids == std::vector<std::string>{"core", "warvk", "demo", "newapi", "oldeditor", "warvk", "broken", "demo",
-                       "legacyuser", "mismatch"},
+    // 内置的 warvk 只在本构建带它时列出（编译关闭 WarVK 的构建里它不存在，不是未启用）。
+    std::vector<std::string> expectedIds{"core"};
+    if (PluginPresent(kWarVKPluginId)) expectedIds.push_back("warvk");
+    expectedIds.insert(expectedIds.end(), {"demo", "newapi", "oldeditor", "warvk", "broken", "demo", "legacyuser", "mismatch"});
+    Require(ids == expectedIds,
         "builtins first, then roots in order and folders by name; folders without plugin.json are skipped");
     const auto state = [&](std::size_t index) { return records[index].state; };
     Require(state(0) == PluginState::Active && state(1) == PluginState::Active, "builtins are active");
