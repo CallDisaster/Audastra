@@ -216,7 +216,20 @@ Status FinalizeMapRuntimeSave(MapSaveTask& task) {
     const bool lua = state.scriptMember.ends_with(".lua");
     auto used = *script.value ? Script::AnalyzeMapRuntimeUsage(Text(**script.value), lua
         ? Script::MapRuntimeScriptLanguage::Lua : Script::MapRuntimeScriptLanguage::Jass) : Result<Script::MapRuntimeUsage>::Success({});
-    if (!used.Succeeded()) return {used.diagnostics};
+    if (!used.Succeeded()) {
+        // 地图没有运行库设置、也没装过运行库时，这项检查只用来发现“用了界面函数却没启用运行库”。
+        // 读不懂作者主脚本（如工具链未识别时沿用的源脚本）不能挡住整张图保存：改报警告，不加入运行库。
+        if (state.settingsBytes || !state.previousIdentity.empty()) return {used.diagnostics};
+        for (auto diagnostic : used.diagnostics) {
+            if (diagnostic.severity == DiagnosticSeverity::Error) {
+                diagnostic.severity = DiagnosticSeverity::Warning;
+                diagnostic.code = "RUNTIME_USAGE_UNCHECKED";
+                diagnostic.message += "本图没有启用界面运行库，跳过这项检查，照常保存。";
+            }
+            task.diagnostics.push_back(std::move(diagnostic));
+        }
+        return Status::Ok();
+    }
     // 经典Lua的主入口仍为JASS；其实际生成的Lua成员也必须经过同一依赖判定。
     if (task.script && task.script->luaTarget) for (const auto& member : task.replacements) {
         if (!member.name.ends_with(".lua") || Key(member.name) == Key(state.scriptMember)) continue;

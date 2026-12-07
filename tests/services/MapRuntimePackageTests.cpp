@@ -608,6 +608,25 @@ void SaveGates() {
     consent.replacements.push_back({"war3map.j",Bytes("function main takes nothing returns nothing\ncall AudastraUIAvailable()\nendfunction\n")});
     MapSaveService::Run(consent);
     Require(Code(consent,"RUNTIME_CONSENT_REQUIRED") && !std::filesystem::exists(consent.target), "missing consent refuses before publication");
+    // 运行库检查读不懂的作者脚本（这里是未声明编码时不认的中文名）：没启用运行库的图照常保存、原字节不变并给警告；
+    // 有运行库设置的图仍拒绝，不凭读不懂当作没用到。
+    const auto unreadable = Bytes("function main takes nothing returns nothing\nset udg_\xE8\x8B\xB1\xE9\x9B\x84 = 1\nendfunction\n");
+    MapSaveTask unchecked;
+    Require(unchecked.FreezeArchive(*opened.value).Succeeded(), "freeze unreadable script");
+    unchecked.target = f.root / "unreadable-saved.w3x";
+    unchecked.replacements.push_back({"war3map.j", unreadable});
+    MapSaveService::Run(unchecked);
+    if (!unchecked.succeeded) for (const auto& d : unchecked.diagnostics) std::cerr << d.code << ": " << d.message << '\n';
+    Require(unchecked.succeeded && Code(unchecked, "RUNTIME_USAGE_UNCHECKED") && !Code(unchecked, "RUNTIME_BOOT_INVALID")
+        && unchecked.nextSession->ReadMember("war3map.j").value == std::optional(unreadable)
+        && !unchecked.nextSession->HasMember("warvk_runtime.blp"), "map without runtime saves unreadable author script unchanged with a warning");
+    MapSaveTask configured;
+    Require(configured.FreezeArchive(*opened.value).Succeeded(), "freeze unreadable script with runtime settings");
+    configured.replacements.push_back({"war3map.j", unreadable});
+    configured.replacements.push_back({std::string(kMapRuntimeSettingsMember),
+        *SerializeMapRuntimeSettings({MapRuntimeMode::Automatic, f.source.manifestSha256}).value});
+    Require(PrepareMapRuntimeSave(configured).Succeeded() && Code(FinalizeMapRuntimeSave(configured), "RUNTIME_BOOT_INVALID"),
+        "map with runtime settings still refuses an unreadable script");
 }
 void UnknownOwnership() {
     Fixture f;

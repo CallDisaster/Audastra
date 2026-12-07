@@ -36,7 +36,7 @@ Result<Tokens> Lex(std::string_view script) {
     }
     if (invalid->text.size() > 24) excerpt += "…";
     auto failure = Result<Tokens>::Failure("MapRuntime", "RUNTIME_BOOT_INVALID", "主脚本第 " + std::to_string(invalid->line)
-        + " 行有无法识别的内容（" + excerpt + "），不能安装运行库启动。");
+        + " 行有无法识别的内容（" + excerpt + "），不能检查界面运行库。");
     failure.diagnostics.back().origin = OriginSpan{{}, invalid->offset, invalid->text.size(), {}};
     return failure;
 }
