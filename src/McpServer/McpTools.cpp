@@ -1,4 +1,5 @@
 #include "McpTools.h"
+#include "War3MapCore/ProductFeatures.h"
 #include "McpToolInternal.h"
 #include "McpObjectTools.h"
 #include "McpObjectResourceTools.h"
@@ -42,7 +43,8 @@ void RegisterAllTools(McpServer& server) {
     RegisterMapEditSaveTool(server);
     RegisterMapCreateTool(server);
     RegisterRevisionTools(server);
-    RegisterWarVKTool(server);
+    // 与 GUI 同一开关：不显示 WarVK 功能的构建（正式版）两个出口都不登记 WarVK 工具。
+    if (WarVKFeaturesShown()) RegisterWarVKTool(server);
     RegisterEditTools(server);
     RegisterTriggerGraphTools(server);
     RegisterObjectTools(server);

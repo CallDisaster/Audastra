@@ -8,6 +8,7 @@
 #include "McpMapRuntimeTools.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapArchiveSession.h"
+#include "War3MapCore/ProductFeatures.h"
 #include <QScopeGuard>
 #include <QSettings>
 #include "../../src/QtCommon/ApplicationPaths.h"
@@ -152,7 +153,7 @@ void TestToolSurface() {
             "get_revision", "begin_edit", "create_trigger", "append_root_eca",
             "append_argument_call", "set_scalar_argument", "preview_edit",
             "validate_edit", "export_map_candidate", "rollback_edit",
-            "install_generated_warvk_module", "save_terrain_blight_candidate", "save_terrain_shadow_candidate",
+            "save_terrain_blight_candidate", "save_terrain_shadow_candidate",
             "get_terrain_edit_state", "query_terrain_points", "edit_terrain_stroke", "edit_terrain_texture_slot",
             "describe_map_data", "query_map_data_page", "save_map_edit_candidate", "query_map_trigger_text", "capture_model_animation", "project_search",
             "query_map_archive_member_identities", "query_trigger_graph", "edit_trigger_graph", "triggers_batch_delete",
@@ -165,6 +166,8 @@ void TestToolSurface() {
             "object_resource_state", "object_resource_query", "object_resource_inspect", "query_map_runtime", "map_runtime_query", "map_runtime_set"}) {
         Expect(names.contains(required), "required safe MCP tool is missing");
     }
+    Expect(names.contains("install_generated_warvk_module") == War3Map::WarVKFeaturesShown(),
+        "standalone WarVK tool follows the same WarVK feature switch as the editor");
     for (const QJsonValue& value : tools) {
         const QJsonObject tool = value.toObject();
         if (tool.value("name").toString().startsWith("hlua_")) {
@@ -298,6 +301,7 @@ void TestToolSurface() {
     ExpectInvalidParams(server, zeroTransaction,
         "transaction schema accepted zero as an active transaction ID");
 
+    if (War3Map::WarVKFeaturesShown()) {
     const QByteArray arbitraryJass = QByteArray(
         "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\","
         "\"params\":{\"name\":\"install_generated_warvk_module\",\"arguments\":{"
@@ -315,6 +319,7 @@ void TestToolSurface() {
         "\"expected_manifest_sha256\":\"920872221b3836a5eff69d3ec721915b21e0c4b5399c0f09f05b028cf46d27bf\"}}}";
     ExpectInvalidParams(server, lowercasePinnedSha,
         "WarVK module installer schema accepted a non-canonical manifest identity");
+    }
 
     War3Map::Mcp::McpServer bounded;
     bounded.RegisterTool({"wire-budget", "", QJsonObject{{"type", "object"}},
