@@ -47,6 +47,7 @@
 #include "Commands/TriggerCommands.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Render/ModelGameLimits.h"
 #include "War3MapCore/ProductFeatures.h"
 #include "War3MapCore/Services/TerrainBoundsEditService.h"
@@ -1516,13 +1517,21 @@ private:
             if (!sha.Succeeded()) return Mcp::Failure("LIVE_EDITOR_SAVE_OUTPUT_MISSING", "宿主报告成功，但无法读取输出身份。");
             SyncIdentity();
             emit owner_.Changed();
-            // 保存准备阶段写进问题列表的不拦截提醒（模型几何体超出游戏上限、官方签名不带入）一并带回。
+            // 保存准备阶段写进问题列表的不拦截提醒（模型几何体超出游戏上限、官方签名不带入）一并带回；
+            // 插件（保存参与者、脚本段）报的警告也带回，并注明是哪个插件。
             QJsonArray warnings;
             if (const auto* model = project_.diagnosticsModel_)
                 for (int row = firstDiagnostic; row < model->rowCount() && warnings.size() < 32; ++row) {
                     const auto code = model->index(row, 2).data().toString().toStdString();
-                    if (code != Render::kGeosetOverGameLimitCode && code != kStrongSignatureDroppedCode) continue;
-                    warnings.append(QJsonObject{{"code", QString::fromStdString(code)}, {"message", model->index(row, 3).data().toString().left(4096)}});
+                    QJsonObject warning{{"code", QString::fromStdString(code)}, {"message", model->index(row, 3).data().toString().left(4096)}};
+                    if (code != Render::kGeosetOverGameLimitCode && code != kStrongSignatureDroppedCode) {
+                        if (model->index(row, 0).data().toString() != QtProject::EditorProject::DiagnosticLevel(DiagnosticSeverity::Warning))
+                            continue;
+                        const auto plugin = Plugins::PluginOfSubsystem(model->index(row, 1).data().toString().toStdString());
+                        if (!plugin) continue;
+                        warning.insert("plugin", QString::fromStdString(*plugin));
+                    }
+                    warnings.append(warning);
                 }
             const QJsonObject output{{"path", QString::fromStdWString(path.wstring())}, {"sha256", QString::fromStdString(*sha.value)}};
             const QJsonObject item{{"kind", "file"}, {"object_id", ""}, {"title", QString::fromStdWString(path.filename().wstring())},

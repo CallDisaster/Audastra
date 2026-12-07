@@ -1,5 +1,6 @@
 #include "MapSections.h"
 
+#include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Script/ScriptSections.h"
 
@@ -53,23 +54,28 @@ namespace detail {
 namespace {
 class ContextWriter final : public ScriptSectionWriter {
 public:
-    explicit ContextWriter(MapContext& context) noexcept : context_(context) {}
+    ContextWriter(MapContext& context, std::string_view pluginId) noexcept : context_(context), pluginId_(pluginId) {}
     void Line(std::string_view text) override { context_.out.Line(text); }
     void Begin() override { context_.out.Begin(); }
     void End() override { context_.out.End(); }
     [[nodiscard]] std::string_view WrittenText() const override { return context_.out.Text(); }
-    void Report(Diagnostic diagnostic) override { context_.diagnostics.push_back(std::move(diagnostic)); }
+    void Report(Diagnostic diagnostic) override {
+        Plugins::AttributeToPlugin(diagnostic, pluginId_);
+        context_.diagnostics.push_back(std::move(diagnostic));
+    }
     [[nodiscard]] const std::optional<MapData::WarVKMapGround>& TerrainGround() const override { return context_.in.terrainGround; }
 
 private:
     MapContext& context_;
+    std::string_view pluginId_;
 };
 } // namespace
 
 void WriteScriptSections(MapContext& context, ScriptAnchor anchor) {
-    ContextWriter writer(context);
     for (const auto& section : context.in.sections) {
-        if (section) section->Emit(anchor, writer);
+        if (!section.instance) continue;
+        ContextWriter writer(context, section.pluginId);
+        section.instance->Emit(anchor, writer);
     }
 }
 } // namespace detail

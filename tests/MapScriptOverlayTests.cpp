@@ -544,6 +544,8 @@ void TestScriptSectionRegistryAndAnchors() {
         void Emit(Script::ScriptAnchor anchor, Script::ScriptSectionWriter& out) const override {
             static constexpr const char* names[] = {"globals", "functions", "main begin", "main end"};
             out.Line(std::string("// demo ") + names[static_cast<int>(anchor)]);
+            if (anchor == Script::ScriptAnchor::MainEnd)
+                out.Report({DiagnosticSeverity::Warning, "Demo.Emit", "DEMO_EMIT_NOTICE", "写出时的提醒", std::nullopt});
         }
     };
     const auto section = [](std::string pluginId, std::string id, std::vector<std::string> inputs) {
@@ -552,6 +554,7 @@ void TestScriptSectionRegistryAndAnchors() {
             Script::PreparedScriptSection prepared;
             prepared.instance = std::make_shared<const Marker>();
             prepared.omittedObjects = request.omitObjects ? 2 : 0;
+            prepared.diagnostics.push_back({DiagnosticSeverity::Warning, "Demo.Prepare", "DEMO_PREPARE_NOTICE", "准备时的提醒", std::nullopt});
             return prepared;
         };
         return value;
@@ -597,6 +600,16 @@ void TestScriptSectionRegistryAndAnchors() {
     request.compile = false; request.sections = &markers;
     const auto built = Script::BuildMapScript(request);
     Require(built.Succeeded() && built.omittedWarVKObjects == 0, "map with a marker section builds");
+    // 段在准备和写出时报的诊断都归到所属插件名下。
+    const auto subsystemOf = [&](std::string_view code) {
+        // 准备阶段的诊断在 diagnostics，写出时的在 generated.diagnostics。
+        for (const auto* list : {&built.diagnostics, &built.generated.diagnostics})
+            for (const auto& diagnostic : *list)
+                if (diagnostic.code == code) return diagnostic.subsystem;
+        return std::string("(missing)");
+    };
+    Require(subsystemOf("DEMO_PREPARE_NOTICE") == "plugin:demo/Demo.Prepare" && subsystemOf("DEMO_EMIT_NOTICE") == "plugin:demo/Demo.Emit",
+        "section diagnostics carry the plugin identity");
     const auto& text = built.generated.text;
     const auto at = [&](std::string_view needle) { return text.find(needle); };
     constexpr auto npos = std::string::npos;

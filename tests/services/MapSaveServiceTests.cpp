@@ -980,6 +980,7 @@ void TestPluginParticipantsRunAtFixedHooks() {
             [](const Diagnostic& item) { return item.code == "DEMO_NOTICE_FAILED"; });
         Require(notice != task.diagnostics.end() && notice->severity == DiagnosticSeverity::Warning,
             "after-save errors are reported as warnings");
+        Require(notice->subsystem == "plugin:demo/Demo", "after-save warnings carry the plugin identity");
     }
 
     const auto failing = [&](std::string name, SaveParticipant item, std::string_view code) {
@@ -990,6 +991,10 @@ void TestPluginParticipantsRunAtFixedHooks() {
         MapSaveService::Run(task);
         Require(!task.succeeded && !std::filesystem::exists(task.target), name + " must not write the target");
         Require(HasCode(task.diagnostics, code), name + " must report " + std::string(code));
+        // 否决与宿主代写的异常都标上插件身份。
+        Require(std::any_of(task.diagnostics.begin(), task.diagnostics.end(), [&](const Diagnostic& item) {
+            return item.code == code && item.subsystem.starts_with("plugin:demo");
+        }), name + " is attributed to the plugin");
     };
     failing("undeclared", participant("bad", SaveHook::ContributeMembers,
         [](SaveParticipantContext& context) { return context.Write("war3map.j", Bytes("x")); }),

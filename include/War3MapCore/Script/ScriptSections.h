@@ -49,6 +49,12 @@ public:
     virtual void Emit(ScriptAnchor anchor, ScriptSectionWriter& writer) const = 0;
 };
 
+// 本次生成里用到的段：实例与它所属的插件（写出时报的诊断归到这个插件名下）。
+struct ScriptSectionUse {
+    std::string pluginId;
+    std::shared_ptr<const ScriptSectionInstance> instance;
+};
+
 struct ScriptSectionRequest {
     // 与 ScriptSection::inputs 一一对应的最终字节（待保存的编辑优先）；成员不存在时为空。
     std::span<const std::optional<std::vector<std::byte>>> members;
@@ -64,7 +70,7 @@ struct PreparedScriptSection {
     std::size_t omittedObjects = 0;
     // 要编辑器从待保存的 war3map.w3e 求地形地面。
     bool needsTerrainGround = false;
-    // 准备阶段的诊断（含错误）；有 error 时整次生成失败。
+    // 准备阶段的诊断（含错误）；有 error 时整次生成失败。编辑器收下时标上插件身份（PluginDiagnostics.h）。
     std::vector<Diagnostic> diagnostics;
 };
 
@@ -97,6 +103,6 @@ private:
 // WarVK 受管初始化段（audastra\warvk.ini）；测试用它直接给定设置。
 inline constexpr std::string_view kWarVKScriptSectionId = "init";
 [[nodiscard]] ScriptSection WarVKScriptSection();
-[[nodiscard]] std::shared_ptr<const ScriptSectionInstance> WarVKScriptSectionFor(const MapData::WarVKMapSettings& settings);
+[[nodiscard]] ScriptSectionUse WarVKScriptSectionFor(const MapData::WarVKMapSettings& settings);
 
 } // namespace War3Map::Script

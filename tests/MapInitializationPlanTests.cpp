@@ -668,6 +668,10 @@ void WarVKSunHoldAndCloudSea() {
     const auto volumetric = GenerateMapScript(fixture.inputs);
     Require(volumetric.Succeeded() && hasCode(volumetric.diagnostics, "WARVK_CLOUD_SEA_VOLUMETRIC"),
         "map script enabling volumetric light warns about the cloud sea");
+    // 段写出时报的提醒归到 WarVK 插件名下。
+    Require(std::any_of(volumetric.diagnostics.begin(), volumetric.diagnostics.end(), [](const auto& diagnostic) {
+        return diagnostic.code == "WARVK_CLOUD_SEA_VOLUMETRIC" && diagnostic.subsystem == "plugin:warvk/MapData.WarVK";
+    }), "the volumetric warning carries the WarVK plugin");
     triggers.wct.customCode.text.clear();
     scripted.celestialMotion = true;
     fixture.inputs.sections = {Script::WarVKScriptSectionFor(scripted)};

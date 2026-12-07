@@ -85,7 +85,7 @@ struct MapScriptInputs {
     const MapData::SoundsDocument* sounds = nullptr;
     const MapData::StringTableDocument* strings = nullptr;
     // 插件脚本段在本次生成里的实例，按登记顺序；在固定锚点依次写出（ScriptSections.h）。
-    std::vector<std::shared_ptr<const ScriptSectionInstance>> sections;
+    std::vector<ScriptSectionUse> sections;
     // 有段要求时由完整 war3map.w3e 求得的地形地面；读不到时为空，由段自己报错，不猜范围。
     std::optional<MapData::WarVKMapGround> terrainGround;
     // 缺失时镜头范围退回 w3i 中记录的镜头边界。

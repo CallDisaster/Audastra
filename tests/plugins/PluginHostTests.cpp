@@ -4,6 +4,7 @@
 #include "War3MapCore/Plugins/ContributionRegistry.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
+#include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
 #include "War3MapCore/Services/MapRuntimePackage.h"
@@ -328,6 +329,24 @@ void TestSaveParticipantRegistry() {
     Require(Labels(first.Ordered()) == std::vector<std::string>{"core/b", "zeta/a"}, "disabling a plugin removes its participants");
 }
 
+// 插件诊断的来源：宿主把子系统改成 plugin:<id>/<原子系统>；插件自己写的 plugin: 前缀排在后面，冒充不了别人。
+void TestPluginDiagnostics() {
+    Diagnostic plain{DiagnosticSeverity::Warning, "Demo.Notice", "DEMO_NOTICE", "x", std::nullopt};
+    AttributeToPlugin(plain, "demo");
+    Require(plain.subsystem == "plugin:demo/Demo.Notice" && PluginOfSubsystem(plain.subsystem) == "demo", "plugin attribution");
+    Diagnostic empty{DiagnosticSeverity::Warning, "", "DEMO_EMPTY", "x", std::nullopt};
+    AttributeToPlugin(empty, "demo");
+    Require(empty.subsystem == "plugin:demo" && PluginOfSubsystem(empty.subsystem) == "demo", "attribution without a subsystem");
+    Diagnostic spoof{DiagnosticSeverity::Warning, "plugin:warvk/Script.Map", "SPOOF", "x", std::nullopt};
+    AttributeToPlugin(spoof, "demo");
+    Require(PluginOfSubsystem(spoof.subsystem) == "demo", "a plugin cannot claim another plugin's identity");
+    Diagnostic core{DiagnosticSeverity::Warning, "MapSave", "CORE", "x", std::nullopt};
+    AttributeToPlugin(core, kCorePluginId);
+    Require(core.subsystem == "MapSave" && !PluginOfSubsystem(core.subsystem), "core diagnostics stay as they are");
+    for (const auto* subsystem : {"plugin/warcraft3", "plugin:", "plugin:Bad", "plugin:core/x", "Plugin:demo"})
+        Require(!PluginOfSubsystem(subsystem), std::string("not a plugin subsystem: ") + subsystem);
+}
+
 int main() {
     try {
         TestVersionsAndRanges();
@@ -336,6 +355,7 @@ int main() {
         TestContributionRegistry();
         TestOwnedMembers();
         TestSaveParticipantRegistry();
+        TestPluginDiagnostics();
         TestCatalog();
     } catch (const std::exception& failure) {
         std::cerr << "FAIL: " << failure.what() << '\n';

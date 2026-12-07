@@ -7,6 +7,7 @@
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
+#include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Script/LuaTemplateSandbox.h"
 #include "War3MapCore/Script/ScriptQueries.h"
 #include "War3MapCore/Script/ScriptFrameworkInputs.h"
@@ -226,7 +227,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     auto sounds = ParseMember<MapData::SoundsDocument>(archive, edits, removals, "war3map.w3s", [](auto bytes) { return MapData::ParseSounds(bytes); }, diagnostics, capturedInputs);
     auto strings = ParseMember<MapData::StringTableDocument>(archive, edits, removals, "war3map.wts", [](auto bytes) { return MapData::ParseStringTable(bytes); }, diagnostics, capturedInputs);
     // 插件脚本段：按登记顺序读各自声明的自有成员（同一租约里捕获的版本）并准备本次实例。
-    std::vector<std::shared_ptr<const ScriptSectionInstance>> sections;
+    std::vector<ScriptSectionUse> sections;
     bool needsTerrainGround = false;
     for (const auto& entry : (request.sections ? *request.sections : BuiltinScriptSections()).Ordered()) {
         std::vector<std::optional<std::vector<std::byte>>> members;
@@ -242,10 +243,11 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
         }
         if (!readable) continue;
         auto prepared = entry.item.prepare({members, luaMode, request.omitWarVKObjects});
+        Plugins::AttributeToPlugin(prepared.diagnostics, entry.pluginId);
         diagnostics.insert(diagnostics.end(), prepared.diagnostics.begin(), prepared.diagnostics.end());
         result.omittedWarVKObjects += prepared.omittedObjects;
         needsTerrainGround = needsTerrainGround || prepared.needsTerrainGround;
-        if (prepared.instance) sections.push_back(std::move(prepared.instance));
+        if (prepared.instance) sections.push_back({entry.pluginId, std::move(prepared.instance)});
     }
     // 地形只读一次（已捕获的成员读出即移走）：范围用于镜头与天气；有脚本段要地面时再从同一份字节解析完整网格取最低地面。
     struct TerrainFacts {

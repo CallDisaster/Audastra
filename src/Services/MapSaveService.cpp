@@ -7,6 +7,7 @@
 #include "War3MapCore/Services/ObjectTransactionSaveGuards.h"
 
 #include "War3MapCore/MapData/MapPlacements.h"
+#include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/ObjectData/ObjectTypes.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
@@ -689,9 +690,11 @@ bool MapSaveService::RunParticipants(MapSaveTask& task, SaveHook hook, const Pro
             status = Status::Failure("MapSave", "SAVE_PARTICIPANT_EXCEPTION",
                 "插件“" + participant.pluginId + "”的保存参与者“" + participant.id + "”发生异常。");
         }
+        // 参与者的诊断（含宿主代写的异常）都标上插件身份，回执与问题列表据此显示来源。
         for (auto diagnostic : status.diagnostics) {
             if (hook == SaveHook::AfterSave && diagnostic.severity == DiagnosticSeverity::Error)
                 diagnostic.severity = DiagnosticSeverity::Warning;
+            Plugins::AttributeToPlugin(diagnostic, participant.pluginId);
             task.diagnostics.push_back(std::move(diagnostic));
         }
         if (hook != SaveHook::AfterSave && !status.Succeeded()) return false;

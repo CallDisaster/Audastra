@@ -165,7 +165,7 @@ PreparedScriptSection PrepareWarVK(const ScriptSectionRequest& request) {
             "Lua 地图暂不支持写出 WarVK 初始化指令；请清空 地图设置 → WarVK 后再保存，或改用 JASS 地图。", {}});
     // 地面范围只在设了云海时求（读完整地形网格）。
     prepared.needsTerrainGround = settings.cloudSea.has_value();
-    prepared.instance = WarVKScriptSectionFor(settings);
+    prepared.instance = WarVKScriptSectionFor(settings).instance;
     return prepared;
 }
 } // namespace
@@ -175,10 +175,11 @@ ScriptSection WarVKScriptSection() {
         {std::string(MapData::kWarVKSettingsMember)}, PrepareWarVK};
 }
 
-std::shared_ptr<const ScriptSectionInstance> WarVKScriptSectionFor(const MapData::WarVKMapSettings& settings) {
+ScriptSectionUse WarVKScriptSectionFor(const MapData::WarVKMapSettings& settings) {
     // 没有任何指令时不写段，也不声明全局变量。
-    if (!settings.HasCommands()) return nullptr;
-    return std::make_shared<const WarVKSection>(settings);
+    ScriptSectionUse use{std::string(Plugins::kWarVKPluginId), nullptr};
+    if (settings.HasCommands()) use.instance = std::make_shared<const WarVKSection>(settings);
+    return use;
 }
 
 } // namespace War3Map::Script

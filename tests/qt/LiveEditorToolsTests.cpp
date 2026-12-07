@@ -853,6 +853,11 @@ void LiveEditorToolsTests::HostSaveMustProduceActualOutput() {
         delegatedShadow = rebuildShadow;
         ++calls; if (inPlace) return false;
         nested = f.tools->Invoke("editor_edit_trigger_graph", edit);
+        // 保存链写进问题列表的提醒：插件的警告进回执并注明插件；插件的信息、编辑器的普通警告和冒名的子系统不进。
+        f.project.AddDiagnostic(QStringLiteral("警告"), QStringLiteral("plugin:warvk/MapData.WarVK"), QStringLiteral("WARVK_SAMPLE_NOTE"), QStringLiteral("插件提醒"));
+        f.project.AddDiagnostic(QStringLiteral("信息"), QStringLiteral("plugin:warvk/MapData.WarVK"), QStringLiteral("WARVK_SAMPLE_INFO"), QStringLiteral("插件信息"));
+        f.project.AddDiagnostic(QStringLiteral("警告"), QStringLiteral("地图"), QStringLiteral("SAVE_SAMPLE_NOTE"), QStringLiteral("编辑器提醒"));
+        f.project.AddDiagnostic(QStringLiteral("警告"), QStringLiteral("plugin/warcraft3"), QStringLiteral("SAVE_SAMPLE_PATH"), QStringLiteral("不是插件"));
         // 仅检查宿主委托合同和输出 SHA，不冒称这是地图归档、脚本或游戏验收。
         return WriteFile(QString::fromStdWString(path.wstring()), "synthetic host output, not an archive");
     });
@@ -865,6 +870,10 @@ void LiveEditorToolsTests::HostSaveMustProduceActualOutput() {
     QVERIFY(!saved.value("game_verified").toBool()); QCOMPARE(calls, 1);
     QVERIFY(!delegatedShadow);
     QCOMPARE(ChangeEvents(events), 1);
+    const auto receiptWarnings = saved.value("warnings").toArray();
+    QCOMPARE(receiptWarnings.size(), 1);
+    QCOMPARE(receiptWarnings[0].toObject().value("code").toString(), QStringLiteral("WARVK_SAMPLE_NOTE"));
+    QCOMPARE(receiptWarnings[0].toObject().value("plugin").toString(), QStringLiteral("warvk"));
     const auto fileChange = saved.value("changes").toObject();
     QCOMPARE(fileChange.value("files").toInt(), 1);
     const auto item = fileChange.value("items").toArray()[0].toObject();
