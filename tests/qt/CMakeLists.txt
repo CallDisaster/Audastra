@@ -276,6 +276,15 @@ foreach(exit_after_open_case IN ITEMS success custom-text models-missing invalid
         PROPERTIES TIMEOUT 45)
 endforeach()
 
+# 命令面板清单只读导出：两次逐字节相同、关键命令都在、参数错误拒绝。
+add_test(NAME qt-dump-commands
+    COMMAND "${CMAKE_COMMAND}"
+        "-DEDITOR=$<TARGET_FILE:war3-map-editor>"
+        "-DQT_BIN_DIR=$<TARGET_FILE_DIR:Qt6::Core>"
+        "-DWORK_ROOT=${CMAKE_CURRENT_BINARY_DIR}/dump-commands-$<CONFIG>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/DumpCommandsProcessTest.cmake")
+set_tests_properties(qt-dump-commands PROPERTIES TIMEOUT 120)
+
 # 从未显示的世界页启动到真实完成帧；无摆放模型和地形读取失败分别回归。
 foreach(world_probe_case IN ITEMS empty-terrain missing-terrain focused-empty-terrain)
     add_test(NAME "qt-world-probe-${world_probe_case}"

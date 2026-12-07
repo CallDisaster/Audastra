@@ -16,10 +16,14 @@
 #include "War3MapCore/Trigger/TriggerTypes.h"
 
 #include <QAction>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMetaMethod>
 #include <QPointer>
+#include <QSaveFile>
 #include <QSettings>
 #include <QShortcut>
 #include <QUndoStack>
@@ -354,4 +358,31 @@ void MainWindow::ActivateSearchResult(const Services::ProjectSearchRow& row) {
             Navigate({"entities", kind, Text(row.title), {{"sourceIndex", index}}});
         }
     }
+}
+
+bool MainWindow::DumpCommands(const std::filesystem::path& file, QStringList& log) {
+    // 按登记顺序逐页列出全部命令（含当前不可用的）；只读定义与可用性，不执行任何命令。
+    QJsonArray commands;
+    for (std::size_t offset = 0;;) {
+        const auto page = commandRegistry_.List(offset, Services::CommandRegistry::MaxPageSize, true);
+        if (!page.valid) { log << QStringLiteral("dump-commands=failed %1").arg(Text(page.error)); return false; }
+        for (const auto& item : page.items) {
+            const auto& command = item.definition;
+            commands.append(QJsonObject{{"id", Text(command.id)}, {"title", Text(command.title)},
+                {"group", Text(command.group)}, {"shortcut", Text(command.shortcut)}, {"keywords", Text(command.keywords)},
+                {"source", Text(command.source)}, {"available", item.availability.available},
+                {"unavailable_reason", Text(item.availability.reason)}});
+        }
+        offset += page.items.size();
+        if (!page.hasMore || page.items.empty()) break;
+    }
+    QSaveFile output(QString::fromStdWString(file.wstring()));
+    const auto bytes = QJsonDocument(QJsonObject{{"schema_version", 1}, {"count", commands.size()}, {"commands", commands}})
+        .toJson(QJsonDocument::Indented);
+    if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
+        log << QStringLiteral("dump-commands=write-failed %1").arg(output.errorString());
+        return false;
+    }
+    log << QStringLiteral("dump-commands=%1").arg(commands.size());
+    return true;
 }

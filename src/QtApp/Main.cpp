@@ -131,6 +131,21 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     const bool runtimeSaveProbe = arguments.contains(QStringLiteral("--probe-runtime-save"));
     const bool headlessProbe = exitAfterOpen || requireLoadedWorkspace || captureUiRequested || runtimeSaveProbe;
     if (healthRequested && headlessProbe) return 1;
+    // 只读导出命令面板清单后退出：不显示窗口、不打开地图、不经 MCP，也不写运行日志。
+    if (const auto dumpOption = arguments.indexOf(QStringLiteral("--dump-commands")); dumpOption >= 0) {
+        if (arguments.count(QStringLiteral("--dump-commands")) != 1 || dumpOption + 1 >= arguments.size()
+            || arguments[dumpOption + 1].isEmpty() || arguments[dumpOption + 1].startsWith(QStringLiteral("--"))
+            || headlessProbe || healthRequested || workspaceOption >= 0 || arguments.contains(QStringLiteral("--open-map"))
+            || arguments.contains(QStringLiteral("--open-project")) || arguments.contains(QStringLiteral("--measure-world"))
+            || arguments.contains(QStringLiteral("--probe-world"))) return 1;
+        MainWindow window(MainWindow::StartupMode::StartupProbe);
+        QStringList log;
+        const bool dumped = window.DumpCommands(std::filesystem::path(arguments[dumpOption + 1].toStdWString()), log);
+        QTextStream out(stdout);
+        out.setEncoding(QStringConverter::Utf8);
+        for (const QString& line : log) out << line << '\n';
+        return dumped ? 0 : 4;
+    }
     if (!headlessProbe) StartRunLog(arguments);
     // 测量、探针与对照用（须在下面的无界面探针开图之前生效）：本进程显式选显卡（显卡键、名称片段或 default），覆盖编辑器设置，不写回设置。
     if (const qsizetype adapterOption = arguments.indexOf(QStringLiteral("--render-adapter")); adapterOption >= 0) {
