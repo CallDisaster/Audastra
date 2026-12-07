@@ -219,10 +219,22 @@ void RegisterProductTools(McpServer& server, ProductToolHost host) {
     }
 }
 
-void SetProductToolHost(McpServer& server, ProductToolHost host) {
-    for (const auto& definition : ProductToolDefinitions()) {
-        const auto name = definition.name;
-        (void)server.SetToolHandler(name, [name, host](const QJsonObject& arguments) { return InvokeProductTool(name, arguments, host); });
+bool SetProductToolHost(McpServer& server, ProductToolHost host, QStringList* missing) {
+    const auto definitions = ProductToolDefinitions();
+    QStringList absent;
+    for (const auto& definition : definitions) {
+        if (!server.HasTool(definition.name)) absent.append(definition.name);
     }
+    if (missing) *missing = absent;
+    if (!absent.isEmpty()) return false;
+    // 上面已确认全部登记，处理器非空，这里不会只换一部分。
+    for (const auto& definition : definitions) {
+        const auto name = definition.name;
+        if (!server.SetToolHandler(name, [name, host](const QJsonObject& arguments) { return InvokeProductTool(name, arguments, host); })) {
+            if (missing) missing->append(name);
+            return false;
+        }
+    }
+    return true;
 }
 } // namespace War3Map::Mcp

@@ -93,7 +93,12 @@ int main(int argc, char* argv[]) {
             return War3Map::Result<std::shared_ptr<War3Map::Feedback::FeedbackQueue>>::Success(queue);
         };
         isolatedHost.nowUnixSeconds = War3Map::Mcp::DefaultProductToolHost().nowUnixSeconds;
-        War3Map::Mcp::SetProductToolHost(server, std::move(isolatedHost));
+        QStringList missing;
+        if (!War3Map::Mcp::SetProductToolHost(server, std::move(isolatedHost), &missing)) {
+            std::cerr << "MCP_PRODUCT_TOOL_HOST_UNBOUND: --feedback-data 没能接到全部产品工具，已停止；缺少 "
+                      << missing.join(QStringLiteral(", ")).toStdString() << '\n';
+            return 2;
+        }
     }
     War3Map::Mcp::RegisterAllResources(server, parser.isSet(skillsOpt)
         ? std::filesystem::path(parser.value(skillsOpt).toStdWString()) : std::filesystem::path{});

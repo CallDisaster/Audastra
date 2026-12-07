@@ -21,6 +21,8 @@ struct ProductToolHost {
 void PublishApplicationUpdateStatus(QJsonObject status);
 void RegisterProductTools(McpServer& server, ProductToolHost host = DefaultProductToolHost());
 // 已登记的产品工具改用另一宿主（例如独立进程启动参数指定的反馈数据根），保留 schema 与权限。
-void SetProductToolHost(McpServer& server, ProductToolHost host);
+// 只要有一个产品工具没登记就一个都不换，返回 false 并在 missing 里列出名字：调用方必须停止，
+// 不能让部分工具仍连着默认宿主（--feedback-data 隔离失效时反馈会写进用户真正的队列）。
+[[nodiscard]] bool SetProductToolHost(McpServer& server, ProductToolHost host, QStringList* missing = nullptr);
 
 } // namespace War3Map::Mcp

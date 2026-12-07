@@ -93,6 +93,7 @@ public:
     bool RegisterTool(ToolDefinition tool);
     // 被拒绝的重名登记，每条为“名字 (来源)”。
     [[nodiscard]] const QStringList& RejectedDuplicateTools() const noexcept { return rejectedDuplicates_; }
+    [[nodiscard]] bool HasTool(const QString& name) const { return tools_.contains(name); }
     // 各插件登记的工具数（按 ToolDefinition::source）。
     [[nodiscard]] QMap<QString, int> ToolCountsBySource() const;
 

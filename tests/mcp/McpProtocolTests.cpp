@@ -6,6 +6,7 @@
 #include "McpMapDataTools.h"
 #include "McpLuaFileTools.h"
 #include "McpMapRuntimeTools.h"
+#include "McpProductTools.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/ProductFeatures.h"
@@ -132,6 +133,39 @@ void TestDuplicateToolRejected() {
     Expect(response && !response->error, "duplicate probe call");
     const auto text = response->result.toObject().value("content").toArray().at(0).toObject().value("text").toString();
     Expect(QJsonDocument::fromJson(text.toUtf8()).object().value("which").toString() == "first", "first registration keeps its handler");
+}
+
+void TestProductToolHostRebind() {
+    using namespace War3Map::Mcp;
+    const auto definitions = ProductToolDefinitions();
+    Expect(definitions.size() >= 2, "product tool definitions available");
+    // 一个产品工具都没登记：不换，列出全部缺的名字。
+    McpServer empty;
+    QStringList missing;
+    Expect(!SetProductToolHost(empty, DefaultProductToolHost(), &missing), "rebind fails without registered product tools");
+    Expect(missing.size() == static_cast<qsizetype>(definitions.size()), "every missing product tool is listed");
+    // 只登记了一部分：一个都不换，已登记的那个仍是原处理器。
+    McpServer partial;
+    auto only = definitions.front();
+    // 同名占位：放宽 schema 与权限，空参数调用能直接到达处理器，以便确认处理器没被换掉。
+    only.inputSchema = QJsonObject{{"type", "object"}};
+    only.permission = ToolPermission::Query;
+    only.handler = [](const QJsonObject&) { return QJsonValue(QJsonObject{{"which", "original"}}); };
+    Expect(partial.RegisterTool(only), "partial product tool registered");
+    Expect(!SetProductToolHost(partial, DefaultProductToolHost(), &missing), "rebind fails when some product tools are missing");
+    Expect(missing.size() == static_cast<qsizetype>(definitions.size()) - 1 && !missing.contains(only.name),
+        "only the unregistered product tools are listed");
+    const auto request = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/call"},
+        {"params", QJsonObject{{"name", only.name}, {"arguments", QJsonObject{}}}}}).toJson(QJsonDocument::Compact);
+    const auto response = partial.HandleMessage(request);
+    Expect(response && !response->error, "partial product tool call");
+    const auto text = response->result.toObject().value("content").toArray().at(0).toObject().value("text").toString();
+    Expect(QJsonDocument::fromJson(text.toUtf8()).object().value("which").toString() == "original",
+        "failed rebind leaves the registered handler untouched");
+    // 全部登记：换成功。
+    McpServer full;
+    RegisterProductTools(full);
+    Expect(SetProductToolHost(full, DefaultProductToolHost(), &missing) && missing.isEmpty(), "rebind succeeds with all product tools");
 }
 
 void TestToolSurface() {
@@ -1288,6 +1322,7 @@ int main() {
         injectedRuntime = runtime; injectedRuntime["runtime_purpose"] = "public_release";
         Expect(!Mcp::DecodeMapRuntimeSaveOptions(injectedRuntime).Succeeded(), "unknown purpose cannot grant distribution approval");
         TestDuplicateToolRejected();
+        TestProductToolHostRebind();
         TestToolSurface(); TestHLuaArgumentTypes(); TestExternalDependencyStatus();
         TestLuaListPagingProtocol();
         TestArchiveMemberIdentities();
