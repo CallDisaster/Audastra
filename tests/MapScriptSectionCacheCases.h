@@ -5,8 +5,9 @@
 // 地形地面变了只提醒，插件自己的成员变了拒绝；没有缓存时记下缺段（保存层再决定拒不拒）；
 // 空记录、坏缓存、语言不对、非 UTF-8 文本各有去处。同一套机制对任何登记了段的插件都成立（demo 插件）。
 
-// 缓存字节的金哈希（原创 WarVK 输入，见 TestScriptSectionCache）。为空时只打印实际值，不判定。
-constexpr std::string_view kWarVKSectionCacheSha256 = "";
+// 缓存字节的金哈希（原创 WarVK 输入，见 TestScriptSectionCache；文件字节的 SHA-256）。改了格式或段文本才会变；
+// 不一致时把实际字节写到临时目录供比对。置空则只打印实际值，不判定。
+constexpr std::string_view kWarVKSectionCacheSha256 = "32fe58b7b8e5875a961e7e985283779b16da53de9b98a3255e3185a74240f293";
 
 std::vector<std::byte> CacheBytes(std::string_view text) {
     const auto* first = reinterpret_cast<const std::byte*>(text.data());
