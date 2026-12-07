@@ -1518,30 +1518,39 @@ private:
             SyncIdentity();
             emit owner_.Changed();
             // 保存准备阶段写进问题列表的不拦截提醒（模型几何体超出游戏上限、官方签名不带入）一并带回；
-            // 插件（保存参与者、脚本段）报的警告也带回，并注明是哪个插件。
-            QJsonArray warnings;
+            // 插件（保存参与者、脚本段）报的警告也带回，并注明是哪个插件。两类各自限量、编辑器的在前，
+            // 插件警告再多也挤不掉编辑器的提醒；超出的只计数（warnings_omitted）。
+            constexpr qsizetype kReceiptWarnings = 32;
+            QJsonArray warnings, pluginWarnings;
+            qsizetype omittedWarnings = 0;
             if (const auto* model = project_.diagnosticsModel_)
-                for (int row = firstDiagnostic; row < model->rowCount() && warnings.size() < 32; ++row) {
+                for (int row = firstDiagnostic; row < model->rowCount(); ++row) {
                     const auto code = model->index(row, 2).data().toString().toStdString();
                     QJsonObject warning{{"code", QString::fromStdString(code)}, {"message", model->index(row, 3).data().toString().left(4096)}};
+                    auto* target = &warnings;
                     if (code != Render::kGeosetOverGameLimitCode && code != kStrongSignatureDroppedCode) {
                         if (model->index(row, 0).data().toString() != QtProject::EditorProject::DiagnosticLevel(DiagnosticSeverity::Warning))
                             continue;
                         const auto plugin = Plugins::PluginOfSubsystem(model->index(row, 1).data().toString().toStdString());
                         if (!plugin) continue;
                         warning.insert("plugin", QString::fromStdString(*plugin));
+                        target = &pluginWarnings;
                     }
-                    warnings.append(warning);
+                    if (target->size() < kReceiptWarnings) target->append(warning);
+                    else ++omittedWarnings;
                 }
+            for (const auto& warning : pluginWarnings) warnings.append(warning);
             const QJsonObject output{{"path", QString::fromStdWString(path.wstring())}, {"sha256", QString::fromStdString(*sha.value)}};
             const QJsonObject item{{"kind", "file"}, {"object_id", ""}, {"title", QString::fromStdWString(path.filename().wstring())},
                 {"target", QString::fromStdWString(path.wstring())}, {"before", previous}, {"after", output}};
-            return QJsonObject{{"ok", true}, {"saved", true}, {"in_place", inPlace},
+            QJsonObject receipt{{"ok", true}, {"saved", true}, {"in_place", inPlace},
                 {"runtime_purpose", purpose}, {"project_baseline_changed", !validation},
                 {"path", QString::fromStdWString(path.wstring())}, {"sha256", QString::fromStdString(*sha.value)},
                 {"project_identity", projectIdentity_}, {"revision", QString::number(project_.editRevision_.Revision())},
                 {"save_evidence", "host-common-save-handler"}, {"game_verified", false}, {"warnings", warnings},
                 {"changes", QJsonObject{{"files", 1}, {"items", QJsonArray{item}}}}};
+            if (omittedWarnings > 0) receipt.insert("warnings_omitted", omittedWarnings);
+            return receipt;
         });
     }
 

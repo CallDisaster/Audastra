@@ -28,7 +28,7 @@
 WarVK 的日夜循环会每帧覆盖地图给的太阳：天体运行开着时覆盖方向，按时间调色开着时覆盖颜色。两者在 WarVK 里默认都开，所以：
 
 - 设了太阳方向而天体运行为“不设置”时，保存按关写出；设了太阳颜色而按时间调色为“不设置”时，同样按关写出。界面上对应开关直接显示“关”，“不设置”项不可选。设置文件里仍记为不设置，取消太阳方向或颜色后恢复原样。
-- 明确选了“开”时照写，并给出提醒：`WARVK_SUN_DIRECTION_OVERRIDDEN`（方向被覆盖）或 `WARVK_SUN_COLOR_OVERRIDDEN`（颜色被覆盖）。提醒显示在页面下方、保存诊断和 `map_warvk_get` 的 `warnings` 里，不阻止保存。
+- 明确选了“开”时照写，并给出提醒：`WARVK_SUN_DIRECTION_OVERRIDDEN`（方向被覆盖）或 `WARVK_SUN_COLOR_OVERRIDDEN`（颜色被覆盖）。提醒显示在页面下方、保存诊断和 `map_warvk_get` 的 `warnings` 里，不阻止保存。保存时由 WarVK 插件报出，问题列表的来源写作 `plugin:warvk/…`，`editor_save_map` 回执的 `warnings` 里带 `"plugin": "warvk"`。
 - 按时间调色的开关会同时开关整个昼夜系统：选“开”等于打开日夜系统，选“关”（含设了太阳颜色时自动写出的关）等于关闭它。
 
 ## 云海

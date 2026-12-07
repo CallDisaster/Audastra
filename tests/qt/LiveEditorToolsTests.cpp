@@ -858,6 +858,11 @@ void LiveEditorToolsTests::HostSaveMustProduceActualOutput() {
         f.project.AddDiagnostic(QStringLiteral("信息"), QStringLiteral("plugin:warvk/MapData.WarVK"), QStringLiteral("WARVK_SAMPLE_INFO"), QStringLiteral("插件信息"));
         f.project.AddDiagnostic(QStringLiteral("警告"), QStringLiteral("地图"), QStringLiteral("SAVE_SAMPLE_NOTE"), QStringLiteral("编辑器提醒"));
         f.project.AddDiagnostic(QStringLiteral("警告"), QStringLiteral("plugin/warcraft3"), QStringLiteral("SAVE_SAMPLE_PATH"), QStringLiteral("不是插件"));
+        // 插件警告各自限量：再多也挤不掉排在后面的编辑器提醒，超出的只计数。
+        for (int index = 0; index < 40; ++index)
+            f.project.AddDiagnostic(QStringLiteral("警告"), QStringLiteral("plugin:demo/Demo"),
+                QStringLiteral("DEMO_FLOOD_%1").arg(index), QStringLiteral("插件刷屏"));
+        f.project.AddDiagnostic(QStringLiteral("警告"), QStringLiteral("模型"), QStringLiteral("MODEL_GEOSET_OVER_GAME_LIMIT"), QStringLiteral("几何体超限"));
         // 仅检查宿主委托合同和输出 SHA，不冒称这是地图归档、脚本或游戏验收。
         return WriteFile(QString::fromStdWString(path.wstring()), "synthetic host output, not an archive");
     });
@@ -871,9 +876,14 @@ void LiveEditorToolsTests::HostSaveMustProduceActualOutput() {
     QVERIFY(!delegatedShadow);
     QCOMPARE(ChangeEvents(events), 1);
     const auto receiptWarnings = saved.value("warnings").toArray();
-    QCOMPARE(receiptWarnings.size(), 1);
-    QCOMPARE(receiptWarnings[0].toObject().value("code").toString(), QStringLiteral("WARVK_SAMPLE_NOTE"));
-    QCOMPARE(receiptWarnings[0].toObject().value("plugin").toString(), QStringLiteral("warvk"));
+    QCOMPARE(receiptWarnings.size(), 33);
+    QCOMPARE(receiptWarnings[0].toObject().value("code").toString(), QStringLiteral("MODEL_GEOSET_OVER_GAME_LIMIT"));
+    QVERIFY(!receiptWarnings[0].toObject().contains("plugin"));
+    QCOMPARE(receiptWarnings[1].toObject().value("code").toString(), QStringLiteral("WARVK_SAMPLE_NOTE"));
+    QCOMPARE(receiptWarnings[1].toObject().value("plugin").toString(), QStringLiteral("warvk"));
+    QCOMPARE(receiptWarnings[32].toObject().value("code").toString(), QStringLiteral("DEMO_FLOOD_30"));
+    QCOMPARE(receiptWarnings[32].toObject().value("plugin").toString(), QStringLiteral("demo"));
+    QCOMPARE(saved.value("warnings_omitted").toInt(), 9);
     const auto fileChange = saved.value("changes").toObject();
     QCOMPARE(fileChange.value("files").toInt(), 1);
     const auto item = fileChange.value("items").toArray()[0].toObject();
