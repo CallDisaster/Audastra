@@ -18,6 +18,10 @@
 #include <memory>
 #include <optional>
 #include <span>
+
+namespace War3Map::MapData {
+struct WarVKMapSettings;
+} // namespace War3Map::MapData
 #include <string>
 #include <string_view>
 #include <vector>
