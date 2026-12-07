@@ -1,4 +1,5 @@
 #include "War3MapCore/Script/MapScriptBuild.h"
+#include "War3MapCore/Script/ScriptSections.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapDocument.h"
@@ -530,6 +531,86 @@ void TestWarVKScriptBytesStayFixed() {
     if (!changed.empty()) throw std::runtime_error("WarVK script bytes changed:" + changed);
 }
 
+// 脚本段登记表：输入必须是同一插件、随脚本输入捕获的自有成员；（插件, 段）唯一。
+// 段在四个锚点的位置固定：globals 块里、main 之前、main 开头、初始化触发器之后；联动副本省略的对象数累加进结果。
+void TestScriptSectionRegistryAndAnchors() {
+    Plugins::OwnedMemberRegistry owned;
+    Require(owned.Add("demo", "data", {"audastra\\demo\\data.ini", 64, "Demo", "X", "x", false, true, {}}).Succeeded()
+            && owned.Add("demo", "plain", {"audastra\\demo\\plain.ini", 64, "Demo", "X", "x", false, false, {}}).Succeeded()
+            && owned.Add("other", "data", {"audastra\\other\\x.ini", 64, "Other", "X", "x", false, true, {}}).Succeeded(),
+        "owned members for section checks");
+    class Marker final : public Script::ScriptSectionInstance {
+    public:
+        void Emit(Script::ScriptAnchor anchor, Script::ScriptSectionWriter& out) const override {
+            static constexpr const char* names[] = {"globals", "functions", "main begin", "main end"};
+            out.Line(std::string("// demo ") + names[static_cast<int>(anchor)]);
+        }
+    };
+    const auto section = [](std::string pluginId, std::string id, std::vector<std::string> inputs) {
+        Script::ScriptSection value{std::move(pluginId), std::move(id), std::move(inputs), {}};
+        value.prepare = [](const Script::ScriptSectionRequest& request) {
+            Script::PreparedScriptSection prepared;
+            prepared.instance = std::make_shared<const Marker>();
+            prepared.omittedObjects = request.omitObjects ? 2 : 0;
+            return prepared;
+        };
+        return value;
+    };
+    const auto code = [](const Status& status) { return status.diagnostics.empty() ? std::string() : status.diagnostics.front().code; };
+    Script::ScriptSectionRegistry registry(owned);
+    Require(registry.Add(section("demo", "marker", {})).Succeeded(), "section without inputs");
+    Require(registry.Add(section("demo", "reader", {"AUDASTRA/demo/DATA.ini"})).Succeeded(), "section reads its captured member");
+    Require(code(registry.Add(section("demo", "script", {"war3map.j"}))) == "SCRIPT_SECTION_INPUT_NOT_OWNED", "cannot read war3map.j");
+    Require(code(registry.Add(section("demo", "foreign", {"audastra\\other\\x.ini"}))) == "SCRIPT_SECTION_INPUT_FOREIGN",
+        "cannot read another plugin's member");
+    Require(code(registry.Add(section("demo", "plain", {"audastra\\demo\\plain.ini"}))) == "SCRIPT_SECTION_INPUT_NOT_CAPTURED",
+        "input must be captured with the script inputs");
+    Require(code(registry.Add(section("demo", "marker", {}))) == "PLUGIN_CONTRIBUTION_DUPLICATE", "duplicate section rejected");
+    auto empty = section("demo", "empty", {});
+    empty.prepare = {};
+    Require(code(registry.Add(std::move(empty))) == "SCRIPT_SECTION_INVALID", "section needs a prepare function");
+    const auto builtin = Script::BuiltinScriptSections().Ordered();
+    Require(builtin.size() == 1 && builtin.front().pluginId == "warvk" && builtin.front().id == Script::kWarVKScriptSectionId,
+        "the builtin registry holds the WarVK section");
+
+    Scratch scratch;
+    Write(scratch.Path() / "ui/config", "base\n");
+    Write(scratch.Path() / "ui/base/define.txt", "[TriggerTypes]\ninteger=0,1,1,整数,integer\n");
+    Write(scratch.Path() / "ui/base/event.txt", "[TimerEvent]\n");
+    Write(scratch.Path() / "ui/base/condition.txt", "[AndMultiple]\nreturns=boolean\n");
+    Write(scratch.Path() / "ui/base/action.txt", "[DoNothing]\n");
+    Write(scratch.Path() / "ui/base/call.txt", "[GetLastCreated]\nreturns=unit\n");
+    auto catalog = Trigger::UiCatalog::Load(scratch.Path());
+    Require(catalog.Succeeded(), "synthetic UI catalog should load");
+    const std::vector<MapArchiveMember> members{{"war3map.w3i", SettingsWithoutRandomTables()},
+        {"war3mapUnits.doo", MapDataFixtures::EmptyUnitsV8Sub11()}, {"war3map.doo", MapDataFixtures::EmptyDoodadsV8Sub11()},
+        {"war3map.w3e", FlatTerrain()}};
+    const auto path = scratch.Path() / "sections.mpq";
+    Require(WriteVerifiedArchive(path, members).Succeeded(), "write synthetic section archive");
+    auto archive = MapArchiveSession::Open(path);
+    Require(archive.Succeeded(), "open synthetic section archive");
+    Trigger::TriggerDocument triggers;
+    Script::ScriptSectionRegistry markers(owned);
+    Require(markers.Add(section("demo", "marker", {})).Succeeded(), "marker section");
+    Script::MapScriptBuildRequest request;
+    request.archive = &*archive.value; request.triggers = &triggers; request.catalog = &*catalog.value;
+    request.compile = false; request.sections = &markers;
+    const auto built = Script::BuildMapScript(request);
+    Require(built.Succeeded() && built.omittedWarVKObjects == 0, "map with a marker section builds");
+    const auto& text = built.generated.text;
+    const auto at = [&](std::string_view needle) { return text.find(needle); };
+    constexpr auto npos = std::string::npos;
+    const auto globals = at("// demo globals"), functions = at("// demo functions"), begin = at("// demo main begin"),
+        end = at("// demo main end"), main = at("function main takes nothing returns nothing");
+    Require(globals != npos && globals > at("globals") && globals < at("endglobals"), "globals anchor inside the globals block");
+    Require(functions != npos && functions > at("endglobals") && functions < main, "functions anchor before main");
+    Require(begin != npos && begin > main && begin < at("call SetCameraBounds("), "main-begin anchor before the camera bounds");
+    Require(end != npos && end > at("call RunInitializationTriggers(  )") && end < text.find("endfunction", end),
+        "main-end anchor after the initialization triggers");
+    request.omitWarVKObjects = true;
+    Require(Script::BuildMapScript(request).omittedWarVKObjects == 2, "omitted objects add up across sections");
+}
+
 // 联动测试副本能否沿用源脚本：源状态一律按正常保存生成；这一次真去掉了对象就不沿用。
 void TestLiveLinkCopyComparesSourceAsNormalSave() {
     Scratch scratch;
@@ -600,6 +681,7 @@ int main() {
         TestWarVKCloudSeaUsesTheSavedTerrain();
         TestLiveLinkCopyComparesSourceAsNormalSave();
         TestWarVKScriptBytesStayFixed();
+        TestScriptSectionRegistryAndAnchors();
         std::cout << "MapScriptOverlay: edited typed data generated into config/main\n";
         return 0;
     } catch (const std::exception& error) {

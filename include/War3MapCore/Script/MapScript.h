@@ -4,6 +4,7 @@
 #include "War3MapCore/MapData/MapPlacements.h"
 #include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/Script/ScriptSections.h"
 #include "War3MapCore/Trigger/TriggerCodeEditing.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
@@ -11,6 +12,7 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -82,10 +84,10 @@ struct MapScriptInputs {
     const MapData::CamerasDocument* cameras = nullptr;
     const MapData::SoundsDocument* sounds = nullptr;
     const MapData::StringTableDocument* strings = nullptr;
-    // 编辑器自有成员 audastra\warvk.ini 的 WarVK 渲染设置；有指令时写出受管的 AudastraWarVKInit。
-    const MapData::WarVKMapSettings* warvk = nullptr;
-    // 设了云海时由完整 war3map.w3e 求得的地面范围；缺失时云海报错，不猜范围。
-    std::optional<MapData::WarVKMapGround> warvkGround;
+    // 插件脚本段在本次生成里的实例，按登记顺序；在固定锚点依次写出（ScriptSections.h）。
+    std::vector<std::shared_ptr<const ScriptSectionInstance>> sections;
+    // 有段要求时由完整 war3map.w3e 求得的地形地面；读不到时为空，由段自己报错，不猜范围。
+    std::optional<MapData::WarVKMapGround> terrainGround;
     // 缺失时镜头范围退回 w3i 中记录的镜头边界。
     std::optional<TerrainExtent> terrain;
     // 头注释中的生成日期；为空时省略日期行（便于测试得到稳定输出）。

@@ -508,7 +508,7 @@ void WarVKManagedInitialization() {
     fixture.inputs.triggers = &triggers; fixture.inputs.catalog = &catalog;
     const auto none = GenerateMapScript(fixture.inputs);
     Require(none.Succeeded() && none.text.find("AudastraWarVK") == std::string::npos, "no WarVK settings, no managed lines");
-    fixture.inputs.warvk = &settings;
+    fixture.inputs.sections = {Script::WarVKScriptSectionFor(settings)};
     const auto timer = GenerateMapScript(fixture.inputs);
     Require(timer.Succeeded(), "managed WarVK script generates");
     const auto& script = timer.text;
@@ -536,12 +536,14 @@ void WarVKManagedInitialization() {
         && start < script.find("endfunction", mainAt), "timer starts after map initialization inside main");
     Require(at("call AudastraWarVKInit(  )") == npos, "timer timing does not also call at main start");
     settings.timing = MapData::WarVKInitTiming::MainStart;
+    fixture.inputs.sections = {Script::WarVKScriptSectionFor(settings)};
     const auto direct = GenerateMapScript(fixture.inputs);
     const auto call = direct.text.find("call AudastraWarVKInit(  )");
     Require(direct.Succeeded() && call != npos && call > direct.text.find("function main takes nothing returns nothing")
         && call < direct.text.find("call SetCameraBounds(") && direct.text.find("TimerStart( CreateTimer(), 0.0") == npos
         && direct.text.find("DestroyTimer( GetExpiredTimer() )") == npos, "main-start timing calls first and has no timer");
     settings.farDoodadTypes = tooMany.farDoodadTypes;
+    fixture.inputs.sections = {Script::WarVKScriptSectionFor(settings)};
     const auto invalid = GenerateMapScript(fixture.inputs);
     Require(!invalid.Succeeded() && std::any_of(invalid.diagnostics.begin(), invalid.diagnostics.end(),
         [](const auto& diagnostic) { return diagnostic.code == "MAP_WARVK_SETTINGS_INVALID"; }), "invalid WarVK settings block generation");
@@ -641,10 +643,10 @@ void WarVKSunHoldAndCloudSea() {
     Fixture fixture;
     Trigger::TriggerDocument triggers; Trigger::UiCatalog catalog;
     fixture.inputs.triggers = &triggers; fixture.inputs.catalog = &catalog;
-    fixture.inputs.warvk = &scripted;
+    fixture.inputs.sections = {Script::WarVKScriptSectionFor(scripted)};
     const auto noGround = GenerateMapScript(fixture.inputs);
     Require(!noGround.Succeeded() && hasCode(noGround.diagnostics, "WARVK_CLOUD_SEA_TERRAIN"), "cloud sea without terrain refused");
-    fixture.inputs.warvkGround = *ground.value;
+    fixture.inputs.terrainGround = *ground.value;
     const auto generated = GenerateMapScript(fixture.inputs);
     Require(generated.Succeeded(), "cloud sea script generates");
     const auto& script = generated.text;
@@ -668,10 +670,12 @@ void WarVKSunHoldAndCloudSea() {
         "map script enabling volumetric light warns about the cloud sea");
     triggers.wct.customCode.text.clear();
     scripted.celestialMotion = true;
+    fixture.inputs.sections = {Script::WarVKScriptSectionFor(scripted)};
     const auto warned = GenerateMapScript(fixture.inputs);
     Require(warned.Succeeded() && hasCode(warned.diagnostics, "WARVK_SUN_DIRECTION_OVERRIDDEN"),
         "an overridden sun direction warns without blocking the script");
     scripted.cloudSea = MapData::WarVKCloudSea{5000, 0.5};
+    fixture.inputs.sections = {Script::WarVKScriptSectionFor(scripted)};
     const auto tooTall = GenerateMapScript(fixture.inputs);
     Require(!tooTall.Succeeded() && hasCode(tooTall.diagnostics, "WARVK_CLOUD_SEA_TOO_TALL"), "too tall cloud sea blocks generation");
 }
@@ -729,7 +733,7 @@ void WarVKPointLights() {
     Fixture fixture;
     Trigger::TriggerDocument triggers; Trigger::UiCatalog catalog;
     fixture.inputs.triggers = &triggers; fixture.inputs.catalog = &catalog;
-    fixture.inputs.warvk = &scripted;
+    fixture.inputs.sections = {Script::WarVKScriptSectionFor(scripted)};
     const auto generated = GenerateMapScript(fixture.inputs);
     Require(generated.Succeeded(), "point light script generates");
     const auto& script = generated.text;
@@ -751,7 +755,7 @@ void WarVKPointLights() {
         "without point light config or shadows only the creates are written");
     // 只有点光时也写受管段（联动测试的副本由 MapScriptBuildRequest::omitWarVKObjects 去掉点光）。
     WarVKMapSettings lightsOnly; lightsOnly.pointLights = settings.pointLights;
-    fixture.inputs.warvk = &lightsOnly;
+    fixture.inputs.sections = {Script::WarVKScriptSectionFor(lightsOnly)};
     const auto onlyLights = GenerateMapScript(fixture.inputs);
     Require(onlyLights.Succeeded() && onlyLights.text.find("function AudastraWarVKInit") != std::string::npos,
         "point lights alone still write the managed function");
@@ -805,7 +809,7 @@ void WarVKPointLightShadows() {
     Fixture fixture;
     Trigger::TriggerDocument triggers; Trigger::UiCatalog catalog;
     fixture.inputs.triggers = &triggers; fixture.inputs.catalog = &catalog;
-    fixture.inputs.warvk = &settings;
+    fixture.inputs.sections = {Script::WarVKScriptSectionFor(settings)};
     const auto generated = GenerateMapScript(fixture.inputs);
     Require(generated.Succeeded(), "point light shadow script generates");
     const auto& script = generated.text;

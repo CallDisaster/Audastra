@@ -225,26 +225,38 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     auto cameras = ParseMember<MapData::CamerasDocument>(archive, edits, removals, "war3map.w3c", [](auto bytes) { return MapData::ParseCameras(bytes); }, diagnostics, capturedInputs);
     auto sounds = ParseMember<MapData::SoundsDocument>(archive, edits, removals, "war3map.w3s", [](auto bytes) { return MapData::ParseSounds(bytes); }, diagnostics, capturedInputs);
     auto strings = ParseMember<MapData::StringTableDocument>(archive, edits, removals, "war3map.wts", [](auto bytes) { return MapData::ParseStringTable(bytes); }, diagnostics, capturedInputs);
-    auto warvk = ParseMember<MapData::WarVKMapSettings>(archive, edits, removals, MapData::kWarVKSettingsMember,
-        [](auto bytes) { return MapData::ParseWarVKMapSettings(bytes); }, diagnostics, capturedInputs);
-    if (warvk && request.omitWarVKObjects) {
-        result.omittedWarVKObjects = warvk->pointLights.size();
-        warvk->pointLights.clear();
+    // 插件脚本段：按登记顺序读各自声明的自有成员（同一租约里捕获的版本）并准备本次实例。
+    std::vector<std::shared_ptr<const ScriptSectionInstance>> sections;
+    bool needsTerrainGround = false;
+    for (const auto& entry : (request.sections ? *request.sections : BuiltinScriptSections()).Ordered()) {
+        std::vector<std::optional<std::vector<std::byte>>> members;
+        bool readable = true;
+        for (const auto& input : entry.item.inputs) {
+            auto bytes = ReadEffectiveMember(archive, edits, removals, input, capturedInputs);
+            if (!bytes.Succeeded()) {
+                diagnostics.insert(diagnostics.end(), bytes.diagnostics.begin(), bytes.diagnostics.end());
+                readable = false;
+                break;
+            }
+            members.push_back(std::move(*bytes.value));
+        }
+        if (!readable) continue;
+        auto prepared = entry.item.prepare({members, luaMode, request.omitWarVKObjects});
+        diagnostics.insert(diagnostics.end(), prepared.diagnostics.begin(), prepared.diagnostics.end());
+        result.omittedWarVKObjects += prepared.omittedObjects;
+        needsTerrainGround = needsTerrainGround || prepared.needsTerrainGround;
+        if (prepared.instance) sections.push_back(std::move(prepared.instance));
     }
-    if (luaMode && warvk && warvk->HasCommands())
-        diagnostics.push_back({DiagnosticSeverity::Error, "Script.Build", "WARVK_LUA_UNSUPPORTED",
-            "Lua 地图暂不支持写出 WarVK 初始化指令；请清空 地图设置 → WarVK 后再保存，或改用 JASS 地图。", {}});
-    // 地形只读一次（已捕获的成员读出即移走）：范围用于镜头与天气；设了云海时再从同一份字节解析完整网格取最低地面。
+    // 地形只读一次（已捕获的成员读出即移走）：范围用于镜头与天气；有脚本段要地面时再从同一份字节解析完整网格取最低地面。
     struct TerrainFacts {
         TerrainExtent extent;
         std::optional<MapData::WarVKMapGround> ground;
     };
-    const bool cloudSea = warvk && warvk->cloudSea;
-    const auto terrainFacts = ParseMember<TerrainFacts>(archive, edits, removals, "war3map.w3e", [cloudSea](auto bytes) {
+    const auto terrainFacts = ParseMember<TerrainFacts>(archive, edits, removals, "war3map.w3e", [needsTerrainGround](auto bytes) {
         const auto extent = ReadTerrainExtent(bytes);
         if (!extent) return Result<TerrainFacts>::Failure("Script.Build", "MAP_TERRAIN_INVALID", "待保存地形没有有效的尺寸与坐标范围");
         TerrainFacts facts{*extent, std::nullopt};
-        if (cloudSea) {
+        if (needsTerrainGround) {
             const auto grid = MapData::ParseMapTerrain(bytes);
             if (!grid.Succeeded() || !grid.value || !grid.value->Snapshot()) return Result<TerrainFacts>{std::nullopt, grid.diagnostics};
             const auto ground = MapData::WarVKMapGroundOf(*grid.value->Snapshot());
@@ -254,7 +266,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
         return Result<TerrainFacts>::Success(std::move(facts));
     }, diagnostics, capturedInputs);
     const auto terrain = terrainFacts ? std::optional<TerrainExtent>(terrainFacts->extent) : std::nullopt;
-    const auto warvkGround = terrainFacts ? terrainFacts->ground : std::nullopt;
+    const auto terrainGround = terrainFacts ? terrainFacts->ground : std::nullopt;
     if (!settings) {
         diagnostics.push_back({DiagnosticSeverity::Error, "Script.Build", "MAP_SETTINGS_MISSING", "地图缺少可解析的 war3map.w3i", {}});
     }
@@ -331,8 +343,8 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     inputs.cameras = cameras ? &*cameras : nullptr;
     inputs.sounds = sounds ? &*sounds : nullptr;
     inputs.strings = strings ? &*strings : nullptr;
-    inputs.warvk = warvk ? &*warvk : nullptr;
-    inputs.warvkGround = warvkGround;
+    inputs.sections = std::move(sections);
+    inputs.terrainGround = terrainGround;
     inputs.terrain = terrain;
     if (request.toolchain.onStage) request.toolchain.onStage("generate");
     if (luaMode) {
