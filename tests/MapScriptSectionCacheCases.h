@@ -203,16 +203,52 @@ void TestScriptSectionCache() {
         RequireDiagnostic(built, "PLUGIN_SCRIPT_CACHE_MISSING", kWarVKSections, DiagnosticSeverity::Info, "missing cache is noted");
     }
 
-    // 8. 缓存里是 lua 段、这次生成 JASS：拒绝。坏缓存、引用不认识的输入：拒绝。
+    // 8. lua 段带锚点文本：解析就拒绝（Lua 生成不经过锚点，插回会被静默丢掉）。JASS 段要插进 Lua 脚本：语言不对，拒绝。
+    //    坏缓存、引用不认识的输入、没覆盖登记的输入、多出或缺了登记的段：拒绝。
     {
         auto lua = *parsed.value;
         lua.sections.front().language = "lua";
         const auto luaBytes = Script::SerializeScriptSectionCache(lua);
         Require(luaBytes.Succeeded() && luaBytes.value, "serialize lua cache");
+        const auto reparsed = Script::ParseScriptSectionCache(*luaBytes.value, "warvk");
+        Require(!reparsed.Succeeded() && !reparsed.diagnostics.empty() && reparsed.diagnostics.front().code == "PLUGIN_SCRIPT_CACHE_INVALID",
+            "a lua section with anchor text is not a valid cache");
         const auto archive = archiveWith({{"audastra\\warvk.ini", CacheBytes(warvk)}, {std::string(kCacheMember), *luaBytes.value}});
         const auto built = Script::BuildMapScript(request(*archive, false));
-        Require(!built.Succeeded(), "a cache in another language refuses the build");
+        Require(!built.Succeeded(), "a lua section with anchor text refuses the build");
+        RequireDiagnostic(built, "PLUGIN_SCRIPT_CACHE_INVALID", kWarVKSections, DiagnosticSeverity::Error, "the lua anchor text is named");
+    }
+    {
+        Script::LuaMapBuildProfile luaProfile;
+        auto luaRequest = request(*withCache, false);
+        luaRequest.luaTarget = &luaProfile;
+        const auto built = Script::BuildMapScript(luaRequest);
+        Require(!built.Succeeded(), "a JASS cache cannot be replayed into a Lua script");
         RequireDiagnostic(built, "PLUGIN_SCRIPT_CACHE_LANGUAGE", kWarVKSections, DiagnosticSeverity::Error, "language mismatch is named");
+    }
+    const auto refusedCache = [&](const Script::ScriptSectionCache& cache, std::string_view what) {
+        const auto bytes = Script::SerializeScriptSectionCache(cache);
+        Require(bytes.Succeeded() && bytes.value, ("serialize cache: " + std::string(what)).c_str());
+        const auto archive = archiveWith({{"audastra\\warvk.ini", CacheBytes(warvk)}, {std::string(kCacheMember), *bytes.value}});
+        const auto built = Script::BuildMapScript(request(*archive, false));
+        Require(!built.Succeeded(), ("refused: " + std::string(what)).c_str());
+        RequireDiagnostic(built, "PLUGIN_SCRIPT_CACHE_INVALID", kWarVKSections, DiagnosticSeverity::Error, std::string(what).c_str());
+    };
+    {
+        auto bare = *parsed.value;
+        bare.sections.front().inputs.clear();
+        refusedCache(bare, "a section that records none of its registered inputs");
+        auto partial = *parsed.value;
+        partial.sections.front().inputs.erase("audastra\\warvk.ini");
+        refusedCache(partial, "a section that leaves out a registered input");
+        auto extra = *parsed.value;
+        auto other = extra.sections.front();
+        other.id = "other";
+        extra.sections.push_back(other);
+        refusedCache(extra, "a section id this editor never registered");
+        auto missing = *parsed.value;
+        missing.sections.clear();
+        refusedCache(missing, "a cache without the registered section");
     }
     {
         const auto archive = archiveWith({{"audastra\\warvk.ini", CacheBytes(warvk)}, {std::string(kCacheMember), CacheBytes("{\"format\":1}")}});

@@ -123,6 +123,10 @@ Result<ScriptSectionCache> ParseScriptSectionCache(std::span<const std::byte> by
                 return fail("段“" + section.id + "”在锚点“" + name + "”的文本为空或没有以换行结尾。");
             section.anchors[static_cast<std::size_t>(*anchor)] = text.get<std::string>();
         }
+        // Lua 生成不经过锚点，lua 段的锚点文本插不回去；编辑器自己写的 lua 段锚点总是空的。
+        if (section.language == "lua"
+            && std::any_of(section.anchors.begin(), section.anchors.end(), [](const std::string& text) { return !text.empty(); }))
+            return fail("段“" + section.id + "”是 lua，Lua 生成不经过锚点，lua 段不能带锚点文本。");
         cache.sections.push_back(std::move(section));
     }
     return R::Success(std::move(cache));

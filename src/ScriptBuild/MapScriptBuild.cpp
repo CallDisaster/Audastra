@@ -332,6 +332,34 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
             continue;
         }
         bool usable = true;
+        const auto invalid = [&](const std::string& message) {
+            report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_INVALID", message);
+            usable = false;
+        };
+        // 段要和本编辑器为这个插件登记的段一一对上（内置插件和编辑器同一构建，一定对得上；编辑器写缓存时每个登记的段都写），
+        // 每段记录的输入要覆盖登记的全部输入：少记一项就核对不到那个成员，不能按缓存插回。
+        const auto ordered = registry.Ordered();
+        for (const auto& own : ordered) {
+            if (own.pluginId != entry.pluginId) continue;
+            const auto cached = std::find_if(cache.value->sections.begin(), cache.value->sections.end(),
+                [&](const CachedScriptSection& section) { return section.id == own.id; });
+            if (cached == cache.value->sections.end()) {
+                invalid("插件“" + entry.pluginId + "”的脚本段缓存里没有段“" + own.id + "”，不能插回，已拒绝。");
+                continue;
+            }
+            for (const auto& input : own.item.inputs) {
+                const auto key = Plugins::OwnedMemberKey(input);
+                if (std::none_of(cached->inputs.begin(), cached->inputs.end(),
+                        [&](const auto& recorded) { return Plugins::OwnedMemberKey(recorded.first) == key; }))
+                    invalid("插件“" + entry.pluginId + "”的脚本段缓存里，段“" + own.id + "”没有记录输入“" + input
+                        + "”，核对不了这个成员，不能插回，已拒绝。");
+            }
+        }
+        for (const auto& section : cache.value->sections) {
+            if (std::none_of(ordered.begin(), ordered.end(),
+                    [&](const auto& own) { return own.pluginId == entry.pluginId && own.id == section.id; }))
+                invalid("插件“" + entry.pluginId + "”的脚本段缓存里有本编辑器没有登记的段“" + section.id + "”，不能插回，已拒绝。");
+        }
         for (const auto& section : cache.value->sections) {
             const bool writes = std::any_of(section.anchors.begin(), section.anchors.end(), [](const std::string& text) { return !text.empty(); });
             if (writes && section.language != targetLanguage) {
