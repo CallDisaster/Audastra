@@ -3,15 +3,49 @@
 #include <array>
 #include <algorithm>
 #include <iterator>
+#include <mutex>
 #include <string_view>
 
 namespace War3Map {
+namespace {
+std::mutex profileMutex;
+std::string& ProfileStorage() {
+    static std::string profile;
+    return profile;
+}
+} // namespace
+
+bool IsValidEditorSettingsProfile(std::string_view profile) noexcept {
+    if (profile.empty() || profile.size() > 48) return false;
+    const auto alnum = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
+    if (!alnum(profile.front())) return false;
+    return std::all_of(profile.begin(), profile.end(), [&](char c) { return alnum(c) || c == '_' || c == '-'; });
+}
+
+bool SetEditorSettingsProfile(std::string_view profile) {
+    if (!profile.empty() && !IsValidEditorSettingsProfile(profile)) return false;
+    std::lock_guard lock(profileMutex);
+    ProfileStorage() = std::string(profile);
+    return true;
+}
+
+std::string EditorSettingsProfile() {
+    std::lock_guard lock(profileMutex);
+    return ProfileStorage();
+}
+
+std::string EditorSettingsApplicationName() {
+    const auto profile = EditorSettingsProfile();
+    return profile.empty() ? std::string(kEditorSettingsApplication) : std::string(kEditorSettingsApplication) + "-" + profile;
+}
+
 std::filesystem::path ReadEditorExternalDependenciesSetting() {
-    // Qt NativeFormat 使用当前用户 Software 下的产品键。
+    // Qt NativeFormat 使用当前用户 Software 下的产品键（随设置档）。
     std::wstring product = L"Software\\";
     product.append(std::begin(kEditorSettingsOrganization), std::end(kEditorSettingsOrganization) - 1);
     product += L'\\';
-    product.append(std::begin(kEditorSettingsApplication), std::end(kEditorSettingsApplication) - 1);
+    const auto application = EditorSettingsApplicationName();
+    product.append(application.begin(), application.end());
     std::wstring key(std::begin(kExternalDependenciesSettingsKey), std::end(kExternalDependenciesSettingsKey) - 1);
     std::replace(key.begin(), key.end(), L'/', L'\\');
     const auto slash = key.rfind(L'\\');

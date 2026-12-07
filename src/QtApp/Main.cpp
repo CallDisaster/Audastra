@@ -8,6 +8,7 @@
 #include "ProgramIssueApplication.h"
 #include "McpProductTools.h"
 #include "EditorPlugins.h"
+#include "../QtCommon/ApplicationPaths.h"
 #include "../QtCommon/PluginEntrySettings.h"
 #include "War3MapCore/Update/UpdateInstaller.h"
 
@@ -77,7 +78,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             QTextStream(stderr) << "SETTINGS_PROFILE_INVALID: --settings-profile 需要且仅允许一个名称。\n"; return 1;
         }
         settingsProfile = arguments[profileIndex + 1];
-        if (!QRegularExpression(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")).match(settingsProfile).hasMatch()) {
+        if (!War3Map::IsValidEditorSettingsProfile(settingsProfile.toStdString())) {
             QTextStream(stderr) << "SETTINGS_PROFILE_INVALID: 名称须为1至48位ASCII字母、数字、下划线或连字符，首位须为字母或数字。\n"; return 1;
         }
     }
@@ -102,7 +103,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             disabledPlugins << arguments[++index];
         }
         QString invalid;
-        if (!War3Map::QtCommon::ConfigurePluginEntries(QSettings(), disabledPlugins, &invalid)) {
+        if (!War3Map::QtCommon::ConfigurePluginEntries(War3Map::QtCommon::OpenEditorSettings(), disabledPlugins, &invalid)) {
             QTextStream(stderr) << "PLUGIN_ARGUMENT_INVALID: 插件 id 写法不对：" << invalid << "\n"; return 1;
         }
     }

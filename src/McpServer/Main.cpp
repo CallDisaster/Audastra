@@ -46,12 +46,23 @@ int main(int argc, char* argv[]) {
     parser.addOption(feedbackDataOpt);
     QCommandLineOption disablePluginOpt("disable-plugin", "本进程关掉这个内置插件的工具（可重复，不写回设置）", "id");
     parser.addOption(disablePluginOpt);
+    QCommandLineOption settingsProfileOpt("settings-profile", "读编辑器的这个设置档（与编辑器的 --settings-profile 相同）", "name");
+    parser.addOption(settingsProfileOpt);
     // 帮助与 war3-map-cli 一样按 UTF-8 输出；Qt 默认按系统代码页输出，管道读取方会得到乱码。
     if (parser.parse(app.arguments()) && parser.isSet(helpOpt)) {
         std::cout << parser.helpText().toUtf8().constData() << std::flush;
         return 0;
     }
     parser.process(app);
+    // 设置档须在读任何设置之前定下；不带时读默认档，与以前相同。
+    if (parser.isSet(settingsProfileOpt)) {
+        const auto profiles = parser.values(settingsProfileOpt);
+        if (profiles.size() != 1 || !War3Map::SetEditorSettingsProfile(profiles.front().toStdString())
+            || War3Map::EditorSettingsProfile().empty()) {
+            std::cerr << "SETTINGS_PROFILE_INVALID: --settings-profile 只能给一次，名称须为1至48位ASCII字母、数字、下划线或连字符，首位须为字母或数字。\n";
+            return 2;
+        }
+    }
     // 与编辑器同一份“关掉的内置插件”设置，加本进程的 --disable-plugin；须在登记工具之前。
     if (QString invalid; !War3Map::QtCommon::ConfigurePluginEntries(
             War3Map::QtCommon::OpenEditorSettings(), parser.values(disablePluginOpt), &invalid)) {

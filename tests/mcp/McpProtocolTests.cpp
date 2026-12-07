@@ -13,6 +13,10 @@
 #include <QScopeGuard>
 #include <QSettings>
 #include "../../src/QtCommon/ApplicationPaths.h"
+#include "../../src/QtCommon/PluginEntrySettings.h"
+#include "War3MapCore/ApplicationPaths.h"
+#include "War3MapCore/PluginEntries.h"
+#include <Windows.h>
 #include "War3MapCore/Mpq/MpqWriter.h"
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Trigger/TriggerTypes.h"
@@ -116,6 +120,58 @@ void TestExternalDependencyStatus() {
         first.value("rows").toArray().size() == 1 && second.value("rows").toArray().size() == 1 &&
         second.value("next_offset").isNull() && first.value("total").toInt() == 2,
         "MCP uses the editor product settings and returns independent status pages");
+}
+// 独立 MCP 带 --settings-profile 时，读设置的地方（插件停用、外部依赖）都落到编辑器同名设置档；不带时仍是默认档。
+void TestSettingsProfile() {
+    using namespace War3Map;
+    Expect(EditorSettingsProfile().empty() && EditorSettingsApplicationName() == kEditorSettingsApplication,
+        "default settings profile is the product settings");
+    Expect(QtCommon::OpenEditorSettings().applicationName() == QString::fromLatin1(kEditorSettingsApplication),
+        "default editor settings keep the product name");
+    for (const auto* bad : {"", "-lead", "has space", "x/y"}) Expect(!IsValidEditorSettingsProfile(bad), "invalid profile name rejected");
+    Expect(!IsValidEditorSettingsProfile(std::string(49, 'a')), "profile name longer than 48 rejected");
+    Expect(IsValidEditorSettingsProfile("Pre") && IsValidEditorSettingsProfile("acc_1-x") && IsValidEditorSettingsProfile(std::string(48, 'a')),
+        "valid profile names accepted");
+    Expect(!SetEditorSettingsProfile("has space") && EditorSettingsProfile().empty(), "invalid profile leaves the default in place");
+
+    QTemporaryDir settings;
+    Expect(settings.isValid(), "settings profile fixture directory");
+    const auto oldFormat = QSettings::defaultFormat();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    const auto profile = std::string("p2profile") + std::to_string(GetCurrentProcessId());
+    const auto restore = qScopeGuard([&] {
+        Plugins::SetDisabledPluginEntries({});
+        [[maybe_unused]] const bool reset = SetEditorSettingsProfile("");
+        QSettings::setDefaultFormat(oldFormat);
+        // 核心按注册表读外部依赖目录；删掉本测试在当前用户下建的设置档键。
+        RegDeleteTreeW(HKEY_CURRENT_USER, (L"Software\\CallDisaster\\Audastra-" + std::wstring(profile.begin(), profile.end())).c_str());
+    });
+    Expect(SetEditorSettingsProfile(profile) && EditorSettingsApplicationName() == "Audastra-" + profile, "profile selects Audastra-<name>");
+    {
+        auto preferences = QtCommon::OpenEditorSettings();
+        Expect(preferences.applicationName() == QString::fromStdString("Audastra-" + profile), "editor settings follow the profile");
+        preferences.setValue(QString::fromLatin1(Plugins::kDisabledPluginsSettingsKey), QStringList{QStringLiteral("warvk")});
+        preferences.sync();
+        Expect(preferences.status() == QSettings::NoError, "persist profile plugin setting");
+    }
+    Expect(QtCommon::ConfigurePluginEntries(QtCommon::OpenEditorSettings(), {})
+        && Plugins::PluginEntriesDisabledByUser(Plugins::kWarVKPluginId), "profile plugins/disabled is applied");
+    Expect(SetEditorSettingsProfile(""), "return to default profile");
+    Expect(QtCommon::ConfigurePluginEntries(QtCommon::OpenEditorSettings(), {})
+        && !Plugins::PluginEntriesDisabledByUser(Plugins::kWarVKPluginId), "default profile does not see another profile's setting");
+
+    // 核心直接读注册表（NativeFormat）的外部依赖目录也随设置档。
+    Expect(SetEditorSettingsProfile(profile), "select profile for registry read");
+    {
+        QSettings native(QSettings::NativeFormat, QSettings::UserScope, QString::fromLatin1(kEditorSettingsOrganization),
+            QString::fromStdString(EditorSettingsApplicationName()));
+        native.setValue(QString::fromLatin1(kExternalDependenciesSettingsKey), settings.path());
+        native.sync();
+        Expect(native.status() == QSettings::NoError, "persist profile external dependency directory");
+    }
+    Expect(ReadEditorExternalDependenciesSetting() == std::filesystem::path(settings.path().toStdWString()),
+        "core registry read follows the settings profile");
 }
 void TestDuplicateToolRejected() {
     War3Map::Mcp::McpServer server;
@@ -1323,7 +1379,7 @@ int main() {
         Expect(!Mcp::DecodeMapRuntimeSaveOptions(injectedRuntime).Succeeded(), "unknown purpose cannot grant distribution approval");
         TestDuplicateToolRejected();
         TestProductToolHostRebind();
-        TestToolSurface(); TestHLuaArgumentTypes(); TestExternalDependencyStatus();
+        TestToolSurface(); TestHLuaArgumentTypes(); TestExternalDependencyStatus(); TestSettingsProfile();
         TestLuaListPagingProtocol();
         TestArchiveMemberIdentities();
         TestArchiveMapDataQuery();
