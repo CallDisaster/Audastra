@@ -462,7 +462,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
     QCOMPARE(Names(f.tools->Tools()), built);
     QCOMPARE(f.tools->RegisteredToolNames(), built);
     QCOMPARE(f.tools->Server().RejectedDuplicateTools(), QStringList{});
-    // 插件列表：内置 core 与 warvk 两条，工具数按登记来源分开，合计等于实际登记总数。
+    // 插件列表：内置 core 与 warvk 两条（构建不带 WarVK 时只有 core），工具数按登记来源分开，合计等于实际登记总数。
     const auto plugins = f.tools->Invoke("editor_plugins_list", {});
     QVERIFY(plugins.value("ok").toBool());
     QMap<QString, int> pluginTools;
@@ -472,9 +472,10 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         QCOMPARE(plugin.value("state").toString(), QStringLiteral("active"));
         pluginTools.insert(plugin.value("id").toString(), plugin.value("mcp_tools").toInt());
     }
-    QCOMPARE(pluginTools.keys(), (QStringList{"core", "warvk"}));
-    QVERIFY(pluginTools.value("warvk") > 0);
-    QCOMPARE(pluginTools.value("core") + pluginTools.value("warvk"), int(expected.size()));
+    const bool warvkBuilt = War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId);
+    QCOMPARE(pluginTools.keys(), (warvkBuilt ? QStringList{"core", "warvk"} : QStringList{"core"}));
+    if (warvkBuilt) QCOMPARE(pluginTools.value("warvk"), int(warvkTools.size()));
+    QCOMPARE(pluginTools.value("core") + pluginTools.value("warvk"), int(built.size()));
     const auto previewDefinition = Mcp::MinimapPreviewToolDefinition();
     QCOMPARE(previewDefinition.permission, Mcp::ToolPermission::Query);
     for (const auto& value : f.tools->Tools()) {

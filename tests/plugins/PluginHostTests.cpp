@@ -265,25 +265,31 @@ void TestCatalog() {
     expectedIds.insert(expectedIds.end(), {"demo", "newapi", "oldeditor", "warvk", "broken", "demo", "legacyuser", "mismatch"});
     Require(ids == expectedIds,
         "builtins first, then roots in order and folders by name; folders without plugin.json are skipped");
+    const bool warvkBuilt = PluginPresent(kWarVKPluginId);
+    const std::size_t k = warvkBuilt ? 1 : 0;  // 内置 warvk 占的位置
     const auto state = [&](std::size_t index) { return records[index].state; };
-    Require(state(0) == PluginState::Active && state(1) == PluginState::Active, "builtins are active");
-    Require(state(2) == PluginState::NotLoaded && records[2].manifest, "enabled installed plugin is listed but not loaded");
-    Require(state(3) == PluginState::Incompatible && HasCode(records[3].diagnostics, "PLUGIN_API_INCOMPATIBLE"), "api mismatch");
-    Require(state(4) == PluginState::Incompatible && HasCode(records[4].diagnostics, "PLUGIN_EDITOR_INCOMPATIBLE"), "editor mismatch");
-    Require(state(5) == PluginState::Duplicate && HasCode(records[5].diagnostics, "PLUGIN_DUPLICATE_ID"), "builtin id wins");
-    Require(state(6) == PluginState::Invalid && HasCode(records[6].diagnostics, "PLUGIN_MANIFEST_JSON"), "broken manifest");
-    Require(state(7) == PluginState::Duplicate, "earlier root wins for the same id");
-    Require(state(8) == PluginState::Invalid && HasCode(records[8].diagnostics, "PLUGIN_LEGACY_NOT_ALLOWED"),
+    Require(state(0) == PluginState::Active && (!warvkBuilt || state(1) == PluginState::Active), "builtins are active");
+    Require(state(1 + k) == PluginState::NotLoaded && records[1 + k].manifest, "enabled installed plugin is listed but not loaded");
+    Require(state(2 + k) == PluginState::Incompatible && HasCode(records[2 + k].diagnostics, "PLUGIN_API_INCOMPATIBLE"), "api mismatch");
+    Require(state(3 + k) == PluginState::Incompatible && HasCode(records[3 + k].diagnostics, "PLUGIN_EDITOR_INCOMPATIBLE"), "editor mismatch");
+    if (warvkBuilt)
+        Require(state(4 + k) == PluginState::Duplicate && HasCode(records[4 + k].diagnostics, "PLUGIN_DUPLICATE_ID"), "builtin id wins");
+    else
+        Require(state(4 + k) == PluginState::Disabled && !HasCode(records[4 + k].diagnostics, "PLUGIN_DUPLICATE_ID"),
+            "without the builtin, an installed warvk is an ordinary plugin that is not enabled");
+    Require(state(5 + k) == PluginState::Invalid && HasCode(records[5 + k].diagnostics, "PLUGIN_MANIFEST_JSON"), "broken manifest");
+    Require(state(6 + k) == PluginState::Duplicate, "earlier root wins for the same id");
+    Require(state(7 + k) == PluginState::Invalid && HasCode(records[7 + k].diagnostics, "PLUGIN_LEGACY_NOT_ALLOWED"),
         "user plugins cannot declare legacy names");
-    Require(state(9) == PluginState::Invalid && HasCode(records[9].diagnostics, "PLUGIN_FOLDER_MISMATCH"),
+    Require(state(8 + k) == PluginState::Invalid && HasCode(records[8 + k].diagnostics, "PLUGIN_FOLDER_MISMATCH"),
         "folder name must equal the id");
 
     options.enabled.clear();
-    Require(ScanPluginCatalog(options)[2].state == PluginState::Disabled, "not enabled");
+    Require(ScanPluginCatalog(options)[1 + k].state == PluginState::Disabled, "not enabled");
     options.safeMode = true;
-    Require(ScanPluginCatalog(options)[2].state == PluginState::SafeMode, "safe mode lists but skips external plugins");
+    Require(ScanPluginCatalog(options)[1 + k].state == PluginState::SafeMode, "safe mode lists but skips external plugins");
     options.maxPlugins = 1;
-    Require(ScanPluginCatalog(options).size() == 3, "scan stops at the plugin limit");
+    Require(ScanPluginCatalog(options).size() == 2 + k, "scan stops at the plugin limit");
     Require(PluginSettingsKey("demo", "x") == "plugins/demo/x", "settings namespace");
 }
 } // namespace
