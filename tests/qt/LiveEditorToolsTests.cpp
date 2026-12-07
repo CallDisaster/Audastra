@@ -412,6 +412,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "world_surface_material_set", "world_surface_material_validate", "world_viewport_camera_read", "world_viewport_camera_set", "world_viewport_capture", "world_viewport_capture_result"};
     QCOMPARE(Names(f.tools->Tools()), expected);
     QCOMPARE(f.tools->RegisteredToolNames(), expected);
+    QCOMPARE(f.tools->Server().RejectedDuplicateTools(), QStringList{});
     QCOMPARE(expected.size(), qsizetype{125});
     // 插件列表：内置 core 与 warvk 两条，工具数按登记来源分开，合计等于实际登记总数。
     const auto plugins = f.tools->Invoke("editor_plugins_list", {});

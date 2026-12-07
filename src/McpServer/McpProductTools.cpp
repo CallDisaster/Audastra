@@ -218,4 +218,11 @@ void RegisterProductTools(McpServer& server, ProductToolHost host) {
         server.RegisterTool(std::move(definition));
     }
 }
+
+void SetProductToolHost(McpServer& server, ProductToolHost host) {
+    for (const auto& definition : ProductToolDefinitions()) {
+        const auto name = definition.name;
+        (void)server.SetToolHandler(name, [name, host](const QJsonObject& arguments) { return InvokeProductTool(name, arguments, host); });
+    }
+}
 } // namespace War3Map::Mcp

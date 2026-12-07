@@ -20,5 +20,7 @@ struct ProductToolHost {
 // 可信宿主发布实际检查结果，协议只能读取；不触发网络或安装。
 void PublishApplicationUpdateStatus(QJsonObject status);
 void RegisterProductTools(McpServer& server, ProductToolHost host = DefaultProductToolHost());
+// 已登记的产品工具改用另一宿主（例如独立进程启动参数指定的反馈数据根），保留 schema 与权限。
+void SetProductToolHost(McpServer& server, ProductToolHost host);
 
 } // namespace War3Map::Mcp

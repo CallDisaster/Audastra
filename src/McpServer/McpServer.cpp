@@ -159,10 +159,15 @@ McpTerrain* McpServer::Terrain() const noexcept {
     return terrain_.get();
 }
 
-void McpServer::RegisterTool(ToolDefinition tool) {
+bool McpServer::RegisterTool(ToolDefinition tool) {
     const QString name = tool.name;
-    tools_.insert_or_assign(name, std::move(tool));
+    if (tools_.contains(name)) {
+        rejectedDuplicates_.append(name + QStringLiteral(" (") + tool.source + QLatin1Char(')'));
+        return false;
+    }
+    tools_.emplace(name, std::move(tool));
     NotifyToolsChanged();
+    return true;
 }
 
 QMap<QString, int> McpServer::ToolCountsBySource() const {

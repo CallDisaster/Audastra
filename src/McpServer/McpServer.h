@@ -9,6 +9,7 @@
 #include <QMap>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 
 #include <cstdint>
 #include <cstddef>
@@ -88,8 +89,10 @@ public:
     void SetLuaMapTarget(Services::LuaMapTargetRequest target) { luaMapTarget_ = std::move(target); }
     [[nodiscard]] const std::optional<Services::LuaMapTargetRequest>& LuaMapTarget() const noexcept { return luaMapTarget_; }
 
-    /// 注册工具
-    void RegisterTool(ToolDefinition tool);
+    /// 注册工具；同名已登记时拒绝（不覆盖）并记下，返回 false。可信宿主替换处理器用 SetToolHandler。
+    bool RegisterTool(ToolDefinition tool);
+    // 被拒绝的重名登记，每条为“名字 (来源)”。
+    [[nodiscard]] const QStringList& RejectedDuplicateTools() const noexcept { return rejectedDuplicates_; }
     // 各插件登记的工具数（按 ToolDefinition::source）。
     [[nodiscard]] QMap<QString, int> ToolCountsBySource() const;
 
@@ -157,6 +160,7 @@ private:
     std::filesystem::path projectRoot_;
     std::filesystem::path uiDataRoot_;
     std::unordered_map<QString, ToolDefinition> tools_;
+    QStringList rejectedDuplicates_;
     std::vector<ResourceDefinition> resources_;
     ToolPolicy toolPolicy_;
     std::function<void(const QByteArray&)> notificationSink_;

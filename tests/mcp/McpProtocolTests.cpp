@@ -115,9 +115,29 @@ void TestExternalDependencyStatus() {
         second.value("next_offset").isNull() && first.value("total").toInt() == 2,
         "MCP uses the editor product settings and returns independent status pages");
 }
+void TestDuplicateToolRejected() {
+    War3Map::Mcp::McpServer server;
+    War3Map::Mcp::ToolDefinition first;
+    first.name = QStringLiteral("dup_probe");
+    first.inputSchema = QJsonObject{{"type", "object"}};
+    first.handler = [](const QJsonObject&) { return QJsonValue(QJsonObject{{"which", "first"}}); };
+    auto second = first;
+    second.source = QStringLiteral("warvk");
+    second.handler = [](const QJsonObject&) { return QJsonValue(QJsonObject{{"which", "second"}}); };
+    Expect(server.RegisterTool(first), "first registration accepted");
+    Expect(!server.RegisterTool(second), "same-name registration rejected");
+    Expect(server.RejectedDuplicateTools() == QStringList{QStringLiteral("dup_probe (warvk)")}, "rejected duplicate recorded with its source");
+    const auto response = server.HandleMessage(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dup_probe","arguments":{}}})");
+    Expect(response && !response->error, "duplicate probe call");
+    const auto text = response->result.toObject().value("content").toArray().at(0).toObject().value("text").toString();
+    Expect(QJsonDocument::fromJson(text.toUtf8()).object().value("which").toString() == "first", "first registration keeps its handler");
+}
+
 void TestToolSurface() {
     War3Map::Mcp::McpServer server;
     War3Map::Mcp::RegisterAllTools(server);
+    if (!server.RejectedDuplicateTools().isEmpty())
+        throw std::runtime_error("duplicate tool registrations: " + server.RejectedDuplicateTools().join(", ").toStdString());
     const auto response = server.HandleMessage(
         R"({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})");
     Expect(response.has_value() && !response->error.has_value(),
@@ -1262,6 +1282,7 @@ int main() {
         Expect(!Mcp::DecodeMapRuntimeSaveOptions(injectedRuntime).Succeeded(), "independent runtime cannot accept a package path");
         injectedRuntime = runtime; injectedRuntime["runtime_purpose"] = "public_release";
         Expect(!Mcp::DecodeMapRuntimeSaveOptions(injectedRuntime).Succeeded(), "unknown purpose cannot grant distribution approval");
+        TestDuplicateToolRejected();
         TestToolSurface(); TestHLuaArgumentTypes(); TestExternalDependencyStatus();
         TestLuaListPagingProtocol();
         TestArchiveMemberIdentities();

@@ -1995,7 +1995,7 @@ private:
     void AddTool(QString name, QString title, Mcp::ToolPermission permission, QJsonObject schema,
         std::function<QJsonObject(const QJsonObject&)> handler, std::size_t maxRequestIdBytes = 0,
         std::size_t maxResponseBytes = 1024 * 1024, bool pngImageResult = false) {
-        registeredNames_.append(name);
+        const QString registeredName = name;
         Mcp::ToolDefinition tool;
         tool.name = name; tool.description = title; tool.permission = permission; tool.inputSchema = std::move(schema);
         tool.maxResponseBytes = maxResponseBytes;
@@ -2054,7 +2054,7 @@ private:
             }
             return result;
         };
-        server_.RegisterTool(std::move(tool));
+        if (server_.RegisterTool(std::move(tool))) registeredNames_.append(registeredName);
     }
 
     QJsonObject RuntimeTool(const QString& name, const QJsonObject& arguments) {

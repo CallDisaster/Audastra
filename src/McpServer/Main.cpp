@@ -93,7 +93,7 @@ int main(int argc, char* argv[]) {
             return War3Map::Result<std::shared_ptr<War3Map::Feedback::FeedbackQueue>>::Success(queue);
         };
         isolatedHost.nowUnixSeconds = War3Map::Mcp::DefaultProductToolHost().nowUnixSeconds;
-        War3Map::Mcp::RegisterProductTools(server, std::move(isolatedHost));
+        War3Map::Mcp::SetProductToolHost(server, std::move(isolatedHost));
     }
     War3Map::Mcp::RegisterAllResources(server, parser.isSet(skillsOpt)
         ? std::filesystem::path(parser.value(skillsOpt).toStdWString()) : std::filesystem::path{});
