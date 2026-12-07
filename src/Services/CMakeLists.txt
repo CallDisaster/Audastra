@@ -51,6 +51,7 @@ add_library(War3MapServices STATIC
     ObjectTransactionSnapshot.cpp
     ObjectTransactionSaveGuards.cpp
     MapSaveService.cpp
+    SaveParticipantRegistry.cpp
     MapRuntimePackage.cpp
     MapRuntimeCompatibility.cpp
     MapRuntimePreparation.cpp
@@ -108,7 +109,7 @@ add_library(War3MapServices STATIC
     SurfaceMaterialTableDocument.cpp
     SurfaceMaterialValidation.cpp)
 add_library(War3MapEditor::Services ALIAS War3MapServices)
-target_link_libraries(War3MapServices PUBLIC War3MapEditor::Core War3MapEditor::ObjectData War3MapTrigger War3MapEditor::UiLibrary War3MapEditor::ScriptBuild)
+target_link_libraries(War3MapServices PUBLIC War3MapEditor::Core War3MapEditor::ObjectData War3MapTrigger War3MapEditor::UiLibrary War3MapEditor::ScriptBuild War3MapEditor::Plugins)
 target_link_libraries(War3MapServices PRIVATE audastra-json)
 target_link_libraries(War3MapServices PUBLIC War3MapEditor::RenderSupport)
 target_link_libraries(War3MapServices PUBLIC War3MapEditor::Lua)

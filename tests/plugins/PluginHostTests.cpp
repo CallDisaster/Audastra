@@ -7,6 +7,7 @@
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
 #include "War3MapCore/Services/MapRuntimePackage.h"
+#include "War3MapCore/Services/SaveParticipantRegistry.h"
 
 #include <Windows.h>
 
@@ -265,6 +266,68 @@ void TestCatalog() {
 }
 } // namespace
 
+Services::SaveParticipant Participant(std::string pluginId, std::string id, Services::SaveHook hook,
+    std::vector<std::string> writes = {}) {
+    Services::SaveParticipant participant;
+    participant.pluginId = std::move(pluginId);
+    participant.id = std::move(id);
+    participant.hook = hook;
+    participant.writes = std::move(writes);
+    participant.run = [](Services::SaveParticipantContext&) { return Status::Ok(); };
+    return participant;
+}
+
+std::vector<std::string> Labels(const std::vector<Services::SaveParticipant>& participants) {
+    std::vector<std::string> labels;
+    for (const auto& participant : participants) labels.push_back(participant.pluginId + "/" + participant.id);
+    return labels;
+}
+
+void TestSaveParticipantRegistry() {
+    using Services::SaveHook;
+    OwnedMemberRegistry owned;
+    Require(owned.Add("demo", "data", {"audastra\\demo\\data.ini", 64, "Demo", "X", "x", false, false, {}}).Succeeded()
+            && owned.Add("other", "data", {"audastra\\other\\x.ini", 64, "Other", "X", "x", false, false, {}}).Succeeded(),
+        "owned members for participant checks");
+    Services::SaveParticipantRegistry registry(owned);
+    Require(registry.Add(Participant("demo", "write", SaveHook::ContributeMembers, {"AUDASTRA/demo/DATA.ini"})).Succeeded(),
+        "plugin writes its own member regardless of case and slash");
+    Require(HasCode(registry.Add(Participant("demo", "script", SaveHook::ContributeMembers, {"war3map.j"})).diagnostics,
+                "SAVE_PARTICIPANT_MEMBER_NOT_OWNED"),
+        "plugin cannot declare a write to war3map.j");
+    Require(HasCode(registry.Add(Participant("demo", "foreign", SaveHook::ContributeMembers, {"audastra\\other\\x.ini"})).diagnostics,
+                "SAVE_PARTICIPANT_MEMBER_FOREIGN"),
+        "plugin cannot declare a write to another plugin's member");
+    Require(HasCode(registry.Add(Participant("demo", "write", SaveHook::Verify)).diagnostics, "PLUGIN_CONTRIBUTION_DUPLICATE"),
+        "same plugin and participant id rejected");
+    Require(HasCode(registry.Add(Participant("demo", "check", SaveHook::Validate, {"audastra\\demo\\data.ini"})).diagnostics,
+                "SAVE_PARTICIPANT_WRITES_OUTSIDE_CONTRIBUTE"),
+        "only the contribute hook declares writes");
+    Require(HasCode(registry.Add(Participant("demo", "nothing", SaveHook::ContributeMembers)).diagnostics,
+                "SAVE_PARTICIPANT_WRITES_MISSING"),
+        "contribute hook must declare its writes");
+    auto missingRun = Participant("demo", "norun", SaveHook::Verify);
+    missingRun.run = {};
+    Require(HasCode(registry.Add(std::move(missingRun)).diagnostics, "SAVE_PARTICIPANT_INVALID"), "participant needs a function");
+    Require(HasCode(registry.Add(Participant("Bad-Id", "x", SaveHook::Verify)).diagnostics, "SAVE_PARTICIPANT_INVALID"),
+        "plugin id is validated");
+    Require(registry.Add(Participant("core", "script", SaveHook::ContributeMembers, {"war3map.j"})).Succeeded(),
+        "core may write editor members");
+    Require(registry.Size() == 2, "rejected participants are not kept");
+
+    // 顺序只看 order → 插件 id → 参与者 id，与登记先后无关。
+    Services::SaveParticipantRegistry first(owned), second(owned);
+    const auto add = [](Services::SaveParticipantRegistry& target, std::string pluginId, std::string id, int order) {
+        Require(target.Add(Participant(std::move(pluginId), std::move(id), SaveHook::Verify), order).Succeeded(), "ordered participant");
+    };
+    add(first, "zeta", "a", 0); add(first, "core", "b", 0); add(first, "demo", "c", -1); add(first, "demo", "a", 0);
+    add(second, "demo", "a", 0); add(second, "demo", "c", -1); add(second, "core", "b", 0); add(second, "zeta", "a", 0);
+    const std::vector<std::string> expected{"demo/c", "core/b", "demo/a", "zeta/a"};
+    Require(Labels(first.Ordered()) == expected && Labels(second.Ordered()) == expected, "participant order is deterministic");
+    first.RemovePlugin("demo");
+    Require(Labels(first.Ordered()) == std::vector<std::string>{"core/b", "zeta/a"}, "disabling a plugin removes its participants");
+}
+
 int main() {
     try {
         TestVersionsAndRanges();
@@ -272,6 +335,7 @@ int main() {
         TestManifestParsing();
         TestContributionRegistry();
         TestOwnedMembers();
+        TestSaveParticipantRegistry();
         TestCatalog();
     } catch (const std::exception& failure) {
         std::cerr << "FAIL: " << failure.what() << '\n';
