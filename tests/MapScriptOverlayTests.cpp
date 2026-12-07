@@ -1,5 +1,6 @@
 #include "War3MapCore/Script/MapScriptBuild.h"
 #include "War3MapCore/MapArchiveSession.h"
+#include "War3MapCore/Hash.h"
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/MapData/MapPlacements.h"
 #include "War3MapCore/MapData/PlacementEditing.h"
@@ -460,6 +461,75 @@ void TestWarVKCloudSeaUsesTheSavedTerrain() {
     request.omitWarVKObjects = false;
 }
 
+// WarVK 受管段搬进插件登记表前后，生成的脚本必须逐字节相同：用带全部设置键的原创输入（计时器时机、镜头、
+// 三种远景、天空模型、太阳方向与颜色、两项光照开关、云海、点光投影、5 盏不连号点光其中 2 盏投影），
+// 分别按正常保存和联动测试副本（omitWarVKObjects）生成，比对整份脚本的 SHA-256。不一致时把实际脚本写到临时目录。
+void TestWarVKScriptBytesStayFixed() {
+    Scratch scratch;
+    Write(scratch.Path() / "ui/config", "base\n");
+    Write(scratch.Path() / "ui/base/define.txt", "[TriggerTypes]\ninteger=0,1,1,整数,integer\n");
+    Write(scratch.Path() / "ui/base/event.txt", "[TimerEvent]\n");
+    Write(scratch.Path() / "ui/base/condition.txt", "[AndMultiple]\nreturns=boolean\n");
+    Write(scratch.Path() / "ui/base/action.txt", "[DoNothing]\n");
+    Write(scratch.Path() / "ui/base/call.txt", "[GetLastCreated]\nreturns=unit\n");
+    auto catalog = Trigger::UiCatalog::Load(scratch.Path());
+    Require(catalog.Succeeded(), "synthetic UI catalog should load");
+    const std::string_view warvk =
+        "schema=1\n"
+        "timing=timer\n"
+        "camera.limits=300000,4\n"
+        "doodad.far=ATtr,LTlt,NTtw\n"
+        "sky.model=Environment\\Sky\\BlizzardSky\\BlizzardSky.mdl\n"
+        "sun.direction=135,40\n"
+        "sun.color=1,0.9,0.8,1.2\n"
+        "lighting.celestialMotion=1\n"
+        "lighting.timeColorGrading=1\n"
+        "cloud.sea=500,0.5\n"
+        "light.pointShadow=1024,0.05\n"
+        "light.point.1=128,-64.5,200,700,1,0.2,0.1,2\n"
+        "light.point.2=-512,256,150,400,0.3,0.6,1,1.5\n"
+        "light.point.5=1024,1024,300,900,1,1,1,1,1\n"
+        "light.point.7=-2048,-1024,80,250,1,0.5,0,3\n"
+        "light.point.12=0,0,500,1200,0.8,0.8,1,0.75,1\n";
+    const auto* first = reinterpret_cast<const std::byte*>(warvk.data());
+    const std::vector<MapArchiveMember> members{{"war3map.w3i", SettingsWithoutRandomTables()},
+        {"war3mapUnits.doo", MapDataFixtures::EmptyUnitsV8Sub11()}, {"war3map.doo", MapDataFixtures::EmptyDoodadsV8Sub11()},
+        {"war3map.w3e", FlatTerrain()}, {"audastra\\warvk.ini", std::vector<std::byte>(first, first + warvk.size())}};
+    const auto path = scratch.Path() / "warvk-full.mpq";
+    Require(WriteVerifiedArchive(path, members).Succeeded(), "write synthetic full WarVK archive");
+    auto archive = MapArchiveSession::Open(path);
+    Require(archive.Succeeded(), "open synthetic full WarVK archive");
+    Trigger::TriggerDocument triggers;
+    const auto check = [&](bool omit, std::string_view expectedSha256, std::string_view name) {
+        Script::MapScriptBuildRequest request;
+        request.archive = &*archive.value; request.triggers = &triggers; request.catalog = &*catalog.value;
+        request.compile = false; request.omitWarVKObjects = omit;
+        const auto built = Script::BuildMapScript(request);
+        if (!built.Succeeded()) {
+            std::string codes;
+            for (const auto* list : {&built.diagnostics, &built.generated.diagnostics})
+                for (const auto& diagnostic : *list) codes += " " + diagnostic.code;
+            throw std::runtime_error("full WarVK script does not build:" + codes);
+        }
+        Require(built.omittedWarVKObjects == (omit ? 5u : 0u), "omitted point light count");
+        const auto& text = built.generated.text;
+        std::size_t creates = 0;
+        for (auto at = text.find("pointLight.create"); at != std::string::npos; at = text.find("pointLight.create", at + 1)) ++creates;
+        Require(creates == (omit ? 0u : 5u) && text.find("camera.setLimits") != std::string::npos
+            && text.find("localFog.createBox") != std::string::npos, "managed section content");
+        const auto digest = Sha256Text(text);
+        Require(digest.Succeeded() && digest.value, "hash generated script");
+        if (*digest.value == expectedSha256) return std::string();
+        const auto out = std::filesystem::temp_directory_path() / ("audastra-warvk-script-" + std::string(name) + ".j");
+        std::ofstream(out, std::ios::binary).write(text.data(), static_cast<std::streamsize>(text.size()));
+        return " " + std::string(name) + ": sha256=" + *digest.value + " expected=" + std::string(expectedSha256)
+            + " actual written to " + out.string() + ";";
+    };
+    const auto changed = check(false, "9ab273f58d104819a86018c5ea260327e4608558b53d2a9bfa8f689ea9c26fce", "normal")
+        + check(true, "5f1f7ba66ce9ef344599da03c8e9fda44028335ff1da1b40b373c72e2c13c5a3", "linked");
+    if (!changed.empty()) throw std::runtime_error("WarVK script bytes changed:" + changed);
+}
+
 // 联动测试副本能否沿用源脚本：源状态一律按正常保存生成；这一次真去掉了对象就不沿用。
 void TestLiveLinkCopyComparesSourceAsNormalSave() {
     Scratch scratch;
@@ -529,6 +599,7 @@ int main() {
         TestExtendedTypedInputs();
         TestWarVKCloudSeaUsesTheSavedTerrain();
         TestLiveLinkCopyComparesSourceAsNormalSave();
+        TestWarVKScriptBytesStayFixed();
         std::cout << "MapScriptOverlay: edited typed data generated into config/main\n";
         return 0;
     } catch (const std::exception& error) {
