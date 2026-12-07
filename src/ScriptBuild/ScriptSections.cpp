@@ -63,7 +63,7 @@ public:
         Plugins::AttributeToPlugin(diagnostic, pluginId_);
         context_.diagnostics.push_back(std::move(diagnostic));
     }
-    [[nodiscard]] const std::optional<MapData::WarVKMapGround>& TerrainGround() const override { return context_.in.terrainGround; }
+    [[nodiscard]] const std::optional<MapData::TerrainGround>& TerrainGround() const override { return context_.in.terrainGround; }
 
 private:
     MapContext& context_;

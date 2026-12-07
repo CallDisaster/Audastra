@@ -252,7 +252,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     // 地形只读一次（已捕获的成员读出即移走）：范围用于镜头与天气；有脚本段要地面时再从同一份字节解析完整网格取最低地面。
     struct TerrainFacts {
         TerrainExtent extent;
-        std::optional<MapData::WarVKMapGround> ground;
+        std::optional<MapData::TerrainGround> ground;
     };
     const auto terrainFacts = ParseMember<TerrainFacts>(archive, edits, removals, "war3map.w3e", [needsTerrainGround](auto bytes) {
         const auto extent = ReadTerrainExtent(bytes);
@@ -261,9 +261,8 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
         if (needsTerrainGround) {
             const auto grid = MapData::ParseMapTerrain(bytes);
             if (!grid.Succeeded() || !grid.value || !grid.value->Snapshot()) return Result<TerrainFacts>{std::nullopt, grid.diagnostics};
-            const auto ground = MapData::WarVKMapGroundOf(*grid.value->Snapshot());
-            if (!ground.Succeeded() || !ground.value) return Result<TerrainFacts>{std::nullopt, ground.diagnostics};
-            facts.ground = *ground.value;
+            // 网格太小求不出地面时留空，由要地面的段自己报错。
+            facts.ground = MapData::TerrainGroundOf(*grid.value->Snapshot());
         }
         return Result<TerrainFacts>::Success(std::move(facts));
     }, diagnostics, capturedInputs);

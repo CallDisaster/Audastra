@@ -384,20 +384,14 @@ Result<std::vector<std::string>> WarVKInitCommands(const WarVKMapSettings& setti
     return Output::Success(std::move(commands));
 }
 
-Result<WarVKMapGround> WarVKMapGroundOf(const TerrainGridSnapshot& terrain) {
-    const auto& header = terrain.header;
-    if (header.width < 2 || header.height < 2 || terrain.vertices.empty())
-        return Result<WarVKMapGround>::Failure(std::string(kDomain), "WARVK_CLOUD_SEA_TERRAIN", "地形网格不足 2×2 顶点，无法确定云海范围。");
-    WarVKMapGround ground;
-    ground.west = header.offset[0];
-    ground.south = header.offset[1];
-    ground.east = ground.west + static_cast<double>(header.width - 1) * TerrainGridSnapshot::tileSize;
-    ground.north = ground.south + static_cast<double>(header.height - 1) * TerrainGridSnapshot::tileSize;
-    ground.lowest = terrain.minimum[2];
-    return Result<WarVKMapGround>::Success(ground);
+Result<TerrainGround> WarVKMapGroundOf(const TerrainGridSnapshot& terrain) {
+    const auto ground = TerrainGroundOf(terrain);
+    if (!ground)
+        return Result<TerrainGround>::Failure(std::string(kDomain), "WARVK_CLOUD_SEA_TERRAIN", "地形网格不足 2×2 顶点，无法确定云海范围。");
+    return Result<TerrainGround>::Success(*ground);
 }
 
-Result<WarVKCloudSeaBox> WarVKCloudSeaBoxFor(const WarVKCloudSea& sea, const WarVKMapGround& ground) {
+Result<WarVKCloudSeaBox> WarVKCloudSeaBoxFor(const WarVKCloudSea& sea, const TerrainGround& ground) {
     using Output = Result<WarVKCloudSeaBox>;
     if (auto valid = ValidateCloudSea(sea); !valid.Succeeded()) return {std::nullopt, valid.diagnostics};
     const auto fail = [](const char* code, std::string message) { return Output::Failure(std::string(kDomain), code, std::move(message)); };

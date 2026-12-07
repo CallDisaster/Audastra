@@ -90,6 +90,16 @@ struct TerrainGridSnapshot {
     std::size_t unresolvedCliffTextures = 0;
 };
 
+// 地图地面范围（W3E 原始层高网格）：西南角与东北角的世界坐标、最低地面 z。
+// 编辑器把它作为通用地形事实交给插件脚本段（ScriptSections.h），不属于任何插件。
+struct TerrainGround {
+    double west = 0, south = 0, east = 0, north = 0;
+    double lowest = 0;
+};
+
+// 网格不足 2×2 顶点时为空。
+[[nodiscard]] std::optional<TerrainGround> TerrainGroundOf(const TerrainGridSnapshot& terrain);
+
 class MapTerrain {
 public:
     [[nodiscard]] const std::vector<std::byte>& OriginalBytes() const noexcept { return original_; }

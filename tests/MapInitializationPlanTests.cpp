@@ -629,7 +629,7 @@ void WarVKSunHoldAndCloudSea() {
     const auto tall = MapData::WarVKCloudSeaBoxFor(MapData::WarVKCloudSea{3797, 0.5}, *ground.value);
     Require(!tall.Succeeded() && tall.diagnostics.front().code == "WARVK_CLOUD_SEA_TOO_TALL", "taller box refused, not clamped");
     const auto huge = MapData::WarVKCloudSeaBoxFor(MapData::WarVKCloudSea{500, 1},
-        MapData::WarVKMapGround{1000, 2000, 1000 + 300000, 2000 + 300000, 37.5});
+        MapData::TerrainGround{1000, 2000, 1000 + 300000, 2000 + 300000, 37.5});
     Require(huge.Succeeded() && huge.value->sizeX == 200000 && huge.value->centerX == 151000 && huge.value->centerY == 152000
         && MapData::WarVKCloudSeaQuery(*huge.value)
             == "warvk:v1;localFog.createBox;r:151000;r:152000;r:218.75;r:200000;r:200000;r:562.5;r:1;r:0.15",

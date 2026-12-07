@@ -4,7 +4,7 @@
 // 登记时核对：（插件 id, 段 id）唯一；每个输入都是同一插件登记的、随脚本输入一起捕获的自有成员（core 不受此限）；
 // 同一锚点按 order → 插件 id → 段 id 的顺序写出，与登记先后无关。
 
-#include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/Plugins/ContributionRegistry.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Types.h"
@@ -39,7 +39,7 @@ public:
     [[nodiscard]] virtual std::string_view WrittenText() const = 0;
     virtual void Report(Diagnostic diagnostic) = 0;
     // 段准备时要求过地形地面才有值；读不到地形时为空。
-    [[nodiscard]] virtual const std::optional<MapData::WarVKMapGround>& TerrainGround() const = 0;
+    [[nodiscard]] virtual const std::optional<MapData::TerrainGround>& TerrainGround() const = 0;
 };
 
 // 一次生成里某个段的实例：准备时已读好输入，之后在每个锚点各调用一次。

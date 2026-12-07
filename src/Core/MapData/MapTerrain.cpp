@@ -87,4 +87,16 @@ Result<MapTerrain> ParseMapTerrain(std::span<const std::byte> bytes, const Terra
     }
 }
 
+std::optional<TerrainGround> TerrainGroundOf(const TerrainGridSnapshot& terrain) {
+    const auto& header = terrain.header;
+    if (header.width < 2 || header.height < 2 || terrain.vertices.empty()) return std::nullopt;
+    TerrainGround ground;
+    ground.west = header.offset[0];
+    ground.south = header.offset[1];
+    ground.east = ground.west + static_cast<double>(header.width - 1) * TerrainGridSnapshot::tileSize;
+    ground.north = ground.south + static_cast<double>(header.height - 1) * TerrainGridSnapshot::tileSize;
+    ground.lowest = terrain.minimum[2];
+    return ground;
+}
+
 } // namespace War3Map::MapData

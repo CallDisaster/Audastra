@@ -67,12 +67,6 @@ struct WarVKCloudSea {
     bool operator==(const WarVKCloudSea&) const = default;
 };
 
-// 地图地面范围（W3E 原始层高网格）：西南角与东北角的世界坐标、最低地面 z。
-struct WarVKMapGround {
-    double west = 0, south = 0, east = 0, north = 0;
-    double lowest = 0;
-};
-
 // 写给 localFog.createBox 的云海盒：中心、全尺寸、密度与羽化，不旋转。
 struct WarVKCloudSeaBox {
     double centerX = 0, centerY = 0, centerZ = 0;
@@ -155,12 +149,13 @@ struct WarVKMapSettings {
 // 太阳颜色强度。云海不在其中：它是返回 id 的 GetLocalizedHotkey 查询，见 WarVKCloudSeaQuery。
 // 设置无效时报错，不输出部分指令。
 [[nodiscard]] Result<std::vector<std::string>> WarVKInitCommands(const WarVKMapSettings& settings);
-// 由地形网格取地面范围；网格须至少 2×2 顶点。
+// 由地形网格取地面范围（核心的 TerrainGroundOf）；网格不足 2×2 顶点时报 WarVK 自己的诊断。
 struct TerrainGridSnapshot;
-[[nodiscard]] Result<WarVKMapGround> WarVKMapGroundOf(const TerrainGridSnapshot& terrain);
+struct TerrainGround;
+[[nodiscard]] Result<TerrainGround> WarVKMapGroundOf(const TerrainGridSnapshot& terrain);
 // 云海盒：中心在地图中心，水平全尺寸为地图宽高的 1.5 倍（4096–200000），盒底为最低地面以下 100，
 // 盒顶为顶高。顶高不高于盒底、盒高超过水平全尺寸较小者或坐标越界时拒绝并说明，不改成边界值。
-[[nodiscard]] Result<WarVKCloudSeaBox> WarVKCloudSeaBoxFor(const WarVKCloudSea& sea, const WarVKMapGround& ground);
+[[nodiscard]] Result<WarVKCloudSeaBox> WarVKCloudSeaBoxFor(const WarVKCloudSea& sea, const TerrainGround& ground);
 // localFog.createBox 查询串（不含引号），GetLocalizedHotkey 返回雾盒 id。
 [[nodiscard]] std::string WarVKCloudSeaQuery(const WarVKCloudSeaBox& box);
 // 点光的 warvk:v1 命令文本（不含引号），存图和联动共用这一份，数值统一 3 位小数（与 WarVK 的 R2S 封装相同）。

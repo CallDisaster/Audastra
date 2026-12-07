@@ -87,7 +87,7 @@ struct MapScriptInputs {
     // 插件脚本段在本次生成里的实例，按登记顺序；在固定锚点依次写出（ScriptSections.h）。
     std::vector<ScriptSectionUse> sections;
     // 有段要求时由完整 war3map.w3e 求得的地形地面；读不到时为空，由段自己报错，不猜范围。
-    std::optional<MapData::WarVKMapGround> terrainGround;
+    std::optional<MapData::TerrainGround> terrainGround;
     // 缺失时镜头范围退回 w3i 中记录的镜头边界。
     std::optional<TerrainExtent> terrain;
     // 头注释中的生成日期；为空时省略日期行（便于测试得到稳定输出）。

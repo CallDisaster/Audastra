@@ -60,10 +60,10 @@ Result<MapData::WarVKMapSettings> EditorProject::QueryWarVKMapSettings() const {
     return *bytes.value ? MapData::ParseWarVKMapSettings(**bytes.value) : Result<MapData::WarVKMapSettings>::Success({});
 }
 
-Result<MapData::WarVKMapGround> EditorProject::QueryWarVKMapGround() const {
+Result<MapData::TerrainGround> EditorProject::QueryWarVKMapGround() const {
     const auto* edits = MapEdits();
     const auto terrain = edits ? edits->Terrain() : nullptr;
-    if (!terrain) return Result<MapData::WarVKMapGround>::Failure("MapData.WarVK", "WARVK_CLOUD_SEA_TERRAIN",
+    if (!terrain) return Result<MapData::TerrainGround>::Failure("MapData.WarVK", "WARVK_CLOUD_SEA_TERRAIN",
         "当前地图没有已载入的地形，无法确定云海范围。");
     return MapData::WarVKMapGroundOf(*terrain);
 }
