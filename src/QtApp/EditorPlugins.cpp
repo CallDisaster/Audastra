@@ -1,0 +1,104 @@
+#include "EditorPlugins.h"
+
+#include "../QtCommon/ApplicationPaths.h"
+#include "War3MapCore/IO/FileBytes.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QJsonArray>
+#include <QRegularExpression>
+#include <QSettings>
+#include <QStandardPaths>
+
+#include <atomic>
+
+namespace War3Map::QtApp {
+namespace {
+std::atomic_bool safeMode{false};
+
+std::filesystem::path PathOf(const QString& directory) { return std::filesystem::path(directory.toStdWString()); }
+
+// 版本号取开头的 主.次.修订 部分（预览版带后缀）。
+Plugins::PluginVersion EditorVersion() {
+    const auto match = QRegularExpression(QStringLiteral("^[0-9]+(\\.[0-9]+){0,2}")).match(QCoreApplication::applicationVersion());
+    const auto parsed = match.hasMatch() ? Plugins::ParsePluginVersion(match.captured(0).toStdString()) : std::nullopt;
+    return parsed.value_or(Plugins::PluginVersion{});
+}
+
+QString Text(std::string_view value) { return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size())); }
+} // namespace
+
+void SetPluginSafeMode(bool enabled) { safeMode = enabled; }
+bool PluginSafeMode() { return safeMode; }
+
+QString InstalledPluginsDirectory() { return QDir(QtCommon::InstallationRoot()).filePath(QStringLiteral("plugins")); }
+
+QString UserPluginsDirectory() {
+    const auto data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    return data.isEmpty() ? QString{} : QDir(data).filePath(QStringLiteral("plugins"));
+}
+
+std::vector<Plugins::PluginRecord> ScanEditorPlugins() {
+    Plugins::PluginCatalogOptions options;
+    options.roots.emplace_back(Plugins::PluginLocation::Installed, PathOf(InstalledPluginsDirectory()));
+    if (const auto user = UserPluginsDirectory(); !user.isEmpty())
+        options.roots.emplace_back(Plugins::PluginLocation::User, PathOf(user));
+    options.editorVersion = EditorVersion();
+    options.safeMode = PluginSafeMode();
+    for (const auto& id : QSettings().value(Text(Plugins::kEnabledPluginsSettingsKey)).toStringList())
+        options.enabled.push_back(id.toStdString());
+    return Plugins::ScanPluginCatalog(options);
+}
+
+QString PluginLocationLabel(Plugins::PluginLocation location) {
+    switch (location) {
+    case Plugins::PluginLocation::Builtin: return QObject::tr("内置");
+    case Plugins::PluginLocation::Installed: return QObject::tr("安装目录");
+    case Plugins::PluginLocation::User: return QObject::tr("用户目录");
+    }
+    return {};
+}
+
+QString PluginStateLabel(Plugins::PluginState state) {
+    switch (state) {
+    case Plugins::PluginState::Active: return QObject::tr("已启用");
+    case Plugins::PluginState::NotLoaded: return QObject::tr("未加载");
+    case Plugins::PluginState::Disabled: return QObject::tr("未启用");
+    case Plugins::PluginState::SafeMode: return QObject::tr("安全模式");
+    case Plugins::PluginState::Incompatible: return QObject::tr("版本不兼容");
+    case Plugins::PluginState::Invalid: return QObject::tr("清单无效");
+    case Plugins::PluginState::Duplicate: return QObject::tr("重名");
+    }
+    return {};
+}
+
+QString PluginReason(const Plugins::PluginRecord& record) {
+    QStringList messages;
+    for (const auto& diagnostic : record.diagnostics) messages << QString::fromStdString(diagnostic.message);
+    if (messages.isEmpty() && record.state == Plugins::PluginState::NotLoaded)
+        messages << QObject::tr("本版本尚不加载外部插件。");
+    return messages.join(QStringLiteral("；"));
+}
+
+QJsonObject PluginCatalogJson(const std::vector<Plugins::PluginRecord>& records, const QMap<QString, int>& toolCounts) {
+    QJsonArray plugins;
+    for (const auto& record : records) {
+        const auto id = QString::fromStdString(record.id);
+        QJsonObject item{{"id", id}, {"name", QString::fromStdString(record.name)},
+            {"version", QString::fromStdString(record.version)}, {"publisher", QString::fromStdString(record.publisher)},
+            {"location", Text(Plugins::PluginLocationName(record.location))},
+            {"state", Text(Plugins::PluginStateName(record.state))}, {"mcp_tools", toolCounts.value(id, 0)}};
+        if (!record.root.empty()) item.insert("root", QString::fromStdString(IO::PathUtf8(record.root)));
+        QJsonArray diagnostics;
+        for (const auto& diagnostic : record.diagnostics)
+            diagnostics.append(QJsonObject{{"code", QString::fromStdString(diagnostic.code)},
+                {"message", QString::fromStdString(diagnostic.message)}});
+        if (!diagnostics.isEmpty()) item.insert("diagnostics", diagnostics);
+        plugins.append(item);
+    }
+    return {{"ok", true}, {"api_version", QString::fromStdString(Plugins::FormatPluginVersion(Plugins::kPluginApiVersion))},
+        {"safe_mode", PluginSafeMode()}, {"installed_directory", InstalledPluginsDirectory()},
+        {"user_directory", UserPluginsDirectory()}, {"plugins", plugins}};
+}
+
+} // namespace War3Map::QtApp

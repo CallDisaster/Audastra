@@ -6,6 +6,7 @@
 #include "War3MapCore/Services/MapScriptTargetSelection.h"
 
 #include <QJsonObject>
+#include <QMap>
 #include <QSet>
 #include <QString>
 
@@ -89,6 +90,8 @@ public:
 
     /// 注册工具
     void RegisterTool(ToolDefinition tool);
+    // 各插件登记的工具数（按 ToolDefinition::source）。
+    [[nodiscard]] QMap<QString, int> ToolCountsBySource() const;
 
     /// 可信 GUI 宿主替换既有处理器，保留 schema 与权限，不能由协议调用。
     [[nodiscard]] bool SetToolHandler(const QString& name, ToolHandler handler);

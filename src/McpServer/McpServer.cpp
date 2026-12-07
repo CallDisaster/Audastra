@@ -165,6 +165,12 @@ void McpServer::RegisterTool(ToolDefinition tool) {
     NotifyToolsChanged();
 }
 
+QMap<QString, int> McpServer::ToolCountsBySource() const {
+    QMap<QString, int> counts;
+    for (const auto& entry : tools_) ++counts[entry.second.source];
+    return counts;
+}
+
 bool McpServer::SetToolHandler(const QString& name, ToolHandler handler) {
     const auto found = tools_.find(name);
     if (found == tools_.end() || !handler) return false;

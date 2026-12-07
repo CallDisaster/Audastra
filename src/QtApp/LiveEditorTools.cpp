@@ -23,6 +23,7 @@
 #include "McpToolInternal.h"
 #include "McpTriggerGraphJson.h"
 #include "McpObjectTools.h"
+#include "EditorPlugins.h"
 #include "McpVariableTools.h"
 #include "McpMapDataTools.h"
 #include "McpMapCustomSettingsTools.h"
@@ -2239,6 +2240,11 @@ private:
         }
         AddTool("editor_state", "读取当前编辑器地图与修订", Mcp::ToolPermission::Query, Schema({}),
             [this](const QJsonObject&) { return State(); });
+        AddTool("editor_plugins_list",
+            "列出插件：内置插件和插件目录里找到的插件，含版本、来源（builtin/installed/user）、状态、原因诊断和各自登记的 MCP 工具数，"
+            "以及安装目录、用户目录与是否安全模式。外部插件本版本只列出、不加载",
+            Mcp::ToolPermission::Query, Schema({}),
+            [this](const QJsonObject&) { return PluginCatalogJson(ScanEditorPlugins(), server_.ToolCountsBySource()); });
         {
             auto definition = Mcp::CodeCheckToolDefinition();
             auto schema = definition.inputSchema;

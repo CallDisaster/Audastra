@@ -13,6 +13,7 @@
 #include "LegacyMapBackupCheck.h"
 #include "RecoverySettingsPage.h"
 #include "WorldEffectsSettingsPage.h"
+#include "PluginsSettingsPage.h"
 #include "WorldModule.h"
 #include "WorldViewportToolService.h"
 #include "GameUiModule.h"
@@ -832,6 +833,7 @@ void MainWindow::ShowApplicationSettings() {
     dialog.AddApplicationPage(tr("编辑恢复"), recoveryPage);
     auto* worldEffectsPage = new War3Map::QtApp::WorldEffectsSettingsPage;
     dialog.AddApplicationPage(tr("世界特效"), worldEffectsPage);
+    dialog.AddApplicationPage(tr("插件"), new War3Map::QtApp::PluginsSettingsPage, QStringLiteral("lucide/puzzle"));
     auto* feedbackSection = feedbackClient_ ? new War3Map::QtFeedback::FeedbackSettingsSection(*feedbackClient_) : nullptr;
     if (feedbackSection) {
         dialog.AddGeneralSection(feedbackSection);

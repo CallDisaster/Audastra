@@ -54,6 +54,9 @@ qt_add_executable(war3-map-editor WIN32
     RecoverySettingsPage.h
     WorldEffectsSettingsPage.cpp
     WorldEffectsSettingsPage.h
+    PluginsSettingsPage.cpp
+    PluginsSettingsPage.h
+    EditorPlugins.cpp EditorPlugins.h
     LuaMapSaveActions.cpp
     HLuaProjectActions.cpp
     MapCreateActions.cpp

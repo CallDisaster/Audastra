@@ -7,6 +7,7 @@
 #include "War3MapCore/Render/ModelAnimation.h"
 #include "ProgramIssueApplication.h"
 #include "McpProductTools.h"
+#include "EditorPlugins.h"
 #include "War3MapCore/Update/UpdateInstaller.h"
 
 #include "Fonts/FontLoader.h"
@@ -76,6 +77,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             QTextStream(stderr) << "SETTINGS_PROFILE_INVALID: 名称须为1至48位ASCII字母、数字、下划线或连字符，首位须为字母或数字。\n"; return 1;
         }
     }
+    War3Map::QtApp::SetPluginSafeMode(arguments.contains(QStringLiteral("--safe-mode")));
     War3Map::QtCommon::ConfigureDiagnosticTimings(arguments.contains(QStringLiteral("--diagnostic-timings")));
     if (War3Map::QtCommon::DiagnosticTimingsEnabled())
         War3Map::DiagnosticTrace::Configure([](std::string_view event) {

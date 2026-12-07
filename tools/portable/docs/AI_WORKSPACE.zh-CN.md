@@ -27,6 +27,7 @@
 | 工具 | 作用 |
 |---|---|
 | `editor_state` | 当前 GUI 工程身份、修订及可用能力 |
+| `editor_plugins_list` | 列出内置和插件目录里的插件：版本、来源、状态、原因及各自登记的工具数 |
 | `editor_query_trigger_graph` | 有界查询当前自然语言 T、分类、变量、节点及图绑定 |
 | `editor_get_ui_catalog` | 查询当前生效的事件、条件、动作和函数签名 |
 | `editor_edit_trigger_graph` | 验证整批图编辑并加入 GUI 共用撤销栈 |

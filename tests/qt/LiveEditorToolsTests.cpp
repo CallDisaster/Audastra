@@ -63,6 +63,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMap>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QSpinBox>
@@ -383,7 +384,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
     Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
     const QStringList expected{"auxiliary_copy", "auxiliary_create", "auxiliary_delete", "auxiliary_update",
         "code.check", "create_campaign", "edit_campaign", "edit_terrain_block", "edit_terrain_bounds", "edit_terrain_resize", "edit_terrain_stroke", "edit_terrain_texture_slot", "editor_check_trigger_graph",
-        "editor_edit_minimap_marker", "editor_edit_trigger_graph", "editor_get_ui_catalog", "editor_query_minimap_markers",
+        "editor_edit_minimap_marker", "editor_edit_trigger_graph", "editor_get_ui_catalog", "editor_plugins_list", "editor_query_minimap_markers",
         "editor_query_trigger_graph", "editor_save_map", "editor_state",
         "entities_copy", "entities_create", "entities_delete", "entities_query", "entities_rotate", "entities_set_fields", "entities_transform",
         "export_campaign_member",
@@ -411,7 +412,20 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "world_surface_material_set", "world_surface_material_validate", "world_viewport_camera_read", "world_viewport_camera_set", "world_viewport_capture", "world_viewport_capture_result"};
     QCOMPARE(Names(f.tools->Tools()), expected);
     QCOMPARE(f.tools->RegisteredToolNames(), expected);
-    QCOMPARE(expected.size(), qsizetype{124});
+    QCOMPARE(expected.size(), qsizetype{125});
+    // 插件列表：内置 core 与 warvk 两条，工具数按登记来源分开，合计等于实际登记总数。
+    const auto plugins = f.tools->Invoke("editor_plugins_list", {});
+    QVERIFY(plugins.value("ok").toBool());
+    QMap<QString, int> pluginTools;
+    for (const auto& value : plugins.value("plugins").toArray()) {
+        const auto plugin = value.toObject();
+        if (plugin.value("location").toString() != "builtin") continue;
+        QCOMPARE(plugin.value("state").toString(), QStringLiteral("active"));
+        pluginTools.insert(plugin.value("id").toString(), plugin.value("mcp_tools").toInt());
+    }
+    QCOMPARE(pluginTools.keys(), (QStringList{"core", "warvk"}));
+    QVERIFY(pluginTools.value("warvk") > 0);
+    QCOMPARE(pluginTools.value("core") + pluginTools.value("warvk"), int(expected.size()));
     const auto previewDefinition = Mcp::MinimapPreviewToolDefinition();
     QCOMPARE(previewDefinition.permission, Mcp::ToolPermission::Query);
     for (const auto& value : f.tools->Tools()) {
