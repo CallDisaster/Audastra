@@ -287,6 +287,17 @@ void TestPluginMapMembers() {
         "legacy members follow their plugin's presence");
     Require(CheckPluginMembersWritable(legacy, &builtins).Succeeded() == PluginPresent(kWarVKPluginId),
         "by default presence follows the build");
+    // 脚本段缓存由编辑器保存时维护：插件在也不能手动改；正在整个移除数据的插件放行。
+    const std::vector<std::string> caches{"audastra\\DemoB\\script-sections.json"};
+    const auto cacheRefused = CheckPluginMembersWritable(caches, &builtins, presentOnlyB);
+    Require(!cacheRefused.Succeeded() && cacheRefused.diagnostics[0].code == "PLUGIN_MEMBER_READONLY"
+            && cacheRefused.diagnostics[0].subsystem == "plugin:demob/Asset",
+        "a present plugin's section cache is still read-only");
+    const std::vector<std::string> removing{"demoa", "demob"};
+    const std::vector<std::string> mixed{"audastra\\demoa\\data.ini", "audastra\\demob\\script-sections.json", "war3map.j"};
+    Require(CheckPluginMembersWritable(mixed, &builtins, presentOnlyB, removing).Succeeded()
+            && !CheckPluginMembersWritable(mixed, &builtins, presentOnlyB, std::span(removing).first(1)).Succeeded(),
+        "plugins whose data is being removed are let through, and only those");
 }
 
 void TestCatalog() {

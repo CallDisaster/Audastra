@@ -1,5 +1,7 @@
 #include "PreparedAssetState.h"
 #include "War3MapCore/Feedback/RunLog.h"
+#include "War3MapCore/Plugins/BuiltinPlugins.h"
+#include "War3MapCore/Plugins/PluginMapData.h"
 #include "PendingImportPayload.h"
 #include <QHash>
 #include <QPointer>
@@ -39,6 +41,32 @@ std::optional<QStringList> ChangedAssetKeys(const AssetState& before, const Asse
     addEdits(after.edits, before.edits);
     return QStringList(keys.begin(), keys.end());
 }
+
+// 两份资源状态之间动到的归档路径（保留写法）：同名多份时按整组比较，不会“说不清”。只读插件成员的检查用它。
+std::vector<std::string> TouchedAssetPaths(const AssetState& before, const AssetState& after) {
+    QHash<QString, std::vector<const PendingImport*>> old, now;
+    for (const auto& entry : before.imports) old[EditorProject::AssetKey(entry.archivePath)].push_back(&entry);
+    for (const auto& entry : after.imports) now[EditorProject::AssetKey(entry.archivePath)].push_back(&entry);
+    const auto same = [](const std::vector<const PendingImport*>& left, const std::vector<const PendingImport*>& right) {
+        return std::equal(left.begin(), left.end(), right.begin(), right.end(),
+            [](const PendingImport* a, const PendingImport* b) { return *a == *b; });
+    };
+    std::vector<std::string> paths;
+    for (auto it = old.cbegin(); it != old.cend(); ++it)
+        if (!same(it.value(), now.value(it.key()))) paths.push_back(it.value().front()->archivePath.toStdString());
+    for (auto it = now.cbegin(); it != now.cend(); ++it)
+        if (!old.contains(it.key())) paths.push_back(it.value().front()->archivePath.toStdString());
+    const auto addEdits = [&](const std::vector<AssetEdit>& from, const std::vector<AssetEdit>& to) {
+        for (const auto& edit : from) {
+            if (std::find(to.begin(), to.end(), edit) != to.end()) continue;
+            paths.push_back(edit.from.toStdString());
+            if (!edit.to.isEmpty()) paths.push_back(edit.to.toStdString());
+        }
+    };
+    addEdits(before.edits, after.edits);
+    addEdits(after.edits, before.edits);
+    return paths;
+}
 } // namespace
 
 Result<std::shared_ptr<PreparedAssetStateEdit>> EditorProject::PrepareAssetStateEdit(AssetState candidate,
@@ -48,7 +76,7 @@ Result<std::shared_ptr<PreparedAssetStateEdit>> EditorProject::PrepareAssetState
 
 Result<std::shared_ptr<PreparedAssetStateEdit>> EditorProject::PrepareAssetStateEditImpl(AssetState candidate,
     std::uint64_t expectedGeneration, std::uint64_t expectedRevision, std::string description, EditOperation operation,
-    const AssetState* sealedReceipt) {
+    const AssetState* sealedReceipt, std::span<const std::string> writablePlugins) {
     using Output = Result<std::shared_ptr<PreparedAssetStateEdit>>;
     try {
         if (editTrackingFailed_ || sourceChangeSuspected_ || sourceChangeConfirmed_
@@ -56,6 +84,13 @@ Result<std::shared_ptr<PreparedAssetStateEdit>> EditorProject::PrepareAssetState
             return Output::Failure("Asset", "ASSET_SOURCE_STALE", "资源来源或编辑修订已变化，未准备资源修改。");
         if (const auto valid = ValidatePendingImports(candidate.imports); !valid.Succeeded()) return {std::nullopt, valid.diagnostics};
         auto before = CaptureAssets();
+        // 不在的插件的成员、各插件的脚本段缓存只读（界面、导入、MCP 都走到这里）。撤销、重做、恢复是放回记录过的
+        // 状态，不拦；“移除插件数据”整个删掉时由调用方列出放行的插件。
+        if (operation == EditOperation::Edit && !sealedReceipt) {
+            const auto touched = TouchedAssetPaths(before, candidate);
+            const auto writable = Plugins::CheckPluginMembersWritable(touched, &Plugins::BuiltinOwnedMembers(), {}, writablePlugins);
+            if (!writable.Succeeded()) return {std::nullopt, writable.diagnostics};
+        }
         std::set<const std::vector<std::byte>*> trustedBodies;
         if (editTrackingReady_) for (const auto& entry : before.imports) if (entry.ownedPayload) trustedBodies.insert(entry.ownedPayload.get());
         // 仅内部撤销命令可重用它保存的已封存正文；公共准备入口仍复制新传入的正文。

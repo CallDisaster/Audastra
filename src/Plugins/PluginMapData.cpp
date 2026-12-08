@@ -43,13 +43,17 @@ std::vector<PluginMapMembers> FindPluginMapMembers(std::span<const std::string> 
 }
 
 Status CheckPluginMembersWritable(std::span<const std::string> members, const OwnedMemberRegistry* owned,
-    const std::function<bool(std::string_view)>& present) {
+    const std::function<bool(std::string_view)>& present, std::span<const std::string> removable) {
     for (const auto& member : members) {
         const auto plugin = PluginOfMember(member, owned);
-        if (!plugin || (present ? present(*plugin) : PluginPresent(*plugin))) continue;
+        if (!plugin || std::find(removable.begin(), removable.end(), *plugin) != removable.end()) continue;
+        const bool cache = OwnedMemberKey(member) == OwnedMemberKey(ScriptSectionCacheMember(*plugin));
+        if (!cache && (present ? present(*plugin) : PluginPresent(*plugin))) continue;
         Diagnostic diagnostic{DiagnosticSeverity::Error, "Asset", "PLUGIN_MEMBER_READONLY",
-            "“" + member + "”是插件“" + *plugin + "”的数据。本编辑器没有这个插件，它的数据只能原样保留，"
-            "或用“移除插件数据”整个删掉，不能单独改动。", std::nullopt};
+            cache ? "“" + member + "”是插件“" + *plugin + "”的脚本段缓存，由编辑器保存地图时维护，不能手动改动。"
+                  : "“" + member + "”是插件“" + *plugin + "”的数据。本编辑器没有这个插件，它的数据只能原样保留，"
+                    "或用“移除插件数据”整个删掉，不能单独改动。",
+            std::nullopt};
         AttributeToPlugin(diagnostic, *plugin);
         Status status;
         status.diagnostics.push_back(std::move(diagnostic));

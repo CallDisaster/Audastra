@@ -202,6 +202,12 @@ Result<LiveBoundsPreparation> PrepareLiveBounds(
     return Output::Success({std::move(request), std::move(*resources.value), std::move(*prepared.value)});
 }
 
+// 资源修改被拒：不在的插件的只读数据用它自己的错误码，其余沿用各工具的拒绝码。
+QJsonObject AssetRejected(std::string code, const QString& rejected) {
+    static const QString readOnly = QStringLiteral("PLUGIN_MEMBER_READONLY · ");
+    if (rejected.startsWith(readOnly)) return Mcp::Failure("PLUGIN_MEMBER_READONLY", rejected.mid(readOnly.size()).toStdString());
+    return Mcp::Failure(std::move(code), rejected.toStdString());
+}
 QJsonObject StringSchema() { return {{"type", "string"}}; }
 QJsonObject IdentityProperties() {
     return {{"project_identity", StringSchema()},
@@ -1656,7 +1662,7 @@ private:
                 ? QJsonValue(QString::fromStdString(before.value->sha256)) : QJsonValue(QJsonValue::Null);
             const auto rejected = QtProject::WriteLuaScript(project_, path, arguments.value("text").toString(),
                 arguments.value("expected_sha256").toString().toStdString(), QObject::tr("AI 修改 Lua：%1").arg(path));
-            if (!rejected.isEmpty()) return Mcp::Failure("LUA_FILE_WRITE_REJECTED", rejected.toStdString());
+            if (!rejected.isEmpty()) return AssetRejected("LUA_FILE_WRITE_REJECTED", rejected);
             const auto after = QtProject::ReadLuaScript(project_, path);
             if (!after.Succeeded()) return Mcp::Failure(after);
             SyncIdentity();
@@ -1854,7 +1860,7 @@ private:
                         if (const auto problem = project_.RemoveAsset(state, target); !problem.isEmpty()) return problem;
                     return {};
                 });
-            if (!rejected.isEmpty()) return Mcp::Failure("LUA_FILES_DELETE_REJECTED", rejected.toStdString());
+            if (!rejected.isEmpty()) return AssetRejected("LUA_FILES_DELETE_REJECTED", rejected);
             SyncIdentity();
             emit owner_.Changed();
             return QJsonObject{{"ok", true}, {"dry_run", false}, {"deleted", deletedRows},
@@ -1868,7 +1874,7 @@ private:
             if (auto failed = ReadDiskImports(arguments.value("files").toArray(), payloads)) return *failed;
             const auto rejected = project_.AddImportPayloads(payloads, arguments.value("replace_existing").toBool(false),
                 QObject::tr("AI 导入 %1 个文件").arg(payloads.size()));
-            if (!rejected.isEmpty()) return Mcp::Failure("IMPORTS_ADD_REJECTED", rejected.toStdString());
+            if (!rejected.isEmpty()) return AssetRejected("IMPORTS_ADD_REJECTED", rejected);
             SyncIdentity();
             emit owner_.Changed();
             QJsonArray added, items, warnings;
@@ -1949,7 +1955,7 @@ private:
                         if (const auto problem = project_.RemoveAsset(state, path); !problem.isEmpty()) return problem;
                     return {};
                 });
-            if (!rejected.isEmpty()) return Mcp::Failure("IMPORTS_REMOVE_REJECTED", rejected.toStdString());
+            if (!rejected.isEmpty()) return AssetRejected("IMPORTS_REMOVE_REJECTED", rejected);
             SyncIdentity();
             emit owner_.Changed();
             return QJsonObject{{"ok", true}, {"removed", removed}, {"saved", false}, {"references_checked", false},

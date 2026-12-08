@@ -458,7 +458,8 @@ public:
         std::uint64_t expectedGeneration, std::uint64_t expectedRevision, std::string description,
         EditOperation operation = EditOperation::Edit);
     [[nodiscard]] Status PublishPreparedAssetState(PreparedAssetStateEdit& prepared);
-    Status PublishAssetState(AssetState state);
+    // operation 为 Restore 时是放回记录过的状态（RestoreAssets），不按“修改”核对不在的插件的只读成员。
+    Status PublishAssetState(AssetState state, EditOperation operation = EditOperation::Edit);
     // 按钮图标对应的暂停图标路径（游戏按“CommandButtonsDisabled\DIS + 文件名”查找）；不是 BTN/PAS 图标时为空。
     [[nodiscard]] static QString DisabledIconPath(const QString& iconPath);
     // 缺少暂停图标的按钮图标（地图与游戏数据里都没有对应的 DIS 文件）；保存时自动生成。
@@ -649,9 +650,10 @@ private:
     // 只发布资源候选，不入撤销栈；首次修改与撤销重做共用。
     [[nodiscard]] Status PublishWarVKMapSettings(const MapData::WarVKMapSettings& settings, EditOperation operation);
     std::unique_ptr<ProjectDocumentHistory> documentUndoHistory_;
+    // writablePlugins：这次允许改动其成员的不在的插件（“移除插件数据”）；其余不在的插件的成员只读。
     [[nodiscard]] Result<std::shared_ptr<PreparedAssetStateEdit>> PrepareAssetStateEditImpl(AssetState candidate,
         std::uint64_t expectedGeneration, std::uint64_t expectedRevision, std::string description,
-        EditOperation operation, const AssetState* sealedReceipt);
+        EditOperation operation, const AssetState* sealedReceipt, std::span<const std::string> writablePlugins = {});
     std::set<const QObject*> pendingTerrainCommits_;
     // 只在成功打开/保存提交时捕获一次，不在修改面板刷新时复制整份文档。
     void CaptureContentChangesBaseline();

@@ -2615,6 +2615,8 @@ void LiveEditorToolsTests::ImportsAddQueuesOwnedBytesWithUndo() {
         QString("IMPORTS_ADD_FILE_UNREADABLE"));
     // 归档里已有的成员（包括清单外的）须明确替换。
     QCOMPARE(ErrorCode(f.tools->Invoke("imports_add", request(disk, "WAR3MAPIMPORTED\\OLD.MDX"))), QString("IMPORTS_ADD_REJECTED"));
+    // 不在的插件（第三方插件 demoa）的数据目录只读，用它自己的错误码。
+    QCOMPARE(ErrorCode(f.tools->Invoke("imports_add", request(disk, "audastra\\demoa\\hero.mdx"))), QString("PLUGIN_MEMBER_READONLY"));
     QCOMPARE(f.project.AssetUndoStack()->count(), 0);
 
     const auto added = f.tools->Invoke("imports_add", request(disk, "war3mapImported\\hero.mdx"));

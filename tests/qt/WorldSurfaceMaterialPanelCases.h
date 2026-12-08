@@ -4,6 +4,7 @@
 // 每次是资源撤销栈上的一步；撤销后面板跟着重读。在 WorldModuleTests.cpp 末尾包含。
 #include "ProjectSurfaceMaterials.h"
 #include "WorldSurfaceMaterialPanel.h"
+#include "War3MapCore/PluginEntries.h"
 
 #include <QComboBox>
 #include <QMessageBox>
@@ -44,6 +45,8 @@ QTreeWidgetItem* MaterialPanelRow(QTreeWidget* tree, const QString& rawcode) {
 } // namespace
 
 void WorldModuleTests::SurfaceMaterialPanelEditsTableInPlaceWithAssetUndo() {
+    // 不带 WarVK 的构建里 WarVK\materials.ini 是不在的插件的数据，只读；世界页也不建这个面板。
+    if (!War3Map::Plugins::PluginPresent(War3Map::Plugins::kWarVKPluginId)) QSKIP("WarVK 不在的构建里材质表只读，没有材质面板");
     QTemporaryDir directory; QVERIFY(directory.isValid());
     auto doodads = MapData::ParseDoodadPlacements(MapDataFixtures::EmptyDoodadsV8Sub11()); QVERIFY(doodads.Succeeded());
     for (const std::int32_t id : {3, 4}) {
@@ -179,6 +182,7 @@ void WorldModuleTests::SurfaceMaterialPanelEditsTableInPlaceWithAssetUndo() {
 }
 
 void WorldModuleTests::SurfaceMaterialPanelEditsDetailSets() {
+    if (!War3Map::Plugins::PluginPresent(War3Map::Plugins::kWarVKPluginId)) QSKIP("WarVK 不在的构建里材质表只读，没有材质面板");
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const std::string original = "[detail:rock]\r\nnormal = Synthetic\\a.tga\r\n\r\n[D001]\r\nnormal = Synthetic\\a.tga\r\n";
     const auto* begin = reinterpret_cast<const std::byte*>(original.data());

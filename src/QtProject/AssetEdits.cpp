@@ -297,11 +297,11 @@ AssetState EditorProject::CaptureAssets() const {
 }
 
 void EditorProject::RestoreAssets(const AssetState& state) {
-    PublishAssetState(state);
+    PublishAssetState(state, EditOperation::Restore);
 }
 
-Status EditorProject::PublishAssetState(AssetState state) {
-    auto prepared = PrepareAssetStateEdit(std::move(state), editRevision_.Generation(), editRevision_.Revision(), "更新资源");
+Status EditorProject::PublishAssetState(AssetState state, EditOperation operation) {
+    auto prepared = PrepareAssetStateEdit(std::move(state), editRevision_.Generation(), editRevision_.Revision(), "更新资源", operation);
     Status status = prepared.Succeeded() ? PublishPreparedAssetState(**prepared.value) : Status{prepared.diagnostics};
     if (!status.Succeeded()) for (const auto& diagnostic : status.diagnostics)
         AddDiagnostic(tr("错误"), tr("资源"), QString::fromStdString(diagnostic.code), QString::fromStdString(diagnostic.message));

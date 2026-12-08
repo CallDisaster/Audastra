@@ -27,9 +27,10 @@ struct PluginMapMembers {
 [[nodiscard]] std::vector<PluginMapMembers> FindPluginMapMembers(std::span<const std::string> names,
     const OwnedMemberRegistry* owned = nullptr);
 
-// 不在的插件，它的成员只读：只能原样保留，或用“移除插件数据”整个删掉。members 里有这样的成员时返回
-// PLUGIN_MEMBER_READONLY（标上插件身份，指出第一个）。present 为空时按 PluginPresent 判断。
+// 不在的插件，它的成员只读：只能原样保留，或用“移除插件数据”整个删掉。各插件的脚本段缓存（script-sections.json）
+// 由编辑器保存时维护，插件在也不能手动改。members 里有这样的成员时返回 PLUGIN_MEMBER_READONLY（标上插件身份，
+// 指出第一个）。present 为空时按 PluginPresent 判断；removable 列出这次正在整个移除数据的插件，它们的成员放行。
 [[nodiscard]] Status CheckPluginMembersWritable(std::span<const std::string> members, const OwnedMemberRegistry* owned,
-    const std::function<bool(std::string_view)>& present = {});
+    const std::function<bool(std::string_view)>& present = {}, std::span<const std::string> removable = {});
 
 } // namespace War3Map::Plugins

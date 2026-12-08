@@ -5,6 +5,7 @@
 #include "War3MapCore/Hash.h"
 #include "Commands/TriggerCommands.h"
 #include "Commands/AssetCommands.h"
+#include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Services/ImportPayloadPolicy.h"
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Trigger/TriggerTextNotation.h"
@@ -26,12 +27,13 @@ struct Fixture {
     AuxiliarySaveFixtures::OriginalInputs inputs;
     std::unique_ptr<EditorProject> project;
     std::string sourceSha;
-    Fixture() {
+    explicit Fixture(std::vector<MapArchiveMember> extra = {}) {
         using namespace AuxiliarySaveFixtures;
         Require(temporary.isValid(), "owned temporary fixture");
         inputs = CreateOriginalInputs(std::filesystem::path(temporary.path().toStdWString()));
         auto table = Resources::ImportTable::CreateEmpty(); Require(table.Upsert("unchanged.bin").Succeeded(), "original import record");
         auto members = inputs.members; members.push_back({"war3map.imp", Take(table.Serialize())});
+        members.insert(members.end(), extra.begin(), extra.end());
         inputs.source = inputs.root / "import-source.w3x"; sourceSha = Take(WriteVerifiedArchive(inputs.source, members)).sha256;
         project = std::make_unique<EditorProject>();
         project->sourceArchivePath_ = inputs.source; project->projectRoot_ = inputs.root;
@@ -49,6 +51,10 @@ std::shared_ptr<std::vector<std::byte>> Binary(std::size_t count) {
     auto bytes = std::make_shared<std::vector<std::byte>>(count); std::uint32_t seed = 0x47a9b31c;
     for (auto& byte : *bytes) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; byte = static_cast<std::byte>(seed & 255); }
     return bytes;
+}
+std::vector<std::byte> TextBytes(std::string_view value) {
+    const auto* first = reinterpret_cast<const std::byte*>(value.data());
+    return std::vector<std::byte>(first, first + value.size());
 }
 std::string Problems(const std::vector<Diagnostic>& diagnostics) {
     std::string text; for (const auto& row : diagnostics) text += row.code + ":" + row.message + '\n'; return text;
@@ -220,6 +226,63 @@ private slots:
         QVERIFY(!project.RecordAssetEdit("invalid new edit", [](AssetState&) { return QStringLiteral("cancelled"); }).isEmpty());
         QCOMPARE(project.AssetUndoStack()->count(), count); QVERIFY(project.AssetUndoStack()->canRedo());
         project.AssetUndoStack()->redo(); QCOMPARE(project.pendingImports_.size(), std::size_t{1}); QVERIFY(project.editTrackingReady_);
+    }
+    void AbsentPluginMembersAreReadOnly() {
+        // 不在的插件（第三方插件 demoa、demob；不带 WarVK 的构建里的 warvk）：成员只能原样保留。界面、导入、MCP
+        // 共用的资源修改入口一律拒绝；撤销、重做、恢复是放回记录过的状态，不拦；不碰这些成员的修改照常。
+        const QString demoaData = QStringLiteral("audastra\\demoa\\data.ini");
+        const QString warvkSettings = QStringLiteral("audastra\\warvk.ini");
+        Fixture fixture({{demoaData.toStdString(), TextBytes("a")}, {warvkSettings.toStdString(), TextBytes("schema=1\n")}});
+        auto& project = *fixture.project;
+        const auto readOnly = [](const QString& problem, const char* plugin) {
+            return problem.startsWith(QStringLiteral("PLUGIN_MEMBER_READONLY · ")) && problem.contains(QLatin1String(plugin));
+        };
+        const auto before = project.CaptureAssets(); const auto revision = project.editRevision_.Revision();
+        const auto removed = project.RecordAssetEdit("remove plugin member",
+            [&](AssetState& state) { return project.RemoveAsset(state, demoaData); });
+        QVERIFY2(readOnly(removed, "demoa"), qPrintable(removed));
+        std::vector<EditorProject::ImportPayload> added{{"AUDASTRA/DemoB/new.txt", std::make_shared<const std::vector<std::byte>>(TextBytes("b"))}};
+        const auto imported = project.AddImportPayloads(added, false, "import into an absent plugin folder");
+        QVERIFY2(readOnly(imported, "demob"), qPrintable(imported));
+        std::vector<EditorProject::ImportPayload> replaced{{demoaData, std::make_shared<const std::vector<std::byte>>(TextBytes("c"))}};
+        const auto replacing = project.AddImportPayloads(replaced, true, "replace an absent plugin member");
+        QVERIFY2(readOnly(replacing, "demoa"), qPrintable(replacing));
+        // 脚本段缓存由保存维护，插件在（带 WarVK 的构建里的 warvk）也不能手动写。
+        std::vector<EditorProject::ImportPayload> cache{{QStringLiteral("audastra\\warvk\\script-sections.json"),
+            std::make_shared<const std::vector<std::byte>>(TextBytes("{}"))}};
+        const auto cacheProblem = project.AddImportPayloads(cache, false, "write a section cache by hand");
+        QVERIFY2(readOnly(cacheProblem, "warvk"), qPrintable(cacheProblem));
+        // 资源管理器的改名、删除也走同一入口：搬进、搬出插件目录都不行。
+        for (const auto& problem : {project.MoveAsset("unchanged.bin", QStringLiteral("audastra\\demoa\\moved.bin")),
+                 project.MoveAsset(demoaData, "elsewhere.ini"), project.RemoveAsset(demoaData)})
+            QVERIFY2(problem.contains(QStringLiteral("demoa")) && problem.contains(QStringLiteral("只能原样保留")), qPrintable(problem));
+        QVERIFY(project.CaptureAssets() == before); QCOMPARE(project.editRevision_.Revision(), revision);
+        QCOMPARE(project.AssetUndoStack()->count(), 0);
+
+        // warvk 的旧成员跟着插件在不在走。
+        const auto warvk = project.RecordAssetEdit("remove WarVK settings",
+            [&](AssetState& state) { return project.RemoveAsset(state, warvkSettings); });
+        if (Plugins::PluginPresent(Plugins::kWarVKPluginId)) {
+            QVERIFY2(warvk.isEmpty(), qPrintable(warvk));
+            project.AssetUndoStack()->undo(); QVERIFY(project.CaptureAssets() == before);
+        } else {
+            QVERIFY2(readOnly(warvk, "warvk"), qPrintable(warvk));
+        }
+
+        // 恢复放回记录过的状态（例如带插件时排进队列的修改），之后不碰它的修改照常，撤销重做也照常。
+        auto restored = before;
+        restored.imports.push_back({demoaData, {}, 1, std::make_shared<const std::vector<std::byte>>(TextBytes("r"))});
+        project.RestoreAssets(restored);
+        QCOMPARE(project.pendingImports_.size(), std::size_t{1});
+        // 带 WarVK 的构建里上面撤销过一步，新修改会替掉那条可重做记录，所以按当前位置算。
+        const auto undoBase = project.AssetUndoStack()->index();
+        std::vector<EditorProject::ImportPayload> plain{{"plain.txt", std::make_shared<const std::vector<std::byte>>(TextBytes("p"))}};
+        const auto unrelated = project.AddImportPayloads(plain, false, "an edit that does not touch plugin members");
+        QVERIFY2(unrelated.isEmpty(), qPrintable(unrelated)); QCOMPARE(project.pendingImports_.size(), std::size_t{2});
+        project.AssetUndoStack()->undo(); QCOMPARE(project.pendingImports_.size(), std::size_t{1});
+        project.AssetUndoStack()->redo(); QCOMPARE(project.pendingImports_.size(), std::size_t{2});
+        QCOMPARE(project.AssetUndoStack()->count(), undoBase + 1);
+        QVERIFY(project.editTrackingReady_ && !project.editTrackingFailed_);
     }
 };
 QTEST_MAIN(ImportAssetTransactionTests)
