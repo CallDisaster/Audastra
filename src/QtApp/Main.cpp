@@ -156,7 +156,14 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     const bool requireLoadedWorkspace =
         arguments.contains(QStringLiteral("--require-loaded-workspace"));
     const bool runtimeSaveProbe = arguments.contains(QStringLiteral("--probe-runtime-save"));
-    const bool headlessProbe = exitAfterOpen || requireLoadedWorkspace || captureUiRequested || runtimeSaveProbe;
+    // 只读导出外壳界面结构后退出；不带输入时导出启动页状态，带 --open-map 时逐个模块导出并记下右键菜单。
+    const auto dumpShellOption = arguments.indexOf(QStringLiteral("--dump-shell"));
+    const bool dumpShellRequested = dumpShellOption >= 0;
+    if (dumpShellRequested && (arguments.count(QStringLiteral("--dump-shell")) != 1
+        || dumpShellOption + 1 >= arguments.size() || arguments[dumpShellOption + 1].isEmpty()
+        || arguments[dumpShellOption + 1].startsWith(QStringLiteral("--")) || captureUiRequested)) return 1;
+    const bool headlessProbe = exitAfterOpen || requireLoadedWorkspace || captureUiRequested || runtimeSaveProbe
+        || dumpShellRequested;
     if (healthRequested && headlessProbe) return 1;
     // 只读导出命令面板清单后退出：不显示窗口、不打开地图、不经 MCP，也不写运行日志。
     if (const auto dumpOption = arguments.indexOf(QStringLiteral("--dump-commands")); dumpOption >= 0) {
@@ -349,7 +356,8 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         const std::filesystem::path editorProject = pathOption(u"--open-project");
         const int inputCount = static_cast<int>(!workspace.empty()) + static_cast<int>(!archive.empty())
             + static_cast<int>(!editorProject.empty());
-        const bool startupCapture = captureUiRequested && inputCount == 0 && !requireLoadedWorkspace && worldOption < 0;
+        const bool startupCapture = (captureUiRequested || dumpShellRequested) && inputCount == 0
+            && !requireLoadedWorkspace && worldOption < 0;
         if (inputCount != 1 && !startupCapture) {
             return 1;
         }
@@ -452,6 +460,14 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             out.setEncoding(QStringConverter::Utf8);
             for (const QString& line : log) out << line << '\n';
             if (!captured) return 4;
+        }
+        if (const auto shellFile = pathOption(u"--dump-shell"); !shellFile.empty()) {
+            QStringList log;
+            const bool dumped = probeWindow.DumpShell(shellFile, log);
+            QTextStream out(stdout);
+            out.setEncoding(QStringConverter::Utf8);
+            for (const QString& line : log) out << line << '\n';
+            if (!dumped) return 4;
         }
         if (worldOption >= 0) {
             QStringList log;
