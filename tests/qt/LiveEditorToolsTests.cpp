@@ -2650,6 +2650,8 @@ void LiveEditorToolsTests::PluginDataRemoveNeedsConfirmAndUndoes() {
     QVERIFY2(removed.value("ok").toBool(), qPrintable(Explain(removed)));
     QCOMPARE(removed.value("removed").toArray().size(), 2);
     QVERIFY(removed.value("script_rebuild_on_save").toBool());
+    // demoa 没有缓存：回执如实写出来（编辑器认不出它以前写进脚本的代码）。
+    QCOMPARE(removed.value("has_script_cache"), QJsonValue(false));
     QCOMPARE(pluginMembers("demoa"), qsizetype{0});
     QVERIFY(absent("demoa").isEmpty());
     QCOMPARE(f.project.AssetUndoStack()->count(), 1);
@@ -2659,6 +2661,10 @@ void LiveEditorToolsTests::PluginDataRemoveNeedsConfirmAndUndoes() {
     QVERIFY(f.project.assetEdits_.empty());
     f.project.AssetUndoStack()->redo();
     QCOMPARE(pluginMembers("demoa"), qsizetype{0});
+    // demob 有缓存。
+    const auto removedB = f.tools->Invoke("editor_plugin_data_remove", request("demob", true));
+    QVERIFY2(removedB.value("ok").toBool(), qPrintable(Explain(removedB)));
+    QCOMPARE(removedB.value("has_script_cache"), QJsonValue(true));
     // 不带 WarVK 的构建里 warvk 也是不在的插件：它的旧成员同样能整个移除。
     if (!War3Map::Plugins::PluginPresent(War3Map::Plugins::kWarVKPluginId)) {
         const auto warvk = f.tools->Invoke("editor_plugin_data_remove", request("warvk", true));

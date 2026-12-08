@@ -2309,14 +2309,16 @@ private:
                             return Mcp::Failure("PLUGIN_DATA_REMOVE_UNCONFIRMED", "移除插件数据要传 confirm=true。");
                         const auto plugin = arguments.value("plugin").toString();
                         QStringList members;
+                        bool cached = false;
                         for (const auto& data : project_.PluginDataInMap())
-                            if (data.pluginId == plugin) members = data.members;
+                            if (data.pluginId == plugin) { members = data.members; cached = data.hasCache; }
                         const auto rejected = project_.RemovePluginData(plugin);
                         if (!rejected.isEmpty()) return AssetRejected("PLUGIN_DATA_REMOVE_REJECTED", rejected);
                         SyncIdentity();
                         emit owner_.Changed();
                         return QJsonObject{{"ok", true}, {"plugin", plugin}, {"removed", QJsonArray::fromStringList(members)},
-                            {"saved", false}, {"script_rebuild_on_save", true},
+                            // 没有缓存时编辑器认不出它以前写进脚本的代码，重新生成的脚本多半和原来相同，原脚本照旧保留。
+                            {"saved", false}, {"script_rebuild_on_save", true}, {"has_script_cache", cached},
                             {"project_identity", projectIdentity_}, {"revision", QString::number(project_.editRevision_.Revision())}};
                     });
                 });

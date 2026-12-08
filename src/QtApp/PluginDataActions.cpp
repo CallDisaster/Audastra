@@ -12,6 +12,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QMessageBox>
+#include <QSet>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStandardItemModel>
@@ -133,10 +134,12 @@ void MainWindow::ShowPluginData(const QString& pluginId) {
 void MainWindow::RemovePluginDataInteractive(const QString& requested) {
     QStringList candidates;
     QHash<QString, qsizetype> counts;
+    QSet<QString> cached;
     for (const auto& data : project_->PluginDataInMap()) {
         if (data.present) continue;
         candidates << data.pluginId;
         counts.insert(data.pluginId, data.members.size());
+        if (data.hasCache) cached.insert(data.pluginId);
     }
     if (candidates.isEmpty()) {
         ShowStatusMessage(tr("这张图里没有不在的插件留下的数据。"));
@@ -156,9 +159,13 @@ void MainWindow::RemovePluginDataInteractive(const QString& requested) {
         ShowStatusMessage(tr("这张图里没有不在的%1的数据。").arg(War3Map::QtApp::PluginMentionText(plugin)));
         return;
     }
-    const auto answer = QMessageBox::question(this, tr("移除插件数据"),
-        tr("删除%1留在这张图里的 %2 个文件（含它的脚本段缓存）。可以撤销；保存时脚本按没有这个插件重新生成。")
-            .arg(War3Map::QtApp::PluginMentionText(plugin)).arg(counts.value(plugin)));
+    // 没有脚本段缓存时编辑器认不出它以前写进脚本的代码：如实说这次不会改脚本。
+    const auto mention = War3Map::QtApp::PluginMentionText(plugin);
+    const auto answer = QMessageBox::question(this, tr("移除插件数据"), cached.contains(plugin)
+        ? tr("删除%1留在这张图里的 %2 个文件（含它的脚本段缓存）。可以撤销；保存时脚本按没有这个插件重新生成。")
+            .arg(mention).arg(counts.value(plugin))
+        : tr("删除%1留在这张图里的 %2 个文件。可以撤销。它没有脚本段缓存，这次移除不会改脚本；"
+             "如果它以前往脚本里写过代码，编辑器认不出，会留在脚本里。").arg(mention).arg(counts.value(plugin)));
     if (answer != QMessageBox::Yes) return;
     if (const auto problem = project_->RemovePluginData(plugin); !problem.isEmpty()) {
         QMessageBox::warning(this, tr("移除插件数据"), problem);
