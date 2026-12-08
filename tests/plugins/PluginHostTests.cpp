@@ -25,6 +25,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <atomic>
 #include <cstdlib>
 #include <exception>
@@ -920,8 +921,22 @@ int CheckAssembledPackage(const std::filesystem::path& directory, std::string_vi
             && scanned.packages[0].skills.size() == 1, "assembled warvk package registers with its skill");
     for (const auto& backend : scanned.packages[0].renderBackends)
         Require(backend.dll.path.parent_path() == directory / "plugins" / "warvk" / "bin", "backend lives in the package bin folder");
-    Require(!std::filesystem::exists(directory / "war3-render-vulkan.dll"), "no Vulkan backend left next to the program");
-    std::cout << "assembled warvk package ok (" << scanned.packages[0].renderBackends.size() << " render backend)\n";
+    // 便携包根（有 manifest.json）下程序在 bin 里；开发构建程序就在这个目录。
+    Require(!std::filesystem::exists(directory / "war3-render-vulkan.dll") && !std::filesystem::exists(directory / "bin" / "war3-render-vulkan.dll"),
+        "no Vulkan backend left next to the program");
+    // 启动登记的耗时（编辑器、MCP、CLI 调的是同一个函数）：连扫 11 次，报最短、中位、最长。
+    std::vector<double> milliseconds;
+    for (int i = 0; i < 11; ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto again = ScanInstalledPluginPackages(directory, *parsed);
+        milliseconds.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        Require(again.packages.size() == 1 && again.problems.empty(), "repeated scan stays registered");
+    }
+    std::sort(milliseconds.begin(), milliseconds.end());
+    std::cout << "assembled warvk package ok (" << scanned.packages[0].renderBackends.size() << " render backend, "
+              << scanned.packages[0].renderBackends.size() + scanned.packages[0].skills.size() << " declared files; install manifest "
+              << (std::filesystem::exists(directory / "manifest.json") ? "present" : "absent") << ")\n"
+              << "scan ms min " << milliseconds.front() << " median " << milliseconds[5] << " max " << milliseconds.back() << '\n';
     return 0;
 }
 

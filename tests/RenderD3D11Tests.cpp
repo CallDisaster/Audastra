@@ -2335,8 +2335,10 @@ int wmain(int argc, wchar_t** argv) {
         wchar_t executable[32768]{};
         const auto length = GetModuleFileNameW(nullptr, executable, 32768);
         Require(length != 0 && length < 32768, "executable path unavailable");
-        const auto dll = std::filesystem::path(executable).parent_path()
-            / (testedVulkan ? L"war3-render-vulkan.dll" : L"war3-render-d3d11.dll");
+        // Vulkan 后端放在测试程序旁的 render-test-vulkan 子目录：测试程序可能和编辑器同一输出目录，
+        // 编辑器旁不能有 Vulkan 后端（它在 plugins/warvk/bin 里）。
+        const auto directory = std::filesystem::path(executable).parent_path();
+        const auto dll = testedVulkan ? directory / L"render-test-vulkan" / L"war3-render-vulkan.dll" : directory / L"war3-render-d3d11.dll";
         module = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         Require(module != nullptr, "renderer DLL load failed");
         testedPlugin = module;

@@ -96,5 +96,4 @@ if(TARGET Qt6::Core)
         war3-map-mcp
         PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
     target_compile_options(war3-map-mcp PRIVATE /W4 /permissive- /utf-8)
-    audastra_add_warvk_plugin_package(war3-map-mcp)
 endif()

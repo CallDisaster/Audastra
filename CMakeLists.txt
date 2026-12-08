@@ -166,6 +166,9 @@ endif()
 # 安全 MCP 工作区核心不依赖 Qt；协议适配器只在 Qt 可用时构建。
 add_subdirectory(src/McpServer)
 
+# WarVK 插件包（含 Vulkan 渲染后端）组装到编辑器、MCP、CLI 各自旁边的 plugins/warvk/。
+audastra_add_warvk_plugin_package(war3-map-editor war3-map-mcp war3-map-cli)
+
 # 发布目录：cmake --build <build> --config Release --target war3map-dist
 if(WAR3MAPEDITOR_BUILD_QT)
     war3map_add_dist_target()

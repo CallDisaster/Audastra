@@ -530,8 +530,11 @@ add_test(NAME render-d3d11-hardware COMMAND war3-map-render-d3d11-tests --hardwa
 set_tests_properties(render-d3d11-hardware PROPERTIES TIMEOUT 120)
 if(TARGET war3-render-vulkan)
     add_dependencies(war3-map-render-d3d11-tests war3-render-vulkan)
+    # 放进子目录：测试程序可能和编辑器同一输出目录，编辑器旁不能有 Vulkan 后端（它在 plugins/warvk/bin 里）。
     add_custom_command(TARGET war3-map-render-d3d11-tests POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:war3-render-vulkan>" "$<TARGET_FILE_DIR:war3-map-render-d3d11-tests>"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:war3-map-render-d3d11-tests>/render-test-vulkan"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:war3-render-vulkan>"
+            "$<TARGET_FILE_DIR:war3-map-render-d3d11-tests>/render-test-vulkan"
         VERBATIM)
     add_test(NAME render-vulkan-hardware COMMAND war3-map-render-d3d11-tests --vulkan)
     set_tests_properties(render-vulkan-hardware PROPERTIES TIMEOUT 120)
