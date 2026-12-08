@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -28,8 +30,18 @@ struct PluginFolderFingerprint {
     std::uint64_t bytes = 0;
 };
 
-// 目录里有符号链接或重解析点、文件读不了、超过上限时失败并写明原因（PLUGIN_FOLDER_*）。
+// 目录里有符号链接或目录联接、文件读不了、超过上限时失败并写明原因（PLUGIN_FOLDER_*）。
 [[nodiscard]] Result<PluginFolderFingerprint> FingerprintPluginFolder(const std::filesystem::path& root,
+    const PluginFolderLimits& limits = {});
+
+// 读一遍插件目录，留下算指纹用的那份字节。确认和加载之间文件可能被换掉：加载时先拿快照的指纹和授权比，
+// 对上了就只从 files 加载，不再从磁盘另读（渲染会话审定，P3p 第 2 条）。规则和失败原因同 FingerprintPluginFolder，
+// 同一目录两者的指纹相同。
+struct PluginFolderSnapshot {
+    PluginFolderFingerprint fingerprint;
+    std::map<std::string, std::vector<std::byte>, std::less<>> files;  // 相对路径（“/”分隔，同指纹）→ 字节
+};
+[[nodiscard]] Result<PluginFolderSnapshot> ReadPluginFolderSnapshot(const std::filesystem::path& root,
     const PluginFolderLimits& limits = {});
 
 // 用户确认时记下的授权：指纹、权限和目录。三样都对得上才算已确认。
@@ -53,5 +65,12 @@ struct PluginGrant {
 // 只能由用户在插件页改的设置键：plugins/grants/*、plugins/enabled、plugins/project/*（渲染会话审定 E）。
 // MCP、CLI、命令行参数都不得写这些键；以后增加写编辑器设置的工具时，必须先用它拒绝。
 [[nodiscard]] bool IsProtectedPluginSettingsKey(std::string_view key);
+
+// 插件自己的编辑器级设置只放在 plugins/settings/<id>/ 下（渲染会话审定 E，P3p 第 3 条）。插件读写设置
+// （audastra.settings.get/set、plugin_settings_*）都必须经这里拿完整键，不得自己拼。插件给的键按“/”分段
+// （反斜杠按“/”算），每段不能为空、不能是“.”或“..”，不能有控制字符，最长 200 字节；键本身落在受保护的键上
+// （例如插件想写 plugins/grants/x）直接拒绝；拼好的完整键再过一次 IsProtectedPluginSettingsKey。
+// 不合法时失败（PLUGIN_SETTINGS_KEY_INVALID / PLUGIN_SETTINGS_KEY_PROTECTED）。
+[[nodiscard]] Result<std::string> PluginSettingsKey(std::string_view pluginId, std::string_view key);
 
 } // namespace War3Map::Plugins

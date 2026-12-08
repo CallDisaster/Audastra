@@ -227,8 +227,4 @@ std::vector<PluginRecord> ScanPluginCatalog(const PluginCatalogOptions& options)
     return records;
 }
 
-std::string PluginSettingsKey(std::string_view pluginId, std::string_view key) {
-    return "plugins/" + std::string(pluginId) + "/" + std::string(key);
-}
-
 } // namespace War3Map::Plugins

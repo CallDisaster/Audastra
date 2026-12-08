@@ -65,10 +65,9 @@ struct PluginCatalogOptions {
 // 地图权限（map.*），不许渲染后端；外部程序（runtimes.process）本版本都不支持。不允许时返回原因。
 [[nodiscard]] std::vector<Diagnostic> CheckPluginLocation(const PluginManifest& manifest, PluginLocation location);
 
-// 插件的编辑器级设置都放在 plugins/<id>/ 下；外部插件的启用列表在 plugins/enabled，
-// 作者关掉入口的内置插件在 plugins/disabled（重启后生效，见 PluginEntries.h）。
+// 外部插件的启用列表在 plugins/enabled，作者关掉入口的内置插件在 plugins/disabled（重启后生效，见 PluginEntries.h）。
+// 插件自己的编辑器级设置在 plugins/settings/<id>/ 下，键只能经 PluginSettingsKey（PluginConsent.h）拼。
 inline constexpr std::string_view kEnabledPluginsSettingsKey = "plugins/enabled";
 inline constexpr std::string_view kDisabledPluginsSettingsKey = "plugins/disabled";
-[[nodiscard]] std::string PluginSettingsKey(std::string_view pluginId, std::string_view key);
 
 } // namespace War3Map::Plugins

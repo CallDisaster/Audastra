@@ -354,7 +354,6 @@ void TestCatalog() {
     Require(ScanPluginCatalog(options)[1 + k].state == PluginState::SafeMode, "safe mode lists but skips external plugins");
     options.maxPlugins = 1;
     Require(ScanPluginCatalog(options).size() == 2 + k, "scan stops at the plugin limit");
-    Require(PluginSettingsKey("demo", "x") == "plugins/demo/x", "settings namespace");
 }
 
 // 接口 1.0 的贡献点：字段严格，路径不越出插件目录或插件成员目录，脚本段至少依赖一个自有成员。
@@ -517,11 +516,63 @@ void TestFolderJunction() {
     Require(_wsystem(command.c_str()) == 0 && std::filesystem::exists(link / "payload.lua"), "create a directory junction with mklink /J");
     const auto fingerprint = FingerprintPluginFolder(plugins.Path() / "linked");
     const bool refused = !fingerprint.Succeeded() && HasCode(fingerprint.diagnostics, "PLUGIN_FOLDER_LINK");
+    const auto snapshot = ReadPluginFolderSnapshot(plugins.Path() / "linked");
+    const bool snapshotRefused = !snapshot.Succeeded() && HasCode(snapshot.diagnostics, "PLUGIN_FOLDER_LINK");
     // 先单独拆掉联接，免得清理临时目录时顺着联接删到外面。
     Require(RemoveDirectoryW(link.c_str()) != 0, "remove the junction");
     Require(refused, "a directory junction inside a plugin folder is refused");
+    Require(snapshotRefused, "the load snapshot refuses the junction too");
     Require(std::filesystem::exists(outside.Path() / "payload.lua"), "removing the junction keeps its target");
     Require(FingerprintPluginFolder(plugins.Path() / "linked").Succeeded(), "without the junction the folder fingerprints again");
+}
+
+// 加载用确认时核对过的那份字节（P3p 第 2 条）：快照的指纹和 FingerprintPluginFolder 相同；
+// 读完快照后磁盘上的文件被换掉，快照里的字节和指纹都不变，重新读到的指纹和授权对不上。
+void TestFolderSnapshot() {
+    TempDirectory user;
+    WritePlugin(user.Path(), "snap", Manifest("snap", ""));
+    std::filesystem::create_directories(user.Path() / "snap" / "lua");
+    Require(IO::WriteFileBytes(user.Path() / "snap" / "lua" / "main.lua", Bytes("return {}")).Succeeded(), "write plugin file");
+    const auto root = user.Path() / "snap";
+    const auto fingerprint = FingerprintPluginFolder(root);
+    const auto snapshot = ReadPluginFolderSnapshot(root);
+    Require(fingerprint.Succeeded() && snapshot.Succeeded() && snapshot.value->fingerprint.sha256 == fingerprint.value->sha256
+            && snapshot.value->fingerprint.files == 2 && snapshot.value->fingerprint.bytes == fingerprint.value->bytes,
+        "the snapshot fingerprint is the folder fingerprint");
+    const auto mainLua = snapshot.value->files.find("lua/main.lua");
+    Require(snapshot.value->files.size() == 2 && mainLua != snapshot.value->files.end() && mainLua->second == Bytes("return {}")
+            && snapshot.value->files.contains("plugin.json"),
+        "the snapshot keeps every file under its relative path");
+    Require(IO::WriteFileBytes(root / "lua" / "main.lua", Bytes("return { swapped = true }")).Succeeded(), "swap the file");
+    Require(mainLua->second == Bytes("return {}"), "a file swapped after the snapshot does not reach the loaded bytes");
+    const auto reread = ReadPluginFolderSnapshot(root);
+    Require(reread.Succeeded() && reread.value->fingerprint.sha256 != snapshot.value->fingerprint.sha256
+            && reread.value->fingerprint.sha256 == FingerprintPluginFolder(root).value->sha256,
+        "a swapped file changes the fingerprint, so it needs consent again");
+    PluginFolderLimits small;
+    small.maxFiles = 1;
+    Require(HasCode(ReadPluginFolderSnapshot(root, small).diagnostics, "PLUGIN_FOLDER_TOO_LARGE"), "the snapshot keeps the limits");
+}
+
+// 插件的设置只落在 plugins/settings/<id>/ 下（P3p 第 3 条）：写授权、启用列表或跳出自己目录的键一律拒绝。
+void TestPluginSettingsKeys() {
+    const auto key = PluginSettingsKey("demo", "ui/width");
+    Require(key.Succeeded() && *key.value == "plugins/settings/demo/ui/width", "plugin settings live under plugins/settings/<id>/");
+    const auto backslash = PluginSettingsKey("demo", "ui\\width");
+    Require(backslash.Succeeded() && *backslash.value == "plugins/settings/demo/ui/width", "backslashes count as slashes");
+    for (const auto* bad : {"plugins/grants/x", "PLUGINS\\grants\\x", "/plugins/grants/x", "plugins/enabled", "plugins/project/abc/enabled"}) {
+        const auto refused = PluginSettingsKey("demo", bad);
+        Require(!refused.Succeeded() && HasCode(refused.diagnostics, "PLUGIN_SETTINGS_KEY_PROTECTED"),
+            std::string("a plugin cannot write the protected key ") + bad);
+    }
+    for (const auto* bad : {"", "../grants/x", "a/../../grants/x", "a//b", "a/", ".", "a/./b", "x\x01y"}) {
+        const auto refused = PluginSettingsKey("demo", bad);
+        Require(!refused.Succeeded() && HasCode(refused.diagnostics, "PLUGIN_SETTINGS_KEY_INVALID"),
+            std::string("a malformed plugin settings key is refused: ") + bad);
+    }
+    Require(!PluginSettingsKey("demo", std::string(201, 'a')).Succeeded(), "settings keys are bounded");
+    Require(!PluginSettingsKey("Bad", "x").Succeeded() && !PluginSettingsKey("..", "x").Succeeded(), "the plugin id is validated");
+    Require(!IsProtectedPluginSettingsKey(*key.value), "a plugin's own settings key is not protected");
 }
 } // namespace
 
@@ -993,6 +1044,8 @@ int main() {
         TestLocationRules();
         TestConsentCatalog();
         TestFolderJunction();
+        TestFolderSnapshot();
+        TestPluginSettingsKeys();
         TestScriptSectionCacheSave();
         TestPluginReliability();
         TestPluginDescription();
