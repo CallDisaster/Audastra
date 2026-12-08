@@ -145,7 +145,9 @@ add_library(War3MapRenderSupport STATIC
     Scene/EditorOverlay.cpp)
 add_library(War3MapEditor::RenderSupport ALIAS War3MapRenderSupport)
 target_link_libraries(War3MapRenderSupport PUBLIC War3MapEditor::Core War3MapEditor::ObjectData War3RenderCore::CPU)
-target_link_libraries(War3MapRenderSupport PUBLIC War3MapEditor::RenderAdapters War3MapEditor::WarVKLighting)
+# WarVK 光照核心只是本库 Scene/WarVKLightingPreview.cpp 的实现细节，不随本库传给 CLI、MCP 和预览工具；
+# 要用 WarVKLightingPreview.h（它带着 wlc 类型）的目标自己显式链接。
+target_link_libraries(War3MapRenderSupport PUBLIC War3MapEditor::RenderAdapters PRIVATE War3MapEditor::WarVKLighting)
 target_compile_definitions(War3MapRenderSupport PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(War3MapRenderSupport PRIVATE /W4 /permissive- /utf-8)
 

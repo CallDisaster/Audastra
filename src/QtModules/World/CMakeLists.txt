@@ -35,5 +35,7 @@ target_include_directories(War3MapQtModuleWorld PUBLIC "${CMAKE_CURRENT_SOURCE_D
 # 点光面板复用地图设置 WarVK 页的点光表（同一张表，不另写一套）。
 target_link_libraries(War3MapQtModuleWorld PUBLIC War3MapEditor::QtProject War3MapEditor::QtShell War3MapEditor::QtModuleObjects
     War3MapEditor::QtModuleMapSettings War3MapEditor::RenderSupport Qt6::Widgets)
+# WorldModule.h 包含 WarVKLightingPreview.h（带 wlc 类型），所以对包含本模块头文件的目标公开。
+target_link_libraries(War3MapQtModuleWorld PUBLIC War3MapEditor::WarVKLighting)
 target_compile_definitions(War3MapQtModuleWorld PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_options(War3MapQtModuleWorld PRIVATE /W4 /permissive- /utf-8)
