@@ -220,8 +220,10 @@ void WorldModule::FilterOutliner(const QString& text) {
 
 void WorldModule::SyncOutlinerSelection() {
     RefreshInstanceDiagnostics();
-    if (!outliner_ || !outlinerModel_ || !outliner_->selectionModel() || !worldSelection_.Version()
-        || outlinerDirty_ || !outliner_->isVisible()) return;
+    if (!outliner_ || !outlinerModel_ || !outliner_->selectionModel() || !worldSelection_.Version() || outlinerDirty_) return;
+    // 不可见时（如点选后切回触发器页）先记下，目录再次显示时补同步，不留下与实际选择不符的高亮。
+    if (!outliner_->isVisible()) { outlinerSelectionStale_ = true; return; }
+    outlinerSelectionStale_ = false;
     const auto snapshot = worldSelection_.Snapshot(SelectionContext(), *worldSelection_.Version());
     if (!snapshot.Succeeded()) return;
     if (!outlinerModel_->ApplySnapshot(*snapshot.value)) return;

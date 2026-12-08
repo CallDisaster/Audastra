@@ -54,7 +54,6 @@
 #include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTimeEdit>
-#include <QTimer>
 #include <QTreeView>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
@@ -469,14 +468,13 @@ QWidget* WorldModule::BuildSelectPage() {
         if (!worldSelection_.Version() || outlinerModel_->Version() != worldSelection_.Version()) return;
         if (MapPicking()) {
             // 点选：按下与松开各提交一次，只在单击完成时把这一行交给请求方一次；
-            // 其余输入（按下、拖选、方向键）不交出。目录选择都回到实际选择。
-            if (click) {
-                const QModelIndex index = current;
-                const auto* row = index.isValid() && current.model() == outlinerModel_
-                    ? outlinerModel_->RowAt(index.siblingAtColumn(0)) : nullptr;
-                (void)OfferMapPick(row && row->id ? std::optional(*row->id) : std::nullopt);
-            }
-            QTimer::singleShot(0, this, [this] { if (outliner_) SyncOutlinerSelection(); });
+            // 其余输入（按下、拖选、方向键）不交出。交出前先把目录选择同步回实际选择：
+            // 接受后世界页随即隐藏，之后的同步会因不可见而推迟到再次显示。
+            const auto* row = click && current.isValid() && current.model() == outlinerModel_
+                ? outlinerModel_->RowAt(QModelIndex(current).siblingAtColumn(0)) : nullptr;
+            const auto picked = row && row->id ? std::optional(*row->id) : std::nullopt;
+            SyncOutlinerSelection();
+            if (click) (void)OfferMapPick(picked);
             return;
         }
         // 不按修饰键时以目录选择替换；按 Ctrl/Shift 时只把这次实际增减的行转成切换，
@@ -681,7 +679,10 @@ void WorldModule::ConnectEditing() {
     connect(viewport_, &WorldViewport::BugPlaceholderClicked, this,
         [this](const MapData::PlacementId& owner, int modifiers) {
             const std::array<Services::WorldObjectId, 1> ids{owner};
-            if (OfferMapPick(ids.front())) return;
+            if (MapPicking()) {
+                (void)OfferMapPick(MapPickTargetable(ids.front()) ? std::optional(ids.front()) : std::nullopt);
+                return;
+            }
             (void)SelectObjects(ids, ViewportSelectionMode(Qt::KeyboardModifiers(modifiers)));
         });
     connect(viewport_, &WorldViewport::InstancesBoxSelected, this, &WorldModule::SelectBox);
@@ -735,12 +736,7 @@ void WorldModule::ConnectEditing() {
         entry.name = entry.id;
         ChoosePlacement(entry); PlaceAt(x, y, snap);
     });
-    viewport_->SetInstanceSelectable([this](std::uint32_t request) {
-        if (request >= placementIds_.size()) return false;
-        const auto flags = worldSelection_.Flags(Services::WorldObjectId{placementIds_[request]});
-        return flags.visible && !flags.locked && (!showPathingHelpers_ || showPathingHelpers_->isChecked()
-            || request >= pathingHelperRequests_.size() || !pathingHelperRequests_[request]);
-    });
+    RefreshInstancePickPolicy();
     viewport_->SetInstanceVisible([this](std::uint32_t request) {
         const bool helperHidden = showPathingHelpers_ && !showPathingHelpers_->isChecked()
             && request < pathingHelperRequests_.size() && pathingHelperRequests_[request];

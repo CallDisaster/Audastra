@@ -680,7 +680,7 @@ void TriggerParameterDialog::AddArgumentRow(
     connect(row->mapPick, &QPushButton::clicked, panel, [this, row]() {
         const auto found = std::find(rows_.begin(), rows_.end(), row);
         if (found == rows_.end()) return;
-        SelectSource(row, Variable);
+        // 点选结束前不动这一行：取消、离开或失败时来源与值保持原样，只有选中后才切到变量来源。
         mapPickRow_ = static_cast<std::size_t>(found - rows_.begin());
         done(kMapPickResult);
     });

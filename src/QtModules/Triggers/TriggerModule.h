@@ -64,7 +64,8 @@ struct TriggerDirectoryMove;
 namespace TriggerBlueprintDetail { struct PinTarget; }
 namespace War3Map::QtProject { class EditorProject; class WorldPickBroker; struct RemovalCodeNotice; namespace detail { struct TriggerScalarUiNotice; } }
 namespace War3Map { class MapDocument; }
-namespace War3Map::Trigger { struct TriggerRecord; class TriggerTypeSystem; class UiCatalog; class MapObjectReferenceSnapshot; }
+namespace War3Map::Trigger { struct TriggerRecord; class TriggerTypeSystem; class UiCatalog; class MapObjectReferenceSnapshot;
+    struct ArgumentNode; struct VariableReference; }
 namespace War3Map::Services { class CodeCheckProjectCache; struct CodeCheckLuaSources; }
 namespace War3Map::UiKit { class CodeView; class CodeProblemsView; }
 
@@ -304,15 +305,28 @@ private:
     // 返回拒绝原因，identity 为空时只捕获；current 收到本次捕获（失败为空）供后续解析。
     [[nodiscard]] QString CheckMapObjectSnapshot(const std::string& identity,
         std::shared_ptr<const Trigger::MapObjectReferenceSnapshot>& current);
+    // 变量来源引用的共同核对（取值面板与参数窗口共用）：重新捕获来源；带快照身份的选择只能是当前快照里的
+    // 预放对象，且只作只读标量（不新建变量或函数、不带数组下标）；不带身份的引用不能是预放对象。
+    // 失败时已登记诊断并在状态栏说明，返回 false；成功时 mapObjects / reference 收到本次捕获与解析结果。
+    [[nodiscard]] bool CheckReferenceChoice(const Trigger::ArgumentNode& argument, std::int32_t valueKind,
+        const std::string& value, const std::string& snapshotIdentity, bool composite,
+        std::shared_ptr<const Trigger::MapObjectReferenceSnapshot>& mapObjects, Trigger::VariableReference& reference);
+    void RejectReferenceChoice(const QString& code, const QString& message);
 
     // 在地图中选择（TriggerMapPick.cpp）：切到世界页点选预放对象，值、撤销与快照核对同列表选择。
     struct MapPickResult;
+    struct MapPickBinding;
     [[nodiscard]] bool MapPickAvailable(const std::string& expectedType, bool writableTarget) const;
-    // 捕获当前来源并登记点选请求；不能开始时返回 false（来源不可用时已在状态栏说明）。
-    bool StartMapPick(const std::string& expectedType, std::function<void(const MapPickResult&)> finished);
-    // 取值面板：选中后按 ApplyValueChoice 写入，回到触发器页。
+    // 点选开始时的触发器文档身份（两条路径共用）；点选期间触发器有任何修改即过期。
+    [[nodiscard]] std::shared_ptr<MapPickBinding> BindMapPick(StableId ecaId);
+    [[nodiscard]] bool MapPickCurrent(const MapPickBinding& binding) const;
+    // 捕获当前来源并登记点选请求，返回本次的触发器身份；不能开始时返回空（来源不可用时已在状态栏说明）。
+    std::shared_ptr<const MapPickBinding> StartMapPick(StableId ecaId, const std::string& expectedType,
+        std::function<void(const MapPickResult&)> finished);
+    // 取值面板：选中后按 ApplyValueChoice 写入，回到触发器页；点选期间触发器被改过则不写。
     void StartValueMapPick(StableId ecaId, std::size_t position, const std::string& expectedType);
-    // 参数窗口：等待一次点选并填回窗口；返回 false 表示窗口作废（被顶替，或点选期间触发器已修改）。
+    // 参数窗口：等待一次点选并填回窗口；返回 false 表示窗口不再打开（退出点选、被顶替，或点选期间触发器已修改），
+    // 已在状态栏说明。
     bool WaitForDialogMapPick(StableId ecaId, TriggerParameterDialog& dialog);
     // 结束本模块发起、尚未完成的点选（按被顶替处理，不切页面）。
     void CancelMapPick();

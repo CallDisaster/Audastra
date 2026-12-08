@@ -661,8 +661,9 @@ void WorldViewport::FinishClick(QPointF point, Qt::KeyboardModifiers modifiers) 
     if (!hits.value->empty()) {
         std::size_t next = 0;
         const auto again = point - lastClickPoint_;
-        if (selectedInstance_ && std::abs(again.x()) + std::abs(again.y()) < 3) {
-            const auto current = std::find_if(hits.value->begin(), hits.value->end(), [&](const auto& hit) { return hit.instance == *selectedInstance_; });
+        const auto anchor = selectedInstance_ ? selectedInstance_ : clickCycleAnchor_;
+        if (anchor && std::abs(again.x()) + std::abs(again.y()) < 3) {
+            const auto current = std::find_if(hits.value->begin(), hits.value->end(), [&](const auto& hit) { return hit.instance == *anchor; });
             if (current != hits.value->end()) next = static_cast<std::size_t>(current - hits.value->begin() + 1) % hits.value->size();
         }
         chosen = static_cast<int>((*hits.value)[next].instance);

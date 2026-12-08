@@ -92,6 +92,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <memory>
 
 using namespace War3Map;
@@ -838,6 +839,7 @@ private slots:
     void SharedBaseBlightRequiresCapabilitiesAndKeepsAtomicFrame();
     void SharedGridRequiresCompleteCapabilitiesAndKeepsAtomicFrame();
     void PlacementClickDragAndKeys();
+    void PickCycleAnchorRotatesOverlaps();
     void TerrainBrushPreservesCameraAndModels();
     void TerrainBrushUsesSharedTransactionAndUndo();
     void TerrainRemoveWaterUsesOrdinaryStrokeAndUndo();
@@ -3619,6 +3621,61 @@ void WorldModuleTests::PlacementClickDragAndKeys() {
     QVERIFY(clicked.isEmpty()); QCOMPARE(groundClicked.count(), 1);
 }
 
+// 没有选中实例时（“在地图中选择”不改选择），同一处再次单击按宿主给的起点在重叠实例间轮换；
+// 没有起点时总是最前面那个，起点不在本次命中里时也从最前面开始。
+void WorldModuleTests::PickCycleAnchorRotatesOverlaps() {
+    using namespace Render;
+    BackendState state; activeBackend = &state;
+    auto api = modelBackend;
+    api.submitSkinnedModelScene = SkinScene; api.updateSkinMatrices = SkinUpdate;
+    api.getSkinStatus = SkinStatus; api.captureSkinnedFrameRgba = SkinCapture;
+    EditorPresentationFixture<BackendState>::Enable(api, state.editor);
+    WorldViewport viewport(nullptr, &api); state.viewport = &viewport;
+    viewport.resize(320, 240);
+    QVERIFY(BindTerrain(viewport, TestTerrain()));
+    std::vector<AnimationInstanceSpec> specs(2);
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        specs[i].identity = {i + 1, 8}; specs[i].hostKey = std::to_string(i);
+        specs[i].model.modelPath = "synthetic.mdx";
+        specs[i].model.scale = {3.2f, 3.2f, 3.2f}; specs[i].model.position = {-16, -16, 0};
+    }
+    AnimationLimits limits; limits.retainUnsupportedStatic = true;
+    const auto service = ModelAnimationService::Create({8, 12, "Qt-pick-cycle-synthetic"}, specs,
+        [](auto path, auto) -> Result<AnimationResource> {
+            if (path != "synthetic.mdx") return Result<AnimationResource>::Failure("Test", "RESOURCE_NOT_FOUND", "原创夹具无此资源。");
+            return Result<AnimationResource>::Success({
+                AnimationTest::WithoutSyntheticConstantKmtf(MdxTest::BuildTestMdx()), "synthetic", std::string(64, 'a')});
+        }, limits);
+    QVERIFY(service.Succeeded());
+    auto prepared = (*service.value)->Prepare(nullptr); QVERIFY(prepared.Succeeded());
+    auto current = *prepared.value;
+    auto scene = AnimationPickingScene(*(*service.value)->Scene(), *current);
+    QVERIFY(viewport.SetAnimationScene((*service.value)->Scene(), current, scene));
+    viewport.show(); QTRY_VERIFY(state.frames > 0);
+    QSignalSpy clicked(&viewport, &WorldViewport::InstanceClicked);
+    const QPointF center(160, 120);
+    Mouse(viewport, QEvent::MouseMove, center, Qt::NoButton, Qt::NoButton);
+    QTRY_VERIFY(viewport.HoverCoordinate().has_value()); // 等到当前视图的完成帧
+    const auto click = [&] {
+        clicked.clear();
+        Mouse(viewport, QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
+        Mouse(viewport, QEvent::MouseButtonRelease, center, Qt::LeftButton, Qt::NoButton);
+        return clicked.count() == 1 ? clicked.first().at(0).toInt() : -1;
+    };
+    const int front = click();
+    QVERIFY(front >= 0);
+    QCOMPARE(click(), front); // 没有起点：总是最前面那个
+    viewport.SetClickCycleAnchor(static_cast<std::uint32_t>(front));
+    const int behind = click();
+    QVERIFY(behind >= 0 && behind != front);
+    viewport.SetClickCycleAnchor(static_cast<std::uint32_t>(behind));
+    QCOMPARE(click(), front);
+    viewport.SetClickCycleAnchor(99u); // 不在命中里：从最前面开始
+    QCOMPARE(click(), front);
+    viewport.SetClickCycleAnchor(std::nullopt);
+    QCOMPARE(click(), front);
+}
+
 void WorldModuleTests::TerrainBrushPreservesCameraAndModels() {
     BackendState state; activeBackend = &state;
     WorldViewport viewport(nullptr, &modelBackend); state.viewport = &viewport;
@@ -4814,22 +4871,59 @@ void WorldModuleTests::MapPickOffersObjectsWithoutSelecting() {
     std::vector<Services::WorldObjectId> offered;
     std::optional<Broker::End> ended;
     bool accept = false;
-    const auto begin = [&] {
+    bool hideOnFinish = false;
+    const auto beginWith = [&](std::vector<Services::WorldCategory> categories,
+        std::function<bool(const Services::WorldObjectId&)> eligible) {
         ended.reset();
         Broker::Request request;
         request.subject = QStringLiteral("区域");
-        request.categories = {Services::WorldCategory::Region};
+        request.categories = std::move(categories);
+        request.eligible = std::move(eligible);
         request.offer = [&](const Services::WorldObjectId& id) {
             offered.push_back(id);
             return accept ? Broker::OfferResult{Broker::Verdict::Accept, {}}
                           : Broker::OfferResult{Broker::Verdict::Reject, QStringLiteral("不是这个区域")};
         };
-        request.finished = [&](Broker::End end, const QString&) { ended = end; };
+        // 与触发器页相同：接受后立即切走（世界页隐藏）。
+        request.finished = [&](Broker::End end, const QString&) {
+            ended = end;
+            if (hideOnFinish) page->hide();
+        };
         (void)broker.Begin(std::move(request));
     };
+    const auto begin = [&] { beginWith({Services::WorldCategory::Region}, {}); };
+    outliner->expandAll(); outliner->doItemsLayout();
+    const auto rowCenter = [&] {
+        outliner->doItemsLayout();
+        const auto row = FindWorldObject(*model, regionId);
+        return row.isValid() ? outliner->visualRect(row).center() : QPoint(-1, -1);
+    };
+    QVERIFY(rowCenter().x() >= 0);
+    const auto selectedRows = [&] { return outliner->selectionModel()->selectedRows().size(); };
+
+    // 目录里单击被接受后世界页随即隐藏（切回触发器页）：再显示时目录高亮与实际选择（空）一致。
+    QCOMPARE(selectedRows(), 0);
+    accept = true;
+    hideOnFinish = true;
+    begin();
+    QTest::mouseClick(outliner->viewport(), Qt::LeftButton, {}, rowCenter());
+    QVERIFY(ended == Broker::End::Picked);
+    QVERIFY(!page->isVisible());
+    QCOMPARE(offered.size(), std::size_t{1});
+    page->show();
+    QCoreApplication::processEvents();
+    QCOMPARE(selectedRows(), 0);
+    accept = false;
+    hideOnFinish = false;
+    offered.clear();
+
+    // 进入点选前选中了区域：点选期间选择清空，退出后恢复。
+    QTest::mouseClick(outliner->viewport(), Qt::LeftButton, {}, rowCenter());
+    QTRY_COMPARE(selectedRows(), 1);
     begin();
     QVERIFY(module.MapPicking());
     QVERIFY(regions->isChecked());
+    QCOMPARE(selectedRows(), 0);
     // 区域内部单击交给请求方；被拒绝时显示原因并继续等待，选择不变。
     emit viewport->GroundClicked(0, 0, 0);
     QCOMPARE(offered.size(), std::size_t{1});
@@ -4841,46 +4935,96 @@ void WorldModuleTests::MapPickOffersObjectsWithoutSelecting() {
     emit viewport->GroundClicked(2000, 2000, 0);
     QCOMPARE(offered.size(), std::size_t{1});
     // 目录里单击区域行同样交给请求方，目录选择回到实际选择（空）。
-    outliner->expandAll(); outliner->doItemsLayout();
-    const auto row = FindWorldObject(*model, regionId);
-    QVERIFY(row.isValid() && outliner->visualRect(row).isValid());
-    // 按下不交出；按下与松开之间事件循环会先把目录选择回到实际选择，松开时只交出一次。
-    const QPoint rowCenter = outliner->visualRect(row).center();
-    QTest::mousePress(outliner->viewport(), Qt::LeftButton, {}, rowCenter);
+    // 按下不交出；按下与松开之间事件循环先把目录选择回到实际选择，松开时只交出一次。
+    QTest::mousePress(outliner->viewport(), Qt::LeftButton, {}, rowCenter());
     QCOMPARE(offered.size(), std::size_t{1});
     QCoreApplication::processEvents();
-    QTest::mouseRelease(outliner->viewport(), Qt::LeftButton, {}, rowCenter);
+    QTest::mouseRelease(outliner->viewport(), Qt::LeftButton, {}, rowCenter());
     QCOMPARE(offered.size(), std::size_t{2});
     QVERIFY(offered.back() == regionId);
-    QTRY_VERIFY(outliner->selectionModel()->selectedRows().isEmpty());
-    // 接受：结束点选，关回临时打开的区域显示。
+    QCOMPARE(selectedRows(), 0);
+    // 接受：结束点选，关回临时打开的区域显示，恢复原来的选择。
     accept = true;
     emit viewport->GroundClicked(0, 0, 0);
     QVERIFY(ended == Broker::End::Picked);
     QVERIFY(!module.MapPicking() && !broker.Active());
     QVERIFY(!regions->isChecked());
-    QVERIFY(outliner->selectionModel()->selectedRows().isEmpty());
+    QTRY_COMPARE(selectedRows(), 1);
+    accept = false;
 
-    // Esc 取消。
+    // 视口命中规则：只有请求能接受的对象可被命中，其余实例让开（点击落到后面的对象或地面上的区域）。
+    const Services::WorldObjectId cameraId = MapData::MakeCameraId(0, camera);
+    const Services::WorldObjectId footman = MapData::PlacementId{MapData::PlacementFile::Units, 0, "hfoo", 1};
+    const Services::WorldObjectId other = MapData::PlacementId{MapData::PlacementFile::Units, 1, "hfoo", 3};
+    const Services::WorldObjectId tree = MapData::PlacementId{MapData::PlacementFile::Doodads, 0, "LTlt", 2};
+    QVERIFY(!module.MapPickTargetable(regionId)); // 不在点选时不命中
     begin();
+    QVERIFY(module.MapPickTargetable(regionId));
+    QVERIFY(!module.MapPickTargetable(footman) && !module.MapPickTargetable(tree) && !module.MapPickTargetable(cameraId));
+    beginWith({Services::WorldCategory::Unit}, [&](const Services::WorldObjectId& id) { return id == footman; });
+    QVERIFY(ended == Broker::End::Superseded);
+    QVERIFY(module.MapPickTargetable(footman));
+    QVERIFY(!module.MapPickTargetable(other) && !module.MapPickTargetable(tree) && !module.MapPickTargetable(regionId));
+    emit viewport->GroundClicked(0, 0, 0); // 区域不是这次要的：地面单击不交出
+    QCOMPARE(offered.size(), std::size_t{2});
+    beginWith({Services::WorldCategory::Destructable}, [&](const Services::WorldObjectId& id) { return id == tree; });
+    QVERIFY(module.MapPickTargetable(tree) && !module.MapPickTargetable(footman));
+    broker.Cancel(Broker::End::Cancelled);
+    QVERIFY(!module.MapPickTargetable(tree));
+
+    // Esc 取消，选择恢复。
+    begin();
+    QCOMPARE(selectedRows(), 0);
     QApplication::setActiveWindow(page);
     viewport->setFocus();
     QTest::keyClick(viewport, Qt::Key_Escape);
     QVERIFY(ended == Broker::End::Cancelled);
     QVERIFY(!module.MapPicking());
     QVERIFY(!regions->isChecked());
+    QTRY_COMPARE(selectedRows(), 1);
+    // 场景目录浮动出去（独立窗口）后，在目录里按 Esc 同样取消。
+    QDockWidget* outlinerDock = nullptr;
+    for (QWidget* widget = outliner; widget != nullptr && outlinerDock == nullptr; widget = widget->parentWidget())
+        outlinerDock = qobject_cast<QDockWidget*>(widget);
+    QVERIFY(outlinerDock);
+    outlinerDock->setFloating(true);
+    outlinerDock->show();
+    QVERIFY(outlinerDock->isWindow());
+    begin();
+    QApplication::setActiveWindow(outlinerDock);
+    outliner->setFocus();
+    QTest::keyClick(outliner, Qt::Key_Escape);
+    QVERIFY(ended == Broker::End::Cancelled);
+    QVERIFY(!module.MapPicking());
+    outlinerDock->setFloating(false);
     // 换到地形工具：结束点选。
     begin();
     terrainTool->click();
     QVERIFY(ended == Broker::End::Left);
     QVERIFY(!module.MapPicking());
-    // 离开世界页：结束点选。
+    // 离开世界页：结束点选；隐藏期间恢复的选择在再次显示时同步到目录。
     selectTool->click();
+    QTest::mouseClick(outliner->viewport(), Qt::LeftButton, {}, rowCenter());
+    QTRY_COMPARE(selectedRows(), 1);
     begin();
     QVERIFY(module.MapPicking());
+    QCOMPARE(selectedRows(), 0);
     page->hide();
     QVERIFY(ended == Broker::End::Left);
     QVERIFY(!broker.Active());
+    page->show();
+    QTRY_COMPARE(selectedRows(), 1);
+
+    // 世界页被销毁：点选按离开结束，请求方不再等待。
+    {
+        auto second = std::make_unique<WorldModule>(project, &modelBackend);
+        second->SetWorldPick(&broker);
+        QVERIFY(broker.HasServer());
+        begin();
+        second.reset();
+    }
+    QVERIFY(ended == Broker::End::Left);
+    QVERIFY(!broker.Active() && !broker.HasServer());
 }
 
 void WorldModuleTests::AuxiliaryFormPreservesNativeBytes() {

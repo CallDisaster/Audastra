@@ -4,8 +4,10 @@
 #include "War3MapCore/Trigger/MapObjectReferences.h"
 
 #include <array>
+#include <cstddef>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace War3Map::Trigger { class TriggerTypeSystem; }
@@ -37,5 +39,20 @@ struct MapPickScope {
 //   MAP_PICK_TYPE_MISMATCH：有引用但参数不接受它的类型。
 [[nodiscard]] Result<Trigger::MapObjectReference> ResolveMapPick(const Trigger::MapObjectReferenceSnapshot& snapshot,
     const Trigger::TriggerTypeSystem& types, std::string_view expectedType, const WorldObjectId& picked);
+
+// 快照里能填进这个参数的对象：与 ResolveMapPick 成功的对象完全相同（同一记录身份与类型资格）。
+// 世界页点选时只让这些对象被命中，挡在前面的装饰物、树和其他对象让开，点击落到后面的单位或地面上的区域 / 镜头。
+// 只读，按值保存记录身份，不引用快照。
+class MapPickCandidates {
+public:
+    MapPickCandidates() = default;
+    MapPickCandidates(const Trigger::MapObjectReferenceSnapshot& snapshot, const Trigger::TriggerTypeSystem& types,
+        std::string_view expectedType);
+    [[nodiscard]] bool Contains(const WorldObjectId& picked) const;
+    [[nodiscard]] std::size_t Size() const noexcept { return records_.size(); }
+
+private:
+    std::unordered_set<std::string> records_;
+};
 
 } // namespace War3Map::Services

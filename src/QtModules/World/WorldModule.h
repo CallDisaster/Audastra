@@ -119,9 +119,12 @@ public:
     // 材质面板的图片选择用共用资源选择器（与物编、界面编辑、触发器同一份索引）。
     void SetResourcePickerFactory(ObjectResourcePickerFactory factory);
     // “在地图中选择”（WorldMapPick.cpp）：登记为点选的一方。有请求时切到选择工具、打开所需的区域 / 镜头显示，
-    // 单击对象、目录项交给请求方判定，不改选择也不拖动；Esc、换工具或离开世界页即取消。
+    // 单击对象、目录项交给请求方判定，不改选择也不拖动；Esc、换工具或离开世界页即取消，退出后恢复原来的选择。
     void SetWorldPick(QtProject::WorldPickBroker* broker);
     [[nodiscard]] bool MapPicking() const;
+    // 点选时这个对象能否被命中：可见、属于请求的类别且请求方预判能接受（锁定的也能引用）。
+    // 视口据此让开其余实例，点击落到后面的对象或地面上的区域 / 镜头；不在点选时返回 false。
+    [[nodiscard]] bool MapPickTargetable(const Services::WorldObjectId& id) const;
     [[nodiscard]] bool Reveal(const Shell::NavigationTarget& target) override;
     [[nodiscard]] QJsonObject SaveViewState() const override;
     void RestoreViewState(const QJsonObject& state) override;
@@ -446,6 +449,13 @@ private:
     // 点选模式（WorldMapPick.cpp）：随请求进入 / 退出；有请求时把点到的对象交给请求方，返回 true 表示已处理。
     void SyncMapPick();
     bool OfferMapPick(const std::optional<Services::WorldObjectId>& picked);
+    // 视口能否命中这个摆放（来源请求编号）：平时要求可见、未锁定；点选时按 MapPickTargetable。
+    [[nodiscard]] bool InstanceSelectable(std::uint32_t request) const;
+    void RefreshInstancePickPolicy();
+    // 点选期间世界页（含浮动出去的面板）里的 Esc：取消点选。装在应用上，返回 true 表示已处理。
+    bool FilterMapPickKey(QObject* watched, QEvent* event);
+    [[nodiscard]] bool InWorldPage(const QObject* object) const;
+    void RestoreMapPickSelection();
     QtProject::EditorProject& project_;
     const War3RenderPluginApiV2* backend_ = nullptr;
     Shell::ModuleHost* host_ = nullptr;
@@ -496,6 +506,7 @@ private:
     QComboBox* outlinerCategory_ = nullptr;
     QLabel* outlinerStatus_ = nullptr;
     bool outlinerDirty_ = true;
+    bool outlinerSelectionStale_ = false; // 目录不可见时没能同步选择，再显示时补上
     Services::WorldSelection worldSelection_;
     std::shared_ptr<const MapDocument> selectionDocument_;
     std::optional<Services::MapDataQuerySnapshot> selectionMapData_;
@@ -716,7 +727,8 @@ private:
     bool mapPickShown_ = false;          // 界面已处于点选模式
     bool mapPickForcedRegions_ = false;  // 为点选临时打开的区域 / 镜头显示，退出时关回
     bool mapPickForcedCameras_ = false;
-    QShortcut* mapPickEscape_ = nullptr;
+    std::vector<Services::WorldObjectId> mapPickSavedSelection_; // 进入点选前的选择，退出时恢复
+    QObject* mapPickKeys_ = nullptr; // 点选期间装在应用上的 Esc 过滤器
     // 摆放面板
     QWidget* palette_ = nullptr;
     QtApp::ObjectCatalogWidget* catalog_ = nullptr;

@@ -222,6 +222,8 @@ public:
     // 当前选中的实例（场景 instances 下标）：左键在其上按下并拖动即移动，而不是旋转镜头。
     void SetSelectedInstance(std::optional<std::uint32_t> instance);
     [[nodiscard]] std::optional<std::uint32_t> SelectedInstance() const noexcept { return selectedInstance_; }
+    // 没有选中实例时（如“在地图中选择”不改选择）同一处再次单击的轮换起点；不在当前命中里时从最前面开始。
+    void SetClickCycleAnchor(std::optional<std::uint32_t> instance) noexcept { clickCycleAnchor_ = instance; }
     [[nodiscard]] bool Moving() const noexcept { return moving_ && moved_; }
     // 地面拖动手柄（区域、镜头目标等）：按下处地面点满足该判断时左键拖动改为移动，而不是旋转镜头。
     void SetHandleTest(std::function<bool(double x, double y)> test) { handleTest_ = std::move(test); }
@@ -603,6 +605,7 @@ private:
     std::vector<War3RenderOverlayLineV2> overlay_;
     std::vector<War3RenderOverlayLineV2> selectionOutline_;
     std::optional<std::uint32_t> selectedInstance_;
+    std::optional<std::uint32_t> clickCycleAnchor_;
     bool moving_ = false, moved_ = false; // 按在选中对象上 / 已开始拖动
     bool rotating_ = false; // 旋转由编辑命令驱动；Ctrl保留给减选。
     bool selectionBox_ = false;

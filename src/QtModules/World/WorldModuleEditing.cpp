@@ -208,7 +208,12 @@ void WorldModule::SelectInstance(int instance, int modifiers) {
         const auto request = scene_->instanceRequests[static_cast<std::size_t>(instance)];
         if (request < placementIds_.size()) ids.emplace_back(placementIds_[request]);
     }
-    if (OfferMapPick(ids.empty() ? std::nullopt : std::optional(ids.front()))) return;
+    if (MapPicking()) {
+        // 点选不改选择：同一处再次单击时从这一个往后轮换重叠的实例（被拒绝后可以点到后面的）。
+        if (viewport_) viewport_->SetClickCycleAnchor(instance >= 0 ? std::optional(static_cast<std::uint32_t>(instance)) : std::nullopt);
+        (void)OfferMapPick(!ids.empty() && MapPickTargetable(ids.front()) ? std::optional(ids.front()) : std::nullopt);
+        return;
+    }
     (void)SelectObjects(ids, ViewportSelectionMode(Qt::KeyboardModifiers(modifiers)));
 }
 
@@ -232,12 +237,17 @@ void WorldModule::SelectGround(double x, double y, int modifiers) {
 }
 
 // 地面单击命中的辅助对象。平时只在目标 / 边框上命中，区域内部留给实例中心框选；
-// 点选时只看请求要的类别，区域内部也算（取面积最小的一个），锁定的对象也可引用。
+// 点选时只看请求能接受的对象（MapPickTargetable），区域内部也算（取面积最小的一个），锁定的对象也可引用。
 std::optional<Services::WorldObjectId> WorldModule::AuxiliaryAt(double x, double y, bool picking) const {
     const auto* request = picking && mapPick_ ? mapPick_->Current() : nullptr;
     if (picking && !request) return std::nullopt;
     const auto wants = [request](Services::WorldCategory category) {
         return !request || std::find(request->categories.begin(), request->categories.end(), category) != request->categories.end();
+    };
+    const auto usable = [this, picking](const Services::WorldObjectId& id) {
+        if (picking) return MapPickTargetable(id);
+        const auto flags = worldSelection_.Flags(id);
+        return flags.visible && !flags.locked;
     };
     std::optional<Services::WorldObjectId> candidate;
     if (!picking)
@@ -246,8 +256,7 @@ std::optional<Services::WorldObjectId> WorldModule::AuxiliaryAt(double x, double
         double best = kCameraPickRadius;
         for (std::uint32_t i = 0; i < cameras_.size(); ++i) {
             const Services::WorldObjectId id = MapData::MakeCameraId(i, cameras_[i]);
-            const auto flags = worldSelection_.Flags(id);
-            if (!flags.visible || (flags.locked && !picking)) continue;
+            if (!usable(id)) continue;
             const double distance = std::hypot(cameras_[i].targetX - x, cameras_[i].targetY - y);
             if (distance <= best) { best = distance; candidate = id; }
         }
@@ -257,8 +266,7 @@ std::optional<Services::WorldObjectId> WorldModule::AuxiliaryAt(double x, double
         for (std::uint32_t i = 0; i < regions_.size(); ++i) {
             const auto& region = regions_[i];
             const Services::WorldObjectId id = MapData::MakeRegionId(i, region);
-            const auto flags = worldSelection_.Flags(id);
-            if (!flags.visible || (flags.locked && !picking) || x < region.left - kCornerRadius || x > region.right + kCornerRadius
+            if (!usable(id) || x < region.left - kCornerRadius || x > region.right + kCornerRadius
                 || y < region.bottom - kCornerRadius || y > region.top + kCornerRadius) continue;
             const bool border = std::abs(x - region.left) <= kCornerRadius || std::abs(x - region.right) <= kCornerRadius
                 || std::abs(y - region.bottom) <= kCornerRadius || std::abs(y - region.top) <= kCornerRadius;

@@ -187,6 +187,19 @@ Status MakePreplacedProject(QtProject::EditorProject& project, const std::filesy
         if (!cameras.Succeeded()) return {cameras.diagnostics};
         files.push_back({"war3map.w3r", std::move(*regions.value), false});
         files.push_back({"war3map.w3c", std::move(*cameras.value), false});
+        // 可破坏物：创建标志 0 的由脚本创建（gg_dest_LTlt_0010），标志 2 的没有脚本全局。
+        MapData::DoodadPlacements doodads;
+        for (const auto& [creation, flags] : {std::pair{10, 0}, std::pair{11, 2}}) {
+            MapData::DoodadPlacement doodad;
+            doodad.rawcode = "LTlt";
+            doodad.scale = {1.f, 1.f, 1.f};
+            doodad.flags = static_cast<std::uint8_t>(flags);
+            doodad.creationId = creation;
+            doodads.doodads.push_back(std::move(doodad));
+        }
+        auto encodedDoodads = doodads.Serialize();
+        if (!encodedDoodads.Succeeded()) return {encodedDoodads.diagnostics};
+        files.push_back({"war3map.doo", std::move(*encodedDoodads.value), false});
     }
     const auto written = Mpq::WriteMpqArchive(project.sourceArchivePath_, files);
     if (!written.Succeeded()) return written;
@@ -206,6 +219,8 @@ Status MakePreplacedProject(QtProject::EditorProject& project, const std::filesy
         "[[.args]]\ntype=unit\n[[.args]]\ntype=item\n[[.args]]\ntype=widget\n[[.args]]\ntype=handle\n[[.args]]\ntype=destructable\n"
         "[SetVariable]\ndescription=\"设置 ${变量} 为 ${值}\"\n[[.args]]\ntype=AnyGlobal\n[[.args]]\ntype=Null\n")
         + (auxiliary ? "[ReadPlaces]\ndescription=\"${矩形区域} ${镜头}\"\n[[.args]]\ntype=rect\n[[.args]]\ntype=camerasetup\n" : ""));
+    if (auxiliary)
+        WriteUtf8(root / "ui/base/call.txt", "[GetTriggerUnit]\ntitle=\"触发单位\"\ndescription=\"触发单位\"\nreturns=unit\n");
     auto catalog = Trigger::UiCatalog::Load(root);
     if (!catalog.Succeeded()) return {catalog.diagnostics};
     project.uiCatalog_ = std::make_unique<Trigger::UiCatalog>(std::move(*catalog.value));
@@ -283,8 +298,9 @@ std::string RegionSymbol() {
 
 // 驱动模态参数窗口（双击语句打开）：各步骤在条件满足时执行并返回 true。
 // 超时后关闭任何模态窗口并取消点选，测试不会卡住；全部步骤完成才返回 true。
+// 全部步骤之后又出现参数窗口时关闭它，并在 reopened 里记下（用于核对窗口不再弹回）。
 bool DriveParameterDialog(QTreeView* logic, const QModelIndex& index, QtProject::WorldPickBroker& broker,
-    std::vector<std::function<bool(TriggerParameterDialog*)>> steps) {
+    std::vector<std::function<bool(TriggerParameterDialog*)>> steps, bool* reopened = nullptr) {
     std::size_t step = 0;
     QElapsedTimer elapsed;
     elapsed.start();
@@ -297,7 +313,13 @@ bool DriveParameterDialog(QTreeView* logic, const QModelIndex& index, QtProject:
             broker.Cancel(QtProject::WorldPickBroker::End::Cancelled);
             return;
         }
-        if (step < steps.size() && steps[step](dynamic_cast<TriggerParameterDialog*>(modal))) ++step;
+        auto* dialog = dynamic_cast<TriggerParameterDialog*>(modal);
+        if (step < steps.size()) {
+            if (steps[step](dialog)) ++step;
+        } else if (dialog != nullptr) {
+            if (reopened != nullptr) *reopened = true;
+            static_cast<QDialog*>(dialog)->reject();
+        }
     });
     driver.start();
     logic->setCurrentIndex(index);
@@ -1517,6 +1539,29 @@ void TriggerValueTests::MapPickResolvesOnlyAcceptedObjects() {
     QCOMPARE(resolve("unit", PlacementId{PlacementFile::Units, 0, "hfoo", 8}), std::string("MAP_PICK_NOT_REFERENCEABLE"));
     QCOMPARE(resolve("unit", PlacementId{PlacementFile::Units, 3, "hfoo", 7}), std::string("MAP_PICK_NOT_REFERENCEABLE"));
     QCOMPARE(resolve("rect", MapData::RegionId{0, "Other", 1}), std::string("MAP_PICK_NOT_REFERENCEABLE"));
+    // 脚本创建的可破坏物（创建标志 0）可以引用；标志 2 的没有全局。
+    const Services::WorldObjectId tree = PlacementId{PlacementFile::Doodads, 0, "LTlt", 10};
+    const Services::WorldObjectId scenery = PlacementId{PlacementFile::Doodads, 1, "LTlt", 11};
+    QCOMPARE(resolve("destructable", tree), std::string("gg_dest_LTlt_0010"));
+    QCOMPARE(resolve("widget", tree), std::string("gg_dest_LTlt_0010"));
+    QCOMPARE(resolve("unit", tree), std::string("MAP_PICK_TYPE_MISMATCH"));
+    QCOMPARE(resolve("destructable", scenery), std::string("MAP_PICK_NOT_REFERENCEABLE"));
+
+    // 候选集与 ResolveMapPick 成功的对象完全相同，世界页据此让开其余对象。
+    const auto contains = [&](std::string_view type, const Services::WorldObjectId& id) {
+        return Services::MapPickCandidates(snapshot, types, type).Contains(id);
+    };
+    const std::vector<Services::WorldObjectId> everything{footman, rat, custom, region, camera, tree, scenery,
+        PlacementId{PlacementFile::Units, 0, "hfoo", 8}, MapData::RegionId{0, "Other", 1}};
+    for (const auto type : {"unit", "item", "widget", "handle", "destructable", "rect", "camerasetup", "integer"}) {
+        for (const auto& id : everything) {
+            const auto resolved = Services::ResolveMapPick(snapshot, types, type, id);
+            QCOMPARE(contains(type, id), bool(resolved.Succeeded() && resolved.value));
+        }
+    }
+    QCOMPARE(Services::MapPickCandidates(snapshot, types, "unit").Size(), std::size_t{1});
+    QCOMPARE(Services::MapPickCandidates(snapshot, types, "widget").Size(), std::size_t{3});
+    QVERIFY(contains("rect", region) && !contains("rect", footman) && !contains("destructable", scenery));
 }
 
 // 取值面板“在地图中选择”：与从列表里选得到同一 gg_ 符号、同一条撤销；类型不符继续等待，
@@ -1653,6 +1698,48 @@ void TriggerValueTests::ValuePanelMapPickFillsListValue() {
     QVERIFY(!broker.Active());
     QVERIFY(unchanged());
     QVERIFY(project.mapEdits_->Undo());
+
+    // 点选期间触发器被改（这条语句的另一个参数）：点到对象时放弃，参数保持原值。
+    TriggerValueChoice other;
+    other.valueKind = 1;
+    other.value = "PickedUnit";
+    QVERIFY(startPick(0, 0));
+    QVERIFY(module.ApplyValueChoice(RootEca(project, 0).id, 2, other));
+    offered = broker.Offer(footman);
+    QVERIFY(offered.verdict == Broker::Verdict::Abort && offered.message.contains(QStringLiteral("点选期间已修改")));
+    QVERIFY(!broker.Active());
+    QCoreApplication::processEvents();
+    QCOMPARE(RootArgument(project, 0, 0).value.text, std::string("PickedUnit"));
+    QCOMPARE(project.triggerUndoStack_->index(), 1);
+    project.triggerUndoStack_->undo();
+    QVERIFY(unchanged());
+    // 接受之后、写入之前触发器被改：不按旧位置写入。
+    QVERIFY(startPick(0, 0));
+    QVERIFY(broker.Offer(footman).verdict == Broker::Verdict::Accept);
+    QVERIFY(module.ApplyValueChoice(RootEca(project, 0).id, 2, other));
+    QCoreApplication::processEvents();
+    QCOMPARE(RootArgument(project, 0, 0).value.text, std::string("PickedUnit"));
+    QCOMPARE(project.triggerUndoStack_->index(), 1);
+    project.triggerUndoStack_->undo();
+    QVERIFY(unchanged());
+
+    // 可破坏物参数：世界页只让脚本创建的可破坏物被命中，选中后与列表同一 gg_dest_ 符号。
+    const Services::WorldObjectId tree = PlacementId{PlacementFile::Doodads, 0, "LTlt", 10};
+    const Services::WorldObjectId scenery = PlacementId{PlacementFile::Doodads, 1, "LTlt", 11};
+    panel = open(0, 4);
+    QVERIFY(FindValue(Variables(panel), QStringLiteral("gg_dest_LTlt_0010")) >= 0);
+    panel->close();
+    QVERIFY(startPick(0, 4));
+    QVERIFY(broker.Current()->categories == std::vector{WorldCategory::Destructable});
+    QVERIFY(broker.Current()->eligible);
+    QVERIFY(broker.Current()->eligible(tree));
+    QVERIFY(!broker.Current()->eligible(scenery) && !broker.Current()->eligible(footman) && !broker.Current()->eligible(region));
+    QVERIFY(broker.Offer(scenery).verdict == Broker::Verdict::Reject);
+    QVERIFY(broker.Offer(tree).verdict == Broker::Verdict::Accept);
+    QTRY_COMPARE(project.triggerUndoStack_->index(), 1);
+    QCOMPARE(RootArgument(project, 0, 4).value.text, std::string("gg_dest_LTlt_0010"));
+    project.triggerUndoStack_->undo();
+    QVERIFY(unchanged());
 
     // 区域、镜头参数：与列表同一 gg_rct_ / gg_cam_ 符号。
     panel = open(2, 0);
@@ -1816,6 +1903,120 @@ void TriggerValueTests::ParameterDialogMapPickKeepsWindow() {
     QVERIFY(unchanged());
     QCOMPARE(RootArgument(project, 0, 0).value.text, std::string("PickedUnit"));
     QVERIFY(project.mapEdits_->Undo());
+
+    // 离开世界页或换了工具：窗口不再弹回，参数保持原值。
+    bool reopened = false;
+    QVERIFY(DriveParameterDialog(logic, readObjects(), broker, {
+        clickMapPick,
+        [&](TriggerParameterDialog* dialog) {
+            if (!waitingInWorld(dialog)) return false;
+            broker.Cancel(Broker::End::Left);
+            return true;
+        }}, &reopened));
+    QVERIFY(!reopened && !broker.Active());
+    QVERIFY(unchanged());
+    // 被新的操作顶替（打开另一个参数）：窗口同样不再弹回。
+    QVERIFY(DriveParameterDialog(logic, readObjects(), broker, {
+        clickMapPick,
+        [&](TriggerParameterDialog* dialog) {
+            if (!waitingInWorld(dialog)) return false;
+            module.OpenValuePanel(RootEca(project, 0).id, 1, QRect(page->mapToGlobal(QPoint(30, 30)), QSize(40, 20)));
+            return true;
+        }}, &reopened));
+    QVERIFY(!reopened && !broker.Active());
+    if (auto* panel = module.ValuePanel()) panel->close();
+    QVERIFY(unchanged());
+
+    // 原参数是函数（触发单位）：取消点选回到窗口，来源仍是函数、值不变；关闭窗口不改文档。
+    TriggerValueChoice triggering;
+    triggering.valueKind = 2;
+    triggering.callFunction = "GetTriggerUnit";
+    QVERIFY(module.ApplyValueChoice(RootEca(project, 0).id, 0, triggering));
+    QVERIFY(RootArgument(project, 0, 0).callEca.has_value());
+    const auto withCall = Trigger::WtgWctCodec{}.Serialize(*project.triggerDocument_, *project.uiCatalog_);
+    QVERIFY(withCall.Succeeded());
+    const int callIndex = project.triggerUndoStack_->index();
+    std::optional<TriggerArgumentEditRequest> functionKept;
+    bool functionChecked = false;
+    QVERIFY(DriveParameterDialog(logic, readObjects(), broker, {
+        clickMapPick,
+        [&](TriggerParameterDialog* dialog) {
+            if (!waitingInWorld(dialog)) return false;
+            broker.Cancel(Broker::End::Cancelled);
+            return true;
+        },
+        [&](TriggerParameterDialog* dialog) {
+            if (dialog == nullptr) return false;
+            const auto rows = dialog->findChildren<QWidget*>(QStringLiteral("parameterRow"));
+            auto* source = rows.isEmpty() ? nullptr : rows.front()->findChild<QRadioButton*>(QStringLiteral("parameterSourceFunction"));
+            functionChecked = source != nullptr && source->isChecked();
+            functionKept = pendingFor(dialog);
+            dialog->reject();
+            return true;
+        }}));
+    QVERIFY(functionChecked);
+    QVERIFY(functionKept && functionKept->valueKind == 2 && functionKept->callFunction == std::optional<std::string>("GetTriggerUnit"));
+    const auto afterCancel = Trigger::WtgWctCodec{}.Serialize(*project.triggerDocument_, *project.uiCatalog_);
+    QVERIFY(afterCancel.Succeeded() && afterCancel.value->wtg == withCall.value->wtg && afterCancel.value->wct == withCall.value->wct);
+    QCOMPARE(project.triggerUndoStack_->index(), callIndex);
+
+    // 撤销栈满（与编辑器相同的 64 条）后点选期间再改：新修改挤掉最旧一条，位置与条数都不变，仍判为已修改。
+    project.triggerUndoStack_->clear();
+    project.triggerUndoStack_->setUndoLimit(64);
+    const char* const toggles[] = {"PickedUnit", "PickedWidget"};
+    for (int i = 0; i < 64; ++i) {
+        TriggerValueChoice toggle;
+        toggle.valueKind = 1;
+        toggle.value = toggles[i % 2];
+        QVERIFY(module.ApplyValueChoice(RootEca(project, 0).id, 2, toggle));
+    }
+    QCOMPARE(project.triggerUndoStack_->count(), 64);
+    QCOMPARE(project.triggerUndoStack_->index(), 64);
+    TriggerValueChoice toUnit;
+    toUnit.valueKind = 1;
+    toUnit.value = "PickedUnit";
+    bool sameCursor = false;
+    std::optional<Broker::Verdict> verdict;
+    QVERIFY(DriveParameterDialog(logic, readObjects(), broker, {
+        clickMapPick,
+        [&](TriggerParameterDialog* dialog) {
+            if (!waitingInWorld(dialog)) return false;
+            sameCursor = module.ApplyValueChoice(RootEca(project, 0).id, 2, toUnit)
+                && project.triggerUndoStack_->index() == 64 && project.triggerUndoStack_->count() == 64;
+            verdict = broker.Offer(footman).verdict;
+            return true;
+        }}, &reopened));
+    QVERIFY(sameCursor);
+    QVERIFY(verdict == Broker::Verdict::Abort);
+    QVERIFY(!reopened && !broker.Active());
+    QVERIFY(RootArgument(project, 0, 0).callEca.has_value());
+    // 撤销一步再做新修改：位置与条数同样不变，仍判为已修改。
+    sameCursor = false;
+    verdict.reset();
+    QVERIFY(DriveParameterDialog(logic, readObjects(), broker, {
+        clickMapPick,
+        [&](TriggerParameterDialog* dialog) {
+            if (!waitingInWorld(dialog)) return false;
+            project.triggerUndoStack_->undo();
+            sameCursor = module.ApplyValueChoice(RootEca(project, 0).id, 2, toUnit)
+                && project.triggerUndoStack_->index() == 64 && project.triggerUndoStack_->count() == 64;
+            verdict = broker.Offer(footman).verdict;
+            return true;
+        }}, &reopened));
+    QVERIFY(sameCursor);
+    QVERIFY(verdict == Broker::Verdict::Abort);
+    QVERIFY(!reopened && !broker.Active());
+    QVERIFY(RootArgument(project, 0, 0).callEca.has_value());
+
+    // 换文档：点选作废，窗口不再弹回到旧文档。
+    QVERIFY(DriveParameterDialog(logic, readObjects(), broker, {
+        clickMapPick,
+        [&](TriggerParameterDialog* dialog) {
+            if (!waitingInWorld(dialog)) return false;
+            project.ReplaceTriggerDocument(std::make_unique<Trigger::TriggerDocument>(*project.triggerDocument_));
+            return true;
+        }}, &reopened));
+    QVERIFY(!reopened && !broker.Active());
 }
 
 int main(int argc, char** argv) {

@@ -31,6 +31,8 @@ public:
     struct Request {
         QString subject;                                 // 提示里的对象名，如“单位”
         std::vector<Services::WorldCategory> categories;  // 可接受的世界对象类别（世界页据此显示区域 / 镜头）
+        // 不改状态的预判（如 Services::MapPickCandidates）：世界页只让这些对象被命中，其余让开。为空时只按类别。
+        std::function<bool(const Services::WorldObjectId&)> eligible;
         std::function<OfferResult(const Services::WorldObjectId&)> offer;
         std::function<void(End, const QString& message)> finished;
     };

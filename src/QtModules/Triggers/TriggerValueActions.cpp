@@ -57,27 +57,19 @@ std::optional<QString> CurrentStringBody(const QtProject::EditorProject& project
 bool TriggerModule::ApplyArgumentEdits(StableId ecaId, const std::vector<TriggerArgumentEditRequest>& requests,
     const QString& label, std::unique_ptr<QUndoCommand> prefix, std::optional<StableId>* newNestedEcaId) {
     auto& document = *project_.triggerDocument_;
-    // 参数窗口里在地图中选的预放对象：与取值面板同一身份核对与只读标量资格，来源变了就拒绝，不填过期编号。
+    // 参数窗口里在地图中选的预放对象：与取值面板同一核对（CheckReferenceChoice），来源变了就拒绝，不填过期编号。
     for (const auto& request : requests) {
         if (request.mapObjectSnapshotIdentity.empty()) continue;
-        const auto reject = [this](const QString& code, const QString& message) {
-            project_.AddDiagnostic(tr("错误"), QStringLiteral("Trigger.MapObjects"), code, message);
-            ShowStatus(message, 8000);
-            return false;
-        };
         const auto* argument = Editor::FindArgument(document, request.argumentId);
-        if (request.valueKind != 1 || request.callFunction || !request.callArguments.empty() || argument == nullptr
-            || argument->insertIndex != 0 || argument->indexArgument) {
-            return reject(QStringLiteral("TRIGGER_MAP_OBJECT_CHOICE_INVALID"),
-                tr("预放对象只允许作为只读标量引用，不能同时新建变量或函数。"));
+        if (argument == nullptr) {
+            RejectReferenceChoice(QStringLiteral("TRIGGER_MAP_OBJECT_CHOICE_INVALID"), tr("参数已不存在，预放对象没有写入。"));
+            return false;
         }
-        std::shared_ptr<const Trigger::MapObjectReferenceSnapshot> current;
-        if (const QString stale = CheckMapObjectSnapshot(request.mapObjectSnapshotIdentity, current); !stale.isEmpty())
-            return reject(QStringLiteral("TRIGGER_MAP_OBJECT_SOURCE_CHANGED"), stale);
-        const auto resolved = Trigger::ResolveVariableReference(document, request.value, current.get());
-        if (!resolved.Succeeded() || !resolved.value || resolved.value->kind != Trigger::VariableReferenceKind::PreplacedObject) {
-            return reject(QStringLiteral("TRIGGER_MAP_OBJECT_SNAPSHOT_REQUIRED"),
-                tr("预放对象引用必须使用当前选择器捕获的来源身份。"));
+        std::shared_ptr<const Trigger::MapObjectReferenceSnapshot> mapObjects;
+        Trigger::VariableReference reference;
+        if (!CheckReferenceChoice(*argument, request.valueKind, request.value, request.mapObjectSnapshotIdentity,
+                request.callFunction.has_value() || !request.callArguments.empty(), mapObjects, reference)) {
+            return false;
         }
     }
     // 共享文本必须通过 WTG + WTS 的共同事务，不能混入先改一半的批量标量命令。
@@ -333,6 +325,45 @@ QString TriggerModule::CheckMapObjectSnapshot(const std::string& identity,
         .arg(current ? QString{} : FirstMessage(captured.diagnostics, tr("当前来源不可用。")));
 }
 
+void TriggerModule::RejectReferenceChoice(const QString& code, const QString& message) {
+    project_.AddDiagnostic(tr("错误"), QStringLiteral("Trigger.MapObjects"), code, message);
+    ShowStatus(message, 8000);
+}
+
+bool TriggerModule::CheckReferenceChoice(const Trigger::ArgumentNode& argument, std::int32_t valueKind,
+    const std::string& value, const std::string& snapshotIdentity, bool composite,
+    std::shared_ptr<const Trigger::MapObjectReferenceSnapshot>& mapObjects, Trigger::VariableReference& reference) {
+    const bool sealed = !snapshotIdentity.empty();
+    if (sealed && (valueKind != 1 || composite)) {
+        RejectReferenceChoice(QStringLiteral("TRIGGER_MAP_OBJECT_CHOICE_INVALID"),
+            tr("预放对象只允许作为只读标量引用，不能同时新建变量或函数。"));
+        return false;
+    }
+    if (const QString stale = CheckMapObjectSnapshot(snapshotIdentity, mapObjects); !stale.isEmpty()) {
+        RejectReferenceChoice(QStringLiteral("TRIGGER_MAP_OBJECT_SOURCE_CHANGED"), stale);
+        return false;
+    }
+    const auto resolved = Trigger::ResolveVariableReference(*project_.triggerDocument_, value, mapObjects.get());
+    if (!resolved.Succeeded() || !resolved.value) {
+        RejectReferenceChoice(QStringLiteral("TRIGGER_PARAMETER_REFERENCE_INVALID"),
+            FirstMessage(resolved.diagnostics, tr("变量引用没有可验证的来源。")));
+        return false;
+    }
+    const bool preplaced = resolved.value->kind == Trigger::VariableReferenceKind::PreplacedObject;
+    if (preplaced != sealed) {
+        RejectReferenceChoice(QStringLiteral("TRIGGER_MAP_OBJECT_SNAPSHOT_REQUIRED"),
+            tr("预放对象引用必须使用当前选择器捕获的来源身份。"));
+        return false;
+    }
+    if (preplaced && (argument.insertIndex != 0 || argument.indexArgument || resolved.value->isArray)) {
+        RejectReferenceChoice(QStringLiteral("TRIGGER_MAP_OBJECT_ARRAY_FORBIDDEN"),
+            tr("预放对象是只读标量，不能带数组下标。"));
+        return false;
+    }
+    reference = *resolved.value;
+    return true;
+}
+
 bool TriggerModule::ApplyValueChoice(StableId ecaId, std::size_t position, const TriggerValueChoice& choice) {
     auto* document = project_.triggerDocument_.get();
     if (document == nullptr || project_.uiCatalog_ == nullptr || project_.triggerUndoStack_ == nullptr) {
@@ -343,39 +374,29 @@ bool TriggerModule::ApplyValueChoice(StableId ecaId, std::size_t position, const
         return false;
     }
     const auto rejectReference = [this](const QString& code, const QString& message) {
-        project_.AddDiagnostic(tr("错误"), QStringLiteral("Trigger.MapObjects"), code, message);
-        ShowStatus(message, 8000);
+        RejectReferenceChoice(code, message);
         return false;
     };
-    const bool sealedChoice = !choice.mapObjectSnapshotIdentity.empty();
-    if (sealedChoice && (choice.valueKind != 1 || choice.callFunction || !choice.callArguments.empty() || choice.newVariableType)) {
-        return rejectReference(QStringLiteral("TRIGGER_MAP_OBJECT_CHOICE_INVALID"),
-            tr("预放对象只允许作为只读标量引用，不能同时新建变量或函数。"));
-    }
-    // 弹层可能在地图发生编辑后才回调。只有重新捕获实际成员与物编来源后才能使用旧选择。
+    // 弹层可能在地图发生编辑后才回调。只有重新捕获实际成员与物编来源后才能使用旧选择（与参数窗口同一核对）。
     // 捕获失败不禁止真实全局变量；没有来源资格的外部符号则由同一 resolver 拒绝。
     std::shared_ptr<const Trigger::MapObjectReferenceSnapshot> mapObjects;
-    if (choice.valueKind == 1 && !choice.newVariableType) {
-        if (const QString stale = CheckMapObjectSnapshot(choice.mapObjectSnapshotIdentity, mapObjects); !stale.isEmpty())
-            return rejectReference(QStringLiteral("TRIGGER_MAP_OBJECT_SOURCE_CHANGED"), stale);
-        const auto resolved = Trigger::ResolveVariableReference(*document, choice.value, mapObjects.get());
-        if (!resolved.Succeeded() || !resolved.value) {
-            return rejectReference(QStringLiteral("TRIGGER_PARAMETER_REFERENCE_INVALID"),
-                FirstMessage(resolved.diagnostics, tr("变量引用没有可验证的来源。")));
-        }
-        const bool preplaced = resolved.value->kind == Trigger::VariableReferenceKind::PreplacedObject;
-        if (preplaced != sealedChoice) {
-            return rejectReference(QStringLiteral("TRIGGER_MAP_OBJECT_SNAPSHOT_REQUIRED"),
-                tr("预放对象引用必须使用当前选择器捕获的来源身份。"));
-        }
+    Trigger::VariableReference reference;
+    const bool composite = choice.callFunction.has_value() || !choice.callArguments.empty() || choice.newVariableType.has_value();
+    const bool reads = choice.valueKind == 1 && !choice.newVariableType;
+    if ((reads || !choice.mapObjectSnapshotIdentity.empty()) && !CheckReferenceChoice(
+            document->argumentNodes[eca->arguments[position]], choice.valueKind, choice.value,
+            choice.mapObjectSnapshotIdentity, composite, mapObjects, reference)) {
+        return false;
+    }
+    if (reads) {
         const Trigger::TriggerTypeSystem types(*project_.uiCatalog_, mapObjects.get());
         const auto* trigger = Editor::FindTrigger(*document, eca->sourceTriggerId);
         const auto locals = trigger ? types.CollectLocals(*document, *trigger) : std::vector<Trigger::LocalVariable>{};
         const auto expected = types.ExpectedType(*document, *eca, position, locals);
-        if (!types.Accepts(expected, resolved.value->type)) {
+        if (!types.Accepts(expected, reference.type)) {
             return rejectReference(QStringLiteral("TRIGGER_PARAMETER_REFERENCE_TYPE"),
                 tr("所选引用的类型“%1”不能用于“%2”参数。")
-                    .arg(QString::fromStdString(resolved.value->type), QString::fromStdString(expected)));
+                    .arg(QString::fromStdString(reference.type), QString::fromStdString(expected)));
         }
         const auto* definition = project_.uiCatalog_->Find(eca->type, eca->name.text);
         const bool writable = (eca->name.text == "SetVariable" && position == 0) ||
@@ -386,13 +407,9 @@ bool TriggerModule::ApplyValueChoice(StableId ecaId, std::size_t position, const
         replacement.callEca.reset();
         replacement.insertCall = 0;
         if (writable) {
-            const auto checked = types.ValidateWritableVariable(*document, replacement, resolved.value->type);
+            const auto checked = types.ValidateWritableVariable(*document, replacement, reference.type);
             if (!checked.Succeeded()) return rejectReference(QStringLiteral("TRIGGER_PARAMETER_NOT_WRITABLE"),
                 FirstMessage(checked.diagnostics, tr("所选引用不能作为赋值目标。")));
-        }
-        if (preplaced && (replacement.insertIndex != 0 || replacement.indexArgument || resolved.value->isArray)) {
-            return rejectReference(QStringLiteral("TRIGGER_MAP_OBJECT_ARRAY_FORBIDDEN"),
-                tr("预放单位或物品是只读标量，不能带数组下标。"));
         }
     }
     TriggerArgumentEditRequest request;
