@@ -12,6 +12,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -65,6 +66,31 @@ fs::path SelfPath() {
 
 std::wstring Quoted(const std::wstring& text) { return L"\"" + text + L"\""; }
 
+std::string Lower(std::string text) {
+    for (auto& c : text) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    return text;
+}
+
+// 宿主代码里让 ntdll 读无效地址：异常地址落在 System32 的模块里（模拟驱动、vulkan-1.dll 里的崩溃）。
+__declspec(noinline) int CrashInSystemModule() {
+    using InitUnicodeString = void(WINAPI*)(void* target, const wchar_t* source);
+    const auto init = reinterpret_cast<InitUnicodeString>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlInitUnicodeString"));
+    if (!init) return -1;
+    unsigned char target[16]{};
+    volatile std::uintptr_t bad = 0x10;
+    init(target, reinterpret_cast<const wchar_t*>(bad));
+    volatile int after = target[0];
+    return after;
+}
+
+int CallFixture(const fs::path& dll, const char* name) {
+    const HMODULE module = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!module) return 2;
+    const auto function = reinterpret_cast<int (*)()>(GetProcAddress(module, name));
+    if (!function) return 2;
+    return function();
+}
+
 // 子进程：崩溃后由崩溃捕获写转储、归属并记账本，再交给先装的过滤器结束进程（不弹系统错误框）。
 int RunChild(std::wstring_view mode, const fs::path& ledger, const fs::path& root, const fs::path& dumps, const fs::path& dll) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
@@ -73,8 +99,8 @@ int RunChild(std::wstring_view mode, const fs::path& ledger, const fs::path& roo
         return EXCEPTION_EXECUTE_HANDLER;
     });
     QtFeedback::InstallCrashCapture(dumps);
-    // render / rendercall：dll 是官方插件包登记的渲染后端（plugins/warvk/bin/ 下），和编辑器启动时一样登记给崩溃过滤器。
-    const bool render = mode == L"render" || mode == L"rendercall";
+    // render*：dll 是官方插件包登记的渲染后端（plugins/warvk/bin/ 下），和编辑器启动时一样登记给崩溃过滤器。
+    const bool render = mode.starts_with(L"render");
     std::vector<PluginModuleTag> modules;
     if (render) modules.push_back({dll, "warvk", std::string(kRenderBackendsContribution), "vulkan"});
     QtFeedback::ConfigureCrashPluginAttribution(ledger, {root}, std::move(modules));
@@ -93,6 +119,16 @@ int RunChild(std::wstring_view mode, const fs::path& ledger, const fs::path& roo
         const PluginCallScope call("warvk", kRenderBackendsContribution, "vulkan");
         volatile int* pointer = nullptr;
         *pointer = 1;
+    } else if (mode == L"rendersystem") {
+        // 调用记录是后端，异常地址在任何插件模块之外（System32 的模块里）。
+        const PluginCallScope call("warvk", kRenderBackendsContribution, "vulkan");
+        (void)CrashInSystemModule();
+    } else if (mode == L"renderstack") {
+        // 没有调用记录：宿主线程进到后端，后端再调系统模块时崩溃（视口每帧提交、改尺寸等调用）。
+        (void)CallFixture(dll, "AudastraCrashTestCrashInSystem");
+    } else if (mode == L"renderthread" || mode == L"thread") {
+        // 后端自己建的线程（渲染线程）在系统模块里崩溃。thread：同样的 DLL 但没登记为渲染后端。
+        (void)CallFixture(dll, "AudastraCrashTestCrashOnOwnThread");
     }
     return 3;
 }
@@ -176,10 +212,16 @@ void TestCrashAttribution(const fs::path& fixtureDll) {
             && ledger.crashes[1].contribution == "luaCalls" && ledger.crashes[1].contributionId == "tick"
             && ledger.crashes[1].location.find(".exe+0x") != std::string::npos, "crash during a plugin call recorded");
     Require(AutoDisabledPluginIds(ledger) == std::vector<std::string>{"crashtest", "demoa"}, "both plugins auto-disabled");
+
+    // 插件自己的线程在系统模块里崩溃，但这个模块没登记（不是渲染后端）：按调用栈归属只认登记过的模块，账本不变。
+    Require(RunChildProcess(L"thread", ledgerPath, root, dumps, dll) == kChildExitCode, "child crashed on the plugin's own thread");
+    ledger = ReadLedger(ledgerPath);
+    Require(ledger.crashes.size() == 2 && ledger.renderFallbacks.empty(), "untagged module on the stack is not attributed");
 }
 
 // 渲染后端（P3p，渲染会话审定第 1 条）：模块在 plugins/warvk/bin/ 下且登记为渲染后端时，崩溃只记“下次改用 D3D11”，
-// 不停用 warvk（地图数据入口照常）；调用记录 renderBackends 期间的崩溃同样处理。账本往返后取走即清空。
+// 不停用 warvk（地图数据入口照常）；调用记录 renderBackends 期间的崩溃同样处理。异常地址在驱动或 System32 模块里时，
+// 按调用记录或崩溃线程的调用栈（后端在自己的渲染线程上建设备、绘制、改尺寸）归到后端。账本往返后取走即清空。
 void TestRenderBackendCrash(const fs::path& fixtureDll) {
     TempDirectory directory;
     const auto root = directory.Path() / "plugins";
@@ -205,7 +247,35 @@ void TestRenderBackendCrash(const fs::path& fixtureDll) {
         const std::vector<PluginModuleTag> otherPlugin{{dll, "demoa", std::string(kRenderBackendsContribution), "vulkan"}};
         const auto mismatch = AttributePluginCrash(address, roots, otherPlugin);
         Require(mismatch && mismatch->pluginId == "warvk" && mismatch->contribution.empty(), "tag of another plugin ignored");
+
+        // 异常地址在插件模块之外（这里用测试程序自己的函数）：调用栈经过登记的后端模块时归到后端，来源 stack。
+        const auto* outside = reinterpret_cast<const void*>(&CrashInSystemModule);
+        const void* stack[] = {outside, address, outside};
+        const auto viaStack = AttributePluginCrash(outside, roots, tagged, stack);
+        Require(viaStack && viaStack->pluginId == "warvk" && viaStack->source == "stack"
+                && viaStack->contribution == kRenderBackendsContribution && viaStack->contributionId == "vulkan"
+                && Lower(viaStack->location).find(".exe+0x") != std::string::npos, "stack through the tagged backend");
+        Require(!AttributePluginCrash(outside, roots, {}, stack), "stack attribution needs a registered module");
+        const void* hostOnly[] = {outside, outside};
+        Require(!AttributePluginCrash(outside, roots, tagged, hostOnly), "stack without the backend is not attributed");
         FreeLibrary(module);
+    }
+
+    // 从现场展开调用栈：第一帧是现场地址，之后能展开到调用者（本函数在测试程序里）。
+    {
+        CONTEXT context{};
+        RtlCaptureContext(&context);
+        const void* frames[64]{};
+        const auto depth = CaptureCrashStack(&context, frames);
+        HMODULE self = GetModuleHandleW(nullptr);
+        std::size_t inSelf = 0;
+        for (std::size_t i = 0; i < depth; ++i) {
+            HMODULE owner = nullptr;
+            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    static_cast<LPCWSTR>(frames[i]), &owner) && owner == self) ++inSelf;
+        }
+        Require(depth >= 3 && inSelf >= 2, "crash stack unwound from a context");
+        Require(CaptureCrashStack(nullptr, frames) == 0, "no context, no stack");
     }
 
     const auto ledgerPath = directory.Path() / "plugin-state" / "ledger.json";
@@ -224,9 +294,24 @@ void TestRenderBackendCrash(const fs::path& fixtureDll) {
     Require(ledger.crashes.size() == 2 && ledger.crashes[1].source == "call" && ledger.autoDisabled.empty()
             && ledger.renderFallbacks.size() == 2 && ledger.renderFallbacks[1].pluginId == "warvk", "render call crash falls back too");
 
+    // 驱动崩溃（渲染会话补充）：异常地址在 System32 的模块里，不在任何插件模块里，结果同样只是下次改用 D3D11。
+    const auto driverLike = [&](std::wstring_view mode, std::string_view source, std::size_t index) {
+        Require(RunChildProcess(mode, ledgerPath, root, dumps, dll) == kChildExitCode, "child crashed in a system module");
+        ledger = ReadLedger(ledgerPath);
+        const bool recorded = ledger.crashes.size() == index + 1 && ledger.crashes[index].pluginId == "warvk"
+            && ledger.crashes[index].source == source && ledger.crashes[index].contribution == kRenderBackendsContribution
+            && ledger.crashes[index].contributionId == "vulkan" && Lower(ledger.crashes[index].location).find("ntdll.dll+0x") != std::string::npos;
+        Require(recorded, "driver-like crash attributed to the render backend");
+        Require(ledger.autoDisabled.empty() && ledger.renderFallbacks.size() == index + 1
+                && ledger.renderFallbacks[index].backendId == "vulkan", "driver-like crash only falls back to D3D11");
+    };
+    driverLike(L"rendersystem", "call", 2);   // 调用记录是后端，异常地址在插件模块之外
+    driverLike(L"renderstack", "stack", 3);   // 没有调用记录，宿主线程经后端进系统模块
+    driverLike(L"renderthread", "stack", 4);  // 后端自己的线程（渲染线程）
+
     // 下次启动取走：账本里清掉，写回后不再有这一项。
     const auto taken = TakePluginRenderFallbacks(ledger);
-    Require(taken.size() == 2 && ledger.renderFallbacks.empty(), "fallbacks taken once");
+    Require(taken.size() == 5 && ledger.renderFallbacks.empty(), "fallbacks taken once");
     Require(WritePluginLedger(ledgerPath, ledger).Succeeded(), "ledger written back");
     const auto text = IO::ReadFileBytes(ledgerPath);
     Require(text.Succeeded() && text.value

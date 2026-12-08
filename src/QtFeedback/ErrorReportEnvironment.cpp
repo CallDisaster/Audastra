@@ -242,15 +242,19 @@ struct CrashPluginConfig {
 std::atomic<const CrashPluginConfig*> crashPlugins{nullptr};
 
 // 归到插件时写账本，返回接在崩溃日志后面的说明；归不到时为空。
-std::string AttributeToPlugin(const void* address, const char* code) {
+std::string AttributeToPlugin(const void* address, const void* context, const char* code) {
     const auto* config = crashPlugins.load();
     if (!config) return {};
-    auto crash = Plugins::AttributePluginCrash(address, config->roots, config->modules);
+    // 崩溃线程的调用栈：渲染后端在自己的线程上调驱动，驱动里的崩溃只能按栈经过后端模块归属。
+    const void* frames[64]{};
+    const auto depth = Plugins::CaptureCrashStack(context, frames);
+    auto crash = Plugins::AttributePluginCrash(address, config->roots, config->modules, std::span<const void* const>(frames, depth));
     if (!crash) return {};
     crash->code = code;
     crash->at = Plugins::PluginLedgerTimestamp();
-    const std::string text = "；归到插件“" + crash->pluginId + "”" + (crash->source == "call"
-        ? "（调用 " + crash->contribution + (crash->contributionId.empty() ? "" : "/" + crash->contributionId) + " 时）"
+    const std::string contribution = crash->contribution + (crash->contributionId.empty() ? "" : "/" + crash->contributionId);
+    const std::string text = "；归到插件“" + crash->pluginId + "”" + (crash->source == "call" ? "（调用 " + contribution + " 时）"
+        : crash->source == "stack" ? "（崩溃线程的调用栈经过 " + contribution + "）"
         : std::string("（模块在插件目录里）"));
     const auto recorded = Plugins::UpdatePluginLedger(config->ledger, [&](Plugins::PluginLedger& ledger) {
         Plugins::RecordPluginCrash(ledger, *crash);
@@ -269,7 +273,7 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
         RunLog::Error("崩溃", std::string("程序崩溃：异常 ") + code + "，位置 "
             + (address ? Plugins::ModuleLocation(address) : std::string("未知"))
             + (dumped ? "；转储 " + IO::PathUtf8(fs::path(path).filename()) : std::string("；转储没有写成"))
-            + AttributeToPlugin(address, code));
+            + AttributeToPlugin(address, info ? info->ContextRecord : nullptr, code));
     }
     return previousFilter ? previousFilter(info) : EXCEPTION_CONTINUE_SEARCH;
 }

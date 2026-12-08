@@ -54,8 +54,10 @@ struct PluginCall {
 
 struct PluginCrash {
     std::string pluginId, contribution, contributionId;
-    std::string source;    // "call"：本线程的调用记录；"module"：异常地址所在模块在插件目录里
-    std::string location;  // 模块文件名+偏移
+    // "call"：本线程的调用记录；"module"：异常地址所在模块在插件目录里；
+    // "stack"：异常地址不在插件模块里（如显卡驱动、System32 的 vulkan-1.dll），崩溃线程的调用栈经过登记的模块
+    std::string source;
+    std::string location;  // 异常地址：模块文件名+偏移
     std::string code;      // 异常代码，如 0xC0000005
     std::string at;        // 本地时间 YYYY-MM-DDTHH:MM:SS
 };
@@ -64,10 +66,16 @@ struct PluginModuleTag {
     std::filesystem::path module;
     std::string pluginId, contribution, contributionId;
 };
-// 崩溃过滤器里用：先看本线程的调用记录，再看异常地址所在模块是不是在插件目录的 <id>\bin\ 下；
-// 模块在 tagged 里时贡献点取自登记。归不到插件（或只归到 core）时为空。code 与 at 由调用方填。
+// 崩溃过滤器里用：先看本线程的调用记录，再看异常地址所在模块是不是在插件目录的 <id>\bin\ 下
+// （模块在 tagged 里时贡献点取自登记）；都不是时，看崩溃线程的调用栈 stack 有没有经过 tagged 里的模块。
+// 渲染后端在自己建的线程上建设备、每帧绘制、改尺寸，驱动里的崩溃只能这样归到后端；栈归属只认登记过的模块。
+// 归不到插件（或只归到 core）时为空。code 与 at 由调用方填。
 [[nodiscard]] std::optional<PluginCrash> AttributePluginCrash(const void* address,
-    std::span<const std::filesystem::path> roots, std::span<const PluginModuleTag> tagged = {});
+    std::span<const std::filesystem::path> roots, std::span<const PluginModuleTag> tagged = {},
+    std::span<const void* const> stack = {});
+// 从异常现场（context 是 EXCEPTION_POINTERS::ContextRecord）展开崩溃线程的调用栈，写返回地址到 frames，
+// 第一项是异常地址。只在 x64 上展开；读到坏栈就停，返回已取到的个数。崩溃过滤器里调用，不分配内存。
+[[nodiscard]] std::size_t CaptureCrashStack(const void* context, std::span<const void*> frames) noexcept;
 // 地址所在模块的文件名+偏移；找不到模块时为“未知模块”。
 [[nodiscard]] std::string ModuleLocation(const void* address);
 // 账本里的时间：本地时间 YYYY-MM-DDTHH:MM:SS。

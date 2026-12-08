@@ -160,8 +160,68 @@ std::string ModuleLocation(const void* address) {
     return IO::PathUtf8(std::filesystem::path(path).filename()) + offset;
 }
 
+namespace {
+// 地址所在模块的句柄与完整路径；不在任何模块里（或路径太长）时为空。
+std::optional<std::pair<HMODULE, std::filesystem::path>> ModuleOf(const void* address) {
+    HMODULE module = nullptr;
+    if (!address || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            static_cast<LPCWSTR>(address), &module) || !module) return std::nullopt;
+    wchar_t path[1024]{};
+    const auto length = GetModuleFileNameW(module, path, static_cast<DWORD>(std::size(path)));
+    if (!length || length >= std::size(path)) return std::nullopt;
+    return std::pair{module, std::filesystem::path(path)};
+}
+
+// 模块是登记过的哪一项（同一插件、同一文件）；pluginId 为空时不限插件。
+const PluginModuleTag* TagOf(const std::filesystem::path& module, std::span<const PluginModuleTag> tagged, std::string_view pluginId) {
+    for (const auto& tag : tagged) {
+        std::error_code error;
+        if (!pluginId.empty() && tag.pluginId != pluginId) continue;
+        if (!AttributableId(tag.pluginId) || !std::filesystem::equivalent(module, tag.module, error) || error) continue;
+        return &tag;
+    }
+    return nullptr;
+}
+
+#if defined(_M_X64)
+// 从异常现场逐帧展开。只用栈上的固定数组，不分配内存；坏栈导致的访问异常在这里吃掉，返回已取到的帧。
+std::size_t UnwindFrames(CONTEXT& context, const void** frames, std::size_t capacity) noexcept {
+    std::size_t count = 0;
+    __try {
+        while (count < capacity && context.Rip) {
+            frames[count++] = reinterpret_cast<const void*>(context.Rip);
+            DWORD64 imageBase = 0;
+            if (const auto function = RtlLookupFunctionEntry(context.Rip, &imageBase, nullptr)) {
+                void* handlerData = nullptr;
+                DWORD64 establisherFrame = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, function, &context, &handlerData, &establisherFrame, nullptr);
+            } else {
+                // 叶函数没有展开信息：返回地址就在栈顶。
+                context.Rip = *reinterpret_cast<const DWORD64*>(context.Rsp);
+                context.Rsp += sizeof(DWORD64);
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return count;
+}
+#endif
+} // namespace
+
+std::size_t CaptureCrashStack(const void* context, std::span<const void*> frames) noexcept {
+#if defined(_M_X64)
+    if (!context || frames.empty()) return 0;
+    CONTEXT current = *static_cast<const CONTEXT*>(context);
+    return UnwindFrames(current, frames.data(), frames.size());
+#else
+    (void)context;
+    (void)frames;
+    return 0;
+#endif
+}
+
 std::optional<PluginCrash> AttributePluginCrash(const void* address, std::span<const std::filesystem::path> roots,
-    std::span<const PluginModuleTag> tagged) {
+    std::span<const PluginModuleTag> tagged, std::span<const void* const> stack) {
     if (currentCall && AttributableId(currentCall->pluginId)) {
         PluginCrash crash;
         crash.pluginId = currentCall->pluginId;
@@ -171,27 +231,38 @@ std::optional<PluginCrash> AttributePluginCrash(const void* address, std::span<c
         crash.location = address ? ModuleLocation(address) : "未知";
         return crash;
     }
-    if (!address) return std::nullopt;
-    HMODULE module = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            static_cast<LPCWSTR>(address), &module) || !module) return std::nullopt;
-    wchar_t path[1024]{};
-    const auto length = GetModuleFileNameW(module, path, static_cast<DWORD>(std::size(path)));
-    if (!length || length >= std::size(path)) return std::nullopt;
-    auto id = PluginOfModulePath(std::filesystem::path(path), roots);
-    if (!id) return std::nullopt;
-    PluginCrash crash;
-    crash.pluginId = std::move(*id);
-    crash.source = "module";
-    crash.location = ModuleLocation(address);
-    for (const auto& tag : tagged) {
-        std::error_code error;
-        if (tag.pluginId != crash.pluginId || !std::filesystem::equivalent(std::filesystem::path(path), tag.module, error) || error) continue;
-        crash.contribution = tag.contribution;
-        crash.contributionId = tag.contributionId;
-        break;
+    const auto faulting = ModuleOf(address);
+    if (faulting) {
+        if (auto id = PluginOfModulePath(faulting->second, roots)) {
+            PluginCrash crash;
+            crash.pluginId = std::move(*id);
+            crash.source = "module";
+            crash.location = ModuleLocation(address);
+            if (const auto* tag = TagOf(faulting->second, tagged, crash.pluginId)) {
+                crash.contribution = tag->contribution;
+                crash.contributionId = tag->contributionId;
+            }
+            return crash;
+        }
     }
-    return crash;
+    // 异常地址不在插件模块里：崩溃线程的调用栈经过登记的模块（渲染后端在自己的线程里调驱动）时归到它。
+    if (tagged.empty()) return std::nullopt;
+    HMODULE previous = nullptr;
+    for (const auto* frame : stack) {
+        const auto module = ModuleOf(frame);
+        if (!module || module->first == previous) continue;
+        previous = module->first;
+        if (const auto* tag = TagOf(module->second, tagged, {})) {
+            PluginCrash crash;
+            crash.pluginId = tag->pluginId;
+            crash.contribution = tag->contribution;
+            crash.contributionId = tag->contributionId;
+            crash.source = "stack";
+            crash.location = address ? ModuleLocation(address) : "未知";
+            return crash;
+        }
+    }
+    return std::nullopt;
 }
 
 std::string PluginLedgerTimestamp() {
