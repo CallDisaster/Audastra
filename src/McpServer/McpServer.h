@@ -50,6 +50,9 @@ struct ToolPolicy {
     [[nodiscard]] bool Allows(ToolPermission permission) const noexcept;
 };
 
+// 规则（插件 P3a，渲染会话审定 E）：MCP 工具不得写插件的启用与授权设置（plugins/grants/*、plugins/enabled、
+// plugins/disabled、plugins/project/*）。以后增加任何写编辑器设置的工具，都必须先用
+// Plugins::IsProtectedPluginSettingsKey（War3MapCore/Plugins/PluginConsent.h）拒绝这些键；启用第三方插件只能由用户在插件页确认。
 struct ToolDefinition {
     QString name;
     QString description;
