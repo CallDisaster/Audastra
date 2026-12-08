@@ -768,10 +768,10 @@ void TestPluginReliability() {
     }
 
     // 模块路径：插件目录根下 <id>\bin\ 里的文件，不分大小写、正反斜杠；保留 id、不合法 id、不在 bin 下的不算。
-    const std::vector<std::filesystem::path> roots{L"C:\\Audastra\\plugins", L"D:/Users/A/AppData/Audastra/plugins/"};
+    const std::vector<std::filesystem::path> roots{L"C:\\Audastra\\plugins", L"D:/Synthetic/Profile/Audastra/plugins/"};
     Require(PluginOfModulePath(L"C:\\Audastra\\Plugins\\demoa\\BIN\\demo.dll", roots) == std::optional<std::string>("demoa"),
         "module in a plugin bin folder");
-    Require(PluginOfModulePath(L"D:\\Users\\A\\AppData\\Audastra\\plugins\\demob\\bin\\sub\\x.dll", roots)
+    Require(PluginOfModulePath(L"D:\\Synthetic\\Profile\\Audastra\\plugins\\demob\\bin\\sub\\x.dll", roots)
             == std::optional<std::string>("demob"), "nested module in the user root");
     Require(!PluginOfModulePath(L"C:\\Audastra\\plugins\\demoa\\demo.dll", roots), "not under bin");
     Require(!PluginOfModulePath(L"C:\\Audastra\\plugins\\demoa\\bin", roots), "bin itself is not a module");
