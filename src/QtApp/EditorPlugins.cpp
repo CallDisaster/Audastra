@@ -2,9 +2,11 @@
 
 #include "../QtCommon/ApplicationPaths.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Plugins/PluginDescription.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -83,21 +85,60 @@ QString UserPluginsDirectory() {
     return data.isEmpty() ? QString{} : QDir(data).filePath(QStringLiteral("plugins"));
 }
 
-std::vector<Plugins::PluginRecord> ScanEditorPlugins() {
+std::filesystem::path ProjectPluginsRoot(const std::filesystem::path& mapSource) {
+    std::error_code error;
+    if (mapSource.empty() || !std::filesystem::is_directory(mapSource, error)) return {};
+    return mapSource / L".audastra" / L"plugins";
+}
+
+QString ProjectPluginsEnabledKey(const std::filesystem::path& projectRoot) {
+    const auto normalized = QString::fromStdWString(projectRoot.lexically_normal().wstring()).toLower();
+    return QStringLiteral("plugins/project/%1/enabled")
+        .arg(QString::fromLatin1(QCryptographicHash::hash(normalized.toUtf8(), QCryptographicHash::Sha1).toHex()));
+}
+
+std::vector<Plugins::PluginRecord> ScanEditorPlugins(const std::filesystem::path& projectRoot) {
     Plugins::PluginCatalogOptions options;
     options.roots.emplace_back(Plugins::PluginLocation::Installed, PathOf(InstalledPluginsDirectory()));
     if (const auto user = UserPluginsDirectory(); !user.isEmpty())
         options.roots.emplace_back(Plugins::PluginLocation::User, PathOf(user));
+    if (const auto project = ProjectPluginsRoot(projectRoot); !project.empty())
+        options.roots.emplace_back(Plugins::PluginLocation::Project, project);
     options.editorVersion = EditorVersion();
     options.safeMode = PluginSafeMode();
     options.autoDisabled = PluginAutoDisabledIds();
     QSettings settings;
-    for (const auto& id : settings.value(Text(Plugins::kEnabledPluginsSettingsKey)).toStringList()) {
-        options.enabled.push_back(id.toStdString());
+    QStringList granted;
+    const auto readGrant = [&](const QString& id) {
+        if (granted.contains(id)) return;
+        granted << id;
         const auto grant = settings.value(QString::fromStdString(Plugins::PluginGrantSettingsKey(id.toStdString()))).toString();
         if (auto decoded = Plugins::DecodePluginGrant(grant.toStdString())) options.grants.push_back(std::move(*decoded));
+    };
+    for (const auto& id : settings.value(Text(Plugins::kEnabledPluginsSettingsKey)).toStringList()) {
+        options.enabled.push_back(id.toStdString());
+        readGrant(id);
     }
+    if (!projectRoot.empty())
+        for (const auto& id : settings.value(ProjectPluginsEnabledKey(projectRoot)).toStringList()) {
+            options.projectEnabled.push_back(id.toStdString());
+            readGrant(id);
+        }
     return Plugins::ScanPluginCatalog(options);
+}
+
+QString PluginLogPath(const QString& pluginId) {
+    const auto data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    return data.isEmpty() ? QString{} : QDir(data).filePath(QStringLiteral("plugin-state/%1/log.txt").arg(pluginId));
+}
+
+bool PluginGranted(const Plugins::PluginRecord& record) {
+    if ((record.location != Plugins::PluginLocation::User && record.location != Plugins::PluginLocation::Project) || !record.manifest)
+        return false;
+    const auto text = QSettings().value(QString::fromStdString(Plugins::PluginGrantSettingsKey(record.id))).toString();
+    const auto grant = Plugins::DecodePluginGrant(text.toStdString());
+    return grant && !Plugins::GrantMismatch(&*grant, record.id, record.fingerprint, IO::PathUtf8(record.root),
+        record.manifest->permissions);
 }
 
 bool CanDisablePluginEntries(const Plugins::PluginRecord& record) {
@@ -148,6 +189,9 @@ QString PluginReason(const Plugins::PluginRecord& record) {
     for (const auto& diagnostic : record.diagnostics) messages << QString::fromStdString(diagnostic.message);
     if (messages.isEmpty() && record.state == Plugins::PluginState::NotLoaded)
         messages << QObject::tr("本版本只检查、不加载外部插件的贡献。");
+    if (record.state == Plugins::PluginState::SafeMode)
+        messages << (record.location == Plugins::PluginLocation::Builtin
+            ? QObject::tr("安全模式下关掉入口，插件的数据照常读写。") : QObject::tr("安全模式下不加载第三方插件。"));
     if (record.state == Plugins::PluginState::AutoDisabled) {
         const auto id = QString::fromStdString(record.id);
         if (const auto reason = PluginAutoDisabledReason(id); !reason.isEmpty()) messages << reason;
@@ -182,6 +226,20 @@ QJsonObject PluginCatalogJson(const std::vector<Plugins::PluginRecord>& records,
             {"location", Text(Plugins::PluginLocationName(record.location))},
             {"state", Text(Plugins::PluginStateName(record.state))}, {"mcp_tools", toolCounts.value(id, 0)}};
         if (!record.root.empty()) item.insert("root", QString::fromStdString(IO::PathUtf8(record.root)));
+        if (record.manifest) {
+            if (!record.manifest->description.empty()) item.insert("description", QString::fromStdString(record.manifest->description));
+            QJsonArray permissions;
+            for (const auto permission : record.manifest->permissions) permissions.append(Text(Plugins::PluginPermissionName(permission)));
+            item.insert("permissions", permissions);
+            QJsonObject contributions;
+            for (const auto& [key, count] : Plugins::PluginContributionCounts(record.manifest->contributes))
+                contributions.insert(QString::fromStdString(key), static_cast<qint64>(count));
+            item.insert("contributions", contributions);
+        }
+        if (record.location == Plugins::PluginLocation::User || record.location == Plugins::PluginLocation::Project)
+            item.insert("granted", PluginGranted(record));
+        if (const auto reason = PluginReason(record); !reason.isEmpty()) item.insert("state_reason", reason);
+        if (record.id != Plugins::kCorePluginId) item.insert("log", PluginLogPath(id));
         QJsonArray diagnostics;
         for (const auto& diagnostic : record.diagnostics)
             diagnostics.append(QJsonObject{{"code", QString::fromStdString(diagnostic.code)},

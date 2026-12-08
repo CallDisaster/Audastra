@@ -472,6 +472,10 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         const auto plugin = value.toObject();
         if (plugin.value("location").toString() != "builtin") continue;
         QCOMPARE(plugin.value("state").toString(), QStringLiteral("active"));
+        // 内置插件没有清单字段，也不需要授权；core 之外都给出日志位置。
+        QVERIFY(!plugin.contains("permissions") && !plugin.contains("granted") && !plugin.contains("state_reason"));
+        QCOMPARE(plugin.contains("log"), plugin.value("id").toString() != QStringLiteral("core"));
+        if (plugin.contains("log")) QVERIFY(plugin.value("log").toString().endsWith(QStringLiteral("plugin-state/warvk/log.txt")));
         pluginTools.insert(plugin.value("id").toString(), plugin.value("mcp_tools").toInt());
     }
     const bool warvkBuilt = War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId);

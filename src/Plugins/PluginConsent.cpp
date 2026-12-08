@@ -93,6 +93,11 @@ std::string PluginGrantSettingsKey(std::string_view pluginId) {
     return "plugins/grants/" + std::string(pluginId);
 }
 
+PluginGrant MakePluginGrant(std::string_view id, std::string_view fingerprint, std::string_view root,
+    std::span<const PluginPermission> permissions) {
+    return {std::string(id), std::string(fingerprint), std::string(root), PermissionNames(permissions)};
+}
+
 std::optional<std::string> GrantMismatch(const PluginGrant* grant, std::string_view id, std::string_view fingerprint,
     std::string_view root, std::span<const PluginPermission> permissions) {
     if (!grant || grant->id != id) return std::string("还没有确认启用这个插件。");

@@ -8,6 +8,8 @@
 #include <QMap>
 #include <QString>
 
+#include <filesystem>
+
 #include <string>
 #include <vector>
 
@@ -28,7 +30,16 @@ void MarkPluginReenabled(const QString& pluginId);
 [[nodiscard]] QString InstalledPluginsDirectory();
 [[nodiscard]] QString UserPluginsDirectory();
 
-[[nodiscard]] std::vector<Plugins::PluginRecord> ScanEditorPlugins();
+// 地图项目的插件目录（<项目>\.audastra\plugins）：只有打开的是地图文件夹时才有，归档地图没有项目目录。
+[[nodiscard]] std::filesystem::path ProjectPluginsRoot(const std::filesystem::path& mapSource);
+// 项目目录插件按项目记启用：plugins/project/<项目根小写路径的 SHA-1>/enabled（P3a 只列出，不能启用）。
+[[nodiscard]] QString ProjectPluginsEnabledKey(const std::filesystem::path& projectRoot);
+// projectRoot 为当前地图项目（ProjectPluginsRoot 的上两级）；为空时不扫项目目录。
+[[nodiscard]] std::vector<Plugins::PluginRecord> ScanEditorPlugins(const std::filesystem::path& projectRoot = {});
+// 插件日志 <AppData>/plugin-state/<id>/log.txt（Core 的 AppendPluginLog 写）。
+[[nodiscard]] QString PluginLogPath(const QString& pluginId);
+// 用户目录、项目目录插件：授权记录在，并且和现在的指纹、权限、目录对得上。其他来源不需要授权，返回 false。
+[[nodiscard]] bool PluginGranted(const Plugins::PluginRecord& record);
 
 // 内置插件（core 除外）可以停用入口：写设置 plugins/disabled，重启后生效。插件的数据照常读写。
 [[nodiscard]] bool CanDisablePluginEntries(const Plugins::PluginRecord& record);

@@ -27,7 +27,7 @@
 | 工具 | 作用 |
 |---|---|
 | `editor_state` | 当前 GUI 工程身份、修订及可用能力 |
-| `editor_plugins_list` | 列出内置和插件目录里的插件：版本、来源、状态、原因及各自登记的工具数 |
+| `editor_plugins_list` | 列出内置和插件目录里的插件：版本、来源、状态和原因（`state_reason`）、说明、申请的权限、是否已确认（`granted`）、各贡献点个数、日志位置及各自登记的工具数。只读：Agent 不能启用插件 |
 | `editor_plugin_data_remove` | 移除不在的插件留在地图里的全部数据（要 confirm），进撤销栈，保存时按没有这个插件重建脚本 |
 | `editor_query_trigger_graph` | 有界查询当前自然语言 T、分类、变量、节点及图绑定 |
 | `editor_get_ui_catalog` | 查询当前生效的事件、条件、动作和函数签名 |

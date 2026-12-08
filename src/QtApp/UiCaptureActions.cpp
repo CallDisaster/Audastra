@@ -1,5 +1,8 @@
 #include "MainWindow.h"
 #include "AgentWindow.h"
+#include "EditorPlugins.h"
+#include "PluginConsentDialog.h"
+#include "PluginsSettingsPage.h"
 #include "Shell/StartupPage.h"
 #include "Widgets/PopoverSurface.h"
 
@@ -22,6 +25,7 @@
 #include <QStackedWidget>
 #include <QTimer>
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 
@@ -170,6 +174,30 @@ bool MainWindow::CaptureUi(const std::filesystem::path& directory, QStringList& 
             settle(500);
             if (!formCaptured) { log << QStringLiteral("capture-ui=variables-properties-unavailable"); ok = false; }
         }
+    }
+    // 插件页与第三方插件的启用确认框（P3 设计稿 §12.1 第 4 条）：插件页按真实目录扫描；有可启用的第三方插件时
+    // 打开第一个的确认框，抓取后取消，不改设置。没有可启用的第三方插件时只记一行，不算失败。
+    {
+        const auto projectRoot = project_ ? project_->sourceArchivePath_ : std::filesystem::path{};
+        War3Map::QtApp::PluginsSettingsPage page(projectRoot);
+        page.resize(960, 640);
+        page.show();
+        settle(200);
+        capture(page, QStringLiteral("plugins"), QStringLiteral("plugins_page"));
+        page.hide();
+        const auto records = War3Map::QtApp::ScanEditorPlugins(projectRoot);
+        const auto candidate = std::find_if(records.begin(), records.end(), [](const War3Map::Plugins::PluginRecord& record) {
+            return record.manifest && (record.location == War3Map::Plugins::PluginLocation::User
+                || record.location == War3Map::Plugins::PluginLocation::Installed)
+                && (record.state == War3Map::Plugins::PluginState::Disabled || record.state == War3Map::Plugins::PluginState::NeedsConsent);
+        });
+        if (candidate != records.end()) {
+            War3Map::QtApp::PluginConsentDialog consent(*candidate, this);
+            consent.show();
+            settle(200);
+            capture(consent, QStringLiteral("plugin-consent"), QStringLiteral("plugin_consent"));
+            consent.reject();
+        } else log << QStringLiteral("capture-ui=plugin-consent-no-candidate");
     }
     if (captureTheme) {
         const auto captureVisible = [&](QWidget* subject, const QString& name) {

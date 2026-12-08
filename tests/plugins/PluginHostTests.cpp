@@ -8,6 +8,7 @@
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
+#include "War3MapCore/Plugins/PluginDescription.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/PluginMapData.h"
@@ -900,6 +901,57 @@ void TestPluginReliability() {
     Require(PluginEntriesShown(kWarVKPluginId) == shown, "suspension cleared");
 }
 
+// 插件页和确认框的说明（P3 设计稿 §6.2、§10）：权限白话、会加什么（含“会往地图脚本里写代码”和 Skill）、贡献计数、
+// 授权记录与比对同一口径、插件日志 1 MiB 轮换。
+void TestPluginDescription() {
+    for (const auto permission : {PluginPermission::MapRead, PluginPermission::MapEdit, PluginPermission::MapSave,
+             PluginPermission::Process, PluginPermission::Network, PluginPermission::Native, PluginPermission::GameEnv})
+        Require(!PluginPermissionText(permission).empty(), "every permission has plain text");
+    const auto full = Parse(WithContributes("demo",
+        "{\"ownedMembers\":[{\"id\":\"data\",\"path\":\"data.json\",\"format\":\"json\",\"maxBytes\":65536}],"
+        "\"mapSettings\":{\"schema\":\"schemas/map.json\",\"title\":\"示例\"},"
+        "\"commands\":[{\"id\":\"count\",\"title\":\"统计\",\"handler\":\"count\"}],"
+        "\"mcpTools\":[{\"name\":\"demo_count\",\"description\":\"统计\",\"inputSchema\":\"schemas/count.json\","
+        "\"permission\":\"query\",\"handler\":\"countTool\"}],"
+        "\"scriptSections\":[{\"id\":\"init\",\"inputs\":[\"data.json\"],\"handler\":\"initSection\"}],"
+        "\"skills\":[{\"path\":\"skills/demo/SKILL.md\"}]}"));
+    Require(full.Succeeded(), "description manifest parses");
+    const auto lines = PluginContributionLines(*full.value);
+    const auto has = [&](std::string_view text) {
+        return std::any_of(lines.begin(), lines.end(), [&](const std::string& line) { return line.find(text) != std::string::npos; });
+    };
+    Require(has("1 条命令（统计）") && has("demo_count（查询）") && has("会往地图脚本里写代码：脚本段 init")
+            && has("audastra\\demo\\data.json") && has("地图设置页：示例") && has("Skill）：skills/demo/SKILL.md"),
+        "contribution lines name what the plugin adds");
+    const auto counts = PluginContributionCounts(full.value->contributes);
+    Require(counts.size() == 6 && counts[0] == std::pair<std::string, std::size_t>{"ownedMembers", 1}
+            && counts[2].first == "commands" && counts[5] == std::pair<std::string, std::size_t>{"skills", 1}, "counts in schema order");
+    const auto bare = Parse(Manifest("bare"));
+    Require(bare.Succeeded() && PluginContributionLines(*bare.value) == std::vector<std::string>{"不往编辑器里加任何东西"}
+            && PluginContributionCounts(bare.value->contributes).empty(), "a plugin that adds nothing says so");
+
+    const std::vector<PluginPermission> permissions{PluginPermission::MapSave, PluginPermission::MapRead};
+    // 指纹是 64 位十六进制的 SHA-256；短了的授权记录读回时会被丢弃。
+    const std::string madeFrom(64, 'a'), changed(64, 'b');
+    const auto grant = MakePluginGrant("demo", madeFrom, "C:\\Plugins\\demo", permissions);
+    Require(grant.permissions == std::vector<std::string>{"map.read", "map.save"}
+            && !GrantMismatch(&grant, "demo", madeFrom, "c:\\plugins\\DEMO", permissions), "grant matches what it was made from");
+    Require(GrantMismatch(&grant, "demo", changed, "C:\\Plugins\\demo", permissions).has_value(), "changed files need consent again");
+    Require(DecodePluginGrant(EncodePluginGrant(grant)) == grant, "grant round trip");
+
+    TempDirectory directory;
+    const auto log = directory.Path() / "plugin-state" / "demo" / "log.txt";
+    Require(AppendPluginLog(log, "第一行").Succeeded() && AppendPluginLog(log, "第二行").Succeeded(), "log written");
+    const auto text = IO::ReadFileBytes(log);
+    Require(text.Succeeded() && text.value->size() > 0
+            && std::string(reinterpret_cast<const char*>(text.value->data()), text.value->size()).find(" 第二行\n") != std::string::npos,
+        "log lines carry a timestamp and end with a newline");
+    Require(IO::WriteFileBytes(log, std::vector<std::byte>(static_cast<std::size_t>(kPluginLogMaxBytes), std::byte{'x'})).Succeeded(),
+        "fill the log");
+    Require(AppendPluginLog(log, "轮换后").Succeeded() && std::filesystem::file_size(directory.Path() / "plugin-state" / "demo" / "log.1.txt")
+            == kPluginLogMaxBytes && std::filesystem::file_size(log) < 100, "a full log rolls over to log.1.txt");
+}
+
 int main() {
     try {
         TestVersionsAndRanges();
@@ -917,6 +969,7 @@ int main() {
         TestConsentCatalog();
         TestScriptSectionCacheSave();
         TestPluginReliability();
+        TestPluginDescription();
     } catch (const std::exception& failure) {
         std::cerr << "FAIL: " << failure.what() << '\n';
         return 1;

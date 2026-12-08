@@ -38,6 +38,9 @@ struct PluginGrant {
     std::vector<std::string> permissions;
     auto operator<=>(const PluginGrant&) const = default;
 };
+// 用户在确认框点“启用”时记下的授权：权限名排好序，和 GrantMismatch 的比对口径一致。
+[[nodiscard]] PluginGrant MakePluginGrant(std::string_view id, std::string_view fingerprint, std::string_view root,
+    std::span<const PluginPermission> permissions);
 [[nodiscard]] std::string EncodePluginGrant(const PluginGrant& grant);
 [[nodiscard]] std::optional<PluginGrant> DecodePluginGrant(std::string_view json);
 

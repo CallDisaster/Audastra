@@ -6,6 +6,7 @@
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/PluginDescription.h"
 #include "War3MapCore/Plugins/PluginReliability.h"
 
 #include <QDir>
@@ -76,6 +77,25 @@ std::string Joined(const std::vector<std::string>& ids) {
     return text;
 }
 
+// 插件还装着：内置插件随构建带着，外部插件在安装目录或用户目录里有清单。卸掉的插件留在账本里的停用记录不再提示。
+bool PluginInstalled(const std::string& pluginId) {
+    if (pluginId == Plugins::kWarVKPluginId) return Plugins::PluginPresent(pluginId);
+    for (const auto& root : {InstalledPluginsDirectory(), UserPluginsDirectory()}) {
+        if (root.isEmpty()) continue;
+        std::error_code error;
+        if (std::filesystem::is_regular_file(std::filesystem::path(root.toStdWString()) / pluginId / "plugin.json", error)) return true;
+    }
+    return false;
+}
+
+// 写插件日志 <AppData>/plugin-state/<id>/log.txt；写不成只记运行日志，不影响编辑器。
+void LogPlugin(const std::string& pluginId, const std::string& line) {
+    const auto path = PluginLogPath(QString::fromStdString(pluginId));
+    if (path.isEmpty()) return;
+    if (const auto written = Plugins::AppendPluginLog(std::filesystem::path(path.toStdWString()), line); !written.Succeeded())
+        RunLog::Warning("插件", "插件“" + pluginId + "”的日志没有写成：" + written.diagnostics.front().message);
+}
+
 // 安全模式下关掉全部内置插件（core 除外）的入口；否则只关自动停用的内置插件。
 void ApplySuspension(bool safeMode, const std::vector<Plugins::PluginAutoDisabled>& autoDisabled) {
     std::vector<std::string> suspended;
@@ -122,7 +142,7 @@ void StartManagedPluginStartup() {
         state.autoDisabled = ledger.autoDisabled;
     }
     for (const auto& entry : ledger.autoDisabled)
-        SetPluginAutoDisabled(Text(entry.pluginId), QObject::tr("上次运行时%1（%2）").arg(Text(entry.detail), Text(entry.at)));
+        SetPluginAutoDisabled(Text(entry.pluginId), QObject::tr("于 %1 %2").arg(Text(entry.at), Text(entry.detail)));
     const bool safeMode = requested || decision.safeMode;
     SetPluginSafeMode(safeMode);
     ApplySuspension(safeMode, ledger.autoDisabled);
@@ -133,8 +153,10 @@ void StartManagedPluginStartup() {
         RunLog::Warning("插件", "上两次启动都在主窗口出现前结束，当时启用了第三方插件 " + Joined(decision.plugins)
             + "；本次自动进安全模式。");
     else if (requested) RunLog::Info("插件", "安全模式（启动参数）。");
-    for (const auto& entry : ledger.autoDisabled)
+    for (const auto& entry : ledger.autoDisabled) {
         RunLog::Warning("插件", "插件“" + entry.pluginId + "”已自动停用：" + entry.detail + "（" + entry.at + "）。");
+        LogPlugin(entry.pluginId, "本次启动自动停用：" + entry.detail + "（" + entry.at + "）");
+    }
     const auto enabled = EnabledThirdPartyPlugins();
     if (!enabled.empty()) RunLog::Info("插件", "启用的第三方插件：" + Joined(enabled) + "。");
 }
@@ -185,6 +207,7 @@ bool ReenableAutoDisabledPlugin(const QString& pluginId) {
     if (!updated.Succeeded() || !cleared) return false;
     MarkPluginReenabled(pluginId);
     RunLog::Info("插件", "作者重新启用了插件“" + id + "”，下次启动生效。");
+    LogPlugin(id, "作者重新启用，下次启动生效");
     return true;
 }
 
@@ -201,6 +224,7 @@ bool ReportPluginCallFailure(const QString& pluginId, const QString& detail) {
         + " 次，本次运行停用：" + detail.toStdString());
     SetPluginAutoDisabled(pluginId, QObject::tr("本次运行连续出错 %1 次，已停用到重启；最后一次：%2")
         .arg(Plugins::kPluginErrorStreakLimit).arg(detail));
+    LogPlugin(id, "连续出错 " + std::to_string(Plugins::kPluginErrorStreakLimit) + " 次，本次运行停用：" + detail.toStdString());
     if (managed)
         (void)Plugins::UpdatePluginLedger(LedgerFile(), [&](Plugins::PluginLedger& ledger) {
             Plugins::RecordPluginErrors(ledger, id, "连续出错 " + std::to_string(Plugins::kPluginErrorStreakLimit) + " 次，最后一次："
@@ -225,10 +249,12 @@ std::vector<PluginStartupNotice> PluginStartupNotices() {
         notices.push_back({QStringLiteral("PLUGIN_SAFE_MODE_AUTO"), QObject::tr("上两次启动都在主窗口出现前结束，当时启用了第三方插件 %1。本次以安全模式启动，只加载内置插件；"
             "正常启动一次后恢复。").arg(plugins.join(QStringLiteral("、")))});
     }
-    for (const auto& entry : state.autoDisabled)
+    for (const auto& entry : state.autoDisabled) {
+        if (!PluginInstalled(entry.pluginId)) continue;
         notices.push_back({QStringLiteral("PLUGIN_AUTO_DISABLED"),
-            QObject::tr("%1上次运行时%2（%3），本次已自动停用。到 设置 → 插件 可以重新启用。")
-                .arg(Text(Plugins::PluginMention(entry.pluginId)), Text(entry.detail), Text(entry.at))});
+            QObject::tr("%1于 %2 %3，已自动停用。到 设置 → 插件 可以重新启用。")
+                .arg(Text(Plugins::PluginMention(entry.pluginId)), Text(entry.at), Text(entry.detail))});
+    }
     return notices;
 }
 

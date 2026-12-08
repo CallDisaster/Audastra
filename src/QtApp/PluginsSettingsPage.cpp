@@ -2,26 +2,44 @@
 
 #include "EditorPlugins.h"
 #include "EditorPluginReliability.h"
+#include "PluginConsentDialog.h"
 #include "War3MapCore/IO/FileBytes.h"
 
 #include <QDesktopServices>
 #include <QDir>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSettings>
+#include <QSplitter>
 #include <QTableWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 
 namespace War3Map::QtApp {
 namespace {
-// 表格 ID 列的数据：能否停用入口（内置插件）、是不是自动停用的插件（能“重新启用”）。
-constexpr int kTogglableRole = Qt::UserRole;
-constexpr int kAutoDisabledRole = Qt::UserRole + 1;
+bool InEnabledList(const QString& pluginId) {
+    const auto key = QString::fromLatin1(Plugins::kEnabledPluginsSettingsKey.data(),
+        static_cast<qsizetype>(Plugins::kEnabledPluginsSettingsKey.size()));
+    return QSettings().value(key).toStringList().contains(pluginId);
+}
+
+bool ThirdParty(const Plugins::PluginRecord& record) {
+    return record.location == Plugins::PluginLocation::Installed || record.location == Plugins::PluginLocation::User;
+}
+
+bool Broken(Plugins::PluginState state) {
+    return state == Plugins::PluginState::Invalid || state == Plugins::PluginState::Incompatible
+        || state == Plugins::PluginState::Duplicate;
+}
 } // namespace
 
-PluginsSettingsPage::PluginsSettingsPage(QWidget* parent) : QWidget(parent) {
+PluginsSettingsPage::PluginsSettingsPage(std::filesystem::path projectRoot, QWidget* parent)
+    : QWidget(parent), projectRoot_(std::move(projectRoot)) {
     setObjectName(QStringLiteral("pluginsSettingsPage"));
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -30,15 +48,15 @@ PluginsSettingsPage::PluginsSettingsPage(QWidget* parent) : QWidget(parent) {
     mode_->setObjectName(QStringLiteral("pluginsSafeMode"));
     actions->addWidget(mode_);
     actions->addStretch();
-    auto* openFolder = new QPushButton(tr("打开用户插件目录"), this);
-    openFolder->setObjectName(QStringLiteral("pluginsOpenUserFolder"));
-    auto* refresh = new QPushButton(tr("刷新"), this);
-    refresh->setObjectName(QStringLiteral("pluginsRefresh"));
     toggle_ = new QPushButton(tr("停用"), this);
     toggle_->setObjectName(QStringLiteral("pluginsToggle"));
-    actions->addWidget(toggle_);
-    actions->addWidget(openFolder);
-    actions->addWidget(refresh);
+    log_ = new QPushButton(tr("查看日志"), this);
+    log_->setObjectName(QStringLiteral("pluginsLog"));
+    auto* openFolder = new QPushButton(tr("打开目录"), this);
+    openFolder->setObjectName(QStringLiteral("pluginsOpenFolder"));
+    auto* refresh = new QPushButton(tr("刷新"), this);
+    refresh->setObjectName(QStringLiteral("pluginsRefresh"));
+    for (auto* button : {toggle_, log_, openFolder, refresh}) actions->addWidget(button);
     layout->addLayout(actions);
     table_ = new QTableWidget(0, 6, this);
     table_->setObjectName(QStringLiteral("pluginsTable"));
@@ -51,28 +69,49 @@ PluginsSettingsPage::PluginsSettingsPage(QWidget* parent) : QWidget(parent) {
     table_->verticalHeader()->setDefaultSectionSize(32);
     table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     table_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
-    layout->addWidget(table_, 1);
+    details_ = new QPlainTextEdit(this);
+    details_->setObjectName(QStringLiteral("pluginsDetails"));
+    details_->setReadOnly(true);
+    auto* split = new QSplitter(Qt::Vertical, this);
+    split->addWidget(table_);
+    split->addWidget(details_);
+    split->setStretchFactor(0, 3);
+    split->setStretchFactor(1, 2);
+    layout->addWidget(split, 1);
     connect(refresh, &QPushButton::clicked, this, [this] { Refresh(); });
     connect(toggle_, &QPushButton::clicked, this, [this] { ToggleSelected(); });
-    connect(table_, &QTableWidget::itemSelectionChanged, this, [this] { UpdateToggle(); });
-    connect(openFolder, &QPushButton::clicked, this, [] {
-        const auto directory = UserPluginsDirectory();
+    connect(table_, &QTableWidget::itemSelectionChanged, this, [this] { UpdateSelection(); });
+    connect(log_, &QPushButton::clicked, this, [this] {
+        const auto* record = Selected();
+        const auto path = record ? PluginLogPath(QString::fromStdString(record->id)) : QString{};
+        if (!path.isEmpty() && QFileInfo::exists(path)) QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    });
+    connect(openFolder, &QPushButton::clicked, this, [this] {
+        const auto* record = Selected();
+        auto directory = record && !record->root.empty() ? QString::fromStdWString(record->root.wstring()) : UserPluginsDirectory();
         if (directory.isEmpty() || !QDir().mkpath(directory)) return;
         QDesktopServices::openUrl(QUrl::fromLocalFile(directory));
     });
     Refresh();
 }
 
+const Plugins::PluginRecord* PluginsSettingsPage::Selected() const {
+    const auto row = table_->currentRow();
+    return row >= 0 && static_cast<std::size_t>(row) < records_.size() ? &records_[static_cast<std::size_t>(row)] : nullptr;
+}
+
 void PluginsSettingsPage::Refresh() {
-    const auto selected = table_->currentRow() >= 0 && table_->item(table_->currentRow(), 1)
-        ? table_->item(table_->currentRow(), 1)->text() : QString{};
-    const auto records = ScanEditorPlugins();
+    const auto* previous = Selected();
+    const auto selected = previous ? previous->id : std::string{};
+    records_ = ScanEditorPlugins(projectRoot_);
     mode_->setText(!PluginSafeMode() ? QString{} : PluginSafeModeAutomatic()
         ? tr("安全模式（上两次启动没有完成，自动进入）：只加载内置插件。") : tr("安全模式：只加载内置插件。"));
     mode_->setVisible(PluginSafeMode());
-    table_->setRowCount(static_cast<int>(records.size()));
+    const QSignalBlocker blocker(table_);
+    table_->setRowCount(static_cast<int>(records_.size()));
+    int current = -1;
     for (int row = 0; row < table_->rowCount(); ++row) {
-        const auto& record = records[static_cast<std::size_t>(row)];
+        const auto& record = records_[static_cast<std::size_t>(row)];
         const QStringList cells{QString::fromStdString(record.name.empty() ? record.id : record.name),
             QString::fromStdString(record.id), QString::fromStdString(record.version), PluginLocationLabel(record.location),
             PluginStateLabel(record.state), PluginReason(record)};
@@ -81,36 +120,66 @@ void PluginsSettingsPage::Refresh() {
             if (!record.root.empty()) item->setToolTip(QString::fromStdString(IO::PathUtf8(record.root)));
             table_->setItem(row, column, item);
         }
-        table_->item(row, 1)->setData(kTogglableRole, CanDisablePluginEntries(record));
-        table_->item(row, 1)->setData(kAutoDisabledRole, record.state == Plugins::PluginState::AutoDisabled);
-        if (cells[1] == selected) table_->setCurrentCell(row, 0);
+        if (record.id == selected) current = row;
     }
-    UpdateToggle();
+    table_->setCurrentCell(current, 0);
+    UpdateSelection();
 }
 
-void PluginsSettingsPage::UpdateToggle() {
-    const auto* id = table_->currentRow() >= 0 ? table_->item(table_->currentRow(), 1) : nullptr;
-    // 崩溃或连续出错后自动停用的插件先“重新启用”（下次启动生效），再谈停用入口。
-    if (id && id->data(kAutoDisabledRole).toBool()) {
-        toggle_->setEnabled(!PluginReenabledPendingRestart(id->text()));
-        toggle_->setText(tr("重新启用"));
+void PluginsSettingsPage::UpdateSelection() {
+    const auto* record = Selected();
+    if (!record) {
+        details_->clear();
+        toggle_->setEnabled(false);
+        toggle_->setText(tr("停用"));
+        log_->setEnabled(false);
         return;
     }
-    const bool togglable = id && id->data(kTogglableRole).toBool();
-    toggle_->setEnabled(togglable);
-    toggle_->setText(togglable && PluginEntriesDisabledSetting(id->text()) ? tr("启用") : tr("停用"));
+    const auto id = QString::fromStdString(record->id);
+    auto text = PluginDetailsText(*record);
+    if (const auto reason = PluginReason(*record); !reason.isEmpty()) text += QStringLiteral("\n\n") + tr("原因：%1").arg(reason);
+    const auto log = record->id == Plugins::kCorePluginId ? QString{} : PluginLogPath(id);
+    if (!log.isEmpty()) text += QStringLiteral("\n") + tr("日志：%1").arg(QDir::toNativeSeparators(log));
+    details_->setPlainText(text);
+    log_->setEnabled(!log.isEmpty() && QFileInfo::exists(log));
+
+    // 按钮随选中的插件变：自动停用的先“重新启用”；内置插件停用/启用入口；第三方插件“启用…”走确认框。
+    if (record->state == Plugins::PluginState::AutoDisabled) {
+        toggle_->setEnabled(!PluginReenabledPendingRestart(id));
+        toggle_->setText(tr("重新启用"));
+    } else if (CanDisablePluginEntries(*record)) {
+        toggle_->setEnabled(true);
+        toggle_->setText(PluginEntriesDisabledSetting(id) ? tr("启用") : tr("停用"));
+    } else if (ThirdParty(*record) && !Broken(record->state)) {
+        const bool enabled = InEnabledList(id);
+        toggle_->setEnabled(true);
+        toggle_->setText(record->state == Plugins::PluginState::NeedsConsent ? tr("确认…") : enabled ? tr("停用") : tr("启用…"));
+    } else {
+        // core、项目目录插件（本版本只列出）、清单无效 / 不兼容 / 重名的插件。
+        toggle_->setEnabled(false);
+        toggle_->setText(tr("启用…"));
+    }
 }
 
 void PluginsSettingsPage::ToggleSelected() {
-    const auto* id = table_->currentRow() >= 0 ? table_->item(table_->currentRow(), 1) : nullptr;
-    if (!id) return;
-    if (id->data(kAutoDisabledRole).toBool()) {
-        (void)ReenableAutoDisabledPlugin(id->text());
-        Refresh();
-        return;
+    const auto* record = Selected();
+    if (!record) return;
+    const auto id = QString::fromStdString(record->id);
+    if (record->state == Plugins::PluginState::AutoDisabled) {
+        (void)ReenableAutoDisabledPlugin(id);
+    } else if (CanDisablePluginEntries(*record)) {
+        SetPluginEntriesDisabledSetting(id, !PluginEntriesDisabledSetting(id));
+    } else if (ThirdParty(*record) && !Broken(record->state)) {
+        if (record->state != Plugins::PluginState::NeedsConsent && InEnabledList(id)) {
+            DisableThirdPartyPlugin(id);
+        } else {
+            PluginConsentDialog dialog(*record, this);
+            if (dialog.exec() != QDialog::Accepted) return;
+            if (const auto refused = EnableThirdPartyPlugin(*record); !refused.isEmpty()) {
+                QMessageBox::warning(this, tr("启用插件"), refused);
+            }
+        }
     }
-    if (!id->data(kTogglableRole).toBool()) return;
-    SetPluginEntriesDisabledSetting(id->text(), !PluginEntriesDisabledSetting(id->text()));
     Refresh();
 }
 
