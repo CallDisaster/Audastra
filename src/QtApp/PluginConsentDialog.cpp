@@ -55,10 +55,15 @@ PluginConsentDialog::PluginConsentDialog(const Plugins::PluginRecord& record, QW
     auto* buttons = new QDialogButtonBox(this);
     auto* enable = buttons->addButton(tr("启用"), QDialogButtonBox::AcceptRole);
     enable->setObjectName(QStringLiteral("pluginConsentEnable"));
-    buttons->addButton(QDialogButtonBox::Cancel);
+    // 启用必须点：Enter 落在“取消”上，焦点也先给“取消”。
+    enable->setAutoDefault(false);
+    auto* cancel = buttons->addButton(QDialogButtonBox::Cancel);
+    cancel->setObjectName(QStringLiteral("pluginConsentCancel"));
+    cancel->setDefault(true);
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    cancel->setFocus();
 }
 
 QString EnableThirdPartyPlugin(const Plugins::PluginRecord& record) {

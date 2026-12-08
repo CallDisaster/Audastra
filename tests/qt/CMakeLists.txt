@@ -27,6 +27,25 @@ set_tests_properties(qt-import-asset-transaction PROPERTIES TIMEOUT 120 ENVIRONM
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")
 war3map_deploy_fonts(audastra-updatedialog-tests)
 
+# 插件页与启用确认框（离屏）。
+qt_add_executable(audastra-plugins-page-tests PluginsPageTests.cpp
+    "${PROJECT_SOURCE_DIR}/src/QtApp/PluginsSettingsPage.cpp"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/PluginsSettingsPage.h"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/PluginConsentDialog.cpp"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/PluginConsentDialog.h"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPlugins.cpp"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPlugins.h"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPluginReliability.cpp"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPluginReliability.h")
+target_include_directories(audastra-plugins-page-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp" "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(audastra-plugins-page-tests PRIVATE War3MapEditor::QtProject War3MapEditor::QtFeedback War3MapEditor::Plugins
+    Qt6::Test Qt6::Widgets)
+target_compile_definitions(audastra-plugins-page-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(audastra-plugins-page-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME qt-plugins-page COMMAND audastra-plugins-page-tests)
+set_tests_properties(qt-plugins-page PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")
+
 qt_add_executable(audastra-recovery-exit-dialog-tests RecoveryExitDialogTests.cpp
     "${PROJECT_SOURCE_DIR}/src/QtApp/RecoveryExitDialog.cpp")
 target_include_directories(audastra-recovery-exit-dialog-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp")
