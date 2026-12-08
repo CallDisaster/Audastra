@@ -19,14 +19,38 @@ std::vector<std::string>& DisabledIds() {
     static std::vector<std::string> ids;
     return ids;
 }
-} // namespace
 
-void SetDisabledPluginEntries(std::vector<std::string> pluginIds) {
+std::vector<std::string>& SuspendedIds() {
+    static std::vector<std::string> ids;
+    return ids;
+}
+
+void Normalize(std::vector<std::string>& pluginIds) {
     std::erase(pluginIds, std::string(kCorePluginId));
     std::sort(pluginIds.begin(), pluginIds.end());
     pluginIds.erase(std::unique(pluginIds.begin(), pluginIds.end()), pluginIds.end());
+}
+
+bool Contains(const std::vector<std::string>& ids, std::string_view pluginId) {
+    return std::binary_search(ids.begin(), ids.end(), pluginId, std::less<>{});
+}
+} // namespace
+
+void SetDisabledPluginEntries(std::vector<std::string> pluginIds) {
+    Normalize(pluginIds);
     const std::lock_guard lock(StateMutex());
     DisabledIds() = std::move(pluginIds);
+}
+
+void SetSuspendedPluginEntries(std::vector<std::string> pluginIds) {
+    Normalize(pluginIds);
+    const std::lock_guard lock(StateMutex());
+    SuspendedIds() = std::move(pluginIds);
+}
+
+bool PluginEntriesSuspended(std::string_view pluginId) {
+    const std::lock_guard lock(StateMutex());
+    return Contains(SuspendedIds(), pluginId);
 }
 
 std::vector<std::string> DisabledPluginEntries() {
@@ -36,8 +60,7 @@ std::vector<std::string> DisabledPluginEntries() {
 
 bool PluginEntriesDisabledByUser(std::string_view pluginId) {
     const std::lock_guard lock(StateMutex());
-    const auto& ids = DisabledIds();
-    return std::binary_search(ids.begin(), ids.end(), pluginId, std::less<>{});
+    return Contains(DisabledIds(), pluginId);
 }
 
 bool PluginEntriesBuilt(std::string_view pluginId) noexcept {
@@ -47,12 +70,12 @@ bool PluginEntriesBuilt(std::string_view pluginId) noexcept {
 }
 
 bool PluginEntriesShown(std::string_view pluginId) {
-    return PluginEntriesBuilt(pluginId) && !PluginEntriesDisabledByUser(pluginId);
+    return PluginEntriesBuilt(pluginId) && !PluginEntriesDisabledByUser(pluginId) && !PluginEntriesSuspended(pluginId);
 }
 
 PluginPresence PluginPresenceOf(std::string_view pluginId) {
     if (!PluginPresent(pluginId)) return PluginPresence::Absent;
-    return PluginEntriesDisabledByUser(pluginId) ? PluginPresence::Disabled : PluginPresence::Enabled;
+    return PluginEntriesDisabledByUser(pluginId) || PluginEntriesSuspended(pluginId) ? PluginPresence::Disabled : PluginPresence::Enabled;
 }
 
 bool IsOfficialPlugin(std::string_view pluginId) noexcept {

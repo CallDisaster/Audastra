@@ -11,6 +11,7 @@
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/PluginMapData.h"
+#include "War3MapCore/Plugins/PluginReliability.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
 #include "War3MapCore/Services/MapRuntimePackage.h"
@@ -29,6 +30,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -738,6 +740,166 @@ void TestScriptSectionCacheSave() {
         "advice depends on whether the plugin is official or installed");
 }
 
+// 装载可靠性（P3 设计稿 §8）：调用记录、模块路径归属、账本、启动标记与自动安全模式、连续出错、内置插件挂起。
+void TestPluginReliability() {
+    // 调用记录：嵌套恢复外层；只在本线程；最后一次调用跨线程可见；超长截断。
+    Require(!CurrentPluginCall() && !LastPluginCall(), "no plugin call yet");
+    {
+        PluginCallScope outer("demoa", "luaCalls", "init");
+        Require(CurrentPluginCall() && CurrentPluginCall()->pluginId == "demoa" && CurrentPluginCall()->contributionId == "init",
+            "outer call recorded");
+        {
+            PluginCallScope inner(kWarVKPluginId, "renderBackends", "vulkan");
+            Require(CurrentPluginCall()->pluginId == kWarVKPluginId && CurrentPluginCall()->contribution == "renderBackends",
+                "inner call recorded");
+            std::optional<PluginCall> seen;
+            bool otherThreadEmpty = false;
+            std::thread([&] { otherThreadEmpty = !CurrentPluginCall(); seen = LastPluginCall(); }).join();
+            Require(otherThreadEmpty && seen && seen->pluginId == kWarVKPluginId, "current call is per thread, last call is process wide");
+        }
+        Require(CurrentPluginCall()->pluginId == "demoa", "outer call restored");
+    }
+    Require(!CurrentPluginCall() && LastPluginCall()->pluginId == kWarVKPluginId, "scope cleared, last call kept");
+    {
+        const std::string longId(80, 'x');
+        PluginCallScope scope(longId, longId, longId);
+        Require(CurrentPluginCall()->pluginId.size() == 39 && CurrentPluginCall()->contributionId.size() == 71, "long names truncated");
+    }
+
+    // 模块路径：插件目录根下 <id>\bin\ 里的文件，不分大小写、正反斜杠；保留 id、不合法 id、不在 bin 下的不算。
+    const std::vector<std::filesystem::path> roots{L"C:\\Audastra\\plugins", L"D:/Users/A/AppData/Audastra/plugins/"};
+    Require(PluginOfModulePath(L"C:\\Audastra\\Plugins\\demoa\\BIN\\demo.dll", roots) == std::optional<std::string>("demoa"),
+        "module in a plugin bin folder");
+    Require(PluginOfModulePath(L"D:\\Users\\A\\AppData\\Audastra\\plugins\\demob\\bin\\sub\\x.dll", roots)
+            == std::optional<std::string>("demob"), "nested module in the user root");
+    Require(!PluginOfModulePath(L"C:\\Audastra\\plugins\\demoa\\demo.dll", roots), "not under bin");
+    Require(!PluginOfModulePath(L"C:\\Audastra\\plugins\\demoa\\bin", roots), "bin itself is not a module");
+    Require(!PluginOfModulePath(L"C:\\Audastra\\plugins\\core\\bin\\x.dll", roots), "reserved ids are not plugins");
+    Require(!PluginOfModulePath(L"C:\\Audastra\\plugins\\de-mo\\bin\\x.dll", roots), "invalid ids are not plugins");
+    Require(!PluginOfModulePath(L"C:\\Audastra\\war3-render-vulkan.dll", roots), "editor modules are not plugins");
+    Require(!PluginOfModulePath(L"C:\\Audastra\\plugins2\\demoa\\bin\\x.dll", roots), "prefix must end at a folder boundary");
+    Require(!PluginOfModulePath(L"C:\\Audastra\\plugins\\demoa\\bin\\x.dll", {}), "no roots, no plugin");
+
+    // 崩溃归属：本线程有调用记录时归到它；没有时看模块（测试程序本身不在插件目录里）。
+    Require(!AttributePluginCrash(reinterpret_cast<const void*>(&Require), roots), "host code without a call is not a plugin crash");
+    {
+        PluginCallScope scope("demoa", "luaCalls", "tick");
+        const auto crash = AttributePluginCrash(reinterpret_cast<const void*>(&Require), roots);
+        Require(crash && crash->pluginId == "demoa" && crash->source == "call" && crash->contributionId == "tick"
+                && crash->location.find(".exe+0x") != std::string::npos, "a crash during a plugin call belongs to that plugin");
+    }
+    {
+        PluginCallScope scope(kCorePluginId, "x", "y");
+        Require(!AttributePluginCrash(reinterpret_cast<const void*>(&Require), roots), "core is never blamed");
+    }
+
+    // 账本：崩溃进自动停用（保留最早的原因），最多 32 条；编解码往返；坏账本报错。
+    PluginLedger ledger;
+    PluginCrash crash{"demoa", "luaCalls", "tick", "call", "demoa.dll+0x10", "0xC0000005", "2026-12-08T10:00:00"};
+    RecordPluginCrash(ledger, crash);
+    crash.location = "demoa.dll+0x20";
+    RecordPluginCrash(ledger, crash);
+    Require(ledger.crashes.size() == 2 && ledger.autoDisabled.size() == 1 && ledger.autoDisabled[0].reason == "crash"
+            && ledger.autoDisabled[0].detail.find("demoa.dll+0x10") != std::string::npos
+            && ledger.autoDisabled[0].detail.find("luaCalls/tick") != std::string::npos, "first crash reason kept");
+    RecordPluginErrors(ledger, "demob", "Lua 报错", "2026-12-08T10:01:00");
+    Require(AutoDisabledPluginIds(ledger) == std::vector<std::string>{"demoa", "demob"}
+            && FindPluginAutoDisabled(ledger, "demob")->reason == "errors", "errors disable too, sorted by id");
+    for (int i = 0; i < 40; ++i) RecordPluginCrash(ledger, crash);
+    Require(ledger.crashes.size() == kMaxLedgerCrashes, "crash history is capped");
+    ledger.startups.push_back({7, 99, {"demoa"}});
+    ledger.earlyExits = 1;
+    ledger.earlyExitPlugins = {"demoa"};
+    const auto text = SerializePluginLedger(ledger);
+    auto parsed = ParsePluginLedger(Bytes(text));
+    Require(parsed.Succeeded() && SerializePluginLedger(*parsed.value) == text, "ledger round trip");
+    Require(!ParsePluginLedger(Bytes("{\"schema_version\":2}")).Succeeded(), "unknown schema refused");
+    Require(!ParsePluginLedger(Bytes("{\"schema_version\":1,\"auto_disabled\":[{\"plugin\":\"core\"}]}")).Succeeded(),
+        "reserved ids refused");
+    Require(!ParsePluginLedger(Bytes("not json")).Succeeded(), "broken ledger refused");
+    Require(ClearPluginAutoDisabled(ledger, "demoa") && !ClearPluginAutoDisabled(ledger, "demoa")
+            && AutoDisabledPluginIds(ledger) == std::vector<std::string>{"demob"}, "re-enable clears the record");
+
+    TempDirectory directory;
+    const auto path = directory.Path() / "plugin-state" / "ledger.json";
+    auto missing = ReadPluginLedger(path);
+    Require(missing.Succeeded() && missing.value->crashes.empty() && missing.value->autoDisabled.empty(), "missing ledger is empty");
+    Require(WritePluginLedger(path, ledger).Succeeded() && SerializePluginLedger(*ReadPluginLedger(path).value) == SerializePluginLedger(ledger),
+        "ledger written and read back");
+    Require(IO::WriteFileBytes(path, Bytes("{broken")).Succeeded(), "corrupt ledger");
+    Require(!ReadPluginLedger(path).Succeeded(), "corrupt ledger reported");
+    Require(UpdatePluginLedger(path, [](PluginLedger& value) { RecordPluginErrors(value, "democ", "超时", "t"); }).Succeeded()
+            && AutoDisabledPluginIds(*ReadPluginLedger(path).value) == std::vector<std::string>{"democ"},
+        "update starts over from an empty ledger when the old one is corrupt");
+
+    // 启动标记：启用了第三方插件、在主窗口就绪前结束的启动连续两次，第三次自动进安全模式，之后计数清零。
+    PluginLedger startup;
+    const auto dead = [](std::uint32_t, std::uint64_t) { return false; };
+    auto decision = BeginPluginStartup(startup, {1, 10, {"demoa"}}, false, dead);
+    Require(!decision.safeMode && startup.startups.size() == 1 && startup.earlyExits == 0, "first start");
+    decision = BeginPluginStartup(startup, {2, 20, {"demoa"}}, false, dead);
+    Require(!decision.safeMode && startup.earlyExits == 1 && startup.startups.size() == 1 && startup.startups[0].pid == 2,
+        "one early exit");
+    decision = BeginPluginStartup(startup, {3, 30, {"demoa", "demob"}}, false, dead);
+    Require(decision.safeMode && decision.plugins == std::vector<std::string>{"demoa"} && startup.earlyExits == 0
+            && startup.startups.back().thirdParty.empty(), "two early exits with third-party plugins: safe mode");
+    decision = BeginPluginStartup(startup, {4, 40, {"demoa"}}, false, dead);
+    Require(!decision.safeMode && startup.earlyExits == 0, "a crash in safe mode is not blamed on plugins");
+    FinishPluginStartup(startup, 4, 40, true);
+    Require(startup.startups.empty() && startup.earlyExits == 0, "ready clears the marker");
+
+    decision = BeginPluginStartup(startup, {5, 50, {"demoa"}}, false, dead);
+    FinishPluginStartup(startup, 5, 50, false);
+    decision = BeginPluginStartup(startup, {6, 60, {"demoa"}}, false, dead);
+    Require(!decision.safeMode && startup.earlyExits == 0, "a normal return before ready is not an early exit");
+    decision = BeginPluginStartup(startup, {7, 70, {}}, false, dead);
+    Require(startup.earlyExits == 1, "the previous start had plugins enabled");
+    decision = BeginPluginStartup(startup, {8, 80, {"demoa"}}, false, dead);
+    Require(!decision.safeMode && startup.earlyExits == 0, "an early exit without third-party plugins resets the count");
+
+    PluginLedger concurrent;
+    (void)BeginPluginStartup(concurrent, {1, 10, {"demoa"}}, false, dead);
+    const auto alive = [](std::uint32_t pid, std::uint64_t created) { return pid == 1 && created == 10; };
+    (void)BeginPluginStartup(concurrent, {2, 20, {"demoa"}}, false, alive);
+    Require(concurrent.startups.size() == 2 && concurrent.earlyExits == 0, "another instance still starting is not an early exit");
+    PluginLedger requested;
+    requested.earlyExits = 5;
+    requested.earlyExitPlugins = {"demoa"};
+    decision = BeginPluginStartup(requested, {1, 10, {"demoa"}}, true, dead);
+    Require(!decision.safeMode && requested.startups[0].thirdParty.empty(), "--safe-mode is not an automatic safe mode");
+    PluginLedger noPlugins;
+    noPlugins.earlyExits = 5;
+    Require(!BeginPluginStartup(noPlugins, {1, 10, {}}, false, dead).safeMode, "no third-party plugins, no automatic safe mode");
+
+    // 本会话连续出错：成功一次清零；第 3 次连续出错时停用，只报一次。
+    PluginErrorStreak streak;
+    Require(!streak.Failed("demoa") && !streak.Failed("demoa"), "two errors");
+    streak.Succeeded("demoa");
+    Require(!streak.Failed("demoa") && !streak.Failed("demoa") && !streak.Failed("demob"), "count restarted");
+    Require(streak.Failed("demoa") && !streak.Failed("demoa") && streak.SessionDisabled("demoa") && !streak.SessionDisabled("demob")
+            && streak.SessionDisabledIds() == std::vector<std::string>{"demoa"}, "third consecutive error disables once");
+
+    // 内置插件：安全模式和自动停用改状态，入口由挂起开关关掉，数据通路照跑；core 不受影响。
+    PluginCatalogOptions options;
+    options.safeMode = true;
+    auto records = ScanPluginCatalog(options);
+    Require(records[0].state == PluginState::Active, "core stays active in safe mode");
+    if (PluginPresent(kWarVKPluginId)) Require(records[1].state == PluginState::SafeMode, "warvk is in safe mode");
+    options.safeMode = false;
+    options.autoDisabled = {std::string(kWarVKPluginId), std::string(kCorePluginId)};
+    records = ScanPluginCatalog(options);
+    Require(records[0].state == PluginState::Active, "core is never auto-disabled");
+    if (PluginPresent(kWarVKPluginId)) Require(records[1].state == PluginState::AutoDisabled, "warvk auto-disabled");
+    const bool shown = PluginEntriesShown(kWarVKPluginId);
+    SetSuspendedPluginEntries({std::string(kWarVKPluginId), std::string(kCorePluginId)});
+    Require(!PluginEntriesShown(kWarVKPluginId) && PluginEntriesShown(kCorePluginId) && PluginEntriesSuspended(kWarVKPluginId)
+            && !PluginEntriesDisabledByUser(kWarVKPluginId) && PluginPresent(kWarVKPluginId) == PluginEntriesBuilt(kWarVKPluginId),
+        "suspended entries are hidden, the data path stays");
+    if (PluginPresent(kWarVKPluginId)) Require(PluginPresenceOf(kWarVKPluginId) == PluginPresence::Disabled, "suspended counts as disabled");
+    SetSuspendedPluginEntries({});
+    Require(PluginEntriesShown(kWarVKPluginId) == shown, "suspension cleared");
+}
+
 int main() {
     try {
         TestVersionsAndRanges();
@@ -754,6 +916,7 @@ int main() {
         TestLocationRules();
         TestConsentCatalog();
         TestScriptSectionCacheSave();
+        TestPluginReliability();
     } catch (const std::exception& failure) {
         std::cerr << "FAIL: " << failure.what() << '\n';
         return 1;

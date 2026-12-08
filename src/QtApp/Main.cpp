@@ -8,6 +8,7 @@
 #include "ProgramIssueApplication.h"
 #include "McpProductTools.h"
 #include "EditorPlugins.h"
+#include "EditorPluginReliability.h"
 #include "../QtCommon/ApplicationPaths.h"
 #include "../QtCommon/PluginEntrySettings.h"
 #include "War3MapCore/Update/UpdateInstaller.h"
@@ -82,7 +83,8 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             QTextStream(stderr) << "SETTINGS_PROFILE_INVALID: 名称须为1至48位ASCII字母、数字、下划线或连字符，首位须为字母或数字。\n"; return 1;
         }
     }
-    War3Map::QtApp::SetPluginSafeMode(arguments.contains(QStringLiteral("--safe-mode")));
+    // --safe-mode：第三方插件不加载，内置插件（core 除外）的入口本次也关掉；数据通路照跑。
+    War3Map::QtApp::ApplyPluginSafeModeArgument(arguments.contains(QStringLiteral("--safe-mode")));
     War3Map::QtCommon::ConfigureDiagnosticTimings(arguments.contains(QStringLiteral("--diagnostic-timings")));
     if (War3Map::QtCommon::DiagnosticTimingsEnabled())
         War3Map::DiagnosticTrace::Configure([](std::string_view event) {
@@ -525,6 +527,16 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         if (measurementOption < 0 || !valid || !(hours >= 0.0 && hours <= 24.0)) return 1;
         measureWarVKLightingHours = static_cast<float>(hours);
     }
+    // 正常显示主窗口的运行才读写插件状态账本：自动安全模式、崩溃后自动停用、启动标记与崩溃归属（P3 设计稿 §8）。
+    // 就绪前正常返回（参数错等）时去掉启动标记，不算一次提前结束；崩溃不会走到这里的析构。
+    struct PluginStartupGuard {
+        bool armed = false;
+        ~PluginStartupGuard() { if (armed) War3Map::QtApp::EndPluginStartup(); }
+    } pluginStartup;
+    if (measurementOption < 0) {
+        War3Map::QtApp::StartManagedPluginStartup();
+        pluginStartup.armed = true;
+    }
     MainWindow window(measurementOption >= 0 ? MainWindow::StartupMode::HeadlessProbe : MainWindow::StartupMode::Normal);
     window.SetSaveInProcessOnly(saveInProcessOnly);
     // 与探针共用会话级 UI 根；不改作者全局设置，旧版目录同样由 Catalog 解析。
@@ -548,6 +560,11 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         else window.move(desktop.left() - window.width() - 256, desktop.top() - window.height() - 256);
     }
     window.show();
+    if (measurementOption < 0)
+        QTimer::singleShot(0, &window, [&window] {
+            War3Map::QtApp::MarkPluginStartupReady();
+            window.RefreshPluginStartupNotices();
+        });
     if (measurementOption < 0 && !War3Map::RunLog::UncleanPreviousRunFiles().empty())
         QTimer::singleShot(800, &window, [&window]() { window.OfferErrorReportAfterUncleanExit(); });
     if (healthRequested) {

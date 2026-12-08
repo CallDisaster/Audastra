@@ -9,13 +9,25 @@
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QStringList>
 #include <QStandardPaths>
 
 #include <atomic>
+#include <mutex>
 
 namespace War3Map::QtApp {
 namespace {
 std::atomic_bool safeMode{false};
+
+struct AutoDisabledState {
+    std::mutex mutex;
+    QMap<QString, QString> reasons;  // 按 id 排序
+    QStringList reenabled;
+};
+AutoDisabledState& AutoDisabled() {
+    static AutoDisabledState state;
+    return state;
+}
 
 std::filesystem::path PathOf(const QString& directory) { return std::filesystem::path(directory.toStdWString()); }
 
@@ -32,6 +44,38 @@ QString Text(std::string_view value) { return QString::fromUtf8(value.data(), st
 void SetPluginSafeMode(bool enabled) { safeMode = enabled; }
 bool PluginSafeMode() { return safeMode; }
 
+void SetPluginAutoDisabled(const QString& pluginId, const QString& reason) {
+    auto& state = AutoDisabled();
+    const std::lock_guard lock(state.mutex);
+    if (!state.reasons.contains(pluginId)) state.reasons.insert(pluginId, reason);
+}
+
+std::vector<std::string> PluginAutoDisabledIds() {
+    auto& state = AutoDisabled();
+    const std::lock_guard lock(state.mutex);
+    std::vector<std::string> ids;
+    for (const auto& id : state.reasons.keys()) ids.push_back(id.toStdString());
+    return ids;
+}
+
+QString PluginAutoDisabledReason(const QString& pluginId) {
+    auto& state = AutoDisabled();
+    const std::lock_guard lock(state.mutex);
+    return state.reasons.value(pluginId);
+}
+
+void MarkPluginReenabled(const QString& pluginId) {
+    auto& state = AutoDisabled();
+    const std::lock_guard lock(state.mutex);
+    if (!state.reenabled.contains(pluginId)) state.reenabled << pluginId;
+}
+
+bool PluginReenabledPendingRestart(const QString& pluginId) {
+    auto& state = AutoDisabled();
+    const std::lock_guard lock(state.mutex);
+    return state.reenabled.contains(pluginId);
+}
+
 QString InstalledPluginsDirectory() { return QDir(QtCommon::InstallationRoot()).filePath(QStringLiteral("plugins")); }
 
 QString UserPluginsDirectory() {
@@ -46,6 +90,7 @@ std::vector<Plugins::PluginRecord> ScanEditorPlugins() {
         options.roots.emplace_back(Plugins::PluginLocation::User, PathOf(user));
     options.editorVersion = EditorVersion();
     options.safeMode = PluginSafeMode();
+    options.autoDisabled = PluginAutoDisabledIds();
     QSettings settings;
     for (const auto& id : settings.value(Text(Plugins::kEnabledPluginsSettingsKey)).toStringList()) {
         options.enabled.push_back(id.toStdString());
@@ -103,6 +148,11 @@ QString PluginReason(const Plugins::PluginRecord& record) {
     for (const auto& diagnostic : record.diagnostics) messages << QString::fromStdString(diagnostic.message);
     if (messages.isEmpty() && record.state == Plugins::PluginState::NotLoaded)
         messages << QObject::tr("本版本只检查、不加载外部插件的贡献。");
+    if (record.state == Plugins::PluginState::AutoDisabled) {
+        const auto id = QString::fromStdString(record.id);
+        if (const auto reason = PluginAutoDisabledReason(id); !reason.isEmpty()) messages << reason;
+        if (PluginReenabledPendingRestart(id)) messages << QObject::tr("已重新启用，重启后生效。");
+    }
     if (CanDisablePluginEntries(record)
         && PluginEntriesDisabledSetting(QString::fromStdString(record.id)) != Plugins::PluginEntriesDisabledByUser(record.id))
         messages << QObject::tr("重启后生效。");

@@ -3,6 +3,7 @@
 #include "AudastraVersion.generated.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Plugins/PluginReliability.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -20,6 +21,7 @@
 #include <psapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -232,16 +234,27 @@ bool WriteDump(const std::wstring& path, EXCEPTION_POINTERS* info) {
     return written;
 }
 
-std::string Location(void* address) {
-    HMODULE module = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            static_cast<LPCWSTR>(address), &module) || !module) return "未知模块";
-    wchar_t path[MAX_PATH]{};
-    GetModuleFileNameW(module, path, MAX_PATH);
-    char offset[32]{};
-    std::snprintf(offset, sizeof(offset), "+0x%llx", static_cast<unsigned long long>(
-        reinterpret_cast<std::uintptr_t>(address) - reinterpret_cast<std::uintptr_t>(module)));
-    return IO::PathUtf8(fs::path(path).filename()) + offset;
+struct CrashPluginConfig {
+    fs::path ledger;
+    std::vector<fs::path> roots;
+};
+std::atomic<const CrashPluginConfig*> crashPlugins{nullptr};
+
+// 归到插件时写账本，返回接在崩溃日志后面的说明；归不到时为空。
+std::string AttributeToPlugin(const void* address, const char* code) {
+    const auto* config = crashPlugins.load();
+    if (!config) return {};
+    auto crash = Plugins::AttributePluginCrash(address, config->roots);
+    if (!crash) return {};
+    crash->code = code;
+    crash->at = Plugins::PluginLedgerTimestamp();
+    const std::string text = "；归到插件“" + crash->pluginId + "”" + (crash->source == "call"
+        ? "（调用 " + crash->contribution + (crash->contributionId.empty() ? "" : "/" + crash->contributionId) + " 时）"
+        : std::string("（模块在插件目录里）"));
+    const auto recorded = Plugins::UpdatePluginLedger(config->ledger, [&](Plugins::PluginLedger& ledger) {
+        Plugins::RecordPluginCrash(ledger, *crash);
+    });
+    return text + (recorded.Succeeded() ? "，下次启动自动停用" : "，插件状态账本没有写成");
 }
 
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
@@ -250,9 +263,11 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
         const bool dumped = WriteDump(path, info);
         char code[16]{};
         std::snprintf(code, sizeof(code), "0x%08lX", info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionCode : 0ul);
+        const void* address = info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionAddress : nullptr;
         RunLog::Error("崩溃", std::string("程序崩溃：异常 ") + code + "，位置 "
-            + (info && info->ExceptionRecord ? Location(info->ExceptionRecord->ExceptionAddress) : std::string("未知"))
-            + (dumped ? "；转储 " + IO::PathUtf8(fs::path(path).filename()) : std::string("；转储没有写成")));
+            + (address ? Plugins::ModuleLocation(address) : std::string("未知"))
+            + (dumped ? "；转储 " + IO::PathUtf8(fs::path(path).filename()) : std::string("；转储没有写成"))
+            + AttributeToPlugin(address, code));
     }
     return previousFilter ? previousFilter(info) : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -320,6 +335,11 @@ void InstallCrashCapture(const fs::path& directory) {
     for (std::size_t i = 5; i < all.size(); ++i) fs::remove(all[i], error);
     previousFilter = SetUnhandledExceptionFilter(CrashFilter);
     previousTerminate = std::set_terminate(Terminate);
+}
+
+void ConfigureCrashPluginAttribution(fs::path ledger, std::vector<fs::path> pluginRoots) {
+    // 崩溃过滤器可能在别的线程同时读旧设置，所以旧设置不释放（只在启动和换插件目录时设）。
+    crashPlugins.store(new CrashPluginConfig{std::move(ledger), std::move(pluginRoots)});
 }
 
 } // namespace War3Map::QtFeedback

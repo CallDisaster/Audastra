@@ -1,0 +1,252 @@
+// 插件装载可靠性的宿主侧：账本位置、启动标记、自动安全模式、自动停用与错误报告“插件”一节。
+#include "EditorPluginReliability.h"
+
+#include "EditorPlugins.h"
+#include "ErrorReportEnvironment.h"
+#include "War3MapCore/Feedback/RunLog.h"
+#include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/PluginReliability.h"
+
+#include <QDir>
+#include <QObject>
+#include <QSettings>
+#include <QStandardPaths>
+
+#include <windows.h>
+
+#include <algorithm>
+#include <mutex>
+
+namespace War3Map::QtApp {
+namespace {
+struct ReliabilityState {
+    std::mutex mutex;
+    bool managed = false;
+    bool automaticSafeMode = false;
+    std::vector<std::string> safeModePlugins;
+    std::vector<Plugins::PluginAutoDisabled> autoDisabled;  // 启动时账本里的，本次运行都按停用处理
+    Plugins::PluginErrorStreak streak;
+    std::uint32_t pid = 0;
+    std::uint64_t created = 0;
+};
+
+ReliabilityState& State() {
+    static ReliabilityState state;
+    return state;
+}
+
+std::filesystem::path LedgerFile() { return std::filesystem::path(PluginLedgerPath().toStdWString()); }
+
+QString Text(const std::string& value) { return QString::fromStdString(value); }
+
+std::uint64_t ProcessCreated(HANDLE process) {
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) return 0;
+    return (static_cast<std::uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+}
+
+// 标记里的进程还在跑（另一个实例正在启动）：进程号对得上、创建时间也对得上。
+bool ProcessAlive(std::uint32_t pid, std::uint64_t created) {
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return false;
+    DWORD exitCode = 0;
+    const bool alive = GetExitCodeProcess(process, &exitCode) && exitCode == STILL_ACTIVE && ProcessCreated(process) == created;
+    CloseHandle(process);
+    return alive;
+}
+
+// 启用了的第三方插件（plugins/enabled 里除内置插件以外的 id）。
+std::vector<std::string> EnabledThirdPartyPlugins() {
+    std::vector<std::string> ids;
+    const auto key = QString::fromLatin1(Plugins::kEnabledPluginsSettingsKey.data(),
+        static_cast<qsizetype>(Plugins::kEnabledPluginsSettingsKey.size()));
+    for (const auto& id : QSettings().value(key).toStringList()) {
+        const auto text = id.toStdString();
+        if (text == Plugins::kCorePluginId || text == Plugins::kWarVKPluginId) continue;
+        if (std::find(ids.begin(), ids.end(), text) == ids.end()) ids.push_back(text);
+    }
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+std::string Joined(const std::vector<std::string>& ids) {
+    std::string text;
+    for (const auto& id : ids) text += (text.empty() ? "" : "、") + id;
+    return text;
+}
+
+// 安全模式下关掉全部内置插件（core 除外）的入口；否则只关自动停用的内置插件。
+void ApplySuspension(bool safeMode, const std::vector<Plugins::PluginAutoDisabled>& autoDisabled) {
+    std::vector<std::string> suspended;
+    for (const auto id : {Plugins::kWarVKPluginId}) {
+        const auto disabled = std::any_of(autoDisabled.begin(), autoDisabled.end(),
+            [&](const Plugins::PluginAutoDisabled& entry) { return entry.pluginId == id; });
+        if (safeMode || disabled) suspended.emplace_back(id);
+    }
+    Plugins::SetSuspendedPluginEntries(std::move(suspended));
+}
+} // namespace
+
+QString PluginLedgerPath() {
+    const auto data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    return data.isEmpty() ? QString{} : QDir(data).filePath(QStringLiteral("plugin-state/ledger.json"));
+}
+
+void ApplyPluginSafeModeArgument(bool safeMode) {
+    SetPluginSafeMode(safeMode);
+    ApplySuspension(safeMode, {});
+}
+
+void StartManagedPluginStartup() {
+    auto& state = State();
+    const auto path = LedgerFile();
+    if (path.empty()) return;
+    auto read = Plugins::ReadPluginLedger(path);
+    if (!read.Succeeded())
+        RunLog::Warning("插件", "插件状态账本读不了，按空账本处理："
+            + (read.diagnostics.empty() ? std::string("未知原因") : read.diagnostics.front().message));
+    auto ledger = read.Succeeded() && read.value ? std::move(*read.value) : Plugins::PluginLedger{};
+    const bool requested = PluginSafeMode();
+    Plugins::PluginStartupMarker self{GetCurrentProcessId(), ProcessCreated(GetCurrentProcess()), EnabledThirdPartyPlugins()};
+    const auto decision = Plugins::BeginPluginStartup(ledger, self, requested, ProcessAlive);
+    if (const auto written = Plugins::WritePluginLedger(path, ledger); !written.Succeeded())
+        RunLog::Warning("插件", "插件状态账本没有写成：" + written.diagnostics.front().message);
+    {
+        const std::lock_guard lock(state.mutex);
+        state.managed = true;
+        state.pid = self.pid;
+        state.created = self.created;
+        state.automaticSafeMode = decision.safeMode;
+        state.safeModePlugins = decision.plugins;
+        state.autoDisabled = ledger.autoDisabled;
+    }
+    for (const auto& entry : ledger.autoDisabled)
+        SetPluginAutoDisabled(Text(entry.pluginId), QObject::tr("上次运行时%1（%2）").arg(Text(entry.detail), Text(entry.at)));
+    const bool safeMode = requested || decision.safeMode;
+    SetPluginSafeMode(safeMode);
+    ApplySuspension(safeMode, ledger.autoDisabled);
+    std::vector<std::filesystem::path> roots{std::filesystem::path(InstalledPluginsDirectory().toStdWString())};
+    if (const auto user = UserPluginsDirectory(); !user.isEmpty()) roots.emplace_back(user.toStdWString());
+    QtFeedback::ConfigureCrashPluginAttribution(path, std::move(roots));
+    if (decision.safeMode)
+        RunLog::Warning("插件", "上两次启动都在主窗口出现前结束，当时启用了第三方插件 " + Joined(decision.plugins)
+            + "；本次自动进安全模式。");
+    else if (requested) RunLog::Info("插件", "安全模式（启动参数）。");
+    for (const auto& entry : ledger.autoDisabled)
+        RunLog::Warning("插件", "插件“" + entry.pluginId + "”已自动停用：" + entry.detail + "（" + entry.at + "）。");
+    const auto enabled = EnabledThirdPartyPlugins();
+    if (!enabled.empty()) RunLog::Info("插件", "启用的第三方插件：" + Joined(enabled) + "。");
+}
+
+void MarkPluginStartupReady() {
+    auto& state = State();
+    std::uint32_t pid = 0;
+    std::uint64_t created = 0;
+    {
+        const std::lock_guard lock(state.mutex);
+        if (!state.managed || !state.pid) return;
+        pid = state.pid;
+        created = state.created;
+        state.pid = 0;
+    }
+    if (const auto updated = Plugins::UpdatePluginLedger(LedgerFile(),
+            [&](Plugins::PluginLedger& ledger) { Plugins::FinishPluginStartup(ledger, pid, created, true); });
+        !updated.Succeeded())
+        RunLog::Warning("插件", "插件状态账本没有写成：" + updated.diagnostics.front().message);
+}
+
+void EndPluginStartup() {
+    auto& state = State();
+    std::uint32_t pid = 0;
+    std::uint64_t created = 0;
+    {
+        const std::lock_guard lock(state.mutex);
+        if (!state.managed || !state.pid) return;
+        pid = state.pid;
+        created = state.created;
+        state.pid = 0;
+    }
+    (void)Plugins::UpdatePluginLedger(LedgerFile(),
+        [&](Plugins::PluginLedger& ledger) { Plugins::FinishPluginStartup(ledger, pid, created, false); });
+}
+
+bool PluginSafeModeAutomatic() {
+    auto& state = State();
+    const std::lock_guard lock(state.mutex);
+    return state.automaticSafeMode;
+}
+
+bool ReenableAutoDisabledPlugin(const QString& pluginId) {
+    const auto id = pluginId.toStdString();
+    bool cleared = false;
+    const auto updated = Plugins::UpdatePluginLedger(LedgerFile(),
+        [&](Plugins::PluginLedger& ledger) { cleared = Plugins::ClearPluginAutoDisabled(ledger, id); });
+    if (!updated.Succeeded() || !cleared) return false;
+    MarkPluginReenabled(pluginId);
+    RunLog::Info("插件", "作者重新启用了插件“" + id + "”，下次启动生效。");
+    return true;
+}
+
+bool ReportPluginCallFailure(const QString& pluginId, const QString& detail) {
+    const auto id = pluginId.toStdString();
+    bool managed = false;
+    {
+        auto& state = State();
+        const std::lock_guard lock(state.mutex);
+        if (!state.streak.Failed(id)) return false;
+        managed = state.managed;
+    }
+    RunLog::Warning("插件", "插件“" + id + "”连续出错 " + std::to_string(Plugins::kPluginErrorStreakLimit)
+        + " 次，本次运行停用：" + detail.toStdString());
+    SetPluginAutoDisabled(pluginId, QObject::tr("本次运行连续出错 %1 次，已停用到重启；最后一次：%2")
+        .arg(Plugins::kPluginErrorStreakLimit).arg(detail));
+    if (managed)
+        (void)Plugins::UpdatePluginLedger(LedgerFile(), [&](Plugins::PluginLedger& ledger) {
+            Plugins::RecordPluginErrors(ledger, id, "连续出错 " + std::to_string(Plugins::kPluginErrorStreakLimit) + " 次，最后一次："
+                + detail.toStdString(), Plugins::PluginLedgerTimestamp());
+        });
+    return true;
+}
+
+void ReportPluginCallSuccess(const QString& pluginId) {
+    auto& state = State();
+    const std::lock_guard lock(state.mutex);
+    state.streak.Succeeded(pluginId.toStdString());
+}
+
+std::vector<PluginStartupNotice> PluginStartupNotices() {
+    auto& state = State();
+    const std::lock_guard lock(state.mutex);
+    std::vector<PluginStartupNotice> notices;
+    if (state.automaticSafeMode) {
+        QStringList plugins;
+        for (const auto& id : state.safeModePlugins) plugins << Text(id);
+        notices.push_back({QStringLiteral("PLUGIN_SAFE_MODE_AUTO"), QObject::tr("上两次启动都在主窗口出现前结束，当时启用了第三方插件 %1。本次以安全模式启动，只加载内置插件；"
+            "正常启动一次后恢复。").arg(plugins.join(QStringLiteral("、")))});
+    }
+    for (const auto& entry : state.autoDisabled)
+        notices.push_back({QStringLiteral("PLUGIN_AUTO_DISABLED"),
+            QObject::tr("%1上次运行时%2（%3），本次已自动停用。到 设置 → 插件 可以重新启用。")
+                .arg(Text(Plugins::PluginMention(entry.pluginId)), Text(entry.detail), Text(entry.at))});
+    return notices;
+}
+
+Feedback::ErrorReportSection PluginErrorReportSection() {
+    Feedback::ErrorReportSection section{"插件", {}};
+    section.rows.emplace_back("安全模式", !PluginSafeMode() ? std::string("否")
+        : PluginSafeModeAutomatic() ? std::string("是（自动）") : std::string("是（启动参数）"));
+    for (const auto& record : ScanEditorPlugins())
+        section.rows.emplace_back(record.id, (record.version.empty() ? std::string("无版本") : record.version) + "，"
+            + PluginStateLabel(record.state).toStdString() + "，" + PluginLocationLabel(record.location).toStdString());
+    const auto last = Plugins::LastPluginCall();
+    section.rows.emplace_back("最后一次插件调用", last ? last->pluginId + " " + last->contribution
+        + (last->contributionId.empty() ? "" : "/" + last->contributionId) : std::string("无"));
+    auto& state = State();
+    const std::lock_guard lock(state.mutex);
+    for (const auto& entry : state.autoDisabled)
+        section.rows.emplace_back("自动停用 " + entry.pluginId, entry.detail + "（" + entry.at + "）");
+    return section;
+}
+
+} // namespace War3Map::QtApp

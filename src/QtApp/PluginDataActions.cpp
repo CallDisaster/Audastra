@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "AbsentPlugins.h"
+#include "EditorPluginReliability.h"
 #include "Widgets/ProblemList.h"
 
 #include "War3MapCore/Script/ScriptSections.h"
@@ -49,6 +50,24 @@ void MainWindow::RefreshPluginDataNotices() {
         model->item(row, 0)->setData(summaries[next++].pluginId, kPluginIdRole);
         model->item(row, 3)->setData(tr("查看…"), War3Map::UiKit::ProblemList::ActionRole);
     }
+}
+
+void MainWindow::RefreshPluginStartupNotices() {
+    auto* model = project_->diagnosticsModel_;
+    const auto subsystem = tr("插件状态");
+    const auto notices = War3Map::QtApp::PluginStartupNotices();
+    QStringList wanted, current;
+    for (const auto& notice : notices) wanted << notice.text;
+    for (int row = 0; row < model->rowCount(); ++row)
+        if (model->index(row, 1).data().toString() == subsystem) current << model->index(row, 3).data().toString();
+    if (wanted == current) return;
+    std::vector<War3Map::Diagnostic> diagnostics;
+    for (const auto& notice : notices)
+        diagnostics.push_back({War3Map::DiagnosticSeverity::Warning, {}, notice.code.toStdString(), notice.text.toStdString(), std::nullopt});
+    project_->ReplaceDiagnostics(subsystem, std::move(diagnostics));
+    for (int row = 0; row < model->rowCount(); ++row)
+        if (model->index(row, 1).data().toString() == subsystem)
+            model->item(row, 3)->setData(tr("设置…"), War3Map::UiKit::ProblemList::ActionRole);
 }
 
 QString MainWindow::PluginDataNoticePlugin(const QModelIndex& index) const {

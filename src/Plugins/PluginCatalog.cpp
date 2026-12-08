@@ -187,6 +187,13 @@ std::vector<PluginRecord> BuiltinPluginRecords(const PluginVersion& editorVersio
 
 std::vector<PluginRecord> ScanPluginCatalog(const PluginCatalogOptions& options) {
     auto records = BuiltinPluginRecords(options.editorVersion);
+    // 安全模式和崩溃后自动停用也管内置插件（core 除外）：入口由启动时的挂起开关关掉，这里只写状态。
+    for (auto& record : records) {
+        if (record.id == kCorePluginId) continue;
+        if (options.safeMode) record.state = PluginState::SafeMode;
+        else if (std::find(options.autoDisabled.begin(), options.autoDisabled.end(), record.id) != options.autoDisabled.end())
+            record.state = PluginState::AutoDisabled;
+    }
     const auto taken = [&](std::string_view id) {
         return std::any_of(records.begin(), records.end(), [&](const PluginRecord& record) {
             return record.id == id && record.state != PluginState::Invalid && record.state != PluginState::Duplicate;

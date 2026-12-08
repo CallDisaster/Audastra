@@ -21,9 +21,13 @@ inline constexpr std::string_view kWarVKPluginId = "warvk";
 void SetDisabledPluginEntries(std::vector<std::string> pluginIds);
 [[nodiscard]] std::vector<std::string> DisabledPluginEntries();
 [[nodiscard]] bool PluginEntriesDisabledByUser(std::string_view pluginId);
+// 本次运行因安全模式或崩溃后自动停用而关掉入口的内置插件：不写设置，下次启动按插件状态账本重新判断。
+// 与 SetDisabledPluginEntries 一起在启动时设一次；core 关不掉。数据通路照常（PluginPresent 不变）。
+void SetSuspendedPluginEntries(std::vector<std::string> pluginIds);
+[[nodiscard]] bool PluginEntriesSuspended(std::string_view pluginId);
 // 本构建是否带这个插件的入口：core 总带；warvk 受 AUDASTRA_WARVK_FEATURES 控制；其他插件本版本不带。
 [[nodiscard]] bool PluginEntriesBuilt(std::string_view pluginId) noexcept;
-// 本构建带入口且作者没关。
+// 本构建带入口，作者没关，本次运行也没挂起。
 [[nodiscard]] bool PluginEntriesShown(std::string_view pluginId);
 
 enum class PluginPresence : std::uint8_t {

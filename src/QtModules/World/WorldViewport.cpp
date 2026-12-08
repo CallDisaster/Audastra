@@ -3,6 +3,8 @@
 #include "WorldFrameRelease.h"
 #include "WorldRenderAdapter.h"
 #include "War3MapCore/Render/RenderAdapterPlugin.h"
+#include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/PluginReliability.h"
 #include "WorldSelectionPresentation.h"
 #include "WorldViewportInternals.h"
 
@@ -22,6 +24,7 @@
 #include <cmath>
 #include <cstddef>
 #include <numbers>
+#include <optional>
 #include <string_view>
 #include <type_traits>
 
@@ -185,12 +188,17 @@ void WorldViewport::EnsureRenderer() {
         failed_ = true;
         SetStatus(tr("无法加载兼容的 %1 渲染插件：%2").arg(BackendName(), PluginLoadFailure()));
     } else {
+        // Vulkan 后端是 warvk 插件的渲染后端：选卡、建渲染器和挂窗口时崩溃归到它（P3 设计稿 §8）。
+        std::optional<War3Map::Plugins::PluginCallScope> pluginCall;
+        if (!injected_ && renderBackend_ == Modules::RenderBackend::Vulkan)
+            pluginCall.emplace(War3Map::Plugins::kWarVKPluginId, "renderBackends", "vulkan");
         // 编辑器设置的显卡（或命令行 --render-adapter）；测试注入的后端不经插件选卡。
         adapterNotice_ = injected_ ? QString() : ApplyRenderAdapterPreference(library_);
         const War3RenderCreateInfoV2 info{sizeof(War3RenderCreateInfoV2), static_cast<std::uint32_t>(pixels.width()),
             static_cast<std::uint32_t>(pixels.height()), 0};
         renderer_ = api_->createRenderer(&info);
         if (renderer_) attachResult_ = api_->attachNativeWindow(renderer_, reinterpret_cast<void*>(winId()));
+        pluginCall.reset();
         if (!renderer_ || *attachResult_ != 0) {
             ReportPluginFailure(renderer_ ? "attachNativeWindow" : "createRenderer",
                 renderer_ ? *attachResult_ : -1);
@@ -221,6 +229,10 @@ void WorldViewport::EnsureRenderer() {
 
 bool WorldViewport::LoadBackendPlugin(Modules::RenderBackend backend) {
     renderBackend_ = backend;
+    // 加载 Vulkan 后端（warvk 插件）时崩溃归到它；D3D11 后端随编辑器自带，不记。
+    std::optional<War3Map::Plugins::PluginCallScope> pluginCall;
+    if (backend == Modules::RenderBackend::Vulkan)
+        pluginCall.emplace(War3Map::Plugins::kWarVKPluginId, "renderBackends", "vulkan");
     library_.setFileName(QDir(QCoreApplication::applicationDirPath()).filePath(Modules::RenderBackendPluginFile(backend)));
     if (library_.load()) {
         const auto getApi = reinterpret_cast<War3GetRenderPluginApiV2>(library_.resolve("War3MapEditor_GetRenderPluginApiV2"));

@@ -1,6 +1,7 @@
 #include "PluginsSettingsPage.h"
 
 #include "EditorPlugins.h"
+#include "EditorPluginReliability.h"
 #include "War3MapCore/IO/FileBytes.h"
 
 #include <QDesktopServices>
@@ -14,6 +15,11 @@
 #include <QVBoxLayout>
 
 namespace War3Map::QtApp {
+namespace {
+// 表格 ID 列的数据：能否停用入口（内置插件）、是不是自动停用的插件（能“重新启用”）。
+constexpr int kTogglableRole = Qt::UserRole;
+constexpr int kAutoDisabledRole = Qt::UserRole + 1;
+} // namespace
 
 PluginsSettingsPage::PluginsSettingsPage(QWidget* parent) : QWidget(parent) {
     setObjectName(QStringLiteral("pluginsSettingsPage"));
@@ -61,7 +67,8 @@ void PluginsSettingsPage::Refresh() {
     const auto selected = table_->currentRow() >= 0 && table_->item(table_->currentRow(), 1)
         ? table_->item(table_->currentRow(), 1)->text() : QString{};
     const auto records = ScanEditorPlugins();
-    mode_->setText(PluginSafeMode() ? tr("安全模式：只加载内置插件。") : QString{});
+    mode_->setText(!PluginSafeMode() ? QString{} : PluginSafeModeAutomatic()
+        ? tr("安全模式（上两次启动没有完成，自动进入）：只加载内置插件。") : tr("安全模式：只加载内置插件。"));
     mode_->setVisible(PluginSafeMode());
     table_->setRowCount(static_cast<int>(records.size()));
     for (int row = 0; row < table_->rowCount(); ++row) {
@@ -74,7 +81,8 @@ void PluginsSettingsPage::Refresh() {
             if (!record.root.empty()) item->setToolTip(QString::fromStdString(IO::PathUtf8(record.root)));
             table_->setItem(row, column, item);
         }
-        table_->item(row, 1)->setData(Qt::UserRole, CanDisablePluginEntries(record));
+        table_->item(row, 1)->setData(kTogglableRole, CanDisablePluginEntries(record));
+        table_->item(row, 1)->setData(kAutoDisabledRole, record.state == Plugins::PluginState::AutoDisabled);
         if (cells[1] == selected) table_->setCurrentCell(row, 0);
     }
     UpdateToggle();
@@ -82,14 +90,26 @@ void PluginsSettingsPage::Refresh() {
 
 void PluginsSettingsPage::UpdateToggle() {
     const auto* id = table_->currentRow() >= 0 ? table_->item(table_->currentRow(), 1) : nullptr;
-    const bool togglable = id && id->data(Qt::UserRole).toBool();
+    // 崩溃或连续出错后自动停用的插件先“重新启用”（下次启动生效），再谈停用入口。
+    if (id && id->data(kAutoDisabledRole).toBool()) {
+        toggle_->setEnabled(!PluginReenabledPendingRestart(id->text()));
+        toggle_->setText(tr("重新启用"));
+        return;
+    }
+    const bool togglable = id && id->data(kTogglableRole).toBool();
     toggle_->setEnabled(togglable);
     toggle_->setText(togglable && PluginEntriesDisabledSetting(id->text()) ? tr("启用") : tr("停用"));
 }
 
 void PluginsSettingsPage::ToggleSelected() {
     const auto* id = table_->currentRow() >= 0 ? table_->item(table_->currentRow(), 1) : nullptr;
-    if (!id || !id->data(Qt::UserRole).toBool()) return;
+    if (!id) return;
+    if (id->data(kAutoDisabledRole).toBool()) {
+        (void)ReenableAutoDisabledPlugin(id->text());
+        Refresh();
+        return;
+    }
+    if (!id->data(kTogglableRole).toBool()) return;
     SetPluginEntriesDisabledSetting(id->text(), !PluginEntriesDisabledSetting(id->text()));
     Refresh();
 }

@@ -2,6 +2,7 @@
 
 #include "ErrorReportDialog.h"
 #include "ErrorReportEnvironment.h"
+#include "EditorPluginReliability.h"
 #include "../QtCommon/MapTestDisplayPreference.h"
 #include "War3MapCore/Feedback/ErrorReport.h"
 #include "War3MapCore/Feedback/RunLog.h"
@@ -78,6 +79,7 @@ War3Map::Feedback::ErrorReportInput MainWindow::CollectErrorReport() const {
         + (display.cursorLock ? "，鼠标限制在窗口内" : ""));
     editor.emplace_back("界面主题", settings.value(QStringLiteral("ui/theme")).toString().toStdString());
     input.sections.push_back({"编辑器设置", std::move(editor)});
+    input.sections.push_back(War3Map::QtApp::PluginErrorReportSection());
     Rows map;
     const auto& source = project_->sourceArchivePath_;
     if (source.empty()) {

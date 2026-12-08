@@ -8,6 +8,7 @@
 #include <QMap>
 #include <QString>
 
+#include <string>
 #include <vector>
 
 namespace War3Map::QtApp {
@@ -15,6 +16,13 @@ namespace War3Map::QtApp {
 // 启动参数 --safe-mode：只加载内置插件。启动时设置一次。
 void SetPluginSafeMode(bool enabled);
 [[nodiscard]] bool PluginSafeMode();
+// 本次运行按停用处理的插件（崩溃后自动停用、本会话连续出错）和给作者看的原因；由插件可靠性模块设置
+// （EditorPluginReliability.h），目录扫描据此给 AutoDisabled。作者重新启用后记下，重启后生效。
+void SetPluginAutoDisabled(const QString& pluginId, const QString& reason);
+[[nodiscard]] std::vector<std::string> PluginAutoDisabledIds();
+[[nodiscard]] QString PluginAutoDisabledReason(const QString& pluginId);
+void MarkPluginReenabled(const QString& pluginId);
+[[nodiscard]] bool PluginReenabledPendingRestart(const QString& pluginId);
 
 // 随编辑器发布的插件在安装根目录的 plugins/ 下；用户插件在应用数据目录（随设置档区分）的 plugins/ 下。
 [[nodiscard]] QString InstalledPluginsDirectory();

@@ -137,6 +137,8 @@ public:
     bool OpenUserMapArchivePath(const std::filesystem::path& archivePath);
     // 上次运行没有正常退出时，启动后询问是否导出错误报告（ErrorReportActions.cpp）。
     void OfferErrorReportAfterUncleanExit();
+    // 插件启动提示（问题列表“插件状态”）：自动安全模式的原因、崩溃后自动停用的插件；行内“设置…”。
+    void RefreshPluginStartupNotices();
     bool OpenCampaignPath(const std::filesystem::path& path);
 
     // 将当前工作区重打包为 .w3x（另存为）。

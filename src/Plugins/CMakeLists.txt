@@ -7,6 +7,7 @@ add_library(War3MapPlugins STATIC
     PluginMapData.cpp
     OwnedMembers.cpp
     PluginDiagnostics.cpp
+    PluginReliability.cpp
     UiContributions.cpp)
 add_library(War3MapEditor::Plugins ALIAS War3MapPlugins)
 target_link_libraries(War3MapPlugins PUBLIC War3MapEditor::Core)
