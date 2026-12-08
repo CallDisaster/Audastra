@@ -14,6 +14,7 @@
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/PluginMapData.h"
 #include "War3MapCore/Plugins/PluginReliability.h"
+#include "War3MapCore/Plugins/ServiceTable.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
 #include "War3MapCore/Services/MapRuntimePackage.h"
@@ -195,6 +196,56 @@ void TestContributionRegistry() {
     Require(HasCode(registry.Add("", "x", 0, 0).diagnostics, "PLUGIN_CONTRIBUTION_INVALID"), "empty plugin id rejected");
     registry.RemovePlugin("demo");
     Require(!registry.Find("demo", "x") && registry.Size() == 1 && registry.Revision() > revision, "remove plugin contributions");
+}
+
+void TestServiceTable() {
+    struct Commands { int value = 1; };
+    struct Modules { int value = 2; };
+    Commands commands;
+    Modules modules;
+    const auto fill = [&](bool reverse) {
+        ServiceTable table;
+        const auto addCommands = [&] {
+            return table.Register<Commands>({"shell.commands", "1.0.0", "core", "CommandRegistry", ServiceReplace::No, true}, &commands);
+        };
+        const auto addModules = [&] {
+            return table.Register<Modules>({"shell.modules", "1.0.0", "core", "ModuleRegistry", ServiceReplace::RestrictedLua, false}, &modules);
+        };
+        const auto addBackend = [&] {
+            return table.Describe({"world.renderBackend", "2.0.0", "core", "War3RenderV2", ServiceReplace::Native, false});
+        };
+        if (reverse) Require(addBackend().Succeeded() && addModules().Succeeded() && addCommands().Succeeded(), "register reversed");
+        else Require(addCommands().Succeeded() && addModules().Succeeded() && addBackend().Succeeded(), "register services");
+        return table;
+    };
+    const ServiceTable table = fill(false);
+    Require(ServiceTableJson(table) == ServiceTableJson(fill(true)), "export does not depend on registration order");
+    Require(table.Size() == 3 && table.Entries().front().record.id == "shell.commands", "entries are sorted by id");
+    Require(table.Resolve<Commands>("shell.commands") == &commands, "resolve by id and type");
+    Require(table.Resolve<Modules>("shell.commands") == nullptr, "a wrong type resolves to nothing");
+    Require(table.Resolve<Commands>("shell.missing") == nullptr, "an unknown id resolves to nothing");
+    Require(table.Find("world.renderBackend") && table.Resolve<Commands>("world.renderBackend") == nullptr,
+        "a described service has no instance to resolve");
+    const std::string json = ServiceTableJson(table);
+    Require(json.find("\"id\": \"world.renderBackend\"") != std::string::npos && json.find("\"replace\": \"native\"") != std::string::npos
+        && json.find("\"bound\": false") != std::string::npos && json.find("\"count\": 3") != std::string::npos, "export lists every row");
+
+    ServiceTable strict;
+    Require(strict.Register<Commands>({"shell.commands", "1.0.0"}, &commands).Succeeded(), "first registration");
+    Require(HasCode(strict.Register<Commands>({"shell.commands", "1.0.0"}, &commands).diagnostics, "SERVICE_DUPLICATE"), "duplicate id rejected");
+    Require(HasCode(strict.Describe({"shell.commands", "1.0.0"}).diagnostics, "SERVICE_DUPLICATE"), "describe cannot shadow a service");
+    Require(HasCode(strict.Register<Commands>({"shell.other", "1.0"}, &commands).diagnostics, "SERVICE_CONTRACT_INVALID"),
+        "contract version must have three parts");
+    Require(HasCode(strict.Register<Commands>({"shell.other", "1.0.0"}, nullptr).diagnostics, "SERVICE_INSTANCE_MISSING"),
+        "a service needs an implementation");
+    Require(HasCode(strict.Register<Commands>({"shell.other", "1.0.0", ""}, &commands).diagnostics, "SERVICE_PROVIDER_MISSING"),
+        "a service needs a provider");
+    Require(strict.Size() == 1, "rejected rows are not stored");
+    for (const std::string_view bad : {"", "shell", "Shell.commands", "shell..commands", "shell.", ".shell", "shell.com-mands", "shell.1x",
+             "shell.commands "})
+        Require(!IsValidServiceId(bad), "invalid service id");
+    for (const std::string_view good : {"shell.commands", "world.renderBackend", "mapTest.prepare", "contextMenus.triggers.node"})
+        Require(IsValidServiceId(good), "valid service id");
 }
 
 void TestOwnedMembers() {
@@ -1280,6 +1331,7 @@ int wmain(int argc, wchar_t* argv[]) {
         TestPluginIds();
         TestManifestParsing();
         TestContributionRegistry();
+        TestServiceTable();
         TestOwnedMembers();
         TestPluginMapMembers();
         TestSaveParticipantRegistry();
