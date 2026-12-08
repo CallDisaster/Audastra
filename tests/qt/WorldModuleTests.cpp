@@ -4965,8 +4965,9 @@ void WorldModuleTests::MapPickOffersObjectsWithoutSelecting() {
     QVERIFY(ended == Broker::End::Superseded);
     QVERIFY(module.MapPickTargetable(footman));
     QVERIFY(!module.MapPickTargetable(other) && !module.MapPickTargetable(tree) && !module.MapPickTargetable(regionId));
+    const auto offeredBefore = offered.size();
     emit viewport->GroundClicked(0, 0, 0); // 区域不是这次要的：地面单击不交出
-    QCOMPARE(offered.size(), std::size_t{2});
+    QCOMPARE(offered.size(), offeredBefore);
     beginWith({Services::WorldCategory::Destructable}, [&](const Services::WorldObjectId& id) { return id == tree; });
     QVERIFY(module.MapPickTargetable(tree) && !module.MapPickTargetable(footman));
     broker.Cancel(Broker::End::Cancelled);
