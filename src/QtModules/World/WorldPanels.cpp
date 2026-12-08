@@ -72,8 +72,9 @@ using namespace WorldUi;
 // 避免服务回显在 selectionChanged 栈内重置 Qt 当前项与范围选择锚点。
 class OutlinerInputView final : public QTreeView {
 public:
+    // 最后一个参数为 true 表示这次提交来自同一行上完成的普通单击（松开时）。
     using InputCommit = std::function<void(const QItemSelection&, const QItemSelection&,
-        Qt::KeyboardModifiers, const QPersistentModelIndex&)>;
+        Qt::KeyboardModifiers, const QPersistentModelIndex&, bool)>;
     explicit OutlinerInputView(QWidget* parent) : QTreeView(parent) {}
     InputCommit commitInput;
     bool CollectChange(const QItemSelection& selected, const QItemSelection& deselected) {
@@ -125,7 +126,7 @@ private:
         action();
         inputActive_ = false;
         if ((changed_ || forceCommit) && commitInput)
-            commitInput(added_, removed_, modifiers_, QPersistentModelIndex(currentIndex()));
+            commitInput(added_, removed_, modifiers_, QPersistentModelIndex(currentIndex()), forceCommit);
     }
     bool inputActive_ = false, changed_ = false;
     bool doubleClickRelease_ = false;
@@ -464,14 +465,17 @@ QWidget* WorldModule::BuildSelectPage() {
             FlyTo((*row->positionWorld)[0], (*row->positionWorld)[1], std::nullopt);
     });
     inputView->commitInput = [this](const QItemSelection& added, const QItemSelection& removed,
-        Qt::KeyboardModifiers modifiers, const QPersistentModelIndex& current) {
+        Qt::KeyboardModifiers modifiers, const QPersistentModelIndex& current, bool click) {
         if (!worldSelection_.Version() || outlinerModel_->Version() != worldSelection_.Version()) return;
         if (MapPicking()) {
-            // 点选：只把单击的这一行交给请求方，目录选择回到实际选择。
-            const QModelIndex index = current;
-            const auto* row = index.isValid() && current.model() == outlinerModel_
-                ? outlinerModel_->RowAt(index.siblingAtColumn(0)) : nullptr;
-            (void)OfferMapPick(row && row->id ? std::optional(*row->id) : std::nullopt);
+            // 点选：按下与松开各提交一次，只在单击完成时把这一行交给请求方一次；
+            // 其余输入（按下、拖选、方向键）不交出。目录选择都回到实际选择。
+            if (click) {
+                const QModelIndex index = current;
+                const auto* row = index.isValid() && current.model() == outlinerModel_
+                    ? outlinerModel_->RowAt(index.siblingAtColumn(0)) : nullptr;
+                (void)OfferMapPick(row && row->id ? std::optional(*row->id) : std::nullopt);
+            }
             QTimer::singleShot(0, this, [this] { if (outliner_) SyncOutlinerSelection(); });
             return;
         }

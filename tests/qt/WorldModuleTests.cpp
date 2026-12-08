@@ -4844,7 +4844,12 @@ void WorldModuleTests::MapPickOffersObjectsWithoutSelecting() {
     outliner->expandAll(); outliner->doItemsLayout();
     const auto row = FindWorldObject(*model, regionId);
     QVERIFY(row.isValid() && outliner->visualRect(row).isValid());
-    QTest::mouseClick(outliner->viewport(), Qt::LeftButton, {}, outliner->visualRect(row).center());
+    // 按下不交出；按下与松开之间事件循环会先把目录选择回到实际选择，松开时只交出一次。
+    const QPoint rowCenter = outliner->visualRect(row).center();
+    QTest::mousePress(outliner->viewport(), Qt::LeftButton, {}, rowCenter);
+    QCOMPARE(offered.size(), std::size_t{1});
+    QCoreApplication::processEvents();
+    QTest::mouseRelease(outliner->viewport(), Qt::LeftButton, {}, rowCenter);
     QCOMPARE(offered.size(), std::size_t{2});
     QVERIFY(offered.back() == regionId);
     QTRY_VERIFY(outliner->selectionModel()->selectedRows().isEmpty());
