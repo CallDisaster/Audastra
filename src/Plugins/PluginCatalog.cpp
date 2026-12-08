@@ -24,6 +24,34 @@ PluginRecord Builtin(std::string_view id, std::string name, const PluginVersion&
     return record;
 }
 
+const PluginGrant* FindGrant(const std::vector<PluginGrant>& grants, std::string_view id) {
+    const auto found = std::find_if(grants.begin(), grants.end(), [&](const PluginGrant& grant) { return grant.id == id; });
+    return found == grants.end() ? nullptr : &*found;
+}
+
+bool Loadable(PluginState state) {
+    return state == PluginState::Active || state == PluginState::NotLoaded || state == PluginState::NeedsConsent
+        || state == PluginState::Disabled || state == PluginState::SafeMode || state == PluginState::AutoDisabled;
+}
+
+// requires：依赖的插件要在（清单有效、版本兼容、没被同名顶掉），版本满足范围；否则本插件记为版本不兼容。
+void CheckDependencies(std::vector<PluginRecord>& records) {
+    for (auto& record : records) {
+        if (!record.manifest || !Loadable(record.state)) continue;
+        for (const auto& dependency : record.manifest->dependencies) {
+            const auto found = std::find_if(records.begin(), records.end(), [&](const PluginRecord& other) {
+                return other.id == dependency.id && Loadable(other.state); });
+            const auto version = found == records.end() ? std::nullopt : ParsePluginVersion(found->version);
+            if (found != records.end() && version && Satisfies(dependency.api, *version)) continue;
+            record.state = PluginState::Incompatible;
+            record.diagnostics.push_back(Error("PLUGIN_REQUIRES_UNMET", found == records.end()
+                ? "需要插件“" + dependency.id + "”，但没有找到。"
+                : "需要插件“" + dependency.id + "” " + dependency.api.text + "，当前是 " + found->version + "。"));
+            break;
+        }
+    }
+}
+
 PluginRecord ReadCandidate(PluginLocation location, const std::filesystem::path& root, const PluginCatalogOptions& options) {
     PluginRecord record;
     record.location = location;
@@ -51,11 +79,22 @@ PluginRecord ReadCandidate(PluginLocation location, const std::filesystem::path&
             "插件目录名“" + record.id + "”与清单 id“" + manifest.value->id + "”不一致。"));
         return record;
     }
-    if (location != PluginLocation::Installed && !manifest.value->legacy.Empty()) {
+    if (auto refused = CheckPluginLocation(*manifest.value, location); !refused.empty()) {
         record.state = PluginState::Invalid;
-        record.diagnostics.push_back(Error("PLUGIN_LEGACY_NOT_ALLOWED", "只有随编辑器发布的插件可以声明 legacy。"));
+        record.diagnostics = std::move(refused);
         return record;
     }
+    const bool needsConsent = location == PluginLocation::User || location == PluginLocation::Project;
+    if (needsConsent) {
+        auto fingerprint = FingerprintPluginFolder(root, options.folderLimits);
+        if (!fingerprint.Succeeded() || !fingerprint.value) {
+            record.state = PluginState::Invalid;
+            record.diagnostics = std::move(fingerprint.diagnostics);
+            return record;
+        }
+        record.fingerprint = fingerprint.value->sha256;
+    }
+    const auto& enabledList = location == PluginLocation::Project ? options.projectEnabled : options.enabled;
     if (!Satisfies(manifest.value->api, kPluginApiVersion)) {
         record.state = PluginState::Incompatible;
         record.diagnostics.push_back(Error("PLUGIN_API_INCOMPATIBLE",
@@ -66,8 +105,14 @@ PluginRecord ReadCandidate(PluginLocation location, const std::filesystem::path&
             "插件要求编辑器 " + manifest.value->editor->text + "，当前是 " + FormatPluginVersion(options.editorVersion) + "。"));
     } else if (options.safeMode) {
         record.state = PluginState::SafeMode;
-    } else if (std::find(options.enabled.begin(), options.enabled.end(), record.id) == options.enabled.end()) {
+    } else if (std::find(options.autoDisabled.begin(), options.autoDisabled.end(), record.id) != options.autoDisabled.end()) {
+        record.state = PluginState::AutoDisabled;
+    } else if (std::find(enabledList.begin(), enabledList.end(), record.id) == enabledList.end()) {
         record.state = PluginState::Disabled;
+    } else if (const auto mismatch = needsConsent ? GrantMismatch(FindGrant(options.grants, record.id), record.id,
+                   record.fingerprint, IO::PathUtf8(root), manifest.value->permissions) : std::nullopt) {
+        record.state = PluginState::NeedsConsent;
+        record.diagnostics.push_back(Diagnostic{DiagnosticSeverity::Warning, "Plugins", "PLUGIN_NEEDS_CONSENT", *mismatch, std::nullopt});
     } else {
         record.state = PluginState::NotLoaded;
     }
@@ -76,11 +121,43 @@ PluginRecord ReadCandidate(PluginLocation location, const std::filesystem::path&
 }
 } // namespace
 
+std::vector<Diagnostic> CheckPluginLocation(const PluginManifest& manifest, PluginLocation location) {
+    std::vector<Diagnostic> refused;
+    const auto refuse = [&](std::string code, std::string message) { refused.push_back(Error(std::move(code), std::move(message))); };
+    const bool installed = location == PluginLocation::Installed || location == PluginLocation::Builtin;
+    if (!installed && !manifest.legacy.Empty()) refuse("PLUGIN_LEGACY_NOT_ALLOWED", "只有随编辑器发布的插件可以声明 legacy。");
+    for (const auto& runtime : manifest.runtimes) {
+        if (runtime.kind == PluginRuntimeDecl::Kind::Process)
+            refuse("PLUGIN_RUNTIME_UNSUPPORTED", "本版本不支持外部程序插件（runtimes.process）。");
+        else if (runtime.kind == PluginRuntimeDecl::Kind::Native && !installed)
+            refuse("PLUGIN_RUNTIME_UNSUPPORTED", "第三方原生插件（runtimes.native）要等插件签名以后才支持。");
+    }
+    if (!installed) {
+        for (const auto permission : manifest.permissions)
+            if (permission != PluginPermission::MapRead && permission != PluginPermission::MapEdit && permission != PluginPermission::MapSave)
+                refuse("PLUGIN_PERMISSION_UNSUPPORTED", "第三方插件本版本只能申请 map.read、map.edit、map.save，不能申请“"
+                    + std::string(PluginPermissionName(permission)) + "”。");
+        if (!manifest.contributes.renderBackends.empty())
+            refuse("PLUGIN_CONTRIBUTION_NOT_ALLOWED", "只有随编辑器发布的插件可以提供渲染后端。");
+    }
+    if (location == PluginLocation::Project) {
+        // 项目目录随地图文件夹一起被下载、复制；这里的插件不能运行代码，也不能带函数库包（会写进工具链目录、
+        // 把 JASS 带进以后保存的图）和 Skill（给 AI 助手看的指令，是提示注入的入口）。
+        if (!manifest.runtimes.empty())
+            refuse("PLUGIN_PROJECT_DECLARATIVE_ONLY", "项目目录插件只能是纯声明；要运行代码，请把它装到用户插件目录。");
+        for (const auto& key : manifest.contributes.Keys())
+            if (key != "ownedMembers" && key != "mapSettings" && key != "settings" && key != "strings")
+                refuse("PLUGIN_PROJECT_DECLARATIVE_ONLY", "项目目录插件只能声明 ownedMembers、mapSettings、settings、strings，不能声明“" + key + "”。");
+    }
+    return refused;
+}
+
 std::string_view PluginLocationName(PluginLocation location) {
     switch (location) {
     case PluginLocation::Builtin: return "builtin";
     case PluginLocation::Installed: return "installed";
     case PluginLocation::User: return "user";
+    case PluginLocation::Project: return "project";
     }
     return {};
 }
@@ -90,7 +167,9 @@ std::string_view PluginStateName(PluginState state) {
     case PluginState::Active: return "active";
     case PluginState::NotLoaded: return "not_loaded";
     case PluginState::Disabled: return "disabled";
+    case PluginState::NeedsConsent: return "needs_consent";
     case PluginState::SafeMode: return "safe_mode";
+    case PluginState::AutoDisabled: return "auto_disabled";
     case PluginState::Incompatible: return "incompatible";
     case PluginState::Invalid: return "invalid";
     case PluginState::Duplicate: return "duplicate";
@@ -137,6 +216,7 @@ std::vector<PluginRecord> ScanPluginCatalog(const PluginCatalogOptions& options)
             records.push_back(std::move(record));
         }
     }
+    CheckDependencies(records);
     return records;
 }
 

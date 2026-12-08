@@ -46,8 +46,12 @@ std::vector<Plugins::PluginRecord> ScanEditorPlugins() {
         options.roots.emplace_back(Plugins::PluginLocation::User, PathOf(user));
     options.editorVersion = EditorVersion();
     options.safeMode = PluginSafeMode();
-    for (const auto& id : QSettings().value(Text(Plugins::kEnabledPluginsSettingsKey)).toStringList())
+    QSettings settings;
+    for (const auto& id : settings.value(Text(Plugins::kEnabledPluginsSettingsKey)).toStringList()) {
         options.enabled.push_back(id.toStdString());
+        const auto grant = settings.value(QString::fromStdString(Plugins::PluginGrantSettingsKey(id.toStdString()))).toString();
+        if (auto decoded = Plugins::DecodePluginGrant(grant.toStdString())) options.grants.push_back(std::move(*decoded));
+    }
     return Plugins::ScanPluginCatalog(options);
 }
 
@@ -74,6 +78,7 @@ QString PluginLocationLabel(Plugins::PluginLocation location) {
     case Plugins::PluginLocation::Builtin: return QObject::tr("内置");
     case Plugins::PluginLocation::Installed: return QObject::tr("安装目录");
     case Plugins::PluginLocation::User: return QObject::tr("用户目录");
+    case Plugins::PluginLocation::Project: return QObject::tr("项目目录");
     }
     return {};
 }
@@ -83,7 +88,9 @@ QString PluginStateLabel(Plugins::PluginState state) {
     case Plugins::PluginState::Active: return QObject::tr("已启用");
     case Plugins::PluginState::NotLoaded: return QObject::tr("未加载");
     case Plugins::PluginState::Disabled: return QObject::tr("未启用");
+    case Plugins::PluginState::NeedsConsent: return QObject::tr("待确认");
     case Plugins::PluginState::SafeMode: return QObject::tr("安全模式");
+    case Plugins::PluginState::AutoDisabled: return QObject::tr("已自动停用");
     case Plugins::PluginState::Incompatible: return QObject::tr("版本不兼容");
     case Plugins::PluginState::Invalid: return QObject::tr("清单无效");
     case Plugins::PluginState::Duplicate: return QObject::tr("重名");
@@ -95,7 +102,7 @@ QString PluginReason(const Plugins::PluginRecord& record) {
     QStringList messages;
     for (const auto& diagnostic : record.diagnostics) messages << QString::fromStdString(diagnostic.message);
     if (messages.isEmpty() && record.state == Plugins::PluginState::NotLoaded)
-        messages << QObject::tr("本版本尚不加载外部插件。");
+        messages << QObject::tr("本版本只检查、不加载外部插件的贡献。");
     if (CanDisablePluginEntries(record)
         && PluginEntriesDisabledSetting(QString::fromStdString(record.id)) != Plugins::PluginEntriesDisabledByUser(record.id))
         messages << QObject::tr("重启后生效。");

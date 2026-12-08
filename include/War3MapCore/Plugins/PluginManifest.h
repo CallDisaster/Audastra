@@ -2,6 +2,7 @@
 // 编辑器插件清单（plugin.json）：解析、校验、插件 id 与接口版本匹配。只读数据，不加载任何插件代码。
 
 #include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/PluginContributions.h"
 #include "War3MapCore/Types.h"
 
 #include <compare>
@@ -75,7 +76,7 @@ struct PluginLegacyNames {
 
 struct PluginManifest {
     std::uint32_t schema = 0;
-    std::string id, name, publisher;
+    std::string id, name, publisher, description;
     PluginVersion version;
     VersionRange api;
     std::optional<VersionRange> editor;
@@ -83,8 +84,8 @@ struct PluginManifest {
     std::vector<PluginRuntimeDecl> runtimes;
     std::vector<PluginPermission> permissions;
     PluginLegacyNames legacy;
-    // 贡献点原样保留（规范化后的 JSON 文本）；各注册表在启用时各自解释。
-    std::string contributesJson;
+    // 解析、校验过的贡献点（接口 1.0 的键）；各注册表在插件加载时使用。
+    PluginContributions contributes;
     std::string l10n, help;
 };
 

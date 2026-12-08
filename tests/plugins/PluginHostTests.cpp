@@ -7,6 +7,7 @@
 #include "War3MapCore/Plugins/BuiltinPlugins.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
+#include "War3MapCore/Plugins/PluginConsent.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/UiContributions.h"
@@ -112,7 +113,7 @@ void TestPluginIds() {
 void TestManifestParsing() {
     const auto minimal = Parse(Manifest("demo"));
     Require(minimal.Succeeded() && minimal.value->id == "demo" && minimal.value->version == PluginVersion{1, 2, 0}
-            && minimal.value->contributesJson.empty() && minimal.value->legacy.Empty(),
+            && minimal.value->contributes.Empty() && minimal.value->legacy.Empty() && minimal.value->description.empty(),
         "minimal manifest");
     const auto full = Parse(Manifest("demo",
         ",\"publisher\":\"Team\",\"editor\":\">=0.5.14\",\"requires\":[{\"id\":\"warvk\",\"api\":\"^1.0\"}],"
@@ -120,14 +121,17 @@ void TestManifestParsing() {
         "\"process\":{\"exe\":\"tools/demo.exe\",\"protocol\":\"mcp\"}},"
         "\"permissions\":[\"map.read\",\"map.save\",\"game.env\"],"
         "\"legacy\":{\"members\":[\"audastra\\\\old.ini\"],\"mcpToolNames\":[\"map_old_get\"]},"
-        "\"contributes\":{\"commands\":[{\"id\":\"demo.run\"}]},\"l10n\":\"i18n\",\"help\":\"help.md\""));
+        "\"contributes\":{\"commands\":[{\"id\":\"run\",\"title\":\"Run\",\"handler\":\"run\"}]},"
+        "\"description\":\"示例\",\"l10n\":\"i18n\",\"help\":\"help.md\""));
     Require(full.Succeeded(), "full manifest parses");
     Require(full.value->runtimes.size() == 3 && full.value->runtimes[2].protocol == "mcp" && full.value->runtimes[0].abi == 1,
         "runtimes kept");
     Require(full.value->permissions.size() == 3 && full.value->permissions[2] == PluginPermission::GameEnv, "permissions kept");
     Require(full.value->dependencies.size() == 1 && full.value->dependencies[0].id == "warvk", "dependencies kept");
     Require(full.value->legacy.members.size() == 1 && full.value->legacy.mcpToolNames.size() == 1, "legacy kept");
-    Require(full.value->contributesJson.find("demo.run") != std::string::npos && full.value->editor, "contributes kept verbatim");
+    Require(full.value->contributes.commands.size() == 1 && full.value->contributes.commands[0].handler == "run"
+            && full.value->description == "示例" && full.value->editor,
+        "contributes parsed");
 
     Require(Parse("\xEF\xBB\xBF" + Manifest("demo")).Succeeded(), "UTF-8 BOM accepted");
     Require(HasCode(Parse(Manifest("demo", ",\"contributs\":{}")).diagnostics, "PLUGIN_MANIFEST_FIELD"), "misspelled field rejected");
@@ -291,6 +295,155 @@ void TestCatalog() {
     options.maxPlugins = 1;
     Require(ScanPluginCatalog(options).size() == 2 + k, "scan stops at the plugin limit");
     Require(PluginSettingsKey("demo", "x") == "plugins/demo/x", "settings namespace");
+}
+
+// 接口 1.0 的贡献点：字段严格，路径不越出插件目录或插件成员目录，脚本段至少依赖一个自有成员。
+std::string WithContributes(std::string_view id, std::string_view contributes, bool lua = true) {
+    return Manifest(id, std::string(lua ? ",\"runtimes\":{\"lua\":{\"main\":\"lua/main.lua\"}}" : "") + ",\"contributes\":"
+        + std::string(contributes));
+}
+
+void TestContributions() {
+    const auto full = Parse(WithContributes("demo",
+        "{\"ownedMembers\":[{\"id\":\"data\",\"path\":\"data.json\",\"format\":\"json\",\"maxBytes\":65536}],"
+        "\"settings\":{\"schema\":\"schemas/editor.json\"},"
+        "\"mapSettings\":{\"schema\":\"schemas/map.json\",\"title\":\"示例\"},"
+        "\"commands\":[{\"id\":\"count\",\"title\":\"统计\",\"handler\":\"count\"}],"
+        "\"mcpTools\":[{\"name\":\"demo_count\",\"description\":\"统计\",\"inputSchema\":\"schemas/count.json\","
+        "\"permission\":\"query\",\"handler\":\"countTool\"}],"
+        "\"saveValidators\":[{\"id\":\"names\",\"handler\":\"checkNames\"}],"
+        "\"scriptSections\":[{\"id\":\"init\",\"inputs\":[\"settings.json\",\"terrain.ground\"],\"handler\":\"initSection\"}],"
+        "\"uiLibraries\":[{\"id\":\"demo\",\"path\":\"ui/DemoLib\"}],"
+        "\"strings\":[{\"path\":\"i18n/fields.txt\"}],\"skills\":[{\"path\":\"skills/demo/SKILL.md\"}]}"));
+    Require(full.Succeeded(), "full contributions parse");
+    const auto& c = full.value->contributes;
+    Require(c.ownedMembers.size() == 1 && c.ownedMembers[0].format == OwnedMemberDecl::Format::Json && c.ownedMembers[0].maxBytes == 65536,
+        "owned member fields kept");
+    Require(c.mapSettings.size() == 1 && c.mapSettings[0].member == "settings.json" && c.mapSettings[0].title == "示例",
+        "map settings default member is settings.json");
+    Require(c.mcpTools.size() == 1 && c.mcpTools[0].tier == PluginPermission::MapRead, "query tools need map.read");
+    Require(c.scriptSections.size() == 1 && c.scriptSections[0].inputs.size() == 2, "section inputs kept");
+    Require(c.NeedsLua() && c.Keys() == std::vector<std::string>{"ownedMembers", "settings", "mapSettings", "commands", "mcpTools",
+        "saveValidators", "scriptSections", "uiLibraries", "strings", "skills"}, "keys listed in schema order");
+    Require(c.ownedMembers[0].maxBytes == 65536 && Parse(WithContributes("demo",
+        "{\"ownedMembers\":[{\"id\":\"data\",\"path\":\"data.json\"}]}", false)).value->contributes.ownedMembers[0].maxBytes == 1024 * 1024,
+        "declarative contributions need no runtime; default member budget is 1 MiB");
+
+    const std::vector<std::pair<std::string, bool>> refused{
+        {"{\"menus\":[]}", true},
+        {"{\"commands\":[{\"id\":\"count\",\"title\":\"统计\",\"handler\":\"count\"}]}", false},
+        {"{\"mcpTools\":[{\"name\":\"count\",\"description\":\"d\",\"inputSchema\":\"s.json\",\"permission\":\"query\",\"handler\":\"h\"}]}", true},
+        {"{\"mcpTools\":[{\"name\":\"demo_c\",\"description\":\"d\",\"inputSchema\":\"s.json\",\"permission\":\"save\",\"handler\":\"h\"}]}", true},
+        {"{\"scriptSections\":[{\"id\":\"init\",\"inputs\":[\"terrain.ground\"],\"handler\":\"h\"}]}", true},
+        {"{\"ownedMembers\":[{\"id\":\"data\",\"path\":\"data.json\"}],"
+         "\"scriptSections\":[{\"id\":\"init\",\"inputs\":[\"other.json\"],\"handler\":\"h\"}]}", true},
+        {"{\"ownedMembers\":[{\"id\":\"data\",\"path\":\"../data.json\"}]}", true},
+        {"{\"ownedMembers\":[{\"id\":\"data\",\"path\":\"Script-Sections.json\"}]}", true},
+        {"{\"ownedMembers\":[{\"id\":\"a\",\"path\":\"data.json\"},{\"id\":\"b\",\"path\":\"Data.JSON\"}]}", true},
+        {"{\"ownedMembers\":[{\"id\":\"a\",\"path\":\"settings.json\"}],\"mapSettings\":{\"schema\":\"m.json\",\"title\":\"t\"}}", true},
+        {"{\"ownedMembers\":[{\"id\":\"data\",\"path\":\"data.json\",\"maxBytes\":0}]}", true},
+        {"{\"renderBackends\":[{\"id\":\"vk\",\"dll\":\"bin/vk.dll\",\"abi\":\"Other\"}]}", true},
+        {"{\"commands\":[{\"id\":\"Count\",\"title\":\"统计\",\"handler\":\"count\"}]}", true},
+        {"{\"skills\":[{\"path\":\"C:/skill.md\"}]}", true},
+    };
+    for (const auto& [contributes, lua] : refused)
+        Require(HasCode(Parse(WithContributes("demo", contributes, lua)).diagnostics, "PLUGIN_MANIFEST_CONTRIBUTES"),
+            "refuse contributes " + contributes);
+}
+
+// 来源决定能声明什么：项目目录只许纯声明的四类贡献（审定 A），用户目录只许 Lua 与 map.* 权限。
+void TestLocationRules() {
+    const auto manifest = [](std::string_view extra) { return *Parse(Manifest("demo", extra)).value; };
+    const auto codes = [](const std::vector<Diagnostic>& diagnostics) {
+        std::vector<std::string> list;
+        for (const auto& diagnostic : diagnostics) list.push_back(diagnostic.code);
+        return list;
+    };
+    const auto lua = std::string(",\"runtimes\":{\"lua\":{\"main\":\"lua/main.lua\"}}");
+    const auto declarative = manifest(",\"contributes\":{\"ownedMembers\":[{\"id\":\"d\",\"path\":\"d.json\"}],"
+        "\"mapSettings\":{\"schema\":\"m.json\",\"title\":\"t\"},\"settings\":{\"schema\":\"e.json\"},\"strings\":[{\"path\":\"s.txt\"}]}");
+    Require(CheckPluginLocation(declarative, PluginLocation::Project).empty(), "project plugins may declare the four declarative kinds");
+    Require(codes(CheckPluginLocation(manifest(lua), PluginLocation::Project)) == std::vector<std::string>{"PLUGIN_PROJECT_DECLARATIVE_ONLY"},
+        "project plugins cannot run code");
+    Require(HasCode(CheckPluginLocation(manifest(",\"contributes\":{\"uiLibraries\":[{\"id\":\"l\",\"path\":\"ui/L\"}]}"),
+        PluginLocation::Project), "PLUGIN_PROJECT_DECLARATIVE_ONLY"), "project plugins cannot carry function libraries");
+    Require(HasCode(CheckPluginLocation(manifest(",\"contributes\":{\"skills\":[{\"path\":\"SKILL.md\"}]}"),
+        PluginLocation::Project), "PLUGIN_PROJECT_DECLARATIVE_ONLY"), "project plugins cannot carry skills");
+    Require(CheckPluginLocation(manifest(lua + ",\"permissions\":[\"map.read\",\"map.edit\",\"map.save\"]"), PluginLocation::User).empty(),
+        "user plugins may use Lua and map permissions");
+    Require(HasCode(CheckPluginLocation(manifest(",\"runtimes\":{\"native\":{\"dll\":\"bin/x.dll\",\"abi\":1}}"), PluginLocation::User),
+        "PLUGIN_RUNTIME_UNSUPPORTED"), "no third-party native plugins");
+    Require(HasCode(CheckPluginLocation(manifest(",\"runtimes\":{\"process\":{\"exe\":\"x.exe\",\"protocol\":\"mcp\"}}"),
+        PluginLocation::Installed), "PLUGIN_RUNTIME_UNSUPPORTED"), "no external process plugins in this version");
+    for (const auto* permission : {"process", "network", "native", "game.env"})
+        Require(HasCode(CheckPluginLocation(manifest(",\"permissions\":[\"" + std::string(permission) + "\"]"), PluginLocation::User),
+            "PLUGIN_PERMISSION_UNSUPPORTED"), std::string("user plugins cannot ask for ") + permission);
+    const auto backend = manifest(",\"contributes\":{\"renderBackends\":[{\"id\":\"vk\",\"dll\":\"bin/vk.dll\",\"abi\":\"War3RenderV2\"}]}");
+    Require(HasCode(CheckPluginLocation(backend, PluginLocation::User), "PLUGIN_CONTRIBUTION_NOT_ALLOWED"), "render backends are built-in only");
+    Require(CheckPluginLocation(backend, PluginLocation::Installed).empty(), "installed plugins may ship a render backend");
+}
+
+// 第三方插件要用户确认；确认记下指纹、权限和目录，任何一样变了都要重新确认。
+void TestConsentCatalog() {
+    TempDirectory user, project, other;
+    const auto lua = std::string(",\"runtimes\":{\"lua\":{\"main\":\"lua/main.lua\"}},\"permissions\":[\"map.read\"]");
+    WritePlugin(user.Path(), "demo", Manifest("demo", lua));
+    Require(IO::WriteFileBytes(user.Path() / "demo" / "main.lua", Bytes("return {}")).Succeeded(), "write plugin file");
+    WritePlugin(user.Path(), "needy", Manifest("needy", ",\"requires\":[{\"id\":\"absent\",\"api\":\"^1.0\"}]"));
+    WritePlugin(user.Path(), "oldcore", Manifest("oldcore", ",\"requires\":[{\"id\":\"core\",\"api\":\">=9.0\"}]"));
+    WritePlugin(project.Path(), "projdecl", Manifest("projdecl", ",\"contributes\":{\"strings\":[{\"path\":\"s.txt\"}]}"));
+    WritePlugin(other.Path(), "demo", Manifest("demo", lua));
+    Require(IO::WriteFileBytes(other.Path() / "demo" / "main.lua", Bytes("return {}")).Succeeded(), "write same plugin file");
+
+    PluginCatalogOptions options;
+    options.roots = {{PluginLocation::User, user.Path()}, {PluginLocation::Project, project.Path()}};
+    options.editorVersion = {0, 5, 15};
+    options.enabled = {"demo", "needy", "oldcore"};
+    const auto find = [&](const std::vector<PluginRecord>& records, std::string_view id) -> const PluginRecord& {
+        const auto found = std::find_if(records.begin(), records.end(), [&](const PluginRecord& record) { return record.id == id; });
+        Require(found != records.end(), "record listed");
+        return *found;
+    };
+    auto records = ScanPluginCatalog(options);
+    const auto& demo = find(records, "demo");
+    Require(demo.state == PluginState::NeedsConsent && HasCode(demo.diagnostics, "PLUGIN_NEEDS_CONSENT") && demo.fingerprint.size() == 64,
+        "enabled user plugin waits for consent");
+    Require(find(records, "projdecl").state == PluginState::Disabled, "project plugins use the per-project enabled list");
+    Require(find(records, "needy").state == PluginState::Incompatible && HasCode(find(records, "needy").diagnostics, "PLUGIN_REQUIRES_UNMET"),
+        "missing dependency");
+    Require(find(records, "oldcore").state == PluginState::Incompatible, "dependency version range checked");
+    const auto sameFingerprint = FingerprintPluginFolder(other.Path() / "demo");
+    Require(sameFingerprint.Succeeded() && sameFingerprint.value->sha256 == demo.fingerprint && sameFingerprint.value->files == 2,
+        "fingerprint depends on relative paths and bytes only");
+
+    PluginGrant grant{"demo", demo.fingerprint, IO::PathUtf8(user.Path() / "demo"), {"map.read"}};
+    Require(DecodePluginGrant(EncodePluginGrant(grant)) == grant, "grant round trip");
+    Require(!DecodePluginGrant("{}") && !DecodePluginGrant("not json"), "broken grants are ignored");
+    options.grants = {grant};
+    options.projectEnabled = {"projdecl"};
+    records = ScanPluginCatalog(options);
+    Require(find(records, "demo").state == PluginState::NotLoaded, "confirmed plugin is enabled (not loaded in this version)");
+    Require(find(records, "projdecl").state == PluginState::NeedsConsent, "project plugins need consent too");
+
+    options.grants[0].permissions = {"map.edit", "map.read"};
+    Require(find(ScanPluginCatalog(options), "demo").state == PluginState::NeedsConsent, "changed permissions need consent");
+    options.grants = {grant};
+    Require(IO::WriteFileBytes(user.Path() / "demo" / "main.lua", Bytes("return { changed = true }")).Succeeded(), "change plugin");
+    records = ScanPluginCatalog(options);
+    Require(find(records, "demo").state == PluginState::NeedsConsent && find(records, "demo").fingerprint != grant.fingerprint,
+        "changed files need consent");
+    options.autoDisabled = {"demo"};
+    Require(find(ScanPluginCatalog(options), "demo").state == PluginState::AutoDisabled, "auto-disabled plugins stay off");
+    options.autoDisabled.clear();
+    options.folderLimits.maxFiles = 1;
+    records = ScanPluginCatalog(options);
+    Require(find(records, "demo").state == PluginState::Invalid && HasCode(find(records, "demo").diagnostics, "PLUGIN_FOLDER_TOO_LARGE"),
+        "oversized plugin folders are refused");
+
+    for (const auto* key : {"plugins/grants/demo", "PLUGINS\\Enabled", "/plugins/project/abc/enabled", "plugins/disabled", "plugins/grants"})
+        Require(IsProtectedPluginSettingsKey(key), std::string("protected settings key ") + key);
+    for (const auto* key : {"plugins/demo/x", "plugins/enabledx", "plugins", "ui/theme"})
+        Require(!IsProtectedPluginSettingsKey(key), std::string("ordinary settings key ") + key);
 }
 } // namespace
 
@@ -479,6 +632,9 @@ int main() {
         TestPluginDiagnostics();
         TestPluginEntriesAndUiContributions();
         TestCatalog();
+        TestContributions();
+        TestLocationRules();
+        TestConsentCatalog();
         TestScriptSectionCacheSave();
     } catch (const std::exception& failure) {
         std::cerr << "FAIL: " << failure.what() << '\n';

@@ -1,7 +1,9 @@
 # 插件宿主：清单、目录扫描、贡献登记表与编辑器自有成员。只依赖 Core，不依赖 Qt，不加载插件代码。
 add_library(War3MapPlugins STATIC
     PluginManifest.cpp
+    PluginContributions.cpp
     PluginCatalog.cpp
+    PluginConsent.cpp
     OwnedMembers.cpp
     PluginDiagnostics.cpp
     UiContributions.cpp)

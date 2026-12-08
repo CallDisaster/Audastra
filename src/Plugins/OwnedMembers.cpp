@@ -41,8 +41,12 @@ OwnedMemberRegistry MakeBuiltinOwnedMembers() {
     return registry;
 }
 
+std::string PluginMemberPrefix(std::string_view pluginId) {
+    return "audastra\\" + std::string(pluginId) + "\\";
+}
+
 std::string ScriptSectionCacheMember(std::string_view pluginId) {
-    return "audastra\\" + std::string(pluginId) + "\\script-sections.json";
+    return PluginMemberPrefix(pluginId) + std::string(kScriptSectionCacheFileName);
 }
 
 std::string OwnedMemberKey(std::string_view path) {

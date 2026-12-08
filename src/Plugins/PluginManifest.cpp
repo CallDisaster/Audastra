@@ -1,6 +1,8 @@
 // 插件清单解析与校验：字段严格、路径不能越出插件目录、id 不与编辑器已有前缀重名。
 #include "War3MapCore/Plugins/PluginManifest.h"
 
+#include "ContributionsJson.h"
+
 #include "War3MapCore/IO/FileBytes.h"
 
 #include <nlohmann/json.hpp>
@@ -172,8 +174,8 @@ Output ParsePluginManifest(std::span<const std::byte> bytes) {
         return Fail("PLUGIN_MANIFEST_JSON", std::string("插件清单不是有效的 JSON：第 ") + std::to_string(error.byte) + " 字节附近。");
     }
     if (!root.is_object()) return Fail("PLUGIN_MANIFEST_JSON", "插件清单的顶层必须是对象。");
-    static constexpr std::array<std::string_view, 14> kTopLevel{"schema", "id", "name", "version", "publisher", "api",
-        "editor", "requires", "runtimes", "permissions", "legacy", "contributes", "l10n", "help"};
+    static constexpr std::array<std::string_view, 15> kTopLevel{"schema", "id", "name", "description", "version", "publisher",
+        "api", "editor", "requires", "runtimes", "permissions", "legacy", "contributes", "l10n", "help"};
     if (const auto unknown = UnknownField(root, kTopLevel))
         return Fail("PLUGIN_MANIFEST_FIELD", "插件清单有不认识的字段“" + *unknown + "”。");
 
@@ -197,6 +199,11 @@ Output ParsePluginManifest(std::span<const std::byte> bytes) {
         const auto publisher = StringField(root, "publisher");
         if (!publisher || publisher->size() > 128) return Fail("PLUGIN_MANIFEST_FIELD", "插件清单的 publisher 无效。");
         manifest.publisher = *publisher;
+    }
+    if (HasField(root, "description")) {
+        const auto description = StringField(root, "description");
+        if (!description || description->size() > 256) return Fail("PLUGIN_MANIFEST_FIELD", "插件清单的 description 必须是不超过 256 字节的字符串。");
+        manifest.description = *description;
     }
 
     const auto version = StringField(root, "version");
@@ -294,8 +301,11 @@ Output ParsePluginManifest(std::span<const std::byte> bytes) {
     }
 
     if (HasField(root, "contributes")) {
-        if (!root["contributes"].is_object()) return Fail("PLUGIN_MANIFEST_FIELD", "contributes 必须是对象。");
-        manifest.contributesJson = root["contributes"].dump();
+        const bool hasLua = std::any_of(manifest.runtimes.begin(), manifest.runtimes.end(),
+            [](const PluginRuntimeDecl& runtime) { return runtime.kind == PluginRuntimeDecl::Kind::Lua; });
+        auto contributes = Detail::ParseContributions(root["contributes"], manifest.id, hasLua);
+        if (!contributes.Succeeded() || !contributes.value) return {std::nullopt, std::move(contributes.diagnostics)};
+        manifest.contributes = std::move(*contributes.value);
     }
     for (const auto key : {std::string_view("l10n"), std::string_view("help")}) {
         if (!HasField(root, key)) continue;

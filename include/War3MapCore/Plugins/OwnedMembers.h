@@ -54,8 +54,11 @@ private:
 // 插件脚本段缓存：audastra\<插件 id>\script-sections.json。插件登记第一个脚本段时由脚本段登记表自动登记为
 // 该插件的自有成员（不影响脚本、随脚本输入一起捕获）；插件不存在时编辑器按它插回生成过的段（Script/ScriptSectionCache.h）。
 inline constexpr std::string_view kScriptSectionCacheOwnedId = "script-sections";
+inline constexpr std::string_view kScriptSectionCacheFileName = "script-sections.json";
 inline constexpr std::size_t kScriptSectionCacheMaxBytes = 4 * 1024 * 1024;
 [[nodiscard]] std::string ScriptSectionCacheMember(std::string_view pluginId);
+// 插件成员目录 audastra\<插件 id>\（带结尾的反斜杠）。
+[[nodiscard]] std::string PluginMemberPrefix(std::string_view pluginId);
 
 // 内置贡献的 id。
 inline constexpr std::string_view kRuntimeSettingsOwnedId = "runtime-settings";
