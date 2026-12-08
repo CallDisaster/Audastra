@@ -479,29 +479,6 @@ void ObjectModule::UpdateObjectFieldControls() {
     UpdateFarDoodadToggle();
 }
 
-void ObjectModule::ShowObjectFieldContextMenu(const QPoint& pos) {
-    const QModelIndex index = objectFieldView_->indexAt(pos);
-    if (!index.isValid()) return;
-    objectFieldView_->setCurrentIndex(index);
-    QMenu menu(objectFieldView_);
-    auto* copy = menu.addAction(tr("复制值"));
-    copy->setShortcut(QKeySequence::Copy);
-    auto* paste = menu.addAction(tr("粘贴值"));
-    paste->setShortcut(QKeySequence::Paste);
-    paste->setEnabled(objectFieldModel_->flags(index.siblingAtColumn(3)).testFlag(Qt::ItemIsEditable));
-    menu.addSeparator();
-    auto* autofill = menu.addAction(tr("自动填充等级…"));
-    autofill->setEnabled(objectFieldModel_->LevelAutofillKindAt(index.row()).has_value());
-    auto* reset = menu.addAction(tr("重置字段"));
-    reset->setEnabled(objectFieldModel_->CanReset(index.row()));
-    const auto* chosen = menu.exec(objectFieldView_->viewport()->mapToGlobal(pos));
-    if (chosen == copy) CopyObjectFieldValue();
-    else if (chosen == paste) PasteObjectFieldValue();
-    else if (chosen == autofill) AutofillObjectFieldLevels(index.row());
-    else if (chosen == reset) objectFieldModel_->ResetField(index.row());
-    UpdateObjectFieldControls();
-}
-
 namespace {
 constexpr auto kObjectFieldMime = "application/x-audastra-object-field";
 }

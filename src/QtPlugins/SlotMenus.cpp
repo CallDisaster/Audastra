@@ -1,5 +1,7 @@
 #include "SlotMenus.h"
 
+#include "War3MapCore/Plugins/CoreSlots.h"
+
 #include <QAction>
 #include <QMenu>
 
@@ -69,6 +71,47 @@ std::vector<QAction*> SlotMenus::Actions(std::string_view slot) const {
         if (found != bindings_.end() && found->second.action) actions.push_back(found->second.action);
     }
     return actions;
+}
+
+QAction* MenuRuns::Bind(QAction* action, std::function<void()> run) {
+    if (action && run) runs_.emplace_back(action, std::move(run));
+    return action;
+}
+
+void MenuRuns::Run(const QAction* chosen) {
+    // 先取走再运行：处理函数里可能再弹一次菜单。
+    const auto runs = std::exchange(runs_, {});
+    if (!chosen) return;
+    for (const auto& [action, run] : runs) {
+        if (action == chosen) {
+            run();
+            return;
+        }
+    }
+}
+
+struct SlotMenusHandle::Own {
+    Plugins::SlotRegistry registry;
+    SlotMenus menus{registry};
+};
+
+SlotMenusHandle::SlotMenusHandle() = default;
+SlotMenusHandle::~SlotMenusHandle() = default;
+
+void SlotMenusHandle::Attach(SlotMenus* shared) {
+    // 已经用自带的那份登记过东西再换宿主，登记就丢了：这是组装顺序写错。
+    if (own_) qFatal("slot menus attached after first use");
+    shared_ = shared;
+}
+
+SlotMenus& SlotMenusHandle::Get() {
+    if (shared_) return *shared_;
+    if (!own_) {
+        own_ = std::make_unique<Own>();
+        if (const auto status = Plugins::DefineCoreSlots(own_->registry); !status.Succeeded())
+            qFatal("slot table: %s", status.diagnostics.empty() ? "definition failed" : status.diagnostics.front().message.c_str());
+    }
+    return own_->menus;
 }
 
 } // namespace War3Map::QtPlugins

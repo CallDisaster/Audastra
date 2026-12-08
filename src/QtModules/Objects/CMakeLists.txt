@@ -8,6 +8,7 @@ qt_add_library(War3MapQtModuleObjects STATIC
     ObjectDeletion.cpp
     ObjectBatchActions.cpp
     ObjectTreeActions.cpp
+    ObjectContextMenus.cpp
     ObjectClassification.cpp ObjectClassification.h
     ObjectViewEntries.cpp ObjectViewEntries.h
     ObjectModels.cpp ObjectModels.h ObjectModelsDetail.h ObjectFieldModel.cpp ObjectFieldDelegate.cpp

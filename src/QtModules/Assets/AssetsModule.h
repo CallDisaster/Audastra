@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Modules/EditorModule.h"
+#include "SlotMenus.h"
 
 #include <QObject>
 #include <QPointer>
@@ -47,6 +48,8 @@ public:
     Shell::NavigationRestoreResult RestoreNavigationBookmark(const QJsonObject& bookmark) override;
     QUndoStack* UndoStack() override;
 
+    // 注入共用的插槽宿主（组装处调用，早于界面创建）；不注入时模块用自带的一份。
+    void SetSlotMenus(QtPlugins::SlotMenus* menus) { slotMenus_.Attach(menus); }
     // 导入磁盘文件；folder 为空时按文件类型建议路径（按钮图标进标准文件夹），否则放进该文件夹。
     void AddFiles(const QStringList& diskPaths, const QString& folder = {});
     // 打开文件夹（归档内路径，空为根）。
@@ -84,6 +87,8 @@ private:
     void QueueResponsiveLayout();
     void UpdateResponsiveLayout();
     void ShowContextMenu(const QPoint& pos);
+    // 右键菜单项登记到插槽（只做一次）；弹出时由插槽按当时点中的目标填。
+    void RegisterContextMenu();
     // 右键“替换文件…”：选磁盘文件（默认同类型），类型不同时先确认。
     void ChooseReplacementFile(const QString& path);
     // 执行一次资源编辑并登记撤销；失败时恢复原状态并提示。
@@ -95,6 +100,16 @@ private:
 
     QtProject::EditorProject& project_;
     Shell::ModuleHost* host_ = nullptr;
+    QtPlugins::SlotMenusHandle slotMenus_;
+    bool contextMenuRegistered_ = false;
+    // 这次右键点中的目标：哪个视图、哪个资源（没点在资源上为空）、所在或点中的文件夹。
+    struct ContextTarget {
+        QPointer<QTreeView> view;
+        QString path;
+        QString folder;
+        bool onFolder = false;
+    };
+    ContextTarget contextTarget_;
     QPointer<QWidget> page_;
     QPointer<QWidget> toolbar_;
     QPointer<QLabel> toolbarTitle_;

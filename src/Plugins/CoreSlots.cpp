@@ -53,6 +53,23 @@ Status DefineCoreSlots(SlotRegistry& registry) {
         !status.Succeeded()) return status;
     if (auto status = define(SlotId::kMenuHelp, SlotKind::Menu, {SlotGroup::kHelpMain}); !status.Succeeded()) return status;
 
+    // 右键菜单。上下文只给稳定 id：对象类型（unit、item……）、rawcode、字段的四字节 id。
+    if (auto status = define(SlotId::kContextObjectsItem, SlotKind::ContextMenu,
+            {SlotGroup::kObjectsReferences, SlotGroup::kObjectsCreate, SlotGroup::kObjectsDelete}, {"object_type", "object_id", "custom"});
+        !status.Succeeded()) return status;
+    if (auto status = define(SlotId::kContextObjectsTree, SlotKind::ContextMenu,
+            {SlotGroup::kObjectsReferences, SlotGroup::kObjectsCreate, SlotGroup::kObjectsDelete},
+            {"object_type", "object_id", "custom", "selection_count"});
+        !status.Succeeded()) return status;
+    if (auto status = define(SlotId::kContextObjectsField, SlotKind::ContextMenu, {SlotGroup::kFieldClipboard, SlotGroup::kFieldEdit},
+            {"object_type", "object_id", "field_id"});
+        !status.Succeeded()) return status;
+
+    // kind：file（点中资源）、folder（点中文件夹）、blank（空白处）；path 是资源在地图里的路径，folder 是所在或点中的文件夹。
+    if (auto status = define(SlotId::kContextAssetsItem, SlotKind::ContextMenu,
+            {SlotGroup::kAssetsFile, SlotGroup::kAssetsFolder, SlotGroup::kAssetsCreate}, {"kind", "path", "folder"});
+        !status.Succeeded()) return status;
+
     // 沿用旧名的 6 个界面入口位置：控件仍由各自的宿主按（插件 id, 入口 id）建，这里只让它们出现在同一张表里。
     for (const UiSlot slot : {UiSlot::MapTestSettings, UiSlot::WorldEffectsSettings, UiSlot::MapSettingsSection, UiSlot::WorldDock,
              UiSlot::WorldToolbar, UiSlot::ObjectFieldAction}) {

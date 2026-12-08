@@ -220,6 +220,7 @@ QWidget* AssetsModule::Widget() {
         if (name.data(kKindRole).toInt() == 0) OpenFolder(name.data(kPathRole).toString());
         else EditProperties(name.data(kPathRole).toString());
     });
+    RegisterContextMenu();
     connect(files_, &QTreeView::customContextMenuRequested, this, &AssetsModule::ShowContextMenu);
     connect(tree_, &QTreeView::customContextMenuRequested, this, &AssetsModule::ShowContextMenu);
     Refresh();

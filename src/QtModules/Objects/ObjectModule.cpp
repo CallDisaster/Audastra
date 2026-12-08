@@ -498,6 +498,7 @@ void ObjectModule::BuildPage() {
         this, [this]() { UpdateObjectFieldControls(); });
     for (auto* stack : project_->objectUndoStacks_)
         connect(stack, &QUndoStack::indexChanged, this, [this]() { UpdateObjectFieldControls(); });
+    RegisterContextMenus();
     objectListView_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(objectListView_, &QTableView::customContextMenuRequested,
         this, &ObjectModule::ShowObjectListContextMenu);
@@ -641,36 +642,6 @@ void ObjectModule::MarkCurrentObjectDocumentDirty() {
     ShowStatus(tr("有未导出的物编修改"));
 }
 
-
-void ObjectModule::ShowObjectListContextMenu(const QPoint& pos) {
-    const QModelIndex underCursor = objectListView_->indexAt(pos);
-    if (underCursor.isValid()) objectListView_->setCurrentIndex(underCursor);
-    const QModelIndex selected = objectListView_->currentIndex();
-    const auto* object = selected.isValid() && objectFilter_
-        ? objectListModel_->ObjectAt(objectFilter_->mapToSource(selected).row()) : nullptr;
-    const bool custom = object != nullptr && object->parentRawcode.has_value();
-    QMenu menu(page_);
-    auto* referencesAction = menu.addAction(tr("查看引用（物体管理）"));
-    referencesAction->setEnabled(object != nullptr && host_ != nullptr);
-    menu.addSeparator();
-    auto* newAction = menu.addAction(tr("新建自定义物体"));
-    auto* cloneAction = menu.addAction(tr("复制自定义物体"));
-    cloneAction->setEnabled(custom);
-    menu.addSeparator();
-    auto* deleteAction = menu.addAction(tr("删除选中物体"));
-    deleteAction->setEnabled(custom);
-
-    const QAction* chosen = menu.exec(objectListView_->viewport()->mapToGlobal(pos));
-    if (chosen == referencesAction && object != nullptr) {
-        host_->Navigate({"manager", "object", Kind(object->key.type) + ':' + QString::fromStdString(object->key.rawcode), {}});
-    } else if (chosen == newAction) {
-        CreateNewCustomObject();
-    } else if (chosen == cloneAction) {
-        DuplicateSelectedCustomObject();
-    } else if (chosen == deleteAction) {
-        DeleteSelectedObject();
-    }
-}
 
 
 } // namespace War3Map::Modules

@@ -363,6 +363,12 @@ void TestSlotRegistry() {
         Require(slot && slot->record.kind == SlotKind::Menu && !slot->record.groups.empty() && slot->record.owner == "core"
                 && !slot->record.open && slot->items.Size() == 0, "header menu slot");
     }
+    for (const std::string_view id : {SlotId::kContextObjectsItem, SlotId::kContextObjectsTree, SlotId::kContextObjectsField,
+             SlotId::kContextAssetsItem}) {
+        const auto* slot = core.Find(id);
+        Require(slot && slot->record.kind == SlotKind::ContextMenu && slot->record.groups.size() >= 2
+                && !slot->record.context.empty() && !slot->record.open, "context menu slot");
+    }
     std::size_t legacyItems = 0;
     for (const UiSlot slot : {UiSlot::MapTestSettings, UiSlot::WorldEffectsSettings, UiSlot::MapSettingsSection, UiSlot::WorldDock,
              UiSlot::WorldToolbar, UiSlot::ObjectFieldAction}) {

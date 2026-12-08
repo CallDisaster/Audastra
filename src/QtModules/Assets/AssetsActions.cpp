@@ -5,6 +5,7 @@
 #include "EditorProject.h"
 #include "Icons/SvgIcons.h"
 #include "Modules/ModuleHost.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 #include "War3MapCore/Render/ModelGameLimits.h"
 
 #include <QApplication>
@@ -27,6 +28,9 @@
 #include <QUndoStack>
 
 #include <algorithm>
+#include <string>
+#include <string_view>
+#include <utility>
 
 // 资源操作：导入、移动、改名、删除、新建文件夹，全部经 Record 登记撤销；拖放与右键菜单。
 namespace War3Map::Modules {
@@ -239,12 +243,61 @@ void AssetsModule::ShowContextMenu(const QPoint& pos) {
     const bool onTree = view == tree_;
     const bool onFolder = index.isValid() && index.siblingAtColumn(0).data(kKindRole).toInt() == 0;
     const QString folder = index.isValid() ? FolderAt(index) : folder_;
+    // 菜单项登记在 contextMenus.assets.item 插槽里（RegisterContextMenu），这里只交代右键点在了什么上。
+    contextTarget_ = {};
+    contextTarget_.view = view;
+    contextTarget_.folder = folder;
+    if (!onTree && index.isValid() && !onFolder) contextTarget_.path = index.siblingAtColumn(0).data(kPathRole).toString();
+    contextTarget_.onFolder = onFolder && !folder.isEmpty();
+    QtPlugins::SlotContext context;
+    context.insert(QStringLiteral("kind"), !contextTarget_.path.isEmpty() ? QStringLiteral("file")
+        : contextTarget_.onFolder ? QStringLiteral("folder") : QStringLiteral("blank"));
+    context.insert(QStringLiteral("path"), contextTarget_.path);
+    context.insert(QStringLiteral("folder"), folder);
     QMenu menu(page_);
-    if (!onTree && index.isValid() && !onFolder) {
-        const QString path = index.siblingAtColumn(0).data(kPathRole).toString();
+    (void)slotMenus_.Get().Populate(menu, Plugins::SlotId::kContextAssetsItem, context);
+    menu.exec(view->viewport()->mapToGlobal(pos));
+}
+
+// 资源页的右键菜单：三组（选中的资源、选中的文件夹、新建与导入），各项登记到插槽，弹出时按当时点中的目标现建。
+void AssetsModule::RegisterContextMenu() {
+    if (std::exchange(contextMenuRegistered_, true)) return;
+    namespace Group = Plugins::SlotGroup;
+    QtPlugins::SlotMenus& menus = slotMenus_.Get();
+    std::string lastGroup;
+    int next = 10;
+    const auto add = [&](std::string_view group, std::string_view id, const QString& title, QtPlugins::SlotMenus::Build build) {
+        if (lastGroup != group) {
+            lastGroup = std::string(group);
+            next = 10;
+        }
+        Plugins::SlotItem describe;
+        describe.title = title.toStdString();
+        const auto status = menus.AddBuilder(Plugins::SlotId::kContextAssetsItem, group, next, std::string(id), std::move(build), std::move(describe));
+        if (!status.Succeeded())
+            qFatal("asset context menu: %s", status.diagnostics.empty() ? "registration failed" : status.diagnostics.front().message.c_str());
+        next += 10;
+    };
+    using Menu = QMenu;
+    using Context = QtPlugins::SlotContext;
+
+    // 选中的资源。
+    add(Group::kAssetsFile, "properties", tr("属性…"), [this](Menu& menu, const Context&) {
+        const QString path = contextTarget_.path;
+        if (path.isEmpty()) return;
         menu.addAction(tr("属性…"), this, [this, path]() { EditProperties(path); })->setShortcut(QKeySequence(Qt::Key_F2));
+    });
+    add(Group::kAssetsFile, "replace", tr("替换文件…"), [this](Menu& menu, const Context&) {
+        const QString path = contextTarget_.path;
+        if (path.isEmpty()) return;
         menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/refresh-cw")), tr("替换文件…"), this, [this, path]() { ChooseReplacementFile(path); });
-        menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/copy")), tr("复制完整路径"), this, [this, view, path]() {
+    });
+    add(Group::kAssetsFile, "copy-path", tr("复制完整路径"), [this](Menu& menu, const Context&) {
+        const QString path = contextTarget_.path;
+        const QPointer<QTreeView> view = contextTarget_.view;
+        if (path.isEmpty()) return;
+        menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/copy")), tr("复制完整路径"), this, [view, path]() {
+            if (!view) return;
             // 右键的是多选中的一行时复制全部选中行的路径，每行一个，按列表顺序。
             QModelIndexList rows = view->selectionModel()->selectedRows(0);
             std::sort(rows.begin(), rows.end(), [](const QModelIndex& left, const QModelIndex& right) { return left.row() < right.row(); });
@@ -252,17 +305,31 @@ void AssetsModule::ShowContextMenu(const QPoint& pos) {
             for (const QModelIndex& row : rows) paths << row.data(kPathRole).toString();
             QApplication::clipboard()->setText(paths.contains(path) ? paths.join(QLatin1Char('\n')) : path);
         });
+    });
+    add(Group::kAssetsFile, "delete", tr("删除"), [this](Menu& menu, const Context&) {
+        if (contextTarget_.path.isEmpty()) return;
         menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/trash-2")), tr("删除"), this, [this]() { (void)DeleteSelection(); })
             ->setShortcut(QKeySequence::Delete);
-        menu.addSeparator();
-    }
-    if (onFolder && !folder.isEmpty()) {
+    });
+
+    // 选中的文件夹。
+    add(Group::kAssetsFolder, "open", tr("打开"), [this](Menu& menu, const Context&) {
+        const QString folder = contextTarget_.folder;
+        if (!contextTarget_.onFolder) return;
         menu.addAction(tr("打开"), this, [this, folder]() { OpenFolder(folder); });
+    });
+    add(Group::kAssetsFolder, "rename", tr("重命名文件夹…"), [this](Menu& menu, const Context&) {
+        const QString folder = contextTarget_.folder;
+        if (!contextTarget_.onFolder) return;
         menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/pencil")), tr("重命名文件夹…"), this, [this, folder]() {
             bool accepted = false;
             const QString name = QInputDialog::getText(page_, tr("重命名文件夹"), tr("新名称："), QLineEdit::Normal, FileName(folder), &accepted).trimmed();
             if (accepted) (void)RenameFolder(folder, name);
         });
+    });
+    add(Group::kAssetsFolder, "delete-folder", tr("删除文件夹及其中的资源"), [this](Menu& menu, const Context&) {
+        const QString folder = contextTarget_.folder;
+        if (!contextTarget_.onFolder) return;
         menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/trash-2")), tr("删除文件夹及其中的资源"), this, [this, folder]() {
             QStringList paths;
             for (const auto& entry : project_.AssetEntries()) {
@@ -272,17 +339,23 @@ void AssetsModule::ShowContextMenu(const QPoint& pos) {
             if (paths.isEmpty()) Refresh();
             else (void)DeleteAssets(paths);
         });
-        menu.addSeparator();
-    }
-    menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/folder-plus")), tr("新建文件夹…"), this, [this, folder]() {
-        folder_ = folder;
-        NewFolder({});
     });
-    menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/file-plus-2")), tr("导入文件到这里…"), this, [this, folder]() {
-        const QStringList chosen = QFileDialog::getOpenFileNames(page_, tr("选择要导入的文件"), QString{}, tr("所有文件 (*.*)"));
-        if (!chosen.isEmpty()) AddFiles(chosen, folder);
+
+    // 新建与导入：点在哪里都有。
+    add(Group::kAssetsCreate, "new-folder", tr("新建文件夹…"), [this](Menu& menu, const Context&) {
+        const QString folder = contextTarget_.folder;
+        menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/folder-plus")), tr("新建文件夹…"), this, [this, folder]() {
+            folder_ = folder;
+            NewFolder({});
+        });
     });
-    menu.exec(view->viewport()->mapToGlobal(pos));
+    add(Group::kAssetsCreate, "import", tr("导入文件到这里…"), [this](Menu& menu, const Context&) {
+        const QString folder = contextTarget_.folder;
+        menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/file-plus-2")), tr("导入文件到这里…"), this, [this, folder]() {
+            const QStringList chosen = QFileDialog::getOpenFileNames(page_, tr("选择要导入的文件"), QString{}, tr("所有文件 (*.*)"));
+            if (!chosen.isEmpty()) AddFiles(chosen, folder);
+        });
+    });
 }
 
 bool AssetsModule::HandleDrop(QObject* watched, QEvent* event) {

@@ -57,9 +57,11 @@ EditorParts::EditorParts(bool persistentSettings)
     triggersModule_->SetResourcePickerFactory(resourcePickers);
     objectsModule_ = Add(modules_, std::make_unique<War3Map::Modules::ObjectModule>(*project_));
     objectsModule_->SetResourcePickerFactory(resourcePickers);
+    objectsModule_->SetSlotMenus(&slotMenus_);
     variablesModule_ = Add(modules_, std::make_unique<War3Map::Modules::VariablesModule>(*project_));
     soundsModule_ = Add(modules_, std::make_unique<War3Map::Modules::SoundsModule>(*project_));
     assetsModule_ = Add(modules_, std::make_unique<War3Map::Modules::AssetsModule>(*project_));
+    assetsModule_->SetSlotMenus(&slotMenus_);
     managerModule_ = Add(modules_, std::make_unique<War3Map::Modules::ManagerModule>(*project_));
     settingsModule_ = Add(modules_, std::make_unique<War3Map::Modules::MapSettingsModule>(*project_));
     entitiesModule_ = Add(modules_, std::make_unique<War3Map::Modules::MapEntitiesModule>(*project_));

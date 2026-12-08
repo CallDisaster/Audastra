@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -59,6 +60,37 @@ private:
 
     Plugins::SlotRegistry& registry_;
     std::map<Key, Binding, std::less<>> bindings_;
+};
+
+// 右键菜单里“选中以后要做的事”。内置模块原来的写法是先 exec、再按返回的动作去做事；菜单项登记到插槽以后分散在各自的
+// Build 里，用它保留同样的时序：Build 里 Bind，exec 返回后 Run。没有 Bind 过的动作（比如直接连了 triggered 的）不受影响。
+class MenuRuns final {
+public:
+    QAction* Bind(QAction* action, std::function<void()> run);
+    // 运行 chosen 登记的处理函数（没登记过就什么都不做），并清空。
+    void Run(const QAction* chosen);
+    void Clear() noexcept { runs_.clear(); }
+
+private:
+    std::vector<std::pair<const QAction*, std::function<void()>>> runs_;
+};
+
+// 模块拿插槽宿主的入口。组装处给每个模块注入同一个宿主；单独建模块时（模块自己的测试）没人注入，
+// 就用自带的一份（同样定义了编辑器的全部插槽），模块的菜单照常能用。注入要在第一次取用之前。
+class SlotMenusHandle final {
+public:
+    SlotMenusHandle();
+    ~SlotMenusHandle();
+    SlotMenusHandle(const SlotMenusHandle&) = delete;
+    SlotMenusHandle& operator=(const SlotMenusHandle&) = delete;
+
+    void Attach(SlotMenus* shared);
+    [[nodiscard]] SlotMenus& Get();
+
+private:
+    struct Own;
+    SlotMenus* shared_ = nullptr;
+    std::unique_ptr<Own> own_;
 };
 
 } // namespace War3Map::QtPlugins

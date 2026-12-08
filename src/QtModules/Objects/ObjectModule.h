@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Modules/EditorModule.h"
+#include "SlotMenus.h"
 #include "Widgets/ObjectCatalogWidgets.h"
 #include "Widgets/ObjectResourcePicker.h"
 #include "War3MapCore/ObjectData/ObjectTypes.h"
@@ -76,6 +77,8 @@ public:
     void RefreshIcons();
     void SetSearchText(const QString& text);
     void SetResourcePickerFactory(ObjectResourcePickerFactory factory);
+    // 注入共用的插槽宿主（组装处调用，早于界面创建）；不注入时模块用自带的一份。
+    void SetSlotMenus(QtPlugins::SlotMenus* menus) { slotMenus_.Attach(menus); }
     // 删除确认框可替换（测试与自动化）：question 为 true 时返回作者是否确认；false 时只告知被拒绝的原因。
     using ConfirmHandler = std::function<bool(const QString& title, const QString& body, bool question)>;
     void SetConfirmHandler(ConfirmHandler handler) { confirm_ = std::move(handler); }
@@ -100,6 +103,8 @@ private:
     void RememberSelection();
     void ShowSelectedObject();
     void MarkCurrentObjectDocumentDirty();
+    // 右键菜单（ObjectContextMenus.cpp）：菜单项登记到插槽，弹出时由插槽填。
+    void RegisterContextMenus();
     void ShowObjectListContextMenu(const QPoint& pos);
     void DeleteSelectedObject();
     // 字段展示（ObjectFieldsView.cpp）
@@ -151,6 +156,10 @@ private:
     QtProject::EditorProject* project_ = nullptr;
     ConfirmHandler confirm_;
     Shell::ModuleHost* host_ = nullptr;
+    QtPlugins::SlotMenusHandle slotMenus_;
+    // 右键菜单选中后要做的事，exec 返回后运行。
+    QtPlugins::MenuRuns menuRuns_;
+    bool contextMenusRegistered_ = false;
     QPointer<QWidget> page_;
     QListWidget* objectCategories_ = nullptr;
     QTableView* objectListView_ = nullptr;

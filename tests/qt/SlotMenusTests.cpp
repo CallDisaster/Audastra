@@ -8,8 +8,10 @@
 using War3Map::Plugins::SlotItem;
 using War3Map::Plugins::SlotKind;
 using War3Map::Plugins::SlotRegistry;
+using War3Map::QtPlugins::MenuRuns;
 using War3Map::QtPlugins::SlotContext;
 using War3Map::QtPlugins::SlotMenus;
+using War3Map::QtPlugins::SlotMenusHandle;
 
 namespace {
 
@@ -155,6 +157,63 @@ private slots:
         // 重复登记被拒后，原来那一项的动作没有被换掉。
         QCOMPARE(Shape(menu), (QStringList{"usage"}));
         QCOMPARE(menu.actions().front(), usage);
+    }
+
+    void ChosenActionRunsAfterExec() {
+        QMenu menu;
+        MenuRuns runs;
+        QStringList ran;
+        auto* first = runs.Bind(menu.addAction("first"), [&] { ran << "first"; });
+        auto* second = runs.Bind(menu.addAction("second"), [&] { ran << "second"; });
+        auto* unbound = menu.addAction("unbound");
+        QVERIFY(first && second);
+
+        // Bind 只登记，不运行；Run 只运行被选中的那一项，并清空。
+        QVERIFY(ran.isEmpty());
+        runs.Run(second);
+        QCOMPARE(ran, (QStringList{"second"}));
+        runs.Run(second);
+        QCOMPARE(ran, (QStringList{"second"}));
+
+        // 什么都没选、选了没登记过的项：不运行，同样清空。
+        (void)runs.Bind(first, [&] { ran << "first"; });
+        runs.Run(nullptr);
+        runs.Run(first);
+        (void)runs.Bind(first, [&] { ran << "first"; });
+        runs.Run(unbound);
+        runs.Run(first);
+        QCOMPARE(ran, (QStringList{"second"}));
+
+        // 处理函数里再登记（再弹一次菜单）不影响这一轮。
+        (void)runs.Bind(first, [&] {
+            ran << "outer";
+            (void)runs.Bind(second, [&] { ran << "inner"; });
+        });
+        runs.Run(first);
+        QCOMPARE(ran, (QStringList{"second", "outer"}));
+        runs.Run(second);
+        QCOMPARE(ran, (QStringList{"second", "outer", "inner"}));
+    }
+
+    void HandleUsesSharedHostOrItsOwn() {
+        // 没注入：自带一份，已经定义了编辑器的插槽。
+        SlotMenusHandle alone;
+        SlotMenus& own = alone.Get();
+        QCOMPARE(&alone.Get(), &own);
+        QVERIFY(own.Registry().Find("menus.file") != nullptr);
+        QVERIFY(own.Registry().Find("contextMenus.objects.item") != nullptr);
+        QVERIFY(own.AddBuilder("contextMenus.objects.item", "create", 10, "x", [](QMenu& menu, const SlotContext&) {
+            menu.addAction("x")->setObjectName("x");
+        }).Succeeded());
+        QMenu menu;
+        QCOMPARE(own.Populate(menu, "contextMenus.objects.item"), 1);
+
+        // 注入了：用共用的那个。
+        SlotRegistry registry;
+        SlotMenus shared(registry);
+        SlotMenusHandle attached;
+        attached.Attach(&shared);
+        QCOMPARE(&attached.Get(), &shared);
     }
 };
 
