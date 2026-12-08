@@ -39,6 +39,7 @@ qt_add_library(War3MapQtProject STATIC
     ProjectWarVKSettings.cpp
     ProjectSurfaceMaterials.cpp ProjectSurfaceMaterials.h
     AssetEdits.cpp
+    ProjectPluginData.cpp
     ProjectAssetMentions.cpp
     AssetOwnedPayload.cpp AssetOwnedPayload.h
     PendingImportPayload.cpp PendingImportPayload.h

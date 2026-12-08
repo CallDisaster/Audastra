@@ -140,6 +140,20 @@ void MainWindow::SetupCommandPalette() {
         return Services::CommandExecution{};
     };
     (void)commandRegistry_.Register(std::move(replace));
+    Services::CommandDefinition removePluginData;
+    removePluginData.id = "plugins.remove-data";
+    removePluginData.title = tr("移除插件数据…").toStdString();
+    removePluginData.group = tr("插件").toStdString();
+    removePluginData.keywords = "plugin data remove cache";
+    removePluginData.availability = [this]() {
+        const bool open = project_->archiveSession_ || project_->directorySnapshot_;
+        return Services::CommandAvailability{open, open ? std::string{} : std::string("没有打开地图")};
+    };
+    removePluginData.execute = [this]() {
+        RemovePluginDataInteractive();
+        return Services::CommandExecution{};
+    };
+    (void)commandRegistry_.Register(std::move(removePluginData));
     for (auto* action : LayoutAction()->menu()->actions()) {
         RegisterCommandAction("layout." + action->data().toString().toStdString(), action, tr("布局"));
     }

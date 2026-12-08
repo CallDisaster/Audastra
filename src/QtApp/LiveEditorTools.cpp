@@ -2270,6 +2270,32 @@ private:
             Mcp::ToolPermission::Query, Schema({}),
             [this](const QJsonObject&) { return PluginCatalogJson(ScanEditorPlugins(), server_.ToolCountsBySource()); });
         {
+            auto removeData = IdentityProperties();
+            removeData.insert("plugin", QJsonObject{{"type", "string"}, {"pattern", "^[a-z][a-z0-9]{1,31}$"}});
+            removeData.insert("confirm", QJsonObject{{"type", "boolean"}});
+            AddTool("editor_plugin_data_remove",
+                "移除不在的插件留在当前地图里的全部数据：audastra\\<插件 id>\\ 下的成员（含它的脚本段缓存）和它登记的旧成员。"
+                "整批进资源撤销栈，保存地图时生效；之后保存按没有这个插件真正重建脚本。插件在时拒绝。必须传 confirm=true",
+                Mcp::ToolPermission::Edit, Schema(removeData, {"project_identity", "expected_revision", "plugin", "confirm"}),
+                [this](const QJsonObject& arguments) {
+                    return Write(arguments, false, [&]() -> QJsonObject {
+                        if (arguments.value("confirm") != QJsonValue(true))
+                            return Mcp::Failure("PLUGIN_DATA_REMOVE_UNCONFIRMED", "移除插件数据要传 confirm=true。");
+                        const auto plugin = arguments.value("plugin").toString();
+                        QStringList members;
+                        for (const auto& data : project_.PluginDataInMap())
+                            if (data.pluginId == plugin) members = data.members;
+                        const auto rejected = project_.RemovePluginData(plugin);
+                        if (!rejected.isEmpty()) return AssetRejected("PLUGIN_DATA_REMOVE_REJECTED", rejected);
+                        SyncIdentity();
+                        emit owner_.Changed();
+                        return QJsonObject{{"ok", true}, {"plugin", plugin}, {"removed", QJsonArray::fromStringList(members)},
+                            {"saved", false}, {"script_rebuild_on_save", true},
+                            {"project_identity", projectIdentity_}, {"revision", QString::number(project_.editRevision_.Revision())}};
+                    });
+                });
+        }
+        {
             auto definition = Mcp::CodeCheckToolDefinition();
             auto schema = definition.inputSchema;
             auto properties = schema.value("properties").toObject();

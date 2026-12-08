@@ -451,8 +451,20 @@ public:
     [[nodiscard]] QUndoStack* AssetUndoStack() const noexcept { return assetUndoStack_; }
     [[nodiscard]] Result<Services::MinimapMarkerView> QueryMinimapMarkers() const;
     [[nodiscard]] Status EditMinimapMarkers(std::string_view revision, std::span<const Services::MinimapMarkerEdit> edits);
+    // writablePlugins：这次整个移除数据的不在的插件，放行它们的只读成员（只给“移除插件数据”用）。
     [[nodiscard]] QString RecordAssetEdit(const QString& label,
-        const std::function<QString(AssetState&)>& prepare);
+        const std::function<QString(AssetState&)>& prepare, std::span<const std::string> writablePlugins = {});
+    // 地图里属于插件的数据（audastra\<id>\ 下的成员和登记的旧成员，按当前资源视图含未保存修改），按插件 id 排序。
+    struct PluginMapData {
+        QString pluginId;
+        QStringList members;
+        bool present = false;   // 本编辑器有这个插件（内置插件随构建；外部插件 P3a 一律不在）
+        bool hasCache = false;  // 有脚本段缓存
+    };
+    [[nodiscard]] std::vector<PluginMapData> PluginDataInMap() const;
+    // 移除不在的插件留在图里的全部数据：一次资源修改，进撤销栈；下次保存时脚本按没有这个插件真正重建
+    // （原脚本里可能还带着它的段）。插件在时拒绝（数据由插件自己的页面管）。返回空表示成功，否则是原因。
+    [[nodiscard]] QString RemovePluginData(const QString& pluginId);
     // 收据已准备好的完整状态通过一次 swap 发布；正文保存仍走原导入队列。
     [[nodiscard]] Result<std::shared_ptr<PreparedAssetStateEdit>> PrepareAssetStateEdit(AssetState candidate,
         std::uint64_t expectedGeneration, std::uint64_t expectedRevision, std::string description,

@@ -368,6 +368,7 @@ private slots:
     void LuaFileToolsShareAssetUndoAndRejectStaleText();
     void LuaFileToolsCreateOnlyAtProvenArchiveAbsence();
     void ImportsAddQueuesOwnedBytesWithUndo();
+    void PluginDataRemoveNeedsConfirmAndUndoes();
     void ImportsAddWarnsGeosetOverGameLimit();
     void LuaFilesListPagesCapturedDirectoryAndRejectsStaleContinuation();
     void ResourceToolsUseActualAsyncSourceAndRejectStaleResults();
@@ -423,7 +424,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
     Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
     const QStringList expected{"auxiliary_copy", "auxiliary_create", "auxiliary_delete", "auxiliary_update",
         "code.check", "create_campaign", "edit_campaign", "edit_terrain_block", "edit_terrain_bounds", "edit_terrain_resize", "edit_terrain_stroke", "edit_terrain_texture_slot", "editor_check_trigger_graph",
-        "editor_edit_minimap_marker", "editor_edit_trigger_graph", "editor_get_ui_catalog", "editor_plugins_list", "editor_query_minimap_markers",
+        "editor_edit_minimap_marker", "editor_edit_trigger_graph", "editor_get_ui_catalog", "editor_plugin_data_remove", "editor_plugins_list", "editor_query_minimap_markers",
         "editor_query_trigger_graph", "editor_save_map", "editor_state",
         "entities_copy", "entities_create", "entities_delete", "entities_query", "entities_rotate", "entities_set_fields", "entities_transform",
         "export_campaign_member",
@@ -449,7 +450,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "world_scatter_stroke", "world_surface_material_detail_list", "world_surface_material_detail_remove",
         "world_surface_material_detail_set", "world_surface_material_get", "world_surface_material_list", "world_surface_material_remove",
         "world_surface_material_set", "world_surface_material_validate", "world_viewport_camera_read", "world_viewport_camera_set", "world_viewport_capture", "world_viewport_capture_result"};
-    QCOMPARE(expected.size(), qsizetype{125});
+    QCOMPARE(expected.size(), qsizetype{126});
     // 编译关闭 WarVK 的构建不登记 WarVK 的工具（联动测试准备、WarVK 设置与表面材质），其余不变。
     const QStringList warvkTools{"map_test_prepare_warvk_link", "map_warvk_far_doodad_set", "map_warvk_get", "map_warvk_set",
         "world_surface_material_detail_list", "world_surface_material_detail_remove", "world_surface_material_detail_set",
@@ -458,7 +459,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
     QStringList built = expected;
     if (!War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId))
         built.removeIf([&warvkTools](const QString& name) { return warvkTools.contains(name); });
-    QCOMPARE(built.size(), War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId) ? qsizetype{125} : qsizetype{113});
+    QCOMPARE(built.size(), War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId) ? qsizetype{126} : qsizetype{114});
     QCOMPARE(Names(f.tools->Tools()), built);
     QCOMPARE(f.tools->RegisteredToolNames(), built);
     QCOMPARE(f.tools->Server().RejectedDuplicateTools(), QStringList{});
@@ -2588,6 +2589,57 @@ void LiveEditorToolsTests::ImportsAddWarnsGeosetOverGameLimit() {
     QVERIFY(!rows[1].toObject().contains("warnings"));
     QCOMPARE(added.value("warnings").toArray().size(), 1);
     QCOMPARE(f.project.AssetUndoStack()->count(), 1);
+}
+
+void LiveEditorToolsTests::PluginDataRemoveNeedsConfirmAndUndoes() {
+    // 不在的插件（第三方插件 demoa）的数据只能整个移除：要 confirm，整批进资源撤销栈；插件在时拒绝。
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    const auto source = std::filesystem::path(f.outputs.filePath("plugin-data-source.w3x").toStdWString());
+    const std::array<MapArchiveMember, 4> members{{{"war3mapImported\\keep.txt", {std::byte{0x4b}}},
+        {"audastra\\demoa\\data.ini", {std::byte{0x61}}}, {"Audastra\\DemoA\\sub\\b.txt", {std::byte{0x62}}},
+        {"audastra\\warvk.ini", {std::byte{0x73}}}}};
+    QVERIFY(WriteVerifiedArchive(source, members).Succeeded());
+    auto archive = MapArchiveSession::Open(source); QVERIFY(archive.Succeeded());
+    f.project.archiveSession_ = std::make_shared<MapArchiveSession>(std::move(*archive.value));
+    f.project.sourceArchivePath_ = source;
+    f.project.ResetEditTracking();
+    f.tools = std::make_unique<LiveEditorTools>(f.project);
+    const auto request = [&](const QString& plugin, bool confirm) {
+        auto value = f.Context();
+        value.insert("plugin", plugin);
+        value.insert("confirm", confirm);
+        return value;
+    };
+    const auto pluginMembers = [&](const QString& plugin) {
+        for (const auto& data : f.project.PluginDataInMap())
+            if (data.pluginId == plugin) return data.members.size();
+        return qsizetype{0};
+    };
+    QCOMPARE(pluginMembers("demoa"), qsizetype{2});
+    QCOMPARE(ErrorCode(f.tools->Invoke("editor_plugin_data_remove", request("demoa", false))), QString("PLUGIN_DATA_REMOVE_UNCONFIRMED"));
+    QCOMPARE(ErrorCode(f.tools->Invoke("editor_plugin_data_remove", request("democ", true))), QString("PLUGIN_DATA_REMOVE_REJECTED"));
+    if (War3Map::Plugins::PluginPresent(War3Map::Plugins::kWarVKPluginId))
+        QCOMPARE(ErrorCode(f.tools->Invoke("editor_plugin_data_remove", request("warvk", true))), QString("PLUGIN_DATA_REMOVE_REJECTED"));
+    QCOMPARE(f.project.AssetUndoStack()->count(), 0);
+
+    const auto removed = f.tools->Invoke("editor_plugin_data_remove", request("demoa", true));
+    QVERIFY2(removed.value("ok").toBool(), qPrintable(Explain(removed)));
+    QCOMPARE(removed.value("removed").toArray().size(), 2);
+    QVERIFY(removed.value("script_rebuild_on_save").toBool());
+    QCOMPARE(pluginMembers("demoa"), qsizetype{0});
+    QCOMPARE(f.project.AssetUndoStack()->count(), 1);
+    QCOMPARE(f.project.assetEdits_.size(), std::size_t{2});
+    f.project.AssetUndoStack()->undo();
+    QCOMPARE(pluginMembers("demoa"), qsizetype{2});
+    QVERIFY(f.project.assetEdits_.empty());
+    f.project.AssetUndoStack()->redo();
+    QCOMPARE(pluginMembers("demoa"), qsizetype{0});
+    // 不带 WarVK 的构建里 warvk 也是不在的插件：它的旧成员同样能整个移除。
+    if (!War3Map::Plugins::PluginPresent(War3Map::Plugins::kWarVKPluginId)) {
+        const auto warvk = f.tools->Invoke("editor_plugin_data_remove", request("warvk", true));
+        QVERIFY2(warvk.value("ok").toBool(), qPrintable(Explain(warvk)));
+        QCOMPARE(warvk.value("removed").toArray(), QJsonArray{"audastra\\warvk.ini"});
+    }
 }
 
 void LiveEditorToolsTests::ImportsAddQueuesOwnedBytesWithUndo() {

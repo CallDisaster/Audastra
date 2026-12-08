@@ -8,6 +8,7 @@
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Services/ImportPayloadPolicy.h"
 #include "War3MapCore/Resources/ImportTable.h"
+#include "War3MapCore/Script/ScriptSectionCache.h"
 #include "War3MapCore/Trigger/TriggerTextNotation.h"
 #include "../AuxiliarySaveFixtures.h"
 #include "../support/GeosetLimitMdxFixture.h"
@@ -283,6 +284,137 @@ private slots:
         project.AssetUndoStack()->redo(); QCOMPARE(project.pendingImports_.size(), std::size_t{2});
         QCOMPARE(project.AssetUndoStack()->count(), undoBase + 1);
         QVERIFY(project.editTrackingReady_ && !project.editTrackingFailed_);
+    }
+    void RemovedPluginDataForcesARealScriptRebuild() {
+        // C：不在的插件按缓存插回的段可能还在源脚本里。移除它的数据后保存必须真的重建脚本：缺工具链时拒绝，
+        // 不能沿用源脚本；有工具链时重建的脚本没有它的段，成员和缓存都不在了。没碰插件数据的修改照旧可以沿用源脚本。
+        using AuxiliarySaveFixtures::Take;
+        const std::string data = "audastra\\demoa\\data.ini", cacheMember = "audastra\\demoa\\script-sections.json";
+        Script::CachedScriptSection section{"init", "jass", {{data, Script::ScriptInputDigest(TextBytes("a"))}}, {}};
+        section.anchors[static_cast<std::size_t>(Script::ScriptAnchor::Functions)] = "// Demoa_marker\n";
+        const Script::ScriptSectionCache cache{"demoa", "1.0.0", {section}};
+        Fixture fixture({{data, TextBytes("a")}, {cacheMember, Take(Script::SerializeScriptSectionCache(cache))}});
+        auto& project = *fixture.project;
+        const auto script = [](const std::filesystem::path& path) {
+            auto archive = Take(MapArchiveSession::Open(path));
+            const auto bytes = Take(archive.ReadMember("war3map.j"));
+            return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        };
+        const auto has = [](const std::filesystem::path& path, const std::string& member) {
+            return Take(MapArchiveSession::Open(path)).HasMember(member);
+        };
+        const auto save = [&](const char* name, std::vector<Diagnostic>* problems = nullptr) -> std::optional<std::filesystem::path> {
+            const auto target = fixture.inputs.root / name;
+            auto job = project.PrepareMapTestCopy(target);
+            if (!job) return std::nullopt;
+            EditorProject::RunMapSave(*job);
+            if (problems) *problems = job->diagnostics;
+            if (!job->succeeded) return std::nullopt;
+            return target;
+        };
+        const auto sourceScript = script(fixture.inputs.source);
+        QVERIFY(sourceScript.find("Demoa_marker") == std::string::npos);
+        const auto toolRoot = project.compilerDataRoot_;
+        const auto noToolchain = fixture.inputs.root / "no-toolchain";
+        QVERIFY(std::filesystem::create_directories(noToolchain));
+
+        // 没碰插件数据：缓存插回后生成与源一致，沿用源脚本；缺工具链时同样沿用（带警告）。
+        std::vector<EditorProject::ImportPayload> plain{{"plain.txt", std::make_shared<const std::vector<std::byte>>(TextBytes("p"))}};
+        QVERIFY(project.AddImportPayloads(plain, false, "unrelated import").isEmpty());
+        std::vector<Diagnostic> problems;
+        const auto kept = save("unrelated.w3x", &problems);
+        QVERIFY2(kept, Problems(problems).c_str());
+        QCOMPARE(script(*kept), sourceScript);
+        QVERIFY(has(*kept, data) && has(*kept, cacheMember));
+        project.compilerDataRoot_ = noToolchain;
+        const auto skipped = save("unrelated-no-toolchain.w3x", &problems);
+        QVERIFY2(skipped, Problems(problems).c_str());
+        QCOMPARE(script(*skipped), sourceScript);
+
+        // 移除插件数据：缺工具链时拒绝保存；有工具链时真的重建。
+        QVERIFY(project.RemovePluginData("demoa").isEmpty());
+        QVERIFY(!save("removed-no-toolchain.w3x"));
+        project.compilerDataRoot_ = toolRoot;
+        const auto rebuilt = save("removed.w3x", &problems);
+        QVERIFY2(rebuilt, Problems(problems).c_str());
+        const auto rebuiltScript = script(*rebuilt);
+        QVERIFY(rebuiltScript.find("Demoa_marker") == std::string::npos);
+        QVERIFY(!has(*rebuilt, data) && !has(*rebuilt, cacheMember) && has(*rebuilt, "plain.txt"));
+        // 撤销移除后再保存，和没碰插件数据时一样。
+        project.AssetUndoStack()->undo();
+        const auto restored = save("restored.w3x", &problems);
+        QVERIFY2(restored, Problems(problems).c_str());
+        QCOMPARE(script(*restored), sourceScript);
+        QVERIFY(has(*restored, data) && has(*restored, cacheMember));
+    }
+    void UndoingPluginDataRemovalRestoresMembersAndSourceCopy() {
+        // g9d：不在的插件 democ 只有两个成员、没有脚本段缓存。移除它的数据再撤销，必须回到移除前：
+        // 1. 两个成员的字节、(listfile)、导入表都和移除前一样；
+        // 2. “需要重建脚本”也一起撤销：缺工具链照样沿用源脚本，保存结果和移除前那次保存（a 步）逐字节相同。
+        using AuxiliarySaveFixtures::Take;
+        const std::string data = "audastra\\democ\\data.json", notes = "audastra\\democ\\notes.txt";
+        Fixture fixture({{data, TextBytes("{\"democ\":1}\n")}, {notes, TextBytes("democ notes\n")}});
+        auto& project = *fixture.project;
+        const auto noToolchain = fixture.inputs.root / "no-toolchain";
+        QVERIFY(std::filesystem::create_directories(noToolchain));
+        project.compilerDataRoot_ = noToolchain;
+        std::vector<Diagnostic> problems;
+        const auto save = [&](const char* name) -> std::optional<std::filesystem::path> {
+            const auto target = fixture.inputs.root / name;
+            auto job = project.PrepareMapTestCopy(target);
+            if (!job) return std::nullopt;
+            EditorProject::RunMapSave(*job);
+            problems = job->diagnostics;
+            if (!job->succeeded) return std::nullopt;
+            return target;
+        };
+        const auto read = [](const std::filesystem::path& path, const std::string& member) {
+            return Take(Take(MapArchiveSession::Open(path)).ReadMember(member));
+        };
+        // 返回第一个不同的成员名；都相同时返回空串。
+        const auto firstDifferent = [&](const std::filesystem::path& path, const std::filesystem::path& reference,
+                                        const std::vector<std::string>& names) {
+            for (const auto& member : names)
+                if (read(path, member) != read(reference, member)) return member;
+            return std::string{};
+        };
+        const std::vector<std::string> fromSource{data, notes, "war3map.imp", "war3map.j"};
+        const std::vector<std::string> fromBefore{data, notes, "(listfile)", "war3map.imp", "war3map.j"};
+
+        // a 步：什么都没改，缺工具链也沿用源脚本；成员、导入表、脚本与源相同。
+        const auto before = save("before.w3x");
+        QVERIFY2(before, Problems(problems).c_str());
+        QVERIFY2(firstDifferent(*before, fixture.inputs.source, fromSource).empty(),
+            firstDifferent(*before, fixture.inputs.source, fromSource).c_str());
+        const auto beforeList = read(*before, "(listfile)");
+        const auto listed = [&](const std::string& name) {
+            const auto lower = [](std::string text) {
+                for (auto& ch : text) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                return text;
+            };
+            return lower(std::string(reinterpret_cast<const char*>(beforeList.data()), beforeList.size())).find(lower(name)) != std::string::npos;
+        };
+        QVERIFY(listed(data) && listed(notes));
+        const auto assets = project.CaptureAssets();
+
+        // 移除后需要重建脚本：缺工具链时拒绝保存，不沿用源脚本。
+        QVERIFY(project.RemovePluginData("democ").isEmpty());
+        QCOMPARE(project.assetEdits_.size(), std::size_t{2});
+        QVERIFY(!save("removed-no-toolchain.w3x"));
+
+        // 撤销：资源状态回到移除前，重建标记随之消失。
+        project.AssetUndoStack()->undo();
+        QVERIFY(project.CaptureAssets() == assets);
+        QVERIFY(project.assetEdits_.empty() && project.pendingImports_.empty());
+        const auto undone = save("undone.w3x");
+        QVERIFY2(undone, Problems(problems).c_str());
+        // 断言 1：democ 两个成员、(listfile)、导入表（以及脚本）与移除前逐字节相同；成员、导入表、脚本也与源相同。
+        QVERIFY2(firstDifferent(*undone, *before, fromBefore).empty(), firstDifferent(*undone, *before, fromBefore).c_str());
+        QVERIFY2(firstDifferent(*undone, fixture.inputs.source, fromSource).empty(),
+            firstDifferent(*undone, fixture.inputs.source, fromSource).c_str());
+        // 断言 2：没有重建，保存结果与 a 步整文件相同。
+        QCOMPARE(Take(Sha256File(*undone)), Take(Sha256File(*before)));
+        QCOMPARE(Take(Sha256File(fixture.inputs.source)), fixture.sourceSha);
     }
 };
 QTEST_MAIN(ImportAssetTransactionTests)

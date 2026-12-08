@@ -4,6 +4,8 @@
 #include "MapSaveJob.h"
 
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/PluginMapData.h"
 #include "War3MapCore/Script/ScriptPipeline.h"
 #include "War3MapCore/Services/ScriptSavePreparation.h"
 #include "War3MapCore/Text/SourceEncoding.h"
@@ -187,8 +189,15 @@ EditorProject::ScriptRebuild EditorProject::PrepareScriptRebuild(MapSaveJob& job
     if (job.archive) sources.scriptMember = Script::MapScriptMemberName(*job.archive);
     // 触发器和地图初始化有修改时必须真正重建；不能把 WTG 已保存冒充游戏脚本已更新。
     // 登记为“影响脚本”的自有成员（WarVK 设置等）有待保存的修改时同样：受管初始化段只存在于生成的脚本里。
+    // 不在的插件的成员只有“移除插件数据”（和恢复）能动：源脚本里可能还带着它按缓存插回的段，同样要真正重建。
     const auto& owned = Plugins::BuiltinOwnedMembers();
-    const auto affectsScript = [&](const QString& path) { return owned.AffectsScript(path.toStdString()); };
+    const auto affectsScript = [&](const QString& path) {
+        if (path.isEmpty()) return false;
+        const auto name = path.toStdString();
+        if (owned.AffectsScript(name)) return true;
+        const auto plugin = Plugins::PluginOfMember(name, &owned);
+        return plugin && !Plugins::PluginPresent(*plugin);
+    };
     const bool ownedScriptPending = std::any_of(pendingImports_.begin(), pendingImports_.end(),
             [&](const PendingImport& item) { return affectsScript(item.archivePath); })
         || std::any_of(assetEdits_.begin(), assetEdits_.end(),

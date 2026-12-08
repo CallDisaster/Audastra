@@ -72,7 +72,7 @@ void AssetStateCommand::Apply(bool forward) {
 }
 
 QString EditorProject::RecordAssetEdit(const QString& label,
-    const std::function<QString(AssetState&)>& prepare) {
+    const std::function<QString(AssetState&)>& prepare, std::span<const std::string> writablePlugins) {
     if (!assetUndoStack_) return tr("资源撤销栈未就绪。");
     try {
         auto before = CaptureAssets();
@@ -82,7 +82,8 @@ QString EditorProject::RecordAssetEdit(const QString& label,
         if (candidate == before) return {};
         auto prepared = [&] {
             War3Map::RunLog::SlowScope slowScope("资源：准备修订");
-            return PrepareAssetStateEdit(candidate, editRevision_.Generation(), editRevision_.Revision(), label.toStdString());
+            return PrepareAssetStateEditImpl(candidate, editRevision_.Generation(), editRevision_.Revision(), label.toStdString(),
+                EditOperation::Edit, nullptr, writablePlugins);
         }();
         if (!prepared.Succeeded()) return QString::fromStdString(prepared.diagnostics.front().code + " · " + prepared.diagnostics.front().message);
         auto firstStatus = std::make_shared<Status>();

@@ -353,6 +353,8 @@ private:
     void ExportCandidate();
     void UpdateExportAvailability();
     void SetupCommandPalette();
+    // 移除不在的插件留在图里的数据：pluginId 为空时让用户从这张图里不在的插件中选。
+    void RemovePluginDataInteractive(const QString& pluginId = {});
     void SetupMapFileDrop();
     void ShowCommandPalette(const QString& initial = {});
     void ShowGlobalSearch();

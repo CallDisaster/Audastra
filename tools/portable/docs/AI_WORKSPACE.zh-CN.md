@@ -28,6 +28,7 @@
 |---|---|
 | `editor_state` | 当前 GUI 工程身份、修订及可用能力 |
 | `editor_plugins_list` | 列出内置和插件目录里的插件：版本、来源、状态、原因及各自登记的工具数 |
+| `editor_plugin_data_remove` | 移除不在的插件留在地图里的全部数据（要 confirm），进撤销栈，保存时按没有这个插件重建脚本 |
 | `editor_query_trigger_graph` | 有界查询当前自然语言 T、分类、变量、节点及图绑定 |
 | `editor_get_ui_catalog` | 查询当前生效的事件、条件、动作和函数签名 |
 | `editor_edit_trigger_graph` | 验证整批图编辑并加入 GUI 共用撤销栈 |
