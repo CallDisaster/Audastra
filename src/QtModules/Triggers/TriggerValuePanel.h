@@ -69,6 +69,9 @@ public:
         std::optional<QString> stringBody = std::nullopt);
     // 参数由函数提供时：打开该函数调用自身的参数。
     void SetEditCall(std::function<void(War3Map::StableId callEcaId)> editCall) { editCall_ = std::move(editCall); }
+    // “在地图中选择”：显示按钮，点击后关闭面板并交给调用方切到世界页点选（原版 WE 的选择单位）。
+    // 是否可点选由调用方按共用服务判定后才设置；数组下标参数不显示。
+    void SetMapPick(std::function<void()> pick);
     // 贴在 anchor（全局坐标）下方；下方空间不足时翻到上方。
     void ShowAt(const QRect& anchor);
     // 解析后的期望类型（Null 解析不了时仍为 "Null"）。
@@ -94,6 +97,8 @@ private:
     [[nodiscard]] bool Numeric() const;
     [[nodiscard]] bool Boolean() const;
     [[nodiscard]] bool TextLike() const;
+    // 期望类型接受可在地图中点选的预放对象（单位、物品、可破坏物、区域、镜头）。
+    [[nodiscard]] bool AcceptsMapObjects() const;
 
     const War3Map::Trigger::TriggerDocument& document_;
     const War3Map::Trigger::UiCatalog& catalog_;
@@ -121,9 +126,11 @@ private:
     QLabel* note_ = nullptr;
     QPushButton* create_ = nullptr;
     QPushButton* editCallButton_ = nullptr;
+    QPushButton* mapPickButton_ = nullptr;
     War3Map::UiKit::ToolPopupDismissal* dismissal_ = nullptr;
     std::function<void(const TriggerValueChoice&)> chosen_;
     std::function<void(War3Map::StableId)> editCall_;
+    std::function<void()> mapPick_;
     // 面板底部“新建变量并使用”按钮当前的动作。
     std::function<void()> createAction_;
 };

@@ -15,6 +15,7 @@
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
+#include "War3MapCore/Services/MapObjectPick.h"
 #include "War3MapCore/Trigger/TriggerTypes.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerVariableReference.h"
@@ -56,6 +57,29 @@ std::optional<QString> CurrentStringBody(const QtProject::EditorProject& project
 bool TriggerModule::ApplyArgumentEdits(StableId ecaId, const std::vector<TriggerArgumentEditRequest>& requests,
     const QString& label, std::unique_ptr<QUndoCommand> prefix, std::optional<StableId>* newNestedEcaId) {
     auto& document = *project_.triggerDocument_;
+    // 参数窗口里在地图中选的预放对象：与取值面板同一身份核对与只读标量资格，来源变了就拒绝，不填过期编号。
+    for (const auto& request : requests) {
+        if (request.mapObjectSnapshotIdentity.empty()) continue;
+        const auto reject = [this](const QString& code, const QString& message) {
+            project_.AddDiagnostic(tr("错误"), QStringLiteral("Trigger.MapObjects"), code, message);
+            ShowStatus(message, 8000);
+            return false;
+        };
+        const auto* argument = Editor::FindArgument(document, request.argumentId);
+        if (request.valueKind != 1 || request.callFunction || !request.callArguments.empty() || argument == nullptr
+            || argument->insertIndex != 0 || argument->indexArgument) {
+            return reject(QStringLiteral("TRIGGER_MAP_OBJECT_CHOICE_INVALID"),
+                tr("预放对象只允许作为只读标量引用，不能同时新建变量或函数。"));
+        }
+        std::shared_ptr<const Trigger::MapObjectReferenceSnapshot> current;
+        if (const QString stale = CheckMapObjectSnapshot(request.mapObjectSnapshotIdentity, current); !stale.isEmpty())
+            return reject(QStringLiteral("TRIGGER_MAP_OBJECT_SOURCE_CHANGED"), stale);
+        const auto resolved = Trigger::ResolveVariableReference(document, request.value, current.get());
+        if (!resolved.Succeeded() || !resolved.value || resolved.value->kind != Trigger::VariableReferenceKind::PreplacedObject) {
+            return reject(QStringLiteral("TRIGGER_MAP_OBJECT_SNAPSHOT_REQUIRED"),
+                tr("预放对象引用必须使用当前选择器捕获的来源身份。"));
+        }
+    }
     // 共享文本必须通过 WTG + WTS 的共同事务，不能混入先改一半的批量标量命令。
     const TriggerArgumentEditRequest* stringRequest = nullptr;
     for (const auto& request : requests) {
@@ -300,6 +324,15 @@ QString TriggerModule::CheckChangedReferences(StableId ecaId, const std::vector<
     return {};
 }
 
+QString TriggerModule::CheckMapObjectSnapshot(const std::string& identity,
+    std::shared_ptr<const Trigger::MapObjectReferenceSnapshot>& current) {
+    const auto captured = project_.CaptureTriggerMapObjectReferences();
+    current = captured.Succeeded() && captured.value ? *captured.value : nullptr;
+    if (identity.empty() || (current && current->Identity() == identity)) return {};
+    return tr("预放对象的地图或分类来源已变化，请重新打开参数选择器。%1")
+        .arg(current ? QString{} : FirstMessage(captured.diagnostics, tr("当前来源不可用。")));
+}
+
 bool TriggerModule::ApplyValueChoice(StableId ecaId, std::size_t position, const TriggerValueChoice& choice) {
     auto* document = project_.triggerDocument_.get();
     if (document == nullptr || project_.uiCatalog_ == nullptr || project_.triggerUndoStack_ == nullptr) {
@@ -323,13 +356,8 @@ bool TriggerModule::ApplyValueChoice(StableId ecaId, std::size_t position, const
     // 捕获失败不禁止真实全局变量；没有来源资格的外部符号则由同一 resolver 拒绝。
     std::shared_ptr<const Trigger::MapObjectReferenceSnapshot> mapObjects;
     if (choice.valueKind == 1 && !choice.newVariableType) {
-        const auto captured = project_.CaptureTriggerMapObjectReferences();
-        if (captured.Succeeded() && captured.value) mapObjects = *captured.value;
-        if (sealedChoice && (!mapObjects || mapObjects->Identity() != choice.mapObjectSnapshotIdentity)) {
-            return rejectReference(QStringLiteral("TRIGGER_MAP_OBJECT_SOURCE_CHANGED"),
-                tr("预放对象的地图或分类来源已变化，请重新打开参数选择器。%1")
-                    .arg(mapObjects ? QString{} : FirstMessage(captured.diagnostics, tr("当前来源不可用。"))));
-        }
+        if (const QString stale = CheckMapObjectSnapshot(choice.mapObjectSnapshotIdentity, mapObjects); !stale.isEmpty())
+            return rejectReference(QStringLiteral("TRIGGER_MAP_OBJECT_SOURCE_CHANGED"), stale);
         const auto resolved = Trigger::ResolveVariableReference(*document, choice.value, mapObjects.get());
         if (!resolved.Succeeded() || !resolved.value) {
             return rejectReference(QStringLiteral("TRIGGER_PARAMETER_REFERENCE_INVALID"),
@@ -460,17 +488,21 @@ void TriggerModule::OpenValuePanel(StableId ecaId, std::size_t position, const Q
     if (project_.triggerDocument_ == nullptr || project_.uiCatalog_ == nullptr) {
         return;
     }
+    CancelMapPick();
     if (valuePanel_) valuePanel_->close();
     std::shared_ptr<const Trigger::MapObjectReferenceSnapshot> mapObjects;
     QString captureFailure;
+    bool writable = false;
     if (const auto* eca = Editor::FindEca(*project_.triggerDocument_, ecaId)) {
         const auto* definition = project_.uiCatalog_->Find(eca->type, eca->name.text);
-        const bool writable = (eca->name.text == "SetVariable" && position == 0) ||
+        writable = (eca->name.text == "SetVariable" && position == 0) ||
             (definition && Trigger::TriggerTypeSystem::DeclaredType(*definition, position) == "AnyGlobal");
         const Trigger::TriggerTypeSystem types(*project_.uiCatalog_);
         const auto expected = ResolvedArgumentType(*eca, position);
-        // 普通数字、文本及赋值目标不枚举全图实例；预放来源只在相应只读参数中捕获。
-        if (!writable && (types.Accepts(expected, "unit") || types.Accepts(expected, "item"))) {
+        // 普通数字、文本及赋值目标不枚举全图实例；预放来源只在相应只读参数中捕获
+        // （单位、物品，以及可在地图中选的可破坏物、区域、镜头）。
+        if (!writable && (types.Accepts(expected, "unit") || types.Accepts(expected, "item")
+                || !Services::MapPickScopeFor(types, expected, false).Empty())) {
             const auto captured = project_.CaptureTriggerMapObjectReferences();
             if (captured.Succeeded() && captured.value) mapObjects = *captured.value;
             else captureFailure = FirstMessage(captured.diagnostics, tr("当前地图来源不可用。"));
@@ -495,6 +527,12 @@ void TriggerModule::OpenValuePanel(StableId ecaId, std::size_t position, const Q
     panel->SetEditCall([this](StableId callId) {
         QTimer::singleShot(0, this, [this, callId]() { EditEcaParameters(callId); });
     });
+    // 与列表里的预放对象同一份快照来源：能列出才能在地图中选。
+    if (mapObjects && MapPickAvailable(panel->ExpectedType(), writable)) {
+        panel->SetMapPick([this, ecaId, position, expected = panel->ExpectedType()]() {
+            QTimer::singleShot(0, this, [this, ecaId, position, expected]() { StartValueMapPick(ecaId, position, expected); });
+        });
+    }
     valuePanel_ = panel;
     panel->ShowAt(anchor);
 }

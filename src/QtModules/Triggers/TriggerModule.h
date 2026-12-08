@@ -58,12 +58,13 @@ class QUndoCommand;
 class TriggerBlueprint;
 class TriggerSentenceDelegate;
 class TriggerValuePanel;
+class TriggerParameterDialog;
 struct TriggerDirectoryItem;
 struct TriggerDirectoryMove;
 namespace TriggerBlueprintDetail { struct PinTarget; }
-namespace War3Map::QtProject { class EditorProject; struct RemovalCodeNotice; namespace detail { struct TriggerScalarUiNotice; } }
+namespace War3Map::QtProject { class EditorProject; class WorldPickBroker; struct RemovalCodeNotice; namespace detail { struct TriggerScalarUiNotice; } }
 namespace War3Map { class MapDocument; }
-namespace War3Map::Trigger { struct TriggerRecord; class TriggerTypeSystem; class UiCatalog; }
+namespace War3Map::Trigger { struct TriggerRecord; class TriggerTypeSystem; class UiCatalog; class MapObjectReferenceSnapshot; }
 namespace War3Map::Services { class CodeCheckProjectCache; struct CodeCheckLuaSources; }
 namespace War3Map::UiKit { class CodeView; class CodeProblemsView; }
 
@@ -122,6 +123,8 @@ public:
     void SetConfirmHandler(ConfirmHandler handler) { confirm_ = std::move(handler); }
     // 模型、图像类参数的“选择…”按钮打开物编同一个资源选择器（与物编共用索引）。
     void SetResourcePickerFactory(ObjectResourcePickerFactory factory) { resourcePickerFactory_ = std::move(factory); }
+    // “在地图中选择”与世界页共用的点选会话（TriggerMapPick.cpp）；没有设置或世界页没有登记时不显示入口。
+    void SetWorldPick(QtProject::WorldPickBroker* broker);
     void NewTrigger();
     // 新建注释条目（原版“新建注释”：WTG isComment = 1，只有说明文字）。
     void NewComment();
@@ -297,6 +300,23 @@ private:
     [[nodiscard]] bool ValidateOrReport();
     // 改过的参数的引用资格（ApplyArgumentEdits 内调用）；返回空表示通过，否则为拒绝原因。
     [[nodiscard]] QString CheckChangedReferences(StableId ecaId, const std::vector<StableId>& changed);
+    // 密封的预放对象选择（取值面板与参数窗口共用）：重新捕获实际成员与分类来源，身份不同或捕获失败时
+    // 返回拒绝原因，identity 为空时只捕获；current 收到本次捕获（失败为空）供后续解析。
+    [[nodiscard]] QString CheckMapObjectSnapshot(const std::string& identity,
+        std::shared_ptr<const Trigger::MapObjectReferenceSnapshot>& current);
+
+    // 在地图中选择（TriggerMapPick.cpp）：切到世界页点选预放对象，值、撤销与快照核对同列表选择。
+    struct MapPickResult;
+    [[nodiscard]] bool MapPickAvailable(const std::string& expectedType, bool writableTarget) const;
+    // 捕获当前来源并登记点选请求；不能开始时返回 false（来源不可用时已在状态栏说明）。
+    bool StartMapPick(const std::string& expectedType, std::function<void(const MapPickResult&)> finished);
+    // 取值面板：选中后按 ApplyValueChoice 写入，回到触发器页。
+    void StartValueMapPick(StableId ecaId, std::size_t position, const std::string& expectedType);
+    // 参数窗口：等待一次点选并填回窗口；返回 false 表示窗口作废（被顶替，或点选期间触发器已修改）。
+    bool WaitForDialogMapPick(StableId ecaId, TriggerParameterDialog& dialog);
+    // 结束本模块发起、尚未完成的点选（按被顶替处理，不切页面）。
+    void CancelMapPick();
+    void ReturnFromMapPick();
 
     // 多选（TriggerSelectionView.cpp）
     void ConfigureMultiSelection();
@@ -433,6 +453,8 @@ private:
     std::function<Trigger::ReferencePresentation(std::string_view, std::string_view)> referenceResolver_;
     QCheckBox* showRawValues_ = nullptr;
     QPointer<TriggerValuePanel> valuePanel_;
+    QPointer<QtProject::WorldPickBroker> worldPick_;
+    std::uint64_t mapPickSerial_ = 0; // 本模块发起、尚未结束的点选请求
     QPointer<TriggerReplaceDialog> triggerReplaceDialog_;
     // 取消后仍等旧 owned worker 真正结束；关闭/重建面板也不会并行准备两份大图。
     std::shared_ptr<std::atomic_bool> triggerReplaceBusy_ = std::make_shared<std::atomic_bool>(false);

@@ -15,6 +15,7 @@
 #include "WorldPlacementModels.h"
 #include "WorldAssetBrowser.h"
 #include "EditorProject.h"
+#include "WorldPickBroker.h"
 #include "ObjectNames.h"
 #include "ProjectSurfaceMaterials.h"
 #include "WorldSurfaceMaterialPanel.h"
@@ -300,6 +301,12 @@ WorldModule::WorldModule(QtProject::EditorProject& project, const War3RenderPlug
 
 WorldModule::~WorldModule() {
     ++generation_;
+    // 先退出点选：请求方不再等一个已经没有的世界页。
+    if (mapPick_) {
+        disconnect(mapPick_.data(), nullptr, this, nullptr);
+        mapPick_->SetServer(nullptr);
+        mapPick_->Cancel(QtProject::WorldPickBroker::End::Left);
+    }
     // 候选只持有冻结数据；后台继续收尾并自清理，不能由QObject析构删除仍运行的QThread。
     if (terrainPaletteWorker_) terrainPaletteWorker_->setParent(nullptr);
     // QWidget 会先删除子控件，再由 QObject 断开连接。视口清场景会同步发出坐标/
@@ -447,6 +454,7 @@ QWidget* WorldModule::Widget() {
     SetupAnimationControls();
     if (!retainedViewState_.isEmpty()) RestoreViewState(retainedViewState_);
     Refresh();
+    SyncMapPick(); // 页面建好前开始的点选请求
     return page_;
 }
 
@@ -1674,6 +1682,12 @@ bool WorldModule::FocusPlacement(const MapData::PlacementId& id) {
 }
 
 bool WorldModule::eventFilter(QObject* watched, QEvent* event) {
+    // 点选期间视口里按 Esc：与页面上的取消快捷键相同（窗口未激活时快捷键不触发）。
+    if (watched == viewport_ && event->type() == QEvent::KeyPress && MapPicking()
+        && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+        mapPick_->Cancel(QtProject::WorldPickBroker::End::Cancelled, mapPick_->Serial());
+        event->accept(); return true;
+    }
     if (watched == viewport_ && event->type() == QEvent::KeyPress && waterCommit_
         && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
         // 核验期间视口不在brushMode；它的普通Esc逻辑不知道这份待提交事务。
@@ -1686,6 +1700,9 @@ bool WorldModule::eventFilter(QObject* watched, QEvent* event) {
     if (watched->objectName() == QStringLiteral("worldToolbar") &&
         (event->type() == QEvent::Resize || event->type() == QEvent::FontChange))
         QTimer::singleShot(0, this, &WorldModule::UpdateToolbarLayout);
+    // 点选期间离开世界页：结束点选，参数保持原值（最小化等系统隐藏不算离开）。
+    if (watched == page_ && event->type() == QEvent::Hide && !event->spontaneous() && MapPicking())
+        mapPick_->Cancel(QtProject::WorldPickBroker::End::Left, mapPick_->Serial());
     if (watched == page_ && event->type() == QEvent::Show && needsRefresh_)
         QTimer::singleShot(0, this, [this] { if (page_ && page_->isVisible() && needsRefresh_) Refresh(); });
     else if (watched == page_ && event->type() == QEvent::Show && objectModelsStale_)

@@ -195,6 +195,7 @@ TriggerModule::TriggerModule(QtProject::EditorProject& project)
 }
 
 TriggerModule::~TriggerModule() {
+    CancelMapPick();
     if (triggerReplaceStop_) triggerReplaceStop_->request_stop();
     delete page_.data();
 }
@@ -236,6 +237,7 @@ void TriggerModule::ShowStatus(const QString& text, int timeoutMs) {
 }
 
 void TriggerModule::ReleaseDocument() {
+    CancelMapPick(); // 换文档：未完成的点选作废，参数窗口不再回到旧文档
     InvalidateScalarUiBinding();
     InvalidateTriggerReplace(true);
     CancelNavigationRestoration();

@@ -9,6 +9,8 @@
 #include <QDialog>
 #include <QString>
 
+#include <cstddef>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -78,6 +80,8 @@ struct TriggerArgumentEditRequest {
     std::optional<std::string> callFunction;
     // 新挂接函数自身的参数（按位置；valueKind 与值），例如局部变量读取的变量名。
     std::vector<std::pair<std::int32_t, std::string>> callArguments;
+    // 在地图中选的预放对象：点选时快照的身份，提交前重新捕获核对（与取值面板相同）；普通值为空。
+    std::string mapObjectSnapshotIdentity;
 };
 
 // 传统参数对话框（WE 式）：每个参数把可用的来源（预设、变量、函数、值）同时列出，单选决定使用哪一个；
@@ -101,11 +105,30 @@ public:
     void SetResourcePickerFactory(War3Map::Modules::ObjectResourcePickerFactory factory);
     [[nodiscard]] std::optional<War3Map::StableId> RequestedNestedEca() const noexcept;
 
+    // “在地图中选择”（原版 WE 的选择单位）：exec() 以 kMapPickResult 返回，窗口与各参数的修改都保留；
+    // 调用方切到世界页点选，再用 FinishMapPick 填回并再次 exec()。
+    static constexpr int kMapPickResult = 0x4d50;
+    struct MapPickRequest {
+        War3Map::StableId argumentId = 0;
+        std::string expectedType;
+    };
+    struct MapPickValue {
+        std::string symbol;           // gg_ 预放符号（与列表选择相同的值）
+        QString display;              // 显示名，如“步兵 0007 <gen>”
+        std::string snapshotIdentity; // 点选时的快照身份
+    };
+    // 可点选的参数在“变量”行显示按钮；是否可点选由调用方按共用服务判定。
+    void SetMapPick(std::function<bool(const std::string& expectedType, bool writableTarget)> available);
+    [[nodiscard]] std::optional<MapPickRequest> RequestedMapPick() const;
+    // 点选结束：有值时作为该参数的变量来源选中；没有值（取消、被拒）时保持原样。
+    void FinishMapPick(const std::optional<MapPickValue>& value);
+
 protected:
     void accept() override;
 
 private:
     struct Row;
+    void UpdateMapPick(Row* row);
     void UpdateNaturalPreview();
     void FlashRow(Row* row);
     void AddArgumentRow(
@@ -144,6 +167,8 @@ private:
     TriggerFunctionList::CategoryIcon categoryIcons_;
     std::optional<TriggerFunctionList> functions_;
     War3Map::Modules::ObjectResourcePickerFactory resourcePickerFactory_;
+    std::function<bool(const std::string&, bool)> mapPickAvailable_;
+    std::optional<std::size_t> mapPickRow_; // 正在点选的参数行
 };
 
 // 兼容旧调用入口；变量编辑器由独立模块提供。

@@ -13,6 +13,7 @@
 #include "TriggerModule.h"
 #include "VariablesModule.h"
 #include "WorldModule.h"
+#include "WorldPickBroker.h"
 
 #include <QCoreApplication>
 #include <QTimer>
@@ -64,6 +65,10 @@ EditorParts::EditorParts(bool persistentSettings)
     worldModule_->SetResourcePickerFactory(resourcePickers);
     gameUiModule_ = Add(modules_, std::make_unique<War3Map::Modules::GameUiModule>(*project_));
     gameUiModule_->SetResourcePickerFactory(resourcePickers);
+    // 触发器参数的“在地图中选择”经由同一会话交给世界页点选；两个模块互不引用。
+    worldPick_ = new War3Map::QtProject::WorldPickBroker(project_.get());
+    worldModule_->SetWorldPick(worldPick_);
+    triggersModule_->SetWorldPick(worldPick_);
     // 打开地图（编辑基线重置）后稍等界面安定，再在后台建资源索引；启动探针与测试不预热。
     if (persistentSettings) {
         auto* project = project_.get();

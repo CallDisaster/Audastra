@@ -11,6 +11,7 @@
 #include "WorldViewport.h"
 #include "WorldScatterBrush.h"
 #include "EditorProject.h"
+#include "WorldPickBroker.h"
 #include "ObjectNames.h"
 #include "ObjectContextProvider.h"
 #include "War3MapCore/Services/PlacementCreation.h"
@@ -207,10 +208,12 @@ void WorldModule::SelectInstance(int instance, int modifiers) {
         const auto request = scene_->instanceRequests[static_cast<std::size_t>(instance)];
         if (request < placementIds_.size()) ids.emplace_back(placementIds_[request]);
     }
+    if (OfferMapPick(ids.empty() ? std::nullopt : std::optional(ids.front()))) return;
     (void)SelectObjects(ids, ViewportSelectionMode(Qt::KeyboardModifiers(modifiers)));
 }
 
 void WorldModule::SelectBox(const QVector<int>& instances, int modifiers) {
+    if (MapPicking()) return; // 点选只认单击
     std::vector<Services::WorldObjectId> ids;
     for (const auto instance : instances) {
         if (instance < 0 || !scene_ || static_cast<std::size_t>(instance) >= scene_->instanceRequests.size()) continue;
@@ -221,36 +224,50 @@ void WorldModule::SelectBox(const QVector<int>& instances, int modifiers) {
 }
 
 void WorldModule::SelectGround(double x, double y, int modifiers) {
-    // 辅助对象只在目标/边框上命中；区域内部留给实例中心框选。
+    const bool picking = MapPicking();
+    const auto candidate = AuxiliaryAt(x, y, picking);
+    if (OfferMapPick(candidate)) return;
+    (void)SelectObjects(candidate ? std::span(&*candidate, 1) : std::span<const Services::WorldObjectId>{},
+        ViewportSelectionMode(Qt::KeyboardModifiers(modifiers)));
+}
+
+// 地面单击命中的辅助对象。平时只在目标 / 边框上命中，区域内部留给实例中心框选；
+// 点选时只看请求要的类别，区域内部也算（取面积最小的一个），锁定的对象也可引用。
+std::optional<Services::WorldObjectId> WorldModule::AuxiliaryAt(double x, double y, bool picking) const {
+    const auto* request = picking && mapPick_ ? mapPick_->Current() : nullptr;
+    if (picking && !request) return std::nullopt;
+    const auto wants = [request](Services::WorldCategory category) {
+        return !request || std::find(request->categories.begin(), request->categories.end(), category) != request->categories.end();
+    };
     std::optional<Services::WorldObjectId> candidate;
-    if (const auto start = PickStartLocation(x, y, false)) candidate = *start;
-    if (!candidate && showCameras_->isChecked()) {
+    if (!picking)
+        if (const auto start = PickStartLocation(x, y, false)) candidate = *start;
+    if (!candidate && showCameras_->isChecked() && wants(Services::WorldCategory::Camera)) {
         double best = kCameraPickRadius;
         for (std::uint32_t i = 0; i < cameras_.size(); ++i) {
             const Services::WorldObjectId id = MapData::MakeCameraId(i, cameras_[i]);
             const auto flags = worldSelection_.Flags(id);
-            if (!flags.visible || flags.locked) continue;
+            if (!flags.visible || (flags.locked && !picking)) continue;
             const double distance = std::hypot(cameras_[i].targetX - x, cameras_[i].targetY - y);
             if (distance <= best) { best = distance; candidate = id; }
         }
     }
-    if (!candidate && showRegions_->isChecked()) {
+    if (!candidate && showRegions_->isChecked() && wants(Services::WorldCategory::Region)) {
         double smallest = 0;
         for (std::uint32_t i = 0; i < regions_.size(); ++i) {
             const auto& region = regions_[i];
             const Services::WorldObjectId id = MapData::MakeRegionId(i, region);
             const auto flags = worldSelection_.Flags(id);
-            if (!flags.visible || flags.locked || x < region.left - kCornerRadius || x > region.right + kCornerRadius
+            if (!flags.visible || (flags.locked && !picking) || x < region.left - kCornerRadius || x > region.right + kCornerRadius
                 || y < region.bottom - kCornerRadius || y > region.top + kCornerRadius) continue;
             const bool border = std::abs(x - region.left) <= kCornerRadius || std::abs(x - region.right) <= kCornerRadius
                 || std::abs(y - region.bottom) <= kCornerRadius || std::abs(y - region.top) <= kCornerRadius;
-            if (!border) continue;
+            if (!border && !picking) continue;
             const double area = double(region.right - region.left) * double(region.top - region.bottom);
             if (!candidate || area < smallest) { smallest = area; candidate = id; }
         }
     }
-    (void)SelectObjects(candidate ? std::span(&*candidate, 1) : std::span<const Services::WorldObjectId>{},
-        ViewportSelectionMode(Qt::KeyboardModifiers(modifiers)));
+    return candidate;
 }
 
 bool WorldModule::HandleAt(double x, double y) const {
@@ -267,6 +284,7 @@ bool WorldModule::HandleAt(double x, double y) const {
 // ── 拖动 ──
 
 void WorldModule::StartDrag(double x, double y) {
+    if (MapPicking()) return;
     if (!std::isfinite(x) || !std::isfinite(y)) { CancelDrag(); return; }
     if (!SelectionEditable() || !worldSelection_.Version()) return;
     dragStart_ = {x, y};
@@ -339,6 +357,7 @@ void WorldModule::DragSelection(double x, double y) {
 }
 
 void WorldModule::StartRotation(double x, double y) {
+    if (MapPicking()) return;
     if (!SelectionEditable() || !selection_ || selectedPlacements_.empty() || !terrain_ || !worldSelection_.Version()) return;
     const auto document = CurrentDocument();
     if (!document) return;
@@ -472,7 +491,7 @@ void WorldModule::FinishDrag() {
 }
 
 void WorldModule::DeleteSelection() {
-    if (!SelectionDeletable()) return;
+    if (MapPicking() || !SelectionDeletable()) return;
     const auto snapshot = worldSelection_.Snapshot(SelectionContext(), *worldSelection_.Version());
     if (!snapshot.Succeeded()) return;
     // 选择里有区域或镜头时（含与摆放混选）走共用删除事务，合成一次撤销。
@@ -656,6 +675,7 @@ void WorldModule::CopySelection() {
 }
 
 void WorldModule::StartPaste() {
+    if (MapPicking()) return;
     if (!project_.mapEdits_ || clipboard_.empty() || clipboardMapKey_ != MapKey()
         || clipboardSession_ != project_.mapEdits_->SessionIdentity()) return;
     if (clipboardRevision_ != project_.mapEdits_->Revision()) {

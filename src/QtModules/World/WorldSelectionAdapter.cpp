@@ -241,6 +241,7 @@ void WorldModule::ActivateOutlinerItem(const QModelIndex& index, bool center) {
     const auto* row = outlinerModel_ ? outlinerModel_->RowAt(index) : nullptr;
     if (!row || !row->id || !outlinerModel_->Version() || outlinerModel_->Version() != worldSelection_.Version()) return;
     const auto id = *row->id;
+    if (OfferMapPick(id)) return;
     const auto position = row->positionWorld;
     const auto modifiers = QApplication::keyboardModifiers();
     // Shift 并入目录中已选范围；只按 Ctrl 切换此项。
@@ -265,7 +266,7 @@ void WorldModule::RefreshAssetBrowser() {
 }
 
 void WorldModule::SelectAllWorldObjects() {
-    if (!RefreshSelectionContext() || !worldSelection_.Version()) return;
+    if (MapPicking() || !RefreshSelectionContext() || !worldSelection_.Version()) return;
     std::vector<Services::WorldObjectId> ids;
     std::size_t examined = 0;
     Services::WorldObjectFilter filter;
@@ -292,7 +293,7 @@ void WorldModule::SelectAllWorldObjects() {
 }
 
 void WorldModule::NudgeSelection(double dx, double dy) {
-    if (!SelectionEditable() || selectedPlacements_.empty() || !selectionDocument_ || !terrain_) return;
+    if (MapPicking() || !SelectionEditable() || selectedPlacements_.empty() || !selectionDocument_ || !terrain_) return;
     auto moves = BuildSelectedPlacementOffsetMoves(*selectionDocument_, *terrain_, selectedPlacements_, {dx, dy});
     if (!moves.Succeeded()) { selectionStatus_->setText(WorldDiagnosticText(moves.diagnostics)); return; }
     const auto status = MapData::MovePlacements(*project_.mapEdits_, *moves.value);
@@ -303,7 +304,7 @@ void WorldModule::NudgeSelection(double dx, double dy) {
 }
 
 void WorldModule::DuplicateSelection() {
-    if (!SelectionEditable()) return;
+    if (MapPicking() || !SelectionEditable()) return;
     if (selectedRegion_ || selectedCamera_) { DuplicateSelectedAuxiliary(); return; }
     if (selectedPlacements_.empty()) return;
     auto copied = MapData::CopyPlacements(*project_.mapEdits_, selectedPlacements_, {0, 0, 0});

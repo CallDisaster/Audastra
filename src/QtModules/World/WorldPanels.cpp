@@ -10,6 +10,7 @@
 #include "WorldAssetBrowser.h"
 #include "Modules/ModuleHost.h"
 #include "EditorProject.h"
+#include "WorldPickBroker.h"
 #include "ObjectViewEntries.h"
 #include "Fonts/FontLoader.h"
 #include "Icons/SvgIcons.h"
@@ -53,6 +54,7 @@
 #include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTimeEdit>
+#include <QTimer>
 #include <QTreeView>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
@@ -464,6 +466,15 @@ QWidget* WorldModule::BuildSelectPage() {
     inputView->commitInput = [this](const QItemSelection& added, const QItemSelection& removed,
         Qt::KeyboardModifiers modifiers, const QPersistentModelIndex& current) {
         if (!worldSelection_.Version() || outlinerModel_->Version() != worldSelection_.Version()) return;
+        if (MapPicking()) {
+            // 点选：只把单击的这一行交给请求方，目录选择回到实际选择。
+            const QModelIndex index = current;
+            const auto* row = index.isValid() && current.model() == outlinerModel_
+                ? outlinerModel_->RowAt(index.siblingAtColumn(0)) : nullptr;
+            (void)OfferMapPick(row && row->id ? std::optional(*row->id) : std::nullopt);
+            QTimer::singleShot(0, this, [this] { if (outliner_) SyncOutlinerSelection(); });
+            return;
+        }
         // 不按修饰键时以目录选择替换；按 Ctrl/Shift 时只把这次实际增减的行转成切换，
         // 目录尚未载入的已选对象保持不动。
         const bool plain = !modifiers.testFlag(Qt::ControlModifier) && !modifiers.testFlag(Qt::ShiftModifier);
@@ -666,6 +677,7 @@ void WorldModule::ConnectEditing() {
     connect(viewport_, &WorldViewport::BugPlaceholderClicked, this,
         [this](const MapData::PlacementId& owner, int modifiers) {
             const std::array<Services::WorldObjectId, 1> ids{owner};
+            if (OfferMapPick(ids.front())) return;
             (void)SelectObjects(ids, ViewportSelectionMode(Qt::KeyboardModifiers(modifiers)));
         });
     connect(viewport_, &WorldViewport::InstancesBoxSelected, this, &WorldModule::SelectBox);
@@ -823,6 +835,10 @@ void WorldModule::UpdateToolState() {
     if (pointLightPlacing_ && (CurrentTool() != Tool::Select || terrainBlockPasting_ || pasting_ || !viewport_ || !viewport_->Placing()))
         StopPointLightPlacing(false);
     const auto tool = CurrentTool();
+    // 点选期间换了工具或开始摆放 / 粘贴：结束点选，参数保持原值。
+    if (mapPickShown_ && MapPicking()
+        && (tool != Tool::Select || pasting_ || pointLightPlacing_ || terrainBlockSelecting_ || terrainBlockPasting_))
+        mapPick_->Cancel(QtProject::WorldPickBroker::End::Left, mapPick_->Serial());
     {
         const QSignalBlocker blocker(selectTool_);
         selectTool_->setChecked(tool == Tool::Select);
@@ -851,6 +867,10 @@ void WorldModule::UpdateToolState() {
 void WorldModule::UpdateToolHint() {
     if (!selectionStatus_ || !toolSubtitle_) return;
     const auto syncDockHeader = qScopeGuard([this] { SyncToolDockTitle(); });
+    if (const auto* request = mapPickShown_ && mapPick_ ? mapPick_->Current() : nullptr) {
+        toolSubtitle_->setText(tr("在地图中选择%1 · Esc 取消").arg(request->subject));
+        return;
+    }
     if (pointLightPlacing_) {
         toolSubtitle_->setText(*pointLightPlacing_ == WorldPointLightPanel::Placement::Add
             ? tr("点光 · 单击地面添加，Esc 取消") : tr("点光 · 单击地面移过去，Esc 取消"));

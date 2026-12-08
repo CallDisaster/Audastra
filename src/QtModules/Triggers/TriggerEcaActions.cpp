@@ -294,6 +294,7 @@ void TriggerModule::PasteEca() {
 void TriggerModule::EditEcaParameters(StableId ecaId) {
     // 参数对话框（F2 / 双击）：接受后按与取值面板相同的管线应用。编辑嵌套函数（原有的，或新选的带参数函数）
     // 时打开它的对话框，关掉后回到外层对话框（与 WE 相同），外层已应用的修改保留。
+    CancelMapPick();
     std::vector<StableId> parents;
     while (ecaId != 0 && project_.triggerDocument_ != nullptr && project_.uiCatalog_ != nullptr) {
         auto& document = *project_.triggerDocument_;
@@ -303,8 +304,15 @@ void TriggerModule::EditEcaParameters(StableId ecaId) {
         TriggerParameterDialog dialog(document, *project_.uiCatalog_, ecaId, page_);
         dialog.SetCategoryIcons(CategoryIcons());
         dialog.SetResourcePickerFactory(resourcePickerFactory_);
+        dialog.SetMapPick([this](const std::string& type, bool writable) { return MapPickAvailable(type, writable); });
         std::optional<StableId> nested;
-        if (dialog.exec() == QDialog::Accepted) {
+        int result = dialog.exec();
+        // 在地图中选择：窗口先收起，点选结束后带着各参数尚未应用的修改回到同一窗口（与 WE 相同）。
+        while (result == TriggerParameterDialog::kMapPickResult) {
+            if (!WaitForDialogMapPick(ecaId, dialog)) return;
+            result = dialog.exec();
+        }
+        if (result == QDialog::Accepted) {
             std::optional<StableId> newNestedEcaId;
             if (!ApplyArgumentEdits(ecaId, dialog.PendingEdits(), tr("编辑参数"), nullptr, &newNestedEcaId)) {
                 return;

@@ -403,6 +403,10 @@ struct TriggerParameterDialog::Row {
     QLineEdit* scalar = nullptr;
     QComboBox* booleanValue = nullptr;
     QPushButton* resourceBrowse = nullptr;
+    QPushButton* mapPick = nullptr;
+    // 在地图中选中的符号与当时的快照身份；变量来源仍是它时随修改一起提交核对。
+    std::string pickedSymbol;
+    std::string pickedIdentity;
 };
 
 TriggerParameterDialog::TriggerParameterDialog(
@@ -600,6 +604,10 @@ void TriggerParameterDialog::AddArgumentRow(
     row->variable->setObjectName("parameterVariableValue");
     MakeSearchable(row->variable);
     variableLine.second->addWidget(row->variable, 1);
+    row->mapPick = new QPushButton(tr("在地图中选择"));
+    row->mapPick->setObjectName("parameterMapPick");
+    row->mapPick->hide();
+    variableLine.second->addWidget(row->mapPick);
 
     const auto functionLine = addLine(Function, tr("函数"), "parameterSourceFunction");
     row->function = new LazyComboBox;
@@ -669,6 +677,13 @@ void TriggerParameterDialog::AddArgumentRow(
     connect(row->booleanValue, &QComboBox::currentIndexChanged, panel, changed);
     connect(row->functionBrowse, &QToolButton::clicked, panel, [this, row]() { BrowseFunction(row); });
     connect(row->resourceBrowse, &QPushButton::clicked, panel, [this, row]() { BrowseResource(row); });
+    connect(row->mapPick, &QPushButton::clicked, panel, [this, row]() {
+        const auto found = std::find(rows_.begin(), rows_.end(), row);
+        if (found == rows_.end()) return;
+        SelectSource(row, Variable);
+        mapPickRow_ = static_cast<std::size_t>(found - rows_.begin());
+        done(kMapPickResult);
+    });
     connect(row->functionEdit, &QPushButton::clicked, panel, [this, row]() {
         SelectSource(row, Function);
         // 原函数：打开它的参数；新选的函数：应用后接着打开它的参数（EditEcaParameters 的嵌套流程）。
@@ -728,6 +743,8 @@ void TriggerParameterDialog::ConfigureRow(Row* row, bool initial) {
         row->variable->clear();
         row->variable->setEditText(QString{});
         row->variablesLoaded = false;
+        row->pickedSymbol.clear();
+        row->pickedIdentity.clear();
         const auto name = FunctionName(row);
         const auto* definition = name ? FindFunction(catalog_, type, *name) : nullptr;
         if (definition == nullptr || !TriggerFunctionList::Fits(types_, type, *definition)) {
@@ -776,6 +793,7 @@ void TriggerParameterDialog::ConfigureRow(Row* row, bool initial) {
     }
     if (current == Variable) PopulateVariables(row);
     UpdateFunctionLine(row);
+    UpdateMapPick(row);
 }
 
 // 新参数或换类型后原来源不可用时的来源：赋值目标用变量，函数槽用函数，
@@ -935,6 +953,44 @@ void TriggerParameterDialog::SetResourcePickerFactory(War3Map::Modules::ObjectRe
         row->resourceBrowse->setVisible(!row->readOnly && resource.has_value() && resourcePickerFactory_ != nullptr);
         if (resource) row->resourceBrowse->setText(*resource == War3Map::Services::ObjectResourceKind::Model ? tr("选择模型…") : tr("选择图像…"));
     }
+}
+
+void TriggerParameterDialog::SetMapPick(std::function<bool(const std::string& expectedType, bool writableTarget)> available) {
+    mapPickAvailable_ = std::move(available);
+    for (Row* row : rows_) UpdateMapPick(row);
+}
+
+void TriggerParameterDialog::UpdateMapPick(Row* row) {
+    row->mapPick->setVisible(!row->readOnly && mapPickAvailable_ != nullptr
+        && mapPickAvailable_(row->expectedType, row->writableTarget));
+}
+
+std::optional<TriggerParameterDialog::MapPickRequest> TriggerParameterDialog::RequestedMapPick() const {
+    if (!mapPickRow_ || *mapPickRow_ >= rows_.size()) return std::nullopt;
+    const Row* row = rows_[*mapPickRow_];
+    return MapPickRequest{row->argumentId, row->expectedType};
+}
+
+// 与从变量列表里选同一个值：下拉条目的数据是 gg_ 符号，显示名只用于条目文字与预览。
+void TriggerParameterDialog::FinishMapPick(const std::optional<MapPickValue>& value) {
+    const auto index = std::exchange(mapPickRow_, std::nullopt);
+    if (!value || !index || *index >= rows_.size()) return;
+    Row* row = rows_[*index];
+    PopulateVariables(row);
+    const QString symbol = Utf8(value->symbol);
+    const QString display = value->display.isEmpty() ? symbol : value->display;
+    int item = row->variable->findData(symbol);
+    if (item < 0) {
+        row->variable->addItem(display == symbol ? symbol : QStringLiteral("%1　%2").arg(display, symbol), symbol);
+        item = row->variable->count() - 1;
+        row->variable->setItemData(item, display, kVariableNameRole);
+        row->variable->setItemData(item, symbol, Qt::ToolTipRole);
+    }
+    row->variable->setCurrentIndex(item);
+    row->pickedSymbol = value->symbol;
+    row->pickedIdentity = value->snapshotIdentity;
+    SelectSource(row, Variable);
+    UpdateNaturalPreview();
 }
 
 // 打开物编同一个资源选择器（游戏文件、导入、其他物体用过的、自定义），选中后填回“值”并选中这一来源。
@@ -1119,7 +1175,11 @@ std::vector<TriggerArgumentEditRequest> TriggerParameterDialog::PendingEdits() c
         request.valueKind = source < Preset ? Value : source;
         switch (request.valueKind) {
         case Preset: request.value = PresetValue(row).toUtf8().toStdString(); break;
-        case Variable: request.value = VariableValue(row).toUtf8().toStdString(); break;
+        case Variable:
+            request.value = VariableValue(row).toUtf8().toStdString();
+            if (!row->pickedSymbol.empty() && request.value == row->pickedSymbol)
+                request.mapObjectSnapshotIdentity = row->pickedIdentity;
+            break;
         case Function: request.callFunction = FunctionName(row); break;
         default:
             request.value = (row->booleanLiteral ? row->booleanValue->currentData().toString() : row->scalar->text())

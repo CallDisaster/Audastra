@@ -21,6 +21,7 @@
 #include "WorldScatterBrush.h"
 #include "WorldAuxiliaryDialog.h"
 #include "WorldStartLocations.h"
+#include "WorldPickBroker.h"
 #include "ProjectAuxiliaryEdits.h"
 #include "Commands/MapDataCommands.h"
 #include "TerrainWaterEditFixture.h"
@@ -884,6 +885,7 @@ private slots:
     void TerrainPathingUsesCellsAndPreservesSource_data();
     void TerrainPathingUsesCellsAndPreservesSource();
     void InspectorEditsPreserveOtherFloatBits();
+    void MapPickOffersObjectsWithoutSelecting();
     void AuxiliaryFormPreservesNativeBytes();
     void AuxiliaryResultRejectsStaleSessionAndCoverage();
     void WorldAuxiliaryCrudUsesSharedService();
@@ -4768,6 +4770,112 @@ void WorldModuleTests::InspectorEditsPreserveOtherFloatBits() {
     QCOMPARE(project.mapEdits_->Snapshot().Regions()->entries[1].name, std::string("RegionOne_copy1"));
     QCOMPARE(project.mapEdits_->Snapshot().Regions()->entries[1].creationNumber, 2);
     QCOMPARE(project.mapEdits_->Snapshot().Regions()->entries[1].top, 50.0f);
+}
+
+// 在地图中选择（世界页一侧）：点选时单击只交给请求方、不改选择；区域内部也算，只看请求的类别；
+// 被拒绝时显示原因并继续等待；Esc、换工具、离开页面都结束点选，临时打开的区域显示随之关回。
+void WorldModuleTests::MapPickOffersObjectsWithoutSelecting() {
+    using Broker = QtProject::WorldPickBroker;
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const auto terrain = TerrainBytes(); QVERIFY(Write(directory.filePath("war3map.w3e"), terrain));
+    const MapData::RegionRecord region{-256.f, -256.f, 256.f, 256.f, "RegionOne", 1, {}, "", {0, 0, 0, 255}};
+    const MapData::CameraRecord camera{512.f, 512.f, 0, 0, 0, 1650, 0, 70, 5000, 100, "CameraOne"};
+    const auto w3r = MapData::RegionsDocument{5, {region}, {}}.Serialize();
+    const auto w3c = MapData::CamerasDocument{0, {camera}, {}}.Serialize();
+    QVERIFY(w3r.Succeeded() && w3r.value && w3c.Succeeded() && w3c.value);
+    const std::vector<MapArchiveMember> members{{"war3map.w3r", *w3r.value}, {"war3map.w3c", *w3c.value}};
+    QtProject::EditorProject project; project.projectRoot_ = directory.path().toStdWString();
+    auto opened = DirectoryWorkspace::Open(project.projectRoot_); QVERIFY(opened.Succeeded());
+    project.directorySnapshot_ = std::make_unique<DirectoryWorkspace>(std::move(*opened.value));
+    project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromMembers(members));
+    project.mapEdits_ = std::make_unique<MapData::MapDataEditSession>(*project.mapDocument_);
+    project.triggerDocument_ = std::make_unique<Trigger::TriggerDocument>();
+    QVERIFY(project.mapEdits_->AttachTerrain(std::span<const std::byte>(
+        reinterpret_cast<const std::byte*>(terrain.constData()), static_cast<std::size_t>(terrain.size()))).Succeeded());
+    project.ResetEditTracking();
+    BackendState state; activeBackend = &state;
+    WorldModule module(project, &modelBackend);
+    Broker broker;
+    module.SetWorldPick(&broker);
+    QVERIFY(broker.HasServer());
+    auto* page = module.Widget(); state.viewport = module.Viewport(); page->resize(1000, 650); page->show();
+    auto* viewport = module.Viewport();
+    auto* regions = page->findChild<QPushButton*>("worldShowRegions");
+    auto* hint = page->findChild<QLabel*>("worldToolHint");
+    auto* selectTool = page->findChild<QPushButton*>("worldSelectTool");
+    auto* terrainTool = page->findChild<QPushButton*>("worldTerrainToggle");
+    auto* outliner = page->findChild<QTreeView*>("worldOutliner");
+    QVERIFY(viewport && regions && hint && selectTool && terrainTool && outliner);
+    auto* model = dynamic_cast<WorldOutlinerModel*>(outliner->model()); QVERIFY(model);
+    const Services::WorldObjectId regionId = MapData::MakeRegionId(0, region);
+    QTRY_VERIFY(FindWorldObject(*model, regionId).isValid());
+    regions->setChecked(false);
+
+    std::vector<Services::WorldObjectId> offered;
+    std::optional<Broker::End> ended;
+    bool accept = false;
+    const auto begin = [&] {
+        ended.reset();
+        Broker::Request request;
+        request.subject = QStringLiteral("区域");
+        request.categories = {Services::WorldCategory::Region};
+        request.offer = [&](const Services::WorldObjectId& id) {
+            offered.push_back(id);
+            return accept ? Broker::OfferResult{Broker::Verdict::Accept, {}}
+                          : Broker::OfferResult{Broker::Verdict::Reject, QStringLiteral("不是这个区域")};
+        };
+        request.finished = [&](Broker::End end, const QString&) { ended = end; };
+        (void)broker.Begin(std::move(request));
+    };
+    begin();
+    QVERIFY(module.MapPicking());
+    QVERIFY(regions->isChecked());
+    // 区域内部单击交给请求方；被拒绝时显示原因并继续等待，选择不变。
+    emit viewport->GroundClicked(0, 0, 0);
+    QCOMPARE(offered.size(), std::size_t{1});
+    QVERIFY(offered.back() == regionId);
+    QVERIFY(hint->text().contains(QStringLiteral("不是这个区域")));
+    QVERIFY(broker.Active());
+    // 请求不要镜头：点镜头目标与空地都不交出。
+    emit viewport->GroundClicked(512, 512, 0);
+    emit viewport->GroundClicked(2000, 2000, 0);
+    QCOMPARE(offered.size(), std::size_t{1});
+    // 目录里单击区域行同样交给请求方，目录选择回到实际选择（空）。
+    outliner->expandAll(); outliner->doItemsLayout();
+    const auto row = FindWorldObject(*model, regionId);
+    QVERIFY(row.isValid() && outliner->visualRect(row).isValid());
+    QTest::mouseClick(outliner->viewport(), Qt::LeftButton, {}, outliner->visualRect(row).center());
+    QCOMPARE(offered.size(), std::size_t{2});
+    QVERIFY(offered.back() == regionId);
+    QTRY_VERIFY(outliner->selectionModel()->selectedRows().isEmpty());
+    // 接受：结束点选，关回临时打开的区域显示。
+    accept = true;
+    emit viewport->GroundClicked(0, 0, 0);
+    QVERIFY(ended == Broker::End::Picked);
+    QVERIFY(!module.MapPicking() && !broker.Active());
+    QVERIFY(!regions->isChecked());
+    QVERIFY(outliner->selectionModel()->selectedRows().isEmpty());
+
+    // Esc 取消。
+    begin();
+    QApplication::setActiveWindow(page);
+    viewport->setFocus();
+    QTest::keyClick(viewport, Qt::Key_Escape);
+    QVERIFY(ended == Broker::End::Cancelled);
+    QVERIFY(!module.MapPicking());
+    QVERIFY(!regions->isChecked());
+    // 换到地形工具：结束点选。
+    begin();
+    terrainTool->click();
+    QVERIFY(ended == Broker::End::Left);
+    QVERIFY(!module.MapPicking());
+    // 离开世界页：结束点选。
+    selectTool->click();
+    begin();
+    QVERIFY(module.MapPicking());
+    page->hide();
+    QVERIFY(ended == Broker::End::Left);
+    QVERIFY(!broker.Active());
 }
 
 void WorldModuleTests::AuxiliaryFormPreservesNativeBytes() {

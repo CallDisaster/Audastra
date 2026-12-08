@@ -47,6 +47,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QDoubleSpinBox;
+class QShortcut;
 class QSlider;
 class QSpinBox;
 class QSplitter;
@@ -60,7 +61,7 @@ class QModelIndex;
 class QTimeEdit;
 class QVariantAnimation;
 class QVBoxLayout;
-namespace War3Map::QtProject { class EditorProject; struct AuxiliaryEditBinding; }
+namespace War3Map::QtProject { class EditorProject; struct AuxiliaryEditBinding; class WorldPickBroker; }
 namespace War3Map::Services { struct AuxiliaryEditRequest; }
 namespace War3Map::QtApp { class ObjectCatalogWidget; struct ObjectViewEntry; }
 namespace War3Map::UiKit { class ElidedLabel; class SlidingHighlight; }
@@ -117,6 +118,10 @@ public:
     void AttachHost(Shell::ModuleHost* host) override { host_ = host; }
     // 材质面板的图片选择用共用资源选择器（与物编、界面编辑、触发器同一份索引）。
     void SetResourcePickerFactory(ObjectResourcePickerFactory factory);
+    // “在地图中选择”（WorldMapPick.cpp）：登记为点选的一方。有请求时切到选择工具、打开所需的区域 / 镜头显示，
+    // 单击对象、目录项交给请求方判定，不改选择也不拖动；Esc、换工具或离开世界页即取消。
+    void SetWorldPick(QtProject::WorldPickBroker* broker);
+    [[nodiscard]] bool MapPicking() const;
     [[nodiscard]] bool Reveal(const Shell::NavigationTarget& target) override;
     [[nodiscard]] QJsonObject SaveViewState() const override;
     void RestoreViewState(const QJsonObject& state) override;
@@ -436,6 +441,11 @@ private:
     [[nodiscard]] std::optional<std::uint32_t> InstanceOfRequest(std::uint32_t request) const;
     [[nodiscard]] const MapData::RegionRecord* SelectedRegion() const;
     [[nodiscard]] const MapData::CameraRecord* SelectedCamera() const;
+    // 单击处的区域 / 镜头：编辑时只命中镜头目标与区域边框（内部留给框选）；点选时区域内部也算，锁定的也能选。
+    [[nodiscard]] std::optional<Services::WorldObjectId> AuxiliaryAt(double x, double y, bool picking) const;
+    // 点选模式（WorldMapPick.cpp）：随请求进入 / 退出；有请求时把点到的对象交给请求方，返回 true 表示已处理。
+    void SyncMapPick();
+    bool OfferMapPick(const std::optional<Services::WorldObjectId>& picked);
     QtProject::EditorProject& project_;
     const War3RenderPluginApiV2* backend_ = nullptr;
     Shell::ModuleHost* host_ = nullptr;
@@ -701,6 +711,12 @@ private:
     std::optional<float> dragRotation_;
     std::optional<std::array<float, 4>> regionDraft_;
     std::optional<std::array<float, 2>> cameraDraft_;
+    // 在地图中选择
+    QPointer<QtProject::WorldPickBroker> mapPick_;
+    bool mapPickShown_ = false;          // 界面已处于点选模式
+    bool mapPickForcedRegions_ = false;  // 为点选临时打开的区域 / 镜头显示，退出时关回
+    bool mapPickForcedCameras_ = false;
+    QShortcut* mapPickEscape_ = nullptr;
     // 摆放面板
     QWidget* palette_ = nullptr;
     QtApp::ObjectCatalogWidget* catalog_ = nullptr;

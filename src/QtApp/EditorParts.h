@@ -20,6 +20,7 @@ class TriggerModule;
 class VariablesModule;
 class WorldModule;
 } // namespace War3Map::Modules
+namespace War3Map::QtProject { class WorldPickBroker; }
 
 // 组装顺序：工程 → 撤销栈 → 模块注册表，都必须先于主窗口外壳构造（外壳构造时读取注册表并载入布局）。
 // 析构顺序相反：外壳先交还模块控件，然后模块释放控件，最后释放工程文档。
@@ -45,4 +46,6 @@ struct EditorParts {
     War3Map::Modules::SoundsModule* soundsModule_ = nullptr;
     War3Map::Modules::WorldModule* worldModule_ = nullptr;
     War3Map::Modules::GameUiModule* gameUiModule_ = nullptr;
+    // “在地图中选择”的跨模块会话：归工程所有，晚于模块释放。
+    War3Map::QtProject::WorldPickBroker* worldPick_ = nullptr;
 };

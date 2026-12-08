@@ -21,7 +21,7 @@ qt_add_library(War3MapQtModuleWorld STATIC WorldModule.cpp WorldModule.h WorldMo
     WorldPathingHelperPresenter.cpp WorldPathingHelperPresenter.h
     WorldPlacementPreview.cpp WorldPlacementPreview.h
     WorldPlacementPending.cpp WorldPlacementPending.h
-    WorldOutlinerModel.cpp WorldOutlinerModel.h WorldSelectionAdapter.cpp
+    WorldOutlinerModel.cpp WorldOutlinerModel.h WorldSelectionAdapter.cpp WorldMapPick.cpp
     WorldSelectionProperties.cpp WorldSelectionProperties.h
     WorldAssetBrowser.cpp WorldAssetBrowser.h WorldThumbnailCache.cpp WorldThumbnailCache.h
     WorldViewportEditorState.cpp WorldViewportVisibility.cpp

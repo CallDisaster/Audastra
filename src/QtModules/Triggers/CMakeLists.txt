@@ -14,6 +14,7 @@ qt_add_library(War3MapQtModuleTriggers STATIC
     TriggerEcaBatch.cpp
     TriggerEcaStructure.cpp
     TriggerValueActions.cpp
+    TriggerMapPick.cpp
     TriggerBlueprint.cpp TriggerBlueprint.h
     TriggerBlueprintInput.cpp
     TriggerBlueprintItems.cpp TriggerBlueprintItems.h

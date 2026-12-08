@@ -1,20 +1,26 @@
 #include "EditorProject.h"
 #include "TriggerModule.h"
 #include "TriggerDialogs.h"
+#include "TriggerModels.h"
 #include "TriggerValuePanel.h"
+#include "WorldPickBroker.h"
 #include "Fonts/FontLoader.h"
 #include "Theme/ThemeManager.h"
 #include "Icons/SvgIcons.h"
 
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerEditing.h"
+#include "War3MapCore/Trigger/TriggerTypes.h"
 #include "War3MapCore/Trigger/TriggerDirectory.h"
 #include "War3MapCore/Trigger/TriggerVariableReference.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
+#include "War3MapCore/MapData/MapAuxiliary.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/MapData/PlacementEditing.h"
 #include "War3MapCore/Mpq/MpqWriter.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
+#include "War3MapCore/Services/MapObjectPick.h"
 #include "War3MapCore/Services/MapObjectReferenceCapture.h"
 
 #include "Widgets/ObjectResourcePicker.h"
@@ -51,12 +57,16 @@
 #include <QTabBar>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QUndoStack>
 
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
 #include <array>
+#include <functional>
+#include <optional>
+#include <vector>
 
 // 取值面板对 YDWE 函数的支持：局部变量（loc_）、Null 跟随 typename、AnyReturnType、scriptcode，
 // 以及把函数提供的参数换成其他来源（先摘除原函数，一次撤销还原）。夹具为原创合成数据。
@@ -125,8 +135,13 @@ std::vector<std::byte> Wct() {
     return std::move(w.data);
 }
 
+// 点选用的原创区域与镜头（auxiliary 夹具）。
+const MapData::RegionRecord kSpawnArea{-256.f, -256.f, 256.f, 256.f, "Spawn Area", 1, {}, "", {0, 0, 0, 255}};
+const MapData::CameraRecord kIntroCamera{512.f, 512.f, 0, 90, 304, 1650, 0, 70, 5000, 100, "Intro"};
+
 // 原创成员经真实 MPQ、native 和放置编解码器进入 Capture，绝不伪造密封引用名单。
-Status MakePreplacedProject(QtProject::EditorProject& project, const std::filesystem::path& root) {
+// auxiliary 时另有一个区域、一个镜头和读取它们的动作（第 3 条语句），供“在地图中选择”测试。
+Status MakePreplacedProject(QtProject::EditorProject& project, const std::filesystem::path& root, bool auxiliary = false) {
     using namespace ObjectData;
     using Editor = Trigger::TriggerDocumentEditor;
     project.war3GameRoot_.clear();
@@ -165,6 +180,14 @@ Status MakePreplacedProject(QtProject::EditorProject& project, const std::filesy
     auto encoded = units.Serialize();
     if (!encoded.Succeeded()) return {encoded.diagnostics};
     files.push_back({"war3mapUnits.doo", std::move(*encoded.value), false});
+    if (auxiliary) {
+        auto regions = MapData::RegionsDocument{5, {kSpawnArea}, {}}.Serialize();
+        auto cameras = MapData::CamerasDocument{0, {kIntroCamera}, {}}.Serialize();
+        if (!regions.Succeeded()) return {regions.diagnostics};
+        if (!cameras.Succeeded()) return {cameras.diagnostics};
+        files.push_back({"war3map.w3r", std::move(*regions.value), false});
+        files.push_back({"war3map.w3c", std::move(*cameras.value), false});
+    }
     const auto written = Mpq::WriteMpqArchive(project.sourceArchivePath_, files);
     if (!written.Succeeded()) return written;
     auto archive = MapArchiveSession::Open(project.sourceArchivePath_);
@@ -175,12 +198,14 @@ Status MakePreplacedProject(QtProject::EditorProject& project, const std::filesy
 
     WriteUtf8(root / "ui/config", "base\n");
     WriteUtf8(root / "ui/base/define.txt",
-        "[TriggerTypes]\nunit=0,1,1,单位\nitem=0,1,1,物品\nwidget=0,0,0,实体\nhandle=0,0,0,句柄\n"
-        "destructable=0,1,1,可破坏物\ninteger=0,1,1,整数\nAnyGlobal=0,0,0,变量\nNull=0,0,0,值\n");
+        std::string("[TriggerTypes]\nunit=0,1,1,单位\nitem=0,1,1,物品\nwidget=0,0,0,实体\nhandle=0,0,0,句柄\n"
+        "destructable=0,1,1,可破坏物\ninteger=0,1,1,整数\nAnyGlobal=0,0,0,变量\nNull=0,0,0,值\n")
+        + (auxiliary ? "rect=0,1,1,矩形区域\ncamerasetup=0,1,1,镜头\n" : ""));
     WriteUtf8(root / "ui/base/action.txt",
-        "[ReadObjects]\ndescription=\"${单位} ${物品} ${实体} ${句柄} ${可破坏物}\"\n"
+        std::string("[ReadObjects]\ndescription=\"${单位} ${物品} ${实体} ${句柄} ${可破坏物}\"\n"
         "[[.args]]\ntype=unit\n[[.args]]\ntype=item\n[[.args]]\ntype=widget\n[[.args]]\ntype=handle\n[[.args]]\ntype=destructable\n"
-        "[SetVariable]\ndescription=\"设置 ${变量} 为 ${值}\"\n[[.args]]\ntype=AnyGlobal\n[[.args]]\ntype=Null\n");
+        "[SetVariable]\ndescription=\"设置 ${变量} 为 ${值}\"\n[[.args]]\ntype=AnyGlobal\n[[.args]]\ntype=Null\n")
+        + (auxiliary ? "[ReadPlaces]\ndescription=\"${矩形区域} ${镜头}\"\n[[.args]]\ntype=rect\n[[.args]]\ntype=camerasetup\n" : ""));
     auto catalog = Trigger::UiCatalog::Load(root);
     if (!catalog.Succeeded()) return {catalog.diagnostics};
     project.uiCatalog_ = std::make_unique<Trigger::UiCatalog>(std::move(*catalog.value));
@@ -206,6 +231,21 @@ Status MakePreplacedProject(QtProject::EditorProject& project, const std::filesy
         for (std::size_t i = 0; i < eca->arguments.size(); ++i) {
             const auto changed = Editor::SetScalarArgument(document, document.argumentNodes[eca->arguments[i]].id,
                 1, std::string_view(name) == "SetVariable" ? "PickedUnit" : variables[i]);
+            if (!changed.Succeeded()) return changed;
+        }
+    }
+    if (auxiliary) {
+        for (const auto& [name, type] : {std::pair{"PickedRect", "rect"}, std::pair{"PickedCamera", "camerasetup"}}) {
+            const auto added = Editor::AddVariable(document, name, type);
+            if (!added.Succeeded()) return added;
+        }
+        const auto appended = Editor::AppendRootEca(document, *project.uiCatalog_, *trigger.value,
+            Trigger::UiDefinitionKind::Action, "ReadPlaces");
+        if (!appended.Succeeded()) return {appended.diagnostics};
+        const auto* eca = Editor::FindEca(document, appended.value->rootEcaId);
+        const std::array variables{"PickedRect", "PickedCamera"};
+        for (std::size_t i = 0; i < eca->arguments.size() && i < variables.size(); ++i) {
+            const auto changed = Editor::SetScalarArgument(document, document.argumentNodes[eca->arguments[i]].id, 1, variables[i]);
             if (!changed.Succeeded()) return changed;
         }
     }
@@ -237,6 +277,35 @@ int FindValue(QListWidget* list, const QString& symbol) {
     return -1;
 }
 
+std::string RegionSymbol() {
+    return "gg_rct_" + Trigger::TriggerDirectoryEditor::ScriptName(std::string_view(kSpawnArea.name));
+}
+
+// 驱动模态参数窗口（双击语句打开）：各步骤在条件满足时执行并返回 true。
+// 超时后关闭任何模态窗口并取消点选，测试不会卡住；全部步骤完成才返回 true。
+bool DriveParameterDialog(QTreeView* logic, const QModelIndex& index, QtProject::WorldPickBroker& broker,
+    std::vector<std::function<bool(TriggerParameterDialog*)>> steps) {
+    std::size_t step = 0;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QTimer driver;
+    driver.setInterval(5);
+    QObject::connect(&driver, &QTimer::timeout, [&] {
+        auto* modal = QApplication::activeModalWidget();
+        if (elapsed.elapsed() > 15000) {
+            if (auto* dialog = dynamic_cast<QDialog*>(modal)) dialog->reject();
+            broker.Cancel(QtProject::WorldPickBroker::End::Cancelled);
+            return;
+        }
+        if (step < steps.size() && steps[step](dynamic_cast<TriggerParameterDialog*>(modal))) ++step;
+    });
+    driver.start();
+    logic->setCurrentIndex(index);
+    emit logic->doubleClicked(index);
+    driver.stop();
+    return step == steps.size();
+}
+
 } // namespace
 
 class TriggerValueTests final : public QObject {
@@ -251,6 +320,9 @@ private slots:
     void PreplacedCaptureUsesCurrentOverlays();
     void MissingReferenceSourcesKeepOrdinaryParametersEditable();
     void ParameterDialogPicksModelFiles();
+    void MapPickResolvesOnlyAcceptedObjects();
+    void ValuePanelMapPickFillsListValue();
+    void ParameterDialogMapPickKeepsWindow();
 };
 
 // 模型文件参数与 WE 相同可以“选择模型”：打开物编同一个资源选择器，选中后填回“值”；没有选择器服务时只能手填。
@@ -1389,6 +1461,361 @@ void TriggerValueTests::MissingReferenceSourcesKeepOrdinaryParametersEditable() 
     }));
     ordinary.value = "PickedUnit";
     QVERIFY(module.ApplyValueChoice(RootEca(project, 0).id, 2, ordinary));
+}
+
+// 共用转换（世界对象 → 预放引用）：只认快照里同一条记录，类型资格与列表相同；不按 rawcode、名称或位置猜。
+void TriggerValueTests::MapPickResolvesOnlyAcceptedObjects() {
+    using MapData::PlacementFile;
+    using MapData::PlacementId;
+    using Services::WorldCategory;
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    QtProject::EditorProject project;
+    const auto initialized = MakePreplacedProject(project, temporary.path().toStdWString(), true);
+    QVERIFY2(initialized.Succeeded(), initialized.diagnostics.empty() ? "" : initialized.diagnostics.front().message.c_str());
+    const auto captured = project.CaptureTriggerMapObjectReferences();
+    QVERIFY2(captured.Succeeded(), captured.diagnostics.empty() ? "" : captured.diagnostics.front().message.c_str());
+    const auto& snapshot = **captured.value;
+    const Trigger::TriggerTypeSystem types(*project.uiCatalog_, &snapshot);
+
+    QVERIFY(Services::MapPickScopeFor(types, "unit", false).categories == std::vector{WorldCategory::Unit});
+    QVERIFY(Services::MapPickScopeFor(types, "widget", false).categories
+        == (std::vector{WorldCategory::Unit, WorldCategory::Item, WorldCategory::Destructable}));
+    QVERIFY(Services::MapPickScopeFor(types, "rect", false).categories == std::vector{WorldCategory::Region});
+    QVERIFY(Services::MapPickScopeFor(types, "camerasetup", false).categories == std::vector{WorldCategory::Camera});
+    // 赋值目标、未定类型、任意变量与普通值没有入口。
+    QVERIFY(Services::MapPickScopeFor(types, "unit", true).Empty());
+    QVERIFY(Services::MapPickScopeFor(types, "Null", false).Empty());
+    QVERIFY(Services::MapPickScopeFor(types, "AnyGlobal", false).Empty());
+    QVERIFY(Services::MapPickScopeFor(types, "integer", false).Empty());
+
+    const Services::WorldObjectId footman = PlacementId{PlacementFile::Units, 0, "hfoo", 7};
+    const Services::WorldObjectId rat = PlacementId{PlacementFile::Units, 1, "ratf", 8};
+    const Services::WorldObjectId custom = PlacementId{PlacementFile::Units, 2, "u001", 9};
+    const Services::WorldObjectId region = MapData::MakeRegionId(0, kSpawnArea);
+    const Services::WorldObjectId camera = MapData::MakeCameraId(0, kIntroCamera);
+    const auto resolve = [&](std::string_view type, const Services::WorldObjectId& id) -> std::string {
+        const auto resolved = Services::ResolveMapPick(snapshot, types, type, id);
+        if (resolved.Succeeded() && resolved.value) return resolved.value->symbol;
+        return resolved.diagnostics.empty() ? std::string("?") : resolved.diagnostics.front().code;
+    };
+    QCOMPARE(resolve("unit", footman), std::string("gg_unit_hfoo_0007"));
+    QCOMPARE(resolve("widget", rat), std::string("gg_item_ratf_0008"));
+    QCOMPARE(resolve("handle", footman), std::string("gg_unit_hfoo_0007"));
+    QCOMPARE(resolve("rect", region), RegionSymbol());
+    QCOMPARE(resolve("camerasetup", camera), std::string("gg_cam_Intro"));
+    QCOMPARE(resolve("unit", rat), std::string("MAP_PICK_TYPE_MISMATCH"));
+    QCOMPARE(resolve("item", footman), std::string("MAP_PICK_TYPE_MISMATCH"));
+    QCOMPARE(resolve("unit", region), std::string("MAP_PICK_TYPE_MISMATCH"));
+    QCOMPARE(resolve("rect", camera), std::string("MAP_PICK_TYPE_MISMATCH"));
+    QCOMPARE(resolve("integer", footman), std::string("MAP_PICK_TYPE_UNRESOLVED"));
+    // 没有脚本全局：无分类的自定义单位、装饰物文件里的实例。
+    QCOMPARE(resolve("unit", custom), std::string("MAP_PICK_NOT_REFERENCEABLE"));
+    QCOMPARE(resolve("destructable", PlacementId{PlacementFile::Doodads, 0, "LTlt", 0}),
+        std::string("MAP_PICK_NOT_REFERENCEABLE"));
+    // 序号、创建编号或名称对不上同一条记录时不猜。
+    QCOMPARE(resolve("unit", PlacementId{PlacementFile::Units, 0, "hfoo", 8}), std::string("MAP_PICK_NOT_REFERENCEABLE"));
+    QCOMPARE(resolve("unit", PlacementId{PlacementFile::Units, 3, "hfoo", 7}), std::string("MAP_PICK_NOT_REFERENCEABLE"));
+    QCOMPARE(resolve("rect", MapData::RegionId{0, "Other", 1}), std::string("MAP_PICK_NOT_REFERENCEABLE"));
+}
+
+// 取值面板“在地图中选择”：与从列表里选得到同一 gg_ 符号、同一条撤销；类型不符继续等待，
+// 取消、被新请求顶替与地图快照变化都不改参数。测试里用一个普通对象代替世界页登记为点选方。
+void TriggerValueTests::ValuePanelMapPickFillsListValue() {
+    using Broker = QtProject::WorldPickBroker;
+    using MapData::PlacementFile;
+    using MapData::PlacementId;
+    using Services::WorldCategory;
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    QtProject::EditorProject project;
+    const auto initialized = MakePreplacedProject(project, temporary.path().toStdWString(), true);
+    QVERIFY2(initialized.Succeeded(), initialized.diagnostics.empty() ? "" : initialized.diagnostics.front().message.c_str());
+    const auto initial = project.CaptureTriggerMapObjectReferences();
+    QVERIFY2(initial.Succeeded(), initial.diagnostics.empty() ? "" : initial.diagnostics.front().message.c_str());
+    QVERIFY((*initial.value)->Find(RegionSymbol()));
+    QVERIFY((*initial.value)->Find("gg_cam_Intro"));
+    Modules::TriggerModule module(project);
+    Broker broker;
+    QObject world;
+    module.SetWorldPick(&broker);
+    QWidget* page = module.Widget();
+    page->resize(1000, 650);
+    page->show();
+    QVERIFY(module.Reveal({"triggers", "trigger", "ReadPlaced", {}}));
+    const auto open = [&](std::size_t row, std::size_t position) {
+        module.OpenValuePanel(RootEca(project, row).id, position, QRect(page->mapToGlobal(QPoint(30, 30)), QSize(40, 20)));
+        return module.ValuePanel();
+    };
+    const auto pickButton = [](TriggerValuePanel* panel) {
+        return panel->findChild<QPushButton*>(QStringLiteral("valuePanelMapPick"));
+    };
+    const auto startPick = [&](std::size_t row, std::size_t position) {
+        auto* panel = open(row, position);
+        auto* button = pickButton(panel);
+        if (button == nullptr || !button->isVisibleTo(panel)) return false;
+        button->click();
+        return QTest::qWaitFor([&] { return broker.Active(); }, 2000);
+    };
+    // 没有世界页登记时没有入口。
+    auto* panel = open(0, 0);
+    QVERIFY(pickButton(panel) && !pickButton(panel)->isVisibleTo(panel));
+    panel->close();
+    broker.SetServer(&world);
+    // 赋值目标没有入口。
+    panel = open(1, 0);
+    QVERIFY(!pickButton(panel)->isVisibleTo(panel));
+    panel->close();
+
+    const auto pristine = Trigger::WtgWctCodec{}.Serialize(*project.triggerDocument_, *project.uiCatalog_);
+    QVERIFY(pristine.Succeeded());
+    const auto unchanged = [&] {
+        QCoreApplication::processEvents();
+        const auto bytes = Trigger::WtgWctCodec{}.Serialize(*project.triggerDocument_, *project.uiCatalog_);
+        return bytes.Succeeded() && bytes.value->wtg == pristine.value->wtg && bytes.value->wct == pristine.value->wct
+            && project.triggerUndoStack_->index() == 0;
+    };
+    // 对照：从列表里选同一个单位。
+    panel = open(0, 0);
+    auto* list = Variables(panel);
+    list->setCurrentRow(FindValue(list, QStringLiteral("gg_unit_hfoo_0007")));
+    std::optional<TriggerValueChoice> listed;
+    panel->SetChosen([&](const auto& value) { listed = value; });
+    panel->Apply();
+    QVERIFY(listed.has_value());
+    QVERIFY(module.ApplyValueChoice(RootEca(project, 0).id, 0, *listed));
+    const auto viaList = Trigger::WtgWctCodec{}.Serialize(*project.triggerDocument_, *project.uiCatalog_);
+    QVERIFY(viaList.Succeeded());
+    const auto listUndoText = project.triggerUndoStack_->text(0);
+    project.triggerUndoStack_->undo();
+    QVERIFY(unchanged());
+
+    const Services::WorldObjectId footman = PlacementId{PlacementFile::Units, 0, "hfoo", 7};
+    const Services::WorldObjectId rat = PlacementId{PlacementFile::Units, 1, "ratf", 8};
+    const Services::WorldObjectId custom = PlacementId{PlacementFile::Units, 2, "u001", 9};
+    const Services::WorldObjectId region = MapData::MakeRegionId(0, kSpawnArea);
+    const Services::WorldObjectId camera = MapData::MakeCameraId(0, kIntroCamera);
+
+    // 点选单位：请求只要单位；类型不符、没有脚本全局的对象被拒绝并继续等待。
+    QVERIFY(startPick(0, 0));
+    QCOMPARE(broker.Current()->subject, QStringLiteral("单位"));
+    QVERIFY(broker.Current()->categories == std::vector{WorldCategory::Unit});
+    auto offered = broker.Offer(rat);
+    QVERIFY(offered.verdict == Broker::Verdict::Reject && offered.message.contains(QStringLiteral("参数需要")));
+    offered = broker.Offer(custom);
+    QVERIFY(offered.verdict == Broker::Verdict::Reject && offered.message.contains(QStringLiteral("没有可引用的全局")));
+    offered = broker.Offer(region);
+    QVERIFY(offered.verdict == Broker::Verdict::Reject);
+    QVERIFY(broker.Active());
+    QVERIFY(unchanged());
+    offered = broker.Offer(footman);
+    QVERIFY(offered.verdict == Broker::Verdict::Accept);
+    QVERIFY(!broker.Active());
+    QTRY_COMPARE(project.triggerUndoStack_->index(), 1);
+    QCOMPARE(RootArgument(project, 0, 0).value.text, std::string("gg_unit_hfoo_0007"));
+    const auto viaPick = Trigger::WtgWctCodec{}.Serialize(*project.triggerDocument_, *project.uiCatalog_);
+    QVERIFY(viaPick.Succeeded());
+    QVERIFY(viaPick.value->wtg == viaList.value->wtg && viaPick.value->wct == viaList.value->wct);
+    QCOMPARE(project.triggerUndoStack_->text(0), listUndoText);
+    project.triggerUndoStack_->undo();
+    QVERIFY(unchanged());
+
+    // 父类型（实体）参数可以点选物品。
+    QVERIFY(startPick(0, 2));
+    QVERIFY(broker.Current()->categories
+        == (std::vector{WorldCategory::Unit, WorldCategory::Item, WorldCategory::Destructable}));
+    QVERIFY(broker.Offer(rat).verdict == Broker::Verdict::Accept);
+    QTRY_COMPARE(project.triggerUndoStack_->index(), 1);
+    QCOMPARE(RootArgument(project, 0, 2).value.text, std::string("gg_item_ratf_0008"));
+    project.triggerUndoStack_->undo();
+    QVERIFY(unchanged());
+
+    // 在世界页取消：参数保持原值。
+    QVERIFY(startPick(0, 0));
+    broker.Cancel(Broker::End::Cancelled);
+    QVERIFY(!broker.Active());
+    QVERIFY(unchanged());
+    QCOMPARE(RootArgument(project, 0, 0).value.text, std::string("PickedUnit"));
+    // 打开另一个参数时，正在进行的点选结束。
+    QVERIFY(startPick(0, 0));
+    panel = open(0, 1);
+    QVERIFY(!broker.Active());
+    panel->close();
+    QVERIFY(unchanged());
+
+    // 点选期间地图被改：点到的对象来自旧快照，放弃，不填过期编号。
+    QVERIFY(startPick(0, 0));
+    auto units = *project.mapDocument_->Units();
+    units.units.front().position[0] = 64.f;
+    QVERIFY(project.mapEdits_->EditUnits(units).Succeeded());
+    offered = broker.Offer(footman);
+    QVERIFY(offered.verdict == Broker::Verdict::Abort && offered.message.contains(QStringLiteral("已变化")));
+    QVERIFY(!broker.Active());
+    QVERIFY(unchanged());
+    QVERIFY(project.mapEdits_->Undo());
+
+    // 区域、镜头参数：与列表同一 gg_rct_ / gg_cam_ 符号。
+    panel = open(2, 0);
+    QVERIFY(FindValue(Variables(panel), QString::fromStdString(RegionSymbol())) >= 0);
+    panel->close();
+    QVERIFY(startPick(2, 0));
+    QVERIFY(broker.Current()->categories == std::vector{WorldCategory::Region});
+    QVERIFY(broker.Offer(footman).verdict == Broker::Verdict::Reject);
+    QVERIFY(broker.Offer(region).verdict == Broker::Verdict::Accept);
+    QTRY_COMPARE(project.triggerUndoStack_->index(), 1);
+    QCOMPARE(RootArgument(project, 2, 0).value.text, RegionSymbol());
+    project.triggerUndoStack_->undo();
+    QVERIFY(startPick(2, 1));
+    QVERIFY(broker.Current()->categories == std::vector{WorldCategory::Camera});
+    QVERIFY(broker.Offer(camera).verdict == Broker::Verdict::Accept);
+    QTRY_COMPARE(project.triggerUndoStack_->index(), 1);
+    QCOMPARE(RootArgument(project, 2, 1).value.text, std::string("gg_cam_Intro"));
+    project.triggerUndoStack_->undo();
+    QVERIFY(unchanged());
+    QVERIFY(project.archiveSession_->VerifySourceUnchanged().Succeeded());
+}
+
+// 参数窗口“在地图中选择”：窗口收起后点选，回到同一窗口；确定后与列表选择同一值、同一份快照核对。
+// 取消回到窗口保持原值；点选期间触发器被改则窗口作废；点选后地图再改，确定时拒绝。
+void TriggerValueTests::ParameterDialogMapPickKeepsWindow() {
+    using Broker = QtProject::WorldPickBroker;
+    using MapData::PlacementFile;
+    using MapData::PlacementId;
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    QtProject::EditorProject project;
+    const auto initialized = MakePreplacedProject(project, temporary.path().toStdWString(), true);
+    QVERIFY2(initialized.Succeeded(), initialized.diagnostics.empty() ? "" : initialized.diagnostics.front().message.c_str());
+    const auto initial = project.CaptureTriggerMapObjectReferences();
+    QVERIFY(initial.Succeeded());
+    Modules::TriggerModule module(project);
+    Broker broker;
+    QObject world;
+    broker.SetServer(&world);
+    module.SetWorldPick(&broker);
+    QWidget* page = module.Widget();
+    page->resize(1000, 650);
+    page->show();
+    QVERIFY(module.Reveal({"triggers", "trigger", "ReadPlaced", {}}));
+    auto* logic = page->findChild<QTreeView*>(QStringLiteral("triggerLogicTree"));
+    QVERIFY(logic);
+    // 语句树在修改后会重建：每次按当前模型取“读取对象”那一行。
+    const auto readObjects = [&] {
+        auto* model = dynamic_cast<TriggerEcaModel*>(logic->model());
+        if (model == nullptr) return QModelIndex{};
+        const auto index = model->index(0, 0, model->index(2, 0));
+        const auto* eca = model->EcaAt(index);
+        return eca != nullptr && eca->id == RootEca(project, 0).id ? index : QModelIndex{};
+    };
+    QVERIFY(readObjects().isValid());
+    const StableId unitArgument = RootArgument(project, 0, 0).id;
+    const auto pendingFor = [&](TriggerParameterDialog* dialog) -> std::optional<TriggerArgumentEditRequest> {
+        for (const auto& request : dialog->PendingEdits())
+            if (request.argumentId == unitArgument) return request;
+        return std::nullopt;
+    };
+    const auto clickMapPick = [](TriggerParameterDialog* dialog) {
+        if (dialog == nullptr) return false;
+        const auto rows = dialog->findChildren<QWidget*>(QStringLiteral("parameterRow"));
+        auto* button = rows.isEmpty() ? nullptr : rows.front()->findChild<QPushButton*>(QStringLiteral("parameterMapPick"));
+        if (button == nullptr || !button->isVisible()) return false;
+        button->click();
+        return true;
+    };
+    const auto waitingInWorld = [&](TriggerParameterDialog* dialog) { return dialog == nullptr && broker.Active(); };
+    const auto pristine = Trigger::WtgWctCodec{}.Serialize(*project.triggerDocument_, *project.uiCatalog_);
+    QVERIFY(pristine.Succeeded());
+    const auto unchanged = [&] {
+        const auto bytes = Trigger::WtgWctCodec{}.Serialize(*project.triggerDocument_, *project.uiCatalog_);
+        return bytes.Succeeded() && bytes.value->wtg == pristine.value->wtg && bytes.value->wct == pristine.value->wct
+            && project.triggerUndoStack_->index() == 0;
+    };
+    const Services::WorldObjectId footman = PlacementId{PlacementFile::Units, 0, "hfoo", 7};
+    const Services::WorldObjectId rat = PlacementId{PlacementFile::Units, 1, "ratf", 8};
+
+    // 点选后回到同一窗口；物品被拒绝、单位被接受，确定后写入与列表相同的符号并入一条撤销。
+    std::optional<TriggerArgumentEditRequest> picked;
+    bool rejected = false;
+    QVERIFY(DriveParameterDialog(logic, readObjects(), broker, {
+        clickMapPick,
+        [&](TriggerParameterDialog* dialog) {
+            if (!waitingInWorld(dialog)) return false;
+            rejected = broker.Offer(rat).verdict == Broker::Verdict::Reject && broker.Active();
+            return broker.Offer(footman).verdict == Broker::Verdict::Accept;
+        },
+        [&](TriggerParameterDialog* dialog) {
+            if (dialog == nullptr) return false;
+            picked = pendingFor(dialog);
+            static_cast<QDialog*>(dialog)->accept(); // accept() 在参数窗口里是受保护的重写
+            return true;
+        }}));
+    QVERIFY(!broker.Active());
+    QVERIFY(rejected);
+    QVERIFY(picked && picked->valueKind == 1 && picked->value == "gg_unit_hfoo_0007");
+    QCOMPARE(picked->mapObjectSnapshotIdentity, (*initial.value)->Identity());
+    QCOMPARE(RootArgument(project, 0, 0).value.text, std::string("gg_unit_hfoo_0007"));
+    QCOMPARE(project.triggerUndoStack_->index(), 1);
+    project.triggerUndoStack_->undo();
+    QVERIFY(unchanged());
+
+    // 在世界页取消：回到窗口，参数仍是原值；关闭窗口不改文档。
+    std::optional<TriggerArgumentEditRequest> kept;
+    QVERIFY(DriveParameterDialog(logic, readObjects(), broker, {
+        clickMapPick,
+        [&](TriggerParameterDialog* dialog) {
+            if (!waitingInWorld(dialog)) return false;
+            broker.Cancel(Broker::End::Cancelled);
+            return true;
+        },
+        [&](TriggerParameterDialog* dialog) {
+            if (dialog == nullptr) return false;
+            kept = pendingFor(dialog);
+            dialog->reject();
+            return true;
+        }}));
+    QVERIFY(kept && kept->value == "PickedUnit" && kept->mapObjectSnapshotIdentity.empty());
+    QVERIFY(unchanged());
+
+    // 点选期间触发器被改：窗口作废，这个参数保持原值，另一处修改照常保留。
+    TriggerValueChoice ordinary;
+    ordinary.valueKind = 1;
+    ordinary.value = "PickedUnit";
+    bool otherApplied = false;
+    QVERIFY(DriveParameterDialog(logic, readObjects(), broker, {
+        clickMapPick,
+        [&](TriggerParameterDialog* dialog) {
+            if (!waitingInWorld(dialog)) return false;
+            otherApplied = module.ApplyValueChoice(RootEca(project, 0).id, 2, ordinary);
+            (void)broker.Offer(footman);
+            return true;
+        }}));
+    QVERIFY(otherApplied);
+    QVERIFY(!broker.Active());
+    QCOMPARE(RootArgument(project, 0, 0).value.text, std::string("PickedUnit"));
+    QCOMPARE(RootArgument(project, 0, 2).value.text, std::string("PickedUnit"));
+    QCOMPARE(project.triggerUndoStack_->index(), 1);
+    project.triggerUndoStack_->undo();
+    QVERIFY(unchanged());
+
+    // 点选之后、确定之前地图被改：提交时重新核对快照并拒绝，不填过期编号。
+    bool moved = false;
+    QVERIFY(DriveParameterDialog(logic, readObjects(), broker, {
+        clickMapPick,
+        [&](TriggerParameterDialog* dialog) {
+            return waitingInWorld(dialog) && broker.Offer(footman).verdict == Broker::Verdict::Accept;
+        },
+        [&](TriggerParameterDialog* dialog) {
+            if (dialog == nullptr) return false;
+            auto units = *project.mapDocument_->Units();
+            units.units.front().position[0] = 64.f;
+            moved = project.mapEdits_->EditUnits(units).Succeeded();
+            static_cast<QDialog*>(dialog)->accept(); // accept() 在参数窗口里是受保护的重写
+            return true;
+        }}));
+    QVERIFY(moved);
+    QVERIFY(unchanged());
+    QCOMPARE(RootArgument(project, 0, 0).value.text, std::string("PickedUnit"));
+    QVERIFY(project.mapEdits_->Undo());
 }
 
 int main(int argc, char** argv) {

@@ -76,6 +76,7 @@ add_library(War3MapServices STATIC
     ImportInventoryQuery.cpp
     MapObjectReferenceCapture.cpp
     MapObjectReferenceSources.cpp
+    MapObjectPick.cpp
     ScriptMigrationPreflight.cpp
     LuaTestEval.cpp
     MapTestScenario.cpp

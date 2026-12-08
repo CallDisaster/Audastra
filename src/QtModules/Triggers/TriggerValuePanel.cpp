@@ -9,6 +9,7 @@
 #include "War3MapCore/Trigger/MapObjectReferences.h"
 #include "War3MapCore/Trigger/TriggerVariableReference.h"
 #include "War3MapCore/Trigger/TriggerDirectory.h"
+#include "War3MapCore/Services/MapObjectPick.h"
 
 #include <QGuiApplication>
 #include <QKeyEvent>
@@ -24,6 +25,7 @@
 #include <QTabBar>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <map>
 
 using namespace TriggerUiText;
@@ -134,6 +136,10 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
     editCallButton_->setObjectName("valuePanelEditCall");
     editCallButton_->setVisible(currentCall_ != nullptr && !currentCall_->arguments.empty());
     currentRow->addWidget(editCallButton_);
+    mapPickButton_ = new QPushButton(tr("在地图中选择"), current);
+    mapPickButton_->setObjectName("valuePanelMapPick");
+    mapPickButton_->hide();
+    currentRow->addWidget(mapPickButton_);
     currentLayout->addLayout(currentRow);
     auto* detail = new War3Map::UiKit::ElidedLabel(summary.simplified(), current);
     detail->setObjectName("valuePanelCurrentSummary");
@@ -198,10 +204,25 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
         close();
         if (editCall && id != 0) editCall(id);
     });
+    connect(mapPickButton_, &QPushButton::clicked, this, [this]() {
+        const auto pick = mapPick_;
+        close();
+        if (pick) pick();
+    });
     BuildPages();
 }
 
 TriggerValuePanel::~TriggerValuePanel() = default;
+
+void TriggerValuePanel::SetMapPick(std::function<void()> pick) {
+    mapPick_ = std::move(pick);
+    mapPickButton_->setVisible(mapPick_ != nullptr && argument_ != nullptr && argument_->insertIndex == 0);
+}
+
+bool TriggerValuePanel::AcceptsMapObjects() const {
+    return std::any_of(War3Map::Services::kMapPickReferenceTypes.begin(), War3Map::Services::kMapPickReferenceTypes.end(),
+        [this](std::string_view type) { return types_->Accepts(type_, type); });
+}
 
 void TriggerValuePanel::SetReferencePresentation(const Trigger::ReferencePresentation& shown, const QIcon& icon,
     std::optional<QString> stringBody) {
@@ -385,14 +406,17 @@ void TriggerValuePanel::RebuildVariables(const QString& query) {
         const QString name = Utf8(variable.name);
         if (matches(name)) Item(list_, name, variable.type == type_ ? QString{} : Utf8(types_->DisplayName(variable.type)), 1, name);
     }
-    // 预放单位/物品是读取来源，不是用户可赋值的全局变量或数组。
+    // 预放单位/物品/可破坏物与区域、镜头是读取来源，不是用户可赋值的全局变量或数组。
     if (!writableTarget_ && mapObjects_) {
         std::size_t shown = 0;
         for (const auto& object : mapObjects_->References()) {
             if (!types_->Accepts(type_, object.type)) continue;
             const QString symbol = Utf8(object.symbol);
-            const QString detail = tr("预放%1 · %2 · 编号 %3 · 只读")
-                .arg(Utf8(types_->DisplayName(object.type)), Utf8(object.rawcode)).arg(object.creationId);
+            // 区域、镜头、声音没有 rawcode 与创建编号，显示地图里的名称。
+            const QString detail = object.rawcode.empty()
+                ? tr("%1 · %2 · 只读").arg(Utf8(types_->DisplayName(object.type)), Utf8(object.name))
+                : tr("预放%1 · %2 · 编号 %3 · 只读")
+                    .arg(Utf8(types_->DisplayName(object.type)), Utf8(object.rawcode)).arg(object.creationId);
             if (!matches(symbol) && !matches(detail)) continue;
             const auto resolved = Trigger::ResolveVariableReference(document_, object.symbol, mapObjects_.get());
             if (!resolved.Succeeded() || resolved.value->kind != Trigger::VariableReferenceKind::PreplacedObject) continue;
@@ -433,8 +457,7 @@ void TriggerValuePanel::RebuildVariables(const QString& query) {
     if (clashingTriggers != 0) {
         note_->setText(note_->text() + tr(" %1 个触发器的脚本名重复，不能引用").arg(clashingTriggers));
     }
-    if (!writableTarget_ && !mapObjectFailure_.isEmpty() &&
-        (types_->Accepts(type_, "unit") || types_->Accepts(type_, "item"))) {
+    if (!writableTarget_ && !mapObjectFailure_.isEmpty() && AcceptsMapObjects()) {
         note_->setText(note_->text() + tr(" 预放对象不可用：%1").arg(mapObjectFailure_));
     }
     const bool exists = std::any_of(document_.variables.begin(), document_.variables.end(),
