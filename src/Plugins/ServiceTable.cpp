@@ -60,6 +60,21 @@ bool IsValidServiceId(std::string_view id) {
     return !segmentStart && segments >= 2;
 }
 
+bool IsKernelReservedServiceId(std::string_view id) {
+    // 整个名字空间都留给内核的。
+    static constexpr std::string_view kNamespaces[] = {"kernel", "plugins", "safeMode", "crash", "reliability", "update",
+        "signature", "errorReport"};
+    // 别的名字空间里留给内核的那几项（连同它们下面的子项）。
+    static constexpr std::string_view kItems[] = {"save.backup", "save.verify", "save.commit", "settings.protected",
+        "shell.plugins"};
+    const std::string_view first = id.substr(0, id.find('.'));
+    for (const std::string_view reserved : kNamespaces)
+        if (first == reserved) return true;
+    for (const std::string_view reserved : kItems)
+        if (id == reserved || (id.size() > reserved.size() && id.starts_with(reserved) && id[reserved.size()] == '.')) return true;
+    return false;
+}
+
 const ServiceTable::Entry* ServiceTable::Find(std::string_view id) const {
     const auto found = std::lower_bound(entries_.begin(), entries_.end(), id,
         [](const Entry& entry, std::string_view key) { return entry.record.id < key; });
@@ -69,6 +84,8 @@ const ServiceTable::Entry* ServiceTable::Find(std::string_view id) const {
 Status ServiceTable::Add(ServiceRecord record, std::type_index type, void* instance) {
     if (!IsValidServiceId(record.id))
         return Status::Failure("Plugins", "SERVICE_ID_INVALID", "服务 id“" + record.id + "”的写法不对。");
+    if (IsKernelReservedServiceId(record.id))
+        return Status::Failure("Plugins", "SERVICE_ID_RESERVED", "“" + record.id + "”留在内核里，不能登记进服务表。");
     if (!IsFullVersion(record.contract))
         return Status::Failure("Plugins", "SERVICE_CONTRACT_INVALID",
             "服务“" + record.id + "”的契约版本“" + record.contract + "”要写成三段数字。");

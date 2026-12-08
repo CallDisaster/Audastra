@@ -12,6 +12,7 @@
 #include "ObjectResourcePickerAdapter.h"
 #include "TriggerModule.h"
 #include "VariablesModule.h"
+#include "War3MapCore/Plugins/ServiceIds.h"
 #include "WorldModule.h"
 #include "WorldPickBroker.h"
 
@@ -69,6 +70,7 @@ EditorParts::EditorParts(bool persistentSettings)
     worldPick_ = new War3Map::QtProject::WorldPickBroker(project_.get());
     worldModule_->SetWorldPick(worldPick_);
     triggersModule_->SetWorldPick(worldPick_);
+    RegisterServices();
     // 打开地图（编辑基线重置）后稍等界面安定，再在后台建资源索引；启动探针与测试不预热。
     if (persistentSettings) {
         auto* project = project_.get();
@@ -81,6 +83,27 @@ EditorParts::EditorParts(bool persistentSettings)
         QObject::connect(project, &War3Map::QtProject::EditorProject::EditTrackingBaselineChanged,
             prewarmDelay, qOverload<>(&QTimer::start));
     }
+}
+
+// 服务表的组装点。登记不上说明组装写错了（id 重复、用了内核保留的名字），直接停下，不带着半张表运行。
+void EditorParts::RegisterServices() {
+    using War3Map::Plugins::ServiceRecord;
+    using War3Map::Plugins::ServiceReplace;
+    namespace Id = War3Map::Plugins::ServiceId;
+    const auto require = [](const War3Map::Status& status) {
+        if (!status.Succeeded())
+            qFatal("service table: %s", status.diagnostics.empty() ? "registration failed" : status.diagnostics.front().message.c_str());
+    };
+    require(services_.Register<War3Map::Shell::ModuleRegistry>(
+        {std::string(Id::kShellModules), "1.0.0", "core", "Shell::ModuleRegistry", ServiceReplace::RestrictedLua, false}, &modules_));
+    require(services_.Register<War3Map::Services::CommandRegistry>(
+        {std::string(Id::kShellCommands), "1.0.0", "core", "Services::CommandRegistry", ServiceReplace::No, true}, &commandRegistry_));
+    require(services_.Register<War3Map::QtProject::EditorProject>(
+        {std::string(Id::kProjectDocument), "1.0.0", "core", "QtProject::EditorProject", ServiceReplace::No, true}, project_.get()));
+    require(services_.Describe({std::string(Id::kSaveParticipants), "1.0.0", "core", "Services::SaveParticipantRegistry", ServiceReplace::No, false}));
+    require(services_.Describe({std::string(Id::kScriptSections), "1.0.0", "core", "ScriptSectionRegistry", ServiceReplace::No, false}));
+    require(services_.Describe({std::string(Id::kWorldRenderBackend), "2.0.0", "core", "War3RenderV2", ServiceReplace::Native, false}));
+    require(services_.Describe({std::string(Id::kAgentTools), "1.0.0", "core", "LiveEditorTools and the standalone MCP tool list", ServiceReplace::No, false}));
 }
 
 EditorParts::~EditorParts() = default;

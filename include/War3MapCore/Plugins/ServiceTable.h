@@ -74,6 +74,11 @@ private:
     std::vector<Entry> entries_;
 };
 
+// 留在内核里、不许进服务表的东西（设计稿 §8.5 的七样）占着这些名字：插件的发现、确认与安全模式，保存前备份，
+// 崩溃归属与账本，更新与签名，让作者看得见插件的界面，保存结果的核对与落盘，受保护的设置键。
+// 表里登记不上这些 id，所以它们永远没有替换和 hook 的入口。
+[[nodiscard]] bool IsKernelReservedServiceId(std::string_view id);
+
 // 服务 id 的写法：小写字母开头的若干段，用点隔开，段内只有小写字母、数字，段首之后可以有大写字母（camelCase）。
 [[nodiscard]] bool IsValidServiceId(std::string_view id);
 

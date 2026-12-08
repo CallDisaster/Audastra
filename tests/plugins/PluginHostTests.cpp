@@ -246,6 +246,23 @@ void TestServiceTable() {
         Require(!IsValidServiceId(bad), "invalid service id");
     for (const std::string_view good : {"shell.commands", "world.renderBackend", "mapTest.prepare", "contextMenus.triggers.node"})
         Require(IsValidServiceId(good), "valid service id");
+
+    // 设计稿 §8.5 的七样留在内核里：这些名字登记不上，也就没有替换和 hook 的入口。
+    for (const std::string_view kernel : {"plugins.catalog", "plugins.consent", "plugins.fingerprint", "plugins.enabled",
+             "plugins.installManifest", "safeMode.decision", "save.backup", "save.backup.before", "crash.capture",
+             "reliability.ledger", "update.check", "signature.verify", "shell.plugins", "shell.plugins.page",
+             "shell.plugins.consentDialog", "shell.plugins.unsafeMarker", "errorReport.plugins", "save.verify", "save.commit",
+             "settings.protected", "settings.protected.grants", "kernel.anything"}) {
+        Require(IsValidServiceId(kernel) && IsKernelReservedServiceId(kernel), "kernel id is reserved");
+        Require(HasCode(strict.Register<Commands>({std::string(kernel), "1.0.0"}, &commands).diagnostics, "SERVICE_ID_RESERVED"),
+            "a kernel item cannot be registered");
+        Require(HasCode(strict.Describe({std::string(kernel), "1.0.0"}).diagnostics, "SERVICE_ID_RESERVED"),
+            "a kernel item cannot be described either");
+    }
+    for (const std::string_view open : {"save.pipeline", "save.participants", "save.backups", "settings.pages", "shell.pluginsX",
+             "shell.status", "agent.tools", "project.document"})
+        Require(!IsKernelReservedServiceId(open), "an ordinary id is not reserved");
+    Require(strict.Size() == 1, "reserved rows are not stored");
 }
 
 void TestOwnedMembers() {

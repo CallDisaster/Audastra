@@ -2,6 +2,8 @@
 
 #include "EditorProject.h"
 #include "Modules/ModuleRegistry.h"
+#include "War3MapCore/Plugins/ServiceTable.h"
+#include "War3MapCore/Services/CommandRegistry.h"
 
 #include <QSettings>
 
@@ -30,10 +32,14 @@ struct EditorParts {
     EditorParts(const EditorParts&) = delete;
     EditorParts& operator=(const EditorParts&) = delete;
 
+    void RegisterServices();
+
     std::unique_ptr<War3Map::QtProject::EditorProject> project_;
     // 本机布局设置；启动探针与测试不读写用户设置。
     std::unique_ptr<QSettings> shellSettings_;
     War3Map::Shell::ModuleRegistry modules_;
+    // 命令表：命令面板、菜单和快捷键共用。
+    War3Map::Services::CommandRegistry commandRegistry_;
     // 注册表拥有模块；这里只保留具体类型的访问入口。
     War3Map::Modules::TriggerModule* triggersModule_ = nullptr;
     War3Map::Modules::ObjectModule* objectsModule_ = nullptr;
@@ -48,4 +54,6 @@ struct EditorParts {
     War3Map::Modules::GameUiModule* gameUiModule_ = nullptr;
     // “在地图中选择”的跨模块会话：归工程所有，晚于模块释放。
     War3Map::QtProject::WorldPickBroker* worldPick_ = nullptr;
+    // 服务表：上面这些骨架部件按 id 登记在这里（提供者 core）。组装只在构造函数里做一次，之后不变。
+    War3Map::Plugins::ServiceTable services_;
 };
