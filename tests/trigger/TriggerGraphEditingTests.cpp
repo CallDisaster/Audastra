@@ -43,7 +43,7 @@ struct Fixture {
             "[UseAbilityAlias]\n[[.args]]\ntype=abilityalias2\n[UseCustomCode]\n[[.args]]\ntype=customcode\n"
             "[WithCodeSibling]\n[[.args]]\ntype=unit\n[[.args]]\ntype=scriptcode\n"
             "[CommentString]\n[[.args]]\ntype=scriptcode\n"
-            "[CustomScriptCode]\n[[.args]]\ntype=string\n[StoreString]\n[[.args]]\ntype=string\n"
+            "[CustomScriptCode]\n[[.args]]\ntype=scriptcode\n[StoreString]\n[[.args]]\ntype=string\n"
             "[DynamicStore]\n[[.args]]\ntype=AnyGlobal\n[[.args]]\ntype=Null\n"
             "[SelectedStore]\n[[.args]]\ntype=typename\n[[.args]]\ntype=Null\n"
             "[ForLoopVarMultiple]\n[[.args]]\ntype=integervar\n[[.args]]\ntype=integer\n[[.args]]\ntype=integer\n"
@@ -620,6 +620,23 @@ void TestCodeArguments() {
     Require(!multiline.Succeeded() && multiline.diagnostics.front().code == "TRIGGER_GRAPH_CODE_UNSUPPORTED", "comment with a line break is refused");
     const auto code = insert("WithCodeSibling(GetTriggerUnit(), \"call Foo()\")");
     Require(!code.Succeeded() && code.diagnostics.front().code == "TRIGGER_GRAPH_CODE_UNSUPPORTED", "new code is still refused");
+    // 作者要求接 Lua：“自定义代码”动作只放行规范的 exec-lua 入口，其余写法照旧拒绝。
+    const auto customScript = [&](std::string_view source) { return insert("CustomScriptCode(" + TriggerTextQuoted(source) + ")"); };
+    Require(customScript(R"c(call Cheat("exec-lua: \"select\""))c").Succeeded(), "exec-lua entry is allowed");
+    Require(customScript(" call Cheat(\"exec-lua: \\\"lib.ui\\\"\")\t").Succeeded(), "entry with outer blanks and a dotted module");
+    for (const auto refused : {R"c(call AbilityId("exec-lua:select"))c", R"c(call Cheat("exec-lua:select"))c",
+             "call Cheat(\"exec-lua: \\\"a\\\"\")\ncall Cheat(\"exec-lua: \\\"b\\\"\")",
+             R"c(call Cheat("exec-lua: \"a\"") call Foo())c", R"c(call Cheat("exec-lua: \"a\"") // x)c",
+             R"c(call Cheat("exec-lua: \"../escape\""))c", R"c(call Cheat("exec-lua: \"a..b\""))c",
+             R"c(call Cheat("exec-lua: \"" + s + "\""))c", R"c(call Cheat("exec-lua: \"\""))c"}) {
+        const auto result = customScript(refused);
+        Require(!result.Succeeded() && result.diagnostics.front().code == "TRIGGER_GRAPH_CODE_UNSUPPORTED",
+            (std::string("non-canonical Lua entry refused: ") + refused).c_str());
+    }
+    const auto elsewhere = insert(std::string("WithCodeSibling(GetTriggerUnit(), ")
+        + TriggerTextQuoted(R"c(call Cheat("exec-lua: \"select\""))c") + ")");
+    Require(!elsewhere.Succeeded() && elsewhere.diagnostics.front().code == "TRIGGER_GRAPH_CODE_UNSUPPORTED",
+        "Lua entry is only allowed in the custom script action");
     // 作者原有代码：直接经编辑器写入，模拟地图里已有的自定义代码参数。
     const auto existing = TriggerDocumentEditor::AppendRootEca(f.doc, f.catalog, f.doc.triggers[0].id, UiDefinitionKind::Action, "WithCodeSibling");
     Require(existing.Succeeded(), "author code fixture");

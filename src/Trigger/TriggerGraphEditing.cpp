@@ -2,6 +2,7 @@
 #include "War3MapCore/Trigger/TriggerRemovalAudit.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Runtime/LuaModuleNames.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerCodeEditing.h"
 #include "War3MapCore/Trigger/TriggerCodeIdentityChange.h"
@@ -678,6 +679,21 @@ struct Editor {
     static bool CommentText(std::string_view function, std::string_view value) {
         return function == "CommentString" && value.find_first_of("\r\n") == std::string_view::npos;
     }
+    // 作者要求接 Lua 时的 YDWE 入口：“自定义代码”动作去掉首尾空白后恰好是 call Cheat("exec-lua: \"模块\"")，
+    // 模块名按测试运行同一解析器校验。只认这一种带引号的规范写法；不查模块文件是否已导入。
+    static bool LuaEntryCode(std::string_view function, std::string_view value) {
+        if (function != "CustomScriptCode") return false;
+        const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+        while (!value.empty() && blank(value.front())) value.remove_prefix(1);
+        while (!value.empty() && blank(value.back())) value.remove_suffix(1);
+        constexpr std::string_view head = "call Cheat(\"exec-lua: \\\"", tail = "\\\"\")";
+        if (value.size() <= head.size() + tail.size() || !value.starts_with(head) || !value.ends_with(tail)) return false;
+        // 模块名里不许有引号、反斜杠或换行，整行因此只能是一条语句、一个字符串字面量。
+        const auto module = value.substr(head.size(), value.size() - head.size() - tail.size());
+        if (module.find_first_of("\"\\\r\n") != std::string_view::npos) return false;
+        const auto entry = Audastra::Runtime32::ParseLuaEntryCommand("exec-lua: \"" + std::string(module) + "\"");
+        return entry.recognized && entry.error.empty() && entry.module == module;
+    }
     Status CodeRejected() const {
         return Status::Failure(kDomain, "TRIGGER_GRAPH_CODE_UNSUPPORTED",
             "代码类参数只接受标识符（如 YDWE 局部变量名）或整体替换时原样保留的已有代码；新写代码须作者授权，默认用自然 T。");
@@ -724,8 +740,9 @@ struct Editor {
                 const auto& value = spec.arguments[i];
                 // 函数库定义的预设也不是新代码。
                 const bool preset = value.scalar.kind == 0 && FindPreset(catalog, value.scalar.value).has_value();
-                const bool comment = value.scalar.kind == 3 && CommentText(node->name.text, value.scalar.value);
-                if (value.call || value.index || (!preset && !comment
+                const bool fixedText = value.scalar.kind == 3 && (CommentText(node->name.text, value.scalar.value)
+                    || LuaEntryCode(node->name.text, value.scalar.value));
+                if (value.call || value.index || (!preset && !fixedText
                         && (value.scalar.kind != 3 || !CodeValueAllowed(node->sourceTriggerId, value.scalar.value))))
                     return CodeRejected();
             }
@@ -1001,7 +1018,7 @@ struct Editor {
         if (expected.empty() || expected == "Null") return Fail("TRIGGER_GRAPH_TYPE_UNRESOLVED", "期望类型不确定，不能将未知当兼容。");
         if (types.LiteralKind(expected) == TriggerTypeSystem::Literal::Script)
             return !argument.indexArgument && ((argument.type == 3 && (CodeValueAllowed(trigger, argument.value.text)
-                || CommentText(function, argument.value.text)))
+                || CommentText(function, argument.value.text) || LuaEntryCode(function, argument.value.text)))
                 || (argument.type == 0 && FindPreset(catalog, argument.value.text).has_value())) ? Status::Ok() : CodeRejected();
         if (argument.type == 0) {
             const auto actual = types.PresetType(argument.value.text);
