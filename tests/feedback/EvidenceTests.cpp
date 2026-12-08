@@ -145,7 +145,7 @@ void ReportRoundTrip() {
     agent.agentIssue = AgentIssue::InternalToolError;
     Require(!CleanDraft(agent).Succeeded(), "agent reports cannot carry attachments");
     auto badName = draft;
-    badName.attachments[0].name = "C:/Users/x/map.j";
+    badName.attachments[0].name = "C:/x/map.j";
     Require(!CleanDraft(badName).Succeeded(), "absolute names are refused");
     auto upper = draft;
     upper.attachments[0].sha256 = std::string(64, 'A');
