@@ -244,6 +244,9 @@ bool WorldViewport::LoadBackendPlugin(Modules::RenderBackend backend) {
 bool WorldViewport::LoadPluginApi() {
     if (!api_ && !injected_) {
         const auto wanted = backendFallback_ ? Modules::RenderBackend::D3D11 : Modules::ReadRenderBackendPreference();
+        // 设置里选过 Vulkan、这次却没有这个后端：照用 D3D11，状态行说明一句。
+        if (!backendFallback_ && wanted == Modules::RenderBackend::D3D11 && backendNotice_.isEmpty())
+            backendNotice_ = Modules::RenderBackendPreferenceNotice();
         if (!LoadBackendPlugin(wanted) && wanted == Modules::RenderBackend::Vulkan) {
             // Vulkan 插件缺失或与编辑器不兼容：本视口改用 D3D11。
             backendNotice_ = tr("Vulkan 插件无法加载，已改用 D3D11：%1").arg(PluginLoadFailure());

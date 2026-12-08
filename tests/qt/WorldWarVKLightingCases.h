@@ -5,9 +5,13 @@
 #include "../support/PluginPackageFixture.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/UiContributions.h"
+#include "WorldRenderAdapter.h"
 
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QJsonObject>
+#include <QScopeGuard>
+#include <QSettings>
 #include <QTime>
 #include <QTimeEdit>
 
@@ -132,5 +136,44 @@ void WorldModuleTests::WarVKEntriesFollowPluginSwitch() {
             QCOMPARE(module.WarVKLightingActive(), false);
         }
         activeBackend = nullptr;
+    }
+}
+
+// 设置里选的是 Vulkan、这次却没有这个后端（正式版不带，或者插件被停用）：视口用 D3D11，并给状态行一句说明，不悄悄换。
+void WorldModuleTests::RenderBackendChoiceWithoutBackendIsReported() {
+    QTemporaryDir settingsRoot; QVERIFY(settingsRoot.isValid());
+    const auto oldFormat = QSettings::defaultFormat();
+    const QString oldOrganization = QCoreApplication::organizationName();
+    QCoreApplication::setOrganizationName(QStringLiteral("Audastra-WorldBackendNotice-Tests"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsRoot.path());
+    const auto restore = qScopeGuard([&] {
+        QSettings::setDefaultFormat(oldFormat);
+        QCoreApplication::setOrganizationName(oldOrganization);
+    });
+    const QString key = QString::fromLatin1(Modules::kRenderBackendSettingsKey);
+    {
+        const War3Map::Testing::PluginPackageFixture absent(War3Map::Testing::WarVKPackage::Absent);
+        QSettings{}.remove(key);
+        QVERIFY(Modules::RenderBackendPreferenceNotice().isEmpty()); // 没选过
+        QSettings{}.setValue(key, QStringLiteral("d3d11"));
+        QVERIFY(Modules::RenderBackendPreferenceNotice().isEmpty());
+        QSettings{}.setValue(key, QStringLiteral("vulkan"));
+        QCOMPARE(Modules::ReadRenderBackendPreference(), Modules::RenderBackend::D3D11);
+        const QString notice = Modules::RenderBackendPreferenceNotice();
+        QVERIFY2(notice.contains(QStringLiteral("没有带 Vulkan")) && notice.contains(QStringLiteral("D3D11")), qPrintable(notice));
+        QVERIFY2(!notice.contains(QStringLiteral("WarVK"), Qt::CaseInsensitive), qPrintable(notice)); // 不带包的版本不点名
+    }
+    {
+        const War3Map::Testing::PluginPackageFixture disabled(War3Map::Testing::WarVKPackage::Present,
+            War3Map::Testing::WarVKEntries::DisabledByUser);
+        QCOMPARE(Modules::ReadRenderBackendPreference(), Modules::RenderBackend::D3D11);
+        const QString notice = Modules::RenderBackendPreferenceNotice();
+        QVERIFY2(notice.contains(QStringLiteral("没有启用")) && notice.contains(QStringLiteral("D3D11")), qPrintable(notice));
+    }
+    {
+        const War3Map::Testing::PluginPackageFixture present(War3Map::Testing::WarVKPackage::Present);
+        QCOMPARE(Modules::ReadRenderBackendPreference(), Modules::RenderBackend::Vulkan);
+        QVERIFY(Modules::RenderBackendPreferenceNotice().isEmpty());
     }
 }

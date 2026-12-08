@@ -112,4 +112,18 @@ RenderBackend ReadRenderBackendPreference() {
         .value_or(RenderBackend::D3D11);
 }
 
+QString RenderBackendPreferenceNotice() {
+    {
+        QMutexLocker lock(&overrideMutex);
+        if (backendOverride) return {}; // 命令行指定的后端加载不了时，视口自己会说明原因
+    }
+    if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId)) return {};
+    if (ParseRenderBackend(QSettings{}.value(QString::fromLatin1(kRenderBackendSettingsKey)).toString()) != RenderBackend::Vulkan)
+        return {};
+    // 设置是在带 Vulkan 后端的版本里选的。这个版本没带时不点插件的名字。
+    return Plugins::FindInstalledPluginPackage(Plugins::kWarVKPluginId)
+        ? QCoreApplication::translate("WorldRenderAdapter", "Vulkan 渲染后端所在的插件没有启用，已用 D3D11")
+        : QCoreApplication::translate("WorldRenderAdapter", "这个版本没有带 Vulkan 渲染后端，已用 D3D11");
+}
+
 } // namespace War3Map::Modules

@@ -41,5 +41,8 @@ enum class RenderBackend { D3D11, Vulkan };
 void SetRenderBackendOverride(RenderBackend backend);
 // 设置缺失或值无效时为 D3D11。
 [[nodiscard]] RenderBackend ReadRenderBackendPreference();
+// 设置里选的是 Vulkan、这次却没有这个后端可用（这个版本没带，或者它所在的插件没启用）时，给状态行的一句说明；
+// 能用、没选过、或者用了命令行覆盖时为空。视口照用 D3D11，但不悄悄换。
+[[nodiscard]] QString RenderBackendPreferenceNotice();
 
 } // namespace War3Map::Modules
