@@ -1,5 +1,6 @@
 #include "War3MapCore/Services/ScriptSectionCacheSave.h"
 
+#include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 
@@ -33,8 +34,9 @@ std::vector<Diagnostic> MissingScriptSectionDiagnostics(std::span<const std::str
     if (scriptPreserved) return diagnostics;
     for (const auto& pluginId : plugins) {
         Diagnostic diagnostic{DiagnosticSeverity::Error, "构建", "PLUGIN_SCRIPT_SECTION_UNAVAILABLE",
-            "这张图用了插件“" + pluginId + "”，本编辑器没有这个插件，图里也没有它的脚本段缓存。这次改动要重建脚本，"
-                "已拒绝保存，以免丢掉它的脚本段。请装上这个插件，或在装着这个插件的编辑器里保存一次。", std::nullopt};
+            "这张图用了" + Plugins::PluginMention(pluginId) + "，本版本没有在用这个插件，图里也没有它的脚本段缓存。这次改动要重建脚本，"
+                "已拒绝保存，以免丢掉它的脚本段。" + Plugins::PluginAbsentAdvice(pluginId, true) + "不做改动的另存不受影响。",
+            std::nullopt};
         Plugins::AttributeToPlugin(diagnostic, pluginId);
         diagnostics.push_back(std::move(diagnostic));
     }

@@ -4,6 +4,7 @@
 #include "War3MapCore/ProductFeatures.h"
 
 #include <algorithm>
+#include <iterator>
 #include <functional>
 #include <mutex>
 
@@ -52,6 +53,24 @@ bool PluginEntriesShown(std::string_view pluginId) {
 PluginPresence PluginPresenceOf(std::string_view pluginId) {
     if (!PluginPresent(pluginId)) return PluginPresence::Absent;
     return PluginEntriesDisabledByUser(pluginId) ? PluginPresence::Disabled : PluginPresence::Enabled;
+}
+
+bool IsOfficialPlugin(std::string_view pluginId) noexcept {
+    constexpr std::string_view kOfficial[]{kWarVKPluginId};
+    return std::find(std::begin(kOfficial), std::end(kOfficial), pluginId) != std::end(kOfficial);
+}
+
+std::string PluginMention(std::string_view pluginId) {
+    if (IsOfficialPlugin(pluginId)) return "预览版插件";
+    return "插件“" + std::string(pluginId) + "”";
+}
+
+std::string PluginAbsentAdvice(std::string_view pluginId, bool installed) {
+    if (IsOfficialPlugin(pluginId))
+        return "请用最新的预览版打开这张图保存一次（会把插件的脚本段缓存写进地图），之后本版本就能保存。";
+    const auto id = std::string(pluginId);
+    if (installed) return "请到 设置 → 插件 启用“" + id + "”（或更新到兼容的版本）后再保存。";
+    return "请装上插件“" + id + "”后再保存，或在装着它的编辑器里保存一次。";
 }
 
 bool PluginPresent(std::string_view pluginId) noexcept {

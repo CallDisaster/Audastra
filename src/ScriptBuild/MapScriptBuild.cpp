@@ -329,7 +329,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
             if (needed && *needed) {
                 result.missingSectionPlugins.push_back(pluginId);
                 report(DiagnosticSeverity::Info, "PLUGIN_SCRIPT_CACHE_MISSING",
-                    "这张图用了插件“" + pluginId + "”，本编辑器没有这个插件，图里也没有它的脚本段缓存；这次生成的脚本缺它的段。");
+                    "这张图用了" + Plugins::PluginMention(pluginId) + "，本编辑器没有这个插件，图里也没有它的脚本段缓存；这次生成的脚本缺它的段。");
             }
             return;
         }
@@ -353,34 +353,34 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
                 const auto cached = std::find_if(cache.value->sections.begin(), cache.value->sections.end(),
                     [&](const CachedScriptSection& section) { return section.id == own.id; });
                 if (cached == cache.value->sections.end()) {
-                    invalid("插件“" + pluginId + "”的脚本段缓存里没有段“" + own.id + "”，不能插回，已拒绝。");
+                    invalid(Plugins::PluginMention(pluginId) + "的脚本段缓存里没有段“" + own.id + "”，不能插回，已拒绝。");
                     continue;
                 }
                 for (const auto& input : own.item.inputs) {
                     const auto key = Plugins::OwnedMemberKey(input);
                     if (std::none_of(cached->inputs.begin(), cached->inputs.end(),
                             [&](const auto& recorded) { return Plugins::OwnedMemberKey(recorded.first) == key; }))
-                        invalid("插件“" + pluginId + "”的脚本段缓存里，段“" + own.id + "”没有记录输入“" + input
+                        invalid(Plugins::PluginMention(pluginId) + "的脚本段缓存里，段“" + own.id + "”没有记录输入“" + input
                             + "”，核对不了这个成员，不能插回，已拒绝。");
                 }
             }
             for (const auto& section : cache.value->sections) {
                 if (std::none_of(ordered.begin(), ordered.end(),
                         [&](const auto& own) { return own.pluginId == pluginId && own.id == section.id; }))
-                    invalid("插件“" + pluginId + "”的脚本段缓存里有本编辑器没有登记的段“" + section.id + "”，不能插回，已拒绝。");
+                    invalid(Plugins::PluginMention(pluginId) + "的脚本段缓存里有本编辑器没有登记的段“" + section.id + "”，不能插回，已拒绝。");
             }
         } else if (const auto version = Plugins::ParsePluginVersion(cache.value->pluginVersion);
                    // 编辑器写缓存时总是写满三段；"1.2" 这类省略写法不是它写的。
                    !version || Plugins::FormatPluginVersion(*version) != cache.value->pluginVersion
                    || cache.value->pluginVersion == kBuiltinPluginVersion) {
-            invalid("插件“" + pluginId + "”的脚本段缓存记录的插件版本“" + cache.value->pluginVersion + "”不是 主.次.修订 形式，不能插回，已拒绝。");
+            invalid(Plugins::PluginMention(pluginId) + "的脚本段缓存记录的插件版本“" + cache.value->pluginVersion + "”不是 主.次.修订 形式，不能插回，已拒绝。");
         }
         std::size_t lines = 0;
         for (const auto& section : cache.value->sections) {
             const bool writes = std::any_of(section.anchors.begin(), section.anchors.end(), [](const std::string& text) { return !text.empty(); });
             if (writes && section.language != targetLanguage) {
                 report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_LANGUAGE",
-                    "插件“" + pluginId + "”不在，它在缓存里的段“" + section.id + "”是 " + section.language + "，这次要生成 "
+                    Plugins::PluginMention(pluginId) + "不在，它在缓存里的段“" + section.id + "”是 " + section.language + "，这次要生成 "
                         + targetLanguage + " 脚本，不能插回，已拒绝。");
                 usable = false;
             }
@@ -402,7 +402,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
                 }
                 if (!ownInput || isCache) {
                     report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_INVALID",
-                        "插件“" + pluginId + "”的脚本段缓存里，段“" + section.id + "”依赖的输入“" + name
+                        Plugins::PluginMention(pluginId) + "的脚本段缓存里，段“" + section.id + "”依赖的输入“" + name
                             + "”不是这个插件的脚本输入，不能插回，已拒绝。");
                     usable = false;
                     continue;
@@ -415,8 +415,8 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
                 const auto actual = bytes->has_value() ? std::optional(ScriptInputDigest(**bytes)) : std::nullopt;
                 if (actual != digest) {
                     report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_MEMBER_CHANGED",
-                        "插件“" + pluginId + "”不在，它的成员“" + name + "”和脚本段缓存记录的不一样（插件不在时编辑器改不到它，"
-                            "多半是在别处改过），不能按缓存插回，已拒绝保存。请装上插件后再保存一次。");
+                        Plugins::PluginMention(pluginId) + "不在，它的成员“" + name + "”和脚本段缓存记录的不一样（插件不在时编辑器改不到它，"
+                            "多半是在别处改过），不能按缓存插回，已拒绝保存。" + Plugins::PluginAbsentAdvice(pluginId, registered));
                     usable = false;
                 }
             }
@@ -427,7 +427,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
             sections.push_back({pluginId, nullptr, section.id, std::make_shared<const ScriptAnchorTexts>(std::move(section.anchors))});
         }
         report(DiagnosticSeverity::Info, "PLUGIN_SCRIPT_CACHE_USED",
-            "插件“" + pluginId + "”不在，按地图里的脚本段缓存原样插回了它的段（" + std::to_string(lines) + " 行）。");
+            Plugins::PluginMention(pluginId) + "不在，按地图里的脚本段缓存原样插回了它的段（" + std::to_string(lines) + " 行）。");
     };
     // 登记表的顺序是（order，插件 id，段 id）；没登记的缺席插件按（0，插件 id）插进去。
     using SectionEntry = std::remove_cvref_t<decltype(registry.Ordered().front())>;
@@ -506,7 +506,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     for (const auto& check : groundChecks) {
         if (groundDigest == check.expected) continue;
         Diagnostic diagnostic{DiagnosticSeverity::Warning, "Script.Sections", "PLUGIN_SCRIPT_CACHE_INPUT_CHANGED",
-            "插件“" + check.pluginId + "”不在，段“" + check.sectionId + "”按脚本段缓存插回；它依赖的地形地面（terrain.ground，"
+            Plugins::PluginMention(check.pluginId) + "不在，段“" + check.sectionId + "”按脚本段缓存插回；它依赖的地形地面（terrain.ground，"
                 "例如 WarVK 的云海范围）在缓存之后变了，插回的内容可能过时。装上插件保存一次就会更新。", std::nullopt};
         Plugins::AttributeToPlugin(diagnostic, check.pluginId);
         diagnostics.push_back(std::move(diagnostic));

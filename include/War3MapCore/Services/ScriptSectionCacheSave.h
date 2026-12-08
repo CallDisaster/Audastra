@@ -18,7 +18,8 @@ namespace War3Map::Services {
 void MergeScriptSectionCaches(const MapArchiveSession& archive, std::vector<MemberReplacement>& replacements,
     std::vector<std::string>& removals, std::span<const Script::ScriptSectionCacheWrite> caches);
 
-// 缺段的插件：沿用了原脚本时返回空（允许保存）；否则每个插件一条拒绝保存的错误（PLUGIN_SCRIPT_SECTION_UNAVAILABLE，归到插件名下）。
+// 缺段的插件：沿用了原脚本时返回空（允许保存）；否则每个插件一条拒绝保存的错误（PLUGIN_SCRIPT_SECTION_UNAVAILABLE，归到插件名下），
+// 按情况写怎么办（PluginAbsentAdvice）。缺段的插件都在登记表里，也就是装着、只是没有在用。
 [[nodiscard]] std::vector<Diagnostic> MissingScriptSectionDiagnostics(std::span<const std::string> plugins, bool scriptPreserved);
 
 } // namespace War3Map::Services

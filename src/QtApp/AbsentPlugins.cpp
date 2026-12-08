@@ -2,6 +2,7 @@
 
 #include "EditorPlugins.h"
 #include "EditorProject.h"
+#include "War3MapCore/PluginEntries.h"
 
 #include <QJsonObject>
 #include <QJsonValue>
@@ -28,6 +29,9 @@ std::vector<AbsentPluginSummary> AbsentPluginSummaries(const QtProject::EditorPr
             const auto name = Plugins::PluginStateName(record->state);
             summary.stateName = QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size()));
             summary.stateLabel = PluginStateLabel(record->state);
+        } else if (Plugins::IsOfficialPlugin(id)) {
+            summary.stateName = QStringLiteral("not_built");
+            summary.stateLabel = QObject::tr("本版本不带");
         } else {
             summary.stateName = QStringLiteral("not_installed");
             summary.stateLabel = QObject::tr("未安装");
@@ -60,9 +64,13 @@ QJsonArray AbsentPluginsJson(const std::vector<AbsentPluginSummary>& summaries) 
     return result;
 }
 
+QString PluginMentionText(const QString& pluginId) {
+    return QString::fromStdString(Plugins::PluginMention(pluginId.toStdString()));
+}
+
 QString AbsentPluginNotice(const AbsentPluginSummary& summary) {
-    const auto head = QObject::tr("此地图用到了插件“%1”（%2），它的 %3 个文件原样保留")
-        .arg(summary.pluginId, summary.stateLabel).arg(summary.members);
+    const auto head = QObject::tr("此地图用到了%1（%2），它的 %3 个文件原样保留")
+        .arg(PluginMentionText(summary.pluginId), summary.stateLabel).arg(summary.members);
     if (summary.lines)
         return head + QObject::tr("；重建脚本时按地图里的缓存插回它的段（%1 行）。").arg(*summary.lines);
     if (summary.hasCache) return head + QObject::tr("；它的脚本段缓存不能用：%1").arg(summary.cacheProblem);

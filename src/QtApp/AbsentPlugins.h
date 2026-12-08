@@ -25,6 +25,8 @@ struct AbsentPluginSummary {
 // 只列本编辑器没有的插件；地图里没有插件数据时为空，不扫描插件目录。
 [[nodiscard]] std::vector<AbsentPluginSummary> AbsentPluginSummaries(const QtProject::EditorProject& project);
 [[nodiscard]] QJsonArray AbsentPluginsJson(const std::vector<AbsentPluginSummary>& summaries);
+// 提示里称呼插件（Plugins::PluginMention）：官方插件叫“预览版插件”，其他叫“插件“<id>””。
+[[nodiscard]] QString PluginMentionText(const QString& pluginId);
 // 开图提示的一行文字。
 [[nodiscard]] QString AbsentPluginNotice(const AbsentPluginSummary& summary);
 

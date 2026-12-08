@@ -726,6 +726,16 @@ void TestScriptSectionCacheSave() {
     const auto refused = Services::MissingScriptSectionDiagnostics(missing, false);
     Require(refused.size() == 1 && refused[0].severity == DiagnosticSeverity::Error && refused[0].code == "PLUGIN_SCRIPT_SECTION_UNAVAILABLE"
             && refused[0].subsystem == "plugin:warvk/构建", "a rebuilt script without the section is refused for the plugin");
+    // 提示按情况写怎么办；官方插件按发布说明的口径不点名，叫“预览版插件”，让作者用预览版保存一次。
+    Require(refused[0].message.find("WarVK") == std::string::npos && refused[0].message.find("warvk") == std::string::npos
+            && refused[0].message.find("预览版插件") != std::string::npos && refused[0].message.find("用最新的预览版") != std::string::npos,
+        "the official plugin is not named and the author is told to save once with the preview");
+    Require(IsOfficialPlugin(kWarVKPluginId) && !IsOfficialPlugin("demoa") && PluginMention(kWarVKPluginId) == "预览版插件"
+            && PluginMention("demoa") == "插件“demoa”", "how plugins are mentioned");
+    Require(PluginAbsentAdvice("demoa", true).find("设置 → 插件 启用“demoa”") != std::string::npos
+            && PluginAbsentAdvice("demoa", false).find("装上插件“demoa”") != std::string::npos
+            && PluginAbsentAdvice(kWarVKPluginId, false).find("预览版") != std::string::npos,
+        "advice depends on whether the plugin is official or installed");
 }
 
 int main() {

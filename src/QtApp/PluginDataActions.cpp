@@ -62,7 +62,7 @@ void MainWindow::ShowPluginData(const QString& pluginId) {
     const auto found = std::find_if(summaries.begin(), summaries.end(),
         [&](const auto& summary) { return summary.pluginId == pluginId; });
     if (found == summaries.end()) {
-        ShowStatusMessage(tr("这张图里没有不在的插件“%1”的数据。").arg(pluginId));
+        ShowStatusMessage(tr("这张图里没有不在的%1的数据。").arg(War3Map::QtApp::PluginMentionText(pluginId)));
         return;
     }
     QString text;
@@ -134,16 +134,16 @@ void MainWindow::RemovePluginDataInteractive(const QString& requested) {
         }
     }
     if (!candidates.contains(plugin)) {
-        ShowStatusMessage(tr("这张图里没有不在的插件“%1”的数据。").arg(plugin));
+        ShowStatusMessage(tr("这张图里没有不在的%1的数据。").arg(War3Map::QtApp::PluginMentionText(plugin)));
         return;
     }
     const auto answer = QMessageBox::question(this, tr("移除插件数据"),
-        tr("删除插件“%1”留在这张图里的 %2 个文件（含它的脚本段缓存）。可以撤销；保存时脚本按没有这个插件重新生成。")
-            .arg(plugin).arg(counts.value(plugin)));
+        tr("删除%1留在这张图里的 %2 个文件（含它的脚本段缓存）。可以撤销；保存时脚本按没有这个插件重新生成。")
+            .arg(War3Map::QtApp::PluginMentionText(plugin)).arg(counts.value(plugin)));
     if (answer != QMessageBox::Yes) return;
     if (const auto problem = project_->RemovePluginData(plugin); !problem.isEmpty()) {
         QMessageBox::warning(this, tr("移除插件数据"), problem);
         return;
     }
-    ShowStatusMessage(tr("已移除插件“%1”的数据，保存地图时生效。").arg(plugin));
+    ShowStatusMessage(tr("已移除%1的数据，保存地图时生效。").arg(War3Map::QtApp::PluginMentionText(plugin)));
 }

@@ -50,8 +50,8 @@ Status CheckPluginMembersWritable(std::span<const std::string> members, const Ow
         const bool cache = OwnedMemberKey(member) == OwnedMemberKey(ScriptSectionCacheMember(*plugin));
         if (!cache && (present ? present(*plugin) : PluginPresent(*plugin))) continue;
         Diagnostic diagnostic{DiagnosticSeverity::Error, "Asset", "PLUGIN_MEMBER_READONLY",
-            cache ? "“" + member + "”是插件“" + *plugin + "”的脚本段缓存，由编辑器保存地图时维护，不能手动改动。"
-                  : "“" + member + "”是插件“" + *plugin + "”的数据。本编辑器没有这个插件，它的数据只能原样保留，"
+            cache ? "“" + member + "”是" + PluginMention(*plugin) + "的脚本段缓存，由编辑器保存地图时维护，不能手动改动。"
+                  : "“" + member + "”是" + PluginMention(*plugin) + "的数据。本编辑器没有在用这个插件，它的数据只能原样保留，"
                     "或用“移除插件数据”整个删掉，不能单独改动。",
             std::nullopt};
         AttributeToPlugin(diagnostic, *plugin);
