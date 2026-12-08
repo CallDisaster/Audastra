@@ -89,11 +89,14 @@ void AddAutoDisabled(PluginLedger& ledger, PluginAutoDisabled entry) {
     SortAutoDisabled(ledger);
 }
 
+// 位置始终是异常地址所在的真实模块（驱动、ntdll、编辑器自己），归属方式另写 source=…，不因归到插件而藏起宿主的错。
 std::string CrashDetail(const PluginCrash& crash) {
     std::string detail = "崩溃，位置 " + crash.location;
     if (!crash.code.empty()) detail += "，异常 " + crash.code;
-    if (!crash.contribution.empty())
-        detail += "（" + crash.contribution + (crash.contributionId.empty() ? "" : "/" + crash.contributionId) + "）";
+    std::string attribution;
+    if (!crash.contribution.empty()) attribution = crash.contribution + (crash.contributionId.empty() ? "" : "/" + crash.contributionId);
+    if (!crash.source.empty()) attribution += (attribution.empty() ? "" : "；") + std::string("source=") + crash.source;
+    if (!attribution.empty()) detail += "（" + attribution + "）";
     return detail;
 }
 } // namespace
@@ -401,6 +404,9 @@ void RecordPluginCrash(PluginLedger& ledger, const PluginCrash& crash) {
             ledger.renderFallbacks.push_back({crash.pluginId, crash.contributionId, CrashDetail(crash), crash.at});
         return;
     }
+    // 按调用栈归属（source=stack）只说明栈上经过插件模块，不代表是插件的错（插件回调宿主、宿主自己崩溃时栈上也有它）：
+    // 最多让渲染后端退回 D3D11（上面），永远不让任何插件进自动停用，以后第三方插件也一样。
+    if (crash.source == "stack") return;
     AddAutoDisabled(ledger, {crash.pluginId, "crash", CrashDetail(crash), crash.at});
 }
 

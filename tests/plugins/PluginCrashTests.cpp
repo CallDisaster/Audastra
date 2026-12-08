@@ -304,10 +304,25 @@ void TestRenderBackendCrash(const fs::path& fixtureDll) {
         Require(recorded, "driver-like crash attributed to the render backend");
         Require(ledger.autoDisabled.empty() && ledger.renderFallbacks.size() == index + 1
                 && ledger.renderFallbacks[index].backendId == "vulkan", "driver-like crash only falls back to D3D11");
+        // 错误报告和提示用的说明保留真实位置（ntdll），并写明归属方式。
+        const auto detail = Lower(ledger.renderFallbacks[index].detail);
+        Require(detail.find("ntdll.dll+0x") != std::string::npos && detail.find("source=" + std::string(source)) != std::string::npos,
+            "fallback detail keeps the real faulting module and the attribution source");
     };
     driverLike(L"rendersystem", "call", 2);   // 调用记录是后端，异常地址在插件模块之外
     driverLike(L"renderstack", "stack", 3);   // 没有调用记录，宿主线程经后端进系统模块
     driverLike(L"renderthread", "stack", 4);  // 后端自己的线程（渲染线程）
+
+    // 按调用栈归属只许退回、不许停用（渲染会话审定）：贡献点不是渲染后端时（以后登记的其他模块、第三方插件）也只记账。
+    {
+        PluginLedger stackOnly;
+        RecordPluginCrash(stackOnly, {"demoa", "tools", "query", "stack", "ntdll.dll+0x10", "0xC0000005", "2026-12-08T00:00:00"});
+        Require(stackOnly.crashes.size() == 1 && stackOnly.autoDisabled.empty() && stackOnly.renderFallbacks.empty(),
+            "a stack-attributed crash never auto-disables a plugin");
+        RecordPluginCrash(stackOnly, {"demoa", "tools", "query", "module", "demoa.dll+0x10", "0xC0000005", "2026-12-08T00:00:01"});
+        Require(AutoDisabledPluginIds(stackOnly) == std::vector<std::string>{"demoa"}
+                && stackOnly.autoDisabled[0].detail.find("source=module") != std::string::npos, "a module crash still does");
+    }
 
     // 下次启动取走：账本里清掉，写回后不再有这一项。
     const auto taken = TakePluginRenderFallbacks(ledger);

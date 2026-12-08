@@ -253,14 +253,16 @@ std::string AttributeToPlugin(const void* address, const void* context, const ch
     crash->code = code;
     crash->at = Plugins::PluginLedgerTimestamp();
     const std::string contribution = crash->contribution + (crash->contributionId.empty() ? "" : "/" + crash->contributionId);
-    const std::string text = "；归到插件“" + crash->pluginId + "”" + (crash->source == "call" ? "（调用 " + contribution + " 时）"
-        : crash->source == "stack" ? "（崩溃线程的调用栈经过 " + contribution + "）"
-        : std::string("（模块在插件目录里）"));
+    // 前面的“位置”始终是异常地址所在的真实模块；这里只补归属方式（source=…）。
+    const std::string text = "；归到插件“" + crash->pluginId + "”" + (crash->source == "call" ? "（source=call：调用 " + contribution + " 时）"
+        : crash->source == "stack" ? "（source=stack：崩溃线程的调用栈经过 " + contribution + "，异常不一定出在插件里）"
+        : std::string("（source=module：模块在插件目录里）"));
     const auto recorded = Plugins::UpdatePluginLedger(config->ledger, [&](Plugins::PluginLedger& ledger) {
         Plugins::RecordPluginCrash(ledger, *crash);
     });
     if (!recorded.Succeeded()) return text + "，插件状态账本没有写成";
-    return text + (crash->contribution == Plugins::kRenderBackendsContribution ? "，下次启动世界页改用 D3D11" : "，下次启动自动停用");
+    return text + (crash->contribution == Plugins::kRenderBackendsContribution ? "，下次启动世界页改用 D3D11"
+        : crash->source == "stack" ? "，只记录，不停用插件" : "，下次启动自动停用");
 }
 
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
