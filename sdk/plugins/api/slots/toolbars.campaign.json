@@ -1,0 +1,19 @@
+{
+  "id": "toolbars.campaign",
+  "contract": "1.0.0",
+  "summary": "战役页头的按钮条。",
+  "kind": "toolbar",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "file",
+      "summary": "打开、保存战役。"
+    },
+    {
+      "name": "shared",
+      "summary": "共享数据的应用、放弃（靠右）。"
+    }
+  ],
+  "context": []
+}

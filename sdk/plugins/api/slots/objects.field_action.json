@@ -1,0 +1,10 @@
+{
+  "id": "objects.field_action",
+  "contract": "1.0.0",
+  "summary": "物体页字段区上方的单个操作入口。沿用旧名。",
+  "kind": "entry",
+  "owner": "core",
+  "open": false,
+  "groups": [],
+  "context": []
+}

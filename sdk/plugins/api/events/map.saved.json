@@ -1,0 +1,22 @@
+{
+  "id": "map.saved",
+  "contract": "1.0.0",
+  "summary": "一次写出结束。",
+  "fields": [
+    {
+      "name": "target",
+      "type": "string",
+      "summary": "同 map.saving。"
+    },
+    {
+      "name": "kind",
+      "type": "string",
+      "summary": "同 map.saving。"
+    },
+    {
+      "name": "ok",
+      "type": "boolean",
+      "summary": "写出是否成功。"
+    }
+  ]
+}

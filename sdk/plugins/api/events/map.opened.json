@@ -1,0 +1,22 @@
+{
+  "id": "map.opened",
+  "contract": "1.0.0",
+  "summary": "一张地图打开完成。开图过程中的内部步骤不单独发，只在整个过程结束时发一次。",
+  "fields": [
+    {
+      "name": "path",
+      "type": "string",
+      "summary": "打开的地图文件；目录形式的地图是它的目录。"
+    },
+    {
+      "name": "kind",
+      "type": "string",
+      "summary": "archive（地图文件）或 directory（目录形式的地图）。"
+    },
+    {
+      "name": "generation",
+      "type": "integer",
+      "summary": "编辑基线的代次，每打开一次加一。"
+    }
+  ]
+}

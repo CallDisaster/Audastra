@@ -1,0 +1,27 @@
+{
+  "id": "menus.settings",
+  "contract": "1.0.0",
+  "summary": "顶栏“设置”菜单。",
+  "kind": "menu",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "application",
+      "summary": "应用设置、检查更新。"
+    },
+    {
+      "name": "paths",
+      "summary": "游戏和工具的路径。"
+    },
+    {
+      "name": "appearance",
+      "summary": "主题。"
+    },
+    {
+      "name": "about",
+      "summary": "关于。"
+    }
+  ],
+  "context": []
+}

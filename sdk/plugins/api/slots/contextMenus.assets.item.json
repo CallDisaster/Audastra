@@ -1,0 +1,44 @@
+{
+  "id": "contextMenus.assets.item",
+  "contract": "1.0.0",
+  "summary": "资源页文件夹树和文件列表的右键菜单。",
+  "kind": "context_menu",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "file",
+      "summary": "针对点中的资源。"
+    },
+    {
+      "name": "folder",
+      "summary": "针对点中的文件夹。"
+    },
+    {
+      "name": "create",
+      "summary": "新建文件夹、导入。"
+    }
+  ],
+  "context": [
+    {
+      "name": "kind",
+      "type": "string",
+      "summary": "点中了什么：file（资源）、folder（文件夹）、blank（空白处）。"
+    },
+    {
+      "name": "path",
+      "type": "string",
+      "summary": "点中的资源在地图里的路径；没点中资源时为空。"
+    },
+    {
+      "name": "folder",
+      "type": "string",
+      "summary": "点中的文件夹，或点中的资源、空白处所在的文件夹。"
+    },
+    {
+      "name": "document_revision",
+      "type": "string",
+      "summary": "弹出菜单时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。"
+    }
+  ]
+}

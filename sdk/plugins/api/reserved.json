@@ -1,0 +1,20 @@
+{
+  "summary": "下面这些名字留在内核里：插件的发现、确认与安全模式，保存前备份，崩溃归属与账本，更新与签名，让作者看得见插件的界面，保存结果的核对与落盘，受保护的设置键。它们不进服务表，所以永远没有替换和 hook 的入口。",
+  "namespaces": [
+    "crash",
+    "errorReport",
+    "kernel",
+    "plugins",
+    "reliability",
+    "safeMode",
+    "signature",
+    "update"
+  ],
+  "ids": [
+    "save.backup",
+    "save.commit",
+    "save.verify",
+    "settings.protected",
+    "shell.plugins"
+  ]
+}

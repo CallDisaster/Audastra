@@ -1,0 +1,43 @@
+{
+  "id": "contextMenus.triggers.node",
+  "contract": "1.0.0",
+  "summary": "触发器传统视图语句树的右键菜单。",
+  "kind": "context_menu",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "structure",
+      "summary": "添加语句、上移、下移。"
+    },
+    {
+      "name": "statement",
+      "summary": "编辑参数、启用与禁用。"
+    },
+    {
+      "name": "clipboard",
+      "summary": "剪切、复制、粘贴。"
+    },
+    {
+      "name": "manage",
+      "summary": "定位、删除。"
+    }
+  ],
+  "context": [
+    {
+      "name": "trigger_id",
+      "type": "integer",
+      "summary": "正在显示的触发器的稳定 id。"
+    },
+    {
+      "name": "eca_id",
+      "type": "integer",
+      "summary": "点中的语句的稳定 id；点在分组头或空白处时没有。"
+    },
+    {
+      "name": "document_revision",
+      "type": "string",
+      "summary": "弹出菜单时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。"
+    }
+  ]
+}

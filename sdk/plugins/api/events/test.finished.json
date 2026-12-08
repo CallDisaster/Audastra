@@ -1,0 +1,12 @@
+{
+  "id": "test.finished",
+  "contract": "1.0.0",
+  "summary": "一局地图测试结束并清理完。",
+  "fields": [
+    {
+      "name": "run",
+      "type": "string",
+      "summary": "同 test.started 的 run。"
+    }
+  ]
+}

@@ -702,6 +702,23 @@ if(WIN32)
 endif()
 add_test(NAME design-tokens-generated
     COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/design_tokens.py" --check)
+# 插件接口描述文件（sdk/plugins/api）：生成的文档和常量头是最新的；工具自检；
+# 和编辑器里实际登记的三张表一致（多一个、少一个、版本、分组、上下文或字段不同都失败）。
+add_test(NAME plugin-api-generated
+    COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/dev/plugin_api.py" check)
+add_test(NAME plugin-api-tool
+    COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/dev/tests/test_plugin_api.py")
+set_tests_properties(plugin-api-generated plugin-api-tool PROPERTIES TIMEOUT 120
+    ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+if(TARGET war3-map-editor)
+    add_test(NAME plugin-api-matches-editor
+        COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/dev/plugin_api.py" verify-editor
+            --editor "$<TARGET_FILE:war3-map-editor>"
+            --work "${CMAKE_CURRENT_BINARY_DIR}/plugin-api-$<CONFIG>")
+    set_tests_properties(plugin-api-matches-editor PROPERTIES TIMEOUT 600
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PYTHONDONTWRITEBYTECODE=1"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()
 add_test(NAME p3-mpq-append-oracle
     COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/dev/tests/test_mpq_append_oracle.py")
 set_tests_properties(p3-mpq-append-oracle PROPERTIES TIMEOUT 120

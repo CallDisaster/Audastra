@@ -1,0 +1,15 @@
+{
+  "id": "toolbars.triggers.explorer",
+  "contract": "1.0.0",
+  "summary": "触发器目录栏标题行上的按钮。",
+  "kind": "toolbar",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "new",
+      "summary": "新建触发器、自定义代码、类别。"
+    }
+  ],
+  "context": []
+}

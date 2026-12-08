@@ -1,0 +1,40 @@
+{
+  "id": "contextMenus.objects.field",
+  "contract": "1.0.0",
+  "summary": "物体页字段表的右键菜单。",
+  "kind": "context_menu",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "clipboard",
+      "summary": "复制、粘贴字段值。"
+    },
+    {
+      "name": "edit",
+      "summary": "修改、还原默认。"
+    }
+  ],
+  "context": [
+    {
+      "name": "object_type",
+      "type": "string",
+      "summary": "对象类型：unit、item、destructable、doodad、ability、buff、upgrade。"
+    },
+    {
+      "name": "object_id",
+      "type": "string",
+      "summary": "正在显示的对象的 rawcode。"
+    },
+    {
+      "name": "field_id",
+      "type": "string",
+      "summary": "点中的字段的四字节 id。"
+    },
+    {
+      "name": "document_revision",
+      "type": "string",
+      "summary": "弹出菜单时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。"
+    }
+  ]
+}

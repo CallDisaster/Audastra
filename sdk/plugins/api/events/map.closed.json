@@ -1,0 +1,12 @@
+{
+  "id": "map.closed",
+  "contract": "1.0.0",
+  "summary": "当前地图关闭（包括打开另一张之前）。",
+  "fields": [
+    {
+      "name": "path",
+      "type": "string",
+      "summary": "关闭的那张地图，同 map.opened 的 path。"
+    }
+  ]
+}

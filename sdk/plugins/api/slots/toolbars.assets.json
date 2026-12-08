@@ -1,0 +1,15 @@
+{
+  "id": "toolbars.assets",
+  "contract": "1.0.0",
+  "summary": "资源页头的按钮条。",
+  "kind": "toolbar",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "actions",
+      "summary": "导入、新建文件夹、重命名、删除。"
+    }
+  ],
+  "context": []
+}

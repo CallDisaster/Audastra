@@ -1,0 +1,19 @@
+{
+  "id": "world.dock",
+  "contract": "1.0.0",
+  "summary": "世界页的停靠面板。分组是默认停靠的一侧；同一侧第二个起和第一个叠成标签页。沿用旧名。",
+  "kind": "panel",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "left",
+      "summary": "默认停在左侧。"
+    },
+    {
+      "name": "right",
+      "summary": "默认停在右侧。"
+    }
+  ],
+  "context": []
+}

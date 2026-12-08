@@ -1,0 +1,8 @@
+{
+  "id": "shell.modules",
+  "contract": "1.0.0",
+  "summary": "模块登记表：编辑器有哪些页面（触发器、物体、世界……）、各自的 id、标题和图标。以后新的页面经它登记。",
+  "replace": "restricted_lua",
+  "hookable": false,
+  "methods": []
+}

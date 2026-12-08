@@ -1,0 +1,12 @@
+{
+  "id": "module.changed",
+  "contract": "1.0.0",
+  "summary": "前台模块换了。",
+  "fields": [
+    {
+      "name": "module",
+      "type": "string",
+      "summary": "新的前台模块的 id：triggers、objects、world……"
+    }
+  ]
+}

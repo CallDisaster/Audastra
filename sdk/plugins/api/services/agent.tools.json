@@ -1,0 +1,8 @@
+{
+  "id": "agent.tools",
+  "contract": "1.0.0",
+  "summary": "助手工具清单：编辑器内的实时工具和独立 MCP 的工具列表。这一版只登记说明。",
+  "replace": "no",
+  "hookable": false,
+  "methods": []
+}

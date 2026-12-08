@@ -1,0 +1,31 @@
+{
+  "id": "world.toolbar",
+  "contract": "1.0.0",
+  "summary": "世界页工具条。沿用旧名，以后统一改名时升契约版本。",
+  "kind": "toolbar",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "tools",
+      "summary": "选择、摆放、地形、散布。"
+    },
+    {
+      "name": "view",
+      "summary": "区域、镜头、路径阻断器的显示开关和旋转步长。"
+    },
+    {
+      "name": "extensions",
+      "summary": "插件加的控件。"
+    },
+    {
+      "name": "animation",
+      "summary": "动画播放、暂停、单步。"
+    },
+    {
+      "name": "panels",
+      "summary": "重置视角、大纲、属性（靠右）。"
+    }
+  ],
+  "context": []
+}

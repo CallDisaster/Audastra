@@ -1,0 +1,10 @@
+{
+  "id": "settings.map_test",
+  "contract": "1.0.0",
+  "summary": "设置里“地图测试”一页上的单个入口。沿用旧名。",
+  "kind": "entry",
+  "owner": "core",
+  "open": false,
+  "groups": [],
+  "context": []
+}

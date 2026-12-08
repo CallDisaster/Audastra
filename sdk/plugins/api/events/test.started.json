@@ -1,0 +1,22 @@
+{
+  "id": "test.started",
+  "contract": "1.0.0",
+  "summary": "一局地图测试启动。",
+  "fields": [
+    {
+      "name": "run",
+      "type": "string",
+      "summary": "这一局的编号。"
+    },
+    {
+      "name": "map",
+      "type": "string",
+      "summary": "测试副本的路径。"
+    },
+    {
+      "name": "interactive",
+      "type": "boolean",
+      "summary": "作者自己点的测试为真，助手的后台测试为假。"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "id": "history.changed",
+  "contract": "1.0.0",
+  "summary": "某个撤销栈上做了一步编辑、撤销或重做。",
+  "fields": [
+    {
+      "name": "stack",
+      "type": "string",
+      "summary": "哪个撤销栈：triggers、objects、mapData、mapSettings、sounds、assets。"
+    },
+    {
+      "name": "action",
+      "type": "string",
+      "summary": "edit（新的一步编辑）、undo、redo。"
+    },
+    {
+      "name": "text",
+      "type": "string",
+      "summary": "那一步在撤销菜单里显示的名字。"
+    }
+  ]
+}

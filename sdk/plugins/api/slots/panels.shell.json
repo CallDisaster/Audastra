@@ -1,0 +1,19 @@
+{
+  "id": "panels.shell",
+  "contract": "1.0.0",
+  "summary": "外壳的停靠面板（诊断、修改、助手）。分组是面板默认停靠的一侧；同一侧第二个起和第一个叠成标签页。",
+  "kind": "panel",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "bottom",
+      "summary": "默认停在底部。"
+    },
+    {
+      "name": "right",
+      "summary": "默认停在右侧。"
+    }
+  ],
+  "context": []
+}

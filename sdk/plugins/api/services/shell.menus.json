@@ -1,0 +1,8 @@
+{
+  "id": "shell.menus",
+  "contract": "1.0.0",
+  "summary": "插槽宿主：全部插槽和里面的贡献；菜单、按钮条、停靠面板都按它的清单摆。",
+  "replace": "no",
+  "hookable": false,
+  "methods": []
+}

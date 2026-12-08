@@ -1,0 +1,10 @@
+{
+  "id": "settings.world_effects",
+  "contract": "1.0.0",
+  "summary": "设置里“世界效果”一页上的单个入口。沿用旧名。",
+  "kind": "entry",
+  "owner": "core",
+  "open": false,
+  "groups": [],
+  "context": []
+}

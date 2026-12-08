@@ -1,0 +1,8 @@
+{
+  "id": "shell.commands",
+  "contract": "1.0.0",
+  "summary": "命令登记表：每条命令的 id、标题、快捷键和能不能用。菜单、命令面板、工具条和助手用的是同一份。",
+  "replace": "no",
+  "hookable": true,
+  "methods": []
+}

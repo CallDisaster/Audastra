@@ -1,0 +1,8 @@
+{
+  "id": "shell.selection",
+  "contract": "1.0.0",
+  "summary": "选中广播：各模块当前选中的对象（稳定标识）；变了就发 selection.changed。",
+  "replace": "no",
+  "hookable": false,
+  "methods": []
+}

@@ -1,0 +1,23 @@
+{
+  "id": "toolbars.triggers",
+  "contract": "1.0.0",
+  "summary": "触发器页头的按钮条。",
+  "kind": "toolbar",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "statement",
+      "summary": "新事件、新条件、新动作、编辑参数。"
+    },
+    {
+      "name": "edit",
+      "summary": "撤销重做、变量、查找替换、地图脚本、全局代码。"
+    },
+    {
+      "name": "library",
+      "summary": "函数库、UI 数据根（靠右）。"
+    }
+  ],
+  "context": []
+}

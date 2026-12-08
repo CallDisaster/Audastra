@@ -1,0 +1,32 @@
+{
+  "id": "selection.changed",
+  "contract": "1.0.0",
+  "summary": "某个模块的选中变了。同一份选中不重复发；比界面上的选中晚一轮事件。",
+  "fields": [
+    {
+      "name": "module",
+      "type": "string",
+      "summary": "报告的模块 id。"
+    },
+    {
+      "name": "kind",
+      "type": "string",
+      "summary": "选中的是哪一类：statement、trigger、category、directory、object、asset、folder、placement、region、camera、mixed、frame；什么都没选时为空。"
+    },
+    {
+      "name": "container",
+      "type": "string",
+      "summary": "所属的稳定 id：语句所在的触发器、对象的类型、资源所在的文件夹；没有就空。"
+    },
+    {
+      "name": "ids",
+      "type": "string_list",
+      "summary": "选中项的稳定 id，最多 256 个；顺序由模块定，不表示先后。"
+    },
+    {
+      "name": "count",
+      "type": "integer",
+      "summary": "一共选中了多少个（可以多于 ids 的个数）。"
+    }
+  ]
+}

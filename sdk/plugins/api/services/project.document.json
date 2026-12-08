@@ -1,0 +1,8 @@
+{
+  "id": "project.document",
+  "contract": "1.0.0",
+  "summary": "当前工程：打开的地图和它的各类文档（触发器、物编、地图数据、导入资源……），以及编辑修订。",
+  "replace": "no",
+  "hookable": true,
+  "methods": []
+}

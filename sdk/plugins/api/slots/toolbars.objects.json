@@ -1,0 +1,15 @@
+{
+  "id": "toolbars.objects",
+  "contract": "1.0.0",
+  "summary": "物体页头的按钮条。",
+  "kind": "toolbar",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "actions",
+      "summary": "显示原始字段、游戏目录、批量修改、新建对象。"
+    }
+  ],
+  "context": []
+}

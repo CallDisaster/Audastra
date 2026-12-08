@@ -1,0 +1,53 @@
+{
+  "id": "contextMenus.triggers.tree",
+  "contract": "1.0.0",
+  "summary": "触发器目录的右键菜单。",
+  "kind": "context_menu",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "new",
+      "summary": "新建触发器、类别、注释。"
+    },
+    {
+      "name": "edit",
+      "summary": "转换、建副本、复制粘贴、重命名。"
+    },
+    {
+      "name": "state",
+      "summary": "允许、初始打开、移到类别。"
+    },
+    {
+      "name": "manage",
+      "summary": "查找引用、删除。"
+    }
+  ],
+  "context": [
+    {
+      "name": "kind",
+      "type": "string",
+      "summary": "点中了什么：blank（空白处）、category、trigger、selection（多选中的某一项）。"
+    },
+    {
+      "name": "trigger_id",
+      "type": "integer",
+      "summary": "点中的触发器的稳定 id；没点中触发器时没有。"
+    },
+    {
+      "name": "category_id",
+      "type": "integer",
+      "summary": "点中的类别的 id；没点中类别时没有。"
+    },
+    {
+      "name": "selection_count",
+      "type": "integer",
+      "summary": "目录里一共选中了几行。"
+    },
+    {
+      "name": "document_revision",
+      "type": "string",
+      "summary": "弹出菜单时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。"
+    }
+  ]
+}

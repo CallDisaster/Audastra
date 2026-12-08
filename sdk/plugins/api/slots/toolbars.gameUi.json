@@ -1,0 +1,27 @@
+{
+  "id": "toolbars.gameUi",
+  "contract": "1.0.0",
+  "summary": "界面页头的按钮条。",
+  "kind": "toolbar",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "preview",
+      "summary": "种族、版本、画面比例。"
+    },
+    {
+      "name": "view",
+      "summary": "渲染、边框、名称、网格、参考图等显示开关。"
+    },
+    {
+      "name": "authoring",
+      "summary": "新建界面、添加控件、删除、生成触发器、运行库（靠右）。"
+    },
+    {
+      "name": "library",
+      "summary": "添加界面、重新读取。"
+    }
+  ],
+  "context": []
+}

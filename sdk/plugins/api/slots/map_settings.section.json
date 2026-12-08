@@ -1,0 +1,10 @@
+{
+  "id": "map_settings.section",
+  "contract": "1.0.0",
+  "summary": "地图设置页里的一个小节。沿用旧名。",
+  "kind": "entry",
+  "owner": "core",
+  "open": false,
+  "groups": [],
+  "context": []
+}

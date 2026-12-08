@@ -1,0 +1,15 @@
+{
+  "id": "menus.map",
+  "contract": "1.0.0",
+  "summary": "顶栏“地图”菜单。",
+  "kind": "menu",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "map",
+      "summary": "地图数据、体积分析、地图设置、实例、Lua 保存档案、检查。"
+    }
+  ],
+  "context": []
+}

@@ -1,0 +1,8 @@
+{
+  "id": "world.renderBackend",
+  "contract": "2.0.0",
+  "summary": "世界页的渲染后端：一张原生函数表（War3RenderV2），只能由随程序或插件包提供的原生模块实现。",
+  "replace": "native",
+  "hookable": false,
+  "methods": []
+}

@@ -1,0 +1,12 @@
+{
+  "id": "theme.changed",
+  "contract": "1.0.0",
+  "summary": "界面主题换了。",
+  "fields": [
+    {
+      "name": "theme",
+      "type": "string",
+      "summary": "新主题的 id。"
+    }
+  ]
+}

@@ -56,17 +56,25 @@ bool IsValidServiceId(std::string_view id) {
     return !segmentStart && segments >= 2;
 }
 
-bool IsKernelReservedServiceId(std::string_view id) {
+std::span<const std::string_view> KernelReservedNamespaces() {
     // 整个名字空间都留给内核的。
     static constexpr std::string_view kNamespaces[] = {"kernel", "plugins", "safeMode", "crash", "reliability", "update",
         "signature", "errorReport"};
+    return kNamespaces;
+}
+
+std::span<const std::string_view> KernelReservedItems() {
     // 别的名字空间里留给内核的那几项（连同它们下面的子项）。
     static constexpr std::string_view kItems[] = {"save.backup", "save.verify", "save.commit", "settings.protected",
         "shell.plugins"};
+    return kItems;
+}
+
+bool IsKernelReservedServiceId(std::string_view id) {
     const std::string_view first = id.substr(0, id.find('.'));
-    for (const std::string_view reserved : kNamespaces)
+    for (const std::string_view reserved : KernelReservedNamespaces())
         if (first == reserved) return true;
-    for (const std::string_view reserved : kItems)
+    for (const std::string_view reserved : KernelReservedItems())
         if (id == reserved || (id.size() > reserved.size() && id.starts_with(reserved) && id[reserved.size()] == '.')) return true;
     return false;
 }

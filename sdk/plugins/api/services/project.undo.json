@@ -1,0 +1,8 @@
+{
+  "id": "project.undo",
+  "contract": "1.0.0",
+  "summary": "撤销栈：每类文档一个，归当前工程所有；顶栏的撤销、重做按前台模块路由。这一版只登记说明，没有单独的对象。",
+  "replace": "no",
+  "hookable": true,
+  "methods": []
+}

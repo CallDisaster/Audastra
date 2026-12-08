@@ -1,0 +1,27 @@
+{
+  "id": "menus.file",
+  "contract": "1.0.0",
+  "summary": "顶栏“文件”菜单。",
+  "kind": "menu",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "open",
+      "summary": "新建、打开、最近打开、恢复。"
+    },
+    {
+      "name": "map",
+      "summary": "保存地图、测试、热重载。"
+    },
+    {
+      "name": "project",
+      "summary": "工程文件。"
+    },
+    {
+      "name": "build",
+      "summary": "构建与导出。"
+    }
+  ],
+  "context": []
+}

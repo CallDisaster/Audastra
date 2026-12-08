@@ -1,0 +1,15 @@
+{
+  "id": "menus.help",
+  "contract": "1.0.0",
+  "summary": "顶栏“帮助”菜单。",
+  "kind": "menu",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "help",
+      "summary": "使用帮助、反馈。"
+    }
+  ],
+  "context": []
+}

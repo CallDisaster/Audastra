@@ -1,0 +1,15 @@
+{
+  "id": "toolbars.entities",
+  "contract": "1.0.0",
+  "summary": "地图实例页头的按钮条。",
+  "kind": "toolbar",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "actions",
+      "summary": "添加、删除选中。"
+    }
+  ],
+  "context": []
+}

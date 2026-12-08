@@ -5,12 +5,14 @@
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/ContributionRegistry.h"
+#include "War3MapCore/Plugins/CoreEvents.h"
 #include "War3MapCore/Plugins/CoreSlots.h"
 #include "War3MapCore/Plugins/EventBus.h"
 #include "War3MapCore/Plugins/BuiltinPlugins.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
+#include "War3MapCore/Plugins/PluginApi.generated.h"
 #include "War3MapCore/Plugins/PluginDescription.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
@@ -399,6 +401,42 @@ void TestSlotRegistry() {
     }
     const auto* shellPanels = core.Find(SlotId::kPanelsShell);
     Require(shellPanels && shellPanels->record.kind == SlotKind::Panel && shellPanels->record.groups.size() == 2, "shell panel slot");
+}
+
+// 接口描述文件（sdk/plugins/api，生成成 PluginApi.generated.h）和代码里实际定义的表一致：
+// 插槽、事件逐个对 id 和契约版本，多一个少一个都不行；保留名两份清单完全相同；描述的服务 id 写法合规且没有占保留名。
+// 服务表在编辑器的组装点登记，那一张由 plugins-api-matches-editor 用导出核对（同时核对分组、上下文、字段）。
+void TestApiDescriptions() {
+    SlotRegistry slots;
+    Require(DefineCoreSlots(slots).Succeeded(), "core slots define");
+    Require(slots.Size() == std::size(Api::kSlots), "every slot has exactly one description file");
+    for (const auto& described : Api::kSlots) {
+        const auto* slot = slots.Find(described.id);
+        Require(slot != nullptr && slot->record.contract == described.contract, "slot description matches the table");
+    }
+
+    EventBus events;
+    SelectionBroadcast selection(events);
+    Require(DefineCoreEvents(events).Succeeded() && selection.DefineEvents().Succeeded(), "core events define");
+    Require(events.Size() == std::size(Api::kEvents), "every event has exactly one description file");
+    for (const auto& described : Api::kEvents) {
+        const auto* event = events.Find(described.id);
+        Require(event != nullptr && event->contract == described.contract, "event description matches the table");
+    }
+
+    const auto sorted = [](std::span<const std::string_view> names) {
+        std::vector<std::string_view> result(names.begin(), names.end());
+        std::sort(result.begin(), result.end());
+        return result;
+    };
+    Require(sorted(KernelReservedNamespaces()) == sorted(Api::kReservedNamespaces)
+            && sorted(KernelReservedItems()) == sorted(Api::kReservedIds),
+        "reserved names in the description equal the kernel lists");
+    for (const auto& described : Api::kServices) {
+        Require(IsValidServiceId(described.id) && IsValidContractVersion(described.contract)
+                && !IsKernelReservedServiceId(described.id),
+            "described service ids are well formed and not reserved");
+    }
 }
 
 void TestEventBus() {
@@ -1606,6 +1644,7 @@ int wmain(int argc, wchar_t* argv[]) {
         TestServiceTable();
         TestSlotRegistry();
         TestEventBus();
+        TestApiDescriptions();
         TestOwnedMembers();
         TestPluginMapMembers();
         TestSaveParticipantRegistry();

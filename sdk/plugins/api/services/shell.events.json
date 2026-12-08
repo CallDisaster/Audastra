@@ -1,0 +1,8 @@
+{
+  "id": "shell.events",
+  "contract": "1.0.0",
+  "summary": "事件总线：编辑器里发生了什么（开图、保存前后、切模块、选中变化……）都从这里发出，字段见“事件”一节。",
+  "replace": "no",
+  "hookable": true,
+  "methods": []
+}

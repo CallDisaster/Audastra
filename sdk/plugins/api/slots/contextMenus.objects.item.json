@@ -1,0 +1,44 @@
+{
+  "id": "contextMenus.objects.item",
+  "contract": "1.0.0",
+  "summary": "物体页地图对象列表的右键菜单。",
+  "kind": "context_menu",
+  "owner": "core",
+  "open": false,
+  "groups": [
+    {
+      "name": "references",
+      "summary": "查找引用。"
+    },
+    {
+      "name": "create",
+      "summary": "新建、复制、修改。"
+    },
+    {
+      "name": "delete",
+      "summary": "删除、还原。"
+    }
+  ],
+  "context": [
+    {
+      "name": "object_type",
+      "type": "string",
+      "summary": "对象类型：unit、item、destructable、doodad、ability、buff、upgrade。"
+    },
+    {
+      "name": "object_id",
+      "type": "string",
+      "summary": "点中的对象的 rawcode；点在空白处时没有。"
+    },
+    {
+      "name": "custom",
+      "type": "boolean",
+      "summary": "点中的是不是自定义对象。"
+    },
+    {
+      "name": "document_revision",
+      "type": "string",
+      "summary": "弹出菜单时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。"
+    }
+  ]
+}

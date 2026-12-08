@@ -78,6 +78,10 @@ private:
 // 崩溃归属与账本，更新与签名，让作者看得见插件的界面，保存结果的核对与落盘，受保护的设置键。
 // 表里登记不上这些 id，所以它们永远没有替换和 hook 的入口。
 [[nodiscard]] bool IsKernelReservedServiceId(std::string_view id);
+// 上面那条规则用的两份清单：整个留给内核的名字空间，和别的名字空间里留给内核的单个名字（连同子项）。
+// 接口描述文件里的 reserved.json 要和它们一致，测试逐个对。
+[[nodiscard]] std::span<const std::string_view> KernelReservedNamespaces();
+[[nodiscard]] std::span<const std::string_view> KernelReservedItems();
 
 // 服务 id 的写法：小写字母开头的若干段，用点隔开，段内只有小写字母、数字，段首之后可以有大写字母（camelCase）。
 [[nodiscard]] bool IsValidServiceId(std::string_view id);

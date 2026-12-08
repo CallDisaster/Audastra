@@ -1,0 +1,8 @@
+{
+  "id": "script.sections",
+  "contract": "1.0.0",
+  "summary": "脚本段：生成地图脚本时可以挂内容的固定位置。这一版只登记说明。",
+  "replace": "no",
+  "hookable": false,
+  "methods": []
+}

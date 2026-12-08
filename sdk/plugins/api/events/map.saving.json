@@ -1,0 +1,17 @@
+{
+  "id": "map.saving",
+  "contract": "1.0.0",
+  "summary": "即将写出地图。和 map.saved 成对出现。",
+  "fields": [
+    {
+      "name": "target",
+      "type": "string",
+      "summary": "要写到的地图文件。"
+    },
+    {
+      "name": "kind",
+      "type": "string",
+      "summary": "save（写回当前地图）、saveAs（另存并改用新文件）、test（测试副本，不改当前地图）。"
+    }
+  ]
+}

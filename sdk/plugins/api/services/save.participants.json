@@ -1,0 +1,8 @@
+{
+  "id": "save.participants",
+  "contract": "1.0.0",
+  "summary": "保存参与者：保存地图时谁往里写哪些成员、按什么先后。这一版只登记说明。",
+  "replace": "no",
+  "hookable": false,
+  "methods": []
+}
