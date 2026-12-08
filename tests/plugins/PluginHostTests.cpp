@@ -581,6 +581,57 @@ void TestPluginDiagnostics() {
     Require(core.subsystem == "MapSave" && !PluginOfSubsystem(core.subsystem), "core diagnostics stay as they are");
     for (const auto* subsystem : {"plugin/warcraft3", "plugin:", "plugin:Bad", "plugin:core/x", "Plugin:demo"})
         Require(!PluginOfSubsystem(subsystem), std::string("not a plugin subsystem: ") + subsystem);
+
+    // 回执名额：32 条按插件 id 轮流取。
+    const auto warnings = [](std::initializer_list<std::pair<const char*, std::size_t>> counts, bool interleave) {
+        std::vector<std::string> plugins;
+        if (interleave) {
+            for (std::size_t round = 0;; ++round) {
+                bool any = false;
+                for (const auto& [id, count] : counts)
+                    if (round < count) { plugins.emplace_back(id); any = true; }
+                if (!any) break;
+            }
+        } else {
+            for (const auto& [id, count] : counts) plugins.insert(plugins.end(), count, id);
+        }
+        return plugins;
+    };
+    const auto keptOf = [](const std::vector<std::string>& plugins, const PluginWarningSelection& selection, std::string_view id) {
+        return static_cast<std::size_t>(std::count_if(selection.kept.begin(), selection.kept.end(),
+            [&](std::size_t index) { return plugins[index] == id; }));
+    };
+    {
+        const auto plugins = warnings({{"demob", 40}, {"demoa", 40}}, true);
+        const auto selection = SelectPluginWarnings(plugins, 32);
+        Require(selection.kept.size() == 32 && keptOf(plugins, selection, "demoa") == 16 && keptOf(plugins, selection, "demob") == 16
+                && std::is_sorted(selection.kept.begin(), selection.kept.end())
+                && selection.omitted == std::vector<std::pair<std::string, std::size_t>>{{"demoa", 24}, {"demob", 24}},
+            "two plugins with 40 warnings each get 16 each, in their original order");
+    }
+    {
+        const auto plugins = warnings({{"demoa", 40}}, false);
+        const auto selection = SelectPluginWarnings(plugins, 32);
+        std::vector<std::size_t> first32(32);
+        for (std::size_t index = 0; index < first32.size(); ++index) first32[index] = index;
+        Require(selection.kept == first32 && selection.omitted == std::vector<std::pair<std::string, std::size_t>>{{"demoa", 8}},
+            "a single plugin keeps its first 32 warnings, as before");
+    }
+    {
+        const auto plugins = warnings({{"demoa", 40}, {"demob", 1}, {"democ", 40}}, false);
+        const auto selection = SelectPluginWarnings(plugins, 32);
+        Require(keptOf(plugins, selection, "demoa") == 16 && keptOf(plugins, selection, "demob") == 1
+                && keptOf(plugins, selection, "democ") == 15
+                && selection.omitted == std::vector<std::pair<std::string, std::size_t>>{{"demoa", 24}, {"democ", 25}},
+            "a quiet plugin keeps its warning and the rest is shared in turn by id");
+    }
+    {
+        const auto plugins = warnings({{"demoa", 3}, {"demob", 2}}, false);
+        const auto all = SelectPluginWarnings(plugins, 32);
+        const auto none = SelectPluginWarnings(plugins, 0);
+        Require(all.kept.size() == 5 && all.omitted.empty() && none.kept.empty() && none.omitted.size() == 2,
+            "under the limit everything is kept; a zero limit omits everything");
+    }
 }
 
 // 插件入口开关：core 关不掉；关掉 warvk 只关入口，插件清单记为未启用；界面入口按位置和开关给出。

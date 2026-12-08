@@ -5,10 +5,13 @@
 
 #include "War3MapCore/Types.h"
 
+#include <cstddef>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace War3Map::Plugins {
 
@@ -20,5 +23,13 @@ void AttributeToPlugin(std::span<Diagnostic> diagnostics, std::string_view plugi
 
 // 子系统以“plugin:<合法插件 id>”开头时给出插件 id，否则为空。
 [[nodiscard]] std::optional<std::string> PluginOfSubsystem(std::string_view subsystem);
+
+// 回执里插件警告的名额：limit 条按插件 id 轮流取，每个插件内按出现顺序，一个插件报得再多也挤不掉别的插件。
+// plugins[i] 是第 i 条警告的插件 id。只有一个插件时就是前 limit 条。
+struct PluginWarningSelection {
+    std::vector<std::size_t> kept;                              // 入选警告的下标，按原顺序
+    std::vector<std::pair<std::string, std::size_t>> omitted;   // 各插件省略的条数，按插件 id；没有省略的插件不列
+};
+[[nodiscard]] PluginWarningSelection SelectPluginWarnings(std::span<const std::string> plugins, std::size_t limit);
 
 } // namespace War3Map::Plugins

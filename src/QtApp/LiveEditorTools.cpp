@@ -1537,9 +1537,12 @@ private:
             emit owner_.Changed();
             // 保存准备阶段写进问题列表的不拦截提醒（模型几何体超出游戏上限、官方签名不带入）一并带回；
             // 插件（保存参与者、脚本段）报的警告也带回，并注明是哪个插件。两类各自限量、编辑器的在前，
-            // 插件警告再多也挤不掉编辑器的提醒；超出的只计数（warnings_omitted）。
+            // 插件警告再多也挤不掉编辑器的提醒；超出的只计数（warnings_omitted）。插件的名额按插件 id 轮流分，
+            // 省略了插件警告时另给各插件的省略数（warnings_omitted_by_plugin）。
             constexpr qsizetype kReceiptWarnings = 32;
-            QJsonArray warnings, pluginWarnings;
+            QJsonArray warnings;
+            std::vector<QJsonObject> pluginWarnings;
+            std::vector<std::string> warningPlugins;
             qsizetype omittedWarnings = 0;
             if (const auto* model = project_.diagnosticsModel_)
                 for (int row = firstDiagnostic; row < model->rowCount(); ++row) {
@@ -1552,12 +1555,20 @@ private:
                         const auto plugin = Plugins::PluginOfSubsystem(model->index(row, 1).data().toString().toStdString());
                         if (!plugin) continue;
                         warning.insert("plugin", QString::fromStdString(*plugin));
-                        target = &pluginWarnings;
+                        pluginWarnings.push_back(std::move(warning));
+                        warningPlugins.push_back(*plugin);
+                        continue;
                     }
                     if (target->size() < kReceiptWarnings) target->append(warning);
                     else ++omittedWarnings;
                 }
-            for (const auto& warning : pluginWarnings) warnings.append(warning);
+            const auto selected = Plugins::SelectPluginWarnings(warningPlugins, kReceiptWarnings);
+            for (const auto index : selected.kept) warnings.append(pluginWarnings[index]);
+            QJsonObject omittedByPlugin;
+            for (const auto& [plugin, count] : selected.omitted) {
+                omittedByPlugin.insert(QString::fromStdString(plugin), static_cast<qint64>(count));
+                omittedWarnings += static_cast<qsizetype>(count);
+            }
             const QJsonObject output{{"path", QString::fromStdWString(path.wstring())}, {"sha256", QString::fromStdString(*sha.value)}};
             const QJsonObject item{{"kind", "file"}, {"object_id", ""}, {"title", QString::fromStdWString(path.filename().wstring())},
                 {"target", QString::fromStdWString(path.wstring())}, {"before", previous}, {"after", output}};
@@ -1568,6 +1579,7 @@ private:
                 {"save_evidence", "host-common-save-handler"}, {"game_verified", false}, {"warnings", warnings},
                 {"changes", QJsonObject{{"files", 1}, {"items", QJsonArray{item}}}}};
             if (omittedWarnings > 0) receipt.insert("warnings_omitted", omittedWarnings);
+            if (!omittedByPlugin.isEmpty()) receipt.insert("warnings_omitted_by_plugin", omittedByPlugin);
             return receipt;
         });
     }
