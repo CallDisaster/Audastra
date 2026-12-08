@@ -292,7 +292,7 @@ bool DriveParameterDialog(QTreeView* logic, const QModelIndex& index, QtProject:
     driver.setInterval(5);
     QObject::connect(&driver, &QTimer::timeout, [&] {
         auto* modal = QApplication::activeModalWidget();
-        if (elapsed.elapsed() > 15000) {
+        if (elapsed.elapsed() > 8000) {
             if (auto* dialog = dynamic_cast<QDialog*>(modal)) dialog->reject();
             broker.Cancel(QtProject::WorldPickBroker::End::Cancelled);
             return;
