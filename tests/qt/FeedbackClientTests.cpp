@@ -567,9 +567,16 @@ void FeedbackClientTests::PublishedServerAcceptsReportWithBundledCa() {
     QSignalSpy finished(client.get(), &FeedbackClient::OperationFinished);
     auto input = ErrorDialogInput();
     input.errorCode = "LIVE_CHECK_ORIGINAL";
+    // 每次内容不同，真实服务器上走一遍“查询缺失 → 上传 → 报告引用”；事后在服务器上 resolve --code LIVE_CHECK_ORIGINAL。
+    const auto now = QDateTime::currentSecsSinceEpoch();
+    const auto stamp = "// live attachment check " + std::to_string(now) + "\n";
+    std::vector<std::byte> script(stamp.size());
+    std::transform(stamp.begin(), stamp.end(), script.begin(), [](char c) { return static_cast<std::byte>(c); });
+    Feedback::EvidenceSet evidence{{"LIVE_CHECK_ORIGINAL"}, {}, now,
+        {{Feedback::EvidenceKind::Bytes, "main-script", "map/war3map.j", {}, std::move(script)}}};
     bool success = false;
     QString message;
-    QVERIFY(WaitFinished(finished, client->SubmitAndSend(std::move(input)), &success, &message));
+    QVERIFY(WaitFinished(finished, client->SubmitAndSend(std::move(input), std::move(evidence)), &success, &message));
     QVERIFY2(success, qPrintable(message));
     QTRY_VERIFY_WITH_TIMEOUT(client->Snapshot().entries.front().state == QueueState::Sent, 3000);
     client.reset(); QTRY_COMPARE_WITH_TIMEOUT(queue.use_count(), long{1}, 3000);
