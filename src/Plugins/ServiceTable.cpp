@@ -6,10 +6,8 @@
 #include <string>
 
 namespace War3Map::Plugins {
-namespace {
 
-// 契约版本三段写满，每段是不带前导零的数字；"1.0" 这种省略写法不收，免得同一个版本有两种写法。
-bool IsFullVersion(std::string_view text) {
+bool IsValidContractVersion(std::string_view text) {
     int parts = 0;
     std::size_t at = 0;
     while (at <= text.size()) {
@@ -23,8 +21,6 @@ bool IsFullVersion(std::string_view text) {
     }
     return parts == 3;
 }
-
-} // namespace
 
 std::string_view ServiceReplaceName(ServiceReplace replace) {
     switch (replace) {
@@ -86,7 +82,7 @@ Status ServiceTable::Add(ServiceRecord record, std::type_index type, void* insta
         return Status::Failure("Plugins", "SERVICE_ID_INVALID", "服务 id“" + record.id + "”的写法不对。");
     if (IsKernelReservedServiceId(record.id))
         return Status::Failure("Plugins", "SERVICE_ID_RESERVED", "“" + record.id + "”留在内核里，不能登记进服务表。");
-    if (!IsFullVersion(record.contract))
+    if (!IsValidContractVersion(record.contract))
         return Status::Failure("Plugins", "SERVICE_CONTRACT_INVALID",
             "服务“" + record.id + "”的契约版本“" + record.contract + "”要写成三段数字。");
     if (record.provider.empty())

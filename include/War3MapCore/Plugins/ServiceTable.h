@@ -82,6 +82,9 @@ private:
 // 服务 id 的写法：小写字母开头的若干段，用点隔开，段内只有小写字母、数字，段首之后可以有大写字母（camelCase）。
 [[nodiscard]] bool IsValidServiceId(std::string_view id);
 
+// 契约版本：三段写满，每段是不带前导零的数字；"1.0" 这种省略写法不收，免得同一个版本有两种写法。服务和插槽共用。
+[[nodiscard]] bool IsValidContractVersion(std::string_view text);
+
 // 只读导出：{"format":1,"services":[{id,contract,provider,implementation,replace,hookable,bound}]}，按 id 排序。
 [[nodiscard]] std::string ServiceTableJson(const ServiceTable& table);
 

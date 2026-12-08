@@ -12,6 +12,7 @@
 #include "ObjectResourcePickerAdapter.h"
 #include "TriggerModule.h"
 #include "VariablesModule.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 #include "War3MapCore/Plugins/ServiceIds.h"
 #include "WorldModule.h"
 #include "WorldPickBroker.h"
@@ -33,6 +34,9 @@ Module* Add(War3Map::Shell::ModuleRegistry& registry, std::unique_ptr<Module> mo
 
 EditorParts::EditorParts(bool persistentSettings)
     : project_(std::make_unique<War3Map::QtProject::EditorProject>()) {
+    // 插槽表先定义好，后面构造的模块和外壳才有地方登记。表写错是组装自己的错误，直接停下。
+    if (const auto status = War3Map::Plugins::DefineCoreSlots(slots_); !status.Succeeded())
+        qFatal("slot table: %s", status.diagnostics.empty() ? "definition failed" : status.diagnostics.front().message.c_str());
     // 撤销栈归工程所有；模块与外壳只借用。
     project_->triggerUndoStack_ = new QUndoStack(project_.get());
     project_->triggerUndoStack_->setUndoLimit(64);
@@ -98,6 +102,8 @@ void EditorParts::RegisterServices() {
         {std::string(Id::kShellModules), "1.0.0", "core", "Shell::ModuleRegistry", ServiceReplace::RestrictedLua, false}, &modules_));
     require(services_.Register<War3Map::Services::CommandRegistry>(
         {std::string(Id::kShellCommands), "1.0.0", "core", "Services::CommandRegistry", ServiceReplace::No, true}, &commandRegistry_));
+    require(services_.Register<War3Map::QtPlugins::SlotMenus>(
+        {std::string(Id::kShellMenus), "1.0.0", "core", "QtPlugins::SlotMenus", ServiceReplace::No, false}, &slotMenus_));
     require(services_.Register<War3Map::QtProject::EditorProject>(
         {std::string(Id::kProjectDocument), "1.0.0", "core", "QtProject::EditorProject", ServiceReplace::No, true}, project_.get()));
     require(services_.Describe({std::string(Id::kSaveParticipants), "1.0.0", "core", "Services::SaveParticipantRegistry", ServiceReplace::No, false}));

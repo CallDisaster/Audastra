@@ -5,6 +5,7 @@
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/ContributionRegistry.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 #include "War3MapCore/Plugins/BuiltinPlugins.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
@@ -15,6 +16,7 @@
 #include "War3MapCore/Plugins/PluginMapData.h"
 #include "War3MapCore/Plugins/PluginReliability.h"
 #include "War3MapCore/Plugins/ServiceTable.h"
+#include "War3MapCore/Plugins/SlotRegistry.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
 #include "War3MapCore/Services/MapRuntimePackage.h"
@@ -31,6 +33,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -263,6 +266,116 @@ void TestServiceTable() {
              "shell.status", "agent.tools", "project.document"})
         Require(!IsKernelReservedServiceId(open), "an ordinary id is not reserved");
     Require(strict.Size() == 1, "reserved rows are not stored");
+}
+
+void TestSlotRegistry() {
+    const auto item = [](std::string_view group, int order, std::string_view title = {}) {
+        SlotItem value;
+        value.group = std::string(group);
+        value.order = order;
+        value.title = std::string(title);
+        return value;
+    };
+    const auto fill = [&](bool reverse) {
+        SlotRegistry registry;
+        Require(registry.Define({"menus.file", "1.0.0", SlotKind::Menu, "core", {"open", "map", "build"}, {}, false}).Succeeded()
+                && registry.Define({"contextMenus.objects.item", "1.0.0", SlotKind::ContextMenu, "core", {"edit", "refs"},
+                       {"object_id", "document_revision"}, false}).Succeeded()
+                && registry.Define({"panels.world", "1.0.0", SlotKind::Panel, "core", {}, {}, false}).Succeeded(),
+            "define slots");
+        std::vector<std::function<Status()>> steps{
+            [&] { return registry.Contribute("menus.file", "core", "file.open.map", item("open", 20, "打开地图…")); },
+            [&] { return registry.Contribute("menus.file", "core", "file.new.map", item("open", 10)); },
+            [&] { return registry.Contribute("menus.file", "core", "project.build", item("build", 10)); },
+            [&] { return registry.Contribute("menus.file", "core", "file.save.map", item("map", 10)); },
+            [&] { return registry.Contribute("menus.file", "demoa", "export", item("build", -5)); },
+            [&] { return registry.Contribute("menus.file", "demoa", "tool", item("map", 10)); },
+            [&] { return registry.Contribute("panels.world", "warvk", "materialDock", item("", 100, "材质")); },
+        };
+        if (reverse) std::reverse(steps.begin(), steps.end());
+        for (const auto& step : steps) Require(step().Succeeded(), "contribute");
+        return registry;
+    };
+    const SlotRegistry registry = fill(false);
+    Require(SlotRegistryJson(registry) == SlotRegistryJson(fill(true)), "export does not depend on registration order");
+    Require(registry.Size() == 3 && registry.Slots().front().record.id == "contextMenus.objects.item", "slots are sorted by id");
+
+    // 显示顺序：分组 → 组内顺序 → 插件 id → 贡献 id。
+    std::vector<std::string> order;
+    for (const auto& entry : registry.Ordered("menus.file")) order.push_back(entry.pluginId + ":" + entry.id);
+    Require(order == std::vector<std::string>{"core:file.new.map", "core:file.open.map", "core:file.save.map", "demoa:tool",
+                         "demoa:export", "core:project.build"}, "items are ordered by group, order, plugin and id");
+    Require(registry.Ordered("menus.file")[4].item.order == -5 && registry.Ordered("menus.file")[4].item.group == "build",
+        "the item keeps the order it was registered with");
+    Require(registry.Ordered("menus.missing").empty() && registry.Find("menus.missing") == nullptr, "an unknown slot has no items");
+
+    const std::string json = SlotRegistryJson(registry);
+    Require(json.find("\"id\": \"menus.file\"") != std::string::npos && json.find("\"kind\": \"context_menu\"") != std::string::npos
+            && json.find("\"object_id\"") != std::string::npos && json.find("\"count\": 3") != std::string::npos
+            && json.find("\"item_count\": 7") != std::string::npos && json.find("\"title\": \"打开地图…\"") != std::string::npos,
+        "export lists slots and items");
+
+    SlotRegistry strict = fill(false);
+    const auto revision = strict.Revision();
+    Require(HasCode(strict.Define({"menus.file", "1.0.0", SlotKind::Menu, "core", {}, {}, false}).diagnostics, "SLOT_DUPLICATE"),
+        "a slot cannot be defined twice");
+    Require(HasCode(strict.Define({"menus.x", "1.0", SlotKind::Menu, "core", {}, {}, false}).diagnostics, "SLOT_CONTRACT_INVALID"),
+        "contract version must have three parts");
+    Require(HasCode(strict.Define({"menus.x", "1.0.0", SlotKind::Menu, "", {}, {}, false}).diagnostics, "SLOT_OWNER_MISSING"),
+        "a slot needs an owner");
+    Require(HasCode(strict.Define({"menus.x", "1.0.0", SlotKind::Menu, "core", {"a", "a"}, {}, false}).diagnostics, "SLOT_GROUP_INVALID"),
+        "group names are unique");
+    Require(HasCode(strict.Define({"menus.x", "1.0.0", SlotKind::Menu, "core", {"A"}, {}, false}).diagnostics, "SLOT_GROUP_INVALID"),
+        "group names are plain names");
+    Require(HasCode(strict.Define({"menus.x", "1.0.0", SlotKind::Menu, "core", {}, {"node path"}, false}).diagnostics, "SLOT_CONTEXT_INVALID"),
+        "context field names are plain names");
+    Require(HasCode(strict.Contribute("menus.missing", "core", "x", item("open", 0)).diagnostics, "SLOT_UNKNOWN"), "unknown slot rejected");
+    Require(HasCode(strict.Contribute("menus.file", "core", "x", item("nowhere", 0)).diagnostics, "SLOT_GROUP_UNKNOWN"),
+        "unknown group rejected");
+    Require(HasCode(strict.Contribute("menus.file", "core", "x", item("", 0)).diagnostics, "SLOT_GROUP_UNKNOWN"),
+        "a grouped slot needs a group");
+    Require(HasCode(strict.Contribute("panels.world", "core", "x", item("open", 0)).diagnostics, "SLOT_GROUP_UNKNOWN"),
+        "a slot without groups takes no group");
+    Require(HasCode(strict.Contribute("menus.file", "core", "x", item("open", SlotRegistry::kOrderLimit + 1)).diagnostics, "SLOT_ORDER_RANGE")
+            && HasCode(strict.Contribute("menus.file", "core", "x", item("open", -SlotRegistry::kOrderLimit - 1)).diagnostics, "SLOT_ORDER_RANGE"),
+        "order range enforced");
+    Require(HasCode(strict.Contribute("menus.file", "core", "file.new.map", item("build", 0)).diagnostics, "PLUGIN_CONTRIBUTION_DUPLICATE"),
+        "duplicate contribution rejected");
+    Require(strict.Revision() == revision && SlotRegistryJson(strict) == json, "rejected rows change nothing");
+    Require(strict.Contribute("menus.file", "core", "edge", item("open", SlotRegistry::kOrderLimit)).Succeeded()
+            && strict.Ordered("menus.file")[2].id == "edge", "the largest order stays inside its group");
+
+    strict.RemovePlugin("demoa");
+    Require(strict.Ordered("menus.file").size() == 5 && strict.Revision() > revision + 1, "removing a plugin removes its items");
+    Require(strict.Size() == 3, "slots stay when a plugin is removed");
+
+    for (const std::string_view bad : {"", "menus", "Menus.file", "menus..file", "menus.", ".menus", "menus.fi-le", "menus.1x", "menus.file "})
+        Require(!IsValidSlotId(bad), "invalid slot id");
+    for (const std::string_view good : {"menus.file", "contextMenus.triggers.node", "settings.map_test", "map_settings.section"})
+        Require(IsValidSlotId(good), "valid slot id");
+
+    // 编辑器自己的插槽表：顶栏四个菜单，加沿用旧名的 6 个界面入口位置和内置插件登记的 7 个入口。
+    SlotRegistry core;
+    Require(DefineCoreSlots(core).Succeeded(), "core slots defined");
+    Require(HasCode(DefineCoreSlots(core).diagnostics, "SLOT_DUPLICATE"), "core slots are defined once");
+    for (const std::string_view id : {SlotId::kMenuFile, SlotId::kMenuMap, SlotId::kMenuSettings, SlotId::kMenuHelp}) {
+        const auto* slot = core.Find(id);
+        Require(slot && slot->record.kind == SlotKind::Menu && !slot->record.groups.empty() && slot->record.owner == "core"
+                && !slot->record.open && slot->items.Size() == 0, "header menu slot");
+    }
+    std::size_t legacyItems = 0;
+    for (const UiSlot slot : {UiSlot::MapTestSettings, UiSlot::WorldEffectsSettings, UiSlot::MapSettingsSection, UiSlot::WorldDock,
+             UiSlot::WorldToolbar, UiSlot::ObjectFieldAction}) {
+        const auto* found = core.Find(UiSlotName(slot));
+        Require(found && found->record.groups.empty(), "legacy entry slot keeps its name");
+        legacyItems += found->items.Size();
+    }
+    Require(legacyItems == BuiltinUiContributions().Size() && legacyItems == 7, "builtin entries are listed in their slots");
+    const auto docks = core.Ordered(UiSlotName(UiSlot::WorldDock));
+    Require(docks.size() == 2 && docks[0].pluginId == kWarVKPluginId && docks[0].id == WarVKUi::kMaterialDock
+            && docks[0].item.objectName == "worldMaterialDock" && docks[1].id == WarVKUi::kPointLightDock, "dock order kept");
+    Require(core.Find(UiSlotName(UiSlot::WorldDock))->record.kind == SlotKind::Panel
+            && core.Find(UiSlotName(UiSlot::WorldToolbar))->record.kind == SlotKind::Toolbar, "legacy slot kinds");
 }
 
 void TestOwnedMembers() {
@@ -1349,6 +1462,7 @@ int wmain(int argc, wchar_t* argv[]) {
         TestManifestParsing();
         TestContributionRegistry();
         TestServiceTable();
+        TestSlotRegistry();
         TestOwnedMembers();
         TestPluginMapMembers();
         TestSaveParticipantRegistry();

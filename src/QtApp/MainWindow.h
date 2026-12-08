@@ -179,6 +179,8 @@ public:
     bool DumpCommands(const std::filesystem::path& file, QStringList& log);
     // 只读：服务表（--dump-services 和测试用）。
     [[nodiscard]] const War3Map::Plugins::ServiceTable& Services() const noexcept { return services_; }
+    // 只读：插槽登记表（--dump-slots 和测试用）。
+    [[nodiscard]] const War3Map::Plugins::SlotRegistry& Slots() const noexcept { return slots_; }
     // 只读导出外壳界面结构（菜单、模块页、按钮、右键菜单），供重构前后对比；只在 offscreen 探针里用。
     bool DumpShell(const std::filesystem::path& file, QStringList& log);
     // 探针验收静态回退：世界页跳过动画场景，只准备静态模型。须在打开地图前调用。

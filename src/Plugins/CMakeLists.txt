@@ -11,6 +11,8 @@ add_library(War3MapPlugins STATIC
     PluginDiagnostics.cpp
     PluginReliability.cpp
     ServiceTable.cpp
+    SlotRegistry.cpp
+    CoreSlots.cpp
     UiContributions.cpp)
 add_library(War3MapEditor::Plugins ALIAS War3MapPlugins)
 target_link_libraries(War3MapPlugins PUBLIC War3MapEditor::Core)

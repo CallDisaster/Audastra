@@ -46,6 +46,15 @@ add_test(NAME qt-plugins-page COMMAND audastra-plugins-page-tests)
 set_tests_properties(qt-plugins-page PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")
 
+# 插槽菜单：按登记表的分组和顺序建菜单、组间分隔线、上下文项（离屏）。
+qt_add_executable(audastra-slot-menus-tests SlotMenusTests.cpp)
+target_link_libraries(audastra-slot-menus-tests PRIVATE War3MapEditor::QtPlugins Qt6::Test Qt6::Widgets)
+target_compile_definitions(audastra-slot-menus-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(audastra-slot-menus-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME qt-slot-menus COMMAND audastra-slot-menus-tests)
+set_tests_properties(qt-slot-menus PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")
+
 qt_add_executable(audastra-recovery-exit-dialog-tests RecoveryExitDialogTests.cpp
     "${PROJECT_SOURCE_DIR}/src/QtApp/RecoveryExitDialog.cpp")
 target_include_directories(audastra-recovery-exit-dialog-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp")
