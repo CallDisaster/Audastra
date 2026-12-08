@@ -12,6 +12,7 @@
 #include "Shell/HeaderBar.h"
 #include "TriggerModule.h"
 #include "VariablesModule.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 #include "Widgets/PopoverSurface.h"
 #include "Widgets/ProblemList.h"
 #include "Widgets/SearchField.h"
@@ -37,6 +38,10 @@
 #include <QTreeView>
 #include <QVBoxLayout>
 
+#include <string>
+#include <string_view>
+#include <utility>
+
 // 外壳上的应用操作：顶栏（文件 / 保存 / 撤销重做 / 地图 / 布局 / 设置）、状态栏与诊断面板，
 // 以及模块信号到工程生命周期的连接。没有侧栏与菜单栏，所有入口都在一行顶栏里。
 namespace {
@@ -48,6 +53,58 @@ QAction* MenuAction(QObject* parent, const QString& icon, const QString& text, c
     action->setToolTip(tip.isEmpty() ? text : tip);
     return action;
 }
+
+// 顶栏下拉菜单的登记：菜单项不直接加进 QMenu，而是登记到它的插槽（来源 core），全部登记完由 Fill() 按插槽清单一次填进去；
+// 分隔线由分组决定。组内顺序按登记的先后给（10、20、30……），所以下面写的先后就是菜单里的先后。
+class MenuSlot final {
+public:
+    MenuSlot(War3Map::QtPlugins::SlotMenus& menus, std::string_view slot, QMenu* menu, std::string_view firstGroup)
+        : menus_(menus), slot_(slot), menu_(menu), group_(firstGroup) {}
+
+    // 换到下一个分组（原来菜单里的一条分隔线）。
+    void Group(std::string_view group) {
+        group_ = std::string(group);
+        next_ = 10;
+    }
+
+    // 建一个还没进菜单的项，父对象是菜单本身（和 QMenu::addAction 建出来的一样）。设好名字、快捷键后用 Command 或 Item 登记。
+    [[nodiscard]] QAction* New(const QString& text) { return new QAction(text, menu_); }
+    template <class Receiver, class Callable>
+    [[nodiscard]] QAction* New(const QString& text, Receiver* receiver, Callable&& callable) {
+        auto* action = New(text);
+        QObject::connect(action, &QAction::triggered, receiver, std::forward<Callable>(callable));
+        return action;
+    }
+    template <class Receiver, class Callable>
+    [[nodiscard]] QAction* New(const QIcon& icon, const QString& text, Receiver* receiver, Callable&& callable) {
+        auto* action = New(text, receiver, std::forward<Callable>(callable));
+        action->setIcon(icon);
+        return action;
+    }
+
+    // 登记一项命令：贡献 id 就是命令 id。标题和 objectName 取登记这一刻动作上的值。
+    QAction* Command(std::string_view commandId, QAction* action) { return Add(std::string(commandId), action, commandId); }
+    // 登记一项不在命令表里的（勾选项、子菜单的 menuAction）。
+    QAction* Item(std::string_view id, QAction* action) { return Add(std::string(id), action, {}); }
+
+    void Fill() { (void)menus_.Populate(*menu_, slot_); }
+
+private:
+    QAction* Add(std::string id, QAction* action, std::string_view command) {
+        const auto status = menus_.AddAction(slot_, group_, next_, std::move(id), action, command);
+        // 内置菜单登记不上是这张表自己写错了（id 重复、分组名不对），启动即暴露。
+        if (!status.Succeeded())
+            qFatal("menu slot %s: %s", slot_.c_str(), status.diagnostics.empty() ? "registration failed" : status.diagnostics.front().message.c_str());
+        next_ += 10;
+        return action;
+    }
+
+    War3Map::QtPlugins::SlotMenus& menus_;
+    std::string slot_;
+    QMenu* menu_;
+    std::string group_;
+    int next_ = 10;
+};
 
 } // namespace
 
@@ -116,25 +173,34 @@ void MainWindow::BuildHeader() {
     // 文件：打开 / 保存 / 另存 / 构建。
     auto* fileMenu = new QMenu(this);
     fileMenu->setObjectName(QStringLiteral("applicationFileMenu"));
-    auto* newMap = fileMenu->addAction(tr("新建地图…"), this, &MainWindow::CreateNewMap);
+    namespace SlotId = War3Map::Plugins::SlotId;
+    namespace SlotGroup = War3Map::Plugins::SlotGroup;
+    MenuSlot fileItems(slotMenus_, SlotId::kMenuFile, fileMenu, SlotGroup::kFileOpen);
+    auto* newMap = fileItems.New(tr("新建地图…"), this, &MainWindow::CreateNewMap);
     newMap->setObjectName("createMapAction");
     newMap->setShortcut(QKeySequence::New);
     RegisterCommandAction("file.new.map", newMap, tr("工程"));
-    addAction(newMap);
-    auto* luaTutorial = fileMenu->addAction(tr("新建 Lua 教程地图…"), this, &MainWindow::CreateLuaTutorialMap);
+    fileItems.Command("file.new.map", newMap);
+    auto* luaTutorial = fileItems.New(tr("新建 Lua 教程地图…"), this, &MainWindow::CreateLuaTutorialMap);
     luaTutorial->setObjectName("createLuaTutorialMapAction");
     luaTutorial->setToolTip(tr("生成一张带分课 Lua 脚本和 exec-lua 入口的示例地图，按 F9 即可试玩与热重载"));
     RegisterCommandAction("file.new.lua-tutorial", luaTutorial, tr("工程"));
-    auto* openMap = fileMenu->addAction(War3Map::UiKit::SvgIcon("lucide/folder-open"), tr("打开地图…"), this, &MainWindow::OpenMapArchive);
+    fileItems.Command("file.new.lua-tutorial", luaTutorial);
+    auto* openMap = fileItems.New(War3Map::UiKit::SvgIcon("lucide/folder-open"), tr("打开地图…"), this, &MainWindow::OpenMapArchive);
     openMap->setObjectName(QStringLiteral("openMapAction"));
     openMap->setShortcut(QKeySequence::Open);
     openMap->setToolTip(tr("直接打开 Warcraft III 地图归档（*.w3x / *.w3m）"));
     RegisterCommandAction("file.open.map", openMap, tr("工程"));
+    fileItems.Command("file.open.map", openMap);
     SetupRecentMapsMenu(fileMenu);
-    RegisterCommandAction("file.open.workspace", fileMenu->addAction(War3Map::UiKit::SvgIcon("lucide/folder"), tr("打开展开目录…"), this, &MainWindow::OpenWorkspace), tr("工程"));
-    RegisterCommandAction("file.open.project", fileMenu->addAction(tr("打开工程…"), this, &MainWindow::OpenEditorProject), tr("工程"));
-    RegisterCommandAction("file.restore", fileMenu->addAction(tr("恢复编辑…"), this, &MainWindow::RestoreRecovery), tr("工程"));
-    fileMenu->addSeparator();
+    fileItems.Item("file.recent", recentMapsMenu_->menuAction());
+    RegisterCommandAction("file.open.workspace", fileItems.Command("file.open.workspace",
+        fileItems.New(War3Map::UiKit::SvgIcon("lucide/folder"), tr("打开展开目录…"), this, &MainWindow::OpenWorkspace)), tr("工程"));
+    RegisterCommandAction("file.open.project", fileItems.Command("file.open.project",
+        fileItems.New(tr("打开工程…"), this, &MainWindow::OpenEditorProject)), tr("工程"));
+    RegisterCommandAction("file.restore", fileItems.Command("file.restore",
+        fileItems.New(tr("恢复编辑…"), this, &MainWindow::RestoreRecovery)), tr("工程"));
+    fileItems.Group(SlotGroup::kFileMap);
     // 与 WE 一致：Ctrl+S 保存地图（重建脚本、重新打包、写回原图并备份）；工程文件是次要的编辑状态存档。
     saveMapInPlaceAction_ = MenuAction(this, "lucide/save", tr("保存地图"), tr("保存地图 · Ctrl+S"));
     saveMapInPlaceAction_->setObjectName("saveMapAction");
@@ -143,15 +209,16 @@ void MainWindow::BuildHeader() {
     saveMapInPlaceAction_->setToolTip(tr("重建并检查游戏脚本，重新打包后写回打开的地图；备份目录和保留数量可在应用设置中调整"));
     saveMapInPlaceAction_->setEnabled(false);
     connect(saveMapInPlaceAction_, &QAction::triggered, this, &MainWindow::SaveMapInPlace);
-    fileMenu->addAction(saveMapInPlaceAction_);
-    saveMapAction_ = fileMenu->addAction(tr("另存地图为…"), this, &MainWindow::SaveAsMap);
+    fileItems.Command("file.save.map", saveMapInPlaceAction_);
+    saveMapAction_ = fileItems.New(tr("另存地图为…"), this, &MainWindow::SaveAsMap);
     saveMapAction_->setObjectName("saveMapCopyAction");
     saveMapAction_->setShortcut(QKeySequence::SaveAs);
     saveMapAction_->setToolTip(tr("重建并检查游戏脚本后写出新的地图文件"));
     saveMapAction_->setEnabled(false);
+    fileItems.Command("file.save.map.copy", saveMapAction_);
     RegisterCommandAction("file.save.map", saveMapInPlaceAction_, tr("工程"));
     RegisterCommandAction("file.save.map.copy", saveMapAction_, tr("工程"));
-    auto* calculateShadows = fileMenu->addAction(tr("计算阴影并保存"));
+    auto* calculateShadows = fileItems.New(tr("计算阴影并保存"));
     calculateShadows->setObjectName("calculateTerrainShadowsAction");
     calculateShadows->setToolTip(tr("按当前地形和装饰物模型重新计算静态阴影，然后保存地图"));
     calculateShadows->setEnabled(false);
@@ -160,6 +227,7 @@ void MainWindow::BuildHeader() {
             War3Map::Services::MapRuntimeSavePurpose::Normal, MinimapRiskSave::Ask);
     });
     RegisterCommandAction("map.terrain.shadows", calculateShadows, tr("地形"));
+    fileItems.Command("map.terrain.shadows", calculateShadows);
     testMapAction_ = MenuAction(this, "lucide/play", tr("测试"), tr("测试地图 · F9"));
     testMapAction_->setObjectName(QStringLiteral("testMapAction"));
     testMapAction_->setShortcut(QKeySequence(Qt::Key_F9));
@@ -167,47 +235,55 @@ void MainWindow::BuildHeader() {
     testMapAction_->setToolTip(tr("用当前内容生成独立测试副本并启动 Warcraft III；保留原图和未保存编辑"));
     testMapAction_->setEnabled(false);
     connect(testMapAction_, &QAction::triggered, this, &MainWindow::TestMap);
-    fileMenu->addAction(testMapAction_);
+    fileItems.Command("map.test", testMapAction_);
     RegisterCommandAction("map.test", testMapAction_, tr("地图"));
     luaReloadAction_ = MenuAction(this, "lucide/rotate-ccw", tr("热重载"), tr("热重载当前 Lua 测试"));
     luaReloadAction_->setObjectName("luaTestReloadAction"); luaReloadAction_->setEnabled(false);
     connect(luaReloadAction_, &QAction::triggered, this, [this] { (void)LuaTestReload(true); });
-    fileMenu->addAction(luaReloadAction_);
+    fileItems.Command("map.test.lua.reload", luaReloadAction_);
     RegisterCommandAction("map.test.lua.reload", luaReloadAction_, tr("地图"));
-    luaAutoReloadAction_ = fileMenu->addAction(tr("保存后自动热重载"));
+    luaAutoReloadAction_ = fileItems.New(tr("保存后自动热重载"));
     luaAutoReloadAction_->setObjectName("luaTestAutoReloadAction"); luaAutoReloadAction_->setCheckable(true);
+    fileItems.Item("mapTest.autoHotReload", luaAutoReloadAction_);
     luaAutoReloadAction_->setChecked(QSettings{}.value("mapTest/autoHotReload", false).toBool());
     connect(luaAutoReloadAction_, &QAction::toggled, this, [](bool enabled) { QSettings{}.setValue("mapTest/autoHotReload", enabled); });
-    auto* enableReload = fileMenu->addAction(tr("Lua 测试启用热重载"));
+    auto* enableReload = fileItems.Item("mapTest.hotReloadEnabled", fileItems.New(tr("Lua 测试启用热重载")));
     enableReload->setCheckable(true); enableReload->setChecked(QSettings{}.value("mapTest/hotReloadEnabled", true).toBool());
     connect(enableReload, &QAction::toggled, this, [](bool enabled) { QSettings{}.setValue("mapTest/hotReloadEnabled", enabled); });
     // 手写 Lua（exec-lua 入口）地图的测试运行环境：自带环境可热重载；YDWE 引擎提供 jass.japi 等扩展模块。
-    auto* ydweLua = fileMenu->addAction(tr("Lua 测试使用 YDWE 引擎"));
+    auto* ydweLua = fileItems.New(tr("Lua 测试使用 YDWE 引擎"));
     ydweLua->setObjectName("luaTestYdweEngineAction"); ydweLua->setCheckable(true);
+    fileItems.Item("mapTest.luaEngine.ydwe", ydweLua);
     ydweLua->setToolTip(tr("默认使用 Audastra 自带 Lua 环境（可热重载）；地图需要 jass.japi 等 YDWE 模块时勾选"));
     ydweLua->setChecked(QSettings{}.value("mapTest/luaEngine").toString() == QLatin1String("ydwe"));
     connect(ydweLua, &QAction::toggled, this, [](bool enabled) {
         QSettings{}.setValue("mapTest/luaEngine", enabled ? QStringLiteral("ydwe") : QStringLiteral("owned"));
     });
-    fileMenu->addSeparator();
+    fileItems.Group(SlotGroup::kFileProject);
     saveProjectAction_ = MenuAction(this, "lucide/save", tr("保存工程"), tr("保存工程（编辑状态存档）"));
     saveProjectAction_->setObjectName("saveEditorProjectAction");
     saveProjectAction_->setEnabled(false);
     connect(saveProjectAction_, &QAction::triggered, this, &MainWindow::SaveEditorProject);
-    fileMenu->addAction(saveProjectAction_);
+    fileItems.Command("file.save.project", saveProjectAction_);
     RegisterCommandAction("file.save.project", saveProjectAction_, tr("工程"));
-    auto* saveAs = fileMenu->addAction(tr("另存工程…"), this, &MainWindow::SaveEditorProjectAs);
+    auto* saveAs = fileItems.New(tr("另存工程…"), this, &MainWindow::SaveEditorProjectAs);
     saveAs->setObjectName("saveEditorProjectAsAction");
     RegisterCommandAction("file.save.project.copy", saveAs, tr("工程"));
-    fileMenu->addSeparator();
-    buildMapAction_ = fileMenu->addAction(tr("构建地图"), this, &MainWindow::CheckGameBuild);
+    fileItems.Command("file.save.project.copy", saveAs);
+    fileItems.Group(SlotGroup::kFileBuild);
+    buildMapAction_ = fileItems.New(tr("构建地图"), this, &MainWindow::CheckGameBuild);
     buildMapAction_->setObjectName("buildGameMapAction");
     buildMapAction_->setEnabled(false);
-    exportAction_ = fileMenu->addAction(tr("导出旁路候选"), this, &MainWindow::ExportCandidate);
+    fileItems.Command("project.build", buildMapAction_);
+    exportAction_ = fileItems.New(tr("导出旁路候选"), this, &MainWindow::ExportCandidate);
     exportAction_->setObjectName("exportCandidateAction");
     exportAction_->setEnabled(false);
+    fileItems.Command("project.export.candidate", exportAction_);
     RegisterCommandAction("project.build", buildMapAction_, tr("检查"));
     RegisterCommandAction("project.export.candidate", exportAction_, tr("工程"));
+    fileItems.Fill();
+    // 窗口级快捷键：和原来一样，先进菜单、再挂到窗口上。
+    addAction(newMap);
     fileMenu->setToolTipsVisible(true);
     auto* file = MenuAction(this, "lucide/file", tr("文件"));
     file->setMenu(fileMenu);
@@ -235,24 +311,31 @@ void MainWindow::BuildHeader() {
 
     // 地图：地图数据与检查（原版“高级”菜单的地图级操作后续在此补齐）。
     auto* mapMenu = new QMenu(this);
-    mapDataAction_ = mapMenu->addAction(tr("地图数据"), this, &MainWindow::ShowMapData);
+    MenuSlot mapItems(slotMenus_, SlotId::kMenuMap, mapMenu, SlotGroup::kMapMain);
+    mapDataAction_ = mapItems.New(tr("地图数据"), this, &MainWindow::ShowMapData);
     mapDataAction_->setObjectName("mapDataAction");
     mapDataAction_->setEnabled(false);
     RegisterCommandAction("map.data", mapDataAction_, tr("地图"));
-    auto* mapSize = mapMenu->addAction(tr("地图体积分析…"), this, &MainWindow::ShowMapSizeAnalysis);
+    mapItems.Command("map.data", mapDataAction_);
+    auto* mapSize = mapItems.New(tr("地图体积分析…"), this, &MainWindow::ShowMapSizeAnalysis);
     mapSize->setObjectName("mapSizeAnalysisAction");
     mapSize->setToolTip(tr("只统计会话中的命名成员与资源修改；显示逻辑字节大小和覆盖范围"));
     RegisterCommandAction("map.size-analysis", mapSize, tr("地图"));
-    mapMenu->addAction(tr("地图设置"), this,
-        [this]() { ExecuteCommand("module.map-settings"); });
-    mapMenu->addAction(tr("地图实例、区域与镜头"), this,
-        [this]() { ExecuteCommand("module.entities"); });
-    RegisterCommandAction("map.lua-target", mapMenu->addAction(tr("选择 Lua 保存档案…"),
-        this, &MainWindow::SelectLuaMapTarget), tr("地图"));
-    RegisterCommandAction("map.lua-target.clear", mapMenu->addAction(tr("清除 Lua 保存档案"),
-        this, &MainWindow::ClearLuaMapTarget), tr("地图"));
-    RegisterCommandAction("project.validate", mapMenu->addAction(tr("验证工作区"), this, &MainWindow::ValidateWorkspace), tr("检查"));
-    RegisterCommandAction("project.capabilities", mapMenu->addAction(tr("功能状态"), this, &MainWindow::ShowCapabilities), tr("检查"));
+    mapItems.Command("map.size-analysis", mapSize);
+    // 这两项只是切到对应模块，执行的是模块自己的命令。
+    mapItems.Command("module.map-settings", mapItems.New(tr("地图设置"), this,
+        [this]() { ExecuteCommand("module.map-settings"); }));
+    mapItems.Command("module.entities", mapItems.New(tr("地图实例、区域与镜头"), this,
+        [this]() { ExecuteCommand("module.entities"); }));
+    RegisterCommandAction("map.lua-target", mapItems.Command("map.lua-target", mapItems.New(tr("选择 Lua 保存档案…"),
+        this, &MainWindow::SelectLuaMapTarget)), tr("地图"));
+    RegisterCommandAction("map.lua-target.clear", mapItems.Command("map.lua-target.clear", mapItems.New(tr("清除 Lua 保存档案"),
+        this, &MainWindow::ClearLuaMapTarget)), tr("地图"));
+    RegisterCommandAction("project.validate", mapItems.Command("project.validate",
+        mapItems.New(tr("验证工作区"), this, &MainWindow::ValidateWorkspace)), tr("检查"));
+    RegisterCommandAction("project.capabilities", mapItems.Command("project.capabilities",
+        mapItems.New(tr("功能状态"), this, &MainWindow::ShowCapabilities)), tr("检查"));
+    mapItems.Fill();
     auto* map = MenuAction(this, "lucide/map", tr("地图"));
     map->setMenu(mapMenu);
     header->AddAction(map)->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -260,18 +343,26 @@ void MainWindow::BuildHeader() {
 
     // 设置：本机资源目录与主题。
     auto* settingsMenu = new QMenu(this);
-    auto* applicationSettings = settingsMenu->addAction(tr("应用设置…"), this, &MainWindow::ShowApplicationSettings);
+    MenuSlot settingsItems(slotMenus_, SlotId::kMenuSettings, settingsMenu, SlotGroup::kSettingsApplication);
+    auto* applicationSettings = settingsItems.New(tr("应用设置…"), this, &MainWindow::ShowApplicationSettings);
     applicationSettings->setObjectName("applicationSettingsAction");
     RegisterCommandAction("settings.application", applicationSettings, tr("设置"));
-    auto* updates = settingsMenu->addAction(tr("检查更新…"), this, &MainWindow::ShowUpdates);
+    settingsItems.Command("settings.application", applicationSettings);
+    auto* updates = settingsItems.New(tr("检查更新…"), this, &MainWindow::ShowUpdates);
     updates->setObjectName(QStringLiteral("applicationUpdatesAction"));
     RegisterCommandAction("settings.updates", updates, tr("设置"));
-    settingsMenu->addSeparator();
-    RegisterCommandAction("settings.game", settingsMenu->addAction(tr("Warcraft III 安装目录…"), this, &MainWindow::SelectGameRoot), tr("设置"));
-    RegisterCommandAction("settings.resources", settingsMenu->addAction(tr("扩展资源目录…"), this, &MainWindow::SelectExtraIconDir), tr("设置"));
-    RegisterCommandAction("settings.triggers", settingsMenu->addAction(tr("触发器定义目录…"), this, &MainWindow::SelectUiDataRoot), tr("设置"));
-    settingsMenu->addSeparator();
-    auto* themeMenu = settingsMenu->addMenu(tr("主题"));
+    settingsItems.Command("settings.updates", updates);
+    settingsItems.Group(SlotGroup::kSettingsPaths);
+    RegisterCommandAction("settings.game", settingsItems.Command("settings.game",
+        settingsItems.New(tr("Warcraft III 安装目录…"), this, &MainWindow::SelectGameRoot)), tr("设置"));
+    RegisterCommandAction("settings.resources", settingsItems.Command("settings.resources",
+        settingsItems.New(tr("扩展资源目录…"), this, &MainWindow::SelectExtraIconDir)), tr("设置"));
+    RegisterCommandAction("settings.triggers", settingsItems.Command("settings.triggers",
+        settingsItems.New(tr("触发器定义目录…"), this, &MainWindow::SelectUiDataRoot)), tr("设置"));
+    settingsItems.Group(SlotGroup::kSettingsAppearance);
+    // 主题子菜单的内容是主题清单，不是插槽；这里只登记子菜单这一项。
+    auto* themeMenu = new QMenu(tr("主题"), settingsMenu);
+    settingsItems.Item("settings.theme", themeMenu->menuAction());
     auto* themes = new QActionGroup(themeMenu);
     for (const QString& id : War3Map::UiKit::ThemeManager::ThemeIds()) {
         auto* action = themeMenu->addAction(War3Map::UiKit::ThemeManager::ThemeLabel(id));
@@ -289,29 +380,37 @@ void MainWindow::BuildHeader() {
             action->setChecked(action->data().toString() == themeManager_->CurrentThemeId());
         }
     });
-    settingsMenu->addSeparator();
-    auto* about = settingsMenu->addAction(tr("关于 Audastra"), this, &MainWindow::ShowAbout);
+    settingsItems.Group(SlotGroup::kSettingsAbout);
+    auto* about = settingsItems.New(tr("关于 Audastra"), this, &MainWindow::ShowAbout);
     about->setObjectName(QStringLiteral("applicationAboutAction"));
     RegisterCommandAction("application.about", about, tr("帮助"));
+    settingsItems.Command("application.about", about);
+    settingsItems.Fill();
     auto* settings = MenuAction(this, "lucide/settings-2", tr("设置"));
     settings->setMenu(settingsMenu);
     header->AddAction(settings);
     auto* helpMenu = new QMenu(this);
-    auto* usage = helpMenu->addAction(tr("使用帮助"), this, &MainWindow::ShowHelp);
+    MenuSlot helpItems(slotMenus_, SlotId::kMenuHelp, helpMenu, SlotGroup::kHelpMain);
+    auto* usage = helpItems.New(tr("使用帮助"), this, &MainWindow::ShowHelp);
     usage->setObjectName(QStringLiteral("applicationHelpAction"));
     usage->setShortcut(QKeySequence::HelpContents);
     usage->setShortcutContext(Qt::ApplicationShortcut);
-    addAction(usage);
     RegisterCommandAction("application.help", usage, tr("帮助"));
-    auto* feedback = helpMenu->addAction(tr("反馈…"), this, &MainWindow::ShowFeedback);
+    helpItems.Command("application.help", usage);
+    auto* feedback = helpItems.New(tr("反馈…"), this, &MainWindow::ShowFeedback);
     feedback->setObjectName(QStringLiteral("applicationFeedbackAction"));
     RegisterCommandAction("application.feedback", feedback, tr("帮助"));
-    auto* errorReport = helpMenu->addAction(tr("导出错误报告…"), this, &MainWindow::ShowErrorReport);
+    helpItems.Command("application.feedback", feedback);
+    auto* errorReport = helpItems.New(tr("导出错误报告…"), this, &MainWindow::ShowErrorReport);
     errorReport->setObjectName(QStringLiteral("applicationErrorReportAction"));
     RegisterCommandAction("application.error_report", errorReport, tr("帮助"));
-    auto* logFolder = helpMenu->addAction(tr("打开日志文件夹"), this, &MainWindow::OpenLogFolder);
+    helpItems.Command("application.error_report", errorReport);
+    auto* logFolder = helpItems.New(tr("打开日志文件夹"), this, &MainWindow::OpenLogFolder);
     logFolder->setObjectName(QStringLiteral("applicationLogFolderAction"));
     RegisterCommandAction("application.log_folder", logFolder, tr("帮助"));
+    helpItems.Command("application.log_folder", logFolder);
+    helpItems.Fill();
+    addAction(usage);
     auto* help = MenuAction(this, "lucide/circle-help", tr("帮助"));
     help->setMenu(helpMenu);
     header->AddAction(help);

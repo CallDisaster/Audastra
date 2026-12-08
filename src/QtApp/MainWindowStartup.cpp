@@ -53,8 +53,9 @@ void MainWindow::SetupStartupPage() {
     ShowBaseWorkspace();
 }
 
+// 只建子菜单，不把它加进文件菜单：调用方把它的 menuAction 登记到 menus.file 插槽，由插槽按顺序填进去。
 void MainWindow::SetupRecentMapsMenu(QMenu* fileMenu) {
-    recentMapsMenu_ = fileMenu->addMenu(tr("最近地图"));
+    recentMapsMenu_ = new QMenu(tr("最近地图"), fileMenu);
     recentMapsMenu_->setObjectName(QStringLiteral("recentMapsMenu"));
     auto* scroll = new QScrollArea(recentMapsMenu_);
     scroll->setObjectName(QStringLiteral("recentMapsMenuScroll"));
