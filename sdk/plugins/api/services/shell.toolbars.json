@@ -1,0 +1,8 @@
+{
+  "id": "shell.toolbars",
+  "contract": "1.0.0",
+  "summary": "按钮条和停靠面板的摆放：各页按插槽表里的清单摆自己的控件，每页一个摆放器。这一版只登记说明。",
+  "replace": "no",
+  "hookable": false,
+  "methods": []
+}

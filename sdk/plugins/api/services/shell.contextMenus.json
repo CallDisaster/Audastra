@@ -1,0 +1,8 @@
+{
+  "id": "shell.contextMenus",
+  "contract": "1.0.0",
+  "summary": "右键菜单。和顶栏菜单是同一个插槽宿主（shell.menus）；这一版只登记说明。",
+  "replace": "no",
+  "hookable": false,
+  "methods": []
+}

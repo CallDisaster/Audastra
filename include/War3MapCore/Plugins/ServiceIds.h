@@ -9,6 +9,11 @@ inline constexpr std::string_view kShellModules = "shell.modules";
 inline constexpr std::string_view kShellCommands = "shell.commands";
 // 菜单类插槽的宿主：内容由贡献决定，本身不能替换。
 inline constexpr std::string_view kShellMenus = "shell.menus";
+// 右键菜单、按钮条和面板、状态栏。前两样和顶栏菜单用的是同一张插槽表，状态栏这一版还是手写的；
+// 三项都没有单独的对象，服务表里各登记一行说明，把名字和“不能替换”的规矩先定下。
+inline constexpr std::string_view kShellContextMenus = "shell.contextMenus";
+inline constexpr std::string_view kShellToolbars = "shell.toolbars";
+inline constexpr std::string_view kShellStatus = "shell.status";
 // 事件总线：编辑器里“发生了什么”的统一出口。
 inline constexpr std::string_view kShellEvents = "shell.events";
 // 选中广播：各模块当前选中了什么。

@@ -18,10 +18,13 @@ inline constexpr Contract kServices[] = {
     {"save.participants", "1.0.0"},
     {"script.sections", "1.0.0"},
     {"shell.commands", "1.0.0"},
+    {"shell.contextMenus", "1.0.0"},
     {"shell.events", "1.0.0"},
     {"shell.menus", "1.0.0"},
     {"shell.modules", "1.0.0"},
     {"shell.selection", "1.0.0"},
+    {"shell.status", "1.0.0"},
+    {"shell.toolbars", "1.0.0"},
     {"world.renderBackend", "2.0.0"},
 };
 

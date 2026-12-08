@@ -1,0 +1,8 @@
+{
+  "id": "shell.status",
+  "contract": "1.0.0",
+  "summary": "状态栏。这一版里面的项仍是手写的，还没有插槽；只登记说明。",
+  "replace": "no",
+  "hookable": false,
+  "methods": []
+}

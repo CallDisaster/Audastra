@@ -117,6 +117,12 @@ void EditorParts::RegisterServices() {
         {std::string(Id::kShellCommands), "1.0.0", "core", "Services::CommandRegistry", ServiceReplace::No, true}, &commandRegistry_));
     require(services_.Register<War3Map::QtPlugins::SlotMenus>(
         {std::string(Id::kShellMenus), "1.0.0", "core", "QtPlugins::SlotMenus", ServiceReplace::No, false}, &slotMenus_));
+    require(services_.Describe({std::string(Id::kShellContextMenus), "1.0.0", "core",
+        "QtPlugins::SlotMenus, the same host as shell.menus", ServiceReplace::No, false}));
+    require(services_.Describe({std::string(Id::kShellToolbars), "1.0.0", "core",
+        "QtPlugins::SlotLayout, one per page, over the slot table held by shell.menus", ServiceReplace::No, false}));
+    require(services_.Describe({std::string(Id::kShellStatus), "1.0.0", "core",
+        "QStatusBar of the shell window; its items are still built by hand", ServiceReplace::No, false}));
     require(services_.Register<War3Map::Plugins::EventBus>(
         {std::string(Id::kShellEvents), "1.0.0", "core", "Plugins::EventBus", ServiceReplace::No, true}, &events_));
     require(services_.Register<War3Map::Plugins::SelectionBroadcast>(
