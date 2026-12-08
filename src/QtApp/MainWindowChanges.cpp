@@ -53,13 +53,12 @@ QString ContentValue(const std::optional<Objects::Value>& value) {
 } // namespace
 
 void MainWindow::SetupChangesPanel() {
-    changesDock_ = new QDockWidget(tr("修改"), this);
-    changesDock_->setObjectName("projectChangesDock");
+    changesDock_ = NewShellPanel("changes");
     changesDock_->setAllowedAreas(Qt::RightDockWidgetArea);
     changesDock_->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
     changesPanel_ = new ChangesPanel(changesDock_);
     changesDock_->setWidget(changesPanel_);
-    addDockWidget(Qt::RightDockWidgetArea, changesDock_);
+    DockShellPanel("changes", changesDock_);
     resizeDocks({changesDock_}, {420}, Qt::Horizontal);
     changesDock_->hide();
     connect(changesPanel_, &ChangesPanel::SaveRequested, this, [this]() { ExecuteCommand("file.save.map"); });

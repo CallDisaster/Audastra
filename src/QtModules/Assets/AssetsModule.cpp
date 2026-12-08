@@ -6,6 +6,8 @@
 #include "EditorProject.h"
 #include "Icons/SvgIcons.h"
 #include "Modules/ModuleHost.h"
+#include "SlotLayout.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 #include "Widgets/SearchField.h"
 
 #include <QAction>
@@ -87,19 +89,22 @@ QWidget* AssetsModule::Widget() {
     toolbarTitle_->setObjectName("sectionTitle");
     toolbar->addWidget(toolbarTitle_);
     toolbar->addSpacing(12);
-    const auto button = [&](const char* name, const QString& text, const char* icon, const QString& tip) {
+    // 标题、间隔、“更多”和搜索框是这一行自己的；四个操作按钮登记到 toolbars.assets，按清单的顺序摆。
+    QtPlugins::SlotLayout bar(slotMenus_.Get().Slots(), Plugins::SlotId::kToolbarAssets);
+    bar.Group(Plugins::SlotGroup::kBarAssetsActions);
+    const auto button = [&](const char* id, const char* name, const QString& text, const char* icon, const QString& tip) {
         auto* item = new QPushButton(UiKit::SvgIcon(QString::fromLatin1(icon)), text, page_);
         item->setObjectName(QString::fromLatin1(name));
         item->setToolTip(tip);
-        toolbar->addWidget(item);
-        return item;
+        return bar.Add(id, item);
     };
-    auto* importButton = button("addImportButton", tr("导入文件…"), "lucide/file-plus-2", tr("把磁盘文件导入到当前文件夹（也可以直接拖进来）"));
+    auto* importButton = button("import", "addImportButton", tr("导入文件…"), "lucide/file-plus-2", tr("把磁盘文件导入到当前文件夹（也可以直接拖进来）"));
     importButton_ = importButton;
-    auto* folderButton = button("newAssetFolderButton", tr("新建文件夹"), "lucide/folder-plus", tr("在当前文件夹中新建文件夹"));
-    auto* renameButton = button("renameAssetButton", tr("重命名"), "lucide/pencil", tr("修改完整路径（F2）"));
-    auto* deleteButton = button("removeImportButton", tr("删除"), "lucide/trash-2", tr("从地图中删除选中的资源（保存时生效，可撤销）"));
+    auto* folderButton = button("newFolder", "newAssetFolderButton", tr("新建文件夹"), "lucide/folder-plus", tr("在当前文件夹中新建文件夹"));
+    auto* renameButton = button("rename", "renameAssetButton", tr("重命名"), "lucide/pencil", tr("修改完整路径（F2）"));
+    auto* deleteButton = button("delete", "removeImportButton", tr("删除"), "lucide/trash-2", tr("从地图中删除选中的资源（保存时生效，可撤销）"));
     secondaryButtons_ = {folderButton, renameButton, deleteButton};
+    (void)bar.Fill([toolbar](QWidget* widget) { toolbar->addWidget(widget); });
     moreButton_ = new QToolButton(toolbar_);
     moreButton_->setObjectName("assetMoreActions");
     moreButton_->setText(tr("更多"));

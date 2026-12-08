@@ -4,6 +4,7 @@
 #include "EditorProject.h"
 #include "Commands/MapDataCommands.h"
 #include "ProjectAuxiliaryEdits.h"
+#include "SlotLayout.h"
 #include "Icons/IconProvider.h"
 #include "Icons/SvgIcons.h"
 #include "Widgets/SearchField.h"
@@ -12,6 +13,7 @@
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/MapData/MapFields.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 
 #include <QHeaderView>
@@ -206,8 +208,12 @@ QWidget* MapEntitiesModule::Widget() {
     UiKit::InstallSearchIcon(filter_);
     rawFields_ = new QCheckBox(tr("显示原始字段"), page_);
     rawFields_->setObjectName("mapEntitiesRawFields");
-    actions->addWidget(add);
-    actions->addWidget(remove);
+    // “新建”“删除选中”登记到 toolbars.entities，按清单的顺序摆；筛选框和右边的开关是这一行自己的。
+    QtPlugins::SlotLayout bar(slotMenus_.Get().Slots(), Plugins::SlotId::kToolbarEntities);
+    bar.Group(Plugins::SlotGroup::kBarEntitiesActions);
+    bar.Add("add", add);
+    bar.Add("deleteSelected", remove);
+    (void)bar.Fill([actions](QWidget* widget) { actions->addWidget(widget); });
     actions->addWidget(filter_, 1);
     actions->addStretch();
     actions->addWidget(rawFields_);

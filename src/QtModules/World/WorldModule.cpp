@@ -18,6 +18,7 @@
 #include "WorldPickBroker.h"
 #include "ObjectNames.h"
 #include "ProjectSurfaceMaterials.h"
+#include "SlotLayout.h"
 #include "WorldSurfaceMaterialPanel.h"
 #include "Commands/MapDataCommands.h"
 #include "War3MapCore/Render/EditorOverlay.h"
@@ -30,6 +31,7 @@
 #include "War3MapCore/MapData/TerrainRampEditing.h"
 #include "War3MapCore/Render/SceneEnvironment.h"
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 
 #include "Icons/SvgIcons.h"
@@ -411,34 +413,61 @@ QWidget* WorldModule::Widget() {
         result->setTitleBarWidget(titleBar);
         worldDockHost_->addDockWidget(area, result); return result;
     };
-    toolDock_ = dock("worldToolDock", tr("场景目录"), BuildToolPanel(), Qt::LeftDockWidgetArea);
-    assetBrowser_ = new WorldAssetBrowser(project_.iconProvider_.get(), backend_, worldDockHost_, backend_ == nullptr);
-    assetDock_ = dock("worldAssetDock", tr("资源浏览器"), assetBrowser_, Qt::LeftDockWidgetArea);
-    inspectorDock_ = dock("worldInspectorDock", tr("属性"), BuildInspector(), Qt::RightDockWidgetArea);
-    worldDockHost_->tabifyDockWidget(toolDock_, assetDock_); toolDock_->raise();
-    // WarVK 的两个面板按登记的界面入口建（不带或关掉 WarVK 时不建）；与属性同组，默认显示属性。
+    // 面板登记到 world.dock，按清单的顺序建。分组是默认停靠的一侧；同一侧的第二个起和第一个叠成标签页，默认显示第一个。
     using Plugins::UiSlot;
     namespace WarVKUi = Plugins::WarVKUi;
+    QtPlugins::SlotLayout panels(slotMenus_.Get().Slots(), Plugins::UiSlotName(UiSlot::WorldDock));
+    Qt::DockWidgetArea side = Qt::LeftDockWidgetArea;
+    QDockWidget* anchor = nullptr; // 当前这一侧的第一个面板
+    const auto join = [this, &anchor](QDockWidget* panel) {
+        if (!anchor) { anchor = panel; return; }
+        worldDockHost_->tabifyDockWidget(anchor, panel); anchor->raise();
+    };
+    const auto describe = [](const QString& title, const char* name) {
+        Plugins::SlotItem item;
+        item.title = title.toStdString();
+        item.objectName = name;
+        return item;
+    };
+    panels.Group(Plugins::SlotGroup::kPanelLeft);
+    panels.AddStep("outliner", describe(tr("场景目录"), "worldToolDock"), [&] {
+        toolDock_ = dock("worldToolDock", tr("场景目录"), BuildToolPanel(), side); join(toolDock_);
+    });
+    panels.AddStep("assets", describe(tr("资源浏览器"), "worldAssetDock"), [&] {
+        assetBrowser_ = new WorldAssetBrowser(project_.iconProvider_.get(), backend_, worldDockHost_, backend_ == nullptr);
+        assetDock_ = dock("worldAssetDock", tr("资源浏览器"), assetBrowser_, side); join(assetDock_);
+    });
+    panels.Group(Plugins::SlotGroup::kPanelRight);
+    panels.AddStep("inspector", describe(tr("属性"), "worldInspectorDock"), [&] {
+        inspectorDock_ = dock("worldInspectorDock", tr("属性"), BuildInspector(), side); join(inspectorDock_);
+    });
+    // WarVK 的两个面板是它登记的入口（不带或关掉 WarVK 时不建），内容由这里代建；默认和属性同组。
     if (const auto* entry = Plugins::ShownUiContribution(UiSlot::WorldDock, Plugins::kWarVKPluginId, WarVKUi::kMaterialDock)) {
-        materialPanel_ = new WorldSurfaceMaterialPanel(project_, worldDockHost_);
-        materialPanel_->SetResourcePickerFactory(resourcePickerFactory_);
-        materialDock_ = dock(entry->item.objectName.c_str(), QString::fromStdString(entry->item.title), materialPanel_,
-            Qt::RightDockWidgetArea);
-        worldDockHost_->tabifyDockWidget(inspectorDock_, materialDock_); inspectorDock_->raise();
-    }
-    if (const auto* entry = Plugins::ShownUiContribution(UiSlot::WorldDock, Plugins::kWarVKPluginId, WarVKUi::kPointLightDock)) {
-        // 点光：同一张点光表加视口放置；面板关掉时视口不画点光标记。
-        pointLightPanel_ = new WorldPointLightPanel(project_, worldDockHost_);
-        pointLightDock_ = dock(entry->item.objectName.c_str(), QString::fromStdString(entry->item.title), pointLightPanel_,
-            Qt::RightDockWidgetArea);
-        worldDockHost_->tabifyDockWidget(inspectorDock_, pointLightDock_); inspectorDock_->raise();
-        connect(pointLightPanel_, &WorldPointLightPanel::OverlayChanged, this, &WorldModule::UpdateOverlay);
-        connect(pointLightDock_->toggleViewAction(), &QAction::toggled, this, [this] { UpdateOverlay(); });
-        connect(pointLightPanel_, &WorldPointLightPanel::PlacementRequested, this, &WorldModule::StartPointLightPlacing);
-        connect(pointLightPanel_, &WorldPointLightPanel::PlacementCancelRequested, this, [this] {
-            if (pointLightPlacing_) { StopPointLightPlacing(true); UpdateToolState(); }
+        (void)panels.BindStep(Plugins::kWarVKPluginId, WarVKUi::kMaterialDock, [&, entry] {
+            materialPanel_ = new WorldSurfaceMaterialPanel(project_, worldDockHost_);
+            materialPanel_->SetResourcePickerFactory(resourcePickerFactory_);
+            materialDock_ = dock(entry->item.objectName.c_str(), QString::fromStdString(entry->item.title), materialPanel_, side);
+            join(materialDock_);
         });
     }
+    if (const auto* entry = Plugins::ShownUiContribution(UiSlot::WorldDock, Plugins::kWarVKPluginId, WarVKUi::kPointLightDock)) {
+        (void)panels.BindStep(Plugins::kWarVKPluginId, WarVKUi::kPointLightDock, [&, entry] {
+            // 点光：同一张点光表加视口放置；面板关掉时视口不画点光标记。
+            pointLightPanel_ = new WorldPointLightPanel(project_, worldDockHost_);
+            pointLightDock_ = dock(entry->item.objectName.c_str(), QString::fromStdString(entry->item.title), pointLightPanel_, side);
+            join(pointLightDock_);
+            connect(pointLightPanel_, &WorldPointLightPanel::OverlayChanged, this, &WorldModule::UpdateOverlay);
+            connect(pointLightDock_->toggleViewAction(), &QAction::toggled, this, [this] { UpdateOverlay(); });
+            connect(pointLightPanel_, &WorldPointLightPanel::PlacementRequested, this, &WorldModule::StartPointLightPlacing);
+            connect(pointLightPanel_, &WorldPointLightPanel::PlacementCancelRequested, this, [this] {
+                if (pointLightPlacing_) { StopPointLightPlacing(true); UpdateToolState(); }
+            });
+        });
+    }
+    (void)panels.Fill({}, [&side, &anchor](std::string_view group) {
+        side = group == Plugins::SlotGroup::kPanelLeft ? Qt::LeftDockWidgetArea : Qt::RightDockWidgetArea;
+        anchor = nullptr;
+    });
     // 资源浏览器与属性面板标题固定为功能名；场景目录的紧凑标题取决于它是否与其他面板成组。
     // 任一面板浮动、移动或拆出分组都会使停靠布局重排，所以在停靠宿主每次重排后统一同步，
     // 不只跟随场景目录自己的信号（另一面板移出分组时它收不到信号）。

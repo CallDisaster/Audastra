@@ -135,6 +135,7 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
     BuildHeader();
     SetupStartupPage();
     BuildStatusBar();
+    RegisterShellPanels();
     BuildDiagnosticsView();
     ApplyTheme();
 

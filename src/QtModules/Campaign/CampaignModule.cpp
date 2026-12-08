@@ -4,6 +4,8 @@
 #include "EditorProject.h"
 #include "MapSavePreferences.h"
 #include "Modules/ModuleHost.h"
+#include "SlotLayout.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 #include "Icons/SvgIcons.h"
 
 #include <QDialog>
@@ -112,10 +114,13 @@ void CampaignModule::BuildPage() {
     page_ = new QWidget; page_->setObjectName("campaignWorkspace");
     auto* layout = new QVBoxLayout(page_); layout->setContentsMargins(12, 10, 12, 10); layout->setSpacing(8);
     auto* toolbar = new QHBoxLayout; toolbar->setSpacing(6);
+    // 这一行的按钮登记到 toolbars.campaign（贡献 id 就是按钮的 objectName），按清单的顺序摆；中间的弹性空白是这一行自己的。
+    QtPlugins::SlotLayout bar(slotMenus_.Get().Slots(), Plugins::SlotId::kToolbarCampaign);
+    bar.Group(Plugins::SlotGroup::kBarCampaignFile);
     const auto action = [&](const QString& text, const char* name, const char* icon, const auto& handler) {
         auto* button = new QPushButton(text, page_); button->setObjectName(name);
         if (icon) button->setIcon(UiKit::SvgIcon(QLatin1String(icon)));
-        toolbar->addWidget(button);
+        bar.Add(name, button);
         connect(button, &QPushButton::clicked, this, handler); return button;
     };
     action(tr("新建战役"), "newCampaign", "lucide/file-plus-2", [this] { (void)New(); });
@@ -127,9 +132,12 @@ void CampaignModule::BuildPage() {
     });
     action(tr("保存"), "saveCampaign", "lucide/save", [this] { (void)Save(); });
     action(tr("另存为…"), "saveCampaignAs", nullptr, [this] { (void)Save(true); });
-    toolbar->addStretch();
+    bar.Group(Plugins::SlotGroup::kBarCampaignShared);
     action(tr("应用共享修改"), "applyCampaignShared", "lucide/check", [this] { (void)FlushDraft(); });
     action(tr("放弃共享草稿"), "discardCampaignShared", "lucide/rotate-ccw", [this] { ReloadShared(); RefreshSettings(); settingsDirty_ = false; emit Changed(); });
+    (void)bar.Fill([toolbar](QWidget* widget) { toolbar->addWidget(widget); }, [toolbar](std::string_view group) {
+        if (group == Plugins::SlotGroup::kBarCampaignShared) toolbar->addStretch();
+    });
     layout->addLayout(toolbar);
     summary_ = new QLabel(tr("未打开战役"), page_); summary_->setWordWrap(true); summary_->setObjectName("campaignStatus"); layout->addWidget(summary_);
     tabs_ = new QTabWidget(page_); tabs_->setObjectName("campaignTabs"); layout->addWidget(tabs_, 1);

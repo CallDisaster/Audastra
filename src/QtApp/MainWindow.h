@@ -257,6 +257,11 @@ private:
     void ShowHelp();
     void BuildStatusBar();
     void BuildDiagnosticsView();
+    // 外壳的停靠面板（诊断、修改、助手）登记在 panels.shell：标题、objectName 和默认停靠的一侧都以登记为准。
+    // 面板各自在用到时才建：NewShellPanel 按登记建出空面板，设好内容后 DockShellPanel 停到登记的那一侧。
+    void RegisterShellPanels();
+    [[nodiscard]] QDockWidget* NewShellPanel(std::string_view id);
+    void DockShellPanel(std::string_view id, QDockWidget* dock);
     void ConnectModules();
     void SetProjectTitle(const QString& title, const QString& tooltip);
     void RefreshVariablesPage();

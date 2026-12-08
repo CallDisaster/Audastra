@@ -6,12 +6,14 @@
 #include "Widgets/ResponsiveToolBar.h"
 #include "Modules/ModuleHost.h"
 #include "ObjectNames.h"
+#include "SlotLayout.h"
 #include "TriggerModels.h"
 #include "TriggerSentenceDelegate.h"
 
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 #include "Widgets/SearchField.h"
 #include "Widgets/CodeView.h"
 #include "Widgets/CodeProblemsView.h"
@@ -55,6 +57,9 @@ void TriggerModule::BuildPage() {
     auto* commands = commandBar->ContentLayout();
     commands->setContentsMargins(10, 6, 10, 6);
     commands->setSpacing(6);
+    // 条上的按钮登记到 toolbars.triggers，最后按清单的顺序摆；分隔线和弹性空白是这一条自己的，换组时放。
+    QtPlugins::SlotLayout bar(slotMenus_.Get().Slots(), Plugins::SlotId::kToolbarTriggers);
+    bar.Group(Plugins::SlotGroup::kBarTriggersStatement);
     addEventButton_ = new QPushButton(tr("新事件"), commandBar);
     addConditionButton_ = new QPushButton(tr("新条件"), commandBar);
     addActionButton_ = new QPushButton(tr("新动作"), commandBar);
@@ -65,14 +70,15 @@ void TriggerModule::BuildPage() {
     editEcaButton_->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/pencil")));
     addActionButton_->setObjectName("primaryButton");
     editEcaButton_->setObjectName("accentButton");
-    for (QPushButton* button : {addEventButton_, addConditionButton_, addActionButton_, editEcaButton_}) {
-        button->setEnabled(false);
-        commands->addWidget(button);
-    }
+    for (QPushButton* button : {addEventButton_, addConditionButton_, addActionButton_, editEcaButton_}) button->setEnabled(false);
+    bar.Add("addEvent", addEventButton_);
+    bar.Add("addCondition", addConditionButton_);
+    bar.Add("addAction", addActionButton_);
+    bar.Add("editParameters", editEcaButton_);
     auto* divider = new QFrame(commandBar);
     divider->setFrameShape(QFrame::VLine);
     divider->setObjectName("commandDivider");
-    commands->addWidget(divider);
+    bar.Group(Plugins::SlotGroup::kBarTriggersEdit);
     // 撤销 / 重做按钮保留在命令条上，显示将要撤销的动作名称。
     auto* undoButton = new QPushButton(tr("撤销"), commandBar);
     auto* redoButton = new QPushButton(tr("重做"), commandBar);
@@ -80,42 +86,46 @@ void TriggerModule::BuildPage() {
     redoButton->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/redo-2")));
     undoButton->setEnabled(false);
     redoButton->setEnabled(false);
-    commands->addWidget(undoButton);
-    commands->addWidget(redoButton);
+    bar.Add("undo", undoButton);
+    bar.Add("redo", redoButton);
     auto* variablesButton = new QPushButton(tr("变量…"), commandBar);
     variablesButton->setObjectName("quietButton");
     variablesButton->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/variable")));
     variablesButton->setToolTip(tr("管理全局变量（新建/重命名/删除，可撤销）"));
-    commands->addWidget(variablesButton);
+    bar.Add("variables", variablesButton);
     auto* replaceButton = new QPushButton(tr("查找/替换…"), commandBar);
     replaceButton->setObjectName(QStringLiteral("quietButton"));
     replaceButton->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/search")));
     replaceButton->setProperty("triggerFindReplaceButton", true);
     replaceButton->setToolTip(tr("查找传统触发器参数和引用；预览后一次撤销整批变量或物体替换"));
     connect(replaceButton, &QPushButton::clicked, this, &TriggerModule::ShowFindReplace);
-    commands->addWidget(replaceButton);
+    bar.Add("findReplace", replaceButton);
     mapScriptButton_ = new QPushButton(tr("地图脚本"), commandBar);
     mapScriptButton_->setObjectName("triggerMapScriptButton");
     mapScriptButton_->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/code-xml")));
     mapScriptButton_->setToolTip(tr("只读查看 war3map.j"));
-    commands->addWidget(mapScriptButton_);
+    bar.Add("mapScript", mapScriptButton_);
     auto* globalCode = new QPushButton(tr("全局代码"), commandBar);
     globalCode->setObjectName("triggerGlobalCodeButton");
     globalCode->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/file-code-2")));
     globalCode->setToolTip(tr("编辑地图头部的 JASS / vJass 全局自定义代码（WCT）；原生 Lua 地图按其来源语言编辑。"));
-    commands->addWidget(globalCode);
+    bar.Add("globalCode", globalCode);
     connect(globalCode, &QPushButton::clicked, this, [this] { (void)ShowGlobalCustomCode(); });
-    commands->addStretch();
+    bar.Group(Plugins::SlotGroup::kBarTriggersLibrary);
     auto* libraries = new QPushButton(tr("函数库…"), commandBar);
     libraries->setObjectName("quietButton");
     libraries->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/layers")));
     libraries->setToolTip(tr("启用 / 排序函数库，查看本图用到的包与同名定义冲突"));
-    commands->addWidget(libraries);
+    bar.Add("libraries", libraries);
     auto* selectUiRoot = new QPushButton(tr("UI 数据根"), commandBar);
     selectUiRoot->setObjectName("quietButton");
     selectUiRoot->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/folder-open")));
-    commands->addWidget(selectUiRoot);
+    bar.Add("uiRoot", selectUiRoot);
     connect(libraries, &QPushButton::clicked, this, &TriggerModule::OpenUiLibraries);
+    (void)bar.Fill([commands](QWidget* widget) { commands->addWidget(widget); }, [commands, divider](std::string_view group) {
+        if (group == Plugins::SlotGroup::kBarTriggersEdit) commands->addWidget(divider);
+        else if (group == Plugins::SlotGroup::kBarTriggersLibrary) commands->addStretch();
+    });
     layout->addWidget(commandBar);
 
     auto* splitter = new QSplitter(page_);
@@ -149,14 +159,18 @@ void TriggerModule::BuildPage() {
     UiKit::SetToolButtonSvgIcon(*newCategory, QStringLiteral("lucide/folder-plus"), tr("新建类别"));
     newCategory->setToolTip(tr("新建类别 · Ctrl+G"));
     newCategory->setAutoRaise(true);
-    explorerHeading->addWidget(newTrigger);
     auto* newCustom = new QToolButton(explorerPane);
     newCustom->setObjectName("triggerNewCustomCode");
     UiKit::SetToolButtonSvgIcon(*newCustom, QStringLiteral("lucide/file-code-2"), tr("新建自定义代码"));
     newCustom->setToolTip(tr("新建自定义代码"));
     newCustom->setAutoRaise(true);
-    explorerHeading->addWidget(newCustom);
-    explorerHeading->addWidget(newCategory);
+    // 标题行右边的三个按钮登记到 toolbars.triggers.explorer；“新建”的下拉内容跟着按钮走。
+    QtPlugins::SlotLayout explorerBar(slotMenus_.Get().Slots(), Plugins::SlotId::kToolbarTriggersExplorer);
+    explorerBar.Group(Plugins::SlotGroup::kBarExplorerNew);
+    explorerBar.Add("newTrigger", newTrigger);
+    explorerBar.Add("newCustomCode", newCustom);
+    explorerBar.Add("newCategory", newCategory);
+    (void)explorerBar.Fill([explorerHeading](QWidget* widget) { explorerHeading->addWidget(widget); });
     explorerLayout->addLayout(explorerHeading);
     explorerSearch_ = new QLineEdit(explorerPane);
     explorerSearch_->setObjectName("triggerSearch");

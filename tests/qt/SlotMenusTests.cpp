@@ -1,8 +1,13 @@
 // 插槽菜单：SlotMenus 按登记表的分组和顺序把项填进 QMenu，组间分隔线由它统一加；上下文项每次弹出时现建。
+// 按钮条和面板：SlotLayout 按同一张登记表的顺序把控件交回主人摆、把面板一个个建出来。
+#include "SlotLayout.h"
 #include "SlotMenus.h"
 
 #include <QAction>
+#include <QComboBox>
+#include <QHBoxLayout>
 #include <QMenu>
+#include <QPushButton>
 #include <QtTest>
 
 using War3Map::Plugins::SlotItem;
@@ -10,6 +15,7 @@ using War3Map::Plugins::SlotKind;
 using War3Map::Plugins::SlotRegistry;
 using War3Map::QtPlugins::MenuRuns;
 using War3Map::QtPlugins::SlotContext;
+using War3Map::QtPlugins::SlotLayout;
 using War3Map::QtPlugins::SlotMenus;
 using War3Map::QtPlugins::SlotMenusHandle;
 
@@ -32,6 +38,16 @@ QAction* Named(QObject* parent, const QString& name, const QString& text = {}) {
     auto* action = new QAction(text.isEmpty() ? name : text, parent);
     action->setObjectName(name);
     return action;
+}
+
+QPushButton* NamedButton(QWidget* parent, const QString& name, const QString& text) {
+    auto* button = new QPushButton(text, parent);
+    button->setObjectName(name);
+    return button;
+}
+
+QString GroupName(std::string_view group) {
+    return QString::fromUtf8(group.data(), static_cast<qsizetype>(group.size()));
 }
 
 } // namespace
@@ -214,6 +230,118 @@ private slots:
         SlotMenusHandle attached;
         attached.Attach(&shared);
         QCOMPARE(&attached.Get(), &shared);
+        // 摆按钮条和面板用的是同一张登记表。
+        QCOMPARE(&shared.Slots(), &registry);
+    }
+
+    // 按钮条：控件按清单的分组和顺序交回主人摆，换组时先通知；别的来源登记的项配上控件后一起摆。
+    void BarWidgetsFollowGroupsAndOrder() {
+        SlotRegistry registry;
+        QVERIFY(registry.Define({"toolbars.demo", "1.0.0", SlotKind::Toolbar, "core", {"edit", "extensions", "library"}, {}, false})
+                    .Succeeded());
+        // 插件登记的一项，落在留给插件的那一组。
+        SlotItem pluginItem;
+        pluginItem.group = "extensions";
+        pluginItem.order = 100;
+        pluginItem.title = "插件按钮";
+        QVERIFY(registry.Contribute("toolbars.demo", "demoa", "tool", pluginItem).Succeeded());
+
+        QWidget host;
+        auto* row = new QHBoxLayout(&host);
+        SlotLayout bar(registry, "toolbars.demo");
+        // 建的先后和摆的先后不同：靠右的那一组先登记。
+        bar.Group("library");
+        QPushButton* libraries = bar.Add("libraries", NamedButton(&host, "libraries", QStringLiteral("函数库…")));
+        bar.Group("edit");
+        QPushButton* undo = bar.Add("undo", NamedButton(&host, "undo", QStringLiteral("撤销")));
+        QComboBox* mode = bar.Add("mode", new QComboBox(&host));
+        auto* pluginButton = NamedButton(&host, "pluginTool", QStringLiteral("插件按钮"));
+        auto* pluginBox = new QComboBox(&host);
+        QVERIFY(bar.Bind("demoa", "tool", {pluginButton, pluginBox}));
+        QVERIFY(!bar.Bind("demoa", "missing", {pluginButton}));
+
+        QStringList entered;
+        QList<QWidget*> placed;
+        const int count = bar.Fill([&](QWidget* widget) { row->addWidget(widget); placed << widget; },
+            [&](std::string_view group) { entered << GroupName(group); });
+        QCOMPARE(count, 4);
+        QCOMPARE(entered, (QStringList{"edit", "extensions", "library"}));
+        QVERIFY(placed == (QList<QWidget*>{undo, mode, pluginButton, pluginBox, libraries}));
+        QCOMPARE(row->count(), 5);
+
+        // 清单：标题取按钮此刻的文字，objectName 取控件的；组内顺序从 10 起。
+        const auto items = registry.Ordered("toolbars.demo");
+        QCOMPARE(items.size(), std::size_t{4});
+        QVERIFY(items[0].pluginId == "core" && items[0].id == "undo" && items[0].item.title == "撤销"
+                && items[0].item.objectName == "undo" && items[0].item.order == 10);
+        QVERIFY(items[1].id == "mode" && items[1].item.title.empty() && items[1].item.order == 20);
+        QVERIFY(items[2].pluginId == "demoa" && items[2].id == "tool");
+        QVERIFY(items[3].id == "libraries" && items[3].item.group == "library" && items[3].item.order == 10);
+    }
+
+    // 没配控件的项不摆，它所在的分组也不通知；控件销毁以后那一项跳过。
+    void BarSkipsUnboundAndDestroyedItems() {
+        SlotRegistry registry;
+        QVERIFY(registry.Define({"toolbars.demo", "1.0.0", SlotKind::Toolbar, "core", {"edit", "extensions"}, {}, false}).Succeeded());
+        SlotItem pluginItem;
+        pluginItem.group = "extensions";
+        QVERIFY(registry.Contribute("toolbars.demo", "demoa", "tool", pluginItem).Succeeded());
+
+        QWidget host;
+        SlotLayout bar(registry, "toolbars.demo");
+        bar.Group("edit");
+        QPushButton* undo = bar.Add("undo", NamedButton(&host, "undo", QStringLiteral("撤销")));
+        QPushButton* redo = bar.Add("redo", NamedButton(&host, "redo", QStringLiteral("重做")));
+        delete redo;
+
+        QStringList entered;
+        QList<QWidget*> placed;
+        QCOMPARE(bar.Fill([&](QWidget* widget) { placed << widget; }, [&](std::string_view group) { entered << GroupName(group); }), 1);
+        QCOMPARE(entered, QStringList{"edit"});
+        QVERIFY(placed == QList<QWidget*>{undo});
+        // 清单里两项都还在：登记表只记“登记过什么”。
+        QCOMPARE(registry.Ordered("toolbars.demo").size(), std::size_t{3});
+    }
+
+    // 面板：每项是一件现做的事（建一个面板），按清单的顺序做；分组是默认停靠的一侧。
+    void PanelStepsRunInSlotOrder() {
+        SlotRegistry registry;
+        QVERIFY(registry.Define({"panels.demo", "1.0.0", SlotKind::Panel, "core", {"left", "right"}, {}, false}).Succeeded());
+        SlotItem pluginPanel;
+        pluginPanel.group = "right";
+        pluginPanel.order = 100;
+        pluginPanel.title = "材质";
+        pluginPanel.objectName = "materialDock";
+        QVERIFY(registry.Contribute("panels.demo", "demoa", "material", pluginPanel).Succeeded());
+        // 登记了但这次没配的（入口不显示）：不建。
+        SlotItem hiddenPanel;
+        hiddenPanel.group = "right";
+        hiddenPanel.order = 110;
+        QVERIFY(registry.Contribute("panels.demo", "demoa", "pointLight", hiddenPanel).Succeeded());
+
+        SlotLayout panels(registry, "panels.demo");
+        QStringList built;
+        const auto describe = [](const char* title, const char* name) {
+            SlotItem item;
+            item.title = title;
+            item.objectName = name;
+            return item;
+        };
+        panels.Group("right");
+        panels.AddStep("inspector", describe("属性", "inspectorDock"), [&] { built << "inspector"; });
+        panels.Group("left");
+        panels.AddStep("outliner", describe("场景目录", "toolDock"), [&] { built << "outliner"; });
+        panels.AddStep("assets", describe("资源浏览器", "assetDock"), [&] { built << "assets"; });
+        QVERIFY(panels.BindStep("demoa", "material", [&] { built << "material"; }));
+
+        QStringList sides;
+        QCOMPARE(panels.Fill({}, [&](std::string_view group) { sides << GroupName(group); }), 4);
+        QCOMPARE(built, (QStringList{"outliner", "assets", "inspector", "material"}));
+        QCOMPARE(sides, (QStringList{"left", "right"}));
+        const auto* slot = registry.Find("panels.demo");
+        QVERIFY(slot != nullptr);
+        const auto* outliner = slot->items.Find("core", "outliner");
+        QVERIFY(outliner && outliner->item.objectName == "toolDock" && outliner->item.title == "场景目录" && outliner->item.group == "left");
     }
 };
 

@@ -5,6 +5,7 @@
 #include "EditorProject.h"
 #include "Modules/ModuleHost.h"
 #include "ObjectModels.h"
+#include "SlotLayout.h"
 #include "Widgets/ObjectTreeBrowser.h"
 #include "Widgets/ResponsiveToolBar.h"
 #include "Widgets/SearchField.h"
@@ -14,6 +15,7 @@
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -249,27 +251,31 @@ void ObjectModule::BuildPage() {
     title->setObjectName("paneTitle");
     toolbar->addWidget(title);
     toolbar->addStretch();
+    // 标题和弹性空白是这一条自己的；右边的控件登记到 toolbars.objects，按清单的顺序摆。
+    QtPlugins::SlotLayout bar(slotMenus_.Get().Slots(), Plugins::SlotId::kToolbarObjects);
+    bar.Group(Plugins::SlotGroup::kBarObjectsActions);
     showRawFields_ = new QCheckBox(tr("显示原始字段"));
     showRawFields_->setObjectName("showRawFields");
     showRawFields_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_D));
     showRawFields_->setToolTip(tr("切换字段显示名 · Alt+D"));
-    toolbar->addWidget(showRawFields_);
+    bar.Add("showRawFields", showRawFields_);
     auto* resourceButton = new QPushButton(tr("资源目录…"));
     resourceButton->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/folder-open")));
-    toolbar->addWidget(resourceButton);
+    bar.Add("gameRoot", resourceButton);
     connect(resourceButton, &QPushButton::clicked, this, &ObjectModule::GameRootRequested);
     auto* batchButton = new QPushButton(tr("批量修改…"));
     batchButton->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/layers")));
     batchButton->setObjectName("batchEditObjectsButton");
     batchButton->setToolTip(tr("选择同类地图对象，共同修改一个字段"));
-    toolbar->addWidget(batchButton);
+    bar.Add("batchEdit", batchButton);
     connect(batchButton, &QPushButton::clicked, this, &ObjectModule::BatchEditObjects);
     createObjectButton_ = new QPushButton(tr("新建自定义物体"));
     createObjectButton_->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/plus")));
     createObjectButton_->setProperty("toolbarPriority", 100);
     createObjectButton_->setObjectName("createCustomObjectButton");
-    toolbar->addWidget(createObjectButton_);
+    bar.Add("createObject", createObjectButton_);
     connect(createObjectButton_, &QPushButton::clicked, this, &ObjectModule::CreateNewCustomObject);
+    (void)bar.Fill([toolbar](QWidget* widget) { toolbar->addWidget(widget); });
     layout->addWidget(commandBar);
 
     objectCategories_ = new QListWidget;

@@ -374,7 +374,9 @@ void TestSlotRegistry() {
     for (const UiSlot slot : {UiSlot::MapTestSettings, UiSlot::WorldEffectsSettings, UiSlot::MapSettingsSection, UiSlot::WorldDock,
              UiSlot::WorldToolbar, UiSlot::ObjectFieldAction}) {
         const auto* found = core.Find(UiSlotName(slot));
-        Require(found && found->record.groups.empty(), "legacy entry slot keeps its name");
+        // 世界页的工具条和停靠面板按清单摆，有分组；其余四个仍是单个入口。
+        const bool placed = slot == UiSlot::WorldDock || slot == UiSlot::WorldToolbar;
+        Require(found && found->record.groups.empty() != placed, "legacy entry slot keeps its name");
         legacyItems += found->items.Size();
     }
     Require(legacyItems == BuiltinUiContributions().Size() && legacyItems == 7, "builtin entries are listed in their slots");
@@ -383,6 +385,18 @@ void TestSlotRegistry() {
             && docks[0].item.objectName == "worldMaterialDock" && docks[1].id == WarVKUi::kPointLightDock, "dock order kept");
     Require(core.Find(UiSlotName(UiSlot::WorldDock))->record.kind == SlotKind::Panel
             && core.Find(UiSlotName(UiSlot::WorldToolbar))->record.kind == SlotKind::Toolbar, "legacy slot kinds");
+    Require(docks[0].item.group == SlotGroup::kPanelRight && docks[1].item.group == SlotGroup::kPanelRight, "plugin docks default to the right");
+    const auto bar = core.Ordered(UiSlotName(UiSlot::WorldToolbar));
+    Require(bar.size() == 1 && bar[0].id == WarVKUi::kLightingToolbar && bar[0].item.group == SlotGroup::kBarWorldExtensions,
+        "plugin toolbar entry sits in the extensions group");
+    for (const std::string_view id : {SlotId::kToolbarTriggers, SlotId::kToolbarTriggersExplorer, SlotId::kToolbarObjects,
+             SlotId::kToolbarGameUi, SlotId::kToolbarAssets, SlotId::kToolbarCampaign, SlotId::kToolbarEntities}) {
+        const auto* slot = core.Find(id);
+        Require(slot && slot->record.kind == SlotKind::Toolbar && !slot->record.groups.empty() && slot->items.Size() == 0
+                && !slot->record.open, "page toolbar slot");
+    }
+    const auto* shellPanels = core.Find(SlotId::kPanelsShell);
+    Require(shellPanels && shellPanels->record.kind == SlotKind::Panel && shellPanels->record.groups.size() == 2, "shell panel slot");
 }
 
 void TestOwnedMembers() {

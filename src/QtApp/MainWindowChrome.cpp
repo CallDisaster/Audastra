@@ -445,9 +445,47 @@ void MainWindow::BuildStatusBar() {
     statusLiveLink_->hide();
 }
 
+namespace {
+const War3Map::Plugins::SlotRegistry::Items::Entry& ShellPanelEntry(const War3Map::Plugins::SlotRegistry& registry, std::string_view id) {
+    const auto* slot = registry.Find(War3Map::Plugins::SlotId::kPanelsShell);
+    const auto* entry = slot ? slot->items.Find("core", id) : nullptr;
+    // 没登记就建面板是代码写错了。
+    if (!entry) qFatal("shell panel %s is not registered", std::string(id).c_str());
+    return *entry;
+}
+} // namespace
+
+void MainWindow::RegisterShellPanels() {
+    namespace SlotGroup = War3Map::Plugins::SlotGroup;
+    const auto add = [this](std::string_view group, int order, std::string_view id, const QString& title, const char* objectName) {
+        War3Map::Plugins::SlotItem item;
+        item.group = std::string(group);
+        item.order = order;
+        item.title = title.toStdString();
+        item.objectName = objectName;
+        const auto status = slots_.Contribute(War3Map::Plugins::SlotId::kPanelsShell, "core", std::string(id), std::move(item));
+        if (!status.Succeeded())
+            qFatal("shell panels: %s", status.diagnostics.empty() ? "registration failed" : status.diagnostics.front().message.c_str());
+    };
+    add(SlotGroup::kPanelBottom, 10, "diagnostics", tr("诊断"), "diagnosticsDock");
+    add(SlotGroup::kPanelRight, 10, "changes", tr("修改"), "projectChangesDock");
+    add(SlotGroup::kPanelRight, 20, "assistant", tr("AI 助手"), "agentWorkspaceDock");
+}
+
+QDockWidget* MainWindow::NewShellPanel(std::string_view id) {
+    const auto& entry = ShellPanelEntry(slots_, id);
+    auto* dock = new QDockWidget(QString::fromStdString(entry.item.title), this);
+    dock->setObjectName(QString::fromStdString(entry.item.objectName));
+    return dock;
+}
+
+void MainWindow::DockShellPanel(std::string_view id, QDockWidget* dock) {
+    const auto& entry = ShellPanelEntry(slots_, id);
+    addDockWidget(entry.item.group == War3Map::Plugins::SlotGroup::kPanelBottom ? Qt::BottomDockWidgetArea : Qt::RightDockWidgetArea, dock);
+}
+
 void MainWindow::BuildDiagnosticsView() {
-    auto* dock = new QDockWidget(tr("诊断"), this);
-    dock->setObjectName("diagnosticsDock");
+    auto* dock = NewShellPanel("diagnostics");
     // 与 VS 错误列表相同：错误 / 警告 / 消息开关带计数，按级别列筛选。
     auto* list = new War3Map::UiKit::ProblemList(dock);
     list->setObjectName("diagnosticsList");
@@ -475,7 +513,7 @@ void MainWindow::BuildDiagnosticsView() {
     });
     connect(project_.get(), &War3Map::QtProject::EditorProject::EditTrackingBaselineChanged, this, &MainWindow::RefreshRuntimeCompatibility);
     dock->setWidget(list);
-    addDockWidget(Qt::BottomDockWidgetArea, dock);
+    DockShellPanel("diagnostics", dock);
     resizeDocks({dock}, {170}, Qt::Vertical);
     dock->hide();
     // 问题入口在状态栏：点击展开 / 收起诊断面板。

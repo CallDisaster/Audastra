@@ -5,6 +5,8 @@
 
 #include "EditorProject.h"
 #include "Icons/SvgIcons.h"
+#include "SlotLayout.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 #include "Widgets/ProblemList.h"
 #include "Widgets/ResponsiveToolBar.h"
 #include "Widgets/SearchField.h"
@@ -219,13 +221,23 @@ void GameUiModule::BuildToolbar(QWidget* page, QVBoxLayout* layout) {
     auto* reload = new QPushButton(UiKit::SvgIcon(QStringLiteral("lucide/rotate-ccw")), tr("重新读取"), toolbar);
     reload->setObjectName(QStringLiteral("gameUiReload"));
 
-    for (QWidget* widget : std::initializer_list<QWidget*>{raceBox_, versionBox_, aspectBox_, showContent_, showBounds_, showNames_, showGrid_,
-             referenceButton_, fit, showHiddenButton_, originSelectableButton_})
-        row->addWidget(widget);
-    row->addStretch(1);
-    for (QWidget* widget : BuildAuthoringControls(toolbar)) row->addWidget(widget);
-    row->addWidget(addRootBox_);
-    row->addWidget(reload);
+    // 条上的控件登记到 toolbars.gameUi，按清单的顺序摆；中间的弹性空白是这一条自己的。
+    QtPlugins::SlotLayout bar(slotMenus_.Get().Slots(), Plugins::SlotId::kToolbarGameUi);
+    bar.Group(Plugins::SlotGroup::kBarGameUiPreview);
+    bar.Add("race", raceBox_); bar.Add("version", versionBox_); bar.Add("aspect", aspectBox_);
+    bar.Group(Plugins::SlotGroup::kBarGameUiView);
+    bar.Add("showContent", showContent_); bar.Add("showBounds", showBounds_); bar.Add("showNames", showNames_);
+    bar.Add("showGrid", showGrid_); bar.Add("reference", referenceButton_); bar.Add("fitView", fit);
+    bar.Add("showHidden", showHiddenButton_); bar.Add("originSelectable", originSelectableButton_);
+    bar.Group(Plugins::SlotGroup::kBarGameUiAuthoring);
+    (void)BuildAuthoringControls(toolbar);
+    bar.Add("newDescription", newDescriptionButton_); bar.Add("addFrame", addFrameButton_); bar.Add("removeFrame", removeFrameButton_);
+    bar.Add("generateTriggers", generateTriggersButton_); bar.Add("runtimeSettings", runtimeSettingsButton_);
+    bar.Group(Plugins::SlotGroup::kBarGameUiLibrary);
+    bar.Add("addRoot", addRootBox_); bar.Add("reload", reload);
+    (void)bar.Fill([row](QWidget* widget) { row->addWidget(widget); }, [row](std::string_view group) {
+        if (group == Plugins::SlotGroup::kBarGameUiAuthoring) row->addStretch(1);
+    });
     layout->addWidget(toolbar);
 
     connect(raceBox_, &QComboBox::currentIndexChanged, this, [this] { SetRace(raceBox_->currentData().toString()); });

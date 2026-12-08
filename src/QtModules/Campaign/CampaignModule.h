@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Modules/EditorModule.h"
+#include "SlotMenus.h"
 #include "War3MapCore/Services/CampaignService.h"
 
 #include <QObject>
@@ -60,11 +61,14 @@ public:
     void NoteChapterSaved(const std::filesystem::path& source, const std::filesystem::path& target);
     [[nodiscard]] bool HasUncommittedChapter() const;
     [[nodiscard]] QString LastError() const { return lastError_; }
+    // 组装处注入共用的插槽宿主；不注入时用模块自带的一份。要在建页面之前调用。
+    void SetSlotMenus(QtPlugins::SlotMenus* menus) { slotMenus_.Attach(menus); }
 signals:
     void ChapterOpenRequested(const QString& path);
     void SessionChanged();
     void Changed();
 private:
+    QtPlugins::SlotMenusHandle slotMenus_;
     struct FrozenContext {
         std::shared_ptr<Services::CampaignSession> session;
         Services::CampaignRevision revision;

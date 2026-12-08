@@ -48,6 +48,8 @@ public:
     [[nodiscard]] std::vector<QAction*> Actions(std::string_view slot) const;
 
     [[nodiscard]] const Plugins::SlotRegistry& Registry() const noexcept { return registry_; }
+    // 同一张登记表，给摆按钮条和面板的 SlotLayout 用（模块经这个宿主拿到登记表）。
+    [[nodiscard]] Plugins::SlotRegistry& Slots() noexcept { return registry_; }
 
 private:
     struct Binding {

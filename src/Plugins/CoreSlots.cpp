@@ -29,6 +29,26 @@ SlotKind LegacyKind(UiSlot slot) {
     return SlotKind::Entry;
 }
 
+// 世界页的工具条和停靠面板已经是按清单摆的插槽，有分组；其余四个位置仍是单个入口，没有分组。
+std::vector<std::string> LegacyGroups(UiSlot slot) {
+    switch (slot) {
+    case UiSlot::WorldToolbar:
+        return Names({SlotGroup::kBarWorldTools, SlotGroup::kBarWorldView, SlotGroup::kBarWorldExtensions,
+            SlotGroup::kBarWorldAnimation, SlotGroup::kBarWorldPanels});
+    case UiSlot::WorldDock: return Names({SlotGroup::kPanelLeft, SlotGroup::kPanelRight});
+    default: return {};
+    }
+}
+
+// 内置插件的入口落在哪个分组：工具条上是留给插件的那一组，面板默认停在右侧。
+std::string_view LegacyItemGroup(UiSlot slot) {
+    switch (slot) {
+    case UiSlot::WorldToolbar: return SlotGroup::kBarWorldExtensions;
+    case UiSlot::WorldDock: return SlotGroup::kPanelRight;
+    default: return {};
+    }
+}
+
 } // namespace
 
 Status DefineCoreSlots(SlotRegistry& registry) {
@@ -84,13 +104,42 @@ Status DefineCoreSlots(SlotRegistry& registry) {
             {"trigger_id", "eca_id"});
         !status.Succeeded()) return status;
 
-    // 沿用旧名的 6 个界面入口位置：控件仍由各自的宿主按（插件 id, 入口 id）建，这里只让它们出现在同一张表里。
+    // 模块页头的按钮条。分组对应条上用分隔线或弹性空白隔开的几段；控件由各模块自己建，按这里的清单摆。
+    if (auto status = define(SlotId::kToolbarTriggers, SlotKind::Toolbar,
+            {SlotGroup::kBarTriggersStatement, SlotGroup::kBarTriggersEdit, SlotGroup::kBarTriggersLibrary});
+        !status.Succeeded()) return status;
+    if (auto status = define(SlotId::kToolbarTriggersExplorer, SlotKind::Toolbar, {SlotGroup::kBarExplorerNew});
+        !status.Succeeded()) return status;
+    if (auto status = define(SlotId::kToolbarObjects, SlotKind::Toolbar, {SlotGroup::kBarObjectsActions});
+        !status.Succeeded()) return status;
+    if (auto status = define(SlotId::kToolbarGameUi, SlotKind::Toolbar,
+            {SlotGroup::kBarGameUiPreview, SlotGroup::kBarGameUiView, SlotGroup::kBarGameUiAuthoring, SlotGroup::kBarGameUiLibrary});
+        !status.Succeeded()) return status;
+    if (auto status = define(SlotId::kToolbarAssets, SlotKind::Toolbar, {SlotGroup::kBarAssetsActions});
+        !status.Succeeded()) return status;
+    if (auto status = define(SlotId::kToolbarCampaign, SlotKind::Toolbar,
+            {SlotGroup::kBarCampaignFile, SlotGroup::kBarCampaignShared});
+        !status.Succeeded()) return status;
+    if (auto status = define(SlotId::kToolbarEntities, SlotKind::Toolbar, {SlotGroup::kBarEntitiesActions});
+        !status.Succeeded()) return status;
+    // 外壳的停靠面板（诊断、修改、助手）。
+    if (auto status = define(SlotId::kPanelsShell, SlotKind::Panel, {SlotGroup::kPanelBottom, SlotGroup::kPanelRight});
+        !status.Succeeded()) return status;
+
+    // 沿用旧名的 6 个界面入口位置。世界页的工具条和停靠面板按清单摆（内置的控件和面板也登记在里面）；
+    // 其余四个的控件仍由各自的宿主按（插件 id, 入口 id）建，这里只让它们出现在同一张表里。
     for (const UiSlot slot : {UiSlot::MapTestSettings, UiSlot::WorldEffectsSettings, UiSlot::MapSettingsSection, UiSlot::WorldDock,
              UiSlot::WorldToolbar, UiSlot::ObjectFieldAction}) {
-        if (auto status = define(UiSlotName(slot), LegacyKind(slot), {}); !status.Succeeded()) return status;
+        SlotRecord record;
+        record.id = std::string(UiSlotName(slot));
+        record.contract = "1.0.0";
+        record.kind = LegacyKind(slot);
+        record.groups = LegacyGroups(slot);
+        if (auto status = registry.Define(std::move(record)); !status.Succeeded()) return status;
     }
     for (const auto& entry : BuiltinUiContributions().Ordered()) {
         SlotItem item;
+        item.group = std::string(LegacyItemGroup(entry.item.slot));
         item.order = entry.order;
         item.title = entry.item.title;
         item.objectName = entry.item.objectName;

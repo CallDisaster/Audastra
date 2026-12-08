@@ -12,6 +12,7 @@
 #include "EditorProject.h"
 #include "WorldPickBroker.h"
 #include "ObjectViewEntries.h"
+#include "SlotLayout.h"
 #include "Fonts/FontLoader.h"
 #include "Icons/SvgIcons.h"
 #include "Theme/ThemeManager.h"
@@ -21,6 +22,7 @@
 #include "War3MapCore/MapData/TerrainEditing.h"
 #include "War3MapCore/Render/EditorOverlay.h"
 #include "War3MapCore/Render/TerrainPicking.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "Widgets/SearchField.h"
 
@@ -230,6 +232,9 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
     toolbar->installEventFilter(this);
     auto* row = toolbar->ContentLayout();
     row->setContentsMargins(10, 7, 10, 7); row->setSpacing(8);
+    // 条上的控件登记到 world.toolbar，最后按清单的顺序摆；分隔线和弹性空白是这一条自己的，换组时放。
+    QtPlugins::SlotLayout bar(slotMenus_.Get().Slots(), Plugins::UiSlotName(Plugins::UiSlot::WorldToolbar));
+    bar.Group(Plugins::SlotGroup::kBarWorldTools);
     auto* segment = new QFrame(toolbar);
     segment->setObjectName(QStringLiteral("worldToolSegment"));
     segment->setProperty("toolbarPriority", 100);
@@ -246,17 +251,17 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
     scatterToggle_ = ToolButton(segment, "worldScatterToggle", "lucide/trees", tr("散布"),
         tr("散布笔刷：按调色板在地形或模型表面上成片摆放、擦除装饰物；再次点击回到选择"));
     for (auto* button : {selectTool_, placeToggle_, terrainToggle_, scatterToggle_}) tools->addWidget(button);
-    row->addWidget(segment);
+    bar.Add("tools", segment);
     auto* divider = new QFrame(toolbar);
     divider->setObjectName(QStringLiteral("worldToolbarDivider"));
     divider->setFixedSize(1, 18);
-    row->addWidget(divider);
+    bar.Group(Plugins::SlotGroup::kBarWorldView);
     showRegions_ = ToggleButton(toolbar, "worldShowRegions", tr("区域"), tr("在视口中显示区域轮廓"));
     showCameras_ = ToggleButton(toolbar, "worldShowCameras", tr("镜头"), tr("在视口中显示镜头位置与视锥"));
-    row->addWidget(showRegions_); row->addWidget(showCameras_);
+    bar.Add("showRegions", showRegions_); bar.Add("showCameras", showCameras_);
     showPathingHelpers_ = ToggleButton(toolbar, "worldShowPathingHelpers", tr("路径阻断器"),
         tr("显示物编明确标记的路径阻断器辅助方块；未知占地用小标记表示，不代表原版占地"));
-    row->addWidget(showPathingHelpers_);
+    bar.Add("showPathingHelpers", showPathingHelpers_);
     connect(showPathingHelpers_, &QPushButton::toggled, this, [this] {
         if (viewport_) (void)viewport_->RefreshEditorVisibility();
         UpdateOverlay(); UpdateInspector();
@@ -266,7 +271,7 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
     rotationStep_->setToolTip(tr("Alt 拖动选中组旋转时的角度步长"));
     rotationStep_->addItem(tr("自由角度"), 0.0);
     for (const auto degrees : {15, 45, 90}) rotationStep_->addItem(tr("%1°").arg(degrees), degrees * 3.141592653589793 / 180.0);
-    row->addWidget(rotationStep_);
+    bar.Add("rotationStep", rotationStep_);
     if (const auto* entry = Plugins::ShownUiContribution(Plugins::UiSlot::WorldToolbar,
             Plugins::kWarVKPluginId, Plugins::WarVKUi::kLightingToolbar)) {
         // WarVK 光照预览：开关与预览时刻；业务在 WorldWarVKLighting.cpp。
@@ -281,8 +286,9 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
         warvkShadowResolutionBox_->addItem(tr("阴影图：与游戏相同（4096）"), 0u);
         warvkShadowResolutionBox_->addItem(tr("阴影图：2048"), 2048u);
         warvkShadowResolutionBox_->addItem(tr("阴影图：1024"), 1024u);
-        row->addWidget(warvkLightingToggle_); row->addWidget(warvkLightingTime_);
-        row->addWidget(warvkShadowToggle_); row->addWidget(warvkShadowResolutionBox_);
+        // 这一项是 WarVK 登记的入口，四个控件由这里代建，配到它名下。
+        (void)bar.Bind(Plugins::kWarVKPluginId, Plugins::WarVKUi::kLightingToolbar,
+            {warvkLightingToggle_, warvkLightingTime_, warvkShadowToggle_, warvkShadowResolutionBox_});
         connect(warvkLightingToggle_, &QPushButton::toggled, this, [this](bool enabled) { SetWarVKLighting(enabled); });
         connect(warvkLightingTime_, &QTimeEdit::timeChanged, this, [this](const QTime& time) {
             SetWarVKLightingHours(static_cast<float>(time.hour()) + static_cast<float>(time.minute()) / 60.0f);
@@ -303,9 +309,11 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
     animationPause_->setIcon(toolbar->style()->standardIcon(QStyle::SP_MediaPause));
     animationStep_->setIcon(toolbar->style()->standardIcon(QStyle::SP_MediaSkipForward));
     for (auto* button : {animationPlay_, animationPause_, animationStep_}) {
-        button->setProperty("worldToggle", true); button->setEnabled(false); row->addWidget(button);
+        button->setProperty("worldToggle", true); button->setEnabled(false);
     }
-    row->addStretch(1);
+    bar.Group(Plugins::SlotGroup::kBarWorldAnimation);
+    bar.Add("animationPlay", animationPlay_); bar.Add("animationPause", animationPause_); bar.Add("animationStep", animationStep_);
+    bar.Group(Plugins::SlotGroup::kBarWorldPanels);
     auto* reset = new QPushButton(UiKit::SvgIcon(QStringLiteral("lucide/rotate-ccw")), tr("重置视角"), toolbar);
     reset->setObjectName(QStringLiteral("worldResetCamera"));
     reset->setProperty("worldToggle", true);
@@ -316,7 +324,7 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
         if (cameraFlight_) cameraFlight_->stop();
         viewport_->ResetCamera();
     });
-    row->addWidget(reset);
+    bar.Add("resetCamera", reset);
     for (const auto side : {0, 2}) {
         auto* collapse = new QPushButton(UiKit::SvgIcon(QStringLiteral("lucide/panel-right")),
             side == 0 ? tr("大纲") : tr("属性"), toolbar);
@@ -327,8 +335,12 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
             auto* dock = side == 0 ? toolDock_ : inspectorDock_;
             if (dock) { dock->setVisible(shown); if (shown) dock->raise(); }
         });
-        row->addWidget(collapse);
+        bar.Add(side == 0 ? "toggleOutliner" : "toggleInspector", collapse);
     }
+    (void)bar.Fill([row](QWidget* widget) { row->addWidget(widget); }, [row, divider](std::string_view group) {
+        if (group == Plugins::SlotGroup::kBarWorldView) row->addWidget(divider);
+        else if (group == Plugins::SlotGroup::kBarWorldPanels) row->addStretch(1);
+    });
     for (auto* button : toolbar->findChildren<QPushButton*>()) {
         button->setProperty("worldFullLabel", button->text());
         if (button->toolTip().isEmpty()) button->setToolTip(button->text());

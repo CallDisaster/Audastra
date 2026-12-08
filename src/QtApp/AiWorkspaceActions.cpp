@@ -732,8 +732,7 @@ void MainWindow::PresentAgentWorkspace(int mode) {
         if (state->statusHiddenForPage) { statusBar()->setVisible(state->statusWasVisible); state->statusHiddenForPage = false; }
         if (workspacePages_) ShowBaseWorkspace(); else Dock()->show();
         if (!state->sidebar) {
-            state->sidebar = new QDockWidget(tr("AI 助手"), this);
-            state->sidebar->setObjectName(QStringLiteral("agentWorkspaceDock"));
+            state->sidebar = NewShellPanel("assistant");
             state->sidebar->setAllowedAreas(Qt::RightDockWidgetArea);
             state->sidebar->setFeatures(QDockWidget::NoDockWidgetFeatures);
             auto* title = new QWidget(state->sidebar);
@@ -749,7 +748,7 @@ void MainWindow::PresentAgentWorkspace(int mode) {
             state->sidebarLayout = new QVBoxLayout(state->sidebarContent);
             state->sidebarLayout->setContentsMargins(0, 0, 0, 0);
             state->sidebar->setWidget(state->sidebarContent);
-            addDockWidget(Qt::RightDockWidgetArea, state->sidebar);
+            DockShellPanel("assistant", state->sidebar);
         }
         state->window->setParent(state->sidebarContent, Qt::Widget);
         state->sidebarLayout->addWidget(state->window);

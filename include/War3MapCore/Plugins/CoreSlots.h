@@ -22,6 +22,16 @@ inline constexpr std::string_view kContextAssetsItem = "contextMenus.assets.item
 inline constexpr std::string_view kContextTriggersTree = "contextMenus.triggers.tree";  // 触发器目录
 inline constexpr std::string_view kContextTriggersNode = "contextMenus.triggers.node";  // 传统视图的语句树
 inline constexpr std::string_view kContextTriggersBlueprint = "contextMenus.triggers.blueprint";  // 蓝图画布
+// 模块页头的按钮条。世界页的那一条沿用旧名 world.toolbar（UiSlot::WorldToolbar），S2 再统一改名。
+inline constexpr std::string_view kToolbarTriggers = "toolbars.triggers";
+inline constexpr std::string_view kToolbarTriggersExplorer = "toolbars.triggers.explorer";  // 触发器目录栏的标题行
+inline constexpr std::string_view kToolbarObjects = "toolbars.objects";
+inline constexpr std::string_view kToolbarGameUi = "toolbars.gameUi";
+inline constexpr std::string_view kToolbarAssets = "toolbars.assets";
+inline constexpr std::string_view kToolbarCampaign = "toolbars.campaign";
+inline constexpr std::string_view kToolbarEntities = "toolbars.entities";
+// 停靠面板。世界页的面板沿用旧名 world.dock（UiSlot::WorldDock）。
+inline constexpr std::string_view kPanelsShell = "panels.shell";
 } // namespace SlotId
 
 // 各插槽的分组名。
@@ -62,6 +72,36 @@ inline constexpr std::string_view kBlueprintInsert = "insert";     // 蓝图：�
 inline constexpr std::string_view kNodeStatement = "statement";    // 编辑参数、启用与禁用
 inline constexpr std::string_view kNodeClipboard = "clipboard";
 inline constexpr std::string_view kNodeManage = "manage";          // 定位、删除
+// toolbars.triggers
+inline constexpr std::string_view kBarTriggersStatement = "statement";  // 新事件、新条件、新动作、编辑参数
+inline constexpr std::string_view kBarTriggersEdit = "edit";            // 撤销重做、变量、查找替换、地图脚本、全局代码
+inline constexpr std::string_view kBarTriggersLibrary = "library";      // 函数库、UI 数据根（靠右）
+// toolbars.triggers.explorer
+inline constexpr std::string_view kBarExplorerNew = "new";
+// toolbars.objects
+inline constexpr std::string_view kBarObjectsActions = "actions";
+// world.toolbar
+inline constexpr std::string_view kBarWorldTools = "tools";            // 选择、摆放、地形、散布
+inline constexpr std::string_view kBarWorldView = "view";              // 区域、镜头、路径阻断器、旋转步长
+inline constexpr std::string_view kBarWorldExtensions = "extensions";  // 插件加的控件
+inline constexpr std::string_view kBarWorldAnimation = "animation";
+inline constexpr std::string_view kBarWorldPanels = "panels";          // 重置视角、大纲、属性（靠右）
+// toolbars.gameUi
+inline constexpr std::string_view kBarGameUiPreview = "preview";      // 种族、版本、画面比例
+inline constexpr std::string_view kBarGameUiView = "view";            // 渲染、边框、名称、网格、参考图……
+inline constexpr std::string_view kBarGameUiAuthoring = "authoring";  // 新建界面、添加控件、删除、生成触发器、运行库（靠右）
+inline constexpr std::string_view kBarGameUiLibrary = "library";      // 添加界面、重新读取
+// toolbars.assets
+inline constexpr std::string_view kBarAssetsActions = "actions";
+// toolbars.campaign
+inline constexpr std::string_view kBarCampaignFile = "file";
+inline constexpr std::string_view kBarCampaignShared = "shared";      // 共享数据的应用、放弃（靠右）
+// toolbars.entities
+inline constexpr std::string_view kBarEntitiesActions = "actions";
+// world.dock、panels.shell：分组是面板默认停靠的一侧；同一侧的第二个起和第一个叠成标签页。
+inline constexpr std::string_view kPanelLeft = "left";
+inline constexpr std::string_view kPanelRight = "right";
+inline constexpr std::string_view kPanelBottom = "bottom";
 } // namespace SlotGroup
 
 // 定义编辑器自己的全部插槽，并把沿用旧名的 6 个界面入口位置（UiContributions.h）和内置插件在上面登记的入口放进去。

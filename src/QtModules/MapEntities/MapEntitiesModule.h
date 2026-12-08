@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Modules/EditorModule.h"
+#include "SlotMenus.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/Services/AuxiliaryEditing.h"
 
@@ -42,8 +43,11 @@ public:
     [[nodiscard]] Status DeleteAuxiliary(MapDataKind kind, std::size_t row);
     // 多行一起删除（同类区域或镜头），一次撤销；任一行有引用或身份变化则整批不改。
     [[nodiscard]] Status DeleteAuxiliaryRows(MapDataKind kind, std::vector<std::size_t> rows);
+    // 组装处注入共用的插槽宿主；不注入时用模块自带的一份。要在建页面之前调用。
+    void SetSlotMenus(QtPlugins::SlotMenus* menus) { slotMenus_.Attach(menus); }
 
 private:
+    QtPlugins::SlotMenusHandle slotMenus_;
     void EditSelected(int category, int row, int column);
     void RefreshVisibleIcons(int category);
     // 按筛选框文字一次遍历四个表（隐藏行同时取消选中），再给可见行补图标。

@@ -3,6 +3,7 @@
 #include <variant>
 
 #include "Modules/EditorModule.h"
+#include "SlotMenus.h"
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/TerrainBlockEditing.h"
 #include "War3MapCore/MapData/TerrainHeightfield.h"
@@ -118,6 +119,8 @@ public:
     void AttachHost(Shell::ModuleHost* host) override { host_ = host; }
     // 材质面板的图片选择用共用资源选择器（与物编、界面编辑、触发器同一份索引）。
     void SetResourcePickerFactory(ObjectResourcePickerFactory factory);
+    // 组装处注入共用的插槽宿主；不注入时用模块自带的一份。要在建页面之前调用。
+    void SetSlotMenus(QtPlugins::SlotMenus* menus) { slotMenus_.Attach(menus); }
     // “在地图中选择”（WorldMapPick.cpp）：登记为点选的一方。有请求时切到选择工具、打开所需的区域 / 镜头显示，
     // 单击对象、目录项交给请求方判定，不改选择也不拖动；Esc、换工具或离开世界页即取消，退出后恢复原来的选择。
     void SetWorldPick(QtProject::WorldPickBroker* broker);
@@ -481,6 +484,7 @@ private:
     QPushButton* warvkShadowToggle_ = nullptr;
     QComboBox* warvkShadowResolutionBox_ = nullptr;
     QMainWindow* worldDockHost_ = nullptr;
+    QtPlugins::SlotMenusHandle slotMenus_;
     QDockWidget* toolDock_ = nullptr;
     QDockWidget* assetDock_ = nullptr;
     QDockWidget* inspectorDock_ = nullptr;

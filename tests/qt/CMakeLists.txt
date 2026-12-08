@@ -46,7 +46,7 @@ add_test(NAME qt-plugins-page COMMAND audastra-plugins-page-tests)
 set_tests_properties(qt-plugins-page PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")
 
-# 插槽菜单：按登记表的分组和顺序建菜单、组间分隔线、上下文项（离屏）。
+# 插槽菜单、按钮条和面板：按登记表的分组和顺序建菜单、组间分隔线、上下文项，摆按钮条、建面板（离屏）。
 qt_add_executable(audastra-slot-menus-tests SlotMenusTests.cpp)
 target_link_libraries(audastra-slot-menus-tests PRIVATE War3MapEditor::QtPlugins Qt6::Test Qt6::Widgets)
 target_compile_definitions(audastra-slot-menus-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)

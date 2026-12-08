@@ -66,13 +66,17 @@ EditorParts::EditorParts(bool persistentSettings)
     managerModule_ = Add(modules_, std::make_unique<War3Map::Modules::ManagerModule>(*project_));
     settingsModule_ = Add(modules_, std::make_unique<War3Map::Modules::MapSettingsModule>(*project_));
     entitiesModule_ = Add(modules_, std::make_unique<War3Map::Modules::MapEntitiesModule>(*project_));
+    entitiesModule_->SetSlotMenus(&slotMenus_);
     campaignModule_ = Add(modules_, std::make_unique<War3Map::Modules::CampaignModule>(*project_));
+    campaignModule_->SetSlotMenus(&slotMenus_);
     modules_.Register(std::make_unique<PlaceholderModule>("ai",
         QCoreApplication::translate("EditorParts", "AI"), "lucide/shield", key(Qt::Key_8), pending));
     worldModule_ = Add(modules_, std::make_unique<War3Map::Modules::WorldModule>(*project_));
     worldModule_->SetResourcePickerFactory(resourcePickers);
+    worldModule_->SetSlotMenus(&slotMenus_);
     gameUiModule_ = Add(modules_, std::make_unique<War3Map::Modules::GameUiModule>(*project_));
     gameUiModule_->SetResourcePickerFactory(resourcePickers);
+    gameUiModule_->SetSlotMenus(&slotMenus_);
     // 触发器参数的“在地图中选择”经由同一会话交给世界页点选；两个模块互不引用。
     worldPick_ = new War3Map::QtProject::WorldPickBroker(project_.get());
     worldModule_->SetWorldPick(worldPick_);

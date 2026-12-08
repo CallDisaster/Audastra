@@ -2,6 +2,7 @@
 
 #include "GameUiSources.h"
 #include "Modules/EditorModule.h"
+#include "SlotMenus.h"
 #include "War3MapCore/GameUi/FrameDraw.h"
 #include "War3MapCore/GameUi/ScriptSimulation.h"
 #include "War3MapCore/GameUi/UiSkin.h"
@@ -185,6 +186,8 @@ public:
     QPointer<QWidget> OpenFrameSettings(std::uint32_t node, const QPoint& global);
     // 贴图字段用物编同一个资源选择器（游戏文件、导入文件、自定义路径，带预览）；没有时贴图字段直接手写。
     void SetResourcePickerFactory(ObjectResourcePickerFactory factory) { resourcePickerFactory_ = std::move(factory); }
+    // 组装处注入共用的插槽宿主；不注入时用模块自带的一份。要在建页面之前调用。
+    void SetSlotMenus(QtPlugins::SlotMenus* menus) { slotMenus_.Attach(menus); }
     bool RemoveSelectedDescriptionFrame(QString* error = nullptr);
     bool CopySelectedDescriptionFrame(QString* error = nullptr);
     // 粘贴到所选控件下；没选中自己的界面时粘贴到当前界面的顶层。
@@ -433,6 +436,7 @@ private:
     QtProject::EditorProject& project_;
     Shell::ModuleHost* host_ = nullptr;
     QPointer<QWidget> page_;
+    QtPlugins::SlotMenusHandle slotMenus_;
     QComboBox* raceBox_ = nullptr;
     QComboBox* versionBox_ = nullptr;
     QComboBox* aspectBox_ = nullptr;

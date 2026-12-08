@@ -1,6 +1,8 @@
-# 插件贡献的 Qt 一侧：按插槽清单（War3MapPlugins 里的 SlotRegistry）建菜单等原生控件。
+# 插件贡献的 Qt 一侧：按插槽清单（War3MapPlugins 里的 SlotRegistry）建菜单、摆按钮条和面板。
 # 只依赖插件宿主库和 Qt 控件；不认识任何具体模块，外壳和各模块都经它登记自己的菜单项。
 qt_add_library(War3MapQtPlugins STATIC
+    SlotLayout.cpp
+    SlotLayout.h
     SlotMenus.cpp
     SlotMenus.h)
 add_library(War3MapEditor::QtPlugins ALIAS War3MapQtPlugins)
