@@ -47,5 +47,7 @@ enum class PluginPresence : std::uint8_t {
 // 插件不在、这次保存因此被拒时，作者照着做的那句话：官方插件用预览版保存一次；装了没启用的去 设置 → 插件 启用
 // （或更新到兼容的版本）；没装的装上它，或在装着它的编辑器里保存一次。
 [[nodiscard]] std::string PluginAbsentAdvice(std::string_view pluginId, bool installed);
+// 插件不在、按缓存插回的段可能过时（保存照常）时，怎么更新它：同样按情况说，不点名官方插件。
+[[nodiscard]] std::string PluginRefreshAdvice(std::string_view pluginId, bool installed);
 
 } // namespace War3Map::Plugins

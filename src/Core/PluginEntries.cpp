@@ -96,6 +96,13 @@ std::string PluginAbsentAdvice(std::string_view pluginId, bool installed) {
     return "请装上插件“" + id + "”后再保存，或在装着它的编辑器里保存一次。";
 }
 
+std::string PluginRefreshAdvice(std::string_view pluginId, bool installed) {
+    if (IsOfficialPlugin(pluginId)) return "要更新，请用最新的预览版打开这张图保存一次。";
+    const auto id = std::string(pluginId);
+    if (installed) return "要更新，请到 设置 → 插件 启用“" + id + "”后保存一次。";
+    return "要更新，请在装着插件“" + id + "”的编辑器里保存一次。";
+}
+
 bool PluginPresent(std::string_view pluginId) noexcept {
     // 内置插件随构建：带了入口就带了它的数据通路。外部插件包要到 P3 才有。
     return PluginEntriesBuilt(pluginId);

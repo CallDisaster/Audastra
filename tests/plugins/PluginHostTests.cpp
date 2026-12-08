@@ -739,6 +739,12 @@ void TestScriptSectionCacheSave() {
             && PluginAbsentAdvice("demoa", false).find("装上插件“demoa”") != std::string::npos
             && PluginAbsentAdvice(kWarVKPluginId, false).find("预览版") != std::string::npos,
         "advice depends on whether the plugin is official or installed");
+    // 段可能过时（保存照常）时怎么更新：同样不点名官方插件。
+    Require(PluginRefreshAdvice(kWarVKPluginId, true).find("预览版") != std::string::npos
+            && PluginRefreshAdvice(kWarVKPluginId, true).find("WarVK") == std::string::npos
+            && PluginRefreshAdvice("demoa", true).find("启用“demoa”") != std::string::npos
+            && PluginRefreshAdvice("demoa", false).find("装着插件“demoa”") != std::string::npos,
+        "refresh advice depends on whether the plugin is official or installed");
 }
 
 // 装载可靠性（P3 设计稿 §8）：调用记录、模块路径归属、账本、启动标记与自动安全模式、连续出错、内置插件挂起。

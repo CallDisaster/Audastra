@@ -174,6 +174,10 @@ void TestScriptSectionCache() {
         RequireBuilt(built, "WarVK absent after a terrain change");
         RequireDiagnostic(built, "PLUGIN_SCRIPT_CACHE_INPUT_CHANGED", kWarVKSections, DiagnosticSeverity::Warning,
             "a changed terrain ground warns for the plugin");
+        // 正式版不点名官方插件：不举 WarVK 的例子，怎么更新按预览版的口径说。
+        const auto* changed = FindDiagnostic(built, "PLUGIN_SCRIPT_CACHE_INPUT_CHANGED");
+        Require(changed->message.find("WarVK") == std::string::npos && changed->message.find("预览版") != std::string::npos,
+            "the stale-section warning does not name the official plugin");
         const std::string oldBox = "localFog.createBox;r:0;r:0;r:200;r:24576";
         const std::string newBox = "localFog.createBox;r:8192;r:8192;r:200;r:24576";
         auto movedPresent = request(*plain, true);

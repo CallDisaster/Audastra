@@ -307,6 +307,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     struct GroundCheck {
         std::string pluginId, sectionId;
         std::optional<std::string> expected;
+        bool registered = false;
     };
     std::vector<GroundCheck> groundChecks;
     std::set<std::string, std::less<>> absentPlugins;
@@ -388,7 +389,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
             for (const auto& [name, digest] : section.inputs) {
                 if (name == kTerrainGroundInput) {
                     needsTerrainGround = true;
-                    groundChecks.push_back({pluginId, section.id, digest});
+                    groundChecks.push_back({pluginId, section.id, digest, registered});
                     continue;
                 }
                 const bool isCache = Plugins::OwnedMemberKey(name) == Plugins::OwnedMemberKey(cacheMember);
@@ -506,8 +507,8 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     for (const auto& check : groundChecks) {
         if (groundDigest == check.expected) continue;
         Diagnostic diagnostic{DiagnosticSeverity::Warning, "Script.Sections", "PLUGIN_SCRIPT_CACHE_INPUT_CHANGED",
-            Plugins::PluginMention(check.pluginId) + "不在，段“" + check.sectionId + "”按脚本段缓存插回；它依赖的地形地面（terrain.ground，"
-                "例如 WarVK 的云海范围）在缓存之后变了，插回的内容可能过时。装上插件保存一次就会更新。", std::nullopt};
+            Plugins::PluginMention(check.pluginId) + "不在，段“" + check.sectionId + "”按脚本段缓存插回；它依赖的地形地面（terrain.ground）"
+                "在缓存之后变了，插回的内容可能过时。" + Plugins::PluginRefreshAdvice(check.pluginId, check.registered), std::nullopt};
         Plugins::AttributeToPlugin(diagnostic, check.pluginId);
         diagnostics.push_back(std::move(diagnostic));
     }
