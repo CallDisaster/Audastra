@@ -360,4 +360,149 @@ void TestScriptSectionCache() {
         Require(stale.Succeeded() && stale.sectionCaches.size() == 1 && !stale.sectionCaches[0].bytes,
             "an old cache is removed when the new text cannot be cached");
     }
+
+    // 12. 第三方插件不在：本编辑器没登记它的段，图里有它的缓存。按缓存记的输入核对后插回，位置按（0，插件 id）
+    //     和登记的段交错；输入只能是它自己 audastra\<id>\ 下的成员或地形地面，插件版本要是 主.次.修订。
+    {
+        Script::ScriptAnchorTexts texts{};
+        texts[0] = "a\nb\n";
+        texts[1] = "c";
+        Require(Script::ScriptAnchorLineCount(texts) == 3 && Script::ScriptAnchorLineCount(Script::ScriptAnchorTexts{}) == 0,
+            "anchor lines count a last line without a newline");
+
+        class Tagged final : public Script::ScriptSectionInstance {
+        public:
+            Tagged(std::string tag, std::string text) : tag_(std::move(tag)), text_(std::move(text)) {}
+            void Emit(Script::ScriptAnchor anchor, Script::ScriptSectionWriter& out) const override {
+                if (anchor != Script::ScriptAnchor::Functions) return;
+                out.Line("// " + tag_ + " " + text_);
+                out.Line("// " + tag_ + " end");
+            }
+        private:
+            std::string tag_, text_;
+        };
+        const auto dataMember = [](std::string_view id) { return "audastra\\" + std::string(id) + "\\data.ini"; };
+        const auto cacheMember = [](std::string_view id) { return "audastra\\" + std::string(id) + "\\script-sections.json"; };
+        const auto addPlugin = [&](Plugins::OwnedMemberRegistry& owned, Script::ScriptSectionRegistry& registry, const std::string& id,
+                                   std::string version) {
+            Require(owned.Add(id, "data", {dataMember(id), 64, "Demo", "X", "x", true, true, {}}).Succeeded(), "third-party data member");
+            Script::ScriptSection section{id, "echo", {dataMember(id)},
+                [id](const Script::ScriptSectionRequest& in) {
+                    Script::PreparedScriptSection prepared;
+                    if (!in.members.empty() && in.members.front())
+                        prepared.instance = std::make_shared<const Tagged>(id, CacheText(*in.members.front()));
+                    return prepared;
+                },
+                std::move(version)};
+            Require(registry.Add(std::move(section)).Succeeded(), "third-party section");
+        };
+        const auto noted = [](const Script::MapScriptBuildResult& built, std::string_view code, std::string_view subsystem) {
+            const Diagnostic* found = nullptr;
+            for (const auto* list : {&built.diagnostics, &built.generated.diagnostics})
+                for (const auto& diagnostic : *list)
+                    if (!found && diagnostic.code == code && diagnostic.subsystem == subsystem) found = &diagnostic;
+            return found;
+        };
+
+        // 三个插件都在：各写各的缓存，登记的版本写进缓存；段按插件 id 排。
+        Plugins::OwnedMemberRegistry allOwned;
+        Script::ScriptSectionRegistry allSections(allOwned);
+        addPlugin(allOwned, allSections, "demoa", "1.2.0");
+        addPlugin(allOwned, allSections, "demob", "2.0.0");
+        addPlugin(allOwned, allSections, "democ", "0.3.1");
+        const std::vector<MapArchiveMember> data{{dataMember("demoa"), CacheBytes("hello-a")},
+            {dataMember("demob"), CacheBytes("hello-b")}, {dataMember("democ"), CacheBytes("hello-c")}};
+        const auto dataOnly = archiveWith(data);
+        auto allRequest = request(*dataOnly, true);
+        allRequest.sections = &allSections;
+        const auto all = Script::BuildMapScript(allRequest);
+        RequireBuilt(all, "three third-party plugins present");
+        std::map<std::string, std::vector<std::byte>> caches;
+        for (const auto& cache : all.sectionCaches)
+            if (cache.bytes) caches[cache.pluginId] = *cache.bytes;
+        Require(all.sectionCaches.size() == 3 && caches.size() == 3, "each present third-party plugin writes a cache");
+        Require(CacheText(caches["demob"]).find("\"plugin_version\": \"2.0.0\"") != std::string::npos,
+            "a packaged plugin records its manifest version, not builtin");
+        const auto& text = all.generated.text;
+        Require(text.find("// demoa hello-a") != std::string::npos && text.find("// demoa hello-a") < text.find("// demob hello-b")
+                && text.find("// demob hello-b") < text.find("// democ hello-c"),
+            "sections are written in plugin id order");
+
+        // 只有 demob 登记（在）：demoa、democ 从缓存插回，和 demob 交错，脚本逐字节相同；只有 demob 重写缓存。
+        Plugins::OwnedMemberRegistry onlyBOwned;
+        Script::ScriptSectionRegistry onlyB(onlyBOwned);
+        addPlugin(onlyBOwned, onlyB, "demob", "2.0.0");
+        const auto absentRequest = [&](const MapArchiveSession& archive) {
+            auto value = request(archive, true);
+            value.sections = &onlyB;
+            return value;
+        };
+        auto withCaches = data;
+        for (const auto& [id, bytes] : caches) withCaches.push_back({cacheMember(id), bytes});
+        const auto cached = archiveWith(withCaches);
+        const auto replayed = Script::BuildMapScript(absentRequest(*cached));
+        RequireBuilt(replayed, "absent third-party plugins replay from their caches");
+        Require(replayed.generated.text == text, "replayed third-party sections keep their place byte for byte");
+        Require(replayed.sectionCaches.size() == 1 && replayed.sectionCaches[0].pluginId == "demob"
+                && replayed.sectionCaches[0].bytes == std::optional(caches["demob"]) && replayed.missingSectionPlugins.empty(),
+            "only the registered plugin rewrites its cache");
+        const auto* usedA = noted(replayed, "PLUGIN_SCRIPT_CACHE_USED", "plugin:demoa/Script.Sections");
+        Require(usedA && usedA->severity == DiagnosticSeverity::Info && usedA->message.find("（2 行）") != std::string::npos
+                && noted(replayed, "PLUGIN_SCRIPT_CACHE_USED", "plugin:democ/Script.Sections"),
+            "each replay is noted for its plugin with the inserted line count");
+
+        // 缓存删了：图里只剩它的数据成员，不再插回（第三方插件不在时看不出它要不要段）。
+        {
+            auto removed = absentRequest(*cached);
+            removed.removedMapMembers = {cacheMember("demoa")};
+            const auto built = Script::BuildMapScript(removed);
+            Require(built.Succeeded() && built.generated.text.find("// demoa") == std::string::npos
+                    && built.generated.text.find("// democ hello-c") != std::string::npos && built.missingSectionPlugins.empty(),
+                "without its cache an unregistered plugin has no section");
+        }
+        // 它的成员改了或删了：拒绝。
+        {
+            auto changed = absentRequest(*cached);
+            changed.editedMapMembers = {{dataMember("demoa"), CacheBytes("changed")}};
+            const auto built = Script::BuildMapScript(changed);
+            Require(!built.Succeeded() && noted(built, "PLUGIN_SCRIPT_CACHE_MEMBER_CHANGED", "plugin:demoa/Script.Sections"),
+                "a changed member of an unregistered plugin refuses the build");
+            auto gone = absentRequest(*cached);
+            gone.removedMapMembers = {dataMember("democ")};
+            const auto goneBuilt = Script::BuildMapScript(gone);
+            Require(!goneBuilt.Succeeded() && noted(goneBuilt, "PLUGIN_SCRIPT_CACHE_MEMBER_CHANGED", "plugin:democ/Script.Sections"),
+                "a removed member of an unregistered plugin refuses the build");
+        }
+        // 版本不是 主.次.修订（含 builtin）、输入不在它自己的目录下、输入是缓存本身：拒绝。
+        const auto parsedA = Script::ParseScriptSectionCache(caches["demoa"], "demoa");
+        Require(parsedA.Succeeded() && parsedA.value && parsedA.value->pluginVersion == "1.2.0" && parsedA.value->sections.size() == 1,
+            "the demoa cache parses with its version");
+        const auto refusedA = [&](const Script::ScriptSectionCache& cache, std::string_view what) {
+            const auto bytes = Script::SerializeScriptSectionCache(cache);
+            Require(bytes.Succeeded() && bytes.value, ("serialize demoa cache: " + std::string(what)).c_str());
+            auto members = data;
+            members.push_back({cacheMember("demoa"), *bytes.value});
+            const auto archive = archiveWith(members);
+            const auto built = Script::BuildMapScript(absentRequest(*archive));
+            Require(!built.Succeeded() && noted(built, "PLUGIN_SCRIPT_CACHE_INVALID", "plugin:demoa/Script.Sections"),
+                ("refused: " + std::string(what)).c_str());
+        };
+        {
+            auto builtin = *parsedA.value;
+            builtin.pluginVersion = std::string(Script::kBuiltinPluginVersion);
+            refusedA(builtin, "an unregistered plugin claiming the builtin version");
+            auto loose = *parsedA.value;
+            loose.pluginVersion = "1.2";
+            refusedA(loose, "a version that is not major.minor.patch");
+            auto foreign = *parsedA.value;
+            foreign.sections.front().inputs[dataMember("demob")] = std::string(64, 'a');
+            refusedA(foreign, "an input in another plugin's folder");
+            auto legacy = *parsedA.value;
+            legacy.sections.front().inputs["audastra\\warvk.ini"] = std::string(64, 'a');
+            refusedA(legacy, "a legacy path an unregistered plugin cannot own");
+            auto self = *parsedA.value;
+            self.sections.front().inputs[cacheMember("demoa")] = std::string(64, 'a');
+            refusedA(self, "a section that depends on its own cache");
+        }
+    }
 }

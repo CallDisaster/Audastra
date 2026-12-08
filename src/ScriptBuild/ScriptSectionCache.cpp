@@ -145,6 +145,15 @@ std::string TerrainGroundDigest(const MapData::TerrainGround& ground) {
     return digest.Succeeded() && digest.value ? *digest.value : std::string();
 }
 
+std::size_t ScriptAnchorLineCount(const ScriptAnchorTexts& anchors) noexcept {
+    std::size_t lines = 0;
+    for (const auto& text : anchors) {
+        lines += static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n'));
+        if (!text.empty() && text.back() != '\n') ++lines;
+    }
+    return lines;
+}
+
 std::string ScriptInputDigest(std::span<const std::byte> bytes) {
     const auto digest = Sha256(bytes);
     return digest.Succeeded() && digest.value ? *digest.value : std::string();

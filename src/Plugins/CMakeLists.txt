@@ -4,6 +4,7 @@ add_library(War3MapPlugins STATIC
     PluginContributions.cpp
     PluginCatalog.cpp
     PluginConsent.cpp
+    PluginMapData.cpp
     OwnedMembers.cpp
     PluginDiagnostics.cpp
     UiContributions.cpp)

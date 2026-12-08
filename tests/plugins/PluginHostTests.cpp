@@ -10,6 +10,7 @@
 #include "War3MapCore/Plugins/PluginConsent.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
+#include "War3MapCore/Plugins/PluginMapData.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
 #include "War3MapCore/Services/MapRuntimePackage.h"
@@ -24,6 +25,7 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -242,6 +244,49 @@ void TestOwnedMembers() {
                 "PLUGIN_OWNED_MEMBER_INVALID"),
         "budget is required");
     Require(OwnedMemberKey("A/B\\C.Ini") == "a\\b\\c.ini", "member key normalisation");
+}
+
+void TestPluginMapMembers() {
+    Require(PluginOfMember("audastra\\demoa\\data.ini") == std::optional<std::string>("demoa")
+            && PluginOfMember("AUDASTRA/DemoA/Sub/x.blp") == std::optional<std::string>("demoa"),
+        "a member under audastra\\<id>\\ belongs to that plugin, case and slashes ignored");
+    Require(!PluginOfMember("audastra\\warvk.ini") && !PluginOfMember("audastra\\demoa\\") && !PluginOfMember("audastra\\demoa")
+            && !PluginOfMember("audastra\\core\\x.ini") && !PluginOfMember("audastra\\Bad Id\\x.ini") && !PluginOfMember("war3map.j"),
+        "files directly in audastra\\, folders, reserved or invalid ids and editor members belong to no plugin");
+    const auto& builtins = BuiltinOwnedMembers();
+    Require(PluginOfMember("AUDASTRA\\WARVK.INI", &builtins) == std::optional<std::string>(std::string(kWarVKPluginId))
+            && PluginOfMember(kWarVKMaterialsMember, &builtins) == std::optional<std::string>(std::string(kWarVKPluginId))
+            && !PluginOfMember(Services::kMapRuntimeSettingsMember, &builtins),
+        "legacy members follow the registry; core members belong to no plugin");
+    const std::vector<std::string> names{"war3map.j", "audastra\\democ\\data.ini", "audastra\\demoa\\script-sections.json",
+        "Audastra/DemoA/data.ini", "audastra\\demoa\\DATA.ini", "audastra\\warvk.ini", "audastra\\democ\\x\\y.txt"};
+    const auto grouped = FindPluginMapMembers(names);
+    Require(grouped.size() == 2 && grouped[0].pluginId == "demoa" && grouped[0].hasCache
+            && grouped[0].members == std::vector<std::string>{"Audastra/DemoA/data.ini", "audastra\\demoa\\script-sections.json"}
+            && grouped[1].pluginId == "democ" && !grouped[1].hasCache
+            && grouped[1].members == std::vector<std::string>{"audastra\\democ\\data.ini", "audastra\\democ\\x\\y.txt"},
+        "members group by plugin id in id order, one spelling per member, with the cache flagged");
+    const auto withLegacy = FindPluginMapMembers(names, &builtins);
+    Require(withLegacy.size() == 3 && withLegacy[2].pluginId == kWarVKPluginId && !withLegacy[2].hasCache
+            && withLegacy[2].members == std::vector<std::string>{"audastra\\warvk.ini"},
+        "with the registry, legacy members join their plugin");
+
+    // 不在的插件的成员只读；插件在、不属于插件的成员、core 的成员照常可写。
+    const auto presentOnlyB = [](std::string_view id) { return id == "demob"; };
+    const std::vector<std::string> writable{"war3map.j", "audastra\\demob\\x.ini", "audastra\\runtime\\settings.json", "audastra\\plain.txt"};
+    Require(CheckPluginMembersWritable(writable, &builtins, presentOnlyB).Succeeded(), "present plugins and non-plugin members are writable");
+    const std::vector<std::string> blocked{"war3map.j", "AUDASTRA/DemoA/data.ini"};
+    const auto refused = CheckPluginMembersWritable(blocked, &builtins, presentOnlyB);
+    Require(!refused.Succeeded() && refused.diagnostics.size() == 1 && refused.diagnostics[0].code == "PLUGIN_MEMBER_READONLY"
+            && refused.diagnostics[0].subsystem == "plugin:demoa/Asset"
+            && refused.diagnostics[0].message.find("AUDASTRA/DemoA/data.ini") != std::string::npos,
+        "an absent plugin's member is read-only, named with its plugin");
+    const std::vector<std::string> legacy{"WarVK\\materials.ini"};
+    Require(!CheckPluginMembersWritable(legacy, &builtins, presentOnlyB).Succeeded()
+            && CheckPluginMembersWritable(legacy, &builtins, [](std::string_view id) { return id == kWarVKPluginId; }).Succeeded(),
+        "legacy members follow their plugin's presence");
+    Require(CheckPluginMembersWritable(legacy, &builtins).Succeeded() == PluginPresent(kWarVKPluginId),
+        "by default presence follows the build");
 }
 
 void TestCatalog() {
@@ -628,6 +673,7 @@ int main() {
         TestManifestParsing();
         TestContributionRegistry();
         TestOwnedMembers();
+        TestPluginMapMembers();
         TestSaveParticipantRegistry();
         TestPluginDiagnostics();
         TestPluginEntriesAndUiContributions();

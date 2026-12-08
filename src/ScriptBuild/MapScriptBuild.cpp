@@ -9,6 +9,8 @@
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
+#include "War3MapCore/Plugins/PluginManifest.h"
+#include "War3MapCore/Plugins/PluginMapData.h"
 #include "War3MapCore/Script/ScriptSectionCache.h"
 #include "War3MapCore/Script/LuaTemplateSandbox.h"
 #include "War3MapCore/Script/ScriptQueries.h"
@@ -21,6 +23,8 @@
 #include <cctype>
 #include <map>
 #include <set>
+#include <tuple>
+#include <type_traits>
 
 namespace War3Map::Script {
 namespace {
@@ -64,7 +68,8 @@ Result<std::optional<std::vector<std::byte>>> ReadEffectiveMember(const MapArchi
     return R::Success(std::optional(std::move(captured.value->front().bytes)));
 }
 Result<std::vector<ArchiveExactMember>> CaptureInitializationInputs(const MapArchiveSession& archive,
-    std::span<const MemberReplacement> edits, std::span<const std::string> removals, const Plugins::OwnedMemberRegistry& owned) {
+    std::span<const MemberReplacement> edits, std::span<const std::string> removals, const Plugins::OwnedMemberRegistry& owned,
+    std::span<const std::string> extra) {
     using R = Result<std::vector<ArchiveExactMember>>;
     // 同次捕获在一个只读租约里验证来源摘要、完整目录、正负存在及逐成员字节。
     // 快照大小仅决定是否能合批，不作为存在或内容证明；大输入及匿名来源仍走原逐项预算。
@@ -77,13 +82,24 @@ Result<std::vector<ArchiveExactMember>> CaptureInitializationInputs(const MapArc
     std::vector<std::string> inputs{"war3map.w3i", "war3mapUnits.doo", "war3map.doo", "war3map.w3r",
         "war3map.w3c", "war3map.w3s", "war3map.wts", "war3map.w3e"};
     for (auto& member : owned.ScriptInputMembers()) inputs.push_back(std::move(member));
-    for (const auto& name : inputs) {
+    const auto fixedCount = inputs.size();
+    inputs.insert(inputs.end(), extra.begin(), extra.end());
+    for (std::size_t index = 0; index < inputs.size(); ++index) {
+        const auto& name = inputs[index];
         if (std::any_of(edits.begin(), edits.end(), [&](const auto& member) { return SameMember(member.name, name); })
             || std::any_of(removals.begin(), removals.end(), [&](const auto& member) { return SameMember(member, name); })) continue;
+        // 额外成员（没登记的缺席插件的缓存和成员）放不下就不进这一批，之后逐项读；不因它们让固定输入失去同批捕获。
+        const bool optional = index >= fixedCount;
+        if (optional && names.size() >= limits.memberCount) continue;
+        bool fits = true;
         for (const auto& member : archive.Members()) if (SameMember(member.name, name)) {
-            if (member.data.size() > limits.totalBytes - bytes) return R::Success({});
-            bytes += member.data.size();
+            fits = member.data.size() <= limits.totalBytes - bytes;
+            if (fits) bytes += member.data.size();
             break;
+        }
+        if (!fits) {
+            if (!optional) return R::Success({});
+            continue;
         }
         names.emplace_back(name);
     }
@@ -211,7 +227,28 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     }
     const auto& registry = request.sections ? *request.sections : BuiltinScriptSections();
     const auto& owned = registry.OwnedMembers();
-    auto initialization = CaptureInitializationInputs(archive, edits, removals, owned);
+    // 图里有脚本段缓存、但本编辑器没登记段的插件（第三方插件不在）：它成员目录下的成员和缓存一起在同一个只读租约里捕获。
+    std::vector<std::string> discoveredCaches, discoveredMembers;
+    {
+        std::vector<std::string> names;
+        for (const auto& member : archive.Members())
+            if (std::none_of(removals.begin(), removals.end(), [&](const std::string& removed) { return SameMember(removed, member.name); }))
+                names.push_back(member.name);
+        for (const auto& edit : edits) names.push_back(edit.name);
+        std::set<std::string, std::less<>> registeredPlugins;
+        for (const auto& entry : registry.Ordered()) registeredPlugins.insert(entry.pluginId);
+        // 缓存排前面：成员太多或太大放不进同一批时，先保证缓存本身进批。
+        std::vector<std::string> others;
+        for (auto& plugin : Plugins::FindPluginMapMembers(names)) {
+            if (!plugin.hasCache || registeredPlugins.contains(plugin.pluginId)) continue;
+            discoveredCaches.push_back(plugin.pluginId);
+            const auto cacheKey = Plugins::OwnedMemberKey(Plugins::ScriptSectionCacheMember(plugin.pluginId));
+            for (auto& member : plugin.members)
+                (Plugins::OwnedMemberKey(member) == cacheKey ? discoveredMembers : others).push_back(std::move(member));
+        }
+        for (auto& member : others) discoveredMembers.push_back(std::move(member));
+    }
+    auto initialization = CaptureInitializationInputs(archive, edits, removals, owned, discoveredMembers);
     diagnostics.insert(diagnostics.end(), initialization.diagnostics.begin(), initialization.diagnostics.end());
     if (!initialization.Succeeded() || !initialization.value) return result;
     const std::span<ArchiveExactMember> capturedInputs = *initialization.value;
@@ -261,7 +298,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     };
     const std::string targetLanguage = luaMode ? "lua" : "jass";
     struct PresentPlugin {
-        std::string pluginId;
+        std::string pluginId, version;
         std::vector<CachedScriptSection> sections;
         std::vector<bool> needsGround;
         bool instance = false;
@@ -275,12 +312,141 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     std::set<std::string, std::less<>> absentPlugins;
     std::vector<ScriptSectionUse> sections;
     bool needsTerrainGround = false;
-    for (const auto& entry : registry.Ordered()) {
+    // 缺席插件的段按缓存原样插回。登记了段的插件（内置插件，本构建不带或不在）要和登记的段一一对上；
+    // 图里还有没登记过的插件（第三方插件没装、没启用、没确认）的缓存，只能按缓存自己记的输入核对，
+    // 输入只许是它自己 audastra\<id>\ 下的成员或地形地面。插回位置按（order 0，插件 id），和插件在时一样。
+    const auto insertFromCache = [&](const std::string& pluginId, bool registered) {
         const auto report = [&](DiagnosticSeverity severity, std::string code, std::string message) {
             Diagnostic diagnostic{severity, "Script.Sections", std::move(code), std::move(message), std::nullopt};
-            Plugins::AttributeToPlugin(diagnostic, entry.pluginId);
+            Plugins::AttributeToPlugin(diagnostic, pluginId);
             diagnostics.push_back(std::move(diagnostic));
         };
+        const auto cacheMember = Plugins::ScriptSectionCacheMember(pluginId);
+        const auto* cacheBytes = readMember(cacheMember);
+        if (!cacheBytes) return;
+        if (!cacheBytes->has_value()) {
+            const auto needed = registered ? hasScriptMember(pluginId) : std::optional<bool>(false);
+            if (needed && *needed) {
+                result.missingSectionPlugins.push_back(pluginId);
+                report(DiagnosticSeverity::Info, "PLUGIN_SCRIPT_CACHE_MISSING",
+                    "这张图用了插件“" + pluginId + "”，本编辑器没有这个插件，图里也没有它的脚本段缓存；这次生成的脚本缺它的段。");
+            }
+            return;
+        }
+        auto cache = ParseScriptSectionCache(**cacheBytes, pluginId);
+        if (!cache.Succeeded() || !cache.value) {
+            Plugins::AttributeToPlugin(cache.diagnostics, pluginId);
+            diagnostics.insert(diagnostics.end(), cache.diagnostics.begin(), cache.diagnostics.end());
+            return;
+        }
+        bool usable = true;
+        const auto invalid = [&](const std::string& message) {
+            report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_INVALID", message);
+            usable = false;
+        };
+        const auto ordered = registry.Ordered();
+        if (registered) {
+            // 段要和本编辑器为这个插件登记的段一一对上（内置插件和编辑器同一构建，一定对得上；编辑器写缓存时每个登记的段都写），
+            // 每段记录的输入要覆盖登记的全部输入：少记一项就核对不到那个成员，不能按缓存插回。
+            for (const auto& own : ordered) {
+                if (own.pluginId != pluginId) continue;
+                const auto cached = std::find_if(cache.value->sections.begin(), cache.value->sections.end(),
+                    [&](const CachedScriptSection& section) { return section.id == own.id; });
+                if (cached == cache.value->sections.end()) {
+                    invalid("插件“" + pluginId + "”的脚本段缓存里没有段“" + own.id + "”，不能插回，已拒绝。");
+                    continue;
+                }
+                for (const auto& input : own.item.inputs) {
+                    const auto key = Plugins::OwnedMemberKey(input);
+                    if (std::none_of(cached->inputs.begin(), cached->inputs.end(),
+                            [&](const auto& recorded) { return Plugins::OwnedMemberKey(recorded.first) == key; }))
+                        invalid("插件“" + pluginId + "”的脚本段缓存里，段“" + own.id + "”没有记录输入“" + input
+                            + "”，核对不了这个成员，不能插回，已拒绝。");
+                }
+            }
+            for (const auto& section : cache.value->sections) {
+                if (std::none_of(ordered.begin(), ordered.end(),
+                        [&](const auto& own) { return own.pluginId == pluginId && own.id == section.id; }))
+                    invalid("插件“" + pluginId + "”的脚本段缓存里有本编辑器没有登记的段“" + section.id + "”，不能插回，已拒绝。");
+            }
+        } else if (const auto version = Plugins::ParsePluginVersion(cache.value->pluginVersion);
+                   // 编辑器写缓存时总是写满三段；"1.2" 这类省略写法不是它写的。
+                   !version || Plugins::FormatPluginVersion(*version) != cache.value->pluginVersion
+                   || cache.value->pluginVersion == kBuiltinPluginVersion) {
+            invalid("插件“" + pluginId + "”的脚本段缓存记录的插件版本“" + cache.value->pluginVersion + "”不是 主.次.修订 形式，不能插回，已拒绝。");
+        }
+        std::size_t lines = 0;
+        for (const auto& section : cache.value->sections) {
+            const bool writes = std::any_of(section.anchors.begin(), section.anchors.end(), [](const std::string& text) { return !text.empty(); });
+            if (writes && section.language != targetLanguage) {
+                report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_LANGUAGE",
+                    "插件“" + pluginId + "”不在，它在缓存里的段“" + section.id + "”是 " + section.language + "，这次要生成 "
+                        + targetLanguage + " 脚本，不能插回，已拒绝。");
+                usable = false;
+            }
+            lines += ScriptAnchorLineCount(section.anchors);
+            for (const auto& [name, digest] : section.inputs) {
+                if (name == kTerrainGroundInput) {
+                    needsTerrainGround = true;
+                    groundChecks.push_back({pluginId, section.id, digest});
+                    continue;
+                }
+                const bool isCache = Plugins::OwnedMemberKey(name) == Plugins::OwnedMemberKey(cacheMember);
+                bool ownInput = false;
+                if (registered) {
+                    const auto* owner = owned.FindByMember(name);
+                    ownInput = owner && owner->pluginId == pluginId && owner->item.scriptInput;
+                } else {
+                    // 没登记的插件：只认它自己成员目录下的成员（旧路径只有内置插件才有）。
+                    ownInput = Plugins::PluginOfMember(name) == pluginId;
+                }
+                if (!ownInput || isCache) {
+                    report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_INVALID",
+                        "插件“" + pluginId + "”的脚本段缓存里，段“" + section.id + "”依赖的输入“" + name
+                            + "”不是这个插件的脚本输入，不能插回，已拒绝。");
+                    usable = false;
+                    continue;
+                }
+                const auto* bytes = readMember(name);
+                if (!bytes) {
+                    usable = false;
+                    continue;
+                }
+                const auto actual = bytes->has_value() ? std::optional(ScriptInputDigest(**bytes)) : std::nullopt;
+                if (actual != digest) {
+                    report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_MEMBER_CHANGED",
+                        "插件“" + pluginId + "”不在，它的成员“" + name + "”和脚本段缓存记录的不一样（插件不在时编辑器改不到它，"
+                            "多半是在别处改过），不能按缓存插回，已拒绝保存。请装上插件后再保存一次。");
+                    usable = false;
+                }
+            }
+        }
+        if (!usable) return;
+        for (auto& section : cache.value->sections) {
+            if (std::all_of(section.anchors.begin(), section.anchors.end(), [](const std::string& text) { return text.empty(); })) continue;
+            sections.push_back({pluginId, nullptr, section.id, std::make_shared<const ScriptAnchorTexts>(std::move(section.anchors))});
+        }
+        report(DiagnosticSeverity::Info, "PLUGIN_SCRIPT_CACHE_USED",
+            "插件“" + pluginId + "”不在，按地图里的脚本段缓存原样插回了它的段（" + std::to_string(lines) + " 行）。");
+    };
+    // 登记表的顺序是（order，插件 id，段 id）；没登记的缺席插件按（0，插件 id）插进去。
+    using SectionEntry = std::remove_cvref_t<decltype(registry.Ordered().front())>;
+    struct Slot {
+        int order = 0;
+        std::string pluginId;
+        const SectionEntry* entry = nullptr;
+    };
+    std::vector<Slot> slots;
+    for (const auto& entry : registry.Ordered()) slots.push_back({entry.order, entry.pluginId, &entry});
+    for (const auto& plugin : discoveredCaches) slots.push_back({0, plugin, nullptr});
+    std::stable_sort(slots.begin(), slots.end(),
+        [](const Slot& left, const Slot& right) { return std::tie(left.order, left.pluginId) < std::tie(right.order, right.pluginId); });
+    for (const auto& slot : slots) {
+        if (!slot.entry) {
+            insertFromCache(slot.pluginId, false);
+            continue;
+        }
+        const auto& entry = *slot.entry;
         if (present(entry.pluginId)) {
             std::vector<std::optional<std::vector<std::byte>>> members;
             CachedScriptSection cached{entry.id, targetLanguage, {}, {}};
@@ -302,7 +468,8 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
             needsTerrainGround = needsTerrainGround || prepared.needsTerrainGround;
             auto plugin = std::find_if(presentPlugins.begin(), presentPlugins.end(),
                 [&](const PresentPlugin& item) { return item.pluginId == entry.pluginId; });
-            if (plugin == presentPlugins.end()) plugin = presentPlugins.insert(presentPlugins.end(), PresentPlugin{entry.pluginId, {}, {}, false});
+            if (plugin == presentPlugins.end())
+                plugin = presentPlugins.insert(presentPlugins.end(), PresentPlugin{entry.pluginId, entry.item.pluginVersion, {}, {}, false});
             plugin->sections.push_back(std::move(cached));
             plugin->needsGround.push_back(prepared.needsTerrainGround);
             if (prepared.instance) {
@@ -313,97 +480,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
         }
         // 插件不在：同一插件的段一起按缓存插回，放在它第一个登记段的位置（缓存按登记顺序写）。
         if (!absentPlugins.insert(entry.pluginId).second) continue;
-        const auto cacheMember = Plugins::ScriptSectionCacheMember(entry.pluginId);
-        const auto* cacheBytes = readMember(cacheMember);
-        if (!cacheBytes) continue;
-        if (!cacheBytes->has_value()) {
-            const auto needed = hasScriptMember(entry.pluginId);
-            if (needed && *needed) {
-                result.missingSectionPlugins.push_back(entry.pluginId);
-                report(DiagnosticSeverity::Info, "PLUGIN_SCRIPT_CACHE_MISSING",
-                    "这张图用了插件“" + entry.pluginId + "”，本编辑器没有这个插件，图里也没有它的脚本段缓存；这次生成的脚本缺它的段。");
-            }
-            continue;
-        }
-        auto cache = ParseScriptSectionCache(**cacheBytes, entry.pluginId);
-        if (!cache.Succeeded() || !cache.value) {
-            Plugins::AttributeToPlugin(cache.diagnostics, entry.pluginId);
-            diagnostics.insert(diagnostics.end(), cache.diagnostics.begin(), cache.diagnostics.end());
-            continue;
-        }
-        bool usable = true;
-        const auto invalid = [&](const std::string& message) {
-            report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_INVALID", message);
-            usable = false;
-        };
-        // 段要和本编辑器为这个插件登记的段一一对上（内置插件和编辑器同一构建，一定对得上；编辑器写缓存时每个登记的段都写），
-        // 每段记录的输入要覆盖登记的全部输入：少记一项就核对不到那个成员，不能按缓存插回。
-        const auto ordered = registry.Ordered();
-        for (const auto& own : ordered) {
-            if (own.pluginId != entry.pluginId) continue;
-            const auto cached = std::find_if(cache.value->sections.begin(), cache.value->sections.end(),
-                [&](const CachedScriptSection& section) { return section.id == own.id; });
-            if (cached == cache.value->sections.end()) {
-                invalid("插件“" + entry.pluginId + "”的脚本段缓存里没有段“" + own.id + "”，不能插回，已拒绝。");
-                continue;
-            }
-            for (const auto& input : own.item.inputs) {
-                const auto key = Plugins::OwnedMemberKey(input);
-                if (std::none_of(cached->inputs.begin(), cached->inputs.end(),
-                        [&](const auto& recorded) { return Plugins::OwnedMemberKey(recorded.first) == key; }))
-                    invalid("插件“" + entry.pluginId + "”的脚本段缓存里，段“" + own.id + "”没有记录输入“" + input
-                        + "”，核对不了这个成员，不能插回，已拒绝。");
-            }
-        }
-        for (const auto& section : cache.value->sections) {
-            if (std::none_of(ordered.begin(), ordered.end(),
-                    [&](const auto& own) { return own.pluginId == entry.pluginId && own.id == section.id; }))
-                invalid("插件“" + entry.pluginId + "”的脚本段缓存里有本编辑器没有登记的段“" + section.id + "”，不能插回，已拒绝。");
-        }
-        for (const auto& section : cache.value->sections) {
-            const bool writes = std::any_of(section.anchors.begin(), section.anchors.end(), [](const std::string& text) { return !text.empty(); });
-            if (writes && section.language != targetLanguage) {
-                report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_LANGUAGE",
-                    "插件“" + entry.pluginId + "”不在，它在缓存里的段“" + section.id + "”是 " + section.language + "，这次要生成 "
-                        + targetLanguage + " 脚本，不能插回，已拒绝。");
-                usable = false;
-            }
-            for (const auto& [name, digest] : section.inputs) {
-                if (name == kTerrainGroundInput) {
-                    needsTerrainGround = true;
-                    groundChecks.push_back({entry.pluginId, section.id, digest});
-                    continue;
-                }
-                const auto* owner = owned.FindByMember(name);
-                if (!owner || owner->pluginId != entry.pluginId || !owner->item.scriptInput
-                    || Plugins::OwnedMemberKey(name) == Plugins::OwnedMemberKey(cacheMember)) {
-                    report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_INVALID",
-                        "插件“" + entry.pluginId + "”的脚本段缓存里，段“" + section.id + "”依赖的输入“" + name
-                            + "”不是这个插件登记的脚本输入，不能插回，已拒绝。");
-                    usable = false;
-                    continue;
-                }
-                const auto* bytes = readMember(name);
-                if (!bytes) {
-                    usable = false;
-                    continue;
-                }
-                const auto actual = bytes->has_value() ? std::optional(ScriptInputDigest(**bytes)) : std::nullopt;
-                if (actual != digest) {
-                    report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_MEMBER_CHANGED",
-                        "插件“" + entry.pluginId + "”不在，它的成员“" + name + "”和脚本段缓存记录的不一样（插件不在时编辑器改不到它，"
-                            "多半是在别处改过），不能按缓存插回，已拒绝保存。请装上插件后再保存一次。");
-                    usable = false;
-                }
-            }
-        }
-        if (!usable) continue;
-        for (auto& section : cache.value->sections) {
-            if (std::all_of(section.anchors.begin(), section.anchors.end(), [](const std::string& text) { return text.empty(); })) continue;
-            sections.push_back({entry.pluginId, nullptr, section.id, std::make_shared<const ScriptAnchorTexts>(std::move(section.anchors))});
-        }
-        report(DiagnosticSeverity::Info, "PLUGIN_SCRIPT_CACHE_USED",
-            "插件“" + entry.pluginId + "”不在，按地图里的脚本段缓存原样插回了它的段。");
+        insertFromCache(entry.pluginId, true);
     }
     // 地形只读一次（已捕获的成员读出即移走）：范围用于镜头与天气；有脚本段要地面时再从同一份字节解析完整网格取最低地面。
     struct TerrainFacts {
@@ -452,8 +529,9 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
             }
             // Lua 生成不经过锚点，记不下段的原文：插件这次真有段要写时不写缓存（WarVK 在 Lua 下有指令本身就报错）。
             if (luaMode && plugin.instance) continue;
-            // 外部插件（P3）写清单里的版本；现在登记段的都是内置插件。
-            ScriptSectionCache cache{plugin.pluginId, std::string(kBuiltinPluginVersion), plugin.sections};
+            // 代码来自插件包的插件写清单里的版本；编进编辑器的插件（core、warvk）写 builtin，缓存字节不随编辑器版本变。
+            ScriptSectionCache cache{plugin.pluginId, plugin.version.empty() ? std::string(kBuiltinPluginVersion) : plugin.version,
+                plugin.sections};
             for (auto& section : cache.sections)
                 for (const auto& written : generated)
                     if (written.pluginId == plugin.pluginId && written.sectionId == section.id) section.anchors = written.anchors;

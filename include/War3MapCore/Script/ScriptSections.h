@@ -101,6 +101,8 @@ struct ScriptSection {
     // 读取的自有成员（登记时的写法）。
     std::vector<std::string> inputs;
     std::function<PreparedScriptSection(const ScriptSectionRequest&)> prepare;
+    // 段代码来自插件包时为清单里的插件版本（写进脚本段缓存）；编进编辑器的插件留空，缓存写 builtin。
+    std::string pluginVersion;
 };
 
 class ScriptSectionRegistry {

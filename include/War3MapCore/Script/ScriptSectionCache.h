@@ -49,6 +49,8 @@ struct ScriptSectionCache {
 // 地形地面的输入哈希：west、south、east、north、lowest 依次用 std::to_chars 最短往返形式写成文本（与区域设置无关），
 // 以 ; 分隔，取 SHA-256 小写十六进制。
 [[nodiscard]] std::string TerrainGroundDigest(const MapData::TerrainGround& ground);
+// 段在各锚点写出的行数合计（开图提示与插回诊断里告诉作者会插入多少行）。
+[[nodiscard]] std::size_t ScriptAnchorLineCount(const ScriptAnchorTexts& anchors) noexcept;
 // 成员字节的输入哈希（SHA-256 小写十六进制）。
 [[nodiscard]] std::string ScriptInputDigest(std::span<const std::byte> bytes);
 
