@@ -218,6 +218,25 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         out << "dump-slots=" << window.Slots().Size() << '\n';
         return 0;
     }
+    // 只读导出事件清单（每种事件的字段和订阅来源）后退出：不显示窗口、不打开地图、不经 MCP，也不写运行日志。
+    if (const auto dumpOption = arguments.indexOf(QStringLiteral("--dump-events")); dumpOption >= 0) {
+        if (arguments.count(QStringLiteral("--dump-events")) != 1 || dumpOption + 1 >= arguments.size()
+            || arguments[dumpOption + 1].isEmpty() || arguments[dumpOption + 1].startsWith(QStringLiteral("--"))
+            || headlessProbe || healthRequested || workspaceOption >= 0 || arguments.contains(QStringLiteral("--open-map"))
+            || arguments.contains(QStringLiteral("--open-project")) || arguments.contains(QStringLiteral("--measure-world"))
+            || arguments.contains(QStringLiteral("--probe-world"))) return 1;
+        MainWindow window(MainWindow::StartupMode::StartupProbe);
+        const QByteArray bytes = QByteArray::fromStdString(War3Map::Plugins::EventBusJson(window.Events()));
+        QSaveFile output(arguments[dumpOption + 1]);
+        QTextStream out(stdout);
+        out.setEncoding(QStringConverter::Utf8);
+        if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
+            out << "dump-events=write-failed " << output.errorString() << '\n';
+            return 4;
+        }
+        out << "dump-events=" << window.Events().Size() << '\n';
+        return 0;
+    }
     // 只读导出登记的插件界面入口后退出：不建窗口、不打开地图、不经 MCP，也不写运行日志。
     if (const auto dumpOption = arguments.indexOf(QStringLiteral("--dump-ui-contributions")); dumpOption >= 0) {
         if (arguments.count(QStringLiteral("--dump-ui-contributions")) != 1 || dumpOption + 1 >= arguments.size()

@@ -218,6 +218,13 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
         saveWindow->project_->savingMap_ = false;
         saveWindow->UpdateExportAvailability();
     });
+    // 转发到事件总线：这里发 map.saving；成功的两处各自发 map.saved，其余出口由这个守卫补发“没成”。
+    const std::filesystem::path eventTarget = inPlace ? project_->sourceArchivePath_ : target;
+    const char* const eventKind = testSnapshot || testHotReload ? "test" : inPlace ? "save" : "saveAs";
+    NoteMapSaving(eventTarget, eventKind);
+    auto savedNotice = qScopeGuard([saveWindow, eventTarget, eventKind] {
+        if (saveWindow) saveWindow->NoteMapSaved(eventTarget, eventKind, false);
+    });
     War3Map::QtCommon::OwnedWorkScope ownedWork(background);
     auto job = testSnapshot || testHotReload ? project_->PrepareMapTestCopy(target,
         runtimePurpose == War3Map::Services::MapRuntimeSavePurpose::Normal ? War3Map::Services::MapRuntimeSavePurpose::TestRun : runtimePurpose)
@@ -351,6 +358,8 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
             luaTestMapBinding_ = std::move(job->luaTestMapBinding);
         }
         runLog.Succeeded("；写出 " + ChangedMembers(*job).toStdString());
+        savedNotice.dismiss();
+        NoteMapSaved(eventTarget, eventKind, true);
         return true;
     }
     War3Map::QtCommon::DiagnosticTimingScope commitTiming("save-commit");
@@ -362,6 +371,9 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
             if (minimapRisk == MinimapRiskSave::Ask && confirmMinimapRisk()) {
                 project_->savingMap_ = false;
                 savingGuard.dismiss();
+                // 这一次没存成；重试是另一次保存，自己发它的一对事件。
+                savedNotice.dismiss();
+                NoteMapSaved(eventTarget, eventKind, false);
                 return RunMapSave(target, inPlace, background, false, false, minimapChoice, rebuildTerrainShadow,
                     runtimePurpose, MinimapRiskSave::Accept);
             }
@@ -379,6 +391,8 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     objectsModule_->UpdateObjectReferenceEntries();
     UpdateStatusBar();
     UpdateExportAvailability();
+    savedNotice.dismiss();
+    NoteMapSaved(saved->target, eventKind, true);
     const QString name = QString::fromStdWString(saved->target.wstring());
     const QString script = saved->scriptPreserved ? tr("改动不影响脚本，沿用原地图脚本")
         : saved->scriptRebuilt ? tr("脚本已重建并通过语法检查")

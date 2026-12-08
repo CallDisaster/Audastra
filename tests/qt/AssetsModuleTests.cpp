@@ -101,6 +101,24 @@ struct AssetDropResult {
     bool dropAccepted = false;
 };
 
+// 只记下模块报上来的选中。
+class SelectionHost final : public Shell::ModuleHost {
+public:
+    std::vector<Plugins::SelectionRecord> selections;
+    void Navigate(const Shell::NavigationTarget&) override {}
+    void ActivateModule(const Shell::ModuleId&) override {}
+    void ShowStatusMessage(const QString&, int) override {}
+    void UndoStackChanged(const Shell::ModuleId&) override {}
+    void ReportSelection(const Plugins::SelectionRecord& selection) override { selections.push_back(selection); }
+};
+
+QString SelectionText(const Plugins::SelectionRecord& record) {
+    QStringList ids;
+    for (const auto& id : record.ids) ids << QString::fromStdString(id);
+    return QStringLiteral("%1/%2/%3/%4#%5").arg(QString::fromStdString(record.module), QString::fromStdString(record.kind),
+        QString::fromStdString(record.container), ids.join(QLatin1Char(',')), QString::number(record.count));
+}
+
 AssetDropResult SendAssetDrop(QTreeView& view, const QPoint& position, const QMimeData& mime,
     Qt::DropActions possible, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
     QDragEnterEvent enter(position, possible, &mime, Qt::LeftButton, modifiers);
@@ -133,7 +151,23 @@ private slots:
     void ReplaceRenamedAssetWritesNewContentOnce();
     void NavigationRestoresExactPathAndFilterWithoutEditing();
     void NavigationRefusesMissingPathAndFolderWithoutFallback();
+    void SelectionIsReportedToHost();
 };
+
+// 选中资源报资源（所属是所在文件夹），没选资源时报当前文件夹。
+void AssetsModuleTests::SelectionIsReportedToHost() {
+    QTemporaryDir dir; QVERIFY(dir.isValid());
+    QtProject::EditorProject project; QVERIFY(OpenSyntheticMap(dir, project));
+    SelectionHost host; Modules::AssetsModule module(project); module.AttachHost(&host); (void)module.Widget();
+    const auto last = [&host] { return host.selections.empty() ? QString() : SelectionText(host.selections.back()); };
+    QVERIFY(module.Reveal({"assets", "file", "Units\\Foo.mdx", {}}));
+    QCOMPARE(module.FileList()->selectionModel()->selectedRows().size(), 1);
+    QTRY_VERIFY(last().startsWith(QStringLiteral("assets/asset/Units/")));
+    QVERIFY2(last().endsWith(QStringLiteral("Foo.mdx#1")), qPrintable(last()));
+    module.OpenFolder(QStringLiteral("ReplaceableTextures\\CommandButtons"));
+    QTRY_COMPARE(last(), QStringLiteral("assets/folder//%1#1").arg(module.CurrentFolder()));
+    QVERIFY(!module.CurrentFolder().isEmpty());
+}
 
 void AssetsModuleTests::NavigationRestoresExactPathAndFilterWithoutEditing() {
     QTemporaryDir dir; QVERIFY(dir.isValid());

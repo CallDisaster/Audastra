@@ -9,7 +9,13 @@ inline constexpr std::string_view kShellModules = "shell.modules";
 inline constexpr std::string_view kShellCommands = "shell.commands";
 // 菜单类插槽的宿主：内容由贡献决定，本身不能替换。
 inline constexpr std::string_view kShellMenus = "shell.menus";
+// 事件总线：编辑器里“发生了什么”的统一出口。
+inline constexpr std::string_view kShellEvents = "shell.events";
+// 选中广播：各模块当前选中了什么。
+inline constexpr std::string_view kShellSelection = "shell.selection";
 inline constexpr std::string_view kProjectDocument = "project.document";
+// 撤销与重做：每类文档一个撤销栈，归工程所有。
+inline constexpr std::string_view kProjectUndo = "project.undo";
 // 下面四项已经有自己的登记表或函数表，服务表里只登记一行指过去。
 inline constexpr std::string_view kSaveParticipants = "save.participants";
 inline constexpr std::string_view kScriptSections = "script.sections";

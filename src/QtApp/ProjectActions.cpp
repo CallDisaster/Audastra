@@ -105,6 +105,7 @@ bool MainWindow::SaveEditorProjectToPath(const std::filesystem::path& target, bo
 }
 
 bool MainWindow::OpenEditorProjectPath(const std::filesystem::path& path) {
+    OpenNotice openNotice(this);
     War3Map::RunLog::Info("打开", "工程 " + War3Map::IO::PathUtf8(path));
     auto prepared = War3Map::QtProject::PrepareProjectOpen(path, project_->war3GameRoot_);
     if (!prepared.Succeeded()) {

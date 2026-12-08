@@ -150,6 +150,7 @@ TriggerModule::TriggerModule(QtProject::EditorProject& project)
     : project_(project) {
     // 与现有 indexChanged 连接同一已存活 stack；不从回调后可被替换的 public raw 指针重建弱引用。
     scalarUiStack_ = project_.triggerUndoStack_;
+    selectionReporter_.Bind(this, [this] { return CurrentSelection(); });
     connect(&project_, &QtProject::EditorProject::TriggerDocumentAboutToChange, this, &TriggerModule::ReleaseDocument);
     connect(&project_, &QtProject::EditorProject::TriggerDocumentChanged, this, &TriggerModule::OnTriggerDocumentChanged);
     connect(&project_, &QtProject::EditorProject::EditTrackingBaselineChanged, this, &TriggerModule::OnEditTrackingBaselineChanged);
@@ -217,6 +218,7 @@ QWidget* TriggerModule::Widget() {
 void TriggerModule::AttachHost(Shell::ModuleHost* host) {
     if (host_ != host) CancelNavigationRestoration();
     host_ = host;
+    selectionReporter_.SetHost(host);
 }
 
 QUndoStack* TriggerModule::UndoStack() {
@@ -642,6 +644,8 @@ void TriggerModule::RefreshEditor(StableId preferredEcaId) {
     PopulateProperties(trigger);
     ecaView_->expandAll(); // 全部展开：三段分组头 + 各级嵌套函数体（If/Loop/ForEach）
     QModelIndex selection = preferredEcaId == 0 ? QModelIndex{} : ecaModel_->IndexForStableId(preferredEcaId);
+    // 点名定位到某条语句（跳转、插入、粘贴之后）：选中上报按语句算。撤销 / 重做后的刷新不算。
+    if (selection.isValid() && !keepEcaSelection_) selectionPane_ = SelectionPane::Statements;
     // 指定了新的当前语句（插入、粘贴等之后）且它不在多选里：改为只选它。
     if (selection.isValid() && !keepEcaSelection_
         && std::find(ecaSelection_.begin(), ecaSelection_.end(), preferredEcaId) == ecaSelection_.end()) {

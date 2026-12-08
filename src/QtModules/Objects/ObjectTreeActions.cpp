@@ -25,7 +25,28 @@ using namespace ObjectData;
 using namespace QtApp;
 using namespace ObjectDetail;
 
+Plugins::SelectionRecord ObjectModule::CurrentSelection() const {
+    Plugins::SelectionRecord record;
+    record.module = "objects";
+    if (!page_ || currentObjectType_ < 0 || currentObjectType_ >= static_cast<int>(project_->objectDocuments_.size())) return record;
+    std::vector<std::string> ids;
+    if (objectTree_ != nullptr) {
+        for (const auto& selected : objectTree_->SelectedObjects()) ids.push_back(selected.first.toStdString());
+    }
+    if (ids.empty()) {
+        if (const QString current = CurrentObjectRawcode(); !current.isEmpty()) ids.push_back(current.toStdString());
+    }
+    if (ids.empty()) return record;
+    record.kind = "object";
+    record.container = Kind(static_cast<ObjectType>(currentObjectType_)).toStdString();
+    record.count = ids.size();
+    if (ids.size() > Plugins::SelectionBroadcast::kMaxIds) ids.resize(Plugins::SelectionBroadcast::kMaxIds);
+    record.ids = std::move(ids);
+    return record;
+}
+
 void ObjectModule::RebuildObjectTree() {
+    selectionReporter_.Queue();
     if (objectTree_ == nullptr || currentObjectType_ < 0 || currentObjectType_ >= 7) {
         return;
     }

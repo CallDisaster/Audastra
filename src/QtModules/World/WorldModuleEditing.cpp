@@ -154,7 +154,10 @@ void WorldModule::ClearSelection() {
         const auto result = worldSelection_.Select(SelectionContext(), *worldSelection_.Version(),
             Services::SelectionMode::Replace, {});
         if (result.Succeeded()) ApplySelectionSnapshot(*result.value);
-    } else { selectedPlacements_.clear(); selection_.reset(); selectedRegion_.reset(); selectedCamera_.reset(); }
+    } else {
+        selectedPlacements_.clear(); selection_.reset(); selectedRegion_.reset(); selectedCamera_.reset();
+        selectionIds_.clear(); selectionReporter_.Queue();
+    }
     dragGroup_.clear();
     selectionName_.clear(); selectionIconPath_.clear(); selectionType_.reset(); selectionOwner_.reset();
     dragStart_.reset(); dragPosition_.reset(); dragRotation_.reset(); regionDraft_.reset(); cameraDraft_.reset();

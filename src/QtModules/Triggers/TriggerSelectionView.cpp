@@ -75,11 +75,24 @@ void TriggerModule::ConfigureMultiSelection() {
     }
     ecaView_->installEventFilter(this);
     connect(explorerView_->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
-        if (!refreshingExplorer_ && !restoringExplorerSelection_) CaptureExplorerSelection();
+        if (!refreshingExplorer_ && !restoringExplorerSelection_) {
+            CaptureExplorerSelection();
+            selectionPane_ = SelectionPane::Explorer;
+        }
+        selectionReporter_.Queue();
     });
     connect(ecaView_->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
-        if (!restoringEcaSelection_) CaptureEcaSelection();
+        if (!restoringEcaSelection_) {
+            CaptureEcaSelection();
+            selectionPane_ = SelectionPane::Statements;
+        }
+        selectionReporter_.Queue();
     });
+    // 模型重置会清掉选区而不发 selectionChanged，当前行变了选区也可能没变：都排一次上报，读的是最后的实际状态。
+    for (QTreeView* view : {explorerView_, ecaView_}) {
+        connect(view->selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this] { selectionReporter_.Queue(); });
+        connect(view->model(), &QAbstractItemModel::modelReset, this, [this] { selectionReporter_.Queue(); });
+    }
 }
 
 void TriggerModule::OnExplorerCurrentChanged(const QModelIndex& current) {
@@ -120,6 +133,63 @@ void TriggerModule::OnExplorerCurrentChanged(const QModelIndex& current) {
         }
     }
     ShowSelectedTrigger();
+    NoteSelection(SelectionPane::Explorer);
+}
+
+void TriggerModule::NoteSelection(SelectionPane pane) {
+    selectionPane_ = pane;
+    selectionReporter_.Queue();
+}
+
+Plugins::SelectionRecord TriggerModule::CurrentSelection() const {
+    Plugins::SelectionRecord record;
+    record.module = "triggers";
+    if (!page_ || project_.triggerDocument_ == nullptr) return record;
+    if (selectionPane_ == SelectionPane::Statements && displayedTrigger_ != 0) {
+        // 和语句操作（复制、删除……）用的是同一份选中。
+        std::vector<StableId> ids = SelectedEcaRowIds();
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        if (!ids.empty()) {
+            record.kind = "statement";
+            record.container = std::to_string(displayedTrigger_);
+            record.count = ids.size();
+            if (ids.size() > Plugins::SelectionBroadcast::kMaxIds) ids.resize(Plugins::SelectionBroadcast::kMaxIds);
+            for (const StableId id : ids) record.ids.push_back(std::to_string(id));
+            return record;
+        }
+    }
+    std::vector<StableId> triggers;
+    std::vector<std::int32_t> categories;
+    for (const QModelIndex& index : explorerView_->selectionModel()->selectedRows(0)) {
+        if (const auto item = explorerModel_->ItemAt(filter_->mapToSource(index))) {
+            if (item->category) categories.push_back(item->categoryId);
+            else triggers.push_back(item->triggerId);
+        }
+    }
+    if (triggers.empty() && categories.empty()) {
+        // 选区空着但有当前项（例如刚打开、刚刷新）：按当前项算。
+        if (selectedTrigger_ != 0) triggers.push_back(selectedTrigger_);
+        else if (selectedCategory_) categories.push_back(*selectedCategory_);
+    }
+    std::sort(triggers.begin(), triggers.end());
+    triggers.erase(std::unique(triggers.begin(), triggers.end()), triggers.end());
+    std::sort(categories.begin(), categories.end());
+    categories.erase(std::unique(categories.begin(), categories.end()), categories.end());
+    record.count = triggers.size() + categories.size();
+    if (record.count == 0) return record;
+    // 只选了触发器或只选了类别时 id 就是文档里的稳定 id；混选时加上前缀区分。
+    const bool mixed = !triggers.empty() && !categories.empty();
+    record.kind = mixed ? "directory" : triggers.empty() ? "category" : "trigger";
+    for (const std::int32_t id : categories) {
+        if (record.ids.size() >= Plugins::SelectionBroadcast::kMaxIds) break;
+        record.ids.push_back((mixed ? "category:" : "") + std::to_string(id));
+    }
+    for (const StableId id : triggers) {
+        if (record.ids.size() >= Plugins::SelectionBroadcast::kMaxIds) break;
+        record.ids.push_back((mixed ? "trigger:" : "") + std::to_string(id));
+    }
+    return record;
 }
 
 void TriggerModule::CaptureExplorerSelection() {
@@ -293,6 +363,7 @@ void TriggerModule::SelectEcas(const std::vector<StableId>& ecaIds) {
     ecaSelection_ = ecaIds;
     RestoreEcaSelection(ecaModel_->IndexForStableId(ecaIds.front()));
     if (BlueprintVisible()) blueprint_->SetSelection(ecaSelection_, ecaIds.front(), true);
+    NoteSelection(SelectionPane::Statements);
 }
 
 bool TriggerModule::HandleSelectionInput(QObject* watched, QEvent* event) {

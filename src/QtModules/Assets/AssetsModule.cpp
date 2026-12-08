@@ -43,6 +43,7 @@ using namespace AssetsDetail;
 AssetsModule::AssetsModule(QtProject::EditorProject& project)
     : project_(project), undoStack_(project.AssetUndoStack()) {
     connect(&project_, &QtProject::EditorProject::ImportsChanged, this, &AssetsModule::Refresh);
+    selectionReporter_.Bind(this, [this] { return CurrentSelection(); });
 }
 
 AssetsModule::~AssetsModule() {
@@ -60,6 +61,7 @@ QUndoStack* AssetsModule::UndoStack() {
 
 void AssetsModule::AttachHost(Shell::ModuleHost* host) {
     host_ = host;
+    selectionReporter_.SetHost(host);
 }
 
 void AssetsModule::Status(const QString& text) const {
@@ -218,6 +220,7 @@ QWidget* AssetsModule::Widget() {
         RebuildBreadcrumb();
         RebuildList();
     });
+    connect(files_->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { selectionReporter_.Queue(); });
     connect(tree_, &QTreeView::expanded, this, [this](const QModelIndex& index) { expanded_.insert(index.data(kPathRole).toString().toLower()); });
     connect(tree_, &QTreeView::collapsed, this, [this](const QModelIndex& index) { expanded_.remove(index.data(kPathRole).toString().toLower()); });
     connect(files_, &QTreeView::doubleClicked, this, [this](const QModelIndex& index) {
@@ -284,6 +287,7 @@ void AssetsModule::RebuildTree() {
 
 void AssetsModule::RebuildList() {
     const QStringList previous = SelectedPaths();
+    selectionReporter_.Queue(); // 清空列表不发选区变化；文件夹也可能换了
     listModel_->clear();
     listModel_->setHorizontalHeaderLabels({tr("名称"), tr("类型"), tr("大小"), tr("状态"), tr("完整路径")});
     const QString query = search_->text().trimmed();
@@ -464,6 +468,28 @@ QStringList AssetsModule::SelectedPaths() const {
         if (index.data(kKindRole).toInt() == 1) paths << index.data(kPathRole).toString();
     }
     return paths;
+}
+
+Plugins::SelectionRecord AssetsModule::CurrentSelection() const {
+    Plugins::SelectionRecord record;
+    record.module = "assets";
+    if (!page_) return record;
+    QStringList paths = SelectedPaths();
+    paths.sort();
+    if (!paths.isEmpty()) {
+        record.kind = "asset";
+        record.container = folder_.toStdString();
+        record.count = static_cast<std::uint64_t>(paths.size());
+        for (const QString& path : paths) {
+            if (record.ids.size() >= Plugins::SelectionBroadcast::kMaxIds) break;
+            record.ids.push_back(path.toStdString());
+        }
+    } else if (!folder_.isEmpty()) {
+        record.kind = "folder";
+        record.count = 1;
+        record.ids.push_back(folder_.toStdString());
+    }
+    return record;
 }
 
 QStringList AssetsModule::ListedRows() const {

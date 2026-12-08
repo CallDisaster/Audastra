@@ -2,6 +2,7 @@
 
 #include "GameUiSources.h"
 #include "Modules/EditorModule.h"
+#include "Modules/SelectionReporter.h"
 #include "SlotMenus.h"
 #include "War3MapCore/GameUi/FrameDraw.h"
 #include "War3MapCore/GameUi/ScriptSimulation.h"
@@ -432,9 +433,12 @@ private:
     // 生成成功后：本工程还没批准运行库时问作者一次，没有可用包时在问题列表里说明。
     void OfferMapRuntime(bool choosePackage = false);
     [[nodiscard]] QString NodeKey(std::uint32_t node) const;
+    // 选中上报（GameUiNodeTree.cpp）：主选中在前，多选的其余节点在后，都按节点身份。
+    [[nodiscard]] Plugins::SelectionRecord CurrentSelection() const;
 
     QtProject::EditorProject& project_;
     Shell::ModuleHost* host_ = nullptr;
+    Shell::SelectionReporter selectionReporter_;
     QPointer<QWidget> page_;
     QtPlugins::SlotMenusHandle slotMenus_;
     QComboBox* raceBox_ = nullptr;

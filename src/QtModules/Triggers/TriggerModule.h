@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Modules/EditorModule.h"
+#include "Modules/SelectionReporter.h"
 #include "SlotMenus.h"
 #include "TriggerDirectoryItem.h"
 #include "Widgets/ObjectResourcePicker.h"
@@ -355,6 +356,10 @@ private:
     // 按记住的稳定 ID 恢复选区，current 为当前项；选区只有当前项时与单选行为相同。
     void RestoreExplorerSelection(const QModelIndex& current);
     void RestoreEcaSelection(const QModelIndex& current);
+    // 选中上报：目录和逻辑区谁最后被改了选区就报谁；逻辑区没有选中语句时报目录里选的。
+    enum class SelectionPane : std::uint8_t { Explorer, Statements };
+    void NoteSelection(SelectionPane pane);
+    [[nodiscard]] Plugins::SelectionRecord CurrentSelection() const;
     [[nodiscard]] Trigger::DirectorySelection NormalizedDirectorySelection() const;
     // 选区代表的全部触发器（目录显示顺序）。
     [[nodiscard]] std::vector<StableId> SelectedTriggerIds() const;
@@ -532,6 +537,8 @@ private:
     std::vector<StableId> ecaSelection_;
     bool restoringExplorerSelection_ = false;
     bool restoringEcaSelection_ = false;
+    SelectionPane selectionPane_ = SelectionPane::Explorer;
+    Shell::SelectionReporter selectionReporter_;
     // 撤销 / 重做后的刷新：保留多选，不因当前语句改选。
     bool keepEcaSelection_ = false;
     // 折叠的类别（按 categoryId）；刷新目录后据此恢复。默认全部展开，与原型一致。

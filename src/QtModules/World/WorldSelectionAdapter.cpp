@@ -4,6 +4,7 @@
 #include "WorldAssetBrowser.h"
 #include "WorldPlacementModels.h"
 #include "WorldSelectionProperties.h"
+#include "WorldNavigationBookmark.h"
 #include "Widgets/ElidedLabel.h"
 #include "EditorProject.h"
 #include "ProjectQuerySources.h"
@@ -14,6 +15,7 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QItemSelectionModel>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QUndoStack>
 #include <QLineEdit>
@@ -60,6 +62,7 @@ Services::WorldSelectionContext WorldModule::SelectionContext() const {
 bool WorldModule::RefreshSelectionContext(std::shared_ptr<const MapDocument> owned) {
     if (!project_.mapDocument_) {
         worldSelection_.Clear(); selectionDocument_.reset(); selectionMapData_.reset();
+        selectionIds_.clear(); selectionReporter_.Queue();
         startLocationMarkers_ = {}; startLocationBinding_.reset(); startLocationOverlaySubmitted_ = false;
         if (viewport_) (void)viewport_->SetOverlayLines({});
         return false;
@@ -100,7 +103,29 @@ bool WorldModule::RefreshSelectionContext(std::shared_ptr<const MapDocument> own
     return true;
 }
 
+Plugins::SelectionRecord WorldModule::CurrentSelection() const {
+    Plugins::SelectionRecord record;
+    record.module = "world";
+    if (selectionIds_.empty()) return record;
+    bool placements = false, regions = false, cameras = false;
+    for (const auto& id : selectionIds_) {
+        placements = placements || std::holds_alternative<MapData::PlacementId>(id);
+        regions = regions || std::holds_alternative<MapData::RegionId>(id);
+        cameras = cameras || std::holds_alternative<MapData::CameraId>(id);
+    }
+    const int kinds = (placements ? 1 : 0) + (regions ? 1 : 0) + (cameras ? 1 : 0);
+    record.kind = kinds > 1 ? "mixed" : placements ? "placement" : regions ? "region" : "camera";
+    record.count = selectionIds_.size();
+    for (const auto& id : selectionIds_) {
+        if (record.ids.size() >= Plugins::SelectionBroadcast::kMaxIds) break;
+        record.ids.push_back(QJsonDocument(WorldNavigation::Encode(id)).toJson(QJsonDocument::Compact).toStdString());
+    }
+    return record;
+}
+
 void WorldModule::ApplySelectionSnapshot(const Services::WorldSelectionSnapshot& snapshot) {
+    selectionIds_ = snapshot.selected;
+    selectionReporter_.Queue();
     selectedPlacements_.clear(); selection_.reset(); selectedRegion_.reset(); selectedCamera_.reset();
     for (const auto& id : snapshot.selected)
         if (const auto* placement = std::get_if<MapData::PlacementId>(&id)) selectedPlacements_.push_back(*placement);

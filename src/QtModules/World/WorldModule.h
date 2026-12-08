@@ -3,6 +3,7 @@
 #include <variant>
 
 #include "Modules/EditorModule.h"
+#include "Modules/SelectionReporter.h"
 #include "SlotMenus.h"
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/TerrainBlockEditing.h"
@@ -116,7 +117,10 @@ public:
     [[nodiscard]] QWidget* Widget() override;
     // 与实例、区域、设置共用地图数据撤销栈；焦点在点光面板里时是 WarVK 设置所在的地图设置撤销栈。
     [[nodiscard]] QUndoStack* UndoStack() override;
-    void AttachHost(Shell::ModuleHost* host) override { host_ = host; }
+    void AttachHost(Shell::ModuleHost* host) override {
+        host_ = host;
+        selectionReporter_.SetHost(host);
+    }
     // 材质面板的图片选择用共用资源选择器（与物编、界面编辑、触发器同一份索引）。
     void SetResourcePickerFactory(ObjectResourcePickerFactory factory);
     // 组装处注入共用的插槽宿主；不注入时用模块自带的一份。要在建页面之前调用。
@@ -309,6 +313,8 @@ private:
     [[nodiscard]] Services::WorldSelectionContext SelectionContext() const;
     bool RefreshSelectionContext(std::shared_ptr<const MapDocument> owned = {});
     void ApplySelectionSnapshot(const Services::WorldSelectionSnapshot& snapshot);
+    // 选中上报：选中服务给的那一份（摆放、区域、镜头），标识用导航书签的编码。
+    [[nodiscard]] Plugins::SelectionRecord CurrentSelection() const;
     bool SelectObjects(std::span<const Services::WorldObjectId> ids, Services::SelectionMode mode);
     [[nodiscard]] bool SelectionEditable() const;
     // 删除可混选区域、镜头与摆放；其余身份与来源条件同 SelectionEditable。
@@ -712,6 +718,8 @@ private:
     std::vector<MapData::PlacementId> selectedPlacements_;
     std::optional<MapData::RegionId> selectedRegion_;
     std::optional<MapData::CameraId> selectedCamera_;
+    std::vector<Services::WorldObjectId> selectionIds_; // 选中服务最近给的全部选中（上报用）
+    Shell::SelectionReporter selectionReporter_;
     QString selectionName_; // 选中时解析的显示名；拖动期间不重复读取文档
     QString selectionIconPath_; // 选中摆放的图标路径与类型、所属玩家（选中时解析一次）
     std::optional<ObjectData::ObjectType> selectionType_;

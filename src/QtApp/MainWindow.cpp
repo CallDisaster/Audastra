@@ -132,6 +132,7 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
     (void)variablesModule_->Widget();
     (void)assetsModule_->Widget();
     ConnectModules();
+    ConnectShellEvents();
     BuildHeader();
     SetupStartupPage();
     BuildStatusBar();
@@ -306,6 +307,7 @@ void MainWindow::ApplyTheme() {
         themeManager_ = new War3Map::UiKit::ThemeManager(this);
         connect(themeManager_, &War3Map::UiKit::ThemeManager::ThemeChanged,
             this, &MainWindow::UpdateStatusBar);
+        connect(themeManager_, &War3Map::UiKit::ThemeManager::ThemeChanged, this, &MainWindow::NoteThemeChanged);
     }
     // 用户选择的主题保存在本机设置；启动探针使用默认主题。
     const QString saved = startupMode_ == StartupMode::Normal
@@ -364,6 +366,8 @@ void MainWindow::UpdateStatusBar() {
 }
 
 void MainWindow::ResetProjectState() {
+    // 旧地图还在的时候先通告（map.closed）。
+    NoteMapClosing();
     hluaOutputPath_.clear();hluaBuiltHslkSha256_.clear();hluaAuthorPaths_.clear();
     hluaLastOutputSha256_.clear();hluaBuiltFrameworkSha256_.clear();hluaRebuildRequired_=false;
     const QPointer<MainWindow> liveWindow(this);

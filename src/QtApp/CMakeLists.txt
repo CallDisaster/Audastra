@@ -77,6 +77,7 @@ qt_add_executable(war3-map-editor WIN32
     MapDataActions.cpp
     UiCaptureActions.cpp
     ShellDump.cpp
+    ShellEvents.cpp
     WorldProbeActions.cpp
     WorldMeasurementActions.cpp
 )

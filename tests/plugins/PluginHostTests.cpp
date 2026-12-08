@@ -6,6 +6,7 @@
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/ContributionRegistry.h"
 #include "War3MapCore/Plugins/CoreSlots.h"
+#include "War3MapCore/Plugins/EventBus.h"
 #include "War3MapCore/Plugins/BuiltinPlugins.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
@@ -15,6 +16,7 @@
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/PluginMapData.h"
 #include "War3MapCore/Plugins/PluginReliability.h"
+#include "War3MapCore/Plugins/SelectionBroadcast.h"
 #include "War3MapCore/Plugins/ServiceTable.h"
 #include "War3MapCore/Plugins/SlotRegistry.h"
 #include "War3MapCore/Plugins/UiContributions.h"
@@ -397,6 +399,125 @@ void TestSlotRegistry() {
     }
     const auto* shellPanels = core.Find(SlotId::kPanelsShell);
     Require(shellPanels && shellPanels->record.kind == SlotKind::Panel && shellPanels->record.groups.size() == 2, "shell panel slot");
+}
+
+void TestEventBus() {
+    EventBus bus;
+    // 契约：id、三段版本、字段名和类型。
+    Require(bus.Define({"map.opened", "1.0.0", {{"path", EventFieldType::String}, {"generation", EventFieldType::Integer}}}).Succeeded()
+            && bus.Define({"module.changed", "1.0.0", {{"module", EventFieldType::String}}}).Succeeded()
+            && bus.Define({"app.idle", "1.0.0", {}}).Succeeded(),
+        "define events");
+    Require(HasCode(bus.Define({"map.opened", "1.0.0", {}}).diagnostics, "EVENT_DUPLICATE"), "duplicate event");
+    Require(HasCode(bus.Define({"opened", "1.0.0", {}}).diagnostics, "EVENT_ID_INVALID")
+            && HasCode(bus.Define({"map.Saved", "1.0.0", {}}).diagnostics, "EVENT_ID_INVALID"),
+        "event id needs two lower-case segments");
+    Require(HasCode(bus.Define({"map.saved", "1.0", {}}).diagnostics, "EVENT_CONTRACT_INVALID"), "contract must have three parts");
+    Require(HasCode(bus.Define({"map.saved", "1.0.0", {{"Path", EventFieldType::String}}}).diagnostics, "EVENT_FIELD_INVALID")
+            && HasCode(bus.Define({"map.saved", "1.0.0", {{"path", EventFieldType::String}, {"path", EventFieldType::Boolean}}})
+                           .diagnostics, "EVENT_FIELD_INVALID"),
+        "field names are lower-case and unique");
+    Require(bus.Size() == 3 && bus.Events().front().id == "app.idle" && bus.Find("map.saved") == nullptr, "events are sorted by id");
+
+    // 订阅：core 在前，其余按插件 id，同一来源按订阅先后；和订阅的先后无关。
+    std::vector<std::string> log;
+    EventBus::Subscription pluginB = 0;
+    Require(bus.Subscribe("map.opened", "pluginb", [&](const Event& event) { log.push_back("b:" + event.Text("path")); }, &pluginB).Succeeded()
+            && bus.Subscribe("map.opened", "plugina",
+                      [&](const Event& event) { log.push_back("a:" + std::to_string(event.Number("generation"))); }).Succeeded()
+            && bus.Subscribe("map.opened", "core",
+                      [&](const Event& event) { log.push_back("core:" + std::to_string(event.sequence)); }).Succeeded()
+            && bus.Subscribe("map.opened", "core", [&](const Event&) { log.push_back("core2"); }).Succeeded(),
+        "subscribe");
+    Require(pluginB != 0, "subscription id is returned");
+    Require(HasCode(bus.Subscribe("map.missing", "core", [](const Event&) {}).diagnostics, "EVENT_UNKNOWN")
+            && HasCode(bus.Subscribe("map.opened", "", [](const Event&) {}).diagnostics, "EVENT_SUBSCRIBER_INVALID")
+            && HasCode(bus.Subscribe("map.opened", "core", EventBus::Handler{}).diagnostics, "EVENT_SUBSCRIBER_INVALID"),
+        "bad subscriptions are refused");
+    Require(bus.Subscribers("map.opened") == std::vector<std::string>{"core", "core", "plugina", "pluginb"}, "delivery order");
+    Require(bus.Publish("map.opened", {EventField::Text("path", "a.w3x"), EventField::Number("generation", 7)}).Succeeded(), "publish");
+    Require(log == std::vector<std::string>{"core:1", "core2", "a:7", "b:a.w3x"}, "core first, then by plugin id");
+
+    // 字段和契约对不上的不发：少了、顺序反了、类型错了、事件没定义。
+    log.clear();
+    Require(HasCode(bus.Publish("map.opened", {EventField::Text("path", "a.w3x")}).diagnostics, "EVENT_FIELDS_MISMATCH")
+            && HasCode(bus.Publish("map.opened", {EventField::Number("generation", 7), EventField::Text("path", "a.w3x")}).diagnostics,
+                   "EVENT_FIELDS_MISMATCH")
+            && HasCode(bus.Publish("map.opened", {EventField::Text("path", "a.w3x"), EventField::Flag("generation", true)}).diagnostics,
+                   "EVENT_FIELDS_MISMATCH")
+            && HasCode(bus.Publish("map.missing").diagnostics, "EVENT_UNKNOWN"),
+        "contract mismatch is refused");
+    Require(log.empty() && bus.Published() == 1, "refused events are not delivered or counted");
+
+    // 处理函数里再发事件：排在当前这一个送完之后。
+    Require(bus.Subscribe("module.changed", "core", [&](const Event& event) {
+        log.push_back("module:" + event.Text("module"));
+        Require(bus.Publish("app.idle").Succeeded(), "nested publish");
+        log.push_back("after-nested");
+        bus.Unsubscribe(pluginB);
+    }).Succeeded(), "subscribe module");
+    Require(bus.Subscribe("app.idle", "core", [&](const Event& event) { log.push_back("idle:" + std::to_string(event.sequence)); }).Succeeded(),
+        "subscribe idle");
+    Require(bus.Publish("module.changed", {EventField::Text("module", "triggers")}).Succeeded(), "publish module");
+    Require(log == std::vector<std::string>{"module:triggers", "after-nested", "idle:3"}, "nested events wait their turn");
+    Require(bus.Subscribers("map.opened") == std::vector<std::string>{"core", "core", "plugina"}, "unsubscribed");
+
+    // 送到一半被退订的不再调用。
+    log.clear();
+    EventBus::Subscription late = 0;
+    Require(bus.Subscribe("app.idle", "plugina", [&](const Event&) { log.push_back("late"); }, &late).Succeeded()
+            && bus.Subscribe("app.idle", "core", [&](const Event&) { bus.Unsubscribe(late); }).Succeeded(),
+        "subscribe late and its canceller");
+    Require(bus.Publish("app.idle").Succeeded() && log == std::vector<std::string>{"idle:4"}, "unsubscribed mid-delivery is skipped");
+
+    // 停用插件：它的订阅整体退掉。
+    bus.RemovePlugin("plugina");
+    Require(bus.Subscribers("map.opened") == std::vector<std::string>{"core", "core"}, "plugin subscriptions removed");
+
+    const std::string json = EventBusJson(bus);
+    Require(json.find("\"count\": 3") != std::string::npos && json.find("\"id\": \"map.opened\"") != std::string::npos
+            && json.find("\"type\": \"integer\"") != std::string::npos && json.find("\"subscribers\"") != std::string::npos,
+        "export lists events, field types and subscribers");
+
+    // 选中广播：各模块报自己的选中，变了才发 selection.changed；处理函数里读到的已经是新的选中。
+    EventBus events;
+    SelectionBroadcast selection(events);
+    Require(selection.DefineEvents().Succeeded() && HasCode(selection.DefineEvents().diagnostics, "EVENT_DUPLICATE"),
+        "selection event is defined once");
+    std::vector<std::string> seen;
+    Require(events.Subscribe(SelectionBroadcast::kChangedEvent, "core", [&](const Event& event) {
+        std::string line = event.Text("module") + "/" + event.Text("kind") + "/" + event.Text("container");
+        for (const auto& id : event.List("ids")) line += "/" + id;
+        const auto* current = selection.Find(event.Text("module"));
+        Require(current && current->ids == event.List("ids") && current->kind == event.Text("kind")
+                && static_cast<std::int64_t>(current->count) == event.Number("count"),
+            "selection is stored before it is announced");
+        seen.push_back(std::move(line));
+    }).Succeeded(), "subscribe selection");
+    // 模块刚建好时报的“什么都没选”不广播。
+    Require(!selection.Report({"objects", "", "", {}}) && seen.empty() && selection.Find("objects") != nullptr,
+        "first empty selection is silent");
+    Require(selection.Report({"objects", "object", "unit", {"hfoo"}}) && !selection.Report({"objects", "object", "unit", {"hfoo"}}),
+        "same selection is not repeated");
+    Require(selection.Report({"triggers", "statement", "trg_12", {"eca_3", "eca_4"}}), "multi selection");
+    Require(selection.Report({"objects", "", "", {}}), "cleared selection is announced");
+    Require(!selection.Report({"", "object", "", {"x"}}), "module is required");
+    Require(seen == std::vector<std::string>{"objects/object/unit/hfoo", "triggers/statement/trg_12/eca_3/eca_4", "objects//"},
+        "announcements carry module, kind, container and ids");
+    Require(selection.Revision() == 3 && selection.All().size() == 2 && selection.All().front().module == "objects"
+            && selection.Find("world") == nullptr, "latest selection is kept per module");
+    // 总数不填按标识个数算；标识超过上限只带前 kMaxIds 个，总数照实。
+    Require(selection.Find("triggers")->count == 2, "count defaults to the number of ids");
+    SelectionRecord many{"world", "placement", "", {}};
+    for (std::size_t index = 0; index < SelectionBroadcast::kMaxIds + 10; ++index) many.ids.push_back("p" + std::to_string(index));
+    Require(selection.Report(many) && selection.Find("world")->ids.size() == SelectionBroadcast::kMaxIds
+            && selection.Find("world")->count == SelectionBroadcast::kMaxIds + 10 && selection.Find("world")->ids.back() == "p255"
+            && !selection.Report(many),
+        "ids are capped, the count stays true");
+    SelectionRecord counted{"world", "placement", "", {"p0"}};
+    counted.count = 4000;
+    Require(selection.Report(counted) && selection.Find("world")->count == 4000 && seen.back() == "world/placement//p0",
+        "a module may report the total itself");
 }
 
 void TestOwnedMembers() {
@@ -1484,6 +1605,7 @@ int wmain(int argc, wchar_t* argv[]) {
         TestContributionRegistry();
         TestServiceTable();
         TestSlotRegistry();
+        TestEventBus();
         TestOwnedMembers();
         TestPluginMapMembers();
         TestSaveParticipantRegistry();

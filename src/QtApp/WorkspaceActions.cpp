@@ -165,6 +165,7 @@ bool MainWindow::OpenUserMapArchivePath(const std::filesystem::path& archivePath
 }
 
 bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
+    OpenNotice openNotice(this);
     War3Map::QtCommon::DiagnosticTimingScope totalTiming("open-total");
     std::error_code sizeError;
     const auto archiveSize = std::filesystem::file_size(archivePath, sizeError);
@@ -370,6 +371,7 @@ bool MainWindow::OpenWorkspacePath(const std::filesystem::path& path) {
 }
 
 bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, ArchiveOpenBinding* archive) {
+    OpenNotice openNotice(this);
     if (!archive) War3Map::RunLog::Info("打开", "目录 " + War3Map::IO::PathUtf8(path));
     War3Map::QtCommon::DiagnosticTimingScope directoryTiming("open-bind-directory-snapshot");
     const QPointer<MainWindow> liveWindow(this);
@@ -518,6 +520,7 @@ bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, Archiv
     if (!liveWindow || !liveProject || liveWindow->project_.get() != liveProject.data()) return false;
     UpdateStatusBar();
     UpdateExportAvailability();
+    openNotice.opened = true;
     return true;
 }
 

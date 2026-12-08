@@ -69,6 +69,7 @@ QRect GameUiPixelRect(const FrameRect& rect, const FrameTreeOptions& options, do
 
 GameUiModule::GameUiModule(QtProject::EditorProject& project) : project_(project), roots_(kDefaultRoots) {
     triggerSim_ = std::make_unique<GameUiTriggerSimulation>();
+    selectionReporter_.Bind(this, [this] { return CurrentSelection(); });
     connect(&project_, &QtProject::EditorProject::MapDocumentChanged, this, &GameUiModule::ScheduleReload);
     connect(&project_, &QtProject::EditorProject::ImportsChanged, this, [this] {
         if (!stagingOwnImport_) ScheduleReload();
@@ -90,7 +91,10 @@ QWidget* GameUiModule::Widget() {
     return page_;
 }
 
-void GameUiModule::AttachHost(Shell::ModuleHost* host) { host_ = host; }
+void GameUiModule::AttachHost(Shell::ModuleHost* host) {
+    host_ = host;
+    selectionReporter_.SetHost(host);
+}
 
 bool GameUiModule::Reveal(const Shell::NavigationTarget& target) {
     if (target.kind != QLatin1String("frame")) return false;

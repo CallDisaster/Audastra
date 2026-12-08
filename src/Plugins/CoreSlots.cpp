@@ -73,35 +73,38 @@ Status DefineCoreSlots(SlotRegistry& registry) {
         !status.Succeeded()) return status;
     if (auto status = define(SlotId::kMenuHelp, SlotKind::Menu, {SlotGroup::kHelpMain}); !status.Succeeded()) return status;
 
-    // 右键菜单。上下文只给稳定 id：对象类型（unit、item……）、rawcode、字段的四字节 id。
+    // 右键菜单。上下文只给稳定 id：对象类型（unit、item……）、rawcode、字段的四字节 id；
+    // document_revision 是弹出时的文档修订（代次.修订号），拿着上下文晚一步做事的可以先核对文档有没有变。
     if (auto status = define(SlotId::kContextObjectsItem, SlotKind::ContextMenu,
-            {SlotGroup::kObjectsReferences, SlotGroup::kObjectsCreate, SlotGroup::kObjectsDelete}, {"object_type", "object_id", "custom"});
+            {SlotGroup::kObjectsReferences, SlotGroup::kObjectsCreate, SlotGroup::kObjectsDelete},
+            {"object_type", "object_id", "custom", "document_revision"});
         !status.Succeeded()) return status;
     if (auto status = define(SlotId::kContextObjectsTree, SlotKind::ContextMenu,
             {SlotGroup::kObjectsReferences, SlotGroup::kObjectsCreate, SlotGroup::kObjectsDelete},
-            {"object_type", "object_id", "custom", "selection_count"});
+            {"object_type", "object_id", "custom", "selection_count", "document_revision"});
         !status.Succeeded()) return status;
     if (auto status = define(SlotId::kContextObjectsField, SlotKind::ContextMenu, {SlotGroup::kFieldClipboard, SlotGroup::kFieldEdit},
-            {"object_type", "object_id", "field_id"});
+            {"object_type", "object_id", "field_id", "document_revision"});
         !status.Succeeded()) return status;
 
     // kind：file（点中资源）、folder（点中文件夹）、blank（空白处）；path 是资源在地图里的路径，folder 是所在或点中的文件夹。
     if (auto status = define(SlotId::kContextAssetsItem, SlotKind::ContextMenu,
-            {SlotGroup::kAssetsFile, SlotGroup::kAssetsFolder, SlotGroup::kAssetsCreate}, {"kind", "path", "folder"});
+            {SlotGroup::kAssetsFile, SlotGroup::kAssetsFolder, SlotGroup::kAssetsCreate},
+            {"kind", "path", "folder", "document_revision"});
         !status.Succeeded()) return status;
 
     // 触发器。kind：blank（空白处）、category、trigger、selection（在多选的某一项上）。id 都是文档里的稳定 id。
     if (auto status = define(SlotId::kContextTriggersTree, SlotKind::ContextMenu,
             {SlotGroup::kTriggersNew, SlotGroup::kTriggersEdit, SlotGroup::kTriggersState, SlotGroup::kTriggersManage},
-            {"kind", "trigger_id", "category_id", "selection_count"});
+            {"kind", "trigger_id", "category_id", "selection_count", "document_revision"});
         !status.Succeeded()) return status;
     if (auto status = define(SlotId::kContextTriggersNode, SlotKind::ContextMenu,
             {SlotGroup::kNodeStructure, SlotGroup::kNodeStatement, SlotGroup::kNodeClipboard, SlotGroup::kNodeManage},
-            {"trigger_id", "eca_id"});
+            {"trigger_id", "eca_id", "document_revision"});
         !status.Succeeded()) return status;
     if (auto status = define(SlotId::kContextTriggersBlueprint, SlotKind::ContextMenu,
             {SlotGroup::kBlueprintInsert, SlotGroup::kNodeStatement, SlotGroup::kNodeClipboard, SlotGroup::kNodeManage},
-            {"trigger_id", "eca_id"});
+            {"trigger_id", "eca_id", "document_revision"});
         !status.Succeeded()) return status;
 
     // 模块页头的按钮条。分组对应条上用分隔线或弹性空白隔开的几段；控件由各模块自己建，按这里的清单摆。

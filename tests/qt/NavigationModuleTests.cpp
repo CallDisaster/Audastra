@@ -48,12 +48,22 @@ using RestoreResult = Shell::NavigationRestoreResult;
 class Host final : public Shell::ModuleHost {
 public:
     std::uint64_t epoch = 1;
+    std::vector<Plugins::SelectionRecord> selections;
+    void ReportSelection(const Plugins::SelectionRecord& selection) override { selections.push_back(selection); }
+    [[nodiscard]] QString LastSelection() const;
     void Navigate(const Shell::NavigationTarget&) override {}
     void ActivateModule(const Shell::ModuleId&) override {}
     void ShowStatusMessage(const QString&, int) override {}
     void UndoStackChanged(const Shell::ModuleId&) override {}
     std::uint64_t NavigationEpoch() const override { return epoch; }
 };
+QString SelectionText(const Plugins::SelectionRecord& record) {
+    QStringList ids;
+    for (const auto& id : record.ids) ids << QString::fromStdString(id);
+    return QStringLiteral("%1/%2/%3/%4#%5").arg(QString::fromStdString(record.module), QString::fromStdString(record.kind),
+        QString::fromStdString(record.container), ids.join(QLatin1Char(',')), QString::number(record.count));
+}
+QString Host::LastSelection() const { return selections.empty() ? QString() : SelectionText(selections.back()); }
 struct Bytes {
     std::vector<std::byte> data;
     void I32(std::int32_t value) {
@@ -137,6 +147,7 @@ private slots:
     void LuaSourceWithoutTriggerDocument();
     void VariableStableIdRawViewAndMissingAnchor();
     void ObjectSourceNeverFallsBack();
+    void SelectionIsReportedToHost();
 private:
     QTemporaryDir settings_;
     QString oldOrganization_, oldApplication_;
@@ -457,6 +468,44 @@ void NavigationModuleTests::ObjectSourceNeverFallsBack() {
     QCOMPARE(module.RestoreNavigationBookmark(wrong), RestoreResult::Invalid); QCOMPARE(module.CurrentObjectType(), 0);
     wrong = standard; wrong.insert("source", "fallback"); QCOMPARE(module.RestoreNavigationBookmark(wrong), RestoreResult::Invalid);
     wrong = standard; wrong.insert("type", 0.5); QCOMPARE(module.RestoreNavigationBookmark(wrong), RestoreResult::Invalid);
+}
+// 选了什么，宿主收到的就是什么：模块在选区变了之后的下一轮事件里报一次当前选中。
+void NavigationModuleTests::SelectionIsReportedToHost() {
+    {
+        QTemporaryDir root; QtProject::EditorProject project; QVERIFY(InstallTriggers(project, root));
+        Host host; Modules::TriggerModule module(project); module.AttachHost(&host);
+        auto* page = module.Widget(); page->resize(900, 600); page->show();
+        const auto first = project.triggerDocument_->triggers[0].id, second = project.triggerDocument_->triggers[1].id;
+        const auto eca = project.triggerDocument_->ecaNodes[project.triggerDocument_->triggers[0].ecas[0]].id;
+        QVERIFY(module.Reveal({"triggers", "trigger", QString::number(second), {{"stableIdentity", true}}}));
+        QTRY_COMPARE(host.LastSelection(), QStringLiteral("triggers/trigger//%1#1").arg(second));
+        // 定位到一条语句：报语句，所属是它所在的触发器。
+        QVERIFY(module.Reveal({"triggers", "eca", QString::number(eca), {{"stableIdentity", true}}}));
+        QTRY_COMPARE(host.LastSelection(), QStringLiteral("triggers/statement/%1/%2#1").arg(first).arg(eca));
+        // 蓝图视图下再定位一次：读的是蓝图里的选中，报的还是同一条语句。
+        module.SetBlueprintVisible(true);
+        const auto beforeBlueprint = host.selections.size();
+        QVERIFY(module.Reveal({"triggers", "eca", QString::number(eca), {{"stableIdentity", true}}}));
+        QTRY_VERIFY(host.selections.size() > beforeBlueprint);
+        QCOMPARE(host.LastSelection(), QStringLiteral("triggers/statement/%1/%2#1").arg(first).arg(eca));
+        module.SetBlueprintVisible(false);
+        // 回到目录里选另一个触发器：语句不再算选中。
+        QVERIFY(module.Reveal({"triggers", "trigger", QString::number(second), {{"stableIdentity", true}}}));
+        QTRY_COMPARE(host.LastSelection(), QStringLiteral("triggers/trigger//%1#1").arg(second));
+        // 同一选中不重复排队之外的上报次数由广播去重；这里只确认摘掉宿主后不再上报。
+        const auto reported = host.selections.size();
+        module.AttachHost(nullptr);
+        QVERIFY(module.Reveal({"triggers", "trigger", QString::number(first), {{"stableIdentity", true}}}));
+        QCoreApplication::processEvents();
+        QCOMPARE(host.selections.size(), reported);
+    }
+    {
+        QtProject::EditorProject project; QVERIFY(InstallObjects(project));
+        Host host; Modules::ObjectModule module(project); module.AttachHost(&host);
+        (void)module.Widget(); module.UpdateObjectReferenceEntries(); module.SelectFirstType();
+        QVERIFY(module.Reveal({"objects", "object", "unit:hfoo", {}}));
+        QTRY_COMPARE(host.LastSelection(), QStringLiteral("objects/object/unit/hfoo#1"));
+    }
 }
 QTEST_MAIN(NavigationModuleTests)
 #include "NavigationModuleTests.moc"

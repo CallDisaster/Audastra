@@ -178,6 +178,7 @@ void ObjectModule::ShowObjectListContextMenu(const QPoint& pos) {
         context.insert(QStringLiteral("object_id"), QString::fromStdString(object->key.rawcode));
         context.insert(QStringLiteral("custom"), object->parentRawcode.has_value());
     }
+    context.insert(QStringLiteral("document_revision"), project_->DocumentRevisionText());
     QMenu menu(page_);
     menuRuns_.Clear();
     (void)slotMenus_.Get().Populate(menu, Plugins::SlotId::kContextObjectsItem, context);
@@ -192,6 +193,7 @@ void ObjectModule::ShowObjectTreeMenu(const QPoint& globalPos) {
         context.insert(QStringLiteral("custom"), current->second);
     }
     context.insert(QStringLiteral("selection_count"), static_cast<qlonglong>(objectTree_->SelectedObjects().size()));
+    context.insert(QStringLiteral("document_revision"), project_->DocumentRevisionText());
     QMenu menu(page_);
     menuRuns_.Clear();
     (void)slotMenus_.Get().Populate(menu, Plugins::SlotId::kContextObjectsTree, context);
@@ -207,6 +209,7 @@ void ObjectModule::ShowObjectFieldContextMenu(const QPoint& pos) {
     context.insert(QStringLiteral("object_id"), CurrentObjectRawcode());
     if (const auto* definition = objectFieldModel_->DefinitionAt(index.row()); definition != nullptr)
         context.insert(QStringLiteral("field_id"), QString::fromStdString(definition->fieldId));
+    context.insert(QStringLiteral("document_revision"), project_->DocumentRevisionText());
     QMenu menu(objectFieldView_);
     menuRuns_.Clear();
     (void)slotMenus_.Get().Populate(menu, Plugins::SlotId::kContextObjectsField, context);

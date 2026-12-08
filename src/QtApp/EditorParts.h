@@ -3,6 +3,8 @@
 #include "EditorProject.h"
 #include "Modules/ModuleRegistry.h"
 #include "SlotMenus.h"
+#include "War3MapCore/Plugins/EventBus.h"
+#include "War3MapCore/Plugins/SelectionBroadcast.h"
 #include "War3MapCore/Plugins/ServiceTable.h"
 #include "War3MapCore/Plugins/SlotRegistry.h"
 #include "War3MapCore/Services/CommandRegistry.h"
@@ -39,6 +41,9 @@ struct EditorParts {
     // 插槽登记表和按它建菜单的宿主：先于模块构造，模块和外壳都往里登记自己的菜单项（来源 core）。
     War3Map::Plugins::SlotRegistry slots_;
     War3Map::QtPlugins::SlotMenus slotMenus_{slots_};
+    // 事件总线和选中广播：外壳把已有的时刻转发到总线，模块经 ModuleHost 报选中。先于工程构造、晚于工程析构。
+    War3Map::Plugins::EventBus events_;
+    War3Map::Plugins::SelectionBroadcast selection_{events_};
     std::unique_ptr<War3Map::QtProject::EditorProject> project_;
     // 本机布局设置；启动探针与测试不读写用户设置。
     std::unique_ptr<QSettings> shellSettings_;

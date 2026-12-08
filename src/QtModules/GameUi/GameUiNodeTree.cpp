@@ -600,6 +600,21 @@ void GameUiModule::OnNodeSelectionChanged() {
     }
     extraKeys_ = keys;
     if (canvas_) canvas_->SetExtraSelected(ExtraSelectedNodes());
+    selectionReporter_.Queue();
+}
+
+Plugins::SelectionRecord GameUiModule::CurrentSelection() const {
+    Plugins::SelectionRecord record;
+    record.module = "game-ui";
+    if (selectedKey_.isEmpty()) return record;
+    record.kind = "frame";
+    record.count = 1 + static_cast<std::uint64_t>(extraKeys_.size());
+    record.ids.push_back(selectedKey_.toStdString());
+    for (const QString& key : extraKeys_) {
+        if (record.ids.size() >= Plugins::SelectionBroadcast::kMaxIds) break;
+        record.ids.push_back(key.toStdString());
+    }
+    return record;
 }
 
 void GameUiModule::RefreshTypeColumn() {

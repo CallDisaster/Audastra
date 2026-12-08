@@ -159,6 +159,7 @@ void TriggerModule::ShowEcaMenuAt(const QModelIndex& index, const QPoint& global
     QtPlugins::SlotContext context;
     context.insert(QStringLiteral("trigger_id"), static_cast<qulonglong>(displayedTrigger_));
     if (eca != nullptr) context.insert(QStringLiteral("eca_id"), static_cast<qulonglong>(eca->id));
+    context.insert(QStringLiteral("document_revision"), project_.DocumentRevisionText());
     QMenu menu(page_);
     menuRuns_.Clear();
     (void)slotMenus_.Get().Populate(menu, Plugins::SlotId::kContextTriggersNode, context);

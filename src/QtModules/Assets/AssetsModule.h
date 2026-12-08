@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Modules/EditorModule.h"
+#include "Modules/SelectionReporter.h"
 #include "SlotMenus.h"
 
 #include <QObject>
@@ -94,12 +95,15 @@ private:
     // 执行一次资源编辑并登记撤销；失败时恢复原状态并提示。
     QString Record(const QString& text, const std::function<QString(QtProject::AssetState&)>& edit);
     [[nodiscard]] QStringList SelectedPaths() const;
+    // 选中上报：列表里选中的资源；没选资源时是当前文件夹。
+    [[nodiscard]] Plugins::SelectionRecord CurrentSelection() const;
     [[nodiscard]] QString FolderAt(const QModelIndex& index) const;
     bool HandleDrop(QObject* watched, QEvent* event);
     void Status(const QString& text) const;
 
     QtProject::EditorProject& project_;
     Shell::ModuleHost* host_ = nullptr;
+    Shell::SelectionReporter selectionReporter_;
     QtPlugins::SlotMenusHandle slotMenus_;
     bool contextMenuRegistered_ = false;
     // 这次右键点中的目标：哪个视图、哪个资源（没点在资源上为空）、所在或点中的文件夹。

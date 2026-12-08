@@ -82,6 +82,7 @@ void TriggerModule::ShowTreeContextMenu(const QPoint& pos) {
     if (item && item->category) context.insert(QStringLiteral("category_id"), item->categoryId);
     if (item && !item->category) context.insert(QStringLiteral("trigger_id"), static_cast<qulonglong>(item->triggerId));
     context.insert(QStringLiteral("selection_count"), selectedRows);
+    context.insert(QStringLiteral("document_revision"), project_.DocumentRevisionText());
     QMenu menu(page_);
     menu.setObjectName("triggerDirectoryContextMenu");
     menu.setToolTipsVisible(true);

@@ -450,6 +450,10 @@ public:
     [[nodiscard]] static QString AssetKey(const QString& path);
     [[nodiscard]] AssetState CaptureAssets() const;
     [[nodiscard]] QUndoStack* AssetUndoStack() const noexcept { return assetUndoStack_; }
+    // 当前文档修订的文字形式（代次.修订号）：插槽上下文用它标明“这是哪一版文档上的选中”。
+    [[nodiscard]] QString DocumentRevisionText() const {
+        return QStringLiteral("%1.%2").arg(editRevision_.Generation()).arg(editRevision_.Revision());
+    }
     [[nodiscard]] Result<Services::MinimapMarkerView> QueryMinimapMarkers() const;
     [[nodiscard]] Status EditMinimapMarkers(std::string_view revision, std::span<const Services::MinimapMarkerEdit> edits);
     // writablePlugins：这次整个移除数据的不在的插件，放行它们的只读成员（只给“移除插件数据”用）。

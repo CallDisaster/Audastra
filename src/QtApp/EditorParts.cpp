@@ -12,6 +12,7 @@
 #include "ObjectResourcePickerAdapter.h"
 #include "TriggerModule.h"
 #include "VariablesModule.h"
+#include "War3MapCore/Plugins/CoreEvents.h"
 #include "War3MapCore/Plugins/CoreSlots.h"
 #include "War3MapCore/Plugins/ServiceIds.h"
 #include "WorldModule.h"
@@ -37,6 +38,11 @@ EditorParts::EditorParts(bool persistentSettings)
     // 插槽表先定义好，后面构造的模块和外壳才有地方登记。表写错是组装自己的错误，直接停下。
     if (const auto status = War3Map::Plugins::DefineCoreSlots(slots_); !status.Succeeded())
         qFatal("slot table: %s", status.diagnostics.empty() ? "definition failed" : status.diagnostics.front().message.c_str());
+    // 事件的契约同样先定义好。
+    for (const auto& status : {War3Map::Plugins::DefineCoreEvents(events_), selection_.DefineEvents()}) {
+        if (!status.Succeeded())
+            qFatal("event table: %s", status.diagnostics.empty() ? "definition failed" : status.diagnostics.front().message.c_str());
+    }
     // 撤销栈归工程所有；模块与外壳只借用。
     project_->triggerUndoStack_ = new QUndoStack(project_.get());
     project_->triggerUndoStack_->setUndoLimit(64);
@@ -111,8 +117,15 @@ void EditorParts::RegisterServices() {
         {std::string(Id::kShellCommands), "1.0.0", "core", "Services::CommandRegistry", ServiceReplace::No, true}, &commandRegistry_));
     require(services_.Register<War3Map::QtPlugins::SlotMenus>(
         {std::string(Id::kShellMenus), "1.0.0", "core", "QtPlugins::SlotMenus", ServiceReplace::No, false}, &slotMenus_));
+    require(services_.Register<War3Map::Plugins::EventBus>(
+        {std::string(Id::kShellEvents), "1.0.0", "core", "Plugins::EventBus", ServiceReplace::No, true}, &events_));
+    require(services_.Register<War3Map::Plugins::SelectionBroadcast>(
+        {std::string(Id::kShellSelection), "1.0.0", "core", "Plugins::SelectionBroadcast", ServiceReplace::No, false}, &selection_));
     require(services_.Register<War3Map::QtProject::EditorProject>(
         {std::string(Id::kProjectDocument), "1.0.0", "core", "QtProject::EditorProject", ServiceReplace::No, true}, project_.get()));
+    // 撤销栈每类文档一个，归工程所有，外壳的撤销组按前台模块路由；这里只登记一行指过去。
+    require(services_.Describe({std::string(Id::kProjectUndo), "1.0.0", "core", "QUndoStack per document, owned by QtProject::EditorProject",
+        ServiceReplace::No, true}));
     require(services_.Describe({std::string(Id::kSaveParticipants), "1.0.0", "core", "Services::SaveParticipantRegistry", ServiceReplace::No, false}));
     require(services_.Describe({std::string(Id::kScriptSections), "1.0.0", "core", "ScriptSectionRegistry", ServiceReplace::No, false}));
     require(services_.Describe({std::string(Id::kWorldRenderBackend), "2.0.0", "core", "War3RenderV2", ServiceReplace::Native, false}));

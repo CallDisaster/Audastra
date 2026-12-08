@@ -170,6 +170,7 @@ void ObjectModule::UpdateObjectReferenceEntries() {
 
 
 void ObjectModule::ShowStandardObject(const ObjectViewEntry& entry) {
+    selectionReporter_.Queue();
     if (!project_->standardCatalog_ || !standardFieldModel_ || objectSourceTabs_->currentIndex() != 0) return;
     const auto* object = project_->standardCatalog_->Find(static_cast<ObjectType>(currentObjectType_), entry.id.toStdString());
     if (!object) return;

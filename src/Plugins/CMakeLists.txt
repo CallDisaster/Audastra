@@ -11,6 +11,9 @@ add_library(War3MapPlugins STATIC
     PluginDiagnostics.cpp
     PluginReliability.cpp
     ServiceTable.cpp
+    EventBus.cpp
+    CoreEvents.cpp
+    SelectionBroadcast.cpp
     SlotRegistry.cpp
     CoreSlots.cpp
     UiContributions.cpp)

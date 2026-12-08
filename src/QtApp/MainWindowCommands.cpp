@@ -12,6 +12,7 @@
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
+#include "War3MapCore/Plugins/CoreEvents.h"
 #include "War3MapCore/Services/CodeCheck.h"
 #include "War3MapCore/Trigger/TriggerTypes.h"
 
@@ -34,19 +35,29 @@
 #include <memory>
 
 namespace {
+// 同一步再转发到事件总线（history.changed）。
+void AnnounceHistory(War3Map::Plugins::EventBus& events, const char* stack, const char* action, const QString& text) {
+    using War3Map::Plugins::EventField;
+    (void)events.Publish(War3Map::Plugins::EventId::kHistoryChanged,
+        {EventField::Text("stack", stack), EventField::Text("action", action), EventField::Text("text", text.toStdString())});
+}
+
 // 运行日志：每次撤销栈变化记一行（新编辑 / 撤销 / 重做 + 命令名）。命令名是界面文字，不含地图内容。
-void LogUndoStack(QObject* owner, QUndoStack* stack, const char* area) {
+// stackId 是事件里这个撤销栈的名字。
+void LogUndoStack(QObject* owner, QUndoStack* stack, const char* area, const char* stackId, War3Map::Plugins::EventBus* events) {
     if (!stack) return;
     const auto last = std::make_shared<std::pair<int, int>>(stack->index(), stack->count());
-    QObject::connect(stack, &QUndoStack::indexChanged, owner, [stack, area, last](int index) {
+    QObject::connect(stack, &QUndoStack::indexChanged, owner, [stack, area, last, stackId, events](int index) {
         const auto [previousIndex, previousCount] = *last;
         *last = {index, stack->count()};
         if (stack->count() == 0) return; // 历史清空（换图、重载）
         if (index > previousIndex && index > 0) {
             const bool fresh = stack->count() != previousCount || (index == stack->count() && previousIndex == previousCount);
             War3Map::RunLog::Info(area, std::string(fresh ? "编辑：" : "重做：") + stack->text(index - 1).toStdString());
+            AnnounceHistory(*events, stackId, fresh ? "edit" : "redo", stack->text(index - 1));
         } else if (index < previousIndex) {
             War3Map::RunLog::Info(area, "撤销：" + stack->text(index).toStdString());
+            AnnounceHistory(*events, stackId, "undo", stack->text(index));
         }
     });
 }
@@ -207,12 +218,12 @@ void MainWindow::SetupCommandPalette() {
     connect(project_->triggerUndoStack_, &QUndoStack::indexChanged, this, invalidate);
     for (auto* stack : project_->MapDataUndoStacks()) connect(stack, &QUndoStack::indexChanged, this, invalidate);
     for (auto* stack : project_->objectUndoStacks_) connect(stack, &QUndoStack::indexChanged, this, invalidate);
-    LogUndoStack(this, project_->triggerUndoStack_, "触发器");
-    LogUndoStack(this, project_->mapDataUndoStack_, "世界");
-    LogUndoStack(this, project_->mapSettingsUndoStack_, "地图设置");
-    LogUndoStack(this, project_->soundUndoStack_, "声音");
-    for (auto* stack : project_->objectUndoStacks_) LogUndoStack(this, stack, "物编");
-    LogUndoStack(this, project_->AssetUndoStack(), "资源");
+    LogUndoStack(this, project_->triggerUndoStack_, "触发器", "triggers", &events_);
+    LogUndoStack(this, project_->mapDataUndoStack_, "世界", "mapData", &events_);
+    LogUndoStack(this, project_->mapSettingsUndoStack_, "地图设置", "mapSettings", &events_);
+    LogUndoStack(this, project_->soundUndoStack_, "声音", "sounds", &events_);
+    for (auto* stack : project_->objectUndoStacks_) LogUndoStack(this, stack, "物编", "objects", &events_);
+    LogUndoStack(this, project_->AssetUndoStack(), "资源", "assets", &events_);
     if (startupMode_ == StartupMode::Normal) {
         std::vector<std::string> recent;
         for (const auto& id : QSettings().value("ui/commandRecent").toStringList()) recent.push_back(id.toStdString());

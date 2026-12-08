@@ -463,6 +463,7 @@ void GameUiModule::BuildPage() {
 
 void GameUiModule::SelectNode(std::uint32_t node) {
     pendingSelection_.clear();
+    selectionReporter_.Queue();
     if (!tree_ || node >= tree_->Nodes().size() || node == kScreenNode) node = kNoNode;
     selected_ = node;
     selectedKey_ = node == kNoNode ? QString() : NodeKey(node);

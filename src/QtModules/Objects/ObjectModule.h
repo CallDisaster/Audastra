@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Modules/EditorModule.h"
+#include "Modules/SelectionReporter.h"
 #include "SlotMenus.h"
 #include "Widgets/ObjectCatalogWidgets.h"
 #include "Widgets/ObjectResourcePicker.h"
@@ -127,6 +128,8 @@ private:
     void RebuildObjectTree();
     void OnObjectTreeSelected(const QString& id, bool custom);
     void SyncObjectTreeSelection();
+    // 选中上报（ObjectTreeActions.cpp）：目录里选中的物体；没有多选时是字段面板正在显示的那个。
+    [[nodiscard]] Plugins::SelectionRecord CurrentSelection() const;
     void ShowObjectTreeMenu(const QPoint& globalPos);
     // 创建与复制（ObjectCreation.cpp）
     bool EnsureObjectDocument(int typeIndex);
@@ -156,6 +159,7 @@ private:
     QtProject::EditorProject* project_ = nullptr;
     ConfirmHandler confirm_;
     Shell::ModuleHost* host_ = nullptr;
+    Shell::SelectionReporter selectionReporter_;
     QtPlugins::SlotMenusHandle slotMenus_;
     // 右键菜单选中后要做的事，exec 返回后运行。
     QtPlugins::MenuRuns menuRuns_;

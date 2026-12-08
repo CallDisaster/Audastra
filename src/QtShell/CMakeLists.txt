@@ -18,6 +18,7 @@ qt_add_library(War3MapQtShell STATIC
     Layout/LayoutStore.h
     Modules/EditorModule.h
     Modules/ModuleHost.h
+    Modules/SelectionReporter.h
     Modules/ModuleRegistry.cpp
     Modules/ModuleRegistry.h
     Modules/NavigationHistory.cpp

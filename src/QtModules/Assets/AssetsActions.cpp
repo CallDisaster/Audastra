@@ -254,6 +254,7 @@ void AssetsModule::ShowContextMenu(const QPoint& pos) {
         : contextTarget_.onFolder ? QStringLiteral("folder") : QStringLiteral("blank"));
     context.insert(QStringLiteral("path"), contextTarget_.path);
     context.insert(QStringLiteral("folder"), folder);
+    context.insert(QStringLiteral("document_revision"), project_.DocumentRevisionText());
     QMenu menu(page_);
     (void)slotMenus_.Get().Populate(menu, Plugins::SlotId::kContextAssetsItem, context);
     menu.exec(view->viewport()->mapToGlobal(pos));

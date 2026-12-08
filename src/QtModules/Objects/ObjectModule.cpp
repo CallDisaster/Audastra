@@ -35,6 +35,7 @@
 #include <QStandardItemModel>
 #include <QTableView>
 #include <QTabWidget>
+#include <QTreeView>
 #include <QUndoStack>
 #include <QVBoxLayout>
 
@@ -49,6 +50,7 @@ using namespace ObjectDetail;
 
 ObjectModule::ObjectModule(QtProject::EditorProject& project)
     : project_(&project) {
+    selectionReporter_.Bind(this, [this] { return CurrentSelection(); });
     connect(&project, &QtProject::EditorProject::ObjectCatalogAboutToChange, this, [this] {
         if (newObjectPicker_) newObjectPicker_->hide();
         if (objectFieldModel_) objectFieldModel_->SetContext(nullptr, nullptr);
@@ -97,6 +99,7 @@ QWidget* ObjectModule::Widget() {
 
 void ObjectModule::AttachHost(Shell::ModuleHost* host) {
     host_ = host;
+    selectionReporter_.SetHost(host);
 }
 
 QUndoStack* ObjectModule::UndoStack() {
@@ -338,6 +341,8 @@ void ObjectModule::BuildPage() {
     splitter->addWidget(objectTree_);
     connect(objectTree_, &ObjectTreeBrowser::ObjectSelected, this, &ObjectModule::OnObjectTreeSelected);
     connect(objectTree_, &ObjectTreeBrowser::ContextMenuRequested, this, &ObjectModule::ShowObjectTreeMenu);
+    connect(objectTree_->View()->selectionModel(), &QItemSelectionModel::selectionChanged, this,
+        [this] { selectionReporter_.Queue(); });
 
     auto* properties = new QWidget;
     properties->setObjectName("objectInspector");
@@ -558,6 +563,7 @@ void ObjectModule::ShowObjectType(int index) {
     objectFieldModel_->SetUndoStack(project_->objectUndoStacks_[static_cast<std::size_t>(index)]);
     if (host_ != nullptr) host_->UndoStackChanged("objects");
     emit ContextChanged();
+    selectionReporter_.Queue();
     if (standardObjectBrowser_) {
         standardObjectBrowser_->SetKindFilter(Kind(static_cast<ObjectType>(index)), true);
         standardFieldModel_->removeRows(0, standardFieldModel_->rowCount());
@@ -597,6 +603,7 @@ void ObjectModule::ShowObjectType(int index) {
 
 
 void ObjectModule::ShowSelectedObject() {
+    selectionReporter_.Queue();
     if (currentObjectType_ < 0 ||
         currentObjectType_ >= static_cast<int>(project_->objectDocuments_.size()) ||
         objectListView_ == nullptr || objectFilter_ == nullptr) {

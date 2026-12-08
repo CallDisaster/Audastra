@@ -274,6 +274,7 @@ Result<WorldTerrainMesh> BuildWorldTerrainMesh(const MapData::TerrainGridSnapsho
 
 WorldModule::WorldModule(QtProject::EditorProject& project, const War3RenderPluginApiV2* backend)
     : project_(project), backend_(backend) {
+    selectionReporter_.Bind(this, [this] { return CurrentSelection(); });
     connect(&project_, &QtProject::EditorProject::MapDocumentChanged, this, &WorldModule::Refresh);
     connect(&project_, &QtProject::EditorProject::ImportsChanged, this, [this] {
         // 只动了界面描述、脚本或声音时场景不变，不整体重读（重读会清掉全部地形与模型）。

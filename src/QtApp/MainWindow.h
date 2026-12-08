@@ -127,6 +127,8 @@ public:
     void SetSaveInProcessOnly(bool enabled) noexcept { saveInProcessOnly_ = enabled; }
     void ActivateModule(const War3Map::Shell::ModuleId& id) override;
     void Navigate(const War3Map::Shell::NavigationTarget& target) override;
+    // 模块报当前选中（Shell::ModuleHost），交给选中广播。
+    void ReportSelection(const War3Map::Plugins::SelectionRecord& selection) override;
 
     // 无界面启动门禁：必须同时载入触发器模型、单位对象列表及其字段模型。
     [[nodiscard]] bool HasLoadedTriggerAndObjectModels() const noexcept;
@@ -181,6 +183,9 @@ public:
     [[nodiscard]] const War3Map::Plugins::ServiceTable& Services() const noexcept { return services_; }
     // 只读：插槽登记表（--dump-slots 和测试用）。
     [[nodiscard]] const War3Map::Plugins::SlotRegistry& Slots() const noexcept { return slots_; }
+    // 事件总线（--dump-events；测试在上面订阅）和选中广播（只读）。
+    [[nodiscard]] War3Map::Plugins::EventBus& Events() noexcept { return events_; }
+    [[nodiscard]] const War3Map::Plugins::SelectionBroadcast& Selection() const noexcept { return selection_; }
     // 只读导出外壳界面结构（菜单、模块页、按钮、右键菜单），供重构前后对比；只在 offscreen 探针里用。
     bool DumpShell(const std::filesystem::path& file, QStringList& log);
     // 探针验收静态回退：世界页跳过动画场景，只准备静态模型。须在打开地图前调用。
@@ -263,6 +268,29 @@ private:
     [[nodiscard]] QDockWidget* NewShellPanel(std::string_view id);
     void DockShellPanel(std::string_view id, QDockWidget* dock);
     void ConnectModules();
+    // 把已有的时刻转发到事件总线（ShellEvents.cpp）。只新增转发，原有的连接和调用先后不动。
+    void ConnectShellEvents();
+    void PublishEvent(std::string_view id, std::vector<War3Map::Plugins::EventField> fields);
+    void NoteMapOpened();
+    void NoteMapClosing();
+    void NoteMapSaving(const std::filesystem::path& target, std::string_view kind);
+    void NoteMapSaved(const std::filesystem::path& target, std::string_view kind, bool ok);
+    void NoteThemeChanged(const QString& theme);
+    // 开图函数互相嵌套（从工程文件恢复会在里面再调“开地图”），map.opened 只在最外层那一次结束后发一次：
+    // 每个开图函数开头放一个 OpenNotice；真正把地图装进来的那一个在成功时把 opened 置真。窗口中途被销毁就什么都不做。
+    struct OpenNotice {
+        explicit OpenNotice(MainWindow* window) : window_(window) { ++window->openNesting_; }
+        ~OpenNotice() {
+            if (window_) window_->EndOpenNotice(opened);
+        }
+        OpenNotice(const OpenNotice&) = delete;
+        OpenNotice& operator=(const OpenNotice&) = delete;
+        bool opened = false;
+
+    private:
+        QPointer<MainWindow> window_;
+    };
+    void EndOpenNotice(bool opened);
     void SetProjectTitle(const QString& title, const QString& tooltip);
     void RefreshVariablesPage();
     void ApplyTheme();
@@ -476,6 +504,12 @@ private:
     [[nodiscard]] std::string ProjectFingerprint() const;
     StartupMode startupMode_ = StartupMode::Normal;
     bool saveInProcessOnly_ = false;
+    // 事件转发的状态：开图函数的嵌套层数、这一轮里有没有真的开成、已经通告过的地图和主题。
+    int openNesting_ = 0;
+    bool openedInside_ = false;
+    bool mapAnnounced_ = false;
+    std::string announcedMapPath_;
+    std::string announcedTheme_;
     // 最近一次 RunMapSave 是否因作者在确认框里选了取消而没有写出；测试据此安静结束，不报保存失败。
     bool saveCancelledByUser_ = false;
     War3Map::QtProject::LegacyMapBackupCheck* legacyMapBackupCheck_ = nullptr;

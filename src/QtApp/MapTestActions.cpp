@@ -15,6 +15,7 @@
 #include "War3MapCore/Script/MapTestToolchain.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Plugins/CoreEvents.h"
 #include "War3MapCore/PluginEntries.h"
 #include "ErrorReportEnvironment.h"
 
@@ -392,6 +393,10 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         statusLiveLink_->hide();
     }
     mapTestRunName_ = runName; mapTestCaptures_ = 0; mapTestGameShotRetryAt_ = 0;
+    PublishEvent(War3Map::Plugins::EventId::kTestStarted,
+        {War3Map::Plugins::EventField::Text("run", runName.toStdString()),
+            War3Map::Plugins::EventField::Text("map", War3Map::IO::PathUtf8(artifact.value->testMap)),
+            War3Map::Plugins::EventField::Flag("interactive", interactive)});
     War3Map::RunLog::Info("测试", "已启动：启动器进程 " + std::to_string(launched.value->launcherProcessId)
         + "，测试地图 " + War3Map::IO::PathUtf8(artifact.value->testMap));
     if (scenarioPlan) mapTestScenario_ = MapTestScenarioRun{std::move(*scenarioPlan), scenarioResult};
@@ -428,9 +433,10 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     cleanup->setInterval(2000);
     const auto lease = mapTestLease_;
     const auto files = *workspace.value;
-    connect(cleanup, &QTimer::timeout, this, [this, cleanup, lease, files, interactive] {
+    connect(cleanup, &QTimer::timeout, this, [this, cleanup, lease, files, interactive, runName] {
         if (lease && lease->IsActive()) return;
         cleanup->stop();
+        PublishEvent(War3Map::Plugins::EventId::kTestFinished, {War3Map::Plugins::EventField::Text("run", runName.toStdString())});
         // 清理绑定创建时的目录/文件身份，新增或变化的内容保留，不按路径递归删除。
         // 大地图的身份/SHA 核验不能在 GUI 线程执行；关闭窗口时工作线程仍只持有自己的租约。
         const auto result = std::make_shared<War3Map::Status>();

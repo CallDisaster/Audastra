@@ -64,6 +64,7 @@ void TriggerModule::BuildBlueprint(QWidget* pane, QVBoxLayout* layout, QHBoxLayo
     TriggerBlueprint::Callbacks callbacks;
     callbacks.selected = [this](const std::vector<StableId>& ids, StableId focus) {
         ecaSelection_ = ids;
+        NoteSelection(SelectionPane::Statements);
         const QScopedValueRollback guard(syncingSelection_, true);
         // 焦点供参数编辑与粘贴定位；不要在隐藏的树里重跑 Ctrl/Shift 选取。
         ecaView_->selectionModel()->setCurrentIndex(ecaModel_->IndexForStableId(focus), QItemSelectionModel::NoUpdate);
@@ -161,6 +162,7 @@ void TriggerModule::ShowBlueprintMenu(
     QtPlugins::SlotContext context;
     context.insert(QStringLiteral("trigger_id"), static_cast<qulonglong>(displayedTrigger_));
     if (ecaId != 0) context.insert(QStringLiteral("eca_id"), static_cast<qulonglong>(ecaId));
+    context.insert(QStringLiteral("document_revision"), project_.DocumentRevisionText());
     QMenu menu(page_);
     menu.setObjectName("blueprintMenu");
     menuRuns_.Clear();
