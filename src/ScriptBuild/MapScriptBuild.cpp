@@ -463,6 +463,13 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
             }
             if (!readable) continue;
             auto prepared = entry.item.prepare({members, luaMode, request.omitWarVKObjects});
+            // Lua 生成不经过锚点：段的内容写不进 Lua 脚本，也记不成缓存。插件这次真有段要写就拒绝保存，
+            // 在这里统一把关，不靠各插件的 prepare 自己报错（WarVK 自己报 WARVK_LUA_UNSUPPORTED，不重复）。
+            // 这样 Lua 图里不会留下“有段、没缓存”的插件数据，插件不在时重建也就不会悄悄丢掉它的段。
+            if (luaMode && prepared.instance && !HasError(prepared.diagnostics))
+                prepared.diagnostics.push_back({DiagnosticSeverity::Error, "Script.Sections", "PLUGIN_SCRIPT_SECTION_LUA",
+                    Plugins::PluginMention(entry.pluginId) + "的脚本段“" + entry.id + "”只能写进 JASS 脚本；这张图生成的是 Lua 脚本，已拒绝保存。",
+                    std::nullopt});
             Plugins::AttributeToPlugin(prepared.diagnostics, entry.pluginId);
             diagnostics.insert(diagnostics.end(), prepared.diagnostics.begin(), prepared.diagnostics.end());
             result.omittedWarVKObjects += prepared.omittedObjects;
@@ -528,7 +535,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
                 if (existing->has_value()) result.sectionCaches.push_back({plugin.pluginId, member, std::nullopt});
                 continue;
             }
-            // Lua 生成不经过锚点，记不下段的原文：插件这次真有段要写时不写缓存（WarVK 在 Lua 下有指令本身就报错）。
+            // Lua 生成不经过锚点，记不下段的原文：插件这次真有段要写时不写缓存（上面已按 PLUGIN_SCRIPT_SECTION_LUA 拒绝保存）。
             if (luaMode && plugin.instance) continue;
             // 代码来自插件包的插件写清单里的版本；编进编辑器的插件（core、warvk）写 builtin，缓存字节不随编辑器版本变。
             ScriptSectionCache cache{plugin.pluginId, plugin.version.empty() ? std::string(kBuiltinPluginVersion) : plugin.version,

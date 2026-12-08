@@ -229,6 +229,13 @@ void TestScriptSectionCache() {
         const auto built = Script::BuildMapScript(luaRequest);
         Require(!built.Succeeded(), "a JASS cache cannot be replayed into a Lua script");
         RequireDiagnostic(built, "PLUGIN_SCRIPT_CACHE_LANGUAGE", kWarVKSections, DiagnosticSeverity::Error, "language mismatch is named");
+        // WarVK 在时自己报 WARVK_LUA_UNSUPPORTED，编辑器的统一拒绝不重复报。
+        auto presentLua = request(*withCache, true);
+        presentLua.luaTarget = &luaProfile;
+        const auto present = Script::BuildMapScript(presentLua);
+        Require(!present.Succeeded() && FindDiagnostic(present, "WARVK_LUA_UNSUPPORTED")
+                && !FindDiagnostic(present, "PLUGIN_SCRIPT_SECTION_LUA"),
+            "WarVK reports its own Lua refusal once");
     }
     const auto refusedCache = [&](const Script::ScriptSectionCache& cache, std::string_view what) {
         const auto bytes = Script::SerializeScriptSectionCache(cache);
@@ -363,6 +370,19 @@ void TestScriptSectionCache() {
         const auto stale = Script::BuildMapScript(badOverCache);
         Require(stale.Succeeded() && stale.sectionCaches.size() == 1 && !stale.sectionCaches[0].bytes,
             "an old cache is removed when the new text cannot be cached");
+
+        // Lua 目标：插件有段要写就由编辑器统一拒绝（插件自己的 prepare 没报错也一样），不写缓存；没有段要写时不提。
+        Script::LuaMapBuildProfile luaProfile;
+        auto luaDemo = demoRequest(*demo, true);
+        luaDemo.luaTarget = &luaProfile;
+        const auto luaBuilt = Script::BuildMapScript(luaDemo);
+        Require(!luaBuilt.Succeeded() && luaBuilt.sectionCaches.empty(), "a section with content refuses a Lua build");
+        RequireDiagnostic(luaBuilt, "PLUGIN_SCRIPT_SECTION_LUA", "plugin:demo/Script.Sections", DiagnosticSeverity::Error,
+            "the Lua refusal names the plugin");
+        const auto noData = archiveWith({});
+        auto luaNoData = demoRequest(*noData, true);
+        luaNoData.luaTarget = &luaProfile;
+        Require(!FindDiagnostic(Script::BuildMapScript(luaNoData), "PLUGIN_SCRIPT_SECTION_LUA"), "nothing to write, no Lua refusal");
     }
 
     // 12. 第三方插件不在：本编辑器没登记它的段，图里有它的缓存。按缓存记的输入核对后插回，位置按（0，插件 id）
