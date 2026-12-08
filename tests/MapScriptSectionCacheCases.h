@@ -132,12 +132,12 @@ void TestScriptSectionCache() {
         throw std::runtime_error("WarVK section cache bytes changed: sha256=" + *digest.value + " actual written to " + out.string());
     }
 
-    // 2. 停用只关入口：数据通路照常，缓存字节相同（只在带 WarVK 的构建里有意义）。
-    if (Plugins::PluginPresent(Plugins::kWarVKPluginId)) {
-        struct Restore {
-            ~Restore() { Plugins::SetDisabledPluginEntries({}); }
-        } restore;
-        Plugins::SetDisabledPluginEntries({std::string(Plugins::kWarVKPluginId)});
+    // 2. 停用只关入口：装上 warvk 包、关掉入口，数据通路照常，缓存字节相同。
+    {
+        const War3Map::Testing::PluginPackageFixture warvkOff(War3Map::Testing::WarVKPackage::Present,
+            War3Map::Testing::WarVKEntries::DisabledByUser);
+        Require(Plugins::PluginPresent(Plugins::kWarVKPluginId) && !Plugins::PluginEntriesShown(Plugins::kWarVKPluginId),
+            "warvk installed with entries off");
         auto byDefault = request(*plain, true);
         byDefault.pluginPresent = {};
         const auto disabled = Script::BuildMapScript(byDefault);

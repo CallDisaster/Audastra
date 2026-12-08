@@ -29,7 +29,8 @@ bool InEnabledList(const QString& pluginId) {
 }
 
 bool ThirdParty(const Plugins::PluginRecord& record) {
-    return record.location == Plugins::PluginLocation::Installed || record.location == Plugins::PluginLocation::User;
+    return (record.location == Plugins::PluginLocation::Installed || record.location == Plugins::PluginLocation::User)
+        && !Plugins::IsFirstPartyRecord(record);
 }
 
 bool Broken(Plugins::PluginState state) {

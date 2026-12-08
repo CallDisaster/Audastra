@@ -237,6 +237,7 @@ bool WriteDump(const std::wstring& path, EXCEPTION_POINTERS* info) {
 struct CrashPluginConfig {
     fs::path ledger;
     std::vector<fs::path> roots;
+    std::vector<Plugins::PluginModuleTag> modules;
 };
 std::atomic<const CrashPluginConfig*> crashPlugins{nullptr};
 
@@ -244,7 +245,7 @@ std::atomic<const CrashPluginConfig*> crashPlugins{nullptr};
 std::string AttributeToPlugin(const void* address, const char* code) {
     const auto* config = crashPlugins.load();
     if (!config) return {};
-    auto crash = Plugins::AttributePluginCrash(address, config->roots);
+    auto crash = Plugins::AttributePluginCrash(address, config->roots, config->modules);
     if (!crash) return {};
     crash->code = code;
     crash->at = Plugins::PluginLedgerTimestamp();
@@ -254,7 +255,8 @@ std::string AttributeToPlugin(const void* address, const char* code) {
     const auto recorded = Plugins::UpdatePluginLedger(config->ledger, [&](Plugins::PluginLedger& ledger) {
         Plugins::RecordPluginCrash(ledger, *crash);
     });
-    return text + (recorded.Succeeded() ? "，下次启动自动停用" : "，插件状态账本没有写成");
+    if (!recorded.Succeeded()) return text + "，插件状态账本没有写成";
+    return text + (crash->contribution == Plugins::kRenderBackendsContribution ? "，下次启动世界页改用 D3D11" : "，下次启动自动停用");
 }
 
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
@@ -337,9 +339,10 @@ void InstallCrashCapture(const fs::path& directory) {
     previousTerminate = std::set_terminate(Terminate);
 }
 
-void ConfigureCrashPluginAttribution(fs::path ledger, std::vector<fs::path> pluginRoots) {
+void ConfigureCrashPluginAttribution(fs::path ledger, std::vector<fs::path> pluginRoots,
+    std::vector<Plugins::PluginModuleTag> modules) {
     // 崩溃过滤器可能在别的线程同时读旧设置，所以旧设置不释放（只在启动和换插件目录时设）。
-    crashPlugins.store(new CrashPluginConfig{std::move(ledger), std::move(pluginRoots)});
+    crashPlugins.store(new CrashPluginConfig{std::move(ledger), std::move(pluginRoots), std::move(modules)});
 }
 
 } // namespace War3Map::QtFeedback

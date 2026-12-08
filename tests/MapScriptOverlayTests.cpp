@@ -12,6 +12,7 @@
 #include "War3MapCore/Trigger/TriggerDocument.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 #include "MapDataFixtures.h"
+#include "support/PluginPackageFixture.h"
 
 #include <Windows.h>
 
@@ -509,7 +510,7 @@ void TestWarVKScriptBytesStayFixed() {
     auto archive = MapArchiveSession::Open(path);
     Require(archive.Succeeded(), "open synthetic full WarVK archive");
     Trigger::TriggerDocument triggers;
-    // 直接测 WarVK 段：默认按插件在生成；停用那一轮在带 WarVK 的构建里改走真实的在不在判断。
+    // 直接测 WarVK 段：默认按插件在生成；停用那一轮装上 warvk 包、关掉入口，改走真实的在不在判断。
     bool realPresence = false;
     const auto check = [&](bool omit, std::string_view expectedSha256, std::string_view name) {
         Script::MapScriptBuildRequest request;
@@ -542,12 +543,11 @@ void TestWarVKScriptBytesStayFixed() {
     auto changed = check(false, normal, "normal") + check(true, linked, "linked");
     // 作者关掉 WarVK 只关入口：脚本段照常读 warvk.ini、照常写出，两种生成逐字节不变。
     {
-        struct Restore {
-            ~Restore() { Plugins::SetDisabledPluginEntries({}); }
-        } restore;
-        Plugins::SetDisabledPluginEntries({std::string(Plugins::kWarVKPluginId)});
-        Require(!Plugins::PluginEntriesShown(Plugins::kWarVKPluginId), "WarVK entries switched off for this check");
-        realPresence = Plugins::PluginPresent(Plugins::kWarVKPluginId);
+        const War3Map::Testing::PluginPackageFixture warvkOff(War3Map::Testing::WarVKPackage::Present,
+            War3Map::Testing::WarVKEntries::DisabledByUser);
+        Require(!Plugins::PluginEntriesShown(Plugins::kWarVKPluginId) && Plugins::PluginPresent(Plugins::kWarVKPluginId),
+            "WarVK entries switched off for this check");
+        realPresence = true;
         changed += check(false, normal, "normal-warvk-off") + check(true, linked, "linked-warvk-off");
     }
     if (!changed.empty()) throw std::runtime_error("WarVK script bytes changed:" + changed);

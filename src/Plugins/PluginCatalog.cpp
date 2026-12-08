@@ -19,8 +19,7 @@ PluginRecord Builtin(std::string_view id, std::string name, const PluginVersion&
     record.version = FormatPluginVersion(editorVersion);
     record.publisher = "Audastra";
     record.location = PluginLocation::Builtin;
-    // 作者关掉入口的内置插件记为未启用；它的数据通路照常工作（PluginEntries.h）。
-    record.state = PluginEntriesDisabledByUser(id) ? PluginState::Disabled : PluginState::Active;
+    record.state = PluginState::Active;
     return record;
 }
 
@@ -178,15 +177,34 @@ std::string_view PluginStateName(PluginState state) {
 }
 
 std::vector<PluginRecord> BuiltinPluginRecords(const PluginVersion& editorVersion) {
-    std::vector<PluginRecord> records;
-    records.push_back(Builtin(kCorePluginId, "Audastra", editorVersion));
-    // 构建没带的内置插件不列（编译关闭的 WarVK 不存在，不是"未启用"）。
-    if (PluginPresent(kWarVKPluginId)) records.push_back(Builtin(kWarVKPluginId, "WarVK", editorVersion));
-    return records;
+    return {Builtin(kCorePluginId, "Audastra", editorVersion)};
+}
+
+bool IsFirstPartyRecord(const PluginRecord& record) noexcept {
+    return record.location == PluginLocation::Builtin || (record.location == PluginLocation::Installed && IsOfficialPlugin(record.id));
 }
 
 std::vector<PluginRecord> ScanPluginCatalog(const PluginCatalogOptions& options) {
     auto records = BuiltinPluginRecords(options.editorVersion);
+    // 官方插件包按启动时的登记列：核对通过的照内置插件的规则（作者关掉入口记为未启用，数据通路照常）；
+    // 没通过的列为清单无效并写原因。没装的不列（不存在，不是“未启用”）。安装目录里的同名文件夹不再另读。
+    const auto installed = RegisteredInstalledPluginPackages();
+    for (const auto& package : installed.packages) {
+        auto record = ReadCandidate(PluginLocation::Installed, package.root, options);
+        record.version = package.version;
+        record.state = record.manifest && record.state != PluginState::Invalid
+            ? (PluginEntriesDisabledByUser(package.id) ? PluginState::Disabled : PluginState::Active) : PluginState::Invalid;
+        records.push_back(std::move(record));
+    }
+    for (const auto& problem : installed.problems) {
+        PluginRecord record;
+        record.id = problem.id;
+        record.location = PluginLocation::Installed;
+        record.root = problem.root;
+        record.state = PluginState::Invalid;
+        record.diagnostics = problem.diagnostics;
+        records.push_back(std::move(record));
+    }
     // 安全模式和崩溃后自动停用也管内置插件（core 除外）：入口由启动时的挂起开关关掉，这里只写状态。
     for (auto& record : records) {
         if (record.id == kCorePluginId) continue;
@@ -214,6 +232,8 @@ std::vector<PluginRecord> ScanPluginCatalog(const PluginCatalogOptions& options)
             if (found >= options.maxPlugins) break;
             std::error_code existsError;
             if (!std::filesystem::is_regular_file(folder / IO::PathFromUtf8(kManifestFileName), existsError)) continue;
+            // 安装目录里的官方插件包只按启动时的登记列（上面），不在这里重读一遍。
+            if (location == PluginLocation::Installed && IsOfficialPlugin(IO::PathUtf8(folder.filename()))) continue;
             ++found;
             auto record = ReadCandidate(location, folder, options);
             if (record.state != PluginState::Invalid && taken(record.id)) {

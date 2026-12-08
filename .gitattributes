@@ -17,3 +17,5 @@ tools/dev/slk_transaction_oracle.lua -text
 tools/dev/slk_transaction_oracle.ps1 -text
 # 作者批准的 SVG 以字节 SHA 绑定导出身份，禁止 Windows checkout 改换行。
 assets/brand/audastra.svg -text
+# 官方插件包 warvk 的 Skill 由渲染会话定稿，按整文件 SHA-256 核对，禁止 checkout 改换行。
+plugins/warvk/skills/warvk/SKILL.md -text

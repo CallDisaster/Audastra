@@ -8,6 +8,7 @@
 #include "Widgets/ObjectTreeBrowser.h"
 
 #include "War3MapCore/PluginEntries.h"
+#include "../support/PluginPackageFixture.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
@@ -289,10 +290,8 @@ void ObjectDirectEditTests::MapFieldNamesUseSharedStringResolutionWithoutWriting
 // 物编的 WarVK“远景”勾选按登记的 objectName 建；作者关掉 WarVK 后不建。
 void ObjectDirectEditTests::FarDoodadToggleFollowsPluginSwitch() {
     using namespace War3Map::Plugins;
-    if (!PluginEntriesBuilt(kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
-    struct Restore {
-        ~Restore() { SetDisabledPluginEntries({}); }
-    } restore;
+    // 装上 warvk 包；离开时还原登记结果和作者关掉的入口。
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
     const auto* entry = BuiltinUiContributions().Find(kWarVKPluginId, WarVKUi::kFarDoodad);
     QVERIFY(entry);
     for (const bool disabled : {false, true}) {

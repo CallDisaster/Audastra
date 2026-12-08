@@ -1,11 +1,16 @@
 // 插件页与启用确认框（离屏）：列出状态和原因；选中后按钮跟着变；确认框默认按钮是“取消”，Enter 不会启用；
 // 取消什么都不写；点“启用”写授权和启用列表；已启用的再点是停用，不弹确认框。
 // 用户插件目录在 QStandardPaths 测试目录里，设置写进临时 ini，不碰真实设置。
+#include "EditorPluginReliability.h"
 #include "EditorPlugins.h"
 #include "PluginConsentDialog.h"
 #include "PluginsSettingsPage.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
+#include "War3MapCore/Plugins/PluginReliability.h"
+#include "../support/PluginPackageFixture.h"
+
+#include <filesystem>
 
 #include <QApplication>
 #include <QDialog>
@@ -154,6 +159,58 @@ private slots:
         QVERIFY(!QSettings().value(EnabledKey()).toStringList().contains(QStringLiteral("fixok")));
         QVERIFY(QSettings().contains(GrantKey()));
         QCOMPARE(toggle->text(), QStringLiteral("启用…"));
+    }
+
+    // 启动提示（P3p）：安装清单列了却对不上的官方插件包进问题列表；安装清单没列的不提示。
+    // 上次渲染后端崩溃：这次启动把设置改回 D3D11、账本里清掉、给一条提示，warvk 不自动停用。放在最后：会改本进程的插件状态。
+    void StartupNoticesForBrokenPackageAndRenderFallback() {
+        Plugins::InstalledPluginPackages broken;
+        broken.problems.push_back({"warvk", {}, {{DiagnosticSeverity::Error, "Plugins", "PLUGIN_PACKAGE_INCOMPLETE",
+            "预览版插件的安装不完整或被改过（缺少文件 plugins/warvk/plugin.json），请重新解压编辑器。", std::nullopt}}, true});
+        const auto codes = [] {
+            QStringList list;
+            for (const auto& notice : PluginStartupNotices()) list << notice.code;
+            return list;
+        };
+        {
+            const War3Map::Testing::PluginPackageFixture fixture(broken);
+            QVERIFY(codes().contains(QStringLiteral("PLUGIN_PACKAGE_INCOMPLETE")));
+            const auto notices = PluginStartupNotices();
+            QVERIFY(std::any_of(notices.begin(), notices.end(), [](const PluginStartupNotice& notice) {
+                return notice.text.contains(QStringLiteral("请重新解压编辑器")) && !notice.text.contains(QStringLiteral("WarVK"));
+            }));
+        }
+        broken.problems[0].visible = false;
+        {
+            const War3Map::Testing::PluginPackageFixture fixture(broken);
+            QVERIFY(!codes().contains(QStringLiteral("PLUGIN_PACKAGE_INCOMPLETE")));
+        }
+
+        const War3Map::Testing::PluginPackageFixture installed(War3Map::Testing::WarVKPackage::Present);
+        const auto ledgerPath = std::filesystem::path(PluginLedgerPath().toStdWString());
+        QVERIFY(!ledgerPath.empty());
+        Plugins::PluginLedger ledger;
+        Plugins::PluginCrash crash;
+        crash.pluginId = "warvk"; crash.contribution = std::string(Plugins::kRenderBackendsContribution); crash.contributionId = "vulkan";
+        crash.source = "module"; crash.location = "war3-render-vulkan.dll+0x1234"; crash.code = "0xC0000005"; crash.at = "2026-12-08 23:00:00";
+        Plugins::RecordPluginCrash(ledger, crash);
+        QVERIFY(ledger.autoDisabled.empty() && ledger.renderFallbacks.size() == 1);
+        QVERIFY(Plugins::WritePluginLedger(ledgerPath, ledger).Succeeded());
+        QSettings().setValue(QStringLiteral("world/renderBackend"), QStringLiteral("vulkan"));
+
+        StartManagedPluginStartup();
+        QCOMPARE(QSettings().value(QStringLiteral("world/renderBackend")).toString(), QStringLiteral("d3d11"));
+        QVERIFY(codes().contains(QStringLiteral("PLUGIN_RENDER_BACKEND_FALLBACK")));
+        QVERIFY(!codes().contains(QStringLiteral("PLUGIN_AUTO_DISABLED")));
+        const auto notices = PluginStartupNotices();
+        QVERIFY(std::any_of(notices.begin(), notices.end(), [](const PluginStartupNotice& notice) {
+            return notice.code == QStringLiteral("PLUGIN_RENDER_BACKEND_FALLBACK") && notice.text.contains(QStringLiteral("D3D11"))
+                && notice.text.contains(QStringLiteral("设置 → 世界特效"));
+        }));
+        const auto reread = Plugins::ReadPluginLedger(ledgerPath);
+        QVERIFY(reread.Succeeded() && reread.value && reread.value->renderFallbacks.empty() && reread.value->autoDisabled.empty());
+        QVERIFY(Plugins::PluginEntriesShown(Plugins::kWarVKPluginId));
+        MarkPluginStartupReady();
     }
 };
 

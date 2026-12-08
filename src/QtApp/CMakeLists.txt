@@ -159,13 +159,8 @@ add_custom_command(TARGET war3-map-editor POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AUDASTRA_RUNTIME32_OUTPUT_DIR}/audastra-warcraft-launcher.exe" "$<TARGET_FILE_DIR:war3-map-editor>"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AUDASTRA_RUNTIME32_OUTPUT_DIR}/audastra-warcraft-bootstrap.dll" "$<TARGET_FILE_DIR:war3-map-editor>"
     VERBATIM)
-# 设置里可选 Vulkan 渲染后端；只在配置了 Vulkan SDK 与 dxc 时构建，没有时设置项提示未随附。
-if(TARGET war3-render-vulkan)
-    add_dependencies(war3-map-editor war3-render-vulkan)
-    add_custom_command(TARGET war3-map-editor POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:war3-render-vulkan>" "$<TARGET_FILE_DIR:war3-map-editor>"
-        VERBATIM)
-endif()
+# WarVK 插件包（含 Vulkan 渲染后端）组装到编辑器旁的 plugins/warvk/。
+audastra_add_warvk_plugin_package(war3-map-editor)
 
 target_compile_definitions(war3-map-editor PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 # C++/WinRT 默认把出错位置的源文件绝对路径编进程序；发布包不能带构建机路径。

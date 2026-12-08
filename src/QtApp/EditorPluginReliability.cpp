@@ -27,6 +27,7 @@ struct ReliabilityState {
     bool automaticSafeMode = false;
     std::vector<std::string> safeModePlugins;
     std::vector<Plugins::PluginAutoDisabled> autoDisabled;  // 启动时账本里的，本次运行都按停用处理
+    std::vector<Plugins::PluginRenderFallback> renderFallbacks;  // 上次运行渲染后端崩溃，本次已改用 D3D11
     Plugins::PluginErrorStreak streak;
     std::uint32_t pid = 0;
     std::uint64_t created = 0;
@@ -127,6 +128,7 @@ void StartManagedPluginStartup() {
         RunLog::Warning("插件", "插件状态账本读不了，按空账本处理："
             + (read.diagnostics.empty() ? std::string("未知原因") : read.diagnostics.front().message));
     auto ledger = read.Succeeded() && read.value ? std::move(*read.value) : Plugins::PluginLedger{};
+    const auto renderFallbacks = Plugins::TakePluginRenderFallbacks(ledger);
     const bool requested = PluginSafeMode();
     Plugins::PluginStartupMarker self{GetCurrentProcessId(), ProcessCreated(GetCurrentProcess()), EnabledThirdPartyPlugins()};
     const auto decision = Plugins::BeginPluginStartup(ledger, self, requested, ProcessAlive);
@@ -140,6 +142,14 @@ void StartManagedPluginStartup() {
         state.automaticSafeMode = decision.safeMode;
         state.safeModePlugins = decision.plugins;
         state.autoDisabled = ledger.autoDisabled;
+        state.renderFallbacks = renderFallbacks;
+    }
+    // 渲染后端崩溃不停用插件，只把设置改回 D3D11（设置页能切回去）；命令行 --render-backend 仍然优先。
+    if (!renderFallbacks.empty()) {
+        QSettings().setValue(QStringLiteral("world/renderBackend"), QStringLiteral("d3d11"));
+        for (const auto& entry : renderFallbacks)
+            RunLog::Warning("插件", "插件“" + entry.pluginId + "”的渲染后端 " + entry.backendId + " 上次崩溃："
+                + entry.detail + "（" + entry.at + "）；世界页改用 D3D11。");
     }
     for (const auto& entry : ledger.autoDisabled)
         SetPluginAutoDisabled(Text(entry.pluginId), QObject::tr("于 %1 %2").arg(Text(entry.at), Text(entry.detail)));
@@ -148,7 +158,12 @@ void StartManagedPluginStartup() {
     ApplySuspension(safeMode, ledger.autoDisabled);
     std::vector<std::filesystem::path> roots{std::filesystem::path(InstalledPluginsDirectory().toStdWString())};
     if (const auto user = UserPluginsDirectory(); !user.isEmpty()) roots.emplace_back(user.toStdWString());
-    QtFeedback::ConfigureCrashPluginAttribution(path, std::move(roots));
+    // 官方插件包登记的渲染后端 DLL：崩在里面只让世界页下次改用 D3D11（P3p）。
+    std::vector<Plugins::PluginModuleTag> modules;
+    for (const auto& package : Plugins::RegisteredInstalledPluginPackages().packages)
+        for (const auto& backend : package.renderBackends)
+            modules.push_back({backend.dll.path, package.id, std::string(Plugins::kRenderBackendsContribution), backend.id});
+    QtFeedback::ConfigureCrashPluginAttribution(path, std::move(roots), std::move(modules));
     if (decision.safeMode)
         RunLog::Warning("插件", "上两次启动都在主窗口出现前结束，当时启用了第三方插件 " + Joined(decision.plugins)
             + "；本次自动进安全模式。");
@@ -159,6 +174,9 @@ void StartManagedPluginStartup() {
     }
     const auto enabled = EnabledThirdPartyPlugins();
     if (!enabled.empty()) RunLog::Info("插件", "启用的第三方插件：" + Joined(enabled) + "。");
+    // 预览版插件包装坏了（安装清单列了它却对不上）：写日志，问题列表另有一条（PluginStartupNotices）。
+    for (const auto& problem : Plugins::RegisteredInstalledPluginPackages().problems)
+        if (problem.visible && !problem.diagnostics.empty()) RunLog::Warning("插件", problem.diagnostics.front().message);
 }
 
 void MarkPluginStartupReady() {
@@ -249,6 +267,13 @@ std::vector<PluginStartupNotice> PluginStartupNotices() {
         notices.push_back({QStringLiteral("PLUGIN_SAFE_MODE_AUTO"), QObject::tr("上两次启动都在主窗口出现前结束，当时启用了第三方插件 %1。本次以安全模式启动，只加载内置插件；"
             "正常启动一次后恢复。").arg(plugins.join(QStringLiteral("、")))});
     }
+    for (const auto& problem : Plugins::RegisteredInstalledPluginPackages().problems)
+        if (problem.visible && !problem.diagnostics.empty())
+            notices.push_back({QString::fromStdString(problem.diagnostics.front().code), Text(problem.diagnostics.front().message)});
+    for (const auto& entry : state.renderFallbacks)
+        notices.push_back({QStringLiteral("PLUGIN_RENDER_BACKEND_FALLBACK"),
+            QObject::tr("%1的渲染后端（%2）于 %3 崩溃：%4。世界页已改用 D3D11，到 设置 → 世界特效 可以切回。")
+                .arg(Text(Plugins::PluginMention(entry.pluginId)), Text(entry.backendId), Text(entry.at), Text(entry.detail))});
     for (const auto& entry : state.autoDisabled) {
         if (!PluginInstalled(entry.pluginId)) continue;
         notices.push_back({QStringLiteral("PLUGIN_AUTO_DISABLED"),
@@ -272,6 +297,8 @@ Feedback::ErrorReportSection PluginErrorReportSection() {
     const std::lock_guard lock(state.mutex);
     for (const auto& entry : state.autoDisabled)
         section.rows.emplace_back("自动停用 " + entry.pluginId, entry.detail + "（" + entry.at + "）");
+    for (const auto& entry : state.renderFallbacks)
+        section.rows.emplace_back("渲染后端崩溃 " + entry.pluginId + "/" + entry.backendId, entry.detail + "（" + entry.at + "）");
     return section;
 }
 

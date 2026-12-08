@@ -200,7 +200,7 @@ add_custom_command(TARGET war3-model-animation POST_BUILD
 # 与 war3-render-d3d11 同一份 RenderPlugin.cpp，按 WAR3_RENDER_BACKEND_VULKAN 连 VulkanScene。
 # 运行时从系统目录加载 vulkan-1.dll，DLL 不静态依赖 Vulkan；SDK 只提供头文件和 dxc。
 # V0 权宜：与后端无关的 Mesh/Environment 等辅助函数仍定义在 D3D11 源文件里，这里一起编入，V2 再拆到中立文件。
-if(Vulkan_FOUND AND WAR3MAPEDITOR_DXC_EXECUTABLE AND WAR3MAPEDITOR_GLSLANG_EXECUTABLE)
+if(AUDASTRA_VULKAN_RENDER_BACKEND)
     set(_spv_flags -spirv -fspv-target-env=vulkan1.3 -fvk-use-dx-layout
         -fvk-b-shift 0 0 -fvk-t-shift 16 0 -fvk-s-shift 32 0 -fvk-u-shift 48 0 -O3 -WX)
     set(_spv_headers)

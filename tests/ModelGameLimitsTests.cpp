@@ -1,9 +1,9 @@
 #include "War3MapCore/Render/ModelGameLimits.h"
-#include "War3MapCore/ProductFeatures.h"
 #include "War3MapCore/Render/WorldModelScene.h"
 #include "War3MapCore/Resources/ResourceResolver.h"
 #include "War3MapCore/Services/ObjectResourceQuery.h"
 #include "support/GeosetLimitMdxFixture.h"
+#include "support/PluginPackageFixture.h"
 
 #include <algorithm>
 #include <cctype>
@@ -61,9 +61,20 @@ void TestFindingsAndMessage() {
     for (const auto* part : {"模型 Doodads\\Big.mdx：", "第 2 个几何体 16385 顶点、3 索引", "第 3 个几何体 3 顶点、49155 索引",
              "魔兽 1.27a 自身的单几何体上限（16384 顶点 / 49152 索引）", "游戏里这些几何体可能不显示", "16000 顶点、48000 索引"})
         Require(text.find(part) != std::string::npos, std::string("提示缺少：") + part);
-    // 提醒两种构建都给；提到 WarVK 的那句只在显示 WarVK 功能的构建里出现。
-    const bool warvkSentence = text.find("已发布的 WarVK 里它们整块不画，视野内有它们时同帧阴影还可能整帧放弃") != std::string::npos;
-    Require(warvkSentence == War3Map::WarVKFeaturesShown(), "WarVK 那句只随 WarVK 功能开关出现");
+    // 提醒有没有 WarVK 插件包都给；提到 WarVK 的那句只在 warvk 入口显示时出现（包在、作者没关）。
+    constexpr std::string_view kWarVKSentence = "已发布的 WarVK 里它们整块不画，视野内有它们时同帧阴影还可能整帧放弃";
+    Require(text.find(kWarVKSentence) == std::string::npos, "warvk 包不在时不提 WarVK");
+    {
+        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
+        const auto shown = GeosetGameLimitWarning(model, "Doodads\\Big.mdx");
+        Require(shown && shown->message.find(kWarVKSentence) != std::string::npos, "warvk 包在时提 WarVK");
+    }
+    {
+        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present,
+            War3Map::Testing::WarVKEntries::DisabledByUser);
+        const auto hidden = GeosetGameLimitWarning(model, "Doodads\\Big.mdx");
+        Require(hidden && hidden->message.find(kWarVKSentence) == std::string::npos, "作者关掉 warvk 入口时不提 WarVK");
+    }
     Require(text.find("第 1 个") == std::string::npos && text.find("第 4 个") == std::string::npos, "未超限的几何体不列");
 }
 

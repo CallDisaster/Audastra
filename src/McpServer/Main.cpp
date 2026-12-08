@@ -7,6 +7,8 @@
 #include "AudastraVersion.generated.h"
 #include "../QtCommon/MapBackupPaths.h"
 #include "../QtCommon/PluginEntrySettings.h"
+#include "War3MapCore/ApplicationPaths.h"
+#include "War3MapCore/Plugins/InstalledPluginPackages.h"
 
 #include <QCoreApplication>
 #include <QCommandLineParser>
@@ -69,6 +71,9 @@ int main(int argc, char* argv[]) {
         std::cerr << "PLUGIN_ARGUMENT_INVALID: 插件 id 写法不对：" << invalid.toStdString() << '\n';
         return 2;
     }
+    // 安装目录里的官方插件包：和编辑器同一套登记，须在登记工具之前。
+    War3Map::Plugins::RegisterInstalledPluginPackages(War3Map::CurrentInstallationRoot(),
+        War3Map::Plugins::EditorPluginVersion(War3Map::BuildInfo::Version));
 
     War3Map::Mcp::McpServer server;
     server.SetCampaignBackupOptionsProvider([] {

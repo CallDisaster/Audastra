@@ -34,14 +34,25 @@ struct PluginFolderFingerprint {
 [[nodiscard]] Result<PluginFolderFingerprint> FingerprintPluginFolder(const std::filesystem::path& root,
     const PluginFolderLimits& limits = {});
 
+// 目录里的一个文件：相对路径（“/”分隔，同指纹）、字节数、SHA-256。
+struct PluginFolderFile {
+    std::string relative;
+    std::uint64_t bytes = 0;
+    std::string sha256;
+};
+
 // 读一遍插件目录，留下算指纹用的那份字节。确认和加载之间文件可能被换掉：加载时先拿快照的指纹和授权比，
 // 对上了就只从 files 加载，不再从磁盘另读（渲染会话审定，P3p 第 2 条）。规则和失败原因同 FingerprintPluginFolder，
 // 同一目录两者的指纹相同。
 struct PluginFolderSnapshot {
     PluginFolderFingerprint fingerprint;
-    std::map<std::string, std::vector<std::byte>, std::less<>> files;  // 相对路径（“/”分隔，同指纹）→ 字节
+    std::vector<PluginFolderFile> listing;  // 按相对路径排序；指纹就是按它算的
+    std::map<std::string, std::vector<std::byte>, std::less<>> files;  // 相对路径 → 字节；只有 ReadPluginFolderSnapshot 填
 };
 [[nodiscard]] Result<PluginFolderSnapshot> ReadPluginFolderSnapshot(const std::filesystem::path& root,
+    const PluginFolderLimits& limits = {});
+// 同一次遍历，只列文件和各自的 SHA-256，不留字节（已安装插件包与安装清单逐文件核对用）。
+[[nodiscard]] Result<PluginFolderSnapshot> ListPluginFolder(const std::filesystem::path& root,
     const PluginFolderLimits& limits = {});
 
 // 用户确认时记下的授权：指纹、权限和目录。三样都对得上才算已确认。

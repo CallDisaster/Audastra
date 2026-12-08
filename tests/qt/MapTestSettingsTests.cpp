@@ -2,7 +2,7 @@
 #include "../../src/QtCommon/MapBackupPaths.h"
 #include "../../src/QtProject/MapSavePreferences.h"
 #include "War3MapCore/Hash.h"
-#include "War3MapCore/ProductFeatures.h"
+#include "../support/PluginPackageFixture.h"
 #include "AgentSettingsStore.h"
 #include "ApplicationSettingsTransfer.h"
 #include "MapBackupMigrationService.h"
@@ -175,11 +175,17 @@ void MapTestSettingsTests::DefaultsAndPlaceholders() {
     QCOMPARE(*preferences.mapTestWindowMode, QStringLiteral("windowed"));
     QCOMPARE(*preferences.mapTestRenderer, QStringLiteral("direct3d"));
     QVERIFY(preferences.mapTestCursorLock.has_value()); QVERIFY(!*preferences.mapTestCursorLock);
-    // WarVK 联动开关只在显示 WarVK 功能的构建里出现，默认不勾；正式版构建不写这个键。
-    auto* liveLink = page.findChild<QCheckBox*>(QStringLiteral("mapTestWarVKLiveLink"));
-    QCOMPARE(liveLink != nullptr, War3Map::WarVKFeaturesShown());
-    QCOMPARE(preferences.mapTestWarVKLiveLink.has_value(), War3Map::WarVKFeaturesShown());
-    if (liveLink) { QVERIFY(!liveLink->isChecked()); QVERIFY(!*preferences.mapTestWarVKLiveLink); }
+    // WarVK 联动开关只在 warvk 入口显示时出现（装了插件包、作者没关），默认不勾；包不在时不写这个键。
+    QVERIFY(!page.findChild<QCheckBox*>(QStringLiteral("mapTestWarVKLiveLink")));
+    QVERIFY(!preferences.mapTestWarVKLiveLink.has_value());
+    {
+        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
+        MapTestSettingsPage withPackage(installation, localData);
+        auto* liveLink = withPackage.findChild<QCheckBox*>(QStringLiteral("mapTestWarVKLiveLink"));
+        QVERIFY(liveLink); QVERIFY(!liveLink->isChecked());
+        const auto packaged = withPackage.Preferences();
+        QVERIFY(packaged.mapTestWarVKLiveLink.has_value()); QVERIFY(!*packaged.mapTestWarVKLiveLink);
+    }
     QString error = QStringLiteral("旧错误");
     QVERIFY(page.Validate(&error)); QVERIFY(error.isEmpty());
     QVERIFY(StoredValues().isEmpty());
@@ -226,9 +232,16 @@ void MapTestSettingsTests::StoredValuesAndUnlimitedRetention() {
     QVERIFY(page.findChild<QCheckBox*>(QStringLiteral("mapTestCursorLock"))->isChecked());
     QCOMPARE(*preferences.mapTestWindowMode, QStringLiteral("borderless"));
     QCOMPARE(*preferences.mapTestRenderer, QStringLiteral("opengl")); QVERIFY(*preferences.mapTestCursorLock);
-    if (War3Map::WarVKFeaturesShown()) {
-        QVERIFY(page.findChild<QCheckBox*>(QStringLiteral("mapTestWarVKLiveLink"))->isChecked());
-        QVERIFY(preferences.mapTestWarVKLiveLink.has_value()); QVERIFY(*preferences.mapTestWarVKLiveLink);
+    // 包不在时不读也不写联动键（存的值原样留着）；装上包后读出存的值。
+    QVERIFY(!page.findChild<QCheckBox*>(QStringLiteral("mapTestWarVKLiveLink")));
+    QVERIFY(!preferences.mapTestWarVKLiveLink.has_value());
+    {
+        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
+        MapTestSettingsPage withPackage(settingsRoot_.path(), settingsRoot_.filePath(QStringLiteral("local-data")));
+        auto* liveLink = withPackage.findChild<QCheckBox*>(QStringLiteral("mapTestWarVKLiveLink"));
+        QVERIFY(liveLink); QVERIFY(liveLink->isChecked());
+        const auto packaged = withPackage.Preferences();
+        QVERIFY(packaged.mapTestWarVKLiveLink.has_value()); QVERIFY(*packaged.mapTestWarVKLiveLink);
     }
     QVERIFY(preferences.mapBackupDirectory.has_value()); QCOMPARE(*preferences.mapBackupDirectory, backup);
     QVERIFY(preferences.mapBackupLimit.has_value()); QCOMPARE(*preferences.mapBackupLimit, 0);

@@ -6,6 +6,7 @@
 #include "Commands/TriggerCommands.h"
 #include "Commands/AssetCommands.h"
 #include "War3MapCore/PluginEntries.h"
+#include "../support/PluginPackageFixture.h"
 #include "War3MapCore/Services/ImportPayloadPolicy.h"
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Script/ScriptSectionCache.h"
@@ -260,14 +261,19 @@ private slots:
         QVERIFY(project.CaptureAssets() == before); QCOMPARE(project.editRevision_.Revision(), revision);
         QCOMPARE(project.AssetUndoStack()->count(), 0);
 
-        // warvk 的旧成员跟着插件在不在走。
-        const auto warvk = project.RecordAssetEdit("remove WarVK settings",
-            [&](AssetState& state) { return project.RemoveAsset(state, warvkSettings); });
-        if (Plugins::PluginPresent(Plugins::kWarVKPluginId)) {
-            QVERIFY2(warvk.isEmpty(), qPrintable(warvk));
+        // warvk 的旧成员跟着插件在不在走：包不在时只能原样保留；装上包后可以删（再撤销回去）。
+        const auto removeWarVK = [&] {
+            return project.RecordAssetEdit("remove WarVK settings",
+                [&](AssetState& state) { return project.RemoveAsset(state, warvkSettings); });
+        };
+        const auto absent = removeWarVK();
+        QVERIFY2(readOnly(absent, "warvk"), qPrintable(absent));
+        QVERIFY(project.CaptureAssets() == before);
+        {
+            const War3Map::Testing::PluginPackageFixture warvkPackage(War3Map::Testing::WarVKPackage::Present);
+            const auto present = removeWarVK();
+            QVERIFY2(present.isEmpty(), qPrintable(present));
             project.AssetUndoStack()->undo(); QVERIFY(project.CaptureAssets() == before);
-        } else {
-            QVERIFY2(readOnly(warvk, "warvk"), qPrintable(warvk));
         }
 
         // 恢复放回记录过的状态（例如带插件时排进队列的修改），之后不碰它的修改照常，撤销重做也照常。
@@ -275,7 +281,7 @@ private slots:
         restored.imports.push_back({demoaData, {}, 1, std::make_shared<const std::vector<std::byte>>(TextBytes("r"))});
         project.RestoreAssets(restored);
         QCOMPARE(project.pendingImports_.size(), std::size_t{1});
-        // 带 WarVK 的构建里上面撤销过一步，新修改会替掉那条可重做记录，所以按当前位置算。
+        // 上面装着 warvk 包时撤销过一步，新修改会替掉那条可重做记录，所以按当前位置算。
         const auto undoBase = project.AssetUndoStack()->index();
         std::vector<EditorProject::ImportPayload> plain{{"plain.txt", std::make_shared<const std::vector<std::byte>>(TextBytes("p"))}};
         const auto unrelated = project.AddImportPayloads(plain, false, "an edit that does not touch plugin members");

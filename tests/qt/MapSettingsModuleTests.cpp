@@ -1,5 +1,6 @@
 #include "MapSettingsModule.h"
 #include "War3MapCore/PluginEntries.h"
+#include "../support/PluginPackageFixture.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "MapPlayerEnumDelegate.h"
 #include "EditorProject.h"
@@ -104,10 +105,8 @@ private slots:
 // 地图设置的 WarVK 分组按登记的标题和 objectName 建；作者关掉 WarVK 后不建，地图照常可编辑。
 void MapSettingsModuleTests::WarVKSectionFollowsPluginSwitch() {
     using namespace War3Map::Plugins;
-    if (!PluginEntriesBuilt(kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
-    struct Restore {
-        ~Restore() { SetDisabledPluginEntries({}); }
-    } restore;
+    // 装上 warvk 包；离开时还原登记结果和作者关掉的入口。
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
     const auto* entry = BuiltinUiContributions().Find(kWarVKPluginId, WarVKUi::kMapSettings);
     QVERIFY(entry);
     for (const bool disabled : {false, true}) {

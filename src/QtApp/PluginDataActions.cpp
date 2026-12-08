@@ -69,6 +69,12 @@ void MainWindow::RefreshPluginStartupNotices() {
     for (int row = 0; row < model->rowCount(); ++row)
         if (model->index(row, 1).data().toString() == subsystem)
             model->item(row, 3)->setData(tr("设置…"), War3Map::UiKit::ProblemList::ActionRole);
+    // 预览版插件包装坏了：问题列表之外，状态栏也说一句，免得作者只看到功能突然没了。
+    for (const auto& notice : notices)
+        if (notice.code == QStringLiteral("PLUGIN_PACKAGE_INCOMPLETE") && !current.contains(notice.text)) {
+            ShowStatusMessage(notice.text);
+            break;
+        }
 }
 
 QString MainWindow::PluginDataNoticePlugin(const QModelIndex& index) const {

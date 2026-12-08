@@ -48,6 +48,8 @@
 #include "MinimapAuditCommand.h"
 #include "MinimapPreviewCommand.h"
 #include "AudastraVersion.generated.h"
+#include "War3MapCore/ApplicationPaths.h"
+#include "War3MapCore/Plugins/InstalledPluginPackages.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -469,6 +471,9 @@ int wmain(int argc, wchar_t** argv) {
             << "\",\"update_public_key_hex\":\"" << War3Map::BuildInfo::UpdatePublicKeyHex << "\"}\n";
         return 0;
     }
+    // 安装目录里的官方插件包：和编辑器同一套登记，脚本生成等按它判断插件在不在。
+    War3Map::Plugins::RegisterInstalledPluginPackages(War3Map::CurrentInstallationRoot(),
+        War3Map::Plugins::EditorPluginVersion(War3Map::BuildInfo::Version));
     if (command == L"archive-session-inspect") return RunArchiveInspectCommand(argc, argv);
     if (command == L"campaign-list" || command == L"campaign-remove") return RunCampaignRemoval(argc, argv);
     if (command == L"minimap-marker-list" || command == L"minimap-marker-edit") return RunMinimapMarkers(argc, argv);

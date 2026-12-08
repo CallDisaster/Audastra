@@ -69,7 +69,7 @@ PluginConsentDialog::PluginConsentDialog(const Plugins::PluginRecord& record, QW
 QString EnableThirdPartyPlugin(const Plugins::PluginRecord& record) {
     if (!record.manifest || record.root.empty()) return QObject::tr("插件清单无效，不能启用。");
     if (record.location == Plugins::PluginLocation::Project) return QObject::tr("项目目录插件本版本只列出，还不能启用。");
-    if (record.location == Plugins::PluginLocation::Builtin) return QObject::tr("内置插件不用启用。");
+    if (Plugins::IsFirstPartyRecord(record)) return QObject::tr("内置和官方插件不用确认启用。");
     QSettings settings;
     if (record.location == Plugins::PluginLocation::User) {
         const auto current = Plugins::FingerprintPluginFolder(record.root);

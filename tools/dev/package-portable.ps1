@@ -14,7 +14,11 @@ param(
     [string]$UiLibraryBundleDirectory = '',
     [string]$UpdateOutputDirectory = '',
     [string]$MinimumDirectUpgrade = '',
-    [string]$ReleaseNotes = ''
+    [string]$ReleaseNotes = '',
+    # 官方插件包（如预览版的 warvk）：从 PluginPackageDirectory/<id> 整目录放进 <包>/plugins/<id>，并进安装清单。
+    # 正式版不传。编辑器启动时按安装清单逐文件核对，对不上就当插件包不在。
+    [string[]]$PluginPackages = @(),
+    [string]$PluginPackageDirectory = ''
 )
 $ErrorActionPreference = 'Stop'
 if ($UpdateOutputDirectory -and !$MinimumDirectUpgrade) { throw 'Update manifest requires -MinimumDirectUpgrade' }
@@ -28,8 +32,14 @@ if (Test-Path -LiteralPath $output) { throw "Output already exists; choose a new
 $names = @('war3-map-editor.exe', 'war3-map-cli.exe', 'war3-map-mcp.exe', 'audastra-updater.exe',
     'war3-model-preview.exe', 'war3-model-animation.exe', 'war3-terrain-preview.exe', 'war3-mdx-scan.exe')
 $renderer = 'war3-render-d3d11.dll'
-# Vulkan 渲染插件只在编译时找到 Vulkan SDK 才有：有就一起打包；没有时设置里选 Vulkan 会退回 D3D11 并在状态行说明。
-$optionalRenderers = @(@('war3-render-vulkan.dll') | Where-Object { Test-Path -LiteralPath (Join-Path $binaries $_) -PathType Leaf })
+# Vulkan 渲染后端在 warvk 插件包里（plugins/warvk/bin/），bin 下不放。
+$packageSources = @(foreach ($id in $PluginPackages) {
+    if ($id -notmatch '^[a-z][a-z0-9]{1,31}$') { throw "Invalid plugin package id: $id" }
+    if (!$PluginPackageDirectory) { throw '-PluginPackages requires -PluginPackageDirectory' }
+    $source = Join-Path $PluginPackageDirectory $id
+    if (!(Test-Path -LiteralPath "$source/plugin.json" -PathType Leaf)) { throw "Plugin package $id has no plugin.json: $source" }
+    [pscustomobject]@{ id = $id; path = (Resolve-Path -LiteralPath $source).Path }
+})
 $gameTestHelpers = @('audastra-warcraft-launcher.exe', 'audastra-warcraft-bootstrap.dll')
 $agentRuntime = if ($AgentRuntimeDirectory) { (Resolve-Path -LiteralPath $AgentRuntimeDirectory).Path } else { '' }
 if ($agentRuntime) {
@@ -84,10 +94,19 @@ $mapRuntimePlan = Get-MapRuntimeDistributionStagePlan -CurrentSource $MapRuntime
 $bin = Join-Path $output 'bin'
 $licenses = Join-Path $output 'licenses'
 New-Item -ItemType Directory -Path $bin, $licenses | Out-Null
-foreach ($name in $names + $renderer + $optionalRenderers + $gameTestHelpers) {
+foreach ($name in $names + $renderer + $gameTestHelpers) {
     Copy-Item -LiteralPath (Join-Path $binaries $name) -Destination $bin
 }
-"renderers: $((@($renderer) + $optionalRenderers) -join ', ')"
+if ($packageSources.Count) {
+    New-Item -ItemType Directory -Path "$output/plugins" | Out-Null
+    foreach ($package in $packageSources) {
+        Copy-Item -LiteralPath $package.path -Destination "$output/plugins/$($package.id)" -Recurse
+        $links = @(Get-ChildItem -LiteralPath "$output/plugins/$($package.id)" -Recurse -Force |
+            Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })
+        if ($links.Count) { throw "Plugin package $($package.id) contains links" }
+    }
+}
+"renderers: $renderer; plugin packages: $(if ($packageSources.Count) { ($packageSources.id) -join ', ' } else { 'none' })"
 # 根目录只放引导程序 Audastra.exe（静态运行库，不需要 DLL）；它启动 bin 下的编辑器后立即退出。
 Copy-Item -LiteralPath (Join-Path $binaries 'Audastra.exe') -Destination $output
 $deployArgs = @('--release', '--verbose', '1', '--no-compiler-runtime', '--no-system-d3d-compiler',

@@ -16,6 +16,7 @@
 #include "Theme/ThemeManager.h"
 #include "../support/MapCustomSettingsFixture.h"
 #include "../support/JsonSchemaRefs.h"
+#include "../support/PluginPackageFixture.h"
 #include "McpMapRuntimeTools.h"
 #include "McpToolInternal.h"
 #include "War3MapCore/Services/MinimapPreview.h"
@@ -382,15 +383,29 @@ private slots:
     void WarVKSettingsUseSettingsUndoAndRefuseSeventeenth();
     void SurfaceMaterialToolsEditTableInOneAssetStep();
     void WarVKToolsFollowPluginSwitch();
+    void WarVKLinkPrepareGoesThroughHost();
 };
 
-// 作者关掉 WarVK：WarVK 登记的工具一个都不出现，其余工具不变；插件列表里 WarVK 为未启用、工具数 0。
+// 只准备的联动测试（warvk 的工具）：核对工程身份与修订后原样交给宿主，宿主的 code/message 转成统一失败格式。
+void LiveEditorToolsTests::WarVKLinkPrepareGoesThroughHost() {
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    QString preparedName;
+    f.tools->SetMapTestHandler([&preparedName](const QString& name, const QJsonObject&) {
+        preparedName = name;
+        return QJsonObject{{"ok", false}, {"code", "MAP_TEST_PREPARE_REJECTED"}, {"message", "只支持 JASS 地图"}};
+    });
+    auto stalePrepare = f.Context(); stalePrepare.insert("expected_revision", "9999");
+    QCOMPARE(ErrorCode(f.tools->Invoke("map_test_prepare_warvk_link", stalePrepare)), QString("LIVE_EDITOR_REVISION_CONFLICT"));
+    QVERIFY(preparedName.isEmpty());
+    QCOMPARE(ErrorCode(f.tools->Invoke("map_test_prepare_warvk_link", f.Context())), QString("MAP_TEST_PREPARE_REJECTED"));
+    QCOMPARE(preparedName, QStringLiteral("map_test_prepare_warvk_link"));
+}
+
+// 装了 warvk 包、作者关掉 WarVK：WarVK 登记的工具一个都不出现，其余工具不变；插件列表里 WarVK 为未启用、工具数 0。
 void LiveEditorToolsTests::WarVKToolsFollowPluginSwitch() {
     using namespace War3Map::Plugins;
-    if (!PluginEntriesBuilt(kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
-    struct Restore {
-        ~Restore() { SetDisabledPluginEntries({}); }
-    } restore;
+    const War3Map::Testing::PluginPackageFixture warvkPackage(War3Map::Testing::WarVKPackage::Present);
     const auto toolsOf = [](const QJsonObject& list, const QString& id) {
         for (const auto& value : list.value("plugins").toArray())
             if (value.toObject().value("id").toString() == id) return value.toObject();
@@ -452,36 +467,59 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "world_surface_material_detail_set", "world_surface_material_get", "world_surface_material_list", "world_surface_material_remove",
         "world_surface_material_set", "world_surface_material_validate", "world_viewport_camera_read", "world_viewport_camera_set", "world_viewport_capture", "world_viewport_capture_result"};
     QCOMPARE(expected.size(), qsizetype{126});
-    // 编译关闭 WarVK 的构建不登记 WarVK 的工具（联动测试准备、WarVK 设置与表面材质），其余不变。
+    // warvk 的工具（联动测试准备、WarVK 设置与表面材质）只在装了 warvk 插件包时登记，其余不变。测试进程默认没装包。
     const QStringList warvkTools{"map_test_prepare_warvk_link", "map_warvk_far_doodad_set", "map_warvk_get", "map_warvk_set",
         "world_surface_material_detail_list", "world_surface_material_detail_remove", "world_surface_material_detail_set",
         "world_surface_material_get", "world_surface_material_list", "world_surface_material_remove",
         "world_surface_material_set", "world_surface_material_validate"};
     QStringList built = expected;
-    if (!War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId))
-        built.removeIf([&warvkTools](const QString& name) { return warvkTools.contains(name); });
-    QCOMPARE(built.size(), War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId) ? qsizetype{126} : qsizetype{114});
+    built.removeIf([&warvkTools](const QString& name) { return warvkTools.contains(name); });
+    QCOMPARE(built.size(), qsizetype{114});
     QCOMPARE(Names(f.tools->Tools()), built);
     QCOMPARE(f.tools->RegisteredToolNames(), built);
     QCOMPARE(f.tools->Server().RejectedDuplicateTools(), QStringList{});
-    // 插件列表：内置 core 与 warvk 两条（构建不带 WarVK 时只有 core），工具数按登记来源分开，合计等于实际登记总数。
-    const auto plugins = f.tools->Invoke("editor_plugins_list", {});
-    QVERIFY(plugins.value("ok").toBool());
+    // 插件列表：工具数按登记来源分开，合计等于实际登记总数。core 是内置的；warvk 来自安装目录的官方插件包，
+    // 两者都不需要授权，core 之外给出日志位置。
+    const auto listPlugins = [](LiveEditorTools& tools, QMap<QString, int>& counts) {
+        const auto plugins = tools.Invoke("editor_plugins_list", {});
+        QVERIFY(plugins.value("ok").toBool());
+        for (const auto& value : plugins.value("plugins").toArray()) {
+            const auto plugin = value.toObject();
+            const auto id = plugin.value("id").toString();
+            if (id != QStringLiteral("core") && id != QStringLiteral("warvk")) continue;
+            QCOMPARE(plugin.value("state").toString(), QStringLiteral("active"));
+            QCOMPARE(plugin.value("location").toString(), id == QStringLiteral("core") ? QStringLiteral("builtin") : QStringLiteral("installed"));
+            QVERIFY(!plugin.contains("granted") && !plugin.contains("state_reason"));
+            if (id == QStringLiteral("core")) QVERIFY(!plugin.contains("permissions"));
+            QCOMPARE(plugin.contains("log"), id != QStringLiteral("core"));
+            if (plugin.contains("log")) QVERIFY(plugin.value("log").toString().endsWith(QStringLiteral("plugin-state/warvk/log.txt")));
+            counts.insert(id, plugin.value("mcp_tools").toInt());
+        }
+    };
     QMap<QString, int> pluginTools;
-    for (const auto& value : plugins.value("plugins").toArray()) {
-        const auto plugin = value.toObject();
-        if (plugin.value("location").toString() != "builtin") continue;
-        QCOMPARE(plugin.value("state").toString(), QStringLiteral("active"));
-        // 内置插件没有清单字段，也不需要授权；core 之外都给出日志位置。
-        QVERIFY(!plugin.contains("permissions") && !plugin.contains("granted") && !plugin.contains("state_reason"));
-        QCOMPARE(plugin.contains("log"), plugin.value("id").toString() != QStringLiteral("core"));
-        if (plugin.contains("log")) QVERIFY(plugin.value("log").toString().endsWith(QStringLiteral("plugin-state/warvk/log.txt")));
-        pluginTools.insert(plugin.value("id").toString(), plugin.value("mcp_tools").toInt());
+    listPlugins(*f.tools, pluginTools);
+    if (QTest::currentTestFailed()) return;
+    QCOMPARE(pluginTools.keys(), QStringList{"core"});
+    QCOMPARE(pluginTools.value("core"), int(built.size()));
+    // 装上 warvk 包：全部 126 个工具，插件列表多一条 warvk，工具的 $ref 同样都能解析。
+    {
+        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
+        Fixture packaged; QVERIFY2(packaged.Initialize(), qPrintable(packaged.error));
+        QCOMPARE(Names(packaged.tools->Tools()), expected);
+        QCOMPARE(packaged.tools->RegisteredToolNames(), expected);
+        QCOMPARE(packaged.tools->Server().RejectedDuplicateTools(), QStringList{});
+        QMap<QString, int> counts;
+        listPlugins(*packaged.tools, counts);
+        if (QTest::currentTestFailed()) return;
+        QCOMPARE(counts.keys(), (QStringList{"core", "warvk"}));
+        QCOMPARE(counts.value("warvk"), int(warvkTools.size()));
+        QCOMPARE(counts.value("core") + counts.value("warvk"), int(expected.size()));
+        for (const auto& value : packaged.tools->Tools()) {
+            const auto tool = value.toObject();
+            const auto missing = UnresolvedSchemaRefs(tool.value("inputSchema").toObject());
+            QVERIFY2(missing.isEmpty(), qPrintable(tool.value("name").toString() + ": " + missing.join("; ")));
+        }
     }
-    const bool warvkBuilt = War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId);
-    QCOMPARE(pluginTools.keys(), (warvkBuilt ? QStringList{"core", "warvk"} : QStringList{"core"}));
-    if (warvkBuilt) QCOMPARE(pluginTools.value("warvk"), int(warvkTools.size()));
-    QCOMPARE(pluginTools.value("core") + pluginTools.value("warvk"), int(built.size()));
     const auto previewDefinition = Mcp::MinimapPreviewToolDefinition();
     QCOMPARE(previewDefinition.permission, Mcp::ToolPermission::Query);
     for (const auto& value : f.tools->Tools()) {
@@ -2488,20 +2526,8 @@ void LiveEditorToolsTests::LuaFileToolsShareAssetUndoAndRejectStaleText() {
     QCOMPARE(ErrorCode(tooLong), QString("MAP_TEST_ARGUMENT_INVALID"));
     QVERIFY(tooLong.value("diagnostics").toArray()[0].toObject().value("message").toString().contains("当前 65537 字符"));
     QCOMPARE(launches, 3);
-    // 只准备的联动测试：核对工程身份与修订后原样交给宿主，宿主的 code/message 转成统一失败格式。
-    // 这个工具属于 WarVK，编译关闭 WarVK 的构建里不登记。
-    if (War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId)) {
-        QString preparedName;
-        f.tools->SetMapTestHandler([&preparedName](const QString& name, const QJsonObject&) {
-            preparedName = name;
-            return QJsonObject{{"ok", false}, {"code", "MAP_TEST_PREPARE_REJECTED"}, {"message", "只支持 JASS 地图"}};
-        });
-        auto stalePrepare = f.Context(); stalePrepare.insert("expected_revision", "9999");
-        QCOMPARE(ErrorCode(f.tools->Invoke("map_test_prepare_warvk_link", stalePrepare)), QString("LIVE_EDITOR_REVISION_CONFLICT"));
-        QVERIFY(preparedName.isEmpty());
-        QCOMPARE(ErrorCode(f.tools->Invoke("map_test_prepare_warvk_link", f.Context())), QString("MAP_TEST_PREPARE_REJECTED"));
-        QCOMPARE(preparedName, QStringLiteral("map_test_prepare_warvk_link"));
-    }
+    // 只准备的联动测试是 warvk 的工具：测试进程默认没装 warvk 包，不登记（装包后见 WarVKLinkPrepareGoesThroughHost）。
+    QVERIFY(!f.tools->RegisteredToolNames().contains(QStringLiteral("map_test_prepare_warvk_link")));
 
     QtProject::AssetState ambiguous;
     ambiguous.edits.push_back({path, path}); ambiguous.edits.push_back({path, path});
@@ -2639,11 +2665,18 @@ void LiveEditorToolsTests::PluginDataRemoveNeedsConfirmAndUndoes() {
     const auto demob = absent("demob");
     QVERIFY(demob.value("has_cache").toBool());
     QCOMPARE(demob.value("lines").toInt(), 2);
-    QCOMPARE(absent("warvk").isEmpty(), War3Map::Plugins::PluginPresent(War3Map::Plugins::kWarVKPluginId));
+    // 测试进程默认没装 warvk 插件包：warvk 也是不在的插件。
+    QVERIFY(!absent("warvk").isEmpty());
     QCOMPARE(ErrorCode(f.tools->Invoke("editor_plugin_data_remove", request("demoa", false))), QString("PLUGIN_DATA_REMOVE_UNCONFIRMED"));
     QCOMPARE(ErrorCode(f.tools->Invoke("editor_plugin_data_remove", request("democ", true))), QString("PLUGIN_DATA_REMOVE_REJECTED"));
-    if (War3Map::Plugins::PluginPresent(War3Map::Plugins::kWarVKPluginId))
+    // 装上 warvk 包：它不再列为不在，数据也不能整个移除（开图回执按工具宿主缓存，所以另建宿主）。
+    {
+        const War3Map::Testing::PluginPackageFixture warvkPackage(War3Map::Testing::WarVKPackage::Present);
+        f.tools = std::make_unique<LiveEditorTools>(f.project);
+        QVERIFY(absent("warvk").isEmpty());
         QCOMPARE(ErrorCode(f.tools->Invoke("editor_plugin_data_remove", request("warvk", true))), QString("PLUGIN_DATA_REMOVE_REJECTED"));
+    }
+    f.tools = std::make_unique<LiveEditorTools>(f.project);
     QCOMPARE(f.project.AssetUndoStack()->count(), 0);
 
     const auto removed = f.tools->Invoke("editor_plugin_data_remove", request("demoa", true));
@@ -2665,12 +2698,10 @@ void LiveEditorToolsTests::PluginDataRemoveNeedsConfirmAndUndoes() {
     const auto removedB = f.tools->Invoke("editor_plugin_data_remove", request("demob", true));
     QVERIFY2(removedB.value("ok").toBool(), qPrintable(Explain(removedB)));
     QCOMPARE(removedB.value("has_script_cache"), QJsonValue(true));
-    // 不带 WarVK 的构建里 warvk 也是不在的插件：它的旧成员同样能整个移除。
-    if (!War3Map::Plugins::PluginPresent(War3Map::Plugins::kWarVKPluginId)) {
-        const auto warvk = f.tools->Invoke("editor_plugin_data_remove", request("warvk", true));
-        QVERIFY2(warvk.value("ok").toBool(), qPrintable(Explain(warvk)));
-        QCOMPARE(warvk.value("removed").toArray(), QJsonArray{"audastra\\warvk.ini"});
-    }
+    // 没装 warvk 包时 warvk 也是不在的插件：它的旧成员同样能整个移除。
+    const auto warvk = f.tools->Invoke("editor_plugin_data_remove", request("warvk", true));
+    QVERIFY2(warvk.value("ok").toBool(), qPrintable(Explain(warvk)));
+    QCOMPARE(warvk.value("removed").toArray(), QJsonArray{"audastra\\warvk.ini"});
 }
 
 void LiveEditorToolsTests::ImportsAddQueuesOwnedBytesWithUndo() {
@@ -3440,7 +3471,7 @@ std::vector<std::byte> SurfaceMaterialTga(int width, int height, std::array<std:
 }
 
 void LiveEditorToolsTests::SurfaceMaterialToolsEditTableInOneAssetStep() {
-    if (!War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
     Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
     const auto source = std::filesystem::path(f.outputs.filePath("material-source.w3x").toStdWString());
     const std::string original = "; 原注释\r\n[D001]\r\nnormal = Synthetic\\a.tga ; 法线\r\nfoo = 1\r\n";
@@ -3610,7 +3641,7 @@ void LiveEditorToolsTests::SurfaceMaterialToolsEditTableInOneAssetStep() {
 }
 
 void LiveEditorToolsTests::WarVKSettingsUseSettingsUndoAndRefuseSeventeenth() {
-    if (!War3Map::Plugins::PluginEntriesBuilt(War3Map::Plugins::kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
     Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
     const auto source = std::filesystem::path(f.outputs.filePath("warvk-source.w3x").toStdWString());
     const std::array<MapArchiveMember, 1> members{{{"war3mapImported\\old.mdx", {std::byte{0x4d}}}}};

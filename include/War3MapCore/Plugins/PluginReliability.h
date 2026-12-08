@@ -59,10 +59,15 @@ struct PluginCrash {
     std::string code;      // 异常代码，如 0xC0000005
     std::string at;        // 本地时间 YYYY-MM-DDTHH:MM:SS
 };
-// 崩溃过滤器里用：先看本线程的调用记录，再看异常地址所在模块是不是在插件目录的 <id>\bin\ 下。
-// 归不到插件（或只归到 core）时为空。code 与 at 由调用方填。
+// 已知用途的插件模块（启动时由插件包登记得到，如渲染后端 DLL）：崩溃按模块归属时带上它的贡献点。
+struct PluginModuleTag {
+    std::filesystem::path module;
+    std::string pluginId, contribution, contributionId;
+};
+// 崩溃过滤器里用：先看本线程的调用记录，再看异常地址所在模块是不是在插件目录的 <id>\bin\ 下；
+// 模块在 tagged 里时贡献点取自登记。归不到插件（或只归到 core）时为空。code 与 at 由调用方填。
 [[nodiscard]] std::optional<PluginCrash> AttributePluginCrash(const void* address,
-    std::span<const std::filesystem::path> roots);
+    std::span<const std::filesystem::path> roots, std::span<const PluginModuleTag> tagged = {});
 // 地址所在模块的文件名+偏移；找不到模块时为“未知模块”。
 [[nodiscard]] std::string ModuleLocation(const void* address);
 // 账本里的时间：本地时间 YYYY-MM-DDTHH:MM:SS。
@@ -72,6 +77,14 @@ struct PluginAutoDisabled {
     std::string pluginId;
     std::string reason;  // "crash"：崩溃归到它；"errors"：同一会话连续出错
     std::string detail;  // 给作者看的原因（崩溃位置或最后一次出错）
+    std::string at;
+};
+
+// 渲染后端（renderBackends）里的崩溃：不停用整个插件，下次启动视口改用 D3D11（P3p，渲染会话审定第 1 条）。
+inline constexpr std::string_view kRenderBackendsContribution = "renderBackends";
+struct PluginRenderFallback {
+    std::string pluginId, backendId;
+    std::string detail;  // 崩溃位置
     std::string at;
 };
 
@@ -86,6 +99,7 @@ struct PluginStartupMarker {
 struct PluginLedger {
     std::vector<PluginCrash> crashes;              // 归到插件的崩溃，旧的在前，最多 kMaxLedgerCrashes 条
     std::vector<PluginAutoDisabled> autoDisabled;  // 按插件 id 排序，每个插件一条
+    std::vector<PluginRenderFallback> renderFallbacks;  // 还没处理的渲染后端崩溃；没有时不写进文件
     std::vector<PluginStartupMarker> startups;
     int earlyExits = 0;                     // 启用了第三方插件、在主窗口就绪前结束的连续启动次数
     std::vector<std::string> earlyExitPlugins;  // 最近一次这样的启动里启用的第三方插件
@@ -103,8 +117,10 @@ inline constexpr int kSafeModeEarlyExits = 2;
 // 读、改、写一次；读失败时从空账本开始，不把坏账本当成拦路的理由。
 [[nodiscard]] Status UpdatePluginLedger(const std::filesystem::path& path, const std::function<void(PluginLedger&)>& change);
 
-// 追加崩溃（只留最近 kMaxLedgerCrashes 条），插件进自动停用。
+// 追加崩溃（只留最近 kMaxLedgerCrashes 条），插件进自动停用；渲染后端里的崩溃改记 renderFallbacks，不停用插件。
 void RecordPluginCrash(PluginLedger& ledger, const PluginCrash& crash);
+// 启动时取走还没处理的渲染后端崩溃（账本里清掉）。
+[[nodiscard]] std::vector<PluginRenderFallback> TakePluginRenderFallbacks(PluginLedger& ledger);
 // 同一会话连续出错后停用：进自动停用（已有记录时保留最早的原因）。
 void RecordPluginErrors(PluginLedger& ledger, std::string_view pluginId, std::string_view detail, std::string_view at);
 // 作者重新启用：去掉自动停用记录。返回原来有没有。

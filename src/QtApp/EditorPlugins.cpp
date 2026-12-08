@@ -9,7 +9,6 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QJsonArray>
-#include <QRegularExpression>
 #include <QSettings>
 #include <QStringList>
 #include <QStandardPaths>
@@ -33,12 +32,8 @@ AutoDisabledState& AutoDisabled() {
 
 std::filesystem::path PathOf(const QString& directory) { return std::filesystem::path(directory.toStdWString()); }
 
-// 版本号取开头的 主.次.修订 部分（预览版带后缀）。
-Plugins::PluginVersion EditorVersion() {
-    const auto match = QRegularExpression(QStringLiteral("^[0-9]+(\\.[0-9]+){0,2}")).match(QCoreApplication::applicationVersion());
-    const auto parsed = match.hasMatch() ? Plugins::ParsePluginVersion(match.captured(0).toStdString()) : std::nullopt;
-    return parsed.value_or(Plugins::PluginVersion{});
-}
+// 版本号取开头的 主.次.修订 部分（预览版带后缀）；和启动时登记插件包用同一个函数。
+Plugins::PluginVersion EditorVersion() { return Plugins::EditorPluginVersion(QCoreApplication::applicationVersion().toStdString()); }
 
 QString Text(std::string_view value) { return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size())); }
 } // namespace
@@ -142,7 +137,7 @@ bool PluginGranted(const Plugins::PluginRecord& record) {
 }
 
 bool CanDisablePluginEntries(const Plugins::PluginRecord& record) {
-    return record.location == Plugins::PluginLocation::Builtin && record.id != Plugins::kCorePluginId;
+    return Plugins::IsFirstPartyRecord(record) && record.id != Plugins::kCorePluginId;
 }
 
 bool PluginEntriesDisabledSetting(const QString& pluginId) {
@@ -190,7 +185,7 @@ QString PluginReason(const Plugins::PluginRecord& record) {
     if (messages.isEmpty() && record.state == Plugins::PluginState::NotLoaded)
         messages << QObject::tr("本版本只检查、不加载外部插件的贡献。");
     if (record.state == Plugins::PluginState::SafeMode)
-        messages << (record.location == Plugins::PluginLocation::Builtin
+        messages << (Plugins::IsFirstPartyRecord(record)
             ? QObject::tr("安全模式下关掉入口，插件的数据照常读写。") : QObject::tr("安全模式下不加载第三方插件。"));
     if (record.state == Plugins::PluginState::AutoDisabled) {
         const auto id = QString::fromStdString(record.id);

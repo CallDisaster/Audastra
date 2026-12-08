@@ -41,9 +41,8 @@ option(WAR3MAPEDITOR_BUILD_QT "Build the Qt 6 desktop application" ON)
 option(WAR3MAPEDITOR_BUILD_TESTS "Build the test suite" ON)
 # 开发构建可从源码树找 Agent 技能与运行时；发布构建须关闭，避免把本机源码路径编进程序。
 option(AUDASTRA_DEV_SOURCE_FALLBACKS "Let development builds find agent skills and runtime in the source tree" ON)
-# WarVK 专用功能的入口（地图设置 WarVK 分组、物编“远景”、Agent 的 map_warvk_* 工具、几何体超限提醒里的 WarVK 那句）。
-# 预览版与开发构建显示；正式版构建关闭。只藏入口，数据通路不变，见 include/War3MapCore/ProductFeatures.h。
-option(AUDASTRA_WARVK_FEATURES "Show WarVK-only features (preview and development builds)" ON)
+# WarVK 不再是构建开关：它是官方插件包 <安装根>/plugins/warvk（预览版和开发构建带，正式版不带），
+# 启动时登记，见 include/War3MapCore/PluginEntries.h 与 Plugins/InstalledPluginPackages.h。
 
 # Vulkan SDK 只在构建期使用（头文件与 glslc / dxc 着色器编译器，供渲染后端）；不随程序分发。
 # 未设置 VULKAN_SDK 环境变量时，配置时传 -DWAR3MAPEDITOR_VULKAN_SDK=<SDK 根目录>。
@@ -63,6 +62,13 @@ if(Vulkan_FOUND)
 else()
     message(STATUS "Vulkan SDK not found; renderer shader tools unavailable")
 endif()
+# Vulkan 渲染后端（war3-render-vulkan，进 warvk 插件包）需要 SDK 头文件、dxc 和 glslangValidator。
+if(Vulkan_FOUND AND WAR3MAPEDITOR_DXC_EXECUTABLE AND WAR3MAPEDITOR_GLSLANG_EXECUTABLE)
+    set(AUDASTRA_VULKAN_RENDER_BACKEND ON)
+else()
+    set(AUDASTRA_VULKAN_RENDER_BACKEND OFF)
+endif()
+include(cmake/AudastraPluginPackages.cmake)
 
 include(cmake/War3RenderCore.cmake)
 include(cmake/AudastraUpdateDependencies.cmake)

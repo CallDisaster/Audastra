@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cwctype>
 #include <iterator>
+#include <utility>
 
 namespace War3Map::Plugins {
 namespace {
@@ -159,7 +160,8 @@ std::string ModuleLocation(const void* address) {
     return IO::PathUtf8(std::filesystem::path(path).filename()) + offset;
 }
 
-std::optional<PluginCrash> AttributePluginCrash(const void* address, std::span<const std::filesystem::path> roots) {
+std::optional<PluginCrash> AttributePluginCrash(const void* address, std::span<const std::filesystem::path> roots,
+    std::span<const PluginModuleTag> tagged) {
     if (currentCall && AttributableId(currentCall->pluginId)) {
         PluginCrash crash;
         crash.pluginId = currentCall->pluginId;
@@ -182,6 +184,13 @@ std::optional<PluginCrash> AttributePluginCrash(const void* address, std::span<c
     crash.pluginId = std::move(*id);
     crash.source = "module";
     crash.location = ModuleLocation(address);
+    for (const auto& tag : tagged) {
+        std::error_code error;
+        if (tag.pluginId != crash.pluginId || !std::filesystem::equivalent(std::filesystem::path(path), tag.module, error) || error) continue;
+        crash.contribution = tag.contribution;
+        crash.contributionId = tag.contributionId;
+        break;
+    }
     return crash;
 }
 
@@ -245,6 +254,16 @@ Result<PluginLedger> ParsePluginLedger(std::span<const std::byte> bytes) {
         ledger.earlyExits = exits->get<int>();
     }
     if (!IdsOf(root, "early_exit_plugins", ledger.earlyExitPlugins)) return LedgerFailure("early_exit_plugins 写法不对。");
+    if (const auto* fallbacks = Field(root, "render_backend_fallbacks")) {
+        if (!fallbacks->is_array()) return LedgerFailure("render_backend_fallbacks 不是数组。");
+        for (const auto& item : *fallbacks) {
+            PluginRenderFallback entry;
+            if (!item.is_object() || !StringOf(item, "plugin", entry.pluginId) || !AttributableId(entry.pluginId)
+                || !StringOf(item, "backend", entry.backendId) || !StringOf(item, "detail", entry.detail) || !StringOf(item, "at", entry.at))
+                return LedgerFailure("render_backend_fallbacks 里有写法不对的条目。");
+            ledger.renderFallbacks.push_back(std::move(entry));
+        }
+    }
     return Result<PluginLedger>::Success(std::move(ledger));
 }
 
@@ -260,8 +279,14 @@ std::string SerializePluginLedger(const PluginLedger& ledger) {
     auto startups = Json::array();
     for (const auto& marker : ledger.startups)
         startups.push_back(Json{{"pid", marker.pid}, {"created", marker.created}, {"third_party", Ids(marker.thirdParty)}});
-    const Json root{{"schema_version", 1}, {"crashes", crashes}, {"auto_disabled", disabled}, {"startups", startups},
+    Json root{{"schema_version", 1}, {"crashes", crashes}, {"auto_disabled", disabled}, {"startups", startups},
         {"early_exits", ledger.earlyExits}, {"early_exit_plugins", Ids(ledger.earlyExitPlugins)}};
+    if (!ledger.renderFallbacks.empty()) {
+        auto fallbacks = Json::array();
+        for (const auto& entry : ledger.renderFallbacks)
+            fallbacks.push_back(Json{{"plugin", entry.pluginId}, {"backend", entry.backendId}, {"detail", entry.detail}, {"at", entry.at}});
+        root["render_backend_fallbacks"] = std::move(fallbacks);
+    }
     return root.dump(2) + "\n";
 }
 
@@ -299,7 +324,17 @@ void RecordPluginCrash(PluginLedger& ledger, const PluginCrash& crash) {
     ledger.crashes.push_back(crash);
     if (ledger.crashes.size() > kMaxLedgerCrashes)
         ledger.crashes.erase(ledger.crashes.begin(), ledger.crashes.end() - static_cast<std::ptrdiff_t>(kMaxLedgerCrashes));
+    // 渲染后端里的崩溃多半和显卡、驱动有关：不停用整个插件（地图数据入口照常），下次启动视口改用 D3D11。
+    if (crash.contribution == kRenderBackendsContribution) {
+        if (ledger.renderFallbacks.size() < kMaxLedgerCrashes)
+            ledger.renderFallbacks.push_back({crash.pluginId, crash.contributionId, CrashDetail(crash), crash.at});
+        return;
+    }
     AddAutoDisabled(ledger, {crash.pluginId, "crash", CrashDetail(crash), crash.at});
+}
+
+std::vector<PluginRenderFallback> TakePluginRenderFallbacks(PluginLedger& ledger) {
+    return std::exchange(ledger.renderFallbacks, {});
 }
 
 void RecordPluginErrors(PluginLedger& ledger, std::string_view pluginId, std::string_view detail, std::string_view at) {

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "warvk",
+  "name": "WarVK",
+  "version": "@WARVK_PACKAGE_VERSION@",
+  "api": "^1.0",
+  "editor": "=@WARVK_PACKAGE_VERSION@",
+  "contributes": {@WARVK_PACKAGE_RENDER_BACKENDS@
+    "skills": [{"path": "skills/warvk/SKILL.md"}]
+  }
+}

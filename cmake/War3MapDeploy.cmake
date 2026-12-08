@@ -49,11 +49,8 @@ function(war3map_add_dist_target)
         return()
     endif()
     set(dist_dir "${CMAKE_BINARY_DIR}/dist/War3MapEditor")
-    # Vulkan 渲染插件只在找到 Vulkan SDK 时编译；有就随 D3D11 插件一起分发。
+    # 发布目录只带 D3D11 渲染插件；Vulkan 后端在 warvk 插件包里，正式版不带。
     set(render_plugins "$<TARGET_FILE:war3-render-d3d11>")
-    if(TARGET war3-render-vulkan)
-        list(APPEND render_plugins "$<TARGET_FILE:war3-render-vulkan>")
-    endif()
     add_custom_target(war3map-dist
         COMMAND "${CMAKE_COMMAND}"
             "-DDIST_DIR=${dist_dir}"

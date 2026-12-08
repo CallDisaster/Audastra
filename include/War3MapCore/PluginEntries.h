@@ -5,16 +5,58 @@
 // 地图不会因为关掉插件丢掉插件的内容；插件不存在时才改用脚本段缓存。
 // Core 里的查询，界面、MCP、脚本生成和渲染提示共用；不依赖 Qt。
 
+#include "War3MapCore/Types.h"
+
 #include <cstdint>
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace War3Map::Plugins {
 
-// 编辑器自身登记的内置贡献都归在 core 名下；warvk 是第一个内置插件。
+// 编辑器自身登记的内置贡献都归在 core 名下；warvk 是第一个官方插件，随预览版以插件包装在 <安装根>/plugins/warvk。
 inline constexpr std::string_view kCorePluginId = "core";
 inline constexpr std::string_view kWarVKPluginId = "warvk";
+// 官方插件名单：编辑器发布方出的插件，以插件包装在安装目录，启动时登记。正式版可能不带。
+inline constexpr std::string_view kOfficialPluginIds[]{kWarVKPluginId};
+
+// 启动时登记的已安装官方插件包（P3p）。由 Plugins::RegisterInstalledPluginPackages（Plugins/InstalledPluginPackages.h）
+// 在编辑器、war3-map-mcp、war3-map-cli 建任何工具之前登记一次；之后只读，运行中不切换。
+struct InstalledPluginFile {
+    std::filesystem::path path;  // 完整路径
+    std::string sha256;          // 安装清单里记的 SHA-256；开发构建（没有安装清单）为空，直接信任
+    std::uint64_t bytes = 0;
+};
+struct InstalledRenderBackend {
+    std::string id;  // 如 vulkan
+    InstalledPluginFile dll;
+};
+struct InstalledPluginPackage {
+    std::string id, version;
+    std::filesystem::path root;  // <安装根>/plugins/<id>
+    std::vector<InstalledRenderBackend> renderBackends;
+    std::vector<std::filesystem::path> skills;  // 包里 Skill 文件的完整路径
+};
+// 核对没过的包，按不在处理。visible：安装清单列了这个包却对不上（装坏了），启动时要让作者看见；
+// 安装清单没列（例如拷进正式版的）只在插件页写原因。
+struct InstalledPluginProblem {
+    std::string id;
+    std::filesystem::path root;
+    std::vector<Diagnostic> diagnostics;
+    bool visible = false;
+};
+struct InstalledPluginPackages {
+    std::vector<InstalledPluginPackage> packages;
+    std::vector<InstalledPluginProblem> problems;
+};
+// 产品代码在启动时登记一次；再调返回 false、不改。
+bool CommitInstalledPluginPackages(InstalledPluginPackages registered);
+[[nodiscard]] std::optional<InstalledPluginPackage> FindInstalledPluginPackage(std::string_view pluginId);
+[[nodiscard]] InstalledPluginPackages RegisteredInstalledPluginPackages();
+// 只给测试用：直接设登记结果，可重复设。须在建任何工具宿主之前设好（tests/PluginPackageFixture.h 有 RAII 包装）。
+void SetInstalledPluginPackagesForTesting(InstalledPluginPackages registered);
 
 // 作者关掉入口的内置插件（设置 plugins/disabled 与启动参数 --disable-plugin）。
 // 启动时、建任何界面和工具之前设一次；core 关不掉，传了也忽略。重复项合并，与顺序无关。
@@ -25,13 +67,13 @@ void SetDisabledPluginEntries(std::vector<std::string> pluginIds);
 // 与 SetDisabledPluginEntries 一起在启动时设一次；core 关不掉。数据通路照常（PluginPresent 不变）。
 void SetSuspendedPluginEntries(std::vector<std::string> pluginIds);
 [[nodiscard]] bool PluginEntriesSuspended(std::string_view pluginId);
-// 本构建是否带这个插件的入口：core 总带；warvk 受 AUDASTRA_WARVK_FEATURES 控制；其他插件本版本不带。
+// 这个插件在不在本次运行里：core 总在；官方插件看启动时有没有登记到核对通过的插件包；第三方插件本版本不加载。
 [[nodiscard]] bool PluginEntriesBuilt(std::string_view pluginId) noexcept;
 // 本构建带入口，作者没关，本次运行也没挂起。
 [[nodiscard]] bool PluginEntriesShown(std::string_view pluginId);
 
 enum class PluginPresence : std::uint8_t {
-    Absent,    // 构建没带这个插件（编译关闭），或插件包没装
+    Absent,    // 插件包没装，或装坏了（核对没过）
     Disabled,  // 带了，作者关掉了入口；数据通路照常
     Enabled,
 };

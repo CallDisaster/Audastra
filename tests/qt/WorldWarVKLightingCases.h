@@ -2,7 +2,7 @@
 
 // 世界页 WarVK 光照预览：打开世界页前设的开关保留；工具栏开关与预览时刻跟随模块状态，时刻控件改时刻；后端不支持 grid 格式 2 时预览不生效、
 // 不设光照覆盖，地表照旧。在 WorldModuleTests.cpp 末尾包含。
-#include "War3MapCore/ProductFeatures.h"
+#include "../support/PluginPackageFixture.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 
@@ -12,7 +12,8 @@
 #include <QTimeEdit>
 
 void WorldModuleTests::WarVKLightingPreviewFollowsControlsAndBackend() {
-    if (!War3Map::WarVKFeaturesShown()) QSKIP("WarVK 入口隐藏的构建没有光照预览");
+    // 光照预览是 warvk 的入口：装上插件包再建世界页。
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
     QTemporaryDir directory; QVERIFY(directory.isValid());
     auto grid = FlatGrid(5, 5);
     grid->header.mainTileset = 'A'; grid->header.groundTilesets = {"Ldrt"}; grid->header.cliffTilesets = {"Cldi"};
@@ -97,10 +98,8 @@ void WorldModuleTests::WarVKLightingPreviewFollowsControlsAndBackend() {
 // 世界页的 WarVK 入口（材质、点光两个面板，光照工具条）按登记的 objectName 建；作者关掉 WarVK 后都不建。
 void WorldModuleTests::WarVKEntriesFollowPluginSwitch() {
     using namespace War3Map::Plugins;
-    if (!PluginEntriesBuilt(kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
-    struct Restore {
-        ~Restore() { SetDisabledPluginEntries({}); }
-    } restore;
+    // 装上 warvk 包；离开时还原登记结果和作者关掉的入口。
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
     QTemporaryDir directory; QVERIFY(directory.isValid());
     auto grid = FlatGrid(5, 5);
     grid->header.mainTileset = 'A'; grid->header.groundTilesets = {"Ldrt"}; grid->header.cliffTilesets = {"Cldi"};

@@ -1,8 +1,6 @@
 // 插件入口开关：进程级状态，启动时设一次，之后只读。
 #include "War3MapCore/PluginEntries.h"
 
-#include "War3MapCore/ProductFeatures.h"
-
 #include <algorithm>
 #include <iterator>
 #include <functional>
@@ -23,6 +21,15 @@ std::vector<std::string>& DisabledIds() {
 std::vector<std::string>& SuspendedIds() {
     static std::vector<std::string> ids;
     return ids;
+}
+
+struct InstalledState {
+    InstalledPluginPackages registered;
+    bool committed = false;
+};
+InstalledState& Installed() {
+    static InstalledState state;
+    return state;
 }
 
 void Normalize(std::vector<std::string>& pluginIds) {
@@ -63,10 +70,38 @@ bool PluginEntriesDisabledByUser(std::string_view pluginId) {
     return Contains(DisabledIds(), pluginId);
 }
 
+bool CommitInstalledPluginPackages(InstalledPluginPackages registered) {
+    const std::lock_guard lock(StateMutex());
+    auto& state = Installed();
+    if (state.committed) return false;
+    state.registered = std::move(registered);
+    state.committed = true;
+    return true;
+}
+
+void SetInstalledPluginPackagesForTesting(InstalledPluginPackages registered) {
+    const std::lock_guard lock(StateMutex());
+    Installed().registered = std::move(registered);
+}
+
+std::optional<InstalledPluginPackage> FindInstalledPluginPackage(std::string_view pluginId) {
+    const std::lock_guard lock(StateMutex());
+    for (const auto& package : Installed().registered.packages)
+        if (package.id == pluginId) return package;
+    return std::nullopt;
+}
+
+InstalledPluginPackages RegisteredInstalledPluginPackages() {
+    const std::lock_guard lock(StateMutex());
+    return Installed().registered;
+}
+
 bool PluginEntriesBuilt(std::string_view pluginId) noexcept {
     if (pluginId == kCorePluginId) return true;
-    if (pluginId == kWarVKPluginId) return WarVKFeaturesShown();
-    return false;
+    // 只有官方插件会登记进来（第三方插件包本版本不加载）。
+    const std::lock_guard lock(StateMutex());
+    const auto& packages = Installed().registered.packages;
+    return std::any_of(packages.begin(), packages.end(), [&](const InstalledPluginPackage& package) { return package.id == pluginId; });
 }
 
 bool PluginEntriesShown(std::string_view pluginId) {
@@ -79,8 +114,7 @@ PluginPresence PluginPresenceOf(std::string_view pluginId) {
 }
 
 bool IsOfficialPlugin(std::string_view pluginId) noexcept {
-    constexpr std::string_view kOfficial[]{kWarVKPluginId};
-    return std::find(std::begin(kOfficial), std::end(kOfficial), pluginId) != std::end(kOfficial);
+    return std::find(std::begin(kOfficialPluginIds), std::end(kOfficialPluginIds), pluginId) != std::end(kOfficialPluginIds);
 }
 
 std::string PluginMention(std::string_view pluginId) {
@@ -104,7 +138,7 @@ std::string PluginRefreshAdvice(std::string_view pluginId, bool installed) {
 }
 
 bool PluginPresent(std::string_view pluginId) noexcept {
-    // 内置插件随构建：带了入口就带了它的数据通路。外部插件包要到 P3 才有。
+    // 官方插件包在（启动时登记、核对通过）就带了它的数据通路；停用只关入口。
     return PluginEntriesBuilt(pluginId);
 }
 

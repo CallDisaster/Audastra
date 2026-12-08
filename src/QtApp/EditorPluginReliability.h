@@ -36,7 +36,8 @@ bool ReenableAutoDisabledPlugin(const QString& pluginId);
 bool ReportPluginCallFailure(const QString& pluginId, const QString& detail);
 void ReportPluginCallSuccess(const QString& pluginId);
 
-// 启动提示（问题列表）：自动安全模式的原因（PLUGIN_SAFE_MODE_AUTO）、自动停用的插件（PLUGIN_AUTO_DISABLED）。
+// 启动提示（问题列表）：自动安全模式的原因（PLUGIN_SAFE_MODE_AUTO）、自动停用的插件（PLUGIN_AUTO_DISABLED）、
+// 上次渲染后端崩溃后改用 D3D11（PLUGIN_RENDER_BACKEND_FALLBACK）、坏掉的官方插件包（PLUGIN_PACKAGE_INCOMPLETE）。
 struct PluginStartupNotice {
     QString code, text;
 };

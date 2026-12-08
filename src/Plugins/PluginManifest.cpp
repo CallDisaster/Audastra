@@ -80,6 +80,18 @@ std::optional<PluginVersion> ParsePluginVersion(std::string_view text) {
     return version;
 }
 
+PluginVersion EditorPluginVersion(std::string_view buildVersion) {
+    // 取开头的数字和点，最多三段；多出的后缀（-pre、+提交号）不算。
+    std::size_t end = 0, dots = 0;
+    while (end < buildVersion.size() && (IsDigit(buildVersion[end]) || (buildVersion[end] == '.' && dots < 2))) {
+        if (buildVersion[end] == '.') ++dots;
+        ++end;
+    }
+    auto prefix = buildVersion.substr(0, end);
+    while (!prefix.empty() && prefix.back() == '.') prefix.remove_suffix(1);
+    return ParsePluginVersion(prefix).value_or(PluginVersion{});
+}
+
 std::string FormatPluginVersion(const PluginVersion& version) {
     return std::to_string(version.major) + "." + std::to_string(version.minor) + "." + std::to_string(version.patch);
 }

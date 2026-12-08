@@ -28,6 +28,8 @@ struct PluginVersion {
 // 接受 "1"、"1.2"、"1.2.3"；缺省部分为 0。
 [[nodiscard]] std::optional<PluginVersion> ParsePluginVersion(std::string_view text);
 [[nodiscard]] std::string FormatPluginVersion(const PluginVersion& version);
+// 编辑器构建版本号开头的 主.次.修订 部分（预览版带后缀，如 0.5.15-pre）；认不出时为 0.0.0。
+[[nodiscard]] PluginVersion EditorPluginVersion(std::string_view buildVersion);
 
 // 编辑器提供的插件接口版本。小版本只加不删，大版本不兼容。
 inline constexpr PluginVersion kPluginApiVersion{1, 0, 0};

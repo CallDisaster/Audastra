@@ -191,7 +191,7 @@ void WorldViewport::EnsureRenderer() {
         // Vulkan 后端是 warvk 插件的渲染后端：选卡、建渲染器和挂窗口时崩溃归到它（P3 设计稿 §8）。
         std::optional<War3Map::Plugins::PluginCallScope> pluginCall;
         if (!injected_ && renderBackend_ == Modules::RenderBackend::Vulkan)
-            pluginCall.emplace(War3Map::Plugins::kWarVKPluginId, "renderBackends", "vulkan");
+            pluginCall.emplace(War3Map::Plugins::kWarVKPluginId, War3Map::Plugins::kRenderBackendsContribution, "vulkan");
         // 编辑器设置的显卡（或命令行 --render-adapter）；测试注入的后端不经插件选卡。
         adapterNotice_ = injected_ ? QString() : ApplyRenderAdapterPreference(library_);
         const War3RenderCreateInfoV2 info{sizeof(War3RenderCreateInfoV2), static_cast<std::uint32_t>(pixels.width()),
@@ -232,9 +232,9 @@ bool WorldViewport::LoadBackendPlugin(Modules::RenderBackend backend) {
     // 加载 Vulkan 后端（warvk 插件）时崩溃归到它；D3D11 后端随编辑器自带，不记。
     std::optional<War3Map::Plugins::PluginCallScope> pluginCall;
     if (backend == Modules::RenderBackend::Vulkan)
-        pluginCall.emplace(War3Map::Plugins::kWarVKPluginId, "renderBackends", "vulkan");
-    library_.setFileName(QDir(QCoreApplication::applicationDirPath()).filePath(Modules::RenderBackendPluginFile(backend)));
-    if (library_.load()) {
+        pluginCall.emplace(War3Map::Plugins::kWarVKPluginId, War3Map::Plugins::kRenderBackendsContribution, "vulkan");
+    backendLoadError_ = Modules::LoadRenderBackendLibrary(backend, library_);
+    if (backendLoadError_.isEmpty() && library_.isLoaded()) {
         const auto getApi = reinterpret_cast<War3GetRenderPluginApiV2>(library_.resolve("War3MapEditor_GetRenderPluginApiV2"));
         if (getApi) api_ = getApi(WAR3_RENDER_PLUGIN_API_V2);
     }
@@ -260,6 +260,7 @@ QString WorldViewport::BackendName() const { return Modules::RenderBackendDispla
 
 QString WorldViewport::PluginLoadFailure() const {
     // DLL 已载入但接口校验不过时 QLibrary 只给 "Unknown error"，直接说明是版本不兼容。
+    if (!backendLoadError_.isEmpty()) return backendLoadError_;
     return library_.isLoaded() ? tr("插件版本与编辑器不兼容") : library_.errorString();
 }
 

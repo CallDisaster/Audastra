@@ -56,8 +56,10 @@ struct PluginCatalogOptions {
 [[nodiscard]] std::string_view PluginLocationName(PluginLocation location);
 [[nodiscard]] std::string_view PluginStateName(PluginState state);
 
-// 编辑器自带的插件（core 与迁出前的 warvk）。
+// 编辑器自带的插件：只有 core。官方插件包（warvk）由启动时的登记得到（InstalledPluginPackages.h）。
 [[nodiscard]] std::vector<PluginRecord> BuiltinPluginRecords(const PluginVersion& editorVersion);
+// 编辑器发布方的插件：core，或安装目录里的官方插件包。不用确认，入口用 plugins/disabled 开关，安全模式只关入口。
+[[nodiscard]] bool IsFirstPartyRecord(const PluginRecord& record) noexcept;
 // 内置插件在前，外部插件按目录优先级和目录名排序；结果与目录枚举顺序无关。
 [[nodiscard]] std::vector<PluginRecord> ScanPluginCatalog(const PluginCatalogOptions& options);
 

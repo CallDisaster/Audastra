@@ -4,6 +4,7 @@
 #include "McpHttpTransport.h"
 #include "McpTriggerGraphJson.h"
 #include "../support/JsonSchemaRefs.h"
+#include "../support/PluginPackageFixture.h"
 
 #include <QDir>
 #include <QEventLoop>
@@ -101,6 +102,7 @@ private slots:
     void ProtocolAndNotificationsReflectRealChannel();
     void HostHandlerKeepsSchemaAndPolicy();
     void SkillResourcesOwnVersionedBytes();
+    void PluginPackageSkillsNameTheirPlugin();
     void GraphDecoderKeepsStrictDtoBoundary();
     void EveryToolSchemaRefResolvesFromItsRoot();
     void HttpPostsRequestsAndAcceptsNotifications();
@@ -229,6 +231,53 @@ void McpAgentTransportTests::SkillResourcesOwnVersionedBytes() {
     QVERIFY(server.HandleMessage(Rpc("resources/read", {{"uri", uri}}))->error);
     QVERIFY(server.HandleMessage(Rpc("resources/read", {{"uri", nextSkill.value("entry_uri").toString() + "/../other"}}))->error);
     QVERIFY(server.HandleMessage(Rpc("resources/read", {{"uri", "war3map://triggers"}}))->error);
+}
+
+// 官方插件包带的 Skill（P3 设计稿 §9）：包在且入口显示时才进资源清单，条目写明 plugin；包不在或作者关掉入口时不登记。
+void McpAgentTransportTests::PluginPackageSkillsNameTheirPlugin() {
+    using War3Map::Testing::PluginPackageFixture;
+    using War3Map::Testing::WarVKEntries;
+    using War3Map::Testing::WarVKPackage;
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    QVERIFY(QDir(root.path()).mkpath("bundled/forge-editor-mcp"));
+    QVERIFY(Write(root.path() + "/bundled/forge-editor-mcp/SKILL.md", QStringLiteral("---\nname: forge-editor-mcp\ndescription: 地图工具\n---\n").toUtf8()));
+    QVERIFY(QDir(root.path()).mkpath("plugins/warvk/skills/warvk"));
+    const QByteArray entry = QStringLiteral("---\nname: warvk\ndescription: WarVK 光影\n---\n# WarVK\n").toUtf8();
+    QVERIFY(Write(root.path() + "/plugins/warvk/skills/warvk/SKILL.md", entry));
+    const std::filesystem::path bundled((root.path() + "/bundled").toStdWString());
+    const std::filesystem::path package((root.path() + "/plugins/warvk").toStdWString());
+    War3Map::Plugins::InstalledPluginPackages registered;
+    registered.packages.push_back({"warvk", "1.0.0", package, {}, {package / L"skills" / L"warvk" / L"SKILL.md"}});
+    const auto skillsOf = [](McpServer& server) {
+        return QJsonDocument::fromJson(ResourceText(server, "forge://skills/manifest").toUtf8()).object().value("skills").toArray();
+    };
+    {
+        const PluginPackageFixture fixture(registered);
+        McpServer server;
+        RegisterAllResources(server, bundled);
+        const auto skills = skillsOf(server);
+        QCOMPARE(skills.size(), 2);
+        QCOMPARE(skills[0].toObject().value("id").toString(), QStringLiteral("forge-editor-mcp"));
+        QVERIFY(!skills[0].toObject().contains("plugin"));
+        const auto warvk = skills[1].toObject();
+        QCOMPARE(warvk.value("id").toString(), QStringLiteral("warvk"));
+        QCOMPARE(warvk.value("plugin").toString(), QStringLiteral("warvk"));
+        QCOMPARE(warvk.value("description").toString(), QStringLiteral("WarVK 光影"));
+        QCOMPARE(ResourceText(server, warvk.value("entry_uri").toString()).toUtf8(), entry);
+    }
+    {
+        const PluginPackageFixture fixture(registered, WarVKEntries::DisabledByUser);
+        McpServer server;
+        RegisterAllResources(server, bundled);
+        QCOMPARE(skillsOf(server).size(), 1);
+    }
+    {
+        const PluginPackageFixture fixture(WarVKPackage::Absent);
+        McpServer server;
+        RegisterAllResources(server, bundled);
+        QCOMPARE(skillsOf(server).size(), 1);
+    }
 }
 
 void McpAgentTransportTests::GraphDecoderKeepsStrictDtoBoundary() {

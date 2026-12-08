@@ -6,7 +6,7 @@
 #include "WarVKPointLightTable.h"
 #include "WorldPointLightPanel.h"
 
-#include "War3MapCore/ProductFeatures.h"
+#include "../support/PluginPackageFixture.h"
 #include "War3MapCore/Render/EditorOverlay.h"
 
 #include <QCheckBox>
@@ -27,7 +27,8 @@ bool SameColor(const Render::OverlayColor& color, Render::OverlayColor expected)
 } // namespace
 
 void WorldModuleTests::PointLightPanelKeepsHeightAboveGround() {
-    if (!War3Map::WarVKFeaturesShown()) QSKIP("WarVK 入口隐藏的构建没有点光面板");
+    // 点光面板是 warvk 的入口：装上插件包再建世界页。
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
     QTemporaryDir directory; QVERIFY(directory.isValid());
     // 5×5 顶点，地面随 x 每格（128）升 100：x=0 处 100，x=256 处 300。
     auto grid = FlatGrid(5, 5);

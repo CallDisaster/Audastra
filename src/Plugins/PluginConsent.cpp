@@ -85,6 +85,7 @@ Result<PluginFolderSnapshot> ScanPluginFolder(const std::filesystem::path& root,
         }
         if (!sha.Succeeded() || !sha.value) return fail("PLUGIN_FOLDER_READ", "读不了文件：" + entry.relative + "。");
         text += entry.relative + "\t" + std::to_string(entry.size) + "\t" + *sha.value + "\n";
+        snapshot.listing.push_back({entry.relative, entry.size, *sha.value});
     }
     const auto digest = Sha256Text(text);
     if (!digest.Succeeded() || !digest.value) return fail("PLUGIN_FOLDER_READ", "无法计算插件目录指纹。");
@@ -101,6 +102,10 @@ Result<PluginFolderFingerprint> FingerprintPluginFolder(const std::filesystem::p
 
 Result<PluginFolderSnapshot> ReadPluginFolderSnapshot(const std::filesystem::path& root, const PluginFolderLimits& limits) {
     return ScanPluginFolder(root, limits, true);
+}
+
+Result<PluginFolderSnapshot> ListPluginFolder(const std::filesystem::path& root, const PluginFolderLimits& limits) {
+    return ScanPluginFolder(root, limits, false);
 }
 
 std::string EncodePluginGrant(const PluginGrant& grant) {

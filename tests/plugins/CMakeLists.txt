@@ -16,4 +16,12 @@ if(WAR3MAPEDITOR_BUILD_QT)
     add_test(NAME plugins-crash COMMAND war3-plugin-crash-tests $<TARGET_FILE:war3-plugin-crashtest>)
     set_tests_properties(plugins-crash PROPERTIES TIMEOUT 120
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    # 构建组装到编辑器旁的 warvk 插件包（P3p）：按本次版本扫描能登记、没有问题，程序旁不再有 Vulkan 后端；
+    # Skill 逐字使用渲染会话定稿的文本，仓库里那份和组装出的那份都按整文件 SHA-256 核对。
+    add_test(NAME plugins-warvk-package
+        COMMAND war3-plugin-host-tests --package "$<TARGET_FILE_DIR:war3-map-editor>" "${PROJECT_VERSION}")
+    add_test(NAME plugins-warvk-skill COMMAND "${CMAKE_COMMAND}"
+        "-DEXPECTED=4d1631be16e54b5c67a0f3dd3a04cfbca56e65f39e727d6b030ac7b935020ab8"
+        "-DFILES=${PROJECT_SOURCE_DIR}/plugins/warvk/skills/warvk/SKILL.md|$<TARGET_FILE_DIR:war3-map-editor>/plugins/warvk/skills/warvk/SKILL.md"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckFileSha256.cmake")
 endif()

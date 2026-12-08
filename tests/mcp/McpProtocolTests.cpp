@@ -9,7 +9,7 @@
 #include "McpProductTools.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapArchiveSession.h"
-#include "War3MapCore/ProductFeatures.h"
+#include "../support/PluginPackageFixture.h"
 #include <QScopeGuard>
 #include <QSettings>
 #include "../../src/QtCommon/ApplicationPaths.h"
@@ -256,8 +256,20 @@ void TestToolSurface() {
             "object_resource_state", "object_resource_query", "object_resource_inspect", "query_map_runtime", "map_runtime_query", "map_runtime_set"}) {
         Expect(names.contains(required), "required safe MCP tool is missing");
     }
-    Expect(names.contains("install_generated_warvk_module") == War3Map::WarVKFeaturesShown(),
-        "standalone WarVK tool follows the same WarVK feature switch as the editor");
+    // 测试进程默认没有 warvk 插件包：独立 MCP 不登记 WarVK 工具；装了包且入口显示时才登记，作者关掉入口时不登记。
+    Expect(!names.contains("install_generated_warvk_module"), "standalone MCP without the warvk package has no WarVK tool");
+    const auto warvkToolListed = [](War3Map::Testing::WarVKEntries entries) {
+        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present, entries);
+        War3Map::Mcp::McpServer withPackage;
+        War3Map::Mcp::RegisterAllTools(withPackage);
+        const auto listed = withPackage.HandleMessage(R"({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})");
+        Expect(listed.has_value() && !listed->error.has_value(), "tools/list with the warvk package");
+        for (const QJsonValue& value : listed->result.toObject().value("tools").toArray())
+            if (value.toObject().value("name").toString() == QStringLiteral("install_generated_warvk_module")) return true;
+        return false;
+    };
+    Expect(warvkToolListed(War3Map::Testing::WarVKEntries::Shown), "standalone MCP with the warvk package lists the WarVK tool");
+    Expect(!warvkToolListed(War3Map::Testing::WarVKEntries::DisabledByUser), "disabled warvk entries hide the WarVK tool");
     for (const QJsonValue& value : tools) {
         const QJsonObject tool = value.toObject();
         if (tool.value("name").toString().startsWith("hlua_")) {
@@ -391,7 +403,11 @@ void TestToolSurface() {
     ExpectInvalidParams(server, zeroTransaction,
         "transaction schema accepted zero as an active transaction ID");
 
-    if (War3Map::WarVKFeaturesShown()) {
+    {
+    // WarVK 工具的参数核对：装上 warvk 包另建一个服务器。
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
+    War3Map::Mcp::McpServer warvkServer;
+    War3Map::Mcp::RegisterAllTools(warvkServer);
     const QByteArray arbitraryJass = QByteArray(
         "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\","
         "\"params\":{\"name\":\"install_generated_warvk_module\",\"arguments\":{"
@@ -399,7 +415,7 @@ void TestToolSurface() {
         ",\"category_id\":1,\"generated_repository_root\":\"C:\\\\repo\","
         "\"expected_manifest_sha256\":\"920872221B3836A5EFF69D3EC721915B21E0C4B5399C0F09F05B028CF46D27BF\","
         "\"custom_jass\":\"call BJDebugMsg(\\\"unsafe\\\")\"}}}";
-    ExpectInvalidParams(server, arbitraryJass,
+    ExpectInvalidParams(warvkServer, arbitraryJass,
         "WarVK module installer accepted a client-provided custom_jass payload");
     const QByteArray lowercasePinnedSha = QByteArray(
         "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\","
@@ -407,7 +423,7 @@ void TestToolSurface() {
         "\"transaction_id\":\"1\",") + revision +
         ",\"category_id\":1,\"generated_repository_root\":\"C:\\\\repo\","
         "\"expected_manifest_sha256\":\"920872221b3836a5eff69d3ec721915b21e0c4b5399c0f09f05b028cf46d27bf\"}}}";
-    ExpectInvalidParams(server, lowercasePinnedSha,
+    ExpectInvalidParams(warvkServer, lowercasePinnedSha,
         "WarVK module installer schema accepted a non-canonical manifest identity");
     }
 

@@ -6,6 +6,7 @@
 #include "UpdateDialog.h"
 #include "Fonts/FontLoader.h"
 #include "War3MapCore/PluginEntries.h"
+#include "../support/PluginPackageFixture.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "Theme/ThemeManager.h"
 
@@ -146,10 +147,8 @@ void SettingsLayoutTests::init() {
 // 设置页上的 WarVK 入口按登记的标题和 objectName 建；作者关掉 WarVK 后不建（渲染后端控件只隐藏，不改写存的值）。
 void SettingsLayoutTests::PluginEntriesFollowSwitch() {
     using namespace War3Map::Plugins;
-    if (!PluginEntriesBuilt(kWarVKPluginId)) QSKIP("本构建不带 WarVK 入口");
-    struct Restore {
-        ~Restore() { SetDisabledPluginEntries({}); }
-    } restore;
+    // 装上 warvk 包；离开时还原登记结果和作者关掉的入口。
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
     const auto* live = BuiltinUiContributions().Find(kWarVKPluginId, WarVKUi::kLiveLink);
     const auto* backend = BuiltinUiContributions().Find(kWarVKPluginId, WarVKUi::kRenderBackend);
     QVERIFY(live && backend);

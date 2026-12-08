@@ -1,8 +1,9 @@
 // 插件宿主：清单解析、插件 id 与版本范围、贡献登记表、自有成员登记表、插件目录扫描。
+#include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Plugins/InstalledPluginPackages.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/PluginEntries.h"
-#include "War3MapCore/ProductFeatures.h"
 #include "War3MapCore/Plugins/ContributionRegistry.h"
 #include "War3MapCore/Plugins/BuiltinPlugins.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
@@ -19,6 +20,7 @@
 #include "War3MapCore/Services/SaveParticipantRegistry.h"
 #include "War3MapCore/Services/ScriptSectionCacheSave.h"
 #include "War3MapCore/MapArchiveSession.h"
+#include "../support/PluginPackageFixture.h"
 
 #include <Windows.h>
 
@@ -289,8 +291,11 @@ void TestPluginMapMembers() {
     Require(!CheckPluginMembersWritable(legacy, &builtins, presentOnlyB).Succeeded()
             && CheckPluginMembersWritable(legacy, &builtins, [](std::string_view id) { return id == kWarVKPluginId; }).Succeeded(),
         "legacy members follow their plugin's presence");
-    Require(CheckPluginMembersWritable(legacy, &builtins).Succeeded() == PluginPresent(kWarVKPluginId),
-        "by default presence follows the build");
+    Require(!CheckPluginMembersWritable(legacy, &builtins).Succeeded(), "by default (no warvk package registered) warvk is absent");
+    {
+        const War3Map::Testing::PluginPackageFixture package(War3Map::Testing::WarVKPackage::Present);
+        Require(CheckPluginMembersWritable(legacy, &builtins).Succeeded(), "with the warvk package registered its members are writable");
+    }
     // 脚本段缓存由编辑器保存时维护：插件在也不能手动改；正在整个移除数据的插件放行。
     const std::vector<std::string> caches{"audastra\\DemoB\\script-sections.json"};
     const auto cacheRefused = CheckPluginMembersWritable(caches, &builtins, presentOnlyB);
@@ -323,37 +328,59 @@ void TestCatalog() {
     const auto records = ScanPluginCatalog(options);
     std::vector<std::string> ids;
     for (const auto& record : records) ids.push_back(record.id);
-    // 内置的 warvk 只在本构建带它时列出（编译关闭 WarVK 的构建里它不存在，不是未启用）。
+    // 安装目录里的 warvk 文件夹不另读：官方插件包只按启动时的登记列（测试进程默认没登记，即不在）。
+    const std::vector<std::string> folderIds{"demo", "newapi", "oldeditor", "broken", "demo", "legacyuser", "mismatch"};
     std::vector<std::string> expectedIds{"core"};
-    if (PluginPresent(kWarVKPluginId)) expectedIds.push_back("warvk");
-    expectedIds.insert(expectedIds.end(), {"demo", "newapi", "oldeditor", "warvk", "broken", "demo", "legacyuser", "mismatch"});
+    expectedIds.insert(expectedIds.end(), folderIds.begin(), folderIds.end());
     Require(ids == expectedIds,
-        "builtins first, then roots in order and folders by name; folders without plugin.json are skipped");
-    const bool warvkBuilt = PluginPresent(kWarVKPluginId);
-    const std::size_t k = warvkBuilt ? 1 : 0;  // 内置 warvk 占的位置
+        "builtins first, then roots in order and folders by name; folders without plugin.json and official folders are skipped");
     const auto state = [&](std::size_t index) { return records[index].state; };
-    Require(state(0) == PluginState::Active && (!warvkBuilt || state(1) == PluginState::Active), "builtins are active");
-    Require(state(1 + k) == PluginState::NotLoaded && records[1 + k].manifest, "enabled installed plugin is listed but not loaded");
-    Require(state(2 + k) == PluginState::Incompatible && HasCode(records[2 + k].diagnostics, "PLUGIN_API_INCOMPATIBLE"), "api mismatch");
-    Require(state(3 + k) == PluginState::Incompatible && HasCode(records[3 + k].diagnostics, "PLUGIN_EDITOR_INCOMPATIBLE"), "editor mismatch");
-    if (warvkBuilt)
-        Require(state(4 + k) == PluginState::Duplicate && HasCode(records[4 + k].diagnostics, "PLUGIN_DUPLICATE_ID"), "builtin id wins");
-    else
-        Require(state(4 + k) == PluginState::Disabled && !HasCode(records[4 + k].diagnostics, "PLUGIN_DUPLICATE_ID"),
-            "without the builtin, an installed warvk is an ordinary plugin that is not enabled");
-    Require(state(5 + k) == PluginState::Invalid && HasCode(records[5 + k].diagnostics, "PLUGIN_MANIFEST_JSON"), "broken manifest");
-    Require(state(6 + k) == PluginState::Duplicate, "earlier root wins for the same id");
-    Require(state(7 + k) == PluginState::Invalid && HasCode(records[7 + k].diagnostics, "PLUGIN_LEGACY_NOT_ALLOWED"),
+    Require(state(0) == PluginState::Active, "core is active");
+    Require(state(1) == PluginState::NotLoaded && records[1].manifest, "enabled installed plugin is listed but not loaded");
+    Require(state(2) == PluginState::Incompatible && HasCode(records[2].diagnostics, "PLUGIN_API_INCOMPATIBLE"), "api mismatch");
+    Require(state(3) == PluginState::Incompatible && HasCode(records[3].diagnostics, "PLUGIN_EDITOR_INCOMPATIBLE"), "editor mismatch");
+    Require(state(4) == PluginState::Invalid && HasCode(records[4].diagnostics, "PLUGIN_MANIFEST_JSON"), "broken manifest");
+    Require(state(5) == PluginState::Duplicate, "earlier root wins for the same id");
+    Require(state(6) == PluginState::Invalid && HasCode(records[6].diagnostics, "PLUGIN_LEGACY_NOT_ALLOWED"),
         "user plugins cannot declare legacy names");
-    Require(state(8 + k) == PluginState::Invalid && HasCode(records[8 + k].diagnostics, "PLUGIN_FOLDER_MISMATCH"),
+    Require(state(7) == PluginState::Invalid && HasCode(records[7].diagnostics, "PLUGIN_FOLDER_MISMATCH"),
         "folder name must equal the id");
 
+    // 登记了 warvk 包：紧跟 core 列出，位置 installed，版本和根目录取自登记；作者关掉入口记为未启用。
+    {
+        InstalledPluginPackages registered;
+        registered.packages.push_back({"warvk", "0.5.14", installed.Path() / "warvk", {}, {}});
+        const War3Map::Testing::PluginPackageFixture package(registered);
+        const auto listed = ScanPluginCatalog(options);
+        std::vector<std::string> listedIds;
+        for (const auto& record : listed) listedIds.push_back(record.id);
+        std::vector<std::string> withPackage{"core", "warvk"};
+        withPackage.insert(withPackage.end(), folderIds.begin(), folderIds.end());
+        Require(listedIds == withPackage, "a registered package follows core; its folder is not read twice");
+        Require(listed[1].location == PluginLocation::Installed && listed[1].state == PluginState::Active && listed[1].version == "0.5.14"
+                && listed[1].root == installed.Path() / "warvk" && listed[1].manifest && IsFirstPartyRecord(listed[1])
+                && !IsFirstPartyRecord(listed[2]), "registered package is an active first-party installed plugin");
+        SetDisabledPluginEntries({"warvk"});
+        Require(ScanPluginCatalog(options)[1].state == PluginState::Disabled, "switched-off package is listed as disabled");
+    }
+    // 核对没过的包：按不在处理，列为无效并带原因。
+    {
+        InstalledPluginPackages registered;
+        registered.problems.push_back({"warvk", installed.Path() / "warvk",
+            {{DiagnosticSeverity::Error, "Plugins", "PLUGIN_PACKAGE_INCOMPLETE", "安装不完整", std::nullopt}}, true});
+        const War3Map::Testing::PluginPackageFixture package(registered);
+        const auto listed = ScanPluginCatalog(options);
+        Require(listed.size() == expectedIds.size() + 1 && listed[1].id == "warvk" && listed[1].state == PluginState::Invalid
+                && HasCode(listed[1].diagnostics, "PLUGIN_PACKAGE_INCOMPLETE") && !PluginPresent(kWarVKPluginId),
+            "a package that failed its check is listed as invalid and counts as absent");
+    }
+
     options.enabled.clear();
-    Require(ScanPluginCatalog(options)[1 + k].state == PluginState::Disabled, "not enabled");
+    Require(ScanPluginCatalog(options)[1].state == PluginState::Disabled, "not enabled");
     options.safeMode = true;
-    Require(ScanPluginCatalog(options)[1 + k].state == PluginState::SafeMode, "safe mode lists but skips external plugins");
+    Require(ScanPluginCatalog(options)[1].state == PluginState::SafeMode, "safe mode lists but skips external plugins");
     options.maxPlugins = 1;
-    Require(ScanPluginCatalog(options).size() == 2 + k, "scan stops at the plugin limit");
+    Require(ScanPluginCatalog(options).size() == 2, "scan stops at the plugin limit");
 }
 
 // 接口 1.0 的贡献点：字段严格，路径不越出插件目录或插件成员目录，脚本段至少依赖一个自有成员。
@@ -707,51 +734,244 @@ void TestPluginDiagnostics() {
     }
 }
 
-// 插件入口开关：core 关不掉；关掉 warvk 只关入口，插件清单记为未启用；界面入口按位置和开关给出。
-void TestPluginEntriesAndUiContributions() {
-    struct Restore {
-        ~Restore() { SetDisabledPluginEntries({}); }
-    } restore;
-    const bool built = WarVKFeaturesShown();
-    Require(PluginEntriesShown(kCorePluginId) && PluginEntriesBuilt(kWarVKPluginId) == built
-            && PluginEntriesShown(kWarVKPluginId) == built && !PluginEntriesBuilt("demo") && !PluginEntriesShown("demo"),
-        "entries follow the build switch by default");
-    // 三态：不存在（构建没带）/ 停用 / 启用。数据通路只看在不在，停用也算在。
-    Require(PluginPresenceOf(kCorePluginId) == PluginPresence::Enabled && PluginPresent(kCorePluginId)
-            && PluginPresenceOf("demo") == PluginPresence::Absent && !PluginPresent("demo")
-            && PluginPresenceOf(kWarVKPluginId) == (built ? PluginPresence::Enabled : PluginPresence::Absent)
-            && PluginPresent(kWarVKPluginId) == built,
-        "presence follows the build by default");
-    SetDisabledPluginEntries({"warvk", "core", "warvk", "demo"});
-    Require(DisabledPluginEntries() == std::vector<std::string>{"demo", "warvk"}, "disabled ids are sorted, merged, core dropped");
-    Require(PluginEntriesShown(kCorePluginId) && !PluginEntriesShown(kWarVKPluginId) && PluginEntriesDisabledByUser(kWarVKPluginId)
-            && PluginEntriesBuilt(kWarVKPluginId) == built, "core stays on, warvk entries off");
-    // 停用不等于不存在：带了 WarVK 的构建停用后它仍在，数据通路照常；没带的构建停用了也还是不存在。
-    Require(PluginPresent(kWarVKPluginId) == built
-            && PluginPresenceOf(kWarVKPluginId) == (built ? PluginPresence::Disabled : PluginPresence::Absent)
-            && PluginPresenceOf("demo") == PluginPresence::Absent && PluginPresenceOf(kCorePluginId) == PluginPresence::Enabled,
-        "disabling keeps a built plugin present");
-    const auto records = BuiltinPluginRecords(PluginVersion{0, 5, 14});
-    Require(records.size() == (built ? 2u : 1u) && records[0].id == kCorePluginId && records[0].state == PluginState::Active
-            && (!built || (records[1].id == kWarVKPluginId && records[1].state == PluginState::Disabled)),
-        "catalog shows a switched-off builtin as disabled and leaves out a builtin the build lacks");
+// 已安装官方插件包（P3p，P3 设计稿 §9）：没有安装清单的开发构建直接信任；有安装清单时包里每个文件都要和它对上，
+// 多文件、少文件、改一个字节、清单无效、接口或编辑器版本不对都判为不在，安装清单列了这个包时提示可见。
+struct PackageFile {
+    std::string path;  // 相对安装根，“/”分隔
+    std::string text;
+};
 
-    const auto& ui = BuiltinUiContributions();
-    std::vector<std::string> names;
-    for (const auto& entry : ui.Ordered()) {
-        Require(entry.pluginId == kWarVKPluginId && !entry.item.title.empty() && !entry.item.objectName.empty()
-                && !UiSlotName(entry.item.slot).empty(), "builtin UI entry is complete");
-        names.push_back(entry.item.objectName);
-        Require(!ShownUiContribution(entry.item.slot, entry.pluginId, entry.id), "switched-off plugin builds no UI entry");
+std::string WarVKPackageManifest(std::string_view extra = {}) {
+    return std::string(R"({"schema":1,"id":"warvk","name":"WarVK","version":"0.5.16","api":"^1.0","editor":"=0.5.16")")
+        + std::string(extra) + "}";
+}
+
+std::vector<PackageFile> WarVKPackageFiles(std::string manifest = {}) {
+    if (manifest.empty())
+        manifest = WarVKPackageManifest(R"(,"contributes":{"renderBackends":[{"id":"vulkan","dll":"bin/war3-render-vulkan.dll",)"
+                                        R"("abi":"War3RenderV2"}],"skills":[{"path":"skills/warvk/SKILL.md"}]})");
+    return {{"plugins/warvk/plugin.json", manifest}, {"plugins/warvk/bin/war3-render-vulkan.dll", "MZ synthetic backend"},
+        {"plugins/warvk/skills/warvk/SKILL.md", "---\nname: warvk\ndescription: WarVK\n---\n"}};
+}
+
+void WritePackageTree(const std::filesystem::path& root, const std::vector<PackageFile>& files) {
+    for (const auto& file : files) {
+        const auto path = root / IO::PathFromUtf8(file.path);
+        std::filesystem::create_directories(path.parent_path());
+        Require(IO::WriteFileBytes(path, Bytes(file.text)).Succeeded(), "write " + file.path);
     }
-    Require(ui.Size() == 7, "seven WarVK UI entries");
-    std::sort(names.begin(), names.end());
-    Require(std::adjacent_find(names.begin(), names.end()) == names.end(), "object names are unique");
-    SetDisabledPluginEntries({});
-    const auto* live = ShownUiContribution(UiSlot::MapTestSettings, kWarVKPluginId, WarVKUi::kLiveLink);
-    Require((live != nullptr) == built && (!live || live->item.objectName == "mapTestWarVKLiveLink"), "entry shown when built");
-    Require(!ShownUiContribution(UiSlot::WorldDock, kWarVKPluginId, WarVKUi::kLiveLink), "entry asked from the wrong slot");
-    Require(!ShownUiContribution(UiSlot::WorldDock, kWarVKPluginId, "missing"), "unregistered entry");
+}
+
+// 便携包的安装清单：format 1，files 列相对路径、字节数和小写 SHA-256。
+void WriteInstallManifest(const std::filesystem::path& root, const std::vector<PackageFile>& files, bool bom = false) {
+    std::string json = bom ? "\xEF\xBB\xBF" : "";
+    json += R"({"format":1,"files":[)";
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        const auto sha = Sha256Text(files[i].text);
+        Require(sha.Succeeded() && sha.value, "hash package file");
+        json += std::string(i ? "," : "") + R"({"path":")" + files[i].path + R"(","bytes":)" + std::to_string(files[i].text.size())
+            + R"(,"sha256":")" + *sha.value + R"("})";
+    }
+    json += R"(],"manifest_self_excluded":true})";
+    Require(IO::WriteFileBytes(root / "manifest.json", Bytes(json)).Succeeded(), "write install manifest");
+}
+
+void TestInstalledPluginPackages() {
+    const PluginVersion editor{0, 5, 16};
+    const auto problemCode = [](const InstalledPluginPackages& scanned) {
+        return scanned.problems.empty() || scanned.problems[0].diagnostics.empty() ? std::string() : scanned.problems[0].diagnostics[0].code;
+    };
+    Require(InstalledPluginsRoot("C:/A") == std::filesystem::path("C:/A") / "plugins" && InstalledPluginsRoot({}).empty(), "plugins root");
+    Require(EditorPluginVersion("0.5.16") == PluginVersion{0, 5, 16} && EditorPluginVersion("0.5.16-pre.2+g1234") == PluginVersion{0, 5, 16}
+            && EditorPluginVersion("1.2") == PluginVersion{1, 2, 0},
+        "editor version keeps the leading numeric parts");
+
+    // 没装：不在，也没有问题。
+    {
+        TempDirectory root;
+        const auto scanned = ScanInstalledPluginPackages(root.Path(), editor);
+        Require(scanned.packages.empty() && scanned.problems.empty(), "no package folder, nothing registered");
+    }
+    // 开发构建（没有安装清单）：清单有效就登记，不记 SHA-256，加载时不再核对。
+    {
+        TempDirectory root;
+        WritePackageTree(root.Path(), WarVKPackageFiles());
+        const auto scanned = ScanInstalledPluginPackages(root.Path(), editor);
+        Require(scanned.problems.empty() && scanned.packages.size() == 1, "development build trusts the package");
+        const auto& package = scanned.packages[0];
+        Require(package.id == "warvk" && package.version == "0.5.16" && package.root == root.Path() / "plugins" / "warvk"
+                && package.renderBackends.size() == 1 && package.renderBackends[0].id == "vulkan"
+                && package.renderBackends[0].dll.path == root.Path() / "plugins" / "warvk" / "bin" / "war3-render-vulkan.dll"
+                && package.renderBackends[0].dll.sha256.empty() && package.skills.size() == 1
+                && package.skills[0] == root.Path() / "plugins" / "warvk" / "skills" / "warvk" / "SKILL.md",
+            "registered package carries its backends and skills");
+        // 接口版本、编辑器版本对不上，id 和目录名不一致：不在（没有安装清单时不提示）。
+        TempDirectory api, version, mismatch;
+        WritePackageTree(api.Path(), WarVKPackageFiles(R"({"schema":1,"id":"warvk","name":"WarVK","version":"0.5.16","api":"^2.0"})"));
+        WritePackageTree(version.Path(), WarVKPackageFiles(WarVKPackageManifest()));
+        WritePackageTree(mismatch.Path(), WarVKPackageFiles(R"({"schema":1,"id":"other","name":"WarVK","version":"0.5.16","api":"^1.0"})"));
+        const auto badApi = ScanInstalledPluginPackages(api.Path(), editor);
+        Require(badApi.packages.empty() && problemCode(badApi) == "PLUGIN_API_INCOMPATIBLE" && !badApi.problems[0].visible, "api mismatch");
+        const auto badEditor = ScanInstalledPluginPackages(version.Path(), PluginVersion{0, 5, 17});
+        Require(badEditor.packages.empty() && problemCode(badEditor) == "PLUGIN_EDITOR_INCOMPATIBLE", "editor version mismatch");
+        const auto badId = ScanInstalledPluginPackages(mismatch.Path(), editor);
+        Require(badId.packages.empty() && problemCode(badId) == "PLUGIN_FOLDER_MISMATCH", "folder name must equal the id");
+        // 清单声明的渲染后端文件不在包里。
+        TempDirectory missingBackend;
+        auto files = WarVKPackageFiles();
+        files.erase(files.begin() + 1);
+        WritePackageTree(missingBackend.Path(), files);
+        const auto noBackend = ScanInstalledPluginPackages(missingBackend.Path(), editor);
+        Require(noBackend.packages.empty() && problemCode(noBackend) == "PLUGIN_PACKAGE_FILE_MISSING", "declared backend file missing");
+    }
+    // 便携包（有安装清单，带 BOM 也认）：逐文件对上才登记，并记下 SHA-256 供加载时核对。
+    {
+        TempDirectory root;
+        const auto files = WarVKPackageFiles();
+        WritePackageTree(root.Path(), files);
+        auto listed = files;
+        listed.push_back({"bin/war3-map-editor.exe", "exe"});
+        WriteInstallManifest(root.Path(), listed, true);
+        const auto scanned = ScanInstalledPluginPackages(root.Path(), editor);
+        Require(scanned.problems.empty() && scanned.packages.size() == 1, "package matching the install manifest is registered");
+        const auto sha = Sha256Text(files[1].text);
+        Require(scanned.packages[0].renderBackends[0].dll.sha256 == *sha.value
+                && scanned.packages[0].renderBackends[0].dll.bytes == files[1].text.size(), "backend keeps its listed hash");
+    }
+    const auto expectBroken = [&](const InstalledPluginPackages& scanned, std::string_view detail, std::string_view reason) {
+        Require(scanned.packages.empty() && scanned.problems.size() == 1 && scanned.problems[0].visible
+                && problemCode(scanned) == "PLUGIN_PACKAGE_INCOMPLETE"
+                && scanned.problems[0].diagnostics[0].message.find("请重新解压编辑器") != std::string::npos
+                && scanned.problems[0].diagnostics[0].message.find(detail) != std::string::npos
+                && scanned.problems[0].diagnostics[0].message.find("WarVK") == std::string::npos,
+            reason);
+    };
+    // 安装清单列了这个包：多一个文件、少一个文件、DLL 改一个字节、清单坏了，都判不在，并提示重新解压。
+    {
+        TempDirectory extra, missing, changed, badManifest, gone;
+        const auto files = WarVKPackageFiles();
+        WritePackageTree(extra.Path(), files);
+        WriteInstallManifest(extra.Path(), files);
+        WritePackageTree(extra.Path(), {{"plugins/warvk/bin/extra.dll", "x"}});
+        expectBroken(ScanInstalledPluginPackages(extra.Path(), editor), "多出文件 plugins/warvk/bin/extra.dll", "extra file");
+
+        WritePackageTree(missing.Path(), files);
+        WriteInstallManifest(missing.Path(), files);
+        std::filesystem::remove(missing.Path() / "plugins" / "warvk" / "skills" / "warvk" / "SKILL.md");
+        expectBroken(ScanInstalledPluginPackages(missing.Path(), editor), "缺少文件 plugins/warvk/skills/warvk/SKILL.md", "missing file");
+
+        WritePackageTree(changed.Path(), files);
+        WriteInstallManifest(changed.Path(), files);
+        auto tampered = files;
+        tampered[1].text[0] = 'N';  // 同样大小，改一个字节
+        WritePackageTree(changed.Path(), {tampered[1]});
+        expectBroken(ScanInstalledPluginPackages(changed.Path(), editor), "war3-render-vulkan.dll 和安装清单不一致", "one changed byte");
+
+        auto broken = files;
+        broken[0].text = "{";
+        WritePackageTree(badManifest.Path(), broken);
+        WriteInstallManifest(badManifest.Path(), broken);
+        expectBroken(ScanInstalledPluginPackages(badManifest.Path(), editor), "插件清单不是有效的 JSON", "broken plugin.json in a listed package");
+
+        WriteInstallManifest(gone.Path(), files);
+        expectBroken(ScanInstalledPluginPackages(gone.Path(), editor), "插件包目录不见了", "listed package folder missing");
+    }
+    // 安装清单没列这个包（例如拷进正式版的）：不在，只在插件页写原因，不提示。
+    {
+        TempDirectory root;
+        WritePackageTree(root.Path(), WarVKPackageFiles());
+        WriteInstallManifest(root.Path(), {{"bin/war3-map-editor.exe", "exe"}});
+        const auto scanned = ScanInstalledPluginPackages(root.Path(), editor);
+        Require(scanned.packages.empty() && problemCode(scanned) == "PLUGIN_PACKAGE_NOT_INSTALLED" && !scanned.problems[0].visible,
+            "a package the install manifest does not list is quietly absent");
+    }
+    // 安装清单本身读不了：包按不在处理，并让作者看见。
+    {
+        TempDirectory root;
+        WritePackageTree(root.Path(), WarVKPackageFiles());
+        Require(IO::WriteFileBytes(root.Path() / "manifest.json", Bytes(R"({"files":[{"path":"x"}]})")).Succeeded(), "write bad install manifest");
+        const auto scanned = ScanInstalledPluginPackages(root.Path(), editor);
+        Require(scanned.packages.empty() && scanned.problems.size() == 1 && scanned.problems[0].visible
+                && problemCode(scanned) == "PLUGIN_PACKAGE_INCOMPLETE", "unreadable install manifest");
+    }
+    // 包目录里有目录联接：同插件目录的规则，判不在。
+    {
+        TempDirectory root, outside;
+        WritePackageTree(root.Path(), WarVKPackageFiles());
+        const auto link = root.Path() / "plugins" / "warvk" / "linked";
+        const auto command = L"mklink /J \"" + link.wstring() + L"\" \"" + outside.Path().wstring() + L"\" >nul";
+        Require(_wsystem(command.c_str()) == 0, "create a directory junction with mklink /J");
+        const auto scanned = ScanInstalledPluginPackages(root.Path(), editor);
+        // 先单独拆掉联接，免得清理临时目录时顺着联接删到外面。
+        Require(RemoveDirectoryW(link.c_str()) != 0, "remove the junction");
+        Require(scanned.packages.empty() && problemCode(scanned) == "PLUGIN_FOLDER_LINK", "junction inside the package");
+    }
+}
+
+// 构建组装到程序旁的 warvk 包（--package <程序目录> <编辑器版本>）：按这次构建的版本扫描必须登记成功、没有问题，
+// 带 Skill；有渲染后端时它在包的 bin 下，程序旁不再有 Vulkan 后端。
+int CheckAssembledPackage(const std::filesystem::path& directory, std::string_view version) {
+    const auto parsed = ParsePluginVersion(version);
+    Require(parsed.has_value(), "editor version argument");
+    const auto scanned = ScanInstalledPluginPackages(directory, *parsed);
+    Require(scanned.problems.empty(), scanned.problems.empty() || scanned.problems[0].diagnostics.empty()
+        ? std::string("assembled package has problems") : scanned.problems[0].diagnostics[0].message);
+    Require(scanned.packages.size() == 1 && scanned.packages[0].id == "warvk" && scanned.packages[0].version == std::string(version)
+            && scanned.packages[0].skills.size() == 1, "assembled warvk package registers with its skill");
+    for (const auto& backend : scanned.packages[0].renderBackends)
+        Require(backend.dll.path.parent_path() == directory / "plugins" / "warvk" / "bin", "backend lives in the package bin folder");
+    Require(!std::filesystem::exists(directory / "war3-render-vulkan.dll"), "no Vulkan backend left next to the program");
+    std::cout << "assembled warvk package ok (" << scanned.packages[0].renderBackends.size() << " render backend)\n";
+    return 0;
+}
+
+// 插件入口开关：core 关不掉；关掉 warvk 只关入口，插件清单记为未启用；界面入口按位置和开关给出。
+// warvk 在不在看启动时登记的插件包：没登记（测试进程默认）和登记了两种都跑一遍。
+void TestPluginEntriesAndUiContributions() {
+    using War3Map::Testing::PluginPackageFixture;
+    using War3Map::Testing::WarVKPackage;
+    for (const bool built : {false, true}) {
+        const PluginPackageFixture package(built ? WarVKPackage::Present : WarVKPackage::Absent);
+        Require(PluginEntriesShown(kCorePluginId) && PluginEntriesBuilt(kWarVKPluginId) == built
+                && PluginEntriesShown(kWarVKPluginId) == built && !PluginEntriesBuilt("demo") && !PluginEntriesShown("demo"),
+            "entries follow the registered package by default");
+        // 三态：不存在（插件包没装）/ 停用 / 启用。数据通路只看在不在，停用也算在。
+        Require(PluginPresenceOf(kCorePluginId) == PluginPresence::Enabled && PluginPresent(kCorePluginId)
+                && PluginPresenceOf("demo") == PluginPresence::Absent && !PluginPresent("demo")
+                && PluginPresenceOf(kWarVKPluginId) == (built ? PluginPresence::Enabled : PluginPresence::Absent)
+                && PluginPresent(kWarVKPluginId) == built,
+            "presence follows the registered package by default");
+        SetDisabledPluginEntries({"warvk", "core", "warvk", "demo"});
+        Require(DisabledPluginEntries() == std::vector<std::string>{"demo", "warvk"}, "disabled ids are sorted, merged, core dropped");
+        Require(PluginEntriesShown(kCorePluginId) && !PluginEntriesShown(kWarVKPluginId) && PluginEntriesDisabledByUser(kWarVKPluginId)
+                && PluginEntriesBuilt(kWarVKPluginId) == built, "core stays on, warvk entries off");
+        // 停用不等于不存在：装了 warvk 包时停用后它仍在，数据通路照常；没装时停用了也还是不存在。
+        Require(PluginPresent(kWarVKPluginId) == built
+                && PluginPresenceOf(kWarVKPluginId) == (built ? PluginPresence::Disabled : PluginPresence::Absent)
+                && PluginPresenceOf("demo") == PluginPresence::Absent && PluginPresenceOf(kCorePluginId) == PluginPresence::Enabled,
+            "disabling keeps an installed plugin present");
+        // 内置记录只剩 core；warvk 由插件目录按登记的插件包列出（见 TestCatalog）。
+        const auto records = BuiltinPluginRecords(PluginVersion{0, 5, 14});
+        Require(records.size() == 1 && records[0].id == kCorePluginId && records[0].state == PluginState::Active,
+            "only core is builtin");
+
+        const auto& ui = BuiltinUiContributions();
+        std::vector<std::string> names;
+        for (const auto& entry : ui.Ordered()) {
+            Require(entry.pluginId == kWarVKPluginId && !entry.item.title.empty() && !entry.item.objectName.empty()
+                    && !UiSlotName(entry.item.slot).empty(), "builtin UI entry is complete");
+            names.push_back(entry.item.objectName);
+            Require(!ShownUiContribution(entry.item.slot, entry.pluginId, entry.id), "switched-off plugin builds no UI entry");
+        }
+        Require(ui.Size() == 7, "seven WarVK UI entries");
+        std::sort(names.begin(), names.end());
+        Require(std::adjacent_find(names.begin(), names.end()) == names.end(), "object names are unique");
+        SetDisabledPluginEntries({});
+        const auto* live = ShownUiContribution(UiSlot::MapTestSettings, kWarVKPluginId, WarVKUi::kLiveLink);
+        Require((live != nullptr) == built && (!live || live->item.objectName == "mapTestWarVKLiveLink"), "entry shown when installed");
+        Require(!ShownUiContribution(UiSlot::WorldDock, kWarVKPluginId, WarVKUi::kLiveLink), "entry asked from the wrong slot");
+        Require(!ShownUiContribution(UiSlot::WorldDock, kWarVKPluginId, "missing"), "unregistered entry");
+    }
 }
 
 // 保存层的脚本段缓存：插件在时把这次生成的缓存并进最终成员（同字节不写、取代待保存版本、要删且源里有才删）；
@@ -956,25 +1176,30 @@ void TestPluginReliability() {
     Require(streak.Failed("demoa") && !streak.Failed("demoa") && streak.SessionDisabled("demoa") && !streak.SessionDisabled("demob")
             && streak.SessionDisabledIds() == std::vector<std::string>{"demoa"}, "third consecutive error disables once");
 
-    // 内置插件：安全模式和自动停用改状态，入口由挂起开关关掉，数据通路照跑；core 不受影响。
-    PluginCatalogOptions options;
-    options.safeMode = true;
-    auto records = ScanPluginCatalog(options);
-    Require(records[0].state == PluginState::Active, "core stays active in safe mode");
-    if (PluginPresent(kWarVKPluginId)) Require(records[1].state == PluginState::SafeMode, "warvk is in safe mode");
-    options.safeMode = false;
-    options.autoDisabled = {std::string(kWarVKPluginId), std::string(kCorePluginId)};
-    records = ScanPluginCatalog(options);
-    Require(records[0].state == PluginState::Active, "core is never auto-disabled");
-    if (PluginPresent(kWarVKPluginId)) Require(records[1].state == PluginState::AutoDisabled, "warvk auto-disabled");
-    const bool shown = PluginEntriesShown(kWarVKPluginId);
-    SetSuspendedPluginEntries({std::string(kWarVKPluginId), std::string(kCorePluginId)});
-    Require(!PluginEntriesShown(kWarVKPluginId) && PluginEntriesShown(kCorePluginId) && PluginEntriesSuspended(kWarVKPluginId)
-            && !PluginEntriesDisabledByUser(kWarVKPluginId) && PluginPresent(kWarVKPluginId) == PluginEntriesBuilt(kWarVKPluginId),
-        "suspended entries are hidden, the data path stays");
-    if (PluginPresent(kWarVKPluginId)) Require(PluginPresenceOf(kWarVKPluginId) == PluginPresence::Disabled, "suspended counts as disabled");
-    SetSuspendedPluginEntries({});
-    Require(PluginEntriesShown(kWarVKPluginId) == shown, "suspension cleared");
+    // 官方插件：安全模式和自动停用改状态，入口由挂起开关关掉，数据通路照跑；core 不受影响。装没装 warvk 包都跑一遍。
+    for (const bool installed : {false, true}) {
+        const War3Map::Testing::PluginPackageFixture package(
+            installed ? War3Map::Testing::WarVKPackage::Present : War3Map::Testing::WarVKPackage::Absent);
+        PluginCatalogOptions options;
+        options.safeMode = true;
+        auto records = ScanPluginCatalog(options);
+        Require(records[0].state == PluginState::Active && records.size() == (installed ? 2u : 1u), "core stays active in safe mode");
+        if (installed) Require(records[1].state == PluginState::SafeMode, "warvk is in safe mode");
+        options.safeMode = false;
+        options.autoDisabled = {std::string(kWarVKPluginId), std::string(kCorePluginId)};
+        records = ScanPluginCatalog(options);
+        Require(records[0].state == PluginState::Active, "core is never auto-disabled");
+        if (installed) Require(records[1].state == PluginState::AutoDisabled, "warvk auto-disabled");
+        Require(PluginEntriesShown(kWarVKPluginId) == installed, "warvk entries follow the package");
+        SetSuspendedPluginEntries({std::string(kWarVKPluginId), std::string(kCorePluginId)});
+        Require(!PluginEntriesShown(kWarVKPluginId) && PluginEntriesShown(kCorePluginId) && PluginEntriesSuspended(kWarVKPluginId)
+                && !PluginEntriesDisabledByUser(kWarVKPluginId) && PluginPresent(kWarVKPluginId) == installed,
+            "suspended entries are hidden, the data path stays");
+        Require(PluginPresenceOf(kWarVKPluginId) == (installed ? PluginPresence::Disabled : PluginPresence::Absent),
+            "suspended counts as disabled");
+        SetSuspendedPluginEntries({});
+        Require(PluginEntriesShown(kWarVKPluginId) == installed, "suspension cleared");
+    }
 }
 
 // 插件页和确认框的说明（P3 设计稿 §6.2、§10）：权限白话、会加什么（含“会往地图脚本里写代码”和 Skill）、贡献计数、
@@ -1028,8 +1253,14 @@ void TestPluginDescription() {
             == kPluginLogMaxBytes && std::filesystem::file_size(log) < 100, "a full log rolls over to log.1.txt");
 }
 
-int main() {
+int wmain(int argc, wchar_t* argv[]) {
     try {
+        if (argc == 4 && std::wstring_view(argv[1]) == L"--package") {
+            std::string version;
+            for (const wchar_t* c = argv[3]; *c; ++c) version.push_back(*c < 0x80 ? static_cast<char>(*c) : '?');
+            return CheckAssembledPackage(argv[2], version);
+        }
+        Require(argc == 1, "usage: war3-plugin-host-tests [--package <program directory> <editor version>]");
         TestVersionsAndRanges();
         TestPluginIds();
         TestManifestParsing();
@@ -1040,6 +1271,7 @@ int main() {
         TestPluginDiagnostics();
         TestPluginEntriesAndUiContributions();
         TestCatalog();
+        TestInstalledPluginPackages();
         TestContributions();
         TestLocationRules();
         TestConsentCatalog();

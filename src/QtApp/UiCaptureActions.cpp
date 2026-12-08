@@ -187,7 +187,8 @@ bool MainWindow::CaptureUi(const std::filesystem::path& directory, QStringList& 
         page.hide();
         const auto records = War3Map::QtApp::ScanEditorPlugins(projectRoot);
         const auto candidate = std::find_if(records.begin(), records.end(), [](const War3Map::Plugins::PluginRecord& record) {
-            return record.manifest && (record.location == War3Map::Plugins::PluginLocation::User
+            return record.manifest && !War3Map::Plugins::IsFirstPartyRecord(record)
+                && (record.location == War3Map::Plugins::PluginLocation::User
                 || record.location == War3Map::Plugins::PluginLocation::Installed)
                 && (record.state == War3Map::Plugins::PluginState::Disabled || record.state == War3Map::Plugins::PluginState::NeedsConsent);
         });

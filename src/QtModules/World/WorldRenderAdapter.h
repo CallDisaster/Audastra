@@ -33,7 +33,10 @@ enum class RenderBackend { D3D11, Vulkan };
 [[nodiscard]] std::optional<RenderBackend> ParseRenderBackend(const QString& text);
 [[nodiscard]] QString RenderBackendKey(RenderBackend backend);         // d3d11 / vulkan
 [[nodiscard]] QString RenderBackendDisplayName(RenderBackend backend); // D3D11 / Vulkan
-[[nodiscard]] QString RenderBackendPluginFile(RenderBackend backend);  // 与编辑器同目录的插件文件名
+// 把渲染后端载入 library：D3D11 是编辑器旁边的 war3-render-d3d11.dll；Vulkan 来自官方插件包 warvk 登记的
+// renderBackends（完整路径、核对安装清单、LoadLibraryExW，见 Plugins::LoadInstalledPluginModule），之后由 library 管理卸载。
+// 成功返回空，失败返回给状态行的原因。
+[[nodiscard]] QString LoadRenderBackendLibrary(RenderBackend backend, QLibrary& library);
 // 命令行 --render-backend：只对本进程生效并覆盖设置。
 void SetRenderBackendOverride(RenderBackend backend);
 // 设置缺失或值无效时为 D3D11。

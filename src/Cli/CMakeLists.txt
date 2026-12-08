@@ -40,3 +40,5 @@ target_sources(war3-map-cli PRIVATE MapCustomSettingsCommand.cpp MapCustomSettin
 target_link_libraries(war3-map-cli PRIVATE audastra-json)
 target_compile_definitions(war3-map-cli PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_options(war3-map-cli PRIVATE /W4 /permissive- /utf-8)
+# WarVK 插件包：CLI 和编辑器一样按程序目录下的 plugins/warvk/ 判断 WarVK 在不在。
+audastra_add_warvk_plugin_package(war3-map-cli)

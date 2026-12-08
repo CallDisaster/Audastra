@@ -1,9 +1,11 @@
 #include "WorldRenderAdapter.h"
 
 #include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/InstalledPluginPackages.h"
 #include "War3MapCore/Render/RenderAdapters.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QLibrary>
 #include <QMutex>
 #include <QSettings>
@@ -73,8 +75,26 @@ QString RenderBackendDisplayName(RenderBackend backend) {
     return backend == RenderBackend::Vulkan ? QStringLiteral("Vulkan") : QStringLiteral("D3D11");
 }
 
-QString RenderBackendPluginFile(RenderBackend backend) {
-    return backend == RenderBackend::Vulkan ? QStringLiteral("war3-render-vulkan.dll") : QStringLiteral("war3-render-d3d11.dll");
+QString LoadRenderBackendLibrary(RenderBackend backend, QLibrary& library) {
+    if (backend == RenderBackend::D3D11) {
+        library.setFileName(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("war3-render-d3d11.dll")));
+        return library.load() ? QString() : library.errorString();
+    }
+    const auto package = Plugins::FindInstalledPluginPackage(Plugins::kWarVKPluginId);
+    const Plugins::InstalledRenderBackend* entry = nullptr;
+    if (package)
+        for (const auto& backendEntry : package->renderBackends)
+            if (backendEntry.id == "vulkan") entry = &backendEntry;
+    if (!entry) return QCoreApplication::translate("WorldRenderAdapter", "这个版本没有带 Vulkan 渲染后端");
+    auto pinned = Plugins::LoadInstalledPluginModule(entry->dll);
+    if (!pinned.Succeeded() || !pinned.value)
+        return pinned.diagnostics.empty() ? QCoreApplication::translate("WorldRenderAdapter", "Vulkan 渲染后端加载失败")
+            : QString::fromStdString(pinned.diagnostics.front().message);
+    // 同一模块再加一份引用交给 library 管理；已按完整路径载入，这里不会再按别的路径找。
+    library.setFileName(QString::fromStdWString(entry->dll.path.wstring()));
+    const bool loaded = library.load();
+    Plugins::ReleaseInstalledPluginModule(*pinned.value);
+    return loaded ? QString() : library.errorString();
 }
 
 void SetRenderBackendOverride(RenderBackend backend) {

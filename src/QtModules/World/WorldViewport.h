@@ -516,6 +516,7 @@ private:
     void CancelTerrainStroke();
 
     QLibrary library_;
+    QString backendLoadError_; // 渲染后端没载入的原因（LoadRenderBackendLibrary）
     const War3RenderPluginApiV2* api_ = nullptr;
     War3RendererHandle renderer_ = nullptr;
     bool injected_ = false;
