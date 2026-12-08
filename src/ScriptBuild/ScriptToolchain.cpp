@@ -800,7 +800,16 @@ PipelineResult CompileMapScript(std::string_view generated, const ToolchainOptio
         auto whole = templates.wholeChunk(preprocessed, libraries);
         templateStage.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - templateStarted);
         for (auto& diagnostic : whole.diagnostics) result.diagnostics.push_back(std::move(diagnostic));
-        if (!whole.Succeeded()) { templateStage.exitCode = 1; return result; }
+        if (!whole.Succeeded()) {
+            // 写明本次给模板加载了哪些框架函数集，模板报“某全局为空”时能直接看出是不是没认出框架。
+            if (options.frameworkInputs) {
+                std::string loaded;
+                for (const auto& library : libraries) loaded += (loaded.empty() ? "" : "、") + library;
+                result.diagnostics.push_back({DiagnosticSeverity::Info, "Script.LuaTemplate", "SCRIPT_FRAMEWORK_TEMPLATE_LIBRARIES",
+                    "本次模板加载的框架函数集：" + (loaded.empty() ? std::string("无") : loaded) + "。", std::nullopt});
+            }
+            templateStage.exitCode = 1; return result;
+        }
         result.diagnostics.insert(result.diagnostics.end(), whole.value->diagnostics.begin(), whole.value->diagnostics.end());
         if (options.frameworkInputs && std::any_of(whole.value->diagnostics.begin(), whole.value->diagnostics.end(),
             [](const Diagnostic& diagnostic) { return diagnostic.code == "ABILITY_ORDER_UNKNOWN"; })) {

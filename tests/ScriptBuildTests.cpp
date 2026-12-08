@@ -1133,6 +1133,22 @@ void TestFrameworkPlugins(const std::filesystem::path& root) {
     const auto comment = CompileMapScript("// XG_Macro_Set\nfunction main takes nothing returns nothing\nendfunction\n",
         options, templates);
     Require(comment.Succeeded(), "a plugin name inside a comment does not trigger the plugin");
+    // 框架头文件不在固定位置时，按保存脚本是否写入 XG 表来认；只有别的 XG 赋值不算。
+    const auto preludesWith = [&](std::string_view waveLua) {
+        WriteText(tool / "share/script/compile/wave.lua", std::string(waveLua));
+        const auto scriptLayout = ResolveScriptToolchainLayout({tool, 24, 127});
+        Require(scriptLayout.Succeeded(), "layout with a compile script resolves");
+        const auto scriptProfile = MakeLegacyFrameworkProfile(*scriptLayout.value, *catalog.value, ui, map);
+        Require(scriptProfile.Succeeded(), "profile with a compile script builds");
+        return scriptProfile.value->templatePreludes;
+    };
+    Require(preludesWith("local x = 1\n-- XG = {}\n").empty(), "a compile script that does not write the XG table declares no prelude");
+    Require(preludesWith("jass='    <?XG={[\"damplus\"]={}}?>\\r\\n'..jass\n")
+            == std::vector<std::string>{std::string(kXgTableTemplateLibrary)},
+        "a compile script that writes the XG table declares the prelude without XueYue.h");
+    Require(preludesWith("jass = '<? XG = { damplus = { } } ?>' .. jass\n")
+            == std::vector<std::string>{std::string(kXgTableTemplateLibrary)},
+        "spacing and the plain field form of the XG table write are recognised");
     // 带 XueYue.h 的框架每次保存先建立 XG 表；模板直接读写 XG.damplus，不需要 $def。
     WriteText(tool / "plugin" / "wave" / "include" / "XueYue.h", "// original fixture\n");
     const auto xgLayout = ResolveScriptToolchainLayout({tool, 24, 127});

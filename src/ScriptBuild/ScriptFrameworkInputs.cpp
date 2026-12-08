@@ -9,7 +9,10 @@
 #include "../Jass/PpLexer.h"
 
 #include <algorithm>
+#include <cwctype>
+#include <fstream>
 #include <map>
+#include <regex>
 #include <set>
 #include <unordered_set>
 #include <Windows.h>
@@ -284,6 +287,28 @@ ScriptFrameworkDirectivePolicy FrameworkDirectivePolicy(const ScriptFrameworkInp
         ? ScriptFrameworkDirectivePolicy::FeatureFlagsV1 : ScriptFrameworkDirectivePolicy::None;
 }
 
+// 框架保存脚本（share/script/compile 下的 .lua）是否在主文最前写入 XG 表（雪月 wave.lua 每次保存都写
+// `<?XG={["damplus"]={}}?>`）。只做有界的纯文本查找，不执行这些脚本。
+static bool CompileScriptsCreateXgTable(const std::filesystem::path& compile) {
+    static const std::regex table(R"(XG\s*=\s*\{\s*(\[\s*["']damplus["']\s*\]|damplus)\s*=\s*\{\s*\}\s*\})");
+    std::error_code error;
+    std::filesystem::directory_iterator it(compile, error), end;
+    for (std::size_t seen = 0; !error && it != end && seen < 64; it.increment(error), ++seen) {
+        const auto& path = it->path();
+        auto extension = path.extension().wstring();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+            [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+        if (extension != L".lua" || !it->is_regular_file(error)) continue;
+        const auto size = it->file_size(error);
+        if (error || size == 0 || size > 1024 * 1024) { error.clear(); continue; }
+        std::ifstream file(path, std::ios::binary);
+        std::string text(static_cast<std::size_t>(size), '\0');
+        if (!file.read(text.data(), static_cast<std::streamsize>(size))) continue;
+        if (std::regex_search(text, table)) return true;
+    }
+    return false;
+}
+
 // 部分旧框架分支（如雪月）在保存流程里内置编译插件。按安装目录里实际存在的插件文件登记，
 // 不按分支名判断；同样带这些文件的其他旧框架共用同一规则。
 static void AddFrameworkPlugins(ScriptToolchainProfile& profile, const ScriptToolchainLayout& layout) {
@@ -299,8 +324,10 @@ static void AddFrameworkPlugins(ScriptToolchainProfile& profile, const ScriptToo
     if (header("XGuserdataGC.h") && exists(compile / "userdataGC.lua"))
         profile.featureExtensions.push_back({"XGuserdataGC", "XGuserdataGC.h", std::string(kUserdataGcTemplateLibrary)});
     if (header("WenHaoJapi_xjass.h")) profile.featureExtensions.push_back({"WenHao__Japi", "WenHaoJapi_xjass.h", {}});
-    // 带 XueYue.h 的框架每次保存都在模板执行前建立 XG 表，其头文件宏与伤害系统库的模板读写 XG.damplus。
-    if (header("XueYue.h")) profile.templatePreludes.push_back(std::string(kXgTableTemplateLibrary));
+    // 带 XueYue.h、或保存脚本里写入 XG 表的框架，每次保存都在模板执行前建立 XG 表；
+    // 其头文件宏与伤害系统库的模板读写 XG.damplus。XueYue.h 不一定在固定位置，两条判据任一成立即可。
+    if (header("XueYue.h") || CompileScriptsCreateXgTable(compile))
+        profile.templatePreludes.push_back(std::string(kXgTableTemplateLibrary));
     // 按正文标识符触发、尚未实现的插件：出现即拒绝。
     if (exists(compile / "XGMacro.lua")) profile.unsupportedPlugins.push_back({"XGMacro", {"XG_Macro_Set", "XG_Macro_Get"}});
     if (exists(compile / "XGStrFormat.lua"))
