@@ -6,6 +6,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <windows.h>
+
 #include <algorithm>
 
 namespace War3Map::Plugins {
@@ -40,12 +42,21 @@ Result<PluginFolderFingerprint> FingerprintPluginFolder(const std::filesystem::p
     for (; it != end; it.increment(error)) {
         if (error) return Fail("PLUGIN_FOLDER_READ", "读不了插件目录：" + error.message());
         std::error_code status;
-        // 链接可能指到插件目录外面，确认时列出的内容就不是实际运行的内容。
-        if (it->is_symlink(status)) return Fail("PLUGIN_FOLDER_LINK", "插件目录里有符号链接或重解析点：" + IO::GenericPathUtf8(
-            it->path().lexically_relative(root)) + "。");
-        if (it->is_directory(status)) continue;
-        if (!it->is_regular_file(status) || status)
+        const auto type = it->symlink_status(status).type();
+        if (status)
             return Fail("PLUGIN_FOLDER_READ", "插件目录里有读不了的条目：" + IO::GenericPathUtf8(it->path().lexically_relative(root)) + "。");
+        if (type == std::filesystem::file_type::directory) continue;
+        if (type != std::filesystem::file_type::regular) {
+            // 链接和目录联接可能指到插件目录外面，确认时列出的内容就不是实际运行的内容。MSVC 把 mklink /J
+            // 建的联接报成单独的类型，is_symlink() 认不出，迭代器也不进去，所以只认普通文件和目录。
+            // OneDrive 占位等其他重解析点按普通文件/目录报告，内容照常进指纹，不在这里拒绝。
+            const auto attributes = GetFileAttributesW(it->path().c_str());
+            const bool reparse = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+            if (type == std::filesystem::file_type::symlink || reparse)
+                return Fail("PLUGIN_FOLDER_LINK", "插件目录里有符号链接或目录联接：" + IO::GenericPathUtf8(
+                    it->path().lexically_relative(root)) + "。");
+            return Fail("PLUGIN_FOLDER_READ", "插件目录里有读不了的条目：" + IO::GenericPathUtf8(it->path().lexically_relative(root)) + "。");
+        }
         const auto size = it->file_size(status);
         if (status) return Fail("PLUGIN_FOLDER_READ", "读不了文件大小：" + IO::GenericPathUtf8(it->path().lexically_relative(root)) + "。");
         total += size;

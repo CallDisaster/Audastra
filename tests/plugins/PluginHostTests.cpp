@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -504,6 +505,24 @@ void TestConsentCatalog() {
     for (const auto* key : {"plugins/demo/x", "plugins/enabledx", "plugins", "ui/theme"})
         Require(!IsProtectedPluginSettingsKey(key), std::string("ordinary settings key ") + key);
 }
+
+// mklink /J 建的目录联接在 MSVC 里 is_symlink() 是 false，迭代器也不进去；指纹必须拒绝，不能把联接里的内容漏掉。
+void TestFolderJunction() {
+    TempDirectory plugins, outside;
+    WritePlugin(plugins.Path(), "linked", Manifest("linked", ""));
+    Require(IO::WriteFileBytes(outside.Path() / "payload.lua", Bytes("return {}")).Succeeded(), "write a file outside the plugin");
+    Require(FingerprintPluginFolder(plugins.Path() / "linked").Succeeded(), "plain plugin folder fingerprints");
+    const auto link = plugins.Path() / "linked" / "lua";
+    const auto command = L"mklink /J \"" + link.wstring() + L"\" \"" + outside.Path().wstring() + L"\" >nul";
+    Require(_wsystem(command.c_str()) == 0 && std::filesystem::exists(link / "payload.lua"), "create a directory junction with mklink /J");
+    const auto fingerprint = FingerprintPluginFolder(plugins.Path() / "linked");
+    const bool refused = !fingerprint.Succeeded() && HasCode(fingerprint.diagnostics, "PLUGIN_FOLDER_LINK");
+    // 先单独拆掉联接，免得清理临时目录时顺着联接删到外面。
+    Require(RemoveDirectoryW(link.c_str()) != 0, "remove the junction");
+    Require(refused, "a directory junction inside a plugin folder is refused");
+    Require(std::filesystem::exists(outside.Path() / "payload.lua"), "removing the junction keeps its target");
+    Require(FingerprintPluginFolder(plugins.Path() / "linked").Succeeded(), "without the junction the folder fingerprints again");
+}
 } // namespace
 
 Services::SaveParticipant Participant(std::string pluginId, std::string id, Services::SaveHook hook,
@@ -973,6 +992,7 @@ int main() {
         TestContributions();
         TestLocationRules();
         TestConsentCatalog();
+        TestFolderJunction();
         TestScriptSectionCacheSave();
         TestPluginReliability();
         TestPluginDescription();
