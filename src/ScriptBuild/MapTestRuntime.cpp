@@ -1046,20 +1046,35 @@ Result<Services::MapTestLaunchPlan> BuildIndependentMapTestLaunchPlan(const Serv
                 return {std::nullopt, std::move(diagnostics)};
             };
             const bool tree = selected.runtimeLayout == Services::MapTestRuntimeLayout::YdweTree;
-            std::vector<PlannedRuntimeModule> planned;
-            std::size_t index = 0;
-            for (const auto& [name, initialize] : {std::pair{"ydbase.dll", false}, std::pair{"lua53.dll", false},
-                    std::pair{"ydwar3.dll", false}, std::pair{"yd_loader.dll", false},
-                    std::pair{"yd_jass_api.dll", true}, std::pair{"yd_lua_engine.dll", true}}) {
+            constexpr std::array modules{std::pair{"ydbase.dll", false}, std::pair{"lua53.dll", false},
+                std::pair{"ydwar3.dll", false}, std::pair{"yd_loader.dll", false},
+                std::pair{"yd_jass_api.dll", true}, std::pair{"yd_lua_engine.dll", true}};
+            const auto modulePath = [&](std::size_t index, std::string& label) {
                 const std::string folder = tree ? (index < 3 ? "bin" : "plugin/warcraft3") : "";
-                ++index;
-                const auto path = folder.empty() ? selected.runtimeRoot / name : selected.runtimeRoot / folder / name;
+                label = folder.empty() ? std::string(modules[index].first) : folder + "/" + modules[index].first;
+                return folder.empty() ? selected.runtimeRoot / modules[index].first : selected.runtimeRoot / folder / modules[index].first;
+            };
+            // 先把六个文件都查一遍：缺几个一次列全，不让作者补一个、再测一次、再发现下一个。
+            std::vector<std::string> absent;
+            for (std::size_t index = 0; index < modules.size(); ++index) {
+                std::string label;
+                const auto path = modulePath(index, label);
+                if (!OrdinaryAbsoluteFile(path)) absent.push_back(IO::PathUtf8(path));
+            }
+            if (!absent.empty()) return rejected(Status::Failure("Map.Test.Runtime", "MAP_TEST_RUNTIME_MISSING",
+                "YDWE / 运行时目录缺少 " + std::to_string(absent.size()) + " 个文件（或不是普通文件、经重解析目录）："
+                    + JoinNames(absent)));
+            std::vector<PlannedRuntimeModule> planned;
+            for (std::size_t index = 0; index < modules.size(); ++index) {
+                const bool initialize = modules[index].second;
+                std::string label;
+                const auto path = modulePath(index, label);
                 const auto status = CheckRuntimePe(path, true, initialize);
                 if (!status.Succeeded()) return rejected(status);
                 const auto bytes = IO::ReadFileBytes(path, kPeBudget);
                 if (!bytes.Succeeded()) continue;
                 auto image = InspectRuntimeModulePe(*bytes.value);
-                if (image.Succeeded()) planned.push_back({folder.empty() ? name : folder + "/" + name, std::move(*image.value)});
+                if (image.Succeeded()) planned.push_back({label, std::move(*image.value)});
             }
             // 六个文件来自不同版本时（例如 KKWE 插件配老 YDWE 的 bin），游戏装入插件会以 Win32 127 失败；启动前拦下。
             const auto versions = CheckRuntimeModuleVersions(planned, selected.runtimeRoot);

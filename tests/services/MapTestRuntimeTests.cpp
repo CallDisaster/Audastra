@@ -722,6 +722,15 @@ void YdweTreeFallbackIsReadonlyAndOnlyNeededForExtensions() {
             details += "\nactual " + diagnostic.code + ": " + diagnostic.message;
         throw std::runtime_error(details);
     }
+    // 缺几个文件一次列全，作者不必补一个、测一次、再发现下一个。
+    // 第二个删插件目录里的：bin 没有 lua53.dll 会按 KKWE 目录处理，不属于这里的情形。
+    const auto secondMissing = fixture.runtime / "plugin/warcraft3" / "yd_jass_api.dll";
+    Require(std::filesystem::remove(secondMissing), "remove a second original owned synthetic PE fixture");
+    const auto both = Script::BuildIndependentMapTestLaunchPlan(map);
+    Require(Code(both, "MAP_TEST_RUNTIME_MISSING") && both.diagnostics.front().message.find("缺少 2 个文件") != std::string::npos
+        && both.diagnostics.front().message.find(IO::PathUtf8(missingPath)) != std::string::npos
+        && both.diagnostics.front().message.find(IO::PathUtf8(secondMissing)) != std::string::npos,
+        "all missing runtime DLLs are listed in one diagnostic");
     auto native = fixture.Artifact(Script("    call DebugMessage(\"native\")"));
     native.runtimeYdweRoot = fixture.root / "missing-unused-local-ydwe";
     const auto direct = Script::BuildIndependentMapTestLaunchPlan(native);
