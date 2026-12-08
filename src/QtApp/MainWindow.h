@@ -38,6 +38,7 @@ namespace War3Map::Agent { struct RecoveryPreferences; }
 namespace War3Map::QtProject { class LegacyMapBackupCheck; }
 namespace War3Map::HLua { enum class BuildTarget; }
 class QMessageBox;
+class QModelIndex;
 
 class QCloseEvent;
 class QDialog;
@@ -355,6 +356,11 @@ private:
     void SetupCommandPalette();
     // 移除不在的插件留在图里的数据：pluginId 为空时让用户从这张图里不在的插件中选。
     void RemovePluginDataInteractive(const QString& pluginId = {});
+    // 开图提示：每个不在的插件一条（问题列表“插件数据”），行内“查看…”打开 ShowPluginData。
+    void RefreshPluginDataNotices();
+    void ShowPluginData(const QString& pluginId);
+    [[nodiscard]] static QString PluginDataNoticeSubsystem();
+    [[nodiscard]] QString PluginDataNoticePlugin(const QModelIndex& index) const;
     void SetupMapFileDrop();
     void ShowCommandPalette(const QString& initial = {});
     void ShowGlobalSearch();

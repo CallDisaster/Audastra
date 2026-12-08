@@ -44,4 +44,22 @@ QString EditorProject::RemovePluginData(const QString& pluginId) {
     }, writable);
 }
 
+Result<std::optional<Script::ScriptSectionCache>> EditorProject::ReadPluginCache(const QString& pluginId) const {
+    using Output = Result<std::optional<Script::ScriptSectionCache>>;
+    const auto id = pluginId.toStdString();
+    // 只看当前资源视图里还在的缓存（移除插件数据后就没有了），按图里的写法读。
+    const auto data = PluginDataInMap();
+    const auto found = std::find_if(data.begin(), data.end(), [&](const PluginMapData& item) { return item.pluginId == pluginId; });
+    if (found == data.end() || !found->hasCache) return Output::Success(std::nullopt);
+    const auto cacheKey = Plugins::OwnedMemberKey(Plugins::ScriptSectionCacheMember(id));
+    const auto member = std::find_if(found->members.begin(), found->members.end(),
+        [&](const QString& name) { return Plugins::OwnedMemberKey(name.toStdString()) == cacheKey; });
+    if (member == found->members.end()) return Output::Success(std::nullopt);
+    auto bytes = ReadMapMember(member->toStdString());
+    if (!bytes.Succeeded() || !bytes.value) return {std::nullopt, bytes.diagnostics};
+    auto cache = Script::ParseScriptSectionCache(*bytes.value, id);
+    if (!cache.Succeeded() || !cache.value) return {std::nullopt, cache.diagnostics};
+    return Output::Success(std::optional(std::move(*cache.value)));
+}
+
 } // namespace War3Map::QtProject

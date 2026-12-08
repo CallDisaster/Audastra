@@ -22,6 +22,7 @@
 #include "War3MapCore/Services/ProjectChanges.h"
 #include "War3MapCore/UiLibrary/UiLibrary.h"
 #include "War3MapCore/ProjectStore.h"
+#include "War3MapCore/Script/ScriptSectionCache.h"
 #include "War3MapCore/Script/ScriptToolchainProfile.h"
 #include "War3MapCore/Services/MapScriptTargetSelection.h"
 #include "War3MapCore/Services/MapTestScenario.h"
@@ -465,6 +466,8 @@ public:
     // 移除不在的插件留在图里的全部数据：一次资源修改，进撤销栈；下次保存时脚本按没有这个插件真正重建
     // （原脚本里可能还带着它的段）。插件在时拒绝（数据由插件自己的页面管）。返回空表示成功，否则是原因。
     [[nodiscard]] QString RemovePluginData(const QString& pluginId);
+    // 读当前来源里插件的脚本段缓存（开图提示的行数、“查看”只读显示）。没有缓存时成功但为空。
+    [[nodiscard]] Result<std::optional<Script::ScriptSectionCache>> ReadPluginCache(const QString& pluginId) const;
     // 收据已准备好的完整状态通过一次 swap 发布；正文保存仍走原导入队列。
     [[nodiscard]] Result<std::shared_ptr<PreparedAssetStateEdit>> PrepareAssetStateEdit(AssetState candidate,
         std::uint64_t expectedGeneration, std::uint64_t expectedRevision, std::string description,

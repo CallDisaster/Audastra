@@ -24,6 +24,7 @@
 #include "McpTriggerGraphJson.h"
 #include "McpObjectTools.h"
 #include "EditorPlugins.h"
+#include "AbsentPlugins.h"
 #include "McpVariableTools.h"
 #include "McpMapDataTools.h"
 #include "McpMapCustomSettingsTools.h"
@@ -490,7 +491,7 @@ private:
         const bool opened = project_.archiveSession_ != nullptr || project_.directorySnapshot_ != nullptr;
         const auto sourceSha = project_.archiveSession_ ? project_.archiveSession_->SourceSha256() :
             project_.directorySnapshot_ ? project_.directorySnapshot_->Snapshot().aggregateSha256 : std::string{};
-        return {{"ok", true}, {"scope", "gui-live-document"}, {"project_identity", projectIdentity_},
+        QJsonObject state{{"ok", true}, {"scope", "gui-live-document"}, {"project_identity", projectIdentity_},
             {"lua_source", QtProject::LuaFolderSourceInfo(project_)},
             {"hlua_project", QtProject::HLuaFolderSourceInfo(project_)},
             {"document_generation", QString::number(generation_)}, {"revision", QString::number(project_.editRevision_.Revision())},
@@ -502,6 +503,17 @@ private:
             {"source_change_suspected", project_.sourceChangeSuspected_},
             {"ui_catalog_sha256", catalog_ ? QString::fromStdString(catalog_->Sha256()) : QString{}},
             {"source_checked_in_this_call", false}};
+        // 开图回执：图里有不在的插件留下的数据时才多 absent_plugins（按工程身份、修订和来源缓存，轮询不重复扫描）。
+        if (opened) {
+            const auto key = projectIdentity_ + QLatin1Char('/') + QString::number(project_.editRevision_.Revision())
+                + QLatin1Char('/') + QString::fromStdString(sourceSha);
+            if (key != absentPluginsKey_) {
+                absentPlugins_ = AbsentPluginsJson(AbsentPluginSummaries(project_));
+                absentPluginsKey_ = key;
+            }
+            if (!absentPlugins_.isEmpty()) state.insert("absent_plugins", absentPlugins_);
+        }
+        return state;
     }
 
     QJsonObject CheckContext(const QJsonObject& arguments, bool triggers, bool verifySources, bool uiSources = true) {
@@ -2601,6 +2613,8 @@ private:
     bool busy_ = false;
     QString projectIdentity_;
     std::filesystem::path root_, archive_, uiRoot_;
+    QString absentPluginsKey_;
+    QJsonArray absentPlugins_;
     std::uint64_t generation_ = 0;
     TriggerDocument* document_ = nullptr;
     Trigger::UiCatalog* catalog_ = nullptr;

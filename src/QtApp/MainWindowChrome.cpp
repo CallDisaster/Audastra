@@ -359,7 +359,11 @@ void MainWindow::BuildDiagnosticsView() {
         if (index.siblingAtColumn(1).data().toString() == tr("地图运行库")
             && index.siblingAtColumn(2).data().toString() == QLatin1String("RUNTIME_UPGRADE_REQUIRED"))
             ApplyRuntimeUpgrade([this] { SaveMapInPlace(); });
+        if (const auto plugin = PluginDataNoticePlugin(index); !plugin.isEmpty()) ShowPluginData(plugin);
     });
+    // 不在的插件留下的数据：开图、保存提交后和资源变化（移除插件数据、撤销）后重算提示。
+    connect(project_.get(), &War3Map::QtProject::EditorProject::EditTrackingBaselineChanged, this, &MainWindow::RefreshPluginDataNotices);
+    connect(project_.get(), &War3Map::QtProject::EditorProject::ImportsChanged, this, &MainWindow::RefreshPluginDataNotices);
     connect(project_.get(), &War3Map::QtProject::EditorProject::TriggerDocumentChanged, this, &MainWindow::RefreshRuntimeCompatibility);
     connect(project_.get(), &War3Map::QtProject::EditorProject::UiLibrariesChanged, this, &MainWindow::RefreshRuntimeCompatibility);
     // 运行库兼容只看函数库、脚本和运行库批准；只动了界面描述、模型、贴图或声音时不必重查。ImportsEdited 紧随 ImportsChanged，不再重复。

@@ -161,6 +161,8 @@ qt_add_executable(war3-map-live-editor-tools-tests LiveEditorToolsTests.cpp Terr
     "${PROJECT_SOURCE_DIR}/src/QtApp/LiveObjectTools.h"
     "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPlugins.cpp"
     "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPlugins.h"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/AbsentPlugins.cpp"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/AbsentPlugins.h"
     "${PROJECT_SOURCE_DIR}/src/QtApp/LiveEditorTools.cpp"
     "${PROJECT_SOURCE_DIR}/src/QtApp/LiveEditorTools.h")
 target_include_directories(war3-map-live-editor-tools-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp")
@@ -1008,6 +1010,8 @@ qt_add_executable(war3-map-trigger-rename-tests TriggerRenameTests.cpp
     "${PROJECT_SOURCE_DIR}/src/QtApp/LiveObjectTools.h"
     "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPlugins.cpp"
     "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPlugins.h"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/AbsentPlugins.cpp"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/AbsentPlugins.h"
     "${PROJECT_SOURCE_DIR}/src/QtApp/LiveEditorTools.cpp"
     "${PROJECT_SOURCE_DIR}/src/QtApp/LiveEditorTools.h")
 target_include_directories(war3-map-trigger-rename-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp")

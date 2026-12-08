@@ -11,6 +11,7 @@
 #include "McpMapCustomSettingsTools.h"
 #include "MapSettingsModule.h"
 #include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Script/ScriptSectionCache.h"
 #include "MapTechPage.h"
 #include "Theme/ThemeManager.h"
 #include "../support/MapCustomSettingsFixture.h"
@@ -2595,9 +2596,14 @@ void LiveEditorToolsTests::PluginDataRemoveNeedsConfirmAndUndoes() {
     // 不在的插件（第三方插件 demoa）的数据只能整个移除：要 confirm，整批进资源撤销栈；插件在时拒绝。
     Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
     const auto source = std::filesystem::path(f.outputs.filePath("plugin-data-source.w3x").toStdWString());
-    const std::array<MapArchiveMember, 4> members{{{"war3mapImported\\keep.txt", {std::byte{0x4b}}},
+    // demob 只有缓存：两行 Functions 段。
+    War3Map::Script::CachedScriptSection section{"init", "jass", {}, {}};
+    section.anchors[static_cast<std::size_t>(War3Map::Script::ScriptAnchor::Functions)] = "// Demob_a\n// Demob_b\n";
+    const auto cache = War3Map::Script::SerializeScriptSectionCache({"demob", "1.0.0", {section}});
+    QVERIFY(cache.Succeeded() && cache.value);
+    const std::array<MapArchiveMember, 5> members{{{"war3mapImported\\keep.txt", {std::byte{0x4b}}},
         {"audastra\\demoa\\data.ini", {std::byte{0x61}}}, {"Audastra\\DemoA\\sub\\b.txt", {std::byte{0x62}}},
-        {"audastra\\warvk.ini", {std::byte{0x73}}}}};
+        {"audastra\\warvk.ini", {std::byte{0x73}}}, {"audastra\\demob\\script-sections.json", *cache.value}}};
     QVERIFY(WriteVerifiedArchive(source, members).Succeeded());
     auto archive = MapArchiveSession::Open(source); QVERIFY(archive.Succeeded());
     f.project.archiveSession_ = std::make_shared<MapArchiveSession>(std::move(*archive.value));
@@ -2616,6 +2622,20 @@ void LiveEditorToolsTests::PluginDataRemoveNeedsConfirmAndUndoes() {
         return qsizetype{0};
     };
     QCOMPARE(pluginMembers("demoa"), qsizetype{2});
+    // 开图回执：不在的插件列在 absent_plugins（没有缓存：不插入行）。
+    const auto absent = [&](const QString& plugin) {
+        for (const auto& value : f.tools->Invoke("editor_state", {}).value("absent_plugins").toArray())
+            if (value.toObject().value("id").toString() == plugin) return value.toObject();
+        return QJsonObject{};
+    };
+    const auto demoa = absent("demoa");
+    QCOMPARE(demoa.value("state").toString(), QStringLiteral("not_installed"));
+    QCOMPARE(demoa.value("members").toInt(), 2);
+    QVERIFY(!demoa.value("has_cache").toBool() && demoa.value("lines").isNull());
+    const auto demob = absent("demob");
+    QVERIFY(demob.value("has_cache").toBool());
+    QCOMPARE(demob.value("lines").toInt(), 2);
+    QCOMPARE(absent("warvk").isEmpty(), War3Map::Plugins::PluginPresent(War3Map::Plugins::kWarVKPluginId));
     QCOMPARE(ErrorCode(f.tools->Invoke("editor_plugin_data_remove", request("demoa", false))), QString("PLUGIN_DATA_REMOVE_UNCONFIRMED"));
     QCOMPARE(ErrorCode(f.tools->Invoke("editor_plugin_data_remove", request("democ", true))), QString("PLUGIN_DATA_REMOVE_REJECTED"));
     if (War3Map::Plugins::PluginPresent(War3Map::Plugins::kWarVKPluginId))
@@ -2627,6 +2647,7 @@ void LiveEditorToolsTests::PluginDataRemoveNeedsConfirmAndUndoes() {
     QCOMPARE(removed.value("removed").toArray().size(), 2);
     QVERIFY(removed.value("script_rebuild_on_save").toBool());
     QCOMPARE(pluginMembers("demoa"), qsizetype{0});
+    QVERIFY(absent("demoa").isEmpty());
     QCOMPARE(f.project.AssetUndoStack()->count(), 1);
     QCOMPARE(f.project.assetEdits_.size(), std::size_t{2});
     f.project.AssetUndoStack()->undo();
