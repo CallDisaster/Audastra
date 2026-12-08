@@ -7,6 +7,9 @@
 #include <algorithm>
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QJsonArray>
+#include <QtEndian>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -51,6 +54,8 @@ public:
     QByteArray responseBody = "{}";
     QByteArray responseHeaders;
     bool stall = false;
+    // 按请求给不同回应（现场文件端点用）；不设时一律用 responseCode/responseBody。
+    std::function<std::pair<int, QByteArray>(const Request&)> respond;
     QList<QPointer<QTcpSocket>> sockets;
 
     Server() {
@@ -78,9 +83,10 @@ public:
                     *completed = true;
                     requests.push_back({buffer->left(boundary), buffer->mid(boundary + 4, bytes)});
                     if (stall) return;
-                    const auto response = QByteArray("HTTP/1.1 ") + QByteArray::number(responseCode)
-                        + " OriginalFixture\r\nContent-Length: " + QByteArray::number(responseBody.size())
-                        + "\r\nConnection: close\r\n" + responseHeaders + "\r\n" + responseBody;
+                    auto [code, payload] = respond ? respond(requests.back()) : std::pair{responseCode, responseBody};
+                    const auto response = QByteArray("HTTP/1.1 ") + QByteArray::number(code)
+                        + " OriginalFixture\r\nContent-Length: " + QByteArray::number(payload.size())
+                        + "\r\nConnection: close\r\n" + responseHeaders + "\r\n" + payload;
                     socket->write(response);
                     socket->disconnectFromHost();
                 });
@@ -124,6 +130,7 @@ private slots:
     void ThreeRateLimitAttemptsThenStopAndUnknownTimeoutNeverRetries();
     void RedirectAndResponseBudgetFailClosed();
     void InvalidNetworkBudgetsStayClosedAfterGateReopens();
+    void AttachmentsUploadOnlyMissingContentBeforeTheReport();
     void ThrowingWorkerTasksKeepTheirRequestIdsAndReleaseBusy();
     void ErrorDialogSubmitSendsDirectlyOnlyWithConsent();
     void PendingProgramIssuesSendOnceAndLeaveUserDraftsLocal();
@@ -218,7 +225,7 @@ void FeedbackClientTests::EndpointValidationAndExplicitSettingsKeepConsentLocal(
         QVERIFY(!FeedbackClient::ValidatePreferences(preferences, &error));
         QVERIFY(!error.isEmpty() && !error.contains("original-private"));
     }
-    preferences = {true, QStringLiteral("https://example.invalid/feedback"), 1000};
+    preferences = {true, QStringLiteral("https://example.invalid/feedback"), 1000, false};
     QVERIFY(FeedbackClient::WritePreferences(settings, preferences));
     QSettings fresh(path, QSettings::IniFormat);
     QVERIFY(FeedbackClient::ReadPreferences(fresh) == preferences);
@@ -362,6 +369,61 @@ void FeedbackClientTests::InvalidNetworkBudgetsStayClosedAfterGateReopens() {
         QCOMPARE(server.requests.size(), 0);
     }
     QCOMPARE(Take(queue->GetStatus(draft.entry.id), "invalid budget durable readback").attempts, std::uint32_t{0});
+}
+
+void FeedbackClientTests::AttachmentsUploadOnlyMissingContentBeforeTheReport() {
+    const QByteArray known = "already on the server";
+    const QByteArray fresh(100000, 'b');
+    const auto sha = [](const QByteArray& bytes) {
+        return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex().toStdString();
+    };
+    const auto knownSha = sha(known), freshSha = sha(fresh);
+    Server server;
+    server.respond = [&](const Server::Request& request) -> std::pair<int, QByteArray> {
+        const auto line = request.header.left(request.header.indexOf('\r'));
+        if (line.startsWith("POST /v1/blobs/query "))
+            return {200, QByteArray("{\"ok\":true,\"missing\":[\"") + QByteArray::fromStdString(freshSha) + "\"]}"};
+        if (line.startsWith("PUT /v1/blobs/")) return {201, "{\"ok\":true}"};
+        return {201, "{\"ok\":true,\"id\":\"original\"}"};
+    };
+    QVERIFY(server.Start());
+    QNetworkAccessManager network;
+    network.setProxy(QNetworkProxy::NoProxy);
+    QPointer<QNetworkReply> active;
+    auto gate = std::make_shared<Detail::NetworkGate>();
+    gate->allowed = true;
+    const std::map<std::string, QByteArray> contents{{knownSha, known}, {freshSha, fresh}};
+    const QUrl endpoint(QStringLiteral("http://127.0.0.1:%1/v1/reports").arg(server.listener.serverPort()));
+    QCOMPARE(Detail::AttachmentEndpoint(endpoint)->path(), QStringLiteral("/v1/blobs"));
+    QVERIFY(!Detail::AttachmentEndpoint(QUrl(QStringLiteral("http://127.0.0.1:1/feedback"))));
+    Detail::FeedbackTransport transport(network, endpoint, 3000, 65536, gate, gate->epoch, active, {},
+        [&](const std::string& value) -> const QByteArray* {
+            const auto found = contents.find(value);
+            return found == contents.end() ? nullptr : &found->second;
+        });
+    Delivery delivery;
+    delivery.reportJson = "{}";
+    delivery.attachments = {{"script/a.j", "script-stage", knownSha, static_cast<std::uint64_t>(known.size())},
+        {"script/b.j", "script-stage", freshSha, static_cast<std::uint64_t>(fresh.size())},
+        {"script/gone.j", "script-stage", std::string(64, 'c'), 1}};
+    const auto result = transport.Send(delivery);
+    QVERIFY(result.sent);
+    QCOMPARE(server.requests.size(), 3);
+    const auto& query = server.requests[0];
+    QVERIFY(query.header.startsWith("POST /v1/blobs/query "));
+    const auto asked = QJsonDocument::fromJson(query.body).object();
+    QCOMPARE(asked.value(QStringLiteral("schema")).toString(), QStringLiteral("audastra-feedback-blobs-v1"));
+    // 本机没有内容的指纹不去问，也不上传。
+    QCOMPARE(asked.value(QStringLiteral("sha256")).toArray().size(), 2);
+    const auto& put = server.requests[1];
+    QVERIFY(put.header.startsWith(QByteArray("PUT /v1/blobs/") + QByteArray::fromStdString(freshSha) + " "));
+    QVERIFY(put.header.toLower().contains("x-audastra-size: 100000"));
+    QVERIFY(put.header.toLower().contains("content-type: application/zlib"));
+    QByteArray prefixed(4, '\0');
+    qToBigEndian<quint32>(static_cast<quint32>(fresh.size()), prefixed.data());
+    QCOMPARE(qUncompress(prefixed + put.body), fresh);
+    QVERIFY(server.requests[2].header.startsWith("POST /v1/reports "));
+    QCOMPARE(transport.UploadedAttachments(), 1);
 }
 
 void FeedbackClientTests::ThrowingWorkerTasksKeepTheirRequestIdsAndReleaseBusy() {

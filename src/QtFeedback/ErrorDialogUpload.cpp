@@ -5,8 +5,10 @@
 #include <QAbstractButton>
 #include <QCheckBox>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QEvent>
 #include <QFile>
+#include <QHash>
 #include <QMessageBox>
 #include <QPointer>
 #include <QRegularExpression>
@@ -87,6 +89,17 @@ Feedback::DraftInput ErrorDialogDraft(const ErrorDialogContent& content, const F
     return input;
 }
 
+QString EvidenceRoleName(const QString& role) {
+    static const QHash<QString, QString> names{
+        {QStringLiteral("script-stage"), QStringLiteral("生成的脚本各阶段")},
+        {QStringLiteral("main-script"), QStringLiteral("本次要写出的地图主脚本")},
+        {QStringLiteral("ui-library"), QStringLiteral("触发器 UI 库")},
+        {QStringLiteral("toolchain"), QStringLiteral("框架头文件与保存脚本")},
+        {QStringLiteral("toolchain-listing"), QStringLiteral("框架目录清单")},
+        {QStringLiteral("runtime-listing"), QStringLiteral("运行库目录清单")}};
+    return names.value(role, role);
+}
+
 QString RecentRunLogTail(qsizetype maxBytes) {
     if (!RunLog::Active() || maxBytes <= 0) return {};
     const auto files = RunLog::SessionFiles(); // 先上一段，再当前段
@@ -121,11 +134,26 @@ bool ErrorDialogUploadFilter::eventFilter(QObject* watched, QEvent* event) {
 
 void ErrorDialogUploadFilter::Attach(QMessageBox* box) {
     box->setProperty(kAttachedProperty, true);
-    auto* check = new QCheckBox(tr("上传错误日志"), box);
+    // 这次报错登记了出错现场，且设置允许附带时，勾选框写明会一起上传哪些文件。
+    // 弹窗只显示正文、不带错误码时，按登记的诊断正文匹配。
+    const auto shown = PlainText(box->text()) + QLatin1Char('\n') + PlainText(box->detailedText());
+    std::vector<std::string> errorCodes;
+    for (const auto& code : ErrorCodesIn(shown)) errorCodes.push_back(code.toStdString());
+    const auto dialogText = shown.toStdString();
+    const bool attach = host_.attachFiles && host_.attachFiles();
+    const auto evidence = attach
+        ? Feedback::FindFailureEvidence(errorCodes, QDateTime::currentSecsSinceEpoch(), false, 900, dialogText) : std::nullopt;
+    auto* check = new QCheckBox(evidence ? tr("上传错误日志和相关文件") : tr("上传错误日志"), box);
     check->setObjectName(QStringLiteral("errorDialogUpload"));
+    if (evidence) {
+        QStringList roles;
+        for (const auto& role : Feedback::EvidenceRoles(*evidence)) roles << EvidenceRoleName(QString::fromStdString(role));
+        check->setToolTip(roles.join(QStringLiteral("、")));
+    }
     check->setChecked(host_.consent && host_.consent());
     box->setCheckBox(check);
-    connect(box, &QDialog::finished, this, [this, box = QPointer<QMessageBox>(box), check = QPointer<QCheckBox>(check)](int) {
+    connect(box, &QDialog::finished, this, [this, box = QPointer<QMessageBox>(box), check = QPointer<QCheckBox>(check),
+            errorCodes, dialogText, withEvidence = evidence.has_value()](int) {
         if (!box || !check) return;
         const bool wanted = check->isChecked();
         const bool current = host_.consent && host_.consent();
@@ -137,7 +165,10 @@ void ErrorDialogUploadFilter::Attach(QMessageBox* box) {
         if (uploaded_.contains(key)) return;
         uploaded_.insert(key);
         const auto application = host_.application ? host_.application() : Feedback::ApplicationInfo{};
-        host_.upload(ErrorDialogDraft(content, application, RecentRunLogTail(192 * 1024)));
+        // 勾选后才取走登记的现场；文件在反馈线程里读取，不卡界面。
+        auto evidence = withEvidence
+            ? Feedback::FindFailureEvidence(errorCodes, QDateTime::currentSecsSinceEpoch(), true, 900, dialogText) : std::nullopt;
+        host_.upload(ErrorDialogDraft(content, application, RecentRunLogTail(192 * 1024)), std::move(evidence));
     });
 }
 

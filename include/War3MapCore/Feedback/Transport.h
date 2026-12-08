@@ -1,6 +1,6 @@
 #pragma once
 
-#include "War3MapCore/Types.h"
+#include "War3MapCore/Feedback/Report.h"
 
 namespace War3Map::Feedback {
 
@@ -10,6 +10,8 @@ struct Delivery {
     std::optional<std::string> cleanedLogs;
     std::vector<std::byte> userReviewedScreenshotPng;
     std::string previewSha256;
+    // 报告引用的现场文件清单（与 reportJson 里的 attachments 相同）；内容由通道按指纹另行提供。
+    std::vector<AttachmentRef> attachments;
 };
 
 struct TransportResult {

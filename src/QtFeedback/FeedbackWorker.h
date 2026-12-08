@@ -2,6 +2,8 @@
 
 #include "FeedbackTransport.h"
 
+#include "War3MapCore/Feedback/Evidence.h"
+
 #include <QObject>
 #include <QPointer>
 
@@ -25,7 +27,9 @@ public:
     void List(quint64 request);
     void Preview(quint64 request, QString id);
     void Send(quint64 request, QString id, QString sha, QString endpoint, quint64 epoch);
-    void DraftAndSend(quint64 request, Feedback::DraftInput input, quint64 epoch);
+    // evidence：报错时登记的现场；在本线程读取、计算指纹后随报告上传，发送结束即释放内容。
+    void DraftAndSend(quint64 request, Feedback::DraftInput input, quint64 epoch,
+        std::optional<Feedback::EvidenceSet> evidence = std::nullopt);
     void SendPendingProgramIssues(quint64 request, quint64 epoch);
     void Delete(quint64 request, QString id);
     void Export(quint64 request, QString id, QString target);
@@ -69,6 +73,8 @@ private:
     QNetworkAccessManager* network_ = nullptr;
     QPointer<QNetworkReply> activeReply_;
     QTimer* retryTimer_ = nullptr;
+    // 本次发送要上传的现场文件内容（按指纹）；只在一次 DraftAndSend 期间存在，不落盘。
+    std::map<std::string, QByteArray> attachmentContent_;
     std::deque<Operation> operations_;
     std::map<QString, Review> reviewed_;
     bool running_ = false;

@@ -4,6 +4,7 @@
 #include "GameScreenshot127.h"
 #include "MapTestLaunchInternal.h"
 #include "../Core/Services/LuaTestMailboxSessionInternal.h"
+#include "War3MapCore/Feedback/Evidence.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <chrono>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -572,11 +574,34 @@ Status MapTestLaunchLease::Cleanup() {
 #endif
 }
 
+namespace {
+// 测试没能启动时给错误报告登记现场：配置的 YDWE / 运行时目录清单（只有相对路径、大小和指纹）。
+void RecordLaunchFailureEvidence(const Services::MapTestArtifact& artifact, const std::vector<Diagnostic>& diagnostics) {
+    std::vector<std::string> codes, messages;
+    for (const auto& diagnostic : diagnostics)
+        if (diagnostic.severity == DiagnosticSeverity::Error && !diagnostic.code.empty()) {
+            codes.push_back(diagnostic.code);
+            messages.push_back(diagnostic.message);
+        }
+    std::vector<Feedback::EvidenceSource> sources;
+    if (!artifact.runtimeYdweRoot.empty())
+        sources.push_back({Feedback::EvidenceKind::Listing, "runtime-listing", "ydwe-files.txt", artifact.runtimeYdweRoot, {}, {}, 4});
+    if (!artifact.runtimeRoot.empty() && artifact.runtimeRoot != artifact.runtimeYdweRoot)
+        sources.push_back({Feedback::EvidenceKind::Listing, "runtime-listing", "runtime-files.txt", artifact.runtimeRoot, {}, {}, 4});
+    if (codes.empty() || sources.empty()) return;
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    Feedback::RecordFailureEvidence(std::move(codes), std::move(sources), now, std::move(messages));
+}
+} // namespace
+
 Result<MapTestLaunchReceipt> LaunchMapTest(const Services::MapTestArtifact& artifact,
     const Services::MapTestProgress& progress) {
     // 每次真正发起都核对所选游戏、实际脚本依赖与冻结副本。
     const auto plan = BuildIndependentMapTestLaunchPlan(artifact, progress);
-    if (!plan.Succeeded()) { Result<MapTestLaunchReceipt> result; result.diagnostics = plan.diagnostics; return result; }
+    if (!plan.Succeeded()) {
+        RecordLaunchFailureEvidence(artifact, plan.diagnostics);
+        Result<MapTestLaunchReceipt> result; result.diagnostics = plan.diagnostics; return result;
+    }
     if (progress) progress("launch");
     auto launched = detail::LaunchVerifiedMapTestPlan(*plan.value);
     if (launched.Succeeded()) {

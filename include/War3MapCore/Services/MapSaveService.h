@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/Feedback/Evidence.h"
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
@@ -156,6 +157,8 @@ struct MapSaveTask {
     void RemoveMember(std::string name);
 
     std::vector<Diagnostic> diagnostics;
+    // 失败时登记给错误报告的出错现场（脚本重建失败的各阶段文件、UI 库、框架清单）；Run 结束时统一登记。
+    std::vector<Feedback::EvidenceSource> failureEvidence;
     bool executed = false;
     bool succeeded = false;
     bool scriptRebuilt = false;

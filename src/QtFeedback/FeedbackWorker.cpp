@@ -158,7 +158,11 @@ FeedbackWorker::Delivered FeedbackWorker::Deliver(quint64 request, const QString
     // 自建 CA 只用于发布地址；作者改写的地址按系统信任。
     const auto trusted = preferences_.endpointOverride.isEmpty() ? configuration_.trustedCertificates : QList<QSslCertificate>{};
     FeedbackTransport transport(Network(), QUrl(Endpoint()), configuration_.requestTimeoutMs,
-        configuration_.maxReplyBytes, gate_, review.epoch, activeReply_, trusted);
+        configuration_.maxReplyBytes, gate_, review.epoch, activeReply_, trusted,
+        [this](const std::string& sha) -> const QByteArray* {
+            const auto found = attachmentContent_.find(sha);
+            return found == attachmentContent_.end() ? nullptr : &found->second;
+        });
     const auto outcome = queue_->TrySend(id.toStdString(), review.sha.toStdString(), QDateTime::currentSecsSinceEpoch(), transport);
     Delivered result;
     if (outcome.Succeeded()) {
@@ -184,13 +188,24 @@ FeedbackWorker::Delivered FeedbackWorker::DeliverDrafted(quint64 request, const 
         Review{QString::fromStdString(preview.value->delivery.previewSha256), Endpoint(), epoch}, false);
 }
 
-void FeedbackWorker::DraftAndSend(quint64 request, Feedback::DraftInput input, quint64 epoch) {
-    Enqueue([this, request, input = std::move(input), epoch] {
+void FeedbackWorker::DraftAndSend(quint64 request, Feedback::DraftInput input, quint64 epoch,
+    std::optional<Feedback::EvidenceSet> evidence) {
+    Enqueue([this, request, input = std::move(input), epoch, evidence = std::move(evidence)]() mutable {
         if (!Available(request)) return;
         // 未同意时连本地副本也不留：报错弹窗取消勾选即表示不收集。
         if (!GateOpen(gate_, epoch) || Endpoint().isEmpty()) {
             emit Finished(request, false, QStringLiteral("未开启错误日志上传或没有上报地址，未收集报告。"));
             return;
+        }
+        // 现场文件只在这次发送期间留在内存里，结束（成功、失败或去重）都释放。
+        struct Release { std::map<std::string, QByteArray>& content; ~Release() { content.clear(); } } release{attachmentContent_};
+        attachmentContent_.clear();
+        if (evidence) {
+            for (auto& item : Feedback::CollectEvidence(*evidence)) {
+                attachmentContent_.try_emplace(item.ref.sha256, reinterpret_cast<const char*>(item.content.data()),
+                    static_cast<qsizetype>(item.content.size()));
+                input.attachments.push_back(std::move(item.ref));
+            }
         }
         const auto draft = queue_->Draft(input, QDateTime::currentSecsSinceEpoch());
         if (!draft.Succeeded()) { emit Finished(request, false, Message(draft.diagnostics)); return; }

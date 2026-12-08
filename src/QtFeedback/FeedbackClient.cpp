@@ -208,11 +208,12 @@ quint64 FeedbackClient::ConfirmAndSend(const QString& reportId, const QString& s
     return request;
 }
 
-quint64 FeedbackClient::SubmitAndSend(Feedback::DraftInput input) {
+quint64 FeedbackClient::SubmitAndSend(Feedback::DraftInput input, std::optional<Feedback::EvidenceSet> evidence) {
     const auto request = impl_->Begin();
     const auto epoch = impl_->Epoch();
-    if (request) QMetaObject::invokeMethod(impl_->worker, [worker = impl_->worker, request, input = std::move(input), epoch]() mutable {
-        worker->DraftAndSend(request, std::move(input), epoch);
+    if (request) QMetaObject::invokeMethod(impl_->worker, [worker = impl_->worker, request, input = std::move(input), epoch,
+            evidence = std::move(evidence)]() mutable {
+        worker->DraftAndSend(request, std::move(input), epoch, std::move(evidence));
     }, Qt::QueuedConnection);
     return request;
 }

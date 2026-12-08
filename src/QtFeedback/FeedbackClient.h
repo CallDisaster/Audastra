@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/Feedback/Evidence.h"
 #include "War3MapCore/Feedback/Queue.h"
 
 #include <QList>
@@ -18,6 +19,8 @@ struct FeedbackPreferences {
     bool consent = false;
     QString endpointOverride;
     qint64 lastSentUnixSeconds = 0;
+    // 报错上传时附带出错现场的相关文件（作者 12-08 决定，默认开）。
+    bool attachFiles = true;
     [[nodiscard]] bool operator==(const FeedbackPreferences&) const = default;
 };
 
@@ -76,7 +79,8 @@ public:
         const QString& reviewedEndpoint);
     // 报错弹窗勾选了“上传错误日志”：起草后不再单独预览，按同一份清理结果直接确认并发送。
     // 未同意时不起草、不留本地副本；同一问题已发送过不重复发送。
-    quint64 SubmitAndSend(Feedback::DraftInput input);
+    // evidence：报错时登记的出错现场（生成的脚本各阶段、触发器 UI 库、框架清单等），随报告按指纹上传。
+    quint64 SubmitAndSend(Feedback::DraftInput input, std::optional<Feedback::EvidenceSet> evidence = std::nullopt);
     // 程序自身问题（异常、保存缺陷、渲染失败）由程序起草，同意开着时自动发送尚未发送过的。
     quint64 SendPendingProgramIssues();
     quint64 DeleteReport(const QString& reportId);

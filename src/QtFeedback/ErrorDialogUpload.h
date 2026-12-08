@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/Feedback/Evidence.h"
 #include "War3MapCore/Feedback/Report.h"
 
 #include <QByteArray>
@@ -19,8 +20,11 @@ struct ErrorDialogUploadHost {
     std::function<bool()> available;              // 有上报地址、反馈服务可用
     std::function<bool()> consent;                // 当前开关
     std::function<bool(bool)> setConsent;         // 写入本机设置并生效；失败返回 false
-    std::function<void(Feedback::DraftInput)> upload;
+    // evidence：这次报错登记的出错现场（作者 12-08 决定随报告上传），没有或设置关闭时为空。
+    std::function<void(Feedback::DraftInput, std::optional<Feedback::EvidenceSet>)> upload;
     std::function<Feedback::ApplicationInfo()> application;
+    // 设置“错误报告附带相关文件”（默认开）。
+    std::function<bool()> attachFiles;
 };
 
 struct ErrorDialogContent {
@@ -38,6 +42,8 @@ struct ErrorDialogContent {
 [[nodiscard]] QStringList ErrorCodesIn(const QString& text);
 // 本次运行日志的尾部：最多 maxBytes 字节，从完整的一行开始。日志未开启时为空。
 [[nodiscard]] QString RecentRunLogTail(qsizetype maxBytes);
+// 出错现场各类文件的显示名（报错弹窗勾选框的悬停说明用）。
+[[nodiscard]] QString EvidenceRoleName(const QString& role);
 
 class ErrorDialogUploadFilter final : public QObject {
 public:

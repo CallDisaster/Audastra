@@ -21,6 +21,19 @@ struct ApplicationInfo {
     [[nodiscard]] bool operator==(const ApplicationInfo&) const = default;
 };
 
+// 出错现场的相关文件（作者 12-08 决定）：报告里只放名字和指纹，内容由发送通道按指纹另行上传，
+// 服务器已有同一指纹就只引用不重传。只有用户在报错弹窗里勾选上传时才带，Agent 起草的报告不带。
+struct AttachmentRef {
+    std::string name;   // 相对名，'/' 分段，见 ValidAttachmentName
+    std::string role;   // [a-z0-9-]{1,32}
+    std::string sha256; // 64 位小写十六进制
+    std::uint64_t bytes = 0;
+    [[nodiscard]] bool operator==(const AttachmentRef&) const = default;
+};
+
+[[nodiscard]] bool ValidAttachmentName(std::string_view name) noexcept;
+[[nodiscard]] bool ValidAttachmentRole(std::string_view role) noexcept;
+
 struct ScreenshotInput {
     std::vector<std::byte> png;
     // 必须匹配 PrepareScreenshot 输出，表明用户已查看最终附件。
@@ -44,7 +57,9 @@ struct DraftInput {
     std::string conversationSnippet;
     bool includeScreenshot = false;
     ScreenshotInput screenshot;
-    // 地图、触发器正文没有输入字段；外部 JSON 适配器必须拒绝未知字段。
+    // 只是名字与指纹清单；文件内容不进报告正文，也不进本地队列。
+    std::vector<AttachmentRef> attachments;
+    // 外部 JSON 适配器必须拒绝未知字段。
 };
 
 struct ReportLimits {
@@ -55,6 +70,8 @@ struct ReportLimits {
     std::size_t maxStackFrames = 64;
     std::size_t maxScreenshotBytes = 4 * 1024 * 1024;
     std::size_t maxReportJsonBytes = 1024 * 1024;
+    std::size_t maxAttachments = 1024;
+    std::uint64_t maxAttachmentBytes = 64ull * 1024 * 1024;
 };
 
 [[nodiscard]] Status ValidateReportLimits(const ReportLimits& limits);
@@ -74,6 +91,7 @@ struct ReportData {
     std::optional<std::string> logs;
     std::optional<std::string> conversationSnippet;
     std::optional<PreparedScreenshot> screenshot;
+    std::vector<AttachmentRef> attachments;
     [[nodiscard]] bool operator==(const ReportData&) const = default;
 };
 

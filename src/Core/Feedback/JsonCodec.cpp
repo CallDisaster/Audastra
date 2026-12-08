@@ -132,10 +132,20 @@ Json ReportObject(const ReportData& report, bool storage) {
         if (storage) screenshot["pngHex"] = HexBytes(report.screenshot->png);
         result["screenshot"] = std::move(screenshot);
     }
+    // 没有现场文件时不写这个键，旧格式的报告与队列保持原样。
+    if (!report.attachments.empty()) {
+        Json list = Json::array();
+        for (const auto& attachment : report.attachments)
+            list.push_back(Json{{"name", attachment.name}, {"role", attachment.role}, {"sha256", attachment.sha256}, {"bytes", attachment.bytes}});
+        result["attachments"] = std::move(list);
+    }
     return result;
 }
 ReportData ParseReport(const Json& json, const ReportLimits& limits) {
-    Keys(json, {"schema", "source", "kind", "agentIssue", "application", "errorCode", "callSite", "toolName", "diagnostic", "callStack", "userDescription", "logs", "conversationSnippet", "screenshot"});
+    if (json.contains("attachments"))
+        Keys(json, {"schema", "source", "kind", "agentIssue", "application", "errorCode", "callSite", "toolName", "diagnostic", "callStack", "userDescription", "logs", "conversationSnippet", "screenshot", "attachments"});
+    else
+        Keys(json, {"schema", "source", "kind", "agentIssue", "application", "errorCode", "callSite", "toolName", "diagnostic", "callStack", "userDescription", "logs", "conversationSnippet", "screenshot"});
     Require(String(json.at("schema"), 64) == "audastra-feedback-report-v1");
     ReportData report;
     report.source = Source(json.at("source"));
@@ -162,6 +172,18 @@ ReportData ParseReport(const Json& json, const ReportLimits& limits) {
         PreparedScreenshot png{BytesFromHex(String(screenshot.at("pngHex"), limits.maxScreenshotBytes * 2), limits.maxScreenshotBytes), String(screenshot.at("sha256"), 64)};
         Require(Unsigned(screenshot.at("bytes")) == png.png.size() && IsSha(png.sha256));
         report.screenshot = std::move(png);
+    }
+    if (json.contains("attachments")) {
+        const auto& list = json.at("attachments");
+        Require(list.is_array() && !list.empty() && list.size() <= limits.maxAttachments);
+        for (const auto& item : list) {
+            Keys(item, {"name", "role", "sha256", "bytes"});
+            AttachmentRef attachment{String(item.at("name"), 240), String(item.at("role"), 32), String(item.at("sha256"), 64),
+                Unsigned(item.at("bytes"))};
+            Require(ValidAttachmentName(attachment.name) && ValidAttachmentRole(attachment.role) && IsSha(attachment.sha256)
+                && attachment.bytes <= limits.maxAttachmentBytes);
+            report.attachments.push_back(std::move(attachment));
+        }
     }
     return report;
 }
@@ -232,6 +254,7 @@ Result<Delivery> MakeDelivery(const Entry& entry, const PrivacyContext& context,
             return Failure<Delivery>("FEEDBACK_REPORT_JSON_BUDGET", "反馈预览报告超过容量，未输出部分报告。");
         delivery.cleanedLogs = entry.report->logs;
         if (entry.report->screenshot) delivery.userReviewedScreenshotPng = entry.report->screenshot->png;
+        delivery.attachments = entry.report->attachments;
         const auto hash = Sha256Text(delivery.reportJson);
         if (!hash.Succeeded()) { Result<Delivery> failure; failure.diagnostics = hash.diagnostics; return failure; }
         delivery.previewSha256 = *hash.value;

@@ -22,6 +22,8 @@ struct Host {
     bool acceptConsentChange = true;
     QList<bool> consentWrites;
     QList<DraftInput> uploads;
+    std::vector<std::optional<EvidenceSet>> evidences;
+    bool attachFiles = true;
 
     ErrorDialogUploadHost Make() {
         ErrorDialogUploadHost host;
@@ -32,8 +34,12 @@ struct Host {
             if (acceptConsentChange) consent = value;
             return acceptConsentChange;
         };
-        host.upload = [this](DraftInput input) { uploads.push_back(std::move(input)); };
+        host.upload = [this](DraftInput input, std::optional<EvidenceSet> evidence) {
+            uploads.push_back(std::move(input));
+            evidences.push_back(std::move(evidence));
+        };
         host.application = [] { return ApplicationInfo{"9.8.7", {}, "Original OS", "Original GPU"}; };
+        host.attachFiles = [this] { return attachFiles; };
         return host;
     }
 };
@@ -62,6 +68,7 @@ private slots:
     void UncheckingTurnsConsentOffWithoutUploading();
     void CheckingAgainTurnsConsentOnAndUploads();
     void UnavailableOrOptedOutDialogsStayUntouched();
+    void RecordedEvidenceIsNamedAndHandedOver();
 };
 
 void ErrorDialogUploadTests::OnlyErrorDialogsWithConfirmButtonsQualify() {
@@ -239,6 +246,55 @@ int main(int argc, char** argv) {
     QApplication application(argc, argv);
     ErrorDialogUploadTests tests;
     return QTest::qExec(&tests, argc, argv);
+}
+
+void ErrorDialogUploadTests::RecordedEvidenceIsNamedAndHandedOver() {
+    ClearFailureEvidence();
+    const auto now = QDateTime::currentSecsSinceEpoch();
+    RecordFailureEvidence({"TEMPLATE_LUA_ERROR"}, {{EvidenceKind::Bytes, "script-stage", "script/4_template.j", {}, {std::byte{'x'}}},
+        {EvidenceKind::Listing, "toolchain-listing", "toolchain-files.txt", {}, {}}}, now);
+    Host host;
+    host.attachFiles = false;
+    ErrorDialogUploadFilter filter(host.Make());
+    qApp->installEventFilter(&filter);
+    {
+        // 设置关掉时不提附件，也不取走登记。
+        QMessageBox box(QMessageBox::Warning, QStringLiteral("保存失败"), QStringLiteral("TEMPLATE_LUA_ERROR 甲"), QMessageBox::Ok);
+        auto* check = Shown(box);
+        QVERIFY(check);
+        QCOMPARE(check->text(), QStringLiteral("上传错误日志"));
+        box.button(QMessageBox::Ok)->click();
+        QCoreApplication::processEvents();
+    }
+    QCOMPARE(host.evidences.size(), std::size_t{1});
+    QVERIFY(!host.evidences.front());
+    host.attachFiles = true;
+    {
+        QMessageBox box(QMessageBox::Warning, QStringLiteral("保存失败"), QStringLiteral("TEMPLATE_LUA_ERROR 乙"), QMessageBox::Ok);
+        auto* check = Shown(box);
+        QVERIFY(check);
+        QCOMPARE(check->text(), QStringLiteral("上传错误日志和相关文件"));
+        QCOMPARE(check->toolTip(), QStringLiteral("生成的脚本各阶段、框架目录清单"));
+        box.button(QMessageBox::Ok)->click();
+        QCoreApplication::processEvents();
+    }
+    QCOMPARE(host.evidences.size(), std::size_t{2});
+    QVERIFY(host.evidences.back() && host.evidences.back()->sources.size() == 2);
+    const std::vector<std::string> codes{"TEMPLATE_LUA_ERROR"};
+    QVERIFY(!FindFailureEvidence(codes, now, false));
+    {
+        // 不相关的报错不带别人的现场。
+        RecordFailureEvidence({"OTHER_CODE"}, {{EvidenceKind::Bytes, "main-script", "map/war3map.j", {}, {std::byte{'y'}}}}, now);
+        QMessageBox box(QMessageBox::Warning, QStringLiteral("保存失败"), QStringLiteral("REPACK_SCRIPT_REJECTED 丙"), QMessageBox::Ok);
+        auto* check = Shown(box);
+        QVERIFY(check);
+        QCOMPARE(check->text(), QStringLiteral("上传错误日志"));
+        box.button(QMessageBox::Ok)->click();
+        QCoreApplication::processEvents();
+    }
+    QVERIFY(!host.evidences.back());
+    ClearFailureEvidence();
+    qApp->removeEventFilter(&filter);
 }
 
 #include "ErrorDialogUploadTests.moc"

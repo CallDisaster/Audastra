@@ -145,6 +145,58 @@ bool RejectUnsupportedMapFormat(MapSaveTask& task) {
     return false;
 }
 
+// 脚本重建失败的现场：各阶段文件、触发器 UI 库、框架头文件与保存脚本、框架目录清单。
+void AddScriptBuildEvidence(MapSaveTask& task, const Script::ToolchainOptions& toolchain) {
+    using Feedback::EvidenceKind;
+    // 按重要性排列：预算不够时后面的只在“未上传”清单里列名字。
+    auto& sources = task.failureEvidence;
+    if (!toolchain.workDir.empty())
+        sources.push_back({EvidenceKind::Tree, "script-stage", "script", toolchain.workDir, {}, {}, 2, 32ull * 1024 * 1024});
+    if (!toolchain.toolRoot.empty()) {
+        sources.push_back({EvidenceKind::Listing, "toolchain-listing", "toolchain-files.txt", toolchain.toolRoot, {}, {}, 8});
+        for (const auto* relative : {"plugin/wave/include", "compiler/include"})
+            sources.push_back({EvidenceKind::Tree, "toolchain", std::string("toolchain/") + relative, toolchain.toolRoot / relative, {},
+                {".h", ".i", ".j"}, 3});
+        for (const auto* relative : {"share/script/compile", "compiler/script"})
+            sources.push_back({EvidenceKind::Tree, "toolchain", std::string("toolchain/") + relative, toolchain.toolRoot / relative, {},
+                {".lua"}, 2});
+    }
+    if (!toolchain.uiRoot.empty())
+        sources.push_back({EvidenceKind::Tree, "ui-library", "ui", toolchain.uiRoot, {}, {".txt", ".lua", ".j", ".ini", ".cfg", ""}, 4});
+}
+
+// 保存失败时统一登记现场：本步骤登记的文件之外，没有脚本阶段文件时附上本次要写出的主脚本。
+void RecordSaveFailureEvidence(MapSaveTask& task) {
+    std::vector<std::string> codes, messages;
+    for (const auto& diagnostic : task.diagnostics)
+        if (diagnostic.severity == DiagnosticSeverity::Error && !diagnostic.code.empty()) {
+            codes.push_back(diagnostic.code);
+            messages.push_back(diagnostic.message);
+        }
+    if (codes.empty()) return;
+    auto sources = std::move(task.failureEvidence);
+    task.failureEvidence.clear();
+    const bool stages = std::any_of(sources.begin(), sources.end(), [](const auto& source) { return source.role == "script-stage"; });
+    if (!stages && task.archive) {
+        for (const auto* name : {"war3map.j", "war3map.lua", "scripts/war3map.j", "scripts/war3map.lua"}) {
+            std::optional<std::vector<std::byte>> bytes;
+            for (const auto& replacement : task.replacements)
+                if (MemberNameIs(replacement.name, name)) bytes = replacement.data;
+            if (!bytes) {
+                const auto original = task.archive->ReadMember(name);
+                if (original.Succeeded() && original.value) bytes = *original.value;
+            }
+            if (!bytes) continue;
+            if (bytes->size() <= 32ull * 1024 * 1024)
+                sources.push_back({Feedback::EvidenceKind::Bytes, "main-script", std::string("map/") + name, {}, std::move(*bytes)});
+            break;
+        }
+    }
+    if (sources.empty()) return;
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    Feedback::RecordFailureEvidence(std::move(codes), std::move(sources), now, std::move(messages));
+}
+
 void RebuildScript(MapSaveTask& task, const MapSaveService::Progress& progress) {
     if (!task.script) return;
     auto& frozen = *task.script;
@@ -197,6 +249,7 @@ void RebuildScript(MapSaveTask& task, const MapSaveService::Progress& progress) 
         Error(task, "REPACK_SCRIPT_REJECTED",
             "游戏脚本重建失败（" + Seconds(task.scriptSeconds) + " 秒）：" + reason
                 + "；已中止保存，各阶段文件在 " + workDir, "构建");
+        AddScriptBuildEvidence(task, request.toolchain);
         return;
     }
     auto prepared = result.classicLuaBundle
@@ -713,6 +766,7 @@ bool MapSaveService::RunParticipants(MapSaveTask& task, SaveHook hook, const Pro
 
 void MapSaveService::Run(MapSaveTask& task, const Progress& progress) {
     Execute(task, progress, false);
+    if (!task.succeeded) RecordSaveFailureEvidence(task);
 }
 
 Status MapSaveService::Preflight(MapSaveTask& task, const Progress& progress) {

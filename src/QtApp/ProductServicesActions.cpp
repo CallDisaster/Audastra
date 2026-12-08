@@ -375,9 +375,11 @@ void MainWindow::InstallErrorDialogUpload() {
         AddDiagnostic(tr("错误"), tr("反馈"), QStringLiteral("FEEDBACK_SETTINGS_IO"), error);
         return false;
     };
-    host.upload = [this](War3Map::Feedback::DraftInput input) {
-        if (const auto request = feedbackClient_->SubmitAndSend(std::move(input))) automaticFeedbackRequests_.insert(request);
+    host.upload = [this](War3Map::Feedback::DraftInput input, std::optional<War3Map::Feedback::EvidenceSet> evidence) {
+        if (const auto request = feedbackClient_->SubmitAndSend(std::move(input), std::move(evidence)))
+            automaticFeedbackRequests_.insert(request);
     };
+    host.attachFiles = [this] { return feedbackClient_ && feedbackClient_->Preferences().attachFiles; };
     host.application = [] {
         // 显卡只查一次；系统取 Qt 的版本描述。都不含用户名或路径。
         static const auto adapter = War3Map::QtFeedback::PrimaryGraphicsAdapter();
