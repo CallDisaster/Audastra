@@ -525,6 +525,7 @@ void TriggerModule::BuildPage() {
     ecaView_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(ecaView_, &QTreeView::customContextMenuRequested, this, &TriggerModule::ShowEcaContextMenu);
     explorerView_->setContextMenuPolicy(Qt::CustomContextMenu);
+    RegisterContextMenus();
     connect(explorerView_, &QTreeView::customContextMenuRequested, this, &TriggerModule::ShowTreeContextMenu);
 }
 

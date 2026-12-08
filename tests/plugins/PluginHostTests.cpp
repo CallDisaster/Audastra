@@ -364,7 +364,8 @@ void TestSlotRegistry() {
                 && !slot->record.open && slot->items.Size() == 0, "header menu slot");
     }
     for (const std::string_view id : {SlotId::kContextObjectsItem, SlotId::kContextObjectsTree, SlotId::kContextObjectsField,
-             SlotId::kContextAssetsItem}) {
+             SlotId::kContextAssetsItem, SlotId::kContextTriggersTree, SlotId::kContextTriggersNode,
+             SlotId::kContextTriggersBlueprint}) {
         const auto* slot = core.Find(id);
         Require(slot && slot->record.kind == SlotKind::ContextMenu && slot->record.groups.size() >= 2
                 && !slot->record.context.empty() && !slot->record.open, "context menu slot");

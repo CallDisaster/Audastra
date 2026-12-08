@@ -1,5 +1,7 @@
 #pragma once
 
+#include "TriggerDirectoryItem.h"
+
 #include "War3MapCore/Trigger/TriggerPresentation.h"
 #include "War3MapCore/Trigger/TriggerTypes.h"
 
@@ -24,13 +26,6 @@ class QMimeData;
 namespace War3Map::QtApp {
 class IconProvider;
 } // namespace War3Map::QtApp
-
-// 目录中的一项：类别或触发器。未分类的合成组没有对应项。
-struct TriggerDirectoryItem {
-    bool category = false;
-    War3Map::StableId triggerId = 0;
-    std::int32_t categoryId = 0;
-};
 
 // 拖放请求：移动触发器到类别（插在 beforeTriggerId 之前，0 = 末尾），或把类别移到 beforeCategoryId 之前。
 struct TriggerDirectoryMove {

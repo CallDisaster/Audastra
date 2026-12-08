@@ -30,7 +30,7 @@ qt_add_library(War3MapQtModuleTriggers STATIC
     TriggerTreeActions.cpp
     UiLibraryDialog.cpp UiLibraryDialog.h
     TriggerDialogs.cpp TriggerDialogs.h
-    TriggerModels.cpp TriggerModels.h TriggerModelsDetail.h TriggerEcaModel.cpp
+    TriggerModels.cpp TriggerModels.h TriggerModelsDetail.h TriggerDirectoryItem.h TriggerEcaModel.cpp
     TriggerEcaModelSlots.cpp)
 add_library(War3MapEditor::QtModuleTriggers ALIAS War3MapQtModuleTriggers)
 target_include_directories(War3MapQtModuleTriggers PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

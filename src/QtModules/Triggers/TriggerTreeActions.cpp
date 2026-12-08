@@ -6,6 +6,7 @@
 #include "TriggerActionHelpers.h"
 #include "TriggerModels.h"
 #include "Modules/ModuleHost.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 #include "War3MapCore/Services/ScriptSavePreparation.h"
 #include "War3MapCore/Trigger/LegacyTriggerReferences.h"
 
@@ -47,6 +48,21 @@ void TriggerModule::AddNewItemActions(QMenu& menu) {
     add("triggerNewCategoryAction", "lucide/folder-plus", tr("新建类别"), [this] { NewCategory(); });
 }
 
+namespace {
+
+// 目录右键菜单里带图标和快捷键提示的一项。
+QAction* AddMenuItem(QMenu& menu, const char* icon, const QString& text, const QKeySequence& key = {}) {
+    QAction* action = menu.addAction(Icon(icon), text);
+    action->setShortcut(key);
+    action->setShortcutVisibleInContextMenu(true);
+    return action;
+}
+
+} // namespace
+
+// 目录右键菜单。菜单项不在这里手写进 QMenu：四段（新建 / 复制粘贴 / 允许与移动 / 引用与删除）登记在
+// contextMenus.triggers.tree 插槽里（RegisterContextMenus），弹出时由插槽按分组填，分隔线由分组决定。
+// 这里只交代右键点在了什么上。
 void TriggerModule::ShowTreeContextMenu(const QPoint& pos) {
     auto* document = project_.triggerDocument_.get();
     if (document == nullptr || project_.triggerUndoStack_ == nullptr) {
@@ -54,104 +70,183 @@ void TriggerModule::ShowTreeContextMenu(const QPoint& pos) {
     }
     const QModelIndex proxyIndex = explorerView_->indexAt(pos);
     TriggerActions::FocusForContextMenu(*explorerView_, proxyIndex); // 右键即选中（原型行为）；点在选区内保留选区
-    const auto item = proxyIndex.isValid() ? explorerModel_->ItemAt(filter_->mapToSource(proxyIndex)) : std::nullopt;
+    const qsizetype selectedRows = explorerView_->selectionModel()->selectedRows(0).size();
+    treeMenu_.proxyIndex = proxyIndex;
+    treeMenu_.item = proxyIndex.isValid() ? explorerModel_->ItemAt(filter_->mapToSource(proxyIndex)) : std::nullopt;
+    // 在多选的某一项上右键：命令作用于整个选区。
+    treeMenu_.multi = proxyIndex.isValid() && selectedRows > 1;
+    const auto& item = treeMenu_.item;
+    QtPlugins::SlotContext context;
+    context.insert(QStringLiteral("kind"), treeMenu_.multi ? QStringLiteral("selection") : !item ? QStringLiteral("blank")
+        : item->category ? QStringLiteral("category") : QStringLiteral("trigger"));
+    if (item && item->category) context.insert(QStringLiteral("category_id"), item->categoryId);
+    if (item && !item->category) context.insert(QStringLiteral("trigger_id"), static_cast<qulonglong>(item->triggerId));
+    context.insert(QStringLiteral("selection_count"), selectedRows);
     QMenu menu(page_);
     menu.setObjectName("triggerDirectoryContextMenu");
     menu.setToolTipsVisible(true);
-    const auto add = [&menu](const char* icon, const QString& text, const QKeySequence& key = {}) {
-        QAction* action = menu.addAction(Icon(icon), text);
-        action->setShortcut(key);
-        action->setShortcutVisibleInContextMenu(true);
-        return action;
-    };
+    menuRuns_.Clear();
+    (void)slotMenus_.Get().Populate(menu, Plugins::SlotId::kContextTriggersTree, context);
+    menuRuns_.Run(menu.exec(explorerView_->viewport()->mapToGlobal(pos)));
+}
+
+// 新建：四项，首尾两项带目录键盘用的快捷键提示。
+void TriggerModule::AddTreeNewSection(QMenu& menu) {
+    const qsizetype before = menu.actions().size();
+    AddNewItemActions(menu);
+    const QList<QAction*> added = menu.actions().mid(before);
+    if (added.isEmpty()) return;
+    added.front()->setShortcut(QKeySequence(Qt::Key_Insert));
+    added.back()->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
+    for (auto* action : added) action->setShortcutVisibleInContextMenu(true);
+}
+
+// 复制粘贴一段：多选、空白处或类别、单个触发器三种情况内容不同。
+void TriggerModule::AddTreeEditSection(QMenu& menu) {
+    if (treeMenu_.multi) {
+        AddSelectionEditActions(menu);
+        return;
+    }
+    const auto& item = treeMenu_.item;
+    const QModelIndex proxyIndex = treeMenu_.proxyIndex;
     const std::size_t pending = triggerCut_.empty() ? triggerClipboard_.size() : triggerCut_.size();
     const QString pasteText = pending == 0 ? tr("粘贴")
         : triggerCut_.empty() && pending == 1 ? tr("粘贴 %1").arg(QString::fromUtf8(triggerClipboard_.front().trigger.name.text))
         : tr("粘贴 %1 个触发器").arg(pending);
-    std::vector<std::pair<QAction*, std::function<void()>>> actions;
-    const auto bind = [&actions](QAction* action, std::function<void()> run) { actions.emplace_back(action, std::move(run)); };
-    AddNewItemActions(menu);
-    menu.actions().front()->setShortcut(QKeySequence(Qt::Key_Insert));
-    menu.actions().back()->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
-    for (auto* action : menu.actions()) action->setShortcutVisibleInContextMenu(true);
-    menu.addSeparator();
-
-    if (proxyIndex.isValid() && explorerView_->selectionModel()->selectedRows(0).size() > 1) {
-        // 在多选的某一项上右键：命令作用于整个选区。
-        AddDirectorySelectionActions(menu, SelectedDirectoryItems(), actions);
-    } else if (!item || item->category) {
-        QAction* paste = add("lucide/copy", pasteText, QKeySequence::Paste);
+    if (!item || item->category) {
+        QAction* paste = AddMenuItem(menu, "lucide/copy", pasteText, QKeySequence::Paste);
         paste->setEnabled(pending != 0 && item.has_value());
-        bind(paste, [this]() { PasteTrigger(); });
-        if (item) {
-            menu.addSeparator();
-            bind(add("lucide/pencil", tr("重命名"), QKeySequence(Qt::Key_F2)),
-                [this, proxyIndex]() { explorerView_->edit(proxyIndex.siblingAtColumn(0)); });
-            bind(add("lucide/trash-2", tr("删除类别"), QKeySequence::Delete), [this, item]() { DeleteDirectoryItem(*item); });
-        }
-    } else {
-        const auto* trigger = explorerModel_->TriggerAt(filter_->mapToSource(proxyIndex));
-        const StableId triggerId = trigger->id;
-        const bool enabled = trigger->enabled != 0;
-        const bool initiallyOn = trigger->initiallyClosed == 0;
-        auto* convert = add("lucide/file-code-2", tr("转换为自定义代码…"));
-        convert->setObjectName("triggerConvertCodeAction");
-        convert->setEnabled(trigger->type == 0 && trigger->customTextFlag == 0 && ClassicCodeAllowed());
-        convert->setToolTip(tr("转换为 JASS / vJass；确认后可撤销。"));
-        bind(convert, [this] { (void)ConvertCurrentTriggerToCustomCode(); });
-        bind(add("lucide/copy", tr("创建副本"), QKeySequence(Qt::CTRL | Qt::Key_D)), [this]() { DuplicateCurrentTrigger(); });
-        bind(add("lucide/copy", tr("复制"), QKeySequence::Copy), [this]() { CopyCurrentTrigger(); });
-        bind(add("lucide/copy", tr("剪切"), QKeySequence::Cut), [this]() { CutSelectedTriggers(); });
-        QAction* paste = add("lucide/copy", pasteText, QKeySequence::Paste);
-        paste->setEnabled(pending != 0);
-        bind(paste, [this]() { PasteTrigger(); });
-        bind(add("lucide/pencil", tr("重命名"), QKeySequence(Qt::Key_F2)),
+        menuRuns_.Bind(paste, [this]() { PasteTrigger(); });
+        return;
+    }
+    const auto* trigger = explorerModel_->TriggerAt(filter_->mapToSource(proxyIndex));
+    if (trigger == nullptr) return;
+    auto* convert = AddMenuItem(menu, "lucide/file-code-2", tr("转换为自定义代码…"));
+    convert->setObjectName("triggerConvertCodeAction");
+    convert->setEnabled(trigger->type == 0 && trigger->customTextFlag == 0 && ClassicCodeAllowed());
+    convert->setToolTip(tr("转换为 JASS / vJass；确认后可撤销。"));
+    menuRuns_.Bind(convert, [this] { (void)ConvertCurrentTriggerToCustomCode(); });
+    menuRuns_.Bind(AddMenuItem(menu, "lucide/copy", tr("创建副本"), QKeySequence(Qt::CTRL | Qt::Key_D)), [this]() { DuplicateCurrentTrigger(); });
+    menuRuns_.Bind(AddMenuItem(menu, "lucide/copy", tr("复制"), QKeySequence::Copy), [this]() { CopyCurrentTrigger(); });
+    menuRuns_.Bind(AddMenuItem(menu, "lucide/copy", tr("剪切"), QKeySequence::Cut), [this]() { CutSelectedTriggers(); });
+    QAction* paste = AddMenuItem(menu, "lucide/copy", pasteText, QKeySequence::Paste);
+    paste->setEnabled(pending != 0);
+    menuRuns_.Bind(paste, [this]() { PasteTrigger(); });
+    menuRuns_.Bind(AddMenuItem(menu, "lucide/pencil", tr("重命名"), QKeySequence(Qt::Key_F2)),
+        [this, proxyIndex]() { explorerView_->edit(proxyIndex.siblingAtColumn(0)); });
+}
+
+// 允许、初始打开、移到类别：只对触发器（多选时对选中的触发器）。
+void TriggerModule::AddTreeStateSection(QMenu& menu) {
+    if (treeMenu_.multi) {
+        AddSelectionStateActions(menu);
+        return;
+    }
+    const auto& item = treeMenu_.item;
+    auto* document = project_.triggerDocument_.get();
+    if (document == nullptr || !item || item->category) return;
+    const auto* trigger = explorerModel_->TriggerAt(filter_->mapToSource(treeMenu_.proxyIndex));
+    if (trigger == nullptr) return;
+    const StableId triggerId = trigger->id;
+    const bool enabled = trigger->enabled != 0;
+    const bool initiallyOn = trigger->initiallyClosed == 0;
+    if (trigger->type == 0) { // 注释条目没有允许 / 初始打开
+        QAction* allow = menu.addAction(tr("允许"));
+        allow->setCheckable(true);
+        allow->setChecked(enabled);
+        allow->setToolTip(ScriptRebuildNotice());
+        menuRuns_.Bind(allow, [this, triggerId, enabled, initiallyOn]() {
+            SetTriggerFlags(triggerId, !enabled, initiallyOn, enabled ? tr("禁用触发器") : tr("允许触发器"));
+        });
+        QAction* open = menu.addAction(tr("初始打开"));
+        open->setCheckable(true);
+        open->setChecked(initiallyOn);
+        open->setEnabled(enabled);
+        open->setToolTip(ScriptRebuildNotice());
+        menuRuns_.Bind(open, [this, triggerId, enabled, initiallyOn]() {
+            SetTriggerFlags(triggerId, enabled, !initiallyOn, tr("触发器初始状态"));
+        });
+    }
+    QMenu* moveTo = menu.addMenu(Icon("lucide/folder-open"), tr("移到类别"));
+    for (const auto& category : document->categories) {
+        if (category.categoryId == trigger->categoryId) continue;
+        const std::int32_t target = category.categoryId;
+        QAction* action = moveTo->addAction(QString::fromUtf8(category.name.text));
+        menuRuns_.Bind(action, [this, target, item]() { ApplyDirectoryMove({*item, target, 0, std::nullopt}); });
+    }
+    moveTo->setEnabled(!moveTo->isEmpty());
+}
+
+// 引用与删除：类别是重命名和删除类别；触发器是查看引用、改正旧版引用和删除；空白处没有。
+void TriggerModule::AddTreeManageSection(QMenu& menu) {
+    if (treeMenu_.multi) {
+        AddSelectionManageActions(menu);
+        return;
+    }
+    const auto& item = treeMenu_.item;
+    auto* document = project_.triggerDocument_.get();
+    if (document == nullptr || !item) return;
+    const QModelIndex proxyIndex = treeMenu_.proxyIndex;
+    if (item->category) {
+        menuRuns_.Bind(AddMenuItem(menu, "lucide/pencil", tr("重命名"), QKeySequence(Qt::Key_F2)),
             [this, proxyIndex]() { explorerView_->edit(proxyIndex.siblingAtColumn(0)); });
-        menu.addSeparator();
-        if (trigger->type == 0) { // 注释条目没有允许 / 初始打开
-            QAction* allow = menu.addAction(tr("允许"));
-            allow->setCheckable(true);
-            allow->setChecked(enabled);
-            allow->setToolTip(ScriptRebuildNotice());
-            bind(allow, [this, triggerId, enabled, initiallyOn]() {
-                SetTriggerFlags(triggerId, !enabled, initiallyOn, enabled ? tr("禁用触发器") : tr("允许触发器"));
-            });
-            QAction* open = menu.addAction(tr("初始打开"));
-            open->setCheckable(true);
-            open->setChecked(initiallyOn);
-            open->setEnabled(enabled);
-            open->setToolTip(ScriptRebuildNotice());
-            bind(open, [this, triggerId, enabled, initiallyOn]() {
-                SetTriggerFlags(triggerId, enabled, !initiallyOn, tr("触发器初始状态"));
-            });
-        }
-        QMenu* moveTo = menu.addMenu(Icon("lucide/folder-open"), tr("移到类别"));
-        for (const auto& category : document->categories) {
-            if (category.categoryId == trigger->categoryId) continue;
-            const std::int32_t target = category.categoryId;
-            QAction* action = moveTo->addAction(QString::fromUtf8(category.name.text));
-            bind(action, [this, target, item]() { ApplyDirectoryMove({*item, target, 0, std::nullopt}); });
-        }
-        moveTo->setEnabled(!moveTo->isEmpty());
-        menu.addSeparator();
-        QAction* references = add("lucide/search", tr("查看引用（物体管理）"));
-        references->setEnabled(host_ != nullptr);
-        bind(references, [this, triggerId]() { host_->Navigate({"manager", "trigger", QString::number(triggerId), {}}); });
-        if (const auto legacy = Trigger::FindLegacyTriggerReferences(*document, triggerId); !legacy.empty()) {
-            QAction* fix = add("lucide/check", tr("改正旧版触发器引用（%1 处）").arg(legacy.size()));
-            fix->setObjectName("triggerFixLegacyReferencesAction");
-            fix->setToolTip(ScriptRebuildNotice());
-            bind(fix, [this, triggerId]() { FixLegacyTriggerReferences(triggerId); });
-        }
-        bind(add("lucide/trash-2", tr("删除触发器"), QKeySequence::Delete), [this, item]() { DeleteDirectoryItem(*item); });
+        menuRuns_.Bind(AddMenuItem(menu, "lucide/trash-2", tr("删除类别"), QKeySequence::Delete), [this, item]() { DeleteDirectoryItem(*item); });
+        return;
     }
-    QAction* chosen = menu.exec(explorerView_->viewport()->mapToGlobal(pos));
-    for (auto& [action, run] : actions) {
-        if (action == chosen) {
-            run();
-            break;
-        }
+    const auto* trigger = explorerModel_->TriggerAt(filter_->mapToSource(proxyIndex));
+    if (trigger == nullptr) return;
+    const StableId triggerId = trigger->id;
+    QAction* references = AddMenuItem(menu, "lucide/search", tr("查看引用（物体管理）"));
+    references->setEnabled(host_ != nullptr);
+    menuRuns_.Bind(references, [this, triggerId]() { host_->Navigate({"manager", "trigger", QString::number(triggerId), {}}); });
+    if (const auto legacy = Trigger::FindLegacyTriggerReferences(*document, triggerId); !legacy.empty()) {
+        QAction* fix = AddMenuItem(menu, "lucide/check", tr("改正旧版触发器引用（%1 处）").arg(legacy.size()));
+        fix->setObjectName("triggerFixLegacyReferencesAction");
+        fix->setToolTip(ScriptRebuildNotice());
+        menuRuns_.Bind(fix, [this, triggerId]() { FixLegacyTriggerReferences(triggerId); });
     }
+    menuRuns_.Bind(AddMenuItem(menu, "lucide/trash-2", tr("删除触发器"), QKeySequence::Delete), [this, item]() { DeleteDirectoryItem(*item); });
+}
+
+// 三个右键菜单（目录、语句树、蓝图）的各段登记到插槽，来源 core。只做一次。
+void TriggerModule::RegisterContextMenus() {
+    if (std::exchange(contextMenusRegistered_, true)) return;
+    namespace SlotId = Plugins::SlotId;
+    namespace Group = Plugins::SlotGroup;
+    using QtPlugins::SlotContext;
+    QtPlugins::SlotMenus& menus = slotMenus_.Get();
+    const auto add = [&menus](std::string_view slot, std::string_view group, std::string_view id, const QString& title,
+                         QtPlugins::SlotMenus::Build build) {
+        Plugins::SlotItem describe;
+        describe.title = title.toStdString();
+        const auto status = menus.AddBuilder(slot, group, 10, std::string(id), std::move(build), std::move(describe));
+        // 内置菜单登记不上是这张表自己写错了，启动即暴露。
+        if (!status.Succeeded())
+            qFatal("trigger context menus: %s", status.diagnostics.empty() ? "registration failed" : status.diagnostics.front().message.c_str());
+    };
+
+    add(SlotId::kContextTriggersTree, Group::kTriggersNew, "new", tr("新建触发器、自定义代码、注释、类别"),
+        [this](QMenu& menu, const SlotContext&) { AddTreeNewSection(menu); });
+    add(SlotId::kContextTriggersTree, Group::kTriggersEdit, "edit", tr("转换、创建副本、复制、剪切、粘贴、重命名"),
+        [this](QMenu& menu, const SlotContext&) { AddTreeEditSection(menu); });
+    add(SlotId::kContextTriggersTree, Group::kTriggersState, "state", tr("允许、初始打开、移到类别"),
+        [this](QMenu& menu, const SlotContext&) { AddTreeStateSection(menu); });
+    add(SlotId::kContextTriggersTree, Group::kTriggersManage, "manage", tr("查看引用、改正旧版引用、删除"),
+        [this](QMenu& menu, const SlotContext&) { AddTreeManageSection(menu); });
+
+    // 语句本身的三段命令，传统视图和蓝图的右键菜单共用。
+    for (const std::string_view slot : {SlotId::kContextTriggersNode, SlotId::kContextTriggersBlueprint}) {
+        add(slot, Group::kNodeStatement, "statement", tr("编辑参数、启用、禁用"),
+            [this](QMenu& menu, const SlotContext&) { AddEcaStatementCommands(menu, ecaMenu_.ecaId); });
+        add(slot, Group::kNodeClipboard, "clipboard", tr("复制、剪切、粘贴、创建副本"),
+            [this](QMenu& menu, const SlotContext&) { AddEcaClipboardCommands(menu, ecaMenu_.ecaId); });
+        add(slot, Group::kNodeManage, "manage", tr("在另一视图中定位、删除"),
+            [this](QMenu& menu, const SlotContext&) { AddEcaManageCommands(menu, ecaMenu_.ecaId); });
+    }
+    add(SlotId::kContextTriggersNode, Group::kNodeStructure, "structure", tr("添加语句、上移、下移"),
+        [this](QMenu& menu, const SlotContext&) { AddEcaStructureMenu(menu, ecaMenu_.index); });
+    add(SlotId::kContextTriggersBlueprint, Group::kBlueprintInsert, "insert", tr("在这里添加语句"),
+        [this](QMenu& menu, const SlotContext&) { AddBlueprintInsertActions(menu); });
 }
 
 bool TriggerModule::ExplorerEditorOpen() const {

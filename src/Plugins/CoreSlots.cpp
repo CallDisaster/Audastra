@@ -70,6 +70,20 @@ Status DefineCoreSlots(SlotRegistry& registry) {
             {SlotGroup::kAssetsFile, SlotGroup::kAssetsFolder, SlotGroup::kAssetsCreate}, {"kind", "path", "folder"});
         !status.Succeeded()) return status;
 
+    // 触发器。kind：blank（空白处）、category、trigger、selection（在多选的某一项上）。id 都是文档里的稳定 id。
+    if (auto status = define(SlotId::kContextTriggersTree, SlotKind::ContextMenu,
+            {SlotGroup::kTriggersNew, SlotGroup::kTriggersEdit, SlotGroup::kTriggersState, SlotGroup::kTriggersManage},
+            {"kind", "trigger_id", "category_id", "selection_count"});
+        !status.Succeeded()) return status;
+    if (auto status = define(SlotId::kContextTriggersNode, SlotKind::ContextMenu,
+            {SlotGroup::kNodeStructure, SlotGroup::kNodeStatement, SlotGroup::kNodeClipboard, SlotGroup::kNodeManage},
+            {"trigger_id", "eca_id"});
+        !status.Succeeded()) return status;
+    if (auto status = define(SlotId::kContextTriggersBlueprint, SlotKind::ContextMenu,
+            {SlotGroup::kBlueprintInsert, SlotGroup::kNodeStatement, SlotGroup::kNodeClipboard, SlotGroup::kNodeManage},
+            {"trigger_id", "eca_id"});
+        !status.Succeeded()) return status;
+
     // 沿用旧名的 6 个界面入口位置：控件仍由各自的宿主按（插件 id, 入口 id）建，这里只让它们出现在同一张表里。
     for (const UiSlot slot : {UiSlot::MapTestSettings, UiSlot::WorldEffectsSettings, UiSlot::MapSettingsSection, UiSlot::WorldDock,
              UiSlot::WorldToolbar, UiSlot::ObjectFieldAction}) {

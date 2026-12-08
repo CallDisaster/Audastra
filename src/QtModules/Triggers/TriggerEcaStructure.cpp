@@ -150,9 +150,8 @@ void TriggerModule::ChooseAndInsertEca(const EcaSlot& slot, StableId beforeEcaId
     }
 }
 
-void TriggerModule::AddEcaStructureMenu(
-    QMenu& menu, const QModelIndex& index, std::vector<std::pair<QAction*, std::function<void()>>>& actions) {
-    const auto bind = [&actions](QAction* action, std::function<void()> run) { actions.emplace_back(action, std::move(run)); };
+void TriggerModule::AddEcaStructureMenu(QMenu& menu, const QModelIndex& index) {
+    const auto bind = [this](QAction* action, std::function<void()> run) { menuRuns_.Bind(action, std::move(run)); };
     // 分组头 / 分支头：添加到这里。
     if (const auto slot = ecaModel_->SlotAt(index)) {
         bind(menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/plus")), tr("添加%1到“%2”…").arg(EcaKindName(slot->type), slot->label)),

@@ -72,29 +72,39 @@ std::optional<TriggerDirectoryItem> SurvivorNear(const Trigger::TriggerDocument&
 
 } // namespace
 
-void TriggerModule::AddDirectorySelectionActions(QMenu& menu, const std::vector<TriggerDirectoryItem>& items,
-    std::vector<std::pair<QAction*, std::function<void()>>>& actions) {
+namespace {
+
+QAction* AddSelectionItem(QMenu& menu, const char* icon, const QString& text, const QKeySequence& key = {}) {
+    QAction* action = menu.addAction(Icon(icon), text);
+    action->setShortcut(key);
+    action->setShortcutVisibleInContextMenu(true);
+    return action;
+}
+
+} // namespace
+
+// 在多选的某一项上右键时，目录右键菜单的三段（复制粘贴 / 允许与移动 / 删除）。命令作用于整个选区。
+void TriggerModule::AddSelectionEditActions(QMenu& menu) {
+    if (project_.triggerDocument_ == nullptr || SelectedDirectoryItems().empty()) {
+        return;
+    }
+    menuRuns_.Bind(AddSelectionItem(menu, "lucide/copy", tr("创建副本"), QKeySequence(Qt::CTRL | Qt::Key_D)), [this]() { DuplicateCurrentTrigger(); });
+    menuRuns_.Bind(AddSelectionItem(menu, "lucide/copy", tr("复制"), QKeySequence::Copy), [this]() { CopyCurrentTrigger(); });
+    menuRuns_.Bind(AddSelectionItem(menu, "lucide/copy", tr("剪切"), QKeySequence::Cut), [this]() { CutSelectedTriggers(); });
+    const std::size_t pending = triggerCut_.empty() ? triggerClipboard_.size() : triggerCut_.size();
+    QAction* paste = AddSelectionItem(menu, "lucide/copy", pending == 0 ? tr("粘贴") : tr("粘贴 %1 个触发器").arg(pending), QKeySequence::Paste);
+    paste->setEnabled(pending != 0);
+    menuRuns_.Bind(paste, [this]() { PasteTrigger(); });
+}
+
+void TriggerModule::AddSelectionStateActions(QMenu& menu) {
     const auto* document = project_.triggerDocument_.get();
+    const auto items = SelectedDirectoryItems();
     if (document == nullptr || items.empty()) {
         return;
     }
-    const auto bind = [&actions](QAction* action, std::function<void()> run) { actions.emplace_back(action, std::move(run)); };
-    const auto add = [&menu](const char* icon, const QString& text, const QKeySequence& key = {}) {
-        QAction* action = menu.addAction(Icon(icon), text);
-        action->setShortcut(key);
-        action->setShortcutVisibleInContextMenu(true);
-        return action;
-    };
     const auto triggerIds = SelectedTriggerIds();
     const bool hasCategories = std::any_of(items.begin(), items.end(), [](const auto& item) { return item.category; });
-    bind(add("lucide/copy", tr("创建副本"), QKeySequence(Qt::CTRL | Qt::Key_D)), [this]() { DuplicateCurrentTrigger(); });
-    bind(add("lucide/copy", tr("复制"), QKeySequence::Copy), [this]() { CopyCurrentTrigger(); });
-    bind(add("lucide/copy", tr("剪切"), QKeySequence::Cut), [this]() { CutSelectedTriggers(); });
-    const std::size_t pending = triggerCut_.empty() ? triggerClipboard_.size() : triggerCut_.size();
-    QAction* paste = add("lucide/copy", pending == 0 ? tr("粘贴") : tr("粘贴 %1 个触发器").arg(pending), QKeySequence::Paste);
-    paste->setEnabled(pending != 0);
-    bind(paste, [this]() { PasteTrigger(); });
-    menu.addSeparator();
     // 允许 / 初始打开：全部选中的触发器都是该状态时显示为勾选，点一下统一改为相反状态。
     bool anyFlags = false, allEnabled = true, allOn = true;
     for (const StableId id : triggerIds) {
@@ -109,24 +119,29 @@ void TriggerModule::AddDirectorySelectionActions(QMenu& menu, const std::vector<
     allow->setChecked(anyFlags && allEnabled);
     allow->setEnabled(anyFlags);
     allow->setToolTip(ScriptRebuildNotice());
-    bind(allow, [this, allEnabled]() { SetSelectedTriggerFlags(!allEnabled, std::nullopt); });
+    menuRuns_.Bind(allow, [this, allEnabled]() { SetSelectedTriggerFlags(!allEnabled, std::nullopt); });
     QAction* open = menu.addAction(tr("初始打开"));
     open->setCheckable(true);
     open->setChecked(anyFlags && allOn);
     open->setEnabled(anyFlags);
     open->setToolTip(ScriptRebuildNotice());
-    bind(open, [this, allOn]() { SetSelectedTriggerFlags(std::nullopt, !allOn); });
+    menuRuns_.Bind(open, [this, allOn]() { SetSelectedTriggerFlags(std::nullopt, !allOn); });
     // 移到类别：只用于触发器（类别本身只能在顶层排序）。
     QMenu* moveTo = menu.addMenu(Icon("lucide/folder-open"), tr("移到类别"));
     for (const auto& category : document->categories) {
         const std::int32_t target = category.categoryId;
-        bind(moveTo->addAction(QString::fromUtf8(category.name.text)), [this, target, items]() {
+        menuRuns_.Bind(moveTo->addAction(QString::fromUtf8(category.name.text)), [this, target, items]() {
             ApplyDirectoryMoves({items.front(), target, 0, std::nullopt, items});
         });
     }
     moveTo->setEnabled(!hasCategories && !moveTo->isEmpty());
-    menu.addSeparator();
-    bind(add("lucide/trash-2", tr("删除选中的项"), QKeySequence::Delete), [this]() { DeleteCurrentItem(); });
+}
+
+void TriggerModule::AddSelectionManageActions(QMenu& menu) {
+    if (project_.triggerDocument_ == nullptr || SelectedDirectoryItems().empty()) {
+        return;
+    }
+    menuRuns_.Bind(AddSelectionItem(menu, "lucide/trash-2", tr("删除选中的项"), QKeySequence::Delete), [this]() { DeleteCurrentItem(); });
 }
 
 void TriggerModule::DeleteDirectoryItems(const std::vector<TriggerDirectoryItem>& items) {

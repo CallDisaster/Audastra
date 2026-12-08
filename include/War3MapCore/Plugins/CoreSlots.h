@@ -19,6 +19,9 @@ inline constexpr std::string_view kContextObjectsItem = "contextMenus.objects.it
 inline constexpr std::string_view kContextObjectsTree = "contextMenus.objects.tree";    // 物编目录树
 inline constexpr std::string_view kContextObjectsField = "contextMenus.objects.field";  // 物编字段表
 inline constexpr std::string_view kContextAssetsItem = "contextMenus.assets.item";      // 资源页的文件夹树和文件列表
+inline constexpr std::string_view kContextTriggersTree = "contextMenus.triggers.tree";  // 触发器目录
+inline constexpr std::string_view kContextTriggersNode = "contextMenus.triggers.node";  // 传统视图的语句树
+inline constexpr std::string_view kContextTriggersBlueprint = "contextMenus.triggers.blueprint";  // 蓝图画布
 } // namespace SlotId
 
 // 各插槽的分组名。
@@ -48,6 +51,17 @@ inline constexpr std::string_view kFieldEdit = "edit";
 inline constexpr std::string_view kAssetsFile = "file";      // 点中的资源
 inline constexpr std::string_view kAssetsFolder = "folder";  // 点中的文件夹
 inline constexpr std::string_view kAssetsCreate = "create";  // 新建文件夹、导入
+// contextMenus.triggers.tree
+inline constexpr std::string_view kTriggersNew = "new";
+inline constexpr std::string_view kTriggersEdit = "edit";      // 转换、副本、复制粘贴、重命名
+inline constexpr std::string_view kTriggersState = "state";    // 允许、初始打开、移到类别
+inline constexpr std::string_view kTriggersManage = "manage";  // 引用、删除
+// contextMenus.triggers.node、contextMenus.triggers.blueprint
+inline constexpr std::string_view kNodeStructure = "structure";    // 语句树：添加、上移、下移
+inline constexpr std::string_view kBlueprintInsert = "insert";     // 蓝图：这里可以添加语句的位置
+inline constexpr std::string_view kNodeStatement = "statement";    // 编辑参数、启用与禁用
+inline constexpr std::string_view kNodeClipboard = "clipboard";
+inline constexpr std::string_view kNodeManage = "manage";          // 定位、删除
 } // namespace SlotGroup
 
 // 定义编辑器自己的全部插槽，并把沿用旧名的 6 个界面入口位置（UiContributions.h）和内置插件在上面登记的入口放进去。

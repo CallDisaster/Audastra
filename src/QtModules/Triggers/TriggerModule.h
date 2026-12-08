@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Modules/EditorModule.h"
+#include "SlotMenus.h"
+#include "TriggerDirectoryItem.h"
 #include "Widgets/ObjectResourcePicker.h"
 
 #include "War3MapCore/Trigger/TriggerDirectory.h"
@@ -15,6 +17,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QObject>
+#include <QPersistentModelIndex>
 #include <QPointer>
 #include <QStringList>
 
@@ -59,7 +62,6 @@ class TriggerBlueprint;
 class TriggerSentenceDelegate;
 class TriggerValuePanel;
 class TriggerParameterDialog;
-struct TriggerDirectoryItem;
 struct TriggerDirectoryMove;
 namespace TriggerBlueprintDetail { struct PinTarget; }
 namespace War3Map::QtProject { class EditorProject; class WorldPickBroker; struct RemovalCodeNotice; namespace detail { struct TriggerScalarUiNotice; } }
@@ -124,6 +126,8 @@ public:
     void SetConfirmHandler(ConfirmHandler handler) { confirm_ = std::move(handler); }
     // 模型、图像类参数的“选择…”按钮打开物编同一个资源选择器（与物编共用索引）。
     void SetResourcePickerFactory(ObjectResourcePickerFactory factory) { resourcePickerFactory_ = std::move(factory); }
+    // 注入共用的插槽宿主（组装处调用，早于界面创建）；不注入时模块用自带的一份。
+    void SetSlotMenus(QtPlugins::SlotMenus* menus) { slotMenus_.Attach(menus); }
     // “在地图中选择”与世界页共用的点选会话（TriggerMapPick.cpp）；没有设置或世界页没有登记时不显示入口。
     void SetWorldPick(QtProject::WorldPickBroker* broker);
     void NewTrigger();
@@ -229,6 +233,13 @@ private:
     bool HandleExplorerKey(QEvent* event);
     void ShowTreeContextMenu(const QPoint& pos);
     void AddNewItemActions(QMenu& menu);
+    // 三个右键菜单（目录、语句树、蓝图）的各段登记到插槽（TriggerTreeActions.cpp），只做一次。
+    void RegisterContextMenus();
+    // 目录右键菜单的四段：新建 / 复制粘贴 / 允许与移动 / 引用与删除。
+    void AddTreeNewSection(QMenu& menu);
+    void AddTreeEditSection(QMenu& menu);
+    void AddTreeStateSection(QMenu& menu);
+    void AddTreeManageSection(QMenu& menu);
     [[nodiscard]] std::optional<TriggerDirectoryItem> CurrentDirectoryItem() const;
     [[nodiscard]] std::optional<std::int32_t> CurrentCategoryId() const;
     void SelectDirectoryItem(const TriggerDirectoryItem& item, bool edit = false);
@@ -282,8 +293,12 @@ private:
     // 蓝图端口连线：把语句移到端口对应的位置（类型不符时提示）；右键菜单（TriggerBlueprintActions.cpp）。
     void ConnectBlueprint(StableId ecaId, const EcaSlot& slot, StableId beforeEcaId);
     void ShowBlueprintMenu(StableId ecaId, const std::vector<TriggerBlueprintDetail::PinTarget>& targets, const QPoint& globalPos);
-    // 语句本身的命令（编辑参数 / 启用 / 复制粘贴 / 定位 / 删除），传统视图与蓝图的右键菜单共用。
-    void AddEcaCommands(QMenu& menu, StableId ecaId, std::vector<std::pair<QAction*, std::function<void()>>>& actions);
+    // 语句本身的命令分三段（编辑参数与启用 / 复制粘贴 / 定位与删除），传统视图与蓝图的右键菜单共用。
+    void AddEcaStatementCommands(QMenu& menu, StableId ecaId);
+    void AddEcaClipboardCommands(QMenu& menu, StableId ecaId);
+    void AddEcaManageCommands(QMenu& menu, StableId ecaId);
+    // 蓝图右键菜单的第一段：这里可以添加语句的位置。
+    void AddBlueprintInsertActions(QMenu& menu);
     void AddEca(int ecaType);
     void EditSelectedEca();
     void EditEcaParameters(StableId ecaId);
@@ -296,7 +311,7 @@ private:
     [[nodiscard]] std::function<QIcon(const QString& categoryId)> CategoryIcons() const;
     // 打开语句选择器，把所选语句插入 slot（TriggerEcaStructure.cpp）。
     void ChooseAndInsertEca(const EcaSlot& slot, StableId beforeEcaId);
-    void AddEcaStructureMenu(QMenu& menu, const QModelIndex& index, std::vector<std::pair<QAction*, std::function<void()>>>& actions);
+    void AddEcaStructureMenu(QMenu& menu, const QModelIndex& index);
     // 编辑后的整图验证；失败时写诊断并返回 false，调用方负责回滚。
     [[nodiscard]] bool ValidateOrReport();
     // 改过的参数的引用资格（ApplyArgumentEdits 内调用）；返回空表示通过，否则为拒绝原因。
@@ -354,8 +369,10 @@ private:
         StableId afterTriggerId = 0;
         std::vector<Trigger::TriggerSnapshot> snapshots;
     };
-    void AddDirectorySelectionActions(QMenu& menu, const std::vector<TriggerDirectoryItem>& items,
-        std::vector<std::pair<QAction*, std::function<void()>>>& actions);
+    // 在多选的某一项上右键时目录菜单的三段（TriggerDirectoryBatch.cpp）。
+    void AddSelectionEditActions(QMenu& menu);
+    void AddSelectionStateActions(QMenu& menu);
+    void AddSelectionManageActions(QMenu& menu);
     void DeleteDirectoryItems(const std::vector<TriggerDirectoryItem>& items);
     void PasteTriggerGroups(std::vector<TriggerPasteGroup> groups, const QString& label);
     void PasteCutTriggers();
@@ -379,6 +396,25 @@ private:
 
     QtProject::EditorProject& project_;
     Shell::ModuleHost* host_ = nullptr;
+    QtPlugins::SlotMenusHandle slotMenus_;
+    // 右键菜单选中后要做的事，exec 返回后运行。
+    QtPlugins::MenuRuns menuRuns_;
+    bool contextMenusRegistered_ = false;
+    // 这次目录右键点中的目标。
+    struct TreeMenuTarget {
+        QPersistentModelIndex proxyIndex;
+        std::optional<TriggerDirectoryItem> item;
+        bool multi = false;
+    };
+    TreeMenuTarget treeMenu_;
+    // 这次语句右键点中的目标：语句树里的位置（蓝图里没有）和语句 id（不在语句上为 0）。
+    struct EcaMenuTarget {
+        QPersistentModelIndex index;
+        StableId ecaId = 0;
+    };
+    EcaMenuTarget ecaMenu_;
+    // 蓝图右键时可以添加语句的位置；只在弹出期间有效。
+    const std::vector<TriggerBlueprintDetail::PinTarget>* blueprintMenuTargets_ = nullptr;
     QPointer<QWidget> page_;
     QTabWidget* workspaceTabs_ = nullptr;
     TriggerLuaScripts* luaScripts_ = nullptr;

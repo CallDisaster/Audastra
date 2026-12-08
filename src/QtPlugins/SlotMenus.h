@@ -70,6 +70,9 @@ public:
     // 运行 chosen 登记的处理函数（没登记过就什么都不做），并清空。
     void Run(const QAction* chosen);
     void Clear() noexcept { runs_.clear(); }
+    [[nodiscard]] bool Empty() const noexcept { return runs_.empty(); }
+    // 登记过的动作和处理函数，按登记的先后。
+    [[nodiscard]] const std::vector<std::pair<const QAction*, std::function<void()>>>& Bound() const noexcept { return runs_; }
 
 private:
     std::vector<std::pair<const QAction*, std::function<void()>>> runs_;

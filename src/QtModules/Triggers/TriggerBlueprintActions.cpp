@@ -1,4 +1,5 @@
 #include "TriggerModule.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 
 #include "EditorProject.h"
 #include "Icons/SvgIcons.h"
@@ -148,38 +149,41 @@ void TriggerModule::ConnectBlueprint(StableId ecaId, const EcaSlot& slot, Stable
 
 // 蓝图右键菜单：先列出这里可以添加语句的位置（在之后 / 各分支），再接语句本身的命令。
 // 不依赖语句树的索引，块语句（含空分支）、触发条件节点与空白处都有菜单。
+// 各段登记在 contextMenus.triggers.blueprint 插槽里，弹出时由插槽按分组填。
 void TriggerModule::ShowBlueprintMenu(
     StableId ecaId, const std::vector<TriggerBlueprint::PinTarget>& targets, const QPoint& globalPos) {
     if (project_.triggerDocument_ == nullptr || project_.triggerUndoStack_ == nullptr || CurrentTrigger() == nullptr) {
         return;
     }
+    ecaMenu_.index = QModelIndex();
+    ecaMenu_.ecaId = ecaId;
+    blueprintMenuTargets_ = &targets;
+    QtPlugins::SlotContext context;
+    context.insert(QStringLiteral("trigger_id"), static_cast<qulonglong>(displayedTrigger_));
+    if (ecaId != 0) context.insert(QStringLiteral("eca_id"), static_cast<qulonglong>(ecaId));
     QMenu menu(page_);
     menu.setObjectName("blueprintMenu");
-    std::vector<std::pair<QAction*, std::function<void()>>> actions;
-    for (const auto& target : targets) {
+    menuRuns_.Clear();
+    (void)slotMenus_.Get().Populate(menu, Plugins::SlotId::kContextTriggersBlueprint, context);
+    blueprintMenuTargets_ = nullptr;
+    lastBlueprintMenu_.clear();
+    for (const auto& [action, run] : menuRuns_.Bound()) {
+        if (!action->isSeparator()) lastBlueprintMenu_ << action->text();
+    }
+    if (menuRuns_.Empty()) {
+        return;
+    }
+    menuRuns_.Run(menu.exec(globalPos));
+}
+
+void TriggerModule::AddBlueprintInsertActions(QMenu& menu) {
+    if (blueprintMenuTargets_ == nullptr) return;
+    for (const auto& target : *blueprintMenuTargets_) {
         const QString text = target.label.isEmpty()
             ? tr("在之后添加%1…").arg(KindText(target.slot.type))
             : tr("添加%1到“%2”…").arg(KindText(target.slot.type), target.label);
-        actions.emplace_back(menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/plus")), text),
+        menuRuns_.Bind(menu.addAction(UiKit::SvgIcon(QStringLiteral("lucide/plus")), text),
             [this, target]() { ChooseAndInsertEca(target.slot, target.before); });
-    }
-    if (ecaId != 0) {
-        menu.addSeparator();
-        AddEcaCommands(menu, ecaId, actions);
-    }
-    lastBlueprintMenu_.clear();
-    for (const auto& [action, run] : actions) {
-        if (!action->isSeparator()) lastBlueprintMenu_ << action->text();
-    }
-    if (actions.empty()) {
-        return;
-    }
-    QAction* chosen = menu.exec(globalPos);
-    for (auto& [action, run] : actions) {
-        if (action == chosen) {
-            run();
-            break;
-        }
     }
 }
 

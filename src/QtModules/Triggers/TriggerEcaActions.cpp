@@ -1,4 +1,5 @@
 #include "TriggerModule.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
 
 #include "EditorProject.h"
 #include "TriggerActionHelpers.h"
@@ -68,14 +69,14 @@ void TriggerModule::ShowEcaContextMenu(const QPoint& pos) {
     ShowEcaMenuAt(ecaView_->indexAt(pos), ecaView_->viewport()->mapToGlobal(pos));
 }
 
-void TriggerModule::AddEcaCommands(
-    QMenu& menu, StableId ecaId, std::vector<std::pair<QAction*, std::function<void()>>>& actions) {
+// 语句本身的命令分三段（编辑参数与启用 / 复制粘贴 / 定位与删除），传统视图和蓝图的右键菜单共用。
+// 三段各登记在插槽的一个分组里，段与段之间的分隔线由插槽加。
+void TriggerModule::AddEcaStatementCommands(QMenu& menu, StableId ecaId) {
     auto* document = project_.triggerDocument_.get();
     const auto* eca = document == nullptr ? nullptr : Editor::FindEca(*document, ecaId);
     if (eca == nullptr || project_.triggerUndoStack_ == nullptr) {
         return;
     }
-    const auto bind = [&actions](QAction* action, std::function<void()> run) { actions.emplace_back(action, std::move(run)); };
     const bool enabled = eca->enabled != 0;
     // 在选区内的语句上打开菜单：允许 / 禁用与删除作用于整个选区。
     const auto rows = SelectedEcaRowIds();
@@ -84,7 +85,7 @@ void TriggerModule::AddEcaCommands(
     edit->setShortcut(QKeySequence(Qt::Key_F2));
     edit->setShortcutVisibleInContextMenu(true);
     edit->setEnabled(!eca->uiSource.empty() && !eca->arguments.empty());
-    bind(edit, [this, ecaId]() { EditEcaParameters(ecaId); });
+    menuRuns_.Bind(edit, [this, ecaId]() { EditEcaParameters(ecaId); });
     if (multi) {
         for (const bool next : {true, false}) {
             auto* action = menu.addAction((next ? tr("启用 %1 条语句") : tr("禁用 %1 条语句")).arg(rows.size()));
@@ -92,65 +93,80 @@ void TriggerModule::AddEcaCommands(
                 const auto* row = Editor::FindEca(*document, id);
                 return row != nullptr && (row->enabled != 0) != next;
             }));
-            bind(action, [this, next] { SetSelectedEcaEnabled(next); });
+            menuRuns_.Bind(action, [this, next] { SetSelectedEcaEnabled(next); });
         }
     } else {
         auto* toggle = menu.addAction(enabled ? tr("禁用") : tr("启用"));
         toggle->setToolTip(tr("禁用后该语句显示为灰字，不会编译进脚本"));
-        bind(toggle, [this, document, ecaId, enabled]() {
+        menuRuns_.Bind(toggle, [this, document, ecaId, enabled]() {
             project_.triggerUndoStack_->push(new SetEcaEnabledUndoCommand(
                 document, ecaId, enabled, !enabled, enabled ? tr("禁用语句") : tr("启用语句")));
             RefreshEditor(ecaId);
         });
     }
-    menu.addSeparator();
-    const auto shortcut = [&menu, &bind](const QString& text, const QKeySequence& key, std::function<void()> run) {
-        QAction* action = menu.addAction(text);
-        action->setShortcut(key);
-        action->setShortcutVisibleInContextMenu(true);
-        bind(action, std::move(run));
-        return action;
-    };
-    shortcut(tr("复制"), QKeySequence::Copy, [this]() { CopySelectedEca(false); });
-    shortcut(tr("剪切"), QKeySequence::Cut, [this]() { CopySelectedEca(true); });
-    shortcut(tr("粘贴"), QKeySequence::Paste, [this]() { PasteEca(); })->setEnabled(!clipboard_.empty());
-    shortcut(tr("创建副本"), QKeySequence(Qt::CTRL | Qt::Key_D), [this]() { DuplicateSelectedEca(); });
-    menu.addSeparator();
+}
+
+namespace {
+
+QAction* AddShortcutItem(QMenu& menu, const QString& text, const QKeySequence& key) {
+    QAction* action = menu.addAction(text);
+    action->setShortcut(key);
+    action->setShortcutVisibleInContextMenu(true);
+    return action;
+}
+
+} // namespace
+
+void TriggerModule::AddEcaClipboardCommands(QMenu& menu, StableId ecaId) {
+    auto* document = project_.triggerDocument_.get();
+    if (document == nullptr || Editor::FindEca(*document, ecaId) == nullptr || project_.triggerUndoStack_ == nullptr) {
+        return;
+    }
+    menuRuns_.Bind(AddShortcutItem(menu, tr("复制"), QKeySequence::Copy), [this]() { CopySelectedEca(false); });
+    menuRuns_.Bind(AddShortcutItem(menu, tr("剪切"), QKeySequence::Cut), [this]() { CopySelectedEca(true); });
+    menuRuns_.Bind(AddShortcutItem(menu, tr("粘贴"), QKeySequence::Paste), [this]() { PasteEca(); })->setEnabled(!clipboard_.empty());
+    menuRuns_.Bind(AddShortcutItem(menu, tr("创建副本"), QKeySequence(Qt::CTRL | Qt::Key_D)), [this]() { DuplicateSelectedEca(); });
+}
+
+void TriggerModule::AddEcaManageCommands(QMenu& menu, StableId ecaId) {
+    auto* document = project_.triggerDocument_.get();
+    if (document == nullptr || Editor::FindEca(*document, ecaId) == nullptr || project_.triggerUndoStack_ == nullptr) {
+        return;
+    }
+    const auto rows = SelectedEcaRowIds();
+    const bool multi = rows.size() > 1 && std::find(rows.begin(), rows.end(), ecaId) != rows.end();
     const bool blueprint = BlueprintVisible();
-    bind(menu.addAction(blueprint ? tr("在传统视图中定位") : tr("在蓝图中定位")), [this, blueprint, ecaId]() {
+    menuRuns_.Bind(menu.addAction(blueprint ? tr("在传统视图中定位") : tr("在蓝图中定位")), [this, blueprint, ecaId]() {
         SetBlueprintVisible(!blueprint);
         if (!blueprint) Blueprint()->Select(ecaId);
         else ecaView_->scrollTo(ecaModel_->IndexForStableId(ecaId), QAbstractItemView::PositionAtCenter);
     });
     const std::size_t removing = multi ? SelectedEcaIds().size() : 1;
-    shortcut(removing > 1 ? tr("删除 %1 条语句").arg(removing) : tr("删除"), QKeySequence::Delete, [this]() { DeleteSelectedEca(); })
-        ->setToolTip(tr("删除该语句及其整个子块（可撤销）"));
+    menuRuns_.Bind(AddShortcutItem(menu, removing > 1 ? tr("删除 %1 条语句").arg(removing) : tr("删除"), QKeySequence::Delete),
+        [this]() { DeleteSelectedEca(); })->setToolTip(tr("删除该语句及其整个子块（可撤销）"));
 }
 
+// 语句树的右键菜单：结构一段（添加、上移、下移）加语句命令三段，都登记在 contextMenus.triggers.node 插槽里。
 void TriggerModule::ShowEcaMenuAt(const QModelIndex& index, const QPoint& globalPos) {
     auto* document = project_.triggerDocument_.get();
     if (document == nullptr || project_.triggerUndoStack_ == nullptr) {
         return;
     }
     TriggerActions::FocusForContextMenu(*ecaView_, index); // 右键即选中；点在选区内保留选区
-    QMenu menu(page_);
-    std::vector<std::pair<QAction*, std::function<void()>>> actions;
     const auto* eca = ecaModel_->EcaAt(index);
-    AddEcaStructureMenu(menu, index, actions);
-    if (eca != nullptr) {
-        menu.addSeparator();
-        AddEcaCommands(menu, eca->id, actions);
-    }
-    if (actions.empty()) {
+    ecaMenu_.index = index;
+    ecaMenu_.ecaId = eca != nullptr ? eca->id : 0;
+    QtPlugins::SlotContext context;
+    context.insert(QStringLiteral("trigger_id"), static_cast<qulonglong>(displayedTrigger_));
+    if (eca != nullptr) context.insert(QStringLiteral("eca_id"), static_cast<qulonglong>(eca->id));
+    QMenu menu(page_);
+    menuRuns_.Clear();
+    (void)slotMenus_.Get().Populate(menu, Plugins::SlotId::kContextTriggersNode, context);
+    // 这个位置什么都做不了（没有可添加的位置，也不是语句）：不弹空菜单。
+    if (menuRuns_.Empty()) {
         return;
     }
-    QAction* chosen = menu.exec(globalPos);
-    for (auto& [action, run] : actions) {
-        if (action == chosen) {
-            run();
-            break;
-        }
-    }
+    menuRuns_.Run(menu.exec(globalPos));
 }
 
 void TriggerModule::AddEca(int ecaType) {

@@ -55,6 +55,7 @@ EditorParts::EditorParts(bool persistentSettings)
     const auto resourcePickers = War3Map::QtApp::MakeObjectResourcePickerFactory(*project_);
     triggersModule_ = Add(modules_, std::make_unique<War3Map::Modules::TriggerModule>(*project_));
     triggersModule_->SetResourcePickerFactory(resourcePickers);
+    triggersModule_->SetSlotMenus(&slotMenus_);
     objectsModule_ = Add(modules_, std::make_unique<War3Map::Modules::ObjectModule>(*project_));
     objectsModule_->SetResourcePickerFactory(resourcePickers);
     objectsModule_->SetSlotMenus(&slotMenus_);
