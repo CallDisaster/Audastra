@@ -113,6 +113,8 @@ struct RestartProbe {
     QElapsedTimer settleClock;
     qint64 rendererEpochBefore = 0;
     qulonglong windowBefore = 0;
+    qint64 frameCountBefore = 0;
+    QSize sizeBefore;
     qint64 frameWaitMs = -1;
     QJsonArray records;
 };
@@ -191,6 +193,8 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
         if (probe->acting) {
             probe->rendererEpochBefore = Number(snapshot.value("renderer_epoch"));
             probe->windowBefore = static_cast<qulonglong>(view->winId());
+            probe->frameCountBefore = Number(snapshot.value("observed_renderer_status").toObject().value("frame_count"));
+            probe->sizeBefore = view->size();
             probe->frameWaitMs = -1;
             switch (step.kind) {
             case StepKind::Restart:
@@ -214,12 +218,32 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
         }
         const auto observed = snapshot.value("observed_renderer_status").toObject();
         const auto epoch = Number(snapshot.value("renderer_epoch"));
+        const auto frameCount = Number(observed.value("frame_count"));
+        const auto windowNow = static_cast<qulonglong>(view->winId());
+        // 重启一定换渲染器；浮动/停靠时 Qt 可能只是把原生窗口挂到新的顶层窗口下，句柄不变、渲染器也不用重建，
+        // 这时要原渲染器在新尺寸下继续出帧（至少再出 3 帧，且动作过去 300 毫秒）。句柄变了就必须是新渲染器。
+        const bool newRenderer = epoch > probe->rendererEpochBefore;
+        const bool sameWindowKeepsDrawing = step.kind != StepKind::Restart && windowNow == probe->windowBefore
+            && epoch == probe->rendererEpochBefore && frameCount >= probe->frameCountBefore + 3
+            && probe->stepClock.elapsed() >= 300;
         const bool frame = snapshot.value("renderer_ready").toBool() && observed.value("observed").toBool()
-            && Number(observed.value("renderer_epoch")) == epoch && epoch > probe->rendererEpochBefore
-            && observed.value("device_ready").toBool() && Number(observed.value("frame_count")) > 0;
+            && Number(observed.value("renderer_epoch")) == epoch && (newRenderer || sameWindowKeepsDrawing)
+            && observed.value("device_ready").toBool() && frameCount > 0;
         if (!frame) {
             if (snapshot.value("renderer_failed").toBool() || probe->stepClock.elapsed() > 90000) {
                 timer->stop();
+                // 失败现场：动作前后的渲染器代数、窗口句柄、帧数、尺寸。
+                QJsonObject record{{"step", static_cast<qint64>(probe->index)}, {"kind", KindName(step.kind)},
+                    {"backend", War3Map::Modules::RenderBackendKey(step.backend)}, {"failed", true},
+                    {"renderer_epoch_before", QString::number(probe->rendererEpochBefore)}, {"renderer_epoch", QString::number(epoch)},
+                    {"window_before", QString::number(probe->windowBefore, 16)}, {"window_after", QString::number(windowNow, 16)},
+                    {"frame_count_before", QString::number(probe->frameCountBefore)}, {"frame_count", QString::number(frameCount)},
+                    {"size_before", QStringLiteral("%1x%2").arg(probe->sizeBefore.width()).arg(probe->sizeBefore.height())},
+                    {"size_after", QStringLiteral("%1x%2").arg(view->width()).arg(view->height())},
+                    {"renderer_ready", snapshot.value("renderer_ready")}, {"renderer_failed", snapshot.value("renderer_failed")},
+                    {"observed", observed}, {"status_text", snapshot.value("status_text")}, {"process", ProcessSample()}};
+                QFile file(QDir(probe->directory).filePath(QStringLiteral("restart-probe.jsonl")));
+                if (file.open(QIODevice::Append)) file.write(QJsonDocument(record).toJson(QJsonDocument::Compact) + '\n');
                 finish(false, QStringLiteral("第 %1 步（%2 %3）没有拿到完成帧：%4").arg(probe->index)
                     .arg(KindName(step.kind), War3Map::Modules::RenderBackendKey(step.backend), snapshot.value("status_text").toString()));
             }
@@ -240,6 +264,8 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
             {"backend_notice", snapshot.value("backend_notice")},
             {"window_before", QString::number(probe->windowBefore, 16)},
             {"window_after", QString::number(static_cast<qulonglong>(view->winId()), 16)},
+            {"new_renderer", newRenderer},
+            {"size_after", QStringLiteral("%1x%2").arg(view->width()).arg(view->height())},
             {"process", ProcessSample()}};
         probe->records.append(record);
         QFile file(QDir(probe->directory).filePath(QStringLiteral("restart-probe.jsonl")));
