@@ -61,6 +61,10 @@ void TestSunShadows(const RendererOwner& renderer) {
     Require(api->getSunShadowStatus(renderer.handle, &shortStatus) != 0, "short sun shadow status accepted");
     Require(api->getSunShadowStatus(nullptr, &shortStatus) != 0, "null renderer sun shadow status accepted");
     const auto settings = SunShadowTestSettings();
+    // 0.1.30：两个后端都报“不投影”层能力（D3D11 没有模型投影，照样接受这一位）。
+    std::uint32_t layerCaps = 0;
+    Require(api->getModelLayerCapabilities && api->getModelLayerCapabilities(renderer.handle, &layerCaps) == 0
+        && (layerCaps & WAR3_RENDER_MODEL_LAYER_CAP_NO_SHADOW_CAST), "backend did not report the no-shadow-cast layer capability");
     if (!testedVulkan) {
         Require(!(flags & WAR3_RENDER_VIEWPORT_CAP_SUN_SHADOWS), "D3D11 reported sun shadows");
         Require(api->setSunShadows(renderer.handle, &settings) != 0, "D3D11 accepted sun shadows");
@@ -186,6 +190,18 @@ void TestSunShadows(const RendererOwner& renderer) {
     Require(castsWith(2, 1.0f), "blend layer did not cast");
     Require(!castsWith(2, 0.01f), "blend layer below 4/255 cast");
     Require(!castsWith(3, 1.0f), "additive layer cast");
+    // 0.1.30：带“不投影”位（16）的不透明层不进级联、不计投射物 draw；阴影该落的地面和没有投射物时一样。
+    {
+        const War3RenderModelLayerV2 helper{0, 0, WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_SHADOW_CAST, 1.0f};
+        auto changed = scene;
+        changed.layers = &helper;
+        Require(api->submitModelScene(renderer.handle, &changed) == 0, "no-shadow-cast scene rejected");
+        const auto [helperLit, helperStatus] = apply(settings);
+        print("helper-shadowed", PixelAt(helperLit, view, 380, 0)); std::cout << "helper caster draws " << helperStatus.casterDrawCount << '\n';
+        Require(within(PixelAt(helperLit, view, 380, 0), shadowed, 1) && helperStatus.casterDrawCount == 0,
+            "no-shadow-cast layer cast a sun shadow or counted as a caster");
+        Require(!within(PixelAt(apply(visibility).first, view, 380, 0), {0, 0, 0}, 25), "no-shadow-cast layer shows in the visibility view");
+    }
 
     // 逐级联裁剪（ShadowCasterCull.h，边缘与公式另有单元测试）：五个模型各用一块方片——原投射物、x 远在外、
     // 非均匀缩放加旋转且 y 远在外、沿光线在远端之外、朝太阳高悬在近端之外（影子落在地面 (0,-700)，必须照常投影）。

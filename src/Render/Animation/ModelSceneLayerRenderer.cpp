@@ -1,6 +1,7 @@
 #include "War3MapCore/Render/ModelSceneLayerRenderer.h"
 #include "AnimationParticleMaterial.h"
 #include "AnimationMaterialFrame.h"
+#include "War3MapCore/Render/ModelShadowCast.h"
 #include <limits>
 #include <exception>
 
@@ -48,6 +49,9 @@ Status ModelSceneLayerRenderer::Submit(std::shared_ptr<const AnimatedModelScene>
     if (expected && role_ != role) return Failure("MODEL_LAYER_ROLE_CHANGED", "同一附加层不能改变展示角色；须先移除。");
     if (expected == std::numeric_limits<std::uint64_t>::max()) return Failure("MODEL_LAYER_REVISION_EXHAUSTED", "附加层修订已耗尽。");
     AnimatedSceneDescriptor descriptor; descriptor.Refresh(*scene, *frame);
+    ModelShadowCastLayers shadowCast; // 去掉“不投影”位的副本须活到提交返回
+    descriptor.scene.layers = shadowCast.Prepare(descriptor.scene.layers, descriptor.scene.layerCount,
+        ModelNoShadowCastSupported(api_, handle_));
     War3RenderColoredSkinnedSceneV2 colored{};
     const auto* model = &descriptor.scene;
     if (!scene->meshColors.empty()) {
@@ -70,6 +74,7 @@ Status ModelSceneLayerRenderer::Submit(std::shared_ptr<const AnimatedModelScene>
     if (api_->submitModelSceneLayer(handle_, &input) != 0)
         return Failure("MODEL_LAYER_SUBMIT_REJECTED", "附加模型层未接收；主世界保持原状。");
     scene_ = std::move(scene); frame_ = std::move(frame); parentEpoch_ = target.parentModelEpoch; revision_ = expected + 1; role_ = role;
+    shadowCast.AppendTo(particleWarning);
     return particleWarning;
 } catch (const std::exception&) { return Failure("MODEL_LAYER_SUBMIT_FAILED", "附加模型层准备失败；未宣称上传成功。"); }
 Status ModelSceneLayerRenderer::Update(std::shared_ptr<const AnimationFrame> frame) {

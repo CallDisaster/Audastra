@@ -1,5 +1,6 @@
 #include "War3MapCore/Render/ModelAnimation.h"
 #include "War3MapCore/Render/AnimationRenderer.h"
+#include "War3MapCore/Render/WorldModelScene.h"
 #include "../src/Render/Scene/ModelSkinInput.h"
 #include "../src/Render/Particles/ParticleInput.h"
 #include "AnimationTestModel.h"
@@ -765,6 +766,13 @@ std::int32_t WAR3_RENDER_CALL Update(War3RendererHandle h,const War3RenderSkinUp
 }
 std::int32_t WAR3_RENDER_CALL StatusMock(War3RendererHandle,War3RenderSkinStatusV2*) { return 0; }
 std::int32_t WAR3_RENDER_CALL CaptureMock(War3RendererHandle,void*,std::uint64_t,War3RenderSkinnedCapturedFrameV2*) { return 1; }
+std::uint32_t mockLayerCapabilities=0;
+std::int32_t WAR3_RENDER_CALL LayerCapabilitiesMock(War3RendererHandle,std::uint32_t* flags) { *flags=mockLayerCapabilities; return 0; }
+// 旧插件按 0.1.29 的规则把 16 当未知位整份拒绝。
+std::int32_t WAR3_RENDER_CALL OldSubmit(War3RendererHandle h,const War3RenderSkinnedModelSceneV2* p) {
+    for (std::uint32_t i=0;i<p->layerCount;++i) if (p->layers[i].flags & ~15u) return 1;
+    return Submit(h,p);
+}
 void Patch(std::vector<std::byte>& bytes,std::string_view tag,std::size_t offset,std::uint32_t value) {
     const auto at=std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()).find(tag);
     Require(at!=std::string_view::npos && at+offset+4<=bytes.size(),"patch target");
@@ -1434,6 +1442,42 @@ void ParticleService() {
         recovered->particleLinks[0].resetReason=="recover","particle hidden checkpoint poisoned recovery");
     std::cout<<"particle_service=two_instances explicit_clocks replay_cancel_anchor_budget=passed pure_zero_nonzero_zero=passed\n";
 }
+// “不投影”位按插件能力提交：没有能力接口或没报能力时提交去掉 16 的层并给警告；报了能力原样提交、不警告。
+void ShadowCastSubmission() {
+    const auto cube=Good(CreateCheckerCubeAsset(128,{0,1,0.0471f},1));
+    Require((cube->Meshes()[0].flags & WAR3_RENDER_MODEL_NO_SHADOW_CAST)!=0,"helper cube lost the no-shadow-cast flag");
+    AnimationInstanceSpec spec; spec.identity={1,5}; spec.hostKey="editor-helper"; spec.model.modelPath="editor-helper";
+    spec.model.ownedStaticAsset=cube;
+    const AnimationResourceReader noRead=[](std::string_view,std::uint64_t) {
+        return Result<AnimationResource>::Failure("Test","UNEXPECTED_READ","owned helper reads nothing");
+    };
+    auto service=Good(ModelAnimationService::Create({5,0,"shadow-cast-fixture"},std::span(&spec,1),noRead));
+    const auto frame=Good(service->Prepare(nullptr));
+    const auto warned=[](const Status& status) {
+        return std::any_of(status.diagnostics.begin(),status.diagnostics.end(),
+            [](const auto& d) { return d.code=="MODEL_NO_SHADOW_CAST_UNSUPPORTED"; });
+    };
+    const auto submitted=[](const MockBackend& mock) {
+        std::uint32_t all=0; for (const auto& layer:mock.model.layers) all|=layer.flags; return all;
+    };
+    for (const int mode:{0,1,2}) { // 0 没有能力接口；1 有接口但没报这一位；2 报了
+        MockBackend mock;
+        War3RenderPluginApiV2 api{}; api.structSize=sizeof(api); api.apiVersion=WAR3_RENDER_PLUGIN_API_V2;
+        api.submitSkinnedModelScene=mode==2 ? Submit : OldSubmit; api.updateSkinMatrices=Update;
+        api.getSkinStatus=StatusMock; api.captureSkinnedFrameRgba=CaptureMock;
+        if (mode) api.getModelLayerCapabilities=LayerCapabilitiesMock;
+        mockLayerCapabilities=mode==2 ? WAR3_RENDER_MODEL_LAYER_CAP_NO_SHADOW_CAST|WAR3_RENDER_MODEL_LAYER_CAP_SKY
+            : WAR3_RENDER_MODEL_LAYER_CAP_GROUND_DECAL_PREVIEW|WAR3_RENDER_MODEL_LAYER_CAP_SKY;
+        AnimationRenderer renderer(&api,&mock);
+        const auto status=renderer.Submit(service->Scene(),frame);
+        Require(status.Succeeded() && mock.staticUploads==1,"helper scene was not submitted");
+        const auto flags=submitted(mock);
+        Require((flags & WAR3_RENDER_MODEL_UNSHADED)!=0,"helper layer lost the unshaded flag");
+        if (mode==2) Require((flags & WAR3_RENDER_MODEL_NO_SHADOW_CAST)!=0 && !warned(status),"supported plugin did not get the no-shadow-cast flag");
+        else Require(!(flags & WAR3_RENDER_MODEL_NO_SHADOW_CAST) && warned(status),"old plugin got the no-shadow-cast flag or no warning");
+    }
+    std::cout<<"no_shadow_cast: old_interface=stripped+warning missing_capability=stripped+warning supported=kept\n";
+}
 void Submission() {
     Input in; auto service=in.Build(); auto frame=Good(service->Prepare(nullptr)); MockBackend mock;
     War3RenderPluginApiV2 api{}; api.structSize=sizeof(api); api.apiVersion=WAR3_RENDER_PLUGIN_API_V2; api.submitSkinnedModelScene=Submit; api.updateSkinMatrices=Update;
@@ -1467,7 +1511,7 @@ void Submission() {
 int main(int argc,char** argv) try {
     const std::string which=argc==2?argv[1]:"";
     if(which=="instances") { Instances(); WorldIsolation(); ParticleService(); LargeScene(); ParallelPoses(); ParallelPoses(2600); ParallelPoses(2600,true); WorkerSharing(false); WorkerSharing(true); ResidentFrames(); VariantActions(); ViewAdmission(); MaterialLayers(); AnimationMaterialTextureTest::Run(); } else if(which=="geometry") { Geometry(); AssetIsolation(); RequestGeometryBudget(); ModelPreviewReplacementTest::Run(); }
-    else if(which=="submission") Submission();
+    else if(which=="submission") { Submission(); ShadowCastSubmission(); }
     else if(which=="skinned-cap") SkinnedSceneVertexCap();
     else if(which=="particle-continuity") AnimationParticleContinuityTest::Run();
     else if(which=="instance-delta") AnimationInstanceDeltaTest::Run();

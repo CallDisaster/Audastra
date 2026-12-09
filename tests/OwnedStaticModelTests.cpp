@@ -164,7 +164,7 @@ void EditorHelperAssets() {
     Check(Pixel(checker, 0, 0) == std::array{0, 255, 12, 255} && Pixel(checker, 15, 15) == std::array{0, 255, 12, 255}
         && Pixel(checker, 16, 0) == std::array{0, 0, 0, 255} && Pixel(checker, 16, 16) == std::array{0, 255, 12, 255},
         "stand-in checker squares are not 16 pixels of colour and black");
-    Check(cube->Meshes()[0].filterMode == 0 && cube->Meshes()[0].alpha == 1 && cube->Meshes()[0].flags == WAR3_RENDER_MODEL_UNSHADED,
+    Check(cube->Meshes()[0].filterMode == 0 && cube->Meshes()[0].alpha == 1 && cube->Meshes()[0].flags == (WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_SHADOW_CAST),
         "opaque stand-in cube is blended or lit");
     const auto faint = Good(CreateCheckerCubeAsset(51.2f, {0.9647f, 0, 1}, 96.0f / 255.0f));
     Check(faint->Meshes()[0].filterMode == static_cast<std::uint32_t>(MdxFilterMode::Blend)
@@ -234,7 +234,7 @@ void EditorHelperAssets() {
     const auto& bakedMesh = baked->Meshes()[0];
     Check(Near(bakedMesh.vertices[1].x, 51.2f) && Near(bakedMesh.vertices[2].z, 51.2f), "helper model was not scaled");
     Check(bakedMesh.filterMode == static_cast<std::uint32_t>(MdxFilterMode::Blend) && Near(bakedMesh.alpha, 96.0f / 255.0f)
-        && bakedMesh.flags == (WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_DEPTH_WRITE),
+        && bakedMesh.flags == (WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_DEPTH_WRITE | WAR3_RENDER_MODEL_NO_SHADOW_CAST),
         "translucent helper model is not unlit blended without depth write");
     Check(Pixel(baked->Textures()[0], 0, 0) == std::array{100, 0, 200, 255}, "geoset colour was not baked into the texture");
     material.layers[0].shadingFlags = 0x1 | 0x10 | 0x20 | 0x80; model.materials[0] = material;

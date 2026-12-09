@@ -197,7 +197,8 @@ Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateCheckerCubeAsset(
         || std::any_of(rgb.begin(), rgb.end(), [](float value) { return !std::isfinite(value) || value < 0 || value > 1; }))
         return Output::Failure("Render.OwnedStatic", "WORLD_HELPER_CUBE_INVALID", "替身立方体的边长、颜色或透明度无效。");
     OwnedModelMesh mesh; mesh.textureIndex = 0; mesh.alpha = alpha;
-    mesh.flags = WAR3_RENDER_MODEL_UNSHADED | (alpha < 1 ? WAR3_RENDER_MODEL_NO_DEPTH_WRITE : 0u);
+    // 编辑器辅助模型：不受光照、不投影（插件不支持时提交前去掉“不投影”位并给警告）。
+    mesh.flags = WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_SHADOW_CAST | (alpha < 1 ? WAR3_RENDER_MODEL_NO_DEPTH_WRITE : 0u);
     mesh.filterMode = alpha < 1 ? static_cast<std::uint32_t>(MdxFilterMode::Blend) : static_cast<std::uint32_t>(MdxFilterMode::None);
     AppendBox(mesh, edge / 2, edge / 2, edge);
     constexpr std::uint32_t size = 64, square = 16;
@@ -354,7 +355,7 @@ Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateEditorHelperModelAsse
         // 编辑器辅助网格一律不受光照（WarVK 光照不改它的颜色）；混合等半透明层不写深度，叠放时结果不随绘制顺序变。
         // 其余 MDX 层标志按 WorldModelScene 的规则转；辅助网格一律双面画，0x10 双面位不用转。
         const bool translucent = mesh.filterMode >= static_cast<std::uint32_t>(MdxFilterMode::Blend);
-        mesh.flags = WAR3_RENDER_MODEL_UNSHADED
+        mesh.flags = WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_SHADOW_CAST
             | ((layer.shadingFlags & 0x20u) ? WAR3_RENDER_MODEL_UNFOGGED : 0u)
             | ((layer.shadingFlags & 0x80u) || translucent ? WAR3_RENDER_MODEL_NO_DEPTH_WRITE : 0u);
         mesh.alpha = alpha;

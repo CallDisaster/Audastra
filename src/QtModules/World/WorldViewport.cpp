@@ -3,6 +3,7 @@
 #include "WorldFrameRelease.h"
 #include "WorldRenderAdapter.h"
 #include "War3MapCore/Render/RenderAdapterPlugin.h"
+#include "War3MapCore/Render/ModelShadowCast.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/PluginReliability.h"
 #include "WorldSelectionPresentation.h"
@@ -651,9 +652,17 @@ bool WorldViewport::SubmitModels(const Render::WorldModelScene* models) {
         SetStatus(QString::fromStdString(status.diagnostics.front().code + ": " + status.diagnostics.front().message));
         return false;
     }
-    const auto descriptor = Render::DescribeModelScene(models ? *models : empty);
+    auto descriptor = Render::DescribeModelScene(models ? *models : empty);
+    // 编辑器辅助模型带“不投影”位；插件没报这个能力时提交去掉这一位的层表（旧插件收到会整份拒绝）。
+    // 描述符可能带采样器尾部，所以两处的层指针一起换，不另拷基础结构体。
+    Render::ModelShadowCastLayers shadowCast;
+    const auto* layers = shadowCast.Prepare(descriptor.scene.layers, descriptor.scene.layerCount,
+        Render::ModelNoShadowCastSupported(api_, renderer_));
+    descriptor.scene.layers = layers; descriptor.samplerScene.base.layers = layers;
     const auto* input = descriptor.StaticScene();
     if (!input) return false;
+    if (!shadowCast.Warning().diagnostics.empty())
+        SetStatus(QString::fromStdString(shadowCast.Warning().diagnostics.front().message));
     // 静态显示路径没有表面材质尾部：照旧着色，并说明材质未显示。
     const auto noteSurfaces = [&] {
         if (models && !models->modelSurfaces.empty()) SetStatus(tr("静态模型显示不含地图表面材质，法线/ORM 未显示"));

@@ -1754,7 +1754,9 @@ std::int32_t WAR3_RENDER_CALL GetModelLayersTarget(War3RendererHandle handle, Wa
 }
 std::int32_t WAR3_RENDER_CALL GetModelLayerCapabilities(War3RendererHandle handle, std::uint32_t* output) noexcept {
     if (!handle || !output) return kInvalid;
-    *output = WAR3_RENDER_MODEL_LAYER_CAP_GROUND_DECAL_PREVIEW | WAR3_RENDER_MODEL_LAYER_CAP_SKY;
+    // D3D11 没有模型投影，也报“不投影”能力并接受这一位，两个后端收到的场景完全相同。
+    *output = WAR3_RENDER_MODEL_LAYER_CAP_GROUND_DECAL_PREVIEW | WAR3_RENDER_MODEL_LAYER_CAP_SKY
+        | WAR3_RENDER_MODEL_LAYER_CAP_NO_SHADOW_CAST;
     return 0;
 }
 std::int32_t WAR3_RENDER_CALL GetStaticModelSamplerCapabilities(War3RendererHandle handle,

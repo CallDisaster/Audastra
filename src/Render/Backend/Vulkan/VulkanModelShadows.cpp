@@ -280,6 +280,8 @@ void VulkanScene::ModelBatch::DrawShadowCasters(Frame& frame, ShadowCasterPass& 
         // 贴图 alpha × 层 alpha × GEOA，阈值分别是 192/255 与 4/255；WarVK 让开着 Alpha 测试的绘制投影，这里相同：
         // 静态层 alpha 折进阈值（贴图 alpha < 阈值 / 层 alpha），层 alpha 低于阈值时整层都被丢弃，不投影；
         // 动态层 alpha 与 GEOA 逐实例变化，只比阈值（与 WarVK 只比贴图 alpha 相同），为 0 时由顶点着色器整片移出。
+        // 带“不投影”位的层（编辑器辅助模型）不进太阳级联和点光立方面，也就不计入投射物 draw 数。
+        if (layer.flags & WAR3_RENDER_MODEL_NO_SHADOW_CAST) return false;
         if (layer.filterMode >= 3) return false;
         transparent = layer.filterMode != 0;
         const float reference = layer.filterMode == 1 ? kTransparentAlphaRef : kBlendAlphaRef;

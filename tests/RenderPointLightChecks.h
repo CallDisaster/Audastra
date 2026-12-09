@@ -164,6 +164,18 @@ void TestPointLights(const RendererOwner& renderer) {
     half.lights[0].shadowIntensity = 0.5f;
     const auto halfShadow = PixelAt(apply(&half).first, view, 300, 0);
     Require(halfShadow[2] > offShadow[2] + 5 && halfShadow[2] < PixelAt(lit, view, 300, 0)[2] - 5, "half shadow intensity");
+    // 0.1.30：带“不投影”位（16）的层不进立方面、不计投射物 draw；影子该落的地面和只照亮时一样。
+    {
+        const War3RenderModelLayerV2 helper{0, 0, WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_SHADOW_CAST, 1.0f};
+        auto changed = scene;
+        changed.layers = &helper;
+        Require(api->submitModelScene(renderer.handle, &changed) == 0, "no-shadow-cast point scene rejected");
+        const auto [helperCast, helperStatus] = apply(&shadowed);
+        print("helper-shadow", PixelAt(helperCast, view, 300, 0)); std::cout << "helper caster draws " << helperStatus.casterDrawCount << '\n';
+        Require(within(PixelAt(helperCast, view, 300, 0), PixelAt(lit, view, 300, 0), 3) && helperStatus.casterDrawCount == 0,
+            "no-shadow-cast layer blocked the point light or counted as a caster");
+        Require(api->submitModelScene(renderer.handle, &scene) == 0, "point light caster scene restore rejected");
+    }
 
     // 裁剪开与关（AUDASTRA_SUN_SHADOW_CULL=0）逐像素相同；开时方片只画在照得到它的面上。
     Require(SetEnvironmentVariableA("AUDASTRA_SUN_SHADOW_STATS", "1") != 0, "cull stats switch not set");

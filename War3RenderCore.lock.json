@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "0.1.29",
+  "version": "0.1.30",
   "repository": "https://github.com/CallDisaster/Audastra-RenderCore.git",
-  "commit": "e1436f256cf8a3bf093c53ddc81c112c0745d6f0",
+  "commit": "3d8345d470c0ee600af561b216f074b5f6f0247a",
   "files": [
     {
       "path": ".gitattributes",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CMakeLists.txt",
-      "sha256": "59df93d2c4536b24e6578bc994f9ab046979d0f795383377d978aa4b0940ea7a"
+      "sha256": "d1cb66024ca159f8c449d0e1676f3acef00259d0caefcf27e9b47237db1eb854"
     },
     {
       "path": "COPYRIGHT.md",
@@ -26,7 +26,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "3427d895ed2b236c30826af929bc8bda609ec12d24362d6f890e0d982cb035ac"
+      "sha256": "7088ce4ca5ed45ab5b1c82dab3f4f0e3800a1a28749179fd60af4649fc5ea470"
     },
     {
       "path": "docs/DRAW_ASSET_VIEW.md",
@@ -122,7 +122,7 @@
     },
     {
       "path": "include/War3MapCore/RenderPluginModelLayers.h",
-      "sha256": "67cc1205dc89dca4379246b40aef0c251dc500935c6015071994c47ccca52a3d"
+      "sha256": "1f0012df6015ccf8cf462dcaf3f45b5d6ef2feb60bd7f8f5de45acd680ed6387"
     },
     {
       "path": "include/War3MapCore/RenderPluginParticleMaterial.h",
@@ -130,7 +130,7 @@
     },
     {
       "path": "include/War3MapCore/RenderPluginPointLights.h",
-      "sha256": "1f4b962901c63a5e1e935edb0b910389f13307e26d033de9dab1b954916da8ff"
+      "sha256": "4117db0066828da78664df12c6557fbf59c9cf332e28da9aec6f10f3114a9d86"
     },
     {
       "path": "include/War3MapCore/RenderPluginStaticSamplers.h",
@@ -138,7 +138,7 @@
     },
     {
       "path": "include/War3MapCore/RenderPluginSunShadows.h",
-      "sha256": "ea4c54f21e8510cee73b8907a2e13a80eecd55bb8dc80c09a490ce5544c914da"
+      "sha256": "1f77590aa6c8f975774077252fb0d0e0eddd3c4f2be32d1bd3e50dbaf9513c63"
     },
     {
       "path": "include/War3MapCore/RenderPluginSurfaceMaterial.h",
@@ -158,7 +158,7 @@
     },
     {
       "path": "include/War3MapCore/RenderPluginV2.h",
-      "sha256": "d300e0ee0ecd09e2f07dce200e0d4ee736f96db36a30a88c13eb910969bcdc71"
+      "sha256": "65870af79988606f11be5a2cf5cb8429f38e9080d2d2f0e7b0cb68e72b84ea48"
     },
     {
       "path": "include/War3MapCore/RenderPluginViewportLighting.h",
@@ -602,7 +602,7 @@
     },
     {
       "path": "tests/RenderSkinAssetAppendTests.cpp",
-      "sha256": "dbfbf0ddb130dfc9f096155fb4c78ab480cc4ec6dabb30042388323fed09369a"
+      "sha256": "feb5756c0ed4818708e8905a0c041e5929e5f731ed0209b3da670b6875d80b80"
     },
     {
       "path": "tests/RenderSkinFixture.h",
@@ -610,7 +610,7 @@
     },
     {
       "path": "tests/RenderSkinInputTests.cpp",
-      "sha256": "7ae4e919123a9c45de8d387431795062946f9a99ec3381a76bcad377aea93d0a"
+      "sha256": "8ac8e41bd45510cc74fde6471facae3a3eaf68c929bde84d37e85e1b9fc61660"
     },
     {
       "path": "tests/RenderSkinRosterTests.cpp",

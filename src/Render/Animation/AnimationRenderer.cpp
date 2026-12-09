@@ -3,6 +3,7 @@
 #include "AnimationParticleMaterial.h"
 #include "AnimationMaterialFrame.h"
 #include "AnimationSurfaceMaterial.h"
+#include "War3MapCore/Render/ModelShadowCast.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -221,6 +222,7 @@ Result<std::uint64_t> AnimationRenderer::QueueRoster(std::shared_ptr<const Anima
     request.visibility = &mask;
     War3RenderEditorAssetRosterV2 extended{};
     War3RenderAssetAppendV2 append{};
+    ModelShadowCastLayers appendShadowCast; // 追加层表的副本须活到提交返回
     War3RenderSurfaceAssetAppendV2 surfaceAppend{};
     auto surfaceWarning = Status::Ok();
     ModelSceneDescriptor modelTextures, particleTextures;
@@ -241,7 +243,8 @@ Result<std::uint64_t> AnimationRenderer::QueueRoster(std::shared_ptr<const Anima
         append.colorCount = scene->meshColors.empty() ? 0 : append.meshCount;
         append.vertices = SuffixData(scene->vertices, scene_->vertices.size());
         append.indices = SuffixData(scene->geometry.indices, scene_->geometry.indices.size());
-        append.layers = SuffixData(scene->geometry.layers, scene_->geometry.layers.size());
+        append.layers = appendShadowCast.Prepare(SuffixData(scene->geometry.layers, scene_->geometry.layers.size()),
+            append.layerCount, ModelNoShadowCastSupported(api_, handle_));
         append.meshes = SuffixData(scene->meshes, scene_->meshes.size());
         append.models = SuffixData(scene->models, scene_->models.size());
         append.colors = append.colorCount ? SuffixData(scene->meshColors, scene_->meshes.size()) : nullptr;
@@ -278,6 +281,8 @@ Result<std::uint64_t> AnimationRenderer::QueueRoster(std::shared_ptr<const Anima
     auto result=Output::Success(ticket);
     result.diagnostics=std::move(particleWarning.diagnostics);
     result.diagnostics.insert(result.diagnostics.end(), surfaceWarning.diagnostics.begin(), surfaceWarning.diagnostics.end());
+    result.diagnostics.insert(result.diagnostics.end(), appendShadowCast.Warning().diagnostics.begin(),
+        appendShadowCast.Warning().diagnostics.end());
     return result;
 } catch (const std::exception&) { return Result<std::uint64_t>::Failure("Render.Animation", "ANIMATION_ROSTER_FAILED", "实例事务准备失败，未替换Target。"); }
 Result<War3RenderInstanceRosterResultV2> AnimationRenderer::CancelRoster(std::uint64_t ticket) {
@@ -367,6 +372,9 @@ Status AnimationRenderer::Submit(std::shared_ptr<const AnimatedModelScene> scene
         })))
         return Failure("ANIMATION_SCENE_EMPTY","没有可绘制模型或受支持的粒子实例，未提交空场景。");
     AnimatedSceneDescriptor descriptor; descriptor.Refresh(*scene,*frame);
+    ModelShadowCastLayers shadowCast; // 去掉“不投影”位的副本须活到提交返回
+    descriptor.scene.layers=shadowCast.Prepare(descriptor.scene.layers,descriptor.scene.layerCount,
+        ModelNoShadowCastSupported(api_,handle_));
     if (!scene->meshColors.empty() && scene->meshColors.size()!=scene->meshes.size())
         return Failure("ANIMATION_COLOR_MAPPING","静态颜色数量与网格数量不一致。");
     bool nonWhite=false;
@@ -451,6 +459,7 @@ Status AnimationRenderer::Submit(std::shared_ptr<const AnimatedModelScene> scene
     particleMode_ = scene->particlesEnabled && scene->particleInstanceCount;
     scene_=std::move(scene); frame_=std::move(frame);
     particleWarning.diagnostics.insert(particleWarning.diagnostics.end(),surfaceWarning.diagnostics.begin(),surfaceWarning.diagnostics.end());
+    shadowCast.AppendTo(particleWarning);
     return particleWarning;
 } catch (const std::exception&) { return Failure("ANIMATION_SUBMIT_FAILED","动画提交失败，未宣称上传成功。"); }
 std::optional<AnimationPreparedMode> AnimationRenderer::PreparedMode() const {
