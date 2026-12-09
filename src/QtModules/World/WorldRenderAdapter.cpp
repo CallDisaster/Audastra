@@ -1,5 +1,6 @@
 #include "WorldRenderAdapter.h"
 
+#include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/InstalledPluginPackages.h"
 #include "War3MapCore/Render/RenderAdapters.h"
@@ -135,8 +136,14 @@ void PinRenderBackendModules(RenderBackend backend, const QString& libraryPath) 
     for (const auto& module : modules) {
         if (pinnedModules.contains(module, Qt::CaseInsensitive)) continue;
         HMODULE handle = nullptr;
-        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(module.utf16()), &handle))
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(module.utf16()), &handle)) {
             pinnedModules << module;
+            continue;
+        }
+        // 钉不住时，这个后端的 DLL 会在最后一个渲染器销毁后被卸载，下次切回再装；记下路径和错误码，不静默。
+        const auto error = GetLastError();
+        War3Map::RunLog::Warning("渲染后端", (QStringLiteral("没能钉住渲染模块 %1（错误码 %2），切换后端时它可能被卸载再重新装载")
+            .arg(module).arg(error)).toStdString());
     }
 }
 
