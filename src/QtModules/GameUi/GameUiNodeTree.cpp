@@ -574,6 +574,7 @@ void GameUiModule::ToggleExtraSelection(std::uint32_t node) {
     if (extraKeys_.contains(key)) extraKeys_.removeAll(key);
     else extraKeys_.push_back(key);
     SyncExtraSelection();
+    selectionReporter_.Queue();
 }
 
 // 加选写回节点树与画布（节点树的选中改动不再反过来改加选）。
