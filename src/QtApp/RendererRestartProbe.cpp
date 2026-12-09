@@ -250,17 +250,23 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
             }
             return growth;
         };
-        // 句柄预期：Event 一个不许涨，其余类型最多 +1（单次抖动）。Vulkan 实例进程内共用、驱动不再随渲染器销毁被卸载
-        // （以前驱动每卸载一次留下约 4 个 Event）；再涨就是新的泄漏。
+        // 句柄预期：其余类型最多 +1（单次抖动）；Event 只放过随新起线程带来的那几个（线程池工作线程来去时自带的
+        // 等待事件，和线程同起同落），即 min(Event 增长, max(Thread 增长, 0))，超出的一个不许涨。Thread 本身最多 +1，
+        // 所以最多放过 1 个 Event。Vulkan 实例进程内共用、驱动不再随渲染器销毁被卸载（以前驱动每卸载一次留下约 4 个
+        // Event，线程不涨）；再涨就是新的泄漏。
+        struct Judgement { QJsonObject breaches; qint64 threadBoundEvents = 0; };
         const auto judge = [&breaches](const QString& label, const QJsonObject& growth) {
-            QJsonObject budgetBreaches;
+            Judgement result;
+            const auto eventGrowth = growth.value("Event").toInteger();
+            const auto threadGrowth = growth.value("Thread").toInteger();
+            result.threadBoundEvents = std::max<qint64>(0, std::min<qint64>(eventGrowth, std::max<qint64>(threadGrowth, 0)));
             for (auto it = growth.begin(); it != growth.end(); ++it) {
-                const qint64 allowed = it.key() == QStringLiteral("Event") ? 0 : 1;
+                const qint64 allowed = it.key() == QStringLiteral("Event") ? result.threadBoundEvents : 1;
                 if (it.value().toInteger() <= allowed) continue;
-                budgetBreaches.insert(it.key(), QJsonObject{{"growth", it.value()}, {"allowed", allowed}});
+                result.breaches.insert(it.key(), QJsonObject{{"growth", it.value()}, {"allowed", allowed}});
                 breaches << QStringLiteral("%1 %2 +%3（容许 %4）").arg(label, it.key()).arg(it.value().toInteger()).arg(allowed);
             }
-            return budgetBreaches;
+            return result;
         };
         for (const auto* backend : {"d3d11", "vulkan"}) {
             QJsonArray threads, handles, privateMib, handlesAfterDestroy, handlesAfterCreate, gdi, user;
@@ -285,7 +291,7 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
             }
             const auto typeGrowth = growthOf(types);
             const qint64 rounds = types.size() >= 3 ? static_cast<qint64>(types.size() - 2) : 0;
-            const auto budgetBreaches = judge(QLatin1String(backend), typeGrowth);
+            const auto judgement = judge(QLatin1String(backend), typeGrowth);
             const auto rising = [](const QJsonArray& values) {
                 if (values.size() < 3) return false;
                 for (qsizetype i = 1; i < values.size(); ++i)
@@ -296,8 +302,8 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
                 {"threads_always_rising", rising(threads)}, {"handles_always_rising", rising(handles)},
                 {"handles_after_destroy", handlesAfterDestroy}, {"handles_after_create", handlesAfterCreate},
                 {"gdi_objects", gdi}, {"user_objects", user},
-                {"handle_type_growth_after_first", typeGrowth}, {"handle_budget_breaches", budgetBreaches},
-                {"rounds_in_growth", rounds}});
+                {"handle_type_growth_after_first", typeGrowth}, {"handle_budget_breaches", judgement.breaches},
+                {"thread_bound_events", judgement.threadBoundEvents}, {"rounds_in_growth", rounds}});
         }
         // 浮出/停靠段：只收 kind 为 float/dock、且后端和第一次浮出相同的记录，基准取段内前两次里较大的那个。
         // 段后那次跨后端的重启不进句柄增长（基准和终点不在同一后端上，比较没有意义）；驱动常驻检查仍覆盖它。
@@ -316,9 +322,10 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
             }
             if (!types.empty()) {
                 const auto growth = growthOf(types);
+                const auto judgement = judge(QStringLiteral("浮出/停靠段"), growth);
                 summary.insert(QStringLiteral("float_segment"), QJsonObject{{"steps", steps}, {"backend", floatBackend},
-                    {"handle_type_growth_after_first", growth},
-                    {"handle_budget_breaches", judge(QStringLiteral("浮出/停靠段"), growth)}});
+                    {"handle_type_growth_after_first", growth}, {"handle_budget_breaches", judgement.breaches},
+                    {"thread_bound_events", judgement.threadBoundEvents}});
             }
         }
         // 用过 Vulkan 以后，Vulkan 驱动（第一次 Vulkan 步时在的那几个驱动模块）在之后每一步都必须还在：
