@@ -6,9 +6,11 @@
 // - 界面页：画布单选、再点同一个、画布 Ctrl 加选、节点树 Ctrl 加选、画布单选回到一个、清空、再清空一次。
 // 框选和画布点击直接发视口、画布自己的信号（命中测试这次没改）；场景目录、节点树和键盘走真的鼠标键盘事件。
 // 只改选中：不拖动、不删除、不保存。结果写 selection-probe.jsonl 和 summary.json；全部符合预期时退出 0，否则 4。
+// 每个阶段和每一步的开始写进 selection-progress.txt；界面线程卡住 20 秒起在同一文件里记调用栈，卡 4 分钟结束进程（退出码 5）。
 #include "MainWindow.h"
 
 #include "GameUiCanvas.h"
+#include "ProbeStallWatch.h"
 #include "GameUiModule.h"
 #include "GameUiNodeTree.h"
 #include "WorldAnimationPlayer.h"
@@ -92,6 +94,7 @@ struct SelectionProbe {
     qint64 slowestActMs = 0;
     QJsonObject facts;
     War3Map::Plugins::EventBus::Subscription subscription = 0;
+    std::shared_ptr<ProbeStallWatch> watch; // 进度与卡顿记录
 };
 
 constexpr qint64 kSlowActMs = 3000;
@@ -135,7 +138,10 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
     auto probe = std::make_shared<SelectionProbe>();
     probe->directory = directory;
     QFile(QDir(directory).filePath(QStringLiteral("selection-probe.jsonl"))).remove();
+    QFile(QDir(directory).filePath(QStringLiteral("selection-progress.txt"))).remove();
     probe->clock.start();
+    probe->watch = std::make_shared<ProbeStallWatch>(QDir(directory).filePath(QStringLiteral("selection-progress.txt")));
+    probe->watch->Beat(QStringLiteral("start"));
     const auto subscribed = Events().Subscribe(SelectionBroadcast::kChangedEvent, "probe.selection-events",
         [probe](const War3Map::Plugins::Event& event) {
             Seen seen;
@@ -378,6 +384,8 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
         summary.insert("seconds", probe->clock.elapsed() / 1000.0);
         QFile file(QDir(probe->directory).filePath(QStringLiteral("summary.json")));
         if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) file.write(QJsonDocument(summary).toJson());
+        if (probe->watch) probe->watch->Beat(QStringLiteral("finished: %1").arg(reason.isEmpty() ? QStringLiteral("ok") : reason));
+        probe->watch.reset();
         QCoreApplication::exit(passed ? 0 : 4);
     };
 
@@ -387,10 +395,9 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
     connect(timer, &QTimer::timeout, this, [this, probe, world, gameUi, buildWorld, buildUi, evaluate, finish] {
         if (!world || !gameUi) { finish(QStringLiteral("模块不在了")); return; }
         const auto waitReady = [&](bool ready, int timeoutMs, const QString& timeoutReason) {
-            if (!ready) {
-                if (probe->phaseClock.elapsed() > timeoutMs) finish(timeoutReason);
-                return false;
-            }
+            // 超时按阶段总时长算：就绪了但实例数一直在变（readyClock 不断重置）也要停下来。
+            if (probe->phaseClock.elapsed() > timeoutMs) { finish(timeoutReason); return false; }
+            if (!ready) return false;
             if (!probe->readyClock.isValid()) probe->readyClock.start();
             return probe->readyClock.elapsed() >= 2000;
         };
@@ -403,7 +410,8 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
             if (instances != probe->worldInstancesSeen) { probe->worldInstancesSeen = instances; probe->readyClock.invalidate(); }
             const bool ready = view && view->HasModelInstances() && view->BackendDiagnosticSnapshot().value("renderer_ready").toBool()
                 && player && player->Ready();
-            if (!waitReady(ready, 180000, QStringLiteral("世界页三分钟内没有载入摆放"))) return;
+            probe->watch->Beat(QStringLiteral("wait-world instances=%1 ready=%2").arg(instances).arg(ready ? 1 : 0));
+            if (!waitReady(ready, 180000, QStringLiteral("世界页三分钟内没有载入摆放或实例数一直在变"))) return;
             probe->seen.clear();
             buildWorld();
             probe->phase = Phase::World;
@@ -413,6 +421,7 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
             auto* page = gameUi->Widget();
             const auto* nodes = page ? page->findChild<QTreeWidget*>(QStringLiteral("gameUiNodes")) : nullptr;
             const bool ready = gameUi->Tree() && nodes && nodes->topLevelItemCount() > 0;
+            probe->watch->Beat(QStringLiteral("wait-ui ready=%1").arg(ready ? 1 : 0));
             if (!waitReady(ready, 120000, QStringLiteral("界面页两分钟内没有载入节点"))) return;
             probe->seen.clear();
             buildUi();
@@ -435,14 +444,17 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
         if (probe->acting) {
             probe->seen.clear();
             probe->stepStartMs = probe->clock.elapsed();
+            probe->watch->Beat(QStringLiteral("%1/%2 act").arg(step.module, step.name));
             QElapsedTimer act;
             act.start();
             probe->skipped = step.act();
             probe->actMs = act.elapsed();
+            probe->watch->Beat(QStringLiteral("%1/%2 settle (act %3 ms)").arg(step.module, step.name).arg(probe->actMs));
             probe->acting = false;
             probe->stepClock.start();
             return;
         }
+        probe->watch->Beat(QStringLiteral("%1/%2 settle (act %3 ms)").arg(step.module, step.name).arg(probe->actMs));
         if (probe->stepClock.elapsed() < step.settleMs) return;
         evaluate(step);
         ++probe->index;
