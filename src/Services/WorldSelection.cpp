@@ -290,9 +290,9 @@ Result<WorldSelectionSnapshot> WorldSelection::Select(const WorldSelectionContex
         && mode != SelectionMode::Subtract && mode != SelectionMode::Toggle))
         return Failure<WorldSelectionSnapshot>("WORLD_SELECTION_LIMIT", "选择操作无效或对象数超过4096。");
     // 切换按调用前的选择判定，同一批里重复的身份不会来回翻转。
-    WorldObjectIdSet before;
-    if (mode == SelectionMode::Toggle) before.insert(selected_.begin(), selected_.end());
-    const auto wasSelected = [&before](const WorldObjectId& id) { return before.contains(id); };
+    WorldObjectIdSet priorSelection;
+    if (mode == SelectionMode::Toggle) priorSelection.insert(selected_.begin(), selected_.end());
+    const auto wasSelected = [&priorSelection](const WorldObjectId& id) { return priorSelection.contains(id); };
     const auto removes = [&](const WorldObjectId& id) {
         return mode == SelectionMode::Subtract || (mode == SelectionMode::Toggle && wasSelected(id));
     };
