@@ -51,7 +51,7 @@ Status ModelSceneLayerRenderer::Submit(std::shared_ptr<const AnimatedModelScene>
     AnimatedSceneDescriptor descriptor; descriptor.Refresh(*scene, *frame);
     ModelShadowCastLayers shadowCast; // 去掉“不投影”位的副本须活到提交返回
     descriptor.scene.layers = shadowCast.Prepare(descriptor.scene.layers, descriptor.scene.layerCount,
-        ModelNoShadowCastSupported(api_, handle_));
+        ModelNoShadowCastSupported(api_, handle_), shadowCastWarned_);
     War3RenderColoredSkinnedSceneV2 colored{};
     const auto* model = &descriptor.scene;
     if (!scene->meshColors.empty()) {

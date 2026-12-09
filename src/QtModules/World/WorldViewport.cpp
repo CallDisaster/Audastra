@@ -389,6 +389,7 @@ void WorldViewport::DestroyRenderer() {
     modelLayerBridges_.clear(); modelLayerBridgeHandle_ = nullptr;
     editorPresentationTarget_.reset(); editorPresentationRevision_ = 0;
     editorVisibilityDirty_ = static_cast<bool>(instanceVisible_);
+    staticShadowCastWarned_ = false; // 新渲染器可能是另一个插件，重新判断并提示一次
     appliedProjection_ = {sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0}; // 新渲染器从旧投影开始
     appliedSunShadows_.reset(); sunShadowsRevision_ = 0; // 新渲染器里阴影是关的，随镜头重交
     appliedTerrainLight_.reset(); // 新渲染器里没有地表光，建好后重交
@@ -658,7 +659,7 @@ bool WorldViewport::SubmitModels(const Render::WorldModelScene* models) {
     // 描述符可能带采样器尾部，所以两处的层指针一起换，不另拷基础结构体。
     Render::ModelShadowCastLayers shadowCast;
     const auto* layers = shadowCast.Prepare(descriptor.scene.layers, descriptor.scene.layerCount,
-        Render::ModelNoShadowCastSupported(api_, renderer_));
+        Render::ModelNoShadowCastSupported(api_, renderer_), staticShadowCastWarned_);
     descriptor.scene.layers = layers; descriptor.samplerScene.base.layers = layers;
     const auto* input = descriptor.StaticScene();
     if (!input) return false;

@@ -19,15 +19,19 @@ namespace War3Map::Render {
 
 // 按插件能力准备要提交的层表。插件支持、或没有层带这一位时原样使用；否则提交去掉这一位的副本，
 // 并给出警告：编辑器辅助模型（阻断器点击方块、坏模型占位）在 WarVK 光照下会投影。
+// 警告每个渲染器只给一次：warned 由调用方按渲染器保存（换渲染器时随调用方对象重建或清零），已给过就只去位不再警告。
 // 副本由本对象持有，必须活到插件调用返回。
 class ModelShadowCastLayers {
 public:
-    [[nodiscard]] const War3RenderModelLayerV2* Prepare(const War3RenderModelLayerV2* layers, std::size_t count, bool supported) {
+    [[nodiscard]] const War3RenderModelLayerV2* Prepare(const War3RenderModelLayerV2* layers, std::size_t count, bool supported,
+        bool& warned) {
         if (supported || !layers || !count || std::none_of(layers, layers + count, [](const War3RenderModelLayerV2& layer) {
                 return (layer.flags & WAR3_RENDER_MODEL_NO_SHADOW_CAST) != 0;
             })) return layers;
         stripped_.assign(layers, layers + count);
         for (auto& layer : stripped_) layer.flags &= ~WAR3_RENDER_MODEL_NO_SHADOW_CAST;
+        if (warned) return stripped_.data();
+        warned = true;
         warning_ = {{{DiagnosticSeverity::Warning, "Render.Model", "MODEL_NO_SHADOW_CAST_UNSUPPORTED",
             "当前渲染插件不认“不投影”标记，编辑器辅助模型（阻断器点击方块、坏模型占位）开着 WarVK 光照时会投出影子；请更新渲染插件。",
             std::nullopt}}};

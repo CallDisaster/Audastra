@@ -639,6 +639,7 @@ private:
     std::optional<War3RenderEditorPresentationTargetV2> editorPresentationTarget_;
     std::uint64_t editorPresentationRevision_ = 0;
     bool editorVisibilityDirty_ = false;
+    bool staticShadowCastWarned_ = false; // 静态模型场景：本渲染器已经提示过“不投影位被去掉”，销毁渲染器时清零
     std::optional<Render::ViewFrameIdentity> dropView_;
     std::uint64_t dropRevision_ = 0;
     QPointF lastClickPoint_{-1e9, -1e9};

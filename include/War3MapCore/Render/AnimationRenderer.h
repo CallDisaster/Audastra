@@ -72,6 +72,7 @@ private:
     bool particleMode_ = false;
     War3SubmitPreparedEditorVisibilityV1 preparedSubmit_ = nullptr;
     bool lastUpdateUsedPrepared_ = false;
+    bool shadowCastWarned_ = false; // 本渲染器已经给过“不投影位被去掉”的警告
     std::uint64_t pendingRosterTicket_ = 0, pendingAssetIdentity_ = 0, pendingPresentationRevision_ = 0, pendingLayersRevision_ = 0;
     War3RenderEditorPresentationTargetV2 pendingTarget_{};
     std::shared_ptr<const AnimatedModelScene> pendingScene_;

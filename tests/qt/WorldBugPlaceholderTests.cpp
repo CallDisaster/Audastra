@@ -11,9 +11,10 @@ using namespace War3Map::Modules;
 using namespace WorldModelBugPlaceholderTest;
 
 namespace {
-// 占位照 WE 用 128 单位立方体乘原摆放的缩放；原摆放缩放取 0.5，占位是 64 单位（x/y ±32、z 0..64），
+// 占位尺寸和 WE 一致：128 单位立方体（x/y ±64、z 0..128）乘原摆放的缩放。原摆放缩放取 0.5，占位是 x/y ±32、z 0..64，
 // 下面的正交视口几何按这个尺寸写。原摆放的合成方块 8 单位高，乘 0.5 后 4 单位高。
 constexpr float kSourceScale = 0.5f;
+constexpr double kPlaceholderHalf = 64.0 * kSourceScale, kPlaceholderTop = 128.0 * kSourceScale;
 // 原创后端合同夹具：记录提交、完成身份及调用次数；不绘制，也不生成 GPU 像素。
 // 点选仍必须走生产 WorldViewport 的完成帧门、原创方块三角形和 typed signal。
 struct PlaceholderBackend {
@@ -25,6 +26,7 @@ struct PlaceholderBackend {
     std::vector<War3RenderModelLayerStatusV2> layers;
     int rgbaCalls = 0;
     bool drawEnabled = true;
+    float viewHalfExtent = 128; // 正交顶视的半宽，也是 near 平面的高度（far 在 -viewHalfExtent）
     static PlaceholderBackend* active;
     static PlaceholderBackend& Get(War3RendererHandle h) { return *static_cast<PlaceholderBackend*>(h); }
     static War3RendererHandle WAR3_RENDER_CALL Create(const War3RenderCreateInfoV2* in) {
@@ -46,9 +48,9 @@ struct PlaceholderBackend {
     static std::int32_t WAR3_RENDER_CALL View(War3RendererHandle h, War3RenderViewInfoV2* out) {
         const auto& s = Get(h); *out = {sizeof(*out), s.width, s.height, s.frame, s.revision,
             s.surfaceEpoch, s.sceneEpoch, s.viewEpoch, {}};
-        // 正交顶视：near 在 z=128，far 在 z=-128。中心射线真实经过原位方块与地形。
-        out->viewProjection[0] = out->viewProjection[5] = 1.0f / 128;
-        out->viewProjection[10] = -1.0f / 256; out->viewProjection[14] = 0.5f;
+        // 正交顶视：默认 near 在 z=128，far 在 z=-128。中心射线真实经过原位方块与地形。
+        out->viewProjection[0] = out->viewProjection[5] = 1.0f / s.viewHalfExtent;
+        out->viewProjection[10] = -0.5f / s.viewHalfExtent; out->viewProjection[14] = 0.5f;
         out->viewProjection[15] = 1; return 0;
     }
     static std::int32_t WAR3_RENDER_CALL Status(War3RendererHandle h, War3RenderStatusV2* out) {
@@ -385,10 +387,10 @@ private slots:
         QVERIFY(bugs.isValid()); QVERIFY(originals.isValid()); QVERIFY(ground.isValid());
         const QPoint point(refusal == 1 ? 220 : 160, 120);
         if (refusal == 1) {
-            // 理想mesh为x/y±32、z0..64；生产pickBounds另有IncludeBox的浮点运算扩边。
+            // 理想mesh为x/y±64×缩放、z0..128×缩放；生产pickBounds另有IncludeBox的浮点运算扩边。
             const auto bounds = WorldViewportPickHistoryTestAccess::PlaceholderBounds(viewport); QVERIFY(bounds);
-            QVERIFY((*bounds)[0] <= -32.0 && (*bounds)[3] >= 32.0);
-            QVERIFY((*bounds)[2] <= 0.0 && (*bounds)[5] >= 64.0);
+            QVERIFY((*bounds)[0] <= -kPlaceholderHalf && (*bounds)[3] >= kPlaceholderHalf);
+            QVERIFY((*bounds)[2] <= 0.0 && (*bounds)[5] >= kPlaceholderTop);
             const auto edgeRay = WorldViewportPickHistoryTestAccess::PickingRay(viewport, QPoint(200, 120));
             const auto missRay = WorldViewportPickHistoryTestAccess::PickingRay(viewport, point);
             QVERIFY(edgeRay.Succeeded()); QVERIFY(missRay.Succeeded());
@@ -399,7 +401,7 @@ private slots:
             const auto center = WorldViewportPickHistoryTestAccess::PickPlaceholder(viewport, QPoint(160, 120));
             const auto edge = WorldViewportPickHistoryTestAccess::PickPlaceholder(viewport, QPoint(200, 120));
             const auto miss = WorldViewportPickHistoryTestAccess::PickPlaceholder(viewport, point);
-            QVERIFY(center.Succeeded()); QVERIFY(center.value->has_value()); QCOMPARE(**center.value, 64.0);
+            QVERIFY(center.Succeeded()); QVERIFY(center.value->has_value()); QCOMPARE(**center.value, 128.0 - kPlaceholderTop);
             QVERIFY(edge.Succeeded()); QVERIFY(edge.value->has_value());
             QVERIFY(miss.Succeeded()); QVERIFY(!miss.value->has_value());
         }
@@ -421,10 +423,37 @@ private slots:
         QCOMPARE(WorldViewportPickHistoryTestAccess::GeometryCount(viewport), std::size_t{0});
         QCOMPARE(state.rgbaCalls, 0);
     }
+    void ScaledPlaceholderMatchesWorldEditSize() {
+        // 尺寸和 WE 一致：缩放 2 的原摆放，占位是 x/y ±128、z 0..256。视口半宽放大到 512（每像素 3.2 单位），
+        // 方块边缘在像素 200：199（x=124.8）在内侧能命中，201（x=131.2）在外侧点不中。
+        PlaceholderBackend state; state.viewHalfExtent = 512; auto backend = state.Api();
+        EditorPresentationFixture<PlaceholderBackend>::Enable(backend, state.editor);
+        backend.captureEditorPresentationFrameRgba = PlaceholderBackend::EditorCapture;
+        WorldViewport viewport(nullptr, &backend); viewport.resize(320, 240); QVERIFY(BindTerrain(viewport));
+        viewport.show(); QApplication::processEvents(); QVERIFY(viewport.RendererReady());
+        Fixture source({}, 0, 2.0f); source.PoseFailure();
+        QVERIFY(viewport.SetAnimationScene(source.scene, source.frame, Render::AnimationPickingScene(*source.scene, *source.frame)));
+        PlaceholderBackend::Frame(&state);
+        WorldModelBugPlaceholderPresenter presenter(&viewport);
+        presenter.Bind(source.scene, source.registry, source.owners, [] { return true; }, source.Flags());
+        QCOMPARE(presenter.Count(), std::size_t{1});
+        PlaceholderBackend::Frame(&state); state.drawEnabled = false;
+        const auto bounds = WorldViewportPickHistoryTestAccess::PlaceholderBounds(viewport); QVERIFY(bounds);
+        QVERIFY((*bounds)[0] <= -128.0 && (*bounds)[0] > -129.0 && (*bounds)[3] >= 128.0 && (*bounds)[3] < 129.0);
+        QVERIFY((*bounds)[2] <= 0.0 && (*bounds)[5] >= 256.0 && (*bounds)[5] < 257.0);
+        const auto center = WorldViewportPickHistoryTestAccess::PickPlaceholder(viewport, QPoint(160, 120));
+        const auto inside = WorldViewportPickHistoryTestAccess::PickPlaceholder(viewport, QPoint(199, 120));
+        const auto outside = WorldViewportPickHistoryTestAccess::PickPlaceholder(viewport, QPoint(201, 120));
+        QVERIFY(center.Succeeded()); QVERIFY(center.value->has_value()); QCOMPARE(**center.value, 256.0);
+        QVERIFY(inside.Succeeded()); QVERIFY(inside.value->has_value());
+        QVERIFY(outside.Succeeded()); QVERIFY(!outside.value->has_value());
+        QCOMPARE(state.rgbaCalls, 0);
+    }
     void CompletedLayerAndOriginalUseNearestHit_data() {
         QTest::addColumn<int>("originalZ");
         QTest::newRow("original-in-front") << 64;
         QTest::newRow("placeholder-in-front") << -64;
+        QTest::newRow("original-inside-placeholder") << 16; // 单位整个在占位方块里（z 16..20，占位 0..64）
     }
     void CompletedLayerAndOriginalUseNearestHit() {
         QFETCH(int, originalZ);
@@ -455,15 +484,18 @@ private slots:
         QSignalSpy originals(&viewport, &WorldViewport::InstanceClicked);
         QSignalSpy ground(&viewport, &WorldViewport::GroundClicked);
         QVERIFY(bugs.isValid()); QVERIFY(originals.isValid()); QVERIFY(ground.isValid());
+        // 原摆放的合成方块顶在 originalZ+4；比占位顶低就是占位离镜头近。
+        const bool placeholderFirst = originalZ + 4 < kPlaceholderTop;
         QTest::mouseClick(&viewport, Qt::LeftButton, Qt::ShiftModifier, QPoint(160, 120));
-        QCOMPARE(bugs.size(), originalZ < 0 ? qsizetype{1} : qsizetype{0});
-        QCOMPARE(originals.size(), originalZ > 0 ? qsizetype{1} : qsizetype{0});
-        if (originalZ > 0) QCOMPARE(originals.front()[0].toInt(), 0);
+        QCOMPARE(bugs.size(), placeholderFirst ? qsizetype{1} : qsizetype{0});
+        QCOMPARE(originals.size(), placeholderFirst ? qsizetype{0} : qsizetype{1});
+        if (!placeholderFirst) QCOMPARE(originals.front()[0].toInt(), 0);
         QCOMPARE(ground.size(), qsizetype{0}); QCOMPARE(state.rgbaCalls, 0);
         // 原地再点：占位之后轮到被它罩住的普通命中，普通命中轮完回到占位（单位站在占位方块里也点得到）。
-        if (originalZ < 0) {
+        if (placeholderFirst) {
             QTest::mouseClick(&viewport, Qt::LeftButton, Qt::ShiftModifier, QPoint(160, 120));
             QCOMPARE(bugs.size(), qsizetype{1}); QCOMPARE(originals.size(), qsizetype{1});
+            QCOMPARE(originals.front()[0].toInt(), 0);
             QTest::mouseClick(&viewport, Qt::LeftButton, Qt::ShiftModifier, QPoint(160, 120));
             QCOMPARE(bugs.size(), qsizetype{2}); QCOMPARE(originals.size(), qsizetype{1});
         }

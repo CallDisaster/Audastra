@@ -1476,7 +1476,21 @@ void ShadowCastSubmission() {
         if (mode==2) Require((flags & WAR3_RENDER_MODEL_NO_SHADOW_CAST)!=0 && !warned(status),"supported plugin did not get the no-shadow-cast flag");
         else Require(!(flags & WAR3_RENDER_MODEL_NO_SHADOW_CAST) && warned(status),"old plugin got the no-shadow-cast flag or no warning");
     }
-    std::cout<<"no_shadow_cast: old_interface=stripped+warning missing_capability=stripped+warning supported=kept\n";
+    // 同一渲染器第二次去位只去位、不再警告。
+    {
+        War3RenderModelLayerV2 layer{0,0,WAR3_RENDER_MODEL_UNSHADED|WAR3_RENDER_MODEL_NO_SHADOW_CAST,1.0f};
+        bool warned=false; ModelShadowCastLayers first,second,supported;
+        const auto* a=first.Prepare(&layer,1,false,warned);
+        Require(a!=&layer && !(a->flags & WAR3_RENDER_MODEL_NO_SHADOW_CAST) && (a->flags & WAR3_RENDER_MODEL_UNSHADED)
+            && warned && !first.Warning().diagnostics.empty(),"first strip did not warn");
+        const auto* b=second.Prepare(&layer,1,false,warned);
+        Require(b!=&layer && !(b->flags & WAR3_RENDER_MODEL_NO_SHADOW_CAST) && second.Warning().diagnostics.empty(),
+            "second strip warned again");
+        bool untouched=false;
+        Require(supported.Prepare(&layer,1,true,untouched)==&layer && !untouched && supported.Warning().diagnostics.empty(),
+            "supported plugin got a copy or a warning");
+    }
+    std::cout<<"no_shadow_cast: old_interface=stripped+warning missing_capability=stripped+warning supported=kept warn_once=yes\n";
 }
 void Submission() {
     Input in; auto service=in.Build(); auto frame=Good(service->Prepare(nullptr)); MockBackend mock;

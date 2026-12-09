@@ -22,6 +22,7 @@ private:
     War3RendererHandle handle_ = nullptr;
     std::uint64_t id_ = 0, parentEpoch_ = 0, revision_ = 0;
     std::uint32_t role_ = WAR3_RENDER_MODEL_LAYER_MODEL;
+    bool shadowCastWarned_ = false; // 本层已经给过“不投影位被去掉”的警告
     std::shared_ptr<const AnimatedModelScene> scene_;
     std::shared_ptr<const AnimationFrame> frame_;
 };

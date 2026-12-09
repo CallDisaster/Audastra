@@ -244,7 +244,7 @@ Result<std::uint64_t> AnimationRenderer::QueueRoster(std::shared_ptr<const Anima
         append.vertices = SuffixData(scene->vertices, scene_->vertices.size());
         append.indices = SuffixData(scene->geometry.indices, scene_->geometry.indices.size());
         append.layers = appendShadowCast.Prepare(SuffixData(scene->geometry.layers, scene_->geometry.layers.size()),
-            append.layerCount, ModelNoShadowCastSupported(api_, handle_));
+            append.layerCount, ModelNoShadowCastSupported(api_, handle_), shadowCastWarned_);
         append.meshes = SuffixData(scene->meshes, scene_->meshes.size());
         append.models = SuffixData(scene->models, scene_->models.size());
         append.colors = append.colorCount ? SuffixData(scene->meshColors, scene_->meshes.size()) : nullptr;
@@ -374,7 +374,7 @@ Status AnimationRenderer::Submit(std::shared_ptr<const AnimatedModelScene> scene
     AnimatedSceneDescriptor descriptor; descriptor.Refresh(*scene,*frame);
     ModelShadowCastLayers shadowCast; // 去掉“不投影”位的副本须活到提交返回
     descriptor.scene.layers=shadowCast.Prepare(descriptor.scene.layers,descriptor.scene.layerCount,
-        ModelNoShadowCastSupported(api_,handle_));
+        ModelNoShadowCastSupported(api_,handle_),shadowCastWarned_);
     if (!scene->meshColors.empty() && scene->meshColors.size()!=scene->meshes.size())
         return Failure("ANIMATION_COLOR_MAPPING","静态颜色数量与网格数量不一致。");
     bool nonWhite=false;
