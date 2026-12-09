@@ -3,6 +3,7 @@
 #include "WorldViewport.h"
 #include "WorldAnimationPlayer.h"
 #include "WorldFrameRecorder.h"
+#include "War3MapCore/Feedback/RunLog.h"
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -13,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QTextStream>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -83,15 +85,24 @@ bool MainWindow::EnableWorldMeasurement(const QString& directory, int background
         auto* readyTimer = new QTimer(recorder);
         readyTimer->setInterval(100);
         auto deadline = std::make_shared<QElapsedTimer>(); deadline->start();
-        connect(readyTimer, &QTimer::timeout, this, [this, readyTimer, deadline, recorder, start, backgroundSeconds, cameraTour,
-                                                     periodicEdits, directory] {
-            if (deadline->elapsed() > 180000 || worldModule_->Viewport()->RendererFailed()) {
-                readyTimer->stop(); QCoreApplication::exit(4); return;
+        // 测量没开始就退出（退出码 4）时写明原因：标准错误一行、运行日志一行，免得白跑一轮还不知道为什么。
+        const auto notStarted = [](const QString& why) {
+            War3Map::RunLog::Info("世界测量", (QStringLiteral("测量没有开始：") + why).toStdString());
+            QTextStream(stderr) << "WORLD_MEASUREMENT_NOT_STARTED: " << why << '\n';
+            QCoreApplication::exit(4);
+        };
+        connect(readyTimer, &QTimer::timeout, this, [this, readyTimer, deadline, recorder, start, status, notStarted, backgroundSeconds,
+                                                     cameraTour, periodicEdits, directory] {
+            if (worldModule_->Viewport()->RendererFailed()) {
+                readyTimer->stop(); notStarted(tr("世界渲染失败：%1").arg(worldModule_->Viewport()->StatusText())); return;
+            }
+            if (deadline->elapsed() > 180000) {
+                readyTimer->stop(); notStarted(tr("180 秒内世界渲染或动画没有就绪")); return;
             }
             auto* player = worldModule_->AnimationPlayer();
             if (worldModule_->Viewport()->RendererReady() && player && player->Ready()) {
                 readyTimer->stop(); start->click();
-                if (!recorder->Running()) { QCoreApplication::exit(4); return; }
+                if (!recorder->Running()) { notStarted(status->text()); return; }
                 if (cameraTour) {
                     // 只改变本进程自有诊断视口；不发送键鼠，不读取或操作作者窗口。
                     // 完成帧记录器照常绑定真实相机/姿势，并明确标为后台证据。

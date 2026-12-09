@@ -421,7 +421,11 @@ bool WorldFrameRecorder::Start(const QString& newOutputDir, const QString& sourc
     auto* viewport = state_->worldGuard ? state_->world.Viewport() : nullptr;
     const auto source = QFileInfo(sourceMapPath);
     const auto output = QFileInfo(newOutputDir);
-    if (!viewport || !source.isFile() || newOutputDir.isEmpty() || output.exists()) {
+    if (!newOutputDir.isEmpty() && output.exists()) {
+        emit StatusChanged(tr("测量输出目录已经存在：%1。每次测量要用一个还不存在的新目录").arg(output.absoluteFilePath()));
+        return false;
+    }
+    if (!viewport || !source.isFile() || newOutputDir.isEmpty()) {
         emit StatusChanged(tr("测量需要已创建的世界视口、源地图及不存在的新输出目录")); return false;
     }
     const auto sourceSha = FileSha(source.absoluteFilePath());
