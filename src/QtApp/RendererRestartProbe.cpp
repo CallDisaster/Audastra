@@ -230,11 +230,12 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
         if (probe->sampling && probe->afterCreate.isEmpty()) probe->afterCreate = ProcessSample();
     });
 
-    const auto finish = [this, probe](bool passed, const QString& reason) {
+    const auto finish = [this, probe](bool passed, QString reason) {
         // 汇总：每一步拿到完成帧没有、后端对不对；同一后端各步之间线程数、句柄数是不是一路上涨。
         QJsonObject summary{{"passed", passed}, {"reason", reason}, {"steps", probe->records.size()},
             {"planned", static_cast<qint64>(probe->plan.size())},
             {"same_backend", probe->sameBackend ? QJsonValue(War3Map::Modules::RenderBackendKey(*probe->sameBackend)) : QJsonValue()}};
+        QStringList breaches;
         for (const auto* backend : {"d3d11", "vulkan"}) {
             QJsonArray threads, handles, privateMib, handlesAfterDestroy, handlesAfterCreate, gdi, user;
             std::vector<QJsonObject> types;
@@ -262,6 +263,18 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
                     if (delta != 0) typeGrowth.insert(key, delta);
                 }
             }
+            // 句柄预期：D3D11 任何类型都不许涨；Vulkan 只容许 Event 平均每轮最多 +5（NVIDIA 驱动 nvoglv64.dll 每次
+            // 卸载留下约 4 个，属已知驱动行为），其余类型不许涨。超出就判失败，换驱动或显卡时这个数一变就能看出来。
+            const qint64 rounds = types.size() >= 3 ? static_cast<qint64>(types.size() - 2) : 0;
+            QJsonObject budgetBreaches;
+            for (auto it = typeGrowth.begin(); it != typeGrowth.end(); ++it) {
+                const bool driverEvents = QLatin1String(backend) == QLatin1String("vulkan") && it.key() == QStringLiteral("Event");
+                const qint64 allowed = driverEvents ? 5 * rounds : 0;
+                if (it.value().toInteger() <= allowed) continue;
+                budgetBreaches.insert(it.key(), QJsonObject{{"growth", it.value()}, {"allowed", allowed}});
+                breaches << QStringLiteral("%1 %2 +%3（容许 %4）").arg(QLatin1String(backend), it.key())
+                    .arg(it.value().toInteger()).arg(allowed);
+            }
             const auto rising = [](const QJsonArray& values) {
                 if (values.size() < 3) return false;
                 for (qsizetype i = 1; i < values.size(); ++i)
@@ -272,8 +285,14 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
                 {"threads_always_rising", rising(threads)}, {"handles_always_rising", rising(handles)},
                 {"handles_after_destroy", handlesAfterDestroy}, {"handles_after_create", handlesAfterCreate},
                 {"gdi_objects", gdi}, {"user_objects", user},
-                {"handle_type_growth_after_first", typeGrowth},
-                {"rounds_in_growth", types.size() >= 3 ? static_cast<qint64>(types.size() - 2) : 0}});
+                {"handle_type_growth_after_first", typeGrowth}, {"handle_budget_breaches", budgetBreaches},
+                {"rounds_in_growth", rounds}});
+        }
+        if (passed && !breaches.isEmpty()) {
+            passed = false;
+            reason = QStringLiteral("重启后句柄超出预期：") + breaches.join(QStringLiteral("；"));
+            summary.insert(QStringLiteral("passed"), false);
+            summary.insert(QStringLiteral("reason"), reason);
         }
         QFile file(QDir(probe->directory).filePath(QStringLiteral("summary.json")));
         if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) file.write(QJsonDocument(summary).toJson());
