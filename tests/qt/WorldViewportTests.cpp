@@ -1665,6 +1665,12 @@ void WorldViewportTests::AnimationPauseStepAndCaptureStayBound() {
         player.Step(); QTRY_VERIFY(player.Frame()->contentVersion > beforeStep);
         QCOMPARE(History::Count(viewport), std::size_t{2});
         QCOMPARE(History::Borrow(viewport, 0)->contentVersion, occludedLatest);
+        // 一直遮挡：重试到上限后放弃，选取提示写明没选中及原因，不静默丢掉这次单击。
+        picked.clear(); QTest::mouseClick(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(160, 120));
+        QTRY_VERIFY_WITH_TIMEOUT(viewport.SelectionText().startsWith(QStringLiteral("这次单击没有选中：")), 5000);
+        QVERIFY(viewport.SelectionText().contains(QStringLiteral("画面被遮挡或窗口不可见")));
+        QCOMPARE(picked.size(), qsizetype{0});
+        // 新的一次单击重新等待；取消遮挡后在第一张成功呈现的完成帧上完成。
         picked.clear(); QTest::mouseClick(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(160, 120));
         QCOMPARE(picked.size(), qsizetype{0});
         state.editor.occluded = false; state.editor.presentResult = 0; Frame(&state);

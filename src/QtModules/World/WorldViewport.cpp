@@ -1338,7 +1338,7 @@ void WorldViewport::mousePressEvent(QMouseEvent* event) {
             placing_ = false; emit PlacingCancelled(); event->accept(); return;
         }
         setFocus();
-        ++selectionGestureSerial_; selectionRetries_ = 0;
+        ++selectionGestureSerial_; selectionRetries_ = 0; lastPickSourceFailure_.clear();
         selectionBox_ = false;
         selectionModifiers_ = hoverModifiers_ = event->modifiers();
         ClearSelectionOutline();

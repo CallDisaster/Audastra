@@ -1,6 +1,7 @@
 #include "WorldViewport.h"
 #include "WorldViewportInternals.h"
 #include "WorldFrameRelease.h"
+#include "War3MapCore/Feedback/RunLog.h"
 
 #include <algorithm>
 #include <array>
@@ -270,6 +271,57 @@ void WorldViewport::PruneAnimationPickHistory() {
     for (auto older = std::distance(shown, animationPickHistory_.rend()) - 1; older > 0; --older) RetireOldestAnimationPick();
 }
 
+std::string WorldViewport::ExplainPickSourceMiss(const RecentFrameMetrics& recent,
+    const Render::ViewProjectionFrame& currentView, bool preparation, bool requireSuccessfulPresent) const {
+    std::string why = std::string(preparation ? "占位准备历史" : "姿势历史") + "无匹配；完成帧";
+    const War3RenderEditorCompletedFrameV2* comparable = nullptr;
+    for (std::uint32_t i = 0; i < recent.count; ++i) {
+        const auto& metric = recent.records[i]; const auto& c = metric.completed;
+        why += " #" + std::to_string(c.view.frameCount) + "(内容" + std::to_string(c.skin.contentVersion)
+            + " 显隐修订" + std::to_string(c.presentation.presentationRevision)
+            + " 模型代次" + std::to_string(c.presentation.modelEpoch);
+        if (!PickableMetric(metric, requireSuccessfulPresent)) {
+            why += " 不可用 present=" + std::to_string(metric.presentResult) + " flags=" + std::to_string(metric.flags) + ")"; continue;
+        }
+        Render::ViewProjectionFrame view;
+        view.identity = {c.view.surfaceEpoch, c.view.sceneEpoch, c.view.viewEpoch, c.view.frameCount};
+        view.physicalWidth = c.view.width; view.physicalHeight = c.view.height;
+        std::copy_n(c.view.viewProjection, view.rowMajorViewProjection.size(), view.rowMajorViewProjection.begin());
+        if (!SameView(view, currentView)) { why += " 视图不同)"; continue; }
+        if (c.view.documentRevision != revision_) { why += " 地图修订不同)"; continue; }
+        why += " 可比)"; comparable = &c;
+    }
+    const auto describe = [&](const auto& history) {
+        std::uint64_t contentMin = ~0ull, contentMax = 0, revisionMin = ~0ull, revisionMax = 0;
+        for (const auto& h : history) {
+            contentMin = std::min(contentMin, h.contentVersion); contentMax = std::max(contentMax, h.contentVersion);
+            revisionMin = std::min(revisionMin, h.presentationRevision); revisionMax = std::max(revisionMax, h.presentationRevision);
+        }
+        why += "；保留 " + std::to_string(history.size()) + " 条";
+        if (!history.empty()) why += "，内容 " + std::to_string(contentMin) + ".." + std::to_string(contentMax)
+            + "，显隐修订 " + std::to_string(revisionMin) + ".." + std::to_string(revisionMax);
+        if (!comparable) { why += "；没有可比的完成帧"; return; }
+        const auto& c = *comparable;
+        const AnimationCompletionIdentity* same = nullptr;
+        for (const auto& h : history) if (h.contentVersion == c.skin.contentVersion) same = &h;
+        if (!same) { why += "；没有与最新可比完成帧同内容版本(" + std::to_string(c.skin.contentVersion) + ")的历史"; return; }
+        const auto& o = *same;
+        const char* field = o.rendererEpoch != measurementRendererEpoch_ ? "渲染器代次"
+            : o.policyRevision != pickPolicyRevision_ ? "点选策略修订"
+            : o.sceneVersion != animationScene_->sceneVersion ? "场景版本"
+            : o.documentRevision != animationScene_->documentRevision ? "地图修订"
+            : o.presentation.modelEpoch != editorPresentationTarget_->modelEpoch ? "模型代次(对当前目标)"
+            : o.presentation.modelEpoch != c.presentation.modelEpoch ? "模型代次(对回执)"
+            : o.presentation.mode != c.presentation.mode ? "显隐模式"
+            : o.presentation.sceneVersion != c.presentation.sceneVersion ? "显隐场景版本"
+            : o.presentation.contentVersion != c.presentation.contentVersion ? "显隐内容版本"
+            : o.presentationRevision != c.presentation.presentationRevision ? "显隐修订" : "无";
+        why += "；同内容版本历史第一项不一致：" + std::string(field);
+    };
+    if (preparation) describe(bugPreparationHistory_); else describe(animationPickHistory_);
+    return why;
+}
+
 Result<WorldViewport::CompletedModelPickFrame> WorldViewport::ReadCompletedAnimationSource(bool preparation,
     bool requireSuccessfulPresent, bool freezeGeometryPolicy) const try {
     using Output = Result<CompletedModelPickFrame>;
@@ -280,8 +332,10 @@ Result<WorldViewport::CompletedModelPickFrame> WorldViewport::ReadCompletedAnima
         return fail("WORLD_MODEL_PICK_UNAVAILABLE", "当前没有可精确点选的动画场景。");
     if (!HasPickFrameMetrics())
         return fail("WORLD_MODEL_PICK_UNSUPPORTED", "当前插件缺少同帧姿势/显隐绘制回执，不能精确点选模型。");
-    if (!editorPresentationTarget_ || editorVisibilityDirty_)
+    if (!editorPresentationTarget_ || editorVisibilityDirty_) {
+        lastPickSourceFailure_ = !editorPresentationTarget_ ? "显隐目标未建立" : "编辑器显隐待呈现";
         return fail("WORLD_MODEL_PICK_PRESENTATION_PENDING", "编辑器显隐仍待呈现，点选已取消。");
+    }
     const auto currentView = ReadPickingFrame();
     if (!currentView.Succeeded()) return {std::nullopt, currentView.diagnostics};
     auto policy = freezeGeometryPolicy ? ReadModelPickPolicy() : Result<ModelPickPolicy>::Success({});
@@ -291,7 +345,10 @@ Result<WorldViewport::CompletedModelPickFrame> WorldViewport::ReadCompletedAnima
     const auto read = ReadRecentFrameMetrics(recent);
     if (read == RecentMetricsRead::IndexFailed)
         return fail("WORLD_MODEL_PICK_FRAME_FAILED", "无法读取完成帧索引，点选已取消。");
-    if (!recent.latestFrame) return fail("WORLD_MODEL_PICK_FRAME_PENDING", "等待首个实际完成的模型画面。");
+    if (!recent.latestFrame) {
+        lastPickSourceFailure_ = "还没有任何完成帧";
+        return fail("WORLD_MODEL_PICK_FRAME_PENDING", "等待首个实际完成的模型画面。");
+    }
     if (read != RecentMetricsRead::Ok)
         return fail("WORLD_MODEL_PICK_FRAME_FAILED", "无法读取同次绘制完成身份，点选已取消。");
     const auto& metrics = recent.records;
@@ -334,8 +391,17 @@ Result<WorldViewport::CompletedModelPickFrame> WorldViewport::ReadCompletedAnima
     }
     if ((!retained || !accepted) && preparation && !bugPreparationFailure_.Succeeded())
         return {std::nullopt, bugPreparationFailure_.diagnostics};
-    if (!retained || !accepted)
+    if (!retained || !accepted) {
+        lastPickSourceFailure_ = ExplainPickSourceMiss(recent, *currentView.value, preparation, requireSuccessfulPresent);
+        // 最近几帧都画完了却没显示出来（Present 被遮挡或失败）：窗口被挡住、最小化或桌面不可见，说清楚而不是只说“还在等”。
+        const bool nothingShown = recent.count && std::all_of(metrics.begin(), metrics.begin() + recent.count, [&](const auto& metric) {
+            return DrawnMetric(metric) && !PickableMetric(metric, requireSuccessfulPresent)
+                && ((metric.flags & WAR3_RENDER_FRAME_METRICS_PRESENT_OCCLUDED) || metric.presentResult);
+        });
+        if (nothingShown)
+            return fail("WORLD_MODEL_PICK_FRAME_PENDING", "画面被遮挡或窗口不可见，最近几帧都没有显示出来。");
         return fail("WORLD_MODEL_PICK_FRAME_PENDING", "当前视图尚无拥有姿势与显隐的实际完成帧。");
+    }
     const auto& completed = *accepted;
     const auto& view = completed.view; const auto& skin = completed.skin; const auto& presentation = completed.presentation;
     const auto& target = retained->presentation; const auto& frame = *retained; const auto size = PhysicalSize();
@@ -628,7 +694,7 @@ void WorldViewport::UpdateHover() {
 }
 
 bool WorldViewport::DeferSelection(QPointF point, Qt::KeyboardModifiers modifiers, bool box) {
-    if (!pressView_ || selectionRetries_ >= 90 || placing_ || brushMode_) return false;
+    if (!pressView_ || selectionRetries_ >= kSelectionRetryLimit || placing_ || brushMode_) return false;
     ++selectionRetries_;
     const auto serial = selectionGestureSerial_, revision = pressRevision_;
     const auto view = pressView_; const auto policy = pressModelPolicy_; const auto anchor = pressPosition_;
@@ -646,6 +712,19 @@ bool WorldViewport::DeferSelection(QPointF point, Qt::KeyboardModifiers modifier
         selectionModifiers_ = oldModifiers;
     });
     ClearCoordinates(tr("等待当前姿势完成绘制后选取…"));
+    return true;
+}
+
+bool WorldViewport::DeferOrGiveUpSelection(QPointF point, Qt::KeyboardModifiers modifiers, bool box,
+    const std::vector<Diagnostic>& diagnostics) {
+    if (DeferSelection(point, modifiers, box)) return true;
+    if (!pressView_ || selectionRetries_ < kSelectionRetryLimit || placing_ || brushMode_) return false;
+    // 放弃写在选取提示（状态栏）里：悬停提示随鼠标和新帧刷新，会马上被盖掉。
+    const auto reason = PickDiagnostic(diagnostics);
+    War3Map::RunLog::Info("世界点选", std::string("延迟选取放弃（") + (box ? "框选" : "单击") + "）：已重试 "
+        + std::to_string(selectionRetries_) + " 次；" + reason.toStdString() + "；最后一次完成帧核对：" + lastPickSourceFailure_);
+    selectedCoordinate_.reset();
+    SetCoordinateTexts(hoverText_, (box ? tr("这次框选没有选中：%1") : tr("这次单击没有选中：%1")).arg(reason));
     return true;
 }
 
@@ -680,7 +759,7 @@ void WorldViewport::FinishClick(QPointF point, Qt::KeyboardModifiers modifiers) 
     }
     const auto frame = ReadPickingFrame();
     if (!frame.Succeeded()) {
-        if (PickPending(frame.diagnostics) && DeferSelection(point, modifiers, false)) return;
+        if (PickPending(frame.diagnostics) && DeferOrGiveUpSelection(point, modifiers, false, frame.diagnostics)) return;
         ClearCoordinates(PickDiagnostic(frame.diagnostics), true); return;
     }
     if (!SameView(*pressView_, frame.value->identity)) {
@@ -695,11 +774,11 @@ void WorldViewport::FinishClick(QPointF point, Qt::KeyboardModifiers modifiers) 
     // 普通查询失败仍是未知，不能折成空命中；两边都有结果时继续比较距离。
     const auto bug = PickBugPlaceholderAt(point, *frame.value);
     if (!bug.Succeeded()) {
-        if (PickPending(bug.diagnostics) && DeferSelection(point, modifiers, false)) return;
+        if (PickPending(bug.diagnostics) && DeferOrGiveUpSelection(point, modifiers, false, bug.diagnostics)) return;
         ClearCoordinates(PickDiagnostic(bug.diagnostics), true); return;
     }
     if (!hits.Succeeded() && !*bug.value) {
-        if (PickPending(hits.diagnostics) && DeferSelection(point, modifiers, false)) return;
+        if (PickPending(hits.diagnostics) && DeferOrGiveUpSelection(point, modifiers, false, hits.diagnostics)) return;
         ClearCoordinates(PickDiagnostic(hits.diagnostics), true); return;
     }
     // 原地再次单击时在重叠的命中间轮换，坏模型占位也在其中：占位被点中后原地再点轮到普通命中，普通命中轮完再回到占位。
@@ -754,7 +833,7 @@ void WorldViewport::FinishSelectionBox(QPointF point) {
     if (!pressView_ || pressRevision_ != revision_ || !models_) return;
     const auto frame = ReadPickingFrame();
     if (!frame.Succeeded()) {
-        if (PickPending(frame.diagnostics)) (void)DeferSelection(point, selectionModifiers_, true);
+        if (PickPending(frame.diagnostics)) (void)DeferOrGiveUpSelection(point, selectionModifiers_, true, frame.diagnostics);
         return;
     }
     if (!SameView(*pressView_, frame.value->identity)) {

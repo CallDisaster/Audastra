@@ -463,6 +463,9 @@ private:
     void FinishSelectionBox(QPointF point);
     void FinishTerrainBlockSelection(QPointF point);
     bool DeferSelection(QPointF point, Qt::KeyboardModifiers modifiers, bool box);
+    // 选取在等完成帧：还能重试就排下一次；重试到上限则放弃，在选取提示里写明原因并记运行日志。处理了返回 true。
+    bool DeferOrGiveUpSelection(QPointF point, Qt::KeyboardModifiers modifiers, bool box,
+        const std::vector<Diagnostic>& diagnostics);
     bool SubmitOverlay();
     void UpdateSelectionOutline(QPointF point);
     void ClearSelectionOutline();
@@ -516,6 +519,9 @@ private:
     enum class RecentMetricsRead { Ok, IndexFailed, PageFailed };
     [[nodiscard]] bool HasPickFrameMetrics() const;
     [[nodiscard]] RecentMetricsRead ReadRecentFrameMetrics(RecentFrameMetrics& out, bool reportFailures = true) const;
+    // 完成帧对不上保留姿势时的逐项说明（写运行日志用）。
+    [[nodiscard]] std::string ExplainPickSourceMiss(const RecentFrameMetrics& recent,
+        const Render::ViewProjectionFrame& currentView, bool preparation, bool requireSuccessfulPresent) const;
     struct PickedRequest {
         std::uint32_t request = 0; // 来源请求编号
         double distance = 0;
@@ -689,6 +695,8 @@ private:
     // 每次提交镜头加一。摆放只要求按下后镜头未变：预览模型与动作每帧推进场景编号，不能因此丢弃单击。
     std::uint64_t cameraSerial_ = 0, pressCameraSerial_ = 0;
     unsigned selectionRetries_ = 0; // 一个待完成手势，禁止不断排队或无限等待GPU。
+    static constexpr unsigned kSelectionRetryLimit = 90; // 约 1.4 秒（每次 16 ms）
+    mutable std::string lastPickSourceFailure_; // 最后一次完成帧核对没对上的原因，放弃时写进运行日志
     QString status_;
     QString hoverText_, selectionText_;
 };
