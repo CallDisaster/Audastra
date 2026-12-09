@@ -195,7 +195,8 @@ public:
     // 阴影调试模式；只在本进程生效，不写设置（探针对比用）。
     void SetWarVKSunShadows(bool enabled, std::uint32_t debugMode = 0);
     // 工具栏“路径阻断器”显示开关（点击辅助与占地格子一起）；不写设置，探针对照用。
-    void SetPathingHelpersShown(bool shown);
+    // 工具栏在世界页第一次建页时才有，之前调用返回 false、不生效。
+    [[nodiscard]] bool SetPathingHelpersShown(bool shown);
     // 作者的太阳阴影设置（编辑器设置 world/warvkSunShadows、world/warvkShadowResolution，不写地图）：开关默认开；阴影图
     // 分辨率 0 = 与游戏相同（插件默认 4096），另可 2048、1024，其余值返回 false。persist 为 false 时只在本进程生效。
     void SetWarVKSunShadowsEnabled(bool enabled, bool persist = true);

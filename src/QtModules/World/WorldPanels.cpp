@@ -1027,8 +1027,10 @@ void WorldModule::FlyTo(double x, double y, std::optional<double> distance) {
     cameraFlight_->start();
 }
 
-void WorldModule::SetPathingHelpersShown(bool shown) {
-    if (showPathingHelpers_) showPathingHelpers_->setChecked(shown);
+bool WorldModule::SetPathingHelpersShown(bool shown) {
+    if (!showPathingHelpers_) return false;
+    showPathingHelpers_->setChecked(shown);
+    return showPathingHelpers_->isChecked() == shown;
 }
 
 } // namespace War3Map::Modules

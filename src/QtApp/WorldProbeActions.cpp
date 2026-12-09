@@ -114,14 +114,17 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
         // 探针截图不跟作者设置走：没要光照时关掉，和光照默认关时的结果一致。
         worldModule_->SetWarVKLighting(false, false);
     }
-    if (hidePathingHelpers) {
-        worldModule_->SetPathingHelpersShown(false);
-        log << QStringLiteral("world-probe-pathing-helpers=hidden");
-    }
     ActivateModule("world");
     auto* page = worldModule_->Widget();
     auto* viewport = worldModule_->Viewport();
     if (!page || !viewport) { log << QStringLiteral("world-viewport=missing"); return false; }
+    // 工具栏随世界页一起建，所以在建页之后设；场景加载时按开关决定画不画辅助。
+    if (hidePathingHelpers) {
+        if (!worldModule_->SetPathingHelpersShown(false)) {
+            log << QStringLiteral("world-probe-pathing-helpers=unavailable"); return false;
+        }
+        log << QStringLiteral("world-probe-pathing-helpers=hidden");
+    }
     const auto modelStatus = [&] {
         auto* label = page->findChild<QLabel*>(QStringLiteral("worldModelStatus"));
         return label ? label->text() : QStringLiteral("model-status-missing");
