@@ -2,7 +2,7 @@
   "schema": 1,
   "version": "0.1.30",
   "repository": "https://github.com/CallDisaster/Audastra-RenderCore.git",
-  "commit": "3d8345d470c0ee600af561b216f074b5f6f0247a",
+  "commit": "4577e401119d709800f98a5f2ae78ca55950792a",
   "files": [
     {
       "path": ".gitattributes",
@@ -638,7 +638,7 @@
     },
     {
       "path": "tests/StaticSamplerInputTests.cpp",
-      "sha256": "d2ba04ec2bc5274d873e2bfafce5915d3ad20352d98aeec1691c5ad1b1f7e740"
+      "sha256": "42e47980f60707912b208e95b5f7b01856113b9b16d240da34c203da2ea4de70"
     },
     {
       "path": "tests/SunShadowsContractTests.cpp",

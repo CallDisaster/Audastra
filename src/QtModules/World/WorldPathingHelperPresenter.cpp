@@ -511,7 +511,12 @@ Result<WorldPathingHelperPrepared> PrepareWorldPathingHelperDelta(
                 : fresh != freshByRequest.end() ? fresh->second->fact : nullptr;
             if (!fact) return failure("WORLD_HELPER_INSTANCE_STALE", "辅助物增量缺少当前候选事实。");
             const auto old = prior.find(renderIdentities[candidate.requestIndex].value);
-            if (old != prior.end() && old->second->fact->asset != fact->asset)
+            // 所有阻断器共用同一个点击辅助资产，占地从未知变已知时资产不变；占地分类和格子贴图也要一起比，
+            // 变了照旧整体重建，不让增量带着旧分类发布。
+            if (old != prior.end() && (old->second->fact->asset != fact->asset
+                || old->second->fact->unknownFootprint != fact->unknownFootprint
+                || old->second->fact->unavailableClassification != fact->unavailableClassification
+                || old->second->fact->pathTexture != fact->pathTexture))
                 return failure("WORLD_HELPER_INSTANCE_REBUILD_REQUIRED", "存活辅助物的资产或分类已变化，普通实例增量不能替换旧资产。");
             prepared.records.push_back({candidate.requestIndex, candidate.owner, fact});
             AddUnique(prepared.diagnostics, fact->diagnostics);

@@ -55,7 +55,12 @@ void Factory() {
     Check((unfogged->Meshes()[0].flags & WAR3_RENDER_MODEL_UNFOGGED) != 0
         && unfogged->IdentitySha256() != beforeFlag->IdentitySha256(),
         "owned Unfogged must survive freezing and have a distinct content identity");
-    meshes[0].flags = 16;
+    meshes[0].flags = originalFlags | WAR3_RENDER_MODEL_NO_SHADOW_CAST;
+    const auto noShadow = Good(FreezeOwnedStaticModelAsset(meshes, textures));
+    Check((noShadow->Meshes()[0].flags & WAR3_RENDER_MODEL_NO_SHADOW_CAST) != 0
+        && noShadow->IdentitySha256() != beforeFlag->IdentitySha256(),
+        "owned no-shadow-cast flag must survive freezing and have a distinct content identity");
+    meshes[0].flags = WAR3_RENDER_MODEL_LAYER_FLAGS + 1u;
     Check(!FreezeOwnedStaticModelAsset(meshes, textures).Succeeded(), "unknown owned layer flag accepted");
     meshes[0].flags = originalFlags;
     meshes[0].indices[0] = UINT16_MAX;
