@@ -58,6 +58,8 @@ WorldPointLightPanel::WorldPointLightPanel(QtProject::EditorProject& project, QW
     connect(table_, &WarVKPointLightTable::SelectionChanged, this, [this] { UpdateButtons(); emit OverlayChanged(); });
     // 设置文件由任何入口改动（地图设置页、Agent、撤销）都会发导入变化；地形撤销重做会改变灯下地面，离地高度跟着重算。
     connect(&project_, &QtProject::EditorProject::ImportsChanged, this, &WorldPointLightPanel::Reload);
+    // 开图、保存提交后重读：面板在开图前就建好了，第一次读必然失败，不能把那次的提示一直留着。
+    connect(&project_, &QtProject::EditorProject::EditTrackingBaselineChanged, this, &WorldPointLightPanel::Reload);
     if (project_.mapDataUndoStack_) connect(project_.mapDataUndoStack_, &QUndoStack::indexChanged, this, &WorldPointLightPanel::Reload);
     Reload();
 }
@@ -68,10 +70,14 @@ void WorldPointLightPanel::Reload() {
     settings_ = available_ ? *read.value : MapData::WarVKMapSettings{};
     table_->SetAvailable(available_);
     table_->Show(settings_, false);
-    if (!available_) {
+    // 没开图时不提示（面板本来就不可用）。
+    const bool mapOpen = project_.archiveSession_ || project_.directorySnapshot_;
+    if (!available_ && mapOpen) {
         message_->setText(read.diagnostics.empty() ? tr("无法读取 WarVK 设置。")
             : QString::fromStdString(read.diagnostics.front().code + " · " + read.diagnostics.front().message));
         message_->show();
+    } else {
+        message_->hide();
     }
     UpdateButtons();
     emit OverlayChanged();
