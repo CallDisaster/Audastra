@@ -299,21 +299,24 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
                 {"handle_type_growth_after_first", typeGrowth}, {"handle_budget_breaches", budgetBreaches},
                 {"rounds_in_growth", rounds}});
         }
-        // 浮出/停靠段：从第一次浮出起的全部记录（含段内重启），基准取段内前两次里较大的那个。
+        // 浮出/停靠段：只收 kind 为 float/dock、且后端和第一次浮出相同的记录，基准取段内前两次里较大的那个。
+        // 段后那次跨后端的重启不进句柄增长（基准和终点不在同一后端上，比较没有意义）；驱动常驻检查仍覆盖它。
         {
             std::vector<QJsonObject> types;
             QJsonArray steps;
-            bool floated = false;
+            QString floatBackend;
             for (const auto& value : probe->records) {
                 const auto record = value.toObject();
-                if (record.value("kind").toString() == QStringLiteral("float")) floated = true;
-                if (!floated) continue;
+                const auto kind = record.value("kind").toString();
+                if (kind != QStringLiteral("float") && kind != QStringLiteral("dock")) continue;
+                if (floatBackend.isEmpty()) floatBackend = record.value("backend").toString();
+                if (record.value("backend").toString() != floatBackend) continue;
                 steps.append(record.value("step"));
                 types.push_back(record.value("process").toObject().value("handle_types").toObject());
             }
             if (!types.empty()) {
                 const auto growth = growthOf(types);
-                summary.insert(QStringLiteral("float_segment"), QJsonObject{{"steps", steps},
+                summary.insert(QStringLiteral("float_segment"), QJsonObject{{"steps", steps}, {"backend", floatBackend},
                     {"handle_type_growth_after_first", growth},
                     {"handle_budget_breaches", judge(QStringLiteral("浮出/停靠段"), growth)}});
             }
