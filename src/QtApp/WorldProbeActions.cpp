@@ -110,6 +110,9 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
         (void)worldModule_->SetWarVKShadowResolution(warvkShadowResolution.value_or(0u), false);
         if (warvkShadows) worldModule_->SetWarVKSunShadows(*warvkShadows >= 0, static_cast<std::uint32_t>(std::max(*warvkShadows, 0)));
         if (!warvkCommands.empty()) worldModule_->SetWarVKExtraCommands(std::move(warvkCommands));
+    } else {
+        // 探针截图不跟作者设置走：没要光照时关掉，和光照默认关时的结果一致。
+        worldModule_->SetWarVKLighting(false, false);
     }
     ActivateModule("world");
     auto* page = worldModule_->Widget();

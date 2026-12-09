@@ -93,7 +93,8 @@ float WorldModule::WarVKLightingHours() const {
 
 void WorldModule::LoadWarVKLightingSetting() {
     const QSettings settings;
-    warvkLighting_ = settings.value(kSettingKey, false).toBool();
+    // 作者 12-09：WarVK 光照默认打开。只在 WarVK 包装着且启用、视口支持时生效（WarVKLightingActive）。
+    warvkLighting_ = settings.value(kSettingKey, true).toBool();
     warvkSunShadows_ = settings.value(kShadowKey, true).toBool();
     const auto resolution = settings.value(kShadowResolutionKey, 0u).toUInt();
     warvkShadowResolution_ = ValidShadowResolution(resolution) ? resolution : 0u;

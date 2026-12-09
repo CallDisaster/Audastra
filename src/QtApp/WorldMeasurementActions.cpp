@@ -26,6 +26,8 @@
 bool MainWindow::EnableWorldMeasurement(const QString& directory, int backgroundSeconds, bool cameraTour, bool periodicEdits) {
     if (!worldModule_ || directory.isEmpty() || worldFrameRecorder_) return false;
     ActivateModule("world");
+    // 测量对照不跟作者设置走：WarVK 光照默认关，要测光照时由 --measure-world-warvk-lighting 另外打开（PreviewWarVKLighting）。
+    worldModule_->SetWarVKLighting(false, false);
     auto* viewport = worldModule_->Viewport();
     if (!viewport) return false;
     worldFrameRecorder_ = new War3Map::Modules::WorldFrameRecorder(*worldModule_, this);
