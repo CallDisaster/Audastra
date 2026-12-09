@@ -3,12 +3,26 @@
 #include "War3MapCore/MapData/PlacementEditing.h"
 #include "War3MapCore/Services/ProjectSearch.h"
 
+#include <cstddef>
 #include <functional>
+#include <unordered_set>
 #include <variant>
 
 namespace War3Map::Services {
 
 using WorldObjectId = std::variant<MapData::PlacementId, MapData::RegionId, MapData::CameraId>;
+// 选择集合用的哈希：只取种类、文件和序号（便宜），完整身份仍由 == 判定。几千个对象的框选/全选不能逐个线性查找。
+struct WorldObjectIdHash {
+    [[nodiscard]] std::size_t operator()(const WorldObjectId& id) const noexcept {
+        const auto key = std::visit([](const auto& value) -> std::size_t {
+            if constexpr (requires { value.file; })
+                return (static_cast<std::size_t>(value.index) << 1) | static_cast<std::size_t>(value.file);
+            else return static_cast<std::size_t>(value.index);
+        }, id);
+        return key * 4 + id.index();
+    }
+};
+using WorldObjectIdSet = std::unordered_set<WorldObjectId, WorldObjectIdHash>;
 enum class WorldCategory : std::uint8_t { Unit, Item, Destructable, Doodad, Region, Camera, StartLocation, Unknown };
 enum class WorldTypeState : std::uint8_t { Known, Missing, Ambiguous, Unavailable, Partial };
 // Toggle：按调用前的选择逐个切换，已选的移出、未选的加入（Windows 列表 Ctrl 单击与 Ctrl 框选）。

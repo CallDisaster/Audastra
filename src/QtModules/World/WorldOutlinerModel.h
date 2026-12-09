@@ -3,9 +3,11 @@
 #include "War3MapCore/Services/WorldSelection.h"
 
 #include <QAbstractItemModel>
+#include <QItemSelection>
 
 #include <functional>
 #include <memory>
+#include <span>
 
 namespace War3Map::Modules {
 
@@ -33,6 +35,8 @@ public:
     [[nodiscard]] const Services::WorldObjectRow* RowAt(const QModelIndex& index) const;
     [[nodiscard]] const std::optional<Services::WorldSelectionVersion>& Version() const noexcept { return version_; }
     [[nodiscard]] QModelIndex Find(const Services::WorldObjectId& id) const;
+    // 已加载行里属于 ids 的那些，整棵树只走一遍，同一父节点下相邻的行并成一个区间（三列）。
+    [[nodiscard]] QItemSelection SelectionOf(std::span<const Services::WorldObjectId> ids) const;
     [[nodiscard]] QString StatusText() const;
     [[nodiscard]] bool Partial() const noexcept { return partial_; }
     [[nodiscard]] int rowCount(const QModelIndex& parent = {}) const override;

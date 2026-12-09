@@ -162,10 +162,11 @@ bool WorldOutlinerModel::ApplySnapshot(const Services::WorldSelectionSnapshot& s
         || snapshot.version.editorRevision < version_->editorRevision) return false;
     version_ = snapshot.version;
     if (cursor_) cursor_->version = *version_;
+    const Services::WorldObjectIdSet selected(snapshot.selected.begin(), snapshot.selected.end());
     const auto update = [&](auto&& self, Node* node) -> void {
         if (node->row && node->row->id) {
             auto& row = *node->row;
-            row.selected = std::find(snapshot.selected.begin(), snapshot.selected.end(), *row.id) != snapshot.selected.end();
+            row.selected = selected.contains(*row.id);
             row.primary = snapshot.primary == row.id;
         }
         for (auto& child : node->children) self(self, child.get());
@@ -229,11 +230,34 @@ void WorldOutlinerModel::fetchMore(const QModelIndex& parent) {
 }
 QModelIndex WorldOutlinerModel::Find(const Services::WorldObjectId& id) const {
     const auto find = [&](auto&& self, const Node* node) -> const Node* {
-        if (node->row && node->row->id == std::optional(id)) return node;
+        if (node->row && node->row->id && *node->row->id == id) return node;
         for (const auto& child : node->children) if (const auto* result = self(self, child.get())) return result;
         return nullptr;
     };
     return IndexOf(find(find, root_.get()));
+}
+QItemSelection WorldOutlinerModel::SelectionOf(std::span<const Services::WorldObjectId> ids) const {
+    QItemSelection selection;
+    if (ids.empty()) return selection;
+    const Services::WorldObjectIdSet wanted(ids.begin(), ids.end());
+    const auto walk = [&](auto&& self, const Node* node) -> void {
+        int first = -1;
+        const auto flush = [&](int end) {
+            if (first < 0) return;
+            selection.append(QItemSelectionRange(createIndex(first, 0, node->children[first].get()),
+                createIndex(end - 1, 2, node->children[end - 1].get())));
+            first = -1;
+        };
+        for (int i = 0; i < static_cast<int>(node->children.size()); ++i) {
+            const auto* child = node->children[i].get();
+            if (child->row && child->row->id && wanted.contains(*child->row->id)) { if (first < 0) first = i; }
+            else flush(i);
+            if (!child->children.empty()) self(self, child);
+        }
+        flush(static_cast<int>(node->children.size()));
+    };
+    walk(walk, root_.get());
+    return selection;
 }
 QString WorldOutlinerModel::StatusText() const {
     auto text = tr("已加载 %1 项").arg(static_cast<qulonglong>(loaded_));

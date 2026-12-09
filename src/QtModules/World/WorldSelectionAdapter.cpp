@@ -11,6 +11,7 @@
 #include "ObjectNames.h"
 #include "Commands/MapDataCommands.h"
 #include "War3MapCore/MapArchiveSession.h"
+#include "War3MapCore/Feedback/RunLog.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -139,8 +140,12 @@ void WorldModule::ApplySelectionSnapshot(const Services::WorldSelectionSnapshot&
 }
 
 bool WorldModule::SelectObjects(std::span<const Services::WorldObjectId> ids, Services::SelectionMode mode) {
+    RunLog::SlowScope total("世界选择：总计");
     if (!RefreshSelectionContext() || !worldSelection_.Version()) return false;
-    const auto selected = worldSelection_.Select(SelectionContext(), *worldSelection_.Version(), mode, ids);
+    const auto selected = [&] {
+        RunLog::SlowScope service("世界选择：选择服务");
+        return worldSelection_.Select(SelectionContext(), *worldSelection_.Version(), mode, ids);
+    }();
     if (!selected.Succeeded()) {
         if (selectionStatus_) selectionStatus_->setText(tr("选择被拒绝：%1").arg(WorldDiagnosticText(selected.diagnostics)));
         SyncOutlinerSelection(); return false;
@@ -244,20 +249,22 @@ void WorldModule::FilterOutliner(const QString& text) {
 }
 
 void WorldModule::SyncOutlinerSelection() {
-    RefreshInstanceDiagnostics();
+    {
+        RunLog::SlowScope diagnostics("世界选择：实例诊断");
+        RefreshInstanceDiagnostics();
+    }
     if (!outliner_ || !outlinerModel_ || !outliner_->selectionModel() || !worldSelection_.Version() || outlinerDirty_) return;
     // 不可见时（如点选后切回触发器页）先记下，目录再次显示时补同步，不留下与实际选择不符的高亮。
     if (!outliner_->isVisible()) { outlinerSelectionStale_ = true; return; }
     outlinerSelectionStale_ = false;
+    RunLog::SlowScope outlinerScope("世界选择：场景目录");
     const auto snapshot = worldSelection_.Snapshot(SelectionContext(), *worldSelection_.Version());
     if (!snapshot.Succeeded()) return;
     if (!outlinerModel_->ApplySnapshot(*snapshot.value)) return;
     const QSignalBlocker blocker(outliner_->selectionModel());
-    outliner_->selectionModel()->clearSelection();
-    for (const auto& id : snapshot.value->selected) {
-        const auto index = outlinerModel_->Find(id);
-        if (index.isValid()) outliner_->selectionModel()->select(index, QItemSelectionModel::Select | QItemSelectionModel::Rows);
-    }
+    // 一次换成整份选择：逐行 select 每次都要和已有区间合并，几千行就是平方级。
+    outliner_->selectionModel()->select(outlinerModel_->SelectionOf(snapshot.value->selected),
+        QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     if (snapshot.value->primary) {
         const auto index = outlinerModel_->Find(*snapshot.value->primary);
         if (index.isValid()) outliner_->selectionModel()->setCurrentIndex(index, QItemSelectionModel::NoUpdate);

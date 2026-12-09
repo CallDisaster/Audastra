@@ -290,9 +290,9 @@ Result<WorldSelectionSnapshot> WorldSelection::Select(const WorldSelectionContex
         && mode != SelectionMode::Subtract && mode != SelectionMode::Toggle))
         return Failure<WorldSelectionSnapshot>("WORLD_SELECTION_LIMIT", "选择操作无效或对象数超过4096。");
     // 切换按调用前的选择判定，同一批里重复的身份不会来回翻转。
-    const auto wasSelected = [this](const WorldObjectId& id) {
-        return std::find(selected_.begin(), selected_.end(), id) != selected_.end();
-    };
+    WorldObjectIdSet before;
+    if (mode == SelectionMode::Toggle) before.insert(selected_.begin(), selected_.end());
+    const auto wasSelected = [&before](const WorldObjectId& id) { return before.contains(id); };
     const auto removes = [&](const WorldObjectId& id) {
         return mode == SelectionMode::Subtract || (mode == SelectionMode::Toggle && wasSelected(id));
     };
@@ -304,16 +304,19 @@ Result<WorldSelectionSnapshot> WorldSelection::Select(const WorldSelectionContex
     }
     auto next = mode == SelectionMode::Replace ? std::vector<WorldObjectId>{} : selected_;
     std::optional<WorldObjectId> added;
+    // 同一身份在一批里要么只会被去掉、要么只会被加入（removes 只看模式和调用前状态），所以去掉的最后一次性删，
+    // 留下的顺序与逐个删除相同。
+    WorldObjectIdSet present(next.begin(), next.end()), removed;
     for (const auto& id : ids) {
-        const auto found = std::find(next.begin(), next.end(), id);
-        if (removes(id)) { if (found != next.end()) next.erase(found); }
-        else if (found == next.end()) { next.push_back(id); added = id; }
+        if (removes(id)) { if (present.erase(id)) removed.insert(id); }
+        else if (present.insert(id).second) { next.push_back(id); added = id; }
     }
+    if (!removed.empty()) std::erase_if(next, [&removed](const WorldObjectId& id) { return removed.contains(id); });
     if (next.size() > MaxSelection) return Failure<WorldSelectionSnapshot>("WORLD_SELECTION_LIMIT", "合并选择超过4096个对象。");
     std::optional<WorldObjectId> primary = primary_;
     if ((mode == SelectionMode::Replace || mode == SelectionMode::Add) && !ids.empty()) primary = ids.back();
     if (mode == SelectionMode::Toggle && added) primary = added;
-    if (!primary || std::find(next.begin(), next.end(), *primary) == next.end()) primary = next.empty() ? std::nullopt : std::optional(next.back());
+    if (!primary || !present.contains(*primary)) primary = next.empty() ? std::nullopt : std::optional(next.back());
     if (next != selected_ || primary != primary_) {
         if (version_->editorRevision == std::numeric_limits<std::uint64_t>::max()) return Failure<WorldSelectionSnapshot>("WORLD_SELECTION_REVISION", "编辑器选择修订已耗尽。");
         selected_ = std::move(next); primary_ = std::move(primary); ++version_->editorRevision;
@@ -372,6 +375,7 @@ Result<WorldObjectPage> WorldSelection::QueryObjects(const WorldSelectionContext
     }
     page.partial = page.member.state == MapDataQueryState::Partial;
     const ObjectLookup lookup(context, kind);
+    const WorldObjectIdSet selectedSet(selected_.begin(), selected_.end());
     std::optional<MapDataQueryCursor> source = cursor ? std::optional(cursor->source) : std::nullopt;
     while (page.examined < options.maxExamined && page.rows.size() < options.limit) {
         const auto count = (std::min)({std::size_t{64}, options.maxExamined - page.examined, options.limit - page.rows.size()});
@@ -411,7 +415,7 @@ Result<WorldObjectPage> WorldSelection::QueryObjects(const WorldSelectionContext
             if (truncated) { page.partial = true; row.textTruncated = true; row.reason += " 文本超过2048字节，已截断展示。"; }
             if (row.id) {
                 row.flags = Flags(*row.id);
-                row.selected = std::find(selected_.begin(), selected_.end(), *row.id) != selected_.end();
+                row.selected = selectedSet.contains(*row.id);
                 row.primary = primary_ == row.id;
             }
             const auto matches = (!filter.category || row.category == *filter.category)

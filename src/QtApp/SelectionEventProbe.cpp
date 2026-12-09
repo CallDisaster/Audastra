@@ -31,6 +31,7 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QLabel>
 #include <QPointer>
 #include <QSet>
 #include <QTimer>
@@ -174,6 +175,7 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
         probe->facts.insert(QStringLiteral("world_instances"), total);
         probe->facts.insert(QStringLiteral("world_box_instances"), box.size());
         auto* page = world->Widget();
+        const QPointer<QLabel> hint(page ? page->findChild<QLabel*>(QStringLiteral("worldToolHint")) : nullptr);
         const QPointer<QComboBox> category(page ? page->findChild<QComboBox*>(QStringLiteral("worldOutlinerCategory")) : nullptr);
         const QPointer<QTreeView> outliner(page ? page->findChild<QTreeView*>(QStringLiteral("worldOutliner")) : nullptr);
         const auto none = [] { return Expect{0, {}, std::nullopt}; };
@@ -228,8 +230,9 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
                 Key(viewport, Qt::Key_A, Qt::ControlModifier);
                 return QString();
             },
-            [worldCount] {
-                // 全部对象超过选中上限时全选整个拒绝、选中不变（之前是一个摆放加一个区域），这时不该发。
+            [worldCount, hint] {
+                // 全部对象超过选中上限（4096）时全选整个拒绝、选中不变，世界页提示“全选超过预算”，这时不该发。
+                if (hint && hint->text().contains(QStringLiteral("全选超过预算"))) return Expect{0, {}, std::nullopt};
                 const auto now = worldCount();
                 if (now && *now == 2) return Expect{0, {}, std::nullopt};
                 return Expect{1, "*", std::nullopt};

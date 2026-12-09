@@ -114,6 +114,49 @@ void ToggleAndMixedDelete() {
     Require(!selection.Select(context, *selection.Version(), SelectionMode::Toggle, std::span(ids).last(1)).Succeeded(),
         "toggle cannot add a locked object");
 }
+// 几千个对象的框选/全选：去重、切换、减选按集合做，结果的顺序、数量和主选对象与逐个处理相同。
+void LargeSelectionKeepsOrderAndSemantics() {
+    MapData::UnitPlacements units;
+    for (int i = 0; i < 3000; ++i) {
+        MapData::UnitPlacement row; row.rawcode = "u001"; row.creationId = i + 1;
+        row.position = {float(i % 60) * 64, float(i / 60) * 64, 0}; row.scale = {1, 1, 1}; row.owner = 0;
+        units.units.push_back(row);
+    }
+    auto doc = Document(units); auto query = CaptureMapDataSnapshot(doc, Binding(), false);
+    Require(query.Succeeded(), "capture large fixture"); Sources sources;
+    WorldSelectionContext context{&doc, &*query.value, Binding(), 5, sources.views, nullptr, ProjectSearchState::Missing};
+    WorldSelection selection; Require(selection.Bind(context).Succeeded(), "bind large fixture");
+    std::vector<WorldObjectId> ids;
+    for (std::uint32_t i = 0; i < 3000; ++i) ids.push_back(MapData::MakePlacementId(MapData::PlacementFile::Units, i, units.units[i]));
+    auto batch = ids; batch.insert(batch.end(), ids.begin(), ids.begin() + 10); // 末尾重复前十个
+    auto result = selection.Select(context, *selection.Version(), SelectionMode::Replace, batch);
+    Require(result.Succeeded() && result.value->selected == ids && result.value->primary == ids[9],
+        "replace keeps first-seen order, drops duplicates and makes the last id primary");
+    batch.assign(ids.begin(), ids.begin() + 1000); batch.push_back(ids[0]);
+    result = selection.Select(context, *selection.Version(), SelectionMode::Toggle, batch);
+    Require(result.Succeeded() && result.value->selected.size() == 2000 && result.value->selected.front() == ids[1000]
+        && result.value->selected.back() == ids[2999], "toggle removes a selected block once, keeping the rest in order");
+    result = selection.Select(context, *selection.Version(), SelectionMode::Subtract, std::span(ids).subspan(1000, 500));
+    Require(result.Succeeded() && result.value->selected.size() == 1500 && result.value->selected.front() == ids[1500],
+        "subtract removes a block and keeps order");
+    const std::array<WorldObjectId, 3> mixed{ids[0], ids[1500], ids[0]};
+    result = selection.Select(context, *selection.Version(), SelectionMode::Toggle, mixed);
+    Require(result.Succeeded() && result.value->selected.size() == 1500 && result.value->selected.front() == ids[1501]
+        && result.value->selected.back() == ids[0] && result.value->primary == ids[0],
+        "mixed toggle adds the unselected one at the end as primary and removes the selected one");
+    result = selection.Select(context, *selection.Version(), SelectionMode::Add, std::span(ids).first(1500));
+    Require(result.Succeeded() && result.value->selected.size() == 2999 && result.value->primary == ids[1499],
+        "add merges a large block without duplicating the already selected first id");
+    std::size_t selectedRows = 0;
+    std::optional<WorldObjectCursor> cursor;
+    do {
+        const auto page = selection.QueryObjects(context, *selection.Version(), MapDataKind::Units, {}, cursor);
+        Require(page.Succeeded(), "query large selection pages");
+        for (const auto& row : page.value->rows) if (row.selected) ++selectedRows;
+        cursor = page.value->next;
+    } while (cursor);
+    Require(selectedRows == 2999, "queried rows report exactly the selected set");
+}
 void QueriesAndTypedIdentity() {
     const auto units = Units(); const auto doc = Document(units); auto query = CaptureMapDataSnapshot(doc, Binding(), false); Sources sources;
     Require(query.Succeeded(), "capture typed query fixture");
@@ -163,6 +206,6 @@ void PartialSourceRemainsInspectable() {
 }
 }
 int main() {
-    try { SelectionAndEditorState(); ToggleAndMixedDelete(); QueriesAndTypedIdentity(); PartialSourceRemainsInspectable(); std::cout << "WorldSelection tests passed\n"; return 0; }
+    try { SelectionAndEditorState(); ToggleAndMixedDelete(); LargeSelectionKeepsOrderAndSemantics(); QueriesAndTypedIdentity(); PartialSourceRemainsInspectable(); std::cout << "WorldSelection tests passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

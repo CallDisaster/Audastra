@@ -2,6 +2,7 @@
 // 数据修改全部经 MapData::PlacementEditing 提交到共用地图数据撤销栈，本文件只做交互与显示。
 #include "WorldModule.h"
 #include "WorldTerrainAssets.h"
+#include "War3MapCore/Feedback/RunLog.h"
 #include "WorldAnimationPlayer.h"
 #include "WorldPlacementPreview.h"
 #include "WorldPlacementModels.h"
@@ -196,7 +197,11 @@ void WorldModule::PresentSelection() {
         if (selectedRegion_) selectionName_ = QString::fromUtf8(selectedRegion_->name);
         if (selectedCamera_) selectionName_ = QString::fromUtf8(selectedCamera_->name);
     }
-    UpdateOverlay(); UpdateSelectionText();
+    {
+        RunLog::SlowScope overlay("世界选择：叠加层");
+        UpdateOverlay();
+    }
+    UpdateSelectionText();
 }
 
 Services::SelectionMode ViewportSelectionMode(Qt::KeyboardModifiers modifiers) noexcept {
@@ -1601,7 +1606,10 @@ void WorldModule::UpdateOverlay() {
 void WorldModule::UpdateSelectionText() {
     UpdateToolHint();
     SyncOutlinerSelection();
-    UpdateInspector();
+    {
+        RunLog::SlowScope inspector("世界选择：属性面板");
+        UpdateInspector();
+    }
     if (startLocationMarkers_.omittedCount && selectionStatus_)
         selectionStatus_->setText(tr("起始位置标记超过显示上限，省略 %1 个；全部记录仍可在场景目录查看。")
             .arg(startLocationMarkers_.omittedCount));
