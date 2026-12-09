@@ -244,7 +244,8 @@ void EditorHelperAssets() {
     Check(Pixel(baked->Textures()[0], 0, 0) == std::array{100, 0, 200, 255}, "geoset colour was not baked into the texture");
     material.layers[0].shadingFlags = 0x1 | 0x10 | 0x20 | 0x80; model.materials[0] = material;
     Check(Good(CreateEditorHelperModelAsset(input))->Meshes()[0].flags
-        == (WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_UNFOGGED | WAR3_RENDER_MODEL_NO_DEPTH_WRITE),
+        == (WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_UNFOGGED | WAR3_RENDER_MODEL_NO_DEPTH_WRITE
+            | WAR3_RENDER_MODEL_NO_SHADOW_CAST),
         "MDX layer flags were not converted to render layer flags");
     model.textures[0].replaceableId = 1;
     Check(!CreateEditorHelperModelAsset(input).Succeeded(), "replaceable texture baked as a fixed texture");
