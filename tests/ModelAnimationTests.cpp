@@ -1,6 +1,7 @@
 #include "War3MapCore/Render/ModelAnimation.h"
 #include "War3MapCore/Render/AnimationRenderer.h"
 #include "War3MapCore/Render/WorldModelScene.h"
+#include "War3MapCore/Render/ModelShadowCast.h"
 #include "../src/Render/Scene/ModelSkinInput.h"
 #include "../src/Render/Particles/ParticleInput.h"
 #include "AnimationTestModel.h"
