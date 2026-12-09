@@ -35,6 +35,8 @@ qt_add_library(War3MapQtUiKit STATIC
     Widgets/ElidedLabel.h
     Widgets/Motion.cpp
     Widgets/Motion.h
+    Widgets/NotificationStack.cpp
+    Widgets/NotificationStack.h
     Widgets/PopoverSurface.cpp
     Widgets/PopoverSurface.h
     Widgets/ToolPopupDismissal.cpp Widgets/ToolPopupDismissal.h

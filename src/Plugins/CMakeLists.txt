@@ -14,6 +14,7 @@ add_library(War3MapPlugins STATIC
     EventBus.cpp
     CoreEvents.cpp
     SelectionBroadcast.cpp
+    NotificationQueue.cpp
     SlotRegistry.cpp
     CoreSlots.cpp
     UiContributions.cpp)

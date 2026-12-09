@@ -18,6 +18,8 @@ inline constexpr std::string_view kShellStatus = "shell.status";
 inline constexpr std::string_view kShellEvents = "shell.events";
 // 选中广播：各模块当前选中了什么。
 inline constexpr std::string_view kShellSelection = "shell.selection";
+// 通知：窗口右下角的通知浮窗。卡片上的按钮是命令 id。
+inline constexpr std::string_view kShellNotifications = "shell.notifications";
 inline constexpr std::string_view kProjectDocument = "project.document";
 // 撤销与重做：每类文档一个撤销栈，归工程所有。
 inline constexpr std::string_view kProjectUndo = "project.undo";

@@ -127,6 +127,8 @@ void EditorParts::RegisterServices() {
         {std::string(Id::kShellEvents), "1.0.0", "core", "Plugins::EventBus", ServiceReplace::No, true}, &events_));
     require(services_.Register<War3Map::Plugins::SelectionBroadcast>(
         {std::string(Id::kShellSelection), "1.0.0", "core", "Plugins::SelectionBroadcast", ServiceReplace::No, false}, &selection_));
+    require(services_.Register<War3Map::Plugins::NotificationQueue>(
+        {std::string(Id::kShellNotifications), "1.0.0", "core", "Plugins::NotificationQueue", ServiceReplace::No, false}, &notifications_));
     require(services_.Register<War3Map::QtProject::EditorProject>(
         {std::string(Id::kProjectDocument), "1.0.0", "core", "QtProject::EditorProject", ServiceReplace::No, true}, project_.get()));
     // 撤销栈每类文档一个，归工程所有，外壳的撤销组按前台模块路由；这里只登记一行指过去。

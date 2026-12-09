@@ -22,6 +22,7 @@ inline constexpr Contract kServices[] = {
     {"shell.events", "1.0.0"},
     {"shell.menus", "1.0.0"},
     {"shell.modules", "1.0.0"},
+    {"shell.notifications", "1.0.0"},
     {"shell.selection", "1.0.0"},
     {"shell.status", "1.0.0"},
     {"shell.toolbars", "1.0.0"},

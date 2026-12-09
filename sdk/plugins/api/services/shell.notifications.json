@@ -1,0 +1,8 @@
+{
+  "id": "shell.notifications",
+  "contract": "1.0.0",
+  "summary": "通知：窗口右下角的通知浮窗。同一个键合并计数，按级别停留后淡出，悬停不消失；卡片上的按钮是命令 id。",
+  "replace": "no",
+  "hookable": false,
+  "methods": []
+}

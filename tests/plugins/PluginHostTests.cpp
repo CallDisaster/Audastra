@@ -17,6 +17,7 @@
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/PluginMapData.h"
+#include "War3MapCore/Plugins/NotificationQueue.h"
 #include "War3MapCore/Plugins/PluginReliability.h"
 #include "War3MapCore/Plugins/SelectionBroadcast.h"
 #include "War3MapCore/Plugins/ServiceTable.h"
@@ -556,6 +557,124 @@ void TestEventBus() {
     counted.count = 4000;
     Require(selection.Report(counted) && selection.Find("world")->count == 4000 && seen.back() == "world/placement//p0",
         "a module may report the total itself");
+}
+
+void TestNotificationQueue() {
+    using Level = NotificationLevel;
+    const auto post = [](std::string source, std::string key, Level level, std::string title) {
+        NotificationPost value;
+        value.source = std::move(source);
+        value.key = std::move(key);
+        value.level = level;
+        value.title = std::move(title);
+        return value;
+    };
+    {
+        NotificationQueue queue;
+        Require(HasCode(queue.Post(post("", "k", Level::Info, "t"), 0).diagnostics, "NOTIFICATION_SOURCE_MISSING"), "source required");
+        Require(HasCode(queue.Post(post("world", "k", Level::Info, ""), 0).diagnostics, "NOTIFICATION_TITLE_MISSING"), "title required");
+        auto many = post("world", "k", Level::Info, "t");
+        many.actions = {{"a", "1"}, {"b", "2"}, {"c", "3"}, {"d", "4"}};
+        Require(HasCode(queue.Post(many, 0).diagnostics, "NOTIFICATION_ACTIONS_TOO_MANY"), "at most three buttons");
+        auto unlabeled = post("world", "k", Level::Info, "t");
+        unlabeled.actions = {{"a", ""}};
+        Require(HasCode(queue.Post(unlabeled, 0).diagnostics, "NOTIFICATION_ACTION_INVALID"), "buttons need a label");
+        auto negative = post("world", "k", Level::Info, "t");
+        negative.lifetimeMs = -1;
+        Require(HasCode(queue.Post(negative, 0).diagnostics, "NOTIFICATION_LIFETIME_INVALID"), "lifetime not negative");
+        Require(queue.Live().empty() && queue.Revision() == 0, "rejected posts leave nothing behind");
+    }
+    {
+        // 合并：同一来源、同一键合成一张，挪到最前、计数加一、内容换新、重新计时；来源不同或空键不合并。
+        NotificationQueue queue;
+        const auto first = queue.Post(post("world", "restart", Level::Decision, "old"), 100);
+        const auto other = queue.Post(post("world", "", Level::Info, "no key"), 200);
+        const auto again = queue.Post(post("world", "", Level::Info, "no key"), 300);
+        Require(first.Succeeded() && other.Succeeded() && again.Succeeded() && *other.value != *again.value, "empty keys never merge");
+        auto newer = post("world", "restart", Level::Decision, "new");
+        newer.actions = {{"world.renderer.restart", "restart"}, {"", "later"}};
+        const auto merged = queue.Post(newer, 1000);
+        Require(merged.Succeeded() && *merged.value == *first.value, "same source and key merge into the first card");
+        Require(queue.Live().size() == 3 && queue.Live().front().id == *first.value && queue.Live().front().count == 2
+                && queue.Live().front().post.title == "new" && queue.Live().front().post.actions.size() == 2
+                && queue.Live().front().deadlineMs == 1000 + NotificationQueue::DefaultLifetimeMs(Level::Decision)
+                && queue.Live().front().postedMs == 100 && queue.Live().front().updatedMs == 1000,
+            "merged card moves to the front with fresh content and deadline");
+        const auto foreign = queue.Post(post("plugin:demo", "restart", Level::Decision, "fake"), 1100);
+        Require(foreign.Succeeded() && *foreign.value != *first.value && queue.Find(*first.value)->post.title == "new",
+            "another source cannot merge into or replace the card");
+    }
+    {
+        // 到期、悬停、最近记录。
+        NotificationQueue queue;
+        const auto info = *queue.Post(post("settings", "roots", Level::Info, "info"), 0).value;
+        const auto error = *queue.Post(post("diagnostics", "a:b", Level::Error, "error"), 0).value;
+        const auto warning = *queue.Post(post("world", "fallback", Level::Warning, "warning"), 0).value;
+        Require(queue.NextDeadline() == NotificationQueue::DefaultLifetimeMs(Level::Info), "next deadline is the earliest one");
+        queue.Hold(info, true, 1000);
+        Require(queue.Find(info)->held && queue.Find(info)->remainingMs == 5000, "hold keeps the remaining time");
+        Require(queue.NextDeadline() == NotificationQueue::DefaultLifetimeMs(Level::Warning), "held cards are not timed");
+        const auto expired = queue.Expire(NotificationQueue::DefaultLifetimeMs(Level::Error));
+        Require(expired.size() == 2 && queue.Live().size() == 1 && queue.Live().front().id == info, "held card survives its deadline");
+        Require(queue.Recent().size() == 1 && queue.Recent().front().item.id == warning
+                && queue.Recent().front().end == NotificationEnd::Expired && queue.FindRecent(error) == nullptr,
+            "expired cards are remembered except errors");
+        queue.Hold(info, false, 20000);
+        Require(!queue.Find(info)->held && queue.Find(info)->deadlineMs == 25000, "release restores the remaining time");
+        queue.Hold(info, true, 24000);
+        queue.Hold(info, false, 30000);
+        Require(queue.Find(info)->deadlineMs == 30000 + NotificationQueue::kMinRemainingAfterHoldMs, "release keeps a minimum");
+        Require(queue.Dismiss(info, 31000, NotificationEnd::Acted) && !queue.Dismiss(info, 31000), "dismiss once");
+        Require(queue.Recent().size() == 2 && queue.Recent().front().item.id == info && queue.Recent().front().end == NotificationEnd::Acted
+                && queue.Recent().front().endedMs == 31000,
+            "acted cards are remembered as acted, newest first");
+        // 同一件事再来一次：旧记录让给新卡。
+        const auto repeated = *queue.Post(post("world", "fallback", Level::Warning, "warning again"), 32000).value;
+        Require(repeated != warning && queue.FindRecent(warning) == nullptr && queue.Recent().size() == 1, "repost replaces the old record");
+        Require(queue.Withdraw("world", "fallback") && queue.Live().empty() && !queue.Withdraw("world", "fallback"),
+            "withdraw removes the card");
+        Require(queue.ForgetRecent(info) && queue.Recent().empty(), "forget one record");
+    }
+    {
+        // 全部关掉：最旧的先记，最近记录里仍是最新的在前。
+        NotificationQueue queue;
+        const auto a = *queue.Post(post("world", "a", Level::Info, "a"), 0).value;
+        const auto b = *queue.Post(post("world", "b", Level::Info, "b"), 1).value;
+        queue.DismissAll(5);
+        Require(queue.Live().empty() && queue.Recent().size() == 2 && queue.Recent()[0].item.id == b && queue.Recent()[1].item.id == a
+                && queue.Recent()[0].end == NotificationEnd::Dismissed,
+            "dismiss all keeps newest first");
+        queue.ClearRecent();
+        Require(queue.Recent().empty(), "clear recent");
+    }
+    {
+        // 上限：浮窗最多 kMaxLive 张，先挤最旧的非决定类；最近记录最多 kMaxRecent 条。
+        NotificationQueue queue;
+        const auto oldInfo = *queue.Post(post("world", "info", Level::Info, "info"), 0).value;
+        for (std::size_t i = 0; i < NotificationQueue::kMaxLive; ++i)
+            Require(queue.Post(post("world", "d" + std::to_string(i), Level::Decision, "d"), 1).Succeeded(), "post decision");
+        Require(queue.Live().size() == NotificationQueue::kMaxLive && queue.Find(oldInfo) == nullptr && queue.FindRecent(oldInfo) != nullptr,
+            "the oldest non-decision card is pushed out first");
+        Require(queue.Post(post("world", "extra", Level::Decision, "d"), 2).Succeeded() && queue.Live().size() == NotificationQueue::kMaxLive,
+            "all decisions: the oldest goes");
+        queue.DismissAll(3);
+        Require(queue.Recent().size() == NotificationQueue::kMaxRecent, "recent is bounded");
+    }
+    {
+        // 过长的标题按 UTF-8 字符截断并加省略号。
+        NotificationQueue queue;
+        std::string title;
+        for (int i = 0; i < 100; ++i) title += "\xE4\xB8\xAD"; // 中
+        const auto id = *queue.Post(post("world", "long", Level::Info, title), 0).value;
+        const auto& clipped = queue.Find(id)->post.title;
+        Require(clipped.size() <= NotificationQueue::kMaxTitleBytes && clipped.ends_with("\xE2\x80\xA6")
+                && (clipped.size() - 3) % 3 == 0,
+            "long titles are clipped at a character boundary");
+        const auto json = NotificationQueueJson(queue, 10);
+        Require(json.find("\"live\"") != std::string::npos && json.find("\"remaining_ms\": 5990") != std::string::npos
+                && json.find("\"recent\": []") != std::string::npos,
+            "json export lists live cards and remaining time");
+    }
 }
 
 void TestOwnedMembers() {
@@ -1644,6 +1763,7 @@ int wmain(int argc, wchar_t* argv[]) {
         TestServiceTable();
         TestSlotRegistry();
         TestEventBus();
+        TestNotificationQueue();
         TestApiDescriptions();
         TestOwnedMembers();
         TestPluginMapMembers();

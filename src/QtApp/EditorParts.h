@@ -4,6 +4,7 @@
 #include "Modules/ModuleRegistry.h"
 #include "SlotMenus.h"
 #include "War3MapCore/Plugins/EventBus.h"
+#include "War3MapCore/Plugins/NotificationQueue.h"
 #include "War3MapCore/Plugins/SelectionBroadcast.h"
 #include "War3MapCore/Plugins/ServiceTable.h"
 #include "War3MapCore/Plugins/SlotRegistry.h"
@@ -44,6 +45,8 @@ struct EditorParts {
     // 事件总线和选中广播：外壳把已有的时刻转发到总线，模块经 ModuleHost 报选中。先于工程构造、晚于工程析构。
     War3Map::Plugins::EventBus events_;
     War3Map::Plugins::SelectionBroadcast selection_{events_};
+    // 通知队列（shell.notifications）：右下角通知浮窗的内容。探针和测试里只排队，不建浮窗。
+    War3Map::Plugins::NotificationQueue notifications_;
     std::unique_ptr<War3Map::QtProject::EditorProject> project_;
     // 本机布局设置；启动探针与测试不读写用户设置。
     std::unique_ptr<QSettings> shellSettings_;

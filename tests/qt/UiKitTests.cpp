@@ -5,6 +5,7 @@
 #include "Theme/ThemeManager.h"
 #include "Widgets/CodeView.h"
 #include "Widgets/CommandPalette.h"
+#include "Widgets/NotificationStack.h"
 #include "Widgets/ChangesPanel.h"
 #include "Widgets/PopoverSurface.h"
 #include "Widgets/ProblemList.h"
@@ -32,7 +33,9 @@
 #include <QScreen>
 #include <QVBoxLayout>
 #include <QInputMethodEvent>
+#include <QLabel>
 #include <QLineEdit>
+#include <QToolButton>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QRegularExpression>
@@ -105,6 +108,7 @@ class UiKitTests final : public QObject {
 
 private slots:
     void problemListActionUsesSourceIdentity();
+    void notificationStackStacksAndRoutesClicks();
     void styleSheetsResolveEveryToken();
     void unknownThemeFallsBackToDefault();
     void paletteFollowsTokens();
@@ -140,6 +144,80 @@ private slots:
     void fieldPopupFollowsMovedWindow();
     void markdownTypographyUsesQuietCodeAndEvenRhythm();
 };
+
+void UiKitTests::notificationStackStacksAndRoutesClicks() {
+    using War3Map::UiKit::NotificationCardData;
+    using War3Map::UiKit::NotificationStack;
+    QWidget window;
+    window.resize(900, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    NotificationStack stack(&window);
+    stack.SetReducedMotion(true);
+    stack.SetMaxVisible(2);
+    QSignalSpy actions(&stack, &NotificationStack::ActionTriggered);
+    QSignalSpy closes(&stack, &NotificationStack::CloseRequested);
+    QSignalSpy showAll(&stack, &NotificationStack::ShowAllRequested);
+    QSignalSpy dismissAll(&stack, &NotificationStack::DismissAllRequested);
+    QList<NotificationCardData> cards;
+    for (quint64 id = 3; id >= 1; --id) {
+        NotificationCardData card;
+        card.id = id;
+        card.title = QStringLiteral("card %1").arg(id);
+        if (id == 3) {
+            card.level = NotificationCardData::Level::Decision;
+            card.count = 4;
+            card.text = QStringLiteral("body");
+            card.actions = {{QStringLiteral("world.renderer.restart"), QStringLiteral("restart")}, {QString(), QStringLiteral("later")}};
+        }
+        cards << card;
+    }
+    stack.Show(cards);
+    auto windows = stack.CardWindows();
+    // 两张卡加一张“还有 1 条”；最新的贴着右下角，往上叠，右边对齐。
+    QCOMPARE(windows.size(), 3);
+    for (auto* card : windows) QVERIFY(card->isVisible());
+    QVERIFY(windows[0]->geometry().bottom() > windows[1]->geometry().bottom());
+    QVERIFY(windows[1]->geometry().bottom() > windows[2]->geometry().bottom());
+    QCOMPARE(windows[0]->geometry().right(), windows[1]->geometry().right());
+    QVERIFY(windows[0]->geometry().bottom() <= window.geometry().bottom());
+    auto* count = windows[0]->findChild<QLabel*>(QStringLiteral("notificationCount"));
+    QVERIFY(count && count->isVisibleTo(windows[0]));
+    QCOMPARE(count->text(), QStringLiteral("×4"));
+    QVERIFY(!windows[1]->findChild<QLabel*>(QStringLiteral("notificationCount"))->isVisibleTo(windows[1]));
+    const auto button = [](QWidget* card, const QString& text) -> QPushButton* {
+        for (auto* candidate : card->findChildren<QPushButton*>())
+            if (candidate->text() == text) return candidate;
+        return nullptr;
+    };
+    QVERIFY(button(windows[0], QStringLiteral("restart")) && button(windows[0], QStringLiteral("later")));
+    button(windows[0], QStringLiteral("restart"))->click();
+    button(windows[0], QStringLiteral("later"))->click();
+    QCOMPARE(actions.size(), 2);
+    QCOMPARE(actions[0][0].value<quint64>(), quint64{3});
+    QCOMPARE(actions[0][1].toString(), QStringLiteral("world.renderer.restart"));
+    QVERIFY(actions[1][1].toString().isEmpty());
+    windows[1]->findChild<QToolButton*>(QStringLiteral("notificationClose"))->click();
+    QCOMPARE(closes.size(), 1);
+    QCOMPARE(closes[0][0].value<quint64>(), quint64{2});
+    QCOMPARE(windows[2]->findChild<QLabel*>(QStringLiteral("notificationTitle"))->text(), QStringLiteral("还有 1 条通知"));
+    button(windows[2], QStringLiteral("查看全部"))->click();
+    button(windows[2], QStringLiteral("全部关闭"))->click();
+    QCOMPARE(showAll.size(), 1);
+    QCOMPARE(dismissAll.size(), 1);
+    // 同一张卡再给一次只更新内容，不换窗口；不在了的卡关掉。
+    const QPointer<QWidget> kept = windows[0];
+    cards[0].count = 5;
+    cards.removeLast();
+    stack.Show(cards);
+    windows = stack.CardWindows();
+    QCOMPARE(windows.size(), 2);
+    QCOMPARE(windows[0], kept.data());
+    QCOMPARE(windows[0]->findChild<QLabel*>(QStringLiteral("notificationCount"))->text(), QStringLiteral("×5"));
+    stack.Show({});
+    QVERIFY(stack.CardWindows().isEmpty());
+    QTRY_VERIFY(kept.isNull());
+}
 
 void UiKitTests::problemListActionUsesSourceIdentity() {
     QStandardItemModel model;
