@@ -247,9 +247,9 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
         const auto* frames = gameUi ? gameUi->Tree() : nullptr;
         if (!page || !frames) return;
         const QPointer<QTreeWidget> nodes(page->findChild<QTreeWidget*>(QStringLiteral("gameUiNodes")));
-        QPointer<War3Map::Modules::GameUiCanvas> canvas;
-        for (auto* candidate : page->findChildren<War3Map::Modules::GameUiCanvas*>())
-            if (candidate->objectName().isEmpty()) { canvas = candidate; break; }
+        // 画布自己起名 gameUiCanvas；新建框架时的类型预览也是一块画布，名字不同。
+        const QPointer<War3Map::Modules::GameUiCanvas> canvas(
+            page->findChild<War3Map::Modules::GameUiCanvas*>(QStringLiteral("gameUiCanvas")));
         std::vector<std::uint32_t> picked;
         if (nodes)
             for (QTreeWidgetItemIterator it(nodes); *it && picked.size() < 3; ++it) {
@@ -260,7 +260,8 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
         probe->facts.insert(QStringLiteral("ui_nodes"), static_cast<qint64>(frames->Nodes().size()));
         probe->facts.insert(QStringLiteral("ui_picked"), static_cast<qint64>(picked.size()));
         if (!nodes || !canvas || picked.size() < 3) {
-            probe->facts.insert(QStringLiteral("ui_unavailable"), QStringLiteral("界面页没有节点树、画布或不足三个节点"));
+            probe->facts.insert(QStringLiteral("ui_unavailable"),
+                QStringLiteral("界面页 节点树=%1 画布=%2 节点=%3").arg(nodes ? 1 : 0).arg(canvas ? 1 : 0).arg(picked.size()));
             return;
         }
         const auto uiCount = [nodes]() -> std::optional<qint64> {
@@ -362,7 +363,9 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
     const auto finish = [this, probe, timer](const QString& reason) {
         timer->stop();
         Events().Unsubscribe(probe->subscription);
-        const bool passed = reason.isEmpty() && probe->failed == 0 && probe->done > 0;
+        // 某一页没能跑（找不到控件、节点不够）也算没过：要的是两页都实际跑过。
+        const bool passed = reason.isEmpty() && probe->failed == 0 && probe->done > 0
+            && !probe->facts.contains(QStringLiteral("ui_unavailable")) && probe->facts.value(QStringLiteral("world_box_instances")).toInt() >= 2;
         QJsonObject summary = probe->facts;
         summary.insert("passed", passed);
         summary.insert("reason", reason);
