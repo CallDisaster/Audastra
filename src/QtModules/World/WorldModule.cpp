@@ -11,6 +11,7 @@
 #include "WorldTerrainAssets.h"
 #include "WorldTerrainBuild.h"
 #include "WorldCliffLayer.h"
+#include "WorldPathingSlabLayer.h"
 #include "WorldSkyLayer.h"
 #include "WorldPlacementModels.h"
 #include "WorldAssetBrowser.h"
