@@ -327,6 +327,9 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             worldWarVKShadows = mode;
         }
     }
+    // 截图时关掉“路径阻断器”显示（点击辅助与占地格子），只在本进程，不写设置；对照格子是否投影用。
+    const bool worldHidePathingHelpers = arguments.contains(QStringLiteral("--probe-world-hide-pathing-helpers"));
+    if (worldHidePathingHelpers && worldOption < 0) return 1;
     // 阴影图分辨率：0（与游戏相同，默认）、2048 或 1024；与光照预览一起用，不写入用户设置。
     std::optional<std::uint32_t> worldWarVKShadowResolution;
     if (const auto at = arguments.indexOf(QStringLiteral("--probe-world-warvk-shadow-resolution")); at >= 0) {
@@ -531,7 +534,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             const bool probed = probeWindow.ProbeWorldInteraction(worldSeconds, log, passiveWorldProbe, worldTimeoutSeconds,
                 pathOption(u"--probe-world-output"), frameOnlyWorldProbe, modelListOnlyWorldProbe, worldFocusHostKey,
                 worldSequenceIndex, worldElapsed, worldGlobal, worldCamera, worldWarVKLightingHours, worldWarVKShadows,
-                std::move(worldWarVKCommands), worldWarVKShadowResolution);
+                std::move(worldWarVKCommands), worldWarVKShadowResolution, worldHidePathingHelpers);
             QTextStream out(stdout);
             out.setEncoding(QStringConverter::Utf8);
             for (const QString& line : log) out << line << '\n';

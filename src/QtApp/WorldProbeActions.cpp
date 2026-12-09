@@ -66,7 +66,7 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
     std::optional<std::uint32_t> sequenceIndex, std::optional<std::uint64_t> elapsedMs, std::optional<std::uint64_t> globalMs,
     std::optional<std::array<double, 4>> cameraTarget, std::optional<float> warvkLightingHours,
     std::optional<std::int32_t> warvkShadows, std::vector<std::string> warvkCommands,
-    std::optional<std::uint32_t> warvkShadowResolution) {
+    std::optional<std::uint32_t> warvkShadowResolution, bool hidePathingHelpers) {
     log << QStringLiteral("world-probe-actual-qt-platform=%1").arg(QApplication::platformName());
     if (frameOnly && (passive || captureOutput.empty() || seconds != 0)) {
         log << QStringLiteral("world-probe-frame-only=refused-conflicting-or-missing-output");
@@ -113,6 +113,10 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
     } else {
         // 探针截图不跟作者设置走：没要光照时关掉，和光照默认关时的结果一致。
         worldModule_->SetWarVKLighting(false, false);
+    }
+    if (hidePathingHelpers) {
+        worldModule_->SetPathingHelpersShown(false);
+        log << QStringLiteral("world-probe-pathing-helpers=hidden");
     }
     ActivateModule("world");
     auto* page = worldModule_->Widget();

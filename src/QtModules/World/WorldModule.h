@@ -194,6 +194,8 @@ public:
     // 太阳阴影随光照预览一起提交（地图 csm.setEnabled 关掉时不画）。enabled=false 只关阴影，debugMode 0..3 为 WarVK 的
     // 阴影调试模式；只在本进程生效，不写设置（探针对比用）。
     void SetWarVKSunShadows(bool enabled, std::uint32_t debugMode = 0);
+    // 工具栏“路径阻断器”显示开关（点击辅助与占地格子一起）；不写设置，探针对照用。
+    void SetPathingHelpersShown(bool shown);
     // 作者的太阳阴影设置（编辑器设置 world/warvkSunShadows、world/warvkShadowResolution，不写地图）：开关默认开；阴影图
     // 分辨率 0 = 与游戏相同（插件默认 4096），另可 2048、1024，其余值返回 false。persist 为 false 时只在本进程生效。
     void SetWarVKSunShadowsEnabled(bool enabled, bool persist = true);
