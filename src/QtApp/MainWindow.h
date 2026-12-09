@@ -203,6 +203,8 @@ public:
     // 选中广播的实机探针（SelectionEventProbe.cpp）：在世界页和界面页按作者平常的操作改选中，记下每次操作后
     // selection.changed 发了几次、带了什么。结果写进 directory，完成后退出（0 全部符合预期，4 有不符）。
     bool EnableSelectionEventProbe(const QString& directory);
+    // 世界页框选计时（--probe-selection-box）：不挂选区监听者，量框选几千个实例后界面多久恢复。
+    bool EnableSelectionBoxTiming(const QString& directory);
     bool EnableWorldMeasurement(const QString& newOutputDirectory, int backgroundSeconds = 0, bool cameraTour = false,
         bool periodicEdits = false);
 

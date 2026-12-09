@@ -3,7 +3,7 @@
 // - 界面线程每一轮调 Beat(标签)。标签变了就往进度文件追加一行（毫秒、标签），所以进程被杀时也知道做到了哪一步。
 // - 看门狗线程发现超过 stallMs 没有心跳，就把界面线程挂起，按 x64 展开信息走一遍栈，恢复后把每一帧的
 //   “模块+偏移”（模块有导出表时附最近的导出名，只作提示）和该线程已用的 CPU 时间写进同一个文件；
-//   每 sampleEveryMs 再采一次，一次卡顿最多采 maxSamples 次。心跳恢复时记一行恢复用时。
+//   默认隔 1 秒连采 5 次：栈在变、CPU 在涨是在忙；栈不变、CPU 不涨是在等。心跳恢复时记一行恢复用时。
 // - 卡住超过 giveUpMs 时写一行后结束本进程（退出码 5），不让外面干等。
 // 只在探针里用：挂起界面线程期间看门狗线程不分配内存、不写文件，栈读失败就停，不碰作者的编辑器。
 #include <QString>
@@ -25,7 +25,7 @@
 
 class ProbeStallWatch {
 public:
-    explicit ProbeStallWatch(const QString& reportPath, int stallMs = 20000, int sampleEveryMs = 3000, int maxSamples = 8,
+    explicit ProbeStallWatch(const QString& reportPath, int stallMs = 20000, int sampleEveryMs = 1000, int maxSamples = 5,
         int giveUpMs = 240000)
         : path_(reportPath.toStdWString()), stallMs_(stallMs), sampleEveryMs_(sampleEveryMs), maxSamples_(maxSamples),
           giveUpMs_(giveUpMs), start_(std::chrono::steady_clock::now()) {

@@ -659,17 +659,28 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     if (selectionProbeOption >= 0 && (measurementOption >= 0 || selectionProbeOption + 1 >= arguments.size()
         || arguments[selectionProbeOption + 1].startsWith(QStringLiteral("--"))
         || !arguments.contains(QStringLiteral("--open-map")))) return 1;
+    // 世界页框选计时探针：--probe-selection-box <输出目录> --open-map <地图>。不挂选区监听者；不能和别的探针同时用。
+    const qsizetype boxProbeOption = arguments.indexOf(QStringLiteral("--probe-selection-box"));
+    if (boxProbeOption >= 0 && (measurementOption >= 0 || selectionProbeOption >= 0 || boxProbeOption + 1 >= arguments.size()
+        || arguments[boxProbeOption + 1].startsWith(QStringLiteral("--"))
+        || !arguments.contains(QStringLiteral("--open-map")))) return 1;
     const qsizetype mapOption = arguments.indexOf(QStringLiteral("--open-map"));
     if (mapOption >= 0 && mapOption + 1 < arguments.size()) {
         const std::filesystem::path archive(
             arguments[mapOption + 1].toStdWString());
         const QString measurementDirectory = measurementOption >= 0 ? arguments[measurementOption + 1] : QString{};
         const QString selectionDirectory = selectionProbeOption >= 0 ? arguments[selectionProbeOption + 1] : QString{};
-        const bool userOpen = measurementDirectory.isEmpty() && selectionDirectory.isEmpty() && backgroundSeconds == 0 && !healthRequested;
+        const QString boxDirectory = boxProbeOption >= 0 ? arguments[boxProbeOption + 1] : QString{};
+        const bool userOpen = measurementDirectory.isEmpty() && selectionDirectory.isEmpty() && boxDirectory.isEmpty()
+            && backgroundSeconds == 0 && !healthRequested;
         QTimer::singleShot(0, &window, [&window, archive, measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, userOpen,
-            measureWarVKLightingHours, selectionDirectory]() {
+            measureWarVKLightingHours, selectionDirectory, boxDirectory]() {
             if (!(userOpen ? window.OpenUserMapArchivePath(archive) : window.OpenMapArchivePath(archive))) {
-                if (!measurementDirectory.isEmpty() || !selectionDirectory.isEmpty()) QCoreApplication::exit(4);
+                if (!measurementDirectory.isEmpty() || !selectionDirectory.isEmpty() || !boxDirectory.isEmpty()) QCoreApplication::exit(4);
+                return;
+            }
+            if (!boxDirectory.isEmpty()) {
+                if (!window.EnableSelectionBoxTiming(boxDirectory)) QCoreApplication::exit(4);
                 return;
             }
             if (!selectionDirectory.isEmpty()) {
