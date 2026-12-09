@@ -164,13 +164,22 @@ void TestPointLights(const RendererOwner& renderer) {
     half.lights[0].shadowIntensity = 0.5f;
     const auto halfShadow = PixelAt(apply(&half).first, view, 300, 0);
     Require(halfShadow[2] > offShadow[2] + 5 && halfShadow[2] < PixelAt(lit, view, 300, 0)[2] - 5, "half shadow intensity");
-    // 0.1.30：带“不投影”位（16）的层不进立方面、不计投射物 draw；影子该落的地面和只照亮时一样。
+    // 0.1.30：只带“不投影”位（16，不带不受光）的层不进立方面、不计投射物 draw；影子该落的地面和只照亮时一样。
+    // 这一层自己照旧受光：它那一点 (0,0) 的像素和标志为 0 的同一层一样。
     {
-        const War3RenderModelLayerV2 helper{0, 0, WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_SHADOW_CAST, 1.0f};
+        const War3RenderModelLayerV2 plainLayer{0, 0, 0, 1.0f};
+        auto plainScene = scene;
+        plainScene.layers = &plainLayer;
+        Require(api->submitModelScene(renderer.handle, &plainScene) == 0, "plain lit point scene rejected");
+        const auto plainCast = apply(&shadowed).first;
+        const War3RenderModelLayerV2 helper{0, 0, WAR3_RENDER_MODEL_NO_SHADOW_CAST, 1.0f};
         auto changed = scene;
         changed.layers = &helper;
         Require(api->submitModelScene(renderer.handle, &changed) == 0, "no-shadow-cast point scene rejected");
         const auto [helperCast, helperStatus] = apply(&shadowed);
+        print("plain-self", PixelAt(plainCast, view, 0, 0)); print("helper-self", PixelAt(helperCast, view, 0, 0));
+        Require(within(PixelAt(helperCast, view, 0, 0), PixelAt(plainCast, view, 0, 0), 3),
+            "no-shadow-cast layer is lit differently from the same layer without flags");
         print("helper-shadow", PixelAt(helperCast, view, 300, 0)); std::cout << "helper caster draws " << helperStatus.casterDrawCount << '\n';
         Require(within(PixelAt(helperCast, view, 300, 0), PixelAt(lit, view, 300, 0), 3) && helperStatus.casterDrawCount == 0,
             "no-shadow-cast layer blocked the point light or counted as a caster");

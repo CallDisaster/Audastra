@@ -190,13 +190,22 @@ void TestSunShadows(const RendererOwner& renderer) {
     Require(castsWith(2, 1.0f), "blend layer did not cast");
     Require(!castsWith(2, 0.01f), "blend layer below 4/255 cast");
     Require(!castsWith(3, 1.0f), "additive layer cast");
-    // 0.1.30：带“不投影”位（16）的不透明层不进级联、不计投射物 draw；阴影该落的地面和没有投射物时一样。
+    // 0.1.30：只带“不投影”位（16，不带不受光）的不透明层不进级联、不计投射物 draw；阴影该落的地面和没有投射物时一样。
+    // 这一层自己照旧受光：它那一点 (0,0) 的像素和标志为 0 的同一层一样。
     {
-        const War3RenderModelLayerV2 helper{0, 0, WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_SHADOW_CAST, 1.0f};
+        const War3RenderModelLayerV2 plainLayer{0, 0, 0, 1.0f};
+        auto plainScene = scene;
+        plainScene.layers = &plainLayer;
+        Require(api->submitModelScene(renderer.handle, &plainScene) == 0, "plain lit caster scene rejected");
+        const auto plainLit = apply(settings).first;
+        const War3RenderModelLayerV2 helper{0, 0, WAR3_RENDER_MODEL_NO_SHADOW_CAST, 1.0f};
         auto changed = scene;
         changed.layers = &helper;
         Require(api->submitModelScene(renderer.handle, &changed) == 0, "no-shadow-cast scene rejected");
         const auto [helperLit, helperStatus] = apply(settings);
+        print("plain-self", PixelAt(plainLit, view, 0, 0)); print("helper-self", PixelAt(helperLit, view, 0, 0));
+        Require(within(PixelAt(helperLit, view, 0, 0), PixelAt(plainLit, view, 0, 0), 3),
+            "no-shadow-cast layer is lit differently from the same layer without flags");
         print("helper-shadowed", PixelAt(helperLit, view, 380, 0)); std::cout << "helper caster draws " << helperStatus.casterDrawCount << '\n';
         Require(within(PixelAt(helperLit, view, 380, 0), shadowed, 1) && helperStatus.casterDrawCount == 0,
             "no-shadow-cast layer cast a sun shadow or counted as a caster");
