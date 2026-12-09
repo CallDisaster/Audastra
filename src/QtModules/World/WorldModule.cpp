@@ -654,6 +654,7 @@ void WorldModule::Refresh() {
     UpdateWaterFrameControl();
     cliffs_.reset();
     cliffsInLayer_ = false; if (cliffLayer_) cliffLayer_->Clear();
+    if (pathingSlabs_) pathingSlabs_->Clear();
     scene_.reset(); requests_.clear(); placementIds_.clear(); unresolvedPlacements_.clear();
     emptyModelDiagnosticVersion_.reset(); instanceDiagnosticVersion_.reset();
     pathingHelperCache_.reset(); pathingHelperPresentation_.reset(); pathingHelperRequests_.clear(); stagedPresentations_.clear();
@@ -1092,6 +1093,8 @@ void WorldModule::CaptureAuxiliary(const MapDocument& document) {
 }
 
 void WorldModule::RefreshBuildingSplats(bool rebindParent, const MapDocument* capturedDocument) {
+    // 占地格子和建筑贴花在同样的时机重建：模型接收、文档编辑、显隐变化、地形接收。
+    RefreshPathingSlabs();
     if (!buildingSplatPresenter_ || !viewport_ || !terrain_ || !page_ || generation_ == 0) return;
     // 只由初次模型接收、正式文档编辑/显隐、地形接收和主roster完成调用。
     // 不在动画Changed、UpdateOverlay或鼠标镜头路径捕获整张表。

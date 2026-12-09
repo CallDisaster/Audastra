@@ -20,6 +20,7 @@ qt_add_library(War3MapQtModuleWorld STATIC WorldModule.cpp WorldModule.h WorldMo
     WorldPremPresenter.cpp WorldPremPresenter.h
     WorldPathingHelperPresenter.cpp WorldPathingHelperPresenter.h
     WorldEditorHelperArt.cpp WorldEditorHelperArt.h
+    WorldPathingSlabLayer.cpp WorldPathingSlabLayer.h
     WorldPlacementPreview.cpp WorldPlacementPreview.h
     WorldPlacementPending.cpp WorldPlacementPending.h
     WorldOutlinerModel.cpp WorldOutlinerModel.h WorldSelectionAdapter.cpp WorldMapPick.cpp

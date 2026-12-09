@@ -649,20 +649,35 @@ void WorldViewport::FinishClick(QPointF point, Qt::KeyboardModifiers modifiers) 
         if (PickPending(hits.diagnostics) && DeferSelection(point, modifiers, false)) return;
         ClearCoordinates(PickDiagnostic(hits.diagnostics), true); return;
     }
+    // 原地再次单击时在重叠的命中间轮换，坏模型占位也在其中：占位被点中后原地再点轮到普通命中，普通命中轮完再回到占位。
+    // 这样站在占位方块里的单位也点得到。
+    const auto again = point - lastClickPoint_;
+    const bool sameSpot = std::abs(again.x()) + std::abs(again.y()) < 3;
+    const bool afterBug = sameSpot && lastClickWasBugPlaceholder_;
+    const auto anchor = selectedInstance_ ? selectedInstance_ : clickCycleAnchor_;
+    bool chooseBug = false;
     if (*bug.value && (!hits.Succeeded() || hits.value->empty() || (*bug.value)->distance <= hits.value->front().distance)) {
+        if (!hits.Succeeded() || hits.value->empty() || !sameSpot) chooseBug = true;
+        else if (!afterBug) {
+            const auto current = anchor ? std::find_if(hits.value->begin(), hits.value->end(),
+                [&](const auto& hit) { return hit.instance == *anchor; }) : hits.value->end();
+            chooseBug = current == hits.value->end() || current + 1 == hits.value->end();
+        }
+    }
+    if (chooseBug) {
         selectedCoordinate_ = picked.value->hit;
-        auto selection = tr("命中：模型无法绘制的紫黑占位；真实原因见模型诊断。");
+        lastClickPoint_ = point; lastClickWasBugPlaceholder_ = true;
+        auto selection = tr("命中：模型无法绘制的绿色占位方块；原地再点轮到重叠的其他对象，真实原因见模型诊断。");
         if (!hits.Succeeded()) selection += QStringLiteral(" · ") + PickDiagnostic(hits.diagnostics);
         SetCoordinateTexts(hoverText_, std::move(selection));
         const auto owner = (*bug.value)->owner; // signal回调可重建视口，不借用绑定内存。
         emit BugPlaceholderClicked(owner, static_cast<int>(modifiers)); return;
     }
+    lastClickWasBugPlaceholder_ = false;
     int chosen = -1;
     if (!hits.value->empty()) {
         std::size_t next = 0;
-        const auto again = point - lastClickPoint_;
-        const auto anchor = selectedInstance_ ? selectedInstance_ : clickCycleAnchor_;
-        if (anchor && std::abs(again.x()) + std::abs(again.y()) < 3) {
+        if (anchor && sameSpot && !afterBug) {
             const auto current = std::find_if(hits.value->begin(), hits.value->end(), [&](const auto& hit) { return hit.instance == *anchor; });
             if (current != hits.value->end()) next = static_cast<std::size_t>(current - hits.value->begin() + 1) % hits.value->size();
         }

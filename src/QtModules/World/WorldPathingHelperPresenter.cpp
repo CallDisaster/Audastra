@@ -76,6 +76,16 @@ Result<std::string> WorldPathingHelperCandidateIdentity(std::span<const WorldPla
     }
     return Sha256Text(identity);
 }
+// 占地格子输入按当前请求的放置点重算；只有画了点击辅助、占地已知且路径贴图解得出的阻断器才有。
+static void CollectSlabs(WorldPathingHelperPrepared& prepared, std::span<const Render::ModelInstanceRequest> requests) {
+    prepared.slabs.clear();
+    for (const auto& record : prepared.records) {
+        const auto& fact = *record.fact;
+        if (!fact.asset || !fact.pathTexture || record.requestIndex >= requests.size()) continue;
+        const auto& position = requests[record.requestIndex].position;
+        prepared.slabs.push_back({record.requestIndex, {position[0], position[1]}, fact.pathTexture});
+    }
+}
 Result<WorldPathingHelperPrepared> PrepareWorldPathingHelpers(std::vector<Render::ModelInstanceRequest>& requests,
     std::span<const WorldPlacementPresentationCandidate> candidates,
     const Services::PlacementPresentationContext& context, std::shared_ptr<WorldResourceReader> sourceOwner,
@@ -113,7 +123,7 @@ Result<WorldPathingHelperPrepared> PrepareWorldPathingHelpers(std::vector<Render
         else {
             cache = std::make_shared<WorldPathingHelperCache>();
             // 新reader必须重取实际访问闭包；只保留shared资产，避免先深拷旧TGA再立即清空。
-            if (sameSources) { cache->assets = previous->assets; cache->art = previous->art; }
+            if (sameSources) { cache->assets = previous->assets; cache->art = previous->art; cache->pathTextures = previous->pathTextures; }
             cache->sourceOwner = sourceOwner;
         }
         cache->resourceIdentity = context.resourceIdentity;
@@ -200,51 +210,43 @@ Result<WorldPathingHelperPrepared> PrepareWorldPathingHelpers(std::vector<Render
         if (row.value->footprintState == Services::PlacementFootprintState::Available && row.value->footprint)
             footprint = std::array{row.value->footprint->worldWidth, row.value->footprint->worldHeight};
         else { fact->unknownFootprint = true; ++prepared.unknownFootprints; }
-        std::string assetKey = "we-blocker-v1;";
+        // 主场景里每个阻断器都画同一个点击辅助（WE 的 ClickHelper）；占地格子另由贴花层按各自的路径贴图画。
+        std::string assetKey = "we-click-helper-v1;";
         Part(assetKey, cache->art->clickHelper->IdentitySha256());
-        Part(assetKey, row.value->textureSha256.value_or("unknown-texture"));
-        if (row.value->textureSource) {
-            Part(assetKey, row.value->textureSource->sourceId); Part(assetKey, row.value->textureSource->sourcePath);
-        }
-        if (footprint) for (auto axis : *footprint) Part(assetKey, std::to_string(std::bit_cast<std::uint32_t>(axis)));
         auto asset = cache->assets.find(assetKey);
         if (asset == cache->assets.end()) {
-            // 占地薄板按这个阻断器自己的路径贴图逐格上色（地面品红、空中青、两者白，原版 PathTextures）。
-            std::optional<Image::DecodedImage> pathTexture;
-            if (footprint && row.value->textureSource) {
+            asset = cache->assets.emplace(std::move(assetKey), cache->art->clickHelper).first;
+            ++prepared.timings.assetsCreated;
+        } else ++prepared.timings.assetsReused;
+        if (footprint && row.value->textureSource && row.value->textureSha256) {
+            auto decoded = cache->pathTextures.find(*row.value->textureSha256);
+            if (decoded == cache->pathTextures.end()) {
+                // 查询时已经读过并缓存（键是请求路径，来源给出的规范路径可能写法不同）；直接取，不再读一次。
                 const Services::PlacementPresentationLimits limits;
                 const auto& path = row.value->textureSource->canonicalPath;
-                // 查询时已经读过并缓存（键是请求路径，来源给出的规范路径可能写法不同）；直接取，不再读一次。
                 auto cached = cache->resources.find(path);
                 if (cached == cache->resources.end())
                     cached = std::find_if(cache->resources.begin(), cache->resources.end(), [&](const auto& entry) {
                         return entry.second.Succeeded() && entry.second.value->location.canonicalPath == path
                             && entry.second.value->location.sourceId == row.value->textureSource->sourceId;
                     });
-                auto decoded = cached != cache->resources.end() && cached->second.Succeeded()
+                auto image = cached != cache->resources.end() && cached->second.Succeeded()
                     ? Image::DecodeTexture(path, cached->second.value->bytes, limits.maxTexturePixels)
                     : Result<Image::DecodedImage>::Failure("World.Helper", "WORLD_HELPER_PATH_TEXTURE_MISSING", "路径贴图不在本批读取结果里。");
-                if (decoded.Succeeded()) pathTexture = std::move(*decoded.value);
+                if (image.Succeeded())
+                    decoded = cache->pathTextures.emplace(*row.value->textureSha256,
+                        std::make_shared<const Image::DecodedImage>(std::move(*image.value))).first;
                 else {
-                    // 占地尺寸已经从同一份贴图读出；这里只是画不出逐格颜色，降为警告，照样画点击辅助和整块薄板边界。
+                    // 占地尺寸已经从同一份贴图读出；这里只是画不出逐格颜色，降为警告，点击辅助照画。
                     std::string reason;
-                    for (const auto& diagnostic : decoded.diagnostics) reason += (reason.empty() ? "" : "；") + diagnostic.message;
+                    for (const auto& diagnostic : image.diagnostics) reason += (reason.empty() ? "" : "；") + diagnostic.message;
                     fact->diagnostics.push_back({DiagnosticSeverity::Warning, "World.Helper", "WORLD_HELPER_PATH_COLORS_UNAVAILABLE",
-                        "路径贴图“" + path + "”解不出逐格颜色，阻断器只画点击辅助：" + reason, std::nullopt});
+                        "路径贴图“" + path + "”解不出逐格颜色，阻断器不画占地格子：" + reason, std::nullopt});
+                    AddUnique(prepared.diagnostics, std::vector<Diagnostic>{fact->diagnostics.back()});
                 }
             }
-            constexpr float slabAlpha = 0.5f; // 编辑器标记的透明度，不是原版数据
-            auto created = Render::CreatePathingBlockerAsset(*cache->art->clickHelper, pathTexture ? &*pathTexture : nullptr,
-                footprint, slabAlpha);
-            if (!created.Succeeded()) {
-                fact->unavailableClassification = true; AddUnique(fact->diagnostics, created.diagnostics);
-                ++prepared.unavailableClassifications; AddUnique(prepared.diagnostics, created.diagnostics); continue;
-            }
-            AddUnique(fact->diagnostics, created.diagnostics);
-            AddUnique(prepared.diagnostics, created.diagnostics);
-            asset = cache->assets.emplace(std::move(assetKey), std::move(*created.value)).first;
-            ++prepared.timings.assetsCreated;
-        } else ++prepared.timings.assetsReused;
+            if (decoded != cache->pathTextures.end()) fact->pathTexture = decoded->second;
+        }
         usedAssets.insert(asset->first);
         auto& request = requests[candidate.requestIndex]; request.ownedStaticAsset = asset->second;
         request.scale = {1, 1, 1}; request.tint = {1, 1, 1}; request.replaceableTexture.clear();
@@ -261,6 +263,7 @@ Result<WorldPathingHelperPrepared> PrepareWorldPathingHelpers(std::vector<Render
     // 当前请求未再使用的旧版本不留在下一份cache；已安装服务仍由自己的shared资产保活。
     std::erase_if(cache->assets, [&](const auto& entry) { return !usedAssets.contains(entry.first); });
     prepared.cache = std::move(cache);
+    CollectSlabs(prepared, requests);
     prepared.timings.totalNs = ElapsedNs(totalStart);
     return Output::Success(std::move(prepared));
 }
@@ -414,7 +417,7 @@ Result<WorldPathingHelperPrepared> PrepareWorldPathingHelperDelta(
         if (!currentSources.Succeeded()) return {std::nullopt, currentSources.diagnostics};
         captured = std::make_shared<WorldPathingHelperCache>();
         captured->sourceOwner = sourceOwner; captured->resourceIdentity = context.resourceIdentity;
-        captured->assets = previousCache->assets; captured->art = previousCache->art;
+        captured->assets = previousCache->assets; captured->art = previousCache->art; captured->pathTextures = previousCache->pathTextures;
         for (const auto& [path, original] : previousCache->resources) {
             ++overhead.resourceReads;
             auto current = context.resourceReader(path, Services::PlacementPresentationLimits{}.maxTextureBytes);
@@ -434,6 +437,7 @@ Result<WorldPathingHelperPrepared> PrepareWorldPathingHelperDelta(
         }
         prepared.timings.mappingNs += overhead.mappingNs; prepared.timings.verifyNs += overhead.verifyNs;
         prepared.timings.assetNs += overhead.assetNs; prepared.timings.resourceReads += overhead.resourceReads;
+        CollectSlabs(prepared, requests);
         prepared.timings.totalNs = ElapsedNs(start);
         return Output::Success(std::move(prepared));
     };
@@ -481,6 +485,7 @@ Result<WorldPathingHelperPrepared> PrepareWorldPathingHelperDelta(
             assetsOnly->resourceIdentity = previousCache->resourceIdentity;
             assetsOnly->sourceOwner = previousCache->sourceOwner;
             assetsOnly->assets = previousCache->assets; assetsOnly->art = previousCache->art;
+            assetsOnly->pathTextures = previousCache->pathTextures;
             fallback = std::move(assetsOnly);
         }
         auto fresh = PrepareWorldPathingHelpers(requests, changed, context, sourceOwner, canReuse ? captured : fallback);

@@ -80,6 +80,7 @@ class WorldBuildingSplatPresenter;
 class WorldModelBugPlaceholderPresenter;
 class WorldPremPresenter;
 class WorldCliffLayerPresenter;
+class WorldPathingSlabLayer;
 class WorldSkyLayer;
 class WorldOutlinerModel;
 class WorldAssetBrowser;
@@ -226,6 +227,8 @@ private:
     void BindInstanceDiagnostics();
     // 把这次辅助物准备读到的 WE 坏模型占位交给占位层（WorldModuleAnimation.cpp）。
     void SyncEditorHelperArt();
+    // 按当前阻断器、显隐和地形重建占地格子层；“路径阻断器”关着时清掉（WorldModuleAnimation.cpp）。
+    void RefreshPathingSlabs();
     void RefreshInstanceDiagnostics();
     void OpenModelDiagnostics();
     [[nodiscard]] std::vector<WorldModelDiagnosticRow> ModelDiagnosticRows() const;
@@ -658,6 +661,7 @@ private:
     WorldModelBugPlaceholderPresenter* bugPlaceholderPresenter_ = nullptr;
     WorldPremPresenter* premPresenter_ = nullptr;
     WorldCliffLayerPresenter* cliffLayer_ = nullptr;
+    WorldPathingSlabLayer* pathingSlabs_ = nullptr; // 阻断器占地格子（地面贴花层）
     WorldSkyLayer* skyLayer_ = nullptr;
     bool cliffsInLayer_ = false; // 当前动画主场景不含悬崖，悬崖由独立层显示
     std::shared_ptr<const WorldPathingHelperCache> pathingHelperCache_;

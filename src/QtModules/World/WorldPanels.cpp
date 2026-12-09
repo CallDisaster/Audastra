@@ -264,6 +264,7 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
     bar.Add("showPathingHelpers", showPathingHelpers_);
     connect(showPathingHelpers_, &QPushButton::toggled, this, [this] {
         if (viewport_) (void)viewport_->RefreshEditorVisibility();
+        RefreshPathingSlabs();
         UpdateOverlay(); UpdateInspector();
     });
     rotationStep_ = new QComboBox(toolbar);

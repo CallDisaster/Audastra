@@ -11,6 +11,9 @@ using namespace War3Map::Modules;
 using namespace WorldModelBugPlaceholderTest;
 
 namespace {
+// 占位照 WE 用 128 单位立方体乘原摆放的缩放；原摆放缩放取 0.5，占位是 64 单位（x/y ±32、z 0..64），
+// 下面的正交视口几何按这个尺寸写。原摆放的合成方块 8 单位高，乘 0.5 后 4 单位高。
+constexpr float kSourceScale = 0.5f;
 // 原创后端合同夹具：记录提交、完成身份及调用次数；不绘制，也不生成 GPU 像素。
 // 点选仍必须走生产 WorldViewport 的完成帧门、原创方块三角形和 typed signal。
 struct PlaceholderBackend {
@@ -192,7 +195,7 @@ private slots:
         backend.captureEditorPresentationFrameRgba = PlaceholderBackend::EditorCapture;
         WorldViewport viewport(nullptr, &backend); viewport.resize(320, 240); QVERIFY(BindTerrain(viewport));
         viewport.show(); QApplication::processEvents(); QVERIFY(viewport.RendererReady());
-        Fixture source; source.PoseFailure(); const auto originalContent = source.frame->contentVersion;
+        Fixture source({}, 0, kSourceScale); source.PoseFailure(); const auto originalContent = source.frame->contentVersion;
         auto picking = Render::AnimationPickingScene(*source.scene, *source.frame);
         QVERIFY(viewport.SetAnimationScene(source.scene, source.frame, picking)); PlaceholderBackend::Frame(&state);
         QVERIFY(viewport.ReadCompletedBugPlaceholderSnapshot(source.scene).Succeeded());
@@ -231,7 +234,7 @@ private slots:
     void NoCompletedFrameCannotPrepareOrAuthorizePicking() {
         War3RenderPluginApiV2 backend{}; backend.structSize = sizeof(backend); backend.apiVersion = WAR3_RENDER_PLUGIN_API_V2;
         WorldViewport viewport(nullptr, &backend); WorldModelBugPlaceholderPresenter presenter(&viewport);
-        Fixture source; source.PoseFailure();
+        Fixture source({}, 0, kSourceScale); source.PoseFailure();
         presenter.Bind(source.scene, source.registry, source.owners, [] { return true; }, source.Flags());
         QVERIFY(!viewport.ReadCompletedBugPlaceholderSnapshot(source.scene).Succeeded());
         QCOMPARE(presenter.Count(), std::size_t(0)); QVERIFY(!presenter.Snapshot());
@@ -260,7 +263,7 @@ private slots:
         backend.captureEditorPresentationFrameRgba = PlaceholderBackend::EditorCapture;
         WorldViewport viewport(nullptr, &backend); viewport.resize(320, 240); QVERIFY(BindTerrain(viewport));
         viewport.show(); QApplication::processEvents(); QVERIFY(viewport.RendererReady());
-        Fixture source; source.PoseFailure();
+        Fixture source({}, 0, kSourceScale); source.PoseFailure();
         QVERIFY(viewport.SetAnimationScene(source.scene, source.frame, Render::AnimationPickingScene(*source.scene, *source.frame)));
         PlaceholderBackend::Frame(&state); QVERIFY(!state.editor.metrics.empty()); state.drawEnabled = false;
         const auto markOccluded = [](War3RenderFrameMetricsV2& metric) {
@@ -300,7 +303,7 @@ private slots:
         backend.captureEditorPresentationFrameRgba = PlaceholderBackend::EditorCapture;
         WorldViewport viewport(nullptr, &backend); viewport.resize(320, 240); QVERIFY(BindTerrain(viewport));
         viewport.show(); QApplication::processEvents(); QVERIFY(viewport.RendererReady());
-        Fixture source; source.PoseFailure();
+        Fixture source({}, 0, kSourceScale); source.PoseFailure();
         QVERIFY(viewport.SetAnimationScene(source.scene, source.frame, Render::AnimationPickingScene(*source.scene, *source.frame)));
         PlaceholderBackend::Frame(&state); state.drawEnabled = false;
         const auto borrowed = viewport.ReadCompletedBugPlaceholderSnapshot(source.scene); QVERIFY(borrowed.Succeeded());
@@ -351,7 +354,7 @@ private slots:
         viewport.SetInstanceVisible([&](std::uint32_t request) { return request != 1 || otherVisible; });
         viewport.SetInstanceSelectable([&](std::uint32_t request) { return request != 1 || otherSelectable; });
         viewport.show(); QApplication::processEvents(); QVERIFY(viewport.RendererReady());
-        Fixture source; if (refusal) source.PoseFailure();
+        Fixture source({}, 0, kSourceScale); if (refusal) source.PoseFailure();
         QVERIFY(viewport.SetAnimationScene(source.scene, source.frame, Render::AnimationPickingScene(*source.scene, *source.frame)));
         PlaceholderBackend::Frame(&state); state.drawEnabled = false;
         WorldViewportPickHistoryTestAccess::ExceedGeometryBudget(viewport);
@@ -430,7 +433,7 @@ private slots:
         backend.captureEditorPresentationFrameRgba = PlaceholderBackend::EditorCapture;
         WorldViewport viewport(nullptr, &backend); viewport.resize(320, 240); QVERIFY(BindTerrain(viewport));
         viewport.show(); QApplication::processEvents(); QVERIFY(viewport.RendererReady());
-        Fixture source; source.PoseFailure();
+        Fixture source({}, 0, kSourceScale); source.PoseFailure();
         // 原创完成姿势把第二个健康cube移到中心射线，粗筛包围盒同步平移。
         auto& original = source.frame->instances[1].instance;
         const std::array<float, 3> offset{-original.transform[3], -original.transform[7], static_cast<float>(originalZ)};
@@ -447,7 +450,7 @@ private slots:
         PlaceholderBackend::Frame(&state); state.drawEnabled = false;
         const auto ordinary = WorldViewportPickHistoryTestAccess::PickOriginals(viewport, QPoint(160, 120));
         QVERIFY(ordinary.Succeeded()); QCOMPARE(ordinary.value->size(), std::size_t{1});
-        QCOMPARE(ordinary.value->front().distance, static_cast<double>(120 - originalZ));
+        QCOMPARE(ordinary.value->front().distance, static_cast<double>(124 - originalZ));
         QSignalSpy bugs(&viewport, &WorldViewport::BugPlaceholderClicked);
         QSignalSpy originals(&viewport, &WorldViewport::InstanceClicked);
         QSignalSpy ground(&viewport, &WorldViewport::GroundClicked);
@@ -457,6 +460,13 @@ private slots:
         QCOMPARE(originals.size(), originalZ > 0 ? qsizetype{1} : qsizetype{0});
         if (originalZ > 0) QCOMPARE(originals.front()[0].toInt(), 0);
         QCOMPARE(ground.size(), qsizetype{0}); QCOMPARE(state.rgbaCalls, 0);
+        // 原地再点：占位之后轮到被它罩住的普通命中，普通命中轮完回到占位（单位站在占位方块里也点得到）。
+        if (originalZ < 0) {
+            QTest::mouseClick(&viewport, Qt::LeftButton, Qt::ShiftModifier, QPoint(160, 120));
+            QCOMPARE(bugs.size(), qsizetype{1}); QCOMPARE(originals.size(), qsizetype{1});
+            QTest::mouseClick(&viewport, Qt::LeftButton, Qt::ShiftModifier, QPoint(160, 120));
+            QCOMPARE(bugs.size(), qsizetype{2}); QCOMPARE(originals.size(), qsizetype{1});
+        }
     }
     void ReadOnlyKnownRecordsUseCompletedLayerWithoutBusinessPicking() {
         PlaceholderBackend state; auto backend = state.Api();
@@ -464,7 +474,7 @@ private slots:
         backend.captureEditorPresentationFrameRgba = PlaceholderBackend::EditorCapture;
         WorldViewport viewport(nullptr, &backend); viewport.resize(320, 240); QVERIFY(BindTerrain(viewport));
         viewport.show(); QApplication::processEvents(); QVERIFY(viewport.RendererReady());
-        Fixture source; source.PoseFailure();
+        Fixture source({}, 0, kSourceScale); source.PoseFailure();
         const auto beforeContent = source.frame->contentVersion;
         auto units = Good(MapData::ParseUnitPlacements(MapDataFixtures::EmptyUnitsV8Sub11()));
         for (std::uint32_t i = 0; i < source.owners.size(); ++i) {
@@ -507,7 +517,7 @@ private slots:
         backend.captureEditorPresentationFrameRgba = PlaceholderBackend::EditorCapture;
         WorldViewport viewport(nullptr, &backend); viewport.resize(320, 240); QVERIFY(BindTerrain(viewport));
         viewport.show(); QApplication::processEvents(); QVERIFY(viewport.RendererReady());
-        Fixture source; source.PoseFailure();
+        Fixture source({}, 0, kSourceScale); source.PoseFailure();
         QVERIFY(viewport.SetAnimationScene(source.scene, source.frame, Render::AnimationPickingScene(*source.scene, *source.frame)));
         PlaceholderBackend::Frame(&state);
         WorldModelBugPlaceholderPresenter presenter(&viewport);
@@ -523,7 +533,7 @@ private slots:
     void LiveSourceInvalidatesWithoutCreatingRendererOrMutatingOriginal() {
         War3RenderPluginApiV2 backend{}; backend.structSize = sizeof(backend); backend.apiVersion = WAR3_RENDER_PLUGIN_API_V2;
         WorldViewport viewport(nullptr, &backend); WorldModelBugPlaceholderPresenter presenter(&viewport);
-        Fixture source; source.PoseFailure(); const auto before = source.frame->contentVersion;
+        Fixture source({}, 0, kSourceScale); source.PoseFailure(); const auto before = source.frame->contentVersion;
         bool current = true;
         presenter.Bind(source.scene, source.registry, source.owners, [&] { return current; }, source.Flags());
         current = false; presenter.Refresh();

@@ -640,6 +640,7 @@ private:
     std::optional<Render::ViewFrameIdentity> dropView_;
     std::uint64_t dropRevision_ = 0;
     QPointF lastClickPoint_{-1e9, -1e9};
+    bool lastClickWasBugPlaceholder_ = false; // 上一次单击选中的是坏模型占位（原地再点时轮到普通命中）
     std::uint32_t terrainStride_ = 0;
     std::optional<Render::TerrainPickHit> hoverCoordinate_, selectedCoordinate_;
     std::optional<Render::ViewFrameIdentity> hoverView_, pressView_;

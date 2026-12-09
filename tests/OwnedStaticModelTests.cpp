@@ -2,6 +2,7 @@
 #include "War3MapCore/Render/ModelAnimation.h"
 #include "War3MapCore/Render/ModelPicking.h"
 #include "War3MapCore/Render/MdxModel.h"
+#include "War3MapCore/MapData/MapTerrain.h"
 
 #include <algorithm>
 #include <cmath>
@@ -163,39 +164,57 @@ void EditorHelperAssets() {
     Check(Pixel(checker, 0, 0) == std::array{0, 255, 12, 255} && Pixel(checker, 15, 15) == std::array{0, 255, 12, 255}
         && Pixel(checker, 16, 0) == std::array{0, 0, 0, 255} && Pixel(checker, 16, 16) == std::array{0, 255, 12, 255},
         "stand-in checker squares are not 16 pixels of colour and black");
-    Check(cube->Meshes()[0].filterMode == 0 && cube->Meshes()[0].alpha == 1, "opaque stand-in cube is blended");
+    Check(cube->Meshes()[0].filterMode == 0 && cube->Meshes()[0].alpha == 1 && cube->Meshes()[0].flags == WAR3_RENDER_MODEL_UNSHADED,
+        "opaque stand-in cube is blended or lit");
     const auto faint = Good(CreateCheckerCubeAsset(51.2f, {0.9647f, 0, 1}, 96.0f / 255.0f));
     Check(faint->Meshes()[0].filterMode == static_cast<std::uint32_t>(MdxFilterMode::Blend)
         && Near(faint->Meshes()[0].alpha, 96.0f / 255.0f), "translucent stand-in cube is not blended");
     Check(!CreateCheckerCubeAsset(0, {1, 1, 1}, 1).Succeeded() && !CreateCheckerCubeAsset(8, {1, 1, 1}, 0).Succeeded()
         && !CreateCheckerCubeAsset(8, {1.5f, 1, 1}, 1).Succeeded(), "invalid stand-in cube accepted");
 
-    // 阻断器：点击辅助原样带上，加一块按路径贴图逐格上色的占地薄板；黑格透明，格线压暗。
-    const auto path = Solid(2, 1, {0, 0, 0, 255});
-    auto colored = path; for (std::size_t c = 0; c < 3; ++c) colored.rgba[c] = std::byte{static_cast<std::uint8_t>(c == 1 ? 0 : 255)};
-    const auto blocker = Good(CreatePathingBlockerAsset(*faint, &colored, std::array<float, 2>{64, 32}, 0.5f));
-    Check(blocker->Meshes().size() == 2 && blocker->Textures().size() == 2, "blocker is not click helper plus slab");
-    Check(blocker->Meshes()[0].vertices.size() == faint->Meshes()[0].vertices.size()
-        && Pixel(blocker->Textures()[0], 0, 0) == Pixel(faint->Textures()[0], 0, 0), "click helper was changed inside the blocker");
-    const auto& slabMesh = blocker->Meshes()[1];
-    const auto slabBox = Bounds(slabMesh);
-    Check(slabBox[0] == -32 && slabBox[3] == 32 && slabBox[1] == -16 && slabBox[4] == 16 && slabBox[2] == 0 && slabBox[5] == 4,
-        "slab does not cover the source footprint");
-    Check(slabMesh.textureIndex == 1 && slabMesh.filterMode == static_cast<std::uint32_t>(MdxFilterMode::Blend)
-        && slabMesh.flags == WAR3_RENDER_MODEL_UNSHADED && slabMesh.alpha == 0.5f, "slab is not an unlit translucent layer");
-    const auto& slab = blocker->Textures()[1];
-    Check(slab.width == 32 && slab.height == 16, "slab texture does not enlarge each path pixel to 16 texels");
-    Check(Pixel(slab, 8, 8) == std::array{255, 0, 255, 255} && Pixel(slab, 24, 8)[3] == 0
-        && Pixel(slab, 0, 8) == std::array{140, 0, 140, 255}, "slab cell colour, open cell or grid line is wrong");
-    const auto again = Good(CreatePathingBlockerAsset(*faint, &colored, std::array<float, 2>{64, 32}, 0.5f));
-    Check(again->IdentitySha256() == blocker->IdentitySha256() && blocker->IdentitySha256() != faint->IdentitySha256(),
-        "blocker identity is not content-based");
-    const auto unknown = CreatePathingBlockerAsset(*faint, &colored, std::nullopt, 0.5f);
-    Check(unknown.Succeeded() && (*unknown.value)->Meshes().size() == 1 && std::any_of(unknown.diagnostics.begin(),
-        unknown.diagnostics.end(), [](const Diagnostic& d) { return d.code == "WORLD_HELPER_FOOTPRINT_UNKNOWN"; }),
-        "unknown footprint invented a slab or hid the reason");
-    Check(!CreatePathingBlockerAsset(*faint, &colored, std::array<float, 2>{64, 32}, 0).Succeeded()
-        && !CreatePathingBlockerAsset(*faint, &colored, std::array<float, 2>{0, 32}, 0.5f).Succeeded(), "invalid slab accepted");
+    // 占地格子：每个非黑像素一块 32×32 水平方片，高度取四角地形最高再抬 2；每种颜色一个网格、一张带格线的 16×16 贴图；
+    // 混合、不写深度、不受光照；有角落在地形外的格子省略。地形是 X 向东每 128 升 32、Y 向北每 128 升 16 的斜面。
+    MapData::TerrainGridSnapshot terrain; terrain.header.width = terrain.header.height = 9;
+    terrain.minimum = {0, 0, 0}; terrain.maximum = {1024, 1024, 384};
+    for (std::uint32_t y = 0; y < 9; ++y) for (std::uint32_t x = 0; x < 9; ++x) {
+        MapData::TerrainVertex vertex; vertex.groundHeightRaw = static_cast<std::uint16_t>(8192 + 128 * x + 64 * y);
+        vertex.cliffAndLayerRaw = 2;
+        vertex.position = {static_cast<float>(128 * x), static_cast<float>(128 * y), static_cast<float>(32 * x + 16 * y)};
+        terrain.vertices.push_back(vertex);
+    }
+    for (std::uint32_t y = 0; y < 8; ++y) for (std::uint32_t x = 0; x < 8; ++x)
+        terrain.tiles.push_back({{y * 9 + x, y * 9 + x + 1, (y + 1) * 9 + x, (y + 1) * 9 + x + 1}});
+    // 2×2 路径贴图：西北品红、东北黑（不挡）、西南青、东南品红。
+    auto path = std::make_shared<Image::DecodedImage>(Solid(2, 2, {0, 0, 0, 255}));
+    const auto paint = [&](std::size_t pixel, std::array<std::uint8_t, 3> rgb) {
+        for (std::size_t c = 0; c < 3; ++c) path->rgba[pixel * 4 + c] = std::byte{rgb[c]};
+    };
+    paint(0, {255, 0, 255}); paint(2, {0, 255, 255}); paint(3, {255, 0, 255});
+    const std::vector<PathingSlabInput> inputs{{{512, 512}, path}, {{1016, 512}, path}};
+    const auto slabs = Good(CreatePathingSlabAsset(inputs, terrain, 0.5f));
+    // 第一个阻断器 3 格（东北黑格不出）；第二个贴着东边地形边缘，西列 2 格在地形内，东南品红格出界省略，东北黑格不计。
+    Check(slabs.asset && slabs.cells == 5 && slabs.omittedOffTerrain == 1, "slab cells, black cells or off-terrain cells miscounted");
+    Check(slabs.asset->Meshes().size() == 2 && slabs.asset->Textures().size() == 2, "slab is not one mesh and texture per colour");
+    std::size_t magentaQuads = 0;
+    for (const auto& mesh : slabs.asset->Meshes()) {
+        Check(mesh.filterMode == static_cast<std::uint32_t>(MdxFilterMode::Blend) && mesh.alpha == 0.5f
+            && mesh.flags == (WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_DEPTH_WRITE), "slab layer is not unlit blended without depth write");
+        Check(mesh.vertices.size() % 4 == 0 && mesh.indices.size() == mesh.vertices.size() / 4 * 6, "slab quads are not two triangles each");
+        for (std::size_t q = 0; q < mesh.vertices.size(); q += 4) {
+            const auto& sw = mesh.vertices[q]; const auto& ne = mesh.vertices[q + 2];
+            Check(ne.x - sw.x == 32 && ne.y - sw.y == 32 && sw.z == ne.z && sw.nz == 1, "slab cell is not a flat 32x32 quad");
+            // 斜面上四角最高的是东北角。
+            Check(Near(sw.z, ne.x / 4 + ne.y / 8 + 2), "slab cell height is not the highest corner plus 2");
+        }
+        if (Pixel(slabs.asset->Textures()[mesh.textureIndex], 8, 8) == std::array{255, 0, 255, 255}) magentaQuads += mesh.vertices.size() / 4;
+    }
+    Check(magentaQuads == 3, "magenta cells are not the first blocker's two plus the second blocker's on-terrain one");
+    const auto& cell = slabs.asset->Textures()[0];
+    Check(cell.width == 16 && cell.height == 16 && Pixel(cell, 0, 8)[3] == 255
+        && Pixel(cell, 0, 8)[0] == Pixel(cell, 8, 8)[0] * 55 / 100, "slab cell texture has no darker grid line");
+    Check(!Good(CreatePathingSlabAsset(std::vector<PathingSlabInput>{}, terrain, 0.5f)).asset, "empty slab input produced geometry");
+    Check(!CreatePathingSlabAsset(inputs, terrain, 0).Succeeded() && !CreatePathingSlabAsset(
+        std::vector<PathingSlabInput>{{{512, 512}, nullptr}}, terrain, 0.5f).Succeeded(), "invalid slab input accepted");
 
     // 游戏辅助模型烘焙：贴图 × 几何体静态颜色 × 染色，顶点乘缩放，透明度低于 1 改为混合。
     MdxModel model;
@@ -215,7 +234,8 @@ void EditorHelperAssets() {
     const auto& bakedMesh = baked->Meshes()[0];
     Check(Near(bakedMesh.vertices[1].x, 51.2f) && Near(bakedMesh.vertices[2].z, 51.2f), "helper model was not scaled");
     Check(bakedMesh.filterMode == static_cast<std::uint32_t>(MdxFilterMode::Blend) && Near(bakedMesh.alpha, 96.0f / 255.0f)
-        && bakedMesh.flags == 0, "translucent helper model is not blended or kept a wrong layer flag");
+        && bakedMesh.flags == (WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_DEPTH_WRITE),
+        "translucent helper model is not unlit blended without depth write");
     Check(Pixel(baked->Textures()[0], 0, 0) == std::array{100, 0, 200, 255}, "geoset colour was not baked into the texture");
     material.layers[0].shadingFlags = 0x1 | 0x10 | 0x20 | 0x80; model.materials[0] = material;
     Check(Good(CreateEditorHelperModelAsset(input))->Meshes()[0].flags

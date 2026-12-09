@@ -18,6 +18,7 @@
 #include <string_view>
 
 namespace War3RenderCore { class CompiledMaterialTextures; }
+namespace War3Map::MapData { struct TerrainGridSnapshot; }
 #include <vector>
 
 namespace War3Map::Render {
@@ -192,15 +193,24 @@ struct EditorHelperModelInput {
 [[nodiscard]] Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateEditorHelperModelAsset(
     const EditorHelperModelInput& input, const WorldModelLimits& limits = {});
 // 游戏里的辅助模型读不到时的替身：边长 edge 的立方体（底面中心在原点），64×64、每格 16 像素的黑白棋盘乘 rgb；
-// alpha 小于 1 时半透明。和原版两个辅助模型同样大小、同样格数，只是贴图由程序画。
+// alpha 小于 1 时半透明且不写深度。和原版两个辅助模型同样大小、同样格数，只是贴图由程序画。
+// 编辑器辅助网格（这里和 CreateEditorHelperModelAsset 的输出）一律不受光照，WarVK 光照不改它们的颜色含义。
 [[nodiscard]] Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateCheckerCubeAsset(
     float edge, std::array<float, 3> rgb, float alpha, const WorldModelLimits& limits = {});
-// 路径阻断器：点击辅助（clickHelper 的全部网格和贴图原样带上）加一块占地薄板。薄板按路径贴图逐像素上色，
-// 每个像素一个 32 单位格子、带一圈暗色格线；纯黑像素（不阻挡）透明。薄板不受光照、半透明（slabAlpha）。
-// 没有路径贴图或占地未知时只有点击辅助。
-[[nodiscard]] Result<std::shared_ptr<const OwnedStaticModelAsset>> CreatePathingBlockerAsset(
-    const OwnedStaticModelAsset& clickHelper, const Image::DecodedImage* pathTexture,
-    std::optional<std::array<float, 2>> sourcePlanarFootprint, float slabAlpha, const WorldModelLimits& limits = {});
+// 路径阻断器的占地格子（地面贴花层用）：每个阻断器按自己的路径贴图逐像素出一块 32×32 的水平方片，高度取这一格
+// 四角地形高度的最大值再抬 2，没有厚度。路径贴图以放置点为中心、第 0 行在北边，不随朝向旋转。纯黑像素（不阻挡）
+// 和有角落在地形外的格子不出几何。顶点是世界坐标（实例放在原点）；每种颜色一张 16×16 贴图（边上一圈压暗作格线），
+// 混合、不写深度、不受光照，满足贴花层只收混合且不写深度材质的要求。
+struct PathingSlabInput {
+    std::array<float, 2> center{}; // 放置点 XY
+    std::shared_ptr<const Image::DecodedImage> pathTexture;
+};
+struct PathingSlabBuild {
+    std::shared_ptr<const OwnedStaticModelAsset> asset; // 一格都没有时为空
+    std::size_t cells = 0, omittedOffTerrain = 0;
+};
+[[nodiscard]] Result<PathingSlabBuild> CreatePathingSlabAsset(std::span<const PathingSlabInput> inputs,
+    const MapData::TerrainGridSnapshot& terrain, float alpha, const WorldModelLimits& limits = {});
 // 唯一资产匹配规则；普通资源规范路径保持旧值，owned身份使用非法资源路径的独立typed前缀。
 [[nodiscard]] std::string ModelAssetKey(const ModelInstanceRequest& request);
 // 资源贴图按路径去重；边长超过 512 的（表面材质档）另带实际尺寸，与同一文件的普通档分开。

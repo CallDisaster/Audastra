@@ -49,6 +49,7 @@ struct WorldModelBugPlaceholder {
     std::array<float, 3> position{};
     std::string modelPath, reasonCode, reason;
     bool selectable = false;
+    std::array<float, 3> scale{1, 1, 1}; // 原摆放的缩放（绝对值）；WE 用坏模型占位替换原模型，跟着它缩放
     bool operator==(const WorldModelBugPlaceholder&) const = default;
 };
 struct WorldModelBugPlaceholderPlan {

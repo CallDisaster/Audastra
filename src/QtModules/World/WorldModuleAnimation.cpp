@@ -9,6 +9,7 @@
 #include "WorldModelBugPlaceholderPresenter.h"
 #include "WorldPremPresenter.h"
 #include "WorldCliffLayer.h"
+#include "WorldPathingSlabLayer.h"
 #include "WorldSkyLayer.h"
 #include "WorldPathingHelperPresenter.h"
 #include "EditorProject.h"
@@ -341,6 +342,24 @@ void WorldModule::SyncEditorHelperArt() {
     if (bugPlaceholderPresenter_ && pathingHelperPresentation_ && pathingHelperPresentation_->cache
         && pathingHelperPresentation_->cache->art)
         bugPlaceholderPresenter_->SetPlaceholderAsset(pathingHelperPresentation_->cache->art->invalidModel);
+    RefreshPathingSlabs();
+}
+
+void WorldModule::RefreshPathingSlabs() {
+    if (!pathingSlabs_) return;
+    const bool shown = !showPathingHelpers_ || showPathingHelpers_->isChecked();
+    if (!viewport_ || !terrain_ || !pathingHelperPresentation_ || !shown || generation_ == 0) { pathingSlabs_->Clear(); return; }
+    std::vector<Render::PathingSlabInput> inputs;
+    inputs.reserve(pathingHelperPresentation_->slabs.size());
+    for (const auto& slab : pathingHelperPresentation_->slabs) {
+        // 隐藏的摆放不画占地格子，和主场景的显隐判断相同。
+        if (slab.requestIndex < placementIds_.size()
+            && !worldSelection_.Flags(Services::WorldObjectId{placementIds_[slab.requestIndex]}).visible) continue;
+        inputs.push_back({slab.center, slab.pathTexture});
+    }
+    const auto revision = project_.mapEdits_ ? project_.mapEdits_->Revision() : 0;
+    if (pathingSlabs_->Show(std::move(inputs), terrain_, {generation_, revision, "pathing-slabs:" + MapKey().toStdString()})
+        && !pathingSlabs_->LastStatus().Succeeded()) project_.AddDiagnostics(pathingSlabs_->LastStatus().diagnostics);
 }
 
 void WorldModule::BindInstanceDiagnostics() {
@@ -463,7 +482,7 @@ QString WorldModule::InstanceDiagnosticText(const Services::WorldSelectionVersio
             && pathingHelperPresentation_->version.document == expected.document
             && pathingHelperPresentation_->version.catalogRevision == expected.catalogRevision) {
             const auto& row = *helper->row;
-            helperDetails << tr("路径阻断器 · 紫黑方块为编辑辅助预览；原版锚点、旋转与物编缩放未验。")
+            helperDetails << tr("路径阻断器 · 点击辅助方块和地面占地格子为编辑辅助预览；原版锚点、旋转与物编缩放未验。")
                 << tr("模型原字段 bfil：%1").arg(BoundedDiagnosticText(row.fields.modelPath.value));
             if (row.footprint) helperDetails << tr("通行性来源 %1 × %2 像素 · 平面 %3 × %4；未乘物编缩放")
                 .arg(row.footprint->pixelWidth).arg(row.footprint->pixelHeight)
@@ -592,6 +611,7 @@ void WorldModule::SetupAnimationControls() {
     bugPlaceholderPresenter_ = new WorldModelBugPlaceholderPresenter(viewport_, this);
     premPresenter_ = new WorldPremPresenter(viewport_, this);
     cliffLayer_ = new WorldCliffLayerPresenter(viewport_, this);
+    pathingSlabs_ = new WorldPathingSlabLayer(viewport_, this);
     skyLayer_ = new WorldSkyLayer(*viewport_, this);
     connect(skyLayer_, &WorldSkyLayer::Message, this, [this](const QString& text) {
         War3Map::RunLog::Info("世界加载", text.toStdString());
@@ -820,7 +840,7 @@ std::vector<WorldModelDiagnosticRow> WorldModule::ModelDiagnosticRows() const {
         if (placeholderPlan) for (const auto& owner : row.owners)
             if (std::any_of(placeholderPlan->markers.begin(), placeholderPlan->markers.end(),
                 [&](const auto& marker) { return marker.owner == owner; })) ++prepared;
-        if (prepared) row.placeholderState = tr("已准备 %1/%2 紫黑占位（原完成帧 %3；显示待核验）")
+        if (prepared) row.placeholderState = tr("已准备 %1/%2 绿色占位方块（原完成帧 %3；显示待核验）")
             .arg(static_cast<qulonglong>(prepared)).arg(static_cast<qulonglong>(row.owners.size()))
             .arg(static_cast<qulonglong>(placeholderPlan->completedContentVersion));
         else if (row.reasonCode == QStringLiteral("WORLD_MODEL_FIELD_EMPTY"))
@@ -1572,6 +1592,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
         cliffsInLayer_ = cliffLayer && work->cliffLayer;
         if (cliffsInLayer_) { cliffLayer_->Show(*work->cliffLayer); cliffLayer_->RebindParent(); }
         else if (cliffLayer_) cliffLayer_->Clear(); // 主场景已含悬崖，不能再叠一层
+        if (pathingSlabs_) pathingSlabs_->RebindParent();
         if (skyLayer_) {
             if (skyModelPath_.empty()) skyLayer_->Clear();
             else skyLayer_->Show(skyModelPath_, selectionSources, {work->service->Scene()->generation, revision, selectionSources.archiveSha},

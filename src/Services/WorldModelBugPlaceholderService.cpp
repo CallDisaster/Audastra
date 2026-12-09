@@ -256,6 +256,10 @@ Result<WorldModelBugPlaceholderPlan> PlanObservations(
         added.insert(request);
         plan.markers.push_back({owner, identity, request, position, spec.model.modelPath, code, message,
             registry && !policy->locked});
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const float value = std::abs(spec.model.scale[axis]);
+            plan.markers.back().scale[axis] = std::isfinite(value) && value > 0 ? value : 1.0f;
+        }
         return true;
     };
     for (const auto& observation : frame.observations) {

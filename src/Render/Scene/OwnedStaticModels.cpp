@@ -1,6 +1,7 @@
 #include "War3MapCore/Render/WorldModelScene.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Render/MdxModel.h"
+#include "War3MapCore/Render/TerrainPicking.h"
 #include "War3RenderCore/GeosetColor.h"
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <cctype>
 #include <exception>
 #include <limits>
+#include <map>
 #include <utility>
 
 namespace War3Map::Render {
@@ -194,7 +196,8 @@ Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateCheckerCubeAsset(
     if (!Finite(edge) || edge <= 0 || !std::isfinite(alpha) || alpha <= 0 || alpha > 1
         || std::any_of(rgb.begin(), rgb.end(), [](float value) { return !std::isfinite(value) || value < 0 || value > 1; }))
         return Output::Failure("Render.OwnedStatic", "WORLD_HELPER_CUBE_INVALID", "替身立方体的边长、颜色或透明度无效。");
-    OwnedModelMesh mesh; mesh.textureIndex = 0; mesh.flags = 0; mesh.alpha = alpha;
+    OwnedModelMesh mesh; mesh.textureIndex = 0; mesh.alpha = alpha;
+    mesh.flags = WAR3_RENDER_MODEL_UNSHADED | (alpha < 1 ? WAR3_RENDER_MODEL_NO_DEPTH_WRITE : 0u);
     mesh.filterMode = alpha < 1 ? static_cast<std::uint32_t>(MdxFilterMode::Blend) : static_cast<std::uint32_t>(MdxFilterMode::None);
     AppendBox(mesh, edge / 2, edge / 2, edge);
     constexpr std::uint32_t size = 64, square = 16;
@@ -211,49 +214,78 @@ Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateCheckerCubeAsset(
         "WORLD_HELPER_CUBE_ALLOCATION", "替身立方体分配失败，未返回部分资产。");
 }
 
-Result<std::shared_ptr<const OwnedStaticModelAsset>> CreatePathingBlockerAsset(
-    const OwnedStaticModelAsset& clickHelper, const Image::DecodedImage* pathTexture,
-    std::optional<std::array<float, 2>> sourcePlanarFootprint, float slabAlpha, const WorldModelLimits& limits) try {
-    using Output = Result<std::shared_ptr<const OwnedStaticModelAsset>>;
-    if (!std::isfinite(slabAlpha) || slabAlpha <= 0 || slabAlpha > 1)
-        return Output::Failure("Render.OwnedStatic", "WORLD_HELPER_SLAB_INVALID", "占地薄板的透明度必须在 (0, 1]。");
-    if (sourcePlanarFootprint && (!Finite((*sourcePlanarFootprint)[0]) || !Finite((*sourcePlanarFootprint)[1]) ||
-        (*sourcePlanarFootprint)[0] <= 0 || (*sourcePlanarFootprint)[1] <= 0))
-        return Output::Failure("Render.OwnedStatic", "WORLD_HELPER_FOOTPRINT_INVALID", "来源占地平面尺寸必须为有界正有限数。");
-    std::vector<OwnedModelMesh> meshes(clickHelper.Meshes().begin(), clickHelper.Meshes().end());
-    std::vector<ModelTextureRgba> textures(clickHelper.Textures().begin(), clickHelper.Textures().end());
-    for (auto& texture : textures) texture.ownedIdentity.clear(); // 身份由这次冻结重新计算
-    if (pathTexture && pathTexture->Valid() && sourcePlanarFootprint) {
-        // 每个路径像素放大成 cell×cell 个纹素；大贴图减少放大倍数，整张不超过 512。
-        const std::uint32_t largest = std::max(pathTexture->width, pathTexture->height);
-        const std::uint32_t cell = std::clamp<std::uint32_t>(512u / largest, 1u, 16u);
-        ModelTextureRgba slab; slab.path = "editor-pathing-slab";
-        slab.width = pathTexture->width * cell; slab.height = pathTexture->height * cell;
-        slab.rgba.resize(static_cast<std::size_t>(slab.width) * slab.height * 4);
-        for (std::uint32_t y = 0; y < slab.height; ++y) for (std::uint32_t x = 0; x < slab.width; ++x) {
-            const auto source = (static_cast<std::size_t>(y / cell) * pathTexture->width + x / cell) * 4;
-            std::array<std::uint8_t, 3> rgb{};
-            for (std::size_t c = 0; c < 3; ++c) rgb[c] = std::to_integer<std::uint8_t>(pathTexture->rgba[source + c]);
-            const bool blocks = rgb[0] != 0 || rgb[1] != 0 || rgb[2] != 0;
-            const bool line = cell >= 4 && (x % cell == 0 || y % cell == 0);
-            const auto target = (static_cast<std::size_t>(y) * slab.width + x) * 4;
-            for (std::size_t c = 0; c < 3; ++c) slab.rgba[target + c] = line ? static_cast<std::uint8_t>(rgb[c] * 55 / 100) : rgb[c];
-            slab.rgba[target + 3] = blocks ? 255 : 0;
+Result<PathingSlabBuild> CreatePathingSlabAsset(std::span<const PathingSlabInput> inputs,
+    const MapData::TerrainGridSnapshot& terrain, float alpha, const WorldModelLimits& limits) try {
+    using Output = Result<PathingSlabBuild>;
+    if (!std::isfinite(alpha) || alpha <= 0 || alpha > 1)
+        return Output::Failure("Render.OwnedStatic", "WORLD_PATHING_SLAB_INVALID", "占地格子的透明度必须在 (0, 1]。");
+    constexpr float cellSize = 32, lift = 2; // 原版路径格 32 单位；抬高 2 是编辑器标记的取值，不是原版数据
+    constexpr std::uint32_t tile = 16;
+    PathingSlabBuild build;
+    std::map<std::array<std::uint8_t, 3>, std::size_t> textureOf; // 颜色 → 贴图
+    std::map<std::size_t, std::size_t> openMesh;                    // 贴图 → 正在填的网格
+    std::vector<ModelTextureRgba> textures;
+    std::vector<OwnedModelMesh> meshes;
+    for (const auto& input : inputs) {
+        const auto* image = input.pathTexture.get();
+        if (!image || !image->Valid() || !Finite(input.center[0]) || !Finite(input.center[1]))
+            return Output::Failure("Render.OwnedStatic", "WORLD_PATHING_SLAB_INPUT_INVALID", "占地格子的放置点或路径贴图无效。");
+        const float west = input.center[0] - static_cast<float>(image->width) * cellSize / 2;
+        const float north = input.center[1] + static_cast<float>(image->height) * cellSize / 2;
+        for (std::uint32_t row = 0; row < image->height; ++row) for (std::uint32_t col = 0; col < image->width; ++col) {
+            const auto at = (static_cast<std::size_t>(row) * image->width + col) * 4;
+            const std::array<std::uint8_t, 3> rgb{std::to_integer<std::uint8_t>(image->rgba[at]),
+                std::to_integer<std::uint8_t>(image->rgba[at + 1]), std::to_integer<std::uint8_t>(image->rgba[at + 2])};
+            if (rgb == std::array<std::uint8_t, 3>{0, 0, 0}) continue;
+            const float x0 = west + static_cast<float>(col) * cellSize, x1 = x0 + cellSize;
+            const float y1 = north - static_cast<float>(row) * cellSize, y0 = y1 - cellSize;
+            std::optional<float> high;
+            for (const auto& [x, y] : {std::array{x0, y0}, std::array{x1, y0}, std::array{x1, y1}, std::array{x0, y1}}) {
+                const auto ground = SampleTerrainHeight(terrain, x, y);
+                if (!ground) { high.reset(); break; }
+                high = high ? std::max(*high, *ground) : *ground;
+            }
+            if (!high) { ++build.omittedOffTerrain; continue; }
+            auto texture = textureOf.find(rgb);
+            if (texture == textureOf.end()) {
+                ModelTextureRgba image16; image16.path = "editor-pathing-cell"; image16.width = image16.height = tile;
+                image16.rgba.resize(tile * tile * 4);
+                for (std::uint32_t y = 0; y < tile; ++y) for (std::uint32_t x = 0; x < tile; ++x) {
+                    const bool line = x == 0 || y == 0 || x == tile - 1 || y == tile - 1;
+                    const auto target = (y * tile + x) * 4;
+                    for (std::size_t c = 0; c < 3; ++c) image16.rgba[target + c] = line ? static_cast<std::uint8_t>(rgb[c] * 55 / 100) : rgb[c];
+                    image16.rgba[target + 3] = 255;
+                }
+                texture = textureOf.emplace(rgb, textures.size()).first;
+                textures.push_back(std::move(image16));
+            }
+            auto open = openMesh.find(texture->second);
+            if (open == openMesh.end() || meshes[open->second].vertices.size() + 4 > 65536) {
+                OwnedModelMesh mesh; mesh.textureIndex = static_cast<std::uint32_t>(texture->second);
+                mesh.filterMode = static_cast<std::uint32_t>(MdxFilterMode::Blend);
+                mesh.flags = WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_DEPTH_WRITE; mesh.alpha = alpha;
+                openMesh[texture->second] = meshes.size();
+                meshes.push_back(std::move(mesh));
+                open = openMesh.find(texture->second);
+            }
+            auto& mesh = meshes[open->second];
+            const auto base = static_cast<std::uint16_t>(mesh.vertices.size());
+            const float z = *high + lift;
+            mesh.vertices.push_back({x0, y0, z, 0, 0, 1, 0, 0});
+            mesh.vertices.push_back({x1, y0, z, 0, 0, 1, 1, 0});
+            mesh.vertices.push_back({x1, y1, z, 0, 0, 1, 1, 1});
+            mesh.vertices.push_back({x0, y1, z, 0, 0, 1, 0, 1});
+            for (const auto index : {0, 1, 2, 0, 2, 3}) mesh.indices.push_back(static_cast<std::uint16_t>(base + index));
+            ++build.cells;
         }
-        OwnedModelMesh mesh; mesh.textureIndex = static_cast<std::uint32_t>(textures.size());
-        mesh.filterMode = static_cast<std::uint32_t>(MdxFilterMode::Blend); mesh.flags = 1; mesh.alpha = slabAlpha;
-        constexpr float slabHeight = 4; // 编辑器标记厚度，不是原版数据
-        AppendBox(mesh, (*sourcePlanarFootprint)[0] / 2, (*sourcePlanarFootprint)[1] / 2, slabHeight);
-        textures.push_back(std::move(slab));
-        meshes.push_back(std::move(mesh));
     }
-    auto output = FreezeOwnedStaticModelAsset(meshes, textures, limits);
-    if (output.Succeeded() && !sourcePlanarFootprint) output.diagnostics.push_back({DiagnosticSeverity::Warning, "Render.OwnedStatic",
-        "WORLD_HELPER_FOOTPRINT_UNKNOWN", "来源占地未知；只画点击辅助，不画占地。", std::nullopt});
-    return output;
+    if (meshes.empty()) return Output::Success(std::move(build));
+    auto frozen = FreezeOwnedStaticModelAsset(meshes, textures, limits);
+    if (!frozen.Succeeded()) return {std::nullopt, std::move(frozen.diagnostics)};
+    build.asset = std::move(*frozen.value);
+    return Output::Success(std::move(build));
 } catch (const std::exception&) {
-    return Result<std::shared_ptr<const OwnedStaticModelAsset>>::Failure("Render.OwnedStatic",
-        "WORLD_HELPER_SLAB_ALLOCATION", "阻断器资产分配失败，未返回部分资产。");
+    return Result<PathingSlabBuild>::Failure("Render.OwnedStatic", "WORLD_PATHING_SLAB_ALLOCATION", "占地格子分配失败，未返回部分资产。");
 }
 
 Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateEditorHelperModelAsset(
@@ -319,10 +351,12 @@ Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateEditorHelperModelAsse
         mesh.filterMode = static_cast<std::uint32_t>(layer.filterMode);
         if (alpha < 1 && (layer.filterMode == MdxFilterMode::None || layer.filterMode == MdxFilterMode::Transparent))
             mesh.filterMode = static_cast<std::uint32_t>(MdxFilterMode::Blend);
-        // MDX 层标志换成渲染插件的层标志（同 WorldModelScene）；辅助网格一律双面画，0x10 双面位不用转。
-        mesh.flags = ((layer.shadingFlags & 0x1u) ? WAR3_RENDER_MODEL_UNSHADED : 0u)
+        // 编辑器辅助网格一律不受光照（WarVK 光照不改它的颜色）；混合等半透明层不写深度，叠放时结果不随绘制顺序变。
+        // 其余 MDX 层标志按 WorldModelScene 的规则转；辅助网格一律双面画，0x10 双面位不用转。
+        const bool translucent = mesh.filterMode >= static_cast<std::uint32_t>(MdxFilterMode::Blend);
+        mesh.flags = WAR3_RENDER_MODEL_UNSHADED
             | ((layer.shadingFlags & 0x20u) ? WAR3_RENDER_MODEL_UNFOGGED : 0u)
-            | ((layer.shadingFlags & 0x80u) ? WAR3_RENDER_MODEL_NO_DEPTH_WRITE : 0u);
+            | ((layer.shadingFlags & 0x80u) || translucent ? WAR3_RENDER_MODEL_NO_DEPTH_WRITE : 0u);
         mesh.alpha = alpha;
         mesh.vertices.reserve(geoset.positions.size());
         for (std::size_t v = 0; v < geoset.positions.size(); ++v) {

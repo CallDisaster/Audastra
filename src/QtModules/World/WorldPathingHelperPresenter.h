@@ -18,6 +18,8 @@ struct WorldPathingHelperCache {
     std::map<std::string, std::shared_ptr<const Render::OwnedStaticModelAsset>> assets;
     // WE 的点击辅助和坏模型占位；同一来源只读一次，坏模型占位也从这里取。
     std::shared_ptr<const WorldEditorHelperArt> art;
+    // 路径贴图 SHA → 解码结果，占地格子用；同一来源每张只解一次。
+    std::map<std::string, std::shared_ptr<const Image::DecodedImage>> pathTextures;
     std::size_t resourceBytes = 0;
 };
 struct WorldPathingHelperBinding {
@@ -31,6 +33,7 @@ struct WorldPathingHelperFact {
     std::shared_ptr<const Services::PlacementPresentationRow> row;
     std::shared_ptr<const Render::OwnedStaticModelAsset> asset;
     std::string assetKey;
+    std::shared_ptr<const Image::DecodedImage> pathTexture; // 占地已知且路径贴图解得出时才有
     std::vector<Diagnostic> diagnostics;
     bool helper = false, unknownFootprint = false, unavailableClassification = false;
 };
@@ -38,6 +41,12 @@ struct WorldPathingHelperRecord {
     std::uint32_t requestIndex = 0;
     std::optional<MapData::PlacementId> currentOwner;
     std::shared_ptr<const WorldPathingHelperFact> fact;
+};
+// 一个阻断器的占地格子输入：当前请求的放置点和它的路径贴图。显隐由世界页提交时再筛。
+struct WorldPathingSlab {
+    std::uint32_t requestIndex = 0;
+    std::array<float, 2> center{};
+    std::shared_ptr<const Image::DecodedImage> pathTexture;
 };
 struct WorldPathingHelperPrepared {
     std::shared_ptr<const WorldPathingHelperCache> cache;
@@ -48,6 +57,7 @@ struct WorldPathingHelperPrepared {
     WorldPathingHelperTimings timings;
     Services::WorldSelectionVersion version; // 本次绑定，不改变所引用事实的捕获身份。
     std::vector<WorldPathingHelperRecord> records; // 包含普通/不可用分类，增量不会重查未变实例。
+    std::vector<WorldPathingSlab> slabs; // 按当前请求的放置点重算，实例移动后跟着变
 };
 
 // 身份覆盖完整owned来源层序和有效目录版本，不是长期磁盘租约。

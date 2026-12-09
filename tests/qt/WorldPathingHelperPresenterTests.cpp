@@ -77,6 +77,10 @@ void ActualFieldsAndWorkerCacheShareTheSameHelper() {
         Require(requests[i].ownedStaticAsset == requests[0].ownedStaticAsset && prepared.value->helperRequests[i]
             && requests[i].scale == std::array<float, 3>{1, 1, 1} && requests[i].modelPath == "RealSourceModel.mdx"
             && requests[i].position == std::array<float, 3>{100, 200, 9}, "asset shares without changing source transform/path");
+    const auto& slabs = prepared.value->slabs;
+    Require(slabs.size() == 20 && slabs[0].center == std::array<float, 2>{100, 200} && slabs[0].pathTexture
+        && slabs[0].pathTexture == slabs[19].pathTexture && slabs[0].pathTexture->width == 2 && slabs[0].pathTexture->height == 3,
+        "footprint cells follow request positions and share one decoded path texture");
     const auto& row = *prepared.value->helpers.front().row;
     Require(row.footprint && row.footprint->worldWidth == 64 && row.footprint->worldHeight == 96 && row.textureSha256
         && !row.footprint->nativeObjectScaleVerified && !requests.back().ownedStaticAsset, "typed source dimensions and ordinary model preserved");
@@ -113,6 +117,7 @@ void MissingFootprintDoesNotInventNativeSizeOrRemapRows() {
     // 占地未知时只画点击辅助（没有游戏来源时是 128 × 0.4 的替身立方体），不画假设的占地薄板。
     Require(requests[0].ownedStaticAsset->Meshes().size() == 1 && std::abs((hi - lo) - 128.0f * 0.4f) < 0.01f,
         "unknown footprint draws only the click helper, not a fabricated 64-unit slab");
+    Require(prepared.value->slabs.empty(), "unknown footprint produced footprint cells");
     requests.assign(2, {});
     const std::array duplicate{Candidate(0, Fields()), Candidate(0, Fields())};
     Require(!PrepareWorldPathingHelpers(requests, duplicate, context).Succeeded() && !requests[0].ownedStaticAsset,

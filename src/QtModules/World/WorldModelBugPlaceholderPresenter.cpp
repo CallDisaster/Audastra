@@ -76,8 +76,8 @@ void WorldModelBugPlaceholderPresenter::Refresh() try {
         Render::AnimationInstanceSpec spec; spec.identity = marker.identity;
         spec.hostKey = "bug-placeholder:" + std::to_string(marker.identity.value);
         spec.model.modelPath = marker.modelPath; spec.model.ownedStaticAsset = asset_;
-        // WE 的坏模型占位是 128 单位立方体；缩到一半，和原来的占位一样大（64 单位），不多挡东西、点选范围不变。
-        spec.model.position = marker.position; spec.model.scale = {0.5f, 0.5f, 0.5f}; specs.push_back(std::move(spec));
+        // WE 用 128 单位的坏模型立方体替换原模型，跟着原摆放的缩放。
+        spec.model.position = marker.position; spec.model.scale = marker.scale; specs.push_back(std::move(spec));
     }
     const Render::AnimationResourceReader noRead = [](std::string_view, std::uint64_t) {
         return Result<Render::AnimationResource>::Failure("World.BugPlaceholder", "WORLD_BUG_PLACEHOLDER_UNEXPECTED_READ",
