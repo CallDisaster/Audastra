@@ -261,7 +261,7 @@ if(AUDASTRA_VULKAN_RENDER_BACKEND)
     endforeach()
     get_target_property(_vulkan_plugin_sources war3-render-d3d11 SOURCES)
     add_library(war3-render-vulkan SHARED ${_vulkan_plugin_sources}
-        Backend/Vulkan/VulkanFunctions.cpp Backend/Vulkan/VulkanScene.cpp
+        Backend/Vulkan/VulkanFunctions.cpp Backend/Vulkan/VulkanSharedInstance.cpp Backend/Vulkan/VulkanScene.cpp
         Backend/Vulkan/VulkanModels.cpp Backend/Vulkan/VulkanSkin.cpp Backend/Vulkan/VulkanParticles.cpp
         Backend/Vulkan/VulkanModelLayers.cpp Backend/Vulkan/VulkanSwapchain.cpp
         Backend/Vulkan/VulkanTerrain.cpp Backend/Vulkan/VulkanDraw.cpp Backend/Vulkan/VulkanSunShadows.cpp

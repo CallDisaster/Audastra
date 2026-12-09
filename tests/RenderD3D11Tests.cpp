@@ -18,6 +18,7 @@
 #include "AnimationTestModel.h"
 #include "RealTerrainPairAudit.h"
 #include <Windows.h>
+#include <psapi.h>
 #include <DirectXMath.h>
 #include <d3d11.h>
 #include <algorithm>
@@ -28,6 +29,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <span>
@@ -135,6 +137,50 @@ CapturedFrame CaptureFrame(const RendererOwner& renderer, std::uint32_t width, s
     Require(std::memcmp(&receipt.camera, &camera, sizeof(camera)) == 0, "atomic capture camera is not the drawn camera");
     RequireExactMatrix(receipt.view, camera);
     return output;
+}
+
+std::vector<HMODULE> LoadedModules() {
+    std::vector<HMODULE> modules(2048);
+    DWORD needed = 0;
+    Require(K32EnumProcessModules(GetCurrentProcess(), modules.data(), static_cast<DWORD>(modules.size() * sizeof(HMODULE)),
+        &needed) != 0 && needed <= modules.size() * sizeof(HMODULE), "module list unavailable");
+    modules.resize(needed / sizeof(HMODULE));
+    std::sort(modules.begin(), modules.end());
+    return modules;
+}
+
+// --vulkan：同一进程依次建两个场景、中间毁掉第一个。两个场景用的是同一个共享 VkInstance；第一个毁掉、进程里
+// 一个 Vulkan 场景都没有时，建实例时装进来的显卡驱动（ICD）仍在——驱动不再随场景销毁被加载器卸掉
+// （卸载会留下句柄和内存，见 VulkanSharedInstance.cpp）。必须在本进程第一次建 Vulkan 场景之前运行。
+void TestSharedVulkanInstance(const War3RenderPluginApiV2* api, const War3RenderCreateInfoV2& info) {
+    const auto shared = reinterpret_cast<std::uint64_t (*)()>(
+        GetProcAddress(testedPlugin, "War3RenderVulkan_SharedInstanceForDiagnostics"));
+    Require(shared != nullptr, "shared Vulkan instance diagnostics missing");
+    Require(shared() == 0, "shared Vulkan instance existed before the first renderer");
+    const auto before = LoadedModules();
+    std::uint64_t first = 0;
+    std::vector<HMODULE> drivers;
+    {
+        RendererOwner renderer{api, api->createRenderer(&info)};
+        Require(renderer.handle != nullptr, "first Vulkan renderer missing");
+        (void)Capture(renderer, info.width, info.height, 0);
+        first = shared();
+        Require(first != 0, "first Vulkan renderer did not use the shared instance");
+        const auto during = LoadedModules();
+        std::vector<HMODULE> added;
+        std::set_difference(during.begin(), during.end(), before.begin(), before.end(), std::back_inserter(added));
+        for (const auto module : added)
+            if (GetProcAddress(module, "vk_icdGetInstanceProcAddr")) drivers.push_back(module);
+    }
+    Require(!drivers.empty(), "first Vulkan renderer loaded no driver (ICD) module");
+    const auto after = LoadedModules();
+    for (const auto module : drivers)
+        Require(std::binary_search(after.begin(), after.end(), module), "Vulkan driver unloaded after the last renderer was destroyed");
+    RendererOwner second{api, api->createRenderer(&info)};
+    Require(second.handle != nullptr, "second Vulkan renderer missing");
+    (void)Capture(second, info.width, info.height, 0);
+    Require(shared() == first, "second Vulkan renderer used a different instance");
+    std::cout << "shared Vulkan instance reused; " << drivers.size() << " driver module(s) stayed loaded\n";
 }
 
 bool HasFrameMetrics(const War3RenderPluginApiV2* api) {
@@ -2430,6 +2476,7 @@ int wmain(int argc, wchar_t** argv) {
         const War3RenderCreateInfoV2 info{sizeof(info), 320, 240, hardware ? 0u : 1u};
         auto invalid = info; invalid.width = 0;
         Require(api->createRenderer(&invalid) == nullptr, "invalid dimensions accepted");
+        if (testedVulkan) TestSharedVulkanInstance(api, info); // 须在本进程第一个 Vulkan 场景之前
         TestOldPrefix(api, info);
         TestFrameMetrics(api, info);
         TestAtomicCapture(api, info);

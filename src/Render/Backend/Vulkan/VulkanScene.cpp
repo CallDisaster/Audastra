@@ -1,5 +1,6 @@
 #include "VulkanModels.h"
 #include "VulkanResult.h"
+#include "VulkanSharedInstance.h"
 #include "VulkanPointLights.h"
 #include "VulkanSunShadows.h"
 #include "War3MapCore/Render/TerrainTextureAtlas.h"
@@ -115,45 +116,17 @@ HRESULT VulkanScene::Unsupported(const char* format, ...) noexcept {
 HRESULT VulkanScene::Initialize(bool warp, std::uint64_t adapterLuid) {
     if (warp) return Unsupported("没有软件 Vulkan 设备（测试请求了 WARP）"); // Vulkan 没有 WARP 等价物；无显卡测试继续走 D3D11。
     if (!vk_.LoadGlobal()) return Unsupported("%s（系统里没有 vulkan-1.dll）", kNoDriver);
-    std::uint32_t loaderVersion = 0;
-    if (vk_.vkEnumerateInstanceVersion(&loaderVersion) != VK_SUCCESS || loaderVersion < VK_API_VERSION_1_3)
-        return Unsupported(WAR3_VK_REQUIREMENT "Vulkan 运行库低于 1.3");
-    VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    application.pApplicationName = "Audastra";
-    application.pEngineName = "Audastra world view";
-    application.apiVersion = VK_API_VERSION_1_3;
-    VkInstanceCreateInfo create{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-    create.pApplicationInfo = &application;
-    // 窗口输出要 VK_KHR_surface + VK_KHR_win32_surface；没有时只能离屏绘制，挂窗口时报告不支持。
-    std::uint32_t instanceExtensionCount = 0;
-    std::vector<VkExtensionProperties> instanceExtensions;
-    if (vk_.vkEnumerateInstanceExtensionProperties(nullptr, &instanceExtensionCount, nullptr) == VK_SUCCESS) {
-        instanceExtensions.resize(instanceExtensionCount);
-        if (vk_.vkEnumerateInstanceExtensionProperties(nullptr, &instanceExtensionCount, instanceExtensions.data()) != VK_SUCCESS)
-            instanceExtensions.clear();
-        else instanceExtensions.resize(instanceExtensionCount);
+    // 实例进程内共用、活到进程结束（见 VulkanSharedInstance.cpp）；物理设备和按 LUID 选卡仍由本场景自己做。
+    const auto shared = Vk::AcquireSharedInstance();
+    switch (shared.failure) {
+    case Vk::SharedInstanceFailure::None: break;
+    case Vk::SharedInstanceFailure::NoLoader: return Unsupported("%s（系统里没有 vulkan-1.dll）", kNoDriver);
+    case Vk::SharedInstanceFailure::LoaderTooOld: return Unsupported(WAR3_VK_REQUIREMENT "Vulkan 运行库低于 1.3");
+    case Vk::SharedInstanceFailure::NoDriver: return Unsupported("%s", kNoDriver);
+    case Vk::SharedInstanceFailure::CreateFailed: WAR3_VK_TRY(shared.result); return E_FAIL;
     }
-    const auto hasInstanceExtension = [&](const char* name) {
-        return std::any_of(instanceExtensions.begin(), instanceExtensions.end(),
-            [name](const auto& extension) { return std::strcmp(extension.extensionName, name) == 0; });
-    };
-    const char* surfaceExtensions[]{VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
-    surfaceExtensions_ = hasInstanceExtension(surfaceExtensions[0]) && hasInstanceExtension(surfaceExtensions[1]);
-    if (surfaceExtensions_) {
-        create.enabledExtensionCount = 2;
-        create.ppEnabledExtensionNames = surfaceExtensions;
-    }
-    // 仅调试：WAR3_RENDER_VULKAN_VALIDATION=1 时打开 Khronos 校验层（需本机装有 SDK）。
-    const char* validation = "VK_LAYER_KHRONOS_validation";
-    char flag[8]{};
-    if (GetEnvironmentVariableA("WAR3_RENDER_VULKAN_VALIDATION", flag, sizeof(flag)) && flag[0] == '1') {
-        create.enabledLayerCount = 1;
-        create.ppEnabledLayerNames = &validation;
-    }
-    // 有 vulkan-1.dll 但一个驱动都没有（或驱动全被排除）时，loader 在这里报 INCOMPATIBLE_DRIVER。
-    const auto created = vk_.vkCreateInstance(&create, nullptr, &instance_);
-    if (created == VK_ERROR_INCOMPATIBLE_DRIVER) return Unsupported("%s", kNoDriver);
-    WAR3_VK_TRY(created);
+    instance_ = shared.instance;
+    surfaceExtensions_ = shared.surfaceExtensions;
     if (!vk_.LoadInstance(instance_)) return Unsupported(WAR3_VK_REQUIREMENT "Vulkan 运行库缺少实例函数");
     if (surfaceExtensions_ && !vk_.LoadSurface(instance_)) surfaceExtensions_ = false;
     auto hr = CreateDevice(adapterLuid);
@@ -1068,7 +1041,8 @@ VulkanScene::~VulkanScene() {
         vk_.vkDestroyDevice(device_, nullptr);
         device_ = VK_NULL_HANDLE;
     }
-    if (instance_) vk_.vkDestroyInstance(instance_, nullptr);
+    // 实例是进程内共用的，不在这里销毁（销毁会让加载器卸掉显卡驱动，驱动卸载会留下句柄和内存）。
+    instance_ = VK_NULL_HANDLE;
     vk_.Unload();
 }
 

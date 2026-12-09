@@ -253,23 +253,24 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
                 user.append(process.value("user_objects"));
                 types.push_back(process.value("handle_types").toObject());
             }
-            // 各类句柄从第二次重启（第一次含首次加载）到最后一次的变化，只列有变化的类。
+            // 各类句柄从前两次采样里较大的那个（第一次含首次加载，单看一次会把抖动算成增长）到最后一次的变化，只列有变化的类。
             QJsonObject typeGrowth;
             if (types.size() >= 3) {
                 QStringList keys = types[1].keys();
+                for (const auto& key : types[0].keys()) if (!keys.contains(key)) keys << key;
                 for (const auto& key : types.back().keys()) if (!keys.contains(key)) keys << key;
                 for (const auto& key : keys) {
-                    const auto delta = types.back().value(key).toInteger() - types[1].value(key).toInteger();
+                    const auto base = std::max(types[0].value(key).toInteger(), types[1].value(key).toInteger());
+                    const auto delta = types.back().value(key).toInteger() - base;
                     if (delta != 0) typeGrowth.insert(key, delta);
                 }
             }
-            // 句柄预期：D3D11 任何类型都不许涨；Vulkan 只容许 Event 平均每轮最多 +5（NVIDIA 驱动 nvoglv64.dll 每次
-            // 卸载留下约 4 个，属已知驱动行为），其余类型不许涨。超出就判失败，换驱动或显卡时这个数一变就能看出来。
+            // 句柄预期：两个后端 Event 都一个不许涨，其余类型最多 +1（单次抖动）。Vulkan 实例进程内共用、驱动不再
+            // 随渲染器销毁被卸载（以前驱动每卸载一次留下约 4 个 Event）；再涨就是新的泄漏。
             const qint64 rounds = types.size() >= 3 ? static_cast<qint64>(types.size() - 2) : 0;
             QJsonObject budgetBreaches;
             for (auto it = typeGrowth.begin(); it != typeGrowth.end(); ++it) {
-                const bool driverEvents = QLatin1String(backend) == QLatin1String("vulkan") && it.key() == QStringLiteral("Event");
-                const qint64 allowed = driverEvents ? 5 * rounds : 0;
+                const qint64 allowed = it.key() == QStringLiteral("Event") ? 0 : 1;
                 if (it.value().toInteger() <= allowed) continue;
                 budgetBreaches.insert(it.key(), QJsonObject{{"growth", it.value()}, {"allowed", allowed}});
                 breaches << QStringLiteral("%1 %2 +%3（容许 %4）").arg(QLatin1String(backend), it.key())
@@ -287,6 +288,30 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
                 {"gdi_objects", gdi}, {"user_objects", user},
                 {"handle_type_growth_after_first", typeGrowth}, {"handle_budget_breaches", budgetBreaches},
                 {"rounds_in_growth", rounds}});
+        }
+        // 用过 Vulkan 以后，Vulkan 驱动（第一次 Vulkan 步时在的那几个驱动模块）在之后每一步都必须还在：
+        // 驱动被卸载说明共享实例没留住，切换后端又会漏句柄和内存。
+        {
+            QStringList drivers;
+            QJsonArray unloaded;
+            for (const auto& value : probe->records) {
+                const auto record = value.toObject();
+                const auto modules = record.value("process").toObject().value("modules").toObject();
+                if (drivers.isEmpty() && record.value("backend").toString() == QStringLiteral("vulkan")) {
+                    for (const auto* name : {"nvoglv64.dll", "amdvlk64.dll", "igvk64.dll"})
+                        if (modules.value(QLatin1String(name)).toBool()) drivers << QLatin1String(name);
+                    continue;
+                }
+                for (const auto& name : drivers)
+                    if (!modules.value(name).toBool())
+                        unloaded.append(QJsonObject{{"step", record.value("step")}, {"backend", record.value("backend")}, {"module", name}});
+            }
+            summary.insert(QStringLiteral("vulkan_drivers"), QJsonArray::fromStringList(drivers));
+            summary.insert(QStringLiteral("vulkan_driver_unloaded"), unloaded);
+            if (!unloaded.isEmpty())
+                breaches << QStringLiteral("用过 Vulkan 以后驱动被卸载 %1 次（第 %2 步 %3）").arg(unloaded.size())
+                    .arg(unloaded.first().toObject().value("step").toInteger())
+                    .arg(unloaded.first().toObject().value("module").toString());
         }
         if (passed && !breaches.isEmpty()) {
             passed = false;
