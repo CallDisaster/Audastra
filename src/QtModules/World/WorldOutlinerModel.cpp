@@ -245,7 +245,7 @@ QItemSelection WorldOutlinerModel::SelectionOf(std::span<const Services::WorldOb
         const auto flush = [&](int end) {
             if (first < 0) return;
             selection.append(QItemSelectionRange(createIndex(first, 0, node->children[first].get()),
-                createIndex(end - 1, 2, node->children[end - 1].get())));
+                createIndex(end - 1, columnCount() - 1, node->children[end - 1].get())));
             first = -1;
         };
         for (int i = 0; i < static_cast<int>(node->children.size()); ++i) {
