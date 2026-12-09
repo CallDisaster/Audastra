@@ -20,6 +20,8 @@ struct RenderAdapterPreference {
 
 // 命令行 --render-adapter：只对本进程生效并覆盖设置。值为显卡键、名称片段（如 Quadro）或 default。
 void SetRenderAdapterOverride(const QString& text);
+// 本次运行用了 --render-adapter：设置里改显卡本次不生效。
+[[nodiscard]] bool RenderAdapterOverridden();
 [[nodiscard]] RenderAdapterPreference ReadRenderAdapterPreference();
 // 把当前偏好交给已加载的渲染插件，之后新建的渲染器按它建设备。
 // 返回给界面的说明：所选显卡不可用或插件不支持选择时非空，此时使用系统默认显卡。
@@ -39,10 +41,23 @@ enum class RenderBackend { D3D11, Vulkan };
 [[nodiscard]] QString LoadRenderBackendLibrary(RenderBackend backend, QLibrary& library);
 // 命令行 --render-backend：只对本进程生效并覆盖设置。
 void SetRenderBackendOverride(RenderBackend backend);
+// 本次运行用了 --render-backend：设置里改后端本次不生效。
+[[nodiscard]] bool RenderBackendOverridden();
 // 设置缺失或值无效时为 D3D11。
 [[nodiscard]] RenderBackend ReadRenderBackendPreference();
 // 设置里选的是 Vulkan、这次却没有这个后端可用（这个版本没带，或者它所在的插件没启用）时，给状态行的一句说明；
 // 能用、没选过、或者用了命令行覆盖时为空。视口照用 D3D11，但不悄悄换。
 [[nodiscard]] QString RenderBackendPreferenceNotice();
+
+// 本进程里某个后端出过问题：初始化失败、出过帧以后渲染失败（设备丢失等），或者上次运行它崩溃、本次改用了 D3D11。
+// 之后本次运行里不再用它（运行时重启也不换回），要重启编辑器（渲染会话 12-09）。只记第一次的原因。
+void BlockRenderBackendThisProcess(RenderBackend backend, const QString& reason);
+// 挡住时返回当时的原因，没挡住返回空。
+[[nodiscard]] std::optional<QString> RenderBackendBlockedThisProcess(RenderBackend backend);
+// 渲染器出过一帧的后端 DLL（Vulkan 另加 vulkan-1.dll）钉到进程结束：运行时换后端只销毁渲染器，
+// 不反复卸载、再加载这些 DLL（驱动和隐式层卸载时可能还留着线程）。没出过帧就失败的照常卸。重复调用无影响。
+void PinRenderBackendModules(RenderBackend backend, const QString& libraryPath);
+// 已经钉住的模块（探针、诊断用）。
+[[nodiscard]] QStringList PinnedRenderBackendModules();
 
 } // namespace War3Map::Modules

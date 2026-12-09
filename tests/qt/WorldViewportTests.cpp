@@ -49,6 +49,8 @@ using namespace War3Map::Modules;
 namespace {
 struct BackendState {
     bool rejectCreate = false;
+    int creates = 0, destroys = 0;
+    std::vector<void*> attachedWindows; // 每次挂上的窗口句柄
     std::int32_t attachResult = 0, meshResult = 0, resizeResult = 0, statusCallResult = 0, statusResult = 0;
     std::int32_t viewInfoResult = 0, terrainResult = 0;
     bool emptyStatus = false, unterminatedStatus = false;
@@ -93,11 +95,13 @@ BackendState* active = nullptr;
 
 War3RendererHandle WAR3_RENDER_CALL Create(const War3RenderCreateInfoV2* info) {
     if (active->rejectCreate) return nullptr;
+    ++active->creates;
     active->width = info->width; active->height = info->height;
     return active;
 }
-void WAR3_RENDER_CALL Destroy(War3RendererHandle) {}
+void WAR3_RENDER_CALL Destroy(War3RendererHandle handle) { ++static_cast<BackendState*>(handle)->destroys; }
 std::int32_t WAR3_RENDER_CALL Attach(War3RendererHandle handle, void* window) {
+    static_cast<BackendState*>(handle)->attachedWindows.push_back(window);
     if (static_cast<BackendState*>(handle)->attachResult) return static_cast<BackendState*>(handle)->attachResult;
     ++static_cast<BackendState*>(handle)->surfaceEpoch;
     return window ? 0 : 1;
@@ -454,6 +458,8 @@ private slots:
         const auto counts = WorldViewport::AcceptPreparationChecks();
         QVERIFY(counts.checks > 0); QCOMPARE(counts.mismatches, std::uint64_t{0});
     }
+    void RestartRendererUsesFreshNativeWindow();
+    void BlockedBackendKeepsFirstReason();
     void PluginFailuresPreserveOperationAndBoundedRawStatus_data();
     void PluginFailuresPreserveOperationAndBoundedRawStatus();
     void OptionalCapabilitiesAndPhysicalLimitDoNotEmitPluginFailure();
@@ -482,6 +488,49 @@ private slots:
     void ModelPreviewParticleGameOrderStaysStrictAboutInvalidData();
     void ModelPreviewRealSequences();
 };
+
+void WorldViewportTests::RestartRendererUsesFreshNativeWindow() {
+    // 运行时重启（world.renderer.restart）：销毁渲染器、换一个新的原生窗口、重建并重交场景（渲染会话 12-09）。
+    BackendState state; active = &state;
+    WorldViewport viewport(nullptr, &backend);
+    QSignalSpy created(&viewport, &WorldViewport::RendererCreated);
+    viewport.resize(320, 240);
+    QVERIFY(Bind(viewport, 17));
+    viewport.show();
+    QTRY_COMPARE(created.size(), 1);
+    QCOMPARE(state.creates, 1);
+    QCOMPARE(state.attachedWindows.size(), std::size_t{1});
+    QVERIFY(WorldViewport::AnyRendererActive());
+    const auto firstWindow = state.attachedWindows.front();
+    const auto sceneBefore = state.sceneEpoch;
+    QVERIFY(viewport.RestartRenderer());
+    // 旧渲染器当场销毁；新渲染器在重新显示时当场建好，或在下一轮事件循环建好。
+    QCOMPARE(state.destroys, 1);
+    QTRY_COMPARE(created.size(), 2);
+    QCOMPARE(state.destroys, 1);
+    QCOMPARE(state.creates, 2);
+    QCOMPARE(state.attachedWindows.size(), std::size_t{2});
+    QVERIFY(state.attachedWindows.back() != firstWindow);
+    QCOMPARE(state.attachedWindows.back(), reinterpret_cast<void*>(viewport.winId()));
+    QVERIFY(state.sceneEpoch > sceneBefore);
+    QCOMPARE(state.revision, std::uint64_t{17});
+    QVERIFY(viewport.RendererReady());
+    // 所有视口一起重启。
+    QCOMPARE(WorldViewport::RestartAll(), 1);
+    QTRY_COMPARE(created.size(), 3);
+    QCOMPARE(state.destroys, 2);
+    QVERIFY(state.attachedWindows.back() != state.attachedWindows[1]);
+}
+
+void WorldViewportTests::BlockedBackendKeepsFirstReason() {
+    // 本进程里出过问题的后端只记第一次的原因；没出过问题的不受影响。只用 Vulkan，本测试进程里不建真后端。
+    QVERIFY(!RenderBackendBlockedThisProcess(RenderBackend::D3D11));
+    BlockRenderBackendThisProcess(RenderBackend::Vulkan, QStringLiteral("first"));
+    BlockRenderBackendThisProcess(RenderBackend::Vulkan, QStringLiteral("second"));
+    QCOMPARE(RenderBackendBlockedThisProcess(RenderBackend::Vulkan).value_or(QString()), QStringLiteral("first"));
+    QVERIFY(!RenderBackendBlockedThisProcess(RenderBackend::D3D11));
+    QVERIFY(!RenderBackendOverridden());
+}
 
 void WorldViewportTests::PluginFailuresPreserveOperationAndBoundedRawStatus_data() {
     QTest::addColumn<QString>("operation");

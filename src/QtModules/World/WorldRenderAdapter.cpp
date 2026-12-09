@@ -9,14 +9,22 @@
 #include <QLibrary>
 #include <QMutex>
 #include <QSettings>
+#include <QStringList>
 
+#include <map>
 #include <optional>
+
+#include <Windows.h>
 
 namespace War3Map::Modules {
 namespace {
 QMutex overrideMutex;
 std::optional<QString> overrideText;
 std::optional<RenderBackend> backendOverride;
+QMutex blockMutex;
+std::map<RenderBackend, QString> blockedBackends;
+QMutex pinMutex;
+QStringList pinnedModules;
 
 QString Unavailable(const RenderAdapterPreference& preference) {
     return QCoreApplication::translate("WorldRenderAdapter", "所选显卡“%1”不可用，已使用系统默认显卡")
@@ -27,6 +35,11 @@ QString Unavailable(const RenderAdapterPreference& preference) {
 void SetRenderAdapterOverride(const QString& text) {
     QMutexLocker lock(&overrideMutex);
     overrideText = text.trimmed();
+}
+
+bool RenderAdapterOverridden() {
+    QMutexLocker lock(&overrideMutex);
+    return overrideText.has_value();
 }
 
 RenderAdapterPreference ReadRenderAdapterPreference() {
@@ -95,6 +108,41 @@ QString LoadRenderBackendLibrary(RenderBackend backend, QLibrary& library) {
     const bool loaded = library.load();
     Plugins::ReleaseInstalledPluginModule(*pinned.value);
     return loaded ? QString() : library.errorString();
+}
+
+bool RenderBackendOverridden() {
+    QMutexLocker lock(&overrideMutex);
+    return backendOverride.has_value();
+}
+
+void BlockRenderBackendThisProcess(RenderBackend backend, const QString& reason) {
+    QMutexLocker lock(&blockMutex);
+    blockedBackends.try_emplace(backend, reason);
+}
+
+std::optional<QString> RenderBackendBlockedThisProcess(RenderBackend backend) {
+    QMutexLocker lock(&blockMutex);
+    const auto found = blockedBackends.find(backend);
+    if (found == blockedBackends.end()) return std::nullopt;
+    return found->second;
+}
+
+void PinRenderBackendModules(RenderBackend backend, const QString& libraryPath) {
+    QStringList modules;
+    if (!libraryPath.isEmpty()) modules << QDir::toNativeSeparators(libraryPath);
+    if (backend == RenderBackend::Vulkan) modules << QStringLiteral("vulkan-1.dll");
+    QMutexLocker lock(&pinMutex);
+    for (const auto& module : modules) {
+        if (pinnedModules.contains(module, Qt::CaseInsensitive)) continue;
+        HMODULE handle = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(module.utf16()), &handle))
+            pinnedModules << module;
+    }
+}
+
+QStringList PinnedRenderBackendModules() {
+    QMutexLocker lock(&pinMutex);
+    return pinnedModules;
 }
 
 void SetRenderBackendOverride(RenderBackend backend) {

@@ -289,6 +289,14 @@ public:
     [[nodiscard]] QJsonObject BackendDiagnosticSnapshot() const;
     // 状态点用：渲染器已创建且未失败 / 已失败（其余为启动中或未就绪）。
     [[nodiscard]] bool RendererReady() const noexcept { return renderer_ != nullptr && !failed_; }
+    // 运行时重启渲染器（命令 world.renderer.restart）：销毁渲染器，换一个新的原生窗口（同一个窗口句柄不先后挂两种
+    // 图形接口），再按当前设置重新选后端和显卡建渲染器；场景、镜头、选中照旧重交。测试注入的后端不换，
+    // 只走同样的销毁、换窗口、重建。正在析构时返回 false。
+    bool RestartRenderer();
+    // 进程里所有世界视口（世界页、单位预览、资源预览）一起重启，返回重启了几个。
+    static int RestartAll();
+    // 有没有已经建好渲染器的世界视口。
+    [[nodiscard]] static bool AnyRendererActive();
     [[nodiscard]] bool RendererFailed() const noexcept { return failed_; }
     [[nodiscard]] std::size_t VertexCount() const noexcept { return vertices_.size(); }
     [[nodiscard]] std::size_t TriangleCount() const noexcept { return indices_.size() / 3; }
@@ -306,6 +314,8 @@ public:
 
 signals:
     void RendererCreated();
+    // 选的是 Vulkan，但本视口改用了 D3D11（插件加载失败、出第一帧前失败、本进程里 Vulkan 已经出过问题）。
+    void BackendFellBack(const QString& reason);
     void MinimapCameraChanged();
     void PluginFailed(const War3Map::Modules::RenderPluginFailure& failure);
     void MeasurementFrameAccepted(); // 只在显式测量期间发送；观察者只留紧凑身份，不触发编辑。
@@ -525,6 +535,7 @@ private:
     Modules::RenderBackend renderBackend_ = Modules::RenderBackend::D3D11;
     bool backendFallback_ = false;
     QString backendNotice_;
+    bool modulesPinned_ = false; // 当前后端 DLL 已在出帧后钉住
     [[nodiscard]] bool LoadBackendPlugin(Modules::RenderBackend backend);
     // Vulkan 渲染器在出第一帧前失败：销毁它，换 D3D11 插件重建。
     void FallBackToD3D11(const QString& reason);

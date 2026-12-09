@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Modules/EditorModule.h"
+#include "War3MapCore/Plugins/NotificationQueue.h"
 #include "War3MapCore/Plugins/SelectionBroadcast.h"
 #include <cstdint>
 
@@ -21,6 +22,8 @@ public:
     [[nodiscard]] virtual std::uint64_t NavigationEpoch() const { return 0; }
     // 模块报自己当前选中的东西（稳定标识）。宿主交给选中广播；不关心选中的宿主不用管。
     virtual void ReportSelection(const Plugins::SelectionRecord& /*selection*/) {}
+    // 模块发一张通知到窗口右下角的通知浮窗（shell.notifications）。来源写模块 id。不显示浮窗的宿主不用管。
+    virtual void PostNotification(const Plugins::NotificationPost& /*post*/) {}
 };
 
 } // namespace War3Map::Shell

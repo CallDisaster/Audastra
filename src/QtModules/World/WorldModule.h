@@ -172,6 +172,10 @@ public:
     void ApplyEffectQualityFromSettings();
     // 视口投影跟随设置 world/gameProjection。
     void ApplyViewportProjectionFromSettings();
+    // 运行时重启世界渲染（命令 world.renderer.restart）：进程里所有世界视口一起重启，返回重启了几个。
+    int RestartRenderers();
+    // 有没有已经建好渲染器的世界视口；没有时改了渲染设置不用问，下次建渲染器自然按新设置。
+    [[nodiscard]] bool RendererActive() const;
     // WarVK 光照预览（WorldWarVKLighting.cpp，设置 world/warvkLighting）：开着且插件支持 grid 格式 2 时，地表不烘焙光照，
     // 地表与模型按 WarVK 的规则在预览时刻打光；插件不支持时照旧显示。工具栏与将来的 Agent 接口共用这些入口。
     // persist 为 false 时不写设置（探针等一次性用途）。

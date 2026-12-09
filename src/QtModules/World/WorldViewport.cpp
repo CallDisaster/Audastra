@@ -16,6 +16,8 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPlatformSurfaceEvent>
+#include <QPointer>
+#include <QWindow>
 #include <QResizeEvent>
 #include <QShowEvent>
 #include <QWheelEvent>
@@ -71,8 +73,17 @@ bool MatchesTerrain(const MapData::TerrainGridSnapshot& terrain, std::uint32_t s
 }
 } // namespace
 
+namespace {
+// 进程里活着的世界视口，运行时重启渲染时一起重启。只在界面线程里增删。
+QList<WorldViewport*>& LiveViewports() {
+    static QList<WorldViewport*> viewports;
+    return viewports;
+}
+} // namespace
+
 WorldViewport::WorldViewport(QWidget* parent, const War3RenderPluginApiV2* backend)
     : QWidget(parent), api_(backend), injected_(backend != nullptr) {
+    LiveViewports().append(this);
     qRegisterMetaType<RenderPluginFailure>();
     setObjectName(QStringLiteral("worldViewport"));
     setAttribute(Qt::WA_NativeWindow);
@@ -93,6 +104,7 @@ WorldViewport::WorldViewport(QWidget* parent, const War3RenderPluginApiV2* backe
 }
 
 WorldViewport::~WorldViewport() {
+    LiveViewports().removeAll(this);
     destroying_ = true;
     DestroyRenderer(); // 必须先回收插件线程，QWidget 基类随后才销毁 HWND。
     if (!injected_) {
@@ -243,13 +255,22 @@ bool WorldViewport::LoadBackendPlugin(Modules::RenderBackend backend) {
 
 bool WorldViewport::LoadPluginApi() {
     if (!api_ && !injected_) {
-        const auto wanted = backendFallback_ ? Modules::RenderBackend::D3D11 : Modules::ReadRenderBackendPreference();
+        auto wanted = backendFallback_ ? Modules::RenderBackend::D3D11 : Modules::ReadRenderBackendPreference();
+        if (wanted == Modules::RenderBackend::Vulkan) {
+            if (const auto blocked = Modules::RenderBackendBlockedThisProcess(Modules::RenderBackend::Vulkan)) {
+                wanted = Modules::RenderBackend::D3D11;
+                backendNotice_ = tr("本次运行中 Vulkan 出过问题，重启编辑器后再用：%1").arg(*blocked);
+                emit BackendFellBack(backendNotice_);
+            }
+        }
         // 设置里选过 Vulkan、这次却没有这个后端：照用 D3D11，状态行说明一句。
         if (!backendFallback_ && wanted == Modules::RenderBackend::D3D11 && backendNotice_.isEmpty())
             backendNotice_ = Modules::RenderBackendPreferenceNotice();
         if (!LoadBackendPlugin(wanted) && wanted == Modules::RenderBackend::Vulkan) {
             // Vulkan 插件缺失或与编辑器不兼容：本视口改用 D3D11。
             backendNotice_ = tr("Vulkan 插件无法加载，已改用 D3D11：%1").arg(PluginLoadFailure());
+            Modules::BlockRenderBackendThisProcess(Modules::RenderBackend::Vulkan, PluginLoadFailure());
+            emit BackendFellBack(backendNotice_);
             api_ = nullptr;
             if (library_.isLoaded()) library_.unload();
             backendFallback_ = true;
@@ -269,6 +290,7 @@ QString WorldViewport::PluginLoadFailure() const {
 
 void WorldViewport::FallBackToD3D11(const QString& reason) {
     backendNotice_ = tr("Vulkan 初始化失败，已改用 D3D11：%1").arg(reason);
+    Modules::BlockRenderBackendThisProcess(Modules::RenderBackend::Vulkan, reason);
     DestroyRenderer();
     api_ = nullptr;
     if (library_.isLoaded()) library_.unload();
@@ -277,6 +299,50 @@ void WorldViewport::FallBackToD3D11(const QString& reason) {
     // 可能正处在 EnsureRenderer 末尾的 Tick 里（initializing_ 仍为真，直接重进会被挡回、视口空白），
     // 所以排到事件循环下一轮再建 D3D11 渲染器。
     QTimer::singleShot(0, this, [this] { EnsureRenderer(); });
+    emit BackendFellBack(backendNotice_);
+}
+
+bool WorldViewport::RestartRenderer() {
+    if (destroying_) return false;
+    DestroyRenderer();
+    if (!injected_) {
+        // 出过帧的后端 DLL 已经钉在进程里，这里只放掉本视口的那份引用；没出过帧的照常卸掉。
+        api_ = nullptr;
+        if (library_.isLoaded()) library_.unload();
+        backendFallback_ = false;
+        modulesPinned_ = false;
+        backendNotice_.clear();
+        adapterNotice_.clear();
+        backendLoadError_.clear();
+    }
+    failed_ = false;
+    SetStatus(tr("渲染器正在重启"));
+    // 换一个新的原生窗口再建（渲染会话 12-09）。QWindow::destroy 先送 SurfaceAboutToBeDestroyed（渲染器已经销毁），
+    // Qt 随即把控件标为未创建；create 建好新窗口句柄后发 WinIdChange，event() 里原有的那条路排一次 EnsureRenderer。
+    // QWindow::destroy 会先把窗口设为不可见，Qt 跟着把控件也隐藏；原来显示着的要重新显示，否则 CanRender 一直不成立。
+    // 重新显示时 showEvent 当场就重建渲染器，下面排队的 EnsureRenderer 届时不做事。
+    if (testAttribute(Qt::WA_WState_Created)) {
+        const bool wasVisible = isVisible();
+        if (auto* window = windowHandle()) window->destroy();
+        create();
+        if (wasVisible && !isVisible()) setVisible(true);
+    }
+    QTimer::singleShot(0, this, [this] { EnsureRenderer(); });
+    return true;
+}
+
+int WorldViewport::RestartAll() {
+    int restarted = 0;
+    QList<QPointer<WorldViewport>> viewports;
+    for (auto* viewport : LiveViewports()) viewports.append(viewport);
+    for (const auto& viewport : viewports)
+        if (viewport && viewport->RestartRenderer()) ++restarted;
+    return restarted;
+}
+
+bool WorldViewport::AnyRendererActive() {
+    return std::any_of(LiveViewports().begin(), LiveViewports().end(),
+        [](const WorldViewport* viewport) { return viewport->renderer_ != nullptr; });
 }
 
 void WorldViewport::PublishPrepareLease() {
@@ -341,6 +407,10 @@ void WorldViewport::Tick() {
     status.structSize = sizeof(status);
     statusCallResult_ = api_->getStatus(renderer_, &status);
     observedStatus_ = status;
+    if (!injected_ && !modulesPinned_ && *statusCallResult_ == 0 && status.result == 0 && status.frameCount > 0) {
+        Modules::PinRenderBackendModules(renderBackend_, library_.fileName());
+        modulesPinned_ = true;
+    }
     observedStatusRendererEpoch_ = measurementRendererEpoch_;
     if (*statusCallResult_ != 0 || status.result != 0) {
         ReportPluginFailure("getStatus", *statusCallResult_ != 0 ? *statusCallResult_ : status.result,
@@ -354,6 +424,8 @@ void WorldViewport::Tick() {
             FallBackToD3D11(message);
             return;
         }
+        if (!injected_ && renderBackend_ == Modules::RenderBackend::Vulkan)
+            Modules::BlockRenderBackendThisProcess(Modules::RenderBackend::Vulkan, message);
         SetStatus(tr("%1 渲染失败：%2").arg(BackendName(), message));
         hoverTimer_.stop(); ClearCoordinates(tr("渲染失败，无法选取地形坐标"), true);
         return;

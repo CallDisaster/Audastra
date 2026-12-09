@@ -786,6 +786,17 @@ void WorldModule::ConnectEditing() {
         UpdateToolState();
     });
     connect(viewport_, &WorldViewport::RendererCreated, this, [this] { ApplyWarVKLighting(); });
+    // 选的是 Vulkan 却改用了 D3D11：发一张警告卡，淡出后在状态栏的通知里找得回来。
+    connect(viewport_, &WorldViewport::BackendFellBack, this, [this](const QString& reason) {
+        if (!host_) return;
+        War3Map::Plugins::NotificationPost post;
+        post.source = "world";
+        post.key = "world.renderer.fallback";
+        post.level = War3Map::Plugins::NotificationLevel::Warning;
+        post.title = tr("世界页改用 D3D11").toStdString();
+        post.text = reason.toStdString();
+        host_->PostNotification(post);
+    });
     connect(viewport_, &WorldViewport::StatusChanged, this, [this](const QString& text) {
         rendererStatus_->setText(text);
         UpdateStatusIndicators();
@@ -955,6 +966,10 @@ void WorldModule::UpdateStatusIndicators() {
         : viewport_->RendererReady() ? QStringLiteral("ready") : QStringLiteral("busy");
     if (rendererDot_->property("state").toString() != state) { rendererDot_->setProperty("state", state); Repolish(rendererDot_); }
 }
+
+int WorldModule::RestartRenderers() { return WorldViewport::RestartAll(); }
+
+bool WorldModule::RendererActive() const { return WorldViewport::AnyRendererActive(); }
 
 void WorldModule::ApplyEffectQualityFromSettings() {
     if (!animation_) return;
