@@ -1016,7 +1016,7 @@ VulkanScene::~VulkanScene() {
         Destroy(vertices_); Destroy(indices_); Destroy(terrainGridGpu_);
         for (auto& texture : textures_) Destroy(texture);
         Destroy(shadow_); Destroy(overlay_); Destroy(grid_);
-        DestroySurface();
+        DestroySwapchain(); // 交换链是设备的子对象，随设备先毁；窗口表面在下面不论有没有设备都毁
         Destroy(target_); Destroy(depth_); Destroy(readback_); Destroy(deferred_.readback);
         Destroy(dummyColor_); Destroy(dummyShadow_); Destroy(dummyStorage_);
         for (auto& staging : uploadStaging_) Destroy(staging);
@@ -1041,6 +1041,9 @@ VulkanScene::~VulkanScene() {
         vk_.vkDestroyDevice(device_, nullptr);
         device_ = VK_NULL_HANDLE;
     }
+    // 窗口表面是实例的子对象。实例进程内共用、不再随场景销毁，不会再把漏掉的表面一起带走：
+    // 不论有没有建成设备都要在这里毁掉，否则每次重启永久漏一个。本场景没有别的实例级对象（没有 debug messenger）。
+    DestroySurface();
     // 实例是进程内共用的，不在这里销毁（销毁会让加载器卸掉显卡驱动，驱动卸载会留下句柄和内存）。
     instance_ = VK_NULL_HANDLE;
     vk_.Unload();

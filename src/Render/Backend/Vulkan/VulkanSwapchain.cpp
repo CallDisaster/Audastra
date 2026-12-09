@@ -138,7 +138,7 @@ void VulkanScene::DestroySwapchain() noexcept {
 
 void VulkanScene::DestroySurface() noexcept {
     DestroySwapchain();
-    if (swap_.surface) vk_.vkDestroySurfaceKHR(instance_, swap_.surface, nullptr);
+    if (swap_.surface && instance_ && vk_.vkDestroySurfaceKHR) vk_.vkDestroySurfaceKHR(instance_, swap_.surface, nullptr);
     swap_.surface = VK_NULL_HANDLE;
     swap_.window = nullptr;
     swap_.dirty = false;
