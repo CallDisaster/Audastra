@@ -446,6 +446,18 @@ Status PrepareAnimationVisibility(std::shared_ptr<AnimationVisibilityIndex>& ind
     for (const auto r:index->unknown) frame.requestVisibility[r]=1;
     frame.visibilityUnknownInstances=index->unknown.size();
     if (index->root!=kNone) index->Query(index->root,MakeFrustum(*frame.worldView),frame);
+    // 同一份叶子包络交给点选：不依赖当前姿势，帧内与本帧变换一致。没有包络的请求记为 min>max。
+    constexpr float none=std::numeric_limits<float>::max();
+    frame.requestBounds.assign(frame.states.size(),{none,none,none,-none,-none,-none});
+    for (std::uint32_t r=0;r<frame.states.size();++r) {
+        if (index->leaves[r]==kNone) continue;
+        const auto& box=index->nodes[index->leaves[r]].box;
+        // 外扩到 float 可表示的外侧值，转换不收窄包络。
+        for (unsigned axis=0;axis<3;++axis) {
+            frame.requestBounds[r][axis]=std::nextafter(static_cast<float>(box[axis]),-none);
+            frame.requestBounds[r][axis+3]=std::nextafter(static_cast<float>(box[axis+3]),none);
+        }
+    }
     frame.offscreenInstances=static_cast<std::size_t>(std::count(frame.requestVisibility.begin(),frame.requestVisibility.end(),std::uint8_t{0}));
     return Status::Ok();
 }

@@ -318,6 +318,9 @@ struct AnimationFrame {
     std::optional<War3RenderCore::LocalCamera> worldCamera;
     std::optional<AnimationView> worldView;
     std::vector<std::uint8_t> requestVisibility; // 原始 specs 序；空=旧调用未过滤，0=视野外，1=保守放行。
+    // 与 requestVisibility 同一次视锥索引的全动作世界包络（min xyz, max xyz），原始 specs 序。
+    // 空=本帧没有视锥索引；min>max=该请求没有可证的包络。不随当前姿势变，点选“边界”级用它收小固定上限盒。
+    std::vector<std::array<float, 6>> requestBounds;
     std::vector<AnimationInstanceState> states; // 原始请求序；暂停/取消后从已接受帧恢复
     std::vector<War3RenderSkinnedModelInstanceV2> instances; // 按 model 排序
     std::vector<War3RenderGroupMatrixV2> groups;

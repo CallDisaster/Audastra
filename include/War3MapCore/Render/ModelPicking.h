@@ -38,14 +38,22 @@ struct ModelPickBinding {
 struct ModelPickVisibilitySnapshot {
     ModelPickBinding binding;
     std::vector<std::uint8_t> visible, selectable; // 原始 scene.specs 请求序，值必须 0/1。
+    // 空=不排除；否则与 specs 平行，值 0/1：1=该请求另有坏模型占位，走占位点选，不给“边界”级。
+    std::vector<std::uint8_t> boundaryExcluded;
 };
 struct ModelPickLimits {
     std::uint32_t maxInstances = 0, maxCandidates = 256, maxTriangles = 524288; // 0扫描既有场景；非0仅收紧本次工作。
     std::uint32_t maxShapes = 1024, maxHits = 16, maxIssues = 16; // 默认亦硬上限，只能收紧。
+    // “边界”级（grade 2），默认关闭。只给两类视野内实例：本帧没有可见网格（noVisibleGeometry）且没有碰撞命中的，
+    // 以及采样失败（hidden）且没有占位的。盒子取帧里的全动作包络，再和摆放中心的上限盒求交：水平 ± boundaryHorizontal，
+    // 竖直 [中心 − boundaryBelow, 中心 + boundaryAbove]；没有包络、交集为空或某轴厚度为 0 时用中心 ± boundaryFallback 的小盒。
+    // 排在所有三角形和碰撞命中之后，单击轮换时最后才轮到。上限是世界单位，须为 (0, 4096] 的有限值。
+    bool boundaryHits = false;
+    float boundaryHorizontal = 64, boundaryBelow = 32, boundaryAbove = 128, boundaryFallback = 32;
 };
 struct PreciseModelPickHit {
     War3RenderCore::InstanceIdentity identity;
-    std::uint32_t requestIndex = 0, renderedInstance = 0, grade = 0; // Mesh=8，Collision=4。
+    std::uint32_t requestIndex = 0, renderedInstance = 0, grade = 0; // Mesh=8，Collision=4，Boundary=2。
     double distance = 0;
     std::optional<std::uint32_t> geoset, triangle, collisionShape;
 };

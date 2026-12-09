@@ -49,7 +49,8 @@ std::uint64_t FrameBytes(const AnimationFrame& frame) {
         Bytes(frame.colors) + Bytes(frame.layerAlphas) + Bytes(frame.layerSlices) + Bytes(frame.materialStates) +
         Bytes(frame.materialStateSlices) + Bytes(frame.poses) + Bytes(frame.changedInstances) + Bytes(frame.viewInstances) +
         Bytes(frame.geosetIssues) + Bytes(frame.materialIssues) +
-        Bytes(frame.collisionMatrices) + Bytes(frame.pickBounds) + Bytes(frame.diagnostics) + Bytes(frame.requestVisibility);
+        Bytes(frame.collisionMatrices) + Bytes(frame.pickBounds) + Bytes(frame.diagnostics) + Bytes(frame.requestVisibility) +
+        Bytes(frame.requestBounds);
 }
 std::uint64_t CapabilityBytes(const AnimationPremCapability& item) {
     std::uint64_t bytes = sizeof(item) + item.originalPath.size() + item.resolvedPath.size() + item.rejectionCode.size() + item.rejectionMessage.size() +

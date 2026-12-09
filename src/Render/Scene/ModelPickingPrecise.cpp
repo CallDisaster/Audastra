@@ -256,6 +256,9 @@ Result<ModelPickResult> PickAnimatedModelInstances(const AnimatedModelScene& sce
         limits.maxTriangles>maximum.maxTriangles || limits.maxShapes>maximum.maxShapes ||
         limits.maxHits>maximum.maxHits || limits.maxIssues>maximum.maxIssues)
         return fail("MODEL_PICK_LIMIT_INVALID","精确点选预算只能收紧，不能超过硬上限。");
+    for (const float cap:{limits.boundaryHorizontal,limits.boundaryBelow,limits.boundaryAbove,limits.boundaryFallback})
+        if (!std::isfinite(cap) || !(cap>0) || cap>4096)
+            return fail("MODEL_PICK_LIMIT_INVALID","边界级上限须为 (0, 4096] 的有限世界单位。");
     if (!std::isfinite(maxDistance) || maxDistance<0 || maxDistance>1e9 ||
         !std::all_of(ray.origin.begin(),ray.origin.end(),[](double x) { return std::isfinite(x) && std::abs(x)<=1e9; }) ||
         !std::all_of(ray.direction.begin(),ray.direction.end(),[](double x) { return std::isfinite(x) && std::abs(x)<=1e9; }))
@@ -275,9 +278,33 @@ Result<ModelPickResult> PickAnimatedModelInstances(const AnimatedModelScene& sce
         frame.pickBounds.size()!=frame.instances.size() || frame.instances.size()!=scene.geometry.instances.size() ||
         frame.instances.size()!=scene.geometry.instanceRequests.size() || scene.pickModels.size()!=scene.models.size() ||
         scene.pickMeshGroups.size()!=scene.meshes.size() || scene.geometry.meshGeosets.size()!=scene.meshes.size() ||
-        scene.specs.size()>=UINT32_MAX || frame.instances.size()>=UINT32_MAX)
+        scene.specs.size()>=UINT32_MAX || frame.instances.size()>=UINT32_MAX ||
+        (!visibility.boundaryExcluded.empty() && visibility.boundaryExcluded.size()!=scene.specs.size()) ||
+        std::any_of(visibility.boundaryExcluded.begin(),visibility.boundaryExcluded.end(),[](auto value) { return value>1; }) ||
+        (!frame.requestBounds.empty() && frame.requestBounds.size()!=frame.states.size()))
         return fail("MODEL_PICK_MAPPING_INVALID","精确点选的请求、实例和实际网格映射不一致或超出硬预算。");
     ModelPickResult output; output.binding=expected;
+    // 边界级：中心取请求自己的摆放矩阵（采样失败的实例记录不带有效姿势），盒子见 ModelPickLimits 说明。
+    const auto boundary=[&](const AnimationPoseLink& pose,std::uint32_t rendered) -> std::optional<PreciseModelPickHit> {
+        const auto& t=frame.states[pose.requestIndex].transform;
+        const Point center{t[3],t[7],t[11]};
+        if (!std::all_of(center.begin(),center.end(),[](double x) { return std::isfinite(x); })) return {};
+        const double small=limits.boundaryFallback;
+        std::array<double,6> box{center[0]-small,center[1]-small,center[2]-small,center[0]+small,center[1]+small,center[2]+small};
+        if (!frame.requestBounds.empty()) {
+            const auto& b=frame.requestBounds[pose.requestIndex];
+            const double wide=limits.boundaryHorizontal;
+            const std::array<double,6> capped{std::max<double>(b[0],center[0]-wide),std::max<double>(b[1],center[1]-wide),
+                std::max<double>(b[2],center[2]-limits.boundaryBelow),std::min<double>(b[3],center[0]+wide),
+                std::min<double>(b[4],center[1]+wide),std::min<double>(b[5],center[2]+limits.boundaryAbove)};
+            // 交集为空或某一轴厚度为 0（退化包络）时不当作可点的体积，退回中心小盒。
+            if (std::all_of(capped.begin(),capped.end(),[](double x) { return std::isfinite(x); }) &&
+                capped[0]<capped[3] && capped[1]<capped[4] && capped[2]<capped[5]) box=capped;
+        }
+        const auto distance=RayBox(ray.origin,direction,box,maxDistance);
+        if (!distance) return {};
+        return PreciseModelPickHit{pose.identity,pose.requestIndex,rendered,2,*distance,{},{},{}};
+    };
     const auto issue=[&](const AnimationPoseLink& pose,const char* code,const char* message,
         std::optional<std::uint32_t> geoset={},std::optional<std::uint32_t> shape={}) {
         ++output.issueTotal;
@@ -296,7 +323,17 @@ Result<ModelPickResult> PickAnimatedModelInstances(const AnimatedModelScene& sce
             pose.identity!=frame.states[pose.requestIndex].identity || !pose.identity.value || !pose.identity.generation ||
             visibility.visible[pose.requestIndex]>1 || visibility.selectable[pose.requestIndex]>1)
             return fail("MODEL_PICK_MAPPING_INVALID","点选实例身份或可见/可选快照非法。");
-        if (pose.hidden || pose.outsideView || !visibility.visible[pose.requestIndex] || !visibility.selectable[pose.requestIndex]) continue;
+        if (pose.outsideView || !visibility.visible[pose.requestIndex] || !visibility.selectable[pose.requestIndex]) continue;
+        const bool boundaryAllowed=limits.boundaryHits &&
+            (visibility.boundaryExcluded.empty() || !visibility.boundaryExcluded[pose.requestIndex]);
+        if (pose.hidden) {
+            // 采样失败没有姿势；只有允许边界级时按摆放中心参与，其余照旧跳过。
+            if (!boundaryAllowed) continue;
+            if (limits.maxInstances && output.testedInstances==limits.maxInstances) { budget(pose,"点选实例扫描超过本次工作预算。"); break; }
+            ++output.testedInstances;
+            if (const auto hit=boundary(pose,i)) output.hits.push_back(*hit);
+            continue;
+        }
         if (!pose.evaluationEpoch || !pose.poseVersion || instance.instance.model>=scene.models.size() ||
             instance.instance.model!=scene.geometry.instances[i].model ||
             !Fits({pose.firstGroup,pose.groupCount},frame.groups.size()) || !Fits({pose.firstAlpha,pose.alphaCount},frame.alphas.size()) ||
@@ -312,7 +349,11 @@ Result<ModelPickResult> PickAnimatedModelInstances(const AnimatedModelScene& sce
             output.collisionComplete=false;
             issue(pose,"MODEL_PICK_COLLISION_INCOMPLETE","部分碰撞没有可证明的当前节点形状；已知 mesh 仍独立查询。");
         }
-        if (!bound.available || !RayBox(ray.origin,direction,bound.box,maxDistance)) continue;
+        const bool noGeometryBoundary=pose.noVisibleGeometry && boundaryAllowed;
+        if (!bound.available || !RayBox(ray.origin,direction,bound.box,maxDistance)) {
+            if (noGeometryBoundary) { if (const auto hit=boundary(pose,i)) output.hits.push_back(*hit); }
+            continue;
+        }
         if (output.candidates==limits.maxCandidates) { budget(pose,"粗筛候选数超过本次预算。"); break; }
         ++output.candidates;
         const auto& model=scene.models[instance.instance.model]; const auto& input=scene.pickModels[instance.instance.model];
@@ -382,6 +423,7 @@ Result<ModelPickResult> PickAnimatedModelInstances(const AnimatedModelScene& sce
         }
         if (nearestMesh) output.hits.push_back(*nearestMesh);
         else if (nearestCollision) output.hits.push_back(*nearestCollision);
+        else if (noGeometryBoundary) { if (const auto hit=boundary(pose,i)) output.hits.push_back(*hit); }
         if (output.budgetExceeded) break;
     }
     std::sort(output.hits.begin(),output.hits.end(),[](const auto& a,const auto& b) {

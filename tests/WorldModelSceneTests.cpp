@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <span>
 #include <stdexcept>
@@ -1101,6 +1102,125 @@ void TestPreciseAnimatedPicking() {
         "不同姿势内容版本拒绝查询");
 }
 
+void TestBoundaryPickGrade() {
+    // 原创两实例共用一个三角形：0 号在原点可见；1 号摆在 (100, 0, 0)，本帧网格全透明（noVisibleGeometry），
+    // 没有碰撞形状。只测完成帧输入的 CPU 数学：边界级只给看不见的实例，盒子受上限约束，排在三角形之后。
+    AnimatedModelScene scene;
+    scene.sceneVersion = 11; scene.generation = 12; scene.documentRevision = 13;
+    scene.vertices = {{{0, 0, 0, 0, 0, 1, 0, 0}, 0}, {{2, 0, 0, 0, 0, 1, 0, 0}, 0}, {{0, 2, 0, 0, 0, 1, 0, 0}, 0}};
+    scene.geometry.indices = {0, 1, 2};
+    scene.geometry.layers = {{WAR3_RENDER_MODEL_NO_TEXTURE, 0, 0, 1}};
+    scene.geometry.meshGeosets = {0};
+    scene.meshes = {{{0, 3, 0, 0, 1}, 0, 1}};
+    scene.models = {{{0, 1}, 1}};
+    scene.pickMeshGroups = {{0, 1}}; scene.pickGroupBounds = {{0, {0, 0, 0, 2, 2, 0}}};
+    auto source = std::make_shared<MdxModel>(); source->geosets.resize(1);
+    scene.pickModels = {{source, std::make_shared<std::vector<std::uint32_t>>()}};
+    scene.specs.resize(2);
+    AnimationFrame frame;
+    frame.sceneVersion = 11; frame.contentVersion = 14; frame.documentRevision = 13;
+    frame.groups.resize(2); frame.alphas = {1, 0}; frame.states.resize(2);
+    ModelPickBinding binding{13, 12, 11, 14, 15, 16, {17, 18, 19, 20}};
+    ModelPickVisibilitySnapshot visibility{binding, {1, 1}, {1, 1}};
+    const auto place = [&](std::uint32_t index, float x, float y, float z) {
+        frame.states[index].transform = {1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z};
+        std::copy(frame.states[index].transform.begin(), frame.states[index].transform.end(), frame.instances[index].instance.transform);
+        scene.geometry.instances[index] = frame.instances[index].instance;
+    };
+    for (std::uint32_t index = 0; index < 2; ++index) {
+        scene.specs[index].identity = {index + 1, 7}; frame.states[index].identity = scene.specs[index].identity;
+        War3RenderSkinnedModelInstanceV2 instance{};
+        std::fill(std::begin(instance.instance.color), std::end(instance.instance.color), 1.0f);
+        instance.firstGroup = index; instance.firstAlpha = index;
+        frame.instances.push_back(instance); scene.geometry.instances.push_back(instance.instance);
+        scene.geometry.instanceRequests.push_back(index);
+        frame.groups[index].values[0] = frame.groups[index].values[4] = frame.groups[index].values[8] = 1;
+        AnimationPoseLink pose;
+        pose.identity = scene.specs[index].identity; pose.asset = {1, 7}; pose.evaluationEpoch = 15; pose.poseVersion = 21 + index;
+        pose.requestIndex = pose.renderedInstance = index; pose.firstGroup = pose.firstAlpha = index;
+        pose.groupCount = pose.alphaCount = 1; pose.animated = true; pose.noVisibleGeometry = index == 1;
+        frame.poses.push_back(pose);
+        frame.pickBounds.push_back(index == 0 ? AnimationPickBounds{{0, 0, -1, 2, 2, 1}, true, false} : AnimationPickBounds{});
+    }
+    place(0, 0, 0, 0); place(1, 100, 0, 0);
+    ModelPickLimits on; on.boundaryHits = true;
+    const auto query = [&](std::array<double, 3> origin, std::array<double, 3> direction, const ModelPickLimits& limits) {
+        auto result = PickAnimatedModelInstances(scene, frame, visibility, binding, {origin, direction}, 2000, limits);
+        Require(result.Succeeded(), "边界级点选查询成功"); return std::move(*result.value);
+    };
+    const auto down = [&](double x, double y, const ModelPickLimits& limits) { return query({x, y, 500}, {0, 0, -1}, limits); };
+    const auto boundaryHit = [&](const ModelPickResult& result) {
+        return result.hits.size() == 1 && result.hits[0].grade == 2 && result.hits[0].identity == scene.specs[1].identity
+            && result.hits[0].requestIndex == 1 && !result.hits[0].geoset && !result.hits[0].collisionShape;
+    };
+
+    Require(down(100, 0, {}).hits.empty(), "默认不开边界级：透明实例照旧点不中");
+    // 没有全动作包络：中心 ± 32 的小盒。
+    Require(boundaryHit(down(116, 0, on)), "无包络时中心 16 单位内命中边界级");
+    Require(down(148, 0, on).hits.empty(), "无包络时中心外 48 单位的空地不命中");
+    // 包络水平伸到 ± 600、竖直伸到 +600：水平截到 ± 64，竖直截到 [中心 − 32, 中心 + 128]。
+    constexpr float none = std::numeric_limits<float>::max();
+    frame.requestBounds = {{none, none, none, -none, -none, -none}, {-500, -600, -600, 700, 600, 600}};
+    Require(boundaryHit(down(116, 0, on)), "大包络时中心 16 单位内命中边界级");
+    Require(down(196, 0, on).hits.empty(), "大包络时中心外 96 单位（上限 64 再加半格）的空地不命中");
+    Require(down(228, 0, on).hits.empty(), "大包络时中心外 128 单位（一格地表）的空地不命中");
+    const auto slant = 1 / std::sqrt(2.0);
+    Require(query({100, 0, 400}, {slant, 0, -slant}, on).hits.empty(),
+        "射线只在中心上方 128 以上穿过包络柱（落在后方地面）时不命中");
+    Require(boundaryHit(query({100, -300, 100}, {0, 1, 0}, on)), "射线在中心上方 100 处穿过时命中");
+    // 包络很小：盒子就是包络本身，不放大到上限。
+    frame.requestBounds[1] = {95, -5, 0, 105, 5, 10};
+    Require(boundaryHit(down(104, 0, on)) && down(110, 0, on).hits.empty(), "小包络不放大到上限");
+    // 包络和上限盒不相交（包络整个悬在 +128 以上）：退回中心小盒，不让对象点不中。
+    frame.requestBounds[1] = {100, 0, 0, 100, 0, 0};
+    Require(boundaryHit(down(116, 0, on)), "退化成一个点的包络不当作体积，退回中心小盒");
+    frame.requestBounds[1] = {90, -10, 400, 110, 10, 500};
+    Require(boundaryHit(down(110, 0, on)) && boundaryHit(query({100, -300, 0}, {0, 1, 0}, on)),
+        "包络与上限盒不相交时按中心小盒");
+    frame.requestBounds.clear();
+
+    // 有可见几何的实例不加边界级：0 号三角形外、中心小盒内的点不命中。
+    Require(down(10, 10, on).hits.empty(), "可见实例保持精确点选，不加边界级");
+    // 看得见的优先：1 号挪到 0 号正上方，射线先穿过 1 号的边界盒再打到 0 号三角形。
+    place(1, 1, 1, 50);
+    auto result = down(0.25, 0.25, on);
+    Require(result.hits.size() == 2 && result.hits[0].grade == 8 && result.hits[0].identity == scene.specs[0].identity
+        && result.hits[1].grade == 2 && result.hits[1].identity == scene.specs[1].identity
+        && result.hits[1].distance < result.hits[0].distance, "三角形命中排在更近的边界级之前");
+    visibility.selectable[1] = 0;
+    Require(down(0.25, 0.25, on).hits.size() == 1, "锁定的实例不参与边界级");
+    visibility.selectable[1] = 1; visibility.visible[1] = 0;
+    Require(down(0.25, 0.25, on).hits.size() == 1, "编辑器隐藏的实例不参与边界级");
+    visibility.visible[1] = 1;
+    frame.poses[1].outsideView = true;
+    Require(down(0.25, 0.25, on).hits.size() == 1, "视野外的实例不参与边界级");
+    frame.poses[1].outsideView = false;
+
+    // 采样失败（hidden）：没有姿势，按摆放中心给边界级；另有占位的排除在外，走占位点选。
+    place(1, 100, 0, 0);
+    frame.poses[1].hidden = true; frame.poses[1].noVisibleGeometry = false; frame.poses[1].poseVersion = 0;
+    Require(down(100, 0, {}).hits.empty(), "默认不开边界级：采样失败的实例照旧跳过");
+    Require(boundaryHit(down(100, 0, on)), "采样失败且没有占位的实例命中边界级");
+    visibility.boundaryExcluded = {0, 1};
+    Require(down(100, 0, on).hits.empty(), "有占位的采样失败实例不给边界级");
+    visibility.boundaryExcluded = {1};
+    Require(!PickAnimatedModelInstances(scene, frame, visibility, binding, {{100, 0, 500}, {0, 0, -1}}, 2000, on).Succeeded(),
+        "占位排除表长度不对拒绝查询");
+    visibility.boundaryExcluded = {0, 2};
+    Require(!PickAnimatedModelInstances(scene, frame, visibility, binding, {{100, 0, 500}, {0, 0, -1}}, 2000, on).Succeeded(),
+        "占位排除表的值只能是 0/1");
+    visibility.boundaryExcluded.clear();
+    frame.requestBounds = {{0, 0, 0, 1, 1, 1}};
+    Require(!PickAnimatedModelInstances(scene, frame, visibility, binding, {{100, 0, 500}, {0, 0, -1}}, 2000, on).Succeeded(),
+        "包络表长度不对拒绝查询");
+    frame.requestBounds.clear();
+    for (const float bad : {0.0f, -1.0f, 5000.0f, std::numeric_limits<float>::quiet_NaN()}) {
+        auto limits = on; limits.boundaryAbove = bad;
+        Require(!PickAnimatedModelInstances(scene, frame, visibility, binding, {{100, 0, 500}, {0, 0, -1}}, 2000, limits).Succeeded(),
+            "边界级上限必须是 (0, 4096] 的有限值");
+    }
+}
+
 void TestPreparedAnimatedPicking() {
     Files files; auto bytes = RigidTestModel();
     const std::array<char, 4> pivotTag{'P', 'I', 'V', 'T'};
@@ -1267,6 +1387,7 @@ int main() {
         TestLimitsAndInvalid();
         TestPicking();
         TestPreciseAnimatedPicking();
+        TestBoundaryPickGrade();
         TestPreparedAnimatedPicking();
         TestReplaceBaked();
         TestSurfaceMaterials();

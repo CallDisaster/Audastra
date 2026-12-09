@@ -31,7 +31,8 @@ void ResetAnimationFrameKeepingCapacity(AnimationFrame& frame, bool keepPose) no
     const auto keep=[](auto& from,auto& to) noexcept { from.clear(); to.swap(from); };
     const auto keepElements=[](auto& from,auto& to) noexcept { to.swap(from); };
     const auto keepPoseArray=[&](auto& from,auto& to) noexcept { if (keepPose) keepElements(from,to); else keep(from,to); };
-    keep(frame.requestVisibility,fresh.requestVisibility); keepElements(frame.states,fresh.states); keepElements(frame.instances,fresh.instances);
+    keep(frame.requestVisibility,fresh.requestVisibility); keep(frame.requestBounds,fresh.requestBounds);
+    keepElements(frame.states,fresh.states); keepElements(frame.instances,fresh.instances);
     keepPoseArray(frame.groups,fresh.groups); keepPoseArray(frame.alphas,fresh.alphas); keepPoseArray(frame.colors,fresh.colors);
     keepPoseArray(frame.layerAlphas,fresh.layerAlphas); keepElements(frame.layerSlices,fresh.layerSlices);
     keepPoseArray(frame.materialStates,fresh.materialStates); keepElements(frame.materialStateSlices,fresh.materialStateSlices);
@@ -116,7 +117,7 @@ AnimationFrameMemory AnimationFrameRetainedMemory(const AnimationFrame& frame) n
     m.groups=bytes(frame.groups);
     m.colors=bytes(frame.alphas)+bytes(frame.colors);
     m.layers=bytes(frame.layerAlphas)+bytes(frame.layerSlices)+bytes(frame.materialStates)+bytes(frame.materialStateSlices);
-    m.pick=bytes(frame.collisionMatrices)+bytes(frame.pickBounds);
+    m.pick=bytes(frame.collisionMatrices)+bytes(frame.pickBounds)+bytes(frame.requestBounds);
     m.other=sizeof(AnimationFrame)+bytes(frame.geosetIssues)+bytes(frame.materialIssues)+bytes(frame.diagnostics);
     // 姿势链按帧预算同一口径（含可能独占的警告记录），不逐个探查共享状态。
     m.poses=std::uint64_t(frame.poses.capacity())*kAnimationPoseLinkBudgetBytes;
