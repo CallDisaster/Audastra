@@ -1,4 +1,7 @@
 #include "WorldPathingHelperPresenter.h"
+#include "WorldPathingSlabLayer.h"
+#include "War3MapCore/MapData/MapTerrain.h"
+#include "War3MapCore/Image/BlpImage.h"
 #include "EditorProject.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Mpq/MpqWriter.h"
@@ -515,6 +518,32 @@ void MissingAndReplacedSourcesCannotHideBehindHelperReuse() {
         "actual positive source path replacement invalidates reuse despite an unchanged archive SHA");
 }
 } // namespace
+void SlabLayerBuildsItsOwnSceneWithoutARenderer() {
+    // 9×9 顶点的斜面地形（X 向东每 128 升 32、Y 向北每 128 升 16）；没有视口时图层照样建出自己的场景，只是不提交。
+    auto terrain = std::make_shared<MapData::TerrainGridSnapshot>();
+    terrain->header.width = terrain->header.height = 9;
+    terrain->minimum = {0, 0, 0}; terrain->maximum = {1024, 1024, 384};
+    for (std::uint32_t y = 0; y < 9; ++y) for (std::uint32_t x = 0; x < 9; ++x) {
+        MapData::TerrainVertex vertex; vertex.groundHeightRaw = static_cast<std::uint16_t>(8192 + 128 * x + 64 * y);
+        vertex.cliffAndLayerRaw = 2;
+        vertex.position = {static_cast<float>(128 * x), static_cast<float>(128 * y), static_cast<float>(32 * x + 16 * y)};
+        terrain->vertices.push_back(vertex);
+    }
+    for (std::uint32_t y = 0; y < 8; ++y) for (std::uint32_t x = 0; x < 8; ++x)
+        terrain->tiles.push_back({{y * 9 + x, y * 9 + x + 1, (y + 1) * 9 + x, (y + 1) * 9 + x + 1}});
+    auto path = std::make_shared<Image::DecodedImage>();
+    path->width = 2; path->height = 2; path->rgba.assign(16, std::byte{255});
+    const std::shared_ptr<const MapData::TerrainGridSnapshot> shared = terrain;
+    WorldPathingSlabLayer layer(nullptr);
+    // 会话代次不是 1：实例身份必须跟会话代次一致，否则动画服务拒收整层。
+    Require(layer.Show({{{512, 512}, path}}, shared, {9, 3, "slab-fixture"}) && layer.LastStatus().Succeeded()
+        && layer.Cells() == 4 && layer.OmittedOffTerrain() == 0 && !layer.Submitted(), "slab layer did not build its own scene");
+    Require(!layer.Show({{{512, 512}, path}}, shared, {9, 4, "slab-fixture"}), "unchanged blockers and terrain rebuilt the slab layer");
+    Require(layer.Show({{{1016, 512}, path}}, shared, {9, 4, "slab-fixture"}) && layer.LastStatus().Succeeded()
+        && layer.Cells() == 2 && layer.OmittedOffTerrain() == 2, "cells off the terrain edge were not omitted");
+    Require(layer.Show({}, shared, {9, 5, "slab-fixture"}) && layer.Cells() == 0 && layer.LastStatus().Succeeded(),
+        "no blockers did not clear the slab layer");
+}
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen"); QApplication application(argc, argv);
     try { ActualFieldsAndWorkerCacheShareTheSameHelper(); MissingFootprintDoesNotInventNativeSizeOrRemapRows();
@@ -522,6 +551,7 @@ int main(int argc, char** argv) {
         StableHelperBindingsKeepFullFieldAndResourceEvidence();
         IncrementalOwnersReuseFactsWithoutRelabellingRows(); CopyAndFieldChangesQueryOnlyAffectedHelpers();
         DeltaRejectsForeignMappingsAndKeepsRevisionNamespacesSeparate(); MissingAndReplacedSourcesCannotHideBehindHelperReuse();
+        SlabLayerBuildsItsOwnSceneWithoutARenderer();
         std::cout << "pathing helper capture/owned worker checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

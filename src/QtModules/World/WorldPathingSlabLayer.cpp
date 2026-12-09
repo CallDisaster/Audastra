@@ -28,7 +28,10 @@ WorldPathingSlabLayer::~WorldPathingSlabLayer() { Clear(); }
 
 bool WorldPathingSlabLayer::Show(std::vector<Render::PathingSlabInput> inputs,
     std::shared_ptr<const MapData::TerrainGridSnapshot> terrain, Render::AnimationSession session) {
-    if (terrain == terrain_ && SameInputs(inputs, inputs_) && (submitted_ || !scene_)) return false;
+    if (terrain == terrain_ && SameInputs(inputs, inputs_)) {
+        if (scene_ && !submitted_) Submit(); // 输入没变只补提交；渲染器未就绪时由定时器接着试
+        return false;
+    }
     inputs_ = std::move(inputs); terrain_ = std::move(terrain);
     scene_.reset(); frame_.reset(); cells_ = omittedOffTerrain_ = 0; submitted_ = false; failedEpoch_ = 0;
     const auto remove = [this] {
@@ -46,7 +49,7 @@ bool WorldPathingSlabLayer::Show(std::vector<Render::PathingSlabInput> inputs,
     cells_ = built.value->cells; omittedOffTerrain_ = built.value->omittedOffTerrain;
     if (!built.value->asset) { remove(); return true; }
     Render::AnimationInstanceSpec spec;
-    spec.identity = {1, 1}; spec.hostKey = "world-pathing-slabs";
+    spec.identity = {1, session.generation}; spec.hostKey = "world-pathing-slabs"; // 实例代次必须等于会话代次
     spec.model.modelPath = "editor-pathing-slabs"; spec.model.ownedStaticAsset = std::move(built.value->asset);
     const Render::AnimationResourceReader noRead = [](std::string_view, std::uint64_t) {
         return Result<Render::AnimationResource>::Failure("World.PathingSlab", "WORLD_PATHING_SLAB_UNEXPECTED_READ",
