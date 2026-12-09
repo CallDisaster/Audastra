@@ -213,7 +213,8 @@ public:
     // 运行时重启世界渲染的探针（RendererRestartProbe.cpp）：D3D11 与 Vulkan 来回 roundTrips 轮，再在 Vulkan 下
     // 浮出、停靠世界页 floats 次；每步等完成帧并记下进程线程、句柄、内存和模块。结果写进 directory，完成后退出
     // （0 通过，4 失败）。
-    bool EnableRendererRestartProbe(const QString& directory, int roundTrips, int floats);
+    // sameBackend 为空：D3D11/Vulkan 来回切；为 d3d11 或 vulkan：每一步都按这个后端重启（查句柄增长用）。
+    bool EnableRendererRestartProbe(const QString& directory, int roundTrips, int floats, const QString& sameBackend = {});
     bool EnableWorldMeasurement(const QString& newOutputDirectory, int backgroundSeconds = 0, bool cameraTour = false,
         bool periodicEdits = false);
 

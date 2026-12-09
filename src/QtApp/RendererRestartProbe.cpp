@@ -1,7 +1,9 @@
 // 运行时重启世界渲染的探针（--probe-renderer-restart，渲染会话 12-09 要求）：
 // D3D11 → Vulkan → D3D11 … 来回若干轮，每次走 world.renderer.restart 命令，等新渲染器出完成帧；
 // 再在 Vulkan 下把世界页浮出、停靠若干次（换父窗口那条路），同样等完成帧。
-// 每一步记下线程数、句柄数、私有内存、相关模块在不在、钉住的模块和本进程挡住的后端，写成 jsonl 和一份汇总。
+// 每一步记下线程数、句柄数（总数和按内核对象类型）、GDI/USER 对象数、私有内存、相关模块在不在、钉住的模块和本进程
+// 挡住的后端，写成 jsonl 和一份汇总；重启那一步另在旧渲染器销毁后、新渲染器建好后各采一次。
+// --probe-renderer-restart-backend 给定时每一步都按同一后端重启，用来看句柄是不是每轮都涨、涨的是哪类。
 // 只动本进程自己的窗口和设置档，不发送键鼠，不改地图、不保存。
 #include "MainWindow.h"
 
@@ -20,7 +22,10 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <cstring>
+#include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #ifndef NOMINMAX
@@ -80,6 +85,59 @@ QStringList ProcessModules() {
     return names;
 }
 
+// 本进程句柄按内核对象类型计数。NtQueryInformationProcess 的 ProcessHandleInformation（51）给出每个句柄的类型序号，
+// 序号到类型名用 NtQueryObject 的 ObjectTypeInformation（2）查一次并缓存；查不到的记成 type-序号，不缓存。
+struct HandleTableEntry {
+    HANDLE handle; ULONG_PTR handleCount; ULONG_PTR pointerCount; ULONG grantedAccess; ULONG typeIndex; ULONG attributes; ULONG reserved;
+};
+struct HandleSnapshotHeader { ULONG_PTR count; ULONG_PTR reserved; };
+struct CountedTypeName { USHORT length; USHORT maximumLength; PWSTR buffer; };
+
+QJsonObject HandleTypes() {
+    using NtQuery = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    static const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+    static const auto queryProcess = ntdll ? reinterpret_cast<NtQuery>(GetProcAddress(ntdll, "NtQueryInformationProcess")) : nullptr;
+    static const auto queryObject = ntdll ? reinterpret_cast<NtQuery>(GetProcAddress(ntdll, "NtQueryObject")) : nullptr;
+    if (!queryProcess || !queryObject) return {};
+    std::vector<std::byte> buffer(64 * 1024);
+    LONG status = -1;
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        ULONG needed = 0;
+        status = queryProcess(GetCurrentProcess(), 51, buffer.data(), static_cast<ULONG>(buffer.size()), &needed);
+        if (status != static_cast<LONG>(0xC0000004)) break; // STATUS_INFO_LENGTH_MISMATCH
+        buffer.resize(std::max<std::size_t>(buffer.size() * 2, static_cast<std::size_t>(needed) + 4096));
+    }
+    if (status < 0) return {};
+    HandleSnapshotHeader header{};
+    std::memcpy(&header, buffer.data(), sizeof(header));
+    const std::size_t capacity = (buffer.size() - sizeof(header)) / sizeof(HandleTableEntry);
+    static std::map<ULONG, QString> names;
+    std::map<QString, int> counts;
+    for (std::size_t i = 0; i < std::min<std::size_t>(header.count, capacity); ++i) {
+        HandleTableEntry entry{};
+        std::memcpy(&entry, buffer.data() + sizeof(header) + i * sizeof(entry), sizeof(entry));
+        QString name;
+        if (const auto found = names.find(entry.typeIndex); found != names.end()) {
+            name = found->second;
+        } else {
+            alignas(8) std::byte info[1024]{};
+            ULONG length = 0;
+            CountedTypeName text{};
+            if (queryObject(entry.handle, 2, info, sizeof(info), &length) >= 0) std::memcpy(&text, info, sizeof(text));
+            if (text.buffer && text.length) {
+                name = QString::fromWCharArray(text.buffer, text.length / 2);
+                names.emplace(entry.typeIndex, name);
+            } else {
+                name = QStringLiteral("type-%1").arg(entry.typeIndex);
+            }
+        }
+        ++counts[name];
+    }
+    QJsonObject result;
+    for (const auto& [name, count] : counts) result.insert(name, count);
+    return result;
+}
+
 QJsonObject ProcessSample() {
     PROCESS_MEMORY_COUNTERS_EX memory{};
     memory.cb = sizeof(memory);
@@ -96,6 +154,9 @@ QJsonObject ProcessSample() {
     const auto blocked = War3Map::Modules::RenderBackendBlockedThisProcess(RenderBackend::Vulkan);
     return {{"threads", ProcessThreads()},
         {"handles", static_cast<qint64>(handles)},
+        {"handle_types", HandleTypes()},
+        {"gdi_objects", static_cast<qint64>(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS))},
+        {"user_objects", static_cast<qint64>(GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS))},
         {"private_mib", static_cast<qint64>(memory.PrivateUsage >> 20)},
         {"working_set_mib", static_cast<qint64>(memory.WorkingSetSize >> 20)},
         {"module_count", modules.size()},
@@ -116,6 +177,11 @@ struct RestartProbe {
     qint64 frameCountBefore = 0;
     QSize sizeBefore;
     qint64 frameWaitMs = -1;
+    // 这一步动作以后：旧渲染器刚销毁、新渲染器刚建好时的进程样本（视口信号里同步采）。
+    bool sampling = false;
+    QJsonObject afterDestroy;
+    QJsonObject afterCreate;
+    std::optional<RenderBackend> sameBackend;
     QJsonArray records;
 };
 
@@ -123,34 +189,55 @@ qint64 Number(const QJsonValue& value) { return value.toString().toLongLong(); }
 
 } // namespace
 
-bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundTrips, int floats) {
+bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundTrips, int floats, const QString& sameBackend) {
     if (!worldModule_ || directory.isEmpty() || roundTrips < 1 || roundTrips > 50 || floats < 0 || floats > 10) return false;
+    std::optional<RenderBackend> same;
+    if (!sameBackend.isEmpty() && !(same = War3Map::Modules::ParseRenderBackend(sameBackend))) return false;
     if (!QDir().mkpath(directory)) return false;
     ActivateModule("world");
     if (!worldModule_->Viewport()) return false;
     auto probe = std::make_shared<RestartProbe>();
     probe->directory = directory;
-    probe->plan.push_back({StepKind::Restart, RenderBackend::D3D11});
-    for (int round = 0; round < roundTrips; ++round) {
-        probe->plan.push_back({StepKind::Restart, RenderBackend::Vulkan});
-        probe->plan.push_back({StepKind::Restart, RenderBackend::D3D11});
-    }
-    if (floats > 0) {
-        probe->plan.push_back({StepKind::Restart, RenderBackend::Vulkan});
+    probe->sameBackend = same;
+    if (same) {
+        // 同一后端：先切到这个后端，再连续重启 2×roundTrips 次（与来回模式的重启次数相同），浮出/停靠也在这个后端下做。
+        for (int step = 0; step < 1 + 2 * roundTrips; ++step) probe->plan.push_back({StepKind::Restart, *same});
         for (int round = 0; round < floats; ++round) {
-            probe->plan.push_back({StepKind::Float, RenderBackend::Vulkan});
-            probe->plan.push_back({StepKind::Dock, RenderBackend::Vulkan});
+            probe->plan.push_back({StepKind::Float, *same});
+            probe->plan.push_back({StepKind::Dock, *same});
         }
+    } else {
         probe->plan.push_back({StepKind::Restart, RenderBackend::D3D11});
+        for (int round = 0; round < roundTrips; ++round) {
+            probe->plan.push_back({StepKind::Restart, RenderBackend::Vulkan});
+            probe->plan.push_back({StepKind::Restart, RenderBackend::D3D11});
+        }
+        if (floats > 0) {
+            probe->plan.push_back({StepKind::Restart, RenderBackend::Vulkan});
+            for (int round = 0; round < floats; ++round) {
+                probe->plan.push_back({StepKind::Float, RenderBackend::Vulkan});
+                probe->plan.push_back({StepKind::Dock, RenderBackend::Vulkan});
+            }
+            probe->plan.push_back({StepKind::Restart, RenderBackend::D3D11});
+        }
     }
     QFile(QDir(directory).filePath(QStringLiteral("restart-probe.jsonl"))).remove();
+    auto* view = worldModule_->Viewport();
+    connect(view, &War3Map::Modules::WorldViewport::RendererDestroyed, this, [probe] {
+        if (probe->sampling && probe->afterDestroy.isEmpty()) probe->afterDestroy = ProcessSample();
+    });
+    connect(view, &War3Map::Modules::WorldViewport::RendererCreated, this, [probe] {
+        if (probe->sampling && probe->afterCreate.isEmpty()) probe->afterCreate = ProcessSample();
+    });
 
     const auto finish = [this, probe](bool passed, const QString& reason) {
         // 汇总：每一步拿到完成帧没有、后端对不对；同一后端各步之间线程数、句柄数是不是一路上涨。
         QJsonObject summary{{"passed", passed}, {"reason", reason}, {"steps", probe->records.size()},
-            {"planned", static_cast<qint64>(probe->plan.size())}};
+            {"planned", static_cast<qint64>(probe->plan.size())},
+            {"same_backend", probe->sameBackend ? QJsonValue(War3Map::Modules::RenderBackendKey(*probe->sameBackend)) : QJsonValue()}};
         for (const auto* backend : {"d3d11", "vulkan"}) {
-            QJsonArray threads, handles, privateMib;
+            QJsonArray threads, handles, privateMib, handlesAfterDestroy, handlesAfterCreate, gdi, user;
+            std::vector<QJsonObject> types;
             for (const auto& value : probe->records) {
                 const auto record = value.toObject();
                 if (record.value("kind").toString() != QStringLiteral("restart") || record.value("backend").toString() != QLatin1String(backend))
@@ -159,6 +246,21 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
                 threads.append(process.value("threads"));
                 handles.append(process.value("handles"));
                 privateMib.append(process.value("private_mib"));
+                handlesAfterDestroy.append(record.value("after_destroy").toObject().value("handles"));
+                handlesAfterCreate.append(record.value("after_create").toObject().value("handles"));
+                gdi.append(process.value("gdi_objects"));
+                user.append(process.value("user_objects"));
+                types.push_back(process.value("handle_types").toObject());
+            }
+            // 各类句柄从第二次重启（第一次含首次加载）到最后一次的变化，只列有变化的类。
+            QJsonObject typeGrowth;
+            if (types.size() >= 3) {
+                QStringList keys = types[1].keys();
+                for (const auto& key : types.back().keys()) if (!keys.contains(key)) keys << key;
+                for (const auto& key : keys) {
+                    const auto delta = types.back().value(key).toInteger() - types[1].value(key).toInteger();
+                    if (delta != 0) typeGrowth.insert(key, delta);
+                }
             }
             const auto rising = [](const QJsonArray& values) {
                 if (values.size() < 3) return false;
@@ -167,7 +269,11 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
                 return true;
             };
             summary.insert(QLatin1String(backend), QJsonObject{{"threads", threads}, {"handles", handles}, {"private_mib", privateMib},
-                {"threads_always_rising", rising(threads)}, {"handles_always_rising", rising(handles)}});
+                {"threads_always_rising", rising(threads)}, {"handles_always_rising", rising(handles)},
+                {"handles_after_destroy", handlesAfterDestroy}, {"handles_after_create", handlesAfterCreate},
+                {"gdi_objects", gdi}, {"user_objects", user},
+                {"handle_type_growth_after_first", typeGrowth},
+                {"rounds_in_growth", types.size() >= 3 ? static_cast<qint64>(types.size() - 2) : 0}});
         }
         QFile file(QDir(probe->directory).filePath(QStringLiteral("summary.json")));
         if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) file.write(QJsonDocument(summary).toJson());
@@ -196,6 +302,7 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
             probe->frameCountBefore = Number(snapshot.value("observed_renderer_status").toObject().value("frame_count"));
             probe->sizeBefore = view->size();
             probe->frameWaitMs = -1;
+            probe->afterDestroy = {}; probe->afterCreate = {}; probe->sampling = true;
             switch (step.kind) {
             case StepKind::Restart:
                 QSettings().setValue(QString::fromLatin1(War3Map::Modules::kRenderBackendSettingsKey),
@@ -265,8 +372,10 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
             {"window_before", QString::number(probe->windowBefore, 16)},
             {"window_after", QString::number(static_cast<qulonglong>(view->winId()), 16)},
             {"new_renderer", newRenderer},
+            {"after_destroy", probe->afterDestroy}, {"after_create", probe->afterCreate},
             {"size_after", QStringLiteral("%1x%2").arg(view->width()).arg(view->height())},
             {"process", ProcessSample()}};
+        probe->sampling = false;
         probe->records.append(record);
         QFile file(QDir(probe->directory).filePath(QStringLiteral("restart-probe.jsonl")));
         if (file.open(QIODevice::Append)) file.write(QJsonDocument(record).toJson(QJsonDocument::Compact) + '\n');

@@ -314,6 +314,8 @@ public:
 
 signals:
     void RendererCreated();
+    // 渲染器刚销毁（插件 destroyRenderer 已返回）；析构途中不发。重启探针据此在销毁后立刻采样。
+    void RendererDestroyed();
     // 选的是 Vulkan，但本视口改用了 D3D11（插件加载失败、出第一帧前失败、本进程里 Vulkan 已经出过问题）。
     void BackendFellBack(const QString& reason);
     void MinimapCameraChanged();

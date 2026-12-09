@@ -578,12 +578,14 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     if ((cameraTour || periodicEdits || onscreen) && backgroundOption < 0) return 1;
     // 运行时重启世界渲染的探针：--probe-renderer-restart <输出目录> --open-map <地图>
     //   [--probe-renderer-restart-round-trips 1..50（默认 5）] [--probe-renderer-restart-floats 0..10（默认 3）]
-    //   [--probe-renderer-restart-onscreen]。不能和 --measure-world 同时用；渲染后端由探针按步写进本设置档，
+    //   [--probe-renderer-restart-onscreen] [--probe-renderer-restart-backend d3d11|vulkan（每步都按这个后端重启）]。
+    //   不能和 --measure-world 同时用；渲染后端由探针按步写进本设置档，
     //   所以也不能用 --render-backend。
     const qsizetype restartProbeOption = arguments.indexOf(QStringLiteral("--probe-renderer-restart"));
     const bool restartProbeOnscreen = arguments.contains(QStringLiteral("--probe-renderer-restart-onscreen"));
     int restartProbeRoundTrips = 5;
     int restartProbeFloats = 3;
+    QString restartProbeBackend;
     if (restartProbeOption >= 0) {
         if (measurementOption >= 0 || restartProbeOption + 1 >= arguments.size()
             || arguments[restartProbeOption + 1].startsWith(QStringLiteral("--"))
@@ -597,6 +599,10 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         };
         if (!readCount(QStringLiteral("--probe-renderer-restart-round-trips"), 1, 50, restartProbeRoundTrips)
             || !readCount(QStringLiteral("--probe-renderer-restart-floats"), 0, 10, restartProbeFloats)) return 1;
+        if (const qsizetype at = arguments.indexOf(QStringLiteral("--probe-renderer-restart-backend")); at >= 0) {
+            if (at + 1 >= arguments.size()) return 1;
+            restartProbeBackend = arguments[at + 1];
+        }
     } else if (restartProbeOnscreen) {
         return 1;
     }
@@ -701,7 +707,8 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         const bool userOpen = measurementDirectory.isEmpty() && selectionDirectory.isEmpty() && boxDirectory.isEmpty()
             && restartDirectory.isEmpty() && backgroundSeconds == 0 && !healthRequested;
         QTimer::singleShot(0, &window, [&window, archive, measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, userOpen,
-            measureWarVKLightingHours, selectionDirectory, boxDirectory, restartDirectory, restartProbeRoundTrips, restartProbeFloats]() {
+            measureWarVKLightingHours, selectionDirectory, boxDirectory, restartDirectory, restartProbeRoundTrips, restartProbeFloats,
+            restartProbeBackend]() {
             if (!(userOpen ? window.OpenUserMapArchivePath(archive) : window.OpenMapArchivePath(archive))) {
                 if (!measurementDirectory.isEmpty() || !selectionDirectory.isEmpty() || !boxDirectory.isEmpty()
                     || !restartDirectory.isEmpty()) QCoreApplication::exit(4);
@@ -712,7 +719,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
                 return;
             }
             if (!restartDirectory.isEmpty()) {
-                if (!window.EnableRendererRestartProbe(restartDirectory, restartProbeRoundTrips, restartProbeFloats))
+                if (!window.EnableRendererRestartProbe(restartDirectory, restartProbeRoundTrips, restartProbeFloats, restartProbeBackend))
                     QCoreApplication::exit(4);
                 return;
             }

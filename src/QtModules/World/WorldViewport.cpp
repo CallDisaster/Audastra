@@ -396,6 +396,7 @@ void WorldViewport::DestroyRenderer() {
     if (renderer_) {
         api_->destroyRenderer(renderer_);
         renderer_ = nullptr;
+        if (!destroying_) emit RendererDestroyed();
     }
 }
 
