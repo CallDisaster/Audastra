@@ -1480,11 +1480,11 @@ void ShadowCastSubmission() {
     // 同一渲染器第二次去位只去位、不再警告。
     {
         War3RenderModelLayerV2 layer{0,0,WAR3_RENDER_MODEL_UNSHADED|WAR3_RENDER_MODEL_NO_SHADOW_CAST,1.0f};
-        bool warned=false; ModelShadowCastLayers first,second,supported;
-        const auto* a=first.Prepare(&layer,1,false,warned);
+        bool givenOnce=false; ModelShadowCastLayers first,second,supported;
+        const auto* a=first.Prepare(&layer,1,false,givenOnce);
         Require(a!=&layer && !(a->flags & WAR3_RENDER_MODEL_NO_SHADOW_CAST) && (a->flags & WAR3_RENDER_MODEL_UNSHADED)
-            && warned && !first.Warning().diagnostics.empty(),"first strip did not warn");
-        const auto* b=second.Prepare(&layer,1,false,warned);
+            && givenOnce && !first.Warning().diagnostics.empty(),"first strip did not warn");
+        const auto* b=second.Prepare(&layer,1,false,givenOnce);
         Require(b!=&layer && !(b->flags & WAR3_RENDER_MODEL_NO_SHADOW_CAST) && second.Warning().diagnostics.empty(),
             "second strip warned again");
         bool untouched=false;
