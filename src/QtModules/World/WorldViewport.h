@@ -466,6 +466,8 @@ private:
     // 选取在等完成帧：还能重试就排下一次；重试到上限则放弃，在选取提示里写明原因并记运行日志。处理了返回 true。
     bool DeferOrGiveUpSelection(QPointF point, Qt::KeyboardModifiers modifiers, bool box,
         const std::vector<Diagnostic>& diagnostics);
+    // 这次单击或框选没有选中：选取提示写明原因，清掉“等待……”悬停提示。
+    void ReportSelectionDropped(bool box, const QString& reason);
     bool SubmitOverlay();
     void UpdateSelectionOutline(QPointF point);
     void ClearSelectionOutline();

@@ -392,7 +392,9 @@ Result<WorldViewport::CompletedModelPickFrame> WorldViewport::ReadCompletedAnima
     if ((!retained || !accepted) && preparation && !bugPreparationFailure_.Succeeded())
         return {std::nullopt, bugPreparationFailure_.diagnostics};
     if (!retained || !accepted) {
-        lastPickSourceFailure_ = ExplainPickSourceMiss(recent, *currentView.value, preparation, requireSuccessfulPresent);
+        // 逐项说明只给待完成的手势用（放弃时写进运行日志）；占位准备等每帧调用的路径不拼字符串。
+        if (pressView_ && selectionRetries_ > 0)
+            lastPickSourceFailure_ = ExplainPickSourceMiss(recent, *currentView.value, preparation, requireSuccessfulPresent);
         // 最近几帧都画完了却没显示出来（Present 被遮挡或失败）：窗口被挡住、最小化或桌面不可见，说清楚而不是只说“还在等”。
         const bool nothingShown = recent.count && std::all_of(metrics.begin(), metrics.begin() + recent.count, [&](const auto& metric) {
             return DrawnMetric(metric) && !PickableMetric(metric, requireSuccessfulPresent)
@@ -700,8 +702,20 @@ bool WorldViewport::DeferSelection(QPointF point, Qt::KeyboardModifiers modifier
     const auto view = pressView_; const auto policy = pressModelPolicy_; const auto anchor = pressPosition_;
     const auto roster = pressRoster_;
     QTimer::singleShot(16, this, [this, serial, revision, view, policy, anchor, roster, point, modifiers, box] {
-        if (serial != selectionGestureSerial_ || revision != revision_ || !isVisible() ||
-            destroying_ || pickingSuspended_ || failed_ || dragButton_ != Qt::NoButton || placing_ || brushMode_) return;
+        if (serial != selectionGestureSerial_ || destroying_) return; // 新手势自己写提示；正在销毁不再动界面
+        // 同一手势等到一半条件变了：写明没选中及原因，提示不能停在“等待……”。
+        QString why;
+        if (revision != revision_) why = tr("视图已更新");
+        else if (!isVisible()) why = tr("窗口不可见");
+        else if (pickingSuspended_) why = tr("点选已暂停");
+        else if (failed_) why = tr("渲染失败");
+        else if (dragButton_ != Qt::NoButton) why = tr("又按下了鼠标");
+        else if (placing_ || brushMode_) why = tr("已切换到摆放或笔刷");
+        if (!why.isEmpty()) {
+            War3Map::RunLog::Info("世界点选", std::string("延迟选取中止（") + (box ? "框选" : "单击") + "）：" + why.toStdString());
+            ReportSelectionDropped(box, why);
+            return;
+        }
         // 只重试同一手势；新相机/来源/显隐仍由完成帧核对拒绝，不混用旧姿势。
         const auto oldView = pressView_; const auto oldPolicy = pressModelPolicy_;
         const auto oldAnchor = pressPosition_; const auto oldModifiers = selectionModifiers_; const auto oldRoster = pressRoster_;
@@ -719,13 +733,18 @@ bool WorldViewport::DeferOrGiveUpSelection(QPointF point, Qt::KeyboardModifiers 
     const std::vector<Diagnostic>& diagnostics) {
     if (DeferSelection(point, modifiers, box)) return true;
     if (!pressView_ || selectionRetries_ < kSelectionRetryLimit || placing_ || brushMode_) return false;
-    // 放弃写在选取提示（状态栏）里：悬停提示随鼠标和新帧刷新，会马上被盖掉。
     const auto reason = PickDiagnostic(diagnostics);
     War3Map::RunLog::Info("世界点选", std::string("延迟选取放弃（") + (box ? "框选" : "单击") + "）：已重试 "
         + std::to_string(selectionRetries_) + " 次；" + reason.toStdString() + "；最后一次完成帧核对：" + lastPickSourceFailure_);
-    selectedCoordinate_.reset();
-    SetCoordinateTexts(hoverText_, (box ? tr("这次框选没有选中：%1") : tr("这次单击没有选中：%1")).arg(reason));
+    ReportSelectionDropped(box, reason);
     return true;
+}
+
+void WorldViewport::ReportSelectionDropped(bool box, const QString& reason) {
+    // 放弃写在选取提示（状态栏）里：悬停提示随鼠标和新帧刷新，会马上被盖掉；还停在“等待……”的悬停提示一并清掉。
+    selectedCoordinate_.reset();
+    const auto hover = hoverText_ == tr("等待当前姿势完成绘制后选取…") ? QString() : hoverText_;
+    SetCoordinateTexts(hover, (box ? tr("这次框选没有选中：%1") : tr("这次单击没有选中：%1")).arg(reason));
 }
 
 void WorldViewport::FinishPlacement(QPointF point, bool snap, std::uint64_t serial, std::uint64_t cameraSerial,

@@ -1670,6 +1670,13 @@ void WorldViewportTests::AnimationPauseStepAndCaptureStayBound() {
         QTRY_VERIFY_WITH_TIMEOUT(viewport.SelectionText().startsWith(QStringLiteral("这次单击没有选中：")), 5000);
         QVERIFY(viewport.SelectionText().contains(QStringLiteral("画面被遮挡或窗口不可见")));
         QCOMPARE(picked.size(), qsizetype{0});
+        QVERIFY(viewport.HoverText() != QStringLiteral("等待当前姿势完成绘制后选取…"));
+        // 等待中窗口被隐藏：中止并写明原因，不停在“等待……”。
+        picked.clear(); QTest::mouseClick(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(160, 120));
+        viewport.hide();
+        QTRY_COMPARE(viewport.SelectionText(), QStringLiteral("这次单击没有选中：窗口不可见"));
+        QCOMPARE(picked.size(), qsizetype{0});
+        viewport.show(); QApplication::processEvents();
         // 新的一次单击重新等待；取消遮挡后在第一张成功呈现的完成帧上完成。
         picked.clear(); QTest::mouseClick(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(160, 120));
         QCOMPARE(picked.size(), qsizetype{0});
