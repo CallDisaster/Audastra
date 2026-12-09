@@ -142,6 +142,7 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
 
     SetupCommandPalette();
     SetupChangesPanel();
+    SetupNotifications();
     SetupMapFileDrop();
     SetupCampaignActions();
 

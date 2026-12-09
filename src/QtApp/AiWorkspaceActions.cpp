@@ -858,6 +858,8 @@ void MainWindow::ShowApplicationSettings() {
         stored.value(QString::fromLatin1(War3Map::UiKit::kUiFontFamilySettingsKey)).toString(),
         themeManager_ ? themeManager_->CurrentThemeId() : QStringLiteral("graphite")};
     dialog.SetApplicationPreferences(before);
+    const QString renderBackendBefore = stored.value(QStringLiteral("world/renderBackend")).toString();
+    const QString renderAdapterBefore = stored.value(QStringLiteral("world/renderAdapter")).toString();
     dialog.SetCommitHandler([state, &dialog, feedbackSection, updatePage, mapTestPage, recoveryPage, worldEffectsPage](const War3Map::Agent::AgentSettings& settings, QString* error) {
         if (!mapTestPage->Validate(error) || !recoveryPage->Validate(error)) return false;
         auto services = mapTestPage->Preferences();
@@ -891,6 +893,11 @@ void MainWindow::ShowApplicationSettings() {
     triggersModule_->LuaScripts()->RefreshHLuaToolbar();
     ApplyRecoveryPreferences(War3Map::Agent::LoadRecoveryPreferences(QSettings{}));
     if (worldModule_) { worldModule_->ApplyEffectQualityFromSettings(); worldModule_->ApplyViewportProjectionFromSettings(); }
+    {
+        const QSettings committed;
+        NoteWorldRenderSettingsChanged(committed.value(QStringLiteral("world/renderBackend")).toString() != renderBackendBefore,
+            committed.value(QStringLiteral("world/renderAdapter")).toString() != renderAdapterBefore);
+    }
     QString productError;
     if (feedbackSection && !feedbackClient_->ApplyCommittedPreferences(feedbackSection->Preferences(), &productError))
         AddDiagnostic(tr("错误"), tr("反馈"), QStringLiteral("FEEDBACK_PREFERENCES_APPLY"), productError);
@@ -910,8 +917,16 @@ void MainWindow::ShowApplicationSettings() {
         message = state->http->IsListening() ? tr("设置已保存 · MCP %1").arg(state->http->EndpointUrl().toString())
                                             : tr("应用设置已保存");
     }
-    if (application.gameRoot != before.gameRoot || application.uiDataRoot != before.uiDataRoot)
+    if (application.gameRoot != before.gameRoot || application.uiDataRoot != before.uiDataRoot) {
         message += tr(" · 资源目录将在下次启动时使用");
+        War3Map::Plugins::NotificationPost post;
+        post.source = "settings";
+        post.key = "settings.resource-roots";
+        post.level = War3Map::Plugins::NotificationLevel::Info;
+        post.title = tr("资源目录下次启动生效").toStdString();
+        post.text = tr("游戏目录或界面资源目录已更改，重启编辑器后使用新目录。").toStdString();
+        PostNotification(post);
+    }
     ShowStatusMessage(message);
 }
 

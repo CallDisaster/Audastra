@@ -16,6 +16,7 @@
 #include "RecentMapsStore.h"
 #include "RecentMapsList.h"
 #include "WarVKLiveLinkController.h"
+#include <QElapsedTimer>
 #include <QPointer>
 
 #include <array>
@@ -30,6 +31,7 @@
 
 namespace War3Map::Modules { class AssetsModule; class ObjectModule; class TriggerModule; class VariablesModule; }
 namespace War3Map::Modules { class WorldFrameRecorder; }
+namespace War3Map::UiKit { class NotificationStack; }
 namespace War3Map::QtFeedback { class FeedbackClient; class ProgramIssueReporter; class ErrorDialogUploadFilter; }
 namespace War3Map::QtUpdate { class UpdateClient; struct PreparedUpdate; }
 namespace War3Map::Script { class MapTestLaunchLease; }
@@ -61,6 +63,7 @@ class QTabWidget;
 class QTextBrowser;
 class QTreeView;
 class QTimer;
+class QToolButton;
 class QThread;
 class QFileSystemWatcher;
 class QToolBar;
@@ -129,6 +132,8 @@ public:
     void Navigate(const War3Map::Shell::NavigationTarget& target) override;
     // 模块报当前选中（Shell::ModuleHost），交给选中广播。
     void ReportSelection(const War3Map::Plugins::SelectionRecord& selection) override;
+    // 模块发通知（Shell::ModuleHost），进通知队列；正常启动时显示在右下角（ShellNotifications.cpp）。
+    void PostNotification(const War3Map::Plugins::NotificationPost& post) override;
 
     // 无界面启动门禁：必须同时载入触发器模型、单位对象列表及其字段模型。
     [[nodiscard]] bool HasLoadedTriggerAndObjectModels() const noexcept;
@@ -281,6 +286,16 @@ private:
     void NoteMapSaving(const std::filesystem::path& target, std::string_view kind);
     void NoteMapSaved(const std::filesystem::path& target, std::string_view kind, bool ok);
     void NoteThemeChanged(const QString& theme);
+    // 通知浮窗（ShellNotifications.cpp）：建浮窗和状态栏入口、登记 view.diagnostics / view.notifications /
+    // world.renderer.restart 三个命令、错误列表的新错误弹卡。
+    void SetupNotifications();
+    void ScheduleNotificationSync();
+    void SyncNotifications();
+    void RunNotificationAction(quint64 id, const QString& command);
+    void ShowNotificationMenu();
+    [[nodiscard]] std::int64_t NotificationNow() const;
+    // 设置里改了渲染后端或显卡：按情况发“重启世界渲染”的决定卡、“重启编辑器后生效”或“下次启动生效”的说明。
+    void NoteWorldRenderSettingsChanged(bool backendChanged, bool adapterChanged);
     // 开图函数互相嵌套（从工程文件恢复会在里面再调“开地图”），map.opened 只在最外层那一次结束后发一次：
     // 每个开图函数开头放一个 OpenNotice；真正把地图装进来的那一个在成功时把 opened 置真。窗口中途被销毁就什么都不做。
     struct OpenNotice {
@@ -556,6 +571,14 @@ private:
     QLabel* breadcrumb_ = nullptr;
     QLabel* statusModCount_ = nullptr;
     QLabel* statusLiveLink_ = nullptr;
+    War3Map::UiKit::NotificationStack* notificationStack_ = nullptr;
+    QToolButton* notificationsButton_ = nullptr;
+    QTimer* notificationTimer_ = nullptr;
+    QElapsedTimer notificationClock_;
+    bool notificationSyncQueued_ = false;
+    // 同一轮里刚从错误列表删掉又原样加回的错误（ReplaceDiagnostics 刷新）不再弹卡。
+    std::set<QString> recentlyRemovedErrors_;
+    bool removedErrorsClearQueued_ = false;
     QLabel* statusConfig_ = nullptr;
 
     using PendingImport = War3Map::QtProject::PendingImport;

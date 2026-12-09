@@ -283,6 +283,13 @@ std::vector<PluginStartupNotice> PluginStartupNotices() {
     return notices;
 }
 
+bool PluginRenderBackendFellBack(std::string_view backendId) {
+    auto& state = State();
+    const std::lock_guard lock(state.mutex);
+    return std::any_of(state.renderFallbacks.begin(), state.renderFallbacks.end(),
+        [backendId](const Plugins::PluginRenderFallback& entry) { return entry.backendId == backendId; });
+}
+
 Feedback::ErrorReportSection PluginErrorReportSection() {
     Feedback::ErrorReportSection section{"插件", {}};
     section.rows.emplace_back("安全模式", !PluginSafeMode() ? std::string("否")

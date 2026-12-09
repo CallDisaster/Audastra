@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <string_view>
 #include <vector>
 
 
@@ -42,6 +43,8 @@ struct PluginStartupNotice {
     QString code, text;
 };
 [[nodiscard]] std::vector<PluginStartupNotice> PluginStartupNotices();
+// 上次运行这个渲染后端（vulkan）崩溃、本次世界页已改用 D3D11。
+[[nodiscard]] bool PluginRenderBackendFellBack(std::string_view backendId);
 // 错误报告“插件”一节：安全模式、各插件的版本和状态、最后一次插件调用、自动停用记录。
 [[nodiscard]] Feedback::ErrorReportSection PluginErrorReportSection();
 
