@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 
@@ -109,7 +110,9 @@ void MissingFootprintDoesNotInventNativeSizeOrRemapRows() {
     for (const auto& mesh : requests[0].ownedStaticAsset->Meshes()) for (const auto& vertex : mesh.vertices) {
         lo = std::min(lo, vertex.x); hi = std::max(hi, vertex.x);
     }
-    Require(hi - lo == 8, "unknown marker is not a fabricated 64-unit footprint");
+    // 占地未知时只画点击辅助（没有游戏来源时是 128 × 0.4 的替身立方体），不画假设的占地薄板。
+    Require(requests[0].ownedStaticAsset->Meshes().size() == 1 && std::abs((hi - lo) - 128.0f * 0.4f) < 0.01f,
+        "unknown footprint draws only the click helper, not a fabricated 64-unit slab");
     requests.assign(2, {});
     const std::array duplicate{Candidate(0, Fields()), Candidate(0, Fields())};
     Require(!PrepareWorldPathingHelpers(requests, duplicate, context).Succeeded() && !requests[0].ownedStaticAsset,

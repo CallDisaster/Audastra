@@ -19,6 +19,8 @@ public:
         std::shared_ptr<const Services::WorldModelBugReadOnlySource> source, std::function<bool()> live,
         Services::WorldModelBugFlagsReader flags);
     void Clear();
+    // 占位用的模型（WE 的 InvalidModel，由 WorldEditorHelperArt 提供）；换了就按新模型重画。
+    void SetPlaceholderAsset(std::shared_ptr<const Render::OwnedStaticModelAsset> asset);
     void Refresh();
     [[nodiscard]] const Status& LastStatus() const noexcept { return status_; }
     [[nodiscard]] std::size_t Count() const noexcept { return plan_ ? plan_->markers.size() : 0; }

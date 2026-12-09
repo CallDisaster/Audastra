@@ -1053,6 +1053,7 @@ void WorldModule::StartStaticModels(std::uint64_t generation, QString animationR
             pathingHelperRequests_ = (*preparedHelpers)->helperRequests;
             project_.AddDiagnostics((*preparedHelpers)->diagnostics);
             pathingHelperPresentation_ = std::make_shared<const WorldPathingHelperPrepared>(std::move(**preparedHelpers));
+            SyncEditorHelperArt();
         }
         stagedPresentations_ = placed->presentations;
         (void)viewport_->RefreshEditorVisibility();

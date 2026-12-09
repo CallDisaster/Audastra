@@ -353,6 +353,7 @@ void WorldModule::QueuePlacementInstances() {
             pathingHelperRequests_ = (*preparedHelpers)->helperRequests;
             project_.AddDiagnostics((*preparedHelpers)->diagnostics);
             pathingHelperPresentation_ = std::make_shared<const WorldPathingHelperPrepared>(std::move(**preparedHelpers));
+            SyncEditorHelperArt();
         }
         ValidateSelection(); BindInstanceDiagnostics();
         if (selectionPresenter_) selectionPresenter_->RebindParent();

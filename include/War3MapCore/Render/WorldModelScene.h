@@ -177,6 +177,30 @@ private:
 // 仅描述来源TGA平面尺寸；未知时为8单位小marker，不表示精确占地。高度/锚点/旋转均预览近似。
 [[nodiscard]] Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateCheckerBlockerAsset(
     std::optional<std::array<float, 2>> sourcePlanarFootprint, const WorldModelLimits& limits = {});
+// 编辑器辅助模型（WE 的 UI\WorldEditData.txt [WorldEditArt] ClickHelper、InvalidModel 等）烘成原创静态资产：
+// 取各几何体的位置、法线、UV、三角形，材质第一层的过滤模式、着色标志和贴图；GEOA 静态色按渲染器同一规则
+// （CompileGeosetColor）乘进贴图，因为顶点不带颜色。整体乘 scale；tint 的 RGB 乘进贴图、A 乘进层 alpha，
+// A 小于 1 而原层不透明时改用 Blend。只接受静态模型：节点有变换轨迹、几何体有颜色或透明度轨迹、层有动画或
+// 用替换贴图时拒绝，调用方改用内置替身并报诊断。
+struct EditorHelperModelInput {
+    const MdxModel* model = nullptr;
+    // 与 model->textures 同序；没读到的留空，用到它的几何体使烘焙失败。
+    std::vector<std::optional<Image::DecodedImage>> textures;
+    float scale = 1;
+    std::array<float, 4> tint{1, 1, 1, 1}; // R、G、B、A，各在 0..1
+};
+[[nodiscard]] Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateEditorHelperModelAsset(
+    const EditorHelperModelInput& input, const WorldModelLimits& limits = {});
+// 游戏里的辅助模型读不到时的替身：边长 edge 的立方体（底面中心在原点），64×64、每格 16 像素的黑白棋盘乘 rgb；
+// alpha 小于 1 时半透明。和原版两个辅助模型同样大小、同样格数，只是贴图由程序画。
+[[nodiscard]] Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateCheckerCubeAsset(
+    float edge, std::array<float, 3> rgb, float alpha, const WorldModelLimits& limits = {});
+// 路径阻断器：点击辅助（clickHelper 的全部网格和贴图原样带上）加一块占地薄板。薄板按路径贴图逐像素上色，
+// 每个像素一个 32 单位格子、带一圈暗色格线；纯黑像素（不阻挡）透明。薄板不受光照、半透明（slabAlpha）。
+// 没有路径贴图或占地未知时只有点击辅助。
+[[nodiscard]] Result<std::shared_ptr<const OwnedStaticModelAsset>> CreatePathingBlockerAsset(
+    const OwnedStaticModelAsset& clickHelper, const Image::DecodedImage* pathTexture,
+    std::optional<std::array<float, 2>> sourcePlanarFootprint, float slabAlpha, const WorldModelLimits& limits = {});
 // 唯一资产匹配规则；普通资源规范路径保持旧值，owned身份使用非法资源路径的独立typed前缀。
 [[nodiscard]] std::string ModelAssetKey(const ModelInstanceRequest& request);
 // 资源贴图按路径去重；边长超过 512 的（表面材质档）另带实际尺寸，与同一文件的普通档分开。

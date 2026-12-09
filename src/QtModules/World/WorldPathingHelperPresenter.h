@@ -3,6 +3,7 @@
 #include "WorldPlacementModels.h"
 #include "WorldTerrainAssets.h"
 #include "WorldInstanceTiming.h"
+#include "WorldEditorHelperArt.h"
 #include "War3MapCore/Services/WorldInstanceRegistry.h"
 
 #include <map>
@@ -15,6 +16,8 @@ struct WorldPathingHelperCache {
     std::shared_ptr<WorldResourceReader> sourceOwner; // 当前worker读取闭包的guard，不累积整图reader。
     std::map<std::string, Result<Resources::ResolvedResource>> resources;
     std::map<std::string, std::shared_ptr<const Render::OwnedStaticModelAsset>> assets;
+    // WE 的点击辅助和坏模型占位；同一来源只读一次，坏模型占位也从这里取。
+    std::shared_ptr<const WorldEditorHelperArt> art;
     std::size_t resourceBytes = 0;
 };
 struct WorldPathingHelperBinding {

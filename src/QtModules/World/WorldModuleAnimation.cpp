@@ -337,6 +337,12 @@ bool WorldModule::InstanceDiagnosticsCurrent() const {
         && frame->documentRevision == instanceDiagnosticVersion_->document.revision;
 }
 
+void WorldModule::SyncEditorHelperArt() {
+    if (bugPlaceholderPresenter_ && pathingHelperPresentation_ && pathingHelperPresentation_->cache
+        && pathingHelperPresentation_->cache->art)
+        bugPlaceholderPresenter_->SetPlaceholderAsset(pathingHelperPresentation_->cache->art->invalidModel);
+}
+
 void WorldModule::BindInstanceDiagnostics() {
     if (bugPlaceholderPresenter_) bugPlaceholderPresenter_->Clear();
     if (premPresenter_) premPresenter_->Clear();
@@ -1580,6 +1586,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             modelStatus_->setProperty("pathingHelperCount", QVariant::fromValue(static_cast<qulonglong>(work->helpers->helpers.size())));
             modelStatus_->setProperty("pathingHelperUnknownFootprints", QVariant::fromValue(static_cast<qulonglong>(work->helpers->unknownFootprints)));
             pathingHelperPresentation_ = std::make_shared<const WorldPathingHelperPrepared>(std::move(*work->helpers));
+            SyncEditorHelperArt();
         }
         stagedPresentations_ = placed->presentations;
         instanceRegistry_ = registry; stagedInstanceRegistry_ = registry;

@@ -224,6 +224,8 @@ private:
     void ReportModelPreparationFailure(const QString& stage, const std::vector<Diagnostic>& diagnostics);
     void SetupAnimationControls();
     void BindInstanceDiagnostics();
+    // 把这次辅助物准备读到的 WE 坏模型占位交给占位层（WorldModuleAnimation.cpp）。
+    void SyncEditorHelperArt();
     void RefreshInstanceDiagnostics();
     void OpenModelDiagnostics();
     [[nodiscard]] std::vector<WorldModelDiagnosticRow> ModelDiagnosticRows() const;

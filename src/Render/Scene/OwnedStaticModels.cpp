@@ -1,5 +1,7 @@
 #include "War3MapCore/Render/WorldModelScene.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Render/MdxModel.h"
+#include "War3RenderCore/GeosetColor.h"
 
 #include <algorithm>
 #include <bit>
@@ -32,6 +34,23 @@ void U32(std::vector<std::byte>& bytes, std::uint32_t value) {
     for (unsigned i = 0; i < 4; ++i) bytes.push_back(static_cast<std::byte>((value >> (i * 8)) & 255u));
 }
 void Float(std::vector<std::byte>& bytes, float value) { U32(bytes, std::bit_cast<std::uint32_t>(value)); }
+
+// 盒子的六个面：底面中心在原点，半宽 x、半深 y、高 z；每个面 UV 0..1。
+void AppendBox(OwnedModelMesh& mesh, float x, float y, float z) {
+    const auto face = [&](std::array<std::array<float, 3>, 4> points, std::array<float, 3> normal) {
+        const auto base = static_cast<std::uint16_t>(mesh.vertices.size());
+        constexpr std::array<std::array<float, 2>, 4> uv{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
+        for (std::size_t i = 0; i < points.size(); ++i) mesh.vertices.push_back({points[i][0], points[i][1], points[i][2],
+            normal[0], normal[1], normal[2], uv[i][0], uv[i][1]});
+        for (const auto index : {0, 1, 2, 0, 2, 3}) mesh.indices.push_back(static_cast<std::uint16_t>(base + index));
+    };
+    face({{{-x, -y, 0}, {x, -y, 0}, {x, y, 0}, {-x, y, 0}}}, {0, 0, -1});
+    face({{{-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z}}}, {0, 0, 1});
+    face({{{-x, -y, 0}, {x, -y, 0}, {x, -y, z}, {-x, -y, z}}}, {0, -1, 0});
+    face({{{x, -y, 0}, {x, y, 0}, {x, y, z}, {x, -y, z}}}, {1, 0, 0});
+    face({{{x, y, 0}, {-x, y, 0}, {-x, y, z}, {x, y, z}}}, {0, 1, 0});
+    face({{{-x, y, 0}, {-x, -y, 0}, {-x, -y, z}, {-x, y, z}}}, {-1, 0, 0});
+}
 
 } // namespace
 
@@ -150,19 +169,7 @@ Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateCheckerBlockerAsset(
     const float y = sourcePlanarFootprint ? (*sourcePlanarFootprint)[1] / 2 : 4;
     const float z = sourcePlanarFootprint ? 32.0f : 8.0f; // 编辑器marker高度，不是原版占地数据。
     OwnedModelMesh mesh; mesh.textureIndex = 0;
-    const auto face = [&](std::array<std::array<float, 3>, 4> points, std::array<float, 3> normal) {
-        const auto base = static_cast<std::uint16_t>(mesh.vertices.size());
-        constexpr std::array<std::array<float, 2>, 4> uv{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
-        for (std::size_t i = 0; i < points.size(); ++i) mesh.vertices.push_back({points[i][0], points[i][1], points[i][2],
-            normal[0], normal[1], normal[2], uv[i][0], uv[i][1]});
-        for (const auto index : {0, 1, 2, 0, 2, 3}) mesh.indices.push_back(static_cast<std::uint16_t>(base + index));
-    };
-    face({{{-x, -y, 0}, {x, -y, 0}, {x, y, 0}, {-x, y, 0}}}, {0, 0, -1});
-    face({{{-x, -y, z}, {x, -y, z}, {x, y, z}, {-x, y, z}}}, {0, 0, 1});
-    face({{{-x, -y, 0}, {x, -y, 0}, {x, -y, z}, {-x, -y, z}}}, {0, -1, 0});
-    face({{{x, -y, 0}, {x, y, 0}, {x, y, z}, {x, -y, z}}}, {1, 0, 0});
-    face({{{x, y, 0}, {-x, y, 0}, {-x, y, z}, {x, y, z}}}, {0, 1, 0});
-    face({{{-x, y, 0}, {-x, -y, 0}, {-x, -y, z}, {-x, y, z}}}, {-1, 0, 0});
+    AppendBox(mesh, x, y, z);
     ModelTextureRgba texture; texture.width = texture.height = 8; texture.rgba.resize(8 * 8 * 4);
     for (std::uint32_t row = 0; row < 8; ++row) for (std::uint32_t col = 0; col < 8; ++col) {
         const bool purple = ((row / 2 + col / 2) & 1u) != 0;
@@ -179,6 +186,164 @@ Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateCheckerBlockerAsset(
             "WORLD_HELPER_FOOTPRINT_UNKNOWN", "来源占地未知；仅显示8单位小marker，不表示精确范围。", std::nullopt});
     }
     return output;
+}
+
+Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateCheckerCubeAsset(
+    float edge, std::array<float, 3> rgb, float alpha, const WorldModelLimits& limits) try {
+    using Output = Result<std::shared_ptr<const OwnedStaticModelAsset>>;
+    if (!Finite(edge) || edge <= 0 || !std::isfinite(alpha) || alpha <= 0 || alpha > 1
+        || std::any_of(rgb.begin(), rgb.end(), [](float value) { return !std::isfinite(value) || value < 0 || value > 1; }))
+        return Output::Failure("Render.OwnedStatic", "WORLD_HELPER_CUBE_INVALID", "替身立方体的边长、颜色或透明度无效。");
+    OwnedModelMesh mesh; mesh.textureIndex = 0; mesh.flags = 0; mesh.alpha = alpha;
+    mesh.filterMode = alpha < 1 ? static_cast<std::uint32_t>(MdxFilterMode::Blend) : static_cast<std::uint32_t>(MdxFilterMode::None);
+    AppendBox(mesh, edge / 2, edge / 2, edge);
+    constexpr std::uint32_t size = 64, square = 16;
+    ModelTextureRgba texture; texture.width = texture.height = size; texture.rgba.resize(size * size * 4);
+    for (std::uint32_t row = 0; row < size; ++row) for (std::uint32_t col = 0; col < size; ++col) {
+        const bool lit = ((row / square + col / square) & 1u) == 0;
+        const auto pixel = (row * size + col) * 4;
+        for (std::size_t c = 0; c < 3; ++c) texture.rgba[pixel + c] = lit ? static_cast<std::uint8_t>(std::lround(rgb[c] * 255.0f)) : 0;
+        texture.rgba[pixel + 3] = 255;
+    }
+    return FreezeOwnedStaticModelAsset(std::span(&mesh, 1), std::span(&texture, 1), limits);
+} catch (const std::exception&) {
+    return Result<std::shared_ptr<const OwnedStaticModelAsset>>::Failure("Render.OwnedStatic",
+        "WORLD_HELPER_CUBE_ALLOCATION", "替身立方体分配失败，未返回部分资产。");
+}
+
+Result<std::shared_ptr<const OwnedStaticModelAsset>> CreatePathingBlockerAsset(
+    const OwnedStaticModelAsset& clickHelper, const Image::DecodedImage* pathTexture,
+    std::optional<std::array<float, 2>> sourcePlanarFootprint, float slabAlpha, const WorldModelLimits& limits) try {
+    using Output = Result<std::shared_ptr<const OwnedStaticModelAsset>>;
+    if (!std::isfinite(slabAlpha) || slabAlpha <= 0 || slabAlpha > 1)
+        return Output::Failure("Render.OwnedStatic", "WORLD_HELPER_SLAB_INVALID", "占地薄板的透明度必须在 (0, 1]。");
+    if (sourcePlanarFootprint && (!Finite((*sourcePlanarFootprint)[0]) || !Finite((*sourcePlanarFootprint)[1]) ||
+        (*sourcePlanarFootprint)[0] <= 0 || (*sourcePlanarFootprint)[1] <= 0))
+        return Output::Failure("Render.OwnedStatic", "WORLD_HELPER_FOOTPRINT_INVALID", "来源占地平面尺寸必须为有界正有限数。");
+    std::vector<OwnedModelMesh> meshes(clickHelper.Meshes().begin(), clickHelper.Meshes().end());
+    std::vector<ModelTextureRgba> textures(clickHelper.Textures().begin(), clickHelper.Textures().end());
+    for (auto& texture : textures) texture.ownedIdentity.clear(); // 身份由这次冻结重新计算
+    if (pathTexture && pathTexture->Valid() && sourcePlanarFootprint) {
+        // 每个路径像素放大成 cell×cell 个纹素；大贴图减少放大倍数，整张不超过 512。
+        const std::uint32_t largest = std::max(pathTexture->width, pathTexture->height);
+        const std::uint32_t cell = std::clamp<std::uint32_t>(512u / largest, 1u, 16u);
+        ModelTextureRgba slab; slab.path = "editor-pathing-slab";
+        slab.width = pathTexture->width * cell; slab.height = pathTexture->height * cell;
+        slab.rgba.resize(static_cast<std::size_t>(slab.width) * slab.height * 4);
+        for (std::uint32_t y = 0; y < slab.height; ++y) for (std::uint32_t x = 0; x < slab.width; ++x) {
+            const auto source = (static_cast<std::size_t>(y / cell) * pathTexture->width + x / cell) * 4;
+            std::array<std::uint8_t, 3> rgb{};
+            for (std::size_t c = 0; c < 3; ++c) rgb[c] = std::to_integer<std::uint8_t>(pathTexture->rgba[source + c]);
+            const bool blocks = rgb[0] != 0 || rgb[1] != 0 || rgb[2] != 0;
+            const bool line = cell >= 4 && (x % cell == 0 || y % cell == 0);
+            const auto target = (static_cast<std::size_t>(y) * slab.width + x) * 4;
+            for (std::size_t c = 0; c < 3; ++c) slab.rgba[target + c] = line ? static_cast<std::uint8_t>(rgb[c] * 55 / 100) : rgb[c];
+            slab.rgba[target + 3] = blocks ? 255 : 0;
+        }
+        OwnedModelMesh mesh; mesh.textureIndex = static_cast<std::uint32_t>(textures.size());
+        mesh.filterMode = static_cast<std::uint32_t>(MdxFilterMode::Blend); mesh.flags = 1; mesh.alpha = slabAlpha;
+        constexpr float slabHeight = 4; // 编辑器标记厚度，不是原版数据
+        AppendBox(mesh, (*sourcePlanarFootprint)[0] / 2, (*sourcePlanarFootprint)[1] / 2, slabHeight);
+        textures.push_back(std::move(slab));
+        meshes.push_back(std::move(mesh));
+    }
+    auto output = FreezeOwnedStaticModelAsset(meshes, textures, limits);
+    if (output.Succeeded() && !sourcePlanarFootprint) output.diagnostics.push_back({DiagnosticSeverity::Warning, "Render.OwnedStatic",
+        "WORLD_HELPER_FOOTPRINT_UNKNOWN", "来源占地未知；只画点击辅助，不画占地。", std::nullopt});
+    return output;
+} catch (const std::exception&) {
+    return Result<std::shared_ptr<const OwnedStaticModelAsset>>::Failure("Render.OwnedStatic",
+        "WORLD_HELPER_SLAB_ALLOCATION", "阻断器资产分配失败，未返回部分资产。");
+}
+
+Result<std::shared_ptr<const OwnedStaticModelAsset>> CreateEditorHelperModelAsset(
+    const EditorHelperModelInput& input, const WorldModelLimits& limits) try {
+    using Output = Result<std::shared_ptr<const OwnedStaticModelAsset>>;
+    const auto fail = [](const char* code, std::string message) {
+        return Output::Failure("Render.OwnedStatic", code, std::move(message));
+    };
+    if (!input.model) return fail("WORLD_HELPER_MODEL_MISSING", "没有提供编辑器辅助模型。");
+    const auto& model = *input.model;
+    if (!Finite(input.scale) || input.scale <= 0) return fail("WORLD_HELPER_MODEL_SCALE", "编辑器辅助模型的缩放必须是正有限数。");
+    for (const auto value : input.tint)
+        if (!std::isfinite(value) || value < 0 || value > 1) return fail("WORLD_HELPER_MODEL_TINT", "编辑器辅助模型的染色必须在 0..1。");
+    if (input.textures.size() != model.textures.size())
+        return fail("WORLD_HELPER_MODEL_TEXTURES", "提供的贴图数和模型贴图表不一致。");
+    const auto animated = [](const MdxNode& node) { return node.translation || node.rotation || node.scaling; };
+    if (std::any_of(model.bones.begin(), model.bones.end(), animated) || std::any_of(model.helpers.begin(), model.helpers.end(), animated)
+        || std::any_of(model.otherNodes.begin(), model.otherNodes.end(), animated))
+        return fail("WORLD_HELPER_MODEL_ANIMATED", "编辑器辅助模型带节点动画，不按静态模型烘焙。");
+    std::vector<OwnedModelMesh> meshes;
+    std::vector<ModelTextureRgba> textures;
+    for (std::size_t g = 0; g < model.geosets.size(); ++g) {
+        const auto& geoset = model.geosets[g];
+        if (!geoset.visibleInStand || geoset.positions.empty() || geoset.indices.empty()) continue;
+        const auto where = " 第 " + std::to_string(g) + " 个几何体";
+        if (geoset.uvs.size() != geoset.positions.size() || geoset.positions.size() > 65535)
+            return fail("WORLD_HELPER_MODEL_GEOMETRY", "编辑器辅助模型" + where + "的 UV 数和顶点数不一致或顶点过多。");
+        if (geoset.materialId >= model.materials.size() || model.materials[geoset.materialId].layers.empty())
+            return fail("WORLD_HELPER_MODEL_MATERIAL", "编辑器辅助模型" + where + "没有可用材质层。");
+        const auto& layer = model.materials[geoset.materialId].layers.front();
+        if (layer.animatedTexture || layer.animatedAlpha || layer.textureAnimationId != UINT32_MAX || layer.hasUninterpretedData)
+            return fail("WORLD_HELPER_MODEL_ANIMATED", "编辑器辅助模型" + where + "的材质层带动画。");
+        if (layer.textureId >= model.textures.size() || model.textures[layer.textureId].replaceableId != 0)
+            return fail("WORLD_HELPER_MODEL_TEXTURE", "编辑器辅助模型" + where + "用的不是普通贴图。");
+        const auto& image = input.textures[layer.textureId];
+        if (!image || !image->Valid()) return fail("WORLD_HELPER_MODEL_TEXTURE", "编辑器辅助模型" + where + "的贴图不可用。");
+        std::array<float, 3> color{1, 1, 1};
+        float alpha = layer.alpha;
+        if (geoset.animation) {
+            const auto& animation = *geoset.animation;
+            if (animation.hasAlphaTrack || animation.hasColorTrack)
+                return fail("WORLD_HELPER_MODEL_ANIMATED", "编辑器辅助模型" + where + "的颜色或透明度带动画。");
+            const auto compiled = War3RenderCore::CompileGeosetColor(animation.flags, animation.staticColor, animation.hasUninterpretedData);
+            if (compiled.error != War3RenderCore::GeosetColorError::None)
+                return fail("WORLD_HELPER_MODEL_COLOR", "编辑器辅助模型" + where + "的几何体颜色无法解释。");
+            color = compiled.rgb;
+            alpha *= animation.staticAlpha;
+        }
+        alpha *= input.tint[3];
+        if (!std::isfinite(alpha) || alpha < 0 || alpha > 1) return fail("WORLD_HELPER_MODEL_ALPHA", "编辑器辅助模型" + where + "的透明度无效。");
+        ModelTextureRgba texture;
+        texture.path = model.textures[layer.textureId].path;
+        texture.width = image->width; texture.height = image->height;
+        texture.rgba.resize(image->rgba.size());
+        for (std::size_t i = 0; i < image->rgba.size(); ++i) {
+            const auto channel = i % 4;
+            const float value = std::to_integer<std::uint8_t>(image->rgba[i]);
+            texture.rgba[i] = channel == 3 ? static_cast<std::uint8_t>(value)
+                : static_cast<std::uint8_t>(std::clamp(std::lround(value * color[channel] * input.tint[channel]), 0l, 255l));
+        }
+        OwnedModelMesh mesh;
+        mesh.textureIndex = static_cast<std::uint32_t>(textures.size());
+        mesh.filterMode = static_cast<std::uint32_t>(layer.filterMode);
+        if (alpha < 1 && (layer.filterMode == MdxFilterMode::None || layer.filterMode == MdxFilterMode::Transparent))
+            mesh.filterMode = static_cast<std::uint32_t>(MdxFilterMode::Blend);
+        // MDX 层标志换成渲染插件的层标志（同 WorldModelScene）；辅助网格一律双面画，0x10 双面位不用转。
+        mesh.flags = ((layer.shadingFlags & 0x1u) ? WAR3_RENDER_MODEL_UNSHADED : 0u)
+            | ((layer.shadingFlags & 0x20u) ? WAR3_RENDER_MODEL_UNFOGGED : 0u)
+            | ((layer.shadingFlags & 0x80u) ? WAR3_RENDER_MODEL_NO_DEPTH_WRITE : 0u);
+        mesh.alpha = alpha;
+        mesh.vertices.reserve(geoset.positions.size());
+        for (std::size_t v = 0; v < geoset.positions.size(); ++v) {
+            const auto& p = geoset.positions[v];
+            const std::array<float, 3> n = v < geoset.normals.size() ? geoset.normals[v] : std::array<float, 3>{0, 0, 1};
+            mesh.vertices.push_back({p[0] * input.scale, p[1] * input.scale, p[2] * input.scale, n[0], n[1], n[2],
+                geoset.uvs[v][0], geoset.uvs[v][1]});
+        }
+        for (const auto index : geoset.indices) {
+            if (index >= geoset.positions.size())
+                return fail("WORLD_HELPER_MODEL_GEOMETRY", "编辑器辅助模型" + where + "的三角形引用了不存在的顶点。");
+            mesh.indices.push_back(index);
+        }
+        textures.push_back(std::move(texture));
+        meshes.push_back(std::move(mesh));
+    }
+    if (meshes.empty()) return fail("WORLD_HELPER_MODEL_EMPTY", "编辑器辅助模型没有可画的几何体。");
+    return FreezeOwnedStaticModelAsset(meshes, textures, limits);
+} catch (const std::exception&) {
+    return Result<std::shared_ptr<const OwnedStaticModelAsset>>::Failure("Render.OwnedStatic",
+        "WORLD_HELPER_MODEL_ALLOCATION", "编辑器辅助模型烘焙时分配失败，未返回部分资产。");
 }
 
 } // namespace War3Map::Render

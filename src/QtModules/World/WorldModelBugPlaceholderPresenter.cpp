@@ -25,6 +25,12 @@ void WorldModelBugPlaceholderPresenter::BindReadOnly(std::shared_ptr<const Rende
     live_ = std::move(live); flags_ = std::move(flags);
     if (source_ && readOnlySource_ && live_ && flags_) { timer_.start(); Refresh(); }
 }
+void WorldModelBugPlaceholderPresenter::SetPlaceholderAsset(std::shared_ptr<const Render::OwnedStaticModelAsset> asset) {
+    if (!asset || asset == asset_) return;
+    asset_ = std::move(asset);
+    plan_.reset(); // 下次刷新整层重建
+    if (source_) Refresh();
+}
 void WorldModelBugPlaceholderPresenter::Clear() {
     timer_.stop();
     if (viewport_) {
@@ -59,7 +65,8 @@ void WorldModelBugPlaceholderPresenter::Refresh() try {
         rendererEpoch_ = epoch; return;
     }
     if (!asset_) {
-        auto asset = Render::CreateCheckerBlockerAsset(std::nullopt);
+        // 还没拿到 WE 的 InvalidModel 时先用同样大小、同样颜色的程序画棋盘立方体。
+        auto asset = Render::CreateCheckerCubeAsset(128.0f, {0.0f, 1.0f, 0.0471f}, 1.0f);
         if (!asset.Succeeded()) { status_ = {std::move(asset.diagnostics)}; return; }
         asset_ = std::move(*asset.value);
     }
@@ -69,7 +76,8 @@ void WorldModelBugPlaceholderPresenter::Refresh() try {
         Render::AnimationInstanceSpec spec; spec.identity = marker.identity;
         spec.hostKey = "bug-placeholder:" + std::to_string(marker.identity.value);
         spec.model.modelPath = marker.modelPath; spec.model.ownedStaticAsset = asset_;
-        spec.model.position = marker.position; spec.model.scale = {8, 8, 8}; specs.push_back(std::move(spec));
+        // WE 的坏模型占位是 128 单位立方体；缩到一半，和原来的占位一样大（64 单位），不多挡东西、点选范围不变。
+        spec.model.position = marker.position; spec.model.scale = {0.5f, 0.5f, 0.5f}; specs.push_back(std::move(spec));
     }
     const Render::AnimationResourceReader noRead = [](std::string_view, std::uint64_t) {
         return Result<Render::AnimationResource>::Failure("World.BugPlaceholder", "WORLD_BUG_PLACEHOLDER_UNEXPECTED_READ",
