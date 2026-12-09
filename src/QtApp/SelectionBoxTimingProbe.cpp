@@ -23,8 +23,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QItemSelectionModel>
 #include <QPointer>
 #include <QTimer>
+#include <QTreeView>
 
 #include <algorithm>
 #include <functional>
@@ -45,7 +47,9 @@ struct BoxProbe {
     QElapsedTimer phaseClock;
     QElapsedTimer readyClock;
     std::size_t instancesSeen = 0;
+    std::size_t minInstances = 0, maxInstances = 0;
     int total = 0;
+    int emitted = 0;
     std::vector<BoxStep> steps;
     std::size_t index = 0;
     bool acting = true;
@@ -81,7 +85,8 @@ bool MainWindow::EnableSelectionBoxTiming(const QString& directory) {
     const auto finish = [probe, timer, world](const QString& reason) {
         timer->stop();
         QJsonObject summary{{"passed", reason.isEmpty() && probe->passed && !probe->records.isEmpty()}, {"reason", reason},
-            {"world_instances", probe->total}, {"steps", probe->records}, {"seconds", probe->clock.elapsed() / 1000.0}};
+            {"world_instances", probe->total}, {"world_instances_min", static_cast<qint64>(probe->minInstances)},
+            {"world_instances_max", static_cast<qint64>(probe->maxInstances)}, {"steps", probe->records}, {"seconds", probe->clock.elapsed() / 1000.0}};
         QFile file(QDir(probe->directory).filePath(QStringLiteral("summary.json")));
         if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) file.write(QJsonDocument(summary).toJson());
         probe->watch->Beat(QStringLiteral("finished: %1").arg(reason.isEmpty() ? QStringLiteral("ok") : reason));
@@ -93,24 +98,36 @@ bool MainWindow::EnableSelectionBoxTiming(const QString& directory) {
         return bookmark ? bookmark->value(QStringLiteral("selection")).toArray().size() : -1;
     };
 
+    // 场景目录里选中的行数：界面上用户实际看到的选区；导航书签超过上限（几千个）时 selectionCount 拿不到。
+    const auto outlinerSelected = [world]() -> qint64 {
+        auto* page = world ? world->Widget() : nullptr;
+        auto* tree = page ? page->findChild<QTreeView*>(QStringLiteral("worldOutliner")) : nullptr;
+        return tree && tree->selectionModel() ? tree->selectionModel()->selectedRows().size() : -1;
+    };
+
     timer->setInterval(10);
-    connect(timer, &QTimer::timeout, this, [probe, world, finish, selectionCount] {
+    connect(timer, &QTimer::timeout, this, [probe, world, finish, selectionCount, outlinerSelected] {
         if (!world) { finish(QStringLiteral("世界页不在了")); return; }
         auto* view = world->Viewport();
         const qint64 now = probe->clock.elapsed();
         if (probe->waitingWorld) {
             auto* player = world->AnimationPlayer();
+            // 带动画的图上，可点选实例数随姿势每帧变（某个姿势没有几何就不进点选表），等它“不变”会永远等不到；
+            // 只要求渲染器和动画持续就绪 2 秒，期间记下最少/最多的实例数，框选步骤按最少的算。
             const std::size_t instances = view ? view->ModelInstanceCount() : 0;
-            if (instances != probe->instancesSeen) { probe->instancesSeen = instances; probe->readyClock.invalidate(); }
             const bool ready = view && view->HasModelInstances() && view->BackendDiagnosticSnapshot().value("renderer_ready").toBool()
                 && player && player->Ready();
             probe->watch->Beat(QStringLiteral("wait-world instances=%1 ready=%2").arg(instances).arg(ready ? 1 : 0));
-            if (probe->phaseClock.elapsed() > 180000) { finish(QStringLiteral("世界页三分钟内没有就绪或实例数一直在变")); return; }
-            if (!ready) return;
-            if (!probe->readyClock.isValid()) probe->readyClock.start();
+            if (probe->phaseClock.elapsed() > 180000) { finish(QStringLiteral("世界页三分钟内没有就绪")); return; }
+            if (!ready) { probe->readyClock.invalidate(); return; }
+            if (!probe->readyClock.isValid()) {
+                probe->readyClock.start(); probe->minInstances = probe->maxInstances = instances;
+            }
+            probe->minInstances = std::min(probe->minInstances, instances);
+            probe->maxInstances = std::max(probe->maxInstances, instances);
             if (probe->readyClock.elapsed() < 2000) return;
             probe->waitingWorld = false;
-            probe->total = static_cast<int>(instances);
+            probe->total = static_cast<int>(probe->minInstances);
             for (const int count : {3000, 1000, 300}) {
                 if (count > probe->total) continue;
                 probe->steps.push_back({QStringLiteral("box-%1").arg(count), count});
@@ -130,10 +147,13 @@ bool MainWindow::EnableSelectionBoxTiming(const QString& directory) {
             if (!view) { finish(QStringLiteral("世界视口不在了")); return; }
             probe->watch->Beat(QStringLiteral("%1 act").arg(step.name));
             probe->actStart = probe->clock.elapsed();
+            probe->emitted = 0;
             if (step.instances > 0) {
+                // 按动作当时的点选表截取：下标超出当前表的会被世界页丢掉，记下实际发出的数目。
+                probe->emitted = std::min(step.instances, static_cast<int>(view->ModelInstanceCount()));
                 QVector<int> box;
-                box.reserve(step.instances);
-                for (int instance = 0; instance < step.instances; ++instance) box.push_back(instance);
+                box.reserve(probe->emitted);
+                for (int instance = 0; instance < probe->emitted; ++instance) box.push_back(instance);
                 emit view->InstancesBoxSelected(box, 0);
             } else {
                 PressKey(view, Qt::Key_Escape);
@@ -157,7 +177,8 @@ bool MainWindow::EnableSelectionBoxTiming(const QString& directory) {
         const bool box = step.instances > 0;
         const bool stepPassed = !box || settled <= 1000;
         probe->passed = probe->passed && stepPassed;
-        probe->records.append(QJsonObject{{"step", step.name}, {"instances", step.instances},
+        probe->records.append(QJsonObject{{"step", step.name}, {"instances", step.instances}, {"emitted", probe->emitted},
+            {"outliner_selected", outlinerSelected()},
             {"act_ms", probe->actEnd - probe->actStart}, {"first_tick_ms", probe->firstTick}, {"max_gap_ms", probe->maxGap},
             {"settled_ms", settled}, {"selection_count", selectionCount()}, {"passed", stepPassed}});
         ++probe->index;

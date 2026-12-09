@@ -81,7 +81,6 @@ struct SelectionProbe {
     QElapsedTimer clock;      // 整个探针
     QElapsedTimer phaseClock; // 当前阶段
     QElapsedTimer readyClock; // 页面就绪以后再等一会儿，让开图时的上报先过去
-    std::size_t worldInstancesSeen = 0; // 世界页实例数变了就重新等，大图分批载入
     std::vector<Step> steps;
     std::size_t index = 0;
     bool acting = true;
@@ -180,7 +179,9 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
         const auto none = [] { return Expect{0, {}, std::nullopt}; };
         const auto emitBox = [viewport, box] {
             if (!viewport || box.size() < 2) return QStringLiteral("摆放不足两个");
-            emit viewport->InstancesBoxSelected(box, 0);
+            // 点选表随动画姿势变：只发当前表里还在的下标。
+            const auto current = std::min<qsizetype>(box.size(), static_cast<qsizetype>(viewport->ModelInstanceCount()));
+            emit viewport->InstancesBoxSelected(box.first(current), 0);
             return QString();
         };
         const auto clickFirst = [viewport] {
@@ -395,23 +396,22 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
     connect(timer, &QTimer::timeout, this, [this, probe, world, gameUi, buildWorld, buildUi, evaluate, finish] {
         if (!world || !gameUi) { finish(QStringLiteral("模块不在了")); return; }
         const auto waitReady = [&](bool ready, int timeoutMs, const QString& timeoutReason) {
-            // 超时按阶段总时长算：就绪了但实例数一直在变（readyClock 不断重置）也要停下来。
+            // 超时按阶段总时长算；中途掉出就绪就重新计 2 秒。
             if (probe->phaseClock.elapsed() > timeoutMs) { finish(timeoutReason); return false; }
-            if (!ready) return false;
+            if (!ready) { probe->readyClock.invalidate(); return false; }
             if (!probe->readyClock.isValid()) probe->readyClock.start();
             return probe->readyClock.elapsed() >= 2000;
         };
         switch (probe->phase) {
         case Phase::WaitWorld: {
             auto* view = world->Viewport();
-            // 和世界测量一样等动画播放器就绪（全部摆放已经载入）；实例数还在变就重新计时。
+            // 和世界测量一样等动画播放器就绪（全部摆放已经载入）。可点选实例数随动画姿势每帧变，不等它不变。
             auto* player = world->AnimationPlayer();
             const std::size_t instances = view ? view->ModelInstanceCount() : 0;
-            if (instances != probe->worldInstancesSeen) { probe->worldInstancesSeen = instances; probe->readyClock.invalidate(); }
             const bool ready = view && view->HasModelInstances() && view->BackendDiagnosticSnapshot().value("renderer_ready").toBool()
                 && player && player->Ready();
             probe->watch->Beat(QStringLiteral("wait-world instances=%1 ready=%2").arg(instances).arg(ready ? 1 : 0));
-            if (!waitReady(ready, 180000, QStringLiteral("世界页三分钟内没有载入摆放或实例数一直在变"))) return;
+            if (!waitReady(ready, 180000, QStringLiteral("世界页三分钟内没有载入摆放"))) return;
             probe->seen.clear();
             buildWorld();
             probe->phase = Phase::World;
