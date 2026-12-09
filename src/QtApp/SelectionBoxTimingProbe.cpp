@@ -112,8 +112,8 @@ bool MainWindow::EnableSelectionBoxTiming(const QString& directory) {
         const qint64 now = probe->clock.elapsed();
         if (probe->waitingWorld) {
             auto* player = world->AnimationPlayer();
-            // 带动画的图上，可点选实例数随姿势每帧变（某个姿势没有几何就不进点选表），等它“不变”会永远等不到；
-            // 只要求渲染器和动画持续就绪 2 秒，期间记下最少/最多的实例数，框选步骤按最少的算。
+            // 实例数是名册大小（全部来源请求），不随姿势变；仍只要求渲染器和动画持续就绪 2 秒，
+            // 期间记下最少/最多的数目，框选步骤按最少的算。
             const std::size_t instances = view ? view->ModelInstanceCount() : 0;
             const bool ready = view && view->HasModelInstances() && view->BackendDiagnosticSnapshot().value("renderer_ready").toBool()
                 && player && player->Ready();
@@ -149,12 +149,12 @@ bool MainWindow::EnableSelectionBoxTiming(const QString& directory) {
             probe->actStart = probe->clock.elapsed();
             probe->emitted = 0;
             if (step.instances > 0) {
-                // 按动作当时的点选表截取：下标超出当前表的会被世界页丢掉，记下实际发出的数目。
+                // 发前 N 个来源请求编号（名册），记下实际发出的数目。
                 probe->emitted = std::min(step.instances, static_cast<int>(view->ModelInstanceCount()));
                 QVector<int> box;
                 box.reserve(probe->emitted);
-                for (int instance = 0; instance < probe->emitted; ++instance) box.push_back(instance);
-                emit view->InstancesBoxSelected(box, 0);
+                for (int request = 0; request < probe->emitted; ++request) box.push_back(request);
+                emit view->RequestsBoxSelected(box, 0);
             } else {
                 PressKey(view, Qt::Key_Escape);
             }

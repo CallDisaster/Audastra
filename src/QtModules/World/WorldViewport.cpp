@@ -875,9 +875,18 @@ bool WorldViewport::SetOverlayLines(std::vector<War3RenderOverlayLineV2> lines) 
     return SubmitOverlay();
 }
 
+void WorldViewport::SetSelectedRequest(std::optional<std::uint32_t> request) {
+    if (request != selectedRequest_) CancelMove();
+    selectedRequest_ = request;
+    selectedInstance_ = request ? InstanceOfRequest(*request) : std::nullopt;
+}
+
 void WorldViewport::SetSelectedInstance(std::optional<std::uint32_t> instance) {
     if (instance != selectedInstance_) CancelMove();
     selectedInstance_ = instance;
+    selectedRequest_.reset();
+    if (instance && models_ && *instance < models_->instanceRequests.size()
+        && models_->instanceRequests[*instance] != Render::kBakedInstance) selectedRequest_ = models_->instanceRequests[*instance];
 }
 
 void WorldViewport::SetPlacing(bool placing) {
@@ -897,10 +906,10 @@ void WorldViewport::BeginMove(QPointF point, const Render::ViewProjectionFrame& 
     const auto ground = PickAt(point, frame);
     if (!ground.Succeeded() || !ground.value->hit) return;
     pressGround_ = {ground.value->hit->position[0], ground.value->hit->position[1]};
-    if (selectedInstance_ && models_ && *selectedInstance_ < models_->instances.size()) {
+    if (selectedRequest_ && models_) {
         const auto hits = PickInstancesAt(point, frame);
         if (hits.Succeeded()) moving_ = std::any_of(hits.value->begin(), hits.value->end(),
-            [&](const auto& hit) { return hit.instance == *selectedInstance_; });
+            [&](const auto& hit) { return hit.request == *selectedRequest_; });
         else ClearCoordinates(PickDiagnostic(hits.diagnostics));
         rotating_ = moving_ && rotate;
     }
@@ -926,7 +935,7 @@ bool WorldViewport::SetModelScene(std::shared_ptr<const Render::WorldModelScene>
         return false;
     }
     animationRenderer_.reset(); animationScene_.reset(); animationFrame_.reset();
-    if (models != models_) { CancelMove(); selectedInstance_.reset(); }
+    if (models != models_) { CancelMove(); selectedInstance_.reset(); selectedRequest_.reset(); }
     models_ = std::move(models);
     return true;
 }
@@ -1072,7 +1081,7 @@ void WorldViewport::SetBrushMode(bool enabled) {
     CancelTerrainStroke();
     CancelMove();
     brushMode_ = enabled;
-    if (enabled) { placing_ = false; terrainBlockSelection_ = false; selectedInstance_.reset(); }
+    if (enabled) { placing_ = false; terrainBlockSelection_ = false; selectedInstance_.reset(); selectedRequest_.reset(); }
 }
 
 void WorldViewport::SetSurfacePicker(SurfacePicker picker) {
@@ -1088,7 +1097,7 @@ void WorldViewport::SetTerrainBlockSelection(bool enabled) {
     terrainBlockSelection_ = enabled;
     selectionBox_ = false; dragButton_ = Qt::NoButton; dragging_ = false; pressView_.reset();
     ClearSelectionOutline();
-    if (enabled) { brushMode_ = false; SetPlacing(false); selectedInstance_.reset(); }
+    if (enabled) { brushMode_ = false; SetPlacing(false); selectedInstance_.reset(); selectedRequest_.reset(); }
 }
 
 void WorldViewport::CancelTerrainStroke() {
@@ -1341,7 +1350,7 @@ void WorldViewport::mousePressEvent(QMouseEvent* event) {
         if (!dragging_) {
             const auto frame = ReadPickingFrame();
             if (frame.Succeeded()) {
-                pressView_ = frame.value->identity; pressRevision_ = revision_;
+                pressView_ = frame.value->identity; pressRevision_ = revision_; pressRoster_ = CurrentRosterIdentity();
                 if (!brushMode_ && !placing_ && !terrainBlockSelection_ && animationScene_) {
                     const auto policy = ReadModelPickPolicy();
                     if (!policy.Succeeded()) { ClearCoordinates(PickDiagnostic(policy.diagnostics)); event->accept(); return; }

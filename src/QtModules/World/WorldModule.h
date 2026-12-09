@@ -414,8 +414,8 @@ private:
     [[nodiscard]] bool PresentTerrainRender(WorldTerrainLoaded& loaded, bool preview, bool waterFrameOnly,
         std::shared_ptr<const MapData::TerrainGridSnapshot> source);
     void ClearSelection();
-    void SelectInstance(int instance, int modifiers);
-    void SelectBox(const QVector<int>& instances, int modifiers);
+    void SelectInstance(int request, int modifiers); // 来源请求编号，-1 为未命中
+    void SelectBox(const QVector<int>& requests, int modifiers);
     void PresentSelection();
     void SelectGround(double x, double y, int modifiers);
     [[nodiscard]] bool HandleAt(double x, double y) const;

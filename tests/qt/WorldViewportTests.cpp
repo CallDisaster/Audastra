@@ -1561,7 +1561,7 @@ void WorldViewportTests::AnimationPauseStepAndCaptureStayBound() {
     QCOMPARE(capture.value->animation->hiddenInstances, std::size_t{1});
     QCOMPARE(player.Picking()->instances.size(), std::size_t{1});
     QCOMPARE(player.Picking()->instanceRequests.front(), std::uint32_t{1});
-    QSignalSpy picked(&viewport, &WorldViewport::InstanceClicked);
+    QSignalSpy picked(&viewport, &WorldViewport::RequestClicked);
     const auto fullApiSize = api.structSize;
     api.structSize = static_cast<std::uint32_t>(offsetof(War3RenderPluginApiV2, getEditorCompletedFrame));
     QTest::mouseClick(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(160, 120));
@@ -1569,7 +1569,24 @@ void WorldViewportTests::AnimationPauseStepAndCaptureStayBound() {
     QVERIFY(viewport.HoverText().contains(QStringLiteral("缺少同帧姿势/显隐绘制回执"))); // 旧尾部不回退 AABB/像素辅助。
     api.structSize = fullApiSize; Frame(&state);
     QTest::mouseClick(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(160, 120));
+    // 请求 0 采样失败（前 200ms 零缩放）只能是排在最后的边界级；先轮到可见的来源请求 1。
+    QCOMPARE(picked.size(), qsizetype{1}); QCOMPARE(picked.first()[0].toInt(), 1);
+    // 同一点再单击（起点是请求 1）轮换到采样失败的请求 0：它不在点选表里，只有排在最后的边界级。
+    viewport.SetClickCycleAnchor(1u); picked.clear();
+    QTest::mouseClick(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(160, 120));
     QCOMPARE(picked.size(), qsizetype{1}); QCOMPARE(picked.first()[0].toInt(), 0);
+    viewport.SetClickCycleAnchor(std::nullopt);
+    // 框选按名册：请求 0 这一帧不在点选表里，摆放中心在框内照样选中（下面全部可见时再框一次，结果相同）。
+    QCOMPARE(viewport.PickTableCount(), std::size_t{1}); QCOMPARE(viewport.ModelInstanceCount(), std::size_t{2});
+    QSignalSpy phaseBox(&viewport, &WorldViewport::RequestsBoxSelected);
+    {
+        QTest::mousePress(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
+        QMouseEvent move(QEvent::MouseMove, QPointF(300, 220), QPointF(300, 220), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&viewport, &move);
+        QTest::mouseRelease(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(300, 220));
+    }
+    QTRY_COMPARE(phaseBox.size(), qsizetype{1}); // 完成帧未到时框选会等一帧再判定
+    QCOMPARE(qvariant_cast<QVector<int>>(phaseBox.first()[0]), (QVector<int>{0, 1}));
     api.getFrameMetrics = [](War3RendererHandle h, std::uint64_t after, War3RenderFrameMetricsV2* records,
         std::uint32_t capacity, War3RenderFrameMetricsPageV2* page) -> std::int32_t {
         if (static_cast<BackendState*>(h)->redrawOnCompleted) Frame(h);
@@ -1590,7 +1607,7 @@ void WorldViewportTests::AnimationPauseStepAndCaptureStayBound() {
     player.Step(); QTRY_VERIFY(player.Frame()->contentVersion > visibleContent);
     QCOMPARE(state.editor.completed.skin.contentVersion, visibleContent); // 最新CPU已经推进，真正显示的姿势仍保留。
     picked.clear(); QTest::mouseClick(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(160, 120));
-    QCOMPARE(picked.size(), qsizetype{1}); QCOMPARE(picked.first()[0].toInt(), 0);
+    QCOMPARE(picked.size(), qsizetype{1}); QCOMPARE(picked.first()[0].toInt(), 1); // 显示中的姿势里请求 0 仍零缩放
     state.freezeCompletedDraw = false; Frame(&state);
     {
         // 点选历史只留仍可能在屏幕上的帧：比最近一次成功呈现的完成帧更旧的历史随下一帧接收退回，
@@ -1658,7 +1675,7 @@ void WorldViewportTests::AnimationPauseStepAndCaptureStayBound() {
             return instance.identity.value == specs[1].identity.value && instance.elapsedMs == 500; }));
         Frame(&state);
     }
-    QSignalSpy boxed(&viewport, &WorldViewport::InstancesBoxSelected);
+    QSignalSpy boxed(&viewport, &WorldViewport::RequestsBoxSelected);
     QTest::mousePress(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
     QMouseEvent boxMove(QEvent::MouseMove, QPointF(300, 220), QPointF(300, 220), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(&viewport, &boxMove);
@@ -1670,6 +1687,20 @@ void WorldViewportTests::AnimationPauseStepAndCaptureStayBound() {
     AnimationEdit edit; edit.identity = specs[0].identity; edit.elapsedMs = 500;
     player.Edit(edit);
     QTRY_VERIFY(player.Frame() && player.Frame()->hiddenInstances == 0);
+    {
+        // 两个实例都可见的相位：点选表和名册一样大，框选结果与采样失败相位逐项相同。
+        Frame(&state);
+        QTRY_COMPARE(viewport.PickTableCount(), std::size_t{2});
+        QSignalSpy visibleBox(&viewport, &WorldViewport::RequestsBoxSelected);
+        {
+            QTest::mousePress(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
+            QMouseEvent move(QEvent::MouseMove, QPointF(300, 220), QPointF(300, 220), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&viewport, &move);
+            QTest::mouseRelease(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(300, 220));
+        }
+        QTRY_COMPARE(visibleBox.size(), qsizetype{1});
+        QCOMPARE(qvariant_cast<QVector<int>>(visibleBox.first()[0]), (QVector<int>{0, 1}));
+    }
     const auto beforePlay = state.matrixUploads;
     player.SetPlaying(true);
     QTRY_VERIFY(state.matrixUploads > beforePlay);

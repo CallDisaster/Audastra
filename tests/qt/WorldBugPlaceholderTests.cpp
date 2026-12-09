@@ -5,6 +5,8 @@
 #include <QApplication>
 #include <QSignalSpy>
 #include <QTest>
+#include <algorithm>
+#include <limits>
 
 using namespace War3Map;
 using namespace War3Map::Modules;
@@ -149,7 +151,7 @@ public:
     }
     static std::size_t GeometryCount(const WorldViewport& viewport) { return viewport.animationPickHistory_.size(); }
     static std::size_t PreparationCount(const WorldViewport& viewport) { return viewport.bugPreparationHistory_.size(); }
-    static Result<std::vector<Render::ModelPickHit>> PickOriginals(WorldViewport& viewport, QPointF point) {
+    static Result<std::vector<WorldViewport::PickedRequest>> PickOriginals(WorldViewport& viewport, QPointF point) {
         const auto view = viewport.ReadPickingFrame();
         if (!view.Succeeded()) return {std::nullopt, view.diagnostics};
         return viewport.PickInstancesAt(point, *view.value);
@@ -215,7 +217,7 @@ private slots:
         if (refusal == 5) current = false;
         if (refusal == 6) state.editor.metrics.back().flags &= ~WAR3_RENDER_FRAME_METRICS_WINDOW_ATTACHED;
         QSignalSpy bugs(&viewport, &WorldViewport::BugPlaceholderClicked);
-        QSignalSpy originals(&viewport, &WorldViewport::InstanceClicked);
+        QSignalSpy originals(&viewport, &WorldViewport::RequestClicked);
         QVERIFY(bugs.isValid()); QVERIFY(originals.isValid());
         std::vector<MapData::PlacementId> signalled;
         connect(&viewport, &WorldViewport::BugPlaceholderClicked, &viewport,
@@ -382,7 +384,7 @@ private slots:
             state.editor.metrics.back().presentResult = 0x087a0001;
         }
         QSignalSpy bugs(&viewport, &WorldViewport::BugPlaceholderClicked);
-        QSignalSpy originals(&viewport, &WorldViewport::InstanceClicked);
+        QSignalSpy originals(&viewport, &WorldViewport::RequestClicked);
         QSignalSpy ground(&viewport, &WorldViewport::GroundClicked);
         QVERIFY(bugs.isValid()); QVERIFY(originals.isValid()); QVERIFY(ground.isValid());
         const QPoint point(refusal == 1 ? 220 : 160, 120);
@@ -481,7 +483,7 @@ private slots:
         QVERIFY(ordinary.Succeeded()); QCOMPARE(ordinary.value->size(), std::size_t{1});
         QCOMPARE(ordinary.value->front().distance, static_cast<double>(124 - originalZ));
         QSignalSpy bugs(&viewport, &WorldViewport::BugPlaceholderClicked);
-        QSignalSpy originals(&viewport, &WorldViewport::InstanceClicked);
+        QSignalSpy originals(&viewport, &WorldViewport::RequestClicked);
         QSignalSpy ground(&viewport, &WorldViewport::GroundClicked);
         QVERIFY(bugs.isValid()); QVERIFY(originals.isValid()); QVERIFY(ground.isValid());
         // 原摆放的合成方块顶在 originalZ+4；比占位顶低就是占位离镜头近。
@@ -489,16 +491,64 @@ private slots:
         QTest::mouseClick(&viewport, Qt::LeftButton, Qt::ShiftModifier, QPoint(160, 120));
         QCOMPARE(bugs.size(), placeholderFirst ? qsizetype{1} : qsizetype{0});
         QCOMPARE(originals.size(), placeholderFirst ? qsizetype{0} : qsizetype{1});
-        if (!placeholderFirst) QCOMPARE(originals.front()[0].toInt(), 0);
+        if (!placeholderFirst) QCOMPARE(originals.front()[0].toInt(), 1); // 健康方块是来源请求 1
         QCOMPARE(ground.size(), qsizetype{0}); QCOMPARE(state.rgbaCalls, 0);
         // 原地再点：占位之后轮到被它罩住的普通命中，普通命中轮完回到占位（单位站在占位方块里也点得到）。
         if (placeholderFirst) {
             QTest::mouseClick(&viewport, Qt::LeftButton, Qt::ShiftModifier, QPoint(160, 120));
             QCOMPARE(bugs.size(), qsizetype{1}); QCOMPARE(originals.size(), qsizetype{1});
-            QCOMPARE(originals.front()[0].toInt(), 0);
+            QCOMPARE(originals.front()[0].toInt(), 1);
             QTest::mouseClick(&viewport, Qt::LeftButton, Qt::ShiftModifier, QPoint(160, 120));
             QCOMPARE(bugs.size(), qsizetype{2}); QCOMPARE(originals.size(), qsizetype{1});
         }
+    }
+    // 坏模型占位是严格命中，排在看不见的实例（边界级）前面：即使边界盒的顶比占位顶离镜头更近，
+    // 第一次单击也先选占位；原地再点轮到看不见的那个，再点回到占位。
+    void PlaceholderRanksAboveInvisibleBoundaryHit() {
+        PlaceholderBackend state; auto backend = state.Api();
+        EditorPresentationFixture<PlaceholderBackend>::Enable(backend, state.editor);
+        backend.captureEditorPresentationFrameRgba = PlaceholderBackend::EditorCapture;
+        WorldViewport viewport(nullptr, &backend); viewport.resize(320, 240); QVERIFY(BindTerrain(viewport));
+        viewport.show(); QApplication::processEvents(); QVERIFY(viewport.RendererReady());
+        Fixture source({}, 0, kSourceScale); source.PoseFailure();
+        // 第二个健康 cube 移到中心射线、放进占位方块里，再让它这一帧整模型不可见（GEOA 全隐）。
+        constexpr float originalZ = 16;
+        auto& original = source.frame->instances[1].instance;
+        const std::array<float, 3> offset{-original.transform[3], -original.transform[7], originalZ};
+        original.transform[3] = original.transform[7] = 0; original.transform[11] += offset[2];
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            source.frame->pickBounds[1].box[axis] += offset[axis];
+            source.frame->pickBounds[1].box[axis + 3] += offset[axis];
+        }
+        // 边界级按请求自己的摆放矩阵定中心，摆放矩阵和画出来的实例一起挪。
+        std::copy_n(std::begin(original.transform), 12, std::begin(source.frame->states[1].transform));
+        auto& hiddenPose = source.frame->poses[1]; hiddenPose.noVisibleGeometry = true;
+        std::fill_n(source.frame->alphas.begin() + hiddenPose.firstAlpha, hiddenPose.alphaCount, 0.0f);
+        // 全动作包络从 -100 到 100：按摆放中心截到 16-32..100，顶比占位顶（64）高。
+        constexpr float big = std::numeric_limits<float>::max();
+        source.frame->requestBounds.assign(source.scene->specs.size(), {big, big, big, -big, -big, -big});
+        source.frame->requestBounds[1] = {-50, -50, -100, 50, 50, 100};
+        QVERIFY(viewport.SetAnimationScene(source.scene, source.frame, Render::AnimationPickingScene(*source.scene, *source.frame)));
+        PlaceholderBackend::Frame(&state);
+        WorldModelBugPlaceholderPresenter presenter(&viewport);
+        presenter.Bind(source.scene, source.registry, source.owners, [] { return true; }, source.Flags());
+        QCOMPARE(presenter.Count(), std::size_t{1});
+        PlaceholderBackend::Frame(&state); state.drawEnabled = false;
+        const auto ordinary = WorldViewportPickHistoryTestAccess::PickOriginals(viewport, QPoint(160, 120));
+        QVERIFY(ordinary.Succeeded()); QCOMPARE(ordinary.value->size(), std::size_t{1});
+        QCOMPARE(ordinary.value->front().request, std::uint32_t{1});
+        QCOMPARE(ordinary.value->front().grade, std::uint32_t{2});
+        // 同一镜头下占位顶的命中距离是 128 - kPlaceholderTop（上面 124 - originalZ 的同一换算）。
+        QVERIFY(ordinary.value->front().distance < 128.0 - kPlaceholderTop);
+        QSignalSpy bugs(&viewport, &WorldViewport::BugPlaceholderClicked);
+        QSignalSpy originals(&viewport, &WorldViewport::RequestClicked);
+        QTest::mouseClick(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(160, 120));
+        QCOMPARE(bugs.size(), qsizetype{1}); QCOMPARE(originals.size(), qsizetype{0});
+        QTest::mouseClick(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(160, 120));
+        QCOMPARE(bugs.size(), qsizetype{1}); QCOMPARE(originals.size(), qsizetype{1});
+        QCOMPARE(originals.front()[0].toInt(), 1);
+        QTest::mouseClick(&viewport, Qt::LeftButton, Qt::NoModifier, QPoint(160, 120));
+        QCOMPARE(bugs.size(), qsizetype{2}); QCOMPARE(originals.size(), qsizetype{1});
     }
     void ReadOnlyKnownRecordsUseCompletedLayerWithoutBusinessPicking() {
         PlaceholderBackend state; auto backend = state.Api();

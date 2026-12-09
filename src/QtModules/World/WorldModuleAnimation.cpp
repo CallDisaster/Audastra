@@ -690,9 +690,9 @@ void WorldModule::SetupAnimationControls() {
             if (newScene) ValidateSelection();
             else if (selection_) {
                 const auto request=instanceDiagnosticRequests_.find({selection_->file,selection_->index});
-                if (request!=instanceDiagnosticRequests_.end()) viewport_->SetSelectedInstance(InstanceOfRequest(request->second));
-                else viewport_->SetSelectedInstance(SelectedRequest() ? InstanceOfRequest(*SelectedRequest()) : std::nullopt);
-            } else viewport_->SetSelectedInstance(std::nullopt);
+                if (request!=instanceDiagnosticRequests_.end()) viewport_->SetSelectedRequest(request->second);
+                else viewport_->SetSelectedRequest(SelectedRequest());
+            } else viewport_->SetSelectedRequest(std::nullopt);
             const auto targets=SelectionOverlayTargets(*scene_,selectedPlacements_,instanceDiagnosticRequests_);
             if (newScene || targets!=overlayTargets) { UpdateOverlay(); overlayTargets=targets; }
         }

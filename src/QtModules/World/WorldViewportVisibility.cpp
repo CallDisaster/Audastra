@@ -145,10 +145,8 @@ bool WorldViewport::RefreshEditorVisibility() try {
         }
     } else accepted = UpdateStaticVisibility(false);
     if (!accepted) SetStatus(tr("显隐掩码与当前模型或姿势不一致，更新未接收"));
-    else if (selectedInstance_ && models_ && *selectedInstance_ < models_->instanceRequests.size()
-        && models_->instanceRequests[*selectedInstance_] != Render::kBakedInstance
-        && instanceVisible_ && !instanceVisible_(models_->instanceRequests[*selectedInstance_])) {
-        CancelMove(); selectedInstance_.reset();
+    else if (selectedRequest_ && instanceVisible_ && !instanceVisible_(*selectedRequest_)) {
+        CancelMove(); selectedInstance_.reset(); selectedRequest_.reset();
     }
     return accepted;
 } catch (...) { editorVisibilityDirty_ = true; SetStatus(tr("显隐回调失败，呈现状态未确认")); return false; }

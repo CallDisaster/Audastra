@@ -98,7 +98,7 @@ Result<War3RenderInstanceRosterResultV2> WorldViewport::PollAnimationRoster(std:
     auto result = animationRenderer_->PollRoster(ticket);
     if (!result.Succeeded() || result.value->state == WAR3_RENDER_ROSTER_QUEUED) return result;
     if (result.value->state == WAR3_RENDER_ROSTER_COMPLETED) {
-        CancelMove(); selectedInstance_.reset();
+        CancelMove(); selectedInstance_.reset(); selectedRequest_.reset();
         models_ = std::move(pendingInstanceRoster_->picking);
         animationScene_ = std::move(pendingInstanceRoster_->scene);
         animationFrame_ = std::move(pendingInstanceRoster_->frame);
@@ -236,7 +236,7 @@ bool WorldViewport::SetAnimationScene(std::shared_ptr<const Render::AnimatedMode
     if (renderer_) {
         if (!SubmitAnimation(scene, frame, bridge)) return false;
     }
-    CancelMove(); selectedInstance_.reset(); models_=std::move(picking);
+    CancelMove(); selectedInstance_.reset(); selectedRequest_.reset(); models_=std::move(picking);
     animationScene_=std::move(scene); animationFrame_=std::move(frame); animationRenderer_=std::move(bridge);
     animationPickingCurrent_ = true;
     RetainAnimationPickFrame();
@@ -312,13 +312,11 @@ bool WorldViewport::UpdateAnimationFrame(std::shared_ptr<const Render::Animation
         animationPickingScratch_.skippedInstances = prepared->picking.skippedInstances;
     } else Render::AnimationPickingInstances(*animationScene_,*frame,animationPickingScratch_);
     auto& next=animationPickingScratch_;
+    // 选中按请求保留：这一帧没有可见几何（不在新点选表里）只让 selected 为空，下一帧回来时照旧找回。
     std::optional<std::uint32_t> selected;
-    if (selectedInstance_ && models_ && *selectedInstance_<models_->instanceRequests.size()) {
-        const auto request=models_->instanceRequests[*selectedInstance_];
-        if (request!=Render::kBakedInstance) {
-            const auto found=std::find(next.instanceRequests.begin(),next.instanceRequests.end(),request);
-            if (found!=next.instanceRequests.end()) selected=static_cast<std::uint32_t>(found-next.instanceRequests.begin());
-        }
+    if (selectedRequest_) {
+        const auto found=std::find(next.instanceRequests.begin(),next.instanceRequests.end(),*selectedRequest_);
+        if (found!=next.instanceRequests.end()) selected=static_cast<std::uint32_t>(found-next.instanceRequests.begin());
     }
     timing.pickingNs = nanoseconds(pickingStarted);
     if (renderer_) {
@@ -357,9 +355,14 @@ bool WorldViewport::UpdateAnimationFrame(std::shared_ptr<const Render::Animation
     RetainAnimationPickFrame(prepared);
     NotifyAcceptedAnimationFrame();
     MarkRenderActivity();
-    const bool hiddenSelection=selectedInstance_.has_value() && !selected.has_value();
     selectedInstance_=selected;
-    if (hiddenSelection) CancelMove();
+    // 选中对象不在新点选表里时：采样失败或移出视野照旧取消拖动；只是这一帧没有可见几何（透明度动画）不取消。
+    // 编辑器隐藏/锁定由显隐刷新取消，场景重建另行清空选中。
+    if (selectedRequest_ && !selected && animationFrame_) {
+        const auto pose=std::find_if(animationFrame_->poses.begin(),animationFrame_->poses.end(),
+            [&](const auto& link) { return link.requestIndex==*selectedRequest_; });
+        if (pose==animationFrame_->poses.end() || pose->hidden || pose->outsideView) CancelMove();
+    }
     timing.installNs = nanoseconds(installStarted);
     const auto observerStarted = Clock::now();
     if (measurementEnabled_) emit MeasurementFrameAccepted();

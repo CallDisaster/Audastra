@@ -135,15 +135,29 @@ std::optional<std::array<double, 3>> WorldViewport::PickSurfaceAt(QPointF point,
 bool WorldViewport::IsInstanceSelectable(std::uint32_t instance) const {
     if (!models_ || instance >= models_->instances.size() || instance >= models_->instanceRequests.size()) return false;
     const auto request = models_->instanceRequests[instance];
-    return request != Render::kBakedInstance && (!instanceVisible_ || instanceVisible_(request))
-        && (!instanceSelectable_ || instanceSelectable_(request));
+    return request != Render::kBakedInstance && IsRequestSelectable(request);
+}
+
+bool WorldViewport::IsRequestSelectable(std::uint32_t request) const {
+    return (!instanceVisible_ || instanceVisible_(request)) && (!instanceSelectable_ || instanceSelectable_(request));
+}
+
+std::optional<std::uint32_t> WorldViewport::InstanceOfRequest(std::uint32_t request) const {
+    if (!models_ || request == Render::kBakedInstance) return std::nullopt;
+    const auto found = std::find(models_->instanceRequests.begin(), models_->instanceRequests.end(), request);
+    if (found == models_->instanceRequests.end()) return std::nullopt;
+    return static_cast<std::uint32_t>(found - models_->instanceRequests.begin());
 }
 
 std::optional<std::array<double, 3>> WorldViewport::ProjectInstanceCenter(std::uint32_t instance,
     const Render::ViewProjectionFrame& frame) const {
     if (!models_ || instance >= models_->instances.size()) return std::nullopt;
+    return ProjectPlacementCenter(models_->instances[instance].transform, frame);
+}
+
+std::optional<std::array<double, 3>> WorldViewport::ProjectPlacementCenter(const float* t,
+    const Render::ViewProjectionFrame& frame) const {
     // 选择以摆放的世界中心为准，不以可能很大的模型包围盒边缘判定框选。
-    const auto* t = models_->instances[instance].transform;
     const auto& m = frame.rowMajorViewProjection;
     const double x = t[3], y = t[7], z = t[11];
     const double cx = x * m[0] + y * m[4] + z * m[8] + m[12];
@@ -378,9 +392,41 @@ Result<WorldViewport::CompletedModelPickFrame> WorldViewport::ReadCompletedAnima
     return Result<CompletedModelPickFrame>::Failure("World", "WORLD_MODEL_PICK_OWNER_FAILED", "无法拥有实际完成帧的点选数据，未改用最新提交姿势。");
 }
 
-Result<std::vector<Render::ModelPickHit>> WorldViewport::PickInstancesAt(QPointF point,
+WorldViewport::RosterIdentity WorldViewport::CurrentRosterIdentity() const noexcept {
+    if (animationScene_) return {animationScene_.get(), animationScene_->generation, animationScene_->sceneVersion};
+    return {models_.get(), 0, 0};
+}
+
+Result<std::vector<std::uint32_t>> WorldViewport::BoxSelectedRequests(const QRectF& rectangle,
+    const Render::ViewProjectionFrame& frame) const try {
+    using Output = Result<std::vector<std::uint32_t>>;
+    std::vector<std::uint32_t> requests;
+    const auto inside = [&](const float* transform) {
+        const auto center = ProjectPlacementCenter(transform, frame);
+        return center && rectangle.contains(QPointF((*center)[0], (*center)[1]));
+    };
+    if (animationScene_) {
+        // 名册是动画场景的全部来源请求，用每个请求自己的摆放矩阵（帧里的实例状态）；
+        // 这一帧有没有可见几何、在不在视野里都不影响，烘焙网格不在名册里。
+        if (!animationFrame_ || animationFrame_->states.size() != animationScene_->specs.size()
+            || animationFrame_->sceneVersion != animationScene_->sceneVersion)
+            return Output::Failure("World", "WORLD_BOX_ROSTER_STALE", "动画帧与当前场景名册不一致，本次框选已取消。");
+        for (std::uint32_t request = 0; request < animationFrame_->states.size(); ++request)
+            if (IsRequestSelectable(request) && inside(animationFrame_->states[request].transform.data())) requests.push_back(request);
+        return Output::Success(std::move(requests));
+    }
+    if (!models_) return Output::Success(std::move(requests));
+    for (std::uint32_t index = 0; index < models_->instances.size(); ++index)
+        if (IsInstanceSelectable(index) && inside(models_->instances[index].transform))
+            requests.push_back(models_->instanceRequests[index]);
+    return Output::Success(std::move(requests));
+} catch (const std::bad_alloc&) {
+    return Result<std::vector<std::uint32_t>>::Failure("World", "WORLD_BOX_ALLOCATION", "框选结果内存不足，本次框选已取消。");
+}
+
+Result<std::vector<WorldViewport::PickedRequest>> WorldViewport::PickInstancesAt(QPointF point,
     const Render::ViewProjectionFrame& requestedView) const {
-    using Output = Result<std::vector<Render::ModelPickHit>>;
+    using Output = Result<std::vector<PickedRequest>>;
     if (!models_) {
         if (!animationScene_) return Output::Success({});
         return Output::Failure("World", "WORLD_MODEL_PICK_UNAVAILABLE", "当前动画帧没有摆放映射。");
@@ -404,7 +450,16 @@ Result<std::vector<Render::ModelPickHit>> WorldViewport::PickInstancesAt(QPointF
     if (animationScene_->specs.size() > std::numeric_limits<std::uint32_t>::max())
         return Output::Failure("World", "WORLD_MODEL_PICK_BUDGET", "实例请求编号无法由当前点选接口表达。");
     limits.maxInstances = static_cast<std::uint32_t>(animationScene_->specs.size());
-    const auto queried = Render::PickAnimatedModelInstances(*scene, *pick.frame, pick.visibility,
+    // 看不见的实例（本帧没有可见几何、或采样失败）按摆放中心的带上限盒排在最后；
+    // 有坏模型占位的采样失败实例走占位点选，不在这里重复给边界级。
+    limits.boundaryHits = true;
+    auto visibility = pick.visibility;
+    if (const auto owned = bugPlaceholderPicking_; owned && owned->plan && owned->plan->sourceScene == scene) {
+        visibility.boundaryExcluded.assign(scene->specs.size(), 0);
+        for (const auto& marker : owned->plan->markers)
+            if (marker.request < visibility.boundaryExcluded.size()) visibility.boundaryExcluded[marker.request] = 1;
+    }
+    const auto queried = Render::PickAnimatedModelInstances(*scene, *pick.frame, visibility,
         pick.visibility.binding, ray.value->ray, ray.value->maxDistance, limits);
     if (!queried.Succeeded()) return {std::nullopt, queried.diagnostics};
     const auto afterView = ReadPickingFrame();
@@ -421,16 +476,13 @@ Result<std::vector<Render::ModelPickHit>> WorldViewport::PickInstancesAt(QPointF
     const auto& result = *queried.value;
     // 个别模型无法精确判定（坏资源、未知选择标志、预算）只影响那些模型：其余已证实的网格/碰撞命中照常使用，
     // 不能让一个坏模型使整张图都点不中。未命中时如实说明覆盖不完整，不冒称确定未命中。
-    std::vector<Render::ModelPickHit> hits; hits.reserve(result.hits.size());
+    // 命中按来源请求交出：边界级和只有碰撞命中的姿势本来就不在当前帧点选表里，不经点选表下标转换。
+    std::vector<PickedRequest> hits; hits.reserve(result.hits.size());
     for (const auto& hit : result.hits) {
-        if ((hit.grade != 8 && hit.grade != 4) || hit.renderedInstance >= pick.frame->instances.size() ||
-            hit.requestIndex >= scene->specs.size() || scene->specs[hit.requestIndex].identity != hit.identity ||
-            std::find(pick.picking->instanceRequests.begin(), pick.picking->instanceRequests.end(), hit.requestIndex) == pick.picking->instanceRequests.end())
+        if ((hit.grade != 8 && hit.grade != 4 && hit.grade != 2) || hit.renderedInstance >= pick.frame->instances.size() ||
+            hit.requestIndex >= scene->specs.size() || scene->specs[hit.requestIndex].identity != hit.identity)
             return Output::Failure("World", "WORLD_MODEL_PICK_IDENTITY", "精确命中的实例身份与当前请求不一致。");
-        const auto found = std::find(models_->instanceRequests.begin(), models_->instanceRequests.end(), hit.requestIndex);
-        if (found == models_->instanceRequests.end())
-            return Output::Failure("World", "WORLD_MODEL_PICK_IDENTITY", "精确命中没有当前摆放映射，选择已取消。");
-        hits.push_back({static_cast<std::uint32_t>(found - models_->instanceRequests.begin()), hit.distance});
+        hits.push_back({hit.requestIndex, hit.distance, hit.grade});
     }
     const bool incomplete = result.budgetExceeded || !result.meshComplete || !result.collisionComplete;
     const bool empty = hits.empty();
@@ -580,16 +632,17 @@ bool WorldViewport::DeferSelection(QPointF point, Qt::KeyboardModifiers modifier
     ++selectionRetries_;
     const auto serial = selectionGestureSerial_, revision = pressRevision_;
     const auto view = pressView_; const auto policy = pressModelPolicy_; const auto anchor = pressPosition_;
-    QTimer::singleShot(16, this, [this, serial, revision, view, policy, anchor, point, modifiers, box] {
+    const auto roster = pressRoster_;
+    QTimer::singleShot(16, this, [this, serial, revision, view, policy, anchor, roster, point, modifiers, box] {
         if (serial != selectionGestureSerial_ || revision != revision_ || !isVisible() ||
             destroying_ || pickingSuspended_ || failed_ || dragButton_ != Qt::NoButton || placing_ || brushMode_) return;
         // 只重试同一手势；新相机/来源/显隐仍由完成帧核对拒绝，不混用旧姿势。
         const auto oldView = pressView_; const auto oldPolicy = pressModelPolicy_;
-        const auto oldAnchor = pressPosition_; const auto oldModifiers = selectionModifiers_;
-        pressView_ = view; pressRevision_ = revision; pressModelPolicy_ = policy;
+        const auto oldAnchor = pressPosition_; const auto oldModifiers = selectionModifiers_; const auto oldRoster = pressRoster_;
+        pressView_ = view; pressRevision_ = revision; pressModelPolicy_ = policy; pressRoster_ = roster;
         pressPosition_ = anchor; selectionModifiers_ = modifiers;
         if (box) FinishSelectionBox(point); else FinishClick(point, modifiers);
-        pressView_ = oldView; pressModelPolicy_ = oldPolicy; pressPosition_ = oldAnchor;
+        pressView_ = oldView; pressModelPolicy_ = oldPolicy; pressPosition_ = oldAnchor; pressRoster_ = oldRoster;
         selectionModifiers_ = oldModifiers;
     });
     ClearCoordinates(tr("等待当前姿势完成绘制后选取…"));
@@ -654,13 +707,16 @@ void WorldViewport::FinishClick(QPointF point, Qt::KeyboardModifiers modifiers) 
     const auto again = point - lastClickPoint_;
     const bool sameSpot = std::abs(again.x()) + std::abs(again.y()) < 3;
     const bool afterBug = sameSpot && lastClickWasBugPlaceholder_;
-    const auto anchor = selectedInstance_ ? selectedInstance_ : clickCycleAnchor_;
+    const auto anchor = selectedRequest_ ? selectedRequest_ : clickCycleAnchor_;
+    // 占位方块是严格命中，排在边界级（看不见的实例）前面：只和最前面的三角形/碰撞命中比距离。
+    const auto strict = hits.Succeeded() ? std::find_if(hits.value->begin(), hits.value->end(),
+        [](const auto& hit) { return hit.grade != 2; }) : std::vector<PickedRequest>::const_iterator{};
     bool chooseBug = false;
-    if (*bug.value && (!hits.Succeeded() || hits.value->empty() || (*bug.value)->distance <= hits.value->front().distance)) {
+    if (*bug.value && (!hits.Succeeded() || strict == hits.value->cend() || (*bug.value)->distance <= strict->distance)) {
         if (!hits.Succeeded() || hits.value->empty() || !sameSpot) chooseBug = true;
         else if (!afterBug) {
             const auto current = anchor ? std::find_if(hits.value->begin(), hits.value->end(),
-                [&](const auto& hit) { return hit.instance == *anchor; }) : hits.value->end();
+                [&](const auto& hit) { return hit.request == *anchor; }) : hits.value->end();
             chooseBug = current == hits.value->end() || current + 1 == hits.value->end();
         }
     }
@@ -678,20 +734,20 @@ void WorldViewport::FinishClick(QPointF point, Qt::KeyboardModifiers modifiers) 
     if (!hits.value->empty()) {
         std::size_t next = 0;
         if (anchor && sameSpot && !afterBug) {
-            const auto current = std::find_if(hits.value->begin(), hits.value->end(), [&](const auto& hit) { return hit.instance == *anchor; });
+            const auto current = std::find_if(hits.value->begin(), hits.value->end(), [&](const auto& hit) { return hit.request == *anchor; });
             if (current != hits.value->end()) next = static_cast<std::size_t>(current - hits.value->begin() + 1) % hits.value->size();
         }
-        chosen = static_cast<int>((*hits.value)[next].instance);
+        chosen = static_cast<int>((*hits.value)[next].request);
     }
     lastClickPoint_ = point;
     selectedCoordinate_ = picked.value->hit;
     auto selection = selectedCoordinate_ ? tr("已选：%1").arg(CoordinateText(*selectedCoordinate_)) : tr("未选择地形坐标");
     if (!hits.diagnostics.empty()) selection += QStringLiteral(" · ") + PickDiagnostic(hits.diagnostics);
     SetCoordinateTexts(hoverText_, std::move(selection));
-    if (chosen >= 0) emit InstanceClicked(chosen, static_cast<int>(modifiers));
+    if (chosen >= 0) emit RequestClicked(chosen, static_cast<int>(modifiers));
     else if (selectedCoordinate_)
         emit GroundClicked(selectedCoordinate_->position[0], selectedCoordinate_->position[1], static_cast<int>(modifiers));
-    else emit InstanceClicked(-1, static_cast<int>(modifiers));
+    else emit RequestClicked(-1, static_cast<int>(modifiers));
 }
 
 void WorldViewport::FinishSelectionBox(QPointF point) {
@@ -704,17 +760,17 @@ void WorldViewport::FinishSelectionBox(QPointF point) {
     if (!SameView(*pressView_, frame.value->identity)) {
         ClearCoordinates(tr("按下后视图已改变，本次框选已取消")); return;
     }
-    // 框选按摆放中心的屏幕投影判定（与原版一致），只依赖当前完成帧的视图矩阵与显隐/锁定标志；
-    // 不要求动画姿势回执，动画失败或静态回退时同样可用。
-    const QRectF rectangle = QRectF(pressPosition_, point).normalized();
-    QVector<int> selected;
-    for (std::size_t index = 0; index < models_->instances.size(); ++index) {
-        if (!IsInstanceSelectable(static_cast<std::uint32_t>(index))) continue;
-        const auto center = ProjectInstanceCenter(static_cast<std::uint32_t>(index), *frame.value);
-        if (center && rectangle.contains(QPointF((*center)[0], (*center)[1])))
-            selected.push_back(static_cast<int>(index));
+    if (pressRoster_ != CurrentRosterIdentity()) {
+        ClearCoordinates(tr("按下后场景已重建，本次框选已取消")); return;
     }
-    emit InstancesBoxSelected(selected, static_cast<int>(selectionModifiers_));
+    // 框选按摆放中心的屏幕投影判定（与原版一致），只依赖当前完成帧的视图矩阵与显隐/锁定标志；
+    // 不要求动画姿势回执，动画失败或静态回退时同样可用。名册不随逐帧可见性变。
+    const QRectF rectangle = QRectF(pressPosition_, point).normalized();
+    const auto requests = BoxSelectedRequests(rectangle, *frame.value);
+    if (!requests.Succeeded()) { ClearCoordinates(PickDiagnostic(requests.diagnostics)); return; }
+    QVector<int> selected; selected.reserve(static_cast<qsizetype>(requests.value->size()));
+    for (const auto request : *requests.value) selected.push_back(static_cast<int>(request));
+    emit RequestsBoxSelected(selected, static_cast<int>(selectionModifiers_));
 }
 
 void WorldViewport::FinishTerrainBlockSelection(QPointF point) {

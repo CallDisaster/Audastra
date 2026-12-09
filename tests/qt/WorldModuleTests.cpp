@@ -840,6 +840,7 @@ private slots:
     void SharedGridRequiresCompleteCapabilitiesAndKeepsAtomicFrame();
     void PlacementClickDragAndKeys();
     void PickCycleAnchorRotatesOverlaps();
+    void BoxRosterSkipsBehindCameraAndRebuiltScenes();
     void TerrainBrushPreservesCameraAndModels();
     void TerrainBrushUsesSharedTransactionAndUndo();
     void TerrainRemoveWaterUsesOrdinaryStrokeAndUndo();
@@ -1434,11 +1435,11 @@ void WorldModuleTests::NativePlacementFrames() {
     QTRY_VERIFY_WITH_TIMEOUT(previewReady(0), 15000);
     int first = -1;
     for (int index = 1; index < 3 && first < 0; ++index) {
-        viewport->InstanceClicked(index, 0);
-        if (viewport->SelectedInstance()) first = index;
+        viewport->RequestClicked(index, 0);
+        if (viewport->SelectedRequest()) first = index;
     }
     QVERIFY(first >= 0);
-    QVERIFY(viewport->SelectedInstance());
+    QVERIFY(viewport->SelectedRequest());
     const auto beforeRotationVersion = viewport->AnimationTarget()->contentVersion;
     viewport->RotateStarted(0, 0);
     viewport->RotateDragged(256, 128);
@@ -1450,8 +1451,8 @@ void WorldModuleTests::NativePlacementFrames() {
     int second = -1;
     for (int index = 1; index < 3 && second < 0; ++index) {
         if (index == first) continue;
-        viewport->InstanceClicked(index, static_cast<int>(Qt::ShiftModifier));
-        if (viewport->SelectedInstance() && *viewport->SelectedInstance() != static_cast<std::uint32_t>(first))
+        viewport->RequestClicked(index, static_cast<int>(Qt::ShiftModifier));
+        if (viewport->SelectedRequest() && *viewport->SelectedRequest() != static_cast<std::uint32_t>(first))
             second = index;
     }
     QVERIFY(second >= 0);
@@ -3457,6 +3458,8 @@ void WorldModuleTests::PlacementClickDragAndKeys() {
     for (std::size_t i = 0; i < specs.size(); ++i) {
         specs[i].identity = {i + 1, 8}; specs[i].hostKey = std::to_string(i);
         specs[i].model.modelPath = i == 37 ? "synthetic.mdx" : "missing.mdx";
+        // 缺模型的对象也在框选名册里（按摆放中心判定）；摆到视野外，下面的框只针对 37 号。
+        if (i != 37) specs[i].model.position = {4096.0f + 64.0f * static_cast<float>(i), 0, 0};
     }
     specs[37].model.scale = {3.2f, 3.2f, 3.2f}; specs[37].model.position = {-16, -16, 0};
     AnimationLimits limits; limits.retainUnsupportedStatic = true;
@@ -3478,7 +3481,7 @@ void WorldModuleTests::PlacementClickDragAndKeys() {
         current = *next.value; Frame(&state); return true;
     };
     viewport.show(); QTRY_VERIFY(state.frames > 0);
-    QSignalSpy clicked(&viewport, &WorldViewport::InstanceClicked);
+    QSignalSpy clicked(&viewport, &WorldViewport::RequestClicked);
     QSignalSpy started(&viewport, &WorldViewport::MoveStarted);
     QSignalSpy dragged(&viewport, &WorldViewport::MoveDragged);
     QSignalSpy finished(&viewport, &WorldViewport::MoveFinished);
@@ -3491,8 +3494,9 @@ void WorldModuleTests::PlacementClickDragAndKeys() {
     QTRY_VERIFY(viewport.HoverCoordinate().has_value()); // 等到当前视图的完成帧
     Mouse(viewport, QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
     Mouse(viewport, QEvent::MouseButtonRelease, center, Qt::LeftButton, Qt::NoButton);
-    QCOMPARE(clicked.count(), 1); QCOMPARE(clicked.takeFirst().at(0).toInt(), 0);
-    viewport.SetSelectedInstance(0u);
+    QCOMPARE(clicked.count(), 1); QCOMPARE(clicked.takeFirst().at(0).toInt(), 37); // 来源请求编号，不是点选表下标
+    viewport.SetSelectedRequest(37u);
+    QCOMPARE(viewport.SelectedInstance(), std::optional<std::uint32_t>{0});
     const auto camera = viewport.SaveCamera();
     Mouse(viewport, QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
     Mouse(viewport, QEvent::MouseMove, right, Qt::NoButton, Qt::LeftButton);
@@ -3549,7 +3553,7 @@ void WorldModuleTests::PlacementClickDragAndKeys() {
     Mouse(viewport, QEvent::MouseButtonRelease, empty, Qt::LeftButton, Qt::NoButton);
     QVERIFY(clicked.isEmpty()); QCOMPARE(groundClicked.count(), 1); QCOMPARE(groundClicked[0][2].toInt(), 0);
     // 地面手柄：判断通过时空处拖动也改为移动。
-    viewport.SetSelectedInstance(std::nullopt);
+    viewport.SetSelectedRequest(std::nullopt);
     viewport.SetHandleTest([](double x, double) { return x < -80; });
     started.clear(); finished.clear();
     Mouse(viewport, QEvent::MouseButtonPress, empty, Qt::LeftButton, Qt::LeftButton);
@@ -3586,12 +3590,12 @@ void WorldModuleTests::PlacementClickDragAndKeys() {
     viewport.SetPlacing(true);
     Mouse(viewport, QEvent::MouseButtonPress, center, Qt::RightButton, Qt::RightButton);
     QCOMPARE(placingCancelled.count(), 2); QVERIFY(!viewport.Placing());
-    QSignalSpy box(&viewport, &WorldViewport::InstancesBoxSelected);
+    QSignalSpy box(&viewport, &WorldViewport::RequestsBoxSelected);
     Mouse(viewport, QEvent::MouseButtonPress, {100, 70}, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
     Mouse(viewport, QEvent::MouseMove, {210, 170}, Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
     Mouse(viewport, QEvent::MouseButtonRelease, {210, 170}, Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
     QCOMPARE(box.count(), 1);
-    QCOMPARE(box.first().at(0).value<QVector<int>>(), QVector<int>{0});
+    QCOMPARE(box.first().at(0).value<QVector<int>>(), QVector<int>{37});
     QCOMPARE(box.first().at(1).toInt(), static_cast<int>(Qt::ShiftModifier));
     // 巨大模型盒只擦到矩形边不算框选；摆放中心在矩形外。
     scene->modelBounds[0] = {-128, -64, 0, 128, 64, 32};
@@ -3609,7 +3613,7 @@ void WorldModuleTests::PlacementClickDragAndKeys() {
     clicked.clear(); groundClicked.clear();
     Mouse(viewport, QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
     Mouse(viewport, QEvent::MouseButtonRelease, center, Qt::LeftButton, Qt::NoButton);
-    QCOMPARE(request, std::uint32_t{37}); QCOMPARE(clicked.count(), 1); QCOMPARE(clicked[0][0].toInt(), 0);
+    QCOMPARE(request, std::uint32_t{37}); QCOMPARE(clicked.count(), 1); QCOMPARE(clicked[0][0].toInt(), 37);
     // 锁定/选择规则改变后仍能取同一完成姿势，不靠新pose上传或伪造Draw恢复点选。
     QCOMPARE(viewport.AnimationTarget()->contentVersion, contentBeforePolicy);
     QCOMPARE(state.matrixUploads, uploadsBeforePolicy); QCOMPARE(state.frames, framesBeforePolicy);
@@ -3653,7 +3657,7 @@ void WorldModuleTests::PickCycleAnchorRotatesOverlaps() {
     auto scene = AnimationPickingScene(*(*service.value)->Scene(), *current);
     QVERIFY(viewport.SetAnimationScene((*service.value)->Scene(), current, scene));
     viewport.show(); QTRY_VERIFY(state.frames > 0);
-    QSignalSpy clicked(&viewport, &WorldViewport::InstanceClicked);
+    QSignalSpy clicked(&viewport, &WorldViewport::RequestClicked);
     const QPointF center(160, 120);
     Mouse(viewport, QEvent::MouseMove, center, Qt::NoButton, Qt::NoButton);
     QTRY_VERIFY(viewport.HoverCoordinate().has_value()); // 等到当前视图的完成帧
@@ -3675,6 +3679,78 @@ void WorldModuleTests::PickCycleAnchorRotatesOverlaps() {
     QCOMPARE(click(), front);
     viewport.SetClickCycleAnchor(std::nullopt);
     QCOMPARE(click(), front);
+}
+
+// 框选按名册（全部来源请求，按各自摆放矩阵投影中心）：镜头背后的实例（不在点选表里，镜像投影会落在画面中央）
+// 和近平面以内的实例都不选中；框内正常的实例和缺模型的对象（只有摆放中心）照常选中。按下后场景重建则取消，不发信号。
+void WorldModuleTests::BoxRosterSkipsBehindCameraAndRebuiltScenes() {
+    using namespace Render;
+    BackendState state; activeBackend = &state;
+    auto api = modelBackend;
+    api.submitSkinnedModelScene = SkinScene; api.updateSkinMatrices = SkinUpdate;
+    api.getSkinStatus = SkinStatus; api.captureSkinnedFrameRgba = SkinCapture;
+    EditorPresentationFixture<BackendState>::Enable(api, state.editor);
+    WorldViewport viewport(nullptr, &api); state.viewport = &viewport;
+    viewport.resize(320, 240);
+    QVERIFY(BindTerrain(viewport, TestTerrain()));
+    viewport.show(); QTRY_VERIFY(state.frames > 0); // 视图快照要有实际绘制尺寸
+    const auto view = viewport.AnimationViewSnapshot(); QVERIFY(view.physicalWidth > 0 && view.physicalHeight > 0);
+    const auto eye = AnimationWorldCamera(view.camera).eye;
+    const std::array<double, 3> target{view.camera.targetX, view.camera.targetY, view.camera.targetZ};
+    std::array<double, 3> axis{}; double length = 0;
+    for (std::size_t k = 0; k < 3; ++k) { axis[k] = target[k] - eye[k]; length += axis[k] * axis[k]; }
+    length = std::sqrt(length); QVERIFY(length > 16);
+    const auto along = [&](double distance) {
+        return std::array<float, 3>{static_cast<float>(eye[0] + axis[0] / length * distance),
+            static_cast<float>(eye[1] + axis[1] / length * distance), static_cast<float>(eye[2] + axis[2] / length * distance)};
+    };
+    // 0 镜头目标处；1 镜头背后同一条视线上；2 离眼睛 0.5（近平面至少 1）；3 缺模型、摆在镜头目标处。
+    std::vector<AnimationInstanceSpec> specs(4);
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        specs[i].identity = {i + 1, 8}; specs[i].hostKey = std::to_string(i);
+        specs[i].model.modelPath = i == 3 ? "missing.mdx" : "synthetic.mdx";
+    }
+    specs[0].model.position = along(length); specs[1].model.position = along(-length);
+    specs[2].model.position = along(0.5); specs[3].model.position = along(length);
+    AnimationLimits limits; limits.retainUnsupportedStatic = true;
+    const auto reader = [](auto path, auto) -> Result<AnimationResource> {
+        if (path != "synthetic.mdx") return Result<AnimationResource>::Failure("Test", "RESOURCE_NOT_FOUND", "原创夹具无此资源。");
+        return Result<AnimationResource>::Success({
+            AnimationTest::WithoutSyntheticConstantKmtf(MdxTest::BuildTestMdx()), "synthetic", std::string(64, 'a')});
+    };
+    const auto service = ModelAnimationService::Create({8, 12, "Qt-box-roster-synthetic"}, specs, reader, limits);
+    QVERIFY(service.Succeeded());
+    AnimationAdvance initial; initial.worldView = view; initial.worldCamera = AnimationWorldCamera(view.camera);
+    auto prepared = (*service.value)->Prepare(nullptr, initial); QVERIFY(prepared.Succeeded());
+    auto scene = AnimationPickingScene(*(*service.value)->Scene(), **prepared.value);
+    QVERIFY(viewport.SetAnimationScene((*service.value)->Scene(), *prepared.value, scene));
+    // 镜头背后的实例本帧在视野外，不在点选表里；名册仍是全部四个请求。
+    QCOMPARE(viewport.ModelInstanceCount(), std::size_t{4});
+    QVERIFY(std::find(scene->instanceRequests.begin(), scene->instanceRequests.end(), 1u) == scene->instanceRequests.end());
+    QSignalSpy box(&viewport, &WorldViewport::RequestsBoxSelected);
+    Mouse(viewport, QEvent::MouseMove, {160, 120}, Qt::NoButton, Qt::NoButton);
+    QTRY_VERIFY(viewport.HoverCoordinate().has_value()); // 等到当前视图的完成帧
+    Mouse(viewport, QEvent::MouseButtonPress, {4, 4}, Qt::LeftButton, Qt::LeftButton);
+    Mouse(viewport, QEvent::MouseMove, {316, 236}, Qt::NoButton, Qt::LeftButton);
+    Mouse(viewport, QEvent::MouseButtonRelease, {316, 236}, Qt::LeftButton, Qt::NoButton);
+    QCOMPARE(box.count(), 1);
+    QCOMPARE(box.first().at(0).value<QVector<int>>(), (QVector<int>{0, 3}));
+
+    // 按下后换成另一份场景（模拟重建），松开时取消并提示，不按旧名册选中。
+    box.clear();
+    std::vector<AnimationInstanceSpec> rebuilt{specs[0]};
+    const auto other = ModelAnimationService::Create({8, 13, "Qt-box-roster-rebuilt"}, rebuilt, reader, limits);
+    QVERIFY(other.Succeeded());
+    auto otherFrame = (*other.value)->Prepare(nullptr, initial); QVERIFY(otherFrame.Succeeded());
+    Mouse(viewport, QEvent::MouseButtonPress, {4, 4}, Qt::LeftButton, Qt::LeftButton);
+    Mouse(viewport, QEvent::MouseMove, {200, 200}, Qt::NoButton, Qt::LeftButton);
+    QVERIFY(viewport.SetAnimationScene((*other.value)->Scene(), *otherFrame.value,
+        AnimationPickingScene(*(*other.value)->Scene(), **otherFrame.value)));
+    Frame(&state);
+    Mouse(viewport, QEvent::MouseMove, {316, 236}, Qt::NoButton, Qt::LeftButton);
+    Mouse(viewport, QEvent::MouseButtonRelease, {316, 236}, Qt::LeftButton, Qt::NoButton);
+    QTRY_VERIFY(viewport.HoverText().contains(QStringLiteral("框选已取消")));
+    QCOMPARE(box.count(), 0);
 }
 
 void WorldModuleTests::TerrainBrushPreservesCameraAndModels() {

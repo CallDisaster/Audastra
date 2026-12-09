@@ -688,7 +688,7 @@ void WorldModule::ConnectEditing() {
         if (worldDockHost_ && assetDock_ && worldDockHost_->dockWidgetArea(assetDock_) == Qt::BottomDockWidgetArea)
             worldDockHost_->resizeDocks({assetDock_}, {collapsed ? 72 : 240}, Qt::Vertical);
     });
-    connect(viewport_, &WorldViewport::InstanceClicked, this, &WorldModule::SelectInstance);
+    connect(viewport_, &WorldViewport::RequestClicked, this, &WorldModule::SelectInstance);
     connect(viewport_, &WorldViewport::BugPlaceholderClicked, this,
         [this](const MapData::PlacementId& owner, int modifiers) {
             const std::array<Services::WorldObjectId, 1> ids{owner};
@@ -698,7 +698,7 @@ void WorldModule::ConnectEditing() {
             }
             (void)SelectObjects(ids, ViewportSelectionMode(Qt::KeyboardModifiers(modifiers)));
         });
-    connect(viewport_, &WorldViewport::InstancesBoxSelected, this, &WorldModule::SelectBox);
+    connect(viewport_, &WorldViewport::RequestsBoxSelected, this, &WorldModule::SelectBox);
     connect(viewport_, &WorldViewport::TerrainBlockSelected, this, &WorldModule::SelectTerrainBlock);
     connect(viewport_, &WorldViewport::TerrainBlockSelectionCancelled, this, [this] { StopTerrainBlockTool(); UpdateToolState(); });
     connect(viewport_, &WorldViewport::GroundClicked, this, &WorldModule::SelectGround);

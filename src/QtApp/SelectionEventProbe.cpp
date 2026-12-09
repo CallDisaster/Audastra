@@ -171,7 +171,7 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
         const QPointer<War3Map::Modules::WorldViewport> viewport(view);
         const int total = static_cast<int>(view->ModelInstanceCount());
         QVector<int> box;
-        for (int instance = 0; instance < std::min(total, 3000); ++instance) box.push_back(instance);
+        for (int request = 0; request < std::min(total, 3000); ++request) box.push_back(request);
         probe->facts.insert(QStringLiteral("world_instances"), total);
         probe->facts.insert(QStringLiteral("world_box_instances"), box.size());
         auto* page = world->Widget();
@@ -181,14 +181,14 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
         const auto none = [] { return Expect{0, {}, std::nullopt}; };
         const auto emitBox = [viewport, box] {
             if (!viewport || box.size() < 2) return QStringLiteral("摆放不足两个");
-            // 点选表随动画姿势变：只发当前表里还在的下标。
+            // 名册（来源请求）可能在建好框后缩小：只发当前还在的编号。
             const auto current = std::min<qsizetype>(box.size(), static_cast<qsizetype>(viewport->ModelInstanceCount()));
-            emit viewport->InstancesBoxSelected(box.first(current), 0);
+            emit viewport->RequestsBoxSelected(box.first(current), 0);
             return QString();
         };
         const auto clickFirst = [viewport] {
             if (!viewport) return QStringLiteral("世界视口不在了");
-            emit viewport->InstanceClicked(0, 0);
+            emit viewport->RequestClicked(0, 0);
             return QString();
         };
         auto& steps = probe->steps;

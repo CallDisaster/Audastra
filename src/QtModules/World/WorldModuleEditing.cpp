@@ -163,19 +163,18 @@ void WorldModule::ClearSelection() {
     selectionName_.clear(); selectionIconPath_.clear(); selectionType_.reset(); selectionOwner_.reset();
     dragStart_.reset(); dragPosition_.reset(); dragRotation_.reset(); regionDraft_.reset(); cameraDraft_.reset();
     rotationOrigin_.reset(); dragSelectionVersion_.reset(); dragMapKey_.clear();
-    if (viewport_) viewport_->SetSelectedInstance(std::nullopt);
+    if (viewport_) viewport_->SetSelectedRequest(std::nullopt);
 }
 
 void WorldModule::ValidateSelection() {
     (void)RefreshSelectionContext(); // typed身份仍存在即可；没有模型不等于地图对象被删除。
-    if (viewport_) viewport_->SetSelectedInstance(SelectedRequest() ? InstanceOfRequest(*SelectedRequest()) : std::nullopt);
+    if (viewport_) viewport_->SetSelectedRequest(SelectedRequest());
 }
 
 void WorldModule::PresentSelection() {
     selectionName_.clear(); selectionIconPath_.clear(); selectionType_.reset(); selectionOwner_.reset();
     if (selection_) {
-        const auto request = SelectedRequest();
-        viewport_->SetSelectedInstance(request ? InstanceOfRequest(*request) : std::nullopt);
+        viewport_->SetSelectedRequest(SelectedRequest());
         const bool unit = selection_->file == MapData::PlacementFile::Units;
         selectionName_ = QString::fromUtf8(selection_->rawcode);
         const auto first = unit ? ObjectData::ObjectType::Unit : ObjectData::ObjectType::Destructable;
@@ -193,7 +192,7 @@ void WorldModule::PresentSelection() {
             selectionIconPath_.clear(); selectionType_.reset();
         }
     } else {
-        viewport_->SetSelectedInstance(std::nullopt);
+        viewport_->SetSelectedRequest(std::nullopt);
         if (selectedRegion_) selectionName_ = QString::fromUtf8(selectedRegion_->name);
         if (selectedCamera_) selectionName_ = QString::fromUtf8(selectedCamera_->name);
     }
@@ -210,29 +209,27 @@ Services::SelectionMode ViewportSelectionMode(Qt::KeyboardModifiers modifiers) n
     return Services::SelectionMode::Replace;
 }
 
-void WorldModule::SelectInstance(int instance, int modifiers) {
+// 视口按来源请求编号交出单击/框选结果（不是逐帧变化的点选表下标），这里直接按请求换成摆放身份。
+void WorldModule::SelectInstance(int request, int modifiers) {
     std::vector<Services::WorldObjectId> ids;
-    if (instance >= 0 && scene_ && static_cast<std::size_t>(instance) < scene_->instanceRequests.size()) {
-        const auto request = scene_->instanceRequests[static_cast<std::size_t>(instance)];
-        if (request < placementIds_.size()) ids.emplace_back(placementIds_[request]);
-    }
+    if (request >= 0 && static_cast<std::size_t>(request) < placementIds_.size())
+        ids.emplace_back(placementIds_[static_cast<std::size_t>(request)]);
     if (MapPicking()) {
         // 点选不改选择：同一处再次单击时从这一个往后轮换重叠的实例（被拒绝后可以点到后面的）。
-        if (viewport_) viewport_->SetClickCycleAnchor(instance >= 0 ? std::optional(static_cast<std::uint32_t>(instance)) : std::nullopt);
+        if (viewport_) viewport_->SetClickCycleAnchor(request >= 0 ? std::optional(static_cast<std::uint32_t>(request)) : std::nullopt);
         (void)OfferMapPick(!ids.empty() && MapPickTargetable(ids.front()) ? std::optional(ids.front()) : std::nullopt);
         return;
     }
     (void)SelectObjects(ids, ViewportSelectionMode(Qt::KeyboardModifiers(modifiers)));
 }
 
-void WorldModule::SelectBox(const QVector<int>& instances, int modifiers) {
+void WorldModule::SelectBox(const QVector<int>& requests, int modifiers) {
     if (MapPicking()) return; // 点选只认单击
     std::vector<Services::WorldObjectId> ids;
-    for (const auto instance : instances) {
-        if (instance < 0 || !scene_ || static_cast<std::size_t>(instance) >= scene_->instanceRequests.size()) continue;
-        const auto request = scene_->instanceRequests[static_cast<std::size_t>(instance)];
-        if (request < placementIds_.size()) ids.emplace_back(placementIds_[request]);
-    }
+    ids.reserve(static_cast<std::size_t>(requests.size()));
+    for (const auto request : requests)
+        if (request >= 0 && static_cast<std::size_t>(request) < placementIds_.size())
+            ids.emplace_back(placementIds_[static_cast<std::size_t>(request)]);
     (void)SelectObjects(ids, ViewportSelectionMode(Qt::KeyboardModifiers(modifiers)));
 }
 

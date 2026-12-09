@@ -24,6 +24,7 @@
 #include <QJsonObject>
 #include <QLibrary>
 #include <QPointF>
+#include <QRectF>
 #include <QVector>
 #include <QElapsedTimer>
 #include <QTimer>
@@ -219,11 +220,16 @@ public:
     bool SetOverlayLines(std::vector<War3RenderOverlayLineV2> lines);
     [[nodiscard]] bool HasOverlaySupport() const noexcept;
     [[nodiscard]] std::size_t OverlayLineCount() const noexcept { return overlay_.size(); } // 当前请求的叠加线段数
-    // 当前选中的实例（场景 instances 下标）：左键在其上按下并拖动即移动，而不是旋转镜头。
+    // 当前选中的来源请求（instanceRequests 里的值）：左键在其上按下并拖动即移动，而不是旋转镜头。
+    // 按请求记，不按点选表下标记：动画某几帧没有可见几何、暂时不在点选表里时选中照旧保留，
+    // 重新出现后 SelectedInstance 自动回到它在新表里的位置。
+    void SetSelectedRequest(std::optional<std::uint32_t> request);
+    [[nodiscard]] std::optional<std::uint32_t> SelectedRequest() const noexcept { return selectedRequest_; }
+    // 选中请求在当前点选表里的下标（不在表里为空）；直接按下标设置时同时记下它的请求。
     void SetSelectedInstance(std::optional<std::uint32_t> instance);
     [[nodiscard]] std::optional<std::uint32_t> SelectedInstance() const noexcept { return selectedInstance_; }
-    // 没有选中实例时（如“在地图中选择”不改选择）同一处再次单击的轮换起点；不在当前命中里时从最前面开始。
-    void SetClickCycleAnchor(std::optional<std::uint32_t> instance) noexcept { clickCycleAnchor_ = instance; }
+    // 没有选中对象时（如“在地图中选择”不改选择）同一处再次单击的轮换起点（来源请求）；不在当前命中里时从最前面开始。
+    void SetClickCycleAnchor(std::optional<std::uint32_t> request) noexcept { clickCycleAnchor_ = request; }
     [[nodiscard]] bool Moving() const noexcept { return moving_ && moved_; }
     // 地面拖动手柄（区域、镜头目标等）：按下处地面点满足该判断时左键拖动改为移动，而不是旋转镜头。
     void SetHandleTest(std::function<bool(double x, double y)> test) { handleTest_ = std::move(test); }
@@ -310,7 +316,12 @@ public:
     [[nodiscard]] std::vector<std::pair<std::uint32_t, QPointF>> ProjectedSelectableInstances(std::size_t limit) const;
     // 诊断/Agent 查询：可选实例的世界位置（摆放中心）；不可选或越界返回空。
     [[nodiscard]] std::optional<std::array<float, 3>> SelectableInstancePosition(std::uint32_t instance) const;
-    [[nodiscard]] std::size_t ModelInstanceCount() const noexcept { return models_ ? models_->instances.size() : 0; }
+    // 名册大小：有动画场景时是全部来源请求（不随逐帧可见性变），否则是静态场景的实例数。镜头和显隐不变时保持稳定。
+    [[nodiscard]] std::size_t ModelInstanceCount() const noexcept {
+        return animationScene_ ? animationScene_->specs.size() : models_ ? models_->instances.size() : 0;
+    }
+    // 当前帧点选表大小：没有可见几何、视野外、采样失败的姿势不在表里，动画图上逐帧变化（测点选表进出用）。
+    [[nodiscard]] std::size_t PickTableCount() const noexcept { return models_ ? models_->instances.size() : 0; }
 
 signals:
     void RendererCreated();
@@ -325,11 +336,14 @@ signals:
     void AnimationCameraChanged(); // 世界空间粒子按新相机重放，仍由同一服务提交整帧。
     void StatusChanged(const QString& text);
     void CoordinatesChanged(const QString& hover, const QString& selection);
-    // 左键单击：命中的实例下标，未命中为 -1。同一位置重复单击在重叠实例间轮换。
-    void InstanceClicked(int instance, int modifiers);
+    // 左键单击：命中实例的来源请求编号（instanceRequests 里的值，不是点选表下标），未命中为 -1。
+    // 同一位置重复单击在重叠实例间轮换；三角形和碰撞命中在前，看不见的实例（边界级）最后。
+    void RequestClicked(int request, int modifiers);
     // 独立原创方块命中直接交真实摆放身份，绝不伪造主场景renderedInstance。
     void BugPlaceholderClicked(const War3Map::MapData::PlacementId& owner, int modifiers);
-    void InstancesBoxSelected(const QVector<int>& instances, int modifiers);
+    // 框选：摆放中心投影落在框内的可选来源请求编号。按名册判定，不依赖当前帧的点选表；
+    // 按下后场景重建（名册换了）则取消，不发信号。
+    void RequestsBoxSelected(const QVector<int>& requests, int modifiers);
     // 两个端点均来自同一实际完成帧的地面拾取，不依赖实例中心或模型目录。
     void TerrainBlockSelected(double x0, double y0, double x1, double y1);
     void TerrainBlockSelectionCancelled();
@@ -502,7 +516,12 @@ private:
     enum class RecentMetricsRead { Ok, IndexFailed, PageFailed };
     [[nodiscard]] bool HasPickFrameMetrics() const;
     [[nodiscard]] RecentMetricsRead ReadRecentFrameMetrics(RecentFrameMetrics& out, bool reportFailures = true) const;
-    [[nodiscard]] Result<std::vector<Render::ModelPickHit>> PickInstancesAt(QPointF point,
+    struct PickedRequest {
+        std::uint32_t request = 0; // 来源请求编号
+        double distance = 0;
+        std::uint32_t grade = 0; // 8 三角形，4 碰撞，2 边界（看不见的实例）
+    };
+    [[nodiscard]] Result<std::vector<PickedRequest>> PickInstancesAt(QPointF point,
         const Render::ViewProjectionFrame& frame) const;
     struct BugPlaceholderPick {
         MapData::PlacementId owner;
@@ -521,7 +540,22 @@ private:
     };
     std::shared_ptr<const BugPlaceholderBinding> bugPlaceholderPicking_;
     [[nodiscard]] bool IsInstanceSelectable(std::uint32_t instance) const;
+    [[nodiscard]] bool IsRequestSelectable(std::uint32_t request) const;
+    [[nodiscard]] std::optional<std::uint32_t> InstanceOfRequest(std::uint32_t request) const;
     [[nodiscard]] std::optional<std::array<double, 3>> ProjectInstanceCenter(std::uint32_t instance,
+        const Render::ViewProjectionFrame& frame) const;
+    // 按摆放矩阵（行式 3×4，平移在 3/7/11）投影摆放中心；镜头背后、近平面以内、远平面以外和裁剪框外的点返回空。
+    [[nodiscard]] std::optional<std::array<double, 3>> ProjectPlacementCenter(const float* transform,
+        const Render::ViewProjectionFrame& frame) const;
+    // 框选名册的身份：动画场景按场景对象、代数和版本；静态场景按场景对象。按下与松开不同则取消框选。
+    struct RosterIdentity {
+        const void* source = nullptr;
+        std::uint64_t generation = 0, sceneVersion = 0;
+        bool operator==(const RosterIdentity&) const noexcept = default;
+    };
+    [[nodiscard]] RosterIdentity CurrentRosterIdentity() const noexcept;
+    // 名册里摆放中心落在框内的可选请求；动画场景与当前帧不一致时返回失败，不退回逐帧点选表。
+    [[nodiscard]] Result<std::vector<std::uint32_t>> BoxSelectedRequests(const QRectF& rectangle,
         const Render::ViewProjectionFrame& frame) const;
     void BeginMove(QPointF point, const Render::ViewProjectionFrame& frame, bool rotate);
     void CancelMove();
@@ -618,8 +652,9 @@ private:
     std::uint64_t pointLightsRevision_ = 0;                     // 本渲染器上被接受的 setPointLights 次数
     std::vector<War3RenderOverlayLineV2> overlay_;
     std::vector<War3RenderOverlayLineV2> selectionOutline_;
-    std::optional<std::uint32_t> selectedInstance_;
-    std::optional<std::uint32_t> clickCycleAnchor_;
+    std::optional<std::uint32_t> selectedInstance_; // selectedRequest_ 在当前点选表里的下标
+    std::optional<std::uint32_t> selectedRequest_;
+    std::optional<std::uint32_t> clickCycleAnchor_; // 来源请求
     bool moving_ = false, moved_ = false; // 按在选中对象上 / 已开始拖动
     bool rotating_ = false; // 旋转由编辑命令驱动；Ctrl保留给减选。
     bool selectionBox_ = false;
@@ -649,6 +684,7 @@ private:
     std::optional<Render::ViewFrameIdentity> hoverView_, pressView_;
     std::optional<ModelPickPolicy> pressModelPolicy_; // 仅 CPU 编辑器标志快照；不是完成帧回执。
     std::uint64_t pressRevision_ = 0;
+    RosterIdentity pressRoster_; // 按下时的框选名册
     std::uint64_t selectionGestureSerial_ = 0;
     // 每次提交镜头加一。摆放只要求按下后镜头未变：预览模型与动作每帧推进场景编号，不能因此丢弃单击。
     std::uint64_t cameraSerial_ = 0, pressCameraSerial_ = 0;

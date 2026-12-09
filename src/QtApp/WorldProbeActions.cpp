@@ -534,23 +534,20 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
     // 镜头拉近到第一个可选实例附近，再逐个单击其投影中心。
     int clickHits = 0, clickTried = 0;
     std::optional<std::uint32_t> clickedRequest;
-    int clickedInstance = -1;
-    QObject::connect(viewport, &War3Map::Modules::WorldViewport::InstanceClicked, page, [&](int instance, int) {
-        log << QStringLiteral("  signal InstanceClicked %1").arg(instance);
-        clickedInstance = instance;
+    int clickedSignal = -1;
+    // 单击信号直接带来源请求编号，不再经点选表下标转换。
+    QObject::connect(viewport, &War3Map::Modules::WorldViewport::RequestClicked, page, [&](int request, int) {
+        log << QStringLiteral("  signal RequestClicked %1").arg(request);
+        clickedSignal = request;
         clickedRequest.reset();
         const auto* currentPlayer = worldModule_->AnimationPlayer();
-        const auto picking = currentPlayer ? currentPlayer->Picking() : nullptr;
         const auto scene = currentPlayer ? currentPlayer->Scene() : nullptr;
-        if (instance >= 0 && picking && scene && static_cast<std::size_t>(instance) < picking->instanceRequests.size()) {
-            const auto request = picking->instanceRequests[instance];
-            if (request < scene->specs.size()) {
-                clickedRequest = request;
-                log << QStringLiteral("  click-source instance=%1 request=%2 host=%3")
-                    .arg(instance).arg(request).arg(QString::fromStdString(scene->specs[request].hostKey));
-            }
+        if (request >= 0 && scene && static_cast<std::size_t>(request) < scene->specs.size()) {
+            clickedRequest = static_cast<std::uint32_t>(request);
+            log << QStringLiteral("  click-source request=%1 host=%2")
+                .arg(request).arg(QString::fromStdString(scene->specs[static_cast<std::size_t>(request)].hostKey));
         }
-        if (instance >= 0) ++clickHits;
+        if (request >= 0) ++clickHits;
     });
     // 选取圈附加层的准备/提交结果（失败原因只在这里报出）。
     auto* selectionPresenter = worldModule_->findChild<War3Map::Modules::WorldSelectionPresenter*>();
@@ -560,8 +557,8 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
         });
     } else log << QStringLiteral("selection-circle presenter=missing");
     int boxSignals = 0, boxCount = 0;
-    QObject::connect(viewport, &War3Map::Modules::WorldViewport::InstancesBoxSelected, page, [&](const QVector<int>& instances, int) {
-        ++boxSignals; boxCount = instances.size();
+    QObject::connect(viewport, &War3Map::Modules::WorldViewport::RequestsBoxSelected, page, [&](const QVector<int>& requests, int) {
+        ++boxSignals; boxCount = requests.size();
     });
     // 渲染实例下标会随裁剪改变；保留来源请求，再从每次接受的Picking重新定位。
     auto* player = worldModule_->AnimationPlayer();
@@ -683,7 +680,7 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
             }
             auto context = QJsonObject{{"mode", "strict"}, {"selection_acceptance", true}, {"selected_instance", QString::number(*selected)},
                 {"projected_instance_before_click", QString::number(target)},
-                {"clicked_instance_at_signal", QString::number(clickedInstance)},
+                {"clicked_request_at_signal", QString::number(clickedSignal)},
                 {"selected_source_request", QString::number(request)},
                 {"selected_host_key", QString::fromStdString(targetScene->specs[request].hostKey)},
                 {"selected_circle_scale", targetScene->specs[request].model.selection->circleScale},

@@ -9,7 +9,7 @@ void WorldModuleTests::TerrainBlockSelectionUsesCompletedGroundWithoutModels() {
     viewport.resize(320, 240); QVERIFY(BindTerrain(viewport, TestTerrain())); viewport.show();
     QTRY_VERIFY(state.frames > 0);
     QSignalSpy blocks(&viewport, &WorldViewport::TerrainBlockSelected);
-    QSignalSpy instances(&viewport, &WorldViewport::InstancesBoxSelected);
+    QSignalSpy instances(&viewport, &WorldViewport::RequestsBoxSelected);
     QSignalSpy moves(&viewport, &WorldViewport::MoveStarted);
     QSignalSpy cancelled(&viewport, &WorldViewport::TerrainBlockSelectionCancelled);
     QSignalSpy copy(&viewport, &WorldViewport::CopyRequested), paste(&viewport, &WorldViewport::PasteRequested);

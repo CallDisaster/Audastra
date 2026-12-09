@@ -82,7 +82,7 @@ void WorldViewport::keyPressEvent(QKeyEvent* event) {
         placing_ = false; emit PlacingCancelled(); event->accept(); return;
     }
     if (event->key() == Qt::Key_Escape) {
-        emit InstanceClicked(-1, 0);
+        emit RequestClicked(-1, 0);
         selectedCoordinate_.reset(); pressView_.reset();
         SetCoordinateTexts(hoverText_, tr("未选择地形坐标")); event->accept(); return;
     }
