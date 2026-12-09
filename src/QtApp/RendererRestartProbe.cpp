@@ -236,12 +236,42 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
             {"planned", static_cast<qint64>(probe->plan.size())},
             {"same_backend", probe->sameBackend ? QJsonValue(War3Map::Modules::RenderBackendKey(*probe->sameBackend)) : QJsonValue()}};
         QStringList breaches;
+        // 各类句柄从前两次采样里较大的那个（第一次含首次加载，单看一次会把抖动算成增长）到最后一次的变化，只列有变化的类。
+        const auto growthOf = [](const std::vector<QJsonObject>& types) {
+            QJsonObject growth;
+            if (types.size() < 3) return growth;
+            QStringList keys = types[1].keys();
+            for (const auto& key : types[0].keys()) if (!keys.contains(key)) keys << key;
+            for (const auto& key : types.back().keys()) if (!keys.contains(key)) keys << key;
+            for (const auto& key : keys) {
+                const auto base = std::max(types[0].value(key).toInteger(), types[1].value(key).toInteger());
+                const auto delta = types.back().value(key).toInteger() - base;
+                if (delta != 0) growth.insert(key, delta);
+            }
+            return growth;
+        };
+        // 句柄预期：Event 一个不许涨，其余类型最多 +1（单次抖动）。Vulkan 实例进程内共用、驱动不再随渲染器销毁被卸载
+        // （以前驱动每卸载一次留下约 4 个 Event）；再涨就是新的泄漏。
+        const auto judge = [&breaches](const QString& label, const QJsonObject& growth) {
+            QJsonObject budgetBreaches;
+            for (auto it = growth.begin(); it != growth.end(); ++it) {
+                const qint64 allowed = it.key() == QStringLiteral("Event") ? 0 : 1;
+                if (it.value().toInteger() <= allowed) continue;
+                budgetBreaches.insert(it.key(), QJsonObject{{"growth", it.value()}, {"allowed", allowed}});
+                breaches << QStringLiteral("%1 %2 +%3（容许 %4）").arg(label, it.key()).arg(it.value().toInteger()).arg(allowed);
+            }
+            return budgetBreaches;
+        };
         for (const auto* backend : {"d3d11", "vulkan"}) {
             QJsonArray threads, handles, privateMib, handlesAfterDestroy, handlesAfterCreate, gdi, user;
             std::vector<QJsonObject> types;
+            // 只算第一次浮出之前的重启步：第一次浮出会一次性装载浮动窗口要用的模块，之后的记录另成一段判。
+            bool floated = false;
             for (const auto& value : probe->records) {
                 const auto record = value.toObject();
-                if (record.value("kind").toString() != QStringLiteral("restart") || record.value("backend").toString() != QLatin1String(backend))
+                if (record.value("kind").toString() == QStringLiteral("float")) floated = true;
+                if (floated || record.value("kind").toString() != QStringLiteral("restart")
+                    || record.value("backend").toString() != QLatin1String(backend))
                     continue;
                 const auto process = record.value("process").toObject();
                 threads.append(process.value("threads"));
@@ -253,29 +283,9 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
                 user.append(process.value("user_objects"));
                 types.push_back(process.value("handle_types").toObject());
             }
-            // 各类句柄从前两次采样里较大的那个（第一次含首次加载，单看一次会把抖动算成增长）到最后一次的变化，只列有变化的类。
-            QJsonObject typeGrowth;
-            if (types.size() >= 3) {
-                QStringList keys = types[1].keys();
-                for (const auto& key : types[0].keys()) if (!keys.contains(key)) keys << key;
-                for (const auto& key : types.back().keys()) if (!keys.contains(key)) keys << key;
-                for (const auto& key : keys) {
-                    const auto base = std::max(types[0].value(key).toInteger(), types[1].value(key).toInteger());
-                    const auto delta = types.back().value(key).toInteger() - base;
-                    if (delta != 0) typeGrowth.insert(key, delta);
-                }
-            }
-            // 句柄预期：两个后端 Event 都一个不许涨，其余类型最多 +1（单次抖动）。Vulkan 实例进程内共用、驱动不再
-            // 随渲染器销毁被卸载（以前驱动每卸载一次留下约 4 个 Event）；再涨就是新的泄漏。
+            const auto typeGrowth = growthOf(types);
             const qint64 rounds = types.size() >= 3 ? static_cast<qint64>(types.size() - 2) : 0;
-            QJsonObject budgetBreaches;
-            for (auto it = typeGrowth.begin(); it != typeGrowth.end(); ++it) {
-                const qint64 allowed = it.key() == QStringLiteral("Event") ? 0 : 1;
-                if (it.value().toInteger() <= allowed) continue;
-                budgetBreaches.insert(it.key(), QJsonObject{{"growth", it.value()}, {"allowed", allowed}});
-                breaches << QStringLiteral("%1 %2 +%3（容许 %4）").arg(QLatin1String(backend), it.key())
-                    .arg(it.value().toInteger()).arg(allowed);
-            }
+            const auto budgetBreaches = judge(QLatin1String(backend), typeGrowth);
             const auto rising = [](const QJsonArray& values) {
                 if (values.size() < 3) return false;
                 for (qsizetype i = 1; i < values.size(); ++i)
@@ -288,6 +298,25 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
                 {"gdi_objects", gdi}, {"user_objects", user},
                 {"handle_type_growth_after_first", typeGrowth}, {"handle_budget_breaches", budgetBreaches},
                 {"rounds_in_growth", rounds}});
+        }
+        // 浮出/停靠段：从第一次浮出起的全部记录（含段内重启），基准取段内前两次里较大的那个。
+        {
+            std::vector<QJsonObject> types;
+            QJsonArray steps;
+            bool floated = false;
+            for (const auto& value : probe->records) {
+                const auto record = value.toObject();
+                if (record.value("kind").toString() == QStringLiteral("float")) floated = true;
+                if (!floated) continue;
+                steps.append(record.value("step"));
+                types.push_back(record.value("process").toObject().value("handle_types").toObject());
+            }
+            if (!types.empty()) {
+                const auto growth = growthOf(types);
+                summary.insert(QStringLiteral("float_segment"), QJsonObject{{"steps", steps},
+                    {"handle_type_growth_after_first", growth},
+                    {"handle_budget_breaches", judge(QStringLiteral("浮出/停靠段"), growth)}});
+            }
         }
         // 用过 Vulkan 以后，Vulkan 驱动（第一次 Vulkan 步时在的那几个驱动模块）在之后每一步都必须还在：
         // 驱动被卸载说明共享实例没留住，切换后端又会漏句柄和内存。
