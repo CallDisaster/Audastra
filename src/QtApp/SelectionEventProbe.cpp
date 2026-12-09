@@ -11,6 +11,7 @@
 #include "GameUiCanvas.h"
 #include "GameUiModule.h"
 #include "GameUiNodeTree.h"
+#include "WorldAnimationPlayer.h"
 #include "WorldModule.h"
 #include "WorldViewport.h"
 
@@ -78,6 +79,7 @@ struct SelectionProbe {
     QElapsedTimer clock;      // 整个探针
     QElapsedTimer phaseClock; // 当前阶段
     QElapsedTimer readyClock; // 页面就绪以后再等一会儿，让开图时的上报先过去
+    std::size_t worldInstancesSeen = 0; // 世界页实例数变了就重新等，大图分批载入
     std::vector<Step> steps;
     std::size_t index = 0;
     bool acting = true;
@@ -395,7 +397,12 @@ bool MainWindow::EnableSelectionEventProbe(const QString& directory) {
         switch (probe->phase) {
         case Phase::WaitWorld: {
             auto* view = world->Viewport();
-            const bool ready = view && view->HasModelInstances() && view->BackendDiagnosticSnapshot().value("renderer_ready").toBool();
+            // 和世界测量一样等动画播放器就绪（全部摆放已经载入）；实例数还在变就重新计时。
+            auto* player = world->AnimationPlayer();
+            const std::size_t instances = view ? view->ModelInstanceCount() : 0;
+            if (instances != probe->worldInstancesSeen) { probe->worldInstancesSeen = instances; probe->readyClock.invalidate(); }
+            const bool ready = view && view->HasModelInstances() && view->BackendDiagnosticSnapshot().value("renderer_ready").toBool()
+                && player && player->Ready();
             if (!waitReady(ready, 180000, QStringLiteral("世界页三分钟内没有载入摆放"))) return;
             probe->seen.clear();
             buildWorld();
