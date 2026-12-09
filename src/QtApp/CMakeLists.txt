@@ -81,6 +81,7 @@ qt_add_executable(war3-map-editor WIN32
     ShellNotifications.cpp
     WorldProbeActions.cpp
     WorldMeasurementActions.cpp
+    RendererRestartProbe.cpp
     SelectionEventProbe.cpp
     SelectionBoxTimingProbe.cpp
 )

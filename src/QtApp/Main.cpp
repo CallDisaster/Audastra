@@ -549,7 +549,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     }
 
     // 正常宿主先取得唯一队列，之后的主窗/字体启动异常才能同步落草稿。探针不进入这里。
-    if (!arguments.contains(QStringLiteral("--measure-world"))) {
+    if (!arguments.contains(QStringLiteral("--measure-world")) && !arguments.contains(QStringLiteral("--probe-renderer-restart"))) {
         const auto feedback = War3Map::Mcp::ApplicationFeedbackQueue();
         if (feedback.Succeeded()) {
             application.SetProgramIssueReporter(std::make_shared<War3Map::QtFeedback::ProgramIssueReporter>(*feedback.value,
@@ -576,6 +576,31 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     const int backgroundSeconds = backgroundOption >= 0 ? arguments[backgroundOption + 1].toInt(&backgroundValid) : 0;
     if (!backgroundValid || (backgroundOption >= 0 && (backgroundSeconds < 1 || backgroundSeconds > 3600))) return 1;
     if ((cameraTour || periodicEdits || onscreen) && backgroundOption < 0) return 1;
+    // 运行时重启世界渲染的探针：--probe-renderer-restart <输出目录> --open-map <地图>
+    //   [--probe-renderer-restart-round-trips 1..50（默认 5）] [--probe-renderer-restart-floats 0..10（默认 3）]
+    //   [--probe-renderer-restart-onscreen]。不能和 --measure-world 同时用；渲染后端由探针按步写进本设置档，
+    //   所以也不能用 --render-backend。
+    const qsizetype restartProbeOption = arguments.indexOf(QStringLiteral("--probe-renderer-restart"));
+    const bool restartProbeOnscreen = arguments.contains(QStringLiteral("--probe-renderer-restart-onscreen"));
+    int restartProbeRoundTrips = 5;
+    int restartProbeFloats = 3;
+    if (restartProbeOption >= 0) {
+        if (measurementOption >= 0 || restartProbeOption + 1 >= arguments.size()
+            || arguments[restartProbeOption + 1].startsWith(QStringLiteral("--"))
+            || !arguments.contains(QStringLiteral("--open-map")) || arguments.contains(QStringLiteral("--render-backend"))) return 1;
+        const auto readCount = [&arguments](const QString& name, int low, int high, int& value) {
+            const qsizetype at = arguments.indexOf(name);
+            if (at < 0) return true;
+            bool valid = false;
+            value = at + 1 < arguments.size() ? arguments[at + 1].toInt(&valid) : 0;
+            return valid && value >= low && value <= high;
+        };
+        if (!readCount(QStringLiteral("--probe-renderer-restart-round-trips"), 1, 50, restartProbeRoundTrips)
+            || !readCount(QStringLiteral("--probe-renderer-restart-floats"), 0, 10, restartProbeFloats)) return 1;
+    } else if (restartProbeOnscreen) {
+        return 1;
+    }
+    const bool isolatedRun = measurementOption >= 0 || restartProbeOption >= 0;
     // 测量对照用：本进程动画求值的并行数（1–8，含调用线程），不写回设置。
     if (const qsizetype threadsOption = arguments.indexOf(QStringLiteral("--animation-threads")); threadsOption >= 0) {
         bool valid = false;
@@ -611,11 +636,11 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         bool armed = false;
         ~PluginStartupGuard() { if (armed) War3Map::QtApp::EndPluginStartup(); }
     } pluginStartup;
-    if (measurementOption < 0) {
+    if (!isolatedRun) {
         War3Map::QtApp::StartManagedPluginStartup();
         pluginStartup.armed = true;
     }
-    MainWindow window(measurementOption >= 0 ? MainWindow::StartupMode::HeadlessProbe : MainWindow::StartupMode::Normal);
+    MainWindow window(isolatedRun ? MainWindow::StartupMode::HeadlessProbe : MainWindow::StartupMode::Normal);
     window.SetSaveInProcessOnly(saveInProcessOnly);
     // 与探针共用会话级 UI 根；不改作者全局设置，旧版目录同样由 Catalog 解析。
     const qsizetype uiRootOption = arguments.indexOf(QStringLiteral("--ui-root"));
@@ -626,24 +651,24 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     if (gameRootOption >= 0 && gameRootOption + 1 < arguments.size()) {
         if (!window.OpenGameResources(std::filesystem::path(arguments[gameRootOption + 1].toStdWString()))) return 3;
     }
-    if (backgroundOption >= 0) {
+    if (backgroundOption >= 0 || restartProbeOption >= 0) {
         window.setAttribute(Qt::WA_ShowWithoutActivating);
         window.setWindowFlag(Qt::WindowDoesNotAcceptFocus);
         window.resize(1600, 1000);
         // 依据当前所有显示器边界选择桌面外位置，避免固定坐标落到作者的副屏；--measure-world-onscreen 时放主屏可见处。
         QRect desktop;
         for (const auto* screen : QGuiApplication::screens()) desktop = desktop.united(screen->geometry());
-        if (onscreen && QGuiApplication::primaryScreen())
+        if ((onscreen || restartProbeOnscreen) && QGuiApplication::primaryScreen())
             window.move(QGuiApplication::primaryScreen()->availableGeometry().topLeft());
         else window.move(desktop.left() - window.width() - 256, desktop.top() - window.height() - 256);
     }
     window.show();
-    if (measurementOption < 0)
+    if (!isolatedRun)
         QTimer::singleShot(0, &window, [&window] {
             War3Map::QtApp::MarkPluginStartupReady();
             window.RefreshPluginStartupNotices();
         });
-    if (measurementOption < 0 && !War3Map::RunLog::UncleanPreviousRunFiles().empty())
+    if (!isolatedRun && !War3Map::RunLog::UncleanPreviousRunFiles().empty())
         QTimer::singleShot(800, &window, [&window]() { window.OfferErrorReportAfterUncleanExit(); });
     if (healthRequested) {
         // 真实事件循环开始后，主窗口与服务已经构造；不能在构造之前宣称启动健康。
@@ -656,12 +681,13 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
 
     // 选中广播的实机探针：--probe-selection-events <输出目录> --open-map <地图>。不能和 --measure-world 同时用。
     const qsizetype selectionProbeOption = arguments.indexOf(QStringLiteral("--probe-selection-events"));
-    if (selectionProbeOption >= 0 && (measurementOption >= 0 || selectionProbeOption + 1 >= arguments.size()
+    if (selectionProbeOption >= 0 && (measurementOption >= 0 || restartProbeOption >= 0 || selectionProbeOption + 1 >= arguments.size()
         || arguments[selectionProbeOption + 1].startsWith(QStringLiteral("--"))
         || !arguments.contains(QStringLiteral("--open-map")))) return 1;
     // 世界页框选计时探针：--probe-selection-box <输出目录> --open-map <地图>。不挂选区监听者；不能和别的探针同时用。
     const qsizetype boxProbeOption = arguments.indexOf(QStringLiteral("--probe-selection-box"));
-    if (boxProbeOption >= 0 && (measurementOption >= 0 || selectionProbeOption >= 0 || boxProbeOption + 1 >= arguments.size()
+    if (boxProbeOption >= 0 && (measurementOption >= 0 || selectionProbeOption >= 0 || restartProbeOption >= 0
+        || boxProbeOption + 1 >= arguments.size()
         || arguments[boxProbeOption + 1].startsWith(QStringLiteral("--"))
         || !arguments.contains(QStringLiteral("--open-map")))) return 1;
     const qsizetype mapOption = arguments.indexOf(QStringLiteral("--open-map"));
@@ -671,16 +697,23 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         const QString measurementDirectory = measurementOption >= 0 ? arguments[measurementOption + 1] : QString{};
         const QString selectionDirectory = selectionProbeOption >= 0 ? arguments[selectionProbeOption + 1] : QString{};
         const QString boxDirectory = boxProbeOption >= 0 ? arguments[boxProbeOption + 1] : QString{};
+        const QString restartDirectory = restartProbeOption >= 0 ? arguments[restartProbeOption + 1] : QString{};
         const bool userOpen = measurementDirectory.isEmpty() && selectionDirectory.isEmpty() && boxDirectory.isEmpty()
-            && backgroundSeconds == 0 && !healthRequested;
+            && restartDirectory.isEmpty() && backgroundSeconds == 0 && !healthRequested;
         QTimer::singleShot(0, &window, [&window, archive, measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, userOpen,
-            measureWarVKLightingHours, selectionDirectory, boxDirectory]() {
+            measureWarVKLightingHours, selectionDirectory, boxDirectory, restartDirectory, restartProbeRoundTrips, restartProbeFloats]() {
             if (!(userOpen ? window.OpenUserMapArchivePath(archive) : window.OpenMapArchivePath(archive))) {
-                if (!measurementDirectory.isEmpty() || !selectionDirectory.isEmpty() || !boxDirectory.isEmpty()) QCoreApplication::exit(4);
+                if (!measurementDirectory.isEmpty() || !selectionDirectory.isEmpty() || !boxDirectory.isEmpty()
+                    || !restartDirectory.isEmpty()) QCoreApplication::exit(4);
                 return;
             }
             if (!boxDirectory.isEmpty()) {
                 if (!window.EnableSelectionBoxTiming(boxDirectory)) QCoreApplication::exit(4);
+                return;
+            }
+            if (!restartDirectory.isEmpty()) {
+                if (!window.EnableRendererRestartProbe(restartDirectory, restartProbeRoundTrips, restartProbeFloats))
+                    QCoreApplication::exit(4);
                 return;
             }
             if (!selectionDirectory.isEmpty()) {
