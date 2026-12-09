@@ -264,7 +264,9 @@ Result<PathingSlabBuild> CreatePathingSlabAsset(std::span<const PathingSlabInput
             if (open == openMesh.end() || meshes[open->second].vertices.size() + 4 > 65536) {
                 OwnedModelMesh mesh; mesh.textureIndex = static_cast<std::uint32_t>(texture->second);
                 mesh.filterMode = static_cast<std::uint32_t>(MdxFilterMode::Blend);
-                mesh.flags = WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_DEPTH_WRITE; mesh.alpha = alpha;
+                // 占地格子是编辑器辅助图层，和点击辅助、坏模型方块一样不投影（贴地的半透明格子投到地面会压暗格子下方）。
+                mesh.flags = WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_DEPTH_WRITE | WAR3_RENDER_MODEL_NO_SHADOW_CAST;
+                mesh.alpha = alpha;
                 openMesh[texture->second] = meshes.size();
                 meshes.push_back(std::move(mesh));
                 open = openMesh.find(texture->second);

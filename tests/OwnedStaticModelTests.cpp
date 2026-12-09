@@ -203,7 +203,8 @@ void EditorHelperAssets() {
     std::size_t magentaQuads = 0;
     for (const auto& mesh : slabs.asset->Meshes()) {
         Check(mesh.filterMode == static_cast<std::uint32_t>(MdxFilterMode::Blend) && mesh.alpha == 0.5f
-            && mesh.flags == (WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_DEPTH_WRITE), "slab layer is not unlit blended without depth write");
+            && mesh.flags == (WAR3_RENDER_MODEL_UNSHADED | WAR3_RENDER_MODEL_NO_DEPTH_WRITE | WAR3_RENDER_MODEL_NO_SHADOW_CAST),
+            "slab layer is not unlit blended without depth write and shadow casting");
         Check(mesh.vertices.size() % 4 == 0 && mesh.indices.size() == mesh.vertices.size() / 4 * 6, "slab quads are not two triangles each");
         for (std::size_t q = 0; q < mesh.vertices.size(); q += 4) {
             const auto& sw = mesh.vertices[q]; const auto& ne = mesh.vertices[q + 2];
