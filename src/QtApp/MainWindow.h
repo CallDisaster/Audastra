@@ -200,6 +200,9 @@ public:
     // 本进程打开 WarVK 光照预览（插件支持时含太阳阴影）并定在 hours（0..24），不写设置；测量长跑用。
     void PreviewWarVKLighting(float hours);
     // 作者主动开启的可见被动测量；后台参数只用于隔离诊断，不构成可见验收。
+    // 选中广播的实机探针（SelectionEventProbe.cpp）：在世界页和界面页按作者平常的操作改选中，记下每次操作后
+    // selection.changed 发了几次、带了什么。结果写进 directory，完成后退出（0 全部符合预期，4 有不符）。
+    bool EnableSelectionEventProbe(const QString& directory);
     bool EnableWorldMeasurement(const QString& newOutputDirectory, int backgroundSeconds = 0, bool cameraTour = false,
         bool periodicEdits = false);
 

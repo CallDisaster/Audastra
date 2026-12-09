@@ -654,16 +654,26 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         });
     }
 
+    // 选中广播的实机探针：--probe-selection-events <输出目录> --open-map <地图>。不能和 --measure-world 同时用。
+    const qsizetype selectionProbeOption = arguments.indexOf(QStringLiteral("--probe-selection-events"));
+    if (selectionProbeOption >= 0 && (measurementOption >= 0 || selectionProbeOption + 1 >= arguments.size()
+        || arguments[selectionProbeOption + 1].startsWith(QStringLiteral("--"))
+        || !arguments.contains(QStringLiteral("--open-map")))) return 1;
     const qsizetype mapOption = arguments.indexOf(QStringLiteral("--open-map"));
     if (mapOption >= 0 && mapOption + 1 < arguments.size()) {
         const std::filesystem::path archive(
             arguments[mapOption + 1].toStdWString());
         const QString measurementDirectory = measurementOption >= 0 ? arguments[measurementOption + 1] : QString{};
-        const bool userOpen = measurementDirectory.isEmpty() && backgroundSeconds == 0 && !healthRequested;
+        const QString selectionDirectory = selectionProbeOption >= 0 ? arguments[selectionProbeOption + 1] : QString{};
+        const bool userOpen = measurementDirectory.isEmpty() && selectionDirectory.isEmpty() && backgroundSeconds == 0 && !healthRequested;
         QTimer::singleShot(0, &window, [&window, archive, measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, userOpen,
-            measureWarVKLightingHours]() {
+            measureWarVKLightingHours, selectionDirectory]() {
             if (!(userOpen ? window.OpenUserMapArchivePath(archive) : window.OpenMapArchivePath(archive))) {
-                if (!measurementDirectory.isEmpty()) QCoreApplication::exit(4);
+                if (!measurementDirectory.isEmpty() || !selectionDirectory.isEmpty()) QCoreApplication::exit(4);
+                return;
+            }
+            if (!selectionDirectory.isEmpty()) {
+                if (!window.EnableSelectionEventProbe(selectionDirectory)) QCoreApplication::exit(4);
                 return;
             }
             if (!measurementDirectory.isEmpty() &&

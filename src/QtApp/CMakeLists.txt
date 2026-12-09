@@ -80,6 +80,7 @@ qt_add_executable(war3-map-editor WIN32
     ShellEvents.cpp
     WorldProbeActions.cpp
     WorldMeasurementActions.cpp
+    SelectionEventProbe.cpp
 )
 
 # Windows 文件与快捷方式图标独立于 Qt 的窗口图标，直接嵌入 EXE 资源。
