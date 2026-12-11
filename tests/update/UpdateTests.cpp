@@ -348,6 +348,20 @@ void PackageTests(const Signer& signer) {
         PrintFixtureIdentity(temp.Path().root_path());
     }
     Check(verified.Succeeded() && verified.value->files.size() == 1 && verified.value->expandedBytes == contents.size(), "Deflate size/SHA/CRC full verification");
+    {
+        // 从验签包只取指定成员（安装目录对不上清单时宿主用它取更新器）：按文件名平铺写出，清单外拒绝，已有文件不覆盖。
+        const auto picked = temp.Path() / L"picked";
+        std::filesystem::create_directories(picked);
+        const auto pick = [&](std::string member) {
+            return ExtractUpdatePackageMembers(*signedManifest.value, package, std::vector<std::string>{std::move(member)}, picked);
+        };
+        Check(pick("bin/app.exe").Succeeded() && Sha256File(picked / L"app.exe").value == std::optional<std::string>(Hash(contents)),
+            "signed member extracted by file name");
+        const auto unsignedMember = pick("bin/other.exe");
+        Check(!unsignedMember.Succeeded() && unsignedMember.diagnostics.front().code == "UPDATE_PICK_UNSIGNED", "unsigned member refused");
+        Check(!pick("bin/app.exe").Succeeded() && Sha256File(picked / L"app.exe").value == std::optional<std::string>(Hash(contents)),
+            "existing output never overwritten");
+    }
     auto wrongSize = signer.Verify(Manifest("0.2.0", {File("bin/app.exe", contents)}, archive.size() + 1, *hash.value).dump());
     Check(Code(VerifyUpdatePackage(*wrongSize.value, package), "UPDATE_PACKAGE_SIZE_MISMATCH"), "package size mismatch");
     auto wrongHash = signer.Verify(Manifest("0.2.0", {File("bin/app.exe", contents)}, archive.size(), Hash("wrong")).dump());
@@ -869,15 +883,23 @@ void PlanTests(const Signer& signer) {
         && !std::filesystem::exists(install / L"licenses/new.txt"), "plan makes no writes");
     const auto repeated = BuildUpdateInstallPlan(*target.value, &*baseline.value, install, "0.1.0");
     Check(repeated.Succeeded() && repeated.value->inventorySha256 == plan.value->inventorySha256, "stable inventory identity");
-    Check(Code(BuildUpdateInstallPlan(*target.value, nullptr, install, "0.1.0"), "UPDATE_BASELINE_UNTRUSTED"), "unsigned old manifest cannot authorize overwrite");
+    Check(plan.value->unverifiedReplacements == 0, "proven program replacement is not counted as unverified");
+    // 没有可信旧清单、清单外同名文件、被改过的程序文件：照样按新版本覆盖并计数，安装器把旧目录整份留作备份。
+    const auto unproven = BuildUpdateInstallPlan(*target.value, nullptr, install, "0.1.0");
+    Check(unproven.Succeeded() && unproven.value->unverifiedReplacements == 1
+        && std::any_of(unproven.value->files.begin(), unproven.value->files.end(), [](const auto& file) {
+            return file.path == "bin/app.exe" && file.action == UpdateFileAction::ReplaceProgramFile; }),
+        "listed program file replaced without a trusted old manifest");
     const auto collision = signer.Verify(Manifest("0.2.0", {File("docs/custom.txt", "overwrite")}).dump());
-    Check(Code(BuildUpdateInstallPlan(*collision.value, &*baseline.value, install, "0.1.0"), "UPDATE_USER_FILE_CONFLICT"), "new program/user collision refused");
+    const auto collided = BuildUpdateInstallPlan(*collision.value, &*baseline.value, install, "0.1.0");
+    Check(collided.Succeeded() && collided.value->unverifiedReplacements == 1, "file at a new program path overwritten and counted");
     const auto prefix = signer.Verify(Manifest("0.2.0", {File("settings.json/child", "overwrite")}).dump());
     Check(Code(BuildUpdateInstallPlan(*prefix.value, &*baseline.value, install, "0.1.0"), "UPDATE_USER_PATH_CONFLICT"), "file as new parent refused");
     const auto folder = signer.Verify(Manifest("0.2.0", {File("docs", "overwrite")}).dump());
     Check(Code(BuildUpdateInstallPlan(*folder.value, &*baseline.value, install, "0.1.0"), "UPDATE_USER_PATH_CONFLICT"), "directory overwritten by file refused");
     Write(install / L"bin/app.exe", "author changed program");
-    Check(Code(BuildUpdateInstallPlan(*target.value, &*baseline.value, install, "0.1.0"), "UPDATE_PROGRAM_FILE_MODIFIED"), "modified owned file refused");
+    const auto modified = BuildUpdateInstallPlan(*target.value, &*baseline.value, install, "0.1.0");
+    Check(modified.Succeeded() && modified.value->unverifiedReplacements == 1, "modified program file overwritten and counted");
     Write(install / L"bin/app.exe", "old");
     const Signer other(11);
     const auto wrongPublisher = other.Verify(Manifest("0.1.0", {File("bin/app.exe", "old")}).dump());

@@ -105,7 +105,7 @@ private slots:
     void CancellingSettingsDiscardsItsOptionsAndSkippedVersion();
     void SettingsOnlyTakeEffectAfterTheHostsSuccessfulCommit();
     void PreparedPackageEmitsAnInstallationRequestWithoutLaunchingAProcess();
-    void MixedInstallationShowsTheFullPackageGuidanceBeforeDownload();
+    void MixedInstallationOffersTheFullOverwriteUpdate();
 };
 
 void UpdateDialogTests::initTestCase() {
@@ -312,7 +312,8 @@ void UpdateDialogTests::PreparedPackageEmitsAnInstallationRequestWithoutLaunchin
     QVERIFY(dialog.isVisible()); Capture(dialog, QStringLiteral("update-ready-graphite"));
 }
 
-void UpdateDialogTests::MixedInstallationShowsTheFullPackageGuidanceBeforeDownload() {
+// 文件夹混了别的版本：更新按钮照样可点，提示安装时整份覆盖程序文件。
+void UpdateDialogTests::MixedInstallationOffersTheFullOverwriteUpdate() {
     QTemporaryDir directory; QVERIFY(directory.isValid()); Bundle bundle; Server server; QVERIFY(server.Start()); server.Publish(bundle);
     const auto install = CreateSignedInstallation(directory.filePath("install"), QStringLiteral("0.0.9"));
     QSettings settings(directory.filePath("preferences.ini"), QSettings::IniFormat);
@@ -321,12 +322,11 @@ void UpdateDialogTests::MixedInstallationShowsTheFullPackageGuidanceBeforeDownlo
     QSignalSpy requested(&dialog, &UpdateDialog::InstallationRequested);
     QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 3000);
     const auto* status = dialog.findChild<QLabel*>("updateStatus"); QVERIFY(status);
-    QVERIFY(status->text().contains(QStringLiteral("完整包"))); QVERIFY(status->text().contains(QStringLiteral("新的文件夹")));
+    QVERIFY(status->text().contains(QStringLiteral("整份覆盖"))); QVERIFY(status->text().contains(QStringLiteral("备份")));
     QVERIFY(status->text().contains(QStringLiteral("0.1.0"))); QVERIFY(status->text().contains(QStringLiteral("0.0.9")));
     const auto* primary = dialog.findChild<QPushButton*>("primaryButton"); QVERIFY(primary);
-    QVERIFY(!primary->isEnabled()); QVERIFY(!client.Download()); QVERIFY(!client.Prepared());
+    QVERIFY(primary->isEnabled()); QVERIFY(client.Status().canDownload); QVERIFY(!client.Prepared());
     QCOMPARE(requested.count(), 0); QCOMPARE(server.requests.size(), 1);
-    QVERIFY(!QFileInfo::exists(directory.filePath("downloads")));
 }
 
 int main(int argc, char** argv) {

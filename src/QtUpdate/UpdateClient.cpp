@@ -579,8 +579,8 @@ void UpdateClient::StartInstalledBaselineVerification() {
                 *result = Result<Update::UpdateBaselineLocation>::Failure("QtUpdate", "UPDATE_TRUST_NOT_CONFIGURED",
                     "未配置可信发布公钥，无法核对当前安装目录。");
             } else if (root.isEmpty()) {
-                *result = Result<Update::UpdateBaselineLocation>::Failure("QtUpdate", "UPDATE_BASELINE_NOT_FOUND",
-                    "无法定位当前安装目录的签名版本基线。");
+                *result = Result<Update::UpdateBaselineLocation>::Failure("QtUpdate", "UPDATE_INSTALL_ROOT_UNKNOWN",
+                    "无法定位当前安装目录。");
             } else {
                 *result = Update::DiscoverInstalledUpdateBaseline(std::filesystem::path(root.toStdWString()),
                     version.toStdString(), *key.value);
@@ -596,12 +596,19 @@ void UpdateClient::StartInstalledBaselineVerification() {
         baselineVerifier_ = nullptr; baselineCancelled_.reset();
         if (cancelled->load() || cancellingVerification_) { FinishCancelledVerification(); return; }
         if (!result->Succeeded() || !result->value) {
-            status_.canDownload = false;
+            const auto code = DiagnosticCode(result->diagnostics, QStringLiteral("UPDATE_BASELINE_DISCOVERY_FAILED"));
+            const auto detail = DiagnosticMessage(result->diagnostics, tr("安装目录核对失败。"));
+            if (code == QStringLiteral("UPDATE_TRUST_NOT_CONFIGURED") || code == QStringLiteral("UPDATE_INSTALL_ROOT_UNKNOWN")) {
+                status_.canDownload = false;
+                Publish(UpdateState::Available, tr("发现版本 %1，但无法自动安装：%2").arg(status_.availableVersion, detail), code);
+                return;
+            }
+            // 文件夹里混了别的版本、程序文件被改过或缺版本清单：照样可以更新。安装时按新版本整份覆盖程序文件，
+            // 旧文件夹整份改名留作备份；新版本的签名清单和整包校验不变。
+            status_.canDownload = true;
             Publish(UpdateState::Available,
-                tr("发现版本 %1；当前安装目录缺少可信版本基线，或程序文件与签名清单不一致，不能自动下载安装。"
-                   "请下载最新完整包，解压到新的文件夹使用，设置会自动沿用。\n\n%2")
-                    .arg(status_.availableVersion, DiagnosticMessage(result->diagnostics, tr("安装目录核对失败。"))),
-                DiagnosticCode(result->diagnostics, QStringLiteral("UPDATE_BASELINE_DISCOVERY_FAILED")));
+                tr("发现新版本 %1，可以下载更新。\n当前文件夹的程序文件和版本清单对不上，更新时会按新版本整份覆盖程序文件，"
+                   "原来的文件夹会留作备份。\n\n%2").arg(status_.availableVersion, detail), code);
             return;
         }
         status_.canDownload = true;

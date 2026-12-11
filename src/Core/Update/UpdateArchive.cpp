@@ -127,7 +127,7 @@ bool FileTypeAllowed(const mz_zip_archive_file_stat& stat, bool directory) {
 } // namespace
 
 static PackageResult VerifyLockedPackage(const VerifiedUpdateManifest& verified, Detail::FileReadLease& locked,
-    const std::filesystem::path* stage) {
+    const std::filesystem::path* stage, const std::unordered_map<std::string, std::filesystem::path>* picked = nullptr) {
     const auto& packagePath = locked.path;
     try {
         const auto& manifest = verified.Manifest();
@@ -189,8 +189,11 @@ static PackageResult VerifyLockedPackage(const VerifiedUpdateManifest& verified,
                     "UPDATE_ZIP_MEMBER_SIZE_MISMATCH", "ZIP成员长度与签名清单不符或超过解压容量。", packagePath);
             Detail::NativeHandle sink;
             std::optional<Detail::DirectoryReadLease> sinkParent;
-            if (stage) {
-                const auto destination = *stage / std::filesystem::path(std::wstring(name.begin(), name.end()));
+            std::optional<std::filesystem::path> sinkPath;
+            if (stage) sinkPath = *stage / std::filesystem::path(std::wstring(name.begin(), name.end()));
+            else if (picked && picked->contains(name)) sinkPath = picked->at(name);
+            if (sinkPath) {
+                const auto& destination = *sinkPath;
                 auto parent = Detail::LockSafeDirectory(destination.parent_path());
                 if (!parent.Succeeded()) return {std::nullopt, std::move(parent.diagnostics)};
                 sinkParent.emplace(std::move(*parent.value));
@@ -231,6 +234,31 @@ PackageResult VerifyUpdatePackage(const VerifiedUpdateManifest& verified, const 
     auto lease = Detail::OpenSafeReadFile(packagePath, kMaxUpdatePackageBytes);
     if (!lease.Succeeded()) return {std::nullopt, std::move(lease.diagnostics)};
     return VerifyLockedPackage(verified, *lease.value, nullptr);
+}
+
+Status ExtractUpdatePackageMembers(const VerifiedUpdateManifest& manifest, const std::filesystem::path& packagePath,
+    const std::vector<std::string>& members, const std::filesystem::path& directory) {
+    try {
+        if (members.empty() || members.size() > 64)
+            return {Failure("UPDATE_PICK_INVALID", "要从更新包取出的成员数量无效。", packagePath).diagnostics};
+        const auto& files = manifest.Manifest().files;
+        std::unordered_map<std::string, std::filesystem::path> picked;
+        std::unordered_set<std::string> leaves;
+        for (const auto& member : members) {
+            if (std::none_of(files.begin(), files.end(), [&](const auto& file) { return file.path == member; }))
+                return {Failure("UPDATE_PICK_UNSIGNED", "要取出的文件不在签名程序文件清单里。", packagePath).diagnostics};
+            const auto slash = member.rfind('/');
+            const auto leaf = slash == std::string::npos ? member : member.substr(slash + 1);
+            if (!leaves.insert(CaseKey(leaf)).second)
+                return {Failure("UPDATE_PICK_NAME_COLLISION", "要取出的文件同名。", packagePath).diagnostics};
+            picked.emplace(member, directory / std::filesystem::path(std::wstring(leaf.begin(), leaf.end())));
+        }
+        auto lease = Detail::OpenSafeReadFile(packagePath, kMaxUpdatePackageBytes);
+        if (!lease.Succeeded()) return {std::move(lease.diagnostics)};
+        return {VerifyLockedPackage(manifest, *lease.value, nullptr, &picked).diagnostics};
+    } catch (const std::exception&) {
+        return {Failure("UPDATE_PICK_FAILED", "无法从更新包取出文件。", packagePath).diagnostics};
+    }
 }
 
 namespace Detail {

@@ -58,13 +58,11 @@ PlanResult BuildUpdateInstallPlan(const VerifiedUpdateManifest& target, const Ve
             }
             const auto current = inventory.files.find(path);
             if (current != inventory.files.end()) {
+                // 新版本列出的路径一律写新字节；旧清单只用来区分“原版程序被替换”和“对不上也照样覆盖”。
                 const auto owned = oldFiles.find(path);
-                if (!baseline) return Failure("UPDATE_BASELINE_UNTRUSTED",
-                    "缺少可信旧程序文件清单，不能授权覆盖已有同路径文件。", plan.installDirectory / path);
-                if (owned == oldFiles.end()) return Failure("UPDATE_USER_FILE_CONFLICT",
-                    "新程序文件与清单外的用户文件发生碰撞，拒绝覆盖。", plan.installDirectory / path);
-                if (owned->second->bytes != current->second.bytes || owned->second->sha256 != current->second.sha256) return Failure(
-                    "UPDATE_PROGRAM_FILE_MODIFIED", "既有程序文件已被修改，拒绝静默覆盖。", plan.installDirectory / path);
+                const bool proven = owned != oldFiles.end() && owned->second->bytes == current->second.bytes
+                    && owned->second->sha256 == current->second.sha256;
+                if (!proven) ++plan.unverifiedReplacements;
             }
             if (file->bytes > kMaxUpdateExpandedBytes - plan.programBytes) return Failure("UPDATE_PLAN_BUDGET",
                 "计划中的程序容量超限。", installDirectory);

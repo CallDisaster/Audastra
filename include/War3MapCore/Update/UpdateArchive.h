@@ -19,4 +19,10 @@ struct UpdatePackageVerification {
 [[nodiscard]] Result<UpdatePackageVerification> VerifyUpdatePackage(
     const VerifiedUpdateManifest& manifest, const std::filesystem::path& packagePath);
 
+// 先完整验证更新包（大小、SHA、全部成员），只把members列出的签名成员按文件名写进已存在的directory，
+// 不覆盖已有文件。安装目录对不上清单时，宿主用它从新包里取更新器和运行库。
+[[nodiscard]] Status ExtractUpdatePackageMembers(const VerifiedUpdateManifest& manifest,
+    const std::filesystem::path& packagePath, const std::vector<std::string>& members,
+    const std::filesystem::path& directory);
+
 } // namespace War3Map::Update

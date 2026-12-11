@@ -267,7 +267,7 @@ void CaptureReceipt(const QString& name, const QJsonObject& receipt) {
 
 struct UpgradeResult { QJsonObject receipt; QString error; PreparedUpdate prepared; };
 UpgradeResult Upgrade(OwnedTemp& owner, const QString& current, const QString& targetVersion, const Bundle& target,
-    const Bundle& expectedBaseline, const QString& tag, bool failHealth = false) {
+    const Bundle& expectedBaseline, const QString& tag, bool failHealth = false, bool withBaseline = true) {
     UpgradeResult result;
     const auto fail = [&](const QString& error) { result.error = error; return result; };
     if (!owner.IsOwned()) return fail(QStringLiteral("独占TEMP目录身份已变化。"));
@@ -290,18 +290,20 @@ UpgradeResult Upgrade(OwnedTemp& owner, const QString& current, const QString& t
     for (const auto& request : server.requests) if (request.toLower().contains("authorization:") || request.toLower().contains("cookie:"))
         return fail(QStringLiteral("原创检查请求意外带认证或Cookie。"));
 
-    const auto key = War3Map::Update::ParseTrustedUpdateKeyHex(kTestKey);
-    const auto baseline = key.Succeeded() ? War3Map::Update::DiscoverInstalledUpdateBaseline(
-        std::filesystem::path(install.toStdWString()), current.toStdString(), *key.value) : War3Map::Result<War3Map::Update::UpdateBaselineLocation>{};
-    if (!baseline.Succeeded()) return fail(ErrorText(baseline.diagnostics));
-    const auto baselineManifest = QString::fromStdWString(baseline.value->manifestPath.native());
-    const auto baselineSignature = QString::fromStdWString(baseline.value->signaturePath.native());
-    if (Read(baselineManifest) != expectedBaseline.manifest || Read(baselineSignature) != expectedBaseline.signature
-        || QString::fromStdString(baseline.value->manifestSha256).toLatin1() != Hash(expectedBaseline.manifest))
-        return fail(QStringLiteral("当前签名baseline不等于预期精确版本和原字节。"));
     const auto rawPath = owner.Path(tag + "-baseline.json"), signaturePath = owner.Path(tag + "-baseline.sig");
-    if (!Write(rawPath, expectedBaseline.manifest) || !Write(signaturePath, expectedBaseline.signature))
-        return fail(QStringLiteral("树外baseline写入失败。"));
+    if (withBaseline) {
+        const auto key = War3Map::Update::ParseTrustedUpdateKeyHex(kTestKey);
+        const auto baseline = key.Succeeded() ? War3Map::Update::DiscoverInstalledUpdateBaseline(
+            std::filesystem::path(install.toStdWString()), current.toStdString(), *key.value) : War3Map::Result<War3Map::Update::UpdateBaselineLocation>{};
+        if (!baseline.Succeeded()) return fail(ErrorText(baseline.diagnostics));
+        const auto baselineManifest = QString::fromStdWString(baseline.value->manifestPath.native());
+        const auto baselineSignature = QString::fromStdWString(baseline.value->signaturePath.native());
+        if (Read(baselineManifest) != expectedBaseline.manifest || Read(baselineSignature) != expectedBaseline.signature
+            || QString::fromStdString(baseline.value->manifestSha256).toLatin1() != Hash(expectedBaseline.manifest))
+            return fail(QStringLiteral("当前签名baseline不等于预期精确版本和原字节。"));
+        if (!Write(rawPath, expectedBaseline.manifest) || !Write(signaturePath, expectedBaseline.signature))
+            return fail(QStringLiteral("树外baseline写入失败。"));
+    }
 
     ExitEvent exit; if (!exit.IsValid()) return fail(QStringLiteral("原创父进程自然退出event无法创建。"));
     NaturalProcess parent;
@@ -311,12 +313,13 @@ UpgradeResult Upgrade(OwnedTemp& owner, const QString& current, const QString& t
     const auto before = Read(QDir(install).filePath("bin/war3-map-editor.exe"));
     QStringList arguments{QStringLiteral("--install-dir"), install, QStringLiteral("--package"), result.prepared.packagePath,
         QStringLiteral("--manifest"), result.prepared.manifestPath, QStringLiteral("--signature"), result.prepared.signaturePath,
-        QStringLiteral("--current-version"), current, QStringLiteral("--baseline-manifest"), rawPath, QStringLiteral("--baseline-signature"), signaturePath,
+        QStringLiteral("--current-version"), current,
         QStringLiteral("--parent-pid"), QString::number(parent.Identity().processId), QStringLiteral("--parent-created"), QString::number(parent.Identity().creationTime100ns),
         QStringLiteral("--parent-timeout-ms"), QStringLiteral("10000"), QStringLiteral("--health-timeout-ms"), QStringLiteral("4000"),
         QStringLiteral("--exe"), QStringLiteral("bin/war3-map-editor.exe"), QStringLiteral("--startup-argument"), QStringLiteral("--fixture-receipts"),
         QStringLiteral("--startup-argument"), receipts};
     if (failHealth) arguments << QStringLiteral("--startup-argument") << QStringLiteral("--fixture-fail");
+    if (withBaseline) arguments << QStringLiteral("--baseline-manifest") << rawPath << QStringLiteral("--baseline-signature") << signaturePath;
     NaturalProcess helper;
     if (!helper.Start(executables.updater, arguments, owner.Path(), owner.Path(tag + "-helper"))) return fail(QStringLiteral("同源树外test helper无法启动。"));
     QString error;
@@ -347,6 +350,7 @@ private slots:
     void initTestCase();
     void SignedLoopbackUpgradesTwiceAndTheNextStartKeepsOneBackup();
     void FailingNewChildReturnsNaturallyAndAutomaticallyRollsBack();
+    void MixedFolderWithoutBaselineIsOverwrittenAndKeepsTheOldFolder();
 };
 
 void UpdateEndToEndTests::initTestCase() {
@@ -393,6 +397,28 @@ void UpdateEndToEndTests::SignedLoopbackUpgradesTwiceAndTheNextStartKeepsOneBack
     QVERIFY(ExactProgram(latestBackup, secondFiles)); QVERIFY(UserFilesIntact(latestBackup, userFiles));
     QVERIFY(owner.IsOwned()); QVERIFY(ExactProgram(install, thirdFiles)); QVERIFY(UserFilesIntact(install, userFiles));
     CaptureReceipt("localhost-next-start-cleanup", cleanup); QVERIFY(owner.AllowCleanup());
+}
+
+// 文件夹里混了别的版本（程序文件被改过、同目录没有版本清单）：不带旧清单照样整份覆盖成新版本，旧文件夹原样留作备份。
+void UpdateEndToEndTests::MixedFolderWithoutBaselineIsOverwrittenAndKeepsTheOldFolder() {
+    OwnedTemp owner; QVERIFY(owner.IsOwned());
+    const auto install = owner.Path("install"), receipts = owner.Path("receipts"); QVERIFY(QDir().mkpath(receipts));
+    auto firstFiles = ProgramFiles(executables.first, "0.1.0");
+    const auto secondFiles = ProgramFiles(executables.second, "0.2.0");
+    const auto first = SignedBundle(firstFiles, "0.1.0", "0.0.0"), second = SignedBundle(secondFiles, "0.2.0", "0.1.0");
+    firstFiles[QStringLiteral("program/version.txt")] = QByteArray("mixed in from another original build");
+    QVERIFY(WriteProgram(install, firstFiles));
+    const QMap<QString, QByteArray> userFiles{{"user/settings.ini", "original user preference\r\n"}, {"logs/current.log", "original local log"}};
+    QVERIFY(WriteProgram(install, userFiles)); QVERIFY(QDir().mkpath(QDir(install).filePath("user/empty-folder")));
+    QVERIFY(owner.IsOwned());
+    const auto mixed = Upgrade(owner, "0.1.0", "0.2.0", second, first, "upgrade-mixed", false, false);
+    QVERIFY2(mixed.error.isEmpty(), qPrintable(mixed.error)); QCOMPARE(mixed.receipt.value("outcome").toString(), QStringLiteral("committed"));
+    QCOMPARE(mixed.receipt.value("helper_exit_code").toInteger(), 0); QVERIFY(mixed.receipt.value("health_verified").toBool());
+    QVERIFY(ExactProgram(install, secondFiles)); QVERIFY(UserFilesIntact(install, userFiles));
+    QVERIFY(WaitFor([&] { return RecordExited(RecordFor(receipts, "health-reply", "0.2.0")); }));
+    const auto backup = mixed.receipt.value("backup_directory").toString();
+    QVERIFY(ExactProgram(backup, firstFiles)); QVERIFY(UserFilesIntact(backup, userFiles));
+    CaptureReceipt("localhost-upgrade-mixed", mixed.receipt); QVERIFY(owner.AllowCleanup());
 }
 
 void UpdateEndToEndTests::FailingNewChildReturnsNaturallyAndAutomaticallyRollsBack() {

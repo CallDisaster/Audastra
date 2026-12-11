@@ -36,8 +36,8 @@ private slots:
     void ReadyFilesAreRemovedUnlessTheInstallerRetainsTheExactReceipt();
     void InvalidReleaseAssetsNeverDownload_data();
     void InvalidReleaseAssetsNeverDownload();
-    void InstalledBaselineFailuresKeepTheReleaseVisibleAndBlockDownload_data();
-    void InstalledBaselineFailuresKeepTheReleaseVisibleAndBlockDownload();
+    void InstalledBaselineFailuresStillOfferAFullOverwriteUpdate_data();
+    void InstalledBaselineFailuresStillOfferAFullOverwriteUpdate();
     void RecheckingDoesNotReuseAnEarlierTrustedInstallation();
     void CancellingInstalledBaselineCheckRejectsReentryAndDiscardsItsResult();
     void SwitchingChannelsDuringInstalledBaselineCheckDiscardsTheOldRelease();
@@ -353,17 +353,18 @@ void UpdateClientTests::ResponseBudgetTimeoutAndRedirectLoopAreBounded() {
     QCOMPARE(bounded.Status().errorCode, QStringLiteral("UPDATE_RESPONSE_LIMIT")); QVERIFY(!bounded.Prepared());
 }
 
-void UpdateClientTests::InstalledBaselineFailuresKeepTheReleaseVisibleAndBlockDownload_data() {
-    QTest::addColumn<QString>("mutation"); QTest::addColumn<QString>("code");
-    QTest::newRow("missing-baseline") << QStringLiteral("missing") << QStringLiteral("UPDATE_BASELINE_NOT_FOUND");
-    QTest::newRow("mixed-version") << QStringLiteral("version") << QStringLiteral("UPDATE_BASELINE_IDENTITY_MISMATCH");
-    QTest::newRow("mixed-program-file") << QStringLiteral("file") << QStringLiteral("UPDATE_STAGE_PROGRAM_MISMATCH");
-    QTest::newRow("untrusted-signature") << QStringLiteral("signature") << QStringLiteral("UPDATE_SIGNATURE_INVALID");
-    QTest::newRow("explicit-empty-test-root") << QStringLiteral("empty") << QStringLiteral("UPDATE_BASELINE_NOT_FOUND");
+// 文件夹和版本清单对不上时仍可下载：安装时按新版本整份覆盖；只有定位不到安装目录才不能装。
+void UpdateClientTests::InstalledBaselineFailuresStillOfferAFullOverwriteUpdate_data() {
+    QTest::addColumn<QString>("mutation"); QTest::addColumn<QString>("code"); QTest::addColumn<bool>("blocked");
+    QTest::newRow("missing-baseline") << QStringLiteral("missing") << QStringLiteral("UPDATE_BASELINE_NOT_FOUND") << false;
+    QTest::newRow("mixed-version") << QStringLiteral("version") << QStringLiteral("UPDATE_BASELINE_IDENTITY_MISMATCH") << false;
+    QTest::newRow("mixed-program-file") << QStringLiteral("file") << QStringLiteral("UPDATE_STAGE_PROGRAM_MISMATCH") << false;
+    QTest::newRow("untrusted-signature") << QStringLiteral("signature") << QStringLiteral("UPDATE_SIGNATURE_INVALID") << false;
+    QTest::newRow("explicit-empty-test-root") << QStringLiteral("empty") << QStringLiteral("UPDATE_INSTALL_ROOT_UNKNOWN") << true;
 }
 
-void UpdateClientTests::InstalledBaselineFailuresKeepTheReleaseVisibleAndBlockDownload() {
-    QFETCH(QString, mutation); QFETCH(QString, code);
+void UpdateClientTests::InstalledBaselineFailuresStillOfferAFullOverwriteUpdate() {
+    QFETCH(QString, mutation); QFETCH(QString, code); QFETCH(bool, blocked);
     QTemporaryDir directory; QVERIFY(directory.isValid()); Bundle bundle; Server server; QVERIFY(server.Start()); server.Publish(bundle);
     const auto install = CreateSignedInstallation(directory.filePath("install"), mutation == QStringLiteral("version")
         ? QStringLiteral("0.0.9") : QStringLiteral("0.1.0"));
@@ -383,11 +384,14 @@ void UpdateClientTests::InstalledBaselineFailuresKeepTheReleaseVisibleAndBlockDo
     UpdateClient client(source, settings); QSignalSpy ready(&client, &UpdateClient::PackagePrepared);
     QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 3000);
     QCOMPARE(client.Status().availableVersion, QStringLiteral("0.2.0"));
-    QCOMPARE(client.Status().errorCode, code); QVERIFY(!client.Status().canDownload); QVERIFY(!client.IsBusy());
-    QVERIFY(client.Status().message.contains(QStringLiteral("完整包")));
-    QVERIFY(client.Status().message.contains(QStringLiteral("新的文件夹")));
-    QVERIFY(!client.Download()); QVERIFY(!client.Prepared()); QCOMPARE(ready.count(), 0); QCOMPARE(server.requests.size(), 1);
-    QVERIFY(!QFileInfo::exists(directory.filePath("downloads")));
+    QCOMPARE(client.Status().errorCode, code); QCOMPARE(client.Status().canDownload, !blocked); QVERIFY(!client.IsBusy());
+    if (blocked) {
+        QVERIFY(!client.Download()); QVERIFY(!client.Prepared()); QCOMPARE(ready.count(), 0);
+        QVERIFY(!QFileInfo::exists(directory.filePath("downloads")));
+    } else {
+        QVERIFY(client.Status().message.contains(QStringLiteral("整份覆盖")));
+    }
+    QCOMPARE(server.requests.size(), 1);
     QCOMPARE(Read(QDir(install).filePath("update-manifest.json")), manifestBefore);
     QCOMPARE(Read(QDir(install).filePath("plugins/fixture.txt")), programBefore);
 }
@@ -402,7 +406,7 @@ void UpdateClientTests::RecheckingDoesNotReuseAnEarlierTrustedInstallation() {
     const auto path = QDir(install).filePath("war3-map-editor.exe"); const auto original = Read(path); QVERIFY(!original.isEmpty());
     auto changed = original; changed[0] = 'X'; QVERIFY(WriteFixtureFile(path, changed));
     QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 3000);
-    QVERIFY(!client.Status().canDownload); QVERIFY(!client.Download());
+    QVERIFY(client.Status().canDownload); QVERIFY(client.Status().message.contains(QStringLiteral("整份覆盖")));
     QCOMPARE(client.Status().errorCode, QStringLiteral("UPDATE_STAGE_PROGRAM_MISMATCH"));
     QVERIFY(WriteFixtureFile(path, original));
     QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 3000);

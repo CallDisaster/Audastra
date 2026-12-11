@@ -15,6 +15,7 @@
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/VerifiedFile.h"
+#include "War3MapCore/Update/UpdateArchive.h"
 #include "War3MapCore/Update/UpdateInstaller.h"
 
 #include <QApplication>
@@ -36,6 +37,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <array>
 
 namespace {
 
@@ -261,43 +263,58 @@ void MainWindow::BeginProductUpdate(const War3Map::QtUpdate::PreparedUpdate& pre
             const auto key = ParseTrustedUpdateKeyHex(BuildInfo::UpdatePublicKeyHex);
             if (!key.Succeeded() || !key.value->configured) { launchData->error = QStringLiteral("尚未配置可信发布公钥，无法安装更新。"); return; }
             const auto baseline = DiscoverInstalledUpdateBaseline(std::filesystem::path(root.toStdWString()), BuildInfo::Version, *key.value);
-            if (!baseline.Succeeded()) {
-                // 安装目录与签名清单对不上时自动更新无法证明旧文件，给出可执行的处理办法。
-                const auto code = baseline.diagnostics.empty() ? std::string{} : baseline.diagnostics.front().code;
-                launchData->error = code.starts_with("UPDATE_BASELINE_") || code == "UPDATE_STAGE_PROGRAM_MISMATCH"
-                    ? QStringLiteral("这个文件夹里的程序文件和版本清单对不上，不能自动更新。常见原因是把别的版本解压或复制进了这个文件夹，"
-                        "或解压时有文件正被占用没有替换。\n\n请下载最新完整包，解压到新的文件夹使用，设置会自动沿用。\n\n")
-                        + DiagnosticText(baseline.diagnostics)
-                    : DiagnosticText(baseline.diagnostics);
-                return;
-            }
-            const auto raw = ReadVerifiedFile(baseline.value->manifestPath, baseline.value->manifestSha256, kMaxUpdateManifestBytes);
-            const auto signature = IO::ReadFileBytes(baseline.value->signaturePath, 64);
-            if (!raw.Succeeded() || !signature.Succeeded()) { launchData->error = QStringLiteral("当前版本签名基线读取失败。"); return; }
-            const auto verified = VerifyAndParseUpdateManifest(*raw.value, *signature.value, *key.value);
-            if (!verified.Succeeded()) { launchData->error = DiagnosticText(verified.diagnostics); return; }
             if (stagingRoot.isEmpty()) { launchData->error = QStringLiteral("无法定位独立更新临时目录。"); return; }
             launchData->directory = std::make_unique<QTemporaryDir>(QDir(stagingRoot).filePath(QStringLiteral("audastra-installer-XXXXXX")));
             if (!launchData->directory->isValid()) { launchData->error = QStringLiteral("独立更新临时目录创建失败。"); return; }
             const auto write = [&](const QString& name, const std::vector<std::byte>& bytes) {
                 return WriteNew(launchData->directory->filePath(name), bytes);
             };
-            if (!write(QStringLiteral("baseline.json"), *raw.value) || !write(QStringLiteral("baseline.sig"), *signature.value)) {
-                launchData->error = QStringLiteral("当前版本签名基线暂存失败。"); return;
-            }
-            // 在安装树外执行更新器；复制其签名清单内的字节和 app-local VC 运行库。
-            for (const auto* name : {"audastra-updater.exe", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
-                                    "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll", "concrt140.dll"}) {
-                const auto source = QDir(appDirectory).filePath(QString::fromLatin1(name));
-                if (!QFileInfo::exists(source) && std::string_view(name) != "audastra-updater.exe") continue;
-                const auto relative = QDir(root).relativeFilePath(source).toUtf8().toStdString();
-                const auto& files = verified.value->Manifest().files;
-                const auto found = std::find_if(files.begin(), files.end(), [&](const auto& file) { return file.path == relative; });
-                if (found == files.end()) { launchData->error = QStringLiteral("更新器或运行库不在当前签名清单内。"); return; }
-                const auto bytes = ReadVerifiedFile(std::filesystem::path(source.toStdWString()), found->sha256, 64 * 1024 * 1024);
-                if (!bytes.Succeeded() || !write(QString::fromLatin1(name), *bytes.value)) {
-                    launchData->error = QStringLiteral("已签名更新器或运行库暂存失败。"); return;
+            // 更新器在安装树外运行，连同 app-local VC 运行库一起暂存。
+            constexpr std::array<const char*, 8> helpers{"audastra-updater.exe", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
+                "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll", "concrt140.dll"};
+            const auto relativeOf = [&](const char* name) {
+                return QDir(root).relativeFilePath(QDir(appDirectory).filePath(QString::fromLatin1(name))).toUtf8().toStdString();
+            };
+            if (baseline.Succeeded()) {
+                const auto raw = ReadVerifiedFile(baseline.value->manifestPath, baseline.value->manifestSha256, kMaxUpdateManifestBytes);
+                const auto signature = IO::ReadFileBytes(baseline.value->signaturePath, 64);
+                if (!raw.Succeeded() || !signature.Succeeded()) { launchData->error = QStringLiteral("当前版本签名基线读取失败。"); return; }
+                const auto verified = VerifyAndParseUpdateManifest(*raw.value, *signature.value, *key.value);
+                if (!verified.Succeeded()) { launchData->error = DiagnosticText(verified.diagnostics); return; }
+                if (!write(QStringLiteral("baseline.json"), *raw.value) || !write(QStringLiteral("baseline.sig"), *signature.value)) {
+                    launchData->error = QStringLiteral("当前版本签名基线暂存失败。"); return;
                 }
+                // 复制当前签名清单内的更新器和运行库字节。
+                const auto& files = verified.value->Manifest().files;
+                for (const auto* name : helpers) {
+                    const auto source = QDir(appDirectory).filePath(QString::fromLatin1(name));
+                    if (!QFileInfo::exists(source) && std::string_view(name) != "audastra-updater.exe") continue;
+                    const auto relative = relativeOf(name);
+                    const auto found = std::find_if(files.begin(), files.end(), [&](const auto& file) { return file.path == relative; });
+                    if (found == files.end()) { launchData->error = QStringLiteral("更新器或运行库不在当前签名清单内。"); return; }
+                    const auto bytes = ReadVerifiedFile(std::filesystem::path(source.toStdWString()), found->sha256, 64 * 1024 * 1024);
+                    if (!bytes.Succeeded() || !write(QString::fromLatin1(name), *bytes.value)) {
+                        launchData->error = QStringLiteral("已签名更新器或运行库暂存失败。"); return;
+                    }
+                }
+            } else {
+                // 文件夹和签名清单对不上（混了别的版本、文件被改过或缺清单）：不带旧清单，安装器按新版本整份覆盖程序文件，
+                // 旧文件夹整份改名留作备份。本机的更新器可能也是别的版本，改从已验签的新包里取它和运行库。
+                const auto targetRaw = IO::ReadFileBytes(std::filesystem::path(prepared.manifestPath.toStdWString()), kMaxUpdateManifestBytes);
+                const auto targetSignature = IO::ReadFileBytes(std::filesystem::path(prepared.signaturePath.toStdWString()), 64);
+                if (!targetRaw.Succeeded() || !targetSignature.Succeeded()) { launchData->error = QStringLiteral("新版本签名清单读取失败。"); return; }
+                const auto target = VerifyAndParseUpdateManifest(*targetRaw.value, *targetSignature.value, *key.value);
+                if (!target.Succeeded()) { launchData->error = DiagnosticText(target.diagnostics); return; }
+                const auto& files = target.value->Manifest().files;
+                std::vector<std::string> members;
+                for (const auto* name : helpers) {
+                    const auto relative = relativeOf(name);
+                    if (std::any_of(files.begin(), files.end(), [&](const auto& file) { return file.path == relative; })) members.push_back(relative);
+                    else if (std::string_view(name) == "audastra-updater.exe") { launchData->error = QStringLiteral("新版本签名清单里没有更新器。"); return; }
+                }
+                const auto extracted = ExtractUpdatePackageMembers(*target.value, std::filesystem::path(prepared.packagePath.toStdWString()),
+                    members, std::filesystem::path(launchData->directory->path().toStdWString()));
+                if (!extracted.Succeeded()) { launchData->error = DiagnosticText(extracted.diagnostics); return; }
             }
             const auto parent = ReadUpdateProcessIdentity();
             if (!parent.Succeeded()) { launchData->error = DiagnosticText(parent.diagnostics); return; }
@@ -305,11 +322,12 @@ void MainWindow::BeginProductUpdate(const War3Map::QtUpdate::PreparedUpdate& pre
             launchData->arguments = {QStringLiteral("--show-result"), QStringLiteral("--install-dir"), root,
                 QStringLiteral("--package"), prepared.packagePath, QStringLiteral("--manifest"), prepared.manifestPath,
                 QStringLiteral("--signature"), prepared.signaturePath, QStringLiteral("--current-version"), Utf8(BuildInfo::Version),
-                QStringLiteral("--baseline-manifest"), launchData->directory->filePath(QStringLiteral("baseline.json")),
-                QStringLiteral("--baseline-signature"), launchData->directory->filePath(QStringLiteral("baseline.sig")),
                 QStringLiteral("--parent-pid"), QString::number(parent.value->processId),
                 QStringLiteral("--parent-created"), QString::number(parent.value->creationTime100ns),
                 QStringLiteral("--exe"), executable};
+            if (baseline.Succeeded()) launchData->arguments << QStringLiteral("--baseline-manifest")
+                << launchData->directory->filePath(QStringLiteral("baseline.json")) << QStringLiteral("--baseline-signature")
+                << launchData->directory->filePath(QStringLiteral("baseline.sig"));
         } catch (...) {
             launchData->error = QStringLiteral("更新准备未能完成，当前程序和编辑保持开放。");
         }
