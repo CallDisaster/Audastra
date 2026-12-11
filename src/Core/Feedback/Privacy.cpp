@@ -327,6 +327,28 @@ bool IsErrorCode(std::string_view token) {
     return segments >= 2 && length > 0;
 }
 
+// 程序自己的阶段名、日志文件名（小写短单词和数字用 - . 连起来，如 lua-probe-owned-chunk-result-invalid）是诊断信息，
+// 不是密钥。段超长、有大写、字母数字混在一段里，或凑不出两个三字母以上单词的长令牌仍按密钥清除。
+bool IsReadableIdentifier(std::string_view token) {
+    if (token.ends_with('.')) token.remove_suffix(1); // 句末句点
+    std::size_t segments = 0, words = 0, length = 0;
+    bool letters = false, digits = false;
+    const auto close = [&] {
+        if (length == 0 || length > 16 || (letters && digits)) return false;
+        ++segments;
+        if (letters && length >= 3) ++words;
+        length = 0; letters = digits = false;
+        return true;
+    };
+    for (const auto c : token) {
+        if (c == '-' || c == '.') { if (!close()) return false; }
+        else if (c >= 'a' && c <= 'z') { letters = true; ++length; }
+        else if (Digit(c)) { digits = true; ++length; }
+        else return false;
+    }
+    return close() && segments >= 3 && words >= 2;
+}
+
 std::uint32_t Big32(std::span<const std::byte> data, std::size_t offset) {
     return (std::to_integer<std::uint32_t>(data[offset]) << 24) | (std::to_integer<std::uint32_t>(data[offset + 1]) << 16)
         | (std::to_integer<std::uint32_t>(data[offset + 2]) << 8) | std::to_integer<std::uint32_t>(data[offset + 3]);
@@ -471,7 +493,9 @@ Result<CleanText> CleanPrivateText(std::string_view text, const PrivacyContext& 
             // 程序自己的错误码（全大写、下划线分段，如 MAP_RANDOM_PLACEMENT_REFERENCE_INVALID）是诊断身份，不是密钥；
             // 带小写、没有下划线或单段超长的长令牌仍按密钥清除。
             const bool errorCode = !hash && IsErrorCode(hashValue);
-            const bool credential = !hash && !errorCode && (token.size() >= 32 || (token.size() >= 8 && (StartsInsensitive(token, "sk-")
+            // 小写单词拼成的阶段名、日志文件名不按长度当密钥；已知密钥前缀照样清除。
+            const bool credential = !hash && !errorCode && ((token.size() >= 32 && !IsReadableIdentifier(token))
+                || (token.size() >= 8 && (StartsInsensitive(token, "sk-")
                 || StartsInsensitive(token, "sk_") || StartsInsensitive(token, "ghp_") || StartsInsensitive(token, "github_pat_")
                 || StartsInsensitive(token, "glpat-") || StartsInsensitive(token, "akia") || StartsInsensitive(token, "bearer"))));
             if (credential) { tokens += "<密钥>"; ++result.replacements; }

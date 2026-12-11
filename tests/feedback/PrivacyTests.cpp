@@ -93,6 +93,14 @@ data:text/plain;base64,cHJpdmF0ZQ==
         const std::string codes = "REPACK_SCRIPT_REJECTED, MAP_RANDOM_PLACEMENT_REFERENCE_INVALID: MAP_RANDOM_PLACEMENT_UNSUPPORTED.";
         Require(Take(CleanPrivateText(codes, {}), "long error codes").text == codes,
             "program error codes of 32 characters or more stay readable");
+        const std::string stages = "独立运行时阶段=lua-probe-owned-chunk-result-invalid，日志：audastra-20261208-152714-14340.log";
+        Require(Take(CleanPrivateText(stages, {}), "readable stage names").text == stages,
+            "program stage names and log file names of 32 characters or more stay readable");
+        for (const auto& token : {std::string("abcdefghijklmnopqrstuvwxyz-abcdefghij-klm"), std::string("a1b2c3d4-e5f6a7b8-c9d0e1f2-a3b4c5d6e7"),
+                 std::string("lua-probe-Owned-chunk-result-invalid"), std::string("ab-cd-ef-gh-ij-kl-mn-op-qr-st-uv-wx-yz-12"),
+                 std::string("sk-proj-owned-chunk-result-invalid")})
+            Require(Take(CleanPrivateText(token, {}), "random kebab tokens").text == "<密钥>",
+                "long kebab tokens with an overlong or mixed segment, uppercase, no real words or a key prefix stay private");
         for (const auto& token : {std::string(32, 'A'), "MAP_" + std::string(26, 'A') + "_X", std::string("Map_Random_Placement_Unsupported_X"),
                  "AB_CD_EF_GH_IJ_KL_MN_OP_QR_ST_UV_WX_YZ" + std::string("_") + std::string(60, 'Q')})
             Require(Take(CleanPrivateText(token, {}), "code-like secrets").text == "<密钥>",
