@@ -551,6 +551,11 @@ bool MainWindow::AgentWorkspaceVisible() const {
     return true;
 }
 
+bool MainWindow::AgentPageShown() const {
+    return aiWorkspace_ && aiWorkspace_->stack && aiWorkspace_->window
+        && aiWorkspace_->stack->currentWidget() == aiWorkspace_->window;
+}
+
 void MainWindow::SyncAssistantAction() {
     if (auto* action = findChild<QAction*>(QStringLiteral("agentWorkspaceAction"))) {
         const QSignalBlocker blocker(action);
@@ -797,16 +802,16 @@ void MainWindow::HideAgentWorkspace() {
     QTimer::singleShot(0, this, [this] { SyncAssistantAction(); Dock()->update(); });
 }
 
+// 浮动模块是独立窗口，直接提到助手整页前面；在主区或右侧的模块要回到编辑区才看得见。
 void MainWindow::ActivateModule(const War3Map::Shell::ModuleId& id) {
-    if (aiWorkspace_ && aiWorkspace_->stack && aiWorkspace_->window &&
-        aiWorkspace_->stack->currentWidget() == aiWorkspace_->window) HideAgentWorkspace();
+    if (AgentPageShown() && War3Map::Shell::WhereIs(Layout(), id) != War3Map::Shell::Area::Float) HideAgentWorkspace();
     ShellWindow::ActivateModule(id);
     SyncAssistantAction();
 }
 
 void MainWindow::Navigate(const War3Map::Shell::NavigationTarget& target) {
-    if (aiWorkspace_ && aiWorkspace_->stack && aiWorkspace_->window &&
-        aiWorkspace_->stack->currentWidget() == aiWorkspace_->window) HideAgentWorkspace();
+    if (AgentPageShown() && War3Map::Shell::WhereIs(Layout(), target.module) != War3Map::Shell::Area::Float)
+        HideAgentWorkspace();
     ShellWindow::Navigate(target);
     SyncAssistantAction();
 }

@@ -49,7 +49,11 @@ void MainWindow::SetupStartupPage() {
     workspacePages_->addWidget(startupPage_);
     setCentralWidget(workspacePages_);
     connect(this, &ShellWindow::ModuleRevealRequested, this,
-        [this](const War3Map::Shell::ModuleId&) { DismissStartupPage(); });
+        [this](const War3Map::Shell::ModuleId&, War3Map::Shell::Area area) {
+            // 浮动窗口盖在助手整页上就看得见，留在助手页；其余显示意图换下启动页或助手页。
+            if (area == War3Map::Shell::Area::Float && AgentPageShown()) { startupDismissed_ = true; return; }
+            DismissStartupPage();
+        });
     ShowBaseWorkspace();
 }
 

@@ -228,6 +228,8 @@ private:
     void ShowAgentWindow();
     void ToggleAgentWorkspace();
     [[nodiscard]] bool AgentWorkspaceVisible() const;
+    // 助手占整页、盖住停靠区时为真；侧栏和独立窗口不算。
+    [[nodiscard]] bool AgentPageShown() const;
     void SyncAssistantAction();
     // 三种呈现复用同一会话；mode 对应 AgentWindow::PresentationMode。
     void PresentAgentWorkspace(int mode);

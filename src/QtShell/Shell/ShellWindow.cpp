@@ -208,7 +208,7 @@ void ShellWindow::PlaceModule(const ModuleId& id, const Placement& target) {
     if (module == nullptr || !module->Info().available) {
         return;
     }
-    emit ModuleRevealRequested(id);
+    emit ModuleRevealRequested(id, target.area);
     Commit(Place(layout_, id, target), true);
     if (target.area == Area::Float) {
         if (auto* frame = dock_->Frame(id)) {
@@ -227,7 +227,7 @@ void ShellWindow::Activate(const ModuleId& id, bool reveal) {
         return;
     }
     if (reveal) {
-        emit ModuleRevealRequested(id);
+        emit ModuleRevealRequested(id, WhereIs(layout_, id));
         if (!window || epoch != navigationEpoch_) return;
     }
     const DockLayout next = ::War3Map::Shell::Activate(layout_, id, reveal);

@@ -70,7 +70,8 @@ public:
 signals:
     // 显式显示意图（含重复显示当前模块）；布局恢复和焦点变化不会触发。
     // 在有效激活/放置前通知，宿主可先移开启动页再由停靠区显示模块。
-    void ModuleRevealRequested(const War3Map::Shell::ModuleId& id);
+    // area 是模块将显示的位置；浮动窗口是独立顶层窗口，宿主不必为它切换中央页。
+    void ModuleRevealRequested(const War3Map::Shell::ModuleId& id, War3Map::Shell::Area area);
     void CurrentModuleChanged(const War3Map::Shell::ModuleId& id);
     void LayoutChanged();
 

@@ -8790,6 +8790,37 @@ void NativeWorkbenchTests::StartupPageSharesEditorAndAssistantHost() {
         QCOMPARE(revealWindow.statusBar()->isHidden(), revealStatusWasHidden);
         QCOMPARE(revealWindow.findChildren<War3Map::Agent::AgentWindow*>().size(), 1);
     }
+    // 助手整页上把触发器浮出或点开浮动的触发器：浮窗盖在助手页上，不把中央页换成主区剩下的物编。
+    {
+        MainWindow floatWindow(MainWindow::StartupMode::StartupProbe);
+        floatWindow.resize(1920, 1080); floatWindow.show();
+        auto* floatPages = qobject_cast<QStackedWidget*>(floatWindow.centralWidget());
+        QVERIFY(floatPages);
+        floatWindow.SetupAgentWorkspace(false);
+        floatWindow.ShowAgentWindow();
+        auto* floatAgent = floatWindow.findChild<War3Map::Agent::AgentWindow*>();
+        QVERIFY(floatAgent);
+        QCOMPARE(floatPages->currentWidget(), static_cast<QWidget*>(floatAgent));
+        QVERIFY(floatWindow.AgentPageShown());
+        floatWindow.PlaceModule("triggers", War3Map::Shell::Placement::Float(240, 200));
+        QCoreApplication::processEvents();
+        QCOMPARE(War3Map::Shell::WhereIs(floatWindow.Layout(), "triggers"), War3Map::Shell::Area::Float);
+        QVERIFY(floatWindow.Dock()->Frame("triggers") != nullptr);
+        QCOMPARE(floatPages->currentWidget(), static_cast<QWidget*>(floatAgent));
+        QVERIFY(floatWindow.AgentWorkspaceVisible());
+        QVERIFY(floatWindow.statusBar()->isHidden());
+        floatWindow.ActivateModule("triggers");
+        QCoreApplication::processEvents();
+        QCOMPARE(floatPages->currentWidget(), static_cast<QWidget*>(floatAgent));
+        QVERIFY(floatWindow.AgentWorkspaceVisible());
+        // 放回主区要看得见：离开助手页，主区显示触发器。
+        floatWindow.PlaceModule("triggers", War3Map::Shell::Placement::Main());
+        QCoreApplication::processEvents();
+        QCOMPARE(floatPages->currentWidget(), static_cast<QWidget*>(floatWindow.Dock()));
+        QVERIFY(!floatWindow.AgentWorkspaceVisible());
+        QCOMPARE(floatWindow.Layout().mainActive, std::string("triggers"));
+        QCOMPARE(War3Map::Shell::WhereIs(floatWindow.Layout(), "triggers"), War3Map::Shell::Area::Main);
+    }
     // 战役现已提供；首次进入模块复用原 Dock，但不能悄悄创建空战役会话。
     for (const bool navigate : {false, true}) {
         MainWindow campaignWindow(MainWindow::StartupMode::StartupProbe);
