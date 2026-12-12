@@ -77,6 +77,7 @@ ShellWindow::ShellWindow(ModuleRegistry& registry, QSettings* settings, QWidget*
     connect(switcher, &ModuleSwitcher::MenuRequested, this, &ShellWindow::ShowModuleMenu);
     connect(header_, &HeaderBar::ModuleDropped, this, [this](const ModuleId& id) { PlaceModule(id, Placement::Main()); });
     connect(dock_, &DockHost::PlaceRequested, this, &ShellWindow::PlaceModule);
+    connect(dock_, &DockHost::ReturnRequested, this, &ShellWindow::ReturnFloatToMain);
     connect(dock_, &DockHost::ActivateRequested, this, &ShellWindow::Activate);
     connect(dock_, &DockHost::MenuRequested, this, &ShellWindow::ShowModuleMenu);
     // 拖动 / 缩放浮动窗口只更新布局记录，不回写几何，避免和系统拖动循环互相干扰。
@@ -217,6 +218,23 @@ void ShellWindow::PlaceModule(const ModuleId& id, const Placement& target) {
         }
     }
     SetCurrent(id);
+}
+
+// 作者反馈：把物编浮出来放在旁边、主区编辑触发器，关掉物编浮窗后主区跳到了物编。
+// 关掉浮窗只把模块放回主区的标签里，主区照旧显示原来那页；这个模块浮出前就是主区当前页
+// （浮出后主区只是临时顶上别的页）或者主区没有可显示的页时，才显示它。“放回主区”按钮照旧切过去。
+void ShellWindow::ReturnFloatToMain(const ModuleId& id) {
+    EditorModule* module = registry_.Find(id);
+    if (module == nullptr || !module->Info().available || WhereIs(layout_, id) != Area::Float) {
+        return;
+    }
+    const auto ids = registry_.AvailableIds();
+    const bool wasMainPage = layout_.mainActive == id;
+    const auto shown = MainShown(layout_, ids);
+    DockLayout next = Detach(layout_, id);
+    next.mainActive = wasMainPage || !shown ? id : *shown;
+    Commit(next, true);
+    if (const auto page = MainShown(layout_, ids)) SetCurrent(*page);
 }
 
 void ShellWindow::Activate(const ModuleId& id, bool reveal) {

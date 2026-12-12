@@ -193,9 +193,9 @@ bool FloatFrame::event(QEvent* event) {
 }
 
 void FloatFrame::closeEvent(QCloseEvent* event) {
-    // 模块不关闭：关闭浮动窗口等于放回主编辑区。
+    // 模块不关闭：关闭浮动窗口等于放回主编辑区（不抢主区当前页，见 ShellWindow::ReturnFloatToMain）。
     event->ignore();
-    emit DockRequested(id_, Area::Main);
+    emit CloseRequested(id_);
 }
 
 void FloatFrame::moveEvent(QMoveEvent* event) {

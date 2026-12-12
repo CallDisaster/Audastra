@@ -136,6 +136,7 @@ FloatFrame* DockHost::EnsureFrame(const ModuleId& id) {
     connect(frame, &FloatFrame::DockRequested, this, [this](const ModuleId& module, Area area) {
         emit PlaceRequested(module, area == Area::Side ? Placement::Side() : Placement::Main());
     });
+    connect(frame, &FloatFrame::CloseRequested, this, &DockHost::ReturnRequested);
     connect(frame, &FloatFrame::MoveTracking, this, [this](const ModuleId&, QPoint pos) {
         const auto target = DockTargetAt(pos);
         ShowDropHint(target ? std::optional<Area>(target->area) : std::nullopt);

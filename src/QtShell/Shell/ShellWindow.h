@@ -53,6 +53,8 @@ public:
     void SetLayout(const DockLayout& layout);
     bool ApplyPreset(const std::string& presetId);
     void PlaceModule(const ModuleId& id, const Placement& target);
+    // 关掉浮动窗口：模块回到主编辑区，但不抢主区正在显示的页面。
+    void ReturnFloatToMain(const ModuleId& id);
     bool GoBack();
     bool GoForward();
     bool TryNavigate(const NavigationTarget& target);

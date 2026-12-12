@@ -37,6 +37,7 @@ signals:
     void MoveTracking(const War3Map::Shell::ModuleId& id, QPoint globalCursor);
     void MoveFinished(const War3Map::Shell::ModuleId& id, QPoint globalCursor);
     void DockRequested(const War3Map::Shell::ModuleId& id, War3Map::Shell::Area area);
+    void CloseRequested(const War3Map::Shell::ModuleId& id);
 
 protected:
     bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;

@@ -154,6 +154,7 @@ private slots:
     void modulesAreCreatedLazily();
     void menuOnlyModuleDoesNotConsumeHeaderWidth();
     void movingModulesKeepsWidgetAndState();
+    void closingFloatKeepsTheMainPage();
     void floatPinKeepsTheWindowAboveTheEditorOnlyWhenPinned();
     void dockTargetsForFloatingWindows();
     void undoFollowsCurrentModule();
@@ -342,6 +343,42 @@ void ShellTests::floatPinKeepsTheWindowAboveTheEditorOnlyWhenPinned() {
     QVERIFY(!frame->Pinned());
     QVERIFY(frame->windowHandle()->transientParent() == nullptr);
     QVERIFY(!pinnedOf("objects"));
+}
+
+void ShellTests::closingFloatKeepsTheMainPage() {
+    Fixture f;
+    ShellWindow shell(f.registry, nullptr);
+    shell.show();
+    shell.ActivateModule("triggers");
+    // 物编浮在旁边，主区编辑触发器；关掉物编浮窗，主区仍是触发器，物编回到主区的标签里。
+    shell.PlaceModule("objects", Placement::Float(120, 140, 640, 420));
+    QCOMPARE(shell.Dock()->MainStack()->currentWidget(), f.triggers->Widget());
+    QVERIFY(shell.Dock()->Frame("objects")->close() == false);
+    QTest::qWait(0);
+    QCOMPARE(WhereIs(shell.Layout(), "objects"), Area::Main);
+    QCOMPARE(shell.Layout().mainActive, ModuleId("triggers"));
+    QCOMPARE(shell.Dock()->MainStack()->currentWidget(), f.triggers->Widget());
+
+    // 触发器原本是主区当前页，浮出后主区临时显示别的页；关掉它的浮窗，主区换回触发器。
+    shell.PlaceModule("triggers", Placement::Float(120, 140, 640, 420));
+    QVERIFY(shell.Dock()->MainStack()->currentWidget() != f.triggers->Widget());
+    shell.Dock()->Frame("triggers")->close();
+    QTest::qWait(0);
+    QCOMPARE(WhereIs(shell.Layout(), "triggers"), Area::Main);
+    QCOMPARE(shell.Dock()->MainStack()->currentWidget(), f.triggers->Widget());
+
+    // 浮出后主区换到了别的页：关掉浮窗不再改它。
+    shell.PlaceModule("objects", Placement::Float(120, 140, 640, 420));
+    shell.ActivateModule("manager");
+    shell.Dock()->Frame("objects")->close();
+    QTest::qWait(0);
+    QCOMPARE(WhereIs(shell.Layout(), "objects"), Area::Main);
+    QCOMPARE(shell.Layout().mainActive, ModuleId("manager"));
+
+    // 浮窗上的“放回主区”是明确要求，照旧切过去。
+    shell.PlaceModule("objects", Placement::Float(120, 140, 640, 420));
+    shell.PlaceModule("objects", Placement::Main());
+    QCOMPARE(shell.Layout().mainActive, ModuleId("objects"));
 }
 
 void ShellTests::movingModulesKeepsWidgetAndState() {

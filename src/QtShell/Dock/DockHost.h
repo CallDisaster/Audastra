@@ -45,6 +45,7 @@ public:
 
 signals:
     void PlaceRequested(const War3Map::Shell::ModuleId& id, const War3Map::Shell::Placement& target);
+    void ReturnRequested(const War3Map::Shell::ModuleId& id);  // 关掉了浮动窗口
     void ActivateRequested(const War3Map::Shell::ModuleId& id, bool reveal);
     void FloatGeometryEdited(const War3Map::Shell::FloatWindow& window);
     void SideWidthEdited(int width);
