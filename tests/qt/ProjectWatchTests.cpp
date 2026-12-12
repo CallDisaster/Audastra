@@ -260,6 +260,13 @@ void ProjectWatchTests::InvalidRecoveryPreservesOpenSession() {
     QCOMPARE(window.project_->projectRoot_, NativePath(root));
     QVERIFY(!window.project_->recoveryNoticePath_.empty());
     QCOMPARE(Read(invalid), QByteArray("not a project archive"));
+    // 失败不能像没反应：提示条换成失败原因，按钮留着可以再试，状态栏也有一句。
+    QVERIFY(!window.projectNoticeBar_->isHidden());
+    QCOMPARE(window.projectNoticeText_->text(), QString::fromUtf8("恢复失败 · 工程文件不完整"));
+    QCOMPARE(window.projectNoticeAction_->text(), QString::fromUtf8("恢复编辑"));
+    QVERIFY(window.statusBar()->currentMessage().contains(QString::fromUtf8("工程文件不完整")));
+    window.ShowRecoveryNotice();
+    QVERIFY(window.projectNoticeText_->text().startsWith(QString::fromUtf8("可恢复工程 · ")));
 }
 
 void ProjectWatchTests::WatchBudgetIsVisibleAndResetClearsObservation() {

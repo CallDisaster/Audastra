@@ -107,11 +107,20 @@ bool MainWindow::SaveEditorProjectToPath(const std::filesystem::path& target, bo
 bool MainWindow::OpenEditorProjectPath(const std::filesystem::path& path) {
     OpenNotice openNotice(this);
     War3Map::RunLog::Info("打开", "工程 " + War3Map::IO::PathUtf8(path));
+    lastProjectOpenFailure_.clear();
+    // 打开失败时原因写进错误列表并把列表打开，状态栏也给一句；只写错误列表看起来像点了没反应。
+    const auto failed = [this](const QString& reason) {
+        lastProjectOpenFailure_ = reason;
+        War3Map::RunLog::Warning("打开", "工程没有打开：" + reason.toStdString());
+        if (auto* dock = findChild<QDockWidget*>("diagnosticsDock")) dock->show();
+        statusBar()->showMessage(tr("工程没有打开：%1").arg(reason), 15000);
+        return false;
+    };
     auto prepared = War3Map::QtProject::PrepareProjectOpen(path, project_->war3GameRoot_);
     if (!prepared.Succeeded()) {
         for (const auto& diagnostic : prepared.diagnostics)
             AddDiagnostic(tr("错误"), tr("工程"), ProjectText(diagnostic.code), ProjectText(diagnostic.message));
-        return false;
+        return failed(prepared.diagnostics.empty() ? tr("工程文件读取失败") : ProjectText(prepared.diagnostics.front().message));
     }
     auto& candidate = **prepared.value;
     const bool map = candidate.map;
@@ -123,7 +132,8 @@ bool MainWindow::OpenEditorProjectPath(const std::filesystem::path& path) {
     // 工程的私有基线属于恢复实现，不是作者打开的地图；保持外部入口，不登记最近地图。
     // 作者原图仍与基线逐字节相同时直接打开原图，“保存地图”写回原位置；否则只能另存为。
     const auto mapSource = map && candidate.sourceMapMatchesBaseline ? candidate.sourceMapPath : candidate.BaselinePath();
-    if (!(map ? OpenMapArchivePath(mapSource) : OpenWorkspacePath(candidate.BaselinePath()))) return false;
+    if (!(map ? OpenMapArchivePath(mapSource) : OpenWorkspacePath(candidate.BaselinePath())))
+        return failed(map ? tr("工程里的地图打不开") : tr("工程里的工作区打不开"));
     project_->recordedSourceMapPath_ = candidate.sourceMapPath;
     const auto originalMapScopes = project_->editRevision_.Current();
     project_->restoredFiles_ = std::move(candidate.extraction); // 会话结束后自动回收提取目录。

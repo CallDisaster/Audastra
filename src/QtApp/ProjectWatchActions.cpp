@@ -62,12 +62,18 @@ void MainWindow::SetupProjectNotices() {
         const auto path = project_->recoveryNoticePath_;
         if (OpenEditorProjectPath(path)) {
             project_->recoveryNoticePath_.clear();
-            UpdateProjectNotice();
+            recoveryFailure_.clear();
+        } else {
+            // 失败原因留在提示条上，按钮保留可以再试；恢复文件不动。
+            recoveryFailure_ = lastProjectOpenFailure_.isEmpty() ? tr("原因见错误列表") : lastProjectOpenFailure_;
         }
+        UpdateProjectNotice();
     });
     connect(projectNoticeDismiss_, &QPushButton::clicked, this, [this] {
-        if (!project_->sourceChangeSuspected_ && !project_->recoveryNoticePath_.empty())
+        if (!project_->sourceChangeSuspected_ && !project_->recoveryNoticePath_.empty()) {
             project_->recoveryNoticePath_.clear();
+            recoveryFailure_.clear();
+        }
         project_->projectNoticeDismissed_ = true;
         UpdateProjectNotice();
     });
@@ -99,6 +105,7 @@ void MainWindow::ShowRecoveryNotice() {
         return;
     project_->recoveryNoticePath_ = std::filesystem::path(file.absoluteFilePath().toStdWString());
     project_->projectNoticeDismissed_ = false;
+    recoveryFailure_.clear();
     UpdateProjectNotice();
 }
 
@@ -116,7 +123,8 @@ void MainWindow::UpdateProjectNotice() {
         detail = tr("检查地图、工作区及工程文件是否仍与打开时的快照一致。检查不会重载或丢弃编辑。");
         projectNoticeAction_->setText(tr("检查来源"));
     } else if (!project_->recoveryNoticePath_.empty()) {
-        text = tr("可恢复工程 · %1").arg(PathText(project_->recoveryNoticePath_.filename()));
+        text = recoveryFailure_.isEmpty() ? tr("可恢复工程 · %1").arg(PathText(project_->recoveryNoticePath_.filename()))
+                                          : tr("恢复失败 · %1").arg(recoveryFailure_);
         detail = PathText(project_->recoveryNoticePath_);
         projectNoticeAction_->setText(tr("恢复编辑"));
     } else if (project_->projectWatchLimited_) {

@@ -528,6 +528,9 @@ private:
     QLabel* projectNoticeText_ = nullptr;
     QPushButton* projectNoticeAction_ = nullptr;
     QPushButton* projectNoticeDismiss_ = nullptr;
+    // 上一次打开工程失败的原因（第一条诊断）；恢复提示条点“恢复编辑”失败时显示在提示条上。
+    QString lastProjectOpenFailure_;
+    QString recoveryFailure_;
     [[nodiscard]] std::string ProjectFingerprint() const;
     StartupMode startupMode_ = StartupMode::Normal;
     bool saveInProcessOnly_ = false;
