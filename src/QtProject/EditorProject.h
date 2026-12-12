@@ -342,6 +342,8 @@ public:
     // inPlace 为真时写回打开的地图（原图移入备份目录），target 被忽略。
     [[nodiscard]] std::unique_ptr<MapSaveJob> PrepareMapSave(const std::filesystem::path& target, bool inPlace,
         Services::TerrainMinimapSaveChoice minimapChoice = Services::TerrainMinimapSaveChoice::Automatic);
+    // 没有修改也按完整流程保存（重建并检查游戏脚本、重新打包）：只在 Ctrl+S 调用 PrepareMapSave 的那一段里打开。
+    bool rebuildUnchangedMap_ = false;
     // 独立测试/验收副本，不允许 CommitMapSave 切换工程基线；用途在脚本准备前冻结。
     [[nodiscard]] std::unique_ptr<MapSaveJob> PrepareMapTestCopy(const std::filesystem::path& target,
         Services::MapRuntimeSavePurpose purpose = Services::MapRuntimeSavePurpose::TestRun);

@@ -4039,9 +4039,17 @@ void NativeWorkbenchTests::SaveMapInPlaceWritesBackAndKeepsBackups() {
         }
         QVERIFY2(entry.path().filename().wstring().find(L".saving-") == std::wstring::npos, qPrintable(failureDetails));
     }
-    // 没有修改时写回被跳过，不生成新备份。
+    // 没有修改也按完整流程保存一次（作者要先确认能保存再改图）：重建脚本、写回，并照常备份写回前的文件。
+    const QByteArray secondSaved = ReadFile(original);
     window.SaveMapInPlace();
-    QCOMPARE(backups().size(), std::size_t{2});
+    QVERIFY(!window.project_->savingMap_);
+    QVERIFY(!window.project_->rebuildUnchangedMap_);
+    QVERIFY(!window.project_->HasUnsavedMapChanges());
+    QCOMPARE(savedHealth().value_or(-1), 666);
+    kept = backups();
+    QCOMPARE(kept.size(), std::size_t{3});
+    QVERIFY(std::any_of(kept.begin(), kept.end(), [&](const auto& path) { return ReadFile(path) == secondSaved; }));
+    QVERIFY(window.project_->archiveSession_->VerifySourceUnchanged().Succeeded());
 }
 
 void NativeWorkbenchTests::RecoveryProjectSavesBackToOriginalMap() {

@@ -449,10 +449,10 @@ void MainWindow::SaveMapInPlace() {
         return;
     }
     project_->LuaFolderSource().Refresh();
-    if (!project_->HasUnsavedMapChanges() && !project_->luaMapTarget_) {
-        statusBar()->showMessage(tr("没有需要保存的地图修改"), 5000);
-        return;
-    }
+    // 没有修改也照常保存（和 WE 一样）：重建并检查游戏脚本、重新打包、写回并备份。
+    // 作者反馈：想先确认这张图能用本编辑器保存，再动手改，免得改完才发现存不了。
+    project_->rebuildUnchangedMap_ = !project_->HasUnsavedMapChanges() && !project_->luaMapTarget_;
+    const auto rebuildOnce = qScopeGuard([this] { project_->rebuildUnchangedMap_ = false; });
     (void)RunMapSave({}, true, true, false, false, War3Map::Services::TerrainMinimapSaveChoice::Automatic, false,
         War3Map::Services::MapRuntimeSavePurpose::Normal, MinimapRiskSave::Ask);
 }
