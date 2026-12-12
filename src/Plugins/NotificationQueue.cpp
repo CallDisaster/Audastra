@@ -179,18 +179,21 @@ void NotificationQueue::Hold(std::uint64_t id, bool held, std::int64_t nowMs) {
 
 std::vector<std::uint64_t> NotificationQueue::Expire(std::int64_t nowMs) {
     std::vector<std::uint64_t> expired;
+    // 没有到期的就什么都不动。下面会把每张卡搬走再放回，不能搬了不放回：
+    // 那样卡片只剩编号和级别，标题、正文、按钮全空（12-12 右下角空白卡片）。
+    const auto due = [nowMs](const Notification& item) { return !item.held && item.deadlineMs <= nowMs; };
+    if (std::none_of(live_.begin(), live_.end(), due)) return expired;
     std::vector<Notification> kept;
     kept.reserve(live_.size());
     // 从最旧的开始看，这样进最近记录后仍是最新的在前。
     for (auto it = live_.rbegin(); it != live_.rend(); ++it) {
-        if (!it->held && it->deadlineMs <= nowMs) {
+        if (due(*it)) {
             expired.push_back(it->id);
             Remember(std::move(*it), NotificationEnd::Expired, nowMs);
         } else {
             kept.push_back(std::move(*it));
         }
     }
-    if (expired.empty()) return expired;
     std::reverse(kept.begin(), kept.end());
     live_ = std::move(kept);
     ++revision_;

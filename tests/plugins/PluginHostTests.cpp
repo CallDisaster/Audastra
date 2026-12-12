@@ -611,6 +611,12 @@ void TestNotificationQueue() {
         const auto error = *queue.Post(post("diagnostics", "a:b", Level::Error, "error"), 0).value;
         const auto warning = *queue.Post(post("world", "fallback", Level::Warning, "warning"), 0).value;
         Require(queue.NextDeadline() == NotificationQueue::DefaultLifetimeMs(Level::Info), "next deadline is the earliest one");
+        // 还没有到期时检查一次到期：什么都不变，卡片内容完整（曾经搬走不放回，卡片只剩空壳）。
+        const auto revision = queue.Revision();
+        Require(queue.Expire(1).empty() && queue.Revision() == revision && queue.Live().size() == 3, "nothing due changes nothing");
+        Require(queue.Find(error)->post.title == "error" && queue.Find(error)->post.source == "diagnostics"
+                && queue.Find(info)->post.title == "info" && queue.Find(warning)->post.key == "fallback",
+            "cards keep their content when nothing expires");
         queue.Hold(info, true, 1000);
         Require(queue.Find(info)->held && queue.Find(info)->remainingMs == 5000, "hold keeps the remaining time");
         Require(queue.NextDeadline() == NotificationQueue::DefaultLifetimeMs(Level::Warning), "held cards are not timed");
