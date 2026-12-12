@@ -113,6 +113,7 @@ private:
     TypeId CheckFunctionRef(const Expr& expr);
     TypeId CheckUnary(const Expr& expr);
     TypeId CheckBinary(const Expr& expr);
+    TypeId BinaryResult(const Expr& expr, TypeId left, TypeId right);
     void CheckLiteral(const Expr& expr);
     void CheckStatements(const std::vector<std::int32_t>& statements);
     void CheckStatement(const Stmt& stmt);

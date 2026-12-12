@@ -50,6 +50,18 @@ std::string Chain(std::size_t terms) {
     return result;
 }
 
+// 触发器“多项条件”生成的写法：每项带括号，用 and 连成一行。
+std::string AndChain(std::size_t terms) {
+    std::string result = "(1 != 2)";
+    for (std::size_t i = 1; i < terms; ++i) result += " and (1 != 2)";
+    return result;
+}
+
+// 真正的嵌套：每层括号都多一层子树。
+std::string Nested(std::size_t depth) {
+    return std::string(depth, '(') + "1" + std::string(depth, ')');
+}
+
 void TestBytesSourcesTokens() {
     const auto text = Returning("1");
     auto options = JassCheckOptions{};
@@ -104,9 +116,16 @@ void TestAstAndPools() {
     options = {};
     options.maxAstDepth = 16;
     Require(Check(Returning(Chain(15)), options).Succeeded(), "flat binary chain fits real depth16 including return");
-    Hard(Check(Returning(Chain(2000)), options), "JASS_AST_DEPTH_BUDGET", "unparenthesized left-deep AST is bounded");
+    // 左结合的长链逐级循环检查，链长不算深度（触发器“多项条件”会生成上百项的 and/or 链）。
+    const auto longChain = Check(Returning(Chain(2000)), options);
+    Require(longChain.Succeeded() && longChain.maxAstDepthObserved == 3, "left-deep chain length is not depth");
+    const auto andChain = Check("function Probe takes nothing returns boolean\nreturn " + AndChain(2000) + "\nendfunction\n", options);
+    Require(andChain.Succeeded() && andChain.maxAstDepthObserved == 5, "long and/or condition chain is checked iteratively");
+    const auto typed = Check("function Probe takes nothing returns boolean\nreturn " + AndChain(500) + " and 1\nendfunction\n", options);
+    Require(typed.completed && !typed.Succeeded() && Has(typed, "JASS_TYPE"), "a wrong operand at the end of a long chain is still reported");
+    Hard(Check(Returning(Nested(30)), options), "JASS_AST_DEPTH_BUDGET", "nested parentheses are bounded by real depth");
     options.maxAstDepth = 8;
-    const std::string call = "native Sink takes integer n returns nothing\nfunction Probe takes nothing returns nothing\ncall Sink(" + Chain(8) + ")\nendfunction\n";
+    const std::string call = "native Sink takes integer n returns nothing\nfunction Probe takes nothing returns nothing\ncall Sink(" + Nested(8) + ")\nendfunction\n";
     Hard(Check(call, options), "JASS_AST_DEPTH_BUDGET", "call child arguments contribute depth");
 
     options = {};
@@ -167,7 +186,7 @@ void TestDiagnosticsAndSyntaxMode() {
     Require(Has(Check(unknown, options), "JASS_TOO_MANY_ERRORS"), "normal errors remain failures when display cap is zero");
     options.syntaxOnly = true;
     options.maxAstDepth = 8;
-    Hard(Check("//# +nosemanticerror +nosyntaxerror\n" + Returning(Chain(1000)), options), "JASS_AST_DEPTH_BUDGET",
+    Hard(Check("//# +nosemanticerror +nosyntaxerror\n" + Returning(Nested(20)), options), "JASS_AST_DEPTH_BUDGET",
         "syntax-only budget failure survives both pragmas and zero display cap");
 }
 

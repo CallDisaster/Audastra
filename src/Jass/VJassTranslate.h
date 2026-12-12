@@ -112,6 +112,7 @@ private:
     Rendered RenderMethodCall(const Expr& expr, CodeScope& scope);
     Rendered RenderFunctionRef(const Expr& expr, CodeScope& scope);
     Rendered RenderConcat(const Expr& expr, CodeScope& scope);
+    Rendered RenderBinary(const Expr& expr, CodeScope& scope);
     std::vector<Rendered> RenderArguments(const Expr& call, CodeScope& scope, const VFunctionSymbol* signature);
     // 成员访问 a.b 的左侧：结构类型或实例；隐含 this 且 b 为静态成员时按静态访问。
     struct MemberBase {

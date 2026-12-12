@@ -247,9 +247,31 @@ TypeId CodeChecker::CheckUnary(const Expr& expr) {
     return kErrorType;
 }
 
-TypeId CodeChecker::CheckBinary(const Expr& expr) {
-    const auto left = Check(expr.left);
-    const auto right = Check(expr.right);
+// 左结合的二元链（a and b and c …）沿左侧逐级循环检查，不按链长递归：触发器“多项条件”生成的
+// 上百项 and/or 链不会耗尽栈。检查与报错的先后和递归时相同：最左的操作数，然后每一级先右侧、再本级。
+TypeId CodeChecker::CheckBinary(const Expr& top) {
+    if (top.left < 0 || pool_.At(top.left).kind != ExprKind::Binary) {
+        const auto left = Check(top.left);
+        const auto right = Check(top.right);
+        return BinaryResult(top, left, right);
+    }
+    std::vector<const Expr*> chain{&top};
+    for (const Expr* node = &top; node->left >= 0;) {
+        const Expr& left = pool_.At(node->left);
+        if (left.kind != ExprKind::Binary) break;
+        if (budget_) budget_->PollOccasionally(chain.size());
+        chain.push_back(&left);
+        node = &left;
+    }
+    auto type = Check(chain.back()->left);
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+        const auto right = Check((*it)->right);
+        type = BinaryResult(**it, type, right);
+    }
+    return type;
+}
+
+TypeId CodeChecker::BinaryResult(const Expr& expr, TypeId left, TypeId right) {
     switch (expr.op) {
     case Operator::And:
     case Operator::Or:

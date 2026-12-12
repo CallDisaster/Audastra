@@ -136,7 +136,15 @@ struct SyntaxPool {
                 budget->PollOccasionally(i);
                 depth = (std::max)(depth, ExpressionDepth(Argument(expr, i)));
             }
-            budget->CheckDepth(++depth);
+            // 左结合的二元链（a and b and c …）由类型检查与 vJass 改写沿左侧逐级循环处理，不按链长递归，
+            // 所以链长不算深度：只有右侧多一层。加法链与其他运算的链分开展开，两者相接处照常加一层。
+            // 触发器“多项条件”会生成上百项的 and/or 链，原来按链长算深度，超过预算就拒绝保存。
+            if (ContinuesLeftChain(expr)) {
+                depth = (std::max)(ExpressionDepth(expr.left), ExpressionDepth(expr.right) + 1);
+                budget->CheckDepth(depth);
+            } else {
+                budget->CheckDepth(++depth);
+            }
             budget->ConsumeAst();
             ReserveBounded(expressions, expressions.size() + 1, budget->PoolLimit(), *budget);
             ReserveBounded(expressionDepths, expressionDepths.size() + 1, budget->PoolLimit(), *budget);
@@ -172,6 +180,12 @@ struct SyntaxPool {
         return static_cast<std::int32_t>(statements.size() - 1);
     }
     [[nodiscard]] const Expr& At(std::int32_t index) const { return expressions[static_cast<std::size_t>(index)]; }
+    // 左侧是同一种链上的二元运算：加法接加法，或其他运算接其他运算（与检查、改写的循环展开范围一致）。
+    [[nodiscard]] bool ContinuesLeftChain(const Expr& expr) const {
+        if (expr.kind != ExprKind::Binary || expr.left < 0 || static_cast<std::size_t>(expr.left) >= expressions.size()) return false;
+        const Expr& left = At(expr.left);
+        return left.kind == ExprKind::Binary && ((left.op == Operator::Plus) == (expr.op == Operator::Plus));
+    }
     [[nodiscard]] const Stmt& StmtAt(std::int32_t index) const { return statements[static_cast<std::size_t>(index)]; }
     [[nodiscard]] std::int32_t Argument(const Expr& call, std::uint32_t i) const { return arguments[call.firstArgument + i]; }
 };

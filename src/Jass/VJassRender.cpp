@@ -144,28 +144,52 @@ Rendered Translation::RenderImpl(std::int32_t index, CodeScope& scope) {
         result.changed = Splice(expr.begin, expr.end, {PieceOf(scope.pool->At(expr.left), operand)}, result.text, &result.byteOrigins);
         return result;
     }
-    case ExprKind::Binary: {
-        if (expr.op == Operator::Plus) return RenderConcat(expr, scope);
-        const Rendered left = Render(expr.left, scope);
-        const Rendered right = Render(expr.right, scope);
-        switch (expr.op) {
-        case Operator::Minus:
-        case Operator::Multiply:
-        case Operator::Divide:
-            if (left.type.Is("real") || right.type.Is("real")) {
-                result.type = VType::Jass("real");
-            } else {
-                result.type = VType::Jass("integer");
-            }
-            break;
-        default: result.type = VType::Jass("boolean"); break;
-        }
-        result.changed = Splice(expr.begin, expr.end,
-            {PieceOf(scope.pool->At(expr.left), left), PieceOf(scope.pool->At(expr.right), right)}, result.text, &result.byteOrigins);
-        return result;
-    }
+    case ExprKind::Binary: return expr.op == Operator::Plus ? RenderConcat(expr, scope) : RenderBinary(expr, scope);
     case ExprKind::Error: return result;
     }
+    return result;
+}
+
+// 加法以外的左结合二元链（a and b and c …、a - b - c …）沿左侧展开，各项依次改写后一次拼回，
+// 不按链长递归：触发器“多项条件”生成的上百项 and/or 链不会耗尽栈，也不会逐级复制整条链。
+// 类型按原来的逐级规则推出；遇到加法链交给 RenderConcat。
+Rendered Translation::RenderBinary(const Expr& top, CodeScope& scope) {
+    std::vector<const Expr*> chain{&top};
+    for (const Expr* node = &top;;) {
+        const Expr& left = scope.pool->At(node->left);
+        if (left.kind != ExprKind::Binary || left.op == Operator::Plus) break;
+        budget_.Poll();
+        chain.push_back(&left);
+        node = &left;
+    }
+    // 源码顺序：最左一项，然后自下而上每一级的右侧。
+    std::vector<std::int32_t> operands;
+    operands.reserve(chain.size() + 1);
+    operands.push_back(chain.back()->left);
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it) operands.push_back((*it)->right);
+    std::vector<Rendered> parts;
+    parts.reserve(operands.size());
+    Rendered result;
+    for (std::size_t i = 0; i < operands.size(); ++i) {
+        budget_.Poll();
+        parts.push_back(Render(operands[i], scope));
+        if (i == 0) continue;
+        const Expr& level = *chain[chain.size() - i];
+        switch (level.op) {
+        case Operator::Minus:
+        case Operator::Multiply:
+        case Operator::Divide: {
+            const bool real = (i == 1 ? parts[0].type.Is("real") : result.type.Is("real")) || parts[i].type.Is("real");
+            result.type = VType::Jass(real ? "real" : "integer");
+            break;
+        }
+        default: result.type = VType::Jass("boolean"); break;
+        }
+    }
+    std::vector<Piece> pieces;
+    pieces.reserve(parts.size());
+    for (std::size_t i = 0; i < parts.size(); ++i) pieces.push_back(PieceOf(scope.pool->At(operands[i]), parts[i]));
+    result.changed = Splice(top.begin, top.end, pieces, result.text, &result.byteOrigins);
     return result;
 }
 

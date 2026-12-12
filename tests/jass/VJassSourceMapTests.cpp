@@ -244,7 +244,17 @@ void TestVJassBudgets() {
     options.check.maxAstDepth = 16;
     std::string chain = "1";
     for (int i = 0; i < 100; ++i) chain += "+1";
-    Hard(TranslateVJass("function Probe takes nothing returns integer\nreturn " + chain + "\nendfunction\n", "map.j", options), "flat real AST depth before renderer");
+    Require(TranslateVJass("function Probe takes nothing returns integer\nreturn " + chain + "\nendfunction\n", "map.j", options).Succeeded(),
+        "left-deep addition chain length is not depth");
+    std::string nested = std::string(30, '(') + "1" + std::string(30, ')');
+    Hard(TranslateVJass("function Probe takes nothing returns integer\nreturn " + nested + "\nendfunction\n", "map.j", options), "nested real AST depth before renderer");
+    // 触发器“多项条件”生成的长 and 链：逐级循环改写，最左一项里改写过的字面量要一直带到整条链的结果里。
+    std::string conditions = "(\"x\ny\" == \"z\")";
+    for (int i = 1; i < 2000; ++i) conditions += " and (1 != 2)";
+    const auto translated = TranslateVJass("function Probe takes nothing returns boolean\nreturn " + conditions + "\nendfunction\n", "map.j", options);
+    Require(translated.Succeeded(), "long and condition chain translates");
+    Require(translated.text.find("return (\"x\\ny\" == \"z\") and (1 != 2) and (1 != 2)") != std::string::npos,
+        "rewritten literal at the start of a long chain reaches the output");
     options = {};
     options.check.maxNesting = 12;
     std::string scopes;
