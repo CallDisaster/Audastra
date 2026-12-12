@@ -41,7 +41,7 @@ QJsonObject LayoutToJson(const DockLayout& layout) {
         floats.append(QJsonObject{
             {"id", Text(window.id)}, {"x", window.x}, {"y", window.y},
             {"w", window.w}, {"h", window.h},
-            {"maximized", window.maximized}, {"collapsed", window.collapsed},
+            {"maximized", window.maximized}, {"collapsed", window.collapsed}, {"pinned", window.pinned},
         });
     }
     QJsonObject sizes;
@@ -85,7 +85,7 @@ DockLayout LayoutFromJson(const QJsonValue& value, const std::vector<ModuleId>& 
             continue;
         }
         layout.floats.push_back({Id(object.value("id")), *x, *y, *w, *h,
-            object.value("maximized").toBool(), object.value("collapsed").toBool()});
+            object.value("maximized").toBool(), object.value("collapsed").toBool(), object.value("pinned").toBool()});
     }
     const QJsonObject sizes = raw.value("sizes").toObject();
     for (auto it = sizes.begin(); it != sizes.end(); ++it) {

@@ -561,8 +561,9 @@ QFrame#edgeDropZone { background: @accentSoft; border: 1px dashed @accentLine; b
 QFrame#edgeDropZone[active="true"] { background: @selection; border: 1px solid @accent; }
 QFrame#edgeDropZone QLabel { color: @accent; background: transparent; font-size: @fontSmall; }
 QWidget#floatStrip { background: @panel; border: 0; border-bottom: 1px solid @line; }
-QToolButton#floatStripButton { background: transparent; border: 1px solid transparent; border-radius: @radiusSmall; padding: 3px; }
-QToolButton#floatStripButton:hover { background: @hover; }
+QToolButton#floatStripButton, QToolButton#floatPinButton { background: transparent; border: 1px solid transparent; border-radius: @radiusSmall; padding: 3px; }
+QToolButton#floatStripButton:hover, QToolButton#floatPinButton:hover { background: @hover; }
+QToolButton#floatPinButton:checked { background: @selection; border-color: @accentLine; }
 
 /* ── 世界视图：顶栏工具分段、左侧大纲与小地图、资源目录、右侧属性栏、状态栏 ── */
 QMainWindow#worldDockHost { background: @bg; }

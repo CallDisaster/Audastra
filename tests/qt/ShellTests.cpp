@@ -19,6 +19,8 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStackedWidget>
+#include <QToolButton>
+#include <QWindow>
 #include <QTemporaryDir>
 #include <QUndoGroup>
 #include <QUndoStack>
@@ -152,6 +154,7 @@ private slots:
     void modulesAreCreatedLazily();
     void menuOnlyModuleDoesNotConsumeHeaderWidth();
     void movingModulesKeepsWidgetAndState();
+    void floatPinKeepsTheWindowAboveTheEditorOnlyWhenPinned();
     void dockTargetsForFloatingWindows();
     void undoFollowsCurrentModule();
     void layoutChangesRetargetUndo();
@@ -304,6 +307,41 @@ void ShellTests::menuOnlyModuleDoesNotConsumeHeaderWidth() {
     shell.ActivateModule("map-settings");
     QCOMPARE(settingsModule->created, 1);
     QCOMPARE(shell.Dock()->MainStack()->currentWidget(), settingsModule->Widget());
+}
+
+// 浮窗默认不钉：没有归属，点主窗口会盖住它；钉住后归属主窗口，状态写进布局并随布局重放、保存。
+void ShellTests::floatPinKeepsTheWindowAboveTheEditorOnlyWhenPinned() {
+    Fixture f;
+    ShellWindow shell(f.registry, nullptr);
+    shell.show();
+    shell.PlaceModule("objects", Placement::Float(120, 140, 640, 420));
+    FloatFrame* frame = shell.Dock()->Frame("objects");
+    QVERIFY(frame != nullptr && frame->isVisible() && frame->windowHandle() != nullptr);
+    QVERIFY(!frame->Pinned());
+    QVERIFY(frame->windowHandle()->transientParent() == nullptr);
+    auto* pin = frame->findChild<QToolButton*>(QStringLiteral("floatPinButton"));
+    QVERIFY(pin != nullptr && pin->isCheckable() && !pin->isChecked());
+    pin->click();
+    QVERIFY(frame->Pinned());
+    QCOMPARE(frame->windowHandle()->transientParent(), shell.windowHandle());
+    const auto pinnedOf = [&](const ModuleId& id) {
+        const auto& floats = shell.Layout().floats;
+        const auto found = std::find_if(floats.begin(), floats.end(), [&](const FloatWindow& w) { return w.id == id; });
+        return found != floats.end() && found->pinned;
+    };
+    QVERIFY(pinnedOf("objects"));
+    // 另一个模块浮出会重放整份布局，已钉住的窗口保持钉住，新浮窗默认不钉。
+    shell.PlaceModule("manager", Placement::Float(10, 10, 400, 300));
+    QVERIFY(shell.Dock()->Frame("objects")->Pinned());
+    QVERIFY(!shell.Dock()->Frame("manager")->Pinned());
+    QVERIFY(pinnedOf("objects") && !pinnedOf("manager"));
+    QVERIFY(LayoutFromJson(LayoutToJson(shell.Layout()), kAll) == shell.Layout());
+    QTest::qWait(0); // 显示后重新套用归属的延时任务不改钉住结果
+    QCOMPARE(frame->windowHandle()->transientParent(), shell.windowHandle());
+    pin->click();
+    QVERIFY(!frame->Pinned());
+    QVERIFY(frame->windowHandle()->transientParent() == nullptr);
+    QVERIFY(!pinnedOf("objects"));
 }
 
 void ShellTests::movingModulesKeepsWidgetAndState() {

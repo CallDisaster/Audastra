@@ -3,10 +3,14 @@
 #include "Icons/SvgIcons.h"
 
 #include <QCloseEvent>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QSignalBlocker>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include <windows.h>
 
@@ -37,19 +41,29 @@ FloatFrame::FloatFrame(const ModuleInfo& info, QWidget* owner)
     layout_->setContentsMargins(0, 0, 0, 0);
     layout_->setSpacing(0);
 
-    // 细条：放回主区 / 停靠到右侧。系统标题栏负责移动、缩放和最大化。
+    // 细条：图钉 / 停靠到右侧 / 放回主区。系统标题栏负责移动、缩放和最大化。
     auto* strip = new QWidget(this);
     strip->setObjectName(QStringLiteral("floatStrip"));
     auto* stripLayout = new QHBoxLayout(strip);
     stripLayout->setContentsMargins(8, 2, 4, 2);
     stripLayout->setSpacing(2);
     stripLayout->addStretch(1);
+    pin_ = StripButton(QStringLiteral("lucide/pin"), tr("钉在编辑器上面"), strip);
+    pin_->setObjectName(QStringLiteral("floatPinButton"));
+    pin_->setAccessibleName(tr("钉在编辑器上面"));
+    pin_->setCheckable(true);
+    stripLayout->addWidget(pin_);
     auto* toSide = StripButton(QStringLiteral("lucide/panel-right"), tr("停靠到右侧"), strip);
     auto* toMain = StripButton(QStringLiteral("lucide/app-window"), tr("放回主编辑区"), strip);
     stripLayout->addWidget(toSide);
     stripLayout->addWidget(toMain);
     layout_->addWidget(strip);
 
+    connect(pin_, &QToolButton::toggled, this, [this](bool on) {
+        if (on == pinned_) return;
+        SetPinned(on);
+        ReportGeometry(); // 钉住状态随几何一起写回布局
+    });
     connect(toSide, &QToolButton::clicked, this, [this]() { emit DockRequested(id_, Area::Side); });
     connect(toMain, &QToolButton::clicked, this, [this]() { emit DockRequested(id_, Area::Main); });
 }
@@ -92,6 +106,34 @@ void FloatFrame::ApplyGeometry(const FloatWindow& model) {
         }
     }
     applying_ = false;
+    SetPinned(model.pinned);
+}
+
+void FloatFrame::SetPinned(bool pinned) {
+    pinned_ = pinned;
+    if (pin_ != nullptr) {
+        if (pin_->isChecked() != pinned) {
+            const QSignalBlocker block(pin_);
+            pin_->setChecked(pinned);
+        }
+        pin_->setToolTip(pinned ? tr("取消钉住") : tr("钉在编辑器上面"));
+    }
+    ApplyOwner();
+}
+
+// 钉住：归属主窗口，Windows 让它始终在主窗口之上；不钉：去掉归属，点主窗口会盖住它。
+void FloatFrame::ApplyOwner() {
+    QWindow* self = windowHandle();
+    if (self == nullptr) return; // 原生窗口建好（首次显示）后再套用
+    QWidget* owner = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+    QWindow* ownerWindow = pinned_ && owner != nullptr ? owner->windowHandle() : nullptr;
+    if (self->transientParent() != ownerWindow) self->setTransientParent(ownerWindow);
+    // Qt 只在显示时把 transientParent 写成系统归属；已显示的窗口直接改系统归属。
+    if (QGuiApplication::platformName() != QStringLiteral("windows")) return;
+    const auto hwnd = reinterpret_cast<HWND>(self->winId());
+    const auto ownerHwnd = ownerWindow != nullptr ? reinterpret_cast<HWND>(ownerWindow->winId()) : nullptr;
+    if (reinterpret_cast<HWND>(GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT)) != ownerHwnd)
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(ownerHwnd));
 }
 
 void FloatFrame::ReportGeometry() {
@@ -107,6 +149,7 @@ void FloatFrame::ReportGeometry() {
     model.w = normal.width();
     model.h = normal.height();
     model.maximized = isMaximized();
+    model.pinned = pinned_;
     emit GeometryEdited(model);
 }
 
@@ -143,7 +186,10 @@ bool FloatFrame::event(QEvent* event) {
     if (event->type() == QEvent::WindowActivate) {
         emit Activated(id_);
     }
-    return QWidget::event(event);
+    const bool handled = QWidget::event(event);
+    // 显示时 Qt 会按父窗口重设归属；显示完成后再按钉住状态套用一次。
+    if (event->type() == QEvent::Show) QTimer::singleShot(0, this, [this] { ApplyOwner(); });
+    return handled;
 }
 
 void FloatFrame::closeEvent(QCloseEvent* event) {

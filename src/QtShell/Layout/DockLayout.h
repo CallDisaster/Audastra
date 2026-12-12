@@ -20,6 +20,7 @@ struct FloatSize {
 };
 
 // 浮动窗口是系统顶层窗口，坐标为屏幕坐标。collapsed：收起为标题栏。
+// pinned：钉在编辑器窗口上面（归属主窗口）；不钉时点主窗口会盖住它。
 struct FloatWindow {
     ModuleId id;
     int x = 0;
@@ -28,6 +29,7 @@ struct FloatWindow {
     int h = 600;
     bool maximized = false;
     bool collapsed = false;
+    bool pinned = false;
     bool operator==(const FloatWindow&) const = default;
 };
 
