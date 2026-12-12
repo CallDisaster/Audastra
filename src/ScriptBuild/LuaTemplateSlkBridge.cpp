@@ -24,8 +24,9 @@ constexpr std::size_t kStrings = 7;
 // 这些是 WE 的界面/闪电/命令卡来源，不在 w3x2lni core/info.lua 的 slk/txt/misc
 // 读取清单里，目标模板 slk 库不会读取它们。旧图常带这些成员；把它们当成
 // “未知物编来源”拒绝会让整张图无法保存，而跳过不会改变 slk 的结果。
-constexpr std::array<std::string_view, 3> kSlkUnreadSources{
-    "SPLATS\\LIGHTNINGDATA.SLK", "UNITS\\COMMANDFUNC.TXT", "WAR3MAPSKIN.TXT"};
+// CommandFunc/CommandStrings 是命令卡按钮的图标、热键和提示（移动、攻击等），不是物编数据。
+constexpr std::array<std::string_view, 4> kSlkUnreadSources{
+    "SPLATS\\LIGHTNINGDATA.SLK", "UNITS\\COMMANDFUNC.TXT", "UNITS\\COMMANDSTRINGS.TXT", "WAR3MAPSKIN.TXT"};
 bool SlkUnreadSource(std::string_view name) {
     return std::find(kSlkUnreadSources.begin(), kSlkUnreadSources.end(), name) != kSlkUnreadSources.end();
 }

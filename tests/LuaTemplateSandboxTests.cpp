@@ -228,6 +228,13 @@ void TestSlk(SlkFixture& fixture) {
     Require(ignored.Succeeded() && ignored.value->script == "0.09" && ignored.value->objectMembers.empty()
         && HasCode(*ignored.value, "TEMPLATE_SLK_REPORT"), "ignored writes are reported:\n" + Codes(*ignored.value));
 
+    // 命令卡来源（CommandFunc/CommandStrings）不在 w3x2lni 读取清单里：跳过并提示，不挡保存。
+    auto commands = BaseMap();
+    commands.push_back({"Units\\CommandStrings.txt", Bytes("[CmdMove]\r\nTip=Move\r\n")});
+    commands.push_back({"Units\\CommandFunc.txt", Bytes("[CmdMove]\r\nArt=x.blp\r\n")});
+    auto commandCard = fixture.Run(commands, "<? local slk = require 'slk' ?>ok");
+    Require(commandCard.Succeeded() && commandCard.value->script == "ok", "command card sources are skipped:\n" + Codes(commandCard));
+
     // 数值类型错误不能静默丢弃。
     auto invalid = fixture.Run(BaseMap(), "<? local o = require('slk').ability.AHtb:new('A9Z3') o.Cool = 'abc' ?>");
     Require(!invalid.Succeeded() && !invalid.value, "invalid numeric value fails:\n" + Codes(invalid));
