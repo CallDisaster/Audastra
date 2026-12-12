@@ -45,6 +45,13 @@ if(TARGET War3MapMcpProtocol)
     add_test(NAME mcp-world-viewport COMMAND audastra-mcp-world-viewport-tests)
     set_tests_properties(mcp-world-viewport PROPERTIES TIMEOUT 30
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    add_executable(audastra-mcp-table-tests McpTableToolsTests.cpp)
+    target_link_libraries(audastra-mcp-table-tests PRIVATE War3MapEditor::McpProtocol)
+    target_compile_definitions(audastra-mcp-table-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+    target_compile_options(audastra-mcp-table-tests PRIVATE /W4 /permissive- /utf-8)
+    add_test(NAME mcp-table-tools COMMAND audastra-mcp-table-tests)
+    set_tests_properties(mcp-table-tools PROPERTIES TIMEOUT 30
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_executable(audastra-mcp-object-resource-tests McpObjectResourceToolsTests.cpp)
     target_link_libraries(audastra-mcp-object-resource-tests PRIVATE War3MapEditor::McpProtocol)
     target_compile_definitions(audastra-mcp-object-resource-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)

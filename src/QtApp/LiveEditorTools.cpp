@@ -9,6 +9,7 @@
 #include "McpGameUiTools.h"
 #include "McpWorldViewportTools.h"
 #include "McpCampaignTools.h"
+#include "McpTableTools.h"
 #include "LiveObjectTools.h"
 #include "EditorProject.h"
 #include "TerrainWaterEditPreparation.h"
@@ -2269,6 +2270,12 @@ private:
                 }, definition.maxRequestIdBytes, definition.maxResponseBytes);
         }
         for (auto definition : Mcp::CampaignToolDefinitions(server_)) {
+            AddTool(definition.name, definition.description, definition.permission, definition.inputSchema,
+                [handler = definition.handler](const QJsonObject& arguments) { return handler(arguments).toObject(); },
+                definition.maxRequestIdBytes, definition.maxResponseBytes);
+        }
+        // 读表只读本机文件，不碰地图，不需要地图上下文或写锁。
+        for (auto definition : Mcp::TableToolDefinitions()) {
             AddTool(definition.name, definition.description, definition.permission, definition.inputSchema,
                 [handler = definition.handler](const QJsonObject& arguments) { return handler(arguments).toObject(); },
                 definition.maxRequestIdBytes, definition.maxResponseBytes);

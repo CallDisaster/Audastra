@@ -253,7 +253,8 @@ void TestToolSurface() {
             "lua_test_hot_reload", "lua_test_reload_result",
             "lua_files_list", "lua_file_read", "lua_file_write", "lua_files_delete", "map_test_start",
             "hlua_inspect", "hlua_ids", "hlua_build", "hlua_new", "hlua_test", "hlua_test_result", "hlua_test_stop", "hlua_test_continue",
-            "object_resource_state", "object_resource_query", "object_resource_inspect", "query_map_runtime", "map_runtime_query", "map_runtime_set"}) {
+            "object_resource_state", "object_resource_query", "object_resource_inspect", "query_map_runtime", "map_runtime_query", "map_runtime_set",
+            "table_read"}) {
         Expect(names.contains(required), "required safe MCP tool is missing");
     }
     // 测试进程默认没有 warvk 插件包：独立 MCP 不登记 WarVK 工具；装了包且入口显示时才登记，作者关掉入口时不登记。

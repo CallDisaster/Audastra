@@ -460,13 +460,13 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "open_campaign", "project_search", "query_campaign", "query_campaign_objects", "query_minimap_preview", "query_terrain_points", "redo_campaign", "save_campaign",
         "sounds_get", "sounds_list", "sounds_update",
         "strings_query", "strings_set",
-        "triggers_batch_delete",
+        "table_read", "triggers_batch_delete",
         "undo_campaign", "update.status",
         "variables_batch_delete", "variables_create", "variables_delete", "variables_get", "variables_list", "variables_rename", "variables_update",
         "world_scatter_stroke", "world_surface_material_detail_list", "world_surface_material_detail_remove",
         "world_surface_material_detail_set", "world_surface_material_get", "world_surface_material_list", "world_surface_material_remove",
         "world_surface_material_set", "world_surface_material_validate", "world_viewport_camera_read", "world_viewport_camera_set", "world_viewport_capture", "world_viewport_capture_result"};
-    QCOMPARE(expected.size(), qsizetype{126});
+    QCOMPARE(expected.size(), qsizetype{127});
     // warvk 的工具（联动测试准备、WarVK 设置与表面材质）只在装了 warvk 插件包时登记，其余不变。测试进程默认没装包。
     const QStringList warvkTools{"map_test_prepare_warvk_link", "map_warvk_far_doodad_set", "map_warvk_get", "map_warvk_set",
         "world_surface_material_detail_list", "world_surface_material_detail_remove", "world_surface_material_detail_set",
@@ -474,7 +474,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "world_surface_material_set", "world_surface_material_validate"};
     QStringList built = expected;
     built.removeIf([&warvkTools](const QString& name) { return warvkTools.contains(name); });
-    QCOMPARE(built.size(), qsizetype{114});
+    QCOMPARE(built.size(), qsizetype{115});
     QCOMPARE(Names(f.tools->Tools()), built);
     QCOMPARE(f.tools->RegisteredToolNames(), built);
     QCOMPARE(f.tools->Server().RejectedDuplicateTools(), QStringList{});
@@ -501,7 +501,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
     if (QTest::currentTestFailed()) return;
     QCOMPARE(pluginTools.keys(), QStringList{"core"});
     QCOMPARE(pluginTools.value("core"), int(built.size()));
-    // 装上 warvk 包：全部 126 个工具，插件列表多一条 warvk，工具的 $ref 同样都能解析。
+    // 装上 warvk 包：全部 127 个工具，插件列表多一条 warvk，工具的 $ref 同样都能解析。
     {
         const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
         Fixture packaged; QVERIFY2(packaged.Initialize(), qPrintable(packaged.error));

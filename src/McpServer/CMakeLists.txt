@@ -56,6 +56,7 @@ if(TARGET Qt6::Core)
         McpTriggerCodeIdentity.cpp
         McpToolMapCreate.cpp
         McpToolCampaign.cpp
+        McpTableTools.cpp McpTableTools.h
         McpToolReadOnly.cpp
         McpToolProjectSearch.cpp McpProjectSearchTools.cpp McpProjectSearchTools.h
         McpToolArchiveIdentity.cpp

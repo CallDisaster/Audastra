@@ -17,6 +17,7 @@
 #include "McpLuaFileTools.h"
 #include "McpGameUiTools.h"
 #include "McpWorldViewportTools.h"
+#include "McpTableTools.h"
 
 namespace War3Map::Mcp {
 void RegisterModelAnimationTool(McpServer& server);
@@ -40,6 +41,7 @@ void RegisterAllTools(McpServer& server) {
     RegisterTerrainEditTools(server);
     RegisterModelAnimationTool(server);
     RegisterCampaignTools(server);
+    RegisterTableTools(server);
     RegisterMapEditSaveTool(server);
     RegisterMapCreateTool(server);
     RegisterRevisionTools(server);

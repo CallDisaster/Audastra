@@ -654,6 +654,13 @@ foreach(feedback_test IN ITEMS Privacy Queue Export RunLog Evidence)
     target_compile_options(audastra-feedback-${feedback_test_name}-tests PRIVATE /W4 /permissive- /utf-8)
     add_test(NAME audastra-feedback-${feedback_test_name} COMMAND audastra-feedback-${feedback_test_name}-tests)
 endforeach()
+# 只读读表（.xlsx/.csv/.tsv）：测试用 miniz 现场生成工作簿样例。
+add_executable(war3-map-table-reader-tests table/TableReaderTests.cpp)
+target_link_libraries(war3-map-table-reader-tests PRIVATE War3MapEditor::Core audastra-miniz)
+target_compile_definitions(war3-map-table-reader-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-map-table-reader-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME core-table-reader COMMAND war3-map-table-reader-tests)
+set_tests_properties(core-table-reader PROPERTIES TIMEOUT 60)
 add_subdirectory(warvk_codegen)
 
 # 设计令牌生成物（Web CSS 变量与 C++ 主题常量）必须与 assets/design/tokens.json 一致。

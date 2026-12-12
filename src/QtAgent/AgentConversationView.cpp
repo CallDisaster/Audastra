@@ -787,6 +787,7 @@ QString ShortToolLabel(const QJsonObject& event) {
             {QStringLiteral("editor_save_map"), QStringLiteral("保存地图")},
             {QStringLiteral("editor_true_save"), QStringLiteral("原版编辑器保存")},
             {QStringLiteral("memory_read"), QStringLiteral("读取项目记忆")},
+            {QStringLiteral("table_read"), QStringLiteral("读取表格")},
             {QStringLiteral("memory_write"), QStringLiteral("记录项目记忆")}};
         if (labels.contains(toolName)) {
             title = labels.value(toolName);

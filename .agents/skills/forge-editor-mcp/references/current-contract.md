@@ -61,6 +61,7 @@
 | 战役 | open_campaign、create_campaign、query_campaign、query_campaign_objects、edit_campaign、undo_campaign、redo_campaign、save_campaign、export_campaign_member | 经典 .w3n；另存到不存在的路径，in_place 走原子保存加备份；导出不覆盖原文件 |
 | 运行库 | map_runtime_query、map_runtime_set | 查询本图运行库设置和可信包身份；启用须明确批准固定包，不自动选包，不保存不启动 |
 | 代码检查与搜索 | code.check、project_search、editor_get_ui_catalog | code.check 异步检查 JASS/vJass/Lua5.3（submit/status/cancel）；project_search 只读全局搜索；ui catalog 读取当前触发器定义目录 |
+| 读表 | table_read | 只读本机 .xlsx/.xlsm/.csv/.tsv；公式取保存的结果，日期转 ISO 文本；按 row_offset/next_row_offset 分页；.xls/加密/.ods 拒绝并提示另存 |
 | 反馈与更新 | feedback.draft、feedback.list、feedback.status、update.status | 只在本机起草/读取清理后的程序问题报告，不发送；update.status 只读版本与发布信任，不联网 |
 
 这张表用于独立宿主的 stdio/本机 HTTP 工作区，不替代 tools/list 的真实结果；关闭或缺失的工具不能调用。`forge://skills/manifest` 提供此次服务捕获的 Skill 版本、逐文件 SHA 与可读 URI；资源是不可变捕获字节，文件更新后须由宿主重新注册。
