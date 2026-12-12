@@ -617,6 +617,12 @@ void TestNotificationQueue() {
         Require(queue.Find(error)->post.title == "error" && queue.Find(error)->post.source == "diagnostics"
                 && queue.Find(info)->post.title == "info" && queue.Find(warning)->post.key == "fallback",
             "cards keep their content when nothing expires");
+        // 同一件事再来一张：仍能按来源和键找到旧卡，合成一张、计数为 2（空壳卡曾让合并失效）。
+        // 用时刻 0 再发，到期时刻不变，下面的到期检查照旧。
+        const auto again = queue.Post(post("diagnostics", "a:b", Level::Error, "error again"), 0);
+        Require(again.Succeeded() && *again.value == error && queue.Live().size() == 3 && queue.Live().front().id == error
+                && queue.Live().front().count == 2 && queue.Live().front().post.title == "error again",
+            "same source and key still merge after a no-op expiry");
         queue.Hold(info, true, 1000);
         Require(queue.Find(info)->held && queue.Find(info)->remainingMs == 5000, "hold keeps the remaining time");
         Require(queue.NextDeadline() == NotificationQueue::DefaultLifetimeMs(Level::Warning), "held cards are not timed");
