@@ -68,7 +68,9 @@
 namespace War3Map::Agent {
 namespace {
 
+// 恢复会话时先显示最近一段，往上滚再一段段接上：旧格式按消息计，新格式按界面事件计。
 constexpr qsizetype kMaximumHistoryMessages = 20;
+constexpr qsizetype kHistoryUiEventChunk = 40;
 constexpr qsizetype kMaximumHistoryCharacters = 512 * 1024;
 constexpr qsizetype kMaximumAttachments = 8;
 constexpr qsizetype kMaximumInspectorRows = 5;
@@ -392,7 +394,12 @@ struct AgentWindow::Private {
     QLabel* contextSource = nullptr;
     QJsonObject actualUsage;
     QJsonObject lastRestoredEvent;
-    bool showAllRestoredHistory = false;
+    // 恢复的历史快照（界面事件或已过滤的旧格式消息）与已显示的最早下标。
+    QJsonArray restoredItems;
+    qsizetype restoredFirst = 0;
+    bool restoredFromUiEvents = false;
+    bool restoredLimited = false;
+    qint64 restoredTrimmed = -1;
     bool stepLimitPaused = false;
     QToolButton* permissions = nullptr;
     QMenu* permissionMenu = nullptr;
@@ -460,6 +467,10 @@ struct AgentWindow::Private {
     void UpdateChanges(const QJsonObject& event);
     void UpdateElapsed();
     void RestoreHistory(QJsonObject event);
+    void LoadOlderHistory();
+    void RenderRestored(qsizetype first, qsizetype last);
+    void UpdateHistoryNotice();
+    [[nodiscard]] qsizetype RestoredChunk() const { return restoredFromUiEvents ? kHistoryUiEventChunk : kMaximumHistoryMessages; }
     void BuildSessionPopover();
     void UpdateSessions();
     void BuildContextPopover();
@@ -1197,24 +1208,15 @@ void AgentWindow::Private::Build() {
 
     historyNotice = new QLabel(centerWorkspace);
     historyNotice->setObjectName(QStringLiteral("agentHistoryNotice"));
-    historyNotice->setTextFormat(Qt::RichText);
+    historyNotice->setTextFormat(Qt::PlainText);
     historyNotice->setWordWrap(true);
     historyNotice->setContentsMargins(16, 6, 16, 6);
     historyNotice->hide();
-    QObject::connect(historyNotice, &QLabel::linkActivated, q, [this](const QString& link) {
-        // 运行中恢复快照会盖掉正在流式显示的内容，只在空闲时展开。
-        if (link == QStringLiteral("load-older") && !busy && !lastRestoredEvent.isEmpty()) {
-            const QJsonObject savedEvent = lastRestoredEvent;
-            const QJsonObject savedUsage = actualUsage;
-            showAllRestoredHistory = true;
-            RestoreHistory(savedEvent);
-            if (!savedUsage.isEmpty()) q->AppendEvent(savedUsage);
-        }
-    });
     centerLayout->addWidget(historyNotice);
 
     conversation = new AgentConversationView(centerWorkspace);
     QObject::connect(conversation, &AgentConversationView::NavigateRequested, q, &AgentWindow::NavigateRequested);
+    QObject::connect(conversation, &AgentConversationView::OlderHistoryWanted, q, [this] { LoadOlderHistory(); });
     QObject::connect(conversation, &AgentConversationView::SuggestionChosen, q, [this](const QString& text) {
         if (busy) return;
         prompt->setPlainText(text);
@@ -3276,34 +3278,66 @@ void AgentWindow::Private::UpdateElapsed() {
 }
 
 void AgentWindow::Private::RestoreHistory(QJsonObject event) {
-    const bool expandAll = showAllRestoredHistory;
     q->ClearConversation();
     lastRestoredEvent = event;
-    showAllRestoredHistory = expandAll;
-
+    restoredItems = {};
+    restoredFromUiEvents = false;
+    restoredLimited = false;
+    restoredTrimmed = -1;
     const QJsonArray uiEvents = event.value(QStringLiteral("ui_events")).toArray();
     if (!uiEvents.isEmpty()) {
-        constexpr qsizetype kInitialUiEventLimit = 40;
-        constexpr qsizetype kExpandedUiEventLimit = 1000;
-        const qsizetype first = std::max<qsizetype>(0, uiEvents.size() - (expandAll ? kExpandedUiEventLimit : kInitialUiEventLimit));
-        // 运行中收到的恢复快照不提供“加载更多”：运行结束后它已过期。
-        QString noticeText = first <= 0
-            ? QStringLiteral("已恢复本地会话 · 共 %1 条记录").arg(uiEvents.size())
-            : (expandAll || busy)
-            ? QStringLiteral("已恢复本地会话 · 最近 %1 条（共 %2 条）").arg(uiEvents.size() - first).arg(uiEvents.size())
-            : QStringLiteral("已恢复本地会话 · 最近 %1 条　<a href=\"load-older\">加载更多（共 %2 条）</a>")
-                .arg(uiEvents.size() - first).arg(uiEvents.size());
+        restoredFromUiEvents = true;
+        restoredItems = uiEvents;
         // 本地存储超限时较早记录会被移除，存储层在开头留一条 transcript_trimmed 标记。
         const QJsonObject head = uiEvents.first().toObject();
         if (head.value(QStringLiteral("type")).toString() == QStringLiteral("transcript_trimmed"))
-            noticeText += QStringLiteral(" · 更早 %1 条记录因超出本地存储上限已移除")
-                .arg(head.value(QStringLiteral("removed")).toInteger());
-        historyNotice->setText(noticeText);
-        historyNotice->show();
-        qsizetype remaining = expandAll ? kMaximumHistoryCharacters * 4 : kMaximumHistoryCharacters;
-        bool limited = false;
-        for (qsizetype i = first; i < uiEvents.size(); ++i) {
-            const QJsonObject ev = uiEvents.at(i).toObject();
+            restoredTrimmed = head.value(QStringLiteral("removed")).toInteger();
+    } else {
+        for (const auto& value : event.value(QStringLiteral("messages")).toArray())
+            if (value.isObject() && !IsHiddenAgentMessage(value.toObject())) restoredItems.append(value);
+    }
+    restoredFirst = restoredItems.size();
+    const qsizetype first = std::max<qsizetype>(0, restoredFirst - RestoredChunk());
+    RenderRestored(first, restoredFirst);
+    restoredFirst = first;
+    UpdateHistoryNotice();
+    conversation->SetOlderHistoryAvailable(restoredFirst > 0);
+    assistantOpen = false;
+}
+
+// 作者往上滚到顶部附近时接上更早的一段，插在最前面；运行中也可以接，不影响正在显示的回复。
+void AgentWindow::Private::LoadOlderHistory() {
+    if (restoredFirst <= 0 || restoredItems.isEmpty()) {
+        conversation->SetOlderHistoryAvailable(false);
+        return;
+    }
+    const qsizetype first = std::max<qsizetype>(0, restoredFirst - RestoredChunk());
+    conversation->BeginPrepend();
+    RenderRestored(first, restoredFirst);
+    restoredFirst = first;
+    conversation->SetOlderHistoryAvailable(restoredFirst > 0);
+    conversation->EndPrepend();
+    UpdateHistoryNotice();
+}
+
+void AgentWindow::Private::UpdateHistoryNotice() {
+    const qsizetype total = restoredItems.size();
+    QString text = restoredFirst <= 0
+        ? QStringLiteral("已恢复本地会话 · 共 %1 条记录").arg(total)
+        : QStringLiteral("已恢复本地会话 · 已显示最近 %1 条（共 %2 条）").arg(total - restoredFirst).arg(total);
+    if (restoredTrimmed >= 0)
+        text += QStringLiteral(" · 更早 %1 条记录因超出本地存储上限已移除").arg(restoredTrimmed);
+    if (restoredLimited) text += QStringLiteral(" · 部分超长消息未展开");
+    historyNotice->setText(text);
+    historyNotice->show();
+}
+
+// 按快照下标 [first, last) 显示一段历史；每段单独计显示预算，超长消息只留占位。
+void AgentWindow::Private::RenderRestored(qsizetype first, qsizetype last) {
+    qsizetype remaining = kMaximumHistoryCharacters;
+    if (restoredFromUiEvents) {
+        for (qsizetype i = first; i < last; ++i) {
+            const QJsonObject ev = restoredItems.at(i).toObject();
             const QString evType = ev.value(QStringLiteral("type")).toString();
             if (evType == QStringLiteral("user_message") || evType == QStringLiteral("assistant_message") || evType == QStringLiteral("error")) {
                 const QString text = ev.value(QStringLiteral("text")).toString();
@@ -3312,7 +3346,7 @@ void AgentWindow::Private::RestoreHistory(QJsonObject event) {
                 conversation->BeginMessage(evType == QStringLiteral("error") ? QStringLiteral("错误")
                     : (isUser ? QStringLiteral("你（历史）") : QStringLiteral("助手（历史）")), isUser);
                 if (text.size() <= remaining) { conversation->AppendText(text); remaining -= text.size(); }
-                else { conversation->AppendText(QStringLiteral("消息超出历史显示预算，完整内容保留在本地。")); limited = true; }
+                else { conversation->AppendText(QStringLiteral("消息超出历史显示预算，完整内容保留在本地。")); restoredLimited = true; }
                 conversation->EndMessage();
             } else if (evType == QStringLiteral("thinking_block")) {
                 conversation->AppendThinking(ev.value(QStringLiteral("text")).toString(), true);
@@ -3342,28 +3376,12 @@ void AgentWindow::Private::RestoreHistory(QJsonObject event) {
                 conversation->AppendChanges(ev.value(QStringLiteral("items")).toArray());
             }
         }
-        if (limited) historyNotice->setText(historyNotice->text() + QStringLiteral(" · 已达展示预算"));
-        assistantOpen = false;
         return;
     }
 
-    QJsonArray messages;
-    for (const auto& value : event.value(QStringLiteral("messages")).toArray())
-        if (value.isObject() && !IsHiddenAgentMessage(value.toObject())) messages.append(value);
-    constexpr qsizetype kExpandedHistoryMessages = 1000;
-    const qsizetype first = std::max<qsizetype>(0, messages.size() - (expandAll ? kExpandedHistoryMessages : kMaximumHistoryMessages));
-    historyNotice->setText(first > 0 && (expandAll || busy)
-        ? QStringLiteral("已恢复本地会话 · 最近 %1 条（共 %2 条）").arg(messages.size() - first).arg(messages.size())
-        : first > 0
-        ? QStringLiteral("已恢复本地会话 · 最近 %1 条，较早记录保留在本地　<a href=\"load-older\">加载全部 %2 条</a>")
-            .arg(messages.size() - first).arg(messages.size())
-        : QStringLiteral("已恢复本地会话 · %1 条消息").arg(messages.size()));
-    historyNotice->show();
-    qsizetype remaining = expandAll ? kMaximumHistoryCharacters * 4 : kMaximumHistoryCharacters;
-    bool limited = false;
     QHash<QString, QJsonObject> restored;
-    for (qsizetype i = first; i < messages.size(); ++i) {
-        const QJsonObject message = messages.at(i).toObject();
+    for (qsizetype i = first; i < last; ++i) {
+        const QJsonObject message = restoredItems.at(i).toObject();
         const QString role = message.value(QStringLiteral("role")).toString();
         if (role == QStringLiteral("assistant")) {
             for (const auto& value : message.value(QStringLiteral("content")).toArray()) {
@@ -3373,7 +3391,6 @@ void AgentWindow::Private::RestoreHistory(QJsonObject event) {
                     continue;
                 }
                 if (block.value(QStringLiteral("type")).toString() != QStringLiteral("toolCall")) continue;
-                if (!expandAll && restored.size() >= 64) { limited = true; break; }
                 const QString id = QStringLiteral("history:") + block.value(QStringLiteral("id")).toString();
                 QJsonObject restoredEvent{{QStringLiteral("id"), id}, {QStringLiteral("title"), QStringLiteral("历史 · %1").arg(block.value(QStringLiteral("name")).toString())},
                     {QStringLiteral("arguments"), block.value(QStringLiteral("arguments"))}, {QStringLiteral("history"), true}};
@@ -3383,7 +3400,6 @@ void AgentWindow::Private::RestoreHistory(QJsonObject event) {
         }
         if (role == QStringLiteral("toolResult")) {
             const QString id = QStringLiteral("history:") + message.value(QStringLiteral("toolCallId")).toString();
-            if (!expandAll && restored.size() >= 64 && !restored.contains(id)) { limited = true; continue; }
             QJsonObject restoredEvent = restored.value(id);
             restoredEvent.insert(QStringLiteral("id"), id);
             if (!restoredEvent.contains(QStringLiteral("title"))) restoredEvent.insert(QStringLiteral("title"), QStringLiteral("历史 · %1").arg(message.value(QStringLiteral("toolName")).toString()));
@@ -3400,11 +3416,9 @@ void AgentWindow::Private::RestoreHistory(QJsonObject event) {
         if (text.isEmpty()) continue;
         conversation->BeginMessage(role == QStringLiteral("user") ? QStringLiteral("你（历史）") : QStringLiteral("助手（历史）"), role == QStringLiteral("user"));
         if (text.size() <= remaining) { conversation->AppendText(text); remaining -= text.size(); }
-        else { conversation->AppendText(QStringLiteral("消息超出历史显示预算，完整内容保留在本地。")); limited = true; }
+        else { conversation->AppendText(QStringLiteral("消息超出历史显示预算，完整内容保留在本地。")); restoredLimited = true; }
         conversation->EndMessage();
     }
-    if (limited) historyNotice->setText(historyNotice->text() + QStringLiteral(" · 已达展示预算"));
-    assistantOpen = false;
 }
 
 AgentWindow::AgentWindow(QWidget* parent) : QWidget(parent, Qt::Window), d_(std::make_unique<Private>(this)) {
@@ -3482,8 +3496,6 @@ void AgentWindow::SetBusy(bool busy) {
     d_->stop->setEnabled(busy);
     if (busy) {
         d_->stopped = false;
-        // 恢复提示中的“加载更多”基于旧快照，运行开始后不再可用。
-        if (d_->historyNotice->text().contains(QStringLiteral("load-older"))) d_->historyNotice->hide();
         d_->runElapsed.restart();
         d_->elapsedTimer.start();
         d_->SetStatus(QStringLiteral("运行中"));
@@ -3519,7 +3531,10 @@ void AgentWindow::ClearConversation() {
     d_->usage->setText(QStringLiteral("上下文用量未提供"));
     d_->actualUsage = {};
     d_->lastRestoredEvent = {};
-    d_->showAllRestoredHistory = false;
+    d_->restoredItems = {};
+    d_->restoredFirst = 0;
+    d_->restoredLimited = false;
+    d_->restoredTrimmed = -1;
     d_->stepLimitPaused = false;
     d_->UpdateQueue();
     d_->ring->ClearUsed();
@@ -3538,7 +3553,7 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
         d_->selectedSession = event.value(QStringLiteral("selected_id")).toString();
         d_->UpdateSessions(); return;
     }
-    if (type == QStringLiteral("history_restored")) { d_->showAllRestoredHistory = false; d_->RestoreHistory(event); return; }
+    if (type == QStringLiteral("history_restored")) { d_->RestoreHistory(event); return; }
     if (type == QStringLiteral("run_start")) { SetBusy(true); return; }
     if (type == QStringLiteral("status") || type == QStringLiteral("compaction_status")) {
         const QString statusText = event.value(QStringLiteral("text")).toString();

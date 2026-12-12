@@ -45,6 +45,7 @@
 #include <QTreeWidget>
 #include <QtTest>
 
+#include <cmath>
 #include <limits>
 
 using namespace War3Map::Agent;
@@ -139,7 +140,8 @@ private slots:
     void claudeCodeContextBreakdownCacheHitRateAndExternalMcpUi();
     void oversizedTranscriptLogIsTrimmedInsteadOfBlockingSave();
     void effortCommandSurvivesSettingsReplacement();
-    void loadOlderHistoryIsInertWhileBusy();
+    void olderHistoryPrependsAboveARunningReply();
+    void conversationPrependKeepsTheReadingPosition();
 };
 
 void AgentWindowTests::initTestCase() {
@@ -762,7 +764,7 @@ void AgentWindowTests::restoredHistoryIsBoundedToRecentMessages() {
     QVERIFY(!conversation->toPlainText().contains(QStringLiteral("历史序号04")));
     QVERIFY(conversation->toPlainText().contains(QStringLiteral("历史序号05")));
     QVERIFY(conversation->toPlainText().contains(QStringLiteral("历史序号24")));
-    QVERIFY(notice->text().contains(QStringLiteral("较早记录保留在本地")));
+    QVERIFY(notice->text().contains(QStringLiteral("已显示最近 20 条（共 25 条）")));
     window.ClearConversation();
     QVERIFY(notice->isHidden());
 }
@@ -1673,9 +1675,11 @@ void AgentWindowTests::claudeCodeContextBreakdownCacheHitRateAndExternalMcpUi() 
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("history_restored")}, {QStringLiteral("messages"), many}});
     QVERIFY(!conv->toPlainText().contains(QStringLiteral("历史条目 0")));
     auto* notice = window.findChild<QLabel*>(QStringLiteral("agentHistoryNotice"));
-    QVERIFY(notice && notice->text().contains(QStringLiteral("load-older")));
-    QMetaObject::invokeMethod(notice, "linkActivated", Q_ARG(QString, QStringLiteral("load-older")));
-    QVERIFY(conv->toPlainText().contains(QStringLiteral("历史条目 0")));
+    QVERIFY(notice && notice->text().contains(QStringLiteral("已显示最近 20 条（共 25 条）")));
+    // 往上滚到顶部附近时会话视图要更早的一段，接在最前面。
+    emit conv->OlderHistoryWanted();
+    QVERIFY(conv->toPlainText().startsWith(QStringLiteral("历史条目 0")));
+    QVERIFY(notice->text().contains(QStringLiteral("共 25 条记录")));
 
     // 4. 模型选择器不截断尾字符（如 DeepSeek V4.1 Flash Ultrafast）+ DSH 思考强度自动识别与未识别模型手动选档位
     QSignalSpy thinkingSpy(&window, &AgentWindow::ModelThinkingConfigChanged);
@@ -1817,24 +1821,86 @@ void AgentWindowTests::effortCommandSurvivesSettingsReplacement() {
     QVERIFY(prompt->toPlainText().isEmpty());
 }
 
-void AgentWindowTests::loadOlderHistoryIsInertWhileBusy() {
+// 运行中往上翻也能接上更早的记录：插在最前面，正在流式显示的回复不受影响、后续增量照常接上。
+void AgentWindowTests::olderHistoryPrependsAboveARunningReply() {
     AgentWindow window;
     window.SetSettings(TestSettings());
     QJsonArray events;
+    events.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("tool_start")}, {QStringLiteral("id"), QStringLiteral("call-across")},
+        {QStringLiteral("title"), QStringLiteral("跨段工具")}});
     for (int i = 0; i < 60; ++i)
         events.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("assistant_message")},
             {QStringLiteral("text"), QStringLiteral("较早记录 %1").arg(i)}, {QStringLiteral("historical"), true}});
+    events.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("tool_end")}, {QStringLiteral("id"), QStringLiteral("call-across")},
+        {QStringLiteral("title"), QStringLiteral("跨段工具")}, {QStringLiteral("success"), true}});
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("history_restored")}, {QStringLiteral("ui_events"), events}});
     auto* notice = window.findChild<QLabel*>(QStringLiteral("agentHistoryNotice"));
     auto* conversation = window.findChild<AgentConversationView*>(QStringLiteral("agentConversation"));
     QVERIFY(notice && conversation);
-    QVERIFY(notice->text().contains(QStringLiteral("load-older")));
-    window.SetBusy(true);
-    QVERIFY(notice->isHidden());
-    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_delta")}, {QStringLiteral("text"), QStringLiteral("正在运行的回复")}});
-    QMetaObject::invokeMethod(notice, "linkActivated", Q_ARG(QString, QStringLiteral("load-older")));
+    QVERIFY(notice->text().contains(QStringLiteral("已显示最近 40 条（共 62 条）")));
     QVERIFY(!conversation->toPlainText().contains(QStringLiteral("较早记录 0")));
+    QVERIFY(conversation->toPlainText().contains(QStringLiteral("较早记录 59")));
+    QCOMPARE(conversation->ToolCount(), 1);
+    window.SetBusy(true);
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_delta")}, {QStringLiteral("text"), QStringLiteral("正在运行的回复")}});
+    QTRY_VERIFY(conversation->toPlainText().contains(QStringLiteral("正在运行的回复")));
+    QTextDocument* live = conversation->ActiveDocument();
+    QVERIFY(live != nullptr);
+    emit conversation->OlderHistoryWanted();
+    const QString plain = conversation->toPlainText();
+    QVERIFY(plain.contains(QStringLiteral("较早记录 0")));
+    QVERIFY(plain.indexOf(QStringLiteral("较早记录 0")) < plain.indexOf(QStringLiteral("较早记录 59")));
+    QVERIFY(plain.indexOf(QStringLiteral("较早记录 59")) < plain.indexOf(QStringLiteral("正在运行的回复")));
+    QVERIFY(notice->text().contains(QStringLiteral("共 62 条记录")));
+    // 工具开始在更早一段、结束在较新一段：以较新的结束状态为准，不重复建行。
+    QCOMPARE(conversation->ToolCount(), 1);
+    QCOMPARE(conversation->ActiveDocument(), live);
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_delta")}, {QStringLiteral("text"), QStringLiteral("，继续")}});
+    QTRY_VERIFY(conversation->toPlainText().contains(QStringLiteral("正在运行的回复，继续")));
     window.SetBusy(false);
+}
+
+// 接续更早历史时作者正在看的位置不动；只有离顶部不到一屏且还有更早记录时才要下一段，一次一段。
+void AgentWindowTests::conversationPrependKeepsTheReadingPosition() {
+    AgentConversationView view;
+    view.resize(600, 400);
+    view.show();
+    for (int i = 0; i < 60; ++i) {
+        view.BeginMessage(QStringLiteral("助手（历史）"));
+        view.AppendText(QStringLiteral("后来的记录 %1").arg(i));
+        view.EndMessage();
+    }
+    auto* bar = view.verticalScrollBar();
+    QTRY_VERIFY(bar->maximum() > 1200);
+    QSignalSpy wanted(&view, &AgentConversationView::OlderHistoryWanted);
+    bar->setValue(bar->maximum() / 2);
+    QCoreApplication::processEvents();
+    QCOMPARE(wanted.size(), qsizetype(0));
+    view.SetOlderHistoryAvailable(true);
+    QCoreApplication::processEvents();
+    QCOMPARE(wanted.size(), qsizetype(0));
+
+    const int fromBottom = bar->maximum() - bar->value();
+    const int oldMaximum = bar->maximum();
+    view.BeginPrepend();
+    for (int i = 0; i < 30; ++i) {
+        view.BeginMessage(QStringLiteral("助手（历史）"));
+        view.AppendText(QStringLiteral("更早的记录 %1").arg(i));
+        view.EndMessage();
+    }
+    view.EndPrepend();
+    QTRY_VERIFY(bar->maximum() > oldMaximum + 300);
+    QTest::qWait(50);
+    QVERIFY2(std::abs((bar->maximum() - bar->value()) - fromBottom) <= 2,
+        qPrintable(QStringLiteral("距底部 %1 → %2").arg(fromBottom).arg(bar->maximum() - bar->value())));
+    QVERIFY(view.toPlainText().startsWith(QStringLiteral("更早的记录 0")));
+    QVERIFY(view.toPlainText().endsWith(QStringLiteral("后来的记录 59")));
+
+    bar->setValue(0);
+    QTRY_COMPARE(wanted.size(), qsizetype(1));
+    bar->setValue(1);
+    QCoreApplication::processEvents();
+    QCOMPARE(wanted.size(), qsizetype(1));
 }
 
 QTEST_MAIN(AgentWindowTests)

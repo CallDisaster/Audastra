@@ -7,6 +7,7 @@
 #include <memory>
 
 class QTextDocument;
+class QWheelEvent;
 
 namespace War3Map::Agent {
 
@@ -37,6 +38,12 @@ public:
     void SetReducedMotion(bool reduced);
     void SetContentWidth(int width);
     void Clear();
+    // 接续更早的历史：BeginPrepend 与 EndPrepend 之间新增的行插到最前面。期间已有的工具行不被
+    // 更早的事件改写，正在流式显示的消息不受影响；结束后作者正在看的那一行停在原处。
+    void BeginPrepend();
+    void EndPrepend();
+    // 还有更早的历史时，滚到顶部附近（或内容不满一屏）会发出 OlderHistoryWanted。
+    void SetOlderHistoryAvailable(bool available);
     [[nodiscard]] QString toPlainText() const;
     [[nodiscard]] QTextDocument* ActiveDocument() const;
     [[nodiscard]] int ToolCount() const;
@@ -51,10 +58,13 @@ signals:
     // 空白页的常用任务；只填入输入框，由作者确认后再发送。
     void SuggestionChosen(QString text);
     void LayoutDiagnosticFailed(QString code);
+    void OlderHistoryWanted();
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void changeEvent(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:

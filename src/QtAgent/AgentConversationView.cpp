@@ -19,6 +19,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollBar>
@@ -36,6 +37,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QVariant>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -824,12 +826,41 @@ struct AgentConversationView::Private {
     QTimer diagnosticTimer;
     QElapsedTimer diagnosticClock;
     AgentLayoutDiagnostics diagnostics;
+    // 接续历史：prependAt >= 0 时新行插到该位置（0 号是空白页）。
+    int prependAt = -1;
+    QSet<QString> frozenTools;
+    MessageRow* savedActive = nullptr;
+    TextFoldRow* savedThinking = nullptr;
+    // 插入前最上面那一行：布局稳定前让它在视口里的位置保持不变。
+    QPointer<QWidget> anchorRow;
+    int anchorDelta = 0;
+    QTimer anchorTimer;
+    bool olderAvailable = false;
+    bool olderPending = false;
 
     void Add(QWidget* widget) {
         empty->hide();
-        flow->addWidget(widget);
+        if (prependAt >= 0) flow->insertWidget(prependAt++, widget);
+        else flow->addWidget(widget);
         widget->show();
         q->widget()->layout()->activate();
+    }
+
+    [[nodiscard]] int AnchorY() const { return anchorRow->mapTo(canvas, QPoint()).y(); }
+
+    void ApplyAnchor() {
+        if (follow || anchorRow.isNull()) return;
+        scrollInternal = true;
+        q->verticalScrollBar()->setValue(AnchorY() - anchorDelta);
+        scrollInternal = false;
+    }
+
+    // 离顶部不到一屏时向宿主要更早的一段；一次只要一段，接完再看是否还要。
+    void MaybeWantOlder() {
+        if (!olderAvailable || olderPending || prependAt >= 0 || !q->isVisible()) return;
+        if (q->verticalScrollBar()->value() > std::max(120, q->viewport()->height())) return;
+        olderPending = true;
+        QMetaObject::invokeMethod(q, [view = q] { emit view->OlderHistoryWanted(); }, Qt::QueuedConnection);
     }
 
     void TintEmptyBadge() {
@@ -927,17 +958,24 @@ AgentConversationView::AgentConversationView(QWidget* parent) : QScrollArea(pare
     d_->column->installEventFilter(this);
     d_->canvas->installEventFilter(this);
     QObject::connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+        if (d_->scrollInternal) return;
         // 隐藏或放大后暂时不需要滚动，自动 clamp 到 0 不是用户回到底部。
-        if (!d_->scrollInternal && verticalScrollBar()->maximum() > 0) {
+        if (verticalScrollBar()->maximum() > 0) {
             d_->follow = value >= verticalScrollBar()->maximum() - 12;
         }
+        // 锚定期间作者自己滚动：以新位置为准继续锚定。
+        if (!d_->anchorRow.isNull()) d_->anchorDelta = d_->AnchorY() - value;
+        d_->MaybeWantOlder();
     });
     QObject::connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] {
-        if (!d_->follow) return;
+        if (!d_->follow) { d_->ApplyAnchor(); return; }
         d_->scrollInternal = true;
         verticalScrollBar()->setValue(verticalScrollBar()->maximum());
         d_->scrollInternal = false;
     });
+    d_->anchorTimer.setSingleShot(true);
+    d_->anchorTimer.setInterval(600);
+    connect(&d_->anchorTimer, &QTimer::timeout, this, [this] { d_->anchorRow = nullptr; });
 }
 
 AgentConversationView::~AgentConversationView() = default;
@@ -1015,6 +1053,8 @@ void AgentConversationView::AppendCompactionBanner(int removedMessages, qint64 s
 void AgentConversationView::UpdateTool(const QJsonObject& event, const QString& state, const QString& duration) {
     EndThinking();
     const QString id = event.value(QStringLiteral("id")).toString();
+    // 接续更早历史时，较新的一段已显示过的工具行以较新状态为准。
+    if (d_->prependAt >= 0 && d_->frozenTools.contains(id)) return;
     auto found = d_->tools.find(id);
     if (found == d_->tools.end()) {
         auto* row = new DisclosureRow(false, d_->column);
@@ -1053,10 +1093,52 @@ void AgentConversationView::SetContentWidth(int width) {
     d_->column->setMaximumWidth(std::max(120, std::min(d_->contentWidth, viewport()->width() - 32)));
 }
 
+void AgentConversationView::BeginPrepend() {
+    if (d_->prependAt >= 0) return;
+    d_->savedActive = d_->active;
+    d_->savedThinking = d_->activeThinking;
+    d_->active = nullptr;
+    d_->activeThinking = nullptr;
+    d_->frozenTools = QSet<QString>(d_->tools.keyBegin(), d_->tools.keyEnd());
+    d_->prependAt = 1;
+    d_->anchorRow = d_->flow->count() > 1 ? d_->flow->itemAt(1)->widget() : nullptr;
+    if (!d_->anchorRow.isNull()) d_->anchorDelta = d_->AnchorY() - verticalScrollBar()->value();
+}
+
+void AgentConversationView::EndPrepend() {
+    if (d_->prependAt < 0) return;
+    EndMessage();
+    d_->active = d_->savedActive;
+    d_->activeThinking = d_->savedThinking;
+    d_->savedActive = nullptr;
+    d_->savedThinking = nullptr;
+    d_->prependAt = -1;
+    d_->frozenTools.clear();
+    d_->olderPending = false;
+    d_->ApplyAnchor();
+    d_->anchorTimer.start();
+    QTimer::singleShot(0, this, [this] { d_->ApplyAnchor(); d_->MaybeWantOlder(); });
+    emit ContentsChanged();
+}
+
+void AgentConversationView::SetOlderHistoryAvailable(bool available) {
+    d_->olderAvailable = available;
+    if (!available) return;
+    QTimer::singleShot(0, this, [this] { d_->MaybeWantOlder(); });
+}
+
 void AgentConversationView::Clear() {
     d_->diagnosticTimer.stop();
     d_->active = nullptr;
     d_->activeThinking = nullptr;
+    d_->prependAt = -1;
+    d_->frozenTools.clear();
+    d_->savedActive = nullptr;
+    d_->savedThinking = nullptr;
+    d_->anchorTimer.stop();
+    d_->anchorRow = nullptr;
+    d_->olderAvailable = false;
+    d_->olderPending = false;
     d_->messages.clear();
     d_->tools.clear();
     d_->changes.clear();
@@ -1091,6 +1173,17 @@ void AgentConversationView::resizeEvent(QResizeEvent* event) {
     d_->canvas->setMinimumWidth(0);
     SetContentWidth(d_->contentWidth);
     ScheduleLayoutDiagnostics();
+}
+
+void AgentConversationView::showEvent(QShowEvent* event) {
+    QScrollArea::showEvent(event);
+    QTimer::singleShot(0, this, [this] { d_->MaybeWantOlder(); });
+}
+
+// 没有滚动条（内容不满一屏）时滚轮不改变位置，向上滚也算要更早的记录。
+void AgentConversationView::wheelEvent(QWheelEvent* event) {
+    QScrollArea::wheelEvent(event);
+    if (event->angleDelta().y() > 0) d_->MaybeWantOlder();
 }
 
 void AgentConversationView::changeEvent(QEvent* event) {
