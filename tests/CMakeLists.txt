@@ -654,6 +654,13 @@ foreach(feedback_test IN ITEMS Privacy Queue Export RunLog Evidence)
     target_compile_options(audastra-feedback-${feedback_test_name}-tests PRIVATE /W4 /permissive- /utf-8)
     add_test(NAME audastra-feedback-${feedback_test_name} COMMAND audastra-feedback-${feedback_test_name}-tests)
 endforeach()
+# 脚本重建失败时登记哪些现场目录（Services::ScriptBuildEvidenceSources）。
+add_executable(audastra-feedback-script-build-evidence-tests feedback/ScriptBuildEvidenceTests.cpp)
+target_include_directories(audastra-feedback-script-build-evidence-tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(audastra-feedback-script-build-evidence-tests PRIVATE War3MapEditor::Services audastra-miniz audastra-json)
+target_compile_definitions(audastra-feedback-script-build-evidence-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(audastra-feedback-script-build-evidence-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME audastra-feedback-script-build-evidence COMMAND audastra-feedback-script-build-evidence-tests)
 # 只读读表（.xlsx/.csv/.tsv）：测试用 miniz 现场生成工作簿样例。
 add_executable(war3-map-table-reader-tests table/TableReaderTests.cpp)
 target_link_libraries(war3-map-table-reader-tests PRIVATE War3MapEditor::Core audastra-miniz)

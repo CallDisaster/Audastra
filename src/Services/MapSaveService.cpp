@@ -13,6 +13,7 @@
 #include "War3MapCore/ObjectData/ObjectImport.h"
 #include "War3MapCore/Script/ScriptSaveBundle.h"
 #include "War3MapCore/Services/ScriptSectionCacheSave.h"
+#include "War3MapCore/Services/ScriptBuildEvidence.h"
 #include "LuaMapSaveTarget.h"
 #include "MapSaveScriptPreservation.h"
 #include "MapRuntimeSave.h"
@@ -145,24 +146,9 @@ bool RejectUnsupportedMapFormat(MapSaveTask& task) {
     return false;
 }
 
-// 脚本重建失败的现场：各阶段文件、触发器 UI 库、框架头文件与保存脚本、框架目录清单。
+// 脚本重建失败的现场：按这次构建实际用到的目录登记（ScriptBuildEvidenceSources）。
 void AddScriptBuildEvidence(MapSaveTask& task, const Script::ToolchainOptions& toolchain) {
-    using Feedback::EvidenceKind;
-    // 按重要性排列：预算不够时后面的只在“未上传”清单里列名字。
-    auto& sources = task.failureEvidence;
-    if (!toolchain.workDir.empty())
-        sources.push_back({EvidenceKind::Tree, "script-stage", "script", toolchain.workDir, {}, {}, 2, 32ull * 1024 * 1024});
-    if (!toolchain.toolRoot.empty()) {
-        sources.push_back({EvidenceKind::Listing, "toolchain-listing", "toolchain-files.txt", toolchain.toolRoot, {}, {}, 8});
-        for (const auto* relative : {"plugin/wave/include", "compiler/include"})
-            sources.push_back({EvidenceKind::Tree, "toolchain", std::string("toolchain/") + relative, toolchain.toolRoot / relative, {},
-                {".h", ".i", ".j"}, 3});
-        for (const auto* relative : {"share/script/compile", "compiler/script"})
-            sources.push_back({EvidenceKind::Tree, "toolchain", std::string("toolchain/") + relative, toolchain.toolRoot / relative, {},
-                {".lua"}, 2});
-    }
-    if (!toolchain.uiRoot.empty())
-        sources.push_back({EvidenceKind::Tree, "ui-library", "ui", toolchain.uiRoot, {}, {".txt", ".lua", ".j", ".ini", ".cfg", ""}, 4});
+    for (auto& source : ScriptBuildEvidenceSources(toolchain)) task.failureEvidence.push_back(std::move(source));
 }
 
 // 保存失败时统一登记现场：本步骤登记的文件之外，没有脚本阶段文件时附上本次要写出的主脚本。

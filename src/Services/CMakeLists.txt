@@ -51,6 +51,7 @@ add_library(War3MapServices STATIC
     ObjectTransactionSnapshot.cpp
     ObjectTransactionSaveGuards.cpp
     MapSaveService.cpp
+    ScriptBuildEvidence.cpp
     SaveParticipantRegistry.cpp
     MapRuntimePackage.cpp
     MapRuntimeCompatibility.cpp

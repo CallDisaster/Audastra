@@ -95,6 +95,7 @@ QString EvidenceRoleName(const QString& role) {
         {QStringLiteral("main-script"), QStringLiteral("本次要写出的地图主脚本")},
         {QStringLiteral("ui-library"), QStringLiteral("触发器 UI 库")},
         {QStringLiteral("toolchain"), QStringLiteral("框架头文件与保存脚本")},
+        {QStringLiteral("script-include"), QStringLiteral("脚本注入与包含目录")},
         {QStringLiteral("toolchain-listing"), QStringLiteral("框架目录清单")},
         {QStringLiteral("runtime-listing"), QStringLiteral("运行库目录清单")}};
     return names.value(role, role);
