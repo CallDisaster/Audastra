@@ -132,10 +132,8 @@ void MainWindow::LoadGameRootFromSettings() {
             const QString extraDir =
                 settings.value(QStringLiteral("war3/extraIconDir")).toString();
             if (!extraDir.isEmpty()) {
-                project_->extraIconDir_ = std::filesystem::path(extraDir.toStdWString());
-                if (project_->iconProvider_ != nullptr) {
-                    project_->iconProvider_->SetExtraIconDir(project_->extraIconDir_);
-                }
+                ApplyExtraIconDir(std::filesystem::path(extraDir.toStdWString()),
+                                  /*persistSettings=*/true, /*announce=*/false);
             }
             return;
         }
@@ -196,6 +194,70 @@ bool MainWindow::ApplyGameRoot(const std::filesystem::path& war3Root, bool annou
     return true;
 }
 
+bool MainWindow::ApplyExtraIconDir(const std::filesystem::path& selected,
+                                   bool persistSettings, bool announce) {
+    if (selected.empty()) {
+        return false;
+    }
+    project_->extraIconDir_ = selected;
+    if (project_->iconProvider_ != nullptr) {
+        project_->iconProvider_->SetExtraIconDir(project_->extraIconDir_);
+    }
+    if (persistSettings) {
+        QSettings settings;
+        settings.setValue(QStringLiteral("war3/extraIconDir"),
+                          QString::fromStdWString(selected.wstring()));
+    }
+
+    // 不少用户会按提示把 YDWE / KKWE 安装目录填进“扩展资源目录”，而未单独设置“YDWE / 触发器定义目录”；
+    // 若尚未配置 UI 数据根且所选目录本身包含完整有效的 UI Catalog，则同步采纳为 UI/YDWE 数据根，
+    // 避免出现“新建地图能建出来，保存与 F9 测试却报未设置工具目录”的割裂。
+    bool adoptedUiRoot = false;
+    const bool uiSettingEmpty = !persistSettings
+        || QSettings{}.value(QStringLiteral("ui/dataRoot")).toString().trimmed().isEmpty();
+    if (project_->uiDataRoot_.empty() && uiSettingEmpty) {
+        const std::filesystem::path candidate = NormalizeUiDataRoot(selected);
+        if (HasUiCatalogConfig(candidate) && War3Map::Trigger::UiCatalog::Load(candidate).Succeeded()) {
+            project_->uiDataRoot_ = candidate;
+            adoptedUiRoot = true;
+            if (persistSettings) {
+                QSettings settings;
+                settings.setValue(QStringLiteral("ui/dataRoot"),
+                                  QString::fromStdWString(candidate.wstring()));
+            }
+            if (!project_->projectRoot_.empty() && project_->triggerDocument_ == nullptr) {
+                project_->activeUiDataRoot_ = candidate;
+                project_->LoadTriggers();
+                UpdateExportAvailability();
+            }
+            if (announce) {
+                AddDiagnostic(
+                    tr("信息"), tr("UI"), tr("UI_ROOT_SET"),
+                    tr("所选目录包含完整触发器与脚本定义，已同时设为 YDWE / 触发器定义目录（仅读）：%1")
+                        .arg(QString::fromStdWString(candidate.wstring())));
+            }
+        }
+    }
+
+    project_->RefreshWorldEditStrings();
+    project_->RefreshUiIconMappings();
+    if (announce) {
+        const QString display = QString::fromStdWString(selected.wstring());
+        AddDiagnostic(
+            tr("信息"), tr("游戏资源"), tr("EXTRA_ICON_DIR_SET"),
+            tr("已设置额外图标目录：%1").arg(display));
+        statusBar()->showMessage(
+            adoptedUiRoot
+                ? tr("已设置额外图标目录，并同步启用 YDWE / 触发器定义目录：%1").arg(display)
+                : tr("已设置额外图标目录：%1").arg(display),
+            8000);
+        if (!project_->projectRoot_.empty() && project_->triggerDocument_ != nullptr) {
+            triggersModule_->RefreshEditor();
+        }
+    }
+    return adoptedUiRoot;
+}
+
 void MainWindow::SelectExtraIconDir() {
     const QString selected = QFileDialog::getExistingDirectory(
         this,
@@ -207,21 +269,8 @@ void MainWindow::SelectExtraIconDir() {
     if (selected.isEmpty()) {
         return;
     }
-    project_->extraIconDir_ = std::filesystem::path(selected.toStdWString());
-    if (project_->iconProvider_ != nullptr) {
-        project_->iconProvider_->SetExtraIconDir(project_->extraIconDir_);
-    }
-    project_->RefreshWorldEditStrings();
-    project_->RefreshUiIconMappings();
-    QSettings settings;
-    settings.setValue(QStringLiteral("war3/extraIconDir"), selected);
-    AddDiagnostic(
-        tr("信息"), tr("游戏资源"), tr("EXTRA_ICON_DIR_SET"),
-        tr("已设置额外图标目录：%1").arg(selected));
-    statusBar()->showMessage(tr("已设置额外图标目录：%1").arg(selected), 8000);
-    if (!project_->projectRoot_.empty() && project_->triggerDocument_ != nullptr) {
-        triggersModule_->RefreshEditor();
-    }
+    ApplyExtraIconDir(std::filesystem::path(selected.toStdWString()),
+                      /*persistSettings=*/true, /*announce=*/true);
 }
 
 void MainWindow::SelectGameRoot() {
@@ -241,7 +290,7 @@ void MainWindow::SelectUiDataRoot() {
     const std::filesystem::path suggested = project_->ResolveUiDataRoot();
     const QString selected = QFileDialog::getExistingDirectory(
         this,
-        tr("选择 Warcraft/YDWE UI 数据根"),
+        tr("选择 YDWE / KKWE 或 UI 数据目录"),
         suggested.empty()
             ? QString::fromStdWString(project_->projectRoot_.parent_path().wstring())
             : QString::fromStdWString(suggested.wstring()),

@@ -975,6 +975,18 @@ void TestToolchainLayouts(const std::filesystem::path& root) {
         Require(ScriptToolchainInstallRoot(item.request.toolRoot) == layout.root,
             std::string(item.name) + ": the shared install-root rule matches the layout");
     }
+    // 空工具根与版本参数错误分开提示，避免空目录夹带无关的 20/24 校验版本报错。
+    const auto emptyLayout = ResolveScriptToolchainLayout({{}, 24, {}});
+    Require(!emptyLayout.Succeeded() && !emptyLayout.diagnostics.empty()
+        && emptyLayout.diagnostics.front().code == "SCRIPT_LAYOUT_REQUEST_INVALID"
+        && emptyLayout.diagnostics.front().message.find("20/24") == std::string::npos,
+        "empty tool root reports missing directory without misleading version range");
+    const auto badVersion = ResolveScriptToolchainLayout({root / "modern", 22, {}});
+    Require(!badVersion.Succeeded() && !badVersion.diagnostics.empty()
+        && badVersion.diagnostics.front().code == "SCRIPT_LAYOUT_REQUEST_INVALID"
+        && badVersion.diagnostics.front().message.find("20/24") != std::string::npos,
+        "invalid warcraftVersion still reports supported version range");
+
     // 模板物编库的数据目录与编译链用同一条回溯规则：数据根选到 ui 或 share/mpq 时同样找得到。
     modern(root / "modern-slk"); legacy(root / "legacy-slk");
     WriteText(root / "modern-slk" / "plugin" / "w3x2lni" / "script" / "core" / "defined" / "metadata.ini", "; synthetic\n");

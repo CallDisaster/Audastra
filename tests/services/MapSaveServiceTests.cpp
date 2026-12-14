@@ -540,7 +540,11 @@ void TestIndependentUiPreparationGate() {
     write(tool / "compiler" / "include" / "fixture.j", "// include\n");
     for (const auto* name : {"common.j", "blizzard.j"}) write(tool / "compiler" / "jass" / "24" / name, "// base\n");
     Require(QueryScriptRebuildCapability(tool).state == ScriptRebuildCapabilityState::Ready, "modern entry readiness query");
-    Require(QueryScriptRebuildCapability({}).state == ScriptRebuildCapabilityState::Missing, "empty tool root is missing, not ready");
+    const auto emptyCapability = QueryScriptRebuildCapability({});
+    Require(emptyCapability.state == ScriptRebuildCapabilityState::Missing
+        && HasCode(emptyCapability.diagnostics, "SCRIPT_TOOLCHAIN_MISSING")
+        && !HasCode(emptyCapability.diagnostics, "SCRIPT_LAYOUT_REQUEST_INVALID"),
+        "empty tool root is missing with clear guidance and without misleading layout request invalid");
     struct UiCase { const char* name; const char* code; bool legacySkip; };
     const UiCase cases[] = {{"missing-common", "SCRIPT_LAYOUT_BASE_SCRIPT_MISSING", false},
         {"empty-common", "SCRIPT_LAYOUT_BASE_SCRIPT_MISSING", false}, {"missing-include", "SCRIPT_LAYOUT_INCLUDE_MISSING", false},

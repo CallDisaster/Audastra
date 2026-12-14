@@ -358,7 +358,7 @@ void MainWindow::BuildHeader() {
     RegisterCommandAction("settings.resources", settingsItems.Command("settings.resources",
         settingsItems.New(tr("扩展资源目录…"), this, &MainWindow::SelectExtraIconDir)), tr("设置"));
     RegisterCommandAction("settings.triggers", settingsItems.Command("settings.triggers",
-        settingsItems.New(tr("触发器定义目录…"), this, &MainWindow::SelectUiDataRoot)), tr("设置"));
+        settingsItems.New(tr("YDWE / 触发器定义目录…"), this, &MainWindow::SelectUiDataRoot)), tr("设置"));
     settingsItems.Group(SlotGroup::kSettingsAppearance);
     // 主题子菜单的内容是主题清单，不是插槽；这里只登记子菜单这一项。
     auto* themeMenu = new QMenu(tr("主题"), settingsMenu);

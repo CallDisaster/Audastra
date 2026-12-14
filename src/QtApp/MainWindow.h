@@ -415,6 +415,7 @@ private:
     void ClearLuaMapTarget();
     void SelectGameRoot();
     void SelectExtraIconDir();
+    bool ApplyExtraIconDir(const std::filesystem::path& selected, bool persistSettings, bool announce);
     void LoadUiDataRootFromSettings();
     void LoadGameRootFromSettings();
     bool ApplyGameRoot(const std::filesystem::path& war3Root, bool announce);

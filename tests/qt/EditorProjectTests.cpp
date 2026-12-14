@@ -1673,6 +1673,9 @@ void EditorProjectTests::TriggerChangesCannotSkipUnpreparedFramework() {
 // 恢复的工程用内嵌定义编辑；脚本构建与代码检查的 include、注入目录仍取本机实际数据根。
 void EditorProjectTests::RestoredProjectBuildsFromCompilerRoot() {
     EditorProject project;
+    QVERIFY(project.ScriptToolRoot().empty());
+    project.uiDataRoot_ = L"C:/configured/ydwe";
+    QCOMPARE(project.ScriptToolRoot(), project.uiDataRoot_);
     project.activeUiDataRoot_ = L"C:/restored/definitions";
     QCOMPARE(project.ScriptToolRoot(), project.activeUiDataRoot_);
     project.compilerDataRoot_ = L"C:/ydwe";

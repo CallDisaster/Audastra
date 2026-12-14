@@ -231,8 +231,11 @@ Result<Script::ScriptProfileIncludeAccess> ParseScriptIncludeAccessDeclaration(
 ScriptRebuildCapability QueryScriptRebuildCapability(
     const std::filesystem::path& toolRoot, const std::filesystem::path& uiRoot) {
     ScriptRebuildCapability capability;
-    auto resolved = Script::ResolveScriptToolchainLayout({toolRoot, 24, {}});
-    const bool hasLayout = resolved.Succeeded() && resolved.value.has_value();
+    Result<Script::ScriptToolchainLayout> resolved;
+    if (!toolRoot.empty()) {
+        resolved = Script::ResolveScriptToolchainLayout({toolRoot, 24, {}});
+    }
+    const bool hasLayout = !toolRoot.empty() && resolved.Succeeded() && resolved.value.has_value();
     bool unsupportedUi = false;
     const bool ownFrameworkUi = !uiRoot.empty() && hasLayout && resolved.value->executionPolicy ==
         Script::ScriptToolchainExecutionPolicy::FrameworkInputsRequired &&
@@ -260,9 +263,12 @@ ScriptRebuildCapability QueryScriptRebuildCapability(
     if (!hasLayout || (!resolved.value->semanticsSupported && !frameworkEntry) || unsupportedUi) {
         const bool unsupported = hasLayout || unsupportedUi;
         capability.state = unsupported ? ScriptRebuildCapabilityState::Unsupported : ScriptRebuildCapabilityState::Missing;
+        const std::string missingMessage = toolRoot.empty()
+            ? "尚未设置 YDWE / KKWE 工具目录，无法重建脚本。请在“设置 → YDWE / 触发器定义目录…”（或“应用设置”）中选择完整的 YDWE / KKWE 安装目录。"
+            : "缺少可绑定的基础脚本或包含目录，无法重建脚本。请确认“设置 → YDWE / 触发器定义目录…”指向完整的 YDWE / KKWE 安装目录。";
         capability.diagnostics.insert(capability.diagnostics.begin(), {DiagnosticSeverity::Error, "ScriptSave.Prepare",
             unsupported ? "SCRIPT_TOOLCHAIN_UNSUPPORTED" : "SCRIPT_TOOLCHAIN_MISSING",
-            unsupported ? "旧版 YDWE 工具链尚未支持，无法重建脚本。" : "缺少可绑定的基础脚本或包含目录，无法重建脚本。",
+            unsupported ? "旧版 YDWE 工具链尚未支持，无法重建脚本。" : missingMessage,
             OriginSpan{unsupportedUi ? uiRoot : toolRoot, 0, 0, {}}});
         return capability;
     }

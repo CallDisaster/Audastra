@@ -4,7 +4,9 @@
 #include <Windows.h>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <stop_token>
 
@@ -76,6 +78,23 @@ int main() {
         Require(!result.completed && Code(result, "LUA_CHECK_DEADLINE"), "Absolute deadline was ignored");
         std::string comment = "--[[" + std::string(3 * 1024 * 1024, 'x') + "]]\nreturn 1\n";
         Require(CheckSyntax(comment, "large-comment.lua").Succeeded(), "Chunked reader broke a long token");
+        // 内置 Lua 教程地图脚本必须全部通过语法检查，且不含 YDWE/对战平台运行时不认的 |xxxx| 四字码。
+        std::size_t tutorialCount = 0;
+        const std::filesystem::path tutorialDir(AUDASTRA_LUA_TUTORIAL_DIR);
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(tutorialDir)) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".lua") continue;
+            std::ifstream input(entry.path(), std::ios::binary);
+            std::ostringstream buffer;
+            buffer << input.rdbuf();
+            const std::string text = buffer.str();
+            Require(input.good() || input.eof(), "Built-in Lua tutorial script must be readable");
+            Require(CheckSyntax(text, entry.path().filename().string()).Succeeded(),
+                "Built-in Lua tutorial script must pass Lua 5.3 syntax check");
+            Require(FindYdweRawcodes(text, 8).empty(),
+                "Built-in Lua tutorial script must not contain runtime-incompatible |xxxx| rawcodes");
+            ++tutorialCount;
+        }
+        Require(tutorialCount >= 5, "Expected all built-in Lua tutorial scripts to be checked");
         Require(!std::filesystem::exists(marker), "Compile-only marker changed during tests");
         std::cout << "Lua 5.3 compile-only, line mapping, text mode and bounded allocator passed\n";
         return 0;

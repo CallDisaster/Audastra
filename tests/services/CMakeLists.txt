@@ -78,7 +78,9 @@ set_tests_properties(services-hash-stream PROPERTIES TIMEOUT 30)
 
 add_executable(war3-lua-syntax-tests LuaSyntaxTests.cpp)
 target_link_libraries(war3-lua-syntax-tests PRIVATE War3MapEditor::Lua)
-target_compile_definitions(war3-lua-syntax-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_definitions(war3-lua-syntax-tests PRIVATE
+    NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN
+    AUDASTRA_LUA_TUTORIAL_DIR="${PROJECT_SOURCE_DIR}/examples/lua-tutorial")
 target_compile_options(war3-lua-syntax-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME services-lua-syntax COMMAND war3-lua-syntax-tests)
 

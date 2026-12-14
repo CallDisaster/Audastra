@@ -736,6 +736,7 @@ private slots:
     void NativeWorldFacingChangesSaveAndReopen();
     void NativeWorldAnimationProducesCompletedFrames();
     void NativeWorldPlacementBackgroundEvidence();
+    void SelectingYdweAsExtraIconDirAdoptsUiRoot();
 
 private:
     enum class AgentHttpProbeKind { Objects, Variables, Entities, PlacementCopy, EntityFilters, EntityPosition, Sounds, Imports };
@@ -9706,6 +9707,40 @@ void NativeWorkbenchTests::TriggerConversionOwnedLargeMapMainHost() {
     }
     QVERIFY2(worst <= limitMs, qPrintable(QStringLiteral("Slowest step %1ms exceeds %2ms: %3")
         .arg(worst, 0, 'f', 1).arg(limitMs).arg(timings.join(' '))));
+}
+
+void NativeWorkbenchTests::SelectingYdweAsExtraIconDirAdoptsUiRoot() {
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const auto iconsOnly = fixture.filePath(QStringLiteral("icons-only"));
+    const auto ydweA = fixture.filePath(QStringLiteral("ydwe-a"));
+    const auto ydweB = fixture.filePath(QStringLiteral("ydwe-b"));
+    QVERIFY(QDir().mkpath(iconsOnly));
+    QVERIFY(WriteText(ydweA + QStringLiteral("/ui/config"), "base\n"));
+    QVERIFY(WriteText(ydweA + QStringLiteral("/ui/base/action.txt"),
+        "[DoNothing]\ntitle=\"空动作\"\ndescription=\"空动作\"\n"));
+    QVERIFY(WriteText(ydweB + QStringLiteral("/ui/config"), "base\n"));
+    QVERIFY(WriteText(ydweB + QStringLiteral("/ui/base/action.txt"),
+        "[DoNothing]\ntitle=\"空动作\"\ndescription=\"空动作\"\n"));
+
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.project_->uiDataRoot_.empty());
+    // 普通纯图标目录不应被误采纳为 UI/YDWE 数据根。
+    QVERIFY(!window.ApplyExtraIconDir(NativePath(iconsOnly), /*persistSettings=*/false, /*announce=*/false));
+    QCOMPARE(window.project_->extraIconDir_, NativePath(iconsOnly));
+    QVERIFY(window.project_->uiDataRoot_.empty());
+    QVERIFY(window.project_->ScriptToolRoot().empty());
+
+    // 未配置 UI 数据根时把有效 YDWE 目录选入扩展资源目录，应自动同步采纳为 uiDataRoot_ 与 ScriptToolRoot。
+    QVERIFY(window.ApplyExtraIconDir(NativePath(ydweA), /*persistSettings=*/false, /*announce=*/true));
+    QCOMPARE(window.project_->extraIconDir_, NativePath(ydweA));
+    QCOMPARE(window.project_->uiDataRoot_, NativePath(ydweA));
+    QCOMPARE(window.project_->ScriptToolRoot(), NativePath(ydweA));
+
+    // 已有显式 UI 数据根时，更换扩展资源目录不能覆盖已选好的 uiDataRoot_。
+    QVERIFY(!window.ApplyExtraIconDir(NativePath(ydweB), /*persistSettings=*/false, /*announce=*/false));
+    QCOMPARE(window.project_->extraIconDir_, NativePath(ydweB));
+    QCOMPARE(window.project_->uiDataRoot_, NativePath(ydweA));
 }
 int main(int argc, char** argv) {
     const bool mainHostRequested = [&] {

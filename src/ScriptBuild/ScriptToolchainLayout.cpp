@@ -171,10 +171,14 @@ std::filesystem::path ScriptToolchainInstallRoot(const std::filesystem::path& se
 
 Result<ScriptToolchainLayout> ResolveScriptToolchainLayout(const ToolchainLayoutRequest& request) {
     try {
-        if (request.toolRoot.empty() || (request.warcraftVersion != 20 && request.warcraftVersion != 24) ||
+        if (request.toolRoot.empty()) {
+            return LayoutResult::Failure("Script.Layout", "SCRIPT_LAYOUT_REQUEST_INVALID",
+                "未设置 YDWE / KKWE 工具目录。");
+        }
+        if ((request.warcraftVersion != 20 && request.warcraftVersion != 24) ||
             (request.actualVersionMacro && (*request.actualVersionMacro < 100 || *request.actualVersionMacro > 199))) {
             return LayoutResult::Failure("Script.Layout", "SCRIPT_LAYOUT_REQUEST_INVALID",
-                "工具根不能为空；校验版本仅支持20/24，实际经典版本宏必须在100至199之间。");
+                "校验版本仅支持20/24，实际经典版本宏必须在100至199之间。");
         }
         std::error_code error;
         auto selected = std::filesystem::absolute(request.toolRoot, error).lexically_normal();
