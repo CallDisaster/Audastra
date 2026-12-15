@@ -39,6 +39,7 @@
 #include <QTextFrame>
 #include <QTextTable>
 #include <QAbstractTextDocumentLayout>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QTemporaryDir>
 #include <QToolButton>
@@ -142,6 +143,7 @@ private slots:
     void effortCommandSurvivesSettingsReplacement();
     void olderHistoryPrependsAboveARunningReply();
     void conversationPrependKeepsTheReadingPosition();
+    void longStreamedMarkdownRendersWithoutQuadraticStalls();
 };
 
 void AgentWindowTests::initTestCase() {
@@ -1901,6 +1903,66 @@ void AgentWindowTests::conversationPrependKeepsTheReadingPosition() {
     bar->setValue(1);
     QCoreApplication::processEvents();
     QCOMPARE(wanted.size(), qsizetype(1));
+}
+
+// 长篇流式 Markdown 刷新不因逐块重入 UpdateHeight 而卡死；已渲染完且不含公式时结束消息不重复全篇重排。
+void AgentWindowTests::longStreamedMarkdownRendersWithoutQuadraticStalls() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    window.resize(900, 700);
+    window.show();
+    auto* conversation = window.findChild<AgentConversationView*>(QStringLiteral("agentConversation"));
+    QVERIFY(conversation);
+
+    QStringList chunks;
+    chunks << QStringLiteral("# 地图触发器整理\n\n");
+    for (int i = 0; i < 12; ++i) {
+        chunks << QStringLiteral("- 第 %1 项说明：包含 `udg_item_%1` 与 **重点提示**\n").arg(i);
+    }
+    chunks << QStringLiteral("\n| 触发器 | 事件 | 动作数 |\n|---|---|---|\n");
+    for (int i = 0; i < 40; ++i) {
+        chunks << QStringLiteral("| T%1 | 单位发动技能 | %2 |\n").arg(i).arg(i + 1);
+    }
+
+    QElapsedTimer clock;
+    clock.start();
+    for (qsizetype i = 0; i < chunks.size(); ++i) {
+        window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_delta")}, {QStringLiteral("text"), chunks.at(i)}});
+        if (i % 10 == 9) QTest::qWait(110);
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(conversation->ActiveDocument() != nullptr
+        && conversation->ActiveDocument()->toPlainText().contains(QStringLiteral("T39")), 2000);
+    const qint64 streamMs = clock.elapsed();
+
+    const auto bodies = conversation->findChildren<QTextBrowser*>(QStringLiteral("agentMessageBody"));
+    QVERIFY(!bodies.isEmpty());
+    QTextBrowser* body = bodies.last();
+    QVERIFY(!body->document()->isUndoRedoEnabled());
+    QCoreApplication::processEvents();
+    // 已经按最新正文渲染完且不含公式符号：tool_start 触发 EndMessage/Settle 时不重复全篇重排。
+    QSignalSpy settleSizeChanges(body->document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged);
+    clock.restart();
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("tool_start")},
+        {QStringLiteral("id"), QStringLiteral("after-long-stream")},
+        {QStringLiteral("title"), QStringLiteral("读取状态")}});
+    const qint64 settleMs = clock.elapsed();
+    qInfo().noquote() << QStringLiteral("longStreamedMarkdown streamMs=%1 settleMs=%2 settleChanges=%3")
+        .arg(streamMs).arg(settleMs).arg(settleSizeChanges.count());
+    QCOMPARE(settleSizeChanges.count(), qsizetype(0));
+    QVERIFY2(settleMs < 200, qPrintable(QStringLiteral("settleMs=%1").arg(settleMs)));
+    QVERIFY(body->height() >= static_cast<int>(std::floor(body->document()->size().height())));
+
+    // 含公式的流式消息在结束时仍会触发完整公式排版。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_delta")},
+        {QStringLiteral("text"), QStringLiteral("结果公式：$x^2 + 1$")}});
+    QTRY_VERIFY_WITH_TIMEOUT(conversation->ActiveDocument() != nullptr
+        && conversation->ActiveDocument()->toPlainText().contains(QStringLiteral("结果公式")), 2000);
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("tool_start")},
+        {QStringLiteral("id"), QStringLiteral("after-math-stream")},
+        {QStringLiteral("title"), QStringLiteral("公式后读取")}});
+    const auto allBodies = conversation->findChildren<QTextBrowser*>(QStringLiteral("agentMessageBody"));
+    QVERIFY(allBodies.size() >= 2);
+    QVERIFY(allBodies.last()->document()->toHtml().contains(QStringLiteral("forge-math:")));
 }
 
 QTEST_MAIN(AgentWindowTests)

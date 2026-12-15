@@ -152,6 +152,7 @@ public:
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         // 用户气泡按文字实际宽度收缩（上限由所在行限制）；助手正文占满列宽。
         setSizePolicy(markdown ? QSizePolicy::Expanding : QSizePolicy::Preferred, QSizePolicy::Fixed);
+        document()->setUndoRedoEnabled(false);
         document()->setDocumentMargin(0);
         QTextOption option = document()->defaultTextOption();
         option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
@@ -177,12 +178,20 @@ public:
     void SetText(const QString& text) {
         source_ = text;
         settled_ = false;
+        renderedCurrent_ = false;
         if (UsesMarkdown()) { renderTimer_.stop(); Render(true); return; }
         // 不解释模型正文中的 HTML，不加载远程图片或本地文件。
-        setPlainText(text);
-        QTextCursor cursor(document());
-        cursor.select(QTextCursor::Document);
-        SetLeading(cursor);
+        {
+            const bool previousAdjusting = adjusting_;
+            adjusting_ = true;
+            setPlainText(text);
+            QTextCursor cursor(document());
+            cursor.beginEditBlock();
+            cursor.select(QTextCursor::Document);
+            SetLeading(cursor);
+            cursor.endEditBlock();
+            adjusting_ = previousAdjusting;
+        }
         UpdateHeight();
         updateGeometry();
     }
@@ -191,17 +200,25 @@ public:
         const bool wasMarkdown = UsesMarkdown();
         source_ += text;
         settled_ = false;
+        renderedCurrent_ = false;
         if (UsesMarkdown()) {
             if (!renderTimer_.isActive()) renderTimer_.start();
             return;
         }
         if (wasMarkdown) { SetText(source_); return; }
-        QTextCursor cursor(document());
-        cursor.movePosition(QTextCursor::End);
-        const int start = cursor.position();
-        cursor.insertText(text);
-        cursor.setPosition(start, QTextCursor::KeepAnchor);
-        SetLeading(cursor);
+        {
+            const bool previousAdjusting = adjusting_;
+            adjusting_ = true;
+            QTextCursor cursor(document());
+            cursor.beginEditBlock();
+            cursor.movePosition(QTextCursor::End);
+            const int start = cursor.position();
+            cursor.insertText(text);
+            cursor.setPosition(start, QTextCursor::KeepAnchor);
+            SetLeading(cursor);
+            cursor.endEditBlock();
+            adjusting_ = previousAdjusting;
+        }
         UpdateHeight();
         updateGeometry();
     }
@@ -209,7 +226,13 @@ public:
     // 消息结束：按完整语法（含公式）重排一次。流式阶段与 DSH 一致不解析公式，避免半截 $ 闪烁。
     void Settle() {
         if (!UsesMarkdown() || settled_) return;
+        const bool pendingRender = renderTimer_.isActive() || !renderedCurrent_;
         renderTimer_.stop();
+        // 已按最新正文完成渲染且不含任何公式定界符时，跳过无差异的全篇二次重排。
+        if (!pendingRender && !MayContainMath(source_)) {
+            settled_ = true;
+            return;
+        }
         Render(true);
     }
 
@@ -250,6 +273,10 @@ private:
 
     [[nodiscard]] bool UsesMarkdown() const { return markdown_ && source_.size() <= kMarkdownLimit; }
 
+    [[nodiscard]] static bool MayContainMath(const QString& text) {
+        return text.contains(u'$') || text.contains(QLatin1String("\\(")) || text.contains(QLatin1String("\\["));
+    }
+
     void Render(bool math) {
         UiKit::MarkdownTheme theme;
         const auto* tokens = &UiKit::ThemeManager::ThemeForWidget(this);
@@ -274,8 +301,13 @@ private:
         theme.codeFamily = UiKit::MonoFont(13).family();
         theme.pixelSize = 14;
         theme.devicePixelRatio = devicePixelRatioF();
+        // 整篇重排期间阻止 documentSizeChanged 重入 UpdateHeight，待批量样式完成后统一测一次高度。
+        const bool previousAdjusting = adjusting_;
+        adjusting_ = true;
         UiKit::RenderMarkdown(*document(), source_, theme, math);
         settled_ = math;
+        renderedCurrent_ = true;
+        adjusting_ = previousAdjusting;
         UpdateHeight();
     }
 
@@ -291,6 +323,7 @@ private:
     bool adjusting_ = false;
     bool markdown_ = false;
     bool settled_ = false;
+    bool renderedCurrent_ = false;
     QString source_;
     QTimer renderTimer_;
 };

@@ -36,6 +36,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QToolButton>
+#include <QAbstractTextDocumentLayout>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QRegularExpression>
@@ -143,6 +144,7 @@ private slots:
     void fieldPopupPlacesByScreenHalfAndFits();
     void fieldPopupFollowsMovedWindow();
     void markdownTypographyUsesQuietCodeAndEvenRhythm();
+    void markdownLargeDocumentBatchesLayoutUpdates();
 };
 
 void UiKitTests::notificationStackStacksAndRoutesClicks() {
@@ -1089,6 +1091,81 @@ void UiKitTests::markdownTypographyUsesQuietCodeAndEvenRhythm() {
         }
     }
     QVERIFY(paragraph && nested && table && quote);
+}
+
+void UiKitTests::markdownLargeDocumentBatchesLayoutUpdates() {
+    MarkdownTheme theme;
+    theme.textFamily = QStringLiteral("Segoe UI");
+    theme.codeFamily = QStringLiteral("Consolas");
+    QString source = QStringLiteral("# 触发器审查报告\n\n");
+    for (int i = 0; i < 20; ++i) {
+        source += QStringLiteral("## 段落 %1\n\n第 %1 节说明包含 `udg_var_%1` 与 **关键结论**。\n\n"
+                                 "- 检查项 A%1\n  - 子检查 B%1\n- 检查项 C%1\n\n").arg(i);
+    }
+    source += QStringLiteral("```jass\nfunction CheckAll takes nothing returns nothing\n");
+    for (int i = 0; i < 40; ++i) {
+        source += QStringLiteral("    local integer count_%1 = %1 // 统计行\n").arg(i);
+    }
+    source += QStringLiteral("endfunction\n```\n\n| 编号 | 名称 | 类型 | 状态 |\n|---|---|---|---|\n");
+    for (int i = 0; i < 60; ++i) {
+        source += QStringLiteral("| T%1 | 触发器_%1 | 事件 | 已核对 |\n").arg(i);
+    }
+    QTextDocument document;
+    document.setUndoRedoEnabled(true);
+    document.setTextWidth(720);
+    QSignalSpy sizeChanges(document.documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged);
+    QElapsedTimer clock;
+    clock.start();
+    RenderMarkdown(document, source, theme, false);
+    const qint64 elapsedMs = clock.elapsed();
+    qInfo().noquote() << QStringLiteral("markdownLargeDocument blocks=%1 sizeChanges=%2 elapsedMs=%3")
+        .arg(document.blockCount()).arg(sizeChanges.count()).arg(elapsedMs);
+    QVERIFY(document.isUndoRedoEnabled());
+    QVERIFY(document.blockCount() >= 300);
+    // 表格边框与段落行距批量提交，不能随 300+ 块 / 240+ 单元格逐个发出 documentSizeChanged。
+    QVERIFY2(sizeChanges.count() <= 4, qPrintable(QStringLiteral("sizeChanges=%1").arg(sizeChanges.count())));
+    QVERIFY2(elapsedMs < 1500, qPrintable(QStringLiteral("elapsedMs=%1").arg(elapsedMs)));
+
+    bool sawGfmTable = false, sawCodeLine = false, sawKeywordHighlight = false, sawBodyLine = false;
+    for (QTextFrame* frame : document.rootFrame()->childFrames()) {
+        if (auto* tbl = qobject_cast<QTextTable*>(frame); tbl != nullptr && tbl->rows() == 61 && tbl->columns() == 4) {
+            sawGfmTable = true;
+            QCOMPARE(tbl->format().border(), 1.0);
+            const QTextTableCellFormat cellFmt = tbl->cellAt(60, 0).format().toTableCellFormat();
+            QCOMPARE(cellFmt.topBorder(), 1.0);
+            QCOMPARE(cellFmt.bottomBorder(), 1.0);
+            QCOMPARE(cellFmt.leftBorder(), 1.0);
+            QCOMPARE(cellFmt.rightBorder(), 1.0);
+        }
+    }
+    for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
+        if (block.text().contains(QStringLiteral("local integer count_39"))) {
+            sawCodeLine = true;
+            QCOMPARE(block.blockFormat().lineHeightType(), static_cast<int>(QTextBlockFormat::ProportionalHeight));
+            for (auto it = block.begin(); !it.atEnd(); ++it) {
+                const QTextFragment frag = it.fragment();
+                if (frag.text() == QStringLiteral("local")
+                    && frag.charFormat().foreground().color() == QColor(QStringLiteral("#c792ea"))) {
+                    sawKeywordHighlight = true;
+                }
+            }
+        } else if (block.text().startsWith(QStringLiteral("第 19 节说明"))) {
+            sawBodyLine = true;
+            QCOMPARE(block.blockFormat().lineHeight(), 165.0);
+            QCOMPARE(block.blockFormat().bottomMargin(), 11.25);
+        }
+    }
+    QVERIFY(sawGfmTable && sawCodeLine && sawKeywordHighlight && sawBodyLine);
+
+    // 大量未闭合定界符（* / _ / [ / < 与未闭合反引号）在线性时间内完成，且后续正常强调照常生效。
+    const QString pathological = QStringLiteral("a* b_ [ < ").repeated(400)
+        + QStringLiteral("``` 未闭合反引号 ")
+        + QStringLiteral("**粗体 *斜体* ~~删除~~**");
+    clock.restart();
+    const QString html = MarkdownToHtml(pathological, theme, false);
+    const qint64 inlineMs = clock.elapsed();
+    QVERIFY2(inlineMs < 300, qPrintable(QStringLiteral("inlineMs=%1").arg(inlineMs)));
+    QVERIFY(html.contains(QStringLiteral("<b>粗体 <i>斜体</i> <s>删除</s></b>")));
 }
 
 void UiKitTests::texRendersCommonFormulas() {

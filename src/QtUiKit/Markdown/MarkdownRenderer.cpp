@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QFontMetricsF>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStringList>
 #include <QTextBlock>
 #include <QTextBlockFormat>
@@ -18,6 +19,7 @@
 #include <QVariant>
 
 #include <algorithm>
+#include <array>
 #include <vector>
 
 // 规则来源：DSH ui-primitives/markdown（micromark GFM + math + cjkFriendlyStrong）。
@@ -27,6 +29,15 @@ namespace War3Map::UiKit {
 namespace {
 
 QString Esc(const QString& text) { return text.toHtmlEscaped(); }
+void AppendEscapedChar(QString& out, QChar ch) {
+    switch (ch.unicode()) {
+    case u'<': out += QLatin1String("&lt;"); break;
+    case u'>': out += QLatin1String("&gt;"); break;
+    case u'&': out += QLatin1String("&amp;"); break;
+    case u'"': out += QLatin1String("&quot;"); break;
+    default: out += ch; break;
+    }
+}
 QString Css(const QColor& color) { return color.name(QColor::HexRgb); }
 
 int IndentOf(const QString& line) {
@@ -89,50 +100,78 @@ struct Context {
 // ---------------------------------------------------------------- 代码高亮
 
 struct Language {
-    QStringList keywords;
-    QStringList literals;
-    QString line;            // 行注释
+    const QSet<QString>* keywords = nullptr;
+    const QSet<QString>* literals = nullptr;
+    QStringView line;        // 行注释
     bool block = false;      // /* */ 注释
     bool hashComment = false;
     bool json = false;
 };
 
+QSet<QString> WordSet(const QString& words) {
+    const QStringList list = words.split(u' ');
+    return QSet<QString>(list.cbegin(), list.cend());
+}
+
 Language LanguageFor(const QString& info) {
     const QString name = info.toLower();
     Language lang;
-    if (name == QStringLiteral("json") || name == QStringLiteral("jsonc")) { lang.json = true; lang.literals = {QStringLiteral("true"), QStringLiteral("false"), QStringLiteral("null")}; lang.line = QStringLiteral("//"); return lang; }
+    static const QSet<QString> kJsonLiterals = WordSet(QStringLiteral("true false null"));
+    if (name == QStringLiteral("json") || name == QStringLiteral("jsonc")) {
+        lang.json = true;
+        lang.literals = &kJsonLiterals;
+        lang.line = u"//";
+        return lang;
+    }
     if (name == QStringLiteral("jass") || name == QStringLiteral("vjass") || name == QStringLiteral("zinc") || name == QStringLiteral("j")) {
-        lang.keywords = QStringLiteral("function endfunction takes returns nothing local set call if then else elseif endif loop endloop exitwhen return globals endglobals native constant type extends array and or not library endlibrary struct endstruct method endmethod static private public requires needs uses initializer scope endscope module endmodule implement interface endinterface debug thistype this").split(u' ');
-        lang.literals = {QStringLiteral("true"), QStringLiteral("false"), QStringLiteral("null")};
-        lang.line = QStringLiteral("//"); lang.block = true; return lang;
+        static const QSet<QString> kKeywords = WordSet(QStringLiteral("function endfunction takes returns nothing local set call if then else elseif endif loop endloop exitwhen return globals endglobals native constant type extends array and or not library endlibrary struct endstruct method endmethod static private public requires needs uses initializer scope endscope module endmodule implement interface endinterface debug thistype this"));
+        lang.keywords = &kKeywords;
+        lang.literals = &kJsonLiterals;
+        lang.line = u"//";
+        lang.block = true;
+        return lang;
     }
     if (name == QStringLiteral("lua")) {
-        lang.keywords = QStringLiteral("and break do else elseif end for function goto if in local not or repeat return then until while").split(u' ');
-        lang.literals = {QStringLiteral("true"), QStringLiteral("false"), QStringLiteral("nil")};
-        lang.line = QStringLiteral("--"); return lang;
+        static const QSet<QString> kKeywords = WordSet(QStringLiteral("and break do else elseif end for function goto if in local not or repeat return then until while"));
+        static const QSet<QString> kLiterals = WordSet(QStringLiteral("true false nil"));
+        lang.keywords = &kKeywords;
+        lang.literals = &kLiterals;
+        lang.line = u"--";
+        return lang;
     }
     if (name == QStringLiteral("python") || name == QStringLiteral("py")) {
-        lang.keywords = QStringLiteral("and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield").split(u' ');
-        lang.literals = {QStringLiteral("True"), QStringLiteral("False"), QStringLiteral("None")};
-        lang.hashComment = true; return lang;
+        static const QSet<QString> kKeywords = WordSet(QStringLiteral("and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield"));
+        static const QSet<QString> kLiterals = WordSet(QStringLiteral("True False None"));
+        lang.keywords = &kKeywords;
+        lang.literals = &kLiterals;
+        lang.hashComment = true;
+        return lang;
     }
     if (name == QStringLiteral("bash") || name == QStringLiteral("sh") || name == QStringLiteral("shell") || name == QStringLiteral("powershell")
         || name == QStringLiteral("ps1") || name == QStringLiteral("ini") || name == QStringLiteral("toml") || name == QStringLiteral("yaml") || name == QStringLiteral("yml")) {
-        lang.keywords = QStringLiteral("if then else elif fi for in do done while case esac function return export local foreach param").split(u' ');
-        lang.literals = {QStringLiteral("true"), QStringLiteral("false"), QStringLiteral("null"), QStringLiteral("$true"), QStringLiteral("$false")};
-        lang.hashComment = true; return lang;
+        static const QSet<QString> kKeywords = WordSet(QStringLiteral("if then else elif fi for in do done while case esac function return export local foreach param"));
+        static const QSet<QString> kLiterals = WordSet(QStringLiteral("true false null $true $false"));
+        lang.keywords = &kKeywords;
+        lang.literals = &kLiterals;
+        lang.hashComment = true;
+        return lang;
     }
     if (name.isEmpty() || name == QStringLiteral("text") || name == QStringLiteral("txt") || name == QStringLiteral("plain")) return lang;
     // C/C++/JS/TS/C#/Java/Rust/Go 共用
-    lang.keywords = QStringLiteral("auto break case catch class const constexpr continue default delete do else enum explicit export extern for friend function goto if import inline interface let namespace new operator private protected public return static struct switch template this throw try typedef typename union using var virtual void volatile while async await yield fn impl mut pub use match loop where trait type package func go defer range chan select int float double char bool long short unsigned signed").split(u' ');
-    lang.literals = {QStringLiteral("true"), QStringLiteral("false"), QStringLiteral("null"), QStringLiteral("nullptr"), QStringLiteral("undefined"), QStringLiteral("None")};
-    lang.line = QStringLiteral("//"); lang.block = true;
+    static const QSet<QString> kGenericKeywords = WordSet(QStringLiteral("auto break case catch class const constexpr continue default delete do else enum explicit export extern for friend function goto if import inline interface let namespace new operator private protected public return static struct switch template this throw try typedef typename union using var virtual void volatile while async await yield fn impl mut pub use match loop where trait type package func go defer range chan select int float double char bool long short unsigned signed"));
+    static const QSet<QString> kGenericLiterals = WordSet(QStringLiteral("true false null nullptr undefined None"));
+    lang.keywords = &kGenericKeywords;
+    lang.literals = &kGenericLiterals;
+    lang.line = u"//";
+    lang.block = true;
     return lang;
 }
 
 QString Highlight(const QString& code, const QString& info, bool dark) {
     const Language lang = LanguageFor(info);
-    if (lang.keywords.isEmpty() && lang.literals.isEmpty() && !lang.json) return Esc(code);
+    const bool hasKeywords = lang.keywords != nullptr && !lang.keywords->isEmpty();
+    const bool hasLiterals = lang.literals != nullptr && !lang.literals->isEmpty();
+    if (!hasKeywords && !hasLiterals && !lang.json) return Esc(code);
     const QString keyword = dark ? QStringLiteral("#c792ea") : QStringLiteral("#8e44ad");
     const QString string = dark ? QStringLiteral("#a5d6a7") : QStringLiteral("#2e7d32");
     const QString number = dark ? QStringLiteral("#f2b482") : QStringLiteral("#b35c00");
@@ -143,26 +182,28 @@ QString Highlight(const QString& code, const QString& info, bool dark) {
         return QStringLiteral("<span style=\"color:%1;%3\">%2</span>").arg(color, Esc(text), italic ? QStringLiteral(" font-style:italic;") : QString());
     };
     QString out;
+    out.reserve(code.size() * 2);
+    const QStringView codeView(code);
     const int n = static_cast<int>(code.size());
     int i = 0;
     while (i < n) {
         const QChar c = code.at(i);
-        if (!lang.line.isEmpty() && code.mid(i, lang.line.size()) == lang.line) {
-            const int end = code.indexOf(u'\n', i);
+        if (!lang.line.isEmpty() && codeView.mid(i, lang.line.size()) == lang.line) {
+            const int end = static_cast<int>(code.indexOf(u'\n', i));
             const int stop = end < 0 ? n : end;
             out += span(comment, code.mid(i, stop - i), true);
             i = stop;
             continue;
         }
         if (lang.hashComment && c == u'#') {
-            const int end = code.indexOf(u'\n', i);
+            const int end = static_cast<int>(code.indexOf(u'\n', i));
             const int stop = end < 0 ? n : end;
             out += span(comment, code.mid(i, stop - i), true);
             i = stop;
             continue;
         }
         if (lang.block && c == u'/' && i + 1 < n && code.at(i + 1) == u'*') {
-            const int end = code.indexOf(QStringLiteral("*/"), i + 2);
+            const int end = static_cast<int>(code.indexOf(QStringLiteral("*/"), i + 2));
             const int stop = end < 0 ? n : end + 2;
             out += span(comment, code.mid(i, stop - i), true);
             i = stop;
@@ -197,13 +238,13 @@ QString Highlight(const QString& code, const QString& info, bool dark) {
             int k = i + 1;
             while (k < n && (code.at(k).isLetterOrNumber() || code.at(k) == u'_')) ++k;
             const QString word = code.mid(i, k - i);
-            if (lang.keywords.contains(word)) out += span(keyword, word);
-            else if (lang.literals.contains(word)) out += span(literal, word);
+            if (hasKeywords && lang.keywords->contains(word)) out += span(keyword, word);
+            else if (hasLiterals && lang.literals->contains(word)) out += span(literal, word);
             else out += Esc(word);
             i = k;
             continue;
         }
-        out += Esc(QString(c));
+        AppendEscapedChar(out, c);
         ++i;
     }
     return out;
@@ -275,14 +316,20 @@ struct Token {
 };
 
 void ProcessEmphasis(std::vector<Token>& tokens) {
+    // 按 CommonMark 规范记录各类定界符的失败下界，避免未闭合 * / _ 在长段中退化成 O(N^2)。
+    std::array<std::array<std::array<std::size_t, 2>, 3>, 3> openersBottom{};
     for (std::size_t closer = 0; closer < tokens.size(); ++closer) {
         if (tokens[closer].kind != Token::Delim || !tokens[closer].canClose) continue;
+        const std::size_t chIndex = tokens[closer].ch == u'*' ? 0u : tokens[closer].ch == u'_' ? 1u : 2u;
         bool matched = true;
         while (tokens[closer].count > 0 && matched) {
             matched = false;
-            for (std::size_t o = closer; o-- > 0;) {
+            Token& close = tokens[closer];
+            const std::size_t modIndex = static_cast<std::size_t>(close.original % 3);
+            const std::size_t openFlag = close.canOpen ? 1u : 0u;
+            const std::size_t bottom = openersBottom[chIndex][modIndex][openFlag];
+            for (std::size_t o = closer; o-- > bottom;) {
                 Token& opener = tokens[o];
-                Token& close = tokens[closer];
                 if (opener.kind != Token::Delim || opener.ch != close.ch || !opener.canOpen || opener.count == 0) continue;
                 if (close.ch == u'~' && (opener.count < 2 || close.count < 2)) continue;
                 if ((opener.canClose || close.canOpen) && (opener.original + close.original) % 3 == 0
@@ -298,6 +345,7 @@ void ProcessEmphasis(std::vector<Token>& tokens) {
                 matched = true;
                 break;
             }
+            if (!matched) openersBottom[chIndex][modIndex][openFlag] = closer;
         }
     }
 }
@@ -325,6 +373,9 @@ QString Inline(const QString& source, Context& ctx) {
         tokens.push_back(std::move(token));
     };
     const int n = static_cast<int>(source.size());
+    const int lastBracket = static_cast<int>(source.lastIndexOf(u']'));
+    const int lastAngle = static_cast<int>(source.lastIndexOf(u'>'));
+    QSet<int> unmatchedBackticks;
     int i = 0;
     while (i < n) {
         const QChar c = source.at(i);
@@ -332,7 +383,7 @@ QString Inline(const QString& source, Context& ctx) {
             const QChar next = source.at(i + 1);
             if (ctx.math && (next == u'(' || next == u'[')) {
                 const QString close = next == u'(' ? QStringLiteral("\\)") : QStringLiteral("\\]");
-                const int end = source.indexOf(close, i + 2);
+                const int end = static_cast<int>(source.indexOf(close, i + 2));
                 if (end > i + 2) { html(MathHtml(source.mid(i + 2, end - i - 2), next == u'[', ctx)); i = end + 2; continue; }
             }
             if (next.unicode() < 128 && IsPunct(next)) { pending += next; i += 2; continue; }
@@ -342,14 +393,18 @@ QString Inline(const QString& source, Context& ctx) {
         if (c == u'`') {
             int run = 0;
             while (i + run < n && source.at(i + run) == u'`') ++run;
-            int k = i + run, found = -1;
-            while (k < n) {
-                if (source.at(k) == u'`') {
-                    int other = 0;
-                    while (k + other < n && source.at(k + other) == u'`') ++other;
-                    if (other == run) { found = k; break; }
-                    k += other;
-                } else ++k;
+            int found = -1;
+            if (!unmatchedBackticks.contains(run)) {
+                int k = i + run;
+                while (k < n) {
+                    if (source.at(k) == u'`') {
+                        int other = 0;
+                        while (k + other < n && source.at(k + other) == u'`') ++other;
+                        if (other == run) { found = k; break; }
+                        k += other;
+                    } else ++k;
+                }
+                if (found < 0) unmatchedBackticks.insert(run);
             }
             if (found >= 0) {
                 QString code = source.mid(i + run, found - i - run);
@@ -411,7 +466,7 @@ QString Inline(const QString& source, Context& ctx) {
             i += run;
             continue;
         }
-        if (c == u'!' && i + 1 < n && source.at(i + 1) == u'[') {
+        if (c == u'!' && i + 1 < n && source.at(i + 1) == u'[' && i + 1 < lastBracket) {
             const int close = MatchBracket(source, i + 1);
             if (close > 0 && close + 1 < n && source.at(close + 1) == u'(') {
                 const int end = MatchParen(source, close + 1);
@@ -424,30 +479,32 @@ QString Inline(const QString& source, Context& ctx) {
             }
         }
         if (c == u'[') {
-            if (i + 1 < n && source.at(i + 1) == u'^') {
-                const int close = source.indexOf(u']', i + 2);
-                if (close > i + 2) {
-                    const QString id = source.mid(i + 2, close - i - 2);
-                    if (!id.contains(u' ') && !(close + 1 < n && source.at(close + 1) == u':')) { html(FootnoteRef(id, ctx)); i = close + 1; continue; }
+            if (i < lastBracket) {
+                if (i + 1 < n && source.at(i + 1) == u'^') {
+                    const int close = static_cast<int>(source.indexOf(u']', i + 2));
+                    if (close > i + 2) {
+                        const QString id = source.mid(i + 2, close - i - 2);
+                        if (!id.contains(u' ') && !(close + 1 < n && source.at(close + 1) == u':')) { html(FootnoteRef(id, ctx)); i = close + 1; continue; }
+                    }
                 }
-            }
-            const int close = MatchBracket(source, i);
-            if (close > 0 && close + 1 < n && source.at(close + 1) == u'(') {
-                const int end = MatchParen(source, close + 1);
-                if (end > 0) {
-                    QString target = source.mid(close + 2, end - close - 2).trimmed();
-                    if (target.startsWith(u'<') && target.contains(u'>')) target = target.mid(1, target.indexOf(u'>') - 1);
-                    else target = target.section(u' ', 0, 0);
-                    html(LinkHtml(target, Inline(source.mid(i + 1, close - i - 1), ctx), ctx));
-                    i = end + 1;
-                    continue;
+                const int close = MatchBracket(source, i);
+                if (close > 0 && close + 1 < n && source.at(close + 1) == u'(') {
+                    const int end = MatchParen(source, close + 1);
+                    if (end > 0) {
+                        QString target = source.mid(close + 2, end - close - 2).trimmed();
+                        if (target.startsWith(u'<') && target.contains(u'>')) target = target.mid(1, target.indexOf(u'>') - 1);
+                        else target = target.section(u' ', 0, 0);
+                        html(LinkHtml(target, Inline(source.mid(i + 1, close - i - 1), ctx), ctx));
+                        i = end + 1;
+                        continue;
+                    }
                 }
             }
             pending += c; ++i;
             continue;
         }
         if (c == u'<') {
-            const int close = source.indexOf(u'>', i + 1);
+            const int close = i < lastAngle ? static_cast<int>(source.indexOf(u'>', i + 1)) : -1;
             if (close > 0) {
                 const QString inner = source.mid(i + 1, close - i - 1);
                 if ((inner.startsWith(QStringLiteral("http://")) || inner.startsWith(QStringLiteral("https://"))
@@ -883,11 +940,24 @@ void RenderMarkdown(QTextDocument& document, const QString& markdown, const Mark
             .arg(url.toString()).arg(rendered.width).arg(rendered.height).arg(tip);
     };
     const QString html = MarkdownToHtml(markdown, theme, math, factory);
+    // 整篇重写时暂停撤销栈记录，退出时恢复原状态，避免数百个样式调整逐条记入撤销历史。
+    struct UndoGuard {
+        QTextDocument& doc;
+        bool restore = false;
+        explicit UndoGuard(QTextDocument& target) : doc(target), restore(target.isUndoRedoEnabled()) {
+            if (restore) doc.setUndoRedoEnabled(false);
+        }
+        UndoGuard(const UndoGuard&) = delete;
+        UndoGuard& operator=(const UndoGuard&) = delete;
+        ~UndoGuard() {
+            if (restore) doc.setUndoRedoEnabled(true);
+        }
+    } undoGuard(document);
     QFont bodyFont = document.defaultFont();
     if (!theme.textFamily.isEmpty()) bodyFont.setFamily(theme.textFamily);
     bodyFont.setPixelSize(theme.pixelSize);
-    document.setDefaultFont(bodyFont);
-    document.setIndentWidth(20);
+    if (document.defaultFont() != bodyFont) document.setDefaultFont(bodyFont);
+    if (document.indentWidth() != 20.0) document.setIndentWidth(20);
     document.setHtml(html);
     for (const auto& pending : images) document.addResource(QTextDocument::ImageResource, pending.url, QVariant(pending.image));
     if (html.contains(QStringLiteral("forge-check:"))) {
@@ -896,23 +966,33 @@ void RenderMarkdown(QTextDocument& document, const QString& markdown, const Mark
                 QVariant(CheckboxImage(done != 0, theme)));
         }
     }
+    // 将表格边框与段落行距调整合并进同一个 edit block，避免每格/每块触发一次整篇重排与 documentSizeChanged。
+    QTextCursor cursor(&document);
+    cursor.beginEditBlock();
     // GFM 表格（HTML 里 border=1 的表）统一细线网格；代码块与引用用的布局表不画边框
     for (QTextFrame* frame : document.rootFrame()->childFrames()) StyleTables(frame, theme);
     // 正文、引用与表格采用同一行距，代码块保留等宽排版的紧凑行距。
-    QTextCursor cursor(&document);
+    const qreal paragraphGap = theme.pixelSize * 0.75;
+    const int truncatedGap = static_cast<int>(paragraphGap);
     for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
         QTextBlockFormat format = block.blockFormat();
-        cursor.setPosition(block.position());
-        const bool code = block.charFormat().fontFixedPitch() || block.blockFormat().nonBreakableLines();
-        format.setLineHeight(code ? 135 : 165, QTextBlockFormat::ProportionalHeight);
+        const bool code = block.charFormat().fontFixedPitch() || format.nonBreakableLines();
+        const qreal targetLineHeight = code ? 135.0 : 165.0;
+        bool changed = format.lineHeightType() != QTextBlockFormat::ProportionalHeight
+            || format.lineHeight() != targetLineHeight;
+        if (changed) format.setLineHeight(targetLineHeight, QTextBlockFormat::ProportionalHeight);
         // Qt 的 HTML reader 把 px margin 读成整数；保留 0.75em 的真实段距。
-        const qreal paragraphGap = theme.pixelSize * 0.75;
         if (!code && !block.textList() && format.headingLevel() == 0
-            && format.bottomMargin() == static_cast<int>(paragraphGap)) {
+            && format.bottomMargin() == truncatedGap && format.bottomMargin() != paragraphGap) {
             format.setBottomMargin(paragraphGap);
+            changed = true;
         }
-        cursor.setBlockFormat(format);
+        if (changed) {
+            cursor.setPosition(block.position());
+            cursor.setBlockFormat(format);
+        }
     }
+    cursor.endEditBlock();
     if (!images.empty()) document.markContentsDirty(0, document.characterCount());
 }
 
