@@ -38,6 +38,8 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStackedWidget>
+#include <QFile>
+#include <QHeaderView>
 #include <QTableWidget>
 #include <QTest>
 #include <QTextEdit>
@@ -90,6 +92,75 @@ void OpenMembers(QtProject::EditorProject& project, std::span<const MapArchiveMe
     project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromMembers(members));
     project.mapEdits_ = std::make_unique<MapData::MapDataEditSession>(*project.mapDocument_);
     emit project.MapDocumentChanged();
+}
+
+// 设置页的完整状态，一行一个有名字的控件（按名字排序），前面是表单各行的标题。WarVK 页的金样用它：旧页还在时，
+// 和旧页逐项对照通过的那一轮把通用页的转储冻结进 tests/fixtures；旧页删掉以后通用页照它核对。
+QString PageDump(QWidget* page) {
+    const auto clean = [](QString text) { return text.replace(QLatin1Char('\\'), QLatin1String("\\\\")).replace(QLatin1Char('\n'), QLatin1String("\\n")); };
+    const auto number = [](double value) { return QString::number(value, 'g', 17); };
+    const auto flag = [](bool value) { return value ? QStringLiteral("1") : QStringLiteral("0"); };
+    QStringList lines;
+    QStringList captions;
+    for (auto* form : page->findChildren<QFormLayout*>())
+        for (int row = 0; row < form->rowCount(); ++row)
+            if (auto* item = form->itemAt(row, QFormLayout::LabelRole))
+                if (auto* label = qobject_cast<QLabel*>(item->widget())) captions << clean(label->text());
+    lines << QStringLiteral("captions: ") + captions.join(QStringLiteral(" | "));
+    lines << QStringLiteral("page %1 %2").arg(page->objectName(), QString::fromLatin1(page->metaObject()->className()));
+    QList<QWidget*> named;
+    for (auto* widget : page->findChildren<QWidget*>())
+        if (!widget->objectName().isEmpty() && !widget->objectName().startsWith(QLatin1String("qt_"))) named << widget;
+    std::stable_sort(named.begin(), named.end(), [](QWidget* a, QWidget* b) { return a->objectName() < b->objectName(); });
+    for (auto* widget : named) {
+        QString line = widget->objectName() + QLatin1Char(' ') + QString::fromLatin1(widget->metaObject()->className())
+            + QStringLiteral(" enabled=") + flag(widget->isEnabled()) + QStringLiteral(" hidden=") + flag(widget->isHidden())
+            + QStringLiteral(" tip=") + clean(widget->toolTip());
+        if (auto* spin = qobject_cast<QDoubleSpinBox*>(widget)) {
+            line += QStringLiteral(" value=%1 decimals=%2 range=%3..%4 step=%5 suffix=%6 wrap=%7").arg(number(spin->value()))
+                .arg(spin->decimals()).arg(number(spin->minimum()), number(spin->maximum()), number(spin->singleStep()), spin->suffix(),
+                    flag(spin->wrapping()));
+        } else if (auto* check = qobject_cast<QCheckBox*>(widget)) {
+            line += QStringLiteral(" checked=") + flag(check->isChecked()) + QStringLiteral(" text=") + clean(check->text());
+        } else if (auto* box = qobject_cast<QComboBox*>(widget)) {
+            QStringList items;
+            auto* model = qobject_cast<QStandardItemModel*>(box->model());
+            for (int i = 0; i < box->count(); ++i)
+                items << clean(box->itemText(i)) + QLatin1Char('=') + clean(box->itemData(i).toString())
+                    + (model && model->item(i) && !model->item(i)->isEnabled() ? QStringLiteral("(off)") : QString());
+            line += QStringLiteral(" current=%1 items=[%2]").arg(box->currentIndex()).arg(items.join(QStringLiteral(", ")));
+        } else if (auto* button = qobject_cast<QPushButton*>(widget)) {
+            line += QStringLiteral(" text=") + clean(button->text());
+        } else if (auto* list = qobject_cast<QListWidget*>(widget)) {
+            QStringList items;
+            for (int i = 0; i < list->count(); ++i) items << clean(list->item(i)->text());
+            line += QStringLiteral(" items=[%1]").arg(items.join(QStringLiteral(", ")));
+        } else if (auto* label = qobject_cast<QLabel*>(widget)) {
+            line += QStringLiteral(" text=") + clean(label->text());
+        } else if (auto* table = qobject_cast<QTableWidget*>(widget)) {
+            line += QStringLiteral(" rows=%1 columns=%2").arg(table->rowCount()).arg(table->columnCount());
+            for (int column = 0; column < table->columnCount(); ++column) {
+                const auto* header = table->horizontalHeaderItem(column);
+                lines << line;
+                line = QStringLiteral("  column %1 %2 tip=%3").arg(column).arg(header ? clean(header->text()) : QString(),
+                    header ? clean(header->toolTip()) : QString());
+            }
+            for (int row = 0; row < table->rowCount(); ++row) {
+                const auto* header = table->verticalHeaderItem(row);
+                lines << line;
+                line = QStringLiteral("  row %1 %2").arg(row).arg(header ? clean(header->text()) : QString());
+                for (int column = 0; column < table->columnCount(); ++column) {
+                    const auto* cell = table->item(row, column);
+                    if (!cell) { line += QStringLiteral(" | -"); continue; }
+                    line += QStringLiteral(" | %1 edit=%2 check=%3 tip=%4 italic=%5 flags=%6").arg(clean(cell->text()),
+                        clean(cell->data(Qt::EditRole).toString())).arg(static_cast<int>(cell->checkState()))
+                        .arg(clean(cell->toolTip()), flag(cell->font().italic())).arg(static_cast<int>(cell->flags()));
+                }
+            }
+        }
+        lines << line;
+    }
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }
 
 } // namespace
@@ -301,11 +372,13 @@ void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
             qPrintable(QStringLiteral("%1 problem: %2 / %3").arg(when, a ? a->text() : QString(), b ? b->text() : QString())));
     };
     compareAll("display");
+    QString golden = QStringLiteral("== display\n") + PageDump(newPage);
     raw = true;
     oldPage->SetRaw(true);
     newPage->SetRaw(true);
     QCOMPARE(withoutShadow(captions(newPage), shadowRawRows), captions(oldPage));
     compareAll("raw");
+    golden += QStringLiteral("== raw\n") + PageDump(newPage);
     raw = false;
     oldPage->SetRaw(false);
     newPage->SetRaw(false);
@@ -321,6 +394,7 @@ void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
     QVERIFY(settings.Succeeded() && settings.value->sunDirection && settings.value->sunDirection->azimuth == 90
         && settings.value->sunDirection->elevation == 30 && settings.value->cameraLimits->nearClip == 4.25);
     compareAll("after azimuth");  // 两页都随 ImportsChanged 重新读取
+    golden += QStringLiteral("== after azimuth\n") + PageDump(newPage);
     auto* motion = newPage->findChild<QComboBox*>("mapWarVKCelestialMotion");
     motion->setCurrentIndex(1);
     QTRY_COMPARE(undo->count(), 2);
@@ -336,6 +410,23 @@ void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
     QCOMPARE(undo->undoText(), QStringLiteral("修改点光 1"));
     QCOMPARE(project.QueryWarVKMapSettings().value->pointLights.front().radius, 750.0);
     compareAll("after edits");
+    golden += QStringLiteral("== after edits\n") + PageDump(newPage);
+    // 金样：写到构建目录；仓库里有冻结的文件时逐行核对（换行统一成 LF 再比）。
+    {
+        QFile out(QStringLiteral(AUDASTRA_WARVK_PAGE_GOLDEN_OUT));
+        QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        out.write(golden.toUtf8());
+    }
+    if (QFile frozen(QStringLiteral(AUDASTRA_WARVK_PAGE_GOLDEN)); frozen.exists()) {
+        QVERIFY(frozen.open(QIODevice::ReadOnly));
+        const auto expected = QString::fromUtf8(frozen.readAll()).remove(QLatin1Char('\r')).split(QLatin1Char('\n'));
+        const auto actual = golden.split(QLatin1Char('\n'));
+        for (qsizetype i = 0; i < std::max(expected.size(), actual.size()); ++i) {
+            const auto want = i < expected.size() ? expected[i] : QStringLiteral("<没有这一行>");
+            const auto got = i < actual.size() ? actual[i] : QStringLiteral("<没有这一行>");
+            QVERIFY2(want == got, qPrintable(QStringLiteral("WarVK 设置页金样第 %1 行\n冻结：%2\n现在：%3").arg(i + 1).arg(want, got)));
+        }
+    }
     for (int i = 0; i < 4; ++i) undo->undo();
     QCOMPARE(project.QueryWarVKMapSettings().value, MapData::ParseWarVKMapSettings(std::as_bytes(std::span(ini))).value);
     QVERIFY(reported.isEmpty());

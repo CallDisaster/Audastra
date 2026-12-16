@@ -806,7 +806,9 @@ qt_add_executable(war3-map-map-settings-tests MapSettingsModuleTests.cpp)
 target_include_directories(war3-map-map-settings-tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")
 target_link_libraries(war3-map-map-settings-tests PRIVATE War3MapEditor::QtModuleMapSettings Qt6::Test)
 target_compile_definitions(war3-map-map-settings-tests PRIVATE
-    AUDASTRA_WARVK_MAP_SETTINGS="${PROJECT_SOURCE_DIR}/plugins/warvk/map-settings.json")
+    AUDASTRA_WARVK_MAP_SETTINGS="${PROJECT_SOURCE_DIR}/plugins/warvk/map-settings.json"
+    AUDASTRA_WARVK_PAGE_GOLDEN="${PROJECT_SOURCE_DIR}/tests/fixtures/warvk_map_settings_page_v1.txt"
+    AUDASTRA_WARVK_PAGE_GOLDEN_OUT="${CMAKE_CURRENT_BINARY_DIR}/warvk_map_settings_page_v1.txt")
 target_compile_options(war3-map-map-settings-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME qt-map-settings COMMAND war3-map-map-settings-tests)
 set_tests_properties(qt-map-settings PROPERTIES TIMEOUT 40
