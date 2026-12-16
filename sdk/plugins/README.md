@@ -309,3 +309,51 @@ audastra.events.on("map.opened", function(payload) ... end)
 - 设置页（settings.json）、设置、事件、编辑器工具；
 - 插件自己的 Agent 工具（`objcount_custom`）；
 - 清单命令和 require。
+
+## 14. 改动编辑器底层（危险层）
+
+标准层插件只往编辑器里加东西。要改编辑器自己的流程，插件在清单里先声明，作者在单独的确认框里同意以后才加载。
+
+```json
+{
+  "permissions": ["game.env"],
+  "unsafe": {
+    "hooks": [{ "target": "mapTest.prepare", "mode": "before", "reason": "测试前写我的调试开关", "handler": "onPrepare" }],
+    "testedEditors": ["0.6.0"]
+  }
+}
+```
+
+- `hooks`：要挂的地方。没声明的挂不上。
+  - `target`：服务 id。这一版只开放的挂点和方式见 `hook-points/0.6.0.json`；声明了别的目标或方式，插件整个不加载，插件页写“这一版不开放”。
+  - `mode`：`before`（调用前）、`after`（调用后）、`around`（包住调用）、`replace`（整个替掉）。
+  - `reason`：给作者看，出现在确认框和插件页。
+  - `priority`：同一处多个插件时，大的先跑；一样大按插件 id。默认 0，范围 -1000 到 1000。
+  - `handler`：main.lua 返回表里的函数名（要声明 `runtimes.lua`）。
+- `testedEditors`：你测过的编辑器版本。当前版本不在里面时插件默认不启用，作者可以在插件页选“仍然尝试”。
+- `compatibleWith`、`conflictsWith`：你知道能一起用、不能一起用的插件 id，插件页照着提示作者。
+- `provides`（顶层）：要替换的编辑器部件（服务 id）。这一版没有开放替换的部件，写了会在插件页列出。
+- 项目目录（随地图带来的）插件不能写 `unsafe` 和 `provides`。
+
+**`mapTest.prepare` 的调用前 hook**：作者按测试，或助手要求只准备联动测试时调用。
+
+```lua
+return {
+  onPrepare = function(request)
+    -- request.interactive：作者自己按的测试；request.prepare_only：只准备、不启动游戏；request.lua_map：Lua 地图
+    if not request.interactive then return nil end
+    return { environment = { MYPLUGIN_TRACE = "1" }, note = "调试开关已打开" }
+  end,
+}
+```
+
+- 返回 `nil` 表示什么都不加。
+- `environment`：给游戏的环境变量，最多 32 项。键必须以你的插件 id 的大写加下划线开头（`myplugin` → `MYPLUGIN_`），还要在 `permissions` 里申请 `game.env`；不合规定的那一项不生效，问题列表里有一条说明。别的插件写的变量你改不了。
+- `note`：写进测试的状态行，前面自动加上插件名。最长 200 个字符。
+- 函数出错时这次测试不启动，问题列表写明是哪个插件。
+
+**作者那边会看到什么**
+- 确认框的标题是“启用改动编辑器底层的插件”，写明“它能做这台电脑上你能做的任何事”，逐项列出你挂的每一处。
+- 插件页“底层改动”一栏列出你挂了什么、和哪些插件在同一处；同一处有 `replace` 时写“冲突”。
+- 状态栏常驻“底层改动 N”，点开是插件页。
+- 连续两次在主窗口出现前崩溃，而当时开着改动底层的插件：下次启动先停掉这些插件（标准层插件照常），还崩再进安全模式。

@@ -44,6 +44,17 @@ QString Text(std::string_view value) { return QString::fromUtf8(value.data(), st
 void SetPluginSafeMode(bool enabled) { safeMode = enabled; }
 bool PluginSafeMode() { return safeMode; }
 void SetPluginSafeModeUnsafe(bool enabled) { safeModeUnsafe = enabled; }
+
+void SetPluginTryUntested(const QString& pluginId, bool tryAnyway) {
+    QSettings settings;
+    const auto key = Text(Plugins::kTryUntestedPluginsSettingsKey);
+    auto ids = settings.value(key).toStringList();
+    ids.removeAll(pluginId);
+    if (tryAnyway) ids << pluginId;
+    ids.sort();
+    if (ids.isEmpty()) settings.remove(key);
+    else settings.setValue(key, ids);
+}
 bool PluginSafeModeUnsafe() { return safeModeUnsafe; }
 
 void SetPluginAutoDisabled(const QString& pluginId, const QString& reason) {

@@ -24,6 +24,8 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace War3Map::QtApp {
 namespace {
 bool InEnabledList(const QString& pluginId) {
@@ -40,6 +42,13 @@ bool ThirdParty(const Plugins::PluginRecord& record) {
 bool Broken(Plugins::PluginState state) {
     return state == Plugins::PluginState::Invalid || state == Plugins::PluginState::Incompatible
         || state == Plugins::PluginState::Duplicate;
+}
+
+// 改动编辑器底层、作者没在这一版测过的插件：可以“仍然尝试”（平台设计 §8.2）。
+bool Untested(const Plugins::PluginRecord& record) {
+    return record.state == Plugins::PluginState::Incompatible
+        && std::any_of(record.diagnostics.begin(), record.diagnostics.end(),
+            [](const Diagnostic& diagnostic) { return diagnostic.code == "PLUGIN_UNSAFE_UNTESTED"; });
 }
 } // namespace
 
@@ -181,6 +190,9 @@ void PluginsSettingsPage::UpdateSelection() {
     } else if (CanDisablePluginEntries(*record)) {
         toggle_->setEnabled(true);
         toggle_->setText(PluginEntriesDisabledSetting(id) ? tr("启用") : tr("停用"));
+    } else if (ThirdParty(*record) && Untested(*record)) {
+        toggle_->setEnabled(true);
+        toggle_->setText(tr("仍然尝试…"));
     } else if (ThirdParty(*record) && !Broken(record->state)) {
         const bool enabled = InEnabledList(id);
         toggle_->setEnabled(true);
@@ -200,6 +212,14 @@ void PluginsSettingsPage::ToggleSelected() {
         (void)ReenableAutoDisabledPlugin(id);
     } else if (CanDisablePluginEntries(*record)) {
         SetPluginEntriesDisabledSetting(id, !PluginEntriesDisabledSetting(id));
+    } else if (ThirdParty(*record) && Untested(*record)) {
+        // 只记下“仍然尝试”（内核自己的设置键）；启用照旧走确认框。
+        const auto answer = QMessageBox::question(this, tr("仍然尝试"),
+            tr("插件“%1”改动编辑器底层，作者没有在这一版编辑器上测过，可能让编辑器出错或崩溃。仍然要列为可以启用吗？")
+                .arg(QString::fromStdString(record->name.empty() ? record->id : record->name)),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes) return;
+        SetPluginTryUntested(id, true);
     } else if (ThirdParty(*record) && !Broken(record->state)) {
         if (record->state != Plugins::PluginState::NeedsConsent && InEnabledList(id)) {
             DisableThirdPartyPlugin(id);

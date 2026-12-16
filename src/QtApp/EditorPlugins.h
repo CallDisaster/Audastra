@@ -23,6 +23,8 @@ void SetPluginSafeMode(bool enabled);
 // 标准层照常。由插件可靠性模块在启动时设置一次（EditorPluginReliability.h）。
 void SetPluginSafeModeUnsafe(bool enabled);
 [[nodiscard]] bool PluginSafeModeUnsafe();
+// 插件页“仍然尝试”：记进 plugins/tryUntested（只由内核写），停用插件时一并去掉。
+void SetPluginTryUntested(const QString& pluginId, bool tryAnyway);
 // 本次运行按停用处理的插件（崩溃后自动停用、本会话连续出错）和给作者看的原因；由插件可靠性模块设置
 // （EditorPluginReliability.h），目录扫描据此给 AutoDisabled。作者重新启用后记下，重启后生效。
 void SetPluginAutoDisabled(const QString& pluginId, const QString& reason);

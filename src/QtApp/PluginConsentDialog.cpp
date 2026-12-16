@@ -104,6 +104,7 @@ void DisableThirdPartyPlugin(const QString& pluginId) {
     ids.removeAll(pluginId);
     if (ids.isEmpty()) settings.remove(EnabledKey());
     else settings.setValue(EnabledKey(), ids);
+    SetPluginTryUntested(pluginId, false);
 }
 
 } // namespace War3Map::QtApp

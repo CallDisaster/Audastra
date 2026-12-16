@@ -261,6 +261,45 @@ private slots:
         QCOMPARE(clicks[2].value("y").toInt(), 80);
     }
 
+    // 改动编辑器底层、没在这一版测过的插件：列为不兼容，“底层改动”一栏写出挂点，按钮是“仍然尝试…”；
+    // 记下“仍然尝试”以后照常走“启用…”确认；停用时一并去掉。
+    void UntestedDangerousPluginCanBeTried() {
+        const QByteArray head = R"("schema":1,"name":"Risk","version":"1.0.0","publisher":"Test")";
+        QVERIFY(WriteText(userPlugins_ + QStringLiteral("/fixrisk/plugin.json"), "{" + head
+            + R"(,"id":"fixrisk","api":"^1.0","runtimes":{"lua":{"main":"lua/main.lua"}},)"
+              R"("unsafe":{"hooks":[{"target":"mapTest.prepare","mode":"before","reason":"r","handler":"onPrepare"}],"testedEditors":["99.0.0"]}})"));
+        QVERIFY(WriteText(userPlugins_ + QStringLiteral("/fixrisk/lua/main.lua"), "return { onPrepare = function() end }\n"));
+        struct Remove {
+            QString path;
+            ~Remove() { QDir(path).removeRecursively(); }
+        } remove{userPlugins_ + QStringLiteral("/fixrisk")};
+        PluginsSettingsPage page;
+        auto* table = page.findChild<QTableWidget*>(QStringLiteral("pluginsTable"));
+        auto* toggle = page.findChild<QPushButton*>(QStringLiteral("pluginsToggle"));
+        QVERIFY(table && toggle);
+        const auto rowOf = [table](const QString& id) {
+            for (int row = 0; row < table->rowCount(); ++row)
+                if (table->item(row, 1) && table->item(row, 1)->text() == id) return row;
+            return -1;
+        };
+        auto row = rowOf(QStringLiteral("fixrisk"));
+        QVERIFY(row >= 0);
+        QCOMPARE(table->item(row, 4)->text(), PluginStateLabel(Plugins::PluginState::Incompatible));
+        QVERIFY(table->item(row, 6)->text().contains(QStringLiteral("mapTest.prepare（调用前）")));
+        QVERIFY(table->item(rowOf(QStringLiteral("fixok")), 6)->text().isEmpty());
+        table->setCurrentCell(row, 0);
+        QCOMPARE(toggle->text(), QStringLiteral("仍然尝试…"));
+        QVERIFY(toggle->isEnabled());
+        SetPluginTryUntested(QStringLiteral("fixrisk"), true);
+        page.Refresh();
+        row = rowOf(QStringLiteral("fixrisk"));
+        QCOMPARE(table->item(row, 4)->text(), PluginStateLabel(Plugins::PluginState::Disabled));
+        table->setCurrentCell(row, 0);
+        QCOMPARE(toggle->text(), QStringLiteral("启用…"));
+        DisableThirdPartyPlugin(QStringLiteral("fixrisk"));
+        QVERIFY(!QSettings().contains(QString::fromStdString(std::string(Plugins::kTryUntestedPluginsSettingsKey))));
+    }
+
     void PageShowsStatesAndEnablesOnlyAfterConsent() {
         PluginsSettingsPage page;
         page.resize(900, 600);
