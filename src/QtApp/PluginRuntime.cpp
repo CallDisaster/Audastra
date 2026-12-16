@@ -2,6 +2,7 @@
 #include "PluginUndoMark.h"
 
 #include "EditorPlugins.h"
+#include "EditorProject.h"
 #include "LiveEditorTools.h"
 #include "PluginPanelView.h"
 #include "War3MapCore/Feedback/RunLog.h"
