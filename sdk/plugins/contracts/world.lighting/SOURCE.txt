@@ -1,0 +1,7 @@
+# world.lighting 契约期望值的来源。契约测试（plugins-contract-world-lighting）读文件前先按下面的 SHA-256 核对，对不上就失败。
+# 这些文件由 WarVK 仓库的生成器跑出（src/war3_lighting_core/tests/contract/ 的 build_contract_vectors.py、build_command_vectors.py），
+# 不要手改；要改就改生成器重出，并更新这里的提交和 SHA-256。
+# 许可：和 WarVK 的光照核心代码一样，按 WarVK 仓库 LICENSE-AUDASTRA.md 的附加授权随 Audastra 分发。
+generator WarVK ac8b64d
+world-lighting-v1.json e8b33498fab17ebd1d7e0db810951b3a7de8755fc16b41d64d20df650047c1a8
+world-lighting-commands-v1.json e2b33194d05c7a517efdd08d924583d263a1cc7bb58b7992d2fdb39aeef362b7

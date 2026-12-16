@@ -2,11 +2,13 @@
 // 第 1 批：太阳周期、一帧的光、取地面高度的 15 个像素、中位数；第 2 批：warvk:v1 光照命令逐条的接受/拒绝和最后状态。
 // 浮点按 float32 逐位比较（期望值写成 %.9g，读回即原值）；NaN 只要求两边都是 NaN。不一致全部列出后再失败。
 
+#include "War3MapCore/Hash.h"
 #include "War3MapCore/Render/WarVKLightingPreview.h"
 
 #include <nlohmann/json.hpp>
 
 #include <bit>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -37,13 +39,32 @@ struct Report {
     }
 };
 
-Json Load(const char* name) {
-    const auto path = std::filesystem::path(AUDASTRA_WORLD_LIGHTING_CONTRACT_DIR) / name;
+std::string ReadText(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file) throw std::runtime_error("读不到契约文件 " + path.string());
     std::stringstream text;
     text << file.rdbuf();
-    return Json::parse(text.str());
+    return text.str();
+}
+
+// 先按 SOURCE.txt 里登记的 SHA-256 核对字节（生成的文件不许手改，换行转换也算改），再解析。
+Json Load(const char* name) {
+    const auto directory = std::filesystem::path(AUDASTRA_WORLD_LIGHTING_CONTRACT_DIR);
+    const auto text = ReadText(directory / name);
+    std::istringstream source(ReadText(directory / "SOURCE.txt"));
+    std::string line, expected;
+    while (std::getline(source, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind(std::string(name) + " ", 0) == 0) expected = line.substr(std::string(name).size() + 1);
+    }
+    if (expected.size() != 64) throw std::runtime_error(std::string("SOURCE.txt 没有登记 ") + name + " 的 SHA-256");
+    const auto actual = Sha256Text(text);
+    if (!actual.Succeeded() || !actual.value) throw std::runtime_error(std::string("算不出 ") + name + " 的 SHA-256");
+    std::string lower = *actual.value;
+    for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (lower != expected)
+        throw std::runtime_error(std::string(name) + " 的 SHA-256 是 " + lower + "，SOURCE.txt 登记的是 " + expected + "（文件被改过，或换行被转换了）");
+    return Json::parse(text);
 }
 
 float Real(const Json& value) {

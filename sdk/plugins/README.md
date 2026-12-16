@@ -304,6 +304,7 @@ audastra.events.on("map.opened", function(payload) ... end)
 - 清单里的 `saveValidators`、`scriptSections` 可以声明、会在插件页列出，但第三方插件在 0.6.0 里还不运行这两类，插件页的说明会写出来。
 - 用户插件不能提供渲染后端、原生代码、外部程序。清单里的 `renderBackends`、`nativeTools`、`lightingProviders` 只对随编辑器安装的官方插件包生效。
   `contracts/world.lighting` 是世界页视口光照（`world.lighting` 服务）的契约：一组输入和期望输出，官方的 WarVK 实现由编辑器的测试按它逐项核对；以后开放替换这个服务时，第三方实现也要过同一套。
+  期望值由 WarVK 的游戏端代码生成，生成器的提交和每个文件的 SHA-256 写在同目录的 `SOURCE.txt` 里，测试先核对字节再读；文件不要手改。
 - 第三方插件不能把按钮放进页头工具条。只有本版开放的插槽可以放（§5）。
 
 ## 13. 示例
