@@ -601,9 +601,9 @@ void TestAgentTools() {
     Require(refused({{"tools/echo.json", "{"}}), "schema 不是 JSON");
 }
 
-// SDK 示例插件 objcount（sdk/plugins/examples/objcount）按文档写法能加载、能用。
-void TestSamplePlugin() {
-    const std::filesystem::path root = std::filesystem::path(AUDASTRA_SDK_DIR) / "examples" / "objcount";
+// 读 SDK 示例插件目录（sdk/plugins/examples/<name>）里的全部文件和清单。
+PluginLuaLoad SampleLoad(std::string_view name) {
+    const std::filesystem::path root = std::filesystem::path(AUDASTRA_SDK_DIR) / "examples" / std::string(name);
     PluginLuaLoad load;
     std::string manifestText;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
@@ -615,6 +615,12 @@ void TestSamplePlugin() {
         load.files.emplace(relative, Bytes(text));
     }
     load.manifest = Manifest(manifestText);
+    return load;
+}
+
+// SDK 示例插件 objcount（sdk/plugins/examples/objcount）按文档写法能加载、能用。
+void TestSamplePlugin() {
+    auto load = SampleLoad("objcount");
     Fixture fixture;
     fixture.tool = [](std::string_view name, std::string_view arguments) {
         Require(name == "objects_list", "示例只调 objects_list");
@@ -649,6 +655,58 @@ void TestSamplePlugin() {
     auto units = host.ExecuteOperator("count-units", "{}");
     Require(units.Succeeded() && *units.value == R"({"units":4})" && !fixture.notices.empty(), "清单命令");
     Require(host.DispatchEvent("map.opened", R"({"path":"x.w3x"})").empty(), "事件处理不出错");
+}
+
+// SDK 示例插件 minimapmarks：面板放在世界页（host = world）；开图后分页读完小地图图标；画布点选、列表双击；读取失败时提示。
+void TestWorldPanelSample() {
+    auto load = SampleLoad("minimapmarks");
+    Fixture fixture;
+    bool failing = false;
+    fixture.tool = [&failing](std::string_view name, std::string_view arguments) {
+        Require(name == "editor_query_minimap_markers", "示例只调 editor_query_minimap_markers");
+        if (failing) return Result<std::string>::Failure("Tools", "LIVE_EDITOR_BUSY", "地图写任务正在执行。");
+        const int offset = Json::parse(arguments).value("offset", 0), end = std::min(offset + 256, 300);
+        Json rows = Json::array();
+        for (int i = offset; i < end; ++i)
+            rows.push_back({{"row", i}, {"type", i % 3}, {"x", i % 256}, {"y", (i * 7) % 256}, {"bgra", {0, 128, 255, 255}},
+                {"origin", "generated"}});
+        return Result<std::string>::Success(Json{{"ok", true}, {"count", 300}, {"rows", rows}, {"next_offset", end}}.dump());
+    };
+    load.services = fixture.Services();
+    auto loaded = PluginLuaHost::Load(std::move(load));
+    Require(loaded.Succeeded() && loaded.value, "世界页示例加载：" + Codes(loaded.diagnostics));
+    auto& host = **loaded.value;
+    Require(host.Panels().size() == 1 && host.Panels()[0].host == "world" && host.Panels()[0].side == "right", "面板放在世界页右侧");
+    Require(host.DispatchEvent("map.opened", "{}").empty() && fixture.toolCalls.size() == 2, "开图后分两页读完 300 个图标");
+    const auto draw = [&host]() {
+        auto drawn = host.DrawPanel("map", "{}");
+        Require(drawn.Succeeded() && drawn.value, "世界页示例画面板：" + Codes(drawn.diagnostics));
+        return Json::parse(*drawn.value);
+    };
+    const auto find = [](const Json& layout, std::string_view kind) {
+        for (const auto& item : layout["items"])
+            if (item["kind"] == kind) return item;
+        throw std::runtime_error("面板里没有 " + std::string(kind));
+    };
+    auto layout = draw();
+    auto canvas = find(layout, "canvas");
+    Require(canvas["operator"] == "pick" && canvas["shapes"].size() == 301 && canvas["shapes"][1]["fill"] == "#ff8000"
+        && canvas["shapes"][6]["id"] == 5 && canvas["shapes"][6]["w"] == 6, "画布：一个边框加 300 个图标，颜色按 BGRA 换成 #rrggbb");
+    Require(find(layout, "list")["rows"].size() == 300 && find(layout, "list")["rows"][2]["text"].get<std::string>().find("玩家起始点") == 0,
+        "列表 300 行，类型写成名字");
+    auto picked = host.ExecuteOperator("pick", R"({"source":"panel","args":{"x":10,"y":40,"id":5}})");
+    Require(picked.Succeeded() && *picked.value == "5", "画布点中第 5 个图标：" + picked.value.value_or(Codes(picked.diagnostics)));
+    layout = draw();
+    Require(find(layout, "canvas")["shapes"][6]["w"] == 10 && find(layout, "canvas")["shapes"][6]["stroke"] == "#ffffff"
+        && layout.dump().find("选中：玩家起始点") != std::string::npos, "选中的图标放大描白，下面写出它");
+    picked = host.ExecuteOperator("pick", R"({"source":"panel","args":{"row":7}})");
+    Require(picked.Succeeded() && *picked.value == "7", "列表双击选中第 7 个");
+    Require(host.ExecuteOperator("pick", R"({"source":"panel","args":{"x":300,"y":300}})").Succeeded()
+        && draw().dump().find("选中：") == std::string::npos, "点在空处取消选中");
+    failing = true;
+    auto refreshed = host.ExecuteOperator("refresh", R"({"source":"commands"})");
+    Require(refreshed.Succeeded() && *refreshed.value == "0" && !fixture.notices.empty()
+        && draw().dump().find("地图写任务正在执行") != std::string::npos, "读取失败：清空、提示，面板写出原因");
 }
 
 // 状态区（平台设计 §11.3）：Lua 读写的就是宿主那张表；写一次修订号加 1，写同样的值不加；设置写入也加；
@@ -819,6 +877,7 @@ int main() {
         {"agent-tools", TestAgentTools},
         {"large-panel", TestLargePanel},
         {"sample-plugin", TestSamplePlugin},
+        {"sample-world-panel", TestWorldPanelSample},
         {"tool-path-fields", TestToolPathFields},
         {"state-and-format", TestStateAndFormat},
     };

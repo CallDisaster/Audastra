@@ -447,9 +447,9 @@ std::vector<WarVKGroundProbeRay> WarVKGroundProbeRays(const War3RenderCameraV2& 
     };
     // XMMatrixLookAtRH：z 轴指向镜头后方，x = up × z，y = z × x；视线朝 -z。
     const auto back = normalize({eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]});
-    if (!back) return std::nullopt;
+    if (!back) return rays;
     const auto right = normalize({-(*back)[1], (*back)[0], 0.0}); // (0,0,1) × back
-    if (!right) return std::nullopt;
+    if (!right) return rays;
     const std::array<double, 3> up{(*back)[1] * (*right)[2] - (*back)[2] * (*right)[1],
         (*back)[2] * (*right)[0] - (*back)[0] * (*right)[2], (*back)[0] * (*right)[1] - (*back)[1] * (*right)[0]};
     const double tangent = std::tan(verticalFovRadians * 0.5);

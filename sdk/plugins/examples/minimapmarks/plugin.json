@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "minimapmarks",
+  "name": "小地图图标",
+  "description": "在世界页的停靠区画出小地图图标的位置，示范放进世界页的面板、画布、列表和分页读取。",
+  "version": "1.0.0",
+  "publisher": "Audastra 示例",
+  "api": "^1.0",
+  "runtimes": {
+    "lua": {
+      "main": "lua/main.lua"
+    }
+  },
+  "permissions": [
+    "map.read"
+  ]
+}

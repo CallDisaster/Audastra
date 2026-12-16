@@ -116,6 +116,7 @@ audastra.operators.register{
 audastra.panels.register{
   id = "summary",
   title = "物编统计",
+  host = "shell",                          -- 放在哪：shell（编辑器外壳，默认）或 world（世界页）
   side = "right",                          -- 停靠在 left、right 或 bottom
   redrawOn = { "map.opened", "map.saved" }, -- 这些事件之后重画（在本插件这个事件的处理函数之后）
   draw = function(layout, ctx)
@@ -128,7 +129,10 @@ audastra.panels.register{
 ```
 
 - 面板是编辑器的停靠窗，按 `side` 停在左、右或底部，用户可以拖到别处。（`panels.shell` 插槽的分组只有 `panel.right`、`panel.bottom`，左侧的面板在面板列表里归在 `panel.right`。）
-- `draw(layout, ctx)` 的 ctx 目前是空表，留给以后的版本。关掉以后，在命令面板里找“显示面板：标题”重新打开。本版还不能把面板放进世界页、触发器页或物体页里面。
+- `host = "world"`：面板放进世界页的停靠区（`world.dock` 插槽），只有左右两侧，写 `bottom` 时放在右侧并在插件日志里记一条。
+  世界页还没打开时面板先藏着，打开世界页后加进去；作者保存的布局按面板记住位置。
+  `host` 还可以写 `triggers`、`objects`，本版这两种面板放在编辑器外壳的停靠区，插件日志里写明。
+- `draw(layout, ctx)` 的 ctx 目前是空表，留给以后的版本。关掉以后，在命令面板里找“显示面板：标题”重新打开。
 - `draw` 每次重画整个面板，不要在里面做耗时的事。
   - 编辑器在四种时候重画：执行完本插件的操作以后；本插件的 Agent 工具执行完以后；改了面板或设置页上的设置以后；
     `redrawOn` 里的事件发生、本插件这个事件的处理函数都跑完以后。没有别的手动重画接口。
@@ -310,6 +314,11 @@ audastra.events.on("map.opened", function(payload) ... end)
 - 设置页（settings.json）、设置、事件、编辑器工具；
 - 插件自己的 Agent 工具（`objcount_custom`）；
 - 清单命令和 require。
+
+`examples/minimapmarks`：放进世界页的面板（`host = "world"`），由编辑器的测试（`plugins-lua`）跑过：
+- 开图、保存后用 `editor_query_minimap_markers` 分页读完小地图图标（每页 256 条，按 `next_offset` 往下取）；
+- 画布画出每个图标，点中的矩形带 `id`，点击执行 `pick`；列表双击执行同一个操作；
+- 读取失败时清空、右下角提示，面板写出原因。
 
 `examples/troublemaker`：危险层示例。在 `mapTest.prepare` 的调用前挂一个 hook（priority 100，排在 WarVK 前面），写自己的 `TROUBLEMAKER_SEEN`，再故意写 `WARVK_LIVELINK=0` 和没有前缀的 `PATH`；后两项被宿主挡回，WarVK 的结果不变。编辑器的测试（`qt-native-workbench`）拿它核对这一点。
 
