@@ -496,6 +496,40 @@ int HostSettingSet(lua_State* L) {
     return 1;
 }
 
+int HostMapSettingsGet(lua_State* L) {
+    auto& state = StateOf(L);
+    if (!state.services.mapSettingsGet) return luaL_error(L, "插件清单没有声明 mapSettings，没有自己的地图设置。");
+    Result<std::string> value;
+    bool failed = false;
+    try { value = state.services.mapSettingsGet(); } catch (...) { failed = true; }
+    if (failed || !value.Succeeded() || !value.value) {
+        const auto message = failed ? std::string("读地图设置失败。") : FirstMessage(value.diagnostics, "读地图设置失败。");
+        lua_pushnil(L);
+        lua_pushlstring(L, message.data(), message.size());
+        return 2;
+    }
+    PushJsonText(L, *value.value);
+    return 1;
+}
+
+int HostMapSettingsSet(lua_State* L) {
+    auto& state = StateOf(L);
+    if (!state.services.mapSettingsSet) return luaL_error(L, "插件清单没有声明 mapSettings，没有自己的地图设置。");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    const auto value = DumpJson(L, ToJson(L, 1, 0));
+    Status status;
+    bool failed = false;
+    try { status = state.services.mapSettingsSet(value); } catch (...) { failed = true; }
+    if (failed || !status.Succeeded()) {
+        const auto message = failed ? std::string("写地图设置失败。") : FirstMessage(status.diagnostics, "写地图设置失败。");
+        lua_pushnil(L);
+        lua_pushlstring(L, message.data(), message.size());
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 int HostSelection(lua_State* L) {
     auto& state = StateOf(L);
     if (!state.services.selection) { lua_createtable(L, 0, 0); return 1; }
@@ -741,6 +775,7 @@ function audastra.notify(spec)
 end
 
 audastra.settings = { get = host.setting_get, set = host.setting_set }
+audastra.map_settings = { get = host.map_settings_get, set = host.map_settings_set }
 audastra.selection = { get = host.selection }
 audastra.tools = { call = host.call_tool }
 
@@ -841,7 +876,8 @@ void PushHostTable(lua_State* L, State& state) {
     lua_setfield(L, -2, "version");
     const std::pair<const char*, lua_CFunction> functions[] = {
         {"log", HostLog}, {"notify", HostNotify}, {"call_tool", HostCallTool}, {"setting_get", HostSettingGet},
-        {"setting_set", HostSettingSet}, {"selection", HostSelection}, {"read", HostRead}, {"declare", HostDeclare}};
+        {"setting_set", HostSettingSet}, {"selection", HostSelection}, {"read", HostRead}, {"declare", HostDeclare},
+        {"map_settings_get", HostMapSettingsGet}, {"map_settings_set", HostMapSettingsSet}};
     for (const auto& [name, function] : functions) {
         lua_pushcfunction(L, function);
         lua_setfield(L, -2, name);

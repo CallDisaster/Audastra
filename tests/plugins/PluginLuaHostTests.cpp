@@ -691,8 +691,54 @@ void TestToolPathFields() {
 
 } // namespace
 
+// R4：插件自己的地图设置。宿主给了服务才有；get 返回表，set 收表、把 JSON 交给宿主，宿主拒绝时返回 nil 和原因。
+void TestMapSettings() {
+    const std::string main = R"lua(
+audastra.operators.register{ id = "bump", title = "加一", execute = function(ctx)
+  local value, err = audastra.map_settings.get()
+  if not value then error(err) end
+  value.count = (value.count or 0) + 1
+  local ok, why = audastra.map_settings.set(value)
+  return { ok = ok == true, why = why, count = value.count, mode = value.mode }
+end }
+audastra.operators.register{ id = "bad", title = "传错", execute = function(ctx) audastra.map_settings.set("x") end }
+)lua";
+    constexpr std::string_view manifest = R"({"schema":1,"id":"sample","name":"Sample","version":"1.2.3","api":"^1.0",
+"runtimes":{"lua":{"main":"lua/main.lua"}},"permissions":["map.read","map.edit"]})";
+    Fixture fixture;
+    std::string stored = R"({"count":2,"mode":"a"})";
+    bool refuse = false;
+    PluginLuaLoad load;
+    load.manifest = Manifest(manifest);
+    load.files.emplace("lua/main.lua", Bytes(main));
+    load.services = fixture.Services();
+    load.services.mapSettingsGet = [&]() { return Result<std::string>::Success(stored); };
+    load.services.mapSettingsSet = [&](std::string_view value) {
+        if (refuse) return Status::Failure("Plugins", "PLUGIN_MAP_SETTINGS_DENIED", "插件不能改地图设置：只读");
+        stored = std::string(value);
+        return Status::Ok();
+    };
+    auto loaded = PluginLuaHost::Load(std::move(load));
+    Require(loaded.Succeeded() && loaded.value, "地图设置插件应能加载：" + Codes(loaded.diagnostics));
+    auto& host = **loaded.value;
+    auto bumped = host.ExecuteOperator("bump", "{}");
+    Require(bumped.Succeeded() && *bumped.value == R"({"count":3,"mode":"a","ok":true})", "读改写：" + bumped.value.value_or(Codes(bumped.diagnostics)));
+    Require(stored == R"({"count":3,"mode":"a"})", "交给宿主的 JSON：" + stored);
+    refuse = true;
+    bumped = host.ExecuteOperator("bump", "{}");
+    Require(bumped.Succeeded() && bumped.value->find("只读") != std::string::npos && bumped.value->find(R"("ok":false)") != std::string::npos,
+        "宿主拒绝时返回原因：" + bumped.value.value_or(Codes(bumped.diagnostics)));
+    Require(!host.ExecuteOperator("bad", "{}").Succeeded(), "set 要传表");
+    // 没声明 mapSettings（宿主不给服务）：调用报错。
+    Fixture plain;
+    auto without = MustLoad(plain, {{"lua/main.lua", main}}, {}, manifest);
+    const auto refused = without->ExecuteOperator("bump", "{}");
+    Require(!refused.Succeeded() && Codes(refused.diagnostics).find("mapSettings") != std::string::npos, "没有地图设置：" + Codes(refused.diagnostics));
+}
+
 int main() {
     const std::pair<const char*, void (*)()> tests[] = {
+        {"map-settings", TestMapSettings},
         {"registration-and-calls", TestRegistrationAndCalls},
         {"services", TestServices},
         {"sandbox", TestSandbox},

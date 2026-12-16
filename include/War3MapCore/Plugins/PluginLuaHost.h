@@ -50,6 +50,10 @@ struct PluginLuaServices {
     std::function<Status(std::string_view fullKey, std::string_view valueJson)> settingSet;
     // 当前选择，JSON 对象文本。
     std::function<std::string()> selection;
+    // 插件自己的地图设置（清单 contributes.mapSettings）：值是规范 JSON 对象文本。没声明 mapSettings 时不给。
+    // 写入由宿主核对权限（map.edit）和场合（只在操作和插件 Agent 工具里），一次一条地图设置撤销。
+    std::function<Result<std::string>()> mapSettingsGet;
+    std::function<Status(std::string_view valueJson)> mapSettingsSet;
 };
 
 // 操作出现在哪：菜单、右键菜单或按钮条的插槽 id（SlotRegistry），分组和组内顺序。宿主再核对插槽存在、对第三方开放。

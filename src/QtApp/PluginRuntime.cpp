@@ -282,6 +282,29 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
                 }
             return QJsonDocument(selection).toJson(QJsonDocument::Compact).toStdString();
         };
+        if (raw->mapSettings) {
+            // 插件自己的地图设置：直接走工程的通用读写（与地图设置页、map_plugin_settings_* 同一条路），只认这个插件的 id。
+            load.services.mapSettingsGet = [this, raw]() -> Result<std::string> {
+                if (!Has(raw->permissions, Plugins::PluginPermission::MapRead) && !Has(raw->permissions, Plugins::PluginPermission::MapEdit))
+                    return Result<std::string>::Failure("Plugins", "PLUGIN_MAP_SETTINGS_DENIED", "插件清单没有申请 map.read 权限。");
+                if (!context_.project) return Result<std::string>::Failure("Plugins", "PLUGIN_MAP_SETTINGS_DENIED", "没有打开的地图。");
+                auto view = context_.project->QueryPluginMapSettings(raw->id.toStdString());
+                if (!view.Succeeded() || !view.value) return {std::nullopt, view.diagnostics};
+                return Result<std::string>::Success(std::move(view.value->value));
+            };
+            load.services.mapSettingsSet = [this, raw](std::string_view value) -> Status {
+                const auto denied = [](const std::string& why) {
+                    return Status::Failure("Plugins", "PLUGIN_MAP_SETTINGS_DENIED", "插件不能改地图设置：" + why);
+                };
+                if (!Has(raw->permissions, Plugins::PluginPermission::MapEdit)) return denied("插件清单没有申请 map.edit 权限。");
+                if (writeDepth_ == 0) return denied("只有操作和插件提供的 Agent 工具里能改地图，事件处理、面板绘制和 poll 里只能读。");
+                if (caller_ && (caller_->readOnly || !caller_->policy.allowEdit))
+                    return denied(caller_->readOnly ? "这个 Agent 工具声明为只读（query）。" : "调用方（助手或外部 MCP）现在不允许改地图。");
+                if (!context_.project) return denied("没有打开的地图。");
+                if (context_.beforeWrite && !context_.beforeWrite()) return denied("编辑器正在提交别的修改。");
+                return context_.project->EditPluginMapSettings(raw->id.toStdString(), value);
+            };
+        }
         load.services.callTool = [this, raw](std::string_view toolName, std::string_view arguments) -> Result<std::string> {
             const auto name = Text(toolName);
             const bool read = Has(raw->permissions, Plugins::PluginPermission::MapRead);
