@@ -10,7 +10,8 @@
 //   omittedObjects 联动测试的副本这一次没建的对象数
 //   diagnostics    [{ severity = "error"|"warning"|"info", code = "<插件 id 大写>_…", message, member? }]
 //                  准备阶段的当场报；写出阶段的在 functions 锚点报（每次生成都会调到）
-//   anchors        { globals, functions, main_begin, main_end }：行的数组，行内缩进每级 4 个空格，不带换行
+//   anchors        { globals, functions, main_begin, main_end }：行的数组，行内缩进每级 4 个空格，不带换行。
+//                  行一般是字符串；JSON 放不下的字节（不是 UTF-8 的文字）写成 { hex = "原字节的十六进制" }，编辑器照字节写
 //   textChecks     [{ anchor, contains, severity, code, message, member? }]：写那个锚点之前，已写出的正文里出现
 //                  contains 就报这条问题（只查字面文本）
 #include "War3MapCore/Script/ScriptSections.h"

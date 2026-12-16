@@ -180,13 +180,7 @@ PreparedScriptSection PrepareWarVK(const ScriptSectionRequest& request) {
             std::string(MapData::kWarVKSettingsMember) + " 无法解析，不能生成完整的地图脚本", {}});
         return prepared;
     }
-    // 交给 Lua 的文字只能是 UTF-8。编辑器写的设置都是；手改成别的编码的天空模型路径在这里拒绝，不改字节。
-    if (!MapData::WarVKSettingsTextIsUtf8(*parsed.value)) {
-        prepared.diagnostics.push_back({DiagnosticSeverity::Error, "Script.Build", "WARVK_SKY_MODEL_ENCODING",
-            "WarVK 设置里的天空模型路径不是 UTF-8 文字（多半是手改过 audastra\\warvk.ini）；请在 地图设置 → WarVK 里重新选一次天空模型。",
-            OriginSpan{std::string(MapData::kWarVKSettingsMember), 0, 0, {}}});
-        return prepared;
-    }
+    // 天空模型路径不是 UTF-8 也照常写（WarVKMapSettingsJson 交原字节的十六进制，和 0.5 一样原样写进 JASS）。
     return detail::PrepareLuaScriptSection(WarVKLuaSource(*parsed.value), request);
 }
 
@@ -224,12 +218,8 @@ ScriptSectionUse WarVKScriptSectionFor(const MapData::WarVKMapSettings& settings
     // 存图时设置已在解析里核对过；这里给直接拿设置生成的调用方（测试、预览）同样的规则：设置无效时不调 Lua，
     // 在 functions 锚点报出原因和 MAP_WARVK_SETTINGS_INVALID，不写任何 WarVK 指令。
     const auto valid = MapData::ValidateWarVKMapSettings(settings);
-    if (!valid.Succeeded() || !MapData::WarVKSettingsTextIsUtf8(settings)) {
+    if (!valid.Succeeded()) {
         auto diagnostics = valid.diagnostics;
-        if (valid.Succeeded())
-            diagnostics.push_back({DiagnosticSeverity::Error, "Script.Build", "WARVK_SKY_MODEL_ENCODING",
-                "WarVK 设置里的天空模型路径不是 UTF-8 文字（多半是手改过 audastra\\warvk.ini）；请在 地图设置 → WarVK 里重新选一次天空模型。",
-                OriginSpan{std::string(MapData::kWarVKSettingsMember), 0, 0, {}}});
         return {std::string(Plugins::kWarVKPluginId), std::make_shared<const InvalidWarVKSection>(std::move(diagnostics)),
             std::string(kWarVKScriptSectionId), nullptr};
     }

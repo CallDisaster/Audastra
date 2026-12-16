@@ -142,8 +142,29 @@ std::optional<std::string> ReadOutput(const LuaSectionSource& source, std::strin
             if (!list.is_array()) return "锚点 " + name + " 不是行的数组";
             auto& target = out.lines[static_cast<std::size_t>(*anchor)];
             for (const auto& line : list) {
-                if (!line.is_string()) return "锚点 " + name + " 里有不是字符串的行";
-                const auto& value = line.get_ref<const std::string&>();
+                // 行是字符串（UTF-8），或 { hex = "…" }：原字节的十六进制，给 JSON 放不下的字节（如手改过的非 UTF-8 路径）。
+                std::string value;
+                if (line.is_string()) {
+                    value = line.get<std::string>();
+                } else if (const auto hex = line.is_object() && line.size() == 1 ? line.find("hex") : line.end();
+                           hex != line.end() && hex->is_string()) {
+                    const auto& digits = hex->get_ref<const std::string&>();
+                    if (digits.size() % 2 != 0 || digits.size() > kMaxLineBytes * 2) return "锚点 " + name + " 里的 hex 行长度不对";
+                    const auto nibble = [](char c) -> int {
+                        if (c >= '0' && c <= '9') return c - '0';
+                        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                        return -1;
+                    };
+                    value.reserve(digits.size() / 2);
+                    for (std::size_t i = 0; i < digits.size(); i += 2) {
+                        const int high = nibble(digits[i]), low = nibble(digits[i + 1]);
+                        if (high < 0 || low < 0) return "锚点 " + name + " 里的 hex 行不是十六进制";
+                        value.push_back(static_cast<char>(high * 16 + low));
+                    }
+                } else {
+                    return "锚点 " + name + " 里有不是字符串的行";
+                }
                 if (value.size() > kMaxLineBytes || value.find_first_of(std::string_view("\r\n\0", 3)) != std::string::npos)
                     return "锚点 " + name + " 里有过长或带换行的行";
                 if (++total > kMaxLines) return "行数超过上限";

@@ -162,7 +162,8 @@ struct TerrainGround;
 // 交给 WarVK 包里 Lua 的设置（渲染会话 12-16：设置由编辑器解析成带类型的值，Lua 不读数字文字）。JSON 对象文本：
 // timing（"timer"/"main"）、farDoodadTypes、pointLights 总有；其余没设就不出现（不写 null）。数是 double，分辨率是整数；
 // 点光 id 是十进制文字（64 位无符号整数 Lua 放不下）。
-// 调用前先用 WarVKSettingsTextIsUtf8 确认文字是 UTF-8（编辑器写的设置都是；手改的天空模型路径可能不是），否则拒绝，不改字节。
+// 天空模型路径不是 UTF-8 时（手改的 ini）不写 skyModel，改写 skyModelHex（原字节的小写十六进制），Lua 还原后原样写进 JASS，
+// 和 0.5 相同；文字不丢、不改字节。
 [[nodiscard]] std::string WarVKMapSettingsJson(const WarVKMapSettings& settings);
 [[nodiscard]] bool WarVKSettingsTextIsUtf8(const WarVKMapSettings& settings) noexcept;
 // 点光的 warvk:v1 命令文本（不含引号），存图和联动共用这一份，数值统一 3 位小数（与 WarVK 的 R2S 封装相同）。

@@ -32,7 +32,7 @@ end
 
 -- 有没有要写的命令（HasCommands）。只有点光阴影设置、没有灯时不算。
 function M.hasCommands(s)
-  return s.cameraLimits ~= nil or #s.farDoodadTypes > 0 or s.skyModel ~= nil or s.sunDirection ~= nil
+  return s.cameraLimits ~= nil or #s.farDoodadTypes > 0 or s.skyModel ~= nil or s.skyModelHex ~= nil or s.sunDirection ~= nil
     or s.sunColor ~= nil or s.celestialMotion ~= nil or s.timeColorGrading ~= nil or s.cloudSea ~= nil
     or #s.pointLights > 0
 end

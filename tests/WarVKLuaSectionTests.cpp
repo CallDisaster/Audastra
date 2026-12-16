@@ -304,6 +304,9 @@ void NamedCases(Totals& totals) {
     CompareText("schema two", "schema=2\n", totals);
     CompareText("missing equals", "schema=1\ntiming\n", totals);
     CompareText("byte order mark", "\xEF\xBB\xBF" "schema=1\n", totals);
+    // 手改过的 ini 里不是 UTF-8 的天空模型路径：和 0.5 一样原样写进 SetSkyModel 的 JASS 字符串（Lua 拿到十六进制再还原）。
+    CompareText("sky gbk", "schema=1\nsky.model=Sky\\\xC4\xE3\xBA\xC3.mdx\n", totals);
+    CompareText("sky truncated utf8", "schema=1\nsky.model=Sky\\\xE4\xBD.mdx\n", totals);
     CompareText("timing timer", "schema=1\ntiming=timer\n", totals);
     CompareText("spaced key", "schema = 1\n", totals);
     CompareText("upper case key", "SCHEMA=1\n", totals);
@@ -378,29 +381,6 @@ void RandomCases(Totals& totals) {
         ++generated;
     }
     std::cout << "random settings: " << generated << " compared, " << skipped << " regenerated\n";
-}
-
-// 只有 Lua 版的行为（有意和 C++ 版不同，只进金样）：非 UTF-8 的天空模型路径报 WARVK_SKY_MODEL_ENCODING 并拒绝。
-void LuaOnlyCases() {
-    const auto lua = Script::WarVKScriptSection();
-    for (const auto& [label, text] : std::vector<std::pair<std::string, std::string>>{
-             {"lua only sky gbk", "schema=1\nsky.model=Sky\\\xC4\xE3\xBA\xC3.mdx\n"},
-             {"lua only sky truncated utf8", "schema=1\nsky.model=Sky\\\xE4\xBD.mdx\n"}}) {
-        auto& record = gGolden.Of(label);
-        const std::vector<std::optional<std::vector<std::byte>>> members{Bytes(text)};
-        for (const bool luaTarget : {false, true}) {
-            for (const bool omitObjects : {false, true}) {
-                const auto prepared = lua.prepare(Script::ScriptSectionRequest{members, luaTarget, omitObjects});
-                record += std::string("[") + (luaTarget ? "lua" : "jass") + (omitObjects ? " omit" : "") + "]\n"
-                    + DiagnosticText(prepared.diagnostics) + "omitted " + std::to_string(prepared.omittedObjects)
-                    + (prepared.instance ? " section\n" : "\n");
-                if (prepared.instance && !luaTarget) {
-                    std::string diagnostics;
-                    record += "emit:\n" + Emit(*prepared.instance, "globals\n", std::nullopt, diagnostics) + diagnostics;
-                }
-            }
-        }
-    }
 }
 
 // 包不在（没登记、也没有测试用的 Lua）时：准备阶段报 PLUGIN_SCRIPT_SECTION_FAILED，不悄悄少一段。
@@ -500,7 +480,6 @@ int main() {
         NamedCases(totals);
         RandomCases(totals);
         LiveLinkEditSequence();
-        LuaOnlyCases();
         std::cout << "cases " << totals.cases << ", sections " << totals.sections << ", emits " << totals.emits << ", invalid " << totals.invalid
                   << ", command sets " << totals.commandSets << "\n";
         Timing();

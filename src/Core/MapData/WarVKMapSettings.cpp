@@ -439,7 +439,22 @@ std::string WarVKMapSettingsJson(const WarVKMapSettings& settings) {
     json["timing"] = settings.timing == WarVKInitTiming::MainStart ? "main" : "timer";
     if (const auto& limits = settings.cameraLimits) json["cameraLimits"] = {{"maxDistance", limits->maxDistance}, {"nearClip", limits->nearClip}};
     json["farDoodadTypes"] = settings.farDoodadTypes;
-    if (!settings.skyModel.empty()) json["skyModel"] = settings.skyModel;
+    // 天空模型路径不是 UTF-8 时（手改过的 ini；0.5 照常把原字节写进 JASS）JSON 放不下，改给 skyModelHex（小写十六进制的原字节）。
+    if (!settings.skyModel.empty()) {
+        if (WarVKSettingsTextIsUtf8(settings)) {
+            json["skyModel"] = settings.skyModel;
+        } else {
+            static constexpr char kDigits[] = "0123456789abcdef";
+            std::string hex;
+            hex.reserve(settings.skyModel.size() * 2);
+            for (const char c : settings.skyModel) {
+                const auto byte = static_cast<unsigned char>(c);
+                hex += kDigits[byte >> 4];
+                hex += kDigits[byte & 0x0f];
+            }
+            json["skyModelHex"] = std::move(hex);
+        }
+    }
     if (const auto& sun = settings.sunDirection) json["sunDirection"] = {{"azimuth", sun->azimuth}, {"elevation", sun->elevation}};
     if (const auto& sun = settings.sunColor)
         json["sunColor"] = {{"red", sun->red}, {"green", sun->green}, {"blue", sun->blue}, {"intensity", sun->intensity}};
@@ -452,7 +467,7 @@ std::string WarVKMapSettingsJson(const WarVKMapSettings& settings) {
         lights.push_back({{"id", std::to_string(light.id)}, {"x", light.x}, {"y", light.y}, {"z", light.z}, {"radius", light.radius}, {"red", light.red},
             {"green", light.green}, {"blue", light.blue}, {"intensity", light.intensity}, {"castsShadow", light.castsShadow}});
     json["pointLights"] = std::move(lights);
-    // 调用方先确认过 UTF-8；万一没有也不抛异常（替换掉的字节会让 Lua 的结果对不上，由调用方的核对挡住）。
+    // 其余文字都是 ASCII（远景类型）或编辑器写的 UTF-8；万一有坏字节也不抛异常。
     return json.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
 }
 

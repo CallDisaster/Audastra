@@ -6,6 +6,16 @@ local quote = audastra.format.jassString
 
 local M = {}
 
+-- 和编辑器之间按 JSON 交接，只能放 UTF-8。天空模型路径不是 UTF-8 时（手改过 ini 的图），设置里给的是 skyModelHex：
+-- 还原成原字节，和 0.5 一样原样写进 SetSkyModel 的 JASS 字符串；这样的行交回编辑器时写成 { hex = … }。
+local function fromHex(hex)
+  return (hex:gsub("%x%x", function(pair) return string.char(tonumber(pair, 16)) end))
+end
+
+local function toHex(text)
+  return (text:gsub(".", function(c) return string.format("%02x", c:byte()) end))
+end
+
 -- subsystem：问题列表里的分组，沿用编辑器原先的名字（MapData.WarVK 设置本身的问题、Script.Map 写不出段、
 -- Script.Build 目标不支持）。
 local function problem(list, severity, code, message, member, subsystem)
@@ -16,7 +26,8 @@ local function initFunction(s, ground, member, diagnostics, checks)
   local lines = {}
   local depth = 0
   local function line(text)
-    lines[#lines + 1] = text == "" and "" or string.rep("    ", depth) .. text
+    local full = text == "" and "" or string.rep("    ", depth) .. text
+    lines[#lines + 1] = utf8.len(full) and full or { hex = toHex(full) }
   end
   local settingCommands = commands.settingCommands(s)
   local cloudSea
@@ -104,6 +115,7 @@ end
 
 function M.run(input)
   local s = input.settings
+  if s.skyModelHex then s.skyModel = fromHex(s.skyModelHex) end
   local result = { diagnostics = {}, omittedObjects = 0 }
   -- 联动测试的副本：点光交给联动建，副本里不建（设置类指令照写）。
   if input.omitObjects then
