@@ -16,6 +16,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace War3Map::MapData { struct TerrainGridSnapshot; }
@@ -69,9 +70,20 @@ struct WarVKLightingInputs {
     war3_lighting::CsmConfig csm;
     war3_lighting::ReceiverShadowSettings receiver;
     WarVKPreviewPointLights pointLights;
+    // 独立时钟一天的秒数（lightingClock.setDayDuration、dayNight.setSpeed 写）；预览按控件的时刻取光，不用它，只为和
+    // WarVK 的状态一致（契约测试比较）。
+    float dayLengthSeconds = 480.0f;
     std::vector<Diagnostic> notes;
 };
 [[nodiscard]] WarVKLightingInputs ApplyWarVKLightingCommands(std::span<const std::string> commands);
+
+// 一条命令的结果：Applied 生效（含 isAlive 这类只查询的光照命令）；Rejected WarVK 会拒绝，记进 notes；
+// Ignored 不是 warvk:v1 光照命令（别的模块的命令、别的版本），预览不管，WarVK 怎么处理与预览无关。
+enum class WarVKPreviewCommandOutcome { Applied, Rejected, Ignored };
+// 套用一条命令（ApplyWarVKLightingCommands 逐条调它）。线格式的规则与 WarVK 的命令处理器相同：整条最长 512 字节、
+// 只许可见 ASCII、不许空段、参数最多 16 个；数字只认严格写法（整数没有前导 0、没有 +、没有 -0；实数要有整数部分、
+// 小数点后要有数字、没有 +、不是十六进制，超出 float 范围算拒绝）。
+WarVKPreviewCommandOutcome ApplyWarVKLightingCommand(WarVKLightingInputs& inputs, std::string_view command);
 
 // 预览时刻：命令定住的时刻优先，否则 08:00。
 [[nodiscard]] float WarVKPreviewDefaultHours(const WarVKLightingInputs& inputs) noexcept;

@@ -16,6 +16,8 @@ namespace {
 
 constexpr std::string_view kSubsystem = "Render.WarVKLightingPreview";
 constexpr std::string_view kPrefix = "warvk:v1;";
+constexpr std::size_t kMaximumCommandBytes = 512;  // WarVK kMaximumMessageBytes，含前缀
+constexpr std::size_t kMaximumArguments = 16;      // WarVK kMaximumArgumentCount
 
 // 一个参数：类型字母与原值（与 WarVK 的线格式相同：b:0/1、i:整数、r:实数、s:文本、d:对象 id）。
 struct Argument {
@@ -24,6 +26,49 @@ struct Argument {
     std::int32_t integer = 0;
     float real = 0;
 };
+
+bool Digit(char c) { return c >= '0' && c <= '9'; }
+
+// 整数的严格写法（WarVK 线格式）：0，或可带负号、不以 0 开头的十进制；没有 +，-0 不算；放得进 int32。
+bool StrictInteger(std::string_view text, std::int32_t& output) {
+    std::size_t at = text.starts_with('-') ? 1 : 0;
+    if (at == text.size()) return false;
+    if (text[at] == '0') {
+        if (at != 0 || text.size() != 1) return false;
+        output = 0;
+        return true;
+    }
+    for (std::size_t i = at; i < text.size(); ++i)
+        if (!Digit(text[i])) return false;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), output);
+    return error == std::errc{} && end == text.data() + text.size();
+}
+
+// 实数的严格写法：[-] 整数部分（0 或不以 0 开头）[. 至少一位数字] [e|E [+|-] 至少一位数字]。
+bool StrictRealSyntax(std::string_view text) {
+    std::size_t at = text.starts_with('-') ? 1 : 0;
+    if (at == text.size() || !Digit(text[at])) return false;
+    if (text[at] == '0') {
+        if (++at < text.size() && Digit(text[at])) return false;
+    } else {
+        while (at < text.size() && Digit(text[at])) ++at;
+    }
+    const auto digits = [&] {
+        const auto start = at;
+        while (at < text.size() && Digit(text[at])) ++at;
+        return at != start;
+    };
+    if (at < text.size() && text[at] == '.') {
+        ++at;
+        if (!digits()) return false;
+    }
+    if (at < text.size() && (text[at] == 'e' || text[at] == 'E')) {
+        ++at;
+        if (at < text.size() && (text[at] == '+' || text[at] == '-')) ++at;
+        if (!digits()) return false;
+    }
+    return at == text.size();
+}
 
 bool Parse(std::string_view token, Argument& output) {
     if (token.size() < 2 || token[1] != ':') return false;
@@ -34,22 +79,16 @@ bool Parse(std::string_view token, Argument& output) {
         if (value != "0" && value != "1") return false;
         output.boolean = value == "1";
         return true;
-    case 'i': {
-        const auto end = value.data() + value.size();
-        const auto [at, error] = std::from_chars(value.data(), end, output.integer);
-        return error == std::errc{} && at == end;
-    }
+    case 'i': return StrictInteger(value, output.integer);
     case 'r': {
+        if (!StrictRealSyntax(value)) return false;
         const auto end = value.data() + value.size();
-        const auto [at, error] = std::from_chars(value.data(), end, output.real);
-        return error == std::errc{} && at == end && std::isfinite(output.real);
+        const auto [at, error] = std::from_chars(value.data(), end, output.real, std::chars_format::general);
+        return error == std::errc{} && at == end && std::isfinite(output.real); // 超出 float 范围 WarVK 同样拒绝
     }
     case 's': return true;
-    case 'd': { // WireType::Id：正的十进制 int32，0 与负数在解析时即拒绝
-        const auto end = value.data() + value.size();
-        const auto [at, error] = std::from_chars(value.data(), end, output.integer);
-        return error == std::errc{} && at == end && output.integer > 0;
-    }
+    case 'd': // WireType::Id：正的十进制 int32，0 与负数在解析时即拒绝
+        return StrictInteger(value, output.integer) && output.integer > 0;
     default: return false;
     }
 }
@@ -59,19 +98,23 @@ struct Command {
     std::vector<Argument> arguments;
 };
 
-// 拆出命令名与参数（分号分隔，首段是命令名）；不是 warvk:v1 命令或参数写错时返回 false。
+// 拆出命令名与参数（分号分隔，首段是命令名）；不是 warvk:v1 命令或参数写错时返回 false。线格式的整条检查
+// （长度、可见 ASCII、空段、参数个数）与 WarVK 相同，命令名本身不在这里查。
 bool Split(std::string_view text, Command& command) {
-    if (!text.starts_with(kPrefix)) return false;
+    if (!text.starts_with(kPrefix) || text.size() > kMaximumCommandBytes) return false;
+    for (const char c : text)
+        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) >= 0x7F) return false;
     text.remove_prefix(kPrefix.size());
     command.arguments.clear();
     std::size_t start = 0;
     for (bool name = true;; name = false) {
         const auto end = text.find(';', start);
         const auto token = text.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start);
+        if (token.empty()) return false;
         if (name) {
-            if (token.empty()) return false;
             command.name = token;
         } else {
+            if (command.arguments.size() >= kMaximumArguments) return false;
             Argument argument;
             if (!Parse(token, argument)) return false;
             command.arguments.push_back(argument);
@@ -167,6 +210,9 @@ Outcome Apply(WarVKLightingInputs& inputs, const Command& command) {
             light.intensity = a[7].real;
             p.lights.push_back(light);
             p.lightsEnabled = true; // 建成即打开点光（WarVK AddPointLight）
+        } else if (name == "pointLight.isAlive") {
+            // 只查询：任何正 id 都接受（死了的返回 0），状态不变。
+            if (!Matches(command, "d")) return Outcome::Rejected;
         } else {
             if (a.empty()) return Outcome::Rejected;
             auto* light = FindPointLight(p, a[0]);
@@ -210,12 +256,14 @@ Outcome Apply(WarVKLightingInputs& inputs, const Command& command) {
     } else if (name == "dayNight.setSpeed") {
         if (!Matches(command, "r") || a[0].real < 0.0f || a[0].real > 480.0f) return Outcome::Rejected;
         s.dayNight.clockMode = a[0].real == 0.0f ? war3_lighting::ClockMode::Held : war3_lighting::ClockMode::Independent;
+        if (a[0].real != 0.0f) inputs.dayLengthSeconds = std::clamp(480.0f / a[0].real, 1.0f, 86400.0f);
     } else if (name == "lightingClock.setMode") {
         if (!Matches(command, "i") || a[0].integer < 0 || a[0].integer > 2) return Outcome::Rejected;
         s.dayNight.clockMode = static_cast<war3_lighting::ClockMode>(a[0].integer);
     } else if (name == "lightingClock.setDayDuration") {
         // 只影响独立时钟走多快；预览按控件的时刻取光，与它无关。
         if (!Matches(command, "r") || a[0].real < 1.0f || a[0].real > 86400.0f) return Outcome::Rejected;
+        inputs.dayLengthSeconds = a[0].real;
     } else if (name == "lightingCycle.setCelestialMotionEnabled") {
         if (!Matches(command, "b")) return Outcome::Rejected;
         s.dayNight.celestialMotionEnabled = a[0].boolean;
@@ -250,23 +298,33 @@ void Note(WarVKLightingInputs& inputs, const char* code, std::string message) {
 
 } // namespace
 
-WarVKLightingInputs ApplyWarVKLightingCommands(std::span<const std::string> commands) {
-    WarVKLightingInputs inputs;
-    for (const auto& text : commands) {
+WarVKPreviewCommandOutcome ApplyWarVKLightingCommand(WarVKLightingInputs& inputs, std::string_view text) {
+    const auto outcome = [&]() {
         Command command;
         if (!Split(text, command)) {
-            if (text.starts_with(kPrefix) && Lighting(std::string_view(text).substr(kPrefix.size())))
-                Note(inputs, "WARVK_PREVIEW_COMMAND_MALFORMED", "光照预览未采用写法不对的命令：" + text);
-            continue;
+            if (!text.starts_with(kPrefix) || !Lighting(text.substr(kPrefix.size()))) return WarVKPreviewCommandOutcome::Ignored;
+            Note(inputs, "WARVK_PREVIEW_COMMAND_MALFORMED", "光照预览未采用写法不对的命令：" + std::string(text));
+            return WarVKPreviewCommandOutcome::Rejected;
         }
-        if (!Lighting(command.name)) continue;
+        if (!Lighting(command.name)) return WarVKPreviewCommandOutcome::Ignored;
         switch (Apply(inputs, command)) {
-        case Outcome::Applied: break;
-        case Outcome::Rejected: Note(inputs, "WARVK_PREVIEW_COMMAND_REJECTED", "WarVK 会拒绝这条命令，光照预览同样未采用：" + text); break;
-        case Outcome::Unknown: Note(inputs, "WARVK_PREVIEW_COMMAND_UNKNOWN", "光照预览不认识这条命令，未采用：" + text); break;
+        case Outcome::Applied: return WarVKPreviewCommandOutcome::Applied;
+        case Outcome::Rejected:
+            Note(inputs, "WARVK_PREVIEW_COMMAND_REJECTED", "WarVK 会拒绝这条命令，光照预览同样未采用：" + std::string(text));
+            return WarVKPreviewCommandOutcome::Rejected;
+        case Outcome::Unknown: break;
         }
-    }
+        Note(inputs, "WARVK_PREVIEW_COMMAND_UNKNOWN", "光照预览不认识这条命令，未采用：" + std::string(text));
+        return WarVKPreviewCommandOutcome::Rejected;
+    }();
+    inputs.heldHours.reset();
     if (inputs.settings.dayNight.clockMode == war3_lighting::ClockMode::Held) inputs.heldHours = inputs.settings.dayNight.renderTimeHours;
+    return outcome;
+}
+
+WarVKLightingInputs ApplyWarVKLightingCommands(std::span<const std::string> commands) {
+    WarVKLightingInputs inputs;
+    for (const auto& text : commands) (void)ApplyWarVKLightingCommand(inputs, text);
     return inputs;
 }
 

@@ -278,6 +278,15 @@ target_compile_options(war3-map-warvk-lighting-preview-tests PRIVATE /W4 /permis
 add_test(NAME render-warvk-lighting-preview COMMAND war3-map-warvk-lighting-preview-tests)
 set_tests_properties(render-warvk-lighting-preview PROPERTIES TIMEOUT 60)
 
+# world.lighting 契约：光照预览对 WarVK 游戏端生成的期望值（sdk/plugins/contracts/world.lighting/）。
+add_executable(war3-map-world-lighting-contract-tests WorldLightingContractTests.cpp)
+target_link_libraries(war3-map-world-lighting-contract-tests PRIVATE War3MapEditor::RenderSupport War3MapEditor::WarVKLighting audastra-json)
+target_compile_definitions(war3-map-world-lighting-contract-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN
+    AUDASTRA_WORLD_LIGHTING_CONTRACT_DIR="${PROJECT_SOURCE_DIR}/sdk/plugins/contracts/world.lighting")
+target_compile_options(war3-map-world-lighting-contract-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME plugins-contract-world-lighting COMMAND war3-map-world-lighting-contract-tests)
+set_tests_properties(plugins-contract-world-lighting PROPERTIES TIMEOUT 60)
+
 # 太阳阴影逐级联裁剪的判定：盒子外接范围、各侧与远端、近端不裁、非仿射矩阵与随机逐角对照。
 add_executable(war3-map-shadow-caster-cull-tests ShadowCasterCullTests.cpp)
 target_include_directories(war3-map-shadow-caster-cull-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/Render/Backend")
