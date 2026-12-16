@@ -91,6 +91,60 @@ void AtomicFieldTypesAndReferences() {
         Require(!PlanObjectFieldChanges(context, "u001", batch).Succeeded(), "bad trailing field rejects whole batch");
         Require(context.document->DocumentFingerprint() == original, "rejected batch preserves source");
     }
+    // 枚举校验失败须直接列出合法选项，方便人机立刻修正。
+    const auto badRace = PlanObjectFieldChanges(context, "u001", std::array{ObjectFieldChange{"urac", {}, {}, std::string("invalid")}});
+    Require(!badRace.Succeeded() && !badRace.diagnostics.empty()
+        && badRace.diagnostics.front().code == "OBJECT_ENUM_INVALID"
+        && badRace.diagnostics.front().message.find("urac 不接受选项：invalid") != std::string::npos
+        && badRace.diagnostics.front().message.find("human（人类）") != std::string::npos
+        && badRace.diagnostics.front().message.find("orc（兽族）") != std::string::npos,
+        "enum error lists valid options with display names");
+    // 可留空枚举和超长选项枚举分别提示空字符串与有界截断。
+    {
+        std::map<std::string, std::string> extraFiles;
+        extraFiles["world.txt"] = "[ObjectEditorCategories]\nstats=状态\n";
+        std::string editor = "[moveType]\n00=foot,步行\n01=fly,飞行\nNumValues=2\n[manyEnum]\n";
+        for (int i = 0; i < 30; ++i) {
+            const std::string tag = (i < 10 ? "0" : "") + std::to_string(i);
+            editor += tag + "=opt" + tag + ",选项" + tag + "\n";
+        }
+        editor += "NumValues=30\n";
+        extraFiles["editor.txt"] = std::move(editor);
+        extraFiles["unit.meta"] = Tests::ObjectTable({
+            {{"ID", "unam"}, {"field", "Name"}, {"slk", "Profile"}, {"index", "0"}, {"type", "string"}, {"displayName", "名称"}},
+            {{"ID", "umvt"}, {"field", "movetp"}, {"slk", "UnitData"}, {"type", "moveType"}, {"canBeEmpty", "1"}},
+            {{"ID", "utar"}, {"field", "targs"}, {"slk", "UnitData"}, {"type", "manyEnum"}},
+        });
+        ObjectFieldSchemaOptions schemaOptions;
+        schemaOptions.stringFiles.clear();
+        schemaOptions.worldEditDataFile = "world.txt";
+        schemaOptions.unitEditorDataFile = "editor.txt";
+        schemaOptions.sources.push_back({ObjectType::Unit, "unit.meta"});
+        const StandardObjectCatalog::FileReader reader = [&extraFiles](const std::string& name) {
+            const auto found = extraFiles.find(name);
+            return found == extraFiles.end() ? Result<std::vector<std::byte>>::Failure("Test", "missing", name)
+                : Result<std::vector<std::byte>>::Success(Tests::ObjectBytes(found->second));
+        };
+        const auto loaded = ObjectFieldSchema::Load(reader, schemaOptions);
+        Require(loaded.Succeeded(), "load extra enum schema");
+        auto enumCtx = fixture.Context(ObjectType::Unit);
+        enumCtx.schema = &(*loaded.value);
+        const auto badMove = PlanObjectFieldChanges(enumCtx, "u001", std::array{ObjectFieldChange{"umvt", {}, {}, std::string("none")}});
+        Require(!badMove.Succeeded() && !badMove.diagnostics.empty()
+            && badMove.diagnostics.front().code == "OBJECT_ENUM_INVALID"
+            && badMove.diagnostics.front().message.find("可留空 \"\"") != std::string::npos
+            && badMove.diagnostics.front().message.find("foot（步行）") != std::string::npos
+            && badMove.diagnostics.front().message.find("fly（飞行）") != std::string::npos,
+            "emptyable enum error mentions empty string and valid values");
+        const auto badMany = PlanObjectFieldChanges(enumCtx, "u001", std::array{ObjectFieldChange{"utar", {}, {}, std::string("bad")}});
+        Require(!badMany.Succeeded() && !badMany.diagnostics.empty()
+            && badMany.diagnostics.front().code == "OBJECT_ENUM_INVALID"
+            && badMany.diagnostics.front().message.find("opt00（选项00）") != std::string::npos
+            && badMany.diagnostics.front().message.find("opt23（选项23）") != std::string::npos
+            && badMany.diagnostics.front().message.find("opt24") == std::string::npos
+            && badMany.diagnostics.front().message.find("等共 30 项，可用 objects_field_options 查询全部") != std::string::npos,
+            "large enum error is bounded to 24 options with total count");
+    }
     const std::array duplicate{valid.front(), ObjectFieldChange{"HP", {}, {}, std::int32_t{300}}};
     Require(!PlanObjectFieldChanges(context, "u001", duplicate).Succeeded(), "canonical duplicate aliases reject");
     const auto ability = fixture.Context(ObjectType::Ability);

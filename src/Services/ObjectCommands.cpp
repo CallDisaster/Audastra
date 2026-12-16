@@ -149,6 +149,25 @@ bool Exists(const ObjectCommandContext& context, ObjectType type, const std::str
     if (type == context.type && context.document) document = context.document;
     return (document && document->FindObject({type, id})) || (context.standard && context.standard->Find(type, id));
 }
+std::string FormatEnumChoicesHint(const ObjectFieldDefinition& field) {
+    constexpr std::size_t kMaxListedChoices = 24;
+    std::string out = field.canBeEmpty ? "；可选值（可留空 \"\"）：" : "；可选值：";
+    const std::size_t limit = std::min(field.choices.size(), kMaxListedChoices);
+    for (std::size_t i = 0; i < limit; ++i) {
+        if (i > 0) out += "、";
+        const auto& item = field.choices[i];
+        out += item.value;
+        if (!item.displayName.empty() && item.displayName != item.value) {
+            out += "（";
+            out += item.displayName;
+            out += "）";
+        }
+    }
+    if (field.choices.size() > kMaxListedChoices) {
+        out += "……等共 " + std::to_string(field.choices.size()) + " 项，可用 objects_field_options 查询全部";
+    }
+    return out;
+}
 Result<Value> Normalize(const ObjectCommandContext& context, const ObjectFieldDefinition& field, const Value& input) {
     if (!field.nativeValueType) return Fail<Value>("OBJECT_FIELD_TYPE_UNSUPPORTED", field.fieldId + " 的存储类型未确认。");
     const bool boolean = field.valueType == "bool" || field.valueType == "boolean";
@@ -191,7 +210,7 @@ Result<Value> Normalize(const ObjectCommandContext& context, const ObjectFieldDe
         for (const auto& choice : values) {
             if (choice.empty() && field.canBeEmpty) continue;
             if (std::none_of(field.choices.begin(), field.choices.end(), [&](const ObjectFieldChoice& item) { return item.value == choice; }))
-                return Fail<Value>("OBJECT_ENUM_INVALID", field.fieldId + " 不接受选项：" + choice);
+                return Fail<Value>("OBJECT_ENUM_INVALID", field.fieldId + " 不接受选项：" + choice + FormatEnumChoicesHint(field));
         }
     }
     std::optional<double> numeric;

@@ -207,11 +207,75 @@ std::size_t UrlEnd(std::string_view text, std::size_t start) {
     while (end < text.size() && !Space(text[end]) && text[end] != '"' && text[end] != '\'' && text[end] != '<' && text[end] != '>') ++end;
     return end;
 }
-bool IsAbsolute(std::string_view text, std::size_t i) {
+std::uint32_t PreviousCodePoint(std::string_view text, std::size_t i) {
+    if (i == 0) return 0;
+    const auto last = static_cast<unsigned char>(text[i - 1]);
+    if (last < 0x80U) return last;
+    auto start = i - 1;
+    while (start > 0 && i - start < 4 && (static_cast<unsigned char>(text[start]) & 0xc0U) == 0x80U) --start;
+    const auto lead = static_cast<unsigned char>(text[start]);
+    const std::size_t expected = lead >= 0xc2U && lead <= 0xdfU ? 2U
+        : lead >= 0xe0U && lead <= 0xefU ? 3U
+        : lead >= 0xf0U && lead <= 0xf4U ? 4U : 0U;
+    if (expected == 0 || start + expected != i) return 0;
+    std::uint32_t cp = lead & (expected == 2U ? 0x1fU : expected == 3U ? 0x0fU : 0x07U);
+    for (std::size_t j = 1; j < expected; ++j) {
+        const auto b = static_cast<unsigned char>(text[start + j]);
+        if ((b & 0xc0U) != 0x80U) return 0;
+        cp = (cp << 6) | (b & 0x3fU);
+    }
+    return cp;
+}
+bool IsUnicodeBoundaryBeforeSlash(std::uint32_t cp) {
+    return cp == 0x00a0U || cp == 0x00b7U
+        || (cp >= 0x2000U && cp <= 0x206fU)
+        || (cp >= 0x3000U && cp <= 0x303fU)
+        || (cp >= 0xfe10U && cp <= 0xfe1fU)
+        || (cp >= 0xfe30U && cp <= 0xfe6fU)
+        || (cp >= 0xff01U && cp <= 0xff0fU)
+        || (cp >= 0xff1aU && cp <= 0xff20U)
+        || (cp >= 0xff3bU && cp <= 0xff40U)
+        || (cp >= 0xff5bU && cp <= 0xff65U);
+}
+bool MatchesPathPrefix(std::string_view rest, std::string_view normalizedPrefix) {
+    if (normalizedPrefix.empty() || rest.size() < normalizedPrefix.size()) return false;
+    for (std::size_t k = 0; k < normalizedPrefix.size(); ++k) {
+        const char ch = rest[k] == '\\' ? '/' : Lower(rest[k]);
+        if (ch != normalizedPrefix[k]) return false;
+    }
+    if (rest.size() == normalizedPrefix.size()) return true;
+    const char next = rest[normalizedPrefix.size()];
+    return next == '/' || next == '\\' || Space(next) || HardStop(next);
+}
+// 汉字后紧跟斜杠通常是中文列举（如“硬预算/取消/内部失败类型=7”“地图来源/编辑会话不一致”），
+// 不是 POSIX 绝对路径；但若后面紧跟常见 POSIX 根目录或已登记的 POSIX 隐私目录（如“在/home/...”），仍按路径清除。
+bool StartsWithKnownPosixRoot(std::string_view text, std::size_t i, const PrivacyContext* context) {
+    if (i >= text.size() || text[i] != '/') return false;
+    if (context) {
+        const auto rest = text.substr(i);
+        for (const auto& root : context->paths) {
+            const auto prefix = NormalPath(root.pathUtf8);
+            if (prefix.size() > 1 && prefix.starts_with('/') && MatchesPathPrefix(rest, prefix)) return true;
+        }
+    }
+    const auto nextSlash = text.find('/', i + 1);
+    if (nextSlash == std::string_view::npos || nextSlash == i + 1) return false;
+    const auto segment = text.substr(i + 1, nextSlash - (i + 1));
+    constexpr std::array<std::string_view, 23> roots{"home", "users", "var", "etc", "tmp", "opt", "mnt", "media", "srv",
+        "root", "usr", "bin", "sbin", "lib", "lib64", "proc", "sys", "dev", "run",
+        "volumes", "applications", "library", "private"};
+    return std::any_of(roots.begin(), roots.end(), [&](std::string_view r) { return SameInsensitive(segment, r); });
+}
+bool IsAbsolute(std::string_view text, std::size_t i, const PrivacyContext* context = nullptr) {
     if (i + 2 < text.size() && Alpha(text[i]) && text[i + 1] == ':' && (text[i + 2] == '/' || text[i + 2] == '\\')) return true;
     if (i + 1 < text.size() && ((text[i] == '\\' && text[i + 1] == '\\') || (text[i] == '/' && text[i + 1] == '/'))) return true;
-    return text[i] == '/' && i + 1 < text.size() && !Space(text[i + 1])
-        && (i == 0 || (!Alpha(text[i - 1]) && !Digit(text[i - 1]) && text[i - 1] != '/' && text[i - 1] != ':'));
+    if (text[i] != '/' || i + 1 >= text.size() || Space(text[i + 1])) return false;
+    if (i == 0) return true;
+    const auto prev = static_cast<unsigned char>(text[i - 1]);
+    if (prev < 0x80U) return !Alpha(text[i - 1]) && !Digit(text[i - 1]) && text[i - 1] != '/' && text[i - 1] != ':';
+    const auto prevCp = PreviousCodePoint(text, i);
+    if (prevCp == 0 || IsUnicodeBoundaryBeforeSlash(prevCp)) return true;
+    return StartsWithKnownPosixRoot(text, i, context);
 }
 bool IsUrl(std::string_view text, std::size_t i) {
     if (!Alpha(text[i])) return false;
@@ -246,7 +310,7 @@ Result<CleanText> ReplacePaths(std::string_view text, const PrivacyContext& cont
             result.text += "<地址>";
             i = end;
             ++result.replacements;
-        } else if (IsAbsolute(text, i)) {
+        } else if (IsAbsolute(text, i, &context)) {
             const auto end = PathEnd(text, i);
             auto replacement = PathReplacement(text.substr(i, end - i), context);
             if (!replacement.Succeeded()) { Result<CleanText> failure; failure.diagnostics = replacement.diagnostics; return failure; }

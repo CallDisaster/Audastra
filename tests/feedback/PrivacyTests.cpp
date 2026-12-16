@@ -96,6 +96,43 @@ data:text/plain;base64,cHJpdmF0ZQ==
         const std::string stages = "独立运行时阶段=lua-probe-owned-chunk-result-invalid，日志：audastra-20261208-152714-14340.log";
         Require(Take(CleanPrivateText(stages, {}), "readable stage names").text == stages,
             "program stage names and log file names of 32 characters or more stay readable");
+        // 中文诊断里的斜杠列举不是 POSIX 绝对路径，不能从斜杠起整行抹成 <本机路径>。
+        const std::string chineseSlashes =
+            "VJASS_RESOURCE_BUDGET：vJass 展开未完成，硬预算/取消/内部失败类型=7\n"
+            "等待呈现记录与注册器的地图来源/编辑会话不一致。\n"
+            "预放引用：合计（生成已修改的单位/装饰物/区域）\n"
+            "含无效代码记号或未闭合的字符串/rawcode。";
+        const auto keptSlashes = Take(CleanPrivateText(chineseSlashes, context), "preserve Chinese slash diagnostics");
+        Require(keptSlashes.text == chineseSlashes && keptSlashes.replacements == 0,
+            "Chinese slash enumerations in diagnostics must not be eaten as POSIX paths");
+        Require(Take(CleanPrivateText(keptSlashes.text, context), "Chinese slash idempotence").text == chineseSlashes,
+            "Chinese slash preservation is idempotent");
+        // 中文标点/边界后的真实 POSIX 路径、中文斜杠后的 Windows 路径，以及汉字紧贴已知/已登记 POSIX 根目录仍必须清除。
+        auto posixContext = context;
+        posixContext.paths.push_back({PathRole::User, "/custom-vault"});
+        const std::string mixedChinesePaths =
+            "保存/测试失败：C:\\Users\\Synthetic User\\secret.txt\n"
+            "位置：/home/private-person/internal/data.log\n"
+            "路径：/私人根目录/秘密.log\n"
+            "（/Users/张三/内部文档.txt）\n"
+            "在/home/private-person/internal/data.log\n"
+            "从/Users/张三/原创测试 地图.w3x\n"
+            "在%2Fhome%2Fprivate-person%2Fsecret.log\n"
+            "在/custom-vault/secret.txt";
+        const auto cleanedMixed = Take(CleanPrivateText(mixedChinesePaths, posixContext), "clean real paths next to Chinese");
+        NoPrivate(cleanedMixed.text, {"Synthetic User", "secret.txt", "private-person", "data.log",
+            "私人根目录", "秘密.log", "张三", "内部文档.txt", "原创测试 地图.w3x", "secret.log", "custom-vault"});
+        Require(cleanedMixed.text.find("保存/测试失败：<用户目录>") != std::string::npos,
+            "Windows path after Chinese slash phrase is cleaned without eating the phrase");
+        Require(cleanedMixed.text.find("位置：<本机路径>") != std::string::npos
+            && cleanedMixed.text.find("路径：<本机路径>") != std::string::npos,
+            "POSIX paths after Chinese punctuation are cleaned");
+        Require(cleanedMixed.text.find("在<本机路径>") != std::string::npos
+            && cleanedMixed.text.find("从<地图:" + mapHash + ">") != std::string::npos
+            && cleanedMixed.text.find("在<用户目录>") != std::string::npos,
+            "known and registered POSIX roots immediately after Chinese characters are cleaned");
+        Require(Take(CleanPrivateText(cleanedMixed.text, posixContext), "mixed Chinese path idempotence").text == cleanedMixed.text,
+            "mixed Chinese path cleaning is idempotent");
         for (const auto& token : {std::string("abcdefghijklmnopqrstuvwxyz-abcdefghij-klm"), std::string("a1b2c3d4-e5f6a7b8-c9d0e1f2-a3b4c5d6e7"),
                  std::string("lua-probe-Owned-chunk-result-invalid"), std::string("ab-cd-ef-gh-ij-kl-mn-op-qr-st-uv-wx-yz-12"),
                  std::string("sk-proj-owned-chunk-result-invalid")})
