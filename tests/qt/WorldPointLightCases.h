@@ -16,6 +16,8 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QPushButton>
+#include <QScopeGuard>
 #include <QTableWidget>
 
 namespace {
@@ -83,11 +85,12 @@ void WorldModuleTests::PointLightPanelKeepsHeightAboveGround() {
     QCOMPARE(settingsUndo->count(), 1);
     QCOMPARE(module.UndoStack(), settingsUndo);
     // 面板加的灯进了状态区 lighting.commands（world.lighting 提供者读它）：create 的文字出自包里的 Lua。
-    {
+    const auto publishedHas = [](const std::string& text) {
         const auto published = War3Map::Plugins::PluginStateGet(War3Map::Plugins::kWarVKPluginId, "lighting.commands");
-        QVERIFY2(published && published->find("warvk:v1;pointLight.create;r:0;r:64;r:400;r:600;r:1;r:1;r:1;r:1") != std::string::npos,
-            published ? published->c_str() : "lighting.commands 没写");
-    }
+        return published && published->find(text) != std::string::npos;
+    };
+    QTRY_VERIFY2(publishedHas("warvk:v1;pointLight.create;r:0;r:64;r:400;r:600;r:1;r:1;r:1;r:1"),
+        War3Map::Plugins::PluginStateGet(War3Map::Plugins::kWarVKPluginId, "lighting.commands").value_or("lighting.commands 没写").c_str());
     const auto beforeMove = War3Map::Plugins::WarVKPackageCommandSet(panel->Settings());
     QVERIFY(beforeMove.Succeeded() && beforeMove.value);
 
@@ -138,8 +141,7 @@ void WorldModuleTests::PointLightPanelKeepsHeightAboveGround() {
         QCOMPARE(plan.front().id, id);
         QCOMPARE(QString::fromStdString(plan.front().command),
             QString::fromStdString("warvk:v1;pointLight.setPosition;d:" + id + ";r:256;r:64;r:600"));
-        const auto published = War3Map::Plugins::PluginStateGet(War3Map::Plugins::kWarVKPluginId, "lighting.commands");
-        QVERIFY(published && published->find("warvk:v1;pointLight.create;r:256;r:64;r:600;") != std::string::npos);
+        QTRY_VERIFY(publishedHas("warvk:v1;pointLight.create;r:256;r:64;r:600;"));
     }
 
     // 表里改离地高度与 X：改 X 时保持离地高度。
