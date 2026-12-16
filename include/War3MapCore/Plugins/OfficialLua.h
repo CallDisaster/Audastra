@@ -9,6 +9,7 @@
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Types.h"
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,6 +18,12 @@ namespace War3Map::Plugins {
 
 // 调包里 main.lua 返回的处理函数：参数、结果都是 JSON 文本。
 [[nodiscard]] Result<std::string> CallOfficialLua(std::string_view pluginId, std::string_view handler, std::string_view inputJson);
+
+// 本线程留着的这个插件的宿主当前用的和最多用过的 Lua 内存（字节）；还没建或刚丢掉时为空。测试记录用。
+struct OfficialLuaMemory {
+    std::size_t used = 0, peak = 0;
+};
+[[nodiscard]] std::optional<OfficialLuaMemory> OfficialLuaMemoryOf(std::string_view pluginId);
 
 // 丢掉所有线程留着的宿主（各线程下次调用时重建）：插件包重新登记之后、测试之间。
 void ResetOfficialLuaHosts() noexcept;

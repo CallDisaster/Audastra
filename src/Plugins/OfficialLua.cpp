@@ -72,6 +72,12 @@ Result<std::string> CallOfficialLua(std::string_view pluginId, std::string_view 
     return result;
 }
 
+std::optional<OfficialLuaMemory> OfficialLuaMemoryOf(std::string_view pluginId) {
+    const auto found = tHosts.find(pluginId);
+    if (found == tHosts.end() || !found->second.host || found->second.generation != gGeneration.load()) return std::nullopt;
+    return OfficialLuaMemory{found->second.host->MemoryUsed(), found->second.host->MemoryPeak()};
+}
+
 void ResetOfficialLuaHosts() noexcept { gGeneration.fetch_add(1); }
 
 void SetOfficialLuaPackageForTesting(std::string_view pluginId, std::optional<OfficialLuaPackage> package) {
