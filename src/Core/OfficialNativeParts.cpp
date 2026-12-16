@@ -10,9 +10,10 @@ namespace War3Map::Plugins {
 namespace {
 
 using enum OfficialNativePartKind;
-constexpr std::string_view kToolRemoval = "R5：处理函数搬进 WarVK 的原生 DLL（AudastraHostV1）后删除";
+// 删除计划按渲染会话 12-16 的划分：0.6.0 只把脚本段、联动命令、world.lighting 搬进包，其余 0.6.x 再搬。
+constexpr std::string_view kToolRemoval = "0.6.x：处理函数搬进 WarVK 的原生 DLL（AudastraHostV1）后删除";
 
-constexpr std::array<OfficialNativePart, 13> kParts{{
+constexpr std::array<OfficialNativePart, 19> kParts{{
     {"warvk", AgentTool, "map_test_prepare_warvk_link", kToolRemoval},
     {"warvk", AgentTool, "map_warvk_get", kToolRemoval},
     {"warvk", AgentTool, "map_warvk_set", kToolRemoval},
@@ -25,7 +26,13 @@ constexpr std::array<OfficialNativePart, 13> kParts{{
     {"warvk", AgentTool, "world_surface_material_detail_list", kToolRemoval},
     {"warvk", AgentTool, "world_surface_material_detail_set", kToolRemoval},
     {"warvk", AgentTool, "world_surface_material_detail_remove", kToolRemoval},
-    {"warvk", MapSettingsLogic, "warvk", "R5：地形量做成宿主值、云海盒提示改成描述里的检查后删除"},
+    {"warvk", MapSettingsLogic, "warvk", "0.6.x：地形量做成宿主值、云海盒提示改成描述里的检查后删除"},
+    {"warvk", ScriptSectionGlue, "warvk", "0.6.x：包里的 Lua 直接读成员字节（宿主提供 ini 解析和校验）后删除 C++ 一侧的解析与 UTF-8 检查"},
+    {"warvk", LiveLink, "diffPolicy", "0.6.x：联动差异策略（PlanWarVKLiveLinkUpdate）搬进包里的 Lua 后删除"},
+    {"warvk", LiveLink, "connection", "0.7：联动连接（配对、收发、回报解析）做成 mapTest 服务后删除"},
+    {"warvk", WorldUi, "toolbar", "0.6.x：世界页顶栏的 WarVK 光照开关、时刻、阴影改成 world.toolbar 的 Lua 面板（面板控件加 time、select）后删除"},
+    {"warvk", WorldUi, "surfaceMaterialPanel", "0.6.x：表面材质面板改成插件面板加对象列表表单后删除"},
+    {"warvk", WorldUi, "sky", "0.6.x：天空改由 world.sky 提供者给出后删除"},
 }};
 
 Result<InstalledNativeTool> Fail(std::string message) {

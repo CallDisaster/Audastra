@@ -18,8 +18,11 @@
 namespace War3Map::Plugins {
 
 enum class OfficialNativePartKind : std::uint8_t {
-    AgentTool,         // 包里描述、编辑器实现的 Agent 工具
-    MapSettingsLogic,  // 地图设置页的原生补充逻辑（QtModules/MapSettings/MapSettingsLogic.h）
+    AgentTool,          // 包里描述、编辑器实现的 Agent 工具
+    MapSettingsLogic,   // 地图设置页的原生补充逻辑（QtModules/MapSettings/MapSettingsLogic.h）
+    ScriptSectionGlue,  // 脚本段的登记粘合：成员解析、校验、交给包里 Lua 的输入（ScriptBuild/MapWarVKInit.cpp）
+    LiveLink,           // 测试联动：差异策略和游戏连接（Services/WarVKLiveLink、QtApp/WarVKLiveLink*）
+    WorldUi,            // 世界页的原生界面（QtModules/World）
 };
 struct OfficialNativePart {
     std::string_view pluginId;
