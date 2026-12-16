@@ -1,6 +1,7 @@
 #include "War3MapCore/Script/MapInitializationPlan.h"
 #include "War3MapCore/MapData/GeneratedObjectSymbol.h"
 #include "War3MapCore/MapData/MapTerrain.h"
+#include "War3MapCore/Plugins/WarVKPackageCommands.h"
 #include "War3MapCore/Services/WarVKLiveLink.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
 #include "support/WarVKLuaSource.h"
@@ -742,7 +743,10 @@ void WarVKPointLights() {
     const auto generated = GenerateMapScript(fixture.inputs);
     Require(generated.Succeeded(), "point light script generates");
     const auto& script = generated.text;
-    const auto entries = Services::PlanWarVKLiveLinkPointLights({}, scripted.pointLights, true);
+    // 联动的命令和脚本段出自同一份包里的 Lua（commandSet / scriptSection）。
+    const auto commandSet = Plugins::WarVKPackageCommandSet(scripted);
+    Require(commandSet.Succeeded() && commandSet.value, "package command set builds");
+    const auto entries = Services::PlanWarVKLiveLinkPointLights({}, commandSet.value->pointLights, true);
     Require(entries.size() == 2 && entries[0].id == "3" && entries[1].id == "12", "live link creates each light under its editor id");
     const auto first = script.find("set audastraLight = GetLocalizedHotkey( \"" + entries[0].command + "\" )");
     const auto second = script.find("set audastraLight = GetLocalizedHotkey( \"" + entries[1].command + "\" )");
