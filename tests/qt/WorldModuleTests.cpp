@@ -868,6 +868,7 @@ private slots:
     void SurfaceMaterialPanelEditsTableInPlaceWithAssetUndo();
     void SurfaceMaterialPanelEditsDetailSets();
     void PointLightPanelKeepsHeightAboveGround();
+    void PointLightPanelOnlyWithWarVKEntries();
     void WarVKLightingPreviewFollowsControlsAndBackend();
     void RenderBackendChoiceWithoutBackendIsReported();
     void WarVKEntriesFollowPluginSwitch();

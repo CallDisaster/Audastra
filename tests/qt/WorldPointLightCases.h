@@ -7,7 +7,11 @@
 #include "WorldPointLightPanel.h"
 
 #include "../support/PluginPackageFixture.h"
+#include "../support/WarVKLuaSource.h"
+#include "War3MapCore/Plugins/PluginState.h"
+#include "War3MapCore/Plugins/WarVKPackageCommands.h"
 #include "War3MapCore/Render/EditorOverlay.h"
+#include "War3MapCore/Services/WarVKLiveLink.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -27,8 +31,9 @@ bool SameColor(const Render::OverlayColor& color, Render::OverlayColor expected)
 } // namespace
 
 void WorldModuleTests::PointLightPanelKeepsHeightAboveGround() {
-    // 点光面板是 warvk 的入口：装上插件包再建世界页。
+    // 点光面板是 warvk 的入口：装上插件包再建世界页。命令文字由包里的 Lua 生成（面板只改设置）。
     const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
+    War3Map::Testing::UseWarVKLuaFromSource();
     QTemporaryDir directory; QVERIFY(directory.isValid());
     // 5×5 顶点，地面随 x 每格（128）升 100：x=0 处 100，x=256 处 300。
     auto grid = FlatGrid(5, 5);
@@ -77,6 +82,14 @@ void WorldModuleTests::PointLightPanelKeepsHeightAboveGround() {
     QCOMPARE(panel->Table()->SelectedIds(), std::vector<std::uint64_t>{lights().front().id});
     QCOMPARE(settingsUndo->count(), 1);
     QCOMPARE(module.UndoStack(), settingsUndo);
+    // 面板加的灯进了状态区 lighting.commands（world.lighting 提供者读它）：create 的文字出自包里的 Lua。
+    {
+        const auto published = War3Map::Plugins::PluginStateGet(War3Map::Plugins::kWarVKPluginId, "lighting.commands");
+        QVERIFY2(published && published->find("warvk:v1;pointLight.create;r:0;r:64;r:400;r:600;r:1;r:1;r:1;r:1") != std::string::npos,
+            published ? published->c_str() : "lighting.commands 没写");
+    }
+    const auto beforeMove = War3Map::Plugins::WarVKPackageCommandSet(panel->Settings());
+    QVERIFY(beforeMove.Succeeded() && beforeMove.value);
 
     // 标记：灯处十字、灯高度上半径 600 的淡色水平圈、灯到地面（100）的竖线、地面上实际照到的圈
     // （离地 300：半径 √(600² − 300²)）；圈上落在地形外的点取灯下地面高度，不落到 z=0。
@@ -115,6 +128,19 @@ void WorldModuleTests::PointLightPanelKeepsHeightAboveGround() {
     QTRY_COMPARE(lights().front().x, 256.0);
     QCOMPARE(lights().front().z, 600.0);
     QCOMPARE(lights().size(), std::size_t{1});
+    // 联动增量跟着面板走：移动只发这盏灯的一条 setPosition（文字由 Lua 生成，Core 只比较字符串）。
+    {
+        const auto afterMove = War3Map::Plugins::WarVKPackageCommandSet(panel->Settings());
+        QVERIFY(afterMove.Succeeded() && afterMove.value);
+        const auto id = std::to_string(lights().front().id);
+        const auto plan = War3Map::Services::PlanWarVKLiveLinkPointLights(beforeMove.value->pointLights, afterMove.value->pointLights, false);
+        QCOMPARE(plan.size(), std::size_t{1});
+        QCOMPARE(plan.front().id, id);
+        QCOMPARE(QString::fromStdString(plan.front().command),
+            QString::fromStdString("warvk:v1;pointLight.setPosition;d:" + id + ";r:256;r:64;r:600"));
+        const auto published = War3Map::Plugins::PluginStateGet(War3Map::Plugins::kWarVKPluginId, "lighting.commands");
+        QVERIFY(published && published->find("warvk:v1;pointLight.create;r:256;r:64;r:600;") != std::string::npos);
+    }
 
     // 表里改离地高度与 X：改 X 时保持离地高度。
     table->item(0, 2)->setData(Qt::EditRole, 50.0);
@@ -168,4 +194,37 @@ void WorldModuleTests::PointLightPanelKeepsHeightAboveGround() {
     QTRY_VERIFY(!lights().front().castsShadow);
     enable->click();
     QTRY_VERIFY(!panel->Settings().pointShadow.has_value());
+}
+
+// 点光面板、视口放置工具和点光标记都挂在面板上：WarVK 包没装或装坏（核对没过就不登记，和没装一样）、作者停用、
+// 本次运行挂起时都不建；包回来后（重新扫描登记，世界页重建）面板和放置按钮回来。
+void WorldModuleTests::PointLightPanelOnlyWithWarVKEntries() {
+    const auto build = [](const char* label, bool expected) {
+        QtProject::EditorProject project; BackendState state; activeBackend = &state;
+        WorldModule module(project, &backend); auto* page = module.Widget(); state.viewport = module.Viewport();
+        page->resize(640, 480); page->show();
+        const bool dock = page->findChild<QDockWidget*>(QStringLiteral("worldPointLightDock")) != nullptr;
+        const bool panel = page->findChild<WorldPointLightPanel*>(QStringLiteral("worldPointLightPanel")) != nullptr;
+        const bool add = page->findChild<QPushButton*>(QStringLiteral("worldPointLightAdd")) != nullptr;
+        QVERIFY2(dock == expected && panel == expected && add == expected, label);
+    };
+    {
+        const War3Map::Testing::PluginPackageFixture absent(War3Map::Testing::WarVKPackage::Absent);
+        build("absent or broken package", false);
+    }
+    {
+        const War3Map::Testing::PluginPackageFixture disabled(War3Map::Testing::WarVKPackage::Present,
+            War3Map::Testing::WarVKEntries::DisabledByUser);
+        build("disabled by author", false);
+    }
+    {
+        const War3Map::Testing::PluginPackageFixture present(War3Map::Testing::WarVKPackage::Present);
+        War3Map::Plugins::SetSuspendedPluginEntries({std::string(War3Map::Plugins::kWarVKPluginId)});
+        const auto resume = qScopeGuard([] { War3Map::Plugins::SetSuspendedPluginEntries({}); });
+        build("suspended this run", false);
+    }
+    {
+        const War3Map::Testing::PluginPackageFixture present(War3Map::Testing::WarVKPackage::Present);
+        build("package back", true);
+    }
 }
