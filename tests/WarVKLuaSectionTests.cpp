@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <random>
@@ -406,7 +407,38 @@ void Timing() {
 }
 
 // 写出本次的金样，和冻结的金样逐条比。
+// 每例的完整记录（可读的参照，SHA 那份是判定）："== 例子<TAB>字节数" 一行，接着是记录原文。冻结在 tests/fixtures 里，
+// 对不上时把冻结的原文一起打出来，C++ 版删掉以后也看得到当初的命令集、联动计划和 map_warvk_get 的命令部分。
+std::map<std::string, std::string> ReadFrozenRecords() {
+    std::map<std::string, std::string> records;
+    std::ifstream file(std::filesystem::path(AUDASTRA_WARVK_LUA_RECORDS), std::ios::binary);
+    if (!file) return records;
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::size_t at = 0;
+    while (at < text.size()) {
+        const auto end = text.find('\n', at);
+        Require(end != std::string::npos && text.compare(at, 3, "== ") == 0, "frozen records header");
+        const auto header = text.substr(at + 3, end - at - 3);
+        const auto tab = header.rfind('\t');
+        Require(tab != std::string::npos, "frozen records header without size");
+        const auto size = static_cast<std::size_t>(std::stoull(header.substr(tab + 1)));
+        Require(end + 1 + size <= text.size(), "frozen records truncated");
+        records.emplace(header.substr(0, tab), text.substr(end + 1, size));
+        at = end + 1 + size;
+    }
+    return records;
+}
+
 void FinishGolden() {
+    {
+        std::string records;
+        for (const auto& label : gGolden.order)
+            records += "== " + label + "\t" + std::to_string(gGolden.records.at(label).size()) + "\n" + gGolden.records.at(label);
+        std::ofstream file(std::filesystem::path(AUDASTRA_WARVK_LUA_RECORDS_OUT), std::ios::binary | std::ios::trunc);
+        file << records;
+        Require(static_cast<bool>(file), "write golden records");
+    }
+    const auto frozenRecords = ReadFrozenRecords();
     std::string out = "# WarVK Lua 段金样 v1：每行“例子<TAB>SHA-256（该例 Lua 一侧的全部输出）”，由 war3-map-warvk-lua-section-tests 写出。\n";
     std::map<std::string, std::string> current;
     for (const auto& label : gGolden.order) {
@@ -437,9 +469,12 @@ void FinishGolden() {
     for (const auto& [label, hash] : expected) {
         const auto found = current.find(label);
         if (found != current.end() && found->second == hash) continue;
-        if (++mismatches <= 5)
+        if (++mismatches <= 5) {
             report += "== " + label + (found == current.end() ? " (missing now)\n" : " (differs)\n")
                 + (found == current.end() ? std::string() : gGolden.records.at(label));
+            if (const auto frozen = frozenRecords.find(label); frozen != frozenRecords.end())
+                report += "-- frozen record:\n" + frozen->second;
+        }
     }
     for (const auto& [label, hash] : current)
         if (!expected.contains(label) && ++mismatches <= 5) report += "== " + label + " (new)\n" + gGolden.records.at(label);
