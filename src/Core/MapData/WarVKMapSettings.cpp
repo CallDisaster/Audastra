@@ -14,41 +14,14 @@ constexpr std::string_view kDomain = "MapData.WarVK";
 
 Status Fail(const char* code, std::string message) { return Status::Failure(std::string(kDomain), code, std::move(message)); }
 
-// 物编 ID：恰好四个可打印 ASCII 字符，且不含指令分隔用的 , ; : 与引号、反斜杠。
-bool ValidRawcode(std::string_view code) {
-    return code.size() == 4 && std::all_of(code.begin(), code.end(), [](char c) {
-        return c > 0x20 && c < 0x7f && c != ',' && c != ';' && c != ':' && c != '"' && c != '\\' && c != '=';
-    });
-}
-
-// 天空模型：相对路径，以 .mdx 或 .mdl 结尾；不含控制字符、引号、盘符冒号、正斜杠，不以分隔符或空格开头/结尾。
-bool ValidSkyModel(std::string_view path) {
-    if (path.size() < 5 || path.front() == '\\' || path.front() == ' ' || path.back() == ' ') return false;
-    if (std::any_of(path.begin(), path.end(), [](char c) {
-        const auto byte = static_cast<unsigned char>(c);
-        return byte < 0x20 || byte == 0x7f || c == '"' || c == ':' || c == '/';
-    })) return false;
-    std::string extension(path.substr(path.size() - 4));
-    std::transform(extension.begin(), extension.end(), extension.begin(), [](char c) {
-        return static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
-    });
-    return extension == ".mdx" || extension == ".mdl";
-}
-
+// 物编 ID、天空模型路径、数字的写法与读法都和插件地图设置共用一份（Text/ShortestDecimal.h）。
+bool ValidRawcode(std::string_view code) { return Text::IsCommandRawcode(code); }
+bool ValidSkyModel(std::string_view path) { return Text::IsRelativeModelPath(path); }
 // 最短往返的定点十进制（300000、4、0.5），不用指数写法。
 std::string Number(double value) { return Text::ShortestDecimal(value); }
-
-bool ParseNumber(std::string_view text, double& value) {
-    if (text.empty() || text.size() > 32) return false;
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value, std::chars_format::fixed);
-    return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() && std::isfinite(value);
-}
-
+bool ParseNumber(std::string_view text, double& value) { return Text::ParseFixedDecimal(text, value); }
 // 能按 Number 写出且读回（ParseNumber 只收 32 字符以内）。
-bool Writable(double value) {
-    const auto text = Number(value);
-    return !text.empty() && text.size() <= 32;
-}
+bool Writable(double value) { return Text::WritableDecimal(value); }
 
 bool InRange(double value, double low, double high) { return std::isfinite(value) && value >= low && value <= high; }
 

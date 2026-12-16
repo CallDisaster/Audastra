@@ -1,0 +1,61 @@
+{
+  "storage": {
+    "format": "lines",
+    "maxBytes": 4096,
+    "header": {"key": "schema", "value": "1"},
+    "order": ["timing", "camera.limits", "doodad.far", "sky.model", "sun.direction", "sun.color",
+      "lighting.celestialMotion", "lighting.timeColorGrading", "cloud.sea", "light.pointShadow", "light.point"]
+  },
+  "page": {"title": "WarVK", "section": "warvk", "objectName": "mapWarVKPage"},
+  "fields": [
+    {"key": "timing", "type": "enum", "values": ["timer", "main"], "default": "timer", "always": true,
+      "text": "执行时机", "objectName": "mapWarVKTiming"},
+    {"key": "camera.limits", "type": "tuple", "text": "镜头范围", "objectName": "mapWarVKCameraLimits", "items": [
+      {"key": "maxDistance", "type": "number", "min": 10000, "max": 400000, "decimals": 0, "default": 300000,
+        "text": "远距上限", "objectName": "mapWarVKCameraDistance"},
+      {"key": "nearClip", "type": "number", "min": 1, "max": 100, "decimals": 1, "default": 4,
+        "text": "近裁剪", "objectName": "mapWarVKCameraNear"}]},
+    {"key": "doodad.far", "type": "rawcodes", "maxItems": 16, "text": "远景装饰物类型", "objectName": "mapWarVKFarTypes"},
+    {"key": "sky.model", "type": "string", "maxBytes": 259, "format": "modelPath", "text": "天空模型",
+      "objectName": "mapWarVKSkyModel"},
+    {"key": "sun.direction", "type": "tuple", "text": "太阳方向", "objectName": "mapWarVKSunDirection", "items": [
+      {"key": "azimuth", "type": "number", "min": 0, "max": 360, "maxExclusive": true, "decimals": 1, "default": 0,
+        "text": "方位角", "objectName": "mapWarVKSunAzimuth"},
+      {"key": "elevation", "type": "number", "min": -90, "max": 90, "decimals": 1, "default": 45,
+        "text": "仰角", "objectName": "mapWarVKSunElevation"}]},
+    {"key": "sun.color", "type": "tuple", "text": "太阳颜色", "objectName": "mapWarVKSunColor", "items": [
+      {"key": "rgb", "type": "color", "quantize": 4, "default": [1, 1, 1], "text": "颜色", "objectName": "mapWarVKSunColorButton"},
+      {"key": "intensity", "type": "number", "min": 0, "max": 10, "decimals": 2, "default": 1,
+        "text": "强度", "objectName": "mapWarVKSunIntensity"}]},
+    {"key": "lighting.celestialMotion", "type": "switch", "text": "天体运行", "objectName": "mapWarVKCelestialMotion"},
+    {"key": "lighting.timeColorGrading", "type": "switch", "text": "按时间调色", "objectName": "mapWarVKTimeColorGrading"},
+    {"key": "cloud.sea", "type": "tuple", "text": "云海", "objectName": "mapWarVKCloudSea", "items": [
+      {"key": "top", "type": "number", "min": -1000000, "max": 1000000, "decimals": 1, "default": 1000,
+        "text": "顶高", "objectName": "mapWarVKCloudTop"},
+      {"key": "cover", "type": "number", "min": 0, "max": 1, "decimals": 2, "default": 0.9,
+        "text": "覆盖度", "objectName": "mapWarVKCloudCover"}]},
+    {"key": "light.pointShadow", "type": "tuple", "text": "点光阴影", "objectName": "mapWarVKPointShadowConfig", "items": [
+      {"key": "resolution", "type": "integer", "values": [128, 256, 512, 1024, 2048], "default": 1024,
+        "text": "分辨率", "objectName": "mapWarVKPointShadowResolution"},
+      {"key": "bias", "type": "number", "min": 0, "max": 10, "decimals": 3, "default": 0.05,
+        "text": "偏移", "objectName": "mapWarVKPointShadowBias"}]},
+    {"key": "light.point", "type": "table", "maxRows": 16, "text": "点光", "objectName": "mapWarVKPointLights", "columns": [
+      {"key": "x", "type": "number", "min": -1000000, "max": 1000000, "decimals": 1, "default": {"host": "map.centerX"}, "text": "X"},
+      {"key": "y", "type": "number", "min": -1000000, "max": 1000000, "decimals": 1, "default": {"host": "map.centerY"}, "text": "Y"},
+      {"key": "z", "type": "number", "min": -1000000, "max": 1000000, "decimals": 1,
+        "default": {"host": "groundHeight", "offset": 300}, "text": "Z"},
+      {"key": "aboveGround", "type": "number", "derived": "heightAboveGround", "decimals": 1, "text": "离地高度"},
+      {"key": "radius", "type": "number", "min": 1, "max": 100000, "decimals": 1, "default": 600, "text": "半径"},
+      {"key": "rgb", "type": "color", "default": [1, 1, 1], "text": "颜色"},
+      {"key": "intensity", "type": "number", "min": 0, "max": 100, "decimals": 2, "default": 1, "text": "强度"},
+      {"key": "castsShadow", "type": "flag", "default": false, "text": "投影"}]}
+  ],
+  "checks": [
+    {"code": "WARVK_SUN_DIRECTION_OVERRIDDEN", "severity": "warning",
+      "message": "天体运行为开：日夜循环每帧覆盖太阳方向，设的方向在游戏里看不出效果。要固定方向，把天体运行设为关或不设置。",
+      "when": [{"key": "sun.direction", "present": true}, {"key": "lighting.celestialMotion", "equals": true}]},
+    {"code": "WARVK_SUN_COLOR_OVERRIDDEN", "severity": "warning",
+      "message": "按时间调色为开：日夜循环每帧覆盖太阳颜色，设的颜色在游戏里看不出效果。要固定颜色，把按时间调色设为关或不设置（关会同时关闭整个昼夜系统）。",
+      "when": [{"key": "sun.color", "present": true}, {"key": "lighting.timeColorGrading", "equals": true}]}
+  ]
+}

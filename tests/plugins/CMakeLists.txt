@@ -10,6 +10,14 @@ target_compile_definitions(war3-plugin-lua-tests PRIVATE NOMINMAX UNICODE _UNICO
     AUDASTRA_SDK_DIR="${PROJECT_SOURCE_DIR}/sdk/plugins")
 target_compile_options(war3-plugin-lua-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME plugins-lua COMMAND war3-plugin-lua-tests)
+
+# 插件地图设置：描述解析、两种存储格式；WarVK 的设置文件用通用编解码读写时和现有 C++ 逐字节对拍。
+add_executable(war3-plugin-map-settings-tests PluginMapSettingsTests.cpp)
+target_link_libraries(war3-plugin-map-settings-tests PRIVATE War3MapEditor::Plugins audastra-json)
+target_compile_definitions(war3-plugin-map-settings-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN
+    AUDASTRA_WARVK_MAP_SETTINGS="${PROJECT_SOURCE_DIR}/plugins/warvk/map-settings.json")
+target_compile_options(war3-plugin-map-settings-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME plugins-map-settings COMMAND war3-plugin-map-settings-tests)
 set_tests_properties(plugins-lua PROPERTIES TIMEOUT 120)
 
 # 崩溃归属（P3 设计稿 §12.1 第 5 条）：故意崩溃的测试插件 DLL + 子进程走编辑器的崩溃捕获，核对账本与 AutoDisabled。
