@@ -110,10 +110,10 @@ int ChargedCall(lua_State* L) {
         luaL_checktype(L, 1, LUA_TTABLE);
         const lua_Integer n = luaL_len(L, 1);
         const bool positioned = kind == CostKind::Insert ? lua_gettop(L) == 3 : !lua_isnoneornil(L, 2);
-        if (positioned && lua_isinteger(L, 2)) {
-            const lua_Integer at = lua_tointeger(L, 2);
-            if (at >= 1 && at <= n) cost += static_cast<std::uint64_t>(n - at) + 1;
-        }
+        // 位置按 table.insert/remove 自己的读法（luaL_checkinteger）取：1.0、"1" 这类也当整数 1，同样计费。
+        int exact = 0;
+        const lua_Integer at = positioned ? lua_tointegerx(L, 2, &exact) : 0;
+        if (exact && at >= 1 && at <= n) cost += static_cast<std::uint64_t>(n - at) + 1;
     } else {
         const auto first = luaL_optinteger(L, 2, 1);
         const auto last = lua_isnoneornil(L, 3) ? (lua_type(L, 1) == LUA_TTABLE ? luaL_len(L, 1) : 0) : luaL_checkinteger(L, 3);

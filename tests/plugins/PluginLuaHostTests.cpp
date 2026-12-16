@@ -379,6 +379,11 @@ return {
     while true do local _ = (a == b) end
   end,
   append = function() local t = {}; for i = 1, 200000 do table.insert(t, i) end; for i = 1, 200000 do table.remove(t) end; return #t end,
+  frontFloat = function()
+    local t = {}; for i = 1, 100000 do t[i] = i end
+    for _ = 1, 200 do table.insert(t, 1.0, 0); table.remove(t, 1.0) end
+    return #t
+  end,
 }
 )lua"), limits, kPlainManifest);
     for (const auto* handler : {"balance", "utf8len", "quoted", "front", "compare"}) {
@@ -392,6 +397,9 @@ return {
     // 往末尾追加、从末尾删不搬移，照常便宜：20 万次在预算里做完。
     auto append = host->CallHandler("append", "{}");
     Require(append.Succeeded() && *append.value == "0", "末尾追加和删除不该按表长计费：" + Codes(append.diagnostics));
+    // 位置写成浮点 1.0 也按搬移数计费：200 次表头插入加删除，每次搬 10 万项，超过 2000 万步的预算（不计费时直接跑完）。
+    auto frontFloat = host->CallHandler("frontFloat", "{}");
+    Require(HasCode(frontFloat.diagnostics, "PLUGIN_LUA_BUDGET"), "浮点位置绕过了插入/删除计费：" + Codes(frontFloat.diagnostics));
 }
 
 void TestLoadFailures() {
