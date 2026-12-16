@@ -32,6 +32,6 @@
       {"path": "tools/world_surface_material_detail_remove.json"}],
     "lightingProviders": [{"id": "warvk", "dll": "bin/warvk-lighting.dll", "abi": "AudastraLightingV1"}],
     "assetChecks": [{"condition": "model.geosetOverGameLimit", "severity": "info", "code": "WARVK_GEOSET_OVER_GAME_LIMIT",
-      "message": "WarVK：{path} 里超过上限的几何体在已发布的 WarVK 里整块不画，视野内有它们时同帧阴影还可能整帧放弃。"}]
+      "message": "WarVK：{path} 里有超过原版上限的几何体，原版和 WarVK 1.30.00 及更早都整块不画；装了 WarVK 1.31.00 或更新的玩家能看到。"}]
   }
 }
