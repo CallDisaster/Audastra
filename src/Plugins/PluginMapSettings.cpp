@@ -123,6 +123,33 @@ void ParseCommon(const Json& json, MapSettingField& field, const std::string& wh
     }
 }
 
+// 数值框的步长、前后缀、回绕：只影响界面。
+void ParseSpin(const Json& json, MapSettingField& field, const std::string& where) {
+    if (const auto step = Number(json, "step", where)) {
+        if (*step <= 0) Bad(where + " 的 step 要大于 0。");
+        field.step = *step;
+    }
+    field.prefix = String(json, "prefix", 32, where);
+    field.suffix = String(json, "suffix", 32, where);
+    if (const auto* wrap = Member(json, "wrap")) {
+        if (!wrap->is_boolean()) Bad(where + " 的 wrap 要是布尔值。");
+        field.wrap = wrap->get<bool>();
+        if (field.wrap && (!field.minimum || !field.maximum)) Bad(where + " 写了 wrap，要有 min 和 max。");
+    }
+}
+
+// 枚举值、整数可选值的显示名：与 values 等长。
+void ParseLabels(const Json& json, MapSettingField& field, std::size_t count, const std::string& where) {
+    const auto* labels = Member(json, "labels");
+    if (!labels) return;
+    if (!labels->is_array() || labels->size() != count) Bad(where + " 的 labels 要和 values 一样多。");
+    for (const auto& label : *labels) {
+        if (!label.is_string() || label.get<std::string>().empty() || label.get<std::string>().size() > kMaxTextBytes)
+            Bad(where + " 的 labels 要是不超过 128 字节的非空字符串。");
+        field.labels.push_back(label.get<std::string>());
+    }
+}
+
 void ParseNumberRange(const Json& json, MapSettingField& field, const std::string& where) {
     field.minimum = Number(json, "min", where);
     field.maximum = Number(json, "max", where);
@@ -179,11 +206,13 @@ MapSettingField ParseItem(const Json& json, const std::string& owner, bool colum
     switch (item.type) {
     case MapSettingType::Number:
         OnlyKeys(json, {"key", "type", "text", "description", "objectName", "min", "max", "maxExclusive", "decimals", "quantize",
-            "default"}, where);
+            "default", "step", "prefix", "suffix", "wrap"}, where);
         ParseNumberRange(json, item, where);
+        ParseSpin(json, item, where);
         break;
     case MapSettingType::Integer:
-        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "min", "max", "values", "default"}, where);
+        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "min", "max", "values", "default", "step", "prefix",
+            "suffix", "labels"}, where);
         item.minimum = Number(json, "min", where);
         item.maximum = Number(json, "max", where);
         if (const auto* values = Member(json, "values")) {
@@ -194,6 +223,10 @@ MapSettingField ParseItem(const Json& json, const std::string& owner, bool colum
                 item.integers.push_back(value.get<std::int64_t>());
             }
         }
+        ParseSpin(json, item, where);
+        if (item.wrap) Bad(where + " 的 wrap 只给 number。");
+        if (Member(json, "labels") && item.integers.empty()) Bad(where + " 的 labels 要配 values。");
+        ParseLabels(json, item, item.integers.size(), where);
         break;
     case MapSettingType::Color:
         OnlyKeys(json, {"key", "type", "text", "description", "objectName", "quantize", "default"}, where);
@@ -253,7 +286,7 @@ MapSettingField ParseField(const Json& json, std::size_t index, bool legacyAllow
     field.type = *type;
     switch (field.type) {
     case MapSettingType::Enum: {
-        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "values", "default", "always"}, where);
+        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "values", "default", "always", "labels"}, where);
         const auto* values = Member(json, "values");
         if (!values || !values->is_array() || values->empty() || values->size() > kMaxEnumValues)
             Bad(where + " 的 values 要是 1–64 个字符串。");
@@ -267,20 +300,26 @@ MapSettingField ParseField(const Json& json, std::size_t index, bool legacyAllow
                 Bad(where + " 的 values 重复：“" + text + "”。");
             field.values.push_back(text);
         }
+        ParseLabels(json, field, field.values.size(), where);
         break;
     }
     case MapSettingType::Number:
         OnlyKeys(json, {"key", "type", "text", "description", "objectName", "min", "max", "maxExclusive", "decimals", "quantize",
-            "default", "always"}, where);
+            "default", "always", "step", "prefix", "suffix", "wrap"}, where);
         ParseNumberRange(json, field, where);
+        ParseSpin(json, field, where);
         break;
     case MapSettingType::Integer:
-        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "min", "max", "default", "always"}, where);
+        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "min", "max", "default", "always", "step", "prefix",
+            "suffix"}, where);
         field.minimum = Number(json, "min", where);
         field.maximum = Number(json, "max", where);
+        ParseSpin(json, field, where);
+        if (field.wrap) Bad(where + " 的 wrap 只给 number。");
         break;
     case MapSettingType::Switch:
-        OnlyKeys(json, {"key", "type", "text", "description", "objectName"}, where);
+        // implied 的条件引用别的字段，等所有字段读完再解析（ParseImplied）。
+        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "implied"}, where);
         break;
     case MapSettingType::String: {
         OnlyKeys(json, {"key", "type", "text", "description", "objectName", "maxBytes", "format", "default", "always"}, where);
@@ -291,9 +330,14 @@ MapSettingField ParseField(const Json& json, std::size_t index, bool legacyAllow
         break;
     }
     case MapSettingType::Rawcodes: {
-        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "maxItems"}, where);
+        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "maxItems", "objectType", "removeText"}, where);
         const auto maxItems = SmallInteger(json, "maxItems", 1, 1024, where);
         field.maxItems = maxItems < 0 ? 64 : static_cast<std::size_t>(maxItems);
+        field.objectType = String(json, "objectType", 16, where);
+        static constexpr std::string_view kObjectTypes[] = {"unit", "item", "ability", "buff", "upgrade", "doodad", "destructable"};
+        if (!field.objectType.empty() && std::find(std::begin(kObjectTypes), std::end(kObjectTypes), field.objectType) == std::end(kObjectTypes))
+            Bad(where + " 的 objectType 只能是 unit、item、ability、buff、upgrade、doodad、destructable。");
+        field.removeText = String(json, "removeText", 32, where);
         break;
     }
     case MapSettingType::Tuple:
@@ -322,6 +366,8 @@ MapSettingField ParseField(const Json& json, std::size_t index, bool legacyAllow
     return field;
 }
 
+std::vector<MapSettingCondition> ParseConditions(const Json* when, const PluginMapSettingsSchema& schema, const std::string& where);
+
 MapSettingCheck ParseCheck(const Json& json, const PluginMapSettingsSchema& schema, std::size_t index) {
     const auto where = "checks[" + std::to_string(index) + "]";
     if (!json.is_object()) Bad(where + " 要是对象。");
@@ -338,7 +384,27 @@ MapSettingCheck ParseCheck(const Json& json, const PluginMapSettingsSchema& sche
     else Bad(where + " 的 severity 只能是 info 或 warning。");
     check.message = String(json, "message", kMaxDescriptionBytes, where, true);
     if (check.message.empty()) Bad(where + " 的 message 不能为空。");
-    const auto* when = Member(json, "when");
+    check.when = ParseConditions(Member(json, "when"), schema, where);
+    return check;
+}
+
+// switch 的 implied：{"value": 布尔, "when": [条件]}。条件不能引用这个字段自己。
+void ParseImplied(const Json& json, MapSettingField& field, const PluginMapSettingsSchema& schema) {
+    const auto* implied = Member(json, "implied");
+    if (!implied) return;
+    const auto where = "字段“" + field.key + "”的 implied";
+    if (!implied->is_object()) Bad(where + " 要是对象。");
+    OnlyKeys(*implied, {"value", "when"}, where);
+    const auto* value = Member(*implied, "value");
+    if (!value || !value->is_boolean()) Bad(where + " 的 value 要是布尔值。");
+    field.impliedJson = value->dump();
+    field.impliedWhen = ParseConditions(Member(*implied, "when"), schema, where);
+    for (const auto& condition : field.impliedWhen)
+        if (condition.key == field.key) Bad(where + " 的条件不能引用字段自己。");
+}
+
+std::vector<MapSettingCondition> ParseConditions(const Json* when, const PluginMapSettingsSchema& schema, const std::string& where) {
+    std::vector<MapSettingCondition> conditions;
     if (!when || !when->is_array() || when->empty() || when->size() > kMaxConditions)
         Bad(where + " 的 when 要是 1–8 个条件。");
     for (const auto& item : *when) {
@@ -360,9 +426,9 @@ MapSettingCheck ParseCheck(const Json& json, const PluginMapSettingsSchema& sche
                 Bad(where + " 的 equals 不合法：" + problem);
             condition.equalsJson = copy.dump();
         }
-        check.when.push_back(std::move(condition));
+        conditions.push_back(std::move(condition));
     }
-    return check;
+    return conditions;
 }
 
 // ---------------------------------------------------------------- 值
@@ -749,6 +815,8 @@ Result<PluginMapSettingsSchema> ParsePluginMapSettingsSchema(std::string_view pl
             if (!keys.insert(field.key).second) Bad("字段“" + field.key + "”重复。");
             schema.fields.push_back(std::move(field));
         }
+        for (std::size_t i = 0; i < fields->size(); ++i)
+            if (schema.fields[i].type == MapSettingType::Switch) ParseImplied((*fields)[i], schema.fields[i], schema);
         // 表格的行键写成“键.<id>”，不能和别的字段撞。
         for (const auto& table : schema.fields) {
             if (table.type != MapSettingType::Table) continue;
@@ -906,18 +974,30 @@ bool SameMapSettingsValue(const PluginMapSettingsSchema& schema, std::string_vie
     return left == right;
 }
 
+namespace {
+bool ConditionsHold(const std::vector<MapSettingCondition>& conditions, const Json& value) {
+    return std::all_of(conditions.begin(), conditions.end(), [&](const MapSettingCondition& condition) {
+        if (!value.contains(condition.key)) return false;
+        return condition.present || value[condition.key] == Json::parse(condition.equalsJson);
+    });
+}
+} // namespace
+
 std::vector<Diagnostic> EvaluateMapSettingsChecks(const PluginMapSettingsSchema& schema, std::string_view valueJson) {
     std::vector<Diagnostic> diagnostics;
     auto value = Json::parse(valueJson, nullptr, false);
     if (value.is_discarded() || !Normalize(schema, value).Succeeded()) return diagnostics;
-    for (const auto& check : schema.checks) {
-        const bool hit = std::all_of(check.when.begin(), check.when.end(), [&](const MapSettingCondition& condition) {
-            if (!value.contains(condition.key)) return false;
-            return condition.present || value[condition.key] == Json::parse(condition.equalsJson);
-        });
-        if (hit) diagnostics.push_back({check.severity, std::string(kDomain), check.code, check.message, {}});
-    }
+    for (const auto& check : schema.checks)
+        if (ConditionsHold(check.when, value)) diagnostics.push_back({check.severity, std::string(kDomain), check.code, check.message, {}});
     return diagnostics;
+}
+
+std::optional<std::string> ImpliedMapSettingValue(const PluginMapSettingsSchema& schema, std::string_view valueJson, std::string_view key) {
+    const auto* field = schema.Find(key);
+    auto value = Json::parse(valueJson, nullptr, false);
+    if (!field || field->impliedJson.empty() || value.is_discarded() || !Normalize(schema, value).Succeeded()) return std::nullopt;
+    if (value.contains(field->key) || !ConditionsHold(field->impliedWhen, value)) return std::nullopt;
+    return field->impliedJson;
 }
 
 std::optional<std::uint64_t> NextMapSettingsRowId(const PluginMapSettingsSchema& schema, std::string_view valueJson,

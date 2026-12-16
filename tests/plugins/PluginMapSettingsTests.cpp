@@ -199,6 +199,33 @@ void TestSchema() {
     bad(R"({"fields":[{"key":"mode","type":"enum","values":["a"]}],"checks":[{"code":"OTHER_X","message":"m","when":[{"key":"mode","present":true}]}]})");
     bad(R"({"fields":[{"key":"mode","type":"enum","values":["a"],"always":true}]})");
     bad(R"({"fields":[{"key":"spots","type":"table","columns":[{"key":"x","type":"number"}]},{"key":"spots.x","type":"number"}]})");
+
+    // 只影响界面的属性。
+    ok(R"({"fields":[{"key":"angle","type":"number","min":0,"max":360,"maxExclusive":true,"wrap":true,"suffix":"°","step":5}]})");
+    ok(R"({"fields":[{"key":"mode","type":"enum","values":["a","b"],"labels":["甲","乙"]}]})");
+    ok(R"({"fields":[{"key":"far","type":"rawcodes","objectType":"doodad","removeText":"移除"}]})");
+    ok(R"({"fields":[{"key":"dir","type":"number"},{"key":"cycle","type":"switch","implied":{"value":false,"when":[{"key":"dir","present":true}]}}]})");
+    ok(R"({"fields":[{"key":"t","type":"tuple","items":[{"key":"size","type":"integer","values":[1,2],"labels":["小","大"],"prefix":"尺寸 "}]}]})");
+    bad(R"({"fields":[{"key":"angle","type":"number","wrap":true}]})");                       // wrap 要有范围
+    bad(R"({"fields":[{"key":"angle","type":"number","step":0}]})");
+    bad(R"({"fields":[{"key":"mode","type":"enum","values":["a","b"],"labels":["甲"]}]})");     // labels 要等长
+    bad(R"({"fields":[{"key":"far","type":"rawcodes","objectType":"tree"}]})");
+    bad(R"({"fields":[{"key":"cycle","type":"switch","implied":{"value":false,"when":[{"key":"cycle","present":true}]}}]})");
+    bad(R"({"fields":[{"key":"cycle","type":"switch","implied":{"value":1,"when":[{"key":"cycle","present":true}]}}]})");
+    bad(R"({"fields":[{"key":"cycle","type":"switch","implied":{"value":false,"when":[{"key":"none","present":true}]}}]})");
+    bad(R"({"fields":[{"key":"t","type":"tuple","items":[{"key":"size","type":"integer","labels":["小"]}]}]})");  // labels 要配 values
+
+    // WarVK：天体运行在设了太阳方向、自己不设置时按关生效；设了值就不推。
+    const auto* motion = schema.Find("lighting.celestialMotion");
+    Require(motion && motion->impliedJson == "false" && motion->impliedWhen.size() == 1, "WarVK 的 implied");
+    Require(Plugins::ImpliedMapSettingValue(schema, R"({"timing":"timer","sun.direction":{"azimuth":0,"elevation":45}})",
+                "lighting.celestialMotion") == std::optional<std::string>("false"), "推出关");
+    Require(!Plugins::ImpliedMapSettingValue(schema, R"({"timing":"timer"})", "lighting.celestialMotion"), "没设方向不推");
+    Require(!Plugins::ImpliedMapSettingValue(schema,
+                R"({"timing":"timer","sun.direction":{"azimuth":0,"elevation":45},"lighting.celestialMotion":true})",
+                "lighting.celestialMotion"), "设了值不推");
+    const auto* timing = schema.Find("timing");
+    Require(timing && timing->labels.size() == 2 && schema.Find("doodad.far")->objectType == "doodad", "显示名和物编类别");
 }
 
 void TestCorpus() {

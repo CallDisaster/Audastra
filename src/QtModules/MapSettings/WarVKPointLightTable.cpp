@@ -1,5 +1,6 @@
 #include "WarVKPointLightTable.h"
 #include "EditorProject.h"
+#include "MapPluginSettingsPage.h"
 
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapData/TerrainEditing.h"
@@ -34,11 +35,7 @@ QColor LightColor(const MapData::WarVKPointLight& light) {
 } // namespace
 
 std::optional<double> WarVKPointLightGround(const QtProject::EditorProject& project, double x, double y) {
-    const auto* edits = project.MapEdits();
-    const auto terrain = edits ? edits->Terrain() : nullptr;
-    if (!terrain) return std::nullopt;
-    const auto height = MapData::SampleGroundHeight(*terrain, x, y, MapData::TerrainHeightSource::RawWithRamps);
-    return height ? std::optional<double>(*height) : std::nullopt;
+    return MapGroundHeight(project, x, y);
 }
 
 WarVKPointLightTable::WarVKPointLightTable(QtProject::EditorProject& project, CommitFunction commit, QWidget* parent)

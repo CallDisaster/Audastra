@@ -11,6 +11,9 @@
 //                   "when": [ {"key": "...", "present": true} | {"key": "...", "equals": 值} ] } ] }
 //
 // 字段：{ "key", "type", "text", "description", "objectName", "always", "default", ... }
+//   只影响界面的属性：number/integer 的 "step"、"prefix"、"suffix"，number 的 "wrap"；enum 与带 values 的 integer 的
+//   "labels"（显示名，与 values 等长）；rawcodes 的 "objectType"、"removeText"；switch 的
+//   "implied": {"value": 布尔, "when": [条件]}（不设置时实际按 value 生效，界面显示实际值）。
 //   enum      "values": ["a", "b"]；值是字符串
 //   number    "min"、"max"、"maxExclusive"、"decimals"（界面显示位数）、"quantize"（界面改值时取到的位数）
 //   integer   "min"、"max"，或 "values": [128, 256]（只许这些值）
@@ -47,6 +50,12 @@ namespace War3Map::Plugins {
 
 enum class MapSettingType { Enum, Number, Integer, Switch, String, Rawcodes, Tuple, Table, Color, Flag };
 
+struct MapSettingCondition {
+    std::string key;
+    bool present = false;       // {"present": true}
+    std::string equalsJson;     // {"equals": 值}；空表示只看有没有设
+};
+
 struct MapSettingField {
     std::string key;
     MapSettingType type = MapSettingType::Number;
@@ -66,12 +75,16 @@ struct MapSettingField {
     std::size_t maxBytes = 0, maxItems = 0;
     std::string format;
     std::vector<MapSettingField> items;  // tuple 的项、table 的列
-};
-
-struct MapSettingCondition {
-    std::string key;
-    bool present = false;       // {"present": true}
-    std::string equalsJson;     // {"equals": 值}；空表示只看有没有设
+    // 只影响界面、不影响存储的属性。
+    double step = 0;                     // number、integer：微调步长；0 为控件默认
+    std::string prefix, suffix;          // number、integer：数值框前后缀（如“°”）
+    bool wrap = false;                   // number：到头回绕（方位角）
+    std::vector<std::string> labels;     // enum、带 values 的 integer：每个值的显示名，与 values 一一对应
+    std::string objectType;              // rawcodes：物编类别（unit、item、ability、buff、upgrade、doodad、destructable），界面显示头像和名字
+    std::string removeText;              // rawcodes：“移除所选”按钮的文字
+    // switch：不设置时实际按 impliedJson 生效的条件（如设了太阳方向时天体运行按关写出）。界面显示实际值，不改存储。
+    std::vector<MapSettingCondition> impliedWhen;
+    std::string impliedJson;
 };
 
 struct MapSettingCheck {
@@ -121,6 +134,9 @@ inline constexpr std::size_t kPluginMapSettingsMaxBytes = 1024 * 1024;
 [[nodiscard]] bool SameMapSettingsValue(const PluginMapSettingsSchema& schema, std::string_view a, std::string_view b);
 // 描述里 checks 的提醒（不阻止修改和保存）。
 [[nodiscard]] std::vector<Diagnostic> EvaluateMapSettingsChecks(const PluginMapSettingsSchema& schema, std::string_view valueJson);
+// switch 不设置、implied 的条件成立时实际生效的值（JSON 文本）；设了值或条件不成立时为空。
+[[nodiscard]] std::optional<std::string> ImpliedMapSettingValue(const PluginMapSettingsSchema& schema, std::string_view valueJson,
+    std::string_view key);
 // 新行的 id：已有最大 id 加 1，没有行时为 1；已到 u64 上限时为空。
 [[nodiscard]] std::optional<std::uint64_t> NextMapSettingsRowId(const PluginMapSettingsSchema& schema,
     std::string_view valueJson, std::string_view tableKey);
