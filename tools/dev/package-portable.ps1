@@ -135,6 +135,9 @@ Copy-Item -Path "$repo/tools/portable/*" -Destination $output -Recurse
 # 界面示例（描述与触发器文本）供作者和助手参考，不在编辑器里。
 New-Item -ItemType Directory -Force -Path "$output/examples" | Out-Null
 Copy-Item -LiteralPath "$repo/examples/game-ui" -Destination "$output/examples" -Recurse
+# 插件开发 SDK：开发指南、接口一览与描述文件、清单 schema、示例插件。
+New-Item -ItemType Directory -Force -Path "$output/sdk" | Out-Null
+Copy-Item -LiteralPath "$repo/sdk/plugins" -Destination "$output/sdk" -Recurse
 if (Test-Path -LiteralPath "$repo/.agents/skills" -PathType Container) {
     Copy-Item -LiteralPath "$repo/.agents/skills" -Destination "$bin/skills" -Recurse
 }

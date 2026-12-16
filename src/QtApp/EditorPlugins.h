@@ -9,6 +9,7 @@
 #include <QString>
 
 #include <filesystem>
+#include <functional>
 
 #include <string>
 #include <vector>
@@ -38,6 +39,15 @@ void MarkPluginReenabled(const QString& pluginId);
 [[nodiscard]] std::vector<Plugins::PluginRecord> ScanEditorPlugins(const std::filesystem::path& projectRoot = {});
 // 插件日志 <AppData>/plugin-state/<id>/log.txt（Core 的 AppendPluginLog 写）。
 [[nodiscard]] QString PluginLogPath(const QString& pluginId);
+// 本次运行里第三方 Lua 插件的加载结果（PluginRuntime 写，插件页读）。没加载过的返回空。
+void SetPluginLoadStatus(const QString& pluginId, bool loaded, const QString& message);
+[[nodiscard]] QString PluginLoadStatus(const QString& pluginId, bool* loaded = nullptr);
+// 本次运行里加载成功的第三方插件的设置页布局（清单 contributes.settings；PluginRuntime 写，插件页读）。没有时为空。
+void SetPluginSettingsLayout(const QString& pluginId, const QString& layoutJson);
+[[nodiscard]] QString PluginSettingsLayout(const QString& pluginId);
+// 插件页改了某个插件的设置以后通知运行时（重画这个插件的面板）。运行时登记处理函数，析构时登记空函数。
+void SetPluginSettingChangedHandler(std::function<void(const QString& pluginId)> handler);
+void NotifyPluginSettingChanged(const QString& pluginId);
 // 用户目录、项目目录插件：授权记录在，并且和现在的指纹、权限、目录对得上。其他来源不需要授权，返回 false。
 [[nodiscard]] bool PluginGranted(const Plugins::PluginRecord& record);
 

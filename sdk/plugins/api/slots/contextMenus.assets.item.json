@@ -4,7 +4,7 @@
   "summary": "资源页文件夹树和文件列表的右键菜单。",
   "kind": "context_menu",
   "owner": "core",
-  "open": false,
+  "open": true,
   "groups": [
     {
       "name": "file",

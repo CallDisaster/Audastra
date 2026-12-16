@@ -4,6 +4,7 @@
 #include "EditorPluginReliability.h"
 #include "EditorPlugins.h"
 #include "PluginConsentDialog.h"
+#include "PluginPanelView.h"
 #include "PluginsSettingsPage.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
@@ -13,6 +14,12 @@
 #include <filesystem>
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QListWidget>
+#include <QGroupBox>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
@@ -114,6 +121,69 @@ private slots:
         QVERIFY(!QSettings().contains(GrantKey()));
     }
 
+    // 性能出口：插件面板的列表一次放 5000 行（地图的全部对象），1 秒内建好，行数不被控件上限截掉。
+    void PanelListsFiveThousandRows() {
+        QJsonArray rows;
+        for (int i = 0; i < 5000; ++i)
+            rows.append(QJsonObject{{"text", QStringLiteral("单位 %1").arg(i)}, {"operator", "pick"}, {"args", QJsonObject{{"i", i}}}});
+        const QJsonObject layout{{"kind", "column"}, {"items", QJsonArray{QJsonObject{{"kind", "list"}, {"rows", rows}, {"height", 300}}}}};
+        PluginPanelView view([](const QString&) { return QJsonValue(QJsonValue::Undefined); });
+        view.resize(400, 400);
+        view.show();
+        QElapsedTimer timer;
+        timer.start();
+        view.SetLayout(layout);
+        QCoreApplication::processEvents();
+        const auto elapsed = timer.elapsed();
+        auto* list = view.findChild<QListWidget*>(QStringLiteral("pluginList"));
+        QVERIFY(list);
+        QCOMPARE(list->count(), 5000);
+        QVERIFY2(elapsed < 1000, qPrintable(QStringLiteral("%1 毫秒").arg(elapsed)));
+        // 双击一行：发出操作请求，参数原样带回。
+        QString requested;
+        QJsonValue args;
+        connect(&view, &PluginPanelView::OperatorRequested, this, [&](const QString& op, const QJsonValue& value) { requested = op; args = value; });
+        emit list->itemActivated(list->item(4999));
+        QCOMPARE(requested, QStringLiteral("pick"));
+        QCOMPARE(args.toObject().value("i").toInt(), 4999);
+    }
+
+    // 画布：按形状列表画，点击时按矩形从后往前命中，坐标和命中的 id 交给插件的操作；没点中时不带 id。
+    void CanvasDrawsAndHitTests() {
+        const QJsonArray shapes{
+            QJsonObject{{"kind", "rect"}, {"x", 10}, {"y", 10}, {"w", 100}, {"h", 50}, {"fill", "#335577"}, {"id", "back"}},
+            QJsonObject{{"kind", "rect"}, {"x", 40}, {"y", 20}, {"w", 20}, {"h", 20}, {"stroke", "#ffffff"}, {"id", 7}},
+            QJsonObject{{"kind", "line"}, {"x1", 0}, {"y1", 0}, {"x2", 200}, {"y2", 100}, {"color", "#ff0000"}, {"width", 2}},
+            QJsonObject{{"kind", "text"}, {"x", 12}, {"y", 90}, {"text", "画布"}}};
+        const QJsonObject layout{{"kind", "column"}, {"items", QJsonArray{QJsonObject{{"kind", "canvas"}, {"width", 200}, {"height", 100},
+            {"shapes", shapes}, {"operator", "clicked"}, {"background", "#202020"}}}}};
+        PluginPanelView view([](const QString&) { return QJsonValue(QJsonValue::Undefined); });
+        view.resize(300, 200);
+        view.show();
+        view.SetLayout(layout);
+        auto* canvas = view.findChild<QWidget*>(QStringLiteral("pluginCanvas"));
+        QVERIFY(canvas);
+        QCOMPARE(canvas->size(), QSize(200, 100));
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        const auto image = canvas->grab().toImage();
+        QCOMPARE(image.pixelColor(150 * image.width() / 200, 80 * image.height() / 100).name(), QStringLiteral("#202020"));
+        QCOMPARE(image.pixelColor(20 * image.width() / 200, 50 * image.height() / 100).name(), QStringLiteral("#335577"));
+        QList<QJsonObject> clicks;
+        connect(&view, &PluginPanelView::OperatorRequested, this, [&](const QString& op, const QJsonValue& args) {
+            QCOMPARE(op, QStringLiteral("clicked"));
+            clicks << args.toObject();
+        });
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(50, 30));   // 两个矩形重叠处：后画的（id 7）在上面
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(20, 50));   // 只有底下的矩形
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, QPoint(150, 80));  // 空白处
+        QCOMPARE(clicks.size(), 3);
+        QCOMPARE(clicks[0].value("id").toInt(), 7);
+        QCOMPARE(clicks[0].value("x").toInt(), 50);
+        QCOMPARE(clicks[1].value("id").toString(), QStringLiteral("back"));
+        QVERIFY(!clicks[2].contains("id"));
+        QCOMPARE(clicks[2].value("y").toInt(), 80);
+    }
+
     void PageShowsStatesAndEnablesOnlyAfterConsent() {
         PluginsSettingsPage page;
         page.resize(900, 600);
@@ -146,7 +216,7 @@ private slots:
         QVERIFY(!QSettings().value(EnabledKey()).toStringList().contains(QStringLiteral("fixok")));
         QCOMPARE(table->item(rowOf(QStringLiteral("fixok")), 4)->text(), PluginStateLabel(Plugins::PluginState::Disabled));
 
-        // 点“启用”：写授权和启用列表；本版本不加载外部插件，状态是已确认、未加载。
+        // 点“启用”：写授权和启用列表，状态是已启用（重启后加载）。
         AnswerConsent("pluginConsentEnable");
         toggle->click();
         QVERIFY(QSettings().contains(GrantKey()));
@@ -159,6 +229,31 @@ private slots:
         QVERIFY(!QSettings().value(EnabledKey()).toStringList().contains(QStringLiteral("fixok")));
         QVERIFY(QSettings().contains(GrantKey()));
         QCOMPARE(toggle->text(), QStringLiteral("启用…"));
+
+        // 这次运行加载成功、清单有设置描述的插件：下方显示它的设置；改了写进插件自己的设置，并通知运行时重画面板。
+        SetPluginSettingsLayout(QStringLiteral("fixok"),
+            QStringLiteral(R"({"kind":"column","items":[{"kind":"prop","key":"loud","type":"bool","text":"大声","default":false}]})"));
+        QStringList notified;
+        SetPluginSettingChangedHandler([&notified](const QString& id) { notified << id; });
+        auto* box = page.findChild<QGroupBox*>(QStringLiteral("pluginsSettingsBox"));
+        QVERIFY(box);
+        table->setCurrentCell(rowOf(QStringLiteral("fixapi")), 0);
+        QVERIFY(box->isHidden());
+        table->setCurrentCell(rowOf(QStringLiteral("fixok")), 0);
+        QVERIFY(!box->isHidden());
+        auto* loud = page.findChild<QCheckBox*>(QStringLiteral("pluginProp_loud"));
+        QVERIFY(loud && !loud->isChecked());
+        loud->setChecked(true);
+        QCOMPARE(QSettings().value(QStringLiteral("plugins/settings/fixok/loud")).toString(), QStringLiteral("true"));
+        QCOMPARE(notified, QStringList{QStringLiteral("fixok")});
+        // 再选回来，勾选框按存下的值显示。
+        table->setCurrentCell(rowOf(QStringLiteral("fixapi")), 0);
+        table->setCurrentCell(rowOf(QStringLiteral("fixok")), 0);
+        loud = page.findChild<QCheckBox*>(QStringLiteral("pluginProp_loud"));
+        QVERIFY(loud && loud->isChecked());
+        SetPluginSettingChangedHandler({});
+        SetPluginSettingsLayout(QStringLiteral("fixok"), {});
+        QSettings().remove(QStringLiteral("plugins/settings/fixok"));
     }
 
     // 启动提示（P3p）：安装清单列了却对不上的官方插件包进问题列表；安装清单没列的不提示。

@@ -36,7 +36,9 @@ qt_add_executable(audastra-plugins-page-tests PluginsPageTests.cpp
     "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPlugins.cpp"
     "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPlugins.h"
     "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPluginReliability.cpp"
-    "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPluginReliability.h")
+    "${PROJECT_SOURCE_DIR}/src/QtApp/EditorPluginReliability.h"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/PluginPanelView.cpp"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/PluginPanelView.h")
 target_include_directories(audastra-plugins-page-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp" "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(audastra-plugins-page-tests PRIVATE War3MapEditor::QtProject War3MapEditor::QtFeedback War3MapEditor::Plugins
     Qt6::Test Qt6::Widgets)

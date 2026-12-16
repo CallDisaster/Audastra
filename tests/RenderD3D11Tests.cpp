@@ -2570,7 +2570,13 @@ int wmain(int argc, wchar_t** argv) {
             {
                 RendererOwner renderer{api, api->createRenderer(&info)};
                 Require(renderer.handle && api->attachNativeWindow(renderer.handle, window) == 0, "native attach failed");
-                if (round == 7) Require(Colors(Capture(renderer, 320, 240, 0)) > 100, "UI-thread native capture failed");
+                if (round == 7) {
+                    Require(Colors(Capture(renderer, 320, 240, 0)) > 100, "UI-thread native capture failed");
+                    // 窗口自己变了大小、编辑器还没提交新尺寸：Vulkan 的交换链按窗口重建（不停在旧尺寸被拉伸），照常出帧。
+                    Require(SetWindowPos(window, nullptr, 0, 0, 480, 300, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != 0,
+                        "native window resize failed");
+                    Require(Colors(Capture(renderer, 320, 240, 0)) > 100, "capture after a window-only resize failed");
+                }
                 Sleep(static_cast<DWORD>(round * 3));
                 Require(api->resize(renderer.handle, 200, 160) == 0, "native resize failed");
                 if (round % 2) Require(api->attachNativeWindow(renderer.handle, nullptr) == 0, "detach failed");

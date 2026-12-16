@@ -6,7 +6,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -404,6 +408,187 @@ return {
     Require(seen.Succeeded() && *seen.value == "[1,2]", "外层调用结束后按顺序送达：" + seen.value.value_or(""));
 }
 
+// 设置描述（contributes.settings）：没设过的键按默认值读，设过的读设的值；布局给设置页用；写错的描述整个插件不加载。
+constexpr std::string_view kSettingsManifest = R"({
+  "schema": 1, "id": "sample", "name": "Sample", "version": "1.2.3", "api": "^1.0",
+  "runtimes": { "lua": { "main": "lua/main.lua" } },
+  "permissions": ["map.read"],
+  "contributes": { "settings": { "schema": "settings.json" } }
+})";
+
+void TestSettingsSchema() {
+    constexpr std::string_view main = R"lua(
+audastra.operators.register{ id = "read", title = "读设置", execute = function()
+  return { level = audastra.settings.get("level"), mode = audastra.settings.get("mode"), other = audastra.settings.get("other") }
+end }
+return {}
+)lua";
+    const std::string schema = R"({"fields":[
+      {"key":"level","type":"integer","text":"等级","default":3,"min":1,"max":10,"description":"说明"},
+      {"key":"mode","type":"enum","text":"模式","default":"b","items":[{"value":"a","text":"甲"},{"value":"b","text":"乙"}]}]})";
+    Fixture fixture;
+    auto loaded = LoadWith(fixture, {{"lua/main.lua", std::string(main)}, {"settings.json", schema}}, {}, kSettingsManifest);
+    Require(loaded.Succeeded() && loaded.value, "有设置描述的插件加载：" + Codes(loaded.diagnostics));
+    auto& host = **loaded.value;
+    auto read = host.ExecuteOperator("read", "{}");
+    Require(read.Succeeded() && *read.value == R"({"level":3,"mode":"b"})", "没设过按默认值读：" + read.value.value_or(Codes(read.diagnostics)));
+    fixture.settings["plugins/settings/sample/level"] = "7";
+    read = host.ExecuteOperator("read", "{}");
+    Require(read.Succeeded() && *read.value == R"({"level":7,"mode":"b"})", "设过的读设的值");
+    const auto layout = Json::parse(host.SettingsLayout());
+    Require(layout["kind"] == "column" && layout["items"].size() == 3 && layout["items"][0]["kind"] == "prop"
+        && layout["items"][0]["default"] == 3 && layout["items"][0]["max"] == 10 && layout["items"][1]["kind"] == "label"
+        && layout["items"][2]["items"].size() == 2, "设置页布局：" + std::string(host.SettingsLayout()));
+
+    const auto refused = [&](const std::string& text) {
+        Fixture other;
+        auto result = LoadWith(other, {{"lua/main.lua", std::string(main)}, {"settings.json", text}}, {}, kSettingsManifest);
+        return HasCode(result.diagnostics, "PLUGIN_SETTINGS_SCHEMA_INVALID");
+    };
+    Require(refused(R"({"fields":[{"key":"level","type":"integer","text":"等级"}]})"), "缺默认值");
+    Require(refused(R"({"fields":[{"key":"level","type":"integer","text":"等级","default":1.5}]})"), "整数字段给了小数");
+    Require(refused(R"({"fields":[{"key":"level","type":"integer","text":"等级","default":20,"max":10}]})"), "默认值超出范围");
+    Require(refused(R"({"fields":[{"key":"mode","type":"enum","text":"模式","default":"c","items":[{"value":"a","text":"甲"}]}]})"), "默认值不在枚举里");
+    Require(refused(R"({"fields":[{"key":"a","type":"bool","text":"x","default":true},{"key":"a","type":"bool","text":"y","default":true}]})"), "键重复");
+    Require(refused(R"({"fields":[{"key":"../grants","type":"bool","text":"x","default":true}]})"), "键不合法");
+    Require(refused(R"({"fields":[{"key":"a","type":"bool","text":"x","default":true,"color":"red"}]})"), "不认识的项");
+    Require(refused("not json"), "不是 JSON");
+    Fixture missing;
+    auto noFile = LoadWith(missing, {{"lua/main.lua", std::string(main)}}, {}, kSettingsManifest);
+    Require(HasCode(noFile.diagnostics, "PLUGIN_LUA_SETTINGS"), "没有设置描述文件");
+}
+
+// 性能出口（渲染会话审查 f）：地图有 5000 个对象时，列出全部对象的面板在默认预算内一次画完，
+// 数据分页取自编辑器工具（每页 128 个，与 objects_list 的上限相同）。
+void TestLargePanel() {
+    constexpr std::string_view main = R"lua(
+local rows = {}
+local function refresh()
+  rows = {}
+  local offset = 0
+  while true do
+    local page = audastra.tools.call("objects_list", { kind = "unit", page = { offset = offset, limit = 128 } })
+    for _, item in ipairs(page.items) do rows[#rows + 1] = { text = item.id .. " " .. item.name, operator = "pick", args = { id = item.id } } end
+    offset = offset + #page.items
+    if not page.truncated then break end
+  end
+end
+audastra.operators.register{ id = "pick", title = "选中", execute = function() end }
+audastra.operators.register{ id = "refresh", title = "刷新", execute = function() refresh(); return #rows end }
+audastra.panels.register{ id = "all", title = "全部对象", draw = function(layout)
+  layout:label(#rows .. " 个对象", { style = "heading" })
+  layout:list{ rows = rows, height = 400 }
+  layout:canvas{ width = 200, height = 80, operator = "pick",
+    shapes = { { kind = "rect", x = 0, y = 0, w = 200 * #rows / 5000, h = 10, fill = "#40c090", id = "bar" } } }
+end }
+return {}
+)lua";
+    Fixture fixture;
+    fixture.tool = [](std::string_view, std::string_view arguments) {
+        const auto args = Json::parse(arguments);
+        const int offset = args["page"]["offset"].get<int>(), limit = args["page"]["limit"].get<int>();
+        Json items = Json::array();
+        for (int i = offset; i < std::min(offset + limit, 5000); ++i) {
+            char id[8];
+            std::snprintf(id, sizeof(id), "h%03X", i);
+            items.push_back({{"id", id}, {"name", "单位" + std::to_string(i)}});
+        }
+        return Result<std::string>::Success(Json{{"ok", true}, {"items", items}, {"total", 5000},
+            {"truncated", offset + limit < 5000}}.dump());
+    };
+    auto host = MustLoad(fixture, {{"lua/main.lua", std::string(main)}}, {}, kPlainManifest);
+    const auto started = std::chrono::steady_clock::now();
+    auto refreshed = host->ExecuteOperator("refresh", "{}");
+    Require(refreshed.Succeeded() && *refreshed.value == "5000", "分页取完 5000 个对象：" + refreshed.value.value_or(Codes(refreshed.diagnostics)));
+    auto drawn = host->DrawPanel("all", "{}");
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+    Require(drawn.Succeeded() && drawn.value, "5000 行的面板在默认预算内画完：" + Codes(drawn.diagnostics));
+    const auto layout = Json::parse(*drawn.value);
+    Require(layout["items"][1]["rows"].size() == 5000, "列表 5000 行");
+    Require(layout["items"][2]["kind"] == "canvas" && layout["items"][2]["shapes"][0]["id"] == "bar"
+        && layout["items"][2]["shapes"][0]["w"] == 200, "画布的形状原样交给界面");
+    Require(elapsed < std::chrono::milliseconds(2000), "取数加画面板不到 2 秒：" + std::to_string(elapsed.count()) + " 毫秒");
+}
+
+// 清单 mcpTools：参数 schema 从插件目录读出、核对是对象；处理函数按 Agent 工具调用。
+constexpr std::string_view kToolManifest = R"({
+  "schema": 1, "id": "sample", "name": "Sample", "version": "1.2.3", "api": "^1.0",
+  "runtimes": { "lua": { "main": "lua/main.lua" } },
+  "permissions": ["map.read", "map.edit"],
+  "contributes": { "mcpTools": [{ "name": "sample_echo", "description": "回显", "inputSchema": "tools/echo.json",
+    "permission": "edit", "handler": "echo" }] }
+})";
+
+void TestAgentTools() {
+    constexpr std::string_view main = "return { echo = function(args) return { got = args.n } end }";
+    Fixture fixture;
+    auto loaded = LoadWith(fixture, {{"lua/main.lua", std::string(main)}, {"tools/echo.json", R"({"type":"object"})"}}, {}, kToolManifest);
+    Require(loaded.Succeeded() && loaded.value, "有 Agent 工具的插件加载：" + Codes(loaded.diagnostics));
+    auto& host = **loaded.value;
+    Require(host.AgentTools().size() == 1 && host.AgentTools()[0].edit && host.AgentTools()[0].handler == "echo", "工具登记");
+    auto echoed = host.CallHandler("echo", R"({"n":5})");
+    Require(echoed.Succeeded() && *echoed.value == R"({"got":5})", "工具调用");
+    const auto refused = [&](std::map<std::string, std::string> files) {
+        Fixture other;
+        files.emplace("lua/main.lua", std::string(main));
+        return HasCode(LoadWith(other, std::move(files), {}, kToolManifest).diagnostics, "PLUGIN_LUA_TOOL_SCHEMA");
+    };
+    Require(refused({}), "没有 schema 文件");
+    Require(refused({{"tools/echo.json", "[]"}}), "schema 不是对象");
+    Require(refused({{"tools/echo.json", R"({"type":"string"})"}}), "schema 不是 object 类型");
+    Require(refused({{"tools/echo.json", "{"}}), "schema 不是 JSON");
+}
+
+// SDK 示例插件 objcount（sdk/plugins/examples/objcount）按文档写法能加载、能用。
+void TestSamplePlugin() {
+    const std::filesystem::path root = std::filesystem::path(AUDASTRA_SDK_DIR) / "examples" / "objcount";
+    PluginLuaLoad load;
+    std::string manifestText;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+        if (!entry.is_regular_file()) continue;
+        std::ifstream input(entry.path(), std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        const auto relative = entry.path().lexically_relative(root).generic_string();
+        if (relative == "plugin.json") manifestText = text;
+        load.files.emplace(relative, Bytes(text));
+    }
+    load.manifest = Manifest(manifestText);
+    Fixture fixture;
+    fixture.tool = [](std::string_view name, std::string_view arguments) {
+        Require(name == "objects_list", "示例只调 objects_list");
+        const auto args = Json::parse(arguments);
+        Require(args["scope"] == "custom" && args["page"]["limit"] == 1, "示例的参数");
+        const auto kind = args["kind"].get<std::string>();
+        return Result<std::string>::Success(R"({"ok":true,"items":[],"total":)" + std::to_string(kind.size()) + "}");
+    };
+    load.services = fixture.Services();
+    auto loaded = PluginLuaHost::Load(std::move(load));
+    Require(loaded.Succeeded() && loaded.value, "示例插件加载：" + Codes(loaded.diagnostics));
+    auto& host = **loaded.value;
+    Require(host.Operators().size() == 3 && host.Panels().size() == 1 && host.Events().size() == 2, "示例插件的登记");
+    Require(host.SettingsLayout().find("allKinds") != std::string_view::npos, "示例插件有设置页");
+    Require(host.AgentTools().size() == 1 && host.AgentTools()[0].name == "objcount_custom" && !host.AgentTools()[0].edit
+        && Json::parse(host.AgentTools()[0].inputSchema)["required"][0] == "kind", "示例插件的 Agent 工具");
+    auto counted = host.CallHandler("countTool", R"({"kind":"unit"})");
+    Require(counted.Succeeded() && *counted.value == R"({"custom":4,"kind":"unit"})", "Agent 工具：" + counted.value.value_or(Codes(counted.diagnostics)));
+    auto refreshed = host.ExecuteOperator("refresh", R"({"source":"commands"})");
+    Require(refreshed.Succeeded() && *refreshed.value == R"({"ability":7,"item":4,"unit":4})", "刷新：" + refreshed.value.value_or(Codes(refreshed.diagnostics)));
+    fixture.settings["plugins/settings/objcount/allKinds"] = "true";
+    refreshed = host.ExecuteOperator("refresh", "{}");
+    Require(refreshed.Succeeded() && Json::parse(*refreshed.value).size() == 7, "打开“统计全部七类”以后统计七类");
+    auto drawn = host.DrawPanel("summary", "{}");
+    Require(drawn.Succeeded() && drawn.value->find("单位：4") != std::string::npos, "面板：" + drawn.value.value_or(Codes(drawn.diagnostics)));
+    auto poll = host.PollOperator("show-id", R"({"object_type":"unit","object_id":""})");
+    Require(poll.Succeeded() && !*poll.value, "没选中对象时右键项不出现");
+    poll = host.PollOperator("show-id", R"({"object_type":"unit","object_id":"h000","custom":true})");
+    Require(poll.Succeeded() && *poll.value, "选中对象时右键项出现");
+    Require(host.ExecuteOperator("show-id", R"({"object_type":"unit","object_id":"h000","custom":true})").Succeeded()
+        && std::find(fixture.logs.begin(), fixture.logs.end(), "info:unit h000（自定义：true）") != fixture.logs.end(), "右键项写日志");
+    auto units = host.ExecuteOperator("count-units", "{}");
+    Require(units.Succeeded() && *units.value == R"({"units":4})" && !fixture.notices.empty(), "清单命令");
+    Require(host.DispatchEvent("map.opened", R"({"path":"x.w3x"})").empty(), "事件处理不出错");
+}
+
 } // namespace
 
 int main() {
@@ -414,6 +599,10 @@ int main() {
         {"budgets", TestBudgets},
         {"load-failures", TestLoadFailures},
         {"queued-events", TestQueuedEvents},
+        {"settings-schema", TestSettingsSchema},
+        {"agent-tools", TestAgentTools},
+        {"large-panel", TestLargePanel},
+        {"sample-plugin", TestSamplePlugin},
     };
     int failures = 0;
     for (const auto& [name, test] : tests) {

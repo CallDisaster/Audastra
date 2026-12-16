@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": ["unit", "item", "ability", "buff", "destructable", "doodad", "upgrade"],
+      "description": "物编类别"
+    }
+  },
+  "required": ["kind"]
+}

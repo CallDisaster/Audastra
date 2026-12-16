@@ -4,7 +4,7 @@
   "summary": "触发器目录的右键菜单。",
   "kind": "context_menu",
   "owner": "core",
-  "open": false,
+  "open": true,
   "groups": [
     {
       "name": "new",

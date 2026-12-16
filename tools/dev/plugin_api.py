@@ -29,6 +29,9 @@ README = API_DIR / "README.md"
 HEADER = ROOT / "include" / "War3MapCore" / "Plugins" / "PluginApi.generated.h"
 
 FIELD_TYPES = ("string", "integer", "boolean", "string_list")
+# 插件能调用的工具分六档；本版只开放前两档（tools.json 里只能出现这两档）。
+TOOL_TIERS = ("map.read", "map.edit")
+TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 SLOT_KINDS = ("menu", "context_menu", "toolbar", "panel", "entry")
 REPLACE = ("no", "restricted_lua", "unsafe", "native")
 CONTRACT = re.compile(r"^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$")
@@ -110,6 +113,23 @@ def load(api_dir: Path = API_DIR) -> dict:
         if not isinstance(names, list) or names != sorted(set(names)) or not all(isinstance(name, str) and name for name in names):
             raise ApiError(f"{reserved_path}: {key} 要是排好序、不重复的名字列表")
     result["reserved"] = reserved
+    tools_path = api_dir / "tools.json"
+    try:
+        tools = json.loads(tools_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ApiError(f"{tools_path}: 读不出来（{error}）") from error
+    if not isinstance(tools, dict) or set(tools) != {"summary", "tools"} or not isinstance(tools["tools"], list):
+        raise ApiError(f"{tools_path}: 要有 summary、tools 两项，tools 是列表")
+    names = []
+    for tool in tools["tools"]:
+        if not isinstance(tool, dict) or set(tool) != {"name", "tier", "summary"}:
+            raise ApiError(f"{tools_path}: 每个工具要有 name、tier、summary 三项")
+        if not TOOL_NAME.match(tool["name"]) or tool["tier"] not in TOOL_TIERS or not tool["summary"].strip():
+            raise ApiError(f"{tools_path}: 工具“{tool.get('name')}”的名字、档位（{', '.join(TOOL_TIERS)}）或说明不对")
+        names.append(tool["name"])
+    if names != sorted(set(names)):
+        raise ApiError(f"{tools_path}: 工具要按名字排好序、不重复")
+    result["tools"] = tools
     return result
 
 
@@ -191,6 +211,8 @@ def render_readme(api: dict) -> str:
                 lines.append("")
             lines += ["上下文：", "", "| 字段 | 类型 | 说明 |", "|---|---|---|"]
             lines += [f"| `{field['name']}` | {field['type']} | {_cell(field['summary'])} |" for field in record["context"]]
+    lines += ["", "## 插件能调用的工具", "", _cell(api["tools"]["summary"]), "", "| 工具 | 档位 | 说明 |", "|---|---|---|"]
+    lines += [f"| `{tool['name']}` | {tool['tier']} | {_cell(tool['summary'])} |" for tool in api["tools"]["tools"]]
     lines += ["", "## 事件", "", "| id | 契约 | 说明 |", "|---|---|---|"]
     for record in api["events"]:
         lines.append(f"| `{record['id']}` | {record['contract']} | {_cell(record['summary'])} |")
@@ -230,6 +252,17 @@ def render_header(api: dict) -> str:
         lines.append(f"inline constexpr std::string_view {name}[] = {{")
         lines += [f"    {_cpp(value)}," for value in api["reserved"][key]]
         lines += ["};", ""]
+    lines += [
+        "// 第三方 Lua 插件能调用的工具和档位（tools.json）。不在这里的工具一律不对插件开放。",
+        "struct PluginTool {",
+        "    std::string_view name;",
+        "    std::string_view tier; // map.read 或 map.edit",
+        "};",
+        "",
+        "inline constexpr PluginTool kPluginTools[] = {",
+    ]
+    lines += [f"    {{{_cpp(tool['name'])}, {_cpp(tool['tier'])}}}," for tool in api["tools"]["tools"]]
+    lines += ["};", ""]
     lines += ["} // namespace War3Map::Plugins::Api", ""]
     return "\n".join(lines)
 
@@ -331,7 +364,7 @@ def main(argv: list) -> int:
                 if not _same(path, text):
                     path.write_text(text, encoding="utf-8", newline="\n")
                     print(f"wrote {path.relative_to(ROOT).as_posix()}")
-            print(f"services={len(api['services'])} slots={len(api['slots'])} events={len(api['events'])}")
+            print(f"services={len(api['services'])} slots={len(api['slots'])} events={len(api['events'])} tools={len(api['tools']['tools'])}")
             return 0
         if arguments.command == "check":
             stale = [path.relative_to(ROOT).as_posix() for path, text in generated(api).items() if not _same(path, text)]

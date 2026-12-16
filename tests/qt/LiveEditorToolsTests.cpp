@@ -33,6 +33,7 @@
 #include "McpLuaTestTools.h"
 #include "McpLuaFileTools.h"
 #include "McpWorldViewportTools.h"
+#include "War3MapCore/Plugins/PluginApi.generated.h"
 #include "Commands/MapDataCommands.h"
 #include "War3MapCore/MapData/MapDataFieldEditing.h"
 #include "../PlacementCreationFixtures.h"
@@ -331,6 +332,7 @@ private slots:
     void SelectedLayersRemainWritable();
     void GenerationRotatesIdentity();
     void PolicyGatesDiscoveryAndExecution();
+    void PluginToolsShareTheToolTable();
     void DraftCommitCannotReenterOrHideRevisionChange();
     void HostSaveMustProduceActualOutput();
     void ActivityReportsRealRecordsAndBoundedExamples();
@@ -478,6 +480,16 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
     QCOMPARE(Names(f.tools->Tools()), built);
     QCOMPARE(f.tools->RegisteredToolNames(), built);
     QCOMPARE(f.tools->Server().RejectedDuplicateTools(), QStringList{});
+    // 第三方插件的工具名单（sdk/plugins/api/tools.json）：每个工具都实际登记了，档位与登记的权限一致
+    // （读地图 = 查询，改地图 = 编辑），名单里没有插件管理工具。
+    QVERIFY(std::size(War3Map::Plugins::Api::kPluginTools) > 0);
+    for (const auto& tool : War3Map::Plugins::Api::kPluginTools) {
+        const auto name = QString::fromUtf8(tool.name.data(), static_cast<qsizetype>(tool.name.size()));
+        const auto permission = f.tools->Server().ToolPermissionOf(name);
+        QVERIFY2(permission.has_value(), qPrintable(name));
+        QVERIFY2(*permission == (tool.tier == "map.edit" ? War3Map::Mcp::ToolPermission::Edit : War3Map::Mcp::ToolPermission::Query), qPrintable(name));
+        QVERIFY2(!name.startsWith(QStringLiteral("plugin")) && !name.startsWith(QStringLiteral("editor_plugin")), qPrintable(name));
+    }
     // 插件列表：工具数按登记来源分开，合计等于实际登记总数。core 是内置的；warvk 来自安装目录的官方插件包，
     // 两者都不需要授权，core 之外给出日志位置。
     const auto listPlugins = [](LiveEditorTools& tools, QMap<QString, int>& counts) {
@@ -898,6 +910,33 @@ void LiveEditorToolsTests::PolicyGatesDiscoveryAndExecution() {
     f.tools->SetPolicy({});
     QVERIFY(f.tools->Invoke("editor_edit_trigger_graph", request).value("ok").toBool());
     QCOMPARE(draftCalls, 1);
+}
+
+// 第三方插件的 Agent 工具（清单 mcpTools）：进同一张工具表，来源记插件 id，按同一套权限策略显示和执行；不能占用已有的名字。
+void LiveEditorToolsTests::PluginToolsShareTheToolTable() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    int calls = 0;
+    const auto schema = QJsonObject{{"type", "object"}, {"properties", QJsonObject{{"n", QJsonObject{{"type", "integer"}}}}}};
+    QVERIFY(f.tools->RegisterPluginTool("demo", "demo_double", "把 n 乘二", Mcp::ToolPermission::Query, schema,
+        [&calls](const QJsonObject& arguments) { ++calls; return QJsonObject{{"ok", true}, {"n", arguments.value("n").toInt() * 2}}; }));
+    QVERIFY(f.tools->RegisterPluginTool("demo", "demo_touch", "改地图", Mcp::ToolPermission::Edit, schema,
+        [&calls](const QJsonObject&) { ++calls; return QJsonObject{{"ok", true}}; }));
+    // 不能占用内置工具或别的插件已经登记的名字。
+    QVERIFY(!f.tools->RegisterPluginTool("demo", "objects_list", "冒名", Mcp::ToolPermission::Query, schema,
+        [](const QJsonObject&) { return QJsonObject{{"ok", true}}; }));
+    QVERIFY(!f.tools->RegisterPluginTool("other", "demo_double", "重名", Mcp::ToolPermission::Query, schema,
+        [](const QJsonObject&) { return QJsonObject{{"ok", true}}; }));
+    QVERIFY(Names(f.tools->Tools()).contains("demo_double"));
+    QCOMPARE(f.tools->Server().ToolCountsBySource().value("demo"), 2);
+    const auto doubled = f.tools->Invoke("demo_double", QJsonObject{{"n", 21}});
+    QVERIFY(doubled.value("ok").toBool());
+    QCOMPARE(doubled.value("n").toInt(), 42);
+    // 关掉编辑档：插件的编辑工具和内置编辑工具一样不显示、不执行。
+    Mcp::ToolPolicy policy; policy.allowEdit = false;
+    f.tools->SetPolicy(policy);
+    QVERIFY(!Names(f.tools->Tools()).contains("demo_touch"));
+    QVERIFY(!f.tools->Invoke("demo_touch", QJsonObject{}).value("ok").toBool());
+    QCOMPARE(calls, 1);
 }
 
 void LiveEditorToolsTests::DraftCommitCannotReenterOrHideRevisionChange() {
@@ -2682,8 +2721,9 @@ void LiveEditorToolsTests::PluginDataRemoveNeedsConfirmAndUndoes() {
     const auto removed = f.tools->Invoke("editor_plugin_data_remove", request("demoa", true));
     QVERIFY2(removed.value("ok").toBool(), qPrintable(Explain(removed)));
     QCOMPARE(removed.value("removed").toArray().size(), 2);
-    QVERIFY(removed.value("script_rebuild_on_save").toBool());
-    // demoa 没有缓存：回执如实写出来（编辑器认不出它以前写进脚本的代码）。
+    // demoa 没有缓存：保存时不会因为它重建脚本（P3b e：script_rebuild_on_save 跟着 has_script_cache），
+    // 回执如实写出来（编辑器认不出它以前写进脚本的代码）。
+    QCOMPARE(removed.value("script_rebuild_on_save"), QJsonValue(false));
     QCOMPARE(removed.value("has_script_cache"), QJsonValue(false));
     QCOMPARE(pluginMembers("demoa"), qsizetype{0});
     QVERIFY(absent("demoa").isEmpty());
@@ -2698,6 +2738,7 @@ void LiveEditorToolsTests::PluginDataRemoveNeedsConfirmAndUndoes() {
     const auto removedB = f.tools->Invoke("editor_plugin_data_remove", request("demob", true));
     QVERIFY2(removedB.value("ok").toBool(), qPrintable(Explain(removedB)));
     QCOMPARE(removedB.value("has_script_cache"), QJsonValue(true));
+    QCOMPARE(removedB.value("script_rebuild_on_save"), QJsonValue(true));
     // 没装 warvk 包时 warvk 也是不在的插件：它的旧成员同样能整个移除。
     const auto warvk = f.tools->Invoke("editor_plugin_data_remove", request("warvk", true));
     QVERIFY2(warvk.value("ok").toBool(), qPrintable(Explain(warvk)));

@@ -41,6 +41,7 @@ inline constexpr Contract kSlots[] = {
     {"menus.file", "1.0.0"},
     {"menus.help", "1.0.0"},
     {"menus.map", "1.0.0"},
+    {"menus.plugins", "1.0.0"},
     {"menus.settings", "1.0.0"},
     {"objects.field_action", "1.0.0"},
     {"panels.shell", "1.0.0"},
@@ -87,6 +88,46 @@ inline constexpr std::string_view kReservedIds[] = {
     "save.verify",
     "settings.protected",
     "shell.plugins",
+};
+
+// 第三方 Lua 插件能调用的工具和档位（tools.json）。不在这里的工具一律不对插件开放。
+struct PluginTool {
+    std::string_view name;
+    std::string_view tier; // map.read 或 map.edit
+};
+
+inline constexpr PluginTool kPluginTools[] = {
+    {"editor_check_trigger_graph", "map.read"},
+    {"editor_edit_trigger_graph", "map.edit"},
+    {"editor_query_minimap_markers", "map.read"},
+    {"editor_query_trigger_graph", "map.read"},
+    {"editor_state", "map.read"},
+    {"entities_query", "map.read"},
+    {"imports_get", "map.read"},
+    {"imports_list", "map.read"},
+    {"map_settings_get", "map.read"},
+    {"map_settings_set", "map.edit"},
+    {"objects_apply_text", "map.edit"},
+    {"objects_create", "map.edit"},
+    {"objects_delete", "map.edit"},
+    {"objects_field_options", "map.read"},
+    {"objects_get", "map.read"},
+    {"objects_list", "map.read"},
+    {"objects_set_fields", "map.edit"},
+    {"objects_text", "map.read"},
+    {"project_search", "map.read"},
+    {"query_terrain_points", "map.read"},
+    {"sounds_get", "map.read"},
+    {"sounds_list", "map.read"},
+    {"sounds_update", "map.edit"},
+    {"strings_query", "map.read"},
+    {"strings_set", "map.edit"},
+    {"variables_create", "map.edit"},
+    {"variables_delete", "map.edit"},
+    {"variables_get", "map.read"},
+    {"variables_list", "map.read"},
+    {"variables_rename", "map.edit"},
+    {"variables_update", "map.edit"},
 };
 
 } // namespace War3Map::Plugins::Api

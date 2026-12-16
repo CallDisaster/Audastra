@@ -1,0 +1,15 @@
+{
+  "id": "menus.plugins",
+  "contract": "1.0.0",
+  "summary": "顶栏“插件”菜单：只放插件登记的操作；没有插件往里放东西时不显示。",
+  "kind": "menu",
+  "owner": "core",
+  "open": true,
+  "groups": [
+    {
+      "name": "plugins",
+      "summary": "插件的操作，按插件 id、order 排。"
+    }
+  ],
+  "context": []
+}

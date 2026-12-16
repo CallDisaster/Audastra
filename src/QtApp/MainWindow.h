@@ -84,6 +84,7 @@ namespace QtApp {
 class IconProvider;
 class AiWorkspace;
 class LiveEditorTools;
+class PluginRuntime;
 class GlobalSearchDialog;
 class MapSizeDialog;
 }
@@ -587,6 +588,14 @@ private:
     QTimer* notificationTimer_ = nullptr;
     QElapsedTimer notificationClock_;
     bool notificationSyncQueued_ = false;
+    // 第三方 Lua 插件（用户目录、已确认）：启动时加载一次；“插件”菜单只在有插件往里放东西时显示。
+    std::unique_ptr<War3Map::QtApp::PluginRuntime> pluginRuntime_;
+    QMenu* pluginsMenu_ = nullptr;
+    QToolButton* pluginsButton_ = nullptr;
+    void LoadUserPlugins();
+    // 第三方插件的 Agent 工具进助手与外部 MCP 的工具表。插件运行时和助手工具谁先建都行，两处都调；只登记一次。
+    void RegisterPluginAgentTools();
+    bool pluginAgentToolsRegistered_ = false;
     // 同一轮里刚从错误列表删掉又原样加回的错误（ReplaceDiagnostics 刷新）不再弹卡。
     std::set<QString> recentlyRemovedErrors_;
     bool removedErrorsClearQueued_ = false;

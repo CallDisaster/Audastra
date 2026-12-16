@@ -60,6 +60,18 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
     bool present = false;
     std::uint32_t imageIndex = 0;
     if (swap_.window) {
+        // 交换链按建链那一刻的窗口大小建。改尺寸时编辑器先提交新尺寸、窗口随后才变，有的驱动之后也不报过期，
+        // 交换链就停在旧尺寸：离屏画面按旧尺寸缩放后再被呈现，看起来比 D3D11 扁或宽。每帧核对窗口客户区，对不上就重建。
+        if (swap_.swapchain && !swap_.dirty) {
+            RECT client{};
+            if (GetClientRect(swap_.window, &client)) {
+                const auto clientWidth = client.right - client.left, clientHeight = client.bottom - client.top;
+                if (clientWidth > 0 && clientHeight > 0
+                    && (static_cast<std::uint32_t>(clientWidth) != swap_.clientWidth
+                        || static_cast<std::uint32_t>(clientHeight) != swap_.clientHeight))
+                    swap_.dirty = true;
+            }
+        }
         if (swap_.dirty || !swap_.swapchain) {
             const auto hr = RecreateSwapchain();
             if (FAILED(hr)) return hr;

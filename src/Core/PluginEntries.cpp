@@ -23,6 +23,11 @@ std::vector<std::string>& SuspendedIds() {
     return ids;
 }
 
+std::vector<std::string>& ScannedIds() {
+    static std::vector<std::string> ids;
+    return ids;
+}
+
 struct InstalledState {
     InstalledPluginPackages registered;
     bool committed = false;
@@ -53,6 +58,18 @@ void SetSuspendedPluginEntries(std::vector<std::string> pluginIds) {
     Normalize(pluginIds);
     const std::lock_guard lock(StateMutex());
     SuspendedIds() = std::move(pluginIds);
+}
+
+void SetScannedPlugins(std::vector<std::string> pluginIds) {
+    std::sort(pluginIds.begin(), pluginIds.end());
+    pluginIds.erase(std::unique(pluginIds.begin(), pluginIds.end()), pluginIds.end());
+    const std::lock_guard lock(StateMutex());
+    ScannedIds() = std::move(pluginIds);
+}
+
+bool PluginScanned(std::string_view pluginId) {
+    const std::lock_guard lock(StateMutex());
+    return Contains(ScannedIds(), pluginId);
 }
 
 bool PluginEntriesSuspended(std::string_view pluginId) {

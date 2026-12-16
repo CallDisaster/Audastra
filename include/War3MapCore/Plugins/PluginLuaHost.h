@@ -67,6 +67,13 @@ struct PluginOperator {
     std::string handler;
 };
 
+// 清单 mcpTools 的一项，参数 schema 已从插件目录读出并核对过是 JSON 对象。
+struct PluginAgentTool {
+    std::string name, description, handler;
+    std::string inputSchema;  // JSON 对象的文本
+    bool edit = false;        // 清单 permission 为 edit
+};
+
 struct PluginPanel {
     std::string id, title;
     std::string host = "shell";  // shell、world、triggers、objects
@@ -97,6 +104,7 @@ public:
     [[nodiscard]] const PluginManifest& Manifest() const noexcept;
     [[nodiscard]] std::span<const PluginOperator> Operators() const noexcept;
     [[nodiscard]] std::span<const PluginPanel> Panels() const noexcept;
+    [[nodiscard]] std::span<const PluginAgentTool> AgentTools() const noexcept;
     // 订阅了的事件 id，排序去重。
     [[nodiscard]] std::span<const std::string> Events() const noexcept;
     [[nodiscard]] bool HasHandler(std::string_view name) const;
@@ -116,6 +124,8 @@ public:
     [[nodiscard]] std::size_t MemoryUsed() const noexcept;
     [[nodiscard]] std::size_t MemoryPeak() const noexcept;
     [[nodiscard]] std::size_t RetainedFileBytes() const noexcept;
+    // 清单 contributes.settings 的设置页布局（PluginSettingsSchema::layoutJson）；没有设置描述时为空。
+    [[nodiscard]] std::string_view SettingsLayout() const noexcept;
 
     struct State;  // 内部状态，只在 PluginLuaHost.cpp 里定义
 

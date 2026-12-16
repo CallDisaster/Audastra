@@ -414,6 +414,15 @@ void MainWindow::BuildHeader() {
     auto* help = MenuAction(this, "lucide/circle-help", tr("帮助"));
     help->setMenu(helpMenu);
     header->AddAction(help);
+    // 插件：只放第三方插件登记的操作（插槽 menus.plugins），弹出时现填；没有插件往里放东西时不显示。
+    pluginsMenu_ = new QMenu(this);
+    pluginsMenu_->setObjectName(QStringLiteral("pluginsMenu"));
+    auto* plugins = MenuAction(this, "lucide/puzzle", tr("插件"));
+    plugins->setObjectName(QStringLiteral("pluginsMenuAction"));
+    plugins->setMenu(pluginsMenu_);
+    pluginsButton_ = header->AddAction(plugins);
+    pluginsButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    pluginsButton_->hide();
     changesAction_ = MenuAction(this, "lucide/git-branch", tr("修改"));
     changesAction_->setObjectName("projectChangesAction");
     changesAction_->setCheckable(true);

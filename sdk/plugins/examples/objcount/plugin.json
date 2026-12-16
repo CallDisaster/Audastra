@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "objcount",
+  "name": "物编统计",
+  "description": "统计当前地图七类物编里自定义对象的个数，示范操作、面板、设置、事件和编辑器工具。",
+  "version": "1.0.0",
+  "publisher": "Audastra 示例",
+  "api": "^1.0",
+  "runtimes": {
+    "lua": {
+      "main": "lua/main.lua"
+    }
+  },
+  "permissions": [
+    "map.read"
+  ],
+  "contributes": {
+    "settings": {
+      "schema": "settings.json"
+    },
+    "commands": [
+      {
+        "id": "count-units",
+        "title": "统计自定义单位",
+        "handler": "countUnits"
+      }
+    ],
+    "mcpTools": [
+      {
+        "name": "objcount_custom",
+        "description": "统计当前地图某一类物编里自定义对象的个数。",
+        "inputSchema": "tools/count.json",
+        "permission": "query",
+        "handler": "countTool"
+      }
+    ]
+  }
+}

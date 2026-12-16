@@ -14,6 +14,7 @@ inline constexpr std::string_view kMenuFile = "menus.file";
 inline constexpr std::string_view kMenuMap = "menus.map";
 inline constexpr std::string_view kMenuSettings = "menus.settings";
 inline constexpr std::string_view kMenuHelp = "menus.help";
+inline constexpr std::string_view kMenuPlugins = "menus.plugins";  // 顶栏“插件”菜单：只放插件的操作
 // 右键菜单。
 inline constexpr std::string_view kContextObjectsItem = "contextMenus.objects.item";    // 物编对象列表
 inline constexpr std::string_view kContextObjectsTree = "contextMenus.objects.tree";    // 物编目录树
@@ -50,6 +51,8 @@ inline constexpr std::string_view kSettingsAppearance = "appearance";
 inline constexpr std::string_view kSettingsAbout = "about";
 // menus.help
 inline constexpr std::string_view kHelpMain = "help";
+// menus.plugins
+inline constexpr std::string_view kPluginsMain = "plugins";
 // contextMenus.objects.item、contextMenus.objects.tree
 inline constexpr std::string_view kObjectsReferences = "references";
 inline constexpr std::string_view kObjectsCreate = "create";  // 新建、复制、修改
@@ -103,6 +106,9 @@ inline constexpr std::string_view kPanelLeft = "left";
 inline constexpr std::string_view kPanelRight = "right";
 inline constexpr std::string_view kPanelBottom = "bottom";
 } // namespace SlotGroup
+
+// 本版对第三方插件开放的插槽：“插件”菜单、物体与触发器与资源的右键菜单、外壳的停靠面板。
+[[nodiscard]] bool IsOpenSlot(std::string_view id) noexcept;
 
 // 定义编辑器自己的全部插槽，并把沿用旧名的 6 个界面入口位置（UiContributions.h）和内置插件在上面登记的入口放进去。
 // 组装时调一次；失败说明这张表自己写错了。

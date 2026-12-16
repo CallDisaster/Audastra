@@ -363,17 +363,20 @@ void TestSlotRegistry() {
     SlotRegistry core;
     Require(DefineCoreSlots(core).Succeeded(), "core slots defined");
     Require(HasCode(DefineCoreSlots(core).diagnostics, "SLOT_DUPLICATE"), "core slots are defined once");
-    for (const std::string_view id : {SlotId::kMenuFile, SlotId::kMenuMap, SlotId::kMenuSettings, SlotId::kMenuHelp}) {
+    for (const std::string_view id : {SlotId::kMenuFile, SlotId::kMenuMap, SlotId::kMenuSettings, SlotId::kMenuHelp, SlotId::kMenuPlugins}) {
         const auto* slot = core.Find(id);
+        // 0.6.0 起只有“插件”菜单对第三方开放，编辑器自己的四个菜单不开放。
         Require(slot && slot->record.kind == SlotKind::Menu && !slot->record.groups.empty() && slot->record.owner == "core"
-                && !slot->record.open && slot->items.Size() == 0, "header menu slot");
+                && slot->record.open == (id == SlotId::kMenuPlugins) && slot->items.Size() == 0, "header menu slot");
     }
     for (const std::string_view id : {SlotId::kContextObjectsItem, SlotId::kContextObjectsTree, SlotId::kContextObjectsField,
              SlotId::kContextAssetsItem, SlotId::kContextTriggersTree, SlotId::kContextTriggersNode,
              SlotId::kContextTriggersBlueprint}) {
         const auto* slot = core.Find(id);
+        // 开放给插件的右键菜单：物体的对象列表与目录、资源、触发器目录与语句树；字段表和蓝图画布不开放。
+        const bool open = id != SlotId::kContextObjectsField && id != SlotId::kContextTriggersBlueprint;
         Require(slot && slot->record.kind == SlotKind::ContextMenu && slot->record.groups.size() >= 2
-                && !slot->record.context.empty() && !slot->record.open, "context menu slot");
+                && !slot->record.context.empty() && slot->record.open == open && IsOpenSlot(id) == open, "context menu slot");
     }
     std::size_t legacyItems = 0;
     for (const UiSlot slot : {UiSlot::MapTestSettings, UiSlot::WorldEffectsSettings, UiSlot::MapSettingsSection, UiSlot::WorldDock,

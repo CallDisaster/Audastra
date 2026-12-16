@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "PluginRuntime.h"
 #include "CampaignModule.h"
 #include "LegacyMapBackupCheck.h"
 #include "MapBackupMigrationService.h"
@@ -143,6 +144,8 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
     SetupCommandPalette();
     SetupChangesPanel();
     SetupNotifications();
+    // 第三方插件在外壳、菜单、命令表和通知都建好以后加载；启动探针和测试模式不加载。
+    if (startupMode_ == StartupMode::Normal) LoadUserPlugins();
     SetupMapFileDrop();
     SetupCampaignActions();
 

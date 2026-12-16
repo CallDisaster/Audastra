@@ -67,6 +67,10 @@ void SetDisabledPluginEntries(std::vector<std::string> pluginIds);
 // 与 SetDisabledPluginEntries 一起在启动时设一次；core 关不掉。数据通路照常（PluginPresent 不变）。
 void SetSuspendedPluginEntries(std::vector<std::string> pluginIds);
 [[nodiscard]] bool PluginEntriesSuspended(std::string_view pluginId);
+// 插件目录扫描找到的插件 id（不论启用、确认与否，不含重名和清单无效的）。启动和每次重新扫描后设一次；
+// 只用于提示“去插件页启用”还是“先装上”（PluginAbsentAdvice 的 installed），不影响数据通路。
+void SetScannedPlugins(std::vector<std::string> pluginIds);
+[[nodiscard]] bool PluginScanned(std::string_view pluginId);
 // 这个插件在不在本次运行里：core 总在；官方插件看启动时有没有登记到核对通过的插件包；第三方插件本版本不加载。
 [[nodiscard]] bool PluginEntriesBuilt(std::string_view pluginId) noexcept;
 // 本构建带入口，作者没关，本次运行也没挂起。

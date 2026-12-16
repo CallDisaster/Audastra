@@ -51,6 +51,10 @@ public:
     [[nodiscard]] QJsonObject Invoke(const QString& name, const QJsonObject& arguments);
     [[nodiscard]] QJsonArray Tools();
     [[nodiscard]] QStringList RegisteredToolNames() const;
+    // 第三方插件清单里的 Agent 工具（mcpTools）：与内置工具同一套活动记录、权限策略和慢调用记录，来源记插件 id。
+    // 参数由处理函数自己核对；插件在处理函数里再调编辑器工具时，照常核对身份与修订。名字已被占用时返回 false。
+    bool RegisterPluginTool(const QString& pluginId, const QString& name, const QString& description,
+        Mcp::ToolPermission permission, QJsonObject inputSchema, std::function<QJsonObject(const QJsonObject&)> handler);
 
 signals:
     void Activity(const QJsonObject& event);

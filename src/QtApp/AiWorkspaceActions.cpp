@@ -3,6 +3,7 @@
 #include "TriggerLuaScripts.h"
 #include "CampaignModule.h"
 #include "LiveEditorTools.h"
+#include "PluginRuntime.h"
 #include "AgentController.h"
 #include "AgentSettingsDialog.h"
 #include "AgentSettingsStore.h"
@@ -379,6 +380,12 @@ quint16 MainWindow::StartAgentHttpProbe(const QByteArray& token, War3Map::QtApp:
     return state.http->Port();
 }
 
+void MainWindow::RegisterPluginAgentTools() {
+    if (pluginAgentToolsRegistered_ || !pluginRuntime_ || !aiWorkspace_ || !aiWorkspace_->tools) return;
+    pluginRuntime_->RegisterAgentTools(*aiWorkspace_->tools);
+    pluginAgentToolsRegistered_ = true;
+}
+
 void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
     if (aiWorkspace_ || (readUserConfiguration && startupMode_ != StartupMode::Normal)) return;
     auto* state = new War3Map::QtApp::AiWorkspace(this);
@@ -414,6 +421,7 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
                 "Qt.Search", "PROJECT_SEARCH_WINDOW_CLOSED", "工程窗口已关闭。");
         });
     state->tools->SetSkillRoot(SkillsDirectory());
+    RegisterPluginAgentTools();
     state->http = std::make_unique<War3Map::Mcp::McpHttpTransport>(state->tools->Server());
     state->memory = std::make_unique<War3Map::Agent::ProjectMemoryService>();
     if (readUserConfiguration) state->memory->UseDefaultGlobalMemoryPath();

@@ -4,7 +4,7 @@
   "summary": "触发器传统视图语句树的右键菜单。",
   "kind": "context_menu",
   "owner": "core",
-  "open": false,
+  "open": true,
   "groups": [
     {
       "name": "structure",

@@ -97,6 +97,11 @@ public:
     // 被拒绝的重名登记，每条为“名字 (来源)”。
     [[nodiscard]] const QStringList& RejectedDuplicateTools() const noexcept { return rejectedDuplicates_; }
     [[nodiscard]] bool HasTool(const QString& name) const { return tools_.contains(name); }
+    // 工具登记的权限档；没有这个工具时为空。插件按 sdk/plugins/api/tools.json 的档位核对它。
+    [[nodiscard]] std::optional<ToolPermission> ToolPermissionOf(const QString& name) const {
+        const auto found = tools_.find(name);
+        return found == tools_.end() ? std::nullopt : std::optional<ToolPermission>(found->second.permission);
+    }
     // 各插件登记的工具数（按 ToolDefinition::source）。
     [[nodiscard]] QMap<QString, int> ToolCountsBySource() const;
 

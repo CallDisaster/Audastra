@@ -6,7 +6,8 @@ add_test(NAME plugins-host COMMAND war3-plugin-host-tests)
 
 add_executable(war3-plugin-lua-tests PluginLuaHostTests.cpp)
 target_link_libraries(war3-plugin-lua-tests PRIVATE War3MapEditor::Plugins audastra-json)
-target_compile_definitions(war3-plugin-lua-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_definitions(war3-plugin-lua-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN
+    AUDASTRA_SDK_DIR="${PROJECT_SOURCE_DIR}/sdk/plugins")
 target_compile_options(war3-plugin-lua-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME plugins-lua COMMAND war3-plugin-lua-tests)
 set_tests_properties(plugins-lua PROPERTIES TIMEOUT 120)

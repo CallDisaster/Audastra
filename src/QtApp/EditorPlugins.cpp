@@ -8,6 +8,8 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QHash>
+#include <QPair>
 #include <QJsonArray>
 #include <QSettings>
 #include <QStringList>
@@ -119,7 +121,63 @@ std::vector<Plugins::PluginRecord> ScanEditorPlugins(const std::filesystem::path
             options.projectEnabled.push_back(id.toStdString());
             readGrant(id);
         }
-    return Plugins::ScanPluginCatalog(options);
+    auto records = Plugins::ScanPluginCatalog(options);
+    // 保存被拒时提示“去插件页启用”还是“先装上”，看扫描找到了哪些插件（P3b d）。
+    std::vector<std::string> scanned;
+    for (const auto& record : records)
+        if (record.state != Plugins::PluginState::Invalid && record.state != Plugins::PluginState::Duplicate) scanned.push_back(record.id);
+    Plugins::SetScannedPlugins(std::move(scanned));
+    return records;
+}
+
+namespace {
+std::mutex& LoadStatusMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+QHash<QString, QPair<bool, QString>>& LoadStatuses() {
+    static QHash<QString, QPair<bool, QString>> table;
+    return table;
+}
+QHash<QString, QString>& SettingsLayouts() {
+    static QHash<QString, QString> table;
+    return table;
+}
+std::function<void(const QString&)>& SettingChangedHandler() {
+    static std::function<void(const QString&)> handler;
+    return handler;
+}
+} // namespace
+
+void SetPluginSettingsLayout(const QString& pluginId, const QString& layoutJson) {
+    const std::lock_guard lock(LoadStatusMutex());
+    if (layoutJson.isEmpty()) SettingsLayouts().remove(pluginId);
+    else SettingsLayouts().insert(pluginId, layoutJson);
+}
+
+QString PluginSettingsLayout(const QString& pluginId) {
+    const std::lock_guard lock(LoadStatusMutex());
+    return SettingsLayouts().value(pluginId);
+}
+
+void SetPluginSettingChangedHandler(std::function<void(const QString& pluginId)> handler) {
+    SettingChangedHandler() = std::move(handler);
+}
+
+void NotifyPluginSettingChanged(const QString& pluginId) {
+    if (const auto& handler = SettingChangedHandler()) handler(pluginId);
+}
+
+void SetPluginLoadStatus(const QString& pluginId, bool loaded, const QString& message) {
+    const std::lock_guard lock(LoadStatusMutex());
+    LoadStatuses().insert(pluginId, {loaded, message});
+}
+
+QString PluginLoadStatus(const QString& pluginId, bool* loaded) {
+    const std::lock_guard lock(LoadStatusMutex());
+    const auto found = LoadStatuses().constFind(pluginId);
+    if (loaded) *loaded = found != LoadStatuses().constEnd() && found->first;
+    return found == LoadStatuses().constEnd() ? QString() : found->second;
 }
 
 QString PluginLogPath(const QString& pluginId) {
@@ -167,7 +225,7 @@ QString PluginLocationLabel(Plugins::PluginLocation location) {
 QString PluginStateLabel(Plugins::PluginState state) {
     switch (state) {
     case Plugins::PluginState::Active: return QObject::tr("已启用");
-    case Plugins::PluginState::NotLoaded: return QObject::tr("未加载");
+    case Plugins::PluginState::NotLoaded: return QObject::tr("已启用");
     case Plugins::PluginState::Disabled: return QObject::tr("未启用");
     case Plugins::PluginState::NeedsConsent: return QObject::tr("待确认");
     case Plugins::PluginState::SafeMode: return QObject::tr("安全模式");
@@ -182,8 +240,10 @@ QString PluginStateLabel(Plugins::PluginState state) {
 QString PluginReason(const Plugins::PluginRecord& record) {
     QStringList messages;
     for (const auto& diagnostic : record.diagnostics) messages << QString::fromStdString(diagnostic.message);
-    if (messages.isEmpty() && record.state == Plugins::PluginState::NotLoaded)
-        messages << QObject::tr("本版本只检查、不加载外部插件的贡献。");
+    if (messages.isEmpty() && record.state == Plugins::PluginState::NotLoaded) {
+        const auto status = PluginLoadStatus(QString::fromStdString(record.id));
+        messages << (!status.isEmpty() ? status : QObject::tr("已确认，重启编辑器后加载。"));
+    }
     if (record.state == Plugins::PluginState::SafeMode)
         messages << (Plugins::IsFirstPartyRecord(record)
             ? QObject::tr("安全模式下关掉入口，插件的数据照常读写。") : QObject::tr("安全模式下不加载第三方插件。"));

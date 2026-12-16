@@ -439,6 +439,16 @@ public:
     void SetPolicy(Mcp::ToolPolicy policy) { server_.SetToolPolicy(std::move(policy)); }
     QStringList RegisteredToolNames() const { return registeredNames_; }
 
+    bool RegisterPluginTool(const QString& pluginId, const QString& name, const QString& description,
+        Mcp::ToolPermission permission, QJsonObject inputSchema, std::function<QJsonObject(const QJsonObject&)> handler) {
+        if (server_.HasTool(name)) return false;
+        const auto before = registeredNames_.size();
+        toolSource_ = pluginId;
+        AddTool(name, description, permission, std::move(inputSchema), std::move(handler));
+        toolSource_ = QStringLiteral("core");
+        return registeredNames_.size() > before;
+    }
+
     QJsonObject Invoke(const QString& name, const QJsonObject& arguments) {
         if (QThread::currentThread() != owner_.thread()) return Mcp::Failure("LIVE_EDITOR_THREAD", "活动地图工具必须在编辑器线程执行。");
         const auto response = server_.HandleMessage(QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 1},
@@ -2324,8 +2334,8 @@ private:
                         SyncIdentity();
                         emit owner_.Changed();
                         return QJsonObject{{"ok", true}, {"plugin", plugin}, {"removed", QJsonArray::fromStringList(members)},
-                            // 没有缓存时编辑器认不出它以前写进脚本的代码，重新生成的脚本多半和原来相同，原脚本照旧保留。
-                            {"saved", false}, {"script_rebuild_on_save", true}, {"has_script_cache", cached},
+                            // 有缓存时保存会重新生成脚本、去掉它的段；没有缓存时编辑器认不出它以前写进脚本的代码，原脚本照旧保留。
+                            {"saved", false}, {"script_rebuild_on_save", cached}, {"has_script_cache", cached},
                             {"project_identity", projectIdentity_}, {"revision", QString::number(project_.editRevision_.Revision())}};
                     });
                 });
@@ -2675,5 +2685,9 @@ QJsonObject LiveEditorTools::Invoke(const QString& name, const QJsonObject& argu
 }
 QJsonArray LiveEditorTools::Tools() { return impl_->Tools(); }
 QStringList LiveEditorTools::RegisteredToolNames() const { return impl_->RegisteredToolNames(); }
+bool LiveEditorTools::RegisterPluginTool(const QString& pluginId, const QString& name, const QString& description,
+    Mcp::ToolPermission permission, QJsonObject inputSchema, std::function<QJsonObject(const QJsonObject&)> handler) {
+    return impl_->RegisterPluginTool(pluginId, name, description, permission, std::move(inputSchema), std::move(handler));
+}
 
 } // namespace War3Map::QtApp

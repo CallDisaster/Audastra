@@ -191,6 +191,9 @@ private:
         std::vector<VkImage> images;
         std::vector<VkSemaphore> presentable;
         bool dirty = false; // 尺寸变化、过期或次优：下一帧前重建
+        // 建链时窗口客户区的大小。之后客户区变了（驱动不一定报过期）就重建；只比客户区自己变没变，
+        // 驱动报的 currentExtent 和客户区一直不同时不会每帧重建。
+        std::uint32_t clientWidth = 0, clientHeight = 0;
     };
     // 推迟读回：拷贝所在的帧与提交序号；帧槽被重新等待或再次提交即说明拷贝已完成。
     struct DeferredCapture {

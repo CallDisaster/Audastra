@@ -417,7 +417,8 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
                 if (actual != digest) {
                     report(DiagnosticSeverity::Error, "PLUGIN_SCRIPT_CACHE_MEMBER_CHANGED",
                         Plugins::PluginMention(pluginId) + "不在，它的成员“" + name + "”和脚本段缓存记录的不一样（插件不在时编辑器改不到它，"
-                            "多半是在别处改过），不能按缓存插回，已拒绝保存。" + Plugins::PluginAbsentAdvice(pluginId, registered));
+                            "多半是在别处改过），不能按缓存插回，已拒绝保存。"
+                                + Plugins::PluginAbsentAdvice(pluginId, registered || Plugins::PluginScanned(pluginId)));
                     usable = false;
                 }
             }
@@ -515,7 +516,8 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
         if (groundDigest == check.expected) continue;
         Diagnostic diagnostic{DiagnosticSeverity::Warning, "Script.Sections", "PLUGIN_SCRIPT_CACHE_INPUT_CHANGED",
             Plugins::PluginMention(check.pluginId) + "不在，段“" + check.sectionId + "”按脚本段缓存插回；它依赖的地形地面（terrain.ground）"
-                "在缓存之后变了，插回的内容可能过时。" + Plugins::PluginRefreshAdvice(check.pluginId, check.registered), std::nullopt};
+                "在缓存之后变了，插回的内容可能过时。"
+                + Plugins::PluginRefreshAdvice(check.pluginId, check.registered || Plugins::PluginScanned(check.pluginId)), std::nullopt};
         Plugins::AttributeToPlugin(diagnostic, check.pluginId);
         diagnostics.push_back(std::move(diagnostic));
     }

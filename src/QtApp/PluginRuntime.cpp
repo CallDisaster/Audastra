@@ -1,0 +1,575 @@
+#include "PluginRuntime.h"
+
+#include "EditorPlugins.h"
+#include "LiveEditorTools.h"
+#include "PluginPanelView.h"
+#include "War3MapCore/Feedback/RunLog.h"
+#include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
+#include "War3MapCore/Plugins/EventBus.h"
+#include "War3MapCore/Plugins/PluginApi.generated.h"
+#include "War3MapCore/Plugins/PluginConsent.h"
+#include "War3MapCore/Plugins/PluginDescription.h"
+#include "War3MapCore/Plugins/PluginLoad.h"
+#include "War3MapCore/Plugins/PluginLuaHost.h"
+#include "War3MapCore/Plugins/SelectionBroadcast.h"
+#include "War3MapCore/Services/CommandRegistry.h"
+#include "McpServer.h"
+#include "SlotMenus.h"
+
+#include <optional>
+#include <string_view>
+
+#include <QAction>
+#include <QDateTime>
+#include <QDir>
+#include <QDockWidget>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QMainWindow>
+#include <QMenu>
+#include <QSettings>
+#include <QStringList>
+#include <QTimer>
+#include <QUndoCommand>
+#include <QUndoStack>
+
+#include <algorithm>
+
+namespace War3Map::QtApp {
+namespace {
+
+using Plugins::PluginLogLevel;
+
+QString Text(std::string_view value) { return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size())); }
+
+std::string Compact(const QJsonValue& value) {
+    if (value.isObject()) return QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact).toStdString();
+    if (value.isArray()) return QJsonDocument(value.toArray()).toJson(QJsonDocument::Compact).toStdString();
+    // 标量：包一层再剥掉，得到 JSON 文本。
+    const auto wrapped = QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact);
+    return wrapped.mid(1, wrapped.size() - 2).toStdString();
+}
+
+QJsonObject EventPayload(const Plugins::Event& event) {
+    QJsonObject payload{{"event", Text(event.id)}, {"sequence", static_cast<qint64>(event.sequence)}};
+    for (const auto& field : event.fields) {
+        const auto name = Text(field.name);
+        std::visit([&](const auto& value) {
+            using Value = std::decay_t<decltype(value)>;
+            if constexpr (std::is_same_v<Value, std::string>) payload.insert(name, Text(value));
+            else if constexpr (std::is_same_v<Value, std::int64_t>) payload.insert(name, static_cast<qint64>(value));
+            else if constexpr (std::is_same_v<Value, bool>) payload.insert(name, value);
+            else {
+                QJsonArray list;
+                for (const auto& item : value) list.append(Text(item));
+                payload.insert(name, list);
+            }
+        }, field.value);
+    }
+    return payload;
+}
+
+bool Has(const std::vector<Plugins::PluginPermission>& permissions, Plugins::PluginPermission permission) {
+    return std::find(permissions.begin(), permissions.end(), permission) != permissions.end();
+}
+
+// 插件名单（tools.json）里这个工具的档位；不在名单里为空。
+std::optional<std::string_view> PluginToolTier(std::string_view name) {
+    for (const auto& tool : Plugins::Api::kPluginTools)
+        if (tool.name == name) return tool.tier;
+    return std::nullopt;
+}
+
+// 插件管理类工具（列插件、删插件数据、改授权）不对插件开放：名单里也不能出现。
+bool ManagementTool(const QString& name) {
+    return name.startsWith(QLatin1String("plugin")) || name.startsWith(QLatin1String("editor_plugin"));
+}
+
+Plugins::NotificationLevel NotificationLevelOf(PluginLogLevel level) {
+    switch (level) {
+    case PluginLogLevel::Warning: return Plugins::NotificationLevel::Warning;
+    case PluginLogLevel::Error: return Plugins::NotificationLevel::Error;
+    case PluginLogLevel::Info: return Plugins::NotificationLevel::Info;
+    }
+    return Plugins::NotificationLevel::Info;
+}
+
+} // namespace
+
+struct PluginRuntime::Plugin {
+    QString id, name;
+    Plugins::PluginRecord record;
+    std::unique_ptr<Plugins::PluginLuaHost> host;
+    std::vector<Plugins::PluginPermission> permissions;
+    QHash<QString, QPointer<QDockWidget>> docks;
+    QHash<QString, QPointer<PluginPanelView>> views;
+    std::vector<Plugins::EventBus::Subscription> subscriptions;
+    std::vector<std::string> commands;
+};
+
+PluginRuntime::PluginRuntime(Context context, QObject* parent) : QObject(parent), context_(std::move(context)) {
+    // 插件页改了插件设置：重画这个插件的面板。
+    SetPluginSettingChangedHandler([this](const QString& pluginId) {
+        for (auto& plugin : plugins_)
+            if (plugin->id == pluginId) RedrawPanels(*plugin);
+    });
+}
+
+PluginRuntime::~PluginRuntime() {
+    SetPluginSettingChangedHandler({});
+    for (auto& plugin : plugins_) {
+        if (context_.events) context_.events->RemovePlugin(plugin->id.toStdString());
+        if (context_.menus) context_.menus->RemovePlugin(plugin->id.toStdString());
+        if (context_.commands)
+            for (const auto& command : plugin->commands) (void)context_.commands->Remove(command);
+    }
+}
+
+QList<PluginRuntime::PluginStatus> PluginRuntime::Statuses() const {
+    QList<PluginStatus> statuses;
+    for (const auto& plugin : plugins_) {
+        bool loaded = false;
+        const auto text = PluginLoadStatus(plugin->id, &loaded);
+        statuses.push_back({plugin->id, loaded, text});
+    }
+    return statuses;
+}
+
+void PluginRuntime::Log(const QString& pluginId, const QString& level, const QString& text) {
+    const auto path = PluginLogPath(pluginId);
+    if (path.isEmpty()) return;
+    // 与插件页“查看日志”同一个文件、同一个写法（Core 的 AppendPluginLog 管上限和换份）。
+    (void)Plugins::AppendPluginLog(std::filesystem::path(path.toStdWString()), (level + QLatin1Char(' ') + text).toStdString());
+}
+
+LiveEditorTools& PluginRuntime::Tools() {
+    if (!tools_) {
+        tools_ = std::make_unique<LiveEditorTools>(*context_.project);
+        if (context_.beforeWrite) tools_->SetBeforeWrite(context_.beforeWrite);
+        // 工具改了文档（不一定经撤销栈），执行完让界面刷新。
+        connect(tools_.get(), &LiveEditorTools::Changed, this, [this]() { toolsChanged_ = true; });
+    }
+    return *tools_;
+}
+
+void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
+    QSettings settings;
+    for (const auto& record : records) {
+        if (!Plugins::IsLoadableLuaPlugin(record)) continue;
+        const auto id = Text(record.id);
+        const auto grantText = settings.value(Text(Plugins::PluginGrantSettingsKey(record.id))).toString().toStdString();
+        const auto grant = Plugins::DecodePluginGrant(grantText);
+        auto prepared = Plugins::PreparePluginLoad(record, grant ? &*grant : nullptr);
+        const auto fail = [&](const std::vector<Diagnostic>& diagnostics) {
+            const auto message = diagnostics.empty() ? tr("插件没有加载。") : Text(diagnostics.front().message);
+            SetPluginLoadStatus(id, false, message);
+            Log(id, QStringLiteral("error"), tr("加载失败：") + message);
+            War3Map::RunLog::Warning("插件", record.id + " 没有加载：" + message.toStdString());
+            if (context_.notify) {
+                Plugins::NotificationPost post;
+                post.source = "plugin:" + record.id;
+                post.key = "plugin.load";
+                post.level = Plugins::NotificationLevel::Warning;
+                post.title = tr("插件“%1”没有加载").arg(Text(record.name)).toStdString();
+                post.text = message.toStdString();
+                post.actions = {{"settings.application", tr("打开插件页").toStdString()}};
+                context_.notify(post);
+            }
+        };
+        if (!prepared.Succeeded() || !prepared.value) { fail(prepared.diagnostics); continue; }
+
+        auto plugin = std::make_unique<Plugin>();
+        plugin->id = id;
+        plugin->name = Text(record.name);
+        plugin->record = record;
+        plugin->permissions = prepared.value->manifest.permissions;
+        Plugin* raw = plugin.get();
+
+        Plugins::PluginLuaLoad load;
+        load.manifest = std::move(prepared.value->manifest);
+        load.files = std::move(prepared.value->files);
+        load.services.log = [this, id](PluginLogLevel level, std::string_view text) {
+            Log(id, Text(Plugins::PluginLogLevelName(level)), Text(text));
+        };
+        load.services.notify = [this, raw](PluginLogLevel level, std::string_view title, std::string_view text) {
+            if (!context_.notify) return;
+            Plugins::NotificationPost post;
+            post.source = "plugin:" + raw->id.toStdString();
+            post.key = "plugin.notify." + std::string(title);
+            post.level = NotificationLevelOf(level);
+            post.title = (raw->name + QStringLiteral("：") + Text(title)).toStdString();
+            post.text = std::string(text);
+            context_.notify(post);
+        };
+        load.services.settingGet = [](std::string_view key) -> std::optional<std::string> {
+            const auto value = QSettings().value(Text(key));
+            if (!value.isValid()) return std::nullopt;
+            return value.toString().toStdString();
+        };
+        load.services.settingSet = [](std::string_view key, std::string_view value) {
+            if (Plugins::IsProtectedPluginSettingsKey(key))
+                return Status::Failure("Plugins", "PLUGIN_SETTINGS_KEY_PROTECTED", "插件不能写这个设置。");
+            QSettings settings;
+            if (value == "null") settings.remove(Text(key));
+            else settings.setValue(Text(key), Text(value));
+            return Status::Ok();
+        };
+        load.services.selection = [this]() {
+            QJsonObject selection;
+            if (context_.selection)
+                for (const auto& record : context_.selection->All()) {
+                    QJsonArray ids;
+                    for (const auto& item : record.ids) ids.append(Text(item));
+                    selection.insert(Text(record.module), QJsonObject{{"kind", Text(record.kind)}, {"container", Text(record.container)},
+                        {"ids", ids}, {"count", static_cast<qint64>(record.count ? record.count : record.ids.size())}});
+                }
+            return QJsonDocument(selection).toJson(QJsonDocument::Compact).toStdString();
+        };
+        load.services.callTool = [this, raw](std::string_view toolName, std::string_view arguments) -> Result<std::string> {
+            const auto name = Text(toolName);
+            const bool read = Has(raw->permissions, Plugins::PluginPermission::MapRead);
+            const bool edit = Has(raw->permissions, Plugins::PluginPermission::MapEdit);
+            const auto denied = [&](const std::string& why) {
+                return Result<std::string>::Failure("Plugins", "PLUGIN_TOOL_DENIED", "插件不能调用工具 " + name.toStdString() + "：" + why);
+            };
+            // 只有 sdk/plugins/api/tools.json 里登记的工具对插件开放（读地图、改地图两档）。
+            const auto tier = PluginToolTier(toolName);
+            if (!tier || ManagementTool(name)) return denied("本版不对插件开放。");
+            const bool needsEdit = *tier == "map.edit";
+            if (needsEdit ? !edit : !(read || edit))
+                return denied(needsEdit ? "插件清单没有申请 map.edit 权限。" : "插件清单没有申请 map.read 权限。");
+            // 名单和编辑器实际登记的档位对不上时拒绝，不按名单放宽。
+            const auto registered = Tools().Server().ToolPermissionOf(name);
+            if (!registered || *registered != (needsEdit ? Mcp::ToolPermission::Edit : Mcp::ToolPermission::Query))
+                return denied("工具的档位和插件名单不一致。");
+            Mcp::ToolPolicy policy;
+            policy.allowQuery = read || edit;
+            policy.allowEdit = edit;
+            policy.allowSave = false;
+            policy.allowExternal = false;
+            auto& tools = Tools();
+            tools.SetPolicy(policy);
+            const auto document = QJsonDocument::fromJson(QByteArray(arguments.data(), static_cast<qsizetype>(arguments.size())));
+            const auto result = tools.Invoke(name, document.isObject() ? document.object() : QJsonObject{});
+            if (result.value(QLatin1String("ok")) == QJsonValue(false)) {
+                const auto first = result.value(QLatin1String("diagnostics")).toArray().first().toObject();
+                return Result<std::string>::Failure("Plugins", first.value(QLatin1String("code")).toString(QStringLiteral("PLUGIN_TOOL_FAILED")).toStdString(),
+                    first.value(QLatin1String("message")).toString(tr("工具执行失败。")).toStdString());
+            }
+            return Result<std::string>::Success(QJsonDocument(result).toJson(QJsonDocument::Compact).toStdString());
+        };
+        auto loaded = Plugins::PluginLuaHost::Load(std::move(load));
+        if (!loaded.Succeeded() || !loaded.value) { fail(loaded.diagnostics); continue; }
+        plugin->host = std::move(*loaded.value);
+        plugins_.push_back(std::move(plugin));
+        Activate(*raw);
+        auto status = tr("已加载：%1 个操作、%2 个面板").arg(raw->host->Operators().size()).arg(raw->host->Panels().size());
+        // 清单能声明、但本版第三方插件还不运行的贡献：写进说明，免得作者以为它们生效了。
+        const auto& contributes = raw->host->Manifest().contributes;
+        QStringList idle;
+        if (!contributes.saveValidators.empty()) idle << QStringLiteral("saveValidators");
+        if (!contributes.scriptSections.empty()) idle << QStringLiteral("scriptSections");
+        if (!idle.isEmpty()) {
+            status += tr("；本版不运行 %1").arg(idle.join(QStringLiteral("、")));
+            Log(id, QStringLiteral("warning"), tr("本版第三方插件不运行清单里的 %1。").arg(idle.join(QStringLiteral("、"))));
+        }
+        SetPluginLoadStatus(id, true, status);
+        SetPluginSettingsLayout(id, Text(raw->host->SettingsLayout()));
+        War3Map::RunLog::Info("插件", record.id + " 已加载");
+    }
+}
+
+void PluginRuntime::Activate(Plugin& plugin) {
+    auto& host = *plugin.host;
+    const auto pluginId = plugin.id.toStdString();
+    // 操作：命令面板（命令 id 为 <插件 id>.<操作 id>），以及它登记的菜单位置。
+    for (const auto& op : host.Operators()) {
+        const auto opId = Text(op.id);
+        const auto commandId = pluginId + "." + op.id;
+        if (context_.commands) {
+            Services::CommandDefinition command;
+            command.id = commandId;
+            command.title = op.title;
+            command.group = plugin.name.toStdString();
+            command.shortcut = op.shortcut;
+            command.keywords = op.description;
+            command.source = pluginId;
+            Plugin* raw = &plugin;
+            const bool hasPoll = op.hasPoll;
+            command.availability = [raw, opId, hasPoll]() -> Services::CommandAvailability {
+                if (!hasPoll) return {};
+                if (raw->host->Busy()) return {false, "插件正在执行"};
+                const auto polled = raw->host->PollOperator(opId.toStdString(), R"({"source":"commands"})");
+                if (polled.value && *polled.value) return {};
+                return {false, polled.diagnostics.empty() ? std::string("现在不能用") : polled.diagnostics.front().message};
+            };
+            command.execute = [this, raw, opId]() -> Services::CommandExecution {
+                ExecuteOperator(*raw, opId, QJsonObject{{"source", "commands"}});
+                return {};
+            };
+            std::string error;
+            if (context_.commands->Register(std::move(command), &error)) plugin.commands.push_back(commandId);
+            else Log(plugin.id, QStringLiteral("warning"), tr("命令 %1 没有登记：%2").arg(Text(commandId), Text(error)));
+        }
+        if (!context_.menus) continue;
+        for (const auto& placement : op.placements) {
+            const auto* slot = context_.menus->Registry().Find(placement.slot);
+            if (!slot || !slot->record.open || (slot->record.kind != Plugins::SlotKind::Menu && slot->record.kind != Plugins::SlotKind::ContextMenu)) {
+                Log(plugin.id, QStringLiteral("warning"), tr("操作 %1 放不进 %2：这个位置不存在或不对插件开放。").arg(opId, Text(placement.slot)));
+                continue;
+            }
+            auto group = placement.group;
+            if (group.empty() && !slot->record.groups.empty()) group = slot->record.groups.back();
+            Plugins::SlotItem describe;
+            describe.title = op.title;
+            describe.command = commandId;
+            describe.objectName = "plugin_" + pluginId + "_" + op.id;
+            Plugin* raw = &plugin;
+            const auto slotId = Text(placement.slot);
+            const bool hasPoll = op.hasPoll;
+            const auto title = Text(op.title);
+            const auto objectName = Text(describe.objectName);
+            const auto status = context_.menus->AddBuilder(placement.slot, group, placement.order, op.id,
+                [this, raw, opId, slotId, hasPoll, title, objectName](QMenu& menu, const QtPlugins::SlotContext& slotContext) {
+                    auto context = QJsonObject::fromVariantMap(slotContext);
+                    context.insert(QStringLiteral("source"), QStringLiteral("menu"));
+                    context.insert(QStringLiteral("slot"), slotId);
+                    if (hasPoll) {
+                        if (raw->host->Busy()) return;
+                        const auto polled = raw->host->PollOperator(opId.toStdString(), Compact(context));
+                        if (!polled.value || !*polled.value) return;
+                    }
+                    auto* action = menu.addAction(title);
+                    action->setObjectName(objectName);
+                    QObject::connect(action, &QAction::triggered, this, [this, raw, opId, context]() {
+                        // 等菜单关掉、弹出它的模块回到常态再执行。
+                        QTimer::singleShot(0, this, [this, raw, opId, context]() { ExecuteOperator(*raw, opId, context); });
+                    });
+                },
+                describe, pluginId);
+            if (!status.Succeeded())
+                Log(plugin.id, QStringLiteral("warning"), tr("操作 %1 放不进 %2：%3").arg(opId, slotId,
+                    status.diagnostics.empty() ? QString() : Text(status.diagnostics.front().message)));
+        }
+    }
+    // 面板：外壳的停靠窗。
+    for (const auto& panel : host.Panels()) {
+        const auto panelId = Text(panel.id);
+        // 本版只开放外壳的停靠区（panels.shell）；声明放在世界、触发器、物体页的面板也放在外壳，日志里写明。
+        if (panel.host != "shell")
+            Log(plugin.id, QStringLiteral("warning"), tr("面板 %1 声明放在 %2，本版插件面板都放在编辑器右侧或底部的停靠区。")
+                .arg(panelId, Text(panel.host)));
+        auto* dock = new QDockWidget(Text(panel.title), context_.window);
+        dock->setObjectName(QStringLiteral("pluginPanel_%1_%2").arg(plugin.id, panelId));
+        Plugin* raw = &plugin;
+        const auto pluginKey = pluginId;
+        auto* view = new PluginPanelView([pluginKey](const QString& key) {
+            return PluginPanelView::ReadPluginSetting(pluginKey, key);
+        }, dock);
+        view->setObjectName(QStringLiteral("pluginPanelView_%1_%2").arg(plugin.id, panelId));
+        dock->setWidget(view);
+        connect(view, &PluginPanelView::OperatorRequested, this, [this, raw](const QString& op, const QJsonValue& args) {
+            QJsonObject context{{"source", "panel"}};
+            if (!args.isUndefined() && !args.isNull()) context.insert(QStringLiteral("args"), args);
+            ExecuteOperator(*raw, op, context);
+        });
+        connect(view, &PluginPanelView::SettingChanged, this, [this, raw, pluginKey](const QString& key, const QJsonValue& value) {
+            if (PluginPanelView::WritePluginSetting(pluginKey, key, value)) RedrawPanels(*raw);
+        });
+        const auto area = panel.side == "bottom" ? Qt::BottomDockWidgetArea
+            : panel.side == "left" ? Qt::LeftDockWidgetArea : Qt::RightDockWidgetArea;
+        if (context_.window) context_.window->addDockWidget(area, dock);
+        if (context_.menus) {
+            Plugins::SlotItem item;
+            item.group = std::string(panel.side == "bottom" ? Plugins::SlotGroup::kPanelBottom : Plugins::SlotGroup::kPanelRight);
+            item.title = panel.title;
+            item.objectName = dock->objectName().toStdString();
+            (void)context_.menus->Slots().Contribute(Plugins::SlotId::kPanelsShell, pluginId, panel.id, std::move(item));
+        }
+        plugin.docks.insert(panelId, dock);
+        plugin.views.insert(panelId, view);
+        // 命令面板里可以重新打开关掉的面板。
+        if (context_.commands) {
+            Services::CommandDefinition command;
+            command.id = pluginId + ".panel." + panel.id;
+            command.title = tr("显示面板：%1").arg(Text(panel.title)).toStdString();
+            command.group = plugin.name.toStdString();
+            command.source = pluginId;
+            QPointer<QDockWidget> guarded(dock);
+            command.execute = [guarded]() -> Services::CommandExecution {
+                if (guarded) { guarded->show(); guarded->raise(); }
+                return {};
+            };
+            const auto commandId = command.id;
+            if (context_.commands->Register(std::move(command))) plugin.commands.push_back(commandId);
+        }
+        RedrawPanel(plugin, panelId);
+    }
+    // 事件：编辑器发出事件以后排队送给插件，不在发出方的调用里执行插件代码。
+    if (context_.events) {
+        for (const auto& event : host.Events()) {
+            Plugin* raw = &plugin;
+            const auto status = context_.events->Subscribe(event, pluginId, [this, raw](const Plugins::Event& published) {
+                const auto payload = Compact(EventPayload(published));
+                const auto eventId = published.id;
+                QTimer::singleShot(0, this, [this, raw, eventId, payload]() {
+                    (void)raw->host->DispatchEvent(eventId, payload);
+                    for (const auto& panel : raw->host->Panels())
+                        if (std::find(panel.redrawOn.begin(), panel.redrawOn.end(), eventId) != panel.redrawOn.end())
+                            RedrawPanel(*raw, Text(panel.id));
+                });
+            });
+            if (!status.Succeeded())
+                Log(plugin.id, QStringLiteral("warning"), tr("订阅不了事件 %1：%2").arg(Text(event),
+                    status.diagnostics.empty() ? QString() : Text(status.diagnostics.front().message)));
+        }
+    }
+}
+
+void PluginRuntime::RedrawPanel(Plugin& plugin, const QString& panelId) {
+    const auto view = plugin.views.value(panelId);
+    if (!view || plugin.host->Busy()) return;
+    const auto drawn = plugin.host->DrawPanel(panelId.toStdString(), "{}");
+    if (!drawn.Succeeded() || !drawn.value) {
+        view->ShowError(drawn.diagnostics.empty() ? tr("面板画不出来。") : Text(drawn.diagnostics.front().message));
+        return;
+    }
+    const auto document = QJsonDocument::fromJson(QByteArray::fromStdString(*drawn.value));
+    if (!document.isObject()) { view->ShowError(tr("面板布局无效。")); return; }
+    view->SetLayout(document.object());
+}
+
+void PluginRuntime::RedrawPanels(Plugin& plugin) {
+    for (auto it = plugin.views.constBegin(); it != plugin.views.constEnd(); ++it) RedrawPanel(plugin, it.key());
+}
+
+PluginRuntime::UndoMark PluginRuntime::MarkUndo() const {
+    UndoMark mark;
+    if (!context_.undoStacks) return mark;
+    mark.stacks = context_.undoStacks();
+    for (auto* stack : mark.stacks) mark.before.push_back(stack ? stack->index() : 0);
+    return mark;
+}
+
+bool PluginRuntime::RollbackUndo(const UndoMark& mark) const {
+    // 出错或超预算：这次执行期间加进各撤销栈的修改整步撤回。
+    bool changed = false;
+    for (qsizetype i = 0; i < mark.stacks.size(); ++i) {
+        auto* stack = mark.stacks[i];
+        if (!stack || stack->index() == mark.before[i]) continue;
+        stack->setIndex(std::min(mark.before[i], stack->count()));
+        changed = true;
+    }
+    return changed;
+}
+
+bool PluginRuntime::LabelUndo(const UndoMark& mark, const QString& pluginName) const {
+    bool changed = false;
+    for (qsizetype i = 0; i < mark.stacks.size(); ++i) {
+        auto* stack = mark.stacks[i];
+        if (!stack || stack->index() == mark.before[i]) continue;
+        changed = true;
+        // 撤销历史里写明是哪个插件做的修改。命令归撤销栈所有，本身不是常量，只改显示的文字。
+        for (int command = mark.before[i]; command < stack->index(); ++command)
+            if (auto* entry = const_cast<QUndoCommand*>(stack->command(command)))
+                entry->setText(tr("%1：%2").arg(pluginName, entry->text()));
+    }
+    return changed;
+}
+
+void PluginRuntime::ExecuteOperator(Plugin& plugin, const QString& operatorId, QJsonObject context) {
+    if (plugin.host->Busy()) return;
+    toolsChanged_ = false;
+    const auto mark = MarkUndo();
+    const auto executed = plugin.host->ExecuteOperator(operatorId.toStdString(), Compact(context));
+    bool changed = false;
+    if (!executed.Succeeded()) {
+        changed = RollbackUndo(mark);
+        const auto message = executed.diagnostics.empty() ? tr("插件操作失败。") : Text(executed.diagnostics.front().message);
+        if (context_.notify) {
+            Plugins::NotificationPost post;
+            post.source = "plugin:" + plugin.id.toStdString();
+            post.key = "plugin.operator." + operatorId.toStdString();
+            post.level = Plugins::NotificationLevel::Error;
+            post.title = tr("%1：操作失败").arg(plugin.name).toStdString();
+            post.text = (message + (changed ? tr("（这次的修改已撤回）") : QString())).toStdString();
+            context_.notify(post);
+        }
+    } else {
+        changed = LabelUndo(mark, plugin.name);
+    }
+    if ((changed || toolsChanged_) && context_.afterEdit) context_.afterEdit();
+    toolsChanged_ = false;
+    RedrawPanels(plugin);
+}
+
+void PluginRuntime::RegisterAgentTools(LiveEditorTools& tools) {
+    const QPointer<PluginRuntime> self(this);
+    for (auto& plugin : plugins_) {
+        Plugin* raw = plugin.get();
+        for (const auto& declared : raw->host->AgentTools()) {
+            const auto name = Text(declared.name);
+            // 宿主加载时已核对 schema 是对象。
+            const auto schema = QJsonDocument::fromJson(QByteArray::fromStdString(declared.inputSchema));
+            const auto handler = declared.handler;
+            const bool edit = declared.edit;
+            const bool registered = tools.RegisterPluginTool(raw->id, name, Text(declared.description),
+                edit ? Mcp::ToolPermission::Edit : Mcp::ToolPermission::Query, schema.object(),
+                [self, raw, handler](const QJsonObject& arguments) -> QJsonObject {
+                    if (!self) return {{"ok", false}, {"diagnostics", QJsonArray{QJsonObject{{"severity", "error"},
+                        {"code", "PLUGIN_RUNTIME_CLOSED"}, {"message", QStringLiteral("插件运行时已关闭。")}}}}};
+                    return self->CallPluginTool(*raw, handler, arguments);
+                });
+            if (!registered) Log(raw->id, QStringLiteral("warning"), tr("Agent 工具 %1 没有登记：名字已被占用。").arg(name));
+        }
+    }
+}
+
+QJsonObject PluginRuntime::CallPluginTool(Plugin& plugin, const std::string& handler, const QJsonObject& arguments) {
+    const auto failure = [](const QString& code, const QString& message) {
+        return QJsonObject{{"ok", false}, {"diagnostics", QJsonArray{QJsonObject{{"severity", "error"}, {"code", code}, {"message", message}}}}};
+    };
+    if (plugin.host->Busy()) return failure(QStringLiteral("PLUGIN_LUA_BUSY"), tr("插件正在执行别的调用，稍后再试。"));
+    toolsChanged_ = false;
+    const auto mark = MarkUndo();
+    const auto called = plugin.host->CallHandler(handler, Compact(arguments));
+    QJsonObject result;
+    bool changed = false;
+    if (!called.Succeeded() || !called.value) {
+        changed = RollbackUndo(mark);
+        const auto* first = called.diagnostics.empty() ? nullptr : &called.diagnostics.front();
+        result = failure(first ? Text(first->code) : QStringLiteral("PLUGIN_LUA_ERROR"),
+            (first ? Text(first->message) : tr("插件工具执行失败。")) + (changed ? tr("（这次的修改已撤回）") : QString()));
+    } else {
+        changed = LabelUndo(mark, plugin.name);
+        // 处理函数返回表时并进结果；返回别的值放在 result 里。ok 一律由这里给。
+        const auto wrapped = QJsonDocument::fromJson("[" + QByteArray::fromStdString(*called.value) + "]");
+        const auto value = wrapped.isArray() && wrapped.array().size() == 1 ? wrapped.array().at(0) : QJsonValue();
+        if (value.isObject()) result = value.toObject();
+        else if (!value.isNull() && !value.isUndefined()) result.insert(QStringLiteral("result"), value);
+        result.insert(QStringLiteral("ok"), true);
+    }
+    if ((changed || toolsChanged_) && context_.afterEdit) context_.afterEdit();
+    toolsChanged_ = false;
+    RedrawPanels(plugin);
+    return result;
+}
+
+void PluginRuntime::AttachPluginsMenu(QMenu* menu) {
+    pluginsMenu_ = menu;
+    if (!menu) return;
+    connect(menu, &QMenu::aboutToShow, this, [this, menu]() {
+        menu->clear();
+        if (context_.menus) (void)context_.menus->Populate(*menu, Plugins::SlotId::kMenuPlugins);
+        if (menu->isEmpty()) menu->addAction(tr("没有插件往这里加东西"))->setEnabled(false);
+    });
+}
+
+bool PluginRuntime::HasPluginsMenuItems() const {
+    return context_.menus && !context_.menus->Registry().Ordered(Plugins::SlotId::kMenuPlugins).empty();
+}
+
+} // namespace War3Map::QtApp

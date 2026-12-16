@@ -19,7 +19,9 @@ add_library(War3MapPlugins STATIC
     SlotRegistry.cpp
     CoreSlots.cpp
     UiContributions.cpp
-    PluginLuaHost.cpp)
+    PluginLuaHost.cpp
+    PluginLoad.cpp
+    PluginSettingsSchema.cpp)
 add_library(War3MapEditor::Plugins ALIAS War3MapPlugins)
 target_link_libraries(War3MapPlugins PUBLIC War3MapEditor::Core)
 target_link_libraries(War3MapPlugins PRIVATE audastra-json War3MapEditor::LuaSandbox)

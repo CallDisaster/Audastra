@@ -47,20 +47,21 @@
 
 | id | 契约 | 类型 | 开放 | 说明 |
 |---|---|---|---|---|
-| `contextMenus.assets.item` | 1.0.0 | 右键菜单 | 否 | 资源页文件夹树和文件列表的右键菜单。 |
+| `contextMenus.assets.item` | 1.0.0 | 右键菜单 | 是 | 资源页文件夹树和文件列表的右键菜单。 |
 | `contextMenus.objects.field` | 1.0.0 | 右键菜单 | 否 | 物体页字段表的右键菜单。 |
-| `contextMenus.objects.item` | 1.0.0 | 右键菜单 | 否 | 物体页地图对象列表的右键菜单。 |
-| `contextMenus.objects.tree` | 1.0.0 | 右键菜单 | 否 | 物体页对象目录的右键菜单。 |
+| `contextMenus.objects.item` | 1.0.0 | 右键菜单 | 是 | 物体页地图对象列表的右键菜单。 |
+| `contextMenus.objects.tree` | 1.0.0 | 右键菜单 | 是 | 物体页对象目录的右键菜单。 |
 | `contextMenus.triggers.blueprint` | 1.0.0 | 右键菜单 | 否 | 触发器蓝图画布的右键菜单。 |
-| `contextMenus.triggers.node` | 1.0.0 | 右键菜单 | 否 | 触发器传统视图语句树的右键菜单。 |
-| `contextMenus.triggers.tree` | 1.0.0 | 右键菜单 | 否 | 触发器目录的右键菜单。 |
+| `contextMenus.triggers.node` | 1.0.0 | 右键菜单 | 是 | 触发器传统视图语句树的右键菜单。 |
+| `contextMenus.triggers.tree` | 1.0.0 | 右键菜单 | 是 | 触发器目录的右键菜单。 |
 | `map_settings.section` | 1.0.0 | 单个入口 | 否 | 地图设置页里的一个小节。沿用旧名。 |
 | `menus.file` | 1.0.0 | 顶栏菜单 | 否 | 顶栏“文件”菜单。 |
 | `menus.help` | 1.0.0 | 顶栏菜单 | 否 | 顶栏“帮助”菜单。 |
 | `menus.map` | 1.0.0 | 顶栏菜单 | 否 | 顶栏“地图”菜单。 |
+| `menus.plugins` | 1.0.0 | 顶栏菜单 | 是 | 顶栏“插件”菜单：只放插件登记的操作；没有插件往里放东西时不显示。 |
 | `menus.settings` | 1.0.0 | 顶栏菜单 | 否 | 顶栏“设置”菜单。 |
 | `objects.field_action` | 1.0.0 | 单个入口 | 否 | 物体页字段区上方的单个操作入口。沿用旧名。 |
-| `panels.shell` | 1.0.0 | 停靠面板 | 否 | 外壳的停靠面板（诊断、修改、助手）。分组是面板默认停靠的一侧；同一侧第二个起和第一个叠成标签页。 |
+| `panels.shell` | 1.0.0 | 停靠面板 | 是 | 外壳的停靠面板（诊断、修改、助手）。分组是面板默认停靠的一侧；同一侧第二个起和第一个叠成标签页。 |
 | `settings.map_test` | 1.0.0 | 单个入口 | 否 | 设置里“地图测试”一页上的单个入口。沿用旧名。 |
 | `settings.world_effects` | 1.0.0 | 单个入口 | 否 | 设置里“世界效果”一页上的单个入口。沿用旧名。 |
 | `toolbars.assets` | 1.0.0 | 按钮条 | 否 | 资源页头的按钮条。 |
@@ -215,6 +216,12 @@
 
 - `map`：地图数据、体积分析、地图设置、实例、Lua 保存档案、检查。
 
+### `menus.plugins`
+
+分组（按显示顺序）：
+
+- `plugins`：插件的操作，按插件 id、order 排。
+
 ### `menus.settings`
 
 分组（按显示顺序）：
@@ -295,6 +302,44 @@
 - `extensions`：插件加的控件。
 - `animation`：动画播放、暂停、单步。
 - `panels`：重置视角、大纲、属性（靠右）。
+
+## 插件能调用的工具
+
+第三方 Lua 插件能用 audastra.tools.call 调用的编辑器工具。只有这里列出的工具对插件开放，参数和结果与内置助手、MCP 调用同一个工具时相同。工具分六档：读地图（map.read）、改地图（map.edit）、地图以外的文件、进程与测试局、助手、插件管理；本版只开放前两档，后四档的工具一律不开放。
+
+| 工具 | 档位 | 说明 |
+|---|---|---|
+| `editor_check_trigger_graph` | map.read | 检查一段触发器语句图能不能写进地图，不改地图 |
+| `editor_edit_trigger_graph` | map.edit | 按语句图修改触发器 |
+| `editor_query_minimap_markers` | map.read | 读小地图标记 |
+| `editor_query_trigger_graph` | map.read | 读触发器的语句图 |
+| `editor_state` | map.read | 编辑器当前状态：打开的地图、修订号、当前页 |
+| `entities_query` | map.read | 按范围查预放置的单位、物品、可破坏物、装饰物 |
+| `imports_get` | map.read | 读一个导入文件的信息 |
+| `imports_list` | map.read | 分页列出导入文件 |
+| `map_settings_get` | map.read | 读地图设置 |
+| `map_settings_set` | map.edit | 改地图设置 |
+| `objects_apply_text` | map.edit | 按 objects_text 的写法改物编字段 |
+| `objects_create` | map.edit | 复制已有对象，新建自定义对象 |
+| `objects_delete` | map.edit | 删除自定义对象（有引用时拒绝） |
+| `objects_field_options` | map.read | 查字段能填的值 |
+| `objects_get` | map.read | 读一个对象的字段 |
+| `objects_list` | map.read | 分页列出七类物编对象 |
+| `objects_set_fields` | map.edit | 改物编字段 |
+| `objects_text` | map.read | 把对象字段读成紧凑文本 |
+| `project_search` | map.read | 在整个地图里搜索名字和文字 |
+| `query_terrain_points` | map.read | 读地形点的高度、地表和标记 |
+| `sounds_get` | map.read | 读一个声音定义 |
+| `sounds_list` | map.read | 分页列出声音定义 |
+| `sounds_update` | map.edit | 改声音定义 |
+| `strings_query` | map.read | 查地图字符串表 |
+| `strings_set` | map.edit | 改地图字符串 |
+| `variables_create` | map.edit | 新建触发器变量 |
+| `variables_delete` | map.edit | 删除触发器变量（有引用时拒绝） |
+| `variables_get` | map.read | 读一个触发器变量 |
+| `variables_list` | map.read | 分页列出触发器变量 |
+| `variables_rename` | map.edit | 重命名触发器变量 |
+| `variables_update` | map.edit | 改触发器变量的类型、数组和初始值 |
 
 ## 事件
 

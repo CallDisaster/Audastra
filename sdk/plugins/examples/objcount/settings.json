@@ -1,0 +1,11 @@
+{
+  "fields": [
+    {
+      "key": "allKinds",
+      "type": "bool",
+      "text": "统计全部七类",
+      "default": false,
+      "description": "不勾选时只统计单位、物品和技能。"
+    }
+  ]
+}

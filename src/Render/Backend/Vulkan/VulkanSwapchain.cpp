@@ -119,6 +119,11 @@ HRESULT VulkanScene::RecreateSwapchain() {
     }
     if (result != VK_SUCCESS) { DestroySwapchain(); return FromVk(result); }
     swap_.dirty = false;
+    RECT client{};
+    if (GetClientRect(swap_.window, &client)) {
+        swap_.clientWidth = static_cast<std::uint32_t>(std::max<LONG>(client.right - client.left, 0));
+        swap_.clientHeight = static_cast<std::uint32_t>(std::max<LONG>(client.bottom - client.top, 0));
+    }
     return S_OK;
 }
 

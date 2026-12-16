@@ -51,6 +51,13 @@ std::string_view LegacyItemGroup(UiSlot slot) {
 
 } // namespace
 
+bool IsOpenSlot(std::string_view id) noexcept {
+    for (const auto open : {SlotId::kMenuPlugins, SlotId::kContextObjectsItem, SlotId::kContextObjectsTree, SlotId::kContextAssetsItem,
+             SlotId::kContextTriggersTree, SlotId::kContextTriggersNode, SlotId::kPanelsShell})
+        if (id == open) return true;
+    return false;
+}
+
 Status DefineCoreSlots(SlotRegistry& registry) {
     const auto define = [&registry](std::string_view id, SlotKind kind, std::initializer_list<std::string_view> groups,
                             std::initializer_list<std::string_view> context = {}) {
@@ -60,6 +67,7 @@ Status DefineCoreSlots(SlotRegistry& registry) {
         record.kind = kind;
         record.groups = Names(groups);
         record.context = Names(context);
+        record.open = IsOpenSlot(id);
         return registry.Define(std::move(record));
     };
 
@@ -72,6 +80,7 @@ Status DefineCoreSlots(SlotRegistry& registry) {
             {SlotGroup::kSettingsApplication, SlotGroup::kSettingsPaths, SlotGroup::kSettingsAppearance, SlotGroup::kSettingsAbout});
         !status.Succeeded()) return status;
     if (auto status = define(SlotId::kMenuHelp, SlotKind::Menu, {SlotGroup::kHelpMain}); !status.Succeeded()) return status;
+    if (auto status = define(SlotId::kMenuPlugins, SlotKind::Menu, {SlotGroup::kPluginsMain}); !status.Succeeded()) return status;
 
     // 右键菜单。上下文只给稳定 id：对象类型（unit、item……）、rawcode、字段的四字节 id；
     // document_revision 是弹出时的文档修订（代次.修订号），拿着上下文晚一步做事的可以先核对文档有没有变。

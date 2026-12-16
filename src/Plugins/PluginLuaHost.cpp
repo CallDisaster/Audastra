@@ -2,6 +2,7 @@
 
 #include "War3MapCore/LuaSandbox/LuaSandbox.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
+#include "War3MapCore/Plugins/PluginSettingsSchema.h"
 #include "War3MapCore/Plugins/SlotRegistry.h"
 
 #include "lauxlib.h"
@@ -162,6 +163,8 @@ struct PluginLuaHost::State {
     std::vector<PluginOperator> operators;
     std::vector<PluginPanel> panels;
     std::vector<std::string> events;
+    std::optional<PluginSettingsSchema> settingsSchema;  // 清单声明了设置描述时才有
+    std::vector<PluginAgentTool> agentTools;
     std::set<std::string, std::less<>> handlers;
     std::vector<std::string> requiring;
     std::deque<std::pair<std::string, std::string>> queued;
@@ -429,6 +432,9 @@ int HostSettingGet(lua_State* L) {
     bool failed = false;
     try { value = state.services.settingGet(*key.value); } catch (...) { failed = true; }
     if (failed) return luaL_error(L, "读插件设置失败。");
+    // 没设过的键按设置描述里的默认值读。
+    if (!value && state.settingsSchema)
+        if (const auto* fallback = state.settingsSchema->DefaultOf(luaL_checkstring(L, 1))) value = *fallback;
     if (!value) { lua_pushnil(L); return 1; }
     PushJsonText(L, *value);
     return 1;
@@ -768,6 +774,14 @@ function Layout:progress(opts)
   if type(opts) ~= "table" then error("progress 需要 {value, max}", 2) end
   push(self, { kind = "progress", value = opts.value, max = opts.max, text = text(opts.text) })
 end
+-- 画布：width×height（逻辑像素），shapes 是 line、rect、text 的列表；点击时执行 operator，
+-- ctx.args 里有 x、y（画布内坐标）和点中的 rect 的 id（从后往前找，没点中为 nil）。
+function Layout:canvas(opts)
+  if type(opts) ~= "table" or type(opts.shapes) ~= "table" then error("canvas 需要 {width, height, shapes}", 2) end
+  if type(opts.width) ~= "number" or type(opts.height) ~= "number" then error("canvas 需要数值的 width 和 height", 2) end
+  push(self, { kind = "canvas", width = opts.width, height = opts.height, shapes = opts.shapes,
+    operator = opts.operator, background = opts.background })
+end
 function Layout:row(opts) return container(self, "row", opts) end
 function Layout:column(opts) return container(self, "column", opts) end
 function Layout:box(opts) return container(self, "box", opts) end
@@ -1038,6 +1052,43 @@ Result<std::unique_ptr<PluginLuaHost>> PluginLuaHost::Load(PluginLuaLoad load) {
     }
     load.files.clear();
     state->manifest = std::move(manifest);
+    // 设置描述：加载 main.lua 之前核对，写错了整个插件不加载并写明哪里错。
+    if (!state->manifest.contributes.settings.empty()) {
+        auto path = state->manifest.contributes.settings.front().schema;
+        std::replace(path.begin(), path.end(), '\\', '/');
+        const auto file = ValidRelativePath(path) ? state->files.find(path) : state->files.end();
+        if (file == state->files.end())
+            return fail("PLUGIN_LUA_SETTINGS", "插件 " + state->manifest.id + " 里没有设置描述文件 " + path + "。");
+        auto parsed = ParsePluginSettingsSchema(state->manifest.id, file->second);
+        if (!parsed.Succeeded() || !parsed.value) {
+            LoadResult result;
+            result.diagnostics = std::move(parsed.diagnostics);
+            return result;
+        }
+        state->settingsSchema = std::move(*parsed.value);
+    }
+    // Agent 工具的参数 schema：插件目录里的 JSON 文件，加载前读出并核对是对象（最多 64 KiB）。
+    for (const auto& declared : state->manifest.contributes.mcpTools) {
+        auto path = declared.inputSchema;
+        std::replace(path.begin(), path.end(), '\\', '/');
+        const auto file = ValidRelativePath(path) ? state->files.find(path) : state->files.end();
+        const auto refuse = [&](const std::string& why) {
+            return fail("PLUGIN_LUA_TOOL_SCHEMA", "插件 " + state->manifest.id + " 的 Agent 工具 " + declared.name + "：" + why);
+        };
+        if (file == state->files.end()) return refuse("没有参数 schema 文件 " + path + "。");
+        if (file->second.size() > 64 * 1024) return refuse("参数 schema 文件超过 64 KiB。");
+        Json schema;
+        try {
+            schema = Json::parse(reinterpret_cast<const char*>(file->second.data()),
+                reinterpret_cast<const char*>(file->second.data()) + file->second.size());
+        } catch (const Json::exception&) {
+            return refuse("参数 schema 不是合法的 JSON。");
+        }
+        if (!schema.is_object() || !schema.contains("type") || schema["type"] != "object")
+            return refuse("参数 schema 要是 type 为 object 的 JSON 对象。");
+        state->agentTools.push_back({declared.name, declared.description, declared.handler, schema.dump(),
+            declared.tier == PluginPermission::MapEdit});
+    }
     state->budget.limit = state->limits.memoryBytes;
     state->budget.owner = state.get();
     state->budget.instructionMessage = "插件执行步数超过上限（可能是死循环）";
@@ -1090,12 +1141,16 @@ const std::string& PluginLuaHost::Id() const noexcept { return state_->manifest.
 const PluginManifest& PluginLuaHost::Manifest() const noexcept { return state_->manifest; }
 std::span<const PluginOperator> PluginLuaHost::Operators() const noexcept { return state_->operators; }
 std::span<const PluginPanel> PluginLuaHost::Panels() const noexcept { return state_->panels; }
+std::span<const PluginAgentTool> PluginLuaHost::AgentTools() const noexcept { return state_->agentTools; }
 std::span<const std::string> PluginLuaHost::Events() const noexcept { return state_->events; }
 bool PluginLuaHost::HasHandler(std::string_view name) const { return state_->handlers.contains(name); }
 bool PluginLuaHost::Busy() const noexcept { return state_->depth > 0; }
 std::size_t PluginLuaHost::MemoryUsed() const noexcept { return state_->budget.used; }
 std::size_t PluginLuaHost::MemoryPeak() const noexcept { return state_->budget.peak; }
 std::size_t PluginLuaHost::RetainedFileBytes() const noexcept { return state_->retainedBytes; }
+std::string_view PluginLuaHost::SettingsLayout() const noexcept {
+    return state_->settingsSchema ? std::string_view(state_->settingsSchema->layoutJson) : std::string_view();
+}
 
 namespace {
 Result<std::string> BusyFailure(const State& state) {

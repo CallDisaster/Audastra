@@ -3,10 +3,13 @@
 #include "EditorPlugins.h"
 #include "EditorPluginReliability.h"
 #include "PluginConsentDialog.h"
+#include "PluginPanelView.h"
 #include "War3MapCore/IO/FileBytes.h"
 
 #include <QDesktopServices>
 #include <QDir>
+#include <QGroupBox>
+#include <QJsonDocument>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -73,11 +76,27 @@ PluginsSettingsPage::PluginsSettingsPage(std::filesystem::path projectRoot, QWid
     details_ = new QPlainTextEdit(this);
     details_->setObjectName(QStringLiteral("pluginsDetails"));
     details_->setReadOnly(true);
+    settingsBox_ = new QGroupBox(tr("插件设置"), this);
+    settingsBox_->setObjectName(QStringLiteral("pluginsSettingsBox"));
+    auto* settingsLayout = new QVBoxLayout(settingsBox_);
+    settingsLayout->setContentsMargins(0, 0, 0, 0);
+    settings_ = new PluginPanelView([this](const QString& key) {
+        return PluginPanelView::ReadPluginSetting(settingsPlugin_, key);
+    }, settingsBox_);
+    settings_->setObjectName(QStringLiteral("pluginsSettingsView"));
+    settingsLayout->addWidget(settings_);
+    settingsBox_->setVisible(false);
+    connect(settings_, &PluginPanelView::SettingChanged, this, [this](const QString& key, const QJsonValue& value) {
+        if (settingsPlugin_.empty() || !PluginPanelView::WritePluginSetting(settingsPlugin_, key, value)) return;
+        NotifyPluginSettingChanged(QString::fromStdString(settingsPlugin_));
+    });
     auto* split = new QSplitter(Qt::Vertical, this);
     split->addWidget(table_);
     split->addWidget(details_);
+    split->addWidget(settingsBox_);
     split->setStretchFactor(0, 3);
     split->setStretchFactor(1, 2);
+    split->setStretchFactor(2, 2);
     layout->addWidget(split, 1);
     connect(refresh, &QPushButton::clicked, this, [this] { Refresh(); });
     connect(toggle_, &QPushButton::clicked, this, [this] { ToggleSelected(); });
@@ -129,6 +148,12 @@ void PluginsSettingsPage::Refresh() {
 
 void PluginsSettingsPage::UpdateSelection() {
     const auto* record = Selected();
+    // 设置区：只给这次运行里已经加载、清单有设置描述的插件。
+    const auto layout = record ? PluginSettingsLayout(QString::fromStdString(record->id)) : QString{};
+    const auto document = QJsonDocument::fromJson(layout.toUtf8());
+    settingsPlugin_ = record && document.isObject() ? record->id : std::string{};
+    if (!settingsPlugin_.empty()) settings_->SetLayout(document.object());
+    settingsBox_->setVisible(!settingsPlugin_.empty());
     if (!record) {
         details_->clear();
         toggle_->setEnabled(false);
