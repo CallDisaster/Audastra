@@ -7,8 +7,10 @@
 
 #include "War3MapCore/Types.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -33,11 +35,17 @@ struct InstalledRenderBackend {
     std::string id;  // 如 vulkan
     InstalledPluginFile dll;
 };
+// 包声明的地图设置：页标题、存放的成员（归档内路径）、描述文件的字节（扫描时已按 PluginMapSettings.h 校验）。
+struct InstalledMapSettings {
+    std::string title, member;
+    std::shared_ptr<const std::vector<std::byte>> schema;
+};
 struct InstalledPluginPackage {
     std::string id, version;
     std::filesystem::path root;  // <安装根>/plugins/<id>
     std::vector<InstalledRenderBackend> renderBackends;
     std::vector<std::filesystem::path> skills;  // 包里 Skill 文件的完整路径
+    std::optional<InstalledMapSettings> mapSettings;
 };
 // 核对没过的包，按不在处理。visible：安装清单列了这个包却对不上（装坏了），启动时要让作者看见；
 // 安装清单没列（例如拷进正式版的）只在插件页写原因。

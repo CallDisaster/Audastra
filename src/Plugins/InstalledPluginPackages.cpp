@@ -2,7 +2,9 @@
 #include "War3MapCore/Plugins/InstalledPluginPackages.h"
 
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
+#include "War3MapCore/Plugins/PluginMapSettings.h"
 
 #include "War3MapCore/Hash.h"
 
@@ -157,6 +159,18 @@ PackageScan ScanPackage(std::string_view id, const std::filesystem::path& plugin
         const auto* file = findFile(skill.path);
         if (!file) return fail({Error("PLUGIN_PACKAGE_FILE_MISSING", "清单声明的 Skill 文件 " + skill.path + " 不在插件包里。")});
         package.skills.push_back(root / IO::PathFromUtf8(file->relative));
+    }
+    for (const auto& settings : manifest.value->contributes.mapSettings) {
+        // 描述文件在包里（安装清单核对过）且合法才登记；不合法的包整个按装坏处理，不让页面和工具用半份描述。
+        const auto* file = findFile(settings.schema);
+        if (!file) return fail({Error("PLUGIN_PACKAGE_FILE_MISSING", "清单声明的地图设置描述 " + settings.schema + " 不在插件包里。")});
+        auto bytes = IO::ReadFileBytes(root / IO::PathFromUtf8(file->relative), kPluginMapSettingsMaxBytes);
+        if (!bytes.Succeeded() || !bytes.value)
+            return fail({Error("PLUGIN_PACKAGE_FILE_MISSING", "插件包里的地图设置描述 " + settings.schema + " 读不了。")});
+        const bool legacy = !settings.legacyMember.empty();
+        if (auto schema = ParsePluginMapSettingsSchema(id, *bytes.value, legacy); !schema.Succeeded()) return fail(std::move(schema.diagnostics));
+        package.mapSettings = InstalledMapSettings{settings.title, MapSettingsMemberPath(id, settings),
+            std::make_shared<const std::vector<std::byte>>(std::move(*bytes.value))};
     }
     scan.package = std::move(package);
     return scan;

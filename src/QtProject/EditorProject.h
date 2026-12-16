@@ -428,6 +428,16 @@ public:
     [[nodiscard]] Result<MapData::TerrainGround> QueryWarVKMapGround() const;
     // 标记或取消一个装饰物类型为远景；已标 16 个时拒绝第 17 个并说明，不截断。
     [[nodiscard]] Status SetWarVKFarDoodadType(std::string_view rawcode, bool far);
+    // 插件的地图级设置（R4，ProjectPluginMapSettings.cpp）：按运行时登记的插件描述读写。value 是规范 JSON 文本，
+    // 成员不在时为只有 always 字段的空设置；notes 是描述里 checks 的提醒。插件不在时报 PLUGIN_MAP_SETTINGS_ABSENT。
+    struct PluginMapSettingsView {
+        std::string pluginId, title, member, value;
+        bool memberPresent = false;
+        std::vector<Diagnostic> notes;
+    };
+    [[nodiscard]] Result<PluginMapSettingsView> QueryPluginMapSettings(std::string_view pluginId) const;
+    // 一次修改是地图设置撤销栈上的一条记录；与当前值相同时什么也不做。undoLabel 为空时用“修改 <标题> 设置”。
+    [[nodiscard]] Status EditPluginMapSettings(std::string_view pluginId, std::string_view valueJson, const QString& undoLabel = {});
     // 资源路径编辑（AssetEdits.cpp）：改名 / 移动 / 删除地图已有成员或待导入文件。
     // 返回空字符串表示成功，否则为不能修改的原因（非法路径、重名、编辑器管理的文件）。
     [[nodiscard]] QString MoveAsset(const QString& from, const QString& to);
@@ -669,6 +679,8 @@ public:
 private:
     friend class AssetStateCommand;
     friend class WarVKSettingsCommand;
+    friend class PluginMapSettingsCommand;
+    [[nodiscard]] Status PublishPluginMapSettings(std::string_view pluginId, std::string_view valueJson, EditOperation operation);
     // 地图或目录里已有的内容（不含待保存导入）。
     [[nodiscard]] Result<std::optional<std::vector<std::byte>>> ReadBaseOwnedMapMember(const OwnedMemberSpec& spec) const;
     // 只发布资源候选，不入撤销栈；首次修改与撤销重做共用。

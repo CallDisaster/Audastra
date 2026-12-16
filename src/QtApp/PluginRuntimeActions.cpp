@@ -8,6 +8,7 @@
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/BuiltinPlugins.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
+#include "War3MapCore/Plugins/PluginMapSettings.h"
 
 #include <QMenu>
 #include <QToolButton>
@@ -54,6 +55,7 @@ void MainWindow::LoadUserPlugins() {
     for (const auto& problem : War3Map::Plugins::SetRuntimePluginManifests(manifests))
         War3Map::RunLog::Warning("插件", problem.message);
     War3Map::Plugins::SetLoadedThirdPartyPlugins(pluginRuntime_->LoadedPluginIds());
+    War3Map::Plugins::SetLoadedPluginMapSettings(pluginRuntime_->LoadedMapSettings());
     RegisterPluginAgentTools();
     if (pluginsButton_) pluginsButton_->setVisible(pluginRuntime_->HasPluginsMenuItems());
 }

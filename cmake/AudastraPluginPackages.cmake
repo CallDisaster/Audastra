@@ -34,6 +34,8 @@ function(audastra_add_warvk_plugin_package)
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${manifest}" "${package_dir}/plugin.json"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/skills/warvk/SKILL.md"
                 "${package_dir}/skills/warvk/SKILL.md"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/map-settings.json"
+                "${package_dir}/map-settings.json"
             # 旧构建放在程序旁的 Vulkan 后端已不再加载，删掉，免得误以为还在用它。
             COMMAND "${CMAKE_COMMAND}" -E rm -f "${output_dir}/war3-render-vulkan.dll")
         if(AUDASTRA_VULKAN_RENDER_BACKEND)
@@ -49,6 +51,7 @@ function(audastra_add_warvk_plugin_package)
     endif()
     add_custom_target(audastra-warvk-package ALL ${commands}
         DEPENDS "${manifest}" "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/skills/warvk/SKILL.md"
+            "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/map-settings.json"
         COMMENT "Assembling plugins/warvk next to ${programs}" VERBATIM)
     if(AUDASTRA_VULKAN_RENDER_BACKEND)
         add_dependencies(audastra-warvk-package war3-render-vulkan)

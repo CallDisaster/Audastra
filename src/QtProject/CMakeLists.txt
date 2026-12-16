@@ -37,6 +37,7 @@ qt_add_library(War3MapQtProject STATIC
     MapRuntimeSettings.cpp
     ProjectOwnedMembers.cpp
     ProjectWarVKSettings.cpp
+    ProjectPluginMapSettings.cpp
     ProjectSurfaceMaterials.cpp ProjectSurfaceMaterials.h
     AssetEdits.cpp
     ProjectPluginData.cpp

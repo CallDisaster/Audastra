@@ -36,6 +36,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -123,5 +124,17 @@ inline constexpr std::size_t kPluginMapSettingsMaxBytes = 1024 * 1024;
 // 新行的 id：已有最大 id 加 1，没有行时为 1；已到 u64 上限时为空。
 [[nodiscard]] std::optional<std::uint64_t> NextMapSettingsRowId(const PluginMapSettingsSchema& schema,
     std::string_view valueJson, std::string_view tableKey);
+
+// 运行时登记的插件地图设置：官方插件包（登记插件包时，PluginEntries.h 的 InstalledMapSettings）和
+// 加载成功的第三方插件（编辑器加载插件后登记）两层合起来。编辑器、MCP、命令行都查这一张。
+struct PluginMapSettingsEntry {
+    std::string pluginId, title, member;  // member：归档内路径
+    PluginMapSettingsSchema schema;
+};
+using PluginMapSettingsEntries = std::vector<PluginMapSettingsEntry>;
+// 第三方插件这一层（整层替换）；与官方插件重名的忽略。
+void SetLoadedPluginMapSettings(PluginMapSettingsEntries entries);
+[[nodiscard]] std::shared_ptr<const PluginMapSettingsEntries> RuntimePluginMapSettings();
+[[nodiscard]] const PluginMapSettingsEntry* FindPluginMapSettings(const PluginMapSettingsEntries& entries, std::string_view pluginId);
 
 } // namespace War3Map::Plugins

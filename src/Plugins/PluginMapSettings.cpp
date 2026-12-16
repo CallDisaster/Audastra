@@ -1,5 +1,6 @@
 #include "War3MapCore/Plugins/PluginMapSettings.h"
 
+#include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Text/ShortestDecimal.h"
 
 #include <nlohmann/json.hpp>
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <set>
 
 namespace War3Map::Plugins {
@@ -932,6 +934,55 @@ std::optional<std::uint64_t> NextMapSettingsRowId(const PluginMapSettingsSchema&
         }
     if (highest == (std::numeric_limits<std::uint64_t>::max)()) return std::nullopt;
     return highest + 1;
+}
+
+namespace {
+struct RuntimeState {
+    std::mutex mutex;
+    PluginMapSettingsEntries loaded;
+    // 官方层按登记的描述字节缓存：插件包登记换了（测试里会换）就重新解析。持有字节，地址不会被重用。
+    std::vector<std::shared_ptr<const std::vector<std::byte>>> officialKeys;
+    std::shared_ptr<const PluginMapSettingsEntries> merged;
+};
+RuntimeState& Runtime() {
+    static RuntimeState state;
+    return state;
+}
+} // namespace
+
+void SetLoadedPluginMapSettings(PluginMapSettingsEntries entries) {
+    auto& state = Runtime();
+    const std::lock_guard lock(state.mutex);
+    state.loaded = std::move(entries);
+    state.merged.reset();
+}
+
+std::shared_ptr<const PluginMapSettingsEntries> RuntimePluginMapSettings() {
+    const auto packages = RegisteredInstalledPluginPackages().packages;
+    std::vector<std::shared_ptr<const std::vector<std::byte>>> keys;
+    for (const auto& package : packages)
+        if (package.mapSettings && package.mapSettings->schema) keys.push_back(package.mapSettings->schema);
+    auto& state = Runtime();
+    const std::lock_guard lock(state.mutex);
+    if (state.merged && keys == state.officialKeys) return state.merged;
+    auto merged = std::make_shared<PluginMapSettingsEntries>();
+    for (const auto& package : packages) {
+        if (!package.mapSettings || !package.mapSettings->schema) continue;
+        // 扫描时校验过；这里再解析一次，失败（不该发生）就不登记，不用半份描述。
+        auto schema = ParsePluginMapSettingsSchema(package.id, *package.mapSettings->schema, true);
+        if (schema.Succeeded() && schema.value)
+            merged->push_back({package.id, package.mapSettings->title, package.mapSettings->member, std::move(*schema.value)});
+    }
+    for (const auto& entry : state.loaded)
+        if (!FindPluginMapSettings(*merged, entry.pluginId)) merged->push_back(entry);
+    state.officialKeys = std::move(keys);
+    state.merged = std::move(merged);
+    return state.merged;
+}
+
+const PluginMapSettingsEntry* FindPluginMapSettings(const PluginMapSettingsEntries& entries, std::string_view pluginId) {
+    const auto found = std::find_if(entries.begin(), entries.end(), [&](const PluginMapSettingsEntry& entry) { return entry.pluginId == pluginId; });
+    return found == entries.end() ? nullptr : &*found;
 }
 
 } // namespace War3Map::Plugins

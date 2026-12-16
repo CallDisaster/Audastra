@@ -10,6 +10,7 @@
 #include "McpServer.h"
 #include "War3MapCore/Plugins/NotificationQueue.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
+#include "War3MapCore/Plugins/PluginMapSettings.h"
 
 #include <QHash>
 #include <QJsonObject>
@@ -69,6 +70,10 @@ public:
     // 加载 records 里所有已确认的用户目录 Lua 插件（Plugins::IsLoadableLuaPlugin）。只调一次。
     void Load(const std::vector<Plugins::PluginRecord>& records);
     [[nodiscard]] QList<PluginStatus> Statuses() const;
+    // 加载成功的插件 id（登记成“在场”，它们自己的地图成员才可以改）。
+    [[nodiscard]] std::vector<std::string> LoadedPluginIds() const;
+    // 加载成功的插件声明的地图设置（加载前校验过的描述）。
+    [[nodiscard]] Plugins::PluginMapSettingsEntries LoadedMapSettings() const;
     // 把已加载插件清单里的 Agent 工具（mcpTools）登记进 tools（助手与外部 MCP 用的那一份）。
     // 工具执行即调用插件的处理函数，预算记在插件名下；出错或超预算时这次的修改整步撤回。
     void RegisterAgentTools(LiveEditorTools& tools);
@@ -97,16 +102,6 @@ private:
 
     Context context_;
     std::vector<std::unique_ptr<Plugin>> plugins_;
-
-public:
-    // 加载成功的插件 id（登记成“在场”，它们自己的地图成员才可以改）。
-    [[nodiscard]] std::vector<std::string> LoadedPluginIds() const {
-        std::vector<std::string> ids;
-        for (const auto& plugin : plugins_) ids.push_back(plugin->id.toStdString());
-        return ids;
-    }
-
-private:
     std::unique_ptr<LiveEditorTools> tools_;
     QPointer<QMenu> pluginsMenu_;
     bool toolsChanged_ = false;

@@ -14,6 +14,7 @@
 #include "War3MapCore/Plugins/PluginLoad.h"
 #include "War3MapCore/Plugins/PluginLuaHost.h"
 #include "War3MapCore/Plugins/PluginToolPaths.h"
+#include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/SelectionBroadcast.h"
 #include "War3MapCore/Services/CommandRegistry.h"
 #include "McpServer.h"
@@ -146,6 +147,7 @@ struct PluginRuntime::Plugin {
     QHash<QString, QPointer<PluginPanelView>> views;
     std::vector<Plugins::EventBus::Subscription> subscriptions;
     std::vector<std::string> commands;
+    std::optional<Plugins::PluginMapSettingsEntry> mapSettings;  // 清单声明了 mapSettings 时，加载前校验过的描述
 };
 
 PluginRuntime::PluginRuntime(Context context, QObject* parent) : QObject(parent), context_(std::move(context)) {
@@ -225,6 +227,20 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
         plugin->record = record;
         plugin->permissions = prepared.value->manifest.permissions;
         Plugin* raw = plugin.get();
+
+        // 地图设置描述从核对过的快照里取（不再读磁盘）；不合法时不加载这个插件，不用半份描述。
+        if (const auto& declared = prepared.value->manifest.contributes.mapSettings; !declared.empty()) {
+            const auto found = prepared.value->files.find(declared.front().schema);
+            if (found == prepared.value->files.end()) {
+                fail({Diagnostic{DiagnosticSeverity::Error, "Plugins", "PLUGIN_PACKAGE_FILE_MISSING",
+                    "清单声明的地图设置描述 " + declared.front().schema + " 不在插件目录里。", std::nullopt}});
+                continue;
+            }
+            auto schema = Plugins::ParsePluginMapSettingsSchema(record.id, found->second, false);
+            if (!schema.Succeeded() || !schema.value) { fail(schema.diagnostics); continue; }
+            plugin->mapSettings = Plugins::PluginMapSettingsEntry{record.id, declared.front().title,
+                Plugins::MapSettingsMemberPath(record.id, declared.front()), std::move(*schema.value)};
+        }
 
         Plugins::PluginLuaLoad load;
         load.manifest = std::move(prepared.value->manifest);
@@ -327,6 +343,18 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
         SetPluginSettingsLayout(id, Text(raw->host->SettingsLayout()));
         War3Map::RunLog::Info("插件", record.id + " 已加载");
     }
+}
+
+std::vector<std::string> PluginRuntime::LoadedPluginIds() const {
+    std::vector<std::string> ids;
+    for (const auto& plugin : plugins_) ids.push_back(plugin->id.toStdString());
+    return ids;
+}
+
+Plugins::PluginMapSettingsEntries PluginRuntime::LoadedMapSettings() const {
+    Plugins::PluginMapSettingsEntries entries;
+    for (const auto& plugin : plugins_) if (plugin->mapSettings) entries.push_back(*plugin->mapSettings);
+    return entries;
 }
 
 void PluginRuntime::Activate(Plugin& plugin) {

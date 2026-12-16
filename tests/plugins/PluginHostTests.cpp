@@ -1420,6 +1420,10 @@ int CheckAssembledPackage(const std::filesystem::path& directory, std::string_vi
         ? std::string("assembled package has problems") : scanned.problems[0].diagnostics[0].message);
     Require(scanned.packages.size() == 1 && scanned.packages[0].id == "warvk" && scanned.packages[0].version == std::string(version)
             && scanned.packages[0].skills.size() == 1, "assembled warvk package registers with its skill");
+    // R4：包里带地图设置描述（lines 格式、沿用 audastra\warvk.ini）。
+    Require(scanned.packages[0].mapSettings && scanned.packages[0].mapSettings->member == "audastra\\warvk.ini"
+            && scanned.packages[0].mapSettings->schema && !scanned.packages[0].mapSettings->schema->empty(),
+        "assembled warvk package declares its map settings");
     for (const auto& backend : scanned.packages[0].renderBackends)
         Require(backend.dll.path.parent_path() == directory / "plugins" / "warvk" / "bin", "backend lives in the package bin folder");
     // 便携包根（有 manifest.json）下程序在 bin 里；开发构建程序就在这个目录。

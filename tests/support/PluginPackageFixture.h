@@ -7,8 +7,10 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -22,10 +24,16 @@ enum class WarVKEntries { Shown, DisabledByUser };
 class PluginPackageFixture final {
 public:
     // Present 时在临时目录放一个只有 plugin.json 的 warvk 包（插件目录要读清单），不带渲染后端和 Skill。
-    explicit PluginPackageFixture(WarVKPackage package, WarVKEntries entries = WarVKEntries::Shown)
+    // mapSettingsSchema：给了就当包里带地图设置描述（R4，存 audastra\warvk.ini）。
+    explicit PluginPackageFixture(WarVKPackage package, WarVKEntries entries = WarVKEntries::Shown,
+        std::shared_ptr<const std::vector<std::byte>> mapSettingsSchema = {})
         : packages_(Plugins::RegisteredInstalledPluginPackages()), disabled_(Plugins::DisabledPluginEntries()) {
         Plugins::InstalledPluginPackages registered;
-        if (package == WarVKPackage::Present) registered.packages.push_back(MinimalPackage());
+        if (package == WarVKPackage::Present) {
+            registered.packages.push_back(MinimalPackage());
+            if (mapSettingsSchema)
+                registered.packages.back().mapSettings = Plugins::InstalledMapSettings{"WarVK", "audastra\\warvk.ini", std::move(mapSettingsSchema)};
+        }
         Apply(std::move(registered), entries);
     }
     // 指定完整的登记结果（带包根、渲染后端、Skill 路径）；目录由调用方准备。
@@ -62,7 +70,7 @@ private:
         std::filesystem::create_directories(root);
         std::ofstream(root / "plugin.json", std::ios::binary)
             << R"({"schema":1,"id":"warvk","name":"WarVK","version":"0.0.0","api":"^1.0"})";
-        return {std::string(Plugins::kWarVKPluginId), "0.0.0", root, {}, {}};
+        return {std::string(Plugins::kWarVKPluginId), "0.0.0", root, {}, {}, std::nullopt};
     }
 
     Plugins::InstalledPluginPackages packages_;

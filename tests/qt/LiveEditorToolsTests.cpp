@@ -34,6 +34,11 @@
 #include "McpLuaFileTools.h"
 #include "McpWorldViewportTools.h"
 #include "War3MapCore/Plugins/PluginApi.generated.h"
+#include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/BuiltinPlugins.h"
+#include "War3MapCore/Plugins/PluginManifest.h"
+#include "War3MapCore/Plugins/PluginMapSettings.h"
 #include "Commands/MapDataCommands.h"
 #include "War3MapCore/MapData/MapDataFieldEditing.h"
 #include "../PlacementCreationFixtures.h"
@@ -109,6 +114,11 @@ QString ErrorCode(const QJsonObject& result) {
 }
 QString Explain(const QJsonObject& result) {
     return QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
+}
+QString Explain(const std::vector<Diagnostic>& diagnostics) {
+    QStringList lines;
+    for (const auto& item : diagnostics) lines << QString::fromStdString(item.code + " " + item.message);
+    return lines.join(QStringLiteral("; "));
 }
 QJsonObject BindingJson(const TriggerGraphBinding& binding) {
     return {{"source_wtg_sha256", QString::fromStdString(binding.sourceWtgSha256)},
@@ -386,6 +396,7 @@ private slots:
     void GameUiToolsUseHostAndValidateArguments();
     void BatchDeleteTriggersVariablesAndLuaFiles();
     void WarVKSettingsUseSettingsUndoAndRefuseSeventeenth();
+    void PluginMapSettingsStoreMatchesWarVKAndKeepsUnknownKeys();
     void SurfaceMaterialToolsEditTableInOneAssetStep();
     void WarVKToolsFollowPluginSwitch();
     void WarVKLinkPrepareGoesThroughHost();
@@ -3768,6 +3779,109 @@ void LiveEditorToolsTests::SurfaceMaterialToolsEditTableInOneAssetStep() {
     QVERIFY2(rockRemoved.value("ok").toBool(), qPrintable(Explain(rockRemoved)));
     QCOMPARE(assetUndo->count(), 7);
     QCOMPARE(tableText(), edited + "\r\n");
+}
+
+// R4 第 5 步：插件地图设置的通用读写。WarVK 走通用路径写出的字节与原来的写法相同，两条路径改的是同一份设置、
+// 共用地图设置撤销栈；第三方 JSON 插件保留不认识的键；插件不在时拒绝。
+void LiveEditorToolsTests::PluginMapSettingsStoreMatchesWarVKAndKeepsUnknownKeys() {
+    const auto schemaBytes = IO::ReadFileBytes(std::filesystem::path(AUDASTRA_WARVK_MAP_SETTINGS), 1 << 20);
+    QVERIFY(schemaBytes.Succeeded() && schemaBytes.value);
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present, War3Map::Testing::WarVKEntries::Shown,
+        std::make_shared<const std::vector<std::byte>>(*schemaBytes.value));
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    const auto source = std::filesystem::path(f.outputs.filePath("plugin-settings-source.w3x").toStdWString());
+    const std::array<MapArchiveMember, 1> members{{{"audastra\\demo\\settings.json",
+        [] { const std::string text = R"({"zeta":{"from":"2.0"},"count":3})"; std::vector<std::byte> bytes;
+             for (const char c : text) bytes.push_back(static_cast<std::byte>(c)); return bytes; }()}}};
+    QVERIFY(WriteVerifiedArchive(source, members).Succeeded());
+    auto archive = MapArchiveSession::Open(source); QVERIFY(archive.Succeeded());
+    f.project.archiveSession_ = std::make_shared<MapArchiveSession>(std::move(*archive.value));
+    f.project.sourceArchivePath_ = source;
+    f.project.ResetEditTracking();
+    auto* settingsUndo = f.project.mapSettingsUndoStack_;
+    const auto pendingBytes = [&](const QString& member) -> std::optional<std::vector<std::byte>> {
+        const auto key = EditorProject::AssetKey(member);
+        for (const auto& entry : f.project.pendingImports_)
+            if (EditorProject::AssetKey(entry.archivePath) == key && entry.ownedPayload) return *entry.ownedPayload;
+        return std::nullopt;
+    };
+
+    const auto empty = f.project.QueryPluginMapSettings("warvk");
+    QVERIFY2(empty.Succeeded(), qPrintable(Explain(empty.diagnostics)));
+    QVERIFY(!empty.value->memberPresent && empty.value->member == "audastra\\warvk.ini");
+    QCOMPARE(QString::fromStdString(empty.value->value), QStringLiteral(R"({"timing":"timer"})"));
+    const auto edited = f.project.EditPluginMapSettings("warvk",
+        R"({"timing":"timer","camera.limits":{"maxDistance":300000,"nearClip":4},"doodad.far":["L050","L04V"]})");
+    QVERIFY2(edited.Succeeded(), qPrintable(Explain(edited.diagnostics)));
+    QCOMPARE(settingsUndo->count(), 1);
+    QCOMPARE(settingsUndo->undoText(), QStringLiteral("修改 WarVK 设置"));
+    const auto viaStruct = f.project.QueryWarVKMapSettings();
+    QVERIFY(viaStruct.Succeeded() && viaStruct.value->cameraLimits && viaStruct.value->farDoodadTypes.size() == 2);
+    const auto expected = MapData::SerializeWarVKMapSettings(*viaStruct.value);
+    QVERIFY(expected.Succeeded() && pendingBytes("audastra\\warvk.ini") == *expected.value);
+    // 同值不入栈；不合法的值拒绝且不入栈。
+    QVERIFY(f.project.EditPluginMapSettings("warvk", f.project.QueryPluginMapSettings("warvk").value->value).Succeeded());
+    QCOMPARE(settingsUndo->count(), 1);
+    const auto invalid = f.project.EditPluginMapSettings("warvk", R"({"timing":"timer","doodad.far":["L04V","L04V"]})");
+    QVERIFY(!invalid.Succeeded());
+    QCOMPARE(settingsUndo->count(), 1);
+
+    // 旧路径改同一份设置，通用查询看得见；撤销两条回到地图原状，不留待导入文件。
+    QVERIFY(f.project.SetWarVKFarDoodadType("L04X", true).Succeeded());
+    QCOMPARE(settingsUndo->count(), 2);
+    QVERIFY(QString::fromStdString(f.project.QueryPluginMapSettings("warvk").value->value).contains(QStringLiteral("L04X")));
+    settingsUndo->undo();
+    settingsUndo->undo();
+    QVERIFY(f.project.QueryWarVKMapSettings().value == MapData::WarVKMapSettings{});
+    QVERIFY(!pendingBytes("audastra\\warvk.ini"));
+    settingsUndo->redo();
+    QVERIFY(pendingBytes("audastra\\warvk.ini") == *expected.value);
+    // 再用旧路径改：新的一条接在通用这条后面（重做分支丢弃），撤销它回到通用这条写的值。
+    QVERIFY(f.project.SetWarVKFarDoodadType("L04X", true).Succeeded());
+    QCOMPARE(settingsUndo->count(), 2);
+    settingsUndo->undo();
+    QVERIFY(pendingBytes("audastra\\warvk.ini") == *expected.value);
+
+    // 第三方 JSON 插件：登记清单、在场和描述以后可改；不认识的键原样保留；插件不在时只读。
+    const auto demoManifest = Plugins::ParsePluginManifest(std::as_bytes(std::span(std::string_view(
+        R"({"schema":1,"id":"demo","name":"Demo","version":"1.0.0","api":"^1.0","contributes":{"mapSettings":{"schema":"map.json","title":"示例"}}})"))));
+    QVERIFY(demoManifest.Succeeded());
+    const auto demoSchema = Plugins::ParsePluginMapSettingsSchema("demo", std::as_bytes(std::span(std::string_view(
+        R"({"storage":{"order":["mode","count"]},"fields":[{"key":"mode","type":"enum","values":["a","b"],"always":true,"default":"a"},)"
+        R"({"key":"count","type":"integer","min":0,"max":10}]})"))), false);
+    QVERIFY2(demoSchema.Succeeded(), qPrintable(Explain(demoSchema.diagnostics)));
+    struct Restore {
+        ~Restore() {
+            Plugins::SetLoadedPluginMapSettings({});
+            Plugins::SetLoadedThirdPartyPlugins({});
+            (void)Plugins::SetRuntimePluginManifests({});
+        }
+    } restore;
+    QVERIFY(Plugins::SetRuntimePluginManifests(std::vector<Plugins::PluginManifest>{*demoManifest.value}).empty());
+    Plugins::SetLoadedPluginMapSettings({{"demo", "示例", "audastra\\demo\\settings.json", *demoSchema.value}});
+    const auto absentEdit = f.project.EditPluginMapSettings("demo", R"({"mode":"b","count":3})");
+    QVERIFY(!absentEdit.Succeeded()); // 描述在、插件没登记为在场：成员只读
+    QVERIFY(std::any_of(absentEdit.diagnostics.begin(), absentEdit.diagnostics.end(),
+        [](const Diagnostic& item) { return item.code == "PLUGIN_MEMBER_READONLY"; }));
+    Plugins::SetLoadedThirdPartyPlugins({"demo"});
+    const auto demo = f.project.QueryPluginMapSettings("demo");
+    QVERIFY2(demo.Succeeded() && demo.value->memberPresent, qPrintable(Explain(demo.diagnostics)));
+    QCOMPARE(QString::fromStdString(demo.value->value), QStringLiteral(R"({"count":3,"mode":"a","zeta":{"from":"2.0"}})"));
+    const auto undoBefore = settingsUndo->count();
+    QVERIFY(f.project.EditPluginMapSettings("demo", R"({"mode":"b","count":3,"zeta":{"from":"2.0"}})", QStringLiteral("示例改模式")).Succeeded());
+    QCOMPARE(settingsUndo->count(), undoBefore + 1);
+    QCOMPARE(settingsUndo->undoText(), QStringLiteral("示例改模式"));
+    const auto written = pendingBytes("audastra\\demo\\settings.json");
+    QVERIFY(written);
+    const std::string writtenText(reinterpret_cast<const char*>(written->data()), written->size());
+    QVERIFY2(writtenText.find("\"zeta\"") != std::string::npos && writtenText.find("\"mode\"") < writtenText.find("\"zeta\""),
+        writtenText.c_str());
+    QVERIFY(!f.project.EditPluginMapSettings("demo", R"({"mode":"c"})").Succeeded());
+    settingsUndo->undo();
+    QVERIFY(!pendingBytes("audastra\\demo\\settings.json"));
+    // 没有登记描述的插件：报不在。
+    const auto none = f.project.QueryPluginMapSettings("nosuch");
+    QVERIFY(!none.Succeeded() && none.diagnostics.front().code == "PLUGIN_MAP_SETTINGS_ABSENT");
 }
 
 void LiveEditorToolsTests::WarVKSettingsUseSettingsUndoAndRefuseSeventeenth() {
