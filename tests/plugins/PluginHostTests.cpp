@@ -1826,6 +1826,11 @@ int CheckAssembledPackage(const std::filesystem::path& directory, std::string_vi
         "assembled warvk package declares its mapTest.prepare hook on an open point");
     for (const auto& backend : scanned.packages[0].renderBackends)
         Require(backend.dll.path.parent_path() == directory / "plugins" / "warvk" / "bin", "backend lives in the package bin folder");
+    // world.lighting 提供者（平台设计 §11.3）：包里带 bin/warvk-lighting.dll，导出 V1 函数表。
+    Require(scanned.packages[0].lightingProviders.size() == 1 && scanned.packages[0].lightingProviders[0].id == "warvk"
+            && scanned.packages[0].lightingProviders[0].dll.path == directory / "plugins" / "warvk" / "bin" / "warvk-lighting.dll"
+            && std::filesystem::is_regular_file(scanned.packages[0].lightingProviders[0].dll.path),
+        "assembled warvk package declares its lighting provider");
     // R5：包里的 Lua 随包、和源码逐字节相同；数据通路的宿主从装好的包加载，能跑脚本段。
     {
         const War3Map::Testing::PluginPackageFixture registered(scanned);

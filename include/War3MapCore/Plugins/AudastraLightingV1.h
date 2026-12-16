@@ -22,8 +22,6 @@
 #define AUDASTRA_LIGHTING_CALL
 #endif
 
-extern "C" {
-
 inline constexpr std::uint32_t kAudastraLightingAbiV1 = 1;
 inline constexpr char kAudastraGetLightingProviderV1[] = "AudastraGetLightingProviderV1";
 
@@ -113,6 +111,5 @@ struct AudastraLightingProviderV1 {
 };
 
 // DLL 导出：abi 不认识时返回空。返回的表在 DLL 卸载前有效。
+// DLL 里按 extern "C" 导出（名字不修饰）。
 typedef const AudastraLightingProviderV1* (AUDASTRA_LIGHTING_CALL* AudastraGetLightingProviderV1Fn)(std::uint32_t abi);
-
-} // extern "C"
