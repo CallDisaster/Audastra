@@ -48,11 +48,6 @@ double Quantized(double value, int places) {
     return std::round(value * scale) / scale;
 }
 
-const Plugins::MapSettingField* Find(const Plugins::MapSettingField& field, std::string_view key) {
-    const auto found = std::find_if(field.items.begin(), field.items.end(), [&](const Plugins::MapSettingField& item) { return item.key == key; });
-    return found == field.items.end() ? nullptr : &*found;
-}
-
 // 列没有写默认值时的初值：数取 0 并夹到范围内，flag 为假，颜色为白。
 QJsonValue PlainDefault(const Plugins::MapSettingField& item) {
     if (!item.defaultJson.empty()) {

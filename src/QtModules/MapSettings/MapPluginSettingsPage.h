@@ -30,6 +30,7 @@ class MapSettingsTable;
 [[nodiscard]] std::optional<double> MapGroundHeight(const QtProject::EditorProject& project, double x, double y);
 
 class MapPluginSettingsPage final : public QWidget {
+    Q_OBJECT
 public:
     // blocked 返回当前不能提交的原因（如有未应用的地图设置草稿）；report 显示提交失败的原因。
     // 发布会重建地图设置页，提交推迟到事件循环下一轮并以 context 为生命周期。
