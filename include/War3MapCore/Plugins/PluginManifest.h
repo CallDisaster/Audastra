@@ -79,6 +79,21 @@ struct PluginLegacyNames {
     [[nodiscard]] bool Empty() const noexcept { return members.empty() && mcpToolNames.empty() && settingsKeys.empty(); }
 };
 
+// 危险层（平台设计 §8.2）：清单里先声明要挂的 hook，没声明的挂不上。
+enum class PluginHookMode : std::uint8_t { Around, Before, After, Replace };
+[[nodiscard]] std::string_view PluginHookModeName(PluginHookMode mode);
+struct PluginHookDecl {
+    std::string target;   // 服务 id，如 mapTest.prepare
+    PluginHookMode mode = PluginHookMode::Around;
+    std::string reason;   // 给作者看，出现在确认框和插件页
+    int priority = 0;     // 同一处多个 hook：priority 大的在外层，相同时按插件 id
+};
+struct PluginUnsafeDecl {
+    std::vector<PluginHookDecl> hooks;
+    std::vector<PluginVersion> testedEditors;  // 作者测过的编辑器版本；当前版本不在里面时默认不启用
+    std::vector<std::string> compatibleWith, conflictsWith;
+};
+
 struct PluginManifest {
     std::uint32_t schema = 0;
     std::string id, name, publisher, description;
@@ -89,6 +104,9 @@ struct PluginManifest {
     std::vector<PluginRuntimeDecl> runtimes;
     std::vector<PluginPermission> permissions;
     PluginLegacyNames legacy;
+    // 替换层（§4.3）：要实现的服务 id；危险层（§8.2）：hook 声明。没有 unsafe 块时为空。
+    std::vector<std::string> provides;
+    std::optional<PluginUnsafeDecl> unsafe;
     // 解析、校验过的贡献点（接口 1.0 的键）；各注册表在插件加载时使用。
     PluginContributions contributes;
     std::string l10n, help;

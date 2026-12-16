@@ -21,6 +21,7 @@
 #include "War3MapCore/Plugins/PluginReliability.h"
 #include "War3MapCore/Plugins/SelectionBroadcast.h"
 #include "War3MapCore/Plugins/ServiceTable.h"
+#include "War3MapCore/Plugins/HookChain.h"
 #include "War3MapCore/Plugins/SlotRegistry.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
@@ -161,6 +162,32 @@ void TestManifestParsing() {
              "{\"world/x\":\"../y\"}", "{\"world/x\":\"\"}"})
         Require(!Parse(Manifest("demo", std::string(",\"legacy\":{\"settingsKeys\":") + bad + "}")).Succeeded(),
             std::string("bad legacy settings keys rejected: ") + bad);
+    // 替换层与危险层的声明（§4.3、§8.2）。
+    const auto risky = Parse(Manifest("demo", ",\"provides\":[\"world.lighting\",\"mapTest.prepare\"],\"unsafe\":{\"hooks\":["
+        "{\"target\":\"mapTest.prepare\",\"mode\":\"before\",\"reason\":\"写联动环境变量\",\"priority\":100},"
+        "{\"target\":\"world.viewport.frame\",\"mode\":\"after\",\"reason\":\"探针\"}],"
+        "\"testedEditors\":[\"0.6.0\"],\"compatibleWith\":[\"other\"]}"));
+    Require(risky.Succeeded() && risky.value->provides.size() == 2 && risky.value->unsafe && risky.value->unsafe->hooks.size() == 2
+            && risky.value->unsafe->hooks[0].mode == PluginHookMode::Before && risky.value->unsafe->hooks[0].priority == 100
+            && risky.value->unsafe->hooks[1].priority == 0 && PluginHookModeName(risky.value->unsafe->hooks[1].mode) == "after"
+            && risky.value->unsafe->testedEditors.size() == 1 && risky.value->unsafe->testedEditors[0] == PluginVersion{0, 6, 0}
+            && risky.value->unsafe->compatibleWith == std::vector<std::string>{"other"},
+        "provides and unsafe parsed");
+    Require(!Parse(Manifest("demo")).value->unsafe, "no unsafe block by default");
+    Require(HasCode(Parse(Manifest("demo", ",\"provides\":[\"save.pipeline\"]")).diagnostics, "PLUGIN_MANIFEST_PROVIDES"),
+        "replacing a flow service needs an unsafe block");
+    Require(Parse(Manifest("demo", ",\"provides\":[\"triggers.view\"]")).Succeeded(), "view services may be replaced without unsafe");
+    for (const char* bad : {",\"provides\":[\"plugins.catalog\"]", ",\"provides\":[\"save.backup\"]", ",\"provides\":[\"Bad id\"]",
+             ",\"provides\":[\"a.b\",\"a.b\"]", ",\"unsafe\":{\"hookz\":[]}",
+             ",\"unsafe\":{\"hooks\":[{\"target\":\"save.commit\",\"mode\":\"after\",\"reason\":\"x\"}]}",
+             ",\"unsafe\":{\"hooks\":[{\"target\":\"a.b\",\"mode\":\"wrap\",\"reason\":\"x\"}]}",
+             ",\"unsafe\":{\"hooks\":[{\"target\":\"a.b\",\"mode\":\"after\",\"reason\":\"\"}]}",
+             ",\"unsafe\":{\"hooks\":[{\"target\":\"a.b\",\"mode\":\"after\"}]}",
+             ",\"unsafe\":{\"hooks\":[{\"target\":\"a.b\",\"mode\":\"after\",\"reason\":\"x\",\"priority\":5000}]}",
+             ",\"unsafe\":{\"hooks\":[{\"target\":\"a.b\",\"mode\":\"after\",\"reason\":\"x\"},{\"target\":\"a.b\",\"mode\":\"before\",\"reason\":\"y\"}]}",
+             ",\"unsafe\":{\"testedEditors\":[\"x\"]}", ",\"unsafe\":{\"conflictsWith\":[\"demo\"]}",
+             ",\"unsafe\":{\"compatibleWith\":[\"Bad\"]}"})
+        Require(!Parse(Manifest("demo", bad)).Succeeded(), std::string("bad provides/unsafe rejected: ") + bad);
     Require(full.value->contributes.commands.size() == 1 && full.value->contributes.commands[0].handler == "run"
             && full.value->description == "示例" && full.value->editor,
         "contributes parsed");
@@ -218,6 +245,114 @@ void TestContributionRegistry() {
     Require(HasCode(registry.Add("", "x", 0, 0).diagnostics, "PLUGIN_CONTRIBUTION_INVALID"), "empty plugin id rejected");
     registry.RemovePlugin("demo");
     Require(!registry.Find("demo", "x") && registry.Size() == 1 && registry.Revision() > revision, "remove plugin contributions");
+}
+
+// hook 链（平台设计 §8.1）：顺序确定、next 只能调一次、before/after 截不断链、around 不调 next 按 replace 记下。
+void TestHookChain() {
+    struct Call {
+        std::vector<std::string> trace;
+        int value = 0;
+    };
+    const auto info = [](std::string id, PluginHookMode mode, int priority = 0) {
+        return HookInfo{std::move(id), "mapTest.prepare", "测试", mode, priority};
+    };
+    const HookChain<Call>::Base base = [](Call& call) {
+        call.trace.push_back("base");
+        call.value += 1;
+        return Status::Ok();
+    };
+    {
+        HookChain<Call> chain("mapTest.prepare");
+        Call call;
+        Require(chain.Call(call, base).Succeeded() && call.trace == std::vector<std::string>{"base"}, "empty chain calls base");
+        // 登记顺序打乱：priority 大的在外层，相同时按插件 id。
+        Require(chain.AddStep(info("zed", PluginHookMode::Before), [](Call& c) { c.trace.push_back("zed"); return Status::Ok(); }).Succeeded()
+                && chain.AddAround(info("mid", PluginHookMode::Around, 50), [](Call& c, const HookChain<Call>::Next& next) {
+                       c.trace.push_back("mid>");
+                       auto status = next();
+                       c.trace.push_back("<mid");
+                       return status;
+                   }).Succeeded()
+                && chain.AddStep(info("alpha", PluginHookMode::After), [](Call& c) { c.trace.push_back("alpha"); c.value *= 10; return Status::Ok(); }).Succeeded()
+                && chain.AddStep(info("top", PluginHookMode::Before, 100), [](Call& c) { c.trace.push_back("top"); return Status::Ok(); }).Succeeded(),
+            "hooks registered");
+        const auto hooks = chain.Hooks();
+        Require(hooks.size() == 4 && hooks[0].pluginId == "top" && hooks[1].pluginId == "mid" && hooks[2].pluginId == "alpha"
+                && hooks[3].pluginId == "zed",
+            "chain order: priority first, then plugin id");
+        std::vector<std::string> records;
+        chain.SetCallRecorder([&](const HookInfo* current) { records.push_back(current ? current->pluginId : "-"); });
+        Require(chain.Call(call, base).Succeeded() && call.value == 10
+                && call.trace == std::vector<std::string>{"top", "mid>", "zed", "base", "alpha", "<mid"},
+            "before / around / after run in chain order around the base");
+        Require(records == std::vector<std::string>{"top", "-", "mid", "-", "zed", "-", "alpha", "-", "mid", "-"},
+            "call records name the running hook and fall back to the host between hooks");
+        chain.Freeze();
+        Require(HasCode(chain.AddStep(info("late", PluginHookMode::Before), [](Call&) { return Status::Ok(); }).diagnostics, "PLUGIN_HOOK_REFUSED"),
+            "frozen chain refuses new hooks");
+        Require(chain.ObservedReplacers().empty(), "around that calls next is not a replacer");
+    }
+    {
+        HookChain<Call> chain("mapTest.prepare");
+        Require(HasCode(chain.AddStep(info("a", PluginHookMode::Around), [](Call&) { return Status::Ok(); }).diagnostics, "PLUGIN_HOOK_REFUSED")
+                && HasCode(chain.AddAround(info("a", PluginHookMode::After), {}).diagnostics, "PLUGIN_HOOK_REFUSED"),
+            "mode and function kind must match");
+        HookInfo other = info("a", PluginHookMode::Before);
+        other.target = "world.viewport.frame";
+        Require(HasCode(chain.AddStep(other, [](Call&) { return Status::Ok(); }).diagnostics, "PLUGIN_HOOK_REFUSED"), "target must match the chain");
+        Require(chain.AddStep(info("a", PluginHookMode::Before), [](Call&) { return Status::Ok(); }).Succeeded()
+                && HasCode(chain.AddStep(info("a", PluginHookMode::After), [](Call&) { return Status::Ok(); }).diagnostics, "PLUGIN_HOOK_REFUSED"),
+            "one hook per plugin per target");
+    }
+    {
+        // next 调两次：第二次报错、不执行；原实现只跑一次。
+        HookChain<Call> chain("mapTest.prepare");
+        Require(chain.AddAround(info("twice", PluginHookMode::Around), [](Call&, const HookChain<Call>::Next& next) {
+            const auto first = next();
+            const auto second = next();
+            return first.Succeeded() ? second : first;
+        }).Succeeded(), "twice registered");
+        Call call;
+        const auto status = chain.Call(call, base);
+        Require(HasCode(status.diagnostics, "PLUGIN_HOOK_NEXT_TWICE") && call.value == 1, "second next is refused and the base runs once");
+    }
+    {
+        // 失败的 before 截断后面的调用；around 不调 next 实测为 replace，和别的 hook 同处算冲突。
+        HookChain<Call> chain("mapTest.prepare");
+        Require(chain.AddStep(info("stop", PluginHookMode::Before, 10), [](Call&) { return Status::Failure("plugin:stop", "X", "x"); }).Succeeded(),
+            "stop registered");
+        Call call;
+        Require(HasCode(chain.Call(call, base).diagnostics, "X") && call.value == 0, "failing before stops the call");
+        HookChain<Call> swallow("mapTest.prepare");
+        Require(swallow.AddAround(info("eat", PluginHookMode::Around, 5), [](Call& c, const HookChain<Call>::Next&) { c.value = 42; return Status::Ok(); }).Succeeded()
+                && swallow.AddStep(info("tail", PluginHookMode::Before), [](Call& c) { c.trace.push_back("tail"); return Status::Ok(); }).Succeeded(),
+            "swallow registered");
+        Call eaten;
+        Require(swallow.Call(eaten, base).Succeeded() && eaten.value == 42 && eaten.trace.empty()
+                && swallow.ObservedReplacers() == std::vector<std::string>{"eat"},
+            "around without next replaces the rest of the chain and is recorded");
+        const auto hooks = swallow.Hooks();
+        const auto conflicts = FindHookConflicts(hooks, swallow.ObservedReplacers());
+        Require(conflicts.size() == 1 && conflicts[0].target == "mapTest.prepare" && conflicts[0].replacers == std::vector<std::string>{"eat"}
+                && conflicts[0].others == std::vector<std::string>{"tail"},
+            "observed replacer next to another hook is a conflict");
+        const std::vector<HookInfo> alone{info("solo", PluginHookMode::Replace)};
+        Require(FindHookConflicts(alone, {}).empty(), "a lone replace is not a conflict");
+        const std::vector<HookInfo> pair{info("one", PluginHookMode::Replace), info("two", PluginHookMode::After)};
+        Require(FindHookConflicts(pair, {}).size() == 1, "declared replace next to another hook is a conflict");
+    }
+    // 这一版开放的挂点：只有 WarVK 用到的两处，每处只开一种方式；内核保留的和流程类服务都挂不上。
+    const auto decl = [](std::string target, PluginHookMode mode) { return PluginHookDecl{std::move(target), mode, "r", 0}; };
+    Require(CheckHookDeclaration(decl("mapTest.prepare", PluginHookMode::Before), "demo").Succeeded()
+            && CheckHookDeclaration(decl("world.viewport.frame", PluginHookMode::After), "demo").Succeeded(),
+        "the two open hook points accept their mode");
+    for (const auto& closed : {decl("mapTest.prepare", PluginHookMode::Around), decl("world.viewport.frame", PluginHookMode::Before),
+             decl("save.pipeline", PluginHookMode::Around), decl("script.build", PluginHookMode::After),
+             decl("resources.resolve", PluginHookMode::Before), decl("mapTest.launch", PluginHookMode::Before),
+             decl("save.commit", PluginHookMode::After), decl("plugins.catalog", PluginHookMode::After)})
+        Require(HasCode(CheckHookDeclaration(closed, "demo").diagnostics, "PLUGIN_HOOK_TARGET_CLOSED"),
+            "closed hook point refused: " + closed.target + " " + std::string(PluginHookModeName(closed.mode)));
+    Require(OpenHookPoints().size() == 2, "0.6.0 opens exactly two hook points");
 }
 
 void TestServiceTable() {
@@ -894,6 +1029,47 @@ void TestCatalog() {
     Require(ScanPluginCatalog(options)[1].state == PluginState::SafeMode, "safe mode lists but skips external plugins");
     options.maxPlugins = 1;
     Require(ScanPluginCatalog(options).size() == 2, "scan stops at the plugin limit");
+
+    // 危险层（§8.2、§8.4）：不开放的挂点不加载；没测过这一版的默认不启用，“仍然尝试”后照常；第一级安全模式停掉
+    // 危险层和替换层，标准层照常。
+    {
+        TempDirectory root;
+        const std::string tested = ",\"unsafe\":{\"hooks\":[{\"target\":\"mapTest.prepare\",\"mode\":\"before\",\"reason\":\"r\"}],"
+            "\"testedEditors\":[\"0.6.0\"]}";
+        WritePlugin(root.Path(), "closed", Manifest("closed", ",\"unsafe\":{\"hooks\":[{\"target\":\"save.pipeline\",\"mode\":\"around\","
+            "\"reason\":\"r\"}],\"testedEditors\":[\"0.6.0\"]}"));
+        WritePlugin(root.Path(), "hooker", Manifest("hooker", tested));
+        WritePlugin(root.Path(), "plain", Manifest("plain"));
+        WritePlugin(root.Path(), "viewer", Manifest("viewer", ",\"provides\":[\"triggers.view\"]"));
+        PluginCatalogOptions danger;
+        danger.roots = {{PluginLocation::Installed, root.Path()}};
+        danger.enabled = {"closed", "hooker", "plain", "viewer"};
+        danger.editorVersion = {0, 6, 0};
+        const auto find = [](const std::vector<PluginRecord>& list, std::string_view id) {
+            return *std::find_if(list.begin(), list.end(), [&](const PluginRecord& record) { return record.id == id; });
+        };
+        auto listed = ScanPluginCatalog(danger);
+        Require(find(listed, "closed").state == PluginState::Incompatible && HasCode(find(listed, "closed").diagnostics, "PLUGIN_HOOK_TARGET_CLOSED"),
+            "a hook on a closed point keeps the plugin from loading");
+        Require(find(listed, "hooker").state == PluginState::NotLoaded && find(listed, "plain").state == PluginState::NotLoaded
+                && find(listed, "viewer").state == PluginState::NotLoaded,
+            "tested dangerous plugin, standard plugin and view replacement load normally");
+        danger.editorVersion = {0, 6, 1};
+        listed = ScanPluginCatalog(danger);
+        Require(find(listed, "hooker").state == PluginState::Incompatible && HasCode(find(listed, "hooker").diagnostics, "PLUGIN_UNSAFE_UNTESTED")
+                && find(listed, "viewer").state == PluginState::NotLoaded,
+            "a dangerous plugin not tested on this editor stays off; a view replacement has no tested list");
+        danger.tryUntested = {"hooker"};
+        Require(find(ScanPluginCatalog(danger), "hooker").state == PluginState::NotLoaded, "try anyway lets the untested plugin load");
+        danger.safeModeUnsafe = true;
+        listed = ScanPluginCatalog(danger);
+        Require(find(listed, "hooker").state == PluginState::SafeMode && find(listed, "viewer").state == PluginState::SafeMode
+                && find(listed, "plain").state == PluginState::NotLoaded,
+            "safe mode level one stops dangerous and replacing plugins and keeps standard ones");
+        Require(UsesUnsafeLayer(*find(listed, "hooker").manifest) && !UsesUnsafeLayer(*find(listed, "viewer").manifest)
+                && ChangesEditorInternals(*find(listed, "viewer").manifest) && !ChangesEditorInternals(*find(listed, "plain").manifest),
+            "layer helpers");
+    }
 }
 
 // 接口 1.0 的贡献点：字段严格，路径不越出插件目录或插件成员目录，脚本段至少依赖一个自有成员。
@@ -979,6 +1155,10 @@ void TestLocationRules() {
         PluginLocation::Project), "PLUGIN_PROJECT_DECLARATIVE_ONLY"), "project plugins cannot carry function libraries");
     Require(HasCode(CheckPluginLocation(manifest(",\"contributes\":{\"skills\":[{\"path\":\"SKILL.md\"}]}"),
         PluginLocation::Project), "PLUGIN_PROJECT_DECLARATIVE_ONLY"), "project plugins cannot carry skills");
+    Require(HasCode(CheckPluginLocation(manifest(",\"provides\":[\"triggers.view\"]"), PluginLocation::Project),
+        "PLUGIN_PROJECT_DECLARATIVE_ONLY"), "project plugins cannot replace services");
+    Require(HasCode(CheckPluginLocation(manifest(",\"unsafe\":{\"testedEditors\":[\"0.6.0\"]}"), PluginLocation::Project),
+        "PLUGIN_PROJECT_DECLARATIVE_ONLY"), "project plugins cannot use the dangerous layer");
     Require(CheckPluginLocation(manifest(lua + ",\"permissions\":[\"map.read\",\"map.edit\",\"map.save\"]"), PluginLocation::User).empty(),
         "user plugins may use Lua and map permissions");
     Require(HasCode(CheckPluginLocation(manifest(",\"runtimes\":{\"native\":{\"dll\":\"bin/x.dll\",\"abi\":1}}"), PluginLocation::User),
@@ -1050,7 +1230,8 @@ void TestConsentCatalog() {
     Require(find(records, "demo").state == PluginState::Invalid && HasCode(find(records, "demo").diagnostics, "PLUGIN_FOLDER_TOO_LARGE"),
         "oversized plugin folders are refused");
 
-    for (const auto* key : {"plugins/grants/demo", "PLUGINS\\Enabled", "/plugins/project/abc/enabled", "plugins/disabled", "plugins/grants"})
+    for (const auto* key : {"plugins/grants/demo", "PLUGINS\\Enabled", "/plugins/project/abc/enabled", "plugins/disabled", "plugins/grants",
+             "plugins/tryUntested"})
         Require(IsProtectedPluginSettingsKey(key), std::string("protected settings key ") + key);
     for (const auto* key : {"plugins/demo/x", "plugins/enabledx", "plugins", "ui/theme"})
         Require(!IsProtectedPluginSettingsKey(key), std::string("ordinary settings key ") + key);
@@ -1780,6 +1961,11 @@ void TestPluginDescription() {
     const auto bare = Parse(Manifest("bare"));
     Require(bare.Succeeded() && PluginContributionLines(*bare.value) == std::vector<std::string>{"不往编辑器里加任何东西"}
             && PluginContributionCounts(bare.value->contributes).empty(), "a plugin that adds nothing says so");
+    const auto risky = Parse(Manifest("risky", ",\"provides\":[\"triggers.view\"],\"unsafe\":{\"hooks\":["
+        "{\"target\":\"mapTest.prepare\",\"mode\":\"before\",\"reason\":\"写联动环境变量\"}]}"));
+    Require(risky.Succeeded() && PluginContributionLines(*risky.value) == std::vector<std::string>{
+                "替换编辑器的部件：triggers.view", "底层改动：mapTest.prepare（调用前）：写联动环境变量"},
+        "replacements and hooks are listed one by one");
 
     const std::vector<PluginPermission> permissions{PluginPermission::MapSave, PluginPermission::MapRead};
     // 指纹是 64 位十六进制的 SHA-256；短了的授权记录读回时会被丢弃。
@@ -1870,6 +2056,7 @@ int wmain(int argc, wchar_t* argv[]) {
         TestManifestParsing();
         TestContributionRegistry();
         TestServiceTable();
+        TestHookChain();
         TestSlotRegistry();
         TestEventBus();
         TestNotificationQueue();

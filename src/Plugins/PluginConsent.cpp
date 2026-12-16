@@ -155,6 +155,7 @@ bool IsProtectedPluginSettingsKey(std::string_view key) {
     std::replace(normalized.begin(), normalized.end(), '\\', '/');
     while (normalized.starts_with('/')) normalized.erase(0, 1);
     return normalized == "plugins/enabled" || normalized == "plugins/disabled" || normalized == "plugins/grants"
+        || normalized == "plugins/tryuntested"
         || normalized.starts_with("plugins/grants/") || normalized == "plugins/project" || normalized.starts_with("plugins/project/");
 }
 

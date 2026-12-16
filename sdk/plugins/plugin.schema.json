@@ -52,6 +52,32 @@
           "description": "旧的编辑器设置键 → 插件设置里的新键；启动时迁移一次，之后只读新键" }
       }
     },
+    "provides": {
+      "description": "替换层：要实现的服务 id（如 triggers.view、world.lighting）。替换流程类服务（save.pipeline、script.build、resources.resolve、mapTest.prepare、mapTest.launch）要同时写 unsafe。项目目录插件不能用。",
+      "type": "array", "maxItems": 16, "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9]*(\\.[a-z][a-zA-Z0-9]*)*$" }
+    },
+    "unsafe": {
+      "description": "危险层：先声明要挂的 hook，没声明的目标挂不上。只能来自安装目录或用户目录。",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "hooks": {
+          "type": "array", "maxItems": 64,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["target", "mode", "reason"],
+            "properties": {
+              "target": { "type": "string", "description": "服务 id" },
+              "mode": { "enum": ["around", "before", "after", "replace"] },
+              "reason": { "type": "string", "minLength": 1, "maxLength": 200, "description": "给作者看，出现在确认框和插件页" },
+              "priority": { "type": "integer", "minimum": -1000, "maximum": 1000, "default": 0 }
+            }
+          }
+        },
+        "testedEditors": { "type": "array", "maxItems": 32, "items": { "type": "string" }, "description": "测过的编辑器版本；当前版本不在里面时默认不启用" },
+        "compatibleWith": { "type": "array", "maxItems": 64, "items": { "type": "string", "pattern": "^[a-z][a-z0-9]{1,31}$" } },
+        "conflictsWith": { "type": "array", "maxItems": 64, "items": { "type": "string", "pattern": "^[a-z][a-z0-9]{1,31}$" } }
+      }
+    },
     "contributes": { "$ref": "#/$defs/contributes" },
     "l10n": { "$ref": "#/$defs/path" },
     "help": { "$ref": "#/$defs/path" }

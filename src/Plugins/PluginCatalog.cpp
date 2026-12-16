@@ -3,6 +3,8 @@
 
 #include "War3MapCore/IO/FileBytes.h"
 
+#include "War3MapCore/Plugins/HookChain.h"
+
 #include <algorithm>
 #include <system_error>
 
@@ -10,6 +12,17 @@ namespace War3Map::Plugins {
 namespace {
 Diagnostic Error(std::string code, std::string message) {
     return Diagnostic{DiagnosticSeverity::Error, "Plugins", std::move(code), std::move(message), std::nullopt};
+}
+
+// 清单里声明了这一版不开放的挂点：整个插件不加载（渲染会话 12-16 意见 1：流程类服务本版不开放）。
+std::vector<Diagnostic> ClosedHook(const PluginManifest& manifest) {
+    std::vector<Diagnostic> refused;
+    if (!manifest.unsafe) return refused;
+    for (const auto& hook : manifest.unsafe->hooks) {
+        auto checked = CheckHookDeclaration(hook, manifest.id);
+        refused.insert(refused.end(), checked.diagnostics.begin(), checked.diagnostics.end());
+    }
+    return refused;
 }
 
 PluginRecord Builtin(std::string_view id, std::string name, const PluginVersion& editorVersion) {
@@ -102,8 +115,16 @@ PluginRecord ReadCandidate(PluginLocation location, const std::filesystem::path&
         record.state = PluginState::Incompatible;
         record.diagnostics.push_back(Error("PLUGIN_EDITOR_INCOMPATIBLE",
             "插件要求编辑器 " + manifest.value->editor->text + "，当前是 " + FormatPluginVersion(options.editorVersion) + "。"));
-    } else if (options.safeMode) {
+    } else if (const auto closed = ClosedHook(*manifest.value); !closed.empty()) {
+        record.state = PluginState::Incompatible;
+        record.diagnostics = closed;
+    } else if (options.safeMode || (options.safeModeUnsafe && ChangesEditorInternals(*manifest.value))) {
         record.state = PluginState::SafeMode;
+    } else if (UsesUnsafeLayer(*manifest.value) && !TestedOnEditor(*manifest.value, options.editorVersion)
+        && std::find(options.tryUntested.begin(), options.tryUntested.end(), record.id) == options.tryUntested.end()) {
+        record.state = PluginState::Incompatible;
+        record.diagnostics.push_back(Error("PLUGIN_UNSAFE_UNTESTED",
+            "这个插件改动编辑器底层，作者没有在编辑器 " + FormatPluginVersion(options.editorVersion) + " 上测过；可以在插件页选“仍然尝试”。"));
     } else if (std::find(options.autoDisabled.begin(), options.autoDisabled.end(), record.id) != options.autoDisabled.end()) {
         record.state = PluginState::AutoDisabled;
     } else if (std::find(enabledList.begin(), enabledList.end(), record.id) == enabledList.end()) {
@@ -119,6 +140,18 @@ PluginRecord ReadCandidate(PluginLocation location, const std::filesystem::path&
     return record;
 }
 } // namespace
+
+bool UsesUnsafeLayer(const PluginManifest& manifest) noexcept { return manifest.unsafe.has_value(); }
+
+bool ChangesEditorInternals(const PluginManifest& manifest) noexcept {
+    return manifest.unsafe.has_value() || !manifest.provides.empty();
+}
+
+bool TestedOnEditor(const PluginManifest& manifest, const PluginVersion& editorVersion) {
+    if (!manifest.unsafe) return true;
+    const auto& tested = manifest.unsafe->testedEditors;
+    return std::find(tested.begin(), tested.end(), editorVersion) != tested.end();
+}
 
 std::vector<Diagnostic> CheckPluginLocation(const PluginManifest& manifest, PluginLocation location) {
     std::vector<Diagnostic> refused;
@@ -139,6 +172,9 @@ std::vector<Diagnostic> CheckPluginLocation(const PluginManifest& manifest, Plug
         if (!manifest.contributes.renderBackends.empty())
             refuse("PLUGIN_CONTRIBUTION_NOT_ALLOWED", "只有随编辑器发布的插件可以提供渲染后端。");
     }
+    // 危险层和替换层只能来自安装目录或用户目录（§8.5 不变量 2、3）。
+    if (location == PluginLocation::Project && (manifest.unsafe || !manifest.provides.empty()))
+        refuse("PLUGIN_PROJECT_DECLARATIVE_ONLY", "项目目录插件不能声明 provides 或 unsafe。");
     if (location == PluginLocation::Project) {
         // 项目目录随地图文件夹一起被下载、复制；这里的插件不能运行代码，也不能带函数库包（会写进工具链目录、
         // 把 JASS 带进以后保存的图）和 Skill（给 AI 助手看的指令，是提示注入的入口）。

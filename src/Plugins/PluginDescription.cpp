@@ -69,6 +69,13 @@ std::vector<std::string> PluginContributionLines(const PluginManifest& manifest)
     if (!c.assetChecks.empty())
         lines.push_back("资源检查提醒：" + Listed(Names(c.assetChecks, [](const AssetCheckDecl& item) { return item.code; })));
     if (!manifest.legacy.Empty()) lines.push_back("沿用已发布的成员、工具名或设置键（只限官方插件）");
+    // 底层改动放在最后、逐项写明（平台设计 §8.4：插件页和确认框逐项列出它挂的每一处和要替换的每个服务）。
+    if (!manifest.provides.empty()) lines.push_back("替换编辑器的部件：" + Listed(manifest.provides));
+    if (manifest.unsafe)
+        for (const auto& hook : manifest.unsafe->hooks) {
+            static constexpr std::string_view kModeText[] = {"包住调用", "调用前", "调用后", "整个替掉"};
+            lines.push_back("底层改动：" + hook.target + "（" + std::string(kModeText[static_cast<int>(hook.mode)]) + "）：" + hook.reason);
+        }
     if (lines.empty()) lines.push_back("不往编辑器里加任何东西");
     return lines;
 }

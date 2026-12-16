@@ -45,6 +45,10 @@ struct PluginCatalogOptions {
     std::vector<std::pair<PluginLocation, std::filesystem::path>> roots;
     PluginVersion editorVersion;
     bool safeMode = false;
+    // 安全模式第一级“停用底层改动”（平台设计 §8.4）：第三方的危险层、替换层插件不加载，标准层照常。
+    bool safeModeUnsafe = false;
+    // 作者在插件页对“没测过这一版编辑器”的危险层插件点过“仍然尝试”的 id（plugins/tryUntested，只由内核写）。
+    std::vector<std::string> tryUntested;
     std::vector<std::string> enabled;         // 用户启用的安装目录、用户目录插件 id（plugins/enabled）
     std::vector<std::string> projectEnabled;  // 当前项目里启用的项目目录插件 id（plugins/project/<项目>/enabled）
     std::vector<PluginGrant> grants;          // 用户目录、项目目录插件的确认记录（plugins/grants/<id>）
@@ -52,6 +56,13 @@ struct PluginCatalogOptions {
     PluginFolderLimits folderLimits;
     std::size_t maxPlugins = 256;
 };
+
+// 危险层：清单有 unsafe 块。替换层：provides 不为空。两者都在安全模式第一级停用。
+[[nodiscard]] bool UsesUnsafeLayer(const PluginManifest& manifest) noexcept;
+[[nodiscard]] bool ChangesEditorInternals(const PluginManifest& manifest) noexcept;
+// 危险层插件声明测过的编辑器版本里有没有当前版本（只比主.次.修订）。
+[[nodiscard]] bool TestedOnEditor(const PluginManifest& manifest, const PluginVersion& editorVersion);
+inline constexpr std::string_view kTryUntestedPluginsSettingsKey = "plugins/tryUntested";
 
 [[nodiscard]] std::string_view PluginLocationName(PluginLocation location);
 [[nodiscard]] std::string_view PluginStateName(PluginState state);

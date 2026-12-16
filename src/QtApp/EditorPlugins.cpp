@@ -105,6 +105,8 @@ std::vector<Plugins::PluginRecord> ScanEditorPlugins(const std::filesystem::path
     options.safeMode = PluginSafeMode();
     options.autoDisabled = PluginAutoDisabledIds();
     QSettings settings;
+    for (const auto& id : settings.value(Text(Plugins::kTryUntestedPluginsSettingsKey)).toStringList())
+        options.tryUntested.push_back(id.toStdString());
     QStringList granted;
     const auto readGrant = [&](const QString& id) {
         if (granted.contains(id)) return;

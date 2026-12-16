@@ -2,6 +2,7 @@
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
+#include "War3MapCore/Plugins/ServiceTable.h"
 
 #include "ContributionsJson.h"
 
@@ -164,6 +165,16 @@ std::optional<PluginPermission> ParsePluginPermission(std::string_view name) {
     return std::nullopt;
 }
 
+std::string_view PluginHookModeName(PluginHookMode mode) {
+    switch (mode) {
+    case PluginHookMode::Around: return "around";
+    case PluginHookMode::Before: return "before";
+    case PluginHookMode::After: return "after";
+    case PluginHookMode::Replace: return "replace";
+    }
+    return "around";
+}
+
 std::string_view PluginPermissionName(PluginPermission permission) {
     switch (permission) {
     case PluginPermission::MapRead: return "map.read";
@@ -189,7 +200,7 @@ Output ParsePluginManifest(std::span<const std::byte> bytes) {
         return Fail("PLUGIN_MANIFEST_JSON", std::string("插件清单不是有效的 JSON：第 ") + std::to_string(error.byte) + " 字节附近。");
     }
     if (!root.is_object()) return Fail("PLUGIN_MANIFEST_JSON", "插件清单的顶层必须是对象。");
-    static constexpr std::array<std::string_view, 15> kTopLevel{"schema", "id", "name", "description", "version", "publisher",
+    static constexpr std::array<std::string_view, 17> kTopLevel{"provides", "unsafe", "schema", "id", "name", "description", "version", "publisher",
         "api", "editor", "requires", "runtimes", "permissions", "legacy", "contributes", "l10n", "help"};
     if (const auto unknown = UnknownField(root, kTopLevel))
         return Fail("PLUGIN_MANIFEST_FIELD", "插件清单有不认识的字段“" + *unknown + "”。");
@@ -331,6 +342,82 @@ Output ParsePluginManifest(std::span<const std::byte> bytes) {
             }
         }
     }
+
+    if (HasField(root, "provides")) {
+        const auto services = StringArray(root["provides"]);
+        if (!services || services->size() > 16) return Fail("PLUGIN_MANIFEST_FIELD", "provides 是服务 id 的数组，最多 16 项。");
+        for (const auto& service : *services) {
+            if (!IsValidServiceId(service) || IsKernelReservedServiceId(service))
+                return Fail("PLUGIN_MANIFEST_PROVIDES", "provides 里的“" + service + "”不是可替换的服务 id。");
+            if (std::find(manifest.provides.begin(), manifest.provides.end(), service) != manifest.provides.end())
+                return Fail("PLUGIN_MANIFEST_PROVIDES", "provides 里的“" + service + "”重复。");
+            manifest.provides.push_back(service);
+        }
+    }
+    if (HasField(root, "unsafe")) {
+        const auto& unsafe = root["unsafe"];
+        static constexpr std::array<std::string_view, 4> kFields{"hooks", "testedEditors", "compatibleWith", "conflictsWith"};
+        if (!unsafe.is_object() || UnknownField(unsafe, kFields))
+            return Fail("PLUGIN_MANIFEST_UNSAFE", "unsafe 只能有 hooks、testedEditors、compatibleWith、conflictsWith。");
+        PluginUnsafeDecl decl;
+        if (unsafe.contains("hooks")) {
+            const auto& hooks = unsafe["hooks"];
+            if (!hooks.is_array() || hooks.size() > 64) return Fail("PLUGIN_MANIFEST_UNSAFE", "unsafe.hooks 是数组，最多 64 项。");
+            static constexpr std::array<std::string_view, 4> kHookFields{"target", "mode", "reason", "priority"};
+            for (const auto& hook : hooks) {
+                const auto target = hook.is_object() ? StringField(hook, "target") : std::nullopt;
+                const auto mode = hook.is_object() ? StringField(hook, "mode") : std::nullopt;
+                const auto reason = hook.is_object() ? StringField(hook, "reason") : std::nullopt;
+                if (!hook.is_object() || UnknownField(hook, kHookFields) || !target || !mode || !reason)
+                    return Fail("PLUGIN_MANIFEST_UNSAFE", "unsafe.hooks 的每一项要有 target、mode、reason。");
+                if (!IsValidServiceId(*target) || IsKernelReservedServiceId(*target))
+                    return Fail("PLUGIN_MANIFEST_UNSAFE", "hook 的目标“" + *target + "”不是可以 hook 的服务 id。");
+                PluginHookDecl item{*target};
+                if (*mode == "around") item.mode = PluginHookMode::Around;
+                else if (*mode == "before") item.mode = PluginHookMode::Before;
+                else if (*mode == "after") item.mode = PluginHookMode::After;
+                else if (*mode == "replace") item.mode = PluginHookMode::Replace;
+                else return Fail("PLUGIN_MANIFEST_UNSAFE", "hook 的 mode 只能是 around、before、after、replace。");
+                if (reason->empty() || reason->size() > 200) return Fail("PLUGIN_MANIFEST_UNSAFE", "hook 的 reason 不能为空，也不能超过 200 字节。");
+                item.reason = *reason;
+                if (hook.contains("priority")) {
+                    const auto& priority = hook["priority"];
+                    if (!priority.is_number_integer() || priority.get<long long>() < -1000 || priority.get<long long>() > 1000)
+                        return Fail("PLUGIN_MANIFEST_UNSAFE", "hook 的 priority 是 -1000 到 1000 的整数。");
+                    item.priority = static_cast<int>(priority.get<long long>());
+                }
+                if (std::any_of(decl.hooks.begin(), decl.hooks.end(), [&](const PluginHookDecl& other) { return other.target == item.target; }))
+                    return Fail("PLUGIN_MANIFEST_UNSAFE", "同一个插件对“" + item.target + "”只能声明一个 hook。");
+                decl.hooks.push_back(std::move(item));
+            }
+        }
+        if (unsafe.contains("testedEditors")) {
+            const auto versions = StringArray(unsafe["testedEditors"]);
+            if (!versions || versions->size() > 32) return Fail("PLUGIN_MANIFEST_UNSAFE", "unsafe.testedEditors 是版本号数组，最多 32 项。");
+            for (const auto& text : *versions) {
+                const auto version = ParsePluginVersion(text);
+                if (!version) return Fail("PLUGIN_MANIFEST_UNSAFE", "unsafe.testedEditors 里的“" + text + "”不是版本号。");
+                decl.testedEditors.push_back(*version);
+            }
+        }
+        for (const auto& [key, output] : {std::pair<const char*, std::vector<std::string>*>{"compatibleWith", &decl.compatibleWith},
+                 std::pair<const char*, std::vector<std::string>*>{"conflictsWith", &decl.conflictsWith}}) {
+            if (!unsafe.contains(key)) continue;
+            const auto ids = StringArray(unsafe[key]);
+            if (!ids || ids->size() > 64) return Fail("PLUGIN_MANIFEST_UNSAFE", std::string("unsafe.") + key + " 是插件 id 的数组，最多 64 项。");
+            for (const auto& id : *ids)
+                if (!ValidatePluginId(id).Succeeded() || id == manifest.id)
+                    return Fail("PLUGIN_MANIFEST_UNSAFE", std::string("unsafe.") + key + " 里的“" + id + "”不是别的插件的 id。");
+            *output = *ids;
+        }
+        manifest.unsafe = std::move(decl);
+    }
+    // 替换流程类服务（保存、脚本生成、资源查找、测试准备与启动）的插件算危险层，必须同时带 unsafe 块（§8.2）。
+    static constexpr std::array<std::string_view, 5> kFlowServices{"save.pipeline", "script.build", "resources.resolve",
+        "mapTest.prepare", "mapTest.launch"};
+    for (const auto& service : manifest.provides)
+        if (!manifest.unsafe && std::find(kFlowServices.begin(), kFlowServices.end(), service) != kFlowServices.end())
+            return Fail("PLUGIN_MANIFEST_PROVIDES", "替换流程类服务“" + service + "”的插件属于危险层，清单要同时写 unsafe。");
 
     if (HasField(root, "contributes")) {
         const bool hasLua = std::any_of(manifest.runtimes.begin(), manifest.runtimes.end(),
