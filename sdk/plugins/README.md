@@ -33,9 +33,11 @@
 
 - `id`：小写字母和数字，2 到 32 个字符，以字母开头。它同时是设置键、命令、日志目录的前缀。
 - `api`：要求的插件接口版本。本版编辑器提供 1.0.0，写 `^1.0` 即可。
+- `editor`（可选）：要求的编辑器版本，不满足时插件列为不兼容、不加载。
+- 版本范围的写法（`api`、`editor` 通用）：用空格分开的几个条件，要全部满足。每个条件是 `>=`、`>`、`<=`、`<`、`=`、`^` 加一个版本号，不写符号等于 `=`。`^1.2` 指主版本号相同且不低于 1.2.0：0.x 也一样，`^0.6` 包括 0.7、0.8。版本号是一到三段数字，缺的段按 0 算，例如 `>=0.6 <0.7`。
 - `permissions`：第三方插件能申请的权限按层分：
   - 标准层（清单没有 `unsafe`）只有三项：`map.read`（调用查询类编辑器工具、读自己的地图设置）、`map.edit`（调用修改地图的工具、写自己的地图设置；也能做 `map.read` 能做的事）、`map.save`（本版没有用到它的接口）；
-  - 危险层（清单写了 `unsafe`，见 §14）另可申请 `game.env`：`mapTest.prepare` 的 hook 往测试局里写环境变量；
+  - 危险层（清单写了 `unsafe`，见 §14；写成空对象 `"unsafe": {}` 也算）另可申请 `game.env`：`mapTest.prepare` 的 hook 往测试局里写环境变量；
   - `process`、`network`、`native` 第三方插件不能申请。
 
   写了本层不允许的权限（比如没有 `unsafe` 却申请 `game.env`），插件判为无效、整个不加载，插件页写明是哪一项；不认识或重复的权限名同样无效。申请的权限和确认时不同，要重新确认。
@@ -295,7 +297,7 @@ audastra.events.on("map.opened", function(payload) ... end)
   - 有成员：返回校验、整理后的值，`always` 字段缺了补 `default`；其余没设置的字段不在表里，代码里要自己兜底；不认识的键原样带回；
   - 成员内容不合描述：返回 nil 和原因。
 - `audastra.map_settings.set(表)` 整份替换（`set({})` 清掉所有不是 `always` 的字段）。值和当前相同时直接返回 true，不记撤销；值不合法时返回 nil 和原因，地图不变。成功时在地图设置的撤销栈上记一步，随后发 `history.changed`（`stack = "mapSettings"`）。
-- 插件在、但作者在插件页关掉了它时，地图设置照常保存；插件不在（没装或没加载）时，它的地图设置原样保留，界面和工具只能读，不能改。
+- 插件在、但作者在插件页关掉了它时，地图设置照常保存；插件不在（没装或没加载）时，它的地图设置原样保留，只能读、不能改：地图设置页里它那一节只读，内置助手和外部 MCP 的 `map_plugin_settings_get` 只给存放成员的原字节信息（大小、SHA-256，是 UTF-8 且不大时附正文），`map_plugin_settings_set` 拒绝。这两个工具不对插件开放，插件读写自己的设置用上面的 `audastra.map_settings`。
 
 ## 9. 编辑器工具
 
@@ -358,7 +360,10 @@ audastra.events.on("map.opened", function(payload) ... end)
 - `inputSchema` 是插件目录里的 JSON Schema 文件，最大 64 KiB。加载时只核对它是合法的 JSON、顶层是 `"type": "object"` 的对象；找不到、不是合法 JSON 或顶层不对时插件不加载。
 - 编辑器在调用前按 schema 检查参数，只认这些关键字：`type`（object、string、integer、number、boolean、array）、`properties`、`required`、`additionalProperties: false`、`enum`、字符串的 `pattern`。
   别的关键字（`description`、`default`、`minimum`、`maximum`、数组的 `items` 等）可以写：加载时不报错，调用时不检查，原样随工具清单交给助手和外部 MCP。参数的含义写在各参数的 `description` 里助手就看得到；范围之类的检查在处理函数里自己做。
-- `handler` 是 main.lua 返回表里的函数，只有一个参数：工具参数表（没有 ctx）。返回的表就是工具结果（编辑器补上 `ok: true`），返回别的值放在结果的 `result` 里；`error(...)` 则工具失败，失败时这次的修改整步撤回。
+- `handler` 是 main.lua 返回表里的函数，只有一个参数：工具参数表（没有 ctx）。
+  - 返回的表就是工具结果，编辑器补上 `ok: true`；表里自己写的 `ok` 会被盖掉。返回别的值放在结果的 `result` 里。
+  - 结果没有 outputSchema 这类描述写法：结果里有哪些字段，写在工具的 `description` 里，助手就看得到。
+  - 要报告失败就 `error(...)`：这次的修改整步撤回，调用方收到 `ok: false`，`diagnostics` 第一条的码是 `PLUGIN_LUA_ERROR`，说明是“插件 <id> 出错：”加上错误文字的第一行。`error("说明", 0)` 不带文件名和行号。超了预算或内存时，码分别是 `PLUGIN_LUA_BUDGET`、`PLUGIN_LUA_MEMORY`。
 - 处理函数里可以 `audastra.tools.call`。`query` 工具里只能调读地图的工具；`edit` 工具里能调改地图的工具，但同时受调用方（助手或外部 MCP）当时的权限约束：调用方不允许编辑或关掉了某个工具，插件在这里也调不了。
 - 工具执行时花的预算记在插件名下，和操作一样受 §3 的上限。
 - 撤销历史里，插件工具做的修改前面标着“插件名·工具名”。
@@ -426,6 +431,8 @@ audastra.events.on("map.opened", function(payload) ... end)
   - `priority`：同一处多个插件时，大的先跑；一样大按插件 id。默认 0，范围 -1000 到 1000。
   - `handler`：main.lua 返回表里的函数名（要声明 `runtimes.lua`）。
 - `testedEditors`：你测过的编辑器版本。当前版本不在里面时插件默认不启用，作者可以在插件页选“仍然尝试”。
+  - 按三段版本号逐个比相等，不是范围：`"0.6.0"` 不包括 0.6.1。预览版和同号的正式版版本号相同。
+  - 和顶层的 `editor` 互不替代：`editor` 不满足时插件不加载，也不能“仍然尝试”；`testedEditors` 只决定危险层插件默认启不启用。
 - `compatibleWith`、`conflictsWith`：你知道能一起用、不能一起用的插件 id，插件页照着提示作者。
 - `provides`（顶层）：要替换的编辑器部件（服务 id）。服务表里标着各服务能不能替换（`mapTest.prepare` 标的是“只有危险层可以”），但这一版没有接上任何替换：写了只在确认框和插件页列出，不生效。写的是流程类服务（如 `mapTest.prepare`）时，清单必须同时有 `unsafe`。
 - 项目目录（随地图带来的）插件不能写 `unsafe` 和 `provides`。
