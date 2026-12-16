@@ -364,6 +364,8 @@ QWidget* WorldModule::Widget() {
     viewport_ = new WorldViewport(page_, backend_);
     connect(viewport_, &WorldViewport::PluginFailed, this, &WorldModule::RenderPluginFailed);
     connect(viewport_, &WorldViewport::MinimapCameraChanged, this, &WorldModule::ViewportCameraChanged);
+    // world.lighting：每次提交镜头之前按将要提交的镜头重算（阴影地面高度、近裁剪面跟镜头走）。
+    viewport_->SetLightingHook([this] { EvaluateWarVKLighting(); });
     BuildToolbar(layout);
     worldDockHost_ = new QMainWindow(page_);
     // QMainWindow 即使传入父控件也默认是顶层窗口；此处必须随世界页一起显示。

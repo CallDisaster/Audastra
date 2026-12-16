@@ -184,12 +184,31 @@ public:
     // 场景环境（模型光照、雾、静态阴影）；渲染器重建时自动重交。插件不支持时返回 false。
     bool SetEnvironment(std::shared_ptr<const Render::SceneEnvironment> environment);
     [[nodiscard]] bool HasEnvironmentSupport() const noexcept;
-    // WarVK 光照预览：用 values 的光向、直射光与环境光替换场景环境里的光照（雾与静态阴影不变），空 = 恢复场景环境。
-    // 地表与模型共用；渲染器重建时随环境自动重交。没有场景环境或插件不支持时返回 false。
+    // 视口光照（world.lighting 提供者的输出）：用 values 的光向、直射光与环境光替换场景环境里的光照（雾与静态阴影不变），
+    // 空 = 恢复场景环境。地表与模型共用；渲染器重建时随环境自动重交。没有场景环境或插件不支持时返回 false。
     bool SetLightingOverride(std::optional<War3RenderEnvironmentV2> values);
+    // 光照钩子：每次提交镜头之前（投影、镜头、阴影之前）和视口改尺寸之后调一次，世界页在这里按将要提交的镜头重算
+    // world.lighting（太阳阴影的地面高度、最小近裁剪面跟镜头走），再用下面这些 setter 交回来。钩子里再触发的提交不会重入钩子。
+    using LightingHook = std::function<void()>;
+    void SetLightingHook(LightingHook hook) { lightingHook_ = std::move(hook); }
+    // 交给 world.lighting 的投影：竖直视场、宽高比（0 = 按视口宽高比）和视口像素大小，与 DesiredProjection 一致。
+    struct LightingProjection {
+        float verticalFovRadians = 0;
+        float aspect = 0;
+        std::uint32_t width = 0, height = 0;
+    };
+    [[nodiscard]] LightingProjection CurrentLightingProjection() const;
+    // 当前后端声明的视口能力（WAR3_RENDER_VIEWPORT_CAP_*），交给 world.lighting 的 backendCaps。
+    [[nodiscard]] std::uint32_t BackendViewportCapabilities() const { return ViewportLightingCapabilities(); }
+    // 提供者要求的最小近裁剪面（0 = 不要求）：没按游戏投影时，大于 0 就改用透视投影（竖直 45°、按画布宽高比、
+    // 近裁剪面取它、远 1e6）；按游戏投影时仍用游戏的近裁剪面。
+    void SetMinNearClip(float nearClip);
+    [[nodiscard]] float MinNearClip() const noexcept { return minNearClip_; }
+    // 选取用的地形快照（光照提供者的 raycastTerrain 也用它）；没有为空。
+    [[nodiscard]] const MapData::TerrainGridSnapshot* PickingTerrain() const noexcept { return terrain_.get(); }
     [[nodiscard]] bool HasLightingOverride() const noexcept { return lightingOverride_.has_value(); }
-    // WarVK 太阳阴影（RenderPluginSunShadows.h）：空或 enabled=0 = 关。地面高度（groundHint）由视口按将要提交的镜头与当前地形
-    // 补上并随镜头、地形重交；渲染器重建时自动重交。插件不支持时返回 false（关总是成功）。
+    // 太阳阴影（RenderPluginSunShadows.h）：空或 enabled=0 = 关。地面高度（groundHint）由光照提供者按将要提交的镜头算好放在
+    // settings 里，视口原样提交；值没变不重交，渲染器重建时自动重交。插件不支持时返回 false（关总是成功）。
     bool SetSunShadows(std::optional<War3RenderSunShadowsV2> settings);
     [[nodiscard]] bool HasSunShadowSupport() const;
     // 插件最后接受的设置（含地面高度），空 = 插件里是关的；序号为本渲染器上被接受的次数，与状态的 settingsRevision 对应。
@@ -653,6 +672,10 @@ private:
     void NotifyAcceptedAnimationFrame();
     std::shared_ptr<const Render::SceneEnvironment> environment_;
     std::optional<War3RenderEnvironmentV2> lightingOverride_;
+    LightingHook lightingHook_;
+    bool runningLightingHook_ = false;
+    float minNearClip_ = 0;
+    void RunLightingHook();
     std::optional<War3RenderSunShadowsV2> sunShadows_;        // 宿主要的阴影设置（地面高度由视口补）
     std::optional<War3RenderSunShadowsV2> appliedSunShadows_; // 插件最后接受的（含地面高度）
     std::uint64_t sunShadowsRevision_ = 0;                    // 本渲染器上被接受的 setSunShadows 次数

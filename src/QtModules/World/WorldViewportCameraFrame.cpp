@@ -3,7 +3,7 @@
 
 #include "War3MapCore/Render/GameProjection.h"
 #include "War3MapCore/Render/RenderPluginStatus.h"
-#include "War3MapCore/Render/WarVKLightingPreview.h"
+
 
 #include <QScopeGuard>
 #include <QThread>
@@ -55,13 +55,11 @@ bool SameParticleFrame(const War3RenderParticleStatusV2& particles, const Render
 
 War3RenderCameraProjectionV2 WorldViewport::DesiredProjection() const {
     if (!gameProjection_) {
-        // WarVK 光照预览开着时近裁剪面跟镜头距离：min(100, 距离 / 16)，不小于 1；视场、宽高比与远裁剪面同旧投影。
-        // 点光接收端按深度重建位置与法线，近裁剪面 1 时远处深度太粗，投影灯照到的陡坡出碎斑；游戏距离（约 1600 起）
-        // 时与 1.27a 同为 100，拉近时跟着缩小，近看模型不被裁掉。预览关着时仍是旧投影。
-        if (!lightingOverride_) return kDefaultProjection;
-        const double nearZ = std::clamp(static_cast<double>(camera_.distance) / 16.0, 1.0, kGameNearZ);
+        // 光照提供者要求了最小近裁剪面（WarVK 光照开着时跟镜头距离走）：近裁剪面取它；视场、宽高比与远裁剪面同旧投影。
+        // 没有要求时仍是旧投影。
+        if (!(minNearClip_ > 0)) return kDefaultProjection;
         return {sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_PERSPECTIVE,
-            static_cast<float>(std::numbers::pi / 4.0), 0.0f, static_cast<float>(nearZ), 1000000.0f};
+            static_cast<float>(std::numbers::pi / 4.0), 0.0f, minNearClip_, 1000000.0f};
     }
     double nearZ = kGameNearZ, farZ = kGameFarZ;
     if (gameClipPlanes_) { nearZ = (*gameClipPlanes_)[0]; farZ = (*gameClipPlanes_)[1]; }
@@ -142,25 +140,11 @@ bool WorldViewport::SetSunShadows(std::optional<War3RenderSunShadowsV2> settings
     return SubmitSunShadows();
 }
 
-// 地面高度按将要提交的镜头与插件实际用的投影求：setCameraProjection 接受的透视投影，否则旧投影（竖直 45°、按画布宽高比）。
+// 地面高度由光照提供者算好（光照钩子在提交镜头之前按将要提交的镜头重算），这里原样提交。
 bool WorldViewport::SubmitSunShadows() {
     if (!renderer_ || (!sunShadows_ && !appliedSunShadows_)) return true;
     if (!HasSunShadowSupport()) { appliedSunShadows_.reset(); return !sunShadows_; }
-    auto wanted = sunShadows_;
-    if (wanted) {
-        wanted->groundHintZ = 0.0f; wanted->groundHintValid = 0;
-        if (terrain_) {
-            const bool custom = appliedProjection_.mode == WAR3_RENDER_PROJECTION_PERSPECTIVE;
-            const auto pixels = PhysicalSize();
-            const double aspect = custom && appliedProjection_.aspect > 0 ? appliedProjection_.aspect
-                : pixels.height() > 0 ? static_cast<double>(pixels.width()) / pixels.height() : 0.0;
-            const double fov = custom ? appliedProjection_.verticalFovRadians : std::numbers::pi / 4.0;
-            if (const auto hint = Render::WarVKShadowGroundHint(*terrain_, camera_, fov, aspect, static_cast<float>(pixels.width()),
-                    static_cast<float>(pixels.height()))) {
-                wanted->groundHintZ = *hint; wanted->groundHintValid = 1;
-            }
-        }
-    }
+    const auto wanted = sunShadows_;
     if (wanted.has_value() == appliedSunShadows_.has_value()
         && (!wanted || std::memcmp(&*wanted, &*appliedSunShadows_, sizeof(*wanted)) == 0)) return true;
     War3RenderSunShadowsV2 off{};
@@ -213,6 +197,35 @@ std::optional<War3RenderSunShadowStatusV2> WorldViewport::SunShadowStatus() cons
     return status;
 }
 
+WorldViewport::LightingProjection WorldViewport::CurrentLightingProjection() const {
+    const auto pixels = PhysicalSize();
+    LightingProjection projection;
+    projection.width = static_cast<std::uint32_t>(std::max(0, pixels.width()));
+    projection.height = static_cast<std::uint32_t>(std::max(0, pixels.height()));
+    if (gameProjection_) {
+        projection.verticalFovRadians = static_cast<float>(Render::GameVerticalFovRadians(kGameFieldOfViewDegrees));
+        projection.aspect = static_cast<float>(Render::kGameProjectionAspect);
+    } else {
+        projection.verticalFovRadians = static_cast<float>(std::numbers::pi / 4.0);
+    }
+    return projection;
+}
+
+void WorldViewport::SetMinNearClip(float nearClip) {
+    if (!std::isfinite(nearClip) || nearClip < 0) nearClip = 0;
+    nearClip = std::min(nearClip, static_cast<float>(kGameNearZ));
+    if (nearClip == minNearClip_) return;
+    minNearClip_ = nearClip;
+    if (renderer_ && !gameProjection_) SubmitProjection();
+}
+
+void WorldViewport::RunLightingHook() {
+    if (!lightingHook_ || runningLightingHook_) return;
+    runningLightingHook_ = true;
+    const auto restore = qScopeGuard([this] { runningLightingHook_ = false; });
+    lightingHook_();
+}
+
 void WorldViewport::SetGameProjection(bool enabled) {
     if (gameProjection_ == enabled) return;
     gameProjection_ = enabled;
@@ -231,6 +244,7 @@ void WorldViewport::SubmitCamera() {
     ++cameraSerial_;
     pressView_.reset(); ClearCoordinates(tr("视图更新中，等待完成帧"), false, true);
     pickingSuspended_ = false;
+    RunLightingHook(); // 光照提供者按将要提交的镜头重算（近裁剪面、阴影地面高度）
     SubmitProjection(); // 远裁剪面随镜头距离变化，先于镜头提交
     const auto result = renderer_ ? api_->setCamera(renderer_, &camera_) : 0;
     if (result != 0) {

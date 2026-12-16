@@ -14,6 +14,7 @@
 #include "War3MapCore/Render/TerrainCliffs.h"
 #include "War3MapCore/Render/TerrainPreviewMesh.h"
 #include "War3MapCore/Render/WarVKLightingPreview.h"
+#include "WorldLightingProvider.h"
 #include "War3MapCore/RenderPluginV2.h"
 #include "War3MapCore/Services/WorldSelection.h"
 #include "War3MapCore/Services/WorldInstanceRegistry.h"
@@ -298,6 +299,14 @@ private:
         std::optional<War3RenderTerrainLightV2> terrainLight; // 空 = 地表与模型同一组光
     };
     [[nodiscard]] WarVKLightingFrame ResolveWarVKLighting() const;
+    // world.lighting（WorldLightingProvider）：WarVK 包登记的提供者 DLL 按状态区的命令、时刻和镜头算出视口的光。
+    // 命令和时刻由世界页写进 WarVK 的状态区；光照钩子在每次提交镜头前调 EvaluateWarVKLighting。
+    void PublishWarVKLightingCommands(const std::vector<std::string>& commands, const std::vector<Diagnostic>& failure);
+    void PublishWarVKLightingState();
+    bool EnsureWarVKLightingProvider();
+    void EvaluateWarVKLighting();
+    void ClearWarVKLightingOutputs();
+    [[nodiscard]] bool WarVKLightingBaseActive() const;
     // 点光视口放置（WorldPointLights.cpp）：与摆放、地形块粘贴共用视口摆放模式，单击一次即结束。
     void StartPointLightPlacing(WorldPointLightPanel::Placement placement);
     // releaseViewport 为 false 时视口摆放模式已归别的工具，只清本模式的状态。
@@ -703,6 +712,15 @@ private:
     std::uint32_t warvkShadowDebug_ = 0;      // WarVK 阴影调试模式 0..3
     std::vector<std::string> warvkExtraCommands_; // 探针追加的 WarVK 命令
     Render::WarVKLightingInputs warvkLightingInputs_;
+    std::unique_ptr<WorldLightingProvider> lightingProvider_;
+    bool lightingProviderTried_ = false;
+    bool lightingProviderFailed_ = false;       // 载入失败或本进程崩溃过：WarVK 光照按不可用处理
+    std::string lightingProviderError_;
+    std::optional<WorldLightingResult> lightingApplied_; // 最近交给视口的提供者输出
+    std::vector<Diagnostic> lightingDiagnostics_;       // 最近一次 evaluate 报的问题
+    bool evaluatingLighting_ = false;
+    bool lightingFailureNoticed_ = false;
+    std::uint64_t lightingHostRevision_ = 1;            // 昼夜光、地形每变一次加 1
     std::shared_ptr<const WorldDayNightModels> dayNight_; // 最近一次完整读取的 DNC 模型
     std::shared_ptr<const WorldTerrainHeightRules> terrainHeightRules_; // 与最后实际显示地形同时发布的只读owner及来源租约。
     std::shared_ptr<const MapData::TerrainGridSnapshot> rawTerrain_; // 对应编辑会话的不可变原始快照

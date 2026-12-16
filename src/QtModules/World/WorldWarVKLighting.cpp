@@ -5,12 +5,18 @@
 #include "WorldViewport.h"
 #include "EditorProject.h"
 
+#include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/Plugins/OwnedMembers.h"
+#include "War3MapCore/Plugins/PluginState.h"
 #include "War3MapCore/Plugins/WarVKPackageCommands.h"
+#include "War3MapCore/Render/TerrainPicking.h"
 #include "War3MapCore/Services/WarVKLiveLink.h"
 #include "War3MapCore/PluginEntries.h"
 
 #include <QComboBox>
+#include <QScopeGuard>
+#include <QTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPushButton>
@@ -21,8 +27,12 @@
 #include <QTime>
 #include <QTimeEdit>
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 
 namespace War3Map::Modules {
 namespace {
@@ -86,10 +96,13 @@ QJsonObject PointLightStatusJson(const War3RenderPointLightStatusV2& status) {
 
 } // namespace
 
-bool WorldModule::WarVKLightingActive() const {
+bool WorldModule::WarVKLightingBaseActive() const {
     return warvkLighting_ && War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId) && viewport_ && viewport_->HasTerrainGridSupport()
         && viewport_->HasTerrainGridUnlitSupport();
 }
+
+// 光照由 WarVK 包的 world.lighting 提供者算；它载不进来或本进程崩溃过时，WarVK 光照按不可用处理（地表照旧烘焙光照）。
+bool WorldModule::WarVKLightingActive() const { return WarVKLightingBaseActive() && !lightingProviderFailed_; }
 
 float WorldModule::WarVKLightingHours() const {
     return warvkLightingHours_.value_or(Render::WarVKPreviewDefaultHours(warvkLightingInputs_));
@@ -109,6 +122,7 @@ void WorldModule::SetWarVKSunShadowsEnabled(bool enabled, bool persist) {
     if (persist) { QSettings settings; QtCommon::SetPluginSetting(settings, kShadowKey, enabled); }
     if (enabled == warvkSunShadows_) { SyncWarVKLightingControls(); return; }
     warvkSunShadows_ = enabled;
+    Plugins::BumpPluginRevision(Plugins::kWarVKPluginId); // 提供者按 readSetting 读到的值变了
     ApplyWarVKLighting();
 }
 
@@ -117,6 +131,7 @@ bool WorldModule::SetWarVKShadowResolution(std::uint32_t resolution, bool persis
     if (persist) { QSettings settings; QtCommon::SetPluginSetting(settings, kShadowResolutionKey, static_cast<double>(resolution)); }
     if (resolution == warvkShadowResolution_) { SyncWarVKLightingControls(); return true; }
     warvkShadowResolution_ = resolution;
+    Plugins::BumpPluginRevision(Plugins::kWarVKPluginId);
     ApplyWarVKLighting();
     return true;
 }
@@ -143,9 +158,12 @@ void WorldModule::ReloadWarVKLightingInputs() {
     // 写了阴影设置时第一盏之后 setShadowConfig，投影的灯 setShadowEnabled；id 用预览自己从 1 起发的号。
     if (auto built = Plugins::WarVKPackageCommandSet(settings); built.Succeeded() && built.value) {
         commands = Services::WarVKInitCommandSequence(*built.value, 1);
+        PublishWarVKLightingCommands(commands, {});
     } else {
         LogWorldLoadWarnings("WarVK 光照预览", built.diagnostics);
+        PublishWarVKLightingCommands({}, built.diagnostics);
     }
+    ++lightingHostRevision_;
     // 只套用地图自管设置写出的命令；地图脚本自己发的 warvk 命令尚未扫描。
     commands.insert(commands.end(), warvkExtraCommands_.begin(), warvkExtraCommands_.end());
     warvkLightingInputs_ = Render::ApplyWarVKLightingCommands(commands);
@@ -158,6 +176,7 @@ void WorldModule::ReloadWarVKLightingInputs() {
 
 void WorldModule::TerrainLoadedForWarVKLighting(std::shared_ptr<const WorldDayNightModels> dayNight) {
     if (dayNight) dayNight_ = std::move(dayNight);
+    ++lightingHostRevision_;
     if (warvkLightingMap_ != MapKey()) warvkLightingHours_.reset(); // 换图回到该图默认时刻
     ApplyWarVKLighting();
 }
@@ -181,24 +200,209 @@ WorldModule::WarVKLightingFrame WorldModule::ResolveWarVKLighting() const {
 void WorldModule::ApplyWarVKLighting() {
     SyncWarVKLightingControls();
     if (!viewport_) return;
-    const bool active = WarVKLightingActive();
-    if (active) {
-        const auto frame = ResolveWarVKLighting();
-        (void)viewport_->SetLightingOverride(frame.environment);
-        (void)viewport_->SetTerrainLight(frame.terrainLight); // 只作用于格式 2 地表
-        auto shadows = Render::WarVKPreviewSunShadows(warvkLightingInputs_, frame.light, std::nullopt, warvkShadowDebug_);
-        if (!warvkSunShadows_) shadows.enabled = 0;
-        shadows.shadowResolution = warvkShadowResolution_; // 0 = 插件默认 4096，与游戏相同
-        (void)viewport_->SetSunShadows(shadows); // 地面高度由视口按镜头补
-        // 点光：活着且开着的灯按创建顺序，插件按镜头排序、规划立方阴影（与太阳阴影开关无关）。
-        (void)viewport_->SetPointLights(Render::WarVKPreviewPointLightList(warvkLightingInputs_.pointLights));
+    if (WarVKLightingBaseActive()) (void)EnsureWarVKLightingProvider();
+    if (WarVKLightingActive()) {
+        PublishWarVKLightingState();
+        EvaluateWarVKLighting();
     } else {
-        if (viewport_->HasLightingOverride()) (void)viewport_->SetLightingOverride(std::nullopt);
-        (void)viewport_->SetTerrainLight(std::nullopt);
-        (void)viewport_->SetSunShadows(std::nullopt);
-        (void)viewport_->SetPointLights(std::nullopt);
+        ClearWarVKLightingOutputs();
     }
     QueueWarVKGroundRebuild();
+}
+
+void WorldModule::ClearWarVKLightingOutputs() {
+    lightingApplied_.reset();
+    if (!viewport_) return;
+    if (viewport_->HasLightingOverride()) (void)viewport_->SetLightingOverride(std::nullopt);
+    (void)viewport_->SetTerrainLight(std::nullopt);
+    (void)viewport_->SetSunShadows(std::nullopt);
+    (void)viewport_->SetPointLights(std::nullopt);
+    viewport_->SetMinNearClip(0);
+}
+
+namespace {
+// 状态区的值没变就不写（写一次插件修订号加 1，提供者会重读）。
+void SetWarVKState(std::string_view key, const std::string& json) {
+    if (const auto current = Plugins::PluginStateGet(Plugins::kWarVKPluginId, key); current && *current == json) return;
+    if (const auto written = Plugins::PluginStateSet(Plugins::kWarVKPluginId, key, json); !written.Succeeded())
+        RunLog::Warning("世界页", "WarVK 光照：写状态区 " + std::string(key) + " 失败："
+            + (written.diagnostics.empty() ? std::string("未知原因") : written.diagnostics.front().message));
+}
+} // namespace
+
+// lighting.commands：{"documentRevision","settingsRevision","commands":[...]}，超过单值上限时分段（"chunks" 加
+// lighting.commands.0..）；生成失败时 {"documentRevision","settingsRevision","error":"..."}。命令出自包里的 Lua。
+void WorldModule::PublishWarVKLightingCommands(const std::vector<std::string>& commands, const std::vector<Diagnostic>& failure) {
+    nlohmann::json head{{"documentRevision", project_.DocumentRevisionKey()}, {"settingsRevision", Plugins::PluginRevision(Plugins::kWarVKPluginId)}};
+    std::size_t chunks = 0;
+    if (!failure.empty()) {
+        std::string why;
+        for (const auto& diagnostic : failure) why += (why.empty() ? "" : "；") + diagnostic.message;
+        head["error"] = why.empty() ? std::string("WarVK 光照命令生成失败") : why;
+    } else {
+        nlohmann::json list = commands;
+        if (list.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).size() + 128 <= Plugins::kPluginStateMaxValueBytes) {
+            head["commands"] = std::move(list);
+        } else {
+            nlohmann::json chunk = nlohmann::json::array();
+            std::size_t bytes = 2;
+            const auto flush = [&] {
+                SetWarVKState("lighting.commands." + std::to_string(chunks++), chunk.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+                chunk = nlohmann::json::array();
+                bytes = 2;
+            };
+            for (const auto& command : commands) {
+                const auto size = nlohmann::json(command).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).size() + 1;
+                if (bytes + size > Plugins::kPluginStateMaxValueBytes - 64 && !chunk.empty()) flush();
+                chunk.push_back(command);
+                bytes += size;
+            }
+            if (!chunk.empty()) flush();
+            head["chunks"] = chunks;
+        }
+    }
+    SetWarVKState("lighting.commands", head.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    // 上次分得更多段时，多出来的删掉。
+    for (std::size_t i = chunks; i < 64; ++i) {
+        const auto key = "lighting.commands." + std::to_string(i);
+        if (!Plugins::PluginStateGet(Plugins::kWarVKPluginId, key)) break;
+        (void)Plugins::PluginStateSet(Plugins::kWarVKPluginId, key, "null");
+    }
+    SetWarVKState("lighting.extraCommands", nlohmann::json(warvkExtraCommands_).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+}
+
+void WorldModule::PublishWarVKLightingState() {
+    SetWarVKState("lighting.hours", nlohmann::json(static_cast<double>(WarVKLightingHours())).dump());
+    SetWarVKState("lighting.shadowDebug", std::to_string(warvkShadowDebug_));
+}
+
+bool WorldModule::EnsureWarVKLightingProvider() {
+    if (lightingProvider_) return !lightingProviderFailed_;
+    if (lightingProviderTried_) return false;
+    lightingProviderTried_ = true;
+    const auto package = Plugins::FindInstalledPluginPackage(Plugins::kWarVKPluginId);
+    if (!package) {
+        lightingProviderFailed_ = true;
+        lightingProviderError_ = "没有装 WarVK 插件包";
+        return false;
+    }
+    WorldLightingHostData host;
+    // 太阳阴影开关和分辨率按世界页当前的值回答（探针、Agent 在本进程改过的也算）。
+    host.readSetting = [this](std::string_view key) -> std::optional<std::string> {
+        if (key == Plugins::WarVKSettings::kSunShadows) return std::string(warvkSunShadows_ ? "true" : "false");
+        if (key == Plugins::WarVKSettings::kShadowResolution) return std::to_string(warvkShadowResolution_);
+        if (key == Plugins::WarVKSettings::kLighting) return std::string(warvkLighting_ ? "true" : "false");
+        return std::nullopt;
+    };
+    // 只给 WarVK 自己的成员：audastra\warvk\ 下的，和清单 legacy.members 里沿用的两个旧路径。
+    host.readOwnedMember = [this](std::string_view member) -> std::pair<std::optional<std::vector<std::byte>>, bool> {
+        const auto key = Plugins::OwnedMemberKey(member);
+        if (key != "audastra\\warvk.ini" && key != "warvk\\materials.ini" && !key.starts_with("audastra\\warvk\\")) return {std::nullopt, true};
+        Plugins::OwnedMember spec;
+        spec.member = std::string(member);
+        spec.maxBytes = 4 * 1024 * 1024;
+        spec.domain = "World.WarVKLighting";
+        spec.code = "WARVK_LIGHTING_MEMBER";
+        spec.label = "WarVK 的成员";
+        const auto bytes = project_.ReadOwnedMapMember(spec);
+        if (!bytes.Succeeded() || !bytes.value) return {std::nullopt, false};
+        return {*bytes.value, true};
+    };
+    host.raycastTerrain = [this](const std::array<double, 3>& origin, const std::array<double, 3>& direction, float maxDistance)
+        -> std::optional<float> {
+        const auto* terrain = viewport_ ? viewport_->PickingTerrain() : nullptr;
+        if (!terrain) return std::nullopt;
+        const auto picked = Render::PickTerrainHeightPreview(*terrain, {origin, direction});
+        if (!picked.Succeeded() || !picked.value || !picked.value->hit) return std::nullopt;
+        const auto& hit = picked.value->hit->position;
+        const double dx = hit[0] - origin[0], dy = hit[1] - origin[1], dz = hit[2] - origin[2];
+        if (std::sqrt(dx * dx + dy * dy + dz * dz) > maxDistance) return std::nullopt;
+        return static_cast<float>(hit[2]);
+    };
+    host.sampleDayNight = [this](float hours) -> std::pair<std::optional<Render::SceneLight>, std::optional<Render::SceneLight>> {
+        if (!dayNight_) return {};
+        auto sampled = SampleWorldLighting(*dayNight_, hours);
+        return {std::move(sampled.unit), std::move(sampled.terrain)};
+    };
+    host.notify = [](int level, const std::string& title, const std::string& text) {
+        const auto message = "WarVK：" + title + (text.empty() ? std::string() : "：" + text);
+        if (level >= AUDASTRA_LIGHTING_ERROR) RunLog::Error("世界页", message);
+        else RunLog::Warning("世界页", message);
+    };
+    std::string error;
+    lightingProvider_ = WorldLightingProvider::Load(*package, std::move(host), error);
+    if (!lightingProvider_) {
+        lightingProviderFailed_ = true;
+        lightingProviderError_ = error;
+        LogWorldLoadWarnings("WarVK 光照", {{DiagnosticSeverity::Warning, "World.WarVKLighting", "WARVK_LIGHTING_PROVIDER_UNAVAILABLE",
+            "WarVK 光照的计算模块载不进来（" + error + "），世界页按游戏原样显示光照。", std::nullopt}});
+        return false;
+    }
+    return true;
+}
+
+void WorldModule::EvaluateWarVKLighting() {
+    if (!viewport_ || evaluatingLighting_ || !WarVKLightingActive() || !lightingProvider_) return;
+    evaluatingLighting_ = true;
+    const auto restore = qScopeGuard([this] { evaluatingLighting_ = false; });
+    AudastraLightingInputV1 input{};
+    input.structSize = sizeof(input);
+    input.backendCaps = viewport_->BackendViewportCapabilities();
+    input.documentRevision = project_.DocumentRevisionKey();
+    input.pluginRevision = Plugins::PluginRevision(Plugins::kWarVKPluginId);
+    input.hostDataRevision = lightingHostRevision_;
+    input.camera = viewport_->Camera();
+    const auto projection = viewport_->CurrentLightingProjection();
+    input.verticalFovRadians = projection.verticalFovRadians;
+    input.viewportWidth = projection.width;
+    input.viewportHeight = projection.height;
+    input.aspect = projection.aspect;
+    // 场景环境由视口合并（光照覆盖只换光向、直射光与环境光，雾与静态阴影照旧），这里给空的底。
+    input.baseEnvironment.structSize = sizeof(War3RenderEnvironmentV2);
+    WorldLightingResult result;
+    const int status = lightingProvider_->Evaluate(input, result);
+    if (status != 0) {
+        const bool crashed = lightingProvider_->Crashed();
+        if (crashed) {
+            lightingProviderFailed_ = true;
+            char code[16];
+            std::snprintf(code, sizeof(code), "0x%08lX", lightingProvider_->CrashCode());
+            lightingProviderError_ = std::string("计算时崩溃（异常码 ") + code + "）";
+        }
+        if (!lightingFailureNoticed_ || crashed) {
+            lightingFailureNoticed_ = true;
+            LogWorldLoadWarnings("WarVK 光照", {{DiagnosticSeverity::Warning, "World.WarVKLighting", "WARVK_LIGHTING_PROVIDER_FAILED",
+                crashed ? "WarVK 光照的计算模块" + lightingProviderError_ + "，本次运行世界页改用游戏原样的光照，不停用 WarVK。"
+                        : "WarVK 光照的计算模块这一帧没给出结果（返回 " + std::to_string(status) + "），这一帧按游戏原样显示光照。",
+                std::nullopt}});
+        }
+        ClearWarVKLightingOutputs();
+        // 崩溃后地表要按烘焙光照重建：放到事件循环里做，不在提交镜头的途中重建。
+        if (crashed) QTimer::singleShot(0, this, [this] { ApplyWarVKLighting(); });
+        return;
+    }
+    if (result.diagnostics.size() != lightingDiagnostics_.size()
+        || !std::equal(result.diagnostics.begin(), result.diagnostics.end(), lightingDiagnostics_.begin(),
+            [](const Diagnostic& a, const Diagnostic& b) { return a.code == b.code && a.message == b.message; })) {
+        lightingDiagnostics_ = result.diagnostics;
+        if (!lightingDiagnostics_.empty()) LogWorldLoadWarnings("WarVK 光照", lightingDiagnostics_);
+    }
+    // 只交变了的那几项（值没变的 setter 也不会重发给插件，这里省掉重算场景环境）。
+    const auto bit = [](const WorldLightingResult* r, std::uint32_t mask) { return r && (r->validMask & mask) != 0; };
+    const auto* last = lightingApplied_ ? &*lightingApplied_ : nullptr;
+    const bool wantEnvironment = bit(&result, AUDASTRA_LIGHTING_ENVIRONMENT);
+    const bool environmentChanged = wantEnvironment != viewport_->HasLightingOverride()
+        || (wantEnvironment && (!bit(last, AUDASTRA_LIGHTING_ENVIRONMENT)
+            || std::memcmp(&last->environment, &result.environment, sizeof(result.environment)) != 0));
+    if (environmentChanged)
+        (void)viewport_->SetLightingOverride(wantEnvironment ? std::optional<War3RenderEnvironmentV2>(result.environment) : std::nullopt);
+    (void)viewport_->SetTerrainLight(bit(&result, AUDASTRA_LIGHTING_TERRAIN_LIGHT)
+        ? std::optional<War3RenderTerrainLightV2>(result.terrainLight) : std::nullopt); // 只作用于格式 2 地表
+    (void)viewport_->SetSunShadows(bit(&result, AUDASTRA_LIGHTING_SUN_SHADOWS)
+        ? std::optional<War3RenderSunShadowsV2>(result.sunShadows) : std::nullopt);
+    (void)viewport_->SetPointLights(result.pointLights);
+    viewport_->SetMinNearClip(result.minNearClip);
+    lightingApplied_ = std::move(result);
 }
 
 void WorldModule::SetWarVKSunShadows(bool enabled, std::uint32_t debugMode) {
@@ -315,6 +519,17 @@ QJsonObject WorldModule::WarVKLightingSnapshot() const {
             {"nearZ", custom ? static_cast<double>(projection.nearZ) : 1.0},
             {"farZ", custom ? static_cast<double>(projection.farZ) : 1000000.0}};
     }
+    // world.lighting 提供者（WarVK 包的 warvk-lighting.dll）：上面的光照值是世界页按同一份规则算的，用于核对；
+    // 交给视口的是提供者的输出。
+    QJsonArray providerProblems;
+    for (const auto& diagnostic : lightingDiagnostics_)
+        providerProblems.append(QJsonObject{{"code", QString::fromStdString(diagnostic.code)}, {"message", QString::fromStdString(diagnostic.message)}});
+    snapshot["provider"] = QJsonObject{{"loaded", lightingProvider_ != nullptr && !lightingProviderFailed_},
+        {"id", lightingProvider_ ? QString::fromStdString(lightingProvider_->ProviderId()) : QString()},
+        {"failed", lightingProviderFailed_}, {"error", QString::fromStdString(lightingProviderError_)},
+        {"applied", lightingApplied_.has_value()},
+        {"minNearClip", lightingApplied_ ? static_cast<double>(lightingApplied_->minNearClip) : 0.0},
+        {"problems", providerProblems}};
     return snapshot;
 }
 

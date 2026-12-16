@@ -13,6 +13,7 @@
 #include "EditorPresentationFixture.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapData/MapTerrain.h"
+#include "War3MapCore/Render/WarVKLightingPreview.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/Mpq/MpqWriter.h"
 
@@ -973,8 +974,9 @@ void WorldViewportTests::GameProjectionFollowsSettingDistanceAndLink() {
     QCOMPARE(viewport.AppliedProjection().mode, WAR3_RENDER_PROJECTION_DEFAULT);
 }
 
-// WarVK 光照预览开着（有光照覆盖）且没按游戏投影时：近裁剪面 = min(100, 镜头距离 / 16)，不小于 1；视场 45°、
-// 画布宽高比与远裁剪面 1e6 同旧投影。预览关掉回到旧投影；按游戏投影时不受预览影响。
+// 光照提供者要求的最小近裁剪面（WarVK：min(100, 镜头距离 / 16)，不小于 1）：没按游戏投影时近裁剪面取它，视场 45°、
+// 画布宽高比与远裁剪面 1e6 同旧投影；钩子在每次提交镜头前重算，所以跟着镜头距离走。不要求时回到旧投影；
+// 按游戏投影时不受影响。光照覆盖本身不改投影。
 void WorldViewportTests::WarVKPreviewNearPlaneFollowsDistance() {
     BackendState state; active = &state; state.viewportCaps = WAR3_RENDER_VIEWPORT_CAP_PROJECTION;
     auto api = backend; api.getViewportLightingCapabilities = ViewportCaps; api.setCameraProjection = Projection;
@@ -982,12 +984,22 @@ void WorldViewportTests::WarVKPreviewNearPlaneFollowsDistance() {
     viewport.resize(320, 240);
     QVERIFY(Bind(viewport, 17));
     viewport.show(); QApplication::processEvents();
+    bool lighting = false; // 模拟 WarVK 的提供者：开着时按将要提交的镜头给最小近裁剪面
+    int hookCalls = 0;
+    viewport.SetLightingHook([&] {
+        ++hookCalls;
+        viewport.SetMinNearClip(lighting ? std::clamp(viewport.Camera().distance / 16.0f, 1.0f, 100.0f) : 0.0f);
+    });
     auto camera = viewport.Camera(); camera.distance = 1000;
     QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
+    QVERIFY(hookCalls > 0);
     QVERIFY(state.projections.empty());
     const War3RenderEnvironmentV2 light{sizeof(War3RenderEnvironmentV2), {0.6f, 0, 0.8f}, {1.5f, 1.2f, 1}, {0.3f, 0.35f, 0.4f},
         WAR3_RENDER_FOG_NONE, 0, 1, 0, {0, 0, 0}, 0, 0, 0, 0, 0, 0, nullptr};
     (void)viewport.SetLightingOverride(light);
+    QVERIFY(state.projections.empty()); // 光照覆盖不改投影
+    lighting = true;
+    viewport.SetMinNearClip(62.5f); // 世界页开光照时直接交提供者的结果
     QCOMPARE(state.projections.size(), std::size_t{1});
     const auto preview = state.projections.back();
     QCOMPARE(preview.mode, WAR3_RENDER_PROJECTION_PERSPECTIVE);
@@ -995,7 +1007,7 @@ void WorldViewportTests::WarVKPreviewNearPlaneFollowsDistance() {
     QCOMPARE(preview.aspect, 0.0f);
     QCOMPARE(preview.nearZ, 62.5f);
     QCOMPARE(preview.farZ, 1000000.0f);
-    (void)viewport.SetLightingOverride(light); // 只改光照值：投影不重发
+    viewport.SetMinNearClip(62.5f); // 值没变：投影不重发
     QCOMPARE(state.projections.size(), std::size_t{1});
     camera.distance = 3500; QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
     QCOMPARE(state.projections.back().nearZ, 100.0f);
@@ -1004,18 +1016,20 @@ void WorldViewportTests::WarVKPreviewNearPlaneFollowsDistance() {
     camera.distance = 400; QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
     QCOMPARE(state.projections.back().nearZ, 25.0f);
     QCOMPARE(viewport.AppliedProjection().nearZ, 25.0f);
-    (void)viewport.SetLightingOverride(std::nullopt);
+    lighting = false; viewport.SetMinNearClip(0);
     QCOMPARE(state.projections.back().mode, WAR3_RENDER_PROJECTION_DEFAULT);
     QCOMPARE(viewport.AppliedProjection().mode, WAR3_RENDER_PROJECTION_DEFAULT);
     viewport.SetGameProjection(true);
     QCOMPARE(state.projections.back().nearZ, 100.0f);
     const auto game = state.projections.size();
-    (void)viewport.SetLightingOverride(light); // 按游戏投影时预览开关不改投影
+    lighting = true; viewport.SetMinNearClip(62.5f); // 按游戏投影时不改投影
     QCOMPARE(state.projections.size(), game);
+    viewport.SetLightingHook({});
     QCOMPARE(state.projections.back().farZ, 5000.0f);
 }
 
-// WarVK 太阳阴影：插件声明 SUN_SHADOWS 时才提交；地面高度按将要提交的镜头与当前地形求，镜头或设置变了才重交；
+// 太阳阴影：插件声明 SUN_SHADOWS 时才提交；地面高度由光照提供者按将要提交的镜头求（这里的钩子照 WarVK 提供者的算法：
+// 15 条视线穿过游戏取深度的像素、与地形求交取中位数，投影取视口交给提供者的那一份），视口原样提交，值没变不重交；
 // 关时交 enabled=0；插件拒绝时保持上次接受的；能力没了不调用也读不到状态。
 void WorldViewportTests::SunShadowsCarryGroundHintAndFollowCapability() {
     BackendState state; active = &state; auto api = backend;
@@ -1036,6 +1050,18 @@ void WorldViewportTests::SunShadowsCarryGroundHintAndFollowCapability() {
     QVERIFY(!viewport.SetSunShadows(settings));
     QVERIFY(state.sunShadows.empty()); QVERIFY(!viewport.AppliedSunShadows()); QVERIFY(!viewport.SunShadowStatus());
     state.viewportCaps = WAR3_RENDER_VIEWPORT_CAP_SUN_SHADOWS; QVERIFY(viewport.HasSunShadowSupport());
+    War3RenderSunShadowsV2 provided = settings;
+    viewport.SetLightingHook([&] {
+        provided = settings;
+        const auto projection = viewport.CurrentLightingProjection();
+        const double aspect = projection.aspect > 0 ? projection.aspect
+            : projection.height ? static_cast<double>(projection.width) / projection.height : 0.0;
+        if (const auto hint = War3Map::Render::WarVKShadowGroundHint(*fixture.terrain, viewport.Camera(), projection.verticalFovRadians,
+                aspect, static_cast<float>(projection.width), static_cast<float>(projection.height))) {
+            provided.groundHintZ = *hint; provided.groundHintValid = 1;
+        }
+        (void)viewport.SetSunShadows(provided);
+    });
     // 镜头贴近平地（z=0）往下看：15 条视线落在目标 ±35 内，都在 256×128 的地形上，地面高度为 0，随镜头一起提交。
     auto camera = viewport.Camera();
     camera.targetX = 64; camera.targetY = 0; camera.targetZ = 0; camera.distance = 120; camera.pitchRadians = 1.5f;
@@ -1046,12 +1072,13 @@ void WorldViewportTests::SunShadowsCarryGroundHintAndFollowCapability() {
     QCOMPARE(viewport.SunShadowsRevision(), std::uint64_t{1});
     QVERIFY(viewport.AppliedSunShadows() && std::memcmp(&*viewport.AppliedSunShadows(), &state.sunShadows.back(), sizeof(settings)) == 0);
     camera.yawRadians += 0.1f; QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
-    QVERIFY(viewport.SetSunShadows(settings));
+    QVERIFY(viewport.SetSunShadows(provided));
     QCOMPARE(state.sunShadows.size(), std::size_t{1}); // 地面高度与设置都没变：不重交
     // 镜头拉远压低：视线大多落在小块地形外，不给地面高度并重交。
     camera.distance = 4000; camera.pitchRadians = 0.3f; QVERIFY(viewport.SetCamera(camera, 17).Succeeded());
     QCOMPARE(state.sunShadows.size(), std::size_t{2});
     QCOMPARE(state.sunShadows.back().groundHintValid, 0u); QVERIFY(withoutHint(state.sunShadows.back()));
+    viewport.SetLightingHook({});
     // 插件拒绝：保持上次接受的设置与序号。
     state.rejectSunShadows = true;
     auto weaker = settings; weaker.shadowStrength = 0.3f;

@@ -466,6 +466,10 @@ public:
     [[nodiscard]] AssetState CaptureAssets() const;
     [[nodiscard]] QUndoStack* AssetUndoStack() const noexcept { return assetUndoStack_; }
     // 当前文档修订的文字形式（代次.修订号）：插槽上下文用它标明“这是哪一版文档上的选中”。
+    // 修订号合成一个数（generation 在高 32 位），只用于“变没变”的比较（world.lighting 的 documentRevision）。
+    [[nodiscard]] std::uint64_t DocumentRevisionKey() const {
+        return (static_cast<std::uint64_t>(editRevision_.Generation()) << 32) ^ static_cast<std::uint64_t>(editRevision_.Revision());
+    }
     [[nodiscard]] QString DocumentRevisionText() const {
         return QStringLiteral("%1.%2").arg(editRevision_.Generation()).arg(editRevision_.Revision());
     }
