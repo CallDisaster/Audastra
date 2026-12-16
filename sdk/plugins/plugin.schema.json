@@ -88,8 +88,11 @@
           "properties": {
             "schema": { "$ref": "#/$defs/path" },
             "member": { "$ref": "#/$defs/path" },
-            "title": { "type": "string", "minLength": 1, "maxLength": 64 }
-          }
+            "title": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "legacyMember": { "type": "string", "minLength": 1, "maxLength": 260,
+              "description": "沿用已发布地图格式的旧成员（归档内完整路径）；只给安装目录插件，要列在 legacy.members 里，不能和 member 同时写" }
+          },
+          "not": { "required": ["member", "legacyMember"] }
         },
         "commands": {
           "type": "array", "maxItems": 256,

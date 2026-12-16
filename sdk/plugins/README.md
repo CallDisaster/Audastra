@@ -173,6 +173,7 @@ audastra.events.on("map.opened", function(payload) ... end)
 | `audastra.log([级别,] 文字)` | 写插件日志；级别 `info`、`warning`、`error` |
 | `audastra.notify{level, title, text}` | 右下角通知；level 同上 |
 | `audastra.settings.get(键)` / `.set(键, 值)` | 插件自己的设置，存在 `plugins/settings/<id>/<键>` 下。值可以是任意能转成 JSON 的值；set 成功返回 true，失败返回 nil 和原因。键按“/”分段，不能有 `.`、`..`、控制字符 |
+| `audastra.map_settings.get()` / `.set(表)` | 插件自己的地图设置（清单声明了 `mapSettings` 才有，见下“地图设置”）。get 返回当前值表，set 整份写入，成功返回 true，失败返回 nil 和原因 |
 | `audastra.selection.get()` | 各页当前选中：`{ objects = {kind, container, ids, count}, triggers = {…}, … }`。`ids` 一律是字符串列表（触发器的 id 也是数字写成的字符串，要和插槽 ctx 里的整数比较时先 `tonumber`） |
 | `audastra.tools.call(名字, 参数表)` | 调用编辑器工具，成功返回结果表，失败返回 nil 和原因（一段文字，见 §9） |
 | `audastra.null` | JSON 的 null |
@@ -199,6 +200,46 @@ audastra.events.on("map.opened", function(payload) ... end)
   - `min`、`max`、`step` 只给数值；`items` 只给 `enum`，`default` 要是其中一个值；
   - 最多 128 个字段，键不能重复。
 - 描述文件写错（缺项、类型不对、多了不认识的项）时插件不加载，插件页写明是哪个字段哪里不对。
+
+### 地图设置
+
+插件可以在地图里存自己的设置（跟着地图走，作者在“地图设置”里改，进撤销，保存时写进地图）。清单里写：
+
+```json
+"contributes": { "mapSettings": { "schema": "map-settings.json", "title": "示例" } }
+```
+
+值存在地图成员 `audastra\<插件 id>\settings.json`（`member` 可以换文件名，仍在插件自己的目录里），是一个 JSON 对象。插件目录里放一份描述：
+
+```json
+{
+  "storage": { "order": ["mode", "speed", "tint", "spots"] },
+  "fields": [
+    { "key": "mode", "type": "enum", "text": "模式", "values": ["fast", "slow"], "labels": ["快", "慢"], "default": "fast", "always": true },
+    { "key": "speed", "type": "number", "text": "速度", "min": 0, "max": 10, "decimals": 2, "step": 0.5 },
+    { "key": "tint", "type": "tuple", "text": "色调", "items": [
+      { "key": "rgb", "type": "color", "default": [1, 1, 1], "text": "颜色" },
+      { "key": "strength", "type": "number", "min": 0, "max": 1, "default": 0.5, "text": "强度" }] },
+    { "key": "spots", "type": "table", "text": "光点", "maxRows": 32, "columns": [
+      { "key": "x", "type": "number", "default": { "host": "map.centerX" }, "text": "X" },
+      { "key": "y", "type": "number", "default": { "host": "map.centerY" }, "text": "Y" },
+      { "key": "z", "type": "number", "default": { "host": "groundHeight", "offset": 200 }, "text": "Z" },
+      { "key": "height", "type": "number", "derived": "heightAboveGround", "text": "离地高度" },
+      { "key": "on", "type": "flag", "default": true, "text": "开" }] }
+  ],
+  "checks": [
+    { "code": "DEMO_SLOW_TINT", "severity": "warning", "message": "慢速模式下色调看不出来。",
+      "when": [ { "key": "mode", "equals": "slow" }, { "key": "tint", "present": true } ] }
+  ]
+}
+```
+
+- 字段类型：`enum`（`values`，可配 `labels` 显示名）、`number`（`min`、`max`、`maxExclusive`、`decimals`、`step`、`prefix`、`suffix`、`wrap`）、`integer`（`min`、`max`）、`switch`（开、关、不设置三态）、`string`（`maxBytes`，`format: "modelPath"` 时列出地图里的模型）、`rawcodes`（四字符物编 ID 集合，`maxItems`、`objectType`）、`tuple`（几个项合成一组，不是 `always` 时带“启用”勾选；项可以是 `number`、`integer`、`color`、`flag`）、`table`（多行，每行带 id 字符串）。
+- 不写 `always` 的字段可以不设置（值里没有这个键）。`switch` 可以写 `"implied": {"value": false, "when": [条件]}`：不设置而条件成立时界面显示实际生效的值。
+- 表格：新行的 id 是已有最大加 1；列默认值可以是宿主给的地图中心、该点地面高度加偏移；`derived: "heightAboveGround"` 的列显示离地高度（要有 `x`、`y`、`z` 三列），平时代替 `z` 显示，“显示原始字段”时显示 `z`。
+- `checks` 是不阻止修改和保存的提醒，`code` 以大写的插件 id 加下划线开头。
+- 地图里的值按描述校验；不认识的键原样保留，写出时排在认识的键后面。值不合法时整次修改被拒绝。
+- 插件在、但作者在插件页关掉了它时，地图设置照常保存；插件不在（没装或没加载）时，它的地图设置原样保留，界面和工具只能读，不能改。
 
 ## 9. 编辑器工具
 
