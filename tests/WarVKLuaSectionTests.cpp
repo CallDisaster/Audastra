@@ -407,8 +407,9 @@ void Timing() {
 }
 
 // 写出本次的金样，和冻结的金样逐条比。
-// 每例的完整记录（可读的参照，SHA 那份是判定）："== 例子<TAB>字节数" 一行，接着是记录原文。冻结在 tests/fixtures 里，
-// 对不上时把冻结的原文一起打出来，C++ 版删掉以后也看得到当初的命令集、联动计划和 map_warvk_get 的命令部分。
+// 每例的完整记录（可读的参照，SHA 那份是判定）："== 例子<TAB>字节数" 一行，接着是记录原文。构建目录里写全部例子；
+// tests/fixtures 里冻结的只收有名字的例子（随机的 1000 例全文有 36 MB，只靠 SHA）。对不上时把冻结的原文一起打出来，
+// C++ 版删掉以后也看得到当初的命令集、联动计划和 map_warvk_get 的命令部分。
 std::map<std::string, std::string> ReadFrozenRecords() {
     std::map<std::string, std::string> records;
     std::ifstream file(std::filesystem::path(AUDASTRA_WARVK_LUA_RECORDS), std::ios::binary);

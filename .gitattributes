@@ -25,3 +25,4 @@ sdk/plugins/contracts/** -text
 # WarVK 删旧 C++ 前冻结的两份金样（r25，5b033a61 的测试写出），删旧代码以后的测试照它核对，保留原字节。
 tests/fixtures/warvk_lua_sections_golden_v1.txt -text
 tests/fixtures/warvk_map_settings_page_v1.txt -text
+tests/fixtures/warvk_lua_sections_records_v1.txt -text
