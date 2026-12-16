@@ -17,7 +17,7 @@
 | id | 契约 | 能不能整块替换 | 能不能 hook | 说明 |
 |---|---|---|---|---|
 | `agent.tools` | 1.0.0 | 不能 | 否 | 助手工具清单：编辑器内的实时工具和独立 MCP 的工具列表。这一版只登记说明。 |
-| `mapTest.prepare` | 1.0.0 | 只有危险层可以 | 是 | 地图测试的准备：作者按测试、或助手只准备联动测试时，先走这里的 hook 链，再准备测试副本。这一版只开“调用前”一种 hook，能写的只有自己前缀下的测试环境变量（要 game.env 权限）和状态行备注；不能替换。 |
+| `mapTest.prepare` | 1.0.0 | 只有危险层可以 | 是 | 地图测试的准备：作者按测试、助手开测试局或只准备联动测试时，先走这里的 hook 链，再准备测试副本。这一版只开“调用前”一种 hook，能写的只有自己前缀下的测试环境变量（要 game.env 权限）和状态行备注。整块替换的契约留给危险层，这一版还没有接上：provides 写它只在确认框和插件页列出，不生效。 |
 | `project.document` | 1.0.0 | 不能 | 是 | 当前工程：打开的地图和它的各类文档（触发器、物编、地图数据、导入资源……），以及编辑修订。 |
 | `project.undo` | 1.0.0 | 不能 | 是 | 撤销栈：每类文档一个，归当前工程所有；顶栏的撤销、重做按前台模块路由。这一版只登记说明，没有单独的对象。 |
 | `save.participants` | 1.0.0 | 不能 | 否 | 保存参与者：保存地图时谁往里写哪些成员、按什么先后。这一版只登记说明。 |
@@ -313,10 +313,10 @@
 |---|---|---|
 | `editor_check_trigger_graph` | map.read | 检查一段触发器语句图能不能写进地图，不改地图 |
 | `editor_edit_trigger_graph` | map.edit | 按语句图修改触发器 |
-| `editor_query_minimap_markers` | map.read | 读小地图标记 |
+| `editor_query_minimap_markers` | map.read | 分页读小地图图标（类型、像素坐标、BGRA、来源）；要带身份参数，结果字段见插件指南 §9 |
 | `editor_query_trigger_graph` | map.read | 读触发器的语句图 |
-| `editor_state` | map.read | 编辑器当前状态：打开的地图、修订号、当前页 |
-| `entities_query` | map.read | 按范围查预放置的单位、物品、可破坏物、装饰物 |
+| `editor_state` | map.read | 编辑器当前状态：有没有打开地图、地图文件名、工程身份、修订号和 binding_token |
+| `entities_query` | map.read | 按种类（units 单位、doodads 地物、regions 区域、cameras 镜头）分页查预放置的对象，可按类型、玩家、世界坐标范围筛选 |
 | `imports_get` | map.read | 读一个导入文件的信息 |
 | `imports_list` | map.read | 分页列出导入文件 |
 | `map_settings_get` | map.read | 读地图设置 |

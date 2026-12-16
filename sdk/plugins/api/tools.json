@@ -3,10 +3,10 @@
   "tools": [
     {"name": "editor_check_trigger_graph", "tier": "map.read", "summary": "检查一段触发器语句图能不能写进地图，不改地图"},
     {"name": "editor_edit_trigger_graph", "tier": "map.edit", "summary": "按语句图修改触发器"},
-    {"name": "editor_query_minimap_markers", "tier": "map.read", "summary": "读小地图标记"},
+    {"name": "editor_query_minimap_markers", "tier": "map.read", "summary": "分页读小地图图标（类型、像素坐标、BGRA、来源）；要带身份参数，结果字段见插件指南 §9"},
     {"name": "editor_query_trigger_graph", "tier": "map.read", "summary": "读触发器的语句图"},
-    {"name": "editor_state", "tier": "map.read", "summary": "编辑器当前状态：打开的地图、修订号、当前页"},
-    {"name": "entities_query", "tier": "map.read", "summary": "按范围查预放置的单位、物品、可破坏物、装饰物"},
+    {"name": "editor_state", "tier": "map.read", "summary": "编辑器当前状态：有没有打开地图、地图文件名、工程身份、修订号和 binding_token"},
+    {"name": "entities_query", "tier": "map.read", "summary": "按种类（units 单位、doodads 地物、regions 区域、cameras 镜头）分页查预放置的对象，可按类型、玩家、世界坐标范围筛选"},
     {"name": "imports_get", "tier": "map.read", "summary": "读一个导入文件的信息"},
     {"name": "imports_list", "tier": "map.read", "summary": "分页列出导入文件"},
     {"name": "map_settings_get", "tier": "map.read", "summary": "读地图设置"},

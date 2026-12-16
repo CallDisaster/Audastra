@@ -33,10 +33,12 @@
 
 - `id`：小写字母和数字，2 到 32 个字符，以字母开头。它同时是设置键、命令、日志目录的前缀。
 - `api`：要求的插件接口版本。本版编辑器提供 1.0.0，写 `^1.0` 即可。
-- `permissions`：第三方插件本版只能申请这三项：
-  - `map.read`：调用查询类编辑器工具；
-  - `map.edit`：调用修改地图的工具；
-  - `map.save`：本版没有用到它的接口。
+- `permissions`：第三方插件能申请的权限按层分：
+  - 标准层（清单没有 `unsafe`）只有三项：`map.read`（调用查询类编辑器工具、读自己的地图设置）、`map.edit`（调用修改地图的工具、写自己的地图设置；也能做 `map.read` 能做的事）、`map.save`（本版没有用到它的接口）；
+  - 危险层（清单写了 `unsafe`，见 §14）另可申请 `game.env`：`mapTest.prepare` 的 hook 往测试局里写环境变量；
+  - `process`、`network`、`native` 第三方插件不能申请。
+
+  写了本层不允许的权限（比如没有 `unsafe` 却申请 `game.env`），插件判为无效、整个不加载，插件页写明是哪一项；不认识或重复的权限名同样无效。申请的权限和确认时不同，要重新确认。
 - `contributes.commands`：声明式命令，执行时调 main.lua 返回表里同名的函数（见 §4）。用 Lua 登记的操作（§5）不需要写在这里。
 - 清单里不认识的字段、拼错的字段会让整个插件被判为无效，插件页写着原因。
 
@@ -64,7 +66,12 @@
 
 main.lua 在加载时跑一遍。只能在这时候登记操作、面板和事件订阅（§5–§7）。
 
-main.lua 可以返回一个表，放清单里 `commands` 的处理函数：
+**加载时机**：第三方插件只在编辑器启动时加载一次，在主窗口建好以后、打开任何地图之前（带 `--open-map` 启动也一样），运行中不重新加载。
+所以第一张地图的 `map.opened` 一定送得到。编辑器不会补发事件，也没有“插件就绪”事件。
+main.lua 加载时可以调读地图的工具，但这时还没有打开地图（`editor_state` 的 `opened` 为假），读地图的活放进 `map.opened` 的处理函数里。
+面板登记以后马上画一次，这时还没有数据，draw 要能画出空状态。
+
+main.lua 可以返回一个表，放清单里引用的处理函数。不返回等于返回空表；返回表以外的值，插件不加载。表里不是函数的值忽略。
 
 ```lua
 return {
@@ -72,7 +79,12 @@ return {
 }
 ```
 
-清单里声明的处理函数缺了，插件不加载。
+| 清单里引用处理函数的地方 | 处理函数收到什么 | 返回表里缺了这个函数 |
+|---|---|---|
+| `contributes.commands[].handler` | ctx，和操作相同（§5） | 插件不加载 |
+| `contributes.mcpTools[].handler` | 工具参数表（§9） | 插件不加载 |
+| `contributes.saveValidators`、`contributes.scriptSections` 的 `handler` | 本版不调用（§12） | 插件不加载 |
+| `unsafe.hooks[].handler` | 调用请求（§14） | 插件照常加载，这个 hook 不挂，插件日志里写明 |
 
 ## 5. 操作（operators）
 
@@ -128,7 +140,10 @@ audastra.panels.register{
 }
 ```
 
-- 面板是编辑器的停靠窗，按 `side` 停在左、右或底部，用户可以拖到别处。（`panels.shell` 插槽的分组只有 `panel.right`、`panel.bottom`，左侧的面板在面板列表里归在 `panel.right`。）
+- 面板是编辑器的停靠窗，按 `side` 停在左、右或底部，用户可以拖到别处。（`panels.shell` 插槽的分组只有 `right`、`bottom`，左侧的面板在面板列表里归在 `right`；世界页 `world.dock` 的分组是 `left`、`right`。）
+- 面板 `id` 和操作 id 同一个写法：小写字母开头，只用小写字母、数字、`-` 和 `_`，最长 48 个字符，同一个插件里不能重复。一个插件最多登记 16 个面板、64 个操作。
+- `redrawOn` 里写事件 id（§7 的写法，`history.changed` 也行）。只有本插件用 `audastra.events.on` 订阅了的事件才会触发重画：写进 `redrawOn` 却没订阅的事件不报错，也不会重画。
+- `button`、`list` 的行、`canvas` 里的 `operator` 都写本插件的操作 id（如 `"pick"`），不带插件 id 前缀；清单 `commands` 里的命令 id 也可以写。
 - `host = "world"`：面板放进世界页的停靠区（`world.dock` 插槽），只有左右两侧，写 `bottom` 时放在右侧并在插件日志里记一条。
   世界页还没打开时面板先藏着，打开世界页后加进去；作者保存的布局按面板记住位置。
   `host` 还可以写 `triggers`、`objects`，本版这两种面板放在编辑器外壳的停靠区，插件日志里写明。
@@ -148,7 +163,7 @@ audastra.panels.register{
 | `layout:prop{key, type, text, default, min, max, step, items}` | 绑定本插件的一项设置（见 §8），和设置页是同一个值。type：`bool`、`integer`、`number`、`string`、`enum`；enum 的 items 写 `{ {value=…, text=…}, … }`。没设过时显示设置页描述里的默认值；设置页里没有这个键时用这里的 `default`。控件的类型、范围、选项按这里写的显示，和设置页一致最好照抄一遍 |
 | `layout:list{rows, height}` | 列表；rows 每项 `{text, operator, args}`，双击执行 operator，`args` 放进 `ctx.args`。`height` 是逻辑像素（40–2000），不写时按内容 |
 | `layout:progress{value, max, text}` | 进度条 |
-| `layout:canvas{width, height, shapes, operator, background}` | 画布（逻辑像素，最大 4096×4096，最多 5000 个形状）。shapes 每项是 `{kind="line", x1, y1, x2, y2, color, width}`、`{kind="rect", x, y, w, h, fill, stroke, width, id}` 或 `{kind="text", x, y, text, color}`，颜色写 `"#rrggbb"` 或 `"#aarrggbb"`（没有主题色，自己选在深色背景上看得清的颜色）。文字用面板的默认字体、不能改字号，`y` 是文字基线。点击画布执行 operator，`ctx.args` 里有 `x`、`y` 和点中的矩形的 `id`（从后画的往前找，没点中时没有 `id`） |
+| `layout:canvas{width, height, shapes, operator, background}` | 画布（逻辑像素，宽高 16–4096，固定大小不缩放，最多 5000 个形状）。坐标原点在画布左上角，x 向右、y 向下。shapes 每项是 `{kind="line", x1, y1, x2, y2, color, width}`、`{kind="rect", x, y, w, h, fill, stroke, width, id}` 或 `{kind="text", x, y, text, color}`，颜色写 `"#rrggbb"` 或 `"#aarrggbb"`（没有主题色，自己选在深色背景上看得清的颜色）。文字用面板的默认字体、不能改字号，`y` 是文字基线。点击画布执行 operator，`ctx.args` 里有 `x`、`y`（点击处在画布里的逻辑像素坐标，可能带小数）和点中的矩形的 `id`（只在写了 `id` 的矩形里从后画的往前找，`id` 原样回传；没点中时没有 `id`） |
 | `layout:row()` / `layout:column()` / `layout:box{title}` | 横排、竖排、带标题的分组；返回的对象上可以继续调用上面这些方法 |
 
   不认识的控件不显示：新版插件在旧编辑器里只是少显示一部分。
@@ -167,6 +182,20 @@ audastra.events.on("map.opened", function(payload) ... end)
 - `payload` 里有事件的字段，另加 `event`（事件 id）和 `sequence`（序号）。
 - 事件在编辑器发出以后排队送到，不在保存、切页这些过程中间执行插件代码。
 - 一个处理函数出错不影响别的处理函数，错误写进插件日志。
+- 事件 id 写法不对（至少两段、用点分开，每段小写字母开头、只用字母和数字）时 main.lua 加载出错、插件不加载；写法对但编辑器没有这个事件时插件照常加载，这个订阅不生效，插件日志里写一条。
+- `history.changed` 的 `stack` 和修改的对应：
+
+| `stack` | 哪些修改 |
+|---|---|
+| `triggers` | 触发器和变量 |
+| `objects` | 七类物编 |
+| `mapData` | 世界页的地图数据和地形 |
+| `mapSettings` | 地图设置页，包括插件自己的地图设置（作者在页面上改，或 `audastra.map_settings.set`） |
+| `sounds` | 声音 |
+| `assets` | 资源页的导入文件；小地图图标的增删移也记在这里 |
+
+  `action` 是 `edit`、`undo` 或 `redo`。换图时撤销栈清空，不发这个事件。
+  没有单独的“地图设置变了”事件：要跟踪自己的地图设置，订阅 `history.changed`，`stack == "mapSettings"` 时重新 `audastra.map_settings.get()`。
 
 ## 8. 编辑器提供的函数
 
@@ -177,7 +206,7 @@ audastra.events.on("map.opened", function(payload) ... end)
 | `audastra.log([级别,] 文字)` | 写插件日志；级别 `info`、`warning`、`error` |
 | `audastra.notify{level, title, text}` | 右下角通知；level 同上 |
 | `audastra.settings.get(键)` / `.set(键, 值)` | 插件自己的设置，存在 `plugins/settings/<id>/<键>` 下。值可以是任意能转成 JSON 的值；set 成功返回 true，失败返回 nil 和原因。键按“/”分段，不能有 `.`、`..`、控制字符 |
-| `audastra.map_settings.get()` / `.set(表)` | 插件自己的地图设置（清单声明了 `mapSettings` 才有，见下“地图设置”）。get 返回当前值表，set 整份写入，成功返回 true，失败返回 nil 和原因 |
+| `audastra.map_settings.get()` / `.set(表)` | 插件自己的地图设置（清单声明了 `mapSettings` 才有，没声明时调用直接报错；见下“地图设置”）。get 返回当前值表，要 `map.read` 或 `map.edit`；set 整份写入、成功返回 true，要 `map.edit`，并且和改地图的工具一样只能在操作和插件的 Agent 工具里调用。失败都返回 nil 和原因 |
 | `audastra.selection.get()` | 各页当前选中：`{ objects = {kind, container, ids, count}, triggers = {…}, … }`。`ids` 一律是字符串列表（触发器的 id 也是数字写成的字符串，要和插槽 ctx 里的整数比较时先 `tonumber`） |
 | `audastra.tools.call(名字, 参数表)` | 调用编辑器工具，成功返回结果表，失败返回 nil 和原因（一段文字，见 §9） |
 | `audastra.null` | JSON 的 null |
@@ -238,11 +267,34 @@ audastra.events.on("map.opened", function(payload) ... end)
 }
 ```
 
-- 字段类型：`enum`（`values`，可配 `labels` 显示名）、`number`（`min`、`max`、`maxExclusive`、`decimals`、`step`、`prefix`、`suffix`、`wrap`）、`integer`（`min`、`max`）、`switch`（开、关、不设置三态）、`string`（`maxBytes`，`format: "modelPath"` 时列出地图里的模型）、`rawcodes`（四字符物编 ID 集合，`maxItems`、`objectType`）、`tuple`（几个项合成一组，不是 `always` 时带“启用”勾选；项可以是 `number`、`integer`、`color`、`flag`）、`table`（多行，每行带 id 字符串）。
-- 不写 `always` 的字段可以不设置（值里没有这个键）。`switch` 可以写 `"implied": {"value": false, "when": [条件]}`：不设置而条件成立时界面显示实际生效的值。
+- 描述文件和设置页的描述一样严格：顶层只能有 `storage`、`page`、`fields`、`checks`，任何一层写了不认识的属性、类型或范围不对，插件都不加载，插件页写明哪个字段哪里不对。
+- `storage` 可以不写。第三方插件只能用 `"format": "json"`（默认）；`maxBytes` 是成员大小上限（16–1048576，默认 65536）；`order` 是写进成员时键的先后，写了就要把每个字段恰好列一次，不写时按 `fields` 的顺序。
+- `page` 可以不写，能写 `title`、`section`、`groups`（`[{ "title": …, "fields": [键, …] }]`，最多 32 组，一个字段只能进一组）。写了会校验，但本版的地图设置页不用它们：只按 `fields` 的顺序逐项画，标题取清单里 `mapSettings` 的 `title`。
+- 字段最多 128 个，`key`（小写字母开头，只用字母、数字和点，最长 64 字节）和 `type` 必写；`text`（最长 128 字节）、`description`（界面上的说明，最长 1024 字节）每种类型都能写。各类型另外能写的属性：
+
+| `type` | 另外能写 |
+|---|---|
+| `enum` | `values`（1–64 个字符串，不含逗号和控制字符）、`labels`（显示名，和 `values` 一样多）、`default`、`always` |
+| `number` | `min`、`max`、`maxExclusive`、`decimals`、`quantize`、`step`、`prefix`、`suffix`、`wrap`（要有 `min` 和 `max`）、`default`、`always` |
+| `integer` | `min`、`max`、`step`、`prefix`、`suffix`、`default`、`always` |
+| `string` | `maxBytes`（1–65536，默认 4096）、`format: "modelPath"`（列出地图里的模型）、`default`、`always` |
+| `switch` | `implied`（开、关、不设置三态，见下） |
+| `rawcodes` | `maxItems`（1–1024，默认 64）、`objectType`（`unit`、`item`、`ability`、`buff`、`upgrade`、`doodad`、`destructable`）、`removeText`、`inspector` |
+| `tuple` | `items`：1–16 项，项的 `type` 是 `number`、`integer`、`color`、`flag`（flag 只能放最后）；界面上带“启用”勾选，不勾就是不设置 |
+| `table` | `columns`（1–16 列，同 tuple 的项，另可有派生列）、`maxRows`（1–4096，默认 256）；每行带 id 字符串 |
+
+- `default` 要合这个字段的类型和范围；写了 `always` 就必须写 `default`。`switch`、`rawcodes`、`tuple`、`table` 不能写 `default` 和 `always`。
+- 不写 `always` 的字段可以不设置（值里没有这个键），这时它的 `default` 只是界面上的初始值。`switch` 可以写 `"implied": {"value": false, "when": [条件]}`：不设置而条件成立时界面显示实际生效的值。
 - 表格：新行的 id 是已有最大加 1；列默认值可以是宿主给的地图中心、该点地面高度加偏移；`derived: "heightAboveGround"` 的列显示离地高度（要有 `x`、`y`、`z` 三列），平时代替 `z` 显示，“显示原始字段”时显示 `z`。
-- `checks` 是不阻止修改和保存的提醒，`code` 以大写的插件 id 加下划线开头。
+- `checks` 是不阻止修改和保存的提醒，最多 64 条：`code` 以大写的插件 id 加下划线开头，只用大写字母、数字和下划线；`severity` 是 `info` 或 `warning`（默认）；`when` 是 1–8 个条件，全部成立才提醒，条件只有 `{ "key": …, "present": true }` 和 `{ "key": …, "equals": 值 }` 两种。
 - 地图里的值按描述校验；不认识的键原样保留，写出时排在认识的键后面。值不合法时整次修改被拒绝。
+- 作者在 **地图设置** 页里改：插件加载成功后那一页多出一节，标题是清单里 `mapSettings` 的 `title`（没写时是插件 id）。这一节由编辑器按描述画，不经过 `map_settings.section` 插槽（本版不对插件开放）。
+- `audastra.map_settings.get()` 读到的是当前编辑状态，含没保存的修改：
+  - 没打开地图：返回 nil 和原因；
+  - 地图里还没有这个成员：返回只含 `always` 字段的表，值取各自的 `default`；
+  - 有成员：返回校验、整理后的值，`always` 字段缺了补 `default`；其余没设置的字段不在表里，代码里要自己兜底；不认识的键原样带回；
+  - 成员内容不合描述：返回 nil 和原因。
+- `audastra.map_settings.set(表)` 整份替换（`set({})` 清掉所有不是 `always` 的字段）。值和当前相同时直接返回 true，不记撤销；值不合法时返回 nil 和原因，地图不变。成功时在地图设置的撤销栈上记一步，随后发 `history.changed`（`stack = "mapSettings"`）。
 - 插件在、但作者在插件页关掉了它时，地图设置照常保存；插件不在（没装或没加载）时，它的地图设置原样保留，界面和工具只能读，不能改。
 
 ## 9. 编辑器工具
@@ -251,7 +303,9 @@ audastra.events.on("map.opened", function(payload) ... end)
 - 每个工具的说明和参数（JSON Schema）见 [api/tools.reference.json](api/tools.reference.json)，api/README.md 的工具一节有同样内容的表格。这份参考由测试从编辑器实际登记的工具表导出，和编辑器保持一致。
 - 结果是一个表，成功时 `ok = true`，其余字段因工具而异。常用工具（`editor_state`、`variables_list`、`editor_query_trigger_graph` 的几张表等）的结果字段也在参考里（`resultShapes`，api/README.md 的“结果字段”表），是在测试夹具上实际调用得到的字段和类型。
   修改类工具要的身份和修订：`editor_state` 结果里的 `binding_token` 可以代替 `project_identity`、`expected_revision`（取 `revision`）和 `expected` 三项，写工具时带上它最省事。
-  失败时 `tools.call` 返回 `nil` 和一段文字原因（工具的诊断信息），插件自己决定是否写日志或提示。
+  参数表里这几项都标“否”，是因为可以互相代替，不是可以都不给：有的工具（包括读工具 `editor_query_minimap_markers`）一项都不给时返回 `LIVE_EDITOR_IDENTITY_REQUIRED`。
+  地图改过或重新打开以后，旧的 `binding_token` 失效（`LIVE_EDITOR_REVISION_CONFLICT`），重新调 `editor_state` 拿。
+  失败时 `tools.call` 返回 `nil` 和一段文字原因（工具的诊断信息），写法是“错误码：说明”，可以按开头的错误码区分 `PLUGIN_TOOL_DENIED`、`LIVE_EDITOR_NOT_READY` 等情况；插件自己决定是否写日志或提示。
 - 插件拿到的工具结果里，本机的绝对路径（地图文件、Lua 文件夹等）只留文件名。
 - 修改记进哪个撤销栈：触发器和变量在触发器的撤销栈，物编在各类物编自己的撤销栈，声音、字符串、地图设置在对应页面的撤销栈。
 - 插件只能调用 [api/README.md](api/README.md)“插件能调用的工具”一节列出的工具（名单在 `api/tools.json`），每个工具标着档位：
@@ -260,6 +314,32 @@ audastra.events.on("map.opened", function(payload) ... end)
 - 工具分六档：读地图、改地图、地图以外的文件、进程与测试局、助手、插件管理。本版只开放前两档。
   保存地图、读写地图外的文件、启动进程或测试地图、助手自身、插件管理这些工具都不在名单里，调用返回 `PLUGIN_TOOL_DENIED`。
 - 修改类工具要带 `project_identity` 和 `expected_revision`：先用查询工具拿到，修改时原样带上。地图在这期间被别人改过，修改会被拒绝，不会覆盖别人的修改。
+
+### 小地图图标（`editor_query_minimap_markers`）
+
+工具参考里这个工具还没有结果字段表，以这里为准。
+
+- 参数：`offset`（从第几条开始，0–65536，默认 0）。身份必须带：`binding_token`，或 `project_identity` 加 `expected_revision`。
+- 结果：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `count` | 整数 | 图标总数 |
+| `rows` | 数组 | 这一页，最多 256 行 |
+| `rows[].row` | 整数 | 行号，从 0 起，按这一次读到的顺序 |
+| `rows[].type` | 整数 | 图标类型：0 金矿，1 中立建筑，2 玩家开始位置；旧地图里可能有别的值，原样给出，没有文字名 |
+| `rows[].x`、`rows[].y` | 整数 | 小地图图片（256×256）上的像素坐标，原点在左上角，y 向下 |
+| `rows[].bgra` | 数组 | 4 个 0–255 的整数，依次是蓝、绿、红、不透明度 |
+| `rows[].origin` | 字符串 | `generated`（编辑器按摆放生成）、`author`（手动加的，或挪过的生成图标）、`legacy`（地图原有、来源没有登记） |
+| `next_offset` | 整数 | 下一页的 `offset`，总是给出；`next_offset >= count` 表示已经读完 |
+| `legacy_preserved` | 布尔 | 为真：地图原有的图标来源没有登记，保存时原样保留，不按摆放重算 |
+| `marker_revision` | 字符串 | 图标内容的修订（64 位十六进制） |
+
+- 坐标：地图的可玩区按纵横比放进 256×256，长边占满，短边两侧留同宽的黑边。可玩区以外的单位不夹回边缘，坐标可能超出 0–255；旧地图的图标原样给出。
+- 颜色：金矿和中立建筑是白色 `{255, 255, 255, 255}`；开始位置是该玩家队伍颜色贴图的平均色，不透明度 255。转成画布颜色：`local b = row.bgra; string.format("#%02x%02x%02x%02x", b[4], b[3], b[2], b[1])`。
+- 数据来源：地图里已有的 `war3map.mmp`，加上这次编辑里对图标的增删移（撤销栈是 `assets`）。自动生成的图标只在保存时按当时的摆放重算，所以在世界页挪了开始位置、还没保存时，读到的还是旧位置，保存以后（`map.saved`）再读；`legacy_preserved` 为真的地图保存时也不重算。
+  要按当前编辑状态拿开始位置和所属玩家，用 `entities_query`（`kind = "units"`，`filter = { type_id = "sloc" }`），每行有 `owner` 和世界坐标 `position_world`。
+- 失败：没打开地图时 `LIVE_EDITOR_NOT_READY`；地图正在保存时 `LIVE_EDITOR_BUSY`；目录形式的地图、地图文件在编辑器外被改过时 `MINIMAP_MARKER_STALE`；身份过期时 `LIVE_EDITOR_REVISION_CONFLICT`；三项身份都没给时 `LIVE_EDITOR_IDENTITY_REQUIRED`。
 
 ### 插件自己的 Agent 工具
 
@@ -275,8 +355,9 @@ audastra.events.on("map.opened", function(payload) ... end)
 ```
 
 - `name` 以“插件 id + 下划线”开头；`permission` 是 `query`（只读）或 `edit`（改地图）。作者在助手设置里关掉编辑档时，`edit` 工具和内置编辑工具一样不显示。
-- `inputSchema` 是插件目录里的 JSON Schema 文件，顶层 `type` 要是 `object`，最大 64 KiB；写错或找不到时插件不加载。
-- 编辑器在调用前按 schema 检查参数，支持这些关键字：`type`（object、string、integer、number、boolean、array）、`properties`、`required`、`additionalProperties: false`、`enum`、字符串的 `pattern`。别的关键字（数组的 `items`、`minimum` 等）不检查，处理函数里自己检查。
+- `inputSchema` 是插件目录里的 JSON Schema 文件，最大 64 KiB。加载时只核对它是合法的 JSON、顶层是 `"type": "object"` 的对象；找不到、不是合法 JSON 或顶层不对时插件不加载。
+- 编辑器在调用前按 schema 检查参数，只认这些关键字：`type`（object、string、integer、number、boolean、array）、`properties`、`required`、`additionalProperties: false`、`enum`、字符串的 `pattern`。
+  别的关键字（`description`、`default`、`minimum`、`maximum`、数组的 `items` 等）可以写：加载时不报错，调用时不检查，原样随工具清单交给助手和外部 MCP。参数的含义写在各参数的 `description` 里助手就看得到；范围之类的检查在处理函数里自己做。
 - `handler` 是 main.lua 返回表里的函数，只有一个参数：工具参数表（没有 ctx）。返回的表就是工具结果（编辑器补上 `ok: true`），返回别的值放在结果的 `result` 里；`error(...)` 则工具失败，失败时这次的修改整步撤回。
 - 处理函数里可以 `audastra.tools.call`。`query` 工具里只能调读地图的工具；`edit` 工具里能调改地图的工具，但同时受调用方（助手或外部 MCP）当时的权限约束：调用方不允许编辑或关掉了某个工具，插件在这里也调不了。
 - 工具执行时花的预算记在插件名下，和操作一样受 §3 的上限。
@@ -317,7 +398,7 @@ audastra.events.on("map.opened", function(payload) ... end)
 - 清单命令和 require。
 
 `examples/minimapmarks`：放进世界页的面板（`host = "world"`），由编辑器的测试（`plugins-lua`）跑过：
-- 开图、保存后用 `editor_query_minimap_markers` 分页读完小地图图标（每页 256 条，按 `next_offset` 往下取）；
+- 开图、保存后用 `editor_query_minimap_markers` 分页读完小地图图标（每页 256 条，按 `next_offset` 往下取；结果字段见 §9）；
 - 画布画出每个图标，点中的矩形带 `id`，点击执行 `pick`；列表双击执行同一个操作；
 - 读取失败时清空、右下角提示，面板写出原因。
 
@@ -338,32 +419,46 @@ audastra.events.on("map.opened", function(payload) ... end)
 ```
 
 - `hooks`：要挂的地方。没声明的挂不上。
-  - `target`：服务 id。这一版只开放的挂点和方式见 `hook-points/0.6.0.json`；声明了别的目标或方式，插件整个不加载，插件页写“这一版不开放”。
+  - `target`：服务 id。这一版只开放的挂点和方式见 `hook-points/0.6.0.json`；声明了别的目标或方式，插件判为不兼容、整个不加载，插件页写“这一版不开放……”。
+    清单里列着的 `world.viewport.frame` 这一版还没有接给第三方插件：插件照常加载，这个 hook 不挂，插件日志里写明。第三方插件实际能用的只有 `mapTest.prepare` 的 `before`。
   - `mode`：`before`（调用前）、`after`（调用后）、`around`（包住调用）、`replace`（整个替掉）。
   - `reason`：给作者看，出现在确认框和插件页。
   - `priority`：同一处多个插件时，大的先跑；一样大按插件 id。默认 0，范围 -1000 到 1000。
   - `handler`：main.lua 返回表里的函数名（要声明 `runtimes.lua`）。
 - `testedEditors`：你测过的编辑器版本。当前版本不在里面时插件默认不启用，作者可以在插件页选“仍然尝试”。
 - `compatibleWith`、`conflictsWith`：你知道能一起用、不能一起用的插件 id，插件页照着提示作者。
-- `provides`（顶层）：要替换的编辑器部件（服务 id）。这一版没有开放替换的部件，写了会在插件页列出。
+- `provides`（顶层）：要替换的编辑器部件（服务 id）。服务表里标着各服务能不能替换（`mapTest.prepare` 标的是“只有危险层可以”），但这一版没有接上任何替换：写了只在确认框和插件页列出，不生效。写的是流程类服务（如 `mapTest.prepare`）时，清单必须同时有 `unsafe`。
 - 项目目录（随地图带来的）插件不能写 `unsafe` 和 `provides`。
 
-**`mapTest.prepare` 的调用前 hook**：作者按测试，或助手要求只准备联动测试时调用。
+**`mapTest.prepare` 的调用前 hook**：每次准备地图测试时都调用，在写测试副本之前。作者按测试、助手开的后台测试、助手要求只准备联动测试，三种都走这里。
 
 ```lua
 return {
   onPrepare = function(request)
-    -- request.interactive：作者自己按的测试；request.prepare_only：只准备、不启动游戏；request.lua_map：Lua 地图
+    -- 只在作者自己按测试时打开调试开关
     if not request.interactive then return nil end
     return { environment = { MYPLUGIN_TRACE = "1" }, note = "调试开关已打开" }
   end,
 }
 ```
 
-- 返回 `nil` 表示什么都不加。
-- `environment`：给游戏的环境变量，最多 32 项。键必须以你的插件 id 的大写加下划线开头（`myplugin` → `MYPLUGIN_`），还要在 `permissions` 里申请 `game.env`；不合规定的那一项不生效，问题列表里有一条说明。别的插件写的变量你改不了。
-- `note`：写进测试的状态行，前面自动加上插件名。最长 200 个字符。
-- 函数出错时这次测试不启动，问题列表写明是哪个插件。
+`request` 只有这三项，每次都给：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `interactive` | 布尔 | 作者自己按的测试为真；助手开的测试、只准备的联动测试为假 |
+| `prepare_only` | 布尔 | 只准备联动测试副本、不启动游戏（助手要求时）；目前不会和 `interactive` 同时为真 |
+| `lua_map` | 布尔 | 测试的是 h-lua 工程打包的 Lua 地图；其他地图（包括别的 Lua 地图）为假 |
+
+返回值：
+
+- 返回 `nil` 或不返回：什么都不加。返回表时只看 `environment` 和 `note`，两项都可以不写，别的键忽略。
+- `environment`：给游戏的环境变量，“键 = 值”的表，最多 32 项。值必须是字符串（写数字、布尔算出错）；键最长 128 个字符，值最长 4096 个字符。
+  键必须以你的插件 id 的大写加下划线开头（`myplugin` → `MYPLUGIN_`），前缀后面至少还有一个字符，其余字符不限；还要在 `permissions` 里申请 `game.env`。
+  前缀或权限不对的那一项不生效，问题列表里记一条，测试照常进行。别的插件写的变量你改不了。
+- `note`：字符串，最长 200 个字符，写进测试的状态行，前面自动加上插件名；空字符串不写。
+- 出错时这次测试不启动，问题列表写明是哪个插件，作者按的测试另弹提示。算出错的有：处理函数报错或超了预算；插件正在执行别的调用；返回值不是表或 nil；`environment` 不是“键 = 值”的表、超过 32 项、值不是字符串或超长；`note` 不是字符串或超过 200 个字符。
+- 处理函数和操作一样受 §3 的预算；里面只能调读地图的工具，不能改地图，也不能 `audastra.map_settings.set`。
 
 **作者那边会看到什么**
 - 确认框的标题是“启用改动编辑器底层的插件”，写明“它能做这台电脑上你能做的任何事”，逐项列出你挂的每一处。
