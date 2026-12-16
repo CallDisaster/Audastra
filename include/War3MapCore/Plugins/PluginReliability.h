@@ -101,6 +101,9 @@ struct PluginStartupMarker {
     std::uint32_t pid = 0;
     std::uint64_t created = 0;
     std::vector<std::string> thirdParty;  // 这次启动时启用的第三方插件；安全模式下为空
+    // 其中改动编辑器底层的（危险层、替换层）。安全模式第一级下为空，unsafeOff 为 true。
+    std::vector<std::string> unsafeThirdParty;
+    bool unsafeOff = false;
 };
 
 // 插件状态账本 <AppData>/plugin-state/ledger.json。
@@ -111,6 +114,8 @@ struct PluginLedger {
     std::vector<PluginStartupMarker> startups;
     int earlyExits = 0;                     // 启用了第三方插件、在主窗口就绪前结束的连续启动次数
     std::vector<std::string> earlyExitPlugins;  // 最近一次这样的启动里启用的第三方插件
+    // 最近一次这样的启动里开着的危险层、替换层插件（那次已在第一级安全模式下时为空）。
+    std::vector<std::string> earlyExitUnsafePlugins;
 };
 inline constexpr std::size_t kMaxLedgerCrashes = 32;
 inline constexpr std::size_t kMaxLedgerBytes = 1024 * 1024;
@@ -137,7 +142,10 @@ bool ClearPluginAutoDisabled(PluginLedger& ledger, std::string_view pluginId);
 [[nodiscard]] std::vector<std::string> AutoDisabledPluginIds(const PluginLedger& ledger);
 
 struct PluginStartupDecision {
-    bool safeMode = false;              // 本次自动进安全模式
+    bool safeMode = false;              // 本次自动进安全模式（第二级：第三方一律不加载）
+    // 本次自动进第一级“停用底层改动”：第三方的危险层、替换层不加载。第一级下的那次启动也在就绪前结束时，
+    // 下一次直接进第二级。
+    bool safeModeUnsafe = false;
     std::vector<std::string> plugins;   // 原因里列出的第三方插件
 };
 // 启动时（只在会显示主窗口的运行里）：旧标记的进程已经不在（alive 返回 false）就算一次提前结束——

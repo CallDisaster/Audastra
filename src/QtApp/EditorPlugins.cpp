@@ -21,6 +21,7 @@
 namespace War3Map::QtApp {
 namespace {
 std::atomic_bool safeMode{false};
+std::atomic_bool safeModeUnsafe{false};
 
 struct AutoDisabledState {
     std::mutex mutex;
@@ -42,6 +43,8 @@ QString Text(std::string_view value) { return QString::fromUtf8(value.data(), st
 
 void SetPluginSafeMode(bool enabled) { safeMode = enabled; }
 bool PluginSafeMode() { return safeMode; }
+void SetPluginSafeModeUnsafe(bool enabled) { safeModeUnsafe = enabled; }
+bool PluginSafeModeUnsafe() { return safeModeUnsafe; }
 
 void SetPluginAutoDisabled(const QString& pluginId, const QString& reason) {
     auto& state = AutoDisabled();
@@ -103,6 +106,7 @@ std::vector<Plugins::PluginRecord> ScanEditorPlugins(const std::filesystem::path
         options.roots.emplace_back(Plugins::PluginLocation::Project, project);
     options.editorVersion = EditorVersion();
     options.safeMode = PluginSafeMode();
+    options.safeModeUnsafe = PluginSafeModeUnsafe();
     options.autoDisabled = PluginAutoDisabledIds();
     QSettings settings;
     for (const auto& id : settings.value(Text(Plugins::kTryUntestedPluginsSettingsKey)).toStringList())

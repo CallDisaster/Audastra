@@ -1889,6 +1889,41 @@ void TestPluginReliability() {
     decision = BeginPluginStartup(startup, {8, 80, {"demoa"}}, false, dead);
     Require(!decision.safeMode && startup.earlyExits == 0, "an early exit without third-party plugins resets the count");
 
+    // 两级安全模式（§8.4）：开着危险层插件连续两次提前结束 → 第一级只停危险层、替换层，标准层照常；
+    // 第一级下仍连续两次提前结束 → 第二级。账本里危险层两项写得进、读得回，没有时不写。
+    {
+        PluginLedger levels;
+        const auto start = [&](std::uint32_t pid, std::vector<std::string> all, std::vector<std::string> unsafe) {
+            return BeginPluginStartup(levels, PluginStartupMarker{pid, pid * 10ull, std::move(all), std::move(unsafe)}, false, dead);
+        };
+        auto level = start(1, {"plain", "risky"}, {"risky"});
+        level = start(2, {"plain", "risky"}, {"risky"});
+        Require(!level.safeMode && !level.safeModeUnsafe && levels.earlyExits == 1 && levels.earlyExitUnsafePlugins == std::vector<std::string>{"risky"},
+            "one early exit with a dangerous plugin");
+        level = start(3, {"plain", "risky"}, {"risky"});
+        Require(level.safeModeUnsafe && !level.safeMode && level.plugins == std::vector<std::string>{"risky"} && levels.earlyExits == 0
+                && levels.startups.back().thirdParty == std::vector<std::string>{"plain"} && levels.startups.back().unsafeThirdParty.empty()
+                && levels.startups.back().unsafeOff,
+            "level one stops only the dangerous plugin");
+        const auto saved = SerializePluginLedger(levels);
+        const auto bytes = std::as_bytes(std::span(saved.data(), saved.size()));
+        const auto reread = ParsePluginLedger(bytes);
+        Require(reread.Succeeded() && reread.value->startups.back().unsafeOff && saved.find("\"unsafe_off\": true") != std::string::npos,
+            "level one marker round-trips");
+        level = start(4, {"plain", "risky"}, {"risky"});
+        Require(level.safeMode && !level.safeModeUnsafe && levels.startups.back().thirdParty.empty() && levels.earlyExits == 0,
+            "the level-one start also exited early: level two at once");
+        level = start(5, {"plain", "risky"}, {"risky"});
+        Require(!level.safeMode && !level.safeModeUnsafe && levels.earlyExits == 0, "a crash in level two is not blamed on plugins");
+        PluginLedger plainOnly;
+        (void)BeginPluginStartup(plainOnly, {1, 10, {"plain"}}, false, dead);
+        (void)BeginPluginStartup(plainOnly, {2, 20, {"plain"}}, false, dead);
+        const auto direct = BeginPluginStartup(plainOnly, {3, 30, {"plain"}}, false, dead);
+        Require(direct.safeMode && !direct.safeModeUnsafe, "without dangerous plugins the old single level applies");
+        const auto plainText = SerializePluginLedger(plainOnly);
+        Require(plainText.find("unsafe") == std::string::npos, "a ledger without dangerous plugins has no new fields");
+    }
+
     PluginLedger concurrent;
     (void)BeginPluginStartup(concurrent, {1, 10, {"demoa"}}, false, dead);
     const auto alive = [](std::uint32_t pid, std::uint64_t created) { return pid == 1 && created == 10; };

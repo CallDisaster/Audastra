@@ -19,6 +19,10 @@ namespace War3Map::QtApp {
 // 启动参数 --safe-mode：只加载内置插件。启动时设置一次。
 void SetPluginSafeMode(bool enabled);
 [[nodiscard]] bool PluginSafeMode();
+// 安全模式第一级“停用底层改动”（平台设计 §8.4）：第三方的危险层、替换层插件不加载，官方插件的 hook 退回默认实现，
+// 标准层照常。由插件可靠性模块在启动时设置一次（EditorPluginReliability.h）。
+void SetPluginSafeModeUnsafe(bool enabled);
+[[nodiscard]] bool PluginSafeModeUnsafe();
 // 本次运行按停用处理的插件（崩溃后自动停用、本会话连续出错）和给作者看的原因；由插件可靠性模块设置
 // （EditorPluginReliability.h），目录扫描据此给 AutoDisabled。作者重新启用后记下，重启后生效。
 void SetPluginAutoDisabled(const QString& pluginId, const QString& reason);

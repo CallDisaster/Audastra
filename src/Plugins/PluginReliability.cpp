@@ -316,8 +316,12 @@ Result<PluginLedger> ParsePluginLedger(std::span<const std::byte> bytes) {
             const auto* pid = item.is_object() ? Field(item, "pid") : nullptr;
             const auto* created = item.is_object() ? Field(item, "created") : nullptr;
             if (!pid || !pid->is_number_unsigned() || !created || !created->is_number_unsigned()
-                || !IdsOf(item, "third_party", marker.thirdParty))
+                || !IdsOf(item, "third_party", marker.thirdParty) || !IdsOf(item, "unsafe", marker.unsafeThirdParty))
                 return LedgerFailure("startups 里有写法不对的条目。");
+            if (const auto* off = Field(item, "unsafe_off")) {
+                if (!off->is_boolean()) return LedgerFailure("startups 里有写法不对的条目。");
+                marker.unsafeOff = off->get<bool>();
+            }
             marker.pid = pid->get<std::uint32_t>();
             marker.created = created->get<std::uint64_t>();
             ledger.startups.push_back(std::move(marker));
@@ -328,6 +332,8 @@ Result<PluginLedger> ParsePluginLedger(std::span<const std::byte> bytes) {
         ledger.earlyExits = exits->get<int>();
     }
     if (!IdsOf(root, "early_exit_plugins", ledger.earlyExitPlugins)) return LedgerFailure("early_exit_plugins 写法不对。");
+    if (!IdsOf(root, "early_exit_unsafe_plugins", ledger.earlyExitUnsafePlugins))
+        return LedgerFailure("early_exit_unsafe_plugins 写法不对。");
     if (const auto* fallbacks = Field(root, "render_backend_fallbacks")) {
         if (!fallbacks->is_array()) return LedgerFailure("render_backend_fallbacks 不是数组。");
         for (const auto& item : *fallbacks) {
@@ -351,10 +357,16 @@ std::string SerializePluginLedger(const PluginLedger& ledger) {
     for (const auto& entry : ledger.autoDisabled)
         disabled.push_back(Json{{"plugin", entry.pluginId}, {"reason", entry.reason}, {"detail", entry.detail}, {"at", entry.at}});
     auto startups = Json::array();
-    for (const auto& marker : ledger.startups)
-        startups.push_back(Json{{"pid", marker.pid}, {"created", marker.created}, {"third_party", Ids(marker.thirdParty)}});
+    for (const auto& marker : ledger.startups) {
+        Json entry{{"pid", marker.pid}, {"created", marker.created}, {"third_party", Ids(marker.thirdParty)}};
+        // 危险层两项只在有值时写，没装危险层插件的账本和以前逐字节相同。
+        if (!marker.unsafeThirdParty.empty()) entry["unsafe"] = Ids(marker.unsafeThirdParty);
+        if (marker.unsafeOff) entry["unsafe_off"] = true;
+        startups.push_back(std::move(entry));
+    }
     Json root{{"schema_version", 1}, {"crashes", crashes}, {"auto_disabled", disabled}, {"startups", startups},
         {"early_exits", ledger.earlyExits}, {"early_exit_plugins", Ids(ledger.earlyExitPlugins)}};
+    if (!ledger.earlyExitUnsafePlugins.empty()) root["early_exit_unsafe_plugins"] = Ids(ledger.earlyExitUnsafePlugins);
     if (!ledger.renderFallbacks.empty()) {
         auto fallbacks = Json::array();
         for (const auto& entry : ledger.renderFallbacks)
@@ -445,20 +457,43 @@ PluginStartupDecision BeginPluginStartup(PluginLedger& ledger, PluginStartupMark
         if (marker.thirdParty.empty()) {
             ledger.earlyExits = 0;
             ledger.earlyExitPlugins.clear();
+            ledger.earlyExitUnsafePlugins.clear();
         } else {
             ++ledger.earlyExits;
+            // 第一级下的启动也提前结束了：停了危险层还崩，下一次直接进第二级。
+            if (marker.unsafeOff) ledger.earlyExits = std::max(ledger.earlyExits, kSafeModeEarlyExits);
             ledger.earlyExitPlugins = std::move(marker.thirdParty);
+            ledger.earlyExitUnsafePlugins = marker.unsafeOff ? std::vector<std::string>{} : std::move(marker.unsafeThirdParty);
         }
     }
     ledger.startups = std::move(running);
     PluginStartupDecision decision;
     if (!safeModeRequested && !self.thirdParty.empty() && ledger.earlyExits >= kSafeModeEarlyExits) {
-        decision.safeMode = true;
-        decision.plugins = ledger.earlyExitPlugins.empty() ? self.thirdParty : ledger.earlyExitPlugins;
+        // 两级（平台设计 §8.4）：最近一次提前结束时开着危险层、替换层插件，这次也有，先只停它们；
+        // 第一级下的那次启动也提前结束（标记 unsafeOff），或者没有危险层插件，进第二级。
+        if (!ledger.earlyExitUnsafePlugins.empty() && !self.unsafeThirdParty.empty()) {
+            decision.safeModeUnsafe = true;
+            decision.plugins = ledger.earlyExitUnsafePlugins;
+        } else {
+            decision.safeMode = true;
+            decision.plugins = ledger.earlyExitPlugins.empty() ? self.thirdParty : ledger.earlyExitPlugins;
+        }
         ledger.earlyExits = 0;
         ledger.earlyExitPlugins.clear();
+        ledger.earlyExitUnsafePlugins.clear();
     }
-    if (safeModeRequested || decision.safeMode) self.thirdParty.clear();
+    if (safeModeRequested || decision.safeMode) {
+        self.thirdParty.clear();
+        self.unsafeThirdParty.clear();
+    }
+    if (decision.safeModeUnsafe) {
+        // 停掉的危险层插件不再算这次启用的第三方插件；标准层的照常。
+        std::erase_if(self.thirdParty, [&](const std::string& id) {
+            return std::find(self.unsafeThirdParty.begin(), self.unsafeThirdParty.end(), id) != self.unsafeThirdParty.end();
+        });
+        self.unsafeThirdParty.clear();
+        self.unsafeOff = true;
+    }
     constexpr std::size_t kMaxMarkers = 16;
     if (ledger.startups.size() >= kMaxMarkers)
         ledger.startups.erase(ledger.startups.begin(), ledger.startups.end() - static_cast<std::ptrdiff_t>(kMaxMarkers - 1));

@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "EditorPlugins.h"
 
 #include "WorldModule.h"
 #include "WorldViewport.h"
@@ -20,9 +21,9 @@ using War3Map::QtApp::WarVKLiveLinkController;
 
 void MainWindow::RegisterFirstPartyMapTestHooks() {
     namespace Plugins = War3Map::Plugins;
-    // 只登记清单里声明了、这一版也开放的 hook；包不在、入口关掉时不挂。
+    // 只登记清单里声明了、这一版也开放的 hook；包不在、入口关掉、安全模式第一级（停用底层改动）时不挂。
     const auto package = Plugins::FindInstalledPluginPackage(Plugins::kWarVKPluginId);
-    if (package && Plugins::PluginEntriesShown(Plugins::kWarVKPluginId))
+    if (package && Plugins::PluginEntriesShown(Plugins::kWarVKPluginId) && !War3Map::QtApp::PluginSafeModeUnsafe())
         for (const auto& hook : package->hooks) {
             if (hook.target != "mapTest.prepare") continue;
             if (const auto open = Plugins::CheckHookDeclaration(hook, Plugins::kWarVKPluginId); !open.Succeeded()) {

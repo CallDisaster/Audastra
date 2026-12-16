@@ -6,6 +6,7 @@
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginDescription.h"
 #include "War3MapCore/Plugins/PluginReliability.h"
 
@@ -25,6 +26,7 @@ struct ReliabilityState {
     std::mutex mutex;
     bool managed = false;
     bool automaticSafeMode = false;
+    bool automaticSafeModeUnsafe = false;
     std::vector<std::string> safeModePlugins;
     std::vector<Plugins::PluginAutoDisabled> autoDisabled;  // 启动时账本里的，本次运行都按停用处理
     std::vector<Plugins::PluginRenderFallback> renderFallbacks;  // 上次运行渲染后端崩溃，本次已改用 D3D11
@@ -68,6 +70,19 @@ std::vector<std::string> EnabledThirdPartyPlugins() {
         if (text == Plugins::kCorePluginId || text == Plugins::kWarVKPluginId) continue;
         if (std::find(ids.begin(), ids.end(), text) == ids.end()) ids.push_back(text);
     }
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+// 启用了的第三方插件里改动编辑器底层的（清单有 unsafe 或 provides）。读清单，不加载任何代码。
+std::vector<std::string> EnabledUnsafeThirdPartyPlugins(const std::vector<std::string>& enabled) {
+    std::vector<std::string> ids;
+    if (enabled.empty()) return ids;
+    for (const auto& record : ScanEditorPlugins({}))
+        if (record.manifest && Plugins::ChangesEditorInternals(*record.manifest)
+            && std::find(enabled.begin(), enabled.end(), record.id) != enabled.end()
+            && std::find(ids.begin(), ids.end(), record.id) == ids.end())
+            ids.push_back(record.id);
     std::sort(ids.begin(), ids.end());
     return ids;
 }
@@ -130,7 +145,9 @@ void StartManagedPluginStartup() {
     auto ledger = read.Succeeded() && read.value ? std::move(*read.value) : Plugins::PluginLedger{};
     const auto renderFallbacks = Plugins::TakePluginRenderFallbacks(ledger);
     const bool requested = PluginSafeMode();
-    Plugins::PluginStartupMarker self{GetCurrentProcessId(), ProcessCreated(GetCurrentProcess()), EnabledThirdPartyPlugins()};
+    const auto enabledAtStart = EnabledThirdPartyPlugins();
+    Plugins::PluginStartupMarker self{GetCurrentProcessId(), ProcessCreated(GetCurrentProcess()), enabledAtStart,
+        EnabledUnsafeThirdPartyPlugins(enabledAtStart)};
     const auto decision = Plugins::BeginPluginStartup(ledger, self, requested, ProcessAlive);
     if (const auto written = Plugins::WritePluginLedger(path, ledger); !written.Succeeded())
         RunLog::Warning("插件", "插件状态账本没有写成：" + written.diagnostics.front().message);
@@ -140,6 +157,7 @@ void StartManagedPluginStartup() {
         state.pid = self.pid;
         state.created = self.created;
         state.automaticSafeMode = decision.safeMode;
+        state.automaticSafeModeUnsafe = decision.safeModeUnsafe;
         state.safeModePlugins = decision.plugins;
         state.autoDisabled = ledger.autoDisabled;
         state.renderFallbacks = renderFallbacks;
@@ -155,6 +173,7 @@ void StartManagedPluginStartup() {
         SetPluginAutoDisabled(Text(entry.pluginId), QObject::tr("于 %1 %2").arg(Text(entry.at), Text(entry.detail)));
     const bool safeMode = requested || decision.safeMode;
     SetPluginSafeMode(safeMode);
+    SetPluginSafeModeUnsafe(!safeMode && decision.safeModeUnsafe);
     ApplySuspension(safeMode, ledger.autoDisabled);
     std::vector<std::filesystem::path> roots{std::filesystem::path(InstalledPluginsDirectory().toStdWString())};
     if (const auto user = UserPluginsDirectory(); !user.isEmpty()) roots.emplace_back(user.toStdWString());
@@ -167,6 +186,9 @@ void StartManagedPluginStartup() {
     if (decision.safeMode)
         RunLog::Warning("插件", "上两次启动都在主窗口出现前结束，当时启用了第三方插件 " + Joined(decision.plugins)
             + "；本次自动进安全模式。");
+    else if (decision.safeModeUnsafe)
+        RunLog::Warning("插件", "上两次启动都在主窗口出现前结束，当时开着改动编辑器底层的插件 " + Joined(decision.plugins)
+            + "；本次先停用底层改动（这些插件和官方插件的 hook 不加载），其他插件照常。");
     else if (requested) RunLog::Info("插件", "安全模式（启动参数）。");
     for (const auto& entry : ledger.autoDisabled) {
         RunLog::Warning("插件", "插件“" + entry.pluginId + "”已自动停用：" + entry.detail + "（" + entry.at + "）。");
@@ -266,6 +288,13 @@ std::vector<PluginStartupNotice> PluginStartupNotices() {
         for (const auto& id : state.safeModePlugins) plugins << Text(id);
         notices.push_back({QStringLiteral("PLUGIN_SAFE_MODE_AUTO"), QObject::tr("上两次启动都在主窗口出现前结束，当时启用了第三方插件 %1。本次以安全模式启动，只加载内置插件；"
             "正常启动一次后恢复。").arg(plugins.join(QStringLiteral("、")))});
+    }
+    if (state.automaticSafeModeUnsafe) {
+        QStringList plugins;
+        for (const auto& id : state.safeModePlugins) plugins << Text(id);
+        notices.push_back({QStringLiteral("PLUGIN_SAFE_MODE_UNSAFE_AUTO"), QObject::tr("上两次启动都在主窗口出现前结束，当时开着改动编辑器底层的插件 %1。"
+            "本次先停用底层改动：这些插件和官方插件的 hook 不加载，其他插件照常；正常启动一次后恢复。这次也没能正常启动的话，"
+            "下次进安全模式。").arg(plugins.join(QStringLiteral("、")))});
     }
     for (const auto& problem : Plugins::RegisteredInstalledPluginPackages().problems)
         if (problem.visible && !problem.diagnostics.empty())
