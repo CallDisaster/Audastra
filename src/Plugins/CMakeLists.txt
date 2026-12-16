@@ -20,6 +20,7 @@ add_library(War3MapPlugins STATIC
     CoreSlots.cpp
     UiContributions.cpp
     PluginLuaHost.cpp
+    PluginToolPaths.cpp
     PluginLoad.cpp
     PluginSettingsSchema.cpp)
 add_library(War3MapEditor::Plugins ALIAS War3MapPlugins)

@@ -13,6 +13,7 @@
 #include "War3MapCore/Plugins/PluginDescription.h"
 #include "War3MapCore/Plugins/PluginLoad.h"
 #include "War3MapCore/Plugins/PluginLuaHost.h"
+#include "War3MapCore/Plugins/PluginToolPaths.h"
 #include "War3MapCore/Plugins/SelectionBroadcast.h"
 #include "War3MapCore/Services/CommandRegistry.h"
 #include "McpServer.h"
@@ -43,25 +44,39 @@
 namespace War3Map::QtApp {
 namespace {
 
-// 交给插件的工具结果里，本机绝对路径只留文件名：插件可能把结果写进地图（字符串、触发器），地图公开后会带出作者的用户名和目录。
-QJsonValue StripLocalPaths(const QJsonValue& value) {
-    if (value.isString()) {
+// 交给插件的工具结果里，已知会带本机路径的字段（PluginToolPaths.h）里的绝对路径只留文件名：插件可能把结果写进地图
+// （字符串、触发器），地图公开后会带出作者的用户名和目录。别的字段原样给，地图里本来以“C:\”开头的文字不会被改。
+QJsonValue StripPathAt(const QJsonValue& value, QStringView field) {
+    const auto dot = field.indexOf(u'.');
+    const auto head = dot < 0 ? field : field.left(dot);
+    const auto rest = dot < 0 ? QStringView{} : field.mid(dot + 1);
+    const bool each = head.endsWith(u"[]");
+    const auto key = (each ? head.chopped(2) : head).toString();
+    if (!value.isObject() || !value.toObject().contains(key)) return value;
+    auto object = value.toObject();
+    const auto strip = [&](const QJsonValue& item) -> QJsonValue {
+        if (!rest.isEmpty()) return StripPathAt(item, rest);
+        if (!item.isString()) return item;
         static const QRegularExpression absolute(QStringLiteral(R"(^(?:[A-Za-z]:[\\/]|[\\/]{2}))"));
-        const auto text = value.toString();
-        return absolute.match(text).hasMatch() ? QJsonValue(QFileInfo(text).fileName()) : value;
+        const auto text = item.toString();
+        return absolute.match(text).hasMatch() ? QJsonValue(QFileInfo(text).fileName()) : item;
+    };
+    if (each) {
+        if (!object.value(key).isArray()) return value;
+        QJsonArray items;
+        for (const auto& item : object.value(key).toArray()) items.append(strip(item));
+        object.insert(key, items);
+    } else {
+        object.insert(key, strip(object.value(key)));
     }
-    if (value.isArray()) {
-        QJsonArray out;
-        for (const auto& item : value.toArray()) out.append(StripLocalPaths(item));
-        return out;
-    }
-    if (value.isObject()) {
-        QJsonObject out;
-        const auto object = value.toObject();
-        for (auto it = object.begin(); it != object.end(); ++it) out.insert(it.key(), StripLocalPaths(it.value()));
-        return out;
-    }
-    return value;
+    return object;
+}
+
+QJsonObject StripLocalPaths(std::string_view tool, QJsonObject result) {
+    for (const auto& field : Plugins::PluginToolPathFields())
+        if (field.tool == tool)
+            result = StripPathAt(result, QString::fromUtf8(field.field.data(), static_cast<qsizetype>(field.field.size()))).toObject();
+    return result;
 }
 
 using Plugins::PluginLogLevel;
@@ -291,7 +306,7 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
                 return Result<std::string>::Failure("Plugins", first.value(QLatin1String("code")).toString(QStringLiteral("PLUGIN_TOOL_FAILED")).toStdString(),
                     first.value(QLatin1String("message")).toString(tr("工具执行失败。")).toStdString());
             }
-            return Result<std::string>::Success(QJsonDocument(StripLocalPaths(result).toObject()).toJson(QJsonDocument::Compact).toStdString());
+            return Result<std::string>::Success(QJsonDocument(StripLocalPaths(toolName, result)).toJson(QJsonDocument::Compact).toStdString());
         };
         auto loaded = Plugins::PluginLuaHost::Load(std::move(load));
         if (!loaded.Succeeded() || !loaded.value) { fail(loaded.diagnostics); continue; }

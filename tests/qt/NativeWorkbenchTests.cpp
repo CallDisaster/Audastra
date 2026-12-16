@@ -1449,7 +1449,7 @@ void NativeWorkbenchTests::ThirdPartyPluginRunsInMainWindow() {
     const auto source = NativePath(fixture.filePath(QStringLiteral("plugin-host.w3x")));
     QVERIFY(War3Map::WriteVerifiedArchive(source, std::vector<War3Map::MapArchiveMember>{
         {"war3map.wtg", encoded.value->wtg}, {"war3map.wct", encoded.value->wct},
-        {"war3map.w3u", MinimalUnitData(420)}}).Succeeded());
+        {"war3map.w3u", MinimalUnitData(420)}, {"war3map.wts", Bytes("STRING 7\r\n{\r\nC:\\foo\\bar.txt\r\n}\r\n")}}).Succeeded());
 
     const auto plugins = War3Map::QtApp::UserPluginsDirectory();
     QVERIFY(!plugins.isEmpty());
@@ -1496,7 +1496,12 @@ return {
   peekTool = function(args)
     local ok = pcall(create, "e2e_peek")
     local state = audastra.tools.call("editor_state", {})
-    return { queryDenied = not ok, drawDenied = drawDenied, map = state and state.map or "" }
+    local strings = audastra.tools.call("strings_query", {})
+    local text = ""
+    for _, row in ipairs(strings and strings.rows or {}) do
+      if row.string_id == "7" then text = row.value end
+    end
+    return { queryDenied = not ok, drawDenied = drawDenied, map = state and state.map or "", text = text }
   end,
 }
 )lua"));
@@ -1558,8 +1563,9 @@ return {
     QVERIFY2(peek.value("ok").toBool(), qPrintable(QJsonDocument(peek).toJson(QJsonDocument::Compact)));
     QVERIFY(peek.value("queryDenied").toBool());
     QVERIFY(peek.value("drawDenied").toBool());
-    // 交给插件的结果里本机绝对路径只留文件名。
+    // 交给插件的结果里，已知的路径字段只留文件名；地图里本来以“C:\\”开头的字符串原样读回（渲染会话 12-16）。
     QCOMPARE(peek.value("map").toString(), QStringLiteral("plugin-host.w3x"));
+    QCOMPARE(peek.value("text").toString(), QStringLiteral("C:\\foo\\bar.txt"));
     // 调用方关了 variables_create：插件在自己的工具里也调不了，这次没有修改。
     policy.disabledTools.insert(QStringLiteral("variables_create"));
     tools.SetPolicy(policy);

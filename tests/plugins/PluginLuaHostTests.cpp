@@ -1,10 +1,12 @@
 // 插件的受限 Lua 宿主（PluginLuaHost）：登记、调用、值的转换、require 只读快照、沙盒逃逸、预算（含 C 里的模式匹配）。
 #include "War3MapCore/Plugins/PluginLuaHost.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
+#include "War3MapCore/Plugins/PluginToolPaths.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -640,6 +642,45 @@ void TestSamplePlugin() {
     Require(host.DispatchEvent("map.opened", R"({"path":"x.w3x"})").empty(), "事件处理不出错");
 }
 
+// 交给插件的工具结果里截本机路径的字段清单（PluginToolPaths.h）和 tools.reference.json 的结果形状一致：
+// 形状里键名含 path、folder、file 的字段都在清单里，清单里的字段（除了 editor_state.map）都能在形状里找到。
+void TestToolPathFields() {
+    std::ifstream file(std::filesystem::path(AUDASTRA_SDK_DIR) / "api" / "tools.reference.json", std::ios::binary);
+    const auto reference = Json::parse(std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()));
+    std::vector<std::pair<std::string, std::string>> found;
+    const std::function<void(const std::string&, const Json&, const std::string&)> walk =
+        [&](const std::string& tool, const Json& node, const std::string& prefix) {
+            if (!node.is_object()) return;
+            for (auto item = node.begin(); item != node.end(); ++item) {
+                auto lowered = item.key();
+                std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                const auto path = prefix + item.key();
+                if (item->is_array()) {
+                    if (!item->empty()) walk(tool, item->front(), path + "[].");
+                } else if (item->is_object()) {
+                    walk(tool, *item, path + ".");
+                } else if (lowered.find("path") != std::string::npos || lowered.find("folder") != std::string::npos
+                    || lowered.find("file") != std::string::npos) {
+                    found.emplace_back(tool, path);
+                }
+            }
+        };
+    for (const auto& tool : reference.at("tools"))
+        if (tool.contains("resultShapes"))
+            for (const auto& shape : tool.at("resultShapes")) walk(tool.at("name").get<std::string>(), shape, "");
+    const auto fields = War3Map::Plugins::PluginToolPathFields();
+    const auto listed = [&](const std::string& tool, const std::string& path) {
+        return std::any_of(fields.begin(), fields.end(), [&](const auto& field) { return field.tool == tool && field.field == path; });
+    };
+    Require(!found.empty(), "结果形状里有路径字段");
+    for (const auto& [tool, path] : found) Require(listed(tool, path), "路径字段没有登记：" + tool + " " + path);
+    for (const auto& field : fields) {
+        if (field.tool == "editor_state" && field.field == "map") continue;
+        Require(std::any_of(found.begin(), found.end(), [&](const auto& item) { return item.first == field.tool && item.second == field.field; }),
+            "清单里的字段在结果形状里找不到：" + std::string(field.tool) + " " + std::string(field.field));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -655,6 +696,7 @@ int main() {
         {"agent-tools", TestAgentTools},
         {"large-panel", TestLargePanel},
         {"sample-plugin", TestSamplePlugin},
+        {"tool-path-fields", TestToolPathFields},
     };
     int failures = 0;
     for (const auto& [name, test] : tests) {
