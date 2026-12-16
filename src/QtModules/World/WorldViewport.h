@@ -590,6 +590,9 @@ private:
     bool destroying_ = false;
     std::optional<int> attachResult_, statusCallResult_;
     std::optional<War3RenderStatusV2> observedStatus_;
+    void CheckClientSize();
+    int clientMismatchFrames_ = 0;
+    bool clientMismatchReported_ = false;
     std::uint64_t observedStatusRendererEpoch_ = 0;
     bool pickingSuspended_ = false;
     QTimer frameTimer_;

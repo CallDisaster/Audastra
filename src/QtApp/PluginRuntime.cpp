@@ -1,4 +1,5 @@
 #include "PluginRuntime.h"
+#include "PluginUndoMark.h"
 
 #include "EditorPlugins.h"
 #include "LiveEditorTools.h"
@@ -26,6 +27,7 @@
 #include <QDockWidget>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMainWindow>
@@ -40,6 +42,27 @@
 
 namespace War3Map::QtApp {
 namespace {
+
+// 交给插件的工具结果里，本机绝对路径只留文件名：插件可能把结果写进地图（字符串、触发器），地图公开后会带出作者的用户名和目录。
+QJsonValue StripLocalPaths(const QJsonValue& value) {
+    if (value.isString()) {
+        static const QRegularExpression absolute(QStringLiteral(R"(^(?:[A-Za-z]:[\\/]|[\\/]{2}))"));
+        const auto text = value.toString();
+        return absolute.match(text).hasMatch() ? QJsonValue(QFileInfo(text).fileName()) : value;
+    }
+    if (value.isArray()) {
+        QJsonArray out;
+        for (const auto& item : value.toArray()) out.append(StripLocalPaths(item));
+        return out;
+    }
+    if (value.isObject()) {
+        QJsonObject out;
+        const auto object = value.toObject();
+        for (auto it = object.begin(); it != object.end(); ++it) out.insert(it.key(), StripLocalPaths(it.value()));
+        return out;
+    }
+    return value;
+}
 
 using Plugins::PluginLogLevel;
 
@@ -241,6 +264,15 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
             const bool needsEdit = *tier == "map.edit";
             if (needsEdit ? !edit : !(read || edit))
                 return denied(needsEdit ? "插件清单没有申请 map.edit 权限。" : "插件清单没有申请 map.read 权限。");
+            // 改地图只在操作和插件 Agent 工具里：那里有撤销标注、失败撤回和界面刷新。事件、面板 draw、poll 里只能读。
+            if (needsEdit && writeDepth_ == 0) return denied("只有操作和插件提供的 Agent 工具里能改地图，事件处理、面板绘制和 poll 里只能读。");
+            // 经助手或外部 MCP 调到插件的 Agent 工具时，插件再调的工具受调用方当时的权限约束：
+            // 只读的插件工具里不能改地图，助手关掉的编辑档和单个工具在这里同样关着。
+            if (caller_) {
+                if (needsEdit && (caller_->readOnly || !caller_->policy.allowEdit))
+                    return denied(caller_->readOnly ? "这个 Agent 工具声明为只读（query）。" : "调用方（助手或外部 MCP）现在不允许改地图。");
+                if (caller_->policy.disabledTools.contains(name)) return denied("调用方（助手或外部 MCP）关掉了这个工具。");
+            }
             // 名单和编辑器实际登记的档位对不上时拒绝，不按名单放宽。
             const auto registered = Tools().Server().ToolPermissionOf(name);
             if (!registered || *registered != (needsEdit ? Mcp::ToolPermission::Edit : Mcp::ToolPermission::Query))
@@ -259,7 +291,7 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
                 return Result<std::string>::Failure("Plugins", first.value(QLatin1String("code")).toString(QStringLiteral("PLUGIN_TOOL_FAILED")).toStdString(),
                     first.value(QLatin1String("message")).toString(tr("工具执行失败。")).toStdString());
             }
-            return Result<std::string>::Success(QJsonDocument(result).toJson(QJsonDocument::Compact).toStdString());
+            return Result<std::string>::Success(QJsonDocument(StripLocalPaths(result).toObject()).toJson(QJsonDocument::Compact).toStdString());
         };
         auto loaded = Plugins::PluginLuaHost::Load(std::move(load));
         if (!loaded.Succeeded() || !loaded.value) { fail(loaded.diagnostics); continue; }
@@ -366,18 +398,27 @@ void PluginRuntime::Activate(Plugin& plugin) {
         dock->setObjectName(QStringLiteral("pluginPanel_%1_%2").arg(plugin.id, panelId));
         Plugin* raw = &plugin;
         const auto pluginKey = pluginId;
-        auto* view = new PluginPanelView([pluginKey](const QString& key) {
-            return PluginPanelView::ReadPluginSetting(pluginKey, key);
+        // 面板上的 prop 与设置页同一份值：没设过时先用设置描述里的默认值，再用 prop 自己写的 default。
+        auto* view = new PluginPanelView([pluginKey, raw](const QString& key) {
+            auto value = PluginPanelView::ReadPluginSetting(pluginKey, key);
+            if (!value.isUndefined() && !value.isNull()) return value;
+            if (const auto* fallback = raw->host ? raw->host->SettingDefault(key.toStdString()) : nullptr) {
+                const auto wrapped = QJsonDocument::fromJson("[" + QByteArray::fromStdString(*fallback) + "]");
+                if (wrapped.isArray() && wrapped.array().size() == 1) return wrapped.array().at(0);
+            }
+            return value;
         }, dock);
         view->setObjectName(QStringLiteral("pluginPanelView_%1_%2").arg(plugin.id, panelId));
         dock->setWidget(view);
+        // 面板控件的信号里不当场执行、不当场重画：等信号返回、事件循环再转一圈。
         connect(view, &PluginPanelView::OperatorRequested, this, [this, raw](const QString& op, const QJsonValue& args) {
             QJsonObject context{{"source", "panel"}};
             if (!args.isUndefined() && !args.isNull()) context.insert(QStringLiteral("args"), args);
-            ExecuteOperator(*raw, op, context);
+            QTimer::singleShot(0, this, [this, raw, op, context]() { ExecuteOperator(*raw, op, context); });
         });
         connect(view, &PluginPanelView::SettingChanged, this, [this, raw, pluginKey](const QString& key, const QJsonValue& value) {
-            if (PluginPanelView::WritePluginSetting(pluginKey, key, value)) RedrawPanels(*raw);
+            if (PluginPanelView::WritePluginSetting(pluginKey, key, value))
+                QTimer::singleShot(0, this, [this, raw]() { RedrawPanels(*raw); });
         });
         const auto area = panel.side == "bottom" ? Qt::BottomDockWidgetArea
             : panel.side == "left" ? Qt::LeftDockWidgetArea : Qt::RightDockWidgetArea;
@@ -446,48 +487,28 @@ void PluginRuntime::RedrawPanels(Plugin& plugin) {
     for (auto it = plugin.views.constBegin(); it != plugin.views.constEnd(); ++it) RedrawPanel(plugin, it.key());
 }
 
-PluginRuntime::UndoMark PluginRuntime::MarkUndo() const {
-    UndoMark mark;
-    if (!context_.undoStacks) return mark;
-    mark.stacks = context_.undoStacks();
-    for (auto* stack : mark.stacks) mark.before.push_back(stack ? stack->index() : 0);
-    return mark;
+PluginUndoMark PluginRuntime::MarkUndo() const {
+    // 用户还没提交的编辑（触发器参数草稿等）先提交成自己的撤销项，不算进插件这次的修改。
+    if (context_.beforeWrite) (void)context_.beforeWrite();
+    return PluginUndoMark(context_.undoStacks ? context_.undoStacks() : QList<QUndoStack*>{});
 }
 
-bool PluginRuntime::RollbackUndo(const UndoMark& mark) const {
-    // 出错或超预算：这次执行期间加进各撤销栈的修改整步撤回。
-    bool changed = false;
-    for (qsizetype i = 0; i < mark.stacks.size(); ++i) {
-        auto* stack = mark.stacks[i];
-        if (!stack || stack->index() == mark.before[i]) continue;
-        stack->setIndex(std::min(mark.before[i], stack->count()));
-        changed = true;
-    }
-    return changed;
-}
-
-bool PluginRuntime::LabelUndo(const UndoMark& mark, const QString& pluginName) const {
-    bool changed = false;
-    for (qsizetype i = 0; i < mark.stacks.size(); ++i) {
-        auto* stack = mark.stacks[i];
-        if (!stack || stack->index() == mark.before[i]) continue;
-        changed = true;
-        // 撤销历史里写明是哪个插件做的修改。命令归撤销栈所有，本身不是常量，只改显示的文字。
-        for (int command = mark.before[i]; command < stack->index(); ++command)
-            if (auto* entry = const_cast<QUndoCommand*>(stack->command(command)))
-                entry->setText(tr("%1：%2").arg(pluginName, entry->text()));
-    }
-    return changed;
+QString PluginRuntime::RolledBackNote(bool lost, bool changed) const {
+    if (lost) return tr("（这次的修改有一部分撤不回：步数超过撤销上限，或合并进了之前的修改）");
+    return changed ? tr("（这次的修改已撤回）") : QString();
 }
 
 void PluginRuntime::ExecuteOperator(Plugin& plugin, const QString& operatorId, QJsonObject context) {
     if (plugin.host->Busy()) return;
     toolsChanged_ = false;
     const auto mark = MarkUndo();
+    ++writeDepth_;
     const auto executed = plugin.host->ExecuteOperator(operatorId.toStdString(), Compact(context));
+    --writeDepth_;
     bool changed = false;
     if (!executed.Succeeded()) {
-        changed = RollbackUndo(mark);
+        const bool lost = mark.Unrecoverable();
+        changed = mark.Rollback();
         const auto message = executed.diagnostics.empty() ? tr("插件操作失败。") : Text(executed.diagnostics.front().message);
         if (context_.notify) {
             Plugins::NotificationPost post;
@@ -495,11 +516,15 @@ void PluginRuntime::ExecuteOperator(Plugin& plugin, const QString& operatorId, Q
             post.key = "plugin.operator." + operatorId.toStdString();
             post.level = Plugins::NotificationLevel::Error;
             post.title = tr("%1：操作失败").arg(plugin.name).toStdString();
-            post.text = (message + (changed ? tr("（这次的修改已撤回）") : QString())).toStdString();
+            post.text = (message + RolledBackNote(lost, changed)).toStdString();
             context_.notify(post);
         }
     } else {
-        changed = LabelUndo(mark, plugin.name);
+        // 撤销历史里写成“插件名·操作名：…”，分得清是哪次操作。
+        QString title = operatorId;
+        for (const auto& op : plugin.host->Operators())
+            if (Text(op.id) == operatorId) title = Text(op.title);
+        changed = mark.Label(plugin.name + QStringLiteral("·") + title);
     }
     if ((changed || toolsChanged_) && context_.afterEdit) context_.afterEdit();
     toolsChanged_ = false;
@@ -508,6 +533,7 @@ void PluginRuntime::ExecuteOperator(Plugin& plugin, const QString& operatorId, Q
 
 void PluginRuntime::RegisterAgentTools(LiveEditorTools& tools) {
     const QPointer<PluginRuntime> self(this);
+    const QPointer<LiveEditorTools> caller(&tools);
     for (auto& plugin : plugins_) {
         Plugin* raw = plugin.get();
         for (const auto& declared : raw->host->AgentTools()) {
@@ -518,33 +544,39 @@ void PluginRuntime::RegisterAgentTools(LiveEditorTools& tools) {
             const bool edit = declared.edit;
             const bool registered = tools.RegisterPluginTool(raw->id, name, Text(declared.description),
                 edit ? Mcp::ToolPermission::Edit : Mcp::ToolPermission::Query, schema.object(),
-                [self, raw, handler](const QJsonObject& arguments) -> QJsonObject {
-                    if (!self) return {{"ok", false}, {"diagnostics", QJsonArray{QJsonObject{{"severity", "error"},
+                [self, raw, handler, name, caller, edit](const QJsonObject& arguments) -> QJsonObject {
+                    if (!self || !caller) return {{"ok", false}, {"diagnostics", QJsonArray{QJsonObject{{"severity", "error"},
                         {"code", "PLUGIN_RUNTIME_CLOSED"}, {"message", QStringLiteral("插件运行时已关闭。")}}}}};
-                    return self->CallPluginTool(*raw, handler, arguments);
+                    return self->CallPluginTool(*raw, handler, name, arguments, Caller{caller->Server().Policy(), !edit});
                 });
             if (!registered) Log(raw->id, QStringLiteral("warning"), tr("Agent 工具 %1 没有登记：名字已被占用。").arg(name));
         }
     }
 }
 
-QJsonObject PluginRuntime::CallPluginTool(Plugin& plugin, const std::string& handler, const QJsonObject& arguments) {
+QJsonObject PluginRuntime::CallPluginTool(Plugin& plugin, const std::string& handler, const QString& toolName,
+    const QJsonObject& arguments, Caller caller) {
     const auto failure = [](const QString& code, const QString& message) {
         return QJsonObject{{"ok", false}, {"diagnostics", QJsonArray{QJsonObject{{"severity", "error"}, {"code", code}, {"message", message}}}}};
     };
     if (plugin.host->Busy()) return failure(QStringLiteral("PLUGIN_LUA_BUSY"), tr("插件正在执行别的调用，稍后再试。"));
     toolsChanged_ = false;
     const auto mark = MarkUndo();
+    ++writeDepth_;
+    caller_ = std::move(caller);
     const auto called = plugin.host->CallHandler(handler, Compact(arguments));
+    caller_.reset();
+    --writeDepth_;
     QJsonObject result;
     bool changed = false;
     if (!called.Succeeded() || !called.value) {
-        changed = RollbackUndo(mark);
+        const bool lost = mark.Unrecoverable();
+        changed = mark.Rollback();
         const auto* first = called.diagnostics.empty() ? nullptr : &called.diagnostics.front();
         result = failure(first ? Text(first->code) : QStringLiteral("PLUGIN_LUA_ERROR"),
-            (first ? Text(first->message) : tr("插件工具执行失败。")) + (changed ? tr("（这次的修改已撤回）") : QString()));
+            (first ? Text(first->message) : tr("插件工具执行失败。")) + RolledBackNote(lost, changed));
     } else {
-        changed = LabelUndo(mark, plugin.name);
+        changed = mark.Label(plugin.name + QStringLiteral("·") + toolName);
         // 处理函数返回表时并进结果；返回别的值放在 result 里。ok 一律由这里给。
         const auto wrapped = QJsonDocument::fromJson("[" + QByteArray::fromStdString(*called.value) + "]");
         const auto value = wrapped.isArray() && wrapped.array().size() == 1 ? wrapped.array().at(0) : QJsonValue();

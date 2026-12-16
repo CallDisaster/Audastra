@@ -41,6 +41,10 @@ HRESULT VulkanScene::RecreateSwapchain() {
         swap_.window = window; swap_.dirty = true; // 下一帧按同一窗口重建 surface
         return S_FALSE;
     };
+    // 先记下窗口客户区，再读 surface 能力：两次读取之间窗口变了大小时，记下的是旧尺寸，下一帧核对会再重建一次；
+    // 反过来先读能力的话，会记下新尺寸、建出旧尺寸，之后一直停在旧尺寸。
+    RECT client{};
+    const bool haveClient = GetClientRect(swap_.window, &client) != 0;
     VkSurfaceCapabilitiesKHR capabilities{};
     auto result = vk_.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, swap_.surface, &capabilities);
     if (result == VK_ERROR_SURFACE_LOST_KHR) return surfaceLost();
@@ -119,11 +123,12 @@ HRESULT VulkanScene::RecreateSwapchain() {
     }
     if (result != VK_SUCCESS) { DestroySwapchain(); return FromVk(result); }
     swap_.dirty = false;
-    RECT client{};
-    if (GetClientRect(swap_.window, &client)) {
+    if (haveClient) {
         swap_.clientWidth = static_cast<std::uint32_t>(std::max<LONG>(client.right - client.left, 0));
         swap_.clientHeight = static_cast<std::uint32_t>(std::max<LONG>(client.bottom - client.top, 0));
     }
+    Trace("swapchain %ux%u for window client %ux%u, target %ux%u",
+        swap_.extent.width, swap_.extent.height, swap_.clientWidth, swap_.clientHeight, width_, height_);
     return S_OK;
 }
 

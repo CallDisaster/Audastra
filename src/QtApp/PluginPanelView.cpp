@@ -53,7 +53,13 @@ PluginPanelView::PluginPanelView(SettingReader reader, QWidget* parent) : QWidge
 }
 
 void PluginPanelView::Clear() {
-    if (content_) content_->deleteLater();
+    // 重画可能发生在旧控件自己的信号里（按钮、列表双击、属性改动）：先从滚动区取下再延后删除。
+    // QScrollArea::setWidget 会当场删掉旧的内容，控件的信号返回后 Qt 还要用它。
+    if (content_) {
+        if (scroll_->widget() == content_) scroll_->takeWidget();
+        content_->hide();
+        content_->deleteLater();
+    }
     content_ = new QWidget;
     content_->setObjectName(QStringLiteral("pluginPanelContent"));
     widgets_ = 0;

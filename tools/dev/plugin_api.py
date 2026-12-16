@@ -130,6 +130,18 @@ def load(api_dir: Path = API_DIR) -> dict:
     if names != sorted(set(names)):
         raise ApiError(f"{tools_path}: 工具要按名字排好序、不重复")
     result["tools"] = tools
+    # 工具参考（说明和参数 schema）由 qt-live-editor-tools 测试从编辑器实际登记的工具表导出；有这份文件时要和名单一一对应。
+    reference_path = api_dir / "tools.reference.json"
+    result["tool_reference"] = None
+    if reference_path.exists():
+        try:
+            reference = json.loads(reference_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ApiError(f"{reference_path}: 读不出来（{error}）") from error
+        listed = [tool.get("name") for tool in reference.get("tools", [])] if isinstance(reference, dict) else None
+        if listed != names:
+            raise ApiError(f"{reference_path}: 工具和 tools.json 对不上，重新从测试导出")
+        result["tool_reference"] = reference["tools"]
     return result
 
 
@@ -143,6 +155,69 @@ def is_reserved(service_id: str, reserved: dict) -> bool:
 
 def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _schema_type(schema: dict) -> str:
+    kind = schema.get("type", "")
+    if isinstance(kind, list):
+        kind = " / ".join(str(item) for item in kind)
+    if kind == "array" and isinstance(schema.get("items"), dict) and schema["items"].get("type"):
+        kind = f"array（{schema['items']['type']}）"
+    if "enum" in schema:
+        kind += "：" + "、".join(f"`{json.dumps(value, ensure_ascii=False)}`" for value in schema["enum"])
+    return kind or "任意"
+
+
+def _property_rows(properties: dict, required: set, prefix: str, depth: int) -> list:
+    # 嵌套对象的字段展开成“外层.内层”，最多两层。
+    rows = []
+    for name, field in properties.items():
+        field = field if isinstance(field, dict) else {}
+        rows.append(f"| `{prefix}{name}` | {_cell(_schema_type(field))} | {_yes(name in required)} | {_cell(field.get('description', ''))} |")
+        nested = field.get("properties")
+        if depth < 1 and field.get("type") == "object" and isinstance(nested, dict) and nested:
+            rows += _property_rows(nested, set(field.get("required") or []), f"{prefix}{name}.", depth + 1)
+    return rows
+
+
+def _shape_rows(shape, path: str, rows: list) -> None:
+    # 结果结构展开成“路径 类型”；数组写成 路径[]，取第一项的结构。
+    if isinstance(shape, dict):
+        if path:
+            rows.append((path, "object"))
+        for key, value in shape.items():
+            _shape_rows(value, f"{path}.{key}" if path else key, rows)
+    elif isinstance(shape, list):
+        rows.append((path, "array"))
+        if shape:
+            _shape_rows(shape[0], f"{path}[]", rows)
+    else:
+        rows.append((path, str(shape)))
+
+
+def _tool_reference_lines(reference: list) -> list:
+    lines = ["", "### 各工具的参数", "",
+             "从编辑器实际登记的工具表导出（[tools.reference.json](tools.reference.json)）。“必填”以外的参数可以不写。"]
+    for tool in reference:
+        schema = tool.get("inputSchema") or {}
+        properties = schema.get("properties") or {}
+        required = set(schema.get("required") or [])
+        lines += ["", f"#### `{tool['name']}`（{tool['tier']}）", "", _cell(tool.get("description", ""))]
+        if not properties:
+            lines += ["", "没有参数。"]
+        else:
+            lines += ["", "| 参数 | 类型 | 必填 | 说明 |", "|---|---|---|---|"]
+            lines += _property_rows(properties, required, "", 0)
+        for label, shape in (tool.get("resultShapes") or {}).items():
+            rows = []
+            _shape_rows(shape, "", rows)
+            title = "结果字段" if label == "default" else f"结果字段（{label}）"
+            lines += ["", f"{title}（在测试夹具上实际调用得到；只列字段和类型，没有值的数组写 array）：", "",
+                      "| 字段 | 类型 |", "|---|---|"]
+            lines += [f"| `{_cell(name)}` | {kind} |" for name, kind in rows[:80]]
+            if len(rows) > 80:
+                lines.append(f"| … | 另有 {len(rows) - 80} 个字段，见 tools.reference.json |")
+    return lines
 
 
 def _yes(flag: bool) -> str:
@@ -213,6 +288,8 @@ def render_readme(api: dict) -> str:
             lines += [f"| `{field['name']}` | {field['type']} | {_cell(field['summary'])} |" for field in record["context"]]
     lines += ["", "## 插件能调用的工具", "", _cell(api["tools"]["summary"]), "", "| 工具 | 档位 | 说明 |", "|---|---|---|"]
     lines += [f"| `{tool['name']}` | {tool['tier']} | {_cell(tool['summary'])} |" for tool in api["tools"]["tools"]]
+    if api["tool_reference"]:
+        lines += _tool_reference_lines(api["tool_reference"])
     lines += ["", "## 事件", "", "| id | 契约 | 说明 |", "|---|---|---|"]
     for record in api["events"]:
         lines.append(f"| `{record['id']}` | {record['contract']} | {_cell(record['summary'])} |")

@@ -381,6 +381,7 @@ quint16 MainWindow::StartAgentHttpProbe(const QByteArray& token, War3Map::QtApp:
 }
 
 void MainWindow::RegisterPluginAgentTools() {
+    // 只登记一次：插件运行时只在启动时 LoadUserPlugins 建一次。以后若运行时会重建，要先撤销旧的登记（旧名字会挡住新的）。
     if (pluginAgentToolsRegistered_ || !pluginRuntime_ || !aiWorkspace_ || !aiWorkspace_->tools) return;
     pluginRuntime_->RegisterAgentTools(*aiWorkspace_->tools);
     pluginAgentToolsRegistered_ = true;

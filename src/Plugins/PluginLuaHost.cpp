@@ -25,6 +25,7 @@ using Json = nlohmann::json;
 
 constexpr std::string_view kSubsystem = "Plugins.Lua";
 constexpr int kMaxDepth = 64;
+constexpr int kHookInterval = 1000;  // 插件状态每 1000 条指令检查一次预算
 constexpr std::size_t kMaxOperators = 64, kMaxPanels = 16, kMaxEvents = 32, kMaxQueuedEvents = 64;
 
 // 注册表里的键：取这几个静态变量的地址。
@@ -32,6 +33,7 @@ const char kInternalKey = 0;  // 前导脚本返回的内部表（ops、panels�
 const char kHandlersKey = 0;  // main.lua 返回的表
 const char kLoadedKey = 0;    // require 过的模块
 const char kNullKey = 0;      // audastra.null 的轻量用户数据就是这个地址
+const char kEmptyArrayKey = 0;  // audastra.emptyArray：交给编辑器时是 []（空表转出去是 {}）
 
 bool IsLocalId(std::string_view id) {
     if (id.empty() || id.size() > 48 || id[0] < 'a' || id[0] > 'z') return false;
@@ -187,8 +189,15 @@ struct PluginLuaHost::State {
             logTruncated = true;
             return;
         }
+        // 单条也截到这次调用剩下的额度，一次写很长的一条不会整段进日志文件。
+        const auto room = limits.logBytesPerCall - logBytes;
+        if (text.size() > room) {
+            text = text.substr(0, room);
+            logTruncated = true;
+        }
         logBytes += text.size();
         services.log(level, Sanitize(text));
+        if (logTruncated) services.log(PluginLogLevel::Warning, "（这次调用写的日志太多，后面的已省略）");
     }
 };
 
@@ -202,9 +211,35 @@ State& StateOf(lua_State* L) {
 
 // ---- Lua 值与 JSON ----
 
+// 一次转换的开销：每个节点都计步（按 256 个一批），字节边转边累计，超过单值上限立刻停。
+// 只在最后 dump 时才查大小的话，共享子表（{t, t} 套 40 层）或同一个大字符串引用几千次，C++ 一侧会先复制到几十 GB。
+struct JsonCost {
+    std::size_t nodes = 0;
+    std::size_t bytes = 0;
+    std::size_t limit = 0;
+};
+
+void Account(lua_State* L, JsonCost& cost, std::size_t bytes) {
+    cost.bytes += bytes + 8;
+    if (cost.bytes > cost.limit) luaL_error(L, "交给编辑器的值太大（超过 %d 字节）。", ClampInt(cost.limit));
+    if ((++cost.nodes & 255u) == 0) LuaSandbox::Charge(L, 256);
+}
+
+Json ToJsonCounted(lua_State* L, int index, int depth, JsonCost& cost);
+
 Json ToJson(lua_State* L, int index, int depth) {
+    JsonCost cost;
+    cost.limit = StateOf(L).limits.valueBytes;
+    return ToJsonCounted(L, index, depth, cost);
+}
+
+Json ToJsonCounted(lua_State* L, int index, int depth, JsonCost& cost) {
     index = lua_absindex(L, index);
-    switch (lua_type(L, index)) {
+    const auto type = lua_type(L, index);
+    std::size_t length = 0;
+    if (type == LUA_TSTRING) lua_tolstring(L, index, &length);
+    Account(L, cost, length);
+    switch (type) {
     case LUA_TNIL:
         return nullptr;
     case LUA_TBOOLEAN:
@@ -222,6 +257,7 @@ Json ToJson(lua_State* L, int index, int depth) {
     }
     case LUA_TLIGHTUSERDATA:
         if (lua_touserdata(L, index) == static_cast<const void*>(&kNullKey)) return nullptr;
+        if (lua_touserdata(L, index) == static_cast<const void*>(&kEmptyArrayKey)) return Json::array();
         break;
     case LUA_TTABLE: {
         if (depth >= kMaxDepth) luaL_error(L, "交给编辑器的表嵌套太深（超过 %d 层）。", kMaxDepth);
@@ -243,7 +279,7 @@ Json ToJson(lua_State* L, int index, int depth) {
             Json array = Json::array();
             for (lua_Integer i = 1; i <= maxKey; ++i) {
                 lua_rawgeti(L, index, i);
-                array.push_back(ToJson(L, -1, depth + 1));
+                array.push_back(ToJsonCounted(L, -1, depth + 1, cost));
                 lua_pop(L, 1);
             }
             return array;
@@ -254,7 +290,8 @@ Json ToJson(lua_State* L, int index, int depth) {
             if (lua_type(L, -2) != LUA_TSTRING) luaL_error(L, "表里既有数组项又有命名键，或键不是字符串，不能转成 JSON。");
             const auto key = ToView(L, -2);
             if (!ValidUtf8(key)) luaL_error(L, "表的键必须是 UTF-8。");
-            object[std::string(key)] = ToJson(L, -1, depth + 1);
+            Account(L, cost, key.size());
+            object[std::string(key)] = ToJsonCounted(L, -1, depth + 1, cost);
             lua_pop(L, 1);
         }
         return object;
@@ -262,7 +299,7 @@ Json ToJson(lua_State* L, int index, int depth) {
     default:
         break;
     }
-    luaL_error(L, "%s 不能交给编辑器（只能是 nil、布尔、数字、字符串、表或 audastra.null）。", luaL_typename(L, index));
+    luaL_error(L, "%s 不能交给编辑器（只能是 nil、布尔、数字、字符串、表、audastra.null 或 audastra.emptyArray）。", luaL_typename(L, index));
     return nullptr;
 }
 
@@ -676,7 +713,7 @@ int Require(lua_State* L) {
 // ---- 前导脚本：audastra 全局表与面板布局 ----
 
 constexpr std::string_view kPrelude = R"lua(
-local host, null = ...
+local host, null, emptyArray = ...
 local type, tostring, pairs, error, setmetatable, select = type, tostring, pairs, error, setmetatable, select
 local ops, panels, events, handlers = {}, {}, {}, {}
 
@@ -690,6 +727,7 @@ end
 
 local audastra = {}
 audastra.null = null
+audastra.emptyArray = emptyArray
 audastra.plugin = { id = host.id, version = host.version, read = host.read }
 
 function audastra.log(a, ...)
@@ -849,7 +887,8 @@ int RunLoad(lua_State* L, State& state) {
     if (luaL_loadbufferx(L, kPrelude.data(), kPrelude.size(), "=audastra", "t") != LUA_OK) lua_error(L);
     PushHostTable(L, state);
     lua_pushlightuserdata(L, const_cast<char*>(&kNullKey));
-    lua_call(L, 2, 1);
+    lua_pushlightuserdata(L, const_cast<char*>(&kEmptyArrayKey));
+    lua_call(L, 3, 1);
     lua_rawsetp(L, LUA_REGISTRYINDEX, &kInternalKey);
 
     const auto& entry = std::find_if(state.manifest.runtimes.begin(), state.manifest.runtimes.end(),
@@ -973,7 +1012,12 @@ Result<std::string> Run(State& state, Call& call, std::uint64_t instructions, st
     lua_pushcfunction(L, Traceback);
     lua_pushcfunction(L, RunCall);
     lua_pushlightuserdata(L, &call);
-    const int status = lua_pcall(L, 1, 0, 1);
+    int status = LUA_OK;
+    {
+        // 看门狗看着这次调用：到截止时间还没结束，下一条指令就停下。
+        LuaSandbox::WatchedCall watched(L, kHookInterval);
+        status = lua_pcall(L, 1, 0, 1);
+    }
     --state.depth;
     if (status == LUA_OK) {
         lua_settop(L, 0);
@@ -1095,7 +1139,7 @@ Result<std::unique_ptr<PluginLuaHost>> PluginLuaHost::Load(PluginLuaLoad load) {
     state->budget.timeoutMessage = "插件执行超时";
     state->lua = lua_newstate(LuaSandbox::Allocate, &state->budget);
     if (!state->lua) return fail("PLUGIN_LUA_MEMORY", "无法为插件 " + state->manifest.id + " 建立 Lua 环境。");
-    LuaSandbox::InstallHook(state->lua, 1000);
+    LuaSandbox::InstallHook(state->lua, kHookInterval);
 
     Call call;
     call.kind = Call::Kind::Load;
@@ -1148,6 +1192,10 @@ bool PluginLuaHost::Busy() const noexcept { return state_->depth > 0; }
 std::size_t PluginLuaHost::MemoryUsed() const noexcept { return state_->budget.used; }
 std::size_t PluginLuaHost::MemoryPeak() const noexcept { return state_->budget.peak; }
 std::size_t PluginLuaHost::RetainedFileBytes() const noexcept { return state_->retainedBytes; }
+const std::string* PluginLuaHost::SettingDefault(std::string_view key) const noexcept {
+    return state_->settingsSchema ? state_->settingsSchema->DefaultOf(key) : nullptr;
+}
+
 std::string_view PluginLuaHost::SettingsLayout() const noexcept {
     return state_->settingsSchema ? std::string_view(state_->settingsSchema->layoutJson) : std::string_view();
 }

@@ -44,6 +44,19 @@ inline constexpr int kDefaultHookInterval = 10000;
 void InstallHook(lua_State* lua, int interval = kDefaultHookInterval) noexcept;
 void RemoveHook(lua_State* lua) noexcept;
 
+// 一次受看门狗看管的调用（在 Budget::Arm 之后建）：装上 interval 的钩子，并登记截止时间；到时间还在跑，
+// 看门狗把钩子改成每条指令一次，下一条指令就按超时停下。析构时撤销登记。同一状态同时只能有一个。
+class WatchedCall {
+public:
+    WatchedCall(lua_State* lua, int interval);
+    ~WatchedCall();
+    WatchedCall(const WatchedCall&) = delete;
+    WatchedCall& operator=(const WatchedCall&) = delete;
+
+private:
+    lua_State* lua_;
+};
+
 struct SafeLibraryOptions {
     // 插件宿主再收紧（模板宿主保持原样，输出逐字节不变）：
     // - 去掉 math.random、math.randomseed（结果要可复现）；

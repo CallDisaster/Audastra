@@ -5,6 +5,7 @@
 #include "EditorPlugins.h"
 #include "PluginConsentDialog.h"
 #include "PluginPanelView.h"
+#include "PluginUndoMark.h"
 #include "PluginsSettingsPage.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
@@ -149,6 +150,53 @@ private slots:
     }
 
     // 画布：按形状列表画，点击时按矩形从后往前命中，坐标和命中的 id 交给插件的操作；没点中时不带 id。
+    // 插件执行前后的撤销栈：撤销栈满了（加一条丢最老一条、位置不变）也能数清这次加了几条，撤回和标注都只动这几条。
+    void UndoMarkCountsPushesAtTheLimit() {
+        struct Step : QUndoCommand {
+            explicit Step(QString text, int* value) : value_(value) { setText(std::move(text)); }
+            void redo() override { ++*value_; }
+            void undo() override { --*value_; }
+            int* value_;
+        };
+        int value = 0;
+        QUndoStack stack;
+        stack.setUndoLimit(4);
+        for (int i = 0; i < 4; ++i) stack.push(new Step(QStringLiteral("用户%1").arg(i), &value));
+        QCOMPARE(stack.index(), 4);
+        {
+            // 满栈加两条：位置不变，仍数出 2；撤回后只剩用户自己的修改。
+            War3Map::QtApp::PluginUndoMark mark({&stack});
+            stack.push(new Step(QStringLiteral("a"), &value));
+            stack.push(new Step(QStringLiteral("b"), &value));
+            QCOMPARE(stack.index(), 4);
+            QCOMPARE(mark.Added(0), 2);
+            QVERIFY(!mark.Unrecoverable());
+            QVERIFY(mark.Label(QStringLiteral("插件")));
+            QCOMPARE(stack.text(3), QStringLiteral("插件：b"));
+            QCOMPARE(stack.text(1), QStringLiteral("用户3"));
+            QVERIFY(mark.Rollback());
+            QCOMPARE(stack.index(), 2);
+            QCOMPARE(value, 4);
+            // 撤回的项不留作重做。
+            QCOMPARE(stack.count(), 2);
+            QVERIFY(!stack.canRedo());
+        }
+        {
+            // 加的次数超过上限：栈里全是这次的，能撤的全撤，并报告最早的撤不回。
+            War3Map::QtApp::PluginUndoMark mark({&stack});
+            for (int i = 0; i < 6; ++i) stack.push(new Step(QStringLiteral("x%1").arg(i), &value));
+            QCOMPARE(mark.Added(0), 4);
+            QVERIFY(mark.Unrecoverable());
+        }
+        {
+            // 没有新增、只是往回撤：不算这次的修改。
+            War3Map::QtApp::PluginUndoMark mark({&stack});
+            stack.undo();
+            QCOMPARE(mark.Added(0), 0);
+            QVERIFY(!mark.Rollback());
+        }
+    }
+
     void CanvasDrawsAndHitTests() {
         const QJsonArray shapes{
             QJsonObject{{"kind", "rect"}, {"x", 10}, {"y", 10}, {"w", 100}, {"h", 50}, {"fill", "#335577"}, {"id", "back"}},
@@ -246,9 +294,11 @@ private slots:
         loud->setChecked(true);
         QCOMPARE(QSettings().value(QStringLiteral("plugins/settings/fixok/loud")).toString(), QStringLiteral("true"));
         QCOMPARE(notified, QStringList{QStringLiteral("fixok")});
-        // 再选回来，勾选框按存下的值显示。
+        // 再选回来，勾选框按存下的值显示（旧的控件延后删除，先让它删掉再找）。
         table->setCurrentCell(rowOf(QStringLiteral("fixapi")), 0);
         table->setCurrentCell(rowOf(QStringLiteral("fixok")), 0);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(page.findChildren<QCheckBox*>(QStringLiteral("pluginProp_loud")).size(), 1);
         loud = page.findChild<QCheckBox*>(QStringLiteral("pluginProp_loud"));
         QVERIFY(loud && loud->isChecked());
         SetPluginSettingChangedHandler({});

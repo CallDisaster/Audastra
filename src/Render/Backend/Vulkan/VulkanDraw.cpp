@@ -68,13 +68,26 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
                 const auto clientWidth = client.right - client.left, clientHeight = client.bottom - client.top;
                 if (clientWidth > 0 && clientHeight > 0
                     && (static_cast<std::uint32_t>(clientWidth) != swap_.clientWidth
-                        || static_cast<std::uint32_t>(clientHeight) != swap_.clientHeight))
+                        || static_cast<std::uint32_t>(clientHeight) != swap_.clientHeight)) {
+                    Trace("window client %ux%u -> %ldx%ld, target %ux%u: rebuilding swapchain",
+                        swap_.clientWidth, swap_.clientHeight, static_cast<long>(clientWidth), static_cast<long>(clientHeight), width_, height_);
                     swap_.dirty = true;
+                }
             }
         }
         if (swap_.dirty || !swap_.swapchain) {
             const auto hr = RecreateSwapchain();
             if (FAILED(hr)) return hr;
+        }
+        // 交换链跟上窗口以后，剩下的变形只可能是提交尺寸和窗口比例不同（呈现时按交换链尺寸拉伸离屏图）。
+        if (swap_.swapchain && (swap_.extent.width != width_ || swap_.extent.height != height_)) {
+            if (++extentMismatchFrames_ == 60 && !extentMismatchReported_) {
+                extentMismatchReported_ = true;
+                Trace("target %ux%u differs from swapchain %ux%u for 60 frames (presented stretched)",
+                    width_, height_, swap_.extent.width, swap_.extent.height);
+            }
+        } else {
+            extentMismatchFrames_ = 0;
         }
         if (swap_.swapchain && !frame.acquired) {
             // 上次出错时换掉的信号量没能重建：这里补建，失败就如实报错。

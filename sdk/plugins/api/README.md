@@ -341,6 +341,1040 @@
 | `variables_rename` | map.edit | 重命名触发器变量 |
 | `variables_update` | map.edit | 改触发器变量的类型、数组和初始值 |
 
+### 各工具的参数
+
+从编辑器实际登记的工具表导出（[tools.reference.json](tools.reference.json)）。“必填”以外的参数可以不写。
+
+#### `editor_check_trigger_graph`（map.read）
+
+按保存链生成整图脚本并做同一 JASS 检查（模板与函数库同保存）；可附 operations 批次，只在私有副本上应用、不发布。submit 返回 request_id，status 读取结果，wait_ms 可直接等待；报错落在 T 语句上时带 t 字段（trigger_text 导出的行列与函数名）
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `action` | string：`"submit"`、`"status"`、`"cancel"` | 否 |  |
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `dry_run` | boolean | 否 | 代码身份操作必须显式提供；true仅准备，不改变事务或撤销栈。 |
+| `expected` | object | 否 |  |
+| `expected.current_wct_sha256` | string | 是 |  |
+| `expected.current_wtg_sha256` | string | 是 |  |
+| `expected.map_object_references_sha256` | string | 否 |  |
+| `expected.source_wct_sha256` | string | 是 |  |
+| `expected.source_wtg_sha256` | string | 是 |  |
+| `expected.ui_catalog_sha256` | string | 是 |  |
+| `expected_revision` | string | 否 |  |
+| `limit` | string | 否 |  |
+| `offset` | string | 否 |  |
+| `operations` | array | 否 |  |
+| `project_identity` | string | 否 |  |
+| `request_id` | string | 否 |  |
+| `schema_version` | integer：`1` | 否 |  |
+| `wait_ms` | integer | 否 |  |
+
+结果字段（在测试夹具上实际调用得到；只列字段和类型，没有值的数组写 array）：
+
+| 字段 | 类型 |
+|---|---|
+| `candidate` | string |
+| `context_binding` | string |
+| `executes_code` | boolean |
+| `generation` | string |
+| `ok` | boolean |
+| `published` | boolean |
+| `request_id` | string |
+| `schema_version` | number |
+| `state` | string |
+| `writes_map` | boolean |
+
+#### `editor_edit_trigger_graph`（map.edit）
+
+在共用撤销栈中整批编辑触发器（T）；insert_text / replace_trigger_text 可用紧凑 T 写法一次写入整段逻辑，apply_feature_text 一次写入一个功能的变量与多个触发器
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `dry_run` | boolean | 否 |  |
+| `expected` | object | 否 |  |
+| `expected.current_wct_sha256` | string | 是 |  |
+| `expected.current_wtg_sha256` | string | 是 |  |
+| `expected.map_object_references_sha256` | string | 否 |  |
+| `expected.source_wct_sha256` | string | 是 |  |
+| `expected.source_wtg_sha256` | string | 是 |  |
+| `expected.ui_catalog_sha256` | string | 是 |  |
+| `expected_revision` | string | 否 |  |
+| `operations` | array | 是 |  |
+| `project_identity` | string | 否 |  |
+| `schema_version` | integer：`1` | 否 |  |
+
+#### `editor_query_minimap_markers`（map.read）
+
+列出当前小地图图标的原始类型、坐标、BGRA 和来源，每页最多 256 条。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_revision` | string | 否 |  |
+| `offset` | integer | 否 |  |
+| `project_identity` | string | 否 |  |
+
+#### `editor_query_trigger_graph`（map.read）
+
+查询作者当前可见的触发器（T）结构；ecas 表可用 functions（精确函数名）或 ui_layer（函数库层，如 WarVK）筛选；trigger_text 表配 trigger_id 把整个触发器导出为紧凑 T 写法；feature_text 表配 category_id 把整个类别导出为功能写法；presets 表（可配 type）列预设；function_examples 表配 functions 给出本图里的真实用法原句；outline 表一次列出全部类别和触发器的名字与编号，可用 match 按名字筛选；batch_remove_audit 表配 trigger_ids/category_ids/variable_ids 一次对整批待删目标做删除审计（只预处理整图一次，同批互相引用不误报）；legacy_trigger_references 表（可配 trigger_id）列出旧版本编辑器写法的触发器引用，附带可直接交给 editor_edit_trigger_graph 的改正 operations
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `argument_ids` | array（string） | 否 |  |
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `category_id` | string | 否 |  |
+| `category_ids` | array（string） | 否 |  |
+| `expected_revision` | string | 否 |  |
+| `functions` | array（string） | 否 |  |
+| `include_category_triggers` | boolean | 否 |  |
+| `include_replacement_guard` | boolean | 否 |  |
+| `limit` | integer | 否 |  |
+| `match` | string | 否 |  |
+| `operation_index` | integer | 否 |  |
+| `plan` | object | 否 |  |
+| `plan.dry_run` | boolean | 否 | 代码身份操作必须显式提供；true仅准备，不改变事务或撤销栈。 |
+| `plan.expected` | object | 是 |  |
+| `plan.operations` | array | 是 |  |
+| `plan.schema_version` | integer：`1` | 否 |  |
+| `project_identity` | string | 否 |  |
+| `schema_version` | integer：`1` | 否 |  |
+| `start` | integer | 否 |  |
+| `table` | string：`"categories"`、`"variables"`、`"triggers"`、`"ecas"`、`"arguments"`、`"map_objects"`、`"trigger_text"`、`"feature_text"`、`"presets"`、`"function_examples"`、`"outline"`、`"legacy_trigger_references"`、`"remove_audit"`、`"batch_remove_audit"` | 是 |  |
+| `trigger_id` | string | 否 |  |
+| `trigger_ids` | array（string） | 否 |  |
+| `type` | string | 否 |  |
+| `ui_layer` | string | 否 |  |
+| `variable_ids` | array（string） | 否 |  |
+
+结果字段（table=categories）（在测试夹具上实际调用得到；只列字段和类型，没有值的数组写 array）：
+
+| 字段 | 类型 |
+|---|---|
+| `binding` | object |
+| `binding.current_wct_sha256` | string |
+| `binding.current_wtg_sha256` | string |
+| `binding.source_wct_sha256` | string |
+| `binding.source_wtg_sha256` | string |
+| `binding.ui_catalog_sha256` | string |
+| `binding_token` | string |
+| `content_scope` | string |
+| `counts` | object |
+| `counts.arguments` | string |
+| `counts.categories` | string |
+| `counts.ecas` | string |
+| `counts.triggers` | string |
+| `counts.variables` | string |
+| `document_generation` | string |
+| `eof` | boolean |
+| `map_object_reference_diagnostics` | array |
+| `map_object_reference_diagnostics[]` | object |
+| `map_object_reference_diagnostics[].code` | string |
+| `map_object_reference_diagnostics[].message` | string |
+| `map_object_reference_diagnostics[].severity` | string |
+| `map_object_reference_diagnostics[].subsystem` | string |
+| `map_object_reference_diagnostics_total` | number |
+| `next` | string |
+| `ok` | boolean |
+| `project_identity` | string |
+| `query_mode` | string |
+| `revision` | string |
+| `rows` | array |
+| `rows[]` | object |
+| `rows[].category_id` | number |
+| `rows[].flags` | object |
+| `rows[].flags.comment` | number |
+| `rows[].name` | object |
+| `rows[].name.encoding` | string |
+| `rows[].name.raw_bytes_hex` | string |
+| `rows[].name.text` | string |
+| `rows[].ref` | object |
+| `rows[].ref.id` | string |
+| `rows[].ref.kind` | string |
+| `rows[].source_span` | object |
+| `rows[].source_span.fingerprint` | string |
+| `rows[].source_span.length` | string |
+| `rows[].source_span.member` | string |
+| `rows[].source_span.offset` | string |
+| `rows[].source_span.source` | string |
+| `rows[].source_span.state` | string |
+| `rows[].triggers` | array |
+| `rows[].triggers[]` | object |
+| `schema_version` | number |
+| `start` | number |
+| `table` | string |
+| `total` | string |
+
+结果字段（table=ecas）（在测试夹具上实际调用得到；只列字段和类型，没有值的数组写 array）：
+
+| 字段 | 类型 |
+|---|---|
+| `binding` | object |
+| `binding.current_wct_sha256` | string |
+| `binding.current_wtg_sha256` | string |
+| `binding.source_wct_sha256` | string |
+| `binding.source_wtg_sha256` | string |
+| `binding.ui_catalog_sha256` | string |
+| `binding_token` | string |
+| `content_scope` | string |
+| `counts` | object |
+| `counts.arguments` | string |
+| `counts.categories` | string |
+| `counts.ecas` | string |
+| `counts.triggers` | string |
+| `counts.variables` | string |
+| `document_generation` | string |
+| `eof` | boolean |
+| `map_object_reference_diagnostics` | array |
+| `map_object_reference_diagnostics[]` | object |
+| `map_object_reference_diagnostics[].code` | string |
+| `map_object_reference_diagnostics[].message` | string |
+| `map_object_reference_diagnostics[].severity` | string |
+| `map_object_reference_diagnostics[].subsystem` | string |
+| `map_object_reference_diagnostics_total` | number |
+| `next` | string |
+| `ok` | boolean |
+| `project_identity` | string |
+| `query_mode` | string |
+| `revision` | string |
+| `rows` | array |
+| `schema_version` | number |
+| `start` | number |
+| `table` | string |
+| `total` | string |
+
+结果字段（table=outline）（在测试夹具上实际调用得到；只列字段和类型，没有值的数组写 array）：
+
+| 字段 | 类型 |
+|---|---|
+| `binding_token` | string |
+| `categories` | array |
+| `categories[]` | object |
+| `categories[].id` | string |
+| `categories[].name` | string |
+| `categories[].triggers` | array |
+| `categories[].triggers[]` | object |
+| `content_scope` | string |
+| `document_generation` | string |
+| `map_object_reference_diagnostics` | array |
+| `map_object_reference_diagnostics[]` | object |
+| `map_object_reference_diagnostics[].code` | string |
+| `map_object_reference_diagnostics[].message` | string |
+| `map_object_reference_diagnostics[].severity` | string |
+| `map_object_reference_diagnostics[].subsystem` | string |
+| `map_object_reference_diagnostics_total` | number |
+| `ok` | boolean |
+| `project_identity` | string |
+| `revision` | string |
+| `schema_version` | number |
+| `table` | string |
+| `trigger_count` | string |
+
+结果字段（table=triggers）（在测试夹具上实际调用得到；只列字段和类型，没有值的数组写 array）：
+
+| 字段 | 类型 |
+|---|---|
+| `binding` | object |
+| `binding.current_wct_sha256` | string |
+| `binding.current_wtg_sha256` | string |
+| `binding.source_wct_sha256` | string |
+| `binding.source_wtg_sha256` | string |
+| `binding.ui_catalog_sha256` | string |
+| `binding_token` | string |
+| `content_scope` | string |
+| `counts` | object |
+| `counts.arguments` | string |
+| `counts.categories` | string |
+| `counts.ecas` | string |
+| `counts.triggers` | string |
+| `counts.variables` | string |
+| `document_generation` | string |
+| `eof` | boolean |
+| `map_object_reference_diagnostics` | array |
+| `map_object_reference_diagnostics[]` | object |
+| `map_object_reference_diagnostics[].code` | string |
+| `map_object_reference_diagnostics[].message` | string |
+| `map_object_reference_diagnostics[].severity` | string |
+| `map_object_reference_diagnostics[].subsystem` | string |
+| `map_object_reference_diagnostics_total` | number |
+| `next` | string |
+| `ok` | boolean |
+| `project_identity` | string |
+| `query_mode` | string |
+| `revision` | string |
+| `rows` | array |
+| `rows[]` | object |
+| `rows[].category_id` | number |
+| `rows[].description` | object |
+| `rows[].description.encoding` | string |
+| `rows[].description.raw_bytes_hex` | string |
+| `rows[].description.text` | string |
+| `rows[].ecas` | array |
+| `rows[].flags` | object |
+| `rows[].flags.custom_text` | number |
+| `rows[].flags.enabled` | number |
+| `rows[].flags.initially_closed` | number |
+| `rows[].flags.initially_on` | boolean |
+| `rows[].flags.run_on_init` | number |
+| `rows[].flags.type` | number |
+| `rows[].name` | object |
+| `rows[].name.encoding` | string |
+| `rows[].name.raw_bytes_hex` | string |
+| `rows[].name.text` | string |
+| `rows[].name_derived_trigger_symbol` | string |
+| `rows[].ref` | object |
+| `rows[].ref.id` | string |
+| `rows[].ref.kind` | string |
+| `rows[].script_symbol_state` | string |
+| `rows[].source_span` | object |
+| `rows[].source_span.fingerprint` | string |
+| `rows[].source_span.length` | string |
+| `rows[].source_span.member` | string |
+| `rows[].source_span.offset` | string |
+| `rows[].source_span.source` | string |
+| `rows[].source_span.state` | string |
+| `schema_version` | number |
+| `start` | number |
+| `table` | string |
+| `total` | string |
+
+结果字段（table=variables）（在测试夹具上实际调用得到；只列字段和类型，没有值的数组写 array）：
+
+| 字段 | 类型 |
+|---|---|
+| `binding` | object |
+| `binding.current_wct_sha256` | string |
+| `binding.current_wtg_sha256` | string |
+| `binding.source_wct_sha256` | string |
+| `binding.source_wtg_sha256` | string |
+| `binding.ui_catalog_sha256` | string |
+| `binding_token` | string |
+| `content_scope` | string |
+| `counts` | object |
+| `counts.arguments` | string |
+| `counts.categories` | string |
+| `counts.ecas` | string |
+| `counts.triggers` | string |
+| `counts.variables` | string |
+| `document_generation` | string |
+| `eof` | boolean |
+| `map_object_reference_diagnostics` | array |
+| `map_object_reference_diagnostics[]` | object |
+| `map_object_reference_diagnostics[].code` | string |
+| `map_object_reference_diagnostics[].message` | string |
+| `map_object_reference_diagnostics[].severity` | string |
+| `map_object_reference_diagnostics[].subsystem` | string |
+| `map_object_reference_diagnostics_total` | number |
+| `next` | string |
+| `ok` | boolean |
+| `project_identity` | string |
+| `query_mode` | string |
+| `revision` | string |
+| `rows` | array |
+| `rows[]` | object |
+| `rows[].flags` | object |
+| `rows[].flags.array_size` | number |
+| `rows[].flags.initialized` | number |
+| `rows[].flags.is_array` | number |
+| `rows[].flags.unknown` | number |
+| `rows[].name` | object |
+| `rows[].name.encoding` | string |
+| `rows[].name.raw_bytes_hex` | string |
+| `rows[].name.text` | string |
+| `rows[].ref` | object |
+| `rows[].ref.id` | string |
+| `rows[].ref.kind` | string |
+| `rows[].source_span` | object |
+| `rows[].source_span.fingerprint` | string |
+| `rows[].source_span.length` | string |
+| `rows[].source_span.member` | string |
+| `rows[].source_span.offset` | string |
+| `rows[].source_span.source` | string |
+| `rows[].source_span.state` | string |
+| `rows[].type_name` | object |
+| `rows[].type_name.encoding` | string |
+| `rows[].type_name.raw_bytes_hex` | string |
+| `rows[].type_name.text` | string |
+| `rows[].value` | object |
+| `rows[].value.encoding` | string |
+| `rows[].value.raw_bytes_hex` | string |
+| `rows[].value.text` | string |
+| `schema_version` | number |
+| `start` | number |
+| `table` | string |
+| `total` | string |
+
+#### `editor_state`（map.read）
+
+读取当前编辑器地图与修订
+
+没有参数。
+
+结果字段（在测试夹具上实际调用得到；只列字段和类型，没有值的数组写 array）：
+
+| 字段 | 类型 |
+|---|---|
+| `binding_token` | string |
+| `busy` | boolean |
+| `document_generation` | string |
+| `edit_tracking_ready` | boolean |
+| `hlua_project` | object |
+| `hlua_project.available` | boolean |
+| `hlua_project.recognized` | boolean |
+| `lua_source` | object |
+| `lua_source.connected` | boolean |
+| `lua_source.folder_path` | string |
+| `lua_source.linked` | boolean |
+| `lua_source.missing` | boolean |
+| `lua_source.path` | string |
+| `lua_source.snapshot_sha256` | string |
+| `lua_source.source` | string |
+| `map` | string |
+| `ok` | boolean |
+| `opened` | boolean |
+| `project_identity` | string |
+| `revision` | string |
+| `scope` | string |
+| `source_change_suspected` | boolean |
+| `source_checked_in_this_call` | boolean |
+| `source_sha256` | string |
+| `trigger_tools_ready` | boolean |
+| `ui_catalog_sha256` | string |
+
+#### `entities_query`（map.read）
+
+查询当前原会话/活动事务的单位、地物、区域或镜头；默认64、最多128行，完整JSON最多256KiB。filter条件取交集：type_id精确四字节且区分大小写（可用hex:xxxxxxxx），仅units/doodads可用；player精确int32，仅units可用。world_rect={left,bottom,right,top}为有限世界坐标闭矩形，匹配摆放XY、镜头targetXY或相交区域；匹配到只有网格坐标的特殊地物或非有限位置时明确拒绝，不猜坐标。先筛选再分页，每次最多扫描4096条，未知总数为null。续页回传原cursor和同filter，不同时传start_index。source_index和row_key仅在返回修订内有效；查询不编辑或保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_member_sha256` | string | 否 |  |
+| `expected_revision` | string | 否 |  |
+| `filter` | object | 否 |  |
+| `filter.player` | integer | 否 |  |
+| `filter.type_id` | string | 否 |  |
+| `filter.world_rect` | object | 否 |  |
+| `kind` | string：`"units"`、`"doodads"`、`"regions"`、`"cameras"` | 是 |  |
+| `page` | object | 否 |  |
+| `page.cursor` | object | 否 |  |
+| `page.limit` | integer | 否 |  |
+| `page.start_index` | string | 否 |  |
+| `project_identity` | string | 否 |  |
+
+#### `imports_get`（map.read）
+
+以imports_list返回的import_id与expected_inventory_sha256读取同一快照的单项元数据。返回原flags/raw path、唯一路径或双候选歧义、来源层、存在状态、bytes/SHA及未保存路径状态；pending字节为reported_bytes且SHA未知。所有导入载荷保持opaque，绝不返回text/data/Base64或按扩展名解析；不修改、删除或保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_inventory_sha256` | string | 是 |  |
+| `expected_revision` | string | 否 |  |
+| `import_id` | string | 是 |  |
+| `project_identity` | string | 否 |  |
+
+#### `imports_list`（map.read）
+
+只读导入元数据：分别列IMP原记录（保留flags/raw path与歧义）、物理命名成员、queued-unfrozen队列。query按原路径UTF-8字节区分大小写包含匹配，默认64/最多128行，每页谓词最多4096次；unknown总数为null，opaque覆盖为partial。cursor绑定文档/源SHA/IMP/资产修订及query。字节数与SHA只证明原source_path内容，路径覆盖单列。所有载荷不透明，不读正文、不编辑或保存；正文最多252KiB，身份散列最多256名/64MiB。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_inventory_sha256` | string | 否 |  |
+| `expected_revision` | string | 否 |  |
+| `page` | object | 否 |  |
+| `page.cursor` | object | 否 |  |
+| `page.limit` | integer | 否 |  |
+| `project_identity` | string | 否 |  |
+| `query` | string | 否 |  |
+
+结果字段（在测试夹具上实际调用得到；只列字段和类型，没有值的数组写 array）：
+
+| 字段 | 类型 |
+|---|---|
+| `archive_internal_metadata_enumerated` | boolean |
+| `binding` | object |
+| `binding.asset_revision` | string |
+| `binding.content_scope` | string |
+| `binding.document_generation` | string |
+| `binding.project_identity` | string |
+| `binding.revision` | string |
+| `binding.source_sha256` | string |
+| `binding_token` | string |
+| `coverage` | string |
+| `examined` | number |
+| `excluded_reserved_input_rows` | string |
+| `has_opaque_archive_members` | boolean |
+| `imp_record_count` | string |
+| `imp_sha256` | null |
+| `imp_source_path` | null |
+| `imp_state` | string |
+| `includes_unsaved_changes` | boolean |
+| `inventory_sha256` | string |
+| `known_row_count` | string |
+| `lower_layer_coverage` | string |
+| `matched_total` | string |
+| `metadata_scope` | string |
+| `next_cursor` | null |
+| `ok` | boolean |
+| `payloads_opaque` | boolean |
+| `physical_member_count` | string |
+| `project_identity` | string |
+| `queued_count` | string |
+| `read_only` | boolean |
+| `revision` | string |
+| `rows` | array |
+| `rows[]` | object |
+| `rows[].archive_path` | string |
+| `rows[].bytes` | string |
+| `rows[].candidates` | array |
+| `rows[].candidates[]` | object |
+| `rows[].flags` | null |
+| `rows[].import_id` | string |
+| `rows[].kind` | string |
+| `rows[].overlay_state` | string |
+| `rows[].override` | string |
+| `rows[].payload_opaque` | boolean |
+| `rows[].raw_path` | string |
+| `rows[].raw_path_hex` | string |
+| `rows[].reported_bytes` | null |
+| `rows[].sha256` | string |
+| `rows[].source_layer` | string |
+| `rows[].source_path` | string |
+| `rows[].state` | string |
+| `scan_budget_exhausted` | boolean |
+| `schema_version` | number |
+| `source_kind` | string |
+| `text_available` | boolean |
+| `truncated` | boolean |
+
+#### `map_settings_get`（map.read）
+
+读取当前原会话/活动事务的真实W3I。文字value为TRIGSTR解析结果，wire_value为原wire文字，raw为写入预条件；解析不明或非UTF-8时value为null并返回原hex/诊断。返回稳定setting_id=w3i、成员SHA、修订、总数及截断；玩家/队伍/科技/天气/加载画面仅只读，单节最多128项、完整JSON最多256KiB。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_member_sha256` | string | 否 |  |
+| `expected_revision` | string | 否 |  |
+| `project_identity` | string | 否 |  |
+
+#### `map_settings_set`（map.edit）
+
+原子修改经典完整v25 W3I既有地图名/作者/描述/建议玩家/game_data_set，1..32项。文字value是UTF-8字面量，最多4096字节、不接受TRIGSTR_开头。作者/描述/建议玩家原值是TRIGSTR时保留原引用并改写对应唯一WTS正文，所有同编号引用一并受影响；须显式write_mode=shared_string。同时改W3I literal/数值时用mixed；只改W3I用literal。地图名沿用非空literal写入。expected_raw绑定原wire字节而非解析文字。setting_id=w3i、expected_revision和原W3I SHA必填；原WTS来源另行绑定，缺失/重复/漂移拒绝，沿原Undo/密封事务，不保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `changes` | array（object） | 是 |  |
+| `expected_member_sha256` | string | 是 |  |
+| `expected_revision` | string | 否 |  |
+| `project_identity` | string | 否 |  |
+| `setting_id` | string：`"w3i"` | 是 |  |
+| `write_mode` | string：`"literal"`、`"shared_string"`、`"mixed"` | 是 |  |
+
+#### `objects_apply_text`（map.edit）
+
+按 objects_text 的写法修改字段：只写要改的行，括号里的字段键决定改哪一项，显示名和 // 注释忽略。值写数字、"文本"、'A000'、true/false 或 ['A000','A001']。1..128 行整批校验、整批生效，错误带行号；进入撤销栈，不保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_revision` | string | 否 |  |
+| `id` | string | 是 |  |
+| `kind` | string：`"unit"`、`"item"`、`"ability"`、`"buff"`、`"destructable"`、`"doodad"`、`"upgrade"` | 是 |  |
+| `project_identity` | string | 否 |  |
+| `text` | string | 是 |  |
+
+#### `objects_create`（map.edit）
+
+复制已有标准或自定义对象；new_id省略时分配不冲突的四字节id，name按真实名称字段元数据修改。创建也必须绑定修订，进入原事务/撤销栈，不保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `base_id` | string | 是 |  |
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_revision` | string | 否 |  |
+| `kind` | string：`"unit"`、`"item"`、`"ability"`、`"buff"`、`"destructable"`、`"doodad"`、`"upgrade"` | 是 |  |
+| `name` | string | 否 |  |
+| `new_id` | string | 否 |  |
+| `project_identity` | string | 否 |  |
+
+#### `objects_delete`（map.edit）
+
+先用共用引用审计检查确定/可能引用和覆盖缺口；未证明完整无引用时拒绝删除并返回位置，不用静态零命中放行。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_revision` | string | 否 |  |
+| `id` | string | 是 |  |
+| `kind` | string：`"unit"`、`"item"`、`"ability"`、`"buff"`、`"destructable"`、`"doodad"`、`"upgrade"` | 是 |  |
+| `project_identity` | string | 否 |  |
+
+#### `objects_field_options`（map.read）
+
+分页查询字段真实枚举或可选引用对象。受对象/技能限制的字段可提供id；不会要求猜rawcode。布尔返回真/假，列表选项仅为条目。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_revision` | string | 否 |  |
+| `field` | string | 是 |  |
+| `id` | string | 否 |  |
+| `kind` | string：`"unit"`、`"item"`、`"ability"`、`"buff"`、`"destructable"`、`"doodad"`、`"upgrade"` | 是 |  |
+| `page` | object | 否 |  |
+| `page.limit` | integer | 否 |  |
+| `page.offset` | integer | 否 |  |
+| `project_identity` | string | 否 |  |
+
+#### `objects_get`（map.read）
+
+读取对象当前值、继承默认值、中文字段名、原始键、类型和覆盖状态。fields可筛选原生四字节键或LNI键，字段结果有界分页。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_revision` | string | 否 |  |
+| `fields` | array（string） | 否 |  |
+| `id` | string | 是 |  |
+| `kind` | string：`"unit"`、`"item"`、`"ability"`、`"buff"`、`"destructable"`、`"doodad"`、`"upgrade"` | 是 |  |
+| `page` | object | 否 |  |
+| `page.limit` | integer | 否 |  |
+| `page.offset` | integer | 否 |  |
+| `project_identity` | string | 否 |  |
+
+#### `objects_list`（map.read）
+
+分页读取七类物编的 id、名称、来源及父对象；page.limit 上限128。返回当前 project_identity/revision供后续修改使用。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_revision` | string | 否 |  |
+| `kind` | string：`"unit"`、`"item"`、`"ability"`、`"buff"`、`"destructable"`、`"doodad"`、`"upgrade"` | 是 |  |
+| `page` | object | 否 |  |
+| `page.limit` | integer | 否 |  |
+| `page.offset` | integer | 否 |  |
+| `project_identity` | string | 否 |  |
+| `query` | string | 否 |  |
+| `scope` | string：`"standard"`、`"custom"`、`"all"` | 否 |  |
+
+#### `objects_set_fields`（map.edit）
+
+原子修改1..128个字段并进入共用事务/撤销栈。数值按类型/范围校验，布尔用true/false，列表用有序字符串数组，引用必须实际存在。返回前后值和新修订，不保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `changes` | array（object） | 是 |  |
+| `expected_revision` | string | 否 |  |
+| `id` | string | 是 |  |
+| `kind` | string：`"unit"`、`"item"`、`"ability"`、`"buff"`、`"destructable"`、`"doodad"`、`"upgrade"` | 是 |  |
+| `project_identity` | string | 否 |  |
+
+#### `objects_text`（map.read）
+
+把对象字段读成紧凑文本，一行一个：显示名 (字段[:等级[:变体]]) = 值  // 引用对象名。默认只列已覆盖的字段，all=true 列全部；fields 可筛选。改几行后交给 objects_apply_text。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `all` | boolean | 否 |  |
+| `fields` | array（string） | 否 |  |
+| `id` | string | 是 |  |
+| `kind` | string：`"unit"`、`"item"`、`"ability"`、`"buff"`、`"destructable"`、`"doodad"`、`"upgrade"` | 是 |  |
+
+#### `project_search`（map.read）
+
+只读当前工程全局搜索，与界面共用SearchProjectPage：物体名称/ID、触发器名称/参数文本、变量、声音、资源、摆放、区域/镜头及已生成的代码声明。UTF8模糊匹配；11类coverage分别报告unknown/partial及预算截断。分页只访问最多128条排序窗口，window_has_more提示缩小查询；不冒称无限全图索引。cursor绑定当前复合修订、原查询、所有预算、页长与实际窗口SHA。参数返回所属触发器/ECA/Argument稳定ID及有界原值；不导航、不读资源正文、不执行脚本、不编辑或保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `budget` | object | 否 |  |
+| `budget.max_examined_per_category` | integer | 否 |  |
+| `budget.max_result_bytes` | integer | 否 |  |
+| `budget.max_trigger_nodes` | integer | 否 |  |
+| `budget.max_trigger_text_bytes` | integer | 否 |  |
+| `budget.window_limit` | integer | 否 |  |
+| `expected_context_revision` | string | 否 |  |
+| `page` | object | 否 |  |
+| `page.cursor` | object | 否 |  |
+| `page.limit` | integer | 否 |  |
+| `project_identity` | string | 否 |  |
+| `query` | string | 否 |  |
+
+#### `query_terrain_points`（map.read）
+
+按原terrain_binding查询1..256个世界坐标的地高、最近原顶点、贴图、悬崖和静态WPM原始通行位。缺WPM、超出WPM半开边界分别报告；不等同游戏动态寻路。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_revision` | string | 否 |  |
+| `points` | array（object） | 是 |  |
+| `project_identity` | string | 否 |  |
+| `terrain_binding` | object | 是 |  |
+| `terrain_binding.document_generation` | string | 是 |  |
+| `terrain_binding.document_id` | string | 是 |  |
+| `terrain_binding.revision` | string | 是 |  |
+| `terrain_binding.session_identity` | string | 是 |  |
+| `terrain_binding.source_sha256` | string | 是 |  |
+| `terrain_binding.terrain_revision` | string | 是 |  |
+| `terrain_binding.terrain_source_revision` | string | 是 |  |
+
+#### `sounds_get`（map.read）
+
+按查询返回的原名字hex sound_id读取唯一声音定义，fields可选目录字段键；保留精确raw、默认哨兵、成员SHA和修订。非UTF-8名字保留hex，不用界面行号；重复原名字拒绝选择，生成脚本符号冲突及非classic v1仅只读。完整JSON最多256KiB，不编辑或保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_member_sha256` | string | 否 |  |
+| `expected_revision` | string | 否 |  |
+| `fields` | array（string） | 否 |  |
+| `project_identity` | string | 否 |  |
+| `sound_id` | string | 是 |  |
+
+#### `sounds_list`（map.read）
+
+只读当前声音定义清单，不是声音文件。query按原名字/路径UTF-8字节区分大小写包含匹配；默认64、最多128行/256KiB，每次最多检查4096定义。返回sound:原名字hex稳定ID、来源SHA/修订、完整定义总数、未知匹配总数null与续页cursor。缺失明确返回missing，歧义/损坏不伪造空表；不编辑或保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_member_sha256` | string | 否 |  |
+| `expected_revision` | string | 否 |  |
+| `page` | object | 否 |  |
+| `page.cursor` | object | 否 |  |
+| `page.limit` | integer | 否 |  |
+| `page.start_index` | string | 否 |  |
+| `project_identity` | string | 否 |  |
+| `query` | string | 否 |  |
+
+#### `sounds_update`（map.edit）
+
+原子修改唯一已有classic W3S v1声音volume/fade_in/fade_out。value必须是真整数：volume=-1默认或0..127；淡入/淡出为原速率，-1默认或非负int32，不是毫秒。须原sound_id、expected_revision、成员SHA与expected_raw；重复原名字/gg_snd符号、未知布局、晚失败全部拒绝。1..32项走原Undo/密封事务及32项累计预算，返回前后值和新修订，不保存。create/delete、其它属性及导入写不支持。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `changes` | array（object） | 是 |  |
+| `expected_member_sha256` | string | 是 |  |
+| `expected_revision` | string | 否 |  |
+| `project_identity` | string | 否 |  |
+| `sound_id` | string | 是 |  |
+
+#### `strings_query`（map.read）
+
+读取当前WTS原字符串表，value为正文文字，不递归解析正文中的TRIGSTR。默认64、最多128行/256KiB，返回稳定string_id、精确raw、成员SHA、修订、总数、截断和续页cursor；cursor绑定原修订/成员SHA，不能同时传start_index。缺失/歧义/重复ID保留状态，不补空表。只读，不保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_member_sha256` | string | 否 |  |
+| `expected_revision` | string | 否 |  |
+| `page` | object | 否 |  |
+| `page.cursor` | object | 否 |  |
+| `page.limit` | integer | 否 |  |
+| `page.start_index` | string | 否 |  |
+| `project_identity` | string | 否 |  |
+
+#### `strings_set`（map.edit）
+
+按稳定string_id原子修改1..32项已存在的唯一WTS正文，value为UTF-8字面量、每项最多4096字节。必须显式write_mode=shared_string：会影响所有引用该ID的字段；不改W3I wire引用，不创建/删除/重编号。expected_raw绑定原正文、expected_revision和成员SHA必填；重复ID/缺失/歧义/非法编码拒绝，沿原Undo/密封事务，不保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `changes` | array（object） | 是 |  |
+| `expected_member_sha256` | string | 是 |  |
+| `expected_revision` | string | 否 |  |
+| `project_identity` | string | 否 |  |
+| `write_mode` | string：`"shared_string"` | 是 |  |
+
+#### `variables_create`（map.edit）
+
+创建变量并进入原撤销/事务。默认非数组、长度1、未初始化、空初值；initial_value是WTG文本，initialized=true时须为类型可验证的字面值、真实预设或null，不执行表达式。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `array_size` | integer | 否 |  |
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_revision` | string | 否 |  |
+| `initial_value` | string | 否 |  |
+| `initialized` | boolean | 否 |  |
+| `is_array` | boolean | 否 |  |
+| `name` | string | 是 |  |
+| `project_identity` | string | 否 |  |
+| `type_name` | string | 是 |  |
+
+结果字段（在测试夹具上实际调用得到；只列字段和类型，没有值的数组写 array）：
+
+| 字段 | 类型 |
+|---|---|
+| `after` | object |
+| `after.flags` | object |
+| `after.flags.array_size` | number |
+| `after.flags.initialized` | number |
+| `after.flags.is_array` | number |
+| `after.flags.unknown` | number |
+| `after.name` | object |
+| `after.name.encoding` | string |
+| `after.name.raw_bytes_hex` | string |
+| `after.name.text` | string |
+| `after.ref` | object |
+| `after.ref.id` | string |
+| `after.ref.kind` | string |
+| `after.source_span` | object |
+| `after.source_span.fingerprint` | string |
+| `after.source_span.length` | string |
+| `after.source_span.member` | string |
+| `after.source_span.offset` | string |
+| `after.source_span.source` | string |
+| `after.source_span.state` | string |
+| `after.type_name` | object |
+| `after.type_name.encoding` | string |
+| `after.type_name.raw_bytes_hex` | string |
+| `after.type_name.text` | string |
+| `after.value` | object |
+| `after.value.encoding` | string |
+| `after.value.raw_bytes_hex` | string |
+| `after.value.text` | string |
+| `applied_operations` | string |
+| `before` | null |
+| `before_binding` | object |
+| `before_binding.current_wct_sha256` | string |
+| `before_binding.current_wtg_sha256` | string |
+| `before_binding.source_wct_sha256` | string |
+| `before_binding.source_wtg_sha256` | string |
+| `before_binding.ui_catalog_sha256` | string |
+| `binding` | object |
+| `binding.current_wct_sha256` | string |
+| `binding.current_wtg_sha256` | string |
+| `binding.source_wct_sha256` | string |
+| `binding.source_wtg_sha256` | string |
+| `binding.ui_catalog_sha256` | string |
+| `binding_token` | string |
+| `changed` | boolean |
+| `changes` | object |
+| `changes.added_records` | number |
+| `changes.changed_records` | number |
+| `changes.examples` | array |
+| `changes.examples[]` | object |
+| `changes.examples[].after` | object |
+| `changes.examples[].before` | null |
+| `changes.examples_complete` | boolean |
+| `changes.items` | array |
+| `changes.items[]` | object |
+| `changes.items[].after` | object |
+| `changes.items[].before` | null |
+| `changes.items[].kind` | string |
+| `changes.items[].object_id` | string |
+| `changes.items[].record_id` | string |
+| `changes.items[].record_kind` | string |
+| `changes.items[].source_trigger_id` | string |
+| `changes.items[].target` | string |
+| `changes.items[].title` | string |
+| `changes.removed_records` | number |
+| `changes.trigger_nodes` | number |
+| `document_generation` | string |
+| `external_dependencies_verified` | boolean |
+| `id` | string |
+| `ok` | boolean |
+| `project_identity` | string |
+| `renames` | array |
+| `revision` | string |
+| `runtime_verified` | boolean |
+| `saved` | boolean |
+| `scope` | string |
+
+#### `variables_delete`（map.edit）
+
+按精确StableId删除变量；用query_trigger_graph的remove_audit取证，code_audits确认完整代码清单。确定引用或证据缺口仍拒绝，不自动保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `code_audits` | array | 否 |  |
+| `expected_revision` | string | 否 |  |
+| `id` | string | 是 |  |
+| `project_identity` | string | 否 |  |
+
+#### `variables_get`（map.read）
+
+以非零规范十进制 StableId 精确读取一个变量；缺失或歧义拒绝，不按名称或行号定位。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_revision` | string | 否 |  |
+| `id` | string | 是 |  |
+| `project_identity` | string | 否 |  |
+
+结果字段（在测试夹具上实际调用得到；只列字段和类型，没有值的数组写 array）：
+
+| 字段 | 类型 |
+|---|---|
+| `binding` | object |
+| `binding.current_wct_sha256` | string |
+| `binding.current_wtg_sha256` | string |
+| `binding.source_wct_sha256` | string |
+| `binding.source_wtg_sha256` | string |
+| `binding.ui_catalog_sha256` | string |
+| `binding_token` | string |
+| `counts` | object |
+| `counts.arguments` | string |
+| `counts.categories` | string |
+| `counts.ecas` | string |
+| `counts.triggers` | string |
+| `counts.variables` | string |
+| `document_generation` | string |
+| `eof` | boolean |
+| `id` | string |
+| `next` | string |
+| `ok` | boolean |
+| `project_identity` | string |
+| `query_mode` | string |
+| `revision` | string |
+| `schema_version` | number |
+| `scope` | string |
+| `start` | number |
+| `table` | string |
+| `total` | string |
+| `variable` | object |
+| `variable.flags` | object |
+| `variable.flags.array_size` | number |
+| `variable.flags.initialized` | number |
+| `variable.flags.is_array` | number |
+| `variable.flags.unknown` | number |
+| `variable.name` | object |
+| `variable.name.encoding` | string |
+| `variable.name.raw_bytes_hex` | string |
+| `variable.name.text` | string |
+| `variable.ref` | object |
+| `variable.ref.id` | string |
+| `variable.ref.kind` | string |
+| `variable.source_span` | object |
+| `variable.source_span.fingerprint` | string |
+| `variable.source_span.length` | string |
+| `variable.source_span.member` | string |
+| `variable.source_span.offset` | string |
+| `variable.source_span.source` | string |
+| `variable.source_span.state` | string |
+| `variable.type_name` | object |
+| `variable.type_name.encoding` | string |
+| `variable.type_name.raw_bytes_hex` | string |
+| `variable.type_name.text` | string |
+| `variable.value` | object |
+| `variable.value.encoding` | string |
+| `variable.value.raw_bytes_hex` | string |
+| `variable.value.text` | string |
+
+#### `variables_list`（map.read）
+
+按文档顺序分页读取变量完整记录；page.limit=1..128，默认64。返回真实身份、修订和图 binding，不保存。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `expected_revision` | string | 否 |  |
+| `page` | object | 否 |  |
+| `page.limit` | integer | 否 |  |
+| `page.offset` | integer | 否 |  |
+| `project_identity` | string | 否 |  |
+
+结果字段（在测试夹具上实际调用得到；只列字段和类型，没有值的数组写 array）：
+
+| 字段 | 类型 |
+|---|---|
+| `binding` | object |
+| `binding.current_wct_sha256` | string |
+| `binding.current_wtg_sha256` | string |
+| `binding.source_wct_sha256` | string |
+| `binding.source_wtg_sha256` | string |
+| `binding.ui_catalog_sha256` | string |
+| `binding_token` | string |
+| `counts` | object |
+| `counts.arguments` | string |
+| `counts.categories` | string |
+| `counts.ecas` | string |
+| `counts.triggers` | string |
+| `counts.variables` | string |
+| `document_generation` | string |
+| `eof` | boolean |
+| `limit` | number |
+| `next` | string |
+| `ok` | boolean |
+| `project_identity` | string |
+| `query_mode` | string |
+| `revision` | string |
+| `rows` | array |
+| `rows[]` | object |
+| `rows[].flags` | object |
+| `rows[].flags.array_size` | number |
+| `rows[].flags.initialized` | number |
+| `rows[].flags.is_array` | number |
+| `rows[].flags.unknown` | number |
+| `rows[].name` | object |
+| `rows[].name.encoding` | string |
+| `rows[].name.raw_bytes_hex` | string |
+| `rows[].name.text` | string |
+| `rows[].ref` | object |
+| `rows[].ref.id` | string |
+| `rows[].ref.kind` | string |
+| `rows[].source_span` | object |
+| `rows[].source_span.fingerprint` | string |
+| `rows[].source_span.length` | string |
+| `rows[].source_span.member` | string |
+| `rows[].source_span.offset` | string |
+| `rows[].source_span.source` | string |
+| `rows[].source_span.state` | string |
+| `rows[].type_name` | object |
+| `rows[].type_name.encoding` | string |
+| `rows[].type_name.raw_bytes_hex` | string |
+| `rows[].type_name.text` | string |
+| `rows[].value` | object |
+| `rows[].value.encoding` | string |
+| `rows[].value.raw_bytes_hex` | string |
+| `rows[].value.text` | string |
+| `schema_version` | number |
+| `scope` | string |
+| `start` | number |
+| `table` | string |
+| `total` | string |
+| `truncated` | boolean |
+
+#### `variables_rename`（map.edit）
+
+使用原RawText原子改名并更新明确typed引用。不透明代码默认拒绝；code_audits仅接受既有逐块SHA/编码/符号绑定审计，不能声称外部依赖或运行已验证。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `code_audits` | array（object） | 否 |  |
+| `expected_revision` | string | 否 |  |
+| `id` | string | 是 |  |
+| `name` | string | 是 |  |
+| `project_identity` | string | 否 |  |
+
+#### `variables_update`（map.edit）
+
+原子修改实际提供的类型、数组、长度、初始化flag或初值；changes不能为空，未提供值保留，不自动清空初值或修正长度。改名使用variables_rename。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
+| `changes` | object | 是 |  |
+| `changes.array_size` | integer | 否 |  |
+| `changes.initial_value` | string | 否 |  |
+| `changes.initialized` | boolean | 否 |  |
+| `changes.is_array` | boolean | 否 |  |
+| `changes.type_name` | string | 否 |  |
+| `expected_revision` | string | 否 |  |
+| `id` | string | 是 |  |
+| `project_identity` | string | 否 |  |
+
 ## 事件
 
 | id | 契约 | 说明 |

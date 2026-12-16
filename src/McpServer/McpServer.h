@@ -102,6 +102,11 @@ public:
         const auto found = tools_.find(name);
         return found == tools_.end() ? std::nullopt : std::optional<ToolPermission>(found->second.permission);
     }
+    // 工具的登记信息；没有这个工具时为空。插件 SDK 的工具参考（sdk/plugins/api/tools.reference.json）由它导出。
+    [[nodiscard]] const ToolDefinition* FindTool(const QString& name) const {
+        const auto found = tools_.find(name);
+        return found == tools_.end() ? nullptr : &found->second;
+    }
     // 各插件登记的工具数（按 ToolDefinition::source）。
     [[nodiscard]] QMap<QString, int> ToolCountsBySource() const;
 

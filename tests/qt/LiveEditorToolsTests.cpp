@@ -68,6 +68,9 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMap>
+
+#include <functional>
+#include <tuple>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QSpinBox>
@@ -489,6 +492,92 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         QVERIFY2(permission.has_value(), qPrintable(name));
         QVERIFY2(*permission == (tool.tier == "map.edit" ? War3Map::Mcp::ToolPermission::Edit : War3Map::Mcp::ToolPermission::Query), qPrintable(name));
         QVERIFY2(!name.startsWith(QStringLiteral("plugin")) && !name.startsWith(QStringLiteral("editor_plugin")), qPrintable(name));
+    }
+    // 插件 SDK 的工具参考（sdk/plugins/api/tools.reference.json）：名单里每个工具的说明和参数，从实际登记的工具表导出。
+    // 每次都写一份到测试程序旁边；仓库里的参考与实际登记的不一致时失败（改了工具参数就重新导出这份文件）。
+    {
+        // 结果的字段结构：在另一份原创夹具上实际调用常用工具，只记字段名和类型（不记值），每次运行相同。
+        Fixture g; QVERIFY2(g.Initialize(), qPrintable(g.error));
+        std::function<QJsonValue(const QJsonValue&, int)> shape = [&](const QJsonValue& value, int depth) -> QJsonValue {
+            if (value.isObject()) {
+                if (depth >= 4) return QStringLiteral("object");
+                QJsonObject out;
+                const auto object = value.toObject();
+                for (auto it = object.begin(); it != object.end(); ++it) out.insert(it.key(), shape(it.value(), depth + 1));
+                return out;
+            }
+            if (value.isArray()) {
+                const auto array = value.toArray();
+                if (array.isEmpty() || depth >= 4) return QStringLiteral("array");
+                return QJsonArray{shape(array.first(), depth + 1)};
+            }
+            if (value.isString()) return QStringLiteral("string");
+            if (value.isBool()) return QStringLiteral("boolean");
+            if (value.isDouble()) return QStringLiteral("number");
+            return QStringLiteral("null");
+        };
+        QMap<QString, QJsonObject> shapes;
+        const auto record = [&](const QString& tool, const QString& label, const QJsonObject& result) {
+            if (!result.value("ok").toBool()) return;
+            auto entry = shapes.value(tool);
+            entry.insert(label, shape(result, 0));
+            shapes.insert(tool, entry);
+        };
+        auto create = g.Context();
+        create.insert("name", "sample_counter"); create.insert("type_name", "integer");
+        const auto created = g.tools->Invoke("variables_create", create);
+        QVERIFY2(created.value("ok").toBool(), qPrintable(Explain(created)));
+        record("variables_create", "default", created);
+        const auto variableId = QString::number(g.project.triggerDocument_->variables.at(0).id);
+        const QList<std::tuple<QString, QString, QJsonObject>> samples{
+            {"editor_state", "default", {}},
+            {"variables_list", "default", {}},
+            {"variables_get", "default", {{"id", variableId}}},
+            {"editor_query_trigger_graph", "table=categories", {{"table", "categories"}}},
+            {"editor_query_trigger_graph", "table=variables", {{"table", "variables"}}},
+            {"editor_query_trigger_graph", "table=triggers", {{"table", "triggers"}}},
+            {"editor_query_trigger_graph", "table=ecas", {{"table", "ecas"}}},
+            {"editor_query_trigger_graph", "table=outline", {{"table", "outline"}}},
+            {"editor_check_trigger_graph", "default", {}},
+            {"map_settings_get", "default", {}},
+            {"imports_list", "default", {}},
+            {"sounds_list", "default", {}},
+            {"strings_query", "default", {}},
+            {"objects_list", "kind=unit", {{"kind", "unit"}}},
+        };
+        for (const auto& [tool, label, arguments] : samples) {
+            // 带身份的工具按插件指南的写法带上 editor_state 给的 binding_token。
+            auto request = arguments;
+            const auto* definition = g.tools->Server().FindTool(tool);
+            if (definition && definition->inputSchema.value("properties").toObject().contains("binding_token") && !request.contains("binding_token"))
+                request.insert("binding_token", g.tools->Invoke("editor_state", {}).value("binding_token"));
+            record(tool, label, g.tools->Invoke(tool, request));
+        }
+        QVERIFY2(shapes.contains("editor_state") && shapes.contains("variables_list"), "常用工具的结果结构没有取到");
+
+        QJsonArray reference;
+        for (const auto& tool : War3Map::Plugins::Api::kPluginTools) {
+            const auto name = QString::fromUtf8(tool.name.data(), static_cast<qsizetype>(tool.name.size()));
+            const auto* definition = f.tools->Server().FindTool(name);
+            QVERIFY2(definition, qPrintable(name));
+            QJsonObject entry{{"name", name},
+                {"tier", QString::fromUtf8(tool.tier.data(), static_cast<qsizetype>(tool.tier.size()))},
+                {"description", definition->description}, {"inputSchema", definition->inputSchema}};
+            if (shapes.contains(name)) entry.insert("resultShapes", shapes.value(name));
+            reference.append(entry);
+        }
+        const QJsonObject exported{{"generatedBy", "tests/qt/LiveEditorToolsTests.cpp"}, {"tools", reference}};
+        QFile out(QCoreApplication::applicationDirPath() + QStringLiteral("/plugin-tools.reference.json"));
+        QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        out.write(QJsonDocument(exported).toJson(QJsonDocument::Indented));
+        out.close();
+        QFile committed(QStringLiteral(AUDASTRA_SDK_DIR) + QStringLiteral("/api/tools.reference.json"));
+        QVERIFY2(committed.open(QIODevice::ReadOnly), "sdk/plugins/api/tools.reference.json 缺失：从测试程序旁的 plugin-tools.reference.json 复制");
+        const auto saved = QJsonDocument::fromJson(committed.readAll()).object().value(QStringLiteral("tools")).toArray();
+        QCOMPARE(saved.size(), reference.size());
+        for (qsizetype i = 0; i < reference.size(); ++i)
+            QVERIFY2(saved.at(i) == reference.at(i), qPrintable(QStringLiteral("工具参考与实际登记不一致：%1（重新导出 sdk/plugins/api/tools.reference.json）")
+                .arg(reference.at(i).toObject().value(QStringLiteral("name")).toString())));
     }
     // 插件列表：工具数按登记来源分开，合计等于实际登记总数。core 是内置的；warvk 来自安装目录的官方插件包，
     // 两者都不需要授权，core 之外给出日志位置。

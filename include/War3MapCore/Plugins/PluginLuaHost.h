@@ -126,6 +126,8 @@ public:
     [[nodiscard]] std::size_t RetainedFileBytes() const noexcept;
     // 清单 contributes.settings 的设置页布局（PluginSettingsSchema::layoutJson）；没有设置描述时为空。
     [[nodiscard]] std::string_view SettingsLayout() const noexcept;
+    // 设置描述里某个键的默认值（JSON 文本）；没写设置描述或没有这个键时为空。
+    [[nodiscard]] const std::string* SettingDefault(std::string_view key) const noexcept;
 
     struct State;  // 内部状态，只在 PluginLuaHost.cpp 里定义
 

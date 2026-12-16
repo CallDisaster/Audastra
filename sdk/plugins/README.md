@@ -46,15 +46,19 @@
 - 没有 io、os、package、debug、coroutine、load、loadfile、dofile、collectgarbage、string.dump。
   也没有 math.random 和 math.randomseed：同样的输入要得到同样的结果。
 - `require("a.b")` 只认入口所在目录下的 `a/b.lua`，从你确认时那份文件加载，不读磁盘上后来改过的文件。
+  模块和 main.lua 在同一个 Lua 环境里，模块里也能直接用全局的 `audastra`。
 - `print(...)` 和 `audastra.log` 写进插件日志（插件页“查看日志”）。
 - 元表不能带 `__gc`。
 - 预算：
   - 每次调用（一次操作、一次画面板、一次事件分发）最多 2000 万条指令、2 秒；
   - 加载 main.lua 最多 1 亿条指令、5 秒；
   - 整个插件最多用 64 MiB 内存。
-  字符串匹配（`find`、`match`、`gsub`、`gmatch`）在 C 里也计步，写出回溯爆炸的模式会按超时停下。
-  超了预算，这次调用失败，插件照常可用；下一次调用重新计算。
+  字符串匹配（`find`、`match`、`gsub`、`gmatch`）在 C 里也计步，写出回溯爆炸的模式会按超时停下；
+  `table.sort`、`table.concat`、`string.rep` 等按数据量计步。
+  时间按实际经过的时间算，`audastra.tools.call` 里编辑器工具花的时间也算在这 2 秒里。
+  超了预算，这次调用失败，插件照常可用；下一次调用重新计算。`pcall` 接不住超预算的错误。
 - 插件在编辑器的界面线程上运行。长时间的循环会让界面卡住直到预算用完，请把大活拆小。
+  没有定时器，插件代码只在操作、面板绘制、事件和 Agent 工具被调用时运行；一次做不完的活，分成几次操作，或者每次只取一页数据。
 
 ## 4. main.lua 与返回表
 
@@ -96,10 +100,15 @@ audastra.operators.register{
 | `contextMenus.triggers.tree` | 触发器目录右键 | `kind`、`trigger_id`、`category_id`、`selection_count`、`document_revision` |
 | `contextMenus.triggers.node` | 触发器语句树右键 | `trigger_id`、`eca_id`、`document_revision` |
 
-  分组名见 [api/README.md](api/README.md) 的插槽一节；不写分组时放在最后一组。
-- `ctx` 里另有 `source`（`commands`、`menu`、`panel`），从菜单来的还有 `slot`，从面板按钮来的还有 `args`。
-- **失败会撤回**：execute 出错或超了预算，这次执行期间对地图做的修改（经撤销栈的）整步撤回，右下角弹出原因。
-  成功时修改照常留在各自的撤销栈里，可以用撤销一步步退回。
+  分组名见 [api/README.md](api/README.md) 的插槽一节。这里（Lua 的 `menus`）不写分组时编辑器放在该插槽的最后一组；
+  清单 `contributes` 里静态声明的贡献项，插槽有分组时必须写。
+- `ctx` 里另有 `source`（`commands`、`menu`、`panel`），从菜单来的还有 `slot`；从面板来的（按钮、列表行双击、画布点击）还有 `args`。
+  `trigger_id`、`eca_id`、`category_id`、`selection_count` 是整数，其余是字符串或布尔。
+- `execute` 的返回值本版不使用，可以不写 `return`。`poll` 收到的 ctx 和 `execute` 相同（没有 `args`）。
+- 每个操作都进命令面板，本版不能隐藏；只给面板按钮用的操作，`title` 写清楚它做什么即可。
+- 插槽 ctx 里的 `document_revision` 只用来判断地图变没变，不是工具要的 `expected_revision`；改地图时按 §9 用 `binding_token`。
+- **失败会撤回**：execute 出错或超了预算，这次执行期间对地图做的修改整次撤回，右下角弹出原因。
+  成功时修改照常留在各自的撤销栈里：每调一次改地图的工具是一步，撤销历史里写成“插件名·操作名：…”，所以一个操作的修改可能要撤销几步才退完。
 
 ## 6. 面板（panels）
 
@@ -107,8 +116,8 @@ audastra.operators.register{
 audastra.panels.register{
   id = "summary",
   title = "物编统计",
-  side = "right",                          -- left、right、bottom
-  redrawOn = { "map.opened", "map.saved" }, -- 这些事件之后重画
+  side = "right",                          -- 停靠在 left、right 或 bottom
+  redrawOn = { "map.opened", "map.saved" }, -- 这些事件之后重画（在本插件这个事件的处理函数之后）
   draw = function(layout, ctx)
     layout:label("自定义对象个数", { style = "heading" })
     local row = layout:row()
@@ -118,10 +127,13 @@ audastra.panels.register{
 }
 ```
 
-- 面板是编辑器右侧（或底部）的停靠窗。关掉以后，在命令面板里找“显示面板：标题”重新打开。本版还不能把面板放进世界页、触发器页或物体页里面。
+- 面板是编辑器的停靠窗，按 `side` 停在左、右或底部，用户可以拖到别处。（`panels.shell` 插槽的分组只有 `panel.right`、`panel.bottom`，左侧的面板在面板列表里归在 `panel.right`。）
+- `draw(layout, ctx)` 的 ctx 目前是空表，留给以后的版本。关掉以后，在命令面板里找“显示面板：标题”重新打开。本版还不能把面板放进世界页、触发器页或物体页里面。
 - `draw` 每次重画整个面板，不要在里面做耗时的事。
-  - 编辑器在三种时候重画：执行完本插件的操作以后；改了面板上的设置以后；`redrawOn` 里的事件发生以后。
+  - 编辑器在四种时候重画：执行完本插件的操作以后；本插件的 Agent 工具执行完以后；改了面板或设置页上的设置以后；
+    `redrawOn` 里的事件发生、本插件这个事件的处理函数都跑完以后。没有别的手动重画接口。
   - 要显示的数据，先在操作或事件里算好存进局部变量，draw 里只读。
+  - draw、`poll` 和事件处理函数里只能调用读地图的工具，改地图的工具只能在操作和插件的 Agent 工具里调用（那里有失败撤回和撤销标注）。
 - 控件：
 
 | 方法 | 说明 |
@@ -129,10 +141,10 @@ audastra.panels.register{
 | `layout:label(文字, {style})` | 一行文字；style 可选 `heading`（加粗）、`muted`（灰） |
 | `layout:separator()` | 分隔线 |
 | `layout:button{operator, text, args, enabled}` | 按钮，点了执行本插件的操作，`args` 放进 `ctx.args` |
-| `layout:prop{key, type, text, default, min, max, step, items}` | 绑定本插件的一项设置（见 §8）。type：`bool`、`integer`、`number`、`string`、`enum`；enum 的 items 写 `{ {value=…, text=…}, … }` |
-| `layout:list{rows, height}` | 列表；rows 每项 `{text, operator, args}`，双击执行 operator |
+| `layout:prop{key, type, text, default, min, max, step, items}` | 绑定本插件的一项设置（见 §8），和设置页是同一个值。type：`bool`、`integer`、`number`、`string`、`enum`；enum 的 items 写 `{ {value=…, text=…}, … }`。没设过时显示设置页描述里的默认值；设置页里没有这个键时用这里的 `default`。控件的类型、范围、选项按这里写的显示，和设置页一致最好照抄一遍 |
+| `layout:list{rows, height}` | 列表；rows 每项 `{text, operator, args}`，双击执行 operator，`args` 放进 `ctx.args`。`height` 是逻辑像素（40–2000），不写时按内容 |
 | `layout:progress{value, max, text}` | 进度条 |
-| `layout:canvas{width, height, shapes, operator, background}` | 画布（逻辑像素，最大 4096×4096，最多 5000 个形状）。shapes 每项是 `{kind="line", x1, y1, x2, y2, color, width}`、`{kind="rect", x, y, w, h, fill, stroke, width, id}` 或 `{kind="text", x, y, text, color}`，颜色写 `"#rrggbb"` 或 `"#aarrggbb"`。点击画布执行 operator，`ctx.args` 里有 `x`、`y` 和点中的矩形的 `id`（从后画的往前找，没点中时没有 `id`） |
+| `layout:canvas{width, height, shapes, operator, background}` | 画布（逻辑像素，最大 4096×4096，最多 5000 个形状）。shapes 每项是 `{kind="line", x1, y1, x2, y2, color, width}`、`{kind="rect", x, y, w, h, fill, stroke, width, id}` 或 `{kind="text", x, y, text, color}`，颜色写 `"#rrggbb"` 或 `"#aarrggbb"`（没有主题色，自己选在深色背景上看得清的颜色）。文字用面板的默认字体、不能改字号，`y` 是文字基线。点击画布执行 operator，`ctx.args` 里有 `x`、`y` 和点中的矩形的 `id`（从后画的往前找，没点中时没有 `id`） |
 | `layout:row()` / `layout:column()` / `layout:box{title}` | 横排、竖排、带标题的分组；返回的对象上可以继续调用上面这些方法 |
 
   不认识的控件不显示：新版插件在旧编辑器里只是少显示一部分。
@@ -161,8 +173,8 @@ audastra.events.on("map.opened", function(payload) ... end)
 | `audastra.log([级别,] 文字)` | 写插件日志；级别 `info`、`warning`、`error` |
 | `audastra.notify{level, title, text}` | 右下角通知；level 同上 |
 | `audastra.settings.get(键)` / `.set(键, 值)` | 插件自己的设置，存在 `plugins/settings/<id>/<键>` 下。值可以是任意能转成 JSON 的值；set 成功返回 true，失败返回 nil 和原因。键按“/”分段，不能有 `.`、`..`、控制字符 |
-| `audastra.selection.get()` | 各页当前选中：`{ objects = {kind, container, ids, count}, triggers = {…}, … }` |
-| `audastra.tools.call(名字, 参数表)` | 调用编辑器工具，成功返回结果表，失败返回 nil 和原因（见 §9） |
+| `audastra.selection.get()` | 各页当前选中：`{ objects = {kind, container, ids, count}, triggers = {…}, … }`。`ids` 一律是字符串列表（触发器的 id 也是数字写成的字符串，要和插槽 ctx 里的整数比较时先 `tonumber`） |
+| `audastra.tools.call(名字, 参数表)` | 调用编辑器工具，成功返回结果表，失败返回 nil 和原因（一段文字，见 §9） |
 | `audastra.null` | JSON 的 null |
 
 ### 设置页
@@ -183,7 +195,7 @@ audastra.events.on("map.opened", function(payload) ... end)
 - `audastra.settings.get` 读没设过的键时，返回这里写的默认值。
 - 字段的写法：
   - `type` 是 `bool`、`integer`、`number`、`string`、`enum` 之一；
-  - `key`、`text`、`default` 必写，`default` 的类型和范围要对得上；
+  - `key`、`text`、`default` 必写，`default` 的类型和范围要对得上；`description` 可选，是设置页上的说明；
   - `min`、`max`、`step` 只给数值；`items` 只给 `enum`，`default` 要是其中一个值；
   - 最多 128 个字段，键不能重复。
 - 描述文件写错（缺项、类型不对、多了不认识的项）时插件不加载，插件页写明是哪个字段哪里不对。
@@ -191,6 +203,12 @@ audastra.events.on("map.opened", function(payload) ... end)
 ## 9. 编辑器工具
 
 - `audastra.tools.call` 和内置助手、MCP 用的是同一套工具，参数和结果相同。
+- 每个工具的说明和参数（JSON Schema）见 [api/tools.reference.json](api/tools.reference.json)，api/README.md 的工具一节有同样内容的表格。这份参考由测试从编辑器实际登记的工具表导出，和编辑器保持一致。
+- 结果是一个表，成功时 `ok = true`，其余字段因工具而异。常用工具（`editor_state`、`variables_list`、`editor_query_trigger_graph` 的几张表等）的结果字段也在参考里（`resultShapes`，api/README.md 的“结果字段”表），是在测试夹具上实际调用得到的字段和类型。
+  修改类工具要的身份和修订：`editor_state` 结果里的 `binding_token` 可以代替 `project_identity`、`expected_revision`（取 `revision`）和 `expected` 三项，写工具时带上它最省事。
+  失败时 `tools.call` 返回 `nil` 和一段文字原因（工具的诊断信息），插件自己决定是否写日志或提示。
+- 插件拿到的工具结果里，本机的绝对路径（地图文件、Lua 文件夹等）只留文件名。
+- 修改记进哪个撤销栈：触发器和变量在触发器的撤销栈，物编在各类物编自己的撤销栈，声音、字符串、地图设置在对应页面的撤销栈。
 - 插件只能调用 [api/README.md](api/README.md)“插件能调用的工具”一节列出的工具（名单在 `api/tools.json`），每个工具标着档位：
   - `map.read`：读地图，清单要申请 `map.read`（或 `map.edit`）；
   - `map.edit`：改地图，清单要申请 `map.edit`。
@@ -213,9 +231,11 @@ audastra.events.on("map.opened", function(payload) ... end)
 
 - `name` 以“插件 id + 下划线”开头；`permission` 是 `query`（只读）或 `edit`（改地图）。作者在助手设置里关掉编辑档时，`edit` 工具和内置编辑工具一样不显示。
 - `inputSchema` 是插件目录里的 JSON Schema 文件，顶层 `type` 要是 `object`，最大 64 KiB；写错或找不到时插件不加载。
-- `handler` 是 main.lua 返回表里的函数，参数是工具参数表，返回的表就是工具结果（编辑器补上 `ok: true`）；`error(...)` 则工具失败，失败时这次的修改整步撤回。
+- 编辑器在调用前按 schema 检查参数，支持这些关键字：`type`（object、string、integer、number、boolean、array）、`properties`、`required`、`additionalProperties: false`、`enum`、字符串的 `pattern`。别的关键字（数组的 `items`、`minimum` 等）不检查，处理函数里自己检查。
+- `handler` 是 main.lua 返回表里的函数，只有一个参数：工具参数表（没有 ctx）。返回的表就是工具结果（编辑器补上 `ok: true`），返回别的值放在结果的 `result` 里；`error(...)` 则工具失败，失败时这次的修改整步撤回。
+- 处理函数里可以 `audastra.tools.call`。`query` 工具里只能调读地图的工具；`edit` 工具里能调改地图的工具，但同时受调用方（助手或外部 MCP）当时的权限约束：调用方不允许编辑或关掉了某个工具，插件在这里也调不了。
 - 工具执行时花的预算记在插件名下，和操作一样受 §3 的上限。
-- 撤销历史里，插件工具做的修改前面标着插件名。
+- 撤销历史里，插件工具做的修改前面标着“插件名·工具名”。
 
 ## 10. 值的转换
 
@@ -224,6 +244,8 @@ audastra.events.on("map.opened", function(payload) ... end)
   - 1..n 连续的整数键是数组，空表是 `{}`；
   - 数组里有空洞、数组项和命名键混在一个表里、非 UTF-8 的字符串、函数，都会报错。
 - JSON 的 `null` 在 Lua 里是 `audastra.null`；表里写 `nil` 的键等于没有这个键。
+- 空表转出去是 `{}`；要交给编辑器一个空数组 `[]`，写 `audastra.emptyArray`。编辑器交来的空数组在 Lua 里是空表。
+- 编辑器交来的整数在 Lua 里是整数（`math.type` 为 `integer`），带小数的是浮点数。
 - 一次交换最多 4 MiB。
 
 ## 11. 调试

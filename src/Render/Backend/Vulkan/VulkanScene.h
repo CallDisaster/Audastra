@@ -211,6 +211,11 @@ private:
 
     // 作者能读懂的原因（printf 格式，UTF-8，至多 255 字节，截断落在完整字符上）；返回 DXGI_ERROR_UNSUPPORTED。
     HRESULT Unsupported(const char* format, ...) noexcept;
+    // 排查用的一行说明：总写调试输出，WAR3_RENDER_VULKAN_TRACE=1 时也写 stderr。
+    static void Trace(const char* format, ...) noexcept;
+    // 提交尺寸（离屏图）和交换链尺寸连续对不上的帧数；到 60 帧时本场景记一次。
+    std::uint32_t extentMismatchFrames_ = 0;
+    bool extentMismatchReported_ = false;
     HRESULT CreateDevice(std::uint64_t adapterLuid);
     HRESULT CreateSharedObjects();
     HRESULT CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, Buffer& output);

@@ -4,9 +4,13 @@
 #include "lualib.h"
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdlib>
 #include <limits>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <unordered_map>
 
 // 构建时由核验过的 lstrlib.c 生成的计步版本（src/LuaSandbox/CMakeLists.txt），只给插件状态用。
 int audastra_luaopen_string_budgeted(lua_State* L);
@@ -61,6 +65,73 @@ int GuardedRep(lua_State* L) {
     lua_insert(L, 1);
     lua_call(L, lua_gettop(L) - 1, 1);
     return 1;
+}
+
+// pcall / xpcall：超了指令或时间预算以后不能被接住接着跑。原样调用；返回时预算已超，就按预算错误重新抛出。
+// 否则 `while true do pcall(f) end` 里 f 每次在钩子处报错都被接住，调用永远停不下来。
+// 内存不在这里查：分配失败后 Lua 会先整理一次再重试，重试成功时标记已置位但脚本其实没出错；内存错误本身也受指令和时间预算约束。
+int GuardedProtectedCall(lua_State* L) {
+    const int arguments = lua_gettop(L);
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, arguments, LUA_MULTRET);
+    const auto& budget = BudgetOf(L);
+    if (budget.budgetExceeded)
+        return luaL_error(L, "%s", budget.instructions > budget.instructionLimit ? budget.instructionMessage : budget.timeoutMessage);
+    return lua_gettop(L);
+}
+
+// 插件状态里在 C 里一口气做完、钩子数不到的库函数：调用前按输入规模计步。
+// Insert/Remove 只按要搬移的项数计（往末尾追加、从末尾删不搬移，照常便宜）。
+enum class CostKind : lua_Integer { Sort, Length, Text, Unpack, AllStrings, Insert, Remove };
+
+int ChargedCall(lua_State* L) {
+    const auto kind = static_cast<CostKind>(lua_tointeger(L, lua_upvalueindex(2)));
+    std::uint64_t cost = 1;
+    if (kind == CostKind::Sort || kind == CostKind::Length) {
+        luaL_checktype(L, 1, LUA_TTABLE);
+        const auto n = static_cast<std::uint64_t>((std::max)(luaL_len(L, 1), lua_Integer{0}));
+        std::uint64_t log = 1;
+        while ((std::uint64_t{1} << log) < n && log < 63) ++log;
+        // 排序约 n·log2(n) 次比较；concat 按项数。
+        cost += kind == CostKind::Sort ? n * log : n;
+    } else if (kind == CostKind::Text) {
+        std::size_t length = 0;
+        if (lua_type(L, 1) == LUA_TSTRING) lua_tolstring(L, 1, &length);
+        cost += length / 16;
+    } else if (kind == CostKind::AllStrings) {
+        // string.format：真正的数据在后面的参数里（%s、%q）。
+        for (int index = 1, top = lua_gettop(L); index <= top; ++index) {
+            std::size_t length = 0;
+            if (lua_type(L, index) == LUA_TSTRING) lua_tolstring(L, index, &length);
+            cost += length / 16;
+        }
+    } else if (kind == CostKind::Insert || kind == CostKind::Remove) {
+        luaL_checktype(L, 1, LUA_TTABLE);
+        const lua_Integer n = luaL_len(L, 1);
+        const bool positioned = kind == CostKind::Insert ? lua_gettop(L) == 3 : !lua_isnoneornil(L, 2);
+        if (positioned && lua_isinteger(L, 2)) {
+            const lua_Integer at = lua_tointeger(L, 2);
+            if (at >= 1 && at <= n) cost += static_cast<std::uint64_t>(n - at) + 1;
+        }
+    } else {
+        const auto first = luaL_optinteger(L, 2, 1);
+        const auto last = lua_isnoneornil(L, 3) ? (lua_type(L, 1) == LUA_TTABLE ? luaL_len(L, 1) : 0) : luaL_checkinteger(L, 3);
+        if (last >= first) cost += static_cast<std::uint64_t>(last) - static_cast<std::uint64_t>(first);
+    }
+    Charge(L, cost);
+    const int arguments = lua_gettop(L);
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, arguments, LUA_MULTRET);
+    return lua_gettop(L);
+}
+
+void WrapCharged(lua_State* L, const char* name, CostKind kind) {
+    lua_getfield(L, -1, name);
+    lua_pushinteger(L, static_cast<lua_Integer>(kind));
+    lua_pushcclosure(L, ChargedCall, 2);
+    lua_setfield(L, -2, name);
 }
 
 // table.move 的 Lua 实现：与 5.3 的 C 版同样先取后存、按方向避开重叠，但每一步都在钩子计数里。
@@ -148,6 +219,73 @@ Budget& BudgetOf(lua_State* lua) noexcept {
     return *static_cast<Budget*>(opaque);
 }
 
+namespace {
+
+// 看门狗：一个常驻线程记着正在执行的调用和它们的截止时间。到时间还没结束，就把那个状态的钩子改成每条指令一次，
+// 下一条指令就按超时停下。只靠钩子计数时，两次检查之间一条指令（长串比较、拼接）或一次 C 调用可能很重，
+// 叠起来能超时很久；有了看门狗，超时最多多出一个 C 调用的时间。
+// Lua 5.3 的 lua_sethook 可以异步调用（ldebug.c：hookmask 是原子值，最多多触发一次钩子）；插件状态不开 coroutine，
+// 只有主线程。互斥量保证调用结束（UnwatchCall 返回）以后看门狗不再碰这个状态；
+// 它改过的钩子计数由下一次 WatchedCall 重新 InstallHook 复原。
+class Watchdog {
+public:
+    static Watchdog& Instance() {
+        // 不析构：进程退出时线程随之结束，避免静态析构顺序问题。
+        static auto* watchdog = new Watchdog;
+        return *watchdog;
+    }
+    void Watch(lua_State* lua, std::chrono::steady_clock::time_point deadline) {
+        {
+            std::lock_guard lock(mutex_);
+            calls_[lua] = Entry{deadline, false};
+        }
+        wake_.notify_one();
+    }
+    void Unwatch(lua_State* lua) noexcept {
+        std::lock_guard lock(mutex_);
+        calls_.erase(lua);
+    }
+
+private:
+    struct Entry {
+        std::chrono::steady_clock::time_point deadline;
+        bool fired = false;
+    };
+    Watchdog() { std::thread([this] { Run(); }).detach(); }
+    void Run() {
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            const auto now = std::chrono::steady_clock::now();
+            auto next = std::chrono::steady_clock::time_point::max();
+            for (auto& [lua, entry] : calls_) {
+                if (entry.fired) continue;
+                if (entry.deadline <= now) {
+                    lua_sethook(lua, Hook, LUA_MASKCOUNT, 1);
+                    entry.fired = true;
+                } else {
+                    next = (std::min)(next, entry.deadline);
+                }
+            }
+            if (next == std::chrono::steady_clock::time_point::max()) wake_.wait(lock);
+            else wake_.wait_until(lock, next);
+        }
+    }
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::unordered_map<lua_State*, Entry> calls_;
+};
+
+} // namespace
+
+WatchedCall::WatchedCall(lua_State* lua, int interval) : lua_(lua) {
+    InstallHook(lua, interval);
+    Watchdog::Instance().Watch(lua, BudgetOf(lua).deadline);
+}
+
+WatchedCall::~WatchedCall() {
+    Watchdog::Instance().Unwatch(lua_);
+}
+
 void InstallHook(lua_State* lua, int interval) noexcept {
     lua_sethook(lua, Hook, LUA_MASKCOUNT, interval > 0 ? interval : kDefaultHookInterval);
 }
@@ -172,6 +310,11 @@ void OpenSafeLibraries(lua_State* lua, const SafeLibraryOptions& options) {
     lua_pushnil(lua);
     lua_setfield(lua, -2, "dump");
     lua_pop(lua, 1);
+    for (const char* name : {"pcall", "xpcall"}) {
+        lua_getfield(lua, -1, name);
+        lua_pushcclosure(lua, GuardedProtectedCall, 1);
+        lua_setfield(lua, -2, name);
+    }
     if (options.plugin) {
         lua_getfield(lua, -1, "math");
         for (const char* name : {"random", "randomseed"}) {
@@ -186,6 +329,18 @@ void OpenSafeLibraries(lua_State* lua, const SafeLibraryOptions& options) {
         lua_getfield(lua, -1, "rep");
         lua_pushcclosure(lua, GuardedRep, 1);
         lua_setfield(lua, -2, "rep");
+        for (const char* name : {"upper", "lower", "reverse", "byte", "sub"}) WrapCharged(lua, name, CostKind::Text);
+        WrapCharged(lua, "format", CostKind::AllStrings);
+        lua_pop(lua, 1);
+        lua_getfield(lua, -1, "utf8");
+        for (const char* name : {"len", "offset", "codepoint"}) WrapCharged(lua, name, CostKind::Text);
+        lua_pop(lua, 1);
+        lua_getfield(lua, -1, "table");
+        WrapCharged(lua, "sort", CostKind::Sort);
+        WrapCharged(lua, "concat", CostKind::Length);
+        WrapCharged(lua, "unpack", CostKind::Unpack);
+        WrapCharged(lua, "insert", CostKind::Insert);
+        WrapCharged(lua, "remove", CostKind::Remove);
         lua_pop(lua, 1);
         lua_getfield(lua, -1, "table");
         if (luaL_loadbufferx(lua, kTableMove, std::char_traits<char>::length(kTableMove), "=table.move", "t") != LUA_OK)

@@ -36,6 +36,10 @@
 #include "War3MapCore/Services/TerrainMinimapSave.h"
 #include "ProjectSaveJob.h"
 #include "LiveEditorTools.h"
+#include "EditorPlugins.h"
+#include "PluginConsentDialog.h"
+#include "PluginRuntime.h"
+#include "War3MapCore/Plugins/PluginConsent.h"
 #include "AgentWindow.h"
 #include "AgentConversationView.h"
 #include "Commands/TriggerCommands.h"
@@ -136,6 +140,7 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <array>
@@ -657,6 +662,8 @@ private slots:
     void RecoveryProjectSavesBackToOriginalMap();
     void TestMapSnapshotPreservesSourceDirtyRevisionAndUndo();
     void TestMapSnapshotRejectsStaleInitializationScript();
+    void ThirdPartyPluginRunsInMainWindow();
+    void PluginFailureRollsBackEveryEditTool();
     void ApplicationIdentityUsesAudastraWithoutMigration();
     void WindowTitleTracksMapSaveUndoAndClose();
     void AboutSurfaceShowsVersionAndBuildOutsideWindowTitle();
@@ -1419,6 +1426,412 @@ void NativeWorkbenchTests::StandardBrowsingIsReadOnlyAndHiddenSelectionKeepsMapT
         QVERIFY(window.project_->nativeObjectDocuments_[index] == nullptr);
     }
     QCOMPARE(ReadFile(NativePath(lni)), source);
+}
+
+// 第三方 Lua 插件在真实主窗口里从头到尾：确认后加载，操作改地图带插件名、失败整次撤回、死循环按预算停下，
+// 面板绘制里不能改地图，插件 Agent 工具进同一张工具表，并受调用方当时的编辑权限约束。
+void NativeWorkbenchTests::ThirdPartyPluginRunsInMainWindow() {
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const auto uiRoot = fixture.filePath(QStringLiteral("original-ui"));
+    QVERIFY(WriteText(uiRoot + "/ui/config", "base\n"));
+    QVERIFY(WriteText(uiRoot + "/ui/base/define.txt", "[TriggerTypes]\ninteger=0,1,1,Integer,integer\n[TriggerParams]\n"));
+    QVERIFY(WriteText(uiRoot + "/ui/base/action.txt", "[DoNothing]\n"));
+    auto catalog = War3Map::Trigger::UiCatalog::Load(NativePath(uiRoot));
+    QVERIFY2(catalog.Succeeded(), qPrintable(LuaQtDiagnostics(catalog)));
+    auto initial = War3Map::Trigger::WtgWctCodec{}.CreateEmpty(*catalog.value);
+    QVERIFY(initial.Succeeded());
+    const auto category = War3Map::Trigger::TriggerDirectoryEditor::AddCategory(*initial.value, "插件回归");
+    QVERIFY(category.Succeeded());
+    QVERIFY(War3Map::Trigger::TriggerDocumentEditor::AddTrigger(*initial.value, *category.value, "原始触发器").Succeeded());
+    const auto encoded = War3Map::Trigger::WtgWctCodec{}.Serialize(*initial.value, *catalog.value);
+    QVERIFY(encoded.Succeeded());
+    const auto source = NativePath(fixture.filePath(QStringLiteral("plugin-host.w3x")));
+    QVERIFY(War3Map::WriteVerifiedArchive(source, std::vector<War3Map::MapArchiveMember>{
+        {"war3map.wtg", encoded.value->wtg}, {"war3map.wct", encoded.value->wct},
+        {"war3map.w3u", MinimalUnitData(420)}}).Succeeded());
+
+    const auto plugins = War3Map::QtApp::UserPluginsDirectory();
+    QVERIFY(!plugins.isEmpty());
+    const auto root = QDir(plugins).filePath(QStringLiteral("e2eplugin"));
+    QVERIFY(QDir(root).removeRecursively());
+    QVERIFY(WriteText(root + "/plugin.json", R"({"schema":1,"id":"e2eplugin","name":"端到端","description":"插件运行时回归",
+"version":"1.0.0","publisher":"Test","api":"^1.0","runtimes":{"lua":{"main":"lua/main.lua"}},
+"permissions":["map.read","map.edit"],
+"contributes":{"mcpTools":[
+ {"name":"e2eplugin_add","description":"建一个整数变量","inputSchema":"tools/add.json","permission":"edit","handler":"addTool"},
+ {"name":"e2eplugin_peek","description":"只读工具里试着改地图","inputSchema":"tools/peek.json","permission":"query","handler":"peekTool"}]}})"));
+    QVERIFY(WriteText(root + "/tools/add.json",
+        R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false})"));
+    QVERIFY(WriteText(root + "/tools/peek.json", R"({"type":"object","properties":{},"additionalProperties":false})"));
+    QVERIFY(WriteText(root + "/lua/main.lua", R"lua(
+local function token()
+  local state, err = audastra.tools.call("editor_state", {})
+  if not state then error(err) end
+  return state.binding_token
+end
+local function create(name)
+  local created, err = audastra.tools.call("variables_create", { binding_token = token(), name = name, type_name = "integer" })
+  if not created then error(err) end
+  return created
+end
+local drawTried, drawDenied = false, false
+audastra.operators.register{ id = "add", title = "加变量", menus = { "menus.plugins" }, execute = function(ctx) create("e2e_ok") end }
+audastra.operators.register{ id = "fail", title = "加了又失败", execute = function(ctx) create("e2e_fail"); error("故意失败") end }
+audastra.operators.register{ id = "spin", title = "停不下来", execute = function(ctx)
+  local function f() while true do end end
+  while true do pcall(f) end
+end }
+audastra.panels.register{ id = "status", title = "端到端", draw = function(layout)
+  if not drawTried then
+    drawTried = true
+    local ok = pcall(create, "e2e_draw")
+    drawDenied = not ok
+  end
+  layout:label("端到端")
+  layout:button{ operator = "add", text = "加" }
+end }
+return {
+  addTool = function(args) create(args.name); return { created = args.name } end,
+  peekTool = function(args)
+    local ok = pcall(create, "e2e_peek")
+    local state = audastra.tools.call("editor_state", {})
+    return { queryDenied = not ok, drawDenied = drawDenied, map = state and state.map or "" }
+  end,
+}
+)lua"));
+    const auto cleanup = qScopeGuard([&] {
+        War3Map::QtApp::DisableThirdPartyPlugin(QStringLiteral("e2eplugin"));
+        QSettings().remove(QString::fromStdString(War3Map::Plugins::PluginGrantSettingsKey("e2eplugin")));
+        QDir(root).removeRecursively();
+    });
+    const auto records = War3Map::QtApp::ScanEditorPlugins();
+    const auto record = std::find_if(records.begin(), records.end(), [](const auto& item) { return item.id == "e2eplugin"; });
+    QVERIFY(record != records.end());
+    QCOMPARE(War3Map::QtApp::EnableThirdPartyPlugin(*record), QString());
+
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.UseUiDataRoot(NativePath(uiRoot)));
+    QVERIFY(window.OpenMapArchivePath(source));
+    auto* document = window.project_->triggerDocument_.get();
+    auto* undo = window.project_->triggerUndoStack_;
+    QVERIFY(document && undo && document->variables.empty());
+    window.LoadUserPlugins();
+    QVERIFY(window.pluginRuntime_);
+    bool loaded = false;
+    const auto status = War3Map::QtApp::PluginLoadStatus(QStringLiteral("e2eplugin"), &loaded);
+    QVERIFY2(loaded, qPrintable(status));
+    QVERIFY(window.findChild<QDockWidget*>(QStringLiteral("pluginPanel_e2eplugin_status")));
+    QVERIFY(window.pluginRuntime_->HasPluginsMenuItems());
+    // 面板第一次绘制时试着改地图：被拒绝，地图不变。
+    QVERIFY(document->variables.empty());
+
+    // 操作改地图：撤销历史里标着插件名。
+    QVERIFY(window.commandRegistry_.Execute("e2eplugin.add").Succeeded());
+    QCOMPARE(document->variables.size(), std::size_t{1});
+    QCOMPARE(document->variables[0].name.text, std::string("e2e_ok"));
+    QVERIFY2(undo->text(undo->index() - 1).startsWith(QStringLiteral("端到端·加变量：")), qPrintable(undo->text(undo->index() - 1)));
+    const int afterAdd = undo->index();
+    // 改了以后出错：这次的修改整次撤回。
+    QVERIFY(window.commandRegistry_.Execute("e2eplugin.fail").Succeeded());
+    QCOMPARE(document->variables.size(), std::size_t{1});
+    QCOMPARE(undo->index(), afterAdd);
+    // pcall 接不住超预算：按预算停下，插件照常可用。
+    QElapsedTimer spin;
+    spin.start();
+    QVERIFY(window.commandRegistry_.Execute("e2eplugin.spin").Succeeded());
+    QVERIFY(spin.elapsed() < 10000);
+    QCoreApplication::processEvents();
+
+    // 插件 Agent 工具进同一张工具表；编辑工具按调用方当时的权限。
+    War3Map::QtApp::LiveEditorTools tools(*window.project_);
+    window.pluginRuntime_->RegisterAgentTools(tools);
+    War3Map::Mcp::ToolPolicy policy;
+    policy.allowSave = false;
+    policy.allowExternal = false;
+    tools.SetPolicy(policy);
+    const auto added = tools.Invoke(QStringLiteral("e2eplugin_add"), QJsonObject{{"name", "e2e_agent"}});
+    QVERIFY2(added.value("ok").toBool(), qPrintable(QJsonDocument(added).toJson(QJsonDocument::Compact)));
+    QCOMPARE(document->variables.size(), std::size_t{2});
+    QVERIFY2(undo->text(undo->index() - 1).startsWith(QStringLiteral("端到端·e2eplugin_add：")), qPrintable(undo->text(undo->index() - 1)));
+    const auto peek = tools.Invoke(QStringLiteral("e2eplugin_peek"), {});
+    QVERIFY2(peek.value("ok").toBool(), qPrintable(QJsonDocument(peek).toJson(QJsonDocument::Compact)));
+    QVERIFY(peek.value("queryDenied").toBool());
+    QVERIFY(peek.value("drawDenied").toBool());
+    // 交给插件的结果里本机绝对路径只留文件名。
+    QCOMPARE(peek.value("map").toString(), QStringLiteral("plugin-host.w3x"));
+    // 调用方关了 variables_create：插件在自己的工具里也调不了，这次没有修改。
+    policy.disabledTools.insert(QStringLiteral("variables_create"));
+    tools.SetPolicy(policy);
+    QVERIFY(!tools.Invoke(QStringLiteral("e2eplugin_add"), QJsonObject{{"name", "e2e_disabled"}}).value("ok").toBool());
+    // 调用方不允许编辑：编辑档的插件工具本身就不能调用。
+    policy.disabledTools.clear();
+    policy.allowEdit = false;
+    tools.SetPolicy(policy);
+    QVERIFY(!tools.Invoke(QStringLiteral("e2eplugin_add"), QJsonObject{{"name", "e2e_readonly"}}).value("ok").toBool());
+    QCOMPARE(document->variables.size(), std::size_t{2});
+}
+
+// 插件操作里调一次改地图的工具再出错：12 个 map.edit 工具逐个验证这次修改整次撤回，
+// 地图各成员逐字节回到原样，修订快照、脏标记和撤销栈（包括重做）也回到调用前。
+void NativeWorkbenchTests::PluginFailureRollsBackEveryEditTool() {
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const auto uiRoot = fixture.filePath(QStringLiteral("original-ui"));
+    QVERIFY(WriteText(uiRoot + "/ui/config", "base\n"));
+    QVERIFY(WriteText(uiRoot + "/ui/base/define.txt", "[TriggerTypes]\ninteger=0,1,1,Integer,integer\n[TriggerParams]\n"));
+    QVERIFY(WriteText(uiRoot + "/ui/base/action.txt", "[DoNothing]\n"));
+    auto catalog = War3Map::Trigger::UiCatalog::Load(NativePath(uiRoot));
+    QVERIFY2(catalog.Succeeded(), qPrintable(LuaQtDiagnostics(catalog)));
+    auto initial = War3Map::Trigger::WtgWctCodec{}.CreateEmpty(*catalog.value);
+    QVERIFY(initial.Succeeded());
+    const auto category = War3Map::Trigger::TriggerDirectoryEditor::AddCategory(*initial.value, "契约");
+    QVERIFY(category.Succeeded());
+    QVERIFY(War3Map::Trigger::TriggerDocumentEditor::AddTrigger(*initial.value, *category.value, "原始触发器").Succeeded());
+    QVERIFY(War3Map::Trigger::TriggerDocumentEditor::AddVariable(*initial.value, "contract_var", "integer").Succeeded());
+    const auto encoded = War3Map::Trigger::WtgWctCodec{}.Serialize(*initial.value, *catalog.value);
+    QVERIFY(encoded.Succeeded());
+    War3Map::MapData::SoundRecord sound{};
+    sound.name = "ContractSound"; sound.filePath = "Sound\\Contract.wav";
+    sound.eaxSetting = "DefaultEAXON"; sound.volume = 64; sound.pitch = 1;
+    sound.fadeInRate = 20; sound.fadeOutRate = 30;
+    const auto w3s = War3Map::MapData::SoundsDocument{1, {sound}, {}}.Serialize();
+    QVERIFY(w3s.Succeeded());
+    const auto source = NativePath(fixture.filePath(QStringLiteral("contract.w3x")));
+    QVERIFY(War3Map::WriteVerifiedArchive(source, std::vector<War3Map::MapArchiveMember>{
+        {"war3map.wtg", encoded.value->wtg}, {"war3map.wct", encoded.value->wct},
+        {"war3map.w3u", MinimalUnitData(420)}, {"war3map.w3s", *w3s.value},
+        {"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes},
+        {"war3map.wts", Bytes("STRING 42\r\n{\r\nOriginal description\r\n}\r\n")}}).Succeeded());
+
+    const auto plugins = War3Map::QtApp::UserPluginsDirectory();
+    QVERIFY(!plugins.isEmpty());
+    const auto root = QDir(plugins).filePath(QStringLiteral("contract"));
+    QVERIFY(QDir(root).removeRecursively());
+    QVERIFY(WriteText(root + "/plugin.json", R"({"schema":1,"id":"contract","name":"契约","description":"失败撤回契约",
+"version":"1.0.0","publisher":"Test","api":"^1.0","runtimes":{"lua":{"main":"lua/main.lua"}},
+"permissions":["map.read","map.edit"],
+"contributes":{"mcpTools":[
+ {"name":"contract_stage","description":"登记下一次操作要调的工具","inputSchema":"tools/stage.json","permission":"query","handler":"stage"},
+ {"name":"contract_last","description":"上一次操作里工具调用的结果","inputSchema":"tools/last.json","permission":"query","handler":"last"}]}})"));
+    QVERIFY(WriteText(root + "/tools/stage.json", R"({"type":"object","properties":{"tool":{"type":"string"},"args":{"type":"object"}},
+"required":["tool","args"],"additionalProperties":false})"));
+    QVERIFY(WriteText(root + "/tools/last.json", R"({"type":"object","properties":{},"additionalProperties":false})"));
+    QVERIFY(WriteText(root + "/lua/main.lua", R"lua(
+local staged, last = nil, { called = false }
+audastra.operators.register{ id = "call_then_fail", title = "调用后失败", execute = function(ctx)
+  -- 令牌带着工具实例自己的工程身份：在插件自己的实例上现取。
+  local args = staged.args
+  if args.binding_token == "@token" then
+    local state = audastra.tools.call("editor_state", {})
+    args.binding_token = state and state.binding_token or ""
+  end
+  local result, err = audastra.tools.call(staged.tool, args)
+  last = { called = true, applied = result ~= nil, reason = err and tostring(err) or "" }
+  error("契约：调用后失败")
+end }
+return {
+  stage = function(args) staged = args; last = { called = false }; return { staged = args.tool } end,
+  last = function(args) return last end,
+}
+)lua"));
+    const auto cleanup = qScopeGuard([&] {
+        War3Map::QtApp::DisableThirdPartyPlugin(QStringLiteral("contract"));
+        QSettings().remove(QString::fromStdString(War3Map::Plugins::PluginGrantSettingsKey("contract")));
+        QDir(root).removeRecursively();
+    });
+    const auto records = War3Map::QtApp::ScanEditorPlugins();
+    const auto record = std::find_if(records.begin(), records.end(), [](const auto& item) { return item.id == "contract"; });
+    QVERIFY(record != records.end());
+    QCOMPARE(War3Map::QtApp::EnableThirdPartyPlugin(*record), QString());
+
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.UseUiDataRoot(NativePath(uiRoot)));
+    QVERIFY(window.OpenMapArchivePath(source));
+    QVERIFY(InstallSyntheticEditorContext(window));
+    window.LoadUserPlugins();
+    QVERIFY(window.pluginRuntime_);
+    bool loaded = false;
+    const auto status = War3Map::QtApp::PluginLoadStatus(QStringLiteral("contract"), &loaded);
+    QVERIFY2(loaded, qPrintable(status));
+    auto& project = *window.project_;
+    War3Map::QtApp::LiveEditorTools tools(project);
+    window.pluginRuntime_->RegisterAgentTools(tools);
+    War3Map::Mcp::ToolPolicy policy;
+    policy.allowSave = false;
+    policy.allowExternal = false;
+    tools.SetPolicy(policy);
+    const auto explain = [](const QJsonObject& value) { return QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact)); };
+    const auto invoke = [&](const char* name, const QJsonObject& args) { return tools.Invoke(QString::fromLatin1(name), args); };
+
+    // 地图状态的完整快照：触发器、物编、各地图数据成员的字节，修订快照，脏标记，所有撤销栈的位置和条数。
+    const auto snapshot = [&]() -> QString {
+        QStringList parts;
+        const auto triggers = War3Map::Trigger::WtgWctCodec{}.Serialize(*project.triggerDocument_, *project.uiCatalog_);
+        if (!triggers.Succeeded()) return QStringLiteral("trigger serialize failed");
+        parts << QStringLiteral("wtg=%1 wct=%2").arg(QString::fromLatin1(QCryptographicHash::hash(QByteArray(
+            reinterpret_cast<const char*>(triggers.value->wtg.data()), static_cast<qsizetype>(triggers.value->wtg.size())),
+            QCryptographicHash::Sha256).toHex()), QString::fromLatin1(QCryptographicHash::hash(QByteArray(
+            reinterpret_cast<const char*>(triggers.value->wct.data()), static_cast<qsizetype>(triggers.value->wct.size())),
+            QCryptographicHash::Sha256).toHex()));
+        // 空且未标脏的文档等于没有：撤销掉某一类的第一个新对象后会留下这样一份文档，保存时源图没有这一类就不写
+        // （MapCopySave.cpp 的“尚未保存的创建全部撤销后，不向源图原本缺少的类别写入空成员”），保存结果不变。
+        for (std::size_t i = 0; i < project.objectDocuments_.size(); ++i) {
+            const auto* document = project.objectDocuments_[i].get();
+            const bool none = !document || (document->Objects().empty() && !project.objectDirty_[i]);
+            parts << QStringLiteral("objects[%1]=%2 dirty=%3").arg(i)
+                .arg(none ? QStringLiteral("none") : QString::fromStdString(document->DocumentFingerprint()))
+                .arg(project.objectDirty_[i] ? 1 : 0);
+        }
+        const auto mapData = War3Map::MapData::ProjectMapData(*project.mapDocument_, *project.mapEdits_);
+        if (!mapData.Succeeded()) return QStringLiteral("map data projection failed");
+        for (const auto& member : mapData.value->Members())
+            for (const auto& item : member.sources)
+                parts << QStringLiteral("member %1 %2 state=%3 sha=%4").arg(static_cast<int>(member.kind))
+                    .arg(QString::fromStdString(item.name)).arg(static_cast<int>(member.state))
+                    .arg(QString::fromLatin1(QCryptographicHash::hash(QByteArray(reinterpret_cast<const char*>(item.data.data()),
+                        static_cast<qsizetype>(item.data.size())), QCryptographicHash::Sha256).toHex()));
+        parts << QStringLiteral("mapEdits dirty=%1 replacements=%2").arg(project.mapEdits_->IsDirty() ? 1 : 0)
+            .arg(project.mapEdits_->Replacements().size());
+        for (const auto& [scope, value] : project.editRevision_.Current())
+            parts << QStringLiteral("scope %1=%2").arg(QString::fromStdString(scope), QString::fromStdString(value));
+        parts << QStringLiteral("triggerDirty=%1 mapDirty=%2 unsaved=%3").arg(project.triggerDirty_ ? 1 : 0)
+            .arg(project.editRevision_.IsDirty(War3Map::EditSaveTarget::Map) ? 1 : 0).arg(project.HasUnsavedMapChanges() ? 1 : 0);
+        QList<QUndoStack*> stacks{project.triggerUndoStack_};
+        for (auto* stack : project.objectUndoStacks_) stacks << stack;
+        for (auto* stack : project.MapDataUndoStacks()) stacks << stack;
+        for (auto* stack : stacks)
+            if (stack) parts << QStringLiteral("stack index=%1 count=%2 clean=%3").arg(stack->index()).arg(stack->count()).arg(stack->isClean() ? 1 : 0);
+        return parts.join('\n');
+    };
+    // 令牌带着工具实例自己的工程身份，测试的实例取的令牌插件用不了：占位，由插件在操作里现取。
+    const auto token = [] { return QStringLiteral("@token"); };
+    const auto rowField = [](const QJsonObject& row, const char* id) {
+        for (const auto& value : row.value("fields").toArray())
+            if (value.toObject().value("id") == QLatin1String(id)) return value.toObject();
+        return QJsonObject{};
+    };
+    const auto findTrigger = [&]() -> const War3Map::Trigger::TriggerRecord* {
+        for (const auto& row : project.triggerDocument_->triggers)
+            if (row.name.text == "原始触发器") return &row;
+        return nullptr;
+    };
+    const auto variableId = [&] {
+        for (const auto& row : project.triggerDocument_->variables)
+            if (row.name.text == "contract_var") return QString::number(row.id);
+        return QString{};
+    };
+
+    // 每个工具的参数在调用前现取（binding_token、成员 SHA、原值），保证工具本身能成功。
+    using Build = std::function<QJsonObject()>;
+    const std::vector<std::pair<const char*, Build>> cases{
+        {"editor_edit_trigger_graph", [&] {
+            const auto* trigger = findTrigger();
+            if (!trigger) return QJsonObject{};
+            return QJsonObject{{"binding_token", token()}, {"operations", QJsonArray{QJsonObject{{"op", "set"},
+                {"target", QJsonObject{{"kind", "trigger"}, {"id", QString::number(trigger->id)}}}, {"field", "description"},
+                {"expected", QString::fromStdString(trigger->description.text)}, {"value", "契约说明"}}}}};
+        }},
+        {"variables_create", [&] {
+            return QJsonObject{{"binding_token", token()}, {"name", "contract_new"}, {"type_name", "integer"}};
+        }},
+        {"variables_update", [&] {
+            return QJsonObject{{"binding_token", token()}, {"id", variableId()},
+                {"changes", QJsonObject{{"initialized", true}, {"initial_value", "73"}}}};
+        }},
+        {"variables_rename", [&] {
+            return QJsonObject{{"binding_token", token()}, {"id", variableId()}, {"name", "contract_renamed"}};
+        }},
+        {"variables_delete", [&] {
+            return QJsonObject{{"binding_token", token()}, {"id", variableId()}};
+        }},
+        {"objects_set_fields", [&] {
+            return QJsonObject{{"binding_token", token()}, {"kind", "unit"}, {"id", "hfoo"},
+                {"changes", QJsonArray{QJsonObject{{"field", "uhpm"}, {"value", 640}}}}};
+        }},
+        {"objects_apply_text", [&] {
+            return QJsonObject{{"binding_token", token()}, {"kind", "unit"}, {"id", "hfoo"}, {"text", "(uhpm) = 260\n"}};
+        }},
+        {"objects_create", [&] {
+            return QJsonObject{{"binding_token", token()}, {"kind", "unit"}, {"base_id", "hfoo"}, {"new_id", "h001"}, {"name", "契约单位"}};
+        }},
+        // 地图里还没有物品文档：新建对象会先装上一份文档，撤回时它也要拿掉。
+        {"objects_create", [&] {
+            return QJsonObject{{"binding_token", token()}, {"kind", "item"}, {"base_id", "itst"}, {"new_id", "I001"}, {"name", "契约物品"}};
+        }},
+        {"objects_delete", [&] {
+            return QJsonObject{{"binding_token", token()}, {"kind", "unit"}, {"id", "hfoo"}};
+        }},
+        {"map_settings_set", [&] {
+            const auto page = invoke("map_settings_get", {});
+            const auto rows = page.value("rows").toArray();
+            if (rows.isEmpty()) return QJsonObject{};
+            return QJsonObject{{"binding_token", token()},
+                {"expected_member_sha256", page.value("member").toObject().value("member_sha256")},
+                {"setting_id", "w3i"}, {"write_mode", "literal"}, {"changes", QJsonArray{QJsonObject{{"field", "author"},
+                    {"expected_raw", rowField(rows.first().toObject(), "author").value("raw")}, {"value", "契约作者"}}}}};
+        }},
+        {"strings_set", [&] {
+            const auto page = invoke("strings_query", {});
+            QJsonObject row;
+            for (const auto& value : page.value("rows").toArray())
+                if (value.toObject().value("string_id") == QStringLiteral("42")) row = value.toObject();
+            return QJsonObject{{"binding_token", token()},
+                {"expected_member_sha256", page.value("member").toObject().value("member_sha256")},
+                {"write_mode", "shared_string"}, {"changes", QJsonArray{QJsonObject{{"string_id", "42"},
+                    {"expected_raw", rowField(row, "value").value("raw")}, {"value", "契约文字"}}}}};
+        }},
+        {"sounds_update", [&] {
+            const auto listed = invoke("sounds_list", QJsonObject{{"page", QJsonObject{{"limit", 4}}}});
+            QString soundId;
+            for (const auto& value : listed.value("rows").toArray())
+                if (value.toObject().value("writable").toBool()) { soundId = value.toObject().value("sound_id").toString(); break; }
+            const auto read = invoke("sounds_get", QJsonObject{{"sound_id", soundId}, {"fields", QJsonArray{"volume"}}});
+            const auto rows = read.value("rows").toArray();
+            if (rows.isEmpty()) return QJsonObject{};
+            const auto raw = rowField(rows.first().toObject(), "volume").value("raw");
+            return QJsonObject{{"binding_token", token()}, {"sound_id", soundId},
+                {"expected_member_sha256", read.value("member").toObject().value("member_sha256")},
+                {"changes", QJsonArray{QJsonObject{{"field", "volume"}, {"expected_raw", raw}, {"value", raw.toString() == "65" ? 64 : 65}}}}};
+        }},
+    };
+
+    // 名单和 tools.json 里 map.edit 档的工具一致：以后加了改地图的工具，这里必须跟着加。
+    QStringList listed;
+    for (const auto& [name, build] : cases) listed << QString::fromLatin1(name);
+    QFile allowlist(QStringLiteral(AUDASTRA_SDK_DIR "/api/tools.json"));
+    QVERIFY2(allowlist.open(QIODevice::ReadOnly), qPrintable(allowlist.fileName()));
+    QStringList editTools;
+    for (const auto& value : QJsonDocument::fromJson(allowlist.readAll()).object().value("tools").toArray())
+        if (value.toObject().value("tier") == QStringLiteral("map.edit")) editTools << value.toObject().value("name").toString();
+    listed.sort();
+    listed.removeDuplicates();
+    editTools.sort();
+    QCOMPARE(listed, editTools);
+
+    for (const auto& [name, build] : cases) {
+        const auto before = snapshot();
+        const auto args = build();
+        QVERIFY2(!args.isEmpty(), name);
+        const auto staged = invoke("contract_stage", QJsonObject{{"tool", QString::fromLatin1(name)}, {"args", args}});
+        QVERIFY2(staged.value("ok").toBool(), qPrintable(explain(staged)));
+        QCOMPARE(snapshot(), before);
+        QVERIFY(window.commandRegistry_.Execute("contract.call_then_fail").Succeeded());
+        const auto last = invoke("contract_last", {});
+        const auto label = QString::fromLatin1(name);
+        QVERIFY2(last.value("called").toBool(), qPrintable(QStringLiteral("%1: %2").arg(label, explain(last))));
+        // 删除对象：引用检查不能证明没有引用时拒绝，什么都不改；其余工具在操作里确实改成功了。
+        const bool expectApplied = QByteArray(name) != "objects_delete";
+        QVERIFY2(last.value("applied").toBool() == expectApplied, qPrintable(QStringLiteral("%1: %2").arg(label, explain(last))));
+        const auto after = snapshot();
+        if (after != before) {
+            const auto a = before.split('\n'), b = after.split('\n');
+            QStringList diff;
+            for (qsizetype i = 0; i < std::max(a.size(), b.size()); ++i)
+                if (a.value(i) != b.value(i)) diff << QStringLiteral("- %1\n+ %2").arg(a.value(i), b.value(i));
+            QFAIL(qPrintable(QStringLiteral("%1 没有整次撤回：\n%2").arg(label, diff.join('\n'))));
+        }
+    }
 }
 
 void NativeWorkbenchTests::ApplicationIdentityUsesAudastraWithoutMigration() {
@@ -9234,6 +9647,12 @@ void NativeWorkbenchTests::ShellFitsCommonWindowSizes() {
                     }
                 }
                 for (const auto* button : window.Header()->findChildren<QToolButton*>("headerAction")) {
+                    // “插件”按钮在没有插件往“插件”菜单里放东西时本就不显示（工具条按不需要显示处理，不进溢出菜单）。
+                    if (button->isHidden() && button->defaultAction()
+                            && button->defaultAction()->objectName() == QStringLiteral("pluginsMenuAction")) {
+                        QVERIFY(!toolbar->OverflowMenu()->actions().contains(button->defaultAction()));
+                        continue;
+                    }
                     if (button->isHidden()) QVERIFY(toolbar->OverflowMenu()->actions().contains(button->defaultAction()));
                     else QVERIFY(button->width() >= button->sizeHint().width());
                 }

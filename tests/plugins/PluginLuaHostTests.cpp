@@ -321,7 +321,13 @@ return {
   gsub = function() return (string.gsub(string.rep("a", 200000), string.rep("a?", 30) .. string.rep("a", 30), "")) end,
   plain = function() return (string.rep("a", 1000000):find(string.rep("a", 100000) .. "b", 1, true)) end,
   memory = function() local t = {}; for i = 1, 10000000 do t[i] = { i } end; return #t end,
+  pcallLoop = function() local function f() while true do end end; while true do pcall(f) end end,
+  xpcallLoop = function() local function f() while true do end end; while true do xpcall(f, function(e) return e end) end end,
+  sorts = function() local t = {}; for i = 1, 100000 do t[i] = 100000 - i end; while true do table.sort(t) end end,
+  shared = function() local t = {}; for i = 1, 40 do t = { t, t } end; return t end,
+  bigRefs = function() local s = string.rep("x", 1000000); local t = {}; for i = 1, 100 do t[i] = s end; return t end,
   ok = function() return ("abc"):find("b") end,
+  empty = function() return { list = audastra.emptyArray, none = audastra.null, map = {} } end,
 }
 )lua"), limits, kPlainManifest);
     const auto timed = [&](std::string_view handler, std::string_view code) {
@@ -336,9 +342,54 @@ return {
     timed("gsub", "PLUGIN_LUA_BUDGET");
     timed("plain", "PLUGIN_LUA_BUDGET");
     timed("memory", "PLUGIN_LUA_MEMORY");
+    // pcall / xpcall 接不住超预算的错误；C 里的排序按数据量计步。
+    timed("pcallLoop", "PLUGIN_LUA_BUDGET");
+    timed("xpcallLoop", "PLUGIN_LUA_BUDGET");
+    timed("sorts", "PLUGIN_LUA_BUDGET");
+    // 交给编辑器的值边转边计大小：共享子表套 40 层、同一个大字符串引用很多次，都在转换中途停下。
+    for (const auto* handler : {"shared", "bigRefs"}) {
+        const auto start = std::chrono::steady_clock::now();
+        auto result = host->CallHandler(handler, "{}");
+        Require(!result.Succeeded(), std::string(handler) + " 应被拒绝");
+        Require(std::chrono::steady_clock::now() - start < std::chrono::seconds(5), std::string(handler) + " 应在转换中途停下");
+    }
+    auto empty = host->CallHandler("empty", "{}");
+    Require(empty.Succeeded() && *empty.value == R"({"list":[],"map":{},"none":null})", "空数组、null、空表：" + (empty.value ? *empty.value : Codes(empty.diagnostics)));
     auto ok = host->CallHandler("ok", "{}");
     Require(ok.Succeeded() && *ok.value == "2", "超预算之后下一次调用照常：" + Codes(ok.diagnostics));
     Require(host->MemoryPeak() <= limits.memoryBytes, "内存峰值不超过上限");
+}
+
+// 一条指令或一次 C 调用就很重的写法：%b 配对扫描、utf8.len、format %q、表头插入、长串比较。
+// 每种都写成停不下来的循环，要求在墙钟预算加 0.5 秒内停下（看门狗 + 按数据量计步）。
+void TestHeavyCalls() {
+    Fixture fixture;
+    PluginLuaLimits limits;
+    limits.callTimeout = std::chrono::milliseconds(1500);
+    auto host = MustLoad(fixture, Files(R"lua(
+return {
+  balance = function() return (string.rep("(", 30000000):find("%b()")) end,
+  utf8len = function() local s = string.rep("a", 30000000); while true do utf8.len(s) end end,
+  quoted = function() local s = string.rep("a", 4000000); while true do local _ = ("%q"):format(s) end end,
+  front = function() local t = {}; for i = 1, 1000000 do t[i] = i end; while true do table.insert(t, 1, 0); table.remove(t, 1) end end,
+  compare = function()
+    local a, b = string.rep("a", 12000000), string.rep("a", 11999999) .. "a"
+    while true do local _ = (a == b) end
+  end,
+  append = function() local t = {}; for i = 1, 200000 do table.insert(t, i) end; for i = 1, 200000 do table.remove(t) end; return #t end,
+}
+)lua"), limits, kPlainManifest);
+    for (const auto* handler : {"balance", "utf8len", "quoted", "front", "compare"}) {
+        const auto start = std::chrono::steady_clock::now();
+        auto result = host->CallHandler(handler, "{}");
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+        Require(HasCode(result.diagnostics, "PLUGIN_LUA_BUDGET"), std::string(handler) + " 应报 PLUGIN_LUA_BUDGET：" + Codes(result.diagnostics));
+        Require(elapsed < limits.callTimeout + std::chrono::milliseconds(500),
+            std::string(handler) + " 停得太晚：" + std::to_string(elapsed.count()) + " ms");
+    }
+    // 往末尾追加、从末尾删不搬移，照常便宜：20 万次在预算里做完。
+    auto append = host->CallHandler("append", "{}");
+    Require(append.Succeeded() && *append.value == "0", "末尾追加和删除不该按表长计费：" + Codes(append.diagnostics));
 }
 
 void TestLoadFailures() {
@@ -597,6 +648,7 @@ int main() {
         {"services", TestServices},
         {"sandbox", TestSandbox},
         {"budgets", TestBudgets},
+        {"heavy-calls", TestHeavyCalls},
         {"load-failures", TestLoadFailures},
         {"queued-events", TestQueuedEvents},
         {"settings-schema", TestSettingsSchema},

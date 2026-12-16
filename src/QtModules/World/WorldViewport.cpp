@@ -8,6 +8,7 @@
 #include "War3MapCore/Plugins/PluginReliability.h"
 #include "WorldSelectionPresentation.h"
 #include "WorldViewportInternals.h"
+#include "War3MapCore/Feedback/RunLog.h"
 
 #include <QCoreApplication>
 #include <QApplication>
@@ -22,6 +23,8 @@
 #include <QResizeEvent>
 #include <QShowEvent>
 #include <QWheelEvent>
+
+#include <Windows.h>
 
 #include <algorithm>
 #include <cmath>
@@ -410,6 +413,7 @@ void WorldViewport::Tick() {
     status.structSize = sizeof(status);
     statusCallResult_ = api_->getStatus(renderer_, &status);
     observedStatus_ = status;
+    CheckClientSize();
     if (!injected_ && !modulesPinned_ && *statusCallResult_ == 0 && status.result == 0 && status.frameCount > 0) {
         Modules::PinRenderBackendModules(renderBackend_, library_.fileName());
         modulesPinned_ = true;
@@ -1331,6 +1335,24 @@ void WorldViewport::ResizeRenderer() {
 }
 
 void WorldViewport::resizeEvent(QResizeEvent* event) { QWidget::resizeEvent(event); ResizeRenderer(); }
+
+void WorldViewport::CheckClientSize() {
+    // 交给渲染器的尺寸和窗口客户区连续 60 帧对不上（例如高 DPI 下取整不同）时，呈现会把画面拉伸到窗口大小，
+    // 看起来变形。运行日志记一次，作者发回日志就能看到。
+    if (clientMismatchReported_ || !testAttribute(Qt::WA_NativeWindow)) return;
+    RECT client{};
+    const auto pixels = PhysicalSize();
+    if (!GetClientRect(reinterpret_cast<HWND>(winId()), &client)) return;
+    const int width = client.right - client.left, height = client.bottom - client.top;
+    if (width <= 0 || height <= 0 || (width == pixels.width() && height == pixels.height())) {
+        clientMismatchFrames_ = 0;
+        return;
+    }
+    if (++clientMismatchFrames_ < 60) return;
+    clientMismatchReported_ = true;
+    War3Map::RunLog::Warning("世界页", QStringLiteral("交给渲染器的尺寸 %1×%2 和窗口客户区 %3×%4 连续 60 帧不一致（缩放 %5），画面会被拉伸")
+        .arg(pixels.width()).arg(pixels.height()).arg(width).arg(height).arg(devicePixelRatioF()).toStdString());
+}
 
 void WorldViewport::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton || event->button() == Qt::RightButton) {

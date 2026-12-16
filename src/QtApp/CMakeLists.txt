@@ -59,7 +59,7 @@ qt_add_executable(war3-map-editor WIN32
     EditorPlugins.cpp EditorPlugins.h
     EditorPluginReliability.cpp EditorPluginReliability.h
     PluginConsentDialog.cpp PluginConsentDialog.h
-    PluginRuntime.cpp PluginRuntime.h
+    PluginRuntime.cpp PluginRuntime.h PluginUndoMark.h
     PluginRuntimeActions.cpp
     PluginPanelView.cpp PluginPanelView.h
     PluginDataActions.cpp

@@ -7,6 +7,7 @@
 // 插件调用的编辑器工具与内置助手、MCP 同一个执行器（LiveEditorTools），本版只开放查询和修改地图两档，
 // 保存、外部文件与进程、助手和插件管理的工具一律拒绝。
 
+#include "McpServer.h"
 #include "War3MapCore/Plugins/NotificationQueue.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 
@@ -19,6 +20,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,6 +37,7 @@ namespace War3Map::QtProject { class EditorProject; }
 namespace War3Map::QtApp {
 
 class LiveEditorTools;
+class PluginUndoMark;
 
 class PluginRuntime final : public QObject {
     Q_OBJECT
@@ -77,15 +80,16 @@ private:
     struct Plugin;
     void Activate(Plugin& plugin);
     void ExecuteOperator(Plugin& plugin, const QString& operatorId, QJsonObject context);
-    [[nodiscard]] QJsonObject CallPluginTool(Plugin& plugin, const std::string& handler, const QJsonObject& arguments);
-    // 执行插件代码前后的撤销栈位置：失败时撤回到执行前，成功时给新增的撤销项标上插件名。
-    struct UndoMark {
-        QList<QUndoStack*> stacks;
-        QList<int> before;
+    // 经助手或外部 MCP 调到插件 Agent 工具时，调用方当时的工具权限；插件在工具里再调编辑器工具时照它收紧。
+    struct Caller {
+        Mcp::ToolPolicy policy;
+        bool readOnly = false;  // 插件工具声明为 query
     };
-    [[nodiscard]] UndoMark MarkUndo() const;
-    [[nodiscard]] bool RollbackUndo(const UndoMark& mark) const;
-    [[nodiscard]] bool LabelUndo(const UndoMark& mark, const QString& pluginName) const;
+    [[nodiscard]] QJsonObject CallPluginTool(Plugin& plugin, const std::string& handler, const QString& toolName,
+        const QJsonObject& arguments, Caller caller);
+    // 执行插件代码前记下各撤销栈（PluginUndoMark.h）：失败时撤回这次新增的，成功时给它们标上插件名。
+    [[nodiscard]] PluginUndoMark MarkUndo() const;
+    [[nodiscard]] QString RolledBackNote(bool lost, bool changed) const;
     void RedrawPanels(Plugin& plugin);
     void RedrawPanel(Plugin& plugin, const QString& panelId);
     void Log(const QString& pluginId, const QString& level, const QString& text);
@@ -96,6 +100,8 @@ private:
     std::unique_ptr<LiveEditorTools> tools_;
     QPointer<QMenu> pluginsMenu_;
     bool toolsChanged_ = false;
+    int writeDepth_ = 0;              // >0：正在执行操作或插件 Agent 工具，可以调改地图的工具
+    std::optional<Caller> caller_;    // 正在执行的插件 Agent 工具的调用方
 };
 
 } // namespace War3Map::QtApp

@@ -113,6 +113,19 @@ HRESULT VulkanScene::Unsupported(const char* format, ...) noexcept {
     return DXGI_ERROR_UNSUPPORTED;
 }
 
+void VulkanScene::Trace(const char* format, ...) noexcept {
+    char text[256]{};
+    std::va_list arguments;
+    va_start(arguments, format);
+    std::vsnprintf(text, sizeof(text), format, arguments);
+    va_end(arguments);
+    char line[320]{};
+    std::snprintf(line, sizeof(line), "war3-render-vulkan: %s\n", text);
+    OutputDebugStringA(line);
+    char flag[8]{};
+    if (GetEnvironmentVariableA("WAR3_RENDER_VULKAN_TRACE", flag, sizeof(flag)) && flag[0] == '1') std::fputs(line, stderr);
+}
+
 HRESULT VulkanScene::Initialize(bool warp, std::uint64_t adapterLuid) {
     if (warp) return Unsupported("没有软件 Vulkan 设备（测试请求了 WARP）"); // Vulkan 没有 WARP 等价物；无显卡测试继续走 D3D11。
     if (!vk_.LoadGlobal()) return Unsupported("%s（系统里没有 vulkan-1.dll）", kNoDriver);
