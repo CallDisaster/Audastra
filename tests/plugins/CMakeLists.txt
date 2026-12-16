@@ -15,7 +15,8 @@ add_test(NAME plugins-lua COMMAND war3-plugin-lua-tests)
 add_executable(war3-plugin-map-settings-tests PluginMapSettingsTests.cpp)
 target_link_libraries(war3-plugin-map-settings-tests PRIVATE War3MapEditor::Plugins audastra-json)
 target_compile_definitions(war3-plugin-map-settings-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN
-    AUDASTRA_WARVK_MAP_SETTINGS="${PROJECT_SOURCE_DIR}/plugins/warvk/map-settings.json")
+    AUDASTRA_WARVK_MAP_SETTINGS="${PROJECT_SOURCE_DIR}/plugins/warvk/map-settings.json"
+    AUDASTRA_WARVK_MAP_SETTINGS_DOC="${PROJECT_SOURCE_DIR}/docs/WARVK_MAP_SETTINGS.md")
 target_compile_options(war3-plugin-map-settings-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME plugins-map-settings COMMAND war3-plugin-map-settings-tests)
 set_tests_properties(plugins-lua PROPERTIES TIMEOUT 120)

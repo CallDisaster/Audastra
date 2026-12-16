@@ -399,8 +399,18 @@ void TestJsonFormat() {
 
 } // namespace
 
+// 文档 docs/WARVK_MAP_SETTINGS.md 的设置表与描述文件一致：每个字段键都在表里有一行（表格写成“键.<编号>”）。
+void TestDocument() {
+    const auto doc = ReadFile(AUDASTRA_WARVK_MAP_SETTINGS_DOC);
+    for (const auto& field : WarVKSchema().fields) {
+        const auto row = field.type == Plugins::MapSettingType::Table ? "| `" + field.key + ".<编号>` |" : "| `" + field.key + "` |";
+        Require(doc.find(row) != std::string::npos, "WARVK_MAP_SETTINGS.md 的设置表缺少 " + field.key);
+    }
+}
+
 int main() {
     const std::pair<const char*, void (*)()> tests[] = {
+        {"document", TestDocument},
         {"schema", TestSchema},
         {"warvk-corpus", TestCorpus},
         {"warvk-random-edits", TestRandomEdits},
