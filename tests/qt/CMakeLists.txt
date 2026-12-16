@@ -417,7 +417,8 @@ target_link_libraries(war3-map-native-workbench-tests PRIVATE
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Test)
 target_compile_definitions(war3-map-native-workbench-tests PRIVATE
     NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN AUDASTRA_SDK_DIR="${PROJECT_SOURCE_DIR}/sdk/plugins")
-target_compile_options(war3-map-native-workbench-tests PRIVATE /W4 /permissive- /utf-8)
+# 用例多、模板实例多，目标文件节数超过默认上限（C1128）。
+target_compile_options(war3-map-native-workbench-tests PRIVATE /W4 /permissive- /utf-8 /bigobj)
 add_test(NAME qt-native-workbench COMMAND war3-map-native-workbench-tests -o -,txt)
 # Root-owned append-only suggestion after the existing native-workbench target declaration.
 # The actual target already deploys fonts and compiles all app sources; no new executable.
