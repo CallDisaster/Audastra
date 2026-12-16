@@ -3903,8 +3903,8 @@ void LiveEditorToolsTests::PluginMapSettingsStoreMatchesWarVKAndKeepsUnknownKeys
     auto set = f.Context(); set.insert("plugin", "warvk");
     set.insert("set", QJsonObject{{"timing", "main"}, {"camera.limits", QJsonObject{{"maxDistance", 200000}, {"nearClip", 8}}}});
     const auto undoBeforeTool = settingsUndo->count();
-    const auto written = f.tools->Invoke("map_plugin_settings_set", set);
-    QVERIFY2(written.value("ok").toBool(), qPrintable(Explain(written)));
+    const auto setByTool = f.tools->Invoke("map_plugin_settings_set", set);
+    QVERIFY2(setByTool.value("ok").toBool(), qPrintable(Explain(setByTool)));
     QCOMPARE(settingsUndo->count(), undoBeforeTool + 1);
     QCOMPARE(settingsUndo->undoText(), QStringLiteral("AI 修改 WarVK 设置"));
     QVERIFY(f.project.QueryWarVKMapSettings().value->timing == MapData::WarVKInitTiming::MainStart);
