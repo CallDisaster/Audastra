@@ -700,7 +700,7 @@ void TestWorldPanelSample() {
     };
     const auto find = [](const Json& layout, std::string_view kind) {
         for (const auto& item : layout["items"])
-            if (item["kind"] == kind) return item;
+            if (item.value("kind", std::string()) == kind) return item;
         throw std::runtime_error("面板里没有 " + std::string(kind));
     };
     auto layout = draw();
