@@ -236,9 +236,13 @@ std::vector<PluginRecord> ScanPluginCatalog(const PluginCatalogOptions& options)
         record.version = package.version;
         const bool valid = record.manifest && record.state != PluginState::Invalid;
         record.state = valid ? (PluginEntriesDisabledByUser(package.id) ? PluginState::Disabled : PluginState::Active) : PluginState::Invalid;
-        // 第三方插件的门槛（启用名单、授权、危险层没测过本版）不管官方插件包：状态按上面定，那些门槛留下的说明一并去掉，
-        // 不在插件页和插件列表里显示成原因。
-        if (valid) record.diagnostics.clear();
+        // 第三方插件的门槛（启用名单、授权、危险层没测过本版）不管官方插件包：状态按上面定，只去掉这几道门槛留下的说明
+        // （PLUGIN_UNSAFE_UNTESTED、PLUGIN_NEEDS_CONSENT），不在插件页和插件列表里显示成原因；其余说明（接口或编辑器版本
+        // 不符、挂在关闭的点上等）是包本身的问题，照旧保留。
+        if (valid)
+            std::erase_if(record.diagnostics, [](const Diagnostic& diagnostic) {
+                return diagnostic.code == "PLUGIN_UNSAFE_UNTESTED" || diagnostic.code == "PLUGIN_NEEDS_CONSENT";
+            });
         records.push_back(std::move(record));
     }
     for (const auto& problem : installed.problems) {

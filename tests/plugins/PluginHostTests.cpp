@@ -1034,6 +1034,21 @@ void TestCatalog() {
                 && HasCode(listed[1].diagnostics, "PLUGIN_PACKAGE_INCOMPLETE") && !PluginPresent(kWarVKPluginId),
             "a package that failed its check is listed as invalid and counts as absent");
     }
+    // 核对通过的包只去掉第三方门槛留下的说明：危险层没在本版测过不显示成原因；编辑器版本不符这类包本身的问题照旧保留。
+    const auto officialWith = [&](std::string_view extra) {
+        TempDirectory root;
+        WritePlugin(root.Path(), "warvk", Manifest("warvk", extra));
+        InstalledPluginPackages registered;
+        registered.packages.push_back({"warvk", "0.5.14", root.Path() / "warvk", {}, {}});
+        const War3Map::Testing::PluginPackageFixture package(registered);
+        return ScanPluginCatalog(options)[1];
+    };
+    const auto untested = officialWith(",\"unsafe\":{\"hooks\":[{\"target\":\"mapTest.prepare\",\"mode\":\"before\",\"reason\":\"r\"}]}");
+    Require(untested.id == "warvk" && untested.state == PluginState::Active && untested.diagnostics.empty(),
+        "an official package is not held to the third-party tested-editors gate and shows no note for it");
+    const auto newer = officialWith(",\"editor\":\">=9.0\"");
+    Require(newer.id == "warvk" && newer.state == PluginState::Active && HasCode(newer.diagnostics, "PLUGIN_EDITOR_INCOMPATIBLE"),
+        "an official package keeps its other notes, here the editor range it does not satisfy");
 
     options.enabled.clear();
     Require(ScanPluginCatalog(options)[1].state == PluginState::Disabled, "not enabled");
