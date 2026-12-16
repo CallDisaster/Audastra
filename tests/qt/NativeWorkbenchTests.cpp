@@ -1498,8 +1498,9 @@ return {
     local state = audastra.tools.call("editor_state", {})
     local strings = audastra.tools.call("strings_query", {})
     local text = ""
+    -- strings_query 每行的正文在 name.display_utf8（McpMapDataToolsTests 同样这么读）。
     for _, row in ipairs(strings and strings.rows or {}) do
-      if row.string_id == "7" then text = row.value end
+      if row.string_id == "7" and row.name then text = row.name.display_utf8 end
     end
     return { queryDenied = not ok, drawDenied = drawDenied, map = state and state.map or "", text = text }
   end,
