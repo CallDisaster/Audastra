@@ -600,6 +600,11 @@ void MapPluginSettingsPage::Fill() {
     }
     QStringList lines;
     for (const auto& problem : problems) lines << Text(problem.code + " · " + problem.message);
+    // 地图里有本版描述没有的键（新版插件写的）：原样保留，写出时排在认识的键后面。
+    int unknown = 0;
+    for (auto it = current_.begin(); it != current_.end(); ++it)
+        if (std::none_of(schema_->fields.begin(), schema_->fields.end(), [&](const auto& field) { return Text(field.key) == it.key(); })) ++unknown;
+    if (unknown) lines << tr("有 %1 个设置本版插件不认识，原样保留。").arg(unknown);
     problem_->setText(lines.join(QLatin1Char('\n')));
     problem_->setVisible(!lines.isEmpty());
     for (const auto& binding : bindings_) binding.show();

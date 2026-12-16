@@ -7,6 +7,8 @@
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/Plugins/PluginMapSettings.h"
+#include "War3MapCore/Plugins/PluginManifest.h"
+#include "War3MapCore/Plugins/BuiltinPlugins.h"
 #include "War3MapCore/PluginEntries.h"
 #include "../support/PluginPackageFixture.h"
 #include "War3MapCore/Plugins/UiContributions.h"
@@ -113,13 +115,25 @@ private slots:
     void OmittedCustomTablesOfferCreation();
     void WarVKSectionFollowsPluginSwitch();
     void GenericPluginPageMatchesWarVKPage();
+    void PluginSectionsUseStableKeys();
 };
+
+std::shared_ptr<const std::vector<std::byte>> WarVKSchemaBytes() {
+    const auto bytes = IO::ReadFileBytes(std::filesystem::path(AUDASTRA_WARVK_MAP_SETTINGS), 1 << 20);
+    return bytes.Succeeded() && bytes.value ? std::make_shared<const std::vector<std::byte>>(*bytes.value) : nullptr;
+}
+
+std::vector<std::byte> TextBytes(std::string_view text) {
+    const auto* begin = reinterpret_cast<const std::byte*>(text.data());
+    return {begin, begin + text.size()};
+}
 
 // 地图设置的 WarVK 分组按登记的标题和 objectName 建；作者关掉 WarVK 后不建，地图照常可编辑。
 void MapSettingsModuleTests::WarVKSectionFollowsPluginSwitch() {
     using namespace War3Map::Plugins;
     // 装上 warvk 包；离开时还原登记结果和作者关掉的入口。
-    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
+    const auto schema = WarVKSchemaBytes(); QVERIFY(schema);
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present, War3Map::Testing::WarVKEntries::Shown, schema);
     const auto* entry = BuiltinUiContributions().Find(kWarVKPluginId, WarVKUi::kMapSettings);
     QVERIFY(entry);
     for (const bool disabled : {false, true}) {
@@ -353,6 +367,75 @@ void MapSettingsModuleTests::WarcraftPreviewUsesCurrentWtsAndExistingApplyUndo()
     QVERIFY(unknownPreview && !unknownPreview->InsertReset());
     QVERIFY(unknownPreview->StatusText().contains(QStringLiteral("未确认")));
     QVERIFY(unknown.MapEdits()->Replacements().empty()); QCOMPARE(isolated.UndoStack()->count(), 0);
+}
+
+// R4 第 9 步：分组按键记（插件分组用插件 id）。旧版本按序号存的分组读到时换成键；书签按键恢复，旧书签里的“warvk”照样认。
+// 第三方插件的页按它的描述画，地图里有描述没有的键时给出提醒；插件不在时只说明它的数据原样保留。
+void MapSettingsModuleTests::PluginSectionsUseStableKeys() {
+    using namespace War3Map::Plugins;
+    const auto schema = WarVKSchemaBytes(); QVERIFY(schema);
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present, War3Map::Testing::WarVKEntries::Shown, schema);
+    const auto demoManifest = ParsePluginManifest(std::as_bytes(std::span(std::string_view(
+        R"({"schema":1,"id":"demo","name":"Demo","version":"1.0.0","api":"^1.0","contributes":{"mapSettings":{"schema":"map.json","title":"示例"}}})"))));
+    QVERIFY(demoManifest.Succeeded());
+    const auto demoSchema = ParsePluginMapSettingsSchema("demo", std::as_bytes(std::span(std::string_view(
+        R"({"storage":{"order":["mode","count"]},"fields":[{"key":"mode","type":"enum","values":["a","b"],"always":true,"default":"a","text":"模式"},)"
+        R"({"key":"count","type":"integer","min":0,"max":10,"text":"数量"}]})"))), false);
+    QVERIFY(demoSchema.Succeeded());
+    struct Restore {
+        ~Restore() {
+            SetLoadedPluginMapSettings({});
+            SetLoadedThirdPartyPlugins({});
+            (void)SetRuntimePluginManifests({});
+        }
+    } restore;
+    QVERIFY(SetRuntimePluginManifests(std::vector<PluginManifest>{*demoManifest.value}).empty());
+    SetLoadedPluginMapSettings({{"demo", "示例", "audastra\\demo\\settings.json", *demoSchema.value}});
+    SetLoadedThirdPartyPlugins({"demo"});
+    auto members = ReferencedSettingsMembers(); QVERIFY(!members.empty());
+    members.push_back({"audastra\\demo\\settings.json", TextBytes(R"({"mode":"b","zeta":1,"omega":[2]})")});
+    members.push_back({"audastra\\ghost\\data.ini", TextBytes("x=1\n")});
+    QtProject::EditorProject project; OpenMembers(project, members);
+
+    Modules::MapSettingsModule module(project);
+    module.RestoreViewState(QJsonObject{{"section", 5}, {"rawFields", false}});  // 旧版本存的序号 5 是 WarVK
+    auto* page = module.Widget();
+    auto* sections = page->findChild<QListWidget*>("mapSettingsSections"); QVERIFY(sections);
+    const int warvkIndex = module.SectionIndex("warvk"), demoIndex = module.SectionIndex("demo"), ghostIndex = module.SectionIndex("ghost");
+    QCOMPARE(warvkIndex, 5); QCOMPARE(demoIndex, 6); QCOMPARE(ghostIndex, 7);
+    QCOMPARE(sections->currentRow(), warvkIndex);
+    const auto state = module.SaveViewState();
+    QCOMPARE(state.value("sectionKey").toString(), QStringLiteral("warvk")); QVERIFY(!state.contains("section"));
+    QCOMPARE(sections->item(demoIndex)->text(), QStringLiteral("示例"));
+    QCOMPARE(sections->item(ghostIndex)->text(), QStringLiteral("ghost"));
+
+    QVERIFY(module.Reveal({"map-settings", "demo", {}, {}}));
+    const auto bookmark = module.CaptureNavigationBookmark(); QVERIFY(bookmark.has_value());
+    QCOMPARE(bookmark->value("section").toString(), QStringLiteral("demo"));
+    QVERIFY(module.Reveal({"map-settings", "general", {}, {}}));
+    QCOMPARE(module.RestoreNavigationBookmark(*bookmark), Shell::NavigationRestoreResult::Restored);
+    QCOMPARE(sections->currentRow(), demoIndex);
+    auto legacy = *bookmark; legacy["section"] = "warvk";
+    QCOMPARE(module.RestoreNavigationBookmark(legacy), Shell::NavigationRestoreResult::Restored);
+    QCOMPARE(sections->currentRow(), warvkIndex);
+    legacy["section"] = "nosuch";
+    QCOMPARE(module.RestoreNavigationBookmark(legacy), Shell::NavigationRestoreResult::Invalid);
+
+    auto* demoPage = page->findChild<Modules::MapPluginSettingsPage*>("mapPluginSettings_demo"); QVERIFY(demoPage);
+    auto* problem = demoPage->findChild<QLabel*>("mapPluginSettingsProblem");
+    QVERIFY(problem && !problem->isHidden());
+    QVERIFY2(problem->text().contains(QStringLiteral("有 2 个设置本版插件不认识，原样保留")), qPrintable(problem->text()));
+    auto* mode = demoPage->findChild<QComboBox*>(); QVERIFY(mode);
+    QCOMPARE(mode->currentText(), QStringLiteral("b"));
+    auto* absent = page->findChild<QLabel*>("mapPluginAbsent_ghost");
+    QVERIFY(absent && absent->text().contains(QStringLiteral("插件“ghost”不在")));
+
+    // 旧序号 2 是势力；读到后按键写回。
+    Modules::MapSettingsModule second(project);
+    second.RestoreViewState(QJsonObject{{"section", 2}});
+    auto* secondSections = second.Widget()->findChild<QListWidget*>("mapSettingsSections"); QVERIFY(secondSections);
+    QCOMPARE(secondSections->currentRow(), second.SectionIndex("forces"));
+    QCOMPARE(second.SaveViewState().value("sectionKey").toString(), QStringLiteral("forces"));
 }
 
 void MapSettingsModuleTests::NavigationRestoresSectionAndPreservesUnappliedDraft() {

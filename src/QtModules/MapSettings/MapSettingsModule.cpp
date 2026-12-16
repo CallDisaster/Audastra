@@ -1,8 +1,9 @@
 #include "MapSettingsModule.h"
 #include "MapPlayerEnumDelegate.h"
 #include "MapTechPage.h"
-#include "MapWarVKPage.h"
-#include "War3MapCore/Plugins/UiContributions.h"
+#include "MapPluginSettingsPage.h"
+#include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/PluginMapSettings.h"
 #include "../NavigationBookmarkDetail.h"
 
 #include "EditorProject.h"
@@ -225,33 +226,43 @@ bool MapSettingsModule::Reveal(const Shell::NavigationTarget& target) {
     (void)Widget();
     const QString section = target.kind.isEmpty() ? target.id : target.kind;
     if (section.isEmpty()) return true;
-    const QStringList sections{"general", "players", "forces", "loading", "tech", "warvk"};
-    const int index = sections.indexOf(section);
+    const int index = SectionIndex(section);
     if (index < 0) return false;
     sections_->setCurrentRow(index);
     return true;
 }
 
+int MapSettingsModule::SectionIndex(const QString& key) const {
+    const auto found = std::find(sectionKeys_.begin(), sectionKeys_.end(), key);
+    if (found == sectionKeys_.end() || !pages_) return -1;
+    const auto index = static_cast<int>(found - sectionKeys_.begin());
+    return index < pages_->count() ? index : -1;
+}
+
 QJsonObject MapSettingsModule::SaveViewState() const {
-    return {{"section", sections_ ? sections_->currentRow() : pendingSection_},
-        {"rawFields", rawFields_ ? rawFields_->isChecked() : pendingRawFields_}};
+    const int row = sections_ ? sections_->currentRow() : -1;
+    const auto key = row >= 0 && row < static_cast<int>(sectionKeys_.size()) ? sectionKeys_[static_cast<std::size_t>(row)] : pendingSection_;
+    return {{"sectionKey", key}, {"rawFields", rawFields_ ? rawFields_->isChecked() : pendingRawFields_}};
 }
 
 void MapSettingsModule::RestoreViewState(const QJsonObject& state) {
-    pendingSection_ = std::clamp(state.value("section").toInt(), 0, 5);
+    // 分组按键记；旧版本存的是序号（0–5 依次为 general、players、forces、loading、tech、warvk），读到时换成键，下次按键写回。
+    static const QStringList legacy{"general", "players", "forces", "loading", "tech", "warvk"};
+    if (const auto key = state.value("sectionKey"); key.isString() && !key.toString().isEmpty()) pendingSection_ = key.toString().left(64);
+    else if (const auto index = state.value("section"); index.isDouble()) pendingSection_ = legacy.value(std::clamp(index.toInt(), 0, 5));
+    else pendingSection_ = QStringLiteral("general");
     pendingRawFields_ = state.value("rawFields").toBool();
     if (rawFields_) rawFields_->setChecked(pendingRawFields_);
-    if (sections_) sections_->setCurrentRow(pendingSection_);
+    if (sections_) sections_->setCurrentRow(std::max(0, SectionIndex(pendingSection_)));
 }
 
 std::optional<QJsonObject> MapSettingsModule::CaptureNavigationBookmark() const {
     if (!page_ || !sections_ || !pages_ || pending_) return {};
-    constexpr std::array<const char*, 6> keys{"general", "players", "forces", "loading", "tech", "warvk"};
     const int section = sections_->currentRow();
-    if (section < 0 || section >= static_cast<int>(keys.size()) || section >= pages_->count()) return {};
+    if (section < 0 || section >= static_cast<int>(sectionKeys_.size()) || section >= pages_->count()) return {};
     const auto* scroll = qobject_cast<QScrollArea*>(pages_->widget(section));
     if (!scroll) return {};
-    return QJsonObject{{"schema", 1}, {"kind", "map-settings-view"}, {"section", QString::fromLatin1(keys[static_cast<std::size_t>(section)])},
+    return QJsonObject{{"schema", 1}, {"kind", "map-settings-view"}, {"section", sectionKeys_[static_cast<std::size_t>(section)]},
         {"scroll_v", scroll->verticalScrollBar()->value()}, {"scroll_h", scroll->horizontalScrollBar()->value()}};
 }
 
@@ -265,13 +276,12 @@ Shell::NavigationRestoreResult MapSettingsModule::RestoreNavigationBookmark(cons
     using Shell::NavigationRestoreResult;
     namespace Nav = NavigationBookmarkDetail;
     if (pending_) { (void)PrepareNavigationLeave(); return NavigationRestoreResult::Blocked; }
-    const auto section = Nav::Text(bookmark, "section", 32);
+    const auto section = Nav::Text(bookmark, "section", 48);
     const auto vertical = Nav::Scroll(bookmark, "scroll_v"), horizontal = Nav::Scroll(bookmark, "scroll_h");
-    const QStringList keys{"general", "players", "forces", "loading", "tech", "warvk"};
     if (!Nav::Header(bookmark, "map-settings-view") || !section || !vertical || !horizontal || !page_ || !pages_ || !sections_)
         return NavigationRestoreResult::Invalid;
-    const int index = keys.indexOf(*section);
-    if (index < 0 || index >= pages_->count() || index >= sections_->count()) return NavigationRestoreResult::Invalid;
+    const int index = SectionIndex(*section);
+    if (index < 0 || index >= sections_->count()) return NavigationRestoreResult::Invalid;
     auto* scroll = qobject_cast<QScrollArea*>(pages_->widget(index));
     if (!scroll) return NavigationRestoreResult::Invalid;
     // 只恢复分组及其滚动位置；不 Refresh、读入书签草稿或应用地图设置。
@@ -334,7 +344,7 @@ void MapSettingsModule::BuildPage() {
         if (row >= 0 && row < pages_->count()) pages_->setCurrentIndex(row);
         const QSignalBlocker blocker(compactSections_);
         compactSections_->setCurrentIndex(row);
-        if (!rebuilding_) pendingSection_ = row;
+        if (!rebuilding_ && row >= 0 && row < static_cast<int>(sectionKeys_.size())) pendingSection_ = sectionKeys_[static_cast<std::size_t>(row)];
     });
     connect(compactSections_, qOverload<int>(&QComboBox::currentIndexChanged),
         sections_, qOverload<int>(&QListWidget::setCurrentRow));
@@ -468,13 +478,15 @@ void MapSettingsModule::BuildForms() {
     players_ = nullptr;
     forces_ = nullptr;
     techPage_ = nullptr;
-    warvkPage_ = nullptr;
+    pluginPages_.clear();
+    sectionKeys_.clear();
     mapFlagFields_.clear();
     loadingBackground_ = nullptr;
     gameDataSet_ = nullptr;
 
     sections_->setIconSize(QSize(15, 15));
-    const auto addForm = [this](const QString& name, const char* iconName) {
+    const auto addForm = [this](const QString& name, const char* iconName, const QString& key) {
+        sectionKeys_.push_back(key);
         sections_->addItem(new QListWidgetItem(UiKit::SvgIcon(QLatin1String(iconName)), name));
         compactSections_->addItem(UiKit::SvgIcon(QLatin1String(iconName)), name);
         auto* scroll = new QScrollArea(pages_);
@@ -501,7 +513,7 @@ void MapSettingsModule::BuildForms() {
 
     if (!draft_) {
         // 状态只写在底部消息里，表单区不重复说明。
-        addForm(tr("地图描述"), "lucide/file");
+        addForm(tr("地图描述"), "lucide/file", QStringLiteral("general"));
         sections_->setCurrentRow(0);
         apply_->setEnabled(false);
         discard_->setEnabled(false);
@@ -513,7 +525,7 @@ void MapSettingsModule::BuildForms() {
     }
 
     if (draft_->formatVersion != 25) {
-        auto* form = addForm(tr("地图描述"), "lucide/file");
+        auto* form = addForm(tr("地图描述"), "lucide/file", QStringLiteral("general"));
         QString mapName;
         bool local = false;
         if (!Decode(draft_->mapName, mapName, local)) mapName = tr("[无法安全解码的名称]");
@@ -534,7 +546,7 @@ void MapSettingsModule::BuildForms() {
         return;
     }
 
-    auto* general = addForm(tr("地图描述"), "lucide/file");
+    auto* general = addForm(tr("地图描述"), "lucide/file", QStringLiteral("general"));
     AddTextField(general, tr("名称"), "mapName", draft_->mapName);
     AddTextField(general, tr("作者"), "author", draft_->author);
     AddTextField(general, tr("说明"), "description", draft_->description, true);
@@ -593,7 +605,7 @@ void MapSettingsModule::BuildForms() {
     connect(gameDataSet_, qOverload<int>(&QComboBox::currentIndexChanged), this, &MapSettingsModule::MarkPending);
     general->addRow(dataSetLabel, gameDataSet_);
 
-    auto* playersForm = addForm(tr("玩家"), "lucide/users");
+    auto* playersForm = addForm(tr("玩家"), "lucide/users", QStringLiteral("players"));
     players_ = new QTableWidget(static_cast<int>(draft_->players.size()), 9, page_);
     players_->setObjectName("mapSettingsPlayers");
     players_->verticalHeader()->hide();
@@ -625,7 +637,7 @@ void MapSettingsModule::BuildForms() {
     playersForm->addRow(players_);
     connect(players_, &QTableWidget::itemChanged, this, &MapSettingsModule::MarkPending);
 
-    auto* forcesForm = addForm(tr("势力"), "lucide/flag");
+    auto* forcesForm = addForm(tr("势力"), "lucide/flag", QStringLiteral("forces"));
     forces_ = new QTableWidget(static_cast<int>(draft_->forces.size()), 3, page_);
     forces_->setObjectName("mapSettingsForces");
     forces_->verticalHeader()->hide();
@@ -646,7 +658,7 @@ void MapSettingsModule::BuildForms() {
     forcesForm->addRow(forces_);
     connect(forces_, &QTableWidget::itemChanged, this, &MapSettingsModule::MarkPending);
 
-    auto* screen = addForm(tr("载入画面"), "lucide/image");
+    auto* screen = addForm(tr("载入画面"), "lucide/image", QStringLiteral("loading"));
     AddNumberField(screen, tr("背景编号"), "loadingBackground", draft_->loadingBackground, loadingBackground_);
     AddTextField(screen, tr("模型路径"), "loadingScreen.path", draft_->loadingScreen.path);
     AddTextField(screen, tr("标题"), "loadingScreen.title", draft_->loadingScreen.title);
@@ -657,7 +669,7 @@ void MapSettingsModule::BuildForms() {
     AddTextField(screen, tr("序章副标题"), "prologueScreen.subtitle", draft_->prologueScreen.subtitle);
     AddTextField(screen, tr("序章正文"), "prologueScreen.text", draft_->prologueScreen.text, true);
 
-    auto* tech = addForm(tr("科技与随机表"), "lucide/zap");
+    auto* tech = addForm(tr("科技与随机表"), "lucide/zap", QStringLiteral("tech"));
     if (draft_->custom) {
         // 科技行经共用自定义设置服务逐条提交（各一个撤销记录），与上方草稿的“应用”分开；草稿未应用时不接受。
         // 随机表资格看实际保存目标（经典 Lua 地图的 W3I 仍记为 JASS）；地图已有随机表时，科技修改也要它通过。
@@ -699,19 +711,42 @@ void MapSettingsModule::BuildForms() {
         }
     }
 
-    // WarVK 设置是编辑器自有的地图成员，不进上方 W3I 草稿：每次改动立即提交为一条地图设置撤销。
-    // 不带或关掉 WarVK 时不显示这一分组；地图里已有的设置照常保存。
-    if (const auto* entry = Plugins::ShownUiContribution(Plugins::UiSlot::MapSettingsSection,
-            Plugins::kWarVKPluginId, Plugins::WarVKUi::kMapSettings)) {
-        auto* warvk = addForm(QString::fromStdString(entry->item.title), "lucide/mountain");
-        warvkPage_ = new MapWarVKPage(project_, this,
+    // 插件的地图设置是插件自有的地图成员，不进上方 W3I 草稿：每次改动立即提交为一条地图设置撤销。
+    // 插件关掉时不显示它的分组，地图里已有的设置照常保存；插件不在时只说明数据原样保留。
+    const QStringList builtinKeys{"general", "players", "forces", "loading", "tech"};
+    const auto sectionKey = [&](const std::string& id) {
+        const auto key = QString::fromStdString(id);
+        return builtinKeys.contains(key) ? QStringLiteral("plugin.") + key : key;
+    };
+    const auto entries = Plugins::RuntimePluginMapSettings();
+    for (const auto& entry : *entries) {
+        // 第三方插件只有加载成功（启用）时才在登记里；官方插件包装着就登记，作者关掉时这里不显示。
+        if (Plugins::IsOfficialPlugin(entry.pluginId) && !Plugins::PluginEntriesShown(entry.pluginId)) continue;
+        auto* form = addForm(QString::fromStdString(entry.title.empty() ? entry.pluginId : entry.title),
+            entry.pluginId == Plugins::kWarVKPluginId ? "lucide/mountain" : "lucide/puzzle", sectionKey(entry.pluginId));
+        auto* page = new MapPluginSettingsPage(project_, entry.pluginId, this,
             [this] { return pending_ ? tr("先应用或放弃上方未应用的地图设置修改。") : QString{}; },
-            [this](const QString& problem) { SetMessage(problem, true); }, rawFields_ && rawFields_->isChecked(), warvk->parentWidget());
-        warvk->addRow(warvkPage_);
+            [this](const QString& problem) { SetMessage(problem, true); }, rawFields_ && rawFields_->isChecked(), form->parentWidget());
+        if (page->objectName().isEmpty()) page->setObjectName(QStringLiteral("mapPluginSettings_") + QString::fromStdString(entry.pluginId));
+        form->addRow(page);
+        pluginPages_.push_back(page);
+    }
+    for (const auto& data : project_.PluginDataInMap()) {
+        if (data.present || Plugins::FindPluginMapSettings(*entries, data.pluginId.toStdString())) continue;
+        auto* form = addForm(data.pluginId, "lucide/puzzle", sectionKey(data.pluginId.toStdString()));
+        auto* absent = new QLabel(tr("插件“%1”不在，它的地图设置原样保留。").arg(data.pluginId), form->parentWidget());
+        absent->setObjectName(QStringLiteral("mapPluginAbsent_") + data.pluginId);
+        absent->setWordWrap(true);
+        form->addRow(absent);
+        for (const auto& member : data.members) {
+            auto* line = new QLabel(member, form->parentWidget());
+            line->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            form->addRow(line);
+        }
     }
 
     UpdateLabels();
-    sections_->setCurrentRow(std::clamp(pendingSection_, 0, pages_->count() - 1));
+    sections_->setCurrentRow(std::max(0, SectionIndex(pendingSection_)));
     apply_->setEnabled(false);
     discard_->setEnabled(false);
     SetMessage(draft_->FullyParsed() ? tr("经典地图设置 · W3I v25")
@@ -729,7 +764,7 @@ void MapSettingsModule::UpdateLabels() {
         : QStringList{tr("序号"), tr("名称"), tr("控制类型"), tr("种族"), tr("选项"), tr("起点 X"), tr("起点 Y"), tr("低优先盟友"), tr("高优先盟友")});
     if (players_) players_->viewport()->update();  // 控制类型/种族列随原始字段开关切换数字与名称
     if (techPage_) techPage_->SetRaw(raw);
-    if (warvkPage_) warvkPage_->SetRaw(raw);
+    for (const auto& page : pluginPages_) if (page) page->SetRaw(raw);
     if (forces_) forces_->setHorizontalHeaderLabels(raw
         ? QStringList{"name", "playerMask", "flags"}
         : QStringList{tr("名称"), tr("玩家集合"), tr("联盟选项")});

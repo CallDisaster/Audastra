@@ -28,7 +28,7 @@ namespace War3Map::QtProject { class EditorProject; }
 
 namespace War3Map::Modules {
 class MapTechPage;
-class MapWarVKPage;
+class MapPluginSettingsPage;
 
 // 经典 W3I v25 的地图设置工作区。页面仅持有草稿；应用时经 MapDataEditSession
 // 检查并写入成员覆盖，Shell 的撤销入口使用工程共用的地图数据撤销栈。
@@ -45,6 +45,8 @@ public:
     QJsonObject SaveViewState() const override;
     void RestoreViewState(const QJsonObject& state) override;
     std::optional<QJsonObject> CaptureNavigationBookmark() const override;
+    // 分组键在当前页面里的位置；没有这个分组时为 -1。
+    [[nodiscard]] int SectionIndex(const QString& key) const;
     Shell::NavigationRestoreResult RestoreNavigationBookmark(const QJsonObject& bookmark) override;
     bool PrepareNavigationLeave() override;
     QUndoStack* UndoStack() override;
@@ -118,7 +120,10 @@ private:
     QTableWidget* players_ = nullptr;
     QTableWidget* forces_ = nullptr;
     QPointer<MapTechPage> techPage_;
-    QPointer<MapWarVKPage> warvkPage_;
+    // 插件的地图设置页（按 RuntimePluginMapSettings 的描述画），每个显示的插件一页。
+    std::vector<QPointer<MapPluginSettingsPage>> pluginPages_;
+    // 各分组的稳定键（与 pages_ 同序）：内置 general/players/forces/loading/tech，插件页用插件 id。
+    std::vector<QString> sectionKeys_;
     std::optional<MapData::MapSettings> draft_;
     std::vector<TextField> textFields_;
     std::vector<FieldLabel> labels_;
@@ -126,7 +131,7 @@ private:
     bool pending_ = false;
     bool stale_ = false;
     bool rebuilding_ = false;
-    int pendingSection_ = 0;
+    QString pendingSection_ = QStringLiteral("general");
     bool pendingRawFields_ = false;
 };
 
