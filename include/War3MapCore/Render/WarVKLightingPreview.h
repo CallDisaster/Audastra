@@ -113,12 +113,17 @@ struct WarVKLightingInputs {
 [[nodiscard]] std::optional<War3RenderPointLightsV2> WarVKPreviewPointLightList(const WarVKPreviewPointLights& lights,
     std::vector<Diagnostic>* notes = nullptr);
 
-// 级联斜投影用的地面高度：屏幕 x 取 0.30、0.40、0.50、0.60、0.70，y 自上而下取 0.40、0.50、0.60，共 15 条视线与地形
-// 求交，命中的高度交给 WarVKShadowGroundMedian。视线按插件的镜头约定（与 ComputeSceneCamera 相同的
-// eye/target、Z 向上、RH 透视）由镜头参数直接算出，跟随将要提交的镜头而不是已完成的帧。
-// verticalFovRadians、aspect 为实际交给插件的投影（游戏投影或默认 45° 与视口宽高比）。
+// 游戏取阴影地面高度的 15 条视线穿过的屏幕点：视口里像素中心的 NDC，和 WarVK 选像素的写法逐位相同（float 运算，
+// ix = int(X + fx·W) 夹在 0..W-1，ndc = (ix + 0.5 − X) / W · 2 − 1，y 向上），fx 取 0.30、0.40、0.50、0.60、0.70，
+// fy 自上而下取 0.40、0.50、0.60，先行后列。宽高不为正时为空。契约期望值见 sdk/plugins/contracts/world.lighting/。
+[[nodiscard]] std::vector<std::array<float, 2>> WarVKGroundProbeNdc(float x, float y, float width, float height);
+
+// 级联斜投影用的地面高度：WarVKGroundProbeNdc 的 15 条视线与地形求交，命中的高度交给 WarVKShadowGroundMedian。
+// 视线按插件的镜头约定（与 ComputeSceneCamera 相同的 eye/target、Z 向上、RH 透视）由镜头参数直接算出，跟随将要提交的
+// 镜头而不是已完成的帧。verticalFovRadians、aspect 为实际交给插件的投影（游戏投影或默认 45° 与视口宽高比），
+// viewportWidth/Height 是视口的像素大小（选像素用）。
 [[nodiscard]] std::optional<float> WarVKShadowGroundHint(const MapData::TerrainGridSnapshot& terrain,
-    const War3RenderCameraV2& camera, double verticalFovRadians, double aspect);
+    const War3RenderCameraV2& camera, double verticalFovRadians, double aspect, float viewportWidth, float viewportHeight);
 
 // 命中高度的中位数，与 WarVK 相同：至少 5 条，排序后取 heights[n/2]（偶数条取中间两条里较高的那条），否则为空。
 [[nodiscard]] std::optional<float> WarVKShadowGroundMedian(std::vector<float> heights);

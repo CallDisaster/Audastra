@@ -155,7 +155,8 @@ bool WorldViewport::SubmitSunShadows() {
             const double aspect = custom && appliedProjection_.aspect > 0 ? appliedProjection_.aspect
                 : pixels.height() > 0 ? static_cast<double>(pixels.width()) / pixels.height() : 0.0;
             const double fov = custom ? appliedProjection_.verticalFovRadians : std::numbers::pi / 4.0;
-            if (const auto hint = Render::WarVKShadowGroundHint(*terrain_, camera_, fov, aspect)) {
+            if (const auto hint = Render::WarVKShadowGroundHint(*terrain_, camera_, fov, aspect, static_cast<float>(pixels.width()),
+                    static_cast<float>(pixels.height()))) {
                 wanted->groundHintZ = *hint; wanted->groundHintValid = 1;
             }
         }

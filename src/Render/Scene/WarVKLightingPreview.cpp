@@ -350,9 +350,33 @@ War3RenderSunShadowsV2 WarVKPreviewSunShadows(const WarVKLightingInputs& inputs,
     return settings;
 }
 
+std::vector<std::array<float, 2>> WarVKGroundProbeNdc(float x, float y, float width, float height) {
+    std::vector<std::array<float, 2>> points;
+    if (!(width > 0.0f && height > 0.0f) || !std::isfinite(width) || !std::isfinite(height)) return points;
+    static constexpr float kFx[5] = {0.30f, 0.40f, 0.50f, 0.60f, 0.70f};
+    static constexpr float kFy[3] = {0.40f, 0.50f, 0.60f};
+    // 深度图和视口同大小：像素下标夹在 0..宽-1、0..高-1（和游戏的深度范围一致）。
+    const auto extentX = static_cast<std::int32_t>(static_cast<std::uint32_t>(width));
+    const auto extentY = static_cast<std::int32_t>(static_cast<std::uint32_t>(height));
+    points.reserve(15);
+    for (const float fy : kFy) {
+        for (const float fx : kFx) {
+            const float px = x + fx * width;
+            const float py = y + fy * height;
+            const std::int32_t ix = std::clamp(static_cast<std::int32_t>(px), 0, extentX - 1);
+            const std::int32_t iy = std::clamp(static_cast<std::int32_t>(py), 0, extentY - 1);
+            points.push_back({(static_cast<float>(ix) + 0.5f - x) / width * 2.0f - 1.0f,
+                1.0f - (static_cast<float>(iy) + 0.5f - y) / height * 2.0f});
+        }
+    }
+    return points;
+}
+
 std::optional<float> WarVKShadowGroundHint(const MapData::TerrainGridSnapshot& terrain, const War3RenderCameraV2& camera,
-    double verticalFovRadians, double aspect) {
+    double verticalFovRadians, double aspect, float viewportWidth, float viewportHeight) {
     if (!(verticalFovRadians > 0.0 && verticalFovRadians < 3.14159265358979 && aspect > 0.0 && camera.distance > 0.0)) return std::nullopt;
+    const auto probes = WarVKGroundProbeNdc(0.0f, 0.0f, viewportWidth, viewportHeight);
+    if (probes.empty()) return std::nullopt;
     const std::array<double, 3> target{camera.targetX, camera.targetY, camera.targetZ};
     const double pitch = camera.pitchRadians, yaw = camera.yawRadians, distance = camera.distance;
     const std::array<double, 3> eye{target[0] + distance * std::cos(pitch) * std::cos(yaw),
@@ -372,8 +396,8 @@ std::optional<float> WarVKShadowGroundHint(const MapData::TerrainGridSnapshot& t
     const double tangent = std::tan(verticalFovRadians * 0.5);
     std::vector<float> heights;
     heights.reserve(15);
-    for (const double y : {0.40, 0.50, 0.60}) for (const double x : {0.30, 0.40, 0.50, 0.60, 0.70}) {
-        const double nx = (2.0 * x - 1.0) * tangent * aspect, ny = (1.0 - 2.0 * y) * tangent;
+    for (const auto& probe : probes) {
+        const double nx = static_cast<double>(probe[0]) * tangent * aspect, ny = static_cast<double>(probe[1]) * tangent;
         const auto direction = normalize({-(*back)[0] + nx * (*right)[0] + ny * up[0],
             -(*back)[1] + nx * (*right)[1] + ny * up[1], -(*back)[2] + nx * (*right)[2] + ny * up[2]});
         if (!direction) continue;

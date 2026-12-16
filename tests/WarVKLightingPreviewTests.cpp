@@ -366,11 +366,12 @@ void ShadowGroundHint() {
     }
     terrain.minimum = {0, 0, 50}; terrain.maximum = {512, 512, 50};
     War3RenderCameraV2 camera{sizeof(camera), 256, 256, 50, 300, -1.5707963f, 1.4f};
-    const auto hint = WarVKShadowGroundHint(terrain, camera, 0.7853982, 4.0 / 3.0);
+    const auto hint = WarVKShadowGroundHint(terrain, camera, 0.7853982, 4.0 / 3.0, 1024, 768);
     Require(hint && Near(*hint, 50.0f, 1e-3f), "flat ground hint");
     camera.distance = 20000; camera.pitchRadians = 0.3f;
-    Require(!WarVKShadowGroundHint(terrain, camera, 0.7853982, 4.0 / 3.0), "rays mostly off the terrain give no hint");
-    Require(!WarVKShadowGroundHint(terrain, camera, 0.0, 4.0 / 3.0), "invalid field of view gives no hint");
+    Require(!WarVKShadowGroundHint(terrain, camera, 0.7853982, 4.0 / 3.0, 1024, 768), "rays mostly off the terrain give no hint");
+    Require(!WarVKShadowGroundHint(terrain, camera, 0.0, 4.0 / 3.0, 1024, 768), "invalid field of view gives no hint");
+    Require(!WarVKShadowGroundHint(terrain, camera, 0.7853982, 4.0 / 3.0, 0, 768), "no viewport size gives no hint");
     // 中位数与 WarVK 相同：排序后取 heights[n/2]；偶数条取中间两条里较高的那条（不是平均）。
     const auto even = WarVKShadowGroundMedian({60, 10, 40, 30, 50, 20});
     Require(even && *even == 40.0f, "even hits take the upper middle height");
