@@ -90,11 +90,13 @@ MapSettingsTable::MapSettingsTable(Plugins::MapSettingField field, Host host, Co
     buttons_->addWidget(add_);
     remove_ = new QPushButton(tr("删除%1").arg(Text(field_.text)), this);
     buttons_->addWidget(remove_);
-    if (!field_.objectName.empty()) {
-        count_->setObjectName(Text(field_.objectName) + QStringLiteral("Count"));
-        add_->setObjectName(Text(field_.objectName) + QStringLiteral("Add"));
-        remove_->setObjectName(Text(field_.objectName) + QStringLiteral("Remove"));
-    }
+    // 描述写了 count/add/removeObjectName 时用它（沿用旧页面名字），否则是 objectName 加后缀。
+    const auto name = [&](const std::string& own, const char* suffix) {
+        return !own.empty() ? Text(own) : field_.objectName.empty() ? QString() : Text(field_.objectName) + QLatin1String(suffix);
+    };
+    count_->setObjectName(name(field_.countObjectName, "Count"));
+    add_->setObjectName(name(field_.addObjectName, "Add"));
+    remove_->setObjectName(name(field_.removeObjectName, "Remove"));
     layout->addLayout(buttons_);
 
     connect(table_, &QTableWidget::cellChanged, this, &MapSettingsTable::EditCell);

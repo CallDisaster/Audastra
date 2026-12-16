@@ -330,7 +330,8 @@ MapSettingField ParseField(const Json& json, std::size_t index, bool legacyAllow
         break;
     }
     case MapSettingType::Rawcodes: {
-        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "maxItems", "objectType", "removeText", "inspector"}, where);
+        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "maxItems", "objectType", "removeText", "inspector",
+            "countObjectName", "removeObjectName"}, where);
         const auto maxItems = SmallInteger(json, "maxItems", 1, 1024, where);
         field.maxItems = maxItems < 0 ? 64 : static_cast<std::size_t>(maxItems);
         field.objectType = String(json, "objectType", 16, where);
@@ -360,7 +361,8 @@ MapSettingField ParseField(const Json& json, std::size_t index, bool legacyAllow
             Bad(where + "：派生列只给表格。");
         break;
     case MapSettingType::Table: {
-        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "columns", "maxRows"}, where);
+        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "columns", "maxRows", "countObjectName", "addObjectName",
+            "removeObjectName"}, where);
         field.items = ParseItems(json, "columns", where, true, legacyAllowed);
         const auto maxRows = SmallInteger(json, "maxRows", 1, 4096, where);
         field.maxItems = maxRows < 0 ? 256 : static_cast<std::size_t>(maxRows);
@@ -370,6 +372,13 @@ MapSettingField ParseField(const Json& json, std::size_t index, bool legacyAllow
         break;
     }
     ParseCommon(json, field, where, legacyAllowed);
+    for (auto [name, target] : {std::pair{"countObjectName", &field.countObjectName}, std::pair{"addObjectName", &field.addObjectName},
+             std::pair{"removeObjectName", &field.removeObjectName}}) {
+        *target = String(json, name, 96, where);
+        if (target->empty()) continue;
+        if (!legacyAllowed) Bad(where + " 的 " + name + " 只给沿用旧界面名字的安装目录插件。");
+        if (!ObjectName(*target)) Bad(where + " 的 " + name + " 只能用字母、数字和下划线。");
+    }
     if (const auto* always = Member(json, "always")) {
         if (!always->is_boolean()) Bad(where + " 的 always 要是布尔值。");
         field.always = always->get<bool>();

@@ -85,6 +85,9 @@ struct MapSettingField {
     // rawcodes 的 "inspector"：物体编辑器里给当前对象一个勾选（在不在这个集合里），文字 inspectorText，
     // objectName 只给沿用旧界面名字的安装目录插件。要写 objectType（只在这一类对象上显示）。
     std::string inspectorText, inspectorObjectName;
+    // rawcodes、table：计数、添加、删除控件的 objectName。没写时是 objectName 加 Count、Add、Remove；
+    // 只给沿用旧界面名字的安装目录插件（WarVK 填回旧页面的名字）。rawcodes 没有添加按钮，不写 addObjectName。
+    std::string countObjectName, addObjectName, removeObjectName;
     // switch：不设置时实际按 impliedJson 生效的条件（如设了太阳方向时天体运行按关写出）。界面显示实际值，不改存储。
     std::vector<MapSettingCondition> impliedWhen;
     std::string impliedJson;

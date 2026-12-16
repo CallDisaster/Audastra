@@ -182,6 +182,24 @@ void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
     auto* oldPage = new Modules::MapWarVKPage(project, &host, {}, report, false, &host);
     auto* newPage = new Modules::MapPluginSettingsPage(project, "warvk", &host, {}, report, false, &host);
     QCOMPARE(newPage->objectName(), oldPage->objectName());
+    // 平台设计 §11.6“界面入口 objectName 不变”：旧页面上每个有名字的控件，通用页上都有同名同类的（渲染会话 12-16）。
+    {
+        QStringList names;
+        for (auto* widget : oldPage->findChildren<QWidget*>())
+            if (!widget->objectName().isEmpty() && !widget->objectName().startsWith(QLatin1String("qt_")))
+                names << widget->objectName();
+        names << oldPage->objectName();
+        names.removeDuplicates();
+        names.sort();
+        QCOMPARE(names.size(), qsizetype{28});
+        for (const auto& name : names) {
+            auto* before = name == oldPage->objectName() ? oldPage : oldPage->findChild<QWidget*>(name);
+            auto* after = name == newPage->objectName() ? newPage : newPage->findChild<QWidget*>(name);
+            QVERIFY2(after, qPrintable(name + QStringLiteral(" 在通用页上不见了")));
+            QVERIFY2(name == oldPage->objectName() || QString::fromLatin1(before->metaObject()->className()) == QString::fromLatin1(after->metaObject()->className()),
+                qPrintable(name + QStringLiteral("：") + before->metaObject()->className() + QStringLiteral(" / ") + after->metaObject()->className()));
+        }
+    }
     const auto captions = [](QWidget* page) {
         QStringList texts;
         for (auto* form : page->findChildren<QFormLayout*>())
@@ -250,8 +268,8 @@ void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
             const auto [a, b] = both.template operator()<QListWidget>("mapWarVKFarTypes");
             QVERIFY(a && b && a->count() == b->count());
             for (int i = 0; i < a->count(); ++i) QCOMPARE(b->item(i)->text(), a->item(i)->text());
-            QCOMPARE(newPage->findChild<QLabel*>("mapWarVKFarTypesCount")->text(), oldPage->findChild<QLabel*>("mapWarVKFarCount")->text());
-            QCOMPARE(newPage->findChild<QPushButton*>("mapWarVKFarTypesRemove")->text(), oldPage->findChild<QPushButton*>("mapWarVKRemoveFar")->text());
+            QCOMPARE(newPage->findChild<QLabel*>("mapWarVKFarCount")->text(), oldPage->findChild<QLabel*>("mapWarVKFarCount")->text());
+            QCOMPARE(newPage->findChild<QPushButton*>("mapWarVKRemoveFar")->text(), oldPage->findChild<QPushButton*>("mapWarVKRemoveFar")->text());
         }
         {
             const auto [a, b] = both.template operator()<QTableWidget>("mapWarVKPointLights");
@@ -273,9 +291,9 @@ void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
                         qPrintable(QStringLiteral("%1 cell %2,%3: %4 / %5").arg(when).arg(row).arg(column).arg(x->text(), y->text())));
                 }
             }
-            QCOMPARE(newPage->findChild<QLabel*>("mapWarVKPointLightsCount")->text(), oldPage->findChild<QLabel*>("mapWarVKPointLightCount")->text());
-            QCOMPARE(newPage->findChild<QPushButton*>("mapWarVKPointLightsAdd")->text(), oldPage->findChild<QPushButton*>("mapWarVKAddPointLight")->text());
-            QCOMPARE(newPage->findChild<QPushButton*>("mapWarVKPointLightsRemove")->text(),
+            QCOMPARE(newPage->findChild<QLabel*>("mapWarVKPointLightCount")->text(), oldPage->findChild<QLabel*>("mapWarVKPointLightCount")->text());
+            QCOMPARE(newPage->findChild<QPushButton*>("mapWarVKAddPointLight")->text(), oldPage->findChild<QPushButton*>("mapWarVKAddPointLight")->text());
+            QCOMPARE(newPage->findChild<QPushButton*>("mapWarVKRemovePointLight")->text(),
                 oldPage->findChild<QPushButton*>("mapWarVKRemovePointLight")->text());
         }
         const auto [a, b] = both.template operator()<QLabel>("mapWarVKProblem");
@@ -309,7 +327,7 @@ void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
     QVERIFY(project.QueryWarVKMapSettings().value->celestialMotion == std::optional<bool>(true));
     auto* far = newPage->findChild<QListWidget*>("mapWarVKFarTypes");
     far->item(0)->setSelected(true);
-    newPage->findChild<QPushButton*>("mapWarVKFarTypesRemove")->click();
+    newPage->findChild<QPushButton*>("mapWarVKRemoveFar")->click();
     QTRY_COMPARE(undo->count(), 3);
     QCOMPARE(project.QueryWarVKMapSettings().value->farDoodadTypes, std::vector<std::string>{"ZPfs"});
     auto* table = newPage->Table("light.point")->Table();

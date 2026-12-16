@@ -360,10 +360,11 @@ void MapPluginSettingsPage::AddField(QFormLayout* form, const MapSettingField& f
         auto* remove = new QPushButton(field.removeText.empty() ? tr("移除所选") : Text(field.removeText), box);
         buttons->addWidget(remove);
         boxLayout->addLayout(buttons);
-        if (!field.objectName.empty()) {
-            count->setObjectName(Text(field.objectName) + QStringLiteral("Count"));
-            remove->setObjectName(Text(field.objectName) + QStringLiteral("Remove"));
-        }
+        // 描述写了 count/removeObjectName 时用它（沿用旧页面名字），否则是 objectName 加后缀。
+        if (!field.countObjectName.empty()) count->setObjectName(Text(field.countObjectName));
+        else if (!field.objectName.empty()) count->setObjectName(Text(field.objectName) + QStringLiteral("Count"));
+        if (!field.removeObjectName.empty()) remove->setObjectName(Text(field.removeObjectName));
+        else if (!field.objectName.empty()) remove->setObjectName(Text(field.objectName) + QStringLiteral("Remove"));
         AddCaption(form, Text(field.text), key, box);
         bindings_.push_back({[this, list, count, remove, f, key] {
             if (!f->objectType.empty() && !project_.standardCatalog_) (void)QtProject::EnsureProjectObjectCatalog(project_);
