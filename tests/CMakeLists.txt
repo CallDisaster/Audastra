@@ -1,4 +1,6 @@
 include_directories("${WAR3_RENDER_CORE_SOURCE_DIR}/tests")
+# tests/support/PluginPackageFixture.h 从这里读 WarVK 包的原生 Agent 工具描述（plugins/warvk/tools/*.json）。
+add_compile_definitions(AUDASTRA_WARVK_PACKAGE_SOURCE="${PROJECT_SOURCE_DIR}/plugins/warvk")
 add_executable(war3-map-ui-number-format-tests "${PROJECT_SOURCE_DIR}/src/WarcraftRuntime32/fixtures/UiNumberFormatTests.cpp")
 target_include_directories(war3-map-ui-number-format-tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_compile_options(war3-map-ui-number-format-tests PRIVATE /utf-8 /W4 /permissive-)

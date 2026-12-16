@@ -172,6 +172,26 @@ PackageScan ScanPackage(std::string_view id, const std::filesystem::path& plugin
         package.mapSettings = InstalledMapSettings{settings.title, MapSettingsMemberPath(id, settings),
             std::make_shared<const std::vector<std::byte>>(std::move(*bytes.value))};
     }
+    // 原生 Agent 工具（R4 第 3 项）：描述文件在包里且合法；和编辑器的处理函数清单逐项对上，对不上整包按装坏处理。
+    for (const auto& declared : manifest.value->contributes.nativeTools) {
+        const auto* file = findFile(declared.path);
+        if (!file) return fail({Error("PLUGIN_PACKAGE_FILE_MISSING", "清单声明的 Agent 工具描述 " + declared.path + " 不在插件包里。")});
+        auto bytes = IO::ReadFileBytes(root / IO::PathFromUtf8(file->relative), kNativeToolFileMaxBytes);
+        if (!bytes.Succeeded() || !bytes.value)
+            return fail({Error("PLUGIN_PACKAGE_FILE_MISSING", "插件包里的 Agent 工具描述 " + declared.path + " 读不了。")});
+        auto tool = ParseInstalledNativeTool(*bytes.value);
+        if (!tool.Succeeded() || !tool.value) return fail(std::move(tool.diagnostics));
+        if (std::any_of(package.nativeTools.begin(), package.nativeTools.end(), [&](const InstalledNativeTool& item) { return item.name == tool.value->name; }))
+            return fail({Error("PLUGIN_NATIVE_TOOL_DUPLICATE", "Agent 工具 " + tool.value->name + " 声明了两次。")});
+        package.nativeTools.push_back(std::move(*tool.value));
+    }
+    const auto implemented = OfficialNativeToolNames(id);
+    for (const auto& tool : package.nativeTools)
+        if (std::find(implemented.begin(), implemented.end(), tool.name) == implemented.end())
+            return fail({Error("PLUGIN_NATIVE_TOOL_UNKNOWN", "清单声明的 Agent 工具 " + tool.name + " 在这个编辑器里没有实现。")});
+    for (const auto name : implemented)
+        if (std::none_of(package.nativeTools.begin(), package.nativeTools.end(), [&](const InstalledNativeTool& item) { return item.name == name; }))
+            return fail({Error("PLUGIN_NATIVE_TOOL_MISSING", "编辑器为这个插件实现的 Agent 工具 " + std::string(name) + " 清单里没有声明。")});
     package.legacySettings = manifest.value->legacy.settingsKeys;
     package.assetChecks = manifest.value->contributes.assetChecks;
     if (manifest.value->unsafe) package.hooks = manifest.value->unsafe->hooks;

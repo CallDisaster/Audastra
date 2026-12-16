@@ -1,0 +1,78 @@
+{
+  "name": "world_surface_material_detail_set",
+  "description": "修改一套细节集；不存在时新建（放在最后一个细节集之后，没有细节集时放在第一个类型节之前），这时 values 可以为空（只建节头）。values 只改给出的键（normal、orm、albedo 为图片路径，正斜杠按反斜杠写；scale 为 8–65536 的数），null 表示删去该键。名字为字母、数字和 _ - .，1–64 个字符，区分大小写。imports、replace_existing、dry_run 同 world_surface_material_set。资源撤销栈上的一步；返回这套细节集的完整结果（含 used_by、图片通道统计与诊断）；改后有类型不再生效时 warnings 里有 SURFACE_MATERIAL_SECTION_STOPS_APPLYING。",
+  "permission": "edit",
+  "properties": {
+    "dry_run": {
+      "type": "boolean"
+    },
+    "imports": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "archive_path": {
+            "maxLength": 259,
+            "type": "string"
+          },
+          "disk_path": {
+            "maxLength": 1024,
+            "type": "string"
+          }
+        },
+        "required": [
+          "disk_path",
+          "archive_path"
+        ],
+        "type": "object"
+      },
+      "maxItems": 5,
+      "type": "array"
+    },
+    "name": {
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.-]+$",
+      "type": "string"
+    },
+    "replace_existing": {
+      "type": "boolean"
+    },
+    "values": {
+      "additionalProperties": false,
+      "properties": {
+        "albedo": {
+          "maxLength": 259,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "normal": {
+          "maxLength": 259,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "orm": {
+          "maxLength": 259,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scale": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "name"
+  ]
+}

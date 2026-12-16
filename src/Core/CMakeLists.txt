@@ -9,6 +9,7 @@ add_library(War3MapCore STATIC
     Campaign/CampaignInfo.cpp
     CapabilityRegistry.cpp
     PluginEntries.cpp
+    OfficialNativeParts.cpp
     MapArchiveInPlace.cpp
     MapBackupMigration.cpp
     MapArchiveSession.cpp

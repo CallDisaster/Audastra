@@ -13,10 +13,6 @@ using MapData::WarVKMapSettings;
 // 光照循环开关：default 为不设置（保持 WarVK 默认），on/off 写出 b:1 / b:0。
 QString SwitchText(const std::optional<bool>& value) { return !value ? QStringLiteral("default") : *value ? QStringLiteral("on") : QStringLiteral("off"); }
 
-QJsonObject SwitchSchema() { return {{"type", "string"}, {"enum", QJsonArray{"default", "on", "off"}}}; }
-
-QJsonObject NumberSchema(double minimum, double maximum) { return {{"type", "number"}, {"minimum", minimum}, {"maximum", maximum}}; }
-
 QJsonObject SettingsJson(QtProject::EditorProject& project) {
     const auto settings = project.QueryWarVKMapSettings();
     if (!settings.Succeeded() || !settings.value) return Mcp::Failure(settings);
@@ -251,80 +247,13 @@ Result<WarVKMapSettings> Merge(WarVKMapSettings settings, const QJsonObject& arg
     return Result<WarVKMapSettings>::Success(std::move(settings));
 }
 
-QJsonObject Rawcode() { return {{"type", "string"}, {"minLength", 4}, {"maxLength", 4}}; }
 } // namespace
 
-std::vector<LiveWarVKTool> LiveWarVKTools() {
-    std::vector<LiveWarVKTool> tools;
-    tools.push_back({"map_warvk_get", "读取地图设置 → WarVK：镜头远距上限、近裁剪、执行时机、远景装饰物类型、天空模型、太阳方向与颜色、"
-        "昼夜光照开关（含实际写出值）、云海、点光（含新建命令文本与投影）、点光阴影设置（point_light_config）、保存时写出的指令、"
-        "提醒（warnings），以及当前地形的地面范围与云海盒。",
-        Mcp::ToolPermission::Query, {}, {}, [](QtProject::EditorProject& project, const QJsonObject&) { return SettingsJson(project); }, {}});
-    QJsonObject set{
-        {"timing", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"timer", "main"}}}},
-        {"camera_limits", QJsonObject{{"type", "object"}, {"additionalProperties", false},
-            {"properties", QJsonObject{
-                {"enabled", QJsonObject{{"type", "boolean"}}},
-                {"max_distance", QJsonObject{{"type", "number"}, {"minimum", MapData::kWarVKCameraMaxDistanceMin},
-                    {"maximum", MapData::kWarVKCameraMaxDistanceMax}}},
-                {"near_clip", QJsonObject{{"type", "number"}, {"minimum", MapData::kWarVKCameraNearClipMin},
-                    {"maximum", MapData::kWarVKCameraNearClipMax}}}}},
-            {"required", QJsonArray{"enabled"}}}},
-        {"far_doodad_types", QJsonObject{{"type", "array"}, {"maxItems", static_cast<int>(MapData::kWarVKMaxFarDoodadTypes)},
-            {"items", Rawcode()}}},
-        {"sky_model", QJsonObject{{"type", "string"}, {"maxLength", static_cast<int>(MapData::kWarVKSkyModelMaxBytes)}}},
-        {"sun_direction", QJsonObject{{"type", "object"}, {"additionalProperties", false},
-            {"properties", QJsonObject{
-                {"enabled", QJsonObject{{"type", "boolean"}}},
-                {"azimuth", QJsonObject{{"type", "number"}, {"minimum", 0}, {"exclusiveMaximum", MapData::kWarVKSunAzimuthMax}}},
-                {"elevation", NumberSchema(MapData::kWarVKSunElevationMin, MapData::kWarVKSunElevationMax)}}},
-            {"required", QJsonArray{"enabled"}}}},
-        {"sun_color", QJsonObject{{"type", "object"}, {"additionalProperties", false},
-            {"properties", QJsonObject{
-                {"enabled", QJsonObject{{"type", "boolean"}}},
-                {"red", NumberSchema(0, 1)}, {"green", NumberSchema(0, 1)}, {"blue", NumberSchema(0, 1)},
-                {"intensity", NumberSchema(0, MapData::kWarVKSunIntensityMax)}}},
-            {"required", QJsonArray{"enabled"}}}},
-        {"celestial_motion", SwitchSchema()},
-        {"time_color_grading", SwitchSchema()},
-        {"cloud_sea", QJsonObject{{"type", "object"}, {"additionalProperties", false},
-            {"properties", QJsonObject{
-                {"enabled", QJsonObject{{"type", "boolean"}}},
-                {"top", NumberSchema(-MapData::kWarVKCoordinateMax, MapData::kWarVKCoordinateMax)},
-                {"cover", NumberSchema(0, 1)}}},
-            {"required", QJsonArray{"enabled"}}}},
-        {"point_lights", QJsonObject{{"type", "array"}, {"maxItems", static_cast<int>(MapData::kWarVKMaxPointLights)},
-            {"items", QJsonObject{{"type", "object"}, {"additionalProperties", false},
-                {"properties", QJsonObject{
-                    {"id", QJsonObject{{"type", "string"}, {"pattern", "^[1-9][0-9]{0,19}$"}}},
-                    {"x", NumberSchema(-MapData::kWarVKCoordinateMax, MapData::kWarVKCoordinateMax)},
-                    {"y", NumberSchema(-MapData::kWarVKCoordinateMax, MapData::kWarVKCoordinateMax)},
-                    {"z", NumberSchema(-MapData::kWarVKCoordinateMax, MapData::kWarVKCoordinateMax)},
-                    {"radius", NumberSchema(MapData::kWarVKPointLightRadiusMin, MapData::kWarVKPointLightRadiusMax)},
-                    {"red", NumberSchema(0, 1)}, {"green", NumberSchema(0, 1)}, {"blue", NumberSchema(0, 1)},
-                    {"intensity", NumberSchema(0, MapData::kWarVKPointLightIntensityMax)},
-                    {"casts_shadow", QJsonObject{{"type", "boolean"}}}}},
-                {"required", QJsonArray{"x", "y", "z"}}}}}},
-        {"point_light_config", QJsonObject{{"type", "object"}, {"additionalProperties", false},
-            {"properties", QJsonObject{
-                {"enabled", QJsonObject{{"type", "boolean"}}},
-                {"resolution", QJsonObject{{"type", "integer"}, {"enum", QJsonArray{128, 256, 512, 1024, 2048}}}},
-                {"bias", NumberSchema(0, MapData::kWarVKPointShadowBiasMax)}}},
-            {"required", QJsonArray{"enabled"}}}}};
-    tools.push_back({"map_warvk_set", "修改地图设置 → WarVK（只改给出的项；camera_limits.enabled=false 取消镜头限制，far_doodad_types 整表替换，"
-        "超过 16 个拒绝；sky_model 为天空模型路径，空串取消，超过 259 字节拒绝，正斜杠按反斜杠写；"
-        "sun_direction 的 azimuth 同单位朝向（0 东、90 北），elevation 为仰角，写出光线方向向量；sun_color 各分量 0–1、强度 0–10；"
-        "celestial_motion / time_color_grading 为昼夜光照循环开关，default 为不设置：设了太阳方向/颜色时不设置按 off 写出，"
-        "on 会让日夜循环每帧覆盖方向/颜色（返回 warnings），time_color_grading 同时开关整个昼夜系统；"
-        "cloud_sea 为云海，top 为盒顶世界 z、cover 为覆盖度 0–1，盒子按地图中心、1.5 倍地图尺寸和最低地面以下 100 计算，"
-        "顶高不高于盒底或盒高超过水平尺寸时保存拒绝，见 map_warvk_get 的 map_ground 与 cloud_sea_box；"
-        "point_lights 整表替换点光（最多 16 盏），给 id 的保留、不给的分配新 id，半径默认 600、颜色默认白、强度默认 1，"
-        "casts_shadow 为投影（游戏里同时只有 1 盏投影：按 强度×颜色峰值×半径²/(1+到镜头距离²) 排第一的那盏）；"
-        "保存时在受管初始化里建，触发器引用不到；开着 WarVK 联动的测试由联动建；"
-        "游戏里点光建成即画，投影的灯写 setShadowEnabled；"
-        "point_light_config 为点光阴影设置（enabled=true 写 pointLight.setShadowConfig，分辨率 128–2048 的 2 的幂、默认 1024，"
-        "偏移 0–10、默认 0.05；不写时用默认值，写过后没有命令能撤销）。"
-        "一次调用是地图设置撤销栈上的一条记录。", Mcp::ToolPermission::Edit, set, {}, {},
+std::vector<NativeToolHandler> WarVKNativeToolHandlers() {
+    std::vector<NativeToolHandler> handlers;
+    handlers.push_back({Plugins::kWarVKPluginId, "map_warvk_get",
+        [](QtProject::EditorProject& project, const QJsonObject&) { return SettingsJson(project); }, {}});
+    handlers.push_back({Plugins::kWarVKPluginId, "map_warvk_set", {},
         [](QtProject::EditorProject& project, const QJsonObject& arguments) -> QJsonObject {
             const auto current = project.QueryWarVKMapSettings();
             if (!current.Succeeded() || !current.value) return Mcp::Failure(current);
@@ -334,17 +263,15 @@ std::vector<LiveWarVKTool> LiveWarVKTools() {
             if (!status.Succeeded()) return Mcp::Failure(status);
             return SettingsJson(project);
         }});
-    tools.push_back({"map_warvk_far_doodad_set", "把一个装饰物类型标为或取消 WarVK 远景（同物编装饰物的“远景”勾选）；已标 16 个时第 17 个拒绝。",
-        Mcp::ToolPermission::Edit, QJsonObject{{"rawcode", Rawcode()}, {"far", QJsonObject{{"type", "boolean"}}}},
-        QJsonArray{"rawcode", "far"}, {},
+    handlers.push_back({Plugins::kWarVKPluginId, "map_warvk_far_doodad_set", {},
         [](QtProject::EditorProject& project, const QJsonObject& arguments) -> QJsonObject {
             const auto status = project.SetWarVKFarDoodadType(arguments.value("rawcode").toString().toStdString(),
                 arguments.value("far").toBool());
             if (!status.Succeeded()) return Mcp::Failure(status);
             return SettingsJson(project);
         }});
-    AppendSurfaceMaterialTools(tools);
-    return tools;
+    AppendSurfaceMaterialHandlers(handlers);
+    return handlers;
 }
 
 } // namespace War3Map::QtApp

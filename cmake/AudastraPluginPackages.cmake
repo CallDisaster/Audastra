@@ -19,6 +19,14 @@ endfunction()
 # 目录用 TARGET_FILE_DIR（CMP0112：不隐含对程序的依赖，所以没有环）。
 function(audastra_add_warvk_plugin_package)
     set(manifest "${CMAKE_BINARY_DIR}/plugin-packages/warvk/plugin.json")
+    # 原生 Agent 工具的描述（R4 第 3 项）：名单写死，和 plugin.json.in 的 nativeTools 一致，增删工具两处一起改。
+    set(warvk_tools)
+    foreach(tool IN ITEMS map_test_prepare_warvk_link map_warvk_get map_warvk_set map_warvk_far_doodad_set
+            world_surface_material_list world_surface_material_get world_surface_material_set world_surface_material_remove
+            world_surface_material_validate world_surface_material_detail_list world_surface_material_detail_set
+            world_surface_material_detail_remove)
+        list(APPEND warvk_tools "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/tools/${tool}.json")
+    endforeach()
     _audastra_configure_warvk_manifest("${manifest}")
     set(programs)
     set(commands)
@@ -36,6 +44,8 @@ function(audastra_add_warvk_plugin_package)
                 "${package_dir}/skills/warvk/SKILL.md"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/map-settings.json"
                 "${package_dir}/map-settings.json"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${package_dir}/tools"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${warvk_tools} "${package_dir}/tools"
             # 旧构建放在程序旁的 Vulkan 后端已不再加载，删掉，免得误以为还在用它。
             COMMAND "${CMAKE_COMMAND}" -E rm -f "${output_dir}/war3-render-vulkan.dll")
         if(AUDASTRA_VULKAN_RENDER_BACKEND)
@@ -51,7 +61,7 @@ function(audastra_add_warvk_plugin_package)
     endif()
     add_custom_target(audastra-warvk-package ALL ${commands}
         DEPENDS "${manifest}" "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/skills/warvk/SKILL.md"
-            "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/map-settings.json"
+            "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/map-settings.json" ${warvk_tools}
         COMMENT "Assembling plugins/warvk next to ${programs}" VERBATIM)
     if(AUDASTRA_VULKAN_RENDER_BACKEND)
         add_dependencies(audastra-warvk-package war3-render-vulkan)

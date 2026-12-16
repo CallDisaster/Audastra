@@ -6,6 +6,7 @@
 // Core 里的查询，界面、MCP、脚本生成和渲染提示共用；不依赖 Qt。
 
 #include "War3MapCore/Types.h"
+#include "War3MapCore/Plugins/OfficialNativeParts.h"
 #include "War3MapCore/Plugins/PluginContributions.h"
 
 #include <cstddef>
@@ -59,6 +60,7 @@ struct InstalledPluginPackage {
     std::vector<std::pair<std::string, std::string>> legacySettings;
     std::vector<AssetCheckDecl> assetChecks;  // 清单 contributes.assetChecks
     std::vector<PluginHookDecl> hooks;        // 清单 unsafe.hooks：编辑器按它登记官方插件的 hook，插件页照它列“底层改动”
+    std::vector<InstalledNativeTool> nativeTools;  // 清单 contributes.nativeTools（扫描时已和 OfficialNativeToolNames 对上）
 };
 // 核对没过的包，按不在处理。visible：安装清单列了这个包却对不上（装坏了），启动时要让作者看见；
 // 安装清单没列（例如拷进正式版的）只在插件页写原因。

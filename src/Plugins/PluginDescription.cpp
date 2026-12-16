@@ -126,7 +126,7 @@ std::vector<std::pair<std::string, std::size_t>> PluginContributionCounts(const 
         {"settings", c.settings.size()}, {"mapSettings", c.mapSettings.size()}, {"commands", c.commands.size()},
         {"mcpTools", c.mcpTools.size()}, {"saveValidators", c.saveValidators.size()}, {"scriptSections", c.scriptSections.size()},
         {"uiLibraries", c.uiLibraries.size()}, {"strings", c.strings.size()}, {"skills", c.skills.size()},
-        {"renderBackends", c.renderBackends.size()}, {"assetChecks", c.assetChecks.size()}};
+        {"renderBackends", c.renderBackends.size()}, {"assetChecks", c.assetChecks.size()}, {"nativeTools", c.nativeTools.size()}};
     std::vector<std::pair<std::string, std::size_t>> counts;
     for (const auto& key : c.Keys())
         for (const auto& item : all)

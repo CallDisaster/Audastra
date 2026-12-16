@@ -1,5 +1,8 @@
 #include "LiveEditorTools.h"
+#include "LiveEditorWarVKTools.h"
 #include "EditorProject.h"
+#include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/Render/SurfaceMaterialTable.h"
 #include "ProjectSurfaceMaterials.h"
 #include "ProjectOpen.h"
 #include "ProjectLuaModules.h"
@@ -399,6 +402,7 @@ private slots:
     void PluginMapSettingsStoreMatchesWarVKAndKeepsUnknownKeys();
     void SurfaceMaterialToolsEditTableInOneAssetStep();
     void WarVKToolsFollowPluginSwitch();
+    void WarVKNativeToolsKeepTheirDefinitions();
     void WarVKLinkPrepareGoesThroughHost();
 };
 
@@ -450,6 +454,69 @@ void LiveEditorToolsTests::WarVKToolsFollowPluginSwitch() {
     QCOMPARE(int(disabled.size()), int(enabled.size()) - warvkCount);
     for (const auto& name : disabled) QVERIFY2(enabled.contains(name), qPrintable(name));
     for (const auto& name : warvkTools) QVERIFY2(!disabled.contains(name), qPrintable(name));
+}
+
+// R4 第 3 项：WarVK 的 12 个工具的名字、说明和参数搬进包里的 tools/*.json，处理函数按（插件 id，工具名）在编辑器的表里查。
+// tools/list 里的样子和搬之前逐项相同（金样取自 0.5 的 tools/list）；包里的参数和编辑器的数据表不脱节；
+// 处理函数表和允许清单一致；没装包或作者关了入口时一个都不登记。
+void LiveEditorToolsTests::WarVKNativeToolsKeepTheirDefinitions() {
+    using namespace War3Map::Plugins;
+    QFile goldenFile(QStringLiteral(AUDASTRA_WARVK_NATIVE_TOOLS_GOLDEN));
+    QVERIFY(goldenFile.open(QIODevice::ReadOnly));
+    const auto golden = QJsonDocument::fromJson(goldenFile.readAll()).array();
+    QCOMPARE(golden.size(), qsizetype{12});
+    QStringList handled;
+    for (const auto& handler : War3Map::QtApp::WarVKNativeToolHandlers()) {
+        QCOMPARE(QString::fromUtf8(handler.pluginId.data(), qsizetype(handler.pluginId.size())), QStringLiteral("warvk"));
+        QVERIFY(int(bool(handler.query)) + int(bool(handler.handler)) + int(bool(handler.invoke)) == 1);
+        handled << handler.name;
+    }
+    handled << QStringLiteral("map_test_prepare_warvk_link");  // 工具宿主自己登记（转给测试服务）
+    QStringList allowed;
+    for (const auto name : OfficialNativeToolNames(kWarVKPluginId)) allowed << QString::fromUtf8(name.data(), qsizetype(name.size()));
+    handled.sort(); allowed.sort();
+    QCOMPARE(handled, allowed);
+    {
+        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
+        Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+        const auto tools = f.tools->Tools();
+        for (const auto& expected : golden) {
+            const auto name = expected.toObject().value("name").toString();
+            QJsonObject actual;
+            for (const auto& tool : tools)
+                if (tool.toObject().value("name").toString() == name) actual = tool.toObject();
+            QVERIFY2(!actual.isEmpty(), qPrintable(name));
+            QCOMPARE(QJsonObject({{"name", actual.value("name")}, {"description", actual.value("description")},
+                {"inputSchema", actual.value("inputSchema")}}), expected.toObject());
+        }
+        // 包里的参数和编辑器的数据表一致：表面材质的键、WarVK 设置的上限。
+        const auto schemaOf = [&](const QString& name) {
+            for (const auto& tool : tools)
+                if (tool.toObject().value("name").toString() == name) return tool.toObject().value("inputSchema").toObject().value("properties").toObject();
+            return QJsonObject{};
+        };
+        const auto keysOf = [](const auto& table) {
+            QStringList keys;
+            for (const auto& key : table) keys << QString::fromUtf8(key.name.data(), qsizetype(key.name.size()));
+            keys.sort();
+            return keys;
+        };
+        QCOMPARE(schemaOf("world_surface_material_set").value("values").toObject().value("properties").toObject().keys(),
+            keysOf(War3Map::Render::kSurfaceMaterialKeys));
+        QCOMPARE(schemaOf("world_surface_material_detail_set").value("values").toObject().value("properties").toObject().keys(),
+            keysOf(War3Map::Render::kSurfaceMaterialDetailKeys));
+        const auto set = schemaOf("map_warvk_set");
+        QCOMPARE(set.value("point_lights").toObject().value("maxItems").toInt(), int(War3Map::MapData::kWarVKMaxPointLights));
+        QCOMPARE(set.value("far_doodad_types").toObject().value("maxItems").toInt(), int(War3Map::MapData::kWarVKMaxFarDoodadTypes));
+        QCOMPARE(set.value("sky_model").toObject().value("maxLength").toInt(), int(War3Map::MapData::kWarVKSkyModelMaxBytes));
+    }
+    for (const auto entries : {War3Map::Testing::WarVKEntries::DisabledByUser}) {
+        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present, entries);
+        Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+        for (const auto& name : allowed) QVERIFY2(!f.tools->RegisteredToolNames().contains(name), qPrintable(name));
+    }
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    for (const auto& name : allowed) QVERIFY2(!f.tools->RegisteredToolNames().contains(name), qPrintable(name));
 }
 
 void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {

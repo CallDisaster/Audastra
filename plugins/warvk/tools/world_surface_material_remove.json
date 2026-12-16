@@ -1,0 +1,18 @@
+{
+  "name": "world_surface_material_remove",
+  "description": "删除一个类型的表面材质：删去它的每一节（从节头到下一节头之前；紧挨下一节头的注释属于下一节，保留）。资源撤销栈上的一步；dry_run=true 不改地图。不删除图片文件，也不删它用到的细节集。",
+  "permission": "edit",
+  "properties": {
+    "dry_run": {
+      "type": "boolean"
+    },
+    "rawcode": {
+      "maxLength": 4,
+      "minLength": 4,
+      "type": "string"
+    }
+  },
+  "required": [
+    "rawcode"
+  ]
+}

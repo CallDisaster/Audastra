@@ -1,0 +1,19 @@
+{
+  "name": "map_warvk_far_doodad_set",
+  "description": "把一个装饰物类型标为或取消 WarVK 远景（同物编装饰物的“远景”勾选）；已标 16 个时第 17 个拒绝。",
+  "permission": "edit",
+  "properties": {
+    "far": {
+      "type": "boolean"
+    },
+    "rawcode": {
+      "maxLength": 4,
+      "minLength": 4,
+      "type": "string"
+    }
+  },
+  "required": [
+    "rawcode",
+    "far"
+  ]
+}

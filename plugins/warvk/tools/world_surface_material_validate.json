@@ -1,0 +1,22 @@
+{
+  "name": "world_surface_material_validate",
+  "description": "校验表面材质表（整表，或给 rawcode 只校验一种类型和它 detailSets 里写的细节集）：表级（坏行、未知键、同名节、超过 256 种类型或 64 套细节集、表面类型没有图片、整行无效的 detailSets、找不到或没有图的细节集、两套以上没有遮罩、遮罩不起作用、detailNormal 等被细节集替换）、类型级（不是装饰物/可破坏物、没有摆放、按遮罩混合时视口不画细节层、遮罩没有 alpha 而 A 通道配了细节集、用到的细节集有错误）、细节集级（没有类型用到、没有图片）、图片级（不存在、格式游戏读不了、尺寸、平法线、非切线空间法线、常数 ORM、近镜面、金属使 ORM 不能压缩、细节图平均值近 0）。错误只有：图片不存在或读不了、格式游戏读不了、任一边超过 8192、整行无效的 detailSets。",
+  "permission": "query",
+  "properties": {
+    "limit": {
+      "maximum": 256,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "offset": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "rawcode": {
+      "maxLength": 4,
+      "minLength": 4,
+      "type": "string"
+    }
+  },
+  "required": []
+}

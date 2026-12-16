@@ -155,6 +155,11 @@ void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
     const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present, War3Map::Testing::WarVKEntries::Shown,
         std::make_shared<const std::vector<std::byte>>(*schemaBytes.value));
     QCOMPARE(Modules::MapSettingsLogicPluginIds(), std::vector<std::string_view>{"warvk"});  // 补充逻辑名单（R5 删除）
+    // 名单和允许清单（Plugins/OfficialNativeParts.h）一致。
+    std::vector<std::string_view> allowed;
+    for (const auto& part : War3Map::Plugins::OfficialNativeParts())
+        if (part.kind == War3Map::Plugins::OfficialNativePartKind::MapSettingsLogic) allowed.push_back(part.pluginId);
+    QVERIFY(Modules::MapSettingsLogicPluginIds() == allowed);
     const std::string ini = "schema=1\ntiming=main\ncamera.limits=300000,4.25\ndoodad.far=LTlt,ZPfs\nsky.model=Sky\\A.mdx\n"
         "sun.direction=12.345,30\nsun.color=0.8,0.6,0.4,2\nlighting.timeColorGrading=1\ncloud.sea=1200,0.85\n"
         "light.pointShadow=512,0.1\nlight.point.1=100,200,300,600,1,0.5,0.25,1\nlight.point.3=-50,0,10,800,1,1,1,2,1\n";

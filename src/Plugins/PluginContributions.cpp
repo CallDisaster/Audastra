@@ -21,8 +21,8 @@ constexpr std::size_t kMaxOwnedMemberBytes = 16 * 1024 * 1024;
 constexpr std::size_t kMaxItems = 256;
 
 // 清单 schema 里贡献键的固定顺序；Keys() 和未知键检查都用它。
-constexpr std::array<std::string_view, 12> kKeys{"ownedMembers", "settings", "mapSettings", "commands", "mcpTools",
-    "saveValidators", "scriptSections", "uiLibraries", "strings", "skills", "renderBackends", "assetChecks"};
+constexpr std::array<std::string_view, 13> kKeys{"ownedMembers", "settings", "mapSettings", "commands", "mcpTools",
+    "saveValidators", "scriptSections", "uiLibraries", "strings", "skills", "renderBackends", "assetChecks", "nativeTools"};
 constexpr std::array<std::string_view, 1> kAssetConditions{kAssetConditionGeosetOverGameLimit};
 
 struct Failure {
@@ -117,7 +117,7 @@ std::optional<std::string> PluginFile(const Fields& fields, std::string_view key
 bool PluginContributions::Empty() const noexcept {
     return ownedMembers.empty() && settings.empty() && mapSettings.empty() && commands.empty() && mcpTools.empty()
         && saveValidators.empty() && scriptSections.empty() && uiLibraries.empty() && strings.empty() && skills.empty()
-        && renderBackends.empty() && assetChecks.empty();
+        && renderBackends.empty() && assetChecks.empty() && nativeTools.empty();
 }
 
 bool PluginContributions::NeedsLua() const noexcept {
@@ -127,7 +127,7 @@ bool PluginContributions::NeedsLua() const noexcept {
 std::vector<std::string> PluginContributions::Keys() const {
     const std::array<bool, kKeys.size()> present{!ownedMembers.empty(), !settings.empty(), !mapSettings.empty(),
         !commands.empty(), !mcpTools.empty(), !saveValidators.empty(), !scriptSections.empty(), !uiLibraries.empty(),
-        !strings.empty(), !skills.empty(), !renderBackends.empty(), !assetChecks.empty()};
+        !strings.empty(), !skills.empty(), !renderBackends.empty(), !assetChecks.empty(), !nativeTools.empty()};
     std::vector<std::string> keys;
     for (std::size_t index = 0; index < kKeys.size(); ++index)
         if (present[index]) keys.emplace_back(kKeys[index]);
@@ -343,10 +343,10 @@ Result<PluginContributions> ParseContributions(const Json& contributes, std::str
         if (failure) return Fail(failure->message);
     }
 
-    for (const auto key : {std::string_view("strings"), std::string_view("skills")}) {
+    for (const auto key : {std::string_view("strings"), std::string_view("skills"), std::string_view("nativeTools")}) {
         const auto* list = get(key);
         if (!list) continue;
-        auto& out = key == "strings" ? output.strings : output.skills;
+        auto& out = key == "strings" ? output.strings : key == "skills" ? output.skills : output.nativeTools;
         std::set<std::string> paths;
         failure = EachItem(*list, key, [&](const Fields& fields) -> std::optional<Failure> {
             static constexpr std::array<std::string_view, 1> kFields{"path"};

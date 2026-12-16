@@ -1,0 +1,15 @@
+{
+  "name": "world_surface_material_get",
+  "description": "读取一个类型的表面材质：全部字段（INI 原名 key、中文名 label、生效值、是否写了、最后一次写的值是否无效、默认值与范围）、未知键、同名节合并情况、分层细节（detail_sets：R/G/B/A 各通道写的细节集名、是否存在、是否有图、游戏里是否用到，以及是否按遮罩混合、是否因没有遮罩只用第一套）、每张图的格式/尺寸/哈希/通道统计（最小、平均、最大、标准差，金属像素数），以及这一类型的诊断和表级诊断。",
+  "permission": "query",
+  "properties": {
+    "rawcode": {
+      "maxLength": 4,
+      "minLength": 4,
+      "type": "string"
+    }
+  },
+  "required": [
+    "rawcode"
+  ]
+}

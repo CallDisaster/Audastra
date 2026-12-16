@@ -10,7 +10,9 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -74,6 +76,18 @@ private:
         Plugins::InstalledPluginPackage package{std::string(Plugins::kWarVKPluginId), "0.0.0", root, {}, {}, std::nullopt};
         // 和随包清单一样声明 mapTest.prepare 的“调用前”hook（编辑器按它挂 WarVK 的联动配对）。
         package.hooks.push_back({"mapTest.prepare", Plugins::PluginHookMode::Before, "联动配对", 0});
+        // 原生 Agent 工具：读源码里 plugins/warvk/tools/ 的描述，和随包的一样（缺了或坏了直接让测试失败）。
+#ifdef AUDASTRA_WARVK_PACKAGE_SOURCE
+        for (const auto name : Plugins::OfficialNativeToolNames(Plugins::kWarVKPluginId)) {
+            std::ifstream file(std::filesystem::path(AUDASTRA_WARVK_PACKAGE_SOURCE) / "tools" / (std::string(name) + ".json"), std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+            std::vector<std::byte> bytes(text.size());
+            std::transform(text.begin(), text.end(), bytes.begin(), [](char c) { return static_cast<std::byte>(c); });
+            auto tool = Plugins::ParseInstalledNativeTool(bytes);
+            if (!tool.Succeeded() || !tool.value) throw std::runtime_error("plugins/warvk/tools/" + std::string(name) + ".json 读不了或不合法");
+            package.nativeTools.push_back(std::move(*tool.value));
+        }
+#endif
         return package;
     }
 

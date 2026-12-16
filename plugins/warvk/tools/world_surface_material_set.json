@@ -1,0 +1,176 @@
+{
+  "name": "world_surface_material_set",
+  "description": "修改一个类型的表面材质：values 只改给出的键，值为 null 表示删去该键（同名节里的所有行），数值按最短十进制写出，图片路径的正斜杠按反斜杠写；detailSets 可给 \"a, b, -, d\" 或最多 4 项的数组（R、G、B、A 顺序，null、\"\" 或 \"-\" 为空通道），按“a, b, -, d”写出且不会写出空项，名字须是已有或之后再建的细节集（找不到的通道在游戏里跳过，校验给出提醒）；mask 是遮罩图路径（RGBA，第一套 UV），两套以上细节集需要它。类型不在表里时在表尾新加一节（最多 256 种）。imports 同时导入本机图片（{disk_path, archive_path}，最多 5 张，建议放 WarVK\\Materials\\），路径已有文件时须 replace_existing。表的其余行（注释、未知键、坏行、换行风格）原样保留。新表正文与导入的图片是资源撤销栈上的一步；dry_run=true 只返回结果与诊断，不改地图。返回该类型的完整结果（同 world_surface_material_get）；改后这一类型不再生效时 warnings 里有 SURFACE_MATERIAL_SECTION_STOPS_APPLYING。图片只用 .png .jpg .jpeg .bmp .tga，文件名建议只用 ASCII 字母、数字和 _ - .。",
+  "permission": "edit",
+  "properties": {
+    "dry_run": {
+      "type": "boolean"
+    },
+    "imports": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "archive_path": {
+            "maxLength": 259,
+            "type": "string"
+          },
+          "disk_path": {
+            "maxLength": 1024,
+            "type": "string"
+          }
+        },
+        "required": [
+          "disk_path",
+          "archive_path"
+        ],
+        "type": "object"
+      },
+      "maxItems": 5,
+      "type": "array"
+    },
+    "rawcode": {
+      "maxLength": 4,
+      "minLength": 4,
+      "type": "string"
+    },
+    "replace_existing": {
+      "type": "boolean"
+    },
+    "values": {
+      "additionalProperties": false,
+      "properties": {
+        "detailAlbedo": {
+          "maxLength": 259,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detailNormal": {
+          "maxLength": 259,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detailOrm": {
+          "maxLength": 259,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detailScale": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "detailSets": {
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxItems": 4,
+          "type": [
+            "string",
+            "array",
+            "null"
+          ]
+        },
+        "detailStrength": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "mask": {
+          "maxLength": 259,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metallic": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "normal": {
+          "maxLength": 259,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "normalScale": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "normalY": {
+          "enum": [
+            "gl",
+            "dx",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "occlusion": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "orm": {
+          "maxLength": 259,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roughness": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
+        "shader": {
+          "enum": [
+            "surface",
+            "water",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "specular": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "rawcode"
+  ]
+}

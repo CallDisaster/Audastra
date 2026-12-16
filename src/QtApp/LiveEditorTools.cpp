@@ -2515,22 +2515,6 @@ private:
                     });
                 });
         }
-        // 正式版不注册 WarVK 工具；地图里已有的设置照常保存。WarVK 迁出成插件前由编辑器代为登记。
-        toolSource_ = QStringLiteral("warvk");
-        if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId))
-            AddTool("map_test_prepare_warvk_link",
-                "只准备、不启动的 WarVK 联动测试：用当前编辑内容生成测试副本（与“测试”相同的准备流程，联动副本不建点光，由联动建），"
-                "编辑器开始等游戏连接（10 分钟内不连上即放弃），游戏由调用方带着返回的 environment 在别处启动。"
-                "返回 test_map 与 test_map_sha256、environment（WARVK_LIVELINK、WARVK_LIVELINK_PEER、WARVK_LIVELINK_PIPE）、"
-                "omitted_objects，以及 needs_launcher / launcher_needs（这张图正常测试时要由编辑器启动器装入的东西，不经启动器时须自行处理）。"
-                "副本在联动结束或下一次测试开始时清理；连上后用 map_test_result 读 warvk_live_link（含 game_camera）。只支持 JASS 地图",
-                Mcp::ToolPermission::External, Schema(IdentityProperties(), {"project_identity", "expected_revision"}),
-                [this](const QJsonObject& arguments) -> QJsonObject {
-                    if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
-                    const auto check = CheckContext(arguments, false, false);
-                    if (!check.value("ok").toBool()) return check;
-                    return ForwardMapTest("map_test_prepare_warvk_link", arguments);
-                });
         // 参数转换型的地图工具（LiveEditorWarVKTools.h）：补上身份与修订参数，写命令走统一写锁。
         const auto addLiveTool = [this](const LiveWarVKTool& definition) {
             auto properties = IdentityProperties();
@@ -2546,8 +2530,47 @@ private:
                     return check.value("ok").toBool() ? definition.query(project_, arguments) : check;
                 });
         };
-        if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId))
-            for (const auto& definition : LiveWarVKTools()) addLiveTool(definition);
+        // 官方插件包的原生 Agent 工具（R4 第 3 项）：名字、说明和参数来自包里的 tools/*.json，处理函数按（插件 id，工具名）
+        // 在下面这张表里查（允许清单 Plugins/OfficialNativeParts.h，R5 搬进 WarVK 的原生 DLL 后删除）。插件包没装、装坏了
+        // 或作者关了入口时不登记；地图里已有的数据照常保存。
+        auto nativeHandlers = WarVKNativeToolHandlers();
+        // 只准备、不启动的联动测试：转给测试服务（MapTestAgentActions.cpp）。
+        nativeHandlers.push_back({War3Map::Plugins::kWarVKPluginId, "map_test_prepare_warvk_link", {}, {},
+            [this](const QJsonObject& arguments) -> QJsonObject {
+                if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
+                const auto check = CheckContext(arguments, false, false);
+                if (!check.value("ok").toBool()) return check;
+                return ForwardMapTest("map_test_prepare_warvk_link", arguments);
+            }});
+        for (const auto& package : War3Map::Plugins::RegisteredInstalledPluginPackages().packages) {
+            if (!War3Map::Plugins::PluginEntriesShown(package.id)) continue;
+            toolSource_ = QString::fromStdString(package.id);
+            for (const auto& declared : package.nativeTools) {
+                const auto name = QString::fromStdString(declared.name);
+                const auto found = std::find_if(nativeHandlers.begin(), nativeHandlers.end(),
+                    [&](const NativeToolHandler& item) { return item.pluginId == package.id && item.name == name; });
+                if (found == nativeHandlers.end()) continue;  // 扫描时已逐项核对过，到这里不会缺
+                LiveWarVKTool definition;
+                definition.name = name;
+                definition.description = QString::fromStdString(declared.description);
+                definition.permission = declared.permission == "edit" ? Mcp::ToolPermission::Edit
+                    : declared.permission == "external" ? Mcp::ToolPermission::External : Mcp::ToolPermission::Query;
+                definition.properties = QJsonDocument::fromJson(QByteArray::fromStdString(declared.properties)).object();
+                for (const auto& key : declared.required) definition.required.append(QString::fromStdString(key));
+                definition.query = found->query;
+                definition.handler = found->handler;
+                if (!found->invoke) {
+                    addLiveTool(definition);
+                    continue;
+                }
+                auto properties = IdentityProperties();
+                for (auto field = definition.properties.begin(); field != definition.properties.end(); ++field)
+                    properties.insert(field.key(), field.value());
+                auto required = definition.required;
+                required.prepend("expected_revision"); required.prepend("project_identity");
+                AddTool(name, definition.description, definition.permission, Schema(properties, required), found->invoke);
+            }
+        }
         toolSource_ = QStringLiteral("core");
         // 插件的地图设置（R4）：通用读写，不随某个插件登记；插件不在时工具只读原字节。
         for (const auto& definition : LivePluginMapSettingsTools()) addLiveTool(definition);

@@ -1,0 +1,7 @@
+{
+  "name": "map_test_prepare_warvk_link",
+  "description": "只准备、不启动的 WarVK 联动测试：用当前编辑内容生成测试副本（与“测试”相同的准备流程，联动副本不建点光，由联动建），编辑器开始等游戏连接（10 分钟内不连上即放弃），游戏由调用方带着返回的 environment 在别处启动。返回 test_map 与 test_map_sha256、environment（WARVK_LIVELINK、WARVK_LIVELINK_PEER、WARVK_LIVELINK_PIPE）、omitted_objects，以及 needs_launcher / launcher_needs（这张图正常测试时要由编辑器启动器装入的东西，不经启动器时须自行处理）。副本在联动结束或下一次测试开始时清理；连上后用 map_test_result 读 warvk_live_link（含 game_camera）。只支持 JASS 地图",
+  "permission": "external",
+  "properties": {},
+  "required": []
+}

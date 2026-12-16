@@ -1,0 +1,7 @@
+{
+  "name": "map_warvk_get",
+  "description": "读取地图设置 → WarVK：镜头远距上限、近裁剪、执行时机、远景装饰物类型、天空模型、太阳方向与颜色、昼夜光照开关（含实际写出值）、云海、点光（含新建命令文本与投影）、点光阴影设置（point_light_config）、保存时写出的指令、提醒（warnings），以及当前地形的地面范围与云海盒。",
+  "permission": "query",
+  "properties": {},
+  "required": []
+}

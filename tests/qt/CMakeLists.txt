@@ -200,7 +200,8 @@ qt_add_executable(war3-map-live-editor-tools-tests LiveEditorToolsTests.cpp Terr
 target_include_directories(war3-map-live-editor-tools-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp")
 target_link_libraries(war3-map-live-editor-tools-tests PRIVATE War3MapEditor::QtProject War3MapEditor::McpProtocol War3MapEditor::ObjectResourceAdapter Qt6::Test)
 target_compile_definitions(war3-map-live-editor-tools-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN
-    AUDASTRA_WARVK_MAP_SETTINGS="${PROJECT_SOURCE_DIR}/plugins/warvk/map-settings.json")
+    AUDASTRA_WARVK_MAP_SETTINGS="${PROJECT_SOURCE_DIR}/plugins/warvk/map-settings.json"
+    AUDASTRA_WARVK_NATIVE_TOOLS_GOLDEN="${CMAKE_CURRENT_SOURCE_DIR}/data/warvk-native-tools-0.5.json")
 target_compile_options(war3-map-live-editor-tools-tests PRIVATE /W4 /permissive- /utf-8)
 target_compile_definitions(war3-map-live-editor-tools-tests PRIVATE AUDASTRA_TEST_BUNDLED_CLIENT="${AUDASTRA_UI_LIBRARY_BUNDLE_DIR}/AudastraUI/jass/AudastraUI.j"
     AUDASTRA_SDK_DIR="${PROJECT_SOURCE_DIR}/sdk/plugins")

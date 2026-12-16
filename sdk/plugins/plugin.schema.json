@@ -196,6 +196,10 @@
               "message": { "type": "string", "minLength": 1, "maxLength": 512 }
             }
           }
+        },
+        "nativeTools": {
+          "$comment": "只给随编辑器发布的官方插件包：每项是包里一个 Agent 工具描述文件（name、description、permission、properties、required），处理函数在编辑器里。第三方插件写了会被拒绝。",
+          "$ref": "#/$defs/files"
         }
       }
     },

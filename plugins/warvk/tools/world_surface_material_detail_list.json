@@ -1,0 +1,7 @@
+{
+  "name": "world_surface_material_detail_list",
+  "description": "列出材质表的全部细节集（[detail:名字]，最多 64 套）：字段（normal、orm、albedo 为图片路径，scale 为每次重复的世界单位，8–65536，默认 256）、未知键、同名节合并情况、detailSets 写了它的类型（used_by；没有类型用到的细节集不进游戏）、各图片的格式与尺寸，以及它的诊断。",
+  "permission": "query",
+  "properties": {},
+  "required": []
+}

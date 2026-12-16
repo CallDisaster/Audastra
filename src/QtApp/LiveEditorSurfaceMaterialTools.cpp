@@ -526,95 +526,18 @@ QJsonObject DetailRemove(EditorProject& project, const QJsonObject& arguments) {
         QObject::tr("AI 删除细节集 %1").arg(Text(*name)), "SURFACE_MATERIAL_DETAIL_REMOVE_REJECTED");
 }
 
-QJsonObject RawcodeSchema() { return {{"type", "string"}, {"minLength", 4}, {"maxLength", 4}}; }
-QJsonObject DetailNameSchema() {
-    return {{"type", "string"}, {"minLength", 1}, {"maxLength", static_cast<qint64>(Render::kSurfaceMaterialDetailNameMax)},
-        {"pattern", "^[A-Za-z0-9_.-]+$"}};
-}
-QJsonObject PageSchema(QJsonObject properties) {
-    properties.insert("offset", QJsonObject{{"type", "integer"}, {"minimum", 0}});
-    properties.insert("limit", QJsonObject{{"type", "integer"}, {"minimum", 1}, {"maximum", kMaxLimit}});
-    return properties;
-}
-template<std::size_t N>
-QJsonObject ValuesSchema(const std::array<Render::SurfaceMaterialKey, N>& keys) {
-    QJsonObject properties;
-    for (const auto& key : keys) {
-        QJsonObject schema;
-        if (key.kind == Render::SurfaceMaterialKeyKind::Image)
-            schema = {{"type", QJsonArray{"string", "null"}}, {"maxLength", 259}};
-        else if (key.kind == Render::SurfaceMaterialKeyKind::Number)
-            schema = {{"type", QJsonArray{"number", "string", "null"}}};
-        else if (key.kind == Render::SurfaceMaterialKeyKind::Choice)
-            schema = {{"type", QJsonArray{"string", "null"}}, {"enum", QJsonArray{Text(key.choices[0]), Text(key.choices[1]), QJsonValue()}}};
-        else
-            schema = {{"type", QJsonArray{"string", "array", "null"}}, {"maxItems", static_cast<qint64>(Render::kSurfaceMaterialDetailChannels)},
-                {"items", QJsonObject{{"type", QJsonArray{"string", "null"}}}}};
-        properties.insert(Text(key.name), schema);
-    }
-    return {{"type", "object"}, {"additionalProperties", false}, {"properties", properties}};
-}
-QJsonObject ImportsSchema() {
-    return {{"type", "array"}, {"maxItems", kMaxImports}, {"items", QJsonObject{{"type", "object"},
-        {"additionalProperties", false}, {"required", QJsonArray{"disk_path", "archive_path"}},
-        {"properties", QJsonObject{{"disk_path", QJsonObject{{"type", "string"}, {"maxLength", 1024}}},
-            {"archive_path", QJsonObject{{"type", "string"}, {"maxLength", 259}}}}}}}};
-}
 } // namespace
 
-void AppendSurfaceMaterialTools(std::vector<LiveWarVKTool>& tools) {
-    tools.push_back({"world_surface_material_list",
-        "列出可挂表面材质的类型（地图 WarVK\\materials.ini）：表里的类型和 war3map.doo 里摆放过的类型（filter=with_material 只列表里的），"
-        "每行有 rawcode、名称、类别、摆放数；表里的类型另有着色方式、是否生效（applies）、各图片槽路径（含遮罩 mask）、detailSets 与是否分层（layered）、"
-        "错误与提醒数。按 rawcode 排序分页。另给表里细节集的套数与上限（64）。",
-        Mcp::ToolPermission::Query,
-        PageSchema({{"filter", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"all", "with_material"}}}}}), {}, List, {}});
-    tools.push_back({"world_surface_material_get",
-        "读取一个类型的表面材质：全部字段（INI 原名 key、中文名 label、生效值、是否写了、最后一次写的值是否无效、默认值与范围）、"
-        "未知键、同名节合并情况、分层细节（detail_sets：R/G/B/A 各通道写的细节集名、是否存在、是否有图、游戏里是否用到，以及是否按遮罩混合、"
-        "是否因没有遮罩只用第一套）、每张图的格式/尺寸/哈希/通道统计（最小、平均、最大、标准差，金属像素数），以及这一类型的诊断和表级诊断。",
-        Mcp::ToolPermission::Query, {{"rawcode", RawcodeSchema()}}, {"rawcode"}, Get, {}});
-    tools.push_back({"world_surface_material_set",
-        "修改一个类型的表面材质：values 只改给出的键，值为 null 表示删去该键（同名节里的所有行），数值按最短十进制写出，图片路径的正斜杠按反斜杠写；"
-        "detailSets 可给 \"a, b, -, d\" 或最多 4 项的数组（R、G、B、A 顺序，null、\"\" 或 \"-\" 为空通道），按“a, b, -, d”写出且不会写出空项，"
-        "名字须是已有或之后再建的细节集（找不到的通道在游戏里跳过，校验给出提醒）；mask 是遮罩图路径（RGBA，第一套 UV），两套以上细节集需要它。"
-        "类型不在表里时在表尾新加一节（最多 256 种）。imports 同时导入本机图片（{disk_path, archive_path}，最多 5 张，建议放 WarVK\\Materials\\），"
-        "路径已有文件时须 replace_existing。表的其余行（注释、未知键、坏行、换行风格）原样保留。新表正文与导入的图片是资源撤销栈上的一步；"
-        "dry_run=true 只返回结果与诊断，不改地图。返回该类型的完整结果（同 world_surface_material_get）；改后这一类型不再生效时 warnings 里有 "
-        "SURFACE_MATERIAL_SECTION_STOPS_APPLYING。图片只用 .png .jpg .jpeg .bmp .tga，文件名建议只用 ASCII 字母、数字和 _ - .。",
-        Mcp::ToolPermission::Edit,
-        QJsonObject{{"rawcode", RawcodeSchema()}, {"values", ValuesSchema(Render::kSurfaceMaterialKeys)}, {"imports", ImportsSchema()},
-            {"replace_existing", QJsonObject{{"type", "boolean"}}}, {"dry_run", QJsonObject{{"type", "boolean"}}}},
-        {"rawcode"}, {}, Set});
-    tools.push_back({"world_surface_material_remove",
-        "删除一个类型的表面材质：删去它的每一节（从节头到下一节头之前；紧挨下一节头的注释属于下一节，保留）。"
-        "资源撤销栈上的一步；dry_run=true 不改地图。不删除图片文件，也不删它用到的细节集。",
-        Mcp::ToolPermission::Edit, {{"rawcode", RawcodeSchema()}, {"dry_run", QJsonObject{{"type", "boolean"}}}}, {"rawcode"}, {}, Remove});
-    tools.push_back({"world_surface_material_validate",
-        "校验表面材质表（整表，或给 rawcode 只校验一种类型和它 detailSets 里写的细节集）：表级（坏行、未知键、同名节、超过 256 种类型或 64 套细节集、"
-        "表面类型没有图片、整行无效的 detailSets、找不到或没有图的细节集、两套以上没有遮罩、遮罩不起作用、detailNormal 等被细节集替换）、"
-        "类型级（不是装饰物/可破坏物、没有摆放、按遮罩混合时视口不画细节层、遮罩没有 alpha 而 A 通道配了细节集、用到的细节集有错误）、"
-        "细节集级（没有类型用到、没有图片）、图片级（不存在、格式游戏读不了、尺寸、平法线、非切线空间法线、常数 ORM、近镜面、"
-        "金属使 ORM 不能压缩、细节图平均值近 0）。错误只有：图片不存在或读不了、格式游戏读不了、任一边超过 8192、整行无效的 detailSets。",
-        Mcp::ToolPermission::Query, PageSchema({{"rawcode", RawcodeSchema()}}), {}, Validate, {}});
-    tools.push_back({"world_surface_material_detail_list",
-        "列出材质表的全部细节集（[detail:名字]，最多 64 套）：字段（normal、orm、albedo 为图片路径，scale 为每次重复的世界单位，8–65536，默认 256）、"
-        "未知键、同名节合并情况、detailSets 写了它的类型（used_by；没有类型用到的细节集不进游戏）、各图片的格式与尺寸，以及它的诊断。",
-        Mcp::ToolPermission::Query, QJsonObject{}, {}, DetailList, {}});
-    tools.push_back({"world_surface_material_detail_set",
-        "修改一套细节集；不存在时新建（放在最后一个细节集之后，没有细节集时放在第一个类型节之前），这时 values 可以为空（只建节头）。"
-        "values 只改给出的键（normal、orm、albedo 为图片路径，正斜杠按反斜杠写；scale 为 8–65536 的数），null 表示删去该键。"
-        "名字为字母、数字和 _ - .，1–64 个字符，区分大小写。imports、replace_existing、dry_run 同 world_surface_material_set。"
-        "资源撤销栈上的一步；返回这套细节集的完整结果（含 used_by、图片通道统计与诊断）；改后有类型不再生效时 warnings 里有 SURFACE_MATERIAL_SECTION_STOPS_APPLYING。",
-        Mcp::ToolPermission::Edit,
-        QJsonObject{{"name", DetailNameSchema()}, {"values", ValuesSchema(Render::kSurfaceMaterialDetailKeys)}, {"imports", ImportsSchema()},
-            {"replace_existing", QJsonObject{{"type", "boolean"}}}, {"dry_run", QJsonObject{{"type", "boolean"}}}},
-        {"name"}, {}, DetailSet});
-    tools.push_back({"world_surface_material_detail_remove",
-        "删除一套细节集（它的每一节，范围同 world_surface_material_remove）。还有类型的 detailSets 写着它时拒绝"
-        "（SURFACE_MATERIAL_DETAIL_SET_IN_USE，并列出这些类型），先用 world_surface_material_set 改掉这些类型的 detailSets。"
-        "资源撤销栈上的一步；dry_run=true 不改地图。不删除图片文件。",
-        Mcp::ToolPermission::Edit, {{"name", DetailNameSchema()}, {"dry_run", QJsonObject{{"type", "boolean"}}}}, {"name"}, {}, DetailRemove});
+void AppendSurfaceMaterialHandlers(std::vector<NativeToolHandler>& handlers) {
+    const auto id = Plugins::kWarVKPluginId;
+    handlers.push_back({id, "world_surface_material_list", List, {}});
+    handlers.push_back({id, "world_surface_material_get", Get, {}});
+    handlers.push_back({id, "world_surface_material_set", {}, Set});
+    handlers.push_back({id, "world_surface_material_remove", {}, Remove});
+    handlers.push_back({id, "world_surface_material_validate", Validate, {}});
+    handlers.push_back({id, "world_surface_material_detail_list", DetailList, {}});
+    handlers.push_back({id, "world_surface_material_detail_set", {}, DetailSet});
+    handlers.push_back({id, "world_surface_material_detail_remove", {}, DetailRemove});
 }
 
 } // namespace War3Map::QtApp

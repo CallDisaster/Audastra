@@ -69,6 +69,8 @@ struct PluginContributions {
     std::vector<FileDecl> strings, skills;
     std::vector<RenderBackendDecl> renderBackends;
     std::vector<AssetCheckDecl> assetChecks;
+    // 官方插件包的原生 Agent 工具：每项是包里一个描述文件（OfficialNativeParts.h 的 InstalledNativeTool），只限安装目录。
+    std::vector<FileDecl> nativeTools;
 
     [[nodiscard]] bool Empty() const noexcept;
     // 需要 Lua 处理函数的贡献：命令、MCP 工具、保存检查、脚本段。

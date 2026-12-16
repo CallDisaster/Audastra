@@ -1,0 +1,19 @@
+{
+  "name": "world_surface_material_detail_remove",
+  "description": "删除一套细节集（它的每一节，范围同 world_surface_material_remove）。还有类型的 detailSets 写着它时拒绝（SURFACE_MATERIAL_DETAIL_SET_IN_USE，并列出这些类型），先用 world_surface_material_set 改掉这些类型的 detailSets。资源撤销栈上的一步；dry_run=true 不改地图。不删除图片文件。",
+  "permission": "edit",
+  "properties": {
+    "dry_run": {
+      "type": "boolean"
+    },
+    "name": {
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.-]+$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ]
+}

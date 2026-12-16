@@ -1195,6 +1195,12 @@ void TestLocationRules() {
     const auto backend = manifest(",\"contributes\":{\"renderBackends\":[{\"id\":\"vk\",\"dll\":\"bin/vk.dll\",\"abi\":\"War3RenderV2\"}]}");
     Require(HasCode(CheckPluginLocation(backend, PluginLocation::User), "PLUGIN_CONTRIBUTION_NOT_ALLOWED"), "render backends are built-in only");
     Require(CheckPluginLocation(backend, PluginLocation::Installed).empty(), "installed plugins may ship a render backend");
+    const auto native = manifest(",\"contributes\":{\"nativeTools\":[{\"path\":\"tools/demo_x.json\"}]}");
+    Require(native.contributes.nativeTools.size() == 1 && native.contributes.Keys() == std::vector<std::string>{"nativeTools"},
+        "nativeTools parsed and listed last");
+    Require(HasCode(CheckPluginLocation(native, PluginLocation::User), "PLUGIN_CONTRIBUTION_NOT_ALLOWED")
+            && !CheckPluginLocation(native, PluginLocation::Project).empty() && CheckPluginLocation(native, PluginLocation::Installed).empty(),
+        "editor-implemented Agent tools are for installed packages only");
 }
 
 // 第三方插件要用户确认；确认记下指纹、权限和目录，任何一样变了都要重新确认。
@@ -1475,12 +1481,40 @@ std::string WarVKPackageManifest(std::string_view extra = {}) {
         + std::string(extra) + "}";
 }
 
+// WarVK 包的原生 Agent 工具（R4 第 3 项）：清单里的 nativeTools 和源码里 plugins/warvk/tools/ 的描述文件。
+// skip：少声明这一个（测清单和编辑器的处理函数表对不上）。
+std::string WarVKNativeToolsJson(std::string_view skip = {}, std::string_view extra = {}) {
+    std::string json = R"("nativeTools":[)";
+    bool first = true;
+    for (const auto name : OfficialNativeToolNames(kWarVKPluginId)) {
+        if (name == skip) continue;
+        json += std::string(first ? "" : ",") + R"({"path":"tools/)" + std::string(name) + R"(.json"})";
+        first = false;
+    }
+    if (!extra.empty()) json += std::string(first ? "" : ",") + R"({"path":"tools/)" + std::string(extra) + R"(.json"})";
+    return json + "]";
+}
+std::string SourceText(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    Require(file.good(), "read " + IO::PathUtf8(path));
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+std::vector<PackageFile> WarVKNativeToolFiles() {
+    std::vector<PackageFile> files;
+    for (const auto name : OfficialNativeToolNames(kWarVKPluginId))
+        files.push_back({"plugins/warvk/tools/" + std::string(name) + ".json",
+            SourceText(std::filesystem::path(AUDASTRA_WARVK_PACKAGE_SOURCE) / "tools" / (std::string(name) + ".json"))});
+    return files;
+}
+
 std::vector<PackageFile> WarVKPackageFiles(std::string manifest = {}) {
     if (manifest.empty())
         manifest = WarVKPackageManifest(R"(,"contributes":{"renderBackends":[{"id":"vulkan","dll":"bin/war3-render-vulkan.dll",)"
-                                        R"("abi":"War3RenderV2"}],"skills":[{"path":"skills/warvk/SKILL.md"}]})");
-    return {{"plugins/warvk/plugin.json", manifest}, {"plugins/warvk/bin/war3-render-vulkan.dll", "MZ synthetic backend"},
+                                        R"("abi":"War3RenderV2"}],"skills":[{"path":"skills/warvk/SKILL.md"}],)" + WarVKNativeToolsJson() + "}");
+    std::vector<PackageFile> files{{"plugins/warvk/plugin.json", manifest}, {"plugins/warvk/bin/war3-render-vulkan.dll", "MZ synthetic backend"},
         {"plugins/warvk/skills/warvk/SKILL.md", "---\nname: warvk\ndescription: WarVK\n---\n"}};
+    for (auto& file : WarVKNativeToolFiles()) files.push_back(std::move(file));
+    return files;
 }
 
 void WritePackageTree(const std::filesystem::path& root, const std::vector<PackageFile>& files) {
@@ -1552,6 +1586,66 @@ void TestInstalledPluginPackages() {
         WritePackageTree(missingBackend.Path(), files);
         const auto noBackend = ScanInstalledPluginPackages(missingBackend.Path(), editor);
         Require(noBackend.packages.empty() && problemCode(noBackend) == "PLUGIN_PACKAGE_FILE_MISSING", "declared backend file missing");
+    }
+    // 原生 Agent 工具（R4 第 3 项）：描述逐个读进来，顺序同清单；和编辑器的处理函数表对不上时整包不在，不只少几个工具。
+    {
+        TempDirectory root;
+        WritePackageTree(root.Path(), WarVKPackageFiles());
+        const auto scanned = ScanInstalledPluginPackages(root.Path(), editor);
+        Require(scanned.problems.empty() && scanned.packages.size() == 1, "package with native tools registers");
+        const auto names = OfficialNativeToolNames(kWarVKPluginId);
+        const auto& tools = scanned.packages[0].nativeTools;
+        Require(names.size() == 12 && tools.size() == names.size(), "twelve native tools");
+        for (std::size_t i = 0; i < names.size(); ++i) Require(tools[i].name == names[i], "native tools keep the declared order");
+        Require(tools[0].name == "map_test_prepare_warvk_link" && tools[0].permission == "external" && tools[0].properties == "{}"
+                && tools[0].required.empty() && tools[1].permission == "query" && tools[2].permission == "edit",
+            "descriptor fields are kept");
+        const auto broken = [&](std::string manifestTools, std::vector<PackageFile> extraFiles, std::string_view code, std::string_view reason) {
+            TempDirectory tree;
+            auto files = WarVKPackageFiles(WarVKPackageManifest(R"(,"contributes":{)" + manifestTools + "}"));
+            for (auto& file : extraFiles) files.push_back(std::move(file));
+            WritePackageTree(tree.Path(), files);
+            const auto result = ScanInstalledPluginPackages(tree.Path(), editor);
+            Require(result.packages.empty() && problemCode(result) == code, std::string(reason) + "：" + problemCode(result));
+        };
+        broken(WarVKNativeToolsJson("map_warvk_set"), {}, "PLUGIN_NATIVE_TOOL_MISSING", "a tool the editor implements is not declared");
+        broken(WarVKNativeToolsJson({}, "warvk_extra"),
+            {{"plugins/warvk/tools/warvk_extra.json", R"({"name":"warvk_extra","description":"d","permission":"query","properties":{},"required":[]})"}},
+            "PLUGIN_NATIVE_TOOL_UNKNOWN", "a declared tool the editor does not implement");
+        broken(WarVKNativeToolsJson({}, "warvk_missing"), {}, "PLUGIN_PACKAGE_FILE_MISSING", "declared descriptor not in the package");
+        broken(WarVKNativeToolsJson({}, "bad"),
+            {{"plugins/warvk/tools/bad.json", R"({"name":"bad","description":"d","permission":"query","properties":{"binding_token":{}},"required":[]})"}},
+            "PLUGIN_NATIVE_TOOL_INVALID", "identity parameters are the host's");
+        // 有安装清单时，同样的问题说成“装得不完整、请重新解压”，并让作者看见。
+        TempDirectory listedTree;
+        auto files = WarVKPackageFiles(WarVKPackageManifest(R"(,"contributes":{)" + WarVKNativeToolsJson("map_warvk_get") + "}"));
+        WritePackageTree(listedTree.Path(), files);
+        WriteInstallManifest(listedTree.Path(), files);
+        const auto listed = ScanInstalledPluginPackages(listedTree.Path(), editor);
+        Require(listed.packages.empty() && listed.problems.size() == 1 && listed.problems[0].visible
+                && problemCode(listed) == "PLUGIN_PACKAGE_INCOMPLETE"
+                && listed.problems[0].diagnostics[0].message.find("map_warvk_get") != std::string::npos,
+            "a listed package with a missing native tool is shown as broken");
+    }
+    // 描述文件的严格读法。
+    {
+        const auto parse = [](std::string_view text) { return ParseInstalledNativeTool(Bytes(std::string(text))); };
+        Require(parse(R"({"name":"a_b","description":"d","permission":"edit","properties":{"x":{"type":"string"}},"required":["x"]})").Succeeded(),
+            "a valid descriptor");
+        for (const auto* bad : {R"({"name":"a","description":"d","permission":"edit","properties":{},"required":[],"more":1})",
+                 R"({"name":"A","description":"d","permission":"edit","properties":{},"required":[]})",
+                 R"({"name":"a","description":"","permission":"edit","properties":{},"required":[]})",
+                 R"({"name":"a","description":"d","permission":"save","properties":{},"required":[]})",
+                 R"({"name":"a","description":"d","permission":"edit","properties":[],"required":[]})",
+                 R"({"name":"a","description":"d","permission":"edit","properties":{"x":1},"required":[]})",
+                 R"({"name":"a","description":"d","permission":"edit","properties":{},"required":["x"]})",
+                 R"({"name":"a","description":"d","permission":"edit","properties":{"x":{}},"required":["x","x"]})",
+                 R"({"name":"a","description":"d","permission":"edit","properties":{"project_identity":{}},"required":[]})",
+                 R"({"name":"a","description":"d","permission":"edit","properties":{}})", "[]"})
+            Require(!parse(bad).Succeeded() && parse(bad).diagnostics.front().code == "PLUGIN_NATIVE_TOOL_INVALID", std::string("refused: ") + bad);
+        // 允许清单：每项都写明删除计划；原生工具只给官方插件。
+        for (const auto& part : OfficialNativeParts())
+            Require(!part.removal.empty() && IsOfficialPlugin(part.pluginId), "allowlist entry names an official plugin and its removal");
     }
     // 便携包（有安装清单，带 BOM 也认）：逐文件对上才登记，并记下 SHA-256 供加载时核对。
     {
@@ -1659,6 +1753,9 @@ int CheckAssembledPackage(const std::filesystem::path& directory, std::string_vi
     Require(scanned.packages[0].legacySettings.size() == 4 && scanned.packages[0].legacySettings[0].second == "liveLink"
             && scanned.packages[0].legacySettings[0].first == "mapTest/warvkLiveLink",
         "assembled warvk package declares its legacy editor settings");
+    // R4 第 3 项：原生 Agent 工具的描述随包，名单和编辑器的处理函数表一致（扫描时已核对）。
+    Require(scanned.packages[0].nativeTools.size() == OfficialNativeToolNames(kWarVKPluginId).size(),
+        "assembled warvk package declares its native Agent tools");
     Require(scanned.packages[0].hooks.size() == 1 && scanned.packages[0].hooks[0].target == "mapTest.prepare"
             && scanned.packages[0].hooks[0].mode == PluginHookMode::Before && !scanned.packages[0].hooks[0].reason.empty()
             && CheckHookDeclaration(scanned.packages[0].hooks[0], "warvk").Succeeded(),

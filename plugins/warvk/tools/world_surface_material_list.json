@@ -1,0 +1,24 @@
+{
+  "name": "world_surface_material_list",
+  "description": "列出可挂表面材质的类型（地图 WarVK\\materials.ini）：表里的类型和 war3map.doo 里摆放过的类型（filter=with_material 只列表里的），每行有 rawcode、名称、类别、摆放数；表里的类型另有着色方式、是否生效（applies）、各图片槽路径（含遮罩 mask）、detailSets 与是否分层（layered）、错误与提醒数。按 rawcode 排序分页。另给表里细节集的套数与上限（64）。",
+  "permission": "query",
+  "properties": {
+    "filter": {
+      "enum": [
+        "all",
+        "with_material"
+      ],
+      "type": "string"
+    },
+    "limit": {
+      "maximum": 256,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "offset": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": []
+}

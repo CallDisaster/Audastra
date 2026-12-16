@@ -173,6 +173,8 @@ std::vector<Diagnostic> CheckPluginLocation(const PluginManifest& manifest, Plug
                     "不能申请“" + std::string(PluginPermissionName(permission)) + "”。");
         if (!manifest.contributes.renderBackends.empty())
             refuse("PLUGIN_CONTRIBUTION_NOT_ALLOWED", "只有随编辑器发布的插件可以提供渲染后端。");
+        if (!manifest.contributes.nativeTools.empty())
+            refuse("PLUGIN_CONTRIBUTION_NOT_ALLOWED", "只有随编辑器发布的插件可以声明由编辑器实现的 Agent 工具（nativeTools）。");
     }
     // 危险层和替换层只能来自安装目录或用户目录（§8.5 不变量 2、3）。
     if (location == PluginLocation::Project && (manifest.unsafe || !manifest.provides.empty()))
