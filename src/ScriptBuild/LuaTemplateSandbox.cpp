@@ -1,4 +1,5 @@
 #include "War3MapCore/Script/LuaTemplateSandbox.h"
+#include "War3MapCore/LuaSandbox/LuaSandbox.h"
 #include "War3MapCore/Script/ScriptToolchainLayout.h"
 #include "War3MapCore/Script/ScriptToolchainProfile.h"
 
@@ -28,14 +29,9 @@ constexpr const char* kHostKey = "audastra.template.host";
 constexpr const char* kSlkKey = "audastra.template.slk";
 constexpr const char* kFinishKey = "audastra.template.finish";
 
-struct alignas(std::max_align_t) Allocation { std::size_t bytes; };
-
 struct Host {
     const LuaTemplateRequest& request;
-    std::size_t used = 0, limit = 0;
-    std::uint64_t instructions = 0;
-    std::chrono::steady_clock::time_point deadline;
-    bool memoryExceeded = false, budgetExceeded = false;
+    LuaSandbox::Budget budget;
     std::vector<MemberReplacement> imports;
     std::vector<Diagnostic> diagnostics;
     detail::TemplateImportSink sink;
@@ -44,57 +40,15 @@ struct Host {
     std::vector<std::uint32_t> lineMap; // 生成 chunk 的行号 -> 预处理脚本行号
 
     explicit Host(const LuaTemplateRequest& source)
-        : request(source), sink(source.importRoot, imports, diagnostics) {}
+        : request(source), sink(source.importRoot, imports, diagnostics) {
+        budget.owner = this;
+        budget.instructionMessage = "模板执行步数超过上限（可能是死循环）";
+        budget.timeoutMessage = "模板执行超时";
+    }
 };
 
-void* Allocate(void* opaque, void* block, std::size_t, std::size_t newBytes) noexcept {
-    auto& host = *static_cast<Host*>(opaque);
-    auto* allocation = block ? static_cast<Allocation*>(block) - 1 : nullptr;
-    const auto oldBytes = allocation ? allocation->bytes : 0;
-    if (newBytes == 0) {
-        std::free(allocation);
-        host.used -= std::min(oldBytes, host.used);
-        return nullptr;
-    }
-    if (newBytes > std::numeric_limits<std::size_t>::max() - sizeof(Allocation)) return nullptr;
-    const auto requested = newBytes + sizeof(Allocation);
-    // Lua 分配器契约：缩小不能失败。
-    if (allocation && requested <= oldBytes) {
-        auto* smaller = static_cast<Allocation*>(std::realloc(allocation, requested));
-        if (!smaller) return block;
-        smaller->bytes = requested;
-        host.used -= oldBytes - requested;
-        return smaller + 1;
-    }
-    const auto retained = host.used - std::min(oldBytes, host.used);
-    if (requested > host.limit || retained > host.limit - requested) {
-        host.memoryExceeded = true;
-        return nullptr;
-    }
-    auto* replacement = static_cast<Allocation*>(std::realloc(allocation, requested));
-    if (!replacement) { host.memoryExceeded = true; return nullptr; }
-    replacement->bytes = requested;
-    host.used = retained + requested;
-    return replacement + 1;
-}
-
 Host& HostOf(lua_State* lua) {
-    void* opaque = nullptr;
-    lua_getallocf(lua, &opaque);
-    return *static_cast<Host*>(opaque);
-}
-
-void Hook(lua_State* lua, lua_Debug*) {
-    auto& host = HostOf(lua);
-    host.instructions += kHookInterval;
-    if (host.instructions > host.request.limits.instructions) {
-        host.budgetExceeded = true;
-        luaL_error(lua, "模板执行步数超过上限（可能是死循环）");
-    }
-    if (std::chrono::steady_clock::now() >= host.deadline) {
-        host.budgetExceeded = true;
-        luaL_error(lua, "模板执行超时");
-    }
+    return *static_cast<Host*>(LuaSandbox::BudgetOf(lua).owner);
 }
 
 // Lua 5.3 %q 的转义规则：换行写成反斜杠加换行，因此生成 chunk 与原文逐行对应。
@@ -347,21 +301,9 @@ int ApplyProtected(lua_State* lua) {
 }
 
 void OpenLibraries(lua_State* lua) {
-    luaL_requiref(lua, "_G", luaopen_base, 1); lua_pop(lua, 1);
-    luaL_requiref(lua, "table", luaopen_table, 1); lua_pop(lua, 1);
-    luaL_requiref(lua, "string", luaopen_string, 1); lua_pop(lua, 1);
-    luaL_requiref(lua, "math", luaopen_math, 1); lua_pop(lua, 1);
-    luaL_requiref(lua, "utf8", luaopen_utf8, 1); lua_pop(lua, 1);
+    LuaSandbox::OpenSafeLibraries(lua);
+    // print 收集到工具消息；require 只认内置库。
     lua_rawgeti(lua, LUA_REGISTRYINDEX, LUA_RIDX_GLOBALS);
-    // 不能加载代码或文件；print 收集到工具消息。
-    for (const char* name : {"dofile", "loadfile", "load", "collectgarbage"}) {
-        lua_pushnil(lua);
-        lua_setfield(lua, -2, name);
-    }
-    lua_getfield(lua, -1, "string");
-    lua_pushnil(lua);
-    lua_setfield(lua, -2, "dump");
-    lua_pop(lua, 1);
     lua_pushcfunction(lua, Print);
     lua_setfield(lua, -2, "print");
     lua_pushcfunction(lua, Require);
@@ -457,13 +399,13 @@ std::optional<std::filesystem::path> FindTemplateW3x2lniRoot(const std::filesyst
 
 Result<TemplateTransactionOutput> RunLuaTemplate(const LuaTemplateRequest& request) {
     Host host(request);
-    host.limit = request.limits.memoryBytes;
-    host.deadline = std::chrono::steady_clock::now() + request.limits.timeout;
+    host.budget.limit = request.limits.memoryBytes;
+    host.budget.Arm(request.limits.instructions, request.limits.timeout);
     auto chunk = Precompile(request.preprocessed);
     if (!chunk.error.empty()) return Fail("TEMPLATE_UNTERMINATED", chunk.error);
     host.lineMap = std::move(chunk.lines);
 
-    std::unique_ptr<lua_State, StateCloser> state(lua_newstate(Allocate, &host));
+    std::unique_ptr<lua_State, StateCloser> state(lua_newstate(LuaSandbox::Allocate, &host.budget));
     if (!state) return Fail("TEMPLATE_HOST_FAILED", "无法建立模板 Lua 环境。");
     lua_State* lua = state.get();
     TemplateTransactionOutput output;
@@ -489,12 +431,12 @@ Result<TemplateTransactionOutput> RunLuaTemplate(const LuaTemplateRequest& reque
     lua_setupvalue(lua, -2, 1);
     lua_pushcfunction(lua, Put);
     lua_pushcfunction(lua, Finish);
-    lua_sethook(lua, Hook, LUA_MASKCOUNT, kHookInterval);
+    LuaSandbox::InstallHook(lua, kHookInterval);
     const int status = lua_pcall(lua, 2, 2, 0);
-    lua_sethook(lua, nullptr, 0, 0);
+    LuaSandbox::RemoveHook(lua);
     if (status != LUA_OK) {
-        if (host.memoryExceeded) return Fail("TEMPLATE_LIMIT", "模板执行超过内存上限。");
-        if (host.budgetExceeded) return Fail("TEMPLATE_LIMIT", Located(host, lua_type(lua, -1) == LUA_TSTRING ? lua_tostring(lua, -1) : "模板执行超过限制"));
+        if (host.budget.memoryExceeded) return Fail("TEMPLATE_LIMIT", "模板执行超过内存上限。");
+        if (host.budget.budgetExceeded) return Fail("TEMPLATE_LIMIT", Located(host, lua_type(lua, -1) == LUA_TSTRING ? lua_tostring(lua, -1) : "模板执行超过限制"));
         failure = lua_type(lua, -1) == LUA_TSTRING ? lua_tostring(lua, -1) : "模板执行失败（未知错误）";
         auto result = Fail("TEMPLATE_LUA_ERROR", "模板执行失败：" + Located(host, failure));
         for (auto& diagnostic : host.diagnostics) result.diagnostics.push_back(std::move(diagnostic));

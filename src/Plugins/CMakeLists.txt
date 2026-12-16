@@ -1,4 +1,5 @@
-# 插件宿主：清单、目录扫描、贡献登记表与编辑器自有成员。只依赖 Core，不依赖 Qt，不加载插件代码。
+# 插件宿主：清单、目录扫描、贡献登记表、编辑器自有成员，以及第三方插件的受限 Lua 宿主（PluginLuaHost）。
+# 只依赖 Core 和受限 Lua 运行库，不依赖 Qt。
 add_library(War3MapPlugins STATIC
     PluginManifest.cpp
     PluginContributions.cpp
@@ -17,9 +18,10 @@ add_library(War3MapPlugins STATIC
     NotificationQueue.cpp
     SlotRegistry.cpp
     CoreSlots.cpp
-    UiContributions.cpp)
+    UiContributions.cpp
+    PluginLuaHost.cpp)
 add_library(War3MapEditor::Plugins ALIAS War3MapPlugins)
 target_link_libraries(War3MapPlugins PUBLIC War3MapEditor::Core)
-target_link_libraries(War3MapPlugins PRIVATE audastra-json)
+target_link_libraries(War3MapPlugins PRIVATE audastra-json War3MapEditor::LuaSandbox)
 target_compile_definitions(War3MapPlugins PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(War3MapPlugins PRIVATE /W4 /permissive- /utf-8)
