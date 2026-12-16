@@ -204,6 +204,11 @@ void TestSchema() {
     ok(R"({"fields":[{"key":"angle","type":"number","min":0,"max":360,"maxExclusive":true,"wrap":true,"suffix":"°","step":5}]})");
     ok(R"({"fields":[{"key":"mode","type":"enum","values":["a","b"],"labels":["甲","乙"]}]})");
     ok(R"({"fields":[{"key":"far","type":"rawcodes","objectType":"doodad","removeText":"移除"}]})");
+    ok(R"({"fields":[{"key":"far","type":"rawcodes","objectType":"doodad","inspector":{"text":"远景"}}]})");
+    bad(R"({"fields":[{"key":"far","type":"rawcodes","inspector":{"text":"远景"}}]})");                     // inspector 要配 objectType
+    bad(R"({"fields":[{"key":"far","type":"rawcodes","objectType":"doodad","inspector":{"text":""}}]})");
+    bad(R"({"fields":[{"key":"far","type":"rawcodes","objectType":"doodad","inspector":{"text":"远景","objectName":"x"}}]})"); // 第三方不许 objectName
+    bad(R"({"fields":[{"key":"far","type":"rawcodes","objectType":"doodad","inspector":{"text":"远景","icon":"x"}}]})");
     ok(R"({"fields":[{"key":"dir","type":"number"},{"key":"cycle","type":"switch","implied":{"value":false,"when":[{"key":"dir","present":true}]}}]})");
     ok(R"({"fields":[{"key":"t","type":"tuple","items":[{"key":"size","type":"integer","values":[1,2],"labels":["小","大"],"prefix":"尺寸 "}]}]})");
     bad(R"({"fields":[{"key":"angle","type":"number","wrap":true}]})");                       // wrap 要有范围
@@ -226,6 +231,8 @@ void TestSchema() {
                 "lighting.celestialMotion"), "设了值不推");
     const auto* timing = schema.Find("timing");
     Require(timing && timing->labels.size() == 2 && schema.Find("doodad.far")->objectType == "doodad", "显示名和物编类别");
+    Require(schema.Find("doodad.far")->inspectorText == "远景" && schema.Find("doodad.far")->inspectorObjectName == "objectWarVKFar",
+        "物编里的远景勾选由描述声明，沿用旧 objectName");
 }
 
 void TestCorpus() {

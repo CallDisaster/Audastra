@@ -82,6 +82,9 @@ struct MapSettingField {
     std::vector<std::string> labels;     // enum、带 values 的 integer：每个值的显示名，与 values 一一对应
     std::string objectType;              // rawcodes：物编类别（unit、item、ability、buff、upgrade、doodad、destructable），界面显示头像和名字
     std::string removeText;              // rawcodes：“移除所选”按钮的文字
+    // rawcodes 的 "inspector"：物体编辑器里给当前对象一个勾选（在不在这个集合里），文字 inspectorText，
+    // objectName 只给沿用旧界面名字的安装目录插件。要写 objectType（只在这一类对象上显示）。
+    std::string inspectorText, inspectorObjectName;
     // switch：不设置时实际按 impliedJson 生效的条件（如设了太阳方向时天体运行按关写出）。界面显示实际值，不改存储。
     std::vector<MapSettingCondition> impliedWhen;
     std::string impliedJson;

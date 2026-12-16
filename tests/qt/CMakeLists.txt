@@ -842,6 +842,8 @@ set_tests_properties(qt-game-ui-module PROPERTIES TIMEOUT 45
 qt_add_executable(war3-map-object-direct-edit-tests ObjectDirectEditTests.cpp)
 target_link_libraries(war3-map-object-direct-edit-tests PRIVATE War3MapEditor::QtModuleObjects Qt6::Test)
 target_compile_options(war3-map-object-direct-edit-tests PRIVATE /W4 /permissive- /utf-8)
+target_compile_definitions(war3-map-object-direct-edit-tests PRIVATE
+    AUDASTRA_WARVK_MAP_SETTINGS="${PROJECT_SOURCE_DIR}/plugins/warvk/map-settings.json")
 add_test(NAME qt-object-direct-edit COMMAND war3-map-object-direct-edit-tests)
 
 qt_add_executable(war3-map-object-resource-picker-tests ObjectResourcePickerTests.cpp)

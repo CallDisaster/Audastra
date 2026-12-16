@@ -39,7 +39,7 @@
       {"key": "cover", "type": "number", "min": 0, "max": 1, "decimals": 3, "step": 0.01, "default": 0.9,
         "text": "云海覆盖度", "objectName": "mapWarVKCloudCover"}]},
     {"key": "doodad.far", "type": "rawcodes", "maxItems": 16, "objectType": "doodad", "removeText": "取消远景",
-      "text": "远景装饰物", "objectName": "mapWarVKFarTypes"},
+      "text": "远景装饰物", "objectName": "mapWarVKFarTypes", "inspector": {"text": "远景", "objectName": "objectWarVKFar"}},
     {"key": "light.pointShadow", "type": "tuple", "text": "点光阴影设置",
       "description": "不设置时游戏用阴影图 1024、偏移 0.05；点光建成即画，投影由点光表的投影列决定", "objectName": "mapWarVKPointShadowConfig",
       "items": [

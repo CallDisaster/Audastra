@@ -330,7 +330,7 @@ MapSettingField ParseField(const Json& json, std::size_t index, bool legacyAllow
         break;
     }
     case MapSettingType::Rawcodes: {
-        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "maxItems", "objectType", "removeText"}, where);
+        OnlyKeys(json, {"key", "type", "text", "description", "objectName", "maxItems", "objectType", "removeText", "inspector"}, where);
         const auto maxItems = SmallInteger(json, "maxItems", 1, 1024, where);
         field.maxItems = maxItems < 0 ? 64 : static_cast<std::size_t>(maxItems);
         field.objectType = String(json, "objectType", 16, where);
@@ -338,6 +338,19 @@ MapSettingField ParseField(const Json& json, std::size_t index, bool legacyAllow
         if (!field.objectType.empty() && std::find(std::begin(kObjectTypes), std::end(kObjectTypes), field.objectType) == std::end(kObjectTypes))
             Bad(where + " 的 objectType 只能是 unit、item、ability、buff、upgrade、doodad、destructable。");
         field.removeText = String(json, "removeText", 32, where);
+        if (const auto* inspector = Member(json, "inspector")) {
+            const auto inner = where + " 的 inspector";
+            if (!inspector->is_object()) Bad(inner + " 要是对象。");
+            if (field.objectType.empty()) Bad(where + " 写了 inspector 就要写 objectType。");
+            OnlyKeys(*inspector, {"text", "objectName"}, inner);
+            field.inspectorText = String(*inspector, "text", 32, inner, true);
+            if (field.inspectorText.empty()) Bad(inner + " 的 text 不能为空。");
+            field.inspectorObjectName = String(*inspector, "objectName", 96, inner);
+            if (!field.inspectorObjectName.empty()) {
+                if (!legacyAllowed) Bad(inner + " 的 objectName 只给沿用旧界面名字的安装目录插件。");
+                if (!ObjectName(field.inspectorObjectName)) Bad(inner + " 的 objectName 只能用字母、数字和下划线。");
+            }
+        }
         break;
     }
     case MapSettingType::Tuple:

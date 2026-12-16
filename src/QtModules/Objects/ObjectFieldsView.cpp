@@ -477,7 +477,7 @@ void ObjectModule::UpdateObjectFieldControls() {
     undoObjectEdit_->setEnabled(map && stack && stack->canUndo());
     redoObjectEdit_->setEnabled(map && stack && stack->canRedo());
     resetObjectField_->setEnabled(map && objectFieldModel_->CanReset(objectFieldView_->currentIndex().row()));
-    UpdateFarDoodadToggle();
+    UpdatePluginInspector();
 }
 
 namespace {

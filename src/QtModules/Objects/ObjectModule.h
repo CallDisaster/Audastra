@@ -119,9 +119,10 @@ private:
     // 字段值复制粘贴（Ctrl+C / Ctrl+V 与右键菜单）：同类型字段之间直接粘贴，外部纯文本按目标字段校验。
     void CopyObjectFieldValue();
     void PasteObjectFieldValue();
-    // WarVK 远景装饰物勾选（ObjectWarVKFar.cpp）：只在装饰物分类显示，状态来自地图设置 → WarVK。
-    [[nodiscard]] QWidget* BuildFarDoodadToggle();
-    void UpdateFarDoodadToggle();
+    // 插件地图设置的对象勾选（ObjectPluginInspector.cpp）：描述里写了 inspector 的 rawcodes 字段，
+    // 在对应类别的对象上显示一个勾选（当前对象在不在集合里），改动走插件地图设置的同一条撤销。
+    [[nodiscard]] QWidget* BuildPluginInspector();
+    void UpdatePluginInspector();
     [[nodiscard]] QString CurrentObjectRawcode() const;
     void AutofillObjectFieldLevels(int row);
     // 原版风格目录树（ObjectTreeActions.cpp）
@@ -182,7 +183,13 @@ private:
     QPushButton* redoObjectEdit_ = nullptr;
     QPushButton* editStandardObject_ = nullptr;
     QPushButton* createObjectButton_ = nullptr;
-    QCheckBox* farDoodad_ = nullptr;
+    struct InspectorToggle {
+        std::string pluginId, key, objectType;
+        QString text;
+        QPointer<QCheckBox> box;
+    };
+    QWidget* pluginInspector_ = nullptr;
+    std::vector<InspectorToggle> inspectorToggles_;
     QTabWidget* objectSourceTabs_ = nullptr;
     QStackedWidget* objectDetailPages_ = nullptr;
     QtApp::ObjectCatalogWidget* standardObjectBrowser_ = nullptr;

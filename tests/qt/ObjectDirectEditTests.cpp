@@ -8,6 +8,7 @@
 #include "Widgets/ObjectTreeBrowser.h"
 
 #include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/IO/FileBytes.h"
 #include "../support/PluginPackageFixture.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
@@ -287,11 +288,15 @@ void ObjectDirectEditTests::MapFieldNamesUseSharedStringResolutionWithoutWriting
     QCOMPARE(project.mapDocument_->ResolveString("TRIGSTR_8").value, std::optional<std::string>(sourceBody));
 }
 
-// 物编的 WarVK“远景”勾选按登记的 objectName 建；作者关掉 WarVK 后不建。
+// 物编的 WarVK“远景”勾选由 WarVK 地图设置描述里 doodad.far 的 inspector 声明（R4 第 6 项），沿用登记的
+// objectName 和文字；作者关掉 WarVK 后不显示。只在装饰物上显示，这里选的是单位，所以建了但隐藏。
 void ObjectDirectEditTests::FarDoodadToggleFollowsPluginSwitch() {
     using namespace War3Map::Plugins;
-    // 装上 warvk 包；离开时还原登记结果和作者关掉的入口。
-    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
+    // 装上带地图设置描述的 warvk 包；离开时还原登记结果和作者关掉的入口。
+    const auto schema = War3Map::IO::ReadFileBytes(std::filesystem::path(AUDASTRA_WARVK_MAP_SETTINGS), 1 << 20);
+    QVERIFY(schema.Succeeded() && schema.value);
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present, War3Map::Testing::WarVKEntries::Shown,
+        std::make_shared<const std::vector<std::byte>>(*schema.value));
     const auto* entry = BuiltinUiContributions().Find(kWarVKPluginId, WarVKUi::kFarDoodad);
     QVERIFY(entry);
     for (const bool disabled : {false, true}) {
@@ -312,7 +317,10 @@ void ObjectDirectEditTests::FarDoodadToggleFollowsPluginSwitch() {
         auto* page = module.Widget();
         auto* toggle = page->findChild<QCheckBox*>(QString::fromStdString(entry->item.objectName));
         QCOMPARE(toggle != nullptr, !disabled);
-        if (toggle) QCOMPARE(toggle->text(), QString::fromStdString(entry->item.title));
+        if (toggle) {
+            QCOMPARE(toggle->text(), QString::fromStdString(entry->item.title));
+            QVERIFY(toggle->isHidden());  // 单位不显示远景勾选
+        }
     }
 }
 
