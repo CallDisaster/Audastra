@@ -2,7 +2,6 @@
 #include "MapPluginSettingsPage.h"
 #include "MapSettingsLogic.h"
 #include "MapSettingsTable.h"
-#include "MapWarVKPage.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
@@ -185,7 +184,7 @@ private slots:
     void WarcraftPreviewUsesCurrentWtsAndExistingApplyUndo();
     void OmittedCustomTablesOfferCreation();
     void WarVKSectionFollowsPluginSwitch();
-    void GenericPluginPageMatchesWarVKPage();
+    void GenericPluginPageMatchesFrozenWarVKPage();
     void PluginSectionsUseStableKeys();
 };
 
@@ -217,10 +216,11 @@ void MapSettingsModuleTests::WarVKSectionFollowsPluginSwitch() {
     }
 }
 
-// R4 第 7 步的页面金样：同一份 WarVK 设置，旧的 WarVK 页和按描述文件画的通用页逐项比较（标题、控件、范围、
-// 小数位、步长、提示、显示值、启用状态、表格、提醒）。已知差别：点光阴影设置从点光表上方挪成三行（标题、分辨率、偏移），
-// 远景和点光表下的计数、按钮 objectName 按“字段名 + Count/Add/Remove”取。之后通过通用页改值，写出的设置和撤销名称照旧。
-void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
+// WarVK 设置页的金样（R4 第 7 步）：旧的 WarVK 专用页删掉之前，它和按描述文件画的通用页逐项对照通过的那一轮，
+// 把通用页的完整状态（表单标题、每个有名字的控件的类、启用、提示和值，表格逐格）冻结进 tests/fixtures；
+// 现在通用页在显示、原始字段、改方位角后、改完后四个时刻照它逐行核对。已知差别在冻结时就已经是通用页的样子：
+// 点光阴影设置是三行（标题、分辨率、偏移）；原始字段模式下“时机”下拉框显示存储值，投影列叫 castsShadow。
+void MapSettingsModuleTests::GenericPluginPageMatchesFrozenWarVKPage() {
     const auto schemaBytes = IO::ReadFileBytes(std::filesystem::path(AUDASTRA_WARVK_MAP_SETTINGS), 1 << 20);
     QVERIFY(schemaBytes.Succeeded() && schemaBytes.value);
     const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present, War3Map::Testing::WarVKEntries::Shown,
@@ -250,137 +250,27 @@ void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
     QWidget host;
     QString reported;
     const auto report = [&](const QString& text) { reported = text; };
-    auto* oldPage = new Modules::MapWarVKPage(project, &host, {}, report, false, &host);
     auto* newPage = new Modules::MapPluginSettingsPage(project, "warvk", &host, {}, report, false, &host);
-    QCOMPARE(newPage->objectName(), oldPage->objectName());
-    // 平台设计 §11.6“界面入口 objectName 不变”：旧页面上每个有名字的控件，通用页上都有同名同类的（渲染会话 12-16）。
+    QCOMPARE(newPage->objectName(), QStringLiteral("mapWarVKPage"));
+    // 平台设计 §11.6“界面入口 objectName 不变”：旧页上的 28 个名字（含页面本身），类名由金样核对。
     {
-        QStringList names;
-        for (auto* widget : oldPage->findChildren<QWidget*>())
-            if (!widget->objectName().isEmpty() && !widget->objectName().startsWith(QLatin1String("qt_")))
-                names << widget->objectName();
-        names << oldPage->objectName();
-        names.removeDuplicates();
-        names.sort();
-        QCOMPARE(names.size(), qsizetype{28});
-        for (const auto& name : names) {
-            auto* before = name == oldPage->objectName() ? oldPage : oldPage->findChild<QWidget*>(name);
-            auto* after = name == newPage->objectName() ? newPage : newPage->findChild<QWidget*>(name);
-            QVERIFY2(after, qPrintable(name + QStringLiteral(" 在通用页上不见了")));
-            QVERIFY2(name == oldPage->objectName() || QString::fromLatin1(before->metaObject()->className()) == QString::fromLatin1(after->metaObject()->className()),
-                qPrintable(name + QStringLiteral("：") + before->metaObject()->className() + QStringLiteral(" / ") + after->metaObject()->className()));
-        }
+        const QStringList expected{QStringLiteral("mapWarVKAddPointLight"), QStringLiteral("mapWarVKCameraDistance"),
+            QStringLiteral("mapWarVKCameraLimits"), QStringLiteral("mapWarVKCameraNear"), QStringLiteral("mapWarVKCelestialMotion"),
+            QStringLiteral("mapWarVKCloudCover"), QStringLiteral("mapWarVKCloudSea"), QStringLiteral("mapWarVKCloudTop"),
+            QStringLiteral("mapWarVKFarCount"), QStringLiteral("mapWarVKFarTypes"), QStringLiteral("mapWarVKPage"),
+            QStringLiteral("mapWarVKPointLightCount"), QStringLiteral("mapWarVKPointLights"), QStringLiteral("mapWarVKPointShadowBias"),
+            QStringLiteral("mapWarVKPointShadowConfig"), QStringLiteral("mapWarVKPointShadowResolution"), QStringLiteral("mapWarVKProblem"),
+            QStringLiteral("mapWarVKRemoveFar"), QStringLiteral("mapWarVKRemovePointLight"), QStringLiteral("mapWarVKSkyModel"),
+            QStringLiteral("mapWarVKSunAzimuth"), QStringLiteral("mapWarVKSunColor"), QStringLiteral("mapWarVKSunColorButton"),
+            QStringLiteral("mapWarVKSunDirection"), QStringLiteral("mapWarVKSunElevation"), QStringLiteral("mapWarVKSunIntensity"),
+            QStringLiteral("mapWarVKTimeColorGrading"), QStringLiteral("mapWarVKTiming")};
+        QCOMPARE(expected.size(), qsizetype{28});
+        for (const auto& name : expected)
+            QVERIFY2(name == newPage->objectName() || newPage->findChild<QWidget*>(name), qPrintable(name + QStringLiteral(" 在通用页上不见了")));
     }
-    const auto captions = [](QWidget* page) {
-        QStringList texts;
-        for (auto* form : page->findChildren<QFormLayout*>())
-            for (int row = 0; row < form->rowCount(); ++row)
-                if (auto* item = form->itemAt(row, QFormLayout::LabelRole))
-                    if (auto* label = qobject_cast<QLabel*>(item->widget())) texts << label->text();
-        return texts;
-    };
-    const QStringList shadowRows{QStringLiteral("点光阴影设置"), QStringLiteral("阴影图分辨率"), QStringLiteral("阴影偏移")};
-    const QStringList shadowRawRows{QStringLiteral("light.pointShadow"), QStringLiteral("light.pointShadow[0]"), QStringLiteral("light.pointShadow[1]")};
-    // 去掉点光阴影的三行；三行都要在。
-    const auto withoutShadow = [](QStringList texts, const QStringList& removed) {
-        int hits = 0;
-        for (const auto& text : removed) hits += texts.removeOne(text) ? 1 : 0;
-        return hits == removed.size() ? texts : QStringList{QStringLiteral("<缺少点光阴影的行>")};
-    };
-    QCOMPARE(withoutShadow(captions(newPage), shadowRows), captions(oldPage));
-
-    bool raw = false;
-    const auto compareAll = [&](const char* when) {
-        const auto both = [&]<typename T>(const char* name) -> std::pair<T*, T*> {
-            auto* a = oldPage->findChild<T*>(QString::fromLatin1(name));
-            auto* b = newPage->findChild<T*>(QString::fromLatin1(name));
-            if (!a || !b) qWarning("%s: %s missing (old %d new %d)", when, name, a != nullptr, b != nullptr);
-            return {a, b};
-        };
-        for (const char* name : {"mapWarVKCameraLimits", "mapWarVKSunDirection", "mapWarVKSunColor", "mapWarVKCloudSea", "mapWarVKPointShadowConfig"}) {
-            const auto [a, b] = both.template operator()<QCheckBox>(name);
-            QVERIFY2(a && b && a->isChecked() == b->isChecked() && a->isEnabled() == b->isEnabled(), name);
-            QVERIFY2(QString::fromLatin1(name) == QStringLiteral("mapWarVKPointShadowConfig") || a->toolTip() == b->toolTip(), name);
-        }
-        for (const char* name : {"mapWarVKCameraDistance", "mapWarVKCameraNear", "mapWarVKSunAzimuth", "mapWarVKSunElevation", "mapWarVKSunIntensity",
-                 "mapWarVKCloudTop", "mapWarVKCloudCover", "mapWarVKPointShadowBias"}) {
-            const auto [a, b] = both.template operator()<QDoubleSpinBox>(name);
-            QVERIFY2(a && b, name);
-            QVERIFY2(a->value() == b->value() && a->decimals() == b->decimals() && a->minimum() == b->minimum() && a->maximum() == b->maximum()
-                    && a->singleStep() == b->singleStep() && a->suffix() == b->suffix() && a->wrapping() == b->wrapping()
-                    && a->isEnabled() == b->isEnabled() && a->toolTip() == b->toolTip(),
-                qPrintable(QStringLiteral("%1 %2: old %3/%4/%5-%6/%7/%8 new %9/%10/%11-%12/%13/%14").arg(when, name)
-                    .arg(a->value()).arg(a->decimals()).arg(a->minimum()).arg(a->maximum()).arg(a->singleStep()).arg(a->toolTip())
-                    .arg(b->value()).arg(b->decimals()).arg(b->minimum()).arg(b->maximum()).arg(b->singleStep()).arg(b->toolTip())));
-        }
-        for (const char* name : {"mapWarVKTiming", "mapWarVKCelestialMotion", "mapWarVKTimeColorGrading", "mapWarVKSkyModel", "mapWarVKPointShadowResolution"}) {
-            const auto [a, b] = both.template operator()<QComboBox>(name);
-            if (raw && QString::fromLatin1(name) == QStringLiteral("mapWarVKTiming")) {
-                // 原始字段模式下通用页的枚举显示存储值（旧页一直显示中文名）。
-                QVERIFY(a && b && b->count() == 2 && b->itemText(0) == QStringLiteral("timer") && b->itemText(1) == QStringLiteral("main")
-                    && b->currentIndex() == a->currentIndex());
-                continue;
-            }
-            QVERIFY2(a && b && a->currentText() == b->currentText() && a->count() == b->count() && a->isEnabled() == b->isEnabled()
-                    && a->toolTip() == b->toolTip(), qPrintable(QStringLiteral("%1 %2: %3 / %4").arg(when, name, a ? a->currentText() : QString(),
-                        b ? b->currentText() : QString())));
-            for (int i = 0; i < a->count(); ++i) QVERIFY2(a->itemText(i) == b->itemText(i), name);
-            const auto firstEnabled = [](QComboBox* box) {
-                auto* model = qobject_cast<QStandardItemModel*>(box->model());
-                return !model || !model->item(0) || model->item(0)->isEnabled();
-            };
-            QVERIFY2(firstEnabled(a) == firstEnabled(b), name);
-        }
-        {
-            const auto [a, b] = both.template operator()<QPushButton>("mapWarVKSunColorButton");
-            QVERIFY(a && b && a->text() == b->text() && a->isEnabled() == b->isEnabled());
-        }
-        {
-            const auto [a, b] = both.template operator()<QListWidget>("mapWarVKFarTypes");
-            QVERIFY(a && b && a->count() == b->count());
-            for (int i = 0; i < a->count(); ++i) QCOMPARE(b->item(i)->text(), a->item(i)->text());
-            QCOMPARE(newPage->findChild<QLabel*>("mapWarVKFarCount")->text(), oldPage->findChild<QLabel*>("mapWarVKFarCount")->text());
-            QCOMPARE(newPage->findChild<QPushButton*>("mapWarVKRemoveFar")->text(), oldPage->findChild<QPushButton*>("mapWarVKRemoveFar")->text());
-        }
-        {
-            const auto [a, b] = both.template operator()<QTableWidget>("mapWarVKPointLights");
-            QVERIFY(a && b);
-            QCOMPARE(b->columnCount(), a->columnCount());
-            QCOMPARE(b->rowCount(), a->rowCount());
-            for (int column = 0; column < a->columnCount(); ++column) {
-                // 原始字段模式下投影列旧表叫 shadow，通用表用键名 castsShadow。
-                const auto oldHeader = a->horizontalHeaderItem(column)->text();
-                QVERIFY2(b->horizontalHeaderItem(column)->text() == (oldHeader == QStringLiteral("shadow") ? QStringLiteral("castsShadow") : oldHeader), when);
-                QCOMPARE(b->horizontalHeaderItem(column)->toolTip(), a->horizontalHeaderItem(column)->toolTip());
-            }
-            for (int row = 0; row < a->rowCount(); ++row) {
-                QCOMPARE(b->verticalHeaderItem(row)->text(), a->verticalHeaderItem(row)->text());
-                for (int column = 0; column < a->columnCount(); ++column) {
-                    auto *x = a->item(row, column), *y = b->item(row, column);
-                    QVERIFY2(x->text() == y->text() && x->data(Qt::EditRole) == y->data(Qt::EditRole) && x->checkState() == y->checkState()
-                            && x->toolTip() == y->toolTip() && x->font().italic() == y->font().italic() && x->flags() == y->flags(),
-                        qPrintable(QStringLiteral("%1 cell %2,%3: %4 / %5").arg(when).arg(row).arg(column).arg(x->text(), y->text())));
-                }
-            }
-            QCOMPARE(newPage->findChild<QLabel*>("mapWarVKPointLightCount")->text(), oldPage->findChild<QLabel*>("mapWarVKPointLightCount")->text());
-            QCOMPARE(newPage->findChild<QPushButton*>("mapWarVKAddPointLight")->text(), oldPage->findChild<QPushButton*>("mapWarVKAddPointLight")->text());
-            QCOMPARE(newPage->findChild<QPushButton*>("mapWarVKRemovePointLight")->text(),
-                oldPage->findChild<QPushButton*>("mapWarVKRemovePointLight")->text());
-        }
-        const auto [a, b] = both.template operator()<QLabel>("mapWarVKProblem");
-        QVERIFY2(a && b && a->text() == b->text() && a->isHidden() == b->isHidden(),
-            qPrintable(QStringLiteral("%1 problem: %2 / %3").arg(when, a ? a->text() : QString(), b ? b->text() : QString())));
-    };
-    compareAll("display");
     QString golden = QStringLiteral("== display\n") + PageDump(newPage);
-    raw = true;
-    oldPage->SetRaw(true);
     newPage->SetRaw(true);
-    QCOMPARE(withoutShadow(captions(newPage), shadowRawRows), captions(oldPage));
-    compareAll("raw");
     golden += QStringLiteral("== raw\n") + PageDump(newPage);
-    raw = false;
-    oldPage->SetRaw(false);
     newPage->SetRaw(false);
 
     // 通过通用页改值：方位角、天体运行、取消一个远景、点光半径；每次一条撤销，名称同旧页。
@@ -393,7 +283,6 @@ void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
     auto settings = project.QueryWarVKMapSettings();
     QVERIFY(settings.Succeeded() && settings.value->sunDirection && settings.value->sunDirection->azimuth == 90
         && settings.value->sunDirection->elevation == 30 && settings.value->cameraLimits->nearClip == 4.25);
-    compareAll("after azimuth");  // 两页都随 ImportsChanged 重新读取
     golden += QStringLiteral("== after azimuth\n") + PageDump(newPage);
     auto* motion = newPage->findChild<QComboBox*>("mapWarVKCelestialMotion");
     motion->setCurrentIndex(1);
@@ -409,7 +298,6 @@ void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
     QTRY_COMPARE(undo->count(), 4);
     QCOMPARE(undo->undoText(), QStringLiteral("修改点光 1"));
     QCOMPARE(project.QueryWarVKMapSettings().value->pointLights.front().radius, 750.0);
-    compareAll("after edits");
     golden += QStringLiteral("== after edits\n") + PageDump(newPage);
     // 金样：写到构建目录；仓库里有冻结的文件时逐行核对（换行统一成 LF 再比）。
     {
@@ -417,8 +305,9 @@ void MapSettingsModuleTests::GenericPluginPageMatchesWarVKPage() {
         QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Truncate));
         out.write(golden.toUtf8());
     }
-    if (QFile frozen(QStringLiteral(AUDASTRA_WARVK_PAGE_GOLDEN)); frozen.exists()) {
-        QVERIFY(frozen.open(QIODevice::ReadOnly));
+    {
+        QFile frozen(QStringLiteral(AUDASTRA_WARVK_PAGE_GOLDEN));
+        QVERIFY2(frozen.open(QIODevice::ReadOnly), "冻结的 WarVK 设置页金样不见了（tests/fixtures/warvk_map_settings_page_v1.txt）");
         const auto expected = QString::fromUtf8(frozen.readAll()).remove(QLatin1Char('\r')).split(QLatin1Char('\n'));
         const auto actual = golden.split(QLatin1Char('\n'));
         for (qsizetype i = 0; i < std::max(expected.size(), actual.size()); ++i) {

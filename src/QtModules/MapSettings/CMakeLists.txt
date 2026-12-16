@@ -1,6 +1,6 @@
 qt_add_library(War3MapQtModuleMapSettings STATIC
     MapSettingsModule.cpp MapSettingsLayout.cpp MapPlayerEnumDelegate.cpp MapSettingsModule.h MapPlayerEnumDelegate.h
-    MapTechPage.cpp MapTechPage.h MapRandomTableDialogs.cpp MapRandomTableDialogs.h MapWarVKPage.cpp MapWarVKPage.h
+    MapTechPage.cpp MapTechPage.h MapRandomTableDialogs.cpp MapRandomTableDialogs.h
     WarVKPointLightTable.cpp WarVKPointLightTable.h
     MapPluginSettingsPage.cpp MapPluginSettingsPage.h MapSettingsTable.cpp MapSettingsTable.h MapSettingsLogic.cpp MapSettingsLogic.h)
 add_library(War3MapEditor::QtModuleMapSettings ALIAS War3MapQtModuleMapSettings)
