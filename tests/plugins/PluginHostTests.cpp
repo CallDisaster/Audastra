@@ -39,8 +39,10 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -353,6 +355,13 @@ void TestHookChain() {
         Require(HasCode(CheckHookDeclaration(closed, "demo").diagnostics, "PLUGIN_HOOK_TARGET_CLOSED"),
             "closed hook point refused: " + closed.target + " " + std::string(PluginHookModeName(closed.mode)));
     Require(OpenHookPoints().size() == 2, "0.6.0 opens exactly two hook points");
+    // 挂点清单文件和编辑器的导出逐字节相同。
+    {
+        const auto path = std::filesystem::path(AUDASTRA_HOOK_POINTS_DIR) / (std::string(kHookPointsListVersion) + ".json");
+        std::ifstream file(path, std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        Require(!text.empty() && text == HookPointsJson(), "sdk/plugins/hook-points list matches the editor export");
+    }
 }
 
 void TestServiceTable() {

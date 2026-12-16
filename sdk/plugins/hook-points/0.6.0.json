@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "editor": "0.6.0",
+  "note": "只列这一版开放 hook 的服务和方式；没列出的都不开放，插件声明了会被判为不兼容。tested 表示发版流程里用官方插件跑过。",
+  "points": [
+    {
+      "target": "mapTest.prepare",
+      "modes": [
+        "before"
+      ],
+      "note": "测试准备的调用前：只往编辑器管理的测试副本和自己前缀下的环境变量里放东西",
+      "tested": true
+    },
+    {
+      "target": "world.viewport.frame",
+      "modes": [
+        "after"
+      ],
+      "note": "视口每帧提交之后，只读：探针截图、计时",
+      "tested": false
+    }
+  ]
+}

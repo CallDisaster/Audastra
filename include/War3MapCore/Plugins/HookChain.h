@@ -44,10 +44,15 @@ struct HookPointPolicy {
     std::string target;
     std::vector<PluginHookMode> modes;
     std::string note;
+    bool tested = false;  // 发版流程里有官方插件真挂在这里跑过
 };
 [[nodiscard]] std::span<const HookPointPolicy> OpenHookPoints();
 // 清单里声明的 hook 在这一版能不能挂：目标不开放、方式不开放都返回失败，code PLUGIN_HOOK_TARGET_CLOSED。
 [[nodiscard]] Status CheckHookDeclaration(const PluginHookDecl& hook, std::string_view pluginId);
+// 挂点清单（平台设计 §8.4）：sdk/plugins/hook-points/<版本>.json 的内容，由 OpenHookPoints 导出，测试逐字节对。
+// 危险层插件的 testedEditors 照它写。没列出的服务这一版都不开放 hook。
+inline constexpr std::string_view kHookPointsListVersion = "0.6.0";
+[[nodiscard]] std::string HookPointsJson();
 
 template <class Context>
 class HookChain {
