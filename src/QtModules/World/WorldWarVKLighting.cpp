@@ -6,6 +6,8 @@
 #include "EditorProject.h"
 
 #include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/Plugins/WarVKPackageCommands.h"
+#include "War3MapCore/Services/WarVKLiveLink.h"
 #include "War3MapCore/PluginEntries.h"
 
 #include <QComboBox>
@@ -137,12 +139,10 @@ void WorldModule::ReloadWarVKLightingInputs() {
     MapData::WarVKMapSettings settings;
     if (const auto warvk = project_.QueryWarVKMapSettings(); warvk.Succeeded() && warvk.value) settings = *warvk.value;
     std::vector<std::string> commands;
-    if (auto built = MapData::WarVKInitCommands(settings); built.Succeeded()) {
-        commands = std::move(*built.value);
-        // 点光按存图初始化的顺序：逐盏 create，写了阴影设置时第一盏之后 setShadowConfig，投影的灯 setShadowEnabled；
-        // id 用预览自己从 1 起发的号（预览只模拟点光的 create）。
-        auto lights = MapData::WarVKPointLightInitCommands(settings, 1);
-        commands.insert(commands.end(), std::make_move_iterator(lights.begin()), std::make_move_iterator(lights.end()));
+    // 命令文字由 WarVK 包里的 Lua 生成，和存图初始化同一份（预览和游戏一致）。点光按存图初始化的顺序：逐盏 create，
+    // 写了阴影设置时第一盏之后 setShadowConfig，投影的灯 setShadowEnabled；id 用预览自己从 1 起发的号。
+    if (auto built = Plugins::WarVKPackageCommandSet(settings); built.Succeeded() && built.value) {
+        commands = Services::WarVKInitCommandSequence(*built.value, 1);
     } else {
         LogWorldLoadWarnings("WarVK 光照预览", built.diagnostics);
     }

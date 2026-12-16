@@ -246,38 +246,123 @@ Result<WarVKLiveLinkCamera> WarVKLiveLinkCameraFromEditor(const WarVKLiveLinkEdi
 }
 
 std::vector<WarVKLiveLinkEntry> PlanWarVKLiveLinkPointLights(
-    std::span<const MapData::WarVKPointLight> previous, std::span<const MapData::WarVKPointLight> current, bool full) {
+    std::span<const WarVKLiveLinkLight> previous, std::span<const WarVKLiveLinkLight> current, bool full) {
     std::vector<WarVKLiveLinkEntry> entries;
-    const auto find = [](std::span<const MapData::WarVKPointLight> lights, std::uint64_t id) {
-        return std::find_if(lights.begin(), lights.end(), [id](const MapData::WarVKPointLight& light) { return light.id == id; });
+    const auto find = [](std::span<const WarVKLiveLinkLight> lights, const std::string& id) {
+        return std::find_if(lights.begin(), lights.end(), [&id](const WarVKLiveLinkLight& light) { return light.id == id; });
     };
     if (!full)
         for (const auto& old : previous)
-            if (find(current, old.id) == current.end())
-                entries.push_back({std::to_string(old.id), MapData::WarVKPointLightDestroyCommand(old.id)});
+            if (find(current, old.id) == current.end()) entries.push_back({old.id, old.destroy});
     for (const auto& light : current) {
-        const auto id = std::to_string(light.id);
         const auto before = full ? previous.end() : find(previous, light.id);
         if (before == previous.end()) {
-            entries.push_back({id, MapData::WarVKPointLightCreateCommand(light)});
-            if (light.castsShadow) entries.push_back({id, MapData::WarVKPointLightShadowCommand(true).With(light.id)});
+            entries.push_back({light.id, light.create});
+            if (light.castsShadow) entries.push_back({light.id, light.shadow.With(light.id)});
             continue;
         }
-        for (const auto command : {&MapData::WarVKPointLightPositionCommand, &MapData::WarVKPointLightColorCommand,
-                 &MapData::WarVKPointLightRadiusCommand}) {
-            auto now = command(light);
-            if (now != command(*before)) entries.push_back({id, std::move(now)});
-        }
-        if (light.castsShadow != before->castsShadow)
-            entries.push_back({id, MapData::WarVKPointLightShadowCommand(light.castsShadow).With(light.id)});
+        for (const auto member : {&WarVKLiveLinkLight::position, &WarVKLiveLinkLight::color, &WarVKLiveLinkLight::radius})
+            if (light.*member != (*before).*member) entries.push_back({light.id, light.*member});
+        if (light.castsShadow != before->castsShadow) entries.push_back({light.id, light.shadow.With(light.id)});
     }
     return entries;
 }
 
-Result<WarVKLiveLinkMapState> WarVKLiveLinkMapStateOf(const MapData::WarVKMapSettings& settings) {
+namespace {
+Result<WarVKLiveLinkMapState> CommandsFailure(std::string message) {
+    return Result<WarVKLiveLinkMapState>::Failure(std::string(kSubsystem), "WARVK_LIVELINK_COMMANDS", "WarVK 包给的联动命令读不懂：" + std::move(message));
+}
+bool CommandText(const nlohmann::json& value) {
+    if (!value.is_string()) return false;
+    const auto& text = value.get_ref<const std::string&>();
+    return !text.empty() && text.size() <= 4096 && text.find_first_of(std::string_view("\r\n\0", 3)) == std::string::npos;
+}
+std::optional<WarVKLiveLinkObjectCommand> ObjectCommand(const nlohmann::json& value) {
+    if (!value.is_object() || !value.contains("head") || !value.contains("tail") || !CommandText(value["head"]) || !value["tail"].is_string())
+        return std::nullopt;
+    return WarVKLiveLinkObjectCommand{value["head"].get<std::string>(), value["tail"].get<std::string>()};
+}
+// 空的 Lua 表交过来是 {}。
+bool EmptyOrArray(const nlohmann::json& value) { return value.is_array() || (value.is_object() && value.empty()); }
+} // namespace
+
+Result<WarVKLiveLinkMapState> ParseWarVKLiveLinkMapState(std::string_view json) {
+    const auto root = nlohmann::json::parse(json.begin(), json.end(), nullptr, false);
+    if (root.is_discarded() || !root.is_object()) return CommandsFailure("结果不是对象。");
+    WarVKLiveLinkMapState state;
+    if (const auto found = root.find("settings"); found != root.end()) {
+        if (!EmptyOrArray(*found)) return CommandsFailure("settings 不是数组。");
+        if (found->is_array())
+            for (const auto& item : *found) {
+                if (!CommandText(item)) return CommandsFailure("settings 里有空的或带换行的命令。");
+                state.settings.push_back(item.get<std::string>());
+            }
+    }
+    if (const auto found = root.find("lights"); found != root.end()) {
+        if (!EmptyOrArray(*found)) return CommandsFailure("lights 不是数组。");
+        if (found->is_array())
+            for (const auto& item : *found) {
+                if (!item.is_object()) return CommandsFailure("lights 里有不是对象的项。");
+                WarVKLiveLinkLight light;
+                for (const auto& [key, target] : {std::pair{"id", &light.id}, std::pair{"create", &light.create},
+                         std::pair{"position", &light.position}, std::pair{"color", &light.color}, std::pair{"radius", &light.radius},
+                         std::pair{"destroy", &light.destroy}}) {
+                    const auto field = item.find(key);
+                    if (field == item.end() || !CommandText(*field)) return CommandsFailure(std::string("点光缺少 ") + key + "。");
+                    *target = field->get<std::string>();
+                }
+                const auto casts = item.find("castsShadow");
+                const auto shadow = item.find("shadow");
+                if (casts == item.end() || !casts->is_boolean() || shadow == item.end() || !ObjectCommand(*shadow))
+                    return CommandsFailure("点光缺少 castsShadow 或 shadow。");
+                light.castsShadow = casts->get<bool>();
+                light.shadow = *ObjectCommand(*shadow);
+                state.pointLights.push_back(std::move(light));
+            }
+    }
+    if (const auto found = root.find("pointShadow"); found != root.end()) {
+        auto command = ObjectCommand(*found);
+        if (!command) return CommandsFailure("pointShadow 不是 {head, tail}。");
+        state.pointShadow = std::move(*command);
+    }
+    return Result<WarVKLiveLinkMapState>::Success(std::move(state));
+}
+
+std::vector<std::string> WarVKInitCommandSequence(const WarVKLiveLinkMapState& state, std::uint64_t firstId) {
+    std::vector<std::string> commands = state.settings;
+    auto id = firstId;
+    for (const auto& light : state.pointLights) {
+        commands.push_back(light.create);
+        const auto warvkId = std::to_string(id);
+        if (state.pointShadow && id == firstId) commands.push_back(state.pointShadow->With(warvkId));
+        if (light.castsShadow) commands.push_back(light.shadow.With(warvkId));
+        ++id;
+    }
+    return commands;
+}
+
+std::vector<WarVKLiveLinkLight> LegacyWarVKLiveLinkLights(std::span<const MapData::WarVKPointLight> lights) {
+    std::vector<WarVKLiveLinkLight> out;
+    for (const auto& light : lights) {
+        const auto shadow = MapData::WarVKPointLightShadowCommand(light.castsShadow);
+        out.push_back({std::to_string(light.id), MapData::WarVKPointLightCreateCommand(light), MapData::WarVKPointLightPositionCommand(light),
+            MapData::WarVKPointLightColorCommand(light), MapData::WarVKPointLightRadiusCommand(light),
+            MapData::WarVKPointLightDestroyCommand(light.id), light.castsShadow, {shadow.head, shadow.tail}});
+    }
+    return out;
+}
+
+WarVKLiveLinkObjectCommand LegacyWarVKLiveLinkShadowConfig(const MapData::WarVKPointShadowConfig& config) {
+    const auto command = MapData::WarVKPointShadowConfigCommand(config);
+    return {command.head, command.tail};
+}
+
+Result<WarVKLiveLinkMapState> LegacyWarVKLiveLinkMapStateOf(const MapData::WarVKMapSettings& settings) {
     auto commands = MapData::WarVKInitCommands(settings);
     if (!commands.Succeeded() || !commands.value) return {std::nullopt, commands.diagnostics};
-    return Result<WarVKLiveLinkMapState>::Success({std::move(*commands.value), settings.pointLights, settings.pointShadow});
+    WarVKLiveLinkMapState state{std::move(*commands.value), LegacyWarVKLiveLinkLights(settings.pointLights), std::nullopt, settings.pointShadow};
+    if (settings.pointShadow) state.pointShadow = LegacyWarVKLiveLinkShadowConfig(*settings.pointShadow);
+    return Result<WarVKLiveLinkMapState>::Success(std::move(state));
 }
 
 WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkUpdate(
@@ -292,9 +377,10 @@ WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkUpdate(
     auto objects = PlanWarVKLiveLinkPointLights(previous.pointLights, current.pointLights, whole);
     update.entries.insert(update.entries.end(), std::make_move_iterator(objects.begin()), std::make_move_iterator(objects.end()));
     if (current.pointShadow && !current.pointLights.empty()
-        && (whole || previous.pointShadow != current.pointShadow || previous.pointLights.empty())) {
-        const auto anchor = current.pointLights.front().id;
-        update.entries.push_back({std::to_string(anchor), MapData::WarVKPointShadowConfigCommand(*current.pointShadow).With(anchor)});
+        && (whole || previous.pointShadowConfig != current.pointShadowConfig || previous.pointShadow != current.pointShadow
+            || previous.pointLights.empty())) {
+        const auto& anchor = current.pointLights.front().id;
+        update.entries.push_back({anchor, current.pointShadow->With(anchor)});
     }
     return update;
 }

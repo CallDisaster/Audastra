@@ -211,24 +211,26 @@ void TestCameraFromEditor() {
 
 void TestPointLightPlan() {
     using MapData::WarVKPointLight;
+    // 计划只比较命令文字；这里的文字由搬进 Lua 之前的 C++ 版生成（和 Lua 版逐字相同由 WarVK Lua 段对照测试核对）。
+    const auto L = [](const std::vector<WarVKPointLight>& lights) { return LegacyWarVKLiveLinkLights(lights); };
     const std::vector<WarVKPointLight> before{WarVKPointLight{3, 128, -64.5, 200, 700, 1, 0.2, 0.1, 2},
         WarVKPointLight{12, 0, 0, 50, 300, 0.5, 0.5, 1, 0}};
-    const auto full = PlanWarVKLiveLinkPointLights({}, before, true);
+    const auto full = PlanWarVKLiveLinkPointLights({}, L(before), true);
     Require(full.size() == 2 && full[0] == WarVKLiveLinkEntry{"3", MapData::WarVKPointLightCreateCommand(before[0])}
         && full[1] == WarVKLiveLinkEntry{"12", MapData::WarVKPointLightCreateCommand(before[1])}, "full send creates every light");
-    Require(PlanWarVKLiveLinkPointLights(before, before, false).empty(), "unchanged lights send nothing");
+    Require(PlanWarVKLiveLinkPointLights(L(before), L(before), false).empty(), "unchanged lights send nothing");
     auto moved = before;
     moved[0].x = 256;
     moved[1].red = 0.25; moved[1].radius = 450;
-    const auto changed = PlanWarVKLiveLinkPointLights(before, moved, false);
+    const auto changed = PlanWarVKLiveLinkPointLights(L(before), L(moved), false);
     Require(changed.size() == 3 && changed[0] == WarVKLiveLinkEntry{"3", "warvk:v1;pointLight.setPosition;d:3;r:256;r:-64.5;r:200"}
         && changed[1] == WarVKLiveLinkEntry{"12", "warvk:v1;pointLight.setColorIntensity;d:12;r:0.25;r:0.5;r:1;r:0"}
         && changed[2] == WarVKLiveLinkEntry{"12", "warvk:v1;pointLight.setRadius;d:12;r:450"}, "only changed fields are set");
     auto tiny = before;
     tiny[0].x += 0.0001;
-    Require(PlanWarVKLiveLinkPointLights(before, tiny, false).empty(), "a change below the written precision sends nothing");
+    Require(PlanWarVKLiveLinkPointLights(L(before), L(tiny), false).empty(), "a change below the written precision sends nothing");
     const std::vector<WarVKPointLight> swapped{before[1], WarVKPointLight{13, 1, 2, 3}};
-    const auto replaced = PlanWarVKLiveLinkPointLights(before, swapped, false);
+    const auto replaced = PlanWarVKLiveLinkPointLights(L(before), L(swapped), false);
     Require(replaced.size() == 2 && replaced[0] == WarVKLiveLinkEntry{"3", "warvk:v1;pointLight.destroy;d:3"}
         && replaced[1] == WarVKLiveLinkEntry{"13", MapData::WarVKPointLightCreateCommand(swapped[1])},
         "removed lights are destroyed before new ones are created");
@@ -237,9 +239,9 @@ void TestPointLightPlan() {
     MapData::WarVKMapSettings settings;
     settings.cameraLimits = MapData::WarVKCameraLimits{300000, 4};
     settings.pointLights = before;
-    const auto state = WarVKLiveLinkMapStateOf(settings);
+    const auto state = LegacyWarVKLiveLinkMapStateOf(settings);
     Require(state.Succeeded() && state.value->settings == std::vector<std::string>{"warvk:v1;camera.setLimits;r:300000;r:4"}
-        && state.value->pointLights == before, "map state splits settings and objects");
+        && state.value->pointLights == L(before), "map state splits settings and objects");
     const auto welcome = PlanWarVKLiveLinkUpdate({}, *state.value, true);
     Require(!welcome.reset && welcome.entries.size() == 3 && welcome.entries[0].id.empty() && welcome.entries[1].id == "3",
         "welcome sends settings first, then objects");
@@ -249,26 +251,27 @@ void TestPointLightPlan() {
     Require(reset.reset && reset.entries.size() == 2 && reset.entries[0].command == MapData::WarVKPointLightCreateCommand(before[0]),
         "a reset recreates the objects it removed");
     auto movedState = *state.value;
-    movedState.pointLights = moved;
+    movedState.pointLights = L(moved);
     Require(PlanWarVKLiveLinkUpdate(*state.value, movedState, false).entries.size() == 3, "object edits alone do not reset");
 
     // 投影：新建的灯勾了投影紧跟 setShadowEnabled(b:1)；已有的灯改了投影发 b:1 / b:0。条目 id 与对象参数都是编辑器 id。
     auto casting = before;
     casting[1].castsShadow = true;
-    const auto created = PlanWarVKLiveLinkPointLights({}, casting, true);
+    const auto created = PlanWarVKLiveLinkPointLights({}, L(casting), true);
     Require(created.size() == 3 && created[1] == WarVKLiveLinkEntry{"12", MapData::WarVKPointLightCreateCommand(casting[1])}
         && created[2] == WarVKLiveLinkEntry{"12", "warvk:v1;pointLight.setShadowEnabled;d:12;b:1"}, "a casting light is created then set");
-    const auto toggled = PlanWarVKLiveLinkPointLights(before, casting, false);
+    const auto toggled = PlanWarVKLiveLinkPointLights(L(before), L(casting), false);
     Require(toggled.size() == 1 && toggled[0] == WarVKLiveLinkEntry{"12", "warvk:v1;pointLight.setShadowEnabled;d:12;b:1"},
         "turning shadows on sends b:1");
-    const auto untoggled = PlanWarVKLiveLinkPointLights(casting, before, false);
+    const auto untoggled = PlanWarVKLiveLinkPointLights(L(casting), L(before), false);
     Require(untoggled.size() == 1 && untoggled[0] == WarVKLiveLinkEntry{"12", "warvk:v1;pointLight.setShadowEnabled;d:12;b:0"},
         "turning shadows off sends b:0");
 
     // 点光阴影设置：有灯时在对象之后对第一盏灯发 setShadowConfig；配置不变不重发；清掉设置要复原后整份发送。
     settings.pointShadow = MapData::WarVKPointShadowConfig{512, 0.1};
-    const auto enabled = WarVKLiveLinkMapStateOf(settings);
-    Require(enabled.Succeeded() && enabled.value->pointShadow == settings.pointShadow, "map state carries the point light config");
+    const auto enabled = LegacyWarVKLiveLinkMapStateOf(settings);
+    Require(enabled.Succeeded() && enabled.value->pointShadowConfig == settings.pointShadow && enabled.value->pointShadow,
+        "map state carries the point light config");
     const auto enabledWelcome = PlanWarVKLiveLinkUpdate({}, *enabled.value, true);
     Require(enabledWelcome.entries.size() == 4
         && enabledWelcome.entries[3] == WarVKLiveLinkEntry{"3", "warvk:v1;pointLight.setShadowConfig;d:3;i:512;r:0.1"},
@@ -277,10 +280,11 @@ void TestPointLightPlan() {
     Require(!turnOn.reset && turnOn.entries.size() == 1 && turnOn.entries[0].command == "warvk:v1;pointLight.setShadowConfig;d:3;i:512;r:0.1",
         "enabling point lights sends only the config");
     auto enabledMoved = *enabled.value;
-    enabledMoved.pointLights = moved;
+    enabledMoved.pointLights = L(moved);
     Require(PlanWarVKLiveLinkUpdate(*enabled.value, enabledMoved, false).entries.size() == 3, "an unchanged config is not resent");
     auto resized = *enabled.value;
-    resized.pointShadow->resolution = 2048;
+    resized.pointShadowConfig->resolution = 2048;
+    resized.pointShadow = LegacyWarVKLiveLinkShadowConfig(*resized.pointShadowConfig);
     const auto resend = PlanWarVKLiveLinkUpdate(*enabled.value, resized, false);
     Require(resend.entries.size() == 1 && resend.entries[0].command == "warvk:v1;pointLight.setShadowConfig;d:3;i:2048;r:0.1",
         "a changed config is resent");
@@ -299,14 +303,14 @@ void TestDayNightOverrides() {
     // 只在报“开”且编辑器发过对应的太阳设置时算覆盖；没报、报关或没发太阳都不算。
     MapData::WarVKMapSettings settings;
     settings.sunDirection = MapData::WarVKSunDirection{0, 45};
-    const auto direction = WarVKLiveLinkMapStateOf(settings);
+    const auto direction = LegacyWarVKLiveLinkMapStateOf(settings);
     Require(direction.Succeeded(), "sun direction state");
     Require(WarVKLiveLinkDayNightOverrides(*direction.value, true, true) == WarVKLiveLinkDayNightOverride{true, false},
         "celestial motion overrides a sent sun direction; grading has no sun color to override");
     Require(WarVKLiveLinkDayNightOverrides(*direction.value, false, std::nullopt) == WarVKLiveLinkDayNightOverride{},
         "reported off or missing is no override");
     settings.sunColor = MapData::WarVKSunColor{};
-    const auto both = WarVKLiveLinkMapStateOf(settings);
+    const auto both = LegacyWarVKLiveLinkMapStateOf(settings);
     Require(both.Succeeded() && WarVKLiveLinkDayNightOverrides(*both.value, true, true) == WarVKLiveLinkDayNightOverride{true, true},
         "both switches on override both sun settings");
     Require(WarVKLiveLinkDayNightOverrides({}, true, true) == WarVKLiveLinkDayNightOverride{}, "nothing sent, nothing overridden");

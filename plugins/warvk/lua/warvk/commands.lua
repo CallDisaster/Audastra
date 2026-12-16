@@ -151,14 +151,30 @@ function M.warnings(s)
   return out
 end
 
--- 联动和 map_warvk_get 用的命令集：全局设置命令、每盏灯的五条命令（按编辑器 id）、点光阴影设置（灯 id 前后两半）。
-function M.commandSet(s)
+-- 联动、map_warvk_get 和世界页预览用的命令集：全局设置命令、每盏灯的命令（按编辑器 id）、点光阴影设置（灯 id 前后两半）、
+-- 实际写出的两个昼夜开关、设置互相覆盖的提醒；给了地图地面时另算云海盒（或它的问题）。
+-- 编辑器只比较这些文字决定发什么，自己不拼命令。
+function M.commandSet(s, ground)
   local lights = {}
   for _, light in ipairs(s.pointLights) do
     lights[#lights + 1] = { id = light.id, create = M.lightCreate(light), position = M.lightPosition(light),
-      color = M.lightColor(light), radius = M.lightRadius(light), shadow = M.lightShadow(light.castsShadow) }
+      color = M.lightColor(light), radius = M.lightRadius(light), destroy = M.lightDestroy(light.id),
+      castsShadow = light.castsShadow, shadow = M.lightShadow(light.castsShadow) }
   end
-  return { settings = M.settingCommands(s), lights = lights, pointShadow = s.pointShadow and M.shadowConfig(s.pointShadow) or nil }
+  local result = { settings = M.settingCommands(s), lights = lights, warnings = M.warnings(s),
+    pointShadow = s.pointShadow and M.shadowConfig(s.pointShadow) or nil,
+    effective = { celestialMotion = effective(s.celestialMotion, s.sunDirection),
+      timeColorGrading = effective(s.timeColorGrading, s.sunColor) } }
+  if s.cloudSea and ground then
+    local box, code, message = M.cloudSeaBox(s.cloudSea, ground)
+    if box then
+      result.cloudSea = { query = M.cloudSeaQuery(box), centerX = box.centerX, centerY = box.centerY, centerZ = box.centerZ,
+        sizeX = box.sizeX, sizeY = box.sizeY, sizeZ = box.sizeZ, bottom = box.bottom, feather = box.feather }
+    else
+      result.cloudSeaProblem = { code = code, message = message }
+    end
+  end
+  return result
 end
 
 return M

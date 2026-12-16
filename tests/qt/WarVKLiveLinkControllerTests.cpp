@@ -52,7 +52,7 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     int framePending = 0; // 视口新镜头的帧还没画完的次数：这几次取不到镜头
     auto started = WarVKLiveLinkController::Start(pairing.value->pipeName, [&]() -> War3Map::Result<MapState> {
         if (!readable) return War3Map::Result<MapState>::Failure("Test", "TEST_SETTINGS_UNREADABLE", "读不出");
-        return War3Map::Result<MapState>::Success({settings, lights});
+        return War3Map::Result<MapState>::Success({settings, War3Map::Services::LegacyWarVKLiveLinkLights(lights)});
     }, [&]() -> std::optional<War3Map::Services::WarVKLiveLinkCamera> {
         if (framePending > 0) { --framePending; return std::nullopt; }
         return viewport;

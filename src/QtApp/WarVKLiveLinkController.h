@@ -23,7 +23,7 @@ namespace War3Map::QtApp {
 class WarVKLiveLinkController final : public QObject {
     Q_OBJECT
 public:
-    // 取当前地图要联动的内容（Services::WarVKLiveLinkMapStateOf）。地图已换或设置读不出时返回失败，此时不发送。
+    // 取当前地图要联动的内容（Plugins::WarVKPackageCommandSet，命令文字由 WarVK 包里的 Lua 生成）。地图已换或设置读不出时返回失败，此时不发送。
     using SettingsSource = std::function<Result<Services::WarVKLiveLinkMapState>()>;
     // 取当前视口镜头（已换成魔兽字段）；没有视口、新镜头的帧还没画完或换算失败时为空，此时不发，稍后补发。
     using CameraSource = std::function<std::optional<Services::WarVKLiveLinkCamera>()>;

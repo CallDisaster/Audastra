@@ -8,6 +8,7 @@
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/HookChain.h"
+#include "War3MapCore/Plugins/WarVKPackageCommands.h"
 #include "War3MapCore/Render/TerrainPicking.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
 
@@ -76,7 +77,8 @@ void MainWindow::StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedOb
                 "编辑器里已换成别的地图。");
         const auto current = project_->QueryWarVKMapSettings();
         if (!current.Succeeded() || !current.value) return {std::nullopt, current.diagnostics};
-        return War3Map::Services::WarVKLiveLinkMapStateOf(*current.value);
+        // 命令文字由 WarVK 包里的 Lua 生成，和存图初始化同一份。
+        return War3Map::Plugins::WarVKPackageCommandSet(*current.value);
     };
     // 视口镜头换成魔兽字段；没打开世界页、还没有完成帧或换了地图时不发。
     auto camera = [this, source]() -> std::optional<War3Map::Services::WarVKLiveLinkCamera> {

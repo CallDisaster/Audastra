@@ -5,6 +5,8 @@
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/Plugins/OfficialLua.h"
+#include "War3MapCore/Plugins/WarVKPackageCommands.h"
+#include "War3MapCore/Services/WarVKLiveLink.h"
 #include "War3MapCore/Script/ScriptSections.h"
 #include "support/WarVKLuaSource.h"
 
@@ -92,8 +94,84 @@ const std::vector<std::optional<MapData::TerrainGround>>& Grounds() {
 }
 
 struct Totals {
-    std::size_t cases = 0, sections = 0, emits = 0, invalid = 0;
+    std::size_t cases = 0, sections = 0, emits = 0, invalid = 0, commandSets = 0;
 };
+
+// 联动、map_warvk_get、世界页预览用的命令集：Lua 版和 C++ 版逐项相同；存图初始化顺序（预览模拟游戏用）也相同。
+void CompareCommandSet(const std::string& label, const MapData::WarVKMapSettings& settings, Totals& totals) {
+    const auto expected = Services::LegacyWarVKLiveLinkMapStateOf(settings);
+    const auto actual = Plugins::WarVKPackageCommandSet(settings);
+    Require(expected.Succeeded() == actual.Succeeded(), label + " command set success");
+    if (!expected.Succeeded()) return;
+    Require(*expected.value == *actual.value, label + " command set differs");
+    Require(Services::WarVKInitCommandSequence(*actual.value, 1) == [&] {
+        auto commands = *MapData::WarVKInitCommands(settings).value;
+        auto lights = MapData::WarVKPointLightInitCommands(settings, 1);
+        commands.insert(commands.end(), lights.begin(), lights.end());
+        return commands;
+    }(), label + " init sequence differs");
+    // map_warvk_get 的另几项：实际写出的昼夜开关、提醒、云海盒。
+    for (const auto& ground : Grounds()) {
+        const auto json = Plugins::WarVKPackageCommandSetJson(settings, ground);
+        Require(json.Succeeded() && json.value, label + " command set json");
+        const auto text = *json.value;
+        const auto has = [&text](const std::string& part) { return text.find(part) != std::string::npos; };
+        const auto motion = MapData::WarVKEffectiveCelestialMotion(settings);
+        const auto grading = MapData::WarVKEffectiveTimeColorGrading(settings);
+        Require(!motion || has(std::string("\"celestialMotion\":") + (*motion ? "true" : "false")), label + " effective motion");
+        Require(!grading || has(std::string("\"timeColorGrading\":") + (*grading ? "true" : "false")), label + " effective grading");
+        for (const auto& warning : MapData::WarVKSettingsWarnings(settings)) Require(has(warning.code), label + " warning " + warning.code);
+        if (settings.cloudSea && ground) {
+            const auto box = MapData::WarVKCloudSeaBoxFor(*settings.cloudSea, *ground);
+            if (box.Succeeded() && box.value) Require(has(MapData::WarVKCloudSeaQuery(*box.value)), label + " cloud sea query");
+            else Require(has(box.diagnostics.front().code) && has(box.diagnostics.front().message), label + " cloud sea problem");
+        } else {
+            Require(!has("cloudSea"), label + " no cloud sea without ground");
+        }
+    }
+    ++totals.commandSets;
+}
+
+// 联动增量：一串设置编辑（加灯、删灯、改色、开关投影、去掉点光阴影设置），每一步旧 C++ 和新路径发出的条目逐条相同。
+void LiveLinkEditSequence() {
+    MapData::WarVKMapSettings settings;
+    settings.cameraLimits = MapData::WarVKCameraLimits{300000, 4};
+    settings.pointShadow = MapData::WarVKPointShadowConfig{512, 0.1};
+    std::vector<MapData::WarVKMapSettings> steps;
+    steps.push_back(settings);
+    settings.pointLights.push_back({3, 128, -64.5, 200, 700, 1, 0.2, 0.1, 2});
+    steps.push_back(settings);
+    settings.pointLights.push_back({12, 0, 0, 50, 300, 0.5, 0.5, 1, 0});
+    steps.push_back(settings);
+    settings.pointLights[1].red = 0.25;
+    steps.push_back(settings);
+    settings.pointLights[0].castsShadow = true;
+    steps.push_back(settings);
+    settings.pointShadow->bias = 0.1004;  // 写出的文字不变，值变了：照旧重发
+    steps.push_back(settings);
+    settings.pointLights.erase(settings.pointLights.begin());
+    steps.push_back(settings);
+    settings.pointShadow.reset();
+    steps.push_back(settings);
+    settings.sunDirection = MapData::WarVKSunDirection{90, 45};
+    steps.push_back(settings);
+    settings.pointLights.clear();
+    settings.cameraLimits.reset();
+    steps.push_back(settings);
+    Services::WarVKLiveLinkMapState legacyPrevious, luaPrevious;
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const auto legacy = Services::LegacyWarVKLiveLinkMapStateOf(steps[i]);
+        const auto lua = Plugins::WarVKPackageCommandSet(steps[i]);
+        Require(legacy.Succeeded() && lua.Succeeded(), "edit step " + std::to_string(i) + " states");
+        for (const bool full : {false, true}) {
+            const auto expected = Services::PlanWarVKLiveLinkUpdate(legacyPrevious, *legacy.value, full);
+            const auto actual = Services::PlanWarVKLiveLinkUpdate(luaPrevious, *lua.value, full);
+            Require(expected.reset == actual.reset && expected.entries == actual.entries, "edit step " + std::to_string(i) + " plan");
+        }
+        legacyPrevious = *legacy.value;
+        luaPrevious = *lua.value;
+    }
+}
 
 // 一份成员字节：两个目标 × 是否联动副本，比准备结果；JASS 目标再按各种地面、已写正文比写出。
 void Compare(const std::string& label, const std::optional<std::vector<std::byte>>& member, Totals& totals) {
@@ -134,7 +212,11 @@ void Compare(const std::string& label, const std::optional<std::vector<std::byte
     }
 }
 
-void CompareText(const std::string& label, std::string_view text, Totals& totals) { Compare(label, Bytes(text), totals); }
+void CompareText(const std::string& label, std::string_view text, Totals& totals) {
+    Compare(label, Bytes(text), totals);
+    if (const auto parsed = MapData::ParseWarVKMapSettings(Bytes(text)); parsed.Succeeded() && parsed.value)
+        CompareCommandSet(label, *parsed.value, totals);
+}
 
 void NamedCases(Totals& totals) {
     Compare("absent member", std::nullopt, totals);
@@ -247,6 +329,7 @@ void RandomCases(Totals& totals) {
             continue;
         }
         Compare("random " + std::to_string(generated), *bytes.value, totals);
+        CompareCommandSet("random " + std::to_string(generated), settings, totals);
         ++generated;
     }
     std::cout << "random settings: " << generated << " compared, " << skipped << " regenerated\n";
@@ -298,7 +381,9 @@ int main() {
         Totals totals;
         NamedCases(totals);
         RandomCases(totals);
-        std::cout << "cases " << totals.cases << ", sections " << totals.sections << ", emits " << totals.emits << ", invalid " << totals.invalid << "\n";
+        LiveLinkEditSequence();
+        std::cout << "cases " << totals.cases << ", sections " << totals.sections << ", emits " << totals.emits << ", invalid " << totals.invalid
+                  << ", command sets " << totals.commandSets << "\n";
         Timing();
         AbsentPackageFailsTheSection();
         std::cout << "WarVK Lua section tests passed\n";

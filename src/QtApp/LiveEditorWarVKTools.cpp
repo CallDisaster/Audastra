@@ -3,6 +3,10 @@
 #include "EditorProject.h"
 #include "McpToolInternal.h"
 
+#include "War3MapCore/Plugins/WarVKPackageCommands.h"
+
+#include <QJsonDocument>
+
 #include <algorithm>
 #include <cmath>
 
@@ -19,9 +23,14 @@ QJsonObject SettingsJson(QtProject::EditorProject& project) {
     const auto& value = *settings.value;
     QJsonArray far;
     for (const auto& code : value.farDoodadTypes) far.append(QString::fromStdString(code));
-    QJsonArray commands;
-    const auto lines = MapData::WarVKInitCommands(value);
-    if (lines.Succeeded() && lines.value) for (const auto& line : *lines.value) commands.append(QString::fromStdString(line));
+    // 命令、实际写出的昼夜开关、提醒和云海盒都由 WarVK 包里的 Lua 算（和存图初始化同一份）。
+    const auto ground = project.QueryWarVKMapGround();
+    const auto set = Plugins::WarVKPackageCommandSetJson(value, ground.Succeeded() ? ground.value : std::nullopt);
+    if (!set.Succeeded() || !set.value) return Mcp::Failure(set);
+    const auto package = QJsonDocument::fromJson(QByteArray::fromStdString(*set.value)).object();
+    // 空的 Lua 表交过来是 {}，按空数组读。
+    const auto list = [&package](const char* key) { return package.value(QLatin1String(key)).toArray(); };
+    const auto commands = list("settings");
     QJsonObject result{{"ok", true}, {"member", QString::fromUtf8(MapData::kWarVKSettingsMember.data(),
             static_cast<qsizetype>(MapData::kWarVKSettingsMember.size()))},
         {"timing", value.timing == MapData::WarVKInitTiming::MainStart ? "main" : "timer"},
@@ -46,17 +55,25 @@ QJsonObject SettingsJson(QtProject::EditorProject& project) {
     result.insert("celestial_motion", SwitchText(value.celestialMotion));
     result.insert("time_color_grading", SwitchText(value.timeColorGrading));
     // 实际写出值：设了太阳方向/颜色而对应开关不设置时按关写出。
-    result.insert("effective_celestial_motion", SwitchText(MapData::WarVKEffectiveCelestialMotion(value)));
-    result.insert("effective_time_color_grading", SwitchText(MapData::WarVKEffectiveTimeColorGrading(value)));
+    const auto effective = package.value("effective").toObject();
+    const auto effectiveSwitch = [&effective](const char* key) {
+        const auto found = effective.value(QLatin1String(key));
+        return SwitchText(found.isBool() ? std::optional<bool>(found.toBool()) : std::nullopt);
+    };
+    result.insert("effective_celestial_motion", effectiveSwitch("celestialMotion"));
+    result.insert("effective_time_color_grading", effectiveSwitch("timeColorGrading"));
     result.insert("cloud_sea", value.cloudSea
         ? QJsonObject{{"enabled", true}, {"top", value.cloudSea->top}, {"cover", value.cloudSea->cover}}
         : QJsonObject{{"enabled", false}});
     QJsonArray lights;
-    for (const auto& light : value.pointLights)
+    const auto packageLights = list("lights");
+    for (std::size_t index = 0; index < value.pointLights.size(); ++index) {
+        const auto& light = value.pointLights[index];
         lights.append(QJsonObject{{"id", QString::number(light.id)}, {"x", light.x}, {"y", light.y}, {"z", light.z},
             {"radius", light.radius}, {"red", light.red}, {"green", light.green}, {"blue", light.blue},
             {"intensity", light.intensity}, {"casts_shadow", light.castsShadow},
-            {"create_command", QString::fromStdString(MapData::WarVKPointLightCreateCommand(light))}});
+            {"create_command", packageLights.at(static_cast<qsizetype>(index)).toObject().value("create").toString()}});
+    }
     result.insert("point_lights", lights);
     result.insert("point_light_limit", static_cast<int>(MapData::kWarVKMaxPointLights));
     // 点光阴影设置（pointLight.setShadowConfig）：enabled 为是否写出；不写时立方阴影用 1024 与 0.05。
@@ -64,25 +81,21 @@ QJsonObject SettingsJson(QtProject::EditorProject& project) {
         ? QJsonObject{{"enabled", true}, {"resolution", static_cast<int>(value.pointShadow->resolution)}, {"bias", value.pointShadow->bias}}
         : QJsonObject{{"enabled", false}});
     QJsonArray warnings;
-    for (const auto& warning : MapData::WarVKSettingsWarnings(value))
-        warnings.append(QJsonObject{{"code", QString::fromStdString(warning.code)}, {"message", QString::fromStdString(warning.message)}});
+    for (const auto& warning : list("warnings")) {
+        const auto item = warning.toObject();
+        warnings.append(QJsonObject{{"code", item.value("code").toString()}, {"message", item.value("message").toString()}});
+    }
     // 当前地形的地面范围与云海盒；保存时按待写出的地形重新计算。
-    const auto ground = project.QueryWarVKMapGround();
     if (ground.Succeeded() && ground.value) {
         result.insert("map_ground", QJsonObject{{"west", ground.value->west}, {"south", ground.value->south},
             {"east", ground.value->east}, {"north", ground.value->north}, {"lowest", ground.value->lowest}});
-        if (value.cloudSea) {
-            const auto box = MapData::WarVKCloudSeaBoxFor(*value.cloudSea, *ground.value);
-            if (box.Succeeded() && box.value) {
-                const auto& b = *box.value;
-                result.insert("cloud_sea_box", QJsonObject{{"center", QJsonArray{b.centerX, b.centerY, b.centerZ}},
-                    {"size", QJsonArray{b.sizeX, b.sizeY, b.sizeZ}}, {"bottom", b.bottom}, {"feather", b.feather},
-                    {"query", QString::fromStdString(MapData::WarVKCloudSeaQuery(b))}});
-            } else {
-                for (const auto& problem : box.diagnostics)
-                    warnings.append(QJsonObject{{"code", QString::fromStdString(problem.code)},
-                        {"message", QString::fromStdString(problem.message)}});
-            }
+        if (const auto box = package.value("cloudSea").toObject(); !box.isEmpty()) {
+            result.insert("cloud_sea_box", QJsonObject{
+                {"center", QJsonArray{box.value("centerX"), box.value("centerY"), box.value("centerZ")}},
+                {"size", QJsonArray{box.value("sizeX"), box.value("sizeY"), box.value("sizeZ")}}, {"bottom", box.value("bottom")},
+                {"feather", box.value("feather")}, {"query", box.value("query")}});
+        } else if (const auto problem = package.value("cloudSeaProblem").toObject(); !problem.isEmpty()) {
+            warnings.append(QJsonObject{{"code", problem.value("code").toString()}, {"message", problem.value("message").toString()}});
         }
     } else if (value.cloudSea) {
         for (const auto& problem : ground.diagnostics)

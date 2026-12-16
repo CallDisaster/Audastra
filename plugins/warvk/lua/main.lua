@@ -6,5 +6,5 @@ local commands = require("warvk.commands")
 
 return {
   scriptSection = section.run,
-  commandSet = function(input) return commands.commandSet(input.settings) end,
+  commandSet = function(input) return commands.commandSet(input.settings, input.terrainGround) end,
 }

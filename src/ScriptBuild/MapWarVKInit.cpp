@@ -8,7 +8,6 @@
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Script/ScriptSections.h"
-#include "War3MapCore/Text/Utf8Scalar.h"
 
 #include <memory>
 #include <optional>
@@ -165,16 +164,11 @@ PreparedScriptSection PrepareWarVK(const ScriptSectionRequest& request) {
         return prepared;
     }
     // 交给 Lua 的文字只能是 UTF-8。编辑器写的设置都是；手改成别的编码的天空模型路径在这里拒绝，不改字节。
-    const auto& sky = parsed.value->skyModel;
-    for (std::size_t offset = 0; offset < sky.size();) {
-        const auto scalar = Text::Detail::ReadUtf8Scalar(sky, offset);
-        if (!scalar.Valid()) {
-            prepared.diagnostics.push_back({DiagnosticSeverity::Error, "Script.Build", "WARVK_SKY_MODEL_ENCODING",
-                "WarVK 设置里的天空模型路径不是 UTF-8 文字（多半是手改过 audastra\\warvk.ini）；请在 地图设置 → WarVK 里重新选一次天空模型。",
-                OriginSpan{std::string(MapData::kWarVKSettingsMember), 0, 0, {}}});
-            return prepared;
-        }
-        offset += scalar.bytes;
+    if (!MapData::WarVKSettingsTextIsUtf8(*parsed.value)) {
+        prepared.diagnostics.push_back({DiagnosticSeverity::Error, "Script.Build", "WARVK_SKY_MODEL_ENCODING",
+            "WarVK 设置里的天空模型路径不是 UTF-8 文字（多半是手改过 audastra\\warvk.ini）；请在 地图设置 → WarVK 里重新选一次天空模型。",
+            OriginSpan{std::string(MapData::kWarVKSettingsMember), 0, 0, {}}});
+        return prepared;
     }
     return detail::PrepareLuaScriptSection(WarVKLuaSource(*parsed.value), request);
 }

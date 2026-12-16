@@ -2,6 +2,7 @@
 
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/Text/ShortestDecimal.h"
+#include "War3MapCore/Text/Utf8Scalar.h"
 
 #include <nlohmann/json.hpp>
 
@@ -451,7 +452,18 @@ std::string WarVKMapSettingsJson(const WarVKMapSettings& settings) {
         lights.push_back({{"id", std::to_string(light.id)}, {"x", light.x}, {"y", light.y}, {"z", light.z}, {"radius", light.radius}, {"red", light.red},
             {"green", light.green}, {"blue", light.blue}, {"intensity", light.intensity}, {"castsShadow", light.castsShadow}});
     json["pointLights"] = std::move(lights);
-    return json.dump();
+    // 调用方先确认过 UTF-8；万一没有也不抛异常（替换掉的字节会让 Lua 的结果对不上，由调用方的核对挡住）。
+    return json.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
+}
+
+bool WarVKSettingsTextIsUtf8(const WarVKMapSettings& settings) noexcept {
+    const std::string_view sky = settings.skyModel;
+    for (std::size_t offset = 0; offset < sky.size();) {
+        const auto scalar = Text::Detail::ReadUtf8Scalar(sky, offset);
+        if (!scalar.Valid()) return false;
+        offset += scalar.bytes;
+    }
+    return true;  // 远景类型是四个可打印 ASCII 字符，其余都是数
 }
 
 std::string WarVKCloudSeaQuery(const WarVKCloudSeaBox& box) {
