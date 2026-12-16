@@ -22,6 +22,7 @@ add_library(War3MapPlugins STATIC
     UiContributions.cpp
     PluginLuaHost.cpp
     PluginToolPaths.cpp
+    PluginState.cpp
     PluginLoad.cpp
     PluginSettingsSchema.cpp
     PluginMapSettings.cpp)

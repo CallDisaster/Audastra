@@ -1,6 +1,7 @@
 // 插件的受限 Lua 宿主（PluginLuaHost）：登记、调用、值的转换、require 只读快照、沙盒逃逸、预算（含 C 里的模式匹配）。
 #include "War3MapCore/Plugins/PluginLuaHost.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
+#include "War3MapCore/Plugins/PluginState.h"
 #include "War3MapCore/Plugins/PluginToolPaths.h"
 
 #include <nlohmann/json.hpp>
@@ -650,6 +651,59 @@ void TestSamplePlugin() {
     Require(host.DispatchEvent("map.opened", R"({"path":"x.w3x"})").empty(), "事件处理不出错");
 }
 
+// 状态区（平台设计 §11.3）：Lua 读写的就是宿主那张表；写一次修订号加 1，写同样的值不加；设置写入也加；
+// 键、值、键数有上限，写失败返回 nil 和原因、状态不变。format.shortest 和编辑器写设置文件的写法相同。
+void TestStateAndFormat() {
+    ClearPluginStateForTesting();
+    std::vector<std::string> heard;
+    SetPluginStateListener([&](std::string_view plugin, std::string_view key) { heard.push_back(std::string(plugin) + "/" + std::string(key)); });
+    Fixture fixture;
+    auto host = MustLoad(fixture, {{"lua/main.lua", R"lua(
+return {
+  write = function(args)
+    local ok, why = audastra.state.set(args.key, args.value)
+    return { ok = ok == true, why = why or "" }
+  end,
+  read = function(args) return { value = audastra.state.get(args.key) } end,
+  setting = function(args) return { ok = audastra.settings.set("clock", 3) == true } end,
+  fmt = function(args)
+    local out = {}
+    for i, v in ipairs(args.values) do out[i] = audastra.format.shortest(v) end
+    return { text = out }
+  end,
+}
+)lua"}}, {}, kPlainManifest);
+    const auto call = [&](std::string_view handler, std::string_view input) {
+        auto result = host->CallHandler(handler, input);
+        Require(result.Succeeded() && result.value, std::string(handler) + "：" + Codes(result.diagnostics));
+        return Json::parse(*result.value);
+    };
+    Require(PluginRevision("sample") == 0, "starts at revision 0");
+    Require(call("write", R"({"key":"lighting.hours","value":13.5})")["ok"] == true, "write a number");
+    Require(PluginStateGet("sample", "lighting.hours") == std::optional<std::string>("13.5") && PluginRevision("sample") == 1,
+        "the host sees the Lua value; revision moves");
+    Require(call("write", R"({"key":"lighting.hours","value":13.5})")["ok"] == true && PluginRevision("sample") == 1,
+        "same value does not move the revision");
+    Require(PluginStateSet("sample", "lighting.commands", R"(["a","b"])").Succeeded(), "native side writes");
+    Require(call("read", R"({"key":"lighting.commands"})")["value"] == Json::parse(R"(["a","b"])"), "Lua reads the native value");
+    Require(call("read", R"({"key":"nothing"})")["value"].is_null(), "missing key reads nil");
+    const auto badKey = call("write", R"({"key":".bad","value":1})");
+    Require(badKey["ok"] == false && !badKey["why"].get<std::string>().empty(), "bad key refused with a reason");
+    const auto big = call("write", R"({"key":"big","value":")" + std::string(17 * 1024, 'x') + R"("})");
+    Require(big["ok"] == false && !PluginStateGet("sample", "big"), "values over 16 KiB refused");
+    const auto before = PluginRevision("sample");
+    Require(call("setting", "{}")["ok"] == true && PluginRevision("sample") == before + 1, "a settings write moves the revision too");
+    Require(!PluginStateSet("sample", "k", "{bad").Succeeded(), "native side needs JSON");
+    for (int i = 0; i < 300; ++i) (void)PluginStateSet("other", "k" + std::to_string(i), "1");
+    Require(!PluginStateGet("other", "k256") && PluginStateGet("other", "k255"), "at most 256 keys");
+    Require(PluginStateSet("sample", "lighting.hours", "null").Succeeded() && !PluginStateGet("sample", "lighting.hours"), "null deletes");
+    Require(std::find(heard.begin(), heard.end(), "sample/lighting.hours") != heard.end(), "the listener hears writes");
+    const auto text = call("fmt", R"({"values":[300000,4,0.5,0.1,-12.25,1e-7]})")["text"];
+    Require(text == Json::parse(R"(["300000","4","0.5","0.1","-12.25","0.0000001"])"), "shortest fixed decimal: " + text.dump());
+    SetPluginStateListener({});
+    ClearPluginStateForTesting();
+}
+
 // 交给插件的工具结果里截本机路径的字段清单（PluginToolPaths.h）和 tools.reference.json 的结果形状一致：
 // 形状里键名含 path、folder、file 的字段都在清单里，清单里的字段（除了 editor_state.map）都能在形状里找到。
 void TestToolPathFields() {
@@ -751,6 +805,7 @@ int main() {
         {"large-panel", TestLargePanel},
         {"sample-plugin", TestSamplePlugin},
         {"tool-path-fields", TestToolPathFields},
+        {"state-and-format", TestStateAndFormat},
     };
     int failures = 0;
     for (const auto& [name, test] : tests) {

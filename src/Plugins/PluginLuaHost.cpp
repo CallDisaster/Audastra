@@ -3,6 +3,8 @@
 #include "War3MapCore/LuaSandbox/LuaSandbox.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
 #include "War3MapCore/Plugins/PluginSettingsSchema.h"
+#include "War3MapCore/Plugins/PluginState.h"
+#include "War3MapCore/Text/ShortestDecimal.h"
 #include "War3MapCore/Plugins/SlotRegistry.h"
 
 #include "lauxlib.h"
@@ -492,7 +494,43 @@ int HostSettingSet(lua_State* L) {
         lua_pushlstring(L, message.data(), message.size());
         return 2;
     }
+    BumpPluginRevision(state.manifest.id);
     lua_pushboolean(L, 1);
+    return 1;
+}
+
+// 状态区（PluginState.h）：值按 JSON 进出；写失败返回 nil 和原因，不抛错。
+int HostStateGet(lua_State* L) {
+    auto& state = StateOf(L);
+    const std::string_view key = luaL_checkstring(L, 1);
+    if (!IsPluginStateKey(key)) return luaL_error(L, "状态区的键不合法：%s", std::string(key).c_str());
+    const auto value = PluginStateGet(state.manifest.id, key);
+    if (!value) { lua_pushnil(L); return 1; }
+    PushJsonText(L, *value);
+    return 1;
+}
+
+int HostStateSet(lua_State* L) {
+    auto& state = StateOf(L);
+    const std::string_view key = luaL_checkstring(L, 1);
+    const auto value = lua_isnoneornil(L, 2) ? std::string("null") : DumpJson(L, ToJson(L, 2, 0));
+    const auto status = PluginStateSet(state.manifest.id, key, value);
+    if (!status.Succeeded()) {
+        const auto message = FirstMessage(status.diagnostics, "写状态区失败。");
+        lua_pushnil(L);
+        lua_pushlstring(L, message.data(), message.size());
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// 数字的最短往返定点写法（Text/ShortestDecimal.h），和编辑器写设置文件、生成命令用的同一种；写不下（绝对值极大、非有限值）时报错。
+int HostFormatShortest(lua_State* L) {
+    const auto value = luaL_checknumber(L, 1);
+    const auto text = std::isfinite(value) ? Text::ShortestDecimal(value) : std::string{};
+    if (text.empty()) return luaL_error(L, "format.shortest：写不出这个数。");
+    lua_pushlstring(L, text.data(), text.size());
     return 1;
 }
 
@@ -775,6 +813,9 @@ function audastra.notify(spec)
 end
 
 audastra.settings = { get = host.setting_get, set = host.setting_set }
+-- 状态区：内存里，不存盘，和原生提供者共用；写一次插件修订号加 1。
+audastra.state = { get = host.state_get, set = host.state_set }
+audastra.format = { shortest = host.format_shortest }
 audastra.map_settings = { get = host.map_settings_get, set = host.map_settings_set }
 audastra.selection = { get = host.selection }
 audastra.tools = { call = host.call_tool }
@@ -877,7 +918,8 @@ void PushHostTable(lua_State* L, State& state) {
     const std::pair<const char*, lua_CFunction> functions[] = {
         {"log", HostLog}, {"notify", HostNotify}, {"call_tool", HostCallTool}, {"setting_get", HostSettingGet},
         {"setting_set", HostSettingSet}, {"selection", HostSelection}, {"read", HostRead}, {"declare", HostDeclare},
-        {"map_settings_get", HostMapSettingsGet}, {"map_settings_set", HostMapSettingsSet}};
+        {"map_settings_get", HostMapSettingsGet}, {"map_settings_set", HostMapSettingsSet}, {"state_get", HostStateGet},
+        {"state_set", HostStateSet}, {"format_shortest", HostFormatShortest}};
     for (const auto& [name, function] : functions) {
         lua_pushcfunction(L, function);
         lua_setfield(L, -2, name);
