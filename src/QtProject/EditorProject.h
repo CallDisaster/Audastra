@@ -673,6 +673,15 @@ private:
     [[nodiscard]] Result<std::optional<std::vector<std::byte>>> ReadBaseOwnedMapMember(const OwnedMemberSpec& spec) const;
     // 只发布资源候选，不入撤销栈；首次修改与撤销重做共用。
     [[nodiscard]] Status PublishWarVKMapSettings(const MapData::WarVKMapSettings& settings, EditOperation operation);
+    // 把自有成员的新内容发布成待导入文件，经资产状态发布（保存、修订、脏标记同一条路）。
+    // content 为空表示与地图里已有的相同：撤掉待导入文件，原字节保留。错误码为 codePrefix 加 _BUSY/_STALE/_CONFLICT。
+    struct OwnedMemberPublish {
+        QString member;
+        const std::vector<std::byte>* content = nullptr;
+        std::string_view codePrefix;
+        std::string_view label;
+    };
+    [[nodiscard]] Status PublishOwnedMemberBytes(const OwnedMemberPublish& publish, EditOperation operation);
     std::unique_ptr<ProjectDocumentHistory> documentUndoHistory_;
     // writablePlugins：这次允许改动其成员的不在的插件（“移除插件数据”）；其余不在的插件的成员只读。
     [[nodiscard]] Result<std::shared_ptr<PreparedAssetStateEdit>> PrepareAssetStateEditImpl(AssetState candidate,

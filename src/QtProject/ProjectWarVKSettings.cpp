@@ -68,15 +68,36 @@ Result<MapData::TerrainGround> EditorProject::QueryWarVKMapGround() const {
     return MapData::WarVKMapGroundOf(*terrain);
 }
 
-Status EditorProject::PublishWarVKMapSettings(const MapData::WarVKMapSettings& settings, EditOperation operation) {
-    if (savingMap_) return Fail("WARVK_SETTINGS_BUSY", "地图正在保存，稍后再修改 WarVK 设置。");
+Status EditorProject::PublishOwnedMemberBytes(const OwnedMemberPublish& publish, EditOperation operation) {
+    const auto code = [&](std::string_view suffix) { return std::string(publish.codePrefix) + std::string(suffix); };
+    const std::string label(publish.label);
+    if (savingMap_) return Fail(code("_BUSY").c_str(), "地图正在保存，稍后再修改 " + label + "。");
     if (!editTrackingReady_ || editTrackingFailed_ || sourceChangeSuspected_ || sourceChangeConfirmed_)
-        return Fail("WARVK_SETTINGS_STALE", "地图来源或编辑修订尚未核实，未修改 WarVK 设置。");
+        return Fail(code("_STALE").c_str(), "地图来源或编辑修订尚未核实，未修改 " + label + "。");
+    const auto key = AssetKey(publish.member);
+    auto candidate = CaptureAssets();
+    std::erase_if(candidate.imports, [&](const PendingImport& item) { return AssetKey(item.archivePath) == key; });
+    // 没有新内容表示与地图里已有的相同：不留待导入文件，原字节保留；否则以新内容覆盖。
+    if (publish.content) {
+        std::vector<ImportPayload> payloads{{publish.member, std::make_shared<const std::vector<std::byte>>(*publish.content)}};
+        const auto problem = PrepareImportPayloads(candidate, payloads, true);
+        if (!problem.isEmpty()) return Fail(code("_CONFLICT").c_str(), problem.toStdString());
+    }
+    auto prepared = PrepareAssetStateEdit(std::move(candidate), editRevision_.Generation(), editRevision_.Revision(),
+        label, operation);
+    if (!prepared.Succeeded() || !prepared.value) return {prepared.diagnostics};
+    return PublishPreparedAssetState(**prepared.value);
+}
+
+Status EditorProject::PublishWarVKMapSettings(const MapData::WarVKMapSettings& settings, EditOperation operation) {
+    // 忙碌、来源未核实时先按原来的顺序报错，再写出新内容。
+    if (savingMap_ || !editTrackingReady_ || editTrackingFailed_ || sourceChangeSuspected_ || sourceChangeConfirmed_)
+        return PublishOwnedMemberBytes({{}, nullptr, "WARVK_SETTINGS", "WarVK 设置"}, operation);
     const auto bytes = MapData::SerializeWarVKMapSettings(settings);
     if (!bytes.Succeeded() || !bytes.value) return {bytes.diagnostics};
     const auto base = ReadBaseOwnedMapMember(WarVKSettingsSpec());
     if (!base.Succeeded() || !base.value) return {base.diagnostics};
-    // 与地图里已有的内容相同（地图没有该文件时即为空设置）时不留待导入文件；否则以新内容覆盖。
+    // 与地图里已有的内容相同（地图没有该文件时即为空设置）时不留待导入文件；按值比较，原字节不论写法都保留。
     bool sameAsBase = settings == MapData::WarVKMapSettings{};
     if (*base.value) {
         const auto parsed = MapData::ParseWarVKMapSettings(**base.value);
@@ -84,18 +105,7 @@ Status EditorProject::PublishWarVKMapSettings(const MapData::WarVKMapSettings& s
     }
     const auto member = QString::fromUtf8(MapData::kWarVKSettingsMember.data(),
         static_cast<qsizetype>(MapData::kWarVKSettingsMember.size()));
-    const auto key = AssetKey(member);
-    auto candidate = CaptureAssets();
-    std::erase_if(candidate.imports, [&](const PendingImport& item) { return AssetKey(item.archivePath) == key; });
-    if (!sameAsBase) {
-        std::vector<ImportPayload> payloads{{member, std::make_shared<const std::vector<std::byte>>(*bytes.value)}};
-        const auto problem = PrepareImportPayloads(candidate, payloads, true);
-        if (!problem.isEmpty()) return Fail("WARVK_SETTINGS_CONFLICT", problem.toStdString());
-    }
-    auto prepared = PrepareAssetStateEdit(std::move(candidate), editRevision_.Generation(), editRevision_.Revision(),
-        "WarVK 设置", operation);
-    if (!prepared.Succeeded() || !prepared.value) return {prepared.diagnostics};
-    return PublishPreparedAssetState(**prepared.value);
+    return PublishOwnedMemberBytes({member, sameAsBase ? nullptr : &*bytes.value, "WARVK_SETTINGS", "WarVK 设置"}, operation);
 }
 
 Status EditorProject::EditWarVKMapSettings(const MapData::WarVKMapSettings& settings, const QString& undoLabel) {

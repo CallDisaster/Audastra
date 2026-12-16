@@ -1,6 +1,7 @@
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 
 #include "War3MapCore/MapData/MapTerrain.h"
+#include "War3MapCore/Text/ShortestDecimal.h"
 
 #include <algorithm>
 #include <charconv>
@@ -35,11 +36,7 @@ bool ValidSkyModel(std::string_view path) {
 }
 
 // 最短往返的定点十进制（300000、4、0.5），不用指数写法。
-std::string Number(double value) {
-    char buffer[64];
-    const auto written = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed);
-    return written.ec == std::errc{} ? std::string(buffer, written.ptr) : std::string{};
-}
+std::string Number(double value) { return Text::ShortestDecimal(value); }
 
 bool ParseNumber(std::string_view text, double& value) {
     if (text.empty() || text.size() > 32) return false;
