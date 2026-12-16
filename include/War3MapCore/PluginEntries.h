@@ -61,6 +61,9 @@ struct InstalledPluginPackage {
     std::vector<AssetCheckDecl> assetChecks;  // 清单 contributes.assetChecks
     std::vector<PluginHookDecl> hooks;        // 清单 unsafe.hooks：编辑器按它登记官方插件的 hook，插件页照它列“底层改动”
     std::vector<InstalledNativeTool> nativeTools;  // 清单 contributes.nativeTools（扫描时已和 OfficialNativeToolNames 对上）
+    // 包里每个文件：相对路径（“/”分隔、小写）→ 安装清单里的 SHA-256（开发构建没有安装清单，为空）。
+    // 加载包里的 Lua 时拿快照逐个核对（PluginLoad.cpp）。
+    std::vector<std::pair<std::string, std::string>> files;
 };
 // 核对没过的包，按不在处理。visible：安装清单列了这个包却对不上（装坏了），启动时要让作者看见；
 // 安装清单没列（例如拷进正式版的）只在插件页写原因。

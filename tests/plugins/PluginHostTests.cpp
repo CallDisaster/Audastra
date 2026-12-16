@@ -15,6 +15,7 @@
 #include "War3MapCore/Plugins/PluginApi.generated.h"
 #include "War3MapCore/Plugins/PluginDescription.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
+#include "War3MapCore/Plugins/PluginLoad.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/PluginMapData.h"
 #include "War3MapCore/Plugins/NotificationQueue.h"
@@ -1731,6 +1732,68 @@ void TestInstalledPluginPackages() {
     }
 }
 
+// 官方插件包的 Lua（R5）：不用确认就加载；入口没开时只跑数据通路；加载前快照里的文件要和启动登记的一致
+// （开发构建核对有哪些文件，有安装清单时另核对 SHA-256）。第三方插件的规则不变。
+void TestInstalledLua() {
+    const PluginVersion editor{0, 5, 16};
+    const auto manifestText = WarVKPackageManifest(R"(,"runtimes":{"lua":{"main":"lua/main.lua"}},"contributes":{)" + WarVKNativeToolsJson() + "}");
+    auto files = WarVKPackageFiles(manifestText);
+    files.push_back({"plugins/warvk/lua/main.lua", "return {}\n"});
+    const auto parsedManifest = ParsePluginManifest(Bytes(manifestText));
+    Require(parsedManifest.Succeeded() && parsedManifest.value, "official manifest with Lua parses");
+    const auto record = [&](const std::filesystem::path& root, PluginState state) {
+        PluginRecord item;
+        item.id = "warvk";
+        item.location = PluginLocation::Installed;
+        item.root = root / "plugins" / "warvk";
+        item.state = state;
+        item.manifest = *parsedManifest.value;
+        return item;
+    };
+    // 哪些状态加载、哪些只跑数据通路。
+    {
+        const std::filesystem::path root = "C:/nowhere";
+        Require(IsLoadableLuaPlugin(record(root, PluginState::Active)) && !PluginLuaDataOnly(record(root, PluginState::Active)), "active loads fully");
+        for (const auto state : {PluginState::Disabled, PluginState::SafeMode, PluginState::AutoDisabled})
+            Require(IsLoadableLuaPlugin(record(root, state)) && PluginLuaDataOnly(record(root, state)), "entries off: data only");
+        for (const auto state : {PluginState::Invalid, PluginState::Incompatible, PluginState::Duplicate})
+            Require(!IsLoadableLuaPlugin(record(root, state)), "invalid packages do not load");
+        auto other = record(root, PluginState::Active);
+        other.id = "notofficial";
+        Require(!IsLoadableLuaPlugin(other), "only official packages load from the install folder");
+        auto user = record(root, PluginState::Active);
+        user.location = PluginLocation::User;
+        Require(!IsLoadableLuaPlugin(user) && !PluginLuaDataOnly(user), "user plugins still need NotLoaded (confirmed)");
+    }
+    // 开发构建：核对有哪些文件。
+    {
+        TempDirectory root;
+        WritePackageTree(root.Path(), files);
+        const auto scanned = ScanInstalledPluginPackages(root.Path(), editor);
+        Require(scanned.problems.empty() && scanned.packages.size() == 1, "package with Lua registers");
+        const War3Map::Testing::PluginPackageFixture registered(scanned);
+        const auto prepared = PreparePluginLoad(record(root.Path(), PluginState::Active), nullptr);
+        Require(prepared.Succeeded() && prepared.value && prepared.value->files.contains("lua/main.lua"), "official Lua loads without a grant");
+        WritePackageTree(root.Path(), {{"plugins/warvk/lua/extra.lua", "x"}});
+        const auto changed = PreparePluginLoad(record(root.Path(), PluginState::Disabled), nullptr);
+        Require(!changed.Succeeded() && changed.diagnostics.front().code == "PLUGIN_LOAD_CHANGED", "a file added after startup is refused");
+    }
+    // 有安装清单：文件内容改了（同样大小）也拒绝。
+    {
+        TempDirectory root;
+        WritePackageTree(root.Path(), files);
+        WriteInstallManifest(root.Path(), files);
+        const auto scanned = ScanInstalledPluginPackages(root.Path(), editor);
+        Require(scanned.problems.empty() && scanned.packages.size() == 1 && !scanned.packages[0].files.empty()
+                && !scanned.packages[0].files.front().second.empty(), "listed files keep their hashes");
+        const War3Map::Testing::PluginPackageFixture registered(scanned);
+        Require(PreparePluginLoad(record(root.Path(), PluginState::Active), nullptr).Succeeded(), "listed package loads");
+        WritePackageTree(root.Path(), {{"plugins/warvk/lua/main.lua", "return {}\r"}});
+        const auto tampered = PreparePluginLoad(record(root.Path(), PluginState::Active), nullptr);
+        Require(!tampered.Succeeded() && tampered.diagnostics.front().code == "PLUGIN_LOAD_CHANGED", "a changed byte is refused");
+    }
+}
+
 // 构建组装到程序旁的 warvk 包（--package <程序目录> <编辑器版本>）：按这次构建的版本扫描必须登记成功、没有问题，
 // 带 Skill；有渲染后端时它在包的 bin 下，程序旁不再有 Vulkan 后端。
 int CheckAssembledPackage(const std::filesystem::path& directory, std::string_view version) {
@@ -2245,6 +2308,7 @@ int wmain(int argc, wchar_t* argv[]) {
         TestPluginEntriesAndUiContributions();
         TestCatalog();
         TestInstalledPluginPackages();
+        TestInstalledLua();
         TestContributions();
         TestLocationRules();
         TestConsentCatalog();

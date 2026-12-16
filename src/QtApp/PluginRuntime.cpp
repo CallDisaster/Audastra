@@ -149,6 +149,8 @@ struct PluginRuntime::Plugin {
     std::vector<Plugins::EventBus::Subscription> subscriptions;
     std::vector<std::string> commands;
     std::optional<Plugins::PluginMapSettingsEntry> mapSettings;  // 清单声明了 mapSettings 时，加载前校验过的描述
+    bool installed = false;  // 官方插件包（R5）：地图设置、资源检查、在场与否由启动登记的插件包管，不算第三方插件
+    bool dataOnly = false;   // 入口没开：只跑数据通路，不登记操作、面板、菜单、Agent 工具和 hook
 };
 
 PluginRuntime::PluginRuntime(Context context, QObject* parent) : QObject(parent), context_(std::move(context)) {
@@ -201,8 +203,10 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
     for (const auto& record : records) {
         if (!Plugins::IsLoadableLuaPlugin(record)) continue;
         const auto id = Text(record.id);
-        const auto grantText = settings.value(Text(Plugins::PluginGrantSettingsKey(record.id))).toString().toStdString();
-        const auto grant = Plugins::DecodePluginGrant(grantText);
+        // 官方插件包不经确认（安装清单核对过），没有授权记录；第三方插件按用户确认时的授权。
+        const bool installed = record.location == Plugins::PluginLocation::Installed;
+        const auto grant = installed ? std::optional<Plugins::PluginGrant>{}
+            : Plugins::DecodePluginGrant(settings.value(Text(Plugins::PluginGrantSettingsKey(record.id))).toString().toStdString());
         auto prepared = Plugins::PreparePluginLoad(record, grant ? &*grant : nullptr);
         const auto fail = [&](const std::vector<Diagnostic>& diagnostics) {
             const auto message = diagnostics.empty() ? tr("插件没有加载。") : Text(diagnostics.front().message);
@@ -227,6 +231,8 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
         plugin->name = Text(record.name);
         plugin->record = record;
         plugin->permissions = prepared.value->manifest.permissions;
+        plugin->installed = installed;
+        plugin->dataOnly = Plugins::PluginLuaDataOnly(record);
         Plugin* raw = plugin.get();
 
         // 地图设置描述从核对过的快照里取（不再读磁盘）；不合法时不加载这个插件，不用半份描述。
@@ -237,7 +243,8 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
                     "清单声明的地图设置描述 " + declared.front().schema + " 不在插件目录里。", std::nullopt}});
                 continue;
             }
-            auto schema = Plugins::ParsePluginMapSettingsSchema(record.id, found->second, false);
+            // 官方插件包可以沿用旧格式（legacyMember、objectName），和启动登记时同一条规则。
+            auto schema = Plugins::ParsePluginMapSettingsSchema(record.id, found->second, installed && !declared.front().legacyMember.empty());
             if (!schema.Succeeded() || !schema.value) { fail(schema.diagnostics); continue; }
             plugin->mapSettings = Plugins::PluginMapSettingsEntry{record.id, declared.front().title,
                 Plugins::MapSettingsMemberPath(record.id, declared.front()), std::move(*schema.value)};
@@ -352,6 +359,12 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
         if (!loaded.Succeeded() || !loaded.value) { fail(loaded.diagnostics); continue; }
         plugin->host = std::move(*loaded.value);
         plugins_.push_back(std::move(plugin));
+        if (raw->dataOnly) {
+            // 入口没开（作者关了、安全模式、崩溃后挂起）：Lua 照常跑数据通路，界面入口和 hook 一个都不登记。
+            SetPluginLoadStatus(id, true, tr("只跑数据通路（入口没开）"));
+            War3Map::RunLog::Info("插件", record.id + " 只跑数据通路");
+            continue;
+        }
         Activate(*raw);
         const int hooks = RegisterHooks(*raw);
         auto status = tr("已加载：%1 个操作、%2 个面板").arg(raw->host->Operators().size()).arg(raw->host->Panels().size());
@@ -373,7 +386,8 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
 
 int PluginRuntime::RegisterHooks(Plugin& plugin) {
     const auto& manifest = plugin.host->Manifest();
-    if (!manifest.unsafe) return 0;
+    // 官方插件包的 hook 由编辑器按包的清单登记原生实现（MainWindow::RegisterFirstPartyMapTestHooks），这里不重复挂。
+    if (!manifest.unsafe || plugin.installed) return 0;
     const auto pluginId = plugin.id.toStdString();
     int registered = 0;
     for (const auto& hook : manifest.unsafe->hooks) {
@@ -444,20 +458,26 @@ int PluginRuntime::RegisterHooks(Plugin& plugin) {
 
 std::vector<std::string> PluginRuntime::LoadedPluginIds() const {
     std::vector<std::string> ids;
-    for (const auto& plugin : plugins_) ids.push_back(plugin->id.toStdString());
+    for (const auto& plugin : plugins_) if (!plugin->installed) ids.push_back(plugin->id.toStdString());
+    return ids;
+}
+
+std::vector<std::string> PluginRuntime::LoadedOfficialLuaIds() const {
+    std::vector<std::string> ids;
+    for (const auto& plugin : plugins_) if (plugin->installed) ids.push_back(plugin->id.toStdString());
     return ids;
 }
 
 Plugins::PluginMapSettingsEntries PluginRuntime::LoadedMapSettings() const {
     Plugins::PluginMapSettingsEntries entries;
-    for (const auto& plugin : plugins_) if (plugin->mapSettings) entries.push_back(*plugin->mapSettings);
+    for (const auto& plugin : plugins_) if (plugin->mapSettings && !plugin->installed) entries.push_back(*plugin->mapSettings);
     return entries;
 }
 
 std::vector<Plugins::PluginAssetCheck> PluginRuntime::LoadedAssetChecks() const {
     std::vector<Plugins::PluginAssetCheck> checks;
     for (const auto& plugin : plugins_)
-        if (plugin->host)
+        if (plugin->host && !plugin->installed)
             for (const auto& check : plugin->host->Manifest().contributes.assetChecks) checks.push_back({plugin->id.toStdString(), check});
     return checks;
 }

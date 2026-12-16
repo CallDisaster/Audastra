@@ -192,6 +192,11 @@ PackageScan ScanPackage(std::string_view id, const std::filesystem::path& plugin
     for (const auto name : implemented)
         if (std::none_of(package.nativeTools.begin(), package.nativeTools.end(), [&](const InstalledNativeTool& item) { return item.name == name; }))
             return fail({Error("PLUGIN_NATIVE_TOOL_MISSING", "编辑器为这个插件实现的 Agent 工具 " + std::string(name) + " 清单里没有声明。")});
+    for (const auto& file : listing.value->listing) {
+        auto key = Lower(file.relative);
+        std::replace(key.begin(), key.end(), '\\', '/');
+        package.files.emplace_back(std::move(key), listed ? file.sha256 : std::string{});
+    }
     package.legacySettings = manifest.value->legacy.settingsKeys;
     package.assetChecks = manifest.value->contributes.assetChecks;
     if (manifest.value->unsafe) package.hooks = manifest.value->unsafe->hooks;

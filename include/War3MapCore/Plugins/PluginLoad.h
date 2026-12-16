@@ -15,13 +15,18 @@ struct PreparedPlugin {
     std::string fingerprint;
 };
 
-// record 是目录扫描的结果（状态须为 NotLoaded、来源为用户目录、清单声明了 Lua 入口），grant 是用户确认时的授权。
+// record 是目录扫描的结果（IsLoadableLuaPlugin 为真），grant 是用户确认时的授权（官方插件包不用，传空）。
+// 官方插件包另核对快照里的文件和启动时登记的一致（PLUGIN_LOAD_CHANGED）：多文件、少文件、SHA-256 对不上（有安装清单时）。
 // 失败原因：PLUGIN_LOAD_STATE、PLUGIN_LOAD_SNAPSHOT（读不了或超上限）、PLUGIN_LOAD_CHANGED（确认之后目录变了）、
 // PLUGIN_LOAD_MANIFEST（快照里的清单读不出或和扫描时不同）、PLUGIN_LOAD_GRANT（授权对不上）。
 [[nodiscard]] Result<PreparedPlugin> PreparePluginLoad(const PluginRecord& record, const PluginGrant* grant,
     const PluginFolderLimits& limits = {});
 
-// 记录是不是要在这次启动加载的第三方 Lua 插件（用户目录、已确认、声明了 Lua 入口）。
+// 记录是不是要在这次启动加载的 Lua 插件：用户目录里已确认的第三方插件；或者声明了 Lua 入口的官方插件包
+// （R5，不用确认，文件和启动时登记的安装清单逐个核对）。
 [[nodiscard]] bool IsLoadableLuaPlugin(const PluginRecord& record) noexcept;
+// 只跑数据通路：官方插件包的入口没开（作者关了、安全模式、崩溃后挂起）时照样加载 Lua，脚本段和状态区照常，
+// 但不登记操作、面板、菜单、Agent 工具和 hook（P1b：停用只关入口，数据通路照常）。
+[[nodiscard]] bool PluginLuaDataOnly(const PluginRecord& record) noexcept;
 
 } // namespace War3Map::Plugins

@@ -80,7 +80,9 @@ public:
     void Load(const std::vector<Plugins::PluginRecord>& records);
     [[nodiscard]] QList<PluginStatus> Statuses() const;
     // 加载成功的插件 id（登记成“在场”，它们自己的地图成员才可以改）。
-    [[nodiscard]] std::vector<std::string> LoadedPluginIds() const;
+    [[nodiscard]] std::vector<std::string> LoadedPluginIds() const;  // 只算第三方插件
+    // 加载了 Lua 的官方插件包（入口开着或只跑数据通路的都算）。
+    [[nodiscard]] std::vector<std::string> LoadedOfficialLuaIds() const;
     // 加载成功的插件声明的地图设置（加载前校验过的描述）。
     [[nodiscard]] Plugins::PluginMapSettingsEntries LoadedMapSettings() const;
     // 加载成功的插件在清单里声明的资源检查提醒（contributes.assetChecks）。
