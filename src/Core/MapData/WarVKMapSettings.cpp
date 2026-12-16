@@ -28,11 +28,10 @@ bool Writable(double value) { return Text::WritableDecimal(value); }
 
 bool InRange(double value, double low, double high) { return std::isfinite(value) && value >= low && value <= high; }
 
-// 定点小数：给定位数、去掉末尾 0，负零写成 0（方向分量 6 位：-0.994522、0、-0.104528；云海盒 3 位）。
+// 定点小数：给定位数、去掉末尾 0，负零写成 0（云海盒的提示 3 位）。
 // 和插件 Lua 的 audastra.format.fixed 是同一个函数（Text/ShortestDecimal.h）。
 std::string Decimal(double value, int digits) { return Text::TrimmedFixedDecimal(value, digits); }
 
-std::string Component(double value) { return Decimal(value, 6); }
 std::string Meters(double value) { return Decimal(value, 3); }
 
 Status ValidateCloudSea(const WarVKCloudSea& sea) {
@@ -66,8 +65,6 @@ bool ParseNumbers(std::string_view value, std::span<double> output) {
     return true;
 }
 
-constexpr double kDegrees = 3.14159265358979323846 / 180.0;
-
 Status ValidatePointLight(const WarVKPointLight& light) {
     const auto name = "点光 " + std::to_string(light.id);
     if (light.id == 0) return Fail("WARVK_POINT_LIGHT_ID", "点光 id 不能为 0。");
@@ -84,8 +81,6 @@ Status ValidatePointLight(const WarVKPointLight& light) {
         if (!Writable(value)) return Fail("WARVK_POINT_LIGHT_NUMBER", name + " 的数值无法写成十进制数。");
     return Status::Ok();
 }
-
-std::string PointLightObject(std::uint64_t id) { return "d:" + std::to_string(id); }
 
 bool PointShadowResolution(std::uint32_t value) {
     return value >= kWarVKPointShadowResolutionMin && value <= kWarVKPointShadowResolutionMax && (value & (value - 1)) == 0;
@@ -321,35 +316,6 @@ Result<std::vector<std::byte>> SerializeWarVKMapSettings(const WarVKMapSettings&
     return Output::Success(std::vector<std::byte>(first, first + text.size()));
 }
 
-Result<std::vector<std::string>> WarVKInitCommands(const WarVKMapSettings& settings) {
-    using Output = Result<std::vector<std::string>>;
-    const auto valid = ValidateWarVKMapSettings(settings);
-    if (!valid.Succeeded()) return {std::nullopt, valid.diagnostics};
-    std::vector<std::string> commands;
-    if (settings.cameraLimits)
-        commands.push_back("warvk:v1;camera.setLimits;r:" + Number(settings.cameraLimits->maxDistance) + ";r:"
-            + Number(settings.cameraLimits->nearClip));
-    if (!settings.farDoodadTypes.empty()) {
-        std::string line = "warvk:v1;doodad.setFarTypes;s:";
-        for (std::size_t i = 0; i < settings.farDoodadTypes.size(); ++i) line += (i ? "," : "") + settings.farDoodadTypes[i];
-        commands.push_back(std::move(line));
-    }
-    if (const auto motion = WarVKEffectiveCelestialMotion(settings))
-        commands.push_back(std::string("warvk:v1;lightingCycle.setCelestialMotionEnabled;b:") + (*motion ? "1" : "0"));
-    if (const auto grading = WarVKEffectiveTimeColorGrading(settings))
-        commands.push_back(std::string("warvk:v1;lightingCycle.setTimeColorGradingEnabled;b:") + (*grading ? "1" : "0"));
-    if (settings.sunDirection) {
-        const double azimuth = settings.sunDirection->azimuth * kDegrees, elevation = settings.sunDirection->elevation * kDegrees;
-        const double x = -std::cos(elevation) * std::cos(azimuth), y = -std::cos(elevation) * std::sin(azimuth);
-        const double z = -std::sin(elevation);
-        commands.push_back(std::string(kWarVKSunDirectionCommand) + "r:" + Component(x) + ";r:" + Component(y) + ";r:" + Component(z));
-    }
-    if (const auto& sun = settings.sunColor)
-        commands.push_back(std::string(kWarVKSunColorCommand) + "r:" + Number(sun->red) + ";r:" + Number(sun->green) + ";r:"
-            + Number(sun->blue) + ";r:" + Number(sun->intensity));
-    return Output::Success(std::move(commands));
-}
-
 Result<TerrainGround> WarVKMapGroundOf(const TerrainGridSnapshot& terrain) {
     const auto ground = TerrainGroundOf(terrain);
     if (!ground)
@@ -384,48 +350,6 @@ Result<WarVKCloudSeaBox> WarVKCloudSeaBoxFor(const WarVKCloudSea& sea, const Ter
         || !InRange(box.centerZ, -kWarVKCoordinateMax, kWarVKCoordinateMax))
         return fail("WARVK_CLOUD_SEA_RANGE", "云海盒中心超出 WarVK 坐标范围（绝对值 1000000）。");
     return Output::Success(box);
-}
-
-std::string WarVKPointLightCreateCommand(const WarVKPointLight& light) {
-    return "warvk:v1;pointLight.create;r:" + Meters(light.x) + ";r:" + Meters(light.y) + ";r:" + Meters(light.z)
-        + ";r:" + Meters(light.radius) + ";r:" + Meters(light.red) + ";r:" + Meters(light.green) + ";r:" + Meters(light.blue)
-        + ";r:" + Meters(light.intensity);
-}
-
-std::string WarVKPointLightPositionCommand(const WarVKPointLight& light) {
-    return "warvk:v1;pointLight.setPosition;" + PointLightObject(light.id) + ";r:" + Meters(light.x) + ";r:" + Meters(light.y)
-        + ";r:" + Meters(light.z);
-}
-
-std::string WarVKPointLightColorCommand(const WarVKPointLight& light) {
-    return "warvk:v1;pointLight.setColorIntensity;" + PointLightObject(light.id) + ";r:" + Meters(light.red) + ";r:"
-        + Meters(light.green) + ";r:" + Meters(light.blue) + ";r:" + Meters(light.intensity);
-}
-
-std::string WarVKPointLightRadiusCommand(const WarVKPointLight& light) {
-    return "warvk:v1;pointLight.setRadius;" + PointLightObject(light.id) + ";r:" + Meters(light.radius);
-}
-
-std::string WarVKPointLightDestroyCommand(std::uint64_t id) { return "warvk:v1;pointLight.destroy;" + PointLightObject(id); }
-
-WarVKObjectCommand WarVKPointShadowConfigCommand(const WarVKPointShadowConfig& config) {
-    return {"warvk:v1;pointLight.setShadowConfig;d:", ";i:" + std::to_string(config.resolution) + ";r:" + Meters(config.bias)};
-}
-
-WarVKObjectCommand WarVKPointLightShadowCommand(bool castsShadow) {
-    return {"warvk:v1;pointLight.setShadowEnabled;d:", castsShadow ? ";b:1" : ";b:0"};
-}
-
-std::vector<std::string> WarVKPointLightInitCommands(const WarVKMapSettings& settings, std::uint64_t firstId) {
-    std::vector<std::string> commands;
-    auto id = firstId;
-    for (const auto& light : settings.pointLights) {
-        commands.push_back(WarVKPointLightCreateCommand(light));
-        if (settings.pointShadow && id == firstId) commands.push_back(WarVKPointShadowConfigCommand(*settings.pointShadow).With(id));
-        if (light.castsShadow) commands.push_back(WarVKPointLightShadowCommand(true).With(id));
-        ++id;
-    }
-    return commands;
 }
 
 std::uint64_t NextWarVKPointLightId(const WarVKMapSettings& settings) noexcept {
@@ -479,12 +403,6 @@ bool WarVKSettingsTextIsUtf8(const WarVKMapSettings& settings) noexcept {
         offset += scalar.bytes;
     }
     return true;  // 远景类型是四个可打印 ASCII 字符，其余都是数
-}
-
-std::string WarVKCloudSeaQuery(const WarVKCloudSeaBox& box) {
-    return "warvk:v1;localFog.createBox;r:" + Meters(box.centerX) + ";r:" + Meters(box.centerY) + ";r:" + Meters(box.centerZ)
-        + ";r:" + Meters(box.sizeX) + ";r:" + Meters(box.sizeY) + ";r:" + Meters(box.sizeZ) + ";r:" + Meters(box.cover)
-        + ";r:" + Meters(box.feather);
 }
 
 } // namespace War3Map::MapData

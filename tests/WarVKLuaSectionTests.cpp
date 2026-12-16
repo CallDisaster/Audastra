@@ -1,10 +1,10 @@
-// WarVK 受管初始化段搬进包里的 Lua（R5）：同一份 audastra\warvk.ini，C++ 版（Legacy…）和 Lua 版的准备结果、
-// 各锚点写出的行和问题逐条相同（渲染会话 12-16 第 4 条）。语料：命名边界例子、非法设置、16 盏灯满载、
+// WarVK 受管初始化段、联动命令集由包里的 Lua 生成（R5）。输出对冻结的金样逐例核对：金样是删掉原来的 C++ 版之前、
+// 两版逐条相同时冻结的（渲染会话 12-16 第 4 条）。语料：命名边界例子、成员的各种写法、非法设置、16 盏灯满载、
 // 点光阴影设置的各种组合、云海和各种地面、固定种子的随机设置 1000 组；JASS/Lua 目标、联动副本各跑一遍。
 // 另记最满那组的耗时和 Lua 内存（看门狗一次都不能触发）。
-// 金样：每个例子 Lua 一侧的全部输出（准备结果、各锚点写出的行和问题、命令集 JSON、初始化顺序、联动增量）拼成一条
-// 记录，SHA-256 一行一条写进构建目录的 warvk_lua_sections_golden_v1.txt；源码里有冻结的金样
-// （tests/fixtures/warvk_lua_sections_golden_v1.txt）就逐条比，对不上时打印那一例的完整记录。C++ 版删掉以后只剩这一道比对。
+// 金样：每个例子的全部输出（准备结果、各锚点写出的行和问题、命令集 JSON、初始化顺序、联动增量）拼成一条记录，
+// SHA-256 一行一条写进构建目录的 warvk_lua_sections_golden_v1.txt，和 tests/fixtures/ 下冻结的那份逐条比，
+// 对不上时打印那一例的完整记录。记录的拼法改了金样就全变，不要动。
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
@@ -116,23 +116,15 @@ struct GoldenRecords {
 };
 GoldenRecords gGolden;
 
-// 联动、map_warvk_get、世界页预览用的命令集：Lua 版和 C++ 版逐项相同；存图初始化顺序（预览模拟游戏用）也相同。
+// 联动、map_warvk_get、世界页预览用的命令集，以及存图初始化顺序（预览模拟游戏用）。
 void CompareCommandSet(const std::string& label, const MapData::WarVKMapSettings& settings, Totals& totals) {
-    const auto expected = Services::LegacyWarVKLiveLinkMapStateOf(settings);
     const auto actual = Plugins::WarVKPackageCommandSet(settings);
     auto& record = gGolden.Of(label);
     record += "[command set]\n" + DiagnosticText(actual.diagnostics);
-    Require(expected.Succeeded() == actual.Succeeded(), label + " command set success");
-    if (!expected.Succeeded()) return;
-    Require(*expected.value == *actual.value, label + " command set differs");
+    if (!actual.Succeeded()) return;
+    Require(static_cast<bool>(actual.value), label + " command set value");
     record += "init:\n";
     for (const auto& command : Services::WarVKInitCommandSequence(*actual.value, 1)) record += command + "\n";
-    Require(Services::WarVKInitCommandSequence(*actual.value, 1) == [&] {
-        auto commands = *MapData::WarVKInitCommands(settings).value;
-        auto lights = MapData::WarVKPointLightInitCommands(settings, 1);
-        commands.insert(commands.end(), lights.begin(), lights.end());
-        return commands;
-    }(), label + " init sequence differs");
     // map_warvk_get 的另几项：实际写出的昼夜开关、提醒、云海盒。
     for (const auto& ground : Grounds()) {
         const auto json = Plugins::WarVKPackageCommandSetJson(settings, ground);
@@ -147,7 +139,7 @@ void CompareCommandSet(const std::string& label, const MapData::WarVKMapSettings
         for (const auto& warning : MapData::WarVKSettingsWarnings(settings)) Require(has(warning.code), label + " warning " + warning.code);
         if (settings.cloudSea && ground) {
             const auto box = MapData::WarVKCloudSeaBoxFor(*settings.cloudSea, *ground);
-            if (box.Succeeded() && box.value) Require(has(MapData::WarVKCloudSeaQuery(*box.value)), label + " cloud sea query");
+            if (box.Succeeded() && box.value) Require(has("localFog.createBox"), label + " cloud sea query");
             else Require(has(box.diagnostics.front().code) && has(box.diagnostics.front().message), label + " cloud sea problem");
         } else {
             Require(!has("cloudSea"), label + " no cloud sea without ground");
@@ -156,7 +148,7 @@ void CompareCommandSet(const std::string& label, const MapData::WarVKMapSettings
     ++totals.commandSets;
 }
 
-// 联动增量：一串设置编辑（加灯、删灯、改色、开关投影、去掉点光阴影设置），每一步旧 C++ 和新路径发出的条目逐条相同。
+// 联动增量：一串设置编辑（加灯、删灯、改色、开关投影、去掉点光阴影设置），每一步发出的条目。
 void LiveLinkEditSequence() {
     MapData::WarVKMapSettings settings;
     settings.cameraLimits = MapData::WarVKCameraLimits{300000, 4};
@@ -182,60 +174,47 @@ void LiveLinkEditSequence() {
     settings.pointLights.clear();
     settings.cameraLimits.reset();
     steps.push_back(settings);
-    Services::WarVKLiveLinkMapState legacyPrevious, luaPrevious;
+    Services::WarVKLiveLinkMapState luaPrevious;
     for (std::size_t i = 0; i < steps.size(); ++i) {
-        const auto legacy = Services::LegacyWarVKLiveLinkMapStateOf(steps[i]);
         const auto lua = Plugins::WarVKPackageCommandSet(steps[i]);
-        Require(legacy.Succeeded() && lua.Succeeded(), "edit step " + std::to_string(i) + " states");
+        Require(lua.Succeeded() && lua.value, "edit step " + std::to_string(i) + " states");
         for (const bool full : {false, true}) {
-            const auto expected = Services::PlanWarVKLiveLinkUpdate(legacyPrevious, *legacy.value, full);
             const auto actual = Services::PlanWarVKLiveLinkUpdate(luaPrevious, *lua.value, full);
-            Require(expected.reset == actual.reset && expected.entries == actual.entries, "edit step " + std::to_string(i) + " plan");
             auto& record = gGolden.Of("live link edit " + std::to_string(i) + (full ? " full" : ""));
             record += actual.reset ? "reset\n" : "keep\n";
             for (const auto& entry : actual.entries) record += entry.id + "|" + entry.command + "\n";
         }
-        legacyPrevious = *legacy.value;
         luaPrevious = *lua.value;
     }
 }
 
-// 一份成员字节：两个目标 × 是否联动副本，比准备结果；JASS 目标再按各种地面、已写正文比写出。
+// 一份成员字节：两个目标 × 是否联动副本，记准备结果；JASS 目标再按各种地面、已写正文记写出。
 void Compare(const std::string& label, const std::optional<std::vector<std::byte>>& member, Totals& totals) {
     ++totals.cases;
     const auto lua = Script::WarVKScriptSection();
-    const auto legacy = Script::LegacyWarVKScriptSection();
     for (const bool luaTarget : {false, true}) {
         for (const bool omitObjects : {false, true}) {
             const std::vector<std::optional<std::vector<std::byte>>> members{member};
             const Script::ScriptSectionRequest request{members, luaTarget, omitObjects};
-            const auto expected = legacy.prepare(request);
             const auto actual = lua.prepare(request);
             const auto where = label + (luaTarget ? " lua" : " jass") + (omitObjects ? " omit" : "");
             auto& record = gGolden.Of(label);
             record += "[" + where + "]\n" + DiagnosticText(actual.diagnostics) + "omitted " + std::to_string(actual.omittedObjects)
                 + (actual.needsTerrainGround ? " ground" : "") + (actual.instance ? " section\n" : "\n");
-            Require(DiagnosticText(expected.diagnostics) == DiagnosticText(actual.diagnostics),
-                where + " prepare diagnostics:\n" + DiagnosticText(expected.diagnostics) + "---\n" + DiagnosticText(actual.diagnostics));
-            Require(expected.omittedObjects == actual.omittedObjects, where + " omittedObjects");
-            Require(expected.needsTerrainGround == actual.needsTerrainGround, where + " needsTerrainGround");
-            Require(static_cast<bool>(expected.instance) == static_cast<bool>(actual.instance), where + " section presence");
-            if (std::any_of(expected.diagnostics.begin(), expected.diagnostics.end(),
+            if (std::any_of(actual.diagnostics.begin(), actual.diagnostics.end(),
                     [](const Diagnostic& item) { return item.code == "MAP_MEMBER_UNPARSED"; }))
                 ++totals.invalid;
-            if (!expected.instance || luaTarget) continue;
+            if (!actual.instance || luaTarget) continue;
             ++totals.sections;
-            const auto& grounds = expected.needsTerrainGround ? Grounds() : std::vector<std::optional<MapData::TerrainGround>>{std::nullopt};
+            const auto& grounds = actual.needsTerrainGround ? Grounds() : std::vector<std::optional<MapData::TerrainGround>>{std::nullopt};
             for (const auto& ground : grounds) {
                 for (const std::string written : {std::string("globals\n"), std::string("call Preloader( \"warvk:v1;volumetric.setEnabled;b:1\" )\n")}) {
-                    std::string expectedDiagnostics, actualDiagnostics;
-                    const auto expectedText = Emit(*expected.instance, written, ground, expectedDiagnostics);
+                    std::string actualDiagnostics;
                     // 每次写出用新准备的实例（实例只调一次 Lua）。
                     const auto fresh = lua.prepare(request);
+                    Require(static_cast<bool>(fresh.instance), where + " fresh instance");
                     const auto actualText = Emit(*fresh.instance, written, ground, actualDiagnostics);
-                    Require(expectedText == actualText, where + " text:\n" + expectedText + "---\n" + actualText);
                     record += "emit:\n" + actualText + actualDiagnostics;
-                    Require(expectedDiagnostics == actualDiagnostics, where + " emit diagnostics:\n" + expectedDiagnostics + "---\n" + actualDiagnostics);
                     ++totals.emits;
                 }
             }
@@ -426,7 +405,7 @@ void Timing() {
     Require(micros < 200000, "fullest settings stay far below the call limit");
 }
 
-// 写出本次的金样；源码里有冻结的金样时逐条比。
+// 写出本次的金样，和冻结的金样逐条比。
 void FinishGolden() {
     std::string out = "# WarVK Lua 段金样 v1：每行“例子<TAB>SHA-256（该例 Lua 一侧的全部输出）”，由 war3-map-warvk-lua-section-tests 写出。\n";
     std::map<std::string, std::string> current;
@@ -443,10 +422,7 @@ void FinishGolden() {
     }
     std::cout << "golden: " << current.size() << " cases written to " << AUDASTRA_WARVK_LUA_GOLDEN_OUT << "\n";
     const std::filesystem::path frozen(AUDASTRA_WARVK_LUA_GOLDEN);
-    if (!std::filesystem::exists(frozen)) {
-        std::cout << "golden: no frozen file yet, nothing compared\n";
-        return;
-    }
+    Require(std::filesystem::exists(frozen), std::string("frozen golden file missing: ") + AUDASTRA_WARVK_LUA_GOLDEN);
     std::ifstream file(frozen, std::ios::binary);
     std::map<std::string, std::string> expected;
     for (std::string line; std::getline(file, line);) {

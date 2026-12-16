@@ -31,15 +31,13 @@ bool HasNote(const WarVKLightingInputs& inputs, std::string_view code) {
 
 WarVKLightingInputs Apply(std::vector<std::string> commands) { return ApplyWarVKLightingCommands(commands); }
 
-// 编辑器自管设置生成的初始化命令：太阳方向、颜色强度，以及因此按关写出的两个循环开关。
+// 编辑器自管设置生成的初始化命令：太阳方向、颜色强度，以及因此按关写出的两个循环开关。设置是太阳方向 135°/40°、
+// 颜色 1,0.9,0.8 强度 1.5、远景 LTlt；命令文字是 WarVK 包里的 Lua 为它写出的（逐例输出由 WarVK Lua 段测试的金样冻结）。
 void ManagedCommands() {
-    MapData::WarVKMapSettings settings;
-    settings.sunDirection = MapData::WarVKSunDirection{135, 40};
-    settings.sunColor = MapData::WarVKSunColor{1, 0.9, 0.8, 1.5};
-    settings.farDoodadTypes = {"LTlt"};
-    const auto commands = MapData::WarVKInitCommands(settings);
-    Require(commands.Succeeded(), "managed commands built");
-    const auto inputs = ApplyWarVKLightingCommands(*commands.value);
+    const std::vector<std::string> commands{"warvk:v1;doodad.setFarTypes;s:LTlt", "warvk:v1;lightingCycle.setCelestialMotionEnabled;b:0",
+        "warvk:v1;lightingCycle.setTimeColorGradingEnabled;b:0", "warvk:v1;sun.setDirection;r:0.541675;r:-0.541675;r:-0.642788",
+        "warvk:v1;sun.setColorIntensity;r:1;r:0.9;r:0.8;r:1.5"};
+    const auto inputs = ApplyWarVKLightingCommands(commands);
     Require(inputs.notes.empty(), "managed commands apply without notes");
     const double azimuth = 135 * 3.14159265358979323846 / 180, elevation = 40 * 3.14159265358979323846 / 180;
     const auto& sun = inputs.settings.sun;

@@ -341,30 +341,6 @@ std::vector<std::string> WarVKInitCommandSequence(const WarVKLiveLinkMapState& s
     return commands;
 }
 
-std::vector<WarVKLiveLinkLight> LegacyWarVKLiveLinkLights(std::span<const MapData::WarVKPointLight> lights) {
-    std::vector<WarVKLiveLinkLight> out;
-    for (const auto& light : lights) {
-        const auto shadow = MapData::WarVKPointLightShadowCommand(light.castsShadow);
-        out.push_back({std::to_string(light.id), MapData::WarVKPointLightCreateCommand(light), MapData::WarVKPointLightPositionCommand(light),
-            MapData::WarVKPointLightColorCommand(light), MapData::WarVKPointLightRadiusCommand(light),
-            MapData::WarVKPointLightDestroyCommand(light.id), light.castsShadow, {shadow.head, shadow.tail}});
-    }
-    return out;
-}
-
-WarVKLiveLinkObjectCommand LegacyWarVKLiveLinkShadowConfig(const MapData::WarVKPointShadowConfig& config) {
-    const auto command = MapData::WarVKPointShadowConfigCommand(config);
-    return {command.head, command.tail};
-}
-
-Result<WarVKLiveLinkMapState> LegacyWarVKLiveLinkMapStateOf(const MapData::WarVKMapSettings& settings) {
-    auto commands = MapData::WarVKInitCommands(settings);
-    if (!commands.Succeeded() || !commands.value) return {std::nullopt, commands.diagnostics};
-    WarVKLiveLinkMapState state{std::move(*commands.value), LegacyWarVKLiveLinkLights(settings.pointLights), std::nullopt, settings.pointShadow};
-    if (settings.pointShadow) state.pointShadow = LegacyWarVKLiveLinkShadowConfig(*settings.pointShadow);
-    return Result<WarVKLiveLinkMapState>::Success(std::move(state));
-}
-
 WarVKLiveLinkSettingsUpdate PlanWarVKLiveLinkUpdate(
     const WarVKLiveLinkMapState& previous, const WarVKLiveLinkMapState& current, bool full) {
     auto update = PlanWarVKLiveLinkSettingsUpdate(previous.settings, current.settings, full);

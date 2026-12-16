@@ -145,10 +145,6 @@ struct WarVKMapSettings {
 // 不阻止保存的提醒：明确开着天体运行时太阳方向被覆盖（WARVK_SUN_DIRECTION_OVERRIDDEN），
 // 明确开着按时间调色时太阳颜色被覆盖（WARVK_SUN_COLOR_OVERRIDDEN）。
 [[nodiscard]] std::vector<Diagnostic> WarVKSettingsWarnings(const WarVKMapSettings& settings);
-// 按执行顺序给出 Preloader 参数文本（不含引号）：镜头限制、远景类型、两个光照循环开关（实际写出值）、太阳方向、
-// 太阳颜色强度。云海不在其中：它是返回 id 的 GetLocalizedHotkey 查询，见 WarVKCloudSeaQuery。
-// 设置无效时报错，不输出部分指令。
-[[nodiscard]] Result<std::vector<std::string>> WarVKInitCommands(const WarVKMapSettings& settings);
 // 由地形网格取地面范围（核心的 TerrainGroundOf）；网格不足 2×2 顶点时报 WarVK 自己的诊断。
 struct TerrainGridSnapshot;
 struct TerrainGround;
@@ -156,8 +152,6 @@ struct TerrainGround;
 // 云海盒：中心在地图中心，水平全尺寸为地图宽高的 1.5 倍（4096–200000），盒底为最低地面以下 100，
 // 盒顶为顶高。顶高不高于盒底、盒高超过水平全尺寸较小者或坐标越界时拒绝并说明，不改成边界值。
 [[nodiscard]] Result<WarVKCloudSeaBox> WarVKCloudSeaBoxFor(const WarVKCloudSea& sea, const TerrainGround& ground);
-// localFog.createBox 查询串（不含引号），GetLocalizedHotkey 返回雾盒 id。
-[[nodiscard]] std::string WarVKCloudSeaQuery(const WarVKCloudSeaBox& box);
 
 // 交给 WarVK 包里 Lua 的设置（渲染会话 12-16：设置由编辑器解析成带类型的值，Lua 不读数字文字）。JSON 对象文本：
 // timing（"timer"/"main"）、farDoodadTypes、pointLights 总有；其余没设就不出现（不写 null）。数是 double，分辨率是整数；
@@ -166,31 +160,14 @@ struct TerrainGround;
 // 和 0.5 相同；文字不丢、不改字节。
 [[nodiscard]] std::string WarVKMapSettingsJson(const WarVKMapSettings& settings);
 [[nodiscard]] bool WarVKSettingsTextIsUtf8(const WarVKMapSettings& settings) noexcept;
-// 点光的 warvk:v1 命令文本（不含引号），存图和联动共用这一份，数值统一 3 位小数（与 WarVK 的 R2S 封装相同）。
-// create 是 GetLocalizedHotkey 查询（返回 WarVK id）：存图初始化原样写出，联动把它作为该编辑器 id 的新建条目发送，
-// 两条路径的文本逐字相同。联动的修改与删除用 d:<编辑器 id> 指对象，由联动层换成 WarVK id。
-[[nodiscard]] std::string WarVKPointLightCreateCommand(const WarVKPointLight& light);
-[[nodiscard]] std::string WarVKPointLightPositionCommand(const WarVKPointLight& light);
-[[nodiscard]] std::string WarVKPointLightColorCommand(const WarVKPointLight& light);
-[[nodiscard]] std::string WarVKPointLightRadiusCommand(const WarVKPointLight& light);
-[[nodiscard]] std::string WarVKPointLightDestroyCommand(std::uint64_t id);
-// 要引用 create 返回值的命令：完整文本 = head + 对象 id（十进制）+ tail。存图初始化在运行时把 create 的返回值拼进去，
-// 联动填编辑器 id（由联动层换成 WarVK id），预览填它自己模拟的 id；三处共用同一份文本。
-struct WarVKObjectCommand {
-    std::string head, tail;
-    [[nodiscard]] std::string With(std::uint64_t id) const { return head + std::to_string(id) + tail; }
-};
-[[nodiscard]] WarVKObjectCommand WarVKPointShadowConfigCommand(const WarVKPointShadowConfig& config);
-[[nodiscard]] WarVKObjectCommand WarVKPointLightShadowCommand(bool castsShadow);
-// 存图初始化为点光发出的命令序列（创建成功的前提下）：逐盏 create；第一盏之后（写了点光阴影设置时）setShadowConfig 引用它；
-// 勾了投影的灯 setShadowEnabled。灯按存图顺序取 firstId、firstId+1… 作 id。预览用它把地图设置变成命令流。
-[[nodiscard]] std::vector<std::string> WarVKPointLightInitCommands(const WarVKMapSettings& settings, std::uint64_t firstId);
+// WarVK 命令文本（镜头、远景、光照循环、太阳、云海、点光）由 WarVK 包里的 Lua 生成（Plugins/WarVKPackageCommands.h），
+// 存图、联动、预览共用那一份；这里只管设置本身。
 // 新点光的 id：比已有的最大 id 大 1（没有时为 1）。
 [[nodiscard]] std::uint64_t NextWarVKPointLightId(const WarVKMapSettings& settings) noexcept;
 // GetLocalizedHotkey 查询串：协议版本（WarVK 接管时非零，未接管为 0，先读它再看各条结果才有意义）、
 // 最近一次指令的错误码（0 为接受）。
 inline constexpr std::string_view kWarVKProtocolQuery = "warvk:v1;system.protocolVersion";
-// 太阳方向、太阳颜色命令的开头（WarVKInitCommands 写出，存图与联动同一份文本）。
+// 太阳方向、太阳颜色命令的开头（包里的 Lua 写出；联动按它认出这两条命令）。
 inline constexpr std::string_view kWarVKSunDirectionCommand = "warvk:v1;sun.setDirection;";
 inline constexpr std::string_view kWarVKSunColorCommand = "warvk:v1;sun.setColorIntensity;";
 inline constexpr std::string_view kWarVKLastErrorQuery = "warvk:v1;system.lastErrorCode";

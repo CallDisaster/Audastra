@@ -233,7 +233,7 @@ foreach(service_test IN ITEMS NativeDoodadCategoryDirectory MapArchiveSession Ma
 endforeach()
 
 target_link_libraries(war3-map-TerrainBoundsSession-tests PRIVATE War3MapEditor::Services)
-target_link_libraries(war3-map-WarVKLiveLink-tests PRIVATE audastra-json)
+target_link_libraries(war3-map-WarVKLiveLink-tests PRIVATE audastra-json War3MapEditor::Plugins)
 target_link_libraries(war3-map-TerrainBlockEditing-tests PRIVATE War3MapEditor::Services)
 target_link_libraries(war3-map-TerrainEditing-tests PRIVATE War3MapEditor::Services)
 target_sources(war3-map-TerrainEditing-tests PRIVATE TerrainResizeCases.h support/TerrainResizeFixture.h)

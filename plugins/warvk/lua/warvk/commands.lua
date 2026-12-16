@@ -37,7 +37,7 @@ function M.hasCommands(s)
     or #s.pointLights > 0
 end
 
--- 全局设置命令，按固定顺序（WarVKInitCommands）。
+-- 全局设置命令，按固定顺序（存图初始化写出的顺序）。
 function M.settingCommands(s)
   local out = {}
   if s.cameraLimits then

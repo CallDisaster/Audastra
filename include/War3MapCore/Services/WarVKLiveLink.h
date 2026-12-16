@@ -156,7 +156,7 @@ private:
 // 但不跨过新建、销毁等边界。独立出来供测试。
 void MergeWarVKLiveLinkEntries(std::vector<WarVKLiveLinkEntry>& pending, std::span<const WarVKLiveLinkEntry> entries);
 
-// 地图 WarVK 设置（MapData::WarVKInitCommands 的文本，存图与联动共用）改动后要发的内容。
+// 地图 WarVK 设置（包里 Lua 生成的设置命令文本，存图与联动共用）改动后要发的内容。
 // full：握手或重进地图后整份发送。否则只发文本变了的命令；有命令消失（设置被清掉）时，
 // 设置命令无法“撤销”，于是先复原（reset 撤掉联动做过的一切并恢复它改过的字段），再整份发送。
 struct WarVKLiveLinkSettingsUpdate {
@@ -203,10 +203,6 @@ struct WarVKLiveLinkMapState {
 // 存图初始化的命令顺序（设置命令；逐盏 create，第一盏之后写了点光阴影设置时 setShadowConfig，勾了投影的
 // setShadowEnabled），灯的 WarVK id 从 firstId 起按序（新进程从 1 起）。世界页预览按它模拟游戏。
 [[nodiscard]] std::vector<std::string> WarVKInitCommandSequence(const WarVKLiveLinkMapState& state, std::uint64_t firstId);
-// 搬进 Lua 之前的 C++ 版，只给对照测试和本模块的测试用；金样冻结、Lua 版对上之后删掉。
-[[nodiscard]] std::vector<WarVKLiveLinkLight> LegacyWarVKLiveLinkLights(std::span<const MapData::WarVKPointLight> lights);
-[[nodiscard]] WarVKLiveLinkObjectCommand LegacyWarVKLiveLinkShadowConfig(const MapData::WarVKPointShadowConfig& config);
-[[nodiscard]] Result<WarVKLiveLinkMapState> LegacyWarVKLiveLinkMapStateOf(const MapData::WarVKMapSettings& settings);
 // 整体计划：先设置后对象，与存图初始化的顺序相同。设置需要复原时，复原也撤掉了联动建的对象，对象整份重建。
 // 点光阴影设置：有灯时在对象之后发 setShadowConfig，对象参数是第一盏灯的 d:<编辑器 id>（由联动层换成 WarVK id）；
 // 整份发送、配置变了或之前没有灯时才发。清掉设置没有命令能做到（分辨率与偏移留在游戏里），按设置消失处理：

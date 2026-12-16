@@ -1,6 +1,8 @@
 // WarVK 联动界面控制器的离线测试：假管道服务端扮演游戏一侧，不启动游戏。
 #include "WarVKLiveLinkController.h"
+#include "War3MapCore/Plugins/WarVKPackageCommands.h"
 #include "../support/WarVKLiveLinkFakeServer.h"
+#include "../support/WarVKLuaSource.h"
 
 #include <QSignalSpy>
 #include <QtTest>
@@ -39,6 +41,7 @@ private slots:
 };
 
 void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
+    War3Map::Testing::UseWarVKLuaFromSource(); // 灯的命令文字由 WarVK 包里的 Lua 生成（存图、联动同一份）
     const auto pairing = War3Map::Services::CreateWarVKLiveLinkPairing();
     QVERIFY(pairing.Succeeded());
     WarVKLiveLinkFakeServer server(pairing.value->pipeName);
@@ -52,7 +55,11 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     int framePending = 0; // 视口新镜头的帧还没画完的次数：这几次取不到镜头
     auto started = WarVKLiveLinkController::Start(pairing.value->pipeName, [&]() -> War3Map::Result<MapState> {
         if (!readable) return War3Map::Result<MapState>::Failure("Test", "TEST_SETTINGS_UNREADABLE", "读不出");
-        return War3Map::Result<MapState>::Success({settings, War3Map::Services::LegacyWarVKLiveLinkLights(lights)});
+        War3Map::MapData::WarVKMapSettings map;
+        map.pointLights = lights;
+        auto state = War3Map::Plugins::WarVKPackageCommandSet(map);
+        if (!state.Succeeded() || !state.value) return {std::nullopt, state.diagnostics};
+        return War3Map::Result<MapState>::Success({settings, std::move(state.value->pointLights)});
     }, [&]() -> std::optional<War3Map::Services::WarVKLiveLinkCamera> {
         if (framePending > 0) { --framePending; return std::nullopt; }
         return viewport;
@@ -143,12 +150,12 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     QCOMPARE(problems.last().at(0).toString(), QStringLiteral("TEST_SETTINGS_UNREADABLE"));
     readable = true;
 
-    // 点光：新建条目带编辑器 id，文本与存图初始化是同一个函数；改半径只发半径。
+    // 点光：新建条目带编辑器 id，文本与存图初始化相同；改半径只发半径。
     lights.push_back(War3Map::MapData::WarVKPointLight{7, 64, 64, 120});
     link.SettingsChanged();
     batch = server.Read();
     QVERIFY(batch["entries"].size() == 1 && batch["entries"][0]["id"] == "7"
-        && batch["entries"][0]["command"] == War3Map::MapData::WarVKPointLightCreateCommand(lights[0]));
+        && batch["entries"][0]["command"] == "warvk:v1;pointLight.create;r:64;r:64;r:120;r:600;r:1;r:1;r:1;r:1");
     // 前面几批没回执，在途已满（4 批）：回执这一批，下一批才会发出。
     server.Write(Json{{"type", "ack"}, {"seq", batch["seq"]}, {"mapEpoch", 1},
         {"results", Json::array({Json{{"ok", true}, {"id", "7"}, {"warvkId", 1}}})}});
@@ -166,7 +173,7 @@ void WarVKLiveLinkControllerTests::SendsMapSettingsAndFollowsEdits() {
     QVERIFY(batch["mapEpoch"] == 2 && batch["entries"].size() == settings.size() + 1
         && batch["entries"][0]["command"] == settings[0] && !batch["entries"][0].contains("id")
         && batch["entries"][1]["id"] == "7"
-        && batch["entries"][1]["command"] == War3Map::MapData::WarVKPointLightCreateCommand(lights[0]));
+        && batch["entries"][1]["command"] == "warvk:v1;pointLight.create;r:64;r:64;r:120;r:900;r:1;r:1;r:1;r:1");
     camera = server.Read();
     QVERIFY(camera["type"] == "camera" && camera["mapEpoch"] == 2);
 

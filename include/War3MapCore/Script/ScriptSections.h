@@ -132,8 +132,5 @@ private:
 inline constexpr std::string_view kWarVKScriptSectionId = "init";
 [[nodiscard]] ScriptSection WarVKScriptSection();
 [[nodiscard]] ScriptSectionUse WarVKScriptSectionFor(const MapData::WarVKMapSettings& settings);
-// 搬进 Lua 之前的 C++ 版，只给对照测试用；金样冻结、Lua 版对上之后删掉（渲染会话 12-16 第 4 条）。
-[[nodiscard]] ScriptSection LegacyWarVKScriptSection();
-[[nodiscard]] ScriptSectionUse LegacyWarVKScriptSectionFor(const MapData::WarVKMapSettings& settings);
 
 } // namespace War3Map::Script

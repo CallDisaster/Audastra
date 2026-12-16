@@ -23,6 +23,48 @@ void Require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+// WarVK 命令文字由包里的 Lua 生成（Plugins::WarVKPackageCommandSet，存图、联动、预览同一份）；这里按它核对文字。
+Result<std::vector<std::string>> InitCommands(const MapData::WarVKMapSettings& settings) {
+    auto state = Plugins::WarVKPackageCommandSet(settings);
+    if (!state.Succeeded() || !state.value) return {std::nullopt, state.diagnostics};
+    return Result<std::vector<std::string>>::Success(std::move(state.value->settings));
+}
+
+Services::WarVKLiveLinkMapState CommandState(const MapData::WarVKMapSettings& settings) {
+    auto state = Plugins::WarVKPackageCommandSet(settings);
+    Require(state.Succeeded() && state.value, "command set from the package Lua");
+    return std::move(*state.value);
+}
+
+Services::WarVKLiveLinkLight LightCommands(const MapData::WarVKPointLight& light) {
+    MapData::WarVKMapSettings settings;
+    settings.pointLights = {light};
+    auto state = CommandState(settings);
+    Require(state.pointLights.size() == 1, "one light, one command set");
+    return std::move(state.pointLights.front());
+}
+
+// 存图初始化为点光发出的命令（设置命令之后的部分），灯的 id 从 firstId 起。
+std::vector<std::string> PointLightInitCommands(const MapData::WarVKMapSettings& settings, std::uint64_t firstId) {
+    const auto state = CommandState(settings);
+    auto sequence = Services::WarVKInitCommandSequence(state, firstId);
+    sequence.erase(sequence.begin(), sequence.begin() + static_cast<std::ptrdiff_t>(state.settings.size()));
+    return sequence;
+}
+
+// map_warvk_get 结果里的云海查询串（cloudSea.query）。
+std::string CloudSeaQuery(const MapData::WarVKCloudSea& sea, const MapData::TerrainGround& ground) {
+    MapData::WarVKMapSettings settings;
+    settings.cloudSea = sea;
+    const auto json = Plugins::WarVKPackageCommandSetJson(settings, ground);
+    Require(json.Succeeded() && json.value, "command set json with a cloud sea");
+    const std::string key = "\"query\":\"";
+    const auto start = json.value->find(key);
+    Require(start != std::string::npos, "cloud sea query in the json: " + *json.value);
+    const auto end = json.value->find('"', start + key.size());
+    return json.value->substr(start + key.size(), end - start - key.size());
+}
+
 bool HasCode(const Result<MapInitializationPlan>& result, std::string_view code) {
     return std::any_of(result.diagnostics.begin(), result.diagnostics.end(),
         [code](const auto& diagnostic) { return diagnostic.code == code; });
@@ -434,7 +476,7 @@ void WarVKManagedInitialization() {
     Require(text == "schema=1\ntiming=timer\ncamera.limits=300000,4\ndoodad.far=L04V,L04W,L04Y,L050\n", "canonical settings text");
     const auto parsed = MapData::ParseWarVKMapSettings(*bytes.value);
     Require(parsed.Succeeded() && *parsed.value == settings, "settings round-trip exactly");
-    const auto commands = MapData::WarVKInitCommands(settings);
+    const auto commands = InitCommands(settings);
     Require(commands.Succeeded() && commands.value->size() == 2
         && (*commands.value)[0] == "warvk:v1;camera.setLimits;r:300000;r:4"
         && (*commands.value)[1] == "warvk:v1;doodad.setFarTypes;s:L04V,L04W,L04Y,L050", "commands keep the agreed order and text");
@@ -453,7 +495,7 @@ void WarVKManagedInitialization() {
     const auto seventeenth = MapData::SetWarVKFarDoodadType(sixteen, "Z000", true);
     Require(!seventeenth.Succeeded() && seventeenth.diagnostics.front().code == "WARVK_FAR_TYPES_LIMIT", "17th far type refused, not truncated");
     WarVKMapSettings tooMany; tooMany.farDoodadTypes = sixteen; tooMany.farDoodadTypes.push_back("Z000");
-    Require(!MapData::WarVKInitCommands(tooMany).Succeeded() && !MapData::SerializeWarVKMapSettings(tooMany).Succeeded(),
+    Require(!InitCommands(tooMany).Succeeded() && !MapData::SerializeWarVKMapSettings(tooMany).Succeeded(),
         "more than 16 far types never produce partial commands");
     // 天空模型：一行 sky.model，往返不变；259 字节可用，260 字节拒绝（不截断）；非相对 .mdx/.mdl 路径拒绝。
     WarVKMapSettings skyOnly; skyOnly.skyModel = "Sonne\\Sky\\SonneDawnM11.mdx";
@@ -462,7 +504,7 @@ void WarVKManagedInitialization() {
         == "schema=1\ntiming=timer\nsky.model=Sonne\\Sky\\SonneDawnM11.mdx\n", "sky model is one settings line");
     const auto skyParsed = MapData::ParseWarVKMapSettings(*skyBytes.value);
     Require(skyParsed.Succeeded() && *skyParsed.value == skyOnly && skyOnly.HasCommands()
-        && MapData::WarVKInitCommands(skyOnly).value->empty(), "sky model round-trips and alone still writes the managed function");
+        && InitCommands(skyOnly).value->empty(), "sky model round-trips and alone still writes the managed function");
     WarVKMapSettings skyLimit; skyLimit.skyModel = std::string(255, 'a') + ".mdx";
     Require(MapData::ValidateWarVKMapSettings(skyLimit).Succeeded(), "259-byte sky model path accepted");
     skyLimit.skyModel = std::string(256, 'a') + ".mdx";
@@ -486,14 +528,14 @@ void WarVKManagedInitialization() {
         "sun and lighting switches are one line each");
     const auto sunParsed = MapData::ParseWarVKMapSettings(*sunBytes.value);
     Require(sunParsed.Succeeded() && *sunParsed.value == sun && sun.HasCommands(), "sun settings round-trip exactly");
-    const auto sunCommands = MapData::WarVKInitCommands(sun);
+    const auto sunCommands = InitCommands(sun);
     Require(sunCommands.Succeeded() && sunCommands.value->size() == 4
         && (*sunCommands.value)[0] == "warvk:v1;lightingCycle.setCelestialMotionEnabled;b:0"
         && (*sunCommands.value)[1] == "warvk:v1;lightingCycle.setTimeColorGradingEnabled;b:0"
         && (*sunCommands.value)[2] == "warvk:v1;sun.setDirection;r:-0.994522;r:0;r:-0.104528"
         && (*sunCommands.value)[3] == "warvk:v1;sun.setColorIntensity;r:1;r:0.8;r:0.6;r:2", "sun commands keep order and text");
     WarVKMapSettings north; north.sunDirection = MapData::WarVKSunDirection{90, 30}; north.celestialMotion = true;
-    const auto northCommands = MapData::WarVKInitCommands(north);
+    const auto northCommands = InitCommands(north);
     Require(northCommands.Succeeded() && northCommands.value->size() == 2
         && (*northCommands.value)[0] == "warvk:v1;lightingCycle.setCelestialMotionEnabled;b:1"
         && (*northCommands.value)[1] == "warvk:v1;sun.setDirection;r:0;r:-0.866025;r:-0.5", "north sun points south and down");
@@ -564,7 +606,7 @@ void WarVKSunHoldAndCloudSea() {
     WarVKMapSettings held;
     held.sunDirection = MapData::WarVKSunDirection{0, 6};
     held.sunColor = MapData::WarVKSunColor{1, 0.8, 0.6, 2};
-    const auto heldCommands = MapData::WarVKInitCommands(held);
+    const auto heldCommands = InitCommands(held);
     Require(heldCommands.Succeeded() && heldCommands.value->size() == 4
         && (*heldCommands.value)[0] == "warvk:v1;lightingCycle.setCelestialMotionEnabled;b:0"
         && (*heldCommands.value)[1] == "warvk:v1;lightingCycle.setTimeColorGradingEnabled;b:0"
@@ -575,7 +617,7 @@ void WarVKSunHoldAndCloudSea() {
         "implied switches stay unset in the settings and raise no warning");
     // 只设方向：只关天体运行，不动按时间调色（它会关掉整个昼夜系统）。
     WarVKMapSettings directionOnly; directionOnly.sunDirection = MapData::WarVKSunDirection{90, 30};
-    const auto directionCommands = MapData::WarVKInitCommands(directionOnly);
+    const auto directionCommands = InitCommands(directionOnly);
     Require(directionCommands.Succeeded() && directionCommands.value->size() == 2
         && (*directionCommands.value)[0] == "warvk:v1;lightingCycle.setCelestialMotionEnabled;b:0"
         && !MapData::WarVKEffectiveTimeColorGrading(directionOnly), "a sun direction alone turns off only celestial motion");
@@ -583,7 +625,7 @@ void WarVKSunHoldAndCloudSea() {
     WarVKMapSettings overridden = held;
     overridden.celestialMotion = true;
     overridden.timeColorGrading = true;
-    const auto overriddenCommands = MapData::WarVKInitCommands(overridden);
+    const auto overriddenCommands = InitCommands(overridden);
     const auto warnings = MapData::WarVKSettingsWarnings(overridden);
     Require(overriddenCommands.Succeeded() && (*overriddenCommands.value)[0] == "warvk:v1;lightingCycle.setCelestialMotionEnabled;b:1"
         && (*overriddenCommands.value)[1] == "warvk:v1;lightingCycle.setTimeColorGradingEnabled;b:1" && warnings.size() == 2
@@ -600,7 +642,7 @@ void WarVKSunHoldAndCloudSea() {
         == "schema=1\ntiming=timer\ncloud.sea=1400,0.93\n", "cloud sea is one settings line");
     const auto cloudParsed = MapData::ParseWarVKMapSettings(*cloudBytes.value);
     Require(cloudParsed.Succeeded() && *cloudParsed.value == cloud && cloud.HasCommands()
-        && MapData::WarVKInitCommands(cloud).value->empty(), "cloud sea round-trips and is not a Preloader command");
+        && InitCommands(cloud).value->empty(), "cloud sea round-trips and is not a Preloader command");
     for (const auto* bad : {"schema=1\ncloud.sea=1400\n", "schema=1\ncloud.sea=1400,1.5\n", "schema=1\ncloud.sea=1400,-0.1\n",
              "schema=1\ncloud.sea=2000000,0.5\n", "schema=1\ncloud.sea=,0.5\n"})
         Require(!parse(bad).Succeeded(), "out-of-range or malformed cloud sea refused");
@@ -622,7 +664,7 @@ void WarVKSunHoldAndCloudSea() {
     const auto box = MapData::WarVKCloudSeaBoxFor(*cloud.cloudSea, *ground.value);
     Require(box.Succeeded() && box.value->sizeX == 6144 && box.value->sizeY == 4096 && box.value->bottom == -300
         && box.value->sizeZ == 1700 && box.value->centerZ == 550, "cloud sea box follows the map");
-    Require(MapData::WarVKCloudSeaQuery(*box.value)
+    Require(CloudSeaQuery(*cloud.cloudSea, *ground.value)
         == "warvk:v1;localFog.createBox;r:0;r:0;r:550;r:6144;r:4096;r:1700;r:0.93;r:0.15", "cloud sea query text");
     const auto below = MapData::WarVKCloudSeaBoxFor(MapData::WarVKCloudSea{-300, 0.5}, *ground.value);
     Require(!below.Succeeded() && below.diagnostics.front().code == "WARVK_CLOUD_SEA_BELOW_GROUND", "top at the box bottom refused");
@@ -633,7 +675,7 @@ void WarVKSunHoldAndCloudSea() {
     const auto huge = MapData::WarVKCloudSeaBoxFor(MapData::WarVKCloudSea{500, 1},
         MapData::TerrainGround{1000, 2000, 1000 + 300000, 2000 + 300000, 37.5});
     Require(huge.Succeeded() && huge.value->sizeX == 200000 && huge.value->centerX == 151000 && huge.value->centerY == 152000
-        && MapData::WarVKCloudSeaQuery(*huge.value)
+        && CloudSeaQuery(MapData::WarVKCloudSea{500, 1}, MapData::TerrainGround{1000, 2000, 1000 + 300000, 2000 + 300000, 37.5})
             == "warvk:v1;localFog.createBox;r:151000;r:152000;r:218.75;r:200000;r:200000;r:562.5;r:1;r:0.15",
         "large map box capped at 200000 and off-centre maps keep their centre");
 
@@ -701,19 +743,19 @@ void WarVKPointLights() {
         "point lights are one settings line each");
     const auto parsed = MapData::ParseWarVKMapSettings(*bytes.value);
     Require(parsed.Succeeded() && *parsed.value == settings && settings.HasCommands()
-        && MapData::WarVKInitCommands(settings).value->empty(), "point lights round-trip and are not Preloader settings");
+        && InitCommands(settings).value->empty(), "point lights round-trip and are not Preloader settings");
     const auto reordered = parse("schema=1\nlight.point.12=0,0,50,300,0.5,0.5,1,0\nlight.point.3=128,-64.5,200,700,1,0.2,0.1,2\n");
     Require(reordered.Succeeded() && *reordered.value == settings, "lines in any order read back sorted by id");
     Require(MapData::NextWarVKPointLightId(settings) == 13 && MapData::NextWarVKPointLightId({}) == 1, "next id follows the largest");
     // 命令文本：3 位小数；修改与删除用 d:<编辑器 id>。
-    const auto& light = settings.pointLights.front();
-    Require(MapData::WarVKPointLightCreateCommand(light) == "warvk:v1;pointLight.create;r:128;r:-64.5;r:200;r:700;r:1;r:0.2;r:0.1;r:2"
-        && MapData::WarVKPointLightPositionCommand(light) == "warvk:v1;pointLight.setPosition;d:3;r:128;r:-64.5;r:200"
-        && MapData::WarVKPointLightColorCommand(light) == "warvk:v1;pointLight.setColorIntensity;d:3;r:1;r:0.2;r:0.1;r:2"
-        && MapData::WarVKPointLightRadiusCommand(light) == "warvk:v1;pointLight.setRadius;d:3;r:700"
-        && MapData::WarVKPointLightDestroyCommand(3) == "warvk:v1;pointLight.destroy;d:3", "point light command text");
+    const auto light = LightCommands(settings.pointLights.front());
+    Require(light.id == "3" && light.create == "warvk:v1;pointLight.create;r:128;r:-64.5;r:200;r:700;r:1;r:0.2;r:0.1;r:2"
+        && light.position == "warvk:v1;pointLight.setPosition;d:3;r:128;r:-64.5;r:200"
+        && light.color == "warvk:v1;pointLight.setColorIntensity;d:3;r:1;r:0.2;r:0.1;r:2"
+        && light.radius == "warvk:v1;pointLight.setRadius;d:3;r:700"
+        && light.destroy == "warvk:v1;pointLight.destroy;d:3", "point light command text");
     WarVKPointLight fine{1, 0.12345, 0, 0, 600.0004, 0.33333, 0, 0, 1};
-    Require(MapData::WarVKPointLightCreateCommand(fine) == "warvk:v1;pointLight.create;r:0.123;r:0;r:0;r:600;r:0.333;r:0;r:0;r:1",
+    Require(LightCommands(fine).create == "warvk:v1;pointLight.create;r:0.123;r:0;r:0;r:600;r:0.333;r:0;r:0;r:1",
         "command numbers use three decimals");
     // 越界、缺项、id 不合规拒绝；第 17 盏拒绝，不截断。
     for (const auto* bad : {"schema=1\nlight.point.0=0,0,0,600,1,1,1,1\n", "schema=1\nlight.point.01=0,0,0,600,1,1,1,1\n",
@@ -804,14 +846,19 @@ void WarVKPointLightShadows() {
     }
 
     // 命令文本：引用部分 = head + id + tail；预览用的命令序列按存图顺序取 firstId 起的 id。
-    Require(MapData::WarVKPointShadowConfigCommand(*settings.pointShadow).With(7) == "warvk:v1;pointLight.setShadowConfig;d:7;i:512;r:0.1"
-        && MapData::WarVKPointLightShadowCommand(true).With(9) == "warvk:v1;pointLight.setShadowEnabled;d:9;b:1"
-        && MapData::WarVKPointLightShadowCommand(false).With(9) == "warvk:v1;pointLight.setShadowEnabled;d:9;b:0",
-        "object command text");
-    const auto sequence = MapData::WarVKPointLightInitCommands(settings, 1);
-    Require(sequence == std::vector<std::string>{MapData::WarVKPointLightCreateCommand(settings.pointLights[0]),
-                "warvk:v1;pointLight.setShadowConfig;d:1;i:512;r:0.1", MapData::WarVKPointLightCreateCommand(settings.pointLights[1]),
-                "warvk:v1;pointLight.setShadowEnabled;d:2;b:1", MapData::WarVKPointLightCreateCommand(settings.pointLights[2]),
+    {
+        const auto state = CommandState(settings);
+        auto casting = settings.pointLights.front(); casting.castsShadow = true;
+        auto plain = casting; plain.castsShadow = false;
+        Require(state.pointShadow && state.pointShadow->With("7") == "warvk:v1;pointLight.setShadowConfig;d:7;i:512;r:0.1"
+            && LightCommands(casting).shadow.With("9") == "warvk:v1;pointLight.setShadowEnabled;d:9;b:1"
+            && LightCommands(plain).shadow.With("9") == "warvk:v1;pointLight.setShadowEnabled;d:9;b:0",
+            "object command text");
+    }
+    const auto sequence = PointLightInitCommands(settings, 1);
+    Require(sequence == std::vector<std::string>{LightCommands(settings.pointLights[0]).create,
+                "warvk:v1;pointLight.setShadowConfig;d:1;i:512;r:0.1", LightCommands(settings.pointLights[1]).create,
+                "warvk:v1;pointLight.setShadowEnabled;d:2;b:1", LightCommands(settings.pointLights[2]).create,
                 "warvk:v1;pointLight.setShadowEnabled;d:3;b:1"},
         "managed point light sequence: config after the first light, shadow after each casting light");
 
@@ -835,7 +882,7 @@ void WarVKPointLightShadows() {
     const std::string shadow = "call Preloader( \"warvk:v1;pointLight.setShadowEnabled;d:\" + I2S(audastraLight) + \";b:1\" )";
     std::vector<std::string> order;
     for (std::size_t i = 0; i < 3; ++i)
-        order.push_back("set audastraLight = GetLocalizedHotkey( \"" + MapData::WarVKPointLightCreateCommand(settings.pointLights[i]) + "\" )");
+        order.push_back("set audastraLight = GetLocalizedHotkey( \"" + LightCommands(settings.pointLights[i]).create + "\" )");
     const std::vector<std::string> expected{order[0], "set AudastraWarVKErrors[0]" + error, positive, "if not audastraLightConfig then",
         config, "set AudastraWarVKErrors[1]" + error, "set audastraLightConfig = true", "endif", "endif",
         order[1], "set AudastraWarVKErrors[2]" + error, positive, "if not audastraLightConfig then", config,
