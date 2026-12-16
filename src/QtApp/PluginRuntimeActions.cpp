@@ -12,9 +12,13 @@
 #include "War3MapCore/Plugins/PluginMapSettings.h"
 
 #include <QDockWidget>
+#include <QStatusBar>
+#include <QStringList>
 #include <QMenu>
 #include <QToolButton>
 #include <QUndoStack>
+
+#include <algorithm>
 
 void MainWindow::LoadUserPlugins() {
     War3Map::QtApp::PluginRuntime::Context context;
@@ -24,6 +28,10 @@ void MainWindow::LoadUserPlugins() {
     context.menus = &slotMenus_;
     context.events = &events_;
     context.selection = &selection_;
+    context.mapTestPrepare = &mapTestPrepare_;
+    context.problem = [this](const QString& code, const QString& message) {
+        project_->AddDiagnostic(tr("警告"), tr("插件"), code, message);
+    };
     context.notify = [this](const War3Map::Plugins::NotificationPost& post) { PostNotification(post); };
     // 与助手工具改完文档以后同一套刷新。
     context.afterEdit = [this]() {
@@ -66,4 +74,23 @@ void MainWindow::LoadUserPlugins() {
     War3Map::Plugins::SetLoadedPluginAssetChecks(pluginRuntime_->LoadedAssetChecks());
     RegisterPluginAgentTools();
     if (pluginsButton_) pluginsButton_->setVisible(pluginRuntime_->HasPluginsMenuItems());
+    // 官方插件和第三方插件的 hook 都挂完了：冻结，运行中不再变。
+    mapTestPrepare_.Freeze();
+    // 常驻标记（平台设计 §8.4、§8.5 第 5 条）：本次运行加载了改动编辑器底层的第三方插件时，状态栏常驻一个按钮，
+    // 点开插件页。由内核直接放进状态栏，不经过能被插件替换或 hook 的服务。
+    QStringList internals;
+    const auto loadedIds = pluginRuntime_->LoadedPluginIds();
+    for (const auto& record : records)
+        if (record.manifest && War3Map::Plugins::ChangesEditorInternals(*record.manifest)
+            && std::find(loadedIds.begin(), loadedIds.end(), record.id) != loadedIds.end())
+            internals << QString::fromStdString(record.name.empty() ? record.id : record.name);
+    if (!internals.isEmpty() && statusBar()) {
+        auto* marker = new QToolButton(statusBar());
+        marker->setObjectName(QStringLiteral("statusUnsafePlugins"));
+        marker->setAutoRaise(true);
+        marker->setText(tr("底层改动 %1").arg(internals.size()));
+        marker->setToolTip(tr("本次运行装了改动编辑器底层的插件：%1。点开插件页查看它们挂了哪些地方。").arg(internals.join(QStringLiteral("、"))));
+        connect(marker, &QToolButton::clicked, this, [this] { (void)commandRegistry_.Execute("settings.application"); });
+        statusBar()->addPermanentWidget(marker);
+    }
 }

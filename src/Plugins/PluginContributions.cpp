@@ -136,6 +136,8 @@ std::vector<std::string> PluginContributions::Keys() const {
 
 namespace Detail {
 
+bool IsLuaHandlerName(std::string_view text) { return LuaName(text); }
+
 Result<PluginContributions> ParseContributions(const Json& contributes, std::string_view pluginId, bool hasLua) {
     if (!contributes.is_object()) return Fail("必须是对象。");
     for (auto item = contributes.begin(); item != contributes.end(); ++item)

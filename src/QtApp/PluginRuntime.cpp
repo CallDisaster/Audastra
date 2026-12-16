@@ -8,6 +8,7 @@
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/Plugins/CoreSlots.h"
 #include "War3MapCore/Plugins/EventBus.h"
+#include "War3MapCore/Plugins/HookChain.h"
 #include "War3MapCore/Plugins/PluginApi.generated.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
 #include "War3MapCore/Plugins/PluginDescription.h"
@@ -352,7 +353,9 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
         plugin->host = std::move(*loaded.value);
         plugins_.push_back(std::move(plugin));
         Activate(*raw);
+        const int hooks = RegisterHooks(*raw);
         auto status = tr("已加载：%1 个操作、%2 个面板").arg(raw->host->Operators().size()).arg(raw->host->Panels().size());
+        if (hooks > 0) status += tr("、%1 处 hook").arg(hooks);
         // 清单能声明、但本版第三方插件还不运行的贡献：写进说明，免得作者以为它们生效了。
         const auto& contributes = raw->host->Manifest().contributes;
         QStringList idle;
@@ -366,6 +369,77 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
         SetPluginSettingsLayout(id, Text(raw->host->SettingsLayout()));
         War3Map::RunLog::Info("插件", record.id + " 已加载");
     }
+}
+
+int PluginRuntime::RegisterHooks(Plugin& plugin) {
+    const auto& manifest = plugin.host->Manifest();
+    if (!manifest.unsafe) return 0;
+    const auto pluginId = plugin.id.toStdString();
+    int registered = 0;
+    for (const auto& hook : manifest.unsafe->hooks) {
+        const auto refuse = [&](const QString& why) {
+            Log(plugin.id, QStringLiteral("warning"), tr("hook %1 没有挂上：%2").arg(Text(hook.target), why));
+        };
+        if (const auto open = Plugins::CheckHookDeclaration(hook, pluginId); !open.Succeeded()) {
+            refuse(Text(open.diagnostics.front().message));
+            continue;
+        }
+        if (hook.handler.empty() || !plugin.host->HasHandler(hook.handler)) {
+            refuse(tr("main.lua 的返回表里没有处理函数“%1”。").arg(Text(hook.handler)));
+            continue;
+        }
+        if (hook.target != "mapTest.prepare" || !context_.mapTestPrepare) {
+            refuse(tr("这一版编辑器还没有接上这个挂点。"));
+            continue;
+        }
+        // 调用前的 hook：拿到 {interactive, prepare_only, lua_map}，返回 {environment: {键: 值}, note: 文字}（都可省）。
+        // 环境变量由宿主按前缀和 game.env 权限核对（GuardMapTestPrepareStep）。
+        Plugin* raw = &plugin;
+        const auto handler = hook.handler;
+        auto step = [this, raw, handler, pluginId](MapTestPrepareContext& context) -> Status {
+            const auto failed = [&](const std::string& why) {
+                Log(raw->id, QStringLiteral("error"), tr("测试准备的 hook 出错：") + Text(why));
+                return Status::Failure("plugin:" + pluginId, "PLUGIN_HOOK_FAILED", "插件“" + raw->name.toStdString() + "”在测试准备时出错：" + why);
+            };
+            if (raw->host->Busy()) return failed("插件正在执行别的调用。");
+            const QJsonObject request{{"interactive", context.interactive}, {"prepare_only", context.prepareOnly}, {"lua_map", context.luaMap}};
+            auto called = raw->host->CallHandler(handler, Compact(request));
+            if (!called.Succeeded() || !called.value)
+                return failed(called.diagnostics.empty() ? std::string("没有返回结果。") : called.diagnostics.front().message);
+            if (*called.value == "null") return Status::Ok();
+            const auto document = QJsonDocument::fromJson(QByteArray::fromStdString(*called.value));
+            if (!document.isObject()) return failed("返回值要是表（environment、note），或者不返回。");
+            const auto result = document.object();
+            const auto environment = result.value(QStringLiteral("environment"));
+            if (!environment.isUndefined() && !environment.isObject()) return failed("environment 要是“键 = 值”的表。");
+            const auto variables = environment.toObject();
+            if (variables.size() > 32) return failed("environment 最多 32 项。");
+            for (auto item = variables.begin(); item != variables.end(); ++item) {
+                if (!item.value().isString() || item.key().size() > 128 || item.value().toString().size() > 4096)
+                    return failed("environment 的键最长 128 个字符，值要是字符串、最长 4096 个字符。");
+                context.environment.emplace_back(item.key().toStdWString(), item.value().toString().toStdWString());
+            }
+            const auto note = result.value(QStringLiteral("note"));
+            if (!note.isUndefined() && (!note.isString() || note.toString().size() > 200)) return failed("note 要是不超过 200 个字符的文字。");
+            if (note.isString() && !note.toString().isEmpty())
+                context.statusNotes.push_back((raw->name + QStringLiteral("：") + note.toString()).toStdString());
+            return Status::Ok();
+        };
+        const auto problem = [this, raw](std::string code, std::string message) {
+            Log(raw->id, QStringLiteral("warning"), Text(message));
+            if (context_.problem) context_.problem(Text(code), Text(message));
+        };
+        const bool gameEnv = Has(plugin.permissions, Plugins::PluginPermission::GameEnv);
+        const auto added = context_.mapTestPrepare->AddStep({pluginId, hook.target, hook.reason, hook.mode, hook.priority},
+            GuardMapTestPrepareStep(pluginId, gameEnv, std::move(step), problem));
+        if (!added.Succeeded()) {
+            refuse(Text(added.diagnostics.front().message));
+            continue;
+        }
+        Log(plugin.id, QStringLiteral("info"), tr("挂上 hook：%1（%2）").arg(Text(hook.target), Text(Plugins::PluginHookModeName(hook.mode))));
+        ++registered;
+    }
+    return registered;
 }
 
 std::vector<std::string> PluginRuntime::LoadedPluginIds() const {

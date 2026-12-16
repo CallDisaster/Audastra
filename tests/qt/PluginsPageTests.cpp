@@ -9,10 +9,12 @@
 #include "PluginsSettingsPage.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
+#include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/PluginReliability.h"
 #include "../support/PluginPackageFixture.h"
 
 #include <filesystem>
+#include <span>
 
 #include <QApplication>
 #include <QCheckBox>
@@ -25,6 +27,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSettings>
@@ -120,6 +123,32 @@ private slots:
         QCOMPARE(second.result(), static_cast<int>(QDialog::Accepted));
         // 确认框本身不写设置；写授权和启用列表的是插件页确认之后。
         QVERIFY(!QSettings().contains(GrantKey()));
+    }
+
+    // 改动编辑器底层的插件：确认框换标题、加提醒，逐项列出 hook；默认仍是取消。普通插件没有这条提醒。
+    void UnsafeConsentDialogWarns() {
+        const std::string text = R"({"schema":1,"id":"riskdemo","name":"底层示例","version":"1.0.0","api":"^1.0",
+"runtimes":{"lua":{"main":"lua/main.lua"}},"permissions":["game.env"],
+"unsafe":{"hooks":[{"target":"mapTest.prepare","mode":"before","reason":"写测试环境变量","handler":"onPrepare"}]}})";
+        auto manifest = Plugins::ParsePluginManifest(std::as_bytes(std::span(text.data(), text.size())));
+        QVERIFY(manifest.Succeeded() && manifest.value);
+        Plugins::PluginRecord record;
+        record.id = "riskdemo";
+        record.name = "底层示例";
+        record.location = Plugins::PluginLocation::User;
+        record.manifest = std::move(*manifest.value);
+        PluginConsentDialog dialog(record);
+        QVERIFY(dialog.windowTitle().contains(QStringLiteral("改动编辑器底层")));
+        auto* warning = dialog.findChild<QLabel*>(QStringLiteral("pluginConsentUnsafeWarning"));
+        QVERIFY(warning && warning->text().contains(QStringLiteral("任何事")));
+        auto* details = dialog.findChild<QPlainTextEdit*>(QStringLiteral("pluginConsentDetails"));
+        QVERIFY(details && details->toPlainText().contains(QStringLiteral("底层改动：mapTest.prepare（调用前）：写测试环境变量")));
+        QVERIFY(dialog.findChild<QPushButton*>(QStringLiteral("pluginConsentCancel"))->isDefault());
+        const auto records = ScanEditorPlugins();
+        const auto plain = std::find_if(records.begin(), records.end(), [](const Plugins::PluginRecord& item) { return item.id == "fixok"; });
+        QVERIFY(plain != records.end());
+        PluginConsentDialog standard(*plain);
+        QVERIFY(!standard.findChild<QLabel*>(QStringLiteral("pluginConsentUnsafeWarning")) && standard.windowTitle() == QStringLiteral("启用插件"));
     }
 
     // 性能出口：插件面板的列表一次放 5000 行（地图的全部对象），1 秒内建好，行数不被控件上限截掉。

@@ -7,6 +7,7 @@
 // 插件调用的编辑器工具与内置助手、MCP 同一个执行器（LiveEditorTools），本版只开放查询和修改地图两档，
 // 保存、外部文件与进程、助手和插件管理的工具一律拒绝。
 
+#include "MapTestPrepare.h"
 #include "McpServer.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/UiContributions.h"
@@ -60,6 +61,10 @@ public:
         std::function<QList<QUndoStack*>()> undoStacks;
         // 世界页的停靠区（插槽 world.dock）：host = world 的面板交给它；没给时这些面板放在外壳。
         std::function<void(QDockWidget*, Qt::DockWidgetArea)> worldDock;
+        // mapTest.prepare 的 hook 链（危险层插件的 unsafe.hooks 挂在这里）；没给时这类 hook 不挂、写日志。
+        MapTestPrepareChain* mapTestPrepare = nullptr;
+        // 挂 hook 时发现的问题（宿主核对去掉的环境变量等）进问题列表。
+        std::function<void(const QString& code, const QString& message)> problem;
     };
 
     struct PluginStatus {
@@ -90,6 +95,8 @@ public:
 private:
     struct Plugin;
     void Activate(Plugin& plugin);
+    // 危险层插件清单里的 hook（unsafe.hooks，带 handler）：挂到对应的 hook 链上。返回挂上的个数。
+    int RegisterHooks(Plugin& plugin);
     void ExecuteOperator(Plugin& plugin, const QString& operatorId, QJsonObject context);
     // 经助手或外部 MCP 调到插件 Agent 工具时，调用方当时的工具权限；插件在工具里再调编辑器工具时照它收紧。
     struct Caller {

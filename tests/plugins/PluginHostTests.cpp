@@ -1177,6 +1177,21 @@ void TestLocationRules() {
     for (const auto* permission : {"process", "network", "native", "game.env"})
         Require(HasCode(CheckPluginLocation(manifest(",\"permissions\":[\"" + std::string(permission) + "\"]"), PluginLocation::User),
             "PLUGIN_PERMISSION_UNSUPPORTED"), std::string("user plugins cannot ask for ") + permission);
+    Require(CheckPluginLocation(manifest(",\"permissions\":[\"game.env\"],\"unsafe\":{\"testedEditors\":[\"0.6.0\"]}"),
+                PluginLocation::User).empty(),
+        "a dangerous-layer user plugin may ask for game.env");
+    {
+        const auto luaRuntime = std::string(",\"runtimes\":{\"lua\":{\"main\":\"lua/main.lua\"}}");
+        const auto hooked = Parse(Manifest("demo", luaRuntime + ",\"unsafe\":{\"hooks\":[{\"target\":\"mapTest.prepare\",\"mode\":\"before\","
+            "\"reason\":\"r\",\"handler\":\"onPrepare\"}]}"));
+        Require(hooked.Succeeded() && hooked.value->unsafe->hooks[0].handler == "onPrepare", "hook handler parsed");
+        Require(!Parse(Manifest("demo", ",\"unsafe\":{\"hooks\":[{\"target\":\"mapTest.prepare\",\"mode\":\"before\","
+                    "\"reason\":\"r\",\"handler\":\"onPrepare\"}]}")).Succeeded(),
+            "a hook handler needs a Lua runtime");
+        Require(!Parse(Manifest("demo", luaRuntime + ",\"unsafe\":{\"hooks\":[{\"target\":\"mapTest.prepare\",\"mode\":\"before\","
+                    "\"reason\":\"r\",\"handler\":\"1bad\"}]}")).Succeeded(),
+            "a hook handler must be a Lua name");
+    }
     const auto backend = manifest(",\"contributes\":{\"renderBackends\":[{\"id\":\"vk\",\"dll\":\"bin/vk.dll\",\"abi\":\"War3RenderV2\"}]}");
     Require(HasCode(CheckPluginLocation(backend, PluginLocation::User), "PLUGIN_CONTRIBUTION_NOT_ALLOWED"), "render backends are built-in only");
     Require(CheckPluginLocation(backend, PluginLocation::Installed).empty(), "installed plugins may ship a render backend");
@@ -2014,6 +2029,23 @@ void TestPluginDescription() {
     Require(risky.Succeeded() && PluginContributionLines(*risky.value) == std::vector<std::string>{
                 "替换编辑器的部件：triggers.view", "底层改动：mapTest.prepare（调用前）：写联动环境变量"},
         "replacements and hooks are listed one by one");
+    {
+        // 插件页“底层改动”一栏：各自挂了什么、和谁在同一处；同一处有 replace 时写冲突。
+        const auto record = [](std::string id, std::string extra) {
+            PluginRecord item;
+            item.id = id;
+            item.manifest = *Parse(Manifest(id, extra)).value;
+            return item;
+        };
+        const std::vector<PluginRecord> records{
+            record("alpha", ",\"unsafe\":{\"hooks\":[{\"target\":\"mapTest.prepare\",\"mode\":\"before\",\"reason\":\"r\"}]}"),
+            record("beta", ",\"provides\":[\"triggers.view\"],\"unsafe\":{\"hooks\":[{\"target\":\"mapTest.prepare\",\"mode\":\"replace\",\"reason\":\"r\"}]}"),
+            record("plain", "")};
+        const auto summaries = PluginInternalsSummaries(records);
+        Require(summaries.size() == 3 && summaries[0] == "mapTest.prepare（调用前），冲突：和 beta 在同一处"
+                && summaries[1] == "替换 triggers.view；mapTest.prepare（整个替掉），冲突：和 alpha 在同一处" && summaries[2].empty(),
+            "plugin page internals column");
+    }
 
     const std::vector<PluginPermission> permissions{PluginPermission::MapSave, PluginPermission::MapRead};
     // 指纹是 64 位十六进制的 SHA-256；短了的授权记录读回时会被丢弃。

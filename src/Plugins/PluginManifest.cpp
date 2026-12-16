@@ -363,7 +363,9 @@ Output ParsePluginManifest(std::span<const std::byte> bytes) {
         if (unsafe.contains("hooks")) {
             const auto& hooks = unsafe["hooks"];
             if (!hooks.is_array() || hooks.size() > 64) return Fail("PLUGIN_MANIFEST_UNSAFE", "unsafe.hooks 是数组，最多 64 项。");
-            static constexpr std::array<std::string_view, 4> kHookFields{"target", "mode", "reason", "priority"};
+            static constexpr std::array<std::string_view, 5> kHookFields{"target", "mode", "reason", "priority", "handler"};
+            const bool hasLuaRuntime = std::any_of(manifest.runtimes.begin(), manifest.runtimes.end(),
+                [](const PluginRuntimeDecl& runtime) { return runtime.kind == PluginRuntimeDecl::Kind::Lua; });
             for (const auto& hook : hooks) {
                 const auto target = hook.is_object() ? StringField(hook, "target") : std::nullopt;
                 const auto mode = hook.is_object() ? StringField(hook, "mode") : std::nullopt;
@@ -385,6 +387,12 @@ Output ParsePluginManifest(std::span<const std::byte> bytes) {
                     if (!priority.is_number_integer() || priority.get<long long>() < -1000 || priority.get<long long>() > 1000)
                         return Fail("PLUGIN_MANIFEST_UNSAFE", "hook 的 priority 是 -1000 到 1000 的整数。");
                     item.priority = static_cast<int>(priority.get<long long>());
+                }
+                if (hook.contains("handler")) {
+                    const auto handler = StringField(hook, "handler");
+                    if (!handler || !Detail::IsLuaHandlerName(*handler) || !hasLuaRuntime)
+                        return Fail("PLUGIN_MANIFEST_UNSAFE", "hook 的 handler 是 main.lua 返回表里的函数名，清单要声明 runtimes.lua。");
+                    item.handler = *handler;
                 }
                 if (std::any_of(decl.hooks.begin(), decl.hooks.end(), [&](const PluginHookDecl& other) { return other.target == item.target; }))
                     return Fail("PLUGIN_MANIFEST_UNSAFE", "同一个插件对“" + item.target + "”只能声明一个 hook。");

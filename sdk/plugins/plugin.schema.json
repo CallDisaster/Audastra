@@ -69,7 +69,8 @@
               "target": { "type": "string", "description": "服务 id" },
               "mode": { "enum": ["around", "before", "after", "replace"] },
               "reason": { "type": "string", "minLength": 1, "maxLength": 200, "description": "给作者看，出现在确认框和插件页" },
-              "priority": { "type": "integer", "minimum": -1000, "maximum": 1000, "default": 0 }
+              "priority": { "type": "integer", "minimum": -1000, "maximum": 1000, "default": 0 },
+              "handler": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$", "description": "实现这个 hook 的 Lua 函数名（main.lua 返回表里），要声明 runtimes.lua" }
             }
           }
         },

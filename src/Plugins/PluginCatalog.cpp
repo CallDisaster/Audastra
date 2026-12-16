@@ -165,10 +165,12 @@ std::vector<Diagnostic> CheckPluginLocation(const PluginManifest& manifest, Plug
             refuse("PLUGIN_RUNTIME_UNSUPPORTED", "第三方原生插件（runtimes.native）要等插件签名以后才支持。");
     }
     if (!installed) {
+        // game.env 只给危险层插件（清单有 unsafe）：它的 mapTest.prepare hook 写测试环境变量，确认框会单独列出。
         for (const auto permission : manifest.permissions)
-            if (permission != PluginPermission::MapRead && permission != PluginPermission::MapEdit && permission != PluginPermission::MapSave)
-                refuse("PLUGIN_PERMISSION_UNSUPPORTED", "第三方插件本版本只能申请 map.read、map.edit、map.save，不能申请“"
-                    + std::string(PluginPermissionName(permission)) + "”。");
+            if (permission != PluginPermission::MapRead && permission != PluginPermission::MapEdit && permission != PluginPermission::MapSave
+                && !(permission == PluginPermission::GameEnv && manifest.unsafe))
+                refuse("PLUGIN_PERMISSION_UNSUPPORTED", "第三方插件本版本只能申请 map.read、map.edit、map.save（危险层插件另可申请 game.env），"
+                    "不能申请“" + std::string(PluginPermissionName(permission)) + "”。");
         if (!manifest.contributes.renderBackends.empty())
             refuse("PLUGIN_CONTRIBUTION_NOT_ALLOWED", "只有随编辑器发布的插件可以提供渲染后端。");
     }

@@ -5,6 +5,7 @@
 #include "PluginConsentDialog.h"
 #include "PluginPanelView.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Plugins/PluginDescription.h"
 
 #include <QDesktopServices>
 #include <QDir>
@@ -62,9 +63,9 @@ PluginsSettingsPage::PluginsSettingsPage(std::filesystem::path projectRoot, QWid
     refresh->setObjectName(QStringLiteral("pluginsRefresh"));
     for (auto* button : {toggle_, log_, openFolder, refresh}) actions->addWidget(button);
     layout->addLayout(actions);
-    table_ = new QTableWidget(0, 6, this);
+    table_ = new QTableWidget(0, 7, this);
     table_->setObjectName(QStringLiteral("pluginsTable"));
-    table_->setHorizontalHeaderLabels({tr("名称"), tr("ID"), tr("版本"), tr("来源"), tr("状态"), tr("原因")});
+    table_->setHorizontalHeaderLabels({tr("名称"), tr("ID"), tr("版本"), tr("来源"), tr("状态"), tr("原因"), tr("底层改动")});
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setSelectionMode(QAbstractItemView::SingleSelection);
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -124,9 +125,12 @@ void PluginsSettingsPage::Refresh() {
     const auto* previous = Selected();
     const auto selected = previous ? previous->id : std::string{};
     records_ = ScanEditorPlugins(projectRoot_);
-    mode_->setText(!PluginSafeMode() ? QString{} : PluginSafeModeAutomatic()
-        ? tr("安全模式（上两次启动没有完成，自动进入）：只加载内置插件。") : tr("安全模式：只加载内置插件。"));
-    mode_->setVisible(PluginSafeMode());
+    mode_->setText(PluginSafeMode() ? (PluginSafeModeAutomatic()
+        ? tr("安全模式（上两次启动没有完成，自动进入）：只加载内置插件。") : tr("安全模式：只加载内置插件。"))
+        : PluginSafeModeUnsafe() ? tr("停用底层改动（上两次启动没有完成，自动进入）：改动编辑器底层的插件和官方插件的 hook 没有加载，其他插件照常。")
+        : QString{});
+    mode_->setVisible(PluginSafeMode() || PluginSafeModeUnsafe());
+    const auto internals = Plugins::PluginInternalsSummaries(records_);
     const QSignalBlocker blocker(table_);
     table_->setRowCount(static_cast<int>(records_.size()));
     int current = -1;
@@ -134,7 +138,8 @@ void PluginsSettingsPage::Refresh() {
         const auto& record = records_[static_cast<std::size_t>(row)];
         const QStringList cells{QString::fromStdString(record.name.empty() ? record.id : record.name),
             QString::fromStdString(record.id), QString::fromStdString(record.version), PluginLocationLabel(record.location),
-            PluginStateLabel(record.state), PluginReason(record)};
+            PluginStateLabel(record.state), PluginReason(record),
+            QString::fromStdString(internals[static_cast<std::size_t>(row)])};
         for (int column = 0; column < cells.size(); ++column) {
             auto* item = new QTableWidgetItem(cells[column]);
             if (!record.root.empty()) item->setToolTip(QString::fromStdString(IO::PathUtf8(record.root)));

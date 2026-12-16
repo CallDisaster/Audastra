@@ -1445,7 +1445,10 @@ void NativeWorkbenchTests::MapTestPrepareHooksFollowWarVKPackage() {
         QCOMPARE(hooks.size(), std::size_t{1});
         QCOMPARE(QString::fromStdString(hooks[0].pluginId), QStringLiteral("warvk"));
         QVERIFY(hooks[0].mode == War3Map::Plugins::PluginHookMode::Before);
-        QVERIFY(window.mapTestPrepare_.Frozen());
+        // 探针模式不加载第三方插件，链要等 LoadUserPlugins 加载完才冻结。
+        QVERIFY(!window.mapTestPrepare_.Frozen());
+        window.LoadUserPlugins();
+        QVERIFY(window.mapTestPrepare_.Frozen() && window.mapTestPrepare_.Hooks().size() == 1);
         QCOMPARE(window.services_.Resolve<War3Map::QtApp::MapTestPrepareChain>("mapTest.prepare"), &window.mapTestPrepare_);
         MapTestPrepareContext context{false, true, false, {}, {}};
         QVERIFY(window.mapTestPrepare_.Call(context, [](MapTestPrepareContext&) { return War3Map::Status::Ok(); }).Succeeded());
@@ -1462,7 +1465,7 @@ void NativeWorkbenchTests::MapTestPrepareHooksFollowWarVKPackage() {
     {
         const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present, War3Map::Testing::WarVKEntries::DisabledByUser);
         MainWindow window(MainWindow::StartupMode::HeadlessProbe);
-        QVERIFY(window.mapTestPrepare_.Empty() && window.mapTestPrepare_.Frozen());
+        QVERIFY(window.mapTestPrepare_.Empty());
     }
     {
         const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Absent);
@@ -1528,7 +1531,8 @@ void NativeWorkbenchTests::ThirdPartyPluginRunsInMainWindow() {
     QVERIFY(QDir(root).removeRecursively());
     QVERIFY(WriteText(root + "/plugin.json", R"({"schema":1,"id":"e2eplugin","name":"端到端","description":"插件运行时回归",
 "version":"1.0.0","publisher":"Test","api":"^1.0","runtimes":{"lua":{"main":"lua/main.lua"}},
-"permissions":["map.read","map.edit"],
+"permissions":["map.read","map.edit","game.env"],
+"unsafe":{"hooks":[{"target":"mapTest.prepare","mode":"before","reason":"端到端回归","handler":"onPrepare"}]},
 "contributes":{"mcpTools":[
  {"name":"e2eplugin_add","description":"建一个整数变量","inputSchema":"tools/add.json","permission":"edit","handler":"addTool"},
  {"name":"e2eplugin_peek","description":"只读工具里试着改地图","inputSchema":"tools/peek.json","permission":"query","handler":"peekTool"}]}})"));
@@ -1566,6 +1570,10 @@ audastra.panels.register{ id = "scene", title = "世界面板", host = "world", 
   layout:label("世界")
 end }
 return {
+  onPrepare = function(request)
+    if not request.prepare_only then return nil end
+    return { environment = { E2EPLUGIN_TRACE = "1", OTHER_FLAG = "x" }, note = "已准备" }
+  end,
   addTool = function(args) create(args.name); return { created = args.name } end,
   peekTool = function(args)
     local ok = pcall(create, "e2e_peek")
@@ -1583,8 +1591,11 @@ return {
     const auto cleanup = qScopeGuard([&] {
         War3Map::QtApp::DisableThirdPartyPlugin(QStringLiteral("e2eplugin"));
         QSettings().remove(QString::fromStdString(War3Map::Plugins::PluginGrantSettingsKey("e2eplugin")));
+        QSettings().remove(QString::fromStdString(std::string(War3Map::Plugins::kTryUntestedPluginsSettingsKey)));
         QDir(root).removeRecursively();
     });
+    // 这个插件改动编辑器底层（mapTest.prepare 的 hook）：没在本版测过，作者点过“仍然尝试”才加载。
+    QSettings().setValue(QString::fromStdString(std::string(War3Map::Plugins::kTryUntestedPluginsSettingsKey)), QStringList{QStringLiteral("e2eplugin")});
     const auto records = War3Map::QtApp::ScanEditorPlugins();
     const auto record = std::find_if(records.begin(), records.end(), [](const auto& item) { return item.id == "e2eplugin"; });
     QVERIFY(record != records.end());
@@ -1602,6 +1613,32 @@ return {
     const auto status = War3Map::QtApp::PluginLoadStatus(QStringLiteral("e2eplugin"), &loaded);
     QVERIFY2(loaded, qPrintable(status));
     QVERIFY(window.findChild<QDockWidget*>(QStringLiteral("pluginPanel_e2eplugin_status")));
+    // 危险层 hook：挂在 mapTest.prepare 上，链加载完冻结；只准备联动测试时写自己前缀下的环境变量和状态行备注，
+    // 不在前缀下的被宿主去掉并进问题列表。
+    QVERIFY2(status.contains(QStringLiteral("1 处 hook")), qPrintable(status));
+    QVERIFY(window.mapTestPrepare_.Frozen());
+    {
+        const auto hooks = window.mapTestPrepare_.Hooks();
+        QVERIFY(std::any_of(hooks.begin(), hooks.end(), [](const auto& hook) {
+            return hook.pluginId == "e2eplugin" && hook.reason == "端到端回归"; }));
+        const auto before = window.project_->diagnosticsModel_->rowCount();
+        War3Map::QtApp::MapTestPrepareContext plain{true, false, false, {}, {}};
+        QVERIFY(window.mapTestPrepare_.Call(plain, [](War3Map::QtApp::MapTestPrepareContext&) { return War3Map::Status::Ok(); }).Succeeded());
+        QVERIFY(plain.environment.empty() && plain.statusNotes.empty());
+        War3Map::QtApp::MapTestPrepareContext prepare{false, true, false, {}, {}};
+        QVERIFY(window.mapTestPrepare_.Call(prepare, [](War3Map::QtApp::MapTestPrepareContext&) { return War3Map::Status::Ok(); }).Succeeded());
+        const bool traced = std::any_of(prepare.environment.begin(), prepare.environment.end(),
+            [](const auto& item) { return item.first == L"E2EPLUGIN_TRACE" && item.second == L"1"; });
+        const bool other = std::any_of(prepare.environment.begin(), prepare.environment.end(),
+            [](const auto& item) { return item.first == L"OTHER_FLAG"; });
+        QVERIFY(traced && !other);
+        QVERIFY(std::find(prepare.statusNotes.begin(), prepare.statusNotes.end(), std::string("端到端：已准备")) != prepare.statusNotes.end());
+        QVERIFY(window.project_->diagnosticsModel_->rowCount() > before);
+        window.warvkPrepared_.reset();
+        // 状态栏常驻标记：本次运行装了改动编辑器底层的插件。
+        auto* marker = window.findChild<QToolButton*>(QStringLiteral("statusUnsafePlugins"));
+        QVERIFY(marker && marker->toolTip().contains(QStringLiteral("端到端")));
+    }
     // host = world 的面板进世界页的停靠区（world.dock，左侧）：世界页还没建时先不显示，也不停进主窗口。
     auto* scene = window.findChild<QDockWidget*>(QStringLiteral("pluginPanel_e2eplugin_scene"));
     QVERIFY(scene && scene->isHidden() && window.dockWidgetArea(scene) == Qt::NoDockWidgetArea);

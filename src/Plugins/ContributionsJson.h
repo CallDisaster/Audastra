@@ -12,5 +12,7 @@ namespace War3Map::Plugins::Detail {
 
 // hasLua：清单是否声明了 runtimes.lua。命令、MCP 工具、保存检查、脚本段的处理函数都在 Lua 里。
 [[nodiscard]] Result<PluginContributions> ParseContributions(const nlohmann::json& contributes, std::string_view pluginId, bool hasLua);
+// 处理函数名（Lua 标识符，最长 64）：贡献点和 unsafe.hooks 的 handler 共用。
+[[nodiscard]] bool IsLuaHandlerName(std::string_view text);
 
 } // namespace War3Map::Plugins::Detail

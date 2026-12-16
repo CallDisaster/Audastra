@@ -18,6 +18,8 @@ struct PluginHookDecl {
     PluginHookMode mode = PluginHookMode::Around;
     std::string reason;   // 给作者看，出现在确认框和插件页
     int priority = 0;     // 同一处多个 hook：priority 大的在外层，相同时按插件 id
+    // Lua 插件实现这个 hook 的处理函数（main.lua 返回表里的函数名）。官方插件的原生 hook 不写。
+    std::string handler;
 };
 
 enum class PluginPermission : std::uint8_t;

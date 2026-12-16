@@ -1,10 +1,12 @@
 // 给作者看的插件说明：权限白话、插件会加什么、贡献计数，以及插件日志。
 #include "War3MapCore/Plugins/PluginDescription.h"
 
+#include "War3MapCore/Plugins/HookChain.h"
 #include "War3MapCore/Plugins/PluginReliability.h"
 
 #include <windows.h>
 
+#include <algorithm>
 #include <fstream>
 
 namespace War3Map::Plugins {
@@ -40,6 +42,47 @@ std::string_view PluginPermissionText(PluginPermission permission) {
     return {};
 }
 
+std::string_view PluginHookModeText(PluginHookMode mode) {
+    switch (mode) {
+    case PluginHookMode::Around: return "包住调用";
+    case PluginHookMode::Before: return "调用前";
+    case PluginHookMode::After: return "调用后";
+    case PluginHookMode::Replace: return "整个替掉";
+    }
+    return "包住调用";
+}
+
+std::vector<std::string> PluginInternalsSummaries(std::span<const PluginRecord> records) {
+    std::vector<HookInfo> all;
+    for (const auto& record : records)
+        if (record.manifest && record.manifest->unsafe)
+            for (const auto& hook : record.manifest->unsafe->hooks)
+                all.push_back({record.id, hook.target, hook.reason, hook.mode, hook.priority});
+    const auto conflicts = FindHookConflicts(all, {});
+    std::vector<std::string> summaries;
+    for (const auto& record : records) {
+        std::vector<std::string> parts;
+        if (record.manifest) {
+            for (const auto& service : record.manifest->provides) parts.push_back("替换 " + service);
+            if (record.manifest->unsafe)
+                for (const auto& hook : record.manifest->unsafe->hooks) {
+                    auto part = hook.target + "（" + std::string(PluginHookModeText(hook.mode)) + "）";
+                    std::vector<std::string> others;
+                    for (const auto& other : all)
+                        if (other.target == hook.target && other.pluginId != record.id) others.push_back(other.pluginId);
+                    const bool conflicted = std::any_of(conflicts.begin(), conflicts.end(), [&](const HookConflict& conflict) {
+                        return conflict.target == hook.target; });
+                    if (!others.empty()) part += (conflicted ? "，冲突：和 " : "，和 ") + Listed(others) + " 在同一处";
+                    parts.push_back(std::move(part));
+                }
+        }
+        std::string summary;
+        for (const auto& part : parts) summary += (summary.empty() ? "" : "；") + part;
+        summaries.push_back(std::move(summary));
+    }
+    return summaries;
+}
+
 std::vector<std::string> PluginContributionLines(const PluginManifest& manifest) {
     const auto& c = manifest.contributes;
     std::vector<std::string> lines;
@@ -72,10 +115,8 @@ std::vector<std::string> PluginContributionLines(const PluginManifest& manifest)
     // 底层改动放在最后、逐项写明（平台设计 §8.4：插件页和确认框逐项列出它挂的每一处和要替换的每个服务）。
     if (!manifest.provides.empty()) lines.push_back("替换编辑器的部件：" + Listed(manifest.provides));
     if (manifest.unsafe)
-        for (const auto& hook : manifest.unsafe->hooks) {
-            static constexpr std::string_view kModeText[] = {"包住调用", "调用前", "调用后", "整个替掉"};
-            lines.push_back("底层改动：" + hook.target + "（" + std::string(kModeText[static_cast<int>(hook.mode)]) + "）：" + hook.reason);
-        }
+        for (const auto& hook : manifest.unsafe->hooks)
+            lines.push_back("底层改动：" + hook.target + "（" + std::string(PluginHookModeText(hook.mode)) + "）：" + hook.reason);
     if (lines.empty()) lines.push_back("不往编辑器里加任何东西");
     return lines;
 }

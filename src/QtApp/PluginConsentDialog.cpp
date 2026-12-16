@@ -2,6 +2,7 @@
 
 #include "EditorPlugins.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
 #include "War3MapCore/Plugins/PluginDescription.h"
 
@@ -42,11 +43,21 @@ QString PluginDetailsText(const Plugins::PluginRecord& record) {
 
 PluginConsentDialog::PluginConsentDialog(const Plugins::PluginRecord& record, QWidget* parent) : QDialog(parent) {
     setObjectName(QStringLiteral("pluginConsentDialog"));
-    setWindowTitle(tr("启用插件"));
+    // 改动编辑器底层的插件（危险层、替换层）用自己的标题和提醒（平台设计 §8.4），列表里逐项写出它挂的每一处。
+    const bool internals = record.manifest && Plugins::ChangesEditorInternals(*record.manifest);
+    const auto name = QString::fromStdString(record.name.empty() ? record.id : record.name);
+    setWindowTitle(internals ? tr("启用改动编辑器底层的插件") : tr("启用插件"));
     auto* layout = new QVBoxLayout(this);
-    auto* title = new QLabel(tr("启用插件“%1”？").arg(QString::fromStdString(record.name.empty() ? record.id : record.name)), this);
+    auto* title = new QLabel(internals ? tr("启用改动编辑器底层的插件“%1”？").arg(name) : tr("启用插件“%1”？").arg(name), this);
     title->setObjectName(QStringLiteral("pluginConsentTitle"));
     layout->addWidget(title);
+    if (internals) {
+        auto* warning = new QLabel(tr("这个插件会改动编辑器自己的流程（见下面“底层改动”“替换编辑器的部件”各行）。"
+            "它能做这台电脑上你能做的任何事。只启用你信任的作者的插件；出问题时可以用安全模式启动把它停掉。"), this);
+        warning->setObjectName(QStringLiteral("pluginConsentUnsafeWarning"));
+        warning->setWordWrap(true);
+        layout->addWidget(warning);
+    }
     auto* details = new QPlainTextEdit(PluginDetailsText(record), this);
     details->setObjectName(QStringLiteral("pluginConsentDetails"));
     details->setReadOnly(true);
