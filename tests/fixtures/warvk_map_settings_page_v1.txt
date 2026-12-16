@@ -1,0 +1,156 @@
+== display
+captions: 镜头限制 | 镜头远距上限 | 近裁剪 | 执行时机 | 天空模型 | 太阳方向 | 太阳方位角 | 太阳仰角 | 太阳颜色 | 太阳强度 | 天体运行 | 按时间调色 | 云海 | 云海顶高 | 云海覆盖度 | 远景装饰物 | 点光阴影设置 | 阴影图分辨率 | 阴影偏移 | 点光
+page mapWarVKPage War3Map::Modules::MapPluginSettingsPage
+mapWarVKAddPointLight QPushButton enabled=1 hidden=0 tip= text=添加点光
+mapWarVKCameraDistance QDoubleSpinBox enabled=1 hidden=0 tip= value=300000 decimals=0 range=10000..400000 step=1000 suffix= wrap=0
+mapWarVKCameraLimits QCheckBox enabled=1 hidden=0 tip= checked=1 text=启用
+mapWarVKCameraNear QDoubleSpinBox enabled=1 hidden=0 tip= value=4.2999999999999998 decimals=1 range=1..100 step=1 suffix= wrap=0
+mapWarVKCelestialMotion QComboBox enabled=1 hidden=0 tip=开：日夜循环每帧覆盖太阳方向；设了太阳方向时不设置按关写出 current=2 items=[不设置=-1(off), 开=1, 关=0]
+mapWarVKCloudCover QDoubleSpinBox enabled=1 hidden=0 tip= value=0.84999999999999998 decimals=3 range=0..1 step=0.01 suffix= wrap=0
+mapWarVKCloudSea QCheckBox enabled=1 hidden=0 tip=玩家开启物理天空与云层时显示 checked=1 text=启用
+mapWarVKCloudTop QDoubleSpinBox enabled=1 hidden=0 tip= value=1200 decimals=1 range=-1000000..1000000 step=50 suffix= wrap=0
+mapWarVKFarCount QLabel enabled=1 hidden=0 tip= text=2 / 16
+mapWarVKFarTypes QListWidget enabled=1 hidden=0 tip= items=[LTlt (LTlt), ZPfs (ZPfs)]
+mapWarVKPointLightCount QLabel enabled=1 hidden=0 tip= text=2 / 16
+mapWarVKPointLights QTableWidget enabled=1 hidden=0 tip= rows=2 columns=7
+  column 0 X tip=
+  column 1 Y tip=
+  column 2 离地高度 tip=
+  column 3 半径 tip=
+  column 4 颜色 tip=
+  column 5 强度 tip=
+  column 6 投影 tip=游戏里同时只有 1 盏投影：勾选的灯按 强度 × 颜色峰值 × 半径² / (1 + 到镜头距离²) 排序，只有第一的有阴影，其余照常发光
+  row 0 点光 1 | 100 edit=100 check=0 tip= italic=0 flags=63 | 200 edit=200 check=0 tip= italic=0 flags=63 | 300 edit=300 check=0 tip=该点不在地形内：显示和修改的是绝对高度 z italic=1 flags=63 | 600 edit=600 check=0 tip= italic=0 flags=63 | #ff8040 edit=#ff8040 check=0 tip= italic=0 flags=61 | 1 edit=1 check=0 tip= italic=0 flags=63 |  edit= check=0 tip= italic=0 flags=61
+  row 1 点光 3 | -50 edit=-50 check=0 tip= italic=0 flags=63 | 0 edit=0 check=0 tip= italic=0 flags=63 | 10 edit=10 check=0 tip=该点不在地形内：显示和修改的是绝对高度 z italic=1 flags=63 | 800 edit=800 check=0 tip= italic=0 flags=63 | #ffffff edit=#ffffff check=0 tip= italic=0 flags=61 | 2 edit=2 check=0 tip= italic=0 flags=63 |  edit= check=2 tip= italic=0 flags=61
+mapWarVKPointShadowBias QDoubleSpinBox enabled=1 hidden=0 tip= value=0.10000000000000001 decimals=3 range=0..10 step=0.01 suffix= wrap=0
+mapWarVKPointShadowConfig QCheckBox enabled=1 hidden=0 tip=不设置时游戏用阴影图 1024、偏移 0.05；点光建成即画，投影由点光表的投影列决定 checked=1 text=启用
+mapWarVKPointShadowResolution QComboBox enabled=1 hidden=0 tip= current=2 items=[阴影图 128=128, 阴影图 256=256, 阴影图 512=512, 阴影图 1024=1024, 阴影图 2048=2048]
+mapWarVKProblem QLabel enabled=1 hidden=0 tip= text=WARVK_SUN_COLOR_OVERRIDDEN · 按时间调色为开：日夜循环每帧覆盖太阳颜色，设的颜色在游戏里看不出效果。要固定颜色，把按时间调色设为关或不设置（关会同时关闭整个昼夜系统）。\nWARVK_CLOUD_SEA_TERRAIN · 当前地图没有已载入的地形，无法确定云海范围。
+mapWarVKRemoveFar QPushButton enabled=0 hidden=0 tip= text=取消远景
+mapWarVKRemovePointLight QPushButton enabled=0 hidden=0 tip= text=删除点光
+mapWarVKSkyModel QComboBox enabled=1 hidden=0 tip= current=0 items=[=]
+mapWarVKSunAzimuth QDoubleSpinBox enabled=1 hidden=0 tip=0° 东，90° 北（同单位朝向） value=12.35 decimals=2 range=0..359.99000000000001 step=1 suffix=° wrap=1
+mapWarVKSunColor QCheckBox enabled=1 hidden=0 tip= checked=1 text=启用
+mapWarVKSunColorButton QPushButton enabled=1 hidden=0 tip= text=#CC9966
+mapWarVKSunDirection QCheckBox enabled=1 hidden=0 tip= checked=1 text=启用
+mapWarVKSunElevation QDoubleSpinBox enabled=1 hidden=0 tip= value=30 decimals=2 range=-90..90 step=1 suffix=° wrap=0
+mapWarVKSunIntensity QDoubleSpinBox enabled=1 hidden=0 tip= value=2 decimals=3 range=0..10 step=0.10000000000000001 suffix= wrap=0
+mapWarVKTimeColorGrading QComboBox enabled=1 hidden=0 tip=同时开关整个昼夜系统；开：每帧覆盖太阳颜色；设了太阳颜色时不设置按关写出 current=1 items=[不设置=-1, 开=1, 关=0]
+mapWarVKTiming QComboBox enabled=1 hidden=0 tip= current=1 items=[初始化后 0 秒=timer, main 开头=main]
+== raw
+captions: camera.limits | camera.limits[0] | camera.limits[1] | timing | sky.model | sun.direction | sun.direction[0] | sun.direction[1] | sun.color | sun.color[3] | lighting.celestialMotion | lighting.timeColorGrading | cloud.sea | cloud.sea[0] | cloud.sea[1] | doodad.far | light.pointShadow | light.pointShadow[0] | light.pointShadow[1] | light.point
+page mapWarVKPage War3Map::Modules::MapPluginSettingsPage
+mapWarVKAddPointLight QPushButton enabled=1 hidden=0 tip= text=添加点光
+mapWarVKCameraDistance QDoubleSpinBox enabled=1 hidden=0 tip= value=300000 decimals=0 range=10000..400000 step=1000 suffix= wrap=0
+mapWarVKCameraLimits QCheckBox enabled=1 hidden=0 tip= checked=1 text=启用
+mapWarVKCameraNear QDoubleSpinBox enabled=1 hidden=0 tip= value=4.2999999999999998 decimals=1 range=1..100 step=1 suffix= wrap=0
+mapWarVKCelestialMotion QComboBox enabled=1 hidden=0 tip=开：日夜循环每帧覆盖太阳方向；设了太阳方向时不设置按关写出 current=2 items=[不设置=-1(off), 开=1, 关=0]
+mapWarVKCloudCover QDoubleSpinBox enabled=1 hidden=0 tip= value=0.84999999999999998 decimals=3 range=0..1 step=0.01 suffix= wrap=0
+mapWarVKCloudSea QCheckBox enabled=1 hidden=0 tip=玩家开启物理天空与云层时显示 checked=1 text=启用
+mapWarVKCloudTop QDoubleSpinBox enabled=1 hidden=0 tip= value=1200 decimals=1 range=-1000000..1000000 step=50 suffix= wrap=0
+mapWarVKFarCount QLabel enabled=1 hidden=0 tip= text=2 / 16
+mapWarVKFarTypes QListWidget enabled=1 hidden=0 tip= items=[LTlt, ZPfs]
+mapWarVKPointLightCount QLabel enabled=1 hidden=0 tip= text=2 / 16
+mapWarVKPointLights QTableWidget enabled=1 hidden=0 tip= rows=2 columns=7
+  column 0 x tip=
+  column 1 y tip=
+  column 2 z tip=
+  column 3 radius tip=
+  column 4 rgb tip=
+  column 5 intensity tip=
+  column 6 castsShadow tip=游戏里同时只有 1 盏投影：勾选的灯按 强度 × 颜色峰值 × 半径² / (1 + 到镜头距离²) 排序，只有第一的有阴影，其余照常发光
+  row 0 1 | 100 edit=100 check=0 tip= italic=0 flags=63 | 200 edit=200 check=0 tip= italic=0 flags=63 | 300 edit=300 check=0 tip= italic=0 flags=63 | 600 edit=600 check=0 tip= italic=0 flags=63 | #ff8040 edit=#ff8040 check=0 tip= italic=0 flags=61 | 1 edit=1 check=0 tip= italic=0 flags=63 |  edit= check=0 tip= italic=0 flags=61
+  row 1 3 | -50 edit=-50 check=0 tip= italic=0 flags=63 | 0 edit=0 check=0 tip= italic=0 flags=63 | 10 edit=10 check=0 tip= italic=0 flags=63 | 800 edit=800 check=0 tip= italic=0 flags=63 | #ffffff edit=#ffffff check=0 tip= italic=0 flags=61 | 2 edit=2 check=0 tip= italic=0 flags=63 |  edit= check=2 tip= italic=0 flags=61
+mapWarVKPointShadowBias QDoubleSpinBox enabled=1 hidden=0 tip= value=0.10000000000000001 decimals=3 range=0..10 step=0.01 suffix= wrap=0
+mapWarVKPointShadowConfig QCheckBox enabled=1 hidden=0 tip=不设置时游戏用阴影图 1024、偏移 0.05；点光建成即画，投影由点光表的投影列决定 checked=1 text=启用
+mapWarVKPointShadowResolution QComboBox enabled=1 hidden=0 tip= current=2 items=[阴影图 128=128, 阴影图 256=256, 阴影图 512=512, 阴影图 1024=1024, 阴影图 2048=2048]
+mapWarVKProblem QLabel enabled=1 hidden=0 tip= text=WARVK_SUN_COLOR_OVERRIDDEN · 按时间调色为开：日夜循环每帧覆盖太阳颜色，设的颜色在游戏里看不出效果。要固定颜色，把按时间调色设为关或不设置（关会同时关闭整个昼夜系统）。\nWARVK_CLOUD_SEA_TERRAIN · 当前地图没有已载入的地形，无法确定云海范围。
+mapWarVKRemoveFar QPushButton enabled=0 hidden=0 tip= text=取消远景
+mapWarVKRemovePointLight QPushButton enabled=0 hidden=0 tip= text=删除点光
+mapWarVKSkyModel QComboBox enabled=1 hidden=0 tip= current=0 items=[=]
+mapWarVKSunAzimuth QDoubleSpinBox enabled=1 hidden=0 tip=0° 东，90° 北（同单位朝向） value=12.35 decimals=2 range=0..359.99000000000001 step=1 suffix=° wrap=1
+mapWarVKSunColor QCheckBox enabled=1 hidden=0 tip= checked=1 text=启用
+mapWarVKSunColorButton QPushButton enabled=1 hidden=0 tip= text=#CC9966
+mapWarVKSunDirection QCheckBox enabled=1 hidden=0 tip= checked=1 text=启用
+mapWarVKSunElevation QDoubleSpinBox enabled=1 hidden=0 tip= value=30 decimals=2 range=-90..90 step=1 suffix=° wrap=0
+mapWarVKSunIntensity QDoubleSpinBox enabled=1 hidden=0 tip= value=2 decimals=3 range=0..10 step=0.10000000000000001 suffix= wrap=0
+mapWarVKTimeColorGrading QComboBox enabled=1 hidden=0 tip=同时开关整个昼夜系统；开：每帧覆盖太阳颜色；设了太阳颜色时不设置按关写出 current=1 items=[不设置=-1, 开=1, 关=0]
+mapWarVKTiming QComboBox enabled=1 hidden=0 tip= current=1 items=[timer=timer, main=main]
+== after azimuth
+captions: 镜头限制 | 镜头远距上限 | 近裁剪 | 执行时机 | 天空模型 | 太阳方向 | 太阳方位角 | 太阳仰角 | 太阳颜色 | 太阳强度 | 天体运行 | 按时间调色 | 云海 | 云海顶高 | 云海覆盖度 | 远景装饰物 | 点光阴影设置 | 阴影图分辨率 | 阴影偏移 | 点光
+page mapWarVKPage War3Map::Modules::MapPluginSettingsPage
+mapWarVKAddPointLight QPushButton enabled=1 hidden=0 tip= text=添加点光
+mapWarVKCameraDistance QDoubleSpinBox enabled=1 hidden=0 tip= value=300000 decimals=0 range=10000..400000 step=1000 suffix= wrap=0
+mapWarVKCameraLimits QCheckBox enabled=1 hidden=0 tip= checked=1 text=启用
+mapWarVKCameraNear QDoubleSpinBox enabled=1 hidden=0 tip= value=4.2999999999999998 decimals=1 range=1..100 step=1 suffix= wrap=0
+mapWarVKCelestialMotion QComboBox enabled=1 hidden=0 tip=开：日夜循环每帧覆盖太阳方向；设了太阳方向时不设置按关写出 current=2 items=[不设置=-1(off), 开=1, 关=0]
+mapWarVKCloudCover QDoubleSpinBox enabled=1 hidden=0 tip= value=0.84999999999999998 decimals=3 range=0..1 step=0.01 suffix= wrap=0
+mapWarVKCloudSea QCheckBox enabled=1 hidden=0 tip=玩家开启物理天空与云层时显示 checked=1 text=启用
+mapWarVKCloudTop QDoubleSpinBox enabled=1 hidden=0 tip= value=1200 decimals=1 range=-1000000..1000000 step=50 suffix= wrap=0
+mapWarVKFarCount QLabel enabled=1 hidden=0 tip= text=2 / 16
+mapWarVKFarTypes QListWidget enabled=1 hidden=0 tip= items=[LTlt (LTlt), ZPfs (ZPfs)]
+mapWarVKPointLightCount QLabel enabled=1 hidden=0 tip= text=2 / 16
+mapWarVKPointLights QTableWidget enabled=1 hidden=0 tip= rows=2 columns=7
+  column 0 X tip=
+  column 1 Y tip=
+  column 2 离地高度 tip=
+  column 3 半径 tip=
+  column 4 颜色 tip=
+  column 5 强度 tip=
+  column 6 投影 tip=游戏里同时只有 1 盏投影：勾选的灯按 强度 × 颜色峰值 × 半径² / (1 + 到镜头距离²) 排序，只有第一的有阴影，其余照常发光
+  row 0 点光 1 | 100 edit=100 check=0 tip= italic=0 flags=63 | 200 edit=200 check=0 tip= italic=0 flags=63 | 300 edit=300 check=0 tip=该点不在地形内：显示和修改的是绝对高度 z italic=1 flags=63 | 600 edit=600 check=0 tip= italic=0 flags=63 | #ff8040 edit=#ff8040 check=0 tip= italic=0 flags=61 | 1 edit=1 check=0 tip= italic=0 flags=63 |  edit= check=0 tip= italic=0 flags=61
+  row 1 点光 3 | -50 edit=-50 check=0 tip= italic=0 flags=63 | 0 edit=0 check=0 tip= italic=0 flags=63 | 10 edit=10 check=0 tip=该点不在地形内：显示和修改的是绝对高度 z italic=1 flags=63 | 800 edit=800 check=0 tip= italic=0 flags=63 | #ffffff edit=#ffffff check=0 tip= italic=0 flags=61 | 2 edit=2 check=0 tip= italic=0 flags=63 |  edit= check=2 tip= italic=0 flags=61
+mapWarVKPointShadowBias QDoubleSpinBox enabled=1 hidden=0 tip= value=0.10000000000000001 decimals=3 range=0..10 step=0.01 suffix= wrap=0
+mapWarVKPointShadowConfig QCheckBox enabled=1 hidden=0 tip=不设置时游戏用阴影图 1024、偏移 0.05；点光建成即画，投影由点光表的投影列决定 checked=1 text=启用
+mapWarVKPointShadowResolution QComboBox enabled=1 hidden=0 tip= current=2 items=[阴影图 128=128, 阴影图 256=256, 阴影图 512=512, 阴影图 1024=1024, 阴影图 2048=2048]
+mapWarVKProblem QLabel enabled=1 hidden=0 tip= text=WARVK_SUN_COLOR_OVERRIDDEN · 按时间调色为开：日夜循环每帧覆盖太阳颜色，设的颜色在游戏里看不出效果。要固定颜色，把按时间调色设为关或不设置（关会同时关闭整个昼夜系统）。\nWARVK_CLOUD_SEA_TERRAIN · 当前地图没有已载入的地形，无法确定云海范围。
+mapWarVKRemoveFar QPushButton enabled=0 hidden=0 tip= text=取消远景
+mapWarVKRemovePointLight QPushButton enabled=0 hidden=0 tip= text=删除点光
+mapWarVKSkyModel QComboBox enabled=1 hidden=0 tip= current=0 items=[=]
+mapWarVKSunAzimuth QDoubleSpinBox enabled=1 hidden=0 tip=0° 东，90° 北（同单位朝向） value=90 decimals=2 range=0..359.99000000000001 step=1 suffix=° wrap=1
+mapWarVKSunColor QCheckBox enabled=1 hidden=0 tip= checked=1 text=启用
+mapWarVKSunColorButton QPushButton enabled=1 hidden=0 tip= text=#CC9966
+mapWarVKSunDirection QCheckBox enabled=1 hidden=0 tip= checked=1 text=启用
+mapWarVKSunElevation QDoubleSpinBox enabled=1 hidden=0 tip= value=30 decimals=2 range=-90..90 step=1 suffix=° wrap=0
+mapWarVKSunIntensity QDoubleSpinBox enabled=1 hidden=0 tip= value=2 decimals=3 range=0..10 step=0.10000000000000001 suffix= wrap=0
+mapWarVKTimeColorGrading QComboBox enabled=1 hidden=0 tip=同时开关整个昼夜系统；开：每帧覆盖太阳颜色；设了太阳颜色时不设置按关写出 current=1 items=[不设置=-1, 开=1, 关=0]
+mapWarVKTiming QComboBox enabled=1 hidden=0 tip= current=1 items=[初始化后 0 秒=timer, main 开头=main]
+== after edits
+captions: 镜头限制 | 镜头远距上限 | 近裁剪 | 执行时机 | 天空模型 | 太阳方向 | 太阳方位角 | 太阳仰角 | 太阳颜色 | 太阳强度 | 天体运行 | 按时间调色 | 云海 | 云海顶高 | 云海覆盖度 | 远景装饰物 | 点光阴影设置 | 阴影图分辨率 | 阴影偏移 | 点光
+page mapWarVKPage War3Map::Modules::MapPluginSettingsPage
+mapWarVKAddPointLight QPushButton enabled=1 hidden=0 tip= text=添加点光
+mapWarVKCameraDistance QDoubleSpinBox enabled=1 hidden=0 tip= value=300000 decimals=0 range=10000..400000 step=1000 suffix= wrap=0
+mapWarVKCameraLimits QCheckBox enabled=1 hidden=0 tip= checked=1 text=启用
+mapWarVKCameraNear QDoubleSpinBox enabled=1 hidden=0 tip= value=4.2999999999999998 decimals=1 range=1..100 step=1 suffix= wrap=0
+mapWarVKCelestialMotion QComboBox enabled=1 hidden=0 tip=开：日夜循环每帧覆盖太阳方向；设了太阳方向时不设置按关写出 current=1 items=[不设置=-1, 开=1, 关=0]
+mapWarVKCloudCover QDoubleSpinBox enabled=1 hidden=0 tip= value=0.84999999999999998 decimals=3 range=0..1 step=0.01 suffix= wrap=0
+mapWarVKCloudSea QCheckBox enabled=1 hidden=0 tip=玩家开启物理天空与云层时显示 checked=1 text=启用
+mapWarVKCloudTop QDoubleSpinBox enabled=1 hidden=0 tip= value=1200 decimals=1 range=-1000000..1000000 step=50 suffix= wrap=0
+mapWarVKFarCount QLabel enabled=1 hidden=0 tip= text=1 / 16
+mapWarVKFarTypes QListWidget enabled=1 hidden=0 tip= items=[ZPfs (ZPfs)]
+mapWarVKPointLightCount QLabel enabled=1 hidden=0 tip= text=2 / 16
+mapWarVKPointLights QTableWidget enabled=1 hidden=0 tip= rows=2 columns=7
+  column 0 X tip=
+  column 1 Y tip=
+  column 2 离地高度 tip=
+  column 3 半径 tip=
+  column 4 颜色 tip=
+  column 5 强度 tip=
+  column 6 投影 tip=游戏里同时只有 1 盏投影：勾选的灯按 强度 × 颜色峰值 × 半径² / (1 + 到镜头距离²) 排序，只有第一的有阴影，其余照常发光
+  row 0 点光 1 | 100 edit=100 check=0 tip= italic=0 flags=63 | 200 edit=200 check=0 tip= italic=0 flags=63 | 300 edit=300 check=0 tip=该点不在地形内：显示和修改的是绝对高度 z italic=1 flags=63 | 750 edit=750 check=0 tip= italic=0 flags=63 | #ff8040 edit=#ff8040 check=0 tip= italic=0 flags=61 | 1 edit=1 check=0 tip= italic=0 flags=63 |  edit= check=0 tip= italic=0 flags=61
+  row 1 点光 3 | -50 edit=-50 check=0 tip= italic=0 flags=63 | 0 edit=0 check=0 tip= italic=0 flags=63 | 10 edit=10 check=0 tip=该点不在地形内：显示和修改的是绝对高度 z italic=1 flags=63 | 800 edit=800 check=0 tip= italic=0 flags=63 | #ffffff edit=#ffffff check=0 tip= italic=0 flags=61 | 2 edit=2 check=0 tip= italic=0 flags=63 |  edit= check=2 tip= italic=0 flags=61
+mapWarVKPointShadowBias QDoubleSpinBox enabled=1 hidden=0 tip= value=0.10000000000000001 decimals=3 range=0..10 step=0.01 suffix= wrap=0
+mapWarVKPointShadowConfig QCheckBox enabled=1 hidden=0 tip=不设置时游戏用阴影图 1024、偏移 0.05；点光建成即画，投影由点光表的投影列决定 checked=1 text=启用
+mapWarVKPointShadowResolution QComboBox enabled=1 hidden=0 tip= current=2 items=[阴影图 128=128, 阴影图 256=256, 阴影图 512=512, 阴影图 1024=1024, 阴影图 2048=2048]
+mapWarVKProblem QLabel enabled=1 hidden=0 tip= text=WARVK_SUN_DIRECTION_OVERRIDDEN · 天体运行为开：日夜循环每帧覆盖太阳方向，设的方向在游戏里看不出效果。要固定方向，把天体运行设为关或不设置。\nWARVK_SUN_COLOR_OVERRIDDEN · 按时间调色为开：日夜循环每帧覆盖太阳颜色，设的颜色在游戏里看不出效果。要固定颜色，把按时间调色设为关或不设置（关会同时关闭整个昼夜系统）。\nWARVK_CLOUD_SEA_TERRAIN · 当前地图没有已载入的地形，无法确定云海范围。
+mapWarVKRemoveFar QPushButton enabled=0 hidden=0 tip= text=取消远景
+mapWarVKRemovePointLight QPushButton enabled=0 hidden=0 tip= text=删除点光
+mapWarVKSkyModel QComboBox enabled=1 hidden=0 tip= current=0 items=[=]
+mapWarVKSunAzimuth QDoubleSpinBox enabled=1 hidden=0 tip=0° 东，90° 北（同单位朝向） value=90 decimals=2 range=0..359.99000000000001 step=1 suffix=° wrap=1
+mapWarVKSunColor QCheckBox enabled=1 hidden=0 tip= checked=1 text=启用
+mapWarVKSunColorButton QPushButton enabled=1 hidden=0 tip= text=#CC9966
+mapWarVKSunDirection QCheckBox enabled=1 hidden=0 tip= checked=1 text=启用
+mapWarVKSunElevation QDoubleSpinBox enabled=1 hidden=0 tip= value=30 decimals=2 range=-90..90 step=1 suffix=° wrap=0
+mapWarVKSunIntensity QDoubleSpinBox enabled=1 hidden=0 tip= value=2 decimals=3 range=0..10 step=0.10000000000000001 suffix= wrap=0
+mapWarVKTimeColorGrading QComboBox enabled=1 hidden=0 tip=同时开关整个昼夜系统；开：每帧覆盖太阳颜色；设了太阳颜色时不设置按关写出 current=1 items=[不设置=-1, 开=1, 关=0]
+mapWarVKTiming QComboBox enabled=1 hidden=0 tip= current=1 items=[初始化后 0 秒=timer, main 开头=main]
