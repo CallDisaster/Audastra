@@ -1206,8 +1206,10 @@ Result<std::unique_ptr<PluginLuaHost>> PluginLuaHost::Load(PluginLuaLoad load) {
         return fail("PLUGIN_LUA_ENTRY", "插件 " + manifest.id + " 的 Lua 入口路径不合法：" + runtime->entry);
     if (load.files.find(runtime->entry) == load.files.end())
         return fail("PLUGIN_LUA_ENTRY", "插件 " + manifest.id + " 里没有入口文件 " + runtime->entry + "。");
+    // 和插件目录（PluginCatalog）同一条规则：三项地图权限；危险层插件（清单有 unsafe）另可申请 game.env。
     for (const auto permission : manifest.permissions) {
-        if (permission != PluginPermission::MapRead && permission != PluginPermission::MapEdit && permission != PluginPermission::MapSave)
+        if (permission != PluginPermission::MapRead && permission != PluginPermission::MapEdit && permission != PluginPermission::MapSave
+            && !(permission == PluginPermission::GameEnv && manifest.unsafe))
             return fail("PLUGIN_LUA_PERMISSION", "受限 Lua 插件不能申请权限 " + std::string(PluginPermissionName(permission)) + "。");
     }
 

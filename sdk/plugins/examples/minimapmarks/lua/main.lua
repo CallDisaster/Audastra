@@ -1,5 +1,6 @@
 -- 小地图图标：示范放进世界页的面板（host = "world"）、画布、列表和分页读取编辑器工具。
 --   数据来自 editor_query_minimap_markers：每页最多 256 条，坐标是小地图图片上的像素（0..255，左上角为原点）。
+--   这个工具要地图身份：先调 editor_state 拿 binding_token，每页都带上。
 --   读取放在操作和事件里，draw 只读 marks。
 
 local marks = {}      -- { {row, type, x, y, color, origin}, ... }
@@ -12,9 +13,14 @@ local originNames = { generated = "自动", author = "手动", legacy = "旧图�
 local function refresh()
   lastError = nil
   marks = {}
+  local state, stateErr = audastra.tools.call("editor_state", {})
+  if not state then
+    lastError = stateErr
+    return
+  end
   local offset = 0
   while true do
-    local result, err = audastra.tools.call("editor_query_minimap_markers", { offset = offset })
+    local result, err = audastra.tools.call("editor_query_minimap_markers", { binding_token = state.binding_token, offset = offset })
     if not result then
       lastError = err
       marks = {}

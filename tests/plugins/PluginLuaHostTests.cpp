@@ -440,6 +440,16 @@ return { count = function() end }
       "schema": 1, "id": "sample", "name": "Sample", "version": "1.0.0", "api": "^1.0",
       "runtimes": { "lua": { "main": "lua/main.lua" } }, "permissions": ["process"] })");
     Require(HasCode(process.diagnostics, "PLUGIN_LUA_PERMISSION"), "受限 Lua 不能申请 process");
+    // game.env 只给危险层（清单有 unsafe），和插件目录同一条规则。
+    auto env = LoadWith(fixture, Files(), {}, R"({
+      "schema": 1, "id": "sample", "name": "Sample", "version": "1.0.0", "api": "^1.0",
+      "runtimes": { "lua": { "main": "lua/main.lua" } }, "permissions": ["game.env"] })");
+    Require(HasCode(env.diagnostics, "PLUGIN_LUA_PERMISSION"), "标准层不能申请 game.env");
+    auto unsafeEnv = LoadWith(fixture, Files(), {}, R"({
+      "schema": 1, "id": "sample", "name": "Sample", "version": "1.0.0", "api": "^1.0",
+      "runtimes": { "lua": { "main": "lua/main.lua" } }, "permissions": ["map.read", "game.env"],
+      "unsafe": { "testedEditors": ["0.6.0"] } })");
+    Require(unsafeEnv.Succeeded(), "危险层可以申请 game.env：" + Codes(unsafeEnv.diagnostics));
     auto noEntry = LoadWith(fixture, {{"lua/other.lua", "return {}"}});
     Require(HasCode(noEntry.diagnostics, "PLUGIN_LUA_ENTRY"), "没有入口文件");
 }
@@ -663,9 +673,14 @@ void TestWorldPanelSample() {
     Fixture fixture;
     bool failing = false;
     fixture.tool = [&failing](std::string_view name, std::string_view arguments) {
-        Require(name == "editor_query_minimap_markers", "示例只调 editor_query_minimap_markers");
+        // 和真实工具一样：读小地图图标要地图身份（editor_state 给的 binding_token）。
+        if (name == "editor_state") return Result<std::string>::Success(R"({"ok":true,"opened":true,"binding_token":"tok-1"})");
+        Require(name == "editor_query_minimap_markers", "示例只调 editor_state 和 editor_query_minimap_markers");
+        const auto args = Json::parse(arguments);
+        if (args.value("binding_token", std::string()) != "tok-1")
+            return Result<std::string>::Failure("Tools", "LIVE_EDITOR_IDENTITY_REQUIRED", "要带 binding_token。");
         if (failing) return Result<std::string>::Failure("Tools", "LIVE_EDITOR_BUSY", "地图写任务正在执行。");
-        const int offset = Json::parse(arguments).value("offset", 0), end = std::min(offset + 256, 300);
+        const int offset = args.value("offset", 0), end = std::min(offset + 256, 300);
         Json rows = Json::array();
         for (int i = offset; i < end; ++i)
             rows.push_back({{"row", i}, {"type", i % 3}, {"x", i % 256}, {"y", (i * 7) % 256}, {"bgra", {0, 128, 255, 255}},
@@ -677,7 +692,7 @@ void TestWorldPanelSample() {
     Require(loaded.Succeeded() && loaded.value, "世界页示例加载：" + Codes(loaded.diagnostics));
     auto& host = **loaded.value;
     Require(host.Panels().size() == 1 && host.Panels()[0].host == "world" && host.Panels()[0].side == "right", "面板放在世界页右侧");
-    Require(host.DispatchEvent("map.opened", "{}").empty() && fixture.toolCalls.size() == 2, "开图后分两页读完 300 个图标");
+    Require(host.DispatchEvent("map.opened", "{}").empty() && fixture.toolCalls.size() == 3, "开图后取一次身份、分两页读完 300 个图标");
     const auto draw = [&host]() {
         auto drawn = host.DrawPanel("map", "{}");
         Require(drawn.Succeeded() && drawn.value, "世界页示例画面板：" + Codes(drawn.diagnostics));
