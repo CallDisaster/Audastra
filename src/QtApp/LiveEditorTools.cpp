@@ -4,6 +4,7 @@
 #include "LiveEditorAuxiliaryTools.h"
 #include "LiveEditorDiskImports.h"
 #include "LiveEditorWarVKTools.h"
+#include "LiveEditorPluginSettingsTools.h"
 #include "McpLuaTestTools.h"
 #include "McpLuaFileTools.h"
 #include "McpGameUiTools.h"
@@ -2526,7 +2527,8 @@ private:
                     if (!check.value("ok").toBool()) return check;
                     return ForwardMapTest("map_test_prepare_warvk_link", arguments);
                 });
-        if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId)) for (auto definition : LiveWarVKTools()) {
+        // 参数转换型的地图工具（LiveEditorWarVKTools.h）：补上身份与修订参数，写命令走统一写锁。
+        const auto addLiveTool = [this](const LiveWarVKTool& definition) {
             auto properties = IdentityProperties();
             for (auto field = definition.properties.begin(); field != definition.properties.end(); ++field)
                 properties.insert(field.key(), field.value());
@@ -2539,8 +2541,12 @@ private:
                     const auto check = CheckContext(arguments, false, false);
                     return check.value("ok").toBool() ? definition.query(project_, arguments) : check;
                 });
-        }
+        };
+        if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId))
+            for (const auto& definition : LiveWarVKTools()) addLiveTool(definition);
         toolSource_ = QStringLiteral("core");
+        // 插件的地图设置（R4）：通用读写，不随某个插件登记；插件不在时工具只读原字节。
+        for (const auto& definition : LivePluginMapSettingsTools()) addLiveTool(definition);
         for (auto definition : Mcp::ObjectToolDefinitions()) {
             const auto name = definition.name;
             const bool write = definition.permission == Mcp::ToolPermission::Edit;

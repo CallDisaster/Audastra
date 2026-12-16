@@ -23,6 +23,8 @@ qt_add_executable(war3-map-editor WIN32
     LiveEditorAuxiliaryTools.h
     LiveEditorWarVKTools.cpp
     LiveEditorWarVKTools.h
+    LiveEditorPluginSettingsTools.cpp
+    LiveEditorPluginSettingsTools.h
     LiveEditorSurfaceMaterialTools.cpp
     LiveEditorDiskImports.cpp
     LiveEditorDiskImports.h

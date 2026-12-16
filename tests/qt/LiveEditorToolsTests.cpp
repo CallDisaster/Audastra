@@ -468,7 +468,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "imports_add", "imports_get", "imports_list", "imports_remove", "lua_file_read", "lua_file_write", "lua_files_delete", "lua_files_list",
         "lua_folder_link", "lua_folder_reconnect", "lua_folder_review", "lua_folder_unlink",
         "lua_test_hot_reload", "lua_test_reload_result",
-        "map_custom_settings_edit", "map_custom_settings_get", "map_runtime_query", "map_runtime_set", "map_settings_get", "map_settings_set", "map_test_capture", "map_test_eval", "map_test_prepare_warvk_link", "map_test_result", "map_test_start", "map_test_stop",
+        "map_custom_settings_edit", "map_custom_settings_get", "map_plugin_settings_get", "map_plugin_settings_set", "map_runtime_query", "map_runtime_set", "map_settings_get", "map_settings_set", "map_test_capture", "map_test_eval", "map_test_prepare_warvk_link", "map_test_result", "map_test_start", "map_test_stop",
         "map_warvk_far_doodad_set", "map_warvk_get", "map_warvk_set",
         "object_resource_inspect", "object_resource_query", "object_resource_state",
         "objects_apply_text", "objects_create", "objects_delete", "objects_field_options", "objects_get", "objects_list", "objects_set_fields",
@@ -482,7 +482,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "world_scatter_stroke", "world_surface_material_detail_list", "world_surface_material_detail_remove",
         "world_surface_material_detail_set", "world_surface_material_get", "world_surface_material_list", "world_surface_material_remove",
         "world_surface_material_set", "world_surface_material_validate", "world_viewport_camera_read", "world_viewport_camera_set", "world_viewport_capture", "world_viewport_capture_result"};
-    QCOMPARE(expected.size(), qsizetype{127});
+    QCOMPARE(expected.size(), qsizetype{129});
     // warvk 的工具（联动测试准备、WarVK 设置与表面材质）只在装了 warvk 插件包时登记，其余不变。测试进程默认没装包。
     const QStringList warvkTools{"map_test_prepare_warvk_link", "map_warvk_far_doodad_set", "map_warvk_get", "map_warvk_set",
         "world_surface_material_detail_list", "world_surface_material_detail_remove", "world_surface_material_detail_set",
@@ -490,7 +490,7 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
         "world_surface_material_set", "world_surface_material_validate"};
     QStringList built = expected;
     built.removeIf([&warvkTools](const QString& name) { return warvkTools.contains(name); });
-    QCOMPARE(built.size(), qsizetype{115});
+    QCOMPARE(built.size(), qsizetype{117});
     QCOMPARE(Names(f.tools->Tools()), built);
     QCOMPARE(f.tools->RegisteredToolNames(), built);
     QCOMPARE(f.tools->Server().RejectedDuplicateTools(), QStringList{});
@@ -3790,9 +3790,13 @@ void LiveEditorToolsTests::PluginMapSettingsStoreMatchesWarVKAndKeepsUnknownKeys
         std::make_shared<const std::vector<std::byte>>(*schemaBytes.value));
     Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
     const auto source = std::filesystem::path(f.outputs.filePath("plugin-settings-source.w3x").toStdWString());
-    const std::array<MapArchiveMember, 1> members{{{"audastra\\demo\\settings.json",
-        [] { const std::string text = R"({"zeta":{"from":"2.0"},"count":3})"; std::vector<std::byte> bytes;
-             for (const char c : text) bytes.push_back(static_cast<std::byte>(c)); return bytes; }()}}};
+    const auto bytesOf = [](std::string_view text) {
+        std::vector<std::byte> bytes;
+        for (const char c : text) bytes.push_back(static_cast<std::byte>(c));
+        return bytes;
+    };
+    const std::array<MapArchiveMember, 2> members{{{"audastra\\demo\\settings.json", bytesOf(R"({"zeta":{"from":"2.0"},"count":3})")},
+        {"audastra\\ghost\\settings.json", bytesOf(R"({"speed":1})")}}};
     QVERIFY(WriteVerifiedArchive(source, members).Succeeded());
     auto archive = MapArchiveSession::Open(source); QVERIFY(archive.Succeeded());
     f.project.archiveSession_ = std::make_shared<MapArchiveSession>(std::move(*archive.value));
@@ -3882,6 +3886,40 @@ void LiveEditorToolsTests::PluginMapSettingsStoreMatchesWarVKAndKeepsUnknownKeys
     // 没有登记描述的插件：报不在。
     const auto none = f.project.QueryPluginMapSettings("nosuch");
     QVERIFY(!none.Succeeded() && none.diagnostics.front().code == "PLUGIN_MAP_SETTINGS_ABSENT");
+
+    // 第 8 步：助手和 MCP 的通用工具。列出有设置的插件和地图里带着数据、本编辑器没有的插件；读写一次一条撤销；不在的插件只读。
+    f.tools = std::make_unique<LiveEditorTools>(f.project);
+    const auto listed = f.tools->Invoke("map_plugin_settings_get", f.Context());
+    QVERIFY2(listed.value("ok").toBool(), qPrintable(Explain(listed)));
+    QStringList plugins;
+    for (const auto& row : listed.value("plugins").toArray())
+        plugins << row.toObject().value("plugin").toString() + (row.toObject().value("present").toBool() ? "+" : "-");
+    plugins.sort();
+    QCOMPARE(plugins, (QStringList{"demo+", "ghost-", "warvk+"}));
+    auto get = f.Context(); get.insert("plugin", "warvk");
+    const auto read = f.tools->Invoke("map_plugin_settings_get", get);
+    QVERIFY2(read.value("ok").toBool() && read.value("value").toObject().value("timing").toString() == "timer", qPrintable(Explain(read)));
+    QVERIFY(read.value("fields").toArray().size() == 11 && read.value("member").toString() == "audastra\\warvk.ini");
+    auto set = f.Context(); set.insert("plugin", "warvk");
+    set.insert("set", QJsonObject{{"timing", "main"}, {"camera.limits", QJsonObject{{"maxDistance", 200000}, {"nearClip", 8}}}});
+    const auto undoBeforeTool = settingsUndo->count();
+    const auto written = f.tools->Invoke("map_plugin_settings_set", set);
+    QVERIFY2(written.value("ok").toBool(), qPrintable(Explain(written)));
+    QCOMPARE(settingsUndo->count(), undoBeforeTool + 1);
+    QCOMPARE(settingsUndo->undoText(), QStringLiteral("AI 修改 WarVK 设置"));
+    QVERIFY(f.project.QueryWarVKMapSettings().value->timing == MapData::WarVKInitTiming::MainStart);
+    auto clear = f.Context(); clear.insert("plugin", "warvk"); clear.insert("set", QJsonObject{{"camera.limits", QJsonValue()}});
+    QVERIFY(f.tools->Invoke("map_plugin_settings_set", clear).value("ok").toBool());
+    QVERIFY(!f.project.QueryWarVKMapSettings().value->cameraLimits);
+    auto bad = f.Context(); bad.insert("plugin", "warvk"); bad.insert("set", QJsonObject{{"timing", "later"}});
+    QVERIFY(!f.tools->Invoke("map_plugin_settings_set", bad).value("ok").toBool());
+    QCOMPARE(settingsUndo->count(), undoBeforeTool + 2);
+    auto ghost = f.Context(); ghost.insert("plugin", "ghost");
+    const auto ghostRead = f.tools->Invoke("map_plugin_settings_get", ghost);
+    QVERIFY2(ghostRead.value("ok").toBool() && !ghostRead.value("writable").toBool(), qPrintable(Explain(ghostRead)));
+    QCOMPARE(ghostRead.value("members").toArray().first().toObject().value("text").toString(), QStringLiteral(R"({"speed":1})"));
+    auto ghostSet = f.Context(); ghostSet.insert("plugin", "ghost"); ghostSet.insert("set", QJsonObject{{"speed", 2}});
+    QCOMPARE(ErrorCode(f.tools->Invoke("map_plugin_settings_set", ghostSet)), QStringLiteral("PLUGIN_MAP_SETTINGS_ABSENT"));
 }
 
 void LiveEditorToolsTests::WarVKSettingsUseSettingsUndoAndRefuseSeventeenth() {
