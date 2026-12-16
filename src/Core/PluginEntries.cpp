@@ -154,9 +154,24 @@ std::string PluginRefreshAdvice(std::string_view pluginId, bool installed) {
     return "要更新，请在装着插件“" + id + "”的编辑器里保存一次。";
 }
 
+namespace {
+std::vector<std::string>& LoadedThirdParty() {
+    static std::vector<std::string> ids;
+    return ids;
+}
+} // namespace
+
+void SetLoadedThirdPartyPlugins(std::vector<std::string> pluginIds) {
+    Normalize(pluginIds);
+    const std::lock_guard lock(StateMutex());
+    LoadedThirdParty() = std::move(pluginIds);
+}
+
 bool PluginPresent(std::string_view pluginId) noexcept {
     // 官方插件包在（启动时登记、核对通过）就带了它的数据通路；停用只关入口。
-    return PluginEntriesBuilt(pluginId);
+    if (PluginEntriesBuilt(pluginId)) return true;
+    const std::lock_guard lock(StateMutex());
+    return Contains(LoadedThirdParty(), pluginId);
 }
 
 } // namespace War3Map::Plugins

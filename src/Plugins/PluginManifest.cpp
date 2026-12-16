@@ -1,5 +1,6 @@
 // 插件清单解析与校验：字段严格、路径不能越出插件目录、id 不与编辑器已有前缀重名。
 #include "War3MapCore/Plugins/PluginManifest.h"
+#include "War3MapCore/Plugins/OwnedMembers.h"
 
 #include "ContributionsJson.h"
 
@@ -318,6 +319,13 @@ Output ParsePluginManifest(std::span<const std::byte> bytes) {
         auto contributes = Detail::ParseContributions(root["contributes"], manifest.id, hasLua);
         if (!contributes.Succeeded() || !contributes.value) return {std::nullopt, std::move(contributes.diagnostics)};
         manifest.contributes = std::move(*contributes.value);
+    }
+    for (const auto& settings : manifest.contributes.mapSettings) {
+        if (settings.legacyMember.empty()) continue;
+        const auto key = OwnedMemberKey(settings.legacyMember);
+        if (std::none_of(manifest.legacy.members.begin(), manifest.legacy.members.end(),
+            [&](const std::string& member) { return OwnedMemberKey(member) == key; }))
+            return Fail("PLUGIN_MANIFEST_FIELD", "mapSettings 的 legacyMember“" + settings.legacyMember + "”必须列在 legacy.members 里。");
     }
     for (const auto key : {std::string_view("l10n"), std::string_view("help")}) {
         if (!HasField(root, key)) continue;

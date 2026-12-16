@@ -6,7 +6,9 @@
 #include "War3MapCore/Script/ScriptSections.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
+#include <memory>
 #include <utility>
 
 namespace War3Map::Script {
@@ -88,6 +90,30 @@ namespace War3Map::Plugins {
 
 const OwnedMemberRegistry& BuiltinOwnedMembers() {
     return Script::Builtins().owned;
+}
+
+namespace {
+std::atomic<std::shared_ptr<const OwnedMemberRegistry>>& RuntimeRegistry() {
+    static std::atomic<std::shared_ptr<const OwnedMemberRegistry>> registry;
+    return registry;
+}
+} // namespace
+
+std::shared_ptr<const OwnedMemberRegistry> RuntimeOwnedMembers() {
+    if (auto registry = RuntimeRegistry().load()) return registry;
+    // 没登记过插件：别名指向内置表（不拷贝、不接管）。
+    return std::shared_ptr<const OwnedMemberRegistry>(std::shared_ptr<const OwnedMemberRegistry>{}, &BuiltinOwnedMembers());
+}
+
+std::vector<Diagnostic> SetRuntimePluginManifests(std::span<const PluginManifest> manifests) {
+    auto registry = std::make_shared<OwnedMemberRegistry>(BuiltinOwnedMembers());
+    std::vector<Diagnostic> problems;
+    for (const auto& manifest : manifests) {
+        auto added = AddManifestOwnedMembers(*registry, manifest);
+        problems.insert(problems.end(), added.begin(), added.end());
+    }
+    RuntimeRegistry().store(std::move(registry));
+    return problems;
 }
 
 const OwnedMember& BuiltinOwnedMember(std::string_view pluginId, std::string_view id) {

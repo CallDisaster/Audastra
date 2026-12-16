@@ -1,6 +1,7 @@
 // 自有成员登记表与内置条目。
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
+#include "War3MapCore/Plugins/PluginMapSettings.h"
 
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 
@@ -43,6 +44,26 @@ OwnedMemberRegistry MakeBuiltinOwnedMembers() {
 
 std::string PluginMemberPrefix(std::string_view pluginId) {
     return "audastra\\" + std::string(pluginId) + "\\";
+}
+
+std::string MapSettingsMemberPath(std::string_view pluginId, const MapSettingsDecl& decl) {
+    return decl.legacyMember.empty() ? PluginMemberPrefix(pluginId) + decl.member : decl.legacyMember;
+}
+
+std::vector<Diagnostic> AddManifestOwnedMembers(OwnedMemberRegistry& registry, const PluginManifest& manifest) {
+    std::vector<Diagnostic> problems;
+    const auto add = [&](const std::string& id, OwnedMember member) {
+        if (const auto* owner = registry.FindByMember(member.member); owner && owner->pluginId == manifest.id) return;
+        const auto added = registry.Add(manifest.id, id, std::move(member), manifest.legacy.members);
+        problems.insert(problems.end(), added.diagnostics.begin(), added.diagnostics.end());
+    };
+    for (const auto& decl : manifest.contributes.ownedMembers)
+        add(decl.id, {PluginMemberPrefix(manifest.id) + decl.path, decl.maxBytes, "Plugins", "PLUGIN_OWNED_MEMBER_INVALID",
+            manifest.name + "：" + decl.id, false, false, {}});
+    for (const auto& decl : manifest.contributes.mapSettings)
+        add(std::string(kMapSettingsOwnedId), {MapSettingsMemberPath(manifest.id, decl), kPluginMapSettingsMaxBytes, "Plugins.MapSettings",
+            "PLUGIN_MAP_SETTING_INVALID", manifest.name + "：" + decl.title, false, false, "plugin:" + manifest.id + ".mapSettings"});
+    return problems;
 }
 
 std::string ScriptSectionCacheMember(std::string_view pluginId) {

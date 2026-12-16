@@ -35,7 +35,8 @@ EditorProject::ImportUse EditorProject::ClassifyImport(const QString& path) {
     const auto folder = QString::fromUtf8(GameUi::kUiDescriptionFolder.data(), static_cast<qsizetype>(GameUi::kUiDescriptionFolder.size())).toLower();
     if (key.startsWith(folder) && key.endsWith(QLatin1String(".json"))) return ImportUse::UiDescription;
     // 自有成员按登记的变更分派键归类；没有分派键的（如运行库设置）仍按扩展名。
-    if (const auto* owned = Plugins::BuiltinOwnedMembers().FindByMember(key.toStdString())) {
+    const auto registry = Plugins::RuntimeOwnedMembers();
+    if (const auto* owned = registry->FindByMember(key.toStdString())) {
         if (owned->item.changeScope == Plugins::kWarVKMaterialsChangeScope) return ImportUse::SurfaceMaterial;
         if (owned->item.changeScope == Plugins::kWarVKSettingsChangeScope) return ImportUse::WarVKSettings;
     }

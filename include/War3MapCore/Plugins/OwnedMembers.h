@@ -59,6 +59,12 @@ inline constexpr std::size_t kScriptSectionCacheMaxBytes = 4 * 1024 * 1024;
 [[nodiscard]] std::string ScriptSectionCacheMember(std::string_view pluginId);
 // 插件成员目录 audastra\<插件 id>\（带结尾的反斜杠）。
 [[nodiscard]] std::string PluginMemberPrefix(std::string_view pluginId);
+// 插件地图设置存放的成员（归档内路径）：写了 legacyMember 用它，否则是插件成员目录下的 member。
+[[nodiscard]] std::string MapSettingsMemberPath(std::string_view pluginId, const MapSettingsDecl& decl);
+inline constexpr std::string_view kMapSettingsOwnedId = "map-settings";
+// 把插件清单声明的自有成员（ownedMembers、mapSettings 的成员）登记进表。同一插件已经登记过的成员
+// （例如 warvk 在迁出前由编辑器代为登记的设置文件）跳过；被别的插件占了的报错，其余照常登记。
+[[nodiscard]] std::vector<Diagnostic> AddManifestOwnedMembers(OwnedMemberRegistry& registry, const PluginManifest& manifest);
 
 // 内置贡献的 id。
 inline constexpr std::string_view kRuntimeSettingsOwnedId = "runtime-settings";

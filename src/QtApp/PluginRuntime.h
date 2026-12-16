@@ -97,6 +97,16 @@ private:
 
     Context context_;
     std::vector<std::unique_ptr<Plugin>> plugins_;
+
+public:
+    // 加载成功的插件 id（登记成“在场”，它们自己的地图成员才可以改）。
+    [[nodiscard]] std::vector<std::string> LoadedPluginIds() const {
+        std::vector<std::string> ids;
+        for (const auto& plugin : plugins_) ids.push_back(plugin->id.toStdString());
+        return ids;
+    }
+
+private:
     std::unique_ptr<LiveEditorTools> tools_;
     QPointer<QMenu> pluginsMenu_;
     bool toolsChanged_ = false;

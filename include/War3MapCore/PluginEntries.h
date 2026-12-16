@@ -82,8 +82,10 @@ enum class PluginPresence : std::uint8_t {
     Enabled,
 };
 [[nodiscard]] PluginPresence PluginPresenceOf(std::string_view pluginId);
-// 插件在不在（停用也算在）：数据通路只看它。
+// 插件在不在（停用也算在）：数据通路只看它。官方插件包按登记；第三方插件按运行时登记的名单（加载成功的才算）。
 [[nodiscard]] bool PluginPresent(std::string_view pluginId) noexcept;
+// 第三方插件加载完成后由插件运行时登记一次（替换上一次的名单）；它们自己的地图成员这才可以改。
+void SetLoadedThirdPartyPlugins(std::vector<std::string> pluginIds);
 
 // 官方插件：编辑器发布方出的插件（名单在 PluginEntries.cpp，目前只有 warvk）。正式版可能不带。
 [[nodiscard]] bool IsOfficialPlugin(std::string_view pluginId) noexcept;

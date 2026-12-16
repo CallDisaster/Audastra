@@ -66,6 +66,12 @@ bool HasCode(const std::vector<Diagnostic>& diagnostics, std::string_view code) 
 
 Result<PluginManifest> Parse(std::string_view text) { return ParsePluginManifest(Bytes(text)); }
 
+std::string Codes(const std::vector<Diagnostic>& diagnostics) {
+    std::string text;
+    for (const auto& item : diagnostics) text += (text.empty() ? "" : "; ") + item.code + " " + item.message;
+    return text;
+}
+
 class TempDirectory final {
 public:
     TempDirectory() {
@@ -1763,6 +1769,60 @@ void TestPluginDescription() {
             == kPluginLogMaxBytes && std::filesystem::file_size(log) < 100, "a full log rolls over to log.1.txt");
 }
 
+// R4 第 4 步：插件清单声明的地图设置成员登记进运行时成员表；旧成员只给列在 legacy.members 里的；
+// 加载成功的第三方插件算在场，它自己的成员才可以改。
+void TestMapSettingsMembers() {
+    const auto demo = Parse(Manifest("demo", ",\"contributes\":{\"mapSettings\":{\"schema\":\"map.json\",\"title\":\"示例\"},"
+        "\"ownedMembers\":[{\"id\":\"notes\",\"path\":\"notes.json\",\"format\":\"json\"}]}"));
+    Require(demo.Succeeded(), "第三方地图设置清单：" + Codes(demo.diagnostics));
+    Require(MapSettingsMemberPath("demo", demo.value->contributes.mapSettings.front()) == "audastra\\demo\\settings.json", "成员路径");
+    auto registry = MakeBuiltinOwnedMembers();
+    const auto builtinCount = registry.Entries().size();
+    Require(AddManifestOwnedMembers(registry, *demo.value).empty(), "第三方成员登记");
+    const auto* settings = registry.FindByMember("AUDASTRA/demo/settings.json");
+    Require(settings && settings->pluginId == "demo" && settings->id == kMapSettingsOwnedId && !settings->item.affectsScript,
+        "地图设置成员登记成 demo 的，不影响脚本");
+    Require(registry.FindByMember("audastra\\demo\\notes.json") && registry.Entries().size() == builtinCount + 2, "ownedMembers 也登记");
+    Require(AddManifestOwnedMembers(registry, *demo.value).empty() && registry.Entries().size() == builtinCount + 2, "重复登记跳过");
+
+    const std::string legacy = ",\"legacy\":{\"members\":[\"audastra\\\\warvk.ini\"]}";
+    const std::string legacySettings = "\"mapSettings\":{\"schema\":\"map-settings.json\",\"title\":\"WarVK\",\"legacyMember\":\"audastra\\\\warvk.ini\"}";
+    Require(HasCode(Parse(Manifest("warvk", ",\"contributes\":{" + legacySettings + "}")).diagnostics, "PLUGIN_MANIFEST_FIELD"),
+        "legacyMember 要列在 legacy.members 里");
+    Require(!Parse(Manifest("warvk", legacy + ",\"contributes\":{\"mapSettings\":{\"schema\":\"m.json\",\"title\":\"W\","
+        "\"legacyMember\":\"audastra\\\\warvk.ini\",\"member\":\"x.json\"}}")).Succeeded(), "legacyMember 和 member 不能同时写");
+    const auto warvk = Parse(Manifest("warvk", legacy + ",\"contributes\":{" + legacySettings + "}"));
+    Require(warvk.Succeeded(), "warvk 清单：" + Codes(warvk.diagnostics));
+    Require(MapSettingsMemberPath("warvk", warvk.value->contributes.mapSettings.front()) == "audastra\\warvk.ini", "旧成员路径");
+    // 内置表已由 warvk 登记了这个成员：跳过，不报重复。
+    Require(AddManifestOwnedMembers(registry, *warvk.value).empty(), "warvk 的旧成员不报重复");
+    Require(registry.FindByMember("audastra\\warvk.ini")->id == kWarVKSettingsOwnedId, "仍是内置的那一条");
+    // 别的插件冒领：清单本身合法（legacy 是否允许由目录扫描按来源定），登记时报重复；放在用户目录时目录扫描拒绝。
+    const auto thief = Parse(Manifest("thief", legacy + ",\"contributes\":{" + legacySettings + "}"));
+    Require(thief.Succeeded(), "冒领的清单能解析");
+    Require(HasCode(AddManifestOwnedMembers(registry, *thief.value), "PLUGIN_OWNED_MEMBER_DUPLICATE"), "冒领报重复");
+    Require(HasCode(CheckPluginLocation(*thief.value, PluginLocation::User), "PLUGIN_LEGACY_NOT_ALLOWED"), "用户目录不许 legacy");
+
+    // 运行时表：没登记插件时就是内置表；登记后带上插件成员，内置条目不变。
+    Require(RuntimeOwnedMembers()->Entries().size() == BuiltinOwnedMembers().Entries().size(), "默认是内置表");
+    const std::vector<PluginManifest> manifests{*demo.value, *warvk.value};
+    Require(SetRuntimePluginManifests(manifests).empty(), "登记在场插件");
+    const auto runtime = RuntimeOwnedMembers();
+    Require(runtime->FindByMember("audastra\\demo\\settings.json") && runtime->FindByMember("audastra\\warvk.ini")->id == kWarVKSettingsOwnedId
+            && runtime->Entries().size() == BuiltinOwnedMembers().Entries().size() + 2, "运行时表");
+    Require(SetRuntimePluginManifests({}).empty() && RuntimeOwnedMembers()->Entries().size() == BuiltinOwnedMembers().Entries().size(),
+        "换回只有内置");
+
+    // 第三方插件：加载成功才算在场，它自己的成员这才可以改。
+    const std::vector<std::string> touched{"audastra\\demo\\settings.json"};
+    Require(!PluginPresent("demo") && HasCode(CheckPluginMembersWritable(touched, &registry, {}, {}).diagnostics, "PLUGIN_MEMBER_READONLY"),
+        "没加载时只读");
+    SetLoadedThirdPartyPlugins({"demo"});
+    Require(PluginPresent("demo") && CheckPluginMembersWritable(touched, &registry, {}, {}).Succeeded(), "加载后可改");
+    SetLoadedThirdPartyPlugins({});
+    Require(!PluginPresent("demo"), "名单清空后不在");
+}
+
 int wmain(int argc, wchar_t* argv[]) {
     try {
         if (argc == 4 && std::wstring_view(argv[1]) == L"--package") {
@@ -1796,6 +1856,7 @@ int wmain(int argc, wchar_t* argv[]) {
         TestScriptSectionCacheSave();
         TestPluginReliability();
         TestPluginDescription();
+        TestMapSettingsMembers();
     } catch (const std::exception& failure) {
         std::cerr << "FAIL: " << failure.what() << '\n';
         return 1;

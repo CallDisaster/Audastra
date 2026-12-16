@@ -199,19 +199,26 @@ Result<PluginContributions> ParseContributions(const Json& contributes, std::str
 
     if (const auto* object = get("mapSettings")) {
         const Fields fields(*object, "mapSettings");
-        static constexpr std::array<std::string_view, 3> kFields{"schema", "member", "title"};
+        static constexpr std::array<std::string_view, 4> kFields{"schema", "member", "title", "legacyMember"};
         if (auto bad = fields.Only(kFields)) return Fail(bad->message);
         const auto schema = PluginFile(fields, "schema");
         const auto title = fields.Text("title", 64);
         if (!schema || !title) return Fail("mapSettings 需要插件目录内的 schema 文件和不超过 64 字节的 title。");
-        std::string member = "settings.json";
-        if (fields.Has("member")) {
+        std::string member = "settings.json", legacyMember;
+        if (fields.Has("legacyMember")) {
+            // 旧成员是归档内完整路径；是否列在 legacy.members、插件是否在安装目录，由清单和目录扫描核对。
+            const auto declared = fields.Text("legacyMember", 260);
+            if (!declared || fields.Has("member")) return Fail("mapSettings 的 legacyMember 必须是非空字符串，并且不能和 member 同时写。");
+            legacyMember = *declared;
+            member.clear();
+        } else if (fields.Has("member")) {
             const auto declared = fields.Text("member", 260);
             if (!declared) return Fail("mapSettings 的 member 必须是非空字符串。");
             member = *declared;
         }
-        if (auto bad = addMember(member, "mapSettings")) return Fail(bad->message);
-        output.mapSettings.push_back({*schema, member, *title});
+        if (!member.empty())
+            if (auto bad = addMember(member, "mapSettings")) return Fail(bad->message);
+        output.mapSettings.push_back({*schema, member, *title, legacyMember});
     }
 
     const auto handler = [&](const Fields& fields, std::string& out) -> std::optional<Failure> {

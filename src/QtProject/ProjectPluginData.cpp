@@ -16,7 +16,8 @@ std::vector<EditorProject::PluginMapData> EditorProject::PluginDataInMap() const
     std::vector<std::string> names;
     for (const auto& entry : AssetEntries()) names.push_back(entry.path.toStdString());
     std::vector<PluginMapData> result;
-    for (const auto& plugin : Plugins::FindPluginMapMembers(names, &Plugins::BuiltinOwnedMembers())) {
+    const auto owned = Plugins::RuntimeOwnedMembers();
+    for (const auto& plugin : Plugins::FindPluginMapMembers(names, owned.get())) {
         PluginMapData data;
         data.pluginId = QString::fromStdString(plugin.pluginId);
         for (const auto& member : plugin.members) data.members << QString::fromStdString(member);

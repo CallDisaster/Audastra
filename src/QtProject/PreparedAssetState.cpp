@@ -88,7 +88,8 @@ Result<std::shared_ptr<PreparedAssetStateEdit>> EditorProject::PrepareAssetState
         // 状态，不拦；“移除插件数据”整个删掉时由调用方列出放行的插件。
         if (operation == EditOperation::Edit && !sealedReceipt) {
             const auto touched = TouchedAssetPaths(before, candidate);
-            const auto writable = Plugins::CheckPluginMembersWritable(touched, &Plugins::BuiltinOwnedMembers(), {}, writablePlugins);
+            const auto owned = Plugins::RuntimeOwnedMembers();
+            const auto writable = Plugins::CheckPluginMembersWritable(touched, owned.get(), {}, writablePlugins);
             if (!writable.Succeeded()) return {std::nullopt, writable.diagnostics};
         }
         std::set<const std::vector<std::byte>*> trustedBodies;

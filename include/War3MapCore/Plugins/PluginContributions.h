@@ -19,7 +19,10 @@ struct OwnedMemberDecl {
     Format format = Format::Opaque;
 };
 struct SettingsDecl { std::string schema; };                 // 编辑器级设置的 schema（插件目录内）
-struct MapSettingsDecl { std::string schema, member, title; }; // 地图级设置：schema、存放的自有成员、页标题
+// 地图级设置：schema、存放的自有成员（插件成员目录内的相对路径）、页标题。
+// legacyMember：沿用已发布地图格式的旧成员（归档内完整路径，如 audastra\warvk.ini），只给安装目录插件，
+// 而且要列在清单 legacy.members 里；写了它就不用 member。
+struct MapSettingsDecl { std::string schema, member, title, legacyMember; };
 struct CommandDecl { std::string id, title, handler; };       // 命令面板里的 id 为 <插件 id>.<id>
 struct McpToolDecl {
     std::string name, description, inputSchema, handler;  // name 以 <插件 id>_ 开头
