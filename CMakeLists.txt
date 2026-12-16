@@ -134,6 +134,7 @@ target_compile_definitions(audastra-sign-update PRIVATE NOMINMAX UNICODE _UNICOD
 target_compile_options(audastra-sign-update PRIVATE /W4 /permissive- /utf-8)
 add_subdirectory(src/RenderStub)
 add_subdirectory(src/Render)
+add_subdirectory(plugins/warvk/native/lighting)
 
 if(WAR3MAPEDITOR_BUILD_QT)
     find_package(Qt6 6.8.3 EXACT REQUIRED COMPONENTS Core Gui Widgets Svg Multimedia Network Test)

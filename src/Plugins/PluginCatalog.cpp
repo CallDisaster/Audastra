@@ -173,6 +173,8 @@ std::vector<Diagnostic> CheckPluginLocation(const PluginManifest& manifest, Plug
                     "不能申请“" + std::string(PluginPermissionName(permission)) + "”。");
         if (!manifest.contributes.renderBackends.empty())
             refuse("PLUGIN_CONTRIBUTION_NOT_ALLOWED", "只有随编辑器发布的插件可以提供渲染后端。");
+        if (!manifest.contributes.lightingProviders.empty())
+            refuse("PLUGIN_CONTRIBUTION_NOT_ALLOWED", "只有随编辑器发布的插件可以提供视口光照（lightingProviders）。");
         if (!manifest.contributes.nativeTools.empty())
             refuse("PLUGIN_CONTRIBUTION_NOT_ALLOWED", "只有随编辑器发布的插件可以声明由编辑器实现的 Agent 工具（nativeTools）。");
     }

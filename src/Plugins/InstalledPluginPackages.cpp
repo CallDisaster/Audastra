@@ -155,6 +155,12 @@ PackageScan ScanPackage(std::string_view id, const std::filesystem::path& plugin
         // 开发构建没有安装清单，加载时不再核对 SHA-256。
         package.renderBackends.push_back({backend.id, {root / IO::PathFromUtf8(file->relative), listed ? file->sha256 : std::string{}, file->bytes}});
     }
+    for (const auto& provider : manifest.value->contributes.lightingProviders) {
+        const auto* file = findFile(provider.dll);
+        if (!file) return fail({Error("PLUGIN_PACKAGE_FILE_MISSING", "清单声明的视口光照文件 " + provider.dll + " 不在插件包里。")});
+        package.lightingProviders.push_back(
+            {provider.id, {root / IO::PathFromUtf8(file->relative), listed ? file->sha256 : std::string{}, file->bytes}});
+    }
     for (const auto& skill : manifest.value->contributes.skills) {
         const auto* file = findFile(skill.path);
         if (!file) return fail({Error("PLUGIN_PACKAGE_FILE_MISSING", "清单声明的 Skill 文件 " + skill.path + " 不在插件包里。")});

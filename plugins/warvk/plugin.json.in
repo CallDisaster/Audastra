@@ -30,6 +30,7 @@
       {"path": "tools/world_surface_material_detail_list.json"},
       {"path": "tools/world_surface_material_detail_set.json"},
       {"path": "tools/world_surface_material_detail_remove.json"}],
+    "lightingProviders": [{"id": "warvk", "dll": "bin/warvk-lighting.dll", "abi": "AudastraLightingV1"}],
     "assetChecks": [{"condition": "model.geosetOverGameLimit", "severity": "info", "code": "WARVK_GEOSET_OVER_GAME_LIMIT",
       "message": "WarVK：{path} 里超过上限的几何体在已发布的 WarVK 里整块不画，视野内有它们时同帧阴影还可能整帧放弃。"}]
   }

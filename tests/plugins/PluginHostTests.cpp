@@ -1839,7 +1839,7 @@ int CheckAssembledPackage(const std::filesystem::path& directory, std::string_vi
         }
         ResetOfficialLuaHosts();
         const auto result = CallOfficialLua("warvk", "scriptSection",
-            R"({"phase":"prepare","target":"jass","omitObjects":false,"member":"audastra\warvk.ini",)"
+            R"({"phase":"prepare","target":"jass","omitObjects":false,"member":"audastra\\warvk.ini",)"
             R"("settings":{"timing":"timer","farDoodadTypes":[],"pointLights":[],"cameraLimits":{"maxDistance":10000.0,"nearClip":1.0}}})");
         Require(result.Succeeded() && result.value && result.value->find(R"("section":true)") != std::string::npos,
             "assembled warvk Lua runs the script section");

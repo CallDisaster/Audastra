@@ -49,6 +49,8 @@ struct ScriptSectionDecl {
 struct UiLibraryDecl { std::string id, path; };
 struct FileDecl { std::string path; };                       // strings、skills
 struct RenderBackendDecl { std::string id, dll, abi; };     // 只限安装目录；abi 目前只有 War3RenderV2
+// world.lighting 提供者（平台设计 §11.3，AudastraLightingV1.h）：只限安装目录；abi 目前只有 AudastraLightingV1。
+struct LightingProviderDecl { std::string id, dll, abi; };
 // 资源检查的插件提醒：编辑器的资源检查碰到 condition 时，另出一条这个插件的提醒（只是数据，不跑插件代码）。
 // condition 取宿主的固定词表；code 以大写的插件 id 加下划线开头；message 里的 {path} 换成资源路径。
 inline constexpr std::string_view kAssetConditionGeosetOverGameLimit = "model.geosetOverGameLimit";
@@ -71,6 +73,7 @@ struct PluginContributions {
     std::vector<AssetCheckDecl> assetChecks;
     // 官方插件包的原生 Agent 工具：每项是包里一个描述文件（OfficialNativeParts.h 的 InstalledNativeTool），只限安装目录。
     std::vector<FileDecl> nativeTools;
+    std::vector<LightingProviderDecl> lightingProviders;
 
     [[nodiscard]] bool Empty() const noexcept;
     // 需要 Lua 处理函数的贡献：命令、MCP 工具、保存检查、脚本段。

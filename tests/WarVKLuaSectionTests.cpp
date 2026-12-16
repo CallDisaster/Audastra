@@ -40,7 +40,7 @@ std::vector<std::byte> Bytes(std::string_view text) {
 std::string DiagnosticText(const std::vector<Diagnostic>& diagnostics) {
     std::string text;
     for (const auto& item : diagnostics) {
-        text += std::to_string(static_cast<int>(item.severity)) + "|" + item.code + "|" + item.message + "|"
+        text += std::to_string(static_cast<int>(item.severity)) + "|" + item.subsystem + "|" + item.code + "|" + item.message + "|"
             + (item.origin ? item.origin->source.string() : std::string("-")) + "\n";
     }
     return text;

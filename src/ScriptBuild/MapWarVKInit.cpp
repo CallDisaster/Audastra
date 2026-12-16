@@ -13,10 +13,27 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace War3Map::Script {
 namespace {
 using detail::QuoteJassString;
+
+// 设置无效时的段：只在 functions 锚点报出原因，不写任何东西（生成因错误而失败）。
+class InvalidWarVKSection final : public ScriptSectionInstance {
+public:
+    explicit InvalidWarVKSection(std::vector<Diagnostic> diagnostics) : diagnostics_(std::move(diagnostics)) {}
+    void Emit(ScriptAnchor anchor, ScriptSectionWriter& out) const override {
+        if (anchor != ScriptAnchor::Functions) return;
+        for (const auto& diagnostic : diagnostics_) out.Report(diagnostic);
+        out.Report({DiagnosticSeverity::Error, "Script.Map", "MAP_WARVK_SETTINGS_INVALID",
+            "WarVK 设置无效，未写出任何 WarVK 指令；请在 地图设置 → WarVK 中修正。",
+            OriginSpan{std::string(MapData::kWarVKSettingsMember), 0, 0, {}}});
+    }
+
+private:
+    std::vector<Diagnostic> diagnostics_;
+};
 
 class WarVKSection final : public ScriptSectionInstance {
 public:
@@ -204,6 +221,18 @@ ScriptSection WarVKScriptSection() {
 }
 
 ScriptSectionUse WarVKScriptSectionFor(const MapData::WarVKMapSettings& settings) {
+    // 存图时设置已在解析里核对过；这里给直接拿设置生成的调用方（测试、预览）同样的规则：设置无效时不调 Lua，
+    // 在 functions 锚点报出原因和 MAP_WARVK_SETTINGS_INVALID，不写任何 WarVK 指令。
+    const auto valid = MapData::ValidateWarVKMapSettings(settings);
+    if (!valid.Succeeded() || !MapData::WarVKSettingsTextIsUtf8(settings)) {
+        auto diagnostics = valid.diagnostics;
+        if (valid.Succeeded())
+            diagnostics.push_back({DiagnosticSeverity::Error, "Script.Build", "WARVK_SKY_MODEL_ENCODING",
+                "WarVK 设置里的天空模型路径不是 UTF-8 文字（多半是手改过 audastra\\warvk.ini）；请在 地图设置 → WarVK 里重新选一次天空模型。",
+                OriginSpan{std::string(MapData::kWarVKSettingsMember), 0, 0, {}}});
+        return {std::string(Plugins::kWarVKPluginId), std::make_shared<const InvalidWarVKSection>(std::move(diagnostics)),
+            std::string(kWarVKScriptSectionId), nullptr};
+    }
     return detail::LuaScriptSectionUse(WarVKLuaSource(settings));
 }
 

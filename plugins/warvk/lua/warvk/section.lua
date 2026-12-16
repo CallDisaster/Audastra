@@ -6,8 +6,10 @@ local quote = audastra.format.jassString
 
 local M = {}
 
-local function problem(list, severity, code, message, member)
-  list[#list + 1] = { severity = severity, code = code, message = message, member = member }
+-- subsystem：问题列表里的分组，沿用编辑器原先的名字（MapData.WarVK 设置本身的问题、Script.Map 写不出段、
+-- Script.Build 目标不支持）。
+local function problem(list, severity, code, message, member, subsystem)
+  list[#list + 1] = { severity = severity, code = code, message = message, member = member, subsystem = subsystem or "MapData.WarVK" }
 end
 
 local function initFunction(s, ground, member, diagnostics, checks)
@@ -21,7 +23,7 @@ local function initFunction(s, ground, member, diagnostics, checks)
   if s.cloudSea then
     if not ground then
       problem(diagnostics, "error", "WARVK_CLOUD_SEA_TERRAIN",
-        "设了云海但读不到地图地形（war3map.w3e），无法确定云海范围；未写出任何 WarVK 指令。", member)
+        "设了云海但读不到地图地形（war3map.w3e），无法确定云海范围；未写出任何 WarVK 指令。", member, "Script.Map")
       return {}
     end
     local box, code, message = commands.cloudSeaBox(s.cloudSea, ground)
@@ -36,7 +38,7 @@ local function initFunction(s, ground, member, diagnostics, checks)
   -- 查已写出的正文里有没有 volumetric.setEnabled；只查字面文本，拼接出的指令串和导入的脚本库查不到。
   if cloudSea then
     checks[#checks + 1] = { anchor = "functions", contains = "volumetric.setEnabled", severity = "warning",
-      code = "WARVK_CLOUD_SEA_VOLUMETRIC", member = member,
+      code = "WARVK_CLOUD_SEA_VOLUMETRIC", member = member, subsystem = "MapData.WarVK",
       message = "地图脚本里出现 volumetric.setEnabled：体积光打开后，云海雾盒归体积光，会变成覆盖整图、密度等于覆盖度的体积雾，"
         .. "不再是云海。只检查自定义脚本和触发器里的字面文本。" }
   end
@@ -114,7 +116,7 @@ function M.run(input)
   if input.phase == "prepare" then
     if input.target == "lua" then
       problem(result.diagnostics, "error", "WARVK_LUA_UNSUPPORTED",
-        "Lua 地图暂不支持写出 WarVK 初始化指令；请清空 地图设置 → WarVK 后再保存，或改用 JASS 地图。")
+        "Lua 地图暂不支持写出 WarVK 初始化指令；请清空 地图设置 → WarVK 后再保存，或改用 JASS 地图。", nil, "Script.Build")
     end
     return result
   end
@@ -129,7 +131,7 @@ function M.run(input)
   if not ok then
     if type(functions) == "table" and functions.warvkNumber then
       problem(result.diagnostics, "error", "WARVK_SETTINGS_NUMBER", "WarVK 设置里有写不出的数（" .. functions.warvkNumber
-        .. "）；未写出任何 WarVK 指令，请在 地图设置 → WarVK 中修正。", input.member)
+        .. "）；未写出任何 WarVK 指令，请在 地图设置 → WarVK 中修正。", input.member, "Script.Map")
       functions = {}
     else
       error(functions, 0)

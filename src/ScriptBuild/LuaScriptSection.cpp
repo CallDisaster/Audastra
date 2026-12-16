@@ -9,6 +9,7 @@
 #include <array>
 #include <cctype>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -87,7 +88,14 @@ std::optional<std::string> ReadDiagnostic(const LuaSectionSource& source, const 
     if (code->size() <= prefix.size() || code->size() > 64 || code->compare(0, prefix.size(), prefix) != 0
         || !std::all_of(code->begin(), code->end(), [](unsigned char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }))
         return "问题的码“" + *code + "”要以 " + prefix + " 开头、只用大写字母数字和下划线";
+    // 子系统可选（问题列表按它分组）：字母、数字和点，最长 48；不给时记为脚本段。
     out.subsystem = "Script.Sections";
+    if (const auto subsystem = text("subsystem")) {
+        if (subsystem->empty() || subsystem->size() > 48 || !std::all_of(subsystem->begin(), subsystem->end(), [](unsigned char c) {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.'; }))
+            return "问题的 subsystem“" + *subsystem + "”只能用字母、数字和点，最长 48 字节";
+        out.subsystem = *subsystem;
+    }
     out.code = *code;
     out.message = *message;
     if (const auto member = text("member")) out.origin = OriginSpan{*member, 0, 0, {}};
@@ -189,14 +197,20 @@ public:
         : source_(std::move(source)), omitObjects_(omitObjects), needsGround_(needsGround) {}
 
     void Emit(ScriptAnchor anchor, ScriptSectionWriter& out) const override {
-        // 第一次写出时调一次 Lua（这时才有地形地面），之后各锚点照它的结果写。
-        if (!ran_) {
+        // 结果只取决于设置（实例里定死）和地形地面：第一次写出时调一次 Lua（这时才有地形地面），之后各锚点照它的
+        // 结果写；同一个实例用于下一次生成、地面变了（例如这次读到了地形）时重调。加锁：实例可能被几个线程共用。
+        std::lock_guard lock(mutex_);
+        std::optional<MapData::TerrainGround> ground;
+        if (needsGround_) ground = out.TerrainGround();
+        if (!ran_ || !SameGround(ground, ranGround_)) {
             ran_ = true;
+            ranGround_ = ground;
+            failure_.reset();
+            output_ = {};
             auto input = Input(source_, "emit", false, omitObjects_);
-            if (needsGround_)
-                if (const auto& ground = out.TerrainGround())
-                    input["terrainGround"] = {{"west", ground->west}, {"east", ground->east}, {"south", ground->south},
-                        {"north", ground->north}, {"lowest", ground->lowest}};
+            if (ground)
+                input["terrainGround"] = {{"west", ground->west}, {"east", ground->east}, {"south", ground->south},
+                    {"north", ground->north}, {"lowest", ground->lowest}};
             if (auto why = Call(source_, input, output_)) {
                 failure_ = Failure(source_, std::move(*why));
                 output_ = {};
@@ -213,10 +227,17 @@ public:
     }
 
 private:
+    static bool SameGround(const std::optional<MapData::TerrainGround>& a, const std::optional<MapData::TerrainGround>& b) {
+        if (a.has_value() != b.has_value()) return false;
+        return !a || (a->west == b->west && a->east == b->east && a->south == b->south && a->north == b->north && a->lowest == b->lowest);
+    }
+
     LuaSectionSource source_;
     bool omitObjects_ = false;
     bool needsGround_ = false;
+    mutable std::mutex mutex_;
     mutable bool ran_ = false;
+    mutable std::optional<MapData::TerrainGround> ranGround_;
     mutable SectionOutput output_;
     mutable std::optional<Diagnostic> failure_;
 };

@@ -197,6 +197,18 @@
             }
           }
         },
+        "lightingProviders": {
+          "$comment": "只给随编辑器发布的官方插件包：world.lighting 视口光照提供者的原生 DLL（接口见 AudastraLightingV1.h）。第三方插件写了会被拒绝。",
+          "type": "array", "maxItems": 256,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "dll", "abi"],
+            "properties": {
+              "id": { "$ref": "#/$defs/localId" },
+              "dll": { "$ref": "#/$defs/path" },
+              "abi": { "const": "AudastraLightingV1" }
+            }
+          }
+        },
         "nativeTools": {
           "$comment": "只给随编辑器发布的官方插件包：每项是包里一个 Agent 工具描述文件（name、description、permission、properties、required），处理函数在编辑器里。第三方插件写了会被拒绝。",
           "$ref": "#/$defs/files"

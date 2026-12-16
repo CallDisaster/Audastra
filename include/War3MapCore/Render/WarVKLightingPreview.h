@@ -130,6 +130,15 @@ WarVKPreviewCommandOutcome ApplyWarVKLightingCommand(WarVKLightingInputs& inputs
 // fy 自上而下取 0.40、0.50、0.60，先行后列。宽高不为正时为空。契约期望值见 sdk/plugins/contracts/world.lighting/。
 [[nodiscard]] std::vector<std::array<float, 2>> WarVKGroundProbeNdc(float x, float y, float width, float height);
 
+// 这 15 条视线本身（世界坐标的起点 = 镜头位置、单位方向），按插件的镜头约定（与 ComputeSceneCamera 相同的 eye/target、
+// Z 向上、RH 透视）由镜头参数直接算出。参数无效时为空。world.lighting 提供者用它和宿主的 raycastTerrain 求地面高度。
+struct WarVKGroundProbeRay {
+    std::array<double, 3> origin{};
+    std::array<double, 3> direction{};
+};
+[[nodiscard]] std::vector<WarVKGroundProbeRay> WarVKGroundProbeRays(const War3RenderCameraV2& camera, double verticalFovRadians,
+    double aspect, float viewportWidth, float viewportHeight);
+
 // 级联斜投影用的地面高度：WarVKGroundProbeNdc 的 15 条视线与地形求交，命中的高度交给 WarVKShadowGroundMedian。
 // 视线按插件的镜头约定（与 ComputeSceneCamera 相同的 eye/target、Z 向上、RH 透视）由镜头参数直接算出，跟随将要提交的
 // 镜头而不是已完成的帧。verticalFovRadians、aspect 为实际交给插件的投影（游戏投影或默认 45° 与视口宽高比），

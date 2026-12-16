@@ -430,11 +430,12 @@ std::vector<std::array<float, 2>> WarVKGroundProbeNdc(float x, float y, float wi
     return points;
 }
 
-std::optional<float> WarVKShadowGroundHint(const MapData::TerrainGridSnapshot& terrain, const War3RenderCameraV2& camera,
-    double verticalFovRadians, double aspect, float viewportWidth, float viewportHeight) {
-    if (!(verticalFovRadians > 0.0 && verticalFovRadians < 3.14159265358979 && aspect > 0.0 && camera.distance > 0.0)) return std::nullopt;
+std::vector<WarVKGroundProbeRay> WarVKGroundProbeRays(const War3RenderCameraV2& camera, double verticalFovRadians, double aspect,
+    float viewportWidth, float viewportHeight) {
+    std::vector<WarVKGroundProbeRay> rays;
+    if (!(verticalFovRadians > 0.0 && verticalFovRadians < 3.14159265358979 && aspect > 0.0 && camera.distance > 0.0)) return rays;
     const auto probes = WarVKGroundProbeNdc(0.0f, 0.0f, viewportWidth, viewportHeight);
-    if (probes.empty()) return std::nullopt;
+    if (probes.empty()) return rays;
     const std::array<double, 3> target{camera.targetX, camera.targetY, camera.targetZ};
     const double pitch = camera.pitchRadians, yaw = camera.yawRadians, distance = camera.distance;
     const std::array<double, 3> eye{target[0] + distance * std::cos(pitch) * std::cos(yaw),
@@ -452,14 +453,22 @@ std::optional<float> WarVKShadowGroundHint(const MapData::TerrainGridSnapshot& t
     const std::array<double, 3> up{(*back)[1] * (*right)[2] - (*back)[2] * (*right)[1],
         (*back)[2] * (*right)[0] - (*back)[0] * (*right)[2], (*back)[0] * (*right)[1] - (*back)[1] * (*right)[0]};
     const double tangent = std::tan(verticalFovRadians * 0.5);
-    std::vector<float> heights;
-    heights.reserve(15);
+    rays.reserve(probes.size());
     for (const auto& probe : probes) {
         const double nx = static_cast<double>(probe[0]) * tangent * aspect, ny = static_cast<double>(probe[1]) * tangent;
         const auto direction = normalize({-(*back)[0] + nx * (*right)[0] + ny * up[0],
             -(*back)[1] + nx * (*right)[1] + ny * up[1], -(*back)[2] + nx * (*right)[2] + ny * up[2]});
-        if (!direction) continue;
-        const auto picked = PickTerrainHeightPreview(terrain, {eye, *direction});
+        if (direction) rays.push_back({eye, *direction});
+    }
+    return rays;
+}
+
+std::optional<float> WarVKShadowGroundHint(const MapData::TerrainGridSnapshot& terrain, const War3RenderCameraV2& camera,
+    double verticalFovRadians, double aspect, float viewportWidth, float viewportHeight) {
+    std::vector<float> heights;
+    heights.reserve(15);
+    for (const auto& ray : WarVKGroundProbeRays(camera, verticalFovRadians, aspect, viewportWidth, viewportHeight)) {
+        const auto picked = PickTerrainHeightPreview(terrain, {ray.origin, ray.direction});
         if (picked.Succeeded() && picked.value->hit) heights.push_back(static_cast<float>(picked.value->hit->position[2]));
     }
     return WarVKShadowGroundMedian(std::move(heights));

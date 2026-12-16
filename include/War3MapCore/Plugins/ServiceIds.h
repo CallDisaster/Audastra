@@ -27,6 +27,8 @@ inline constexpr std::string_view kProjectUndo = "project.undo";
 inline constexpr std::string_view kSaveParticipants = "save.participants";
 inline constexpr std::string_view kScriptSections = "script.sections";
 inline constexpr std::string_view kWorldRenderBackend = "world.renderBackend";
+// 视口光照：清单 contributes.lightingProviders 登记的原生提供者（AudastraLightingV1.h），一次用一个。
+inline constexpr std::string_view kWorldLighting = "world.lighting";
 inline constexpr std::string_view kAgentTools = "agent.tools";
 // 地图测试的准备：按测试或只准备联动测试时先走这里的 hook 链（0.6.0 只开“调用前”）。
 inline constexpr std::string_view kMapTestPrepare = "mapTest.prepare";

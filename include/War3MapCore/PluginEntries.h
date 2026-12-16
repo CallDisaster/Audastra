@@ -45,6 +45,11 @@ struct InstalledRenderBackend {
     std::string id;  // 如 vulkan
     InstalledPluginFile dll;
 };
+// 包登记的 world.lighting 提供者 DLL（清单 contributes.lightingProviders，AudastraLightingV1.h）。
+struct InstalledLightingProvider {
+    std::string id;
+    InstalledPluginFile dll;
+};
 // 包声明的地图设置：页标题、存放的成员（归档内路径）、描述文件的字节（扫描时已按 PluginMapSettings.h 校验）。
 struct InstalledMapSettings {
     std::string title, member;
@@ -64,6 +69,7 @@ struct InstalledPluginPackage {
     // 包里每个文件：相对路径（“/”分隔、小写）→ 安装清单里的 SHA-256（开发构建没有安装清单，为空）。
     // 加载包里的 Lua 时拿快照逐个核对（PluginLoad.cpp）。
     std::vector<std::pair<std::string, std::string>> files;
+    std::vector<InstalledLightingProvider> lightingProviders;
 };
 // 核对没过的包，按不在处理。visible：安装清单列了这个包却对不上（装坏了），启动时要让作者看见；
 // 安装清单没列（例如拷进正式版的）只在插件页写原因。

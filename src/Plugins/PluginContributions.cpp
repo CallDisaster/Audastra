@@ -21,8 +21,9 @@ constexpr std::size_t kMaxOwnedMemberBytes = 16 * 1024 * 1024;
 constexpr std::size_t kMaxItems = 256;
 
 // 清单 schema 里贡献键的固定顺序；Keys() 和未知键检查都用它。
-constexpr std::array<std::string_view, 13> kKeys{"ownedMembers", "settings", "mapSettings", "commands", "mcpTools",
-    "saveValidators", "scriptSections", "uiLibraries", "strings", "skills", "renderBackends", "assetChecks", "nativeTools"};
+constexpr std::array<std::string_view, 14> kKeys{"ownedMembers", "settings", "mapSettings", "commands", "mcpTools",
+    "saveValidators", "scriptSections", "uiLibraries", "strings", "skills", "renderBackends", "assetChecks", "nativeTools",
+    "lightingProviders"};
 constexpr std::array<std::string_view, 1> kAssetConditions{kAssetConditionGeosetOverGameLimit};
 
 struct Failure {
@@ -117,7 +118,7 @@ std::optional<std::string> PluginFile(const Fields& fields, std::string_view key
 bool PluginContributions::Empty() const noexcept {
     return ownedMembers.empty() && settings.empty() && mapSettings.empty() && commands.empty() && mcpTools.empty()
         && saveValidators.empty() && scriptSections.empty() && uiLibraries.empty() && strings.empty() && skills.empty()
-        && renderBackends.empty() && assetChecks.empty() && nativeTools.empty();
+        && renderBackends.empty() && assetChecks.empty() && nativeTools.empty() && lightingProviders.empty();
 }
 
 bool PluginContributions::NeedsLua() const noexcept {
@@ -127,7 +128,8 @@ bool PluginContributions::NeedsLua() const noexcept {
 std::vector<std::string> PluginContributions::Keys() const {
     const std::array<bool, kKeys.size()> present{!ownedMembers.empty(), !settings.empty(), !mapSettings.empty(),
         !commands.empty(), !mcpTools.empty(), !saveValidators.empty(), !scriptSections.empty(), !uiLibraries.empty(),
-        !strings.empty(), !skills.empty(), !renderBackends.empty(), !assetChecks.empty(), !nativeTools.empty()};
+        !strings.empty(), !skills.empty(), !renderBackends.empty(), !assetChecks.empty(), !nativeTools.empty(),
+        !lightingProviders.empty()};
     std::vector<std::string> keys;
     for (std::size_t index = 0; index < kKeys.size(); ++index)
         if (present[index]) keys.emplace_back(kKeys[index]);
@@ -373,6 +375,24 @@ Result<PluginContributions> ParseContributions(const Json& contributes, std::str
             if (abi != "War3RenderV2") return Failure{fields.Where() + " 的 abi 目前只能是 War3RenderV2。"};
             if (auto bad = Unique(ids, *id, fields.Where(), "id")) return bad;
             output.renderBackends.push_back({*id, *dll, *abi});
+            return std::nullopt;
+        });
+        if (failure) return Fail(failure->message);
+    }
+
+    if (const auto* list = get("lightingProviders")) {
+        std::set<std::string> ids;
+        failure = EachItem(*list, "lightingProviders", [&](const Fields& fields) -> std::optional<Failure> {
+            static constexpr std::array<std::string_view, 3> kFields{"id", "dll", "abi"};
+            if (auto bad = fields.Only(kFields)) return bad;
+            const auto id = fields.Text("id", 48);
+            const auto dll = PluginFile(fields, "dll");
+            const auto abi = fields.Text("abi", 32);
+            if (!id || !LocalId(*id) || !dll || !Lower(*dll).ends_with(".dll"))
+                return Failure{fields.Where() + " 需要 id 和插件目录内的 dll 文件。"};
+            if (abi != "AudastraLightingV1") return Failure{fields.Where() + " 的 abi 目前只能是 AudastraLightingV1。"};
+            if (auto bad = Unique(ids, *id, fields.Where(), "id")) return bad;
+            output.lightingProviders.push_back({*id, *dll, *abi});
             return std::nullopt;
         });
         if (failure) return Fail(failure->message);

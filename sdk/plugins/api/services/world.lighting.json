@@ -1,0 +1,8 @@
+{
+  "id": "world.lighting",
+  "contract": "1.0.0",
+  "summary": "世界页的视口光照：一张原生函数表（AudastraLightingV1），按镜头和地图状态给出光照、太阳阴影、地表光、点光和最小近裁剪面；只能由随程序发布的插件包的原生模块实现。契约期望值见 contracts/world.lighting。",
+  "replace": "native",
+  "hookable": false,
+  "methods": []
+}

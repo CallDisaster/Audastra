@@ -53,6 +53,9 @@ function(audastra_add_warvk_plugin_package)
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${package_dir}/lua/warvk"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${warvk_lua_main}" "${package_dir}/lua"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${warvk_lua_modules} "${package_dir}/lua/warvk"
+            # world.lighting 提供者（清单 lightingProviders）。
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${package_dir}/bin"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:warvk-lighting>" "${package_dir}/bin"
             # 旧构建放在程序旁的 Vulkan 后端已不再加载，删掉，免得误以为还在用它。
             COMMAND "${CMAKE_COMMAND}" -E rm -f "${output_dir}/war3-render-vulkan.dll")
         if(AUDASTRA_VULKAN_RENDER_BACKEND)
@@ -70,6 +73,7 @@ function(audastra_add_warvk_plugin_package)
         DEPENDS "${manifest}" "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/skills/warvk/SKILL.md"
             "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/map-settings.json" ${warvk_tools} "${warvk_lua_main}" ${warvk_lua_modules}
         COMMENT "Assembling plugins/warvk next to ${programs}" VERBATIM)
+    add_dependencies(audastra-warvk-package warvk-lighting)
     if(AUDASTRA_VULKAN_RENDER_BACKEND)
         add_dependencies(audastra-warvk-package war3-render-vulkan)
     endif()
