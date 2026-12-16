@@ -1,0 +1,8 @@
+{
+  "id": "mapTest.prepare",
+  "contract": "1.0.0",
+  "summary": "地图测试的准备：作者按测试、或助手只准备联动测试时，先走这里的 hook 链，再准备测试副本。这一版只开“调用前”一种 hook，能写的只有自己前缀下的测试环境变量（要 game.env 权限）和状态行备注；不能替换。",
+  "replace": "unsafe",
+  "hookable": true,
+  "methods": []
+}

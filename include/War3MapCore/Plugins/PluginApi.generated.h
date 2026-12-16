@@ -13,6 +13,7 @@ struct Contract {
 
 inline constexpr Contract kServices[] = {
     {"agent.tools", "1.0.0"},
+    {"mapTest.prepare", "1.0.0"},
     {"project.document", "1.0.0"},
     {"project.undo", "1.0.0"},
     {"save.participants", "1.0.0"},

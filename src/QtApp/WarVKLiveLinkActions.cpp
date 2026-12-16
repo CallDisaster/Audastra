@@ -3,16 +3,66 @@
 #include "WorldModule.h"
 #include "WorldViewport.h"
 
+#include "../QtCommon/PluginEditorSettings.h"
 #include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/HookChain.h"
 #include "War3MapCore/Render/TerrainPicking.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
+#include <QSettings>
 #include <QThread>
 
 using War3Map::QtApp::WarVKLiveLinkController;
+
+void MainWindow::RegisterFirstPartyMapTestHooks() {
+    namespace Plugins = War3Map::Plugins;
+    // 只登记清单里声明了、这一版也开放的 hook；包不在、入口关掉时不挂。
+    const auto package = Plugins::FindInstalledPluginPackage(Plugins::kWarVKPluginId);
+    if (package && Plugins::PluginEntriesShown(Plugins::kWarVKPluginId))
+        for (const auto& hook : package->hooks) {
+            if (hook.target != "mapTest.prepare") continue;
+            if (const auto open = Plugins::CheckHookDeclaration(hook, Plugins::kWarVKPluginId); !open.Succeeded()) {
+                project_->AddDiagnostics(open.diagnostics);
+                continue;
+            }
+            // 联动只给作者自己按的测试（且勾了联动），或明确要求只准备联动测试的调用：配对在启动前生成，
+            // 管道名经启动器（或调用方）的环境变量交给游戏。作者的测试配对失败不挡测试，只记一条警告。
+            auto step = [this](War3Map::QtApp::MapTestPrepareContext& context) -> War3Map::Status {
+                QSettings settings;
+                if (!context.prepareOnly && !(context.interactive && War3Map::QtCommon::PluginSettingBool(settings,
+                        War3Map::QtCommon::PluginSettingsFullKey(Plugins::kWarVKPluginId, Plugins::WarVKSettings::kLiveLink), false)))
+                    return War3Map::Status::Ok();
+                auto pairing = War3Map::Services::CreateWarVKLiveLinkPairing();
+                if (!pairing.Succeeded() || !pairing.value) {
+                    for (const auto& diagnostic : pairing.diagnostics)
+                        project_->AddDiagnostic(tr("警告"), tr("WarVK 联动"), QString::fromStdString(diagnostic.code),
+                            QString::fromStdString(diagnostic.message));
+                    return War3Map::Status::Ok();
+                }
+                WarVKPreparedLink prepared{std::move(*pairing.value), 0};
+                // 这一局确实开了联动时，点光以联动为准：测试副本不建（由联动建），避免游戏里建两遍。设置类指令照写。
+                if (!context.luaMap)
+                    if (const auto warvk = project_->QueryWarVKMapSettings(); warvk.Succeeded() && warvk.value)
+                        prepared.omittedObjects = warvk.value->pointLights.size();
+                context.environment.insert(context.environment.end(), prepared.pairing.environment.begin(), prepared.pairing.environment.end());
+                context.statusNotes.push_back("WarVK 联动" + (prepared.omittedObjects
+                    ? "（副本不建 " + std::to_string(prepared.omittedObjects) + " 盏点光）" : std::string()));
+                warvkPrepared_ = std::move(prepared);
+                return War3Map::Status::Ok();
+            };
+            const auto problem = [this](std::string code, std::string message) {
+                project_->AddDiagnostic(tr("警告"), tr("插件"), QString::fromStdString(code), QString::fromStdString(message));
+            };
+            const auto added = mapTestPrepare_.AddStep(
+                {std::string(Plugins::kWarVKPluginId), hook.target, hook.reason, hook.mode, hook.priority},
+                War3Map::QtApp::GuardMapTestPrepareStep(std::string(Plugins::kWarVKPluginId), true, std::move(step), problem));
+            if (!added.Succeeded()) project_->AddDiagnostics(added.diagnostics);
+        }
+}
 
 void MainWindow::StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedObjects) {
     warvkLiveLink_.reset();

@@ -1635,6 +1635,10 @@ int CheckAssembledPackage(const std::filesystem::path& directory, std::string_vi
     Require(scanned.packages[0].legacySettings.size() == 4 && scanned.packages[0].legacySettings[0].second == "liveLink"
             && scanned.packages[0].legacySettings[0].first == "mapTest/warvkLiveLink",
         "assembled warvk package declares its legacy editor settings");
+    Require(scanned.packages[0].hooks.size() == 1 && scanned.packages[0].hooks[0].target == "mapTest.prepare"
+            && scanned.packages[0].hooks[0].mode == PluginHookMode::Before && !scanned.packages[0].hooks[0].reason.empty()
+            && CheckHookDeclaration(scanned.packages[0].hooks[0], "warvk").Succeeded(),
+        "assembled warvk package declares its mapTest.prepare hook on an open point");
     for (const auto& backend : scanned.packages[0].renderBackends)
         Require(backend.dll.path.parent_path() == directory / "plugins" / "warvk" / "bin", "backend lives in the package bin folder");
     // 便携包根（有 manifest.json）下程序在 bin 里；开发构建程序就在这个目录。

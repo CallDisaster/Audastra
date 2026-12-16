@@ -58,6 +58,7 @@ struct InstalledPluginPackage {
     // 清单 legacy.settingsKeys：旧编辑器设置键 → 插件设置新键，启动时迁移一次（QtCommon/PluginEditorSettings.h）。
     std::vector<std::pair<std::string, std::string>> legacySettings;
     std::vector<AssetCheckDecl> assetChecks;  // 清单 contributes.assetChecks
+    std::vector<PluginHookDecl> hooks;        // 清单 unsafe.hooks：编辑器按它登记官方插件的 hook，插件页照它列“底层改动”
 };
 // 核对没过的包，按不在处理。visible：安装清单列了这个包却对不上（装坏了），启动时要让作者看见；
 // 安装清单没列（例如拷进正式版的）只在插件页写原因。

@@ -144,8 +144,11 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
     SetupCommandPalette();
     SetupChangesPanel();
     SetupNotifications();
-    // 第三方插件在外壳、菜单、命令表和通知都建好以后加载；启动探针和测试模式不加载。
+    // 官方插件的 hook 先挂；第三方插件在外壳、菜单、命令表和通知都建好以后加载（启动探针和测试模式不加载）。
+    // 都挂完以后冻结 hook 链，运行中不再变（平台设计 §8.1）。
+    RegisterFirstPartyMapTestHooks();
     if (startupMode_ == StartupMode::Normal) LoadUserPlugins();
+    mapTestPrepare_.Freeze();
     SetupMapFileDrop();
     SetupCampaignActions();
 

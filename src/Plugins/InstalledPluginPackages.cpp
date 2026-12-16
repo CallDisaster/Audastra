@@ -174,6 +174,7 @@ PackageScan ScanPackage(std::string_view id, const std::filesystem::path& plugin
     }
     package.legacySettings = manifest.value->legacy.settingsKeys;
     package.assetChecks = manifest.value->contributes.assetChecks;
+    if (manifest.value->unsafe) package.hooks = manifest.value->unsafe->hooks;
     scan.package = std::move(package);
     return scan;
 }

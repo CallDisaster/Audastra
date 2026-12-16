@@ -10,6 +10,16 @@
 
 namespace War3Map::Plugins {
 
+// 危险层（平台设计 §8.2）：清单里先声明要挂的 hook，没声明的挂不上。
+enum class PluginHookMode : std::uint8_t { Around, Before, After, Replace };
+[[nodiscard]] std::string_view PluginHookModeName(PluginHookMode mode);
+struct PluginHookDecl {
+    std::string target;   // 服务 id，如 mapTest.prepare
+    PluginHookMode mode = PluginHookMode::Around;
+    std::string reason;   // 给作者看，出现在确认框和插件页
+    int priority = 0;     // 同一处多个 hook：priority 大的在外层，相同时按插件 id
+};
+
 enum class PluginPermission : std::uint8_t;
 
 // 插件自己的地图成员，路径相对 audastra\<插件 id>\。

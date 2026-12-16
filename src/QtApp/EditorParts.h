@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EditorProject.h"
+#include "MapTestPrepare.h"
 #include "Modules/ModuleRegistry.h"
 #include "SlotMenus.h"
 #include "War3MapCore/Plugins/EventBus.h"
@@ -69,4 +70,6 @@ struct EditorParts {
     War3Map::QtProject::WorldPickBroker* worldPick_ = nullptr;
     // 服务表：上面这些骨架部件按 id 登记在这里（提供者 core）。组装只在构造函数里做一次，之后不变。
     War3Map::Plugins::ServiceTable services_;
+    // mapTest.prepare 的 hook 链（MapTestPrepare.h）：官方插件和危险层插件在启动时挂上，挂完冻结。
+    War3Map::QtApp::MapTestPrepareChain mapTestPrepare_{"mapTest.prepare"};
 };

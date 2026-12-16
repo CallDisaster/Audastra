@@ -147,27 +147,28 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         cleanupUnstarted(false);
         return fail(tr("地图测试未启动"), tr("代码草稿未能提交，请查看触发器模块中的诊断。原图和当前编辑均保留。"));
     }
-    // WarVK 联动也只给作者自己按的测试，或明确要求只准备联动测试的调用：配对在启动前生成，
-    // 管道名经启动器（或调用方）的环境变量交给游戏。作者的测试配对失败不挡测试，只记一条警告。
+    // mapTest.prepare 的 hook 链（MapTestPrepare.h）：hook 往上下文里写自己前缀下的环境变量和状态行备注。
+    // WarVK 的联动配对就挂在这里（RegisterFirstPartyMapTestHooks）。hook 报错时不启动测试。
+    War3Map::QtApp::MapTestPrepareContext prepareContext{interactive, prepareOnly != nullptr, hlua, {}, {}};
+    warvkPrepared_.reset();
+    if (const auto hooked = mapTestPrepare_.Call(prepareContext, [](War3Map::QtApp::MapTestPrepareContext&) { return War3Map::Status::Ok(); });
+        !hooked.Succeeded()) {
+        warvkPrepared_.reset();
+        project_->AddDiagnostics(hooked.diagnostics);
+        cleanupUnstarted(false);
+        return fail(tr("地图测试未启动"), tr("插件在测试准备时报错，请查看问题列表。原图和当前编辑均保留。"));
+    }
     std::optional<Services::WarVKLiveLinkPairing> liveLink;
-    if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId) && (prepareOnly
-            || (interactive && QtCommon::PluginSettingBool(settings,
-                QtCommon::PluginSettingsFullKey(War3Map::Plugins::kWarVKPluginId, War3Map::Plugins::WarVKSettings::kLiveLink), false)))) {
-        auto pairing = Services::CreateWarVKLiveLinkPairing();
-        if (pairing.Succeeded() && pairing.value) liveLink = std::move(*pairing.value);
-        else for (const auto& diagnostic : pairing.diagnostics)
-            project_->AddDiagnostic(tr("警告"), tr("WarVK 联动"), QString::fromStdString(diagnostic.code),
-                QString::fromStdString(diagnostic.message));
+    std::size_t omittedObjects = 0;
+    if (warvkPrepared_) {
+        liveLink = std::move(warvkPrepared_->pairing);
+        omittedObjects = warvkPrepared_->omittedObjects;
+        warvkPrepared_.reset();
     }
     if (prepareOnly && !liveLink) {
         cleanupUnstarted(false);
         return tr("WarVK 联动配对没有建立，未准备测试副本；请查看问题列表。");
     }
-    // 这一局确实开了联动时，点光以联动为准：测试副本不建（由联动建），避免游戏里建两遍。设置类指令照写。
-    std::size_t omittedObjects = 0;
-    if (liveLink && !hlua)
-        if (const auto warvk = project_->QueryWarVKMapSettings(); warvk.Succeeded() && warvk.value)
-            omittedObjects = warvk.value->pointLights.size();
     const bool scenario = pendingMapTestScenario_.has_value();
     const bool snapshot = hlua || scenario || omittedObjects > 0 || project_->HasUnsavedMapChanges() || project_->luaMapTarget_
         || settingsModule_->HasPendingDraft() || soundsModule_->HasPendingDraft();
@@ -256,6 +257,8 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     const auto display = interactive ? QtCommon::ReadMapTestDisplay(settings) : Services::MapTestDisplay{};
     if (!snapshot) request.expectedInputSha256 = project_->archiveSession_->SourceSha256();
     {
+        std::string statusNotes;
+        for (const auto& note : prepareContext.statusNotes) statusNotes += "；" + note;
         // 运行日志：本次测试用到的全部目录与选项，出问题时不必再问作者怎么配置的。
         const auto version = QtFeedback::FileVersion(request.gameRoot / L"Game.dll");
         War3Map::RunLog::Info("测试", "开始准备：" + War3Map::IO::PathUtf8(project_->sourceArchivePath_)
@@ -270,7 +273,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
             + (hiddenDesktop ? "；不可见" : "")
             + "\n窗口 " + std::string(Services::MapTestWindowModeName(display.windowMode))
             + "，渲染 " + std::string(Services::MapTestRendererName(display.renderer))
-            + (display.cursorLock ? "，鼠标限制在窗口内" : "") + (liveLink ? "；WarVK 联动" + (omittedObjects ? "（副本不建 " + std::to_string(omittedObjects) + " 盏点光）" : std::string()) : std::string()));
+            + (display.cursorLock ? "，鼠标限制在窗口内" : "") + statusNotes);
     }
 
     QProgressDialog dialog(tr("正在准备测试地图…"), QString(), 0, 0, this);
@@ -312,7 +315,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                 // 看不见的测试优先用隐身窗口（1.27a 上照常绘制、能截图），否则开在不可见桌面上。
                 artifact.value->cloakedWindow = hiddenDesktop;
                 artifact.value->display = display;
-                if (liveLink) artifact.value->gameEnvironment = liveLink->environment;
+                artifact.value->gameEnvironment = prepareContext.environment;
                 if (!prepareOnly) launched = Script::LaunchMapTest(*artifact.value, update);
             }
         } catch (const std::exception&) {
@@ -354,7 +357,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         prepareOnly->testMap = prepared.testMap;
         prepareOnly->testMapSha256 = prepared.testMapSha256;
         prepareOnly->gameRoot = prepared.gameRoot;
-        prepareOnly->environment = liveLink->environment;
+        prepareOnly->environment = prepareContext.environment;
         prepareOnly->omittedObjects = omittedObjects;
         // 与启动计划判断是否经过启动器的条件一致（显示方式另算，不属于地图的需要）。
         if (prepared.useOwnedLuaRuntime) prepareOnly->launcherNeeds << tr("自带 Lua 运行环境");

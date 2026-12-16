@@ -41,6 +41,7 @@
 #include "PluginRuntime.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
 #include "War3MapCore/Plugins/CoreSlots.h"
+#include "../support/PluginPackageFixture.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "AgentWindow.h"
 #include "AgentConversationView.h"
@@ -665,6 +666,7 @@ private slots:
     void TestMapSnapshotPreservesSourceDirtyRevisionAndUndo();
     void TestMapSnapshotRejectsStaleInitializationScript();
     void ThirdPartyPluginRunsInMainWindow();
+    void MapTestPrepareHooksFollowWarVKPackage();
     void PluginFailureRollsBackEveryEditTool();
     void ApplicationIdentityUsesAudastraWithoutMigration();
     void WindowTitleTracksMapSaveUndoAndClose();
@@ -1432,6 +1434,73 @@ void NativeWorkbenchTests::StandardBrowsingIsReadOnlyAndHiddenSelectionKeepsMapT
 
 // 第三方 Lua 插件在真实主窗口里从头到尾：确认后加载，操作改地图带插件名、失败整次撤回、死循环按预算停下，
 // 面板绘制里不能改地图，插件 Agent 工具进同一张工具表，并受调用方当时的编辑权限约束。
+// mapTest.prepare 挂点（平台设计 §11.4 第 1 处）：WarVK 包在且入口开着时挂上它的“调用前”hook，链在启动后冻结；
+// 只准备联动测试时 hook 写三条 WARVK_ 环境变量和状态行备注。宿主核对：不在自己前缀下的去掉，改了别人的恢复。
+void NativeWorkbenchTests::MapTestPrepareHooksFollowWarVKPackage() {
+    using War3Map::QtApp::MapTestPrepareContext;
+    {
+        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
+        MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+        const auto hooks = window.mapTestPrepare_.Hooks();
+        QCOMPARE(hooks.size(), std::size_t{1});
+        QCOMPARE(QString::fromStdString(hooks[0].pluginId), QStringLiteral("warvk"));
+        QVERIFY(hooks[0].mode == War3Map::Plugins::PluginHookMode::Before);
+        QVERIFY(window.mapTestPrepare_.Frozen());
+        QCOMPARE(window.services_.Resolve<War3Map::QtApp::MapTestPrepareChain>("mapTest.prepare"), &window.mapTestPrepare_);
+        MapTestPrepareContext context{false, true, false, {}, {}};
+        QVERIFY(window.mapTestPrepare_.Call(context, [](MapTestPrepareContext&) { return War3Map::Status::Ok(); }).Succeeded());
+        QCOMPARE(context.environment.size(), std::size_t{3});
+        for (const auto& [key, value] : context.environment) QVERIFY(key.starts_with(L"WARVK_") && !value.empty());
+        QVERIFY(context.statusNotes == std::vector<std::string>{"WarVK 联动"});
+        QVERIFY(window.warvkPrepared_ && window.warvkPrepared_->pairing.environment == context.environment);
+        // 作者自己按的测试没勾联动：hook 什么都不写。
+        window.warvkPrepared_.reset();
+        MapTestPrepareContext plain{true, false, false, {}, {}};
+        QVERIFY(window.mapTestPrepare_.Call(plain, [](MapTestPrepareContext&) { return War3Map::Status::Ok(); }).Succeeded());
+        QVERIFY(plain.environment.empty() && plain.statusNotes.empty() && !window.warvkPrepared_);
+    }
+    {
+        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present, War3Map::Testing::WarVKEntries::DisabledByUser);
+        MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+        QVERIFY(window.mapTestPrepare_.Empty() && window.mapTestPrepare_.Frozen());
+    }
+    {
+        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Absent);
+        MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+        QVERIFY(window.mapTestPrepare_.Empty());
+    }
+    // 宿主对 hook 写的环境变量的核对（GuardMapTestPrepareStep）。
+    War3Map::QtApp::MapTestPrepareChain chain("mapTest.prepare");
+    std::vector<std::string> problems;
+    const auto problem = [&](std::string code, std::string) { problems.push_back(std::move(code)); };
+    QVERIFY(chain.AddStep({"first", "mapTest.prepare", "r", War3Map::Plugins::PluginHookMode::Before, 10},
+        War3Map::QtApp::GuardMapTestPrepareStep("first", true, [](MapTestPrepareContext& context) {
+            context.environment.push_back({L"FIRST_A", L"1"});
+            context.environment.push_back({L"OTHER_B", L"2"});
+            context.statusNotes.push_back("first");
+            return War3Map::Status::Ok();
+        }, problem)).Succeeded());
+    QVERIFY(chain.AddStep({"second", "mapTest.prepare", "r", War3Map::Plugins::PluginHookMode::Before, 0},
+        War3Map::QtApp::GuardMapTestPrepareStep("second", true, [](MapTestPrepareContext& context) {
+            context.environment.front().second = L"changed";
+            context.environment.push_back({L"SECOND_C", L"3"});
+            context.interactive = true;
+            return War3Map::Status::Ok();
+        }, problem)).Succeeded());
+    QVERIFY(chain.AddStep({"third", "mapTest.prepare", "r", War3Map::Plugins::PluginHookMode::Before, -5},
+        War3Map::QtApp::GuardMapTestPrepareStep("third", false, [](MapTestPrepareContext& context) {
+            context.environment.push_back({L"THIRD_D", L"4"});
+            return War3Map::Status::Ok();
+        }, problem)).Succeeded());
+    MapTestPrepareContext guarded{false, false, false, {}, {}};
+    QVERIFY(chain.Call(guarded, [](MapTestPrepareContext&) { return War3Map::Status::Ok(); }).Succeeded());
+    const std::vector<std::pair<std::wstring, std::wstring>> expected{{L"FIRST_A", L"1"}, {L"SECOND_C", L"3"}};
+    QVERIFY(guarded.environment == expected);
+    QVERIFY(!guarded.interactive);
+    QVERIFY(guarded.statusNotes == std::vector<std::string>{"first"});
+    QVERIFY(problems == (std::vector<std::string>{"PLUGIN_HOOK_ENV_PREFIX", "PLUGIN_HOOK_ENV_TOUCHED", "PLUGIN_HOOK_ENV_PREFIX"}));
+}
+
 void NativeWorkbenchTests::ThirdPartyPluginRunsInMainWindow() {
     QTemporaryDir fixture;
     QVERIFY(fixture.isValid());

@@ -138,6 +138,9 @@ void EditorParts::RegisterServices() {
     require(services_.Describe({std::string(Id::kScriptSections), "1.0.0", "core", "ScriptSectionRegistry", ServiceReplace::No, false}));
     require(services_.Describe({std::string(Id::kWorldRenderBackend), "2.0.0", "core", "War3RenderV2", ServiceReplace::Native, false}));
     require(services_.Describe({std::string(Id::kAgentTools), "1.0.0", "core", "LiveEditorTools and the standalone MCP tool list", ServiceReplace::No, false}));
+    require(services_.Register<War3Map::QtApp::MapTestPrepareChain>(
+        {std::string(Id::kMapTestPrepare), "1.0.0", "core", "MainWindow::StartMapTest, before hooks only", ServiceReplace::Unsafe, true},
+        &mapTestPrepare_));
 }
 
 EditorParts::~EditorParts() = default;

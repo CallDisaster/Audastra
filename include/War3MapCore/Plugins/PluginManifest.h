@@ -79,15 +79,6 @@ struct PluginLegacyNames {
     [[nodiscard]] bool Empty() const noexcept { return members.empty() && mcpToolNames.empty() && settingsKeys.empty(); }
 };
 
-// 危险层（平台设计 §8.2）：清单里先声明要挂的 hook，没声明的挂不上。
-enum class PluginHookMode : std::uint8_t { Around, Before, After, Replace };
-[[nodiscard]] std::string_view PluginHookModeName(PluginHookMode mode);
-struct PluginHookDecl {
-    std::string target;   // 服务 id，如 mapTest.prepare
-    PluginHookMode mode = PluginHookMode::Around;
-    std::string reason;   // 给作者看，出现在确认框和插件页
-    int priority = 0;     // 同一处多个 hook：priority 大的在外层，相同时按插件 id
-};
 struct PluginUnsafeDecl {
     std::vector<PluginHookDecl> hooks;
     std::vector<PluginVersion> testedEditors;  // 作者测过的编辑器版本；当前版本不在里面时默认不启用

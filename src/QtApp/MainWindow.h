@@ -351,6 +351,16 @@ private:
     QString StartMapTest(bool interactive, bool hiddenDesktop = false, WarVKLiveLinkPreparedTest* prepareOnly = nullptr);
     // WarVK 联动（WarVKLiveLinkActions.cpp）：作者按的测试勾了联动时，游戏启动后连上游戏里的 WarVK。
     void StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedObjects);
+    // 官方插件在 mapTest.prepare 上的 hook（WarVK 的联动配对，平台设计 §11.4 第 1 处）。启动时挂一次，挂完冻结链。
+    // WarVK 的原生联动代码还在编辑器里，这处 hook 是脚手架：通用的 mapTest.environment、mapTest.channels 插槽
+    // 做好以后迁过去。
+    void RegisterFirstPartyMapTestHooks();
+    struct WarVKPreparedLink {
+        War3Map::Services::WarVKLiveLinkPairing pairing;
+        std::size_t omittedObjects = 0;
+    };
+    // WarVK 的 hook 这一次测试建好的配对；StartMapTest 走完 hook 链后取走。
+    std::optional<WarVKPreparedLink> warvkPrepared_;
     void EndWarVKLiveLink();
     // 世界视口“按游戏投影”的近远面：联动连着且有游戏回传的镜头时用它，否则交还游戏默认值。
     void SyncWarVKClipPlanes();
