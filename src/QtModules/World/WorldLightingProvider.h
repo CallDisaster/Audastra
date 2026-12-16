@@ -41,7 +41,9 @@ struct WorldLightingHostData {
     // 崩溃标记的目录（插件账本旁）：lighting-<插件 id>-<PID>.marker，16 字节：第 0 字节是状态，第 8–15 字节是进程创建时间。
     // 每次调 create/evaluate/destroy 前把状态改成 1、返回后改成 0（映射内存，只改一个字节，不 flush）。
     // Load 时发现已结束的进程留下的 1（崩在提供者里，SEH 接不住的那种：__fastfail、堆损坏），删掉标记，本次运行不再载入它，
-    // 重启编辑器后再试。“已结束”按 PID 加创建时间判断（PID 会被复用）。空则不做。
+    // 重启编辑器后再试。“已结束”按 PID 加创建时间判断（PID 会被复用）。已结束进程留下的 0 顺手删掉；正常销毁时删自己的。
+    // 连续两次运行都崩在里面（lighting-<插件 id>.crashes 记次数和 DLL 的 SHA-256）就一直跳过，直到 DLL 换了（装了新版）。
+    // 用过提供者又正常结束的运行把次数清零。空则不做。
     std::filesystem::path crashMarkerDirectory;
 };
 

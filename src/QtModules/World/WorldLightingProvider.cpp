@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -121,13 +122,60 @@ bool WriterAlive(DWORD pid, std::optional<std::uint64_t> created) {
 std::mutex gRunSkipsMutex;
 std::vector<std::string> gRunSkips;
 
+struct CrashScan {
+    bool crashed = false;   // 有已结束的进程崩在提供者里（标记是 1）
+    bool cleanRun = false;  // 有已结束的进程用过提供者、没崩在里面（标记是 0：死在别处）
+};
+
+// 连续崩溃次数：lighting-<插件 id>.crashes，一行“次数 DLL 身份”。
+struct CrashRecord {
+    int count = 0;
+    std::string dll;
+};
+
+std::filesystem::path CrashRecordPath(const std::filesystem::path& directory, std::string_view pluginId) {
+    return directory / (L"lighting-" + std::wstring(pluginId.begin(), pluginId.end()) + L".crashes");
+}
+
+std::optional<CrashRecord> ReadCrashRecord(const std::filesystem::path& directory, std::string_view pluginId) {
+    std::ifstream file(CrashRecordPath(directory, pluginId), std::ios::binary);
+    CrashRecord record;
+    if (!file || !(file >> record.count >> record.dll) || record.count < 1) return std::nullopt;
+    return record;
+}
+
+void WriteCrashRecord(const std::filesystem::path& directory, std::string_view pluginId, const CrashRecord& record) {
+    std::ofstream(CrashRecordPath(directory, pluginId), std::ios::binary | std::ios::trunc) << record.count << ' ' << record.dll << '\n';
+}
+
+void ClearCrashRecord(const std::filesystem::path& directory, std::string_view pluginId) {
+    std::error_code ec;
+    std::filesystem::remove(CrashRecordPath(directory, pluginId), ec);
+}
+
+// DLL 的身份：安装清单里的 SHA-256；开发构建没有清单时用字节数和修改时间。
+std::string DllIdentity(const Plugins::InstalledPluginFile& dll) {
+    if (!dll.sha256.empty()) return dll.sha256;
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(dll.path, ec);
+    const auto time = std::filesystem::last_write_time(dll.path, ec).time_since_epoch().count();
+    return "size" + std::to_string(ec ? 0 : size) + "-time" + std::to_string(ec ? 0 : time);
+}
+
+CrashScan ScanCrashMarkers(const std::filesystem::path& directory, std::string_view pluginId);
+
 } // namespace
 
 bool WorldLightingProvider::TakeCrashMarkers(const std::filesystem::path& directory, std::string_view pluginId) {
+    return ScanCrashMarkers(directory, pluginId).crashed;
+}
+
+namespace {
+CrashScan ScanCrashMarkers(const std::filesystem::path& directory, std::string_view pluginId) {
+    CrashScan scan;
     std::error_code ec;
-    if (directory.empty() || !std::filesystem::is_directory(directory, ec)) return false;
+    if (directory.empty() || !std::filesystem::is_directory(directory, ec)) return scan;
     const auto prefix = MarkerPrefix(pluginId);
-    bool crashed = false;
     for (const auto& entry : std::filesystem::directory_iterator(directory, ec)) {
         const auto name = entry.path().filename().wstring();
         if (!name.starts_with(prefix) || !name.ends_with(L".marker")) continue;
@@ -144,32 +192,57 @@ bool WorldLightingProvider::TakeCrashMarkers(const std::filesystem::path& direct
         }
         const auto created = read == sizeof(bytes) && bytes.created != 0 ? std::optional<std::uint64_t>(bytes.created) : std::nullopt;
         if (WriterAlive(pid, created)) continue;  // 别的编辑器实例（或本进程）正在用
-        if (read >= 1 && bytes.state == '1') crashed = true;
-        std::filesystem::remove(entry.path(), ec);  // 结束了的进程留下的：用过就删
+        if (read >= 1 && bytes.state == '1') scan.crashed = true;
+        else if (read >= 1) scan.cleanRun = true;
+        std::filesystem::remove(entry.path(), ec);  // 结束了的进程留下的（0 和 1 都是）：用过就删
     }
-    return crashed;
+    return scan;
 }
+} // namespace
 
 std::unique_ptr<WorldLightingProvider> WorldLightingProvider::Load(const Plugins::InstalledPluginPackage& package,
     WorldLightingHostData host, std::string& error) {
     if (package.lightingProviders.empty()) { error = "插件包没有登记视口光照提供者"; return nullptr; }
     const auto& entry = package.lightingProviders.front();
-    // 标记处理一次就删；同一次运行里重开世界页也不再载入，重启编辑器后再试。
-    bool skipped = false, found = false;
+    // 标记处理一次就删；同一次运行里重开世界页也不再载入，重启编辑器后再试。连续两次运行都崩在里面就一直跳过，
+    // 直到 DLL 换了（每次启动都崩时不会一次崩、一次跳过地交替，每崩一次用户丢一次没保存的工作）。
+    bool skipped = false, firstInRun = false;
+    int crashes = 0;
     {
         const std::lock_guard lock(gRunSkipsMutex);
         skipped = std::find(gRunSkips.begin(), gRunSkips.end(), package.id) != gRunSkips.end();
-        if (!skipped && TakeCrashMarkers(host.crashMarkerDirectory, package.id)) {
-            gRunSkips.push_back(package.id);
-            skipped = found = true;
+        if (!skipped && !host.crashMarkerDirectory.empty()) {
+            const auto& directory = host.crashMarkerDirectory;
+            const auto identity = DllIdentity(entry.dll);
+            const auto scan = ScanCrashMarkers(directory, package.id);
+            auto record = ReadCrashRecord(directory, package.id);
+            if (record && record->dll != identity) {  // 装了新版：重新计
+                record.reset();
+                ClearCrashRecord(directory, package.id);
+            }
+            if (scan.crashed) {
+                crashes = (record ? record->count : 0) + 1;
+                WriteCrashRecord(directory, package.id, {crashes, identity});
+            } else if (record && record->count >= 2) {
+                crashes = record->count;
+            } else if (record && scan.cleanRun) {
+                ClearCrashRecord(directory, package.id);  // 中间有一次用过提供者、没崩在里面：不算连续
+            }
+            if (crashes > 0) {
+                gRunSkips.push_back(package.id);
+                skipped = firstInRun = true;
+            }
         }
+        if (skipped && !firstInRun)
+            if (const auto record = ReadCrashRecord(host.crashMarkerDirectory, package.id)) crashes = record->count;
     }
     if (skipped) {
-        error = "上次运行时编辑器崩在 " + entry.dll.path.filename().string() + " 里（插件“" + package.id
-            + "”的视口光照提供者），这次运行不载入它；重启编辑器后会再试";
-        if (found)
-            RunLog::Error(kLogArea, "插件“" + package.id + "”的视口光照提供者 " + entry.dll.path.filename().string()
-                + " 上次运行时崩溃（异常没能接住），这次运行不载入，重启编辑器后再试。");
+        const auto dll = entry.dll.path.filename().string();
+        error = crashes >= 2
+            ? "编辑器已连续 " + std::to_string(crashes) + " 次运行崩在 " + dll + " 里（插件“" + package.id
+                + "”的视口光照提供者），不再载入它；装了新版的插件后会再试"
+            : "上次运行时编辑器崩在 " + dll + " 里（插件“" + package.id + "”的视口光照提供者），这次运行不载入它；重启编辑器后会再试";
+        if (firstInRun) RunLog::Error(kLogArea, error + "。");
         return nullptr;
     }
     auto module = Plugins::LoadInstalledPluginModule(entry.dll);
@@ -269,6 +342,8 @@ WorldLightingProvider::~WorldLightingProvider() {
         table_->destroy(self_);
         SetMarker(false);
     }
+    // 用过提供者、正常销毁：这次运行没崩在里面，连续崩溃次数清零。
+    if (marker_ && !crashed_) ClearCrashRecord(data_.crashMarkerDirectory, pluginId_);
     if (marker_) {
         UnmapViewOfFile(markerView_);
         CloseHandle(static_cast<HANDLE>(markerMapping_));

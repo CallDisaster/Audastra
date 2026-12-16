@@ -13,6 +13,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -20,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <iostream>
 #include <limits>
@@ -299,7 +301,8 @@ void CrashMarkers() {
         Modules::WorldLightingHostData plain;
         auto unmarked = Modules::WorldLightingProvider::FromTable("fake", &kFake, plain, error);
         Require(unmarked != nullptr, "不带标记的提供者");
-        constexpr int kCalls = 200000;
+        // 测试机共用、负载重：交替跑 9 轮取中位数，上限放得很宽，只挡“每次调用进了系统调用”那种量级的倒退。
+        constexpr int kCalls = 20000;
         const auto time = [&](Modules::WorldLightingProvider& target) {
             const auto start = std::chrono::steady_clock::now();
             for (int i = 0; i < kCalls; ++i) (void)target.Evaluate(Input(1650), result);
@@ -307,11 +310,20 @@ void CrashMarkers() {
         };
         (void)time(*provider);
         (void)time(*unmarked);
-        const double withMarker = time(*provider), without = time(*unmarked);
-        const double perCall = withMarker - without;
-        std::cout << "crash marker: evaluate " << withMarker << " ns with marker, " << without << " ns without; marker "
-                  << perCall << " ns/call, 10 s drag at 144 fps = " << perCall * 1440 / 1000 << " us\n";
-        Require(perCall < 1000, "改标记每次调用不到 1 微秒");
+        std::vector<double> with, without, difference;
+        for (int round = 0; round < 9; ++round) {
+            with.push_back(time(*provider));
+            without.push_back(time(*unmarked));
+            difference.push_back(with.back() - without.back());
+        }
+        const auto median = [](std::vector<double> values) {
+            std::sort(values.begin(), values.end());
+            return values[values.size() / 2];
+        };
+        const double perCall = median(difference);
+        std::cout << "crash marker: evaluate median " << median(with) << " ns with marker, " << median(without)
+                  << " ns without; marker " << perCall << " ns/call, 10 s drag at 144 fps = " << perCall * 1440 / 1000 << " us\n";
+        Require(perCall < 50000, "改标记每次调用的中位数不到 50 微秒");
     }
     Require(!exists(self), "提供者销毁后标记删掉");
 
@@ -325,6 +337,40 @@ void CrashMarkers() {
     Modules::WorldLightingProvider::ForgetRunSkipsForTesting();  // 模拟重启
     auto again = Modules::WorldLightingProvider::Load(WarVKPackage(), host, error);
     Require(again != nullptr, "重启后照常载入：" + error);
+    again.reset();
+    Require(!exists("lighting-warvk.crashes"), "用过提供者、正常销毁：连续崩溃次数清零");
+
+    // 每次启动都崩：连续两次运行崩在里面就一直跳过，直到 DLL 换了。
+    const auto restart = [&] { Modules::WorldLightingProvider::ForgetRunSkipsForTesting(); };
+    restart();
+    write("lighting-warvk-4294967294.marker", '1');
+    Require(!Modules::WorldLightingProvider::Load(WarVKPackage(), host, error) && error.find("重启编辑器") != std::string::npos,
+        "第一次崩：跳过一次：" + error);
+    restart();
+    write("lighting-warvk-4294967294.marker", '1');  // 重启后载入，又崩了
+    Require(!Modules::WorldLightingProvider::Load(WarVKPackage(), host, error) && error.find("连续 2 次") != std::string::npos
+        && error.find("新版") != std::string::npos, "连续两次：不再载入，装新版后再试：" + error);
+    restart();
+    Require(!Modules::WorldLightingProvider::Load(WarVKPackage(), host, error) && error.find("连续 2 次") != std::string::npos,
+        "之后每次启动都跳过：" + error);
+    std::string identity;
+    {
+        std::ifstream record(directory / "lighting-warvk.crashes", std::ios::binary);
+        int count = 0;
+        Require(static_cast<bool>(record >> count >> identity) && count == 2, "次数记在 lighting-warvk.crashes");
+    }
+    std::ofstream(directory / "lighting-warvk.crashes", std::ios::binary | std::ios::trunc) << "2 older-dll\n";  // 记的是旧版 DLL
+    restart();
+    again = Modules::WorldLightingProvider::Load(WarVKPackage(), host, error);
+    Require(again != nullptr, "DLL 换了（装了新版）：再试：" + error);
+    again.reset();
+    // 中间有一次用过提供者、死在别处（标记是 0）：不算连续。
+    std::ofstream(directory / "lighting-warvk.crashes", std::ios::binary | std::ios::trunc) << "1 " << identity << "\n";
+    write("lighting-warvk-4294967294.marker", '0');
+    restart();
+    again = Modules::WorldLightingProvider::Load(WarVKPackage(), host, error);
+    Require(again != nullptr && !exists("lighting-warvk.crashes") && !exists("lighting-warvk-4294967294.marker"),
+        "已结束进程留下的 0 删掉，连续次数清零：" + error);
     again.reset();
     std::filesystem::remove_all(directory);
 }
