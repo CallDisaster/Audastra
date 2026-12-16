@@ -287,6 +287,19 @@ target_compile_options(war3-map-world-lighting-contract-tests PRIVATE /W4 /permi
 add_test(NAME plugins-contract-world-lighting COMMAND war3-map-world-lighting-contract-tests)
 set_tests_properties(plugins-contract-world-lighting PROPERTIES TIMEOUT 60)
 
+# world.lighting 宿主（世界页的 WorldLightingProvider，不依赖 Qt）的规则，以及真载入 WarVK 的 warvk-lighting.dll
+# 和宿主一侧原来的算法逐字节相同。
+add_executable(war3-map-world-lighting-provider-tests WorldLightingProviderTests.cpp
+    "${PROJECT_SOURCE_DIR}/src/QtModules/World/WorldLightingProvider.cpp")
+target_include_directories(war3-map-world-lighting-provider-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtModules/World")
+target_link_libraries(war3-map-world-lighting-provider-tests PRIVATE War3MapEditor::Plugins War3MapEditor::RenderSupport War3MapEditor::WarVKLighting)
+add_dependencies(war3-map-world-lighting-provider-tests warvk-lighting)
+target_compile_definitions(war3-map-world-lighting-provider-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN
+    AUDASTRA_WARVK_LIGHTING_DLL="$<TARGET_FILE:warvk-lighting>")
+target_compile_options(war3-map-world-lighting-provider-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME qt-world-lighting-provider COMMAND war3-map-world-lighting-provider-tests)
+set_tests_properties(qt-world-lighting-provider PROPERTIES TIMEOUT 60)
+
 # 太阳阴影逐级联裁剪的判定：盒子外接范围、各侧与远端、近端不裁、非仿射矩阵与随机逐角对照。
 add_executable(war3-map-shadow-caster-cull-tests ShadowCasterCullTests.cpp)
 target_include_directories(war3-map-shadow-caster-cull-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/Render/Backend")
