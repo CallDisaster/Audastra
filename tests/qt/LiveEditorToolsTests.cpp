@@ -668,7 +668,8 @@ void LiveEditorToolsTests::OnlyLiveToolsAndActualCatalogAreExposed() {
             if (id != QStringLiteral("core") && id != QStringLiteral("warvk")) continue;
             QCOMPARE(plugin.value("state").toString(), QStringLiteral("active"));
             QCOMPARE(plugin.value("location").toString(), id == QStringLiteral("core") ? QStringLiteral("builtin") : QStringLiteral("installed"));
-            QVERIFY(!plugin.contains("granted") && !plugin.contains("state_reason"));
+            QVERIFY2(!plugin.contains("granted") && !plugin.contains("state_reason"),
+                qPrintable(QJsonDocument(plugin).toJson(QJsonDocument::Compact)));
             if (id == QStringLiteral("core")) QVERIFY(!plugin.contains("permissions"));
             QCOMPARE(plugin.contains("log"), id != QStringLiteral("core"));
             if (plugin.contains("log")) QVERIFY(plugin.value("log").toString().endsWith(QStringLiteral("plugin-state/warvk/log.txt")));
@@ -3938,7 +3939,8 @@ void LiveEditorToolsTests::PluginMapSettingsStoreMatchesWarVKAndKeepsUnknownKeys
     const auto demo = f.project.QueryPluginMapSettings("demo");
     QVERIFY2(demo.Succeeded() && demo.value->memberPresent, qPrintable(Explain(demo.diagnostics)));
     QCOMPARE(QString::fromStdString(demo.value->value), QStringLiteral(R"({"count":3,"mode":"a","zeta":{"from":"2.0"}})"));
-    const auto undoBefore = settingsUndo->count();
+    // 上面撤销过一步，栈里还有一条可重做的：新的一条接在当前位置后面（重做分支丢弃），按 index 比。
+    const auto undoBefore = settingsUndo->index();
     QVERIFY(f.project.EditPluginMapSettings("demo", R"({"mode":"b","count":3,"zeta":{"from":"2.0"}})", QStringLiteral("示例改模式")).Succeeded());
     QCOMPARE(settingsUndo->count(), undoBefore + 1);
     QCOMPARE(settingsUndo->undoText(), QStringLiteral("示例改模式"));

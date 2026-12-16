@@ -234,8 +234,11 @@ std::vector<PluginRecord> ScanPluginCatalog(const PluginCatalogOptions& options)
     for (const auto& package : installed.packages) {
         auto record = ReadCandidate(PluginLocation::Installed, package.root, options);
         record.version = package.version;
-        record.state = record.manifest && record.state != PluginState::Invalid
-            ? (PluginEntriesDisabledByUser(package.id) ? PluginState::Disabled : PluginState::Active) : PluginState::Invalid;
+        const bool valid = record.manifest && record.state != PluginState::Invalid;
+        record.state = valid ? (PluginEntriesDisabledByUser(package.id) ? PluginState::Disabled : PluginState::Active) : PluginState::Invalid;
+        // 第三方插件的门槛（启用名单、授权、危险层没测过本版）不管官方插件包：状态按上面定，那些门槛留下的说明一并去掉，
+        // 不在插件页和插件列表里显示成原因。
+        if (valid) record.diagnostics.clear();
         records.push_back(std::move(record));
     }
     for (const auto& problem : installed.problems) {

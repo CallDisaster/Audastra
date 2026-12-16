@@ -509,7 +509,16 @@ void MapSettingsModuleTests::PluginSectionsUseStableKeys() {
     auto members = ReferencedSettingsMembers(); QVERIFY(!members.empty());
     members.push_back({"audastra\\demo\\settings.json", TextBytes(R"({"mode":"b","zeta":1,"omega":[2]})")});
     members.push_back({"audastra\\ghost\\data.ini", TextBytes("x=1\n")});
-    QtProject::EditorProject project; OpenMembers(project, members);
+    // 不在的插件的数据按归档里的成员找（导入文件列表），所以要真的地图文件，不能只给文档。
+    QTemporaryDir dir; QVERIFY(dir.isValid());
+    const auto source = std::filesystem::path(dir.filePath("plugin-sections.w3x").toStdWString());
+    QVERIFY(WriteVerifiedArchive(source, members).Succeeded());
+    auto archive = MapArchiveSession::Open(source); QVERIFY(archive.Succeeded());
+    QtProject::EditorProject project;
+    project.archiveSession_ = std::make_shared<MapArchiveSession>(std::move(*archive.value));
+    project.sourceArchivePath_ = source;
+    OpenMembers(project, members);
+    project.ResetEditTracking();
 
     Modules::MapSettingsModule module(project);
     module.RestoreViewState(QJsonObject{{"section", 5}, {"rawFields", false}});  // 旧版本存的序号 5 是 WarVK
@@ -649,7 +658,8 @@ void MapSettingsModuleTests::NarrowLayoutKeepsDraftNavigationAndActions() {
             else sections->setCurrentRow(section);
             QApplication::processEvents();
             QCOMPARE(pages->currentIndex(), section);
-            QCOMPARE(module.SaveViewState().value("section").toInt(), section);
+            // 视图状态按分组的键记（R4 第 9 步），不再写序号。
+            QCOMPARE(module.SectionIndex(module.SaveViewState().value("sectionKey").toString()), section);
             QCOMPARE(qobject_cast<QScrollArea*>(pages->currentWidget())->horizontalScrollBar()->maximum(), 0);
         }
         QVERIFY(module.Reveal({"map-settings", "general", "", {}}));

@@ -12,6 +12,7 @@
 #include "War3MapCore/Render/WarVKLightingPreview.h"
 
 #include <windows.h>
+#include <share.h>
 
 #include <algorithm>
 #include <array>
@@ -286,8 +287,9 @@ void CrashMarkers() {
         Require(provider && exists(self), "提供者活着时有本进程的标记");
         Modules::WorldLightingResult result;
         Require(provider->Evaluate(Input(1650), result) == 0, "带标记照常算");
-        std::FILE* file = nullptr;
-        Require(_wfopen_s(&file, (directory / self).c_str(), L"rb") == 0 && file, "读本进程的标记");
+        // 提供者开着写权限：要允许别人写的共享方式才打得开（_wfopen_s 读时拒绝别人写）。
+        std::FILE* file = _wfsopen((directory / self).c_str(), L"rb", _SH_DENYNO);
+        Require(file != nullptr, "读本进程的标记");
         unsigned char bytes[16]{};
         const auto read = std::fread(bytes, 1, sizeof(bytes), file);
         std::fclose(file);

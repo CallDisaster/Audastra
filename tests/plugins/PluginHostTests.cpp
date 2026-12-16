@@ -286,6 +286,7 @@ void TestHookChain() {
             "chain order: priority first, then plugin id");
         std::vector<std::string> records;
         chain.SetCallRecorder([&](const HookInfo* current) { records.push_back(current ? current->pluginId : "-"); });
+        call = Call{};  // 上面空链那次已经跑过 base
         Require(chain.Call(call, base).Succeeded() && call.value == 10
                 && call.trace == std::vector<std::string>{"top", "mid>", "zed", "base", "alpha", "<mid"},
             "before / around / after run in chain order around the base");
