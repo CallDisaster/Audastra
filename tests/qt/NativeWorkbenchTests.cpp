@@ -42,6 +42,7 @@
 #include "War3MapCore/Plugins/PluginConsent.h"
 #include "War3MapCore/Plugins/CoreSlots.h"
 #include "War3MapCore/Plugins/PluginDescription.h"
+#include "EditorPluginReliability.h"
 #include "../support/PluginPackageFixture.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "AgentWindow.h"
@@ -1572,6 +1573,10 @@ void NativeWorkbenchTests::TroublemakerLeavesWarVKPrepareAlone() {
     const auto summaries = War3Map::Plugins::PluginInternalsSummaries(War3Map::QtApp::ScanEditorPlugins());
     QVERIFY(std::any_of(summaries.begin(), summaries.end(), [](const std::string& text) {
         return text == "mapTest.prepare（调用前），和 warvk 在同一处"; }));
+    // 错误报告的“插件”一节写明它的底层改动。
+    const auto section = War3Map::QtApp::PluginErrorReportSection();
+    QVERIFY(std::any_of(section.rows.begin(), section.rows.end(), [](const auto& row) {
+        return row.first == "troublemaker" && row.second.find("底层改动：mapTest.prepare（调用前）") != std::string::npos; }));
     window.warvkPrepared_.reset();
 }
 

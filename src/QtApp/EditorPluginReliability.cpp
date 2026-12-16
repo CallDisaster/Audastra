@@ -321,11 +321,17 @@ bool PluginRenderBackendFellBack(std::string_view backendId) {
 
 Feedback::ErrorReportSection PluginErrorReportSection() {
     Feedback::ErrorReportSection section{"插件", {}};
-    section.rows.emplace_back("安全模式", !PluginSafeMode() ? std::string("否")
-        : PluginSafeModeAutomatic() ? std::string("是（自动）") : std::string("是（启动参数）"));
-    for (const auto& record : ScanEditorPlugins())
+    section.rows.emplace_back("安全模式", PluginSafeMode() ? (PluginSafeModeAutomatic() ? std::string("是（自动）") : std::string("是（启动参数）"))
+        : PluginSafeModeUnsafe() ? std::string("停用底层改动（自动）") : std::string("否"));
+    const auto records = ScanEditorPlugins();
+    // 平台设计 §8.4：错误报告写明本次运行有哪些改动编辑器底层的插件和它们的 hook。
+    const auto internals = Plugins::PluginInternalsSummaries(records);
+    for (std::size_t index = 0; index < records.size(); ++index) {
+        const auto& record = records[index];
         section.rows.emplace_back(record.id, (record.version.empty() ? std::string("无版本") : record.version) + "，"
-            + PluginStateLabel(record.state).toStdString() + "，" + PluginLocationLabel(record.location).toStdString());
+            + PluginStateLabel(record.state).toStdString() + "，" + PluginLocationLabel(record.location).toStdString()
+            + (internals[index].empty() ? std::string() : "，底层改动：" + internals[index]));
+    }
     const auto last = Plugins::LastPluginCall();
     section.rows.emplace_back("最后一次插件调用", last ? last->pluginId + " " + last->contribution
         + (last->contributionId.empty() ? "" : "/" + last->contributionId) : std::string("无"));
