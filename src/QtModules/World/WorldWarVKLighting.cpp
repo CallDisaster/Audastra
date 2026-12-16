@@ -13,6 +13,7 @@
 #include <QJsonObject>
 #include <QPushButton>
 #include <QSettings>
+#include "../../QtCommon/PluginEditorSettings.h"
 #include <QSignalBlocker>
 #include <QThread>
 #include <QTime>
@@ -24,9 +25,10 @@
 namespace War3Map::Modules {
 namespace {
 
-const QString kSettingKey = QStringLiteral("world/warvkLighting");
-const QString kShadowKey = QStringLiteral("world/warvkSunShadows");
-const QString kShadowResolutionKey = QStringLiteral("world/warvkShadowResolution");
+// WarVK 插件的编辑器设置（旧键 world/warvkLighting 等启动时迁移过来一次，见插件清单 legacy.settingsKeys）。
+const QString kSettingKey = QtCommon::PluginSettingsFullKey(Plugins::kWarVKPluginId, Plugins::WarVKSettings::kLighting);
+const QString kShadowKey = QtCommon::PluginSettingsFullKey(Plugins::kWarVKPluginId, Plugins::WarVKSettings::kSunShadows);
+const QString kShadowResolutionKey = QtCommon::PluginSettingsFullKey(Plugins::kWarVKPluginId, Plugins::WarVKSettings::kShadowResolution);
 
 bool ValidShadowResolution(std::uint32_t resolution) { return resolution == 0 || resolution == 2048 || resolution == 1024; }
 
@@ -94,14 +96,15 @@ float WorldModule::WarVKLightingHours() const {
 void WorldModule::LoadWarVKLightingSetting() {
     const QSettings settings;
     // 作者 12-09：WarVK 光照默认打开。只在 WarVK 包装着且启用、视口支持时生效（WarVKLightingActive）。
-    warvkLighting_ = settings.value(kSettingKey, true).toBool();
-    warvkSunShadows_ = settings.value(kShadowKey, true).toBool();
-    const auto resolution = settings.value(kShadowResolutionKey, 0u).toUInt();
-    warvkShadowResolution_ = ValidShadowResolution(resolution) ? resolution : 0u;
+    warvkLighting_ = QtCommon::PluginSettingBool(settings, kSettingKey, true);
+    warvkSunShadows_ = QtCommon::PluginSettingBool(settings, kShadowKey, true);
+    const auto resolution = QtCommon::PluginSettingInteger(settings, kShadowResolutionKey, 0);
+    warvkShadowResolution_ = resolution > 0 && resolution <= 0xffffffffll && ValidShadowResolution(static_cast<std::uint32_t>(resolution))
+        ? static_cast<std::uint32_t>(resolution) : 0u;
 }
 
 void WorldModule::SetWarVKSunShadowsEnabled(bool enabled, bool persist) {
-    if (persist) QSettings{}.setValue(kShadowKey, enabled);
+    if (persist) { QSettings settings; QtCommon::SetPluginSetting(settings, kShadowKey, enabled); }
     if (enabled == warvkSunShadows_) { SyncWarVKLightingControls(); return; }
     warvkSunShadows_ = enabled;
     ApplyWarVKLighting();
@@ -109,7 +112,7 @@ void WorldModule::SetWarVKSunShadowsEnabled(bool enabled, bool persist) {
 
 bool WorldModule::SetWarVKShadowResolution(std::uint32_t resolution, bool persist) {
     if (!ValidShadowResolution(resolution)) { SyncWarVKLightingControls(); return false; }
-    if (persist) QSettings{}.setValue(kShadowResolutionKey, resolution);
+    if (persist) { QSettings settings; QtCommon::SetPluginSetting(settings, kShadowResolutionKey, static_cast<double>(resolution)); }
     if (resolution == warvkShadowResolution_) { SyncWarVKLightingControls(); return true; }
     warvkShadowResolution_ = resolution;
     ApplyWarVKLighting();
@@ -117,7 +120,7 @@ bool WorldModule::SetWarVKShadowResolution(std::uint32_t resolution, bool persis
 }
 
 void WorldModule::SetWarVKLighting(bool enabled, bool persist) {
-    if (persist) QSettings{}.setValue(kSettingKey, enabled);
+    if (persist) { QSettings settings; QtCommon::SetPluginSetting(settings, kSettingKey, enabled); }
     if (enabled == warvkLighting_) { SyncWarVKLightingControls(); return; }
     warvkLighting_ = enabled;
     ApplyWarVKLighting();

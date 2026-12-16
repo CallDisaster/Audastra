@@ -11,6 +11,7 @@
 #include "EditorPluginReliability.h"
 #include "../QtCommon/ApplicationPaths.h"
 #include "../QtCommon/PluginEntrySettings.h"
+#include "../QtCommon/PluginEditorSettings.h"
 #include "War3MapCore/Update/UpdateInstaller.h"
 #include "War3MapCore/ApplicationPaths.h"
 #include "War3MapCore/Plugins/InstalledPluginPackages.h"
@@ -114,6 +115,11 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     // 安装目录里的官方插件包（预览版的 WarVK）：同样在建任何界面和工具之前登记一次，之后不再变。
     War3Map::Plugins::RegisterInstalledPluginPackages(War3Map::CurrentInstallationRoot(),
         War3Map::Plugins::EditorPluginVersion(War3Map::BuildInfo::Version));
+    // 官方插件从编辑器自己的设置键搬进插件设置（清单 legacy.settingsKeys）：每个插件只迁移一次，旧键不删。
+    {
+        auto settings = War3Map::QtCommon::OpenEditorSettings();
+        (void)War3Map::QtCommon::MigrateLegacyPluginSettings(settings, War3Map::Plugins::RegisteredInstalledPluginPackages().packages);
+    }
 
     // Qt 自带对话框和标准按钮跟随系统中文；业务文案仍由源码中的中文 tr() 提供。
     // qt_*.qm 是元目录，覆盖 qtbase 与多媒体等模块。

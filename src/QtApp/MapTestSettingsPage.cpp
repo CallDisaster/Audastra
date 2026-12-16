@@ -5,6 +5,7 @@
 #include "../QtCommon/LocalConsentPreference.h"
 #include "../QtCommon/MapBackupPaths.h"
 #include "../QtCommon/MapTestDisplayPreference.h"
+#include "../QtCommon/PluginEditorSettings.h"
 #include "MapBackupMigrationService.h"
 
 #include <QCheckBox>
@@ -163,7 +164,8 @@ MapTestSettingsPage::MapTestSettingsPage(
             Plugins::kWarVKPluginId, Plugins::WarVKUi::kLiveLink)) {
         warvkLiveLink_ = new QCheckBox(QString::fromStdString(entry->item.title), testGroup);
         warvkLiveLink_->setObjectName(QString::fromStdString(entry->item.objectName));
-        warvkLiveLink_->setChecked(stored.value(QStringLiteral("mapTest/warvkLiveLink"), false).toBool());
+        warvkLiveLink_->setChecked(QtCommon::PluginSettingBool(stored,
+            QtCommon::PluginSettingsFullKey(Plugins::kWarVKPluginId, Plugins::WarVKSettings::kLiveLink), false));
         testForm->addRow(warvkLiveLink_);
     }
     hluaFrameworkRoot_=new QLineEdit(stored.value("hlua/frameworkRoot").toString(),testGroup);

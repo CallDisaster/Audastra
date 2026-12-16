@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace War3Map::Plugins {
@@ -21,6 +22,13 @@ namespace War3Map::Plugins {
 // 编辑器自身登记的内置贡献都归在 core 名下；warvk 是第一个官方插件，随预览版以插件包装在 <安装根>/plugins/warvk。
 inline constexpr std::string_view kCorePluginId = "core";
 inline constexpr std::string_view kWarVKPluginId = "warvk";
+// WarVK 的编辑器设置：插件设置 plugins/settings/warvk/<键> 里的键（清单 legacy.settingsKeys 写了各自的旧键）。
+namespace WarVKSettings {
+inline constexpr std::string_view kLiveLink = "liveLink";
+inline constexpr std::string_view kLighting = "lighting";
+inline constexpr std::string_view kSunShadows = "sunShadows";
+inline constexpr std::string_view kShadowResolution = "shadowResolution";
+} // namespace WarVKSettings
 // 官方插件名单：编辑器发布方出的插件，以插件包装在安装目录，启动时登记。正式版可能不带。
 inline constexpr std::string_view kOfficialPluginIds[]{kWarVKPluginId};
 
@@ -46,6 +54,8 @@ struct InstalledPluginPackage {
     std::vector<InstalledRenderBackend> renderBackends;
     std::vector<std::filesystem::path> skills;  // 包里 Skill 文件的完整路径
     std::optional<InstalledMapSettings> mapSettings;
+    // 清单 legacy.settingsKeys：旧编辑器设置键 → 插件设置新键，启动时迁移一次（QtCommon/PluginEditorSettings.h）。
+    std::vector<std::pair<std::string, std::string>> legacySettings;
 };
 // 核对没过的包，按不在处理。visible：安装清单列了这个包却对不上（装坏了），启动时要让作者看见；
 // 安装清单没列（例如拷进正式版的）只在插件页写原因。

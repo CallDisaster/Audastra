@@ -8,6 +8,7 @@
 #include "../QtCommon/ApplicationPaths.h"
 #include "../QtCommon/LocalConsentPreference.h"
 #include "../QtCommon/MapTestDisplayPreference.h"
+#include "../QtCommon/PluginEditorSettings.h"
 
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/HLua/Test.h"
@@ -150,7 +151,8 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     // 管道名经启动器（或调用方）的环境变量交给游戏。作者的测试配对失败不挡测试，只记一条警告。
     std::optional<Services::WarVKLiveLinkPairing> liveLink;
     if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId) && (prepareOnly
-            || (interactive && settings.value(QStringLiteral("mapTest/warvkLiveLink"), false).toBool()))) {
+            || (interactive && QtCommon::PluginSettingBool(settings,
+                QtCommon::PluginSettingsFullKey(War3Map::Plugins::kWarVKPluginId, War3Map::Plugins::WarVKSettings::kLiveLink), false)))) {
         auto pairing = Services::CreateWarVKLiveLinkPairing();
         if (pairing.Succeeded() && pairing.value) liveLink = std::move(*pairing.value);
         else for (const auto& diagnostic : pairing.diagnostics)

@@ -144,7 +144,8 @@ void TestManifestParsing() {
         "\"runtimes\":{\"native\":{\"dll\":\"bin/demo.dll\",\"abi\":1},\"lua\":{\"main\":\"lua/main.lua\"},"
         "\"process\":{\"exe\":\"tools/demo.exe\",\"protocol\":\"mcp\"}},"
         "\"permissions\":[\"map.read\",\"map.save\",\"game.env\"],"
-        "\"legacy\":{\"members\":[\"audastra\\\\old.ini\"],\"mcpToolNames\":[\"map_old_get\"]},"
+        "\"legacy\":{\"members\":[\"audastra\\\\old.ini\"],\"mcpToolNames\":[\"map_old_get\"],"
+        "\"settingsKeys\":{\"world/demoOld\":\"old\",\"mapTest/demoFlag\":\"test/flag\"}},"
         "\"contributes\":{\"commands\":[{\"id\":\"run\",\"title\":\"Run\",\"handler\":\"run\"}]},"
         "\"description\":\"示例\",\"l10n\":\"i18n\",\"help\":\"help.md\""));
     Require(full.Succeeded(), "full manifest parses");
@@ -153,6 +154,13 @@ void TestManifestParsing() {
     Require(full.value->permissions.size() == 3 && full.value->permissions[2] == PluginPermission::GameEnv, "permissions kept");
     Require(full.value->dependencies.size() == 1 && full.value->dependencies[0].id == "warvk", "dependencies kept");
     Require(full.value->legacy.members.size() == 1 && full.value->legacy.mcpToolNames.size() == 1, "legacy kept");
+    Require(full.value->legacy.settingsKeys.size() == 2 && full.value->legacy.settingsKeys[1].first == "world/demoOld"
+            && full.value->legacy.settingsKeys[1].second == "old", "legacy settings keys kept as old → new pairs");
+    // 旧设置键：对象“旧键: 新键”；旧键不能是插件命名空间里的键，新键要过插件设置键的检查。
+    for (const char* bad : {"[\"world/x\"]", "{\"world/x\":1}", "{\"plugins/settings/x/y\":\"y\"}", "{\"\":\"y\"}",
+             "{\"world/x\":\"../y\"}", "{\"world/x\":\"\"}"})
+        Require(!Parse(Manifest("demo", std::string(",\"legacy\":{\"settingsKeys\":") + bad + "}")).Succeeded(),
+            std::string("bad legacy settings keys rejected: ") + bad);
     Require(full.value->contributes.commands.size() == 1 && full.value->contributes.commands[0].handler == "run"
             && full.value->description == "示例" && full.value->editor,
         "contributes parsed");
@@ -1424,6 +1432,10 @@ int CheckAssembledPackage(const std::filesystem::path& directory, std::string_vi
     Require(scanned.packages[0].mapSettings && scanned.packages[0].mapSettings->member == "audastra\\warvk.ini"
             && scanned.packages[0].mapSettings->schema && !scanned.packages[0].mapSettings->schema->empty(),
         "assembled warvk package declares its map settings");
+    // R4：编辑器设置的旧键（启动时迁移到 plugins/settings/warvk/…）。
+    Require(scanned.packages[0].legacySettings.size() == 4 && scanned.packages[0].legacySettings[0].second == "liveLink"
+            && scanned.packages[0].legacySettings[0].first == "mapTest/warvkLiveLink",
+        "assembled warvk package declares its legacy editor settings");
     for (const auto& backend : scanned.packages[0].renderBackends)
         Require(backend.dll.path.parent_path() == directory / "plugins" / "warvk" / "bin", "backend lives in the package bin folder");
     // 便携包根（有 manifest.json）下程序在 bin 里；开发构建程序就在这个目录。

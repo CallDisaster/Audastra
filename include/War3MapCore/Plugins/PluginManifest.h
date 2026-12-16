@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace War3Map::Plugins {
@@ -72,7 +73,9 @@ struct PluginDependency {
 
 // 只有官方插件可用：沿用已发布的成员路径、MCP 工具名和设置键，不受 id 命名空间约束。
 struct PluginLegacyNames {
-    std::vector<std::string> members, mcpToolNames, settingsKeys;
+    std::vector<std::string> members, mcpToolNames;
+    // 旧的编辑器设置键 → 插件设置里的新键（plugins/settings/<id>/<新键>）：启动时把旧值迁移一次，之后只读新键。
+    std::vector<std::pair<std::string, std::string>> settingsKeys;
     [[nodiscard]] bool Empty() const noexcept { return members.empty() && mcpToolNames.empty() && settingsKeys.empty(); }
 };
 

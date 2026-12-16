@@ -48,7 +48,8 @@
       "properties": {
         "members": { "$ref": "#/$defs/names" },
         "mcpToolNames": { "$ref": "#/$defs/names" },
-        "settingsKeys": { "$ref": "#/$defs/names" }
+        "settingsKeys": { "type": "object", "maxProperties": 32, "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "description": "旧的编辑器设置键 → 插件设置里的新键；启动时迁移一次，之后只读新键" }
       }
     },
     "contributes": { "$ref": "#/$defs/contributes" },

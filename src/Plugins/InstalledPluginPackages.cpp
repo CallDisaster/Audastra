@@ -172,6 +172,7 @@ PackageScan ScanPackage(std::string_view id, const std::filesystem::path& plugin
         package.mapSettings = InstalledMapSettings{settings.title, MapSettingsMemberPath(id, settings),
             std::make_shared<const std::vector<std::byte>>(std::move(*bytes.value))};
     }
+    package.legacySettings = manifest.value->legacy.settingsKeys;
     scan.package = std::move(package);
     return scan;
 }

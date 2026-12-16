@@ -6,6 +6,7 @@
 #include "War3MapCore/Render/RenderAdapters.h"
 #include "../QtCommon/MapBackupPaths.h"
 #include "../QtCommon/ApplicationPaths.h"
+#include "../QtCommon/PluginEditorSettings.h"
 
 #include <QFile>
 #include <QDir>
@@ -225,7 +226,10 @@ bool ApplicationSettingsCommit::Commit(QSettings& preferences, const AgentSettin
     if (services.mapTestWindowMode) keys.push_back({QStringLiteral("mapTest/windowMode"), {}, *services.mapTestWindowMode});
     if (services.mapTestCursorLock) keys.push_back({QStringLiteral("mapTest/cursorLock"), {}, *services.mapTestCursorLock});
     if (services.mapTestRenderer) keys.push_back({QStringLiteral("mapTest/renderer"), {}, *services.mapTestRenderer});
-    if (services.mapTestWarVKLiveLink) keys.push_back({QStringLiteral("mapTest/warvkLiveLink"), {}, *services.mapTestWarVKLiveLink});
+    // WarVK 联动开关存在插件设置里（JSON 文本）；旧键 mapTest/warvkLiveLink 启动时迁移一次后不再写。
+    if (services.mapTestWarVKLiveLink)
+        keys.push_back({QtCommon::PluginSettingsFullKey(Plugins::kWarVKPluginId, Plugins::WarVKSettings::kLiveLink), {},
+            QtCommon::PluginSettingText(*services.mapTestWarVKLiveLink)});
     if (services.recoveryEnabled) keys.push_back({QString::fromLatin1(kRecoveryEnabledSettingsKey), {}, *services.recoveryEnabled});
     if (services.recoveryIntervalMinutes) keys.push_back({QString::fromLatin1(kRecoveryIntervalSettingsKey), {}, *services.recoveryIntervalMinutes});
     if (services.worldEffectQuality) keys.push_back({QStringLiteral("world/effectQuality"), {}, *services.worldEffectQuality});

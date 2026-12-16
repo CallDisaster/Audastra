@@ -1,6 +1,7 @@
 // 插件清单解析与校验：字段严格、路径不能越出插件目录、id 不与编辑器已有前缀重名。
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
+#include "War3MapCore/Plugins/PluginConsent.h"
 
 #include "ContributionsJson.h"
 
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 
 namespace War3Map::Plugins {
@@ -308,9 +310,26 @@ Output ParsePluginManifest(std::span<const std::byte> bytes) {
             output = std::move(*values);
             return true;
         };
-        if (!read("members", manifest.legacy.members) || !read("mcpToolNames", manifest.legacy.mcpToolNames)
-            || !read("settingsKeys", manifest.legacy.settingsKeys))
-            return Fail("PLUGIN_MANIFEST_FIELD", "legacy 的每一项都必须是非空字符串数组。");
+        if (!read("members", manifest.legacy.members) || !read("mcpToolNames", manifest.legacy.mcpToolNames))
+            return Fail("PLUGIN_MANIFEST_FIELD", "legacy 的 members、mcpToolNames 都必须是非空字符串数组。");
+        if (legacy.contains("settingsKeys")) {
+            const auto& keys = legacy["settingsKeys"];
+            if (!keys.is_object() || keys.size() > 32)
+                return Fail("PLUGIN_MANIFEST_FIELD", "legacy.settingsKeys 是“旧键: 新键”的对象，最多 32 项。");
+            for (auto item = keys.begin(); item != keys.end(); ++item) {
+                const auto& old = item.key();
+                // 旧键是编辑器自己的设置名：不能是插件命名空间（plugins/…）里的键，也不能有控制字符。
+                auto lowered = old;
+                std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                const bool badOld = old.empty() || old.size() > 200 || lowered.starts_with("plugins/") || lowered.starts_with("plugins\\")
+                    || std::any_of(old.begin(), old.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+                if (badOld || !item->is_string())
+                    return Fail("PLUGIN_MANIFEST_FIELD", "legacy.settingsKeys 的“" + old + "”不能迁移：旧键要是编辑器设置名，新键要是字符串。");
+                const auto next = item->get<std::string>();
+                if (const auto checked = PluginSettingsKey(manifest.id, next); !checked.Succeeded()) return {std::nullopt, checked.diagnostics};
+                manifest.legacy.settingsKeys.emplace_back(old, next);
+            }
+        }
     }
 
     if (HasField(root, "contributes")) {

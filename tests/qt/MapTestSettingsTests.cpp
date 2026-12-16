@@ -1,5 +1,6 @@
 #include "MapTestSettingsPage.h"
 #include "../../src/QtCommon/MapBackupPaths.h"
+#include "../../src/QtCommon/PluginEditorSettings.h"
 #include "../../src/QtProject/MapSavePreferences.h"
 #include "War3MapCore/Hash.h"
 #include "../support/PluginPackageFixture.h"
@@ -223,6 +224,19 @@ void MapTestSettingsTests::StoredValuesAndUnlimitedRetention() {
     stored.setValue(QStringLiteral("mapTest/cursorLock"), true);
     stored.setValue(QStringLiteral("mapTest/renderer"), QStringLiteral("opengl"));
     stored.setValue(QStringLiteral("mapTest/warvkLiveLink"), true);
+    // 旧版本的联动键：启动时按 WarVK 清单的 legacy.settingsKeys 迁移到插件设置一次，之后只读新键；旧键留着不删。
+    War3Map::Plugins::InstalledPluginPackage legacyPackage;
+    legacyPackage.id = "warvk";
+    legacyPackage.legacySettings = {{"mapTest/warvkLiveLink", "liveLink"}, {"world/warvkLighting", "lighting"}};
+    const std::vector<War3Map::Plugins::InstalledPluginPackage> legacyPackages{legacyPackage};
+    QCOMPARE(War3Map::QtCommon::MigrateLegacyPluginSettings(stored, legacyPackages), 1);  // 没有旧光照键：只迁移联动
+    QCOMPARE(stored.value(QStringLiteral("plugins/settings/warvk/liveLink")).toString(), QStringLiteral("true"));
+    QVERIFY(stored.contains(QStringLiteral("mapTest/warvkLiveLink")));
+    stored.setValue(QStringLiteral("mapTest/warvkLiveLink"), false);
+    stored.setValue(QStringLiteral("world/warvkLighting"), false);
+    QCOMPARE(War3Map::QtCommon::MigrateLegacyPluginSettings(stored, legacyPackages), 0);  // 只迁移一次
+    QCOMPARE(stored.value(QStringLiteral("plugins/settings/warvk/liveLink")).toString(), QStringLiteral("true"));
+    QVERIFY(!stored.contains(QStringLiteral("plugins/settings/warvk/lighting")));
     stored.sync(); QCOMPARE(stored.status(), QSettings::NoError);
     const auto before = StoredValues();
     MapTestSettingsPage page(settingsRoot_.path(), settingsRoot_.filePath(QStringLiteral("local-data")));

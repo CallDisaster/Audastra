@@ -5,7 +5,9 @@
   "version": "@WARVK_PACKAGE_VERSION@",
   "api": "^1.0",
   "editor": "=@WARVK_PACKAGE_VERSION@",
-  "legacy": {"members": ["audastra\\warvk.ini", "WarVK\\materials.ini"]},
+  "legacy": {"members": ["audastra\\warvk.ini", "WarVK\\materials.ini"],
+    "settingsKeys": {"mapTest/warvkLiveLink": "liveLink", "world/warvkLighting": "lighting",
+      "world/warvkSunShadows": "sunShadows", "world/warvkShadowResolution": "shadowResolution"}},
   "contributes": {@WARVK_PACKAGE_RENDER_BACKENDS@
     "mapSettings": {"schema": "map-settings.json", "title": "WarVK", "legacyMember": "audastra\\warvk.ini"},
     "skills": [{"path": "skills/warvk/SKILL.md"}]
