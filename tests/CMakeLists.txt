@@ -421,6 +421,13 @@ target_compile_definitions(war3-map-initialization-plan-tests PRIVATE NOMINMAX U
 target_compile_options(war3-map-initialization-plan-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME script-map-initialization-plan COMMAND war3-map-initialization-plan-tests)
 
+# WarVK 受管初始化段：C++ 版和包里的 Lua 版逐条对照（R5，删 C++ 之前）。
+add_executable(war3-map-warvk-lua-section-tests WarVKLuaSectionTests.cpp)
+target_link_libraries(war3-map-warvk-lua-section-tests PRIVATE War3MapEditor::ScriptBuild)
+target_compile_definitions(war3-map-warvk-lua-section-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-map-warvk-lua-section-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME script-warvk-lua-section COMMAND war3-map-warvk-lua-section-tests)
+
 add_executable(war3-map-lua-map-script-tests LuaMapScriptTests.cpp)
 audastra_use_test_lua(war3-map-lua-map-script-tests)
 target_link_libraries(war3-map-lua-map-script-tests PRIVATE War3MapEditor::Services)

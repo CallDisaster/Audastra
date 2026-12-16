@@ -714,6 +714,7 @@ void TestLiveLinkCopyComparesSourceAsNormalSave() {
 
 int main() {
     try {
+        War3Map::Testing::UseWarVKLuaFromSource();
         TestOverlayChangesGeneratedScript();
         TestFinalDoodadsReachJassWithoutCreatingNativeDecorationsTwice();
         TestExtendedTypedInputs();

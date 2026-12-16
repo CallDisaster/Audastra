@@ -3,6 +3,7 @@
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/Services/WarVKLiveLink.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
+#include "support/WarVKLuaSource.h"
 
 #include <algorithm>
 #include <array>
@@ -851,6 +852,7 @@ void WarVKPointLightShadows() {
 
 int main() {
     try {
+        War3Map::Testing::UseWarVKLuaFromSource();
         OwnedFactsAndDeterministicOrder();
         EmptyAndPlayerProfiles();
         FixedModeZeroPreservesOwnedPlacementsAndSymbols();

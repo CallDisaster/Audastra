@@ -1,10 +1,14 @@
 // WarVK 渲染设置的受管初始化段（JASS），作为 warvk 插件的脚本段登记。设置来自地图内编辑器成员
 // audastra\warvk.ini（地图设置 → WarVK），每次保存按设置重写；不是作者触发器，也不开放任意脚本文本。
+// R5：段的命令和 JASS 行由 WarVK 包里的 Lua 生成（plugins/warvk/lua/warvk/section.lua）；编辑器只解析、核对设置，
+// 交给 Lua 带类型的值。下面的 C++ 版（Legacy…）只留着对照，冻结金样之后删掉。
+#include "LuaScriptSection.h"
 #include "ScriptNames.h"
 
 #include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Script/ScriptSections.h"
+#include "War3MapCore/Text/Utf8Scalar.h"
 
 #include <memory>
 #include <optional>
@@ -145,7 +149,37 @@ private:
     MapData::WarVKMapSettings settings_;
 };
 
+detail::LuaSectionSource WarVKLuaSource(const MapData::WarVKMapSettings& settings) {
+    return {std::string(Plugins::kWarVKPluginId), std::string(kWarVKScriptSectionId), "scriptSection",
+        std::string(MapData::kWarVKSettingsMember), MapData::WarVKMapSettingsJson(settings)};
+}
+
 PreparedScriptSection PrepareWarVK(const ScriptSectionRequest& request) {
+    PreparedScriptSection prepared;
+    if (request.members.empty() || !request.members.front()) return prepared;
+    auto parsed = MapData::ParseWarVKMapSettings(*request.members.front());
+    if (!parsed.Succeeded() || !parsed.value) {
+        prepared.diagnostics = parsed.diagnostics;
+        prepared.diagnostics.push_back({DiagnosticSeverity::Error, "Script.Build", "MAP_MEMBER_UNPARSED",
+            std::string(MapData::kWarVKSettingsMember) + " 无法解析，不能生成完整的地图脚本", {}});
+        return prepared;
+    }
+    // 交给 Lua 的文字只能是 UTF-8。编辑器写的设置都是；手改成别的编码的天空模型路径在这里拒绝，不改字节。
+    const auto& sky = parsed.value->skyModel;
+    for (std::size_t offset = 0; offset < sky.size();) {
+        const auto scalar = Text::Detail::ReadUtf8Scalar(sky, offset);
+        if (!scalar.Valid()) {
+            prepared.diagnostics.push_back({DiagnosticSeverity::Error, "Script.Build", "WARVK_SKY_MODEL_ENCODING",
+                "WarVK 设置里的天空模型路径不是 UTF-8 文字（多半是手改过 audastra\\warvk.ini）；请在 地图设置 → WarVK 里重新选一次天空模型。",
+                OriginSpan{std::string(MapData::kWarVKSettingsMember), 0, 0, {}}});
+            return prepared;
+        }
+        offset += scalar.bytes;
+    }
+    return detail::PrepareLuaScriptSection(WarVKLuaSource(*parsed.value), request);
+}
+
+PreparedScriptSection LegacyPrepareWarVK(const ScriptSectionRequest& request) {
     PreparedScriptSection prepared;
     if (request.members.empty() || !request.members.front()) return prepared;
     auto parsed = MapData::ParseWarVKMapSettings(*request.members.front());
@@ -165,7 +199,7 @@ PreparedScriptSection PrepareWarVK(const ScriptSectionRequest& request) {
             "Lua 地图暂不支持写出 WarVK 初始化指令；请清空 地图设置 → WarVK 后再保存，或改用 JASS 地图。", {}});
     // 地面范围只在设了云海时求（读完整地形网格）。
     prepared.needsTerrainGround = settings.cloudSea.has_value();
-    prepared.instance = WarVKScriptSectionFor(settings).instance;
+    prepared.instance = LegacyWarVKScriptSectionFor(settings).instance;
     return prepared;
 }
 } // namespace
@@ -176,6 +210,15 @@ ScriptSection WarVKScriptSection() {
 }
 
 ScriptSectionUse WarVKScriptSectionFor(const MapData::WarVKMapSettings& settings) {
+    return detail::LuaScriptSectionUse(WarVKLuaSource(settings));
+}
+
+ScriptSection LegacyWarVKScriptSection() {
+    return {std::string(Plugins::kWarVKPluginId), std::string(kWarVKScriptSectionId),
+        {std::string(MapData::kWarVKSettingsMember)}, LegacyPrepareWarVK};
+}
+
+ScriptSectionUse LegacyWarVKScriptSectionFor(const MapData::WarVKMapSettings& settings) {
     // 没有任何指令时不写段，也不声明全局变量。
     ScriptSectionUse use{std::string(Plugins::kWarVKPluginId), nullptr};
     if (settings.HasCommands()) use.instance = std::make_shared<const WarVKSection>(settings);

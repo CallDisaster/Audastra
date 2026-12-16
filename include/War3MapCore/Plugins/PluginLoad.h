@@ -5,6 +5,7 @@
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
 #include "War3MapCore/Plugins/PluginLuaHost.h"
+#include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Types.h"
 
 namespace War3Map::Plugins {
@@ -21,6 +22,10 @@ struct PreparedPlugin {
 // PLUGIN_LOAD_MANIFEST（快照里的清单读不出或和扫描时不同）、PLUGIN_LOAD_GRANT（授权对不上）。
 [[nodiscard]] Result<PreparedPlugin> PreparePluginLoad(const PluginRecord& record, const PluginGrant* grant,
     const PluginFolderLimits& limits = {});
+
+// 官方插件包的 Lua 文件：读一次包目录快照，和启动时登记的文件逐个核对（PLUGIN_LOAD_CHANGED），清单要有 Lua 入口。
+// 插件运行时（界面入口）和数据通路的无界面宿主（OfficialLua.h）都走这里。
+[[nodiscard]] Result<PreparedPlugin> PrepareInstalledPluginLua(const InstalledPluginPackage& package, const PluginFolderLimits& limits = {});
 
 // 记录是不是要在这次启动加载的 Lua 插件：用户目录里已确认的第三方插件；或者声明了 Lua 入口的官方插件包
 // （R5，不用确认，文件和启动时登记的安装清单逐个核对）。

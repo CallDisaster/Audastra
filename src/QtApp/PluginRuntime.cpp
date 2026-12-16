@@ -236,15 +236,15 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
         Plugin* raw = plugin.get();
 
         // 地图设置描述从核对过的快照里取（不再读磁盘）；不合法时不加载这个插件，不用半份描述。
-        if (const auto& declared = prepared.value->manifest.contributes.mapSettings; !declared.empty()) {
+        // 官方插件包的地图设置由启动登记的插件包管（快照里只有 Lua 文件），这里不看。
+        if (const auto& declared = prepared.value->manifest.contributes.mapSettings; !installed && !declared.empty()) {
             const auto found = prepared.value->files.find(declared.front().schema);
             if (found == prepared.value->files.end()) {
                 fail({Diagnostic{DiagnosticSeverity::Error, "Plugins", "PLUGIN_PACKAGE_FILE_MISSING",
                     "清单声明的地图设置描述 " + declared.front().schema + " 不在插件目录里。", std::nullopt}});
                 continue;
             }
-            // 官方插件包可以沿用旧格式（legacyMember、objectName），和启动登记时同一条规则。
-            auto schema = Plugins::ParsePluginMapSettingsSchema(record.id, found->second, installed && !declared.front().legacyMember.empty());
+            auto schema = Plugins::ParsePluginMapSettingsSchema(record.id, found->second, false);
             if (!schema.Succeeded() || !schema.value) { fail(schema.diagnostics); continue; }
             plugin->mapSettings = Plugins::PluginMapSettingsEntry{record.id, declared.front().title,
                 Plugins::MapSettingsMemberPath(record.id, declared.front()), std::move(*schema.value)};

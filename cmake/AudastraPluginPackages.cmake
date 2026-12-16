@@ -27,6 +27,10 @@ function(audastra_add_warvk_plugin_package)
             world_surface_material_detail_remove)
         list(APPEND warvk_tools "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/tools/${tool}.json")
     endforeach()
+    # 包里的 Lua（R5：地图设置 → 命令和受管初始化段）。名单写死，增删文件这里一起改。
+    set(warvk_lua_main "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/lua/main.lua")
+    set(warvk_lua_modules "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/lua/warvk/commands.lua"
+        "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/lua/warvk/section.lua")
     _audastra_configure_warvk_manifest("${manifest}")
     set(programs)
     set(commands)
@@ -46,6 +50,9 @@ function(audastra_add_warvk_plugin_package)
                 "${package_dir}/map-settings.json"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${package_dir}/tools"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${warvk_tools} "${package_dir}/tools"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${package_dir}/lua/warvk"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${warvk_lua_main}" "${package_dir}/lua"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${warvk_lua_modules} "${package_dir}/lua/warvk"
             # 旧构建放在程序旁的 Vulkan 后端已不再加载，删掉，免得误以为还在用它。
             COMMAND "${CMAKE_COMMAND}" -E rm -f "${output_dir}/war3-render-vulkan.dll")
         if(AUDASTRA_VULKAN_RENDER_BACKEND)
@@ -61,7 +68,7 @@ function(audastra_add_warvk_plugin_package)
     endif()
     add_custom_target(audastra-warvk-package ALL ${commands}
         DEPENDS "${manifest}" "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/skills/warvk/SKILL.md"
-            "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/map-settings.json" ${warvk_tools}
+            "${AUDASTRA_PLUGIN_PACKAGE_SOURCE_DIR}/warvk/map-settings.json" ${warvk_tools} "${warvk_lua_main}" ${warvk_lua_modules}
         COMMENT "Assembling plugins/warvk next to ${programs}" VERBATIM)
     if(AUDASTRA_VULKAN_RENDER_BACKEND)
         add_dependencies(audastra-warvk-package war3-render-vulkan)

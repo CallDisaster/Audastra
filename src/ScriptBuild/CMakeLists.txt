@@ -68,6 +68,7 @@ add_library(War3MapScriptBuild STATIC
     MapRuntimeBoot.cpp
     MapPlayers.cpp
     MapWarVKInit.cpp
+    LuaScriptSection.cpp
     ScriptSections.cpp
     ScriptSectionCache.cpp
     MapScript.cpp

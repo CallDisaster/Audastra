@@ -16,6 +16,7 @@
 #include "War3MapCore/Plugins/PluginDescription.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Plugins/PluginLoad.h"
+#include "War3MapCore/Plugins/OfficialLua.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/PluginMapData.h"
 #include "War3MapCore/Plugins/NotificationQueue.h"
@@ -1825,6 +1826,25 @@ int CheckAssembledPackage(const std::filesystem::path& directory, std::string_vi
         "assembled warvk package declares its mapTest.prepare hook on an open point");
     for (const auto& backend : scanned.packages[0].renderBackends)
         Require(backend.dll.path.parent_path() == directory / "plugins" / "warvk" / "bin", "backend lives in the package bin folder");
+    // R5：包里的 Lua 随包、和源码逐字节相同；数据通路的宿主从装好的包加载，能跑脚本段。
+    {
+        const War3Map::Testing::PluginPackageFixture registered(scanned);
+        const auto prepared = PrepareInstalledPluginLua(scanned.packages[0]);
+        Require(prepared.Succeeded() && prepared.value && prepared.value->files.size() == War3Map::Testing::kWarVKLuaFiles.size(),
+            "assembled warvk Lua loads (only its lua folder)");
+        for (const auto relative : War3Map::Testing::kWarVKLuaFiles) {
+            const auto found = prepared.value->files.find(relative);
+            Require(found != prepared.value->files.end() && found->second == War3Map::Testing::WarVKSourceBytes(relative),
+                "assembled Lua matches the source: " + std::string(relative));
+        }
+        ResetOfficialLuaHosts();
+        const auto result = CallOfficialLua("warvk", "scriptSection",
+            R"({"phase":"prepare","target":"jass","omitObjects":false,"member":"audastra\warvk.ini",)"
+            R"("settings":{"timing":"timer","farDoodadTypes":[],"pointLights":[],"cameraLimits":{"maxDistance":10000.0,"nearClip":1.0}}})");
+        Require(result.Succeeded() && result.value && result.value->find(R"("section":true)") != std::string::npos,
+            "assembled warvk Lua runs the script section");
+        ResetOfficialLuaHosts();
+    }
     // 便携包根（有 manifest.json）下程序在 bin 里；开发构建程序就在这个目录。
     Require(!std::filesystem::exists(directory / "war3-render-vulkan.dll") && !std::filesystem::exists(directory / "bin" / "war3-render-vulkan.dll"),
         "no Vulkan backend left next to the program");

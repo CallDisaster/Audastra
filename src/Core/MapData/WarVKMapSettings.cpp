@@ -3,6 +3,8 @@
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/Text/ShortestDecimal.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -429,6 +431,27 @@ std::uint64_t NextWarVKPointLightId(const WarVKMapSettings& settings) noexcept {
     std::uint64_t largest = 0;
     for (const auto& light : settings.pointLights) largest = (std::max)(largest, light.id);
     return largest + 1;
+}
+
+std::string WarVKMapSettingsJson(const WarVKMapSettings& settings) {
+    nlohmann::ordered_json json;
+    json["timing"] = settings.timing == WarVKInitTiming::MainStart ? "main" : "timer";
+    if (const auto& limits = settings.cameraLimits) json["cameraLimits"] = {{"maxDistance", limits->maxDistance}, {"nearClip", limits->nearClip}};
+    json["farDoodadTypes"] = settings.farDoodadTypes;
+    if (!settings.skyModel.empty()) json["skyModel"] = settings.skyModel;
+    if (const auto& sun = settings.sunDirection) json["sunDirection"] = {{"azimuth", sun->azimuth}, {"elevation", sun->elevation}};
+    if (const auto& sun = settings.sunColor)
+        json["sunColor"] = {{"red", sun->red}, {"green", sun->green}, {"blue", sun->blue}, {"intensity", sun->intensity}};
+    if (settings.celestialMotion) json["celestialMotion"] = *settings.celestialMotion;
+    if (settings.timeColorGrading) json["timeColorGrading"] = *settings.timeColorGrading;
+    if (const auto& sea = settings.cloudSea) json["cloudSea"] = {{"top", sea->top}, {"cover", sea->cover}};
+    if (const auto& shadow = settings.pointShadow) json["pointShadow"] = {{"resolution", shadow->resolution}, {"bias", shadow->bias}};
+    auto lights = nlohmann::ordered_json::array();
+    for (const auto& light : settings.pointLights)
+        lights.push_back({{"id", std::to_string(light.id)}, {"x", light.x}, {"y", light.y}, {"z", light.z}, {"radius", light.radius}, {"red", light.red},
+            {"green", light.green}, {"blue", light.blue}, {"intensity", light.intensity}, {"castsShadow", light.castsShadow}});
+    json["pointLights"] = std::move(lights);
+    return json.dump();
 }
 
 std::string WarVKCloudSeaQuery(const WarVKCloudSeaBox& box) {

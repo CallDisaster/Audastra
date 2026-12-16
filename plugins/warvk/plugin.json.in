@@ -8,6 +8,7 @@
   "legacy": {"members": ["audastra\\warvk.ini", "WarVK\\materials.ini"],
     "settingsKeys": {"mapTest/warvkLiveLink": "liveLink", "world/warvkLighting": "lighting",
       "world/warvkSunShadows": "sunShadows", "world/warvkShadowResolution": "shadowResolution"}},
+  "runtimes": {"lua": {"main": "lua/main.lua"}},
   "unsafe": {
     "hooks": [{"target": "mapTest.prepare", "mode": "before",
       "reason": "开了 WarVK 联动时，测试前建联动配对，把带 WARVK_ 前缀的环境变量交给游戏；只往编辑器管理的测试副本里放东西"}],

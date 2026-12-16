@@ -127,9 +127,13 @@ private:
 // 这里登记的是插件贡献了哪些段；生成时插件在不在另看 MapScriptBuildRequest::pluginPresent。
 [[nodiscard]] const ScriptSectionRegistry& BuiltinScriptSections();
 
-// WarVK 受管初始化段（audastra\warvk.ini）；测试用它直接给定设置。
+// WarVK 受管初始化段（audastra\warvk.ini）；测试用它直接给定设置。段的命令和 JASS 行由 WarVK 包里的 Lua 生成
+// （Plugins/OfficialLua.h），编辑器只解析设置；包没装或 Lua 出错时写出阶段报 PLUGIN_SCRIPT_SECTION_FAILED。
 inline constexpr std::string_view kWarVKScriptSectionId = "init";
 [[nodiscard]] ScriptSection WarVKScriptSection();
 [[nodiscard]] ScriptSectionUse WarVKScriptSectionFor(const MapData::WarVKMapSettings& settings);
+// 搬进 Lua 之前的 C++ 版，只给对照测试用；金样冻结、Lua 版对上之后删掉（渲染会话 12-16 第 4 条）。
+[[nodiscard]] ScriptSection LegacyWarVKScriptSection();
+[[nodiscard]] ScriptSectionUse LegacyWarVKScriptSectionFor(const MapData::WarVKMapSettings& settings);
 
 } // namespace War3Map::Script

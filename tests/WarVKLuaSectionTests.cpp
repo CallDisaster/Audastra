@@ -1,0 +1,310 @@
+// WarVK 受管初始化段搬进包里的 Lua（R5）：同一份 audastra\warvk.ini，C++ 版（Legacy…）和 Lua 版的准备结果、
+// 各锚点写出的行和问题逐条相同（渲染会话 12-16 第 4 条）。语料：命名边界例子、非法设置、16 盏灯满载、
+// 点光阴影设置的各种组合、云海和各种地面、固定种子的随机设置 1000 组；JASS/Lua 目标、联动副本各跑一遍。
+// 另记最满那组的耗时（看门狗一次都不能触发）。C++ 版删掉之前，这里换成对冻结的金样。
+#include "War3MapCore/MapData/MapTerrain.h"
+#include "War3MapCore/MapData/WarVKMapSettings.h"
+#include "War3MapCore/Plugins/OfficialLua.h"
+#include "War3MapCore/Script/ScriptSections.h"
+#include "support/WarVKLuaSource.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <optional>
+#include <random>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace War3Map;
+
+namespace {
+
+void Require(bool condition, const std::string& message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+std::vector<std::byte> Bytes(std::string_view text) {
+    std::vector<std::byte> bytes(text.size());
+    std::transform(text.begin(), text.end(), bytes.begin(), [](char c) { return static_cast<std::byte>(c); });
+    return bytes;
+}
+
+std::string DiagnosticText(const std::vector<Diagnostic>& diagnostics) {
+    std::string text;
+    for (const auto& item : diagnostics) {
+        text += std::to_string(static_cast<int>(item.severity)) + "|" + item.code + "|" + item.message + "|"
+            + (item.origin ? item.origin->source.string() : std::string("-")) + "\n";
+    }
+    return text;
+}
+
+// 和 ScriptText 一样的缩进：每级 4 个空格，空行不带缩进。
+class CaptureWriter final : public Script::ScriptSectionWriter {
+public:
+    CaptureWriter(std::string written, std::optional<MapData::TerrainGround> ground) : text_(std::move(written)), ground_(ground) {}
+    void Line(std::string_view text) override {
+        if (!text.empty()) text_.append(static_cast<std::size_t>(indent_) * 4, ' ');
+        text_ += text;
+        text_ += '\n';
+    }
+    void Begin() override { ++indent_; }
+    void End() override { indent_ = indent_ > 0 ? indent_ - 1 : 0; }
+    [[nodiscard]] std::string_view WrittenText() const override { return text_; }
+    void Report(Diagnostic diagnostic) override { diagnostics.push_back(std::move(diagnostic)); }
+    [[nodiscard]] const std::optional<MapData::TerrainGround>& TerrainGround() const override { return ground_; }
+    void Mark(std::string_view anchor) { text_ += "@" + std::string(anchor) + "\n"; }
+    [[nodiscard]] const std::string& Text() const { return text_; }
+    std::vector<Diagnostic> diagnostics;
+
+private:
+    std::string text_;
+    std::optional<MapData::TerrainGround> ground_;
+    int indent_ = 1;
+};
+
+std::string Emit(const Script::ScriptSectionInstance& instance, const std::string& written, const std::optional<MapData::TerrainGround>& ground,
+    std::string& diagnostics) {
+    CaptureWriter writer(written, ground);
+    for (const auto anchor : {Script::ScriptAnchor::Globals, Script::ScriptAnchor::Functions, Script::ScriptAnchor::MainBegin,
+             Script::ScriptAnchor::MainEnd}) {
+        writer.Mark(Script::ScriptAnchorName(anchor));
+        instance.Emit(anchor, writer);
+    }
+    diagnostics = DiagnosticText(writer.diagnostics);
+    return writer.Text();
+}
+
+const std::vector<std::optional<MapData::TerrainGround>>& Grounds() {
+    static const std::vector<std::optional<MapData::TerrainGround>> grounds{
+        std::nullopt,
+        MapData::TerrainGround{-2048, -2048, 2048, 2048, 0},
+        MapData::TerrainGround{-15000.5, -9000.25, 15000.5, 9000.25, -512.125},
+        MapData::TerrainGround{-100, -100, 100, 100, 300},
+        MapData::TerrainGround{999000, 999000, 1001000, 1001000, 0},
+    };
+    return grounds;
+}
+
+struct Totals {
+    std::size_t cases = 0, sections = 0, emits = 0, invalid = 0;
+};
+
+// 一份成员字节：两个目标 × 是否联动副本，比准备结果；JASS 目标再按各种地面、已写正文比写出。
+void Compare(const std::string& label, const std::optional<std::vector<std::byte>>& member, Totals& totals) {
+    ++totals.cases;
+    const auto lua = Script::WarVKScriptSection();
+    const auto legacy = Script::LegacyWarVKScriptSection();
+    for (const bool luaTarget : {false, true}) {
+        for (const bool omitObjects : {false, true}) {
+            const std::vector<std::optional<std::vector<std::byte>>> members{member};
+            const Script::ScriptSectionRequest request{members, luaTarget, omitObjects};
+            const auto expected = legacy.prepare(request);
+            const auto actual = lua.prepare(request);
+            const auto where = label + (luaTarget ? " lua" : " jass") + (omitObjects ? " omit" : "");
+            Require(DiagnosticText(expected.diagnostics) == DiagnosticText(actual.diagnostics),
+                where + " prepare diagnostics:\n" + DiagnosticText(expected.diagnostics) + "---\n" + DiagnosticText(actual.diagnostics));
+            Require(expected.omittedObjects == actual.omittedObjects, where + " omittedObjects");
+            Require(expected.needsTerrainGround == actual.needsTerrainGround, where + " needsTerrainGround");
+            Require(static_cast<bool>(expected.instance) == static_cast<bool>(actual.instance), where + " section presence");
+            if (std::any_of(expected.diagnostics.begin(), expected.diagnostics.end(),
+                    [](const Diagnostic& item) { return item.code == "MAP_MEMBER_UNPARSED"; }))
+                ++totals.invalid;
+            if (!expected.instance || luaTarget) continue;
+            ++totals.sections;
+            const auto& grounds = expected.needsTerrainGround ? Grounds() : std::vector<std::optional<MapData::TerrainGround>>{std::nullopt};
+            for (const auto& ground : grounds) {
+                for (const std::string written : {std::string("globals\n"), std::string("call Preloader( \"warvk:v1;volumetric.setEnabled;b:1\" )\n")}) {
+                    std::string expectedDiagnostics, actualDiagnostics;
+                    const auto expectedText = Emit(*expected.instance, written, ground, expectedDiagnostics);
+                    // 每次写出用新准备的实例（实例只调一次 Lua）。
+                    const auto fresh = lua.prepare(request);
+                    const auto actualText = Emit(*fresh.instance, written, ground, actualDiagnostics);
+                    Require(expectedText == actualText, where + " text:\n" + expectedText + "---\n" + actualText);
+                    Require(expectedDiagnostics == actualDiagnostics, where + " emit diagnostics:\n" + expectedDiagnostics + "---\n" + actualDiagnostics);
+                    ++totals.emits;
+                }
+            }
+        }
+    }
+}
+
+void CompareText(const std::string& label, std::string_view text, Totals& totals) { Compare(label, Bytes(text), totals); }
+
+void NamedCases(Totals& totals) {
+    Compare("absent member", std::nullopt, totals);
+    CompareText("schema only", "schema=1\n", totals);
+    CompareText("timing main only", "schema=1\ntiming=main\n", totals);
+    CompareText("camera min", "schema=1\ncamera.limits=10000,1\n", totals);
+    CompareText("camera max", "schema=1\ncamera.limits=400000,100\n", totals);
+    CompareText("camera fraction", "schema=1\ntiming=main\ncamera.limits=12345.678901,0.5\n", totals);
+    CompareText("far one", "schema=1\ndoodad.far=LTlt\n", totals);
+    CompareText("far sixteen", "schema=1\ndoodad.far=A000,A001,A002,A003,A004,A005,A006,A007,A008,A009,A00A,A00B,A00C,A00D,A00E,A00F\n", totals);
+    CompareText("sky backslash", "schema=1\nsky.model=Environment\\Sky\\BlizzardSky\\BlizzardSky.mdx\n", totals);
+    CompareText("sky quote refused", "schema=1\nsky.model=Sky\\A\"B.mdx\n", totals);
+    CompareText("sun zero", "schema=1\nsun.direction=0,0\n", totals);
+    CompareText("sun extremes", "schema=1\nsun.direction=359.999999,90\n", totals);
+    CompareText("sun below", "schema=1\nsun.direction=123.456,-45.5\n", totals);
+    CompareText("sun color", "schema=1\nsun.color=1,0.5,0.25,10\n", totals);
+    CompareText("sun color zero", "schema=1\nsun.color=0,0,0,0\n", totals);
+    CompareText("motion on with direction", "schema=1\nsun.direction=45,30\nlighting.celestialMotion=1\n", totals);
+    CompareText("motion off", "schema=1\nlighting.celestialMotion=0\n", totals);
+    CompareText("grading on with color", "schema=1\nsun.color=1,1,1,2\nlighting.timeColorGrading=1\n", totals);
+    CompareText("grading off alone", "schema=1\nlighting.timeColorGrading=0\n", totals);
+    CompareText("both switches", "schema=1\nlighting.celestialMotion=1\nlighting.timeColorGrading=1\n", totals);
+    CompareText("cloud sea", "schema=1\ncloud.sea=500,0.5\n", totals);
+    CompareText("cloud sea low", "schema=1\ncloud.sea=-100,0.5\n", totals);
+    CompareText("cloud sea tall", "schema=1\ncloud.sea=900000,1\n", totals);
+    CompareText("cloud sea zero cover", "schema=1\ncloud.sea=250.125,0\n", totals);
+    CompareText("light one", "schema=1\nlight.point.1=0,0,100,600,1,1,1,1\n", totals);
+    CompareText("light shadow", "schema=1\nlight.point.7=-512.25,1024.5,80,450.125,1,0.8,0.6,2.5,1\n", totals);
+    CompareText("light huge id", "schema=1\nlight.point.18446744073709551615=1,2,3,4,0.1,0.2,0.3,4\n", totals);
+    CompareText("light extremes", "schema=1\nlight.point.2=1000000,-1000000,0,100000,0,0,0,100\nlight.point.3=0.001,-0.001,0.0005,1,1,1,1,0\n", totals);
+    CompareText("shadow config without lights", "schema=1\nlight.pointShadow=512,0.1\n", totals);
+    CompareText("shadow config first light", "schema=1\nlight.pointShadow=2048,10\nlight.point.1=0,0,0,600,1,1,1,1\n", totals);
+    CompareText("shadow config with casting", "schema=1\nlight.pointShadow=128,0\nlight.point.4=1,1,1,600,1,1,1,1,1\nlight.point.9=2,2,2,600,1,1,1,1\n", totals);
+    // 键的先后不影响写出（读的时候排序）；灯按 id 排。
+    CompareText("order shuffled", "schema=1\nlight.point.9=2,2,2,600,1,1,1,1,1\nlight.pointShadow=256,0.05\nlight.point.4=1,1,1,600,1,1,1,1\ntiming=main\n", totals);
+    std::string sixteen = "schema=1\ntiming=timer\ncamera.limits=200000,10\ndoodad.far=LTlt,ATtr\nsky.model=Sonne\\Sky\\SonneDawnM11.mdx\n"
+        "sun.direction=210,35\nsun.color=1,0.9,0.8,1.5\nlighting.celestialMotion=0\nlighting.timeColorGrading=0\ncloud.sea=300,0.65\n"
+        "light.pointShadow=1024,0.05\n";
+    for (int i = 1; i <= 16; ++i)
+        sixteen += "light.point." + std::to_string(i * 3) + "=" + std::to_string(i * 100) + ".5," + std::to_string(-i * 50) + ".25,"
+            + std::to_string(60 + i) + "," + std::to_string(300 + i * 10) + ",1,0.75,0.5," + std::to_string(i % 5) + (i % 3 == 0 ? ",1\n" : "\n");
+    CompareText("sixteen lights full", sixteen, totals);
+    // 非法设置：两边都在 C++ 解析时拒绝（Lua 只收核对过的设置）。
+    CompareText("invalid key", "schema=1\nunknown=1\n", totals);
+    CompareText("invalid number", "schema=1\ncamera.limits=1e5,1\n", totals);
+    CompareText("invalid range", "schema=1\ncamera.limits=9999,1\n", totals);
+    CompareText("seventeen far", "schema=1\ndoodad.far=A000,A001,A002,A003,A004,A005,A006,A007,A008,A009,A00A,A00B,A00C,A00D,A00E,A00F,A00G\n", totals);
+    CompareText("no schema", "timing=main\n", totals);
+}
+
+double Rounded(std::mt19937_64& random, double low, double high) {
+    const double value = std::uniform_real_distribution<double>(low, high)(random);
+    switch (std::uniform_int_distribution<int>(0, 5)(random)) {
+    case 0: return std::round(value);
+    case 1: return std::round(value * 10) / 10;
+    case 2: return std::round(value * 1000) / 1000;
+    case 3: return std::round(value * 1000000) / 1000000;
+    case 4: return std::round(value * 100) / 100;
+    default: return value;
+    }
+}
+
+void RandomCases(Totals& totals) {
+    std::mt19937_64 random(20261216);
+    const auto chance = [&](int percent) { return std::uniform_int_distribution<int>(0, 99)(random) < percent; };
+    std::size_t generated = 0, skipped = 0;
+    while (generated < 1000) {
+        MapData::WarVKMapSettings settings;
+        settings.timing = chance(50) ? MapData::WarVKInitTiming::MainStart : MapData::WarVKInitTiming::AfterInitialization;
+        if (chance(50)) settings.cameraLimits = MapData::WarVKCameraLimits{Rounded(random, 10000, 400000), Rounded(random, 1, 100)};
+        if (chance(40)) {
+            std::set<std::string> codes;
+            const int count = std::uniform_int_distribution<int>(1, 16)(random);
+            static constexpr std::string_view kChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+            while (static_cast<int>(codes.size()) < count) {
+                std::string code;
+                for (int i = 0; i < 4; ++i) code += kChars[std::uniform_int_distribution<std::size_t>(0, kChars.size() - 1)(random)];
+                codes.insert(code);
+            }
+            settings.farDoodadTypes.assign(codes.begin(), codes.end());
+        }
+        if (chance(30)) settings.skyModel = "Sky\\Random" + std::to_string(generated) + "\\Sky.mdx";
+        if (chance(50)) settings.sunDirection = MapData::WarVKSunDirection{std::min(Rounded(random, 0, 360), 359.5), Rounded(random, -90, 90)};
+        if (chance(50))
+            settings.sunColor = MapData::WarVKSunColor{Rounded(random, 0, 1), Rounded(random, 0, 1), Rounded(random, 0, 1), Rounded(random, 0, 10)};
+        if (chance(40)) settings.celestialMotion = chance(50);
+        if (chance(40)) settings.timeColorGrading = chance(50);
+        if (chance(40)) settings.cloudSea = MapData::WarVKCloudSea{Rounded(random, -1000, 6000), Rounded(random, 0, 1)};
+        if (chance(40)) settings.pointShadow = MapData::WarVKPointShadowConfig{128u << std::uniform_int_distribution<int>(0, 4)(random), Rounded(random, 0, 10)};
+        const int lights = chance(60) ? std::uniform_int_distribution<int>(1, 16)(random) : 0;
+        std::uint64_t id = 0;
+        for (int i = 0; i < lights; ++i) {
+            id += std::uniform_int_distribution<std::uint64_t>(1, 100000)(random);
+            MapData::WarVKPointLight light;
+            light.id = id;
+            light.x = Rounded(random, -1000000, 1000000);
+            light.y = Rounded(random, -20000, 20000);
+            light.z = Rounded(random, -500, 3000);
+            light.radius = Rounded(random, 1, 100000);
+            light.red = Rounded(random, 0, 1);
+            light.green = Rounded(random, 0, 1);
+            light.blue = Rounded(random, 0, 1);
+            light.intensity = Rounded(random, 0, 100);
+            light.castsShadow = chance(30);
+            settings.pointLights.push_back(light);
+        }
+        const auto bytes = MapData::SerializeWarVKMapSettings(settings);
+        if (!bytes.Succeeded() || !bytes.value) {  // 写出超过 4KiB 等：换一组
+            ++skipped;
+            continue;
+        }
+        Compare("random " + std::to_string(generated), *bytes.value, totals);
+        ++generated;
+    }
+    std::cout << "random settings: " << generated << " compared, " << skipped << " regenerated\n";
+}
+
+// 包不在（没登记、也没有测试用的 Lua）时：准备阶段报 PLUGIN_SCRIPT_SECTION_FAILED，不悄悄少一段。
+void AbsentPackageFailsTheSection() {
+    Plugins::SetOfficialLuaPackageForTesting("warvk", std::nullopt);
+    const std::vector<std::optional<std::vector<std::byte>>> members{Bytes("schema=1\ncamera.limits=10000,1\n")};
+    const auto prepared = Script::WarVKScriptSection().prepare(Script::ScriptSectionRequest{members, false, false});
+    Require(!prepared.instance && prepared.diagnostics.size() == 1 && prepared.diagnostics.front().code == "PLUGIN_SCRIPT_SECTION_FAILED",
+        "absent package: " + DiagnosticText(prepared.diagnostics));
+    MapData::WarVKMapSettings settings;
+    settings.cameraLimits = MapData::WarVKCameraLimits{10000, 1};
+    const auto use = Script::WarVKScriptSectionFor(settings);
+    Require(static_cast<bool>(use.instance), "direct use keeps an instance to report the failure");
+    std::string diagnostics;
+    const auto text = Emit(*use.instance, "", std::nullopt, diagnostics);
+    Require(diagnostics.find("PLUGIN_SCRIPT_SECTION_FAILED") != std::string::npos && text.find("AudastraWarVKInit") == std::string::npos,
+        "direct use reports the failure and writes nothing: " + diagnostics);
+}
+
+// 最满的一组：准备 + 写出的耗时，记下来（远低于 2 秒的调用上限）。
+void Timing() {
+    std::string text = "schema=1\ncamera.limits=200000,10\ndoodad.far=A000,A001,A002,A003,A004,A005,A006,A007,A008,A009,A00A,A00B,A00C,A00D,A00E,A00F\n"
+        "sky.model=Sonne\\Sky\\SonneDawnM11.mdx\nsun.direction=210,35\nsun.color=1,0.9,0.8,1.5\ncloud.sea=300,0.65\nlight.pointShadow=1024,0.05\n";
+    for (int i = 1; i <= 16; ++i) text += "light.point." + std::to_string(i) + "=123456.789,-98765.4321,1234.5,99999.999,0.123,0.456,0.789,99.999,1\n";
+    const std::vector<std::optional<std::vector<std::byte>>> members{Bytes(text)};
+    const auto section = Script::WarVKScriptSection();
+    constexpr int kRounds = 50;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < kRounds; ++i) {
+        const auto prepared = section.prepare(Script::ScriptSectionRequest{members, false, false});
+        Require(static_cast<bool>(prepared.instance), "timing case prepares");
+        std::string diagnostics;
+        (void)Emit(*prepared.instance, "", MapData::TerrainGround{-2048, -2048, 2048, 2048, 0}, diagnostics);
+        Require(diagnostics.find("PLUGIN_SCRIPT_SECTION_FAILED") == std::string::npos, "timing case runs: " + diagnostics);
+    }
+    const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count() / kRounds;
+    std::cout << "fullest settings: prepare + emit " << micros << " us per save (call limit 2000000 us)\n";
+    Require(micros < 200000, "fullest settings stay far below the call limit");
+}
+
+} // namespace
+
+int main() {
+    try {
+        Testing::UseWarVKLuaFromSource();
+        Totals totals;
+        NamedCases(totals);
+        RandomCases(totals);
+        std::cout << "cases " << totals.cases << ", sections " << totals.sections << ", emits " << totals.emits << ", invalid " << totals.invalid << "\n";
+        Timing();
+        AbsentPackageFailsTheSection();
+        std::cout << "WarVK Lua section tests passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << "\n";
+        return 1;
+    }
+}

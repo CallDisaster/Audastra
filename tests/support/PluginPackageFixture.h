@@ -3,6 +3,7 @@
 // 测试进程默认没有登记任何插件包，即 warvk 不在（等于以前不带 WarVK 的构建）。
 // 只走 SetInstalledPluginPackagesForTesting / SetDisabledPluginEntries；须在建任何工具宿主、界面之前设好。
 #include "War3MapCore/PluginEntries.h"
+#include "WarVKLuaSource.h"
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +33,8 @@ public:
         : packages_(Plugins::RegisteredInstalledPluginPackages()), disabled_(Plugins::DisabledPluginEntries()) {
         Plugins::InstalledPluginPackages registered;
         if (package == WarVKPackage::Present) {
+            // 包里的 Lua（脚本段、联动命令）从源码读；不在时编辑器不调它，留着不清。
+            UseWarVKLuaFromSource();
             registered.packages.push_back(MinimalPackage());
             if (mapSettingsSchema)
                 registered.packages.back().mapSettings = Plugins::InstalledMapSettings{"WarVK", "audastra\\warvk.ini", std::move(mapSettingsSchema)};

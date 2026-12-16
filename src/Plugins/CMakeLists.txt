@@ -24,6 +24,7 @@ add_library(War3MapPlugins STATIC
     PluginToolPaths.cpp
     PluginState.cpp
     PluginLoad.cpp
+    OfficialLua.cpp
     PluginSettingsSchema.cpp
     PluginMapSettings.cpp)
 add_library(War3MapEditor::Plugins ALIAS War3MapPlugins)
