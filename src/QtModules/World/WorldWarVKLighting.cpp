@@ -18,6 +18,7 @@
 #include <QScopeGuard>
 #include <QTimer>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QPushButton>
 #include <QSettings>
@@ -26,8 +27,6 @@
 #include <QThread>
 #include <QTime>
 #include <QTimeEdit>
-
-#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -228,51 +227,72 @@ void SetWarVKState(std::string_view key, const std::string& json) {
         RunLog::Warning("世界页", "WarVK 光照：写状态区 " + std::string(key) + " 失败："
             + (written.diagnostics.empty() ? std::string("未知原因") : written.diagnostics.front().message));
 }
+
+// 一个 JSON 值的紧凑文字（字符串按 JSON 转义；不合法的 UTF-8 换成替换字符）。
+std::string JsonText(const QJsonValue& value) {
+    auto text = QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact);
+    return text.mid(1, text.size() - 2).toStdString(); // 去掉外层的 [ ]
+}
+
+std::string JsonStrings(const std::vector<std::string>& values) {
+    QJsonArray array;
+    for (const auto& value : values) array.append(QString::fromStdString(value));
+    return QJsonDocument(array).toJson(QJsonDocument::Compact).toStdString();
+}
+
+constexpr std::size_t kCommandChunkLimit = 64; // 与提供者读的段数上限一致
 } // namespace
 
 // lighting.commands：{"documentRevision","settingsRevision","commands":[...]}，超过单值上限时分段（"chunks" 加
 // lighting.commands.0..）；生成失败时 {"documentRevision","settingsRevision","error":"..."}。命令出自包里的 Lua。
 void WorldModule::PublishWarVKLightingCommands(const std::vector<std::string>& commands, const std::vector<Diagnostic>& failure) {
-    nlohmann::json head{{"documentRevision", project_.DocumentRevisionKey()}, {"settingsRevision", Plugins::PluginRevision(Plugins::kWarVKPluginId)}};
+    // 修订号按整数原样写（不经 double）。
+    std::string head = "{\"documentRevision\":" + std::to_string(project_.DocumentRevisionKey())
+        + ",\"settingsRevision\":" + std::to_string(Plugins::PluginRevision(Plugins::kWarVKPluginId));
     std::size_t chunks = 0;
     if (!failure.empty()) {
         std::string why;
         for (const auto& diagnostic : failure) why += (why.empty() ? "" : "；") + diagnostic.message;
-        head["error"] = why.empty() ? std::string("WarVK 光照命令生成失败") : why;
+        head += ",\"error\":" + JsonText(QString::fromStdString(why));
+    } else if (const auto list = JsonStrings(commands); head.size() + list.size() + 16 <= Plugins::kPluginStateMaxValueBytes) {
+        head += ",\"commands\":" + list;
     } else {
-        nlohmann::json list = commands;
-        if (list.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).size() + 128 <= Plugins::kPluginStateMaxValueBytes) {
-            head["commands"] = std::move(list);
-        } else {
-            nlohmann::json chunk = nlohmann::json::array();
-            std::size_t bytes = 2;
-            const auto flush = [&] {
-                SetWarVKState("lighting.commands." + std::to_string(chunks++), chunk.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
-                chunk = nlohmann::json::array();
-                bytes = 2;
-            };
-            for (const auto& command : commands) {
-                const auto size = nlohmann::json(command).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).size() + 1;
-                if (bytes + size > Plugins::kPluginStateMaxValueBytes - 64 && !chunk.empty()) flush();
-                chunk.push_back(command);
-                bytes += size;
-            }
-            if (!chunk.empty()) flush();
-            head["chunks"] = chunks;
+        // 一条命令最长 512 字节，一段至少放得下一条。
+        std::vector<std::string> chunk;
+        std::size_t bytes = 2;
+        const auto flush = [&] {
+            if (chunks < kCommandChunkLimit) SetWarVKState("lighting.commands." + std::to_string(chunks), JsonStrings(chunk));
+            ++chunks;
+            chunk.clear();
+            bytes = 2;
+        };
+        for (const auto& command : commands) {
+            const auto size = JsonText(QString::fromStdString(command)).size() + 1;
+            if (bytes + size > Plugins::kPluginStateMaxValueBytes - 64 && !chunk.empty()) flush();
+            chunk.push_back(command);
+            bytes += size;
         }
+        if (!chunk.empty()) flush();
+        if (chunks > kCommandChunkLimit) {
+            RunLog::Warning("世界页", "WarVK 光照：命令太多（要分 " + std::to_string(chunks) + " 段），只交前 "
+                + std::to_string(kCommandChunkLimit) + " 段");
+            chunks = kCommandChunkLimit;
+        }
+        head += ",\"chunks\":" + std::to_string(chunks);
     }
-    SetWarVKState("lighting.commands", head.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    head += "}";
+    SetWarVKState("lighting.commands", head);
     // 上次分得更多段时，多出来的删掉。
-    for (std::size_t i = chunks; i < 64; ++i) {
+    for (std::size_t i = chunks; i < kCommandChunkLimit; ++i) {
         const auto key = "lighting.commands." + std::to_string(i);
         if (!Plugins::PluginStateGet(Plugins::kWarVKPluginId, key)) break;
         (void)Plugins::PluginStateSet(Plugins::kWarVKPluginId, key, "null");
     }
-    SetWarVKState("lighting.extraCommands", nlohmann::json(warvkExtraCommands_).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    SetWarVKState("lighting.extraCommands", JsonStrings(warvkExtraCommands_));
 }
 
 void WorldModule::PublishWarVKLightingState() {
-    SetWarVKState("lighting.hours", nlohmann::json(static_cast<double>(WarVKLightingHours())).dump());
+    SetWarVKState("lighting.hours", JsonText(static_cast<double>(WarVKLightingHours())));
     SetWarVKState("lighting.shadowDebug", std::to_string(warvkShadowDebug_));
 }
 
@@ -406,6 +426,7 @@ void WorldModule::EvaluateWarVKLighting() {
 }
 
 void WorldModule::SetWarVKSunShadows(bool enabled, std::uint32_t debugMode) {
+    if (enabled != warvkSunShadows_) Plugins::BumpPluginRevision(Plugins::kWarVKPluginId); // 提供者经 readSetting 读到的值变了
     warvkSunShadows_ = enabled;
     warvkShadowDebug_ = std::min<std::uint32_t>(debugMode, 3u);
     ApplyWarVKLighting();
@@ -432,10 +453,14 @@ void WorldModule::QueueWarVKGroundRebuild() {
 bool WorldModule::WarVKLightingSettled() const {
     if (!WarVKLightingActive()) return true;
     if (!(!worker_ && !pendingTerrainRender_ && viewport_->HasGroundMesh() && groundUnlitForWarVK_
-        && !viewport_->GroundMeshLit() && viewport_->HasLightingOverride())) return false;
+        && !viewport_->GroundMeshLit())) return false;
+    // 以下按 world.lighting 提供者最近一次交给视口的结果核对；这一帧它没给结果时用场景原有的光，不用等。
+    if (!lightingApplied_) return true;
+    const auto& provided = *lightingApplied_;
+    if ((provided.validMask & AUDASTRA_LIGHTING_ENVIRONMENT) && !viewport_->HasLightingOverride()) return false;
     // 点光：插件支持时要等它发布一帧用当前灯表（序号相同）画的事实；灯开着时这一帧须加了点光（或报了设备不支持）。
     if (viewport_->HasPointLightSupport()) {
-        const auto wanted = Render::WarVKPreviewPointLightList(warvkLightingInputs_.pointLights);
+        const auto& wanted = provided.pointLights;
         if (wanted.has_value() != viewport_->AppliedPointLights().has_value()) return false;
         if (viewport_->PointLightsRevision()) {
             const auto status = viewport_->PointLightStatus();
@@ -446,7 +471,7 @@ bool WorldModule::WarVKLightingSettled() const {
     }
     // 太阳阴影：插件支持时要等它发布一帧用当前设置（序号相同）画的事实；要阴影时这一帧须画了阴影（或报了设备不支持）。
     if (!viewport_->HasSunShadowSupport()) return true;
-    const bool requested = WarVKSunShadowsRequested();
+    const bool requested = (provided.validMask & AUDASTRA_LIGHTING_SUN_SHADOWS) && provided.sunShadows.enabled;
     if (requested != viewport_->AppliedSunShadows().has_value()) return false;
     if (!viewport_->SunShadowsRevision()) return true; // 一直关着，插件里没有设置
     const auto status = viewport_->SunShadowStatus();

@@ -305,6 +305,8 @@ WorldModule::WorldModule(QtProject::EditorProject& project, const War3RenderPlug
 
 WorldModule::~WorldModule() {
     ++generation_;
+    // 视口可能比世界页模块活得久（页面归主窗口）：先摘掉引用本模块的光照钩子。
+    if (page_ && viewport_) viewport_->SetLightingHook({});
     // 先退出点选：请求方不再等一个已经没有的世界页。
     if (mapPick_) {
         disconnect(mapPick_.data(), nullptr, this, nullptr);
