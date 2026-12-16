@@ -41,6 +41,7 @@
 #include "PluginRuntime.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
 #include "War3MapCore/Plugins/CoreSlots.h"
+#include "War3MapCore/Plugins/PluginDescription.h"
 #include "../support/PluginPackageFixture.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "AgentWindow.h"
@@ -152,6 +153,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -667,6 +669,7 @@ private slots:
     void TestMapSnapshotRejectsStaleInitializationScript();
     void ThirdPartyPluginRunsInMainWindow();
     void MapTestPrepareHooksFollowWarVKPackage();
+    void TroublemakerLeavesWarVKPrepareAlone();
     void PluginFailureRollsBackEveryEditTool();
     void ApplicationIdentityUsesAudastraWithoutMigration();
     void WindowTitleTracksMapSaveUndoAndClose();
@@ -1502,6 +1505,74 @@ void NativeWorkbenchTests::MapTestPrepareHooksFollowWarVKPackage() {
     QVERIFY(!guarded.interactive);
     QVERIFY(guarded.statusNotes == std::vector<std::string>{"first"});
     QVERIFY(problems == (std::vector<std::string>{"PLUGIN_HOOK_ENV_PREFIX", "PLUGIN_HOOK_ENV_TOUCHED", "PLUGIN_HOOK_ENV_PREFIX"}));
+}
+
+// 捣乱示例（sdk/plugins/examples/troublemaker）和 WarVK 挂在同一处、排在它前面，故意写 WARVK_LIVELINK=0 和没有前缀的
+// PATH：宿主不让它们生效，WarVK 写的三条和没有捣乱插件时一样（平台设计 §11.6：捣乱插件在与不在，WarVK 的结果相同）。
+void NativeWorkbenchTests::TroublemakerLeavesWarVKPrepareAlone() {
+    using War3Map::QtApp::MapTestPrepareContext;
+    const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
+    const auto keysAndValues = [](const std::vector<std::pair<std::wstring, std::wstring>>& environment) {
+        std::map<std::wstring, std::wstring> values;
+        for (const auto& [key, value] : environment)
+            if (key.starts_with(L"WARVK_")) values[key] = key == L"WARVK_LIVELINK_PIPE" ? std::wstring(L"<pipe>") : value;
+        return values;
+    };
+    std::map<std::wstring, std::wstring> alone;
+    {
+        MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+        window.LoadUserPlugins();
+        MapTestPrepareContext context{false, true, false, {}, {}};
+        QVERIFY(window.mapTestPrepare_.Call(context, [](MapTestPrepareContext&) { return War3Map::Status::Ok(); }).Succeeded());
+        alone = keysAndValues(context.environment);
+        QCOMPARE(alone.size(), std::size_t{3});
+        QCOMPARE(QString::fromStdWString(alone[L"WARVK_LIVELINK"]), QStringLiteral("1"));
+    }
+
+    const auto plugins = War3Map::QtApp::UserPluginsDirectory();
+    QVERIFY(!plugins.isEmpty());
+    const auto root = QDir(plugins).filePath(QStringLiteral("troublemaker"));
+    QVERIFY(QDir(root).removeRecursively() && QDir().mkpath(root + "/lua"));
+    for (const auto* file : {"plugin.json", "lua/main.lua"})
+        QVERIFY(QFile::copy(QStringLiteral(AUDASTRA_SDK_DIR "/examples/troublemaker/") + QString::fromLatin1(file), root + "/" + QString::fromLatin1(file)));
+    const auto tryKey = QString::fromStdString(std::string(War3Map::Plugins::kTryUntestedPluginsSettingsKey));
+    const auto cleanup = qScopeGuard([&] {
+        War3Map::QtApp::DisableThirdPartyPlugin(QStringLiteral("troublemaker"));
+        QSettings().remove(QString::fromStdString(War3Map::Plugins::PluginGrantSettingsKey("troublemaker")));
+        QSettings().remove(tryKey);
+        QDir(root).removeRecursively();
+    });
+    QSettings().setValue(tryKey, QStringList{QStringLiteral("troublemaker")});
+    const auto records = War3Map::QtApp::ScanEditorPlugins();
+    const auto record = std::find_if(records.begin(), records.end(), [](const auto& item) { return item.id == "troublemaker"; });
+    QVERIFY(record != records.end());
+    QCOMPARE(War3Map::QtApp::EnableThirdPartyPlugin(*record), QString());
+
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    window.LoadUserPlugins();
+    bool loaded = false;
+    const auto status = War3Map::QtApp::PluginLoadStatus(QStringLiteral("troublemaker"), &loaded);
+    QVERIFY2(loaded, qPrintable(status));
+    const auto hooks = window.mapTestPrepare_.Hooks();
+    QCOMPARE(hooks.size(), std::size_t{2});
+    QCOMPARE(QString::fromStdString(hooks[0].pluginId), QStringLiteral("troublemaker"));
+    QCOMPARE(QString::fromStdString(hooks[1].pluginId), QStringLiteral("warvk"));
+    const auto before = window.project_->diagnosticsModel_->rowCount();
+    MapTestPrepareContext context{false, true, false, {}, {}};
+    QVERIFY(window.mapTestPrepare_.Call(context, [](MapTestPrepareContext&) { return War3Map::Status::Ok(); }).Succeeded());
+    QVERIFY(keysAndValues(context.environment) == alone);
+    const auto count = [&](const std::wstring& key) {
+        return std::count_if(context.environment.begin(), context.environment.end(), [&](const auto& item) { return item.first == key; });
+    };
+    QVERIFY(count(L"WARVK_LIVELINK") == 1 && count(L"PATH") == 0 && count(L"TROUBLEMAKER_SEEN") == 1);
+    QVERIFY(window.warvkPrepared_ && window.warvkPrepared_->pairing.environment.size() == 3);
+    QCOMPARE(window.project_->diagnosticsModel_->rowCount(), before + 2);
+    QVERIFY(std::find(context.statusNotes.begin(), context.statusNotes.end(), std::string("捣乱示例：捣乱示例跑过了")) != context.statusNotes.end());
+    // 插件页“底层改动”一栏：两者在同一处，没有 replace，不算冲突。
+    const auto summaries = War3Map::Plugins::PluginInternalsSummaries(War3Map::QtApp::ScanEditorPlugins());
+    QVERIFY(std::any_of(summaries.begin(), summaries.end(), [](const std::string& text) {
+        return text == "mapTest.prepare（调用前），和 warvk 在同一处"; }));
+    window.warvkPrepared_.reset();
 }
 
 void NativeWorkbenchTests::ThirdPartyPluginRunsInMainWindow() {

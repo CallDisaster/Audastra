@@ -310,6 +310,8 @@ audastra.events.on("map.opened", function(payload) ... end)
 - 插件自己的 Agent 工具（`objcount_custom`）；
 - 清单命令和 require。
 
+`examples/troublemaker`：危险层示例。在 `mapTest.prepare` 的调用前挂一个 hook（priority 100，排在 WarVK 前面），写自己的 `TROUBLEMAKER_SEEN`，再故意写 `WARVK_LIVELINK=0` 和没有前缀的 `PATH`；后两项被宿主挡回，WarVK 的结果不变。编辑器的测试（`qt-native-workbench`）拿它核对这一点。
+
 ## 14. 改动编辑器底层（危险层）
 
 标准层插件只往编辑器里加东西。要改编辑器自己的流程，插件在清单里先声明，作者在单独的确认框里同意以后才加载。

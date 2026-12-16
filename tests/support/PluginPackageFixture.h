@@ -69,7 +69,8 @@ private:
         const auto root = scratch_ / "warvk";
         std::filesystem::create_directories(root);
         std::ofstream(root / "plugin.json", std::ios::binary)
-            << R"({"schema":1,"id":"warvk","name":"WarVK","version":"0.0.0","api":"^1.0"})";
+            << R"({"schema":1,"id":"warvk","name":"WarVK","version":"0.0.0","api":"^1.0",)"
+               R"("unsafe":{"hooks":[{"target":"mapTest.prepare","mode":"before","reason":"联动配对"}]}})";
         Plugins::InstalledPluginPackage package{std::string(Plugins::kWarVKPluginId), "0.0.0", root, {}, {}, std::nullopt};
         // 和随包清单一样声明 mapTest.prepare 的“调用前”hook（编辑器按它挂 WarVK 的联动配对）。
         package.hooks.push_back({"mapTest.prepare", Plugins::PluginHookMode::Before, "联动配对", 0});

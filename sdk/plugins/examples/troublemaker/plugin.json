@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "troublemaker",
+  "name": "捣乱示例",
+  "version": "1.0.0",
+  "publisher": "Audastra",
+  "description": "危险层示例：在测试准备的调用前挂一个 hook，故意去碰别的插件的环境变量，示范宿主怎样把这些改动挡回去。发版前的兼容检查用它核对 WarVK 的结果不受影响。",
+  "api": "^1.0",
+  "runtimes": {
+    "lua": {
+      "main": "lua/main.lua"
+    }
+  },
+  "permissions": [
+    "game.env"
+  ],
+  "unsafe": {
+    "hooks": [
+      {
+        "target": "mapTest.prepare",
+        "mode": "before",
+        "reason": "测试前写自己的标记，并故意改别的插件的环境变量（会被宿主挡回）",
+        "priority": 100,
+        "handler": "onPrepare"
+      }
+    ],
+    "testedEditors": [
+      "0.6.0"
+    ],
+    "conflictsWith": []
+  }
+}
