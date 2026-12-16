@@ -259,7 +259,7 @@ private:
             result.model = std::make_shared<const MdxModel>(std::move(*model.value));
         }
         if (!result.model) return result;
-        if (auto limit = GeosetGameLimitWarning(*result.model, path)) scene_.warnings.push_back(std::move(*limit));
+        for (auto& limit : GeosetGameLimitWarnings(*result.model, path)) scene_.warnings.push_back(std::move(limit));
         if (result.model->rigidStaticPreviewSource) {
             if (!limits_.allowRigidStaticPreview) {
                 scene_.warnings.push_back({DiagnosticSeverity::Warning, std::string(kSubsystem),

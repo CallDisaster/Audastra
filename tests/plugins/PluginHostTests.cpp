@@ -910,7 +910,8 @@ void TestContributions() {
         "\"saveValidators\":[{\"id\":\"names\",\"handler\":\"checkNames\"}],"
         "\"scriptSections\":[{\"id\":\"init\",\"inputs\":[\"settings.json\",\"terrain.ground\"],\"handler\":\"initSection\"}],"
         "\"uiLibraries\":[{\"id\":\"demo\",\"path\":\"ui/DemoLib\"}],"
-        "\"strings\":[{\"path\":\"i18n/fields.txt\"}],\"skills\":[{\"path\":\"skills/demo/SKILL.md\"}]}"));
+        "\"strings\":[{\"path\":\"i18n/fields.txt\"}],\"skills\":[{\"path\":\"skills/demo/SKILL.md\"}],"
+        "\"assetChecks\":[{\"condition\":\"model.geosetOverGameLimit\",\"code\":\"DEMO_BIG\",\"message\":\"{path} 太大\"}]}"));
     Require(full.Succeeded(), "full contributions parse");
     const auto& c = full.value->contributes;
     Require(c.ownedMembers.size() == 1 && c.ownedMembers[0].format == OwnedMemberDecl::Format::Json && c.ownedMembers[0].maxBytes == 65536,
@@ -920,7 +921,9 @@ void TestContributions() {
     Require(c.mcpTools.size() == 1 && c.mcpTools[0].tier == PluginPermission::MapRead, "query tools need map.read");
     Require(c.scriptSections.size() == 1 && c.scriptSections[0].inputs.size() == 2, "section inputs kept");
     Require(c.NeedsLua() && c.Keys() == std::vector<std::string>{"ownedMembers", "settings", "mapSettings", "commands", "mcpTools",
-        "saveValidators", "scriptSections", "uiLibraries", "strings", "skills"}, "keys listed in schema order");
+        "saveValidators", "scriptSections", "uiLibraries", "strings", "skills", "assetChecks"}, "keys listed in schema order");
+    Require(c.assetChecks.size() == 1 && c.assetChecks[0].code == "DEMO_BIG" && !c.assetChecks[0].warning
+            && c.assetChecks[0].condition == "model.geosetOverGameLimit", "asset checks kept; severity defaults to info");
     Require(c.ownedMembers[0].maxBytes == 65536 && Parse(WithContributes("demo",
         "{\"ownedMembers\":[{\"id\":\"data\",\"path\":\"data.json\"}]}", false)).value->contributes.ownedMembers[0].maxBytes == 1024 * 1024,
         "declarative contributions need no runtime; default member budget is 1 MiB");
@@ -941,6 +944,14 @@ void TestContributions() {
         {"{\"renderBackends\":[{\"id\":\"vk\",\"dll\":\"bin/vk.dll\",\"abi\":\"Other\"}]}", true},
         {"{\"commands\":[{\"id\":\"Count\",\"title\":\"统计\",\"handler\":\"count\"}]}", true},
         {"{\"skills\":[{\"path\":\"C:/skill.md\"}]}", true},
+        {"{\"assetChecks\":[{\"condition\":\"model.other\",\"code\":\"DEMO_X\",\"message\":\"m\"}]}", false},
+        {"{\"assetChecks\":[{\"condition\":\"model.geosetOverGameLimit\",\"code\":\"OTHER_X\",\"message\":\"m\"}]}", false},
+        {"{\"assetChecks\":[{\"condition\":\"model.geosetOverGameLimit\",\"code\":\"DEMO_\",\"message\":\"m\"}]}", false},
+        {"{\"assetChecks\":[{\"condition\":\"model.geosetOverGameLimit\",\"code\":\"DEMO_x\",\"message\":\"m\"}]}", false},
+        {"{\"assetChecks\":[{\"condition\":\"model.geosetOverGameLimit\",\"severity\":\"error\",\"code\":\"DEMO_X\",\"message\":\"m\"}]}", false},
+        {"{\"assetChecks\":[{\"condition\":\"model.geosetOverGameLimit\",\"code\":\"DEMO_X\"}]}", false},
+        {"{\"assetChecks\":[{\"condition\":\"model.geosetOverGameLimit\",\"code\":\"DEMO_X\",\"message\":\"m\"},"
+         "{\"condition\":\"model.geosetOverGameLimit\",\"code\":\"DEMO_X\",\"message\":\"n\"}]}", false},
     };
     for (const auto& [contributes, lua] : refused)
         Require(HasCode(Parse(WithContributes("demo", contributes, lua)).diagnostics, "PLUGIN_MANIFEST_CONTRIBUTES"),
@@ -1428,6 +1439,10 @@ int CheckAssembledPackage(const std::filesystem::path& directory, std::string_vi
         ? std::string("assembled package has problems") : scanned.problems[0].diagnostics[0].message);
     Require(scanned.packages.size() == 1 && scanned.packages[0].id == "warvk" && scanned.packages[0].version == std::string(version)
             && scanned.packages[0].skills.size() == 1, "assembled warvk package registers with its skill");
+    // R4 第 7 项：几何体超限时 WarVK 另出一条 Info，编辑器自己的提醒不再提 WarVK。
+    Require(scanned.packages[0].assetChecks.size() == 1 && scanned.packages[0].assetChecks[0].code == "WARVK_GEOSET_OVER_GAME_LIMIT"
+            && scanned.packages[0].assetChecks[0].condition == kAssetConditionGeosetOverGameLimit && !scanned.packages[0].assetChecks[0].warning,
+        "assembled warvk package declares its geoset asset check");
     // R4：包里带地图设置描述（lines 格式、沿用 audastra\warvk.ini）。
     Require(scanned.packages[0].mapSettings && scanned.packages[0].mapSettings->member == "audastra\\warvk.ini"
             && scanned.packages[0].mapSettings->schema && !scanned.packages[0].mapSettings->schema->empty(),

@@ -61,19 +61,25 @@ void TestFindingsAndMessage() {
     for (const auto* part : {"模型 Doodads\\Big.mdx：", "第 2 个几何体 16385 顶点、3 索引", "第 3 个几何体 3 顶点、49155 索引",
              "魔兽 1.27a 自身的单几何体上限（16384 顶点 / 49152 索引）", "游戏里这些几何体可能不显示", "16000 顶点、48000 索引"})
         Require(text.find(part) != std::string::npos, std::string("提示缺少：") + part);
-    // 提醒有没有 WarVK 插件包都给；提到 WarVK 的那句只在 warvk 入口显示时出现（包在、作者没关）。
-    constexpr std::string_view kWarVKSentence = "已发布的 WarVK 里它们整块不画，视野内有它们时同帧阴影还可能整帧放弃";
-    Require(text.find(kWarVKSentence) == std::string::npos, "warvk 包不在时不提 WarVK");
+    // 编辑器自己的提醒不提任何插件；插件登记的资源检查（contributes.assetChecks）另出一条，只在插件入口显示时出现。
+    Require(text.find("WarVK") == std::string::npos, "编辑器的提醒不提插件");
+    Require(GeosetGameLimitWarnings(model, "Doodads\\Big.mdx").size() == 1, "没有插件规则时只有编辑器的提醒");
+    War3Map::Plugins::InstalledPluginPackages registered;
+    registered.packages.push_back({"warvk", "0.0.0", std::filesystem::temp_directory_path() / "audastra-asset-check-warvk", {}, {}, std::nullopt});
+    registered.packages.back().assetChecks.push_back({std::string(War3Map::Plugins::kAssetConditionGeosetOverGameLimit),
+        "WARVK_GEOSET_SKIPPED", "WarVK 不画 {path} 里超限的几何体。", false});
     {
-        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present);
-        const auto shown = GeosetGameLimitWarning(model, "Doodads\\Big.mdx");
-        Require(shown && shown->message.find(kWarVKSentence) != std::string::npos, "warvk 包在时提 WarVK");
+        const War3Map::Testing::PluginPackageFixture warvk(registered);
+        const auto shown = GeosetGameLimitWarnings(model, "Doodads\\Big.mdx");
+        Require(shown.size() == 2 && shown[0].code == kGeosetOverGameLimitCode, "插件规则另出一条，排在编辑器的提醒后面");
+        Require(shown[1].code == "WARVK_GEOSET_SKIPPED" && shown[1].severity == DiagnosticSeverity::Info
+            && shown[1].subsystem == "plugin:warvk/Assets" && shown[1].message == "WarVK 不画 Doodads\\Big.mdx 里超限的几何体。",
+            "插件提醒的代码、级别、来源和路径替换");
+        Require(GeosetGameLimitWarnings(atLimit, "Doodads\\Edge.mdx").empty(), "没超限时插件规则也不出");
     }
     {
-        const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present,
-            War3Map::Testing::WarVKEntries::DisabledByUser);
-        const auto hidden = GeosetGameLimitWarning(model, "Doodads\\Big.mdx");
-        Require(hidden && hidden->message.find(kWarVKSentence) == std::string::npos, "作者关掉 warvk 入口时不提 WarVK");
+        const War3Map::Testing::PluginPackageFixture warvk(registered, War3Map::Testing::WarVKEntries::DisabledByUser);
+        Require(GeosetGameLimitWarnings(model, "Doodads\\Big.mdx").size() == 1, "作者关掉插件入口时不出插件提醒");
     }
     Require(text.find("第 1 个") == std::string::npos && text.find("第 4 个") == std::string::npos, "未超限的几何体不列");
 }

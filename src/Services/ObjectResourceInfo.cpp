@@ -89,8 +89,8 @@ Result<ObjectResourceInfo> InspectObjectResource(const Resources::ResourceResolv
         for (const auto& geoset : model.value->geosets)
             result.geosets.push_back({geoset.positions.size(), geoset.indices.size(),
                 Render::GeosetOverGameLimit(geoset.positions.size(), geoset.indices.size())});
-        if (auto limit = Render::GeosetGameLimitWarning(*model.value, result.resourcePath))
-            result.diagnostics.push_back(std::move(*limit));
+        for (auto& limit : Render::GeosetGameLimitWarnings(*model.value, result.resourcePath))
+            result.diagnostics.push_back(std::move(limit));
     } else if (kind == ObjectResourceKind::Icon || kind == ObjectResourceKind::Texture) {
         auto image = Image::DecodeTexture(result.resourcePath, resource.value->bytes);
         if (!image.Succeeded()) return {std::nullopt, std::move(image.diagnostics)};

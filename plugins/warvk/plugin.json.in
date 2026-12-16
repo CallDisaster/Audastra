@@ -10,6 +10,8 @@
       "world/warvkSunShadows": "sunShadows", "world/warvkShadowResolution": "shadowResolution"}},
   "contributes": {@WARVK_PACKAGE_RENDER_BACKENDS@
     "mapSettings": {"schema": "map-settings.json", "title": "WarVK", "legacyMember": "audastra\\warvk.ini"},
-    "skills": [{"path": "skills/warvk/SKILL.md"}]
+    "skills": [{"path": "skills/warvk/SKILL.md"}],
+    "assetChecks": [{"condition": "model.geosetOverGameLimit", "severity": "info", "code": "WARVK_GEOSET_OVER_GAME_LIMIT",
+      "message": "WarVK：{path} 里超过上限的几何体在已发布的 WarVK 里整块不画，视野内有它们时同帧阴影还可能整帧放弃。"}]
   }
 }

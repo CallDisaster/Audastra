@@ -583,9 +583,9 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
             return fail(tr("IMPORT_SNAPSHOT_CHANGED"), tr("导入文件被占用或内容与保存开始时不同：%1").arg(entry.diskPath));
         }
         if (Render::IsMdxPath(name))
-            if (auto limit = Render::GeosetGameLimitWarning(*payload.value, entry.archivePath.toStdString())) {
-                AddDiagnostics({*limit});
-                job->modelGameLimitWarnings.push_back(std::move(*limit));
+            if (auto limits = Render::GeosetGameLimitWarnings(*payload.value, entry.archivePath.toStdString()); !limits.empty()) {
+                AddDiagnostics(limits);
+                job->modelGameLimitWarnings.push_back(std::move(limits.front()));  // 计数按模型：只记编辑器自己那条
             }
         replaceMember(name, std::move(*payload.value));
         const auto registered = importTable.Upsert(name, [this](std::string_view path) { return archiveSession_->HasMember(path); });

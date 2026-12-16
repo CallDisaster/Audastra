@@ -1922,11 +1922,15 @@ private:
                 // 模型几何体超出游戏上限：只提醒，照常导入。
                 const auto archivePath = payload.archivePath.toStdString();
                 if (Render::IsMdxPath(archivePath))
-                    if (auto limit = Render::GeosetGameLimitWarning(*payload.bytes, archivePath)) {
-                        const QJsonObject warning{{"code", QString::fromStdString(limit->code)},
-                            {"message", QString::fromStdString(limit->message)}};
-                        row.insert("warnings", QJsonArray{warning}); warnings.append(warning);
-                        project_.AddDiagnostics({std::move(*limit)});
+                    if (auto limits = Render::GeosetGameLimitWarnings(*payload.bytes, archivePath); !limits.empty()) {
+                        QJsonArray rowWarnings;
+                        for (const auto& limit : limits) {
+                            const QJsonObject warning{{"code", QString::fromStdString(limit.code)},
+                                {"message", QString::fromStdString(limit.message)}};
+                            rowWarnings.append(warning); warnings.append(warning);
+                        }
+                        row.insert("warnings", rowWarnings);
+                        project_.AddDiagnostics(std::move(limits));
                     }
                 added.append(row);
                 items.append(QJsonObject{{"kind", "import"}, {"object_id", ""}, {"title", payload.archivePath},

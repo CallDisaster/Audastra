@@ -173,6 +173,7 @@ PackageScan ScanPackage(std::string_view id, const std::filesystem::path& plugin
             std::make_shared<const std::vector<std::byte>>(std::move(*bytes.value))};
     }
     package.legacySettings = manifest.value->legacy.settingsKeys;
+    package.assetChecks = manifest.value->contributes.assetChecks;
     scan.package = std::move(package);
     return scan;
 }

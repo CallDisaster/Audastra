@@ -380,6 +380,14 @@ Plugins::PluginMapSettingsEntries PluginRuntime::LoadedMapSettings() const {
     return entries;
 }
 
+std::vector<Plugins::PluginAssetCheck> PluginRuntime::LoadedAssetChecks() const {
+    std::vector<Plugins::PluginAssetCheck> checks;
+    for (const auto& plugin : plugins_)
+        if (plugin->host)
+            for (const auto& check : plugin->host->Manifest().contributes.assetChecks) checks.push_back({plugin->id.toStdString(), check});
+    return checks;
+}
+
 void PluginRuntime::Activate(Plugin& plugin) {
     auto& host = *plugin.host;
     const auto pluginId = plugin.id.toStdString();

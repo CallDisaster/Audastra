@@ -40,6 +40,12 @@ struct GeosetGameLimitFinding {
 inline constexpr std::size_t kGeosetGameLimitFileBytes = 64ull * 1024 * 1024;
 [[nodiscard]] std::optional<Diagnostic> GeosetGameLimitWarningForFile(const std::filesystem::path& file,
     std::string_view modelPath, std::size_t maxBytes = kGeosetGameLimitFileBytes);
+// 上面的编辑器提醒，再加上插件登记的资源检查提醒（contributes.assetChecks 的 model.geosetOverGameLimit，
+// 例如 WarVK 说明它怎么处理这些几何体）。没超限时为空；有提醒时第一条总是编辑器自己的。
+[[nodiscard]] std::vector<Diagnostic> GeosetGameLimitWarnings(const MdxModel& model, std::string_view modelPath);
+[[nodiscard]] std::vector<Diagnostic> GeosetGameLimitWarnings(std::span<const std::byte> mdx, std::string_view modelPath);
+[[nodiscard]] std::vector<Diagnostic> GeosetGameLimitWarningsForFile(const std::filesystem::path& file,
+    std::string_view modelPath, std::size_t maxBytes = kGeosetGameLimitFileBytes);
 // 按扩展名判断是否二进制 MDX（大小写不敏感）。
 [[nodiscard]] bool IsMdxPath(std::string_view path) noexcept;
 

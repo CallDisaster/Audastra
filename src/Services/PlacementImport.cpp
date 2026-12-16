@@ -126,7 +126,7 @@ Result<PlacementImportPlan> PlanPlacementImport(const MapData::PlacementManifest
         for (const auto& file : manifest.files) if (inputs.memberExists(file.archivePath)) ++plan.report.replacedFiles;
     for (const auto& file : manifest.files)
         if (Render::IsMdxPath(file.archivePath))
-            if (auto limit = Render::GeosetGameLimitWarning(file.bytes, file.archivePath)) plan.report.warnings.push_back(std::move(*limit));
+            for (auto& limit : Render::GeosetGameLimitWarnings(file.bytes, file.archivePath)) plan.report.warnings.push_back(std::move(limit));
     return R::Success(std::move(plan));
 }
 

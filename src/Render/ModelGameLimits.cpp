@@ -36,9 +36,6 @@ std::optional<Diagnostic> GeosetGameLimitWarning(const MdxModel& model, std::str
     if (findings.size() > kListedGeosets) message += "；另有 " + std::to_string(findings.size() - kListedGeosets) + " 个";
     message += "。超过魔兽 1.27a 自身的单几何体上限（" + std::to_string(kGameGeosetMaxVertices) + " 顶点 / "
         + std::to_string(kGameGeosetMaxIndices) + " 索引），游戏里这些几何体可能不显示。";
-    // WarVK 那句只在显示 WarVK 功能的构建（预览版、开发构建）里出现。
-    if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId))
-        message += "已发布的 WarVK 里它们整块不画，视野内有它们时同帧阴影还可能整帧放弃。";
     message += "请拆到每块不超过 " + std::to_string(kGameGeosetSafeVertices) + " 顶点、"
         + std::to_string(kGameGeosetSafeIndices) + " 索引。";
     return Diagnostic{DiagnosticSeverity::Warning, "Render.Model", std::string(kGeosetOverGameLimitCode), std::move(message),
@@ -61,6 +58,29 @@ std::optional<Diagnostic> GeosetGameLimitWarningForFile(const std::filesystem::p
     std::vector<std::byte> bytes(static_cast<std::size_t>(size));
     if (!input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size))) return std::nullopt;
     return GeosetGameLimitWarning(bytes, modelPath);
+}
+
+namespace {
+std::vector<Diagnostic> WithPluginNotes(std::optional<Diagnostic> warning, std::string_view modelPath) {
+    std::vector<Diagnostic> warnings;
+    if (!warning) return warnings;
+    warnings.push_back(std::move(*warning));
+    for (auto& note : Plugins::PluginAssetCheckFindings(Plugins::kAssetConditionGeosetOverGameLimit, modelPath))
+        warnings.push_back(std::move(note));
+    return warnings;
+}
+} // namespace
+
+std::vector<Diagnostic> GeosetGameLimitWarnings(const MdxModel& model, std::string_view modelPath) {
+    return WithPluginNotes(GeosetGameLimitWarning(model, modelPath), modelPath);
+}
+
+std::vector<Diagnostic> GeosetGameLimitWarnings(std::span<const std::byte> mdx, std::string_view modelPath) {
+    return WithPluginNotes(GeosetGameLimitWarning(mdx, modelPath), modelPath);
+}
+
+std::vector<Diagnostic> GeosetGameLimitWarningsForFile(const std::filesystem::path& file, std::string_view modelPath, std::size_t maxBytes) {
+    return WithPluginNotes(GeosetGameLimitWarningForFile(file, modelPath, maxBytes), modelPath);
 }
 
 bool IsMdxPath(std::string_view path) noexcept {

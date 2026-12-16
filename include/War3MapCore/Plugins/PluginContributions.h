@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace War3Map::Plugins {
@@ -36,6 +37,13 @@ struct ScriptSectionDecl {
 struct UiLibraryDecl { std::string id, path; };
 struct FileDecl { std::string path; };                       // strings、skills
 struct RenderBackendDecl { std::string id, dll, abi; };     // 只限安装目录；abi 目前只有 War3RenderV2
+// 资源检查的插件提醒：编辑器的资源检查碰到 condition 时，另出一条这个插件的提醒（只是数据，不跑插件代码）。
+// condition 取宿主的固定词表；code 以大写的插件 id 加下划线开头；message 里的 {path} 换成资源路径。
+inline constexpr std::string_view kAssetConditionGeosetOverGameLimit = "model.geosetOverGameLimit";
+struct AssetCheckDecl {
+    std::string condition, code, message;
+    bool warning = false;  // 默认 Info
+};
 
 struct PluginContributions {
     std::vector<OwnedMemberDecl> ownedMembers;
@@ -48,6 +56,7 @@ struct PluginContributions {
     std::vector<UiLibraryDecl> uiLibraries;
     std::vector<FileDecl> strings, skills;
     std::vector<RenderBackendDecl> renderBackends;
+    std::vector<AssetCheckDecl> assetChecks;
 
     [[nodiscard]] bool Empty() const noexcept;
     // 需要 Lua 处理函数的贡献：命令、MCP 工具、保存检查、脚本段。

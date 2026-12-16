@@ -66,6 +66,8 @@ std::vector<std::string> PluginContributionLines(const PluginManifest& manifest)
     if (!c.skills.empty()) lines.push_back("Agent 技能（Skill）：" + Listed(Names(c.skills, [](const FileDecl& item) { return item.path; })));
     if (!c.renderBackends.empty())
         lines.push_back("渲染后端：" + Listed(Names(c.renderBackends, [](const RenderBackendDecl& item) { return item.id; })));
+    if (!c.assetChecks.empty())
+        lines.push_back("资源检查提醒：" + Listed(Names(c.assetChecks, [](const AssetCheckDecl& item) { return item.code; })));
     if (!manifest.legacy.Empty()) lines.push_back("沿用已发布的成员、工具名或设置键（只限官方插件）");
     if (lines.empty()) lines.push_back("不往编辑器里加任何东西");
     return lines;
@@ -76,7 +78,7 @@ std::vector<std::pair<std::string, std::size_t>> PluginContributionCounts(const 
         {"settings", c.settings.size()}, {"mapSettings", c.mapSettings.size()}, {"commands", c.commands.size()},
         {"mcpTools", c.mcpTools.size()}, {"saveValidators", c.saveValidators.size()}, {"scriptSections", c.scriptSections.size()},
         {"uiLibraries", c.uiLibraries.size()}, {"strings", c.strings.size()}, {"skills", c.skills.size()},
-        {"renderBackends", c.renderBackends.size()}};
+        {"renderBackends", c.renderBackends.size()}, {"assetChecks", c.assetChecks.size()}};
     std::vector<std::pair<std::string, std::size_t>> counts;
     for (const auto& key : c.Keys())
         for (const auto& item : all)

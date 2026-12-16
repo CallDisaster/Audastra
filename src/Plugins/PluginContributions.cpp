@@ -21,8 +21,9 @@ constexpr std::size_t kMaxOwnedMemberBytes = 16 * 1024 * 1024;
 constexpr std::size_t kMaxItems = 256;
 
 // 清单 schema 里贡献键的固定顺序；Keys() 和未知键检查都用它。
-constexpr std::array<std::string_view, 11> kKeys{"ownedMembers", "settings", "mapSettings", "commands", "mcpTools",
-    "saveValidators", "scriptSections", "uiLibraries", "strings", "skills", "renderBackends"};
+constexpr std::array<std::string_view, 12> kKeys{"ownedMembers", "settings", "mapSettings", "commands", "mcpTools",
+    "saveValidators", "scriptSections", "uiLibraries", "strings", "skills", "renderBackends", "assetChecks"};
+constexpr std::array<std::string_view, 1> kAssetConditions{kAssetConditionGeosetOverGameLimit};
 
 struct Failure {
     std::string message;
@@ -116,7 +117,7 @@ std::optional<std::string> PluginFile(const Fields& fields, std::string_view key
 bool PluginContributions::Empty() const noexcept {
     return ownedMembers.empty() && settings.empty() && mapSettings.empty() && commands.empty() && mcpTools.empty()
         && saveValidators.empty() && scriptSections.empty() && uiLibraries.empty() && strings.empty() && skills.empty()
-        && renderBackends.empty();
+        && renderBackends.empty() && assetChecks.empty();
 }
 
 bool PluginContributions::NeedsLua() const noexcept {
@@ -126,7 +127,7 @@ bool PluginContributions::NeedsLua() const noexcept {
 std::vector<std::string> PluginContributions::Keys() const {
     const std::array<bool, kKeys.size()> present{!ownedMembers.empty(), !settings.empty(), !mapSettings.empty(),
         !commands.empty(), !mcpTools.empty(), !saveValidators.empty(), !scriptSections.empty(), !uiLibraries.empty(),
-        !strings.empty(), !skills.empty(), !renderBackends.empty()};
+        !strings.empty(), !skills.empty(), !renderBackends.empty(), !assetChecks.empty()};
     std::vector<std::string> keys;
     for (std::size_t index = 0; index < kKeys.size(); ++index)
         if (present[index]) keys.emplace_back(kKeys[index]);
@@ -370,6 +371,33 @@ Result<PluginContributions> ParseContributions(const Json& contributes, std::str
             if (abi != "War3RenderV2") return Failure{fields.Where() + " 的 abi 目前只能是 War3RenderV2。"};
             if (auto bad = Unique(ids, *id, fields.Where(), "id")) return bad;
             output.renderBackends.push_back({*id, *dll, *abi});
+            return std::nullopt;
+        });
+        if (failure) return Fail(failure->message);
+    }
+
+    if (const auto* list = get("assetChecks")) {
+        std::set<std::string> codes;
+        std::string prefix(pluginId);
+        for (auto& c : prefix) if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+        prefix += '_';
+        failure = EachItem(*list, "assetChecks", [&](const Fields& fields) -> std::optional<Failure> {
+            static constexpr std::array<std::string_view, 4> kFields{"condition", "severity", "code", "message"};
+            if (auto bad = fields.Only(kFields)) return bad;
+            const auto condition = fields.Text("condition", 64);
+            if (!condition || std::find(kAssetConditions.begin(), kAssetConditions.end(), *condition) == kAssetConditions.end())
+                return Failure{fields.Where() + " 的 condition 只能是 " + std::string(kAssetConditionGeosetOverGameLimit) + "。"};
+            const auto severity = fields.Has("severity") ? fields.Text("severity", 16) : std::optional<std::string>("info");
+            if (!severity || (*severity != "info" && *severity != "warning"))
+                return Failure{fields.Where() + " 的 severity 只能是 info 或 warning。"};
+            const auto code = fields.Text("code", 64);
+            if (!code || !code->starts_with(prefix) || code->size() == prefix.size()
+                || !std::all_of(code->begin(), code->end(), [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }))
+                return Failure{fields.Where() + " 的 code 要以 " + prefix + " 开头，只用大写字母、数字和下划线。"};
+            const auto message = fields.Text("message", 512);
+            if (!message) return Failure{fields.Where() + " 需要 message（不超过 512 字节）。"};
+            if (auto bad = Unique(codes, *code, fields.Where(), "code")) return bad;
+            output.assetChecks.push_back({*condition, *code, *message, *severity == "warning"});
             return std::nullopt;
         });
         if (failure) return Fail(failure->message);

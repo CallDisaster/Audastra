@@ -56,6 +56,7 @@ void MainWindow::LoadUserPlugins() {
         War3Map::RunLog::Warning("插件", problem.message);
     War3Map::Plugins::SetLoadedThirdPartyPlugins(pluginRuntime_->LoadedPluginIds());
     War3Map::Plugins::SetLoadedPluginMapSettings(pluginRuntime_->LoadedMapSettings());
+    War3Map::Plugins::SetLoadedPluginAssetChecks(pluginRuntime_->LoadedAssetChecks());
     RegisterPluginAgentTools();
     if (pluginsButton_) pluginsButton_->setVisible(pluginRuntime_->HasPluginsMenuItems());
 }

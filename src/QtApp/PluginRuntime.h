@@ -8,6 +8,7 @@
 // 保存、外部文件与进程、助手和插件管理的工具一律拒绝。
 
 #include "McpServer.h"
+#include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/NotificationQueue.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginMapSettings.h"
@@ -74,6 +75,8 @@ public:
     [[nodiscard]] std::vector<std::string> LoadedPluginIds() const;
     // 加载成功的插件声明的地图设置（加载前校验过的描述）。
     [[nodiscard]] Plugins::PluginMapSettingsEntries LoadedMapSettings() const;
+    // 加载成功的插件在清单里声明的资源检查提醒（contributes.assetChecks）。
+    [[nodiscard]] std::vector<Plugins::PluginAssetCheck> LoadedAssetChecks() const;
     // 把已加载插件清单里的 Agent 工具（mcpTools）登记进 tools（助手与外部 MCP 用的那一份）。
     // 工具执行即调用插件的处理函数，预算记在插件名下；出错或超预算时这次的修改整步撤回。
     void RegisterAgentTools(LiveEditorTools& tools);

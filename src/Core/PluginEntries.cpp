@@ -167,6 +167,41 @@ void SetLoadedThirdPartyPlugins(std::vector<std::string> pluginIds) {
     LoadedThirdParty() = std::move(pluginIds);
 }
 
+namespace {
+std::vector<PluginAssetCheck>& LoadedAssetChecks() {
+    static std::vector<PluginAssetCheck> checks;
+    return checks;
+}
+} // namespace
+
+void SetLoadedPluginAssetChecks(std::vector<PluginAssetCheck> checks) {
+    const std::lock_guard lock(StateMutex());
+    LoadedAssetChecks() = std::move(checks);
+}
+
+std::vector<Diagnostic> PluginAssetCheckFindings(std::string_view condition, std::string_view path) {
+    std::vector<PluginAssetCheck> rules;
+    for (const auto& package : RegisteredInstalledPluginPackages().packages)
+        if (PluginEntriesShown(package.id))
+            for (const auto& check : package.assetChecks) rules.push_back({package.id, check});
+    {
+        const std::lock_guard lock(StateMutex());
+        rules.insert(rules.end(), LoadedAssetChecks().begin(), LoadedAssetChecks().end());
+    }
+    std::vector<Diagnostic> findings;
+    for (const auto& [pluginId, check] : rules) {
+        if (check.condition != condition) continue;
+        std::string message;
+        for (std::size_t at = 0; at < check.message.size();) {
+            if (check.message.compare(at, 6, "{path}") == 0) { message += path; at += 6; }
+            else message += check.message[at++];
+        }
+        findings.push_back({check.warning ? DiagnosticSeverity::Warning : DiagnosticSeverity::Info, "plugin:" + pluginId + "/Assets",
+            check.code, std::move(message), OriginSpan{std::filesystem::path(std::u8string(path.begin(), path.end())), 0, 0, {}}});
+    }
+    return findings;
+}
+
 bool PluginPresent(std::string_view pluginId) noexcept {
     // 官方插件包在（启动时登记、核对通过）就带了它的数据通路；停用只关入口。
     if (PluginEntriesBuilt(pluginId)) return true;

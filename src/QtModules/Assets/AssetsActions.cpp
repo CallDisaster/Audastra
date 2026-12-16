@@ -44,8 +44,8 @@ int ReportModelGameLimits(QtProject::EditorProject& project, const QStringList& 
     for (const auto& disk : diskPaths) {
         const auto name = QFileInfo(disk).fileName().toStdString();
         if (!Render::IsMdxPath(name)) continue;
-        if (auto limit = Render::GeosetGameLimitWarningForFile(std::filesystem::path(disk.toStdWString()), name)) {
-            project.AddDiagnostics({std::move(*limit)}); ++flagged;
+        if (auto limits = Render::GeosetGameLimitWarningsForFile(std::filesystem::path(disk.toStdWString()), name); !limits.empty()) {
+            project.AddDiagnostics(std::move(limits)); ++flagged;
         }
     }
     return flagged;

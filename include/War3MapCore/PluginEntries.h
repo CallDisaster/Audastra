@@ -6,6 +6,7 @@
 // Core 里的查询，界面、MCP、脚本生成和渲染提示共用；不依赖 Qt。
 
 #include "War3MapCore/Types.h"
+#include "War3MapCore/Plugins/PluginContributions.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -56,6 +57,7 @@ struct InstalledPluginPackage {
     std::optional<InstalledMapSettings> mapSettings;
     // 清单 legacy.settingsKeys：旧编辑器设置键 → 插件设置新键，启动时迁移一次（QtCommon/PluginEditorSettings.h）。
     std::vector<std::pair<std::string, std::string>> legacySettings;
+    std::vector<AssetCheckDecl> assetChecks;  // 清单 contributes.assetChecks
 };
 // 核对没过的包，按不在处理。visible：安装清单列了这个包却对不上（装坏了），启动时要让作者看见；
 // 安装清单没列（例如拷进正式版的）只在插件页写原因。
@@ -104,6 +106,15 @@ enum class PluginPresence : std::uint8_t {
 [[nodiscard]] bool PluginPresent(std::string_view pluginId) noexcept;
 // 第三方插件加载完成后由插件运行时登记一次（替换上一次的名单）；它们自己的地图成员这才可以改。
 void SetLoadedThirdPartyPlugins(std::vector<std::string> pluginIds);
+
+// 资源检查的插件提醒（清单 contributes.assetChecks）：官方插件包装着且入口显示时算；第三方插件按运行时登记（加载成功的）。
+struct PluginAssetCheck {
+    std::string pluginId;
+    AssetCheckDecl check;
+};
+void SetLoadedPluginAssetChecks(std::vector<PluginAssetCheck> checks);
+// 资源检查碰到 condition 时调用：每条登记的规则出一条提醒，来源 plugin:<id>/Assets，message 里的 {path} 换成 path。
+[[nodiscard]] std::vector<Diagnostic> PluginAssetCheckFindings(std::string_view condition, std::string_view path);
 
 // 官方插件：编辑器发布方出的插件（名单在 PluginEntries.cpp，目前只有 warvk）。正式版可能不带。
 [[nodiscard]] bool IsOfficialPlugin(std::string_view pluginId) noexcept;
