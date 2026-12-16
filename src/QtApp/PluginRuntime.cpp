@@ -464,10 +464,13 @@ void PluginRuntime::Activate(Plugin& plugin) {
     // 面板：外壳的停靠窗。
     for (const auto& panel : host.Panels()) {
         const auto panelId = Text(panel.id);
-        // 本版只开放外壳的停靠区（panels.shell）；声明放在世界、触发器、物体页的面板也放在外壳，日志里写明。
-        if (panel.host != "shell")
-            Log(plugin.id, QStringLiteral("warning"), tr("面板 %1 声明放在 %2，本版插件面板都放在编辑器右侧或底部的停靠区。")
+        // 开放外壳（panels.shell）和世界页（world.dock，只有左右两侧）的停靠区；声明放在触发器、物体页的面板放在外壳，日志里写明。
+        const bool world = panel.host == "world" && static_cast<bool>(context_.worldDock);
+        if (panel.host != "shell" && !world)
+            Log(plugin.id, QStringLiteral("warning"), tr("面板 %1 声明放在 %2，本版这类插件面板放在编辑器右侧或底部的停靠区。")
                 .arg(panelId, Text(panel.host)));
+        if (world && panel.side == "bottom")
+            Log(plugin.id, QStringLiteral("warning"), tr("世界页的面板只能停在左右两侧，面板 %1 放在右侧。").arg(panelId));
         auto* dock = new QDockWidget(Text(panel.title), context_.window);
         dock->setObjectName(QStringLiteral("pluginPanel_%1_%2").arg(plugin.id, panelId));
         Plugin* raw = &plugin;
@@ -494,15 +497,23 @@ void PluginRuntime::Activate(Plugin& plugin) {
             if (PluginPanelView::WritePluginSetting(pluginKey, key, value))
                 QTimer::singleShot(0, this, [this, raw]() { RedrawPanels(*raw); });
         });
-        const auto area = panel.side == "bottom" ? Qt::BottomDockWidgetArea
-            : panel.side == "left" ? Qt::LeftDockWidgetArea : Qt::RightDockWidgetArea;
-        if (context_.window) context_.window->addDockWidget(area, dock);
+        if (world) {
+            const auto area = panel.side == "left" ? Qt::LeftDockWidgetArea : Qt::RightDockWidgetArea;
+            dock->hide();  // 世界页还没建时先不显示，建好后由世界页加入
+            context_.worldDock(dock, area);
+        } else {
+            const auto area = panel.side == "bottom" ? Qt::BottomDockWidgetArea
+                : panel.side == "left" ? Qt::LeftDockWidgetArea : Qt::RightDockWidgetArea;
+            if (context_.window) context_.window->addDockWidget(area, dock);
+        }
         if (context_.menus) {
             Plugins::SlotItem item;
-            item.group = std::string(panel.side == "bottom" ? Plugins::SlotGroup::kPanelBottom : Plugins::SlotGroup::kPanelRight);
+            item.group = std::string(world ? (panel.side == "left" ? Plugins::SlotGroup::kPanelLeft : Plugins::SlotGroup::kPanelRight)
+                : panel.side == "bottom" ? Plugins::SlotGroup::kPanelBottom : Plugins::SlotGroup::kPanelRight);
             item.title = panel.title;
             item.objectName = dock->objectName().toStdString();
-            (void)context_.menus->Slots().Contribute(Plugins::SlotId::kPanelsShell, pluginId, panel.id, std::move(item));
+            (void)context_.menus->Slots().Contribute(world ? Plugins::UiSlotName(Plugins::UiSlot::WorldDock) : Plugins::SlotId::kPanelsShell,
+                pluginId, panel.id, std::move(item));
         }
         plugin.docks.insert(panelId, dock);
         plugin.views.insert(panelId, view);

@@ -40,6 +40,8 @@
 #include "PluginConsentDialog.h"
 #include "PluginRuntime.h"
 #include "War3MapCore/Plugins/PluginConsent.h"
+#include "War3MapCore/Plugins/CoreSlots.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 #include "AgentWindow.h"
 #include "AgentConversationView.h"
 #include "Commands/TriggerCommands.h"
@@ -1491,6 +1493,9 @@ audastra.panels.register{ id = "status", title = "端到端", draw = function(la
   layout:label("端到端")
   layout:button{ operator = "add", text = "加" }
 end }
+audastra.panels.register{ id = "scene", title = "世界面板", host = "world", side = "left", draw = function(layout)
+  layout:label("世界")
+end }
 return {
   addTool = function(args) create(args.name); return { created = args.name } end,
   peekTool = function(args)
@@ -1528,6 +1533,13 @@ return {
     const auto status = War3Map::QtApp::PluginLoadStatus(QStringLiteral("e2eplugin"), &loaded);
     QVERIFY2(loaded, qPrintable(status));
     QVERIFY(window.findChild<QDockWidget*>(QStringLiteral("pluginPanel_e2eplugin_status")));
+    // host = world 的面板进世界页的停靠区（world.dock，左侧）：世界页还没建时先不显示，也不停进主窗口。
+    auto* scene = window.findChild<QDockWidget*>(QStringLiteral("pluginPanel_e2eplugin_scene"));
+    QVERIFY(scene && scene->isHidden() && window.dockWidgetArea(scene) == Qt::NoDockWidgetArea);
+    const auto worldDocks = window.slotMenus_.Slots().Ordered(War3Map::Plugins::UiSlotName(War3Map::Plugins::UiSlot::WorldDock));
+    QVERIFY(std::any_of(worldDocks.begin(), worldDocks.end(), [](const auto& item) {
+        return item.pluginId == "e2eplugin" && item.id == "scene" && item.item.group == War3Map::Plugins::SlotGroup::kPanelLeft
+            && item.item.objectName == "pluginPanel_e2eplugin_scene"; }));
     QVERIFY(window.pluginRuntime_->HasPluginsMenuItems());
     // 面板第一次绘制时试着改地图：被拒绝，地图不变。
     QVERIFY(document->variables.empty());

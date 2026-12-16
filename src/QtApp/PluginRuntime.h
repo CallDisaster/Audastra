@@ -9,6 +9,7 @@
 
 #include "McpServer.h"
 #include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/UiContributions.h"
 #include "War3MapCore/Plugins/NotificationQueue.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginMapSettings.h"
@@ -57,6 +58,8 @@ public:
         // 插件调写工具之前：保存中拒绝，触发器页先提交正在编辑的参数。
         std::function<bool()> beforeWrite;
         std::function<QList<QUndoStack*>()> undoStacks;
+        // 世界页的停靠区（插槽 world.dock）：host = world 的面板交给它；没给时这些面板放在外壳。
+        std::function<void(QDockWidget*, Qt::DockWidgetArea)> worldDock;
     };
 
     struct PluginStatus {

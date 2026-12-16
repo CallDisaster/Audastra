@@ -399,6 +399,9 @@ void TestSlotRegistry() {
         // 世界页的工具条和停靠面板按清单摆，有分组；其余四个仍是单个入口。
         const bool placed = slot == UiSlot::WorldDock || slot == UiSlot::WorldToolbar;
         Require(found && found->record.groups.empty() != placed, "legacy entry slot keeps its name");
+        // R4：世界页的停靠面板开放给插件面板（host = world）；其余沿用旧名的入口仍不开放。
+        Require(found->record.open == (slot == UiSlot::WorldDock) && IsOpenSlot(UiSlotName(slot)) == (slot == UiSlot::WorldDock),
+            "only world.dock of the legacy slots is open");
         legacyItems += found->items.Size();
     }
     Require(legacyItems == BuiltinUiContributions().Size() && legacyItems == 7, "builtin entries are listed in their slots");

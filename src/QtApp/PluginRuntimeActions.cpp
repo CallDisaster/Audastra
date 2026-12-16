@@ -4,12 +4,14 @@
 #include "EditorPlugins.h"
 #include "PluginRuntime.h"
 #include "TriggerModule.h"
+#include "WorldModule.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/BuiltinPlugins.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginMapSettings.h"
 
+#include <QDockWidget>
 #include <QMenu>
 #include <QToolButton>
 #include <QUndoStack>
@@ -39,6 +41,11 @@ void MainWindow::LoadUserPlugins() {
         for (auto* stack : project_->objectUndoStacks_) stacks.push_back(stack);
         for (auto* stack : project_->MapDataUndoStacks()) stacks.push_back(stack);
         return stacks;
+    };
+    context.worldDock = [this](QDockWidget* dock, Qt::DockWidgetArea area) {
+        if (worldModule_) { worldModule_->AddPluginDock(dock, area); return; }
+        addDockWidget(area, dock);
+        dock->show();
     };
     pluginRuntime_ = std::make_unique<War3Map::QtApp::PluginRuntime>(std::move(context), this);
     pluginRuntime_->AttachPluginsMenu(pluginsMenu_);

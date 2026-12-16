@@ -136,6 +136,9 @@ public:
     [[nodiscard]] bool Reveal(const Shell::NavigationTarget& target) override;
     [[nodiscard]] QJsonObject SaveViewState() const override;
     void RestoreViewState(const QJsonObject& state) override;
+    // 插件面板（host = world，插槽 world.dock）：停进世界页的停靠区。页面还没建时先记下，建好后加入；
+    // 存过的布局里有它（按 objectName）时放回原处，否则停在 area 一侧。
+    void AddPluginDock(QDockWidget* dock, Qt::DockWidgetArea area);
     [[nodiscard]] std::optional<QJsonObject> CaptureNavigationBookmark() const override;
     [[nodiscard]] Shell::NavigationRestoreResult RestoreNavigationBookmark(const QJsonObject& state) override;
     [[nodiscard]] bool PrepareNavigationLeave() override;
@@ -502,6 +505,7 @@ private:
     QPushButton* warvkShadowToggle_ = nullptr;
     QComboBox* warvkShadowResolutionBox_ = nullptr;
     QMainWindow* worldDockHost_ = nullptr;
+    std::vector<std::pair<QPointer<QDockWidget>, Qt::DockWidgetArea>> pendingPluginDocks_;
     QtPlugins::SlotMenusHandle slotMenus_;
     QDockWidget* toolDock_ = nullptr;
     QDockWidget* assetDock_ = nullptr;

@@ -1,10 +1,10 @@
 {
   "id": "world.dock",
   "contract": "1.0.0",
-  "summary": "世界页的停靠面板。分组是默认停靠的一侧；同一侧第二个起和第一个叠成标签页。沿用旧名。",
+  "summary": "世界页的停靠面板。分组是默认停靠的一侧；同一侧第二个起和第一个叠成标签页。插件面板写 host = \"world\" 放进来（只有左右两侧）。沿用旧名。",
   "kind": "panel",
   "owner": "core",
-  "open": false,
+  "open": true,
   "groups": [
     {
       "name": "left",

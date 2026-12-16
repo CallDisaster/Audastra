@@ -55,7 +55,8 @@ bool IsOpenSlot(std::string_view id) noexcept {
     for (const auto open : {SlotId::kMenuPlugins, SlotId::kContextObjectsItem, SlotId::kContextObjectsTree, SlotId::kContextAssetsItem,
              SlotId::kContextTriggersTree, SlotId::kContextTriggersNode, SlotId::kPanelsShell})
         if (id == open) return true;
-    return false;
+    // 世界页的停靠面板（R4 起开放给插件面板，host = world）。
+    return id == UiSlotName(UiSlot::WorldDock);
 }
 
 Status DefineCoreSlots(SlotRegistry& registry) {
@@ -147,6 +148,7 @@ Status DefineCoreSlots(SlotRegistry& registry) {
         record.contract = "1.0.0";
         record.kind = LegacyKind(slot);
         record.groups = LegacyGroups(slot);
+        record.open = IsOpenSlot(record.id);
         if (auto status = registry.Define(std::move(record)); !status.Succeeded()) return status;
     }
     for (const auto& entry : BuiltinUiContributions().Ordered()) {

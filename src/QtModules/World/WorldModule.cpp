@@ -485,6 +485,8 @@ QWidget* WorldModule::Widget() {
     ConnectEditing();
     UpdateToolbarLayout();
     SetupAnimationControls();
+    for (auto& [dock, area] : std::exchange(pendingPluginDocks_, {}))
+        if (dock) { worldDockHost_->addDockWidget(area, dock); dock->show(); }
     if (!retainedViewState_.isEmpty()) RestoreViewState(retainedViewState_);
     Refresh();
     SyncMapPick(); // 页面建好前开始的点选请求
@@ -1755,6 +1757,14 @@ bool WorldModule::eventFilter(QObject* watched, QEvent* event) {
 
 // 视图状态版本 2 起记录所属地图；旧版本（不分地图的整图视角）不再恢复。
 constexpr int kViewStateVersion = 2;
+
+void WorldModule::AddPluginDock(QDockWidget* dock, Qt::DockWidgetArea area) {
+    if (!dock) return;
+    if (!worldDockHost_) { pendingPluginDocks_.emplace_back(dock, area); return; }
+    if (worldDockHost_->restoreDockWidget(dock)) return;
+    worldDockHost_->addDockWidget(area, dock);
+    dock->show();
+}
 
 QJsonObject WorldModule::SaveViewState() const {
     if (!viewport_ || shownMap_.isEmpty()) return {};
