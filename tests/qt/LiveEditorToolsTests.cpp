@@ -3971,7 +3971,8 @@ void LiveEditorToolsTests::PluginMapSettingsStoreMatchesWarVKAndKeepsUnknownKeys
     QVERIFY(read.value("fields").toArray().size() == 11 && read.value("member").toString() == "audastra\\warvk.ini");
     auto set = f.Context(); set.insert("plugin", "warvk");
     set.insert("set", QJsonObject{{"timing", "main"}, {"camera.limits", QJsonObject{{"maxDistance", 200000}, {"nearClip", 8}}}});
-    const auto undoBeforeTool = settingsUndo->count();
+    // 上面刚撤销过“示例改模式”，栈里留着可重做的一条；工具的修改接在当前位置后面，同样按 index 比。
+    const auto undoBeforeTool = settingsUndo->index();
     const auto setByTool = f.tools->Invoke("map_plugin_settings_set", set);
     QVERIFY2(setByTool.value("ok").toBool(), qPrintable(Explain(setByTool)));
     QCOMPARE(settingsUndo->count(), undoBeforeTool + 1);
