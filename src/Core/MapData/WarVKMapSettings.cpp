@@ -26,15 +26,8 @@ bool Writable(double value) { return Text::WritableDecimal(value); }
 bool InRange(double value, double low, double high) { return std::isfinite(value) && value >= low && value <= high; }
 
 // 定点小数：给定位数、去掉末尾 0，负零写成 0（方向分量 6 位：-0.994522、0、-0.104528；云海盒 3 位）。
-std::string Decimal(double value, int digits) {
-    char buffer[64];
-    const auto written = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, digits);
-    if (written.ec != std::errc{}) return {};
-    std::string text(buffer, written.ptr);
-    while (!text.empty() && text.back() == '0') text.pop_back();
-    if (!text.empty() && text.back() == '.') text.pop_back();
-    return text == "-0" ? std::string("0") : text;
-}
+// 和插件 Lua 的 audastra.format.fixed 是同一个函数（Text/ShortestDecimal.h）。
+std::string Decimal(double value, int digits) { return Text::TrimmedFixedDecimal(value, digits); }
 
 std::string Component(double value) { return Decimal(value, 6); }
 std::string Meters(double value) { return Decimal(value, 3); }

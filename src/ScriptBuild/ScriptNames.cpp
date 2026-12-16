@@ -1,6 +1,7 @@
 #include "ScriptNames.h"
 
 #include "War3MapCore/Script/MapScript.h"
+#include "War3MapCore/Text/JassString.h"
 #include "War3MapCore/Script/ScriptPipeline.h"
 #include "War3MapCore/Trigger/TriggerDirectory.h"
 
@@ -67,14 +68,7 @@ bool IsJassIdentifier(std::string_view value) {
     return true;
 }
 
-std::string QuoteJassString(std::string_view value) {
-    std::string output = "\"";
-    for (const char c : value) {
-        if (c == '\\' || c == '"') output += '\\';
-        output += c;
-    }
-    return output + '"';
-}
+std::string QuoteJassString(std::string_view value) { return Text::QuoteJassString(value); }
 
 // 与 WE 生成脚本一致：不去空白，只认双引号。右引号后缺逗号而紧跟其他文本时
 // （"SCRIPT"显示名 写法），引号内容自成一列，脚本值不混入显示名。

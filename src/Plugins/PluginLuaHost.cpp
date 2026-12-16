@@ -4,6 +4,7 @@
 #include "War3MapCore/Plugins/PluginConsent.h"
 #include "War3MapCore/Plugins/PluginSettingsSchema.h"
 #include "War3MapCore/Plugins/PluginState.h"
+#include "War3MapCore/Text/JassString.h"
 #include "War3MapCore/Text/ShortestDecimal.h"
 #include "War3MapCore/Plugins/SlotRegistry.h"
 
@@ -525,12 +526,63 @@ int HostStateSet(lua_State* L) {
     return 1;
 }
 
-// 数字的最短往返定点写法（Text/ShortestDecimal.h），和编辑器写设置文件、生成命令用的同一种；写不下（绝对值极大、非有限值）时报错。
-int HostFormatShortest(lua_State* L) {
-    const auto value = luaL_checknumber(L, 1);
-    const auto text = std::isfinite(value) ? Text::ShortestDecimal(value) : std::string{};
-    if (text.empty()) return luaL_error(L, "format.shortest：写不出这个数。");
+// audastra.format：数字和字符串的写法都用编辑器自己的函数，插件的 Lua 不另写一份（渲染会话 12-16）。
+// 数按 double 处理：整数先转 double，绝对值超过 2^53 的整数报错（转了会变值）；写不出的值返回 nil 和原因。
+double FormatNumberArgument(lua_State* L, int index, const char* function) {
+    if (lua_isinteger(L, index)) {
+        const auto integer = lua_tointeger(L, index);
+        constexpr lua_Integer kExact = lua_Integer{1} << 53;
+        if (integer > kExact || integer < -kExact) luaL_error(L, "%s：整数 %I 超过 2^53，转成浮点数会变值。", function, integer);
+        return static_cast<double>(integer);
+    }
+    return luaL_checknumber(L, index);
+}
+
+int PushFormatted(lua_State* L, const std::string& text, const char* why) {
+    if (text.empty()) {
+        lua_pushnil(L);
+        lua_pushstring(L, why);
+        return 2;
+    }
     lua_pushlstring(L, text.data(), text.size());
+    return 1;
+}
+
+// 最短往返定点写法（Text::ShortestDecimal），和编辑器写设置文件、生成命令用的同一种。
+int HostFormatShortest(lua_State* L) {
+    const auto value = FormatNumberArgument(L, 1, "format.shortest");
+    return PushFormatted(L, std::isfinite(value) ? Text::ShortestDecimal(value) : std::string{}, "写不出这个数（非有限值或绝对值太大）。");
+}
+
+// 给定位数的定点写法，去掉末尾的 0，负零写成 0（Text::TrimmedFixedDecimal）。位数 1–17。
+int HostFormatFixed(lua_State* L) {
+    const auto value = FormatNumberArgument(L, 1, "format.fixed");
+    const auto digits = luaL_checkinteger(L, 2);
+    if (digits < 1 || digits > 17) return luaL_error(L, "format.fixed：位数只能是 1–17。");
+    return PushFormatted(L, std::isfinite(value) ? Text::TrimmedFixedDecimal(value, static_cast<int>(digits)) : std::string{},
+        "写不出这个数（非有限值或绝对值太大）。");
+}
+
+// 读定点十进制（Text::ParseFixedDecimal）：不收指数、十六进制、正号和空白，最多 32 个字符，结果是有限值；读不了返回 nil 和原因。
+int HostFormatParseFixed(lua_State* L) {
+    std::size_t size = 0;
+    const char* text = luaL_checklstring(L, 1, &size);
+    double value = 0;
+    if (!Text::ParseFixedDecimal(std::string_view(text, size), value)) {
+        lua_pushnil(L);
+        lua_pushstring(L, "不是定点十进制数。");
+        return 2;
+    }
+    lua_pushnumber(L, value);
+    return 1;
+}
+
+// JASS 字符串字面量（Text::QuoteJassString）：外加双引号，反斜杠和双引号前加反斜杠。
+int HostFormatJassString(lua_State* L) {
+    std::size_t size = 0;
+    const char* text = luaL_checklstring(L, 1, &size);
+    const auto quoted = Text::QuoteJassString(std::string_view(text, size));
+    lua_pushlstring(L, quoted.data(), quoted.size());
     return 1;
 }
 
@@ -815,7 +867,8 @@ end
 audastra.settings = { get = host.setting_get, set = host.setting_set }
 -- 状态区：内存里，不存盘，和原生提供者共用；写一次插件修订号加 1。
 audastra.state = { get = host.state_get, set = host.state_set }
-audastra.format = { shortest = host.format_shortest }
+audastra.format = { shortest = host.format_shortest, fixed = host.format_fixed, parseFixed = host.format_parse_fixed,
+  jassString = host.format_jass_string }
 audastra.map_settings = { get = host.map_settings_get, set = host.map_settings_set }
 audastra.selection = { get = host.selection }
 audastra.tools = { call = host.call_tool }
@@ -919,7 +972,8 @@ void PushHostTable(lua_State* L, State& state) {
         {"log", HostLog}, {"notify", HostNotify}, {"call_tool", HostCallTool}, {"setting_get", HostSettingGet},
         {"setting_set", HostSettingSet}, {"selection", HostSelection}, {"read", HostRead}, {"declare", HostDeclare},
         {"map_settings_get", HostMapSettingsGet}, {"map_settings_set", HostMapSettingsSet}, {"state_get", HostStateGet},
-        {"state_set", HostStateSet}, {"format_shortest", HostFormatShortest}};
+        {"state_set", HostStateSet}, {"format_shortest", HostFormatShortest}, {"format_fixed", HostFormatFixed},
+        {"format_parse_fixed", HostFormatParseFixed}, {"format_jass_string", HostFormatJassString}};
     for (const auto& [name, function] : functions) {
         lua_pushcfunction(L, function);
         lua_setfield(L, -2, name);

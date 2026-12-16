@@ -18,6 +18,20 @@ namespace War3Map::Text {
     return written.ec == std::errc{} ? std::string(buffer, written.ptr) : std::string{};
 }
 
+// 给定小数位数的定点写法，去掉末尾的 0 和小数点，负零写成 0（WarVK 命令里方向分量 6 位、坐标和颜色 3 位：
+// -0.994522、0、600、0.25）。写不下时返回空串。
+[[nodiscard]] inline std::string TrimmedFixedDecimal(double value, int digits) {
+    char buffer[64];
+    const auto written = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, digits);
+    if (written.ec != std::errc{}) return {};
+    std::string text(buffer, written.ptr);
+    if (text.find('.') != std::string::npos) {
+        while (!text.empty() && text.back() == '0') text.pop_back();
+        if (!text.empty() && text.back() == '.') text.pop_back();
+    }
+    return text == "-0" ? std::string("0") : text;
+}
+
 // 读回 ShortestDecimal 的写法：定点十进制（不收指数、正号、空白），最多 32 个字符，必须是有限值。
 [[nodiscard]] inline bool ParseFixedDecimal(std::string_view text, double& value) {
     if (text.empty() || text.size() > 32) return false;

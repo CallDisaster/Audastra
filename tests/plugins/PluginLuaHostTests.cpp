@@ -669,7 +669,17 @@ return {
   fmt = function(args)
     local out = {}
     for i, v in ipairs(args.values) do out[i] = audastra.format.shortest(v) end
-    return { text = out }
+    local fixed = {}
+    for i, v in ipairs(args.values) do fixed[i] = audastra.format.fixed(v, 3) end
+    local inf, why = audastra.format.shortest(math.huge)
+    local parsed = {}
+    for i, t in ipairs(args.texts) do
+      local v = audastra.format.parseFixed(t)
+      parsed[i] = v == nil and "nil" or audastra.format.shortest(v)
+    end
+    local big = pcall(audastra.format.shortest, 9007199254740993)
+    return { text = out, fixed = fixed, inf = inf == nil and why ~= nil, parsed = parsed, big = big,
+      jass = audastra.format.jassString('Sky\\A "x".mdx'), ints = audastra.format.shortest(3) }
   end,
 }
 )lua"}}, {}, kPlainManifest);
@@ -698,8 +708,13 @@ return {
     Require(!PluginStateGet("other", "k256") && PluginStateGet("other", "k255"), "at most 256 keys");
     Require(PluginStateSet("sample", "lighting.hours", "null").Succeeded() && !PluginStateGet("sample", "lighting.hours"), "null deletes");
     Require(std::find(heard.begin(), heard.end(), "sample/lighting.hours") != heard.end(), "the listener hears writes");
-    const auto text = call("fmt", R"({"values":[300000,4,0.5,0.1,-12.25,1e-7]})")["text"];
-    Require(text == Json::parse(R"(["300000","4","0.5","0.1","-12.25","0.0000001"])"), "shortest fixed decimal: " + text.dump());
+    const auto formatted = call("fmt", R"({"values":[300000,4,0.5,0.1,-12.25,1e-7,-0.0001],"texts":["1.5","1e5","0x10"," 2","+1","-0.25"]})");
+    Require(formatted["text"] == Json::parse(R"(["300000","4","0.5","0.1","-12.25","0.0000001","-0.0001"])"),
+        "shortest fixed decimal: " + formatted["text"].dump());
+    Require(formatted["fixed"] == Json::parse(R"(["300000","4","0.5","0.1","-12.25","0","0"])"), "fixed 3 digits: " + formatted["fixed"].dump());
+    Require(formatted["inf"] == true && formatted["big"] == false && formatted["ints"] == "3", "non-finite gives nil+why; >2^53 integers error");
+    Require(formatted["parsed"] == Json::parse(R"(["1.5","nil","nil","nil","nil","-0.25"])"), "parseFixed: " + formatted["parsed"].dump());
+    Require(formatted["jass"] == R"("Sky\\A \"x\".mdx")", "jassString: " + formatted["jass"].get<std::string>());
     SetPluginStateListener({});
     ClearPluginStateForTesting();
 }
