@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <optional>
@@ -231,12 +232,65 @@ void WarVKDll() {
     Require(!Modules::WorldLightingProvider::Load(missing, host, error) && !error.empty(), "missing DLL refused: " + error);
 }
 
+// 崩溃标记：每个进程一个 lighting-<id>-<PID>.marker，调用期间是 1。已结束的进程留下 1 = 上次崩在提供者里（SEH 接不住的那种），
+// 下次 Load 不载入并删掉；留下 0 只删掉；活着的进程的标记不动。提供者活着时标记是 0，销毁后删掉。
+void CrashMarkers() {
+    const auto directory = std::filesystem::temp_directory_path() / ("audastra-lighting-markers-" + std::to_string(GetCurrentProcessId()));
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    const auto write = [&](const std::string& name, char state) {
+        std::FILE* file = nullptr;
+        Require(_wfopen_s(&file, (directory / name).c_str(), L"wb") == 0 && file, "写标记 " + name);
+        std::fputc(state, file);
+        std::fclose(file);
+    };
+    const auto exists = [&](const std::string& name) { return std::filesystem::exists(directory / name); };
+    const std::string self = "lighting-fake-" + std::to_string(GetCurrentProcessId()) + ".marker";
+    write("lighting-fake-4294967290.marker", '0');
+    write(self, '1');
+    write("lighting-other-4294967291.marker", '1');
+    Require(!Modules::WorldLightingProvider::TakeCrashMarkers(directory, "fake") && !exists("lighting-fake-4294967290.marker") && exists(self)
+        && exists("lighting-other-4294967291.marker"), "结束的进程留下的 0 只删掉；活着的进程和别的插件的标记不动");
+    std::filesystem::remove(directory / self);
+    write("lighting-fake-4294967292.marker", '1');
+    Require(Modules::WorldLightingProvider::TakeCrashMarkers(directory, "fake") && !exists("lighting-fake-4294967292.marker"),
+        "结束的进程留下的 1：上次崩在提供者里，删掉标记");
+    Require(!Modules::WorldLightingProvider::TakeCrashMarkers(directory, "fake"), "只报一次");
+
+    gFake = {};
+    Modules::WorldLightingHostData host;
+    host.crashMarkerDirectory = directory;
+    std::string error;
+    {
+        auto provider = Modules::WorldLightingProvider::FromTable("fake", &kFake, host, error);
+        Require(provider && exists(self), "提供者活着时有本进程的标记");
+        Modules::WorldLightingResult result;
+        Require(provider->Evaluate(Input(1650), result) == 0, "带标记照常算");
+        std::FILE* file = nullptr;
+        Require(_wfopen_s(&file, (directory / self).c_str(), L"rb") == 0 && file, "读本进程的标记");
+        const int state = std::fgetc(file);
+        std::fclose(file);
+        Require(state == '0', "调用返回后标记是 0");
+    }
+    Require(!exists(self), "提供者销毁后标记删掉");
+
+    write("lighting-warvk-4294967293.marker", '1');
+    host.crashMarkerDirectory = directory;
+    Require(!Modules::WorldLightingProvider::Load(WarVKPackage(), host, error) && error.find("warvk-lighting.dll") != std::string::npos
+        && !exists("lighting-warvk-4294967293.marker"), "上次崩在 warvk-lighting.dll 里：本次不载入，原因里点名 DLL：" + error);
+    auto again = Modules::WorldLightingProvider::Load(WarVKPackage(), host, error);
+    Require(again != nullptr, "下一次照常载入：" + error);
+    again.reset();
+    std::filesystem::remove_all(directory);
+}
+
 } // namespace
 
 int main() {
     try {
         HostRules();
         WarVKDll();
+        CrashMarkers();
         std::cout << "world.lighting provider tests passed\n";
         return 0;
     } catch (const std::exception& error) {

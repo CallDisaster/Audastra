@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -37,6 +38,9 @@ struct WorldLightingHostData {
     std::function<std::pair<std::optional<Render::SceneLight>, std::optional<Render::SceneLight>>(float hours)> sampleDayNight;
     // 右下角通知（来源 plugin:<id>）。
     std::function<void(int level, const std::string& title, const std::string& text)> notify;
+    // 崩溃标记的目录（插件账本旁）：每次调 create/evaluate 前在 lighting-<插件 id>-<PID>.marker 写 1，返回后写 0。
+    // Load 时发现已结束的进程留下的 1（崩在提供者里，SEH 接不住的那种：__fastfail、堆损坏），本次不载入。空则不做。
+    std::filesystem::path crashMarkerDirectory;
 };
 
 struct WorldLightingResult {
@@ -68,11 +72,14 @@ public:
     [[nodiscard]] unsigned long CrashCode() const noexcept { return crashCode_; }
     [[nodiscard]] const std::string& PluginId() const noexcept { return pluginId_; }
     [[nodiscard]] const std::string& ProviderId() const noexcept { return providerId_; }
+    // 上次运行崩在这个插件的提供者里（留下的崩溃标记）时返回 true，并删掉那些标记。Load 先调它。
+    [[nodiscard]] static bool TakeCrashMarkers(const std::filesystem::path& directory, std::string_view pluginId);
 
 private:
     WorldLightingProvider() = default;
     bool Create(std::string& error);
     void LogOnce(int level, const std::string& text);
+    void SetMarker(bool inside);
 
     static void Log(void* context, int level, const char* text);
     static void Notify(void* context, int level, const char* title, const char* text);
@@ -96,6 +103,8 @@ private:
     unsigned long crashCode_ = 0;
     std::vector<Diagnostic>* collecting_ = nullptr;
     std::vector<std::string> logged_; // 已写过的日志（去重）
+    void* marker_ = nullptr;          // 崩溃标记文件的句柄（HANDLE），没有时为空
+    std::filesystem::path markerPath_;
 };
 
 } // namespace War3Map::Modules

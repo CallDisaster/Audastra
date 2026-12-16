@@ -6,6 +6,9 @@
 #include "War3MapCore/Plugins/PluginState.h"
 
 #include <windows.h>
+#include <float.h>
+#include <malloc.h>
+#include <xmmintrin.h>
 
 #include <algorithm>
 #include <cmath>
@@ -40,32 +43,96 @@ std::string UpperId(std::string_view id) {
     return out;
 }
 
-// SEH 只能放在没有要析构的对象的函数里。
+// 提供者改了浮点控制（FTZ/DAZ、舍入、异常屏蔽）会悄悄改掉编辑器自己的浮点结果：调用后 x87 复位到默认，
+// SSE 的 MXCSR 恢复成调用前的值（编辑器自己不改 x87）。
+void RestoreFloatingPoint(unsigned int mxcsr) noexcept {
+    _fpreset();
+    _mm_setcsr(mxcsr);
+}
+
+// SEH 只能放在没有要析构的对象的函数里。栈溢出接住后要 _resetstkoflw，否则下一次溢出直接结束进程。
 int GuardedEvaluate(const AudastraLightingProviderV1* table, void* self, const AudastraLightingInputV1* input,
     AudastraLightingOutputV1* output, unsigned long* code) noexcept {
+    const unsigned int mxcsr = _mm_getcsr();
+    int status = 0;
     __try {
-        return table->evaluate(self, input, output);
+        status = table->evaluate(self, input, output);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         *code = GetExceptionCode();
-        return WorldLightingProvider::kCrashed;
+        status = WorldLightingProvider::kCrashed;
     }
+    if (*code == EXCEPTION_STACK_OVERFLOW) (void)_resetstkoflw();
+    RestoreFloatingPoint(mxcsr);
+    return status;
 }
 
 void* GuardedCreate(const AudastraLightingProviderV1* table, const AudastraHostV1* host, unsigned long* code) noexcept {
+    const unsigned int mxcsr = _mm_getcsr();
+    void* self = nullptr;
     __try {
-        return table->create(host);
+        self = table->create(host);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         *code = GetExceptionCode();
-        return nullptr;
+        self = nullptr;
     }
+    if (*code == EXCEPTION_STACK_OVERFLOW) (void)_resetstkoflw();
+    RestoreFloatingPoint(mxcsr);
+    return self;
+}
+
+std::wstring MarkerPrefix(std::string_view pluginId) {
+    return L"lighting-" + std::wstring(pluginId.begin(), pluginId.end()) + L"-";  // 插件 id 只有小写字母和数字
+}
+
+bool ProcessAlive(DWORD pid) {
+    if (pid == GetCurrentProcessId()) return true;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return GetLastError() == ERROR_ACCESS_DENIED;  // 进程在但没权限查：按活着处理
+    DWORD exitCode = 0;
+    const bool alive = GetExitCodeProcess(process, &exitCode) && exitCode == STILL_ACTIVE;
+    CloseHandle(process);
+    return alive;
 }
 
 } // namespace
+
+bool WorldLightingProvider::TakeCrashMarkers(const std::filesystem::path& directory, std::string_view pluginId) {
+    std::error_code ec;
+    if (directory.empty() || !std::filesystem::is_directory(directory, ec)) return false;
+    const auto prefix = MarkerPrefix(pluginId);
+    bool crashed = false;
+    for (const auto& entry : std::filesystem::directory_iterator(directory, ec)) {
+        const auto name = entry.path().filename().wstring();
+        if (!name.starts_with(prefix) || !name.ends_with(L".marker")) continue;
+        const auto digits = name.substr(prefix.size(), name.size() - prefix.size() - 7);
+        if (digits.empty() || digits.size() > 10 || !std::all_of(digits.begin(), digits.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; }))
+            continue;
+        const auto pid = static_cast<DWORD>(std::stoul(digits));
+        if (ProcessAlive(pid)) continue;  // 别的编辑器实例正在用
+        char state = '0';
+        if (HANDLE file = CreateFileW(entry.path().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr); file != INVALID_HANDLE_VALUE) {
+            DWORD read = 0;
+            if (!ReadFile(file, &state, 1, &read, nullptr) || read != 1) state = '0';
+            CloseHandle(file);
+        }
+        if (state == '1') crashed = true;
+        std::filesystem::remove(entry.path(), ec);  // 结束了的进程留下的：用过就删
+    }
+    return crashed;
+}
 
 std::unique_ptr<WorldLightingProvider> WorldLightingProvider::Load(const Plugins::InstalledPluginPackage& package,
     WorldLightingHostData host, std::string& error) {
     if (package.lightingProviders.empty()) { error = "插件包没有登记视口光照提供者"; return nullptr; }
     const auto& entry = package.lightingProviders.front();
+    if (TakeCrashMarkers(host.crashMarkerDirectory, package.id)) {
+        error = "上次运行时编辑器崩在 " + entry.dll.path.filename().string() + " 里（插件“" + package.id
+            + "”的视口光照提供者），本次不载入它；下次启动再试";
+        RunLog::Error(kLogArea, "插件“" + package.id + "”的视口光照提供者 " + entry.dll.path.filename().string()
+            + " 上次运行时崩溃（异常没能接住），本次不载入。");
+        return nullptr;
+    }
     auto module = Plugins::LoadInstalledPluginModule(entry.dll);
     if (!module.Succeeded() || !module.value) {
         error = module.diagnostics.empty() ? std::string("视口光照提供者载入失败") : module.diagnostics.front().message;
@@ -117,8 +184,19 @@ bool WorldLightingProvider::Create(std::string& error) {
     host_.raycastTerrain = &RaycastTerrain;
     host_.sampleDayNight = &SampleDayNight;
     host_.addDiagnostic = &AddDiagnostic;
+    if (!data_.crashMarkerDirectory.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(data_.crashMarkerDirectory, ec);
+        markerPath_ = data_.crashMarkerDirectory / (MarkerPrefix(pluginId_) + std::to_wstring(GetCurrentProcessId()) + L".marker");
+        HANDLE file = CreateFileW(markerPath_.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file != INVALID_HANDLE_VALUE) marker_ = file;
+        else LogOnce(AUDASTRA_LIGHTING_WARNING, "崩溃标记文件建不成，崩溃后下次启动不能自动跳过它");
+    }
     unsigned long code = 0;
+    SetMarker(true);
     self_ = GuardedCreate(table_, &host_, &code);
+    SetMarker(false);
     if (!self_) {
         error = code ? "视口光照提供者在创建时崩溃（异常码 " + HexCode(code) + "）" : std::string("视口光照提供者创建失败");
         crashed_ = code != 0;
@@ -129,7 +207,26 @@ bool WorldLightingProvider::Create(std::string& error) {
 
 WorldLightingProvider::~WorldLightingProvider() {
     // 崩溃过的提供者状态不可信，不再调它（泄漏它的那份内存）。
-    if (self_ && table_ && !crashed_) table_->destroy(self_);
+    if (self_ && table_ && !crashed_) {
+        SetMarker(true);
+        table_->destroy(self_);
+        SetMarker(false);
+    }
+    if (marker_) {
+        CloseHandle(static_cast<HANDLE>(marker_));
+        std::error_code ec;
+        std::filesystem::remove(markerPath_, ec);
+    }
+}
+
+void WorldLightingProvider::SetMarker(bool inside) {
+    if (!marker_) return;
+    const auto file = static_cast<HANDLE>(marker_);
+    const char state = inside ? '1' : '0';
+    DWORD written = 0;
+    // 写进系统缓存就够：进程崩掉时系统照样落盘（只有断电才会丢）。
+    if (SetFilePointer(file, 0, nullptr, FILE_BEGIN) == INVALID_SET_FILE_POINTER || !WriteFile(file, &state, 1, &written, nullptr))
+        LogOnce(AUDASTRA_LIGHTING_WARNING, "崩溃标记写不进去");
 }
 
 int WorldLightingProvider::Evaluate(const AudastraLightingInputV1& input, WorldLightingResult& result) {
@@ -144,7 +241,9 @@ int WorldLightingProvider::Evaluate(const AudastraLightingInputV1& input, WorldL
     collecting_ = &result.diagnostics;
     evaluating_ = true;
     unsigned long code = 0;
+    SetMarker(true);
     const int status = GuardedEvaluate(table_, self_, &input, &output, &code);
+    SetMarker(false);  // 接住了的崩溃已经处理（本进程不再调它），不算“上次崩在里面”
     evaluating_ = false;
     collecting_ = nullptr;
     if (status == kCrashed) {

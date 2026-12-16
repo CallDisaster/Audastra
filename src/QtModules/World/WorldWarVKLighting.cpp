@@ -22,6 +22,7 @@
 #include <QJsonObject>
 #include <QPushButton>
 #include <QSettings>
+#include <QStandardPaths>
 #include "../../QtCommon/PluginEditorSettings.h"
 #include <QSignalBlocker>
 #include <QThread>
@@ -349,6 +350,9 @@ bool WorldModule::EnsureWarVKLightingProvider() {
         if (level >= AUDASTRA_LIGHTING_ERROR) RunLog::Error("世界页", message);
         else RunLog::Warning("世界页", message);
     };
+    // 崩溃标记和插件状态账本放在一起（<AppData>/plugin-state，见 EditorPluginReliability.h）。
+    if (const auto data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation); !data.isEmpty())
+        host.crashMarkerDirectory = std::filesystem::path((data + QStringLiteral("/plugin-state")).toStdWString());
     std::string error;
     lightingProvider_ = WorldLightingProvider::Load(*package, std::move(host), error);
     if (!lightingProvider_) {
