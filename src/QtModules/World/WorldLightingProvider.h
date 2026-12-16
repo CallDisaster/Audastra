@@ -38,8 +38,10 @@ struct WorldLightingHostData {
     std::function<std::pair<std::optional<Render::SceneLight>, std::optional<Render::SceneLight>>(float hours)> sampleDayNight;
     // 右下角通知（来源 plugin:<id>）。
     std::function<void(int level, const std::string& title, const std::string& text)> notify;
-    // 崩溃标记的目录（插件账本旁）：每次调 create/evaluate 前在 lighting-<插件 id>-<PID>.marker 写 1，返回后写 0。
-    // Load 时发现已结束的进程留下的 1（崩在提供者里，SEH 接不住的那种：__fastfail、堆损坏），本次不载入。空则不做。
+    // 崩溃标记的目录（插件账本旁）：lighting-<插件 id>-<PID>.marker，16 字节：第 0 字节是状态，第 8–15 字节是进程创建时间。
+    // 每次调 create/evaluate/destroy 前把状态改成 1、返回后改成 0（映射内存，只改一个字节，不 flush）。
+    // Load 时发现已结束的进程留下的 1（崩在提供者里，SEH 接不住的那种：__fastfail、堆损坏），删掉标记，本次运行不再载入它，
+    // 重启编辑器后再试。“已结束”按 PID 加创建时间判断（PID 会被复用）。空则不做。
     std::filesystem::path crashMarkerDirectory;
 };
 
@@ -74,6 +76,8 @@ public:
     [[nodiscard]] const std::string& ProviderId() const noexcept { return providerId_; }
     // 上次运行崩在这个插件的提供者里（留下的崩溃标记）时返回 true，并删掉那些标记。Load 先调它。
     [[nodiscard]] static bool TakeCrashMarkers(const std::filesystem::path& directory, std::string_view pluginId);
+    // 测试用：模拟重启编辑器（清掉“本次运行不再载入”的记录）。
+    static void ForgetRunSkipsForTesting();
 
 private:
     WorldLightingProvider() = default;
@@ -104,6 +108,8 @@ private:
     std::vector<Diagnostic>* collecting_ = nullptr;
     std::vector<std::string> logged_; // 已写过的日志（去重）
     void* marker_ = nullptr;          // 崩溃标记文件的句柄（HANDLE），没有时为空
+    void* markerMapping_ = nullptr;   // 文件映射（HANDLE）
+    void* markerView_ = nullptr;      // 映射的 16 字节；SetMarker 只改第 0 字节
     std::filesystem::path markerPath_;
 };
 

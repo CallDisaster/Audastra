@@ -14,7 +14,9 @@
 #include <windows.h>
 
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -238,12 +240,21 @@ void CrashMarkers() {
     const auto directory = std::filesystem::temp_directory_path() / ("audastra-lighting-markers-" + std::to_string(GetCurrentProcessId()));
     std::filesystem::remove_all(directory);
     std::filesystem::create_directories(directory);
-    const auto write = [&](const std::string& name, char state) {
+    // 标记内容：第 0 字节状态，第 8–15 字节进程创建时间（不给时只写状态那一个字节）。
+    const auto write = [&](const std::string& name, char state, std::optional<std::uint64_t> created = std::nullopt) {
         std::FILE* file = nullptr;
         Require(_wfopen_s(&file, (directory / name).c_str(), L"wb") == 0 && file, "写标记 " + name);
         std::fputc(state, file);
+        if (created) {
+            const char zeros[7]{};
+            std::fwrite(zeros, 1, sizeof(zeros), file);
+            std::fwrite(&*created, sizeof(*created), 1, file);
+        }
         std::fclose(file);
     };
+    FILETIME createdTime{}, exitedTime{}, kernelTime{}, userTime{};
+    Require(GetProcessTimes(GetCurrentProcess(), &createdTime, &exitedTime, &kernelTime, &userTime), "本进程创建时间");
+    const std::uint64_t selfCreated = (static_cast<std::uint64_t>(createdTime.dwHighDateTime) << 32) | createdTime.dwLowDateTime;
     const auto exists = [&](const std::string& name) { return std::filesystem::exists(directory / name); };
     const std::string self = "lighting-fake-" + std::to_string(GetCurrentProcessId()) + ".marker";
     write("lighting-fake-4294967290.marker", '0');
@@ -256,6 +267,13 @@ void CrashMarkers() {
     Require(Modules::WorldLightingProvider::TakeCrashMarkers(directory, "fake") && !exists("lighting-fake-4294967292.marker"),
         "结束的进程留下的 1：上次崩在提供者里，删掉标记");
     Require(!Modules::WorldLightingProvider::TakeCrashMarkers(directory, "fake"), "只报一次");
+    // PID 复用：本进程的 PID、创建时间也对上，是本进程正在用的标记，不动；PID 对上但创建时间不同，是以前用过这个 PID、
+    // 已经结束的进程留下的，按崩溃处理。
+    write(self, '1', selfCreated);
+    Require(!Modules::WorldLightingProvider::TakeCrashMarkers(directory, "fake") && exists(self), "PID 和创建时间都对上：活着，不动");
+    write(self, '1', selfCreated - 1);
+    Require(Modules::WorldLightingProvider::TakeCrashMarkers(directory, "fake") && !exists(self),
+        "PID 被复用（创建时间不同）：原进程已结束，按崩溃处理并删掉");
 
     gFake = {};
     Modules::WorldLightingHostData host;
@@ -268,9 +286,32 @@ void CrashMarkers() {
         Require(provider->Evaluate(Input(1650), result) == 0, "带标记照常算");
         std::FILE* file = nullptr;
         Require(_wfopen_s(&file, (directory / self).c_str(), L"rb") == 0 && file, "读本进程的标记");
-        const int state = std::fgetc(file);
+        unsigned char bytes[16]{};
+        const auto read = std::fread(bytes, 1, sizeof(bytes), file);
         std::fclose(file);
-        Require(state == '0', "调用返回后标记是 0");
+        std::uint64_t created = 0;
+        std::memcpy(&created, bytes + 8, sizeof(created));
+        Require(read == 16 && bytes[0] == '0' && created == selfCreated, "调用返回后标记是 0，记着本进程的创建时间");
+        Require(!Modules::WorldLightingProvider::TakeCrashMarkers(directory, "fake") && exists(self), "扫描不动本进程正在用的标记");
+
+        // 写标记的开销：同样调 evaluate，带标记和不带标记各跑一遍，差值就是两次改标记的时间（映射内存，不进系统调用）。
+        // 按拖镜头 10 秒、每秒 144 帧、每帧调一次算。
+        Modules::WorldLightingHostData plain;
+        auto unmarked = Modules::WorldLightingProvider::FromTable("fake", &kFake, plain, error);
+        Require(unmarked != nullptr, "不带标记的提供者");
+        constexpr int kCalls = 200000;
+        const auto time = [&](Modules::WorldLightingProvider& target) {
+            const auto start = std::chrono::steady_clock::now();
+            for (int i = 0; i < kCalls; ++i) (void)target.Evaluate(Input(1650), result);
+            return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / kCalls;
+        };
+        (void)time(*provider);
+        (void)time(*unmarked);
+        const double withMarker = time(*provider), without = time(*unmarked);
+        const double perCall = withMarker - without;
+        std::cout << "crash marker: evaluate " << withMarker << " ns with marker, " << without << " ns without; marker "
+                  << perCall << " ns/call, 10 s drag at 144 fps = " << perCall * 1440 / 1000 << " us\n";
+        Require(perCall < 1000, "改标记每次调用不到 1 微秒");
     }
     Require(!exists(self), "提供者销毁后标记删掉");
 
@@ -278,8 +319,12 @@ void CrashMarkers() {
     host.crashMarkerDirectory = directory;
     Require(!Modules::WorldLightingProvider::Load(WarVKPackage(), host, error) && error.find("warvk-lighting.dll") != std::string::npos
         && !exists("lighting-warvk-4294967293.marker"), "上次崩在 warvk-lighting.dll 里：本次不载入，原因里点名 DLL：" + error);
+    // 标记已删；同一次运行里重开世界页也不载入（不是每次启动都跳过：重启后再试）。
+    Require(!Modules::WorldLightingProvider::Load(WarVKPackage(), host, error) && error.find("重启编辑器") != std::string::npos,
+        "同一次运行里再载入也跳过：" + error);
+    Modules::WorldLightingProvider::ForgetRunSkipsForTesting();  // 模拟重启
     auto again = Modules::WorldLightingProvider::Load(WarVKPackage(), host, error);
-    Require(again != nullptr, "下一次照常载入：" + error);
+    Require(again != nullptr, "重启后照常载入：" + error);
     again.reset();
     std::filesystem::remove_all(directory);
 }

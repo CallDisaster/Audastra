@@ -13,8 +13,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
 #include <limits>
+#include <mutex>
+#include <optional>
 
 namespace War3Map::Modules {
 namespace {
@@ -84,15 +87,39 @@ std::wstring MarkerPrefix(std::string_view pluginId) {
     return L"lighting-" + std::wstring(pluginId.begin(), pluginId.end()) + L"-";  // 插件 id 只有小写字母和数字
 }
 
-bool ProcessAlive(DWORD pid) {
-    if (pid == GetCurrentProcessId()) return true;
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!process) return GetLastError() == ERROR_ACCESS_DENIED;  // 进程在但没权限查：按活着处理
-    DWORD exitCode = 0;
-    const bool alive = GetExitCodeProcess(process, &exitCode) && exitCode == STILL_ACTIVE;
-    CloseHandle(process);
-    return alive;
+// 崩溃标记文件的内容（16 字节）。
+struct MarkerBytes {
+    char state = '0';
+    char reserved[7]{};
+    std::uint64_t created = 0;  // 进程创建时间（FILETIME）
+};
+static_assert(sizeof(MarkerBytes) == 16);
+
+std::optional<std::uint64_t> CreationTime(HANDLE process) {
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) return std::nullopt;
+    return (static_cast<std::uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
 }
+
+// 写标记的那个进程还在不在。PID 会被复用：标记里有创建时间时，PID 对上但创建时间不同就是别的进程，原进程已结束。
+// 没有创建时间（文件不完整）时只看 PID。查不了的进程（没权限）：同一用户的编辑器实例都查得了，有创建时间时按已结束处理。
+bool WriterAlive(DWORD pid, std::optional<std::uint64_t> created) {
+    if (pid == GetCurrentProcessId()) {
+        static const auto self = CreationTime(GetCurrentProcess());
+        return !created || !self || *created == *self;
+    }
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return GetLastError() == ERROR_ACCESS_DENIED && !created;
+    DWORD exitCode = 0;
+    const bool running = GetExitCodeProcess(process, &exitCode) && exitCode == STILL_ACTIVE;
+    const auto actual = CreationTime(process);
+    CloseHandle(process);
+    return running && (!created || !actual || *created == *actual);
+}
+
+// 本次运行因上次崩溃而不再载入的插件（重启编辑器后再试）。
+std::mutex gRunSkipsMutex;
+std::vector<std::string> gRunSkips;
 
 } // namespace
 
@@ -108,15 +135,16 @@ bool WorldLightingProvider::TakeCrashMarkers(const std::filesystem::path& direct
         if (digits.empty() || digits.size() > 10 || !std::all_of(digits.begin(), digits.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; }))
             continue;
         const auto pid = static_cast<DWORD>(std::stoul(digits));
-        if (ProcessAlive(pid)) continue;  // 别的编辑器实例正在用
-        char state = '0';
+        MarkerBytes bytes;
+        DWORD read = 0;
         if (HANDLE file = CreateFileW(entry.path().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr); file != INVALID_HANDLE_VALUE) {
-            DWORD read = 0;
-            if (!ReadFile(file, &state, 1, &read, nullptr) || read != 1) state = '0';
+            if (!ReadFile(file, &bytes, sizeof(bytes), &read, nullptr)) read = 0;
             CloseHandle(file);
         }
-        if (state == '1') crashed = true;
+        const auto created = read == sizeof(bytes) && bytes.created != 0 ? std::optional<std::uint64_t>(bytes.created) : std::nullopt;
+        if (WriterAlive(pid, created)) continue;  // 别的编辑器实例（或本进程）正在用
+        if (read >= 1 && bytes.state == '1') crashed = true;
         std::filesystem::remove(entry.path(), ec);  // 结束了的进程留下的：用过就删
     }
     return crashed;
@@ -126,11 +154,22 @@ std::unique_ptr<WorldLightingProvider> WorldLightingProvider::Load(const Plugins
     WorldLightingHostData host, std::string& error) {
     if (package.lightingProviders.empty()) { error = "插件包没有登记视口光照提供者"; return nullptr; }
     const auto& entry = package.lightingProviders.front();
-    if (TakeCrashMarkers(host.crashMarkerDirectory, package.id)) {
+    // 标记处理一次就删；同一次运行里重开世界页也不再载入，重启编辑器后再试。
+    bool skipped = false, found = false;
+    {
+        const std::lock_guard lock(gRunSkipsMutex);
+        skipped = std::find(gRunSkips.begin(), gRunSkips.end(), package.id) != gRunSkips.end();
+        if (!skipped && TakeCrashMarkers(host.crashMarkerDirectory, package.id)) {
+            gRunSkips.push_back(package.id);
+            skipped = found = true;
+        }
+    }
+    if (skipped) {
         error = "上次运行时编辑器崩在 " + entry.dll.path.filename().string() + " 里（插件“" + package.id
-            + "”的视口光照提供者），本次不载入它；下次启动再试";
-        RunLog::Error(kLogArea, "插件“" + package.id + "”的视口光照提供者 " + entry.dll.path.filename().string()
-            + " 上次运行时崩溃（异常没能接住），本次不载入。");
+            + "”的视口光照提供者），这次运行不载入它；重启编辑器后会再试";
+        if (found)
+            RunLog::Error(kLogArea, "插件“" + package.id + "”的视口光照提供者 " + entry.dll.path.filename().string()
+                + " 上次运行时崩溃（异常没能接住），这次运行不载入，重启编辑器后再试。");
         return nullptr;
     }
     auto module = Plugins::LoadInstalledPluginModule(entry.dll);
@@ -188,10 +227,28 @@ bool WorldLightingProvider::Create(std::string& error) {
         std::error_code ec;
         std::filesystem::create_directories(data_.crashMarkerDirectory, ec);
         markerPath_ = data_.crashMarkerDirectory / (MarkerPrefix(pluginId_) + std::to_wstring(GetCurrentProcessId()) + L".marker");
-        HANDLE file = CreateFileW(markerPath_.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
-            FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file != INVALID_HANDLE_VALUE) marker_ = file;
-        else LogOnce(AUDASTRA_LIGHTING_WARNING, "崩溃标记文件建不成，崩溃后下次启动不能自动跳过它");
+        // 一直开着、映射进内存：拖镜头时几乎每帧都要改两次，改一个字节不进系统调用。进程崩掉时改过的页照样由系统写回文件。
+        HANDLE file = CreateFileW(markerPath_.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        MarkerBytes bytes;
+        bytes.created = CreationTime(GetCurrentProcess()).value_or(0);
+        DWORD written = 0;
+        HANDLE mapping = nullptr;
+        void* view = nullptr;
+        if (file != INVALID_HANDLE_VALUE && WriteFile(file, &bytes, sizeof(bytes), &written, nullptr) && written == sizeof(bytes)
+            && (mapping = CreateFileMappingW(file, nullptr, PAGE_READWRITE, 0, 0, nullptr)) != nullptr
+            && (view = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, sizeof(bytes))) != nullptr) {
+            marker_ = file;
+            markerMapping_ = mapping;
+            markerView_ = view;
+        } else {
+            if (mapping) CloseHandle(mapping);
+            if (file != INVALID_HANDLE_VALUE) {
+                CloseHandle(file);
+                std::filesystem::remove(markerPath_, ec);
+            }
+            LogOnce(AUDASTRA_LIGHTING_WARNING, "崩溃标记文件建不成，崩溃后下次启动不能自动跳过它");
+        }
     }
     unsigned long code = 0;
     SetMarker(true);
@@ -213,6 +270,8 @@ WorldLightingProvider::~WorldLightingProvider() {
         SetMarker(false);
     }
     if (marker_) {
+        UnmapViewOfFile(markerView_);
+        CloseHandle(static_cast<HANDLE>(markerMapping_));
         CloseHandle(static_cast<HANDLE>(marker_));
         std::error_code ec;
         std::filesystem::remove(markerPath_, ec);
@@ -220,13 +279,13 @@ WorldLightingProvider::~WorldLightingProvider() {
 }
 
 void WorldLightingProvider::SetMarker(bool inside) {
-    if (!marker_) return;
-    const auto file = static_cast<HANDLE>(marker_);
-    const char state = inside ? '1' : '0';
-    DWORD written = 0;
-    // 写进系统缓存就够：进程崩掉时系统照样落盘（只有断电才会丢）。
-    if (SetFilePointer(file, 0, nullptr, FILE_BEGIN) == INVALID_SET_FILE_POINTER || !WriteFile(file, &state, 1, &written, nullptr))
-        LogOnce(AUDASTRA_LIGHTING_WARNING, "崩溃标记写不进去");
+    // 只改映射页里的一个字节：不进系统调用、不 flush。进程崩掉时系统照样把改过的页写回文件（只有断电才会丢）。
+    if (markerView_) *static_cast<volatile char*>(markerView_) = inside ? '1' : '0';
+}
+
+void WorldLightingProvider::ForgetRunSkipsForTesting() {
+    const std::lock_guard lock(gRunSkipsMutex);
+    gRunSkips.clear();
 }
 
 int WorldLightingProvider::Evaluate(const AudastraLightingInputV1& input, WorldLightingResult& result) {
