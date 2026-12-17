@@ -390,7 +390,7 @@ private slots:
             QVERIFY(codes().contains(QStringLiteral("PLUGIN_PACKAGE_INCOMPLETE")));
             const auto notices = PluginStartupNotices();
             QVERIFY(std::any_of(notices.begin(), notices.end(), [](const PluginStartupNotice& notice) {
-                return notice.text.contains(QStringLiteral("请重新解压编辑器")) && !notice.text.contains(QStringLiteral("WarVK"));
+                return notice.text.contains(QStringLiteral("请重新解压编辑器")) && notice.text.contains(QStringLiteral("插件“WarVK”"));
             }));
         }
         broken.problems[0].visible = false;

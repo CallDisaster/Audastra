@@ -1687,7 +1687,7 @@ void TestInstalledPluginPackages() {
                 && problemCode(scanned) == "PLUGIN_PACKAGE_INCOMPLETE"
                 && scanned.problems[0].diagnostics[0].message.find("请重新解压编辑器") != std::string::npos
                 && scanned.problems[0].diagnostics[0].message.find(detail) != std::string::npos
-                && scanned.problems[0].diagnostics[0].message.find("WarVK") == std::string::npos,
+                && scanned.problems[0].diagnostics[0].message.find("插件“WarVK”") != std::string::npos,
             reason);
     };
     // 安装清单列了这个包：多一个文件、少一个文件、DLL 改一个字节、清单坏了，都判不在，并提示重新解压。
