@@ -4,6 +4,9 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" AUD_VERSION_SOURCE)
 string(STRIP "${AUD_VERSION_SOURCE}" AUD_VERSION_SOURCE)
 string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" AUD_VERSION_NUMERIC "${AUD_VERSION_SOURCE}")
 project(War3MapEditor64 VERSION ${AUD_VERSION_NUMERIC} LANGUAGES C CXX)
+# PROJECT_VERSION 只在配置时读：改了 VERSION 要重新配置，否则构建时生成的版本头已是新号，
+# 而按 PROJECT_VERSION 生成的 plugins/warvk/plugin.json 还是旧号，WarVK 包判为不兼容、加载不上。
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 
 set(RELEASE_OWNER "CallDisaster" CACHE STRING "Public GitHub release owner")
 set(RELEASE_REPOSITORY "Audastra" CACHE STRING "Public GitHub release repository")
