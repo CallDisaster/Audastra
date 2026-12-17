@@ -45,6 +45,7 @@ struct HookPointPolicy {
     std::vector<PluginHookMode> modes;
     std::string note;
     bool tested = false;  // 发版流程里有官方插件真挂在这里跑过
+    bool thirdParty = false;  // 这一版第三方插件声明了会真挂上；false 时照常加载，hook 不挂，插件日志里写明
 };
 [[nodiscard]] std::span<const HookPointPolicy> OpenHookPoints();
 // 清单里声明的 hook 在这一版能不能挂：目标不开放、方式不开放都返回失败，code PLUGIN_HOOK_TARGET_CLOSED。

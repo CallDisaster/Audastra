@@ -425,7 +425,7 @@ audastra.events.on("map.opened", function(payload) ... end)
 
 - `hooks`：要挂的地方。没声明的挂不上。
   - `target`：服务 id。这一版只开放的挂点和方式见 `hook-points/0.6.0.json`；声明了别的目标或方式，插件判为不兼容、整个不加载，插件页写“这一版不开放……”。
-    清单里列着的 `world.viewport.frame` 这一版还没有接给第三方插件：插件照常加载，这个 hook 不挂，插件日志里写明。第三方插件实际能用的只有 `mapTest.prepare` 的 `before`。
+    hook-points 里 `thirdParty` 为 `false` 的挂点（这一版是 `world.viewport.frame`）还没有接给第三方插件：插件照常加载，这个 hook 不挂，插件日志里写明。第三方插件实际能用的只有 `mapTest.prepare` 的 `before`。
   - `mode`：`before`（调用前）、`after`（调用后）、`around`（包住调用）、`replace`（整个替掉）。
   - `reason`：给作者看，出现在确认框和插件页。
   - `priority`：同一处多个插件时，大的先跑；一样大按插件 id。默认 0，范围 -1000 到 1000。

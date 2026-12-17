@@ -37,8 +37,8 @@ std::vector<HookConflict> FindHookConflicts(std::span<const HookInfo> declared, 
 std::span<const HookPointPolicy> OpenHookPoints() {
     // 0.6.0 只开 WarVK 用到、也被它和捣乱插件实测到的两处（平台设计 §11.4）。
     static const std::array<HookPointPolicy, 2> kOpen{{
-        {"mapTest.prepare", {PluginHookMode::Before}, "测试准备的调用前：只往编辑器管理的测试副本和自己前缀下的环境变量里放东西", true},
-        {"world.viewport.frame", {PluginHookMode::After}, "视口每帧提交之后，只读：探针截图、计时", false},
+        {"mapTest.prepare", {PluginHookMode::Before}, "测试准备的调用前：只往编辑器管理的测试副本和自己前缀下的环境变量里放东西", true, true},
+        {"world.viewport.frame", {PluginHookMode::After}, "视口每帧提交之后，只读：探针截图、计时。这一版没有接给第三方插件", false, false},
     }};
     return kOpen;
 }
@@ -48,10 +48,12 @@ std::string HookPointsJson() {
     for (const auto& point : OpenHookPoints()) {
         nlohmann::ordered_json modes = nlohmann::ordered_json::array();
         for (const auto mode : point.modes) modes.push_back(std::string(PluginHookModeName(mode)));
-        points.push_back({{"target", point.target}, {"modes", std::move(modes)}, {"note", point.note}, {"tested", point.tested}});
+        points.push_back({{"target", point.target}, {"modes", std::move(modes)}, {"note", point.note}, {"tested", point.tested},
+            {"thirdParty", point.thirdParty}});
     }
     nlohmann::ordered_json root{{"format", 1}, {"editor", std::string(kHookPointsListVersion)},
-        {"note", "只列这一版开放 hook 的服务和方式；没列出的都不开放，插件声明了会被判为不兼容。tested 表示发版流程里用官方插件跑过。"},
+        {"note", "只列这一版开放 hook 的服务和方式；没列出的都不开放，插件声明了会被判为不兼容。tested 表示发版流程里用官方插件跑过；"
+                 "thirdParty 为 false 的这一版没有接给第三方插件：声明了照常加载，hook 不挂，插件日志里写明。"},
         {"points", std::move(points)}};
     return root.dump(2) + "\n";
 }

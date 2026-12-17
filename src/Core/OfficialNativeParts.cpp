@@ -27,7 +27,10 @@ constexpr std::array<OfficialNativePart, 20> kParts{{
     {"warvk", AgentTool, "world_surface_material_detail_set", kToolRemoval},
     {"warvk", AgentTool, "world_surface_material_detail_remove", kToolRemoval},
     {"warvk", MapSettingsLogic, "warvk", "0.6.x：地形量做成宿主值、云海盒提示改成描述里的检查后删除"},
-    {"warvk", ScriptSectionGlue, "warvk", "0.6.x：包里的 Lua 直接读成员字节（宿主提供 ini 解析和校验）后删除 C++ 一侧的解析和非 UTF-8 文字的十六进制交接"},
+    // ScriptBuild/MapWarVKInit.cpp：只把设置交给包里的 Lua，不拼命令；但它仍是编辑器在内置段表里替 WarVK 做的登记。
+    {"warvk", ScriptSectionGlue, "warvk", "0.6.x：由包的 scriptSections 声明取代（包里的 Lua 直接读成员字节，宿主提供 ini 解析和校验），"
+        "删除内置段表里替 WarVK 的登记、C++ 一侧的解析和非 UTF-8 文字的十六进制交接；script-sections.json 里 warvk 的 "
+        "plugin_version 从 builtin 改为插件包版本"},
     {"warvk", LiveLink, "diffPolicy", "0.6.x：联动差异策略（PlanWarVKLiveLinkUpdate）搬进包里的 Lua 后删除"},
     {"warvk", LiveLink, "connection", "0.7：联动连接（配对、收发、回报解析）做成 mapTest 服务后删除"},
     {"warvk", WorldUi, "toolbar", "0.6.x：世界页顶栏的 WarVK 光照开关、时刻、阴影改成 world.toolbar 的 Lua 面板（面板控件加 time、select）后删除"},
