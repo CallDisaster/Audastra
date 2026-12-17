@@ -7,6 +7,13 @@ CMakeLists.txt text eol=lf
 *.json text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+# 打包进便携包的插件文本一律按 LF 检出（渲染会话 12-17）：不管在哪台机器检出，包里的字节都和仓库一样，
+# 发布时可以直接按源码逐字节核对。*.md、*.json、*.yaml 上面已经是 LF；下面单列的 -text 仍然保留原字节。
+plugins/**/*.lua text eol=lf
+plugins/**/*.in text eol=lf
+sdk/**/*.lua text eol=lf
+sdk/**/*.txt text eol=lf
+.agents/skills/** text eol=lf
 # 本原创 oracle 的字节 SHA 是验收身份，禁止 checkout 自动改换行。
 tests/fixtures/slk_lni_oracle_cases.lua -text
 tests/fixtures/slk_creation_oracle_cases.lua -text
