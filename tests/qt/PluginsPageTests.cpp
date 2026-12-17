@@ -379,7 +379,7 @@ private slots:
     void StartupNoticesForBrokenPackageAndRenderFallback() {
         Plugins::InstalledPluginPackages broken;
         broken.problems.push_back({"warvk", {}, {{DiagnosticSeverity::Error, "Plugins", "PLUGIN_PACKAGE_INCOMPLETE",
-            "预览版插件的安装不完整或被改过（缺少文件 plugins/warvk/plugin.json），请重新解压编辑器。", std::nullopt}}, true});
+            "插件“WarVK”的安装不完整或被改过（缺少文件 plugins/warvk/plugin.json），请重新解压编辑器。", std::nullopt}}, true});
         const auto codes = [] {
             QStringList list;
             for (const auto& notice : PluginStartupNotices()) list << notice.code;

@@ -21,7 +21,7 @@
 
 namespace War3Map::Plugins {
 
-// 编辑器自身登记的内置贡献都归在 core 名下；warvk 是第一个官方插件，随预览版以插件包装在 <安装根>/plugins/warvk。
+// 编辑器自身登记的内置贡献都归在 core 名下；warvk 是第一个官方插件，随编辑器以插件包装在 <安装根>/plugins/warvk。
 inline constexpr std::string_view kCorePluginId = "core";
 inline constexpr std::string_view kWarVKPluginId = "warvk";
 // WarVK 的编辑器设置：插件设置 plugins/settings/warvk/<键> 里的键（清单 legacy.settingsKeys 写了各自的旧键）。
@@ -31,7 +31,7 @@ inline constexpr std::string_view kLighting = "lighting";
 inline constexpr std::string_view kSunShadows = "sunShadows";
 inline constexpr std::string_view kShadowResolution = "shadowResolution";
 } // namespace WarVKSettings
-// 官方插件名单：编辑器发布方出的插件，以插件包装在安装目录，启动时登记。正式版可能不带。
+// 官方插件名单：编辑器发布方出的插件，以插件包装在安装目录，启动时登记。0.6.0 起正式版也带；自己编译的可能不带。
 inline constexpr std::string_view kOfficialPluginIds[]{kWarVKPluginId};
 
 // 启动时登记的已安装官方插件包（P3p）。由 Plugins::RegisterInstalledPluginPackages（Plugins/InstalledPluginPackages.h）
@@ -130,13 +130,15 @@ void SetLoadedPluginAssetChecks(std::vector<PluginAssetCheck> checks);
 
 // 官方插件：编辑器发布方出的插件（名单在 PluginEntries.cpp，目前只有 warvk）。正式版可能不带。
 [[nodiscard]] bool IsOfficialPlugin(std::string_view pluginId) noexcept;
-// 给作者看的提示里怎么称呼插件：官方插件按发布说明的口径不点名，叫“预览版插件”；其他插件叫“插件“<id>””。
+// 给作者看的提示里怎么称呼插件：官方插件叫它的名字（插件“WarVK”）；其他插件叫“插件“<id>””。
+// 0.6.0 以前正式版不带官方插件，这里叫“预览版插件”；0.6.0 起随包带，按名字称呼。
 // 诊断来源仍写 plugin:<id>/…，Agent 和错误报告照常按 id 认。
 [[nodiscard]] std::string PluginMention(std::string_view pluginId);
-// 插件不在、这次保存因此被拒时，作者照着做的那句话：官方插件用预览版保存一次；装了没启用的去 设置 → 插件 启用
+// 插件不在、这次保存因此被拒时，作者照着做的那句话：官方插件把随编辑器发布的插件包放回去，或在带着它的编辑器里保存一次；
+// 装了没启用的去 设置 → 插件 启用
 // （或更新到兼容的版本）；没装的装上它，或在装着它的编辑器里保存一次。
 [[nodiscard]] std::string PluginAbsentAdvice(std::string_view pluginId, bool installed);
-// 插件不在、按缓存插回的段可能过时（保存照常）时，怎么更新它：同样按情况说，不点名官方插件。
+// 插件不在、按缓存插回的段可能过时（保存照常）时，怎么更新它：同样按情况说。
 [[nodiscard]] std::string PluginRefreshAdvice(std::string_view pluginId, bool installed);
 
 } // namespace War3Map::Plugins

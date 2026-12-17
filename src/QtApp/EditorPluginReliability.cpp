@@ -196,7 +196,7 @@ void StartManagedPluginStartup() {
     }
     const auto enabled = EnabledThirdPartyPlugins();
     if (!enabled.empty()) RunLog::Info("插件", "启用的第三方插件：" + Joined(enabled) + "。");
-    // 预览版插件包装坏了（安装清单列了它却对不上）：写日志，问题列表另有一条（PluginStartupNotices）。
+    // 官方插件包装坏了（安装清单列了它却对不上）：写日志，问题列表另有一条（PluginStartupNotices）。
     for (const auto& problem : Plugins::RegisteredInstalledPluginPackages().problems)
         if (problem.visible && !problem.diagnostics.empty()) RunLog::Warning("插件", problem.diagnostics.front().message);
 }

@@ -112,7 +112,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             QTextStream(stderr) << "PLUGIN_ARGUMENT_INVALID: 插件 id 写法不对：" << invalid << "\n"; return 1;
         }
     }
-    // 安装目录里的官方插件包（预览版的 WarVK）：同样在建任何界面和工具之前登记一次，之后不再变。
+    // 安装目录里的官方插件包（WarVK）：同样在建任何界面和工具之前登记一次，之后不再变。
     War3Map::Plugins::RegisterInstalledPluginPackages(War3Map::CurrentInstallationRoot(),
         War3Map::Plugins::EditorPluginVersion(War3Map::BuildInfo::Version));
     // 官方插件从编辑器自己的设置键搬进插件设置（清单 legacy.settingsKeys）：每个插件只迁移一次，旧键不删。

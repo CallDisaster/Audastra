@@ -1982,19 +1982,19 @@ void TestScriptSectionCacheSave() {
     const auto refused = Services::MissingScriptSectionDiagnostics(missing, false);
     Require(refused.size() == 1 && refused[0].severity == DiagnosticSeverity::Error && refused[0].code == "PLUGIN_SCRIPT_SECTION_UNAVAILABLE"
             && refused[0].subsystem == "plugin:warvk/构建", "a rebuilt script without the section is refused for the plugin");
-    // 提示按情况写怎么办；官方插件按发布说明的口径不点名，叫“预览版插件”，让作者用预览版保存一次。
-    Require(refused[0].message.find("WarVK") == std::string::npos && refused[0].message.find("warvk") == std::string::npos
-            && refused[0].message.find("预览版插件") != std::string::npos && refused[0].message.find("用最新的预览版") != std::string::npos,
-        "the official plugin is not named and the author is told to save once with the preview");
-    Require(IsOfficialPlugin(kWarVKPluginId) && !IsOfficialPlugin("demoa") && PluginMention(kWarVKPluginId) == "预览版插件"
+    // 提示按情况写怎么办；0.6.0 起正式版随包带官方插件，按名字称呼，让作者把插件包放回去或在带着它的编辑器里保存一次。
+    Require(refused[0].message.find("插件“WarVK”") != std::string::npos && refused[0].message.find("plugins\\warvk") != std::string::npos
+            && refused[0].message.find("预览版") == std::string::npos,
+        "the official plugin is named and the author is told to put its package back");
+    Require(IsOfficialPlugin(kWarVKPluginId) && !IsOfficialPlugin("demoa") && PluginMention(kWarVKPluginId) == "插件“WarVK”"
             && PluginMention("demoa") == "插件“demoa”", "how plugins are mentioned");
     Require(PluginAbsentAdvice("demoa", true).find("设置 → 插件 启用“demoa”") != std::string::npos
             && PluginAbsentAdvice("demoa", false).find("装上插件“demoa”") != std::string::npos
-            && PluginAbsentAdvice(kWarVKPluginId, false).find("预览版") != std::string::npos,
+            && PluginAbsentAdvice(kWarVKPluginId, false).find("带着它的编辑器里保存一次") != std::string::npos,
         "advice depends on whether the plugin is official or installed");
-    // 段可能过时（保存照常）时怎么更新：同样不点名官方插件。
-    Require(PluginRefreshAdvice(kWarVKPluginId, true).find("预览版") != std::string::npos
-            && PluginRefreshAdvice(kWarVKPluginId, true).find("WarVK") == std::string::npos
+    // 段可能过时（保存照常）时怎么更新。
+    Require(PluginRefreshAdvice(kWarVKPluginId, true).find("带着它的编辑器里保存一次") != std::string::npos
+            && PluginRefreshAdvice(kWarVKPluginId, true).find("预览版") == std::string::npos
             && PluginRefreshAdvice("demoa", true).find("启用“demoa”") != std::string::npos
             && PluginRefreshAdvice("demoa", false).find("装着插件“demoa”") != std::string::npos,
         "refresh advice depends on whether the plugin is official or installed");

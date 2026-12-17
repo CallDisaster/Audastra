@@ -31,7 +31,7 @@ std::vector<AbsentPluginSummary> AbsentPluginSummaries(const QtProject::EditorPr
             summary.stateLabel = PluginStateLabel(record->state);
         } else if (Plugins::IsOfficialPlugin(id)) {
             summary.stateName = QStringLiteral("not_built");
-            summary.stateLabel = QObject::tr("本版本不带");
+            summary.stateLabel = QObject::tr("插件包不在");
         } else {
             summary.stateName = QStringLiteral("not_installed");
             summary.stateLabel = QObject::tr("未安装");
