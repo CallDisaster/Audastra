@@ -174,7 +174,8 @@ bool MainWindow::ApplyGameRoot(const std::filesystem::path& war3Root, bool annou
     }
     {
         War3Map::QtCommon::DiagnosticTimingScope timing("game-root-object-module");
-        objectsModule_->RefreshStandardCatalog();
+        // 上一步换字符串表时目录已按新游戏目录载入；这里只复核，不再强制整读一遍（启动省约 1.2 秒）。
+        objectsModule_->RefreshStandardCatalog(false);
     }
     {
         War3Map::QtCommon::DiagnosticTimingScope timing("game-root-entities");

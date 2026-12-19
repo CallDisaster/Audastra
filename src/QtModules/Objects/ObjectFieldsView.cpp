@@ -73,10 +73,13 @@ constexpr int kStandardRawValueRole = Qt::UserRole + 46;
 }
 
 
-void ObjectModule::RefreshStandardCatalog() {
+void ObjectModule::RefreshStandardCatalog(bool forceReload) {
     // 名称与字段显示走统一字符串表（YDWE 覆盖层 → 游戏 → 英文原版）；载入期间持有共享指针。
     const auto strings = project_->CurrentWorldEditStrings();
-    const auto loaded = QtProject::EnsureProjectObjectCatalog(*project_, true);
+    auto loaded = QtProject::EnsureProjectObjectCatalog(*project_, forceReload);
+    // 复核发现来源已变（或之前没载成）时照旧强制重读，行为与原来的强制刷新一致。
+    if (!forceReload && (!loaded.Succeeded() || !project_->standardCatalog_))
+        loaded = QtProject::EnsureProjectObjectCatalog(*project_, true);
     for (const auto& diagnostic : loaded.diagnostics) {
         project_->AddDiagnostic(tr("信息"), tr("物体目录"), U8(diagnostic.code), U8(diagnostic.message));
     }

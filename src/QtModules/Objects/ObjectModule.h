@@ -74,7 +74,8 @@ public:
     void SelectFirstType();
     void SelectType(int index);
     void UpdateObjectReferenceEntries();
-    void RefreshStandardCatalog();
+    // forceReload=false：来源未变时复用刚载入的目录（只复核已捕获来源），换游戏目录时不再重复整读一遍。
+    void RefreshStandardCatalog(bool forceReload = true);
     void RefreshIcons();
     void SetSearchText(const QString& text);
     void SetResourcePickerFactory(ObjectResourcePickerFactory factory);
