@@ -2912,7 +2912,11 @@ void NativeWorkbenchTests::RunAgentHttpDocumentProbe(bool realMap, AgentHttpProb
         QCOMPARE(actualCalls, static_cast<int>(starts.size()));
         window.PresentAgentWorkspace(static_cast<int>(AgentWindow::PresentationMode::Page));
         QApplication::processEvents();
+        // 连续调用折成一组，详情树第一次展开才创建：先展开组，再逐行展开，然后收集。
+        for (auto* group : conversation->findChildren<QToolButton*>(QStringLiteral("agentToolGroupToggle"))) group->setChecked(true);
         const auto toggles = conversation->findChildren<QToolButton*>(QStringLiteral("agentToolToggle"));
+        for (auto* toggle : toggles) toggle->setChecked(true);
+        QApplication::processEvents();
         const auto trees = conversation->findChildren<QTreeWidget*>(QStringLiteral("agentToolDetails"));
         QCOMPARE(toggles.size(), starts.size()); QCOMPARE(trees.size(), starts.size());
         const auto child = [](QTreeWidgetItem* parent, const QString& key) -> QTreeWidgetItem* {
@@ -3166,10 +3170,14 @@ void NativeWorkbenchTests::RunAgentHttpDocumentProbe(bool realMap, AgentHttpProb
         }
         QCOMPARE(starts, ends); QCOMPARE(starts.size(), 9); QCOMPARE(conversation->ToolCount(), 9);
         window.PresentAgentWorkspace(static_cast<int>(AgentWindow::PresentationMode::Page)); window.resize(1280, 1000);
+        // 连续调用折成一组，详情树第一次展开才创建：先展开组，再展开第二行。
+        for (auto* group : conversation->findChildren<QToolButton*>(QStringLiteral("agentToolGroupToggle"))) group->setChecked(true);
         const auto toggles = conversation->findChildren<QToolButton*>(QStringLiteral("agentToolToggle"));
+        QCOMPARE(toggles.size(), 9);
+        toggles.at(1)->setChecked(true);
         const auto trees = conversation->findChildren<QTreeWidget*>(QStringLiteral("agentToolDetails"));
-        QCOMPARE(toggles.size(), 9); QCOMPARE(trees.size(), 9);
-        auto* tree = trees.at(1); toggles.at(1)->setChecked(true); QTRY_VERIFY(tree->isVisible());
+        QCOMPARE(trees.size(), 1);
+        auto* tree = trees.at(0); QTRY_VERIFY(tree->isVisible());
         const auto child = [](QTreeWidgetItem* parent, const QString& text) -> QTreeWidgetItem* {
             for (int i = 0; parent && i < parent->childCount(); ++i) if (parent->child(i)->text(0) == text) return parent->child(i);
             return nullptr;

@@ -347,6 +347,8 @@ struct AgentWindow::Private {
     // 最近一次发出的任务；本轮失败后“重试”按发送按钮的同一路径重发。压缩会话不算任务。
     QueuedPrompt lastPrompt;
     bool lastRunIsPrompt = false;
+    // 上一轮是被停止的（无论谁停的）：不给“重试”。
+    bool lastRunCancelled = false;
     QLabel* queueNotice = nullptr;
     PromptEdit* prompt = nullptr;
     QToolButton* attach = nullptr;
@@ -2883,6 +2885,7 @@ void AgentWindow::SetBusy(bool busy) {
         d_->runInputTokens = 0;
         d_->runOutputTokens = 0;
         d_->runHasUsage = false;
+        d_->lastRunCancelled = false;
         d_->conversation->HideRetry();
         d_->conversation->EndToolGroup();
         d_->SetStatus(QStringLiteral("运行中"));
@@ -2897,7 +2900,8 @@ void AgentWindow::SetBusy(bool busy) {
         const bool failed = d_->status->property("failed").toBool();
         d_->ContinueQueue(!d_->stopped && !failed && d_->status->text() != QStringLiteral("已停止"));
         // 任务失败（不是作者停止、也不是压缩会话）时在失败行下方给出“重试”。
-        if (failed && !d_->stopped && d_->lastRunIsPrompt && !d_->lastPrompt.request.isEmpty()) d_->conversation->ShowRetry();
+        if (failed && !d_->stopped && !d_->lastRunCancelled && d_->lastRunIsPrompt && !d_->lastPrompt.request.isEmpty())
+            d_->conversation->ShowRetry();
     }
     d_->UpdateAvailability();
     d_->UpdateSessions();
@@ -2934,7 +2938,14 @@ void AgentWindow::ClearConversation() {
 
 void AgentWindow::AppendEvent(const QJsonObject& event) {
     const QString type = event.value(QStringLiteral("type")).toString();
-    if (type == QStringLiteral("conversation_reset")) { ClearConversation(); return; }
+    if (type == QStringLiteral("conversation_reset")) {
+        // 换会话或新建会话：“重试”不能重发上一个会话的任务。开始任务时的历史恢复只重绘同一会话，不走这里。
+        d_->lastPrompt = {};
+        d_->lastRunIsPrompt = false;
+        d_->lastRunCancelled = false;
+        ClearConversation();
+        return;
+    }
     if (type == QStringLiteral("conversations")) {
         d_->sessions = event.value(QStringLiteral("sessions")).toArray();
         d_->selectedSession = event.value(QStringLiteral("selected_id")).toString();
@@ -3054,6 +3065,7 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
     if (type == QStringLiteral("run_end")) {
         d_->Flush();
         const bool cancelled = event.value(QStringLiteral("cancelled")).toBool();
+        d_->lastRunCancelled = cancelled;
         const bool failed = event.value(QStringLiteral("is_error")).toBool()
             || (event.contains(QStringLiteral("success")) && !event.value(QStringLiteral("success")).toBool());
         for (auto it = d_->tools.begin(); it != d_->tools.end(); ++it) {

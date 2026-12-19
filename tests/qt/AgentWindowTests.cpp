@@ -2352,8 +2352,9 @@ void AgentWindowTests::retryResendsLastPromptAfterFailedRun() {
     QCOMPARE(conversation->toPlainText().count(QStringLiteral("检查初始化事件")), 2);
     QVERIFY(!retryLink());
 
-    // 作者停止的任务不给重试。
-    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("cancelled"), true}});
+    // 被停止的任务不给重试：控制器的真实载荷是 success=false + cancelled=true，且不一定来自窗口的停止按钮。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), false},
+        {QStringLiteral("cancelled"), true}});
     QVERIFY(!retryLink());
 
     // 压缩会话失败不给重试：重试只重发任务。

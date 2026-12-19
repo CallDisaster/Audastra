@@ -954,7 +954,8 @@ public:
         bodyLayout_->setSpacing(2);
         layout->addWidget(body_);
         QObject::connect(toggle_, &QToolButton::toggled, this, [this](bool open) {
-            if (!applying_) userToggled_ = true;
+            // 只有作者把自动展开的组收起，才不再因失败强制展开。
+            if (!applying_ && !open && autoExpanded_) userToggled_ = true;
             ApplyExpanded(open);
         });
     }
@@ -1004,7 +1005,8 @@ private:
         Refresh();
     }
 
-    [[nodiscard]] bool Folded() const { return rows_ >= 2; }
+    // 只有工具和修改行才算组的成员数；夹在中间的思考行不让单个调用折成组。
+    [[nodiscard]] bool Folded() const { return tools_.size() + changes_ >= 2; }
 
     void ApplyExpanded(bool open) {
         toggle_->setIcon(UiKit::SvgIcon(open ? QStringLiteral("lucide/chevron-down") : QStringLiteral("lucide/chevron-right")));
@@ -1046,11 +1048,12 @@ private:
         state_->setText(text);
         SetStatusProperty(state_, "statusKind", ToolStateKindName(kind_));
         UpdateBadge();
-        // 出现失败时展开一次；作者之后自己收起则不再强制展开。
-        if (kind_ == ToolStateKind::Error && !userToggled_ && !toggle_->isChecked()) {
+        // 只要有失败就展开（即使同组还有调用在运行）；作者把自动展开的组收起后不再强制展开。
+        if (count(ToolStateKind::Error) > 0 && !userToggled_ && !toggle_->isChecked()) {
             applying_ = true;
             toggle_->setChecked(true);
             applying_ = false;
+            autoExpanded_ = true;
         }
     }
 
@@ -1066,6 +1069,7 @@ private:
     int rows_ = 0;
     ToolStateKind kind_ = ToolStateKind::Done;
     bool userToggled_ = false;
+    bool autoExpanded_ = false;
     bool applying_ = false;
     bool reduced_ = false;
     bool retintQueued_ = false;
