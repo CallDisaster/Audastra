@@ -293,12 +293,22 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
             }
         };
         try {
+            // 先固定源归档读锁（与保存服务自己固定时同一次完整散列）：服务不再另散列，写出时为新文件
+            // 建立的租约留给写后回读和新会话物编目录复用，省掉两次整文件读取。
+            if (prepareCatalog && task.archive && !task.archive->HasSourceCaptureLease()
+                && task.archive->PinSourceForExactCaptures().Succeeded())
+                task.sourceLeasePinnedForSave = true;
             EditorProject::RunMapSave(task);
             if (prepareCatalog && task.succeeded && task.nextSession)
                 preparedCatalog = War3Map::QtProject::PrepareProjectObjectCatalog(*task.nextSession, gameRoot, strings);
         }
         catch (const std::exception&) { failed(true); }
         catch (...) { failed(false); }
+        // 交互基线不持有来源租约（否则作者用其它工具改这张图会被挡住）：本次保存固定的租约在这里全部释放。
+        if (task.sourceLeasePinnedForSave) {
+            if (task.nextSession) task.nextSession->ReleaseSourceCaptureLease();
+            if (task.archive) task.archive->ReleaseSourceCaptureLease();
+        }
     };
     if (background) {
         QProgressDialog dialog(tr("正在准备保存…"), QString(), 0, 0, this);

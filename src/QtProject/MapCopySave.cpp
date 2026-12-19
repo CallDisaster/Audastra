@@ -658,6 +658,9 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
         // 捕获只借用本次job的独占快照，UI在join前不访问它；不借用当前工程。
         auto references = QtCommon::RunOwnedWork([&task = *job, classification = std::move(classification), gameRoot = war3GameRoot_] {
             QtCommon::DiagnosticTimingScope captureTiming("save-prepare-object-reference-capture");
+            // 下面两次精确捕获共用一次完整散列：先固定冻结副本的读锁证明（失败时各自照旧完整核对）。
+            if (!task.archive->HasSourceCaptureLease() && task.archive->PinSourceForExactCaptures().Succeeded())
+                task.sourceLeasePinnedForSave = true;
             return Services::CaptureArchiveMapObjectReferences(*task.archive, gameRoot,
                 task.replacements, task.removals, &classification);
         }, !campaignScope_); // 战役仍借用活动服务，保持同步，不能把它当作冻结输入。
