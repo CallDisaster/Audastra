@@ -175,7 +175,7 @@ void UiKitTests::backgroundTasksCrossThreadAndIndicator() {
     }));
     worker->start();
     QVERIFY(worker->wait(5000));
-    QTRY_COMPARE(registry.Tasks().size(), 1);
+    QTRY_COMPARE(registry.Tasks().size(), qsizetype(1));
     QCOMPARE(registry.Tasks().front().title, QStringLiteral("读取地形"));
     QCOMPARE(registry.Tasks().front().detail, QStringLiteral("细节"));
     QCOMPARE(registry.Tasks().front().fraction, 0.5);
@@ -183,9 +183,9 @@ void UiKitTests::backgroundTasksCrossThreadAndIndicator() {
     QTRY_VERIFY_WITH_TIMEOUT(indicator->isVisible(), 3000);
     {
         BackgroundTask scoped(QStringLiteral("建立资源索引"));
-        QTRY_COMPARE(registry.Tasks().size(), 2);
+        QTRY_COMPARE(registry.Tasks().size(), qsizetype(2));
     }
-    QTRY_COMPARE(registry.Tasks().size(), 1);
+    QTRY_COMPARE(registry.Tasks().size(), qsizetype(1));
     registry.End(id);
     QTRY_VERIFY(registry.Tasks().isEmpty());
     QTRY_VERIFY(!indicator->isVisible());
