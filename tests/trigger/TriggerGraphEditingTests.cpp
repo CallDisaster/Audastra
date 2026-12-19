@@ -868,6 +868,44 @@ void TestPlacement() {
     Require(!ApplyTriggerGraphEditBatch(f.doc, f.catalog, self).Succeeded(), "self anchor refused");
 }
 
+// insert_subtree / insert_text 挂到 ECA children 时，父 ECA 必须经 children 从触发器根可达：挂在参数调用里的 ECA
+// 不是语句块（WE 无法表达），与旧的“先建后移”路径同样按 ECA_MOVE_CROSS_TRIGGER 拒绝；If 分支下照常插入。
+void TestInsertUnderArgumentCallRejected() {
+    Fixture f; const auto trigger = Id(GraphRecordKind::Trigger, f.doc.triggers[0].id);
+    auto seed = f.Batch();
+    auto store = Eca("store", "StoreInteger"); GraphArgumentValue sum;
+    auto add = Eca("sum", "AddInteger", UiDefinitionKind::Call); add->arguments = {Scalar(3, "2"), Scalar(3, "5")};
+    sum.call = add; store->arguments.push_back(sum);
+    seed.operations.emplace_back(GraphInsertSubtree{Parent(GraphParentKind::TriggerEcas, trigger), {}, store});
+    seed.operations.emplace_back(GraphInsertSubtree{Parent(GraphParentKind::TriggerEcas, trigger, {Local(GraphRecordKind::Eca, "store")}), {},
+        Eca("if", "IfThenElseMultiple")});
+    const auto seeded = ApplyTriggerGraphEditBatch(f.doc, f.catalog, seed);
+    Require(seeded.Succeeded(), seeded.Succeeded() ? "" : seeded.diagnostics.front().message.c_str());
+    const auto callRef = seeded.value->created.at("sum"), ifRef = seeded.value->created.at("if");
+    Require(TriggerDocumentEditor::EcaOwnerTrigger(f.doc, callRef.id) == 0
+        && TriggerDocumentEditor::EcaOwnerTrigger(f.doc, ifRef.id) == f.doc.triggers[0].id, "argument call is not reachable through children");
+    const auto under = [](GraphRecordRef owner, std::int32_t branch) {
+        auto parent = Parent(GraphParentKind::EcaChildren, std::move(owner)); parent.childBranch = branch; return parent;
+    };
+    const auto unchanged = f.Batch().expected; const auto nodes = f.doc.ecaNodes.size();
+
+    auto nested = f.Batch(); auto inner = Eca("inner", "StoreInteger"); inner->childBranch = 0; inner->arguments.push_back(Scalar(3, "1"));
+    nested.operations.emplace_back(GraphInsertSubtree{under(callRef, 0), {}, inner});
+    const auto refused = ApplyTriggerGraphEditBatch(f.doc, f.catalog, nested);
+    Require(!refused.Succeeded() && HasCode(refused.diagnostics, "ECA_MOVE_CROSS_TRIGGER"), "insert_subtree under an argument call is rejected");
+    auto text = f.Batch(); text.operations.emplace_back(GraphInsertText{under(callRef, 0), {}, "StoreInteger(1)\n"});
+    const auto refusedText = ApplyTriggerGraphEditBatch(f.doc, f.catalog, text);
+    Require(!refusedText.Succeeded() && HasCode(refusedText.diagnostics, "ECA_MOVE_CROSS_TRIGGER"), "insert_text under an argument call is rejected");
+    Require(f.doc.ecaNodes.size() == nodes && f.Batch().expected.currentWtgSha256 == unchanged.currentWtgSha256, "rejected inserts publish nothing");
+
+    auto branch = f.Batch(); auto then = Eca("then", "StoreInteger"); then->childBranch = 1; then->arguments.push_back(Scalar(3, "3"));
+    branch.operations.emplace_back(GraphInsertSubtree{under(ifRef, 1), {}, then});
+    const auto inserted = ApplyTriggerGraphEditBatch(f.doc, f.catalog, branch);
+    Require(inserted.Succeeded(), inserted.Succeeded() ? "" : inserted.diagnostics.front().message.c_str());
+    const auto* block = TriggerDocumentEditor::FindEca(f.doc, ifRef.id);
+    Require(block && block->children.size() == 1 && f.doc.ecaNodes[block->children[0]].childId == 1, "statement lands in the then branch");
+}
+
 // 大图回归与性能：背景包含数万 ECA/参数且函数带默认 Call 参数时，
 // 连续多次 patch_trigger_text 必须直接 O(子树) 构建，不能退化为逐参数全图 CompactNodes 的 O(N²)。
 void TestLargeMapPatchAndSubtreePerformance() {
@@ -994,6 +1032,7 @@ void TestLargeMapPatchAndSubtreePerformance() {
 int main() {
     try { TestPlacement(); TestTriggerNames(); TestPatchAndDiff(); TestFeatureText(); TestCodeArguments(); TestTextNotation(); TestFunctionSlotArguments(); TestRecursiveBatchAndAtomicNames(); TestFailurePublishesNothing(); TestWritableLoopTargets(); TestObjectCodeGraphAndAtomicRename();
         TestArgumentReplacementKeepsSiblingCode(); TestArgumentReplacementRejectsStaleAndRollsBack(); TestArgumentReplacementOpaqueAndDynamicTypes();
+        TestInsertUnderArgumentCallRejected();
         TestLargeMapPatchAndSubtreePerformance();
         std::cout << "public typed graph batch guards and recursive codec roundtrip passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

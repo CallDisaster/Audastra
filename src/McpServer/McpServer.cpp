@@ -364,6 +364,39 @@ JsonRpcResponse McpServer::HandleToolsList(const JsonRpcRequest& req) {
     return JsonRpcResponse::Success(reqId, result);
 }
 
+std::optional<QJsonObject> McpServer::ToolAvailabilityError(const QString& name) const {
+    if (!tools_.contains(name))
+        return JsonRpcResponse::Error(QJsonValue(), JsonRpcResponse::kInvalidParams,
+            QStringLiteral("Unknown tool: %1").arg(name)).error;
+    if (!IsToolEnabled(name))
+        return JsonRpcResponse::Error(QJsonValue(), JsonRpcResponse::kInvalidParams,
+            QStringLiteral("工具已被宿主权限或单项开关禁用：%1").arg(name),
+            QJsonObject{{"code", "MCP_TOOL_DISABLED"}, {"tool", name}}).error;
+    return std::nullopt;
+}
+
+std::optional<QJsonObject> McpServer::ValidateToolArguments(const QString& name, const QJsonObject& arguments) const {
+    if (auto unavailable = ToolAvailabilityError(name)) return unavailable;
+    const auto schemaError = ValidateJsonValue(arguments, tools_.at(name).inputSchema, QStringLiteral("arguments"));
+    if (schemaError.has_value())
+        return JsonRpcResponse::Error(QJsonValue(), JsonRpcResponse::kInvalidParams, *schemaError).error;
+    return std::nullopt;
+}
+
+void McpServer::LogToolCall(const QString& name, const QStringList& argumentNames, bool failed,
+    std::int64_t elapsedMs, const std::string& detail) {
+    War3Map::RunLog::Write(failed ? War3Map::RunLog::Level::Warning : War3Map::RunLog::Level::Info, "助手",
+        name.toStdString() + "（参数 " + argumentNames.join(QLatin1Char(',')).toStdString() + "）"
+        + (failed ? "失败" : "完成") + "，" + std::to_string(elapsedMs) + " 毫秒" + detail);
+}
+
+std::string McpServer::ToolLogDetail(const QJsonObject& result) {
+    const auto diagnostics = result.value("diagnostics").toArray();
+    if (diagnostics.isEmpty()) return {};
+    const auto first = diagnostics.first().toObject();
+    return "；" + first.value("code").toString().toStdString() + " " + first.value("message").toString().left(1000).toStdString();
+}
+
 JsonRpcResponse McpServer::HandleToolsCall(const JsonRpcRequest& req) {
     const QJsonValue reqId = req.id.value_or(QJsonValue());
     if (req.params.size() != 2 || !req.params.value("name").isString() ||
@@ -375,16 +408,13 @@ JsonRpcResponse McpServer::HandleToolsCall(const JsonRpcRequest& req) {
     const QString toolName = req.params.value("name").toString();
     const QJsonObject arguments = req.params.value("arguments").toObject();
 
+    if (const auto unavailable = ToolAvailabilityError(toolName)) {
+        JsonRpcResponse response;
+        response.id = reqId;
+        response.error = *unavailable;
+        return response;
+    }
     auto it = tools_.find(toolName);
-    if (it == tools_.end()) {
-        return JsonRpcResponse::Error(reqId, JsonRpcResponse::kInvalidParams,
-                                       QStringLiteral("Unknown tool: %1").arg(toolName));
-    }
-    if (!IsToolEnabled(toolName)) {
-        return JsonRpcResponse::Error(reqId, JsonRpcResponse::kInvalidParams,
-            QStringLiteral("工具已被宿主权限或单项开关禁用：%1").arg(toolName),
-            QJsonObject{{"code", "MCP_TOOL_DISABLED"}, {"tool", toolName}});
-    }
 
     if (it->second.maxRequestIdBytes != 0) {
         const auto encodedId = QJsonDocument(QJsonArray{reqId}).toJson(QJsonDocument::Compact);
@@ -405,9 +435,7 @@ JsonRpcResponse McpServer::HandleToolsCall(const JsonRpcRequest& req) {
     const auto started = std::chrono::steady_clock::now();
     const auto logCall = [&](bool failed, const std::string& detail) {
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
-        War3Map::RunLog::Write(failed ? War3Map::RunLog::Level::Warning : War3Map::RunLog::Level::Info, "助手",
-            toolName.toStdString() + "（参数 " + arguments.keys().join(QLatin1Char(',')).toStdString() + "）"
-            + (failed ? "失败" : "完成") + "，" + std::to_string(elapsed) + " 毫秒" + detail);
+        LogToolCall(toolName, arguments.keys(), failed, static_cast<std::int64_t>(elapsed), detail);
     };
     try {
         QJsonValue toolResult = it->second.handler(arguments);
@@ -443,15 +471,7 @@ JsonRpcResponse McpServer::HandleToolsCall(const JsonRpcRequest& req) {
         result["isError"] = toolResult.isObject() &&
             toolResult.toObject().value("ok").isBool() &&
             !toolResult.toObject().value("ok").toBool();
-        {
-            std::string detail;
-            const auto diagnostics = toolResult.toObject().value("diagnostics").toArray();
-            if (!diagnostics.isEmpty()) {
-                const auto first = diagnostics.first().toObject();
-                detail = "；" + first.value("code").toString().toStdString() + " " + first.value("message").toString().left(1000).toStdString();
-            }
-            logCall(result["isError"].toBool(), detail);
-        }
+        logCall(result["isError"].toBool(), ToolLogDetail(toolResult.toObject()));
         auto response = JsonRpcResponse::Success(reqId, result);
         if (it->second.maxResponseBytes != 0 &&
             static_cast<std::size_t>(SerializeResponse(response).size()) > it->second.maxResponseBytes) {

@@ -878,8 +878,21 @@ struct Editor {
         const auto before = Before(op.parent, op.before); if (!before.Succeeded()) return {before.diagnostics};
         const auto owner = Resolve(op.parent.owner); if (!owner.Succeeded()) return {owner.diagnostics};
         const auto triggerId = op.parent.kind == GraphParentKind::TriggerEcas ? *owner.value : Find(doc.ecaNodes, *owner.value)->sourceTriggerId;
+        if (auto status = RequireStatementParent(op.parent, triggerId); !status.Succeeded()) return status;
         return InsertRoot(op.parent, *before.value, triggerId, *op.root);
     }
+    // 挂到 ECA children 时，父 ECA 必须经 children 从目标触发器根可达（与 MoveEca 同一判定、同一错误码）：
+    // 挂在参数调用或回调里的 ECA 不是语句块，在它下面挂语句是 WE 无法表达的结构。
+    Status RequireStatementParent(const GraphParentExpectation& parent, StableId triggerId) {
+        if (parent.kind != GraphParentKind::EcaChildren) return Status::Ok();
+        const auto owner = Resolve(parent.owner); if (!owner.Succeeded()) return {owner.diagnostics};
+        const auto ownerTrigger = TriggerDocumentEditor::EcaOwnerTrigger(doc, *owner.value);
+        if (ownerTrigger == 0 || ownerTrigger != triggerId)
+            return Status::Failure("Trigger.Edit", "ECA_MOVE_CROSS_TRIGGER",
+                "目标子块不在该触发器的语句树中（可能挂在参数调用里），不能在其下插入语句。");
+        return Status::Ok();
+    }
+    // 调用方须先经 RequireStatementParent 核对 ECA children 父节点（每个操作一次，不随根数量重复整图上溯）。
     Status InsertRoot(const GraphParentExpectation& parent, StableId before, StableId triggerId, const GraphEcaValue& root) {
         if (root.kind == UiDefinitionKind::Call || root.childBranch != parent.childBranch)
             return Fail("TRIGGER_GRAPH_BRANCH_INVALID", "根 ECA 的种类或分支与父挂载不符。");
@@ -913,6 +926,7 @@ struct Editor {
             const auto* block = Find(doc.ecaNodes, *owner.value);
             target.blockFunction = block->name.text; target.childBranch = *op.parent.childBranch; triggerId = block->sourceTriggerId;
         }
+        if (auto status = RequireStatementParent(op.parent, triggerId); !status.Succeeded()) return status;
         const auto roots = ParseTriggerText(op.text, doc, catalog, target, limits);
         if (!roots.Succeeded()) return {roots.diagnostics};
         if (roots.value->empty()) return Fail("TRIGGER_TEXT_EMPTY", "文本里没有任何语句。");

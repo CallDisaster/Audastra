@@ -182,6 +182,13 @@ public:
         QThread* thread = nullptr;
     };
 
+    // 已派发、尚未收到真实完成回调的异步工具。轮次结束（失败、进程退出等）不会清除它：
+    // 后台工作可能仍在改图，只有这次派发自己的完成回调才能释放。
+    struct InFlightTool {
+        std::uint64_t token = 0;
+        QString id, name, title, taskMap, binding, sessionMap;
+    };
+
     explicit Impl(AgentController* owner) : q(owner), asyncTarget(std::make_shared<AsyncTarget>()), credentials(std::make_unique<CredentialStore>()), historyDirectory(DefaultHistoryDirectory()) {
         asyncTarget->controller = owner;
         asyncTarget->thread = owner->thread();
@@ -539,6 +546,7 @@ public:
         eventLog.close(); secret.fill(QChar(0)); secret.clear();
         toolIds.clear(); dispatchedIds.clear();
         pendingToolCalls.clear();
+        // 只复位本轮状态；仍在后台执行的工具由 toolInFlight 继续阻止新任务，其完成回调另记为迟到完成。
         ++activeToolToken;
         toolExecuting = false;
         completing = false;
@@ -628,8 +636,50 @@ public:
         return false;
     }
 
+    // 上一轮已结束但它派发的后台工具还没真正完成：新任务或压缩不能与它重叠改图，也不能让旧完成误伤新调用。
+    bool RefuseWhileToolInFlight() {
+        if (!toolInFlight) return false;
+        Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"),
+            QStringLiteral("上一轮派发的地图工具“%1”仍在后台执行，等它完成后再开始新任务或压缩会话。").arg(toolInFlight->title)}});
+        return true;
+    }
+
+    // 轮次结束后才到达的后台工具完成：结果已无法交回模型，但地图可能已被它改动。写进该会话的 transcript_log
+    // 并通知界面，同一地图的下一轮系统提示也提醒模型重新查询；不静默丢弃。
+    void RecordLateToolCompletion(const InFlightTool& call, const QJsonObject& result) {
+        const bool failed = result.value(QStringLiteral("isError")).toBool() || result.value(QStringLiteral("error")).isObject()
+            || (result.value(QStringLiteral("ok")).isBool() && !result.value(QStringLiteral("ok")).toBool());
+        const QString text = QStringLiteral("上一轮任务结束后，地图工具“%1”才在后台%2；地图可能已被它修改，继续前请重新查询当前修订。")
+            .arg(call.title, failed ? QStringLiteral("结束（返回失败）") : QStringLiteral("完成"));
+        const QJsonObject note{{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), text},
+            {QStringLiteral("tool_call_id"), call.id}, {QStringLiteral("tool_name"), call.name},
+            {QStringLiteral("late_tool_completion"), true}, {QStringLiteral("success"), !failed}};
+        if (call.taskMap == mapIdentity && !lateToolNotices.contains(text)) lateToolNotices.append(text);
+        auto recorded = Redacted(note, secret).toObject();
+        recorded.insert(QStringLiteral("historical"), true);
+        if (busy && taskBinding == call.binding) activeTranscriptLog.append(recorded);
+        else AppendSessionTranscript(call, recorded);
+        Publish(note);
+    }
+
+    // 不在运行中的会话追加一条 transcript_log 事件并落盘；旧会话没有 transcript_log 时先从 messages 提取初值。
+    void AppendSessionTranscript(const InFlightTool& call, const QJsonObject& event) {
+        const AgentSessionStore store(historyDirectory);
+        const bool current = currentSession && currentSession->id == call.binding;
+        std::optional<AgentSession> session = current ? currentSession : store.Read(call.sessionMap, call.binding);
+        if (!session) return;
+        if (session->transcriptLog.isEmpty()) session->transcriptLog = HistoryUiEvents(session->messages);
+        session->transcriptLog.append(event);
+        session->updatedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+        QJsonArray writtenLog;
+        if (!store.Save(*session, nullptr, &writtenLog)) return;
+        session->transcriptLog = writtenLog;
+        if (current) currentSession = std::move(session);
+    }
+
     void Start(QString prompt, const QString& providerId, const QString& modelId) {
         if (busy) { Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), QStringLiteral("当前任务仍在运行，请先停止或等待结束。")}}); return; }
+        if (RefuseWhileToolInFlight()) return;
         if (!settings.aiEnabled) { Failure(QStringLiteral("内置 AI 已关闭，请先在设置中启用。")); return; }
         if (prompt.trimmed().isEmpty() || prompt.size() > kPromptBudget) { Failure(QStringLiteral("任务说明为空或超过 65536 字符。")); return; }
         const ProviderSettings* provider = nullptr;
@@ -658,7 +708,6 @@ public:
         discardState = false; stopRequested = false; recordingFailed = false;
         pendingToolCalls.clear(); ++activeToolToken; toolExecuting = false;
         dispatchedIds.clear(); toolDurations.clear(); loggedBytes = 0;
-        pendingToolCalls.clear(); ++activeToolToken; toolExecuting = false;
         activeThinkingBuffer.clear(); activeAssistantBuffer.clear();
 
         // 初始化持久完整事件流（旧 v2 会话无 transcript_log 时从 messages 无损提取初值），并立即记录本轮用户原始提问。
@@ -677,7 +726,9 @@ public:
         for (const auto& lv : thinkingCap.levels) supportedThinkingJson.append(lv);
         const QString effectiveEffort = EffectiveThinkingLevel(*model, provider->protocol, provider->baseUrl);
 
-        const QString fullSystemPrompt = ComposeFullSystemPrompt();
+        QString fullSystemPrompt = ComposeFullSystemPrompt();
+        if (!lateToolNotices.isEmpty())
+            fullSystemPrompt += QStringLiteral("\n\n# 上一轮结束后才完成的地图工具\n") + lateToolNotices.join(QLatin1Char('\n'));
         pendingStart = {{QStringLiteral("type"), QStringLiteral("start")},
             {QStringLiteral("sessionId"), binding},
             {QStringLiteral("prompt"), prompt},
@@ -697,6 +748,7 @@ public:
         }
 
         busy = true; taskSent = false; emit q->BusyChanged(true);
+        lateToolNotices.clear();
         if (restoreHistory && (!messages.isEmpty() || !activeTranscriptLog.isEmpty())) {
             QJsonObject restored{{QStringLiteral("type"), QStringLiteral("history_restored")},
                 {QStringLiteral("text"), QStringLiteral("已恢复此地图的完整历史；继续编辑前会重新查询当前修订。")},
@@ -743,6 +795,7 @@ public:
             Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), QStringLiteral("任务运行中无法手动压缩，请等待本轮结束。")}});
             return;
         }
+        if (RefuseWhileToolInFlight()) return;
         // 压缩会把会话发给模型生成摘要，与发起任务同一道开关。
         if (!settings.aiEnabled) {
             Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), QStringLiteral("内置 AI 已关闭，请先在设置中启用。")}});
@@ -1015,6 +1068,8 @@ public:
             toolExecuting = true;
             const auto token = ++activeToolToken;
             const QString callRunId = runId;
+            toolInFlight = InFlightTool{token, id, name, toolTitles.value(name, name), taskMap, taskBinding,
+                currentSession && currentSession->id == taskBinding ? currentSession->mapIdentity : sessionMap};
             auto elapsed = std::make_shared<QElapsedTimer>();
             elapsed->start();
             auto completed = std::make_shared<bool>(false);
@@ -1028,7 +1083,13 @@ public:
                     }
                     if (*completed) return;
                     *completed = true;
-                    if (!busy || runId != callRunId || activeToolToken != token) return;
+                    // 真实完成：无论本轮是否仍在，都释放这次派发的在途闩锁。
+                    std::optional<InFlightTool> finished;
+                    if (toolInFlight && toolInFlight->token == token) finished = std::exchange(toolInFlight, std::nullopt);
+                    if (!busy || runId != callRunId || activeToolToken != token) {
+                        if (finished) RecordLateToolCompletion(*finished, res);
+                        return;
+                    }
                     toolExecuting = false;
                     toolDurations.insert(id, elapsed->elapsed());
                     FinishToolCall(id, name, std::move(res));
@@ -1138,6 +1199,9 @@ public:
     std::function<void(QString, QJsonObject, ToolResultCallback)> asyncDispatcher;
     std::deque<QJsonObject> pendingToolCalls;
     std::uint64_t activeToolToken = 0;
+    std::optional<InFlightTool> toolInFlight;
+    // 轮次结束后才完成的工具提醒，只并入同一地图下一轮的系统提示。
+    QStringList lateToolNotices;
     std::function<QJsonArray()> toolsProvider;
     std::function<QJsonArray()> externalToolsProvider;
     std::function<QString()> mcpInstructionsProvider;
@@ -1200,6 +1264,7 @@ void AgentController::SetActiveMap(QString title, QString identity, QString conv
     const bool runtimeChanged = impl_->mapIdentity != identity;
     if (runtimeChanged) {
         impl_->memoryBinding.clear(); impl_->history = {}; impl_->currentSession.reset(); impl_->discardState = true;
+        impl_->lateToolNotices.clear();
         impl_->Stop();
     }
     const bool changed = impl_->sessionMap != conversationIdentity;

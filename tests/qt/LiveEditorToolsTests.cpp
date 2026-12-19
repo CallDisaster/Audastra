@@ -406,6 +406,9 @@ private slots:
     void WarVKNativeToolsKeepTheirDefinitions();
     void WarVKLinkPrepareGoesThroughHost();
     void AsyncTriggerToolsRunOffMainThreadAndMatchSyncContract();
+    void AsyncResultsKeepSnapshotBindingToken();
+    void AsyncToolsValidateArgumentSchema();
+    void AsyncPublishWithoutEditTrackingVerifiesWholeGraph();
 };
 
 // 只准备的联动测试（warvk 的工具）：核对工程身份与修订后原样交给宿主，宿主的 code/message 转成统一失败格式。
@@ -4355,6 +4358,129 @@ void LiveEditorToolsTests::AsyncTriggerToolsRunOffMainThreadAndMatchSyncContract
         {{"binding_token", f.tools->Invoke("editor_state", {}).value("binding_token")},
          {"action", "submit"}, {"wait_ms", 2000}}, &ticks);
     QVERIFY(checkRes.contains("ok"));
+}
+
+namespace {
+// 一次 InvokeAsync 的结果；回调持有共享状态，测试超时后迟到的回调也不会写已销毁的栈变量。
+struct AsyncOutcome {
+    bool finished = false;
+    QJsonObject result;
+};
+std::shared_ptr<AsyncOutcome> StartAsync(LiveEditorTools& tools, const QString& name, const QJsonObject& arguments) {
+    auto outcome = std::make_shared<AsyncOutcome>();
+    tools.InvokeAsync(name, arguments, [outcome](QJsonObject result) {
+        outcome->result = std::move(result);
+        outcome->finished = true;
+    });
+    return outcome;
+}
+QJsonObject ReplaceTriggerText(StableId trigger, const QString& text) {
+    return {{"op", "replace_trigger_text"}, {"trigger", QJsonObject{{"kind", "trigger"}, {"id", QString::number(trigger)}}}, {"text", text}};
+}
+QStringList RootEcaNames(const EditorProject& project, StableId trigger) {
+    QStringList names;
+    if (const auto* row = TriggerDocumentEditor::FindTrigger(*project.triggerDocument_, trigger))
+        for (const auto index : row->ecas) names.append(QString::fromStdString(project.triggerDocument_->ecaNodes[index].name.text));
+    return names;
+}
+}
+
+// 后台查询/预演结果送达前作者改了图：回执的修订与令牌仍是快照时刻的，写入口按过期拒绝，
+// 不能借完成时的新令牌把基于旧视图的替换写到作者改动之上。
+void LiveEditorToolsTests::AsyncResultsKeepSnapshotBindingToken() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    const auto atQuery = f.tools->Invoke("editor_state", {});
+    QVERIFY2(atQuery.value("ok").toBool() && !atQuery.value("binding_token").toString().isEmpty(), qPrintable(Explain(atQuery)));
+    auto queryArgs = f.Context();
+    queryArgs.insert("table", QStringLiteral("trigger_text"));
+    queryArgs.insert("trigger_id", QString::number(f.trigger));
+    const auto query = StartAsync(*f.tools, "editor_query_trigger_graph", queryArgs);
+    QVERIFY2(!query->finished, qPrintable(Explain(query->result)));
+    // 作者在查询的工作线程期间改了图（编辑器共用写入口，修订前进）。
+    const auto authorEdit = f.tools->Invoke("editor_edit_trigger_graph", {{"binding_token", atQuery.value("binding_token")},
+        {"operations", QJsonArray{ReplaceTriggerText(f.trigger, QStringLiteral("actions:\n    DoNothing()\n"))}}});
+    QVERIFY2(authorEdit.value("ok").toBool(), qPrintable(Explain(authorEdit)));
+    QCOMPARE(RootEcaNames(f.project, f.trigger), QStringList{QStringLiteral("DoNothing")});
+    QTRY_VERIFY_WITH_TIMEOUT(query->finished, 15000);
+    const auto queried = query->result;
+    QVERIFY2(queried.value("ok").toBool(), qPrintable(Explain(queried)));
+    QCOMPARE(queried.value("project_identity"), atQuery.value("project_identity"));
+    QCOMPARE(queried.value("revision"), atQuery.value("revision"));
+    QCOMPARE(queried.value("binding_token"), atQuery.value("binding_token"));
+    QVERIFY(queried.value("binding_token") != authorEdit.value("binding_token"));
+    const auto overwrite = f.tools->Invoke("editor_edit_trigger_graph", {{"binding_token", queried.value("binding_token")},
+        {"operations", QJsonArray{ReplaceTriggerText(f.trigger, QStringLiteral("actions:\n    StoreInteger(1)\n"))}}});
+    QCOMPARE(ErrorCode(overwrite), QStringLiteral("LIVE_EDITOR_REVISION_CONFLICT"));
+    QCOMPARE(RootEcaNames(f.project, f.trigger), QStringList{QStringLiteral("DoNothing")});
+
+    // 预演同理：工作线程期间作者撤销了改动，预演回执仍对应快照时刻，拿它的令牌正式提交被拒绝。
+    const auto atDryRun = f.tools->Invoke("editor_state", {});
+    const auto dryRun = StartAsync(*f.tools, "editor_edit_trigger_graph", {{"binding_token", atDryRun.value("binding_token")},
+        {"dry_run", true}, {"operations", QJsonArray{ReplaceTriggerText(f.trigger, QStringLiteral("actions:\n    StoreInteger(2)\n"))}}});
+    QVERIFY2(!dryRun->finished, qPrintable(Explain(dryRun->result)));
+    const int undoCount = f.project.triggerUndoStack_->count();
+    f.project.triggerUndoStack_->undo();
+    QVERIFY(RootEcaNames(f.project, f.trigger).isEmpty());
+    QVERIFY(f.tools->Invoke("editor_state", {}).value("revision") != atDryRun.value("revision"));
+    QTRY_VERIFY_WITH_TIMEOUT(dryRun->finished, 15000);
+    QVERIFY2(dryRun->result.value("ok").toBool(), qPrintable(Explain(dryRun->result)));
+    QVERIFY(dryRun->result.value("dry_run").toBool() && !dryRun->result.value("published").toBool());
+    QCOMPARE(dryRun->result.value("project_identity"), atDryRun.value("project_identity"));
+    QCOMPARE(dryRun->result.value("revision"), atDryRun.value("revision"));
+    QCOMPARE(dryRun->result.value("binding_token"), atDryRun.value("binding_token"));
+    const auto commit = StartAsync(*f.tools, "editor_edit_trigger_graph", {{"binding_token", dryRun->result.value("binding_token")},
+        {"operations", QJsonArray{ReplaceTriggerText(f.trigger, QStringLiteral("actions:\n    StoreInteger(2)\n"))}}});
+    QTRY_VERIFY_WITH_TIMEOUT(commit->finished, 15000);
+    QCOMPARE(ErrorCode(commit->result), QStringLiteral("LIVE_EDITOR_REVISION_CONFLICT"));
+    QVERIFY(RootEcaNames(f.project, f.trigger).isEmpty());
+    QCOMPARE(f.project.triggerUndoStack_->count(), undoCount);
+}
+
+// 后台派发与 tools/call 同样先按 schema 核对参数：字符串 "true" 不能当作 dry_run 而变成正式编辑；
+// 拒绝结果与同步调用一致，不发布、不入撤销栈、不产生活动行。
+void LiveEditorToolsTests::AsyncToolsValidateArgumentSchema() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    const auto fingerprint = f.Fingerprint();
+    auto request = f.DescriptionRequest(QStringLiteral("不得发布"));
+    request.insert("dry_run", "true");
+    QSignalSpy activity(f.tools.get(), &LiveEditorTools::Activity);
+    const auto edit = StartAsync(*f.tools, "editor_edit_trigger_graph", request);
+    QTRY_VERIFY_WITH_TIMEOUT(edit->finished, 15000);
+    QCOMPARE(ErrorCode(edit->result), QStringLiteral("LIVE_EDITOR_RPC_ERROR"));
+    QCOMPARE(edit->result.value("diagnostics").toArray()[0].toObject().value("message").toString(),
+        QStringLiteral("arguments.dry_run must be a boolean"));
+    QCOMPARE(edit->result, f.tools->Invoke("editor_edit_trigger_graph", request));
+    QCOMPARE(activity.count(), 0);
+    QCOMPARE(f.project.triggerUndoStack_->count(), 0);
+    QCOMPARE(f.Fingerprint(), fingerprint);
+
+    auto remove = f.Context();
+    remove.insert("trigger_ids", QJsonArray{QString::number(f.trigger)});
+    remove.insert("dry_run", "false");
+    const auto removed = StartAsync(*f.tools, "triggers_batch_delete", remove);
+    QTRY_VERIFY_WITH_TIMEOUT(removed->finished, 15000);
+    QCOMPARE(ErrorCode(removed->result), QStringLiteral("LIVE_EDITOR_RPC_ERROR"));
+    QCOMPARE(activity.count(), 0);
+    QVERIFY(TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, f.trigger) != nullptr);
+    QCOMPARE(f.project.triggerUndoStack_->count(), 0);
+    QCOMPARE(f.Fingerprint(), fingerprint);
+}
+
+// 后台发布前编辑修订跟踪已失效：不能凭撤销栈位置与修订未变信任 before，改做整图身份核对；
+// 跟踪失效期间被直接改动过的图拒绝发布，改动保留。
+void LiveEditorToolsTests::AsyncPublishWithoutEditTrackingVerifiesWholeGraph() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    const auto pending = StartAsync(*f.tools, "editor_edit_trigger_graph", f.DescriptionRequest(QStringLiteral("后台说明")));
+    QVERIFY2(!pending->finished, qPrintable(Explain(pending->result)));
+    // 修订号与撤销栈位置都不变，但当前图已不同于工作线程拿到的 before。
+    f.project.editTrackingFailed_ = true;
+    QVERIFY(TriggerDocumentEditor::SetTriggerComment(*f.project.triggerDocument_, f.trigger, "跟踪失效期间的改动").Succeeded());
+    QTRY_VERIFY_WITH_TIMEOUT(pending->finished, 15000);
+    QCOMPARE(ErrorCode(pending->result), QStringLiteral("TRIGGER_GRAPH_UNDO_SOURCE_STALE"));
+    QCOMPARE(f.project.triggerUndoStack_->count(), 0);
+    QCOMPARE(QString::fromStdString(TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, f.trigger)->description.text),
+        QStringLiteral("跟踪失效期间的改动"));
+    f.project.editTrackingFailed_ = false;
 }
 
 QTEST_MAIN(LiveEditorToolsTests)

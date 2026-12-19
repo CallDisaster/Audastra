@@ -337,6 +337,9 @@ public:
         StableId beforeEcaId = 0);
     [[nodiscard]] static Status UndoMoveEca(TriggerDocument& document, const EcaMoveReceipt& receipt);
     [[nodiscard]] static Status RedoMoveEca(TriggerDocument& document, const EcaMoveReceipt& receipt);
+    // ECA 所属触发器：只沿 children 父链上溯到触发器根 ecas（与 MoveEca 的同触发器判定相同）。
+    // 挂在参数调用（argument.callEca）里的节点不经 children 可达，返回 0。
+    [[nodiscard]] static StableId EcaOwnerTrigger(const TriggerDocument& document, StableId ecaId);
 
     // 全局变量管理。
     [[nodiscard]] static Status AddVariable(

@@ -99,7 +99,11 @@ public:
     bool presenting = false;
     bool statusHiddenForPage = false;
     bool statusWasVisible = true;
+    // 只覆盖控制器派发的同步段：其间 broker 发出的 tool_start 记入 controllerCallIds。
     bool controllerDispatchActive = false;
+    // 控制器派发的调用 id（含转到后台、稍后才发 tool_end 的调用）；这些活动行由控制器自己展示，
+    // 外部 HTTP MCP 客户端在此期间的调用照常显示。
+    QSet<QString> controllerCallIds;
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
@@ -446,17 +450,16 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
             done(state->externalMcp->InvokeTool(name, args));
             return;
         }
+        // tool_start 在 InvokeAsync 的同步段内发出；同步段结束即复位，后台调用的行按记下的 id 隐藏。
         state->controllerDispatchActive = true;
         const QPointer<War3Map::QtApp::AiWorkspace> guard(state);
         try {
-            state->tools->InvokeAsync(name, args, [guard, done = std::move(done)](QJsonObject result) mutable {
-                if (guard) guard->controllerDispatchActive = false;
-                done(std::move(result));
-            });
+            state->tools->InvokeAsync(name, args, std::move(done));
         } catch (...) {
             if (guard) guard->controllerDispatchActive = false;
             throw;
         }
+        if (guard) guard->controllerDispatchActive = false;
     });
     connect(state->externalMcp.get(), &War3Map::Agent::ExternalMcpManager::StatusChanged, state, [state]() {
         PublishConnectorStatus(*state);
@@ -499,8 +502,13 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
     });
     connect(state->tools.get(), &War3Map::QtApp::LiveEditorTools::Activity, state, [state](const QJsonObject& event) {
         // Controller 自己提供模型调用身份；外部 HTTP 则直接展示 broker 的真实调用身份。
-        if (state->window && (!state->controllerDispatchActive
-            || event.value(QStringLiteral("type")).toString() == QStringLiteral("changes"))) {
+        const auto type = event.value(QStringLiteral("type")).toString();
+        const auto id = event.value(QStringLiteral("id")).toString();
+        if (state->controllerDispatchActive && type == QStringLiteral("tool_start") && !id.isEmpty())
+            state->controllerCallIds.insert(id);
+        const bool controllerCall = state->controllerDispatchActive || (!id.isEmpty() && state->controllerCallIds.contains(id));
+        if (type == QStringLiteral("tool_end")) state->controllerCallIds.remove(id);
+        if (state->window && (!controllerCall || type == QStringLiteral("changes"))) {
             state->window->AppendEvent(event);
         }
     });

@@ -153,6 +153,11 @@ Result<TriggerDocumentEditor::EcaMoveReceipt> TriggerDocumentEditor::MoveEca(
     return ResultT::Success(std::move(receipt));
 }
 
+StableId TriggerDocumentEditor::EcaOwnerTrigger(const TriggerDocument& document, StableId ecaId) {
+    const std::uint32_t node = NodeIndex(document, ecaId);
+    return node == kInvalidNodeIndex ? 0 : OwnerTrigger(document, node);
+}
+
 Status TriggerDocumentEditor::UndoMoveEca(TriggerDocument& document, const EcaMoveReceipt& receipt) {
     const std::uint32_t node = NodeIndex(document, receipt.ecaId);
     if (node == kInvalidNodeIndex) {

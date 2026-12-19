@@ -127,6 +127,15 @@ public:
     /// 处理单条 JSON-RPC 请求，返回响应（notification 返回空）
     std::optional<JsonRpcResponse> HandleMessage(const QByteArray& line);
 
+    /// 与 tools/call 相同的工具存在、启用与参数 schema 核对。可信宿主绕过 JSON-RPC 直接派发工具（如后台异步执行）时
+    /// 必须先调用；通过返回空，否则返回 tools/call 会给出的同一 JSON-RPC 错误对象（code、message、data）。
+    [[nodiscard]] std::optional<QJsonObject> ValidateToolArguments(const QString& name, const QJsonObject& arguments) const;
+    /// 运行日志：tools/call 与宿主直接派发共用同一格式，记工具名、参数名、成败与用时；参数值可能是脚本或大段数据，不记。
+    static void LogToolCall(const QString& name, const QStringList& argumentNames, bool failed,
+        std::int64_t elapsedMs, const std::string& detail);
+    /// 运行日志附注：工具结果正文的首条诊断（代码与截断后的说明），没有诊断时为空。
+    [[nodiscard]] static std::string ToolLogDetail(const QJsonObject& result);
+
     /// 运行 stdio 事件循环（阻塞）
     void RunStdio();
 
@@ -159,6 +168,8 @@ private:
     JsonRpcResponse HandleResourcesList(const JsonRpcRequest& req);
     JsonRpcResponse HandleResourcesRead(const JsonRpcRequest& req);
     void NotifyToolsChanged();
+    // 工具不存在或被宿主权限/单项开关禁用时的 JSON-RPC 错误对象；可用时为空。
+    [[nodiscard]] std::optional<QJsonObject> ToolAvailabilityError(const QString& name) const;
 
     std::unique_ptr<McpWorkspace> workspace_;
     std::shared_ptr<Services::CampaignSession> campaign_;

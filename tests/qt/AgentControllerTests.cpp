@@ -355,6 +355,7 @@ private slots:
     void externalMcpHttpResponsesAreValidated();
     void externalMcpQualifiedNamesAreStable();
     void asyncToolDispatcherSerializesCallsWithoutBlockingEventLoop();
+    void runEndingDuringAsyncToolKeepsLatchUntilRealCompletion();
 
 private:
     void Configure(AgentController& controller, const QString& directory, const QString& url);
@@ -1599,6 +1600,80 @@ void AgentControllerTests::asyncToolDispatcherSerializesCallsWithoutBlockingEven
     const QByteArray secondRequest = QJsonDocument(server.bodies.back()).toJson(QJsonDocument::Compact);
     QVERIFY(secondRequest.contains("\"seq\":1"));
     QVERIFY(secondRequest.contains("\"seq\":2"));
+}
+
+void AgentControllerTests::runEndingDuringAsyncToolKeepsLatchUntilRealCompletion() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    server.respond = [](const auto&, qsizetype index) -> QByteArray {
+        if (index == 1) return ToolResponse(QStringLiteral("editor_edit"), QStringLiteral("late-call"));
+        if (index == 2) return ToolResponse(QStringLiteral("editor_edit"), QStringLiteral("fresh-call"));
+        return TextResponse(QStringLiteral("新任务完成"));
+    };
+    AgentController controller; Configure(controller, directory.path(), server.Url());
+    controller.SetToolsProvider([] { return QJsonArray{Tool(QStringLiteral("editor_edit"))}; });
+    // 派发器只记下回调，模拟仍在后台线程执行的地图工具；完成时机由测试控制。
+    std::vector<AgentController::ToolResultCallback> pending;
+    controller.SetAsyncToolDispatcher([&pending](QString, QJsonObject, AgentController::ToolResultCallback done) {
+        pending.push_back(std::move(done));
+    });
+    QSignalSpy events(&controller, &AgentController::Event);
+    controller.StartPrompt(QStringLiteral("后台工具执行中辅助进程退出"), QStringLiteral("fixture-provider"), QStringLiteral("fixture"));
+    QTRY_COMPARE_WITH_TIMEOUT(pending.size(), std::size_t(1), 15000);
+    auto* runtime = controller.findChild<QProcess*>();
+    QVERIFY(runtime != nullptr);
+    runtime->kill(); // 轮次在工具仍执行时结束（进程意外退出）。
+    QTRY_VERIFY_WITH_TIMEOUT(HasEvent(events, QStringLiteral("run_end")), 10000);
+    QVERIFY(!LastEvent(events, QStringLiteral("run_end")).value(QStringLiteral("success")).toBool());
+    QVERIFY(!controller.IsBusy());
+
+    // 旧工具仍在途：新任务与压缩都被拒绝，不发模型请求。
+    events.clear();
+    controller.StartPrompt(QStringLiteral("旧工具未完成时的新任务"), QStringLiteral("fixture-provider"), QStringLiteral("fixture"));
+    QVERIFY(!controller.IsBusy());
+    QVERIFY2(LastEvent(events, QStringLiteral("error")).value(QStringLiteral("text")).toString().contains(QStringLiteral("仍在后台执行")),
+        qPrintable(RunDiagnostic(events, controller, server.bodies.size())));
+    QVERIFY(!HasEvent(events, QStringLiteral("user_message")));
+    events.clear();
+    controller.CompactConversation(QStringLiteral("fixture-provider"), QStringLiteral("fixture"));
+    QVERIFY(!controller.IsBusy());
+    QVERIFY(LastEvent(events, QStringLiteral("error")).value(QStringLiteral("text")).toString().contains(QStringLiteral("仍在后台执行")));
+    QCOMPARE(server.bodies.size(), qsizetype(1));
+
+    // 真实完成到达：释放闩锁，并记为迟到完成（界面事件与会话 transcript_log），不静默丢弃。
+    events.clear();
+    pending[0](QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("revision"), QStringLiteral("late-1")}});
+    const auto late = LastEvent(events, QStringLiteral("error"));
+    QVERIFY(late.value(QStringLiteral("late_tool_completion")).toBool());
+    QCOMPARE(late.value(QStringLiteral("tool_call_id")).toString(), QStringLiteral("late-call"));
+    QVERIFY(late.value(QStringLiteral("text")).toString().contains(QStringLiteral("才在后台")));
+    const AgentSessionStore sessions(directory.filePath(QStringLiteral("history")));
+    const auto saved = sessions.List(QStringLiteral("map-A"));
+    QCOMPARE(saved.size(), qsizetype(1));
+    const auto session = sessions.Read(QStringLiteral("map-A"), saved.front().id);
+    QVERIFY(session.has_value());
+    bool persisted = false;
+    for (const auto& value : session->transcriptLog)
+        if (value.toObject().value(QStringLiteral("late_tool_completion")).toBool()) persisted = true;
+    QVERIFY(persisted);
+
+    // 新一轮可以开始；旧回调再次触发不影响新调用，新调用只由自己的完成回调结束。
+    events.clear();
+    controller.StartPrompt(QStringLiteral("旧工具完成后的新任务"), QStringLiteral("fixture-provider"), QStringLiteral("fixture"));
+    QTRY_COMPARE_WITH_TIMEOUT(pending.size(), std::size_t(2), 15000);
+    pending[0](QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("revision"), QStringLiteral("stale-again")}});
+    QTest::qWait(200);
+    QVERIFY(controller.IsBusy());
+    QVERIFY(!HasEvent(events, QStringLiteral("run_end")));
+    QCOMPARE(server.bodies.size(), qsizetype(2));
+    pending[1](QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("revision"), QStringLiteral("fresh-1")}});
+    QTRY_VERIFY_WITH_TIMEOUT(HasEvent(events, QStringLiteral("run_end")), 15000);
+    QVERIFY2(LastEvent(events, QStringLiteral("run_end")).value(QStringLiteral("success")).toBool(),
+        qPrintable(RunDiagnostic(events, controller, server.bodies.size())));
+    QCOMPARE(server.bodies.size(), qsizetype(3));
+    const QByteArray finalRequest = QJsonDocument(server.bodies.back()).toJson(QJsonDocument::Compact);
+    QVERIFY(finalRequest.contains("fresh-1"));
+    QVERIFY(!finalRequest.contains("stale-again"));
 }
 
 int main(int argc, char* argv[]) {

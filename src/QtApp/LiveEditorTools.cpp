@@ -559,11 +559,7 @@ public:
         const auto response = server_.HandleMessage(QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", 1},
             {"method", "tools/call"}, {"params", QJsonObject{{"name", name}, {"arguments", arguments}}}}).toJson(QJsonDocument::Compact));
         if (!response) return Mcp::Failure("LIVE_EDITOR_RESPONSE_MISSING", "工具调用未返回结果。");
-        if (response->error) {
-            const auto data = response->error->value("data").toObject();
-            const auto code = data.value("code").toString(QStringLiteral("LIVE_EDITOR_RPC_ERROR"));
-            return Mcp::Failure(code.toStdString(), response->error->value("message").toString().toStdString());
-        }
+        if (response->error) return RpcErrorFailure(*response->error);
         const auto content = response->result.toObject().value("content").toArray();
         if (content.isEmpty()) return Mcp::Failure("LIVE_EDITOR_RESPONSE_MISSING", "工具结果缺少结构化正文。");
         const auto parsed = QJsonDocument::fromJson(content[0].toObject().value("text").toString().toUtf8());
@@ -586,6 +582,12 @@ public:
         const auto* definition = server_.FindTool(name);
         if (!definition || !server_.IsToolEnabled(name) || !toolMeta_.contains(name)) {
             done(Invoke(name, arguments));
+            return;
+        }
+        // 后台派发不经 tools/call：先按同一 schema 核对参数（如字符串 "true" 不能当作 dry_run 布尔值而变成正式编辑），
+        // 失败结果与同步调用相同（同步调用的 schema 失败同样不产生活动行和运行日志）。
+        if (const auto invalid = server_.ValidateToolArguments(name, arguments)) {
+            done(RpcErrorFailure(*invalid));
             return;
         }
         if (name == QStringLiteral("editor_query_trigger_graph")) {
@@ -620,6 +622,13 @@ public:
     }
 
 private:
+    // tools/call 的 JSON-RPC 错误对象转成工具失败结构；同步调用与后台派发前的参数核对共用。
+    static QJsonObject RpcErrorFailure(const QJsonObject& error) {
+        const auto data = error.value("data").toObject();
+        const auto code = data.value("code").toString(QStringLiteral("LIVE_EDITOR_RPC_ERROR"));
+        return Mcp::Failure(code.toStdString(), error.value("message").toString().toStdString());
+    }
+
     void SyncIdentity() {
         const auto root = project_.projectRoot_.lexically_normal();
         const auto archive = project_.sourceArchivePath_.lexically_normal();
@@ -882,14 +891,46 @@ private:
         QString title;
         std::size_t maxResponseBytes = 0;
         QElapsedTimer timer;
+        // 运行日志只记参数名，与 tools/call 相同。
+        QStringList argumentNames;
+        // 快照捕获时在 GUI 线程固定的工程身份、修订与绑定令牌；基于快照的结果（查询、预演、未改动的编辑）只返回这一组。
+        QString snapshotIdentity;
+        QString snapshotRevision;
+        QString snapshotToken;
     };
 
-    void FinishAsyncTool(const AsyncCallContext& call, QJsonObject result, std::function<void(QJsonObject)> done) {
+    // 结果里 binding_token 的来源：Live 为发布后同步生成的实时令牌；Snapshot 为快照捕获时固定的令牌。
+    enum class AsyncToken { Live, Snapshot };
+
+    // 在 GUI 线程固定快照时刻的身份、修订与令牌（绑定按工程身份与修订缓存，入口展开令牌或核对时多已算过）。
+    void PinAsyncSnapshot(AsyncCallContext& call, std::uint64_t revision) {
+        call.snapshotToken = BindingToken();
+        call.snapshotIdentity = projectIdentity_;
+        call.snapshotRevision = QString::number(revision);
+    }
+
+    // 基于快照的成功回执改用快照时刻的身份与修订，与其中的 before/binding 和快照令牌一致。
+    static void ApplySnapshotIdentity(QJsonObject& result, const AsyncCallContext& call) {
+        if (!result.value("ok").toBool()) return;
+        result.insert("project_identity", call.snapshotIdentity);
+        result.insert("revision", call.snapshotRevision);
+    }
+
+    // 后台发布：栈位置与修订未变只有在编辑修订跟踪可信时才足以证明 before 未变（工作线程期间事件循环运行了较长时间）；
+    // 跟踪未就绪或已失败时修订号不再随改动推进，不给信任捷径，由 Ready() 做完整整图身份核对。
+    void TrustFreshBeforeIfTracked(QtProject::TriggerGraphSnapshotUndoCommand& command, int stackIndex, std::uint64_t revision) {
+        if (project_.editTrackingReady_ && !project_.editTrackingFailed_) command.TrustFreshBefore(stackIndex, revision);
+    }
+
+    void FinishAsyncTool(const AsyncCallContext& call, QJsonObject result, std::function<void(QJsonObject)> done,
+        AsyncToken tokenSource = AsyncToken::Live) {
         const auto owner = ownerHandle_;
         if (!owner || shuttingDown_) return;
         try {
             if (result.value("ok").toBool() && result.contains("project_identity")) {
-                const auto token = BindingToken();
+                // 后台计算期间事件循环仍在运行，作者可能已改图：基于快照的结果只配快照时的令牌，
+                // 写入口会按过期拒绝它，不能用完成时的实时状态代填新修订去覆盖作者的改动。
+                const auto token = tokenSource == AsyncToken::Snapshot ? call.snapshotToken : BindingToken();
                 if (!token.isEmpty()) result.insert("binding_token", token);
             }
             if (call.maxResponseBytes > 0) {
@@ -901,6 +942,9 @@ private:
             result = Mcp::Failure("LIVE_EDITOR_EXCEPTION", failure.what());
         }
         if (!owner || shuttingDown_) return;
+        // 后台派发不经 tools/call，这里按同一格式补记运行日志。
+        Mcp::McpServer::LogToolCall(call.name, call.argumentNames,
+            result.value("ok").isBool() && !result.value("ok").toBool(), call.timer.elapsed(), Mcp::McpServer::ToolLogDetail(result));
         auto details = result;
         if (details.contains("image")) { details.remove("image"); details.insert("image_returned", true); }
         if (details.contains("rgba_base64")) { details.remove("rgba_base64"); details.insert("rgba_returned", true); }
@@ -969,6 +1013,7 @@ private:
         const auto meta = toolMeta_.value(name);
         AsyncCallContext call{QUuid::createUuid().toString(QUuid::WithoutBraces), name, meta.title, meta.maxResponseBytes, {}};
         call.timer.start();
+        call.argumentNames = arguments.keys();
         const auto owner = ownerHandle_;
         emit owner->Activity(QJsonObject{{"type", "tool_start"}, {"id", call.id}, {"tool_name", call.name}, {"title", call.title}});
         if (!owner || shuttingDown_) return;
@@ -1003,6 +1048,8 @@ private:
         const QString identity = projectIdentity_;
         const QString revision = QString::number(project_.editRevision_.Revision());
         const QString generation = QString::number(generation_);
+        // 令牌与行、绑定、修订同在这一刻固定（绑定已按工程身份与修订缓存）。
+        PinAsyncSnapshot(call, project_.editRevision_.Revision());
         const auto refDiagnostics = references.diagnostics;
         const auto keepAlive = owner_.impl_;
         const auto alive = alive_;
@@ -1028,7 +1075,7 @@ private:
             QMetaObject::invokeMethod(target, [this, keepAlive, alive, call, result = std::move(result), done = std::move(done)]() mutable {
                 (void)keepAlive;
                 if (!alive->load(std::memory_order_acquire) || shuttingDown_ || !ownerHandle_) return;
-                FinishAsyncTool(call, std::move(result), std::move(done));
+                FinishAsyncTool(call, std::move(result), std::move(done), AsyncToken::Snapshot);
             }, Qt::QueuedConnection);
         });
     }
@@ -1037,6 +1084,7 @@ private:
         const auto meta = toolMeta_.value(name);
         AsyncCallContext call{QUuid::createUuid().toString(QUuid::WithoutBraces), name, meta.title, meta.maxResponseBytes, {}};
         call.timer.start();
+        call.argumentNames = arguments.keys();
         const auto owner = ownerHandle_;
         emit owner->Activity(QJsonObject{{"type", "tool_start"}, {"id", call.id}, {"tool_name", call.name}, {"title", call.title}});
         if (!owner || shuttingDown_) return;
@@ -1102,6 +1150,7 @@ private:
         const auto copiedGeneration = generation_;
         const TriggerDocument* copiedDocPtr = project_.triggerDocument_.get();
         const Trigger::UiCatalog* copiedCatPtr = project_.uiCatalog_.get();
+        PinAsyncSnapshot(call, copiedRevision);
         const auto keepAlive = owner_.impl_;
         const auto alive = alive_;
         QObject* const target = &owner_;
@@ -1178,6 +1227,7 @@ private:
                 (void)keepAlive;
                 if (!alive->load(std::memory_order_acquire) || shuttingDown_ || !ownerHandle_) { busy_ = false; return; }
                 QJsonObject finalResult;
+                AsyncToken tokenSource = AsyncToken::Live;
                 if (!output->failure.isEmpty()) {
                     finalResult = std::move(output->failure);
                 } else if (!dryRun && (output->edited.value->before.currentWtgSha256 != output->edited.value->after.currentWtgSha256
@@ -1198,7 +1248,7 @@ private:
                             project_, std::move(*output->beforeCopy), std::move(*output->afterCopy),
                             QObject::tr("AI 编辑触发器"), nullptr,
                             std::move(output->afterIdentity), std::move(output->preparedFirst));
-                        command->TrustFreshBefore(copiedStackIndex, copiedRevision);
+                        TrustFreshBeforeIfTracked(*command, copiedStackIndex, copiedRevision);
                         if (command->IdentityCaptureFailed()) {
                             finalResult = Mcp::Failure("TRIGGER_GRAPH_REPLAY_CAPTURE_FAILED",
                                 "无法为修改后的触发器生成撤销用的整图身份（不能序列化或超出身份预算）；未发布、未添加撤销命令。");
@@ -1218,11 +1268,14 @@ private:
                         }
                     }
                 } else {
+                    // 预演或没有改动：回执描述快照时刻的图，身份、修订和令牌都取快照时刻的值。
                     finalResult = BuildEditSuccessJson(*output->edited.value, output->edited.diagnostics,
                         dryRun, false, {}, output->changes, output->diffs);
+                    ApplySnapshotIdentity(finalResult, call);
+                    tokenSource = AsyncToken::Snapshot;
                 }
                 busy_ = false;
-                FinishAsyncTool(call, std::move(finalResult), std::move(done));
+                FinishAsyncTool(call, std::move(finalResult), std::move(done), tokenSource);
             }, Qt::QueuedConnection);
         });
     }
@@ -1231,6 +1284,7 @@ private:
         const auto meta = toolMeta_.value(name);
         AsyncCallContext call{QUuid::createUuid().toString(QUuid::WithoutBraces), name, meta.title, meta.maxResponseBytes, {}};
         call.timer.start();
+        call.argumentNames = arguments.keys();
         const auto owner = ownerHandle_;
         emit owner->Activity(QJsonObject{{"type", "tool_start"}, {"id", call.id}, {"tool_name", call.name}, {"title", call.title}});
         if (!owner || shuttingDown_) return;
@@ -1291,6 +1345,7 @@ private:
         const auto copiedGeneration = generation_;
         const TriggerDocument* copiedDocPtr = project_.triggerDocument_.get();
         const Trigger::UiCatalog* copiedCatPtr = project_.uiCatalog_.get();
+        PinAsyncSnapshot(call, copiedRevision);
         const auto keepAlive = owner_.impl_;
         const auto alive = alive_;
         QObject* const target = &owner_;
@@ -1361,6 +1416,7 @@ private:
                 (void)keepAlive;
                 if (!alive->load(std::memory_order_acquire) || shuttingDown_ || !ownerHandle_) { busy_ = false; return; }
                 QJsonObject finalResult;
+                AsyncToken tokenSource = AsyncToken::Live;
                 if (!output->failure.isEmpty()) {
                     finalResult = std::move(output->failure);
                 } else if (!dryRun && (output->edited.value->before.currentWtgSha256 != output->edited.value->after.currentWtgSha256
@@ -1389,7 +1445,7 @@ private:
                         auto command = std::make_unique<QtProject::TriggerGraphSnapshotUndoCommand>(
                             project_, std::move(*output->beforeCopy), std::move(*output->afterCopy),
                             undoLabel, nullptr, std::move(output->afterIdentity), std::move(output->preparedFirst));
-                        command->TrustFreshBefore(copiedStackIndex, copiedRevision);
+                        TrustFreshBeforeIfTracked(*command, copiedStackIndex, copiedRevision);
                         if (command->IdentityCaptureFailed()) {
                             finalResult = Mcp::Failure("TRIGGER_GRAPH_REPLAY_CAPTURE_FAILED",
                                 "无法为修改后的触发器生成撤销用的整图身份（不能序列化或超出身份预算）；未发布、未添加撤销命令。");
@@ -1409,11 +1465,14 @@ private:
                         }
                     }
                 } else {
+                    // 预演或没有改动：回执描述快照时刻的图，身份、修订和令牌都取快照时刻的值。
                     finalResult = BuildBatchDeleteSuccessJson(*output->plan.value, *output->edited.value, output->edited.diagnostics,
                         dryRun, output->changes);
+                    ApplySnapshotIdentity(finalResult, call);
+                    tokenSource = AsyncToken::Snapshot;
                 }
                 busy_ = false;
-                FinishAsyncTool(call, std::move(finalResult), std::move(done));
+                FinishAsyncTool(call, std::move(finalResult), std::move(done), tokenSource);
             }, Qt::QueuedConnection);
         });
     }
@@ -1422,6 +1481,7 @@ private:
         const auto meta = toolMeta_.value(name);
         AsyncCallContext call{QUuid::createUuid().toString(QUuid::WithoutBraces), name, meta.title, meta.maxResponseBytes, {}};
         call.timer.start();
+        call.argumentNames = arguments.keys();
         const auto owner = ownerHandle_;
         emit owner->Activity(QJsonObject{{"type", "tool_start"}, {"id", call.id}, {"tool_name", call.name}, {"title", call.title}});
         if (!owner || shuttingDown_) return;
