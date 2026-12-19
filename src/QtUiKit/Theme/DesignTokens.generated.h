@@ -41,7 +41,29 @@ struct ThemeTokens {
     ThemeColors colors;
 };
 
-inline constexpr std::array<ThemeTokens, 3> kThemes{{
+inline constexpr std::array<ThemeTokens, 4> kThemes{{
+    {"ember", "暖墨", true, {
+        {25, 24, 23, 255}, // bg
+        {31, 30, 28, 255}, // panel
+        {38, 37, 35, 255}, // raised
+        {47, 45, 43, 255}, // hover
+        {52, 50, 47, 255}, // line
+        {244, 241, 234, 255}, // text
+        {220, 214, 203, 255}, // textBody
+        {232, 166, 132, 255}, // inlineCodeAccent
+        {168, 161, 150, 255}, // muted
+        {128, 121, 110, 255}, // dim
+        {92, 87, 80, 255}, // disabled
+        {217, 119, 87, 255}, // accent
+        {217, 119, 87, 36}, // accentSoft
+        {138, 82, 64, 255}, // accentLine
+        {70, 50, 42, 255}, // selection
+        {79, 75, 70, 255}, // scrollbar
+        {227, 178, 110, 255}, // amber
+        {181, 157, 240, 255}, // violet
+        {130, 169, 217, 255}, // blue
+        {238, 79, 108, 255}, // red
+    }},
     {"graphite", "石墨", true, {
         {20, 20, 22, 255}, // bg
         {25, 26, 29, 255}, // panel
@@ -110,7 +132,7 @@ inline constexpr std::array<ThemeTokens, 3> kThemes{{
     }},
 }};
 
-inline constexpr std::string_view kDefaultTheme = "graphite";
+inline constexpr std::string_view kDefaultTheme = "ember";
 
 inline constexpr std::array<std::string_view, 7> kUiFontFamilies{"Microsoft YaHei UI", "Microsoft YaHei", "Source Han Sans SC VF", "Source Han Sans SC", "Segoe UI Variable", "Segoe UI", "sans-serif"};
 inline constexpr std::array<std::string_view, 4> kCodeFontFamilies{"JetBrains Mono", "Cascadia Mono", "Consolas", "monospace"};

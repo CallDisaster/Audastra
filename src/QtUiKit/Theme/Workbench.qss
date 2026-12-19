@@ -487,6 +487,9 @@ QCheckBox#showRawFields::indicator:disabled { background: @panel; border-color: 
 QCheckBox#showRawFields::indicator:checked:disabled { background: @disabled; border-color: @disabled; }
 QProgressBar { background: @bg; color: @text; border: 1px solid @line; border-radius: @radiusSm; text-align: center; min-height: 14px; }
 QProgressBar::chunk { background: @accentLine; border-radius: @radiusXs; }
+/* 细进度条：后台任务与加载进度用，不显示文字，满色强调。 */
+QProgressBar[forgeThin="true"] { background: @hover; border: 0; border-radius: 2px; min-height: 4px; max-height: 4px; }
+QProgressBar[forgeThin="true"]::chunk { background: @accent; border-radius: 2px; }
 QSlider::groove:horizontal { height: 3px; background: @line; border-radius: @radiusXs; }
 QSlider::sub-page:horizontal { background: @accentLine; border-radius: @radiusXs; }
 QSlider::handle:horizontal { background: @accent; width: 10px; margin: -4px 0; border-radius: @radiusSm; }
