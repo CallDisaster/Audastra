@@ -163,22 +163,22 @@ public:
             return CopyProjectSaveBytes(out, std::span(ownedBytes).subspan(static_cast<std::size_t>(offset), size), control);
         }
         if (handle == INVALID_HANDLE_VALUE) return false;
-        LARGE_INTEGER position{};
-        position.QuadPart = static_cast<LONGLONG>(offset);
-        if (!SetFilePointerEx(handle, position, nullptr, FILE_BEGIN)) {
-            return false;
-        }
         std::size_t readOffset = 0;
         while (readOffset < size) {
             if (control && !control->Checkpoint(ProjectSaveStage::Read, readOffset)) return false;
             const DWORD chunk = static_cast<DWORD>((std::min)(
                 size - readOffset,
                 control ? std::size_t{1024 * 1024} : static_cast<std::size_t>((std::numeric_limits<DWORD>::max)())));
+            // 每段都按绝对位置读，不依赖句柄共享的文件指针：同一归档可由多个线程同时读取不同成员。
+            const std::uint64_t position = offset + readOffset;
+            OVERLAPPED at{};
+            at.Offset = static_cast<DWORD>(position & 0xFFFFFFFFull);
+            at.OffsetHigh = static_cast<DWORD>(position >> 32);
             DWORD bytesRead = 0;
-            if (!::ReadFile(handle, out.data() + readOffset, chunk, &bytesRead, nullptr) ||
-                bytesRead != chunk) {
-                return false;
+            if (!::ReadFile(handle, out.data() + readOffset, chunk, &bytesRead, &at)) {
+                if (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(handle, &at, &bytesRead, TRUE)) return false;
             }
+            if (bytesRead != chunk) return false;
             readOffset += bytesRead;
         }
         return !control || control->Checkpoint(ProjectSaveStage::Read, readOffset);

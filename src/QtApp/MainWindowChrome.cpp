@@ -13,6 +13,7 @@
 #include "TriggerModule.h"
 #include "VariablesModule.h"
 #include "War3MapCore/Plugins/CoreSlots.h"
+#include "Widgets/BackgroundTasks.h"
 #include "Widgets/PopoverSurface.h"
 #include "Widgets/ProblemList.h"
 #include "Widgets/SearchField.h"
@@ -440,6 +441,8 @@ void MainWindow::BuildHeader() {
 }
 
 void MainWindow::BuildStatusBar() {
+    // 后台任务（地形、模型、资源索引等）放在状态栏最左的常驻位置；没有任务时隐藏。
+    AddStatusWidget(new War3Map::UiKit::BackgroundTaskIndicator);
     breadcrumb_ = new QLabel(tr("概览"));
     breadcrumb_->setObjectName("breadcrumb");
     statusModCount_ = new QLabel(tr("修改: 0"));

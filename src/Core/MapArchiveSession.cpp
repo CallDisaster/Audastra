@@ -23,6 +23,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <semaphore>
 #include <set>
 #include <thread>
@@ -314,8 +315,8 @@ private:
 };
 }
 Result<MapArchiveSession> MapArchiveSession::Open(const std::filesystem::path& path, const ProjectSaveControl* control,
-    const OpenObserver& observer) {
-    return OpenImpl(path, control, false, false, observer);
+    const OpenObserver& observer, bool keepSourceCaptureLease) {
+    return OpenImpl(path, control, false, false, observer, keepSourceCaptureLease);
 }
 Result<MapArchiveSession> MapArchiveSession::OpenScriptAudit(const std::filesystem::path& path) {
     return OpenImpl(path, nullptr, true);
@@ -406,7 +407,7 @@ bool MapArchiveSession::AuditMemberAllowed(std::string_view name) const {
 }
 
 Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::path& path, const ProjectSaveControl* control,
-    bool scriptAuditOnly, bool minimapAuditOnly, const OpenObserver& observer) {
+    bool scriptAuditOnly, bool minimapAuditOnly, const OpenObserver& observer, bool keepSourceCaptureLease) {
     try {
         FileHandle source(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -418,10 +419,21 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
         }
         auto sourcePath = FinalPath(source.Get());
         if (!sourcePath.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(sourcePath.diagnostics));
+        // 与保存回读相同：缓存资格必须先于本轮真实完整散列取得。租约从散列前一直稳定，说明此后没有写入，
+        // 末尾核对可以复用这次散列；不获准、身份不符或中途失效时照旧再完整散列一遍。
+        std::shared_ptr<ArchiveExactReadLease> sourceLease;
+        if (!scriptAuditOnly && !minimapAuditOnly && !control) {
+            auto candidate = std::make_shared<ArchiveExactReadLease>(*sourcePath.value, std::string{},
+                info.dwVolumeSerialNumber, FileId(info));
+            if (candidate->file.Valid() && candidate->Stable()
+                && VerifyIdentity(candidate->file.Get(), info.dwVolumeSerialNumber, FileId(info)).Succeeded())
+                sourceLease = std::move(candidate);
+        }
         ArchiveOpenPhase shaTiming(observer, "open-snapshot-source-sha");
         auto sha = Sha256Handle(source.Get(), control);
         shaTiming.Finish();
         if (!sha.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(sha.diagnostics));
+        if (sourceLease) sourceLease->sha256 = *sha.value;
         ArchiveOpenPhase inventoryTiming(observer, "open-snapshot-inventory");
         auto opened = Mpq::MpqArchive::OpenReadOnlyHandle(source.Get(), *sourcePath.value, OpenLimits());
         if (!opened.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(opened.diagnostics));
@@ -468,21 +480,61 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
         session.opaqueMemberCount_ = opaqueMembers ? opened.value->FileCount() - inventory.value->size() : 0;
         session.prefix_ = std::move(*prefix.value);
         ArchiveOpenPhase decodeTiming(observer, "open-snapshot-decode-members");
+        std::vector<const std::string*> decodeNames;
         for (const auto& member : *inventory.value) {
             if (minimapAuditOnly ? !MinimapSnapshotMember(member.name) : scriptAuditOnly && !ScriptAuditMember(member.name)) continue;
             if (Mpq::IsMpqMetadataMemberName(member.name)) {
                 session.metadataMembers_.push_back(member.name);
                 continue;
             }
-            auto bytes = opened.value->ReadFile(member.name, control);
-            if (!bytes.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(bytes.diagnostics));
-            if (Canonical(member.name) == "(LISTFILE)") session.listfile_ = std::move(*bytes.value);
-            else session.members_.push_back({member.name, std::move(*bytes.value)});
+            decodeNames.push_back(&member.name);
         }
+        // 成员解压彼此独立，归档按绝对位置读取：没有进度/取消观察者时多线程解压，结果仍按清单顺序装入。
+        std::vector<std::optional<Result<std::vector<std::byte>>>> decoded(decodeNames.size());
+        {
+            std::atomic<std::size_t> next{0};
+            std::exception_ptr failure;
+            std::atomic_flag failed;
+            const auto work = [&] {
+                try {
+                    for (std::size_t index; !failed.test() && (index = next.fetch_add(1)) < decodeNames.size();)
+                        decoded[index] = opened.value->ReadFile(*decodeNames[index], control);
+                } catch (...) {
+                    if (!failed.test_and_set()) failure = std::current_exception();
+                }
+            };
+            const unsigned hardware = (std::max)(1u, std::thread::hardware_concurrency());
+            const auto helpers = control ? 0u
+                : static_cast<unsigned>((std::min<std::size_t>)({std::size_t{(std::min)(hardware, 8u)} - 1, decodeNames.size() / 2}));
+            std::vector<std::jthread> pool;
+            pool.reserve(helpers);
+            for (unsigned index = 0; index < helpers; ++index) pool.emplace_back(work);
+            work();
+            pool.clear();
+            if (failure) std::rethrow_exception(failure);
+        }
+        for (std::size_t index = 0; index < decodeNames.size(); ++index) {
+            auto& bytes = *decoded[index];
+            if (!bytes.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(bytes.diagnostics));
+            const auto& name = *decodeNames[index];
+            if (Canonical(name) == "(LISTFILE)") session.listfile_ = std::move(*bytes.value);
+            else session.members_.push_back({name, std::move(*bytes.value)});
+        }
+        decoded.clear();
         decodeTiming.Finish();
         ArchiveOpenPhase verifyTiming(observer, "open-snapshot-final-verify");
-        const auto verified = VerifyHandle(source.Get(), session.volumeSerial_, session.fileId_, session.sourceSha256_, control);
+        const bool leaseHeld = sourceLease && sourceLease->Stable();
+        // 观察器只记事件，抛异常也不能改变打开结果。
+        if (observer) try { observer(leaseHeld ? "open-snapshot-proof-reused" : "open-snapshot-proof-full-read"); } catch (...) {}
+        const auto verified = leaseHeld ? VerifyIdentity(source.Get(), session.volumeSerial_, session.fileId_)
+            : VerifyHandle(source.Get(), session.volumeSerial_, session.fileId_, session.sourceSha256_, control);
         if (!verified.Succeeded()) return ForwardFailure<MapArchiveSession>(verified.diagnostics);
+        // 核对之后租约仍须稳定；中途失效则补一次完整散列，不凭失效的租约放行。
+        if (leaseHeld && !sourceLease->Stable()) {
+            const auto full = VerifyHandle(source.Get(), session.volumeSerial_, session.fileId_, session.sourceSha256_, control);
+            if (!full.Succeeded()) return ForwardFailure<MapArchiveSession>(full.diagnostics);
+        }
+        if (keepSourceCaptureLease && sourceLease && sourceLease->Stable()) session.exactReadLease_ = std::move(sourceLease);
         return Result<MapArchiveSession>::Success(std::move(session));
     } catch (const std::exception&) {
         return Result<MapArchiveSession>::Failure("MapArchiveSession", "SNAPSHOT_FAILED", "读取归档快照失败，会话未建立。");

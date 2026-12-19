@@ -31,7 +31,7 @@
 
 namespace War3Map::Modules { class AssetsModule; class ObjectModule; class TriggerModule; class VariablesModule; }
 namespace War3Map::Modules { class WorldFrameRecorder; }
-namespace War3Map::UiKit { class NotificationStack; }
+namespace War3Map::UiKit { class NotificationStack; class LoadingCard; }
 namespace War3Map::QtFeedback { class FeedbackClient; class ProgramIssueReporter; class ErrorDialogUploadFilter; }
 namespace War3Map::QtUpdate { class UpdateClient; struct PreparedUpdate; }
 namespace War3Map::Script { class MapTestLaunchLease; }
@@ -264,6 +264,9 @@ private:
     War3Map::Modules::WorldFrameRecorder* worldFrameRecorder_ = nullptr;
     struct ArchiveOpenBinding;
     bool OpenWorkspacePathImpl(const std::filesystem::path& path, ArchiveOpenBinding* archive);
+    // 打开地图期间的进度卡（没有在打开时为空）；阶段编号见 WorkspaceActions.cpp 的 OpenStage。
+    War3Map::UiKit::LoadingCard* openProgress_ = nullptr;
+    void SetOpenStage(int stage);
     // 顶栏、菜单、状态栏与诊断面板（MainWindowChrome.cpp）。
     void BuildHeader();
     void UpdateWindowTitle();

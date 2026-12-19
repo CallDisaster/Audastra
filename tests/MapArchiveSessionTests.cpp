@@ -572,6 +572,45 @@ void TestExactCaptureLeaseDoesNotTrustWritableMappings() {
     Require(!opened.value->VerifySourceUnchanged().Succeeded(), "source verification also rehashes when a writable mapping prevents read-cache qualification");
 }
 
+void TestParallelDecodeKeepsEveryMemberExact() {
+    TempDirectory scratch;
+    const auto path = scratch.Path() / "many.mpq";
+    std::vector<MapArchiveMember> members;
+    for (int index = 0; index < 64; ++index) {
+        std::string body(static_cast<std::size_t>(700 + index * 211), static_cast<char>('a' + index % 26));
+        body += std::to_string(index * 7919);
+        members.push_back({"part\\m" + std::to_string(index) + ".txt", Bytes(body)});
+    }
+    Require(WriteVerifiedArchive(path, members).Succeeded(), "write many-member fixture");
+    // 多次打开：多线程解压的结果每次都和写入一致，不串成员。
+    for (int round = 0; round < 3; ++round) {
+        auto opened = MapArchiveSession::Open(path); RequireSuccess(opened, "open many-member fixture");
+        Require(opened.value->Members().size() == members.size(), "every member decoded once");
+        for (const auto& member : members)
+            Require(opened.value->ReadMember(member.name).value == std::optional{member.data}, "member bytes survive parallel decode");
+    }
+}
+
+void TestOpenCanKeepSourceProofForCatalogCapture() {
+    TempDirectory directory;
+    const auto source = CreateSource(directory);
+    auto plain = MapArchiveSession::Open(source); RequireSuccess(plain, "plain open for kept proof");
+    Require(!plain.value->HasSourceCaptureLease(), "default open never leaves an interactive baseline holding the source lease");
+    std::vector<std::string> events;
+    auto kept = MapArchiveSession::Open(source, nullptr, [&](std::string_view event) { events.emplace_back(event); }, true);
+    RequireSuccess(kept, "open keeping the source proof");
+    const bool reused = std::find(events.begin(), events.end(), "open-snapshot-proof-reused") != events.end();
+    Require(kept.value->HasSourceCaptureLease() == reused, "a kept lease exists exactly when the open reused its own full hash");
+    Require(kept.value->SourceSha256() == plain.value->SourceSha256(), "kept proof keeps the same source identity");
+    RequireSuccess(kept.value->CaptureExactMembers(std::vector<std::string>{"war3map.j"}), "exact capture after kept proof");
+    kept.value->ReleaseSourceCaptureLease();
+    Require(!kept.value->HasSourceCaptureLease(), "release drops the kept lease");
+    const HANDLE writer = CreateFileW(source.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Require(writer != INVALID_HANDLE_VALUE, "after release other tools can write the map again");
+    CloseHandle(writer);
+}
+
 void TestSavedCaptureLeaseDoesNotTrustWritableMappings() {
     TempDirectory directory;
     auto source = MapArchiveSession::Open(CreateSource(directory)); RequireSuccess(source, "open saved mapping source");
@@ -1282,6 +1321,10 @@ void TestOpenObserverCannotChangeQualification() {
     std::vector<std::string> events;
     const auto observed = MapArchiveSession::Open(path, nullptr, [&](std::string_view event) { events.emplace_back(event); });
     RequireSuccess(observed, "observed fixture");
+    // 末尾核对报告来源证明方式：R租约从散列前一直稳定时复用散列，否则完整重读；两种都合法，但必须报告其一。
+    Require(events.size() == 9 && (events[7] == "open-snapshot-proof-reused" || events[7] == "open-snapshot-proof-full-read"),
+        "final verify reports how the source proof was obtained");
+    events.erase(events.begin() + 7);
     Require(events == std::vector<std::string>{"begin/open-snapshot-source-sha", "end/open-snapshot-source-sha",
         "begin/open-snapshot-inventory", "end/open-snapshot-inventory", "begin/open-snapshot-decode-members",
         "end/open-snapshot-decode-members", "begin/open-snapshot-final-verify", "end/open-snapshot-final-verify"},
@@ -1423,6 +1466,8 @@ int main() {
         TestPinnedAtomicReplaceKeepsIdentityAndVerifiedBackup();
         TestExactCaptureLeaseDoesNotTrustWritableMappings();
         TestSavedCaptureLeaseDoesNotTrustWritableMappings();
+        TestOpenCanKeepSourceProofForCatalogCapture();
+        TestParallelDecodeKeepsEveryMemberExact();
         TestReservedPlatformByteAndMetadataMembers();
         TestProjectWriterAndInvalidPrefix();
         TestSaveInPlaceReplacesSourceAndKeepsBackup();

@@ -3,7 +3,9 @@
 #include "Markdown/MarkdownRenderer.h"
 #include "Markdown/TexRenderer.h"
 #include "Theme/ThemeManager.h"
+#include "Widgets/BackgroundTasks.h"
 #include "Widgets/CodeView.h"
+#include "Widgets/LoadingCard.h"
 #include "Widgets/CommandPalette.h"
 #include "Widgets/NotificationStack.h"
 #include "Widgets/ChangesPanel.h"
@@ -49,6 +51,8 @@
 #include <QTextTable>
 #include <QTimer>
 #include <QtTest>
+#include <QThread>
+#include <memory>
 
 #include <algorithm>
 #include <array>
@@ -110,6 +114,8 @@ class UiKitTests final : public QObject {
 private slots:
     void problemListActionUsesSourceIdentity();
     void notificationStackStacksAndRoutesClicks();
+    void backgroundTasksCrossThreadAndIndicator();
+    void loadingCardFollowsStagesAndStaysQuietWhenFast();
     void styleSheetsResolveEveryToken();
     void unknownThemeFallsBackToDefault();
     void paletteFollowsTokens();
@@ -146,6 +152,81 @@ private slots:
     void markdownTypographyUsesQuietCodeAndEvenRhythm();
     void markdownLargeDocumentBatchesLayoutUpdates();
 };
+
+void UiKitTests::backgroundTasksCrossThreadAndIndicator() {
+    using War3Map::UiKit::BackgroundTask;
+    using War3Map::UiKit::BackgroundTaskIndicator;
+    using War3Map::UiKit::BackgroundTasks;
+    auto& registry = BackgroundTasks::Global();
+    QVERIFY(registry.Tasks().isEmpty());
+    QWidget host;
+    auto* layout = new QVBoxLayout(&host);
+    auto* indicator = new BackgroundTaskIndicator(&host);
+    layout->addWidget(indicator);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+    QVERIFY(!indicator->isVisible());
+
+    // 工作线程登记、更新、结束：都排队到界面线程。
+    quint64 id = 0;
+    std::unique_ptr<QThread> worker(QThread::create([&id] {
+        id = BackgroundTasks::Global().Begin(QStringLiteral("读取地形"), QStringLiteral("细节"));
+        BackgroundTasks::Global().Update(id, 0.5);
+    }));
+    worker->start();
+    QVERIFY(worker->wait(5000));
+    QTRY_COMPARE(registry.Tasks().size(), 1);
+    QCOMPARE(registry.Tasks().front().title, QStringLiteral("读取地形"));
+    QCOMPARE(registry.Tasks().front().detail, QStringLiteral("细节"));
+    QCOMPARE(registry.Tasks().front().fraction, 0.5);
+    // 过了显示延迟才出现。
+    QTRY_VERIFY_WITH_TIMEOUT(indicator->isVisible(), 3000);
+    {
+        BackgroundTask scoped(QStringLiteral("建立资源索引"));
+        QTRY_COMPARE(registry.Tasks().size(), 2);
+    }
+    QTRY_COMPARE(registry.Tasks().size(), 1);
+    registry.End(id);
+    QTRY_VERIFY(registry.Tasks().isEmpty());
+    QTRY_VERIFY(!indicator->isVisible());
+
+    // 线程登记：结束即移除；很快结束的任务不让指示出现。
+    std::unique_ptr<QThread> quick(QThread::create([] {}));
+    War3Map::UiKit::TrackThread(quick.get(), QStringLiteral("快任务"));
+    quick->start();
+    QVERIFY(quick->wait(5000));
+    QTRY_VERIFY(registry.Tasks().isEmpty());
+    QVERIFY(!indicator->isVisible());
+}
+
+void UiKitTests::loadingCardFollowsStagesAndStaysQuietWhenFast() {
+    using War3Map::UiKit::LoadingCard;
+    QWidget owner;
+    owner.resize(800, 600);
+    owner.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&owner));
+    {
+        LoadingCard fast(&owner, QStringLiteral("正在打开"), {QStringLiteral("一"), QStringLiteral("二")});
+        fast.SetStage(1);
+        QVERIFY(!fast.isVisible()); // 不到显示延迟
+    }
+    LoadingCard card(&owner, QStringLiteral("正在打开"), {QStringLiteral("一"), QStringLiteral("二"), QStringLiteral("三")});
+    QCOMPARE(card.Stage(), 0);
+    // 工作线程只写原子量，卡片定时器读取。
+    card.StageSink()->store(1);
+    QTRY_COMPARE(card.Stage(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(card.isVisible(), 3000);
+    QVERIFY(card.isWindow());
+    QVERIFY(qAbs(card.geometry().center().x() - owner.geometry().center().x()) <= 2);
+    card.SetStage(0); // 只前进不后退
+    QCOMPARE(card.Stage(), 1);
+    card.SetStage(99);
+    QCOMPARE(card.Stage(), 2);
+    card.Suspend();
+    QVERIFY(!card.isVisible());
+    card.Resume();
+    QVERIFY(card.isVisible());
+}
 
 void UiKitTests::notificationStackStacksAndRoutesClicks() {
     using War3Map::UiKit::NotificationCardData;

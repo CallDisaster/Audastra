@@ -119,8 +119,11 @@ struct MapBackupInspection {
 class MapArchiveSession {
 public:
     using OpenObserver = std::function<void(std::string_view)>;
+    // keepSourceCaptureLease：打开时若取得并保持了来源R租约，把它留在会话里，供紧接着的精确捕获
+    // （如物编目录准备）复用这次完整散列；调用方用完须 ReleaseSourceCaptureLease()，交互基线不持有租约。
     [[nodiscard]] static Result<MapArchiveSession> Open(const std::filesystem::path& path,
-        const ProjectSaveControl* control = nullptr, const OpenObserver& observer = {});
+        const ProjectSaveControl* control = nullptr, const OpenObserver& observer = {},
+        bool keepSourceCaptureLease = false);
     // 只解压脚本审计所需的固定基础/触发器/物编成员；不读取不透明导入，不能保存。
     [[nodiscard]] static Result<MapArchiveSession> OpenScriptAudit(const std::filesystem::path& path);
     // 小地图只读诊断：仅预读固定地形/对象成员，资源按明确名字有界捕获。
@@ -203,7 +206,7 @@ public:
 private:
     [[nodiscard]] bool AuditMemberAllowed(std::string_view name) const;
     [[nodiscard]] static Result<MapArchiveSession> OpenImpl(const std::filesystem::path&, const ProjectSaveControl*, bool scriptAuditOnly,
-        bool minimapAuditOnly = false, const OpenObserver& observer = {});
+        bool minimapAuditOnly = false, const OpenObserver& observer = {}, bool keepSourceCaptureLease = false);
     [[nodiscard]] Result<ArchiveSaveResult> WriteCandidate(
         const std::filesystem::path& target,
         std::span<const MemberReplacement> replacements,

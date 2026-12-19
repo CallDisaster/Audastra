@@ -1,4 +1,5 @@
 #include "ObjectResourcePickerAdapter.h"
+#include "Widgets/BackgroundTasks.h"
 #include "ObjectResourcePreview.h"
 #include "EditorProject.h"
 #include "ProjectQuerySources.h"
@@ -325,6 +326,7 @@ public:
             if (std::exchange(self->again_, false)) self->Request();
         });
         QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        UiKit::TrackThread(worker, QObject::tr("建立资源索引"), QObject::tr("游戏文件与物体资源，供模型/图标选择器使用"));
         worker->start(QThread::LowestPriority);
     }
 private:

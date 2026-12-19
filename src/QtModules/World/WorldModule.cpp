@@ -1,4 +1,5 @@
 #include "WorldModule.h"
+#include "Widgets/BackgroundTasks.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "WorldDiagnosticJson.h"
 #include "WorldSelectionPresenter.h"
@@ -726,6 +727,7 @@ void WorldModule::Refresh() {
     auto* worker = QThread::create([bytes = std::move(*bytes.value), sources = std::move(sources), settings, shadow = std::move(shadow), result, cache, blightPolicy, representation, unlitGround] {
         *result = LoadWorldTerrain(bytes, sources, settings, shadow, cache.get(), blightPolicy, representation, unlitGround);
     });
+    UiKit::TrackThread(worker, tr("读取地形"));
     worker_ = worker;
     connect(worker, &QThread::finished, this, [this, generation, result, cache, sourceRaw] {
         worker_ = nullptr;
@@ -1013,6 +1015,7 @@ void WorldModule::StartStaticModels(std::uint64_t generation, QString animationR
             *result = Result<Render::WorldModelScene>::Failure("World", "WORLD_MODELS_FAILED", "摆放模型读取失败。");
         }
     });
+    UiKit::TrackThread(worker, tr("读取摆放模型"), tr("%1 个摆放").arg(placed->requests.size()));
     modelWorker_ = worker;
     RecordModelLoad("preparing-static");
     connect(worker, &QThread::finished, this, [this, generation, result, placed, counts, unresolved, unresolvedTip, cliffs, animationReason,
