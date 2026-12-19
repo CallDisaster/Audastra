@@ -57,7 +57,7 @@ inline constexpr std::array<ThemeTokens, 4> kThemes{{
         {217, 119, 87, 255}, // accent
         {217, 119, 87, 36}, // accentSoft
         {138, 82, 64, 255}, // accentLine
-        {70, 50, 42, 255}, // selection
+        {94, 60, 46, 255}, // selection
         {79, 75, 70, 255}, // scrollbar
         {227, 178, 110, 255}, // amber
         {181, 157, 240, 255}, // violet

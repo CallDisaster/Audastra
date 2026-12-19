@@ -242,6 +242,7 @@ Status EnsureProjectObjectCatalog(EditorProject& project, bool force) {
         && state.campaignRevision == campaignRevision && state.gameRoot == project.war3GameRoot_
         && state.strings == strings && state.assets == assets;
     if (!force && same && state.catalog && !project.sourceChangeSuspected_ && !project.sourceChangeConfirmed_) {
+        QtCommon::DiagnosticTimingScope verifyTiming("object-catalog-verify-current");
         const auto status = state.catalog->VerifyCapturedSources();
         if (status.Succeeded()) return status;
         emit project.ObjectCatalogAboutToChange();
@@ -266,12 +267,14 @@ Status EnsureProjectObjectCatalog(EditorProject& project, bool force) {
     auto loaded = [&]() -> Result<ObjectData::EffectiveObjectCatalog> {
         if (preparedMatches) {
             // 只复用同一次真实捕获；目录自身仍复核所有已捕获来源。
+            QtCommon::DiagnosticTimingScope reuseTiming("object-catalog-reuse-prepared");
             const auto& captured = prepared.state_->loaded;
             if (!captured.Succeeded() || !captured.value) return {{}, captured.diagnostics};
             const auto verified = captured.value->VerifyCapturedSources();
             if (!verified.Succeeded()) return {{}, verified.diagnostics};
             return captured;
         }
+        QtCommon::DiagnosticTimingScope loadTiming(prepared.state_ ? "object-catalog-load-prepared-mismatch" : "object-catalog-load");
         const auto source = CaptureProjectObjectCatalogSources(project);
         if (!source.Succeeded()) return {{}, source.diagnostics};
         ObjectData::CatalogLoadOptions options; options.strings = strings.get();

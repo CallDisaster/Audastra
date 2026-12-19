@@ -330,7 +330,7 @@ void UiKitTests::problemListActionUsesSourceIdentity() {
 
 void UiKitTests::styleSheetsResolveEveryToken() {
     static const QRegularExpression unresolved(QStringLiteral("@[A-Za-z]"));
-    QCOMPARE(ThemeManager::ThemeIds(), (QStringList{"graphite", "midnight", "paper"}));
+    QCOMPARE(ThemeManager::ThemeIds(), (QStringList{"ember", "graphite", "midnight", "paper"}));
     for (const QString& id : ThemeManager::ThemeIds()) {
         const auto& theme = ThemeManager::Theme(id);
         const QString sheet = ThemeManager::StyleSheetFor(theme);
@@ -362,7 +362,7 @@ void UiKitTests::paletteFollowsTokens() {
     QCOMPARE(QApplication::palette().color(QPalette::Disabled, QPalette::Text), ToQColor(paper.colors.disabled));
     QCOMPARE(CurrentIconPalette().on, ToQColor(paper.colors.accent));
     manager.ApplyTheme(QString());
-    QCOMPARE(manager.CurrentThemeId(), QStringLiteral("graphite"));
+    QCOMPARE(manager.CurrentThemeId(), QStringLiteral("ember")); // 空 ID 回到默认主题
 }
 
 void UiKitTests::paletteMapsBackToTheme() {

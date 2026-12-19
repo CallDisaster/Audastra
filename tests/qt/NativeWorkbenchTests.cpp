@@ -622,6 +622,13 @@ QJsonObject StabilizeDetailTree(QTreeWidget* tree, QTreeWidgetItem* anchor, QTre
         {"stable_window_ms", unchanged.isValid() ? unchanged.elapsed() : 0}, {"visible_rows_disjoint", rowsDisjoint}, {"visible_rows", visibleRows}};
 }
 
+// AI 面板里同一轮的连续工具调用折成一组，详情树第一次展开才创建：读详情前先展开所有组和工具行。
+void ExpandAgentToolRows(QWidget* root) {
+    for (auto* group : root->findChildren<QToolButton*>(QStringLiteral("agentToolGroupToggle"))) group->setChecked(true);
+    for (auto* toggle : root->findChildren<QToolButton*>(QStringLiteral("agentToolToggle"))) toggle->setChecked(true);
+    QApplication::processEvents();
+}
+
 } // namespace
 
 class NativeWorkbenchTests final : public QObject {
@@ -3401,6 +3408,7 @@ void NativeWorkbenchTests::RunAgentHttpDocumentProbe(bool realMap, AgentHttpProb
             }
         }
         QCOMPARE(starts, ends); QCOMPARE(starts.size(), 9); QCOMPARE(conversation->ToolCount(), 9);
+        ExpandAgentToolRows(conversation);
         const auto toggles = conversation->findChildren<QToolButton*>(QStringLiteral("agentToolToggle"));
         const auto trees = conversation->findChildren<QTreeWidget*>(QStringLiteral("agentToolDetails"));
         QCOMPARE(toggles.size(), 9); QCOMPARE(trees.size(), 9);
@@ -3730,6 +3738,7 @@ void NativeWorkbenchTests::RunAgentHttpDocumentProbe(bool realMap, AgentHttpProb
         QVERIFY(!editCallId.isEmpty());
         window.PresentAgentWorkspace(static_cast<int>(AgentWindow::PresentationMode::Page)); window.resize(1280, 1000);
         QApplication::processEvents();
+        ExpandAgentToolRows(conversation);
         const auto toggles = conversation->findChildren<QToolButton*>(QStringLiteral("agentToolToggle"));
         const auto trees = conversation->findChildren<QTreeWidget*>(QStringLiteral("agentToolDetails"));
         QCOMPARE(toggles.size(), starts.size()); QCOMPARE(trees.size(), starts.size());
@@ -3940,6 +3949,7 @@ void NativeWorkbenchTests::RunAgentHttpDocumentProbe(bool realMap, AgentHttpProb
             }
             QCOMPARE(starts, ends); QCOMPARE(starts.size(), 16); QCOMPARE(conversation->ToolCount(), 16);
             const auto rotationIndex = orderedCalls.indexOf(rotationCallId); QVERIFY(rotationIndex >= 0);
+            ExpandAgentToolRows(conversation);
             const auto rotationTrees = conversation->findChildren<QTreeWidget*>(QStringLiteral("agentToolDetails"));
             const auto rotationToggles = conversation->findChildren<QToolButton*>(QStringLiteral("agentToolToggle"));
             QCOMPARE(rotationTrees.size(), 16); QCOMPARE(rotationToggles.size(), 16);
@@ -4115,6 +4125,7 @@ void NativeWorkbenchTests::RunAgentHttpDocumentProbe(bool realMap, AgentHttpProb
         window.PresentAgentWorkspace(static_cast<int>(AgentWindow::PresentationMode::Page));
         window.resize(1280, 1000);
         QApplication::processEvents();
+        ExpandAgentToolRows(conversation);
         const auto toggles = conversation->findChildren<QToolButton*>(QStringLiteral("agentToolToggle"));
         const auto trees = conversation->findChildren<QTreeWidget*>(QStringLiteral("agentToolDetails"));
         QCOMPARE(toggles.size(), starts.size());
@@ -4323,6 +4334,7 @@ void NativeWorkbenchTests::RunAgentHttpDocumentProbe(bool realMap, AgentHttpProb
     QVERIFY(capture(QStringLiteral("http-sidebar")));
     window.PresentAgentWorkspace(static_cast<int>(AgentWindow::PresentationMode::Page));
     window.resize(1280, 900);
+    ExpandAgentToolRows(agent);
     const auto toggles = agent->findChildren<QToolButton*>(QStringLiteral("agentToolToggle"));
     const auto trees = agent->findChildren<QTreeWidget*>(QStringLiteral("agentToolDetails"));
     QCOMPARE(toggles.size(), starts.size());
@@ -9153,10 +9165,12 @@ void NativeWorkbenchTests::AgentPresentationKeepsConversationAndOriginalEditorHo
             {"details", QJsonObject{{"result", QJsonObject{{"synthetic_ui_event", true}, {"saved", false}}}}}});
         QCOMPARE(conversation->ToolCount(), 1);
         auto* disclosure = agent->findChild<QToolButton*>(QStringLiteral("agentToolToggle"));
-        auto* details = agent->findChild<QTreeWidget*>(QStringLiteral("agentToolDetails"));
-        QVERIFY(disclosure && details && details->topLevelItemCount() > 0);
+        QVERIFY(disclosure);
+        // 详情树第一次展开才创建。
         if (!disclosure->isChecked()) disclosure->click();
         QVERIFY(disclosure->isChecked());
+        auto* details = agent->findChild<QTreeWidget*>(QStringLiteral("agentToolDetails"));
+        QVERIFY(details && details->topLevelItemCount() > 0);
         auto* expandedDetail = details->topLevelItem(0);
         expandedDetail->setExpanded(true);
         const auto transcript = conversation->toPlainText();

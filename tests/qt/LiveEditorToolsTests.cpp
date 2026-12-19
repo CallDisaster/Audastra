@@ -4449,8 +4449,10 @@ void LiveEditorToolsTests::AsyncToolsValidateArgumentSchema() {
     QCOMPARE(ErrorCode(edit->result), QStringLiteral("LIVE_EDITOR_RPC_ERROR"));
     QCOMPARE(edit->result.value("diagnostics").toArray()[0].toObject().value("message").toString(),
         QStringLiteral("arguments.dry_run must be a boolean"));
-    QCOMPARE(edit->result, f.tools->Invoke("editor_edit_trigger_graph", request));
+    // 后台路径在派发前就拒绝，不产生活动行；之后再拿同步调用的结果对照（同步路径自己的活动行不计入）。
     QCOMPARE(activity.count(), 0);
+    QCOMPARE(edit->result, f.tools->Invoke("editor_edit_trigger_graph", request));
+    activity.clear();
     QCOMPARE(f.project.triggerUndoStack_->count(), 0);
     QCOMPARE(f.Fingerprint(), fingerprint);
 
