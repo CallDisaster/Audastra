@@ -626,6 +626,7 @@ QJsonObject StabilizeDetailTree(QTreeWidget* tree, QTreeWidgetItem* anchor, QTre
 void ExpandAgentToolRows(QWidget* root) {
     for (auto* group : root->findChildren<QToolButton*>(QStringLiteral("agentToolGroupToggle"))) group->setChecked(true);
     for (auto* toggle : root->findChildren<QToolButton*>(QStringLiteral("agentToolToggle"))) toggle->setChecked(true);
+    for (auto* toggle : root->findChildren<QToolButton*>(QStringLiteral("agentChangeToggle"))) toggle->setChecked(true);
     QApplication::processEvents();
 }
 
