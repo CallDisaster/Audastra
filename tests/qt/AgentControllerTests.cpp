@@ -1487,7 +1487,8 @@ void AgentControllerTests::asyncToolDispatcherSerializesCallsWithoutBlockingEven
             const int seq = ++completed;
             --inFlight;
             // 从后台线程直接回调，核验控制器自动安全切回自身线程。
-            done(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("seq"), seq}});
+            done(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("seq"), seq},
+                {QStringLiteral("marker"), QStringLiteral("async-result-%1").arg(seq)}});
         });
         threads.push_back(worker);
         worker->start();
@@ -1506,8 +1507,9 @@ void AgentControllerTests::asyncToolDispatcherSerializesCallsWithoutBlockingEven
     QCOMPARE(maxInFlight.load(), 1);
     QVERIFY2(ticksDuringTool >= 3, qPrintable(QStringLiteral("主线程定时器在异步工具期间应持续响应，实际 ticks=%1").arg(ticksDuringTool)));
     const QByteArray secondRequest = QJsonDocument(server.bodies.back()).toJson(QJsonDocument::Compact);
-    QVERIFY(secondRequest.contains("\"seq\":1"));
-    QVERIFY(secondRequest.contains("\"seq\":2"));
+    // 工具结果在请求里是转义后的 JSON 字符串，按唯一标记匹配（同其它用例）。
+    QVERIFY(secondRequest.contains("async-result-1"));
+    QVERIFY(secondRequest.contains("async-result-2"));
 }
 
 void AgentControllerTests::runEndingDuringAsyncToolKeepsLatchUntilRealCompletion() {
