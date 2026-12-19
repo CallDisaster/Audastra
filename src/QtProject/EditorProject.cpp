@@ -42,6 +42,8 @@ EditorProject::EditorProject()
     projectWatch_->setObjectName("projectSourceWatcher");
     InitializeDiagnostics();
     (void)ReloadInstalledMapRuntimeCatalog();
+    // 必须是 MapDocumentChanged 的第一个连接：先于物编目录失效钩子和各页面观察者递增。
+    connect(this, &EditorProject::MapDocumentChanged, this, [this] { ++mapDocumentChangeSerial_; });
     InstallProjectObjectCatalogInvalidation(*this);
     const auto changed = [this](const QString&) {
         // 回调中不散列或重载大地图。最终保存仍执行完整来源验证。

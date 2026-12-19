@@ -607,6 +607,8 @@ public:
     std::optional<Services::LuaMapTargetRequest> luaMapTarget_;
     std::filesystem::path luaMapTargetSource_;
     std::uint64_t luaMapTargetGeneration_ = 0;
+    // 每次 MapDocumentChanged 通知最先递增（构造时第一个连接）：观察者据此判断本次通知里是否已按新数据重建过。
+    std::uint64_t mapDocumentChangeSerial_ = 0;
     // 下一次测试副本保存要编进的测试场景（只进本次脚本生成用的触发器副本）；生成后记下结果文件与读取计划。
     std::optional<Services::MapTestScenarioRequest> testScenario_;
     std::optional<Services::MapTestScenarioPlan> testScenarioPlan_;

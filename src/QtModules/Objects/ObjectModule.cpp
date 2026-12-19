@@ -61,12 +61,20 @@ ObjectModule::ObjectModule(QtProject::EditorProject& project)
         if (!page_) return;
         objectFieldModel_->SetContext(project_->standardCatalog_.get(), project_->objectFieldSchema_.get());
         UpdateObjectReferenceEntries();
+        referencesBuiltForCatalog_ = true;
+        referencesBuiltSerial_ = project_->mapDocumentChangeSerial_;
+        referencesBuiltCatalog_ = project_->standardCatalog_.get();
         ShowObjectType(currentObjectType_);
         UpdateObjectFieldControls();
     });
     connect(&project, &QtProject::EditorProject::MapDocumentChanged, this, [this] {
         QtCommon::DiagnosticTimingScope timing("notify-object-references");
-        if (page_) UpdateObjectReferenceEntries();
+        if (!page_) return;
+        // 同一次地图变更通知里，物编目录钩子（先于本连接）换新目录时已按当前地图重建过引用表：
+        // 序号相同说明此后没有新的地图变更通知，目录也没再换，不必再建一遍（大地图约 0.17 秒）。
+        if (referencesBuiltForCatalog_ && referencesBuiltSerial_ == project_->mapDocumentChangeSerial_
+            && referencesBuiltCatalog_ == project_->standardCatalog_.get()) return;
+        UpdateObjectReferenceEntries();
     });
     connect(&project, &QtProject::EditorProject::ObjectDocumentsAboutToReplace, this, &ObjectModule::DetachDocuments);
     connect(&project, &QtProject::EditorProject::ObjectDocumentsReplaced, this, [this]() {
