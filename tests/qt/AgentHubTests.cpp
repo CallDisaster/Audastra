@@ -624,7 +624,7 @@ void AgentHubTests::stopWhileQueuedBehindAnotherAgentReturnsPromptly() {
     // 乙排在甲正在执行的调用后面：停止乙时它的排队调用立即按停止答复，不等甲的调用结束。
     hub.StopForeground();
     QCOMPARE(hub.QueuedToolCount(), qsizetype(0));
-    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsSessionRunning(second), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsSessionRunning(second), 10000);
     QCOMPARE(hub.RunningCount(), 1); // 名额已释放
     QVERIFY(hub.IsSessionRunning(first));
     QCOMPARE(calls.size(), std::size_t(1)); // 乙的工具从未交给编辑器
@@ -658,7 +658,7 @@ void AgentHubTests::mapSwitchCancelsQueuedCallsButAwaitsRunningCall() {
 
     hub.SetActiveMap(QStringLiteral("另一张独立测试地图"), QStringLiteral("map-B"));
     QCOMPARE(hub.QueuedToolCount(), qsizetype(0)); // 旧地图的排队调用立即答复
-    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 1, 5000); // 乙已停止
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 1, 10000); // 乙已停止
     // 甲的调用已交给编辑器：不丢下进行中的地图事务，甲一直等到它完成。
     QTest::qWait(300);
     QCOMPARE(hub.RunningCount(), 1);

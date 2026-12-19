@@ -250,6 +250,8 @@ public:
     // 回收：不再参与会话查找，也不会成为前台；排队中的编辑器调用按停止答复，空闲后析构。
     void Retire(Entry& entry) {
         entry.retired = true;
+        // 退役的控制器不再出现在会话列表里：还在跑就一并停下，不能隐身继续占名额。
+        if (entry.controller->IsBusy()) entry.controller->Stop();
         PruneQueue();
         ScheduleSweep();
     }
