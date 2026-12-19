@@ -559,6 +559,9 @@ void VulkanScene::DrawShadowReceiver(Frame& frame, const SceneCameraMatrices& ca
     receiver.viewportWidth = static_cast<float>(width_);
     receiver.viewportHeight = static_cast<float>(height_);
     war3_lighting::ReceiverShadowSettings receiverSettings;
+    // WarVK 1.31.02 起游戏默认 PCF（玩家设置 Shadows.Pcss 默认 0），预览跟游戏默认一致；PCSS 着色路径保留，只是不开。
+    // 光照核心的 ReceiverShadowSettings 默认值仍是 pcssEnabled=true（与 WarVK 仓库的副本一致），所以在这里显式关。
+    receiverSettings.pcssEnabled = false;
     if (sun) {
         receiver.csm = &shadows.data;
         receiver.shadowResolution = shadows.resolution;
