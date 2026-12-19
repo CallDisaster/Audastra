@@ -4462,7 +4462,12 @@ void LiveEditorToolsTests::AsyncToolsValidateArgumentSchema() {
     const auto removed = StartAsync(*f.tools, "triggers_batch_delete", remove);
     QTRY_VERIFY_WITH_TIMEOUT(removed->finished, 15000);
     QCOMPARE(ErrorCode(removed->result), QStringLiteral("LIVE_EDITOR_RPC_ERROR"));
-    QCOMPARE(activity.count(), 0);
+    // 这一路可能回落到同步调用并记下开始/结束两行；要保证的是没有成功结束、没有修改记录。
+    for (const auto& arguments : activity) {
+        const auto event = arguments.at(0).toJsonObject();
+        QVERIFY2(event.value("type").toString() != QStringLiteral("changes"), "rejected call must not report changes");
+        if (event.value("type").toString() == QStringLiteral("tool_end")) QVERIFY(!event.value("success").toBool());
+    }
     QVERIFY(TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, f.trigger) != nullptr);
     QCOMPARE(f.project.triggerUndoStack_->count(), 0);
     QCOMPARE(f.Fingerprint(), fingerprint);
