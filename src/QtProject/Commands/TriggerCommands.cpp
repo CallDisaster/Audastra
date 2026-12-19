@@ -621,23 +621,33 @@ Status TriggerGraphSnapshotUndoCommand::PrepareAssets(const std::function<Status
 
 TriggerGraphSnapshotUndoCommand::TriggerGraphSnapshotUndoCommand(EditorProject& project,
     Trigger::TriggerDocument before, Trigger::TriggerDocument after,
-    QString label, QUndoCommand* parent)
+    QString label, QUndoCommand* parent,
+    std::optional<Trigger::TriggerGraphReplayIdentity> precomputedAfter,
+    std::optional<Trigger::TriggerDocument> preparedFirst)
     : QUndoCommand(std::move(label), parent), project_(&project),
       document_(project.triggerDocument_.get()), catalog_(project.uiCatalog_.get()),
       generation_(project.editRevision_.Generation()), snapshot_(std::in_place, std::move(before), std::move(after)) {
     if (!catalog_) return;
     auto& storage = *snapshot_;
     // before 副本在命令内不再改动，它的整图身份推迟到第一次需要时捕获（见 BeforeBinding）；
-    // after 身份现在捕获，保证发布后的撤销能核对当前图。
-    const auto afterIdentity = Trigger::CaptureTriggerGraphReplayIdentity(storage.after, *catalog_);
-    storage.afterCaptureFailed = !afterIdentity.Succeeded();
-    if (afterIdentity.Succeeded()
+    // after 身份由调用方（如后台线程）按同一候选预捕获或此处即时捕获，保证发布后的撤销能核对当前图。
+    std::optional<Trigger::TriggerGraphReplayIdentity> afterIdentity;
+    if (precomputedAfter && !precomputedAfter->Digest().empty()) {
+        afterIdentity = std::move(precomputedAfter);
+        storage.afterCaptureFailed = false;
+    } else {
+        auto captured = Trigger::CaptureTriggerGraphReplayIdentity(storage.after, *catalog_);
+        storage.afterCaptureFailed = !captured.Succeeded();
+        if (captured.Succeeded()) afterIdentity = std::move(*captured.value);
+    }
+    if (afterIdentity
         && storage.before.SourceWtgSha256() == storage.after.SourceWtgSha256()
         && storage.before.SourceWctSha256() == storage.after.SourceWctSha256()
         && storage.before.UiCatalogSha256() == storage.after.UiCatalogSha256()) {
-        storage.afterBinding = *afterIdentity.value;
+        storage.afterBinding = std::move(*afterIdentity);
         try {
-            storage.preparedFirst.emplace(storage.after);
+            if (preparedFirst) storage.preparedFirst = std::move(preparedFirst);
+            else storage.preparedFirst.emplace(storage.after);
             std::set<StableId> changed;
             for (const auto& record : storage.before.triggers) changed.insert(record.id);
             for (const auto& record : storage.after.triggers) {

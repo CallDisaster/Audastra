@@ -326,5 +326,11 @@ struct ScalarArgumentReplacementGuard {
     TriggerDocument& document, const UiCatalog& catalog,
     const TriggerGraphEditBatch& batch, const TriggerGraphEditLimits& limits = {},
     const MapObjectReferenceSnapshot* mapObjects = nullptr);
+// 与 ApplyTriggerGraphEditBatch 共用同一执行/校验/绑定链，仅消耗调用者已独立拥有的一次私有副本（不二次复制整图）。
+// 失败时私有副本处于未定义状态，调用者须丢弃且不得发布。
+[[nodiscard]] Result<TriggerGraphEditReceipt> ApplyOwnedTriggerGraphEditBatch(
+    TriggerDocument& ownedCandidate, const UiCatalog& catalog,
+    const TriggerGraphEditBatch& batch, const TriggerGraphEditLimits& limits = {},
+    const MapObjectReferenceSnapshot* mapObjects = nullptr);
 
 } // namespace War3Map::Trigger

@@ -21,7 +21,10 @@ public:
     ~AgentController() override;
     void SetSettings(const AgentSettings& settings);
     void SetActiveMap(QString title, QString identity, QString conversationIdentity = {});
+    using ToolResultCallback = std::function<void(QJsonObject)>;
     void SetToolDispatcher(std::function<QJsonObject(QString, QJsonObject)> dispatcher);
+    // 异步工具派发器：耗时工具可在后台线程执行，通过 callback 回到控制器线程返回结果，不阻塞界面事件循环。
+    void SetAsyncToolDispatcher(std::function<void(QString, QJsonObject, ToolResultCallback)> dispatcher);
     void SetToolsProvider(std::function<QJsonArray()> provider);
     // 可选注入：拆分基础系统提示词与技能说明，以便精确计量上下文分项占用。
     void SetSystemPrompt(QString prompt);

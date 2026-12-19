@@ -440,12 +440,23 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
     state->controller->SetMcpInstructionsProvider([state]() {
         return state->externalMcp ? state->externalMcp->CombinedServerInstructions() : QString{};
     });
-    state->controller->SetToolDispatcher([state](const QString& name, const QJsonObject& args) {
+    state->controller->SetAsyncToolDispatcher([state](const QString& name, const QJsonObject& args,
+        War3Map::Agent::AgentController::ToolResultCallback done) {
         if (state->externalMcp && state->externalMcp->OwnsTool(name)) {
-            return state->externalMcp->InvokeTool(name, args);
+            done(state->externalMcp->InvokeTool(name, args));
+            return;
         }
-        const QScopedValueRollback<bool> dispatchScope(state->controllerDispatchActive, true);
-        return state->tools->Invoke(name, args);
+        state->controllerDispatchActive = true;
+        const QPointer<War3Map::QtApp::AiWorkspace> guard(state);
+        try {
+            state->tools->InvokeAsync(name, args, [guard, done = std::move(done)](QJsonObject result) mutable {
+                if (guard) guard->controllerDispatchActive = false;
+                done(std::move(result));
+            });
+        } catch (...) {
+            if (guard) guard->controllerDispatchActive = false;
+            throw;
+        }
     });
     connect(state->externalMcp.get(), &War3Map::Agent::ExternalMcpManager::StatusChanged, state, [state]() {
         PublishConnectorStatus(*state);

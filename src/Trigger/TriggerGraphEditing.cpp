@@ -25,6 +25,7 @@
 #include <set>
 #include <tuple>
 #include <type_traits>
+#include <unordered_set>
 
 namespace War3Map::Trigger {
 namespace {
@@ -53,6 +54,31 @@ bool SameRaw(const RawText& left, const RawText& right) {
 }
 std::size_t RecordCount(const TriggerDocument& doc) {
     return doc.categories.size() + doc.variables.size() + doc.triggers.size() + doc.ecaNodes.size() + doc.argumentNodes.size();
+}
+std::optional<std::string_view> UiField(const UiDefinitionRevision& revision, std::string_view name) {
+    const auto found = std::find_if(revision.fields.begin(), revision.fields.end(),
+        [name](const auto& field) { return field.first == name; });
+    return found == revision.fields.end() ? std::nullopt : std::optional<std::string_view>(found->second);
+}
+// 与 TriggerDocumentEditor::MoveEca 相同的挂载行规则：指定 before 时插在其前；否则按分支或 ECA 种类追加在同类末尾。
+void InsertEcaIndex(const TriggerDocument& doc, std::vector<std::uint32_t>& target, std::uint32_t nodeIndex,
+    std::optional<std::int32_t> childId, StableId beforeId) {
+    std::size_t row = target.size();
+    if (beforeId != 0) {
+        const auto found = std::find_if(target.begin(), target.end(),
+            [&](std::uint32_t existing) { return existing < doc.ecaNodes.size() && doc.ecaNodes[existing].id == beforeId; });
+        if (found != target.end()) row = static_cast<std::size_t>(found - target.begin());
+    } else if (childId.has_value()) {
+        for (std::size_t index = target.size(); index > 0; --index) {
+            if (doc.ecaNodes[target[index - 1]].childId == childId) { row = index; break; }
+        }
+    } else {
+        const std::int32_t type = doc.ecaNodes[nodeIndex].type;
+        for (std::size_t index = target.size(); index > 0; --index) {
+            if (doc.ecaNodes[target[index - 1]].type == type) { row = index; break; }
+        }
+    }
+    target.insert(target.begin() + static_cast<std::ptrdiff_t>(row), nodeIndex);
 }
 
 // 预算约束请求及新增工作，不限制既有地图总节点数。
@@ -171,7 +197,8 @@ struct Editor {
     const TriggerGraphEditLimits& limits;
     const MapObjectReferenceSnapshot* mapObjects;
     TriggerGraphEditReceipt receipt;
-    std::set<StableId> typedEcas, typedArguments, typedVariables;
+    std::unordered_set<StableId> typedEcas, typedArguments;
+    std::set<StableId> typedVariables;
     std::uint64_t nextId;
     std::set<StableId> changedVariableTypes;
     std::map<StableId, std::string> origins; // 紧凑写法节点的行列，诊断定位用
@@ -198,21 +225,6 @@ struct Editor {
     Result<StableId> NewId() {
         const auto id = detail::AllocateId(nextId);
         return id ? Result<StableId>::Success(id) : Result<StableId>::Failure(kDomain, "TRIGGER_GRAPH_ID_EXHAUSTED", "批次稳定 ID 空间已耗尽。");
-    }
-    // 只给现有 Builder 的新尾部记录分配批内单调身份，不重写索引或复制构造/撤销算法。
-    Status FreshAppend(EcaAppendReceipt& append) {
-        const auto oldRootId = append.rootEcaId;
-        for (std::size_t i = append.previousEcaCount; i < doc.ecaNodes.size(); ++i) {
-            const auto id = NewId(); if (!id.Succeeded()) return {id.diagnostics};
-            auto& row = doc.ecaNodes[i];
-            if (row.id == oldRootId) append.rootEcaId = *id.value;
-            row.id = *id.value;
-        }
-        for (std::size_t i = append.previousArgumentCount; i < doc.argumentNodes.size(); ++i) {
-            const auto id = NewId(); if (!id.Succeeded()) return {id.diagnostics};
-            doc.argumentNodes[i].id = *id.value;
-        }
-        return Status::Ok();
     }
 
     bool Exists(GraphRecordKind kind, StableId id) {
@@ -619,15 +631,19 @@ struct Editor {
         }
         return Status::Ok();
     }
-    Status ClearDefaultCall(StableId argumentId) {
-        if (!Find(doc.argumentNodes, argumentId)->callEca) return Status::Ok();
-        const auto detached = TriggerDocumentEditor::DetachArgumentCall(doc, argumentId); return {detached.diagnostics};
-    }
-    Status ConfigureArgument(StableId id, const GraphArgumentValue& spec, const std::string& expected, std::size_t depth) {
+    Status ConfigureArgumentAt(std::uint32_t argIndex, StableId triggerId, const GraphArgumentValue& spec,
+        const std::string& expected, std::size_t depth, bool isIndex) {
         if (depth > limits.maxDepth) return Fail("TRIGGER_GRAPH_BUDGET", "参数递归超过预算。");
+        const StableId id = doc.argumentNodes[argIndex].id;
         if (auto status = Bind(spec.clientKey, GraphRecordKind::Argument, id); !status.Succeeded()) return status;
         if (!spec.origin.empty()) origins[id] = spec.origin;
-        if (auto status = ClearDefaultCall(id); !status.Succeeded()) return status;
+        if (doc.argumentNodes[argIndex].callEca) {
+            const auto detached = TriggerDocumentEditor::DetachArgumentCall(doc, id);
+            if (!detached.Succeeded()) return {detached.diagnostics};
+            const auto* relocated = Find(doc.argumentNodes, id);
+            if (!relocated) return Status::Failure("Trigger.Edit", "TRIGGER_ARGUMENT_MISSING", "找不到目标参数。");
+            argIndex = static_cast<std::uint32_t>(relocated - doc.argumentNodes.data());
+        }
         typedArguments.insert(id);
         if (spec.call) {
             // 函数槽（eventcall/boolexpr/boolcall/code）可填对应的事件/条件/动作；其余只能是 Call。
@@ -638,14 +654,53 @@ struct Editor {
                 return Fail("TRIGGER_GRAPH_CALL_INVALID", slot
                     ? "参数类型 " + expected + " 的函数须为 " + std::string(ToString(*slot)) + " 或返回该类型的 call，无子分支或数组下标。"
                     : "参数函数须为真实 Call，无子分支或数组下标。");
-            auto appended = TriggerDocumentEditor::AppendArgumentCall(doc, catalog, id, expected, spec.call->function, spec.call->kind);
-            if (!appended.Succeeded()) return {appended.diagnostics};
-            if (auto status = FreshAppend(*appended.value); !status.Succeeded()) return status;
-            return ConfigureEca(appended.value->rootEcaId, *spec.call, depth + 1);
+            if (doc.argumentNodes[argIndex].insertCall != 0 || doc.argumentNodes[argIndex].callEca.has_value())
+                return Status::Failure("Trigger.Edit", "TRIGGER_CALL_REPLACE_UNSUPPORTED", "该参数已经包含函数；请进入现有函数编辑其参数。");
+            const UiDefinitionKind chosen = spec.call->kind;
+            const UiDefinition* definition = catalog.Find(chosen, spec.call->function);
+            if (definition == nullptr) {
+                if (chosen == UiDefinitionKind::Call && slot && catalog.Find(*slot, spec.call->function) != nullptr) {
+                    return Status::Failure("Trigger.Edit", "TRIGGER_CALL_SLOT_MISMATCH",
+                        spec.call->function + " 是" + std::string(ToString(*slot)) + " 函数；此参数槽请按 "
+                            + std::string(ToString(*slot)) + " 种类填写。");
+                }
+                return Status::Failure("Trigger.Edit", "TRIGGER_CALL_NOT_CREATABLE",
+                    "所选函数在当前 UI Catalog 中不存在：" + std::string(ToString(chosen)) + " " + spec.call->function);
+            }
+            const auto returnType = UiField(definition->Active(), "returns");
+            if (chosen == UiDefinitionKind::Call && !expected.empty()
+                && (!returnType.has_value() || !types.Accepts(expected, *returnType))) {
+                return Status::Failure("Trigger.Edit", "TRIGGER_CALL_TYPE_MISMATCH", "所选函数返回类型与参数要求不一致。");
+            }
+            if (isIndex && expected != "integer") {
+                return Status::Failure("Trigger.Edit", "TRIGGER_CALL_TYPE_MISMATCH", "数组下标函数必须显式绑定 integer 返回类型。");
+            }
+            const auto argEncoding = doc.argumentNodes[argIndex].value.encoding;
+            auto built = BuildEcaSubtree(triggerId, *spec.call, depth + 1, std::nullopt, argEncoding, definition);
+            if (!built.Succeeded()) return {built.diagnostics};
+            auto& target = doc.argumentNodes[argIndex];
+            target.type = 2;
+            target.value.text = definition->name;
+            target.value.originalBytes.clear();
+            target.insertCall = 1;
+            target.callEca = *built.value;
+            return Status::Ok();
         }
         if (spec.scalar.kind != 0 && spec.scalar.kind != 1 && spec.scalar.kind != 3 && spec.scalar.kind != -1)
             return Fail("TRIGGER_GRAPH_ARGUMENT_KIND", "参数种类须为预设、变量、字面值、未设置或显式递归函数。");
-        if (auto status = TriggerDocumentEditor::SetScalarArgument(doc, id, spec.scalar.kind, spec.scalar.value); !status.Succeeded()) return status;
+        {
+            auto& target = doc.argumentNodes[argIndex];
+            if (target.callEca.has_value() || target.insertIndex != 0 || target.indexArgument.has_value())
+                return Status::Failure("Trigger.Edit", "TRIGGER_COMPLEX_ARGUMENT_READ_ONLY", "嵌套函数或数组索引参数需要进入对应节点编辑，不能改写为标量。");
+            if (spec.scalar.kind == -1 && !spec.scalar.value.empty())
+                return Status::Failure("Trigger.Edit", "TRIGGER_ARGUMENT_KIND_INVALID", "标量参数类型只能是预设、变量、直接值或未设置。");
+            if (spec.scalar.value.find('\0') != std::string::npos)
+                return Status::Failure("Trigger.Edit", "TRIGGER_ARGUMENT_NUL", "参数文本不能包含 NUL 字符。");
+            target.insertCall = 0;
+            target.type = spec.scalar.kind;
+            target.value.text = spec.scalar.value;
+            target.value.originalBytes.clear();
+        }
         if (spec.index) {
             if (spec.scalar.kind != 1) return Fail("TRIGGER_GRAPH_INDEX_INVALID", "只有真实数组变量可携带下标。");
             const auto reference = ResolveVariableReference(doc, spec.scalar.value, mapObjects);
@@ -654,11 +709,12 @@ struct Editor {
             if (doc.argumentNodes.size() >= kInvalidNodeIndex) return Fail("TRIGGER_GRAPH_BUDGET", "参数索引空间已耗尽。");
             const auto identity = NewId(); if (!identity.Succeeded()) return {identity.diagnostics};
             ArgumentNode index; index.id = *identity.value; index.type = 3;
-            index.value = RawText{"0", Find(doc.argumentNodes, id)->value.encoding, {}};
-            const auto childId = index.id; const auto childIndex = static_cast<std::uint32_t>(doc.argumentNodes.size());
+            index.value = RawText{"0", doc.argumentNodes[argIndex].value.encoding, {}};
+            const auto childIndex = static_cast<std::uint32_t>(doc.argumentNodes.size());
             doc.argumentNodes.push_back(std::move(index));
-            auto* argument = Find(doc.argumentNodes, id); argument->insertIndex = 1; argument->indexArgument = childIndex;
-            return ConfigureArgument(childId, *spec.index, "integer", depth + 1);
+            doc.argumentNodes[argIndex].insertIndex = 1;
+            doc.argumentNodes[argIndex].indexArgument = childIndex;
+            return ConfigureArgumentAt(childIndex, triggerId, *spec.index, "integer", depth + 1, true);
         }
         return Status::Ok();
     }
@@ -718,48 +774,102 @@ struct Editor {
         auto& message = status.diagnostics.front().message;
         if (message.find("【位置") == std::string::npos) message += "【位置：" + origin + "】";
     }
-    Status ConfigureEca(StableId id, const GraphEcaValue& spec, std::size_t depth) {
-        if (!spec.origin.empty()) origins[id] = spec.origin;
-        auto status = ConfigureEcaBody(id, spec, depth);
-        if (!status.Succeeded()) Locate(status, spec.origin);
-        return status;
+    // 直接按真实 Catalog 与请求子树构建 ECA/参数/子节点（O(子树大小)），
+    // 不经过“先生成默认调用子树再逐个 Detach + 全图 CompactNodes”的交互编辑路径，避免大图退化为 O(N²)。
+    Result<std::uint32_t> BuildEcaSubtree(StableId triggerId, const GraphEcaValue& spec, std::size_t depth,
+        std::optional<std::int32_t> childBranch, TextEncoding encoding, const UiDefinition* resolvedDefinition = nullptr) {
+        auto built = BuildEcaSubtreeBody(triggerId, spec, depth, childBranch, encoding, resolvedDefinition);
+        if (!built.Succeeded()) {
+            Status status{std::move(built.diagnostics)};
+            Locate(status, spec.origin);
+            return Failed<std::uint32_t>(status);
+        }
+        return built;
     }
-    Status ConfigureEcaBody(StableId id, const GraphEcaValue& spec, std::size_t depth) {
-        if (depth > limits.maxDepth) return Fail("TRIGGER_GRAPH_BUDGET", "ECA 递归超过预算。");
-        if (auto status = Bind(spec.clientKey, GraphRecordKind::Eca, id); !status.Succeeded()) return status;
-        auto* node = Find(doc.ecaNodes, id);
-        if (!node || node->arguments.size() != spec.arguments.size()) return Fail("TRIGGER_GRAPH_ARGUMENT_COUNT", "递归参数数量与真实 Catalog 签名不符。");
-        node->enabled = spec.enabled ? 1 : 0; typedEcas.insert(id);
-        std::vector<StableId> arguments;
-        for (const auto index : node->arguments) arguments.push_back(doc.argumentNodes[index].id);
-        for (std::size_t i = 0; i < arguments.size(); ++i) {
-            node = Find(doc.ecaNodes, id);
-            const auto expected = types.ExpectedType(doc, *node, i);
-            if (expected.empty() || expected == "Null") return Fail("TRIGGER_GRAPH_TYPE_UNRESOLVED", "递归参数期望类型无法从真实 Catalog 和已配置前参数确定。");
+    Result<std::uint32_t> BuildEcaSubtreeBody(StableId triggerId, const GraphEcaValue& spec, std::size_t depth,
+        std::optional<std::int32_t> childBranch, TextEncoding encoding, const UiDefinition* resolvedDefinition) {
+        if (depth > limits.maxDepth) return Result<std::uint32_t>::Failure(kDomain, "TRIGGER_GRAPH_BUDGET", "ECA 递归超过预算。");
+        const UiDefinition* definition = resolvedDefinition ? resolvedDefinition : catalog.Find(spec.kind, spec.function);
+        if (definition == nullptr) {
+            return Result<std::uint32_t>::Failure("Trigger.Edit", "TRIGGER_UI_DEFINITION_MISSING",
+                "当前 UI Catalog 不存在所选函数：" + spec.function);
+        }
+        std::int32_t ecaType = 0;
+        switch (definition->kind) {
+        case UiDefinitionKind::Event: ecaType = 0; break;
+        case UiDefinitionKind::Condition: ecaType = 1; break;
+        case UiDefinitionKind::Action: ecaType = 2; break;
+        case UiDefinitionKind::Call: ecaType = 3; break;
+        default:
+            return Result<std::uint32_t>::Failure("Trigger.Edit", "TRIGGER_DEFINITION_KIND", "该 UI 定义不能创建 ECA 节点。");
+        }
+        std::size_t expectedArgCount = 0;
+        for (const auto& argumentDefinition : definition->Active().arguments) {
+            if (argumentDefinition.type != "nothing") ++expectedArgCount;
+        }
+        if (expectedArgCount != spec.arguments.size())
+            return Result<std::uint32_t>::Failure(kDomain, "TRIGGER_GRAPH_ARGUMENT_COUNT", "递归参数数量与真实 Catalog 签名不符。");
+        if (doc.ecaNodes.size() >= kInvalidNodeIndex)
+            return Result<std::uint32_t>::Failure("Trigger.Edit", "TRIGGER_ECA_LIMIT", "ECA 数量超过格式上限。");
+        if (expectedArgCount > static_cast<std::size_t>(kInvalidNodeIndex) - doc.argumentNodes.size())
+            return Result<std::uint32_t>::Failure("Trigger.Edit", "TRIGGER_ARGUMENT_LIMIT", "参数数量超过格式上限。");
+        const auto ecaId = NewId(); if (!ecaId.Succeeded()) return Failed<std::uint32_t>(ecaId);
+        const std::uint32_t ecaIndex = static_cast<std::uint32_t>(doc.ecaNodes.size());
+        EcaNode node;
+        node.id = *ecaId.value;
+        node.sourceTriggerId = triggerId;
+        node.type = ecaType;
+        node.name = RawText{definition->name, encoding, {}};
+        node.enabled = spec.enabled ? 1 : 0;
+        node.childId = childBranch;
+        node.uiSource = definition->Active().source;
+        node.uiLayer = definition->Active().layer;
+        node.uiSignature = definition->Signature();
+        node.arguments.reserve(expectedArgCount);
+        for (std::size_t i = 0; i < expectedArgCount; ++i) {
+            const auto argId = NewId(); if (!argId.Succeeded()) return Failed<std::uint32_t>(argId);
+            const std::uint32_t argIndex = static_cast<std::uint32_t>(doc.argumentNodes.size());
+            ArgumentNode argument;
+            argument.id = *argId.value;
+            argument.type = 3;
+            argument.value = RawText{"", encoding, {}};
+            doc.argumentNodes.push_back(std::move(argument));
+            node.arguments.push_back(argIndex);
+        }
+        doc.ecaNodes.push_back(std::move(node));
+        if (!spec.origin.empty()) origins[*ecaId.value] = spec.origin;
+        if (auto status = Bind(spec.clientKey, GraphRecordKind::Eca, *ecaId.value); !status.Succeeded())
+            return Failed<std::uint32_t>(status);
+        typedEcas.insert(*ecaId.value);
+
+        for (std::size_t i = 0; i < expectedArgCount; ++i) {
+            const auto expected = types.ExpectedType(doc, doc.ecaNodes[ecaIndex], i);
+            if (expected.empty() || expected == "Null")
+                return Result<std::uint32_t>::Failure(kDomain, "TRIGGER_GRAPH_TYPE_UNRESOLVED", "递归参数期望类型无法从真实 Catalog 和已配置前参数确定。");
             if (types.LiteralKind(expected) == TriggerTypeSystem::Literal::Script) {
                 const auto& value = spec.arguments[i];
                 // 函数库定义的预设也不是新代码。
                 const bool preset = value.scalar.kind == 0 && FindPreset(catalog, value.scalar.value).has_value();
-                const bool fixedText = value.scalar.kind == 3 && (CommentText(node->name.text, value.scalar.value)
-                    || LuaEntryCode(node->name.text, value.scalar.value));
+                const auto& nodeName = doc.ecaNodes[ecaIndex].name.text;
+                const bool fixedText = value.scalar.kind == 3 && (CommentText(nodeName, value.scalar.value)
+                    || LuaEntryCode(nodeName, value.scalar.value));
                 if (value.call || value.index || (!preset && !fixedText
-                        && (value.scalar.kind != 3 || !CodeValueAllowed(node->sourceTriggerId, value.scalar.value))))
-                    return CodeRejected();
+                        && (value.scalar.kind != 3 || !CodeValueAllowed(triggerId, value.scalar.value))))
+                    return Failed<std::uint32_t>(CodeRejected());
             }
-            if (auto status = ConfigureArgument(arguments[i], spec.arguments[i], expected, depth + 1); !status.Succeeded()) return status;
+            const std::uint32_t argIndex = doc.ecaNodes[ecaIndex].arguments[i];
+            if (auto status = ConfigureArgumentAt(argIndex, triggerId, spec.arguments[i], expected, depth + 1, false); !status.Succeeded())
+                return Failed<std::uint32_t>(status);
         }
+        const TextEncoding childEncoding = detail::NewTextEncoding(doc);
         for (const auto& child : spec.children) {
             if (!child || !child->childBranch || *child->childBranch < 0 || child->kind == UiDefinitionKind::Call)
-                return Fail("TRIGGER_GRAPH_BRANCH_INVALID", "子 ECA 必须带非负分支号，不能将 Call 当作分支语句。");
-            const auto triggerId = Find(doc.ecaNodes, id)->sourceTriggerId;
-            auto created = TriggerDocumentEditor::AppendRootEca(doc, catalog, triggerId, child->kind, child->function);
-            if (!created.Succeeded()) return {created.diagnostics};
-            if (auto status = FreshAppend(*created.value); !status.Succeeded()) return status;
-            auto moved = TriggerDocumentEditor::MoveEca(doc, created.value->rootEcaId, 0, id, child->childBranch);
-            if (!moved.Succeeded()) return {moved.diagnostics};
-            if (auto status = ConfigureEca(created.value->rootEcaId, *child, depth + 1); !status.Succeeded()) return status;
+                return Result<std::uint32_t>::Failure(kDomain, "TRIGGER_GRAPH_BRANCH_INVALID", "子 ECA 必须带非负分支号，不能将 Call 当作分支语句。");
+            auto builtChild = BuildEcaSubtree(triggerId, *child, depth + 1, child->childBranch, childEncoding);
+            if (!builtChild.Succeeded()) return builtChild;
+            InsertEcaIndex(doc, doc.ecaNodes[ecaIndex].children, *builtChild.value, child->childBranch, 0);
         }
-        return Status::Ok();
+        return Result<std::uint32_t>::Success(ecaIndex);
     }
     Status Apply(const GraphInsertSubtree& op) {
         if (!op.root || (op.parent.kind != GraphParentKind::TriggerEcas && op.parent.kind != GraphParentKind::EcaChildren))
@@ -773,11 +883,23 @@ struct Editor {
     Status InsertRoot(const GraphParentExpectation& parent, StableId before, StableId triggerId, const GraphEcaValue& root) {
         if (root.kind == UiDefinitionKind::Call || root.childBranch != parent.childBranch)
             return Fail("TRIGGER_GRAPH_BRANCH_INVALID", "根 ECA 的种类或分支与父挂载不符。");
-        auto created = TriggerDocumentEditor::AppendRootEca(doc, catalog, triggerId, root.kind, root.function);
-        if (!created.Succeeded()) { Status status{created.diagnostics}; Locate(status, root.origin); return status; }
-        if (auto status = FreshAppend(*created.value); !status.Succeeded()) return status;
-        if (auto status = Position(GraphRecordKind::Eca, created.value->rootEcaId, parent, before); !status.Succeeded()) return status;
-        return ConfigureEca(created.value->rootEcaId, root, 0);
+        const auto* trigger = Find(doc.triggers, triggerId);
+        if (!trigger) return Status::Failure("Trigger.Edit", "TRIGGER_OWNER_MISSING", "找不到目标触发器。");
+        if (trigger->customTextFlag != 0)
+            return Status::Failure("Trigger.Edit", "TRIGGER_CUSTOM_TEXT_READ_ONLY", "自定义脚本触发器不能插入 GUI ECA。");
+        const auto owner = Resolve(parent.owner); if (!owner.Succeeded()) return {owner.diagnostics};
+        auto built = BuildEcaSubtree(triggerId, root, 0, parent.childBranch, detail::NewTextEncoding(doc));
+        if (!built.Succeeded()) return {built.diagnostics};
+        if (parent.kind == GraphParentKind::TriggerEcas) {
+            auto* targetTrigger = Find(doc.triggers, *owner.value);
+            if (!targetTrigger) return Status::Failure("Trigger.Edit", "TRIGGER_OWNER_MISSING", "找不到目标触发器。");
+            InsertEcaIndex(doc, targetTrigger->ecas, *built.value, std::nullopt, before);
+        } else {
+            auto* parentEca = Find(doc.ecaNodes, *owner.value);
+            if (!parentEca) return Status::Failure("Trigger.Edit", "ECA_MOVE_PARENT_MISSING", "目标子块不存在。");
+            InsertEcaIndex(doc, parentEca->children, *built.value, parent.childBranch, before);
+        }
+        return Status::Ok();
     }
     Status Apply(const GraphInsertText& op) {
         if (op.parent.kind != GraphParentKind::TriggerEcas && op.parent.kind != GraphParentKind::EcaChildren)
@@ -994,7 +1116,10 @@ struct Editor {
         if (replacement.removedEcas != inspected.value->removedEcas
             || replacement.removedArguments != inspected.value->removedArguments)
             return Fail("TRIGGER_GRAPH_ARGUMENT_CLOSURE_INVALID", "摘除节点数量与已验证参数闭包不符。");
-        if (auto status = ConfigureArgument(*id.value, op.value, inspected.value->guard.expectedType, 0); !status.Succeeded())
+        const auto* targetArg = Find(doc.argumentNodes, *id.value);
+        if (!targetArg) return Status::Failure("Trigger.Edit", "TRIGGER_ARGUMENT_MISSING", "找不到目标参数。");
+        const auto targetArgIndex = static_cast<std::uint32_t>(targetArg - doc.argumentNodes.data());
+        if (auto status = ConfigureArgumentAt(targetArgIndex, sourceId, op.value, inspected.value->guard.expectedType, 0, false); !status.Succeeded())
             return status;
         owner = Find(doc.ecaNodes, ownerId);
         if (!owner || owner->arguments.size() != siblings.size())
@@ -1080,63 +1205,102 @@ struct Editor {
                 failures.diagnostics.push_back(std::move(diagnostic));
             }
         }
-        for (const auto& eca : doc.ecaNodes) for (std::size_t i = 0; i < eca.arguments.size(); ++i) {
-            const auto& argument = doc.argumentNodes[eca.arguments[i]];
-            bool changed = typedEcas.contains(eca.id);
-            const auto* definition = catalog.Find(eca.type, eca.name.text);
-            if (definition && TriggerTypeSystem::DeclaredType(*definition, i) == "Null") {
-                for (std::size_t prior = 0; prior < i; ++prior) {
-                    const auto& selector = doc.argumentNodes[eca.arguments[prior]];
-                    if (typedArguments.contains(selector.id) && types.IsTypeSelector(TriggerTypeSystem::DeclaredType(*definition, prior))) changed = true;
-                    if (selector.type == 1) for (const auto& variable : doc.variables)
-                        if (changedVariableTypes.contains(variable.id) && (selector.value.text == variable.name.text || selector.value.text == "udg_" + variable.name.text)) changed = true;
+        std::unordered_set<std::string> changedVarTypeNames, typedVarNames;
+        if (!changedVariableTypes.empty() || !typedVariables.empty()) {
+            for (const auto& variable : doc.variables) {
+                if (changedVariableTypes.contains(variable.id)) {
+                    changedVarTypeNames.insert(variable.name.text);
+                    changedVarTypeNames.insert("udg_" + variable.name.text);
+                }
+                if (typedVariables.contains(variable.id)) {
+                    typedVarNames.insert(variable.name.text);
+                    typedVarNames.insert("udg_" + variable.name.text);
                 }
             }
-            auto index = eca.arguments[i];
-            for (std::size_t depth = 0; depth <= 256 && index < doc.argumentNodes.size(); ++depth) {
-                const auto& current = doc.argumentNodes[index];
-                changed = changed || typedArguments.contains(current.id) || (current.type == 1 && !typedVariables.empty()
-                    && std::any_of(doc.variables.begin(), doc.variables.end(), [&](const auto& row) {
-                        return typedVariables.contains(row.id) && (row.name.text == current.value.text || "udg_" + row.name.text == current.value.text);
-                    }));
-                if (!current.indexArgument) break;
-                index = *current.indexArgument;
-            }
-            if (changed) {
-                safetyScope.push_back(argument.id);
-                // 禁用语句（含其禁用上级下的语句）不生成脚本，WE 允许其中留着未设置或失效的参数，不做类型门禁。
-                if (!inactive) inactive = InactiveEcas();
-                if ((*inactive)[static_cast<std::size_t>(&eca - doc.ecaNodes.data())]) continue;
-                if (eca.type == 2 && eca.name.text == "SetVariable" && !eca.arguments.empty()) {
-                    const auto& target = doc.argumentNodes[eca.arguments[0]];
-                    if (auto status = types.ValidateWritableVariable(doc, target, types.ValueType(doc, target)); !status.Succeeded()) return status;
-                }
-                if (i == 0 && eca.type == 2 && (eca.name.text == "ForLoopVar" || eca.name.text == "ForLoopVarMultiple")) {
-                    if (auto status = types.ValidateWritableVariable(doc, argument, "integer"); !status.Succeeded()) return status;
-                }
-                auto expected = types.ExpectedType(doc, eca, i);
-                if (std::any_of(receipt.argumentReplacements.begin(), receipt.argumentReplacements.end(),
-                        [&](const auto& replacement) { return replacement.argumentId == argument.id; })) {
-                    auto found = replacementLocals.find(eca.sourceTriggerId);
-                    if (found == replacementLocals.end()) {
-                        const auto* trigger = Find(doc.triggers, eca.sourceTriggerId);
-                        if (!trigger) return Fail("TRIGGER_GRAPH_ARGUMENT_OWNER_INVALID", "参数替换的触发器上下文已不存在。");
-                        found = replacementLocals.emplace(eca.sourceTriggerId, types.CollectLocals(doc, *trigger)).first;
+        }
+        const bool checkAnyEca = !typedEcas.empty() || !typedArguments.empty()
+            || !changedVarTypeNames.empty() || !typedVarNames.empty();
+        if (checkAnyEca) for (const auto& eca : doc.ecaNodes) {
+            if (eca.arguments.empty()) continue;
+            const bool ecaTouched = typedEcas.contains(eca.id);
+            bool anyDirectTouch = ecaTouched;
+            if (!ecaTouched) {
+                for (std::size_t i = 0; i < eca.arguments.size() && !anyDirectTouch; ++i) {
+                    auto index = eca.arguments[i];
+                    for (std::size_t depth = 0; depth <= 256 && index < doc.argumentNodes.size(); ++depth) {
+                        const auto& current = doc.argumentNodes[index];
+                        if (typedArguments.contains(current.id)
+                            || (current.type == 1 && (!typedVarNames.empty() && typedVarNames.contains(current.value.text)))
+                            || (depth == 0 && current.type == 1 && !changedVarTypeNames.empty() && changedVarTypeNames.contains(current.value.text))) {
+                            anyDirectTouch = true;
+                            break;
+                        }
+                        if (!current.indexArgument) break;
+                        index = *current.indexArgument;
                     }
-                    expected = types.ExpectedType(doc, eca, i, found->second);
                 }
-                auto status = argument.type == -1
-                    ? Fail("TRIGGER_GRAPH_ARGUMENT_UNSET", "参数未设置（?）只能留在禁用的语句里。")
-                    : TypedArgument(argument, expected, eca.sourceTriggerId, eca.name.text);
-                if (!status.diagnostics.empty()) {
-                    for (auto& diagnostic : status.diagnostics) diagnostic.message += "（trigger_id=" + std::to_string(eca.sourceTriggerId)
-                        + "，eca_id=" + std::to_string(eca.id) + "，argument_id=" + std::to_string(argument.id) + "）";
-                    if (const auto argumentOrigin = origins.find(argument.id); argumentOrigin != origins.end())
-                        Locate(status, argumentOrigin->second);
-                    else if (const auto found = origins.find(eca.id); found != origins.end())
-                        Locate(status, found->second + " 第 " + std::to_string(i + 1) + " 个参数");
-                    for (auto& diagnostic : status.diagnostics) failures.diagnostics.push_back(std::move(diagnostic));
-                    if (failures.diagnostics.size() >= 64) return failures;
+            }
+            if (!anyDirectTouch) continue;
+            const UiDefinition* definition = ecaTouched ? nullptr : catalog.Find(eca.type, eca.name.text);
+            for (std::size_t i = 0; i < eca.arguments.size(); ++i) {
+                const auto& argument = doc.argumentNodes[eca.arguments[i]];
+                bool changed = ecaTouched;
+                if (!changed && definition && TriggerTypeSystem::DeclaredType(*definition, i) == "Null") {
+                    for (std::size_t prior = 0; prior < i && !changed; ++prior) {
+                        const auto& selector = doc.argumentNodes[eca.arguments[prior]];
+                        if (typedArguments.contains(selector.id) && types.IsTypeSelector(TriggerTypeSystem::DeclaredType(*definition, prior))) changed = true;
+                        if (selector.type == 1 && !changedVarTypeNames.empty() && changedVarTypeNames.contains(selector.value.text)) changed = true;
+                    }
+                }
+                if (!changed) {
+                    auto index = eca.arguments[i];
+                    for (std::size_t depth = 0; depth <= 256 && index < doc.argumentNodes.size(); ++depth) {
+                        const auto& current = doc.argumentNodes[index];
+                        if (typedArguments.contains(current.id)
+                            || (current.type == 1 && !typedVarNames.empty() && typedVarNames.contains(current.value.text))) {
+                            changed = true;
+                            break;
+                        }
+                        if (!current.indexArgument) break;
+                        index = *current.indexArgument;
+                    }
+                }
+                if (changed) {
+                    safetyScope.push_back(argument.id);
+                    // 禁用语句（含其禁用上级下的语句）不生成脚本，WE 允许其中留着未设置或失效的参数，不做类型门禁。
+                    if (!inactive) inactive = InactiveEcas();
+                    if ((*inactive)[static_cast<std::size_t>(&eca - doc.ecaNodes.data())]) continue;
+                    if (eca.type == 2 && eca.name.text == "SetVariable" && !eca.arguments.empty()) {
+                        const auto& target = doc.argumentNodes[eca.arguments[0]];
+                        if (auto status = types.ValidateWritableVariable(doc, target, types.ValueType(doc, target)); !status.Succeeded()) return status;
+                    }
+                    if (i == 0 && eca.type == 2 && (eca.name.text == "ForLoopVar" || eca.name.text == "ForLoopVarMultiple")) {
+                        if (auto status = types.ValidateWritableVariable(doc, argument, "integer"); !status.Succeeded()) return status;
+                    }
+                    auto expected = types.ExpectedType(doc, eca, i);
+                    if (std::any_of(receipt.argumentReplacements.begin(), receipt.argumentReplacements.end(),
+                            [&](const auto& replacement) { return replacement.argumentId == argument.id; })) {
+                        auto found = replacementLocals.find(eca.sourceTriggerId);
+                        if (found == replacementLocals.end()) {
+                            const auto* trigger = Find(doc.triggers, eca.sourceTriggerId);
+                            if (!trigger) return Fail("TRIGGER_GRAPH_ARGUMENT_OWNER_INVALID", "参数替换的触发器上下文已不存在。");
+                            found = replacementLocals.emplace(eca.sourceTriggerId, types.CollectLocals(doc, *trigger)).first;
+                        }
+                        expected = types.ExpectedType(doc, eca, i, found->second);
+                    }
+                    auto status = argument.type == -1
+                        ? Fail("TRIGGER_GRAPH_ARGUMENT_UNSET", "参数未设置（?）只能留在禁用的语句里。")
+                        : TypedArgument(argument, expected, eca.sourceTriggerId, eca.name.text);
+                    if (!status.diagnostics.empty()) {
+                        for (auto& diagnostic : status.diagnostics) diagnostic.message += "（trigger_id=" + std::to_string(eca.sourceTriggerId)
+                            + "，eca_id=" + std::to_string(eca.id) + "，argument_id=" + std::to_string(argument.id) + "）";
+                        if (const auto argumentOrigin = origins.find(argument.id); argumentOrigin != origins.end())
+                            Locate(status, argumentOrigin->second);
+                        else if (const auto found = origins.find(eca.id); found != origins.end())
+                            Locate(status, found->second + " 第 " + std::to_string(i + 1) + " 个参数");
+                        for (auto& diagnostic : status.diagnostics) failures.diagnostics.push_back(std::move(diagnostic));
+                        if (failures.diagnostics.size() >= 64) return failures;
+                    }
                 }
             }
         }
@@ -1257,18 +1421,25 @@ Result<TriggerGraphEditReceipt> ApplyPrivateGraphCandidate(const GraphCodeProtec
 }
 } // namespace
 
-Result<TriggerGraphEditReceipt> ApplyTriggerGraphEditBatch(TriggerDocument& document, const UiCatalog& catalog,
+Result<TriggerGraphEditReceipt> ApplyOwnedTriggerGraphEditBatch(TriggerDocument& ownedCandidate, const UiCatalog& catalog,
     const TriggerGraphEditBatch& batch, const TriggerGraphEditLimits& limits, const MapObjectReferenceSnapshot* mapObjects) {
     if (const auto request = CheckGraphBatchRequest(batch, limits); !request.Succeeded()) return Failed<TriggerGraphEditReceipt>(request);
-    const auto before = CaptureTriggerGraphBinding(document, catalog, mapObjects); if (!before.Succeeded()) return Failed<TriggerGraphEditReceipt>(before);
+    const auto before = CaptureTriggerGraphBinding(ownedCandidate, catalog, mapObjects); if (!before.Succeeded()) return Failed<TriggerGraphEditReceipt>(before);
     if (!SameBinding(*before.value, batch.expected)) return Result<TriggerGraphEditReceipt>::Failure(kDomain,
         "TRIGGER_GRAPH_SOURCE_STALE", "原来源、Catalog、当前 overlay 的 WTG/WCT 或预放对象身份已变化。");
-    TriggerDocument candidate = document;
-    const auto protectedCode = CaptureGraphCodeProtection(document);
-    auto edited = ApplyPrivateGraphCandidate(protectedCode, candidate, catalog, batch, *before.value, limits, mapObjects);
+    const auto protectedCode = CaptureGraphCodeProtection(ownedCandidate);
+    auto edited = ApplyPrivateGraphCandidate(protectedCode, ownedCandidate, catalog, batch, *before.value, limits, mapObjects);
     if (!edited.Succeeded()) return edited;
-    const auto after = CaptureTriggerGraphBinding(candidate, catalog, mapObjects); if (!after.Succeeded()) return Failed<TriggerGraphEditReceipt>(after);
+    const auto after = CaptureTriggerGraphBinding(ownedCandidate, catalog, mapObjects); if (!after.Succeeded()) return Failed<TriggerGraphEditReceipt>(after);
     edited.value->after = *after.value;
+    return edited;
+}
+
+Result<TriggerGraphEditReceipt> ApplyTriggerGraphEditBatch(TriggerDocument& document, const UiCatalog& catalog,
+    const TriggerGraphEditBatch& batch, const TriggerGraphEditLimits& limits, const MapObjectReferenceSnapshot* mapObjects) {
+    TriggerDocument candidate = document;
+    auto edited = ApplyOwnedTriggerGraphEditBatch(candidate, catalog, batch, limits, mapObjects);
+    if (!edited.Succeeded()) return edited;
     document = std::move(candidate);
     return edited;
 }

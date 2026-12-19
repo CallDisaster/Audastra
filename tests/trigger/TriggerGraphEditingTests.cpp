@@ -8,6 +8,7 @@
 
 #include <Windows.h>
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -867,9 +868,133 @@ void TestPlacement() {
     Require(!ApplyTriggerGraphEditBatch(f.doc, f.catalog, self).Succeeded(), "self anchor refused");
 }
 
+// 大图回归与性能：背景包含数万 ECA/参数且函数带默认 Call 参数时，
+// 连续多次 patch_trigger_text 必须直接 O(子树) 构建，不能退化为逐参数全图 CompactNodes 的 O(N²)。
+void TestLargeMapPatchAndSubtreePerformance() {
+    const auto root = std::filesystem::temp_directory_path() / ("Forge-GraphPerf-"
+        + std::to_string(GetCurrentProcessId()) + '-' + std::to_string(GetTickCount64()));
+    struct Cleanup { std::filesystem::path p; ~Cleanup() { std::error_code e; std::filesystem::remove_all(p, e); } } guard{root};
+    Write(root / "ui/config", "base\n");
+    Write(root / "ui/base/define.txt",
+        "[TriggerTypes]\ninteger=0,1,1,Integer,integer\nComparisonOperator=0,0,0,Operator\n"
+        "[TriggerParams]\nOperatorGreater=0,ComparisonOperator,>,Greater\n");
+    Write(root / "ui/base/action.txt",
+        "[StoreDefault]\n[[.args]]\ntype=integer\ndefault=ReadInteger\n"
+        "[IfThenElseMultiple]\n");
+    Write(root / "ui/base/call.txt",
+        "[ReadInteger]\nreturns=integer\n"
+        "[AddInteger]\nreturns=integer\n[[.args]]\ntype=integer\ndefault=ReadInteger\n[[.args]]\ntype=integer\ndefault=ReadInteger\n");
+    Write(root / "ui/base/condition.txt",
+        "[OperatorCompareInteger]\nreturns=boolean\n[[.args]]\ntype=integer\ndefault=ReadInteger\n"
+        "[[.args]]\ntype=ComparisonOperator\n[[.args]]\ntype=integer\ndefault=ReadInteger\n");
+    auto loaded = UiCatalog::Load(root / "ui"); Require(loaded.Succeeded(), "perf catalog loads");
+    const UiCatalog catalog = std::move(*loaded.value);
+    auto empty = WtgWctCodec{}.CreateEmpty(catalog); Require(empty.Succeeded(), "perf empty doc");
+    TriggerDocument doc = std::move(*empty.value);
+    auto cat = TriggerDirectoryEditor::AddCategory(doc, "PerfCat"); Require(cat.Succeeded(), "perf category");
+    auto bgTrig = TriggerDocumentEditor::AddTrigger(doc, *cat.value, "BackgroundMass"); Require(bgTrig.Succeeded(), "bg trigger");
+    auto hotTrig = TriggerDocumentEditor::AddTrigger(doc, *cat.value, "HotTrigger"); Require(hotTrig.Succeeded(), "hot trigger");
+
+    // 快速在背景触发器构造 15,000 条 StoreDefault(AddInteger(1, 2)) = 30,000 ECAs + 45,000 Arguments。
+    const UiDefinition* storeDef = catalog.Find(UiDefinitionKind::Action, "StoreDefault");
+    const UiDefinition* addDef = catalog.Find(UiDefinitionKind::Call, "AddInteger");
+    Require(storeDef && addDef, "perf definitions exist");
+    constexpr std::uint32_t kBgStatements = 15000;
+    doc.ecaNodes.reserve(kBgStatements * 2 + 1024);
+    doc.argumentNodes.reserve(kBgStatements * 3 + 2048);
+    auto* bgRecord = TriggerDocumentEditor::FindTrigger(doc, *bgTrig.value);
+    bgRecord->ecas.reserve(kBgStatements);
+    StableId nextId = 100000;
+    for (std::uint32_t i = 0; i < kBgStatements; ++i) {
+        const auto addEcaIdx = static_cast<std::uint32_t>(doc.ecaNodes.size());
+        const auto a1Idx = static_cast<std::uint32_t>(doc.argumentNodes.size());
+        ArgumentNode a1; a1.id = ++nextId; a1.type = 3; a1.value = RawText{"1", TextEncoding::Utf8, {}};
+        doc.argumentNodes.push_back(std::move(a1));
+        const auto a2Idx = static_cast<std::uint32_t>(doc.argumentNodes.size());
+        ArgumentNode a2; a2.id = ++nextId; a2.type = 3; a2.value = RawText{"2", TextEncoding::Utf8, {}};
+        doc.argumentNodes.push_back(std::move(a2));
+        EcaNode addNode; addNode.id = ++nextId; addNode.sourceTriggerId = *bgTrig.value; addNode.type = 3;
+        addNode.name = RawText{"AddInteger", TextEncoding::Utf8, {}}; addNode.enabled = 1;
+        addNode.uiSource = addDef->Active().source; addNode.uiLayer = addDef->Active().layer; addNode.uiSignature = addDef->Signature();
+        addNode.arguments = {a1Idx, a2Idx};
+        doc.ecaNodes.push_back(std::move(addNode));
+
+        const auto storeArgIdx = static_cast<std::uint32_t>(doc.argumentNodes.size());
+        ArgumentNode storeArg; storeArg.id = ++nextId; storeArg.type = 2;
+        storeArg.value = RawText{"AddInteger", TextEncoding::Utf8, {}}; storeArg.insertCall = 1; storeArg.callEca = addEcaIdx;
+        doc.argumentNodes.push_back(std::move(storeArg));
+        const auto storeEcaIdx = static_cast<std::uint32_t>(doc.ecaNodes.size());
+        EcaNode storeNode; storeNode.id = ++nextId; storeNode.sourceTriggerId = *bgTrig.value; storeNode.type = 2;
+        storeNode.name = RawText{"StoreDefault", TextEncoding::Utf8, {}}; storeNode.enabled = 1;
+        storeNode.uiSource = storeDef->Active().source; storeNode.uiLayer = storeDef->Active().layer; storeNode.uiSignature = storeDef->Signature();
+        storeNode.arguments = {storeArgIdx};
+        doc.ecaNodes.push_back(std::move(storeNode));
+        bgRecord->ecas.push_back(storeEcaIdx);
+    }
+    const auto encoded = WtgWctCodec{}.Serialize(doc, catalog); Require(encoded.Succeeded(), "perf serialize bg");
+    const auto parsed = WtgWctCodec{}.Parse(encoded.value->wtg, encoded.value->wct, catalog); Require(parsed.Succeeded(), "perf parse sealed bg");
+    doc = std::move(*parsed.value);
+    const StableId hotId = std::find_if(doc.triggers.begin(), doc.triggers.end(),
+        [](const auto& t) { return t.name.text == "HotTrigger"; })->id;
+
+    // 给 HotTrigger 写入 60 个带嵌套 If + AddInteger 调用的块（含默认 Call 覆盖与子分支挂载）。
+    std::string hotText = "actions:\n";
+    for (int i = 0; i < 60; ++i) {
+        hotText += "  IfThenElseMultiple {\n";
+        hotText += "    if: OperatorCompareInteger(AddInteger(" + std::to_string(i) + ", 1), OperatorGreater, 0)\n";
+        hotText += "    then: StoreDefault(AddInteger(AddInteger(" + std::to_string(i) + ", 10), ReadInteger()))\n";
+        hotText += "    else: StoreDefault(" + std::to_string(i + 100) + ")\n";
+        hotText += "  }\n";
+    }
+    const auto initBinding = CaptureTriggerGraphBinding(doc, catalog); Require(initBinding.Succeeded(), "perf initial binding");
+    TriggerGraphEditBatch seedBatch{*initBinding.value, {GraphReplaceTriggerText{Id(GraphRecordKind::Trigger, hotId), hotText}}};
+    const auto seeded = ApplyOwnedTriggerGraphEditBatch(doc, catalog, seedBatch);
+    Require(seeded.Succeeded(), seeded.Succeeded() ? "" : seeded.diagnostics.front().message.c_str());
+
+    const auto rendered = RenderTriggerText(doc, catalog, hotId);
+    Require(rendered.Succeeded() && rendered.value, "perf render hot");
+    std::vector<std::string> lines;
+    for (std::string_view rest = *rendered.value; !rest.empty();) {
+        const auto nl = rest.find('\n');
+        lines.emplace_back(rest.substr(0, nl));
+        rest = nl == std::string_view::npos ? std::string_view{} : rest.substr(nl + 1);
+    }
+
+    // 连续 6 个 patch_trigger_text 放进同一批次，模拟大图多处补丁修改。
+    TriggerGraphEditBatch patchBatch{seeded.value->after, {}};
+    std::vector<std::string> expectedPatched;
+    for (int p = 0; p < 6; ++p) {
+        const std::string needle = "StoreDefault(" + std::to_string(p * 10 + 100) + ")";
+        std::size_t hitLine = 0;
+        for (std::size_t idx = 0; idx < lines.size(); ++idx) {
+            if (lines[idx].find(needle) != std::string::npos) { hitLine = idx + 1; break; }
+        }
+        Require(hitLine > 0, "perf locate patch line");
+        std::string updated = lines[hitLine - 1];
+        const std::string replacement = "StoreDefault(" + std::to_string(p * 10 + 9000) + ")";
+        updated.replace(updated.find(needle), needle.size(), replacement);
+        expectedPatched.push_back(replacement);
+        patchBatch.operations.emplace_back(GraphPatchTriggerText{Id(GraphRecordKind::Trigger, hotId), hitLine, hitLine, lines[hitLine - 1], updated});
+    }
+    const auto started = std::chrono::steady_clock::now();
+    const auto patched = ApplyOwnedTriggerGraphEditBatch(doc, catalog, patchBatch);
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    Require(patched.Succeeded(), patched.Succeeded() ? "" : patched.diagnostics.front().message.c_str());
+    Require(WtgWctCodec{}.Validate(doc, catalog).Succeeded(), "perf validate after patches");
+    const auto afterText = RenderTriggerText(doc, catalog, hotId);
+    Require(afterText.Succeeded() && afterText.value, "perf render after patches");
+    for (const auto& token : expectedPatched) {
+        Require(afterText.value->find(token) != std::string::npos, "all 6 patched statements preserved");
+    }
+    Require(doc.ecaNodes.size() > kBgStatements * 2, "background 30k ECAs remain intact");
+    std::cout << "perf large-map 6x patch_trigger_text (30k+ ECAs, 45k+ args): " << elapsedMs << " ms\n";
+    Require(elapsedMs < 10000, "6x patch_trigger_text on large map must not regress to O(N^2)");
+}
+
 int main() {
     try { TestPlacement(); TestTriggerNames(); TestPatchAndDiff(); TestFeatureText(); TestCodeArguments(); TestTextNotation(); TestFunctionSlotArguments(); TestRecursiveBatchAndAtomicNames(); TestFailurePublishesNothing(); TestWritableLoopTargets(); TestObjectCodeGraphAndAtomicRename();
         TestArgumentReplacementKeepsSiblingCode(); TestArgumentReplacementRejectsStaleAndRollsBack(); TestArgumentReplacementOpaqueAndDynamicTypes();
+        TestLargeMapPatchAndSubtreePerformance();
         std::cout << "public typed graph batch guards and recursive codec roundtrip passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

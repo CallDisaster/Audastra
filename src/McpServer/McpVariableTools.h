@@ -4,6 +4,7 @@
 #include "War3MapCore/Trigger/TriggerGraphEditing.h"
 #include "War3MapCore/Services/NameResolution.h"
 
+#include <optional>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -15,6 +16,7 @@ struct VariableToolContext {
     const Trigger::UiCatalog* catalog = nullptr;
     std::shared_ptr<const Trigger::MapObjectReferenceSnapshot> mapObjects;
     std::function<Services::NameResolution(std::string_view, std::string_view)> nameResolver;
+    std::optional<Trigger::TriggerGraphBinding> precomputedBinding;
 };
 
 // 宿主必须在候选验证之后、SealDocument/原 Undo 发布之前调用；失败不得发布。

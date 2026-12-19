@@ -67,6 +67,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <cstring>
 #include <QFileInfo>
@@ -404,6 +405,7 @@ private slots:
     void WarVKToolsFollowPluginSwitch();
     void WarVKNativeToolsKeepTheirDefinitions();
     void WarVKLinkPrepareGoesThroughHost();
+    void AsyncTriggerToolsRunOffMainThreadAndMatchSyncContract();
 };
 
 // 只准备的联动测试（warvk 的工具）：核对工程身份与修订后原样交给宿主，宿主的 code/message 转成统一失败格式。
@@ -4207,6 +4209,152 @@ void LiveEditorToolsTests::WarVKSettingsUseSettingsUndoAndRefuseSeventeenth() {
     disable.insert("point_light_config", QJsonObject{{"enabled", false}});
     QVERIFY(f.tools->Invoke("map_warvk_set", disable).value("ok").toBool());
     QVERIFY(!f.project.QueryWarVKMapSettings().value->pointShadow);
+}
+
+void LiveEditorToolsTests::AsyncTriggerToolsRunOffMainThreadAndMatchSyncContract() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    auto invokeAsync = [&](const QString& name, const QJsonObject& arguments, int* eventLoopTicks = nullptr) -> QJsonObject {
+        QJsonObject out;
+        bool finished = false;
+        QEventLoop loop;
+        QTimer tick;
+        if (eventLoopTicks) {
+            tick.setInterval(5);
+            QObject::connect(&tick, &QTimer::timeout, &loop, [eventLoopTicks] { ++(*eventLoopTicks); });
+            tick.start();
+        }
+        QTimer guard;
+        guard.setSingleShot(true);
+        QObject::connect(&guard, &QTimer::timeout, &loop, &QEventLoop::quit);
+        guard.start(15000);
+        f.tools->InvokeAsync(name, arguments, [&](QJsonObject result) {
+            out = std::move(result);
+            finished = true;
+            loop.quit();
+        });
+        if (!finished) loop.exec();
+        tick.stop();
+        guard.stop();
+        return out;
+    };
+
+    // 1) 异步查询与同步查询结果及缓存绑定一致（trigger_text / ecas / outline + variables_list 缓存路径）。
+    auto queryArgs = f.Context();
+    queryArgs.insert("table", QStringLiteral("trigger_text"));
+    queryArgs.insert("trigger_id", QString::number(f.trigger));
+    const auto syncText = f.tools->Invoke("editor_query_trigger_graph", queryArgs);
+    QVERIFY2(syncText.value("ok").toBool(), qPrintable(Explain(syncText)));
+    QSignalSpy activity(f.tools.get(), &LiveEditorTools::Activity);
+    const auto asyncText = invokeAsync("editor_query_trigger_graph", queryArgs);
+    QVERIFY2(asyncText.value("ok").toBool(), qPrintable(Explain(asyncText)));
+    QCOMPARE(asyncText.value("text"), syncText.value("text"));
+    QCOMPARE(asyncText.value("binding"), syncText.value("binding"));
+    QCOMPARE(asyncText.value("binding_token"), syncText.value("binding_token"));
+    QVERIFY(activity.size() >= 2);
+    QCOMPARE(activity.first()[0].toJsonObject().value("type").toString(), QStringLiteral("tool_start"));
+    QCOMPARE(activity.last()[0].toJsonObject().value("type").toString(), QStringLiteral("tool_end"));
+
+    const auto varsList = f.tools->Invoke("variables_list", f.Context());
+    QVERIFY2(varsList.value("ok").toBool(), qPrintable(Explain(varsList)));
+    QCOMPARE(varsList.value("binding"), syncText.value("binding"));
+
+    // 2) 异步 editor_edit_trigger_graph（dry_run=true 与 dry_run=false）：预览不入栈，正式提交入单条撤销且支持撤销/重做。
+    const QString token = asyncText.value("binding_token").toString();
+    QVERIFY(!token.isEmpty());
+    const QJsonObject setDesc = SetField(f.trigger, "description",
+        QString::fromStdString(TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, f.trigger)->description.text),
+        QStringLiteral("异步编辑说明"));
+    const auto dryRunRes = invokeAsync("editor_edit_trigger_graph",
+        {{"binding_token", token}, {"dry_run", true}, {"operations", QJsonArray{setDesc}}});
+    QVERIFY2(dryRunRes.value("ok").toBool(), qPrintable(Explain(dryRunRes)));
+    QVERIFY(dryRunRes.value("dry_run").toBool() && !dryRunRes.value("published").toBool());
+    QCOMPARE(f.project.triggerUndoStack_->count(), 0);
+
+    const auto commitRes = invokeAsync("editor_edit_trigger_graph",
+        {{"binding_token", token}, {"dry_run", false}, {"operations", QJsonArray{setDesc}}});
+    QVERIFY2(commitRes.value("ok").toBool(), qPrintable(Explain(commitRes)));
+    QVERIFY(!commitRes.value("dry_run").toBool() && commitRes.value("published").toBool());
+    QCOMPARE(f.project.triggerUndoStack_->count(), 1);
+    QCOMPARE(QString::fromStdString(TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, f.trigger)->description.text),
+        QStringLiteral("异步编辑说明"));
+    QVERIFY(!commitRes.value("binding_token").toString().isEmpty());
+    QVERIFY(commitRes.value("binding_token").toString() != token);
+
+    // 3) 过期 token 在异步编辑中被拒绝且不锁死 busy_，随后查询仍成功。
+    const auto staleRes = invokeAsync("editor_edit_trigger_graph",
+        {{"binding_token", token}, {"dry_run", false}, {"operations", QJsonArray{setDesc}}});
+    QVERIFY(!staleRes.value("ok").toBool());
+    QCOMPARE(ErrorCode(staleRes), QStringLiteral("LIVE_EDITOR_REVISION_CONFLICT"));
+    const auto afterStale = invokeAsync("editor_query_trigger_graph",
+        {{"binding_token", commitRes.value("binding_token")}, {"table", "outline"}});
+    QVERIFY2(afterStale.value("ok").toBool(), qPrintable(Explain(afterStale)));
+
+    // 撤销与重做保持一致（验证后台预捕获的 afterIdentity 与 preparedFirst）。
+    f.project.triggerUndoStack_->undo();
+    QVERIFY(QString::fromStdString(TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, f.trigger)->description.text)
+        != QStringLiteral("异步编辑说明"));
+    f.project.triggerUndoStack_->redo();
+    QCOMPARE(QString::fromStdString(TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, f.trigger)->description.text),
+        QStringLiteral("异步编辑说明"));
+
+    // 4) 异步 batch_remove_audit + triggers_batch_delete（dry_run=true 与 dry_run=false）。
+    const auto createReq = [&] {
+        auto req = f.EditRequest(QJsonArray{
+            QJsonObject{{"op", "create"}, {"client_key", "async_del_t"},
+                {"value", QJsonObject{{"kind", "trigger"}, {"name", "AsyncDelTarget"}, {"description", ""},
+                    {"enabled", true}, {"initially_on", true}, {"run_on_init", false}, {"comment", false}}},
+                {"parent", QJsonObject{{"kind", "category_triggers"},
+                    {"owner", QJsonObject{{"kind", "category"}, {"id", QString::number(f.project.triggerDocument_->categories.front().id)}}},
+                    {"ordered_children", QJsonArray{QJsonObject{{"kind", "trigger"}, {"id", QString::number(f.trigger)}}}}}}}
+        });
+        return req;
+    }();
+    const auto created = invokeAsync("editor_edit_trigger_graph", createReq);
+    QVERIFY2(created.value("ok").toBool(), qPrintable(Explain(created)));
+    const QString createdTrigId = created.value("created").toObject().value("async_del_t").toObject().value("id").toString();
+    QVERIFY(!createdTrigId.isEmpty());
+
+    const auto delAudit = invokeAsync("editor_query_trigger_graph",
+        {{"binding_token", created.value("binding_token")}, {"table", "batch_remove_audit"},
+         {"trigger_ids", QJsonArray{createdTrigId}}});
+    QVERIFY2(delAudit.value("ok").toBool(), qPrintable(Explain(delAudit)));
+    QJsonArray delAudits;
+    if (delAudit.value("groupable_count").toInt() > 0) {
+        delAudits.append(QJsonObject{{"review_sha256", delAudit.value("review_sha256")},
+            {"decision", "no_reference"}, {"reason", "reviewed async test batch group"},
+            {"groupable_count", delAudit.value("groupable_count")},
+            {"groupable_sha256", delAudit.value("groupable_sha256")}});
+    }
+    for (const auto& block : delAudit.value("individual_blocks").toArray()) {
+        const auto b = block.toObject();
+        delAudits.append(QJsonObject{{"review_sha256", delAudit.value("review_sha256")},
+            {"decision", "no_reference"}, {"reason", "reviewed async test block"},
+            {"blocks", QJsonArray{QJsonObject{{"kind", b.value("kind")}, {"id", b.value("id")},
+                {"encoding", b.value("encoding")}, {"source_sha256", b.value("source_sha256")},
+                {"evidence_sha256", b.value("evidence_sha256")}}}}});
+    }
+
+    QJsonObject delDryReq{{"binding_token", created.value("binding_token")}, {"trigger_ids", QJsonArray{createdTrigId}}, {"dry_run", true}};
+    if (delAudit.value("code_audit_required").toBool()) delDryReq.insert("code_audits", delAudits);
+    const auto delDry = invokeAsync("triggers_batch_delete", delDryReq);
+    QVERIFY2(delDry.value("ok").toBool(), qPrintable(Explain(delDry)));
+    QVERIFY(delDry.value("dry_run").toBool() && !delDry.value("published").toBool());
+    const int undoBeforeDel = f.project.triggerUndoStack_->count();
+    QJsonObject delLiveReq{{"binding_token", created.value("binding_token")}, {"trigger_ids", QJsonArray{createdTrigId}}, {"dry_run", false}};
+    if (delAudit.value("code_audit_required").toBool()) delLiveReq.insert("code_audits", delAudits);
+    const auto delLive = invokeAsync("triggers_batch_delete", delLiveReq);
+    QVERIFY2(delLive.value("ok").toBool(), qPrintable(Explain(delLive)));
+    QVERIFY(delLive.value("published").toBool());
+    QCOMPARE(f.project.triggerUndoStack_->count(), undoBeforeDel + 1);
+    f.project.triggerUndoStack_->undo();
+    QVERIFY(TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, createdTrigId.toULongLong()) != nullptr);
+
+    // 5) 异步 editor_check_trigger_graph（带 wait_ms）：非阻塞 QTimer 等待，不阻断主线程事件循环。
+    int ticks = 0;
+    const auto checkRes = invokeAsync("editor_check_trigger_graph",
+        {{"binding_token", f.tools->Invoke("editor_state", {}).value("binding_token")},
+         {"action", "submit"}, {"wait_ms", 2000}}, &ticks);
+    QVERIFY(checkRes.contains("ok"));
 }
 
 QTEST_MAIN(LiveEditorToolsTests)

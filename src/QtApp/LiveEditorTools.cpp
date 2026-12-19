@@ -69,24 +69,29 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonDocument>
+#include <QMetaObject>
 #include <QPointer>
 #include <QScopedValueRollback>
 #include <QSet>
 #include <QStandardItemModel>
 #include <QThread>
+#include <QTimer>
 #include <QUndoCommand>
 #include <QUndoStack>
 #include <QUuid>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <map>
 #include <set>
 #include <span>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 namespace War3Map::QtApp {
@@ -275,24 +280,46 @@ QJsonObject Record(const Trigger::ArgumentNode& record) {
         {"index", record.indexArgument ? QJsonValue(static_cast<qint64>(*record.indexArgument)) : QJsonValue(QJsonValue::Null)}};
 }
 
+bool SameRawFields(const Trigger::CategoryRecord& a, const Trigger::CategoryRecord& b) noexcept {
+    return a.id == b.id && a.categoryId == b.categoryId && a.comment == b.comment && a.name.text == b.name.text;
+}
+bool SameRawFields(const Trigger::VariableRecord& a, const Trigger::VariableRecord& b) noexcept {
+    return a.id == b.id && a.isArray == b.isArray && a.size == b.size && a.hasDefault == b.hasDefault
+        && a.unknown == b.unknown && a.name.text == b.name.text && a.typeName.text == b.typeName.text
+        && a.value.text == b.value.text;
+}
+bool SameRawFields(const Trigger::TriggerRecord& a, const Trigger::TriggerRecord& b) noexcept {
+    return a.id == b.id && a.categoryId == b.categoryId && a.enabled == b.enabled
+        && a.initiallyClosed == b.initiallyClosed && a.runOnInit == b.runOnInit && a.type == b.type
+        && a.customTextFlag == b.customTextFlag && a.name.text == b.name.text
+        && a.description.text == b.description.text && a.ecas == b.ecas;
+}
+bool SameRawFields(const Trigger::EcaNode& a, const Trigger::EcaNode& b) noexcept {
+    return a.id == b.id && a.sourceTriggerId == b.sourceTriggerId && a.type == b.type && a.enabled == b.enabled
+        && a.childId == b.childId && a.name.text == b.name.text && a.arguments == b.arguments && a.children == b.children;
+}
+bool SameRawFields(const Trigger::ArgumentNode& a, const Trigger::ArgumentNode& b) noexcept {
+    return a.id == b.id && a.type == b.type && a.insertCall == b.insertCall && a.insertIndex == b.insertIndex
+        && a.callEca == b.callEca && a.indexArgument == b.indexArgument && a.value.text == b.value.text;
+}
+
 struct RecordChanges {
     qint64 added = 0, removed = 0, changed = 0, triggerNodes = 0;
     qsizetype exampleBytes = 0;
     QJsonArray examples;
     template<class T> void Compare(const std::vector<T>& before, const std::vector<T>& after, bool nodes) {
-        std::map<StableId, const T*> old;
+        std::unordered_map<StableId, const T*> old;
+        old.reserve(before.size());
         for (const auto& record : before) old.emplace(record.id, &record);
         for (const auto& record : after) {
             const auto found = old.find(record.id);
-            const auto next = Record(record);
             if (found == old.end()) {
                 ++added; if (nodes) ++triggerNodes;
-                Example(QJsonValue(QJsonValue::Null), next);
+                if (examples.size() < 32) Example(QJsonValue(QJsonValue::Null), Record(record));
             } else {
-                const auto previous = Record(*found->second);
-                if (previous != next) {
+                if (!SameRawFields(*found->second, record)) {
                     ++changed; if (nodes) ++triggerNodes;
-                    Example(previous, next);
+                    if (examples.size() < 32) Example(Record(*found->second), Record(record));
                 }
                 old.erase(found);
             }
@@ -300,7 +327,7 @@ struct RecordChanges {
         for (const auto& [id, record] : old) {
             (void)id;
             ++removed; if (nodes) ++triggerNodes;
-            Example(Record(*record), QJsonValue(QJsonValue::Null));
+            if (examples.size() < 32) Example(Record(*record), QJsonValue(QJsonValue::Null));
         }
     }
     void Example(QJsonValue before, QJsonValue after) {
@@ -313,8 +340,9 @@ struct RecordChanges {
     }
 };
 
-std::map<StableId, StableId> ArgumentOwners(const TriggerDocument& document) {
-    std::map<StableId, StableId> result;
+std::unordered_map<StableId, StableId> ArgumentOwners(const TriggerDocument& document) {
+    std::unordered_map<StableId, StableId> result;
+    result.reserve(document.argumentNodes.size());
     for (const auto& eca : document.ecaNodes) {
         for (auto index : eca.arguments) {
             // 数组下标也是参数节点；嵌套调用的参数由各自 ECA 的真实归属取得。
@@ -341,9 +369,10 @@ QJsonArray ChangeItems(const RecordChanges& changes, const TriggerDocument& befo
         const auto record = example.value(example.value("after").isObject() ? "after" : "before").toObject();
         return record.value("kind") == QStringLiteral("argument");
     });
-    const auto oldOwners = hasArguments ? ArgumentOwners(before) : std::map<StableId, StableId>{};
-    const auto newOwners = hasArguments ? ArgumentOwners(after) : std::map<StableId, StableId>{};
-    std::map<StableId, QString> triggerNames;
+    const auto oldOwners = hasArguments ? ArgumentOwners(before) : std::unordered_map<StableId, StableId>{};
+    const auto newOwners = hasArguments ? ArgumentOwners(after) : std::unordered_map<StableId, StableId>{};
+    std::unordered_map<StableId, QString> triggerNames;
+    triggerNames.reserve(after.triggers.size());
     for (const auto& trigger : after.triggers) triggerNames.emplace(trigger.id, DisplayValue(DisplayText(trigger.name.text)));
     QJsonArray result;
     for (const auto& exampleValue : changes.examples) {
@@ -376,6 +405,63 @@ QJsonArray ChangeItems(const RecordChanges& changes, const TriggerDocument& befo
             {"before", example.value("before")}, {"after", example.value("after")}});
     }
     return result;
+}
+
+QJsonObject BuildChangesPayload(const TriggerDocument& before, const TriggerDocument& after) {
+    RecordChanges changes;
+    changes.Compare(before.categories, after.categories, false);
+    changes.Compare(before.variables, after.variables, false);
+    changes.Compare(before.triggers, after.triggers, true);
+    changes.Compare(before.ecaNodes, after.ecaNodes, true);
+    changes.Compare(before.argumentNodes, after.argumentNodes, true);
+    return {{"trigger_nodes", changes.triggerNodes}, {"added_records", changes.added},
+        {"removed_records", changes.removed}, {"changed_records", changes.changed}, {"examples", changes.examples},
+        {"items", ChangeItems(changes, before, after)},
+        {"examples_complete", changes.added + changes.removed + changes.changed == changes.examples.size()}};
+}
+
+QJsonObject VerifyUiSourcesOnDisk(const std::filesystem::path& uiRoot, const std::string& configSha,
+    const std::string& catalogSha, const std::vector<std::string>& catalogLayers) {
+    const auto config = Sha256File(Trigger::UiCatalog::ResolveUiRoot(uiRoot) / "config");
+    if (!config.Succeeded() || configSha.empty() || *config.value != configSha)
+        return Mcp::Failure("LIVE_EDITOR_UI_SOURCE_CHANGED", "UI config 来源已变化；重新加载定义后再编辑。");
+    // Load 和 LoadLayers 的 config 字节不同：只比较真实对应的 Catalog，
+    // 不把用户选定的有效层强行改成磁盘默认层。
+    const auto configured = Trigger::UiCatalog::Load(uiRoot);
+    const bool direct = configured.Succeeded() && configured.value->Sha256() == catalogSha;
+    if (!direct) {
+        const auto effective = Trigger::UiCatalog::LoadLayers(uiRoot, catalogLayers);
+        if (!effective.Succeeded() || effective.value->Sha256() != catalogSha)
+            return Mcp::Failure("LIVE_EDITOR_UI_SOURCE_CHANGED", "生效 UI 定义或遮蔽关系已变化；不能使用旧签名写入。");
+    }
+    return {{"ok", true}};
+}
+
+bool BatchHasRemovalOps(const QJsonObject& request) {
+    for (const auto& entry : request.value("operations").toArray()) {
+        const auto op = entry.toObject().value("op").toString();
+        if (op == QStringLiteral("remove") || op == QStringLiteral("batch_remove")) return true;
+    }
+    return false;
+}
+
+bool CanRunGraphQueryOffThread(const QString& table) {
+    // map_objects / variables / arguments 会调用 ResolveProjectName 访问界面工程物编文档，保留在 GUI 线程；
+    // 其余表只读触发器快照与 Catalog，可安全在后台线程执行。
+    return table != QStringLiteral("map_objects")
+        && table != QStringLiteral("variables")
+        && table != QStringLiteral("arguments");
+}
+
+QJsonArray TriggerDiffRows(const std::vector<Trigger::TriggerTextChange>& list) {
+    QJsonArray diffs;
+    for (const auto& change : list) {
+        QJsonObject row{{"trigger_id", QString::number(change.triggerId)}, {"name", QString::fromStdString(change.name)},
+            {"status", QString::fromStdString(change.status)}, {"diff", QString::fromStdString(change.diff)}};
+        if (!change.note.empty()) row.insert("note", QString::fromStdString(change.note));
+        diffs.append(row);
+    }
+    return diffs;
 }
 
 
@@ -413,10 +499,28 @@ public:
     Impl(EditorProject& project, LiveEditorTools& owner) : project_(project), owner_(owner), ownerHandle_(&owner) {
         objectResources_ = std::make_unique<LiveObjectResourceTools>(project_);
         RegisterTools();
-        QObject::connect(&project_, &EditorProject::TriggerDocumentChanged, &owner_, [this] { emit owner_.Changed(); });
+        QObject::connect(&project_, &EditorProject::TriggerDocumentChanged, &owner_, [this] {
+            InvalidateReadSnapshot();
+            emit owner_.Changed();
+        });
         QObject::connect(&project_, &EditorProject::ObjectDocumentsReplaced, &owner_, [this] { emit owner_.Changed(); });
         QObject::connect(&project_, &EditorProject::MapDocumentChanged, &owner_, [this] { emit owner_.Changed(); });
         QObject::connect(&project_, &EditorProject::SourceStateChanged, &owner_, [this] { emit owner_.Changed(); });
+    }
+
+    void Shutdown() {
+        shuttingDown_ = true;
+        alive_->store(false, std::memory_order_release);
+        auto timers = std::move(activeTimers_);
+        activeTimers_.clear();
+        for (QTimer* timer : timers) {
+            if (timer) { timer->stop(); delete timer; }
+        }
+        auto workers = std::move(activeWorkers_);
+        activeWorkers_.clear();
+        for (QThread* worker : workers) {
+            if (worker) { worker->wait(); delete worker; }
+        }
     }
 
     Mcp::McpServer& Server() noexcept { return server_; }
@@ -473,6 +577,43 @@ public:
         return body;
     }
 
+    void InvokeAsync(const QString& name, const QJsonObject& arguments, std::function<void(QJsonObject)> done) {
+        if (!done) return;
+        if (QThread::currentThread() != owner_.thread()) {
+            done(Mcp::Failure("LIVE_EDITOR_THREAD", "活动地图工具必须在编辑器线程执行。"));
+            return;
+        }
+        const auto* definition = server_.FindTool(name);
+        if (!definition || !server_.IsToolEnabled(name) || !toolMeta_.contains(name)) {
+            done(Invoke(name, arguments));
+            return;
+        }
+        if (name == QStringLiteral("editor_query_trigger_graph")) {
+            const auto table = arguments.value("table").toString();
+            if (CanRunGraphQueryOffThread(table)) {
+                InvokeQueryAsync(name, arguments, std::move(done));
+                return;
+            }
+        } else if (name == QStringLiteral("editor_edit_trigger_graph")) {
+            if (!Mcp::HasCodeIdentityOperation(arguments)) {
+                InvokeEditAsync(name, arguments, std::move(done));
+                return;
+            }
+        } else if (name == QStringLiteral("triggers_batch_delete")) {
+            InvokeBatchDeleteAsync(name, arguments, std::move(done));
+            return;
+        } else if (name == QStringLiteral("editor_check_trigger_graph")) {
+            const auto action = arguments.value("action").toString(QStringLiteral("submit"));
+            const bool codeId = action == QStringLiteral("submit") && arguments.contains("operations")
+                && Mcp::HasCodeIdentityOperation(arguments);
+            if (!codeId) {
+                InvokeCheckTriggersAsync(name, arguments, std::move(done));
+                return;
+            }
+        }
+        done(Invoke(name, arguments));
+    }
+
     QJsonArray Tools() {
         const auto response = server_.HandleMessage(R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
         return response ? response->result.toObject().value("tools").toArray() : QJsonArray{};
@@ -489,6 +630,7 @@ private:
             projectIdentity_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
             root_ = root; archive_ = archive; uiRoot_ = uiRoot; generation_ = generation;
             document_ = project_.triggerDocument_.get(); catalog_ = project_.uiCatalog_.get();
+            InvalidateReadSnapshot();
             if (batchRemovalCache_) batchRemovalCache_->Clear();
             configSha_.clear();
             if (!uiRoot_.empty()) {
@@ -543,18 +685,9 @@ private:
             const auto sources = project_.CheckProjectSources();
             if (!sources.Succeeded()) return Mcp::Failure(sources);
             if (project_.uiCatalog_ && uiSources) {
-                const auto config = Sha256File(Trigger::UiCatalog::ResolveUiRoot(uiRoot_) / "config");
-                if (!config.Succeeded() || configSha_.empty() || *config.value != configSha_)
-                    return Mcp::Failure("LIVE_EDITOR_UI_SOURCE_CHANGED", "UI config 来源已变化；重新加载定义后再编辑。");
-                // Load 和 LoadLayers 的 config 字节不同：只比较真实对应的 Catalog，
-                // 不把用户选定的有效层强行改成磁盘默认层。
-                const auto configured = Trigger::UiCatalog::Load(uiRoot_);
-                const bool direct = configured.Succeeded() && configured.value->Sha256() == project_.uiCatalog_->Sha256();
-                if (!direct) {
-                    const auto effective = Trigger::UiCatalog::LoadLayers(uiRoot_, project_.uiCatalog_->Layers());
-                    if (!effective.Succeeded() || effective.value->Sha256() != project_.uiCatalog_->Sha256())
-                        return Mcp::Failure("LIVE_EDITOR_UI_SOURCE_CHANGED", "生效 UI 定义或遮蔽关系已变化；不能使用旧签名写入。");
-                }
+                const auto uiCheck = VerifyUiSourcesOnDisk(uiRoot_, configSha_, project_.uiCatalog_->Sha256(),
+                    project_.uiCatalog_->Layers());
+                if (!uiCheck.value("ok").toBool()) return uiCheck;
             }
         }
         return {{"ok", true}};
@@ -652,6 +785,773 @@ private:
         return result;
     }
 
+    void InvalidateReadSnapshot() noexcept {
+        snapshotContentKey_.clear();
+        cachedDoc_.reset();
+        cachedCatalog_.reset();
+    }
+
+    struct ReadSnapshot {
+        std::shared_ptr<const TriggerDocument> document;
+        std::shared_ptr<const Trigger::UiCatalog> catalog;
+    };
+
+    ReadSnapshot CaptureReadSnapshot() {
+        if (!project_.triggerDocument_ || !project_.uiCatalog_) return {};
+        const auto scopes = project_.editRevision_.Current();
+        const auto triggers = scopes.find("triggers");
+        const auto& document = *project_.triggerDocument_;
+        const auto& catalog = *project_.uiCatalog_;
+        const bool tracked = project_.editTrackingReady_ && !project_.editTrackingFailed_ && triggers != scopes.end()
+            && document.HasTrustedSourceSeal() && document.UiCatalogSha256() == catalog.Sha256();
+        const auto contentKey = tracked ? projectIdentity_ + QLatin1Char('|') + QString::fromStdString(triggers->second)
+            + QLatin1Char('|') + QString::fromStdString(std::string(document.SourceWtgSha256()) + ':' + std::string(document.SourceWctSha256())
+                + ':' + catalog.Sha256()) + QLatin1Char('|') + QString::number(reinterpret_cast<quintptr>(&document))
+            + QLatin1Char('|') + QString::number(reinterpret_cast<quintptr>(&catalog)) : QString{};
+        if (tracked && cachedDoc_ && cachedCatalog_ && snapshotContentKey_ == contentKey) {
+            return {cachedDoc_, cachedCatalog_};
+        }
+        auto docCopy = std::make_shared<const TriggerDocument>(document);
+        auto catCopy = std::make_shared<const Trigger::UiCatalog>(catalog);
+        if (tracked) {
+            snapshotContentKey_ = contentKey;
+            cachedDoc_ = docCopy;
+            cachedCatalog_ = catCopy;
+        }
+        return {std::move(docCopy), std::move(catCopy)};
+    }
+
+    void SeedBindingCache(const Trigger::TriggerGraphBinding& binding) {
+        if (!project_.triggerDocument_ || !project_.uiCatalog_) return;
+        const auto scopes = project_.editRevision_.Current();
+        const auto triggers = scopes.find("triggers");
+        const auto& document = *project_.triggerDocument_;
+        const auto& catalog = *project_.uiCatalog_;
+        if (!project_.editTrackingReady_ || project_.editTrackingFailed_ || triggers == scopes.end()
+            || !document.HasTrustedSourceSeal() || document.UiCatalogSha256() != catalog.Sha256()) return;
+        if (binding.sourceWtgSha256 != document.SourceWtgSha256()
+            || binding.sourceWctSha256 != document.SourceWctSha256()
+            || binding.uiCatalogSha256 != catalog.Sha256()) return;
+        bindingKey_ = projectIdentity_ + QLatin1Char('|') + QString::number(project_.editRevision_.Revision());
+        bindingContentKey_ = projectIdentity_ + QLatin1Char('|') + QString::fromStdString(triggers->second)
+            + QLatin1Char('|') + QString::fromStdString(std::string(document.SourceWtgSha256()) + ':' + std::string(document.SourceWctSha256())
+                + ':' + catalog.Sha256()) + QLatin1Char('|') + QString::number(reinterpret_cast<quintptr>(&document));
+        cachedBinding_ = binding;
+    }
+
+    void LaunchWorker(std::function<void()> task) {
+        auto* worker = QThread::create(std::move(task));
+        activeWorkers_.push_back(worker);
+        const auto self = ownerHandle_;
+        QObject::connect(worker, &QThread::finished, &owner_, [this, self, worker] {
+            if (!self || shuttingDown_) return;
+            activeWorkers_.erase(std::remove(activeWorkers_.begin(), activeWorkers_.end(), worker), activeWorkers_.end());
+            worker->deleteLater();
+        }, Qt::QueuedConnection);
+        worker->start();
+    }
+
+    void StartAsyncCheckWait(std::string requestId, int milliseconds, std::function<void()> onReady) {
+        const auto limit = std::min(milliseconds, 60000);
+        if (limit <= 0 || !codeChecks_.Pending(requestId)) {
+            onReady();
+            return;
+        }
+        auto* timer = new QTimer(&owner_);
+        timer->setInterval(50);
+        activeTimers_.push_back(timer);
+        auto elapsed = std::make_shared<QElapsedTimer>();
+        elapsed->start();
+        const auto self = ownerHandle_;
+        QObject::connect(timer, &QTimer::timeout, &owner_,
+            [this, self, timer, requestId = std::move(requestId), limit, elapsed, onReady = std::move(onReady)]() mutable {
+                if (!self || shuttingDown_) return;
+                if (!codeChecks_.Pending(requestId) || elapsed->elapsed() >= limit) {
+                    timer->stop();
+                    activeTimers_.erase(std::remove(activeTimers_.begin(), activeTimers_.end(), timer), activeTimers_.end());
+                    timer->deleteLater();
+                    onReady();
+                }
+            });
+        timer->start();
+    }
+
+    struct AsyncCallContext {
+        QString id;
+        QString name;
+        QString title;
+        std::size_t maxResponseBytes = 0;
+        QElapsedTimer timer;
+    };
+
+    void FinishAsyncTool(const AsyncCallContext& call, QJsonObject result, std::function<void(QJsonObject)> done) {
+        const auto owner = ownerHandle_;
+        if (!owner || shuttingDown_) return;
+        try {
+            if (result.value("ok").toBool() && result.contains("project_identity")) {
+                const auto token = BindingToken();
+                if (!token.isEmpty()) result.insert("binding_token", token);
+            }
+            if (call.maxResponseBytes > 0) {
+                const auto bytes = static_cast<std::size_t>(QJsonDocument(result).toJson(QJsonDocument::Compact).size());
+                if (bytes > call.maxResponseBytes)
+                    result = Mcp::Failure("MCP_RESPONSE_BUDGET", "工具结果超过单次响应字节预算。");
+            }
+        } catch (const std::exception& failure) {
+            result = Mcp::Failure("LIVE_EDITOR_EXCEPTION", failure.what());
+        }
+        if (!owner || shuttingDown_) return;
+        auto details = result;
+        if (details.contains("image")) { details.remove("image"); details.insert("image_returned", true); }
+        if (details.contains("rgba_base64")) { details.remove("rgba_base64"); details.insert("rgba_returned", true); }
+        emit owner->Activity(QJsonObject{{"type", "tool_end"}, {"id", call.id}, {"tool_name", call.name}, {"title", call.title},
+            {"success", result.value("ok").toBool()}, {"is_error", !result.value("ok").toBool()},
+            {"elapsed_ms", call.timer.elapsed()}, {"details", details}});
+        if (owner && !shuttingDown_ && result.value("ok").toBool() && result.value("changes").isObject()) {
+            auto changes = result.value("changes").toObject();
+            changes.insert("type", "changes"); changes.insert("tool_call_id", call.id);
+            emit owner->Activity(changes);
+        }
+        if (done) done(std::move(result));
+    }
+
+    QJsonObject BuildEditSuccessJson(const Trigger::TriggerGraphEditReceipt& edited,
+        const std::vector<Diagnostic>& diagnostics, bool dryRun, bool codeIdentity,
+        const Services::TriggerCodeIdentitySummary& summary, const QJsonObject& changes,
+        const QJsonArray& diffs = {}) const {
+        QJsonObject created;
+        for (const auto& [key, ref] : edited.created) created.insert(QString::fromStdString(key),
+            QJsonObject{{"kind", RecordKind(ref.kind)}, {"id", QString::number(ref.id)}});
+        QJsonObject result{{"ok", true}, {"scope", "gui-visible-document"}, {"project_identity", projectIdentity_},
+            {"revision", QString::number(project_.editRevision_.Revision())}, {"before", Binding(edited.before)},
+            {"binding", Binding(edited.after)}, {"applied_operations", QString::number(edited.appliedOperations)},
+            {"created", created}, {"saved", false}, {"runtime_verified", false}};
+        if (codeIdentity) result.insert("code_identity", Mcp::CodeIdentitySummaryJson(summary));
+        result.insert("diagnostics", Mcp::DiagnosticsJson(diagnostics).value("diagnostics"));
+        result.insert("dry_run", dryRun);
+        result.insert("published", !dryRun && (edited.before.currentWtgSha256 != edited.after.currentWtgSha256
+            || edited.before.currentWctSha256 != edited.after.currentWctSha256));
+        if (!dryRun) {
+            result.insert("changes", changes);
+            return result;
+        }
+        result.insert("dry_run", true); result.insert("published", false);
+        result.insert("change_summary", changes); result.insert("trigger_diffs", diffs);
+        return result;
+    }
+
+    QJsonObject BuildBatchDeleteSuccessJson(const Mcp::BatchDeleteTriggerPlan& plan,
+        const Trigger::TriggerGraphEditReceipt& edited, const std::vector<Diagnostic>& diagnostics,
+        bool dryRun, const QJsonObject& changes) const {
+        QJsonArray trigIds, trigNames, catIds, catNames;
+        for (const auto id : plan.triggerIds) trigIds.append(QString::number(id));
+        for (const auto& name : plan.triggerNames) trigNames.append(QString::fromStdString(name));
+        for (const auto id : plan.categoryIds) catIds.append(QString::number(id));
+        for (const auto& name : plan.categoryNames) catNames.append(QString::fromStdString(name));
+        const bool published = !dryRun && (edited.before.currentWtgSha256 != edited.after.currentWtgSha256
+            || edited.before.currentWctSha256 != edited.after.currentWctSha256);
+        QJsonObject result{{"ok", true}, {"scope", "gui-visible-document"}, {"project_identity", projectIdentity_},
+            {"revision", QString::number(project_.editRevision_.Revision())}, {"before", Binding(edited.before)},
+            {"binding", Binding(edited.after)}, {"applied_operations", QString::number(edited.appliedOperations)},
+            {"deleted_trigger_ids", trigIds}, {"deleted_trigger_names", trigNames},
+            {"deleted_trigger_count", static_cast<qint64>(plan.triggerIds.size())},
+            {"deleted_category_ids", catIds}, {"deleted_category_names", catNames},
+            {"deleted_category_count", static_cast<qint64>(plan.categoryIds.size())},
+            {"dry_run", dryRun}, {"published", published}, {"external_dependencies_verified", false},
+            {"saved", false}, {"runtime_verified", false},
+            {"diagnostics", Mcp::DiagnosticsJson(diagnostics).value("diagnostics")}};
+        if (!dryRun) result.insert("changes", changes);
+        else result.insert("change_summary", changes);
+        return result;
+    }
+
+    void InvokeQueryAsync(const QString& name, const QJsonObject& arguments, std::function<void(QJsonObject)> done) {
+        const auto meta = toolMeta_.value(name);
+        AsyncCallContext call{QUuid::createUuid().toString(QUuid::WithoutBraces), name, meta.title, meta.maxResponseBytes, {}};
+        call.timer.start();
+        const auto owner = ownerHandle_;
+        emit owner->Activity(QJsonObject{{"type", "tool_start"}, {"id", call.id}, {"tool_name", call.name}, {"title", call.title}});
+        if (!owner || shuttingDown_) return;
+        auto expanded = arguments;
+        if (meta.tokenable) {
+            const auto rejected = ExpandBindingToken(expanded, meta.withBinding, meta.tokenFields);
+            if (!rejected.isEmpty()) { FinishAsyncTool(call, rejected, std::move(done)); return; }
+        }
+        if (busy_ || project_.savingMap_) {
+            FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行；稍后重新查询。"), std::move(done));
+            return;
+        }
+        const auto check = CheckContext(expanded, true, false);
+        if (!check.value("ok").toBool()) { FinishAsyncTool(call, check, std::move(done)); return; }
+        auto request = expanded;
+        request.remove("project_identity"); request.remove("expected_revision");
+        const auto references = project_.CaptureTriggerMapObjectReferences();
+        const auto objectsHolder = references.Succeeded() && references.value && !(*references.value)->References().empty()
+            ? *references.value : std::shared_ptr<const Trigger::MapObjectReferenceSnapshot>{};
+        const auto precomputedBinding = CurrentBinding();
+        const auto snap = CaptureReadSnapshot();
+        if (!snap.document || !snap.catalog) {
+            FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_TRIGGERS_UNAVAILABLE", "当前地图未加载完整的触发器和 UI 定义。"), std::move(done));
+            return;
+        }
+        Trigger::TriggerGraphEditLimits limits;
+        if (request.value("table") == QStringLiteral("remove_audit"))
+            limits.removalPreprocessProvider = Services::MakeProjectRemovalPreprocessProvider(project_.CaptureCodeCheckSnapshot());
+        if (request.value("table") == QStringLiteral("batch_remove_audit"))
+            limits.batchRemovalPreprocessProvider = Services::MakeProjectBatchRemovalPreprocessProvider(
+                project_.CaptureCodeCheckSnapshot(), batchRemovalCache_);
+        const QString identity = projectIdentity_;
+        const QString revision = QString::number(project_.editRevision_.Revision());
+        const QString generation = QString::number(generation_);
+        const auto refDiagnostics = references.diagnostics;
+        const auto keepAlive = owner_.impl_;
+        const auto alive = alive_;
+        QObject* const target = &owner_;
+        LaunchWorker([this, keepAlive, alive, target, call, request = std::move(request), snap, objectsHolder,
+                      precomputedBinding, limits = std::move(limits), identity, revision, generation,
+                      refDiagnostics, done = std::move(done)]() mutable {
+            QJsonObject result;
+            try {
+                const auto* bindingPtr = precomputedBinding ? &*precomputedBinding : nullptr;
+                result = Mcp::QueryGraphDocument(*snap.document, *snap.catalog, objectsHolder.get(), request, {}, limits, bindingPtr);
+                result.insert("project_identity", identity);
+                result.insert("revision", revision);
+                result.insert("document_generation", generation);
+                result.insert("content_scope", "gui-visible-document");
+                Mcp::InsertMapObjectReferenceDiagnostics(result, refDiagnostics);
+            } catch (const std::exception& failure) {
+                result = Mcp::Failure("LIVE_EDITOR_EXCEPTION", failure.what());
+            } catch (...) {
+                result = Mcp::Failure("LIVE_EDITOR_EXCEPTION", "后台触发器查询出现未知异常。");
+            }
+            if (!alive->load(std::memory_order_acquire)) return;
+            QMetaObject::invokeMethod(target, [this, keepAlive, alive, call, result = std::move(result), done = std::move(done)]() mutable {
+                (void)keepAlive;
+                if (!alive->load(std::memory_order_acquire) || shuttingDown_ || !ownerHandle_) return;
+                FinishAsyncTool(call, std::move(result), std::move(done));
+            }, Qt::QueuedConnection);
+        });
+    }
+
+    void InvokeEditAsync(const QString& name, const QJsonObject& arguments, std::function<void(QJsonObject)> done) {
+        const auto meta = toolMeta_.value(name);
+        AsyncCallContext call{QUuid::createUuid().toString(QUuid::WithoutBraces), name, meta.title, meta.maxResponseBytes, {}};
+        call.timer.start();
+        const auto owner = ownerHandle_;
+        emit owner->Activity(QJsonObject{{"type", "tool_start"}, {"id", call.id}, {"tool_name", call.name}, {"title", call.title}});
+        if (!owner || shuttingDown_) return;
+        auto expanded = arguments;
+        if (meta.tokenable) {
+            const auto rejected = ExpandBindingToken(expanded, meta.withBinding, meta.tokenFields);
+            if (!rejected.isEmpty()) { FinishAsyncTool(call, rejected, std::move(done)); return; }
+        }
+        if (busy_ || project_.savingMap_) {
+            FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。"), std::move(done));
+            return;
+        }
+        busy_ = true;
+        auto releaseBusy = [this]() { busy_ = false; };
+        if (beforeWrite_ && !beforeWrite_()) {
+            releaseBusy();
+            FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_DRAFT_REJECTED", "当前界面草稿未能提交；地图未修改。"), std::move(done));
+            return;
+        }
+        const auto check = CheckContext(expanded, true, false);
+        if (!check.value("ok").toBool()) {
+            releaseBusy();
+            FinishAsyncTool(call, check, std::move(done));
+            return;
+        }
+        {
+            RunLog::SlowScope slowSources("Agent 写入：核对地图来源");
+            const auto sources = project_.CheckProjectSources();
+            if (!sources.Succeeded()) {
+                releaseBusy();
+                FinishAsyncTool(call, Mcp::Failure(sources), std::move(done));
+                return;
+            }
+        }
+        if (!project_.triggerUndoStack_) {
+            releaseBusy();
+            FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_UNDO_UNAVAILABLE", "当前工程没有共用触发器撤销栈。"), std::move(done));
+            return;
+        }
+        auto request = expanded;
+        request.remove("project_identity"); request.remove("expected_revision");
+        const bool dryRun = request.value("dry_run").toBool(false);
+        request.remove("dry_run");
+        const auto snap = CaptureReadSnapshot();
+        if (!snap.document || !snap.catalog) {
+            releaseBusy();
+            FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_TRIGGERS_UNAVAILABLE", "当前地图未加载完整的触发器和 UI 定义。"), std::move(done));
+            return;
+        }
+        const auto references = project_.CaptureTriggerMapObjectReferences();
+        const auto objectsHolder = references.Succeeded() && references.value && !(*references.value)->References().empty()
+            ? *references.value : std::shared_ptr<const Trigger::MapObjectReferenceSnapshot>{};
+        const auto diffObjectsHolder = references.Succeeded() && references.value
+            ? *references.value : std::shared_ptr<const Trigger::MapObjectReferenceSnapshot>{};
+        const auto codeCheckSnap = BatchHasRemovalOps(request) ? project_.CaptureCodeCheckSnapshot() : nullptr;
+        const auto batchCache = batchRemovalCache_;
+        const auto uiRoot = uiRoot_;
+        const auto configSha = configSha_;
+        const auto catalogSha = project_.uiCatalog_->Sha256();
+        const auto catalogLayers = project_.uiCatalog_->Layers();
+        const int copiedStackIndex = project_.triggerUndoStack_->index();
+        const auto copiedRevision = project_.editRevision_.Revision();
+        const auto copiedGeneration = generation_;
+        const TriggerDocument* copiedDocPtr = project_.triggerDocument_.get();
+        const Trigger::UiCatalog* copiedCatPtr = project_.uiCatalog_.get();
+        const auto keepAlive = owner_.impl_;
+        const auto alive = alive_;
+        QObject* const target = &owner_;
+
+        struct EditWorkOutput {
+            QJsonObject failure;
+            Result<Trigger::TriggerGraphEditReceipt> edited;
+            QJsonObject changes;
+            QJsonArray diffs;
+            std::optional<TriggerDocument> beforeCopy;
+            std::optional<TriggerDocument> afterCopy;
+            std::optional<TriggerDocument> preparedFirst;
+            std::optional<Trigger::TriggerGraphReplayIdentity> afterIdentity;
+            bool afterIdentityFailed = false;
+        };
+
+        LaunchWorker([this, keepAlive, alive, target, call, request = std::move(request), dryRun, snap,
+                      referencesSucceeded = references.Succeeded(), refDiagnostics = references.diagnostics,
+                      objectsHolder, diffObjectsHolder, codeCheckSnap, batchCache,
+                      uiRoot, configSha, catalogSha, catalogLayers,
+                      copiedStackIndex, copiedRevision, copiedGeneration, copiedDocPtr, copiedCatPtr,
+                      done = std::move(done)]() mutable {
+            auto output = std::make_shared<EditWorkOutput>();
+            try {
+                const auto uiCheck = VerifyUiSourcesOnDisk(uiRoot, configSha, catalogSha, catalogLayers);
+                if (!uiCheck.value("ok").toBool()) {
+                    output->failure = uiCheck;
+                } else {
+                    const auto decoded = Mcp::DecodeGraphBatch(request);
+                    if (!decoded.Succeeded()) {
+                        output->failure = Mcp::Failure(decoded);
+                    } else if (!decoded.value->expected.mapObjectReferencesSha256.empty() && !referencesSucceeded) {
+                        Status fail; fail.diagnostics = refDiagnostics;
+                        output->failure = Mcp::Failure(fail);
+                    } else {
+                        Trigger::TriggerGraphEditLimits limits;
+                        if (codeCheckSnap) {
+                            limits.removalPreprocessProvider = Services::MakeProjectRemovalPreprocessProvider(codeCheckSnap);
+                            limits.batchRemovalPreprocessProvider = Services::MakeProjectBatchRemovalPreprocessProvider(codeCheckSnap, batchCache);
+                        }
+                        TriggerDocument candidate(*snap.document);
+                        output->edited = Trigger::ApplyOwnedTriggerGraphEditBatch(candidate, *snap.catalog, *decoded.value, limits, objectsHolder.get());
+                        if (!output->edited.Succeeded()) {
+                            output->failure = Mcp::Failure(output->edited);
+                        } else {
+                            output->changes = BuildChangesPayload(*snap.document, candidate);
+                            if (dryRun) {
+                                output->diffs = TriggerDiffRows(Trigger::DiffTriggerTexts(
+                                    *snap.document, candidate, *snap.catalog, 256U * 1024U, diffObjectsHolder.get()));
+                            } else if (output->edited.value->before.currentWtgSha256 != output->edited.value->after.currentWtgSha256
+                                || output->edited.value->before.currentWctSha256 != output->edited.value->after.currentWctSha256) {
+                                auto captured = Trigger::CaptureTriggerGraphReplayIdentity(candidate, *snap.catalog);
+                                if (!captured.Succeeded()) {
+                                    output->afterIdentityFailed = true;
+                                } else {
+                                    output->afterIdentity = std::move(*captured.value);
+                                    output->beforeCopy.emplace(*snap.document);
+                                    output->preparedFirst.emplace(candidate);
+                                    output->afterCopy = std::move(candidate);
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (const std::exception& failure) {
+                output->failure = Mcp::Failure("LIVE_EDITOR_EXCEPTION", failure.what());
+            } catch (...) {
+                output->failure = Mcp::Failure("LIVE_EDITOR_EXCEPTION", "后台触发器编辑出现未知异常。");
+            }
+            if (!alive->load(std::memory_order_acquire)) return;
+            QMetaObject::invokeMethod(target, [this, keepAlive, alive, call, dryRun, output,
+                                               copiedStackIndex, copiedRevision, copiedGeneration, copiedDocPtr, copiedCatPtr,
+                                               done = std::move(done)]() mutable {
+                (void)keepAlive;
+                if (!alive->load(std::memory_order_acquire) || shuttingDown_ || !ownerHandle_) { busy_ = false; return; }
+                QJsonObject finalResult;
+                if (!output->failure.isEmpty()) {
+                    finalResult = std::move(output->failure);
+                } else if (!dryRun && (output->edited.value->before.currentWtgSha256 != output->edited.value->after.currentWtgSha256
+                        || output->edited.value->before.currentWctSha256 != output->edited.value->after.currentWctSha256)) {
+                    if (output->afterIdentityFailed || !output->afterIdentity || !output->beforeCopy || !output->afterCopy) {
+                        finalResult = Mcp::Failure("TRIGGER_GRAPH_REPLAY_CAPTURE_FAILED",
+                            "无法为修改后的触发器生成撤销用的整图身份（不能序列化或超出身份预算）；未发布、未添加撤销命令。");
+                    } else if (project_.savingMap_ || !project_.triggerUndoStack_
+                        || project_.triggerDocument_.get() != copiedDocPtr || project_.uiCatalog_.get() != copiedCatPtr
+                        || project_.editRevision_.Generation() != copiedGeneration
+                        || project_.editRevision_.Revision() != copiedRevision
+                        || project_.triggerUndoStack_->index() != copiedStackIndex
+                        || project_.sourceChangeSuspected_ || project_.sourceChangeConfirmed_) {
+                        finalResult = Mcp::Failure("TRIGGER_GRAPH_UNDO_SOURCE_STALE",
+                            "来源通知、会话或函数目录已变化；未发布旧事务、未添加撤销命令。");
+                    } else {
+                        auto command = std::make_unique<QtProject::TriggerGraphSnapshotUndoCommand>(
+                            project_, std::move(*output->beforeCopy), std::move(*output->afterCopy),
+                            QObject::tr("AI 编辑触发器"), nullptr,
+                            std::move(output->afterIdentity), std::move(output->preparedFirst));
+                        command->TrustFreshBefore(copiedStackIndex, copiedRevision);
+                        if (command->IdentityCaptureFailed()) {
+                            finalResult = Mcp::Failure("TRIGGER_GRAPH_REPLAY_CAPTURE_FAILED",
+                                "无法为修改后的触发器生成撤销用的整图身份（不能序列化或超出身份预算）；未发布、未添加撤销命令。");
+                        } else if (!command->Ready()) {
+                            finalResult = Mcp::Failure("TRIGGER_GRAPH_UNDO_SOURCE_STALE",
+                                "来源通知、会话或函数目录已变化；未发布旧事务、未添加撤销命令。");
+                        } else {
+                            const auto published = command->FirstPublication();
+                            project_.triggerUndoStack_->push(command.release());
+                            if (!*published) {
+                                finalResult = Mcp::Failure("TRIGGER_GRAPH_PUBLISH_FAILED", "完整事务未能发布；未返回成功编辑回执。");
+                            } else {
+                                SeedBindingCache(output->edited.value->after);
+                                finalResult = BuildEditSuccessJson(*output->edited.value, output->edited.diagnostics,
+                                    false, false, {}, output->changes);
+                            }
+                        }
+                    }
+                } else {
+                    finalResult = BuildEditSuccessJson(*output->edited.value, output->edited.diagnostics,
+                        dryRun, false, {}, output->changes, output->diffs);
+                }
+                busy_ = false;
+                FinishAsyncTool(call, std::move(finalResult), std::move(done));
+            }, Qt::QueuedConnection);
+        });
+    }
+
+    void InvokeBatchDeleteAsync(const QString& name, const QJsonObject& arguments, std::function<void(QJsonObject)> done) {
+        const auto meta = toolMeta_.value(name);
+        AsyncCallContext call{QUuid::createUuid().toString(QUuid::WithoutBraces), name, meta.title, meta.maxResponseBytes, {}};
+        call.timer.start();
+        const auto owner = ownerHandle_;
+        emit owner->Activity(QJsonObject{{"type", "tool_start"}, {"id", call.id}, {"tool_name", call.name}, {"title", call.title}});
+        if (!owner || shuttingDown_) return;
+        auto expanded = arguments;
+        if (meta.tokenable) {
+            const auto rejected = ExpandBindingToken(expanded, meta.withBinding, meta.tokenFields);
+            if (!rejected.isEmpty()) { FinishAsyncTool(call, rejected, std::move(done)); return; }
+        }
+        if (busy_ || project_.savingMap_) {
+            FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。"), std::move(done));
+            return;
+        }
+        busy_ = true;
+        auto releaseBusy = [this]() { busy_ = false; };
+        if (beforeWrite_ && !beforeWrite_()) {
+            releaseBusy();
+            FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_DRAFT_REJECTED", "当前界面草稿未能提交；地图未修改。"), std::move(done));
+            return;
+        }
+        const auto check = CheckContext(expanded, true, false);
+        if (!check.value("ok").toBool()) { releaseBusy(); FinishAsyncTool(call, check, std::move(done)); return; }
+        {
+            RunLog::SlowScope slowSources("Agent 写入：核对地图来源");
+            const auto sources = project_.CheckProjectSources();
+            if (!sources.Succeeded()) { releaseBusy(); FinishAsyncTool(call, Mcp::Failure(sources), std::move(done)); return; }
+        }
+        if (!project_.triggerUndoStack_) {
+            releaseBusy();
+            FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_UNDO_UNAVAILABLE", "当前工程没有共用触发器撤销栈。"), std::move(done));
+            return;
+        }
+        auto request = expanded;
+        request.remove("project_identity"); request.remove("expected_revision");
+        if (request.contains("dry_run") && !request.value("dry_run").isBool()) {
+            releaseBusy();
+            FinishAsyncTool(call, Mcp::Failure("TRIGGER_REMOVE_BATCH_ARGUMENT", "dry_run 必须是布尔值。"), std::move(done));
+            return;
+        }
+        const bool dryRun = request.value("dry_run").toBool(false);
+        const auto snap = CaptureReadSnapshot();
+        if (!snap.document || !snap.catalog) {
+            releaseBusy();
+            FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_TRIGGERS_UNAVAILABLE", "当前地图未加载完整的触发器和 UI 定义。"), std::move(done));
+            return;
+        }
+        const auto references = project_.CaptureTriggerMapObjectReferences();
+        const auto objectsHolder = references.Succeeded() && references.value && !(*references.value)->References().empty()
+            ? *references.value : std::shared_ptr<const Trigger::MapObjectReferenceSnapshot>{};
+        const auto precomputedBinding = CurrentBinding();
+        const auto codeCheckSnap = project_.CaptureCodeCheckSnapshot();
+        const auto batchCache = batchRemovalCache_;
+        const auto uiRoot = uiRoot_;
+        const auto configSha = configSha_;
+        const auto catalogSha = project_.uiCatalog_->Sha256();
+        const auto catalogLayers = project_.uiCatalog_->Layers();
+        const int copiedStackIndex = project_.triggerUndoStack_->index();
+        const auto copiedRevision = project_.editRevision_.Revision();
+        const auto copiedGeneration = generation_;
+        const TriggerDocument* copiedDocPtr = project_.triggerDocument_.get();
+        const Trigger::UiCatalog* copiedCatPtr = project_.uiCatalog_.get();
+        const auto keepAlive = owner_.impl_;
+        const auto alive = alive_;
+        QObject* const target = &owner_;
+
+        struct DeleteWorkOutput {
+            QJsonObject failure;
+            Result<Mcp::BatchDeleteTriggerPlan> plan;
+            Result<Trigger::TriggerGraphEditReceipt> edited;
+            QJsonObject changes;
+            std::optional<TriggerDocument> beforeCopy;
+            std::optional<TriggerDocument> afterCopy;
+            std::optional<TriggerDocument> preparedFirst;
+            std::optional<Trigger::TriggerGraphReplayIdentity> afterIdentity;
+            bool afterIdentityFailed = false;
+        };
+
+        LaunchWorker([this, keepAlive, alive, target, call, request = std::move(request), dryRun, snap,
+                      objectsHolder, precomputedBinding, codeCheckSnap, batchCache,
+                      uiRoot, configSha, catalogSha, catalogLayers,
+                      copiedStackIndex, copiedRevision, copiedGeneration, copiedDocPtr, copiedCatPtr,
+                      done = std::move(done)]() mutable {
+            auto output = std::make_shared<DeleteWorkOutput>();
+            try {
+                const auto uiCheck = VerifyUiSourcesOnDisk(uiRoot, configSha, catalogSha, catalogLayers);
+                if (!uiCheck.value("ok").toBool()) {
+                    output->failure = uiCheck;
+                } else {
+                    const auto* bindingPtr = precomputedBinding ? &*precomputedBinding : nullptr;
+                    output->plan = Mcp::BuildTriggerBatchDeletePlan(*snap.document, *snap.catalog, objectsHolder.get(), request, bindingPtr);
+                    if (!output->plan.Succeeded()) {
+                        output->failure = Mcp::Failure(output->plan);
+                    } else {
+                        Trigger::TriggerGraphEditLimits limits;
+                        if (codeCheckSnap) {
+                            limits.removalPreprocessProvider = Services::MakeProjectRemovalPreprocessProvider(codeCheckSnap);
+                            limits.batchRemovalPreprocessProvider = Services::MakeProjectBatchRemovalPreprocessProvider(codeCheckSnap, batchCache);
+                        }
+                        TriggerDocument candidate(*snap.document);
+                        output->edited = Trigger::ApplyOwnedTriggerGraphEditBatch(candidate, *snap.catalog, output->plan.value->batch, limits, objectsHolder.get());
+                        if (!output->edited.Succeeded()) {
+                            output->failure = Mcp::Failure(output->edited);
+                        } else {
+                            output->changes = BuildChangesPayload(*snap.document, candidate);
+                            if (!dryRun && (output->edited.value->before.currentWtgSha256 != output->edited.value->after.currentWtgSha256
+                                || output->edited.value->before.currentWctSha256 != output->edited.value->after.currentWctSha256)) {
+                                auto captured = Trigger::CaptureTriggerGraphReplayIdentity(candidate, *snap.catalog);
+                                if (!captured.Succeeded()) {
+                                    output->afterIdentityFailed = true;
+                                } else {
+                                    output->afterIdentity = std::move(*captured.value);
+                                    output->beforeCopy.emplace(*snap.document);
+                                    output->preparedFirst.emplace(candidate);
+                                    output->afterCopy = std::move(candidate);
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (const std::exception& failure) {
+                output->failure = Mcp::Failure("LIVE_EDITOR_EXCEPTION", failure.what());
+            } catch (...) {
+                output->failure = Mcp::Failure("LIVE_EDITOR_EXCEPTION", "后台批量删除触发器出现未知异常。");
+            }
+            if (!alive->load(std::memory_order_acquire)) return;
+            QMetaObject::invokeMethod(target, [this, keepAlive, alive, call, dryRun, output,
+                                               copiedStackIndex, copiedRevision, copiedGeneration, copiedDocPtr, copiedCatPtr,
+                                               done = std::move(done)]() mutable {
+                (void)keepAlive;
+                if (!alive->load(std::memory_order_acquire) || shuttingDown_ || !ownerHandle_) { busy_ = false; return; }
+                QJsonObject finalResult;
+                if (!output->failure.isEmpty()) {
+                    finalResult = std::move(output->failure);
+                } else if (!dryRun && (output->edited.value->before.currentWtgSha256 != output->edited.value->after.currentWtgSha256
+                        || output->edited.value->before.currentWctSha256 != output->edited.value->after.currentWctSha256)) {
+                    if (output->afterIdentityFailed || !output->afterIdentity || !output->beforeCopy || !output->afterCopy) {
+                        finalResult = Mcp::Failure("TRIGGER_GRAPH_REPLAY_CAPTURE_FAILED",
+                            "无法为修改后的触发器生成撤销用的整图身份（不能序列化或超出身份预算）；未发布、未添加撤销命令。");
+                    } else if (project_.savingMap_ || !project_.triggerUndoStack_
+                        || project_.triggerDocument_.get() != copiedDocPtr || project_.uiCatalog_.get() != copiedCatPtr
+                        || project_.editRevision_.Generation() != copiedGeneration
+                        || project_.editRevision_.Revision() != copiedRevision
+                        || project_.triggerUndoStack_->index() != copiedStackIndex
+                        || project_.sourceChangeSuspected_ || project_.sourceChangeConfirmed_) {
+                        finalResult = Mcp::Failure("TRIGGER_GRAPH_UNDO_SOURCE_STALE",
+                            "来源通知、会话或函数目录已变化；未发布旧事务、未添加撤销命令。");
+                    } else {
+                        const auto& plan = *output->plan.value;
+                        QString undoLabel;
+                        if (!plan.triggerIds.empty() && !plan.categoryIds.empty()) {
+                            undoLabel = QObject::tr("AI 批量删除 %1 个触发器、%2 个分类").arg(plan.triggerIds.size()).arg(plan.categoryIds.size());
+                        } else if (!plan.triggerIds.empty()) {
+                            undoLabel = QObject::tr("AI 批量删除 %1 个触发器").arg(plan.triggerIds.size());
+                        } else {
+                            undoLabel = QObject::tr("AI 批量删除 %1 个分类").arg(plan.categoryIds.size());
+                        }
+                        auto command = std::make_unique<QtProject::TriggerGraphSnapshotUndoCommand>(
+                            project_, std::move(*output->beforeCopy), std::move(*output->afterCopy),
+                            undoLabel, nullptr, std::move(output->afterIdentity), std::move(output->preparedFirst));
+                        command->TrustFreshBefore(copiedStackIndex, copiedRevision);
+                        if (command->IdentityCaptureFailed()) {
+                            finalResult = Mcp::Failure("TRIGGER_GRAPH_REPLAY_CAPTURE_FAILED",
+                                "无法为修改后的触发器生成撤销用的整图身份（不能序列化或超出身份预算）；未发布、未添加撤销命令。");
+                        } else if (!command->Ready()) {
+                            finalResult = Mcp::Failure("TRIGGER_GRAPH_UNDO_SOURCE_STALE",
+                                "来源通知、会话或函数目录已变化；未发布旧事务、未添加撤销命令。");
+                        } else {
+                            const auto published = command->FirstPublication();
+                            project_.triggerUndoStack_->push(command.release());
+                            if (!*published) {
+                                finalResult = Mcp::Failure("TRIGGER_GRAPH_PUBLISH_FAILED", "完整事务未能发布；未返回成功编辑回执。");
+                            } else {
+                                SeedBindingCache(output->edited.value->after);
+                                finalResult = BuildBatchDeleteSuccessJson(plan, *output->edited.value, output->edited.diagnostics,
+                                    false, output->changes);
+                            }
+                        }
+                    }
+                } else {
+                    finalResult = BuildBatchDeleteSuccessJson(*output->plan.value, *output->edited.value, output->edited.diagnostics,
+                        dryRun, output->changes);
+                }
+                busy_ = false;
+                FinishAsyncTool(call, std::move(finalResult), std::move(done));
+            }, Qt::QueuedConnection);
+        });
+    }
+
+    void InvokeCheckTriggersAsync(const QString& name, const QJsonObject& arguments, std::function<void(QJsonObject)> done) {
+        const auto meta = toolMeta_.value(name);
+        AsyncCallContext call{QUuid::createUuid().toString(QUuid::WithoutBraces), name, meta.title, meta.maxResponseBytes, {}};
+        call.timer.start();
+        const auto owner = ownerHandle_;
+        emit owner->Activity(QJsonObject{{"type", "tool_start"}, {"id", call.id}, {"tool_name", call.name}, {"title", call.title}});
+        if (!owner || shuttingDown_) return;
+        auto expanded = arguments;
+        if (meta.tokenable) {
+            const auto rejected = ExpandBindingToken(expanded, meta.withBinding, meta.tokenFields);
+            if (!rejected.isEmpty()) { FinishAsyncTool(call, rejected, std::move(done)); return; }
+        }
+        const auto action = expanded.value("action").toString(QStringLiteral("submit"));
+        if (action == QStringLiteral("status") || action == QStringLiteral("cancel")) {
+            const auto check = CheckContext(expanded, true, false);
+            if (!check.value("ok").toBool()) { FinishAsyncTool(call, check, std::move(done)); return; }
+            const auto requestId = expanded.value("request_id").toString().toStdString();
+            const int waitMs = action == QStringLiteral("status") ? expanded.value("wait_ms").toInt(0) : 0;
+            StartAsyncCheckWait(requestId, waitMs, [this, call, expanded, done = std::move(done)]() mutable {
+                const auto snapshot = project_.CaptureCodeCheckSnapshot();
+                auto report = codeChecks_.Report(expanded, snapshot ? snapshot->binding : std::string{});
+                FinishAsyncTool(call, std::move(report), std::move(done));
+            });
+            return;
+        }
+        if (action != QStringLiteral("submit")) {
+            FinishAsyncTool(call, Mcp::Failure("TRIGGER_CHECK_ACTION_INVALID", "action 须为 submit、status 或 cancel。"), std::move(done));
+            return;
+        }
+        if (busy_ || project_.savingMap_) {
+            FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。"), std::move(done));
+            return;
+        }
+        const auto check = CheckContext(expanded, true, false);
+        if (!check.value("ok").toBool()) { FinishAsyncTool(call, check, std::move(done)); return; }
+        const bool withEdits = expanded.contains("operations");
+        auto enqueueAndMaybeWait = [this, call, expanded, withEdits](std::shared_ptr<const TriggerDocument> document,
+                                                                     std::function<void(QJsonObject)> doneCb) mutable {
+            const auto snapshot = project_.CaptureCodeCheckSnapshot();
+            if (!snapshot || !snapshot->catalog) {
+                FinishAsyncTool(call, Mcp::Failure("TRIGGER_CHECK_CONTEXT_UNAVAILABLE", "当前地图没有可冻结的检查来源。"), std::move(doneCb));
+                return;
+            }
+            const auto generation = codeChecks_.ReserveGeneration();
+            if (!generation.Succeeded() || !generation.value) {
+                FinishAsyncTool(call, Mcp::Failure(generation), std::move(doneCb));
+                return;
+            }
+            Mcp::CodeCheckToolWork work{snapshot->binding, "T/whole-map",
+                [snapshot, cache = project_.SharedCodeCheckCache(), document = std::move(document), id = *generation.value](std::stop_token cancel) {
+                    return Services::CheckProjectTriggers(snapshot, *cache, document, id, cancel);
+                }};
+            auto queued = codeChecks_.Enqueue(std::move(work), *generation.value);
+            if (!queued.value("ok").toBool()) {
+                FinishAsyncTool(call, std::move(queued), std::move(doneCb));
+                return;
+            }
+            const QString candidateLabel = withEdits ? QStringLiteral("operations-applied-privately") : QStringLiteral("current-document");
+            queued.insert("candidate", candidateLabel);
+            queued.insert("published", false);
+            const auto requestId = queued.value("request_id").toString();
+            const int waitMs = expanded.value("wait_ms").toInt(0);
+            if (waitMs <= 0) {
+                FinishAsyncTool(call, std::move(queued), std::move(doneCb));
+                return;
+            }
+            StartAsyncCheckWait(requestId.toStdString(), waitMs,
+                [this, call, expanded, requestId, candidateLabel, binding = snapshot->binding, doneCb = std::move(doneCb)]() mutable {
+                    QJsonObject status{{"action", "status"}, {"request_id", requestId}};
+                    for (const auto* key : {"offset", "limit"}) if (expanded.contains(key)) status.insert(key, expanded.value(key));
+                    auto report = codeChecks_.Report(status, binding);
+                    report.insert("candidate", candidateLabel);
+                    report.insert("published", false);
+                    FinishAsyncTool(call, std::move(report), std::move(doneCb));
+                });
+        };
+        const auto snap = CaptureReadSnapshot();
+        if (!snap.document || !snap.catalog) {
+            FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_TRIGGERS_UNAVAILABLE", "当前地图未加载完整的触发器和 UI 定义。"), std::move(done));
+            return;
+        }
+        if (!withEdits) {
+            enqueueAndMaybeWait(snap.document, std::move(done));
+            return;
+        }
+        QJsonObject request;
+        for (const auto* key : {"expected", "operations", "schema_version"})
+            if (expanded.contains(key)) request.insert(key, expanded.value(key));
+        const auto references = project_.CaptureTriggerMapObjectReferences();
+        const auto objectsHolder = references.Succeeded() && references.value && !(*references.value)->References().empty()
+            ? *references.value : std::shared_ptr<const Trigger::MapObjectReferenceSnapshot>{};
+        const auto codeCheckSnap = BatchHasRemovalOps(request) ? project_.CaptureCodeCheckSnapshot() : nullptr;
+        const auto keepAlive = owner_.impl_;
+        const auto alive = alive_;
+        QObject* const target = &owner_;
+        busy_ = true;
+        LaunchWorker([this, keepAlive, alive, target, call, request = std::move(request), snap, objectsHolder, codeCheckSnap,
+                      enqueueAndMaybeWait = std::move(enqueueAndMaybeWait), done = std::move(done)]() mutable {
+            QJsonObject failure;
+            std::shared_ptr<const TriggerDocument> candidateDoc;
+            try {
+                const auto decoded = Mcp::DecodeGraphBatch(request);
+                if (!decoded.Succeeded()) {
+                    failure = Mcp::Failure(decoded);
+                } else {
+                    Trigger::TriggerGraphEditLimits limits;
+                    if (codeCheckSnap) limits.removalPreprocessProvider = Services::MakeProjectRemovalPreprocessProvider(codeCheckSnap);
+                    TriggerDocument candidate(*snap.document);
+                    const auto edited = Trigger::ApplyOwnedTriggerGraphEditBatch(candidate, *snap.catalog, *decoded.value, limits, objectsHolder.get());
+                    if (!edited.Succeeded()) failure = Mcp::Failure(edited);
+                    else candidateDoc = std::make_shared<const TriggerDocument>(std::move(candidate));
+                }
+            } catch (const std::exception& error) {
+                failure = Mcp::Failure("LIVE_EDITOR_EXCEPTION", error.what());
+            } catch (...) {
+                failure = Mcp::Failure("LIVE_EDITOR_EXCEPTION", "后台准备触发器检查候选出现未知异常。");
+            }
+            if (!alive->load(std::memory_order_acquire)) return;
+            QMetaObject::invokeMethod(target, [this, keepAlive, alive, call, failure = std::move(failure),
+                                               candidateDoc = std::move(candidateDoc),
+                                               enqueueAndMaybeWait = std::move(enqueueAndMaybeWait),
+                                               done = std::move(done)]() mutable {
+                (void)keepAlive;
+                busy_ = false;
+                if (!alive->load(std::memory_order_acquire) || shuttingDown_ || !ownerHandle_) return;
+                if (!failure.isEmpty()) {
+                    FinishAsyncTool(call, std::move(failure), std::move(done));
+                    return;
+                }
+                enqueueAndMaybeWait(std::move(candidateDoc), std::move(done));
+            }, Qt::QueuedConnection);
+        });
+    }
+
     QJsonObject Query(const QJsonObject& arguments) {
         if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行；稍后重新查询。");
         const auto check = CheckContext(arguments, true, false);
@@ -668,8 +1568,10 @@ private:
         if (request.value("table") == QStringLiteral("batch_remove_audit"))
             limits.batchRemovalPreprocessProvider = Services::MakeProjectBatchRemovalPreprocessProvider(
                 project_.CaptureCodeCheckSnapshot(), batchRemovalCache_);
+        const auto precomputedBinding = CurrentBinding();
+        const auto* bindingPtr = precomputedBinding ? &*precomputedBinding : nullptr;
         auto result = Mcp::QueryGraphDocument(*project_.triggerDocument_, *project_.uiCatalog_, objects, request,
-            [this](std::string_view raw, std::string_view type) { return ResolveProjectName(project_, raw, type); }, limits);
+            [this](std::string_view raw, std::string_view type) { return ResolveProjectName(project_, raw, type); }, limits, bindingPtr);
         result.insert("project_identity", projectIdentity_);
         result.insert("revision", QString::number(project_.editRevision_.Revision()));
         result.insert("document_generation", QString::number(generation_));
@@ -691,24 +1593,20 @@ private:
         }
         const auto* objects = references.Succeeded() && references.value && !(*references.value)->References().empty()
             ? references.value->get() : nullptr;
-        TriggerDocument before(*project_.triggerDocument_);
+        const int copiedStackIndex = project_.triggerUndoStack_->index();
+        const auto copiedRevision = project_.editRevision_.Revision();
+        // dry_run（preview != nullptr）不会改写原文档，直接借用原文档作 before，只复制一份 candidate。
+        std::optional<TriggerDocument> ownedBefore;
+        if (!preview) ownedBefore.emplace(*project_.triggerDocument_);
+        const TriggerDocument& before = preview ? *project_.triggerDocument_ : *ownedBefore;
         TriggerDocument candidate(before);
         // 删除声明与 remove_audit / batch_remove_audit 查询用同一预处理覆盖，查询给出的确认才能在这里提交。
         Trigger::TriggerGraphEditLimits limits;
         limits.removalPreprocessProvider = QtProject::LazyRemovalPreprocessProvider(project_);
         limits.batchRemovalPreprocessProvider = QtProject::LazyBatchRemovalPreprocessProvider(project_, batchRemovalCache_);
-        auto edited = Trigger::ApplyTriggerGraphEditBatch(candidate, *project_.uiCatalog_, batch, limits, objects);
+        auto edited = Trigger::ApplyOwnedTriggerGraphEditBatch(candidate, *project_.uiCatalog_, batch, limits, objects);
         if (!edited.Succeeded()) return edited;
-        RecordChanges changes;
-        changes.Compare(before.categories, candidate.categories, false);
-        changes.Compare(before.variables, candidate.variables, false);
-        changes.Compare(before.triggers, candidate.triggers, true);
-        changes.Compare(before.ecaNodes, candidate.ecaNodes, true);
-        changes.Compare(before.argumentNodes, candidate.argumentNodes, true);
-        const QJsonObject payload{{"trigger_nodes", changes.triggerNodes}, {"added_records", changes.added},
-            {"removed_records", changes.removed}, {"changed_records", changes.changed}, {"examples", changes.examples},
-            {"items", ChangeItems(changes, before, candidate)},
-            {"examples_complete", changes.added + changes.removed + changes.changed == changes.examples.size()}};
+        const QJsonObject payload = BuildChangesPayload(before, candidate);
         if (prepublish) {
             const auto checked = prepublish(before, candidate, *edited.value, payload);
             if (!checked.Succeeded()) {
@@ -723,8 +1621,9 @@ private:
         if (edited.value->before.currentWtgSha256 != edited.value->after.currentWtgSha256 ||
             edited.value->before.currentWctSha256 != edited.value->after.currentWctSha256) {
             auto command = std::make_unique<QtProject::TriggerGraphSnapshotUndoCommand>(
-                project_, std::move(before), std::move(candidate),
+                project_, std::move(*ownedBefore), std::move(candidate),
                 undoLabel.isEmpty() ? QObject::tr("AI 编辑触发器") : undoLabel);
+            if (!prepublish) command->TrustFreshBefore(copiedStackIndex, copiedRevision);
             if (command->IdentityCaptureFailed()) return Result<Receipt>::Failure("QtApp.Live", "TRIGGER_GRAPH_REPLAY_CAPTURE_FAILED",
                 "无法为修改后的触发器生成撤销用的整图身份（不能序列化或超出身份预算）；未发布、未添加撤销命令。");
             if (!command->Ready()) return Result<Receipt>::Failure("QtApp.Live", "TRIGGER_GRAPH_UNDO_SOURCE_STALE",
@@ -733,6 +1632,7 @@ private:
             project_.triggerUndoStack_->push(command.release());
             if (!*published) return Result<Receipt>::Failure("QtApp.Live", "TRIGGER_GRAPH_PUBLISH_FAILED",
                 "完整事务未能发布；未返回成功编辑回执。");
+            SeedBindingCache(edited.value->after);
         }
         if (changesResult) *changesResult = payload;
         return edited;
@@ -762,35 +1662,13 @@ private:
                 edited = QtProject::ApplyProjectTriggerCodeIdentity(project_, *codePrepared, QObject::tr("修改自定义触发器身份"), std::move(suffix));
             } else edited = ApplyGraphBatch(*decoded.value, {}, &changes, dryRun ? &preview : nullptr);
             if (!edited.Succeeded()) return Mcp::Failure(edited);
-            QJsonObject created;
-            for (const auto& [key, ref] : edited.value->created) created.insert(QString::fromStdString(key),
-                QJsonObject{{"kind", RecordKind(ref.kind)}, {"id", QString::number(ref.id)}});
-            QJsonObject result{{"ok", true}, {"scope", "gui-visible-document"}, {"project_identity", projectIdentity_},
-                {"revision", QString::number(project_.editRevision_.Revision())}, {"before", Binding(edited.value->before)},
-                {"binding", Binding(edited.value->after)}, {"applied_operations", QString::number(edited.value->appliedOperations)},
-                {"created", created}, {"saved", false}, {"runtime_verified", false}};
-            if (codeIdentity) result.insert("code_identity", Mcp::CodeIdentitySummaryJson(summary));
-            result.insert("diagnostics", Mcp::DiagnosticsJson(edited.diagnostics).value("diagnostics"));
-            result.insert("dry_run", dryRun);
-            result.insert("published", !dryRun && (edited.value->before.currentWtgSha256 != edited.value->after.currentWtgSha256
-                || edited.value->before.currentWctSha256 != edited.value->after.currentWctSha256));
-            if (!dryRun) {
-                // 预览不发布变化，活动面板不能把它当作已写入。
-                result.insert("changes", changes);
-                return result;
-            }
             QJsonArray diffs;
-            const auto diffObjects = project_.CaptureTriggerMapObjectReferences();
-            const auto* objects = diffObjects.Succeeded() && diffObjects.value ? diffObjects.value->get() : nullptr;
-            for (const auto& change : Trigger::DiffTriggerTexts(*project_.triggerDocument_, preview, *project_.uiCatalog_, 256U * 1024U, objects)) {
-                QJsonObject row{{"trigger_id", QString::number(change.triggerId)}, {"name", QString::fromStdString(change.name)},
-                    {"status", QString::fromStdString(change.status)}, {"diff", QString::fromStdString(change.diff)}};
-                if (!change.note.empty()) row.insert("note", QString::fromStdString(change.note));
-                diffs.append(row);
+            if (dryRun) {
+                const auto diffObjects = project_.CaptureTriggerMapObjectReferences();
+                const auto* objects = diffObjects.Succeeded() && diffObjects.value ? diffObjects.value->get() : nullptr;
+                diffs = TriggerDiffRows(Trigger::DiffTriggerTexts(*project_.triggerDocument_, preview, *project_.uiCatalog_, 256U * 1024U, objects));
             }
-            result.insert("dry_run", true); result.insert("published", false);
-            result.insert("change_summary", changes); result.insert("trigger_diffs", diffs);
-            return result;
+            return BuildEditSuccessJson(*edited.value, edited.diagnostics, dryRun, codeIdentity, summary, changes, diffs);
         });
     }
 
@@ -804,7 +1682,9 @@ private:
             const auto references = project_.CaptureTriggerMapObjectReferences();
             const auto* objects = references.Succeeded() && references.value && !(*references.value)->References().empty()
                 ? references.value->get() : nullptr;
-            const auto plan = Mcp::BuildTriggerBatchDeletePlan(*project_.triggerDocument_, *project_.uiCatalog_, objects, request);
+            const auto precomputedBinding = CurrentBinding();
+            const auto* bindingPtr = precomputedBinding ? &*precomputedBinding : nullptr;
+            const auto plan = Mcp::BuildTriggerBatchDeletePlan(*project_.triggerDocument_, *project_.uiCatalog_, objects, request, bindingPtr);
             if (!plan.Succeeded()) return Mcp::Failure(plan);
             QString undoLabel;
             if (!plan.value->triggerIds.empty() && !plan.value->categoryIds.empty()) {
@@ -819,26 +1699,7 @@ private:
             TriggerDocument preview;
             const auto edited = ApplyGraphBatch(plan.value->batch, {}, &changes, dryRun ? &preview : nullptr, undoLabel);
             if (!edited.Succeeded()) return Mcp::Failure(edited);
-            QJsonArray trigIds, trigNames, catIds, catNames;
-            for (const auto id : plan.value->triggerIds) trigIds.append(QString::number(id));
-            for (const auto& name : plan.value->triggerNames) trigNames.append(QString::fromStdString(name));
-            for (const auto id : plan.value->categoryIds) catIds.append(QString::number(id));
-            for (const auto& name : plan.value->categoryNames) catNames.append(QString::fromStdString(name));
-            const bool published = !dryRun && (edited.value->before.currentWtgSha256 != edited.value->after.currentWtgSha256
-                || edited.value->before.currentWctSha256 != edited.value->after.currentWctSha256);
-            QJsonObject result{{"ok", true}, {"scope", "gui-visible-document"}, {"project_identity", projectIdentity_},
-                {"revision", QString::number(project_.editRevision_.Revision())}, {"before", Binding(edited.value->before)},
-                {"binding", Binding(edited.value->after)}, {"applied_operations", QString::number(edited.value->appliedOperations)},
-                {"deleted_trigger_ids", trigIds}, {"deleted_trigger_names", trigNames},
-                {"deleted_trigger_count", static_cast<qint64>(plan.value->triggerIds.size())},
-                {"deleted_category_ids", catIds}, {"deleted_category_names", catNames},
-                {"deleted_category_count", static_cast<qint64>(plan.value->categoryIds.size())},
-                {"dry_run", dryRun}, {"published", published}, {"external_dependencies_verified", false},
-                {"saved", false}, {"runtime_verified", false},
-                {"diagnostics", Mcp::DiagnosticsJson(edited.diagnostics).value("diagnostics")}};
-            if (!dryRun) result.insert("changes", changes);
-            else result.insert("change_summary", changes);
-            return result;
+            return BuildBatchDeleteSuccessJson(*plan.value, *edited.value, edited.diagnostics, dryRun, changes);
         });
     }
 
@@ -874,7 +1735,7 @@ private:
                 ? references.value->get() : nullptr;
             Trigger::TriggerGraphEditLimits limits;
             limits.removalPreprocessProvider = QtProject::LazyRemovalPreprocessProvider(project_);
-            const auto edited = Trigger::ApplyTriggerGraphEditBatch(candidate, *project_.uiCatalog_, *decoded.value, limits, objects);
+            const auto edited = Trigger::ApplyOwnedTriggerGraphEditBatch(candidate, *project_.uiCatalog_, *decoded.value, limits, objects);
             if (!edited.Succeeded()) return Mcp::Failure(edited);
         }
         const auto snapshot = project_.CaptureCodeCheckSnapshot();
@@ -925,6 +1786,7 @@ private:
                 // 但 GUI 原图命令不传空目录，不能由 facade 单独把它算入预期身份。
                 if (references.Succeeded() && references.value && !(*references.value)->References().empty())
                     context.mapObjects = *references.value;
+                context.precomputedBinding = CurrentBinding();
                 if (!write) context.nameResolver = [this](std::string_view raw, std::string_view type) {
                     return ResolveProjectName(project_, raw, type);
                 };
@@ -2072,6 +2934,7 @@ private:
         const auto properties = tool.inputSchema.value("properties").toObject();
         const bool tokenable = properties.contains("binding_token");
         const bool withBinding = properties.contains("expected");
+        const ToolMeta meta{title, tokenable, withBinding, tokenFields, maxResponseBytes};
         tool.handler = [this, name = std::move(name), title = std::move(title), handler = std::move(handler),
                            tokenable, withBinding, tokenFields](const QJsonObject& arguments) -> QJsonValue {
             const auto owner = ownerHandle_;
@@ -2118,7 +2981,10 @@ private:
             }
             return result;
         };
-        if (server_.RegisterTool(std::move(tool))) registeredNames_.append(registeredName);
+        if (server_.RegisterTool(std::move(tool))) {
+            registeredNames_.append(registeredName);
+            toolMeta_.insert(registeredName, meta);
+        }
     }
 
     QJsonObject RuntimeTool(const QString& name, const QJsonObject& arguments) {
@@ -2673,6 +3539,21 @@ private:
     std::shared_ptr<const int> projectSearchToken_;
     QString bindingKey_, bindingContentKey_;
     std::optional<Trigger::TriggerGraphBinding> cachedBinding_;
+    QString snapshotContentKey_;
+    std::shared_ptr<const TriggerDocument> cachedDoc_;
+    std::shared_ptr<const Trigger::UiCatalog> cachedCatalog_;
+    struct ToolMeta {
+        QString title;
+        bool tokenable = false;
+        bool withBinding = false;
+        QStringList tokenFields;
+        std::size_t maxResponseBytes = 0;
+    };
+    QHash<QString, ToolMeta> toolMeta_;
+    std::vector<QThread*> activeWorkers_;
+    std::vector<QTimer*> activeTimers_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    bool shuttingDown_ = false;
     QStringList registeredNames_;
     // 正在登记的工具属于哪个插件；内置为 core。
     QString toolSource_ = QStringLiteral("core");
@@ -2694,7 +3575,9 @@ private:
 
 LiveEditorTools::LiveEditorTools(QtProject::EditorProject& project, QObject* parent)
     : QObject(parent), impl_(std::make_shared<Impl>(project, *this)) {}
-LiveEditorTools::~LiveEditorTools() = default;
+LiveEditorTools::~LiveEditorTools() {
+    if (impl_) impl_->Shutdown();
+}
 Mcp::McpServer& LiveEditorTools::Server() noexcept { return impl_->Server(); }
 void LiveEditorTools::SetSaveHandler(std::function<bool(const std::filesystem::path&, bool, bool, bool)> handler) { impl_->SetSaveHandler(std::move(handler)); }
 void LiveEditorTools::SetValidationSaveHandler(std::function<bool(const std::filesystem::path&)> handler) { impl_->SetValidationSaveHandler(std::move(handler)); }
@@ -2715,6 +3598,10 @@ void LiveEditorTools::SetSkillRoot(const std::filesystem::path& root) { Mcp::Reg
 QJsonObject LiveEditorTools::Invoke(const QString& name, const QJsonObject& arguments) {
     const auto invocation = impl_; // 仅当前 Invoke 保住原 server/handler，退出后按原 shutdown 语义释放。
     return invocation->Invoke(name, arguments);
+}
+void LiveEditorTools::InvokeAsync(const QString& name, const QJsonObject& arguments, std::function<void(QJsonObject)> done) {
+    const auto invocation = impl_;
+    invocation->InvokeAsync(name, arguments, std::move(done));
 }
 QJsonArray LiveEditorTools::Tools() { return impl_->Tools(); }
 QStringList LiveEditorTools::RegisteredToolNames() const { return impl_->RegisteredToolNames(); }

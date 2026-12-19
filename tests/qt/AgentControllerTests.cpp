@@ -25,14 +25,18 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
 #include <QUuid>
 #include <QtTest>
 
 #include <Windows.h>
 
+#include <atomic>
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <vector>
 
 using namespace War3Map::Agent;
 
@@ -350,6 +354,7 @@ private slots:
     void externalMcpStartsOnlyWhenAiEnabledAndPermitted();
     void externalMcpHttpResponsesAreValidated();
     void externalMcpQualifiedNamesAreStable();
+    void asyncToolDispatcherSerializesCallsWithoutBlockingEventLoop();
 
 private:
     void Configure(AgentController& controller, const QString& directory, const QString& url);
@@ -1525,6 +1530,75 @@ void AgentControllerTests::externalMcpQualifiedNamesAreStable() {
     QCOMPARE(enabled.size(), qsizetype(1));
     QCOMPARE(enabled.first().toObject().value(QStringLiteral("name")).toString(), firstRun);
     manager.StopAll();
+}
+
+void AgentControllerTests::asyncToolDispatcherSerializesCallsWithoutBlockingEventLoop() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    // 一轮返回两个并行工具调用，核验异步派发器：不阻塞主线程事件循环、串行执行不并发冲突、结果按序回传。
+    server.respond = [](const auto&, qsizetype index) -> QByteArray {
+        if (index == 1) {
+            const QJsonObject firstCall{{QStringLiteral("index"), 0}, {QStringLiteral("id"), QStringLiteral("async-1")},
+                {QStringLiteral("type"), QStringLiteral("function")},
+                {QStringLiteral("function"), QJsonObject{{QStringLiteral("name"), QStringLiteral("editor_state")}, {QStringLiteral("arguments"), QStringLiteral("{}")}}}};
+            const QJsonObject secondCall{{QStringLiteral("index"), 1}, {QStringLiteral("id"), QStringLiteral("async-2")},
+                {QStringLiteral("type"), QStringLiteral("function")},
+                {QStringLiteral("function"), QJsonObject{{QStringLiteral("name"), QStringLiteral("editor_state")}, {QStringLiteral("arguments"), QStringLiteral("{}")}}}};
+            const QJsonObject chunk1{{QStringLiteral("index"), 0},
+                {QStringLiteral("delta"), QJsonObject{{QStringLiteral("role"), QStringLiteral("assistant")}, {QStringLiteral("tool_calls"), QJsonArray{firstCall, secondCall}}}},
+                {QStringLiteral("finish_reason"), QJsonValue{QJsonValue::Null}}};
+            const QJsonObject final{{QStringLiteral("index"), 0}, {QStringLiteral("delta"), QJsonObject{}}, {QStringLiteral("finish_reason"), QStringLiteral("tool_calls")}};
+            return Chunk({chunk1}) + Chunk({final}) + "data: [DONE]\n\n";
+        }
+        return TextResponse(QStringLiteral("两次异步工具已全部完成。"));
+    };
+
+    AgentController controller; Configure(controller, directory.path(), server.Url());
+    controller.SetToolsProvider([] { return QJsonArray{Tool(QStringLiteral("editor_state"))}; });
+
+    std::atomic<int> inFlight{0};
+    std::atomic<int> maxInFlight{0};
+    std::atomic<int> completed{0};
+    std::vector<QThread*> threads;
+    int ticksDuringTool = 0;
+    QTimer pulse;
+    pulse.setInterval(15);
+    connect(&pulse, &QTimer::timeout, this, [&] {
+        if (inFlight.load() > 0) ++ticksDuringTool;
+    });
+    pulse.start();
+
+    controller.SetAsyncToolDispatcher([&](QString name, QJsonObject, AgentController::ToolResultCallback done) {
+        QCOMPARE(name, QStringLiteral("editor_state"));
+        const int now = ++inFlight;
+        int prev = maxInFlight.load();
+        while (now > prev && !maxInFlight.compare_exchange_weak(prev, now)) {}
+        auto* worker = QThread::create([&, done = std::move(done)]() mutable {
+            QThread::msleep(90);
+            const int seq = ++completed;
+            --inFlight;
+            // 从后台线程直接回调，核验控制器自动安全切回自身线程。
+            done(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("seq"), seq}});
+        });
+        threads.push_back(worker);
+        worker->start();
+    });
+
+    QSignalSpy events(&controller, &AgentController::Event);
+    controller.StartPrompt(QStringLiteral("并行异步工具测试"), QStringLiteral("fixture-provider"), QStringLiteral("fixture"));
+    QTRY_VERIFY_WITH_TIMEOUT(HasEvent(events, QStringLiteral("run_end")), 15000);
+    pulse.stop();
+    for (QThread* worker : threads) { worker->wait(); delete worker; }
+    threads.clear();
+
+    QVERIFY2(LastEvent(events, QStringLiteral("run_end")).value(QStringLiteral("success")).toBool(),
+        qPrintable(RunDiagnostic(events, controller, server.bodies.size())));
+    QCOMPARE(completed.load(), 2);
+    QCOMPARE(maxInFlight.load(), 1);
+    QVERIFY2(ticksDuringTool >= 3, qPrintable(QStringLiteral("主线程定时器在异步工具期间应持续响应，实际 ticks=%1").arg(ticksDuringTool)));
+    const QByteArray secondRequest = QJsonDocument(server.bodies.back()).toJson(QJsonDocument::Compact);
+    QVERIFY(secondRequest.contains("\"seq\":1"));
+    QVERIFY(secondRequest.contains("\"seq\":2"));
 }
 
 int main(int argc, char* argv[]) {

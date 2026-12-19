@@ -35,7 +35,8 @@ using GraphNameResolver = std::function<Services::NameResolution(std::string_vie
 [[nodiscard]] QJsonObject QueryGraphDocument(
     const Trigger::TriggerDocument& document, const Trigger::UiCatalog& catalog,
     const Trigger::MapObjectReferenceSnapshot* mapObjects, const QJsonObject& request,
-    const GraphNameResolver& names = {}, const Trigger::TriggerGraphEditLimits& limits = {});
+    const GraphNameResolver& names = {}, const Trigger::TriggerGraphEditLimits& limits = {},
+    const Trigger::TriggerGraphBinding* precomputedBinding = nullptr);
 
 struct BatchDeleteTriggerPlan {
     Trigger::TriggerGraphEditBatch batch;
@@ -47,6 +48,7 @@ struct BatchDeleteTriggerPlan {
 [[nodiscard]] QJsonObject TriggerBatchDeleteProperties();
 [[nodiscard]] Result<BatchDeleteTriggerPlan> BuildTriggerBatchDeletePlan(
     const Trigger::TriggerDocument& document, const Trigger::UiCatalog& catalog,
-    const Trigger::MapObjectReferenceSnapshot* mapObjects, const QJsonObject& request);
+    const Trigger::MapObjectReferenceSnapshot* mapObjects, const QJsonObject& request,
+    const Trigger::TriggerGraphBinding* precomputedBinding = nullptr);
 
 } // namespace War3Map::Mcp

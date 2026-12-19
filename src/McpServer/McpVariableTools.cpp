@@ -221,7 +221,8 @@ QJsonObject InvokeVariableTool(const QString& name, const QJsonObject& arguments
                     const auto budget = RecordBudget(&document.variables[index]); if (!budget.Succeeded()) return Failure(budget);
                 }
             }
-            auto result = QueryGraphDocument(document, catalog, mapObjects, request, context.value->nameResolver);
+            const auto* precomputed = context.value->precomputedBinding ? &*context.value->precomputedBinding : nullptr;
+            auto result = QueryGraphDocument(document, catalog, mapObjects, request, context.value->nameResolver, {}, precomputed);
             if (!result.value("ok").toBool()) return result;
             if (id) {
                 const auto rows = result.value("rows").toArray();
@@ -237,9 +238,23 @@ QJsonObject InvokeVariableTool(const QString& name, const QJsonObject& arguments
             return Stamp(std::move(result), current);
         }
         if (!host.apply) return Failure("VARIABLE_OPERATION_UNSUPPORTED", "当前宿主没有变量编辑接缝。");
-        const auto binding = CaptureTriggerGraphBinding(document, catalog, mapObjects);
-        if (!binding.Succeeded()) return Failure(binding);
-        TriggerGraphEditBatch batch; batch.expected = *binding.value;
+        TriggerGraphBinding expectedBinding;
+        const std::string objectsIdentity = mapObjects ? mapObjects->Identity() : std::string{};
+        if (context.value->precomputedBinding && document.HasTrustedSourceSeal()
+            && document.UiCatalogSha256() == catalog.Sha256()
+            && context.value->precomputedBinding->sourceWtgSha256 == document.SourceWtgSha256()
+            && context.value->precomputedBinding->sourceWctSha256 == document.SourceWctSha256()
+            && context.value->precomputedBinding->uiCatalogSha256 == catalog.Sha256()
+            && context.value->precomputedBinding->mapObjectReferencesSha256 == objectsIdentity
+            && !context.value->precomputedBinding->currentWtgSha256.empty()
+            && !context.value->precomputedBinding->currentWctSha256.empty()) {
+            expectedBinding = *context.value->precomputedBinding;
+        } else {
+            const auto binding = CaptureTriggerGraphBinding(document, catalog, mapObjects);
+            if (!binding.Succeeded()) return Failure(binding);
+            expectedBinding = *binding.value;
+        }
+        TriggerGraphEditBatch batch; batch.expected = std::move(expectedBinding);
         if (name == "variables_batch_delete") {
             const auto rawIds = arguments.value("ids");
             if (!rawIds.isArray() || rawIds.toArray().isEmpty() || rawIds.toArray().size() > 512)

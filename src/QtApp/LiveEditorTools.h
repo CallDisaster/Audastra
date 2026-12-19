@@ -49,6 +49,9 @@ public:
     void SetPolicy(Mcp::ToolPolicy policy);
     void SetSkillRoot(const std::filesystem::path& root);
     [[nodiscard]] QJsonObject Invoke(const QString& name, const QJsonObject& arguments);
+    // 异步执行活动地图工具：须在 GUI 线程调用，重型触发器查询/编辑/检查在后台线程或非阻塞定时器完成，
+    // 并在 GUI 线程经 done 返回与 Invoke 相同结构的 JSON 结果，不阻塞界面事件循环。
+    void InvokeAsync(const QString& name, const QJsonObject& arguments, std::function<void(QJsonObject)> done);
     [[nodiscard]] QJsonArray Tools();
     [[nodiscard]] QStringList RegisteredToolNames() const;
     // 第三方插件清单里的 Agent 工具（mcpTools）：与内置工具同一套活动记录、权限策略和慢调用记录，来源记插件 id。

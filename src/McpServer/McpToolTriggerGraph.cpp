@@ -21,6 +21,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 namespace War3Map::Mcp {
@@ -472,8 +473,24 @@ QJsonArray RemovalAuditBlocksJson(const std::vector<RemovalCodeBlock>& blocks) {
     return result;
 }
 
+Result<TriggerGraphBinding> ResolveQueryBinding(const TriggerDocument& document, const UiCatalog& catalog,
+    const MapObjectReferenceSnapshot* mapObjects, const TriggerGraphBinding* precomputedBinding) {
+    if (precomputedBinding && document.HasTrustedSourceSeal()
+        && document.UiCatalogSha256() == catalog.Sha256()
+        && precomputedBinding->sourceWtgSha256 == document.SourceWtgSha256()
+        && precomputedBinding->sourceWctSha256 == document.SourceWctSha256()
+        && precomputedBinding->uiCatalogSha256 == catalog.Sha256()
+        && precomputedBinding->mapObjectReferencesSha256 == (mapObjects ? mapObjects->Identity() : std::string{})
+        && !precomputedBinding->currentWtgSha256.empty()
+        && !precomputedBinding->currentWctSha256.empty()) {
+        return Result<TriggerGraphBinding>::Success(*precomputedBinding);
+    }
+    return CaptureTriggerGraphBinding(document, catalog, mapObjects);
+}
+
 QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& catalog,
-    const MapObjectReferenceSnapshot* mapObjects, const QJsonObject& request, const GraphNameResolver& names = {}, const TriggerGraphEditLimits& limits = {}) {
+    const MapObjectReferenceSnapshot* mapObjects, const QJsonObject& request, const GraphNameResolver& names = {},
+    const TriggerGraphEditLimits& limits = {}, const TriggerGraphBinding* precomputedBinding = nullptr) {
     Object(request, {"table"}, {"start", "limit", "schema_version", "argument_ids", "variable_ids", "trigger_ids", "category_ids",
         "include_category_triggers", "include_replacement_guard", "functions", "ui_layer", "trigger_id", "category_id", "type", "match", "plan", "operation_index"});
     if (request.contains("schema_version") && Integer(request, "schema_version") != 1) throw GraphJsonError("未知图 schema_version。");
@@ -559,7 +576,7 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
         QJsonArray catJson;
         for (const StableId id : categoryIds) catJson.append(QString::number(id));
         if (targets.empty()) {
-            const auto binding = CaptureTriggerGraphBinding(document, catalog, mapObjects);
+            const auto binding = ResolveQueryBinding(document, catalog, mapObjects, precomputedBinding);
             if (!binding.Succeeded()) return Failure(binding);
             return QJsonObject{{"ok", true}, {"schema_version", 1}, {"table", "batch_remove_audit"},
                 {"binding", BindingJson(*binding.value)}, {"review_sha256", QString{}}, {"code_audit_required", false},
@@ -609,7 +626,7 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
         // 整个触发器导出为紧凑 T 写法，可直接修改后用 replace_trigger_text 写回。
         Object(request, {"table", "trigger_id"}, {"schema_version"});
         const auto triggerId = Id(request, "trigger_id");
-        const auto binding = CaptureTriggerGraphBinding(document, catalog, mapObjects);
+        const auto binding = ResolveQueryBinding(document, catalog, mapObjects, precomputedBinding);
         if (!binding.Succeeded()) return Failure(binding);
         const auto text = RenderTriggerText(document, catalog, triggerId, kResponseBytes / 2, nullptr, mapObjects);
         if (!text.Succeeded()) return Failure(text);
@@ -626,7 +643,7 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
         const auto category = std::find_if(document.categories.begin(), document.categories.end(),
             [categoryRef](const auto& row) { return row.id == categoryRef; });
         if (category == document.categories.end()) throw GraphJsonError("找不到该类别。", "MCP_TRIGGER_GRAPH_RECORD_MISSING");
-        const auto binding = CaptureTriggerGraphBinding(document, catalog, mapObjects);
+        const auto binding = ResolveQueryBinding(document, catalog, mapObjects, precomputedBinding);
         if (!binding.Succeeded()) return Failure(binding);
         const auto text = RenderFeatureText(document, catalog, category->categoryId, kResponseBytes / 2, mapObjects);
         if (!text.Succeeded()) return Failure(text);
@@ -668,7 +685,7 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
         // 旧版本编辑器写法的触发器引用；operations 连同 binding 可直接交给编辑工具改正（与界面右键改正同一组修改）。
         Object(request, {"table"}, {"schema_version", "trigger_id"});
         const auto only = request.contains("trigger_id") ? std::optional<StableId>(Id(request, "trigger_id")) : std::nullopt;
-        const auto binding = CaptureTriggerGraphBinding(document, catalog, mapObjects);
+        const auto binding = ResolveQueryBinding(document, catalog, mapObjects, precomputedBinding);
         if (!binding.Succeeded()) return Failure(binding);
         auto references = FindLegacyTriggerReferences(document, only);
         const bool truncated = references.size() > 128;
@@ -716,6 +733,9 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
         std::map<std::string, QJsonArray> examples;
         std::size_t renders = 0, bytes = 0;
         bool truncated = false;
+        std::unordered_map<StableId, const TriggerRecord*> triggersById;
+        triggersById.reserve(document.triggers.size());
+        for (const auto& trigger : document.triggers) triggersById.emplace(trigger.id, &trigger);
         for (const auto& eca : document.ecaNodes) {
             if (!wanted.contains(eca.name.text) || examples[eca.name.text].size() >= static_cast<qsizetype>(perFunction)) continue;
             auto found = rendered.find(eca.sourceTriggerId);
@@ -740,10 +760,9 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
             line.erase(0, line.find_first_not_of(' '));
             if (line.size() > 2048) line = line.substr(0, 2048) + "…";
             bytes += line.size();
-            const auto trigger = std::find_if(document.triggers.begin(), document.triggers.end(),
-                [&](const auto& row) { return row.id == eca.sourceTriggerId; });
+            const auto trigger = triggersById.find(eca.sourceTriggerId);
             examples[eca.name.text].append(QJsonObject{{"trigger", RefJson(GraphRecordKind::Trigger, eca.sourceTriggerId)},
-                {"trigger_name", trigger == document.triggers.end() ? QString{} : QString::fromStdString(trigger->name.text)},
+                {"trigger_name", trigger == triggersById.end() ? QString{} : QString::fromStdString(trigger->second->name.text)},
                 {"line", static_cast<qint64>(anchor->line)}, {"text", QString::fromStdString(line)}});
         }
         QJsonObject byFunction;
@@ -782,7 +801,7 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
     const auto startRaw = request.contains("start") ? Integer(request, "start") : 0;
     const auto limitRaw = request.contains("limit") ? Integer(request, "limit") : 64;
     if (startRaw < 0 || limitRaw < 1 || limitRaw > 128) throw GraphJsonError("分页要求 start>=0 且 limit=1..128。");
-    const auto binding = CaptureTriggerGraphBinding(document, catalog, mapObjects);
+    const auto binding = ResolveQueryBinding(document, catalog, mapObjects, precomputedBinding);
     if (!binding.Succeeded()) return Failure(binding);
     auto total = table == "categories" ? document.categories.size() : table == "variables" ? document.variables.size()
         : table == "triggers" ? document.triggers.size() : table == "ecas" ? document.ecaNodes.size()
@@ -828,6 +847,11 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
     if (!exact) for (auto index = start; index < end; ++index) indices.push_back(filtered ? matches[index] : index);
     std::map<std::int32_t, QJsonArray> categoryChildren;
     TriggerTypeSystem typeSystem(catalog, mapObjects);
+    std::unordered_map<StableId, const TriggerRecord*> triggersById;
+    if (table == "ecas" || table == "arguments") {
+        triggersById.reserve(document.triggers.size());
+        for (const auto& trigger : document.triggers) triggersById.emplace(trigger.id, &trigger);
+    }
     std::map<std::size_t, std::string> argumentTypes;
     if (table == "arguments") {
         for (auto index : indices) argumentTypes.emplace(index, "");
@@ -837,10 +861,9 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
             if (found == argumentTypes.end()) continue;
             auto scope = locals.find(eca.sourceTriggerId);
             if (scope == locals.end()) {
-                const auto trigger = std::find_if(document.triggers.begin(), document.triggers.end(),
-                    [&](const auto& candidate) { return candidate.id == eca.sourceTriggerId; });
-                scope = locals.emplace(eca.sourceTriggerId, trigger == document.triggers.end() ? std::vector<LocalVariable>{}
-                    : typeSystem.CollectLocals(document, *trigger)).first;
+                const auto trigger = triggersById.find(eca.sourceTriggerId);
+                scope = locals.emplace(eca.sourceTriggerId, trigger == triggersById.end() ? std::vector<LocalVariable>{}
+                    : typeSystem.CollectLocals(document, *trigger->second)).first;
             }
             const auto type = typeSystem.ExpectedType(document, eca, position, scope->second);
             if (!found->second.empty() && found->second != type) throw GraphJsonError("参数拥有者类型有歧义。", "MCP_TRIGGER_GRAPH_INVALID");
@@ -928,9 +951,8 @@ QJsonObject QueryDocumentImpl(const TriggerDocument& document, const UiCatalog& 
                 {"arguments", IndexRefs(document, record.arguments, true)}, {"children", IndexRefs(document, record.children, false)},
                 {"ui_layer", QString::fromStdString(record.uiLayer)}, {"ui_signature", QString::fromStdString(record.uiSignature)},
                 {"source_span", OriginJson(record.origin)}};
-            const auto owner = std::find_if(document.triggers.begin(), document.triggers.end(),
-                [&](const auto& trigger) { return trigger.id == record.sourceTriggerId; });
-            row.insert("source_trigger_name", owner == document.triggers.end() ? QJsonValue(QJsonValue::Null) : QJsonValue(TextJson(owner->name)));
+            const auto owner = triggersById.find(record.sourceTriggerId);
+            row.insert("source_trigger_name", owner == triggersById.end() ? QJsonValue(QJsonValue::Null) : QJsonValue(TextJson(owner->second->name)));
         } else {
             const auto& record = document.argumentNodes[index];
             row = {{"ref", RefJson(GraphRecordKind::Argument, record.id)}, {"value", TextJson(record.value)},
@@ -1209,8 +1231,9 @@ QJsonObject WithGraphQueryDefinitions(QJsonObject schema) {
 }
 
 QJsonObject QueryGraphDocument(const Trigger::TriggerDocument& document, const Trigger::UiCatalog& catalog,
-    const Trigger::MapObjectReferenceSnapshot* mapObjects, const QJsonObject& request, const GraphNameResolver& names, const Trigger::TriggerGraphEditLimits& limits) {
-    try { return QueryDocumentImpl(document, catalog, mapObjects, request, names, limits); }
+    const Trigger::MapObjectReferenceSnapshot* mapObjects, const QJsonObject& request, const GraphNameResolver& names,
+    const Trigger::TriggerGraphEditLimits& limits, const Trigger::TriggerGraphBinding* precomputedBinding) {
+    try { return QueryDocumentImpl(document, catalog, mapObjects, request, names, limits, precomputedBinding); }
     catch (const GraphJsonError& failure) { return Failure(failure.code, failure.what()); }
 }
 
@@ -1227,7 +1250,8 @@ QJsonObject TriggerBatchDeleteProperties() {
 
 Result<BatchDeleteTriggerPlan> BuildTriggerBatchDeletePlan(
     const Trigger::TriggerDocument& document, const Trigger::UiCatalog& catalog,
-    const Trigger::MapObjectReferenceSnapshot* mapObjects, const QJsonObject& request) {
+    const Trigger::MapObjectReferenceSnapshot* mapObjects, const QJsonObject& request,
+    const Trigger::TriggerGraphBinding* precomputedBinding) {
     try {
         if (static_cast<std::size_t>(QJsonDocument(request).toJson(QJsonDocument::Compact).size()) > kRequestBytes)
             throw GraphJsonError("批量删除请求超过 4 MiB 编码预算。", "MCP_TRIGGER_GRAPH_REQUEST_BUDGET");
@@ -1296,7 +1320,7 @@ Result<BatchDeleteTriggerPlan> BuildTriggerBatchDeletePlan(
             if (!audits.Succeeded()) return {std::nullopt, audits.diagnostics};
             op.codeAudits = *audits.value;
         }
-        const auto binding = CaptureTriggerGraphBinding(document, catalog, mapObjects);
+        const auto binding = ResolveQueryBinding(document, catalog, mapObjects, precomputedBinding);
         if (!binding.Succeeded()) return {std::nullopt, binding.diagnostics};
         plan.batch.expected = *binding.value;
         plan.batch.operations.emplace_back(std::move(op));

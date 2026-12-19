@@ -14,16 +14,21 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonDocument>
+#include <QMetaObject>
 #include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
+#include <QThread>
 #include <QTimer>
 #include <QUuid>
 
 #include <cmath>
+#include <cstdint>
+#include <deque>
+#include <mutex>
 #include <utility>
 
 #ifdef Q_OS_WIN
@@ -171,7 +176,15 @@ QJsonObject EncodeCompositionEvent(const ContextCompositionSnapshot& comp) {
 
 class AgentController::Impl {
 public:
-    explicit Impl(AgentController* owner) : q(owner), credentials(std::make_unique<CredentialStore>()), historyDirectory(DefaultHistoryDirectory()) {
+    struct AsyncTarget {
+        std::mutex mutex;
+        AgentController* controller = nullptr;
+        QThread* thread = nullptr;
+    };
+
+    explicit Impl(AgentController* owner) : q(owner), asyncTarget(std::make_shared<AsyncTarget>()), credentials(std::make_unique<CredentialStore>()), historyDirectory(DefaultHistoryDirectory()) {
+        asyncTarget->controller = owner;
+        asyncTarget->thread = owner->thread();
         process = new QProcess(q);
         process->setProcessChannelMode(QProcess::SeparateChannels);
 #ifdef Q_OS_WIN
@@ -525,6 +538,9 @@ public:
         activeThinkingBuffer.clear(); activeAssistantBuffer.clear();
         eventLog.close(); secret.fill(QChar(0)); secret.clear();
         toolIds.clear(); dispatchedIds.clear();
+        pendingToolCalls.clear();
+        ++activeToolToken;
+        toolExecuting = false;
         completing = false;
         emit q->BusyChanged(false);
         RefreshConversations();
@@ -640,7 +656,9 @@ public:
         taskProviderSettings = *provider;
         compactingTask = false; stepLimitReached = false;
         discardState = false; stopRequested = false; recordingFailed = false;
+        pendingToolCalls.clear(); ++activeToolToken; toolExecuting = false;
         dispatchedIds.clear(); toolDurations.clear(); loggedBytes = 0;
+        pendingToolCalls.clear(); ++activeToolToken; toolExecuting = false;
         activeThinkingBuffer.clear(); activeAssistantBuffer.clear();
 
         // 初始化持久完整事件流（旧 v2 会话无 transcript_log 时从 messages 无损提取初值），并立即记录本轮用户原始提问。
@@ -767,6 +785,7 @@ public:
         if (provider) taskProviderSettings = *provider;
         compactingTask = true; stepLimitReached = false;
         discardState = false; stopRequested = false; recordingFailed = false;
+        pendingToolCalls.clear(); ++activeToolToken; toolExecuting = false;
         activeThinkingBuffer.clear(); activeAssistantBuffer.clear();
         activeTranscriptLog = !currentSession->transcriptLog.isEmpty() ? currentSession->transcriptLog : HistoryUiEvents(messages);
         activeLastUsage = currentSession->lastUsage;
@@ -854,7 +873,8 @@ public:
                 Failure(QStringLiteral("PI 工具请求身份重复或参数无效。")); return;
             }
             dispatchedIds.insert(id);
-            QTimer::singleShot(0, q, [this, event] { Dispatch(event); });
+            pendingToolCalls.push_back(std::move(event));
+            if (!toolExecuting) QTimer::singleShot(0, q, [this] { PumpToolQueue(); });
             return;
         }
         if (type == QStringLiteral("turn_checkpoint")) {
@@ -934,29 +954,16 @@ public:
         Publish(event);
     }
 
-    void Dispatch(const QJsonObject& call) {
+    void PumpToolQueue() {
+        if (toolExecuting || pendingToolCalls.empty()) return;
+        if (!busy || !taskSent) { pendingToolCalls.clear(); return; }
+        auto call = std::move(pendingToolCalls.front());
+        pendingToolCalls.pop_front();
+        Dispatch(call);
+    }
+
+    void FinishToolCall(const QString& id, const QString& name, QJsonObject result) {
         if (!busy || !taskSent) return;
-        const auto id = call.value(QStringLiteral("id")).toString();
-        const auto name = call.value(QStringLiteral("name")).toString();
-        QJsonObject result;
-        if (stopRequested || taskMap != mapIdentity) result = ToolError(QStringLiteral("AGENT_TASK_STOPPED"), QStringLiteral("任务已停止或切换地图，未执行此工具。"));
-        else if (!toolIds.contains(name) || settings.disabledTools.contains(name)) result = ToolError(QStringLiteral("AGENT_TOOL_DISABLED"), QStringLiteral("此工具未提供或已关闭。"));
-        else if (memoryService && ProjectMemoryService::IsMemoryTool(name)) {
-            toolExecuting = true;
-            QElapsedTimer elapsed; elapsed.start();
-            result = memoryService->InvokeTool(name, call.value(QStringLiteral("arguments")).toObject(), settings.allowEdits);
-            toolExecuting = false;
-            toolDurations.insert(id, elapsed.elapsed());
-        } else if (!dispatcher) result = ToolError(QStringLiteral("AGENT_TOOL_UNAVAILABLE"), QStringLiteral("编辑器工具服务尚未连接。"));
-        else {
-            toolExecuting = true;
-            QElapsedTimer elapsed; elapsed.start();
-            const QPointer<AgentController> guard(q);
-            try { result = dispatcher(name, call.value(QStringLiteral("arguments")).toObject()); }
-            catch (...) { result = ToolError(QStringLiteral("AGENT_TOOL_EXCEPTION"), QStringLiteral("工具服务抛出异常，请查询当前地图状态；已有改动保留。")); }
-            if (guard.isNull()) return;
-            toolExecuting = false; toolDurations.insert(id, elapsed.elapsed());
-        }
         if (result.value(QStringLiteral("error")).isObject()) result.insert(QStringLiteral("isError"), true);
         if (QJsonDocument(result).toJson(QJsonDocument::Compact).size() > kLineBudget - 4096)
             result = ToolError(QStringLiteral("AGENT_TOOL_RESULT_BUDGET"), QStringLiteral("工具结果超过 IPC 预算；操作可能已完成，请分页重新查询当前状态。"));
@@ -974,7 +981,85 @@ public:
         Publish({{QStringLiteral("type"), QStringLiteral("tool_update")}, {QStringLiteral("id"), id},
             {QStringLiteral("tool_name"), name}, {QStringLiteral("details"), QJsonObject{{QStringLiteral("result"), result}}}});
         if (!Send({{QStringLiteral("type"), QStringLiteral("tool_result")}, {QStringLiteral("id"), id}, {QStringLiteral("result"), result}})) return;
-        if (stopRequested) SendStop();
+        if (busy && taskSent && !pendingToolCalls.empty())
+            QTimer::singleShot(0, q, [this] { PumpToolQueue(); });
+        else if (stopRequested) SendStop();
+    }
+
+    void Dispatch(const QJsonObject& call) {
+        if (!busy || !taskSent) return;
+        const auto id = call.value(QStringLiteral("id")).toString();
+        const auto name = call.value(QStringLiteral("name")).toString();
+        const auto arguments = call.value(QStringLiteral("arguments")).toObject();
+        QJsonObject result;
+        if (stopRequested || taskMap != mapIdentity) {
+            result = ToolError(QStringLiteral("AGENT_TASK_STOPPED"), QStringLiteral("任务已停止或切换地图，未执行此工具。"));
+            FinishToolCall(id, name, std::move(result));
+            return;
+        }
+        if (!toolIds.contains(name) || settings.disabledTools.contains(name)) {
+            result = ToolError(QStringLiteral("AGENT_TOOL_DISABLED"), QStringLiteral("此工具未提供或已关闭。"));
+            FinishToolCall(id, name, std::move(result));
+            return;
+        }
+        if (memoryService && ProjectMemoryService::IsMemoryTool(name)) {
+            toolExecuting = true;
+            QElapsedTimer elapsed; elapsed.start();
+            result = memoryService->InvokeTool(name, arguments, settings.allowEdits);
+            toolExecuting = false;
+            toolDurations.insert(id, elapsed.elapsed());
+            FinishToolCall(id, name, std::move(result));
+            return;
+        }
+        if (asyncDispatcher) {
+            toolExecuting = true;
+            const auto token = ++activeToolToken;
+            const QString callRunId = runId;
+            auto elapsed = std::make_shared<QElapsedTimer>();
+            elapsed->start();
+            auto completed = std::make_shared<bool>(false);
+            const auto target = asyncTarget;
+            auto onDone = [this, target, token, callRunId, id, name, elapsed, completed](QJsonObject asyncResult) {
+                auto deliver = [this, target, token, callRunId, id, name, elapsed, completed,
+                                res = std::move(asyncResult)]() mutable {
+                    {
+                        std::lock_guard lock(target->mutex);
+                        if (!target->controller) return;
+                    }
+                    if (*completed) return;
+                    *completed = true;
+                    if (!busy || runId != callRunId || activeToolToken != token) return;
+                    toolExecuting = false;
+                    toolDurations.insert(id, elapsed->elapsed());
+                    FinishToolCall(id, name, std::move(res));
+                };
+                std::unique_lock lock(target->mutex);
+                if (!target->controller) return;
+                if (QThread::currentThread() == target->thread) {
+                    lock.unlock();
+                    deliver();
+                } else {
+                    QMetaObject::invokeMethod(target->controller, std::move(deliver), Qt::QueuedConnection);
+                }
+            };
+            try { asyncDispatcher(name, arguments, onDone); }
+            catch (...) { onDone(ToolError(QStringLiteral("AGENT_TOOL_EXCEPTION"), QStringLiteral("工具服务抛出异常，请查询当前地图状态；已有改动保留。"))); }
+            return;
+        }
+        if (!dispatcher) {
+            result = ToolError(QStringLiteral("AGENT_TOOL_UNAVAILABLE"), QStringLiteral("编辑器工具服务尚未连接。"));
+            FinishToolCall(id, name, std::move(result));
+            return;
+        }
+        toolExecuting = true;
+        QElapsedTimer elapsed; elapsed.start();
+        const QPointer<AgentController> guard(q);
+        try { result = dispatcher(name, arguments); }
+        catch (...) { result = ToolError(QStringLiteral("AGENT_TOOL_EXCEPTION"), QStringLiteral("工具服务抛出异常，请查询当前地图状态；已有改动保留。")); }
+        if (guard.isNull()) return;
+        toolExecuting = false;
+        toolDurations.insert(id, elapsed.elapsed());
+        FinishToolCall(id, name, std::move(result));
     }
 
     void SendStop() {
@@ -1046,9 +1131,13 @@ public:
     }
 
     AgentController* q;
+    std::shared_ptr<AsyncTarget> asyncTarget;
     AgentSettings settings;
     std::unique_ptr<CredentialStore> credentials;
     std::function<QJsonObject(QString, QJsonObject)> dispatcher;
+    std::function<void(QString, QJsonObject, ToolResultCallback)> asyncDispatcher;
+    std::deque<QJsonObject> pendingToolCalls;
+    std::uint64_t activeToolToken = 0;
     std::function<QJsonArray()> toolsProvider;
     std::function<QJsonArray()> externalToolsProvider;
     std::function<QString()> mcpInstructionsProvider;
@@ -1080,6 +1169,10 @@ public:
 AgentController::AgentController(QObject* parent) : QObject(parent), impl_(std::make_unique<Impl>(this)) {}
 
 AgentController::~AgentController() {
+    {
+        std::lock_guard lock(impl_->asyncTarget->mutex);
+        impl_->asyncTarget->controller = nullptr;
+    }
     impl_->Stop();
     impl_->secret.fill(QChar(0));
     if (impl_->process->state() != QProcess::NotRunning) {
@@ -1117,6 +1210,7 @@ void AgentController::SetActiveMap(QString title, QString identity, QString conv
 }
 
 void AgentController::SetToolDispatcher(std::function<QJsonObject(QString, QJsonObject)> dispatcher) { impl_->dispatcher = std::move(dispatcher); }
+void AgentController::SetAsyncToolDispatcher(std::function<void(QString, QJsonObject, ToolResultCallback)> dispatcher) { impl_->asyncDispatcher = std::move(dispatcher); }
 void AgentController::SetToolsProvider(std::function<QJsonArray()> provider) { impl_->toolsProvider = std::move(provider); }
 void AgentController::SetSystemPrompt(QString prompt) { impl_->systemPrompt = std::move(prompt); }
 void AgentController::SetSkillsPrompt(QString skillsPrompt, QList<ContextNamedItem> skillItems) {

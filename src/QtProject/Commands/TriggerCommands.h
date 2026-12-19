@@ -312,7 +312,9 @@ class TriggerGraphSnapshotUndoCommand final : public QUndoCommand {
 public:
     TriggerGraphSnapshotUndoCommand(EditorProject& project,
         Trigger::TriggerDocument before, Trigger::TriggerDocument after,
-        QString label, QUndoCommand* parent = nullptr);
+        QString label, QUndoCommand* parent = nullptr,
+        std::optional<Trigger::TriggerGraphReplayIdentity> precomputedAfter = std::nullopt,
+        std::optional<Trigger::TriggerDocument> preparedFirst = std::nullopt);
     TriggerGraphSnapshotUndoCommand(EditorProject& project,
         Trigger::TriggerGraphScalarEditReceipt receipt,
         QString label, QUndoCommand* parent = nullptr);
