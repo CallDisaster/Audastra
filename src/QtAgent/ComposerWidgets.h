@@ -28,8 +28,8 @@ struct ContextSegmentColors {
 // 同一轮多次变更只着色一次。queued 必须是 context 自己的成员，context 销毁时排队的着色随之取消。
 void ScheduleThemeRetint(const QEvent* event, QObject* context, bool& queued, std::function<void()> retint);
 
-// 输入框右下角的上下文用量圆环：灰色底环是总上限，亮色弧是已用部分。
-// 用量未知时只画底环；上限是估算值时提示里注明。
+// 输入框右下角的上下文用量圆环：灰色底环是总上限，亮色弧是已用部分；点开浮层看分项用量。
+// 这是上下文用量的唯一入口。用量未知时只画底环；上限是估算值时提示里注明。
 class ContextRing final : public QWidget {
     Q_OBJECT
 
@@ -65,7 +65,7 @@ private:
     bool pressed_ = false;
 };
 
-// 右侧检查栏的彩色分段上下文用量条：按输入、缓存命中、模型输出与剩余容量绘制圆角比例条。
+// 上下文圆环浮层里的彩色分段用量条：按输入、缓存命中、模型输出与剩余容量绘制圆角比例条。
 // 已用量中提供商没有分类的部分画成单独的未分类段，不归入任何一项。
 class ContextSegmentBar final : public QWidget {
     Q_OBJECT

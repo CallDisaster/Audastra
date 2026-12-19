@@ -40,6 +40,7 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <functional>
@@ -114,10 +115,10 @@ QString DetailText(const QJsonValue& value) {
     return result;
 }
 
-void AddFields(QTreeWidgetItem* parent, const QJsonValue& value, int depth, int& nodes) {
-    if (depth >= 5 || nodes >= 160) return;
-    const auto add = [parent, depth, &nodes](const QString& key, const QJsonValue& childValue) {
-        if (nodes >= 160) return;
+void AddFields(QTreeWidgetItem* parent, const QJsonValue& value, int depth, int& nodes, int limit) {
+    if (depth >= 5 || nodes >= limit) return;
+    const auto add = [parent, depth, &nodes, limit](const QString& key, const QJsonValue& childValue) {
+        if (nodes >= limit) return;
         ++nodes;
         auto* child = new QTreeWidgetItem(parent);
         child->setText(0, key);
@@ -130,14 +131,14 @@ void AddFields(QTreeWidgetItem* parent, const QJsonValue& value, int depth, int&
         child->setToolTip(0, key);
         child->setToolTip(1, text.left(2048));
         child->setData(0, kPayloadRole, QVariant::fromValue(childValue));
-        AddFields(child, childValue, depth + 1, nodes);
+        AddFields(child, childValue, depth + 1, nodes, limit);
     };
     if (value.isObject()) {
         const auto object = value.toObject();
         for (auto it = object.constBegin(); it != object.constEnd(); ++it) add(it.key(), it.value());
     } else if (value.isArray()) {
         const auto array = value.toArray();
-        for (qsizetype i = 0; i < array.size() && nodes < 160; ++i) add(QStringLiteral("[%1]").arg(i), array.at(i));
+        for (qsizetype i = 0; i < array.size() && nodes < limit; ++i) add(QStringLiteral("[%1]").arg(i), array.at(i));
     }
 }
 
@@ -366,6 +367,80 @@ private:
     bool user_ = false;
 };
 
+// 工具状态图标只取当前主题令牌；“已停止”为中性色、“未收到结果”为琥珀色，均不显示成功。工具行与工具组共用。
+QIcon ToolStateIcon(ToolStateKind kind, const UiKit::Tokens::ThemeColors& c) {
+    switch (kind) {
+    case ToolStateKind::Running: return UiKit::SvgIcon(QStringLiteral("lucide/zap"), UiKit::ToQColor(c.amber));
+    case ToolStateKind::Ok: return UiKit::SvgIcon(QStringLiteral("lucide/check"), UiKit::ToQColor(c.accent));
+    case ToolStateKind::Error: return UiKit::SvgIcon(QStringLiteral("lucide/circle-x"), UiKit::ToQColor(c.red));
+    case ToolStateKind::Stopped: return UiKit::SvgIcon(QStringLiteral("lucide/square"), UiKit::ToQColor(c.dim));
+    case ToolStateKind::UnknownResult: return UiKit::SvgIcon(QStringLiteral("lucide/circle-help"), UiKit::ToQColor(c.amber));
+    case ToolStateKind::Done: break;
+    }
+    return UiKit::SvgIcon(QStringLiteral("lucide/code-xml"));
+}
+
+// 改动态属性后重新抛光；值没变时不触发样式重算。
+void SetStatusProperty(QWidget* widget, const char* name, const QString& value) {
+    if (widget->property(name).toString() == value) return;
+    widget->setProperty(name, value);
+    widget->style()->unpolish(widget);
+    widget->style()->polish(widget);
+}
+
+QString FirstLine(const QString& text) {
+    return text.section(QLatin1Char('\n'), 0, 0).simplified().left(160);
+}
+
+QString ScalarText(const QJsonValue& value) {
+    if (value.isString()) return value.toString();
+    if (value.isDouble()) return QString::number(value.toDouble(), 'g', 16);
+    if (value.isBool()) return value.toBool() ? QStringLiteral("真") : QStringLiteral("假");
+    return {};
+}
+
+// 行内的目标摘要：改动行显示“修改前 → 修改后”；失败的调用显示错误首行，不展开也能看到原因；
+// 其余取事件给出的 target，或参数里代表对象的字段。取不到时留空，不编造。
+QString TargetSummary(const QJsonObject& event, bool change, ToolStateKind kind) {
+    if (change) {
+        const QString before = ScalarText(event.value(QStringLiteral("before")));
+        const QString after = ScalarText(event.value(QStringLiteral("after")));
+        if (!before.isEmpty() || !after.isEmpty()) return FirstLine(before) + QStringLiteral(" → ") + FirstLine(after);
+        return FirstLine(event.value(QStringLiteral("target")).toString());
+    }
+    if (kind == ToolStateKind::Error) {
+        QString error = event.value(QStringLiteral("text")).toString();
+        if (error.trimmed().isEmpty()) {
+            const QJsonValue result = Unwrap(event.contains(QStringLiteral("result")) ? event.value(QStringLiteral("result"))
+                : event.value(QStringLiteral("details")).toObject().value(QStringLiteral("result")));
+            if (result.isString()) {
+                error = result.toString();
+            } else if (result.isObject()) {
+                const QJsonValue detail = result.toObject().value(QStringLiteral("error"));
+                error = detail.isString() ? detail.toString() : detail.toObject().value(QStringLiteral("message")).toString();
+                if (error.isEmpty()) error = result.toObject().value(QStringLiteral("message")).toString();
+            }
+        }
+        if (!error.trimmed().isEmpty()) return FirstLine(error);
+    }
+    const QString target = event.value(QStringLiteral("target")).toString();
+    if (!target.trimmed().isEmpty()) return FirstLine(target);
+    QJsonValue arguments = event.value(QStringLiteral("arguments"));
+    if (arguments.isUndefined()) arguments = event.value(QStringLiteral("details")).toObject().value(QStringLiteral("arguments"));
+    arguments = Unwrap(arguments);
+    if (!arguments.isObject()) return {};
+    const QJsonObject object = arguments.toObject();
+    static const std::array<const char*, 10> kTargetKeys{
+        "name", "title", "trigger", "trigger_id", "object_id", "id", "path", "query", "variable", "table"};
+    for (const char* key : kTargetKeys) {
+        const QString text = ScalarText(object.value(QLatin1String(key)));
+        if (!text.trimmed().isEmpty()) return FirstLine(text);
+    }
+    return {};
+}
+
+// 内联工具行与改动行：默认只有一行（展开钮、状态图标、简称、目标摘要、状态、耗时）。
+// 详情树在第一次展开时才创建；之后的更新只重建内容有变化的分组，保留作者展开的字段与选中项。
 class DisclosureRow final : public QFrame {
 public:
     explicit DisclosureRow(bool change, QWidget* parent) : QFrame(parent), change_(change) {
@@ -374,9 +449,10 @@ public:
         // 行高只由内容决定：滚动区画布比内容高时，多余空间不能分进行里，否则回复和下一条提问之间出现空白。
         setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
         auto* layout = new QVBoxLayout(this);
-        layout->setContentsMargins(change ? 10 : 2, change ? 7 : 2, change ? 10 : 2, change ? 7 : 3);
+        layout->setContentsMargins(2, 2, 2, 3);
         layout->setSpacing(4);
         auto* line = new QWidget(this);
+        line->setObjectName(QStringLiteral("agentDisclosureLine"));
         auto* lineLayout = new QHBoxLayout(line);
         lineLayout->setContentsMargins(0, 0, 0, 0);
         lineLayout->setSpacing(6);
@@ -393,13 +469,19 @@ public:
         icon_->setObjectName(QStringLiteral("agentDisclosureIcon"));
         icon_->setFixedSize(14, 14);
         icon_->setAlignment(Qt::AlignCenter);
-        icon_->setPixmap(UiKit::SvgIcon(change ? QStringLiteral("lucide/file-code-2") : QStringLiteral("lucide/code-xml")).pixmap(14, 14));
         lineLayout->addWidget(icon_);
+        // 简称按文字宽度占位，放不下时才省略；目标摘要只用剩余宽度。
         title_ = new UiKit::ElidedLabel(line);
         title_->setObjectName(QStringLiteral("agentToolTitle"));
         title_->setProperty("changeRow", change);
-        title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        lineLayout->addWidget(title_, 1);
+        title_->setMinimumWidth(0);
+        title_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+        lineLayout->addWidget(title_);
+        target_ = new UiKit::ElidedLabel(line);
+        target_->setObjectName(QStringLiteral("agentToolTarget"));
+        target_->setMinimumWidth(0);
+        target_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        lineLayout->addWidget(target_, 1);
         state_ = new QLabel(line);
         state_->setObjectName(QStringLiteral("agentToolState"));
         lineLayout->addWidget(state_);
@@ -413,53 +495,8 @@ public:
         jump_->hide();
         lineLayout->addWidget(jump_);
         layout->addWidget(line);
-        panel_ = new QWidget(this);
-        panel_->setObjectName(QStringLiteral("agentDisclosureBody"));
-        auto* panelLayout = new QVBoxLayout(panel_);
-        panelLayout->setContentsMargins(change ? 6 : 24, 4, 0, 2);
-        panelLayout->setSpacing(4);
-        tree_ = new QTreeWidget(panel_);
-        tree_->setObjectName(change ? QStringLiteral("agentChangeDetails") : QStringLiteral("agentToolDetails"));
-        tree_->setColumnCount(2);
-        tree_->setHeaderHidden(true);
-        tree_->setUniformRowHeights(true);
-        tree_->setRootIsDecorated(true);
-        tree_->setIndentation(16);
-        // 字段名列按宽度比例定宽，值列占剩余宽度：长值在值列内省略，悬停或选中看完整内容。
-        tree_->header()->setStretchLastSection(true);
-        tree_->header()->setSectionResizeMode(0, QHeaderView::Interactive);
-        tree_->header()->resizeSection(0, 150);
-        tree_->setTextElideMode(Qt::ElideRight);
-        tree_->setFixedHeight(132);
-        panelLayout->addWidget(tree_);
-        preview_ = new QPlainTextEdit(panel_);
-        preview_->setObjectName(QStringLiteral("agentInlineDetailPreview"));
-        preview_->setReadOnly(true);
-        preview_->setFont(UiKit::MonoFont(12));
-        preview_->setLineWrapMode(QPlainTextEdit::NoWrap);
-        preview_->setFixedHeight(180);
-        preview_->hide();
-        panelLayout->addWidget(preview_);
-        layout->addWidget(panel_);
-        panel_->hide();
-        QObject::connect(toggle_, &QToolButton::toggled, this, [this](bool open) {
-            toggle_->setIcon(UiKit::SvgIcon(open ? QStringLiteral("lucide/chevron-down") : QStringLiteral("lucide/chevron-right")));
-            panel_->setVisible(open);
-            if (open && !reduced_) UiKit::FadeIn(panel_, 120, 0.6);
-        });
-        QObject::connect(tree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* selected, QTreeWidgetItem*) {
-            if (!rebuilding_) userSelected_ = selected != nullptr;
-            preview_->setVisible(selected != nullptr);
-            if (selected == nullptr) return;
-            QString text = DetailText(selected->data(0, kPayloadRole).value<QJsonValue>());
-            if (text.size() > kPreviewLimit) text = text.left(kPreviewLimit) + QStringLiteral("\n… 仅显示前 %1 个字符").arg(kPreviewLimit);
-            preview_->setPlainText(text);
-            // 预览高度跟随内容，最多 14 行后滚动
-            const int lines = std::clamp(static_cast<int>(text.count(QLatin1Char('\n'))) + 1, 1, 14);
-            preview_->setFixedHeight(lines * preview_->fontMetrics().lineSpacing() + 2 * preview_->frameWidth() + 24);
-        });
-        QObject::connect(tree_, &QTreeWidget::itemExpanded, this, [this] { FitTree(); });
-        QObject::connect(tree_, &QTreeWidget::itemCollapsed, this, [this] { FitTree(); });
+        UpdateBadge();
+        QObject::connect(toggle_, &QToolButton::toggled, this, [this](bool open) { SetOpen(open); });
         QObject::connect(jump_, &QPushButton::clicked, this, [this] {
             if (navigate && !kind_.isEmpty() && !objectId_.isEmpty()) navigate(kind_, objectId_);
         });
@@ -484,87 +521,48 @@ public:
             // 普通工具标题取共用的简短操作名，由 ElidedLabel 按实际宽度省略；原说明在展开区保留。
             title = ShortToolLabel(event);
         }
+        computedTitle_ = title;
+        toolKind_ = ClassifyToolState(state);
+        const QString target = TargetSummary(event, change_, toolKind_);
         title_->setText(title.isEmpty() ? change_ ? QStringLiteral("修改前后值") : QStringLiteral("工具调用") : title);
+        target_->setText(target);
+        SetStatusProperty(target_, "statusKind", !change_ && toolKind_ == ToolStateKind::Error ? QStringLiteral("error") : QString());
         title_->setToolTip(title_->text() + QLatin1Char('\n') + originalTitle
             + QLatin1Char('\n') + event.value(QStringLiteral("target")).toString());
+        target_->setToolTip(target);
         state_->setText(state);
-        toolKind_ = ClassifyToolState(state);
-        state_->setProperty("statusKind", change_ ? QStringLiteral("change") : ToolStateKindName(toolKind_));
-        state_->style()->unpolish(state_);
-        state_->style()->polish(state_);
+        SetStatusProperty(state_, "statusKind", change_ ? QStringLiteral("change") : ToolStateKindName(toolKind_));
         UpdateBadge();
         duration_->setText(duration);
         kind_ = event.value(QStringLiteral("kind")).toString();
         objectId_ = event.value(QStringLiteral("object_id")).toString();
         jump_->setVisible(!kind_.isEmpty() && !objectId_.isEmpty());
-        // 持续到达的结果更新保留用户展开的字段和正在阅读的参数。
-        QSet<QString> expanded;
-        QString selected;
-        for (QTreeWidgetItemIterator it(tree_); *it != nullptr; ++it) {
-            QTreeWidgetItem* item = *it;
-            const QString path = item->data(0, kPathRole).toString();
-            if (item->isExpanded()) expanded.insert(path);
-            if (item == tree_->currentItem()) selected = path;
-        }
-        rebuilding_ = true;
-        tree_->clear();
-        int nodes = 0;
-        const QStringList fields{QStringLiteral("arguments"), QStringLiteral("details"), QStringLiteral("result"),
-            QStringLiteral("text"), QStringLiteral("before"), QStringLiteral("after")};
-        for (const auto& key : fields) {
-            if (!event.contains(key)) continue;
-            auto* root = new QTreeWidgetItem(tree_);
-            root->setData(0, kPathRole, key);
-            root->setText(0, key == QStringLiteral("arguments") ? QStringLiteral("参数")
-                : key == QStringLiteral("result") ? QStringLiteral("结果")
-                : key == QStringLiteral("before") ? QStringLiteral("修改前")
-                : key == QStringLiteral("after") ? QStringLiteral("修改后")
-                : key == QStringLiteral("text") ? QStringLiteral("输出") : QStringLiteral("详情"));
-            const QJsonValue value = Unwrap(event.value(key));
-            root->setData(0, kPayloadRole, QVariant::fromValue(value));
-            root->setText(1, Summary(value));
-            root->setToolTip(1, DetailText(value).left(2048));
-            AddFields(root, value, 0, nodes);
-            // 新出现的分组（如工具结束后才有的“结果”）默认展开一层，直接看到字段而不是“{”。
-            if (!knownRoots_.contains(key)) { knownRoots_.insert(key); expanded.insert(key); }
-        }
-        if (!originalTitle.isEmpty() && originalTitle != title) {
-            auto* description = new QTreeWidgetItem(tree_);
-            description->setData(0, kPathRole, change_ ? QStringLiteral("object_name") : QStringLiteral("tool_description"));
-            description->setData(0, kPayloadRole, QVariant::fromValue(QJsonValue(originalTitle)));
-            description->setText(0, change_ ? QStringLiteral("对象") : QStringLiteral("说明"));
-            description->setText(1, originalTitle);
-            description->setToolTip(1, originalTitle);
-        }
-        QTreeWidgetItem* fallback = nullptr;
-        for (QTreeWidgetItemIterator it(tree_); *it != nullptr; ++it) {
-            QTreeWidgetItem* item = *it;
-            const QString path = item->data(0, kPathRole).toString();
-            item->setExpanded(expanded.contains(path));
-            if (userSelected_ && !selected.isEmpty() && path == selected) tree_->setCurrentItem(item);
-            if (item->parent() == nullptr && (fallback == nullptr || path == QStringLiteral("result"))) fallback = item;
-        }
-        // 未手动选择时预览默认显示结果（没有结果时显示首个分组），格式化后的完整 JSON 直接可读。
-        if (!userSelected_ && fallback != nullptr) tree_->setCurrentItem(fallback);
-        rebuilding_ = false;
-        FitTree();
+        // 收起时只记下需要刷新，展开时再按变化的分组更新。
+        detailsStale_ = true;
+        if (panel_ != nullptr && toggle_->isChecked()) RefreshDetails();
+        if (stateChanged) stateChanged();
     }
 
     void SetReduced(bool reduced) {
         reduced_ = reduced;
-        tree_->setAnimated(!reduced && UiKit::AnimationsEnabled());
+        if (tree_ != nullptr) tree_->setAnimated(!reduced && UiKit::AnimationsEnabled());
     }
+
+    [[nodiscard]] ToolStateKind Kind() const { return toolKind_; }
+    [[nodiscard]] QString Title() const { return title_->text(); }
 
     [[nodiscard]] QString PlainText() const {
         return title_->text() + QLatin1Char('\n') + state_->text() + QLatin1Char('\n') + DetailText(event_);
     }
 
     std::function<void(QString, QString)> navigate;
+    // 状态变化后通知所在工具组重算汇总。
+    std::function<void()> stateChanged;
 
 protected:
     void resizeEvent(QResizeEvent* event) override {
         QWidget::resizeEvent(event);
-        tree_->header()->resizeSection(0, std::clamp(tree_->width() / 3, 110, 200));
+        if (tree_ != nullptr) tree_->header()->resizeSection(0, std::clamp(tree_->width() / 3, 110, 200));
         duration_->setVisible(width() >= 500);
         setToolTip(duration_->text());
     }
@@ -576,39 +574,181 @@ protected:
     }
 
 private:
-    // 状态图标颜色只取当前主题令牌；“已停止”为中性色、“未收到结果”为琥珀色，均不显示成功。
+    static constexpr int kNodeBudget = 160;
+
     void UpdateBadge() {
         if (icon_ == nullptr) return;
         const auto& c = UiKit::ThemeManager::ThemeForWidget(this).colors;
-        QIcon badge;
-        if (change_) {
-            badge = UiKit::SvgIcon(QStringLiteral("lucide/file-code-2"), UiKit::ToQColor(c.accent));
-        } else {
-            switch (toolKind_) {
-            case ToolStateKind::Running: badge = UiKit::SvgIcon(QStringLiteral("lucide/zap"), UiKit::ToQColor(c.amber)); break;
-            case ToolStateKind::Ok: badge = UiKit::SvgIcon(QStringLiteral("lucide/check"), UiKit::ToQColor(c.accent)); break;
-            case ToolStateKind::Error: badge = UiKit::SvgIcon(QStringLiteral("lucide/circle-x"), UiKit::ToQColor(c.red)); break;
-            case ToolStateKind::Stopped: badge = UiKit::SvgIcon(QStringLiteral("lucide/square"), UiKit::ToQColor(c.dim)); break;
-            case ToolStateKind::UnknownResult: badge = UiKit::SvgIcon(QStringLiteral("lucide/circle-help"), UiKit::ToQColor(c.amber)); break;
-            case ToolStateKind::Done: badge = UiKit::SvgIcon(QStringLiteral("lucide/code-xml")); break;
-            }
-        }
+        const QIcon badge = change_ ? UiKit::SvgIcon(QStringLiteral("lucide/file-code-2"), UiKit::ToQColor(c.accent))
+            : ToolStateIcon(toolKind_, c);
         icon_->setPixmap(badge.pixmap(14, 14));
     }
 
-    ToolStateKind toolKind_ = ToolStateKind::Done;
-    bool retintQueued_ = false;
-    QToolButton* toggle_ = nullptr;
-    QLabel* icon_ = nullptr;
-    UiKit::ElidedLabel* title_ = nullptr;
-    QLabel* state_ = nullptr;
-    QLabel* duration_ = nullptr;
-    QPushButton* jump_ = nullptr;
-    QWidget* panel_ = nullptr;
-    QTreeWidget* tree_ = nullptr;
-    QPlainTextEdit* preview_ = nullptr;
+    void SetOpen(bool open) {
+        toggle_->setIcon(UiKit::SvgIcon(open ? QStringLiteral("lucide/chevron-down") : QStringLiteral("lucide/chevron-right")));
+        if (open) {
+            EnsurePanel();
+            if (detailsStale_) RefreshDetails();
+        }
+        if (panel_ == nullptr) return;
+        panel_->setVisible(open);
+        if (open && !reduced_) UiKit::FadeIn(panel_, 120, 0.6);
+    }
+
+    // 第一次展开才创建详情树与预览；只看标题行的调用不占用树控件。
+    void EnsurePanel() {
+        if (panel_ != nullptr) return;
+        panel_ = new QWidget(this);
+        panel_->setObjectName(QStringLiteral("agentDisclosureBody"));
+        auto* panelLayout = new QVBoxLayout(panel_);
+        panelLayout->setContentsMargins(change_ ? 6 : 24, 4, 0, 2);
+        panelLayout->setSpacing(4);
+        tree_ = new QTreeWidget(panel_);
+        tree_->setObjectName(change_ ? QStringLiteral("agentChangeDetails") : QStringLiteral("agentToolDetails"));
+        tree_->setColumnCount(2);
+        tree_->setHeaderHidden(true);
+        tree_->setUniformRowHeights(true);
+        tree_->setRootIsDecorated(true);
+        tree_->setIndentation(16);
+        tree_->setAnimated(!reduced_ && UiKit::AnimationsEnabled());
+        // 字段名列按宽度比例定宽，值列占剩余宽度：长值在值列内省略，悬停或选中看完整内容。
+        tree_->header()->setStretchLastSection(true);
+        tree_->header()->setSectionResizeMode(0, QHeaderView::Interactive);
+        tree_->header()->resizeSection(0, 150);
+        tree_->setTextElideMode(Qt::ElideRight);
+        tree_->setFixedHeight(132);
+        panelLayout->addWidget(tree_);
+        preview_ = new QPlainTextEdit(panel_);
+        preview_->setObjectName(QStringLiteral("agentInlineDetailPreview"));
+        preview_->setReadOnly(true);
+        preview_->setFont(UiKit::MonoFont(12));
+        preview_->setLineWrapMode(QPlainTextEdit::NoWrap);
+        preview_->setFixedHeight(180);
+        preview_->hide();
+        panelLayout->addWidget(preview_);
+        panel_->hide();
+        layout()->addWidget(panel_);
+        QObject::connect(tree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* selected, QTreeWidgetItem*) {
+            if (rebuilding_) return; // 重建期间不改选择意图，结束后统一刷新预览。
+            userSelected_ = selected != nullptr;
+            ShowPreview(selected);
+        });
+        QObject::connect(tree_, &QTreeWidget::itemExpanded, this, [this] { if (!rebuilding_) FitTree(); });
+        QObject::connect(tree_, &QTreeWidget::itemCollapsed, this, [this] { if (!rebuilding_) FitTree(); });
+    }
+
+    [[nodiscard]] QTreeWidgetItem* FindRoot(const QString& path) const {
+        for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+            QTreeWidgetItem* item = tree_->topLevelItem(i);
+            if (item->data(0, kPathRole).toString() == path) return item;
+        }
+        return nullptr;
+    }
+
+    static void CollectState(QTreeWidgetItem* item, const QTreeWidgetItem* current, QSet<QString>& expanded, QString& selected) {
+        const QString path = item->data(0, kPathRole).toString();
+        if (item->isExpanded()) expanded.insert(path);
+        if (item == current) selected = path;
+        for (int i = 0; i < item->childCount(); ++i) CollectState(item->child(i), current, expanded, selected);
+    }
+
+    static void RestoreState(QTreeWidgetItem* item, const QSet<QString>& expanded, const QString& selected, QTreeWidgetItem*& match) {
+        const QString path = item->data(0, kPathRole).toString();
+        item->setExpanded(expanded.contains(path));
+        if (!selected.isEmpty() && path == selected) match = item;
+        for (int i = 0; i < item->childCount(); ++i) RestoreState(item->child(i), expanded, selected, match);
+    }
+
+    // 只重建值有变化的分组：持续到达的结果更新不清空作者展开的字段和正在阅读的参数。
+    void RefreshDetails() {
+        detailsStale_ = false;
+        if (tree_ == nullptr) return;
+        rebuilding_ = true;
+        static const std::array<const char*, 6> kFields{"arguments", "details", "result", "text", "before", "after"};
+        int index = 0;
+        for (const char* name : kFields) {
+            const QString key = QString::fromLatin1(name);
+            QTreeWidgetItem* root = FindRoot(key);
+            if (!event_.contains(key)) {
+                if (root != nullptr) delete root;
+                rootValues_.remove(key);
+                rootNodes_.remove(key);
+                continue;
+            }
+            const QJsonValue raw = event_.value(key);
+            if (root != nullptr && rootValues_.contains(key) && rootValues_.value(key) == raw) { ++index; continue; }
+            QSet<QString> expanded;
+            QString selected;
+            if (root != nullptr) {
+                CollectState(root, tree_->currentItem(), expanded, selected);
+                qDeleteAll(root->takeChildren());
+            } else {
+                root = new QTreeWidgetItem;
+                root->setData(0, kPathRole, key);
+                root->setText(0, key == QStringLiteral("arguments") ? QStringLiteral("参数")
+                    : key == QStringLiteral("result") ? QStringLiteral("结果")
+                    : key == QStringLiteral("before") ? QStringLiteral("修改前")
+                    : key == QStringLiteral("after") ? QStringLiteral("修改后")
+                    : key == QStringLiteral("text") ? QStringLiteral("输出") : QStringLiteral("详情"));
+                tree_->insertTopLevelItem(index, root);
+            }
+            const QJsonValue value = Unwrap(raw);
+            root->setData(0, kPayloadRole, QVariant::fromValue(value));
+            root->setText(1, Summary(value));
+            root->setToolTip(1, DetailText(value).left(2048));
+            // 所有分组共用一份节点预算：新分组只能用其余分组剩下的部分。
+            int used = 0;
+            for (auto it = rootNodes_.cbegin(); it != rootNodes_.cend(); ++it) if (it.key() != key) used += it.value();
+            int nodes = 0;
+            AddFields(root, value, 0, nodes, std::max(0, kNodeBudget - used));
+            rootNodes_.insert(key, nodes);
+            rootValues_.insert(key, raw);
+            // 新出现的分组（如工具结束后才有的“结果”）默认展开一层，直接看到字段而不是“{”。
+            if (!knownRoots_.contains(key)) { knownRoots_.insert(key); expanded.insert(key); }
+            QTreeWidgetItem* match = nullptr;
+            RestoreState(root, expanded, selected, match);
+            if (userSelected_ && match != nullptr) tree_->setCurrentItem(match);
+            ++index;
+        }
+        const QString originalTitle = event_.value(QStringLiteral("title")).toString();
+        const QString descriptionPath = change_ ? QStringLiteral("object_name") : QStringLiteral("tool_description");
+        QTreeWidgetItem* description = FindRoot(descriptionPath);
+        if (!originalTitle.isEmpty() && originalTitle != computedTitle_) {
+            if (description == nullptr) {
+                description = new QTreeWidgetItem(tree_);
+                description->setData(0, kPathRole, descriptionPath);
+                description->setText(0, change_ ? QStringLiteral("对象") : QStringLiteral("说明"));
+            }
+            description->setData(0, kPayloadRole, QVariant::fromValue(QJsonValue(originalTitle)));
+            description->setText(1, originalTitle);
+            description->setToolTip(1, originalTitle);
+        } else if (description != nullptr) {
+            delete description;
+        }
+        // 未手动选择时预览默认显示结果（没有结果时显示首个分组），格式化后的完整 JSON 直接可读。
+        QTreeWidgetItem* fallback = FindRoot(QStringLiteral("result"));
+        if (fallback == nullptr && tree_->topLevelItemCount() > 0) fallback = tree_->topLevelItem(0);
+        if (!userSelected_ && fallback != nullptr && tree_->currentItem() != fallback) tree_->setCurrentItem(fallback);
+        rebuilding_ = false;
+        ShowPreview(tree_->currentItem());
+        FitTree();
+    }
+
+    void ShowPreview(QTreeWidgetItem* selected) {
+        if (preview_ == nullptr) return;
+        preview_->setVisible(selected != nullptr);
+        if (selected == nullptr) return;
+        QString text = DetailText(selected->data(0, kPayloadRole).value<QJsonValue>());
+        if (text.size() > kPreviewLimit) text = text.left(kPreviewLimit) + QStringLiteral("\n… 仅显示前 %1 个字符").arg(kPreviewLimit);
+        if (preview_->toPlainText() != text) preview_->setPlainText(text);
+        // 预览高度跟随内容，最多 14 行后滚动
+        const int lines = std::clamp(static_cast<int>(text.count(QLatin1Char('\n'))) + 1, 1, 14);
+        preview_->setFixedHeight(lines * preview_->fontMetrics().lineSpacing() + 2 * preview_->frameWidth() + 24);
+    }
+
     // 树高度跟随可见行数，最多 12 行后滚动。
     void FitTree() {
+        if (tree_ == nullptr) return;
         int rows = 0;
         for (QTreeWidgetItemIterator it(tree_); *it != nullptr && rows <= 12; ++it) {
             bool visible = true;
@@ -626,8 +766,24 @@ private:
         return DetailText(value).simplified().left(160);
     }
 
+    ToolStateKind toolKind_ = ToolStateKind::Done;
+    bool retintQueued_ = false;
+    QToolButton* toggle_ = nullptr;
+    QLabel* icon_ = nullptr;
+    UiKit::ElidedLabel* title_ = nullptr;
+    UiKit::ElidedLabel* target_ = nullptr;
+    QLabel* state_ = nullptr;
+    QLabel* duration_ = nullptr;
+    QPushButton* jump_ = nullptr;
+    QWidget* panel_ = nullptr;
+    QTreeWidget* tree_ = nullptr;
+    QPlainTextEdit* preview_ = nullptr;
     QJsonObject event_;
+    QString computedTitle_;
     QSet<QString> knownRoots_;
+    QHash<QString, QJsonValue> rootValues_;
+    QHash<QString, int> rootNodes_;
+    bool detailsStale_ = true;
     bool userSelected_ = false;
     bool rebuilding_ = false;
     QString kind_;
@@ -751,6 +907,170 @@ private:
     bool retintQueued_ = false;
 };
 
+// 一轮回复里连续的工具调用、改动以及其间的思考折成一组。只有一项时不显示组标题，直接是那一行；
+// 两项起折成一行汇总调用数、修改数与总体状态，点开看各行。出现失败时自动展开，让失败行可见。
+class ToolGroup final : public QFrame {
+public:
+    explicit ToolGroup(QWidget* parent) : QFrame(parent) {
+        setObjectName(QStringLiteral("agentToolGroup"));
+        setFrameShape(QFrame::NoFrame);
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+        auto* layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(2);
+        header_ = new QFrame(this);
+        header_->setObjectName(QStringLiteral("agentToolGroupHeader"));
+        header_->setCursor(Qt::PointingHandCursor);
+        header_->installEventFilter(this);
+        auto* line = new QHBoxLayout(header_);
+        line->setContentsMargins(2, 2, 2, 3);
+        line->setSpacing(6);
+        toggle_ = new QToolButton(header_);
+        toggle_->setObjectName(QStringLiteral("agentToolGroupToggle"));
+        toggle_->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/chevron-right")));
+        toggle_->setIconSize(QSize(14, 14));
+        toggle_->setFixedSize(20, 22);
+        toggle_->setCursor(Qt::PointingHandCursor);
+        toggle_->setCheckable(true);
+        toggle_->setAccessibleName(QStringLiteral("展开本组工具调用"));
+        line->addWidget(toggle_);
+        icon_ = new QLabel(header_);
+        icon_->setFixedSize(14, 14);
+        icon_->setAlignment(Qt::AlignCenter);
+        line->addWidget(icon_);
+        title_ = new UiKit::ElidedLabel(header_);
+        title_->setObjectName(QStringLiteral("agentToolGroupTitle"));
+        title_->setMinimumWidth(0);
+        line->addWidget(title_, 1);
+        state_ = new QLabel(header_);
+        state_->setObjectName(QStringLiteral("agentToolGroupState"));
+        line->addWidget(state_);
+        header_->hide();
+        layout->addWidget(header_);
+        body_ = new QWidget(this);
+        body_->setObjectName(QStringLiteral("agentToolGroupBody"));
+        bodyLayout_ = new QVBoxLayout(body_);
+        bodyLayout_->setContentsMargins(0, 0, 0, 0);
+        bodyLayout_->setSpacing(2);
+        layout->addWidget(body_);
+        QObject::connect(toggle_, &QToolButton::toggled, this, [this](bool open) {
+            if (!applying_) userToggled_ = true;
+            ApplyExpanded(open);
+        });
+    }
+
+    [[nodiscard]] QWidget* Body() const { return body_; }
+
+    void AddTool(DisclosureRow* row) {
+        tools_.append(row);
+        row->stateChanged = [this] { Refresh(); };
+        Append(row);
+    }
+    void AddChange(DisclosureRow* row) { ++changes_; Append(row); }
+    void AddOther(QWidget* row) { Append(row); }
+
+    // 组内各行按显示顺序；纯文本导出与布局诊断共用。
+    [[nodiscard]] QList<QWidget*> Rows() const {
+        QList<QWidget*> rows;
+        for (int i = 0; i < bodyLayout_->count(); ++i) {
+            if (QWidget* widget = bodyLayout_->itemAt(i)->widget()) rows.append(widget);
+        }
+        return rows;
+    }
+
+    void SetReduced(bool reduced) { reduced_ = reduced; }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        // 点组标题任意位置与点展开钮相同。
+        if (watched == header_ && event->type() == QEvent::MouseButtonRelease) {
+            toggle_->toggle();
+            return true;
+        }
+        return QFrame::eventFilter(watched, event);
+    }
+
+    void changeEvent(QEvent* event) override {
+        QFrame::changeEvent(event);
+        ScheduleThemeRetint(event, this, retintQueued_, [this] { UpdateBadge(); });
+    }
+
+private:
+    void Append(QWidget* row) {
+        if (row->parentWidget() != body_) row->setParent(body_);
+        bodyLayout_->addWidget(row);
+        row->show();
+        ++rows_;
+        Refresh();
+    }
+
+    [[nodiscard]] bool Folded() const { return rows_ >= 2; }
+
+    void ApplyExpanded(bool open) {
+        toggle_->setIcon(UiKit::SvgIcon(open ? QStringLiteral("lucide/chevron-down") : QStringLiteral("lucide/chevron-right")));
+        body_->setVisible(open || !Folded());
+        if (open && Folded() && !reduced_) UiKit::FadeIn(body_, 120, 0.6);
+    }
+
+    void UpdateBadge() {
+        if (icon_ == nullptr) return;
+        icon_->setPixmap(ToolStateIcon(kind_, UiKit::ThemeManager::ThemeForWidget(this).colors).pixmap(14, 14));
+    }
+
+    void Refresh() {
+        const bool folded = Folded();
+        header_->setVisible(folded);
+        bodyLayout_->setContentsMargins(folded ? 16 : 0, 0, 0, 0);
+        body_->setVisible(!folded || toggle_->isChecked());
+        if (!folded) return;
+        std::array<int, kToolStateKindCount> counts{};
+        const DisclosureRow* running = nullptr;
+        for (const DisclosureRow* row : tools_) {
+            ++counts[static_cast<std::size_t>(row->Kind())];
+            if (row->Kind() == ToolStateKind::Running) running = row;
+        }
+        const auto count = [&counts](ToolStateKind kind) { return counts[static_cast<std::size_t>(kind)]; };
+        QStringList parts;
+        if (!tools_.isEmpty()) parts << QStringLiteral("调用了 %1 个工具").arg(tools_.size());
+        if (changes_ > 0) parts << QStringLiteral("%1 个修改").arg(changes_);
+        if (running != nullptr) parts << running->Title();
+        title_->setText(parts.isEmpty() ? QStringLiteral("工具调用") : parts.join(QStringLiteral(" · ")));
+        // 总体状态：运行中优先，其次失败、未收到结果、已停止；全部成功才算完成。
+        QString text;
+        if (count(ToolStateKind::Running) > 0) { kind_ = ToolStateKind::Running; text = QStringLiteral("运行中…"); }
+        else if (count(ToolStateKind::Error) > 0) { kind_ = ToolStateKind::Error; text = QStringLiteral("失败 %1 个").arg(count(ToolStateKind::Error)); }
+        else if (count(ToolStateKind::UnknownResult) > 0) { kind_ = ToolStateKind::UnknownResult; text = QStringLiteral("未收到结果"); }
+        else if (count(ToolStateKind::Stopped) > 0) { kind_ = ToolStateKind::Stopped; text = QStringLiteral("已停止"); }
+        else if (!tools_.isEmpty() && count(ToolStateKind::Ok) == tools_.size()) { kind_ = ToolStateKind::Ok; text = QStringLiteral("完成"); }
+        else { kind_ = ToolStateKind::Done; text = tools_.isEmpty() ? QString() : QStringLiteral("已结束"); }
+        state_->setText(text);
+        SetStatusProperty(state_, "statusKind", ToolStateKindName(kind_));
+        UpdateBadge();
+        // 出现失败时展开一次；作者之后自己收起则不再强制展开。
+        if (kind_ == ToolStateKind::Error && !userToggled_ && !toggle_->isChecked()) {
+            applying_ = true;
+            toggle_->setChecked(true);
+            applying_ = false;
+        }
+    }
+
+    QFrame* header_ = nullptr;
+    QToolButton* toggle_ = nullptr;
+    QLabel* icon_ = nullptr;
+    UiKit::ElidedLabel* title_ = nullptr;
+    QLabel* state_ = nullptr;
+    QWidget* body_ = nullptr;
+    QVBoxLayout* bodyLayout_ = nullptr;
+    QList<DisclosureRow*> tools_;
+    int changes_ = 0;
+    int rows_ = 0;
+    ToolStateKind kind_ = ToolStateKind::Done;
+    bool userToggled_ = false;
+    bool applying_ = false;
+    bool reduced_ = false;
+    bool retintQueued_ = false;
+};
+
 } // namespace
 
 static_assert(static_cast<int>(ToolStateKind::Done) + 1 == kToolStateKindCount, "计数数组按枚举值下标");
@@ -846,6 +1166,8 @@ struct AgentConversationView::Private {
     QWidget* empty = nullptr;
     QLabel* emptyBadge = nullptr;
     QBoxLayout* suggestions = nullptr;
+    // 会话顶部的单行恢复说明，位于阅读列上方，随内容滚动。
+    UiKit::ElidedLabel* notice = nullptr;
     bool retintQueued = false;
     MessageRow* active = nullptr;
     TextFoldRow* activeThinking = nullptr;
@@ -853,6 +1175,10 @@ struct AgentConversationView::Private {
     QList<DisclosureRow*> changes;
     QList<TextFoldRow*> foldRows;
     QHash<QString, DisclosureRow*> tools;
+    // 当前仍可接收工具行、改动行的工具组；消息、压缩检查点等普通行出现后结束。
+    ToolGroup* openGroup = nullptr;
+    QList<ToolGroup*> groups;
+    QPointer<QWidget> retryRow;
     bool follow = true;
     bool scrollInternal = false;
     bool reduced = false;
@@ -865,6 +1191,7 @@ struct AgentConversationView::Private {
     QSet<QString> frozenTools;
     MessageRow* savedActive = nullptr;
     TextFoldRow* savedThinking = nullptr;
+    ToolGroup* savedGroup = nullptr;
     // 插入前最上面那一行：布局稳定前让它在视口里的位置保持不变。
     QPointer<QWidget> anchorRow;
     int anchorDelta = 0;
@@ -872,12 +1199,29 @@ struct AgentConversationView::Private {
     bool olderAvailable = false;
     bool olderPending = false;
 
+    // 普通行（消息、压缩检查点）结束当前工具组。
     void Add(QWidget* widget) {
+        openGroup = nullptr;
+        Insert(widget);
+    }
+
+    void Insert(QWidget* widget) {
         empty->hide();
         if (prependAt >= 0) flow->insertWidget(prependAt++, widget);
         else flow->addWidget(widget);
         widget->show();
         q->widget()->layout()->activate();
+    }
+
+    // 工具行与改动行归入当前工具组；没有时在当前位置新建一组。
+    ToolGroup* Group() {
+        if (openGroup == nullptr) {
+            openGroup = new ToolGroup(column);
+            openGroup->SetReduced(reduced);
+            groups.append(openGroup);
+            Insert(openGroup);
+        }
+        return openGroup;
     }
 
     [[nodiscard]] int AnchorY() const { return anchorRow->mapTo(canvas, QPoint()).y(); }
@@ -930,6 +1274,19 @@ AgentConversationView::AgentConversationView(QWidget* parent) : QScrollArea(pare
     auto* canvasLayout = new QVBoxLayout(d_->canvas);
     canvasLayout->setSizeConstraint(QLayout::SetNoConstraint);
     canvasLayout->setContentsMargins(16, 18, 16, 24);
+    canvasLayout->setSpacing(4);
+    // 恢复说明与阅读列同宽、同轴，是会话顶部的一行弱化文字，不是横幅。
+    auto* noticeAxis = new QHBoxLayout;
+    noticeAxis->setContentsMargins(0, 0, 0, 0);
+    d_->notice = new UiKit::ElidedLabel(d_->canvas);
+    d_->notice->setObjectName(QStringLiteral("agentHistoryNotice"));
+    d_->notice->setMinimumWidth(0);
+    d_->notice->setMaximumWidth(760);
+    d_->notice->hide();
+    noticeAxis->addStretch();
+    noticeAxis->addWidget(d_->notice, 1);
+    noticeAxis->addStretch();
+    canvasLayout->addLayout(noticeAxis);
     auto* axis = new QHBoxLayout;
     axis->setContentsMargins(0, 0, 0, 0);
     d_->column = new QWidget(d_->canvas);
@@ -1050,7 +1407,9 @@ void AgentConversationView::AppendThinking(const QString& delta, bool finished) 
             QStringLiteral("思考过程"), QStringLiteral("思考中…"), d_->column);
         d_->activeThinking->SetReduced(d_->reduced);
         d_->foldRows.append(d_->activeThinking);
-        d_->Add(d_->activeThinking);
+        // 工具调用之间的思考归入当前工具组，不把同一轮的调用拆成多组。
+        if (d_->openGroup != nullptr) d_->openGroup->AddOther(d_->activeThinking);
+        else d_->Add(d_->activeThinking);
     }
     if (!delta.isEmpty()) d_->activeThinking->AppendContent(delta);
     const qint64 chars = d_->activeThinking->Content().size();
@@ -1091,10 +1450,11 @@ void AgentConversationView::UpdateTool(const QJsonObject& event, const QString& 
     if (d_->prependAt >= 0 && d_->frozenTools.contains(id)) return;
     auto found = d_->tools.find(id);
     if (found == d_->tools.end()) {
-        auto* row = new DisclosureRow(false, d_->column);
+        ToolGroup* group = d_->Group();
+        auto* row = new DisclosureRow(false, group->Body());
         row->navigate = [this](QString kind, QString objectId) { emit NavigateRequested(kind, objectId); };
         row->SetReduced(d_->reduced);
-        d_->Add(row);
+        group->AddTool(row);
         found = d_->tools.insert(id, row);
     }
     found.value()->Update(event, state, duration);
@@ -1104,12 +1464,13 @@ void AgentConversationView::UpdateTool(const QJsonObject& event, const QString& 
 void AgentConversationView::AppendChanges(const QJsonArray& items) {
     for (const auto& value : items) {
         if (!value.isObject()) continue;
-        auto* row = new DisclosureRow(true, d_->column);
+        ToolGroup* group = d_->Group();
+        auto* row = new DisclosureRow(true, group->Body());
         row->navigate = [this](QString kind, QString objectId) { emit NavigateRequested(kind, objectId); };
         row->SetReduced(d_->reduced);
         row->Update(value.toObject(), QStringLiteral("改动"), QString());
         d_->changes.append(row);
-        d_->Add(row);
+        group->AddChange(row);
     }
     emit ContentsChanged();
 }
@@ -1119,20 +1480,70 @@ void AgentConversationView::SetReducedMotion(bool reduced) {
     for (auto* row : d_->tools) row->SetReduced(reduced);
     for (auto* row : d_->changes) row->SetReduced(reduced);
     for (auto* row : d_->foldRows) row->SetReduced(reduced);
+    for (auto* group : d_->groups) group->SetReduced(reduced);
 }
 
 void AgentConversationView::SetContentWidth(int width) {
     d_->contentWidth = std::max(120, width);
     d_->column->setMinimumWidth(0);
-    d_->column->setMaximumWidth(std::max(120, std::min(d_->contentWidth, viewport()->width() - 32)));
+    const int maximum = std::max(120, std::min(d_->contentWidth, viewport()->width() - 32));
+    d_->column->setMaximumWidth(maximum);
+    d_->notice->setMaximumWidth(maximum);
+}
+
+void AgentConversationView::SetHistoryNotice(const QString& text) {
+    d_->notice->setText(text);
+    d_->notice->setVisible(!text.isEmpty());
+}
+
+void AgentConversationView::ShowRetry() {
+    HideRetry();
+    auto* row = new QWidget(d_->column);
+    row->setObjectName(QStringLiteral("agentRetryRow"));
+    row->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    auto* layout = new QHBoxLayout(row);
+    layout->setContentsMargins(2, 0, 2, 0);
+    layout->setSpacing(0);
+    auto* retry = new QPushButton(QStringLiteral("重试"), row);
+    retry->setObjectName(QStringLiteral("agentRetryLink"));
+    retry->setFlat(true);
+    retry->setCursor(Qt::PointingHandCursor);
+    retry->setAccessibleName(QStringLiteral("重新发送上一条任务"));
+    connect(retry, &QPushButton::clicked, this, &AgentConversationView::RetryRequested);
+    layout->addWidget(retry);
+    layout->addStretch();
+    // 总是接在最后一行（失败行）下面，并结束当前工具组。
+    d_->openGroup = nullptr;
+    d_->empty->hide();
+    d_->flow->addWidget(row);
+    row->show();
+    d_->retryRow = row;
+    widget()->layout()->activate();
+    emit ContentsChanged();
+}
+
+void AgentConversationView::EndToolGroup() {
+    d_->openGroup = nullptr;
+}
+
+void AgentConversationView::HideRetry() {
+    if (d_->retryRow.isNull()) return;
+    QWidget* row = d_->retryRow;
+    d_->retryRow = nullptr;
+    d_->flow->removeWidget(row);
+    row->hide();
+    // 可能正处在按钮自己的点击信号里，延迟释放。
+    row->deleteLater();
 }
 
 void AgentConversationView::BeginPrepend() {
     if (d_->prependAt >= 0) return;
     d_->savedActive = d_->active;
     d_->savedThinking = d_->activeThinking;
+    d_->savedGroup = d_->openGroup;
     d_->active = nullptr;
     d_->activeThinking = nullptr;
+    d_->openGroup = nullptr;
     d_->frozenTools = QSet<QString>(d_->tools.keyBegin(), d_->tools.keyEnd());
     d_->prependAt = 1;
     d_->anchorRow = d_->flow->count() > 1 ? d_->flow->itemAt(1)->widget() : nullptr;
@@ -1144,8 +1555,10 @@ void AgentConversationView::EndPrepend() {
     EndMessage();
     d_->active = d_->savedActive;
     d_->activeThinking = d_->savedThinking;
+    d_->openGroup = d_->savedGroup;
     d_->savedActive = nullptr;
     d_->savedThinking = nullptr;
+    d_->savedGroup = nullptr;
     d_->prependAt = -1;
     d_->frozenTools.clear();
     d_->olderPending = false;
@@ -1169,6 +1582,8 @@ void AgentConversationView::Clear() {
     d_->frozenTools.clear();
     d_->savedActive = nullptr;
     d_->savedThinking = nullptr;
+    d_->savedGroup = nullptr;
+    d_->openGroup = nullptr;
     d_->anchorTimer.stop();
     d_->anchorRow = nullptr;
     d_->olderAvailable = false;
@@ -1177,11 +1592,16 @@ void AgentConversationView::Clear() {
     d_->tools.clear();
     d_->changes.clear();
     d_->foldRows.clear();
+    d_->groups.clear();
+    // 重试行在流里时随其它行一起删除；已移出流、等待延迟释放的不再处理。
     while (d_->flow->count() > 1) {
         QLayoutItem* item = d_->flow->takeAt(1);
         delete item->widget();
         delete item;
     }
+    d_->retryRow = nullptr;
+    d_->notice->clear();
+    d_->notice->hide();
     d_->empty->show();
     d_->follow = true;
     emit ContentsChanged();
@@ -1189,11 +1609,18 @@ void AgentConversationView::Clear() {
 
 QString AgentConversationView::toPlainText() const {
     QStringList parts;
-    for (int i = 1; i < d_->flow->count(); ++i) {
-        QWidget* widget = d_->flow->itemAt(i)->widget();
+    const auto append = [&parts](QWidget* widget) {
         if (auto* row = dynamic_cast<MessageRow*>(widget)) parts.append(row->body->Source());
         else if (auto* disclosure = dynamic_cast<DisclosureRow*>(widget)) parts.append(disclosure->PlainText());
         else if (auto* fold = dynamic_cast<TextFoldRow*>(widget)) parts.append(fold->PlainText());
+    };
+    for (int i = 1; i < d_->flow->count(); ++i) {
+        QWidget* widget = d_->flow->itemAt(i)->widget();
+        if (auto* group = dynamic_cast<ToolGroup*>(widget)) {
+            for (QWidget* row : group->Rows()) append(row);
+        } else {
+            append(widget);
+        }
     }
     return parts.join(QStringLiteral("\n\n"));
 }
@@ -1274,6 +1701,8 @@ void AgentConversationView::InspectLayoutDiagnostics() {
         } else if (dynamic_cast<TextFoldRow*>(widget)) {
             row.kind = widget->objectName() == QStringLiteral("agentCompactionRow")
                 ? AgentLayoutRowKind::Change : AgentLayoutRowKind::Tool;
+        } else if (dynamic_cast<ToolGroup*>(widget)) {
+            row.kind = AgentLayoutRowKind::Tool;
         }
         snapshot.rows.append(row);
     }

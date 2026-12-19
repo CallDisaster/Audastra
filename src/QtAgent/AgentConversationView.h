@@ -11,13 +11,13 @@ class QWheelEvent;
 
 namespace War3Map::Agent {
 
-// 工具调用状态的唯一分类：会话工具行与检查栏的圆点、计数共用。“已停止”“未收到结果”不算成功。
+// 工具调用状态的唯一分类：会话工具行与工具组汇总共用。“已停止”“未收到结果”不算成功。
 enum class ToolStateKind { Running, Ok, Error, Stopped, UnknownResult, Done };
 inline constexpr int kToolStateKindCount = 6;
 [[nodiscard]] ToolStateKind ClassifyToolState(const QString& state);
-// 样式表 stateKind / statusKind 属性值：running / ok / error / stopped / unknown / done。
+// 样式表 statusKind 属性值：running / ok / error / stopped / unknown / done。
 [[nodiscard]] QString ToolStateKindName(ToolStateKind kind);
-// 工具调用的简短操作名：已知工具映射为中文操作名，过长的工具说明退回工具名；会话行与检查栏共用。
+// 工具调用的简短操作名：已知工具映射为中文操作名，过长的工具说明退回工具名；工具行与工具组共用。
 [[nodiscard]] QString ShortToolLabel(const QJsonObject& event);
 
 // DSH 的单列会话/行内 disclosure 在 Qt 的原生承接；只呈现事件，不执行工具。
@@ -44,6 +44,13 @@ public:
     void EndPrepend();
     // 还有更早的历史时，滚到顶部附近（或内容不满一屏）会发出 OlderHistoryWanted。
     void SetOlderHistoryAvailable(bool available);
+    // 会话顶部的单行恢复说明；空文本隐藏。Clear 时一并清除。
+    void SetHistoryNotice(const QString& text);
+    // 本轮失败后在末尾显示“重试”；新一轮开始或清空会话时移除。
+    void ShowRetry();
+    void HideRetry();
+    // 结束当前工具组：一轮任务开始或结束时调用，之后的工具调用另起一组，不跨轮合并。
+    void EndToolGroup();
     [[nodiscard]] QString toPlainText() const;
     [[nodiscard]] QTextDocument* ActiveDocument() const;
     [[nodiscard]] int ToolCount() const;
@@ -59,6 +66,8 @@ signals:
     void SuggestionChosen(QString text);
     void LayoutDiagnosticFailed(QString code);
     void OlderHistoryWanted();
+    // 作者点了失败行下方的“重试”；由窗口按发送按钮的同一路径重发上一条任务。
+    void RetryRequested();
 
 protected:
     void resizeEvent(QResizeEvent* event) override;

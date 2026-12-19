@@ -108,7 +108,7 @@ private slots:
     void onlyEnabledModelsCanBeSubmitted();
     void chineseCompositionRemainsEditable();
     void enterSendsShiftEnterBreaksCtrlEnterQueues();
-    void actualChangesAreSeparateFromOutput();
+    void runActivityLineShowsStatusElapsedAndTokens();
     void toolLifecycleDetailsAndNavigation();
     void followChangesJumpsToLastLocatableItem();
     void streamedTextIsBatchedAndDoesNotStealScrolling();
@@ -144,6 +144,11 @@ private slots:
     void olderHistoryPrependsAboveARunningReply();
     void conversationPrependKeepsTheReadingPosition();
     void longStreamedMarkdownRendersWithoutQuadraticStalls();
+    void inspectorIsAbsentAndContextLivesInRingPopover();
+    void sessionListAppearsOncePerMode();
+    void toolGroupFoldsConsecutiveCalls();
+    void toolDetailsAreBuiltLazilyAndRefreshedInPlace();
+    void retryResendsLastPromptAfterFailedRun();
 };
 
 void AgentWindowTests::initTestCase() {
@@ -322,43 +327,71 @@ void AgentWindowTests::enterSendsShiftEnterBreaksCtrlEnterQueues() {
     QCOMPARE(submitted.at(2).at(0).toString(), QStringLiteral("排队二"));
 }
 
-void AgentWindowTests::actualChangesAreSeparateFromOutput() {
+void AgentWindowTests::runActivityLineShowsStatusElapsedAndTokens() {
     AgentWindow window;
     window.SetSettings(TestSettings());
-    auto* added = window.findChild<AnimatedCounter*>(QStringLiteral("agentAddedLines"));
-    auto* removed = window.findChild<AnimatedCounter*>(QStringLiteral("agentRemovedLines"));
-    auto* nodes = window.findChild<AnimatedCounter*>(QStringLiteral("agentTriggerNodes"));
-    auto* files = window.findChild<AnimatedCounter*>(QStringLiteral("agentFiles"));
-    auto* output = window.findChild<AnimatedCounter*>(QStringLiteral("agentOutputCharacters"));
-    QVERIFY(added && removed && nodes && files && output);
-    const QString text = QStringLiteral("正在检查自然语言触发器");
-    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_delta")}, {QStringLiteral("text"), text}});
-    QCOMPARE(output->Value(), qint64(text.size()));
-    QCOMPARE(added->Value(), qint64(0));
+    auto* activity = window.findChild<QWidget*>(QStringLiteral("agentActivity"));
+    auto* status = window.findChild<QLabel*>(QStringLiteral("agentStatus"));
+    auto* elapsed = window.findChild<QLabel*>(QStringLiteral("agentElapsed"));
+    auto* tokens = window.findChild<QLabel*>(QStringLiteral("agentRunTokens"));
+    QVERIFY(activity && status && elapsed && tokens);
+    // 改动与输出计数器已合并为这一行，不再有单独的计数控件。
+    QVERIFY(window.findChildren<AnimatedCounter*>().isEmpty());
+    QCOMPARE(status->text(), QStringLiteral("就绪"));
+    QVERIFY(activity->isHidden());
+    // 运行开始前收到的用量（恢复会话时重发的上一次用量）不算本轮。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("usage")},
+        {QStringLiteral("input_tokens"), 500}, {QStringLiteral("output_tokens"), 50}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+    QVERIFY(!activity->isHidden());
+    QCOMPARE(status->text(), QStringLiteral("运行中"));
+    QVERIFY(!elapsed->isHidden());
+    QVERIFY(tokens->isHidden());
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_delta")},
+        {QStringLiteral("text"), QStringLiteral("正在检查自然语言触发器")}});
+    // 工具结果里的数字不算地图改动。
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("tool_end")},
         {QStringLiteral("id"), QStringLiteral("query")}, {QStringLiteral("success"), true},
         {QStringLiteral("details"), QJsonObject{{QStringLiteral("added_lines"), 999}}}});
-    QCOMPARE(added->Value(), qint64(0));
+    QVERIFY(!activity->toolTip().contains(QStringLiteral("本轮改动")));
+    // 本轮各次模型请求的实际用量累加显示为 ↑输入 ↓输出。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("usage")},
+        {QStringLiteral("input_tokens"), 1200}, {QStringLiteral("output_tokens"), 300}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("usage")},
+        {QStringLiteral("input_tokens"), 2400}, {QStringLiteral("output_tokens"), 100}});
+    QVERIFY(!tokens->isHidden());
+    QCOMPARE(tokens->text(), QStringLiteral("↑3.6K ↓400"));
+    QVERIFY(activity->toolTip().contains(QLocale().toString(3600)));
+    // 实际改动只取 changes 事件里的确切非负整数，进悬停提示。
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("changes")},
         {QStringLiteral("added_lines"), 7}, {QStringLiteral("removed_lines"), 2},
         {QStringLiteral("trigger_nodes"), 3}, {QStringLiteral("files"), 1}});
-    QCOMPARE(added->Value(), qint64(7));
-    QCOMPARE(removed->Value(), qint64(2));
-    QCOMPARE(nodes->Value(), qint64(3));
-    QCOMPARE(files->Value(), qint64(1));
+    QVERIFY(activity->toolTip().contains(QStringLiteral("+7")));
+    QVERIFY(activity->toolTip().contains(QStringLiteral("3 个触发器节点")));
+    QVERIFY(activity->toolTip().contains(QStringLiteral("1 个文件")));
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("changes")},
         {QStringLiteral("trigger_nodes"), 4}});
-    QCOMPARE(nodes->Value(), qint64(7));
+    QVERIFY(activity->toolTip().contains(QStringLiteral("7 个触发器节点")));
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("changes")},
         {QStringLiteral("mode"), QStringLiteral("total")}, {QStringLiteral("trigger_nodes"), 5}});
-    QCOMPARE(nodes->Value(), qint64(5));
+    QVERIFY(activity->toolTip().contains(QStringLiteral("5 个触发器节点")));
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("changes")},
         {QStringLiteral("added_lines"), -100}, {QStringLiteral("files"), 1.5}});
-    QCOMPARE(added->Value(), qint64(7));
-    QCOMPARE(files->Value(), qint64(1));
+    QVERIFY(activity->toolTip().contains(QStringLiteral("+7")));
+    QVERIFY(activity->toolTip().contains(QStringLiteral("1 个文件")));
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("changes")},
         {QStringLiteral("mode"), QStringLiteral("total")}, {QStringLiteral("trigger_nodes"), -1}});
-    QCOMPARE(nodes->Value(), qint64(5));
+    QVERIFY(activity->toolTip().contains(QStringLiteral("5 个触发器节点")));
+    // 本轮结束后结果仍可见；清空会话后回到空闲并隐藏。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), true}});
+    QCOMPARE(status->text(), QStringLiteral("本轮完成"));
+    QVERIFY(!activity->isHidden());
+    QCOMPARE(tokens->text(), QStringLiteral("↑3.6K ↓400"));
+    window.ClearConversation();
+    QCOMPARE(status->text(), QStringLiteral("就绪"));
+    QVERIFY(activity->isHidden());
+    QVERIFY(tokens->isHidden());
+    QVERIFY(!activity->toolTip().contains(QStringLiteral("本轮改动")));
 }
 
 void AgentWindowTests::toolLifecycleDetailsAndNavigation() {
@@ -378,17 +411,19 @@ void AgentWindowTests::toolLifecycleDetailsAndNavigation() {
     auto* state = row->findChild<QLabel*>(QStringLiteral("agentToolState"));
     auto* duration = row->findChild<QLabel*>(QStringLiteral("agentToolDuration"));
     auto* toggle = row->findChild<QToolButton*>(QStringLiteral("agentToolToggle"));
-    auto* tree = row->findChild<QTreeWidget*>(QStringLiteral("agentToolDetails"));
-    auto* details = row->findChild<QPlainTextEdit*>(QStringLiteral("agentInlineDetailPreview"));
     auto* navigate = row->findChild<QPushButton*>(QStringLiteral("agentInlineNavigate"));
-    QVERIFY(state && duration && toggle && tree && details && navigate);
+    QVERIFY(state && duration && toggle && navigate);
     QCOMPARE(state->text(), QStringLiteral("运行中"));
     QVERIFY(!toggle->isChecked());
-    QVERIFY(tree->parentWidget()->isHidden());
+    QVERIFY(!row->findChild<QTreeWidget*>());
     toggle->click();
     QVERIFY(toggle->isChecked());
+    auto* tree = row->findChild<QTreeWidget*>(QStringLiteral("agentToolDetails"));
+    auto* details = row->findChild<QPlainTextEdit*>(QStringLiteral("agentInlineDetailPreview"));
+    QVERIFY(tree && details);
+    QVERIFY(!tree->parentWidget()->isHidden());
     tree->expandAll();
-    auto* argument = FindDetail(tree->topLevelItem(0), QStringLiteral("trigger_id"));
+    auto* argument = FindDetail(tree, QStringLiteral("trigger_id"));
     QVERIFY(argument);
     tree->setCurrentItem(argument);
     QCOMPARE(details->toPlainText(), QStringLiteral("123"));
@@ -413,7 +448,15 @@ void AgentWindowTests::toolLifecycleDetailsAndNavigation() {
                 {QStringLiteral("title"), QStringLiteral("修改动作参数")},
                 {QStringLiteral("before"), QStringLiteral("10")}, {QStringLiteral("after"), QStringLiteral("20")}}}}});
     QCOMPARE(conversation->ChangeCount(), 1);
-    auto* changes = window.findChild<QTreeWidget*>(QStringLiteral("agentChangeDetails"));
+    QVERIFY(!window.findChild<QTreeWidget*>(QStringLiteral("agentChangeDetails")));
+    auto* changeRow = window.findChild<QWidget*>(QStringLiteral("agentInlineChanges"));
+    QVERIFY(changeRow);
+    // 失败的调用让所在工具组保持展开，改动行可直接展开。
+    QVERIFY(changeRow->isVisibleTo(conversation->widget()));
+    auto* changeToggle = changeRow->findChild<QToolButton*>(QStringLiteral("agentChangeToggle"));
+    QVERIFY(changeToggle);
+    changeToggle->click();
+    auto* changes = changeRow->findChild<QTreeWidget*>(QStringLiteral("agentChangeDetails"));
     QVERIFY(changes);
     QVERIFY(FindDetail(changes, QStringLiteral("修改前")));
     QVERIFY(FindDetail(changes, QStringLiteral("修改后")));
@@ -422,8 +465,10 @@ void AgentWindowTests::toolLifecycleDetailsAndNavigation() {
 void AgentWindowTests::followChangesJumpsToLastLocatableItem() {
     AgentWindow window;
     window.SetSettings(TestSettings());
-    auto* follow = window.findChild<QToolButton*>(QStringLiteral("agentFollowChanges"));
+    auto* follow = window.findChild<QAction*>(QStringLiteral("agentFollowChanges"));
     QVERIFY(follow && follow->isCheckable() && !follow->isChecked());
+    auto* placement = window.findChild<QToolButton*>(QStringLiteral("agentPresentation"));
+    QVERIFY(placement && placement->menu() && placement->menu()->actions().contains(follow));
     QSignalSpy toggled(&window, &AgentWindow::FollowChangesChangeRequested);
     QSignalSpy followed(&window, &AgentWindow::FollowRequested);
     QSignalSpy navigated(&window, &AgentWindow::NavigateRequested);
@@ -437,7 +482,7 @@ void AgentWindowTests::followChangesJumpsToLastLocatableItem() {
     window.AppendEvent(batch);
     QCOMPARE(followed.count(), 0);
     // 点开关只发请求，由宿主保存后经 SetSettings 回写。
-    follow->click();
+    follow->trigger();
     QCOMPARE(toggled.count(), 1);
     QVERIFY(toggled.front().at(0).toBool());
     auto settings = TestSettings();
@@ -609,7 +654,10 @@ void AgentWindowTests::presentationRequestsPreserveConversationAndParent() {
     QSignalSpy requests(&window, &AgentWindow::PresentationModeRequested);
     QSignalSpy backs(&window, &AgentWindow::BackRequested);
     QSignalSpy stops(&window, &AgentWindow::StopRequested);
-    for (auto* action : placement->menu()->actions()) action->trigger();
+    for (auto* action : placement->menu()->actions()) {
+        if (action->isSeparator() || action->objectName() == QStringLiteral("agentFollowChanges")) continue;
+        action->trigger();
+    }
     QCOMPARE(requests.count(), 3);
     QCOMPARE(requests.at(0).at(0).value<AgentWindow::PresentationMode>(), AgentWindow::PresentationMode::Page);
     QCOMPARE(requests.at(1).at(0).value<AgentWindow::PresentationMode>(), AgentWindow::PresentationMode::Sidebar);
@@ -664,13 +712,14 @@ void AgentWindowTests::newConversationIsExplicitAndDisabledWhileBusy() {
     auto* conversation = window.findChild<AgentConversationView*>(QStringLiteral("agentConversation"));
     auto* prompt = window.findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt"));
     auto* map = window.findChild<QLabel*>(QStringLiteral("agentActiveMap"));
-    auto* count = window.findChild<AnimatedCounter*>(QStringLiteral("agentTriggerNodes"));
-    QVERIFY(button && conversation && prompt && map && count);
+    auto* activity = window.findChild<QWidget*>(QStringLiteral("agentActivity"));
+    QVERIFY(button && conversation && prompt && map && activity);
     QSignalSpy requested(&window, &AgentWindow::NewConversationRequested);
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_message")},
         {QStringLiteral("text"), QStringLiteral("旧会话内容")}});
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("changes")},
         {QStringLiteral("trigger_nodes"), 3}});
+    QVERIFY(activity->toolTip().contains(QStringLiteral("3 个触发器节点")));
     window.SetBusy(true);
     QVERIFY(!button->isEnabled());
     button->click();
@@ -683,7 +732,7 @@ void AgentWindowTests::newConversationIsExplicitAndDisabledWhileBusy() {
     prompt->setPlainText(QStringLiteral("保留尚未发送的任务草稿"));
     window.ClearConversation();
     QVERIFY(conversation->toPlainText().isEmpty());
-    QCOMPARE(count->Value(), qint64(0));
+    QVERIFY(!activity->toolTip().contains(QStringLiteral("本轮改动")));
     QCOMPARE(prompt->toPlainText(), QStringLiteral("保留尚未发送的任务草稿"));
     QCOMPARE(map->property("mapIdentity").toString(), QStringLiteral("fixture-map-identity"));
     QCOMPARE(requested.count(), 1);
@@ -721,9 +770,11 @@ void AgentWindowTests::restoredHistoryIsVisibleAndNotNewChanges() {
     auto* conversation = window.findChild<AgentConversationView*>(QStringLiteral("agentConversation"));
     auto* notice = window.findChild<QLabel*>(QStringLiteral("agentHistoryNotice"));
     auto* usage = window.findChild<QLabel*>(QStringLiteral("agentUsage"));
-    auto* nodes = window.findChild<AnimatedCounter*>(QStringLiteral("agentTriggerNodes"));
-    auto* output = window.findChild<AnimatedCounter*>(QStringLiteral("agentOutputCharacters"));
-    QVERIFY(conversation && notice && usage && nodes && output);
+    auto* activity = window.findChild<QWidget*>(QStringLiteral("agentActivity"));
+    auto* runTokens = window.findChild<QLabel*>(QStringLiteral("agentRunTokens"));
+    QVERIFY(conversation && notice && usage && activity && runTokens);
+    // 恢复说明是会话顶部的一行弱化文字，不在消息流里占行。
+    QVERIFY(conversation->isAncestorOf(notice));
     QVERIFY(notice->text().contains(QStringLiteral("已恢复本地会话")));
     QVERIFY(!notice->isHidden());
     QVERIFY(conversation->toPlainText().contains(QStringLiteral("<b>保留原事件上下文</b>")));
@@ -732,8 +783,8 @@ void AgentWindowTests::restoredHistoryIsVisibleAndNotNewChanges() {
     auto* messageBody = conversation->findChild<QTextBrowser*>(QStringLiteral("agentMessageBody"));
     QVERIFY(messageBody);
     QVERIFY(messageBody->document()->toHtml().contains(QStringLiteral("&lt;b&gt;")));
-    QCOMPARE(nodes->Value(), qint64(0));
-    QCOMPARE(output->Value(), qint64(0));
+    QVERIFY(!activity->toolTip().contains(QStringLiteral("本轮改动")));
+    QVERIFY(runTokens->isHidden());
     QCOMPARE(conversation->ChangeCount(), 0);
     QCOMPARE(conversation->ToolCount(), 1);
     auto* historyTool = conversation->findChild<QWidget*>(QStringLiteral("agentToolRow"));
@@ -746,7 +797,7 @@ void AgentWindowTests::restoredHistoryIsVisibleAndNotNewChanges() {
         {QStringLiteral("text"), QStringLiteral("本轮新输出")}});
     QTRY_VERIFY_WITH_TIMEOUT(conversation->toPlainText().endsWith(QStringLiteral("本轮新输出")), 1000);
     QVERIFY(conversation->toPlainText().contains(QStringLiteral("历史工具结果：类型登记 3 项。")));
-    QCOMPARE(output->Value(), qint64(QStringLiteral("本轮新输出").size()));
+    QVERIFY(runTokens->isHidden());
 }
 
 void AgentWindowTests::restoredHistoryIsBoundedToRecentMessages() {
@@ -785,15 +836,16 @@ void AgentWindowTests::longToolDetailsDoNotCollapseTheToolNameColumn() {
     QVERIFY(row);
     auto* label = row->findChild<War3Map::UiKit::ElidedLabel*>(QStringLiteral("agentToolTitle"));
     auto* toggle = row->findChild<QToolButton*>(QStringLiteral("agentToolToggle"));
-    auto* details = row->findChild<QTreeWidget*>(QStringLiteral("agentToolDetails"));
     auto* column = window.findChild<QWidget*>(QStringLiteral("agentReadingColumn"));
-    QVERIFY(label && toggle && details && column);
+    QVERIFY(label && toggle && column);
     QCoreApplication::processEvents();
     QVERIFY(!toggle->isChecked());
     QCOMPARE(label->text(), title);
     QVERIFY(label->width() >= 140);
     QVERIFY(row->width() <= column->width());
     toggle->click();
+    auto* details = row->findChild<QTreeWidget*>(QStringLiteral("agentToolDetails"));
+    QVERIFY(details);
     details->expandAll();
     window.SetPresentationMode(AgentWindow::PresentationMode::Sidebar);
     window.resize(420, 950);
@@ -853,10 +905,11 @@ void AgentWindowTests::toolUpdatesPreserveExpandedSelection() {
     auto* row = window.findChild<QWidget*>(QStringLiteral("agentToolRow"));
     QVERIFY(row);
     auto* toggle = row->findChild<QToolButton*>(QStringLiteral("agentToolToggle"));
+    QVERIFY(toggle);
+    toggle->click();
     auto* tree = row->findChild<QTreeWidget*>(QStringLiteral("agentToolDetails"));
     auto* preview = row->findChild<QPlainTextEdit*>(QStringLiteral("agentInlineDetailPreview"));
-    QVERIFY(toggle && tree && preview);
-    toggle->click();
+    QVERIFY(tree && preview);
     tree->expandAll();
     auto* selection = FindDetail(tree, QStringLiteral("trigger_id"));
     QVERIFY(selection);
@@ -892,6 +945,9 @@ void AgentWindowTests::mcpTextResultsShowAsStructuredFields() {
             {QStringLiteral("type"), QStringLiteral("text")}, {QStringLiteral("text"), payload}}}}}}});
     auto* row = window.findChild<QWidget*>(QStringLiteral("agentToolRow"));
     QVERIFY(row);
+    auto* toggle = row->findChild<QToolButton*>(QStringLiteral("agentToolToggle"));
+    QVERIFY(toggle);
+    toggle->click();
     auto* tree = row->findChild<QTreeWidget*>(QStringLiteral("agentToolDetails"));
     auto* preview = row->findChild<QPlainTextEdit*>(QStringLiteral("agentInlineDetailPreview"));
     QVERIFY(tree && preview);
@@ -958,7 +1014,7 @@ void AgentWindowTests::headerControlsStayVisibleAtNarrowWidths() {
         window.resize(width, 820);
         QCoreApplication::processEvents();
         QCOMPARE(window.width(), width);
-        for (const auto* name : {"agentConversations", "agentFollowChanges", "agentNewConversation", "agentPresentation", "agentSettings"}) {
+        for (const auto* name : {"agentConversations", "agentNewConversation", "agentPresentation", "agentSettings"}) {
             auto* button = window.findChild<QToolButton*>(QString::fromLatin1(name));
             QVERIFY(button);
             QVERIFY2(button->isVisible(), name);
@@ -1358,7 +1414,7 @@ void AgentWindowTests::connectorRowsShowOnlyReportedServiceState() {
     settings.disabledTools = {QStringLiteral("objects_delete"), QStringLiteral("removed_tool")};
     window.SetSettings(settings);
     auto* builtin = FindLabel(window, QStringLiteral("编辑器内置工具状态"));
-    auto* mcp = window.findChild<QPushButton*>(QStringLiteral("agentInspectorLinkBtn"));
+    auto* mcp = window.findChild<QPushButton*>(QStringLiteral("agentConnectorLinkBtn"));
     const auto dots = window.findChildren<QLabel*>(QStringLiteral("agentConnectorDot"));
     QVERIFY(builtin && mcp);
     QCOMPARE(dots.size(), 2);
@@ -1445,7 +1501,7 @@ void AgentWindowTests::usageWithoutBreakdownIsNotAttributedToInput() {
     for (auto* label : {input, inputShare, cache, output, remaining, remainingShare}) QCOMPARE(label->text(), QStringLiteral("—"));
     QCOMPARE(fraction->text(), QStringLiteral("暂无用量数据"));
 
-    // 图例色块与检查栏分段条取同一份主题令牌配色。
+    // 图例色块与浮层分段条取同一份主题令牌配色。
     const auto swatches = window.findChildren<QFrame*>(QStringLiteral("agentContextSwatch"));
     QCOMPARE(swatches.size(), 4);
     ContextSegmentBar* bar = nullptr;
@@ -1471,9 +1527,6 @@ void AgentWindowTests::stoppedAndUnresolvedToolsAreNotCountedAsSuccess() {
 
     AgentWindow window;
     window.SetSettings(TestSettings());
-    auto* badge = FindLabel(window, QStringLiteral("工具活动统计"));
-    QVERIFY(badge);
-    QCOMPARE(badge->text(), QStringLiteral("空闲"));
     const auto tool = [](const char* type, const char* id) {
         return QJsonObject{{QStringLiteral("type"), QString::fromLatin1(type)}, {QStringLiteral("id"), QString::fromLatin1(id)},
             {QStringLiteral("tool_name"), QStringLiteral("editor_state")}};
@@ -1481,13 +1534,16 @@ void AgentWindowTests::stoppedAndUnresolvedToolsAreNotCountedAsSuccess() {
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
     window.AppendEvent(tool("tool_start", "ok-1"));
     window.AppendEvent(tool("tool_start", "stop-1"));
-    QCOMPARE(badge->text(), QStringLiteral("运行中 2"));
+    auto* firstState = window.findChild<QLabel*>(QStringLiteral("agentToolGroupState"));
+    QVERIFY(firstState);
+    QCOMPARE(firstState->text(), QStringLiteral("运行中…"));
     QJsonObject succeeded = tool("tool_end", "ok-1");
     succeeded.insert(QStringLiteral("success"), true);
     window.AppendEvent(succeeded);
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("cancelled"), true}});
     // 停止的调用不算完成。
-    QCOMPARE(badge->text(), QStringLiteral("完成 1 · 停止 1"));
+    QCOMPARE(firstState->text(), QStringLiteral("已停止"));
+    QCOMPARE(firstState->property("statusKind").toString(), QStringLiteral("stopped"));
 
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
     window.AppendEvent(tool("tool_start", "lost-1"));
@@ -1495,16 +1551,16 @@ void AgentWindowTests::stoppedAndUnresolvedToolsAreNotCountedAsSuccess() {
     failed.insert(QStringLiteral("success"), false);
     window.AppendEvent(failed);
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}});
-    QCOMPARE(badge->text(), QStringLiteral("完成 1 · 失败 1 · 停止 1 · 无结果 1"));
+    // 每轮的工具各成一组；组汇总与会话工具行用同一分类，失败优先于未收到结果。
+    QStringList groupKinds;
+    for (auto* state : window.findChildren<QLabel*>(QStringLiteral("agentToolGroupState")))
+        groupKinds << state->property("statusKind").toString();
+    groupKinds.sort();
+    QCOMPARE(groupKinds, (QStringList{QStringLiteral("error"), QStringLiteral("stopped")}));
+    QCOMPARE(firstState->text(), QStringLiteral("已停止"));
 
-    // 检查栏圆点与会话工具行用同一分类，停止与未收到结果都不是 ok。
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    QStringList dotKinds;
-    for (auto* dot : window.findChildren<QLabel*>(QStringLiteral("agentInspectorToolDot")))
-        dotKinds << dot->property("stateKind").toString();
-    dotKinds.sort();
+    // 停止与未收到结果都不是 ok。
     const QStringList expected{QStringLiteral("error"), QStringLiteral("ok"), QStringLiteral("stopped"), QStringLiteral("unknown")};
-    QCOMPARE(dotKinds, expected);
     QStringList rowKinds;
     for (auto* state : window.findChildren<QLabel*>(QStringLiteral("agentToolState")))
         rowKinds << state->property("statusKind").toString();
@@ -1561,14 +1617,18 @@ void AgentWindowTests::sharedThemeAndLabelsWithoutHintText() {
     QCOMPARE(sidebar->count(), 1);
     QCOMPARE(sidebar->item(0)->data(Qt::UserRole + 2).toString(), QStringLiteral("时间未知"));
 
-    // 修订行只显示实际修订身份，不拿地图摘要冒充。
-    auto* revision = FindLabel(window, QStringLiteral("地图修订"));
-    QVERIFY(revision);
+    // 地图名在标题栏会话标题后弱化显示；修订身份只取实际身份，摘要只进悬停提示，不另占横幅。
+    auto* map = window.findChild<QLabel*>(QStringLiteral("agentActiveMap"));
+    QVERIFY(map);
+    QVERIFY(!window.findChild<QLabel*>(QStringLiteral("agentMapSummary")));
     window.SetActiveMap(QStringLiteral("测试地图.w3x"), QString());
     window.SetMapSummary(QStringLiteral("已修改 3 项"));
-    QCOMPARE(revision->text(), QStringLiteral("—"));
+    QCOMPARE(map->text(), QStringLiteral("测试地图.w3x"));
+    QVERIFY(map->property("mapIdentity").toString().isEmpty());
+    QVERIFY(map->toolTip().contains(QStringLiteral("已修改 3 项")));
     window.SetActiveMap(QStringLiteral("测试地图.w3x"), QStringLiteral("D:/maps/测试地图.w3x|7"));
-    QCOMPARE(revision->text(), QStringLiteral("D:/maps/测试地图.w3x|7"));
+    QCOMPARE(map->property("mapIdentity").toString(), QStringLiteral("D:/maps/测试地图.w3x|7"));
+    QVERIFY(map->toolTip().contains(QStringLiteral("D:/maps/测试地图.w3x|7")));
 }
 
 void AgentWindowTests::claudeCodeContextBreakdownCacheHitRateAndExternalMcpUi() {
@@ -1617,7 +1677,7 @@ void AgentWindowTests::claudeCodeContextBreakdownCacheHitRateAndExternalMcpUi() 
     QCOMPARE(window.findChildren<QFrame*>(QStringLiteral("agentContextSwatch")).size(), 4);
     QCOMPARE(window.findChildren<QFrame*>(QStringLiteral("agentContextPartSwatch")).size(), 9);
     auto* hitLabel = window.findChild<QLabel*>(QStringLiteral("agentCacheHitRateLabel"));
-    QVERIFY(hitLabel && hitLabel->isVisible());
+    QVERIFY(hitLabel && !hitLabel->isHidden());
     QVERIFY(hitLabel->text().contains(QStringLiteral("75%")));
 
     auto* remainLabel = window.findChild<QLabel*>(QStringLiteral("agentAutocompactRemaining"));
@@ -1629,10 +1689,14 @@ void AgentWindowTests::claudeCodeContextBreakdownCacheHitRateAndExternalMcpUi() 
     compactBtn->click();
     QCOMPARE(compactSpy.size(), qsizetype(1));
 
-    auto* editMemBtn = window.findChild<QPushButton*>(QStringLiteral("agentEditMemoryBtn"));
-    QVERIFY(editMemBtn);
-    editMemBtn->click();
+    // 记忆文件不再常驻显示，用 /memory 打开编辑。
+    QVERIFY(!window.findChild<QPushButton*>(QStringLiteral("agentEditMemoryBtn")));
+    auto* memoryPrompt = window.findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt"));
+    QVERIFY(memoryPrompt);
+    memoryPrompt->setPlainText(QStringLiteral("/memory"));
+    QTest::keyClick(memoryPrompt, Qt::Key_Return);
     QCOMPARE(memorySpy.size(), qsizetype(1));
+    QCOMPARE(memorySpy.front().front().toString(), QStringLiteral("project"));
 
     // 2. 外部 MCP 连接器状态圆点与一键重连
     AgentConnectorStatus status;
@@ -1963,6 +2027,356 @@ void AgentWindowTests::longStreamedMarkdownRendersWithoutQuadraticStalls() {
     const auto allBodies = conversation->findChildren<QTextBrowser*>(QStringLiteral("agentMessageBody"));
     QVERIFY(allBodies.size() >= 2);
     QVERIFY(allBodies.last()->document()->toHtml().contains(QStringLiteral("forge-math:")));
+}
+
+// 右侧检查栏整块移除：上下文用量只在输入框圆环与它的浮层里，压缩会话从浮层进入；MCP 与记忆用斜杠命令。
+void AgentWindowTests::inspectorIsAbsentAndContextLivesInRingPopover() {
+    AgentWindow window;
+    auto settings = TestSettings();
+    settings.providers[0].models[0].contextOverride = 200000;
+    window.SetSettings(settings);
+    window.SetPresentationMode(AgentWindow::PresentationMode::Page);
+    window.resize(1600, 900);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    for (const auto* name : {"agentRightInspector", "agentToggleRightRail", "agentCollapseRightRail", "agentMapSummary",
+             "agentAddedLines", "agentOutputCharacters", "agentEditMemoryBtn", "agentInspectorScroll"}) {
+        QVERIFY2(!window.findChild<QWidget*>(QString::fromLatin1(name)), name);
+    }
+    auto* popup = window.findChild<War3Map::UiKit::PopoverSurface*>(QStringLiteral("agentContextPopover"));
+    QVERIFY(popup);
+    const auto swatches = window.findChildren<QFrame*>(QStringLiteral("agentContextSwatch"));
+    QCOMPARE(swatches.size(), 4);
+    for (auto* swatch : swatches) QVERIFY(popup->isAncestorOf(swatch));
+    const auto bars = window.findChildren<ContextSegmentBar*>();
+    QCOMPARE(bars.size(), 1);
+    QVERIFY(popup->isAncestorOf(bars.front()));
+    auto* compact = window.findChild<QPushButton*>(QStringLiteral("agentCompactSessionBtn"));
+    QVERIFY(compact && popup->isAncestorOf(compact));
+
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("usage")}, {QStringLiteral("available"), true},
+        {QStringLiteral("context_tokens"), 50000}, {QStringLiteral("input_tokens"), 48000},
+        {QStringLiteral("output_tokens"), 2000}});
+    auto* ring = window.findChild<ContextRing*>();
+    QVERIFY(ring);
+    QTest::mouseClick(ring, Qt::LeftButton);
+    QTRY_VERIFY(popup->isVisible());
+    auto* input = FindLabel(window, QStringLiteral("输入上下文 用量"));
+    QVERIFY(input && input->isVisible());
+    QCOMPARE(input->text(), QStringLiteral("48K"));
+    QSignalSpy compactSpy(&window, &AgentWindow::CompactRequested);
+    QVERIFY(compact->isVisible() && compact->isEnabled());
+    compact->click();
+    QCOMPARE(compactSpy.size(), qsizetype(1));
+    QCOMPARE(compactSpy.front().at(0).toString(), QStringLiteral("local-test"));
+    QTRY_VERIFY(!popup->isVisible());
+
+    auto* prompt = window.findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt"));
+    QVERIFY(prompt);
+    QSignalSpy memorySpy(&window, &AgentWindow::EditMemoryRequested);
+    QSignalSpy settingsSpy(&window, &AgentWindow::SettingsRequested);
+    prompt->setPlainText(QStringLiteral("/memory"));
+    QTest::keyClick(prompt, Qt::Key_Return);
+    QCOMPARE(memorySpy.size(), qsizetype(1));
+    // /mcp 打开连接器浮层（实际状态与重连）；本地服务一行再进入设置。
+    auto* connectors = window.findChild<War3Map::UiKit::PopoverSurface*>(QStringLiteral("agentConnectorPopover"));
+    QVERIFY(connectors && !connectors->isVisible());
+    prompt->setPlainText(QStringLiteral("/mcp"));
+    QTest::keyClick(prompt, Qt::Key_Return);
+    QTRY_VERIFY(connectors->isVisible());
+    QVERIFY(prompt->toPlainText().isEmpty());
+    QCOMPARE(settingsSpy.size(), qsizetype(0));
+    auto* link = window.findChild<QPushButton*>(QStringLiteral("agentConnectorLinkBtn"));
+    QVERIFY(link && connectors->isAncestorOf(link));
+    link->click();
+    QCOMPARE(settingsSpy.size(), qsizetype(1));
+    QTRY_VERIFY(!connectors->isVisible());
+}
+
+// 会话列表只出现在一处：整页且够宽时是左栏，其余情况是标题栏的会话浮层按钮，二者从不同时出现。
+void AgentWindowTests::sessionListAppearsOncePerMode() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("conversations")},
+        {QStringLiteral("selected_id"), QStringLiteral("s2")},
+        {QStringLiteral("sessions"), QJsonArray{
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("s1")}, {QStringLiteral("title"), QStringLiteral("会话一")}},
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("s2")}, {QStringLiteral("title"), QStringLiteral("会话二")}}}}});
+    window.SetActiveMap(QStringLiteral("测试地图.w3x"), QStringLiteral("map-identity"));
+    window.SetPresentationMode(AgentWindow::PresentationMode::Page);
+    window.resize(1400, 900);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* rail = window.findChild<QWidget*>(QStringLiteral("agentLeftSidebar"));
+    auto* sessions = window.findChild<QToolButton*>(QStringLiteral("agentConversations"));
+    auto* expand = window.findChild<QToolButton*>(QStringLiteral("agentExpandLeftRail"));
+    auto* collapse = window.findChild<QToolButton*>(QStringLiteral("agentCollapseLeftRail"));
+    auto* title = window.findChild<QLabel*>(QStringLiteral("agentHeaderTitle"));
+    auto* map = window.findChild<QLabel*>(QStringLiteral("agentActiveMap"));
+    QVERIFY(rail && sessions && expand && collapse && title && map);
+    // 标题栏一行：当前会话标题，地图名弱化在后。
+    QCOMPARE(title->text(), QStringLiteral("会话二"));
+    QCOMPARE(map->text(), QStringLiteral("测试地图.w3x"));
+    QCoreApplication::processEvents();
+    QVERIFY(rail->isVisible());
+    QVERIFY(!sessions->isVisible());
+    QVERIFY(!expand->isVisible());
+
+    // 收起左栏后改由标题栏浮层打开会话；再展开则浮层按钮隐藏。
+    collapse->click();
+    QVERIFY(!rail->isVisible());
+    QVERIFY(sessions->isVisible());
+    QVERIFY(expand->isVisible());
+    sessions->click();
+    auto* popup = window.findChild<War3Map::UiKit::PopoverSurface*>(QStringLiteral("agentSessionPopover"));
+    QVERIFY(popup);
+    QTRY_VERIFY(popup->isVisible());
+    auto* list = popup->findChild<QListWidget*>(QStringLiteral("agentSessionList"));
+    QVERIFY(list);
+    QCOMPARE(list->count(), 2);
+    expand->click();
+    QVERIFY(rail->isVisible());
+    QVERIFY(!sessions->isVisible());
+    QTRY_VERIFY(!popup->isVisible());
+
+    const QList<QPair<AgentWindow::PresentationMode, QSize>> cases{
+        {AgentWindow::PresentationMode::Page, QSize(820, 900)},
+        {AgentWindow::PresentationMode::Sidebar, QSize(420, 840)},
+        {AgentWindow::PresentationMode::Detached, QSize(1240, 820)}};
+    for (const auto& [mode, size] : cases) {
+        window.SetPresentationMode(mode);
+        window.resize(size);
+        QTRY_COMPARE_WITH_TIMEOUT(window.size(), size, 1000);
+        QCoreApplication::processEvents();
+        QVERIFY(!rail->isVisible());
+        QVERIFY(sessions->isVisible());
+        QVERIFY(!expand->isVisible());
+    }
+    // 回到整页宽窗口：左栏重新成为唯一的会话列表。
+    window.SetPresentationMode(AgentWindow::PresentationMode::Page);
+    window.resize(1400, 900);
+    QTRY_COMPARE_WITH_TIMEOUT(window.size(), QSize(1400, 900), 1000);
+    QCoreApplication::processEvents();
+    QVERIFY(rail->isVisible());
+    QVERIFY(!sessions->isVisible());
+}
+
+// 一轮回复里连续的工具调用折成一行汇总；展开看各行；失败的调用让组保持展开。
+void AgentWindowTests::toolGroupFoldsConsecutiveCalls() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    window.resize(1024, 840);
+    window.show();
+    auto* conversation = window.findChild<AgentConversationView*>(QStringLiteral("agentConversation"));
+    QVERIFY(conversation);
+    const auto tool = [](const char* type, const char* id, const char* name) {
+        return QJsonObject{{QStringLiteral("type"), QString::fromLatin1(type)}, {QStringLiteral("id"), QString::fromLatin1(id)},
+            {QStringLiteral("tool_name"), QString::fromLatin1(name)}};
+    };
+    const auto finished = [&tool](const char* id, const char* name, bool success) {
+        QJsonObject event = tool("tool_end", id, name);
+        event.insert(QStringLiteral("success"), success);
+        return event;
+    };
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+    window.AppendEvent(tool("tool_start", "q-1", "editor_state"));
+    auto groups = window.findChildren<QFrame*>(QStringLiteral("agentToolGroup"));
+    QCOMPARE(groups.size(), 1);
+    QFrame* first = groups.front();
+    auto* header = first->findChild<QWidget*>(QStringLiteral("agentToolGroupHeader"));
+    auto* body = first->findChild<QWidget*>(QStringLiteral("agentToolGroupBody"));
+    auto* title = first->findChild<QLabel*>(QStringLiteral("agentToolGroupTitle"));
+    auto* state = first->findChild<QLabel*>(QStringLiteral("agentToolGroupState"));
+    auto* toggle = first->findChild<QToolButton*>(QStringLiteral("agentToolGroupToggle"));
+    QVERIFY(header && body && title && state && toggle);
+    // 只有一项时不加组标题，直接是那一行。
+    QVERIFY(header->isHidden());
+    QVERIFY(!body->isHidden());
+
+    window.AppendEvent(finished("q-1", "editor_state", true));
+    window.AppendEvent(tool("tool_start", "v-1", "variables_update"));
+    window.AppendEvent(finished("v-1", "variables_update", true));
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("changes")}, {QStringLiteral("items"), QJsonArray{
+        QJsonObject{{QStringLiteral("kind"), QStringLiteral("variable")}, {QStringLiteral("object_id"), QStringLiteral("udg_a")},
+            {QStringLiteral("title"), QStringLiteral("变量 a")}, {QStringLiteral("before"), QStringLiteral("1")},
+            {QStringLiteral("after"), QStringLiteral("2")}},
+        QJsonObject{{QStringLiteral("kind"), QStringLiteral("trigger")}, {QStringLiteral("object_id"), QStringLiteral("7")},
+            {QStringLiteral("title"), QStringLiteral("初始化")}}}}});
+    // 两项起折成一行：调用数、修改数与总体状态，默认收起。
+    QVERIFY(!header->isHidden());
+    QCOMPARE(title->text(), QStringLiteral("调用了 2 个工具 · 2 个修改"));
+    QCOMPARE(state->text(), QStringLiteral("完成"));
+    QCOMPARE(state->property("statusKind").toString(), QStringLiteral("ok"));
+    QVERIFY(!toggle->isChecked());
+    QVERIFY(body->isHidden());
+    QCOMPARE(conversation->ToolCount(), 2);
+    QCOMPARE(conversation->ChangeCount(), 2);
+    toggle->click();
+    QVERIFY(!body->isHidden());
+    QCOMPARE(body->findChildren<QFrame*>(QStringLiteral("agentToolRow")).size(), 2);
+    QCOMPARE(body->findChildren<QFrame*>(QStringLiteral("agentInlineChanges")).size(), 2);
+    QVERIFY(conversation->toPlainText().contains(QStringLiteral("读取编辑器状态")));
+    QVERIFY(conversation->toPlainText().contains(QStringLiteral("修改变量")));
+    toggle->click();
+    QVERIFY(body->isHidden());
+
+    // 助手正文结束这一组；之后的调用另起一组。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_message")},
+        {QStringLiteral("text"), QStringLiteral("已读取状态，开始修改字段。")}});
+    window.AppendEvent(tool("tool_start", "e-1", "objects_set_fields"));
+    window.AppendEvent(tool("tool_start", "e-2", "objects_set_fields"));
+    groups = window.findChildren<QFrame*>(QStringLiteral("agentToolGroup"));
+    QCOMPARE(groups.size(), 2);
+    QFrame* second = groups.at(0) == first ? groups.at(1) : groups.at(0);
+    auto* secondBody = second->findChild<QWidget*>(QStringLiteral("agentToolGroupBody"));
+    auto* secondTitle = second->findChild<QLabel*>(QStringLiteral("agentToolGroupTitle"));
+    auto* secondState = second->findChild<QLabel*>(QStringLiteral("agentToolGroupState"));
+    auto* secondToggle = second->findChild<QToolButton*>(QStringLiteral("agentToolGroupToggle"));
+    QVERIFY(secondBody && secondTitle && secondState && secondToggle);
+    QVERIFY(secondTitle->text().startsWith(QStringLiteral("调用了 2 个工具")));
+    QCOMPARE(secondState->text(), QStringLiteral("运行中…"));
+    QCOMPARE(secondState->property("statusKind").toString(), QStringLiteral("running"));
+    QVERIFY(secondBody->isHidden());
+    window.AppendEvent(finished("e-1", "objects_set_fields", false));
+    window.AppendEvent(finished("e-2", "objects_set_fields", true));
+    QCOMPARE(secondState->text(), QStringLiteral("失败 1 个"));
+    QCOMPARE(secondState->property("statusKind").toString(), QStringLiteral("error"));
+    QVERIFY(secondToggle->isChecked());
+    QVERIFY(!secondBody->isHidden());
+    // 失败行的目标位置显示错误首行。
+    for (auto* row : secondBody->findChildren<QFrame*>(QStringLiteral("agentToolRow"))) {
+        auto* rowState = row->findChild<QLabel*>(QStringLiteral("agentToolState"));
+        QVERIFY(rowState);
+        if (rowState->text() == QStringLiteral("失败")) {
+            QCOMPARE(row->findChild<QLabel*>(QStringLiteral("agentToolTarget"))->property("statusKind").toString(), QStringLiteral("error"));
+        }
+    }
+    QCOMPARE(state->text(), QStringLiteral("完成"));
+    QVERIFY(body->isHidden());
+    // 本轮结束后，下一轮的调用不并入上一轮的组。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), true}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+    window.AppendEvent(tool("tool_start", "n-1", "editor_state"));
+    QCOMPARE(window.findChildren<QFrame*>(QStringLiteral("agentToolGroup")).size(), 3);
+}
+
+// 工具行默认一行；详情树第一次展开才创建，之后只重建内容有变化的分组。
+void AgentWindowTests::toolDetailsAreBuiltLazilyAndRefreshedInPlace() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("tool_start")}, {QStringLiteral("id"), QStringLiteral("lazy-1")},
+        {QStringLiteral("tool_name"), QStringLiteral("objects_get")},
+        {QStringLiteral("arguments"), QJsonObject{{QStringLiteral("object_id"), QStringLiteral("hfoo")}}}});
+    auto* row = window.findChild<QWidget*>(QStringLiteral("agentToolRow"));
+    QVERIFY(row);
+    QVERIFY(window.findChildren<QTreeWidget*>().isEmpty());
+    QVERIFY(!row->findChild<QPlainTextEdit*>(QStringLiteral("agentInlineDetailPreview")));
+    auto* title = row->findChild<QLabel*>(QStringLiteral("agentToolTitle"));
+    auto* target = row->findChild<QLabel*>(QStringLiteral("agentToolTarget"));
+    auto* toggle = row->findChild<QToolButton*>(QStringLiteral("agentToolToggle"));
+    QVERIFY(title && target && toggle);
+    QCOMPARE(title->text(), QStringLiteral("读取对象字段"));
+    QCOMPARE(target->text(), QStringLiteral("hfoo"));
+    // 收起时持续到达的更新不建树。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("tool_update")}, {QStringLiteral("id"), QStringLiteral("lazy-1")},
+        {QStringLiteral("text"), QStringLiteral("读取中")}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("tool_end")}, {QStringLiteral("id"), QStringLiteral("lazy-1")},
+        {QStringLiteral("success"), true},
+        {QStringLiteral("result"), QJsonObject{{QStringLiteral("名称"), QStringLiteral("步兵")}}}});
+    QVERIFY(window.findChildren<QTreeWidget*>().isEmpty());
+
+    toggle->click();
+    auto* tree = row->findChild<QTreeWidget*>(QStringLiteral("agentToolDetails"));
+    QVERIFY(tree);
+    QCOMPARE(window.findChildren<QTreeWidget*>().size(), 1);
+    auto* name = FindDetail(tree, QStringLiteral("名称"));
+    QVERIFY(name);
+    QCOMPARE(name->text(1), QStringLiteral("步兵"));
+    QTreeWidgetItem* argumentsRoot = nullptr;
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+        if (tree->topLevelItem(i)->text(0) == QStringLiteral("参数")) argumentsRoot = tree->topLevelItem(i);
+    }
+    QVERIFY(argumentsRoot);
+    QTreeWidgetItem* objectItem = FindDetail(argumentsRoot, QStringLiteral("object_id"));
+    QVERIFY(objectItem);
+
+    // 只有结果变化：参数分组的条目原样保留，结果分组就地更新，不换新的树。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("tool_update")}, {QStringLiteral("id"), QStringLiteral("lazy-1")},
+        {QStringLiteral("result"), QJsonObject{{QStringLiteral("名称"), QStringLiteral("骑士")}}}});
+    QCOMPARE(row->findChild<QTreeWidget*>(QStringLiteral("agentToolDetails")), tree);
+    QCOMPARE(FindDetail(argumentsRoot, QStringLiteral("object_id")), objectItem);
+    QCOMPARE(FindDetail(tree, QStringLiteral("名称"))->text(1), QStringLiteral("骑士"));
+
+    // 收起后的更新在下次展开时补上。
+    toggle->click();
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("tool_update")}, {QStringLiteral("id"), QStringLiteral("lazy-1")},
+        {QStringLiteral("result"), QJsonObject{{QStringLiteral("名称"), QStringLiteral("法师")}}}});
+    toggle->click();
+    QCOMPARE(row->findChild<QTreeWidget*>(QStringLiteral("agentToolDetails")), tree);
+    QCOMPARE(FindDetail(tree, QStringLiteral("名称"))->text(1), QStringLiteral("法师"));
+    QCOMPARE(FindDetail(argumentsRoot, QStringLiteral("object_id")), objectItem);
+}
+
+// 本轮失败后错误行下方给出“重试”，按发送按钮的同一路径重发上一条任务；新一轮开始后移除。
+void AgentWindowTests::retryResendsLastPromptAfterFailedRun() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    auto* prompt = window.findChild<QPlainTextEdit*>(QStringLiteral("agentPrompt"));
+    auto* send = window.findChild<QPushButton*>(QStringLiteral("agentSend"));
+    auto* conversation = window.findChild<AgentConversationView*>(QStringLiteral("agentConversation"));
+    QVERIFY(prompt && send && conversation);
+    QSignalSpy submitted(&window, &AgentWindow::PromptSubmitted);
+    const auto retryLink = [&window] {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return window.findChild<QPushButton*>(QStringLiteral("agentRetryLink"));
+    };
+
+    prompt->setPlainText(QStringLiteral("检查初始化事件"));
+    send->click();
+    QCOMPARE(submitted.count(), 1);
+    QVERIFY(!retryLink());
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), QStringLiteral("模型请求失败")}});
+    QVERIFY(!retryLink()); // 本轮尚未结束
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), false}});
+    auto* retry = retryLink();
+    QVERIFY(retry);
+    QVERIFY(!retry->isHidden());
+    QCOMPARE(retry->text(), QStringLiteral("重试"));
+    QVERIFY(conversation->isAncestorOf(retry));
+
+    retry->click();
+    QCOMPARE(submitted.count(), 2);
+    QCOMPARE(submitted.at(1).at(0).toString(), QStringLiteral("检查初始化事件"));
+    QCOMPARE(submitted.at(1).at(1).toString(), QStringLiteral("local-test"));
+    QCOMPARE(submitted.at(1).at(2).toString(), QStringLiteral("enabled-model"));
+    QCOMPARE(conversation->toPlainText().count(QStringLiteral("检查初始化事件")), 2);
+    QVERIFY(!retryLink());
+
+    // 作者停止的任务不给重试。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("cancelled"), true}});
+    QVERIFY(!retryLink());
+
+    // 压缩会话失败不给重试：重试只重发任务。
+    QSignalSpy compactSpy(&window, &AgentWindow::CompactRequested);
+    prompt->setPlainText(QStringLiteral("/compact"));
+    QTest::keyClick(prompt, Qt::Key_Return);
+    QCOMPARE(compactSpy.size(), qsizetype(1));
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("compact_end")}, {QStringLiteral("success"), false}});
+    QVERIFY(!retryLink());
+
+    // 新任务再次失败照常给出重试，重发的是这条新任务。
+    prompt->setPlainText(QStringLiteral("第二个任务"));
+    send->click();
+    QCOMPARE(submitted.count(), 3);
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), false}});
+    retry = retryLink();
+    QVERIFY(retry);
+    // 直接发送新任务同样移除重试链接。
+    prompt->setPlainText(QStringLiteral("第三个任务"));
+    send->click();
+    QCOMPARE(submitted.count(), 4);
+    QVERIFY(!retryLink());
 }
 
 QTEST_MAIN(AgentWindowTests)

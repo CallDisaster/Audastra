@@ -31,8 +31,9 @@ public:
 
     void SetSettings(const AgentSettings& settings);
     void SetActiveMap(QString title, QString identity);
+    // 地图摘要只进标题栏地图名的悬停提示。
     void SetMapSummary(QString summary);
-    // 收到第一次实际状态前，连接器行显示“—”。
+    // 连接器状态在 /mcp 打开的连接器浮层里显示；收到第一次实际状态前各行显示“—”。
     void SetConnectorStatus(const AgentConnectorStatus& status);
     void AppendEvent(const QJsonObject& event);
     void SetBusy(bool busy);
@@ -59,7 +60,7 @@ signals:
     void NavigateRequested(QString kind, QString objectId);
     // 开着“跟随修改”时，每批改动里最后一个能定位的对象；宿主只在编辑区可见时跳过去，不激活窗口。
     void FollowRequested(QString kind, QString objectId);
-    // 头部“跟随修改”开关；由宿主保存设置后经 SetSettings 回写。
+    // 标题栏显示位置菜单里的“跟随修改”开关；由宿主保存设置后经 SetSettings 回写。
     void FollowChangesChangeRequested(bool follow);
     void PresentationModeRequested(War3Map::Agent::AgentWindow::PresentationMode mode);
     void BackRequested();

@@ -2,7 +2,6 @@
 
 #include "AgentConversationView.h"
 #include "AgentSessionStore.h"
-#include "AnimatedCounter.h"
 #include "ComposerWidgets.h"
 #include "TokenMeter.h"
 #include "Fonts/FontLoader.h"
@@ -73,7 +72,8 @@ constexpr qsizetype kMaximumHistoryMessages = 20;
 constexpr qsizetype kHistoryUiEventChunk = 40;
 constexpr qsizetype kMaximumHistoryCharacters = 512 * 1024;
 constexpr qsizetype kMaximumAttachments = 8;
-constexpr qsizetype kMaximumInspectorRows = 5;
+// 整页模式下左侧会话栏出现所需的最小窗口宽度；更窄时会话改用标题栏浮层。
+constexpr int kLeftRailMinimumWidth = 900;
 
 // 输入框左下的访问权限档位。实际能否执行仍由共用工具服务按设置验证。
 struct PermissionLevel {
@@ -156,14 +156,6 @@ QString HistoryText(const QJsonValue& content) {
     return parts.join(QLatin1Char('\n'));
 }
 
-QFrame* MakeInspectorDivider(QWidget* parent) {
-    auto* divider = new QFrame(parent);
-    divider->setObjectName(QStringLiteral("agentInspectorDivider"));
-    divider->setFrameShape(QFrame::NoFrame);
-    divider->setFixedHeight(1);
-    return divider;
-}
-
 // 改动态属性后重新抛光，让样式表的属性选择器生效。
 void SetStyleProperty(QWidget* widget, const char* name, const QVariant& value) {
     if (widget == nullptr) return;
@@ -172,8 +164,8 @@ void SetStyleProperty(QWidget* widget, const char* name, const QVariant& value) 
     widget->style()->polish(widget);
 }
 
-// 清空检查栏列表：旧行先隐藏再延迟删除，不与新行在同一帧里重叠。
-void ClearInspectorRows(QVBoxLayout* layout) {
+// 清空动态列表（连接器浮层的外部服务器行）：旧行先隐藏再延迟删除，不与新行在同一帧里重叠。
+void ClearLayoutRows(QVBoxLayout* layout) {
     while (QLayoutItem* child = layout->takeAt(0)) {
         if (QWidget* widget = child->widget()) {
             widget->hide();
@@ -190,7 +182,7 @@ QString SessionTimeText(const QJsonObject& session) {
 }
 
 // 一次用量事件的实际分解：只有提供商给出的字段才算已知，缓存字段兼容 cache_read_tokens 与 cached_tokens。
-// 弹出卡片、检查栏与两条分段条都从这里取数；输入未知时不拿总量反推输入。
+// 上下文浮层的比例条与分项都从这里取数；输入未知时不拿总量反推输入。
 struct UsageBreakdown {
     bool hasInput = false;
     bool hasCache = false;
@@ -264,11 +256,6 @@ struct AgentWindow::Private {
         QString duration;
         bool finished = false;
     };
-    struct ChangeRecord {
-        QString kind;
-        QString objectId;
-        QString title;
-    };
     struct ContextLegendRow {
         QFrame* swatch = nullptr;
         QLabel* tokens = nullptr;
@@ -279,14 +266,11 @@ struct AgentWindow::Private {
     AgentSettings settings;
     PresentationMode mode = PresentationMode::Detached;
 
-    // 三栏桌面骨架：窄宽度或内嵌侧栏模式下自动折叠左右两栏，保留中央对话与输入胶囊。
+    // 两栏骨架：整页且足够宽时显示左侧会话栏；其余情况只留中央对话与输入胶囊，会话改用标题栏浮层。
     QFrame* leftSidebar = nullptr;
     QFrame* centerWorkspace = nullptr;
-    QFrame* rightInspector = nullptr;
     bool leftRailCollapsed = false;
-    bool rightRailCollapsed = false;
     QToolButton* expandLeftRail = nullptr;
-    QToolButton* toggleRightRail = nullptr;
 
     // 左侧会话与导航栏
     QLabel* brandIcon = nullptr;
@@ -298,59 +282,44 @@ struct AgentWindow::Private {
     QLabel* sidebarStatusDot = nullptr;
     UiKit::ElidedLabel* sidebarAccount = nullptr;
 
-    // 右侧环境与上下文检查栏
-    QLabel* envModeValue = nullptr;
-    UiKit::ElidedLabel* envMapValue = nullptr;
-    UiKit::ElidedLabel* envIdentityValue = nullptr;
-    QToolButton* envPermissionBtn = nullptr;
-    QToolButton* envFollowBtn = nullptr;
-    QLabel* inspectorContextSource = nullptr;
-    QLabel* inspectorContextPercent = nullptr;
-    QLabel* inspectorContextTokens = nullptr;
-    ContextSegmentBar* inspectorSegmentBar = nullptr;
+    // 上下文浮层：用量、分项、窗口构成与手动压缩。上下文用量只在圆环与这里出现。
+    UiKit::PopoverSurface* contextPopover = nullptr;
+    QLabel* contextHeading = nullptr;
+    QLabel* contextSourceBadge = nullptr;
+    ContextSegmentBar* popoverSegmentBar = nullptr;
+    QLabel* contextFraction = nullptr;
+    QLabel* contextTokens = nullptr;
+    QLabel* contextBreakdown = nullptr;
+    QLabel* contextSource = nullptr;
     std::array<ContextLegendRow, 4> contextRows{};
-    QLabel* inspectorCacheSummary = nullptr;
-    QWidget* inspectorCompositionBox = nullptr;
+    QLabel* contextCacheSummary = nullptr;
+    QWidget* contextCompositionBox = nullptr;
     std::array<ContextLegendRow, 9> compositionRows{};
-    QWidget* inspectorMcpToolsSection = nullptr;
-    QToolButton* inspectorMcpToolsToggle = nullptr;
-    QLabel* inspectorMcpToolsCount = nullptr;
-    QWidget* inspectorMcpToolsBody = nullptr;
-    QVBoxLayout* inspectorMcpToolsLayout = nullptr;
-    QWidget* inspectorMemorySection = nullptr;
-    QToolButton* inspectorMemoryToggle = nullptr;
-    QLabel* inspectorMemoryCount = nullptr;
-    QPushButton* inspectorEditMemoryBtn = nullptr;
-    QWidget* inspectorMemoryBody = nullptr;
-    QVBoxLayout* inspectorMemoryLayout = nullptr;
-    QLabel* inspectorAutocompactLeft = nullptr;
-    QPushButton* inspectorCompactBtn = nullptr;
+    QLabel* contextAutocompactLeft = nullptr;
+    QPushButton* contextCompactBtn = nullptr;
     ContextCompositionSnapshot composition;
     bool hasComposition = false;
 
-    QLabel* inspectorBuiltinDot = nullptr;
-    QLabel* inspectorBuiltinState = nullptr;
-    QLabel* inspectorMcpDot = nullptr;
-    QPushButton* inspectorMcpBtn = nullptr;
-    QWidget* inspectorExternalMcpContainer = nullptr;
-    QVBoxLayout* inspectorExternalMcpLayout = nullptr;
-    // 宿主推送的连接器实际状态；推送前连接器行显示“—”。
+    // 连接器浮层（/mcp）：只反映宿主推送的实际状态，推送前显示“—”。
+    UiKit::PopoverSurface* connectorPopover = nullptr;
+    QLabel* connectorBuiltinDot = nullptr;
+    QLabel* connectorBuiltinState = nullptr;
+    QLabel* connectorMcpDot = nullptr;
+    QPushButton* connectorMcpBtn = nullptr;
+    QWidget* connectorExternalContainer = nullptr;
+    QVBoxLayout* connectorExternalLayout = nullptr;
     AgentConnectorStatus connector;
     bool connectorKnown = false;
-    QLabel* inspectorDiffSummary = nullptr;
-    QWidget* inspectorChangesContainer = nullptr;
-    QVBoxLayout* inspectorChangesLayout = nullptr;
-    QLabel* inspectorToolsBadge = nullptr;
-    QWidget* inspectorToolsContainer = nullptr;
-    QVBoxLayout* inspectorToolsLayout = nullptr;
-    QList<ChangeRecord> recentChanges;
-    QStringList toolOrder;
 
-    // 中央会话与输入区（完整保留测试与浮层契约）
+    // 标题栏与会话浮层
     QToolButton* back = nullptr;
-    QToolButton* newConversation = nullptr;
+    UiKit::ElidedLabel* headerTitle = nullptr;
+    UiKit::ElidedLabel* map = nullptr;
+    QString mapSummaryText;
     QToolButton* sessionsButton = nullptr;
-    QToolButton* followButton = nullptr;
+    QToolButton* newConversation = nullptr;
+    QAction* followAction = nullptr;
+    std::array<QAction*, 3> modeActions{};
     UiKit::PopoverSurface* sessionsPopover = nullptr;
     QListWidget* sessionList = nullptr;
     QPushButton* renameSession = nullptr;
@@ -359,22 +328,25 @@ struct AgentWindow::Private {
     QLineEdit* sessionTitle = nullptr;
     QJsonArray sessions;
     QString selectedSession;
-    QLabel* mapSummary = nullptr;
-    std::array<QAction*, 3> modeActions{};
-    UiKit::ElidedLabel* map = nullptr;
-    QLabel* historyNotice = nullptr;
+
+    // 中央会话与输入区
     AgentConversationView* conversation = nullptr;
     QWidget* composerAxis = nullptr;
+    QFrame* composer = nullptr;
     QWidget* activity = nullptr;
     QLabel* activityDot = nullptr;
-    QWidget* changeSummary = nullptr;
-    QWidget* outputSummary = nullptr;
+    QLabel* status = nullptr;
+    QLabel* elapsed = nullptr;
+    QLabel* runTokens = nullptr;
     QWidget* attachmentRow = nullptr;
     QHBoxLayout* attachmentLayout = nullptr;
     QStringList attachments;
     // 运行中按 Ctrl+Enter 排队的消息：本轮正常结束后依次发送；失败或停止时暂停等待作者继续。
     struct QueuedPrompt { QString request, shown; };
     QList<QueuedPrompt> queued;
+    // 最近一次发出的任务；本轮失败后“重试”按发送按钮的同一路径重发。压缩会话不算任务。
+    QueuedPrompt lastPrompt;
+    bool lastRunIsPrompt = false;
     QLabel* queueNotice = nullptr;
     PromptEdit* prompt = nullptr;
     QToolButton* attach = nullptr;
@@ -384,14 +356,6 @@ struct AgentWindow::Private {
     QMenu* thinkingMenu = nullptr;
     QLabel* context = nullptr;
     ContextRing* ring = nullptr;
-    UiKit::PopoverSurface* contextPopover = nullptr;
-    QLabel* contextHeading = nullptr;
-    QLabel* contextSourceBadge = nullptr;
-    ContextSegmentBar* popoverSegmentBar = nullptr;
-    QLabel* contextFraction = nullptr;
-    QLabel* contextTokens = nullptr;
-    QLabel* contextBreakdown = nullptr;
-    QLabel* contextSource = nullptr;
     QJsonObject actualUsage;
     QJsonObject lastRestoredEvent;
     // 恢复的历史快照（界面事件或已过滤的旧格式消息）与已显示的最早下标。
@@ -406,15 +370,13 @@ struct AgentWindow::Private {
     std::array<PermissionOption*, 4> permissionOptions{};
     QPushButton* send = nullptr;
     QPushButton* stop = nullptr;
-    QLabel* status = nullptr;
-    QLabel* elapsed = nullptr;
     QLabel* usage = nullptr;
-    std::array<AnimatedCounter*, 4> counters{};
-    QWidget* changeDetails = nullptr;
-    bool compactSummary = false;
-    AnimatedCounter* output = nullptr;
+    // 本轮实际改动计数（changes 事件），只进活动行的悬停提示；完整改动在会话的改动行里。
     std::array<qint64, 4> totals{};
-    qint64 outputCharacters = 0;
+    // 本轮各次模型请求的实际用量累计；还没有用量事件时不显示。
+    qint64 runInputTokens = 0;
+    qint64 runOutputTokens = 0;
+    bool runHasUsage = false;
     QHash<QString, Tool> tools;
     QTimer flushTimer;
     QTimer elapsedTimer;
@@ -429,7 +391,8 @@ struct AgentWindow::Private {
 
     void Build();
     void BuildLeftSidebar(QHBoxLayout* root);
-    void BuildRightInspector(QHBoxLayout* root);
+    void BuildHeader(QVBoxLayout* centerLayout);
+    void BuildComposer(QVBoxLayout* centerLayout);
     void ApplyAgentStyleSheet();
     void ModelChanged();
     void UpdateThinkingSelector();
@@ -445,9 +408,9 @@ struct AgentWindow::Private {
     void UpdateSummary();
     void UpdatePermissions();
     void UpdateSendIcons();
-    void UpdateInspectorEnvironment();
-    void UpdateInspectorChanges();
-    void UpdateInspectorTools();
+    void UpdateMapLabels();
+    void UpdateHeaderTitle();
+    void UpdateSidebarFooter();
     void UpdateThemeTints();
     void UpdateContextLegendColors();
     void FilterSidebarSessions();
@@ -458,6 +421,8 @@ struct AgentWindow::Private {
     void Queue();
     bool TakePrompt(QueuedPrompt& out);
     void Dispatch(const QueuedPrompt& prompt);
+    void Retry();
+    void RequestCompact();
     void UpdateQueue(bool paused = false);
     void ContinueQueue(bool resumable);
     void SetStatus(const QString& text, bool failed = false);
@@ -475,6 +440,8 @@ struct AgentWindow::Private {
     void UpdateSessions();
     void BuildContextPopover();
     void UpdateContext();
+    void BuildConnectorPopover();
+    void UpdateConnectors();
 };
 
 void AgentWindow::Private::BuildLeftSidebar(QHBoxLayout* root) {
@@ -628,440 +595,6 @@ void AgentWindow::Private::BuildLeftSidebar(QHBoxLayout* root) {
     root->addWidget(leftSidebar);
 }
 
-void AgentWindow::Private::BuildRightInspector(QHBoxLayout* root) {
-    rightInspector = new QFrame(q);
-    rightInspector->setObjectName(QStringLiteral("agentRightInspector"));
-    rightInspector->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
-    auto* railLayout = new QVBoxLayout(rightInspector);
-    railLayout->setContentsMargins(0, 0, 0, 0);
-    railLayout->setSpacing(0);
-
-    auto* railHeader = new QFrame(rightInspector);
-    railHeader->setObjectName(QStringLiteral("agentRightRailHeader"));
-    railHeader->setFixedHeight(42);
-    auto* railHeaderLayout = new QHBoxLayout(railHeader);
-    railHeaderLayout->setContentsMargins(14, 0, 8, 0);
-    railHeaderLayout->setSpacing(6);
-    auto* title = new QLabel(QStringLiteral("状态与上下文"), railHeader);
-    title->setObjectName(QStringLiteral("agentRailTitle"));
-    railHeaderLayout->addWidget(title, 1);
-    auto* collapseRight = new QToolButton(railHeader);
-    collapseRight->setObjectName(QStringLiteral("agentCollapseRightRail"));
-    collapseRight->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/panel-right")));
-    collapseRight->setIconSize(QSize(15, 15));
-    collapseRight->setToolTip(QStringLiteral("收起检查栏"));
-    collapseRight->setAccessibleName(QStringLiteral("收起检查栏"));
-    collapseRight->setCursor(Qt::PointingHandCursor);
-    QObject::connect(collapseRight, &QToolButton::clicked, q, [this] {
-        rightRailCollapsed = true;
-        UpdateGeometry();
-    });
-    railHeaderLayout->addWidget(collapseRight);
-    railLayout->addWidget(railHeader);
-
-    auto* scroll = new QScrollArea(rightInspector);
-    scroll->setObjectName(QStringLiteral("agentInspectorScroll"));
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    auto* body = new QWidget(scroll);
-    body->setObjectName(QStringLiteral("agentInspectorBody"));
-    auto* sections = new QVBoxLayout(body);
-    sections->setContentsMargins(14, 12, 14, 16);
-    sections->setSpacing(12);
-
-    // 1. 环境
-    {
-        auto* heading = new QLabel(QStringLiteral("环境"), body);
-        heading->setObjectName(QStringLiteral("agentInspectorHeading"));
-        sections->addWidget(heading);
-
-        auto* envBox = new QVBoxLayout;
-        envBox->setContentsMargins(0, 0, 0, 0);
-        envBox->setSpacing(7);
-
-        auto addIconRow = [&](const QString& iconName, QWidget* primary, QWidget* trailing = nullptr) {
-            auto* row = new QHBoxLayout;
-            row->setContentsMargins(0, 0, 0, 0);
-            row->setSpacing(8);
-            auto* icon = new QLabel(body);
-            icon->setFixedSize(14, 14);
-            icon->setAlignment(Qt::AlignCenter);
-            icon->setPixmap(UiKit::SvgIcon(iconName).pixmap(14, 14));
-            row->addWidget(icon);
-            row->addWidget(primary, 1);
-            if (trailing) row->addWidget(trailing);
-            envBox->addLayout(row);
-        };
-
-        auto* hostLabel = new QLabel(QStringLiteral("本机编辑器"), body);
-        hostLabel->setObjectName(QStringLiteral("agentInspectorLabel"));
-        envModeValue = new QLabel(QStringLiteral("独立窗口"), body);
-        envModeValue->setObjectName(QStringLiteral("agentInspectorMuted"));
-        addIconRow(QStringLiteral("lucide/app-window"), hostLabel, envModeValue);
-
-        envMapValue = new UiKit::ElidedLabel(QStringLiteral("新会话"), body);
-        envMapValue->setObjectName(QStringLiteral("agentInspectorLabel"));
-        envMapValue->setMinimumWidth(0);
-        envMapValue->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        addIconRow(QStringLiteral("lucide/map"), envMapValue);
-
-        envIdentityValue = new UiKit::ElidedLabel(QStringLiteral("—"), body);
-        envIdentityValue->setObjectName(QStringLiteral("agentInspectorMuted"));
-        envIdentityValue->setAccessibleName(QStringLiteral("地图修订"));
-        envIdentityValue->setFont(UiKit::MonoFont(11));
-        envIdentityValue->setMinimumWidth(0);
-        envIdentityValue->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        addIconRow(QStringLiteral("lucide/git-branch"), envIdentityValue);
-
-        auto* permLabel = new QLabel(QStringLiteral("访问权限"), body);
-        permLabel->setObjectName(QStringLiteral("agentInspectorLabel"));
-        envPermissionBtn = new QToolButton(body);
-        envPermissionBtn->setObjectName(QStringLiteral("agentEnvPermissionPill"));
-        envPermissionBtn->setPopupMode(QToolButton::InstantPopup);
-        envPermissionBtn->setCursor(Qt::PointingHandCursor);
-        envPermissionBtn->setFixedHeight(22);
-        addIconRow(QStringLiteral("lucide/lock"), permLabel, envPermissionBtn);
-
-        auto* followLabel = new QLabel(QStringLiteral("跟随修改"), body);
-        followLabel->setObjectName(QStringLiteral("agentInspectorLabel"));
-        envFollowBtn = new QToolButton(body);
-        envFollowBtn->setObjectName(QStringLiteral("agentEnvFollowSwitch"));
-        envFollowBtn->setCheckable(true);
-        envFollowBtn->setCursor(Qt::PointingHandCursor);
-        envFollowBtn->setFixedHeight(22);
-        QObject::connect(envFollowBtn, &QToolButton::clicked, q, [this](bool checked) {
-            emit q->FollowChangesChangeRequested(checked);
-        });
-        addIconRow(QStringLiteral("lucide/eye"), followLabel, envFollowBtn);
-
-        sections->addLayout(envBox);
-    }
-
-    sections->addWidget(MakeInspectorDivider(body));
-
-    // 2. 上下文
-    {
-        auto* headRow = new QHBoxLayout;
-        headRow->setContentsMargins(0, 0, 0, 0);
-        auto* heading = new QLabel(QStringLiteral("上下文"), body);
-        heading->setObjectName(QStringLiteral("agentInspectorHeading"));
-        headRow->addWidget(heading);
-        headRow->addStretch();
-        inspectorContextSource = new QLabel(body);
-        inspectorContextSource->setObjectName(QStringLiteral("agentInspectorMuted"));
-        headRow->addWidget(inspectorContextSource);
-        sections->addLayout(headRow);
-
-        auto* metricRow = new QHBoxLayout;
-        metricRow->setContentsMargins(0, 0, 0, 0);
-        inspectorContextPercent = new QLabel(QStringLiteral("暂无用量"), body);
-        inspectorContextPercent->setObjectName(QStringLiteral("agentInspectorPrimaryValue"));
-        metricRow->addWidget(inspectorContextPercent);
-        metricRow->addStretch();
-        inspectorContextTokens = new QLabel(QStringLiteral("—"), body);
-        inspectorContextTokens->setObjectName(QStringLiteral("agentInspectorMuted"));
-        inspectorContextTokens->setFont(UiKit::MonoFont(11));
-        metricRow->addWidget(inspectorContextTokens);
-        sections->addLayout(metricRow);
-
-        inspectorSegmentBar = new ContextSegmentBar(body);
-        sections->addWidget(inspectorSegmentBar);
-
-        // 色块颜色与分段条同取 ResolveContextSegmentColors，见 UpdateContextLegendColors。
-        constexpr std::array<const char*, 4> kLegendLabels{"输入上下文", "缓存命中", "模型输出", "剩余空间"};
-        auto* legendBox = new QVBoxLayout;
-        legendBox->setContentsMargins(0, 2, 0, 0);
-        legendBox->setSpacing(5);
-        for (std::size_t i = 0; i < kLegendLabels.size(); ++i) {
-            auto* row = new QHBoxLayout;
-            row->setContentsMargins(0, 0, 0, 0);
-            row->setSpacing(7);
-            auto* swatch = new QFrame(body);
-            swatch->setObjectName(QStringLiteral("agentContextSwatch"));
-            swatch->setFixedSize(7, 7);
-            row->addWidget(swatch);
-            const QString legend = QString::fromUtf8(kLegendLabels[i]);
-            auto* name = new QLabel(legend, body);
-            name->setObjectName(QStringLiteral("agentInspectorMuted"));
-            row->addWidget(name, 1);
-            auto* tok = new QLabel(QStringLiteral("—"), body);
-            tok->setObjectName(QStringLiteral("agentInspectorMuted"));
-            tok->setAccessibleName(legend + QStringLiteral(" 用量"));
-            tok->setFont(UiKit::MonoFont(11));
-            tok->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-            row->addWidget(tok);
-            auto* pct = new QLabel(QStringLiteral("—"), body);
-            pct->setObjectName(QStringLiteral("agentInspectorLabel"));
-            pct->setAccessibleName(legend + QStringLiteral(" 占比"));
-            pct->setFont(UiKit::MonoFont(11));
-            pct->setFixedWidth(40);
-            pct->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-            row->addWidget(pct);
-            contextRows[i] = {swatch, tok, pct};
-            legendBox->addLayout(row);
-        }
-        sections->addLayout(legendBox);
-
-        inspectorCacheSummary = new QLabel(body);
-        inspectorCacheSummary->setObjectName(QStringLiteral("agentCacheHitRateLabel"));
-        inspectorCacheSummary->setFont(UiKit::MonoFont(11));
-        inspectorCacheSummary->hide();
-        sections->addWidget(inspectorCacheSummary);
-
-        // Claude Code 风格上下文窗口真实构成拆解（分项使用独立色块名 agentContextPartSwatch，保留原 4 项契约）。
-        inspectorCompositionBox = new QWidget(body);
-        inspectorCompositionBox->setObjectName(QStringLiteral("agentCompositionContainer"));
-        auto* compLayout = new QVBoxLayout(inspectorCompositionBox);
-        compLayout->setContentsMargins(0, 4, 0, 0);
-        compLayout->setSpacing(5);
-
-        auto* compHeader = new QLabel(QStringLiteral("窗口构成"), inspectorCompositionBox);
-        compHeader->setObjectName(QStringLiteral("agentInspectorHeading"));
-        compLayout->addWidget(compHeader);
-
-        constexpr std::array<const char*, 9> kPartNames{
-            "消息历史", "内置工具", "MCP 工具", "系统提示词",
-            "技能", "MCP 服务说明", "记忆文件", "自动压缩缓冲", "可用剩余"
-        };
-        for (std::size_t i = 0; i < kPartNames.size(); ++i) {
-            auto* row = new QHBoxLayout;
-            row->setContentsMargins(0, 0, 0, 0);
-            row->setSpacing(7);
-            auto* swatch = new QFrame(inspectorCompositionBox);
-            swatch->setObjectName(QStringLiteral("agentContextPartSwatch"));
-            swatch->setFixedSize(7, 7);
-            row->addWidget(swatch);
-            const QString partTitle = QString::fromUtf8(kPartNames[i]);
-            auto* name = new QLabel(partTitle, inspectorCompositionBox);
-            name->setObjectName(QStringLiteral("agentInspectorMuted"));
-            row->addWidget(name, 1);
-            auto* tok = new QLabel(QStringLiteral("—"), inspectorCompositionBox);
-            tok->setObjectName(QStringLiteral("agentInspectorMuted"));
-            tok->setAccessibleName(partTitle + QStringLiteral(" 构成用量"));
-            tok->setFont(UiKit::MonoFont(11));
-            tok->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-            row->addWidget(tok);
-            auto* pct = new QLabel(QStringLiteral("—"), inspectorCompositionBox);
-            pct->setObjectName(QStringLiteral("agentInspectorLabel"));
-            pct->setFont(UiKit::MonoFont(11));
-            pct->setFixedWidth(40);
-            pct->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-            row->addWidget(pct);
-            compositionRows[i] = {swatch, tok, pct};
-            compLayout->addLayout(row);
-        }
-
-        // 可展开 MCP 工具明细（对齐 Claude Code 右栏 MCP 工具列表）
-        inspectorMcpToolsSection = new QWidget(inspectorCompositionBox);
-        auto* mcpSecLayout = new QVBoxLayout(inspectorMcpToolsSection);
-        mcpSecLayout->setContentsMargins(0, 4, 0, 0);
-        mcpSecLayout->setSpacing(3);
-        auto* mcpHead = new QHBoxLayout;
-        mcpHead->setContentsMargins(0, 0, 0, 0);
-        mcpHead->setSpacing(4);
-        inspectorMcpToolsToggle = new QToolButton(inspectorMcpToolsSection);
-        inspectorMcpToolsToggle->setObjectName(QStringLiteral("agentMcpToolsFoldToggle"));
-        inspectorMcpToolsToggle->setText(QStringLiteral("▸ MCP 工具"));
-        inspectorMcpToolsToggle->setCheckable(true);
-        inspectorMcpToolsToggle->setCursor(Qt::PointingHandCursor);
-        mcpHead->addWidget(inspectorMcpToolsToggle);
-        mcpHead->addStretch();
-        inspectorMcpToolsCount = new QLabel(QStringLiteral("0"), inspectorMcpToolsSection);
-        inspectorMcpToolsCount->setObjectName(QStringLiteral("agentInspectorMuted"));
-        inspectorMcpToolsCount->setFont(UiKit::MonoFont(11));
-        mcpHead->addWidget(inspectorMcpToolsCount);
-        mcpSecLayout->addLayout(mcpHead);
-        inspectorMcpToolsBody = new QWidget(inspectorMcpToolsSection);
-        inspectorMcpToolsLayout = new QVBoxLayout(inspectorMcpToolsBody);
-        inspectorMcpToolsLayout->setContentsMargins(8, 2, 0, 2);
-        inspectorMcpToolsLayout->setSpacing(3);
-        inspectorMcpToolsBody->hide();
-        mcpSecLayout->addWidget(inspectorMcpToolsBody);
-        QObject::connect(inspectorMcpToolsToggle, &QToolButton::toggled, q, [this](bool open) {
-            inspectorMcpToolsToggle->setText(open ? QStringLiteral("▾ MCP 工具") : QStringLiteral("▸ MCP 工具"));
-            inspectorMcpToolsBody->setVisible(open);
-        });
-        inspectorMcpToolsSection->hide();
-        compLayout->addWidget(inspectorMcpToolsSection);
-
-        // 可展开记忆文件明细 + 快速编辑入口
-        inspectorMemorySection = new QWidget(inspectorCompositionBox);
-        auto* memSecLayout = new QVBoxLayout(inspectorMemorySection);
-        memSecLayout->setContentsMargins(0, 4, 0, 0);
-        memSecLayout->setSpacing(3);
-        auto* memHead = new QHBoxLayout;
-        memHead->setContentsMargins(0, 0, 0, 0);
-        memHead->setSpacing(4);
-        inspectorMemoryToggle = new QToolButton(inspectorMemorySection);
-        inspectorMemoryToggle->setObjectName(QStringLiteral("agentMemoryFilesFoldToggle"));
-        inspectorMemoryToggle->setText(QStringLiteral("▾ 记忆文件"));
-        inspectorMemoryToggle->setCheckable(true);
-        inspectorMemoryToggle->setChecked(true);
-        inspectorMemoryToggle->setCursor(Qt::PointingHandCursor);
-        memHead->addWidget(inspectorMemoryToggle);
-        memHead->addStretch();
-        inspectorEditMemoryBtn = new QPushButton(QStringLiteral("编辑"), inspectorMemorySection);
-        inspectorEditMemoryBtn->setObjectName(QStringLiteral("agentEditMemoryBtn"));
-        inspectorEditMemoryBtn->setCursor(Qt::PointingHandCursor);
-        QObject::connect(inspectorEditMemoryBtn, &QPushButton::clicked, q, [this] {
-            emit q->EditMemoryRequested(QStringLiteral("project"));
-        });
-        memHead->addWidget(inspectorEditMemoryBtn);
-        inspectorMemoryCount = new QLabel(QStringLiteral("0"), inspectorMemorySection);
-        inspectorMemoryCount->setObjectName(QStringLiteral("agentInspectorMuted"));
-        inspectorMemoryCount->setFont(UiKit::MonoFont(11));
-        memHead->addWidget(inspectorMemoryCount);
-        memSecLayout->addLayout(memHead);
-        inspectorMemoryBody = new QWidget(inspectorMemorySection);
-        inspectorMemoryLayout = new QVBoxLayout(inspectorMemoryBody);
-        inspectorMemoryLayout->setContentsMargins(8, 2, 0, 2);
-        inspectorMemoryLayout->setSpacing(3);
-        memSecLayout->addWidget(inspectorMemoryBody);
-        QObject::connect(inspectorMemoryToggle, &QToolButton::toggled, q, [this](bool open) {
-            inspectorMemoryToggle->setText(open ? QStringLiteral("▾ 记忆文件") : QStringLiteral("▸ 记忆文件"));
-            inspectorMemoryBody->setVisible(open);
-        });
-        compLayout->addWidget(inspectorMemorySection);
-
-        inspectorCompositionBox->hide();
-        sections->addWidget(inspectorCompositionBox);
-
-        // 底部自动压缩余量与手动「压缩会话」按钮
-        auto* compactFooter = new QHBoxLayout;
-        compactFooter->setContentsMargins(0, 4, 0, 0);
-        compactFooter->setSpacing(6);
-        inspectorAutocompactLeft = new QLabel(QStringLiteral("距自动压缩 —"), body);
-        inspectorAutocompactLeft->setObjectName(QStringLiteral("agentAutocompactRemaining"));
-        inspectorAutocompactLeft->setFont(UiKit::MonoFont(11));
-        compactFooter->addWidget(inspectorAutocompactLeft, 1);
-        inspectorCompactBtn = new QPushButton(QStringLiteral("压缩会话"), body);
-        inspectorCompactBtn->setObjectName(QStringLiteral("agentCompactSessionBtn"));
-        inspectorCompactBtn->setCursor(Qt::PointingHandCursor);
-        inspectorCompactBtn->setFixedHeight(22);
-        QObject::connect(inspectorCompactBtn, &QPushButton::clicked, q, [this] {
-            if (busy || !settings.aiEnabled) return;
-            const QVariantMap selected = models ? models->currentData().toMap() : QVariantMap{};
-            emit q->CompactRequested(
-                selected.value(QStringLiteral("provider_id")).toString(),
-                selected.value(QStringLiteral("model_id")).toString());
-        });
-        compactFooter->addWidget(inspectorCompactBtn);
-        sections->addLayout(compactFooter);
-    }
-
-    sections->addWidget(MakeInspectorDivider(body));
-
-    // 3. 连接器
-    {
-        auto* heading = new QLabel(QStringLiteral("连接器"), body);
-        heading->setObjectName(QStringLiteral("agentInspectorHeading"));
-        sections->addWidget(heading);
-
-        auto* connBox = new QVBoxLayout;
-        connBox->setContentsMargins(0, 0, 0, 0);
-        connBox->setSpacing(7);
-
-        auto* row1 = new QHBoxLayout;
-        row1->setContentsMargins(0, 0, 0, 0);
-        row1->setSpacing(8);
-        inspectorBuiltinDot = new QLabel(body);
-        inspectorBuiltinDot->setObjectName(QStringLiteral("agentConnectorDot"));
-        inspectorBuiltinDot->setFixedSize(7, 7);
-        row1->addWidget(inspectorBuiltinDot);
-        auto* builtinTitle = new QLabel(QStringLiteral("编辑器内置工具"), body);
-        builtinTitle->setObjectName(QStringLiteral("agentInspectorLabel"));
-        row1->addWidget(builtinTitle, 1);
-        inspectorBuiltinState = new QLabel(QStringLiteral("—"), body);
-        inspectorBuiltinState->setObjectName(QStringLiteral("agentInspectorMuted"));
-        inspectorBuiltinState->setAccessibleName(QStringLiteral("编辑器内置工具状态"));
-        row1->addWidget(inspectorBuiltinState);
-        connBox->addLayout(row1);
-
-        auto* row2 = new QHBoxLayout;
-        row2->setContentsMargins(0, 0, 0, 0);
-        row2->setSpacing(8);
-        inspectorMcpDot = new QLabel(body);
-        inspectorMcpDot->setObjectName(QStringLiteral("agentConnectorDot"));
-        inspectorMcpDot->setFixedSize(7, 7);
-        row2->addWidget(inspectorMcpDot);
-        auto* mcpTitle = new QLabel(QStringLiteral("MCP 本地服务"), body);
-        mcpTitle->setObjectName(QStringLiteral("agentInspectorLabel"));
-        row2->addWidget(mcpTitle, 1);
-        inspectorMcpBtn = new QPushButton(QStringLiteral("—"), body);
-        inspectorMcpBtn->setObjectName(QStringLiteral("agentInspectorLinkBtn"));
-        inspectorMcpBtn->setAccessibleName(QStringLiteral("MCP 本地服务设置"));
-        inspectorMcpBtn->setCursor(Qt::PointingHandCursor);
-        QObject::connect(inspectorMcpBtn, &QPushButton::clicked, q, &AgentWindow::SettingsRequested);
-        row2->addWidget(inspectorMcpBtn);
-        connBox->addLayout(row2);
-
-        inspectorExternalMcpContainer = new QWidget(body);
-        inspectorExternalMcpContainer->setObjectName(QStringLiteral("agentInspectorListContainer"));
-        inspectorExternalMcpLayout = new QVBoxLayout(inspectorExternalMcpContainer);
-        inspectorExternalMcpLayout->setContentsMargins(0, 2, 0, 0);
-        inspectorExternalMcpLayout->setSpacing(6);
-        connBox->addWidget(inspectorExternalMcpContainer);
-
-        sections->addLayout(connBox);
-    }
-
-    sections->addWidget(MakeInspectorDivider(body));
-
-    // 4. 更改
-    {
-        auto* headRow = new QHBoxLayout;
-        headRow->setContentsMargins(0, 0, 0, 0);
-        auto* heading = new QLabel(QStringLiteral("更改"), body);
-        heading->setObjectName(QStringLiteral("agentInspectorHeading"));
-        headRow->addWidget(heading);
-        headRow->addStretch();
-        inspectorDiffSummary = new QLabel(QStringLiteral("无改动"), body);
-        inspectorDiffSummary->setObjectName(QStringLiteral("agentInspectorMuted"));
-        inspectorDiffSummary->setFont(UiKit::MonoFont(11));
-        headRow->addWidget(inspectorDiffSummary);
-        sections->addLayout(headRow);
-
-        inspectorChangesContainer = new QWidget(body);
-        inspectorChangesContainer->setObjectName(QStringLiteral("agentInspectorListContainer"));
-        inspectorChangesLayout = new QVBoxLayout(inspectorChangesContainer);
-        inspectorChangesLayout->setContentsMargins(0, 0, 0, 0);
-        inspectorChangesLayout->setSpacing(5);
-        sections->addWidget(inspectorChangesContainer);
-    }
-
-    sections->addWidget(MakeInspectorDivider(body));
-
-    // 5. 工具活动
-    {
-        auto* headRow = new QHBoxLayout;
-        headRow->setContentsMargins(0, 0, 0, 0);
-        auto* heading = new QLabel(QStringLiteral("工具活动"), body);
-        heading->setObjectName(QStringLiteral("agentInspectorHeading"));
-        headRow->addWidget(heading);
-        headRow->addStretch();
-        inspectorToolsBadge = new QLabel(QStringLiteral("空闲"), body);
-        inspectorToolsBadge->setObjectName(QStringLiteral("agentInspectorMuted"));
-        inspectorToolsBadge->setAccessibleName(QStringLiteral("工具活动统计"));
-        inspectorToolsBadge->setFont(UiKit::MonoFont(11));
-        headRow->addWidget(inspectorToolsBadge);
-        sections->addLayout(headRow);
-
-        inspectorToolsContainer = new QWidget(body);
-        inspectorToolsContainer->setObjectName(QStringLiteral("agentInspectorListContainer"));
-        inspectorToolsLayout = new QVBoxLayout(inspectorToolsContainer);
-        inspectorToolsLayout->setContentsMargins(0, 0, 0, 0);
-        inspectorToolsLayout->setSpacing(5);
-        sections->addWidget(inspectorToolsContainer);
-    }
-
-    sections->addStretch(1);
-    scroll->setWidget(body);
-    railLayout->addWidget(scroll, 1);
-
-    root->addWidget(rightInspector);
-}
-
 void AgentWindow::Private::Build() {
     q->setObjectName(QStringLiteral("agentWindow"));
     q->setWindowTitle(QStringLiteral("AI 工作区 — Audastra"));
@@ -1083,6 +616,43 @@ void AgentWindow::Private::Build() {
     centerLayout->setContentsMargins(0, 0, 0, 0);
     centerLayout->setSpacing(0);
 
+    BuildHeader(centerLayout);
+
+    conversation = new AgentConversationView(centerWorkspace);
+    QObject::connect(conversation, &AgentConversationView::NavigateRequested, q, &AgentWindow::NavigateRequested);
+    QObject::connect(conversation, &AgentConversationView::OlderHistoryWanted, q, [this] { LoadOlderHistory(); });
+    QObject::connect(conversation, &AgentConversationView::RetryRequested, q, [this] { Retry(); });
+    QObject::connect(conversation, &AgentConversationView::SuggestionChosen, q, [this](const QString& text) {
+        if (busy) return;
+        prompt->setPlainText(text);
+        QTextCursor cursor = prompt->textCursor();
+        cursor.movePosition(QTextCursor::End);
+        prompt->setTextCursor(cursor);
+        prompt->setFocus();
+    });
+    centerLayout->addWidget(conversation, 1);
+
+    BuildComposer(centerLayout);
+    root->addWidget(centerWorkspace, 1);
+
+    BuildSessionPopover();
+    BuildConnectorPopover();
+    ApplyAgentStyleSheet();
+    UpdateThemeTints();
+
+    flushTimer.setInterval(40);
+    flushTimer.setSingleShot(true);
+    QObject::connect(&flushTimer, &QTimer::timeout, q, [this] { Flush(); });
+    elapsedTimer.setInterval(1000);
+    QObject::connect(&elapsedTimer, &QTimer::timeout, q, [this] { UpdateElapsed(); });
+
+    UpdateConnectors();
+    UpdateMapLabels();
+    UpdateSummary();
+}
+
+void AgentWindow::Private::BuildHeader(QVBoxLayout* centerLayout) {
+    // 标题栏只有一行：会话栏开关、会话标题（地图名弱化在后）、会话浮层、新建、显示位置菜单、设置。
     auto* header = new QFrame(centerWorkspace);
     header->setObjectName(QStringLiteral("agentConversationHeader"));
     header->setFixedHeight(42);
@@ -1114,11 +684,14 @@ void AgentWindow::Private::Build() {
     QObject::connect(back, &QToolButton::clicked, q, &AgentWindow::BackRequested);
     headerLayout->addWidget(back);
 
-    auto* title = new QLabel(QStringLiteral("AI"), header);
-    title->setObjectName(QStringLiteral("agentHeaderTitle"));
-    headerLayout->addWidget(title);
+    headerTitle = new UiKit::ElidedLabel(QStringLiteral("新会话"), header);
+    headerTitle->setObjectName(QStringLiteral("agentHeaderTitle"));
+    headerTitle->setMinimumWidth(0);
+    headerTitle->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    headerLayout->addWidget(headerTitle);
 
-    map = new UiKit::ElidedLabel(QStringLiteral("新会话"), header);
+    // 地图名只用剩余宽度；文字为空时仍占位，让右侧按钮靠右。
+    map = new UiKit::ElidedLabel(header);
     map->setObjectName(QStringLiteral("agentActiveMap"));
     map->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     map->setMinimumWidth(0);
@@ -1135,16 +708,6 @@ void AgentWindow::Private::Build() {
     });
     headerLayout->addWidget(sessionsButton);
 
-    followButton = new QToolButton(header);
-    followButton->setObjectName(QStringLiteral("agentFollowChanges"));
-    followButton->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/eye")));
-    followButton->setIconSize(QSize(16, 16));
-    followButton->setCheckable(true);
-    followButton->setToolTip(QStringLiteral("跟随修改"));
-    followButton->setAccessibleName(QStringLiteral("跟随修改"));
-    QObject::connect(followButton, &QToolButton::clicked, q, [this](bool checked) { emit q->FollowChangesChangeRequested(checked); });
-    headerLayout->addWidget(followButton);
-
     newConversation = new QToolButton(header);
     newConversation->setObjectName(QStringLiteral("agentNewConversation"));
     newConversation->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/plus")));
@@ -1159,6 +722,7 @@ void AgentWindow::Private::Build() {
     presentation->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/square")));
     presentation->setIconSize(QSize(15, 15));
     presentation->setToolTip(QStringLiteral("显示位置"));
+    presentation->setAccessibleName(QStringLiteral("显示位置"));
     presentation->setPopupMode(QToolButton::InstantPopup);
     auto* menu = new QMenu(presentation);
     const std::array<QString, 3> labels{QStringLiteral("整页"), QStringLiteral("侧栏"), QStringLiteral("独立窗口")};
@@ -1170,6 +734,12 @@ void AgentWindow::Private::Build() {
         const PresentationMode requested = modes[i];
         QObject::connect(action, &QAction::triggered, q, [this, requested] { emit q->PresentationModeRequested(requested); });
     }
+    menu->addSeparator();
+    // “跟随修改”只发请求，由宿主保存设置后经 SetSettings 回写勾选状态。
+    followAction = menu->addAction(QStringLiteral("跟随修改"));
+    followAction->setObjectName(QStringLiteral("agentFollowChanges"));
+    followAction->setCheckable(true);
+    QObject::connect(followAction, &QAction::triggered, q, [this](bool checked) { emit q->FollowChangesChangeRequested(checked); });
     presentation->setMenu(menu);
     headerLayout->addWidget(presentation);
 
@@ -1182,51 +752,10 @@ void AgentWindow::Private::Build() {
     QObject::connect(settingsButton, &QToolButton::clicked, q, &AgentWindow::SettingsRequested);
     headerLayout->addWidget(settingsButton);
 
-    toggleRightRail = new QToolButton(header);
-    toggleRightRail->setObjectName(QStringLiteral("agentToggleRightRail"));
-    toggleRightRail->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/panel-right")));
-    toggleRightRail->setIconSize(QSize(16, 16));
-    toggleRightRail->setCheckable(true);
-    toggleRightRail->setToolTip(QStringLiteral("状态与上下文检查栏"));
-    toggleRightRail->setAccessibleName(QStringLiteral("状态与上下文检查栏"));
-    toggleRightRail->setCursor(Qt::PointingHandCursor);
-    toggleRightRail->hide();
-    QObject::connect(toggleRightRail, &QToolButton::clicked, q, [this](bool checked) {
-        rightRailCollapsed = !checked;
-        UpdateGeometry();
-    });
-    headerLayout->addWidget(toggleRightRail);
-
     centerLayout->addWidget(header);
+}
 
-    mapSummary = new QLabel(centerWorkspace);
-    mapSummary->setObjectName(QStringLiteral("agentMapSummary"));
-    mapSummary->setContentsMargins(16, 5, 16, 5);
-    mapSummary->setWordWrap(true);
-    mapSummary->hide();
-    centerLayout->addWidget(mapSummary);
-
-    historyNotice = new QLabel(centerWorkspace);
-    historyNotice->setObjectName(QStringLiteral("agentHistoryNotice"));
-    historyNotice->setTextFormat(Qt::PlainText);
-    historyNotice->setWordWrap(true);
-    historyNotice->setContentsMargins(16, 6, 16, 6);
-    historyNotice->hide();
-    centerLayout->addWidget(historyNotice);
-
-    conversation = new AgentConversationView(centerWorkspace);
-    QObject::connect(conversation, &AgentConversationView::NavigateRequested, q, &AgentWindow::NavigateRequested);
-    QObject::connect(conversation, &AgentConversationView::OlderHistoryWanted, q, [this] { LoadOlderHistory(); });
-    QObject::connect(conversation, &AgentConversationView::SuggestionChosen, q, [this](const QString& text) {
-        if (busy) return;
-        prompt->setPlainText(text);
-        QTextCursor cursor = prompt->textCursor();
-        cursor.movePosition(QTextCursor::End);
-        prompt->setTextCursor(cursor);
-        prompt->setFocus();
-    });
-    centerLayout->addWidget(conversation, 1);
-
+void AgentWindow::Private::BuildComposer(QVBoxLayout* centerLayout) {
     auto* composerContainer = new QWidget(centerWorkspace);
     composerContainer->setObjectName(QStringLiteral("agentComposerContainer"));
     auto* centered = new QHBoxLayout(composerContainer);
@@ -1242,80 +771,40 @@ void AgentWindow::Private::Build() {
     centered->addWidget(composerAxis, 1);
     centered->addStretch();
 
-    // 输入框上方的活动行：运行状态、耗时，右侧为本轮改动计数。空闲且无改动时隐藏。
-    auto* summary = new QWidget(composerAxis);
-    summary->setObjectName(QStringLiteral("agentChangeSummary"));
-    activity = summary;
-    auto* summaryLayout = new QHBoxLayout(summary);
-    summaryLayout->setContentsMargins(12, 0, 12, 0);
-    summaryLayout->setSpacing(6);
-    activityDot = new QLabel(summary);
+    // 输入框上方的活动行：状态圆点、状态、耗时与本轮累计用量，一行弱化文字；空闲时隐藏。
+    activity = new QWidget(composerAxis);
+    activity->setObjectName(QStringLiteral("agentActivity"));
+    auto* activityLayout = new QHBoxLayout(activity);
+    activityLayout->setContentsMargins(12, 0, 12, 0);
+    activityLayout->setSpacing(8);
+    activityDot = new QLabel(activity);
     activityDot->setObjectName(QStringLiteral("agentActivityDot"));
     activityDot->setFixedSize(7, 7);
-    summaryLayout->addWidget(activityDot);
-    status = new QLabel(QStringLiteral("就绪"), summary);
+    activityLayout->addWidget(activityDot);
+    auto* statusLabel = new UiKit::ElidedLabel(QStringLiteral("就绪"), activity);
+    statusLabel->setMinimumWidth(0);
+    statusLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    status = statusLabel;
     status->setObjectName(QStringLiteral("agentStatus"));
-    summaryLayout->addWidget(status);
-    elapsed = new QLabel(QStringLiteral("—"), summary);
+    activityLayout->addWidget(status);
+    elapsed = new QLabel(QStringLiteral("—"), activity);
     elapsed->setObjectName(QStringLiteral("agentElapsed"));
     elapsed->setFont(UiKit::MonoFont(12));
-    summaryLayout->addWidget(elapsed);
-    summaryLayout->addStretch();
-    changeSummary = new QWidget(summary);
-    auto* changesLayout = new QHBoxLayout(changeSummary);
-    changesLayout->setContentsMargins(0, 0, 0, 0);
-    changesLayout->setSpacing(3);
-    const std::array<QString, 4> names{QStringLiteral("agentAddedLines"), QStringLiteral("agentRemovedLines"),
-        QStringLiteral("agentTriggerNodes"), QStringLiteral("agentFiles")};
-    for (std::size_t i = 0; i < counters.size(); ++i) {
-        counters[i] = new AnimatedCounter(changeSummary);
-        counters[i]->SetMinimumDigits(1);
-        counters[i]->setObjectName(names[i]);
-        counters[i]->setFont(UiKit::MonoFont(12));
-    }
-    auto* plus = new QLabel(QStringLiteral("+"), changeSummary);
-    plus->setObjectName(QStringLiteral("agentAddedSign"));
-    changesLayout->addWidget(plus);
-    changesLayout->addWidget(counters[0]);
-    changesLayout->addSpacing(4);
-    auto* minus = new QLabel(QStringLiteral("−"), changeSummary);
-    minus->setObjectName(QStringLiteral("agentRemovedSign"));
-    changesLayout->addWidget(minus);
-    changesLayout->addWidget(counters[1]);
-    // 节点与文件计数在窄侧栏里收起，只留增删行数；完整数字在修改面板里。
-    changeDetails = new QWidget(changeSummary);
-    auto* detailsLayout = new QHBoxLayout(changeDetails);
-    detailsLayout->setContentsMargins(10, 0, 0, 0);
-    detailsLayout->setSpacing(3);
-    counters[2]->setParent(changeDetails);
-    counters[3]->setParent(changeDetails);
-    detailsLayout->addWidget(counters[2]);
-    detailsLayout->addWidget(new QLabel(QStringLiteral("个触发器节点"), changeDetails));
-    detailsLayout->addSpacing(10);
-    detailsLayout->addWidget(counters[3]);
-    detailsLayout->addWidget(new QLabel(QStringLiteral("个文件"), changeDetails));
-    changesLayout->addWidget(changeDetails);
-    summaryLayout->addWidget(changeSummary);
-    outputSummary = new QWidget(summary);
-    auto* outputLayout = new QHBoxLayout(outputSummary);
-    outputLayout->setContentsMargins(10, 0, 0, 0);
-    outputLayout->setSpacing(3);
-    outputLayout->addWidget(new QLabel(QStringLiteral("输出"), outputSummary));
-    output = new AnimatedCounter(outputSummary);
-    output->SetMinimumDigits(1);
-    output->setObjectName(QStringLiteral("agentOutputCharacters"));
-    output->setToolTip(QStringLiteral("模型实际流式输出字符，与地图/文件改动分开"));
-    outputLayout->addWidget(output);
-    outputLayout->addWidget(new QLabel(QStringLiteral("字"), outputSummary));
-    summaryLayout->addWidget(outputSummary);
-    axis->addWidget(summary);
+    activityLayout->addWidget(elapsed);
+    runTokens = new QLabel(activity);
+    runTokens->setObjectName(QStringLiteral("agentRunTokens"));
+    runTokens->setFont(UiKit::MonoFont(12));
+    runTokens->hide();
+    activityLayout->addWidget(runTokens);
+    activityLayout->addStretch();
+    axis->addWidget(activity);
 
-    auto* card = new QFrame(composerAxis);
-    card->setObjectName(QStringLiteral("agentComposer"));
-    auto* cardLayout = new QVBoxLayout(card);
+    composer = new QFrame(composerAxis);
+    composer->setObjectName(QStringLiteral("agentComposer"));
+    auto* cardLayout = new QVBoxLayout(composer);
     cardLayout->setContentsMargins(14, 11, 10, 9);
     cardLayout->setSpacing(8);
-    attachmentRow = new QWidget(card);
+    attachmentRow = new QWidget(composer);
     attachmentRow->setObjectName(QStringLiteral("agentAttachments"));
     attachmentLayout = new QHBoxLayout(attachmentRow);
     attachmentLayout->setContentsMargins(0, 0, 0, 0);
@@ -1323,7 +812,7 @@ void AgentWindow::Private::Build() {
     attachmentLayout->addStretch();
     attachmentRow->hide();
     cardLayout->addWidget(attachmentRow);
-    prompt = new PromptEdit(card);
+    prompt = new PromptEdit(composer);
     prompt->setObjectName(QStringLiteral("agentPrompt"));
     prompt->setPlaceholderText(QStringLiteral("描述要完成的地图工作…"));
     prompt->setAccessibleName(QStringLiteral("地图任务输入"));
@@ -1333,7 +822,7 @@ void AgentWindow::Private::Build() {
     prompt->queue = [this] { Queue(); };
     prompt->resized = [this] { UpdatePromptHeight(); };
     QObject::connect(prompt, &QPlainTextEdit::textChanged, q, [this] { UpdateAvailability(); UpdatePromptHeight(); });
-    queueNotice = new QLabel(card);
+    queueNotice = new QLabel(composer);
     queueNotice->setObjectName(QStringLiteral("agentQueueNotice"));
     queueNotice->setTextFormat(Qt::RichText);
     queueNotice->hide();
@@ -1352,7 +841,7 @@ void AgentWindow::Private::Build() {
     controls->setContentsMargins(0, 0, 0, 0);
     controls->setSpacing(6);
 
-    attach = new QToolButton(card);
+    attach = new QToolButton(composer);
     attach->setObjectName(QStringLiteral("agentAttach"));
     attach->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/plus")));
     attach->setIconSize(QSize(16, 16));
@@ -1363,7 +852,7 @@ void AgentWindow::Private::Build() {
     QObject::connect(attach, &QToolButton::clicked, q, [this] { ChooseAttachments(); });
     controls->addWidget(attach);
 
-    permissions = new QToolButton(card);
+    permissions = new QToolButton(composer);
     permissions->setObjectName(QStringLiteral("agentPermissions"));
     permissions->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     permissions->setIconSize(QSize(14, 14));
@@ -1405,7 +894,7 @@ void AgentWindow::Private::Build() {
     controls->addWidget(permissions);
     controls->addStretch();
 
-    models = new QComboBox(card);
+    models = new QComboBox(composer);
     models->setObjectName(QStringLiteral("agentModel"));
     models->setFixedHeight(30);
     models->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -1414,7 +903,7 @@ void AgentWindow::Private::Build() {
     models->setAccessibleName(QStringLiteral("当前 AI 模型"));
     QObject::connect(models, qOverload<int>(&QComboBox::currentIndexChanged), q, [this] { ModelChanged(); });
     controls->addWidget(models);
-    addModel = new QToolButton(card);
+    addModel = new QToolButton(composer);
     addModel->setObjectName(QStringLiteral("agentAddModel"));
     addModel->setText(QStringLiteral("选择模型"));
     addModel->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/chevron-down")));
@@ -1427,7 +916,7 @@ void AgentWindow::Private::Build() {
     QObject::connect(addModel, &QToolButton::clicked, q, &AgentWindow::SettingsRequested);
     controls->addWidget(addModel);
 
-    thinkingEffort = new QToolButton(card);
+    thinkingEffort = new QToolButton(composer);
     thinkingEffort->setObjectName(QStringLiteral("agentThinkingEffort"));
     thinkingEffort->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/sparkles")));
     thinkingEffort->setIconSize(QSize(13, 13));
@@ -1443,21 +932,21 @@ void AgentWindow::Private::Build() {
     thinkingEffort->hide();
     controls->addWidget(thinkingEffort);
 
-    // 数值标签保留给辅助技术与测试；界面上由圆环与右侧上下文分段栏呈现。
-    context = new QLabel(card);
+    // 数值标签保留给辅助技术与测试；界面上由圆环与它的浮层呈现。
+    context = new QLabel(composer);
     context->setObjectName(QStringLiteral("agentContext"));
     context->hide();
-    usage = new QLabel(QStringLiteral("上下文用量未提供"), card);
+    usage = new QLabel(QStringLiteral("上下文用量未提供"), composer);
     usage->setObjectName(QStringLiteral("agentUsage"));
     usage->hide();
-    ring = new ContextRing(card);
+    ring = new ContextRing(composer);
     BuildContextPopover();
     QObject::connect(ring, &ContextRing::Activated, q, [this] {
         UpdateContext();
         contextPopover->ToggleAnchored(ring, UiKit::PopoverSurface::PreferredSide::Above, Qt::AlignHCenter);
     });
     controls->addWidget(ring);
-    stop = new QPushButton(card);
+    stop = new QPushButton(composer);
     stop->setObjectName(QStringLiteral("agentStop"));
     stop->setIconSize(QSize(12, 12));
     stop->setFixedSize(30, 30);
@@ -1473,7 +962,7 @@ void AgentWindow::Private::Build() {
         emit q->StopRequested();
     });
     controls->addWidget(stop);
-    send = new QPushButton(card);
+    send = new QPushButton(composer);
     send->setObjectName(QStringLiteral("agentSend"));
     send->setIconSize(QSize(16, 16));
     send->setFixedSize(30, 30);
@@ -1482,28 +971,8 @@ void AgentWindow::Private::Build() {
     QObject::connect(send, &QPushButton::clicked, q, [this] { Submit(); });
     controls->addWidget(send);
     cardLayout->addLayout(controls);
-    axis->addWidget(card);
+    axis->addWidget(composer);
     centerLayout->addWidget(composerContainer);
-
-    root->addWidget(centerWorkspace, 1);
-
-    BuildRightInspector(root);
-    if (envPermissionBtn) envPermissionBtn->setMenu(permissionMenu);
-
-    BuildSessionPopover();
-    ApplyAgentStyleSheet();
-    UpdateThemeTints();
-
-    flushTimer.setInterval(40);
-    flushTimer.setSingleShot(true);
-    QObject::connect(&flushTimer, &QTimer::timeout, q, [this] { Flush(); });
-    elapsedTimer.setInterval(1000);
-    QObject::connect(&elapsedTimer, &QTimer::timeout, q, [this] { UpdateElapsed(); });
-
-    UpdateInspectorChanges();
-    UpdateInspectorTools();
-    UpdateInspectorEnvironment();
-    UpdateSummary();
 }
 
 void AgentWindow::Private::ApplyAgentStyleSheet() {
@@ -1526,15 +995,17 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
     const QString amber = UiKit::ToCss(c.amber);
     const QString red = UiKit::ToCss(c.red);
 
+    // 颜色只取主题令牌：%1 bg、%2 panel、%3 raised、%4 hover、%5 line、%6 text、%7 textBody、%8 muted、
+    // %9 dim、%10 accent、%11 accentSoft、%12 accentLine、%13 selection、%14 amber、%15 red。
+    // 多参数 arg() 按占位符编号的先后对应参数，不按编号对位：每一段都必须用到 %1–%15 全部占位符。
     QString qss;
-    qss.reserve(7200);
+    qss.reserve(7600);
+    // 左侧会话栏与两个浮层（上下文、连接器）。
     qss += QStringLiteral(
         "QWidget#agentWindow { background:%1; color:%6; }"
         "QFrame#agentLeftSidebar { background:%1; border:0; border-right:1px solid %5; }"
-        "QFrame#agentRightInspector { background:%1; border:0; border-left:1px solid %5; }"
         "QFrame#agentCenterWorkspace { background:%2; border:0; }"
-        "QFrame#agentLeftRailHeader, QFrame#agentRightRailHeader {"
-        " background:%1; border:0; border-bottom:1px solid %5; }"
+        "QFrame#agentLeftRailHeader { background:%1; border:0; border-bottom:1px solid %5; }"
         "QFrame#agentSidebarFooter { background:%1; border:0; border-top:1px solid %5; }"
         "QLabel#agentRailTitle { font-size:12px; font-weight:600; color:%7; }"
         "QPushButton#agentSidebarNew {"
@@ -1555,86 +1026,59 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QLabel#agentSidebarStatusDot { border-radius:3px; background:%9; }"
         "QLabel#agentSidebarStatusDot[ready=\"true\"] { background:%10; }"
         "QLabel#agentSidebarAccount { font-size:12px; color:%8; }"
-        "QToolButton#agentCollapseLeftRail, QToolButton#agentCollapseRightRail, QToolButton#agentSidebarSettings {"
+        "QToolButton#agentCollapseLeftRail, QToolButton#agentSidebarSettings {"
         " border:1px solid transparent; border-radius:6px; background:transparent; padding:0;"
         " min-width:26px; max-width:26px; min-height:26px; max-height:26px; }"
-        "QToolButton#agentCollapseLeftRail:hover, QToolButton#agentCollapseRightRail:hover, QToolButton#agentSidebarSettings:hover {"
-        " background:%3; }"
-        "QScrollArea#agentInspectorScroll, QWidget#agentInspectorBody { background:transparent; border:0; }"
-        "QFrame#agentInspectorDivider { background:%5; border:0; }"
-        "QLabel#agentInspectorHeading { font-size:11px; font-weight:600; color:%8; }"
-        "QLabel#agentInspectorLabel { font-size:12px; color:%7; }"
-        "QLabel#agentInspectorMuted { font-size:12px; color:%8; }"
-        "QLabel#agentInspectorPrimaryValue { font-size:13px; font-weight:600; color:%6; }"
-        "QToolButton#agentEnvPermissionPill {"
-        " background:%3; border:1px solid %5; border-radius:11px; padding:0 9px; font-size:11px; color:%7; }"
-        "QToolButton#agentEnvPermissionPill:hover { background:%4; color:%6; }"
-        "QToolButton#agentEnvPermissionPill[level=\"full\"] { color:%14; border-color:%14; }"
-        "QToolButton#agentEnvPermissionPill::menu-indicator { image:none; width:0; }"
-        "QToolButton#agentEnvFollowSwitch {"
-        " background:%3; border:1px solid %5; border-radius:11px; padding:0 9px; font-size:11px; color:%8; }"
-        "QToolButton#agentEnvFollowSwitch:hover { background:%4; color:%6; }"
-        "QToolButton#agentEnvFollowSwitch:checked { background:%11; border-color:%12; color:%10; font-weight:600; }"
-        "QLabel#agentConnectorDot { border-radius:3px; background:%9; }"
-        "QLabel#agentConnectorDot[active=\"true\"] { background:%10; }"
-        "QLabel#agentExternalMcpDot { border-radius:3px; background:%9; }"
-        "QLabel#agentExternalMcpDot[stateKind=\"active\"] { background:%10; }"
-        "QLabel#agentExternalMcpDot[stateKind=\"warn\"] { background:%14; }"
-        "QLabel#agentExternalMcpDot[stateKind=\"error\"] { background:%15; }"
-        "QPushButton#agentInspectorLinkBtn, QPushButton#agentEditMemoryBtn, QPushButton#agentExternalMcpReconnectBtn {"
-        " border:0; background:transparent; color:%10; font-size:11px; padding:0 2px; }"
-        "QPushButton#agentInspectorLinkBtn:hover, QPushButton#agentEditMemoryBtn:hover, QPushButton#agentExternalMcpReconnectBtn:hover {"
-        " text-decoration:underline; }"
-        "QPushButton#agentExternalMcpReconnectBtn[warn=\"true\"] { color:%14; font-weight:500; }"
-        "QToolButton#agentMcpToolsFoldToggle, QToolButton#agentMemoryFilesFoldToggle {"
-        " border:0; background:transparent; color:%8; font-size:11px; font-weight:600; padding:0; }"
-        "QToolButton#agentMcpToolsFoldToggle:hover, QToolButton#agentMemoryFilesFoldToggle:hover { color:%6; }"
+        "QToolButton#agentCollapseLeftRail:hover, QToolButton#agentSidebarSettings:hover { background:%3; }"
+        "QLabel#agentContextHeading { font-size:12px; color:%8; }"
+        "QLabel#agentContextSourceBadge { font-size:11px; color:%9; }"
+        "QLabel#agentContextFraction { font-size:13px; font-weight:500; color:%6; }"
+        "QLabel#agentContextTokens { font-size:12px; color:%8; }"
+        "QLabel#agentContextSubheading { font-size:11px; font-weight:600; color:%8; }"
+        "QLabel#agentContextLegendName, QLabel#agentContextLegendValue { font-size:12px; color:%8; }"
+        "QLabel#agentContextLegendShare { font-size:12px; color:%7; }"
         "QLabel#agentCacheHitRateLabel, QLabel#agentAutocompactRemaining { font-size:11px; color:%8; }"
         "QPushButton#agentCompactSessionBtn {"
         " background:%3; border:1px solid %5; border-radius:6px; padding:0 8px; font-size:11px; color:%7; }"
         "QPushButton#agentCompactSessionBtn:hover { background:%4; border-color:%12; color:%6; }"
+        "QPushButton#agentCompactSessionBtn:pressed { background:%11; }"
         "QPushButton#agentCompactSessionBtn:disabled { color:%9; background:transparent; }"
-        "QFrame#agentInspectorItemRow {"
-        " background:%2; border:1px solid %5; border-radius:6px; }"
-        "QPushButton#agentInspectorJumpBtn {"
-        " border:0; background:transparent; color:%10; font-size:11px; padding:0 4px; }"
-        "QPushButton#agentInspectorJumpBtn:hover { color:%6; }"
-        "QLabel#agentInspectorToolDot { border-radius:3px; background:%9; }"
-        "QLabel#agentInspectorToolDot[stateKind=\"running\"] { background:%14; }"
-        "QLabel#agentInspectorToolDot[stateKind=\"ok\"] { background:%10; }"
-        "QLabel#agentInspectorToolDot[stateKind=\"error\"] { background:%15; }"
-        "QLabel#agentInspectorToolDot[stateKind=\"stopped\"] { background:transparent; border:1px solid %8; }"
-        "QLabel#agentInspectorToolDot[stateKind=\"unknown\"] { background:transparent; border:1px solid %14; }")
+        "QLabel#agentConnectorLabel { font-size:12px; color:%7; }"
+        "QLabel#agentConnectorState { font-size:12px; color:%8; }"
+        "QLabel#agentConnectorDot, QLabel#agentExternalMcpDot { border-radius:3px; background:%9; }"
+        "QLabel#agentConnectorDot[active=\"true\"], QLabel#agentExternalMcpDot[stateKind=\"active\"] { background:%10; }"
+        "QLabel#agentExternalMcpDot[stateKind=\"warn\"] { background:%14; }"
+        "QLabel#agentExternalMcpDot[stateKind=\"error\"] { background:%15; }"
+        "QPushButton#agentConnectorLinkBtn, QPushButton#agentExternalMcpReconnectBtn {"
+        " border:0; background:transparent; color:%10; font-size:11px; padding:0 2px; }"
+        "QPushButton#agentConnectorLinkBtn:hover, QPushButton#agentExternalMcpReconnectBtn:hover { text-decoration:underline; }"
+        "QPushButton#agentExternalMcpReconnectBtn[warn=\"true\"] { color:%14; font-weight:500; }"
+        "QPushButton#agentExternalMcpReconnectBtn:disabled { color:%9; }")
         .arg(bg, panel, raised, hover, line, text, textBody, muted, dim, accent, accentSoft, accentLine, selection, amber, red);
 
+    // 标题栏、会话与输入区。
     qss += QStringLiteral(
         "QFrame#agentConversationHeader { background:%2; border:0; border-bottom:1px solid %5; }"
         "QLabel#agentHeaderTitle { font-size:13px; font-weight:600; color:%6; padding-left:2px; }"
-        "QLabel#agentActiveMap { font-size:13px; color:%8; padding-left:4px; }"
-        "QLabel#agentHistoryNotice, QLabel#agentMapSummary {"
-        " font-size:12px; color:%8; background:%1; border-bottom:1px solid %5; }"
+        "QLabel#agentActiveMap { font-size:13px; color:%9; padding-left:6px; }"
+        "QLabel#agentHistoryNotice { font-size:12px; color:%9; padding:0 2px 4px 2px; }"
         "QLabel#agentMessageAnnotation { font-size:11px; color:%8; }"
-        "QToolButton#agentBack, QToolButton#agentConversations, QToolButton#agentFollowChanges, QToolButton#agentNewConversation,"
-        " QToolButton#agentPresentation, QToolButton#agentSettings, QToolButton#agentExpandLeftRail, QToolButton#agentToggleRightRail {"
+        "QToolButton#agentBack, QToolButton#agentConversations, QToolButton#agentNewConversation,"
+        " QToolButton#agentPresentation, QToolButton#agentSettings, QToolButton#agentExpandLeftRail {"
         " border:1px solid transparent; border-radius:7px; background:transparent; padding:0;"
         " min-width:30px; max-width:30px; min-height:30px; max-height:30px; }"
-        "QToolButton#agentBack:hover, QToolButton#agentConversations:hover, QToolButton#agentFollowChanges:hover,"
-        " QToolButton#agentNewConversation:hover, QToolButton#agentPresentation:hover,"
-        " QToolButton#agentSettings:hover, QToolButton#agentExpandLeftRail:hover, QToolButton#agentToggleRightRail:hover {"
+        "QToolButton#agentBack:hover, QToolButton#agentConversations:hover, QToolButton#agentNewConversation:hover,"
+        " QToolButton#agentPresentation:hover, QToolButton#agentSettings:hover, QToolButton#agentExpandLeftRail:hover {"
         " background:%3; }"
-        "QToolButton#agentFollowChanges:checked, QToolButton#agentToggleRightRail:checked {"
-        " background:%11; color:%10; border-color:%12; }"
         "QToolButton#agentPresentation::menu-indicator { image:none; width:0; }"
         "QFrame#agentLeftSidebar > QWidget, QListWidget#agentSidebarSessionList QWidget,"
-        " QScrollArea#agentInspectorScroll, QScrollArea#agentInspectorScroll > QWidget#qt_scrollarea_viewport,"
-        " QWidget#agentInspectorBody, QWidget#agentInspectorListContainer, QWidget#agentInspectorListContainer > QWidget,"
         " QScrollArea#agentConversation, QScrollArea#agentConversation > QWidget#qt_scrollarea_viewport,"
         " QWidget#agentConversationCanvas, QWidget#agentReadingColumn, QWidget#agentEmptyState,"
         " QWidget#agentUserTurn, QWidget#agentAssistantTurn, QWidget#agentDisclosureBody,"
         " QFrame#agentToolRow > QWidget, QFrame#agentInlineChanges > QWidget,"
+        " QWidget#agentToolGroupBody, QWidget#agentRetryRow,"
         " QWidget#agentComposerContainer, QWidget#agentComposerAxis,"
-        " QWidget#agentChangeSummary, QWidget#agentChangeSummary QWidget,"
-        " QWidget#agentAttachments { border:0; background:transparent; }"
+        " QWidget#agentActivity, QWidget#agentAttachments { border:0; background:transparent; }"
         "QLabel#agentEmptyBadge { background:%3; border:1px solid %5; border-radius:12px; }"
         "QLabel#agentEmptyTitle { font-size:22px; font-weight:600; color:%6; }"
         "QPushButton#agentSuggestion { border:1px solid %5; border-radius:16px; background:%3;"
@@ -1643,27 +1087,35 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QFrame#agentUserBubble { background:%4; border:1px solid %5; border-radius:16px; }"
         "QFrame#agentAssistantBody { background:transparent; border:0; }"
         "QTextBrowser#agentMessageBody { background:transparent; border:0; padding:0; font-size:14px; color:%7; }"
-        "QFrame#agentToolRow { background:transparent; border:0; border-radius:7px; }"
-        "QFrame#agentToolRow:hover { background:%3; }"
+        "QFrame#agentToolRow, QFrame#agentInlineChanges, QFrame#agentToolGroupHeader {"
+        " background:transparent; border:0; border-radius:7px; }"
+        "QFrame#agentToolRow:hover, QFrame#agentInlineChanges:hover, QFrame#agentToolGroupHeader:hover { background:%3; }"
+        "QFrame#agentToolGroup { background:transparent; border:0; }"
         "QFrame#agentThinkingRow { background:transparent; border:0; border-radius:7px; }"
         "QFrame#agentThinkingRow:hover { background:%3; }"
         "QFrame#agentCompactionRow { background:%1; border:1px solid %12; border-radius:9px; }"
-        "QFrame#agentInlineChanges { background:%1; border:1px solid %5; border-radius:10px; }"
-        "QLabel#agentToolTitle { font-size:13px; color:%8; }"
+        "QLabel#agentToolTitle, QLabel#agentToolGroupTitle { font-size:13px; color:%8; }"
         "QLabel#agentToolTitle[changeRow=\"true\"] { font-weight:500; color:%6; }"
-        "QLabel#agentToolState, QLabel#agentToolDuration { font-size:12px; color:%8; }"
-        "QLabel#agentToolState[statusKind=\"running\"] { color:%14; }"
-        "QLabel#agentToolState[statusKind=\"ok\"] { color:%10; }"
-        "QLabel#agentToolState[statusKind=\"error\"] { color:%15; }"
-        "QLabel#agentToolState[statusKind=\"stopped\"] { color:%9; }"
-        "QLabel#agentToolState[statusKind=\"unknown\"] { color:%14; }"
-        "QToolButton#agentToolToggle, QToolButton#agentChangeToggle { border:0; background:transparent; padding:0; border-radius:6px; }"
-        "QToolButton#agentToolToggle:hover, QToolButton#agentChangeToggle:hover { background:%4; }"
+        "QLabel#agentToolTarget { font-size:12px; color:%9; }"
+        "QLabel#agentToolTarget[statusKind=\"error\"] { color:%15; }"
+        "QLabel#agentToolState, QLabel#agentToolDuration, QLabel#agentToolGroupState { font-size:12px; color:%8; }"
+        "QLabel#agentToolState[statusKind=\"running\"], QLabel#agentToolGroupState[statusKind=\"running\"] { color:%14; }"
+        "QLabel#agentToolState[statusKind=\"ok\"], QLabel#agentToolGroupState[statusKind=\"ok\"] { color:%10; }"
+        "QLabel#agentToolState[statusKind=\"error\"], QLabel#agentToolGroupState[statusKind=\"error\"] { color:%15; }"
+        "QLabel#agentToolState[statusKind=\"stopped\"], QLabel#agentToolGroupState[statusKind=\"stopped\"] { color:%9; }"
+        "QLabel#agentToolState[statusKind=\"unknown\"], QLabel#agentToolGroupState[statusKind=\"unknown\"] { color:%14; }"
+        "QToolButton#agentToolToggle, QToolButton#agentChangeToggle, QToolButton#agentToolGroupToggle {"
+        " border:0; background:transparent; padding:0; border-radius:6px; }"
+        "QToolButton#agentToolToggle:hover, QToolButton#agentChangeToggle:hover, QToolButton#agentToolGroupToggle:hover {"
+        " background:%4; }"
         "QTreeWidget#agentToolDetails, QTreeWidget#agentChangeDetails { border:1px solid %5; border-radius:8px;"
         " background:%1; color:%7; font-size:12px; padding:4px; }"
         "QPlainTextEdit#agentInlineDetailPreview { border:1px solid %5; border-radius:8px; background:%1; color:%7; font-size:12px; }"
         "QPushButton#agentInlineNavigate { border:1px solid %5; border-radius:10px; background:%3; color:%10; padding:1px 8px; font-size:11px; }"
         "QPushButton#agentInlineNavigate:hover { border-color:%12; background:%4; }"
+        "QPushButton#agentRetryLink { border:0; background:transparent; color:%10; font-size:12px; padding:2px 4px; }"
+        "QPushButton#agentRetryLink:hover { text-decoration:underline; }"
+        "QPushButton#agentRetryLink:pressed { background:%11; border-radius:6px; }"
         "QFrame#agentComposer { border:1px solid %5; border-radius:18px; background:%3; }"
         "QPlainTextEdit#agentPrompt { background:transparent; border:0; padding:2px 0; font-size:14px; color:%6; }"
         "QLabel#agentQueueNotice { font-size:12px; color:%8; }"
@@ -1694,10 +1146,6 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QLabel#agentPermissionMenuTitle { font-size:11px; font-weight:600; color:%8; }"
         "QLabel#agentPermissionTitle { font-size:13px; font-weight:500; color:%6; }"
         "QLabel#agentPermissionTitle[warning=\"true\"] { color:%14; }"
-        "QLabel#agentContextHeading { font-size:12px; color:%8; }"
-        "QLabel#agentContextSourceBadge { font-size:11px; color:%9; }"
-        "QLabel#agentContextFraction { font-size:13px; font-weight:500; color:%6; }"
-        "QLabel#agentContextTokens { font-size:12px; color:%8; }"
         "QPushButton#agentSend { border:1px solid transparent; border-radius:15px; padding:0; background:%6;"
         " min-width:30px; max-width:30px; min-height:30px; max-height:30px; }"
         "QPushButton#agentSend:hover { background:%10; }"
@@ -1705,9 +1153,7 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QPushButton#agentStop { border:1px solid %5; border-radius:15px; padding:0; background:%4;"
         " min-width:30px; max-width:30px; min-height:30px; max-height:30px; }"
         "QPushButton#agentStop:hover { border-color:%15; }"
-        "QWidget#agentChangeSummary QLabel { font-size:12px; color:%8; }"
-        "QLabel#agentAddedSign, QLabel#agentAddedLines { color:%10; }"
-        "QLabel#agentRemovedSign, QLabel#agentRemovedLines { color:%15; }"
+        "QWidget#agentActivity QLabel { font-size:12px; color:%8; }"
         "QLabel#agentStatus[failed=\"true\"] { color:%15; }"
         "QLabel#agentActivityDot { border-radius:3px; background:%9; }"
         "QLabel#agentActivityDot[running=\"true\"] { background:%10; }"
@@ -1940,6 +1386,7 @@ void AgentWindow::Private::UpdateSessions() {
         }
         FilterSidebarSessions();
     }
+    UpdateHeaderTitle();
 }
 
 void AgentWindow::Private::FilterSidebarSessions() {
@@ -1962,13 +1409,13 @@ void AgentWindow::Private::FilterSidebarSessions() {
 }
 
 void AgentWindow::Private::BuildContextPopover() {
-    // 悬浮用量卡片（对齐 Claude Code 用量浮层）：标题 + 来源、比例进度条与 token 统计。
+    // 圆环浮层是上下文用量唯一的详情处：比例条、四项分解、窗口构成、自动压缩余量与手动压缩。
     contextPopover = new UiKit::PopoverSurface(q);
     contextPopover->setObjectName(QStringLiteral("agentContextPopover"));
     auto* content = contextPopover->ContentWidget();
-    content->setMinimumWidth(256);
+    content->setMinimumWidth(280);
     auto* layout = new QVBoxLayout(content);
-    layout->setContentsMargins(10, 6, 10, 6);
+    layout->setContentsMargins(10, 6, 10, 8);
     layout->setSpacing(6);
 
     auto* topRow = new QHBoxLayout;
@@ -1995,6 +1442,94 @@ void AgentWindow::Private::BuildContextPopover() {
     contextTokens->setObjectName(QStringLiteral("agentContextTokens"));
     layout->addWidget(contextTokens);
 
+    // 分项行：色块与比例条同取 ResolveContextSegmentColors（见 UpdateContextLegendColors）；未知一律“—”。
+    const auto addLegendRow = [](QWidget* parent, QVBoxLayout* rows, const QString& name, const char* swatchName,
+                                 const QString& accessiblePrefix) {
+        auto* row = new QHBoxLayout;
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(7);
+        auto* swatch = new QFrame(parent);
+        swatch->setObjectName(QString::fromLatin1(swatchName));
+        swatch->setFixedSize(7, 7);
+        row->addWidget(swatch);
+        auto* label = new QLabel(name, parent);
+        label->setObjectName(QStringLiteral("agentContextLegendName"));
+        row->addWidget(label, 1);
+        auto* tokens = new QLabel(QStringLiteral("—"), parent);
+        tokens->setObjectName(QStringLiteral("agentContextLegendValue"));
+        tokens->setFont(UiKit::MonoFont(11));
+        tokens->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        row->addWidget(tokens);
+        auto* percent = new QLabel(QStringLiteral("—"), parent);
+        percent->setObjectName(QStringLiteral("agentContextLegendShare"));
+        percent->setFont(UiKit::MonoFont(11));
+        percent->setFixedWidth(40);
+        percent->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        row->addWidget(percent);
+        if (!accessiblePrefix.isEmpty()) {
+            tokens->setAccessibleName(accessiblePrefix + QStringLiteral(" 用量"));
+            percent->setAccessibleName(accessiblePrefix + QStringLiteral(" 占比"));
+        }
+        rows->addLayout(row);
+        return ContextLegendRow{swatch, tokens, percent};
+    };
+
+    constexpr std::array<const char*, 4> kLegendLabels{"输入上下文", "缓存命中", "模型输出", "剩余空间"};
+    auto* legendBox = new QVBoxLayout;
+    legendBox->setContentsMargins(0, 2, 0, 0);
+    legendBox->setSpacing(5);
+    for (std::size_t i = 0; i < kLegendLabels.size(); ++i) {
+        const QString legend = QString::fromUtf8(kLegendLabels[i]);
+        contextRows[i] = addLegendRow(content, legendBox, legend, "agentContextSwatch", legend);
+    }
+    layout->addLayout(legendBox);
+
+    contextCacheSummary = new QLabel(content);
+    contextCacheSummary->setObjectName(QStringLiteral("agentCacheHitRateLabel"));
+    contextCacheSummary->setFont(UiKit::MonoFont(11));
+    contextCacheSummary->hide();
+    layout->addWidget(contextCacheSummary);
+
+    // 上下文窗口的实际构成；只有收到 context_composition 后显示。
+    contextCompositionBox = new QWidget(content);
+    contextCompositionBox->setObjectName(QStringLiteral("agentCompositionContainer"));
+    auto* compositionLayout = new QVBoxLayout(contextCompositionBox);
+    compositionLayout->setContentsMargins(0, 4, 0, 0);
+    compositionLayout->setSpacing(5);
+    auto* compositionHeader = new QLabel(QStringLiteral("窗口构成"), contextCompositionBox);
+    compositionHeader->setObjectName(QStringLiteral("agentContextSubheading"));
+    compositionLayout->addWidget(compositionHeader);
+    constexpr std::array<const char*, 9> kPartNames{
+        "消息历史", "内置工具", "MCP 工具", "系统提示词",
+        "技能", "MCP 服务说明", "记忆文件", "自动压缩缓冲", "可用剩余"
+    };
+    for (std::size_t i = 0; i < kPartNames.size(); ++i) {
+        const QString part = QString::fromUtf8(kPartNames[i]);
+        compositionRows[i] = addLegendRow(contextCompositionBox, compositionLayout, part, "agentContextPartSwatch", QString());
+        compositionRows[i].tokens->setAccessibleName(part + QStringLiteral(" 构成用量"));
+    }
+    contextCompositionBox->hide();
+    layout->addWidget(contextCompositionBox);
+
+    auto* compactRow = new QHBoxLayout;
+    compactRow->setContentsMargins(0, 4, 0, 0);
+    compactRow->setSpacing(6);
+    contextAutocompactLeft = new QLabel(QStringLiteral("距自动压缩 —"), content);
+    contextAutocompactLeft->setObjectName(QStringLiteral("agentAutocompactRemaining"));
+    contextAutocompactLeft->setFont(UiKit::MonoFont(11));
+    compactRow->addWidget(contextAutocompactLeft, 1);
+    contextCompactBtn = new QPushButton(QStringLiteral("压缩会话"), content);
+    contextCompactBtn->setObjectName(QStringLiteral("agentCompactSessionBtn"));
+    contextCompactBtn->setCursor(Qt::PointingHandCursor);
+    contextCompactBtn->setFixedHeight(22);
+    QObject::connect(contextCompactBtn, &QPushButton::clicked, q, [this] {
+        if (busy || !settings.aiEnabled) return;
+        contextPopover->Dismiss();
+        RequestCompact();
+    });
+    compactRow->addWidget(contextCompactBtn);
+    layout->addLayout(compactRow);
+
     // 明细只进提示文字；对象保留给测试和无障碍读取。
     contextBreakdown = new QLabel(content);
     contextBreakdown->setObjectName(QStringLiteral("agentContextBreakdown"));
@@ -2011,13 +1546,20 @@ void AgentWindow::Private::UpdateContext() {
     const bool hasUsage = used >= 0 && limit > 0;
     const int percentage = hasUsage
         ? std::clamp(qRound(static_cast<double>(used) / static_cast<double>(limit) * 100.0), 0, 100) : 0;
-    // 分解、上限来源只算一次；弹出卡片与检查栏同用这一份结果，两处必然一致。
+    // 分解、上限来源只算一次，浮层各处同用这一份结果。
     const UsageBreakdown usage = ParseUsageBreakdown(actualUsage);
     const QString sourceBadge = limit > 0 ? (ring->IsEstimated() ? QStringLiteral("估算上限") : ring->Source()) : QString();
+    // 没有实际用量时可用窗口构成估算，并明确标为估算。
+    const qint64 effectiveUsed = hasUsage ? used : (hasComposition ? composition.TotalEstimatedUsed() : -1);
+    const bool hasEstimate = !hasUsage && effectiveUsed >= 0 && limit > 0;
 
     if (hasUsage) {
         contextFraction->setText(QStringLiteral("已用 %1%（剩余 %2%）").arg(percentage).arg(100 - percentage));
         contextTokens->setText(QStringLiteral("已用 %1，共 %2 tokens").arg(FormatTokens(used), FormatTokens(limit)));
+    } else if (hasEstimate) {
+        const int estimated = std::clamp(qRound(static_cast<double>(effectiveUsed) / static_cast<double>(limit) * 100.0), 0, 100);
+        contextFraction->setText(QStringLiteral("估算已用 %1%").arg(estimated));
+        contextTokens->setText(QStringLiteral("约 %1，共 %2 tokens").arg(FormatTokens(effectiveUsed), FormatTokens(limit)));
     } else {
         contextFraction->setText(QStringLiteral("暂无用量数据"));
         contextTokens->setText(limit > 0 ? QStringLiteral("上限 %1 tokens").arg(FormatTokens(limit)) : QStringLiteral("尚未选择模型"));
@@ -2037,39 +1579,14 @@ void AgentWindow::Private::UpdateContext() {
     contextSource->setText(limit > 0 ? QStringLiteral("上限来源：%1%2").arg(ring->Source(), ring->IsEstimated() ? QStringLiteral("（估算）") : QString()) : QString());
 
     // 没有分项的已用量由分段条画成未分类段，不归到“输入上下文”。
-    if (popoverSegmentBar) popoverSegmentBar->SetBreakdown(limit, used, usage.uncachedInput, usage.cacheRead, usage.output);
-
-    QStringList tip;
-    if (hasUsage) tip.append(QStringLiteral("%1 / %2 tokens").arg(QLocale().toString(used), QLocale().toString(limit)));
-    if (!details.isEmpty()) tip.append(contextBreakdown->text());
-    if (!contextSource->text().isEmpty()) tip.append(contextSource->text());
-    tip.append(QStringLiteral("接近上限时会自动压缩较早的回合。"));
-    contextPopover->ContentWidget()->setToolTip(tip.join(QLatin1Char('\n')));
-    contextPopover->ContentWidget()->adjustSize();
-
-    // 右侧检查栏：分段条与四项明细只显示提供商实际给出的数；未知一律“—”。
-    if (!inspectorSegmentBar) return;
-    const qint64 effectiveUsed = hasUsage ? used : (hasComposition ? composition.TotalEstimatedUsed() : -1);
-    const bool hasAnyEstimate = effectiveUsed >= 0 && limit > 0;
     if (hasUsage) {
-        inspectorSegmentBar->SetBreakdown(limit, used, usage.uncachedInput, usage.cacheRead, usage.output);
-    } else if (hasComposition && limit > 0) {
-        inspectorSegmentBar->SetBreakdown(limit, effectiveUsed, effectiveUsed, 0, 0);
+        popoverSegmentBar->SetBreakdown(limit, used, usage.uncachedInput, usage.cacheRead, usage.output);
+    } else if (hasEstimate) {
+        popoverSegmentBar->SetBreakdown(limit, effectiveUsed, effectiveUsed, 0, 0);
     } else {
-        inspectorSegmentBar->SetBreakdown(limit, used, 0, 0, 0);
+        popoverSegmentBar->SetBreakdown(limit, used, 0, 0, 0);
     }
-    if (inspectorContextSource) inspectorContextSource->setText(sourceBadge);
-    if (hasUsage) {
-        inspectorContextPercent->setText(QStringLiteral("已使用 %1%").arg(percentage));
-        inspectorContextTokens->setText(QStringLiteral("%1 / %2").arg(FormatTokens(used), FormatTokens(limit)));
-    } else if (hasAnyEstimate) {
-        const int estPct = std::clamp(qRound(static_cast<double>(effectiveUsed) / static_cast<double>(limit) * 100.0), 0, 100);
-        inspectorContextPercent->setText(QStringLiteral("估算已使用 %1%").arg(estPct));
-        inspectorContextTokens->setText(QStringLiteral("~%1 / %2").arg(FormatTokens(effectiveUsed), FormatTokens(limit)));
-    } else {
-        inspectorContextPercent->setText(QStringLiteral("暂无用量"));
-        inspectorContextTokens->setText(limit > 0 ? QStringLiteral("上限 %1").arg(FormatTokens(limit)) : QStringLiteral("未选模型"));
-    }
+
     const auto formatPct = [limit](qint64 part) {
         if (limit <= 0) return QStringLiteral("—");
         const double ratio = std::clamp(static_cast<double>(part) / static_cast<double>(limit) * 100.0, 0.0, 100.0);
@@ -2079,174 +1596,132 @@ void AgentWindow::Private::UpdateContext() {
         bool known;
         qint64 tokens;
     };
+    // 四项分解只显示提供商实际给出的数；用量未知时剩余空间同样未知。
     const std::array<LegendValue, 4> values{{
         {usage.hasInput, usage.uncachedInput},
         {usage.hasCache, usage.cacheRead},
         {usage.hasOutput, usage.output},
         {hasUsage, hasUsage ? std::max<qint64>(0, limit - used) : 0}}};
     for (std::size_t i = 0; i < contextRows.size(); ++i) {
-        if (!contextRows[i].tokens || !contextRows[i].percent) continue;
         contextRows[i].tokens->setText(values[i].known ? FormatTokens(values[i].tokens) : QStringLiteral("—"));
         contextRows[i].percent->setText(values[i].known ? formatPct(values[i].tokens) : QStringLiteral("—"));
     }
 
-    if (inspectorCacheSummary) {
-        if (usage.hasCache && usage.input > 0) {
-            const int hitRate = static_cast<int>(std::llround(static_cast<double>(usage.cacheRead) / static_cast<double>(usage.input) * 100.0));
-            QString summaryText = QStringLiteral("本轮缓存命中率 %1%（命中 %2 / 总输入 %3）")
-                .arg(hitRate).arg(FormatTokens(usage.cacheRead), FormatTokens(usage.input));
-            if (usage.hasCacheWrite && usage.cacheWrite > 0) {
-                summaryText += QStringLiteral(" · 新写入 %1").arg(FormatTokens(usage.cacheWrite));
-            }
-            inspectorCacheSummary->setText(summaryText);
-            inspectorCacheSummary->show();
-        } else {
-            inspectorCacheSummary->hide();
+    if (usage.hasCache && usage.input > 0) {
+        const int hitRate = static_cast<int>(std::llround(static_cast<double>(usage.cacheRead) / static_cast<double>(usage.input) * 100.0));
+        QString summaryText = QStringLiteral("本轮缓存命中率 %1%（命中 %2 / 总输入 %3）")
+            .arg(hitRate).arg(FormatTokens(usage.cacheRead), FormatTokens(usage.input));
+        if (usage.hasCacheWrite && usage.cacheWrite > 0) {
+            summaryText += QStringLiteral(" · 新写入 %1").arg(FormatTokens(usage.cacheWrite));
+        }
+        contextCacheSummary->setText(summaryText);
+        contextCacheSummary->show();
+    } else {
+        contextCacheSummary->hide();
+    }
+
+    contextCompositionBox->setVisible(hasComposition);
+    if (hasComposition) {
+        const auto projected = usage.hasInput && usage.input > 0
+            ? TokenMeter::ProjectToActualInput(composition, usage.input)
+            : composition;
+        const double thresholdRatio = std::clamp(projected.autocompactThresholdRatio, 0.20, 0.98);
+        const qint64 autocompactBuffer = limit > 0
+            ? std::max<qint64>(0, limit - static_cast<qint64>(std::llround(static_cast<double>(limit) * thresholdRatio)))
+            : 0;
+        const qint64 totalCurrentUsed = hasUsage ? used : projected.TotalEstimatedUsed();
+        const qint64 freeBeforeCompact = limit > 0
+            ? std::max<qint64>(0, limit - autocompactBuffer - totalCurrentUsed)
+            : 0;
+        const std::array<qint64, 9> partTokens{{
+            projected.messagesTokens,
+            projected.editorToolsTokens,
+            projected.mcpToolsTokens,
+            projected.systemPromptTokens,
+            projected.skillsTokens,
+            projected.mcpInstructionsTokens,
+            projected.memoryFilesTokens,
+            autocompactBuffer,
+            freeBeforeCompact,
+        }};
+        for (std::size_t i = 0; i < compositionRows.size(); ++i) {
+            compositionRows[i].tokens->setText(FormatTokens(partTokens[i]));
+            compositionRows[i].percent->setText(formatPct(partTokens[i]));
         }
     }
 
-    // 更新 Claude Code 风格上下文窗口真实构成表与展开明细。
-    if (inspectorCompositionBox) {
-        inspectorCompositionBox->setVisible(hasComposition);
-        if (hasComposition) {
-            const auto projected = usage.hasInput && usage.input > 0
-                ? TokenMeter::ProjectToActualInput(composition, usage.input)
-                : composition;
-            const double thresholdRatio = std::clamp(projected.autocompactThresholdRatio, 0.20, 0.98);
-            const qint64 autocompactBuffer = limit > 0
-                ? std::max<qint64>(0, limit - static_cast<qint64>(std::llround(static_cast<double>(limit) * thresholdRatio)))
-                : 0;
-            const qint64 totalCurrentUsed = hasUsage ? used : projected.TotalEstimatedUsed();
-            const qint64 freeBeforeCompact = limit > 0
-                ? std::max<qint64>(0, limit - autocompactBuffer - totalCurrentUsed)
-                : 0;
-
-            const std::array<qint64, 9> partTokens{{
-                projected.messagesTokens,
-                projected.editorToolsTokens,
-                projected.mcpToolsTokens,
-                projected.systemPromptTokens,
-                projected.skillsTokens,
-                projected.mcpInstructionsTokens,
-                projected.memoryFilesTokens,
-                autocompactBuffer,
-                freeBeforeCompact,
-            }};
-            for (std::size_t i = 0; i < compositionRows.size(); ++i) {
-                if (!compositionRows[i].tokens || !compositionRows[i].percent) continue;
-                compositionRows[i].tokens->setText(FormatTokens(partTokens[i]));
-                compositionRows[i].percent->setText(formatPct(partTokens[i]));
-            }
-
-            if (inspectorMcpToolsSection && inspectorMcpToolsLayout && inspectorMcpToolsCount) {
-                ClearInspectorRows(inspectorMcpToolsLayout);
-                inspectorMcpToolsCount->setText(QString::number(projected.mcpToolItems.size()));
-                inspectorMcpToolsSection->setVisible(!projected.mcpToolItems.isEmpty());
-                for (const auto& item : projected.mcpToolItems) {
-                    auto* r = new QWidget(inspectorMcpToolsBody);
-                    auto* rl = new QHBoxLayout(r);
-                    rl->setContentsMargins(0, 1, 0, 1);
-                    rl->setSpacing(6);
-                    QString shortName = item.name;
-                    if (shortName.startsWith(QStringLiteral("mcp__"))) {
-                        const QString sub = shortName.mid(5);
-                        const auto sep = sub.indexOf(QStringLiteral("__"));
-                        if (sep > 0) shortName = sub.left(sep) + QStringLiteral(" · ") + sub.mid(sep + 2);
-                    }
-                    auto* lbl = new UiKit::ElidedLabel(shortName, r);
-                    lbl->setObjectName(QStringLiteral("agentInspectorMuted"));
-                    lbl->setMinimumWidth(0);
-                    lbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-                    lbl->setToolTip(item.name + QLatin1Char('\n') + item.detail);
-                    rl->addWidget(lbl, 1);
-                    auto* tk = new QLabel(FormatTokens(item.tokens), r);
-                    tk->setObjectName(QStringLiteral("agentInspectorMuted"));
-                    tk->setFont(UiKit::MonoFont(11));
-                    rl->addWidget(tk);
-                    inspectorMcpToolsLayout->addWidget(r);
-                }
-            }
-
-            if (inspectorMemorySection && inspectorMemoryLayout && inspectorMemoryCount) {
-                ClearInspectorRows(inspectorMemoryLayout);
-                int existingCount = 0;
-                for (const auto& item : projected.memoryItems) if (item.tokens > 0) ++existingCount;
-                inspectorMemoryCount->setText(QString::number(existingCount));
-                if (projected.memoryItems.isEmpty()) {
-                    auto* empty = new QLabel(QStringLiteral("无地图记忆"), inspectorMemoryBody);
-                    empty->setObjectName(QStringLiteral("agentInspectorMuted"));
-                    inspectorMemoryLayout->addWidget(empty);
-                } else {
-                    for (const auto& item : projected.memoryItems) {
-                        auto* r = new QWidget(inspectorMemoryBody);
-                        auto* rl = new QHBoxLayout(r);
-                        rl->setContentsMargins(0, 1, 0, 1);
-                        rl->setSpacing(6);
-                        auto* btn = new QPushButton(item.name, r);
-                        btn->setObjectName(QStringLiteral("agentInspectorLinkBtn"));
-                        btn->setCursor(Qt::PointingHandCursor);
-                        btn->setToolTip(item.detail.isEmpty() ? item.name : item.detail);
-                        const QString scope = item.scope.isEmpty() ? QStringLiteral("project") : item.scope;
-                        QObject::connect(btn, &QPushButton::clicked, q, [this, scope] {
-                            emit q->EditMemoryRequested(scope);
-                        });
-                        rl->addWidget(btn, 0, Qt::AlignLeft);
-                        rl->addStretch();
-                        auto* tk = new QLabel(item.unconfirmed ? QStringLiteral("未确认")
-                            : item.tokens > 0 ? FormatTokens(item.tokens) : QStringLiteral("未建档"), r);
-                        tk->setObjectName(QStringLiteral("agentInspectorMuted"));
-                        tk->setFont(UiKit::MonoFont(11));
-                        rl->addWidget(tk);
-                        inspectorMemoryLayout->addWidget(r);
-                    }
-                }
-            }
-        }
+    if (limit > 0 && (hasUsage || hasComposition)) {
+        const double thresholdRatio = hasComposition ? std::clamp(composition.autocompactThresholdRatio, 0.20, 0.98) : 0.80;
+        const qint64 thresholdTokens = static_cast<qint64>(std::llround(static_cast<double>(limit) * thresholdRatio));
+        const qint64 remainToCompact = std::max<qint64>(0, thresholdTokens - effectiveUsed);
+        contextAutocompactLeft->setText(QStringLiteral("距自动压缩还剩 %1").arg(FormatTokens(remainToCompact)));
+    } else {
+        contextAutocompactLeft->setText(QStringLiteral("距自动压缩 —"));
     }
+    contextCompactBtn->setEnabled(!busy && settings.aiEnabled && models && models->currentIndex() >= 0);
 
-    if (inspectorAutocompactLeft) {
-        if (limit > 0 && (hasUsage || hasComposition)) {
-            const double thresholdRatio = hasComposition ? std::clamp(composition.autocompactThresholdRatio, 0.20, 0.98) : 0.80;
-            const qint64 thresholdTokens = static_cast<qint64>(std::llround(static_cast<double>(limit) * thresholdRatio));
-            const qint64 remainToCompact = std::max<qint64>(0, thresholdTokens - effectiveUsed);
-            inspectorAutocompactLeft->setText(QStringLiteral("距自动压缩还剩 %1").arg(FormatTokens(remainToCompact)));
-        } else {
-            inspectorAutocompactLeft->setText(QStringLiteral("距自动压缩 —"));
-        }
-    }
-    if (inspectorCompactBtn) {
-        inspectorCompactBtn->setEnabled(!busy && settings.aiEnabled);
-    }
+    QStringList tip;
+    if (hasUsage) tip.append(QStringLiteral("%1 / %2 tokens").arg(QLocale().toString(used), QLocale().toString(limit)));
+    if (!details.isEmpty()) tip.append(contextBreakdown->text());
+    if (!contextSource->text().isEmpty()) tip.append(contextSource->text());
+    tip.append(QStringLiteral("接近上限时会自动压缩较早的回合。"));
+    contextPopover->ContentWidget()->setToolTip(tip.join(QLatin1Char('\n')));
+    contextPopover->ContentWidget()->adjustSize();
 }
 
-void AgentWindow::Private::UpdateInspectorEnvironment() {
-    if (!rightInspector) return;
-    if (envModeValue) {
-        envModeValue->setText(mode == PresentationMode::Page ? QStringLiteral("整页")
-            : mode == PresentationMode::Sidebar ? QStringLiteral("侧栏") : QStringLiteral("独立窗口"));
-    }
-    const QString mapName = map ? map->text() : QStringLiteral("新会话");
-    const QString identity = map ? map->property("mapIdentity").toString() : QString();
-    if (sidebarMapTitle) {
-        sidebarMapTitle->setText(mapName == QStringLiteral("新会话") ? QStringLiteral("当前工作区") : mapName);
-        sidebarMapTitle->setToolTip(identity);
-    }
-    if (envMapValue) {
-        envMapValue->setText(mapName);
-        envMapValue->setToolTip(identity);
-    }
-    if (envIdentityValue) {
-        // 只显示宿主给出的地图修订身份；没有时如实显示“—”，不拿地图摘要冒充修订。
-        envIdentityValue->setText(identity.isEmpty() ? QStringLiteral("—") : identity);
-        envIdentityValue->setToolTip(identity);
-    }
-    if (envFollowBtn) {
-        const QSignalBlocker blocker(envFollowBtn);
-        envFollowBtn->setChecked(settings.followChanges);
-        envFollowBtn->setText(settings.followChanges ? QStringLiteral("已开启") : QStringLiteral("关闭"));
-    }
-    // 连接器两行只反映宿主推送的实际状态（工具注册表、HTTP 监听）；收到之前一律“—”。
-    if (inspectorBuiltinDot && inspectorBuiltinState) {
+void AgentWindow::Private::BuildConnectorPopover() {
+    // /mcp 打开的连接器浮层：内置工具、本地 MCP 服务与外部 MCP 服务器的实际状态，外部服务器可一键重连。
+    connectorPopover = new UiKit::PopoverSurface(q);
+    connectorPopover->setObjectName(QStringLiteral("agentConnectorPopover"));
+    auto* content = connectorPopover->ContentWidget();
+    content->setMinimumWidth(280);
+    auto* layout = new QVBoxLayout(content);
+    layout->setContentsMargins(10, 6, 10, 8);
+    layout->setSpacing(7);
+    auto* heading = new QLabel(QStringLiteral("连接器"), content);
+    heading->setObjectName(QStringLiteral("agentContextHeading"));
+    layout->addWidget(heading);
+
+    const auto addRow = [content, layout](QLabel*& dot, const QString& title, QWidget* trailing) {
+        auto* row = new QHBoxLayout;
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(8);
+        dot = new QLabel(content);
+        dot->setObjectName(QStringLiteral("agentConnectorDot"));
+        dot->setFixedSize(7, 7);
+        row->addWidget(dot);
+        auto* label = new QLabel(title, content);
+        label->setObjectName(QStringLiteral("agentConnectorLabel"));
+        row->addWidget(label, 1);
+        row->addWidget(trailing);
+        layout->addLayout(row);
+    };
+    connectorBuiltinState = new QLabel(QStringLiteral("—"), content);
+    connectorBuiltinState->setObjectName(QStringLiteral("agentConnectorState"));
+    connectorBuiltinState->setAccessibleName(QStringLiteral("编辑器内置工具状态"));
+    addRow(connectorBuiltinDot, QStringLiteral("编辑器内置工具"), connectorBuiltinState);
+    connectorMcpBtn = new QPushButton(QStringLiteral("—"), content);
+    connectorMcpBtn->setObjectName(QStringLiteral("agentConnectorLinkBtn"));
+    connectorMcpBtn->setAccessibleName(QStringLiteral("MCP 本地服务设置"));
+    connectorMcpBtn->setCursor(Qt::PointingHandCursor);
+    QObject::connect(connectorMcpBtn, &QPushButton::clicked, q, [this] {
+        connectorPopover->Dismiss();
+        emit q->SettingsRequested();
+    });
+    addRow(connectorMcpDot, QStringLiteral("MCP 本地服务"), connectorMcpBtn);
+
+    connectorExternalContainer = new QWidget(content);
+    connectorExternalContainer->setObjectName(QStringLiteral("agentConnectorList"));
+    connectorExternalLayout = new QVBoxLayout(connectorExternalContainer);
+    connectorExternalLayout->setContentsMargins(0, 2, 0, 0);
+    connectorExternalLayout->setSpacing(6);
+    layout->addWidget(connectorExternalContainer);
+}
+
+void AgentWindow::Private::UpdateConnectors() {
+    if (!connectorPopover) return;
+    // 两行只反映宿主推送的实际状态（工具注册表、HTTP 监听）；收到之前一律“—”。
+    {
         bool active = false;
         QString text = QStringLiteral("—");
         QString tip;
@@ -2266,11 +1741,11 @@ void AgentWindow::Private::UpdateInspectorEnvironment() {
                     : QStringLiteral("禁用 %1 项").arg(connector.disabledTools);
             }
         }
-        SetStyleProperty(inspectorBuiltinDot, "active", active);
-        inspectorBuiltinState->setText(text);
-        inspectorBuiltinState->setToolTip(tip);
+        SetStyleProperty(connectorBuiltinDot, "active", active);
+        connectorBuiltinState->setText(text);
+        connectorBuiltinState->setToolTip(tip);
     }
-    if (inspectorMcpDot && inspectorMcpBtn) {
+    {
         bool active = false;
         QString text = QStringLiteral("—");
         QString tip = QStringLiteral("AI 与 MCP 设置");
@@ -2284,193 +1759,109 @@ void AgentWindow::Private::UpdateInspectorEnvironment() {
             text = settings.mcpEnabled ? QStringLiteral("未运行 · 配置") : QStringLiteral("未开启 · 配置");
             if (!connector.mcpError.isEmpty()) tip = connector.mcpError;
         }
-        SetStyleProperty(inspectorMcpDot, "active", active);
-        inspectorMcpBtn->setText(text);
-        inspectorMcpBtn->setToolTip(tip);
+        SetStyleProperty(connectorMcpDot, "active", active);
+        connectorMcpBtn->setText(text);
+        connectorMcpBtn->setToolTip(tip);
     }
-    if (inspectorExternalMcpLayout) {
-        ClearInspectorRows(inspectorExternalMcpLayout);
-        if (connectorKnown) {
-            for (const auto& srv : connector.externalServers) {
-                auto* row = new QWidget(inspectorExternalMcpContainer);
-                auto* rl = new QHBoxLayout(row);
-                rl->setContentsMargins(0, 1, 0, 1);
-                rl->setSpacing(8);
-                auto* dot = new QLabel(row);
-                dot->setObjectName(QStringLiteral("agentExternalMcpDot"));
-                dot->setFixedSize(7, 7);
-                QString dotState = QStringLiteral("idle");
-                if (!srv.enabled) dotState = QStringLiteral("idle");
-                else if (srv.connecting) dotState = QStringLiteral("warn");
-                else if (srv.connected && !srv.blockedByPermission) dotState = QStringLiteral("active");
-                else if (srv.connected && srv.blockedByPermission) dotState = QStringLiteral("warn");
-                else if (!srv.error.isEmpty()) dotState = QStringLiteral("error");
-                SetStyleProperty(dot, "stateKind", dotState);
-                rl->addWidget(dot);
-
-                auto* nameLbl = new UiKit::ElidedLabel(srv.name, row);
-                nameLbl->setObjectName(QStringLiteral("agentInspectorLabel"));
-                nameLbl->setMinimumWidth(0);
-                nameLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-                QStringList tips;
-                tips << QStringLiteral("%1 (%2)").arg(srv.name, srv.transport);
-                if (!srv.enabled) tips << QStringLiteral("状态：已禁用");
-                else if (srv.connecting) tips << QStringLiteral("状态：正在连接…");
-                else if (srv.connected) {
-                    tips << QStringLiteral("状态：已连接 · %1 个工具").arg(srv.toolCount);
-                    if (srv.blockedByPermission) tips << QStringLiteral("当前会话权限低于该服务器最低要求，暂未向模型暴露工具");
-                } else {
-                    tips << (srv.error.isEmpty() ? QStringLiteral("状态：未连接") : QStringLiteral("错误：%1").arg(srv.error));
-                }
-                nameLbl->setToolTip(tips.join(QLatin1Char('\n')));
-                rl->addWidget(nameLbl, 1);
-
-                if (srv.enabled) {
-                    auto* reconn = new QPushButton(srv.connecting ? QStringLiteral("连接中")
-                        : (srv.connected ? QStringLiteral("%1 项 · 重连").arg(srv.toolCount) : QStringLiteral("重新连接")), row);
-                    reconn->setObjectName(QStringLiteral("agentExternalMcpReconnectBtn"));
-                    SetStyleProperty(reconn, "warn", !srv.connected);
-                    reconn->setCursor(Qt::PointingHandCursor);
-                    reconn->setEnabled(!srv.connecting);
-                    reconn->setToolTip(nameLbl->toolTip());
-                    const QString sid = srv.id;
-                    QObject::connect(reconn, &QPushButton::clicked, q, [this, sid] {
-                        emit q->ExternalMcpReconnectRequested(sid);
-                    });
-                    rl->addWidget(reconn);
-                } else {
-                    auto* off = new QLabel(QStringLiteral("已停用"), row);
-                    off->setObjectName(QStringLiteral("agentInspectorMuted"));
-                    rl->addWidget(off);
-                }
-                inspectorExternalMcpLayout->addWidget(row);
-            }
-        }
-    }
-    if (sidebarAccount && sidebarStatusDot) {
-        const bool ready = settings.aiEnabled && models && models->currentIndex() >= 0;
-        SetStyleProperty(sidebarStatusDot, "ready", ready);
-        sidebarAccount->setText(ready ? models->currentText()
-            : settings.aiEnabled ? QStringLiteral("尚未选择模型") : QStringLiteral("未启用 AI"));
-        sidebarAccount->setToolTip(sidebarAccount->text());
-    }
-}
-
-void AgentWindow::Private::UpdateInspectorChanges() {
-    if (!inspectorChangesLayout || !inspectorDiffSummary) return;
-    ClearInspectorRows(inspectorChangesLayout);
-    const bool hasTotals = std::any_of(totals.cbegin(), totals.cend(), [](qint64 v) { return v != 0; });
-    if (hasTotals) {
-        inspectorDiffSummary->setText(QStringLiteral("+%1  −%2").arg(totals[0]).arg(totals[1]));
-    } else {
-        inspectorDiffSummary->setText(QStringLiteral("无改动"));
-    }
-    if (recentChanges.isEmpty()) {
-        auto* empty = new QLabel(hasTotals
-            ? QStringLiteral("%1 个节点 · %2 个文件").arg(totals[2]).arg(totals[3])
-            : QStringLiteral("本轮暂无地图改动"), inspectorChangesContainer);
-        empty->setObjectName(QStringLiteral("agentInspectorMuted"));
-        inspectorChangesLayout->addWidget(empty);
-        return;
-    }
-    const QColor changeAccent = UiKit::ToQColor(UiKit::ThemeManager::ThemeForWidget(inspectorChangesContainer).colors.accent);
-    const qsizetype start = std::max<qsizetype>(0, recentChanges.size() - kMaximumInspectorRows);
-    for (qsizetype i = recentChanges.size() - 1; i >= start; --i) {
-        const auto& rec = recentChanges.at(i);
-        auto* rowFrame = new QFrame(inspectorChangesContainer);
-        rowFrame->setObjectName(QStringLiteral("agentInspectorItemRow"));
-        auto* rowLayout = new QHBoxLayout(rowFrame);
-        rowLayout->setContentsMargins(8, 5, 6, 5);
-        rowLayout->setSpacing(6);
-        auto* icon = new QLabel(rowFrame);
-        icon->setFixedSize(13, 13);
-        icon->setPixmap(UiKit::SvgIcon(QStringLiteral("lucide/file-code-2"), changeAccent).pixmap(13, 13));
-        rowLayout->addWidget(icon);
-        auto* label = new UiKit::ElidedLabel(rec.title, rowFrame);
-        label->setObjectName(QStringLiteral("agentInspectorLabel"));
-        label->setMinimumWidth(0);
-        label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        label->setToolTip(rec.title);
-        rowLayout->addWidget(label, 1);
-        if (!rec.kind.isEmpty() && !rec.objectId.isEmpty()) {
-            auto* jump = new QPushButton(QStringLiteral("转到"), rowFrame);
-            jump->setObjectName(QStringLiteral("agentInspectorJumpBtn"));
-            jump->setCursor(Qt::PointingHandCursor);
-            const QString kind = rec.kind;
-            const QString objectId = rec.objectId;
-            QObject::connect(jump, &QPushButton::clicked, q, [this, kind, objectId] {
-                emit q->NavigateRequested(kind, objectId);
-            });
-            rowLayout->addWidget(jump);
-        }
-        inspectorChangesLayout->addWidget(rowFrame);
-    }
-}
-
-void AgentWindow::Private::UpdateInspectorTools() {
-    if (!inspectorToolsLayout || !inspectorToolsBadge) return;
-    ClearInspectorRows(inspectorToolsLayout);
-    if (toolOrder.isEmpty()) {
-        inspectorToolsBadge->setText(QStringLiteral("空闲"));
-        inspectorToolsBadge->setToolTip(QString());
-        auto* empty = new QLabel(QStringLiteral("暂无工具调用"), inspectorToolsContainer);
-        empty->setObjectName(QStringLiteral("agentInspectorMuted"));
-        inspectorToolsLayout->addWidget(empty);
-        return;
-    }
-    // 按共用分类分别计数：失败、停止、未收到结果都不算作完成。
-    std::array<int, kToolStateKindCount> counts{};
-    for (auto it = tools.constBegin(); it != tools.constEnd(); ++it)
-        ++counts[static_cast<std::size_t>(ClassifyToolState(it.value().state))];
-    const auto count = [&counts](ToolStateKind kind) { return counts[static_cast<std::size_t>(kind)]; };
-    QStringList parts;
-    if (count(ToolStateKind::Running) > 0) {
-        parts << QStringLiteral("运行中 %1").arg(count(ToolStateKind::Running));
-    } else {
-        if (count(ToolStateKind::Ok) > 0) parts << QStringLiteral("完成 %1").arg(count(ToolStateKind::Ok));
-        if (count(ToolStateKind::Error) > 0) parts << QStringLiteral("失败 %1").arg(count(ToolStateKind::Error));
-        if (count(ToolStateKind::Stopped) > 0) parts << QStringLiteral("停止 %1").arg(count(ToolStateKind::Stopped));
-        if (count(ToolStateKind::UnknownResult) > 0) parts << QStringLiteral("无结果 %1").arg(count(ToolStateKind::UnknownResult));
-        if (count(ToolStateKind::Done) > 0) parts << QStringLiteral("已结束 %1").arg(count(ToolStateKind::Done));
-    }
-    inspectorToolsBadge->setText(parts.join(QStringLiteral(" · ")));
-    inspectorToolsBadge->setToolTip(QStringLiteral("运行中 %1 · 成功 %2 · 失败 %3 · 已停止 %4 · 未收到结果 %5 · 已结束 %6")
-        .arg(count(ToolStateKind::Running)).arg(count(ToolStateKind::Ok)).arg(count(ToolStateKind::Error))
-        .arg(count(ToolStateKind::Stopped)).arg(count(ToolStateKind::UnknownResult)).arg(count(ToolStateKind::Done)));
-
-    const qsizetype start = std::max<qsizetype>(0, toolOrder.size() - kMaximumInspectorRows);
-    for (qsizetype i = toolOrder.size() - 1; i >= start; --i) {
-        const auto found = tools.constFind(toolOrder.at(i));
-        if (found == tools.constEnd()) continue;
-        const Tool& tool = found.value();
-        auto* rowWidget = new QWidget(inspectorToolsContainer);
-        auto* rowLayout = new QHBoxLayout(rowWidget);
-        rowLayout->setContentsMargins(2, 2, 2, 2);
-        rowLayout->setSpacing(7);
-        auto* dot = new QLabel(rowWidget);
-        dot->setObjectName(QStringLiteral("agentInspectorToolDot"));
+    ClearLayoutRows(connectorExternalLayout);
+    connectorExternalContainer->setVisible(connectorKnown && !connector.externalServers.isEmpty());
+    if (!connectorKnown) return;
+    for (const auto& server : connector.externalServers) {
+        auto* row = new QWidget(connectorExternalContainer);
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 1, 0, 1);
+        rowLayout->setSpacing(8);
+        auto* dot = new QLabel(row);
+        dot->setObjectName(QStringLiteral("agentExternalMcpDot"));
         dot->setFixedSize(7, 7);
-        dot->setProperty("stateKind", ToolStateKindName(ClassifyToolState(tool.state)));
-        dot->setToolTip(tool.state);
+        QString dotState = QStringLiteral("idle");
+        if (!server.enabled) dotState = QStringLiteral("idle");
+        else if (server.connecting) dotState = QStringLiteral("warn");
+        else if (server.connected && !server.blockedByPermission) dotState = QStringLiteral("active");
+        else if (server.connected && server.blockedByPermission) dotState = QStringLiteral("warn");
+        else if (!server.error.isEmpty()) dotState = QStringLiteral("error");
+        SetStyleProperty(dot, "stateKind", dotState);
         rowLayout->addWidget(dot);
-        const QString shortTitle = ShortToolLabel(tool.event);
-        auto* name = new UiKit::ElidedLabel(shortTitle, rowWidget);
-        name->setObjectName(QStringLiteral("agentInspectorLabel"));
+
+        auto* name = new UiKit::ElidedLabel(server.name, row);
+        name->setObjectName(QStringLiteral("agentConnectorLabel"));
         name->setMinimumWidth(0);
         name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        name->setToolTip(shortTitle + QLatin1Char('\n') + tool.state);
+        QStringList tips;
+        tips << QStringLiteral("%1 (%2)").arg(server.name, server.transport);
+        if (!server.enabled) tips << QStringLiteral("状态：已禁用");
+        else if (server.connecting) tips << QStringLiteral("状态：正在连接…");
+        else if (server.connected) {
+            tips << QStringLiteral("状态：已连接 · %1 个工具").arg(server.toolCount);
+            if (server.blockedByPermission) tips << QStringLiteral("当前会话权限低于该服务器最低要求，暂未向模型暴露工具");
+        } else {
+            tips << (server.error.isEmpty() ? QStringLiteral("状态：未连接") : QStringLiteral("错误：%1").arg(server.error));
+        }
+        name->setToolTip(tips.join(QLatin1Char('\n')));
         rowLayout->addWidget(name, 1);
-        auto* dur = new QLabel(tool.duration.isEmpty() ? tool.state : tool.duration, rowWidget);
-        dur->setObjectName(QStringLiteral("agentInspectorMuted"));
-        dur->setFont(UiKit::MonoFont(11));
-        rowLayout->addWidget(dur);
-        inspectorToolsLayout->addWidget(rowWidget);
+
+        if (server.enabled) {
+            auto* reconnect = new QPushButton(server.connecting ? QStringLiteral("连接中")
+                : (server.connected ? QStringLiteral("%1 项 · 重连").arg(server.toolCount) : QStringLiteral("重新连接")), row);
+            reconnect->setObjectName(QStringLiteral("agentExternalMcpReconnectBtn"));
+            SetStyleProperty(reconnect, "warn", !server.connected);
+            reconnect->setCursor(Qt::PointingHandCursor);
+            reconnect->setEnabled(!server.connecting);
+            reconnect->setToolTip(name->toolTip());
+            const QString serverId = server.id;
+            QObject::connect(reconnect, &QPushButton::clicked, q, [this, serverId] {
+                emit q->ExternalMcpReconnectRequested(serverId);
+            });
+            rowLayout->addWidget(reconnect);
+        } else {
+            auto* off = new QLabel(QStringLiteral("已停用"), row);
+            off->setObjectName(QStringLiteral("agentConnectorState"));
+            rowLayout->addWidget(off);
+        }
+        connectorExternalLayout->addWidget(row);
     }
+    connectorPopover->ContentWidget()->adjustSize();
+}
+
+void AgentWindow::Private::UpdateMapLabels() {
+    // 地图名在标题栏会话标题之后弱化显示；修订身份与地图摘要只进悬停提示，不另占横幅。
+    const QString mapName = map->text();
+    const QString identity = map->property("mapIdentity").toString();
+    QStringList tip;
+    if (!mapName.isEmpty()) tip << mapName;
+    if (!identity.isEmpty()) tip << identity;
+    if (!mapSummaryText.isEmpty()) tip << mapSummaryText;
+    map->setToolTip(tip.join(QLatin1Char('\n')));
+    if (sidebarMapTitle) {
+        sidebarMapTitle->setText(mapName.isEmpty() ? QStringLiteral("当前工作区") : mapName);
+        sidebarMapTitle->setToolTip(identity);
+    }
+}
+
+void AgentWindow::Private::UpdateHeaderTitle() {
+    if (!headerTitle) return;
+    QString title;
+    for (const auto& value : sessions) {
+        const auto session = value.toObject();
+        if (session.value(QStringLiteral("id")).toString() != selectedSession) continue;
+        title = session.value(QStringLiteral("title")).toString().simplified();
+        break;
+    }
+    headerTitle->setText(title.isEmpty() ? QStringLiteral("新会话") : title);
+}
+
+void AgentWindow::Private::UpdateSidebarFooter() {
+    if (!sidebarAccount || !sidebarStatusDot) return;
+    const bool ready = settings.aiEnabled && models && models->currentIndex() >= 0;
+    SetStyleProperty(sidebarStatusDot, "ready", ready);
+    sidebarAccount->setText(ready ? models->currentText()
+        : settings.aiEnabled ? QStringLiteral("尚未选择模型") : QStringLiteral("未启用 AI"));
+    sidebarAccount->setToolTip(sidebarAccount->text());
 }
 
 void AgentWindow::Private::UpdateContextLegendColors() {
-    if (!inspectorSegmentBar) return;
-    const auto& theme = UiKit::ThemeManager::ThemeForWidget(inspectorSegmentBar);
+    if (!popoverSegmentBar) return;
+    const auto& theme = UiKit::ThemeManager::ThemeForWidget(popoverSegmentBar);
     const ContextSegmentColors colors = ResolveContextSegmentColors(theme);
     const std::array<QColor, 4> fills{colors.input, colors.cache, colors.output, colors.remaining};
     for (std::size_t i = 0; i < contextRows.size(); ++i) {
@@ -2495,7 +1886,7 @@ void AgentWindow::Private::UpdateContextLegendColors() {
         const QString css = QStringLiteral("background:%1; border-radius:2px; border:0;").arg(partFills[i].name());
         if (compositionRows[i].swatch->styleSheet() != css) compositionRows[i].swatch->setStyleSheet(css);
     }
-    inspectorSegmentBar->update();
+    popoverSegmentBar->update();
 }
 
 void AgentWindow::Private::UpdateThemeTints() {
@@ -2507,7 +1898,6 @@ void AgentWindow::Private::UpdateThemeTints() {
     UpdateContextLegendColors();
     if (permissions) UpdatePermissions();
     UpdateThinkingSelector();
-    UpdateInspectorChanges();
 }
 
 void AgentWindow::Private::UpdateModelSelectorGeometry(int centerWidth) {
@@ -2853,7 +2243,6 @@ void AgentWindow::Private::ModelChanged() {
     UpdateThinkingSelector();
     UpdateAvailability();
     UpdateContext();
-    UpdateInspectorEnvironment();
     UpdateGeometry();
 }
 
@@ -2870,14 +2259,13 @@ void AgentWindow::Private::UpdateAvailability() {
     prompt->setEnabled(true); // 运行中仍可输入并用 Ctrl+Enter 排队
     attach->setEnabled(!busy);
     permissions->setEnabled(!busy);
-    if (envPermissionBtn) envPermissionBtn->setEnabled(!busy);
     newConversation->setEnabled(!busy);
     if (sidebarNew) sidebarNew->setEnabled(!busy);
     sessionsButton->setEnabled(!busy);
     sessionsButton->setToolTip(busy ? QStringLiteral("任务运行中不能切换会话，请先停止并等待结束") : QStringLiteral("会话"));
     newConversation->setToolTip(busy ? QStringLiteral("任务运行中不能新建会话，请先停止并等待结束") : QStringLiteral("新会话"));
     if (busy) sessionsPopover->Dismiss();
-    if (inspectorCompactBtn) inspectorCompactBtn->setEnabled(configured && !busy);
+    if (contextCompactBtn) contextCompactBtn->setEnabled(configured && !busy);
     QString reason;
     if (!settings.aiEnabled) reason = QStringLiteral("在设置中启用 AI 并添加模型后即可开始");
     else if (models->currentIndex() < 0) reason = QStringLiteral("在设置中添加提供商并启用模型后即可开始");
@@ -2886,7 +2274,7 @@ void AgentWindow::Private::UpdateAvailability() {
     send->setToolTip(configured ? QStringLiteral("发送 · Enter；换行 · Shift+Enter；运行中排队 · Ctrl+Enter") : reason);
     UpdateSendIcons();
     UpdateSummary();
-    UpdateInspectorEnvironment();
+    UpdateSidebarFooter();
 }
 
 void AgentWindow::Private::UpdateSendIcons() {
@@ -2906,10 +2294,6 @@ void AgentWindow::Private::UpdatePermissions() {
         ? UiKit::SvgIcon(QString::fromLatin1(level.icon), UiKit::ToQColor(UiKit::ThemeManager::ThemeForWidget(permissions).colors.amber))
         : UiKit::SvgIcon(QString::fromLatin1(level.icon)));
     SetStyleProperty(permissions, "level", QString::fromLatin1(level.id));
-    if (envPermissionBtn) {
-        envPermissionBtn->setText(QString::fromUtf8(level.title));
-        SetStyleProperty(envPermissionBtn, "level", QString::fromLatin1(level.id));
-    }
     QStringList actual;
     actual << QStringLiteral("查询");
     if (settings.allowEdits) actual << QStringLiteral("编辑");
@@ -2917,7 +2301,6 @@ void AgentWindow::Private::UpdatePermissions() {
     if (settings.allowCommands) actual << QStringLiteral("外部命令");
     const QString tip = QStringLiteral("访问权限：%1\n实际权限由共用工具服务验证").arg(actual.join(QStringLiteral("、")));
     permissions->setToolTip(tip);
-    if (envPermissionBtn) envPermissionBtn->setToolTip(tip);
     for (std::size_t i = 0; i < permissionOptions.size(); ++i) permissionOptions[i]->SetChecked(i == index);
 }
 
@@ -2967,32 +2350,22 @@ void AgentWindow::Private::RemoveAttachment(const QString& path) {
 void AgentWindow::Private::UpdateGeometry() {
     if (conversation == nullptr || composerAxis == nullptr || centerWorkspace == nullptr) return;
 
-    const bool allowRightRail = mode != PresentationMode::Sidebar && q->width() >= 980;
-    const bool allowLeftRail = mode != PresentationMode::Sidebar && q->width() >= 1180;
+    // 会话列表只出现在一处：整页且足够宽时用左栏；侧栏、独立窗口、窄宽度或收起左栏时用标题栏的会话浮层。
+    const bool allowLeftRail = mode == PresentationMode::Page && q->width() >= kLeftRailMinimumWidth;
     const bool showLeft = allowLeftRail && !leftRailCollapsed;
-    const bool showRight = allowRightRail && !rightRailCollapsed;
     const int leftWidth = q->width() >= 1480 ? 236 : 206;
-    const int rightWidth = q->width() >= 1480 ? 288 : 252;
-
     if (leftSidebar) {
         leftSidebar->setFixedWidth(leftWidth);
         leftSidebar->setVisible(showLeft);
     }
-    if (rightInspector) {
-        rightInspector->setFixedWidth(rightWidth);
-        rightInspector->setVisible(showRight);
-    }
     if (expandLeftRail) expandLeftRail->setVisible(allowLeftRail && leftRailCollapsed);
-    if (toggleRightRail) {
-        toggleRightRail->setVisible(allowRightRail);
-        const QSignalBlocker blocker(toggleRightRail);
-        toggleRightRail->setChecked(showRight);
-    }
+    if (sessionsButton) sessionsButton->setVisible(!showLeft);
+    if (showLeft && sessionsPopover) sessionsPopover->Dismiss();
 
     if (q->layout()) q->layout()->activate();
     if (centerWorkspace->layout()) centerWorkspace->layout()->activate();
 
-    const int centerWidth = std::max(280, q->width() - (showLeft ? leftWidth : 0) - (showRight ? rightWidth : 0));
+    const int centerWidth = std::max(280, q->width() - (showLeft ? leftWidth : 0));
     const int viewportWidth = (conversation->isVisible() && conversation->viewport()->width() > 0)
         ? std::min(centerWidth, conversation->viewport()->width())
         : centerWidth;
@@ -3003,16 +2376,14 @@ void AgentWindow::Private::UpdateGeometry() {
     // 宽页切换为侧栏时，上一尺寸不能成为父布局的新最小宽度。
     composerAxis->setMinimumWidth(0);
     composerAxis->setMaximumWidth(std::min(centerWidth - 24, body + 32));
+    // 会话标题最多占标题栏一半，给地图名留出位置；更窄时由省略号收短。
+    if (headerTitle) headerTitle->setMaximumWidth(std::max(120, centerWidth / 2));
     ring->setVisible(true);
     if (thinkingEffort) {
         thinkingEffort->setToolButtonStyle(centerWidth >= 420 ? Qt::ToolButtonTextBesideIcon : Qt::ToolButtonIconOnly);
     }
     UpdateModelSelectorGeometry(centerWidth);
-    const bool compact = centerWidth < 560;
-    changeDetails->setVisible(!compact);
-    if (compact != compactSummary) { compactSummary = compact; UpdateSummary(); }
     permissions->setToolButtonStyle(centerWidth >= 460 ? Qt::ToolButtonTextBesideIcon : Qt::ToolButtonIconOnly);
-    elapsed->setToolTip(usage->text());
     UpdatePromptHeight();
 }
 
@@ -3027,14 +2398,23 @@ void AgentWindow::Private::UpdatePromptHeight() {
 }
 
 void AgentWindow::Private::UpdateSummary() {
-    const bool hasChanges = std::any_of(totals.cbegin(), totals.cend(), [](qint64 value) { return value != 0; });
-    changeSummary->setVisible(hasChanges);
-    outputSummary->setVisible(outputCharacters > 0 && !compactSummary);
-    // 空闲且没有本轮结果时整行隐藏；未配置的原因已经在输入框占位文字里。
+    // 活动行：状态、耗时与本轮累计用量；空闲（就绪或未配置）时整行隐藏，未配置的原因已在输入框占位文字里。
     const bool configured = settings.aiEnabled && models->currentIndex() >= 0;
     const bool idle = !busy && (status->text() == QStringLiteral("就绪") || !configured);
     elapsed->setVisible(runElapsed.isValid());
-    activity->setVisible(hasChanges || outputCharacters > 0 || !idle);
+    runTokens->setVisible(runHasUsage);
+    QStringList tip;
+    if (runHasUsage) {
+        runTokens->setText(QStringLiteral("↑%1 ↓%2").arg(FormatTokens(runInputTokens), FormatTokens(runOutputTokens)));
+        tip << QStringLiteral("本轮累计：输入 %1 · 输出 %2 tokens")
+            .arg(QLocale().toString(runInputTokens), QLocale().toString(runOutputTokens));
+    }
+    if (std::any_of(totals.cbegin(), totals.cend(), [](qint64 value) { return value != 0; })) {
+        tip << QStringLiteral("本轮改动：+%1 −%2 · %3 个触发器节点 · %4 个文件")
+            .arg(totals[0]).arg(totals[1]).arg(totals[2]).arg(totals[3]);
+    }
+    activity->setToolTip(tip.join(QLatin1Char('\n')));
+    activity->setVisible(!idle);
 }
 
 bool AgentWindow::Private::TakePrompt(QueuedPrompt& out) {
@@ -3067,9 +2447,27 @@ void AgentWindow::Private::Dispatch(const QueuedPrompt& next) {
     conversation->AppendText(next.shown);
     conversation->EndMessage();
     assistantOpen = false;
+    lastPrompt = next;
+    lastRunIsPrompt = true;
     UpdateQueue();
     q->SetBusy(true);
     emit q->PromptSubmitted(next.request, selected.value(QStringLiteral("provider_id")).toString(), selected.value(QStringLiteral("model_id")).toString());
+}
+
+// 本轮失败后点“重试”：按发送按钮的同一路径重发上一条任务。控制器已把未答复的失败提问移出模型上下文，重发不会重复。
+void AgentWindow::Private::Retry() {
+    if (busy || lastPrompt.request.isEmpty()) return;
+    stepLimitPaused = false;
+    const QueuedPrompt again = lastPrompt;
+    Dispatch(again);
+}
+
+void AgentWindow::Private::RequestCompact() {
+    lastRunIsPrompt = false;
+    const QVariantMap selected = models->currentData().toMap();
+    emit q->CompactRequested(
+        selected.value(QStringLiteral("provider_id")).toString(),
+        selected.value(QStringLiteral("model_id")).toString());
 }
 
 void AgentWindow::Private::Submit() {
@@ -3078,10 +2476,7 @@ void AgentWindow::Private::Submit() {
     if (!busy && rawCmd.startsWith(QLatin1Char('/')) && attachments.isEmpty()) {
         if (rawCmd == QStringLiteral("/compact") || rawCmd == QStringLiteral("/压缩")) {
             prompt->clear();
-            const QVariantMap selected = models->currentData().toMap();
-            emit q->CompactRequested(
-                selected.value(QStringLiteral("provider_id")).toString(),
-                selected.value(QStringLiteral("model_id")).toString());
+            RequestCompact();
             return;
         }
         if (rawCmd == QStringLiteral("/memory") || rawCmd == QStringLiteral("/记忆")) {
@@ -3095,8 +2490,10 @@ void AgentWindow::Private::Submit() {
             return;
         }
         if (rawCmd == QStringLiteral("/mcp")) {
+            // 连接器的实际状态与外部服务器重连；本地服务一行可进入设置。
             prompt->clear();
-            emit q->SettingsRequested();
+            UpdateConnectors();
+            connectorPopover->ShowAnchored(composer, UiKit::PopoverSurface::PreferredSide::Above, Qt::AlignLeft);
             return;
         }
         if (rawCmd == QStringLiteral("/effort") || rawCmd.startsWith(QStringLiteral("/effort "))
@@ -3221,7 +2618,6 @@ void AgentWindow::Private::UpdateTool(const QJsonObject& event, const QString& t
         Tool tool;
         tool.elapsed.start();
         found = tools.insert(id, tool);
-        toolOrder.append(id);
     }
     Tool& tool = found.value();
     for (auto it = event.constBegin(); it != event.constEnd(); ++it) tool.event.insert(it.key(), it.value());
@@ -3237,31 +2633,20 @@ void AgentWindow::Private::UpdateTool(const QJsonObject& event, const QString& t
     tool.duration = DurationText(event.contains(QStringLiteral("duration_ms"))
         ? Count(event.value(QStringLiteral("duration_ms"))) : tool.elapsed.elapsed());
     conversation->UpdateTool(tool.event, tool.state, tool.duration);
-    UpdateInspectorTools();
 }
 
 void AgentWindow::Private::UpdateChanges(const QJsonObject& event) {
+    // 只有 changes 事件里的确切非负整数计入；工具结果里的数字不算地图改动。
     const std::array<QString, 4> keys{QStringLiteral("added_lines"), QStringLiteral("removed_lines"), QStringLiteral("trigger_nodes"), QStringLiteral("files")};
     const bool absolute = event.value(QStringLiteral("mode")).toString() == QStringLiteral("total");
     for (std::size_t i = 0; i < totals.size(); ++i) {
         if (!IsExactCount(event.value(keys[i]))) continue;
         const qint64 value = Count(event.value(keys[i]));
         totals[i] = absolute ? value : AddCount(totals[i], value);
-        counters[i]->SetTarget(totals[i]);
     }
     const QJsonArray items = event.value(QStringLiteral("items")).toArray();
-    for (const auto& val : items) {
-        const QJsonObject item = val.toObject();
-        QString title = item.value(QStringLiteral("title")).toString().simplified();
-        if (title.isEmpty()) title = item.value(QStringLiteral("target")).toString().simplified();
-        if (title.isEmpty()) title = QStringLiteral("地图改动");
-        recentChanges.append({item.value(QStringLiteral("kind")).toString(),
-            item.value(QStringLiteral("object_id")).toString(), title});
-        if (recentChanges.size() > 32) recentChanges.removeFirst();
-    }
     conversation->AppendChanges(items);
     UpdateSummary();
-    UpdateInspectorChanges();
     if (!settings.followChanges) return;
     for (qsizetype i = items.size() - 1; i >= 0; --i) {
         const QJsonObject item = items.at(i).toObject();
@@ -3328,8 +2713,7 @@ void AgentWindow::Private::UpdateHistoryNotice() {
     if (restoredTrimmed >= 0)
         text += QStringLiteral(" · 更早 %1 条记录因超出本地存储上限已移除").arg(restoredTrimmed);
     if (restoredLimited) text += QStringLiteral(" · 部分超长消息未展开");
-    historyNotice->setText(text);
-    historyNotice->show();
+    conversation->SetHistoryNotice(text);
 }
 
 // 按快照下标 [first, last) 显示一段历史；每段单独计显示预算，超长消息只留占位。
@@ -3431,7 +2815,7 @@ AgentWindow::~AgentWindow() = default;
 void AgentWindow::SetSettings(const AgentSettings& settings) {
     const QVariant previous = d_->models->currentData();
     d_->settings = settings;
-    d_->followButton->setChecked(settings.followChanges);
+    d_->followAction->setChecked(settings.followChanges);
     {
         const QSignalBlocker blocker(d_->models);
         d_->models->clear();
@@ -3450,34 +2834,33 @@ void AgentWindow::SetSettings(const AgentSettings& settings) {
     d_->conversation->SetReducedMotion(settings.reducedMotion);
     d_->sessionsPopover->SetReducedMotion(settings.reducedMotion);
     d_->contextPopover->SetReducedMotion(settings.reducedMotion);
-    for (auto* counter : d_->counters) counter->SetReducedMotion(settings.reducedMotion);
-    d_->output->SetReducedMotion(settings.reducedMotion);
+    d_->connectorPopover->SetReducedMotion(settings.reducedMotion);
     d_->UpdatePermissions();
     d_->ModelChanged();
     if (!d_->busy && settings.aiEnabled && d_->models->count() > 0) d_->SetStatus(QStringLiteral("就绪"));
+    d_->UpdateConnectors();
     d_->UpdateGeometry();
 }
 void AgentWindow::SetActiveMap(QString title, QString identity) {
-    d_->map->setText(title.isEmpty() ? QStringLiteral("新会话") : title);
-    d_->map->setToolTip(identity);
+    d_->map->setText(title);
     d_->map->setProperty("mapIdentity", identity);
-    d_->UpdateInspectorEnvironment();
+    d_->UpdateMapLabels();
 }
 void AgentWindow::SetConnectorStatus(const AgentConnectorStatus& status) {
     d_->connector = status;
     d_->connectorKnown = true;
-    d_->UpdateInspectorEnvironment();
+    d_->UpdateConnectors();
 }
 void AgentWindow::SetMapSummary(QString summary) {
-    d_->mapSummary->setText(std::move(summary));
-    d_->mapSummary->setVisible(d_->mode == PresentationMode::Page && !d_->mapSummary->text().isEmpty());
-    d_->UpdateInspectorEnvironment();
+    // 地图名已在标题栏；摘要只进地图名的悬停提示，不再占一条横幅。
+    d_->mapSummaryText = std::move(summary);
+    d_->UpdateMapLabels();
 }
 void AgentWindow::SetPresentationMode(PresentationMode mode) {
     d_->mode = mode;
     d_->sessionsPopover->Dismiss();
     d_->contextPopover->Dismiss();
-    d_->mapSummary->setVisible(mode == PresentationMode::Page && !d_->mapSummary->text().isEmpty());
+    d_->connectorPopover->Dismiss();
     d_->back->setVisible(mode != PresentationMode::Detached);
     const QString backText = mode == PresentationMode::Sidebar ? QStringLiteral("收起 AI 侧栏") : QStringLiteral("返回地图编辑");
     d_->back->setToolTip(backText);
@@ -3485,7 +2868,6 @@ void AgentWindow::SetPresentationMode(PresentationMode mode) {
     d_->modeActions[0]->setChecked(mode == PresentationMode::Page);
     d_->modeActions[1]->setChecked(mode == PresentationMode::Sidebar);
     d_->modeActions[2]->setChecked(mode == PresentationMode::Detached);
-    d_->UpdateInspectorEnvironment();
     d_->UpdateGeometry();
 }
 AgentWindow::PresentationMode AgentWindow::Mode() const noexcept { return d_->mode; }
@@ -3498,6 +2880,11 @@ void AgentWindow::SetBusy(bool busy) {
         d_->stopped = false;
         d_->runElapsed.restart();
         d_->elapsedTimer.start();
+        d_->runInputTokens = 0;
+        d_->runOutputTokens = 0;
+        d_->runHasUsage = false;
+        d_->conversation->HideRetry();
+        d_->conversation->EndToolGroup();
         d_->SetStatus(QStringLiteral("运行中"));
     } else {
         d_->Flush();
@@ -3505,11 +2892,12 @@ void AgentWindow::SetBusy(bool busy) {
         d_->elapsedTimer.stop();
         d_->assistantOpen = false;
         d_->conversation->EndMessage();
+        d_->conversation->EndToolGroup();
         if (d_->status->text() == QStringLiteral("运行中")) d_->SetStatus(QStringLiteral("就绪"));
-        for (auto* counter : d_->counters) counter->Finish();
-        d_->output->Finish();
-        d_->ContinueQueue(!d_->stopped && !d_->status->property("failed").toBool()
-            && d_->status->text() != QStringLiteral("已停止"));
+        const bool failed = d_->status->property("failed").toBool();
+        d_->ContinueQueue(!d_->stopped && !failed && d_->status->text() != QStringLiteral("已停止"));
+        // 任务失败（不是作者停止、也不是压缩会话）时在失败行下方给出“重试”。
+        if (failed && !d_->stopped && d_->lastRunIsPrompt && !d_->lastPrompt.request.isEmpty()) d_->conversation->ShowRetry();
     }
     d_->UpdateAvailability();
     d_->UpdateSessions();
@@ -3519,15 +2907,8 @@ void AgentWindow::ClearConversation() {
     d_->pending.clear();
     d_->assistantOpen = false;
     d_->tools.clear();
-    d_->toolOrder.clear();
-    d_->recentChanges.clear();
     d_->conversation->Clear();
-    d_->historyNotice->hide();
-    d_->historyNotice->clear();
     d_->totals.fill(0);
-    d_->outputCharacters = 0;
-    for (auto* counter : d_->counters) counter->SetValue(0);
-    d_->output->SetValue(0);
     d_->usage->setText(QStringLiteral("上下文用量未提供"));
     d_->actualUsage = {};
     d_->lastRestoredEvent = {};
@@ -3539,10 +2920,16 @@ void AgentWindow::ClearConversation() {
     d_->UpdateQueue();
     d_->ring->ClearUsed();
     d_->UpdateContext();
-    d_->UpdateInspectorChanges();
-    d_->UpdateInspectorTools();
+    if (!d_->busy) {
+        // 换会话后活动行不保留上一会话的结果；运行中恢复历史时不打断本轮。
+        d_->runElapsed.invalidate();
+        d_->elapsed->setText(QStringLiteral("—"));
+        d_->runInputTokens = 0;
+        d_->runOutputTokens = 0;
+        d_->runHasUsage = false;
+        if (d_->settings.aiEnabled && d_->models->currentIndex() >= 0) d_->SetStatus(QStringLiteral("就绪"));
+    }
     d_->UpdateSummary();
-    if (!d_->busy) { d_->runElapsed.invalidate(); d_->elapsed->setText(QStringLiteral("—")); }
 }
 
 void AgentWindow::AppendEvent(const QJsonObject& event) {
@@ -3586,6 +2973,7 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
         return;
     }
     if (type == QStringLiteral("compact_end")) {
+        d_->lastRunIsPrompt = false;
         const bool ok = event.value(QStringLiteral("success")).toBool(true);
         d_->SetStatus(event.value(QStringLiteral("text")).toString(ok ? QStringLiteral("会话已压缩") : QStringLiteral("压缩失败")), !ok);
         SetBusy(false);
@@ -3604,9 +2992,6 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
         const QString text = event.value(QStringLiteral("text")).toString();
         if (!d_->assistantOpen && d_->pending.isEmpty()) d_->BeginAssistant();
         d_->pending += text;
-        d_->outputCharacters = AddCount(d_->outputCharacters, static_cast<qint64>(text.size()));
-        d_->output->SetTarget(d_->outputCharacters);
-        d_->UpdateSummary();
         if (!d_->flushTimer.isActive()) d_->flushTimer.start();
         return;
     }
@@ -3642,6 +3027,13 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
                 .arg(IsExactCount(input) ? QLocale().toString(Count(input)) : QStringLiteral("—"),
                     IsExactCount(output) ? QLocale().toString(Count(output)) : QStringLiteral("—")));
         }
+        // 本轮累计只在运行中计入：控制器恢复会话时会重发上一次用量，那不是新的消耗。
+        if (d_->busy && (IsExactCount(input) || IsExactCount(output))) {
+            if (IsExactCount(input)) d_->runInputTokens = AddCount(d_->runInputTokens, Count(input));
+            if (IsExactCount(output)) d_->runOutputTokens = AddCount(d_->runOutputTokens, Count(output));
+            d_->runHasUsage = true;
+            d_->UpdateSummary();
+        }
         if (IsExactCount(contextUsed)) d_->ring->SetUsed(Count(contextUsed));
         else if (IsExactCount(totalUsed)) d_->ring->SetUsed(Count(totalUsed));
         else if (IsExactCount(input) && IsExactCount(output)) d_->ring->SetUsed(AddCount(Count(input), Count(output)));
@@ -3672,7 +3064,6 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
             tool.duration = DurationText(tool.elapsed.elapsed());
             d_->conversation->UpdateTool(tool.event, tool.state, tool.duration);
         }
-        d_->UpdateInspectorTools();
         if (event.value(QStringLiteral("step_limit_reached")).toBool()) {
             d_->stepLimitPaused = true;
             d_->UpdateQueue();
@@ -3688,7 +3079,7 @@ void AgentWindow::resizeEvent(QResizeEvent* event) { QWidget::resizeEvent(event)
 void AgentWindow::closeEvent(QCloseEvent* event) { QWidget::closeEvent(event); }
 void AgentWindow::showEvent(QShowEvent* event) { QWidget::showEvent(event); d_->UpdateGeometry(); emit VisibilityChanged(true); }
 void AgentWindow::hideEvent(QHideEvent* event) {
-    d_->sessionsPopover->Dismiss(); d_->contextPopover->Dismiss();
+    d_->sessionsPopover->Dismiss(); d_->contextPopover->Dismiss(); d_->connectorPopover->Dismiss();
     QWidget::hideEvent(event); emit VisibilityChanged(false);
 }
 void AgentWindow::keyPressEvent(QKeyEvent* event) {
