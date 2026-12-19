@@ -116,7 +116,8 @@ bool WithinOwnedTemporaryRoot(const std::filesystem::path& input, const QTempora
 }
 
 // 打开地图的进度阶段；前三段在工作线程，后面在界面线程。
-enum OpenStage : int { ReadArchive, ExtractData, ParseObjects, LoadTriggers, LoadMapData, PrepareViews, OpenStageCount };
+// 名字带 Stage 前缀：MainWindow 自己有 LoadMapData 等成员函数，成员函数里不加前缀会被当成成员。
+enum OpenStage : int { StageReadArchive, StageExtractData, StageParseObjects, StageLoadTriggers, StageLoadMapData, StagePrepareViews, StageCount };
 
 QStringList OpenStageNames() {
     return {QObject::tr("读取地图文件"), QObject::tr("提取地图数据"), QObject::tr("解析物体数据"),
@@ -257,7 +258,7 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
             return result;
         }
         const std::filesystem::path workDir(workspace->path().toStdWString());
-        stageSink->store(ExtractData, std::memory_order_relaxed);
+        stageSink->store(StageExtractData, std::memory_order_relaxed);
         War3Map::QtCommon::DiagnosticTimingScope extractTiming("open-extract-map-data");
         const War3Map::Status extractStatus = opened.value->ExtractMapData(workDir);
         extractTiming.Finish();
@@ -266,7 +267,7 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
             return result;
         }
 
-        stageSink->store(ParseObjects, std::memory_order_relaxed);
+        stageSink->store(StageParseObjects, std::memory_order_relaxed);
         War3Map::QtCommon::DiagnosticTimingScope objectsTiming("open-native-objects");
         // 将提取的 native 物体文件转换为 LNI 工作格式，供物体编辑器消费。
         // 同时保留 native 基线文档：另存为时把 LNI 编辑差异回灌写回。
@@ -528,16 +529,16 @@ bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, Archiv
         tr("已只读打开工作区；载入 %1/7 类 LNI，共 %2 个对象。")
             .arg(loadedTypes)
             .arg(objectCount));
-    SetOpenStage(LoadTriggers);
+    SetOpenStage(StageLoadTriggers);
     War3Map::QtCommon::DiagnosticTimingScope triggersTiming("open-bind-triggers");
     project_->LoadTriggers();
     triggersTiming.Finish();
     UpdateExportAvailability();
-    SetOpenStage(LoadMapData);
+    SetOpenStage(StageLoadMapData);
     War3Map::QtCommon::DiagnosticTimingScope mapTiming("open-bind-map-data");
     LoadMapData();
     mapTiming.Finish();
-    SetOpenStage(PrepareViews);
+    SetOpenStage(StagePrepareViews);
     War3Map::QtCommon::DiagnosticTimingScope viewsTiming("open-bind-views");
     ActivateModule(project_->triggerDocument_ != nullptr ? "triggers" : "objects");
     objectsModule_->SelectFirstType();
