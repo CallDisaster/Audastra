@@ -4456,17 +4456,20 @@ void LiveEditorToolsTests::AsyncToolsValidateArgumentSchema() {
     QCOMPARE(f.project.triggerUndoStack_->count(), 0);
     QCOMPARE(f.Fingerprint(), fingerprint);
 
-    auto remove = f.Context();
+    auto remove = f.Context(); // 取上下文本身会调用一次查询工具并记活动行，先取再清空
     remove.insert("trigger_ids", QJsonArray{QString::number(f.trigger)});
     remove.insert("dry_run", "false");
+    activity.clear();
     const auto removed = StartAsync(*f.tools, "triggers_batch_delete", remove);
     QTRY_VERIFY_WITH_TIMEOUT(removed->finished, 15000);
     QCOMPARE(ErrorCode(removed->result), QStringLiteral("LIVE_EDITOR_RPC_ERROR"));
-    // 这一路可能回落到同步调用并记下开始/结束两行；要保证的是没有成功结束、没有修改记录。
+    // 被拒绝的删除不能有成功结束，也不能有修改记录。
     for (const auto& arguments : activity) {
         const auto event = arguments.at(0).toJsonObject();
         QVERIFY2(event.value("type").toString() != QStringLiteral("changes"), "rejected call must not report changes");
-        if (event.value("type").toString() == QStringLiteral("tool_end")) QVERIFY(!event.value("success").toBool());
+        if (event.value("type").toString() == QStringLiteral("tool_end")
+            && event.value("tool_name").toString() == QStringLiteral("triggers_batch_delete"))
+            QVERIFY(!event.value("success").toBool());
     }
     QVERIFY(TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, f.trigger) != nullptr);
     QCOMPARE(f.project.triggerUndoStack_->count(), 0);

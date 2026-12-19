@@ -623,10 +623,12 @@ QJsonObject StabilizeDetailTree(QTreeWidget* tree, QTreeWidgetItem* anchor, QTre
 }
 
 // AI 面板里同一轮的连续工具调用折成一组，详情树第一次展开才创建：读详情前先展开所有组和工具行。
-void ExpandAgentToolRows(QWidget* root) {
+// 修改记录行只在需要读它详情的探针里展开（多展开会改变布局，影响按坐标核对的探针）。
+void ExpandAgentToolRows(QWidget* root, bool includeChanges = false) {
     for (auto* group : root->findChildren<QToolButton*>(QStringLiteral("agentToolGroupToggle"))) group->setChecked(true);
     for (auto* toggle : root->findChildren<QToolButton*>(QStringLiteral("agentToolToggle"))) toggle->setChecked(true);
-    for (auto* toggle : root->findChildren<QToolButton*>(QStringLiteral("agentChangeToggle"))) toggle->setChecked(true);
+    if (includeChanges)
+        for (auto* toggle : root->findChildren<QToolButton*>(QStringLiteral("agentChangeToggle"))) toggle->setChecked(true);
     QApplication::processEvents();
 }
 
@@ -4126,7 +4128,7 @@ void NativeWorkbenchTests::RunAgentHttpDocumentProbe(bool realMap, AgentHttpProb
         window.PresentAgentWorkspace(static_cast<int>(AgentWindow::PresentationMode::Page));
         window.resize(1280, 1000);
         QApplication::processEvents();
-        ExpandAgentToolRows(conversation);
+        ExpandAgentToolRows(conversation, true);
         const auto toggles = conversation->findChildren<QToolButton*>(QStringLiteral("agentToolToggle"));
         const auto trees = conversation->findChildren<QTreeWidget*>(QStringLiteral("agentToolDetails"));
         QCOMPARE(toggles.size(), starts.size());
