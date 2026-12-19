@@ -199,6 +199,89 @@ test('停止流式请求保留已有事件并正常收口', async () => {
   }
 });
 
+test('宿主转交消息：启动前排队、工具执行中、最后一回合到达的都交给模型，收尾后通道关闭', async () => {
+  const bodies = [];
+  const server = createServer(async (request, response) => {
+    let source = '';
+    for await (const part of request) source += part;
+    bodies.push(JSON.parse(source));
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (bodies.length === 1) {
+      chunk(response, [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0,
+        id: 'relay-call-1', type: 'function', function: { name: 'editor_state', arguments: '{}' } }] }, finish_reason: null }]);
+      chunk(response, [{ index: 0, delta: {}, finish_reason: 'tool_calls' }]);
+    } else {
+      chunk(response, [{ index: 0, delta: { role: 'assistant', content: `第 ${bodies.length} 回合已读。` }, finish_reason: null }]);
+      chunk(response, [{ index: 0, delta: {}, finish_reason: 'stop' }]);
+    }
+    response.end('data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const relay = { steer: null, pending: [{ id: 'early', text: '启动前排队的转交消息' }], closed: false };
+  const events = [];
+  let lateSent = false;
+  try {
+    await runHarness({ provider: { id: 'fixture', protocol: 'openai-chat',
+      baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: 'relay-key' },
+      model: { id: 'fixture', contextWindow: 262144 }, prompt: '读取当前地图。', systemPrompt: '使用工具。',
+      tools: [{ name: 'editor_state', description: '当前地图身份', inputSchema: {
+        type: 'object', properties: {}, additionalProperties: false } }] },
+    event => {
+      events.push(event);
+      if (event.type === 'assistant_delta' && bodies.length === 2 && !lateSent) {
+        lateSent = true;
+        relay.steer('late', '最后一回合期间的转交消息');
+      }
+    }, async () => {
+      relay.steer('mid', '工具执行期间的转交消息');
+      return { revision: 'relay-1' };
+    }, undefined, relay);
+    assert.equal(bodies.length, 3);
+    assert(JSON.stringify(bodies[0]).includes('启动前排队的转交消息'));
+    assert(JSON.stringify(bodies[1]).includes('工具执行期间的转交消息'));
+    assert(JSON.stringify(bodies[1]).includes('relay-1'));
+    assert(JSON.stringify(bodies[2]).includes('最后一回合期间的转交消息'));
+    assert(!events.some(event => event.type === 'steer_dropped'));
+    assert(events.some(event => event.type === 'run_end' && event.success));
+    assert.equal(relay.closed, true);
+    assert.equal(relay.steer, null);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('停止时模型尚未收到的转交消息逐条报告未送达', async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    chunk(response, [{ index: 0, delta: { role: 'assistant', content: '进行中' }, finish_reason: null }]);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const aborter = new AbortController();
+  const relay = { steer: null, pending: [], closed: false };
+  const events = [];
+  try {
+    await runHarness({ provider: { id: 'fixture', protocol: 'openai-chat',
+      baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: 'relay-stop' },
+      model: { id: 'fixture' }, prompt: '停止测试', systemPrompt: '读取', tools: [] },
+    event => {
+      events.push(event);
+      if (event.type === 'assistant_delta' && !aborter.signal.aborted) {
+        relay.steer('never-seen', '来不及交给模型的消息');
+        aborter.abort();
+      }
+    }, () => {}, aborter.signal, relay);
+    assert(events.some(event => event.type === 'steer_dropped' && event.id === 'never-seen'));
+    assert(events.some(event => event.type === 'run_end' && !event.success));
+    assert.equal(relay.closed, true);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
 // 与编辑器触发器图工具同形：定义在根 $defs，eca 与 argument 互相递归。
 const recursiveSchema = {
   type: 'object', additionalProperties: false, required: ['plan'],

@@ -5,6 +5,7 @@
 #include "LiveEditorTools.h"
 #include "PluginRuntime.h"
 #include "AgentController.h"
+#include "AgentHub.h"
 #include "AgentSettingsDialog.h"
 #include "AgentSettingsStore.h"
 #include "ApplicationSettingsTransfer.h"
@@ -48,6 +49,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QFileInfo>
+#include <QHash>
 #include <QLabel>
 #include <QPointer>
 #include <QRandomGenerator>
@@ -72,7 +74,7 @@ class AiWorkspace final : public QObject {
 public:
     explicit AiWorkspace(QObject* parent) : QObject(parent) {}
     ~AiWorkspace() override {
-        if (controller) controller->Stop();
+        if (hub) hub->StopAll();
         if (externalMcp) externalMcp->StopAll();
         if (http) http->Stop();
         if (window) delete window;
@@ -88,7 +90,7 @@ public:
     std::unique_ptr<Mcp::McpHttpTransport> http;
     std::unique_ptr<Agent::ProjectMemoryService> memory;
     std::unique_ptr<Agent::ExternalMcpManager> externalMcp;
-    std::unique_ptr<Agent::AgentController> controller;
+    std::unique_ptr<Agent::AgentHub> hub;
     QPointer<Agent::AgentWindow> window;
     QPointer<QStackedWidget> stack;
     QPointer<QDockWidget> sidebar;
@@ -99,11 +101,11 @@ public:
     bool presenting = false;
     bool statusHiddenForPage = false;
     bool statusWasVisible = true;
-    // 只覆盖控制器派发的同步段：其间 broker 发出的 tool_start 记入 controllerCallIds。
-    bool controllerDispatchActive = false;
-    // 控制器派发的调用 id（含转到后台、稍后才发 tool_end 的调用）；这些活动行由控制器自己展示，
-    // 外部 HTTP MCP 客户端在此期间的调用照常显示。
-    QSet<QString> controllerCallIds;
+    // Agent 派发的 broker 调用 id → 发起会话（含转到后台、稍后才发 tool_end 的调用）。这些活动行由该 Agent
+    // 自己的事件展示；外部 HTTP MCP 客户端的调用不在表里，照常显示。
+    QHash<QString, QString> agentCallOwners;
+    // 刚结束的 Agent 调用：broker 在 tool_end 之后紧接着发出同一调用的 changes。
+    QString lastEndedCallId, lastEndedCallOwner;
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
@@ -354,7 +356,7 @@ void RestartMcpService(War3Map::QtApp::AiWorkspace& state) {
 void ApplySettings(War3Map::QtApp::AiWorkspace& state) {
     state.tools->SetPolicy(Policy(state.settings));
     if (state.externalMcp) state.externalMcp->ApplySettings(state.settings);
-    state.controller->SetSettings(state.settings);
+    state.hub->SetSettings(state.settings);
     if (state.window) state.window->SetSettings(state.settings);
     RestartMcpService(state);
     PublishConnectorStatus(state);
@@ -374,7 +376,7 @@ quint16 MainWindow::StartAgentHttpProbe(const QByteArray& token, War3Map::QtApp:
     state.settings.allowSave = false;
     state.settings.allowCommands = false;
     state.tools->SetPolicy(Policy(state.settings));
-    state.controller->SetSettings(state.settings);
+    state.hub->SetSettings(state.settings);
     War3Map::Mcp::McpHttpOptions options;
     options.port = 0;
     options.bearerToken = token;
@@ -432,38 +434,34 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
     if (readUserConfiguration) state->memory->UseDefaultGlobalMemoryPath();
     state->externalMcp = std::make_unique<War3Map::Agent::ExternalMcpManager>();
     state->externalMcp->SetCredentialStore(&state->credentials);
-    state->controller = std::make_unique<War3Map::Agent::AgentController>();
-    state->controller->SetSystemPrompt(BaseSystemPrompt());
+    state->hub = std::make_unique<War3Map::Agent::AgentHub>();
+    state->hub->SetSystemPrompt(BaseSystemPrompt());
     const auto skills = LoadSkillsPayload();
-    state->controller->SetSkillsPrompt(skills.prompt, skills.items);
-    state->controller->SetMemoryService(state->memory.get());
-    state->controller->SetToolsProvider([state]() { return state->tools->Tools(); });
-    state->controller->SetExternalToolsProvider([state]() {
+    state->hub->SetSkillsPrompt(skills.prompt, skills.items);
+    state->hub->SetMemoryService(state->memory.get());
+    state->hub->SetToolsProvider([state]() { return state->tools->Tools(); });
+    state->hub->SetExternalToolsProvider([state]() {
         return state->externalMcp ? state->externalMcp->EnabledToolDefinitions() : QJsonArray{};
     });
-    state->controller->SetMcpInstructionsProvider([state]() {
+    state->hub->SetMcpInstructionsProvider([state]() {
         return state->externalMcp ? state->externalMcp->CombinedServerInstructions() : QString{};
     });
-    state->controller->SetAsyncToolDispatcher([state](const QString& name, const QJsonObject& args,
-        War3Map::Agent::AgentController::ToolResultCallback done) {
+    // 外部 MCP 工具不改地图，不经 hub 的编辑器工具 FIFO；其余全部串行，多个 Agent 不会同时改图。
+    state->hub->SetSerializedToolFilter([state](const QString& name) {
+        return !(state->externalMcp && state->externalMcp->OwnsTool(name));
+    });
+    state->hub->SetAsyncToolDispatcher([state](const QString& name, const QJsonObject& args,
+        War3Map::Agent::AgentHub::ToolResultCallback done) {
         if (state->externalMcp && state->externalMcp->OwnsTool(name)) {
             done(state->externalMcp->InvokeTool(name, args));
             return;
         }
-        // tool_start 在 InvokeAsync 的同步段内发出；同步段结束即复位，后台调用的行按记下的 id 隐藏。
-        state->controllerDispatchActive = true;
-        const QPointer<War3Map::QtApp::AiWorkspace> guard(state);
-        try {
-            state->tools->InvokeAsync(name, args, std::move(done));
-        } catch (...) {
-            if (guard) guard->controllerDispatchActive = false;
-            throw;
-        }
-        if (guard) guard->controllerDispatchActive = false;
+        // tool_start 在 InvokeAsync 的同步段内发出；hub 在此期间报告发起会话，活动行按记下的 id 归属。
+        state->tools->InvokeAsync(name, args, std::move(done));
     });
     connect(state->externalMcp.get(), &War3Map::Agent::ExternalMcpManager::StatusChanged, state, [state]() {
         PublishConnectorStatus(*state);
-        if (state->controller) state->controller->RefreshContextComposition();
+        if (state->hub) state->hub->RefreshContextComposition();
     });
     state->tools->SetBeforeWrite([this]() {
         if (project_->savingMap_) return false;
@@ -491,26 +489,38 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
     state->tools->SetGameUiHandler([gameUiTools](const QString& name, const QJsonObject& arguments) {
         return gameUiTools->Invoke(name, arguments);
     });
-    connect(state->controller.get(), &War3Map::Agent::AgentController::Event, state, [state](const QJsonObject& event) {
+    connect(state->hub.get(), &War3Map::Agent::AgentHub::Event, state, [state](const QJsonObject& event) {
         // Live broker already emits authoritative changes for both AI and HTTP calls.
         if (state->window && event.value(QStringLiteral("type")).toString() != QStringLiteral("changes")) {
             state->window->AppendEvent(event);
         }
     });
-    connect(state->controller.get(), &War3Map::Agent::AgentController::BusyChanged, state, [state](bool busy) {
+    connect(state->hub.get(), &War3Map::Agent::AgentHub::ForegroundBusyChanged, state, [state](bool busy) {
         if (state->window) state->window->SetBusy(busy);
     });
+    connect(state->hub.get(), &War3Map::Agent::AgentHub::ForegroundChanged, state, [state](bool busy) {
+        if (state->window) state->window->SetForegroundSession(busy);
+    });
     connect(state->tools.get(), &War3Map::QtApp::LiveEditorTools::Activity, state, [state](const QJsonObject& event) {
-        // Controller 自己提供模型调用身份；外部 HTTP 则直接展示 broker 的真实调用身份。
+        // Agent 调用的工具行由该 Agent 自己的事件展示；外部 HTTP 则直接展示 broker 的真实调用身份。
         const auto type = event.value(QStringLiteral("type")).toString();
         const auto id = event.value(QStringLiteral("id")).toString();
-        if (state->controllerDispatchActive && type == QStringLiteral("tool_start") && !id.isEmpty())
-            state->controllerCallIds.insert(id);
-        const bool controllerCall = state->controllerDispatchActive || (!id.isEmpty() && state->controllerCallIds.contains(id));
-        if (type == QStringLiteral("tool_end")) state->controllerCallIds.remove(id);
-        if (state->window && (!controllerCall || type == QStringLiteral("changes"))) {
-            state->window->AppendEvent(event);
+        QString owner;
+        if (type == QStringLiteral("tool_start")) {
+            owner = state->hub->DispatchingSessionId();
+            if (!owner.isEmpty() && !id.isEmpty()) state->agentCallOwners.insert(id, owner);
+        } else if (type == QStringLiteral("tool_end")) {
+            owner = state->agentCallOwners.take(id);
+            state->lastEndedCallId = id;
+            state->lastEndedCallOwner = owner;
+        } else if (type == QStringLiteral("changes")) {
+            const auto callId = event.value(QStringLiteral("tool_call_id")).toString();
+            if (!callId.isEmpty() && callId == state->lastEndedCallId) owner = state->lastEndedCallOwner;
         }
+        if (!state->window) return;
+        if (owner.isEmpty()) { state->window->AppendEvent(event); return; }
+        // 地图改动只在发起的 Agent 是前台会话时显示；后台 Agent 的改动记在它自己的会话里，切过去时重放。
+        if (type == QStringLiteral("changes") && owner == state->hub->ForegroundSessionId()) state->window->AppendEvent(event);
     });
     connect(state->tools.get(), &War3Map::QtApp::LiveEditorTools::Changed, state, [this]() {
         triggersModule_->RefreshAfterUndo();
@@ -557,7 +567,7 @@ void MainWindow::RefreshAgentMapContext() {
         + QString::number(project_->editRevision_.Generation());
     const auto conversationIdentity = path.empty() ? QStringLiteral("forge:no-map")
         : QDir::cleanPath(QFileInfo(mapPathString).absoluteFilePath()).toCaseFolded();
-    aiWorkspace_->controller->SetActiveMap(title, identity, conversationIdentity);
+    aiWorkspace_->hub->SetActiveMap(title, identity, conversationIdentity);
     if (aiWorkspace_->window) {
         aiWorkspace_->window->SetActiveMap(title, identity);
         aiWorkspace_->window->SetMapSummary(statusModCount_ ? statusModCount_->text() : QString());
@@ -608,14 +618,14 @@ void MainWindow::PresentAgentWorkspace(int mode) {
         PublishConnectorStatus(*state);
         connect(state->window, &War3Map::Agent::AgentWindow::PromptSubmitted, state,
             [state](const QString& text, const QString& provider, const QString& model) {
-                state->controller->StartPrompt(text, provider, model);
-                // Invalid settings/credentials can reject before the controller becomes busy.
-                state->window->SetBusy(state->controller->IsBusy());
+                state->hub->StartPrompt(text, provider, model);
+                // Invalid settings/credentials or the concurrency cap can reject before the controller becomes busy.
+                state->window->SetBusy(state->hub->IsForegroundBusy());
             });
         connect(state->window, &War3Map::Agent::AgentWindow::CompactRequested, state,
             [state](const QString& provider, const QString& model) {
-                state->controller->CompactConversation(provider, model);
-                state->window->SetBusy(state->controller->IsBusy());
+                state->hub->CompactConversation(provider, model);
+                state->window->SetBusy(state->hub->IsForegroundBusy());
             });
         connect(state->window, &War3Map::Agent::AgentWindow::EditMemoryRequested, this,
             [this, state](const QString& scope) {
@@ -650,21 +660,20 @@ void MainWindow::PresentAgentWorkspace(int mode) {
                     return;
                 }
                 state->settings = next;
-                state->controller->SetSettings(state->settings);
+                state->hub->SetSettings(state->settings);
                 state->window->SetSettings(state->settings);
             });
         connect(state->window, &War3Map::Agent::AgentWindow::StopRequested,
-            state->controller.get(), &War3Map::Agent::AgentController::Stop);
-        connect(state->window, &War3Map::Agent::AgentWindow::NewConversationRequested, state, [state]() {
-            if (state->controller->IsBusy()) return;
-            state->controller->NewConversation();
-        });
+            state->hub.get(), &War3Map::Agent::AgentHub::StopForeground);
+        // 前台仍在运行时新建或切换会话：原会话转到后台继续，窗口改绑到目标会话。
+        connect(state->window, &War3Map::Agent::AgentWindow::NewConversationRequested,
+            state->hub.get(), &War3Map::Agent::AgentHub::NewConversation);
         connect(state->window, &War3Map::Agent::AgentWindow::ConversationSwitchRequested,
-            state->controller.get(), &War3Map::Agent::AgentController::SwitchConversation);
+            state->hub.get(), &War3Map::Agent::AgentHub::SwitchConversation);
         connect(state->window, &War3Map::Agent::AgentWindow::ConversationRenameRequested,
-            state->controller.get(), &War3Map::Agent::AgentController::RenameConversation);
+            state->hub.get(), &War3Map::Agent::AgentHub::RenameConversation);
         connect(state->window, &War3Map::Agent::AgentWindow::ConversationArchiveRequested,
-            state->controller.get(), &War3Map::Agent::AgentController::ArchiveConversation);
+            state->hub.get(), &War3Map::Agent::AgentHub::ArchiveConversation);
         connect(state->window, &War3Map::Agent::AgentWindow::VisibilityChanged, this, [this, state](bool visible) {
             if (state->presenting) return;
             if (!visible) HideAgentWorkspace();
@@ -723,7 +732,7 @@ void MainWindow::PresentAgentWorkspace(int mode) {
     else if (mode == static_cast<int>(Mode::Detached)) requested = Mode::Detached;
     if (!newWindow && state->window->Mode() == requested && AgentWorkspaceVisible()) {
         RefreshAgentMapContext();
-        state->window->SetBusy(state->controller->IsBusy());
+        state->window->SetBusy(state->hub->IsForegroundBusy());
         SyncAssistantAction();
         return;
     }
@@ -797,14 +806,14 @@ void MainWindow::PresentAgentWorkspace(int mode) {
         state->window->resize(1060, 820);
     }
     RefreshAgentMapContext();
-    state->window->SetBusy(state->controller->IsBusy());
+    state->window->SetBusy(state->hub->IsForegroundBusy());
     state->window->show();
     if (requested == Mode::Detached) {
         state->window->raise();
         state->window->activateWindow();
     }
     state->presenting = false;
-    if (newWindow) state->controller->RefreshConversations();
+    if (newWindow) state->hub->RefreshConversations();
     SyncAssistantAction();
     QTimer::singleShot(0, this, [this] { SyncAssistantAction(); if (centralWidget()) centralWidget()->update(); });
 }
@@ -881,6 +890,8 @@ void MainWindow::ShowApplicationSettings() {
     dialog.SetCredentialStore(&state->credentials);
     QStringList allAvailableTools = state->tools->RegisteredToolNames();
     allAvailableTools << QStringLiteral("memory_read") << QStringLiteral("memory_write");
+    for (const auto& tool : War3Map::Agent::AgentHub::AgentToolDefinitions())
+        allAvailableTools << tool.toObject().value(QStringLiteral("name")).toString();
     if (state->externalMcp) allAvailableTools.append(state->externalMcp->AllDiscoveredToolNames());
     dialog.SetAvailableTools(allAvailableTools);
     dialog.SetMcpAccessToken(state->token);
@@ -964,8 +975,8 @@ void MainWindow::ShowApplicationSettings() {
 }
 
 QString MainWindow::FeedbackConversationSnippet() const {
-    return aiWorkspace_ && aiWorkspace_->controller
-        ? aiWorkspace_->controller->CurrentFeedbackConversationSnippet() : QString{};
+    return aiWorkspace_ && aiWorkspace_->hub
+        ? aiWorkspace_->hub->CurrentFeedbackConversationSnippet() : QString{};
 }
 
 void MainWindow::StopAgentWorkspace() {

@@ -1,5 +1,6 @@
 #include "AgentController.h"
 #include "AgentSessionStore.h"
+#include "AgentTestFixtures.h"
 #include "AgentSettingsStore.h"
 #include "CredentialStore.h"
 #include "ExternalMcpManager.h"
@@ -39,6 +40,7 @@
 #include <vector>
 
 using namespace War3Map::Agent;
+using namespace AgentTestFixtures;
 
 namespace {
 
@@ -129,100 +131,6 @@ QByteArray ProcessDiagnostic(const QProcess& process) {
         + QByteArray::number(static_cast<quint32>(process.exitCode()), 16) + ") status="
         + QByteArray::number(process.exitStatus()) + " state=" + QByteArray::number(process.state())
         + " error=" + process.errorString().toUtf8();
-}
-
-QByteArray Chunk(const QJsonArray& choices) {
-    return QByteArray("data: ") + QJsonDocument(QJsonObject{{QStringLiteral("id"), QStringLiteral("fixture-stream")},
-        {QStringLiteral("object"), QStringLiteral("chat.completion.chunk")}, {QStringLiteral("created"), 1},
-        {QStringLiteral("model"), QStringLiteral("fixture")}, {QStringLiteral("choices"), choices}}).toJson(QJsonDocument::Compact) + "\n\n";
-}
-
-QByteArray TextResponse(const QString& text) {
-    const QJsonObject first{{QStringLiteral("index"), 0},
-        {QStringLiteral("delta"), QJsonObject{{QStringLiteral("role"), QStringLiteral("assistant")}, {QStringLiteral("content"), text}}},
-        {QStringLiteral("finish_reason"), QJsonValue{QJsonValue::Null}}};
-    const QJsonObject final{{QStringLiteral("index"), 0}, {QStringLiteral("delta"), QJsonObject{}}, {QStringLiteral("finish_reason"), QStringLiteral("stop")}};
-    return Chunk({first}) + Chunk({final}) + "data: [DONE]\n\n";
-}
-
-QByteArray ToolResponse(const QString& name, const QString& id) {
-    const QJsonObject call{{QStringLiteral("index"), 0}, {QStringLiteral("id"), id}, {QStringLiteral("type"), QStringLiteral("function")},
-        {QStringLiteral("function"), QJsonObject{{QStringLiteral("name"), name}, {QStringLiteral("arguments"), QStringLiteral("{}")}}}};
-    const QJsonObject first{{QStringLiteral("index"), 0}, {QStringLiteral("delta"), QJsonObject{
-        {QStringLiteral("role"), QStringLiteral("assistant")}, {QStringLiteral("tool_calls"), QJsonArray{call}}}},
-        {QStringLiteral("finish_reason"), QJsonValue{QJsonValue::Null}}};
-    const QJsonObject final{{QStringLiteral("index"), 0}, {QStringLiteral("delta"), QJsonObject{}}, {QStringLiteral("finish_reason"), QStringLiteral("tool_calls")}};
-    return Chunk({first}) + Chunk({final}) + "data: [DONE]\n\n";
-}
-
-QJsonObject Tool(const QString& name) {
-    return {{QStringLiteral("name"), name}, {QStringLiteral("description"), QStringLiteral("原创测试工具")},
-        {QStringLiteral("inputSchema"), QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
-            {QStringLiteral("properties"), QJsonObject{}}, {QStringLiteral("additionalProperties"), false}}}};
-}
-
-class SseFixture final : public QObject {
-public:
-    SseFixture() {
-        connect(&server, &QTcpServer::newConnection, this, [this] {
-            while (server.hasPendingConnections()) {
-                auto* socket = server.nextPendingConnection();
-                auto buffer = std::make_shared<QByteArray>();
-                auto handled = std::make_shared<bool>(false);
-                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
-                connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer, handled] {
-                    buffer->append(socket->readAll());
-                    if (*handled) return;
-                    const auto boundary = buffer->indexOf("\r\n\r\n");
-                    if (boundary < 0) return;
-                    const auto header = buffer->left(boundary);
-                    qint64 length = -1;
-                    for (auto line : header.split('\n')) {
-                        line = line.trimmed();
-                        if (line.toLower().startsWith("content-length:")) length = line.mid(15).trimmed().toLongLong();
-                    }
-                    if (length < 0 || buffer->size() - boundary - 4 < length) return;
-                    *handled = true; headers.push_back(header);
-                    const auto body = QJsonDocument::fromJson(buffer->mid(boundary + 4, length)).object();
-                    bodies.push_back(body);
-                    const auto bytes = respond ? respond(body, bodies.size()) : TextResponse(QStringLiteral("已完成"));
-                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
-                    socket->write(bytes);
-                    if (!holdOpen) socket->disconnectFromHost();
-                });
-            }
-        });
-    }
-    bool Start() { return server.listen(QHostAddress::LocalHost); }
-    QString Url() const { return QStringLiteral("http://127.0.0.1:%1/v1").arg(server.serverPort()); }
-    QTcpServer server;
-    QList<QJsonObject> bodies;
-    QList<QByteArray> headers;
-    std::function<QByteArray(const QJsonObject&, qsizetype)> respond;
-    bool holdOpen = false;
-};
-
-AgentSettings Settings(const QString& url) {
-    AgentSettings settings;
-    settings.aiEnabled = true; settings.allowEdits = true; settings.allowSave = true;
-    ProviderSettings provider;
-    provider.id = QStringLiteral("fixture-provider"); provider.name = QStringLiteral("独立回环测试");
-    provider.baseUrl = url; provider.credentialRef = QStringLiteral("fixture-credential");
-    ModelSettings model; model.id = QStringLiteral("fixture"); provider.models = {model}; settings.providers = {provider};
-    return settings;
-}
-
-bool HasEvent(const QSignalSpy& events, const QString& type) {
-    for (const auto& arguments : events) if (arguments.front().toJsonObject().value(QStringLiteral("type")).toString() == type) return true;
-    return false;
-}
-
-QJsonObject LastEvent(const QSignalSpy& events, const QString& type) {
-    for (auto iterator = events.crbegin(); iterator != events.crend(); ++iterator) {
-        const auto event = iterator->front().toJsonObject();
-        if (event.value(QStringLiteral("type")).toString() == type) return event;
-    }
-    return {};
 }
 
 QString RunDiagnostic(const QSignalSpy& events, const AgentController& controller, qsizetype requests) {

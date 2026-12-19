@@ -63,6 +63,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <utility>
 
 namespace War3Map::Agent {
 namespace {
@@ -179,6 +180,11 @@ void ClearLayoutRows(QVBoxLayout* layout) {
 QString SessionTimeText(const QJsonObject& session) {
     const auto time = QDateTime::fromString(session.value(QStringLiteral("updated_at")).toString(), Qt::ISODateWithMs);
     return time.isValid() ? time.toLocalTime().toString(QStringLiteral("MM-dd HH:mm")) : QStringLiteral("时间未知");
+}
+
+// 有 Agent 正在运行的会话在时间前加“运行中 · ”；会话浮层与侧栏共用，搜索也能按它筛选。
+QString RunningPrefix(const QJsonObject& session) {
+    return session.value(QStringLiteral("running")).toBool() ? QStringLiteral("运行中 · ") : QString();
 }
 
 // 一次用量事件的实际分解：只有提供商给出的字段才算已知，缓存字段兼容 cache_read_tokens 与 cached_tokens。
@@ -344,6 +350,8 @@ struct AgentWindow::Private {
     // 运行中按 Ctrl+Enter 排队的消息：本轮正常结束后依次发送；失败或停止时暂停等待作者继续。
     struct QueuedPrompt { QString request, shown; };
     QList<QueuedPrompt> queued;
+    // 前台会话切换后保留的排队消息不自动发送：它们是写给原会话的，由作者点“发送下一条”或清空。
+    bool queueHeld = false;
     // 最近一次发出的任务；本轮失败后“重试”按发送按钮的同一路径重发。压缩会话不算任务。
     QueuedPrompt lastPrompt;
     bool lastRunIsPrompt = false;
@@ -492,9 +500,7 @@ void AgentWindow::Private::BuildLeftSidebar(QHBoxLayout* root) {
     sidebarNew->setIconSize(QSize(15, 15));
     sidebarNew->setFixedHeight(32);
     sidebarNew->setCursor(Qt::PointingHandCursor);
-    QObject::connect(sidebarNew, &QPushButton::clicked, q, [this] {
-        if (!busy) emit q->NewConversationRequested();
-    });
+    QObject::connect(sidebarNew, &QPushButton::clicked, q, &AgentWindow::NewConversationRequested);
     navLayout->addWidget(sidebarNew);
 
     sidebarSearch = new QLineEdit(navBody);
@@ -533,12 +539,12 @@ void AgentWindow::Private::BuildLeftSidebar(QHBoxLayout* root) {
     sidebarSessionList->setSpacing(2);
     sidebarSessionList->setContextMenuPolicy(Qt::CustomContextMenu);
     QObject::connect(sidebarSessionList, &QListWidget::itemClicked, q, [this](QListWidgetItem* item) {
-        if (busy || !item) return;
+        if (!item) return;
         const QString id = item->data(Qt::UserRole).toString();
         if (!id.isEmpty() && id != selectedSession) emit q->ConversationSwitchRequested(id);
     });
     QObject::connect(sidebarSessionList, &QListWidget::itemActivated, q, [this](QListWidgetItem* item) {
-        if (busy || !item) return;
+        if (!item) return;
         const QString id = item->data(Qt::UserRole).toString();
         if (!id.isEmpty() && id != selectedSession) emit q->ConversationSwitchRequested(id);
     });
@@ -829,7 +835,7 @@ void AgentWindow::Private::BuildComposer(QVBoxLayout* centerLayout) {
     queueNotice->setTextFormat(Qt::RichText);
     queueNotice->hide();
     QObject::connect(queueNotice, &QLabel::linkActivated, q, [this](const QString& link) {
-        if (link == QStringLiteral("clear")) { queued.clear(); stepLimitPaused = false; UpdateQueue(); }
+        if (link == QStringLiteral("clear")) { queued.clear(); queueHeld = false; stepLimitPaused = false; UpdateQueue(); }
         else if (link == QStringLiteral("next") && !busy && !queued.isEmpty()) Dispatch(queued.takeFirst());
         else if (link == QStringLiteral("continue-run") && !busy) {
             stepLimitPaused = false;
@@ -1194,7 +1200,6 @@ void AgentWindow::Private::BuildSessionPopover() {
     create->setToolTip(QStringLiteral("新会话"));
     create->setAccessibleName(QStringLiteral("新建本地图会话"));
     QObject::connect(create, &QToolButton::clicked, q, [this] {
-        if (busy) return;
         sessionsPopover->Dismiss(); emit q->NewConversationRequested();
     });
     heading->addWidget(create);
@@ -1209,12 +1214,12 @@ void AgentWindow::Private::BuildSessionPopover() {
     sessionList->setMinimumHeight(96);
     layout->addWidget(sessionList);
     QObject::connect(sessionList, &QListWidget::itemClicked, q, [this](QListWidgetItem* item) {
-        if (busy || !item) return;
+        if (!item) return;
         const auto id = item->data(Qt::UserRole).toString();
         if (!id.isEmpty()) emit q->ConversationSwitchRequested(id);
     });
     QObject::connect(sessionList, &QListWidget::itemActivated, q, [this](QListWidgetItem* item) {
-        if (busy || !item) return;
+        if (!item) return;
         const auto id = item->data(Qt::UserRole).toString();
         sessionsPopover->Dismiss();
         if (!id.isEmpty()) emit q->ConversationSwitchRequested(id);
@@ -1310,7 +1315,7 @@ void AgentWindow::Private::UpdateSessions() {
         titleLabel->setMinimumWidth(0);
         titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         rowLayout->addWidget(titleLabel);
-        auto* detail = new UiKit::ElidedLabel(SessionTimeText(session)
+        auto* detail = new UiKit::ElidedLabel(RunningPrefix(session) + SessionTimeText(session)
             + QStringLiteral(" · ") + session.value(QStringLiteral("model_id")).toString(QStringLiteral("尚未使用模型")), row);
         detail->setObjectName(QStringLiteral("agentSessionDetail"));
         detail->setMinimumWidth(0);
@@ -1344,7 +1349,7 @@ void AgentWindow::Private::UpdateSessions() {
                 const auto id = session.value(QStringLiteral("id")).toString();
                 const auto title = session.value(QStringLiteral("title")).toString(QStringLiteral("新会话"));
                 const auto modelId = session.value(QStringLiteral("model_id")).toString();
-                const QString meta = SessionTimeText(session)
+                const QString meta = RunningPrefix(session) + SessionTimeText(session)
                     + (modelId.isEmpty() ? QString() : QStringLiteral(" · ") + modelId);
                 auto* item = new QListWidgetItem(sidebarSessionList);
                 item->setData(Qt::UserRole, id);
@@ -2261,12 +2266,12 @@ void AgentWindow::Private::UpdateAvailability() {
     prompt->setEnabled(true); // 运行中仍可输入并用 Ctrl+Enter 排队
     attach->setEnabled(!busy);
     permissions->setEnabled(!busy);
-    newConversation->setEnabled(!busy);
-    if (sidebarNew) sidebarNew->setEnabled(!busy);
-    sessionsButton->setEnabled(!busy);
-    sessionsButton->setToolTip(busy ? QStringLiteral("任务运行中不能切换会话，请先停止并等待结束") : QStringLiteral("会话"));
-    newConversation->setToolTip(busy ? QStringLiteral("任务运行中不能新建会话，请先停止并等待结束") : QStringLiteral("新会话"));
-    if (busy) sessionsPopover->Dismiss();
+    // 运行中也可以切换或新建会话：原会话的 Agent 在后台继续。
+    newConversation->setEnabled(true);
+    if (sidebarNew) sidebarNew->setEnabled(true);
+    sessionsButton->setEnabled(true);
+    sessionsButton->setToolTip(QStringLiteral("会话"));
+    newConversation->setToolTip(QStringLiteral("新会话"));
     if (contextCompactBtn) contextCompactBtn->setEnabled(configured && !busy);
     QString reason;
     if (!settings.aiEnabled) reason = QStringLiteral("在设置中启用 AI 并添加模型后即可开始");
@@ -2569,6 +2574,7 @@ void AgentWindow::Private::Queue() {
 }
 
 void AgentWindow::Private::UpdateQueue(bool paused) {
+    if (queued.isEmpty()) queueHeld = false;
     if (queued.isEmpty() && stepLimitPaused) {
         queueNotice->setText(QStringLiteral("已达到单次自动步数上限　<a href=\"continue-run\">继续执行剩余步骤</a>　<a href=\"clear\">关闭提示</a>"));
         queueNotice->show();
@@ -2584,7 +2590,7 @@ void AgentWindow::Private::UpdateQueue(bool paused) {
 
 void AgentWindow::Private::ContinueQueue(bool resumable) {
     if (queued.isEmpty()) return;
-    if (!resumable) { UpdateQueue(true); return; }
+    if (!resumable || queueHeld) { UpdateQueue(true); return; }
     // 控制器在发布 run_end 之后才释放运行状态；下一轮放到事件循环再发。
     QTimer::singleShot(0, q, [this] { if (!busy && !queued.isEmpty()) Dispatch(queued.takeFirst()); });
 }
@@ -2729,7 +2735,9 @@ void AgentWindow::Private::RenderRestored(qsizetype first, qsizetype last) {
                 const QString text = ev.value(QStringLiteral("text")).toString();
                 if (text.isEmpty()) continue;
                 const bool isUser = evType == QStringLiteral("user_message");
+                const bool relayed = isUser && ev.value(QStringLiteral("relayed")).toBool();
                 conversation->BeginMessage(evType == QStringLiteral("error") ? QStringLiteral("错误")
+                    : relayed ? QStringLiteral("Agent 消息（历史）")
                     : (isUser ? QStringLiteral("你（历史）") : QStringLiteral("助手（历史）")), isUser);
                 if (text.size() <= remaining) { conversation->AppendText(text); remaining -= text.size(); }
                 else { conversation->AppendText(QStringLiteral("消息超出历史显示预算，完整内容保留在本地。")); restoredLimited = true; }
@@ -2906,6 +2914,19 @@ void AgentWindow::SetBusy(bool busy) {
     d_->UpdateAvailability();
     d_->UpdateSessions();
 }
+void AgentWindow::SetForegroundSession(bool busy) {
+    // 重试与步数续跑只属于原会话；排队消息保留但暂停，不自动发给新前台会话。
+    d_->lastPrompt = {};
+    d_->lastRunIsPrompt = false;
+    d_->stepLimitPaused = false;
+    d_->conversation->HideRetry();
+    const auto held = std::exchange(d_->queued, {});
+    SetBusy(busy);
+    d_->queued = held;
+    d_->queueHeld = !held.isEmpty();
+    d_->UpdateQueue(d_->queueHeld);
+}
+
 void AgentWindow::ClearConversation() {
     d_->flushTimer.stop();
     d_->pending.clear();
@@ -2952,6 +2973,17 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
         d_->UpdateSessions(); return;
     }
     if (type == QStringLiteral("history_restored")) { d_->RestoreHistory(event); return; }
+    if (type == QStringLiteral("user_message")) {
+        // 作者自己的提问在发送时已显示；这里只显示其他 Agent 转交来的消息。
+        if (!event.value(QStringLiteral("relayed")).toBool()) return;
+        d_->Flush();
+        d_->assistantOpen = false;
+        d_->conversation->EndMessage();
+        d_->conversation->BeginMessage(QStringLiteral("Agent 消息"), true);
+        d_->conversation->AppendText(event.value(QStringLiteral("text")).toString());
+        d_->conversation->EndMessage();
+        return;
+    }
     if (type == QStringLiteral("run_start")) { SetBusy(true); return; }
     if (type == QStringLiteral("status") || type == QStringLiteral("compaction_status")) {
         const QString statusText = event.value(QStringLiteral("text")).toString();

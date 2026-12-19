@@ -4,6 +4,7 @@ add_library(War3MapQtAgentCore STATIC
     ProjectMemoryService.cpp ProjectMemoryService.h
     ExternalMcpManager.cpp ExternalMcpManager.h
     AgentController.cpp
+    AgentHub.cpp AgentHub.h
     AgentSessionStore.cpp
     AgentSettingsStore.cpp
     ApplicationSettingsTransfer.cpp

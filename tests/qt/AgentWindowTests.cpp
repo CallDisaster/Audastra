@@ -116,7 +116,7 @@ private slots:
     void presentationSizesShrinkAndKeepComposer();
     void presentationRequestsPreserveConversationAndParent();
     void composerGrowsForWrappedInput();
-    void newConversationIsExplicitAndDisabledWhileBusy();
+    void newConversationIsExplicitAndAvailableWhileBusy();
     void restoredHistoryIsVisibleAndNotNewChanges();
     void finishedReplyLeavesNoGapAndDarkBlocks();
     void layoutDiagnosticsThresholdDedupBudgetsAndFailures();
@@ -704,7 +704,7 @@ void AgentWindowTests::composerGrowsForWrappedInput() {
     QTRY_COMPARE_WITH_TIMEOUT(prompt->height(), singleHeight, 1000);
 }
 
-void AgentWindowTests::newConversationIsExplicitAndDisabledWhileBusy() {
+void AgentWindowTests::newConversationIsExplicitAndAvailableWhileBusy() {
     AgentWindow window;
     window.SetSettings(TestSettings());
     window.SetActiveMap(QStringLiteral("测试地图"), QStringLiteral("fixture-map-identity"));
@@ -720,14 +720,15 @@ void AgentWindowTests::newConversationIsExplicitAndDisabledWhileBusy() {
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("changes")},
         {QStringLiteral("trigger_nodes"), 3}});
     QVERIFY(activity->toolTip().contains(QStringLiteral("3 个触发器节点")));
+    // 运行中也可新建会话：原会话的 Agent 转入后台继续，由宿主改绑窗口。
     window.SetBusy(true);
-    QVERIFY(!button->isEnabled());
-    button->click();
-    QCOMPARE(requested.count(), 0);
-    window.SetBusy(false);
     QVERIFY(button->isEnabled());
     button->click();
     QCOMPARE(requested.count(), 1);
+    window.SetBusy(false);
+    QVERIFY(button->isEnabled());
+    button->click();
+    QCOMPARE(requested.count(), 2);
     QVERIFY(conversation->toPlainText().contains(QStringLiteral("旧会话内容")));
     prompt->setPlainText(QStringLiteral("保留尚未发送的任务草稿"));
     window.ClearConversation();
@@ -735,7 +736,7 @@ void AgentWindowTests::newConversationIsExplicitAndDisabledWhileBusy() {
     QVERIFY(!activity->toolTip().contains(QStringLiteral("本轮改动")));
     QCOMPARE(prompt->toPlainText(), QStringLiteral("保留尚未发送的任务草稿"));
     QCOMPARE(map->property("mapIdentity").toString(), QStringLiteral("fixture-map-identity"));
-    QCOMPARE(requested.count(), 1);
+    QCOMPARE(requested.count(), 2);
 }
 
 void AgentWindowTests::restoredHistoryIsVisibleAndNotNewChanges() {

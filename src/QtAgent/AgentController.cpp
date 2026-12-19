@@ -42,11 +42,6 @@ constexpr qsizetype kLineBudget = 8 * 1024 * 1024;
 constexpr qint64 kLogBudget = 64 * 1024 * 1024;
 constexpr qsizetype kPromptBudget = 65536;
 
-QString DefaultHistoryDirectory() {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
-        .filePath(QStringLiteral("agent/history"));
-}
-
 QJsonObject ToolError(const QString& code, const QString& message) {
     return {{QStringLiteral("isError"), true}, {QStringLiteral("code"), code}, {QStringLiteral("message"), message}};
 }
@@ -189,7 +184,7 @@ public:
         QString id, name, title, taskMap, binding, sessionMap;
     };
 
-    explicit Impl(AgentController* owner) : q(owner), asyncTarget(std::make_shared<AsyncTarget>()), credentials(std::make_unique<CredentialStore>()), historyDirectory(DefaultHistoryDirectory()) {
+    explicit Impl(AgentController* owner) : q(owner), asyncTarget(std::make_shared<AsyncTarget>()), credentials(std::make_unique<CredentialStore>()), historyDirectory(AgentController::DefaultHistoryDirectory()) {
         asyncTarget->controller = owner;
         asyncTarget->thread = owner->thread();
         process = new QProcess(q);
@@ -279,6 +274,17 @@ public:
                 const qint64 t = TokenMeter::EstimateTool(tool);
                 snap.editorToolsTokens += t;
                 snap.editorToolItems.push_back({name, QStringLiteral("记忆工具"), t});
+            }
+        }
+
+        if (localToolDefinitions && localToolHandler) {
+            for (const auto& localToolVal : localToolDefinitions()) {
+                const auto tool = localToolVal.toObject();
+                const QString name = tool.value(QStringLiteral("name")).toString();
+                if (name.isEmpty() || settings.disabledTools.contains(name)) continue;
+                const qint64 t = TokenMeter::EstimateTool(tool);
+                snap.editorToolsTokens += t;
+                snap.editorToolItems.push_back({name, QStringLiteral("协作工具"), t});
             }
         }
 
@@ -540,7 +546,7 @@ public:
                 {QStringLiteral("text"), text}});
         }
         busy = false; compactingTask = false; stepLimitReached = false;
-        taskSent = false; pendingStart = {}; candidateHistory = {}; pendingState = false; taskPrompt.clear();
+        taskSent = false; pendingStart = {}; pendingSteers.clear(); candidateHistory = {}; pendingState = false; taskPrompt.clear();
         activeTranscriptLog = {}; activeLastUsage = {};
         activeThinkingBuffer.clear(); activeAssistantBuffer.clear();
         eventLog.close(); secret.fill(QChar(0)); secret.clear();
@@ -578,13 +584,19 @@ public:
 
     bool CollectEnabledTools(bool toolsSupported, QJsonArray& enabledTools, QString& error) {
         enabledTools = {};
-        toolIds.clear(); toolTitles.clear();
+        toolIds.clear(); toolTitles.clear(); localToolNames.clear();
         if (!toolsSupported) return true;
         QJsonArray combined;
         try {
             if (toolsProvider) combined = toolsProvider();
             if (memoryService) {
                 for (const auto& t : ProjectMemoryService::ToolDefinitions()) combined.append(t);
+            }
+            if (localToolDefinitions && localToolHandler) {
+                for (const auto& t : localToolDefinitions()) {
+                    localToolNames.insert(t.toObject().value(QStringLiteral("name")).toString());
+                    combined.append(t);
+                }
             }
             if (externalToolsProvider) {
                 for (const auto& t : externalToolsProvider()) combined.append(t);
@@ -658,15 +670,15 @@ public:
         auto recorded = Redacted(note, secret).toObject();
         recorded.insert(QStringLiteral("historical"), true);
         if (busy && taskBinding == call.binding) activeTranscriptLog.append(recorded);
-        else AppendSessionTranscript(call, recorded);
+        else AppendSessionTranscript(call.binding, call.sessionMap, recorded);
         Publish(note);
     }
 
     // 不在运行中的会话追加一条 transcript_log 事件并落盘；旧会话没有 transcript_log 时先从 messages 提取初值。
-    void AppendSessionTranscript(const InFlightTool& call, const QJsonObject& event) {
+    void AppendSessionTranscript(const QString& binding, const QString& bindingMap, const QJsonObject& event) {
         const AgentSessionStore store(historyDirectory);
-        const bool current = currentSession && currentSession->id == call.binding;
-        std::optional<AgentSession> session = current ? currentSession : store.Read(call.sessionMap, call.binding);
+        const bool current = currentSession && currentSession->id == binding;
+        std::optional<AgentSession> session = current ? currentSession : store.Read(bindingMap, binding);
         if (!session) return;
         if (session->transcriptLog.isEmpty()) session->transcriptLog = HistoryUiEvents(session->messages);
         session->transcriptLog.append(event);
@@ -678,6 +690,8 @@ public:
     }
 
     void Start(QString prompt, const QString& providerId, const QString& modelId) {
+        // 只对本次调用有效：由其他 Agent 转交的提问在事件与记录里带 relayed 标记。
+        const bool relayed = std::exchange(relayedPrompt, false);
         if (busy) { Publish({{QStringLiteral("type"), QStringLiteral("error")}, {QStringLiteral("text"), QStringLiteral("当前任务仍在运行，请先停止或等待结束。")}}); return; }
         if (RefuseWhileToolInFlight()) return;
         if (!settings.aiEnabled) { Failure(QStringLiteral("内置 AI 已关闭，请先在设置中启用。")); return; }
@@ -707,7 +721,7 @@ public:
         compactingTask = false; stepLimitReached = false;
         discardState = false; stopRequested = false; recordingFailed = false;
         pendingToolCalls.clear(); ++activeToolToken; toolExecuting = false;
-        dispatchedIds.clear(); toolDurations.clear(); loggedBytes = 0;
+        dispatchedIds.clear(); toolDurations.clear(); loggedBytes = 0; pendingSteers.clear();
         activeThinkingBuffer.clear(); activeAssistantBuffer.clear();
 
         // 初始化持久完整事件流（旧 v2 会话无 transcript_log 时从 messages 无损提取初值），并立即记录本轮用户原始提问。
@@ -762,13 +776,15 @@ public:
 
         // 提交即落盘：在向模型发起请求之前先把用户长提示词写入磁盘检查点，确保中途失败/停止/断网也绝不丢失！
         const auto redactedPrompt = Redacted(prompt, secret).toString();
-        activeTranscriptLog.append(QJsonObject{
+        QJsonObject promptRecord{
             {QStringLiteral("type"), QStringLiteral("user_message")},
             {QStringLiteral("text"), redactedPrompt},
             {QStringLiteral("historical"), true},
             {QStringLiteral("provider_id"), providerId},
             {QStringLiteral("model_id"), modelId},
-        });
+        };
+        if (relayed) promptRecord.insert(QStringLiteral("relayed"), true);
+        activeTranscriptLog.append(promptRecord);
         taskPrompt = redactedPrompt;
         // 开始检查点只把提问写进 transcript_log；messages 仍是上一轮的平衡表层，
         // 中途崩溃时不会把未得到回复的指令留在下次发给模型的上下文里。
@@ -784,7 +800,9 @@ public:
         });
 
         memoryBinding = binding;
-        Publish({{QStringLiteral("type"), QStringLiteral("user_message")}, {QStringLiteral("text"), prompt}});
+        QJsonObject promptEvent{{QStringLiteral("type"), QStringLiteral("user_message")}, {QStringLiteral("text"), prompt}};
+        if (relayed) promptEvent.insert(QStringLiteral("relayed"), true);
+        Publish(promptEvent);
         PublishContextComposition();
         if (!busy) return;
         EnsureWorkerStarted();
@@ -872,7 +890,35 @@ public:
 
     void SendStart() {
         if (!busy || taskSent || pendingStart.isEmpty()) return;
-        if (Send(pendingStart)) { taskSent = true; pendingStart = {}; }
+        if (!Send(pendingStart)) return;
+        taskSent = true; pendingStart = {};
+        // 辅助进程就绪前收到的转交消息：任务发出后按到达顺序补发。
+        for (const auto& steer : std::exchange(pendingSteers, {})) {
+            if (!busy || !Send(steer)) return;
+        }
+    }
+
+    // 把来自其他 Agent 的消息注入本轮：worker 在下一回合请求前作为用户消息交给模型。
+    bool Steer(const QString& text, QString* error) {
+        const auto fail = [error](const QString& message) {
+            if (error) *error = message;
+            return false;
+        };
+        if (!busy || completing || stopRequested) return fail(QStringLiteral("目标会话当前没有正在进行的运行。"));
+        if (compactingTask) return fail(QStringLiteral("目标会话正在压缩上下文，稍后再发送。"));
+        if (text.trimmed().isEmpty() || text.size() > kPromptBudget) return fail(QStringLiteral("消息为空或超过 65536 字符。"));
+        const QJsonObject input{{QStringLiteral("type"), QStringLiteral("steer")},
+            {QStringLiteral("id"), QUuid::createUuid().toString(QUuid::WithoutBraces)}, {QStringLiteral("text"), text}};
+        if (QJsonDocument(input).toJson(QJsonDocument::Compact).size() > kLineBudget) return fail(QStringLiteral("消息超过 IPC 预算。"));
+        if (!taskSent) pendingSteers.push_back(input);
+        else if (!Send(input)) return fail(QStringLiteral("无法把消息送达目标运行。"));
+        FlushStreamingTranscriptBuffers();
+        activeTranscriptLog.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("user_message")},
+            {QStringLiteral("text"), Redacted(text, secret).toString()},
+            {QStringLiteral("historical"), true}, {QStringLiteral("relayed"), true}});
+        Publish({{QStringLiteral("type"), QStringLiteral("user_message")}, {QStringLiteral("text"), text},
+            {QStringLiteral("relayed"), true}});
+        return true;
     }
 
     void ReadOutput() {
@@ -918,6 +964,18 @@ public:
                 Failure(QStringLiteral("PI 运行时准备身份不匹配。")); return;
             }
             startupTimer->stop(); ready = true; SendStart(); return;
+        }
+        if (type == QStringLiteral("steer_dropped")) {
+            // 转交消息到达 worker 时本轮已收尾：模型没有看到它，记进会话并提示，不当作已处理。
+            const QJsonObject note{{QStringLiteral("type"), QStringLiteral("error")},
+                {QStringLiteral("text"), QStringLiteral("一条来自其他 Agent 的消息到达时本轮已结束，模型没有收到；需要时请重新发送。")},
+                {QStringLiteral("steer_dropped"), true}};
+            auto recorded = note;
+            recorded.insert(QStringLiteral("historical"), true);
+            if (busy) activeTranscriptLog.append(recorded);
+            else if (currentSession) AppendSessionTranscript(currentSession->id, currentSession->mapIdentity, recorded);
+            Publish(note);
+            return;
         }
         if (!busy) return;
         if (type == QStringLiteral("tool_call")) {
@@ -1020,9 +1078,9 @@ public:
         if (result.value(QStringLiteral("error")).isObject()) result.insert(QStringLiteral("isError"), true);
         if (QJsonDocument(result).toJson(QJsonDocument::Compact).size() > kLineBudget - 4096)
             result = ToolError(QStringLiteral("AGENT_TOOL_RESULT_BUDGET"), QStringLiteral("工具结果超过 IPC 预算；操作可能已完成，请分页重新查询当前状态。"));
-        // 改动行只来自编辑器内置工具；外部 MCP 与记忆工具返回的 changes 字段不当作地图改动展示或记录。
+        // 改动行只来自编辑器内置工具；外部 MCP、记忆与协作工具返回的 changes 字段不当作地图改动展示或记录。
         const bool builtInTool = !name.startsWith(QStringLiteral("mcp__"))
-            && !(memoryService && ProjectMemoryService::IsMemoryTool(name));
+            && !(memoryService && ProjectMemoryService::IsMemoryTool(name)) && !localToolNames.contains(name);
         auto visible = builtInTool ? result.value(QStringLiteral("changes")) : QJsonValue();
         if (builtInTool && visible.isUndefined()) visible = result.value(QStringLiteral("structuredContent")).toObject().value(QStringLiteral("changes"));
         if (visible.isObject()) {
@@ -1059,6 +1117,18 @@ public:
             toolExecuting = true;
             QElapsedTimer elapsed; elapsed.start();
             result = memoryService->InvokeTool(name, arguments, settings.allowEdits);
+            toolExecuting = false;
+            toolDurations.insert(id, elapsed.elapsed());
+            FinishToolCall(id, name, std::move(result));
+            return;
+        }
+        if (localToolHandler && localToolNames.contains(name)) {
+            toolExecuting = true;
+            QElapsedTimer elapsed; elapsed.start();
+            const QPointer<AgentController> guard(q);
+            try { result = localToolHandler(name, arguments); }
+            catch (...) { result = ToolError(QStringLiteral("AGENT_TOOL_EXCEPTION"), QStringLiteral("协作工具抛出异常；已有改动保留。")); }
+            if (guard.isNull()) return;
             toolExecuting = false;
             toolDurations.insert(id, elapsed.elapsed());
             FinishToolCall(id, name, std::move(result));
@@ -1191,6 +1261,79 @@ public:
         RefreshConversations(active);
     }
 
+    QJsonArray TranscriptSnapshot() const {
+        if (!busy) return currentSession ? AgentController::SessionTranscript(*currentSession) : QJsonArray{};
+        QJsonArray log = activeTranscriptLog;
+        if (!activeThinkingBuffer.trimmed().isEmpty())
+            log.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("thinking_block")},
+                {QStringLiteral("text"), activeThinkingBuffer}, {QStringLiteral("historical"), true}});
+        if (!activeAssistantBuffer.isEmpty())
+            log.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("assistant_message")},
+                {QStringLiteral("text"), activeAssistantBuffer}, {QStringLiteral("historical"), true}, {QStringLiteral("streaming"), true}});
+        return log;
+    }
+
+    // 只发给刚绑定的视图：不写本地任务记录，也不改变本轮状态。
+    void EmitReplay(const QJsonObject& object) {
+        auto event = Redacted(object, secret).toObject();
+        if (!event.contains(QStringLiteral("map_identity")) && !(busy ? taskMap : mapIdentity).isEmpty())
+            event.insert(QStringLiteral("map_identity"), busy ? taskMap : mapIdentity);
+        if (busy && !runId.isEmpty()) event.insert(QStringLiteral("run_id"), runId);
+        event.insert(QStringLiteral("timestamp"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+        event.insert(QStringLiteral("replayed"), true);
+        emit q->Event(event);
+    }
+
+    void ReplayCurrentSession() {
+        EmitReplay({{QStringLiteral("type"), QStringLiteral("conversation_reset")}});
+        if (currentSession || busy) {
+            // 运行中用本轮完整事件流（已成段部分）；进行中的流式文字与未结束的工具在后面作为实时事件补发。
+            const QJsonArray uiEvents = busy ? activeTranscriptLog
+                : AgentController::SessionTranscript(*currentSession);
+            const QJsonArray messages = busy ? candidateHistory : currentSession->messages;
+            if (!uiEvents.isEmpty() || !messages.isEmpty()) {
+                QJsonObject restored{{QStringLiteral("type"), QStringLiteral("history_restored")},
+                    {QStringLiteral("session_id"), busy ? taskBinding : currentSession->id},
+                    {QStringLiteral("text"), QStringLiteral("已恢复此会话的完整历史；继续编辑前会重新查询当前修订。")},
+                    {QStringLiteral("messages"), messages}, {QStringLiteral("ui_events"), uiEvents}};
+                if (QJsonDocument(restored).toJson(QJsonDocument::Compact).size() > kLineBudget - 4096) {
+                    restored.remove(QStringLiteral("ui_events"));
+                    restored.insert(QStringLiteral("ui_events_omitted"), true);
+                }
+                EmitReplay(restored);
+            }
+            const QJsonObject usage = busy ? activeLastUsage : currentSession->lastUsage;
+            if (!usage.isEmpty()) EmitReplay(usage);
+        }
+        if (busy) {
+            QHash<QString, QJsonObject> running;
+            QStringList order;
+            for (const auto& value : activeTranscriptLog) {
+                const auto event = value.toObject();
+                const auto type = event.value(QStringLiteral("type")).toString();
+                const auto id = event.value(QStringLiteral("id")).toString();
+                if (id.isEmpty()) continue;
+                if (type == QStringLiteral("tool_start")) { running.insert(id, event); order.append(id); }
+                else if (type == QStringLiteral("tool_end")) running.remove(id);
+            }
+            for (const auto& id : order) {
+                if (!running.contains(id)) continue;
+                auto live = running.take(id);
+                live.remove(QStringLiteral("historical"));
+                EmitReplay(live);
+            }
+            if (compactingTask) EmitReplay({{QStringLiteral("type"), QStringLiteral("compaction_status")}, {QStringLiteral("active"), true},
+                {QStringLiteral("text"), QStringLiteral("正在整理与压缩会话上下文…")}});
+            if (!activeThinkingBuffer.isEmpty())
+                EmitReplay({{QStringLiteral("type"), QStringLiteral("thinking_delta")}, {QStringLiteral("text"), activeThinkingBuffer}});
+            if (!activeAssistantBuffer.isEmpty())
+                EmitReplay({{QStringLiteral("type"), QStringLiteral("assistant_delta")}, {QStringLiteral("text"), activeAssistantBuffer}});
+        }
+        EmitReplay(EncodeCompositionEvent(BuildCompositionSnapshot(
+            busy && pendingState && !candidateHistory.isEmpty() ? candidateHistory
+                : (currentSession ? currentSession->messages : history))));
+    }
+
     AgentController* q;
     std::shared_ptr<AsyncTarget> asyncTarget;
     AgentSettings settings;
@@ -1205,6 +1348,13 @@ public:
     std::function<QJsonArray()> toolsProvider;
     std::function<QJsonArray()> externalToolsProvider;
     std::function<QString()> mcpInstructionsProvider;
+    // 宿主本地工具（多 Agent 协作）：目录与内联派发入口；本轮实际启用的名字在 CollectEnabledTools 里记下。
+    std::function<QJsonArray()> localToolDefinitions;
+    std::function<QJsonObject(QString, QJsonObject)> localToolHandler;
+    QSet<QString> localToolNames;
+    // 辅助进程尚未收到任务时到达的转交消息，任务发出后按序补发。
+    QList<QJsonObject> pendingSteers;
+    bool relayedPrompt = false;
     QPointer<ProjectMemoryService> memoryService;
     QString systemPrompt = QStringLiteral("你是 Audastra 地图助手。新增与优化逻辑默认写成作者可编辑的触发器（T，传统事件/条件/动作）。通过提供的工具查询、编辑和保存，不能伪造修改或验收。");
     QString skillsPrompt;
@@ -1229,6 +1379,15 @@ public:
         pendingState = false, discardState = false, recordingFailed = false, completing = false,
         compactingTask = false, stepLimitReached = false;
 };
+
+QString AgentController::DefaultHistoryDirectory() {
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+        .filePath(QStringLiteral("agent/history"));
+}
+
+QJsonArray AgentController::SessionTranscript(const AgentSession& session) {
+    return !session.transcriptLog.isEmpty() ? session.transcriptLog : HistoryUiEvents(session.messages);
+}
 
 AgentController::AgentController(QObject* parent) : QObject(parent), impl_(std::make_unique<Impl>(this)) {}
 
@@ -1299,6 +1458,12 @@ void AgentController::SetMemoryService(ProjectMemoryService* memory) {
     }
 }
 
+void AgentController::SetLocalTools(std::function<QJsonArray()> definitions,
+    std::function<QJsonObject(QString, QJsonObject)> handler) {
+    impl_->localToolDefinitions = std::move(definitions);
+    impl_->localToolHandler = std::move(handler);
+}
+
 void AgentController::SetRuntimePaths(QString nodePath, QString workerPath) {
     if (impl_->busy) return;
     impl_->configuredNode = std::move(nodePath); impl_->configuredWorker = std::move(workerPath);
@@ -1322,7 +1487,30 @@ void AgentController::RefreshConversations() { impl_->RefreshConversations(true)
 void AgentController::RefreshContextComposition() { if (!impl_->busy) impl_->PublishContextComposition(); }
 
 bool AgentController::IsBusy() const { return impl_->busy; }
+bool AgentController::IsCompacting() const { return impl_->busy && impl_->compactingTask; }
 qint64 AgentController::RuntimeProcessId() const { return impl_->process->processId(); }
+QString AgentController::CurrentSessionId() const { return impl_->currentSession ? impl_->currentSession->id : QString(); }
+QString AgentController::CurrentSessionTitle() const { return impl_->currentSession ? impl_->currentSession->title : QString(); }
+QString AgentController::ActiveProviderId() const {
+    if (impl_->busy) return impl_->taskProvider;
+    return impl_->currentSession ? impl_->currentSession->providerId : QString();
+}
+QString AgentController::ActiveModelId() const {
+    if (impl_->busy) return impl_->taskModel;
+    return impl_->currentSession ? impl_->currentSession->modelId : QString();
+}
+bool AgentController::HasToolInFlight() const { return impl_->toolInFlight.has_value(); }
+bool AgentController::AcceptsToolDispatch() const {
+    return impl_->busy && impl_->taskSent && !impl_->stopRequested && !impl_->completing && impl_->taskMap == impl_->mapIdentity;
+}
+QJsonArray AgentController::TranscriptSnapshot() const { return impl_->TranscriptSnapshot(); }
+void AgentController::ReplayCurrentSession() { impl_->ReplayCurrentSession(); }
+bool AgentController::Steer(const QString& text, QString* error) { return impl_->Steer(text, error); }
+void AgentController::StartRelayedPrompt(QString text, QString providerId, QString modelId) {
+    impl_->relayedPrompt = true;
+    impl_->Start(std::move(text), providerId, modelId);
+    impl_->relayedPrompt = false;
+}
 QString AgentController::CurrentFeedbackConversationSnippet(qsizetype maxUtf8Bytes) const {
     if (maxUtf8Bytes <= 0 || maxUtf8Bytes > 16384 || !impl_->currentSession) return {};
     QStringList snippets;

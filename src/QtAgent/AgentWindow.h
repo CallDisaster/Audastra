@@ -37,6 +37,9 @@ public:
     void SetConnectorStatus(const AgentConnectorStatus& status);
     void AppendEvent(const QJsonObject& event);
     void SetBusy(bool busy);
+    // 宿主把窗口改绑到另一个会话的 Agent 时调用（随后重放该会话）：采用它的运行状态，
+    // 原会话的重试与排队不带过去（排队消息保留但暂停发送）。
+    void SetForegroundSession(bool busy);
     // 仅清除呈现；运行时会话与地图状态由 Controller 管理。
     void ClearConversation();
     void SetPresentationMode(PresentationMode mode);
