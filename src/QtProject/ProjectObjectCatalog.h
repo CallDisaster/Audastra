@@ -16,6 +16,9 @@ private:
     friend PreparedProjectObjectCatalog PrepareProjectObjectCatalog(
         const MapArchiveSession&, const std::filesystem::path&,
         std::shared_ptr<const Game::WorldEditStrings>);
+    friend PreparedProjectObjectCatalog PrepareProjectObjectCatalog(
+        const MpqWorkspace&, const std::filesystem::path&,
+        std::shared_ptr<const Game::WorldEditStrings>);
     friend void StagePreparedProjectObjectCatalog(EditorProject&, PreparedProjectObjectCatalog);
     friend Status EnsureProjectObjectCatalog(EditorProject&, bool);
 };
@@ -23,6 +26,10 @@ private:
 // 纯输入工厂，可在拥有归档的worker上调用；不读取EditorProject或Qt对象。
 [[nodiscard]] PreparedProjectObjectCatalog PrepareProjectObjectCatalog(
     const MapArchiveSession& archive, const std::filesystem::path& gameRoot,
+    std::shared_ptr<const Game::WorldEditStrings> strings);
+// 建不了归档会话、只能只读打开的地图同样在 worker 上准备；复用时核对同一只读工作区与源散列。
+[[nodiscard]] PreparedProjectObjectCatalog PrepareProjectObjectCatalog(
+    const MpqWorkspace& readOnlyArchive, const std::filesystem::path& gameRoot,
     std::shared_ptr<const Game::WorldEditStrings> strings);
 void StagePreparedProjectObjectCatalog(EditorProject& project, PreparedProjectObjectCatalog prepared);
 void DiscardPreparedProjectObjectCatalog(EditorProject& project) noexcept;

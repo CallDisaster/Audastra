@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "../QtCommon/DiagnosticTimings.h"
 #include "AppHelpers.h"
 #include "AssetsModule.h"
 #include "MapEntitiesModule.h"
@@ -167,12 +168,23 @@ bool MainWindow::ApplyGameRoot(const std::filesystem::path& war3Root, bool annou
         return false;
     }
     project_->war3GameRoot_ = war3Root;
-    project_->RefreshWorldEditStrings();
-    objectsModule_->RefreshStandardCatalog();
-    entitiesModule_->Refresh();
+    {
+        War3Map::QtCommon::DiagnosticTimingScope timing("game-root-strings-and-catalog");
+        project_->RefreshWorldEditStrings();
+    }
+    {
+        War3Map::QtCommon::DiagnosticTimingScope timing("game-root-object-module");
+        objectsModule_->RefreshStandardCatalog();
+    }
+    {
+        War3Map::QtCommon::DiagnosticTimingScope timing("game-root-entities");
+        entitiesModule_->Refresh();
+    }
 
     // SetGameRoot 会清空映射：按当前 Catalog 实际启用的层重新合并，不预设第三方库。
+    War3Map::QtCommon::DiagnosticTimingScope iconTiming("game-root-icon-mappings");
     project_->RefreshUiIconMappings();
+    iconTiming.Finish();
 
     // 持久化。
     QSettings settings;

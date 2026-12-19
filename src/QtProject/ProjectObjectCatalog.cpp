@@ -182,6 +182,7 @@ Result<ProjectObjectCatalogSources> CaptureProjectObjectCatalogSources(const Edi
 
 struct PreparedProjectObjectCatalog::State {
     const MapArchiveSession* archive = nullptr; // 仅比身份，不解引用。
+    const MpqWorkspace* readOnly = nullptr;     // 同上；与 archive 二选一。
     std::string archiveSha;
     std::filesystem::path archivePath;
     std::filesystem::path gameRoot;
@@ -197,6 +198,21 @@ PreparedProjectObjectCatalog PrepareProjectObjectCatalog(const MapArchiveSession
     state->archivePath = archive.SourcePath();
     state->gameRoot = gameRoot; state->strings = std::move(strings);
     Services::ObjectCatalogSources source; source.archive = &archive; source.gameRoot = gameRoot;
+    ObjectData::CatalogLoadOptions options; options.strings = state->strings.get();
+    state->loaded = Services::LoadEffectiveObjectCatalog(source, options);
+    PreparedProjectObjectCatalog result; result.state_ = std::move(state);
+    return result;
+}
+
+PreparedProjectObjectCatalog PrepareProjectObjectCatalog(const MpqWorkspace& readOnlyArchive,
+    const std::filesystem::path& gameRoot, std::shared_ptr<const Game::WorldEditStrings> strings) {
+    QtCommon::DiagnosticTimingScope timing("prepare-effective-object-catalog");
+    auto state = std::make_shared<PreparedProjectObjectCatalog::State>();
+    state->readOnly = &readOnlyArchive; state->archiveSha = readOnlyArchive.SourceSha256();
+    state->archivePath = readOnlyArchive.SourcePath();
+    state->gameRoot = gameRoot; state->strings = std::move(strings);
+    // 与 CaptureProjectObjectCatalogSources 在只读工作区上的选择一致：只读归档 + 游戏，不叠目录。
+    Services::ObjectCatalogSources source; source.readOnlyArchive = &readOnlyArchive; source.gameRoot = gameRoot;
     ObjectData::CatalogLoadOptions options; options.strings = state->strings.get();
     state->loaded = Services::LoadEffectiveObjectCatalog(source, options);
     PreparedProjectObjectCatalog result; result.state_ = std::move(state);
@@ -257,12 +273,18 @@ Status EnsureProjectObjectCatalog(EditorProject& project, bool force) {
     project.standardCatalog_.reset(); state.catalog.reset();
     auto prepared = std::move(state.prepared);
     state.prepared = {};
-    const bool preparedMatches = !force && prepared.state_ && project.archiveSession_
+    // 来源必须与这次重建会捕获的完全相同：归档会话，或（没有会话时）同一只读工作区。
+    const bool preparedArchive = prepared.state_ && prepared.state_->archive && project.archiveSession_
         && prepared.state_->archive == project.archiveSession_.get()
         && prepared.state_->archiveSha == project.archiveSession_->SourceSha256()
-        && prepared.state_->archivePath == project.archiveSession_->SourcePath()
+        && prepared.state_->archivePath == project.archiveSession_->SourcePath() && !project.readOnlyArchive_;
+    const bool preparedReadOnly = prepared.state_ && prepared.state_->readOnly && !project.archiveSession_
+        && project.readOnlyArchive_ && prepared.state_->readOnly == project.readOnlyArchive_.get()
+        && prepared.state_->archiveSha == project.readOnlyArchive_->SourceSha256()
+        && prepared.state_->archivePath == project.readOnlyArchive_->SourcePath();
+    const bool preparedMatches = !force && (preparedArchive || preparedReadOnly)
         && prepared.state_->gameRoot == project.war3GameRoot_ && prepared.state_->strings == strings
-        && !project.readOnlyArchive_ && !project.campaignScope_ && assets.imports.empty() && assets.edits.empty()
+        && !project.campaignScope_ && assets.imports.empty() && assets.edits.empty()
         && !project.sourceChangeSuspected_ && !project.sourceChangeConfirmed_;
     auto loaded = [&]() -> Result<ObjectData::EffectiveObjectCatalog> {
         if (preparedMatches) {

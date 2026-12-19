@@ -341,6 +341,8 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
         else binding.readOnly = std::make_shared<const War3Map::MpqWorkspace>(std::move(*opened.value));
         if (binding.session && prepareCatalog)
             binding.catalog = War3Map::QtProject::PrepareProjectObjectCatalog(*binding.session, gameRoot, strings);
+        else if (binding.readOnly && prepareCatalog)
+            binding.catalog = War3Map::QtProject::PrepareProjectObjectCatalog(*binding.readOnly, gameRoot, strings);
         // 交互基线不持有来源租约（否则作者用其它工具改这张图会被挡住）。
         if (binding.session) binding.session->ReleaseSourceCaptureLease();
         result.binding = std::move(binding);
