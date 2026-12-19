@@ -37,8 +37,8 @@ struct MapSaveJob final : Services::MapSaveTask {
     MapSaveJob& operator=(const MapSaveJob&) = delete;
 
     std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
-    // 本次保存自己固定了冻结源归档的读锁证明（一次完整散列）：准备阶段的精确捕获、保存服务、
-    // 写后回读和新会话物编目录都复用同一条证明链；worker 结束时释放新旧会话的租约，交互基线不持有租约。
+    // 界面保存 worker 在保存前自己固定了冻结源归档的读锁证明（一次完整散列）：保存服务、写后回读和
+    // 新会话物编目录都复用同一条证明链；worker 结束时释放新旧会话的租约，交互基线不持有租约。
     bool sourceLeasePinnedForSave = false;
     // 准备阶段冻结的编辑身份；提交必须重新观察并逐项匹配，不能把晚到编辑标为已保存。
     std::optional<MapSaveRevisionBinding> preparedRevision;

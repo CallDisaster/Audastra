@@ -600,7 +600,8 @@ void TestOpenCanKeepSourceProofForCatalogCapture() {
     auto kept = MapArchiveSession::Open(source, nullptr, [&](std::string_view event) { events.emplace_back(event); }, true);
     RequireSuccess(kept, "open keeping the source proof");
     const bool reused = std::find(events.begin(), events.end(), "open-snapshot-proof-reused") != events.end();
-    Require(kept.value->HasSourceCaptureLease() == reused, "a kept lease exists exactly when the open reused its own full hash");
+    // 只保留在散列前取得且到末尾仍稳定的租约（复用了散列时才可能保留；租约恰在末尾失效时可以不保留）。
+    Require(!kept.value->HasSourceCaptureLease() || reused, "a kept lease only exists when the open reused its own full hash");
     Require(kept.value->SourceSha256() == plain.value->SourceSha256(), "kept proof keeps the same source identity");
     RequireSuccess(kept.value->CaptureExactMembers(std::vector<std::string>{"war3map.j"}), "exact capture after kept proof");
     kept.value->ReleaseSourceCaptureLease();

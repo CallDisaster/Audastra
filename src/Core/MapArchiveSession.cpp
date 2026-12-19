@@ -430,12 +430,14 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
                 && VerifyIdentity(candidate->file.Get(), info.dwVolumeSerialNumber, FileId(info)).Succeeded())
                 sourceLease = std::move(candidate);
         }
-        // 没有进度/取消观察者时，完整散列用另开的只读句柄（独立游标、同一文件身份）在后台做，
-        // 与下面的清单读取和成员解压同时进行；拿到结果之前不使用、不放行任何内容。
+        // 没有进度/取消观察者且已拿到散列前的读锁时，完整散列用另开的只读句柄（独立游标、同一文件身份）在后台做，
+        // 与下面的清单读取和成员解压同时进行；拿到结果之前不使用、不放行任何内容。读锁从散列前稳定到末尾，
+        // 才能证明解压读到的字节与散列的是同一份内容。没拿到读锁（例如文件存在可写映射）时照旧先散列再解压，
+        // 用“解压前散列 + 末尾再散列”夹住解压读取。
         // 声明顺序保证提前返回时先等后台散列结束（future 析构），再关句柄。
         std::optional<FileHandle> hashSource;
         std::future<Result<std::string>> parallelSha;
-        if (!control) {
+        if (!control && sourceLease) {
             hashSource.emplace(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
             if (hashSource->Valid() && VerifyIdentity(hashSource->Get(), info.dwVolumeSerialNumber, FileId(info)).Succeeded())
