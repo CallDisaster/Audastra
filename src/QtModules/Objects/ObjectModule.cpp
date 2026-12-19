@@ -1,4 +1,5 @@
 #include "ObjectModule.h"
+#include "../../QtCommon/DiagnosticTimings.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "ObjectModuleShared.h"
 
@@ -64,6 +65,7 @@ ObjectModule::ObjectModule(QtProject::EditorProject& project)
         UpdateObjectFieldControls();
     });
     connect(&project, &QtProject::EditorProject::MapDocumentChanged, this, [this] {
+        QtCommon::DiagnosticTimingScope timing("notify-object-references");
         if (page_) UpdateObjectReferenceEntries();
     });
     connect(&project, &QtProject::EditorProject::ObjectDocumentsAboutToReplace, this, &ObjectModule::DetachDocuments);

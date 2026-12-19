@@ -1,4 +1,5 @@
 #include "TriggerModule.h"
+#include "../../QtCommon/DiagnosticTimings.h"
 #include "TriggerActionHelpers.h"
 #include "TriggerLuaScripts.h"
 
@@ -589,6 +590,7 @@ void TriggerModule::CommitProperties() {
 }
 
 void TriggerModule::RefreshAfterUndo() {
+    QtCommon::DiagnosticTimingScope timing("notify-trigger-refresh");
     const auto pending = std::exchange(pendingScalarUiNotice_, {});
     const QPointer<QUndoStack> actualStack(scalarUiStack_);
     const auto modelEpoch = pendingScalarUiModelEpoch_;

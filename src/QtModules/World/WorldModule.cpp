@@ -1,5 +1,6 @@
 #include "WorldModule.h"
 #include "Widgets/BackgroundTasks.h"
+#include "../../QtCommon/DiagnosticTimings.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "WorldDiagnosticJson.h"
 #include "WorldSelectionPresenter.h"
@@ -617,6 +618,7 @@ void WorldModule::DeferHiddenRefresh() {
 
 void WorldModule::Refresh() {
     War3Map::RunLog::SlowScope slowScope("世界页：整体重读");
+    QtCommon::DiagnosticTimingScope timing("notify-world-refresh");
     InvalidateTerrainBoundsControls();
     InvalidateTerrainResizeControls();
     ++selectionCatalogRevision_;

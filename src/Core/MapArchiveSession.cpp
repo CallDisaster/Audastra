@@ -21,6 +21,7 @@
 #include <exception>
 #include <cwctype>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <optional>
@@ -429,11 +430,21 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
                 && VerifyIdentity(candidate->file.Get(), info.dwVolumeSerialNumber, FileId(info)).Succeeded())
                 sourceLease = std::move(candidate);
         }
+        // 没有进度/取消观察者时，完整散列用另开的只读句柄（独立游标、同一文件身份）在后台做，
+        // 与下面的清单读取和成员解压同时进行；拿到结果之前不使用、不放行任何内容。
+        // 声明顺序保证提前返回时先等后台散列结束（future 析构），再关句柄。
+        std::optional<FileHandle> hashSource;
+        std::future<Result<std::string>> parallelSha;
+        if (!control) {
+            hashSource.emplace(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+            if (hashSource->Valid() && VerifyIdentity(hashSource->Get(), info.dwVolumeSerialNumber, FileId(info)).Succeeded())
+                parallelSha = std::async(std::launch::async, [handle = hashSource->Get()] { return Sha256Handle(handle, nullptr); });
+        }
         ArchiveOpenPhase shaTiming(observer, "open-snapshot-source-sha");
-        auto sha = Sha256Handle(source.Get(), control);
+        auto sha = parallelSha.valid() ? Result<std::string>::Success(std::string{}) : Sha256Handle(source.Get(), control);
         shaTiming.Finish();
         if (!sha.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(sha.diagnostics));
-        if (sourceLease) sourceLease->sha256 = *sha.value;
         ArchiveOpenPhase inventoryTiming(observer, "open-snapshot-inventory");
         auto opened = Mpq::MpqArchive::OpenReadOnlyHandle(source.Get(), *sourcePath.value, OpenLimits());
         if (!opened.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(opened.diagnostics));
@@ -468,11 +479,17 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
         auto prefix = opened.value->ReadArchivePrefix();
         if (!prefix.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(prefix.diagnostics));
         inventoryTiming.Finish();
+        // 后台散列须在建立会话身份前完成（解压与之并行，见下）。
+        const auto awaitSha = [&]() -> bool {
+            if (!parallelSha.valid()) return true;
+            sha = parallelSha.get();
+            hashSource.reset();
+            return sha.Succeeded();
+        };
         MapArchiveSession session;
         session.scriptAuditOnly_ = scriptAuditOnly;
         session.minimapAuditOnly_ = minimapAuditOnly;
         session.sourcePath_ = std::move(*sourcePath.value);
-        session.sourceSha256_ = std::move(*sha.value);
         session.volumeSerial_ = info.dwVolumeSerialNumber;
         session.fileId_ = FileId(info);
         session.opaqueMembers_ = opaqueMembers;
@@ -522,6 +539,9 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
         }
         decoded.clear();
         decodeTiming.Finish();
+        if (!awaitSha()) return ForwardFailure<MapArchiveSession>(std::move(sha.diagnostics));
+        if (sourceLease) sourceLease->sha256 = *sha.value;
+        session.sourceSha256_ = std::move(*sha.value);
         ArchiveOpenPhase verifyTiming(observer, "open-snapshot-final-verify");
         const bool leaseHeld = sourceLease && sourceLease->Stable();
         // 观察器只记事件，抛异常也不能改变打开结果。

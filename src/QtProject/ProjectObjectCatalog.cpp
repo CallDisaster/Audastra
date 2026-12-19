@@ -302,6 +302,7 @@ void InstallProjectObjectCatalogInvalidation(EditorProject& project) {
     const QPointer<EditorProject> guarded(&project);
     const auto refresh = [guarded] {
         if (!guarded) return;
+        QtCommon::DiagnosticTimingScope timing("notify-object-catalog");
         const auto status = EnsureProjectObjectCatalog(*guarded);
         for (const auto& diagnostic : status.diagnostics) if (diagnostic.severity == DiagnosticSeverity::Error)
             guarded->AddDiagnostic(QObject::tr("错误"), QObject::tr("物编来源"), QString::fromStdString(diagnostic.code), QString::fromStdString(diagnostic.message));
