@@ -114,6 +114,13 @@ void ObjectModule::RefreshStandardCatalog(bool forceReload) {
 }
 
 
+void ObjectModule::EnsureObjectReferenceEntries() {
+    if (page_ && referencesBuilt_ && referencesBuiltSerial_ == project_->mapDocumentChangeSerial_
+        && referencesBuiltCatalog_ == project_->standardCatalog_.get()
+        && referencesBuiltIcons_ == project_->iconProvider_.get()) return;
+    UpdateObjectReferenceEntries();
+}
+
 void ObjectModule::UpdateObjectReferenceEntries() {
     War3Map::RunLog::SlowScope slowScope("物编页：更新引用目录");
     QVector<ObjectViewEntry> standardEntries;
@@ -169,6 +176,11 @@ void ObjectModule::UpdateObjectReferenceEntries() {
     if (objectListModel_) objectListModel_->RefreshPresentation();
     if (objectSourceTabs_ && objectSourceTabs_->currentIndex() == 1) ShowSelectedObject();
     RebuildObjectTree();
+    // 只有页面在时才把这次结果当作页面状态：没有页面时浏览器、委托都没拿到条目。
+    referencesBuilt_ = page_ != nullptr;
+    referencesBuiltSerial_ = project_->mapDocumentChangeSerial_;
+    referencesBuiltCatalog_ = project_->standardCatalog_.get();
+    referencesBuiltIcons_ = project_->iconProvider_.get();
 }
 
 

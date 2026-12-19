@@ -372,7 +372,7 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
         SetProjectTitle(QString::fromStdWString(archivePath.filename().wstring()),
             QString::fromStdWString(archivePath.wstring()));
         objectsModule_->RefreshIcons();
-        objectsModule_->UpdateObjectReferenceEntries();
+        objectsModule_->EnsureObjectReferenceEntries();
         project_->NotifyImportsChanged();
         UpdateExportAvailability();
         RefreshProjectWatch();
@@ -544,7 +544,7 @@ bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, Archiv
     War3Map::QtCommon::DiagnosticTimingScope viewsTiming("open-bind-views");
     ActivateModule(project_->triggerDocument_ != nullptr ? "triggers" : "objects");
     objectsModule_->SelectFirstType();
-    objectsModule_->UpdateObjectReferenceEntries();
+    objectsModule_->EnsureObjectReferenceEntries();
     RefreshVariablesPage();
     if (project_->triggerDocument_ != nullptr) {
         const War3Map::Trigger::TriggerInspection inspection =

@@ -56,25 +56,21 @@ ObjectModule::ObjectModule(QtProject::EditorProject& project)
         if (newObjectPicker_) newObjectPicker_->hide();
         if (objectFieldModel_) objectFieldModel_->SetContext(nullptr, nullptr);
         if (standardFieldModel_) standardFieldModel_->removeRows(0, standardFieldModel_->rowCount());
+        referencesBuilt_ = false;
     });
     connect(&project, &QtProject::EditorProject::ObjectCatalogChanged, this, [this] {
         if (!page_) return;
         objectFieldModel_->SetContext(project_->standardCatalog_.get(), project_->objectFieldSchema_.get());
         UpdateObjectReferenceEntries();
-        referencesBuiltForCatalog_ = true;
-        referencesBuiltSerial_ = project_->mapDocumentChangeSerial_;
-        referencesBuiltCatalog_ = project_->standardCatalog_.get();
         ShowObjectType(currentObjectType_);
         UpdateObjectFieldControls();
     });
     connect(&project, &QtProject::EditorProject::MapDocumentChanged, this, [this] {
         QtCommon::DiagnosticTimingScope timing("notify-object-references");
         if (!page_) return;
-        // 同一次地图变更通知里，物编目录钩子（先于本连接）换新目录时已按当前地图重建过引用表：
-        // 序号相同说明此后没有新的地图变更通知，目录也没再换，不必再建一遍（大地图约 0.17 秒）。
-        if (referencesBuiltForCatalog_ && referencesBuiltSerial_ == project_->mapDocumentChangeSerial_
-            && referencesBuiltCatalog_ == project_->standardCatalog_.get()) return;
-        UpdateObjectReferenceEntries();
+        // 序号在每次通知最先递增：同一次通知里物编目录钩子（先于本连接）换新目录时已按当前地图建过，
+        // 不必再建一遍（大地图约 0.17 秒）。
+        EnsureObjectReferenceEntries();
     });
     connect(&project, &QtProject::EditorProject::ObjectDocumentsAboutToReplace, this, &ObjectModule::DetachDocuments);
     connect(&project, &QtProject::EditorProject::ObjectDocumentsReplaced, this, [this]() {
@@ -143,6 +139,7 @@ void ObjectModule::RefreshIcons() {
 }
 
 void ObjectModule::DetachDocuments() {
+    referencesBuilt_ = false;
     RememberSelection();
     // 替换文档前解除模型引用，旧文档析构后不再被访问。
     if (objectFieldModel_ != nullptr) objectFieldModel_->SetDocument(nullptr, nullptr);
@@ -150,6 +147,7 @@ void ObjectModule::DetachDocuments() {
 }
 
 void ObjectModule::ResetView() {
+    referencesBuilt_ = false;
     if (newObjectPicker_) newObjectPicker_->hide();
     DetachDocuments();
     if (mapObjectSearch_ != nullptr) mapObjectSearch_->clear();

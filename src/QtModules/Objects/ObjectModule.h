@@ -75,6 +75,9 @@ public:
     void SelectFirstType();
     void SelectType(int index);
     void UpdateObjectReferenceEntries();
+    // 本页已按当前目录、图标源和最近一次地图变更通知建过引用表时不再重建；打开地图的收尾步骤用它，
+    // 编辑后的刷新仍直接调用 UpdateObjectReferenceEntries。
+    void EnsureObjectReferenceEntries();
     // forceReload=false：来源未变时复用刚载入的目录（只复核已捕获来源），换游戏目录时不再重复整读一遍。
     void RefreshStandardCatalog(bool forceReload = true);
     void RefreshIcons();
@@ -207,10 +210,11 @@ private:
     QVector<QtApp::ObjectViewEntry> objectViewEntries_;
     std::array<QString, 7> lastSelectedObject_; // 每个分类记住上次选中的 rawcode
     int currentObjectType_ = 0;
-    // 物编目录换新时按新目录重建引用表所处的地图变更通知序号与目录；同一次通知里不再重建第二遍。
-    bool referencesBuiltForCatalog_ = false;
+    // 上次在页面上建引用表时的地图变更通知序号、目录与图标源；换目录、换文档、重置页面时作废。
+    bool referencesBuilt_ = false;
     std::uint64_t referencesBuiltSerial_ = 0;
     const void* referencesBuiltCatalog_ = nullptr;
+    const void* referencesBuiltIcons_ = nullptr;
     ObjectResourcePickerFactory resourcePickerFactory_;
 };
 
