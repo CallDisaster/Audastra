@@ -391,6 +391,8 @@ struct AgentWindow::Private {
     QTimer flushTimer;
     QTimer elapsedTimer;
     QElapsedTimer runElapsed;
+    // 改绑到已在运行的会话时，该运行在本视图开始计时前已用的毫秒数。
+    qint64 runElapsedOffset = 0;
     QString pending;
     bool busy = false;
     bool assistantOpen = false;
@@ -2667,7 +2669,7 @@ void AgentWindow::Private::UpdateChanges(const QJsonObject& event) {
 }
 
 void AgentWindow::Private::UpdateElapsed() {
-    if (runElapsed.isValid()) elapsed->setText(DurationText(runElapsed.elapsed()));
+    if (runElapsed.isValid()) elapsed->setText(DurationText(runElapsed.elapsed() + runElapsedOffset));
 }
 
 void AgentWindow::Private::RestoreHistory(QJsonObject event) {
@@ -2889,6 +2891,7 @@ void AgentWindow::SetBusy(bool busy) {
     if (busy) {
         d_->stopped = false;
         d_->runElapsed.restart();
+        d_->runElapsedOffset = 0;
         d_->elapsedTimer.start();
         d_->runInputTokens = 0;
         d_->runOutputTokens = 0;
@@ -2922,6 +2925,23 @@ void AgentWindow::SetForegroundSession(bool busy) {
     d_->conversation->HideRetry();
     const auto held = std::exchange(d_->queued, {});
     SetBusy(busy);
+    // 本轮状态不沿用上一个会话：前后两个会话都在运行时 SetBusy 不会复位，这里显式清零；
+    // 正在运行的会话随后重放 run_start，带回该运行实际已用的时间。
+    d_->stopped = false;
+    d_->lastRunCancelled = false;
+    d_->runInputTokens = 0;
+    d_->runOutputTokens = 0;
+    d_->runHasUsage = false;
+    if (busy) {
+        d_->stop->setVisible(true);
+        d_->stop->setEnabled(true);
+        d_->runElapsed.restart();
+        d_->runElapsedOffset = 0;
+        d_->elapsedTimer.start();
+        d_->UpdateElapsed();
+        d_->SetStatus(QStringLiteral("运行中"));
+    }
+    d_->UpdateSummary();
     d_->queued = held;
     d_->queueHeld = !held.isEmpty();
     d_->UpdateQueue(d_->queueHeld);
@@ -2948,6 +2968,7 @@ void AgentWindow::ClearConversation() {
     if (!d_->busy) {
         // 换会话后活动行不保留上一会话的结果；运行中恢复历史时不打断本轮。
         d_->runElapsed.invalidate();
+        d_->runElapsedOffset = 0;
         d_->elapsed->setText(QStringLiteral("—"));
         d_->runInputTokens = 0;
         d_->runOutputTokens = 0;
@@ -2984,7 +3005,19 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
         d_->conversation->EndMessage();
         return;
     }
-    if (type == QStringLiteral("run_start")) { SetBusy(true); return; }
+    if (type == QStringLiteral("run_start")) {
+        SetBusy(true);
+        if (event.value(QStringLiteral("replayed")).toBool()) {
+            // 重放进行中的运行：计时从该运行实际开始算起，不沿用上一个会话的计时。
+            // 本轮累计用量在改绑前台时已清零（SetForegroundSession），这里不动，同一视图刷新时不丢已累计的值。
+            d_->runElapsed.restart();
+            d_->runElapsedOffset = Count(event.value(QStringLiteral("run_elapsed_ms")));
+            d_->elapsedTimer.start();
+            d_->UpdateElapsed();
+            d_->UpdateSummary();
+        }
+        return;
+    }
     if (type == QStringLiteral("status") || type == QStringLiteral("compaction_status")) {
         const QString statusText = event.value(QStringLiteral("text")).toString();
         if (!statusText.isEmpty()) d_->SetStatus(statusText);
@@ -3070,8 +3103,10 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
                 .arg(IsExactCount(input) ? QLocale().toString(Count(input)) : QStringLiteral("—"),
                     IsExactCount(output) ? QLocale().toString(Count(output)) : QStringLiteral("—")));
         }
-        // 本轮累计只在运行中计入：控制器恢复会话时会重发上一次用量，那不是新的消耗。
-        if (d_->busy && (IsExactCount(input) || IsExactCount(output))) {
+        // 本轮累计只在运行中计入：控制器恢复会话或改绑视图时会重发上一次用量（replayed），
+        // 只更新上面的显示，不是新的消耗，不累计。
+        const bool replayed = event.value(QStringLiteral("replayed")).toBool();
+        if (d_->busy && !replayed && (IsExactCount(input) || IsExactCount(output))) {
             if (IsExactCount(input)) d_->runInputTokens = AddCount(d_->runInputTokens, Count(input));
             if (IsExactCount(output)) d_->runOutputTokens = AddCount(d_->runOutputTokens, Count(output));
             d_->runHasUsage = true;

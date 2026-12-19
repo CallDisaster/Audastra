@@ -61,8 +61,27 @@ public:
     [[nodiscard]] QJsonArray TranscriptSnapshot() const;
     // 绑定新视图：把当前会话（含进行中的运行）重新作为历史事件发出，之后的实时事件照常继续。
     void ReplayCurrentSession();
+    // 确认模型没有收到的转交消息：本轮收尾时未采纳、未发出，或辅助进程在回报前退出。
+    struct DroppedSteer {
+        QString text;
+        QJsonObject origin;            // Steer 调用方给出的来源信息，原样交回
+        QString sessionId, sessionMap; // 消息所属会话
+        bool runStopped = false;       // 所在运行是被停止的（作者停止、换图等）
+    };
     // 向进行中的运行注入一条来自其他 Agent 的用户消息；没有可注入的运行时返回 false 并给出原因。
-    bool Steer(const QString& text, QString* error = nullptr);
+    // 消息若最终没有送达模型，经 RelayStateChanged 通知后由 TakeDroppedSteers 连同 origin 交回。
+    bool Steer(const QString& text, QString* error = nullptr, const QJsonObject& origin = {});
+    // 取走已确认未送达的转交消息。
+    [[nodiscard]] QList<DroppedSteer> TakeDroppedSteers();
+    // 仍有转交消息未发出、去向未定（等待辅助进程回报）或已确认未送达但尚未取走。
+    [[nodiscard]] bool HasPendingRelay() const;
+    // 在会话记录里追加一条提示：属于进行中的运行时记入本轮，否则写入该会话的本地记录；属于当前会话时发给界面。
+    // 未给会话时用当前会话。
+    void RecordNotice(const QString& text, const QString& sessionId = {}, const QString& sessionMap = {});
+    // 未绑定会话时是否自动选中本地图列表里的会话（默认是）。后台新建的控制器关闭，只绑定明确交给它的会话。
+    void SetAutoSelectSession(bool enabled);
+    // 析构时不等待辅助进程退出：进程脱离本对象，结束后自行释放。供宿主回收后台控制器；应用退出仍按原路径等待。
+    void SetNonBlockingShutdown(bool enabled);
     // 由其他 Agent 发起的新一轮：与 StartPrompt 相同，事件与记录标记为转交消息。
     void StartRelayedPrompt(QString text, QString providerId, QString modelId);
 
@@ -78,6 +97,10 @@ public slots:
 signals:
     void Event(const QJsonObject& event);
     void BusyChanged(bool busy);
+    // 地图工具派发中（可能仍在宿主队列里排队）时请求了停止：宿主应立即答复尚未执行的排队调用。
+    void StopRequested();
+    // 出现已确认未送达的转交消息，或去向未定的消息已结算；在事件循环中发出。
+    void RelayStateChanged();
 
 private:
     class Impl;

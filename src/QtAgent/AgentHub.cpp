@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -32,9 +33,17 @@ constexpr int kReadMaxEntries = 100;
 constexpr int kReadDefaultChars = 8000;
 constexpr int kReadMinChars = 200;
 constexpr int kReadMaxChars = 32000;
+constexpr qsizetype kLostExcerptChars = 2000;
 
 QJsonObject ToolError(const QString& code, const QString& message) {
     return {{QStringLiteral("isError"), true}, {QStringLiteral("code"), code}, {QStringLiteral("message"), message}};
+}
+
+// 排队调用在交给编辑器之前按停止答复：工具没有执行，地图未被它改动。
+QJsonObject QueueRejection() {
+    QJsonObject result = ToolError(QStringLiteral("AGENT_TASK_STOPPED"), QStringLiteral("任务已停止或切换地图，未执行此工具。"));
+    result.insert(QStringLiteral("executed"), false);
+    return result;
 }
 
 QJsonObject ArgumentError(const QString& message) { return ToolError(QStringLiteral("AGENT_TOOL_ARGUMENT"), message); }
@@ -150,7 +159,7 @@ public:
 
     explicit Impl(AgentHub* owner) : q(owner), asyncTarget(std::make_shared<AsyncTarget>()) {
         asyncTarget->hub = owner;
-        foreground = CreateEntry();
+        foreground = CreateEntry(true);
     }
 
     ~Impl() {
@@ -167,9 +176,11 @@ public:
 
     QString HistoryDirectory() const { return historyDirectory.value_or(AgentController::DefaultHistoryDirectory()); }
 
-    Entry* CreateEntry() {
+    // adoptSession 只给前台控制器：未绑定会话时可自动选中列表里的会话。后台新建的控制器只绑定明确交给它的会话。
+    Entry* CreateEntry(bool adoptSession = false) {
         auto entry = std::make_unique<Entry>();
         entry->controller = std::make_unique<AgentController>();
+        entry->controller->SetAutoSelectSession(adoptSession);
         Entry* raw = entry.get();
         QObject::connect(raw->controller.get(), &AgentController::Event, q, [this, raw](const QJsonObject& event) {
             OnControllerEvent(raw, event);
@@ -177,6 +188,8 @@ public:
         QObject::connect(raw->controller.get(), &AgentController::BusyChanged, q, [this, raw](bool busy) {
             OnControllerBusy(raw, busy);
         });
+        QObject::connect(raw->controller.get(), &AgentController::StopRequested, q, [this] { PruneQueue(); });
+        QObject::connect(raw->controller.get(), &AgentController::RelayStateChanged, q, [this, raw] { OnRelayState(raw); });
         entries.push_back(std::move(entry));
         Configure(*raw);
         return raw;
@@ -213,11 +226,32 @@ public:
         return nullptr;
     }
 
+    // 同一会话万一有两个未回收的控制器，优先返回正在运行的那个。
     Entry* EntryForSession(const QString& sessionId) const {
         if (sessionId.isEmpty()) return nullptr;
-        for (const auto& entry : entries)
-            if (!entry->retired && entry->controller->CurrentSessionId() == sessionId) return entry.get();
-        return nullptr;
+        Entry* idle = nullptr;
+        for (const auto& entry : entries) {
+            if (entry->retired || entry->controller->CurrentSessionId() != sessionId) continue;
+            if (entry->controller->IsBusy()) return entry.get();
+            if (!idle) idle = entry.get();
+        }
+        return idle;
+    }
+
+    // 新建会话后必须换成一个没有其他控制器持有的新编号，否则视为失败，绝不沿用别人的会话。
+    bool HasFreshSession(const Entry& entry, const QString& before) const {
+        const QString id = entry.controller->CurrentSessionId();
+        if (id.isEmpty() || id == before) return false;
+        for (const auto& other : entries)
+            if (other.get() != &entry && other->controller->CurrentSessionId() == id) return false;
+        return true;
+    }
+
+    // 回收：不再参与会话查找，也不会成为前台；排队中的编辑器调用按停止答复，空闲后析构。
+    void Retire(Entry& entry) {
+        entry.retired = true;
+        PruneQueue();
+        ScheduleSweep();
     }
 
     int RunningCount() const {
@@ -232,6 +266,12 @@ public:
     }
 
     QString ConcurrencyMessage() const {
+        // 换图等回收后仍在收尾的运行计入上限，但不显示在会话列表里，要说明原因。
+        int stopping = 0;
+        for (const auto& entry : entries) if (entry->retired && entry->controller->IsBusy()) ++stopping;
+        if (stopping > 0)
+            return QStringLiteral("同时运行的 Agent 已达上限（%1 个），其中 %2 个是之前地图或会话的运行，正在停止，不显示在会话列表里；请稍后再开始。")
+                .arg(kMaxConcurrentRuns).arg(stopping);
         return QStringLiteral("同时运行的 Agent 已达上限（%1 个）；等其中一个结束或先停止后再开始。").arg(kMaxConcurrentRuns);
     }
 
@@ -252,7 +292,10 @@ public:
     void OnControllerBusy(Entry* entry, bool busy) {
         if (entry == foreground) emit q->ForegroundBusyChanged(busy);
         ScheduleListRefresh();
-        if (!busy) ScheduleSweep();
+        if (busy) return;
+        // 运行已结束：它还在排队的编辑器调用不会再执行，立即答复并释放它的在途闩锁。
+        PruneQueue();
+        ScheduleSweep();
     }
 
     QJsonObject AnnotateRunning(QJsonObject event) const {
@@ -300,10 +343,12 @@ public:
         sweepScheduled = false;
         for (auto it = entries.begin(); it != entries.end();) {
             Entry* entry = it->get();
-            const AgentController& controller = *entry->controller;
-            // 仍有在途工具的控制器保留到真实完成，迟到结果才能记回它的会话。
-            if (entry != foreground && !controller.IsBusy() && !controller.HasToolInFlight()) {
-                QObject::disconnect(entry->controller.get(), nullptr, q, nullptr);
+            AgentController& controller = *entry->controller;
+            // 仍有在途工具的控制器保留到真实完成，迟到结果才能记回它的会话；转交消息去向未定的保留到结算。
+            if (entry != foreground && !controller.IsBusy() && !controller.HasToolInFlight() && !controller.HasPendingRelay()) {
+                QObject::disconnect(&controller, nullptr, q, nullptr);
+                // 辅助进程脱离后自行结束释放，析构不在界面线程等待进程退出。
+                controller.SetNonBlockingShutdown(true);
                 it = entries.erase(it);
             } else {
                 ++it;
@@ -313,22 +358,29 @@ public:
 
     void SetForeground(Entry* entry) {
         if (!entry || entry == foreground) return;
+        if (foreground) foreground->controller->SetAutoSelectSession(false);
         foreground = entry;
+        entry->controller->SetAutoSelectSession(true);
         emit q->ForegroundChanged(entry->controller->IsBusy());
         entry->controller->ReplayCurrentSession();
         PublishSessionList();
         ScheduleSweep();
     }
 
-    // 前台控制器自行换了会话（归档、刷新）后，若该会话已由另一个 Agent 持有，改由持有者做前台，
-    // 保证一个会话只由一个控制器读写。
+    // 前台控制器自行换了会话（归档、刷新）后，若该会话已由另一个 Agent 持有，改由持有者做前台并回收
+    // 被替下的控制器，保证一个会话只由一个控制器读写。
     void ResolveForegroundConflict() {
         if (!foreground) return;
         const QString id = foreground->controller->CurrentSessionId();
         if (id.isEmpty()) return;
         for (const auto& entry : entries) {
             if (entry.get() == foreground || entry->retired || entry->controller->CurrentSessionId() != id) continue;
-            SetForeground(entry.get());
+            Entry* other = entry.get();
+            // 前台正在运行而另一个空闲：另一个是过期的绑定，回收它。
+            if (foreground->controller->IsBusy() && !other->controller->IsBusy()) { Retire(*other); return; }
+            Entry* displaced = foreground;
+            SetForeground(other);
+            Retire(*displaced);
             return;
         }
     }
@@ -356,14 +408,33 @@ public:
         PumpTools();
     }
 
+    // 排队期间发起方已停止、运行结束、换图或被回收：这条调用不会再执行。
+    bool QueuedCallStale(const QueuedTool& call) const {
+        const Entry* owner = EntryFor(call.owner.data());
+        return !owner || owner->retired || !call.owner->AcceptsToolDispatch();
+    }
+
+    // 立即答复所有不会再执行的排队调用（工具未执行，按停止返回）；已交给编辑器、正在执行的那条
+    // 不在队列里，仍等它真实完成，绝不丢下进行中的地图事务。
+    void PruneQueue() {
+        std::vector<ToolResultCallback> rejected;
+        for (auto it = toolQueue.begin(); it != toolQueue.end();) {
+            if (!QueuedCallStale(*it)) { ++it; continue; }
+            rejected.push_back(std::move(it->done));
+            it = toolQueue.erase(it);
+        }
+        // 先移出再回调：回调会回到控制器，可能再次触发本函数。
+        for (auto& done : rejected) if (done) done(QueueRejection());
+        if (!rejected.empty()) ScheduleSweep();
+    }
+
     void PumpTools() {
         while (!toolRunning && !toolQueue.empty()) {
             QueuedTool call = std::move(toolQueue.front());
             toolQueue.pop_front();
-            const Entry* owner = EntryFor(call.owner.data());
-            // 排队期间发起方已停止、换图或被回收：不再执行，按停止返回，地图不被改动。
-            if (!owner || owner->retired || !call.owner->AcceptsToolDispatch()) {
-                if (call.done) call.done(ToolError(QStringLiteral("AGENT_TASK_STOPPED"), QStringLiteral("任务已停止或切换地图，未执行此工具。")));
+            if (QueuedCallStale(call)) {
+                if (call.done) call.done(QueueRejection());
+                ScheduleSweep();
                 continue;
             }
             toolRunning = true;
@@ -404,11 +475,14 @@ public:
     }
 
     // 目标会话上次用的模型仍启用就沿用，否则用发起方本轮的模型，再否则用第一个已启用的模型。
-    std::pair<QString, QString> ChooseModel(const Entry& target, const Entry& sender) const {
+    // 补投转交消息时发起方可能已回收，sender 可为空。
+    std::pair<QString, QString> ChooseModel(const Entry& target, const Entry* sender) const {
         const AgentController& t = *target.controller;
         if (EnabledModel(t.ActiveProviderId(), t.ActiveModelId())) return {t.ActiveProviderId(), t.ActiveModelId()};
-        const AgentController& s = *sender.controller;
-        if (EnabledModel(s.ActiveProviderId(), s.ActiveModelId())) return {s.ActiveProviderId(), s.ActiveModelId()};
+        if (sender) {
+            const AgentController& s = *sender->controller;
+            if (EnabledModel(s.ActiveProviderId(), s.ActiveModelId())) return {s.ActiveProviderId(), s.ActiveModelId()};
+        }
         for (const auto& provider : settings.providers) {
             if (!provider.enabled) continue;
             for (const auto& model : provider.models) if (model.enabled && !model.id.isEmpty()) return {provider.id, model.id};
@@ -434,7 +508,7 @@ public:
         return std::nullopt;
     }
 
-    bool StartRelayed(Entry& target, const QString& text, int hop, const Entry& sender, QString& error) {
+    bool StartRelayed(Entry& target, const QString& text, int hop, const Entry* sender, QString& error) {
         const auto [providerId, modelId] = ChooseModel(target, sender);
         if (providerId.isEmpty()) { error = QStringLiteral("没有已启用的模型。"); return false; }
         target.hop = hop;
@@ -559,13 +633,26 @@ public:
         const QString relayed = RelayText(sender, text);
         if (target && target->controller->IsBusy()) {
             QString error;
-            if (!target->controller->Steer(relayed, &error)) return ToolError(QStringLiteral("AGENT_SEND_FAILED"), error);
+            // 来源随消息保存：模型最终没收到时据此补投或告知发送方。
+            const QJsonObject origin{{QStringLiteral("sender_session_id"), sender.controller->CurrentSessionId()},
+                {QStringLiteral("hop"), hop}};
+            if (!target->controller->Steer(relayed, &error, origin)) return ToolError(QStringLiteral("AGENT_SEND_FAILED"), error);
             target->hop = std::max(target->hop, hop);
             ++sender.sends;
             return {{QStringLiteral("ok"), true}, {QStringLiteral("session_id"), sessionId},
                 {QStringLiteral("delivered"), QStringLiteral("injected")}, {QStringLiteral("hop"), hop},
                 {QStringLiteral("text"), QStringLiteral("已注入目标 Agent 正在进行的运行，下一回合前生效。")}};
         }
+        if (auto refused = StartIdleSession(target, sessionId, relayed, hop, &sender)) return *refused;
+        ++sender.sends;
+        return {{QStringLiteral("ok"), true}, {QStringLiteral("session_id"), sessionId},
+            {QStringLiteral("delivered"), QStringLiteral("started")}, {QStringLiteral("hop"), hop},
+            {QStringLiteral("text"), QStringLiteral("目标 Agent 原本空闲，已用这条消息开始新一轮。")}};
+    }
+
+    // agent_send 与转交消息补投共用：目标会话空闲时用这条消息开始新一轮。target 为空时新建控制器打开该会话。
+    // 成功返回空，失败返回工具错误。
+    std::optional<QJsonObject> StartIdleSession(Entry* target, const QString& sessionId, const QString& text, int hop, const Entry* sender) {
         if (RunningCount() >= kMaxConcurrentRuns)
             return ToolError(QStringLiteral("AGENT_CONCURRENCY_LIMIT"), ConcurrencyMessage() + QStringLiteral("目标会话空闲，未启动。"));
         if (!target) {
@@ -574,21 +661,108 @@ public:
             target->controller->SwitchConversation(sessionId);
             if (target->controller->CurrentSessionId() != sessionId) {
                 const QString reason = target->lastError;
-                target->retired = true;
-                ScheduleSweep();
+                Retire(*target);
                 return ToolError(QStringLiteral("AGENT_SEND_FAILED"), QStringLiteral("无法打开目标会话：%1").arg(reason));
             }
         }
         QString error;
-        if (!StartRelayed(*target, relayed, hop, sender, error)) {
+        if (!StartRelayed(*target, text, hop, sender, error)) {
             ScheduleSweep();
             return ToolError(QStringLiteral("AGENT_SEND_FAILED"), QStringLiteral("目标 Agent 未能开始：%1").arg(error));
         }
-        ++sender.sends;
         ScheduleListRefresh();
-        return {{QStringLiteral("ok"), true}, {QStringLiteral("session_id"), sessionId},
-            {QStringLiteral("delivered"), QStringLiteral("started")}, {QStringLiteral("hop"), hop},
-            {QStringLiteral("text"), QStringLiteral("目标 Agent 原本空闲，已用这条消息开始新一轮。")}};
+        return std::nullopt;
+    }
+
+    // ---- 未送达的转交消息 ----
+
+    void OnRelayState(Entry* entry) {
+        // 运行中确认的未送达消息等这一轮结束再处理，控制器空闲后会再通知。
+        if (!entry->controller->IsBusy()) {
+            const auto dropped = entry->controller->TakeDroppedSteers();
+            if (!dropped.isEmpty()) RedeliverDropped(*entry, dropped);
+        }
+        ScheduleSweep();
+    }
+
+    // 每条未送达的消息最多补投一次：目标空闲时按 agent_send 的空闲路径开始新一轮（重新检查上限与层数），
+    // 目标已被别的运行占用时再注入一次并标记，之后再丢失就不再补投；给发送方的提示丢失时只记录，不补投。
+    // 补投不了时在目标会话记下丢失，并告知仍在的发送方。
+    void RedeliverDropped(Entry& reporter, const QList<AgentController::DroppedSteer>& dropped) {
+        struct Group {
+            QString sessionId, sessionMap, text;
+            int hop = 0;
+            bool stopped = false, redelivered = false;
+            QStringList senders;
+        };
+        QList<Group> groups;
+        for (const auto& steer : dropped) {
+            if (steer.origin.value(QStringLiteral("notice")).toBool()) {
+                Entry* holder = EntryForSession(steer.sessionId);
+                (holder ? holder : &reporter)->controller->RecordNotice(
+                    QStringLiteral("一条系统提示没有送达模型：\n%1").arg(ClipText(steer.text, kLostExcerptChars)),
+                    steer.sessionId, steer.sessionMap);
+                continue;
+            }
+            auto group = std::find_if(groups.begin(), groups.end(), [&steer](const Group& g) { return g.sessionId == steer.sessionId; });
+            if (group == groups.end()) {
+                groups.append(Group{steer.sessionId, steer.sessionMap});
+                group = std::prev(groups.end());
+            } else {
+                group->text += QStringLiteral("\n\n");
+            }
+            group->text += steer.text;
+            group->hop = std::max(group->hop, steer.origin.value(QStringLiteral("hop")).toInt(1));
+            group->stopped = group->stopped || steer.runStopped;
+            group->redelivered = group->redelivered || steer.origin.value(QStringLiteral("redelivered")).toBool();
+            const QString sender = steer.origin.value(QStringLiteral("sender_session_id")).toString();
+            if (!sender.isEmpty() && !group->senders.contains(sender)) group->senders.append(sender);
+        }
+        for (const auto& group : groups) {
+            const QString refusal = RedeliverGroup(group.sessionId, group.sessionMap, group.text, group.hop,
+                group.stopped, group.redelivered, group.senders);
+            if (refusal.isEmpty()) continue;
+            Entry* holder = EntryForSession(group.sessionId);
+            (holder ? holder : &reporter)->controller->RecordNotice(
+                QStringLiteral("一条转交消息没有送达（%1），模型没有收到：\n%2").arg(refusal, ClipText(group.text, kLostExcerptChars)),
+                group.sessionId, group.sessionMap);
+            for (const auto& sender : group.senders) NotifySender(sender, group.sessionId, refusal);
+        }
+        ScheduleListRefresh();
+    }
+
+    // 成功返回空，补投不了时返回原因。
+    QString RedeliverGroup(const QString& sessionId, const QString& groupMap, const QString& text, int hop,
+        bool stopped, bool redelivered, const QStringList& senders) {
+        if (groupMap != sessionMap) return QStringLiteral("目标会话所在地图已切换");
+        if (stopped) return QStringLiteral("目标 Agent 的运行已被停止");
+        if (!settings.aiEnabled) return QStringLiteral("内置 AI 已关闭");
+        if (hop > kMaxRelayHops) return QStringLiteral("消息已转交 %1 层，达到上限").arg(kMaxRelayHops);
+        Entry* holder = EntryForSession(sessionId);
+        const Entry* sender = senders.isEmpty() ? nullptr : EntryForSession(senders.front());
+        if (holder && holder->controller->IsBusy()) {
+            if (redelivered) return QStringLiteral("补投后仍未送达");
+            QJsonObject origin{{QStringLiteral("hop"), hop}, {QStringLiteral("redelivered"), true}};
+            if (!senders.isEmpty()) origin.insert(QStringLiteral("sender_session_id"), senders.front());
+            QString error;
+            if (!holder->controller->Steer(text, &error, origin)) return error;
+            holder->hop = std::max(holder->hop, hop);
+            return {};
+        }
+        if (auto refused = StartIdleSession(holder, sessionId, text, hop, sender))
+            return refused->value(QStringLiteral("message")).toString();
+        return {};
+    }
+
+    // 告知仍在的发送方：正在运行就作为一条提示注入本轮（标记为提示，丢失时不再补投），否则记进它的会话。
+    void NotifySender(const QString& senderSessionId, const QString& targetSessionId, const QString& reason) {
+        Entry* sender = EntryForSession(senderSessionId);
+        if (!sender) return;
+        const QString text = QStringLiteral("[系统提示] 你发给 Agent 会话 %1 的消息没有送达：%2。需要时重新发送，或把结果直接告诉作者。")
+            .arg(targetSessionId, reason);
+        if (sender->controller->IsBusy()
+            && sender->controller->Steer(text, nullptr, QJsonObject{{QStringLiteral("notice"), true}})) return;
+        sender->controller->RecordNotice(text, senderSessionId);
     }
 
     QJsonObject SpawnAgent(Entry& sender, const QJsonObject& arguments) {
@@ -605,21 +779,21 @@ public:
             return ToolError(QStringLiteral("AGENT_CONCURRENCY_LIMIT"), ConcurrencyMessage());
         Entry* created = CreateEntry();
         created->lastError.clear();
+        const QString before = created->controller->CurrentSessionId();
         created->controller->NewConversation();
-        const QString id = created->controller->CurrentSessionId();
-        if (id.isEmpty()) {
-            const QString reason = created->lastError;
-            created->retired = true;
-            ScheduleSweep();
+        // 只有拿到一个无人持有的新会话才继续；否则绝不改名、启动或归档别人的会话。
+        if (!HasFreshSession(*created, before)) {
+            const QString reason = created->lastError.isEmpty() ? QStringLiteral("没有得到新的会话编号。") : created->lastError;
+            Retire(*created);
             return ToolError(QStringLiteral("AGENT_SPAWN_FAILED"), QStringLiteral("无法创建新会话：%1").arg(reason));
         }
+        const QString id = created->controller->CurrentSessionId();
         created->controller->RenameConversation(id, title);
         QString error;
-        if (!StartRelayed(*created, RelayText(sender, task), hop, sender, error)) {
+        if (!StartRelayed(*created, RelayText(sender, task), hop, &sender, error)) {
             // 没能开始的空会话移到归档，不留在列表里。
             (void)AgentSessionStore(HistoryDirectory()).Archive(sessionMap, id);
-            created->retired = true;
-            ScheduleSweep();
+            Retire(*created);
             ScheduleListRefresh();
             return ToolError(QStringLiteral("AGENT_SPAWN_FAILED"), QStringLiteral("新会话未能开始：%1").arg(error));
         }
@@ -633,10 +807,14 @@ public:
 
     void StartPrompt(QString text, const QString& providerId, const QString& modelId) {
         Entry& fg = *foreground;
-        if (!fg.controller->IsBusy() && RunningCount() >= kMaxConcurrentRuns) { PublishError(ConcurrencyMessage()); return; }
-        fg.hop = 0;
-        fg.sends = 0;
+        const bool wasBusy = fg.controller->IsBusy();
+        if (!wasBusy && RunningCount() >= kMaxConcurrentRuns) { PublishError(ConcurrencyMessage()); return; }
         fg.controller->StartPrompt(std::move(text), providerId, modelId);
+        // 只在真正开始新一轮后清零转交层数与发送次数：运行中被拒绝的提问不能借机重置这些限制。
+        if (!wasBusy && fg.controller->IsBusy()) {
+            fg.hop = 0;
+            fg.sends = 0;
+        }
     }
 
     void Compact(const QString& providerId, const QString& modelId) {
@@ -652,14 +830,14 @@ public:
             ScheduleListRefresh();
             return;
         }
-        // 前台仍在运行：它转到后台继续，新会话用新的控制器。
+        // 前台仍在运行：它转到后台继续，新会话用新的控制器；拿不到无人持有的新会话就不换前台。
         Entry* created = CreateEntry();
         created->lastError.clear();
+        const QString before = created->controller->CurrentSessionId();
         created->controller->NewConversation();
-        if (created->controller->CurrentSessionId().isEmpty()) {
+        if (!HasFreshSession(*created, before)) {
             PublishError(created->lastError.isEmpty() ? QStringLiteral("无法创建新会话。") : created->lastError);
-            created->retired = true;
-            ScheduleSweep();
+            Retire(*created);
             return;
         }
         SetForeground(created);
@@ -684,8 +862,7 @@ public:
         created->controller->SwitchConversation(id);
         if (created->controller->CurrentSessionId() != id) {
             PublishError(QStringLiteral("无法打开会话：%1").arg(created->lastError));
-            created->retired = true;
-            ScheduleSweep();
+            Retire(*created);
             return;
         }
         SetForeground(created);
@@ -712,7 +889,7 @@ public:
         } else {
             QString error;
             if (!AgentSessionStore(HistoryDirectory()).Archive(sessionMap, id, &error)) { PublishError(error); return; }
-            if (holder) holder->retired = true;
+            if (holder) Retire(*holder);
             ScheduleSweep();
         }
         ScheduleListRefresh();
@@ -735,11 +912,32 @@ public:
         mapConfigured = true;
         // 换图：后台控制器标记回收（各自停止后析构），不再参与查找；前台控制器按原单会话语义停止并换到新地图。
         if (changed) for (const auto& entry : entries) if (entry.get() != foreground) entry->retired = true;
-        for (const auto& entry : entries) entry->controller->SetActiveMap(mapTitle, mapIdentity, sessionMap);
+        for (const auto& controller : Controllers()) if (controller) controller->SetActiveMap(mapTitle, mapIdentity, sessionMap);
         if (changed) {
+            // 旧地图上还在排队的编辑器调用立即按停止答复；正在执行的那条仍等它完成。
+            PruneQueue();
             ScheduleSweep();
             ScheduleListRefresh();
         }
+    }
+
+    // 停止会回调到 hub（busy 变化、排队答复），先取快照再逐个操作。
+    std::vector<QPointer<AgentController>> Controllers() const {
+        std::vector<QPointer<AgentController>> controllers;
+        controllers.reserve(entries.size());
+        for (const auto& entry : entries) controllers.emplace_back(entry->controller.get());
+        return controllers;
+    }
+
+    void StopForeground() {
+        if (!foreground) return;
+        foreground->controller->Stop();
+        PruneQueue();
+    }
+
+    void StopAll() {
+        for (const auto& controller : Controllers()) if (controller) controller->Stop();
+        PruneQueue();
     }
 
     template <typename Apply>
@@ -939,8 +1137,8 @@ QJsonObject AgentHub::InvokeAgentTool(const QString& senderSessionId, const QStr
 
 void AgentHub::StartPrompt(QString text, QString providerId, QString modelId) { impl_->StartPrompt(std::move(text), providerId, modelId); }
 void AgentHub::CompactConversation(QString providerId, QString modelId) { impl_->Compact(providerId, modelId); }
-void AgentHub::StopForeground() { if (impl_->foreground) impl_->foreground->controller->Stop(); }
-void AgentHub::StopAll() { impl_->ForEachController([](AgentController& controller) { controller.Stop(); }); }
+void AgentHub::StopForeground() { impl_->StopForeground(); }
+void AgentHub::StopAll() { impl_->StopAll(); }
 void AgentHub::NewConversation() { impl_->NewConversation(); }
 void AgentHub::SwitchConversation(QString sessionId) { impl_->SwitchConversation(sessionId); }
 void AgentHub::RenameConversation(QString sessionId, QString title) { impl_->Rename(sessionId, title); }

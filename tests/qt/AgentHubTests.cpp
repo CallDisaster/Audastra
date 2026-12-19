@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -17,7 +18,23 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <functional>
+#include <string>
 #include <vector>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <aclapi.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "advapi32.lib")
+#endif
+#endif
 
 using namespace War3Map::Agent;
 using namespace AgentTestFixtures;
@@ -25,6 +42,101 @@ using namespace AgentTestFixtures;
 namespace {
 
 const QString kHubKey = QStringLiteral("hub-fixture-secret-456");
+const QString kFixtureProvider = QStringLiteral("fixture-provider");
+const QString kFixtureModel = QStringLiteral("fixture");
+
+// 交给编辑器派发器的一次调用：发起会话与结果回调，由测试决定何时完成。
+struct EditCall {
+    QString session;
+    AgentHub::ToolResultCallback done;
+};
+
+QJsonArray StoredTranscript(const QString& historyDirectory, const QString& sessionId) {
+    const auto saved = AgentSessionStore(historyDirectory).Read(QStringLiteral("map-A"), sessionId);
+    return saved ? saved->transcriptLog : QJsonArray{};
+}
+
+bool AnyEvent(const QJsonArray& transcript, const std::function<bool(const QJsonObject&)>& match) {
+    for (const auto& value : transcript) if (match(value.toObject())) return true;
+    return false;
+}
+
+bool TextContains(const QJsonObject& event, const QString& needle) {
+    return event.value(QStringLiteral("text")).toString().contains(needle);
+}
+
+// 迟到完成提示（“地图可能已被它修改”）出现在事件流里。
+bool HasLateNote(const QSignalSpy& events) {
+    for (const auto& arguments : events) {
+        const auto event = arguments.front().toJsonObject();
+        if (event.value(QStringLiteral("late_tool_completion")).toBool() || TextContains(event, QStringLiteral("才在后台"))) return true;
+    }
+    return false;
+}
+
+// 原创故障注入脚本：启动后不发 ready，到时退出。用来制造“辅助进程就绪前收到转交消息，随后本轮失败或被停止”。
+QString WriteStalledWorker(const QString& directory, int exitAfterMs) {
+    const QString path = QDir(directory).filePath(QStringLiteral("stalled-worker-%1.mjs").arg(exitAfterMs));
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return {};
+    const QByteArray script = QStringLiteral("setTimeout(() => process.exit(7), %1);\n").arg(exitAfterMs).toUtf8();
+    return file.write(script) == script.size() && file.flush() ? path : QString();
+}
+
+#ifdef Q_OS_WIN
+bool TerminateWorker(qint64 pid) {
+    HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+    if (!process) return false;
+    const bool terminated = TerminateProcess(process, 9) != 0;
+    CloseHandle(process);
+    return terminated;
+}
+
+// 在目录上临时拒绝当前用户新建文件（已有文件照常可读），模拟会话目录写不进新会话；析构时恢复原 DACL。
+class DenyFileCreation final {
+public:
+    explicit DenyFileCreation(const QString& directory) : path_(QDir::toNativeSeparators(directory).toStdWString()) {
+        HANDLE token = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return;
+        DWORD size = 0;
+        GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+        user_.resize(size);
+        const bool haveUser = size > 0 && GetTokenInformation(token, TokenUser, user_.data(), size, &size);
+        CloseHandle(token);
+        if (!haveUser) return;
+        PACL oldDacl = nullptr;
+        if (GetNamedSecurityInfoW(path_.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                nullptr, nullptr, &oldDacl, nullptr, &descriptor_) != ERROR_SUCCESS) return;
+        oldDacl_ = oldDacl;
+        EXPLICIT_ACCESSW deny{};
+        deny.grfAccessPermissions = FILE_ADD_FILE;
+        deny.grfAccessMode = DENY_ACCESS;
+        deny.grfInheritance = NO_INHERITANCE;
+        deny.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        deny.Trustee.TrusteeType = TRUSTEE_IS_USER;
+        deny.Trustee.ptstrName = static_cast<LPWSTR>(reinterpret_cast<TOKEN_USER*>(user_.data())->User.Sid);
+        PACL newDacl = nullptr;
+        if (SetEntriesInAclW(1, &deny, oldDacl_, &newDacl) != ERROR_SUCCESS) return;
+        applied_ = SetNamedSecurityInfoW(path_.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+            nullptr, nullptr, newDacl, nullptr) == ERROR_SUCCESS;
+        LocalFree(newDacl);
+    }
+    ~DenyFileCreation() {
+        if (applied_) SetNamedSecurityInfoW(path_.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, oldDacl_, nullptr);
+        if (descriptor_) LocalFree(descriptor_);
+    }
+    DenyFileCreation(const DenyFileCreation&) = delete;
+    DenyFileCreation& operator=(const DenyFileCreation&) = delete;
+    [[nodiscard]] bool Applied() const { return applied_; }
+
+private:
+    std::wstring path_;
+    std::vector<BYTE> user_;
+    PSECURITY_DESCRIPTOR descriptor_ = nullptr;
+    PACL oldDacl_ = nullptr;
+    bool applied_ = false;
+};
+#endif
 
 bool BodyContains(const QJsonObject& body, const QString& needle) {
     return QJsonDocument(body).toJson(QJsonDocument::Compact).contains(needle.toUtf8());
@@ -67,9 +179,19 @@ private slots:
     void agentsListAndAgentReadAreBounded();
     void agentSpawnStartsNamedSessionAndAgentToolsStayLocal();
     void editorToolCallsFromTwoAgentsAreSerialized();
+    void stopWhileQueuedBehindAnotherAgentReturnsPromptly();
+    void mapSwitchCancelsQueuedCallsButAwaitsRunningCall();
+    void queueRejectionAfterRunEndsLeavesNoLateNote();
+    void droppedSteerIsRedeliveredAsNewRun();
+    void droppedSteerOfStoppedRunIsReportedToSender();
+    void spawnWithFailedSessionCreationLeavesOtherSessionsUntouched();
+    void refusedPromptDuringRunKeepsRelayHop();
 
 private:
     void Configure(AgentHub& hub, const QString& directory, const QString& url);
+    // 甲的编辑器调用已交给派发器且保持未完成，乙（前台）的调用在 FIFO 里排在它后面。
+    void StartQueuedEdit(AgentHub& hub, SseFixture& server, const QString& directory, std::vector<EditCall>& calls,
+        QString& first, QString& second);
     QString node;
     QString worker;
 };
@@ -93,6 +215,31 @@ void AgentHubTests::Configure(AgentHub& hub, const QString& directory, const QSt
     hub.SetSettings(Settings(url));
     hub.SetSystemPrompt(QStringLiteral("多 Agent 测试：只使用提供的工具，不伪造结果。"));
     hub.SetActiveMap(QStringLiteral("独立测试地图"), QStringLiteral("map-A"));
+}
+
+void AgentHubTests::StartQueuedEdit(AgentHub& hub, SseFixture& server, const QString& directory, std::vector<EditCall>& calls,
+    QString& first, QString& second) {
+    server.respond = [](const QJsonObject& body, qsizetype index) {
+        return HasToolResult(body) ? TextResponse(QStringLiteral("编辑完成"))
+            : ToolResponse(QStringLiteral("editor_edit"), QStringLiteral("edit-%1").arg(index));
+    };
+    Configure(hub, directory, server.Url());
+    if (QTest::currentTestFailed()) return;
+    hub.SetToolsProvider([] { return QJsonArray{Tool(QStringLiteral("editor_edit"))}; });
+    hub.SetAsyncToolDispatcher([&hub, &calls](QString, QJsonObject, AgentHub::ToolResultCallback done) {
+        calls.push_back({hub.DispatchingSessionId(), std::move(done)});
+    });
+    hub.StartPrompt(QStringLiteral("任务甲：长时间改图"), kFixtureProvider, kFixtureModel);
+    first = hub.ForegroundSessionId();
+    QTRY_COMPARE_WITH_TIMEOUT(calls.size(), std::size_t(1), 15000);
+    QCOMPARE(calls[0].session, first);
+    hub.NewConversation();
+    hub.StartPrompt(QStringLiteral("任务乙：排队改图"), kFixtureProvider, kFixtureModel);
+    second = hub.ForegroundSessionId();
+    QVERIFY(!second.isEmpty() && second != first);
+    QTRY_COMPARE_WITH_TIMEOUT(hub.QueuedToolCount(), qsizetype(1), 15000);
+    QCOMPARE(calls.size(), std::size_t(1));
+    QCOMPARE(hub.RunningCount(), 2);
 }
 
 void AgentHubTests::twoSessionsRunConcurrentlyAndCapRefusesFourth() {
@@ -462,6 +609,253 @@ void AgentHubTests::editorToolCallsFromTwoAgentsAreSerialized() {
     QVERIFY(!server.Received(QStringLiteral("LIVE_EDITOR_BUSY")));
     QVERIFY(server.Received(QStringLiteral("edit-a")));
     QVERIFY(server.Received(QStringLiteral("edit-b")));
+}
+
+void AgentHubTests::stopWhileQueuedBehindAnotherAgentReturnsPromptly() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    std::vector<EditCall> calls;
+    AgentHub hub;
+    QString first, second;
+    StartQueuedEdit(hub, server, directory.path(), calls, first, second);
+    if (QTest::currentTestFailed()) return;
+    QSignalSpy events(&hub, &AgentHub::Event);
+
+    // 乙排在甲正在执行的调用后面：停止乙时它的排队调用立即按停止答复，不等甲的调用结束。
+    hub.StopForeground();
+    QCOMPARE(hub.QueuedToolCount(), qsizetype(0));
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsSessionRunning(second), 5000);
+    QCOMPARE(hub.RunningCount(), 1); // 名额已释放
+    QVERIFY(hub.IsSessionRunning(first));
+    QCOMPARE(calls.size(), std::size_t(1)); // 乙的工具从未交给编辑器
+    bool stoppedResult = false;
+    for (const auto& arguments : events) {
+        const auto event = arguments.front().toJsonObject();
+        if (event.value(QStringLiteral("type")).toString() != QStringLiteral("tool_update")) continue;
+        const auto result = event.value(QStringLiteral("details")).toObject().value(QStringLiteral("result")).toObject();
+        if (result.value(QStringLiteral("code")).toString() == QStringLiteral("AGENT_TASK_STOPPED")
+            && !result.value(QStringLiteral("executed")).toBool(true)) stoppedResult = true;
+    }
+    QVERIFY(stoppedResult);
+    QVERIFY(LastEvent(events, QStringLiteral("run_end")).value(QStringLiteral("cancelled")).toBool());
+    QVERIFY(!HasLateNote(events));
+
+    // 甲正在执行的调用照常等到真实完成。
+    calls[0].done(QJsonObject{{QStringLiteral("ok"), true}, {QStringLiteral("revision"), QStringLiteral("edit-a")}});
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+    QVERIFY(server.Received(QStringLiteral("edit-a")));
+    QCOMPARE(calls.size(), std::size_t(1));
+}
+
+void AgentHubTests::mapSwitchCancelsQueuedCallsButAwaitsRunningCall() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    std::vector<EditCall> calls;
+    AgentHub hub;
+    QString first, second;
+    StartQueuedEdit(hub, server, directory.path(), calls, first, second);
+    if (QTest::currentTestFailed()) return;
+
+    hub.SetActiveMap(QStringLiteral("另一张独立测试地图"), QStringLiteral("map-B"));
+    QCOMPARE(hub.QueuedToolCount(), qsizetype(0)); // 旧地图的排队调用立即答复
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 1, 5000); // 乙已停止
+    // 甲的调用已交给编辑器：不丢下进行中的地图事务，甲一直等到它完成。
+    QTest::qWait(300);
+    QCOMPARE(hub.RunningCount(), 1);
+    QCOMPARE(calls.size(), std::size_t(1));
+    calls[0].done(QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+    // 换图后回收的甲在空闲后析构（辅助进程脱离后自行结束，不阻塞）。
+    QTRY_COMPARE_WITH_TIMEOUT(hub.ControllerCount(), 1, 10000);
+    QCOMPARE(calls.size(), std::size_t(1));
+}
+
+void AgentHubTests::queueRejectionAfterRunEndsLeavesNoLateNote() {
+#ifndef Q_OS_WIN
+    QSKIP("需要按进程号结束辅助进程。");
+#else
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    std::vector<EditCall> calls;
+    AgentHub hub;
+    QString first, second;
+    StartQueuedEdit(hub, server, directory.path(), calls, first, second);
+    if (QTest::currentTestFailed()) return;
+    QSignalSpy events(&hub, &AgentHub::Event);
+
+    // 乙的辅助进程意外退出：本轮失败结束，它仍在排队的调用被拒绝（从未执行）。
+    AgentController* queued = hub.ControllerForSession(second);
+    QVERIFY(queued);
+    const qint64 pid = queued->RuntimeProcessId();
+    QVERIFY(pid > 0);
+    QVERIFY(TerminateWorker(pid));
+    QTRY_VERIFY_WITH_TIMEOUT(!hub.IsSessionRunning(second), 15000);
+    QCOMPARE(hub.QueuedToolCount(), qsizetype(0));
+    QCOMPARE(calls.size(), std::size_t(1));
+    // 被拒绝的排队调用只释放闩锁，不记“地图可能已被它修改”。
+    QTRY_VERIFY_WITH_TIMEOUT(!queued->HasToolInFlight(), 5000);
+    QVERIFY(!HasLateNote(events));
+    const QString history = directory.filePath(QStringLiteral("history"));
+    QVERIFY(!AnyEvent(StoredTranscript(history, second), [](const QJsonObject& event) {
+        return event.value(QStringLiteral("late_tool_completion")).toBool();
+    }));
+
+    calls[0].done(QJsonObject{{QStringLiteral("ok"), true}});
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+#endif
+}
+
+void AgentHubTests::droppedSteerIsRedeliveredAsNewRun() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const QString stalled = WriteStalledWorker(directory.path(), 2000);
+    QVERIFY(!stalled.isEmpty());
+    AgentHub hub; Configure(hub, directory.path(), QStringLiteral("http://127.0.0.1:1/v1"));
+    hub.SetRuntimePaths(node, stalled);
+
+    hub.StartPrompt(QStringLiteral("目标任务：等待辅助进程"), kFixtureProvider, kFixtureModel);
+    const QString target = hub.ForegroundSessionId();
+    QVERIFY(hub.IsSessionRunning(target));
+    hub.NewConversation();
+    const QString sender = hub.ForegroundSessionId();
+    QVERIFY(!sender.isEmpty() && sender != target);
+    // 辅助进程尚未就绪：消息先排在目标控制器里，随后辅助进程退出，本轮失败，消息从未发出。
+    const auto sent = hub.InvokeAgentTool(sender, QStringLiteral("agent_send"),
+        {{QStringLiteral("session_id"), target}, {QStringLiteral("text"), QStringLiteral("补投测试正文")}});
+    QVERIFY2(sent.value(QStringLiteral("ok")).toBool(), QJsonDocument(sent).toJson().constData());
+    QCOMPARE(sent.value(QStringLiteral("delivered")).toString(), QStringLiteral("injected"));
+
+    // hub 按空闲目标的路径用这条消息重新开始目标会话：记录里出现以它为提问的新一轮。
+    const QString history = directory.filePath(QStringLiteral("history"));
+    const auto redelivered = [&] {
+        return AnyEvent(StoredTranscript(history, target), [](const QJsonObject& event) {
+            return event.value(QStringLiteral("type")).toString() == QStringLiteral("user_message")
+                && event.value(QStringLiteral("relayed")).toBool()
+                && !event.value(QStringLiteral("provider_id")).toString().isEmpty()
+                && TextContains(event, QStringLiteral("补投测试正文"));
+        });
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(redelivered(), 15000);
+    // 补投的一轮同样失败后结束，不再补投（开始提问不会作为转交消息丢失）。
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+    const auto lossNote = [](const QJsonObject& event) { return TextContains(event, QStringLiteral("没有送达")); };
+    QVERIFY(!AnyEvent(StoredTranscript(history, target), lossNote));
+    QVERIFY(!AnyEvent(StoredTranscript(history, sender), lossNote));
+}
+
+void AgentHubTests::droppedSteerOfStoppedRunIsReportedToSender() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const QString stalled = WriteStalledWorker(directory.path(), 10000);
+    QVERIFY(!stalled.isEmpty());
+    AgentHub hub; Configure(hub, directory.path(), QStringLiteral("http://127.0.0.1:1/v1"));
+    hub.SetRuntimePaths(node, stalled);
+    QSignalSpy events(&hub, &AgentHub::Event);
+
+    hub.StartPrompt(QStringLiteral("目标任务：将被停止"), kFixtureProvider, kFixtureModel);
+    const QString target = hub.ForegroundSessionId();
+    hub.NewConversation();
+    const QString sender = hub.ForegroundSessionId();
+    QVERIFY(!sender.isEmpty() && sender != target);
+    const auto sent = hub.InvokeAgentTool(sender, QStringLiteral("agent_send"),
+        {{QStringLiteral("session_id"), target}, {QStringLiteral("text"), QStringLiteral("停止前的转交正文")}});
+    QCOMPARE(sent.value(QStringLiteral("delivered")).toString(), QStringLiteral("injected"));
+
+    // 作者停止目标：不能再把它重新启动，丢失记在目标会话里，并告知发送方。
+    AgentController* targetController = hub.ControllerForSession(target);
+    QVERIFY(targetController);
+    targetController->Stop();
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 5000);
+    const QString history = directory.filePath(QStringLiteral("history"));
+    QTRY_VERIFY_WITH_TIMEOUT(AnyEvent(StoredTranscript(history, target), [](const QJsonObject& event) {
+        return TextContains(event, QStringLiteral("没有送达")) && TextContains(event, QStringLiteral("停止前的转交正文"));
+    }), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(AnyEvent(StoredTranscript(history, sender), [&target](const QJsonObject& event) {
+        return TextContains(event, QStringLiteral("没有送达")) && TextContains(event, target);
+    }), 5000);
+    // 发送方是前台：提示同时发给窗口。
+    bool shown = false;
+    for (const auto& arguments : events)
+        if (TextContains(arguments.front().toJsonObject(), QStringLiteral("[系统提示]"))) shown = true;
+    QVERIFY(shown);
+    QTest::qWait(300);
+    QCOMPARE(hub.RunningCount(), 0); // 没有被重新启动
+}
+
+void AgentHubTests::spawnWithFailedSessionCreationLeavesOtherSessionsUntouched() {
+#ifndef Q_OS_WIN
+    QSKIP("需要用目录访问控制模拟新会话写不进去。");
+#else
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    server.holdOpen = true;
+    server.respond = [](const auto&, qsizetype) { return PartialTextResponse(QStringLiteral("父任务仍在输出")); };
+    AgentHub hub; Configure(hub, directory.path(), server.Url());
+
+    hub.StartPrompt(QStringLiteral("父任务：保持运行"), kFixtureProvider, kFixtureModel);
+    const QString parent = hub.ForegroundSessionId();
+    QVERIFY(hub.IsSessionRunning(parent));
+    QTRY_COMPARE_WITH_TIMEOUT(server.bodies.size(), qsizetype(1), 15000);
+    const QString history = directory.filePath(QStringLiteral("history"));
+    const AgentSessionStore store(history);
+    const auto before = store.Read(QStringLiteral("map-A"), parent);
+    QVERIFY(before.has_value());
+    const QString sessions = QDir(history).filePath(QStringLiteral("sessions/") + AgentSessionStore::MapHash(QStringLiteral("map-A")));
+    QVERIFY(QFileInfo(sessions).isDir());
+
+    QJsonObject spawned;
+    {
+        // 新会话写不进去，但父会话仍在列表里：新控制器不能接管父会话再改名、启动或归档它。
+        DenyFileCreation deny(sessions);
+        QVERIFY2(deny.Applied(), "无法在测试目录上设置访问控制。");
+        spawned = hub.InvokeAgentTool(parent, QStringLiteral("agent_spawn"),
+            {{QStringLiteral("title"), QStringLiteral("不应出现的子任务")}, {QStringLiteral("task"), QStringLiteral("不应发给模型的子任务正文")}});
+    }
+    QCOMPARE(ErrorCode(spawned), QStringLiteral("AGENT_SPAWN_FAILED"));
+    QCOMPARE(hub.RunningCount(), 1);
+    QVERIFY(hub.IsSessionRunning(parent));
+    QCOMPARE(hub.ForegroundSessionId(), parent);
+    QVERIFY(!server.Received(QStringLiteral("不应发给模型的子任务正文")));
+    const auto after = store.Read(QStringLiteral("map-A"), parent);
+    QVERIFY(after.has_value());
+    QCOMPARE(after->title, before->title);
+    const auto listed = store.List(QStringLiteral("map-A"));
+    QCOMPARE(listed.size(), qsizetype(1)); // 父会话没有被归档，也没有多出会话
+    QCOMPARE(listed.front().id, parent);
+    QTRY_COMPARE_WITH_TIMEOUT(hub.ControllerCount(), 1, 5000); // 失败的控制器已回收
+
+    hub.StopAll();
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+#endif
+}
+
+void AgentHubTests::refusedPromptDuringRunKeepsRelayHop() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    server.holdOpen = true;
+    server.respond = [](const auto&, qsizetype) { return PartialTextResponse(QStringLiteral("保持运行")); };
+    AgentHub hub; Configure(hub, directory.path(), server.Url());
+    hub.NewConversation();
+    const QString a = hub.ForegroundSessionId();
+    const QString b = WriteSession(directory.filePath(QStringLiteral("history")), QStringLiteral("会话乙"), {});
+    QVERIFY(!a.isEmpty() && !b.isEmpty());
+    const auto sendTo = [&hub](const QString& from, const QString& to, const QString& text) {
+        return hub.InvokeAgentTool(from, QStringLiteral("agent_send"), {{QStringLiteral("session_id"), to}, {QStringLiteral("text"), text}});
+    };
+    QCOMPARE(sendTo(a, b, QStringLiteral("第一跳")).value(QStringLiteral("hop")).toInt(), 1);
+    QCOMPARE(sendTo(b, a, QStringLiteral("第二跳")).value(QStringLiteral("hop")).toInt(), 2);
+    QVERIFY(hub.IsForegroundBusy()); // A 是前台，以第 2 层运行
+
+    // 作者在 A 运行中再发提问：被拒绝，不能借此把 A 的转交层数清零。
+    QSignalSpy events(&hub, &AgentHub::Event);
+    hub.StartPrompt(QStringLiteral("运行中再次提问"), kFixtureProvider, kFixtureModel);
+    QVERIFY(TextContains(LastEvent(events, QStringLiteral("error")), QStringLiteral("仍在运行")));
+    QVERIFY(!server.Received(QStringLiteral("运行中再次提问")));
+    const auto result = sendTo(a, b, QStringLiteral("第三跳"));
+    QCOMPARE(result.value(QStringLiteral("delivered")).toString(), QStringLiteral("injected"));
+    QCOMPARE(result.value(QStringLiteral("hop")).toInt(), 3);
+    QCOMPARE(ErrorCode(sendTo(b, a, QStringLiteral("第四跳"))), QStringLiteral("AGENT_SEND_HOP_LIMIT"));
+
+    hub.StopAll();
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
 }
 
 QTEST_GUILESS_MAIN(AgentHubTests)
