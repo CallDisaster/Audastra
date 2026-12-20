@@ -9,14 +9,15 @@
 
 namespace War3Map {
 
-// 把 [0, count) 的彼此独立的任务分给本机全部硬件线程（含调用线程）执行。任务按下标领取，
+// 把 [0, count) 的彼此独立的任务分给本机硬件线程（含调用线程）执行。任务按下标领取，
 // 结果由调用方按下标存放，因此输出顺序与串行执行相同。任一任务抛出异常时停止领取新任务，
-// 已开始的任务结束后在调用线程重抛第一个异常。maxWorkers 为 0 表示按硬件线程数，不另设上限。
+// 已开始的任务结束后在调用线程重抛第一个异常。maxWorkers 为 0 表示硬件线程数减一（留一个给界面线程，
+// 加载动画不掉帧，仍基本吃满 CPU），不另设上限。
 template<class Function>
 void ParallelForIndex(std::size_t count, Function&& function, unsigned maxWorkers = 0) {
     if (count == 0) return;
     const unsigned hardware = (std::max)(1u, std::thread::hardware_concurrency());
-    unsigned workers = maxWorkers == 0 ? hardware : (std::min)(hardware, maxWorkers);
+    unsigned workers = maxWorkers == 0 ? (std::max)(1u, hardware - 1) : (std::min)(hardware, maxWorkers);
     workers = static_cast<unsigned>((std::min<std::size_t>)(workers, count));
     std::atomic<std::size_t> next{0};
     std::atomic_flag failed;

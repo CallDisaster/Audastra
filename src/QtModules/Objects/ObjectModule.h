@@ -121,6 +121,11 @@ private:
     void RefreshObjectFieldPresentation();
     void RebuildObjectFieldCategories();
     void UpdateObjectFieldControls();
+    // 打开地图期间收到目录变化时不重排列表（打开成功会选第一类重新显示）；打开失败、旧图留着时，
+    // 打开结束后按新目录补画一次。任何一次 ShowObjectType 都会清掉这个待办。
+    void DeferCatalogRedraw();
+    void FlushDeferredCatalogRedraw();
+    bool catalogRedrawDeferred_ = false;
     void ShowObjectFieldContextMenu(const QPoint& pos);
     // 字段值复制粘贴（Ctrl+C / Ctrl+V 与右键菜单）：同类型字段之间直接粘贴，外部纯文本按目标字段校验。
     void CopyObjectFieldValue();
