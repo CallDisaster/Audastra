@@ -6699,8 +6699,8 @@ void NativeWorkbenchTests::LuaMapTargetOnlyInPlaceSaveWritesCopyAndBacksUp() {
 void NativeWorkbenchTests::BaselineNotificationDeletionStopsWorkspaceOpen_data() {
     QTest::addColumn<int>("kind");
     QTest::newRow("directory-first-baseline") << 0;
-    QTest::newRow("archive-first-baseline") << 1;
-    QTest::newRow("archive-second-baseline") << 2;
+    // 打开归档只在最后统一刷新时建立一次编辑基线（绑定阶段不再先建一次再重建），这一次就是最后那次。
+    QTest::newRow("archive-final-baseline") << 1;
 }
 
 void NativeWorkbenchTests::BaselineNotificationDeletionStopsWorkspaceOpen() {
@@ -6747,8 +6747,8 @@ void NativeWorkbenchTests::BaselineNotificationDeletionStopsWorkspaceOpen() {
 void NativeWorkbenchTests::WatchNotificationDeletionStopsWorkspaceOpen_data() {
     QTest::addColumn<int>("kind");
     QTest::newRow("directory-first-watch") << 0;
-    QTest::newRow("archive-first-watch") << 1;
-    QTest::newRow("archive-second-watch") << 2;
+    // 打开归档只在最后统一刷新时配置一次来源监视（绑定阶段不再先配一次），这一次就是最后那次。
+    QTest::newRow("archive-final-watch") << 1;
 }
 
 void NativeWorkbenchTests::EarlyWatchNotificationDeletionStopsWorkspaceOpen() {
@@ -9909,6 +9909,8 @@ void NativeWorkbenchTests::ShellFitsCommonWindowSizes() {
                     QList<QRect> rectangles;
                     for (const auto* child : parent->findChildren<QWidget*>(QString{}, Qt::FindDirectChildrenOnly)) {
                         if (child->isHidden() || child->isWindow()) continue;
+                        // 选中模块下方的滑动强调条是不接鼠标的装饰层，本来就压在按钮底边上，不算布局重叠。
+                        if (child->testAttribute(Qt::WA_TransparentForMouseEvents)) continue;
                         const QRect rectangle(child->mapTo(parent, QPoint{}), child->size());
                         const auto description = QStringLiteral("%1/%2/%3 %4=%5x%6 child %7=(%8,%9 %10x%11)")
                             .arg(theme, QString::fromLatin1(module)).arg(width).arg(parent->objectName())
