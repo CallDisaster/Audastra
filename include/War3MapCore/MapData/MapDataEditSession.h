@@ -403,7 +403,8 @@ public:
     void CommitSaved(const MapDocument& saved);
     [[nodiscard]] MapDocument Snapshot() const;
     // 与 Snapshot 内容相同的只读共享快照：成员内容没变时复用同一份已解析文档，不再每次复制并重新解析全部成员。
-    // 可以跨线程持有；会话之后的编辑不会改动已取得的快照。
+    // 可以跨线程持有；会话之后的编辑不会改动已取得的快照。别的线程也可以调用：成员换入与快照生成同锁，
+    // 但缓存过期时生成快照会让同时进行的提交等这一次解析，所以后台任务最好在界面线程取好再带过去。
     [[nodiscard]] std::shared_ptr<const MapDocument> SharedSnapshot() const;
     // 与有界Snapshot相同的成员/W3I选择，只计wire字节，不复制正文或解析。
     // 来源不可读/歧义仍失败；供调用者在对象解析前预收实际容量。

@@ -291,9 +291,13 @@ Status MapDataEditSession::CommitCommand(Command value, const std::function<Stat
     if (newIdentity) ++nextCommandIdentity_;
     history_.erase(history_.begin() + static_cast<std::ptrdiff_t>(cursor_), history_.end());
     history_.push_back(command);
-    for (std::size_t i = 0; i < command->changes.size(); ++i)
-        current_[Index(command->changes[i].kind)].swap(next[i]);
-    TouchContent();
+    {
+        // 与 SharedSnapshot 同锁：别的线程取共享快照时读不到换到一半的成员。
+        std::lock_guard snapshotLock(snapshotCacheMutex_);
+        for (std::size_t i = 0; i < command->changes.size(); ++i)
+            current_[Index(command->changes[i].kind)].swap(next[i]);
+        TouchContent();
+    }
     terrain_ = std::move(nextTerrain);
     if (command->resizeAfter) {
         if (!savedResizeState_) savedResizeState_ = command->resizeBefore;
@@ -862,9 +866,12 @@ void MapDataEditSession::Restore(const Command& command, bool forward) {
     if (command.pathingAfter) nextPathing = HistoryPathing(
         *(forward ? command.pathingAfter : command.pathingBefore), *TerrainHistoryProtected(targetShape.get()), TerrainHistoryPathing(targetShape.get()),
         *(nextRestrictions ? nextRestrictions : pathingRestrictions_));
-    for (std::size_t i = 0; i < command.changes.size(); ++i)
-        current_[Index(command.changes[i].kind)].swap(next[i]);
-    TouchContent();
+    {
+        std::lock_guard snapshotLock(snapshotCacheMutex_); // 同 Commit：与 SharedSnapshot 同锁换入。
+        for (std::size_t i = 0; i < command.changes.size(); ++i)
+            current_[Index(command.changes[i].kind)].swap(next[i]);
+        TouchContent();
+    }
     terrain_ = std::move(nextTerrain);
     if (targetResize) { resizeState_ = targetResize; pathingProtected_ = TerrainHistoryProtected(targetResize.get()); }
     if (targetDraft) {
@@ -1115,8 +1122,11 @@ void MapDataEditSession::CommitSavedBaseline(const MapDocument& saved,
     pathingProtected_.swap(protectedPathing);
     pathingRestrictions_.swap(restrictions);
     states_.swap(states);
-    preservedSources_.swap(preservedSources);
-    TouchContent();
+    {
+        std::lock_guard snapshotLock(snapshotCacheMutex_); // 同 Commit：与 SharedSnapshot 同锁换入。
+        preservedSources_.swap(preservedSources);
+        TouchContent();
+    }
     terrainOriginal_ = terrain_;
     savedBoundsState_ = boundsState_;
     savedStartLocations_ = startLocations_;
