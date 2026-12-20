@@ -277,7 +277,8 @@ QUndoStack* MapEntitiesModule::UndoStack() { return project_.mapDataUndoStack_; 
 
 void MapEntitiesModule::Refresh() {
     if (!page_ || !project_.mapEdits_) return;
-    const auto snapshot = project_.mapEdits_->Snapshot();
+    const auto snapshotShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& snapshot = *snapshotShared;
     for (int kind = 0; kind < 4; ++kind) {
         auto* table = tables_[kind];
         const int selected = table->currentRow();
@@ -403,7 +404,8 @@ Status MapEntitiesModule::EditCell(MapDataKind kind, std::size_t row,
     if (auxiliaryBinding && !QtProject::AuxiliaryEditBindingCurrent(project_, *auxiliaryBinding))
         return Failure("AUX_PROJECT_STALE", "弹窗期间地图来源、编辑会话或修订已变化，请重新打开属性");
     if (!project_.mapEdits_) return Failure("MAP_SOURCE_MISSING", "尚未打开地图数据");
-    const auto snapshot = project_.mapEdits_->Snapshot();
+    const auto snapshotShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& snapshot = *snapshotShared;
     const auto before = CurrentBytes(snapshot, kind);
     if (!before.Succeeded()) { Status status; status.diagnostics = before.diagnostics; return status; }
     auto next = snapshot;
@@ -549,7 +551,8 @@ Status MapEntitiesModule::CreateAuxiliary(MapData::CameraRecord record) {
 
 Status MapEntitiesModule::DeleteAuxiliary(MapDataKind kind, std::size_t row) {
     if (!project_.mapEdits_) return Failure("MAP_SOURCE_MISSING", "尚未打开地图数据");
-    const auto current = project_.mapEdits_->Snapshot();
+    const auto currentShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& current = *currentShared;
     const auto identity = Services::AuxiliaryEditing::MemberIdentity(current, kind);
     const auto key = MapData::MapFieldRowKey(current, kind, row);
     if (!identity.Succeeded()) return {identity.diagnostics};
@@ -568,7 +571,8 @@ Status MapEntitiesModule::DeleteAuxiliaryRows(MapDataKind kind, std::vector<std:
     if (rows.size() == 1) return DeleteAuxiliary(kind, rows.front());
     const auto binding = QtProject::CaptureAuxiliaryEditBinding(project_);
     if (!binding.Succeeded()) return {binding.diagnostics};
-    const auto current = project_.mapEdits_->Snapshot();
+    const auto currentShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& current = *currentShared;
     const auto identity = Services::AuxiliaryEditing::MemberIdentity(current, kind);
     if (!identity.Succeeded()) return {identity.diagnostics};
     std::vector<Services::AuxiliaryEditRequest> requests;
@@ -600,7 +604,8 @@ void MapEntitiesModule::AddAuxiliary() {
     if (!project_.mapEdits_ || !tabs_ || tabs_->currentIndex() < 2) return;
     const auto binding = QtProject::CaptureAuxiliaryEditBinding(project_);
     if (!binding.Succeeded()) { ShowError({binding.diagnostics}); return; }
-    const auto source = project_.mapEdits_->Snapshot();
+    const auto sourceShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& source = *sourceShared;
     Services::AuxiliaryEditRequest request;
     request.kind = kKinds[tabs_->currentIndex()]; request.action = Services::AuxiliaryEditAction::Create;
     const auto identity = Services::AuxiliaryEditing::MemberIdentity(source, request.kind);
@@ -651,7 +656,8 @@ void MapEntitiesModule::EditSelected(int category, int row, int column) {
     std::optional<std::string> originalRowKey;
     std::optional<std::string> originalMember;
     if (project_.mapEdits_) {
-        const auto snapshot = project_.mapEdits_->Snapshot();
+        const auto snapshotShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+        const auto& snapshot = *snapshotShared;
         const auto key = MapData::MapFieldRowKey(snapshot, kKinds[category],
             static_cast<std::size_t>(row));
         if (key.Succeeded() && key.value) originalRowKey = *key.value;
@@ -668,7 +674,8 @@ void MapEntitiesModule::EditSelected(int category, int row, int column) {
     if (!accepted || text == initial) return;
     Status result;
     if (project_.mapEdits_) {
-        const auto snapshot = project_.mapEdits_->Snapshot();
+        const auto snapshotShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+        const auto& snapshot = *snapshotShared;
         const auto currentKey = MapData::MapFieldRowKey(snapshot, kKinds[category],
             static_cast<std::size_t>(row));
         const auto currentMember = category >= 2
@@ -741,7 +748,8 @@ void MapEntitiesModule::RestoreViewState(const QJsonObject& state) {
 
 std::optional<QJsonObject> MapEntitiesModule::CaptureNavigationBookmark() const {
     if (!page_ || !tabs_ || !rawFields_ || !project_.mapEdits_) return std::nullopt;
-    const auto document = project_.mapEdits_->Snapshot();
+    const auto documentShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& document = *documentShared;
     QJsonArray tables;
     for (const auto* table : tables_) {
         QJsonValue selection(QJsonValue::Null);
@@ -767,7 +775,8 @@ Shell::NavigationRestoreResult MapEntitiesModule::RestoreNavigationBookmark(cons
         || !WorldNavigation::Bounded(state) || !project_.mapEdits_) return Restore::Invalid;
     const auto entries = state.value("tables").toArray();
     if (entries.size() != 4) return Restore::Invalid;
-    const auto document = project_.mapEdits_->Snapshot();
+    const auto documentShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& document = *documentShared;
     std::array<std::optional<Services::WorldObjectId>, 4> identities;
     std::array<int, 4> columns{}, horizontal{}, vertical{};
     for (int kind = 0; kind < 4; ++kind) {

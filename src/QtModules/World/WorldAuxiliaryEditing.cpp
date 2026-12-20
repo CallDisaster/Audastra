@@ -109,7 +109,8 @@ void WorldModule::CreateAuxiliary(MapDataKind kind) {
     if (kind != MapDataKind::Regions && kind != MapDataKind::Cameras) return;
     const auto binding = QtProject::CaptureAuxiliaryEditBinding(project_);
     if (!binding.Succeeded()) { Report(project_, selectionStatus_, binding.diagnostics); return; }
-    const auto source = project_.mapEdits_->Snapshot();
+    const auto sourceShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& source = *sourceShared;
     const auto member = Services::AuxiliaryEditing::MemberIdentity(source, kind);
     if (!member.Succeeded()) { Report(project_, selectionStatus_, member.diagnostics); return; }
     Services::AuxiliaryEditRequest request;
@@ -138,7 +139,8 @@ void WorldModule::EditSelectedAuxiliary() {
     if (!SelectionEditable()) return;
     const auto binding = QtProject::CaptureAuxiliaryEditBinding(project_);
     if (!binding.Succeeded()) { Report(project_, selectionStatus_, binding.diagnostics); return; }
-    const auto source = project_.mapEdits_->Snapshot();
+    const auto sourceShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& source = *sourceShared;
     auto request = ExistingRequest(source, selectedRegion_, selectedCamera_);
     if (!request.Succeeded()) { Report(project_, selectionStatus_, request.diagnostics); return; }
     ShowAuxiliaryDialog(std::move(*request.value), *binding.value, source);
@@ -159,7 +161,8 @@ void WorldModule::DeleteSelectedAuxiliary() {
     if (regions.empty() && cameras.empty()) { DeletePlacementSelection(); return; }
     const auto binding = QtProject::CaptureAuxiliaryEditBinding(project_);
     if (!binding.Succeeded()) { Report(project_, selectionStatus_, binding.diagnostics); return; }
-    const auto source = project_.mapEdits_->Snapshot();
+    const auto sourceShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& source = *sourceShared;
     std::vector<Services::AuxiliaryEditRequest> requests;
     const auto add = [&](const std::optional<MapData::RegionId>& region, const std::optional<MapData::CameraId>& camera) {
         auto request = ExistingRequest(source, region, camera);
@@ -191,7 +194,8 @@ void WorldModule::DuplicateSelectedAuxiliary() {
     if (!SelectionEditable()) return;
     const auto binding = QtProject::CaptureAuxiliaryEditBinding(project_);
     if (!binding.Succeeded()) { Report(project_, selectionStatus_, binding.diagnostics); return; }
-    const auto source = project_.mapEdits_->Snapshot();
+    const auto sourceShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& source = *sourceShared;
     auto request = ExistingRequest(source, selectedRegion_, selectedCamera_);
     if (!request.Succeeded()) { Report(project_, selectionStatus_, request.diagnostics); return; }
     if (auto* region = std::get_if<MapData::RegionRecord>(&request.value->record)) {

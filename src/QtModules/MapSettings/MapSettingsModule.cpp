@@ -675,7 +675,8 @@ void MapSettingsModule::BuildForms() {
         // 随机表资格看实际保存目标（经典 Lua 地图的 W3I 仍记为 JASS）；地图已有随机表时，科技修改也要它通过。
         QString readOnly, randomReadOnly;
         if (const auto* session = project_.MapEdits()) {
-            const auto snapshot = session->Snapshot();
+            const auto snapshotShared = session->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+            const auto& snapshot = *snapshotShared;
             const auto allowed = Services::MapCustomSettingsEditing::WriteQualification(snapshot);
             const auto random = Services::MapCustomSettingsEditing::RandomWriteQualification(snapshot,
                 project_.luaMapTarget_ ? &*project_.luaMapTarget_ : nullptr);
@@ -939,7 +940,8 @@ bool MapSettingsModule::ApplyDraft() {
         SetMessage(tr("新版地图设置只读"), true);
         return false;
     }
-    const auto snapshot = session->Snapshot();
+    const auto snapshotShared = session->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& snapshot = *snapshotShared;
     if (!snapshot.Settings()) {
         SetMessage(tr("地图设置来源不完整"), true);
         return false;

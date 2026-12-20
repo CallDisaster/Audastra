@@ -970,7 +970,8 @@ Status SoundsModule::ApplySerialized(const std::vector<std::byte>& expected,
     const std::vector<std::byte>& replacement) {
     auto* edits = project_.MapEdits();
     if (!edits) return Bad("SOUND_NO_PROJECT", "尚未打开地图数据");
-    const auto snapshot = edits->Snapshot();
+    const auto snapshotShared = edits->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& snapshot = *snapshotShared;
     if (snapshot.Sounds()) {
         const auto before = snapshot.Sounds()->Serialize();
         if (!before.Succeeded() || !before.value || *before.value != expected)
@@ -1006,7 +1007,8 @@ Status SoundsModule::EditField(std::size_t row, std::string_view field, std::str
         return CommitFields(row, {{std::string(field), std::string(value)}});
     auto* edits = project_.MapEdits();
     if (!edits) return Bad("SOUND_NO_PROJECT", "尚未打开地图数据");
-    const auto snapshot = edits->Snapshot();
+    const auto snapshotShared = edits->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& snapshot = *snapshotShared;
     if (!snapshot.Sounds()) return Bad("SOUND_SOURCE_MISSING", "此地图没有声音定义文件");
     auto document = *snapshot.Sounds();
     if (row >= document.entries.size()) return Bad("SOUND_ROW_INVALID", "声音定义行不存在");
@@ -1082,7 +1084,8 @@ Status SoundsModule::AddDefinition(std::string name, std::string filePath) {
     if (draftChanged_) return Bad("SOUND_DRAFT_PENDING", "先应用或放弃当前属性修改");
     auto* edits = project_.MapEdits();
     if (!edits) return Bad("SOUND_NO_PROJECT", "尚未打开地图数据");
-    const auto snapshot = edits->Snapshot();
+    const auto snapshotShared = edits->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& snapshot = *snapshotShared;
     if (snapshot.Member(MapDataKind::Sounds).state != MapDataState::Ready
         && snapshot.Member(MapDataKind::Sounds).state != MapDataState::Missing)
         return Bad("SOUND_SOURCE_UNSAFE", "声音定义来源损坏或不明确，不能新增");
@@ -1133,7 +1136,8 @@ Status SoundsModule::DuplicateDefinitions(std::vector<std::size_t> rows) {
     if (draftChanged_) return Bad("SOUND_DRAFT_PENDING", "先应用或放弃当前属性修改");
     auto* edits = project_.MapEdits();
     if (!edits) return Bad("SOUND_NO_PROJECT", "尚未打开地图数据");
-    const auto snapshot = edits->Snapshot();
+    const auto snapshotShared = edits->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& snapshot = *snapshotShared;
     std::sort(rows.begin(), rows.end());
     rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
     if (!snapshot.Sounds() || rows.empty() || rows.back() >= snapshot.Sounds()->entries.size())
@@ -1165,7 +1169,8 @@ Status SoundsModule::DeleteDefinitions(std::vector<std::size_t> rows) {
     if (draftChanged_) return Bad("SOUND_DRAFT_PENDING", "先应用或放弃当前属性修改");
     auto* edits = project_.MapEdits();
     if (!edits) return Bad("SOUND_NO_PROJECT", "尚未打开地图数据");
-    const auto snapshot = edits->Snapshot();
+    const auto snapshotShared = edits->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& snapshot = *snapshotShared;
     if (snapshot.Member(MapDataKind::Sounds).state != MapDataState::Ready || !snapshot.Sounds())
         return Bad("SOUND_SOURCE_UNSAFE", "声音定义来源损坏或不明确，不能删除");
     std::sort(rows.begin(), rows.end());
@@ -1197,7 +1202,8 @@ Status SoundsModule::ApplyInspector() {
     if (!edits || selectedDefinition_ < 0) return Bad("SOUND_NO_SELECTION", "请选择声音定义");
     if (edits->SessionIdentity() != selectedSessionIdentity_ || edits->Revision() != selectedRevision_)
         return Bad("SOUND_STALE", "地图数据修订已变化，请放弃草稿并重新载入");
-    const auto snapshot = edits->Snapshot();
+    const auto snapshotShared = edits->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& snapshot = *snapshotShared;
     if (!snapshot.Sounds() || static_cast<std::size_t>(selectedDefinition_) >= snapshot.Sounds()->entries.size())
         return Bad("SOUND_ROW_INVALID", "声音定义已不存在");
     const auto current = snapshot.Sounds()->Serialize();

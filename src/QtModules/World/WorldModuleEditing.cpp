@@ -661,7 +661,8 @@ void WorldModule::PlaceAt(double x, double y, bool snap) {
 void WorldModule::CopySelection() {
     if (!SelectionEditable()) return;
     if (!project_.mapEdits_ || selectedPlacements_.empty()) return;
-    const auto document = project_.mapEdits_->Snapshot();
+    const auto documentShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& document = *documentShared;
     for (const auto& id : selectedPlacements_) {
         auto source = MapData::FindPlacement(document, id);
         if (!source.Succeeded() || !source.value || source.value->rawcode == "sloc") {
@@ -699,7 +700,8 @@ void WorldModule::StartPaste() {
         selectionStatus_->setText(tr("物编来源在复制后已改变，请重新复制所选对象"));
         return;
     }
-    const auto document = project_.mapEdits_->Snapshot();
+    const auto documentShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& document = *documentShared;
     for (const auto& id : clipboard_) {
         const auto source = MapData::FindPlacement(document, id);
         if (!source.Succeeded() || !source.value) {

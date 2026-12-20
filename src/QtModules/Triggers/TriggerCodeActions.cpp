@@ -63,7 +63,8 @@ bool TriggerModule::ClassicCodeAllowed() const {
     if (NativeLuaSettings(project_).Succeeded()) return false;
     if (project_.luaMapTarget_) return false;
     if (project_.mapEdits_) {
-        const auto snapshot = project_.mapEdits_->Snapshot();
+        const auto snapshotShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+        const auto& snapshot = *snapshotShared;
         if (const auto& settings = snapshot.Settings(); settings && settings->scriptLanguage != 0) return false;
     }
     return !project_.archiveSession_ || (!project_.archiveSession_->HasMember("war3map.lua")

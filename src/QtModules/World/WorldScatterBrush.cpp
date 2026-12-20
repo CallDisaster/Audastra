@@ -376,7 +376,8 @@ void WorldScatterBrush::Begin(double x, double y) {
     stroke->erase = mode_ && mode_->checkedId() == 1;
     stroke->settings = *settings;
     stroke->palette = PaletteTypes();
-    const auto document = project_.mapEdits_->Snapshot();
+    const auto documentShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& document = *documentShared;
     const auto* doodads = document.Doodads() ? &document.Doodads()->doodads : nullptr;
     if (stroke->erase) {
         if (doodads) stroke->doodads = *doodads;
@@ -812,7 +813,8 @@ void WorldScatterBrush::UpdateBudget() {
     if (!stroke_ && project_.mapEdits_) {
         // 只在没有笔画时重数地图：笔画期间地图不变。
         mapTypeCounts_.clear();
-        const auto document = project_.mapEdits_->Snapshot();
+        const auto documentShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+        const auto& document = *documentShared;
         mapDoodads_ = document.Doodads() ? document.Doodads()->doodads.size() : 0;
         if (document.Doodads()) for (const auto& doodad : document.Doodads()->doodads) ++mapTypeCounts_[doodad.rawcode];
     }

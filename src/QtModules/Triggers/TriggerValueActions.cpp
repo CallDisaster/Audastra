@@ -92,7 +92,8 @@ bool TriggerModule::ApplyArgumentEdits(StableId ecaId, const std::vector<Trigger
             ShowStatus(tr("当前地图的字符串表不可编辑，参数保持原值。"), 8000);
             return false;
         }
-        const auto map = project_.mapEdits_->Snapshot();
+        const auto mapShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+        const auto& map = *mapShared;
         const auto objects = QtProject::CaptureProjectObjectSources(project_);
         Services::NameResolutionContext context;
         context.objects = objects;

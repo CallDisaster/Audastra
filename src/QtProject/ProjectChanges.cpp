@@ -56,7 +56,8 @@ Status EditorProject::RevertProjectChange(const Services::ProjectChangeRow& row,
     if (savingMap_ || !mapDocument_ || !mapEdits_ || row.binding != currentBinding
         || mapEdits_->Revision() != currentBinding.revision)
         return Status::Failure("ProjectChanges", "CHANGE_CONTEXT_STALE", "工程或保存状态已变化，请刷新修改列表");
-    const auto current = mapEdits_->Snapshot();
+    const auto currentShared = mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    const auto& current = *currentShared;
     const Services::ProjectChangesContext context{mapDocument_.get(), &current, currentBinding};
     const auto planned = Services::BuildProjectChangeReversePlan(context, row);
     if (!planned.Succeeded()) { Status failed; failed.diagnostics = planned.diagnostics; return failed; }
