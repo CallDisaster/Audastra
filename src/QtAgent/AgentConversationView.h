@@ -19,6 +19,12 @@ inline constexpr int kToolStateKindCount = 6;
 [[nodiscard]] QString ToolStateKindName(ToolStateKind kind);
 // 工具调用的简短操作名：已知工具映射为中文操作名，过长的工具说明退回工具名；工具行与工具组共用。
 [[nodiscard]] QString ShortToolLabel(const QJsonObject& event);
+// 运行计时只到秒：不足 1 秒按 1 秒，“12 秒”“1 分 5 秒”“2 小时 3 分”。活动胶囊、过程段与工具行共用。
+[[nodiscard]] QString FormatElapsedSeconds(qint64 milliseconds);
+// 执行命令类工具（终端、脚本命令）在过程段汇总里记作“命令”，其余记作“工具”。
+[[nodiscard]] bool IsCommandTool(const QString& toolName);
+// 上下文压缩来源：运行中自动压缩、作者手动压缩，或恢复的历史记录（来源未保存）。
+enum class CompactionOrigin { Automatic, Manual, Unknown };
 
 // DSH 的单列会话/行内 disclosure 在 Qt 的原生承接；只呈现事件，不执行工具。
 class AgentConversationView final : public QScrollArea {
@@ -32,7 +38,8 @@ public:
     void EndMessage();
     void AppendThinking(const QString& delta, bool finished = false);
     void EndThinking();
-    void AppendCompactionBanner(int removedMessages, qint64 savedTokens, const QString& summary, int prunedResults = 0);
+    void AppendCompactionBanner(int removedMessages, qint64 savedTokens, const QString& summary, int prunedResults = 0,
+        CompactionOrigin origin = CompactionOrigin::Unknown);
     void UpdateTool(const QJsonObject& event, const QString& state, const QString& duration);
     void AppendChanges(const QJsonArray& items);
     void SetReducedMotion(bool reduced);
@@ -49,8 +56,12 @@ public:
     // 本轮失败后在末尾显示“重试”；新一轮开始或清空会话时移除。
     void ShowRetry();
     void HideRetry();
-    // 结束当前工具组：一轮任务开始或结束时调用，之后的工具调用另起一组，不跨轮合并。
+    // 结束当前过程段：一轮任务开始或结束时调用，之后的思考与工具调用另起一段，不跨轮合并。
     void EndToolGroup();
+    // 宿主的运行状态：运行中新建的过程段展开并以流光显示当前动作与秒表，结束时收起成一行汇总；
+    // 还没有过程段也没有正文时，末尾显示“正在思考”。切换时结束当前过程段。
+    void SetRunActive(bool active);
+    [[nodiscard]] bool RunActive() const;
     [[nodiscard]] QString toPlainText() const;
     [[nodiscard]] QTextDocument* ActiveDocument() const;
     [[nodiscard]] int ToolCount() const;

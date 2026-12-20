@@ -1,6 +1,7 @@
 #include "AgentConversationView.h"
 #include "AgentLayoutDiagnostics.h"
 #include "ComposerWidgets.h"
+#include "ShimmerLabel.h"
 
 #include "Fonts/FontLoader.h"
 #include "Icons/SvgIcons.h"
@@ -550,6 +551,7 @@ public:
 
     [[nodiscard]] ToolStateKind Kind() const { return toolKind_; }
     [[nodiscard]] QString Title() const { return title_->text(); }
+    [[nodiscard]] QString ToolName() const { return event_.value(QStringLiteral("tool_name")).toString(); }
 
     [[nodiscard]] QString PlainText() const {
         return title_->text() + QLatin1Char('\n') + state_->text() + QLatin1Char('\n') + DetailText(event_);
@@ -907,11 +909,13 @@ private:
     bool retintQueued_ = false;
 };
 
-// 一轮回复里连续的工具调用、改动以及其间的思考折成一组。只有一项时不显示组标题，直接是那一行；
-// 两项起折成一行汇总调用数、修改数与总体状态，点开看各行。出现失败时自动展开，让失败行可见。
+// 一段“过程”：从一轮里的第一次思考或工具调用起，到助手下一段正文、本轮结束或其它普通行为止
+// （对应 Codex 的“执行了 N 条命令”、DSH 的 turn process）。运行中展开，标题以流光显示当前动作、旁边按秒计时；
+// 结束后收起成一行汇总，点开看每一步。作者手动展开或收起过的段落保持作者的选择。
+// 不在运行中出现的段落（恢复的历史、外部 MCP 客户端的调用）沿用原来的折叠：两行以上才收起成汇总，只有一行时直接显示。
 class ToolGroup final : public QFrame {
 public:
-    explicit ToolGroup(QWidget* parent) : QFrame(parent) {
+    ToolGroup(bool live, QWidget* parent) : QFrame(parent), live_(live) {
         setObjectName(QStringLiteral("agentToolGroup"));
         setFrameShape(QFrame::NoFrame);
         setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
@@ -927,25 +931,25 @@ public:
         line->setSpacing(6);
         toggle_ = new QToolButton(header_);
         toggle_->setObjectName(QStringLiteral("agentToolGroupToggle"));
-        toggle_->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/chevron-right")));
         toggle_->setIconSize(QSize(14, 14));
         toggle_->setFixedSize(20, 22);
         toggle_->setCursor(Qt::PointingHandCursor);
         toggle_->setCheckable(true);
-        toggle_->setAccessibleName(QStringLiteral("展开本组工具调用"));
+        toggle_->setAccessibleName(QStringLiteral("展开本段思考与工具调用"));
         line->addWidget(toggle_);
         icon_ = new QLabel(header_);
         icon_->setFixedSize(14, 14);
         icon_->setAlignment(Qt::AlignCenter);
         line->addWidget(icon_);
-        title_ = new UiKit::ElidedLabel(header_);
+        title_ = new ShimmerLabel(header_);
         title_->setObjectName(QStringLiteral("agentToolGroupTitle"));
         title_->setMinimumWidth(0);
+        title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         line->addWidget(title_, 1);
         state_ = new QLabel(header_);
         state_->setObjectName(QStringLiteral("agentToolGroupState"));
+        state_->setFont(UiKit::MonoFont(11));
         line->addWidget(state_);
-        header_->hide();
         layout->addWidget(header_);
         body_ = new QWidget(this);
         body_->setObjectName(QStringLiteral("agentToolGroupBody"));
@@ -953,14 +957,22 @@ public:
         bodyLayout_->setContentsMargins(0, 0, 0, 0);
         bodyLayout_->setSpacing(2);
         layout->addWidget(body_);
+        if (live_) clock_.start();
+        // 运行中的段落默认展开，作者能看到每一步；历史段落默认收起。
+        applying_ = true;
+        toggle_->setChecked(live_);
+        applying_ = false;
+        ApplyExpanded(live_);
         QObject::connect(toggle_, &QToolButton::toggled, this, [this](bool open) {
-            // 只有作者把自动展开的组收起，才不再因失败强制展开。
-            if (!applying_ && !open && autoExpanded_) userToggled_ = true;
+            if (!applying_) userToggled_ = true;
             ApplyExpanded(open);
         });
+        Refresh();
     }
 
     [[nodiscard]] QWidget* Body() const { return body_; }
+    [[nodiscard]] bool Live() const { return live_; }
+    [[nodiscard]] bool Running() const { return live_ && open_; }
 
     void AddTool(DisclosureRow* row) {
         tools_.append(row);
@@ -968,9 +980,30 @@ public:
         Append(row);
     }
     void AddChange(DisclosureRow* row) { ++changes_; Append(row); }
-    void AddOther(QWidget* row) { Append(row); }
+    void AddThinking(QWidget* row) { Append(row); }
+    // 一次思考结束：累计思考时长（历史记录没有时长，记 0）；只有思考的段落汇总为“思考了 N 秒”。
+    void FinishThinking(qint64 milliseconds) {
+        thinkingMs_ += std::max<qint64>(0, milliseconds);
+        Refresh();
+    }
 
-    // 组内各行按显示顺序；纯文本导出与布局诊断共用。
+    // 段落结束：记下用时，未被作者动过的段落收起成一行汇总。
+    void Close() {
+        if (!open_) return;
+        open_ = false;
+        if (live_) finalMs_ = std::max<qint64>(1000, clock_.elapsed());
+        if (!userToggled_ && toggle_->isChecked()) {
+            applying_ = true;
+            toggle_->setChecked(false);
+            applying_ = false;
+        }
+        Refresh();
+    }
+
+    // 运行中每秒刷新一次秒表。
+    void Tick() { if (Running()) Refresh(); }
+
+    // 段内各行按显示顺序；纯文本导出与布局诊断共用。
     [[nodiscard]] QList<QWidget*> Rows() const {
         QList<QWidget*> rows;
         for (int i = 0; i < bodyLayout_->count(); ++i) {
@@ -979,11 +1012,14 @@ public:
         return rows;
     }
 
-    void SetReduced(bool reduced) { reduced_ = reduced; }
+    void SetReduced(bool reduced) {
+        reduced_ = reduced;
+        title_->SetReducedMotion(reduced);
+    }
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
-        // 点组标题任意位置与点展开钮相同。
+        // 点标题任意位置与点展开钮相同。
         if (watched == header_ && event->type() == QEvent::MouseButtonRelease) {
             toggle_->toggle();
             return true;
@@ -1001,22 +1037,46 @@ private:
         if (row->parentWidget() != body_) row->setParent(body_);
         bodyLayout_->addWidget(row);
         row->show();
-        ++rows_;
         Refresh();
     }
 
-    // 只有工具和修改行才算组的成员数；夹在中间的思考行不让单个调用折成组。
-    [[nodiscard]] bool Folded() const { return tools_.size() + changes_ >= 2; }
+    // 运行中的段落总有汇总行；其它段落两行以上才折叠（夹在中间的思考行不算）。
+    [[nodiscard]] bool Folded() const { return live_ || tools_.size() + changes_ >= 2; }
 
     void ApplyExpanded(bool open) {
         toggle_->setIcon(UiKit::SvgIcon(open ? QStringLiteral("lucide/chevron-down") : QStringLiteral("lucide/chevron-right")));
         body_->setVisible(open || !Folded());
-        if (open && Folded() && !reduced_) UiKit::FadeIn(body_, 120, 0.6);
+        if (open && Folded() && !applying_ && !reduced_) UiKit::FadeIn(body_, 120, 0.6);
     }
 
     void UpdateBadge() {
         if (icon_ == nullptr) return;
-        icon_->setPixmap(ToolStateIcon(kind_, UiKit::ThemeManager::ThemeForWidget(this).colors).pixmap(14, 14));
+        const auto& c = UiKit::ThemeManager::ThemeForWidget(this).colors;
+        // 运行、失败、停止、未收到结果用状态图标；正常结束的段落按内容用弱化的类别图标。
+        if (kind_ != ToolStateKind::Ok && kind_ != ToolStateKind::Done) {
+            icon_->setPixmap(ToolStateIcon(kind_, c).pixmap(14, 14));
+            return;
+        }
+        int commands = 0;
+        for (const DisclosureRow* row : tools_) commands += IsCommandTool(row->ToolName()) ? 1 : 0;
+        const QString name = tools_.isEmpty() && changes_ == 0 ? QStringLiteral("lucide/sparkles")
+            : commands > 0 && commands == tools_.size() ? QStringLiteral("lucide/command") : QStringLiteral("lucide/code-xml");
+        icon_->setPixmap(UiKit::SvgIcon(name, UiKit::ToQColor(c.muted)).pixmap(14, 14));
+    }
+
+    [[nodiscard]] QString Summary() const {
+        int commands = 0;
+        for (const DisclosureRow* row : tools_) commands += IsCommandTool(row->ToolName()) ? 1 : 0;
+        const auto others = tools_.size() - commands;
+        QStringList parts;
+        if (commands > 0) parts << QStringLiteral("执行了 %1 条命令").arg(commands);
+        if (others > 0) parts << QStringLiteral("使用了 %1 个工具").arg(others);
+        if (changes_ > 0) parts << QStringLiteral("修改了 %1 处").arg(changes_);
+        if (parts.isEmpty()) {
+            parts << (thinkingMs_ > 0 ? QStringLiteral("思考了 %1").arg(FormatElapsedSeconds(thinkingMs_))
+                : QStringLiteral("思考过程"));
+        }
+        return parts.join(QStringLiteral(" · "));
     }
 
     void Refresh() {
@@ -1024,7 +1084,6 @@ private:
         header_->setVisible(folded);
         bodyLayout_->setContentsMargins(folded ? 16 : 0, 0, 0, 0);
         body_->setVisible(!folded || toggle_->isChecked());
-        if (!folded) return;
         std::array<int, kToolStateKindCount> counts{};
         const DisclosureRow* running = nullptr;
         for (const DisclosureRow* row : tools_) {
@@ -1032,44 +1091,47 @@ private:
             if (row->Kind() == ToolStateKind::Running) running = row;
         }
         const auto count = [&counts](ToolStateKind kind) { return counts[static_cast<std::size_t>(kind)]; };
-        QStringList parts;
-        if (!tools_.isEmpty()) parts << QStringLiteral("调用了 %1 个工具").arg(tools_.size());
-        if (changes_ > 0) parts << QStringLiteral("%1 个修改").arg(changes_);
-        if (running != nullptr) parts << running->Title();
-        title_->setText(parts.isEmpty() ? QStringLiteral("工具调用") : parts.join(QStringLiteral(" · ")));
-        // 总体状态：运行中优先，其次失败、未收到结果、已停止；全部成功才算完成。
         QString text;
-        if (count(ToolStateKind::Running) > 0) { kind_ = ToolStateKind::Running; text = QStringLiteral("运行中…"); }
-        else if (count(ToolStateKind::Error) > 0) { kind_ = ToolStateKind::Error; text = QStringLiteral("失败 %1 个").arg(count(ToolStateKind::Error)); }
-        else if (count(ToolStateKind::UnknownResult) > 0) { kind_ = ToolStateKind::UnknownResult; text = QStringLiteral("未收到结果"); }
-        else if (count(ToolStateKind::Stopped) > 0) { kind_ = ToolStateKind::Stopped; text = QStringLiteral("已停止"); }
-        else if (!tools_.isEmpty() && count(ToolStateKind::Ok) == tools_.size()) { kind_ = ToolStateKind::Ok; text = QStringLiteral("完成"); }
-        else { kind_ = ToolStateKind::Done; text = tools_.isEmpty() ? QString() : QStringLiteral("已结束"); }
+        if (Running()) {
+            // 运行中：标题是当前动作（流光），状态是本段已用的秒数。
+            title_->setText(running != nullptr ? QStringLiteral("正在执行 · ") + running->Title() : QStringLiteral("正在思考"));
+            title_->SetActive(true);
+            kind_ = ToolStateKind::Running;
+            text = FormatElapsedSeconds(clock_.elapsed());
+        } else {
+            title_->SetActive(false);
+            title_->setText(Summary());
+            // 总体状态：运行中优先，其次失败、未收到结果、已停止；全部成功才算完成，完成时显示本段用时。
+            const QString took = finalMs_ > 0 ? FormatElapsedSeconds(finalMs_) : QString();
+            if (count(ToolStateKind::Running) > 0) { kind_ = ToolStateKind::Running; text = QStringLiteral("运行中…"); }
+            else if (count(ToolStateKind::Error) > 0) { kind_ = ToolStateKind::Error; text = QStringLiteral("失败 %1 个").arg(count(ToolStateKind::Error)); }
+            else if (count(ToolStateKind::UnknownResult) > 0) { kind_ = ToolStateKind::UnknownResult; text = QStringLiteral("未收到结果"); }
+            else if (count(ToolStateKind::Stopped) > 0) { kind_ = ToolStateKind::Stopped; text = QStringLiteral("已停止"); }
+            else if (!tools_.isEmpty() && count(ToolStateKind::Ok) == tools_.size()) { kind_ = ToolStateKind::Ok; text = took.isEmpty() ? QStringLiteral("完成") : took; }
+            else { kind_ = ToolStateKind::Done; text = took; }
+        }
+        title_->setToolTip(title_->text());
         state_->setText(text);
         SetStatusProperty(state_, "statusKind", ToolStateKindName(kind_));
         UpdateBadge();
-        // 只要有失败就展开（即使同组还有调用在运行）；作者把自动展开的组收起后不再强制展开。
-        if (count(ToolStateKind::Error) > 0 && !userToggled_ && !toggle_->isChecked()) {
-            applying_ = true;
-            toggle_->setChecked(true);
-            applying_ = false;
-            autoExpanded_ = true;
-        }
     }
 
     QFrame* header_ = nullptr;
     QToolButton* toggle_ = nullptr;
     QLabel* icon_ = nullptr;
-    UiKit::ElidedLabel* title_ = nullptr;
+    ShimmerLabel* title_ = nullptr;
     QLabel* state_ = nullptr;
     QWidget* body_ = nullptr;
     QVBoxLayout* bodyLayout_ = nullptr;
     QList<DisclosureRow*> tools_;
     int changes_ = 0;
-    int rows_ = 0;
+    qint64 thinkingMs_ = 0;
+    qint64 finalMs_ = 0;
+    QElapsedTimer clock_;
     ToolStateKind kind_ = ToolStateKind::Done;
+    bool live_ = false;
+    bool open_ = true;
     bool userToggled_ = false;
-    bool autoExpanded_ = false;
     bool applying_ = false;
     bool reduced_ = false;
     bool retintQueued_ = false;
@@ -1161,6 +1223,21 @@ QString ShortToolLabel(const QJsonObject& event) {
     return title.isEmpty() ? QStringLiteral("工具调用") : title;
 }
 
+QString FormatElapsedSeconds(qint64 milliseconds) {
+    const qint64 seconds = std::max<qint64>(1, milliseconds / 1000);
+    if (seconds < 60) return QStringLiteral("%1 秒").arg(seconds);
+    if (seconds < 3600) return QStringLiteral("%1 分 %2 秒").arg(seconds / 60).arg(seconds % 60);
+    return QStringLiteral("%1 小时 %2 分").arg(seconds / 3600).arg(seconds % 3600 / 60);
+}
+
+bool IsCommandTool(const QString& toolName) {
+    // 去掉 MCP 前缀后按常见的命令执行工具名判断；编辑器自己的地图工具都不算命令。
+    const QString name = toolName.section(QStringLiteral("__"), -1).toLower();
+    static const QStringList commandNames{QStringLiteral("bash"), QStringLiteral("shell"), QStringLiteral("powershell"),
+        QStringLiteral("cmd"), QStringLiteral("terminal"), QStringLiteral("exec"), QStringLiteral("command")};
+    return commandNames.contains(name) || name.endsWith(QStringLiteral("_command")) || name.startsWith(QStringLiteral("run_shell"));
+}
+
 struct AgentConversationView::Private {
     explicit Private(AgentConversationView* owner) : q(owner) {}
     AgentConversationView* q;
@@ -1179,9 +1256,20 @@ struct AgentConversationView::Private {
     QList<DisclosureRow*> changes;
     QList<TextFoldRow*> foldRows;
     QHash<QString, DisclosureRow*> tools;
-    // 当前仍可接收工具行、改动行的工具组；消息、压缩检查点等普通行出现后结束。
+    // 当前仍可接收思考、工具行、改动行的过程段；消息、压缩检查点等普通行出现或本轮结束时收起。
     ToolGroup* openGroup = nullptr;
     QList<ToolGroup*> groups;
+    // 正在流式接收的思考行所在的过程段与计时（只有运行中的段落计时）。
+    QPointer<ToolGroup> thinkingGroup;
+    QElapsedTimer thinkingClock;
+    // 宿主运行状态；运行中每秒刷新一次秒表。
+    bool runActive = false;
+    QTimer tick;
+    // 运行中还没有过程段、也没有正在输出的正文时，阅读列末尾的“正在思考”行。
+    QWidget* liveRow = nullptr;
+    ShimmerLabel* liveText = nullptr;
+    QLabel* liveElapsed = nullptr;
+    QElapsedTimer liveClock;
     QPointer<QWidget> retryRow;
     bool follow = true;
     bool scrollInternal = false;
@@ -1196,6 +1284,8 @@ struct AgentConversationView::Private {
     MessageRow* savedActive = nullptr;
     TextFoldRow* savedThinking = nullptr;
     ToolGroup* savedGroup = nullptr;
+    QPointer<ToolGroup> savedThinkingGroup;
+    QElapsedTimer savedThinkingClock;
     // 插入前最上面那一行：布局稳定前让它在视口里的位置保持不变。
     QPointer<QWidget> anchorRow;
     int anchorDelta = 0;
@@ -1203,27 +1293,46 @@ struct AgentConversationView::Private {
     bool olderAvailable = false;
     bool olderPending = false;
 
-    // 普通行（消息、压缩检查点）结束当前工具组。
+    // 普通行（消息、压缩检查点）结束当前过程段。
     void Add(QWidget* widget) {
-        openGroup = nullptr;
+        CloseGroup();
         Insert(widget);
+    }
+
+    void CloseGroup() {
+        if (openGroup != nullptr) openGroup->Close();
+        openGroup = nullptr;
+        UpdateLiveRow();
+    }
+
+    // “正在思考”行只在运行中、没有打开的过程段且没有正在输出的正文时出现；每次出现重新计时。
+    void UpdateLiveRow() {
+        if (liveRow == nullptr || prependAt >= 0) return;
+        const bool show = runActive && openGroup == nullptr && active == nullptr && empty->isHidden();
+        if (show && liveRow->isHidden()) {
+            liveClock.restart();
+            liveElapsed->setText(FormatElapsedSeconds(0));
+        }
+        liveRow->setVisible(show);
+        liveText->SetActive(show);
     }
 
     void Insert(QWidget* widget) {
         empty->hide();
         if (prependAt >= 0) flow->insertWidget(prependAt++, widget);
-        else flow->addWidget(widget);
+        else flow->insertWidget(flow->indexOf(liveRow), widget);
         widget->show();
         q->widget()->layout()->activate();
     }
 
-    // 工具行与改动行归入当前工具组；没有时在当前位置新建一组。
+    // 思考、工具行与改动行归入当前过程段；没有时在当前位置新建一段。运行中新建的段落计时并展开。
     ToolGroup* Group() {
         if (openGroup == nullptr) {
-            openGroup = new ToolGroup(column);
+            openGroup = new ToolGroup(runActive && prependAt < 0, column);
             openGroup->SetReduced(reduced);
             groups.append(openGroup);
             Insert(openGroup);
+            UpdateLiveRow();
         }
         return openGroup;
     }
@@ -1303,6 +1412,28 @@ AgentConversationView::AgentConversationView(QWidget* parent) : QScrollArea(pare
     d_->flow->setContentsMargins(0, 0, 0, 0);
     d_->flow->setSpacing(6);
     d_->flow->setAlignment(Qt::AlignTop);
+    // 运行中的“正在思考”行固定在消息流最后（0 号空白页之后、所有消息之后），新行都插在它前面。
+    d_->liveRow = new QWidget(d_->column);
+    d_->liveRow->setObjectName(QStringLiteral("agentLiveActivity"));
+    d_->liveRow->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    auto* liveLayout = new QHBoxLayout(d_->liveRow);
+    liveLayout->setContentsMargins(4, 4, 4, 4);
+    liveLayout->setSpacing(8);
+    d_->liveText = new ShimmerLabel(QStringLiteral("正在思考"), d_->liveRow);
+    d_->liveText->setObjectName(QStringLiteral("agentLiveActivityText"));
+    d_->liveText->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    liveLayout->addWidget(d_->liveText);
+    d_->liveElapsed = new QLabel(d_->liveRow);
+    d_->liveElapsed->setObjectName(QStringLiteral("agentLiveActivityElapsed"));
+    d_->liveElapsed->setFont(UiKit::MonoFont(11));
+    liveLayout->addWidget(d_->liveElapsed);
+    liveLayout->addStretch();
+    d_->liveRow->hide();
+    d_->tick.setInterval(1000);
+    connect(&d_->tick, &QTimer::timeout, this, [this] {
+        if (d_->openGroup != nullptr) d_->openGroup->Tick();
+        if (!d_->liveRow->isHidden()) d_->liveElapsed->setText(FormatElapsedSeconds(d_->liveClock.elapsed()));
+    });
     axis->addStretch();
     axis->addWidget(d_->column, 1);
     axis->addStretch();
@@ -1344,6 +1475,7 @@ AgentConversationView::AgentConversationView(QWidget* parent) : QScrollArea(pare
     }
     emptyLayout->addLayout(suggestions);
     d_->flow->addWidget(d_->empty);
+    d_->flow->addWidget(d_->liveRow);
     setWidget(d_->canvas);
     d_->diagnosticClock.start();
     d_->diagnosticTimer.setSingleShot(true);
@@ -1402,38 +1534,46 @@ void AgentConversationView::EndMessage() {
     EndThinking();
     if (d_->active != nullptr) d_->active->body->Settle();
     d_->active = nullptr;
+    d_->UpdateLiveRow();
 }
 
 void AgentConversationView::AppendThinking(const QString& delta, bool finished) {
     if (delta.isEmpty() && !finished) return;
     if (d_->activeThinking == nullptr) {
+        // 思考总是归入当前过程段（没有就新开一段），与之后的工具调用同属一段，直到助手下一段正文。
+        ToolGroup* group = d_->Group();
         d_->activeThinking = new TextFoldRow(QStringLiteral("agentThinkingRow"), QStringLiteral("lucide/sparkles"),
-            QStringLiteral("思考过程"), QStringLiteral("思考中…"), d_->column);
+            QStringLiteral("思考过程"), group->Live() ? QStringLiteral("思考中…") : QString(), group->Body());
         d_->activeThinking->SetReduced(d_->reduced);
         d_->foldRows.append(d_->activeThinking);
-        // 工具调用之间的思考归入当前工具组，不把同一轮的调用拆成多组。
-        if (d_->openGroup != nullptr) d_->openGroup->AddOther(d_->activeThinking);
-        else d_->Add(d_->activeThinking);
+        d_->thinkingGroup = group;
+        if (group->Live()) d_->thinkingClock.start();
+        else d_->thinkingClock.invalidate();
+        group->AddThinking(d_->activeThinking);
     }
     if (!delta.isEmpty()) d_->activeThinking->AppendContent(delta);
-    const qint64 chars = d_->activeThinking->Content().size();
-    d_->activeThinking->SetHeader(QStringLiteral("思考过程"),
-        finished ? QStringLiteral("已思考 %1 字").arg(chars) : QStringLiteral("思考中 · %1 字").arg(chars));
-    if (finished) d_->activeThinking = nullptr;
+    if (finished) EndThinking();
     emit ContentsChanged();
 }
 
 void AgentConversationView::EndThinking() {
     if (d_->activeThinking == nullptr) return;
-    const qint64 chars = d_->activeThinking->Content().size();
-    d_->activeThinking->SetHeader(QStringLiteral("思考过程"), QStringLiteral("已思考 %1 字").arg(chars));
+    // 只有运行中实际计过时的思考显示秒数；恢复的历史记录没有时长，不编造。
+    const qint64 elapsed = d_->thinkingClock.isValid() ? std::max<qint64>(1000, d_->thinkingClock.elapsed()) : 0;
+    d_->activeThinking->SetHeader(QStringLiteral("思考过程"), elapsed > 0 ? FormatElapsedSeconds(elapsed) : QString());
+    if (!d_->thinkingGroup.isNull()) d_->thinkingGroup->FinishThinking(elapsed);
     d_->activeThinking = nullptr;
+    d_->thinkingGroup = nullptr;
+    d_->thinkingClock.invalidate();
 }
 
-void AgentConversationView::AppendCompactionBanner(int removedMessages, qint64 savedTokens, const QString& summary, int prunedResults) {
+void AgentConversationView::AppendCompactionBanner(int removedMessages, qint64 savedTokens, const QString& summary, int prunedResults,
+    CompactionOrigin origin) {
     EndThinking();
     EndMessage();
-    const QString title = removedMessages > 0
+    // 运行中自动压缩只写“上下文已自动压缩”；手动压缩与来源未知的历史记录写明归纳或修剪了什么。
+    const QString title = origin == CompactionOrigin::Automatic ? QStringLiteral("上下文已自动压缩")
+        : removedMessages > 0
         ? QStringLiteral("上下文已压缩 · 归纳早期 %1 条消息").arg(removedMessages)
         : QStringLiteral("上下文已修剪 · 精简 %1 条早期超大工具输出").arg(std::max(1, prunedResults));
     const QString badge = savedTokens > 0 ? QStringLiteral("释放 %1").arg(FormatTokens(savedTokens)) : QStringLiteral("已整理");
@@ -1481,6 +1621,7 @@ void AgentConversationView::AppendChanges(const QJsonArray& items) {
 
 void AgentConversationView::SetReducedMotion(bool reduced) {
     d_->reduced = reduced;
+    d_->liveText->SetReducedMotion(reduced);
     for (auto* row : d_->tools) row->SetReduced(reduced);
     for (auto* row : d_->changes) row->SetReduced(reduced);
     for (auto* row : d_->foldRows) row->SetReduced(reduced);
@@ -1516,10 +1657,10 @@ void AgentConversationView::ShowRetry() {
     connect(retry, &QPushButton::clicked, this, &AgentConversationView::RetryRequested);
     layout->addWidget(retry);
     layout->addStretch();
-    // 总是接在最后一行（失败行）下面，并结束当前工具组。
-    d_->openGroup = nullptr;
+    // 总是接在最后一行（失败行）下面，并结束当前过程段。
+    d_->CloseGroup();
     d_->empty->hide();
-    d_->flow->addWidget(row);
+    d_->flow->insertWidget(d_->flow->indexOf(d_->liveRow), row);
     row->show();
     d_->retryRow = row;
     widget()->layout()->activate();
@@ -1527,8 +1668,21 @@ void AgentConversationView::ShowRetry() {
 }
 
 void AgentConversationView::EndToolGroup() {
-    d_->openGroup = nullptr;
+    EndThinking();
+    d_->CloseGroup();
 }
+
+void AgentConversationView::SetRunActive(bool active) {
+    if (d_->runActive == active) return;
+    EndThinking();
+    d_->CloseGroup();
+    d_->runActive = active;
+    if (active) d_->tick.start();
+    else d_->tick.stop();
+    d_->UpdateLiveRow();
+}
+
+bool AgentConversationView::RunActive() const { return d_->runActive; }
 
 void AgentConversationView::HideRetry() {
     if (d_->retryRow.isNull()) return;
@@ -1545,12 +1699,17 @@ void AgentConversationView::BeginPrepend() {
     d_->savedActive = d_->active;
     d_->savedThinking = d_->activeThinking;
     d_->savedGroup = d_->openGroup;
+    d_->savedThinkingGroup = d_->thinkingGroup;
+    d_->savedThinkingClock = d_->thinkingClock;
     d_->active = nullptr;
     d_->activeThinking = nullptr;
     d_->openGroup = nullptr;
+    d_->thinkingGroup = nullptr;
+    d_->thinkingClock.invalidate();
     d_->frozenTools = QSet<QString>(d_->tools.keyBegin(), d_->tools.keyEnd());
     d_->prependAt = 1;
-    d_->anchorRow = d_->flow->count() > 1 ? d_->flow->itemAt(1)->widget() : nullptr;
+    QWidget* firstRow = d_->flow->count() > 1 ? d_->flow->itemAt(1)->widget() : nullptr;
+    d_->anchorRow = firstRow == d_->liveRow ? nullptr : firstRow;
     if (!d_->anchorRow.isNull()) d_->anchorDelta = d_->AnchorY() - verticalScrollBar()->value();
 }
 
@@ -1560,10 +1719,15 @@ void AgentConversationView::EndPrepend() {
     d_->active = d_->savedActive;
     d_->activeThinking = d_->savedThinking;
     d_->openGroup = d_->savedGroup;
+    d_->thinkingGroup = d_->savedThinkingGroup;
+    d_->thinkingClock = d_->savedThinkingClock;
     d_->savedActive = nullptr;
     d_->savedThinking = nullptr;
     d_->savedGroup = nullptr;
+    d_->savedThinkingGroup = nullptr;
+    d_->savedThinkingClock.invalidate();
     d_->prependAt = -1;
+    d_->UpdateLiveRow();
     d_->frozenTools.clear();
     d_->olderPending = false;
     d_->ApplyAnchor();
@@ -1587,7 +1751,11 @@ void AgentConversationView::Clear() {
     d_->savedActive = nullptr;
     d_->savedThinking = nullptr;
     d_->savedGroup = nullptr;
+    d_->savedThinkingGroup = nullptr;
+    d_->savedThinkingClock.invalidate();
     d_->openGroup = nullptr;
+    d_->thinkingGroup = nullptr;
+    d_->thinkingClock.invalidate();
     d_->anchorTimer.stop();
     d_->anchorRow = nullptr;
     d_->olderAvailable = false;
@@ -1598,7 +1766,7 @@ void AgentConversationView::Clear() {
     d_->foldRows.clear();
     d_->groups.clear();
     // 重试行在流里时随其它行一起删除；已移出流、等待延迟释放的不再处理。
-    while (d_->flow->count() > 1) {
+    while (d_->flow->count() > 1 && d_->flow->itemAt(1)->widget() != d_->liveRow) {
         QLayoutItem* item = d_->flow->takeAt(1);
         delete item->widget();
         delete item;
@@ -1607,6 +1775,7 @@ void AgentConversationView::Clear() {
     d_->notice->clear();
     d_->notice->hide();
     d_->empty->show();
+    d_->UpdateLiveRow();
     d_->follow = true;
     emit ContentsChanged();
 }
@@ -1689,7 +1858,7 @@ void AgentConversationView::InspectLayoutDiagnostics() {
     // 布局顺序是唯一行序来源；隐藏行与末尾stretch不参与相邻间隙计算。
     for (int i = first; i < d_->flow->count(); ++i) {
         auto* widget = d_->flow->itemAt(i)->widget();
-        if (!widget || !widget->isVisible()) continue;
+        if (!widget || widget == d_->liveRow || !widget->isVisible()) continue;
         AgentLayoutRowSnapshot row;
         row.index = i - 1; row.geometry = widget->geometry();
         row.minimumSize = widget->minimumSize(); row.sizeHint = widget->sizeHint();

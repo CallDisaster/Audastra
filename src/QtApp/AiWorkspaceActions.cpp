@@ -27,6 +27,7 @@
 #include "UpdateClient.h"
 #include "UpdateDialog.h"
 #include "AgentWindow.h"
+#include "AgentDetachedFrame.h"
 #include "CredentialStore.h"
 #include "ExternalMcpManager.h"
 #include "McpHttpTransport.h"
@@ -67,6 +68,8 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <functional>
+#include <utility>
 
 namespace War3Map::QtApp {
 
@@ -78,7 +81,26 @@ public:
         if (externalMcp) externalMcp->StopAll();
         if (http) http->Stop();
         if (window) delete window;
+        if (frame) {
+            // 程序退出时独立窗口还开着：记下它最后的位置大小，下次打开放回原处。
+            if (!frame->Geometry().isEmpty()) frameGeometry = frame->Geometry();
+            if (persist && !frameGeometry.isEmpty()) QSettings().setValue(QStringLiteral("assistant/windowGeometry"), frameGeometry);
+            delete frame;
+        }
     }
+
+    // 当前实际呈现是唯一真值；所有切换都先经 ReleaseAgentHosts 把视图从旧宿主取出、收起所有宿主，再装进新宿主。
+    enum class Shown { Hidden, Page, Sidebar, Window };
+    Shown shown = Shown::Hidden;
+    // 作者在“显示位置”菜单最后选的呈现（AgentWindow::PresentationMode）；顶栏“助手”按它打开。侧栏放不下时的整页回退不改它。
+    int preferred = 0;
+    // 只有正常启动读写用户设置（显示位置、独立窗口位置大小）；测试与探针不碰。
+    bool persist = false;
+    QPointer<Agent::AgentDetachedFrame> frame;
+    // 上次保存的独立窗口位置大小（正常启动时从用户设置读入）。
+    QByteArray frameGeometry;
+    // 整页时暂时收起的其它停靠面板，离开整页时按原样放回。
+    QList<QPointer<QDockWidget>> pageHiddenDocks;
 
     Agent::AgentSettingsStore store;
     Agent::CredentialStore credentials;
@@ -126,6 +148,35 @@ protected:
 namespace {
 
 constexpr int AgentSidebarTargetWidth = 420;
+constexpr auto kAssistantPresentationKey = "assistant/presentation";
+constexpr auto kAssistantWindowGeometryKey = "assistant/windowGeometry";
+
+// 把会话视图从整页、侧栏、独立窗口里取出，收起这三个宿主并恢复编辑区、状态栏与整页时收起的停靠面板。
+// 呈现切换和收起助手都只走这里，任何点击顺序都从同一个干净状态开始。
+void ReleaseAgentHosts(War3Map::QtApp::AiWorkspace& state, QMainWindow& host, const std::function<void()>& showBase) {
+    using Shown = War3Map::QtApp::AiWorkspace::Shown;
+    if (state.window) {
+        state.window->hide();
+        if (state.stack && state.stack->indexOf(state.window) >= 0) state.stack->removeWidget(state.window);
+        if (state.sidebarLayout) state.sidebarLayout->removeWidget(state.window);
+        if (state.frame) state.frame->ReleaseContent(state.window);
+    }
+    if (state.sidebar) state.sidebar->hide();
+    if (state.frame) {
+        if (!state.frame->Geometry().isEmpty() && state.frame->Geometry() != state.frameGeometry) {
+            state.frameGeometry = state.frame->Geometry();
+            if (state.persist) QSettings().setValue(QString::fromLatin1(kAssistantWindowGeometryKey), state.frameGeometry);
+        }
+        state.frame->hide();
+    }
+    showBase();
+    if (state.statusHiddenForPage) {
+        host.statusBar()->setVisible(state.statusWasVisible);
+        state.statusHiddenForPage = false;
+    }
+    for (const auto& dock : std::exchange(state.pageHiddenDocks, {})) if (dock) dock->show();
+    state.shown = Shown::Hidden;
+}
 
 bool AgentSidebarFits(const QWidget& host, const QWidget& editor) {
     const int editorMinimum = std::max(editor.minimumWidth(), editor.minimumSizeHint().width());
@@ -401,6 +452,15 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
     QString loadWarning;
     // 离屏宿主测试显式用空配置；不接触作者设置、凭据、端口或站点。
     if (readUserConfiguration) state->settings = state->store.Load(&loadError, &loadWarning);
+    state->persist = readUserConfiguration && startupMode_ == StartupMode::Normal;
+    if (state->persist) {
+        using Mode = War3Map::Agent::AgentWindow::PresentationMode;
+        const QSettings stored;
+        const QString saved = stored.value(QString::fromLatin1(kAssistantPresentationKey)).toString();
+        state->preferred = static_cast<int>(saved == QStringLiteral("sidebar") ? Mode::Sidebar
+            : saved == QStringLiteral("window") ? Mode::Detached : Mode::Page);
+        state->frameGeometry = stored.value(QString::fromLatin1(kAssistantWindowGeometryKey)).toByteArray();
+    }
     state->tools = std::make_unique<War3Map::QtApp::LiveEditorTools>(*project_);
     state->tools->Server().SetCampaign(campaignModule_->Session());
     state->tools->Server().SetCampaignBackupOptionsProvider([] {
@@ -539,9 +599,10 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
             aiWorkspace_->stack->currentWidget() == aiWorkspace_->window) HideAgentWorkspace();
     });
     state->updatePresentation = [this]() {
+        // 主窗口缩到放不下侧栏时临时改成整页；作者选的显示位置不变，下次从顶栏打开仍按它。
         using Mode = War3Map::Agent::AgentWindow::PresentationMode;
-        if (aiWorkspace_ && aiWorkspace_->window && aiWorkspace_->sidebar &&
-            aiWorkspace_->sidebar->isVisible() && aiWorkspace_->window->Mode() == Mode::Sidebar && !AgentSidebarFits(*this, *Dock())) {
+        if (aiWorkspace_ && aiWorkspace_->window && aiWorkspace_->sidebar && aiWorkspace_->sidebar->isVisible()
+            && aiWorkspace_->shown == War3Map::QtApp::AiWorkspace::Shown::Sidebar && !AgentSidebarFits(*this, *Dock())) {
             PresentAgentWorkspace(static_cast<int>(Mode::Page));
         }
     };
@@ -580,18 +641,21 @@ void MainWindow::ShowAgentWindow() {
 }
 
 bool MainWindow::AgentWorkspaceVisible() const {
-    if (!aiWorkspace_ || !aiWorkspace_->window || !aiWorkspace_->window->isVisible()) return false;
-    using Mode = War3Map::Agent::AgentWindow::PresentationMode;
-    if (aiWorkspace_->window->Mode() == Mode::Page)
-        return aiWorkspace_->stack && aiWorkspace_->stack->currentWidget() == aiWorkspace_->window;
-    if (aiWorkspace_->window->Mode() == Mode::Sidebar)
-        return aiWorkspace_->sidebar && aiWorkspace_->sidebar->isVisible();
-    return true;
+    if (!aiWorkspace_ || !aiWorkspace_->window) return false;
+    using Shown = War3Map::QtApp::AiWorkspace::Shown;
+    const auto* state = aiWorkspace_;
+    switch (state->shown) {
+    case Shown::Page: return state->stack && state->stack->currentWidget() == state->window && state->window->isVisible();
+    case Shown::Sidebar: return state->sidebar && state->sidebar->isVisible();
+    case Shown::Window: return state->frame && state->frame->isVisible();
+    case Shown::Hidden: break;
+    }
+    return false;
 }
 
 bool MainWindow::AgentPageShown() const {
-    return aiWorkspace_ && aiWorkspace_->stack && aiWorkspace_->window
-        && aiWorkspace_->stack->currentWidget() == aiWorkspace_->window;
+    return aiWorkspace_ && aiWorkspace_->shown == War3Map::QtApp::AiWorkspace::Shown::Page && aiWorkspace_->stack
+        && aiWorkspace_->window && aiWorkspace_->stack->currentWidget() == aiWorkspace_->window;
 }
 
 void MainWindow::SyncAssistantAction() {
@@ -602,15 +666,29 @@ void MainWindow::SyncAssistantAction() {
     if (aiWorkspace_) CapturePresentationFacts(*this, *Dock());
 }
 
+// 顶栏“助手”：按作者最后选的显示位置打开；整页和侧栏再点一次收起。独立窗口是单独的系统窗口，
+// 已打开时点这里只把它提到前面（可能被主窗口盖住），关闭用它自己的关闭按钮。
 void MainWindow::ToggleAgentWorkspace() {
-    if (AgentWorkspaceVisible()) HideAgentWorkspace();
-    else ShowAgentWindow();
+    using Shown = War3Map::QtApp::AiWorkspace::Shown;
+    if (aiWorkspace_ && aiWorkspace_->shown == Shown::Window && aiWorkspace_->frame && aiWorkspace_->frame->isVisible()) {
+        auto* frame = aiWorkspace_->frame.data();
+        if (frame->isMinimized()) frame->showNormal();
+        frame->raise();
+        frame->activateWindow();
+        SyncAssistantAction();
+        return;
+    }
+    if (AgentWorkspaceVisible()) { HideAgentWorkspace(); return; }
+    SetupAgentWorkspace();
+    PresentAgentWorkspace(aiWorkspace_ ? aiWorkspace_->preferred
+        : static_cast<int>(War3Map::Agent::AgentWindow::PresentationMode::Page));
 }
 
 void MainWindow::PresentAgentWorkspace(int mode) {
     SetupAgentWorkspace();
     if (!aiWorkspace_) { ShowStatusMessage(tr("启动探针不加载助手配置")); return; }
     auto* state = aiWorkspace_;
+    if (state->presenting) return;
     const bool newWindow = !state->window;
     if (!state->window) {
         state->window = new War3Map::Agent::AgentWindow(this);
@@ -681,7 +759,14 @@ void MainWindow::PresentAgentWorkspace(int mode) {
         });
         connect(state->window, &War3Map::Agent::AgentWindow::SettingsRequested, this, &MainWindow::ShowApplicationSettings);
         connect(state->window, &War3Map::Agent::AgentWindow::PresentationModeRequested, this,
-            [this](War3Map::Agent::AgentWindow::PresentationMode requested) {
+            [this, state](War3Map::Agent::AgentWindow::PresentationMode requested) {
+                // 作者在菜单里选的位置记下来，顶栏“助手”下次按它打开。
+                using Mode = War3Map::Agent::AgentWindow::PresentationMode;
+                state->preferred = static_cast<int>(requested);
+                if (state->persist) {
+                    QSettings().setValue(QString::fromLatin1(kAssistantPresentationKey), requested == Mode::Sidebar
+                        ? QStringLiteral("sidebar") : requested == Mode::Detached ? QStringLiteral("window") : QStringLiteral("page"));
+                }
                 PresentAgentWorkspace(static_cast<int>(requested));
             });
         connect(state->window, &War3Map::Agent::AgentWindow::BackRequested, this, &MainWindow::HideAgentWorkspace);
@@ -727,10 +812,13 @@ void MainWindow::PresentAgentWorkspace(int mode) {
             });
     }
     using Mode = War3Map::Agent::AgentWindow::PresentationMode;
+    using Shown = War3Map::QtApp::AiWorkspace::Shown;
     Mode requested = Mode::Page;
     if (mode == static_cast<int>(Mode::Sidebar)) requested = AgentSidebarFits(*this, *Dock()) ? Mode::Sidebar : Mode::Page;
     else if (mode == static_cast<int>(Mode::Detached)) requested = Mode::Detached;
-    if (!newWindow && state->window->Mode() == requested && AgentWorkspaceVisible()) {
+    const Shown target = requested == Mode::Sidebar ? Shown::Sidebar : requested == Mode::Detached ? Shown::Window : Shown::Page;
+    if (!newWindow && state->shown == target && state->window->Mode() == requested && AgentWorkspaceVisible()) {
+        if (target == Shown::Window) { state->frame->raise(); state->frame->activateWindow(); }
         RefreshAgentMapContext();
         state->window->SetBusy(state->hub->IsForegroundBusy());
         SyncAssistantAction();
@@ -747,21 +835,29 @@ void MainWindow::PresentAgentWorkspace(int mode) {
         setCentralWidget(state->stack);
     }
     state->presenting = true;
-    state->window->hide();
-    state->stack->removeWidget(state->window);
-    if (state->sidebarLayout) state->sidebarLayout->removeWidget(state->window);
-    if (state->sidebar) state->sidebar->hide();
-    if (workspacePages_) ShowBaseWorkspace();
-    else state->stack->setCurrentWidget(Dock());
+    // 唯一的切换路径：先把会话视图从所有宿主里取出、收起所有宿主并恢复编辑区，再装进目标宿主。
+    ReleaseAgentHosts(*state, *this, [this] {
+        if (workspacePages_) ShowBaseWorkspace();
+        else {
+            if (aiWorkspace_ && aiWorkspace_->stack) aiWorkspace_->stack->setCurrentWidget(Dock());
+            Dock()->show();
+        }
+    });
     if (const auto current = CurrentModule()) UndoStackChanged(*current);
     state->window->SetPresentationMode(requested);
 
-    if (requested == Mode::Page) {
+    if (target == Shown::Page) {
         if (!state->statusHiddenForPage) {
             state->statusWasVisible = !statusBar()->isHidden();
             state->statusHiddenForPage = true;
         }
         statusBar()->hide();
+        // 整页占满主窗口：右侧“修改”、底部诊断等停靠面板暂时收起，离开整页时按原样放回。
+        for (auto* dock : findChildren<QDockWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+            if (dock == state->sidebar || dock->isFloating() || !dock->isVisible()) continue;
+            state->pageHiddenDocks.append(dock);
+            dock->hide();
+        }
         // Stack 会隐藏编辑宿主，显式隐藏确保原生 D3D 子窗口同步收到 hideEvent。
         Dock()->hide();
         state->window->setParent(state->stack, Qt::Widget);
@@ -770,9 +866,7 @@ void MainWindow::PresentAgentWorkspace(int mode) {
         auto* undo = project_->triggerUndoStack_;
         if (!UndoGroup()->stacks().contains(undo)) UndoGroup()->addStack(undo);
         UndoGroup()->setActiveStack(undo);
-    } else if (requested == Mode::Sidebar) {
-        if (state->statusHiddenForPage) { statusBar()->setVisible(state->statusWasVisible); state->statusHiddenForPage = false; }
-        if (workspacePages_) ShowBaseWorkspace(); else Dock()->show();
+    } else if (target == Shown::Sidebar) {
         if (!state->sidebar) {
             state->sidebar = NewShellPanel("assistant");
             state->sidebar->setAllowedAreas(Qt::RightDockWidgetArea);
@@ -800,18 +894,24 @@ void MainWindow::PresentAgentWorkspace(int mode) {
         state->sidebar->show();
         resizeDocks({state->sidebar}, {AgentSidebarTargetWidth}, Qt::Horizontal);
     } else {
-        if (state->statusHiddenForPage) { statusBar()->setVisible(state->statusWasVisible); state->statusHiddenForPage = false; }
-        if (workspacePages_) ShowBaseWorkspace(); else Dock()->show();
-        state->window->setParent(this, Qt::Window);
-        state->window->resize(1060, 820);
+        if (!state->frame) {
+            state->frame = new War3Map::Agent::AgentDetachedFrame(this);
+            state->frame->closeRequested = [this] { HideAgentWorkspace(); };
+        }
+        state->frame->SetContent(state->window);
+        // 第一次打开放到上次保存的位置；没有保存过（或那块屏幕已不在）时放在主窗口所在屏幕中央。
+        // 之后沿用作者拖动、缩放后的位置大小。
+        state->frame->PlaceOnce(state->frameGeometry, QSize(1060, 820));
     }
     RefreshAgentMapContext();
     state->window->SetBusy(state->hub->IsForegroundBusy());
     state->window->show();
-    if (requested == Mode::Detached) {
-        state->window->raise();
-        state->window->activateWindow();
+    if (target == Shown::Window) {
+        state->frame->show();
+        state->frame->raise();
+        state->frame->activateWindow();
     }
+    state->shown = target;
     state->presenting = false;
     if (newWindow) state->hub->RefreshConversations();
     SyncAssistantAction();
@@ -822,17 +922,13 @@ void MainWindow::HideAgentWorkspace() {
     if (!aiWorkspace_) return;
     if (aiWorkspace_->presenting) return;
     aiWorkspace_->presenting = true;
-    if (aiWorkspace_->window) aiWorkspace_->window->hide();
-    if (aiWorkspace_->sidebar) aiWorkspace_->sidebar->hide();
-    if (workspacePages_) ShowBaseWorkspace();
-    else {
-        if (aiWorkspace_->stack) aiWorkspace_->stack->setCurrentWidget(Dock());
-        Dock()->show();
-    }
-    if (aiWorkspace_->statusHiddenForPage) {
-        statusBar()->setVisible(aiWorkspace_->statusWasVisible);
-        aiWorkspace_->statusHiddenForPage = false;
-    }
+    ReleaseAgentHosts(*aiWorkspace_, *this, [this] {
+        if (workspacePages_) ShowBaseWorkspace();
+        else {
+            if (aiWorkspace_ && aiWorkspace_->stack) aiWorkspace_->stack->setCurrentWidget(Dock());
+            Dock()->show();
+        }
+    });
     if (const auto current = CurrentModule()) UndoStackChanged(*current);
     aiWorkspace_->presenting = false;
     SyncAssistantAction();
