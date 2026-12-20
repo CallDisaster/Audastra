@@ -18,6 +18,8 @@
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/Plugins/CoreSlots.h"
 
+#include <QTimer>
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFrame>
@@ -63,7 +65,7 @@ ObjectModule::ObjectModule(QtProject::EditorProject& project)
         objectFieldModel_->SetContext(project_->standardCatalog_.get(), project_->objectFieldSchema_.get());
         UpdateObjectReferenceEntries();
         // 打开地图期间不在这里重排列表：绑定末尾会选第一类重新显示（SelectFirstType），这里先显示一遍是白做。
-        if (project_->mapOpening_ > 0) return;
+        if (project_->mapOpening_ > 0) { DeferCatalogRedraw(); return; }
         ShowObjectType(currentObjectType_);
         UpdateObjectFieldControls();
     });
@@ -565,8 +567,22 @@ void ObjectModule::RememberSelection() {
     }
 }
 
+void ObjectModule::DeferCatalogRedraw() {
+    if (catalogRedrawDeferred_) return;
+    catalogRedrawDeferred_ = true;
+    QTimer::singleShot(100, this, &ObjectModule::FlushDeferredCatalogRedraw);
+}
+
+void ObjectModule::FlushDeferredCatalogRedraw() {
+    if (!catalogRedrawDeferred_ || !page_) return;
+    if (project_->mapOpening_ > 0) { QTimer::singleShot(100, this, &ObjectModule::FlushDeferredCatalogRedraw); return; }
+    ShowObjectType(currentObjectType_);
+    UpdateObjectFieldControls();
+}
+
 void ObjectModule::ShowObjectType(int index) {
     War3Map::RunLog::SlowScope slowScope("物编页：显示类别列表");
+    catalogRedrawDeferred_ = false;
     if (newObjectPicker_) newObjectPicker_->hide();
     if (index < 0 || index >= static_cast<int>(project_->objectDocuments_.size())) {
         return;

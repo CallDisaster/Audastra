@@ -379,7 +379,7 @@ std::chrono::milliseconds SlowThreshold() noexcept {
 namespace {
 std::atomic<std::thread::id> guiThread{};
 std::mutex guiActivityMutex;
-std::vector<std::string_view> guiActivity;
+std::vector<std::string> guiActivity;
 } // namespace
 
 void MarkGuiThread() noexcept {
@@ -390,7 +390,7 @@ bool EnterGuiActivity(std::string_view what) noexcept {
     if (guiThread.load(std::memory_order_acquire) != std::this_thread::get_id()) return false;
     try {
         std::lock_guard lock(guiActivityMutex);
-        guiActivity.push_back(what);
+        guiActivity.emplace_back(what);
         return true;
     } catch (...) {
         return false;
@@ -400,14 +400,14 @@ bool EnterGuiActivity(std::string_view what) noexcept {
 void LeaveGuiActivity(std::string_view what) noexcept {
     try {
         std::lock_guard lock(guiActivityMutex);
-        // 提前结束的计时段可能不按嵌套顺序离开：删掉最后一个同名项。
+        // 提前结束的计时段可能不按嵌套顺序离开：删掉最后一个同名项（同名项内容相同，删哪个都一样）。
         for (auto it = guiActivity.rbegin(); it != guiActivity.rend(); ++it) {
-            if (it->data() == what.data() && it->size() == what.size()) { guiActivity.erase(std::next(it).base()); break; }
+            if (*it == what) { guiActivity.erase(std::next(it).base()); break; }
         }
     } catch (...) {}
 }
 
-std::vector<std::string_view> GuiActivity() {
+std::vector<std::string> GuiActivity() {
     std::lock_guard lock(guiActivityMutex);
     return guiActivity;
 }

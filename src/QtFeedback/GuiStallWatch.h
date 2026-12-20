@@ -51,7 +51,7 @@ private:
     void Watch(std::stop_token stop) {
         bool stalled = false;
         std::int64_t stallStart = 0;
-        std::vector<std::string_view> seen;
+        std::vector<std::string> seen;
         std::unique_lock lock(mutex_);
         while (!stop.stop_requested()) {
             wake_.wait_for(lock, std::chrono::milliseconds(50), [&stop] { return stop.stop_requested(); });
@@ -61,8 +61,8 @@ private:
             if (gap >= threshold_.count()) {
                 if (!stalled) { stalled = true; stallStart = beat; seen.clear(); }
                 try {
-                    for (const auto what : RunLog::GuiActivity())
-                        if (std::find(seen.begin(), seen.end(), what) == seen.end() && seen.size() < 24) seen.push_back(what);
+                    for (auto& what : RunLog::GuiActivity())
+                        if (std::find(seen.begin(), seen.end(), what) == seen.end() && seen.size() < 24) seen.push_back(std::move(what));
                 } catch (...) {}
                 continue;
             }
@@ -70,7 +70,7 @@ private:
             stalled = false;
             try {
                 std::string steps;
-                for (const auto what : seen) { if (!steps.empty()) steps += " > "; steps += what; }
+                for (const auto& what : seen) { if (!steps.empty()) steps += " > "; steps += what; }
                 RunLog::Info("卡顿", "界面线程卡住 " + std::to_string(beat - stallStart) + " 毫秒；期间："
                     + (steps.empty() ? std::string("未标记的步骤") : steps));
             } catch (...) {}

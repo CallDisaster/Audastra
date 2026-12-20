@@ -6,6 +6,10 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
 
 using namespace War3Map;
 using namespace FeedbackFixtures;
@@ -133,6 +137,31 @@ void ErrorReportPackage(const fs::path& root) {
     Require(!Feedback::WriteErrorReport("relative.zip", input).Succeeded(), "relative targets are refused");
 }
 
+// 界面活动名按内容保存：临时拼出的名字在计时段结束、原字符串析构后仍能被看门狗正确读出。
+void GuiActivityKeepsTemporaryNames() {
+    RunLog::MarkGuiThread();
+    std::vector<std::string> during;
+    {
+        auto name = std::make_unique<std::string>(std::string("Agent 工具：") + std::string(64, 'x'));
+        RunLog::SlowScope scope(*name);
+        name.reset(); // 原字符串先析构（模拟看门狗稍后才读）
+        during = RunLog::GuiActivity();
+    }
+    Require(during.size() == 1 && during.front() == std::string("Agent 工具：") + std::string(64, 'x'),
+        "activity names are copied, not referenced");
+    Require(RunLog::GuiActivity().empty(), "leaving removes the copied name by content");
+    {
+        RunLog::SlowScope outer("外层");
+        RunLog::SlowScope inner(std::string("内层-") + "拼接");
+        const auto nested = RunLog::GuiActivity();
+        Require(nested.size() == 2 && nested[0] == "外层" && nested[1] == "内层-拼接", "nested names keep their order");
+    }
+    bool recordedElsewhere = true;
+    std::thread([&recordedElsewhere] { recordedElsewhere = RunLog::EnterGuiActivity("后台"); }).join();
+    Require(!recordedElsewhere, "other threads are not recorded");
+    Require(RunLog::GuiActivity().empty(), "all scopes left");
+}
+
 } // namespace
 
 int main() {
@@ -143,6 +172,7 @@ int main() {
     try {
         RunLogLifecycle(root);
         ErrorReportPackage(root);
+        GuiActivityKeepsTemporaryNames();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         fs::remove_all(root, ignored);
