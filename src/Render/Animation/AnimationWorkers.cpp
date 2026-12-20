@@ -155,6 +155,10 @@ std::uint32_t AnimationTaskParallelism() noexcept {
     const auto cores = std::thread::hardware_concurrency();
     return cores > 3 ? std::min(cores - 2, 8u) : 1u;
 }
+std::uint32_t AnimationLoadParallelism() noexcept {
+    if (const auto threads = parallelismOverride.load(std::memory_order_relaxed)) return threads;
+    return std::max(1u, std::thread::hardware_concurrency() - (std::thread::hardware_concurrency() > 1 ? 1u : 0u));
+}
 void LowerCurrentThreadPriority() noexcept {
 #ifdef _WIN32
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);

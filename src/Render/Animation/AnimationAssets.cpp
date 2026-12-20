@@ -84,8 +84,7 @@ TexturePrefetch PrefetchTextures(std::span<const ModelTextureCandidate> candidat
     TexturePrefetch output;
     if (workersUsed) *workersUsed = 0;
     if (candidates.empty() || !limits.loadReaderFactory || !decodedCeiling) return output;
-    const unsigned hardware = std::max(1u, std::thread::hardware_concurrency());
-    unsigned workers = limits.loadWorkers ? limits.loadWorkers : std::max(1u, hardware - 1);
+    unsigned workers = limits.loadWorkers ? limits.loadWorkers : AnimationLoadParallelism();
     workers = static_cast<unsigned>(std::min<std::size_t>(workers, candidates.size()));
     if (workersUsed) *workersUsed = workers;
     struct Slot {
