@@ -383,7 +383,13 @@ void AgentWindowTests::toolLifecycleDetailsAndNavigation() {
     QVERIFY(!window.findChild<QTreeWidget*>(QStringLiteral("agentChangeDetails")));
     auto* changeRow = window.findChild<QWidget*>(QStringLiteral("agentInlineChanges"));
     QVERIFY(changeRow);
-    // 失败的调用让所在工具组保持展开，改动行可直接展开。
+    // 工具行加改动行共两行：段落收成一行汇总（失败只写在汇总上，不自动展开）；作者展开后改动行可直接展开。
+    auto* groupToggle = window.findChild<QToolButton*>(QStringLiteral("agentToolGroupToggle"));
+    QVERIFY(groupToggle);
+    QVERIFY(!changeRow->isVisibleTo(conversation->widget()));
+    auto* groupState = window.findChild<QLabel*>(QStringLiteral("agentToolGroupState"));
+    QVERIFY(groupState && groupState->text().contains(QStringLiteral("失败")));
+    groupToggle->click();
     QVERIFY(changeRow->isVisibleTo(conversation->widget()));
     auto* changeToggle = changeRow->findChild<QToolButton*>(QStringLiteral("agentChangeToggle"));
     QVERIFY(changeToggle);

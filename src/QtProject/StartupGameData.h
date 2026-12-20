@@ -37,6 +37,12 @@ inline void StartStartupGameDataPrefetch(std::filesystem::path toolRoot, std::fi
     });
 }
 
+// 只等预读做完、不取走：进程退出前调用，避免工作线程跨进静态对象析构。
+inline void WaitStartupGameDataPrefetch() {
+    auto& pending = StartupGameDataDetail::Pending();
+    if (pending.valid()) pending.wait();
+}
+
 // 等预读做完并取走；没有预读或预读失败时返回空。
 inline std::optional<StartupGameData> TakeStartupGameData() {
     auto& pending = StartupGameDataDetail::Pending();

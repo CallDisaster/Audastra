@@ -62,6 +62,8 @@ ObjectModule::ObjectModule(QtProject::EditorProject& project)
         if (!page_) return;
         objectFieldModel_->SetContext(project_->standardCatalog_.get(), project_->objectFieldSchema_.get());
         UpdateObjectReferenceEntries();
+        // 打开地图期间不在这里重排列表：绑定末尾会选第一类重新显示（SelectFirstType），这里先显示一遍是白做。
+        if (project_->mapOpening_ > 0) return;
         ShowObjectType(currentObjectType_);
         UpdateObjectFieldControls();
     });

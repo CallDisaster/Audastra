@@ -22,6 +22,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QCoreApplication>
 #include <QLibraryInfo>
@@ -76,7 +77,30 @@ void StartRunLog(const QStringList& arguments) {
     previousMessageHandler = qInstallMessageHandler(RunLogMessages);
 }
 
+// 启动预读与窗口创建并行（StartupGameData.h）：游戏目录与 UI 根按随后实际生效的来源取，命令行优先，
+// 正常启动时再看本机设置。取用时还会核对，不一致就丢掉照常现读，所以这里取错只会少省时间，不会用错数据。
+void StartGameDataPrefetch(const QStringList& arguments, bool readSettings) {
+    const auto option = [&arguments](const QString& name) {
+        const qsizetype at = arguments.indexOf(name);
+        return at >= 0 && at + 1 < arguments.size() ? std::filesystem::path(arguments[at + 1].toStdWString()) : std::filesystem::path{};
+    };
+    auto gameRoot = option(QStringLiteral("--game-root"));
+    auto toolRoot = option(QStringLiteral("--ui-root"));
+    if (readSettings) {
+        const QSettings settings;
+        if (gameRoot.empty()) gameRoot = std::filesystem::path(settings.value(QStringLiteral("war3/gameRoot")).toString().toStdWString());
+        if (toolRoot.empty()) toolRoot = std::filesystem::path(settings.value(QStringLiteral("ui/dataRoot")).toString().toStdWString());
+    }
+    if (!toolRoot.empty()) {
+        toolRoot = AppDetail::NormalizeUiDataRoot(toolRoot);
+        if (!AppDetail::HasUiCatalogConfig(toolRoot)) toolRoot.clear();
+    }
+    War3Map::QtProject::StartStartupGameDataPrefetch(std::move(toolRoot), std::move(gameRoot));
+}
+
 int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
+    // 预读没被取走就退出时（参数错、探针提前返回）先等它做完，不让工作线程跨进静态对象析构。
+    const auto prefetchJoin = qScopeGuard([] { War3Map::QtProject::WaitStartupGameDataPrefetch(); });
     const QStringList arguments = application.arguments();
     const auto profileIndex = arguments.indexOf(QStringLiteral("--settings-profile"));
     QString settingsProfile;
@@ -434,6 +458,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         }
         if (captureUiRequested)
             War3Map::UiKit::ApplyApplicationFont(War3Map::UiKit::LoadFonts(War3Map::UiKit::DefaultFontDirectory()));
+        if (!startupCapture) StartGameDataPrefetch(arguments, false);
         MainWindow probeWindow(startupCapture ? MainWindow::StartupMode::StartupProbe : MainWindow::StartupMode::HeadlessProbe);
         probeWindow.SetSaveInProcessOnly(saveInProcessOnly);
         if (staticModelsWorldProbe) probeWindow.SetWorldStaticModelsOnly(true); // 必须早于打开地图：后台预读会先启动模型准备。
@@ -660,28 +685,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         War3Map::QtApp::StartManagedPluginStartup();
         pluginStartup.armed = true;
     }
-    {
-        // 启动预读与窗口创建并行：游戏目录与 UI 根按随后实际生效的来源取（命令行优先，正常模式再看本机设置）。
-        // 取用时再核对，不一致就丢掉照常现读，所以这里取错只会少省时间，不会用错数据。
-        const auto option = [&arguments](const QString& name) {
-            const qsizetype at = arguments.indexOf(name);
-            return at >= 0 && at + 1 < arguments.size() ? std::filesystem::path(arguments[at + 1].toStdWString()) : std::filesystem::path{};
-        };
-        auto prefetchGameRoot = option(QStringLiteral("--game-root"));
-        auto prefetchToolRoot = option(QStringLiteral("--ui-root"));
-        if (!isolatedRun) {
-            const QSettings settings;
-            if (prefetchGameRoot.empty())
-                prefetchGameRoot = std::filesystem::path(settings.value(QStringLiteral("war3/gameRoot")).toString().toStdWString());
-            if (prefetchToolRoot.empty())
-                prefetchToolRoot = std::filesystem::path(settings.value(QStringLiteral("ui/dataRoot")).toString().toStdWString());
-        }
-        if (!prefetchToolRoot.empty()) {
-            prefetchToolRoot = AppDetail::NormalizeUiDataRoot(prefetchToolRoot);
-            if (!AppDetail::HasUiCatalogConfig(prefetchToolRoot)) prefetchToolRoot.clear();
-        }
-        War3Map::QtProject::StartStartupGameDataPrefetch(std::move(prefetchToolRoot), std::move(prefetchGameRoot));
-    }
+    StartGameDataPrefetch(arguments, !isolatedRun);
     MainWindow window(isolatedRun ? MainWindow::StartupMode::HeadlessProbe : MainWindow::StartupMode::Normal);
     window.SetSaveInProcessOnly(saveInProcessOnly);
     // 与探针共用会话级 UI 根；不改作者全局设置，旧版目录同样由 Catalog 解析。
