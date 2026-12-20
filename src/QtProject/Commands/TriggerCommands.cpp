@@ -815,6 +815,11 @@ void TriggerGraphSnapshotUndoCommand::Apply(bool forward) {
         return;
     }
     project_->ObserveTriggerEdit();
+    // 到达状态的指纹刚算过：QUndoStack 在命令返回后才移动位置并发出 indexChanged，主窗口观察者按同一位置
+    // 复用这个值，不再把整份触发器重新编码散列一遍（与代码编辑命令相同的做法；位置不符时照常重算）。
+    if (project_->triggerUndoStack_)
+        if (auto arriving = project_->ObservedTriggerFingerprint())
+            project_->OfferKnownTriggerFingerprint(project_->triggerUndoStack_->index() + (forward ? 1 : -1), std::move(*arriving));
     emit project_->TriggerDocumentChanged();
 }
 
