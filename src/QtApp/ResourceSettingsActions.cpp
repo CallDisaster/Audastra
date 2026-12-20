@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 #include "../QtCommon/DiagnosticTimings.h"
 #include "AppHelpers.h"
+#include "StartupGameData.h"
 #include "AssetsModule.h"
 #include "MapEntitiesModule.h"
 #include "ObjectModule.h"
@@ -145,6 +146,18 @@ void MainWindow::LoadGameRootFromSettings() {
         10000);
 }
 
+void MainWindow::RefreshWorldEditStringsAfterGameRoot() {
+    auto prefetched = War3Map::QtProject::TakeStartupGameData();
+    if (!prefetched) {
+        project_->RefreshWorldEditStrings();
+        return;
+    }
+    // 预读时取的游戏目录与 UI 根必须就是现在生效的来源；否则丢掉，按原流程现读。
+    if (prefetched->strings.gameRoot == project_->war3GameRoot_ && prefetched->strings.toolRoot == project_->UiToolRoot())
+        War3Map::QtProject::StagePreparedProjectObjectCatalog(*project_, std::move(prefetched->catalog));
+    project_->RefreshWorldEditStringsUsing(std::move(prefetched->strings));
+}
+
 bool MainWindow::ApplyGameRoot(const std::filesystem::path& war3Root, bool announce) {
     // 先校验。
     auto validation = War3Map::Game::GameDataSource::Validate(war3Root);
@@ -170,7 +183,7 @@ bool MainWindow::ApplyGameRoot(const std::filesystem::path& war3Root, bool annou
     project_->war3GameRoot_ = war3Root;
     {
         War3Map::QtCommon::DiagnosticTimingScope timing("game-root-strings-and-catalog");
-        project_->RefreshWorldEditStrings();
+        RefreshWorldEditStringsAfterGameRoot();
     }
     {
         War3Map::QtCommon::DiagnosticTimingScope timing("game-root-object-module");

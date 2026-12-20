@@ -433,6 +433,8 @@ private:
     void LoadUiDataRootFromSettings();
     void LoadGameRootFromSettings();
     bool ApplyGameRoot(const std::filesystem::path& war3Root, bool announce);
+    // 挂上游戏目录后换字符串表：优先采用启动时后台预读的字符串表与游戏物编目录（来源一致才用）。
+    void RefreshWorldEditStringsAfterGameRoot();
     void ValidateWorkspace();
     void ExportCandidate();
     void UpdateExportAvailability();

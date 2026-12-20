@@ -7,6 +7,7 @@
 #include "Widgets/ObjectResourcePicker.h"
 #include "War3MapCore/ObjectData/ObjectTypes.h"
 
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QStringList>
@@ -208,6 +209,10 @@ private:
     QLabel* objectPreviewName_ = nullptr;
     QLabel* objectPreviewSource_ = nullptr;
     QVector<QtApp::ObjectViewEntry> objectViewEntries_;
+    // 类别:rawcode → objectViewEntries_ 下标（同键取第一个，与原来的顺序查找一致）。表格每次绘制都要按行查名称和图标，
+    // 原来每行都顺序扫描全部对象，大图上排序、筛选、滚动都会卡。
+    QHash<QString, qsizetype> objectViewIndex_;
+    [[nodiscard]] const QtApp::ObjectViewEntry* FindObjectViewEntry(const QString& kind, const QString& id) const;
     std::array<QString, 7> lastSelectedObject_; // 每个分类记住上次选中的 rawcode
     int currentObjectType_ = 0;
     // 上次在页面上建引用表时的地图变更通知序号、目录与图标源；换目录、换文档、重置页面时作废。

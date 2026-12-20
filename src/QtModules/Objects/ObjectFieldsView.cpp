@@ -125,6 +125,12 @@ void ObjectModule::UpdateObjectReferenceEntries() {
     War3Map::RunLog::SlowScope slowScope("物编页：更新引用目录");
     QVector<ObjectViewEntry> standardEntries;
     objectViewEntries_ = QtApp::BuildObjectViewEntries(*project_, &standardEntries);
+    objectViewIndex_.clear();
+    objectViewIndex_.reserve(objectViewEntries_.size());
+    for (qsizetype index = 0; index < objectViewEntries_.size(); ++index) {
+        const QString key = objectViewEntries_[index].kind + QChar(':') + objectViewEntries_[index].id;
+        if (!objectViewIndex_.contains(key)) objectViewIndex_.insert(key, index);
+    }
     if (objectFieldModel_) {
         const QPointer<QtProject::EditorProject> project(project_);
         objectFieldModel_->SetWriteGate([project] {

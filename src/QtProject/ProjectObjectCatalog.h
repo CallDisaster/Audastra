@@ -19,6 +19,8 @@ private:
     friend PreparedProjectObjectCatalog PrepareProjectObjectCatalog(
         const MpqWorkspace&, const std::filesystem::path&,
         std::shared_ptr<const Game::WorldEditStrings>);
+    friend PreparedProjectObjectCatalog PrepareGameObjectCatalog(
+        const std::filesystem::path&, std::shared_ptr<const Game::WorldEditStrings>);
     friend void StagePreparedProjectObjectCatalog(EditorProject&, PreparedProjectObjectCatalog);
     friend Status EnsureProjectObjectCatalog(EditorProject&, bool);
 };
@@ -31,6 +33,9 @@ private:
 [[nodiscard]] PreparedProjectObjectCatalog PrepareProjectObjectCatalog(
     const MpqWorkspace& readOnlyArchive, const std::filesystem::path& gameRoot,
     std::shared_ptr<const Game::WorldEditStrings> strings);
+// 没有打开地图时只由游戏目录组成的目录（启动时用）；复用时要求工程仍没有任何地图来源。
+[[nodiscard]] PreparedProjectObjectCatalog PrepareGameObjectCatalog(
+    const std::filesystem::path& gameRoot, std::shared_ptr<const Game::WorldEditStrings> strings);
 void StagePreparedProjectObjectCatalog(EditorProject& project, PreparedProjectObjectCatalog prepared);
 void DiscardPreparedProjectObjectCatalog(EditorProject& project) noexcept;
 

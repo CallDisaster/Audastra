@@ -20,6 +20,7 @@
 #include "HelpDialog.h"
 
 #include <QAction>
+#include <QTimer>
 #include <QActionGroup>
 #include <QColor>
 #include <QCoreApplication>
@@ -164,10 +165,16 @@ void MainWindow::BuildHeader() {
     globalSearch_->setMinimumWidth(130);
     globalSearch_->setMaximumWidth(230);
     globalSearch_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    connect(globalSearch_, &QLineEdit::textChanged, this, [this](const QString& text) {
+    // 停止输入 200 毫秒后再筛选：物编与触发器目录每次筛选都要过一遍全部行，逐字筛选在大图上会卡住输入。
+    auto* searchDelay = new QTimer(globalSearch_);
+    searchDelay->setSingleShot(true);
+    searchDelay->setInterval(200);
+    connect(searchDelay, &QTimer::timeout, this, [this] {
+        const QString text = globalSearch_->text();
         objectsModule_->SetSearchText(text);
         triggersModule_->SetSearchText(text);
     });
+    connect(globalSearch_, &QLineEdit::textChanged, searchDelay, [searchDelay] { searchDelay->start(); });
     header->AddWidget(globalSearch_);
     header->AddSeparator();
 

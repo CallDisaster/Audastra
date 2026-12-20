@@ -254,7 +254,8 @@ private:
     [[nodiscard]] QString InstanceDiagnosticText(const Services::WorldSelectionVersion& expected,
         const MapData::PlacementId& id) const;
     // 当前地图文档：有编辑会话时取其快照（含未保存的摆放/区域/镜头修改）。
-    [[nodiscard]] std::optional<MapDocument> CurrentDocument() const;
+    // 当前地图文档的只读共享快照（编辑会话内容没变时复用同一份，不重新解析）。
+    [[nodiscard]] std::shared_ptr<const MapDocument> CurrentDocument() const;
     // 文档编辑/撤销/重做：静态路径原位重排；动画场景重建一次新身份与静态包。
     // 临时拖动和播放只传动态矩阵。区域/镜头叠加与选择一并更新。
     void RefreshPlacements();

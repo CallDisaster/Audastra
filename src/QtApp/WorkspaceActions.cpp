@@ -389,8 +389,9 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
             binding.catalog = War3Map::QtProject::PrepareProjectObjectCatalog(*binding.session, gameRoot, strings);
         else if (binding.readOnly && prepareCatalog)
             binding.catalog = War3Map::QtProject::PrepareProjectObjectCatalog(*binding.readOnly, gameRoot, strings);
-        // 交互基线不持有来源租约（否则作者用其它工具改这张图会被挡住）。
-        if (binding.session) binding.session->ReleaseSourceCaptureLease();
+        // 来源租约留到界面线程绑定完（编辑起点、运行设置等都要按成员核对来源）再放：
+        // 否则每读一个不在快照里的成员都要把整张地图重新散列一遍（大图每次一秒多）。
+        // 打开结束（成功或失败）都会放掉，作者之后用其它工具改这张图不会被挡住。
         if (triggerParse.valid()) {
             War3Map::QtCommon::DiagnosticTimingScope triggerWait("open-trigger-wait");
             binding.triggers = triggerParse.get();
@@ -413,6 +414,13 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
     const std::filesystem::path workDir(binding.workspace->path().toStdWString());
     const QPointer<MainWindow> liveWindow(this);
     const QPointer<War3Map::QtProject::EditorProject> liveProject(project_.get());
+    // 交互基线不持有来源租约（否则作者用其它工具改这张图会被挡住）：打开流程结束时一定放掉。
+    const auto* openedSession = binding.session.get();
+    const auto releaseLease = qScopeGuard([liveProject, &binding, openedSession] {
+        if (binding.session) binding.session->ReleaseSourceCaptureLease();
+        if (openedSession && liveProject && liveProject->archiveSession_.get() == openedSession)
+            liveProject->archiveSession_->ReleaseSourceCaptureLease();
+    });
     War3Map::QtCommon::DiagnosticTimingScope bindTiming("open-bind-workspace");
     const bool openedOk = OpenWorkspacePathImpl(workDir, &binding);
     bindTiming.Finish();

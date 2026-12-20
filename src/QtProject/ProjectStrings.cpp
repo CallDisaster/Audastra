@@ -18,20 +18,20 @@ std::filesystem::path EditorProject::UiToolRoot() const {
     return extraIconDir_;
 }
 
-std::shared_ptr<const Game::WorldEditStrings> EditorProject::CurrentWorldEditStrings() {
-    const auto toolRoot = UiToolRoot();
-    if (worldEditStrings_ && toolRoot == worldEditStringsToolRoot_ && war3GameRoot_ == worldEditStringsGameRoot_) {
-        return worldEditStrings_;
-    }
+EditorProject::PreparedWorldEditStrings EditorProject::PrepareWorldEditStrings(
+    const std::filesystem::path& toolRoot, const std::filesystem::path& gameRoot) {
+    PreparedWorldEditStrings prepared;
+    prepared.toolRoot = toolRoot;
+    prepared.gameRoot = gameRoot;
     Game::WorldEditStringSources sources;
     sources.toolRoot = toolRoot;
     std::optional<Game::GameDataSource> game;
-    if (!war3GameRoot_.empty()) {
-        auto mounted = Game::GameDataSource::Mount(war3GameRoot_);
+    if (!gameRoot.empty()) {
+        auto mounted = Game::GameDataSource::Mount(gameRoot);
         if (mounted.Succeeded() && mounted.value) game.emplace(std::move(*mounted.value));
     }
     sources.game = game ? &*game : nullptr;
-    worldEditStrings_ = std::make_shared<const Game::WorldEditStrings>(Game::LoadWorldEditStrings(sources));
+    prepared.strings = std::make_shared<const Game::WorldEditStrings>(Game::LoadWorldEditStrings(sources));
     // 声音通道与 EAX 名称随同一次游戏挂载读取，名称用刚载入的字符串表；读不到时为空表，界面只显示原值。
     Game::SoundTables tables;
     if (game) {
@@ -40,10 +40,21 @@ std::shared_ptr<const Game::WorldEditStrings> EditorProject::CurrentWorldEditStr
             if (!data.Succeeded() || !data.value || data.value->size() > 2u * 1024u * 1024u) return std::nullopt;
             return std::string(reinterpret_cast<const char*>(data.value->data()), data.value->size());
         };
-        if (const auto data = text("UI\\WorldEditData.txt")) tables.channels = Game::ParseSoundChannels(*data, worldEditStrings_.get());
-        if (const auto data = text("UI\\SoundInfo\\EAXDefs.slk")) tables.eaxSettings = Game::ParseSoundEaxSettings(*data, worldEditStrings_.get());
+        if (const auto data = text("UI\\WorldEditData.txt")) tables.channels = Game::ParseSoundChannels(*data, prepared.strings.get());
+        if (const auto data = text("UI\\SoundInfo\\EAXDefs.slk")) tables.eaxSettings = Game::ParseSoundEaxSettings(*data, prepared.strings.get());
     }
-    soundTables_ = std::make_shared<const Game::SoundTables>(std::move(tables));
+    prepared.soundTables = std::make_shared<const Game::SoundTables>(std::move(tables));
+    return prepared;
+}
+
+std::shared_ptr<const Game::WorldEditStrings> EditorProject::CurrentWorldEditStrings() {
+    const auto toolRoot = UiToolRoot();
+    if (worldEditStrings_ && toolRoot == worldEditStringsToolRoot_ && war3GameRoot_ == worldEditStringsGameRoot_) {
+        return worldEditStrings_;
+    }
+    auto prepared = PrepareWorldEditStrings(toolRoot, war3GameRoot_);
+    worldEditStrings_ = std::move(prepared.strings);
+    soundTables_ = std::move(prepared.soundTables);
     worldEditStringsToolRoot_ = toolRoot;
     worldEditStringsGameRoot_ = war3GameRoot_;
     return worldEditStrings_;
@@ -60,6 +71,19 @@ void EditorProject::ApplyWorldEditStrings(Trigger::UiCatalog& catalog) {
 
 void EditorProject::RefreshWorldEditStrings() {
     RefreshWorldEditStringsFrom(worldEditStrings_);
+}
+
+void EditorProject::RefreshWorldEditStringsUsing(PreparedWorldEditStrings prepared) {
+    auto previous = worldEditStrings_;
+    // 后台任务还在读共享目录时不换表，交给 RefreshWorldEditStringsFrom 的延后重试（届时按当前来源现读）。
+    if (uiCatalogBackgroundReaders_ == 0 && prepared.strings && prepared.soundTables
+        && prepared.toolRoot == UiToolRoot() && prepared.gameRoot == war3GameRoot_) {
+        worldEditStrings_ = std::move(prepared.strings);
+        soundTables_ = std::move(prepared.soundTables);
+        worldEditStringsToolRoot_ = std::move(prepared.toolRoot);
+        worldEditStringsGameRoot_ = std::move(prepared.gameRoot);
+    }
+    RefreshWorldEditStringsFrom(std::move(previous));
 }
 
 void EditorProject::RefreshWorldEditStringsFrom(std::shared_ptr<const Game::WorldEditStrings> previous) {

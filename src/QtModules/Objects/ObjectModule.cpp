@@ -533,15 +533,18 @@ void ObjectModule::BuildPage() {
     }
     objectListModel_->SetPresentationResolver([this](const ObjectRecord& record) {
         if (showRawFields_->isChecked()) return std::make_pair(U8(record.key.rawcode), QIcon{});
-        for (const auto& entry : objectViewEntries_) {
-            if (entry.id == U8(record.key.rawcode) && entry.kind == Kind(record.key.type))
-                return std::make_pair(entry.name, project_->iconProvider_->IconForTexture(entry.iconPath));
-        }
+        if (const auto* entry = FindObjectViewEntry(Kind(record.key.type), U8(record.key.rawcode)))
+            return std::make_pair(entry->name, project_->iconProvider_->IconForTexture(entry->iconPath));
         const auto shown = ResolveProjectObjectPresentation(*project_, record.key);
         return std::make_pair(shown.name, project_->iconProvider_->IconForTexture(shown.iconPath));
     });
 }
 
+
+const QtApp::ObjectViewEntry* ObjectModule::FindObjectViewEntry(const QString& kind, const QString& id) const {
+    const auto found = objectViewIndex_.constFind(kind + QChar(':') + id);
+    return found == objectViewIndex_.constEnd() || *found >= objectViewEntries_.size() ? nullptr : &objectViewEntries_[*found];
+}
 
 void ObjectModule::RememberSelection() {
     // 切换分类和解除文档引用前都按稳定 rawcode 记忆，不保留会随模型重置失效的行号。
@@ -635,14 +638,11 @@ void ObjectModule::ShowSelectedObject() {
         document,
         object == nullptr ? nullptr : &object->key);
     if (object != nullptr && objectSourceTabs_ && objectSourceTabs_->currentIndex() == 1) {
-        for (const auto& entry : objectViewEntries_) {
-            if (entry.id == U8(object->key.rawcode) && entry.kind == Kind(object->key.type)) {
-                objectPreviewName_->setText(showRawFields_->isChecked() ? entry.id : entry.name);
-                objectPreviewSource_->setText(tr("%1 · %2").arg(entry.id, entry.description));
-                objectPreviewSource_->setToolTip(entry.details.join(QChar('\n')));
-                objectPreviewIcon_->setPixmap(project_->iconProvider_->IconForTexture(entry.iconPath).pixmap(64, 64));
-                break;
-            }
+        if (const auto* entry = FindObjectViewEntry(Kind(object->key.type), U8(object->key.rawcode))) {
+            objectPreviewName_->setText(showRawFields_->isChecked() ? entry->id : entry->name);
+            objectPreviewSource_->setText(tr("%1 · %2").arg(entry->id, entry->description));
+            objectPreviewSource_->setToolTip(entry->details.join(QChar('\n')));
+            objectPreviewIcon_->setPixmap(project_->iconProvider_->IconForTexture(entry->iconPath).pixmap(64, 64));
         }
     }
     RebuildObjectFieldCategories();

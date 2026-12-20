@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <limits>
 #include <optional>
 #include <span>
@@ -401,6 +402,9 @@ public:
     // 仅在候选已通过回读并成为新的归档基线后调用；保留撤销历史。
     void CommitSaved(const MapDocument& saved);
     [[nodiscard]] MapDocument Snapshot() const;
+    // 与 Snapshot 内容相同的只读共享快照：成员内容没变时复用同一份已解析文档，不再每次复制并重新解析全部成员。
+    // 可以跨线程持有；会话之后的编辑不会改动已取得的快照。
+    [[nodiscard]] std::shared_ptr<const MapDocument> SharedSnapshot() const;
     // 与有界Snapshot相同的成员/W3I选择，只计wire字节，不复制正文或解析。
     // 来源不可读/歧义仍失败；供调用者在对象解析前预收实际容量。
     [[nodiscard]] Result<std::size_t> SnapshotByteSize(MapDataKind kind) const;
@@ -605,6 +609,12 @@ private:
     std::array<std::optional<std::vector<std::byte>>, 7> current_{};
     // 无法建立可写原生基线的成员仍属于来源；快照不能把损坏、歧义或只读成员改称缺失。
     std::array<std::optional<MapMemberState>, 7> preservedSources_{};
+    // 成员内容（current_ / preservedSources_）每次改写后换一个全局唯一的戳；快照缓存按戳判断是否仍有效。
+    void TouchContent() noexcept;
+    std::uint64_t contentStamp_ = 0;
+    mutable std::mutex snapshotCacheMutex_;
+    mutable std::shared_ptr<const MapDocument> snapshotCache_;
+    mutable std::uint64_t snapshotCacheStamp_ = 0;
     std::vector<std::shared_ptr<const Command>> history_;
     // 真保存边界的历史前缀身份。Qt Replay追加inverse，不能只比较cursor数字。
     std::shared_ptr<const Command> terrainJournalSavedBoundary_;

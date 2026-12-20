@@ -139,6 +139,7 @@ MapDataEditSession::MapDataEditSession(const MapDocument& source) {
         current_[i] = original_[i];
         if (!original_[i] && member.state != MapDataState::Missing) preservedSources_[i] = member;
     }
+    TouchContent();
     if (source.Doodads()) specialDoodads_ = std::make_shared<const std::vector<SpecialDoodadPlacement>>(source.Doodads()->specialDoodads);
     else if (states_[Index(MapDataKind::Doodads)] == MapDataState::Missing)
         specialDoodads_ = std::make_shared<const std::vector<SpecialDoodadPlacement>>();
@@ -292,6 +293,7 @@ Status MapDataEditSession::CommitCommand(Command value, const std::function<Stat
     history_.push_back(command);
     for (std::size_t i = 0; i < command->changes.size(); ++i)
         current_[Index(command->changes[i].kind)].swap(next[i]);
+    TouchContent();
     terrain_ = std::move(nextTerrain);
     if (command->resizeAfter) {
         if (!savedResizeState_) savedResizeState_ = command->resizeBefore;
@@ -862,6 +864,7 @@ void MapDataEditSession::Restore(const Command& command, bool forward) {
         *(nextRestrictions ? nextRestrictions : pathingRestrictions_));
     for (std::size_t i = 0; i < command.changes.size(); ++i)
         current_[Index(command.changes[i].kind)].swap(next[i]);
+    TouchContent();
     terrain_ = std::move(nextTerrain);
     if (targetResize) { resizeState_ = targetResize; pathingProtected_ = TerrainHistoryProtected(targetResize.get()); }
     if (targetDraft) {
@@ -949,7 +952,9 @@ MapDataEditSession::MapDataEditSession(const MapDataEditSession& source, SaveSna
       realtimePathingUnavailable_(source.realtimePathingUnavailable_), realtimePathingBuilder_(source.realtimePathingBuilder_),
       realtimePathingBinding_(source.realtimePathingBinding_),
       pathingProtected_(source.pathingProtected_), pathingRestrictions_(source.pathingRestrictions_),
-      originalPathingRestrictions_(source.originalPathingRestrictions_) {}
+      originalPathingRestrictions_(source.originalPathingRestrictions_) {
+    TouchContent();
+}
 
 std::shared_ptr<const MapDataEditSession> MapDataEditSession::FreezeForSave() const {
     // 不复制Undo历史/回执地址；快照只读且与前台共享不可变地形和私有special状态。
@@ -971,6 +976,7 @@ MapDataEditSession::MapDataEditSession(const MapDataEditSession& source, Texture
         original_[index] = source.original_[index]; current_[index] = source.current_[index];
         preservedSources_[index] = source.preservedSources_[index];
     }
+    TouchContent();
 }
 
 Result<std::shared_ptr<const MapDataEditSession>> MapDataEditSession::FreezeForTerrainTextureSlot(
@@ -1110,6 +1116,7 @@ void MapDataEditSession::CommitSavedBaseline(const MapDocument& saved,
     pathingRestrictions_.swap(restrictions);
     states_.swap(states);
     preservedSources_.swap(preservedSources);
+    TouchContent();
     terrainOriginal_ = terrain_;
     savedBoundsState_ = boundsState_;
     savedStartLocations_ = startLocations_;
@@ -1421,7 +1428,18 @@ std::string MapDataEditSession::TerrainJournalStateFingerprint() const {
     return hash.Succeeded() && hash.value ? required + *hash.value : std::string{};
 }
 
+void MapDataEditSession::TouchContent() noexcept {
+    static std::atomic<std::uint64_t> nextStamp{1};
+    contentStamp_ = nextStamp.fetch_add(1, std::memory_order_relaxed);
+}
+
 MapDocument MapDataEditSession::Snapshot() const {
+    return *SharedSnapshot();
+}
+
+std::shared_ptr<const MapDocument> MapDataEditSession::SharedSnapshot() const {
+    std::lock_guard lock(snapshotCacheMutex_);
+    if (snapshotCache_ && snapshotCacheStamp_ == contentStamp_) return snapshotCache_;
     MapDocument document;
     for (std::size_t i = 0; i < current_.size(); ++i) {
         if (current_[i]) document.members_[i].sources.push_back({memberNames_[i], *current_[i]});
@@ -1433,7 +1451,9 @@ MapDocument MapDataEditSession::Snapshot() const {
         // 不可编辑来源的状态、原始字节和原诊断仍是最初捕获的事实；不重复追加诊断。
         if (!current_[i] && preservedSources_[i]) document.members_[i] = *preservedSources_[i];
     }
-    return document;
+    snapshotCache_ = std::make_shared<const MapDocument>(std::move(document));
+    snapshotCacheStamp_ = contentStamp_;
+    return snapshotCache_;
 }
 
 Result<MapDocument> MapDataEditSession::Snapshot(MapDataKind kind, std::size_t maximumBytes) const {

@@ -9,7 +9,7 @@
 bool MainWindow::OpenGameResources(const std::filesystem::path& path) {
     if (!project_->iconProvider_->SetGameRoot(path)) return false;
     project_->war3GameRoot_ = path;
-    project_->RefreshWorldEditStrings();
+    RefreshWorldEditStringsAfterGameRoot();
     objectsModule_->RefreshStandardCatalog(false); // 同 ApplyGameRoot：目录已随字符串表载入
     entitiesModule_->Refresh();
     project_->RefreshUiIconMappings();

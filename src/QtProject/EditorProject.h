@@ -296,6 +296,17 @@ public:
     // 游戏目录或数据根变化后调用：重新挂到当前目录，变化时发出 WorldEditStringsChanged。
     void RefreshWorldEditStrings();
     void RefreshWorldEditStringsFrom(std::shared_ptr<const Game::WorldEditStrings> previous);
+    // 字符串表与声音表的纯输入载入（不读工程状态），可在工作线程提前做；启动时与窗口创建并行。
+    struct PreparedWorldEditStrings {
+        std::filesystem::path toolRoot;
+        std::filesystem::path gameRoot;
+        std::shared_ptr<const Game::WorldEditStrings> strings;
+        std::shared_ptr<const Game::SoundTables> soundTables;
+    };
+    [[nodiscard]] static PreparedWorldEditStrings PrepareWorldEditStrings(
+        const std::filesystem::path& toolRoot, const std::filesystem::path& gameRoot);
+    // 提前载入的表与当前数据根、游戏目录一致时直接采用，再按 RefreshWorldEditStrings 的规则通知；不一致时照常现读。
+    void RefreshWorldEditStringsUsing(PreparedWorldEditStrings prepared);
 
     // UI 函数库两层启用（UiLibraryState.cpp）。全局设置按数据根保存在本机设置中，不修改 config。
     struct ParsedTriggers {

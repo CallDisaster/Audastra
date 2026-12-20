@@ -1113,10 +1113,10 @@ void WorldModule::StartStaticModels(std::uint64_t generation, QString animationR
     worker->start(QThread::LowPriority);
 }
 
-std::optional<MapDocument> WorldModule::CurrentDocument() const {
-    if (project_.mapEdits_) return project_.mapEdits_->Snapshot();
-    if (project_.mapDocument_) return *project_.mapDocument_;
-    return std::nullopt;
+std::shared_ptr<const MapDocument> WorldModule::CurrentDocument() const {
+    if (project_.mapEdits_) return project_.mapEdits_->SharedSnapshot();
+    if (project_.mapDocument_) return std::make_shared<const MapDocument>(*project_.mapDocument_);
+    return nullptr;
 }
 
 void WorldModule::CaptureAuxiliary(const MapDocument& document) {
@@ -1130,7 +1130,7 @@ void WorldModule::RefreshBuildingSplats(bool rebindParent, const MapDocument* ca
     if (!buildingSplatPresenter_ || !viewport_ || !terrain_ || !page_ || generation_ == 0) return;
     // 只由初次模型接收、正式文档编辑/显隐、地形接收和主roster完成调用。
     // 不在动画Changed、UpdateOverlay或鼠标镜头路径捕获整张表。
-    auto ownedDocument = capturedDocument ? std::optional<MapDocument>{} : CurrentDocument();
+    auto ownedDocument = capturedDocument ? std::shared_ptr<const MapDocument>{} : CurrentDocument();
     const auto* document = capturedDocument ? capturedDocument : ownedDocument ? &*ownedDocument : nullptr;
     if (!document || !RefreshSelectionContext() || !worldSelection_.Version()) return;
     const auto version = *worldSelection_.Version();
@@ -1178,9 +1178,7 @@ void WorldModule::RefreshPlacements() {
     };
     auto started = WorldInstanceNowNs();
     const auto capturedStamp = snapshotStamp();
-    auto capturedDocument = CurrentDocument();
-    const auto auxiliaryDocument = capturedDocument
-        ? std::make_shared<const MapDocument>(std::move(*capturedDocument)) : nullptr;
+    const auto auxiliaryDocument = CurrentDocument();
     refresh.snapshotNs = WorldInstanceNowNs() - started;
     started = WorldInstanceNowNs();
     if (auxiliaryDocument) CaptureAuxiliary(*auxiliaryDocument);
@@ -1223,7 +1221,7 @@ void WorldModule::RefreshPlacements() {
         // 来源身份不完整时保留新捕获路径，Stage内部的receipt/SHA/谱系校验不变。
         refresh.reusedSnapshot = auxiliaryDocument && project_.archiveSession_
             && !project_.archiveSession_->SourceSha256().empty() && capturedStamp == snapshotStamp();
-        std::optional<MapDocument> recaptured;
+        std::shared_ptr<const MapDocument> recaptured;
         const auto* document = auxiliaryDocument ? &*auxiliaryDocument : nullptr;
         if (!refresh.reusedSnapshot) {
             const auto currentStamp = snapshotStamp();

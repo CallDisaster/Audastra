@@ -183,6 +183,7 @@ Result<ProjectObjectCatalogSources> CaptureProjectObjectCatalogSources(const Edi
 struct PreparedProjectObjectCatalog::State {
     const MapArchiveSession* archive = nullptr; // 仅比身份，不解引用。
     const MpqWorkspace* readOnly = nullptr;     // 同上；与 archive 二选一。
+    bool gameOnly = false;                      // 只有游戏目录（启动时还没打开地图）。
     std::string archiveSha;
     std::filesystem::path archivePath;
     std::filesystem::path gameRoot;
@@ -213,6 +214,20 @@ PreparedProjectObjectCatalog PrepareProjectObjectCatalog(const MpqWorkspace& rea
     state->gameRoot = gameRoot; state->strings = std::move(strings);
     // 与 CaptureProjectObjectCatalogSources 在只读工作区上的选择一致：只读归档 + 游戏，不叠目录。
     Services::ObjectCatalogSources source; source.readOnlyArchive = &readOnlyArchive; source.gameRoot = gameRoot;
+    ObjectData::CatalogLoadOptions options; options.strings = state->strings.get();
+    state->loaded = Services::LoadEffectiveObjectCatalog(source, options);
+    PreparedProjectObjectCatalog result; result.state_ = std::move(state);
+    return result;
+}
+
+PreparedProjectObjectCatalog PrepareGameObjectCatalog(const std::filesystem::path& gameRoot,
+    std::shared_ptr<const Game::WorldEditStrings> strings) {
+    QtCommon::DiagnosticTimingScope timing("prepare-game-object-catalog");
+    auto state = std::make_shared<PreparedProjectObjectCatalog::State>();
+    state->gameOnly = true;
+    state->gameRoot = gameRoot; state->strings = std::move(strings);
+    // 与 CaptureProjectObjectCatalogSources 在没有任何地图来源时的选择一致：只有游戏目录。
+    Services::ObjectCatalogSources source; source.gameRoot = gameRoot;
     ObjectData::CatalogLoadOptions options; options.strings = state->strings.get();
     state->loaded = Services::LoadEffectiveObjectCatalog(source, options);
     PreparedProjectObjectCatalog result; result.state_ = std::move(state);
@@ -282,7 +297,9 @@ Status EnsureProjectObjectCatalog(EditorProject& project, bool force) {
         && project.readOnlyArchive_ && prepared.state_->readOnly == project.readOnlyArchive_.get()
         && prepared.state_->archiveSha == project.readOnlyArchive_->SourceSha256()
         && prepared.state_->archivePath == project.readOnlyArchive_->SourcePath();
-    const bool preparedMatches = !force && (preparedArchive || preparedReadOnly)
+    const bool preparedGameOnly = prepared.state_ && prepared.state_->gameOnly && !project.archiveSession_
+        && !project.readOnlyArchive_ && !project.directorySnapshot_;
+    const bool preparedMatches = !force && (preparedArchive || preparedReadOnly || preparedGameOnly)
         && prepared.state_->gameRoot == project.war3GameRoot_ && prepared.state_->strings == strings
         && !project.campaignScope_ && assets.imports.empty() && assets.edits.empty()
         && !project.sourceChangeSuspected_ && !project.sourceChangeConfirmed_;

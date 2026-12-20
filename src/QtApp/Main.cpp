@@ -36,6 +36,8 @@
 
 #include "War3MapCore/Feedback/RunLog.h"
 #include "GuiStallWatch.h"
+#include "AppHelpers.h"
+#include "StartupGameData.h"
 #include "ErrorReportEnvironment.h"
 #include "AudastraVersion.generated.h"
 
@@ -657,6 +659,28 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     if (!isolatedRun) {
         War3Map::QtApp::StartManagedPluginStartup();
         pluginStartup.armed = true;
+    }
+    {
+        // 启动预读与窗口创建并行：游戏目录与 UI 根按随后实际生效的来源取（命令行优先，正常模式再看本机设置）。
+        // 取用时再核对，不一致就丢掉照常现读，所以这里取错只会少省时间，不会用错数据。
+        const auto option = [&arguments](const QString& name) {
+            const qsizetype at = arguments.indexOf(name);
+            return at >= 0 && at + 1 < arguments.size() ? std::filesystem::path(arguments[at + 1].toStdWString()) : std::filesystem::path{};
+        };
+        auto prefetchGameRoot = option(QStringLiteral("--game-root"));
+        auto prefetchToolRoot = option(QStringLiteral("--ui-root"));
+        if (!isolatedRun) {
+            const QSettings settings;
+            if (prefetchGameRoot.empty())
+                prefetchGameRoot = std::filesystem::path(settings.value(QStringLiteral("war3/gameRoot")).toString().toStdWString());
+            if (prefetchToolRoot.empty())
+                prefetchToolRoot = std::filesystem::path(settings.value(QStringLiteral("ui/dataRoot")).toString().toStdWString());
+        }
+        if (!prefetchToolRoot.empty()) {
+            prefetchToolRoot = AppDetail::NormalizeUiDataRoot(prefetchToolRoot);
+            if (!AppDetail::HasUiCatalogConfig(prefetchToolRoot)) prefetchToolRoot.clear();
+        }
+        War3Map::QtProject::StartStartupGameDataPrefetch(std::move(prefetchToolRoot), std::move(prefetchGameRoot));
     }
     MainWindow window(isolatedRun ? MainWindow::StartupMode::HeadlessProbe : MainWindow::StartupMode::Normal);
     window.SetSaveInProcessOnly(saveInProcessOnly);
