@@ -283,7 +283,11 @@ void MainWindow::WriteRecovery() {
     // 没有本会话可信回执的既存文件不能覆盖；SHA 的核验由 Store 在工作线程执行。
     if (target.empty() || (!expected && QFileInfo::exists(Path(target))))
         target = std::filesystem::path((dir + "/" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".forge").toStdWString());
-    auto prepared = project_->PrepareProjectSave(target, true, expected);
+    auto prepared = [&] {
+        // 界面线程上取快照：大图上若慢，运行日志和卡顿记录会写明是这一步。
+        War3Map::RunLog::SlowScope slow("恢复副本：准备快照");
+        return project_->PrepareProjectSave(target, true, expected);
+    }();
     if (!prepared.Succeeded() || !prepared.value) {
         project_->AddDiagnostics(prepared.diagnostics); retry(); return;
     }
