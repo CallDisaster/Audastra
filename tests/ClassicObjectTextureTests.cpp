@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <iostream>
@@ -318,13 +319,76 @@ void TestParticleReplacementSource() {
         CheckBlpSource(*scene, files.values.at("textures\\surface.blp"));
     }
 }
+// 场景逐项相同：贴图（路径、尺寸、像素与各级 mip）、层的贴图下标、来源身份顺序与警告。
+void RequireSameScene(const AnimatedModelScene& left, const AnimatedModelScene& right, const char* message) {
+    const auto& l = left.geometry; const auto& r = right.geometry;
+    Require(l.textures.size() == r.textures.size() && l.layers.size() == r.layers.size()
+        && l.untexturedLayers == r.untexturedLayers && l.instances.size() == r.instances.size(), message);
+    for (std::size_t i = 0; i < l.textures.size(); ++i) {
+        const auto& a = l.textures[i]; const auto& b = r.textures[i];
+        Require(Key(a.path) == Key(b.path) && a.width == b.width && a.height == b.height && a.rgba == b.rgba
+            && a.additionalMips.size() == b.additionalMips.size(), message);
+        for (std::size_t m = 0; m < a.additionalMips.size(); ++m) Require(a.additionalMips[m].rgba == b.additionalMips[m].rgba, message);
+    }
+    for (std::size_t i = 0; i < l.layers.size(); ++i) Require(l.layers[i].textureIndex == r.layers[i].textureIndex, message);
+    Require(left.sources.size() == right.sources.size(), message);
+    for (std::size_t i = 0; i < left.sources.size(); ++i)
+        Require(Key(left.sources[i].virtualPath) == Key(right.sources[i].virtualPath)
+            && left.sources[i].sourceLayer == right.sources[i].sourceLayer
+            && left.sources[i].contentDigest == right.sources[i].contentDigest, message);
+    Require(l.warnings.size() == r.warnings.size(), message);
+    for (std::size_t i = 0; i < l.warnings.size(); ++i) Require(l.warnings[i].code == r.warnings[i].code, message);
+}
+
+// 加载预读（多个线程各用独立读取器读、解贴图，再按原顺序串行合并）与不预读逐项相同，与线程数无关；
+// 已预读的贴图不再经主读取器读第二遍，物编替换先试的缺失 TGA 仍由主读取器照常核对。
+void TestLoadPrefetchMatchesSerial() {
+    Files files;
+    files.Add("a.mdx", Model("Textures\A.blp")); files.Add("b.mdx", Model("Textures\B.blp"));
+    files.Add("c.mdx", Model("Textures\C.blp", false, false));
+    files.Add("Textures\A.blp", Blp(10)); files.Add("Textures\B.blp", Blp(20)); files.Add("Textures\C.blp", Blp(30));
+    files.Add("Textures\RA.tga", Tga(40)); files.Add("Textures\RB.blp", Blp(50));
+    files.Add(TeamColorTexture(0), Blp(60)); files.Add(TeamColorTexture(3), Blp(70));
+    files.Add("Textures\Surface.blp", Blp(80));
+    std::vector<AnimationInstanceSpec> specs;
+    auto a = Spec("a.mdx", 1); a.model.replaceableTexture = "Textures\RA.blp"; specs.push_back(a);
+    auto b = Spec("b.mdx", 2); b.model.replaceableTexture = "Textures\RB.blp"; specs.push_back(b);
+    auto c0 = Spec("c.mdx", 3); c0.model.teamColor = 0; specs.push_back(c0);
+    auto c3 = Spec("c.mdx", 4); c3.model.teamColor = 3; specs.push_back(c3);
+    specs.push_back(Spec("a.mdx", 5));
+    auto limits = InteractiveAnimationPreviewLimits(); limits.retainUnsupportedStatic = true;
+    const auto serial = Good(ModelAnimationService::Create({7, 1, "original-prefetch"}, specs, files.Reader(), limits));
+    Require(serial->Scene()->geometry.textures.size() >= 6, "fixture must reach exact, object and team colour textures");
+    // 预读读取器只读不计数，可在多个线程里同时使用。
+    const auto values = files.values;
+    std::atomic<unsigned> opened{0};
+    limits.loadReaderFactory = [&values, &opened]() {
+        ++opened;
+        return Result<AnimationResourceReader>::Success([&values](std::string_view path, std::uint64_t maximum) {
+            const auto found = values.find(Key(path));
+            if (found == values.end()) return Result<AnimationResource>::Failure("Test", "RESOURCE_NOT_FOUND", std::string(path));
+            if (found->second.bytes.size() > maximum)
+                return Result<AnimationResource>::Failure("Test", "ANIMATION_RESOURCE_BUDGET", "原创资源超过预算");
+            return Result<AnimationResource>::Success(found->second);
+        });
+    };
+    for (const unsigned workers : {1u, 4u}) {
+        limits.loadWorkers = workers; opened = 0; files.reads.clear();
+        const auto prefetched = Good(ModelAnimationService::Create({7, 1, "original-prefetch"}, specs, files.Reader(), limits));
+        Require(opened == workers, "each prefetch thread opens its own reader");
+        RequireSameScene(*serial->Scene(), *prefetched->Scene(), "prefetched load must equal the serial load");
+        Require(files.reads[Key("Textures\A.blp")] == 0 && files.reads[Key("Textures\RB.blp")] == 0
+            && files.reads[Key(TeamColorTexture(3))] == 0, "prefetched bytes are delivered without a second main read");
+        Require(files.reads[Key("Textures\RB.tga")] == 1, "the missing preferred TGA is still checked by the main reader");
+    }
+}
 } // namespace
 
 int main() {
     try {
         TestCandidateSourceOrder(); TestFailureBoundaries(); TestSceneEntryAndCache();
-        TestAnimationPreparedSources(); TestParticleReplacementSource();
-        std::cout << "classic_object_texture_sources=1 exact_texs_unchanged=1 prepared_source_identity=1 particles=1\n";
+        TestAnimationPreparedSources(); TestParticleReplacementSource(); TestLoadPrefetchMatchesSerial();
+        std::cout << "classic_object_texture_sources=1 exact_texs_unchanged=1 prepared_source_identity=1 particles=1 load_prefetch=1\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n'; return 1;

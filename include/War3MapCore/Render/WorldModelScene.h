@@ -316,6 +316,16 @@ using ModelDecodedTextureProvider = std::function<std::shared_ptr<const ModelTex
     std::span<const ModelInstanceRequest> requests, const ModelFileReader& read,
     const ModelGeometryProvider& assets, const WorldModelLimits& limits = {},
     std::span<const BakedModelMesh> baked = {}, const ModelDecodedTextureProvider& decoded = {});
+// 加载时并行预读、解码贴图的候选：按与 BuildAnimatedModelGeometry 相同的路径与尺寸规则（模型 TEXS、
+// 队伍色、物编替换、表面材质），列出去重后的（请求路径、是否物编替换、尺寸上限）。可能多于实际用到的
+// （未被几何引用的 TEXS 也列入），只决定哪些贴图提前解码，不改变构建结果。
+struct ModelTextureCandidate {
+    std::string path;
+    bool objectReplacement = false;
+    std::uint32_t dimension = 0;
+};
+[[nodiscard]] std::vector<ModelTextureCandidate> CollectModelTextureCandidates(
+    std::span<const ModelInstanceRequest> requests, const ModelGeometryProvider& assets, const WorldModelLimits& limits);
 
 constexpr std::uint32_t kBakedInstance = UINT32_MAX;
 

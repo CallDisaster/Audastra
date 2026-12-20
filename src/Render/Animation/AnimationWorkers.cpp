@@ -99,10 +99,8 @@ private:
         insideAnimationTask = false;
     }
     void Loop() noexcept {
-#ifdef _WIN32
         // 与动画工作线程同级（低于普通），不抢界面与绘制线程。
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#endif
+        LowerCurrentThreadPriority();
         std::unique_lock lock(mutex_);
         for (;;) {
             Job* job = nullptr;
@@ -156,6 +154,11 @@ std::uint32_t AnimationTaskParallelism() noexcept {
     if (const auto threads = parallelismOverride.load(std::memory_order_relaxed)) return threads;
     const auto cores = std::thread::hardware_concurrency();
     return cores > 3 ? std::min(cores - 2, 8u) : 1u;
+}
+void LowerCurrentThreadPriority() noexcept {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
 }
 
 void RunAnimationTasks(std::uint32_t tasks, const std::function<void(std::uint32_t)>& task) noexcept {

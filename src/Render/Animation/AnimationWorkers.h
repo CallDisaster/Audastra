@@ -28,4 +28,6 @@ void AnimationJitter(AnimationJitterSite site) noexcept;
 
 // 本机可同时运行的动画任务数（含调用线程）：保留两个核心给界面和绘制，至多 8。
 [[nodiscard]] std::uint32_t AnimationTaskParallelism() noexcept;
+// 把当前线程降到低于普通优先级（加载辅助线程用，不抢界面与绘制线程）。
+void LowerCurrentThreadPriority() noexcept;
 } // namespace War3Map::Render

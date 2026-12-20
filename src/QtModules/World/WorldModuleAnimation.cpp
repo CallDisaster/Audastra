@@ -1514,6 +1514,8 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             limits.maxAssetBytes=2048ull*1024*1024;
             // 贴图用满总量时仍给 sampler / 绑定留出位置：多出的贴图逐张降级，不让整个场景加载失败。
             limits.geometry.textureMetadataReserveBytes=16ull*1024*1024;
+            // 贴图在多个线程里预读、解码，再按原顺序串行合并：结果与线程数无关，也与不预读时相同。
+            limits.loadReaderFactory=WorldPrefetchReaderFactory(sources, work->source);
             const auto read=[&](auto path,auto maximum){return work->source->ReadAnimationResource(path,maximum);};
             phase.reset(); phase.emplace("world-models-service-create");
             auto service=Render::ModelAnimationService::Create({epoch,revision,sources.archiveSha},specs,read,limits,

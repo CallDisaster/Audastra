@@ -108,6 +108,11 @@ private:
 // 直接 Open(sources) 相同。verified 只读取其打开后不再改变的身份字段，可与它所在线程的读取并行。
 [[nodiscard]] Result<std::unique_ptr<WorldResourceReader>> OpenWorldResourceReader(
     const WorldTerrainSources& sources, const WorldResourceReader* verified);
+// 模型加载并行预读贴图用的读取器工厂（AnimationLimits::loadReaderFactory）：每次调用凭 verified 免散列打开一个
+// 新读取器，只交给调用线程用；verified 为空或身份不符时不预读（不为每个线程各散列一遍整张地图）。
+// 会话磁盘覆盖文件要由主读取器登记变化监视，这些读取器读到时拒绝，留给主读取器照常读。
+[[nodiscard]] std::function<Result<Render::AnimationResourceReader>()> WorldPrefetchReaderFactory(
+    WorldTerrainSources sources, std::shared_ptr<const WorldResourceReader> verified);
 // water 非空时取 Water.slk 的水面样式；blight 非空时按 UI/WorldEditData.txt 的
 // [TileSets] 映射取主 tileset 的荒芜 atlas（可被地图导入覆写）；先核验局部遮罩 alpha。
 // 缺失或遮罩无效时输出空值及警告，由网格显式近似。

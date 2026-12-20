@@ -569,6 +569,29 @@ Result<std::unique_ptr<WorldResourceReader>> OpenWorldResourceReader(
     return WorldResourceReader::Open(sources);
 }
 
+std::function<Result<Render::AnimationResourceReader>()> WorldPrefetchReaderFactory(
+    WorldTerrainSources sources, std::shared_ptr<const WorldResourceReader> verified) {
+    using Reader = Render::AnimationResourceReader;
+    return [sources = std::move(sources), verified = std::move(verified)]() -> Result<Reader> {
+        if (!verified) return Result<Reader>::Failure("World", "WORLD_PREFETCH_UNVERIFIED", "没有已校验的读取器，不预读。");
+        auto opened = WorldResourceReader::Open(sources, verified.get());
+        if (!opened.Succeeded()) return {std::nullopt, std::move(opened.diagnostics)};
+        std::shared_ptr<WorldResourceReader> reader(std::move(*opened.value));
+        return Result<Reader>::Success([reader](std::string_view path, std::uint64_t maxBytes) -> Result<Render::AnimationResource> {
+            auto value = reader->ReadAnimationResource(path, maxBytes);
+            if (value.Succeeded()) {
+                // 来源层 "...|session:<磁盘路径>" 是会话磁盘覆盖文件；"|session:owned" 是内存正文，可以代读。
+                const std::string_view layer = value.value->sourceLayer;
+                const auto at = layer.find("|session:");
+                if (at != std::string_view::npos && layer.substr(at) != "|session:owned")
+                    return Result<Render::AnimationResource>::Failure("World", "WORLD_PREFETCH_SESSION_FILE",
+                        "会话磁盘覆盖文件由主读取器读取并登记监视。");
+            }
+            return value;
+        });
+    };
+}
+
 Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const WorldTerrainSources& sources,
     const WorldResourceReader* verifiedSource, OpenTimings* timings) {
     using Reader = std::unique_ptr<WorldResourceReader>;

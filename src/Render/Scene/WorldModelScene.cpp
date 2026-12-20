@@ -19,6 +19,7 @@
 #include <optional>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace War3Map::Render {
@@ -1059,6 +1060,38 @@ Result<WorldModelScene> BuildAnimatedModelGeometry(std::span<const ModelInstance
         if (!status.Succeeded()) return {std::nullopt, std::move(status.diagnostics)};
     }
     return builder.Finish();
+}
+
+std::vector<ModelTextureCandidate> CollectModelTextureCandidates(std::span<const ModelInstanceRequest> requests,
+    const ModelGeometryProvider& assets, const WorldModelLimits& limits) {
+    std::vector<ModelTextureCandidate> output;
+    if (!assets) return output;
+    std::unordered_set<std::string> seen;
+    std::unordered_map<std::string, std::shared_ptr<const MdxModel>> models;
+    const auto add = [&](const std::string& path, bool objectReplacement, std::uint32_t dimension) {
+        if (path.empty()) return;
+        auto key = std::string(objectReplacement ? "object:" : "exact:") + PathKey(path) + "|" + std::to_string(dimension);
+        if (seen.insert(std::move(key)).second) output.push_back({path, objectReplacement, dimension});
+    };
+    for (const auto& request : requests) {
+        if (request.ownedStaticAsset) continue;
+        // 与 Builder::Parse 相同：按模型路径键向已编译资产查询。
+        const auto modelKey = PathKey(request.modelPath);
+        auto found = models.find(modelKey);
+        if (found == models.end()) found = models.emplace(modelKey, assets(modelKey).model).first;
+        if (!found->second) continue;
+        const bool surface = DrawsModelSurface(request);
+        const auto dimension = surface ? ModelTextureDimensionCap(limits) : limits.maxTextureDimension;
+        for (const auto& texture : found->second->textures)
+            add(ModelTexturePath(texture, request), texture.replaceableId >= 3, dimension);
+        if (surface) {
+            const auto& material = *request.surfaceMaterial;
+            for (const auto* path : {&material.normalPath, &material.ormPath, &material.detailNormalPath,
+                     &material.detailOrmPath, &material.detailAlbedoPath})
+                add(*path, false, ModelTextureDimensionCap(limits));
+        }
+    }
+    return output;
 }
 
 bool ReplaceModelInstances(WorldModelScene& scene, std::span<const ModelInstanceRequest> previous,
