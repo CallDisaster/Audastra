@@ -1,5 +1,5 @@
 qt_add_executable(audastra-diagnostic-timings-tests DiagnosticTimingsTests.cpp)
-target_link_libraries(audastra-diagnostic-timings-tests PRIVATE Qt6::Core)
+target_link_libraries(audastra-diagnostic-timings-tests PRIVATE War3MapEditor::Core Qt6::Core)
 target_compile_options(audastra-diagnostic-timings-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME qt-diagnostic-timings COMMAND audastra-diagnostic-timings-tests)
 set_tests_properties(qt-diagnostic-timings PROPERTIES TIMEOUT 30
