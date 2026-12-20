@@ -35,6 +35,7 @@
 #include <QSysInfo>
 
 #include "War3MapCore/Feedback/RunLog.h"
+#include "GuiStallWatch.h"
 #include "ErrorReportEnvironment.h"
 #include "AudastraVersion.generated.h"
 
@@ -89,6 +90,8 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     // --safe-mode：第三方插件不加载，内置插件（core 除外）的入口本次也关掉；数据通路照跑。
     War3Map::QtApp::ApplyPluginSafeModeArgument(arguments.contains(QStringLiteral("--safe-mode")));
     War3Map::QtCommon::ConfigureDiagnosticTimings(arguments.contains(QStringLiteral("--diagnostic-timings")));
+    // 界面卡顿超过半秒就把卡住的时长和当时所在的步骤写进运行日志（启动阶段的卡顿也算）。
+    const War3Map::QtFeedback::GuiStallWatch stallWatch(&application);
     if (War3Map::QtCommon::DiagnosticTimingsEnabled())
         War3Map::DiagnosticTrace::Configure([](std::string_view event) {
             War3Map::QtCommon::DiagnosticTimingEvent(std::string(event) + ";thread="

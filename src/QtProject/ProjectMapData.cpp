@@ -115,23 +115,12 @@ Result<std::vector<std::byte>> EditorProject::ReadMapMember(const std::string& n
     const auto fail = [](std::string message) {
         return Result<std::vector<std::byte>>::Failure("MapData", "MAP_MEMBER_UNAVAILABLE", std::move(message));
     };
-    if (archiveSession_) {
-        if (archiveSession_->HasMember(name)) return archiveSession_->ReadMember(name);
-        // 命名快照未列出不等于不存在；按准确名字在同一可信源租约内读取，不补进命名清单。
-        const std::array<std::string, 1> names{name};
-        ArchiveExactMemberLimits limits; // 共用硬上限：单成员及总计均为 64 MiB。
-        limits.memberCount = 1;
-        auto captured = archiveSession_->CaptureExactMembers(names, limits);
-        if (!captured.Succeeded() || !captured.value) return {{}, std::move(captured.diagnostics)};
-        auto& member = captured.value->front();
-        if (!member.present) return fail("当前地图没有 " + name + "。");
-        return Result<std::vector<std::byte>>::Success(std::move(member.bytes));
-    }
+    if (archiveSession_) return ReadArchiveSessionMember(*archiveSession_, name);
     if (readOnlyArchive_) {
         std::error_code error;
         if (sourceArchivePath_.empty() || !std::filesystem::equivalent(sourceArchivePath_, readOnlyArchive_->SourcePath(), error) || error)
             return fail("当前地图路径与只读来源绑定不一致，不能读取 " + name + "。");
-        return readOnlyArchive_->ReadMember(name, name == "war3map.wpm" ? 64ULL * 1024 * 1024 + 16 : 64ULL * 1024 * 1024);
+        return ReadReadOnlyArchiveMember(*readOnlyArchive_, name);
     }
     if (!sourceArchivePath_.empty()) return fail("地图归档会话不可用，不能从另一来源推测 " + name + "。");
     if (!directorySnapshot_) return fail("当前工作区缺少可信来源快照，不能读取 " + name + "。");
@@ -139,6 +128,24 @@ Result<std::vector<std::byte>> EditorProject::ReadMapMember(const std::string& n
     if (projectRoot_.empty() || !std::filesystem::equivalent(projectRoot_, directorySnapshot_->Snapshot().root, error) || error)
         return fail("当前工作区路径与来源快照不一致，不能读取 " + name + "。");
     return ReadWorkspaceMember(*directorySnapshot_, name);
+}
+
+Result<std::vector<std::byte>> EditorProject::ReadArchiveSessionMember(MapArchiveSession& session, const std::string& name) {
+    if (session.HasMember(name)) return session.ReadMember(name);
+    // 命名快照未列出不等于不存在；按准确名字在同一可信源租约内读取，不补进命名清单。
+    const std::array<std::string, 1> names{name};
+    ArchiveExactMemberLimits limits; // 共用硬上限：单成员及总计均为 64 MiB。
+    limits.memberCount = 1;
+    auto captured = session.CaptureExactMembers(names, limits);
+    if (!captured.Succeeded() || !captured.value) return {{}, std::move(captured.diagnostics)};
+    auto& member = captured.value->front();
+    if (!member.present)
+        return Result<std::vector<std::byte>>::Failure("MapData", "MAP_MEMBER_UNAVAILABLE", "当前地图没有 " + name + "。");
+    return Result<std::vector<std::byte>>::Success(std::move(member.bytes));
+}
+
+Result<std::vector<std::byte>> EditorProject::ReadReadOnlyArchiveMember(const MpqWorkspace& archive, const std::string& name) {
+    return archive.ReadMember(name, name == "war3map.wpm" ? 64ULL * 1024 * 1024 + 16 : 64ULL * 1024 * 1024);
 }
 
 Result<std::vector<std::byte>> EditorProject::ReadWorkspaceMember(const DirectoryWorkspace& workspace, const std::string& name) {

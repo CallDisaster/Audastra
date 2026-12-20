@@ -35,16 +35,20 @@ void MainWindow::RefreshRuntimeCompatibility() {
     const auto tool = project_->compilerDataRoot_.empty() ? project_->UiToolRoot() : project_->compilerDataRoot_;
     const auto ui = project_->compilerDataRoot_.empty() ? project_->ResolveUiDataRoot() : project_->compilerDataRoot_;
     const auto directory = project_->sourceArchivePath_.empty() ? project_->projectRoot_ : project_->sourceArchivePath_.parent_path();
-    const auto catalog = *project_->uiCatalog_;
+    // 后台直接持有同一份目录（大图上整份复制要一秒多）；读完之前工程不在原处改它的字符串表。
+    const std::shared_ptr<const War3Map::Trigger::UiCatalog> catalog = project_->uiCatalog_;
+    const QPointer<War3Map::QtProject::EditorProject> readerProject(project_.get());
+    ++readerProject->uiCatalogBackgroundReaders_;
     using Result = War3Map::Result<War3Map::Services::MapRuntimeCompatibility>;
     auto result = std::make_shared<Result>();
     auto* worker = QThread::create([=] {
-        try { *result = War3Map::Services::QueryMapRuntimeLibraryCompatibility(settings, sources, tool, ui, directory, catalog); }
+        try { *result = War3Map::Services::QueryMapRuntimeLibraryCompatibility(settings, sources, tool, ui, directory, *catalog); }
         catch (...) { *result = Result::Failure("MapRuntime", "RUNTIME_LIBRARY_QUERY_FAILED", "无法核对当前函数库与地图运行库；保存时仍会重新检查。"); }
     });
     runtimeCompatibilityRunning_ = true;
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);
-    connect(worker, &QThread::finished, this, [this, result, settings, generation, serial] {
+    connect(worker, &QThread::finished, this, [this, result, settings, generation, serial, readerProject] {
+        if (readerProject) --readerProject->uiCatalogBackgroundReaders_;
         runtimeCompatibilityRunning_ = false;
         if (runtimeCompatibilitySerial_ != serial || project_->editRevision_.Generation() != generation) {
             QTimer::singleShot(0, this, &MainWindow::RefreshRuntimeCompatibility); return;

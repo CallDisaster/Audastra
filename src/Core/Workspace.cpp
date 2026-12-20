@@ -5,7 +5,10 @@
 #include "War3MapCore/ProjectSaveControl.h"
 
 #include <Windows.h>
+#include "War3MapCore/Parallel.h"
+
 #include <algorithm>
+#include <optional>
 #include <sstream>
 #include <system_error>
 
@@ -51,13 +54,24 @@ Result<WorkspaceSnapshot> Scan(const std::filesystem::path& requestedRoot, const
             "Unable to enumerate workspace: " + error.message());
     }
 
+    // 先按枚举顺序列出文件，再并行散列；失败按原来的逐个顺序判定（先到的文件、先散列后大小再时间）。
+    struct Entry {
+        std::filesystem::path path;
+        WorkspaceFile file;
+        bool sizeFailed = false;
+        bool timeFailed = false;
+        std::optional<Result<std::string>> hash;
+    };
+    std::vector<Entry> entries;
+    std::optional<Result<WorkspaceSnapshot>> stopped;
     for (; iterator != end; iterator.increment(error)) {
-        if (control && !control->Checkpoint(ProjectSaveStage::Verify)) return {{}, ProjectSaveCancelledStatus().diagnostics};
+        if (control && !control->Checkpoint(ProjectSaveStage::Verify)) { stopped.emplace(Result<WorkspaceSnapshot>{{}, ProjectSaveCancelledStatus().diagnostics}); break; }
         if (error) {
-            return Result<WorkspaceSnapshot>::Failure(
+            stopped.emplace(Result<WorkspaceSnapshot>::Failure(
                 "Workspace",
                 "WORKSPACE_ENUMERATION_FAILED",
-                "Unable to enumerate workspace: " + error.message());
+                "Unable to enumerate workspace: " + error.message()));
+            break;
         }
 
         const auto relative = iterator->path().lexically_relative(root);
@@ -68,47 +82,71 @@ Result<WorkspaceSnapshot> Scan(const std::filesystem::path& requestedRoot, const
             continue;
         }
         if (iterator->is_symlink(error)) {
-            return Result<WorkspaceSnapshot>::Failure(
+            stopped.emplace(Result<WorkspaceSnapshot>::Failure(
                 "Workspace",
                 "WORKSPACE_SYMLINK_REJECTED",
-                "Workspace contains a symbolic link or junction: " + relative.string());
+                "Workspace contains a symbolic link or junction: " + relative.string()));
+            break;
         }
         if (!iterator->is_regular_file(error)) {
             continue;
         }
         if (error) {
-            return Result<WorkspaceSnapshot>::Failure(
+            stopped.emplace(Result<WorkspaceSnapshot>::Failure(
                 "Workspace",
                 "WORKSPACE_FILE_STATUS_FAILED",
-                "Unable to read workspace entry status: " + relative.string());
+                "Unable to read workspace entry status: " + relative.string()));
+            break;
         }
 
-        auto hash = Sha256File(iterator->path(), control);
-        if (!hash.Succeeded()) {
+        Entry entry;
+        entry.path = iterator->path();
+        entry.file.relativePath = relative;
+        entry.file.size = iterator->file_size(error);
+        entry.sizeFailed = static_cast<bool>(error);
+        error.clear();
+        if (!entry.sizeFailed) {
+            entry.file.lastWriteTicks = iterator->last_write_time(error).time_since_epoch().count();
+            entry.timeFailed = static_cast<bool>(error);
+            error.clear();
+        }
+        entries.push_back(std::move(entry));
+    }
+
+    // 有进度/取消观察者时逐个散列（观察者按字节计数，不跨线程）；否则把文件分给全部硬件线程。
+    if (control) {
+        for (auto& entry : entries) {
+            entry.hash.emplace(Sha256File(entry.path, control));
+            if (!entry.hash->Succeeded()) break;
+        }
+    } else {
+        ParallelForIndex(entries.size(), [&entries](std::size_t index) {
+            entries[index].hash.emplace(Sha256File(entries[index].path, nullptr));
+        });
+    }
+    for (auto& entry : entries) {
+        if (!entry.hash) break;
+        if (!entry.hash->Succeeded()) {
             Result<WorkspaceSnapshot> result;
-            result.diagnostics = std::move(hash.diagnostics);
+            result.diagnostics = std::move(entry.hash->diagnostics);
             return result;
         }
-
-        WorkspaceFile file;
-        file.relativePath = relative;
-        file.size = iterator->file_size(error);
-        if (error) {
+        if (entry.sizeFailed) {
             return Result<WorkspaceSnapshot>::Failure(
                 "Workspace",
                 "WORKSPACE_FILE_SIZE_FAILED",
-                "Unable to read file size: " + relative.string());
+                "Unable to read file size: " + entry.file.relativePath.string());
         }
-        file.lastWriteTicks = iterator->last_write_time(error).time_since_epoch().count();
-        if (error) {
+        if (entry.timeFailed) {
             return Result<WorkspaceSnapshot>::Failure(
                 "Workspace",
                 "WORKSPACE_FILE_TIME_FAILED",
-                "Unable to read file timestamp: " + relative.string());
+                "Unable to read file timestamp: " + entry.file.relativePath.string());
         }
-        file.sha256 = std::move(*hash.value);
-        snapshot.files.push_back(std::move(file));
+        entry.file.sha256 = std::move(*entry.hash->value);
+        snapshot.files.push_back(std::move(entry.file));
     }
+    if (stopped) return std::move(*stopped);
 
     std::sort(
         snapshot.files.begin(),

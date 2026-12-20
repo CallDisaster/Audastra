@@ -5,6 +5,7 @@
 #include "War3MapCore/MapData/NativeEditorProfileInputs.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Parallel.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/Mpq/MpqWriter.h"
 #include "War3MapCore/Resources/ImportTable.h"
@@ -510,28 +511,10 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
         }
         // 成员解压彼此独立，归档按绝对位置读取：没有进度/取消观察者时多线程解压，结果仍按清单顺序装入。
         std::vector<std::optional<Result<std::vector<std::byte>>>> decoded(decodeNames.size());
-        {
-            std::atomic<std::size_t> next{0};
-            std::exception_ptr failure;
-            std::atomic_flag failed;
-            const auto work = [&] {
-                try {
-                    for (std::size_t index; !failed.test() && (index = next.fetch_add(1)) < decodeNames.size();)
-                        decoded[index] = opened.value->ReadFile(*decodeNames[index], control);
-                } catch (...) {
-                    if (!failed.test_and_set()) failure = std::current_exception();
-                }
-            };
-            const unsigned hardware = (std::max)(1u, std::thread::hardware_concurrency());
-            const auto helpers = control ? 0u
-                : static_cast<unsigned>((std::min<std::size_t>)({std::size_t{(std::min)(hardware, 8u)} - 1, decodeNames.size() / 2}));
-            std::vector<std::jthread> pool;
-            pool.reserve(helpers);
-            for (unsigned index = 0; index < helpers; ++index) pool.emplace_back(work);
-            work();
-            pool.clear();
-            if (failure) std::rethrow_exception(failure);
-        }
+        // 本机有多少硬件线程就用多少；有观察者时单线程，按清单顺序计数。
+        ParallelForIndex(decodeNames.size(), [&](std::size_t index) {
+            decoded[index] = opened.value->ReadFile(*decodeNames[index], control);
+        }, control ? 1u : 0u);
         for (std::size_t index = 0; index < decodeNames.size(); ++index) {
             auto& bytes = *decoded[index];
             if (!bytes.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(bytes.diagnostics));

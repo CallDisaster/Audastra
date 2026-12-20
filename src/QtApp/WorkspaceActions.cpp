@@ -11,6 +11,9 @@
 #include <QTemporaryDir>
 #include "TriggerCommands.h"
 #include "ProjectObjectCatalog.h"
+#include "PreparedTriggerLoad.h"
+#include "War3MapCore/Parallel.h"
+#include <future>
 
 #include "War3MapCore/CompatibilityProfile.h"
 #include "War3MapCore/EditorSession.h"
@@ -139,6 +142,9 @@ struct MainWindow::ArchiveOpenBinding {
     War3Map::QtProject::PreparedProjectObjectCatalog catalog;
     // 工作线程写出 LNI 投影时顺手用同一份字节解析好；界面线程直接装上，不再读盘重解析。
     std::array<std::optional<War3Map::CodecParseResult>, 7> lniParsed;
+    // 工作线程写完展开目录后做好的目录快照，以及预先读好的触发器；界面线程直接装上。
+    std::optional<War3Map::Result<War3Map::DirectoryWorkspace>> directory;
+    std::unique_ptr<War3Map::QtProject::PreparedTriggerLoad> triggers;
 };
 
 void MainWindow::OpenWorkspace() {
@@ -183,6 +189,9 @@ bool MainWindow::OpenUserMapArchivePath(const std::filesystem::path& archivePath
 
 bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
     OpenNotice openNotice(this);
+    ++project_->mapOpening_;
+    const QPointer<War3Map::QtProject::EditorProject> openingProject(project_.get());
+    const auto openingGuard = qScopeGuard([openingProject] { if (openingProject) --openingProject->mapOpening_; });
     War3Map::QtCommon::DiagnosticTimingScope totalTiming("open-total");
     std::error_code sizeError;
     const auto archiveSize = std::filesystem::file_size(archivePath, sizeError);
@@ -218,6 +227,12 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
     });
     const auto stageSink = progressCard ? progressCard->StageSink() : std::make_shared<std::atomic<int>>(0);
     War3Map::QtCommon::OwnedWorkScope ownedWork(true);
+    // 触发器目录只依赖数据根：在界面线程读好启用设置，工作线程一开始就和读地图同时载入。
+    // 展开目录自带 ui/config 时数据根不同，界面线程会当场重读（见 LoadTriggers）。
+    const auto triggerUiRoot = War3Map::QtProject::EditorProject::HasUiCatalogConfig(project_->uiDataRoot_)
+        ? project_->uiDataRoot_ : std::filesystem::path{};
+    auto triggerSettings = triggerUiRoot.empty() ? War3Map::UiLibrary::GlobalSettings{}
+        : War3Map::QtProject::EditorProject::ReadUiLibrarySettings(triggerUiRoot);
     struct Intake {
         ArchiveOpenBinding binding;
         std::vector<War3Map::Diagnostic> diagnostics;
@@ -226,8 +241,17 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
     // 文件路径按值捕获；归档、投影、物编和诊断全部由worker创建并独占。
     // 这里不读取project、控件或设置；join后才装回UI。
     auto intake = War3Map::QtCommon::RunOwnedWork([archivePath, gameRoot = project_->war3GameRoot_,
-        strings = project_->CurrentWorldEditStrings(), prepareCatalog = !project_->campaignScope_, stageSink]() -> Intake {
+        strings = project_->CurrentWorldEditStrings(), prepareCatalog = !project_->campaignScope_, stageSink,
+        triggerUiRoot, triggerSettings = std::move(triggerSettings)]() mutable -> Intake {
         Intake result;
+        std::future<War3Map::QtProject::PreparedTriggerLoad> triggerCatalog;
+        if (!triggerUiRoot.empty())
+            triggerCatalog = std::async(std::launch::async, [triggerUiRoot, strings, settings = std::move(triggerSettings)]() mutable {
+                War3Map::QtCommon::DiagnosticTimingScope timing("open-trigger-catalog");
+                return War3Map::QtProject::PrepareTriggerCatalog(triggerUiRoot, strings, std::move(settings), {});
+            });
+        // 提前返回时也要等后台任务结束，它只用自己按值拿到的数据。
+        const auto waitTriggerCatalog = qScopeGuard([&triggerCatalog] { if (triggerCatalog.valid()) triggerCatalog.wait(); });
         // 归档快照和只读工作区各自完整读取并散列源文件，互不依赖：只读工作区另起线程并行打开。
         auto readOnlyOpen = std::async(std::launch::async, [&archivePath] {
             War3Map::QtCommon::DiagnosticTimingScope workspaceTiming("open-readonly-workspace");
@@ -271,44 +295,58 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
         War3Map::QtCommon::DiagnosticTimingScope objectsTiming("open-native-objects");
         // 将提取的 native 物体文件转换为 LNI 工作格式，供物体编辑器消费。
         // 同时保留 native 基线文档：另存为时把 LNI 编辑差异回灌写回。
-        std::vector<War3Map::Diagnostic> importDiagnostics;
+        // 触发器：WTG/WCT 在这里按顺序读好（不与下面的物编目录准备同时用会话），解析放到后台，和物编、目录快照同时进行。
+        std::future<std::unique_ptr<War3Map::QtProject::PreparedTriggerLoad>> triggerParse;
+        if (triggerCatalog.valid() && !War3Map::QtProject::EditorProject::HasUiCatalogConfig(workDir)) {
+            auto triggerSource = War3Map::QtProject::EditorProject::ReadArchiveTriggerSource(workDir,
+                snapshot.Succeeded() && snapshot.value ? &*snapshot.value : nullptr, &*opened.value);
+            triggerParse = std::async(std::launch::async, [&triggerCatalog, source = std::move(triggerSource)]() mutable {
+                auto prepared = std::make_unique<War3Map::QtProject::PreparedTriggerLoad>(triggerCatalog.get());
+                War3Map::QtCommon::DiagnosticTimingScope timing("open-trigger-parse");
+                War3Map::QtProject::PrepareTriggerParse(*prepared, std::move(source));
+                return prepared;
+            });
+        }
+        const auto waitTriggerParse = qScopeGuard([&triggerParse] { if (triggerParse.valid()) triggerParse.wait(); });
+
+        // 七类物编彼此独立：分给全部硬件线程，诊断仍按类别顺序汇总。
+        std::array<std::vector<War3Map::Diagnostic>, 7> typeDiagnostics;
         std::array<std::unique_ptr<War3Map::ObjectData::NativeObjectDocument>, 7> nativeBaselines;
         std::array<std::optional<War3Map::CodecParseResult>, 7> lniParsed;
-        for (std::size_t index = 0; index < kObjectTypes.size(); ++index) {
+        {
+            std::error_code directoryError;
+            std::filesystem::create_directories(workDir / "table", directoryError);
+        }
+        War3Map::ParallelForIndex(kObjectTypes.size(), [&](std::size_t index) {
             const auto type = kObjectTypes[index];
+            auto& diagnostics = typeDiagnostics[index];
             const std::filesystem::path nativePath =
                 workDir / "map" / std::string(War3Map::ObjectData::NativeFileName(type));
             std::error_code fileError;
             if (!std::filesystem::is_regular_file(nativePath, fileError) || fileError) {
-                continue;
+                return;
             }
             const std::vector<std::byte> nativeBytes = ReadBytes(nativePath);
             // 解析 native 并保留基线文档。
             War3Map::ObjectData::NativeObjectCodec nativeCodec(type);
             auto nativeParsed = nativeCodec.Parse(nativeBytes);
-            importDiagnostics.insert(
-                importDiagnostics.end(),
-                nativeParsed.diagnostics.begin(),
-                nativeParsed.diagnostics.end());
+            diagnostics.insert(diagnostics.end(), nativeParsed.diagnostics.begin(), nativeParsed.diagnostics.end());
             if (!nativeParsed.Succeeded() || nativeParsed.document == nullptr) {
-                continue;
+                return;
             }
             auto* nativeDoc = dynamic_cast<War3Map::ObjectData::NativeObjectDocument*>(
                 nativeParsed.document.get());
             if (nativeDoc == nullptr) {
-                continue;
+                return;
             }
             nativeParsed.document.release();
             nativeBaselines[index].reset(nativeDoc);
             // 渲染为 LNI 写入工作区 table/。
             auto rendered = War3Map::ObjectData::RenderObjectRecordsToLni(
                 type, nativeBaselines[index]->Objects());
-            importDiagnostics.insert(
-                importDiagnostics.end(),
-                rendered.diagnostics.begin(),
-                rendered.diagnostics.end());
+            diagnostics.insert(diagnostics.end(), rendered.diagnostics.begin(), rendered.diagnostics.end());
             if (!rendered.Succeeded() || !rendered.value.has_value()) {
-                continue;
+                return;
             }
             const std::filesystem::path lniPath =
                 workDir / "table" / std::string(War3Map::ObjectData::LniFileName(type));
@@ -322,7 +360,10 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
                 // 只有写盘成功才预解析：写失败时界面线程照旧读盘并报告缺文件。
                 if (!lniOut.fail()) lniParsed[index] = War3Map::ObjectData::LniObjectCodec(type).Parse(*rendered.value);
             }
-        }
+        });
+        std::vector<War3Map::Diagnostic> importDiagnostics;
+        for (auto& diagnostics : typeDiagnostics)
+            importDiagnostics.insert(importDiagnostics.end(), diagnostics.begin(), diagnostics.end());
 
         objectsTiming.Finish();
         War3Map::QtCommon::DiagnosticTimingScope verifyTiming("open-source-verify");
@@ -336,6 +377,11 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
         }
         ArchiveOpenBinding binding{archivePath, {}, {}, std::move(nativeBaselines), std::move(workspace)};
         binding.lniParsed = std::move(lniParsed);
+        // 展开目录到这里已全部写完（LNI 投影在上面）：快照（逐文件散列，多线程）也在工作线程里做。
+        {
+            War3Map::QtCommon::DiagnosticTimingScope directoryTiming("open-directory-snapshot");
+            binding.directory.emplace(War3Map::DirectoryWorkspace::Open(workDir));
+        }
         if (snapshot.Succeeded() && snapshot.value)
             binding.session = std::make_unique<War3Map::MapArchiveSession>(std::move(*snapshot.value));
         else binding.readOnly = std::make_shared<const War3Map::MpqWorkspace>(std::move(*opened.value));
@@ -345,6 +391,10 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
             binding.catalog = War3Map::QtProject::PrepareProjectObjectCatalog(*binding.readOnly, gameRoot, strings);
         // 交互基线不持有来源租约（否则作者用其它工具改这张图会被挡住）。
         if (binding.session) binding.session->ReleaseSourceCaptureLease();
+        if (triggerParse.valid()) {
+            War3Map::QtCommon::DiagnosticTimingScope triggerWait("open-trigger-wait");
+            binding.triggers = triggerParse.get();
+        }
         result.binding = std::move(binding);
         result.diagnostics = std::move(snapshot.diagnostics);
         result.diagnostics.insert(result.diagnostics.end(), extractStatus.diagnostics.begin(), extractStatus.diagnostics.end());
@@ -415,6 +465,9 @@ bool MainWindow::OpenWorkspacePath(const std::filesystem::path& path) {
 
 bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, ArchiveOpenBinding* archive) {
     OpenNotice openNotice(this);
+    ++project_->mapOpening_;
+    const QPointer<War3Map::QtProject::EditorProject> openingProject(project_.get());
+    const auto openingGuard = qScopeGuard([openingProject] { if (openingProject) --openingProject->mapOpening_; });
     if (!archive) War3Map::RunLog::Info("打开", "目录 " + War3Map::IO::PathUtf8(path));
     War3Map::QtCommon::DiagnosticTimingScope directoryTiming("open-bind-directory-snapshot");
     const QPointer<MainWindow> liveWindow(this);
@@ -426,7 +479,7 @@ bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, Archiv
             tr("此目录属于当前会话的临时工作目录。请打开原地图或工程文件；当前编辑保持不变。"));
         return false;
     }
-    auto snapshot = War3Map::DirectoryWorkspace::Open(path);
+    auto snapshot = archive && archive->directory ? std::move(*archive->directory) : War3Map::DirectoryWorkspace::Open(path);
     directoryTiming.Finish();
     if (!snapshot.Succeeded() || !snapshot.value) {
         AddDiagnostic(tr("错误"), tr("工程"), tr("WORKSPACE_SNAPSHOT_FAILED"), tr("不能完整读取工作区，当前编辑保持不变"));
@@ -533,7 +586,7 @@ bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, Archiv
             .arg(objectCount));
     SetOpenStage(StageLoadTriggers);
     War3Map::QtCommon::DiagnosticTimingScope triggersTiming("open-bind-triggers");
-    project_->LoadTriggers();
+    project_->LoadTriggers(archive ? archive->triggers.get() : nullptr);
     triggersTiming.Finish();
     UpdateExportAvailability();
     SetOpenStage(StageLoadMapData);
@@ -561,14 +614,17 @@ bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, Archiv
     unsetCursor();
     UpdateBreadcrumb();
     viewsTiming.Finish();
-    War3Map::QtCommon::DiagnosticTimingScope watchTiming("open-bind-watch");
-    RefreshProjectWatch();
-    watchTiming.Finish();
-    if (!liveWindow || !liveProject || liveWindow->project_.get() != liveProject.data()) return false;
-    War3Map::QtCommon::DiagnosticTimingScope trackingTiming("open-bind-edit-tracking");
-    ResetEditTracking();
-    trackingTiming.Finish();
-    if (!liveWindow || !liveProject || liveWindow->project_.get() != liveProject.data()) return false;
+    // 打开归档地图时，OpenMapArchivePath 装完图标与引用后会统一刷新监视并建立修订基线；这里不重复做（各要一次整图指纹）。
+    if (!archive) {
+        War3Map::QtCommon::DiagnosticTimingScope watchTiming("open-bind-watch");
+        RefreshProjectWatch();
+        watchTiming.Finish();
+        if (!liveWindow || !liveProject || liveWindow->project_.get() != liveProject.data()) return false;
+        War3Map::QtCommon::DiagnosticTimingScope trackingTiming("open-bind-edit-tracking");
+        ResetEditTracking();
+        trackingTiming.Finish();
+        if (!liveWindow || !liveProject || liveWindow->project_.get() != liveProject.data()) return false;
+    }
     UpdateStatusBar();
     UpdateExportAvailability();
     openNotice.opened = true;

@@ -1,4 +1,6 @@
 #pragma once
+#include "War3MapCore/Feedback/RunLog.h"
+
 #include <QTimer>
 #include <algorithm>
 #include <atomic>
@@ -61,7 +63,7 @@ inline void DiagnosticTimingEvent(std::string_view event) noexcept {
 class DiagnosticTimingScope {
 public:
     explicit DiagnosticTimingScope(std::string_view name) noexcept
-        : name_(name), enabled_(DiagnosticTimingsEnabled()) {
+        : name_(name), enabled_(DiagnosticTimingsEnabled()), gui_(RunLog::EnterGuiActivity(name)) {
         if (enabled_ && TimingDetail::IsUiThread() && TimingDetail::heartbeat.operation.empty() &&
             (name == "open-total" || name == "save-total" || name == "minimap-total")) {
             TimingDetail::heartbeat = {name, TimingDetail::Clock::now(), 0}; heartbeatOwner_ = true;
@@ -80,12 +82,13 @@ public:
             TimingDetail::heartbeat.operation = {};
         }
         Notify("end/"); finished_ = true;
+        if (gui_) RunLog::LeaveGuiActivity(name_);
     }
 private:
     void Notify(std::string_view prefix) noexcept {
         if (enabled_) try { DiagnosticTimingEvent(std::string(prefix) + std::string(name_)); } catch (...) {}
     }
     std::string_view name_;
-    bool enabled_, finished_ = false, heartbeatOwner_ = false;
+    bool enabled_, gui_ = false, finished_ = false, heartbeatOwner_ = false;
 };
 } // namespace War3Map::QtCommon

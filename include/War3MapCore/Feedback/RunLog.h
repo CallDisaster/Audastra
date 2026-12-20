@@ -64,15 +64,28 @@ private:
 [[nodiscard]] std::chrono::milliseconds SlowThreshold() noexcept;
 void ReportSlow(std::string_view what, std::chrono::steady_clock::duration elapsed) noexcept;
 
+// 界面线程当前所在的步骤（SlowScope 与计时段按嵌套记下的常量名字）。界面卡顿看门狗在另一个线程里读取，
+// 卡住时把这些名字写进运行日志，作者的机器上也能看出卡在哪一步。MarkGuiThread 在界面线程启动时调用一次。
+void MarkGuiThread() noexcept;
+[[nodiscard]] std::vector<std::string_view> GuiActivity();
+// 只在界面线程上记下并返回 true；what 必须是常量字符串。
+[[nodiscard]] bool EnterGuiActivity(std::string_view what) noexcept;
+void LeaveGuiActivity(std::string_view what) noexcept;
+
 class SlowScope {
 public:
-    explicit SlowScope(std::string_view what) noexcept : what_(what), started_(std::chrono::steady_clock::now()) {}
-    ~SlowScope() { ReportSlow(what_, std::chrono::steady_clock::now() - started_); }
+    explicit SlowScope(std::string_view what) noexcept
+        : what_(what), started_(std::chrono::steady_clock::now()), gui_(EnterGuiActivity(what)) {}
+    ~SlowScope() {
+        if (gui_) LeaveGuiActivity(what_);
+        ReportSlow(what_, std::chrono::steady_clock::now() - started_);
+    }
     SlowScope(const SlowScope&) = delete;
     SlowScope& operator=(const SlowScope&) = delete;
 private:
     std::string_view what_;
     std::chrono::steady_clock::time_point started_;
+    bool gui_ = false;
 };
 
 } // namespace War3Map::RunLog

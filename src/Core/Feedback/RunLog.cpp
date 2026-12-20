@@ -3,6 +3,9 @@
 #include "War3MapCore/IO/FileBytes.h"
 
 #include <algorithm>
+#include <atomic>
+#include <iterator>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -371,6 +374,42 @@ std::chrono::milliseconds SlowThreshold() noexcept {
         return std::chrono::milliseconds(value);
     }();
     return threshold;
+}
+
+namespace {
+std::atomic<std::thread::id> guiThread{};
+std::mutex guiActivityMutex;
+std::vector<std::string_view> guiActivity;
+} // namespace
+
+void MarkGuiThread() noexcept {
+    guiThread.store(std::this_thread::get_id(), std::memory_order_release);
+}
+
+bool EnterGuiActivity(std::string_view what) noexcept {
+    if (guiThread.load(std::memory_order_acquire) != std::this_thread::get_id()) return false;
+    try {
+        std::lock_guard lock(guiActivityMutex);
+        guiActivity.push_back(what);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void LeaveGuiActivity(std::string_view what) noexcept {
+    try {
+        std::lock_guard lock(guiActivityMutex);
+        // 提前结束的计时段可能不按嵌套顺序离开：删掉最后一个同名项。
+        for (auto it = guiActivity.rbegin(); it != guiActivity.rend(); ++it) {
+            if (it->data() == what.data() && it->size() == what.size()) { guiActivity.erase(std::next(it).base()); break; }
+        }
+    } catch (...) {}
+}
+
+std::vector<std::string_view> GuiActivity() {
+    std::lock_guard lock(guiActivityMutex);
+    return guiActivity;
 }
 
 void ReportSlow(std::string_view what, std::chrono::steady_clock::duration elapsed) noexcept {

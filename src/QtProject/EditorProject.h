@@ -145,6 +145,7 @@ struct MapCopySaveResult {
 };
 
 struct MapSaveJob; // MapSaveJob.h
+struct PreparedTriggerLoad; // PreparedTriggerLoad.h
 class ProjectSaveJob; // ProjectSaveJob.h
 
 // 结构验证结果（诊断已写入诊断模型）。
@@ -247,10 +248,12 @@ public:
     // 不预设任何第三方库。游戏目录、UI 数据根或目录变化后调用。
     void RefreshUiIconMappings();
     // 函数目录与文档一起替换，替换前后发出 TriggerDocumentAboutToChange / TriggerDocumentChanged。
-    void ReplaceTriggerWorkspace(std::unique_ptr<Trigger::UiCatalog> catalog,
+    void ReplaceTriggerWorkspace(std::shared_ptr<Trigger::UiCatalog> catalog,
         std::unique_ptr<Trigger::TriggerDocument> document);
     // 从当前来源读取 WTG/WCT（ReadTriggerSource）；失败原因写入 triggerStatus_，诊断写入诊断模型。
-    bool LoadTriggers();
+    // prepared 是打开地图时工作线程预先做完的目录与解析：数据根、字符串表与“仅本图启用”都一致时只装上结果，
+    // 否则当场重读。两种方式的诊断、状态与结果相同。
+    bool LoadTriggers(PreparedTriggerLoad* prepared = nullptr);
     // 当前来源里的 WTG/WCT：归档地图读当前归档会话（保存成功后就是刚写出的地图），不读打开时展开的旧文件；
     // 切换数据根、改函数库后重载都按它解析，已保存的触发器不会退回打开时的状态。工作区没有完整 WTG/WCT 时 present 为 false。
     struct TriggerSource {
@@ -259,6 +262,9 @@ public:
         std::vector<std::byte> wct;
     };
     [[nodiscard]] Result<TriggerSource> ReadTriggerSource() const;
+    // 不经工程读取归档地图里的 WTG/WCT：工作线程在打开地图时用；是否存在按展开目录 workRoot 判断，与 ReadTriggerSource 相同。
+    [[nodiscard]] static Result<TriggerSource> ReadArchiveTriggerSource(const std::filesystem::path& workRoot,
+        MapArchiveSession* session, const MpqWorkspace* readOnly);
 
     // 显示文本字符串表（ProjectStrings.cpp）：YDWE 覆盖层 → 游戏 MPQ → 英文原版，触发器与物编共用。
     // 数据根或游戏目录变化后重新载入；只影响显示，不改变保存与脚本生成。
@@ -289,6 +295,7 @@ public:
     void ApplyWorldEditStrings(Trigger::UiCatalog& catalog);
     // 游戏目录或数据根变化后调用：重新挂到当前目录，变化时发出 WorldEditStringsChanged。
     void RefreshWorldEditStrings();
+    void RefreshWorldEditStringsFrom(std::shared_ptr<const Game::WorldEditStrings> previous);
 
     // UI 函数库两层启用（UiLibraryState.cpp）。全局设置按数据根保存在本机设置中，不修改 config。
     struct ParsedTriggers {
@@ -301,6 +308,8 @@ public:
     // 地图引用了本机已关闭的包时，仅对本图启用实际用到的包后重新解析。
     [[nodiscard]] std::optional<ParsedTriggers> ParseWithLocallyDisabledLibraries(
         const std::filesystem::path& uiRoot, const std::vector<std::byte>& wtg, const std::vector<std::byte>& wct);
+    // 记下仅对本图启用的已关闭包，并逐个报告。
+    void AdoptMapOnlyLibraries(std::vector<std::string> mapOnly);
     // 切换数据根前的兼容检查：按 LoadTriggers 的同一函数库规则（本机启用设置、仅本图启用、
     // 本机已关闭但本图用到的包）用指定数据根解析给定 WTG/WCT，不改工程状态。
     [[nodiscard]] Result<Trigger::TriggerDocument> ParseTriggersWithUiRoot(
@@ -321,6 +330,9 @@ public:
     [[nodiscard]] Status ConfigureRealtimeTerrainPathing();
     // 从当前来源（归档会话或展开目录）读取地图成员；来源不明确时报错，不在多个来源间猜测。
     [[nodiscard]] Result<std::vector<std::byte>> ReadMapMember(const std::string& name) const;
+    // 归档会话里的成员：命名清单有就直接取，否则在同一可信源租约内按准确名字读取（上限 64 MiB）。
+    [[nodiscard]] static Result<std::vector<std::byte>> ReadArchiveSessionMember(MapArchiveSession& session, const std::string& name);
+    [[nodiscard]] static Result<std::vector<std::byte>> ReadReadOnlyArchiveMember(const MpqWorkspace& archive, const std::string& name);
     // 只用于当前已打开地图；保持自然语言T，明确选择完整Lua保存后端。
     [[nodiscard]] Status ConfigureLuaMapTarget(const std::filesystem::path& configuration);
     [[nodiscard]] Status ClearLuaMapTarget();
@@ -609,12 +621,17 @@ public:
     std::uint64_t luaMapTargetGeneration_ = 0;
     // 每次 MapDocumentChanged 通知最先递增（构造时第一个连接）：观察者据此判断本次通知里是否已按新数据重建过。
     std::uint64_t mapDocumentChangeSerial_ = 0;
+    // 正在打开地图（嵌套计数）：打开期间的数据通知只记下“需要重读”，重活（世界页整体重读等）等打开结束后再做。
+    int mapOpening_ = 0;
     // 下一次测试副本保存要编进的测试场景（只进本次脚本生成用的触发器副本）；生成后记下结果文件与读取计划。
     std::optional<Services::MapTestScenarioRequest> testScenario_;
     std::optional<Services::MapTestScenarioPlan> testScenarioPlan_;
     // 下一次测试副本保存不建 WarVK 对象（点光以联动为准）；测试启动方在保存前后设置与清除。
     bool testOmitWarVKObjects_ = false;
-    std::unique_ptr<Trigger::UiCatalog> uiCatalog_;
+    // 共享所有权：后台核对（运行库兼容等）直接持有同一份目录，不在界面线程上整份复制。
+    std::shared_ptr<Trigger::UiCatalog> uiCatalog_;
+    // 正在后台读取 uiCatalog_ 的任务数（界面线程增减）；不为零时字符串表刷新推迟，不在原处改共享目录。
+    int uiCatalogBackgroundReaders_ = 0;
     std::unique_ptr<Trigger::TriggerDocument> triggerDocument_;
     Trigger::GuiConversionSnapshots guiConversionSnapshots_;
     QUndoStack* triggerUndoStack_ = nullptr;

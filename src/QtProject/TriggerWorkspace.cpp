@@ -1,4 +1,7 @@
 #include "EditorProject.h"
+#include "PreparedTriggerLoad.h"
+#include "../QtCommon/DiagnosticTimings.h"
+#include "War3MapCore/Feedback/RunLog.h"
 #include "ProjectDocumentHistory.h"
 
 #include "ProjectFileIO.h"
@@ -53,7 +56,7 @@ void EditorProject::RefreshUiIconMappings() {
     }
 }
 
-void EditorProject::ReplaceTriggerWorkspace(std::unique_ptr<Trigger::UiCatalog> catalog,
+void EditorProject::ReplaceTriggerWorkspace(std::shared_ptr<Trigger::UiCatalog> catalog,
     std::unique_ptr<Trigger::TriggerDocument> document) {
     // 目录与文档一起替换：先通知界面解除对旧目录 / 文档的引用，再释放旧对象。
     emit TriggerDocumentAboutToChange();
@@ -93,7 +96,31 @@ Result<EditorProject::TriggerSource> EditorProject::ReadTriggerSource() const {
     return Result<TriggerSource>::Success(std::move(source));
 }
 
-bool EditorProject::LoadTriggers() {
+Result<EditorProject::TriggerSource> EditorProject::ReadArchiveTriggerSource(const std::filesystem::path& workRoot,
+    MapArchiveSession* session, const MpqWorkspace* readOnly) {
+    TriggerSource source;
+    std::error_code fileError;
+    if (!std::filesystem::is_regular_file(workRoot / "map" / "war3map.wtg", fileError) || fileError ||
+        !std::filesystem::is_regular_file(workRoot / "map" / "war3map.wct", fileError) || fileError) {
+        return Result<TriggerSource>::Success(std::move(source));
+    }
+    source.present = true;
+    const auto read = [&](const std::string& name) {
+        return session ? ReadArchiveSessionMember(*session, name)
+            : readOnly ? ReadReadOnlyArchiveMember(*readOnly, name)
+            : Result<std::vector<std::byte>>::Failure("MapData", "MAP_MEMBER_UNAVAILABLE", "地图归档会话不可用，不能读取 " + name + "。");
+    };
+    auto wtg = read("war3map.wtg");
+    if (!wtg.Succeeded() || !wtg.value) return {{}, std::move(wtg.diagnostics)};
+    auto wct = read("war3map.wct");
+    if (!wct.Succeeded() || !wct.value) return {{}, std::move(wct.diagnostics)};
+    source.wtg = std::move(*wtg.value);
+    source.wct = std::move(*wct.value);
+    return Result<TriggerSource>::Success(std::move(source));
+}
+
+bool EditorProject::LoadTriggers(PreparedTriggerLoad* prepared) {
+    War3Map::RunLog::SlowScope slowScope("触发器：载入");
     if (triggerUndoStack_ != nullptr) {
         triggerUndoStack_->clear();
         triggerUndoStack_->setClean();
@@ -110,14 +137,17 @@ bool EditorProject::LoadTriggers() {
         return false;
     };
 
-    auto source = ReadTriggerSource();
+    const std::filesystem::path uiRoot = ResolveUiDataRoot();
+    // 预备结果只在数据根、字符串表与“仅本图启用”都和当场读取一致时使用，否则当场重读。
+    if (prepared && (uiRoot.empty() || prepared->uiRoot != uiRoot || prepared->mapOnly != uiLibraryMapOnly_
+            || prepared->strings != CurrentWorldEditStrings())) prepared = nullptr;
+    auto source = prepared ? std::move(prepared->source) : ReadTriggerSource();
     if (source.Succeeded() && source.value && !source.value->present) {
         AddDiagnostic(tr("信息"), tr("触发器"), tr("TRIGGER_FILES_MISSING"),
             tr("未找到完整 WTG/WCT；物体数据仍可独立使用。"));
         return fail(tr("当前工作区没有完整的 map/war3map.wtg 与 war3map.wct。"));
     }
 
-    const std::filesystem::path uiRoot = ResolveUiDataRoot();
     if (uiRoot.empty()) {
         AddDiagnostic(tr("警告"), tr("触发器"), tr("UI_CATALOG_NOT_FOUND"),
             tr("第三方 UI 层本身是可选的，但 WTG 不保存参数数量；解析引用这些函数的节点时必须提供对应库。"));
@@ -125,9 +155,18 @@ bool EditorProject::LoadTriggers() {
     }
     activeUiDataRoot_ = uiRoot;
 
-    auto loadedCatalog = LoadEffectiveUiCatalog(uiRoot);
+    QtCommon::DiagnosticTimingScope catalogTiming("triggers-catalog");
+    Result<Trigger::UiCatalog> loadedCatalog;
+    if (prepared) {
+        uiLibraryPackages_ = std::move(prepared->packages);
+        uiLibraryGlobal_ = std::move(prepared->global);
+        loadedCatalog = std::move(prepared->catalog);
+    } else loadedCatalog = LoadEffectiveUiCatalog(uiRoot);
+    catalogTiming.Finish();
     AddDiagnostics(loadedCatalog.diagnostics);
+    QtCommon::DiagnosticTimingScope watchTiming("triggers-watch-libraries");
     WatchUiLibraries(); // 热重载：按本次扫描到的包重新挂监视
+    watchTiming.Finish();
     if (!loadedCatalog.Succeeded()) {
         return fail(tr("UI Catalog 加载失败；请查看诊断中的原始路径与层名称。"));
     }
@@ -137,6 +176,7 @@ bool EditorProject::LoadTriggers() {
     // 仅从当前 Catalog 动态补充函数→分类与分类→纹理映射。
     // 未安装的库不会被虚构，WTG 缺失定义诊断仍保留原函数名。
     if (iconProvider_ != nullptr) {
+        QtCommon::DiagnosticTimingScope iconTiming("triggers-icon-mappings");
         RefreshUiIconMappings();
         AddDiagnostic(tr("信息"), tr("游戏资源"), tr("ICON_MAPPING_SUMMARY"),
             tr("已按当前 UI Catalog 动态合并图标映射：函数 %1 项 · 分类 %2 项。")
@@ -154,14 +194,23 @@ bool EditorProject::LoadTriggers() {
     const auto* wct = &source.value->wct;
 
     Trigger::WtgWctCodec codec;
-    auto parsed = codec.Parse(*wtg, *wct, *uiCatalog_);
+    QtCommon::DiagnosticTimingScope parseTiming("triggers-parse");
+    const bool preparsed = prepared && prepared->parsed;
+    auto parsed = preparsed ? std::move(*prepared->parsed) : codec.Parse(*wtg, *wct, *uiCatalog_);
     if (!parsed.Succeeded() && std::any_of(parsed.diagnostics.begin(), parsed.diagnostics.end(),
             [](const Diagnostic& diagnostic) { return diagnostic.code == "wtg.missing-ui-definition"; })) {
-        if (auto retried = ParseWithLocallyDisabledLibraries(uiRoot, *wtg, *wct)) {
+        std::optional<ParsedTriggers> retried;
+        if (!preparsed) retried = ParseWithLocallyDisabledLibraries(uiRoot, *wtg, *wct);
+        else if (prepared->retried) {
+            AdoptMapOnlyLibraries(std::move(prepared->retriedMapOnly));
+            retried = std::move(prepared->retried);
+        }
+        if (retried) {
             ReplaceTriggerWorkspace(std::move(retried->catalog), nullptr);
             parsed = Result<Trigger::TriggerDocument>::Success(std::move(*retried->document));
         }
     }
+    parseTiming.Finish();
     AddDiagnostics(parsed.diagnostics);
     if (!parsed.Succeeded()) {
         const bool missingFunction = std::any_of(parsed.diagnostics.begin(), parsed.diagnostics.end(),

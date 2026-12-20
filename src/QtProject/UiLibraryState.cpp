@@ -1,4 +1,5 @@
 #include "EditorProject.h"
+#include "PreparedTriggerLoad.h"
 
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
@@ -90,32 +91,63 @@ void EditorProject::WriteUiLibrarySettings(const std::filesystem::path& uiRoot, 
     QSettings{}.setValue(SettingsKey(uiRoot), QJsonDocument(entries).toJson(QJsonDocument::Compact));
 }
 
-Result<Trigger::UiCatalog> EditorProject::LoadEffectiveUiCatalog(const std::filesystem::path& uiRoot) {
-    auto discovered = UiLibrary::DiscoverPackages(uiRoot);
+PreparedTriggerLoad PrepareTriggerCatalog(std::filesystem::path uiRoot, std::shared_ptr<const Game::WorldEditStrings> strings,
+    UiLibrary::GlobalSettings storedSettings, std::vector<std::string> mapOnly) {
+    PreparedTriggerLoad prepared;
+    prepared.uiRoot = std::move(uiRoot);
+    prepared.strings = std::move(strings);
+    prepared.mapOnly = std::move(mapOnly);
+    auto discovered = UiLibrary::DiscoverPackages(prepared.uiRoot);
     if (!discovered.value || discovered.value->empty()) {
         // 无法识别包结构时退回原有 config 载入，行为与未引入两层启用前一致。
-        uiLibraryPackages_.clear();
-        uiLibraryGlobal_ = {};
-        return Trigger::UiCatalog::Load(uiRoot);
+        prepared.catalog = Trigger::UiCatalog::Load(prepared.uiRoot);
+        return prepared;
     }
-    uiLibraryPackages_ = std::move(*discovered.value);
-    uiLibraryGlobal_ = UiLibrary::ReconcileGlobal(ReadUiLibrarySettings(uiRoot), uiLibraryPackages_);
-    const auto layers = UiLibrary::EffectiveLayers(uiLibraryGlobal_, uiLibraryMapOnly_, uiLibraryPackages_);
-    auto catalog = Trigger::UiCatalog::LoadLayers(uiRoot, layers);
-    catalog.diagnostics.insert(catalog.diagnostics.begin(), discovered.diagnostics.begin(), discovered.diagnostics.end());
-    return catalog;
+    prepared.packages = std::move(*discovered.value);
+    prepared.global = UiLibrary::ReconcileGlobal(std::move(storedSettings), prepared.packages);
+    const auto layers = UiLibrary::EffectiveLayers(prepared.global, prepared.mapOnly, prepared.packages);
+    prepared.catalog = Trigger::UiCatalog::LoadLayers(prepared.uiRoot, layers);
+    prepared.catalog.diagnostics.insert(prepared.catalog.diagnostics.begin(), discovered.diagnostics.begin(), discovered.diagnostics.end());
+    return prepared;
+}
+
+void PrepareTriggerParse(PreparedTriggerLoad& prepared, Result<EditorProject::TriggerSource> source) {
+    prepared.source = std::move(source);
+    const auto& input = prepared.source;
+    if (!prepared.catalog.Succeeded() || !prepared.catalog.value || !input.Succeeded() || !input.value
+        || !input.value->present || input.value->wtg.empty() || input.value->wct.empty()) return;
+    // 与界面线程装上目录后相同：先挂字符串表再解析；重试用的新目录不挂（与 ParseWithLocallyDisabledLibraries 相同）。
+    prepared.catalog.value->SetStrings(prepared.strings);
+    prepared.parsed = Trigger::WtgWctCodec{}.Parse(input.value->wtg, input.value->wct, *prepared.catalog.value);
+    if (prepared.parsed->Succeeded() || !MissesUiDefinition(prepared.parsed->diagnostics)) return;
+    if (auto retried = RetryWithDisabledLibraries(prepared.uiRoot, prepared.global, prepared.packages,
+            input.value->wtg, input.value->wct)) {
+        prepared.retriedMapOnly = std::move(retried->mapOnly);
+        prepared.retried = std::move(retried->parsed);
+    }
+}
+
+Result<Trigger::UiCatalog> EditorProject::LoadEffectiveUiCatalog(const std::filesystem::path& uiRoot) {
+    auto prepared = PrepareTriggerCatalog(uiRoot, nullptr, ReadUiLibrarySettings(uiRoot), uiLibraryMapOnly_);
+    uiLibraryPackages_ = std::move(prepared.packages);
+    uiLibraryGlobal_ = std::move(prepared.global);
+    return std::move(prepared.catalog);
 }
 
 std::optional<EditorProject::ParsedTriggers> EditorProject::ParseWithLocallyDisabledLibraries(
     const std::filesystem::path& uiRoot, const std::vector<std::byte>& wtg, const std::vector<std::byte>& wct) {
     auto retried = RetryWithDisabledLibraries(uiRoot, uiLibraryGlobal_, uiLibraryPackages_, wtg, wct);
     if (!retried) return std::nullopt;
-    uiLibraryMapOnly_ = retried->mapOnly;
-    for (const auto& id : retried->mapOnly) {
+    AdoptMapOnlyLibraries(std::move(retried->mapOnly));
+    return std::move(retried->parsed);
+}
+
+void EditorProject::AdoptMapOnlyLibraries(std::vector<std::string> mapOnly) {
+    uiLibraryMapOnly_ = std::move(mapOnly);
+    for (const auto& id : uiLibraryMapOnly_) {
         AddDiagnostic(tr("警告"), tr("函数库"), tr("UI_LIBRARY_MAP_ONLY"),
             tr("本图使用了本机已关闭的函数库 %1，已仅对此地图启用；全局设置不变。").arg(Text(id)));
     }
-    return std::move(retried->parsed);
 }
 
 Result<Trigger::TriggerDocument> EditorProject::ParseTriggersWithUiRoot(

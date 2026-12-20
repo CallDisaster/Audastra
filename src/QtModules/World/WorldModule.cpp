@@ -605,15 +605,19 @@ void WorldModule::DeferHiddenRefresh() {
         backgroundRefresh_ = new QTimer(this);
         backgroundRefresh_->setSingleShot(true);
         connect(backgroundRefresh_, &QTimer::timeout, this, [this] {
-            // 页面已显示时由 Show 事件接手；后台读取在低优先级线程里做，渲染器仍等页面显示时才创建。
-            if (!page_ || page_->isVisible() || !needsRefresh_ || MapKey().isEmpty()) return;
+            if (!page_ || !needsRefresh_ || MapKey().isEmpty()) return;
+            // 打开地图还没结束：再等一会儿，打开期间不做整体重读。
+            if (project_.mapOpening_ > 0) { backgroundRefresh_->start(page_->isVisible() ? 300 : 1500); return; }
+            // 打开期间页面一直显示着（例如停靠在旁边）：没有 Show 事件来接手，打开结束后照常读取。
+            if (page_->isVisible()) { Refresh(); return; }
+            // 页面隐藏时后台读取在低优先级线程里做，渲染器仍等页面显示时才创建。
             backgroundLoad_ = true;
             Refresh();
             backgroundLoad_ = false;
         });
     }
-    // 打开地图时会连着来几条通知，静下来再读，只读一次。
-    backgroundRefresh_->start(1500);
+    // 打开地图时会连着来几条通知，静下来再读，只读一次；页面正显示着时打开一结束就读。
+    backgroundRefresh_->start(page_ && page_->isVisible() ? 300 : 1500);
 }
 
 void WorldModule::Refresh() {
@@ -674,16 +678,28 @@ void WorldModule::Refresh() {
     }
     if (selectionMapKey_ != MapKey()) ClearSelection();
     regions_.clear(); cameras_.clear();
+    QtCommon::DiagnosticTimingScope auxiliaryTiming("world-refresh-auxiliary");
     if (const auto document = CurrentDocument()) CaptureAuxiliary(*document);
     if (viewport_) (void)viewport_->SetOverlayLines({});
+    auxiliaryTiming.Finish();
+    QtCommon::DiagnosticTimingScope assetTiming("world-refresh-asset-browser");
     RefreshAssetBrowser();
+    assetTiming.Finish();
     if (!page_) return;
     viewport_->ClearMesh(generation);
+    QtCommon::DiagnosticTimingScope paletteTiming("world-refresh-palette");
     RefreshTerrainPalette();
+    paletteTiming.Finish();
+    QtCommon::DiagnosticTimingScope outlinerTiming("world-refresh-outliner");
     RefreshOutliner();
+    outlinerTiming.Finish();
+    QtCommon::DiagnosticTimingScope inspectorTiming("world-refresh-facts-inspector");
     ResetSceneFacts();
     UpdateInspector();
+    inspectorTiming.Finish();
     if (!page_->isVisible() && !backgroundLoad_) { DeferHiddenRefresh(); RecordTerrainLoad("deferred-hidden"); return; }
+    // 打开地图期间只记下需要重读：后面还有几条通知，打开结束后统一读一次（见 DeferHiddenRefresh）。
+    if (project_.mapOpening_ > 0 && !backgroundLoad_) { DeferHiddenRefresh(); RecordTerrainLoad("deferred-opening"); return; }
     if (backgroundLoad_) RecordTerrainLoad("background-preload");
     needsRefresh_ = false;
     if (worker_) {
@@ -693,7 +709,9 @@ void WorldModule::Refresh() {
     reloadQueued_ = false;
     const auto sourceRaw = project_.mapEdits_ ? project_.mapEdits_->Terrain() : nullptr;
     RecordTerrainLoad("reading-source");
+    QtCommon::DiagnosticTimingScope readTiming("world-refresh-read-terrain");
     auto bytes = ReadTerrain();
+    readTiming.Finish();
     if (!bytes.Succeeded()) {
         RecordTerrainLoad("source-read-failed", bytes.diagnostics, true);
         terrainStatus_->setText(DiagnosticText(bytes.diagnostics)); return;
@@ -701,7 +719,9 @@ void WorldModule::Refresh() {
     RecordTerrainLoad("loading-terrain");
     terrainStatus_->setText(tr("正在读取地形…"));
     sceneGround_->setText(tr("正在读取地表资源…"));
+    QtCommon::DiagnosticTimingScope sourcesTiming("world-refresh-terrain-sources");
     auto sources = CaptureWorldTerrainSources(project_);
+    sourcesTiming.Finish();
     // 雾与光照环境取当前文档（含未保存的地图设置修改）。
     std::optional<WorldEnvironmentInputs> settings;
     if (const auto document = CurrentDocument(); document && document->Settings())

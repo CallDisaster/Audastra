@@ -5,6 +5,8 @@
 #include "War3MapCore/Game/WorldEditStringLoader.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 
+#include <QTimer>
+
 // 显示文本字符串表：YDWE share 覆盖层 → 游戏 MPQ → 英文原版（见 WorldEditStringLoader.h）。
 // 触发器目录与物编共用同一份；UI 数据根或游戏目录变化后按需重新载入。
 namespace War3Map::QtProject {
@@ -57,7 +59,15 @@ void EditorProject::ApplyWorldEditStrings(Trigger::UiCatalog& catalog) {
 }
 
 void EditorProject::RefreshWorldEditStrings() {
-    const auto previous = worldEditStrings_;
+    RefreshWorldEditStringsFrom(worldEditStrings_);
+}
+
+void EditorProject::RefreshWorldEditStringsFrom(std::shared_ptr<const Game::WorldEditStrings> previous) {
+    // 后台任务还在读共享目录时稍后再换字符串表；比较基准仍是第一次调用时的旧表。
+    if (uiCatalogBackgroundReaders_ > 0) {
+        QTimer::singleShot(50, this, [this, previous = std::move(previous)]() mutable { RefreshWorldEditStringsFrom(std::move(previous)); });
+        return;
+    }
     const auto current = CurrentWorldEditStrings();
     if (current == previous) return;
     if (uiCatalog_) uiCatalog_->SetStrings(current);
