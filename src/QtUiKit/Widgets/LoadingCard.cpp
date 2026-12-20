@@ -1,29 +1,40 @@
 #include "Widgets/LoadingCard.h"
 
+#include "Fonts/FontLoader.h"
 #include "Theme/ThemeManager.h"
 #include "Widgets/Motion.h"
+#include "Widgets/RoundedPopups.h"
 
 #include <QEvent>
 #include <QFontMetrics>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRadialGradient>
 #include <QTimer>
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace War3Map::UiKit {
 namespace {
 
-constexpr int kShadow = 16;     // 卡片四周留给阴影的边
 constexpr int kCardWidth = 460;
 constexpr int kCardHeight = 128;
 constexpr int kPadding = 20;
-constexpr int kGap = 3;          // 分段之间的缝
+constexpr int kGap = 4;          // 分段之间的缝
+constexpr int kBarHeight = 5;    // 胶囊进度条高度（设计稿的 .prog）
 
 QColor WithAlpha(QColor color, int alpha) {
     color.setAlpha(alpha);
     return color;
+}
+
+// 已用时间按整秒显示，满一分钟写成“1 分 5 秒”。
+QString ElapsedText(qint64 milliseconds) {
+    const qint64 seconds = std::max<qint64>(1, milliseconds / 1000);
+    if (seconds < 60) return QObject::tr("%1 秒").arg(seconds);
+    return QObject::tr("%1 分 %2 秒").arg(seconds / 60).arg(seconds % 60);
 }
 
 } // namespace
@@ -35,10 +46,12 @@ LoadingCard::LoadingCard(QWidget* owner, QString title, QStringList stages)
       title_(std::move(title)),
       stages_(std::move(stages)) {
     setObjectName(QStringLiteral("loadingCard"));
-    setAttribute(Qt::WA_TranslucentBackground);
+    // 不用分层透明窗口：界面线程被长时间占住时，系统会用“未响应”替身图代替窗口，
+    // 透明阴影边在替身图里变成一圈黑框。卡片就是整个窗口，圆角交给系统合成（Windows 11 起）。
     setAttribute(Qt::WA_ShowWithoutActivating);
     setAttribute(Qt::WA_DeleteOnClose, false);
-    setFixedSize(kCardWidth + kShadow * 2, kCardHeight + kShadow * 2);
+    setFixedSize(kCardWidth, kCardHeight);
+    ConfigureOpaquePopup(*this);
     if (stages_.isEmpty()) stages_.push_back(QString());
     clock_.start();
     timer_ = new QTimer(this);
@@ -124,7 +137,7 @@ void LoadingCard::paintEvent(QPaintEvent*) {
     const auto& c = ThemeManager::ThemeForWidget(owner_ ? owner_.data() : this).colors;
     const QColor panel = ToQColor(c.panel);
     const QColor line = ToQColor(c.line);
-    const QColor hover = ToQColor(c.hover);
+    const QColor track = ToQColor(c.hover);
     const QColor text = ToQColor(c.text);
     const QColor body = ToQColor(c.textBody);
     const QColor muted = ToQColor(c.muted);
@@ -132,66 +145,83 @@ void LoadingCard::paintEvent(QPaintEvent*) {
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    const QRectF card(kShadow, kShadow, kCardWidth, kCardHeight);
-    // 柔和阴影：几圈逐渐变淡的圆角框。
-    for (int ring = kShadow; ring > 0; ring -= 2) {
-        const int alpha = static_cast<int>(26.0 * (1.0 - double(ring) / kShadow));
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(0, 0, 0, alpha));
-        painter.drawRoundedRect(card.adjusted(-ring, -ring + 6, ring, ring + 6), 12 + ring, 12 + ring);
+    const QRectF card(rect());
+    painter.fillRect(card, panel);
+    // 顶边中间一道强调色淡光（设计稿品牌下方的光带）。
+    QLinearGradient glow(card.width() * 0.25, 0, card.width() * 0.75, 0);
+    glow.setColorAt(0.0, WithAlpha(accent, 0));
+    glow.setColorAt(0.5, WithAlpha(accent, 170));
+    glow.setColorAt(1.0, WithAlpha(accent, 0));
+    painter.fillRect(QRectF(card.width() * 0.25, 0, card.width() * 0.5, 2), glow);
+    // 系统已画圆角与边框时不再画直角边线。
+    if (!property("forgeNativeRoundCorners").toBool()) {
+        painter.setPen(QPen(line, 1));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(card.adjusted(0.5, 0.5, -0.5, -0.5));
     }
-    painter.setPen(QPen(line, 1));
-    painter.setBrush(panel);
-    painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
 
-    const int left = kShadow + kPadding;
+    const int left = kPadding;
     const int width = kCardWidth - kPadding * 2;
-    int y = kShadow + kPadding;
+    int y = kPadding;
 
     QFont titleFont = font();
     titleFont.setPixelSize(15);
     titleFont.setWeight(QFont::Bold);
+    const QFontMetrics titleMetrics(titleFont);
+    QFont smallFont = MonoFont(12);
+    const QFontMetrics smallMetrics(smallFont);
+    const QString elapsed = ElapsedText(clock_.elapsed());
+    const int elapsedWidth = smallMetrics.horizontalAdvance(elapsed);
+
+    // 标题行：呼吸的工作指示点 + 标题，右侧整秒计时。
+    const double pulse = AnimationsEnabled() ? 0.5 + 0.5 * std::sin(sweep_ * 2.0 * std::numbers::pi) : 1.0;
+    const QPointF dot(left + 4, y + titleMetrics.height() / 2.0);
+    QRadialGradient halo(dot, 9);
+    halo.setColorAt(0.0, WithAlpha(accent, static_cast<int>(90 * pulse)));
+    halo.setColorAt(1.0, WithAlpha(accent, 0));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(halo);
+    painter.drawEllipse(dot, 9, 9);
+    painter.setBrush(accent);
+    painter.drawEllipse(dot, 3.5, 3.5);
+    const int titleLeft = left + 16;
+    const int titleWidth = width - 16 - elapsedWidth - 12;
     painter.setFont(titleFont);
     painter.setPen(text);
-    const QFontMetrics titleMetrics(titleFont);
-    painter.drawText(QRect(left, y, width, titleMetrics.height()), Qt::AlignLeft | Qt::AlignVCenter,
-        titleMetrics.elidedText(title_, Qt::ElideMiddle, width));
+    painter.drawText(QRect(titleLeft, y, titleWidth, titleMetrics.height()), Qt::AlignLeft | Qt::AlignVCenter,
+        titleMetrics.elidedText(title_, Qt::ElideMiddle, titleWidth));
+    painter.setFont(smallFont);
+    painter.setPen(muted);
+    painter.drawText(QRect(left + width - elapsedWidth, y, elapsedWidth, titleMetrics.height()),
+        Qt::AlignRight | Qt::AlignVCenter, elapsed);
     y += titleMetrics.height() + 8;
 
     QFont bodyFont = font();
     bodyFont.setPixelSize(13);
     const QFontMetrics bodyMetrics(bodyFont);
-    QFont smallFont = font();
-    smallFont.setPixelSize(12);
-    const QFontMetrics smallMetrics(smallFont);
-    const QString elapsed = tr("%1 秒").arg(clock_.elapsed() / 1000.0, 0, 'f', 1);
-    const int elapsedWidth = smallMetrics.horizontalAdvance(elapsed);
-    painter.setFont(smallFont);
-    painter.setPen(muted);
-    painter.drawText(QRect(left + width - elapsedWidth, y, elapsedWidth, bodyMetrics.height()),
-        Qt::AlignRight | Qt::AlignVCenter, elapsed);
     const QString step = StageCount() > 1
         ? tr("%1 / %2 · %3").arg(stage_ + 1).arg(StageCount()).arg(stages_.value(stage_))
         : stages_.value(stage_);
     painter.setFont(bodyFont);
     painter.setPen(body);
-    painter.drawText(QRect(left, y, width - elapsedWidth - 12, bodyMetrics.height()), Qt::AlignLeft | Qt::AlignVCenter,
-        bodyMetrics.elidedText(step, Qt::ElideRight, width - elapsedWidth - 12));
+    painter.drawText(QRect(left, y, width, bodyMetrics.height()), Qt::AlignLeft | Qt::AlignVCenter,
+        bodyMetrics.elidedText(step, Qt::ElideRight, width));
     y += bodyMetrics.height() + 12;
 
-    // 分段进度条：做完的段满色，当前段底色上走一道光带，后面的段只有底色。
+    // 分段胶囊进度条：做完的段满色，当前段底色上走一道光带，后面的段只有底色。
     const int count = StageCount();
     const double segment = (width - kGap * (count - 1)) / double(count);
+    const double radius = kBarHeight / 2.0;
     for (int index = 0; index < count; ++index) {
-        const QRectF bar(left + index * (segment + kGap), y, segment, 4);
+        const QRectF bar(left + index * (segment + kGap), y, segment, kBarHeight);
         painter.setPen(Qt::NoPen);
         if (index < stage_) {
             painter.setBrush(accent);
-            painter.drawRoundedRect(bar, 2, 2);
+            painter.drawRoundedRect(bar, radius, radius);
             continue;
         }
-        painter.setBrush(hover);
-        painter.drawRoundedRect(bar, 2, 2);
+        painter.setBrush(track);
+        painter.drawRoundedRect(bar, radius, radius);
         if (index != stage_) continue;
         const double band = std::max(segment * 0.45, 12.0);
         const double travel = segment + band;
@@ -203,16 +233,24 @@ void LoadingCard::paintEvent(QPaintEvent*) {
         gradient.setColorAt(0.0, WithAlpha(accent, 0));
         gradient.setColorAt(0.5, accent);
         gradient.setColorAt(1.0, WithAlpha(accent, 0));
+        QPainterPath clip;
+        clip.addRoundedRect(bar, radius, radius);
+        painter.save();
+        painter.setClipPath(clip);
         painter.setBrush(gradient);
-        painter.drawRoundedRect(light, 2, 2);
+        painter.drawRect(light);
+        painter.restore();
     }
-    y += 4 + 12;
+    y += kBarHeight + 12;
 
     if (!detail_.isEmpty()) {
-        painter.setFont(smallFont);
+        QFont detailFont = font();
+        detailFont.setPixelSize(12);
+        const QFontMetrics detailMetrics(detailFont);
+        painter.setFont(detailFont);
         painter.setPen(muted);
-        painter.drawText(QRect(left, y, width, smallMetrics.height()), Qt::AlignLeft | Qt::AlignVCenter,
-            smallMetrics.elidedText(detail_, Qt::ElideMiddle, width));
+        painter.drawText(QRect(left, y, width, detailMetrics.height()), Qt::AlignLeft | Qt::AlignVCenter,
+            detailMetrics.elidedText(detail_, Qt::ElideMiddle, width));
     }
 }
 
