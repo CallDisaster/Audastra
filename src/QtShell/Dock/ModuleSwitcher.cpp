@@ -2,8 +2,11 @@
 
 #include "Dock/ModuleDrag.h"
 #include "Icons/SvgIcons.h"
+#include "Widgets/Motion.h"
 
 #include <QContextMenuEvent>
+#include <QFrame>
+#include <QPropertyAnimation>
 #include <QHBoxLayout>
 #include <QMouseEvent>
 #include <QStyle>
@@ -123,6 +126,14 @@ ModuleSwitcher::ModuleSwitcher(QWidget* parent)
     layout_->setContentsMargins(0, 0, 0, 0);
     layout_->setSpacing(2);
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    indicator_ = new QFrame(this);
+    indicator_->setObjectName(QStringLiteral("moduleChipIndicator"));
+    indicator_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    indicator_->setFocusPolicy(Qt::NoFocus);
+    indicator_->hide();
+    indicatorAnimation_ = new QPropertyAnimation(indicator_, "geometry", this);
+    indicatorAnimation_->setDuration(UiKit::kSpringDurationMs);
+    indicatorAnimation_->setEasingCurve(UiKit::SpringEasing());
 }
 
 void ModuleSwitcher::SetModules(const std::vector<ModuleInfo>& modules) {
@@ -140,6 +151,7 @@ void ModuleSwitcher::SetModules(const std::vector<ModuleInfo>& modules) {
     }
     UpdateCompactMode();
     updateGeometry();
+    PlaceIndicator(false);
 }
 
 void ModuleSwitcher::SetState(const DockLayout& layout, const std::vector<ModuleId>& all) {
@@ -149,6 +161,7 @@ void ModuleSwitcher::SetState(const DockLayout& layout, const std::vector<Module
         chip->SetPlacement(area);
         chip->setChecked(area == Area::Main && shown && *shown == chip->Id());
     }
+    PlaceIndicator(true);
 }
 
 ModuleChip* ModuleSwitcher::Chip(const ModuleId& id) const {
@@ -186,6 +199,63 @@ void ModuleSwitcher::SetCompact(bool compact) {
 void ModuleSwitcher::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     UpdateCompactMode();
+    PlaceIndicator(false);
+}
+
+QRect ModuleSwitcher::IndicatorRect(const QWidget& chip) const {
+    const QRect bounds = chip.geometry();
+    const int inset = std::clamp(bounds.width() / 5, 4, 12);
+    return QRect(bounds.left() + inset, bounds.bottom() - 2, std::max(6, bounds.width() - inset * 2), 3);
+}
+
+void ModuleSwitcher::PlaceIndicator(bool animate) {
+    ModuleChip* target = nullptr;
+    for (auto* chip : chips_) {
+        if (chip->isChecked() && !chip->isHidden()) target = chip;
+    }
+    if (target != indicatorTarget_.data()) {
+        if (indicatorTarget_) indicatorTarget_->removeEventFilter(this);
+        indicatorTarget_ = target;
+        if (target) target->installEventFilter(this);
+    }
+    indicatorAnimation_->stop();
+    if (!target) {
+        indicator_->hide();
+        return;
+    }
+    const QRect goal = IndicatorRect(*target);
+    const bool wasShown = indicator_->isVisible();
+    indicator_->show();
+    indicator_->raise();
+    if (!animate || !wasShown || !UiKit::AnimationsEnabled() || indicator_->geometry().isEmpty()
+        || indicator_->geometry() == goal) {
+        indicator_->setGeometry(goal);
+        return;
+    }
+    indicatorAnimation_->setStartValue(indicator_->geometry());
+    indicatorAnimation_->setEndValue(goal);
+    indicatorAnimation_->start();
+}
+
+bool ModuleSwitcher::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == indicatorTarget_.data()) {
+        switch (event->type()) {
+        case QEvent::Move:
+        case QEvent::Resize:
+            // 布局调整（窗口缩放、收成图标）时直接贴合；滑动中只改终点。
+            if (indicatorAnimation_->state() == QAbstractAnimation::Running)
+                indicatorAnimation_->setEndValue(IndicatorRect(*indicatorTarget_));
+            else PlaceIndicator(false);
+            break;
+        case QEvent::Show:
+        case QEvent::Hide:
+            PlaceIndicator(false);
+            break;
+        default:
+            break;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void ModuleSwitcher::UpdateCompactMode() {

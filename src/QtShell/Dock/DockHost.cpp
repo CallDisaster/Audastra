@@ -73,8 +73,17 @@ DockHost::DockHost(const ModuleRegistry& registry, QWidget* owner)
     zoneLayout->addWidget(zoneLabel);
     edgeZone_->hide();
 
+    connect(side_, &SideGroup::CollapsedChanged, this, [this](bool collapsed) {
+        // 窄条固定宽度；展开后恢复最小宽度并按记录的宽度放回。
+        side_->setMinimumWidth(collapsed ? SideGroup::kRailWidth : kMinSideWidth);
+        side_->setMaximumWidth(collapsed ? SideGroup::kRailWidth : QWIDGETSIZE_MAX);
+        const bool was = applying_;
+        applying_ = true;
+        ShowSide();
+        applying_ = was;
+    });
     connect(splitter_, &QSplitter::splitterMoved, this, [this]() {
-        if (!applying_ && side_->isVisible()) {
+        if (!applying_ && side_->isVisible() && !side_->IsCollapsed()) {
             sideWidth_ = side_->width();
             emit SideWidthEdited(sideWidth_);
         }
@@ -220,14 +229,28 @@ void DockHost::PlaceSide(const DockLayout& layout) {
         icons.push_back(UiKit::SvgIcon(info.icon));
     }
     side_->SetModules(ids, widgets, labels, icons, layout.sideActive);
-    const bool visible = !ids.empty();
-    side_->setVisible(visible);
     sideWidth_ = layout.sideWidth;
+    ShowSide();
+}
+
+void DockHost::ShowSide() {
+    const bool visible = !side_->Ids().empty() && !sideSuppressed_;
+    side_->setVisible(visible);
     if (visible) {
         const int total = splitter_->width();
-        const int sideWidth = std::clamp(sideWidth_, kMinSideWidth, std::max(kMinSideWidth, total - 360));
+        const int sideWidth = side_->IsCollapsed() ? SideGroup::kRailWidth
+            : std::clamp(sideWidth_, kMinSideWidth, std::max(kMinSideWidth, total - 360));
         splitter_->setSizes({std::max(1, total - sideWidth), sideWidth});
     }
+}
+
+void DockHost::SetSideSuppressed(bool suppressed) {
+    if (sideSuppressed_ == suppressed) return;
+    sideSuppressed_ = suppressed;
+    const bool was = applying_;
+    applying_ = true;
+    ShowSide();
+    applying_ = was;
 }
 
 void DockHost::PlaceMain(const DockLayout& layout) {

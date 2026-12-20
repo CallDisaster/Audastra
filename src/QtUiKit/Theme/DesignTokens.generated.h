@@ -32,6 +32,12 @@ struct ThemeColors {
     Color violet;
     Color blue;
     Color red;
+    Color fill;
+    Color fill2;
+    Color line2;
+    Color accentText;
+    Color onAccent;
+    Color ok;
 };
 
 struct ThemeTokens {
@@ -63,6 +69,12 @@ inline constexpr std::array<ThemeTokens, 4> kThemes{{
         {181, 157, 240, 255}, // violet
         {130, 169, 217, 255}, // blue
         {238, 79, 108, 255}, // red
+        {250, 249, 245, 10}, // fill
+        {250, 249, 245, 18}, // fill2
+        {250, 249, 245, 36}, // line2
+        {232, 166, 132, 255}, // accentText
+        {26, 23, 20, 255}, // onAccent
+        {99, 216, 175, 255}, // ok
     }},
     {"graphite", "石墨", true, {
         {20, 20, 22, 255}, // bg
@@ -85,6 +97,12 @@ inline constexpr std::array<ThemeTokens, 4> kThemes{{
         {192, 132, 252, 255}, // violet
         {96, 165, 250, 255}, // blue
         {242, 132, 124, 255}, // red
+        {255, 255, 255, 10}, // fill
+        {255, 255, 255, 18}, // fill2
+        {255, 255, 255, 36}, // line2
+        {167, 243, 208, 255}, // accentText
+        {11, 31, 23, 255}, // onAccent
+        {74, 222, 128, 255}, // ok
     }},
     {"midnight", "深海", true, {
         {13, 19, 28, 255}, // bg
@@ -107,6 +125,12 @@ inline constexpr std::array<ThemeTokens, 4> kThemes{{
         {194, 168, 245, 255}, // violet
         {125, 211, 252, 255}, // blue
         {242, 132, 124, 255}, // red
+        {255, 255, 255, 10}, // fill
+        {255, 255, 255, 18}, // fill2
+        {255, 255, 255, 36}, // line2
+        {186, 230, 253, 255}, // accentText
+        {8, 32, 50, 255}, // onAccent
+        {110, 231, 183, 255}, // ok
     }},
     {"paper", "浅色", false, {
         {239, 243, 241, 255}, // bg
@@ -129,6 +153,12 @@ inline constexpr std::array<ThemeTokens, 4> kThemes{{
         {108, 73, 168, 255}, // violet
         {34, 107, 143, 255}, // blue
         {196, 56, 48, 255}, // red
+        {27, 40, 34, 10}, // fill
+        {27, 40, 34, 18}, // fill2
+        {27, 40, 34, 36}, // line2
+        {20, 92, 64, 255}, // accentText
+        {255, 255, 255, 255}, // onAccent
+        {30, 142, 90, 255}, // ok
     }},
 }};
 
@@ -158,7 +188,7 @@ inline constexpr int kShadowDialog = 12;
 inline constexpr int kPopoverPadding = 6;
 inline constexpr int kMenuItemHeight = 32;
 inline constexpr int kRowHeight = 28;
-inline constexpr int kHeaderHeight = 44;
+inline constexpr int kHeaderHeight = 54;
 } // namespace Size
 
 namespace Weight {

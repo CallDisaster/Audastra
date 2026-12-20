@@ -10,7 +10,9 @@
 #include <optional>
 #include <vector>
 
+class QBoxLayout;
 class QStackedWidget;
+class QToolButton;
 
 namespace War3Map::Shell {
 
@@ -50,12 +52,17 @@ public:
     [[nodiscard]] QTabBar* TabBar() const noexcept { return tabs_; }
     // 释放在 globalPos 时应插入的位置。
     [[nodiscard]] int DropIndex(QPoint globalPos) const;
+    // 收成窄条：只留竖排的模块图标，点任一图标或展开按钮恢复。只改呈现，不改布局记录。
+    void SetCollapsed(bool collapsed);
+    [[nodiscard]] bool IsCollapsed() const noexcept { return collapsed_; }
+    static constexpr int kRailWidth = 56;
 
 signals:
     void ActivateRequested(const ModuleId& id);
     void DetachRequested(const ModuleId& id, QPoint globalPos);
     void MenuRequested(const ModuleId& id, QPoint globalPos);
     void ModuleDropped(const ModuleId& id, int index);
+    void CollapsedChanged(bool collapsed);
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
@@ -65,11 +72,16 @@ protected:
 
 private:
     void SetDropHighlight(bool on);
+    void ApplyCollapsedLook();
 
     SideTabBar* tabs_ = nullptr;
     QStackedWidget* stack_ = nullptr;
+    QBoxLayout* header_ = nullptr;
+    QToolButton* collapse_ = nullptr;
     std::vector<ModuleId> ids_;
+    std::vector<QString> labels_;
     bool updating_ = false;
+    bool collapsed_ = false;
 };
 
 } // namespace War3Map::Shell

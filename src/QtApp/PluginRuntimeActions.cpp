@@ -91,6 +91,6 @@ void MainWindow::LoadUserPlugins() {
         marker->setText(tr("底层改动 %1").arg(internals.size()));
         marker->setToolTip(tr("本次运行装了改动编辑器底层的插件：%1。点开插件页查看它们挂了哪些地方。").arg(internals.join(QStringLiteral("、"))));
         connect(marker, &QToolButton::clicked, this, [this] { (void)commandRegistry_.Execute("settings.application"); });
-        statusBar()->addPermanentWidget(marker);
+        AddStatusWidget(marker);
     }
 }

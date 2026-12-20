@@ -1,7 +1,9 @@
 #include "Shell/HeaderBar.h"
 
 #include "Dock/ModuleDrag.h"
+#include "Brand/ApplicationBrand.h"
 #include "Dock/ModuleSwitcher.h"
+#include "Fonts/FontLoader.h"
 #include "Theme/DesignTokens.generated.h"
 #include "Widgets/ElidedLabel.h"
 #include "Widgets/ResponsiveToolBar.h"
@@ -44,16 +46,29 @@ HeaderBar::HeaderBar(QWidget* parent)
     layout->setContentsMargins(12, 0, 10, 0);
     layout->setSpacing(10);
 
+    // 品牌：产品标识（保留原色）+ 衬线品牌名，对齐设计稿顶栏左侧的标识与展示字体。
+    auto* mark = new QLabel(this);
+    mark->setObjectName(QStringLiteral("brandMark"));
+    mark->setFixedSize(20, 20);
+    mark->setScaledContents(true);
+    mark->setPixmap(UiKit::ApplicationBrandPixmap());
+    mark->setToolTip(QStringLiteral("Per Audacia Ad Astra"));
     auto* brand = new QLabel(QStringLiteral("Audastra"), this);
     brand->setToolTip(QStringLiteral("Per Audacia Ad Astra"));
     brand->setObjectName(QStringLiteral("brand"));
+    brand->setFont(UiKit::DisplayFont(brand->font()));
     project_ = new UiKit::ElidedLabel(tr("未打开地图"), this);
     project_->setObjectName(QStringLiteral("projectIdentity"));
     project_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     project_->setMaximumWidth(160);
     project_->setTextFormat(Qt::PlainText);
     project_->setProperty(kFullTitleProperty, project_->text());
-    layout->addWidget(brand);
+    auto* identity = new QHBoxLayout;
+    identity->setContentsMargins(0, 0, 0, 0);
+    identity->setSpacing(6);
+    identity->addWidget(mark);
+    identity->addWidget(brand);
+    layout->addLayout(identity);
     layout->addWidget(project_);
 
     auto* divider = new QFrame(this);
@@ -113,7 +128,8 @@ void HeaderBar::UpdateActionLayout() {
     // 最大宽度随窗口变化，按完整标题重新省略中间部分。
     ElideProjectTitle(*project_);
     const auto* brand = findChild<QLabel*>(QStringLiteral("brand"));
-    const int identity = 22 + 40 + (brand ? brand->sizeHint().width() : 90)
+    // 22+40：布局边距与间距；26：品牌标识与间距；18：顶栏卡片的样式表外边距与边框。
+    const int identity = 22 + 40 + 26 + 18 + (brand ? brand->sizeHint().width() : 90)
         + (project_->isHidden() ? 0 : project_->maximumWidth());
     const bool compact = identity + switcher_->sizeHint().width() + actions_->sizeHint().width() > width();
     switcher_->SetCompact(compact);

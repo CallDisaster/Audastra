@@ -11,6 +11,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QFrame>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLineEdit>
@@ -176,6 +177,9 @@ private slots:
     void layoutPersistsAcrossWindows();
     void teardownReturnsWidgetsToModules();
     void headerFitsNarrowWindows();
+    void focusModeHidesChromeAndRestoresIt();
+    void sideGroupCollapsesToRailWithoutChangingLayout();
+    void moduleChipIndicatorFollowsMainModule();
     void viewStatesPersistAcrossWindows();
 };
 
@@ -878,6 +882,102 @@ void ShellTests::headerFitsNarrowWindows() {
                 qPrintable(diag + sw + QStringLiteral(" chip %1 %2 < %3").arg(QString::fromStdString(id)).arg(chip->width()).arg(chip->TextModeWidth())));
         }
     }
+}
+
+// 专注模式收起顶栏和右侧组，布局记录不变；顶栏操作在专注期间挂到主窗口上（快捷键不随顶栏失效），退出后取下。
+void ShellTests::focusModeHidesChromeAndRestoresIt() {
+    Fixture f;
+    ShellWindow shell(f.registry, nullptr);
+    auto* save = new QAction(QStringLiteral("保存"), &shell);
+    save->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_S));
+    shell.Header()->AddAction(save);
+    shell.resize(1400, 800);
+    shell.show();
+    shell.PlaceModule("manager", Placement::Side());
+    QTest::qWait(0);
+    QVERIFY(shell.Header()->isVisible());
+    QVERIFY(shell.Dock()->Side()->isVisible());
+    QVERIFY(!shell.actions().contains(save));
+    const auto sideBefore = shell.Layout().side;
+    QSignalSpy changed(&shell, &ShellWindow::FocusModeChanged);
+    QVERIFY(shell.FocusAction() != nullptr);
+    QCOMPARE(shell.FocusAction()->shortcut(), QKeySequence(Qt::Key_F11));
+
+    shell.FocusAction()->trigger();
+    QVERIFY(shell.InFocusMode());
+    QVERIFY(shell.FocusAction()->isChecked());
+    QCOMPARE(changed.count(), 1);
+    QVERIFY(!shell.Header()->isVisible());
+    QVERIFY(!shell.Dock()->Side()->isVisible());
+    QVERIFY(shell.Dock()->MainStack()->isVisible());
+    QVERIFY(shell.actions().contains(save));
+    QVERIFY(shell.Layout().side == sideBefore);
+    // 专注期间放进右侧组的模块不会把右侧组顶出来。
+    shell.PlaceModule("objects", Placement::Side());
+    QTest::qWait(0);
+    QVERIFY(!shell.Dock()->Side()->isVisible());
+
+    shell.SetFocusMode(false);
+    QVERIFY(!shell.InFocusMode());
+    QVERIFY(!shell.FocusAction()->isChecked());
+    QCOMPARE(changed.count(), 2);
+    QVERIFY(shell.Header()->isVisible());
+    QVERIFY(shell.Dock()->Side()->isVisible());
+    QVERIFY(!shell.actions().contains(save));
+    QVERIFY(shell.actions().contains(shell.FocusAction()));
+}
+
+// 右侧组收成窄条只改呈现：宽度变窄、内容收起，记录的宽度不变，展开后放回。
+void ShellTests::sideGroupCollapsesToRailWithoutChangingLayout() {
+    Fixture f;
+    ShellWindow shell(f.registry, nullptr);
+    shell.resize(1400, 800);
+    shell.show();
+    shell.PlaceModule("manager", Placement::Side());
+    QTest::qWait(0);
+    auto* side = shell.Dock()->Side();
+    QVERIFY(side->isVisible());
+    const int recorded = shell.Layout().sideWidth;
+    QVERIFY(side->width() >= kMinSideWidth);
+    QVERIFY(side->findChild<QToolButton*>(QStringLiteral("sideCollapse")) != nullptr);
+
+    side->SetCollapsed(true);
+    QTest::qWait(0);
+    QVERIFY(side->IsCollapsed());
+    QVERIFY(side->isVisible());
+    QVERIFY2(side->width() <= SideGroup::kRailWidth, qPrintable(QString::number(side->width())));
+    QVERIFY(!f.manager->Widget()->isVisible());
+    QCOMPARE(side->property("collapsed").toBool(), true);
+    QCOMPARE(shell.Layout().sideWidth, recorded);
+
+    side->SetCollapsed(false);
+    QTest::qWait(0);
+    QVERIFY(!side->IsCollapsed());
+    QVERIFY(side->width() >= kMinSideWidth);
+    QVERIFY(f.manager->Widget()->isVisible());
+    QCOMPARE(shell.Layout().sideWidth, recorded);
+}
+
+// 顶栏选中条目下方的强调短条跟着主区模块走；主区模块切走（放进右侧组）后不再显示在旧条目下。
+void ShellTests::moduleChipIndicatorFollowsMainModule() {
+    Fixture f;
+    ShellWindow shell(f.registry, nullptr);
+    shell.resize(1400, 800);
+    shell.show();
+    shell.ActivateModule("objects");
+    auto* switcher = shell.Header()->Switcher();
+    auto* indicator = switcher->findChild<QFrame*>(QStringLiteral("moduleChipIndicator"));
+    QVERIFY(indicator != nullptr);
+    QVERIFY(indicator->testAttribute(Qt::WA_TransparentForMouseEvents));
+    const auto under = [&](const ModuleId& id) {
+        const QRect chip = switcher->Chip(id)->geometry();
+        const QRect bar = indicator->geometry();
+        return indicator->isVisible() && bar.left() >= chip.left() && bar.right() <= chip.right()
+            && bar.bottom() <= chip.bottom() && bar.height() <= 4;
+    };
+    QTRY_VERIFY(under("objects"));
+    shell.ActivateModule("triggers");
+    QTRY_VERIFY(under("triggers"));
 }
 
 int main(int argc, char** argv) {

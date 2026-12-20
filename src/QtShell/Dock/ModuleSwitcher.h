@@ -4,12 +4,15 @@
 #include "Modules/EditorModule.h"
 
 #include <QPoint>
+#include <QPointer>
 #include <QToolButton>
 #include <QWidget>
 
 #include <vector>
 
+class QFrame;
 class QHBoxLayout;
+class QPropertyAnimation;
 
 namespace War3Map::Shell {
 
@@ -63,12 +66,19 @@ signals:
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void UpdateCompactMode();
     [[nodiscard]] int FullWidth() const;
+    // 选中条目下方的强调色短条：切换时以弹性缓动滑到新条目，布局变化时直接贴合。
+    void PlaceIndicator(bool animate);
+    [[nodiscard]] QRect IndicatorRect(const QWidget& chip) const;
 
     QHBoxLayout* layout_ = nullptr;
+    QFrame* indicator_ = nullptr;
+    QPropertyAnimation* indicatorAnimation_ = nullptr;
+    QPointer<ModuleChip> indicatorTarget_;
     std::vector<ModuleChip*> chips_;
     bool compact_ = false;
     bool forceCompact_ = false;

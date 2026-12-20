@@ -217,6 +217,8 @@ void UiKitTests::loadingCardFollowsStagesAndStaysQuietWhenFast() {
     QTRY_COMPARE(card.Stage(), 1);
     QTRY_VERIFY_WITH_TIMEOUT(card.isVisible(), 3000);
     QVERIFY(card.isWindow());
+    // 不透明窗口：界面线程卡住时系统的替身图不会把透明阴影边画成黑框。
+    QVERIFY(!card.testAttribute(Qt::WA_TranslucentBackground));
     QVERIFY(qAbs(card.geometry().center().x() - owner.geometry().center().x()) <= 2);
     card.SetStage(0); // 只前进不后退
     QCOMPARE(card.Stage(), 1);

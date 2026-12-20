@@ -10,11 +10,13 @@
 
 #include <functional>
 #include <optional>
+#include <vector>
 
 class QAction;
 class QLabel;
 class QSettings;
 class QTimer;
+class QToolButton;
 class QUndoGroup;
 
 namespace War3Map::Shell {
@@ -45,6 +47,10 @@ public:
     [[nodiscard]] QAction* BackAction() const noexcept { return backAction_; }
     [[nodiscard]] QAction* ForwardAction() const noexcept { return forwardAction_; }
     [[nodiscard]] QAction* LayoutAction() const noexcept { return layoutAction_; }
+    // 专注模式（F11）：收起顶栏、右侧组和停靠面板，只留编辑主体与状态行；再按一次恢复原样。
+    [[nodiscard]] QAction* FocusAction() const noexcept { return focusAction_; }
+    [[nodiscard]] bool InFocusMode() const noexcept { return focusMode_; }
+    void SetFocusMode(bool on);
     // 关闭前的确认（例如有未保存修改）；返回 false 取消关闭。
     void SetCloseGuard(std::function<bool()> guard) { closeGuard_ = std::move(guard); }
     // 主应用可路由顶栏/模块快捷键到同一命令表；独立外壳保持原有激活路径。
@@ -76,6 +82,7 @@ signals:
     void ModuleRevealRequested(const War3Map::Shell::ModuleId& id, War3Map::Shell::Area area);
     void CurrentModuleChanged(const War3Map::Shell::ModuleId& id);
     void LayoutChanged();
+    void FocusModeChanged(bool on);
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -109,6 +116,12 @@ private:
     QAction* backAction_ = nullptr;
     QAction* forwardAction_ = nullptr;
     QAction* layoutAction_ = nullptr;
+    QAction* focusAction_ = nullptr;
+    QToolButton* focusToggle_ = nullptr;
+    bool focusMode_ = false;
+    // 专注模式里被收起的控件、为保住快捷键临时挂到主窗口上的操作；退出时按原样恢复。
+    std::vector<QPointer<QWidget>> focusHidden_;
+    std::vector<QPointer<QAction>> focusAddedActions_;
     std::function<bool()> closeGuard_;
     DockLayout layout_;
     NavigationHistory history_;

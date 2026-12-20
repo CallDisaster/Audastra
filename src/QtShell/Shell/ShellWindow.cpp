@@ -11,6 +11,7 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QDockWidget>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
@@ -20,6 +21,7 @@
 #include <QSettings>
 #include <QStatusBar>
 #include <QTimer>
+#include <QToolButton>
 #include <QUndoGroup>
 #include <QUndoStack>
 
@@ -33,6 +35,34 @@ constexpr char kViewStateKey[] = "shell/views-v1";
 
 QString Text(const std::string& value) {
     return QString::fromStdString(value);
+}
+
+// root 里按钮及其菜单（含子菜单）上所有带快捷键的操作。控件隐藏后这些快捷键会随之失效。
+void CollectShortcutActions(QMenu* menu, std::vector<QAction*>& out, int depth = 0) {
+    if (!menu || depth > 6) return;
+    for (QAction* action : menu->actions()) {
+        if (!action->shortcuts().isEmpty()) out.push_back(action);
+        CollectShortcutActions(action->menu(), out, depth + 1);
+    }
+}
+
+std::vector<QAction*> ShortcutActionsUnder(QWidget* root) {
+    std::vector<QAction*> out;
+    if (!root) return out;
+    for (QAction* action : root->actions()) {
+        if (!action->shortcuts().isEmpty()) out.push_back(action);
+        CollectShortcutActions(action->menu(), out);
+    }
+    for (QToolButton* button : root->findChildren<QToolButton*>()) {
+        if (QAction* action = button->defaultAction()) {
+            if (!action->shortcuts().isEmpty()) out.push_back(action);
+            CollectShortcutActions(action->menu(), out);
+        }
+        CollectShortcutActions(button->menu(), out);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
 }
 
 } // namespace
@@ -61,6 +91,15 @@ ShellWindow::ShellWindow(ModuleRegistry& registry, QSettings* settings, QWidget*
     }
     header_->Switcher()->SetModules(infos);
     BuildDefaultActions();
+    // 专注模式开关常驻状态行最右：专注时顶栏不在，这里是唯一看得见的出口（另有 F11）。
+    focusToggle_ = new QToolButton;
+    focusToggle_->setObjectName(QStringLiteral("focusModeToggle"));
+    focusToggle_->setDefaultAction(focusAction_);
+    focusToggle_->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    focusToggle_->setIconSize(QSize(14, 14));
+    focusToggle_->setAutoRaise(true);
+    focusToggle_->setFocusPolicy(Qt::NoFocus);
+    statusBar()->addPermanentWidget(focusToggle_);
 
     saveTimer_ = new QTimer(this);
     saveTimer_->setSingleShot(true);
@@ -156,6 +195,15 @@ void ShellWindow::BuildDefaultActions() {
     layoutAction_ = new QAction(UiKit::SvgIcon(QStringLiteral("lucide/layout-dashboard")), tr("布局"), this);
     layoutAction_->setToolTip(tr("布局预设"));
     layoutAction_->setMenu(layoutMenu);
+
+    focusAction_ = new QAction(UiKit::SvgIcon(QStringLiteral("lucide/maximize-2")), tr("专注模式"), this);
+    focusAction_->setObjectName(QStringLiteral("shellFocusModeAction"));
+    focusAction_->setCheckable(true);
+    focusAction_->setShortcut(QKeySequence(Qt::Key_F11));
+    focusAction_->setShortcutContext(Qt::ApplicationShortcut);
+    focusAction_->setToolTip(tr("专注模式 · F11"));
+    connect(focusAction_, &QAction::toggled, this, &ShellWindow::SetFocusMode);
+    addAction(focusAction_);
 
     // 模块快捷键在浮动窗口里同样有效。
     for (const auto& module : registry_.Modules()) {
@@ -501,7 +549,57 @@ void ShellWindow::ShowStatusMessage(const QString& text, int timeoutMs) {
 }
 
 void ShellWindow::AddStatusWidget(QWidget* widget) {
+    // 按添加顺序排列，专注模式开关始终挪回最右。
     statusBar()->addPermanentWidget(widget);
+    if (focusToggle_ && widget != focusToggle_) {
+        statusBar()->removeWidget(focusToggle_);
+        statusBar()->addPermanentWidget(focusToggle_);
+        focusToggle_->show();
+    }
+}
+
+void ShellWindow::SetFocusMode(bool on) {
+    if (focusMode_ == on) return;
+    focusMode_ = on;
+    if (focusAction_ && focusAction_->isChecked() != on) {
+        const QSignalBlocker blocker(focusAction_);
+        focusAction_->setChecked(on);
+    }
+    if (focusAction_) {
+        focusAction_->setIcon(UiKit::SvgIcon(on ? QStringLiteral("lucide/minimize-2") : QStringLiteral("lucide/maximize-2")));
+        focusAction_->setToolTip(on ? tr("退出专注模式 · F11") : tr("专注模式 · F11"));
+    }
+    if (on) {
+        focusHidden_.clear();
+        // 顶栏隐藏后，它的按钮和菜单上的快捷键（保存、测试等）会失效：专注期间把这些操作挂到主窗口上。
+        for (QAction* action : ShortcutActionsUnder(header_)) {
+            if (actions().contains(action)) continue;
+            addAction(action);
+            focusAddedActions_.emplace_back(action);
+        }
+        const auto collapse = [this](QWidget* widget) {
+            // 按“没被显式隐藏”判断：窗口尚未显示时进入专注模式也要生效。
+            if (!widget || widget->isHidden()) return;
+            widget->hide();
+            focusHidden_.emplace_back(widget);
+        };
+        collapse(header_);
+        dock_->SetSideSuppressed(true);
+        for (auto* panel : findChildren<QDockWidget*>(Qt::FindDirectChildrenOnly)) {
+            if (!panel->isFloating()) collapse(panel);
+        }
+    } else {
+        for (const auto& widget : focusHidden_) {
+            if (widget) widget->show();
+        }
+        focusHidden_.clear();
+        dock_->SetSideSuppressed(false);
+        for (const auto& action : focusAddedActions_) {
+            if (action) removeAction(action);
+        }
+        focusAddedActions_.clear();
+    }
+    emit FocusModeChanged(on);
 }
 
 void ShellWindow::ScheduleSave() {

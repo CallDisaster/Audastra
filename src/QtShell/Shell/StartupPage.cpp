@@ -1,6 +1,7 @@
 #include "Shell/StartupPage.h"
 
 #include "Brand/ApplicationBrand.h"
+#include "Fonts/FontLoader.h"
 #include "Theme/DesignTokens.generated.h"
 
 #include <QAction>
@@ -66,9 +67,8 @@ StartupPage::StartupPage(QAction* openMapAction, QAction* createMapAction, QWidg
     name->setObjectName(QStringLiteral("startupProductName"));
     name->setTextFormat(Qt::PlainText);
     name->setAlignment(Qt::AlignCenter);
-    name->setStyleSheet(QStringLiteral("font-size: %1px; font-weight: %2;")
-        .arg(UiKit::Tokens::Size::kFontHeading + 8)
-        .arg(UiKit::Tokens::Weight::kWeightMedium));
+    // 字号字重由样式表 QLabel#startupProductName 给出；这里只换成衬线展示字体。
+    name->setFont(UiKit::DisplayFont(name->font()));
     column->addWidget(name);
     column->addSpacing(6);
     auto* tagline = new QLabel(QStringLiteral("Per Audacia Ad Astra"), content);
@@ -76,7 +76,6 @@ StartupPage::StartupPage(QAction* openMapAction, QAction* createMapAction, QWidg
     tagline->setTextFormat(Qt::PlainText);
     tagline->setAlignment(Qt::AlignCenter);
     tagline->setWordWrap(true);
-    tagline->setStyleSheet(QStringLiteral("color: palette(link);"));
     column->addWidget(tagline);
     column->addSpacing(24);
 
@@ -96,16 +95,10 @@ StartupPage::StartupPage(QAction* openMapAction, QAction* createMapAction, QWidg
         column->addWidget(button);
         return button;
     };
+    // 主操作实心强调色、次操作中性叠层，样式都在共享样式表（QToolButton#startupOpenMap / #startupCreateMap）。
     auto* open = addAction(openMapAction, QStringLiteral("startupOpenMap"), tr("打开地图"));
-    // 仅强调主操作；颜色取当前主题调色板，状态/焦点仍由共享 UIKit 样式负责。
-    open->setStyleSheet(QStringLiteral(
-        "QToolButton#startupOpenMap:enabled { background: palette(highlight); color: palette(link); border: 1px solid palette(mid); font-weight: 500; }"
-        "QToolButton#startupOpenMap:hover:enabled, QToolButton#startupOpenMap:focus:enabled { border-color: palette(link); }"));
     column->addSpacing(8);
     auto* create = addAction(createMapAction, QStringLiteral("startupCreateMap"), tr("新建地图"));
-    create->setStyleSheet(QStringLiteral(
-        "QToolButton#startupCreateMap:enabled { background: palette(button); color: palette(text); border: 1px solid palette(mid); }"
-        "QToolButton#startupCreateMap:hover:enabled, QToolButton#startupCreateMap:focus:enabled { background: palette(light); border-color: palette(link); }"));
     setTabOrder(open, create);
     setFocusProxy(open);
 
