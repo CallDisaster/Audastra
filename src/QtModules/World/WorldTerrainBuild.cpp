@@ -243,10 +243,11 @@ QString WorldShadowDetails(const WorldShadowObservation& shadow, const Render::S
 }
 
 Result<WorldTerrainLoaded> LoadWorldTerrain(std::span<const std::byte> bytes, const Result<WorldTerrainSources>& sources,
-    const std::optional<WorldEnvironmentInputs>& environmentInputs, const WorldShadowInput& shadow,
+    const std::optional<WorldEnvironmentInputs>& environmentInputs, const WorldShadowInput& shadowInput,
     std::shared_ptr<WorldTerrainCache>* cache, Render::TerrainGroundBlightPolicy blightPolicy,
-    Render::TerrainGroundRepresentation representation, bool unlitGround) {
+    Render::TerrainGroundRepresentation representation, bool unlitGround, std::shared_ptr<const WorldResourceReader> verified) {
     const auto* settings = environmentInputs ? &environmentInputs->settings : nullptr;
+    WorldShadowInput shadow = shadowInput;
     if (cache) cache->reset();
     try {
         const auto terrain = MapData::ParseMapTerrain(bytes);
@@ -254,10 +255,17 @@ Result<WorldTerrainLoaded> LoadWorldTerrain(std::span<const std::byte> bytes, co
         auto raw = terrain.value->Snapshot();
         std::shared_ptr<WorldTerrainCache> created;
         if (sources.Succeeded()) {
-            auto reader = WorldResourceReader::Open(*sources.value);
+            auto reader = OpenWorldResourceReader(*sources.value, verified.get());
+            verified.reset(); // 新读取器已持有自己的租约，不再保活旧缓存。
             if (!reader.Succeeded()) return {std::nullopt, std::move(reader.diagnostics)};
             created = std::make_shared<WorldTerrainCache>();
             created->reader = std::move(*reader.value);
+            if (!shadow.read && shadow.readInWorker) {
+                auto read = created->reader->ReadMapArchiveMember("war3map.shd", 64ull * 1024 * 1024);
+                if (!read.Succeeded() && read.diagnostics.size() == 1 && read.diagnostics.front().code == "WORLD_MAP_MEMBER_MISSING")
+                    read = Result<std::vector<std::byte>>::Failure("MapData", "MAP_MEMBER_UNAVAILABLE", "当前地图没有 war3map.shd。");
+                shadow.read.emplace(std::move(read));
+            }
             const auto ready = PrepareHeightRules(*raw, *created);
             if (!ready.Succeeded()) return {{}, ready.diagnostics};
         }

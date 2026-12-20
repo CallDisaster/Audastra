@@ -103,6 +103,11 @@ private:
     struct State;
     std::unique_ptr<State> state_;
 };
+// 后台任务打开读取器：verified 是仍存活、已完整校验且持有拒写租约的读取器时，按同一 SHA 与同一文件身份
+// 免去整图散列（大地图每次一秒多）；身份不一致（文件被替换、换了地图）或没有时照常完整校验，结果与
+// 直接 Open(sources) 相同。verified 只读取其打开后不再改变的身份字段，可与它所在线程的读取并行。
+[[nodiscard]] Result<std::unique_ptr<WorldResourceReader>> OpenWorldResourceReader(
+    const WorldTerrainSources& sources, const WorldResourceReader* verified);
 // water 非空时取 Water.slk 的水面样式；blight 非空时按 UI/WorldEditData.txt 的
 // [TileSets] 映射取主 tileset 的荒芜 atlas（可被地图导入覆写）；先核验局部遮罩 alpha。
 // 缺失或遮罩无效时输出空值及警告，由网格显式近似。

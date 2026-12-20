@@ -1388,6 +1388,10 @@ Result<WorldModelDiagnosticsCapture> WorldModule::CaptureModelDiagnosticsView() 
 WorldPlacementGround WorldModule::PlacementGround() const {
     return {terrain_.get(), waterSurfaceOffset_, deepWaterLevel_, surfaceMaterials_};
 }
+std::shared_ptr<const WorldResourceReader> WorldModule::VerifiedTerrainReader() const {
+    if (!terrainCache_ || !terrainCache_->reader) return nullptr;
+    return std::shared_ptr<const WorldResourceReader>(terrainCache_, terrainCache_->reader.get());
+}
 Services::WorldSelectionVersion WorldModule::PlacementPresentationVersion() const {
     const auto context = SelectionContext();
     return {context.binding, context.catalogRevision, worldSelection_.Version() ? worldSelection_.Version()->editorRevision : 0};
@@ -1464,12 +1468,13 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
     };
     auto work=std::make_shared<Work>();
     auto* worker=QThread::create([work,sources=std::move(*sources.value),placed,cliffs,revision,epoch,worldView,particles,registry,
-        firstParticleBudget, presentationVersion, helperIdentity = std::move(*helperIdentity.value), helperCache, cliffLayer] {
+        firstParticleBudget, presentationVersion, helperIdentity = std::move(*helperIdentity.value), helperCache, cliffLayer,
+        verified = VerifiedTerrainReader()] {
         try {
             // 阶段计时（只记时间）：工作线程里各步各花多少，供并行化前后对照。
             DiagnosticTrace::Scope workerTiming("world-models-worker");
             std::optional<DiagnosticTrace::Scope> phase(std::in_place, "world-models-reader-open");
-            auto reader=WorldResourceReader::Open(sources);
+            auto reader=OpenWorldResourceReader(sources, verified.get());
             if (!reader.Succeeded()) { work->diagnostics=std::move(reader.diagnostics); return; }
             work->source=std::shared_ptr<WorldResourceReader>(std::move(*reader.value));
             phase.reset(); phase.emplace("world-models-variant-fallbacks");

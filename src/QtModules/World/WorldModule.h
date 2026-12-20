@@ -72,6 +72,7 @@ namespace War3Map::Render { struct TerrainGroundMesh; struct AnimatedModelScene;
 
 namespace War3Map::Modules {
 class WorldViewport;
+class WorldResourceReader;
 struct WorldDayNightModels;
 class WorldSurfaceMaterialPanel;
 class WorldAnimationPlayer;
@@ -269,6 +270,8 @@ private:
     [[nodiscard]] Services::WorldSelectionVersion PlacementPresentationVersion() const;
     // 单位和物品落地用的当前显示地形与水面事实；返回值借用 terrain_，只在本次调用内使用。
     [[nodiscard]] WorldPlacementGround PlacementGround() const;
+    // 当前地形缓存里已完整校验、仍持有租约的读取器（连同缓存一起保活），供后台任务免散列打开新读取器。
+    [[nodiscard]] std::shared_ptr<const WorldResourceReader> VerifiedTerrainReader() const;
     void RefreshMapEdits();
     // 材质表：Refresh 与只改材质表时共用的读取；只改材质表时不重读地形。
     static void LogWorldLoadWarnings(const char* what, const std::vector<Diagnostic>& diagnostics);

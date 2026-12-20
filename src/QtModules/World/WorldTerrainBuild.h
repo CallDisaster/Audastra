@@ -31,6 +31,10 @@ struct WorldShadowContext {
 struct WorldShadowInput {
     // nullopt为未观测；失败仍带原诊断，成功空正文仍是Present。没有ExactMissing推断。
     std::optional<Result<std::vector<std::byte>>> read;
+    // read 为空且此项为真：由地形工作线程用它已完整校验的地图读取器读 war3map.shd，结果与界面线程按名字
+    // 精确捕获相同（有则正文，无则 MAP_MEMBER_UNAVAILABLE）。命名清单没有这个成员时，界面线程上的精确捕获
+    // 要把整张地图重新散列一遍（大地图一秒多），挪到工作线程后与读取器打开时的那次校验合并。
+    bool readInWorker = false;
     WorldShadowContext context;
 };
 
@@ -105,7 +109,7 @@ struct WorldTerrainCache {
     const WorldShadowInput& shadow, std::shared_ptr<WorldTerrainCache>* cache,
     Render::TerrainGroundBlightPolicy blightPolicy = Render::TerrainGroundBlightPolicy::Legacy,
     Render::TerrainGroundRepresentation representation = Render::TerrainGroundRepresentation::Expanded,
-    bool unlitGround = false);
+    bool unlitGround = false, std::shared_ptr<const WorldResourceReader> verified = {});
 
 // 编辑后重建：复用缓存（贴图表变化时只重读贴图）。keepCliffs 非空时不重算悬崖、沿用其覆盖格
 // （拖动中的快速预览）；为空时重新烘焙悬崖。selectedWaterFrame 仅选择 Water.slk 帧，

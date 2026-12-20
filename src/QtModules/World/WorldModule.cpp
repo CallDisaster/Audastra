@@ -664,6 +664,8 @@ void WorldModule::Refresh() {
     if (skyLayer_) skyLayer_->Clear();
     terrainHeightRules_.reset();
     rawTerrain_.reset();
+    // 旧缓存的读取器若仍持有同一地图的租约，新的地形读取凭它免去整图散列（换图或文件被替换时照常校验）。
+    auto previousVerified = VerifiedTerrainReader();
     terrainCache_.reset();
     waterFrameVisible_ = false;
     UpdateWaterFrameControl();
@@ -679,6 +681,13 @@ void WorldModule::Refresh() {
     }
     if (selectionMapKey_ != MapKey()) ClearSelection();
     regions_.clear(); cameras_.clear();
+    // 打开地图期间（页面已建好时）只清掉旧地图的状态：打开结束后 DeferHiddenRefresh 的计时器整体重读一次，
+    // 这里每来一条通知都重建辅助数据、资源浏览器、调色板、大纲和属性是白做（资源浏览器每次两三百毫秒）。
+    if (page_ && project_.mapOpening_ > 0 && !backgroundLoad_) {
+        (void)viewport_->SetOverlayLines({});
+        viewport_->ClearMesh(generation);
+        DeferHiddenRefresh(); RecordTerrainLoad("deferred-opening"); return;
+    }
     QtCommon::DiagnosticTimingScope auxiliaryTiming("world-refresh-auxiliary");
     if (const auto document = CurrentDocument()) CaptureAuxiliary(*document);
     if (viewport_) (void)viewport_->SetOverlayLines({});
@@ -731,7 +740,10 @@ void WorldModule::Refresh() {
     // 保留完整读取结果：失败的存在性仍Unknown，成功空正文仍为Present；不重试或回退game。
     WorldShadowInput shadow;
     shadow.context = ShadowContextFor(project_, sourceRaw.get(), shadowRelationMemo_);
-    shadow.read.emplace(project_.ReadMapMember("war3map.shd"));
+    // 命名清单里有就照旧在这里读（内存快照，很快）；没有时界面线程上的精确捕获要整图重新散列，交给地形工作线程。
+    if (project_.archiveSession_ && sources.Succeeded() && !project_.archiveSession_->HasMember("war3map.shd"))
+        shadow.readInWorker = true;
+    else shadow.read.emplace(project_.ReadMapMember("war3map.shd"));
     if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId)) {
         surfaceMaterials_ = ReadSurfaceMaterials();
         // 天空模型随主模型场景装好后显示；设置读不出时写进运行日志，不显示天空。
@@ -747,9 +759,11 @@ void WorldModule::Refresh() {
     const auto blightPolicy = representation == Render::TerrainGroundRepresentation::SharedGrid || viewport_->HasTerrainBlightSupport()
         ? Render::TerrainGroundBlightPolicy::SharedBase : Render::TerrainGroundBlightPolicy::Legacy;
     const bool unlitGround = WarVKLightingActive() && representation == Render::TerrainGroundRepresentation::SharedGrid;
-    auto* worker = QThread::create([bytes = std::move(*bytes.value), sources = std::move(sources), settings, shadow = std::move(shadow), result, cache, blightPolicy, representation, unlitGround] {
+    auto* worker = QThread::create([bytes = std::move(*bytes.value), sources = std::move(sources), settings, shadow = std::move(shadow), result, cache, blightPolicy, representation, unlitGround,
+        previousVerified = std::move(previousVerified)]() mutable {
         War3Map::DiagnosticTrace::Scope terrainTiming("world-terrain-worker");
-        *result = LoadWorldTerrain(bytes, sources, settings, shadow, cache.get(), blightPolicy, representation, unlitGround);
+        *result = LoadWorldTerrain(bytes, sources, settings, shadow, cache.get(), blightPolicy, representation, unlitGround,
+            std::move(previousVerified));
     });
     UiKit::TrackThread(worker, tr("读取地形"));
     worker_ = worker;
@@ -1013,9 +1027,10 @@ void WorldModule::StartStaticModels(std::uint64_t generation, QString animationR
     auto placed = std::make_shared<WorldPlacementCapture>(std::move(capture));
     auto variants = std::make_shared<ModelVariantFallbacks>();
     auto* worker = QThread::create([placed, sources = std::move(*sources.value), result, cliffs,
-        presentationVersion, helperIdentity = *helperIdentity.value, helperCache, preparedHelpers, variants] {
+        presentationVersion, helperIdentity = *helperIdentity.value, helperCache, preparedHelpers, variants,
+        verified = VerifiedTerrainReader()] {
         try {
-            auto reader = WorldResourceReader::Open(sources);
+            auto reader = OpenWorldResourceReader(sources, verified.get());
             if (!reader.Succeeded()) { result->diagnostics = reader.diagnostics; return; }
             auto source = std::shared_ptr<WorldResourceReader>(std::move(*reader.value));
             const auto valid = source->VerifyCurrentSource();

@@ -560,6 +560,15 @@ Result<Render::AnimationResource> WorldResourceReader::ReadAnimationResource(std
     return Output::Success({std::move(bytes), std::move(layer), std::move(*digest.value)});
 }
 
+Result<std::unique_ptr<WorldResourceReader>> OpenWorldResourceReader(
+    const WorldTerrainSources& sources, const WorldResourceReader* verified) {
+    if (verified) {
+        auto reused = WorldResourceReader::Open(sources, verified);
+        if (reused.Succeeded()) return reused;
+    }
+    return WorldResourceReader::Open(sources);
+}
+
 Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const WorldTerrainSources& sources,
     const WorldResourceReader* verifiedSource, OpenTimings* timings) {
     using Reader = std::unique_ptr<WorldResourceReader>;
