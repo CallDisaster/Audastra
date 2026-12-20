@@ -1,6 +1,7 @@
 #include "EditorProject.h"
 #include "ProjectDocumentHistory.h"
 #include "ProjectQuerySources.h"
+#include "../QtCommon/DiagnosticTimings.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/Trigger/TriggerCodeEditing.h"
@@ -331,6 +332,8 @@ std::optional<std::string> EditorProject::ObservedTriggerFingerprint() const {
 }
 
 void EditorProject::ObserveTriggerEdit() {
+    // 计时标签同时进卡顿记录：触发器编辑后界面卡住时能看出是不是整份指纹在算。
+    QtCommon::DiagnosticTimingScope timing("observe-trigger-edit");
     const auto known = std::exchange(knownTriggerFingerprint_, std::nullopt);
     if (!editTrackingReady_) return;
     auto current = editRevision_.Current();

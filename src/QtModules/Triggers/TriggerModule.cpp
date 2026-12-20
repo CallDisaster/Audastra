@@ -393,6 +393,7 @@ void TriggerModule::RememberScalarUiBinding() {
 }
 
 void TriggerModule::OnTriggerDocumentChanged() {
+    QtCommon::DiagnosticTimingScope timing("notify-trigger-document");
     pendingScalarUiNotice_.reset();
     const bool eligible = CanRefreshScalarUi();
     if (eligible) {

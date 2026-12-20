@@ -266,7 +266,8 @@ QIcon IconProvider::IconForTexture(const QString& texturePath, const QString& la
 }
 
 bool IconProvider::HasGameFile(const QString& path) const {
-    return source_ != nullptr && source_->ReadFile(NormalizeTexturePath(path).toStdString()).Succeeded();
+    // 只读开头几个字节确认能打开即可：保存前与资源页要对每个按钮图标查一次，整份读出解压太慢。
+    return source_ != nullptr && source_->ReadFileHead(NormalizeTexturePath(path).toStdString(), 16).Succeeded();
 }
 
 QIcon IconProvider::IconForEditor(EditorIcon icon) {
