@@ -4,6 +4,7 @@
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
@@ -140,15 +141,19 @@ void ErrorReportPackage(const fs::path& root) {
 // 界面活动名按内容保存：临时拼出的名字在计时段结束、原字符串析构后仍能被看门狗正确读出。
 void GuiActivityKeepsTemporaryNames() {
     RunLog::MarkGuiThread();
+    const auto expected = std::string("Agent 工具：") + std::string(64, 'x');
     std::vector<std::string> during;
     {
-        auto name = std::make_unique<std::string>(std::string("Agent 工具：") + std::string(64, 'x'));
-        RunLog::SlowScope scope(*name);
-        name.reset(); // 原字符串先析构（模拟看门狗稍后才读）
-        during = RunLog::GuiActivity();
+        // 名字按调用约定活到计时段结束；看门狗拿到的副本在计时段和原字符串都销毁后仍须完整。
+        auto name = std::make_unique<std::string>(expected);
+        {
+            RunLog::SlowScope scope(*name);
+            during = RunLog::GuiActivity();
+        }
+        std::fill(name->begin(), name->end(), '?');
+        name.reset();
     }
-    Require(during.size() == 1 && during.front() == std::string("Agent 工具：") + std::string(64, 'x'),
-        "activity names are copied, not referenced");
+    Require(during.size() == 1 && during.front() == expected, "activity names are copied, not referenced");
     Require(RunLog::GuiActivity().empty(), "leaving removes the copied name by content");
     {
         RunLog::SlowScope outer("外层");
