@@ -323,6 +323,7 @@ struct ModelTextureCandidate {
     std::string path;
     bool objectReplacement = false;
     std::uint32_t dimension = 0;
+    std::uint32_t request = 0; // 第一次用到它的请求序号；候选按此不减排列，供预读窗口跟随合并进度
 };
 [[nodiscard]] std::vector<ModelTextureCandidate> CollectModelTextureCandidates(
     std::span<const ModelInstanceRequest> requests, const ModelGeometryProvider& assets, const WorldModelLimits& limits);

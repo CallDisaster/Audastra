@@ -1,5 +1,7 @@
 #include "WorldTerrainAssets.h"
 #include "EditorProject.h"
+#include "War3MapCore/DiagnosticTrace.h"
+#include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Render/AnimationSourceGuard.h"
@@ -615,6 +617,7 @@ Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const Wor
         if (sources.archiveSha != sources.readOnlyArchive->SourceSha256())
             return fail("WORLD_ASSET_SOURCE_CHANGED", "地图资源摘要与只读绑定不一致。");
         if (timings) timings->verifiedArchiveReused = true;
+        if (DiagnosticTrace::observer.load()) DiagnosticTrace::Event("world-archive-source/read-only-binding");
     } else if (verifiedSource) {
         // 两份GENERIC_READ租约都不共享写访问：原文件从完整SHA验证到新租约取得始终
         // 禁止内容写入。比较冻结身份而不是路径存在，rename替换即便字节相同也拒绝。
@@ -623,9 +626,18 @@ Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const Wor
             || !SameFile(*verified.lease, *state.lease))
             return fail("WORLD_ASSET_SOURCE_CHANGED", "地图来源与已验证的只读租约不一致，请重新加载地形。");
         if (timings) timings->verifiedArchiveReused = true;
+        if (DiagnosticTrace::observer.load()) DiagnosticTrace::Event("world-archive-source/verified-lease-reused");
     } else {
         const auto hashStarted = ResourceStampNs();
-        const auto hash = Sha256Handle(state.lease->handle);
+        // 整图散列：诊断记录里按这一行数次数；落在界面线程上时卡顿记录也会写明。
+        const auto hash = [&] {
+            RunLog::SlowScope slow("世界页：校验整张地图");
+            return Sha256Handle(state.lease->handle);
+        }();
+        if (DiagnosticTrace::observer.load())
+            DiagnosticTrace::Event("world-archive-source/full-hash;bytes="
+                + std::to_string((std::uint64_t(state.lease->identity.nFileSizeHigh) << 32) | state.lease->identity.nFileSizeLow)
+                + ";ms=" + std::to_string((ResourceStampNs() - hashStarted) / 1000000));
         if (timings) {
             timings->hashNs = ResourceStampNs() - hashStarted;
             timings->hashedBytes = (std::uint64_t(state.lease->identity.nFileSizeHigh) << 32)

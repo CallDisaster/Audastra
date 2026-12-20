@@ -2,6 +2,7 @@
 #include "AnimationPrem.h"
 #include "AnimationParticles.h"
 #include "AnimationVisibility.h"
+#include "AnimationTexturePrefetch.h"
 #include "AnimationWorkers.h"
 #include "War3MapCore/Render/MdxParseFailure.h"
 #include "War3MapCore/DiagnosticTrace.h"
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <chrono>
 #include <set>
 #include <map>
@@ -26,14 +28,28 @@ namespace {
 // 模型准备分阶段计时：只累计时间，不改任何结果；开了诊断计时才在结束时发一条汇总事件。
 struct AssetPhaseClock {
     using Clock = std::chrono::steady_clock;
-    std::chrono::nanoseconds read{}, parse{}, compile{}, textures{}, particles{}, geometry{}, prefetch{};
-    std::size_t models = 0, prefetchCandidates = 0, prefetchDecoded = 0, prefetchWorkers = 0;
+    std::chrono::nanoseconds read{}, parse{}, compile{}, textures{}, particles{}, geometry{}, geometryRead{};
+    std::size_t models = 0;
+    bool prefetchUsed = false;
+    TexturePrefetcher::Stats prefetchStats;
     Clock::time_point started = Clock::now();
     template<class Function> auto Time(std::chrono::nanoseconds& slot, Function&& function) {
         const auto begin = Clock::now();
         auto result = function();
         slot += Clock::now() - begin;
         return result;
+    }
+    // 预读统计：辅助线程读取与解码各花的 CPU 时间（各线程相加）、合并等预读的时间、交付与自读张数、窗口峰值。
+    std::string PrefetchSummary() const {
+        if (!prefetchUsed) return ";prefetch=off";
+        const auto& s = prefetchStats;
+        const auto ms = [](std::uint64_t ns) { return std::to_string(ns / 1000000); };
+        return ";prefetch_workers=" + std::to_string(s.workers) + ";prefetch_candidates=" + std::to_string(s.candidates)
+            + ";prefetch_decoded=" + std::to_string(s.decoded) + ";prefetch_read_cpu_ms=" + ms(s.readNs)
+            + ";prefetch_decode_cpu_ms=" + ms(s.decodeNs) + ";prefetch_wait_ms=" + ms(s.waitNs)
+            + ";prefetch_waits=" + std::to_string(s.waits) + ";served_reads=" + std::to_string(s.servedReads)
+            + ";served_decoded=" + std::to_string(s.servedDecoded) + ";claimed=" + std::to_string(s.claimed)
+            + ";peak_window_mib=" + std::to_string(s.peakWindowBytes / (1024 * 1024));
     }
     AssetPhaseClock() = default;
     AssetPhaseClock(const AssetPhaseClock&) = delete;
@@ -47,108 +63,44 @@ struct AssetPhaseClock {
             DiagnosticTrace::Event("animation-assets/models=" + std::to_string(models) + ";total_ms=" + ms(Clock::now() - started)
                 + ";read_ms=" + ms(read) + ";parse_ms=" + ms(parse) + ";compile_ms=" + ms(compile)
                 + ";textures_ms=" + ms(textures) + ";particles_ms=" + ms(particles) + ";geometry_ms=" + ms(geometry)
-                + ";prefetch_ms=" + ms(prefetch) + ";prefetch_candidates=" + std::to_string(prefetchCandidates)
-                + ";prefetch_decoded=" + std::to_string(prefetchDecoded) + ";prefetch_workers=" + std::to_string(prefetchWorkers));
+                + ";geometry_read_ms=" + ms(geometryRead) + PrefetchSummary());
         } catch (...) {}
     }
 };
-// 加载预读：贴图原读取结果与按完整贴图额度解码的结果。串行合并照旧逐张读取、按原顺序记预算与去重，
-// 只是读取时直接交付这里已读好的字节（取一次即移走），解码前若摘要相同就用这里已解好的图。
-struct TexturePrefetch {
-    struct Read { std::uint64_t budget = 0; AnimationResource value; };
-    std::unordered_map<std::string, Read> reads; // AnimationPathKey → 原读取结果
-    struct Decoded { std::string sourceLayer, digest; std::shared_ptr<const ModelTextureRgba> texture; };
-    std::unordered_map<std::string, Decoded> decoded; // AnimationPathKey|尺寸上限 → 解码结果及其来源
-};
-
-// 主读取器外包一层：已预读的路径直接交付（同一预算才交付），其余照常读。
-AnimationResourceReader ServePrefetchedReads(AnimationResourceReader rawRead, std::shared_ptr<TexturePrefetch> prefetched) {
-    return [rawRead = std::move(rawRead), prefetched = std::move(prefetched)]
-        (std::string_view path, std::uint64_t budget) -> Result<AnimationResource> {
-        if (!prefetched->reads.empty()) {
-            const auto found = prefetched->reads.find(AnimationPathKey(path));
-            if (found != prefetched->reads.end() && found->second.budget == budget) {
-                auto value = Result<AnimationResource>::Success(std::move(found->second.value));
-                prefetched->reads.erase(found);
-                return value;
-            }
+// 测量对照（FORGE_WORLD_TEXTURE_DIGESTS=1 且开着诊断记录）：逐张记下合并后贴图的路径、尺寸与像素哈希（含各级 mip），
+// 用来比对预读开关、线程数不同的两次加载是否每张都相同。
+void TraceTextureDigests(const WorldModelScene& geometry) {
+    if (!DiagnosticTrace::observer.load()) return;
+    const auto* enabled = std::getenv("FORGE_WORLD_TEXTURE_DIGESTS");
+    if (!enabled || std::string_view(enabled) != "1") return;
+    try {
+        const auto fnv = [](std::uint64_t hash, const auto& bytes) {
+            for (const auto value : bytes) { hash ^= static_cast<std::uint8_t>(value); hash *= 1099511628211ull; }
+            return hash;
+        };
+        for (std::size_t index = 0; index < geometry.textures.size(); ++index) {
+            const auto& texture = geometry.textures[index];
+            auto hash = fnv(14695981039346656037ull, texture.rgba);
+            for (const auto& mip : texture.additionalMips) hash = fnv(hash, mip.rgba);
+            char digest[17]{};
+            std::snprintf(digest, sizeof(digest), "%016llx", static_cast<unsigned long long>(hash));
+            DiagnosticTrace::Event("animation-texture/" + std::to_string(index) + "|" + AnimationPathKey(texture.path) + "|"
+                + std::to_string(texture.width) + "x" + std::to_string(texture.height) + "|mips="
+                + std::to_string(texture.additionalMips.size()) + "|" + digest);
         }
+        DiagnosticTrace::Event("animation-texture/count=" + std::to_string(geometry.textures.size())
+            + ";layers=" + std::to_string(geometry.layers.size()) + ";warnings=" + std::to_string(geometry.warnings.size()));
+    } catch (...) {}
+}
+// 几何合并期间指向正在运行的贴图预读器，其余时间为空：主读取器外包的一层据此交付已预读的字节。
+struct PrefetchSlot { TexturePrefetcher* active = nullptr; };
+AnimationResourceReader ServePrefetchedReads(AnimationResourceReader rawRead, std::shared_ptr<PrefetchSlot> slot) {
+    return [rawRead = std::move(rawRead), slot = std::move(slot)]
+        (std::string_view path, std::uint64_t budget) -> Result<AnimationResource> {
+        if (slot->active)
+            if (auto served = slot->active->TakeRead(path, budget)) return Result<AnimationResource>::Success(std::move(*served));
         return rawRead(path, budget);
     };
-}
-
-// 在多个线程里各用一个独立读取器读并解码候选贴图。读不到、解不了或超出额度的都不记，留给串行合并按原路径处理，
-// 所以这里的任何失败只会少省时间。原字节总量限 256 MiB，解码总量限场景贴图额度。
-TexturePrefetch PrefetchTextures(std::span<const ModelTextureCandidate> candidates, const AnimationLimits& limits,
-    std::uint64_t readBudget, std::uint64_t decodedCeiling, std::size_t* workersUsed) {
-    TexturePrefetch output;
-    if (workersUsed) *workersUsed = 0;
-    if (candidates.empty() || !limits.loadReaderFactory || !decodedCeiling) return output;
-    unsigned workers = limits.loadWorkers ? limits.loadWorkers : AnimationLoadParallelism();
-    workers = static_cast<unsigned>(std::min<std::size_t>(workers, candidates.size()));
-    if (workersUsed) *workersUsed = workers;
-    struct Slot {
-        std::vector<std::pair<std::string, TexturePrefetch::Read>> reads;
-        std::optional<std::pair<std::string, TexturePrefetch::Decoded>> decoded;
-    };
-    std::vector<Slot> slots(candidates.size());
-    std::atomic<std::size_t> next{0};
-    std::atomic<std::uint64_t> rawBytes{0}, decodedBytes{0};
-    constexpr std::uint64_t kMaxRawBytes = 256ull * 1024 * 1024;
-    const auto reserve = [](std::atomic<std::uint64_t>& total, std::uint64_t bytes, std::uint64_t ceiling) {
-        auto current = total.load();
-        do { if (bytes > ceiling || current > ceiling - bytes) return false; }
-        while (!total.compare_exchange_weak(current, current + bytes));
-        return true;
-    };
-    const auto work = [&](bool helper) noexcept {
-        try {
-            if (helper) LowerCurrentThreadPriority();
-            auto opened = limits.loadReaderFactory();
-            if (!opened.Succeeded() || !opened.value || !*opened.value) return;
-            const auto& read = *opened.value;
-            for (std::size_t index; (index = next.fetch_add(1)) < candidates.size();) {
-                const auto& candidate = candidates[index];
-                auto& slot = slots[index];
-                const auto recorded = [&](std::string_view path) -> Result<AnimationResource> {
-                    auto value = read(path, readBudget);
-                    if (value.Succeeded() && value.value->bytes.size() <= readBudget
-                        && reserve(rawBytes, value.value->bytes.size(), kMaxRawBytes))
-                        slot.reads.emplace_back(AnimationPathKey(path), TexturePrefetch::Read{readBudget, *value.value});
-                    return value;
-                };
-                std::string path = candidate.path;
-                Result<AnimationResource> resource;
-                if (candidate.objectReplacement) {
-                    auto resolved = Resources::ReadClassicObjectTexture<AnimationResource>(candidate.path, recorded);
-                    if (!resolved.Succeeded() || !resolved.value) continue;
-                    path = std::move(resolved.value->path);
-                    resource = Result<AnimationResource>::Success(std::move(resolved.value->resource));
-                } else resource = recorded(path);
-                if (!resource.Succeeded() || !resource.value || resource.value->bytes.size() > readBudget) continue;
-                auto image = DecodeModelTexture(path, resource.value->bytes, candidate.dimension, decodedCeiling);
-                if (!image.Succeeded() || !image.value || !reserve(decodedBytes, ModelTextureRgbaBytes(*image.value), decodedCeiling))
-                    continue;
-                slot.decoded.emplace(AnimationPathKey(path) + "|" + std::to_string(candidate.dimension),
-                    TexturePrefetch::Decoded{resource.value->sourceLayer, resource.value->digest,
-                        std::make_shared<const ModelTextureRgba>(std::move(*image.value))});
-            }
-        } catch (...) {
-            // 预读只为提速：异常时本线程停止领取，已领未完成的留给串行合并照常读取解码。
-        }
-    };
-    {
-        std::vector<std::jthread> pool;
-        pool.reserve(workers > 0 ? workers - 1 : 0);
-        for (unsigned worker = 1; worker < workers; ++worker) pool.emplace_back(work, true);
-        work(false);
-    }
-    // 按候选顺序装入：同一路径以先出现的为准，与线程数无关。
-    for (auto& slot : slots) {
-        for (auto& [key, value] : slot.reads) output.reads.try_emplace(std::move(key), std::move(value));
-        if (slot.decoded) output.decoded.try_emplace(std::move(slot.decoded->first), std::move(slot.decoded->second));
-    }
-    return output;
 }
 
 template<class Predicate> bool OnlyErrors(std::span<const Diagnostic> diagnostics, Predicate accepts) {
@@ -557,9 +509,9 @@ Result<std::unique_ptr<ModelAnimationService::State>> ModelAnimationService::Bui
         state->resources=resident->resources; state->sourceBytes=resident->sourceBytes; state->resourceBytes=resident->resourceBytes;
         state->collisionNodesRequired=resident->collisionNodesRequired;
     }
-    // 加载预读的贴图在几何阶段前填入；读取仍经 FrozenAssetReader 按原顺序记录与核算。
-    const auto prefetched = std::make_shared<TexturePrefetch>();
-    const auto read = FrozenAssetReader(*state, ServePrefetchedReads(rawRead, prefetched), true);
+    // 加载预读的贴图在几何合并期间交付；读取仍经 FrozenAssetReader 按原顺序记录与核算。
+    const auto prefetchSlot = std::make_shared<PrefetchSlot>();
+    const auto read = FrozenAssetReader(*state, ServePrefetchedReads(rawRead, prefetchSlot), true);
     state->retainUnsupportedStatic = limits.retainUnsupportedStatic;
     state->maxVisibilityBytes = limits.maxVisibilityBytes;
     state->scene = std::make_shared<AnimatedModelScene>();
@@ -838,19 +790,30 @@ Result<std::unique_ptr<ModelAnimationService::State>> ModelAnimationService::Bui
         return a.unavailableCode.empty() ? ModelGeometryAsset{a.parsed,a.compiled.Valid(),
             scene.dynamicMaterialStates ? a.materialTextures : nullptr} : ModelGeometryAsset{};
     };
+    // 贴图预读与下面的串行合并同时进行；合并结束（或异常离开）时先摘下接入点再停辅助线程。
+    std::unique_ptr<TexturePrefetcher> prefetcher;
     if (limits.loadReaderFactory) {
-        const auto prefetchStarted = AssetPhaseClock::Clock::now();
-        const auto candidates = CollectModelTextureCandidates(requests, geometryAssets, geometryLimits);
         const auto ceiling = geometryLimits.maxTotalTextureBytes
             - std::min(geometryLimits.maxTotalTextureBytes, geometryLimits.textureMetadataReserveBytes);
-        *prefetched = PrefetchTextures(candidates, limits, limits.geometry.maxTextureBytes, ceiling, &phaseClock.prefetchWorkers);
-        phaseClock.prefetchCandidates = candidates.size();
-        phaseClock.prefetchDecoded = prefetched->decoded.size();
-        phaseClock.prefetch += AssetPhaseClock::Clock::now() - prefetchStarted;
+        prefetcher = std::make_unique<TexturePrefetcher>(CollectModelTextureCandidates(requests, geometryAssets, geometryLimits),
+            limits, limits.geometry.maxTextureBytes, ceiling);
+        prefetchSlot->active = prefetcher.get();
     }
+    struct StopPrefetch {
+        PrefetchSlot& slot; std::unique_ptr<TexturePrefetcher>& prefetcher; AssetPhaseClock& clock;
+        void operator()() {
+            slot.active = nullptr;
+            if (!prefetcher) return;
+            clock.prefetchStats = prefetcher->Finish(); clock.prefetchUsed = true;
+            prefetcher.reset();
+        }
+        ~StopPrefetch() { (*this)(); }
+    } stopPrefetch{*prefetchSlot, prefetcher, phaseClock};
     const auto geometryStarted = AssetPhaseClock::Clock::now();
     auto geometry = BuildAnimatedModelGeometry(requests, [&](std::string_view path) -> Result<std::vector<std::byte>> {
+        const auto readStarted = AssetPhaseClock::Clock::now();
         auto data = read(path,limits.geometry.maxTextureBytes);
+        phaseClock.geometryRead += AssetPhaseClock::Clock::now() - readStarted;
         if (!data.Succeeded()) {
             if (!MissingResource(data.diagnostics)) {
                 if (data.diagnostics.empty()) resourceFailures.push_back({DiagnosticSeverity::Error,"Render.Animation",
@@ -874,17 +837,12 @@ Result<std::unique_ptr<ModelAnimationService::State>> ModelAnimationService::Bui
         return Result<std::vector<std::byte>>::Success(std::move(data.value->bytes));
     }, geometryAssets, geometryLimits,baked, [&](std::string_view path, std::span<const std::byte>, std::uint32_t maximum)
         -> std::shared_ptr<const ModelTextureRgba> {
-        // 加载预读的解码结果：正式读取器刚提供的本次来源与预读时的来源层、摘要都相同才用，用后移走。
-        if (!prefetched->decoded.empty()) {
-            const auto key = AnimationPathKey(path);
-            const auto found = prefetched->decoded.find(key + "|" + std::to_string(maximum));
-            const auto current = state->resources.find(key);
-            if (found != prefetched->decoded.end() && current != state->resources.end()
-                && found->second.sourceLayer == current->second->sourceLayer && found->second.digest == current->second->digest) {
-                auto texture = std::move(found->second.texture);
-                prefetched->decoded.erase(found);
-                return texture;
-            }
+        // 加载预读的解码结果：正式读取器刚提供的本次来源与预读时的来源层、摘要都相同才用。
+        if (prefetchSlot->active) {
+            const auto current = state->resources.find(AnimationPathKey(path));
+            if (current != state->resources.end())
+                if (auto texture = prefetchSlot->active->TakeDecoded(path, maximum, current->second->sourceLayer, current->second->digest))
+                    return texture;
         }
         if (!preloaded || preloaded->maxTextureDimension_ != maximum
             || preloaded->mipPolicyVersion_ != ModelTextureMipPolicyVersion) return {};
@@ -897,10 +855,10 @@ Result<std::unique_ptr<ModelAnimationService::State>> ModelAnimationService::Bui
         return std::shared_ptr<const ModelTextureRgba>(preloaded, &preloaded->decoded_.at(frozen->second.index));
     });
     phaseClock.geometry += AssetPhaseClock::Clock::now() - geometryStarted;
-    // 没被取用的预读（多列的候选、超额跳过的贴图）到此释放；之后的读取照常走主读取器。
-    prefetched->reads.clear(); prefetched->decoded.clear();
+    stopPrefetch(); // 没被取用的预读（多列的候选、超额跳过的贴图）到此释放；之后的读取照常走主读取器。
     if (!resourceFailures.empty()) return {std::nullopt,std::move(resourceFailures)};
     if (!geometry.Succeeded()) return {std::nullopt,std::move(geometry.diagnostics)};
+    TraceTextureDigests(*geometry.value);
     // 预算超出：严格模式整体拒绝；世界浏览只跳过超出的模型、不上传超出的贴图，警告写明原因，其余照常显示。
     if (!limits.retainUnsupportedStatic)
         for (const auto& d : geometry.value->warnings) if (d.code == "WORLD_MODEL_BUDGET" || d.code == "WORLD_BAKED_BUDGET" ||

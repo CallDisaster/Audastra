@@ -93,6 +93,7 @@ add_library(War3MapRenderSupport STATIC
     Tools/FrameMeasurement.cpp
     Animation/AnimationAssets.cpp
     Animation/AnimationAssetSnapshot.cpp
+    Animation/AnimationTexturePrefetch.cpp
     Animation/AnimationInstanceDelta.cpp
     Animation/AnimationState.cpp
     Animation/AnimationVisibility.cpp

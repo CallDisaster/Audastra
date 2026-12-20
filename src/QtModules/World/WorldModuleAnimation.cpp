@@ -26,6 +26,8 @@
 #include "War3MapCore/Feedback/RunLog.h"
 #include <QLabel>
 #include <QComboBox>
+#include <cstdlib>
+#include <string_view>
 #include <QPushButton>
 #include <QStringList>
 #include <QThread>
@@ -1514,8 +1516,17 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             limits.maxAssetBytes=2048ull*1024*1024;
             // 贴图用满总量时仍给 sampler / 绑定留出位置：多出的贴图逐张降级，不让整个场景加载失败。
             limits.geometry.textureMetadataReserveBytes=16ull*1024*1024;
+            // 测量对照用 FORGE_WORLD_TEXTURE_BUDGET_MIB 压低贴图总量（不低于预留），验证超预算时逐张降级的是同一批贴图。
+            if(const auto* budget=std::getenv("FORGE_WORLD_TEXTURE_BUDGET_MIB")){
+                const auto mib=std::strtoull(budget,nullptr,10);
+                if(mib>0&&mib<limits.geometry.maxTotalTextureBytes/(1024*1024))
+                    limits.geometry.maxTotalTextureBytes=std::max(limits.geometry.textureMetadataReserveBytes+1,mib*1024*1024);
+            }
             // 贴图在多个线程里预读、解码，再按原顺序串行合并：结果与线程数无关，也与不预读时相同。
-            limits.loadReaderFactory=WorldPrefetchReaderFactory(sources, work->source);
+            // 测量对照用 FORGE_WORLD_LOAD_PREFETCH=0 关掉预读，走改前的纯串行路径。
+            const auto* prefetchSwitch=std::getenv("FORGE_WORLD_LOAD_PREFETCH");
+            if(!prefetchSwitch||std::string_view(prefetchSwitch)!="0")
+                limits.loadReaderFactory=WorldPrefetchReaderFactory(sources, work->source);
             const auto read=[&](auto path,auto maximum){return work->source->ReadAnimationResource(path,maximum);};
             phase.reset(); phase.emplace("world-models-service-create");
             auto service=Render::ModelAnimationService::Create({epoch,revision,sources.archiveSha},specs,read,limits,

@@ -340,29 +340,43 @@ void RequireSameScene(const AnimatedModelScene& left, const AnimatedModelScene& 
     for (std::size_t i = 0; i < l.warnings.size(); ++i) Require(l.warnings[i].code == r.warnings[i].code, message);
 }
 
-// 加载预读（多个线程各用独立读取器读、解贴图，再按原顺序串行合并）与不预读逐项相同，与线程数无关；
-// 已预读的贴图不再经主读取器读第二遍，物编替换先试的缺失 TGA 仍由主读取器照常核对。
+// 加载预读（辅助线程各用独立读取器读、解贴图，与串行合并同时进行，合并按原顺序核算预算）与不预读逐项相同：
+// 与线程数、窗口大小、快慢无关；贴图总量超预算时被逐张降级的是同一批贴图。预读交付的字节不再经主读取器读第二遍
+// （没赶上的由合并自己读，所以每张至多一次）；物编替换先试的缺失 TGA 仍由主读取器照常核对。
 void TestLoadPrefetchMatchesSerial() {
     Files files;
-    files.Add("a.mdx", Model("Textures\A.blp")); files.Add("b.mdx", Model("Textures\B.blp"));
-    files.Add("c.mdx", Model("Textures\C.blp", false, false));
-    files.Add("Textures\A.blp", Blp(10)); files.Add("Textures\B.blp", Blp(20)); files.Add("Textures\C.blp", Blp(30));
-    files.Add("Textures\RA.tga", Tga(40)); files.Add("Textures\RB.blp", Blp(50));
+    files.Add("a.mdx", Model("Textures\\A.blp")); files.Add("b.mdx", Model("Textures\\B.blp"));
+    files.Add("c.mdx", Model("Textures\\C.blp", false, false));
+    files.Add("Textures\\A.blp", Blp(10)); files.Add("Textures\\B.blp", Blp(20)); files.Add("Textures\\C.blp", Blp(30));
+    files.Add("Textures\\RA.tga", Tga(40)); files.Add("Textures\\RB.blp", Blp(50));
     files.Add(TeamColorTexture(0), Blp(60)); files.Add(TeamColorTexture(3), Blp(70));
-    files.Add("Textures\Surface.blp", Blp(80));
+    files.Add("Textures\\Surface.blp", Blp(80));
     std::vector<AnimationInstanceSpec> specs;
-    auto a = Spec("a.mdx", 1); a.model.replaceableTexture = "Textures\RA.blp"; specs.push_back(a);
-    auto b = Spec("b.mdx", 2); b.model.replaceableTexture = "Textures\RB.blp"; specs.push_back(b);
+    auto a = Spec("a.mdx", 1); a.model.replaceableTexture = "Textures\\RA.blp"; specs.push_back(a);
+    auto b = Spec("b.mdx", 2); b.model.replaceableTexture = "Textures\\RB.blp"; specs.push_back(b);
     auto c0 = Spec("c.mdx", 3); c0.model.teamColor = 0; specs.push_back(c0);
     auto c3 = Spec("c.mdx", 4); c3.model.teamColor = 3; specs.push_back(c3);
     specs.push_back(Spec("a.mdx", 5));
-    auto limits = InteractiveAnimationPreviewLimits(); limits.retainUnsupportedStatic = true;
-    const auto serial = Good(ModelAnimationService::Create({7, 1, "original-prefetch"}, specs, files.Reader(), limits));
-    Require(serial->Scene()->geometry.textures.size() >= 6, "fixture must reach exact, object and team colour textures");
+    auto full = InteractiveAnimationPreviewLimits(); full.retainUnsupportedStatic = true;
+    const auto serialFull = Good(ModelAnimationService::Create({7, 1, "original-prefetch"}, specs, files.Reader(), full));
+    const auto& fullTextures = serialFull->Scene()->geometry.textures;
+    Require(fullTextures.size() >= 6, "fixture must reach exact, object and team colour textures");
+    std::uint64_t fullBytes = 0;
+    for (const auto& texture : fullTextures) fullBytes += ModelTextureRgbaBytes(texture);
+    // 超预算：贴图只够放下大约一半，按合并顺序后面的逐张降级（有元数据预留，不升级为整场景失败）。
+    auto tight = full;
+    tight.geometry.textureMetadataReserveBytes = 1024 * 1024;
+    tight.geometry.maxTotalTextureBytes = tight.geometry.textureMetadataReserveBytes + fullBytes / 2;
+    const auto serialTight = Good(ModelAnimationService::Create({7, 1, "original-prefetch"}, specs, files.Reader(), tight));
+    const auto& tightScene = serialTight->Scene()->geometry;
+    Require(!tightScene.textures.empty() && tightScene.textures.size() < fullTextures.size()
+        && std::any_of(tightScene.warnings.begin(), tightScene.warnings.end(),
+            [](const auto& warning) { return warning.code == "WORLD_MODEL_TEXTURE_BUDGET"; }),
+        "the tight budget must degrade some textures one by one");
     // 预读读取器只读不计数，可在多个线程里同时使用。
     const auto values = files.values;
     std::atomic<unsigned> opened{0};
-    limits.loadReaderFactory = [&values, &opened]() {
+    const auto factory = [&values, &opened]() {
         ++opened;
         return Result<AnimationResourceReader>::Success([&values](std::string_view path, std::uint64_t maximum) {
             const auto found = values.find(Key(path));
@@ -372,15 +386,23 @@ void TestLoadPrefetchMatchesSerial() {
             return Result<AnimationResource>::Success(found->second);
         });
     };
-    for (const unsigned workers : {1u, 4u}) {
-        limits.loadWorkers = workers; opened = 0; files.reads.clear();
-        const auto prefetched = Good(ModelAnimationService::Create({7, 1, "original-prefetch"}, specs, files.Reader(), limits));
-        Require(opened == workers, "each prefetch thread opens its own reader");
-        RequireSameScene(*serial->Scene(), *prefetched->Scene(), "prefetched load must equal the serial load");
-        Require(files.reads[Key("Textures\A.blp")] == 0 && files.reads[Key("Textures\RB.blp")] == 0
-            && files.reads[Key(TeamColorTexture(3))] == 0, "prefetched bytes are delivered without a second main read");
-        Require(files.reads[Key("Textures\RB.tga")] == 1, "the missing preferred TGA is still checked by the main reader");
-    }
+    struct Case { const AnimationLimits* base; const ModelAnimationService* serial; const char* name; };
+    for (const auto& item : {Case{&full, serialFull.get(), "full"}, Case{&tight, serialTight.get(), "tight"}})
+        for (const unsigned workers : {1u, 4u})
+            for (const std::uint64_t window : {256ull * 1024 * 1024, 1ull})
+                for (int repeat = 0; repeat < 3; ++repeat) {
+                    auto limits = *item.base;
+                    limits.loadReaderFactory = factory; limits.loadWorkers = workers; limits.loadWindowBytes = window;
+                    opened = 0; files.reads.clear();
+                    const auto prefetched = Good(ModelAnimationService::Create({7, 1, "original-prefetch"}, specs, files.Reader(), limits));
+                    Require(opened <= workers, "each prefetch thread opens at most its own reader");
+                    RequireSameScene(*item.serial->Scene(), *prefetched->Scene(), "prefetched load must equal the serial load");
+                    for (const auto* path : {"Textures\\A.blp", "Textures\\B.blp", "Textures\\C.blp", "Textures\\RA.tga", "Textures\\RB.blp"})
+                        Require(files.reads[Key(path)] <= 1, "a texture is read by the main reader at most once");
+                    Require(files.reads[Key(TeamColorTexture(0))] <= 1 && files.reads[Key(TeamColorTexture(3))] <= 1,
+                        "team colour textures are read by the main reader at most once");
+                    Require(files.reads[Key("Textures\\RB.tga")] == 1, "the missing preferred TGA is still checked by the main reader");
+                }
 }
 } // namespace
 

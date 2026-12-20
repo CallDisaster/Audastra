@@ -1068,12 +1068,15 @@ std::vector<ModelTextureCandidate> CollectModelTextureCandidates(std::span<const
     if (!assets) return output;
     std::unordered_set<std::string> seen;
     std::unordered_map<std::string, std::shared_ptr<const MdxModel>> models;
+    std::uint32_t requestIndex = 0;
     const auto add = [&](const std::string& path, bool objectReplacement, std::uint32_t dimension) {
         if (path.empty()) return;
         auto key = std::string(objectReplacement ? "object:" : "exact:") + PathKey(path) + "|" + std::to_string(dimension);
-        if (seen.insert(std::move(key)).second) output.push_back({path, objectReplacement, dimension});
+        if (seen.insert(std::move(key)).second) output.push_back({path, objectReplacement, dimension, requestIndex});
     };
-    for (const auto& request : requests) {
+    for (std::size_t r = 0; r < requests.size(); ++r) {
+        requestIndex = static_cast<std::uint32_t>(std::min<std::size_t>(r, UINT32_MAX));
+        const auto& request = requests[r];
         if (request.ownedStaticAsset) continue;
         // 与 Builder::Parse 相同：按模型路径键向已编译资产查询。
         const auto modelKey = PathKey(request.modelPath);
