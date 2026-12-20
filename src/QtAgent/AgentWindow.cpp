@@ -3,6 +3,7 @@
 #include "AgentConversationView.h"
 #include "AgentSessionStore.h"
 #include "ComposerWidgets.h"
+#include "ShimmerLabel.h"
 #include "TokenMeter.h"
 #include "Fonts/FontLoader.h"
 #include "Icons/SvgIcons.h"
@@ -141,11 +142,15 @@ qint64 Count(const QJsonValue& value) { return IsExactCount(value) ? static_cast
 qint64 AddCount(qint64 total, qint64 increment) {
     return increment > std::numeric_limits<qint64>::max() - total ? std::numeric_limits<qint64>::max() : total + increment;
 }
-QString DurationText(qint64 milliseconds) {
-    if (milliseconds < 1000) return QStringLiteral("%1 ms").arg(milliseconds);
-    if (milliseconds < 60000) return QStringLiteral("%1 s").arg(static_cast<double>(milliseconds) / 1000.0, 0, 'f', 1);
-    const qint64 seconds = milliseconds / 1000;
-    return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'));
+// 运行与工具耗时只计到秒（作者 12-20 要求：从 1 秒开始，不显示毫秒）。
+QString DurationText(qint64 milliseconds) { return FormatElapsedSeconds(milliseconds); }
+// 运行中的状态文字；停止、失败、完成等结果另有文字。
+const QString kStatusRunning = QStringLiteral("处理中");
+// 上下文压缩事件的来源：手动压缩带 manual，从旧格式消息还原的历史带 historical，其余是运行中自动压缩。
+CompactionOrigin CompactionOriginOf(const QJsonObject& event) {
+    if (event.value(QStringLiteral("manual")).toBool()) return CompactionOrigin::Manual;
+    if (event.value(QStringLiteral("historical")).toBool()) return CompactionOrigin::Unknown;
+    return CompactionOrigin::Automatic;
 }
 QString HistoryText(const QJsonValue& content) {
     if (content.isString()) return content.toString();
@@ -339,11 +344,12 @@ struct AgentWindow::Private {
     AgentConversationView* conversation = nullptr;
     QWidget* composerAxis = nullptr;
     QFrame* composer = nullptr;
-    QWidget* activity = nullptr;
+    QFrame* activity = nullptr;
     QLabel* activityDot = nullptr;
-    QLabel* status = nullptr;
+    ShimmerLabel* status = nullptr;
     QLabel* elapsed = nullptr;
     QLabel* runTokens = nullptr;
+    QToolButton* activityStop = nullptr;
     QWidget* attachmentRow = nullptr;
     QHBoxLayout* attachmentLayout = nullptr;
     QStringList attachments;
@@ -781,17 +787,18 @@ void AgentWindow::Private::BuildComposer(QVBoxLayout* centerLayout) {
     centered->addWidget(composerAxis, 1);
     centered->addStretch();
 
-    // 输入框上方的活动行：状态圆点、状态、耗时与本轮累计用量，一行弱化文字；空闲时隐藏。
-    activity = new QWidget(composerAxis);
+    // 输入框上方居中的活动胶囊：状态圆点、状态（运行中带流光）、按秒计时与本轮累计用量；空闲时隐藏。
+    activity = new QFrame(composerAxis);
     activity->setObjectName(QStringLiteral("agentActivity"));
+    activity->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     auto* activityLayout = new QHBoxLayout(activity);
-    activityLayout->setContentsMargins(12, 0, 12, 0);
+    activityLayout->setContentsMargins(12, 3, 12, 3);
     activityLayout->setSpacing(8);
     activityDot = new QLabel(activity);
     activityDot->setObjectName(QStringLiteral("agentActivityDot"));
     activityDot->setFixedSize(7, 7);
     activityLayout->addWidget(activityDot);
-    auto* statusLabel = new UiKit::ElidedLabel(QStringLiteral("就绪"), activity);
+    auto* statusLabel = new ShimmerLabel(QStringLiteral("就绪"), activity);
     statusLabel->setMinimumWidth(0);
     statusLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
     status = statusLabel;
@@ -806,8 +813,18 @@ void AgentWindow::Private::BuildComposer(QVBoxLayout* centerLayout) {
     runTokens->setFont(UiKit::MonoFont(12));
     runTokens->hide();
     activityLayout->addWidget(runTokens);
-    activityLayout->addStretch();
-    axis->addWidget(activity);
+    // 胶囊里的停止钮与输入框旁的停止钮走同一条停止路径。
+    activityStop = new QToolButton(activity);
+    activityStop->setObjectName(QStringLiteral("agentActivityStop"));
+    activityStop->setIconSize(QSize(10, 10));
+    activityStop->setFixedSize(18, 18);
+    activityStop->setCursor(Qt::PointingHandCursor);
+    activityStop->setAccessibleName(QStringLiteral("停止当前任务"));
+    activityStop->setToolTip(QStringLiteral("停止当前任务"));
+    activityStop->hide();
+    QObject::connect(activityStop, &QToolButton::clicked, q, [this] { if (stop->isEnabled()) stop->click(); });
+    activityLayout->addWidget(activityStop);
+    axis->addWidget(activity, 0, Qt::AlignHCenter);
 
     composer = new QFrame(composerAxis);
     composer->setObjectName(QStringLiteral("agentComposer"));
@@ -1086,9 +1103,11 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         " QWidget#agentConversationCanvas, QWidget#agentReadingColumn, QWidget#agentEmptyState,"
         " QWidget#agentUserTurn, QWidget#agentAssistantTurn, QWidget#agentDisclosureBody,"
         " QFrame#agentToolRow > QWidget, QFrame#agentInlineChanges > QWidget,"
-        " QWidget#agentToolGroupBody, QWidget#agentRetryRow,"
+        " QWidget#agentToolGroupBody, QWidget#agentRetryRow, QWidget#agentLiveActivity,"
         " QWidget#agentComposerContainer, QWidget#agentComposerAxis,"
-        " QWidget#agentActivity, QWidget#agentAttachments { border:0; background:transparent; }"
+        " QWidget#agentAttachments { border:0; background:transparent; }"
+        "QLabel#agentLiveActivityText { font-size:13px; color:%8; }"
+        "QLabel#agentLiveActivityElapsed { font-size:12px; color:%9; }"
         "QLabel#agentEmptyBadge { background:%3; border:1px solid %5; border-radius:12px; }"
         "QLabel#agentEmptyTitle { font-size:22px; font-weight:600; color:%6; }"
         "QPushButton#agentSuggestion { border:1px solid %5; border-radius:16px; background:%3;"
@@ -1163,7 +1182,10 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QPushButton#agentStop { border:1px solid %5; border-radius:15px; padding:0; background:%4;"
         " min-width:30px; max-width:30px; min-height:30px; max-height:30px; }"
         "QPushButton#agentStop:hover { border-color:%15; }"
-        "QWidget#agentActivity QLabel { font-size:12px; color:%8; }"
+        "QFrame#agentActivity { background:%3; border:1px solid %5; border-radius:13px; min-height:20px; }"
+        "QFrame#agentActivity QLabel { font-size:12px; color:%8; background:transparent; }"
+        "QToolButton#agentActivityStop { border:0; border-radius:9px; padding:0; background:transparent; }"
+        "QToolButton#agentActivityStop:hover { background:%4; }"
         "QLabel#agentStatus[failed=\"true\"] { color:%15; }"
         "QLabel#agentActivityDot { border-radius:3px; background:%9; }"
         "QLabel#agentActivityDot[running=\"true\"] { background:%10; }"
@@ -1900,6 +1922,7 @@ void AgentWindow::Private::UpdateContextLegendColors() {
 
 void AgentWindow::Private::UpdateThemeTints() {
     // 构造时着色的图标与图例在主题切换后按新令牌重新着色。
+    if (status) status->SetHighlightColor(UiKit::ToQColor(UiKit::ThemeManager::ThemeForWidget(q).colors.text));
     if (brandIcon) {
         brandIcon->setPixmap(UiKit::SvgIcon(QStringLiteral("lucide/sparkles"),
             UiKit::ToQColor(UiKit::ThemeManager::ThemeForWidget(brandIcon).colors.accent)).pixmap(15, 15));
@@ -2293,6 +2316,7 @@ void AgentWindow::Private::UpdateSendIcons() {
     faded.setAlpha(140);
     send->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/arrow-up"), send->isEnabled() ? ink : faded));
     stop->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/square"), UiKit::ToQColor(theme.colors.text)));
+    activityStop->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/square"), UiKit::ToQColor(theme.colors.text)));
 }
 
 void AgentWindow::Private::UpdatePermissions() {
@@ -2424,6 +2448,10 @@ void AgentWindow::Private::UpdateSummary() {
     }
     activity->setToolTip(tip.join(QLatin1Char('\n')));
     activity->setVisible(!idle);
+    // 只有运行中（且不是失败状态）时状态文字扫过流光。
+    status->SetActive(busy && !stopped && !status->property("failed").toBool());
+    activityStop->setVisible(busy);
+    activityStop->setEnabled(busy && !stopped);
 }
 
 bool AgentWindow::Private::TakePrompt(QueuedPrompt& out) {
@@ -2551,7 +2579,7 @@ void AgentWindow::Private::Submit() {
         }
     }
     if (busy) {
-        if (!rawCmd.isEmpty()) SetStatus(QStringLiteral("运行中 · Ctrl+Enter 排队，或先停止"));
+        if (!rawCmd.isEmpty()) SetStatus(kStatusRunning + QStringLiteral(" · Ctrl+Enter 排队，或先停止"));
         return;
     }
     if (!settings.aiEnabled || models->currentIndex() < 0) return;
@@ -2693,7 +2721,12 @@ void AgentWindow::Private::RestoreHistory(QJsonObject event) {
     }
     restoredFirst = restoredItems.size();
     const qsizetype first = std::max<qsizetype>(0, restoredFirst - RestoredChunk());
+    // 历史记录按收起的过程段显示，不计时；之后的实时事件另起一段。
+    const bool live = conversation->RunActive();
+    conversation->SetRunActive(false);
     RenderRestored(first, restoredFirst);
+    conversation->EndToolGroup();
+    conversation->SetRunActive(live);
     restoredFirst = first;
     UpdateHistoryNotice();
     conversation->SetOlderHistoryAvailable(restoredFirst > 0);
@@ -2751,7 +2784,8 @@ void AgentWindow::Private::RenderRestored(qsizetype first, qsizetype last) {
                     ev.value(QStringLiteral("removed_messages")).toInt(),
                     Count(ev.value(QStringLiteral("saved_tokens"))),
                     ev.value(QStringLiteral("summary")).toString(),
-                    ev.value(QStringLiteral("pruned_results")).toInt());
+                    ev.value(QStringLiteral("pruned_results")).toInt(),
+                    CompactionOriginOf(ev));
             } else if (evType == QStringLiteral("tool_start") || evType == QStringLiteral("tool_end")) {
                 const QString id = ev.value(QStringLiteral("id")).toString();
                 if (id.isEmpty()) continue;
@@ -2844,6 +2878,7 @@ void AgentWindow::SetSettings(const AgentSettings& settings) {
         if (prior >= 0) d_->models->setCurrentIndex(prior);
     }
     d_->conversation->SetReducedMotion(settings.reducedMotion);
+    d_->status->SetReducedMotion(settings.reducedMotion);
     d_->sessionsPopover->SetReducedMotion(settings.reducedMotion);
     d_->contextPopover->SetReducedMotion(settings.reducedMotion);
     d_->connectorPopover->SetReducedMotion(settings.reducedMotion);
@@ -2898,21 +2933,24 @@ void AgentWindow::SetBusy(bool busy) {
         d_->runHasUsage = false;
         d_->lastRunCancelled = false;
         d_->conversation->HideRetry();
-        d_->conversation->EndToolGroup();
-        d_->SetStatus(QStringLiteral("运行中"));
+        d_->conversation->SetRunActive(true);
+        d_->SetStatus(kStatusRunning);
     } else {
         d_->Flush();
         d_->UpdateElapsed();
         d_->elapsedTimer.stop();
         d_->assistantOpen = false;
         d_->conversation->EndMessage();
-        d_->conversation->EndToolGroup();
-        if (d_->status->text() == QStringLiteral("运行中")) d_->SetStatus(QStringLiteral("就绪"));
+        // 本轮结束：当前过程段收起成一行汇总。
+        d_->conversation->SetRunActive(false);
+        if (d_->status->text() == kStatusRunning) d_->SetStatus(QStringLiteral("就绪"));
         const bool failed = d_->status->property("failed").toBool();
         d_->ContinueQueue(!d_->stopped && !failed && d_->status->text() != QStringLiteral("已停止"));
         // 任务失败（不是作者停止、也不是压缩会话）时在失败行下方给出“重试”。
         if (failed && !d_->stopped && !d_->lastRunCancelled && d_->lastRunIsPrompt && !d_->lastPrompt.request.isEmpty())
             d_->conversation->ShowRetry();
+        // 结果文字（本轮完成、已停止等）保留，流光与胶囊里的停止钮随运行结束收起。
+        d_->UpdateSummary();
     }
     d_->UpdateAvailability();
     d_->UpdateSessions();
@@ -2939,7 +2977,7 @@ void AgentWindow::SetForegroundSession(bool busy) {
         d_->runElapsedOffset = 0;
         d_->elapsedTimer.start();
         d_->UpdateElapsed();
-        d_->SetStatus(QStringLiteral("运行中"));
+        d_->SetStatus(kStatusRunning);
     }
     d_->UpdateSummary();
     d_->queued = held;
@@ -3025,10 +3063,7 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
     }
     if (type == QStringLiteral("thinking_delta")) {
         const QString delta = event.value(QStringLiteral("text")).toString();
-        if (!delta.isEmpty()) {
-            d_->conversation->AppendThinking(delta, false);
-            if (d_->busy && d_->status->text() != QStringLiteral("思考中…")) d_->SetStatus(QStringLiteral("思考中…"));
-        }
+        if (!delta.isEmpty()) d_->conversation->AppendThinking(delta, false);
         return;
     }
     if (type == QStringLiteral("thinking_block")) {
@@ -3042,7 +3077,8 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
             event.value(QStringLiteral("removed_messages")).toInt(),
             Count(event.value(QStringLiteral("saved_tokens"))),
             event.value(QStringLiteral("summary")).toString(),
-            event.value(QStringLiteral("pruned_results")).toInt());
+            event.value(QStringLiteral("pruned_results")).toInt(),
+            CompactionOriginOf(event));
         d_->actualUsage = {};
         d_->ring->ClearUsed();
         d_->UpdateContext();
@@ -3064,7 +3100,6 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
     }
     if (type == QStringLiteral("assistant_delta")) {
         d_->conversation->EndThinking();
-        if (d_->busy && d_->status->text() == QStringLiteral("思考中…")) d_->SetStatus(QStringLiteral("运行中"));
         const QString text = event.value(QStringLiteral("text")).toString();
         if (!d_->assistantOpen && d_->pending.isEmpty()) d_->BeginAssistant();
         d_->pending += text;
@@ -3159,10 +3194,13 @@ void AgentWindow::closeEvent(QCloseEvent* event) { QWidget::closeEvent(event); }
 void AgentWindow::showEvent(QShowEvent* event) { QWidget::showEvent(event); d_->UpdateGeometry(); emit VisibilityChanged(true); }
 void AgentWindow::hideEvent(QHideEvent* event) {
     d_->sessionsPopover->Dismiss(); d_->contextPopover->Dismiss(); d_->connectorPopover->Dismiss();
-    QWidget::hideEvent(event); emit VisibilityChanged(false);
+    QWidget::hideEvent(event);
+    // 最小化主窗口或独立窗口时系统发来的隐藏不算收起助手；还原后仍在原处。
+    if (!event->spontaneous()) emit VisibilityChanged(false);
 }
 void AgentWindow::keyPressEvent(QKeyEvent* event) {
-    if (event->key() == Qt::Key_Escape) { emit BackRequested(); event->accept(); return; }
+    // 整页与侧栏里 Esc 返回编辑器；独立窗口用窗口自己的关闭按钮，Esc 不关窗口。
+    if (event->key() == Qt::Key_Escape && d_->mode != PresentationMode::Detached) { emit BackRequested(); event->accept(); return; }
     QWidget::keyPressEvent(event);
 }
 void AgentWindow::changeEvent(QEvent* event) {

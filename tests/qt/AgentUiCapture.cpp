@@ -1,7 +1,6 @@
 #include "AgentSettingsDialog.h"
 #include "AgentWindow.h"
 #include "AgentConversationView.h"
-#include "AnimatedCounter.h"
 #include "ComposerWidgets.h"
 #include "Fonts/FontLoader.h"
 #include "Theme/ThemeManager.h"
@@ -504,17 +503,6 @@ private:
             {QStringLiteral("logical_width"), widget.width()}, {QStringLiteral("logical_height"), widget.height()},
             {QStringLiteral("pixel_width"), image.width()}, {QStringLiteral("pixel_height"), image.height()},
             {QStringLiteral("device_pixel_ratio"), image.devicePixelRatio()}, {QStringLiteral("fixture_only"), true}};
-        QJsonObject counters;
-        const std::array<QString, 5> names{QStringLiteral("agentAddedLines"), QStringLiteral("agentRemovedLines"),
-            QStringLiteral("agentTriggerNodes"), QStringLiteral("agentFiles"), QStringLiteral("agentOutputCharacters")};
-        for (const auto& name : names) {
-            if (auto* counter = window_.findChild<AnimatedCounter*>(name)) {
-                counters.insert(name, QJsonObject{{QStringLiteral("actual_display_value"), static_cast<double>(counter->Value())},
-                    {QStringLiteral("actual_target_value"), static_cast<double>(counter->TargetValue())},
-                    {QStringLiteral("is_animating"), counter->IsAnimating()}, {QStringLiteral("logical_width"), counter->width()}});
-            }
-        }
-        frame.insert(QStringLiteral("actual_counters"), counters);
         frame.insert(QStringLiteral("presentation_mode"), ModeText(window_.Mode()));
         QJsonObject layout;
         for (const auto& name : {QStringLiteral("agentReadingColumn"), QStringLiteral("agentComposerAxis")}) {

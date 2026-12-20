@@ -3,7 +3,7 @@
 #include "AgentSessionStore.h"
 #include "AgentConversationView.h"
 #include "AgentLayoutDiagnostics.h"
-#include "AnimatedCounter.h"
+#include "ShimmerLabel.h"
 #include "ComposerWidgets.h"
 #include "Fonts/FontLoader.h"
 #include "Theme/ThemeManager.h"
@@ -101,10 +101,6 @@ class AgentWindowTests final : public QObject {
 
 private slots:
     void initTestCase();
-    void countersRedirectAndFinishExactly();
-    void continuousTargetsDoNotStarveAnimation();
-    void reducedMotionStopsActiveAnimation();
-    void counterWidthAndIntegerBoundaries();
     void onlyEnabledModelsCanBeSubmitted();
     void chineseCompositionRemainsEditable();
     void enterSendsShiftEnterBreaksCtrlEnterQueues();
@@ -147,6 +143,8 @@ private slots:
     void inspectorIsAbsentAndContextLivesInRingPopover();
     void sessionListAppearsOncePerMode();
     void toolGroupFoldsConsecutiveCalls();
+    void elapsedTimeIsShownInWholeSeconds();
+    void activityCapsuleShimmersOnlyWhileRunning();
     void toolDetailsAreBuiltLazilyAndRefreshedInPlace();
     void retryResendsLastPromptAfterFailedRun();
 };
@@ -160,70 +158,6 @@ void AgentWindowTests::initTestCase() {
     QVERIFY(fonts.bundledCode);
     QVERIFY(fonts.failedFiles.isEmpty());
     War3Map::UiKit::ApplyApplicationFont(fonts);
-}
-
-void AgentWindowTests::countersRedirectAndFinishExactly() {
-    AnimatedCounter counter;
-    QSignalSpy values(&counter, &AnimatedCounter::ValueChanged);
-    counter.SetTarget(900);
-    QTest::qWait(32);
-    const qint64 valueAtRedirect = counter.Value();
-    counter.SetTarget(12000);
-    QCOMPARE(counter.Value(), War3Map::UiKit::AnimationsEnabled() ? valueAtRedirect : qint64(12000));
-    QCOMPARE(counter.TargetValue(), qint64(12000));
-    QTRY_COMPARE_WITH_TIMEOUT(counter.Value(), qint64(12000), 1000);
-    QVERIFY(!counter.IsAnimating());
-    QVERIFY(values.count() > 0);
-    counter.SetTarget(7);
-    counter.Finish();
-    QCOMPARE(counter.Value(), qint64(7));
-    QVERIFY(!counter.IsAnimating());
-}
-
-void AgentWindowTests::reducedMotionStopsActiveAnimation() {
-    AnimatedCounter counter;
-    counter.SetTarget(80000);
-    counter.SetReducedMotion(true);
-    QCOMPARE(counter.Value(), qint64(80000));
-    QVERIFY(!counter.IsAnimating());
-    counter.SetTarget(123456);
-    QCOMPARE(counter.Value(), qint64(123456));
-    QVERIFY(!counter.IsAnimating());
-    QTest::qWait(280);
-    QCOMPARE(counter.Value(), qint64(123456));
-}
-
-void AgentWindowTests::continuousTargetsDoNotStarveAnimation() {
-    AnimatedCounter counter;
-    QTimer stream;
-    stream.setInterval(5);
-    QObject::connect(&stream, &QTimer::timeout, &counter, [&counter] {
-        counter.SetTarget(counter.TargetValue() + 100);
-    });
-    stream.start();
-    QTest::qWait(160);
-    QVERIFY(counter.Value() > 0);
-    stream.stop();
-    const qint64 finalTarget = counter.TargetValue();
-    QTRY_COMPARE_WITH_TIMEOUT(counter.Value(), finalTarget, 1000);
-    QVERIFY(!counter.IsAnimating());
-}
-
-void AgentWindowTests::counterWidthAndIntegerBoundaries() {
-    AnimatedCounter counter;
-    counter.SetReducedMotion(true);
-    counter.SetTarget(9);
-    const int width = counter.width();
-    counter.SetTarget(99999);
-    QCOMPARE(counter.width(), width);
-    counter.SetTarget(std::numeric_limits<qint64>::max());
-    QCOMPARE(counter.Value(), std::numeric_limits<qint64>::max());
-    const int expanded = counter.width();
-    counter.SetTarget(0);
-    QCOMPARE(counter.width(), expanded);
-    counter.SetReducedMotion(false);
-    counter.SetTarget(std::numeric_limits<qint64>::min());
-    QTRY_COMPARE_WITH_TIMEOUT(counter.Value(), std::numeric_limits<qint64>::min(), 1000);
 }
 
 void AgentWindowTests::onlyEnabledModelsCanBeSubmitted() {
@@ -335,8 +269,6 @@ void AgentWindowTests::runActivityLineShowsStatusElapsedAndTokens() {
     auto* elapsed = window.findChild<QLabel*>(QStringLiteral("agentElapsed"));
     auto* tokens = window.findChild<QLabel*>(QStringLiteral("agentRunTokens"));
     QVERIFY(activity && status && elapsed && tokens);
-    // 改动与输出计数器已合并为这一行，不再有单独的计数控件。
-    QVERIFY(window.findChildren<AnimatedCounter*>().isEmpty());
     QCOMPARE(status->text(), QStringLiteral("就绪"));
     QVERIFY(activity->isHidden());
     // 运行开始前收到的用量（恢复会话时重发的上一次用量）不算本轮。
@@ -344,7 +276,7 @@ void AgentWindowTests::runActivityLineShowsStatusElapsedAndTokens() {
         {QStringLiteral("input_tokens"), 500}, {QStringLiteral("output_tokens"), 50}});
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
     QVERIFY(!activity->isHidden());
-    QCOMPARE(status->text(), QStringLiteral("运行中"));
+    QCOMPARE(status->text(), QStringLiteral("处理中"));
     QVERIFY(!elapsed->isHidden());
     QVERIFY(tokens->isHidden());
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_delta")},
@@ -438,7 +370,7 @@ void AgentWindowTests::toolLifecycleDetailsAndNavigation() {
         {QStringLiteral("duration_ms"), 17}, {QStringLiteral("text"), QStringLiteral("修订已变化")}});
     QCOMPARE(conversation->ToolCount(), 1);
     QCOMPARE(state->text(), QStringLiteral("失败"));
-    QCOMPARE(duration->text(), QStringLiteral("17 ms"));
+    QCOMPARE(duration->text(), QStringLiteral("1 秒"));
     QVERIFY(toggle->isChecked());
     QCOMPARE(details->toPlainText(), QStringLiteral("123"));
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("changes")},
@@ -1331,11 +1263,14 @@ void AgentWindowTests::finishedReplyLeavesNoGapAndDarkBlocks() {
     window.resize(520, 2400); QTest::qWait(80);
     window.resize(1280, 2400); QTest::qWait(80);
     auto* column = window.findChild<QWidget*>(QStringLiteral("agentReadingColumn"));
+    // 新一轮刚开始、还没有思考或工具时，消息流之后是“正在思考”行；它不在消息流里，不计入行间距。
+    auto* live = column->findChild<QWidget*>(QStringLiteral("agentLiveActivity"), Qt::FindDirectChildrenOnly);
+    QVERIFY(live && live->isVisible());
     QWidget* previous = nullptr;
     QTextDocument* finished = nullptr;
     int rows = 0;
     for (QWidget* child : column->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
-        if (!child->isVisible()) continue;
+        if (!child->isVisible() || child == live) continue;
         ++rows;
         if (previous != nullptr) {
             QVERIFY2(child->y() - previous->geometry().bottom() <= 8,
@@ -1537,7 +1472,9 @@ void AgentWindowTests::stoppedAndUnresolvedToolsAreNotCountedAsSuccess() {
     window.AppendEvent(tool("tool_start", "stop-1"));
     auto* firstState = window.findChild<QLabel*>(QStringLiteral("agentToolGroupState"));
     QVERIFY(firstState);
-    QCOMPARE(firstState->text(), QStringLiteral("运行中…"));
+    // 运行中的过程段：状态是本段已用秒数。
+    QCOMPARE(firstState->property("statusKind").toString(), QStringLiteral("running"));
+    QVERIFY(firstState->text().endsWith(QStringLiteral("秒")));
     QJsonObject succeeded = tool("tool_end", "ok-1");
     succeeded.insert(QStringLiteral("success"), true);
     window.AppendEvent(succeeded);
@@ -1731,7 +1668,7 @@ void AgentWindowTests::claudeCodeContextBreakdownCacheHitRateAndExternalMcpUi() 
     auto* conv = window.findChild<AgentConversationView*>(QStringLiteral("agentConversation"));
     QVERIFY(conv);
     QVERIFY(conv->toPlainText().contains(QStringLiteral("思考过程")));
-    QVERIFY(conv->toPlainText().contains(QStringLiteral("上下文已压缩")));
+    QVERIFY(conv->toPlainText().contains(QStringLiteral("上下文已自动压缩")));
     QVERIFY(conv->toPlainText().contains(QStringLiteral("保留全部装备合成规则")));
 
     QJsonArray many;
@@ -2162,7 +2099,8 @@ void AgentWindowTests::sessionListAppearsOncePerMode() {
     QVERIFY(!sessions->isVisible());
 }
 
-// 一轮回复里连续的工具调用折成一行汇总；展开看各行；失败的调用让组保持展开。
+// 一轮里从思考、工具调用到助手下一段正文算一段：运行中展开并以流光显示当前动作与秒数，
+// 正文出现或本轮结束时收起成“使用了 N 个工具”一行；点开看每一步，失败只标在汇总上不强行展开。
 void AgentWindowTests::toolGroupFoldsConsecutiveCalls() {
     AgentWindow window;
     window.SetSettings(TestSettings());
@@ -2179,8 +2117,17 @@ void AgentWindowTests::toolGroupFoldsConsecutiveCalls() {
         event.insert(QStringLiteral("success"), success);
         return event;
     };
+    conversation->BeginMessage(QStringLiteral("你"), true);
+    conversation->AppendText(QStringLiteral("检查初始化触发器"));
+    conversation->EndMessage();
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+    // 还没有思考或工具时，末尾是“正在思考”行。
+    auto* live = window.findChild<QWidget*>(QStringLiteral("agentLiveActivity"));
+    QVERIFY(live);
+    QVERIFY(!live->isHidden());
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("thinking_delta")}, {QStringLiteral("text"), QStringLiteral("先读编辑器状态")}});
     window.AppendEvent(tool("tool_start", "q-1", "editor_state"));
+    QVERIFY(live->isHidden());
     auto groups = window.findChildren<QFrame*>(QStringLiteral("agentToolGroup"));
     QCOMPARE(groups.size(), 1);
     QFrame* first = groups.front();
@@ -2190,11 +2137,17 @@ void AgentWindowTests::toolGroupFoldsConsecutiveCalls() {
     auto* state = first->findChild<QLabel*>(QStringLiteral("agentToolGroupState"));
     auto* toggle = first->findChild<QToolButton*>(QStringLiteral("agentToolGroupToggle"));
     QVERIFY(header && body && title && state && toggle);
-    // 只有一项时不加组标题，直接是那一行。
-    QVERIFY(header->isHidden());
+    // 思考与之后的调用同属一段；运行中标题是当前动作，状态按秒计时，段落展开。
+    QCOMPARE(body->findChildren<QFrame*>(QStringLiteral("agentThinkingRow")).size(), 1);
+    QVERIFY(!header->isHidden());
+    QCOMPARE(title->text(), QStringLiteral("正在执行 · 读取编辑器状态"));
+    QCOMPARE(state->text(), QStringLiteral("1 秒"));
+    QCOMPARE(state->property("statusKind").toString(), QStringLiteral("running"));
+    QVERIFY(toggle->isChecked());
     QVERIFY(!body->isHidden());
 
     window.AppendEvent(finished("q-1", "editor_state", true));
+    QCOMPARE(title->text(), QStringLiteral("正在思考"));
     window.AppendEvent(tool("tool_start", "v-1", "variables_update"));
     window.AppendEvent(finished("v-1", "variables_update", true));
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("changes")}, {QStringLiteral("items"), QJsonArray{
@@ -2203,15 +2156,18 @@ void AgentWindowTests::toolGroupFoldsConsecutiveCalls() {
             {QStringLiteral("after"), QStringLiteral("2")}},
         QJsonObject{{QStringLiteral("kind"), QStringLiteral("trigger")}, {QStringLiteral("object_id"), QStringLiteral("7")},
             {QStringLiteral("title"), QStringLiteral("初始化")}}}}});
-    // 两项起折成一行：调用数、修改数与总体状态，默认收起。
-    QVERIFY(!header->isHidden());
-    QCOMPARE(title->text(), QStringLiteral("调用了 2 个工具 · 2 个修改"));
-    QCOMPARE(state->text(), QStringLiteral("完成"));
-    QCOMPARE(state->property("statusKind").toString(), QStringLiteral("ok"));
-    QVERIFY(!toggle->isChecked());
-    QVERIFY(body->isHidden());
     QCOMPARE(conversation->ToolCount(), 2);
     QCOMPARE(conversation->ChangeCount(), 2);
+
+    // 助手正文结束这一段：收起成一行汇总，完成时显示本段用时（只到秒）。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_message")},
+        {QStringLiteral("text"), QStringLiteral("已读取状态，开始修改字段。")}});
+    QCOMPARE(title->text(), QStringLiteral("使用了 2 个工具 · 修改了 2 处"));
+    QCOMPARE(state->property("statusKind").toString(), QStringLiteral("ok"));
+    QVERIFY(state->text().endsWith(QStringLiteral("秒")));
+    QVERIFY(!state->text().contains(QStringLiteral("ms")));
+    QVERIFY(!toggle->isChecked());
+    QVERIFY(body->isHidden());
     toggle->click();
     QVERIFY(!body->isHidden());
     QCOMPARE(body->findChildren<QFrame*>(QStringLiteral("agentToolRow")).size(), 2);
@@ -2221,9 +2177,7 @@ void AgentWindowTests::toolGroupFoldsConsecutiveCalls() {
     toggle->click();
     QVERIFY(body->isHidden());
 
-    // 助手正文结束这一组；之后的调用另起一组。
-    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_message")},
-        {QStringLiteral("text"), QStringLiteral("已读取状态，开始修改字段。")}});
+    // 之后的调用另起一段；失败只标在汇总上，收起后不强行展开。
     window.AppendEvent(tool("tool_start", "e-1", "objects_set_fields"));
     window.AppendEvent(tool("tool_start", "e-2", "objects_set_fields"));
     groups = window.findChildren<QFrame*>(QStringLiteral("agentToolGroup"));
@@ -2234,16 +2188,11 @@ void AgentWindowTests::toolGroupFoldsConsecutiveCalls() {
     auto* secondState = second->findChild<QLabel*>(QStringLiteral("agentToolGroupState"));
     auto* secondToggle = second->findChild<QToolButton*>(QStringLiteral("agentToolGroupToggle"));
     QVERIFY(secondBody && secondTitle && secondState && secondToggle);
-    QVERIFY(secondTitle->text().startsWith(QStringLiteral("调用了 2 个工具")));
-    QCOMPARE(secondState->text(), QStringLiteral("运行中…"));
+    QVERIFY(secondTitle->text().startsWith(QStringLiteral("正在执行 · 修改对象字段")));
     QCOMPARE(secondState->property("statusKind").toString(), QStringLiteral("running"));
-    QVERIFY(secondBody->isHidden());
+    QVERIFY(!secondBody->isHidden());
     window.AppendEvent(finished("e-1", "objects_set_fields", false));
     window.AppendEvent(finished("e-2", "objects_set_fields", true));
-    QCOMPARE(secondState->text(), QStringLiteral("失败 1 个"));
-    QCOMPARE(secondState->property("statusKind").toString(), QStringLiteral("error"));
-    QVERIFY(secondToggle->isChecked());
-    QVERIFY(!secondBody->isHidden());
     // 失败行的目标位置显示错误首行。
     for (auto* row : secondBody->findChildren<QFrame*>(QStringLiteral("agentToolRow"))) {
         auto* rowState = row->findChild<QLabel*>(QStringLiteral("agentToolState"));
@@ -2252,13 +2201,88 @@ void AgentWindowTests::toolGroupFoldsConsecutiveCalls() {
             QCOMPARE(row->findChild<QLabel*>(QStringLiteral("agentToolTarget"))->property("statusKind").toString(), QStringLiteral("error"));
         }
     }
-    QCOMPARE(state->text(), QStringLiteral("完成"));
-    QVERIFY(body->isHidden());
-    // 本轮结束后，下一轮的调用不并入上一轮的组。
+    // 本轮结束：这一段收起，汇总写明失败个数。
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), true}});
+    QCOMPARE(secondTitle->text(), QStringLiteral("使用了 2 个工具"));
+    QCOMPARE(secondState->text(), QStringLiteral("失败 1 个"));
+    QCOMPARE(secondState->property("statusKind").toString(), QStringLiteral("error"));
+    QVERIFY(!secondToggle->isChecked());
+    QVERIFY(secondBody->isHidden());
+    QVERIFY(live->isHidden());
+    QCOMPARE(state->property("statusKind").toString(), QStringLiteral("ok"));
+    QVERIFY(body->isHidden());
+    // 下一轮的调用不并入上一轮的段落。
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
     window.AppendEvent(tool("tool_start", "n-1", "editor_state"));
     QCOMPARE(window.findChildren<QFrame*>(QStringLiteral("agentToolGroup")).size(), 3);
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("cancelled"), true}});
+
+    // 只有思考、随后直接回复：收起成“思考了 N 秒”。
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("thinking_delta")}, {QStringLiteral("text"), QStringLiteral("只需要回答")}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_delta")}, {QStringLiteral("text"), QStringLiteral("直接回答")}});
+    groups = window.findChildren<QFrame*>(QStringLiteral("agentToolGroup"));
+    QCOMPARE(groups.size(), 4);
+    bool thoughtSummary = false;
+    for (auto* group : groups) {
+        if (auto* groupTitle = group->findChild<QLabel*>(QStringLiteral("agentToolGroupTitle")))
+            thoughtSummary |= groupTitle->text() == QStringLiteral("思考了 1 秒");
+    }
+    QVERIFY(thoughtSummary);
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), true}});
+}
+
+// 计时只到秒：不足 1 秒按 1 秒；超过 1 分钟写“分 秒”，超过 1 小时写“小时 分”。命令类工具按名称识别。
+void AgentWindowTests::elapsedTimeIsShownInWholeSeconds() {
+    QCOMPARE(FormatElapsedSeconds(0), QStringLiteral("1 秒"));
+    QCOMPARE(FormatElapsedSeconds(17), QStringLiteral("1 秒"));
+    QCOMPARE(FormatElapsedSeconds(1999), QStringLiteral("1 秒"));
+    QCOMPARE(FormatElapsedSeconds(59'999), QStringLiteral("59 秒"));
+    QCOMPARE(FormatElapsedSeconds(65'000), QStringLiteral("1 分 5 秒"));
+    QCOMPARE(FormatElapsedSeconds(2'956'000), QStringLiteral("49 分 16 秒"));
+    QCOMPARE(FormatElapsedSeconds(7'380'000), QStringLiteral("2 小时 3 分"));
+    QVERIFY(IsCommandTool(QStringLiteral("bash")));
+    QVERIFY(IsCommandTool(QStringLiteral("mcp__terminal__run_command")));
+    QVERIFY(!IsCommandTool(QStringLiteral("editor_query_trigger_graph")));
+    QVERIFY(!IsCommandTool(QStringLiteral("objects_set_fields")));
+
+    // 运行中自动压缩只写“上下文已自动压缩”；手动压缩写明归纳了什么。
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    auto* conversation = window.findChild<AgentConversationView*>(QStringLiteral("agentConversation"));
+    QVERIFY(conversation);
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("context_compacted")},
+        {QStringLiteral("removed_messages"), 4}, {QStringLiteral("saved_tokens"), 8000}, {QStringLiteral("summary"), QStringLiteral("早期约束")}});
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("context_compacted")}, {QStringLiteral("manual"), true},
+        {QStringLiteral("removed_messages"), 6}, {QStringLiteral("saved_tokens"), 9000}, {QStringLiteral("summary"), QStringLiteral("手动")}});
+    QStringList titles;
+    for (auto* row : window.findChildren<QFrame*>(QStringLiteral("agentCompactionRow")))
+        titles << row->findChild<QLabel*>(QStringLiteral("agentToolTitle"))->text();
+    titles.sort();
+    QCOMPARE(titles, (QStringList{QStringLiteral("上下文已压缩 · 归纳早期 6 条消息"), QStringLiteral("上下文已自动压缩")}));
+}
+
+// 输入框上方的活动胶囊：运行中状态文字扫过流光、按秒计时；停止或结束后流光停下。
+void AgentWindowTests::activityCapsuleShimmersOnlyWhileRunning() {
+    AgentWindow window;
+    window.SetSettings(TestSettings());
+    window.resize(1024, 840);
+    window.show();
+    auto* status = window.findChild<ShimmerLabel*>(QStringLiteral("agentStatus"));
+    auto* elapsed = window.findChild<QLabel*>(QStringLiteral("agentElapsed"));
+    QVERIFY(status && elapsed);
+    QVERIFY(!status->Active());
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
+    QCOMPARE(status->text(), QStringLiteral("处理中"));
+    QVERIFY(status->Active());
+    QTRY_COMPARE_WITH_TIMEOUT(elapsed->text(), QStringLiteral("1 秒"), 1500);
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("thinking_delta")}, {QStringLiteral("text"), QStringLiteral("思考")}});
+    // 思考进度在会话的过程段里，胶囊不改写状态。
+    QCOMPARE(status->text(), QStringLiteral("处理中"));
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_end")}, {QStringLiteral("success"), true}});
+    QVERIFY(!status->Active());
+    QVERIFY(!status->Animating());
+    QVERIFY(elapsed->text().endsWith(QStringLiteral("秒")));
 }
 
 // 工具行默认一行；详情树第一次展开才创建，之后只重建内容有变化的分组。

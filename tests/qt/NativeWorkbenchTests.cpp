@@ -8657,6 +8657,50 @@ void NativeWorkbenchTests::WorkspaceActionsToggleAndStatusBarsFollowPresentation
     QCoreApplication::processEvents();
     QVERIFY(!assistant->isChecked());
     QCOMPARE(visibleStatusBars(), 1);
+
+    // 作者遇到的顺序：独立窗口 → 侧栏 → 顶栏“助手”收起 → 再点按最后选的侧栏打开；每一步只有一个宿主在显示。
+    agent->PresentationModeRequested(Mode::Detached);
+    QCoreApplication::processEvents();
+    QPointer<QWidget> detached = agent->window();
+    QVERIFY(detached && detached != &window && detached->isVisible());
+    QVERIFY(assistant->isChecked());
+    agent->PresentationModeRequested(Mode::Sidebar);
+    QCoreApplication::processEvents();
+    QCOMPARE(agent->Mode(), Mode::Sidebar);
+    QCOMPARE(agent->window(), static_cast<QWidget*>(&window));
+    QVERIFY(detached && !detached->isVisible());
+    QVERIFY(window.Dock()->isVisible());
+    assistant->trigger();
+    QCoreApplication::processEvents();
+    QVERIFY(!window.AgentWorkspaceVisible() && !assistant->isChecked());
+    QVERIFY(window.Dock()->isVisible() && !detached->isVisible());
+    QCOMPARE(visibleStatusBars(), 1);
+    assistant->trigger();
+    QCoreApplication::processEvents();
+    QCOMPARE(agent->Mode(), Mode::Sidebar);
+    QVERIFY(window.AgentWorkspaceVisible() && assistant->isChecked());
+    // 独立窗口开着时点顶栏“助手”只把它提到前面，不收起；关窗口按钮才收起。
+    agent->PresentationModeRequested(Mode::Detached);
+    QCoreApplication::processEvents();
+    assistant->trigger();
+    QCoreApplication::processEvents();
+    QVERIFY(window.AgentWorkspaceVisible() && assistant->isChecked() && detached->isVisible());
+    detached->close();
+    QCoreApplication::processEvents();
+    QVERIFY(detached && !detached->isVisible());
+    QVERIFY(!window.AgentWorkspaceVisible() && !assistant->isChecked());
+    // 整页助手占满主窗口：“修改”面板暂时收起，离开整页后按原样放回。
+    changes->trigger();
+    QCoreApplication::processEvents();
+    QVERIFY(window.changesDock_->isVisible());
+    window.PresentAgentWorkspace(static_cast<int>(Mode::Page));
+    QCoreApplication::processEvents();
+    QVERIFY(!window.changesDock_->isVisible());
+    window.HideAgentWorkspace();
+    QCoreApplication::processEvents();
+    QVERIFY(window.changesDock_->isVisible());
+    QVERIFY(changes->isChecked());
+    window.changesDock_->close();
 }
 
 void NativeWorkbenchTests::ChangesPanelUsesBaselineAndSharedUndoWithoutWritingSource() {
@@ -9266,7 +9310,10 @@ void NativeWorkbenchTests::AgentPresentationKeepsConversationAndOriginalEditorHo
                 }
                 agent->PresentationModeRequested(Mode::Detached);
                 QCOMPARE(agent->Mode(), Mode::Detached);
-                QVERIFY(agent->isWindow());
+                // 独立窗口是单独的系统顶层窗口，会话视图装在其中（视图本身始终是普通子控件）。
+                QVERIFY(!agent->isWindow());
+                QVERIFY(agent->window() != &window && agent->window()->isWindow() && agent->window()->isVisible());
+                QCOMPARE(agent->window()->objectName(), QStringLiteral("agentDetachedWindow"));
                 QCOMPARE(presentation->currentWidget(), originalCentral);
                 QCOMPARE(presentation->indexOf(agent), -1);
                 const auto* detachedContent = window.findChild<QWidget*>(QStringLiteral("agentWorkspaceDockContent"));

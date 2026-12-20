@@ -27,8 +27,9 @@ add_library(War3MapQtAgent STATIC
     AgentWindow.cpp
     AgentConversationView.cpp
     AgentLayoutDiagnostics.cpp
-    AnimatedCounter.cpp
-    ComposerWidgets.cpp)
+    ComposerWidgets.cpp
+    ShimmerLabel.cpp
+    AgentDetachedFrame.cpp)
 add_library(War3MapEditor::QtAgent ALIAS War3MapQtAgent)
 target_include_directories(War3MapQtAgent PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(War3MapQtAgent PUBLIC War3MapEditor::QtAgentCore War3MapEditor::QtUiKit Qt6::Widgets)
