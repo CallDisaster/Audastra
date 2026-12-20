@@ -107,6 +107,17 @@ QFont MonoFont(int pixelSize) {
     return font;
 }
 
+QFont DisplayFont(QFont base) {
+    QStringList families{QStringLiteral("Source Serif 4"), QStringLiteral("Noto Serif SC"),
+        QStringLiteral("Georgia"), QStringLiteral("Cambria"), QStringLiteral("Times New Roman")};
+    for (const QString& family : base.families()) {
+        if (!families.contains(family)) families.push_back(family);
+    }
+    if (base.families().isEmpty() && !base.family().isEmpty()) families.push_back(base.family());
+    base.setFamilies(families);
+    return base;
+}
+
 namespace {
 FontSetup& AppliedSetup() {
     static FontSetup setup;

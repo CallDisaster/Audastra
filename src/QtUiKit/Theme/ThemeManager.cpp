@@ -43,6 +43,14 @@ QHash<QString, QString> TokenValues(const Tokens::ThemeTokens& theme) {
         {QStringLiteral("violet"), ToCss(c.violet)},
         {QStringLiteral("blue"), ToCss(c.blue)},
         {QStringLiteral("red"), ToCss(c.red)},
+        // 叠层与语义色（设计稿）：fill/fill2/line2 是叠在任何底色上的半透明层，
+        // accentText 用于强调色上的选中文字，onAccent 是实心强调按钮上的文字，ok 表示在线/成功，独立于强调色。
+        {QStringLiteral("fill"), ToCss(c.fill)},
+        {QStringLiteral("fill2"), ToCss(c.fill2)},
+        {QStringLiteral("line2"), ToCss(c.line2)},
+        {QStringLiteral("accentText"), ToCss(c.accentText)},
+        {QStringLiteral("onAccent"), ToCss(c.onAccent)},
+        {QStringLiteral("ok"), ToCss(c.ok)},
     };
     const auto px = [](int value) { return QStringLiteral("%1px").arg(value); };
     values.insert(QStringLiteral("fontTiny"), px(Tokens::Size::kFontTiny));

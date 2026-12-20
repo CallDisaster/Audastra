@@ -34,6 +34,9 @@ struct FontSetup {
 [[nodiscard]] QFont CodeFont(const FontSetup& setup, int pixelSize = Tokens::Size::kFontBody);
 // 数值与坐标用等宽字体：按令牌候选族名顺序回退，不需要 FontSetup（样式表不写族名，控件用它 setFont）。
 [[nodiscard]] QFont MonoFont(int pixelSize = Tokens::Size::kFontSmall);
+// 品牌名、产品名这类展示文字用衬线字体（设计稿的 display 字体）：在 base 的族名前面加衬线候选，
+// 中文仍落到 base 原有的界面字体；字号、字重沿用 base（样式表照常只写字号字重）。
+[[nodiscard]] QFont DisplayFont(QFont base);
 
 // 设为应用默认字体；样式表只写字号，族名来自这里。preferredFamily 是用户在设置里选的字体，
 // 空或本机没有时使用令牌默认（微软雅黑）。
