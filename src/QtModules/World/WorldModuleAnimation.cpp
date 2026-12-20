@@ -1,6 +1,8 @@
 #include "WorldModule.h"
 #include "WorldAnimationPlayer.h"
 #include "WorldDiagnosticJson.h"
+#include "../../QtCommon/DiagnosticTimings.h"
+#include "War3MapCore/DiagnosticTrace.h"
 #include "WorldAnimationDiagnostics.h"
 #include "WorldPlacementModels.h"
 #include "WorldPlacementPreview.h"
@@ -1391,6 +1393,7 @@ Services::WorldSelectionVersion WorldModule::PlacementPresentationVersion() cons
     return {context.binding, context.catalogRevision, worldSelection_.Version() ? worldSelection_.Version()->editorRevision : 0};
 }
 void WorldModule::StartAnimatedModels(std::uint64_t generation) {
+    QtCommon::DiagnosticTimingScope captureTiming("world-models-capture");
     RecordModelLoad("capturing-animated");
     if (bugPlaceholderPresenter_) bugPlaceholderPresenter_->Clear();
     if (premPresenter_) premPresenter_->Clear();
@@ -1463,11 +1466,16 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
     auto* worker=QThread::create([work,sources=std::move(*sources.value),placed,cliffs,revision,epoch,worldView,particles,registry,
         firstParticleBudget, presentationVersion, helperIdentity = std::move(*helperIdentity.value), helperCache, cliffLayer] {
         try {
+            // 阶段计时（只记时间）：工作线程里各步各花多少，供并行化前后对照。
+            DiagnosticTrace::Scope workerTiming("world-models-worker");
+            std::optional<DiagnosticTrace::Scope> phase(std::in_place, "world-models-reader-open");
             auto reader=WorldResourceReader::Open(sources);
             if (!reader.Succeeded()) { work->diagnostics=std::move(reader.diagnostics); return; }
             work->source=std::shared_ptr<WorldResourceReader>(std::move(*reader.value));
+            phase.reset(); phase.emplace("world-models-variant-fallbacks");
             ResolveModelVariantFallbacks(*placed, work->source->Resolver(), work->variants);
             (void)ApplyModelVariantFallbacks(*placed, work->variants);
+            phase.reset(); phase.emplace("world-models-pathing-helpers");
             Services::PlacementPresentationContext helperContext{presentationVersion, helperIdentity,
                 WorldPathingHelperResourceReader(work->source)};
             auto helpers = PrepareWorldPathingHelpers(placed->requests, placed->presentations, helperContext, work->source, helperCache);
@@ -1502,15 +1510,18 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             // 贴图用满总量时仍给 sampler / 绑定留出位置：多出的贴图逐张降级，不让整个场景加载失败。
             limits.geometry.textureMetadataReserveBytes=16ull*1024*1024;
             const auto read=[&](auto path,auto maximum){return work->source->ReadAnimationResource(path,maximum);};
+            phase.reset(); phase.emplace("world-models-service-create");
             auto service=Render::ModelAnimationService::Create({epoch,revision,sources.archiveSha},specs,read,limits,
                 cliffs&&!cliffLayer?std::span<const Render::BakedModelMesh>(cliffs->meshes):std::span<const Render::BakedModelMesh>{});
             if (!service.Succeeded()) { work->diagnostics=std::move(service.diagnostics); return; }
             work->service=std::move(*service.value);
+            phase.reset(); phase.emplace("world-models-cliff-layer");
             if (cliffLayer) {
                 auto layer=PrepareWorldCliffLayer(cliffs,read,{epoch,revision,sources.archiveSha});
                 if (!layer.Succeeded()) { work->diagnostics=std::move(layer.diagnostics); return; }
                 work->cliffLayer=std::move(*layer.value);
             }
+            phase.reset(); phase.emplace("world-models-first-frame");
             Render::AnimationAdvance first; first.worldView=worldView;
             first.worldCamera=Render::AnimationWorldCamera(worldView.camera);
             first.previewParticleBudget=firstParticleBudget;
@@ -1527,6 +1538,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             }
             auto frame=work->service->Prepare(nullptr,first);
             if (!frame.Succeeded()) { work->diagnostics=std::move(frame.diagnostics); return; }
+            phase.reset(); phase.emplace("world-models-verify-source");
             auto verify=work->source->VerifyCurrentSource();
             if (!verify.Succeeded()) { work->diagnostics=std::move(verify.diagnostics); return; }
             work->frame=std::move(*frame.value);
@@ -1538,6 +1550,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
     RecordModelLoad("preparing-animated");
     connect(worker,&QThread::finished,this,[this,work,placed,generation,cliffs,revision,mapKey,registry,revisionGate,selectionSources,
         catalogRevision = presentationVersion.catalogRevision, cliffLayer] {
+        QtCommon::DiagnosticTimingScope installTiming("world-models-install");
         modelWorker_=nullptr;
         for (const auto& [variant, target] : work->variants) modelVariants_.insert_or_assign(variant, target);
         if (!page_) return;

@@ -1,6 +1,7 @@
 #include "WorldModule.h"
 #include "Widgets/BackgroundTasks.h"
 #include "../../QtCommon/DiagnosticTimings.h"
+#include "War3MapCore/DiagnosticTrace.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "WorldDiagnosticJson.h"
 #include "WorldSelectionPresenter.h"
@@ -747,11 +748,13 @@ void WorldModule::Refresh() {
         ? Render::TerrainGroundBlightPolicy::SharedBase : Render::TerrainGroundBlightPolicy::Legacy;
     const bool unlitGround = WarVKLightingActive() && representation == Render::TerrainGroundRepresentation::SharedGrid;
     auto* worker = QThread::create([bytes = std::move(*bytes.value), sources = std::move(sources), settings, shadow = std::move(shadow), result, cache, blightPolicy, representation, unlitGround] {
+        War3Map::DiagnosticTrace::Scope terrainTiming("world-terrain-worker");
         *result = LoadWorldTerrain(bytes, sources, settings, shadow, cache.get(), blightPolicy, representation, unlitGround);
     });
     UiKit::TrackThread(worker, tr("读取地形"));
     worker_ = worker;
     connect(worker, &QThread::finished, this, [this, generation, result, cache, sourceRaw] {
+        QtCommon::DiagnosticTimingScope installTiming("world-terrain-install");
         worker_ = nullptr;
         if (reloadQueued_) { Refresh(); return; }
         if (generation != generation_ || !page_) return;

@@ -3,6 +3,7 @@
 #include "AnimationParticles.h"
 #include "AnimationVisibility.h"
 #include "War3MapCore/Render/MdxParseFailure.h"
+#include "War3MapCore/DiagnosticTrace.h"
 #include <algorithm>
 #include <cmath>
 #include <cctype>
@@ -17,6 +18,33 @@
 namespace War3Map::Render {
 using namespace War3RenderCore;
 namespace {
+// 模型准备分阶段计时：只累计时间，不改任何结果；开了诊断计时才在结束时发一条汇总事件。
+struct AssetPhaseClock {
+    using Clock = std::chrono::steady_clock;
+    std::chrono::nanoseconds read{}, parse{}, compile{}, textures{}, particles{}, geometry{};
+    std::size_t models = 0;
+    Clock::time_point started = Clock::now();
+    template<class Function> auto Time(std::chrono::nanoseconds& slot, Function&& function) {
+        const auto begin = Clock::now();
+        auto result = function();
+        slot += Clock::now() - begin;
+        return result;
+    }
+    AssetPhaseClock() = default;
+    AssetPhaseClock(const AssetPhaseClock&) = delete;
+    AssetPhaseClock& operator=(const AssetPhaseClock&) = delete;
+    ~AssetPhaseClock() {
+        if (!DiagnosticTrace::observer.load()) return;
+        try {
+            const auto ms = [](std::chrono::nanoseconds value) {
+                return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(value).count());
+            };
+            DiagnosticTrace::Event("animation-assets/models=" + std::to_string(models) + ";total_ms=" + ms(Clock::now() - started)
+                + ";read_ms=" + ms(read) + ";parse_ms=" + ms(parse) + ";compile_ms=" + ms(compile)
+                + ";textures_ms=" + ms(textures) + ";particles_ms=" + ms(particles) + ";geometry_ms=" + ms(geometry));
+        } catch (...) {}
+    }
+};
 template<class Predicate> bool OnlyErrors(std::span<const Diagnostic> diagnostics, Predicate accepts) {
     bool error = false;
     for (const auto& d : diagnostics) if (d.severity == DiagnosticSeverity::Error) {
@@ -403,6 +431,7 @@ Result<std::unique_ptr<ModelAnimationService::State>> ModelAnimationService::Bui
     std::shared_ptr<const AnimationAssetSnapshot> preloaded) try {
     using Output = Result<std::unique_ptr<State>>;
     const auto fail = [](const char* code, const char* text) { return Output::Failure("Render.Animation", code, text); };
+    AssetPhaseClock phaseClock;
     if (limits.playbackPolicy != AnimationPlaybackPolicy::StrictReplay &&
         limits.playbackPolicy != AnimationPlaybackPolicy::InteractivePreview)
         return fail("ANIMATION_PLAYBACK_POLICY_INVALID", "未知动画时间求值策略，未推测为交互预览。");
@@ -459,7 +488,8 @@ Result<std::unique_ptr<ModelAnimationService::State>> ModelAnimationService::Bui
                 sourceBytes += bytes; asset.drawable = true; asset.ownedStaticAsset = input.model.ownedStaticAsset;
                 // 这是显式原创辅助资产，不是MDX解析失败后的静态降级；没有骨架/粒子求值。
             } else {
-                auto resource = read(input.model.modelPath, limits.geometry.maxModelBytes);
+                ++phaseClock.models;
+                auto resource = phaseClock.Time(phaseClock.read, [&] { return read(input.model.modelPath, limits.geometry.maxModelBytes); });
                 if (!resource.Succeeded()) {
                     if (!limits.retainUnsupportedStatic || !MissingResource(resource.diagnostics))
                         return {std::nullopt, std::move(resource.diagnostics)};
@@ -482,7 +512,7 @@ Result<std::unique_ptr<ModelAnimationService::State>> ModelAnimationService::Bui
                             cachedParsed = foundModel->second.parsed;
                     }
                     Result<MdxModel> parsed;
-                    if (!cachedParsed) parsed = ParseMdx(resource.value->bytes);
+                    if (!cachedParsed) parsed = phaseClock.Time(phaseClock.parse, [&] { return ParseMdx(resource.value->bytes); });
                     else if (cachedParsed->rigidStaticPreviewSource) {
                         if (resource.value->bytes.size() > limits.maxAssetBytes - sourceBytes)
                             return fail("ANIMATION_ASSET_BUDGET", "静态预览保留原始字节后超过资产预算。");
@@ -518,9 +548,11 @@ Result<std::unique_ptr<ModelAnimationService::State>> ModelAnimationService::Bui
                         }
                         const AssetIdentity assetIdentity{static_cast<std::uint64_t>(state->assets.size()+1), session.generation};
                         const auto compileBudget = std::min<std::uint64_t>(limits.maxAssetBytes, 128ull*1024*1024);
-                        auto build = asset.parsed->rigidStaticPreviewSource
-                            ? CompileMdxRigidStaticPreview(*asset.parsed, assetIdentity, asset.source, compileBudget)
-                            : CompileMdxModel(*asset.parsed, assetIdentity, asset.source, compileBudget);
+                        auto build = phaseClock.Time(phaseClock.compile, [&] {
+                            return asset.parsed->rigidStaticPreviewSource
+                                ? CompileMdxRigidStaticPreview(*asset.parsed, assetIdentity, asset.source, compileBudget)
+                                : CompileMdxModel(*asset.parsed, assetIdentity, asset.source, compileBudget);
+                        });
                         if (limits.retainUnsupportedStatic && !build.Succeeded() && !asset.parsed->rigidStaticPreviewSource
                             && OnlyNodeFlagFailure(build.diagnostics)) {
                             auto masked = std::make_shared<MdxModel>(*asset.parsed);
@@ -555,7 +587,9 @@ Result<std::unique_ptr<ModelAnimationService::State>> ModelAnimationService::Bui
                                 [](const auto& material) { return std::any_of(material.layers.begin(),material.layers.end(),
                                     [](const auto& layer) { return layer.animatedTexture || layer.textureAnimationId!=UINT32_MAX; }); });
                             if (textureAnimation) {
-                                auto textures=CompileMdxMaterialTextures(*asset.parsed,asset.compiled,compileBudget);
+                                auto textures=phaseClock.Time(phaseClock.textures, [&] {
+                                    return CompileMdxMaterialTextures(*asset.parsed,asset.compiled,compileBudget);
+                                });
                                 if (!textures.Succeeded()) return {std::nullopt,std::move(textures.diagnostics)};
                                 if (sourceBytes>limits.maxAssetBytes || textures.value->StorageBytes()>limits.maxAssetBytes-sourceBytes)
                                     return fail("ANIMATION_ASSET_BUDGET","冻结材质贴图轨迹超过资产预算。");
@@ -594,7 +628,9 @@ Result<std::unique_ptr<ModelAnimationService::State>> ModelAnimationService::Bui
                                 !asset.parsed->materials[geoset.materialId].layers.empty();
                         }
                         asset.drawable = drawable;
-                        auto particleStatus = ReadAnimationParticleAsset(asset, resource.value->bytes, limits);
+                        auto particleStatus = phaseClock.Time(phaseClock.particles, [&] {
+                            return ReadAnimationParticleAsset(asset, resource.value->bytes, limits);
+                        });
                         if (!particleStatus.Succeeded()) {
                             if (!limits.retainUnsupportedStatic || !OnlyErrors(particleStatus.diagnostics,
                                 [](std::string_view code) { return AnimationLocalDataFailure(code); }))
@@ -685,6 +721,7 @@ Result<std::unique_ptr<ModelAnimationService::State>> ModelAnimationService::Bui
     };
     if (scene.dynamicMaterialStates)
         if (auto status=freezeMaterialTextures(); !status.Succeeded()) return {std::nullopt,std::move(status.diagnostics)};
+    const auto geometryStarted = AssetPhaseClock::Clock::now();
     auto geometry = BuildAnimatedModelGeometry(requests, [&](std::string_view path) -> Result<std::vector<std::byte>> {
         auto data = read(path,limits.geometry.maxTextureBytes);
         if (!data.Succeeded()) {
@@ -726,6 +763,7 @@ Result<std::unique_ptr<ModelAnimationService::State>> ModelAnimationService::Bui
             || frozen->second.digest != current->second->digest) return {};
         return std::shared_ptr<const ModelTextureRgba>(preloaded, &preloaded->decoded_.at(frozen->second.index));
     });
+    phaseClock.geometry += AssetPhaseClock::Clock::now() - geometryStarted;
     if (!resourceFailures.empty()) return {std::nullopt,std::move(resourceFailures)};
     if (!geometry.Succeeded()) return {std::nullopt,std::move(geometry.diagnostics)};
     // 预算超出：严格模式整体拒绝；世界浏览只跳过超出的模型、不上传超出的贴图，警告写明原因，其余照常显示。
