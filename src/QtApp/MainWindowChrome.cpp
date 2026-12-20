@@ -341,6 +341,8 @@ void MainWindow::BuildHeader() {
     map->setMenu(mapMenu);
     header->AddAction(map)->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     header->AddAction(LayoutAction());
+    // 专注模式（F11）由外壳提供：命令面板里也能找到。
+    RegisterCommandAction("view.focus", FocusAction(), tr("视图"));
 
     // 设置：本机资源目录与主题。
     auto* settingsMenu = new QMenu(this);
@@ -446,7 +448,9 @@ void MainWindow::BuildStatusBar() {
     breadcrumb_ = new QLabel(tr("概览"));
     breadcrumb_->setObjectName("breadcrumb");
     statusModCount_ = new QLabel(tr("修改: 0"));
+    statusModCount_->setObjectName(QStringLiteral("statusModCount"));
     statusConfig_ = new QLabel(tr("未加载配置"));
+    statusConfig_->setObjectName(QStringLiteral("statusConfig"));
     // WarVK 联动状态只在作者的测试开了联动时显示。
     statusLiveLink_ = new QLabel;
     statusLiveLink_->setObjectName(QStringLiteral("warvkLiveLinkStatus"));
@@ -541,13 +545,16 @@ void MainWindow::BuildDiagnosticsView() {
         toggle->setChecked(dock->isVisible());
     });
     // 和 VS 状态栏一样直接显示错误、警告数量；有错误时用错误图标。
-    const auto updateCounts = [toggle, list] {
+    const auto updateCounts = [this, toggle, list] {
         using War3Map::UiKit::ProblemSeverity;
         const int errors = list->Count(ProblemSeverity::Error);
         const int warnings = list->Count(ProblemSeverity::Warning);
         toggle->setText(tr("%1 错误 · %2 警告").arg(errors).arg(warnings));
-        toggle->setIcon(errors > 0 ? War3Map::UiKit::SvgIcon("lucide/circle-x", QColor(0xf8, 0x51, 0x49))
-            : warnings > 0 ? War3Map::UiKit::SvgIcon("lucide/triangle-alert", QColor(0xe3, 0xb3, 0x41))
+        // 状态色取当前主题的语义色（危险 / 警告），与强调色无关。
+        const auto& colors = themeManager_ != nullptr ? themeManager_->Current().colors
+            : War3Map::UiKit::ThemeManager::Theme(QString{}).colors;
+        toggle->setIcon(errors > 0 ? War3Map::UiKit::SvgIcon("lucide/circle-x", War3Map::UiKit::ToQColor(colors.red))
+            : warnings > 0 ? War3Map::UiKit::SvgIcon("lucide/triangle-alert", War3Map::UiKit::ToQColor(colors.amber))
             : War3Map::UiKit::SvgIcon("lucide/triangle-alert"));
     };
     connect(list, &War3Map::UiKit::ProblemList::CountsChanged, toggle, updateCounts);

@@ -18,6 +18,12 @@ bool AnimationsEnabled() {
     return true;
 }
 
+QEasingCurve SpringEasing() {
+    QEasingCurve curve(QEasingCurve::OutBack);
+    curve.setOvershoot(1.1);
+    return curve;
+}
+
 void FadeIn(QWidget* widget, int durationMs, qreal from) {
     if (!widget) return;
     constexpr auto kName = "uikitFadeIn";
@@ -48,8 +54,8 @@ SlidingHighlight::SlidingHighlight(QWidget* parent) : QFrame(parent) {
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setFocusPolicy(Qt::NoFocus);
     animation_ = new QPropertyAnimation(this, "geometry", this);
-    animation_->setDuration(180);
-    animation_->setEasingCurve(QEasingCurve::OutCubic);
+    animation_->setDuration(kSpringDurationMs);
+    animation_->setEasingCurve(SpringEasing());
     hide();
 }
 

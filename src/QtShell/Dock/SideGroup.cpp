@@ -1,6 +1,7 @@
 #include "Dock/SideGroup.h"
 
 #include "Dock/ModuleDrag.h"
+#include "Icons/SvgIcons.h"
 
 #include <QContextMenuEvent>
 #include <QDragEnterEvent>
@@ -8,6 +9,7 @@
 #include <QMouseEvent>
 #include <QStackedWidget>
 #include <QStyle>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -59,8 +61,26 @@ SideGroup::SideGroup(QWidget* parent)
     layout->setSpacing(0);
     tabs_ = new SideTabBar(this);
     stack_ = new QStackedWidget(this);
-    layout->addWidget(tabs_);
+    // 标签行：左边模块标签，右边收起按钮；收成窄条时整行改为竖排。
+    header_ = new QBoxLayout(QBoxLayout::LeftToRight);
+    header_->setContentsMargins(0, 0, 0, 0);
+    header_->setSpacing(2);
+    collapse_ = new QToolButton(this);
+    collapse_->setObjectName(QStringLiteral("sideCollapse"));
+    collapse_->setAutoRaise(true);
+    collapse_->setIconSize(QSize(14, 14));
+    collapse_->setFocusPolicy(Qt::TabFocus);
+    connect(collapse_, &QToolButton::clicked, this, [this] { SetCollapsed(!collapsed_); });
+    header_->addWidget(tabs_);
+    header_->addStretch(1);
+    header_->addWidget(collapse_, 0, Qt::AlignTop);
+    layout->addLayout(header_);
     layout->addWidget(stack_, 1);
+    ApplyCollapsedLook();
+    // 窄条里点任一模块图标先展开（当前项不会触发 currentChanged）。
+    connect(tabs_, &QTabBar::tabBarClicked, this, [this](int index) {
+        if (collapsed_ && index >= 0) SetCollapsed(false);
+    });
 
     connect(tabs_, &QTabBar::currentChanged, this, [this](int index) {
         if (updating_ || index < 0 || index >= static_cast<int>(ids_.size())) {
@@ -98,12 +118,14 @@ void SideGroup::SetModules(const std::vector<ModuleId>& ids, const std::vector<Q
         tabs_->removeTab(0);
     }
     ids_ = ids;
+    labels_ = labels;
     int current = -1;
     for (std::size_t index = 0; index < ids.size(); ++index) {
         if (stack_->indexOf(widgets[index]) < 0) {
             stack_->addWidget(widgets[index]);
         }
-        tabs_->addTab(icons[index], labels[index]);
+        const int tab = tabs_->addTab(icons[index], collapsed_ ? QString() : labels[index]);
+        tabs_->setTabToolTip(tab, labels[index]);
         if (active && *active == ids[index]) {
             current = static_cast<int>(index);
         }
@@ -118,11 +140,39 @@ void SideGroup::SetModules(const std::vector<ModuleId>& ids, const std::vector<Q
     updating_ = false;
 }
 
+void SideGroup::SetCollapsed(bool collapsed) {
+    if (collapsed_ == collapsed) return;
+    collapsed_ = collapsed;
+    ApplyCollapsedLook();
+    emit CollapsedChanged(collapsed_);
+}
+
+void SideGroup::ApplyCollapsedLook() {
+    const bool wasUpdating = updating_;
+    updating_ = true;
+    header_->setDirection(collapsed_ ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    tabs_->setShape(collapsed_ ? QTabBar::RoundedEast : QTabBar::RoundedNorth);
+    for (int index = 0; index < tabs_->count(); ++index) {
+        tabs_->setTabText(index, collapsed_ ? QString() : labels_.at(static_cast<std::size_t>(index)));
+    }
+    stack_->setVisible(!collapsed_);
+    (void)header_->setAlignment(collapse_, collapsed_ ? Qt::AlignHCenter : Qt::AlignTop);
+    collapse_->setIcon(UiKit::SvgIcon(collapsed_ ? QStringLiteral("lucide/panel-right") : QStringLiteral("lucide/chevron-right")));
+    collapse_->setToolTip(collapsed_ ? tr("展开右侧组") : tr("收成窄条"));
+    setProperty("collapsed", collapsed_);
+    // 窄条样式写在祖先属性选择器里：自身和标签栏都要重新套用样式表。
+    for (QWidget* widget : {static_cast<QWidget*>(this), static_cast<QWidget*>(tabs_)}) {
+        widget->style()->unpolish(widget);
+        widget->style()->polish(widget);
+    }
+    updating_ = wasUpdating;
+}
+
 int SideGroup::DropIndex(QPoint globalPos) const {
     const QPoint local = tabs_->mapFromGlobal(globalPos);
     for (int index = 0; index < tabs_->count(); ++index) {
         const QRect rect = tabs_->tabRect(index);
-        if (local.x() < rect.center().x()) {
+        if (collapsed_ ? local.y() < rect.center().y() : local.x() < rect.center().x()) {
             return index;
         }
     }

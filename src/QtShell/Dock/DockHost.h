@@ -37,6 +37,9 @@ public:
     // 浮动窗口移动到 globalPos 时的停靠目标：顶栏 → 主区，右侧组或右边缘 → 右侧；其他位置不停靠。
     [[nodiscard]] std::optional<Placement> DockTargetAt(QPoint globalPos) const;
     void ShowDropHint(std::optional<Area> area);
+    // 专注模式暂时收起右侧组；布局本身不变，取消后按原宽度放回。
+    void SetSideSuppressed(bool suppressed);
+    [[nodiscard]] bool SideSuppressed() const noexcept { return sideSuppressed_; }
 
     [[nodiscard]] FloatFrame* Frame(const ModuleId& id) const;
     [[nodiscard]] SideGroup* Side() const noexcept { return side_; }
@@ -66,6 +69,7 @@ private:
     void PlaceMain(const DockLayout& layout);
     [[nodiscard]] QRect EdgeZoneRect() const;
     void PositionEdgeZone();
+    void ShowSide();
 
     const ModuleRegistry& registry_;
     QWidget* owner_ = nullptr;
@@ -78,6 +82,7 @@ private:
     std::set<ModuleId> created_;
     int sideWidth_ = 520;
     bool applying_ = false;
+    bool sideSuppressed_ = false;
 };
 
 } // namespace War3Map::Shell
