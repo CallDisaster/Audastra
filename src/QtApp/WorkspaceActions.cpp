@@ -429,12 +429,22 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
     if (openedOk) {
         SetProjectTitle(QString::fromStdWString(archivePath.filename().wstring()),
             QString::fromStdWString(archivePath.wstring()));
-        objectsModule_->RefreshIcons();
-        objectsModule_->EnsureObjectReferenceEntries();
-        project_->NotifyImportsChanged();
-        UpdateExportAvailability();
-        RefreshProjectWatch();
+        {
+            War3Map::QtCommon::DiagnosticTimingScope step("open-final-icons");
+            objectsModule_->RefreshIcons();
+            objectsModule_->EnsureObjectReferenceEntries();
+        }
+        {
+            War3Map::QtCommon::DiagnosticTimingScope step("open-final-imports");
+            project_->NotifyImportsChanged();
+            UpdateExportAvailability();
+        }
+        {
+            War3Map::QtCommon::DiagnosticTimingScope step("open-final-watch");
+            RefreshProjectWatch();
+        }
         if (!liveWindow || !liveProject || liveWindow->project_.get() != liveProject.data()) return false;
+        War3Map::QtCommon::DiagnosticTimingScope trackingTiming("open-final-edit-tracking");
         ResetEditTracking();
         if (!liveWindow || !liveProject || liveWindow->project_.get() != liveProject.data()) return false;
     }
