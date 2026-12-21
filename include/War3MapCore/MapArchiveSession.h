@@ -167,7 +167,7 @@ public:
     [[nodiscard]] Result<ArchiveExactIdentityResult> DescribeExactMemberIdentities(
         std::string_view expectedSourceSha256, std::span<const std::string> names,
         const ArchiveExactMemberLimits& limits = {}) const;
-    [[nodiscard]] std::span<const MapArchiveMember> Members() const noexcept { return members_; }
+    [[nodiscard]] std::span<const MapArchiveMember> Members() const noexcept { return NamedMembers(); }
     [[nodiscard]] bool HasOpaqueMembers() const noexcept { return opaqueMembers_; }
     [[nodiscard]] std::size_t OpaqueMemberCount() const noexcept { return opaqueMemberCount_; }
     // 源归档中存在的 (attributes) / (signature)。它们不进入 Members()，完整重建时丢弃
@@ -237,7 +237,12 @@ private:
     std::uint64_t fileId_ = 0;
     std::vector<std::byte> prefix_;
     std::vector<std::byte> listfile_;
-    std::vector<MapArchiveMember> members_;
+    // 会话建好后成员不再改变，复制会话（每次保存、恢复都要一份）共用同一份只读正文，不再逐成员复制上百 MiB。
+    [[nodiscard]] const std::vector<MapArchiveMember>& NamedMembers() const noexcept {
+        static const std::vector<MapArchiveMember> none;
+        return members_ ? *members_ : none;
+    }
+    std::shared_ptr<const std::vector<MapArchiveMember>> members_;
     std::vector<std::string> metadataMembers_;
     bool opaqueMembers_ = false;
     bool strongSignature_ = false;

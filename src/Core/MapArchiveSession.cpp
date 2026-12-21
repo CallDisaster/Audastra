@@ -342,7 +342,8 @@ Result<MapArchiveSession> MapArchiveSession::FreezeMinimapSnapshot(const Project
         result.minimapAuditOnly_ = true;
         std::size_t bytes = 0;
         constexpr std::size_t maximumBytes = 128U * 1024U * 1024U;
-        for (const auto& member : members_) {
+        std::vector<MapArchiveMember> members;
+        for (const auto& member : NamedMembers()) {
             if (!MinimapSnapshotMember(member.name)) continue;
             if (member.data.size() > maximumBytes - bytes) {
                 return Result<MapArchiveSession>::Failure("Minimap.Preview", "MINIMAP_PREVIEW_BUDGET", "小地图固定快照超过128MiB。");
@@ -353,8 +354,9 @@ Result<MapArchiveSession> MapArchiveSession::FreezeMinimapSnapshot(const Project
             copy.data.resize(member.data.size());
             if (!CopyProjectSaveBytes(copy.data, member.data, control)) return {{}, ProjectSaveCancelledStatus().diagnostics};
             bytes += copy.data.size();
-            result.members_.push_back(std::move(copy));
+            members.push_back(std::move(copy));
         }
+        result.members_ = std::make_shared<const std::vector<MapArchiveMember>>(std::move(members));
         return Result<MapArchiveSession>::Success(std::move(result));
     } catch (const std::bad_alloc&) {
         return Result<MapArchiveSession>::Failure("Minimap.Preview", "MINIMAP_PREVIEW_BUDGET", "无法分配小地图固定快照。");
@@ -515,13 +517,16 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
         ParallelForIndex(decodeNames.size(), [&](std::size_t index) {
             decoded[index] = opened.value->ReadFile(*decodeNames[index], control);
         }, control ? 1u : 0u);
+        std::vector<MapArchiveMember> members;
+        members.reserve(decodeNames.size());
         for (std::size_t index = 0; index < decodeNames.size(); ++index) {
             auto& bytes = *decoded[index];
             if (!bytes.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(bytes.diagnostics));
             const auto& name = *decodeNames[index];
             if (Canonical(name) == "(LISTFILE)") session.listfile_ = std::move(*bytes.value);
-            else session.members_.push_back({name, std::move(*bytes.value)});
+            else members.push_back({name, std::move(*bytes.value)});
         }
+        session.members_ = std::make_shared<const std::vector<MapArchiveMember>>(std::move(members));
         decoded.clear();
         decodeTiming.Finish();
         if (!awaitSha()) return ForwardFailure<MapArchiveSession>(std::move(sha.diagnostics));
@@ -570,7 +575,7 @@ Status MapArchiveSession::VerifySourceUnchanged(const ProjectSaveControl* contro
 bool MapArchiveSession::HasMember(std::string_view name) const {
     const auto key = Canonical(name);
     if (key == "(LISTFILE)") return !scriptAuditOnly_;
-    const auto& snapshots = namedSnapshotOwner_ ? namedSnapshotOwner_->members_ : members_;
+    const auto& snapshots = namedSnapshotOwner_ ? namedSnapshotOwner_->NamedMembers() : NamedMembers();
     return std::any_of(snapshots.begin(), snapshots.end(), [&key](const auto& member) {
         return Canonical(member.name) == key;
     });
@@ -586,7 +591,7 @@ Result<std::vector<std::byte>> MapArchiveSession::ReadMember(std::string_view na
         return Result<std::vector<std::byte>>::Success(std::move(result));
     };
     if (key == "(LISTFILE)") return copy(listfile_);
-    const auto& snapshots = namedSnapshotOwner_ ? namedSnapshotOwner_->members_ : members_;
+    const auto& snapshots = namedSnapshotOwner_ ? namedSnapshotOwner_->NamedMembers() : NamedMembers();
     const auto found = std::find_if(snapshots.begin(), snapshots.end(), [&key](const auto& member) {
         return Canonical(member.name) == key;
     });
@@ -659,7 +664,7 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureExactMembers(
             canonicalNames.push_back(std::move(*canonical.value));
         }
         // 只为本次查询记录已有内存祖先，不把匿名查询补进原会话清单。
-        const auto& snapshots = namedSnapshotOwner_ ? namedSnapshotOwner_->members_ : members_;
+        const auto& snapshots = namedSnapshotOwner_ ? namedSnapshotOwner_->NamedMembers() : NamedMembers();
         for (const auto& member : snapshots) {
             const auto found = namedSnapshots.find(Canonical(member.name));
             if (found != namedSnapshots.end()) found->second = &member;
@@ -1013,7 +1018,7 @@ std::vector<MapArchiveMember> MapArchiveSession::MembersAfter(
     for (const auto& name : removals) removed.insert(Canonical(name));
     std::vector<MapArchiveMember> members;
     std::map<std::string, std::size_t> byName;
-    for (const auto& member : members_) {
+    for (const auto& member : NamedMembers()) {
         const auto key = Canonical(member.name);
         if (removed.contains(key)) continue;
         byName.emplace(key, members.size());
@@ -1082,10 +1087,10 @@ Result<MapArchiveSession> MapArchiveSession::AfterSave(const ArchiveSaveResult& 
         if (!listfile.Succeeded()) return ForwardFailure<MapArchiveSession>(std::move(listfile.diagnostics));
 
         MapArchiveSession session;
-        session.members_ = MembersAfter(replacements, removals);
+        session.members_ = std::make_shared<const std::vector<MapArchiveMember>>(MembersAfter(replacements, removals));
         // 新文件的成员清单必须恰好是快照成员加自动清单（不含元数据成员）。
         std::multiset<std::string> expected{"(LISTFILE)"};
-        for (const auto& member : session.members_) expected.insert(Canonical(member.name));
+        for (const auto& member : session.NamedMembers()) expected.insert(Canonical(member.name));
         std::multiset<std::string> actual;
         for (const auto& member : *inventory.value) actual.insert(Canonical(member.name));
         if (actual != expected) return Result<MapArchiveSession>::Failure("MapArchiveSession", "SAVED_FILE_CHANGED",
@@ -1203,7 +1208,7 @@ Result<ArchiveSaveResult> MapArchiveSession::WriteCandidate(
         if ((512u << sectorShift) != opened.value->SectorSize()) sectorShift = Mpq::kMpqWriterSectorShift;
         std::vector<Mpq::MpqBuildFile> files;
         std::map<std::string, std::size_t> byName;
-        for (const auto& member : members_) {
+        for (const auto& member : NamedMembers()) {
             const auto key = Canonical(member.name);
             if (removed.contains(key)) continue;
             byName.emplace(key, files.size());

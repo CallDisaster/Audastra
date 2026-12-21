@@ -376,6 +376,23 @@ void TestOpaqueMemberPreservedByAppendOnlyPatch() {
     RequireNoTemporary(directory.Path());
 }
 
+// 复制会话共用同一份成员正文；原会话销毁后副本仍可读，被移走的会话只是没有成员。
+void TestCopiesShareMemberBytes() {
+    TempDirectory directory;
+    auto opened = MapArchiveSession::Open(CreateOpaqueSource(directory));
+    Require(opened.Succeeded() && !opened.value->Members().empty(), "open the source");
+    auto original = std::make_unique<MapArchiveSession>(std::move(*opened.value));
+    Require(opened.value->Members().empty(), "a moved-from session lists no members");
+    const auto copy = *original;
+    Require(copy.Members().data() == original->Members().data() && copy.Members().size() == original->Members().size(),
+        "a copy shares the immutable member bytes");
+    const std::string name = copy.Members().front().name;
+    const auto before = copy.Members().front().data;
+    original.reset();
+    const auto read = copy.ReadMember(name);
+    Require(read.Succeeded() && *read.value == before, "the copy keeps the bytes alive on its own");
+}
+
 // 按名字读过的成员（含“没有”）记在会话里：同名再读不再核对整图；预算更小照常报错；来源变化后没读过的名字仍被拒绝。
 void TestExactReadIsRememberedForItsBaseline() {
     TempDirectory directory;
@@ -1493,6 +1510,7 @@ int main() {
         TestRejectedChangesLeaveSessionAndFilesUntouched();
         TestTerrainReadSourceIsScopedAndCannotSave();
         TestReadProofOutlivesItsRequestingThread();
+        TestCopiesShareMemberBytes();
         TestExactReadIsRememberedForItsBaseline();
         TestExternalSourceChangeAndReplacement();
         TestIncompleteListAndTrailingData();
