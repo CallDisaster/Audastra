@@ -637,9 +637,10 @@ void WorldModule::OnMapDocumentChanged() {
         && revision != announcedRevision_ && (terrain_ || worker_ || needsRefresh_);
     if (!edited) { Refresh(); return; }
     announcedRevision_ = revision;
-    // 还等着整体重读，或撤销栈的通知已经处理过这次修改：不用再做一遍。
-    if (needsRefresh_ || handledRevision_ == revision) return;
-    RefreshMapEdits();
+    if (needsRefresh_) return; // 还等着整体重读
+    if (handledRevision_ != revision) RefreshMapEdits(); // 撤销栈的通知可能已经更新过
+    // 区域和镜头只画在叠加层上；没有模型的地图不会经过模型更新，这里补画一次。
+    if (page_ && viewport_) { UpdateOverlay(); UpdateSelectionText(); UpdateInspector(); }
 }
 
 void WorldModule::Refresh() {
