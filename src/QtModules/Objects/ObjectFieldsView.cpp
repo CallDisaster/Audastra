@@ -1,4 +1,5 @@
 #include "ObjectModule.h"
+#include "../../QtCommon/DiagnosticTimings.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "ObjectModuleShared.h"
 #include "Widgets/RoundedPopups.h"
@@ -124,6 +125,7 @@ void ObjectModule::EnsureObjectReferenceEntries() {
 void ObjectModule::UpdateObjectReferenceEntries() {
     War3Map::RunLog::SlowScope slowScope("物编页：更新引用目录");
     QVector<ObjectViewEntry> standardEntries;
+    QtCommon::DiagnosticTimingScope buildTiming("object-entries-build");
     objectViewEntries_ = QtApp::BuildObjectViewEntries(*project_, &standardEntries);
     objectViewIndex_.clear();
     objectViewIndex_.reserve(objectViewEntries_.size());
@@ -131,6 +133,7 @@ void ObjectModule::UpdateObjectReferenceEntries() {
         const QString key = objectViewEntries_[index].kind + QChar(':') + objectViewEntries_[index].id;
         if (!objectViewIndex_.contains(key)) objectViewIndex_.insert(key, index);
     }
+    buildTiming.Finish();
     if (objectFieldModel_) {
         const QPointer<QtProject::EditorProject> project(project_);
         objectFieldModel_->SetWriteGate([project] {
@@ -177,10 +180,14 @@ void ObjectModule::UpdateObjectReferenceEntries() {
             return value;
         });
     }
+    QtCommon::DiagnosticTimingScope browserTiming("object-entries-browser");
     if (standardObjectBrowser_) standardObjectBrowser_->SetEntries(std::move(standardEntries));
+    browserTiming.Finish();
+    QtCommon::DiagnosticTimingScope listTiming("object-entries-list");
     if (objectFieldDelegate_) objectFieldDelegate_->SetReferenceContext(project_->iconProvider_.get(), objectViewEntries_);
     if (objectListModel_) objectListModel_->RefreshPresentation();
     if (objectSourceTabs_ && objectSourceTabs_->currentIndex() == 1) ShowSelectedObject();
+    listTiming.Finish();
     RebuildObjectTree();
     // 只有页面在时才把这次结果当作页面状态：没有页面时浏览器、委托都没拿到条目。
     referencesBuilt_ = page_ != nullptr;

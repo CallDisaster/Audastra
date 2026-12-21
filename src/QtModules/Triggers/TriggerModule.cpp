@@ -319,9 +319,15 @@ void TriggerModule::BindDocument() {
     {
         // 保留现场时模型重置引起的选区信号不改当前项，最后按原项恢复。
         const QScopedValueRollback quiet(refreshingExplorer_, sameDocument || refreshingExplorer_);
+        QtCommon::DiagnosticTimingScope explorerTiming("trigger-explorer-bind");
         explorerModel_->SetDocument(document);
+        explorerTiming.Finish();
+        QtCommon::DiagnosticTimingScope ecaTiming("trigger-eca-bind");
         ecaModel_->SetDocument(document, project_.uiCatalog_.get());
+        ecaTiming.Finish();
+        QtCommon::DiagnosticTimingScope expandTiming("trigger-explorer-expand");
         ApplyExplorerExpansion();
+        expandTiming.Finish();
         if (sameDocument) {
             StableId trigger = keptTrigger;
             auto category = keptCategory;

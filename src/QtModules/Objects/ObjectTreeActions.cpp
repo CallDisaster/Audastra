@@ -1,4 +1,5 @@
 #include "ObjectModule.h"
+#include "../../QtCommon/DiagnosticTimings.h"
 #include "ObjectModuleShared.h"
 
 #include "EditorProject.h"
@@ -50,6 +51,7 @@ void ObjectModule::RebuildObjectTree() {
     if (objectTree_ == nullptr || currentObjectType_ < 0 || currentObjectType_ >= 7) {
         return;
     }
+    QtCommon::DiagnosticTimingScope timing("object-tree-rebuild");
     const auto type = static_cast<ObjectType>(currentObjectType_);
     const QString kind = Kind(type);
     const auto* document = project_->objectDocuments_[static_cast<std::size_t>(currentObjectType_)].get();
