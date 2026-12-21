@@ -739,11 +739,15 @@ if(WIN32)
     add_test(NAME p1-ydwe-direct-save-contract
         COMMAND audastra-native-desktop-test-host --powershell "${FORGE_TEST_PWSH}" --script
             "${PROJECT_SOURCE_DIR}/tools/dev/ydwe-save-direct-tests.ps1")
-    set_tests_properties(p1-ydwe-direct-save-contract PROPERTIES TIMEOUT 120)
+    # 两项脚本按名字找 python；没装 Python 的 Windows 会先找到微软商店的占位程序，故把构建找到的 Python 放在最前。
+    cmake_path(GET Python3_EXECUTABLE PARENT_PATH FORGE_TEST_PYTHON_DIRECTORY)
+    set_tests_properties(p1-ydwe-direct-save-contract PROPERTIES TIMEOUT 120
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${FORGE_TEST_PYTHON_DIRECTORY}")
     add_test(NAME p1-input-desktop-ownership
         COMMAND "${FORGE_TEST_PWSH}" -NoLogo -NoProfile -NonInteractive -File
             "${PROJECT_SOURCE_DIR}/tools/dev/p1-input-desktop-tests.ps1")
-    set_tests_properties(p1-input-desktop-ownership PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+    set_tests_properties(p1-input-desktop-ownership PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${FORGE_TEST_PYTHON_DIRECTORY}")
     add_test(NAME p1-input-desktop-observation
         COMMAND "${FORGE_TEST_PWSH}" -NoLogo -NoProfile -NonInteractive -File
             "${PROJECT_SOURCE_DIR}/tools/dev/p1-input-desktop-observation-tests.ps1")

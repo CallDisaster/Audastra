@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <limits>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -445,11 +446,23 @@ void TestPrefetchSurvivesThreadStartFailure() {
 }
 } // namespace
 
+void TestPrefetchWorkersFollowMemory() {
+    constexpr std::uint64_t mib = 1024 * 1024, gib = 1024 * mib;
+    const auto expect = [](std::uint64_t available, std::uint32_t workers) {
+        Require(PrefetchWorkersForMemory(available) == workers,
+            ("prefetch workers for " + std::to_string(available) + " free bytes must be " + std::to_string(workers)).c_str());
+    };
+    expect(0, 1); expect(gib - 1, 1); expect(gib, 1); expect(gib + 1, 1);
+    expect(gib + 64 * mib, 1); expect(gib + 128 * mib - 1, 1); expect(gib + 128 * mib, 2);
+    expect(gib + 12 * 64 * mib - 1, 11); expect(gib + 12 * 64 * mib, 12); expect(gib + 13 * 64 * mib, 12);
+    expect(64 * gib, 12); expect(std::numeric_limits<std::uint64_t>::max(), 12);
+}
+
 int main() {
     try {
         TestCandidateSourceOrder(); TestFailureBoundaries(); TestSceneEntryAndCache();
         TestAnimationPreparedSources(); TestParticleReplacementSource(); TestLoadPrefetchMatchesSerial();
-        TestPrefetchSurvivesThreadStartFailure();
+        TestPrefetchSurvivesThreadStartFailure(); TestPrefetchWorkersFollowMemory();
         std::cout << "classic_object_texture_sources=1 exact_texs_unchanged=1 prepared_source_identity=1 particles=1 load_prefetch=1\n";
         return 0;
     } catch (const std::exception& error) {

@@ -20,14 +20,10 @@ namespace {
 // 每个辅助线程各有一个独立读取器（地图索引加整套游戏归档索引）。大地图实测多开 6 个读取器最多多占 234 MiB，
 // 合每个不到 40 MiB；12 个约 0.5 GiB，核心更多的机器也不再加。
 constexpr std::uint32_t kMaximumPrefetchWorkers = 12;
-// 系统剩余可提交内存少时少开几个：先留 1 GiB 给解码后的模型和贴图，其余按每个读取器 64 MiB 分。
 std::uint32_t MemoryLimitedWorkers() {
     MEMORYSTATUSEX status{};
     status.dwLength = sizeof(status);
-    if (!GlobalMemoryStatusEx(&status)) return kMaximumPrefetchWorkers;
-    constexpr std::uint64_t reserve = 1024ull * 1024 * 1024, each = 64ull * 1024 * 1024;
-    const auto spare = status.ullAvailPageFile > reserve ? status.ullAvailPageFile - reserve : 0;
-    return static_cast<std::uint32_t>(std::clamp<std::uint64_t>(spare / each, 1, kMaximumPrefetchWorkers));
+    return GlobalMemoryStatusEx(&status) ? PrefetchWorkersForMemory(status.ullAvailPageFile) : kMaximumPrefetchWorkers;
 }
 using Clock = std::chrono::steady_clock;
 std::uint64_t Nanoseconds(Clock::duration value) {
@@ -37,6 +33,13 @@ std::string DecodedKey(std::string_view path, std::uint32_t dimension) {
     return AnimationPathKey(path) + "|" + std::to_string(dimension);
 }
 } // namespace
+
+std::uint32_t PrefetchWorkersForMemory(std::uint64_t availableCommit) noexcept {
+    // 留出的 1 GiB 给解码后的模型和贴图；每个读取器实测不到 40 MiB，按 64 MiB 算。
+    constexpr std::uint64_t reserve = 1024ull * 1024 * 1024, each = 64ull * 1024 * 1024;
+    const auto spare = availableCommit > reserve ? availableCommit - reserve : 0;
+    return static_cast<std::uint32_t>(std::clamp<std::uint64_t>(spare / each, 1, kMaximumPrefetchWorkers));
+}
 
 TexturePrefetcher::TexturePrefetcher(std::vector<ModelTextureCandidate> candidates, const AnimationLimits& limits,
     std::uint64_t readBudget, std::uint64_t decodeCeiling, const ThreadStarter& start)

@@ -4,10 +4,13 @@
 #include "War3MapCore/MapInfo.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
+#include "War3MapCore/Parallel.h"
 #include "War3MapCore/RenderPlugin.h"
 
 #include <Windows.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <chrono>
 #include <cstring>
@@ -17,6 +20,9 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -68,6 +74,38 @@ std::string ReadText(const std::filesystem::path& path) {
 std::vector<std::byte> Bytes(const std::string& text) {
     const auto* begin = reinterpret_cast<const std::byte*>(text.data());
     return {begin, begin + text.size()};
+}
+
+// 系统起不出线程时用已经起来的继续，一个都起不来就由调用线程做完：每个任务恰好执行一次，异常照样传出来。
+void TestParallelForIndexThreadStartFailure() {
+    constexpr std::size_t count = 500;
+    for (const std::size_t available : {std::size_t{0}, std::size_t{1}, std::size_t{2}, std::size_t{64}}) {
+        std::size_t started = 0, refused = 0;
+        const auto start = [&](const auto& work) -> std::jthread {
+            if (started == available) {
+                ++refused;
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            }
+            ++started;
+            return std::jthread(work);
+        };
+        const auto wanted = (std::min<std::size_t>)(4, (std::max)(1u, std::thread::hardware_concurrency())) - 1;
+        std::vector<std::atomic<int>> runs(count);
+        War3Map::ParallelForIndex(count, [&](std::size_t index) { ++runs[index]; }, 4, start);
+        Require(std::all_of(runs.begin(), runs.end(), [](const auto& value) { return value == 1; }),
+            "every task runs exactly once when threads cannot start");
+        Require(started == (std::min)(available, wanted) && refused == (available < wanted ? 1u : 0u),
+            "threads that started are kept and no further starts are tried after a failure");
+
+        started = refused = 0;
+        bool rethrown = false;
+        try {
+            War3Map::ParallelForIndex(count, [](std::size_t index) {
+                if (index == 7) throw std::runtime_error("task 7");
+            }, 4, start);
+        } catch (const std::runtime_error& error) { rethrown = std::string_view(error.what()) == "task 7"; }
+        Require(rethrown, "a task failure still reaches the caller when threads cannot start");
+    }
 }
 
 void TestProfiles() {
@@ -505,6 +543,7 @@ int main(int argc, char** argv) {
         static_assert(!std::is_default_constructible_v<War3Map::TriggerPatch>);
         static_assert(!std::is_default_constructible_v<War3Map::ObjectPatch>);
         TestProfiles();
+        TestParallelForIndexThreadStartFailure();
         TestSha256Vectors();
         TestSha256IndependentContexts();
         TestTransactionCommit();

@@ -17,6 +17,9 @@
 
 namespace War3Map::Render {
 
+// 系统剩余可提交内存（字节）下最多开几个预读线程：先留 1 GiB，其余每 64 MiB 一个，至少 1 个，至多 12 个。
+[[nodiscard]] std::uint32_t PrefetchWorkersForMemory(std::uint64_t availableCommit) noexcept;
+
 // 加载时贴图预读（AnimationLimits::loadReaderFactory）。辅助线程各用一个独立读取器，按候选顺序读取并解码贴图，
 // 与调用线程上的串行几何合并同时进行。合并照旧逐张读取、按原顺序核算预算与去重：需要的贴图已预读好就直接交付
 // 原字节与解码结果（来源层与摘要都相同才用解码结果），正在解码的等它完成，还没开始的由合并自己读、自己解。
