@@ -73,9 +73,8 @@ Services::SurfaceMaterialImageSource ReadSurfaceMaterialImage(const EditorProjec
 }
 
 SurfaceMaterialTypeIndex::SurfaceMaterialTypeIndex(const EditorProject& project) : project_(project) {
-    std::optional<MapDocument> snapshot;
-    const MapDocument* document = project.mapDocument_.get();
-    if (project.mapEdits_) { snapshot.emplace(project.mapEdits_->Snapshot()); document = &*snapshot; }
+    const auto snapshot = project.mapEdits_ ? project.mapEdits_->SharedSnapshot() : nullptr;
+    const MapDocument* document = snapshot ? snapshot.get() : project.mapDocument_.get();
     if (!document || !document->Doodads()) return;
     for (const auto& doodad : document->Doodads()->doodads) ++placements_[doodad.rawcode];
 }

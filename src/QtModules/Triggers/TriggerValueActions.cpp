@@ -45,7 +45,8 @@ QString FirstMessage(const std::vector<Diagnostic>& diagnostics, const QString& 
 std::optional<QString> CurrentStringBody(const QtProject::EditorProject& project, std::string_view raw) {
     const auto id = Services::StringReferenceId(raw);
     if (!id || !project.mapDocument_) return std::nullopt;
-    const auto map = project.mapEdits_ ? project.mapEdits_->Snapshot() : *project.mapDocument_;
+    const auto edited = project.mapEdits_ ? project.mapEdits_->SharedSnapshot() : nullptr;
+    const auto& map = edited ? *edited : *project.mapDocument_;
     if (!map.Strings()) return std::nullopt;
     const auto resolved = map.Strings()->Resolve("TRIGSTR_" + std::to_string(*id));
     return resolved.Succeeded() && resolved.value ? std::optional<QString>(QString::fromStdString(

@@ -164,7 +164,8 @@ Result<MinimapPreview> GenerateCurrentMinimapPreview(const CurrentMinimapPreview
         auto assets = Take(Render::CaptureClassicMinimapObjectAssets(std::move(terrain), source, *input.edits, {},
                                                                      replacements, input.removals));
         checkpoint();
-        const auto document = input.edits->Snapshot();
+        const auto shared = input.edits->SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+        const auto& document = *shared;
         const auto grid = input.edits->Terrain();
         ObjectCatalogSources sources;
         sources.archive = &source;

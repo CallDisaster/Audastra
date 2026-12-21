@@ -675,10 +675,9 @@ void SoundsModule::Refresh(bool discardDraft) {
     }
     const bool hadDraft = draftChanged_;
     draftChanged_ = false;
-    const auto snapshot = project_.MapEdits() ? project_.MapEdits()->Snapshot()
-        : (project_.mapDocument_ ? *project_.mapDocument_
-            : MapDocument::FromMembers(std::span<const MapArchiveMember>{}));
-    visibleSounds_ = snapshot.Sounds();
+    if (const auto* edits = project_.MapEdits()) visibleSounds_ = edits->SharedSnapshot()->Sounds();
+    else if (project_.mapDocument_) visibleSounds_ = project_.mapDocument_->Sounds();
+    else visibleSounds_.reset();
     RebuildDefinitions();
     RebuildResources();
     LoadInspector();

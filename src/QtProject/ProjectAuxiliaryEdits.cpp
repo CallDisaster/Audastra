@@ -59,7 +59,7 @@ Result<AuxiliaryEditResult> ApplyAuxiliaryEditWithResult(EditorProject& project,
     if (!AuxiliaryEditBindingCurrent(project, expected))
         return Result<AuxiliaryEditResult>::Failure("MapData.Auxiliary", "AUX_PROJECT_STALE",
             "地图来源、编辑会话或修订已变化，或正在保存；请重新打开属性后编辑。");
-    auto current = std::make_shared<const MapDocument>(project.mapEdits_->Snapshot());
+    auto current = project.mapEdits_->SharedSnapshot();
     const auto plan = Services::AuxiliaryEditing::Prepare(std::move(current), std::move(request), CaptureAuxiliaryReferences(project));
     if (!plan.Succeeded()) return {std::nullopt, plan.diagnostics};
     AuxiliaryEditResult result;
@@ -144,7 +144,7 @@ Status DeleteWorldObjects(EditorProject& project, const AuxiliaryEditBinding& ex
         return Status::Ok();
     }
     // 先纯检查两类删除：摆放身份/起始位置规则与区域镜头的引用，任一拒绝都不发布。
-    const auto snapshot = std::make_shared<const MapDocument>(project.mapEdits_->Snapshot());
+    const auto snapshot = project.mapEdits_->SharedSnapshot();
     if (!placements.empty()) {
         const auto checked = MapData::detail::PreparePlacementDeletions(*snapshot, placements);
         if (!checked.Succeeded()) return {checked.diagnostics};

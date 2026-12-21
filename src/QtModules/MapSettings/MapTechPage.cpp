@@ -47,10 +47,10 @@ bool IsRandomPlaceholder(const QString& raw) {
 }
 
 // 随机表名可能是字符串表引用；snapshot 按需取一次供同批解析。
-QString DecodedTableName(QtProject::EditorProject& project, const std::string& name, std::optional<MapDocument>& snapshot) {
+QString DecodedTableName(QtProject::EditorProject& project, const std::string& name, std::shared_ptr<const MapDocument>& snapshot) {
     QString text = QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size()));
     if (name.starts_with("TRIGSTR_")) {
-        if (!snapshot && project.MapEdits()) snapshot.emplace(project.MapEdits()->Snapshot());
+        if (!snapshot && project.MapEdits()) snapshot = project.MapEdits()->SharedSnapshot();
         const auto resolved = snapshot ? snapshot->ResolveString(name) : Result<std::string>{};
         if (resolved.Succeeded() && resolved.value) text = QString::fromStdString(*resolved.value);
     } else if (text.toUtf8().toStdString() != name) text = QObject::tr("[名称无法解码]");
@@ -394,7 +394,7 @@ void MapTechPage::Fill() {
 
 void MapTechPage::FillRandom() {
     const auto& custom = *settings_.custom;
-    std::optional<MapDocument> snapshot;
+    std::shared_ptr<const MapDocument> snapshot;
     const auto tableName = [&](const std::string& name, std::int32_t number) {
         const QString text = DecodedTableName(project_, name, snapshot);
         return raw_ ? QStringLiteral("%1 · %2").arg(number).arg(text) : tr("%1（编号 %2）").arg(text).arg(number);
@@ -586,7 +586,7 @@ void MapTechPage::EditRandom(Section section, int index) {
     std::int32_t next = 0;
     if (items) for (const auto& table : custom.randomItems) next = std::max(next, table.number + 1);
     else for (const auto& table : custom.randomUnits) next = std::max(next, table.number + 1);
-    std::optional<MapDocument> snapshot;
+    std::shared_ptr<const MapDocument> snapshot;
     const QString shownName = index >= 0
         ? DecodedTableName(project_, items ? custom.randomItems[position].name : custom.randomUnits[position].name, snapshot)
         : (items ? tr("物品表 %1") : tr("单位组 %1")).arg(next);
@@ -659,7 +659,7 @@ QString SubmitCustomSettings(const QPointer<QtProject::EditorProject>& guard, co
     if (blocked) if (const auto reason = blocked(); !reason.isEmpty()) return reason;
     auto* session = guard->MapEdits();
     if (!session) return QObject::tr("当前没有打开地图。");
-    const auto current = std::make_shared<const MapDocument>(session->Snapshot());
+    const auto current = session->SharedSnapshot();
     const auto identity = Services::MapCustomSettingsEditing::MemberIdentity(*current);
     if (!identity.Succeeded()) return FirstProblem(identity.diagnostics);
     auto validation = QtProject::CaptureProjectMapCustomSettingsValidation(*guard);

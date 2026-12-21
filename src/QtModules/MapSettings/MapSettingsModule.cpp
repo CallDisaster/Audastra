@@ -388,7 +388,8 @@ void MapSettingsModule::AddTextField(QFormLayout* form, const QString& label, co
     QString stringSourceSha;
     bool previewBodySafe = true;
     if (decoded && value.starts_with("TRIGSTR_") && project_.mapDocument_) {
-        const auto current = project_.MapEdits() ? project_.MapEdits()->Snapshot() : *project_.mapDocument_;
+        const auto edited = project_.MapEdits() ? project_.MapEdits()->SharedSnapshot() : nullptr;
+        const auto& current = edited ? *edited : *project_.mapDocument_;
         const auto resolved = current.ResolveString(value);
         if (resolved.Succeeded() && resolved.value) {
             reference = visible; visible = QString::fromUtf8(resolved.value->c_str());
@@ -695,7 +696,7 @@ void MapSettingsModule::BuildForms() {
     } else {
         // 原图用 0xff 省略了这几张表：不能当成空表静默写出，作者点“建立自定义表”才换成四张空表。
         const auto* session = project_.MapEdits();
-        const bool creatable = session && Services::MapCustomSettingsEditing::WriteQualification(session->Snapshot(), true).Succeeded();
+        const bool creatable = session && Services::MapCustomSettingsEditing::WriteQualification(*session->SharedSnapshot(), true).Succeeded();
         auto* techStatus = new QLabel(creatable ? tr("原地图没有自定义表") : tr("原地图未提供自定义表 · 只读"), page_);
         techStatus->setWordWrap(true);
         tech->addRow(techStatus);
@@ -809,10 +810,9 @@ void MapSettingsModule::Reload() {
     auto* session = project_.MapEdits();
     boundSession_ = session ? session->SessionIdentity() : 0;
     stale_ = false;
-    const MapDocument snapshot = session ? session->Snapshot()
-        : (project_.mapDocument_ ? *project_.mapDocument_
-            : MapDocument::FromMembers(std::span<const MapArchiveMember>{}));
-    draft_ = snapshot.Settings();
+    if (session) draft_ = session->SharedSnapshot()->Settings();
+    else if (project_.mapDocument_) draft_ = project_.mapDocument_->Settings();
+    else draft_.reset();
     pending_ = false;
     BuildForms();
     if (hadDraft) emit DraftChanged(false);

@@ -65,8 +65,8 @@ Result<Services::MapDataQuerySnapshot> CaptureProjectMapDataQuery(const EditorPr
     std::string documentId, std::uint64_t generation, std::shared_ptr<const MapDocument> owned) {
     if (!project.mapDocument_) return Result<Services::MapDataQuerySnapshot>::Failure("Project.Query", "QUERY_NO_MAP", "没有已加载地图文档。");
     // owned只能来自调用方已核对身份的同一次同步捕获；查询服务持有它，不能借用栈上文档。
-    if (!owned) owned = std::make_shared<const MapDocument>(
-        project.mapEdits_ ? project.mapEdits_->Snapshot() : *project.mapDocument_);
+    if (!owned) owned = project.mapEdits_ ? project.mapEdits_->SharedSnapshot()
+        : std::make_shared<const MapDocument>(*project.mapDocument_);
     std::string sourceSha;
     if (project.archiveSession_) sourceSha = project.archiveSession_->SourceSha256();
     else if (project.readOnlyArchive_) sourceSha = project.readOnlyArchive_->SourceSha256();

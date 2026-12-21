@@ -59,7 +59,7 @@ public:
     const War3Map::MapData::MapDataEditSession* edits = nullptr;
     std::uint64_t revision = 0;
     std::uint64_t contentEpoch = 0;
-    std::optional<War3Map::MapDocument> current;
+    std::shared_ptr<const War3Map::MapDocument> current;
     bool invalidated = true;
     std::array<const void*, 7> objectDocuments{}, nativeDocuments{};
     std::array<int, 7> objectUndoIndexes{};
@@ -126,14 +126,14 @@ ProjectNameMapCache& CurrentNameCache(const War3Map::QtProject::EditorProject& p
         cache->resolved.clear();
         cache->objects = War3Map::QtProject::CaptureProjectObjectSources(project);
         cache->current.reset();
-        if (project.MapEdits()) cache->current = project.MapEdits()->Snapshot();
+        if (project.MapEdits()) cache->current = project.MapEdits()->SharedSnapshot();
     }
     return *cache;
 }
 
 const War3Map::MapDocument* CurrentNameMap(const War3Map::QtProject::EditorProject& project) {
     auto& cache = CurrentNameCache(project);
-    return cache.current ? &*cache.current : project.mapDocument_.get();
+    return cache.current ? cache.current.get() : project.mapDocument_.get();
 }
 template<class Document>
 ObjectInheritanceChain ResolveInheritanceImpl(const Document& document,

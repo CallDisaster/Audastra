@@ -319,7 +319,8 @@ Status ApplyPlacementEdit(const MapEditPlacementOperation& operation, const MapD
     replacements = edits.Replacements();
     if (replacements.size() != receipts.size() || !edits.Removals().empty())
         return FieldFailure("SAVE_EDIT_SCOPE_INVALID", "摆放事务只能替换所涉成员，且不能删除成员。");
-    const auto after = edits.Snapshot();
+    const auto shared = edits.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+    const auto& after = *shared;
     for (auto& receipt : receipts) {
         const auto replacement = std::find_if(replacements.begin(), replacements.end(), [&](const auto& member) {
             return member.name == receipt.name;

@@ -323,7 +323,8 @@ Result<TerrainReplayCandidate> TerrainPathingSave::RestoreHistoryJournal(const M
                 if (!finalChecked.Succeeded()) return HistoryFailure(finalChecked.diagnostics);
             }
         }
-        const auto station = edits.Snapshot();
+        const auto shared = edits.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+        const auto& station = *shared;
         auto stationTerrain = MapData::SerializeMapTerrain(*edits.Terrain());
         if (!stationTerrain.Succeeded() || !stationTerrain.value) return HistoryFailure(std::move(stationTerrain.diagnostics));
         const auto wpmOutput = std::find_if(plan.value->Replacements().begin(), plan.value->Replacements().end(),

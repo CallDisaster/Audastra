@@ -93,7 +93,7 @@ std::shared_ptr<const Services::CodeCheckProjectSnapshot> EditorProject::Capture
     if (triggerDocument_) snapshot->triggers = std::make_shared<const Trigger::TriggerDocument>(*triggerDocument_);
     if (uiCatalog_) snapshot->catalog = std::make_shared<const Trigger::UiCatalog>(*uiCatalog_);
     if (mapEdits_) {
-        snapshot->map = mapEdits_->Snapshot();
+        snapshot->map = *mapEdits_->SharedSnapshot();
         if (const auto terrain = mapEdits_->Terrain()) snapshot->terrain = Script::TerrainExtent{
             static_cast<std::int32_t>(terrain->header.width), static_cast<std::int32_t>(terrain->header.height),
             terrain->header.offset[0], terrain->header.offset[1]};

@@ -481,7 +481,7 @@ void WorldModule::FinishDrag() {
         text = (rotationOrigin_ ? tr("旋转 %1 个摆放") : tr("移动 %1 个摆放")).arg(dragGroup_.size());
         description = rotationOrigin_ ? "旋转摆放组" : "移动摆放组";
     } else if ((dragPosition_ || dragRotation_) && selection_) {
-        const auto current = MapData::FindPlacement(project_.mapEdits_->Snapshot(), *selection_);
+        const auto current = MapData::FindPlacement(*project_.mapEdits_->SharedSnapshot(), *selection_);
         if (!current.Succeeded() || !current.value) {
             project_.AddDiagnostics(current.diagnostics);
             CancelDrag();

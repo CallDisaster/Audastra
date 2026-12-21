@@ -120,7 +120,8 @@ Result<detail::PlacementEditCandidate> detail::PreparePlacementMoves(const MapDo
 
 Status MovePlacements(MapDataEditSession& session, std::span<const PlacementMove> moves) {
     if (moves.empty()) return Status::Ok();
-    const auto document = session.Snapshot();
+    const auto shared = session.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+    const auto& document = *shared;
     auto candidate = detail::PreparePlacementMoves(document, moves);
     if (!candidate.Succeeded()) return {candidate.diagnostics};
     return detail::PlacementEditingAccess::Commit(session, document,
@@ -164,7 +165,8 @@ Result<detail::PlacementEditCandidate> detail::PreparePlacementDeletions(
 
 Status DeletePlacements(MapDataEditSession& session, std::span<const PlacementId> ids) {
     if (ids.empty()) return Status::Ok();
-    const auto document = session.Snapshot();
+    const auto shared = session.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+    const auto& document = *shared;
     auto candidate = detail::PreparePlacementDeletions(document, ids);
     if (!candidate.Succeeded()) return {candidate.diagnostics};
     return detail::PlacementEditingAccess::Commit(session, document,
@@ -273,7 +275,8 @@ Result<detail::PlacementEditCandidate> detail::PreparePlacementBatch(const MapDo
 
 Result<std::vector<PlacementId>> AddPlacementBatch(MapDataEditSession& session,
     std::span<const UnitPlacement> units, std::span<const DoodadPlacement> doodads) {
-    const auto document = session.Snapshot();
+    const auto shared = session.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+    const auto& document = *shared;
     auto candidate = detail::PreparePlacementBatch(document, units, doodads);
     if (!candidate.Succeeded()) return {std::nullopt, candidate.diagnostics};
     const auto status = detail::PlacementEditingAccess::Commit(session, document,
@@ -284,7 +287,8 @@ Result<std::vector<PlacementId>> AddPlacementBatch(MapDataEditSession& session,
 }
 
 Result<std::vector<PlacementId>> AddPlacements(MapDataEditSession& session, const PlacementCreationRecords& records) {
-    const auto document = session.Snapshot();
+    const auto shared = session.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+    const auto& document = *shared;
     auto candidate = detail::PreparePlacementCreations(document, records);
     if (!candidate.Succeeded()) return {std::nullopt, candidate.diagnostics};
     const auto status = detail::PlacementEditingAccess::Commit(session, document,
@@ -377,7 +381,8 @@ Result<detail::PlacementEditCandidate> detail::PreparePlacementCopies(const MapD
 Result<std::vector<PlacementId>> CopyPlacements(MapDataEditSession& session,
     std::span<const PlacementId> ids, std::array<float, 3> offset) {
     if (ids.empty()) return Result<std::vector<PlacementId>>::Success({});
-    const auto document = session.Snapshot();
+    const auto shared = session.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+    const auto& document = *shared;
     auto candidate = detail::PreparePlacementCopies(document, ids, offset);
     if (!candidate.Succeeded()) return {std::nullopt, candidate.diagnostics};
     const auto status = detail::PlacementEditingAccess::Commit(session, document,
@@ -402,7 +407,8 @@ Result<RegionId> AddRegion(MapDataEditSession& session, RegionRecord record) {
         record.ambientSound.size() > 4096 || record.ambientSound.find('\0') != std::string::npos ||
         record.creationNumber < 0)
         return fail("REGION_RECORD_INVALID", "新区域名称、环境音效或创建编号无效");
-    const auto document = session.Snapshot();
+    const auto shared = session.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+    const auto& document = *shared;
     if (!document.Regions() || document.Regions()->version != 5)
         return fail("REGION_FILE_UNAVAILABLE", "经典区域成员缺失或版本不支持，不能创建区域");
     auto regions = *document.Regions();
@@ -430,7 +436,8 @@ Result<CameraId> AddCamera(MapDataEditSession& session, CameraRecord record) {
     if (!std::all_of(values.begin(), values.end(), FiniteCoordinate) || record.name.empty() ||
         record.name.size() > 4096 || record.name.find('\0') != std::string::npos)
         return fail("CAMERA_RECORD_INVALID", "新镜头包含无效名称或非有限/超范围数值");
-    const auto document = session.Snapshot();
+    const auto shared = session.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+    const auto& document = *shared;
     if (!document.Cameras() || document.Cameras()->version != 0)
         return fail("CAMERA_FILE_UNAVAILABLE", "经典镜头成员缺失或版本不支持，不能创建镜头");
     auto cameras = *document.Cameras();
@@ -451,7 +458,8 @@ Status SetRegionBounds(MapDataEditSession& session, const RegionId& id, float le
     if (!FiniteCoordinate(left) || !FiniteCoordinate(bottom) || !FiniteCoordinate(right) || !FiniteCoordinate(top)
         || !(left < right) || !(bottom < top))
         return Failure("REGION_BOUNDS_INVALID", "区域边界无效：须有限且左 < 右、下 < 上");
-    const auto document = session.Snapshot();
+    const auto shared = session.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+    const auto& document = *shared;
     if (!document.Regions() || id.index >= document.Regions()->entries.size()) return StaleAuxiliary(id);
     auto regions = *document.Regions();
     auto& region = regions.entries[id.index];
@@ -462,7 +470,8 @@ Status SetRegionBounds(MapDataEditSession& session, const RegionId& id, float le
 
 Status SetCameraTarget(MapDataEditSession& session, const CameraId& id, float x, float y) {
     if (!FiniteCoordinate(x) || !FiniteCoordinate(y)) return Failure("CAMERA_TARGET_INVALID", "镜头目标坐标无效");
-    const auto document = session.Snapshot();
+    const auto shared = session.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+    const auto& document = *shared;
     if (!document.Cameras() || id.index >= document.Cameras()->entries.size()) return StaleAuxiliary(id);
     auto cameras = *document.Cameras();
     auto& camera = cameras.entries[id.index];

@@ -342,7 +342,7 @@ Result<PreparedMapCustomSettingsEdit> MapCustomSettingsEditing::Prepare(std::sha
 }
 Status MapCustomSettingsEditing::Apply(MapDataEditSession& session, const PreparedMapCustomSettingsEdit& plan,
     const MapCustomSettingsValidation& validation, const MapDataPublishValidator& validator) {
-    if (!AuxiliaryEditing::AreEquivalentMapSources(session.Snapshot(), plan.Before())) return Bad("SETTINGS_PLAN_STALE", "准备后地图来源已变化，不能覆盖新编辑。");
+    if (!AuxiliaryEditing::AreEquivalentMapSources(*session.SharedSnapshot(), plan.Before())) return Bad("SETTINGS_PLAN_STALE", "准备后地图来源已变化，不能覆盖新编辑。");
     if (!plan.HasChanges()) return Status::Ok();
     if (!Script::RandomMapInitializationAvailable()) {
         if (plan.randomChanges_) return Bad("SETTINGS_RANDOM_COMMIT_UNSUPPORTED", "随机表提交尚未通过初始化和实际游戏验收。");

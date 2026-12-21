@@ -535,7 +535,7 @@ Status MapEntitiesModule::CreateAuxiliary(MapData::RegionRecord record) {
     if (!project_.mapEdits_) return Failure("MAP_SOURCE_MISSING", "尚未打开地图数据");
     Services::AuxiliaryEditRequest request;
     request.kind = MapDataKind::Regions; request.action = Services::AuxiliaryEditAction::Create;
-    const auto identity = Services::AuxiliaryEditing::MemberIdentity(project_.mapEdits_->Snapshot(), request.kind);
+    const auto identity = Services::AuxiliaryEditing::MemberIdentity(*project_.mapEdits_->SharedSnapshot(), request.kind);
     if (!identity.Succeeded()) return {identity.diagnostics};
     request.expectedMemberSha256 = *identity.value; request.record = std::move(record);
     return QtProject::ApplyAuxiliaryEdit(project_, std::move(request), tr("新建区域"));
@@ -545,7 +545,7 @@ Status MapEntitiesModule::CreateAuxiliary(MapData::CameraRecord record) {
     if (!project_.mapEdits_) return Failure("MAP_SOURCE_MISSING", "尚未打开地图数据");
     Services::AuxiliaryEditRequest request;
     request.kind = MapDataKind::Cameras; request.action = Services::AuxiliaryEditAction::Create;
-    const auto identity = Services::AuxiliaryEditing::MemberIdentity(project_.mapEdits_->Snapshot(), request.kind);
+    const auto identity = Services::AuxiliaryEditing::MemberIdentity(*project_.mapEdits_->SharedSnapshot(), request.kind);
     if (!identity.Succeeded()) return {identity.diagnostics};
     request.expectedMemberSha256 = *identity.value; request.record = std::move(record);
     return QtProject::ApplyAuxiliaryEdit(project_, std::move(request), tr("新建镜头"));

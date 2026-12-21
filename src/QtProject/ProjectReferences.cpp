@@ -89,12 +89,12 @@ const Services::ProjectReferenceIndex& EditorProject::References() const {
         sources.push_back({source.type, member, state, source.records});
     }
     // 索引构建即复制所需引用；当前 WTS、放置实例等 overlay 不借用到缓存中。
-    const auto currentMap = mapEdits_ ? std::optional<MapDocument>(mapEdits_->Snapshot()) : std::nullopt;
+    const auto currentMap = mapEdits_ ? mapEdits_->SharedSnapshot() : nullptr;
     Services::ProjectReferenceInputs inputs;
     inputs.triggers = triggerDocument_.get();
     inputs.catalog = uiCatalog_.get();
     inputs.objects = sources;
-    inputs.map = currentMap ? &*currentMap : mapDocument_.get();
+    inputs.map = currentMap ? currentMap.get() : mapDocument_.get();
     inputs.schema = objectFieldSchema_.get();
     referenceIndex_ = std::make_unique<Services::ProjectReferenceIndex>(Services::ProjectReferenceIndex::Build(inputs));
     referenceStamp_ = stamp;

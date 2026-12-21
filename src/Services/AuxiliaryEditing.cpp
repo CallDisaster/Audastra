@@ -297,7 +297,8 @@ Result<PreparedAuxiliaryEdit> AuxiliaryEditing::Prepare(std::shared_ptr<const Ma
 
 Status AuxiliaryEditing::Apply(MapDataEditSession& session, const PreparedAuxiliaryEdit& plan,
     const AuxiliaryReferenceContext& references, const MapDataPublishValidator& validator) {
-    const auto current = session.Snapshot();
+    const auto shared = session.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+    const auto& current = *shared;
     if (!AreEquivalentMapSources(current, plan.Before()))
         return Bad("AUX_PLAN_STALE", "区域/镜头命令的来源已变化，不能覆盖新编辑。");
     if (!plan.HasChanges()) return Status::Ok();
@@ -378,7 +379,8 @@ Result<PreparedAuxiliaryDeletion> AuxiliaryEditing::PrepareDeletion(std::shared_
 
 Status AuxiliaryEditing::ApplyDeletion(MapDataEditSession& session, const PreparedAuxiliaryDeletion& plan,
     const AuxiliaryReferenceContext& references, const MapDataPublishValidator& validator) {
-    const auto current = session.Snapshot();
+    const auto shared = session.SharedSnapshot(); // 复用会话缓存的快照，不整份复制
+    const auto& current = *shared;
     if (!AreEquivalentMapSources(current, plan.Before()))
         return Bad("AUX_PLAN_STALE", "区域/镜头命令的来源已变化，不能覆盖新编辑。");
     // 提交时重新核对引用：准备之后新增的 T/脚本引用不能借旧检查通过。

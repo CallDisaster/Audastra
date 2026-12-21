@@ -13,8 +13,8 @@ Result<Services::TriggerCodeIdentityContext> CaptureProjectTriggerCodeIdentityCo
     auto objects = project.CaptureTriggerMapObjectReferences(); if (!objects.Succeeded()) return {{}, objects.diagnostics};
     Services::TriggerCodeIdentityContext context; context.document = project.triggerDocument_.get(); context.catalog = project.uiCatalog_.get();
     context.mapObjects = (*objects.value)->References().empty() ? nullptr : objects.value->get();
-    const auto* settings = project.mapEdits_ && project.mapEdits_->Snapshot().Settings()
-        ? &*project.mapEdits_->Snapshot().Settings() : nullptr;
+    const auto map = project.mapEdits_ ? project.mapEdits_->SharedSnapshot() : nullptr; // settings 指向它，用完前要留着
+    const auto* settings = map && map->Settings() ? &*map->Settings() : nullptr;
     if (project.luaMapTarget_) context.target = Services::TriggerCodeScriptTarget::Lua;
     else if (settings) context.target = settings->scriptLanguage == 0 ? Services::TriggerCodeScriptTarget::Jass : Services::TriggerCodeScriptTarget::Lua;
     auto references = CaptureAuxiliaryReferences(project);

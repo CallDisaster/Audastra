@@ -20,13 +20,12 @@ Services::ObjectDeletionAssessment EditorProject::AssessDeletion(
                      : present ? ObjectData::ReferenceInputState::Unreadable : ObjectData::ReferenceInputState::Missing,
             document ? document->Objects() : std::span<const ObjectData::ObjectRecord>{}});
     }
-    std::optional<MapDocument> edited;
-    if (mapEdits_) edited = mapEdits_->Snapshot();
+    const auto edited = mapEdits_ ? mapEdits_->SharedSnapshot() : nullptr;
     Services::ProjectReferenceInputs inputs;
     inputs.triggers = triggerDocument_.get();
     inputs.catalog = uiCatalog_.get();
     inputs.objects = objects;
-    inputs.map = edited ? &*edited : mapDocument_.get();
+    inputs.map = edited ? edited.get() : mapDocument_.get();
     inputs.schema = objectFieldSchema_.get();
     return Services::AssessObjectDeletion(inputs, subject);
 }

@@ -69,7 +69,7 @@ void WorldModule::SubmitAuxiliary(Services::AuxiliaryEditRequest request,
     }
     // 撤销栈和文档信号可能触发重入编辑；只恢复这个提交仍然拥有的选择身份。
     if (!QtProject::AuxiliaryEditBindingCurrent(project_, result.value->binding)) return;
-    CaptureAuxiliary(project_.mapEdits_->Snapshot());
+    CaptureAuxiliary(*project_.mapEdits_->SharedSnapshot());
     std::optional<Services::WorldObjectId> selected;
     if (const auto* region = std::get_if<MapData::RegionId>(&result.value->object)) selected = *region;
     if (const auto* camera = std::get_if<MapData::CameraId>(&result.value->object)) selected = *camera;
@@ -185,7 +185,7 @@ void WorldModule::DeleteSelectedAuxiliary() {
         Report(project_, selectionStatus_, status.diagnostics);
         return;
     }
-    CaptureAuxiliary(project_.mapEdits_->Snapshot());
+    CaptureAuxiliary(*project_.mapEdits_->SharedSnapshot());
     ClearSelection();
     RefreshOutliner(); UpdateOverlay(); UpdateSelectionText(); UpdateAuxiliaryActions();
 }
