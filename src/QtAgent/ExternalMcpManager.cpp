@@ -1,5 +1,6 @@
 #include "ExternalMcpManager.h"
 #include "CredentialStore.h"
+#include "McpLaunchCommand.h"
 #include "ProjectMemoryService.h"
 
 #include "AudastraVersion.generated.h"
@@ -88,26 +89,26 @@ QString TruncateUtf8(const QString& text, qsizetype maxBytes, bool* truncated) {
     return QString::fromUtf8(utf8.left(cut));
 }
 
-QString RedactText(QString text, const QString& secret, const QString& url) {
-    if (!secret.isEmpty()) text.replace(secret, QStringLiteral("[已隐藏密钥]"));
+QString RedactText(QString text, const QStringList& secrets, const QString& url) {
+    for (const auto& secret : secrets) text.replace(secret, QStringLiteral("[已隐藏密钥]"));
     // 远端错误可能回显完整地址（路径或查询里可能有密钥），只保留主机名。
     if (!url.isEmpty()) text.replace(url, HostOf(url));
     return text;
 }
 
-QJsonValue RedactJson(const QJsonValue& value, const QString& secret) {
-    if (secret.isEmpty()) return value;
-    if (value.isString()) return RedactText(value.toString(), secret, {});
+QJsonValue RedactJson(const QJsonValue& value, const QStringList& secrets) {
+    if (secrets.isEmpty()) return value;
+    if (value.isString()) return RedactText(value.toString(), secrets, {});
     if (value.isArray()) {
         QJsonArray arr;
-        for (const auto& item : value.toArray()) arr.append(RedactJson(item, secret));
+        for (const auto& item : value.toArray()) arr.append(RedactJson(item, secrets));
         return arr;
     }
     if (value.isObject()) {
         QJsonObject obj;
         const auto src = value.toObject();
         for (auto it = src.constBegin(); it != src.constEnd(); ++it) {
-            obj.insert(it.key(), RedactJson(it.value(), secret));
+            obj.insert(it.key(), RedactJson(it.value(), secrets));
         }
         return obj;
     }
@@ -123,7 +124,7 @@ bool ConnectionConfigEquals(const ExternalMcpServerSettings& a, const ExternalMc
     return a.transport == b.transport && a.command == b.command && a.args == b.args
         && a.cwd == b.cwd && a.env == b.env && a.url == b.url
         && a.credentialRef == b.credentialRef && a.credentialEnv == b.credentialEnv
-        && a.authorizationRaw == b.authorizationRaw;
+        && a.authorizationRaw == b.authorizationRaw && a.extraSecrets == b.extraSecrets;
 }
 
 bool IsResponseFor(const QJsonObject& object, qint64 expectedId) {
@@ -155,14 +156,14 @@ std::optional<QJsonObject> ParseHttpJsonRpcBody(const QByteArray& raw, qint64 ex
 }
 
 // 取 JSON-RPC result 对象；远端 error 或缺少 result 都按失败返回，避免把空对象当成功交给模型。
-std::optional<QJsonObject> RpcResult(const QJsonObject& response, const QString& secret, const QString& url,
+std::optional<QJsonObject> RpcResult(const QJsonObject& response, const QStringList& secrets, const QString& url,
     bool* remoteError, QString* error) {
     if (remoteError != nullptr) *remoteError = false;
     if (response.contains(QStringLiteral("error"))) {
         if (remoteError != nullptr) *remoteError = true;
         QString message = response.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString().trimmed();
         if (message.isEmpty()) message = QStringLiteral("远端返回错误。");
-        *error = RedactText(message.left(kMaxRemoteMessageChars), secret, url);
+        *error = RedactText(message.left(kMaxRemoteMessageChars), secrets, url);
         return std::nullopt;
     }
     const QJsonValue result = response.value(QStringLiteral("result"));
@@ -229,6 +230,7 @@ public:
         ExternalMcpServerSettings config;
         QString slug;
         QString secret;
+        QList<QPair<QString, QString>> extraSecrets; // 环境变量或请求头：名称与取值
         QString sessionId; // Streamable HTTP Mcp-Session-Id
         QString instructions;
         QString error;
@@ -247,6 +249,20 @@ public:
 #ifdef Q_OS_WIN
         HANDLE job = nullptr;
 #endif
+
+        // 远端回显时要遮住的内容；请求头也可以是 en 这样的短词，遮住会毁掉正文，所以只遮够长的。
+        [[nodiscard]] QStringList HiddenValues() const {
+            QStringList values;
+            if (!secret.isEmpty()) values.push_back(secret);
+            for (const auto& extra : extraSecrets) if (extra.second.size() >= 6) values.push_back(extra.second);
+            return values;
+        }
+        void ClearSecrets() {
+            secret.fill(QChar(0));
+            secret.clear();
+            for (auto& extra : extraSecrets) extra.second.fill(QChar(0));
+            extraSecrets.clear();
+        }
     };
 
     explicit Impl(ExternalMcpManager* owner)
@@ -301,8 +317,7 @@ public:
         rt.connected = false;
         rt.connectedTimer.invalidate();
         rt.sessionId.clear();
-        rt.secret.fill(QChar(0));
-        rt.secret.clear();
+        rt.ClearSecrets();
         if (!reason.isEmpty()) rt.error = reason;
         // 等待中的调用（含工具调用的局部事件循环）必须得到结果，不能悬挂。
         const QString message = reason.isEmpty() ? QStringLiteral("MCP 连接已关闭。") : reason;
@@ -382,6 +397,27 @@ public:
         emit q->StatusChanged();
     }
 
+    // 从凭据库取出这个服务器要用的全部取值；有一个取不出或不能用就不连接。返回原因，空表示可以用。
+    QString ReadSecrets(ServerRuntime& rt) const {
+        if (credentialStore == nullptr) return {};
+        const auto usable = [](const QString& value) {
+            return !value.contains(QLatin1Char('\r')) && !value.contains(QLatin1Char('\n')) && !value.contains(QChar(0));
+        };
+        QString problem;
+        if (!rt.config.credentialRef.isEmpty()) {
+            rt.secret = credentialStore->Read(rt.config.credentialRef, &problem);
+            if (!problem.isEmpty()) return problem;
+            if (!usable(rt.secret)) return QStringLiteral("MCP 密钥包含换行或空字符，未连接。");
+        }
+        for (const auto& extra : rt.config.extraSecrets) {
+            if (extra.credentialRef.isEmpty()) return QStringLiteral("“%1”还没有填写取值，未连接。").arg(extra.name);
+            rt.extraSecrets.push_back({extra.name, credentialStore->Read(extra.credentialRef, &problem)});
+            if (!problem.isEmpty()) return problem;
+            if (!usable(rt.extraSecrets.back().second)) return QStringLiteral("“%1”的取值包含换行或空字符，未连接。").arg(extra.name);
+        }
+        return {};
+    }
+
     void ConnectServer(ServerRuntime& rt, bool resetBackoff) {
         StopServer(rt);
         rt.error.clear();
@@ -392,20 +428,9 @@ public:
             emit q->StatusChanged();
             return;
         }
-        if (!rt.config.credentialRef.isEmpty() && credentialStore != nullptr) {
-            QString credError;
-            rt.secret = credentialStore->Read(rt.config.credentialRef, &credError);
-            if (!credError.isEmpty()) {
-                rt.secret.clear();
-                rt.error = credError;
-                emit q->StatusChanged();
-                return;
-            }
-        }
-        if (rt.secret.contains(QLatin1Char('\r')) || rt.secret.contains(QLatin1Char('\n')) || rt.secret.contains(QChar(0))) {
-            rt.secret.fill(QChar(0));
-            rt.secret.clear();
-            rt.error = QStringLiteral("MCP 密钥包含换行或空字符，未连接。");
+        if (const auto problem = ReadSecrets(rt); !problem.isEmpty()) {
+            rt.ClearSecrets();
+            rt.error = problem;
             emit q->StatusChanged();
             return;
         }
@@ -436,10 +461,19 @@ public:
                 : rt.config.credentialEnv.trimmed();
             env.insert(secretName, rt.secret);
         }
+        for (const auto& extra : rt.extraSecrets) env.insert(extra.first, extra.second);
         return env;
     }
 
     void StartStdioProcess(ServerRuntime& rt) {
+        const auto environment = ChildEnvironment(rt);
+        const auto launch = ResolveMcpLaunchCommand(rt.config.command, rt.config.args, environment, rt.config.cwd.trimmed());
+        if (!launch.error.isEmpty()) {
+            rt.connecting = false;
+            rt.error = launch.error;
+            emit q->StatusChanged();
+            return;
+        }
 #ifdef Q_OS_WIN
         rt.job = CreateJobObjectW(nullptr, nullptr);
         if (rt.job != nullptr) {
@@ -467,10 +501,13 @@ public:
             arguments->startupInfo->wShowWindow = SW_HIDE;
         });
 #endif
-        proc->setProcessEnvironment(ChildEnvironment(rt));
+        proc->setProcessEnvironment(environment);
         if (!rt.config.cwd.trimmed().isEmpty()) proc->setWorkingDirectory(rt.config.cwd.trimmed());
-        proc->setProgram(rt.config.command.trimmed());
-        proc->setArguments(rt.config.args);
+        proc->setProgram(launch.program);
+        proc->setArguments(launch.arguments);
+#ifdef Q_OS_WIN
+        if (!launch.nativeArguments.isEmpty()) proc->setNativeArguments(launch.nativeArguments);
+#endif
 
         const QString serverId = rt.config.id;
         const quint64 generation = rt.generation;
@@ -655,6 +692,7 @@ public:
             request.setRawHeader("Authorization", sendAsIs
                 ? rt.secret.toUtf8() : (QByteArrayLiteral("Bearer ") + rt.secret.toUtf8()));
         }
+        for (const auto& extra : rt.extraSecrets) request.setRawHeader(extra.first.toLatin1(), extra.second.toUtf8());
         if (!rt.sessionId.isEmpty()) {
             request.setRawHeader("Mcp-Session-Id", rt.sessionId.toUtf8());
         }
@@ -753,7 +791,7 @@ public:
                 auto target = Current(serverId, generation);
                 if (!target) return;
                 QString err;
-                const auto result = RpcResult(response, target->secret, target->config.url, nullptr, &err);
+                const auto result = RpcResult(response, target->HiddenValues(), target->config.url, nullptr, &err);
                 if (!result) {
                     StopServer(*target, QStringLiteral("MCP 握手失败：%1").arg(err));
                     emit q->StatusChanged();
@@ -787,7 +825,7 @@ public:
                 auto target = Current(serverId, generation);
                 if (!target) return;
                 QString err;
-                const auto result = RpcResult(response, target->secret, target->config.url, nullptr, &err);
+                const auto result = RpcResult(response, target->HiddenValues(), target->config.url, nullptr, &err);
                 if (!result) {
                     StopServer(*target, QStringLiteral("读取 MCP 工具列表失败：%1").arg(err));
                     emit q->StatusChanged();
@@ -1005,7 +1043,7 @@ QJsonObject ExternalMcpManager::InvokeTool(const QString& qualifiedName, const Q
     bool finished = false;
     QEventLoop loop;
     const QPointer<ExternalMcpManager> guard(this);
-    const QString secretCopy = targetRt->secret;
+    const QStringList hidden = targetRt->HiddenValues();
     const QString urlCopy = targetRt->config.url;
 
     impl_->SendRpc(*targetRt, QStringLiteral("tools/call"),
@@ -1014,9 +1052,9 @@ QJsonObject ExternalMcpManager::InvokeTool(const QString& qualifiedName, const Q
         [&](const QJsonObject& response) {
             bool remoteError = false;
             QString err;
-            const auto result = RpcResult(response, secretCopy, urlCopy, &remoteError, &err);
+            const auto result = RpcResult(response, hidden, urlCopy, &remoteError, &err);
             if (result) {
-                outcome = RedactJson(*result, secretCopy).toObject();
+                outcome = RedactJson(*result, hidden).toObject();
             } else {
                 outcome = McpToolError(remoteError ? QStringLiteral("MCP_REMOTE_ERROR") : QStringLiteral("MCP_INVALID_RESPONSE"), err);
             }
@@ -1024,7 +1062,7 @@ QJsonObject ExternalMcpManager::InvokeTool(const QString& qualifiedName, const Q
             loop.quit();
         },
         [&](const QString& errText) {
-            outcome = McpToolError(QStringLiteral("MCP_TRANSPORT_ERROR"), RedactText(errText, secretCopy, urlCopy));
+            outcome = McpToolError(QStringLiteral("MCP_TRANSPORT_ERROR"), RedactText(errText, hidden, urlCopy));
             finished = true;
             loop.quit();
         });
@@ -1082,6 +1120,15 @@ QList<ExternalMcpServerSettings> ExternalMcpManager::ParseMcpServersJson(
         const QString command = item.value(QStringLiteral("command")).toString().trimmed();
         QString refusal;
         QString secret;
+        QHash<QString, QString> extraValues; // 按 ExternalMcpSecret::id
+        const auto addExtra = [&](const QString& name, const QString& value) {
+            if (server.extraSecrets.size() >= kMaximumExternalMcpSecrets) {
+                refusal = QStringLiteral("其他密钥超过 %1 个").arg(kMaximumExternalMcpSecrets);
+                return;
+            }
+            server.extraSecrets.push_back({QUuid::createUuid().toString(QUuid::WithoutBraces), name, {}});
+            extraValues.insert(server.extraSecrets.back().id, value);
+        };
 
         if (!url.isEmpty()) {
             server.transport = QStringLiteral("http");
@@ -1097,11 +1144,18 @@ QList<ExternalMcpServerSettings> ExternalMcpManager::ParseMcpServersJson(
             const QJsonObject headers = headersValue.toObject();
             int authorizationHeaders = 0;
             for (auto hit = headers.constBegin(); refusal.isEmpty() && hit != headers.constEnd(); ++hit) {
+                if (!hit.value().isString()) { refusal = QStringLiteral("请求头 %1 不是文本").arg(hit.key().left(64)); break; }
                 if (hit.key().compare(QStringLiteral("Authorization"), Qt::CaseInsensitive) != 0) {
-                    refusal = QStringLiteral("不支持自定义请求头 %1，只支持 Authorization").arg(hit.key().left(64));
-                    break;
+                    // 这两个由连接自己写，粘贴的配置里常见，不必再存一份。
+                    if (hit.key().compare(QStringLiteral("Accept"), Qt::CaseInsensitive) == 0
+                        || hit.key().compare(QStringLiteral("Content-Type"), Qt::CaseInsensitive) == 0) continue;
+                    if (!ExternalMcpHeaderName(hit.key())) {
+                        refusal = QStringLiteral("请求头名 %1 无效，或是连接自己要用的请求头").arg(hit.key().left(64));
+                        break;
+                    }
+                    addExtra(hit.key(), hit.value().toString().trimmed());
+                    continue;
                 }
-                if (!hit.value().isString()) { refusal = QStringLiteral("Authorization 不是文本"); break; }
                 if (++authorizationHeaders > 1) { refusal = QStringLiteral("含多个 Authorization 请求头"); break; }
                 const QString value = hit.value().toString().trimmed();
                 if (value.startsWith(QStringLiteral("Bearer "), Qt::CaseInsensitive)) {
@@ -1130,7 +1184,6 @@ QList<ExternalMcpServerSettings> ExternalMcpManager::ParseMcpServersJson(
             const QJsonValue envValue = item.value(QStringLiteral("env"));
             if (refusal.isEmpty() && presentButNot(envValue, envValue.isObject())) refusal = QStringLiteral("env 不是对象");
             const QJsonObject envObj = envValue.toObject();
-            QStringList secretNames;
             for (auto eit = envObj.constBegin(); refusal.isEmpty() && eit != envObj.constEnd(); ++eit) {
                 if (eit.key().isEmpty() || eit.key().contains(QLatin1Char('='))) {
                     refusal = QStringLiteral("环境变量名无效");
@@ -1146,27 +1199,25 @@ QList<ExternalMcpServerSettings> ExternalMcpManager::ParseMcpServersJson(
                         refusal = QStringLiteral("密钥环境变量名 %1 只能包含字母、数字和下划线").arg(eit.key().left(64));
                         break;
                     }
-                    // 密钥按原变量名保留（进程仍收到 GITHUB_TOKEN 等），值转入凭据库。
-                    secretNames.push_back(eit.key());
-                    secret = value;
+                    // 密钥按原变量名保留（进程仍收到 GITHUB_TOKEN 等），值转入凭据库；第一个之后的放进其他密钥。
+                    if (server.credentialEnv.isEmpty()) { server.credentialEnv = eit.key(); secret = value; }
+                    else addExtra(eit.key(), value);
                 } else {
                     server.env.push_back({eit.key(), value});
                 }
             }
-            if (refusal.isEmpty() && secretNames.size() > 1) {
-                refusal = QStringLiteral("含多个密钥环境变量（%1），每个服务器只支持一个").arg(secretNames.join(QStringLiteral("、")));
-            }
-            if (refusal.isEmpty() && secretNames.size() == 1) server.credentialEnv = secretNames.front();
         } else {
             refusal = QStringLiteral("缺少 command 或 url 字段");
         }
 
         if (!refusal.isEmpty()) {
             secret.fill(QChar(0));
+            for (auto& value : extraValues) value.fill(QChar(0));
             refused.push_back(QStringLiteral("%1（%2）").arg(label, refusal));
             continue;
         }
         if (!secret.isEmpty() && extractedSecrets != nullptr) extractedSecrets->insert(server.id, secret);
+        if (extractedSecrets != nullptr) extractedSecrets->insert(extraValues);
         secret.fill(QChar(0));
         parsed.push_back(std::move(server));
     }

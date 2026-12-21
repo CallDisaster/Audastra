@@ -3,6 +3,7 @@ add_library(War3MapQtAgentCore STATIC
     TokenMeter.cpp TokenMeter.h
     ProjectMemoryService.cpp ProjectMemoryService.h
     ExternalMcpManager.cpp ExternalMcpManager.h
+    McpLaunchCommand.cpp McpLaunchCommand.h
     AgentController.cpp
     AgentHub.cpp AgentHub.h
     AgentSessionStore.cpp

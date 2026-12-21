@@ -60,8 +60,9 @@ public:
     [[nodiscard]] static QString QualifiedToolName(const ExternalMcpServerSettings& server, const QString& remoteToolName);
 
     // 解析标准 { "mcpServers": { ... } } 或直接服务器映射对象。导入的服务器默认停用。
-    // 密钥（Authorization 头、密钥类环境变量）提取到 extractedSecrets[serverId]，不写入配置结构；
-    // 含多个密钥、自定义请求头、参数或地址查询中带密钥的服务器拒绝导入，原因写入 error（其余服务器照常返回）。
+    // 密钥（Authorization 头、密钥类环境变量）提取到 extractedSecrets[serverId]，更多的密钥与自定义请求头
+    // 提取到 extractedSecrets[ExternalMcpSecret::id]，都不写入配置结构；
+    // 参数或地址查询中带密钥的服务器拒绝导入，原因写入 error（其余服务器照常返回）。
     [[nodiscard]] static QList<ExternalMcpServerSettings> ParseMcpServersJson(
         const QString& jsonText, QHash<QString, QString>* extractedSecrets = nullptr, QString* error = nullptr);
 

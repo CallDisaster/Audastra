@@ -20,6 +20,8 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QStyledItemDelegate>
+#include <QTableWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -124,6 +126,7 @@ private slots:
     void externalMcpImportKeepsSecretNamesAndRefusesUnsafeEntries();
     void externalMcpValidationRejectsPlaintextAndLoadSkipsUnsafeEntries();
     void externalMcpArgsSurviveUnrelatedDialogEdits();
+    void externalMcpExtraSecretsAreEditedInTheDialog();
 };
 
 void AgentSettingsTests::settingsRoundtripAndCredentialIsolation() {
@@ -695,7 +698,9 @@ void AgentSettingsTests::externalMcpImportKeepsSecretNamesAndRefusesUnsafeEntrie
             "arg-inline": {"command": "node", "args": ["server.js", "--token=fixture-inline-token"]},
             "arg-split": {"command": "node", "args": ["server.js", "--api-key", "fixture-split-key"]},
             "url-query": {"url": "https://mcp.example.invalid/mcp?api_key=fixture-query-key"},
-            "custom-header": {"url": "https://mcp.example.invalid/mcp", "headers": {"X-API-Key": "fixture-header-key"}},
+            "custom-header": {"url": "https://mcp.example.invalid/mcp", "headers": {"X-API-Key": "fixture-header-key",
+                "Authorization": "Bearer fixture-with-header", "Accept": "application/json"}},
+            "reserved-header": {"url": "https://mcp.example.invalid/mcp", "headers": {"Mcp-Session-Id": "fixture-session"}},
             "basic-auth": {"url": "https://mcp.example.invalid/mcp", "headers": {"Authorization": "Basic Zml4dHVyZTpiYXNpYw=="}},
             "bearer-auth": {"url": "https://mcp.example.invalid/mcp", "headers": {"Authorization": "Bearer fixture-bearer-token"}}
         }
@@ -703,12 +708,11 @@ void AgentSettingsTests::externalMcpImportKeepsSecretNamesAndRefusesUnsafeEntrie
     QHash<QString, QString> secrets;
     QString error;
     const auto parsed = ExternalMcpManager::ParseMcpServersJson(json, &secrets, &error);
-    QCOMPARE(parsed.size(), qsizetype(4));
+    QCOMPARE(parsed.size(), qsizetype(6));
     // 无法安全转换的条目逐个拒绝并说明原因，错误文本不回显密钥值。
-    for (const auto* refused : {"two-secrets", "arg-inline", "arg-split", "url-query", "custom-header"})
+    for (const auto* refused : {"arg-inline", "arg-split", "url-query", "reserved-header"})
         QVERIFY2(error.contains(QLatin1String(refused)), qPrintable(error));
-    for (const auto* value : {"fixture-aws-secret", "fixture-aws-session", "fixture-inline-token", "fixture-split-key",
-             "fixture-query-key", "fixture-header-key"})
+    for (const auto* value : {"fixture-inline-token", "fixture-split-key", "fixture-query-key", "fixture-session"})
         QVERIFY2(!error.contains(QLatin1String(value)), qPrintable(error));
 
     QHash<QString, ExternalMcpServerSettings> byName;
@@ -732,6 +736,18 @@ void AgentSettingsTests::externalMcpImportKeepsSecretNamesAndRefusesUnsafeEntrie
     const auto bearer = byName.value(QStringLiteral("bearer-auth"));
     QVERIFY(!bearer.authorizationRaw);
     QCOMPARE(secrets.value(bearer.id), QStringLiteral("fixture-bearer-token"));
+    // 第二个密钥变量与自定义请求头各占一项，取值同样只交给凭据库；连接自己会写的 Accept 不另存。
+    const auto aws = byName.value(QStringLiteral("two-secrets"));
+    QCOMPARE(aws.credentialEnv, QStringLiteral("AWS_SECRET_ACCESS_KEY"));
+    QCOMPARE(secrets.value(aws.id), QStringLiteral("fixture-aws-secret"));
+    QCOMPARE(aws.extraSecrets.size(), qsizetype(1));
+    QCOMPARE(aws.extraSecrets.front().name, QStringLiteral("AWS_SESSION_TOKEN"));
+    QCOMPARE(secrets.value(aws.extraSecrets.front().id), QStringLiteral("fixture-aws-session"));
+    const auto custom = byName.value(QStringLiteral("custom-header"));
+    QCOMPARE(secrets.value(custom.id), QStringLiteral("fixture-with-header"));
+    QCOMPARE(custom.extraSecrets.size(), qsizetype(1));
+    QCOMPARE(custom.extraSecrets.front().name, QStringLiteral("X-API-Key"));
+    QCOMPARE(secrets.value(custom.extraSecrets.front().id), QStringLiteral("fixture-header-key"));
 
     QTemporaryDir directory; QVERIFY(directory.isValid());
     AgentSettingsStore store(directory.filePath(QStringLiteral("mcp-import.json")));
@@ -740,15 +756,17 @@ void AgentSettingsTests::externalMcpImportKeepsSecretNamesAndRefusesUnsafeEntrie
     for (auto& server : settings.externalMcpServers) server.credentialRef = QStringLiteral("forge/external-mcp/") + server.id;
     QVERIFY2(store.Save(settings, &error), qPrintable(error));
     const QByteArray raw = Read(store.FilePath());
-    for (const auto* value : {"fixture-github-pat-value", "fixture-db-password", "Zml4dHVyZTpiYXNpYw==", "fixture-bearer-token"})
+    for (const auto* value : {"fixture-github-pat-value", "fixture-db-password", "Zml4dHVyZTpiYXNpYw==", "fixture-bearer-token",
+             "fixture-aws-session", "fixture-header-key"})
         QVERIFY(!raw.contains(value));
     QString warning;
     const auto loaded = store.Load(&error, &warning);
     QVERIFY2(error.isEmpty(), qPrintable(error));
     QVERIFY2(warning.isEmpty(), qPrintable(warning));
-    QCOMPARE(loaded.externalMcpServers.size(), qsizetype(4));
+    QCOMPARE(loaded.externalMcpServers.size(), qsizetype(6));
     for (const auto& server : loaded.externalMcpServers) {
         const auto original = byName.value(server.name);
+        QCOMPARE(server.extraSecrets, original.extraSecrets);
         QCOMPARE(server.credentialEnv, original.credentialEnv);
         QCOMPARE(server.authorizationRaw, original.authorizationRaw);
         QVERIFY(!server.enabled);
@@ -789,6 +807,14 @@ void AgentSettingsTests::externalMcpValidationRejectsPlaintextAndLoadSkipsUnsafe
     QVERIFY(rejected([](Server& s) { s.args.push_back(QString(4097, QLatin1Char('a'))); }));
     QVERIFY(rejected([](Server& s) { s.env.push_back({QStringLiteral("MODE"), QString(4097, QLatin1Char('a'))}); }));
     QVERIFY(rejected([](Server& s) { s.credentialEnv = QStringLiteral("1BAD"); }));
+    // 其他密钥：名称要能用、不能和别的变量重名；请求头不能占用连接自己要写的。
+    const auto extra = [](const QString& name) { return ExternalMcpSecret{QStringLiteral("id-") + name, name, {}}; };
+    QVERIFY(rejected([&](Server& s) { s.extraSecrets = {extra(QString{})}; }));
+    QVERIFY(rejected([&](Server& s) { s.extraSecrets = {extra(QStringLiteral("BAD NAME"))}; }));
+    QVERIFY(rejected([&](Server& s) { s.extraSecrets = {extra(QStringLiteral("A_KEY")), extra(QStringLiteral("a_key"))}; }));
+    QVERIFY(rejected([&](Server& s) { s.credentialEnv = QStringLiteral("A_KEY"); s.extraSecrets = {extra(QStringLiteral("A_KEY"))}; }));
+    QVERIFY(rejected([&](Server& s) { s.transport = QStringLiteral("http"); s.url = QStringLiteral("https://mcp.example.invalid/mcp");
+        s.extraSecrets = {extra(QStringLiteral("Content-Length"))}; }));
     QVERIFY(rejected([](Server& s) { s.env.push_back({QStringLiteral("MY_SLOT"), QStringLiteral("x")}); s.credentialEnv = QStringLiteral("MY_SLOT"); }));
     // 文件路径、占位符与普通变量不是明文密钥。
     auto allowed = settings;
@@ -832,6 +858,26 @@ void AgentSettingsTests::externalMcpValidationRejectsPlaintextAndLoadSkipsUnsafe
     QCOMPARE(tolerant.externalMcpServers.front().id, base.id);
     QCOMPARE(tolerant.providers.size(), qsizetype(1));
     QVERIFY(tolerant.aiEnabled);
+    // 不合规则的条目不启动，但再次保存时原样写回，不会丢；移除后才从文件里消失。
+    QCOMPARE(tolerant.rejectedExternalMcpServers.size(), qsizetype(1));
+    QCOMPARE(tolerant.rejectedExternalMcpServers.front().name, QStringLiteral("早期条目"));
+    QVERIFY2(store.Save(tolerant, &error), qPrintable(error));
+    const auto written = QJsonDocument::fromJson(Read(store.FilePath())).object().value(QStringLiteral("external_mcp_servers")).toArray();
+    QCOMPARE(written.size(), qsizetype(2));
+    QCOMPARE(written.last().toObject(), unsafe);
+
+    AgentSettingsDialog dialog(tolerant);
+    auto* list = dialog.findChild<QListWidget*>(QStringLiteral("agentExternalMcpList"));
+    auto* remove = dialog.findChild<QPushButton*>(QStringLiteral("agentRemoveExternalMcp"));
+    QVERIFY(list != nullptr && remove != nullptr);
+    QCOMPARE(list->count(), 2);
+    QVERIFY(list->item(1)->text().contains(QStringLiteral("有误")));
+    list->setCurrentRow(1);
+    remove->click();
+    QCOMPARE(list->count(), 1);
+    QVERIFY(dialog.Settings().rejectedExternalMcpServers.isEmpty());
+    QCOMPARE(dialog.Settings().externalMcpServers.size(), qsizetype(1));
+    dialog.reject();
 }
 
 void AgentSettingsTests::externalMcpArgsSurviveUnrelatedDialogEdits() {
@@ -863,6 +909,61 @@ void AgentSettingsTests::externalMcpArgsSurviveUnrelatedDialogEdits() {
     nonEmpty.removeAll(QString{});
     QCOMPARE(QProcess::splitCommand(shown), nonEmpty);
     dialog.reject();
+}
+
+void AgentSettingsTests::externalMcpExtraSecretsAreEditedInTheDialog() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    CredentialStore credentials(directory.filePath(QStringLiteral("credentials")));
+    QString error;
+    const QString oldReference = QStringLiteral("forge/external-mcp/old-extra");
+    QVERIFY2(credentials.Write(oldReference, QStringLiteral("fixture-old-value"), &error), qPrintable(error));
+    auto initial = Configured();
+    initial.providers.clear();
+    ExternalMcpServerSettings server;
+    server.id = QStringLiteral("fixture-extras");
+    server.name = QStringLiteral("多密钥测试");
+    server.command = QStringLiteral("node");
+    server.extraSecrets = {{QStringLiteral("old"), QStringLiteral("OLD_TOKEN"), oldReference}};
+    initial.externalMcpServers = {server};
+
+    AgentSettingsDialog dialog(initial);
+    dialog.SetCredentialStore(&credentials);
+    AgentSettings saved;
+    dialog.SetCommitHandler([&saved](const AgentSettings& settings, QString*) { saved = settings; return true; });
+    auto* table = dialog.findChild<QTableWidget*>(QStringLiteral("agentExternalMcpExtraSecrets"));
+    auto* add = dialog.findChild<QPushButton*>(QStringLiteral("agentAddExternalMcpExtraSecret"));
+    auto* remove = dialog.findChild<QPushButton*>(QStringLiteral("agentRemoveExternalMcpExtraSecret"));
+    QVERIFY(table != nullptr && add != nullptr && remove != nullptr);
+    QCOMPARE(table->rowCount(), 1);
+    QCOMPARE(table->item(0, 1)->text(), QStringLiteral("已保存")); // 取值不回填
+
+    add->click();
+    QCOMPARE(table->rowCount(), 2);
+    table->item(1, 0)->setText(QStringLiteral("NEW_TOKEN"));
+    // 走真实的编辑器：按密码显示，输入后表格里只写“已填写”。
+    auto* delegate = table->itemDelegateForColumn(1);
+    QVERIFY(delegate != nullptr);
+    const auto cell = table->model()->index(1, 1);
+    std::unique_ptr<QWidget> editor(delegate->createEditor(table->viewport(), QStyleOptionViewItem{}, cell));
+    auto* line = qobject_cast<QLineEdit*>(editor.get());
+    QVERIFY(line != nullptr);
+    QCOMPARE(line->echoMode(), QLineEdit::Password);
+    line->setText(QStringLiteral("fixture-new-value"));
+    delegate->setModelData(line, table->model(), cell);
+    QCOMPARE(table->item(1, 1)->text(), QStringLiteral("已填写"));
+
+    table->setCurrentCell(0, 0);
+    remove->click();
+    QCOMPARE(table->rowCount(), 1);
+    dialog.accept();
+    QCOMPARE(dialog.result(), static_cast<int>(QDialog::Accepted));
+    QCOMPARE(saved.externalMcpServers.size(), qsizetype(1));
+    const auto extras = saved.externalMcpServers.front().extraSecrets;
+    QCOMPARE(extras.size(), qsizetype(1));
+    QCOMPARE(extras.front().name, QStringLiteral("NEW_TOKEN"));
+    QCOMPARE(credentials.Read(extras.front().credentialRef, &error), QStringLiteral("fixture-new-value"));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QVERIFY(!credentials.Exists(oldReference)); // 移除的那项，凭据也一起删
 }
 
 QTEST_MAIN(AgentSettingsTests)

@@ -437,4 +437,14 @@ bool ExternalMcpEnvironmentName(const QString& name) {
     return kName.match(name).hasMatch();
 }
 
+bool ExternalMcpHeaderName(const QString& name) {
+    static const QRegularExpression kName(QStringLiteral("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$"));
+    static const QSet<QString> kReserved{
+        QStringLiteral("accept"), QStringLiteral("authorization"), QStringLiteral("connection"),
+        QStringLiteral("content-length"), QStringLiteral("content-type"), QStringLiteral("expect"),
+        QStringLiteral("host"), QStringLiteral("mcp-protocol-version"), QStringLiteral("mcp-session-id"),
+        QStringLiteral("te"), QStringLiteral("trailer"), QStringLiteral("transfer-encoding"), QStringLiteral("upgrade")};
+    return kName.match(name).hasMatch() && !kReserved.contains(name.toLower());
+}
+
 } // namespace War3Map::Agent

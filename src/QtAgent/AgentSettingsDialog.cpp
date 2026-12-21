@@ -20,6 +20,7 @@
 #include <QFrame>
 #include <QHash>
 #include <QHeaderView>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -36,11 +37,13 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QUuid>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <functional>
 #include <utility>
 
 namespace War3Map::Agent {
@@ -104,10 +107,55 @@ QPushButton* Button(const QString& text, const QString& name = {}) {
     return button;
 }
 
+// 密钥取值列：编辑时按密码显示，不回填已保存的内容；输入的取值直接交出去，不经过表格数据。
+class SecretValueDelegate final : public QStyledItemDelegate {
+public:
+    SecretValueDelegate(QObject* parent, std::function<void(int, const QString&)> entered)
+        : QStyledItemDelegate(parent), entered_(std::move(entered)) {}
+
+    QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem&, const QModelIndex&) const override {
+        auto* edit = new QLineEdit(parent);
+        edit->setEchoMode(QLineEdit::Password);
+        edit->setMaxLength(16384);
+        edit->setFrame(false);
+        return edit;
+    }
+    void setEditorData(QWidget*, const QModelIndex&) const override {}
+    void setModelData(QWidget* editor, QAbstractItemModel*, const QModelIndex& index) const override {
+        const auto value = static_cast<QLineEdit*>(editor)->text();
+        if (!value.isEmpty()) entered_(index.row(), value);
+    }
+
+private:
+    std::function<void(int, const QString&)> entered_;
+};
+
 QString DefaultBase(const QString& protocol) {
     if (protocol == QStringLiteral("anthropic")) return QStringLiteral("https://api.anthropic.com/v1");
     if (protocol == QStringLiteral("gemini")) return QStringLiteral("https://generativelanguage.googleapis.com/v1beta");
     return QStringLiteral("https://api.openai.com/v1");
+}
+
+const QString kMcpCredentialPrefix = QStringLiteral("forge/external-mcp/");
+
+// 设置里仍指着的全部 MCP 凭据，包括读不通、原样留着的条目；后者的内容不可信，只认本编辑器写的引用。
+QStringList McpReferences(const AgentSettings& settings) {
+    QStringList references;
+    const auto add = [&references](const QString& reference) { if (!reference.isEmpty()) references.push_back(reference); };
+    for (const auto& server : settings.externalMcpServers) {
+        add(server.credentialRef);
+        for (const auto& extra : server.extraSecrets) add(extra.credentialRef);
+    }
+    const auto addOwned = [&add](const QJsonObject& object) {
+        const auto reference = object.value(QStringLiteral("credential_ref")).toString();
+        if (reference.startsWith(kMcpCredentialPrefix)) add(reference);
+    };
+    for (const auto& rejected : settings.rejectedExternalMcpServers) {
+        const auto source = rejected.source.toObject();
+        addOwned(source);
+        for (const auto& extra : source.value(QStringLiteral("extra_credentials")).toArray()) addOwned(extra.toObject());
+    }
+    return references;
 }
 
 } // namespace
@@ -670,6 +718,28 @@ public:
         extMcpAuthMode->setObjectName(QStringLiteral("agentExternalMcpAuthMode"));
         extMcpAuthMode->addItem(QStringLiteral("Bearer 令牌"), false);
         extMcpAuthMode->addItem(QStringLiteral("完整 Authorization 值"), true);
+        extMcpExtras = new QTableWidget(0, 2);
+        extMcpExtras->setObjectName(QStringLiteral("agentExternalMcpExtraSecrets"));
+        extMcpExtras->verticalHeader()->hide();
+        extMcpExtras->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+        extMcpExtras->horizontalHeader()->setStretchLastSection(true);
+        extMcpExtras->setColumnWidth(0, 180);
+        extMcpExtras->setSelectionBehavior(QAbstractItemView::SelectRows);
+        extMcpExtras->setSelectionMode(QAbstractItemView::SingleSelection);
+        extMcpExtras->setMinimumHeight(96);
+        extMcpExtras->setMaximumHeight(150);
+        extMcpExtras->setItemDelegateForColumn(1, new SecretValueDelegate(extMcpExtras, [this](int row, const QString& value) {
+            auto* cur = CurrentExternalMcp();
+            if (cur == nullptr || row < 0 || row >= cur->extraSecrets.size()) return;
+            pendingMcpSecrets.insert(cur->extraSecrets[row].id, value);
+            extMcpExtras->item(row, 1)->setText(QStringLiteral("已填写"));
+        }));
+        auto* addExtra = Button(QStringLiteral("添加"), QStringLiteral("agentAddExternalMcpExtraSecret"));
+        auto* removeExtra = Button(QStringLiteral("移除"), QStringLiteral("agentRemoveExternalMcpExtraSecret"));
+        auto* extrasRow = new QHBoxLayout;
+        auto* extrasButtons = new QVBoxLayout;
+        extrasButtons->addWidget(addExtra); extrasButtons->addWidget(removeExtra); extrasButtons->addStretch(1);
+        extrasRow->addWidget(extMcpExtras, 1); extrasRow->addLayout(extrasButtons);
 
         extForm->addRow(QStringLiteral("状态"), extMcpEnabled);
         extForm->addRow(QStringLiteral("名称"), extMcpName);
@@ -682,6 +752,8 @@ public:
         extForm->addRow(QStringLiteral("鉴权密钥"), extSecretRow);
         extForm->addRow(QStringLiteral("密钥变量名"), extMcpSecretEnv);
         extForm->addRow(QStringLiteral("鉴权方式"), extMcpAuthMode);
+        extMcpExtrasLabel = new QLabel;
+        extForm->addRow(extMcpExtrasLabel, extrasRow);
         extSplit->addWidget(extMcpEditor);
         extSplit->setSizes({180, 480});
         layout->addWidget(extSplit);
@@ -727,11 +799,38 @@ public:
             extMcpName->setFocus(); extMcpName->selectAll();
         });
         QObject::connect(removeExtBtn, &QPushButton::clicked, dialog, [this] {
+            if (auto* cur = CurrentExternalMcp(); cur != nullptr) {
+                pendingMcpSecrets.remove(cur->id);
+                for (const auto& extra : cur->extraSecrets) pendingMcpSecrets.remove(extra.id);
+                settings.externalMcpServers.removeAt(externalMcpIndex);
+            } else if (const auto rejected = externalMcpIndex - settings.externalMcpServers.size();
+                rejected >= 0 && rejected < settings.rejectedExternalMcpServers.size()) {
+                settings.rejectedExternalMcpServers.removeAt(rejected);
+                Message({});
+            } else return;
+            const auto count = settings.externalMcpServers.size() + settings.rejectedExternalMcpServers.size();
+            RefreshExternalMcps(std::min(externalMcpIndex, static_cast<int>(count) - 1));
+        });
+        QObject::connect(addExtra, &QPushButton::clicked, dialog, [this] {
             auto* cur = CurrentExternalMcp();
-            if (cur == nullptr) return;
-            pendingMcpSecrets.remove(cur->id);
-            settings.externalMcpServers.removeAt(externalMcpIndex);
-            RefreshExternalMcps(std::min(externalMcpIndex, static_cast<int>(settings.externalMcpServers.size()) - 1));
+            if (cur == nullptr || cur->extraSecrets.size() >= kMaximumExternalMcpSecrets) return;
+            cur->extraSecrets.push_back({QUuid::createUuid().toString(QUuid::WithoutBraces), {}, {}});
+            const auto row = static_cast<int>(cur->extraSecrets.size()) - 1;
+            RefreshExtraSecrets(row);
+            extMcpExtras->editItem(extMcpExtras->item(row, 0));
+        });
+        QObject::connect(removeExtra, &QPushButton::clicked, dialog, [this] {
+            auto* cur = CurrentExternalMcp();
+            const auto row = extMcpExtras->currentRow();
+            if (cur == nullptr || row < 0 || row >= cur->extraSecrets.size()) return;
+            pendingMcpSecrets.remove(cur->extraSecrets[row].id);
+            cur->extraSecrets.removeAt(row);
+            RefreshExtraSecrets(std::min(row, static_cast<int>(cur->extraSecrets.size()) - 1));
+        });
+        QObject::connect(extMcpExtras, &QTableWidget::itemChanged, dialog, [this](QTableWidgetItem* item) {
+            auto* cur = CurrentExternalMcp();
+            if (loading || cur == nullptr || item->column() != 0 || item->row() >= cur->extraSecrets.size()) return;
+            cur->extraSecrets[item->row()].name = item->text().trimmed();
         });
         QObject::connect(importExtJsonBtn, &QPushButton::clicked, dialog, [this] { PromptImportExternalMcpJson(); });
         const auto extEdited = [this] {
@@ -844,6 +943,23 @@ public:
         if (extMcpSecretEnv) extMcpSecretEnv->setEnabled(!isHttp);
         if (extMcpUrl) extMcpUrl->setEnabled(isHttp);
         if (extMcpAuthMode) extMcpAuthMode->setEnabled(isHttp);
+        if (extMcpExtras) {
+            extMcpExtrasLabel->setText(isHttp ? QStringLiteral("其他请求头") : QStringLiteral("其他密钥"));
+            extMcpExtras->setHorizontalHeaderLabels({isHttp ? QStringLiteral("请求头") : QStringLiteral("变量名"), QStringLiteral("取值")});
+        }
+    }
+
+    void RefreshExtraSecrets(int selected) {
+        const auto* cur = CurrentExternalMcp();
+        const QSignalBlocker blocker(extMcpExtras);
+        extMcpExtras->setRowCount(cur != nullptr ? static_cast<int>(cur->extraSecrets.size()) : 0);
+        for (int row = 0; row < extMcpExtras->rowCount(); ++row) {
+            const auto& extra = cur->extraSecrets[row];
+            extMcpExtras->setItem(row, 0, new QTableWidgetItem(extra.name));
+            extMcpExtras->setItem(row, 1, new QTableWidgetItem(pendingMcpSecrets.contains(extra.id) ? QStringLiteral("已填写")
+                : extra.credentialRef.isEmpty() ? QStringLiteral("未设置") : QStringLiteral("已保存")));
+        }
+        if (selected >= 0) extMcpExtras->setCurrentCell(selected, 0);
     }
 
     void RefreshExternalMcps(int selected) {
@@ -852,6 +968,10 @@ public:
             extMcpList->clear();
             for (const auto& s : settings.externalMcpServers) {
                 extMcpList->addItem(s.name.isEmpty() ? QStringLiteral("未命名 MCP") : s.name);
+            }
+            for (const auto& rejected : settings.rejectedExternalMcpServers) {
+                auto* item = new QListWidgetItem(QStringLiteral("%1（有误）").arg(rejected.name), extMcpList);
+                item->setToolTip(rejected.reason);
             }
             extMcpList->setCurrentRow(selected);
         }
@@ -862,6 +982,8 @@ public:
         loading = true;
         externalMcpIndex = row;
         auto* cur = CurrentExternalMcp();
+        if (const auto rejected = row - settings.externalMcpServers.size(); rejected >= 0 && rejected < settings.rejectedExternalMcpServers.size())
+            Message(QStringLiteral("%1：%2").arg(settings.rejectedExternalMcpServers[rejected].name, settings.rejectedExternalMcpServers[rejected].reason));
         extMcpEditor->setEnabled(cur != nullptr);
         extMcpEnabled->setChecked(cur != nullptr && cur->enabled);
         extMcpName->setText(cur != nullptr ? cur->name : QString{});
@@ -877,6 +999,7 @@ public:
             : QStringLiteral("未设置"));
         extMcpSecretEnv->setText(cur != nullptr ? cur->credentialEnv : QString{});
         extMcpAuthMode->setCurrentIndex(cur != nullptr && cur->authorizationRaw ? 1 : 0);
+        RefreshExtraSecrets(-1);
         UpdateExternalMcpTransportVisibility();
         loading = false;
     }
@@ -1089,7 +1212,8 @@ public:
     QComboBox* transferTheme = nullptr;
     QLabel *transferFont = nullptr, *transferSummary = nullptr;
     QPushButton *importSettings = nullptr, *exportSettings = nullptr;
-    QTableWidget* models = nullptr;
+    QTableWidget *models = nullptr, *extMcpExtras = nullptr;
+    QLabel* extMcpExtrasLabel = nullptr;
     QSpinBox *port = nullptr, *maxAutoStepsSpin = nullptr;
     QLabel *status = nullptr, *contextStatus = nullptr, *thinkingSourceStatus = nullptr, *message = nullptr, *endpoint = nullptr, *mcpStatus = nullptr;
     QPushButton *fetchModels = nullptr, *cancelFetch = nullptr, *copyConfig = nullptr, *resetThinkingBtn = nullptr;
@@ -1249,17 +1373,21 @@ void AgentSettingsDialog::accept() {
             created.push_back(reference); provider.credentialRef = reference;
         }
     }
+    const auto writeMcpSecret = [&](const QString& id, QString& credentialRef) {
+        if (!impl_->pendingMcpSecrets.contains(id)) return true;
+        const auto value = impl_->pendingMcpSecrets.value(id);
+        if (value.isEmpty()) { credentialRef.clear(); return true; }
+        const auto reference = kMcpCredentialPrefix + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        if (!impl_->credentialStore->Write(reference, value, &error)) return false;
+        created.push_back(reference); credentialRef = reference;
+        return true;
+    };
     for (auto& server : candidate.externalMcpServers) {
-        if (!impl_->pendingMcpSecrets.contains(server.id)) continue;
-        const auto value = impl_->pendingMcpSecrets.value(server.id);
-        if (value.isEmpty()) server.credentialRef.clear();
-        else {
-            const auto reference = QStringLiteral("forge/external-mcp/") + QUuid::createUuid().toString(QUuid::WithoutBraces);
-            if (!impl_->credentialStore->Write(reference, value, &error)) {
-                for (const auto& ref : created) static_cast<void>(impl_->credentialStore->Remove(ref));
-                impl_->Message(error); return;
-            }
-            created.push_back(reference); server.credentialRef = reference;
+        bool written = writeMcpSecret(server.id, server.credentialRef);
+        for (auto& extra : server.extraSecrets) written = written && writeMcpSecret(extra.id, extra.credentialRef);
+        if (!written) {
+            for (const auto& ref : created) static_cast<void>(impl_->credentialStore->Remove(ref));
+            impl_->Message(error); return;
         }
     }
     if (impl_->commit && !impl_->commit(candidate, &error)) {
@@ -1268,14 +1396,13 @@ void AgentSettingsDialog::accept() {
     }
     QSet<QString> retained;
     for (const auto& provider : candidate.providers) if (!provider.credentialRef.isEmpty()) retained.insert(provider.credentialRef);
-    for (const auto& server : candidate.externalMcpServers) if (!server.credentialRef.isEmpty()) retained.insert(server.credentialRef);
+    for (const auto& reference : McpReferences(candidate)) retained.insert(reference);
     for (const auto& provider : impl_->original.providers) if (!provider.credentialRef.isEmpty() && !retained.contains(provider.credentialRef)) {
         if (!impl_->importedSettings || impl_->pendingSecrets.contains(provider.id))
             static_cast<void>(impl_->credentialStore->Remove(provider.credentialRef));
     }
-    for (const auto& server : impl_->original.externalMcpServers) if (!server.credentialRef.isEmpty() && !retained.contains(server.credentialRef)) {
-        static_cast<void>(impl_->credentialStore->Remove(server.credentialRef));
-    }
+    for (const auto& reference : McpReferences(impl_->original))
+        if (!retained.contains(reference)) static_cast<void>(impl_->credentialStore->Remove(reference));
     impl_->settings = candidate;
     impl_->original = candidate;
     impl_->ClearSecrets();

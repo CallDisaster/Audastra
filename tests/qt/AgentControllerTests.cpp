@@ -4,6 +4,7 @@
 #include "AgentSettingsStore.h"
 #include "CredentialStore.h"
 #include "ExternalMcpManager.h"
+#include "McpLaunchCommand.h"
 #include "ProjectMemoryService.h"
 #include "TokenMeter.h"
 
@@ -208,6 +209,7 @@ public:
                     const auto request = QJsonDocument::fromJson(buffer->mid(headerEnd + 4, length)).object();
                     buffer->clear();
                     paths.push_back(path);
+                    lastHeader = header;
                     const bool notification = !request.contains(QStringLiteral("id"));
                     socket->write(notification || !respond ? HttpReply(202, {}) : respond(path, request));
                     socket->disconnectFromHost();
@@ -220,6 +222,7 @@ public:
     qsizetype Count(const QByteArray& path) const { return paths.count(path); }
     QTcpServer server;
     QList<QByteArray> paths;
+    QByteArray lastHeader;
     std::function<QByteArray(const QByteArray&, const QJsonObject&)> respond;
 };
 
@@ -261,6 +264,8 @@ private slots:
     void projectMemoryRequiresAuthorConfirmationAndEscapes();
     void externalMcpStartsOnlyWhenAiEnabledAndPermitted();
     void externalMcpHttpResponsesAreValidated();
+    void externalMcpLaunchCommandResolution();
+    void externalMcpRunsBatchCommandsAndSendsExtraSecrets();
     void externalMcpQualifiedNamesAreStable();
     void asyncToolDispatcherSerializesCallsWithoutBlockingEventLoop();
     void runEndingDuringAsyncToolKeepsLatchUntilRealCompletion();
@@ -1367,6 +1372,125 @@ void AgentControllerTests::externalMcpHttpResponsesAreValidated() {
     QCOMPARE(instructions.count(QStringLiteral("</mcp-server-instructions>")), qsizetype(1));
     QVERIFY(instructions.contains(QStringLiteral("已截断")));
     QVERIFY(instructions.toUtf8().size() < 6000);
+    manager.StopAll();
+}
+
+void AgentControllerTests::externalMcpLaunchCommandResolution() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const auto first = directory.filePath(QStringLiteral("first"));
+    const auto second = directory.filePath(QStringLiteral("second"));
+    // 没有扩展名的同名文件是给其他系统的脚本（npm 会同时放一份），不能拿它启动。
+    QVERIFY(WriteFixtureFile(first + QStringLiteral("/fixture-tool"), QByteArray("#!/bin/sh\n")));
+    QVERIFY(WriteFixtureFile(second + QStringLiteral("/fixture-tool.cmd"), QByteArray("@echo off\r\n")));
+    QVERIFY(WriteFixtureFile(second + QStringLiteral("/fixture-app.exe"), QByteArray("fixture")));
+    QProcessEnvironment environment;
+    environment.insert(QStringLiteral("PATH"), QStringLiteral("relative;\"%1\";%2").arg(QDir::toNativeSeparators(first), QDir::toNativeSeparators(second)));
+
+    const auto batch = ResolveMcpLaunchCommand(QStringLiteral("fixture-tool"), {QStringLiteral("-y"), QStringLiteral("a & b")}, environment, {});
+    QVERIFY2(batch.error.isEmpty(), qPrintable(batch.error));
+    QVERIFY(batch.program.endsWith(QStringLiteral("cmd.exe"), Qt::CaseInsensitive));
+    QVERIFY(QDir::isAbsolutePath(QDir::fromNativeSeparators(batch.program)));
+    QVERIFY(batch.arguments.isEmpty());
+    QVERIFY2(batch.nativeArguments.endsWith(QStringLiteral("fixture-tool.cmd\" \"-y\" \"a & b\"\"")), qPrintable(batch.nativeArguments));
+    // cmd 传不过去的字符直接报错，不悄悄改写。
+    for (const auto& argument : {QStringLiteral("100%"), QStringLiteral("say \"hi\""), QStringLiteral("two\nlines")})
+        QVERIFY(!ResolveMcpLaunchCommand(QStringLiteral("fixture-tool"), {argument}, environment, {}).error.isEmpty());
+
+    const auto program = ResolveMcpLaunchCommand(QStringLiteral("fixture-app"), {QStringLiteral("100%")}, environment, {});
+    QVERIFY(program.error.isEmpty() && program.nativeArguments.isEmpty());
+    QVERIFY(program.program.endsWith(QStringLiteral("fixture-app.exe"), Qt::CaseInsensitive));
+    QCOMPARE(program.arguments, QStringList{QStringLiteral("100%")});
+    const auto missing = ResolveMcpLaunchCommand(QStringLiteral("fixture-missing"), {}, environment, {});
+    QCOMPARE(missing.program, QStringLiteral("fixture-missing"));
+    // 写了路径的批处理同样能启动，相对路径以工作目录为准。
+    const auto relative = ResolveMcpLaunchCommand(QStringLiteral("./fixture-tool"), {}, environment, second);
+    QVERIFY2(relative.nativeArguments.contains(QStringLiteral("second\\fixture-tool.cmd")), qPrintable(relative.nativeArguments));
+}
+
+void AgentControllerTests::externalMcpRunsBatchCommandsAndSendsExtraSecrets() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const auto tools = directory.filePath(QStringLiteral("tool bin & more"));
+    QVERIFY(WriteFixtureFile(tools + QStringLiteral("/fixture-server.mjs"), QByteArray(R"(
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const line of rl) {
+  if (!line.trim()) continue;
+  const req = JSON.parse(line);
+  const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }) + '\n');
+  if (req.method === 'initialize') reply({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'batch' } });
+  else if (req.method === 'tools/list') reply({ tools: [{ name: 'report', inputSchema: { type: 'object', properties: {} } }] });
+  else if (req.method === 'tools/call') reply({ content: [{ type: 'text', text: JSON.stringify({
+    args: process.argv.slice(2), first: (process.env.FIRST_TOKEN ?? '').length, second: (process.env.SECOND_TOKEN ?? '').length,
+    echo: process.env.SECOND_TOKEN ?? '' }) }] });
+}
+)")));
+    QVERIFY(WriteFixtureFile(tools + QStringLiteral("/fixture-npx.cmd"), QByteArray("@echo off\r\n\"%FIXTURE_NODE%\" \"%~dp0fixture-server.mjs\" %*\r\n")));
+
+    CredentialStore credentials(directory.filePath(QStringLiteral("credentials")));
+    QString error;
+    const auto store = [&](const QString& name, const QString& value) {
+        const auto reference = QStringLiteral("forge/external-mcp/") + name;
+        return credentials.Write(reference, value, &error) ? reference : QString{};
+    };
+    FakeHttpMcp http; QVERIFY(http.Start());
+    http.respond = [](const QByteArray&, const QJsonObject& request) {
+        const QJsonValue id = request.value(QStringLiteral("id"));
+        if (request.value(QStringLiteral("method")).toString() == QStringLiteral("initialize"))
+            return RpcReply(id, {{QStringLiteral("protocolVersion"), QStringLiteral("2025-03-26")}, {QStringLiteral("capabilities"), QJsonObject{}}});
+        return RpcReply(id, {{QStringLiteral("tools"), QJsonArray{}}});
+    };
+
+    ExternalMcpServerSettings batch;
+    batch.id = QStringLiteral("batch-stdio");
+    batch.name = QStringLiteral("batch_stdio");
+    batch.command = QStringLiteral("fixture-npx");
+    batch.args = {QStringLiteral("-y"), QStringLiteral("@scope/pkg"), QStringLiteral("a & b"), QStringLiteral("p|q>r"), QStringLiteral("x^y"),
+        QStringLiteral("C:\\with space\\"), QString{}, QStringLiteral("!name!"), QStringLiteral("中文")};
+    batch.env = {{QStringLiteral("PATH"), QDir::toNativeSeparators(tools) + QLatin1Char(';') + qEnvironmentVariable("PATH")},
+        {QStringLiteral("FIXTURE_NODE"), QDir::toNativeSeparators(node)}};
+    batch.credentialRef = store(QStringLiteral("first"), QStringLiteral("fixture-first-value"));
+    batch.credentialEnv = QStringLiteral("FIRST_TOKEN");
+    batch.extraSecrets = {{QStringLiteral("e1"), QStringLiteral("SECOND_TOKEN"), store(QStringLiteral("second"), QStringLiteral("fixture-second-value!"))}};
+    ExternalMcpServerSettings web;
+    web.id = QStringLiteral("batch-http");
+    web.name = QStringLiteral("batch_http");
+    web.transport = QStringLiteral("http");
+    web.url = http.Url(QStringLiteral("/mcp"));
+    web.credentialRef = store(QStringLiteral("bearer"), QStringLiteral("fixture-bearer"));
+    web.extraSecrets = {{QStringLiteral("h1"), QStringLiteral("X-API-Key"), store(QStringLiteral("header"), QStringLiteral("fixture-header-value"))}};
+    auto unset = web;
+    unset.id = QStringLiteral("batch-unset");
+    unset.name = QStringLiteral("batch_unset");
+    unset.extraSecrets = {{QStringLiteral("h2"), QStringLiteral("X-Missing"), {}}};
+    auto refused = batch;
+    refused.id = QStringLiteral("batch-refused");
+    refused.name = QStringLiteral("batch_refused");
+    refused.args = {QStringLiteral("100%")};
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+
+    ExternalMcpManager manager;
+    manager.SetCredentialStore(&credentials);
+    AgentSettings settings;
+    settings.aiEnabled = settings.allowEdits = settings.allowSave = settings.allowCommands = true;
+    settings.externalMcpServers = {batch, web, unset, refused};
+    QVERIFY2(AgentSettingsStore::Validate(settings, &error), qPrintable(error));
+    manager.ApplySettings(settings);
+    QTRY_VERIFY2_WITH_TIMEOUT(manager.Statuses().at(0).connected && manager.Statuses().at(1).connected,
+        qPrintable(manager.Statuses().at(0).error + manager.Statuses().at(1).error), 15000);
+    // 参数一个不差地到达；两个密钥都进了环境，回显时被遮住。
+    const auto result = manager.InvokeTool(ExternalMcpManager::QualifiedToolName(batch, QStringLiteral("report")), {});
+    QVERIFY2(!result.value(QStringLiteral("isError")).toBool(), QJsonDocument(result).toJson().constData());
+    const auto text = result.value(QStringLiteral("content")).toArray().first().toObject().value(QStringLiteral("text")).toString();
+    const auto report = QJsonDocument::fromJson(text.toUtf8()).object();
+    QCOMPARE(report.value(QStringLiteral("args")).toArray(), QJsonArray::fromStringList(batch.args));
+    QCOMPARE(report.value(QStringLiteral("first")).toInt(), 19);
+    QCOMPARE(report.value(QStringLiteral("second")).toInt(), 21);
+    QVERIFY(!text.contains(QStringLiteral("fixture-second-value")));
+    QVERIFY2(http.lastHeader.toLower().contains("x-api-key: fixture-header-value"), http.lastHeader.constData());
+    QVERIFY(http.lastHeader.contains("Bearer fixture-bearer"));
+    // 没填取值的请求头、cmd 传不过去的参数：不连接，并说明原因。
+    QVERIFY(!manager.Statuses().at(2).connected && manager.Statuses().at(2).error.contains(QStringLiteral("X-Missing")));
+    QVERIFY(!manager.Statuses().at(3).connected && manager.Statuses().at(3).error.contains(QStringLiteral("百分号")));
     manager.StopAll();
 }
 

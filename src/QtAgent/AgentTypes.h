@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QJsonValue>
 #include <QList>
 #include <QPair>
 #include <QString>
@@ -42,6 +43,14 @@ struct ProviderSettings {
     QList<ModelSettings> models;
 };
 
+// 鉴权密钥之外还要带给 MCP 服务器的取值：stdio 是环境变量，http 是请求头。取值只存 CredentialStore。
+struct ExternalMcpSecret {
+    QString id; // 设置里的稳定标识，与取值无关
+    QString name;
+    QString credentialRef;
+    [[nodiscard]] bool operator==(const ExternalMcpSecret&) const = default;
+};
+
 // 外部自定义 MCP 服务器配置：支持 stdio 本地进程与 Streamable HTTP；鉴权密钥仅存 CredentialStore 引用。
 struct ExternalMcpServerSettings {
     QString id;
@@ -58,10 +67,19 @@ struct ExternalMcpServerSettings {
     QString credentialEnv;
     // http：true 时密钥是完整 Authorization 值（如 "Basic xxx"）原样发送；false 时按 Bearer 令牌发送。
     bool authorizationRaw = false;
+    QList<ExternalMcpSecret> extraSecrets;
     QString minimumPermission = QStringLiteral("full"); // "read" | "edit" | "save" | "full"
 };
 
 inline constexpr char kDefaultExternalMcpCredentialEnv[] = "MCP_AUTH_TOKEN";
+inline constexpr qsizetype kMaximumExternalMcpSecrets = 16;
+
+// 设置文件里读不通的 MCP 条目：不启动，原样留着，保存时写回，直到作者在设置里移除或在文件里改好。
+struct RejectedExternalMcp {
+    QString name;
+    QString reason;
+    QJsonValue source;
+};
 
 struct AgentSettings {
     bool aiEnabled = false;
@@ -77,6 +95,7 @@ struct AgentSettings {
     int maxAutoSteps = 128;
     QStringList disabledTools;
     QList<ExternalMcpServerSettings> externalMcpServers;
+    QList<RejectedExternalMcp> rejectedExternalMcpServers;
 };
 
 struct ContextWindow {
@@ -152,5 +171,7 @@ struct ExternalMcpRuntimeStatus {
 [[nodiscard]] bool ExternalMcpEnvCarriesSecret(const QString& name, const QString& value);
 // 环境变量名是否可作为密钥变量名（字母、数字、下划线，不以数字开头）。导入与保存校验共用。
 [[nodiscard]] bool ExternalMcpEnvironmentName(const QString& name);
+// 可以由作者指定的 HTTP 请求头名；连接自己要用的（Content-Type、Mcp-Session-Id 等）和 Authorization 不算。
+[[nodiscard]] bool ExternalMcpHeaderName(const QString& name);
 
 } // namespace War3Map::Agent

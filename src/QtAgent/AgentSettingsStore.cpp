@@ -158,6 +158,13 @@ QJsonObject EncodeExternalMcp(const ExternalMcpServerSettings& server) {
         {QStringLiteral("minimum_permission"), server.minimumPermission}};
     if (!server.credentialEnv.isEmpty()) object.insert(QStringLiteral("credential_env"), server.credentialEnv);
     if (server.authorizationRaw) object.insert(QStringLiteral("authorization_raw"), true);
+    if (!server.extraSecrets.isEmpty()) {
+        QJsonArray extras;
+        for (const auto& extra : server.extraSecrets)
+            extras.append(QJsonObject{{QStringLiteral("id"), extra.id}, {QStringLiteral("name"), extra.name},
+                {QStringLiteral("credential_ref"), extra.credentialRef}});
+        object.insert(QStringLiteral("extra_credentials"), extras);
+    }
     return object;
 }
 
@@ -191,6 +198,17 @@ bool DecodeExternalMcp(const QJsonObject& object, ExternalMcpServerSettings& ser
         for (auto it = envObj.constBegin(); it != envObj.constEnd(); ++it) {
             if (!it.value().isString()) return false;
             server.env.push_back({it.key(), it.value().toString()});
+        }
+    }
+    const auto extrasValue = object.value(QStringLiteral("extra_credentials"));
+    if (!extrasValue.isUndefined()) {
+        if (!extrasValue.isArray() || extrasValue.toArray().size() > kMaximumExternalMcpSecrets) return false;
+        for (const auto& item : extrasValue.toArray()) {
+            if (!item.isObject() || ContainsSecretField(item.toObject())) return false;
+            ExternalMcpSecret extra;
+            if (!ReadText(item.toObject(), QStringLiteral("id"), extra.id) || !ReadText(item.toObject(), QStringLiteral("name"), extra.name)
+                || !ReadText(item.toObject(), QStringLiteral("credential_ref"), extra.credentialRef)) return false;
+            server.extraSecrets.push_back(std::move(extra));
         }
     }
     return true;
@@ -234,6 +252,26 @@ bool ValidateExternalMcp(const ExternalMcpServerSettings& server, QString* error
             return Fail(error, QStringLiteral("外部 MCP 密钥变量名只能包含字母、数字和下划线，且不以数字开头。"));
         if (envNames.contains(server.credentialEnv.toUpper()))
             return Fail(error, QStringLiteral("外部 MCP 密钥变量名与普通环境变量重名。"));
+    }
+    if (server.extraSecrets.size() > kMaximumExternalMcpSecrets)
+        return Fail(error, QStringLiteral("外部 MCP“%1”的其他密钥超过 %2 个。").arg(server.name).arg(kMaximumExternalMcpSecrets));
+    const bool http = server.transport == QStringLiteral("http");
+    QSet<QString> secretIds, secretNames;
+    if (!http) {
+        secretNames = envNames;
+        secretNames.insert((server.credentialEnv.isEmpty() ? QString::fromLatin1(kDefaultExternalMcpCredentialEnv) : server.credentialEnv).toUpper());
+    }
+    for (const auto& extra : server.extraSecrets) {
+        if (extra.id.isEmpty() || extra.id.size() > 256 || extra.credentialRef.size() > 16384 || secretIds.contains(extra.id))
+            return Fail(error, QStringLiteral("外部 MCP“%1”的其他密钥标识无效。").arg(server.name));
+        secretIds.insert(extra.id);
+        if (http ? !ExternalMcpHeaderName(extra.name) : !ExternalMcpEnvironmentName(extra.name))
+            return Fail(error, (http ? QStringLiteral("外部 MCP“%1”的请求头名“%2”无效，或是连接自己要用的请求头。")
+                : QStringLiteral("外部 MCP“%1”的密钥变量名“%2”只能包含字母、数字和下划线，且不以数字开头。"))
+                .arg(server.name, extra.name.left(64)));
+        if (secretNames.contains(extra.name.toUpper()))
+            return Fail(error, QStringLiteral("外部 MCP“%1”的“%2”重复。").arg(server.name, extra.name));
+        secretNames.insert(extra.name.toUpper());
     }
     if (server.transport == QStringLiteral("stdio")) {
         if (server.command.trimmed().isEmpty() || server.command.size() > kMaximumMcpValueChars || server.cwd.size() > kMaximumMcpValueChars)
@@ -313,7 +351,7 @@ bool AgentSettingsStore::Validate(const AgentSettings& settings, QString* error)
             }
         }
     }
-    if (settings.externalMcpServers.size() > 64)
+    if (settings.externalMcpServers.size() + settings.rejectedExternalMcpServers.size() > 64)
         return Fail(error, QStringLiteral("外部 MCP 服务器数量超过 64 个预算。"));
     QSet<QString> mcpIds;
     for (const auto& server : settings.externalMcpServers) {
@@ -412,8 +450,8 @@ AgentSettings AgentSettingsStore::Load(QString* error, QString* warning) const {
     if (!externalMcpValue.isUndefined() && !externalMcpValue.isArray()) {
         Fail(error, QStringLiteral("外部 MCP 服务器设置必须为列表。")); return {};
     }
-    // 外部 MCP 列表逐条校验：不符合规则（字段无效、明文密钥、地址带查询等）的条目跳过并给出警告，
-    // 不让单个条目使整份 AI 设置读取失败；下次保存时这些条目（及其中的明文）从文件中移除。
+    // 外部 MCP 列表逐条校验：不符合规则（字段无效、明文密钥、地址带查询等）的条目不启动并给出警告，
+    // 不让单个条目使整份 AI 设置读取失败；条目原样留着，保存时写回，由作者改好或移除。
     QStringList skippedMcp;
     QSet<QString> loadedMcpIds;
     if (externalMcpValue.toArray().size() > 64) {
@@ -433,9 +471,10 @@ AgentSettings AgentSettingsStore::Load(QString* error, QString* warning) const {
         }
         const QString label = server.name.trimmed().isEmpty() ? QStringLiteral("未命名") : server.name.trimmed().left(64);
         skippedMcp.push_back(QStringLiteral("%1：%2").arg(label, serverError));
+        settings.rejectedExternalMcpServers.push_back({label, serverError, serverValue});
     }
     if (!skippedMcp.isEmpty() && warning != nullptr) {
-        *warning = QStringLiteral("已忽略 %1 个不符合规则的外部 MCP 服务器（%2）；保存设置后将从文件中移除。")
+        *warning = QStringLiteral("%1 个外部 MCP 服务器不符合规则，没有启动（%2）；条目仍保留在设置里。")
             .arg(QString::number(skippedMcp.size()), skippedMcp.join(QStringLiteral("；")));
     }
     const auto disabled = object.value(QStringLiteral("disabled_tools"));
@@ -463,6 +502,7 @@ bool AgentSettingsStore::Save(const AgentSettings& settings, QString* error) con
     }
     QJsonArray externalServers;
     for (const auto& server : settings.externalMcpServers) externalServers.append(EncodeExternalMcp(server));
+    for (const auto& rejected : settings.rejectedExternalMcpServers) externalServers.append(rejected.source);
     QJsonArray disabled;
     for (const auto& tool : settings.disabledTools) disabled.append(tool);
     QJsonObject root{{QStringLiteral("version"), 1},
