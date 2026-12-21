@@ -279,7 +279,7 @@ Result<WorldTerrainMesh> BuildWorldTerrainMesh(const MapData::TerrainGridSnapsho
 WorldModule::WorldModule(QtProject::EditorProject& project, const War3RenderPluginApiV2* backend)
     : project_(project), backend_(backend) {
     selectionReporter_.Bind(this, [this] { return CurrentSelection(); });
-    connect(&project_, &QtProject::EditorProject::MapDocumentChanged, this, &WorldModule::Refresh);
+    connect(&project_, &QtProject::EditorProject::MapDocumentChanged, this, &WorldModule::OnMapDocumentChanged);
     connect(&project_, &QtProject::EditorProject::ImportsChanged, this, [this] {
         // 只动了界面描述、脚本或声音时场景不变，不整体重读（重读会清掉全部地形与模型）。
         using Use = QtProject::EditorProject::ImportUse;
@@ -624,8 +624,28 @@ void WorldModule::DeferHiddenRefresh() {
     backgroundRefresh_->start(page_ && page_->isVisible() ? 300 : 1500);
 }
 
+WorldModule::SceneSource WorldModule::CurrentSceneSource() const {
+    return {MapKey(), project_.mapEdits_ ? project_.mapEdits_->SessionIdentity() : 0,
+        project_.archiveSession_ ? project_.archiveSession_->SourceSha256() : std::string{}, project_.directorySnapshot_.get()};
+}
+
+// 换了地图、来源或编辑会话时整体重读。同一会话里的修改（助手改摆放、区域和镜头、共享字符串、科技设置等）和世界页自己的编辑一样，
+// 只更新改动的部分：整体重读会先清掉全部地形、模型和天空，大地图上要好几秒才恢复。
+void WorldModule::OnMapDocumentChanged() {
+    const auto revision = project_.mapEdits_ ? project_.mapEdits_->Revision() : 0;
+    const bool edited = project_.mapEdits_ && project_.mapOpening_ == 0 && sceneSource_ == CurrentSceneSource()
+        && revision != announcedRevision_ && (terrain_ || worker_ || needsRefresh_);
+    if (!edited) { Refresh(); return; }
+    announcedRevision_ = revision;
+    // 还等着整体重读，或撤销栈的通知已经处理过这次修改：不用再做一遍。
+    if (needsRefresh_ || handledRevision_ == revision) return;
+    RefreshMapEdits();
+}
+
 void WorldModule::Refresh() {
     War3Map::RunLog::SlowScope slowScope("世界页：整体重读");
+    sceneSource_ = CurrentSceneSource();
+    announcedRevision_ = handledRevision_ = project_.mapEdits_ ? project_.mapEdits_->Revision() : 0;
     QtCommon::DiagnosticTimingScope timing("notify-world-refresh");
     InvalidateTerrainBoundsControls();
     InvalidateTerrainResizeControls();
@@ -1360,6 +1380,7 @@ void WorldModule::ReloadObjectData() {
 
 void WorldModule::RefreshMapEdits() {
     if (!page_ || !viewport_) return;
+    handledRevision_ = project_.mapEdits_ ? project_.mapEdits_->Revision() : 0;
     if (terrainBlockClipboard_ && !TerrainBlockClipboardCurrent()) StopTerrainBlockTool(true);
     InvalidateTerrainBoundsControls();
     InvalidateWaterBrushCapture();

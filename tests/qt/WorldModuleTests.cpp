@@ -824,6 +824,7 @@ private slots:
     void TerrainLoadSnapshotPreservesFailureAndClearsOnRefresh_data();
     void TerrainLoadSnapshotPreservesFailureAndClearsOnRefresh();
     void ObjectEditsKeepLoadedTerrain();
+    void EditsFromOtherToolsKeepTheLoadedScene();
     void TerrainModelReloadKeepsCommittedEdits_data();
     void TerrainModelReloadKeepsCommittedEdits();
     void TerrainOnlySceneRequiresKnownEmptyPlacements_data();
@@ -2139,6 +2140,49 @@ void WorldModuleTests::ObjectEditsKeepLoadedTerrain() {
     // 换图仍整页重读。
     project.MapDocumentChanged();
     QTRY_VERIFY(loadSnapshot()["generation"].toString().toULongLong() > generation.toULongLong());
+}
+
+void WorldModuleTests::EditsFromOtherToolsKeepTheLoadedScene() {
+    // 助手或其他页面在同一次编辑里改了地图内容：只更新改动的部分，不能清空后整张重读。
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    QVERIFY(Write(directory.filePath("war3map.w3e"), TerrainBytes()));
+    QVERIFY(Write(directory.filePath("war3map.wts"), QByteArray("STRING 1\r\n{\r\nBefore\r\n}\r\n")));
+    QtProject::EditorProject project; project.projectRoot_ = directory.path().toStdWString();
+    auto snapshot = DirectoryWorkspace::Open(project.projectRoot_); QVERIFY(snapshot.Succeeded());
+    project.directorySnapshot_ = std::make_unique<DirectoryWorkspace>(std::move(*snapshot.value));
+    project.LoadMapDocument(); QVERIFY(project.mapEdits_ && project.mapDocument_->Strings());
+    BackendState state; activeBackend = &state;
+    WorldModule module(project, &backend);
+    auto* page = module.Widget(); state.viewport = module.Viewport(); page->resize(800, 600);
+    const auto load = [&] { return module.PlaybackDiagnosticSnapshot()["terrain_load"].toObject(); };
+    page->show();
+    QTRY_VERIFY(load()["has_terrain"].toBool() && !load()["worker_running"].toBool());
+    const auto generation = load()["generation"].toString();
+    const auto edit = [&](const char* text) {
+        auto strings = *project.mapEdits_->SharedSnapshot()->Strings();
+        strings.entries.front().value = text;
+        return project.mapEdits_->EditStrings(strings).Succeeded();
+    };
+
+    QVERIFY(edit("Without the map undo stack")); // 触发器里的共享字符串记在触发器撤销栈
+    emit project.MapDocumentChanged();
+    QVERIFY(edit("With the map undo stack"));
+    QtProject::PushMapDataEdit(project, QStringLiteral("AI edit"), "test edit");
+    emit project.MapDocumentChanged();
+    QTest::qWait(100);
+    QCOMPARE(load()["generation"].toString(), generation);
+    QVERIFY(load()["has_terrain"].toBool());
+    QVERIFY(module.Viewport()->VertexCount() != 0);
+
+    page->hide(); // 隐藏时也不排队重读
+    QVERIFY(edit("While hidden"));
+    emit project.MapDocumentChanged();
+    QTest::qWait(100); page->show(); QTest::qWait(100);
+    QCOMPARE(load()["generation"].toString(), generation);
+
+    project.LoadMapDocument(); // 重新打开：新的编辑会话，整体重读
+    QTRY_VERIFY(load()["generation"].toString().toULongLong() > generation.toULongLong());
+    QTRY_VERIFY(load()["has_terrain"].toBool() && !load()["worker_running"].toBool());
 }
 
 void WorldModuleTests::TerrainOnlySceneRequiresKnownEmptyPlacements_data() {

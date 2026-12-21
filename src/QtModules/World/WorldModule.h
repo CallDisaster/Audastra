@@ -41,6 +41,8 @@
 #include <QJsonObject>
 #include <QImage>
 #include <map>
+#include <string>
+#include <tuple>
 
 class QAbstractButton;
 class QButtonGroup;
@@ -281,6 +283,10 @@ private:
     // 当前地形缓存里已完整校验、仍持有租约的读取器（连同缓存一起保活），供后台任务免散列打开新读取器。
     [[nodiscard]] std::shared_ptr<const WorldResourceReader> VerifiedTerrainReader() const;
     void RefreshMapEdits();
+    void OnMapDocumentChanged();
+    // 已载入（或正在载入）的场景来自哪张地图、哪次编辑会话、哪份来源文件。
+    using SceneSource = std::tuple<QString, std::uint64_t, std::string, const void*>;
+    [[nodiscard]] SceneSource CurrentSceneSource() const;
     // 材质表：Refresh 与只改材质表时共用的读取；只改材质表时不重读地形。
     static void LogWorldLoadWarnings(const char* what, const std::vector<Diagnostic>& diagnostics);
     [[nodiscard]] std::shared_ptr<const Render::SurfaceMaterialTable> ReadSurfaceMaterials() const;
@@ -894,6 +900,9 @@ private:
     QJsonObject pendingCamera_;
     QString pendingCameraMap_;
     QString shownMap_; // 视口当前显示的地图
+    SceneSource sceneSource_;
+    std::uint64_t announcedRevision_ = 0; // 上次地图内容通知（或整体重读）时的地图编辑修订
+    std::uint64_t handledRevision_ = 0;   // 已经按它更新过显示的地图编辑修订
 };
 
 } // namespace War3Map::Modules
