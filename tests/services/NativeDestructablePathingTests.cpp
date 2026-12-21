@@ -1210,10 +1210,17 @@ void WalkableBridgeRequiresExplicitStandardFields() {
         missing.Tables();
         Rejected(missing.Inspect({"S001"}), "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED", "相似但未知的标准字段名不能代替pathTex或fixedRot");
     }
-    for (const std::string value : {"", "_", "none"}) {
+    for (const std::string value : {"", "_", "none", "None"}) {
         auto fixture = WalkableBridgeFixture();
-        fixture.destructables[0]["pathTex"] = value; fixture.Tables();
-        Rejected(fixture.Inspect({"S001"}), "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED", "walkable1的空或明确禁用路径不能冒充已支持桥");
+        fixture.destructables[0]["pathTex"] = value;
+        fixture.destructables[0]["fixedRot"] = "unused"; fixture.Tables();
+        Require(Take(fixture.Inspect({"S001"})).footprints.empty(), "占地贴图被清空的桥没有占地，fixedRot也用不到");
+        Accepted(fixture.Validate({"S001"}), "没有占地的桥与其它零贡献对象一样");
+        // 声明了死亡占地：交出空路径，由调用方按实例的生命值核对。
+        fixture.destructables[0]["pathTexDeath"] = "PathTextures\\SyntheticBridgeDeath.tga"; fixture.Tables();
+        const auto dead = Take(fixture.Inspect({"S001"}));
+        Require(dead.footprints.size() == 1 && dead.footprints[0].pathTexture.empty() && dead.footprints[0].hasDeathPathDeclaration,
+            "清空占地但有死亡占地声明的桥要带着标记返回");
     }
     for (const std::string value : {"", "unknown", "nan", "NaN", "inf", "-inf", "1e39", "-361", "361", "90tail", " 90", "90 "}) {
         auto fixture = WalkableBridgeFixture();
@@ -1330,7 +1337,7 @@ void WalkableBridgeOriginalRejectsUnknownOrInexactValues() {
     for (const std::string path : {"", "_", "none"}) {
         auto fixture = BridgeOriginalFixture();
         fixture.SetNative(Original("S001", "Pth0", NativeValueType::String, path));
-        Rejected(fixture.Inspect({"S001"}), "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED", "明确禁用的Original pathTex不能回退标准非空桥");
+        Require(Take(fixture.Inspect({"S001"})).footprints.empty(), "地图清空的pathTex就是没有占地，不回退标准非空桥");
     }
     for (const float degrees : {-360.25f, 360.25f}) {
         auto fixture = BridgeOriginalFixture();
@@ -1481,7 +1488,7 @@ void WalkableCustomBridgeKeepsInheritanceAndWireGridBoundaries() {
     for (const std::string path : {"", "_", "none"}) {
         auto fixture = BridgeOriginalFixture(); auto custom = CustomBridge();
         Modification(custom, "N001", "Pth0", NativeValueType::String, path); fixture.SetNative(custom);
-        Rejected(fixture.Inspect({"N001"}), "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED", "Custom明确禁用path不能回退父非空路径");
+        Require(Take(fixture.Inspect({"N001"})).footprints.empty(), "Custom清空的path就是没有占地，不回退父非空路径");
     }
     auto wrongWire = BridgeOriginalFixture(); auto custom = CustomBridge();
     Modification(custom, "N001", "Rot0", NativeValueType::Real, 90.0f); wrongWire.SetNative(custom);

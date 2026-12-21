@@ -1968,6 +1968,13 @@ void BridgeOriginalUsesTheNormalSaveAndUndoChain() {
         f.Open(); f.Paint();
         f.SaveExpected("bridge-original-walkable-zero.w3x", f.ExpectedTerrain(true), BridgeOriginalExpectedPathing(f, true, false, false));
     }
+    for (const std::string path : {"", "_", "none", "NONE"}) {
+        // 占地贴图被地图清空：和原版编辑器一样不登记占地，通行只剩地形和其他对象。
+        Fixture f; WalkableBridge(f); BridgeOriginal(f, {{"bptx", NativeValueType::String, path}, {"brot", NativeValueType::Unreal, -1.0f}});
+        f.Member("war3map.wpm") = BridgeOriginalExpectedPathing(f, false, false, false);
+        f.Open(); f.Paint();
+        f.SaveExpected("bridge-original-emptied.w3x", f.ExpectedTerrain(true), BridgeOriginalExpectedPathing(f, true, false, false));
+    }
 }
 void BridgeOriginalRejectsUnsupportedValuesAndMetadata() {
     const auto refuse = [](Fixture& f, const char* code) {
@@ -1979,9 +1986,15 @@ void BridgeOriginalRejectsUnsupportedValuesAndMetadata() {
         Require(f.edits->IsDirty() && f.edits->CanUndo() && Take(Sha256File(f.archive->SourcePath())) == source
             && Take(SerializeMapTerrain(*f.edits->Terrain())) == draft, "Original bridge refusal preserves source, complete draft and undo history");
     };
-    for (const std::string path : {"", "_", "none"}) {
-        Fixture f; WalkableBridge(f); BridgeOriginal(f, {{"bptx", NativeValueType::String, path}});
-        refuse(f, "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED");
+    {
+        // 清空占地、但另有死亡占地贴图的桥处于零生命：原版会改用死亡贴图，结果没有核实，不能当作没有占地。
+        Fixture f; WalkableBridge(f); BridgeOriginal(f, {{"bptx", NativeValueType::String, std::string{}}});
+        f.Member("Units/DestructableData.slk") = Slk({"destructableID", "code", "walkable", "pathTex", "fixedRot", "pathTexDeath"},
+            {{"Br01", "Br01", "1", std::string(kBridgeTexture), "0", std::string(kBridgeBlockerTexture)}});
+        auto placements = Take(ParseDoodadPlacements(f.Member("war3map.doo")));
+        placements.doodads.front().lifePercent = 0;
+        f.Member("war3map.doo") = Take(placements.Serialize());
+        refuse(f, "TERRAIN_WALKABLE_DESTRUCTABLE_STATE");
     }
     for (const auto& modification : std::initializer_list<BridgeOriginalModification>{
         {"bptx", NativeValueType::Int32, std::int32_t{0}}, {"brot", NativeValueType::Int32, std::int32_t{90}},
@@ -2081,6 +2094,13 @@ void BridgeCustomUsesTheNormalSaveAndUndoChain() {
         f.Open(); f.Paint();
         f.SaveExpected("bridge-custom-walkable-zero.w3x", f.ExpectedTerrain(true), BridgeOriginalExpectedPathing(f, true, false, false));
     }
+    for (const std::string path : {"", "_", "none", "NONE"}) {
+        // 占地贴图被地图清空：和原版编辑器一样不登记占地，通行只剩地形和其他对象。
+        Fixture f; WalkableBridge(f); BridgeOriginal(f, {{"bptx", NativeValueType::String, path}, {"brot", NativeValueType::Unreal, -1.0f}}, true);
+        f.Member("war3map.wpm") = BridgeOriginalExpectedPathing(f, false, false, false);
+        f.Open(); f.Paint();
+        f.SaveExpected("bridge-custom-emptied.w3x", f.ExpectedTerrain(true), BridgeOriginalExpectedPathing(f, true, false, false));
+    }
     {
         Fixture f; WalkableBridge(f, true);
         f.Member("Units/DestructableData.slk") = Slk({"destructableID", "code", "walkable", "pathTex", "fixedRot"},
@@ -2114,10 +2134,6 @@ void BridgeCustomRejectsUnsupportedValuesMetadataAndParents() {
             && currentDoodads() == doodads,
             "Custom refusal preserves source, complete terrain and DOO draft, and undo history");
     };
-    for (const std::string path : {"", "_", "none"}) {
-        Fixture f; WalkableBridge(f); BridgeOriginal(f, {{"bptx", NativeValueType::String, path}}, true);
-        refuse(f, "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED");
-    }
     for (const auto& modification : std::initializer_list<BridgeOriginalModification>{
         {"bptx", NativeValueType::Int32, std::int32_t{0}}, {"brot", NativeValueType::Int32, std::int32_t{90}},
         {"brot", NativeValueType::Real, 90.0f}, {"brot", NativeValueType::String, std::string("90")}}) {

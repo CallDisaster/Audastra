@@ -52,6 +52,11 @@ bool ValidateDisplayOnlyParent(const ObjectRecord& parent, const ObjectRecord* c
 }
 
 namespace {
+// 原版 528D40：取出的占地贴图名为空、“_”或 none（不分大小写）就是没有占地。
+bool DisabledDestructablePath(std::string_view path) {
+    return path.empty() || path == "_" || Text::LowerAscii(path) == "none";
+}
+
 // 预算拒绝消息用一位小数的 MiB，便于作者对照文档里的上限。
 std::string MebibyteText(std::size_t bytes) {
     const auto tenths = (static_cast<unsigned long long>(bytes) * 10 + 512 * 1024) / (1024 * 1024);
@@ -279,9 +284,16 @@ Result<MapData::TerrainNativeObjectPathing> InspectNativeTerrainObjects(std::spa
                 if (standardPath != standard->fields.end()) path = standardPath->second;
                 auto rotation = FixedRotation(standard->Field("fixedrot"));
                 if (native) ApplyBridgeOverrides(*native, *destructables, *standard, schema, metadataCells, path, rotation);
-                if (!path || path->empty() || *path == "_" || *path == "none"
-                    || !rotation || *rotation < -360 || *rotation > 360)
-                    Fail("TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED", "可行走标准对象需要有效的非空pathTex和明确有限的[-360,360] fixedRot：" + std::string(rawcode));
+                const auto death = standard->Field("pathtexdeath");
+                const bool hasDeath = death.size() < 260 && death.find('\0') == std::string_view::npos && !DisabledDestructablePath(death);
+                // 占地贴图被清空的桥：原版 5922A0 把占地宽高置 0，58DAC0 见宽为 0 就返回，既不挡路也不抑制地形通行，
+                // 与 walkable、fixedRot 无关。零生命时原版改取死亡贴图；有死亡声明的类型带空路径交给调用方按实例核对。
+                if (path && DisabledDestructablePath(*path)) {
+                    if (!hasDeath) continue;
+                    path = std::string_view{};
+                    rotation.reset();
+                } else if (!path || !rotation || *rotation < -360 || *rotation > 360)
+                    Fail("TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED", "可行走标准对象需要明确的pathTex和有限的[-360,360] fixedRot：" + std::string(rawcode));
                 // 5496D0向Doodads目录查询category；这里已证明无同名Doodad行/原生覆盖。
                 // 其缺行getter先清空字符串，因此502580回退到wire DWORD>>8的低字节。
                 // 426890按小端原样读DWORD，该字节就是文件rawcode的第二个字符。
@@ -294,16 +306,10 @@ Result<MapData::TerrainNativeObjectPathing> InspectNativeTerrainObjects(std::spa
                 if (outputWork > maximumWorkingBytes - work)
                     Fail("TERRAIN_NATIVE_OBJECT_BUDGET", "可行走对象占地结果超过累计剩余预算。");
                 work += outputWork;
-                const auto death = standard->Field("pathtexdeath");
-                const bool none = death.size() == 4 && (death[0] == 'n' || death[0] == 'N')
-                    && (death[1] == 'o' || death[1] == 'O') && (death[2] == 'n' || death[2] == 'N')
-                    && (death[3] == 'e' || death[3] == 'E');
                 // 549EA0/54A010/54C910应用实际生命值；5495D0在零生命时
                 // 使54AC70转查5038C0的死亡路径声明。死亡位图不进入WPM的selector3导出。
                 footprintPaths.emplace(rawcode, ResolvedDoodadFootprint{*path, policy, rotation,
-                    MapData::TerrainNativeFootprintContribution::WalkableTerrainSuppression,
-                    !death.empty() && death.size() < 260 && death.find('\0') == std::string_view::npos
-                        && death != "_" && !none});
+                    MapData::TerrainNativeFootprintContribution::WalkableTerrainSuppression, hasDeath});
             }
         }
         MapData::TerrainNativeObjectPathing result;
