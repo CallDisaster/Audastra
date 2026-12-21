@@ -4,8 +4,10 @@
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/MapData/WarVKMapSettings.h"
 #include "War3MapCore/ObjectData/NativeObjectFreeze.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
+#include "War3MapCore/Render/SurfaceMaterialTable.h"
 #include "War3MapCore/Services/TerrainPathingSave.h"
 #include "War3MapCore/VerifiedFile.h"
 #include "War3MapCore/Workspace.h"
@@ -132,16 +134,23 @@ Result<std::vector<std::byte>> EditorProject::ReadMapMember(const std::string& n
 
 Result<std::vector<std::byte>> EditorProject::ReadArchiveSessionMember(MapArchiveSession& session, const std::string& name) {
     if (session.HasMember(name)) return session.ReadMember(name);
-    // 命名快照未列出不等于不存在；按准确名字在同一可信源租约内读取，不补进命名清单。
-    const std::array<std::string, 1> names{name};
+    // 命名快照未列出不等于不存在；按准确名字在同一可信源租约内读取，不补进命名清单。会话记住结果，同名不重复核对整图。
     ArchiveExactMemberLimits limits; // 共用硬上限：单成员及总计均为 64 MiB。
     limits.memberCount = 1;
-    auto captured = session.CaptureExactMembers(names, limits);
-    if (!captured.Succeeded() || !captured.value) return {{}, std::move(captured.diagnostics)};
-    auto& member = captured.value->front();
-    if (!member.present)
+    auto member = session.ReadExactMember(name, limits);
+    if (!member.Succeeded() || !member.value) return {{}, std::move(member.diagnostics)};
+    if (!member.value->present)
         return Result<std::vector<std::byte>>::Failure("MapData", "MAP_MEMBER_UNAVAILABLE", "当前地图没有 " + name + "。");
-    return Result<std::vector<std::byte>>::Success(std::move(member.bytes));
+    return Result<std::vector<std::byte>>::Success(std::move(member.value->bytes));
+}
+
+void EditorProject::RememberDisplayMembers(const MapArchiveSession& session) {
+    if (!session.HasSourceCaptureLease()) return; // 没有可复用的来源证明时，每个名字都要整图核对，不预读
+    ArchiveExactMemberLimits limits;
+    limits.memberCount = 1;
+    for (const auto name : {std::string_view("war3map.shd"), Render::kSurfaceMaterialTablePath, MapData::kWarVKSettingsMember})
+        if (!session.HasMember(name) || name == MapData::kWarVKSettingsMember)
+            (void)session.ReadExactMember(std::string(name), limits); // 失败不记，用到时照常读并给出诊断
 }
 
 Result<std::vector<std::byte>> EditorProject::ReadReadOnlyArchiveMember(const MpqWorkspace& archive, const std::string& name) {

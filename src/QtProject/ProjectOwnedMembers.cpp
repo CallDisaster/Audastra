@@ -53,11 +53,11 @@ Output EditorProject::ReadBaseOwnedMapMember(const OwnedMemberSpec& spec) const 
         ArchiveExactMemberLimits limits;
         limits.memberCount = 1;
         limits.memberBytes = limits.totalBytes = spec.maxBytes;
-        auto captured = archive->CaptureExactMembers(std::vector<std::string>{std::string(spec.member)}, limits);
+        auto captured = archive->ReadExactMember(std::string(spec.member), limits);
         if (!captured.Succeeded()) return {std::nullopt, captured.diagnostics};
-        if (!captured.value || captured.value->size() != 1) return Fail(spec, "的地图读取结果不完整。");
+        if (!captured.value) return Fail(spec, "的地图读取结果不完整。");
         Bytes bytes;
-        if (captured.value->front().present) bytes = std::move(captured.value->front().bytes);
+        if (captured.value->present) bytes = std::move(captured.value->bytes);
         if (!sha.empty()) {
             std::erase_if(ownedMemberCache_, [&](const OwnedMemberCache& entry) {
                 return entry.archive != archive || entry.sourceSha256 != sha || entry.member == spec.member;

@@ -264,6 +264,7 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
         // 保留打开时的来源租约，物编目录的精确捕获直接复用这次完整散列；目录准备完马上释放。
         auto snapshot = War3Map::MapArchiveSession::Open(archivePath, nullptr, observer, true);
         snapshotTiming.Finish();
+        if (snapshot.Succeeded() && snapshot.value) War3Map::QtProject::EditorProject::RememberDisplayMembers(*snapshot.value);
         auto opened = readOnlyOpen.get();
         if (!opened.Succeeded() || !opened.value.has_value()) {
             result.diagnostics = std::move(opened.diagnostics);

@@ -343,6 +343,9 @@ public:
     [[nodiscard]] Result<std::vector<std::byte>> ReadMapMember(const std::string& name) const;
     // 归档会话里的成员：命名清单有就直接取，否则在同一可信源租约内按准确名字读取（上限 64 MiB）。
     [[nodiscard]] static Result<std::vector<std::byte>> ReadArchiveSessionMember(MapArchiveSession& session, const std::string& name);
+    // 世界页和地图设置打开就要读、又常不在命名清单里的成员：趁来源租约有效（打开、保存的后台线程）先读好记在会话里，
+    // 否则界面线程上每读一个都要把整张地图重新核对一遍（大图一秒多）。
+    static void RememberDisplayMembers(const MapArchiveSession& session);
     [[nodiscard]] static Result<std::vector<std::byte>> ReadReadOnlyArchiveMember(const MpqWorkspace& archive, const std::string& name);
     // 只用于当前已打开地图；保持自然语言T，明确选择完整Lua保存后端。
     [[nodiscard]] Status ConfigureLuaMapTarget(const std::filesystem::path& configuration);

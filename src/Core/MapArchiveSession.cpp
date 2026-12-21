@@ -595,6 +595,37 @@ Result<std::vector<std::byte>> MapArchiveSession::ReadMember(std::string_view na
     return copy(found->data);
 }
 
+Result<ArchiveExactMember> MapArchiveSession::ReadExactMember(
+    const std::string& name, const ArchiveExactMemberLimits& limits) const {
+    constexpr std::size_t kMaxMembers = 64, kMaxBytes = 64u * 1024u * 1024u;
+    using Output = ArchiveExactMember;
+    const auto key = Resources::CanonicalImportPath(name);
+    const bool keyed = remembered_ && key.Succeeded() && key.value;
+    if (keyed && AuditMemberAllowed(name) && limits.memberCount > 0 && name.size() <= limits.pathBytes
+        && name.size() <= limits.totalPathBytes) {
+        std::lock_guard lock(remembered_->mutex);
+        const auto found = remembered_->members.find(*key.value);
+        // 预算比记下的内容小时照常走精确捕获，由它给出原来的预算错误。
+        if (found != remembered_->members.end() && found->second.bytes.size() <= limits.memberBytes
+            && found->second.bytes.size() <= limits.totalBytes) {
+            auto member = found->second;
+            member.name = name;
+            return Result<Output>::Success(std::move(member));
+        }
+    }
+    auto captured = CaptureExactMembers(std::span<const std::string>(&name, 1), limits);
+    if (!captured.Succeeded() || !captured.value) return ForwardFailure<Output>(std::move(captured.diagnostics));
+    if (captured.value->size() != 1) return Result<Output>::Failure(
+        "MapArchiveSession", "EXACT_MEMBER_CAPTURE_FAILED", "明确来源捕获未完成，未返回部分结果。");
+    auto member = std::move(captured.value->front());
+    if (keyed) {
+        std::lock_guard lock(remembered_->mutex);
+        if (remembered_->members.size() < kMaxMembers && member.bytes.size() <= kMaxBytes - remembered_->bytes
+            && remembered_->members.try_emplace(*key.value, member).second) remembered_->bytes += member.bytes.size();
+    }
+    return Result<Output>::Success(std::move(member));
+}
+
 Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureExactMembers(
     std::span<const std::string> names, const ArchiveExactMemberLimits& limits) const {
     DiagnosticTrace::Scope timing("core-map-exact-capture");
@@ -641,6 +672,8 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureExactMembers(
         if (exactReadLease_ && !exactReadLease_->Matches(sourcePath_, sourceSha256_, volumeSerial_, fileId_))
             return fail("SOURCE_LEASE_MISMATCH", "精确捕获的固定租约与来源不符。");
         const bool reusedSourceProof = exactReadLease_ && exactReadLease_->Stable();
+        if (DiagnosticTrace::observer.load() && !names.empty())
+            DiagnosticTrace::Event("core-map-exact-names=" + std::to_string(names.size()) + ";first=" + names.front());
         DiagnosticTrace::Event(reusedSourceProof ? "core-map-exact-proof-reused" : "core-map-exact-proof-full-read");
         const auto verified = reusedSourceProof ? VerifyIdentity(source.Get(), volumeSerial_, fileId_)
             : VerifyHandle(source.Get(), volumeSerial_, fileId_, sourceSha256_);

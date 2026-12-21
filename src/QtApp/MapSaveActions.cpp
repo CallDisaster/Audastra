@@ -299,6 +299,7 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
                 && task.archive->PinSourceForExactCaptures().Succeeded())
                 task.sourceLeasePinnedForSave = true;
             EditorProject::RunMapSave(task);
+            if (task.succeeded && task.nextSession) EditorProject::RememberDisplayMembers(*task.nextSession);
             if (prepareCatalog && task.succeeded && task.nextSession)
                 preparedCatalog = War3Map::QtProject::PrepareProjectObjectCatalog(*task.nextSession, gameRoot, strings);
         }

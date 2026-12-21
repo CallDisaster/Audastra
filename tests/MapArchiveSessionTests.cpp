@@ -376,6 +376,41 @@ void TestOpaqueMemberPreservedByAppendOnlyPatch() {
     RequireNoTemporary(directory.Path());
 }
 
+// 按名字读过的成员（含“没有”）记在会话里：同名再读不再核对整图；预算更小照常报错；来源变化后没读过的名字仍被拒绝。
+void TestExactReadIsRememberedForItsBaseline() {
+    TempDirectory directory;
+    const auto source = CreateOpaqueSource(directory);
+    auto session = MapArchiveSession::Open(source);
+    RequireSuccess(session, "open remembered read fixture");
+    const auto copy = *session.value;
+    std::atomic<unsigned> full{0};
+    DiagnosticTrace::Configure([&](std::string_view event) { if (event == "core-map-exact-proof-full-read") ++full; });
+    struct ResetTrace { ~ResetTrace() { DiagnosticTrace::Configure({}); } } reset;
+    const auto first = session.value->ReadExactMember("OPAQUE.BIN");
+    RequireSuccess(first, "first exact read");
+    const auto absent = session.value->ReadExactMember("absent.bin");
+    RequireSuccess(absent, "first missing read");
+    Require(first.value->present && first.value->bytes == Bytes("secret-raw-12345") && !absent.value->present && full == 2,
+        "each name is proven once against the source");
+    const auto again = copy.ReadExactMember("opaque.bin");
+    RequireSuccess(again, "a copy shares the remembered members");
+    const auto stillAbsent = session.value->ReadExactMember("absent.bin");
+    Require(again.value->name == "opaque.bin" && again.value->bytes == first.value->bytes
+        && stillAbsent.Succeeded() && stillAbsent.value && !stillAbsent.value->present && full == 2,
+        "remembered members and absences need no second full read");
+    ArchiveExactMemberLimits tight; tight.memberBytes = 15;
+    Require(!session.value->ReadExactMember("opaque.bin", tight).value && full == 3, "a tighter budget still rejects the member");
+    Require(!session.value->HasMember("opaque.bin") && !session.value->ReadMember("opaque.bin").Succeeded(),
+        "remembering does not promote the member into the named inventory");
+    Require(!session.value->ReadExactMember("(listfile)").value, "reserved names stay rejected");
+    { std::ofstream changed(source, std::ios::binary | std::ios::app); changed.put('\0'); Require(changed.good(), "change the source"); }
+    const auto baseline = session.value->ReadExactMember("opaque.bin");
+    Require(baseline.Succeeded() && baseline.value && baseline.value->bytes == first.value->bytes,
+        "remembered bytes stay those of the opened baseline, like named members");
+    Require(!session.value->ReadExactMember("known.bin").value && !session.value->ReadExactMember("known.bin").value
+        && !session.value->VerifySourceUnchanged().Succeeded(), "a changed source rejects unread names and the failure is not remembered");
+}
+
 void TestExactMemberCaptureDistinguishesOpaqueMissingAndEmpty() {
     TempDirectory directory;
     auto session = MapArchiveSession::Open(CreateOpaqueSource(directory));
@@ -1458,6 +1493,7 @@ int main() {
         TestRejectedChangesLeaveSessionAndFilesUntouched();
         TestTerrainReadSourceIsScopedAndCannotSave();
         TestReadProofOutlivesItsRequestingThread();
+        TestExactReadIsRememberedForItsBaseline();
         TestExternalSourceChangeAndReplacement();
         TestIncompleteListAndTrailingData();
         TestStrongSignatureIsDroppedOnSave();
