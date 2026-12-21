@@ -310,9 +310,12 @@ void FixedModeZeroPreservesOwnedPlacementsAndSymbols() {
         for (const auto& mode : std::array<MapData::RandomUnitConfig, 6>{
                  MapData::RandomAnyUnit{-1, 0}, MapData::RandomAnyUnit{2, 0}, MapData::RandomAnyUnit{0, 1},
                  MapData::RandomAnyUnit{1, 1}, MapData::RandomGlobalTable{9, 2}, MapData::RandomCustomTable{}}) {
+            // 真实类型上残留的随机配置：原版编辑器只看编号，照常按固定类型创建。
             fixture.units.units = {Unit(ordinary, 0, 1)};
             fixture.units.units.front().random = mode;
-            Rejected(BuildMapInitializationPlan(fixture.inputs), "MAP_INIT_RANDOM_PLACEMENT_UNSUPPORTED");
+            const auto fixed = BuildMapInitializationPlan(fixture.inputs);
+            Require(fixed.Succeeded() && fixed.value->units.size() == 1 && fixed.value->units[0].placement.rawcode == ordinary,
+                "leftover random configuration on a real type stays a fixed record");
         }
     }
     fixture.units.units = {Unit("I!u_", 0, 7)};
@@ -391,10 +394,10 @@ void RefusesUnimplementedDataWithoutLosingRecords() {
     fixture.settings.custom->randomItems.emplace_back();
     Rejected(BuildMapInitializationPlan(fixture.inputs), "MAP_INIT_RANDOM_TABLE_UNSUPPORTED");
     fixture.settings.custom->randomItems.clear();
-    fixture.units.units = {Unit("hfoo", 0, 3)};
+    fixture.units.units = {Unit("uDNR", 0, 3)};
     fixture.units.units[0].random = MapData::RandomAnyUnit{2, 0};
     Rejected(BuildMapInitializationPlan(fixture.inputs), "MAP_INIT_RANDOM_PLACEMENT_UNSUPPORTED");
-    fixture.units.units[0].random = std::monostate{};
+    fixture.units.units = {Unit("hfoo", 0, 3)};
     fixture.units.units[0].itemSets.push_back({{{"ratf", 100}}});
     Rejected(BuildMapInitializationPlan(fixture.inputs), "MAP_INIT_DROP_TABLE_UNSUPPORTED");
     fixture.units.units[0].itemSets = {{}};

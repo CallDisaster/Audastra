@@ -374,7 +374,7 @@ private:
             if (unit.flags >= 0x20 || unit.creationId < 0 || unit.owner < 0
                 || static_cast<std::uint32_t>(unit.owner) > plan_.neutralPassive)
                 Reject("MAP_INIT_UNIT_LAYOUT_INVALID", "实例标志、创建编号或所有者不属于明确的来源档案。", kUnits, i);
-            if (!MapData::IsKnownFixedPlacementConfig(unit.random) || MapData::IsRandomPlacementMarker(unit.rawcode))
+            if (MapData::IsRandomPlacementMarker(unit.rawcode))
                 Reject("MAP_INIT_RANDOM_PLACEMENT_UNSUPPORTED", "尚未实现该随机放置规则，不能创建固定类型代替随机结果。", kUnits, i);
             if (unit.droppedItemTable != -1 || HasDropChoices(unit.itemSets))
                 Reject("MAP_INIT_DROP_TABLE_UNSUPPORTED", "尚未实现该单位的物品掉落初始化。", kUnits, i);

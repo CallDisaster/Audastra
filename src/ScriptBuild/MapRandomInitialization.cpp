@@ -3,6 +3,7 @@
 #include "War3MapCore/MapData/PlacementInitializationRules.h"
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
 #include <limits>
 #include <cmath>
 
@@ -25,6 +26,18 @@ std::optional<std::string> ItemPseudoExpression(std::string_view id) {
     for (const auto& [code, type] : classes) if (id[1] == code)
         return std::string("ChooseRandomItemEx( ") + type + ", " + std::to_string(id[3] - '0') + " )";
     return {};
+}
+// 按等级随机的放置（原版编辑器 62B880 / 625D70）：等级原样写出，-1 为任意等级；物品分类从 1 起按顺序对应，
+// 其余取值都是任意分类。地图没开“使用物品分类系统”（W3I 标志 0x8000）时，物品只按等级抽。
+std::string AnyLevelExpression(const MapData::RandomAnyUnit& any, std::int32_t kind, bool itemClasses) {
+    const auto level = std::to_string(any.level);
+    if (kind == 0) return "ChooseRandomCreep( " + level + " )";
+    if (kind == 1) return "ChooseRandomNPBuilding(  )";
+    if (!itemClasses) return "ChooseRandomItem( " + level + " )";
+    constexpr const char* classes[] = {"ITEM_TYPE_PERMANENT", "ITEM_TYPE_CHARGED", "ITEM_TYPE_POWERUP", "ITEM_TYPE_ARTIFACT",
+        "ITEM_TYPE_PURCHASABLE", "ITEM_TYPE_CAMPAIGN", "ITEM_TYPE_MISCELLANEOUS", "ITEM_TYPE_UNKNOWN"};
+    const char* type = any.itemClass >= 1 && any.itemClass <= std::size(classes) ? classes[any.itemClass - 1] : "ITEM_TYPE_ANY";
+    return std::string("ChooseRandomItemEx( ") + type + ", " + level + " )";
 }
 Status CheckChoice(const MapScriptInputs& inputs, std::string_view id, std::int32_t kind,
     std::map<std::string, std::int32_t>* colors = nullptr) {
@@ -59,8 +72,9 @@ std::optional<std::string> RandomChoiceExpression(std::string_view id, std::int3
         if (level < '/' || level > '~') return {};
         if (kind == 0 && id[0] == 'Y' && id[1] == 'Y' && id[2] == 'U')
             return "ChooseRandomCreep( " + std::to_string(level - '0') + " )";
+        if (kind == 1 && id[0] == 'Y' && id[1] == 'Y' && id[2] == 'B') return "ChooseRandomNPBuilding(  )"; // 原版 611110 / 625D70：建筑不分等级
         if (kind == 2) return ItemPseudoExpression(id);
-        return {}; // 未经验证的随机建筑/类别编码继续只读，不能把伪ID当对象rawcode。
+        return {}; // 类别与列不符的编码继续只读，不能把伪ID当对象rawcode。
     }
     return Rawcode(id);
 }
@@ -110,7 +124,7 @@ Result<MapRandomInitialization> CaptureMapRandomInitialization(const MapScriptIn
         if (!drop(unit.droppedItemTable)) return fail(Bad("MAP_RANDOM_DROP_TABLE_MISSING", "单位引用的全局物品表不存在。"));
         const bool marker = MapData::IsRandomPlacementMarker(unit.rawcode);
         const auto* global = std::get_if<MapData::RandomGlobalTable>(&unit.random);
-        if (!marker && MapData::IsKnownFixedPlacementConfig(unit.random)) {
+        if (!marker) {
             if (unit.droppedItemTable != -1) {
                 std::optional<ObjectQueries::PlacementInfo> facts;
                 try { if (inputs.queries.placement) facts = inputs.queries.placement(unit.rawcode); }
@@ -120,10 +134,12 @@ Result<MapRandomInitialization> CaptureMapRandomInitialization(const MapScriptIn
             continue;
         }
         result.hasRandomInitialization = true;
-        // 原版编辑器的两种随机放置：引用全局随机表的一列，或放置记录自带候选列表（例如中立泉水在魔法泉与生命泉间抽一个）。
+        // 原版编辑器的三种随机放置：引用全局随机表的一列、放置记录自带候选列表（例如中立泉水在魔法泉与生命泉间抽一个）、按等级任意抽。
         const auto* list = std::get_if<MapData::RandomCustomTable>(&unit.random);
-        if (!marker || (!list && (!global || !custom)))
-            return fail(Bad("MAP_RANDOM_PLACEMENT_UNSUPPORTED", "仅开放有明确占位类别的全局随机表与自定义候选列表放置；其它随机模式继续拒绝。"));
+        const auto* any = std::get_if<MapData::RandomAnyUnit>(&unit.random);
+        if (any && any->level < -1) return fail(Bad("MAP_RANDOM_PLACEMENT_LEVEL_INVALID", "按等级随机的放置等级无效。"));
+        if (!list && !any && (!global || !custom))
+            return fail(Bad("MAP_RANDOM_PLACEMENT_UNSUPPORTED", "随机放置没有可用的配置：需要全局随机表的一列、候选列表或等级。"));
         RandomPlacedObject placed; placed.kind = unit.rawcode == "iDNR" ? 2 : unit.rawcode == "bDNR" ? 1 : 0;
         const MapData::MapRandomUnitTable* table = nullptr;
         if (global) {
@@ -160,6 +176,8 @@ Result<MapRandomInitialization> CaptureMapRandomInitialization(const MapScriptIn
         if (table) {
             placed.typeExpression = RandomGroupSymbol(global->tableId) + "[" + std::to_string(global->column) + "]";
             for (const auto& row : table->rows) { auto checked = CheckChoice(inputs, Raw(row.ids[global->column]), placed.kind, &placed.typeColors); if (!checked.Succeeded()) return fail(checked); }
+        } else if (any) {
+            placed.typeExpression = AnyLevelExpression(*any, placed.kind, !inputs.settings || (inputs.settings->flags & 0x8000u) != 0);
         } else {
             // 与原版输出相同：RandomDistReset → 逐项 RandomDistAddItem(候选, 权重) → RandomDistChoose；权重按总和比例抽，空列表不创建。
             if (list->choices.size() > 4096 || list->choices.size() > 16384 - cells) return fail(Bad("MAP_RANDOM_CELL_BUDGET", "随机候选列表超过初始化预算。"));

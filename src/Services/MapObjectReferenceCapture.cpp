@@ -332,9 +332,8 @@ void BuildReferences(CaptureState& state, const MapDocument& map) {
             omit("MAP_OBJECT_REFERENCE_PLACEMENT_AMBIGUOUS", "创建编号非法或重复，所有同编号实例均不授权。");
             continue;
         }
-        if (placement.rawcode == "sloc" || MapData::IsRandomPlacementMarker(placement.rawcode)
-            || !MapData::IsKnownFixedPlacementConfig(placement.random)) {
-            omit("MAP_OBJECT_REFERENCE_PLACEMENT_UNSUPPORTED", "出生点、随机占位或未证实的放置配置不授予固定对象引用资格。");
+        if (placement.rawcode == "sloc" || MapData::IsRandomPlacementMarker(placement.rawcode)) {
+            omit("MAP_OBJECT_REFERENCE_PLACEMENT_UNSUPPORTED", "出生点与随机占位不授予固定对象引用资格。");
             continue;
         }
         const auto unit = state.units.find(placement.rawcode), item = state.items.find(placement.rawcode);

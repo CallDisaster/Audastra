@@ -82,8 +82,7 @@ void MapWriter::Prepare() {
     };
     for (const auto& unit : plan_.units) {
         if (!unit.startLocation) symbol(unit.symbol, unit.item ? "item" : "unit", "war3mapUnits.doo", unit.sourceIndex);
-        if (!MapData::IsKnownFixedPlacementConfig(unit.placement.random)
-            || MapData::IsRandomPlacementMarker(unit.placement.rawcode)
+        if (MapData::IsRandomPlacementMarker(unit.placement.rawcode)
             || unit.placement.droppedItemTable != -1 || !unit.placement.itemSets.empty())
             Fail("LUA_MAP_RANDOM_DROP_UNSUPPORTED", "随机单位与掉落回调尚无完整Lua合同，不生成部分初始化。");
         if (unit.placement.skinId)

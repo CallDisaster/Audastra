@@ -228,7 +228,8 @@ void FixedDefaultModeAndActualRandomObjects() {
             records.push_back(std::move(value));
         }
     }
-    // 普通ID配上全局/自定义表，或未证明为固定默认值的mode=0，不猜其运行语义。
+    // 真实类型上残留的随机配置：原版编辑器只看编号，照常按固定类型创建并生成变量名。
+    const auto leftoverFirst = creation;
     for (const auto& mode : std::array<MapData::RandomUnitConfig, 5>{
              MapData::RandomAnyUnit{-1, 0}, MapData::RandomAnyUnit{2, 0}, MapData::RandomAnyUnit{1, 1},
              MapData::RandomGlobalTable{0, 0}, MapData::RandomCustomTable{}}) {
@@ -244,7 +245,9 @@ void FixedDefaultModeAndActualRandomObjects() {
     const auto result = MapObjectReferenceCapture::Capture(map, native.Reader());
     Require(result.Succeeded(), "ordinary mode0 capture failed");
     const auto& snapshot = **result.value;
-    Require(snapshot.References().size() == 5 && snapshot.Find("gg_unit_n00Q_0017")
+    for (auto id = leftoverFirst; id < creation; ++id)
+        Require(snapshot.Find("gg_unit_n00Q_00" + std::to_string(id)) != nullptr, "leftover random configuration on a real type keeps its identity");
+    Require(snapshot.References().size() == 10 && snapshot.Find("gg_unit_n00Q_0017")
         && snapshot.Find("gg_unit_hfoo_0018") && snapshot.Find("gg_item_I001_0019"),
         "ordinary units/items in mode0 and legacy -1 keep their real generated identities");
     Require(snapshot.Find("gg_unit_Iunt_0020") && snapshot.Find("gg_item_hItm_0021")
@@ -253,7 +256,7 @@ void FixedDefaultModeAndActualRandomObjects() {
     const auto unsupported = std::count_if(snapshot.Diagnostics().begin(), snapshot.Diagnostics().end(), [](const auto& diagnostic) {
         return diagnostic.code == "MAP_OBJECT_REFERENCE_PLACEMENT_UNSUPPORTED";
     });
-    Require(unsupported == 21, "all random markers and ambiguous configurations remain rejected individually");
+    Require(unsupported == 16, "all random markers and start locations remain rejected individually");
     Require(snapshot.Inputs()[0].bytes == UnitBytes(records), "qualification leaves the original mode bytes untouched");
     records.front().random = MapData::RandomGlobalTable{0, 0};
     const auto changed = MapObjectReferenceCapture::Verify(snapshot, Map(records), native.Reader());

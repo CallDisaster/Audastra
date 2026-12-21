@@ -466,8 +466,10 @@ int main(int argc, char** argv) {
             for (const auto& mode : std::array<MapData::RandomUnitConfig, 6>{
                      MapData::RandomAnyUnit{-1, 0}, MapData::RandomAnyUnit{2, 0}, MapData::RandomAnyUnit{1, 1},
                      MapData::RandomAnyUnit{0, 1}, MapData::RandomGlobalTable{9, 2}, MapData::RandomCustomTable{}}) {
+                // 真实类型上残留的随机配置不改变创建结果。
                 plan = fixture.plan; plan.units[index].placement.random = mode;
-                Reject(fixture, plan, fixture.target, "LUA_MAP_RANDOM_DROP_UNSUPPORTED");
+                const auto leftover = GenerateLuaMapScript(plan, fixture.document, fixture.catalog, fixture.target);
+                Require(leftover.Succeeded() && leftover.text == generated.text, "leftover random configuration on real objects creates the same Lua");
             }
         }
         plan = fixture.plan;

@@ -128,8 +128,13 @@ void RandomPlanKeepsCorrelatedColumnsAndReferences() {
     auto fixedPlan = CaptureMapRandomInitialization(fixedInputs);
     Require(fixedPlan.Succeeded() && fixedPlan.value->placements.size() == 3 && !fixedPlan.value->placements.contains(3),
         "level-0 mode0 on a real object stays a fixed record");
-    fixedZero.units.back().rawcode = "uDNR";
-    Require(HasCode(CaptureMapRandomInitialization(fixedInputs), "MAP_RANDOM_PLACEMENT_UNSUPPORTED"), "random marker with level-0 mode0 stays unsupported");
+    fixedZero.units.back().random = MapData::RandomAnyUnit{7, 3};
+    Require(CaptureMapRandomInitialization(fixedInputs).Succeeded(), "leftover level and class on a real object are ignored like the original editor");
+    fixedZero.units.back().rawcode = "uDNR"; fixedZero.units.back().random = MapData::RandomAnyUnit{};
+    auto levelZero = CaptureMapRandomInitialization(fixedInputs);
+    Require(levelZero.Succeeded() && levelZero.value->placements.at(3).typeExpression == "ChooseRandomCreep( 0 )", "random marker with mode0 draws by level");
+    fixedZero.units.back().random = std::monostate{};
+    Require(HasCode(CaptureMapRandomInitialization(fixedInputs), "MAP_RANDOM_PLACEMENT_UNSUPPORTED"), "random marker without any configuration is refused");
     auto badUnits = units; std::get<MapData::RandomGlobalTable>(badUnits.units.front().random).column = 3; inputs.units = &badUnits;
     Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_PLACEMENT_REFERENCE_INVALID"), "dangling column refused");
     badUnits = units; badUnits.units.front().rawcode = "bDNR";
@@ -147,7 +152,8 @@ void RandomPlanKeepsCorrelatedColumnsAndReferences() {
     Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_OBJECT_SOURCE_REQUIRED"), "default false class callbacks never substitute source proof");
     Require(RandomChoiceExpression(std::string(4, '\0'), 0) == "-1", "none is typed no-create sentinel");
     Require(RandomChoiceExpression("YYU3", 0) == "ChooseRandomCreep( 3 )" && RandomChoiceExpression("YiI/", 2) == "ChooseRandomItemEx( ITEM_TYPE_PERMANENT, -1 )", "known legacy pseudo choices preserve engine semantics");
-    Require(!RandomChoiceExpression("YYB3", 1), "unverified building pseudo stays unsupported");
+    Require(RandomChoiceExpression("YYB3", 1) == "ChooseRandomNPBuilding(  )" && !RandomChoiceExpression("YYB3", 0) && !RandomChoiceExpression("YiB3", 1),
+        "random building choice has no level and must sit in a building column");
     Require(Rawcode("a'b!") == "1629970977" && LegacyItemChoiceExpression("a'b!") == "1629970977", "nonliteral raw4 has one numeric encoding for choices and drops");
     inputs.queries = BuildObjectQueries(source);
     settings.tileset = 'L'; TriggerFixture triggers; inputs.catalog = &triggers.catalog; inputs.triggers = &triggers.document;
@@ -200,7 +206,8 @@ void CustomListPlacementMatchesOriginalEditor() {
     bad = units; for (auto& choice : std::get<MapData::RandomCustomTable>(bad.units[0].random).choices) choice.chance = 0;
     Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_WEIGHT_EMPTY"), "all-zero weights refused");
     bad = units; bad.units[0].rawcode = "b001";
-    Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_PLACEMENT_UNSUPPORTED"), "list on a concrete type stays unsupported");
+    auto concrete = CaptureMapRandomInitialization(inputs);
+    Require(concrete.Succeeded() && !concrete.value->placements.contains(0), "leftover list on a concrete type is a fixed record like the original editor");
     bad = units; std::get<MapData::RandomCustomTable>(bad.units[0].random).choices.clear();
     auto empty = CaptureMapRandomInitialization(inputs);
     Require(empty.Succeeded() && empty.value->placements.at(0).setup.size() == 1, "empty list is valid and creates nothing at run time");
@@ -209,8 +216,40 @@ void CustomListPlacementMatchesOriginalEditor() {
     Require(generated.Succeeded() && generated.text.find("set unitID = RandomDistChoose(  )") != generated.text.npos
         && generated.text.find("function InitRandomGroups") == generated.text.npos, "actual JASS path generates custom lists without random groups");
 }
+// 按等级随机放置：地图没有任何全局随机表，脚本里直接写抽取函数。
+void AnyLevelPlacementMatchesOriginalEditor() {
+    using namespace War3Map::Script::detail;
+    const auto catalog = Catalog(); ObjectQuerySources source; source.standard = &catalog;
+    MapData::MapSettings settings; settings.formatVersion = 25; settings.tileset = 'L'; settings.flags = 0x8000;
+    MapData::UnitPlacements units;
+    const auto add = [&](const char* marker, std::int32_t level, std::uint8_t itemClass, float x) {
+        MapData::UnitPlacement unit; unit.rawcode = marker; unit.creationId = static_cast<std::int32_t>(units.units.size()); unit.owner = 12;
+        unit.position = {x, 64, 0}; unit.rotation = 4.712389f; unit.scale = {1, 1, 1}; unit.random = MapData::RandomAnyUnit{level, itemClass};
+        units.units.push_back(std::move(unit));
+    };
+    add("uDNR", 5, 0, 0); add("uDNR", -1, 0, 128); add("bDNR", 3, 0, 256); add("iDNR", 2, 0, 384);
+    add("iDNR", -1, 1, 512); add("iDNR", 4, 7, 640); add("iDNR", 4, 8, 768); add("iDNR", 4, 9, 896); add("iDNR", 4, 200, 1024);
+    MapScriptInputs inputs; inputs.settings = &settings; inputs.units = &units; inputs.queries = BuildObjectQueries(source);
+    auto captured = CaptureMapRandomInitialization(inputs);
+    Require(captured.Succeeded() && captured.value->hasRandomInitialization, "placements by level need no table");
+    const char* expected[] = {"ChooseRandomCreep( 5 )", "ChooseRandomCreep( -1 )", "ChooseRandomNPBuilding(  )", "ChooseRandomItemEx( ITEM_TYPE_ANY, 2 )",
+        "ChooseRandomItemEx( ITEM_TYPE_PERMANENT, -1 )", "ChooseRandomItemEx( ITEM_TYPE_MISCELLANEOUS, 4 )", "ChooseRandomItemEx( ITEM_TYPE_UNKNOWN, 4 )",
+        "ChooseRandomItemEx( ITEM_TYPE_ANY, 4 )", "ChooseRandomItemEx( ITEM_TYPE_ANY, 4 )"};
+    for (std::size_t i = 0; i < std::size(expected); ++i) Require(captured.value->placements.at(i).typeExpression == expected[i], expected[i]);
+    TriggerFixture triggers; inputs.catalog = &triggers.catalog; inputs.triggers = &triggers.document;
+    const auto generated = GenerateMapScript(inputs);
+    Require(generated.Succeeded() && generated.text.find("set unitID = ChooseRandomCreep( 5 )") != generated.text.npos
+        && generated.text.find("set unitID = ChooseRandomNPBuilding(  )") != generated.text.npos
+        && generated.text.find("set itemID = ChooseRandomItemEx( ITEM_TYPE_PERMANENT, -1 )") != generated.text.npos
+        && generated.text.find("DNR'") == generated.text.npos, "actual JASS path draws the type first and never creates a placeholder");
+    settings.flags = 0;
+    captured = CaptureMapRandomInitialization(inputs);
+    Require(captured.Succeeded() && captured.value->placements.at(4).typeExpression == "ChooseRandomItem( -1 )", "maps without item classes draw items by level only");
+    std::get<MapData::RandomAnyUnit>(units.units.front().random).level = -2;
+    Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_PLACEMENT_LEVEL_INVALID"), "level below -1 is refused");
+}
 }
 int main() {
-    try { FactsArePositiveAndOwnTheirRecords(); RandomPlanKeepsCorrelatedColumnsAndReferences(); CustomListPlacementMatchesOriginalEditor(); std::cout << "Random initialization source facts passed\n"; return 0; }
+    try { FactsArePositiveAndOwnTheirRecords(); RandomPlanKeepsCorrelatedColumnsAndReferences(); CustomListPlacementMatchesOriginalEditor(); AnyLevelPlacementMatchesOriginalEditor(); std::cout << "Random initialization source facts passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }
