@@ -72,6 +72,7 @@ private slots:
     void PagesKeepMapOverridesAndParentPresentation();
     void CapturedAnimationProperties();
     void UnitsWithAnExpansionModelUseIt();
+    void DoodadVariationsUseTheirOwnColour();
     void CapturedFlightHeightAndCircleFieldsKeepRawPlacements();
     void UnitsStandOnTheDisplayedGroundWhateverHeightIsStored();
     void DoodadsKeepStoredHeightAndScaleWithoutSurfaceMaterials();
@@ -149,6 +150,38 @@ void WorldAssetBrowserTests::PagesKeepMapOverridesAndParentPresentation() {
     QCOMPARE(QtApp::BuildObjectViewEntries(project).size(), 2); // 旧完整目录入口行为保留。
     query.offset = 0; query.limit = 129; QVERIFY(QtApp::QueryObjectViewEntries(project, query).partial);
 }
+void WorldAssetBrowserTests::DoodadVariationsUseTheirOwnColour() {
+    // 每种样式各有一组颜色：原版表的 vertR01、vertR02…，地图里带样式编号的 dvr1。没带编号的字段游戏不理会。
+    QtProject::EditorProject project;
+    const std::string slk = "ID;PWXL\nC;X1;Y1;K\"doodID\"\nC;X2;K\"Name\"\nC;X3;K\"file\"\nC;X4;K\"numVar\"\nC;X5;K\"vertR01\"\nC;X6;K\"vertR02\"\n"
+        "C;X1;Y2;K\"YSco\"\nC;X2;K\"Column\"\nC;X3;K\"Doodads\\Column\"\nC;X4;K3\nC;X5;K255\nC;X6;K51\nE\n";
+    ObjectData::CatalogLoadOptions options; options.stringFiles.clear();
+    options.sources = {{ObjectData::ObjectType::Doodad, {"doodads.slk"}, {}, {"name"}, {"file"}}};
+    auto catalog = ObjectData::StandardObjectCatalog::Load([&](const std::string&) {
+        const auto bytes = std::as_bytes(std::span(slk.data(), slk.size()));
+        return Result<std::vector<std::byte>>::Success({bytes.begin(), bytes.end()});
+    }, options);
+    QVERIFY(catalog.Succeeded());
+    project.standardCatalog_ = std::make_unique<ObjectData::StandardObjectCatalog>(std::move(*catalog.value));
+    const std::string lni = "[D001]\n_parent=\"YSco\"\ndvr1[0,0,1]=102\ndvg1[0,0,3]=153\n"
+        "[D002]\n_parent=\"YSco\"\ndvr1=0\n";
+    auto parsed = ObjectData::LniObjectCodec(ObjectData::ObjectType::Doodad).Parse(std::as_bytes(std::span(lni.data(), lni.size())));
+    QVERIFY(parsed.Succeeded());
+    project.objectDocuments_[static_cast<std::size_t>(ObjectData::ObjectType::Doodad)].reset(
+        dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
+    const auto tint = [&](const char* rawcode, int variation) {
+        MapData::PlacementTransform placement; placement.rawcode = rawcode;
+        const auto preview = CapturePlacementPreview(project, ObjectData::ObjectType::Doodad, placement, variation);
+        return preview ? preview->tint : std::array<float, 3>{-1, -1, -1};
+    };
+    const auto is = [](const std::array<float, 3>& actual, int red, int green, int blue) {
+        return std::abs(actual[0] * 255 - red) < 0.01f && std::abs(actual[1] * 255 - green) < 0.01f && std::abs(actual[2] * 255 - blue) < 0.01f;
+    };
+    QVERIFY(is(tint("YSco", 0), 255, 255, 255) && is(tint("YSco", 1), 51, 255, 255));
+    QVERIFY(is(tint("D001", 0), 102, 255, 255) && is(tint("D001", 1), 51, 255, 255) && is(tint("D001", 2), 255, 153, 255));
+    QVERIFY(is(tint("D002", 0), 255, 255, 255));
+}
+
 void WorldAssetBrowserTests::UnitsWithAnExpansionModelUseIt() {
     // 原版 ohun 标了冰封王座版：游戏用 HeadHunter_V1.mdx。自定义单位换了模型却没改这个标记时，没有 _V1 文件就用换上的模型。
     QtProject::EditorProject project;

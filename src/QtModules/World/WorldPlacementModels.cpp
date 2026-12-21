@@ -231,6 +231,25 @@ public:
         };
         return {channel(red), channel(green), channel(blue)};
     }
+    // 装饰物每种样式各有一组颜色：原版表是 vertR01..vertR10 这样的列，地图里的 dvr1 等字段带着从 1 起的样式编号。
+    // 没带编号的不生效，和游戏一致。
+    std::array<float, 3> DoodadTint(std::uint32_t variation) const {
+        const auto channel = [&](std::string_view field, std::string_view column) {
+            std::optional<std::string> text;
+            for (const auto* record : chain_.records) {
+                for (const auto& modification : record->modifications)
+                    if (modification.key.variation == variation + 1 && War3Map::Text::LowerAscii(modification.key.fieldId) == field)
+                        text = ObjectData::ValueToDisplayString(modification.value);
+                if (text) break;
+            }
+            if (!text && chain_.IsComplete() && chain_.standardBase) {
+                const auto number = std::to_string(variation + 1);
+                text = std::string(chain_.standardBase->Field(std::string(column) + (number.size() < 2 ? "0" : "") + number));
+            }
+            return static_cast<float>(std::clamp(Number(text).value_or(255), 0.0, 255.0) / 255.0);
+        };
+        return {channel("dvr1", "vertr"), channel("dvg1", "vertg"), channel("dvb1", "vertb")};
+    }
     Services::BuildingSplatEffectiveFields BuildingSplat() const {
         Services::BuildingSplatEffectiveFields result;
         if (!chain_.IsComplete()) { result.reason = chain_.reason.toStdString(); return result; }
@@ -520,7 +539,7 @@ std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields
         request.tint = fields.Tint({"colorr", "bvcr"}, {"colorg", "bvcg"}, {"colorb", "bvcb"});
         // 编辑辅助采用真实来源平面尺寸，原版缩放/锚点未取证；不改持久PlacementTransform。
         if (helper) { request.scale = {1, 1, 1}; request.tint = {1, 1, 1}; request.replaceableTexture.clear(); }
-    } else if (doodad) request.tint = fields.Tint({"vertr", "dvr1"}, {"vertg", "dvg1"}, {"vertb", "dvb1"});
+    } else if (doodad) request.tint = fields.DoodadTint(variation);
     if ((doodad || destructable) && !helper && ground.surfaceMaterials)
         request.surfaceMaterial = ground.surfaceMaterials->Find(placement.rawcode);
     // 只有单位与物品贴地；装饰物与可破坏物用摆放文件里的 z（游戏同样如此），有没有材质表都一样。
