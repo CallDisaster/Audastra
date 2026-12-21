@@ -1,6 +1,6 @@
 #pragma once
 #include "WorldTerrainAssets.h"
-#include "War3MapCore/MapData/Placements.h"
+#include "War3MapCore/MapData/PlacementEditing.h"
 #include "War3MapCore/Render/ModelAnimation.h"
 #include <memory>
 #include <span>

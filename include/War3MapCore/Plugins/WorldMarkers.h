@@ -1,6 +1,6 @@
 #pragma once
 // 插件画在世界页视口里的标记（audastra.world.set_markers）：只是编辑器里的提示线，不进地图、不建撤销。
-#include "War3MapCore/Diagnostics.h"
+#include "War3MapCore/Types.h"
 
 #include <array>
 #include <cstdint>
