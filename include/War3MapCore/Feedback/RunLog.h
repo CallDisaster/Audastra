@@ -60,23 +60,24 @@ private:
 };
 
 // 慢步骤：只有超过阈值才写一行“耗时 N 毫秒：what”，用来在错误报告里找出卡住界面的步骤。
-// 阈值默认 200 毫秒，环境变量 AUDASTRA_SLOW_LOG_MS 可改（0 表示每次都记）。what 必须是常量字符串。
+// 阈值默认 200 毫秒，环境变量 AUDASTRA_SLOW_LOG_MS 可改（0 表示每次都记）。
 [[nodiscard]] std::chrono::milliseconds SlowThreshold() noexcept;
 void ReportSlow(std::string_view what, std::chrono::steady_clock::duration elapsed) noexcept;
 
 // 界面线程当前所在的步骤（SlowScope 与计时段按嵌套记下的名字）。界面卡顿看门狗在另一个线程里读取，
 // 卡住时把这些名字写进运行日志，作者的机器上也能看出卡在哪一步。MarkGuiThread 在界面线程启动时调用一次。
-// 名字按内容复制保存：看门狗写日志时计时段早已结束，传入的可以是临时拼出来的字符串。
+// 名字按内容复制保存：看门狗写日志时计时段可能早已结束。进出两次给的名字内容要相同。
 void MarkGuiThread() noexcept;
 [[nodiscard]] std::vector<std::string> GuiActivity();
 // 只在界面线程上记下并返回 true。
 [[nodiscard]] bool EnterGuiActivity(std::string_view what) noexcept;
 void LeaveGuiActivity(std::string_view what) noexcept;
 
+// 自己留一份名字：结束时还要用它写日志、从界面活动里删掉，传入的可以是临时拼出来的字符串。
 class SlowScope {
 public:
     explicit SlowScope(std::string_view what) noexcept
-        : what_(what), started_(std::chrono::steady_clock::now()), gui_(EnterGuiActivity(what)) {}
+        : what_(Copy(what)), started_(std::chrono::steady_clock::now()), gui_(EnterGuiActivity(what_)) {}
     ~SlowScope() {
         if (gui_) LeaveGuiActivity(what_);
         ReportSlow(what_, std::chrono::steady_clock::now() - started_);
@@ -84,7 +85,10 @@ public:
     SlowScope(const SlowScope&) = delete;
     SlowScope& operator=(const SlowScope&) = delete;
 private:
-    std::string_view what_;
+    static std::string Copy(std::string_view what) noexcept {
+        try { return std::string(what); } catch (...) { return {}; } // 内存不足时只丢名字，不影响业务
+    }
+    std::string what_;
     std::chrono::steady_clock::time_point started_;
     bool gui_ = false;
 };
