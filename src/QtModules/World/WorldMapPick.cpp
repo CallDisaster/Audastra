@@ -177,12 +177,18 @@ void WorldModule::AppendPluginMarkers(Render::OverlayLines& lines) {
     const auto key = MapKey();
     std::erase_if(pluginMarkers_, [&key](const auto& entry) { return entry.second.mapKey != key; });
     std::size_t total = 0;
+    // 只把真画了的算进合计：超出的那个插件这次不画，排在它后面、还放得下的插件照常画。
+    const auto draw = [&](const QString& plugin, const Render::OverlayLines& expanded) {
+        if (expanded.size() > Plugins::kWorldMarkerSegmentTotal - total) {
+            War3Map::RunLog::Info("世界页标记", "全部插件的标记合计太多，这次没有画插件 " + plugin.toStdString() + " 的标记");
+            return;
+        }
+        total += expanded.size();
+        lines.insert(lines.end(), expanded.begin(), expanded.end());
+    };
     for (auto& [plugin, entry] : pluginMarkers_) {
         // 地形没变就用上次展开好的线：移动笔刷、改选择都会重画叠加层，不必每次重新贴地。
-        if (entry.expanded && entry.ground == terrain_) {
-            if ((total += entry.lines.size()) <= Plugins::kWorldMarkerSegmentTotal) lines.insert(lines.end(), entry.lines.begin(), entry.lines.end());
-            continue;
-        }
+        if (entry.expanded && entry.ground == terrain_) { draw(plugin, entry.lines); continue; }
         entry.lines.clear();
         for (const auto& marker : entry.markers) {
             const auto& points = marker.points;
@@ -206,8 +212,7 @@ void WorldModule::AppendPluginMarkers(Render::OverlayLines& lines) {
             }
         }
         entry.ground = terrain_; entry.expanded = true;
-        if ((total += entry.lines.size()) <= Plugins::kWorldMarkerSegmentTotal) lines.insert(lines.end(), entry.lines.begin(), entry.lines.end());
-        else War3Map::RunLog::Info("世界页标记", "全部插件的标记合计太多，这次没有画插件 " + plugin.toStdString() + " 的标记");
+        draw(plugin, entry.lines);
     }
 }
 

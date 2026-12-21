@@ -5260,6 +5260,25 @@ void WorldModuleTests::MapPickOffersObjectsWithoutSelecting() {
     module.SetPluginMarkers(QStringLiteral("two"), {});
     QCOMPARE(viewport->OverlayLineCount(), plain);
 
+    // 全部插件合计有上限：超出的那个插件不画，排在它后面、放得下的插件照常画。
+    const std::vector<Plugins::WorldMarker> heavy(2000, {Plugins::WorldMarker::Kind::Circle, {{0, 0}}, 64, {1, 1, 0}});
+    module.SetPluginMarkers(QStringLiteral("a00"), heavy);
+    const auto each = viewport->OverlayLineCount() - plain;
+    QVERIFY(each > 0 && each < Plugins::kWorldMarkerSegmentTotal);
+    const auto fit = (Plugins::kWorldMarkerSegmentTotal - 10) / each; // 留出至少 10 段
+    for (std::size_t i = 1; i < fit; ++i) module.SetPluginMarkers(QStringLiteral("a%1").arg(i, 2, 10, QLatin1Char('0')), heavy);
+    const auto full = viewport->OverlayLineCount();
+    QCOMPARE(full, plain + fit * each);
+    std::vector<Plugins::WorldMarker> over; for (int i = 0; i < 3; ++i) over.insert(over.end(), heavy.begin(), heavy.end());
+    module.SetPluginMarkers(QStringLiteral("b"), over); // 3 份放不下
+    QCOMPARE(viewport->OverlayLineCount(), full);
+    module.SetPluginMarkers(QStringLiteral("c"), {{Plugins::WorldMarker::Kind::Line, {{0, 0}, {32, 0}}, 0, {0, 1, 1}}});
+    QVERIFY(viewport->OverlayLineCount() > full);
+    module.SetPluginMarkers(QStringLiteral("b"), {});
+    module.SetPluginMarkers(QStringLiteral("c"), {});
+    for (std::size_t i = 0; i < fit; ++i) module.SetPluginMarkers(QStringLiteral("a%1").arg(i, 2, 10, QLatin1Char('0')), {});
+    QCOMPARE(viewport->OverlayLineCount(), plain);
+
     // Esc 取消，选择恢复。
     begin();
     QCOMPARE(selectedRows(), 0);
