@@ -434,8 +434,9 @@ private:
         const War3RenderStatusV2* observed = nullptr, std::optional<std::int32_t> statusCall = std::nullopt) const;
     void DestroyRenderer();
     void Tick();
-    // 动画帧到达或镜头变化后的 250 ms 内按“上一帧完成即请求下一帧”出帧；之后回到 33 ms 刷新。
+    // 动画帧到达或镜头变化后的 250 ms 内按显示器刷新率补画，上一帧没画完不重复请求；之后回到 33 ms 刷新。
     void MarkRenderActivity();
+    [[nodiscard]] int ActiveFrameInterval() const; // 活跃时补画的间隔（毫秒），跟显示器刷新率走
     bool SubmitMesh();
     bool SubmitModels();
     bool SubmitAnimation();

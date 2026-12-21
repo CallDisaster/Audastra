@@ -21,6 +21,7 @@
 #include <QPointer>
 #include <QWindow>
 #include <QResizeEvent>
+#include <QScreen>
 #include <QShowEvent>
 #include <QWheelEvent>
 
@@ -408,7 +409,7 @@ void WorldViewport::DestroyRenderer() {
 
 void WorldViewport::Tick() {
     if (!renderer_ || !CanRender()) return;
-    // 插件提交画面不等垂直同步；活跃时上一帧完成就请求下一帧，静止时按 33 ms 刷新。
+    // 插件提交画面不等垂直同步。镜头、动画的每次提交插件都会各画一帧；这里只是补画，活跃时最多跟显示器刷新率，静止时按 33 ms。
     const bool active = renderActivity_.isValid() && renderActivity_.elapsed() < 250;
     if (!active && frameTimer_.interval() != 33) frameTimer_.setInterval(33);
     War3RenderStatusV2 status{};
@@ -485,7 +486,15 @@ void WorldViewport::Tick() {
 
 void WorldViewport::MarkRenderActivity() {
     renderActivity_.restart();
-    if (frameTimer_.isActive() && frameTimer_.interval() != 1) frameTimer_.setInterval(1);
+    if (const int interval = ActiveFrameInterval(); frameTimer_.isActive() && frameTimer_.interval() != interval)
+        frameTimer_.setInterval(interval);
+}
+
+// 补画再快屏幕上也看不到，只会让显卡空转（测试机上曾到每秒上千帧）。
+int WorldViewport::ActiveFrameInterval() const {
+    const auto* shown = screen();
+    const double rate = shown ? shown->refreshRate() : 0;
+    return std::clamp(static_cast<int>(1000.0 / (rate >= 1 ? rate : 60.0)), 4, 33);
 }
 
 void WorldViewport::ReportPluginFailure(const char* operation, std::int32_t result,
