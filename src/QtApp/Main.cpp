@@ -607,6 +607,12 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     // 测量对照用：后台测量窗口放在主屏可见处（仍不激活、不抢焦点、不发送输入），Present 可成功呈现，
     // 只在成功呈现时才走的路径（如点选历史按屏幕上那一帧裁剪）才能在测量中出现。
     const bool onscreen = arguments.contains(QStringLiteral("--measure-world-onscreen"));
+    // 测量对照用：打开后先停在编辑器自己选的页面这么多秒，再切到世界页，把“打开收尾”和“切到世界页”的停顿分开。
+    const qsizetype delayOption = arguments.indexOf(QStringLiteral("--measure-world-delay"));
+    bool delayValid = true;
+    const int delaySeconds = delayOption < 0 ? 0 : delayOption + 1 < arguments.size() ? arguments[delayOption + 1].toInt(&delayValid) : -1;
+    // 测量结束后停在世界页原地保存一次打开的地图，再观察 8 秒退出。会写回该文件，只能用在副本上。
+    const bool saveAfterMeasurement = arguments.contains(QStringLiteral("--measure-world-save"));
     if (measurementOption >= 0 && (measurementOption + 1 >= arguments.size()
         || arguments[measurementOption + 1].startsWith(QStringLiteral("--"))
         || !arguments.contains(QStringLiteral("--open-map")))) return 1;
@@ -614,7 +620,8 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     bool backgroundValid = true;
     const int backgroundSeconds = backgroundOption >= 0 ? arguments[backgroundOption + 1].toInt(&backgroundValid) : 0;
     if (!backgroundValid || (backgroundOption >= 0 && (backgroundSeconds < 1 || backgroundSeconds > 3600))) return 1;
-    if ((cameraTour || periodicEdits || onscreen) && backgroundOption < 0) return 1;
+    if ((cameraTour || periodicEdits || onscreen || saveAfterMeasurement || delayOption >= 0) && backgroundOption < 0) return 1;
+    if (!delayValid || delaySeconds < 0 || delaySeconds > 60) return 1;
     // 运行时重启世界渲染的探针：--probe-renderer-restart <输出目录> --open-map <地图>
     //   [--probe-renderer-restart-round-trips 1..50（默认 5）] [--probe-renderer-restart-floats 0..10（默认 3）]
     //   [--probe-renderer-restart-onscreen] [--probe-renderer-restart-backend d3d11|vulkan（每步都按这个后端重启）]。
@@ -748,7 +755,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             && restartDirectory.isEmpty() && backgroundSeconds == 0 && !healthRequested;
         QTimer::singleShot(0, &window, [&window, archive, measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, userOpen,
             measureWarVKLightingHours, selectionDirectory, boxDirectory, restartDirectory, restartProbeRoundTrips, restartProbeFloats,
-            restartProbeBackend]() {
+            restartProbeBackend, delaySeconds, saveAfterMeasurement]() {
             if (!(userOpen ? window.OpenUserMapArchivePath(archive) : window.OpenMapArchivePath(archive))) {
                 if (!measurementDirectory.isEmpty() || !selectionDirectory.isEmpty() || !boxDirectory.isEmpty()
                     || !restartDirectory.isEmpty()) QCoreApplication::exit(4);
@@ -767,10 +774,15 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
                 if (!window.EnableSelectionEventProbe(selectionDirectory)) QCoreApplication::exit(4);
                 return;
             }
-            if (!measurementDirectory.isEmpty() &&
-                !window.EnableWorldMeasurement(measurementDirectory, backgroundSeconds, cameraTour, periodicEdits))
-                QCoreApplication::exit(4);
-            else if (measureWarVKLightingHours) window.PreviewWarVKLighting(*measureWarVKLightingHours);
+            if (measurementDirectory.isEmpty()) return;
+            const auto measure = [&window, measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, measureWarVKLightingHours,
+                                     saveAfterMeasurement] {
+                if (!window.EnableWorldMeasurement(measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, saveAfterMeasurement))
+                    QCoreApplication::exit(4);
+                else if (measureWarVKLightingHours) window.PreviewWarVKLighting(*measureWarVKLightingHours);
+            };
+            if (delaySeconds > 0) QTimer::singleShot(delaySeconds * 1000, &window, measure);
+            else measure();
         });
     }
     if (workspaceOption >= 0 && workspaceOption + 1 < arguments.size()) {

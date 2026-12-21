@@ -14,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QTextStream>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -25,7 +26,7 @@
 #include <windows.h>
 #include <psapi.h>
 
-bool MainWindow::EnableWorldMeasurement(const QString& directory, int backgroundSeconds, bool cameraTour, bool periodicEdits) {
+bool MainWindow::EnableWorldMeasurement(const QString& directory, int backgroundSeconds, bool cameraTour, bool periodicEdits, bool saveAfter) {
     if (!worldModule_ || directory.isEmpty() || worldFrameRecorder_) return false;
     ActivateModule("world");
     // 测量对照不跟作者设置走：WarVK 光照默认关，要测光照时由 --measure-world-warvk-lighting 另外打开（PreviewWarVKLighting）。
@@ -92,7 +93,7 @@ bool MainWindow::EnableWorldMeasurement(const QString& directory, int background
             QCoreApplication::exit(4);
         };
         connect(readyTimer, &QTimer::timeout, this, [this, readyTimer, deadline, recorder, start, status, notStarted, backgroundSeconds,
-                                                     cameraTour, periodicEdits, directory] {
+                                                     cameraTour, periodicEdits, directory, saveAfter] {
             if (worldModule_->Viewport()->RendererFailed()) {
                 readyTimer->stop(); notStarted(tr("世界渲染失败：%1").arg(worldModule_->Viewport()->StatusText())); return;
             }
@@ -184,8 +185,18 @@ bool MainWindow::EnableWorldMeasurement(const QString& directory, int background
                     if (file.open(QIODevice::Append)) file.write(line.toLatin1());
                 });
                 holders->start();
-                QTimer::singleShot(std::clamp(backgroundSeconds, 1, 3600) * 1000, recorder, [recorder] {
-                    recorder->Stop(QStringLiteral("后台隔离测量结束，非可见验收")); QCoreApplication::quit();
+                QTimer::singleShot(std::clamp(backgroundSeconds, 1, 3600) * 1000, recorder, [this, recorder, saveAfter] {
+                    recorder->Stop(QStringLiteral("后台隔离测量结束，非可见验收"));
+                    if (!saveAfter) { QCoreApplication::quit(); return; }
+                    // 停在世界页走一次与 Ctrl+S 相同的原地保存（没有修改也重建），再留 8 秒让保存后的刷新发生完。
+                    bool saved = false;
+                    {
+                        project_->rebuildUnchangedMap_ = true;
+                        const auto restore = qScopeGuard([this] { project_->rebuildUnchangedMap_ = false; });
+                        saved = RunMapSave({}, true, true);
+                    }
+                    QTextStream(stderr) << "WORLD_MEASUREMENT_SAVE: " << (saved ? "ok" : "failed") << '\n';
+                    QTimer::singleShot(8000, recorder, [saved] { QCoreApplication::exit(saved ? 0 : 4); });
                 });
             }
         });

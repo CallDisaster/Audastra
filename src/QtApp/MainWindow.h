@@ -216,8 +216,9 @@ public:
     // （0 通过，4 失败）。
     // sameBackend 为空：D3D11/Vulkan 来回切；为 d3d11 或 vulkan：每一步都按这个后端重启（查句柄增长用）。
     bool EnableRendererRestartProbe(const QString& directory, int roundTrips, int floats, const QString& sameBackend = {});
+    // saveAfter：测量结束后停在世界页原地保存一次打开的地图（写回该文件，只用于副本），再退出。
     bool EnableWorldMeasurement(const QString& newOutputDirectory, int backgroundSeconds = 0, bool cameraTour = false,
-        bool periodicEdits = false);
+        bool periodicEdits = false, bool saveAfter = false);
 
 private:
     void SetupCampaignActions();

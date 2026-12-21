@@ -59,7 +59,8 @@ int main(int argc, char** argv) {
         const auto number = summary + std::string("|operation=open-total|max_gap_us=").size();
         if (std::stoll(text.substr(number)) < 100000 || ticks < 2
             || text.find("|worker|begin/worker-fixture") == std::string::npos
-            || text.find("|ui|begin/open-total") == std::string::npos)
+            || text.find("|ui|begin/open-total") == std::string::npos
+            || text.find("editor_ui_gap=") == std::string::npos) // 上面 120 毫秒的阻塞要逐条写出
             throw std::runtime_error("thread or heartbeat observation differs");
         ConfigureDiagnosticTimings(false);
         DiagnosticTimingEvent("disabled-fixture");

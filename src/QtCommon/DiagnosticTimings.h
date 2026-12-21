@@ -26,6 +26,7 @@ struct HeartbeatState {
     std::int64_t longest = 0;
 };
 inline HeartbeatState heartbeat;
+inline Clock::time_point lastBeat; // 上一次心跳，不分操作（heartbeat 每次操作开始时整体重置）
 inline bool IsUiThread() { return std::this_thread::get_id() == uiThread; }
 inline void Tick() {
     if (!IsUiThread() || heartbeat.operation.empty()) return;
@@ -33,6 +34,14 @@ inline void Tick() {
     heartbeat.longest = (std::max)(heartbeat.longest,
         std::chrono::duration_cast<std::chrono::microseconds>(now - heartbeat.last).count());
     heartbeat.last = now;
+}
+// 每次心跳：离上一次超过 100 毫秒就写一行，供测量逐条列出界面停顿（时刻是停顿结束时）。
+inline void Beat() {
+    const auto now = Clock::now();
+    const auto gap = std::chrono::duration_cast<std::chrono::microseconds>(now - lastBeat).count();
+    lastBeat = now;
+    if (gap >= 100'000)
+        try { std::osyncstream(std::cerr) << "editor_ui_gap=" << Elapsed() << "|gap_us=" << gap << '\n'; } catch (...) {}
 }
 }
 // 启动时解析并发布一次；创建worker前调用。默认关闭，不从worker读取应用参数。
@@ -45,9 +54,10 @@ inline bool DiagnosticTimingsEnabled() noexcept {
 }
 inline void StartDiagnosticHeartbeat(QObject* owner) {
     if (!DiagnosticTimingsEnabled()) return;
+    TimingDetail::lastBeat = TimingDetail::Clock::now();
     auto* timer = new QTimer(owner);
     timer->setTimerType(Qt::PreciseTimer); timer->setInterval(20);
-    QObject::connect(timer, &QTimer::timeout, owner, [] { TimingDetail::Tick(); });
+    QObject::connect(timer, &QTimer::timeout, owner, [] { TimingDetail::Beat(); TimingDetail::Tick(); });
     timer->start();
 }
 // 显式诊断才向stderr写事件；不改变事务、进度文案或异常结果。
