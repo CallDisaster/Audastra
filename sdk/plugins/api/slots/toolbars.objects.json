@@ -1,15 +1,45 @@
 {
   "id": "toolbars.objects",
-  "contract": "1.0.0",
+  "contract": "1.1.0",
   "summary": "物体页头的按钮条。",
   "kind": "toolbar",
   "owner": "core",
-  "open": false,
+  "open": true,
   "groups": [
     {
       "name": "actions",
       "summary": "显示原始字段、游戏目录、批量修改、新建对象。"
+    },
+    {
+      "name": "plugins",
+      "summary": "插件的按钮，摆在内置按钮后面。插件只能放进这一组。"
     }
   ],
-  "context": []
+  "context": [
+    {
+      "name": "object_type",
+      "type": "string",
+      "summary": "对象类型：unit、item、destructable、doodad、ability、buff、upgrade。"
+    },
+    {
+      "name": "object_id",
+      "type": "string",
+      "summary": "目录里的当前对象的 rawcode；没有时没有。"
+    },
+    {
+      "name": "custom",
+      "type": "boolean",
+      "summary": "它是不是自定义对象。"
+    },
+    {
+      "name": "selection_count",
+      "type": "integer",
+      "summary": "目录里选中的对象数。"
+    },
+    {
+      "name": "document_revision",
+      "type": "string",
+      "summary": "点下去时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。"
+    }
+  ]
 }

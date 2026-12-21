@@ -52,19 +52,33 @@ std::string_view LegacyItemGroup(UiSlot slot) {
 } // namespace
 
 bool IsOpenSlot(std::string_view id) noexcept {
-    for (const auto open : {SlotId::kMenuPlugins, SlotId::kContextObjectsItem, SlotId::kContextObjectsTree, SlotId::kContextAssetsItem,
-             SlotId::kContextTriggersTree, SlotId::kContextTriggersNode, SlotId::kPanelsShell})
+    for (const auto open : {SlotId::kMenuPlugins, SlotId::kContextObjectsItem, SlotId::kContextObjectsTree, SlotId::kContextObjectsField,
+             SlotId::kContextAssetsItem, SlotId::kContextTriggersTree, SlotId::kContextTriggersNode, SlotId::kContextTriggersBlueprint,
+             SlotId::kPanelsShell, SlotId::kToolbarTriggers, SlotId::kToolbarObjects, SlotId::kToolbarGameUi, SlotId::kToolbarAssets,
+             SlotId::kToolbarCampaign, SlotId::kToolbarEntities})
         if (id == open) return true;
-    // 世界页的停靠面板（R4 起开放给插件面板，host = world）。
-    return id == UiSlotName(UiSlot::WorldDock);
+    // 世界页的停靠面板（host = world）和工具条。
+    return id == UiSlotName(UiSlot::WorldDock) || id == UiSlotName(UiSlot::WorldToolbar);
 }
+
+namespace {
+
+// 契约版本：0.7.1 对插件开放的页头按钮条（多了 plugins 分组和上下文字段）和两个右键菜单升了次版本，其余没有变过。
+std::string_view ContractOf(std::string_view id) {
+    for (const auto widened : {SlotId::kContextObjectsField, SlotId::kContextTriggersBlueprint, SlotId::kToolbarTriggers,
+             SlotId::kToolbarObjects, SlotId::kToolbarGameUi, SlotId::kToolbarAssets, SlotId::kToolbarCampaign, SlotId::kToolbarEntities})
+        if (id == widened) return "1.1.0";
+    return id == UiSlotName(UiSlot::WorldToolbar) ? "1.1.0" : "1.0.0";
+}
+
+} // namespace
 
 Status DefineCoreSlots(SlotRegistry& registry) {
     const auto define = [&registry](std::string_view id, SlotKind kind, std::initializer_list<std::string_view> groups,
                             std::initializer_list<std::string_view> context = {}) {
         SlotRecord record;
         record.id = std::string(id);
-        record.contract = "1.0.0";
+        record.contract = std::string(ContractOf(id));
         record.kind = kind;
         record.groups = Names(groups);
         record.context = Names(context);
@@ -118,22 +132,29 @@ Status DefineCoreSlots(SlotRegistry& registry) {
         !status.Succeeded()) return status;
 
     // 模块页头的按钮条。分组对应条上用分隔线或弹性空白隔开的几段；控件由各模块自己建，按这里的清单摆。
+    // 最后一组 plugins 留给插件的按钮，摆在内置按钮后面。
     if (auto status = define(SlotId::kToolbarTriggers, SlotKind::Toolbar,
-            {SlotGroup::kBarTriggersStatement, SlotGroup::kBarTriggersEdit, SlotGroup::kBarTriggersLibrary});
+            {SlotGroup::kBarTriggersStatement, SlotGroup::kBarTriggersEdit, SlotGroup::kBarTriggersLibrary, SlotGroup::kBarPlugins},
+            {"trigger_id", "document_revision"});
         !status.Succeeded()) return status;
     if (auto status = define(SlotId::kToolbarTriggersExplorer, SlotKind::Toolbar, {SlotGroup::kBarExplorerNew});
         !status.Succeeded()) return status;
-    if (auto status = define(SlotId::kToolbarObjects, SlotKind::Toolbar, {SlotGroup::kBarObjectsActions});
+    if (auto status = define(SlotId::kToolbarObjects, SlotKind::Toolbar, {SlotGroup::kBarObjectsActions, SlotGroup::kBarPlugins},
+            {"object_type", "object_id", "custom", "selection_count", "document_revision"});
         !status.Succeeded()) return status;
     if (auto status = define(SlotId::kToolbarGameUi, SlotKind::Toolbar,
-            {SlotGroup::kBarGameUiPreview, SlotGroup::kBarGameUiView, SlotGroup::kBarGameUiAuthoring, SlotGroup::kBarGameUiLibrary});
+            {SlotGroup::kBarGameUiPreview, SlotGroup::kBarGameUiView, SlotGroup::kBarGameUiAuthoring, SlotGroup::kBarGameUiLibrary,
+                SlotGroup::kBarPlugins},
+            {"document_revision"});
         !status.Succeeded()) return status;
-    if (auto status = define(SlotId::kToolbarAssets, SlotKind::Toolbar, {SlotGroup::kBarAssetsActions});
+    if (auto status = define(SlotId::kToolbarAssets, SlotKind::Toolbar, {SlotGroup::kBarAssetsActions, SlotGroup::kBarPlugins},
+            {"folder", "document_revision"});
         !status.Succeeded()) return status;
     if (auto status = define(SlotId::kToolbarCampaign, SlotKind::Toolbar,
-            {SlotGroup::kBarCampaignFile, SlotGroup::kBarCampaignShared});
+            {SlotGroup::kBarCampaignFile, SlotGroup::kBarCampaignShared, SlotGroup::kBarPlugins});
         !status.Succeeded()) return status;
-    if (auto status = define(SlotId::kToolbarEntities, SlotKind::Toolbar, {SlotGroup::kBarEntitiesActions});
+    if (auto status = define(SlotId::kToolbarEntities, SlotKind::Toolbar, {SlotGroup::kBarEntitiesActions, SlotGroup::kBarPlugins},
+            {"document_revision"});
         !status.Succeeded()) return status;
     // 外壳的停靠面板（诊断、修改、助手）。
     if (auto status = define(SlotId::kPanelsShell, SlotKind::Panel, {SlotGroup::kPanelBottom, SlotGroup::kPanelRight});
@@ -145,9 +166,10 @@ Status DefineCoreSlots(SlotRegistry& registry) {
              UiSlot::WorldToolbar, UiSlot::ObjectFieldAction}) {
         SlotRecord record;
         record.id = std::string(UiSlotName(slot));
-        record.contract = "1.0.0";
+        record.contract = std::string(ContractOf(record.id));
         record.kind = LegacyKind(slot);
         record.groups = LegacyGroups(slot);
+        if (slot == UiSlot::WorldToolbar) record.context = Names({"document_revision"});
         record.open = IsOpenSlot(record.id);
         if (auto status = registry.Define(std::move(record)); !status.Succeeded()) return status;
     }

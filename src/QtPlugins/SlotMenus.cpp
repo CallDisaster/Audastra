@@ -3,7 +3,9 @@
 #include "War3MapCore/Plugins/CoreSlots.h"
 
 #include <QAction>
+#include <QBoxLayout>
 #include <QMenu>
+#include <QPushButton>
 
 #include <utility>
 
@@ -26,7 +28,7 @@ Status SlotMenus::AddAction(std::string_view slot, std::string_view group, int o
     item.title = action->text().toStdString();
     item.objectName = action->objectName().toStdString();
     item.command = std::string(command);
-    return Add(slot, pluginId, std::move(id), std::move(item), Binding{action, {}});
+    return Add(slot, pluginId, std::move(id), std::move(item), Binding{action, {}, {}});
 }
 
 Status SlotMenus::AddBuilder(std::string_view slot, std::string_view group, int order, std::string id, Build build,
@@ -35,12 +37,71 @@ Status SlotMenus::AddBuilder(std::string_view slot, std::string_view group, int 
         return Status::Failure("Plugins", "SLOT_ITEM_ACTION_MISSING", "“" + id + "”没有给出建菜单项的函数。");
     describe.group = std::string(group);
     describe.order = order;
-    return Add(slot, pluginId, std::move(id), std::move(describe), Binding{nullptr, std::move(build)});
+    return Add(slot, pluginId, std::move(id), std::move(describe), Binding{nullptr, std::move(build), {}});
+}
+
+Status SlotMenus::AddButton(std::string_view slot, std::string_view group, int order, std::string id, Button button,
+    Plugins::SlotItem describe, std::string_view pluginId) {
+    if (!button.run)
+        return Status::Failure("Plugins", "SLOT_ITEM_ACTION_MISSING", "“" + id + "”没有给出按钮要做的事。");
+    describe.group = std::string(group);
+    describe.order = order;
+    Binding binding;
+    binding.button = std::make_shared<const Button>(std::move(button));
+    auto status = Add(slot, pluginId, std::move(id), std::move(describe), std::move(binding));
+    if (status.Succeeded()) SyncBars();
+    return status;
+}
+
+SlotMenus::PlaceButton SlotMenus::PlaceAfter(QBoxLayout* layout, QWidget* anchor) {
+    return [layout, anchor](QPushButton* button, QPushButton* previous) {
+        layout->insertWidget(layout->indexOf(previous ? previous : anchor) + 1, button);
+    };
+}
+
+void SlotMenus::ShowButtons(std::string_view slot, QWidget* owner, std::function<SlotContext()> context, PlaceButton place) {
+    bars_.push_back(ButtonBar{std::string(slot), owner, std::move(context), std::move(place), {}});
+    SyncButtons(bars_.back());
+}
+
+void SlotMenus::SyncBars() {
+    std::erase_if(bars_, [](const ButtonBar& bar) { return bar.owner.isNull(); });
+    for (auto& bar : bars_) SyncButtons(bar);
+}
+
+void SlotMenus::SyncButtons(ButtonBar& bar) {
+    if (bar.owner.isNull()) return;
+    std::map<std::pair<std::string, std::string>, QPointer<QPushButton>> wanted;
+    QPushButton* previous = nullptr;
+    for (const auto& entry : registry_.Ordered(bar.slot)) {
+        const auto found = bindings_.find(Key{bar.slot, entry.pluginId, entry.id});
+        if (found == bindings_.end() || !found->second.button) continue;
+        const std::pair key{entry.pluginId, entry.id};
+        if (const auto shown = bar.shown.find(key); shown != bar.shown.end() && shown->second) {
+            previous = shown->second;
+            wanted.emplace(key, shown->second);
+            continue;
+        }
+        const auto definition = found->second.button;
+        auto* button = new QPushButton(definition->text, bar.owner);
+        button->setObjectName(definition->objectName);
+        if (!definition->toolTip.isEmpty()) button->setToolTip(definition->toolTip);
+        QObject::connect(button, &QPushButton::clicked, button, [definition, context = bar.context] {
+            definition->run(context ? context() : SlotContext{});
+        });
+        if (bar.place) bar.place(button, previous);
+        previous = button;
+        wanted.emplace(key, button);
+    }
+    for (auto& [key, button] : bar.shown)
+        if (button && !wanted.contains(key)) { button->hide(); button->deleteLater(); }
+    bar.shown = std::move(wanted);
 }
 
 void SlotMenus::RemovePlugin(std::string_view pluginId) {
     registry_.RemovePlugin(pluginId);
     std::erase_if(bindings_, [&](const auto& pair) { return std::get<1>(pair.first) == pluginId; });
+    SyncBars();
 }
 
 int SlotMenus::Populate(QMenu& menu, std::string_view slot, const SlotContext& context) const {
@@ -52,7 +113,8 @@ int SlotMenus::Populate(QMenu& menu, std::string_view slot, const SlotContext& c
         if (found == bindings_.end()) continue;
         const qsizetype before = menu.actions().size();
         if (found->second.action) menu.addAction(found->second.action);
-        else found->second.build(menu, context);
+        else if (found->second.build) found->second.build(menu, context);
+        else continue;
         const QList<QAction*> actions = menu.actions();
         if (actions.size() <= before) continue;
         // 分隔线按“加进来的项”算，不看当时显不显示：固定菜单里的项以后可能再显示出来，

@@ -326,6 +326,8 @@ void ObjectModule::BuildPage() {
     bar.Add("createObject", createObjectButton_);
     connect(createObjectButton_, &QPushButton::clicked, this, &ObjectModule::CreateNewCustomObject);
     (void)bar.Fill([toolbar](QWidget* widget) { toolbar->addWidget(widget); });
+    slotMenus_.Get().ShowButtons(Plugins::SlotId::kToolbarObjects, commandBar, [this] { return ObjectTreeContext(); },
+        QtPlugins::SlotMenus::PlaceAfter(toolbar, createObjectButton_));
     layout->addWidget(commandBar);
 
     objectCategories_ = new QListWidget;

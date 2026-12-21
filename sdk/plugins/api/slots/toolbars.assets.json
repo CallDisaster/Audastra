@@ -1,15 +1,30 @@
 {
   "id": "toolbars.assets",
-  "contract": "1.0.0",
+  "contract": "1.1.0",
   "summary": "资源页头的按钮条。",
   "kind": "toolbar",
   "owner": "core",
-  "open": false,
+  "open": true,
   "groups": [
     {
       "name": "actions",
       "summary": "导入、新建文件夹、重命名、删除。"
+    },
+    {
+      "name": "plugins",
+      "summary": "插件的按钮，摆在内置按钮后面。插件只能放进这一组。"
     }
   ],
-  "context": []
+  "context": [
+    {
+      "name": "folder",
+      "type": "string",
+      "summary": "正在显示的文件夹；地图根目录为空。"
+    },
+    {
+      "name": "document_revision",
+      "type": "string",
+      "summary": "点下去时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。"
+    }
+  ]
 }

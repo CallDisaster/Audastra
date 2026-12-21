@@ -5112,6 +5112,44 @@ void WorldModuleTests::MapPickOffersObjectsWithoutSelecting() {
     broker.Cancel(Broker::End::Cancelled);
     QVERIFY(!module.MapPickTargetable(tree));
 
+    // 也接受地面点的请求（插件的 pick）：点到可接受的对象时对象优先，空处交出坐标。
+    std::vector<std::array<double, 2>> points;
+    ended.reset();
+    Broker::Request mixed;
+    mixed.subject = QStringLiteral("区域、地面位置");
+    mixed.categories = {Services::WorldCategory::Region};
+    mixed.offer = [&](const Services::WorldObjectId& id) {
+        offered.push_back(id);
+        return Broker::OfferResult{Broker::Verdict::Reject, QStringLiteral("不是这个区域")};
+    };
+    mixed.offerPoint = [&](double x, double y, std::optional<double>) {
+        points.push_back({x, y});
+        return Broker::OfferResult{Broker::Verdict::Accept, {}};
+    };
+    mixed.finished = [&](Broker::End end, const QString&) { ended = end; };
+    (void)broker.Begin(std::move(mixed));
+    const auto offeredByObject = offered.size();
+    emit viewport->GroundClicked(0, 0, 0);
+    QCOMPARE(offered.size(), offeredByObject + 1);
+    QVERIFY(points.empty() && broker.Active());
+    emit viewport->GroundClicked(2000, -1500, 0);
+    QVERIFY(points.size() == 1 && points[0][0] == 2000 && points[0][1] == -1500);
+    QVERIFY(ended == Broker::End::Picked && !module.MapPicking());
+
+    // 插件标记画进叠加线，空列表清掉；各插件互不影响。
+    const auto plain = viewport->OverlayLineCount();
+    module.SetPluginMarkers(QStringLiteral("one"), {{Plugins::WorldMarker::Kind::Circle, {{0, 0}}, 64, {1, 0, 0}},
+        {Plugins::WorldMarker::Kind::Line, {{0, 0}, {128, 0}}, 0, {1, 0, 0}}});
+    const auto withOne = viewport->OverlayLineCount();
+    QVERIFY(withOne > plain);
+    module.SetPluginMarkers(QStringLiteral("two"), {{Plugins::WorldMarker::Kind::Cross, {{0, 0}}, 32, {0, 1, 0}},
+        {Plugins::WorldMarker::Kind::Rect, {{-32, -32}, {32, 32}}, 0, {0, 1, 0}}});
+    QVERIFY(viewport->OverlayLineCount() > withOne);
+    module.SetPluginMarkers(QStringLiteral("one"), {});
+    QVERIFY(viewport->OverlayLineCount() > plain && viewport->OverlayLineCount() < withOne + 6);
+    module.SetPluginMarkers(QStringLiteral("two"), {});
+    QCOMPARE(viewport->OverlayLineCount(), plain);
+
     // Esc 取消，选择恢复。
     begin();
     QCOMPARE(selectedRows(), 0);

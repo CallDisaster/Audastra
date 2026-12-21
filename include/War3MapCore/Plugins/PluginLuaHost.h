@@ -56,6 +56,8 @@ struct PluginLuaServices {
     std::function<Status(std::string_view valueJson)> mapSettingsSet;
     // 待保存的地图成员的字节（没有这个成员时为空）。只有保存检查给，其他场合插件调到时直接报错。
     std::function<Result<std::optional<std::string>>(std::string_view member)> saveRead;
+    // 换掉这个插件画在世界页里的全部标记；参数是标记列表的 JSON（见 WorldMarkers.h）。
+    std::function<Status(std::string_view markersJson)> worldMarkersSet;
 };
 
 // 操作出现在哪：菜单、右键菜单或按钮条的插槽 id（SlotRegistry），分组和组内顺序。宿主再核对插槽存在、对第三方开放。
@@ -64,11 +66,19 @@ struct PluginPlacement {
     int order = 0;
 };
 
+// 先在世界页点选、再执行的操作（操作的 pick）：执行时编辑器切到世界页等作者点，点到的东西放进 ctx.pick。
+struct PluginPick {
+    std::vector<std::string> kinds;  // point、units、doodads、regions、cameras
+    std::string hint;                // 提示里的“在地图中选择……”；空的用种类的名字
+    bool keep = false;               // 执行成功后继续等下一次点选，直到按 Esc 或换工具
+};
+
 struct PluginOperator {
     std::string id;  // 插件内 id；命令面板里是 <插件 id>.<id>
     std::string title, description, shortcut;
     std::vector<PluginPlacement> placements;
     bool hasPoll = false;
+    std::optional<PluginPick> pick;
     // 清单 contributes.commands 声明的命令：执行时调 main.lua 返回表里的这个函数；用 operators.register 登记的为空。
     std::string handler;
 };

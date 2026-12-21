@@ -1,10 +1,10 @@
 {
   "id": "world.toolbar",
-  "contract": "1.0.0",
+  "contract": "1.1.0",
   "summary": "世界页工具条。沿用旧名，以后统一改名时升契约版本。",
   "kind": "toolbar",
   "owner": "core",
-  "open": false,
+  "open": true,
   "groups": [
     {
       "name": "tools",
@@ -16,7 +16,7 @@
     },
     {
       "name": "extensions",
-      "summary": "插件加的控件。"
+      "summary": "插件加的控件。插件只能放进这一组。"
     },
     {
       "name": "animation",
@@ -27,5 +27,11 @@
       "summary": "重置视角、大纲、属性（靠右）。"
     }
   ],
-  "context": []
+  "context": [
+    {
+      "name": "document_revision",
+      "type": "string",
+      "summary": "点下去时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。"
+    }
+  ]
 }

@@ -27,6 +27,7 @@ add_library(War3MapPlugins STATIC
     OfficialLua.cpp
     PluginSaveLua.cpp
     WarVKPackageCommands.cpp
+    WorldMarkers.cpp
     PluginSettingsSchema.cpp
     PluginMapSettings.cpp)
 add_library(War3MapEditor::Plugins ALIAS War3MapPlugins)

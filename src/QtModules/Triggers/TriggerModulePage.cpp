@@ -126,6 +126,11 @@ void TriggerModule::BuildPage() {
         if (group == Plugins::SlotGroup::kBarTriggersEdit) commands->addWidget(divider);
         else if (group == Plugins::SlotGroup::kBarTriggersLibrary) commands->addStretch();
     });
+    slotMenus_.Get().ShowButtons(Plugins::SlotId::kToolbarTriggers, commandBar, [this] {
+        QtPlugins::SlotContext context{{QStringLiteral("document_revision"), project_.DocumentRevisionText()}};
+        if (displayedTrigger_ != 0) context.insert(QStringLiteral("trigger_id"), static_cast<qulonglong>(displayedTrigger_));
+        return context;
+    }, QtPlugins::SlotMenus::PlaceAfter(commands, selectUiRoot));
     layout->addWidget(commandBar);
 
     auto* splitter = new QSplitter(page_);

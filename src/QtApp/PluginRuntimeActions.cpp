@@ -55,6 +55,11 @@ void MainWindow::LoadUserPlugins() {
         addDockWidget(area, dock);
         dock->show();
     };
+    context.worldPick = worldPick_;
+    context.showWorld = [this] { ActivateModule("world"); };
+    context.worldMarkers = [this](const QString& pluginId, std::vector<War3Map::Plugins::WorldMarker> markers) {
+        if (worldModule_) worldModule_->SetPluginMarkers(pluginId, std::move(markers));
+    };
     pluginRuntime_ = std::make_unique<War3Map::QtApp::PluginRuntime>(std::move(context), this);
     pluginRuntime_->AttachPluginsMenu(pluginsMenu_);
     const auto records = War3Map::QtApp::ScanEditorPlugins();

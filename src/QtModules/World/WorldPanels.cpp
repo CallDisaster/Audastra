@@ -343,10 +343,15 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
         else if (group == Plugins::SlotGroup::kBarWorldPanels) row->addStretch(1);
     });
     for (auto* button : toolbar->findChildren<QPushButton*>()) {
-        button->setProperty("worldFullLabel", button->text());
         if (button->toolTip().isEmpty()) button->setToolTip(button->text());
         button->setMinimumWidth(0);
     }
+    slotMenus_.Get().ShowButtons(Plugins::UiSlotName(Plugins::UiSlot::WorldToolbar), toolbar,
+        [this] { return QtPlugins::SlotContext{{QStringLiteral("document_revision"), project_.DocumentRevisionText()}}; },
+        [this, row](QPushButton* button, QPushButton* previous) {
+            button->setProperty("worldToggle", true); // 与条上的其他按钮同样的外观
+            row->insertWidget(previous ? row->indexOf(previous) + 1 : row->indexOf(animationPlay_), button);
+        });
     layout->addWidget(toolbar);
 }
 

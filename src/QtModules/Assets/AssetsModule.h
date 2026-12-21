@@ -12,6 +12,7 @@
 #include <functional>
 #include <array>
 #include <optional>
+#include <vector>
 
 class QHBoxLayout;
 class QLabel;
@@ -119,6 +120,7 @@ private:
     QPointer<QLabel> toolbarTitle_;
     QPointer<QPushButton> importButton_;
     std::array<QPointer<QPushButton>, 3> secondaryButtons_;
+    std::vector<QPointer<QPushButton>> pluginButtons_;
     QPointer<QToolButton> moreButton_;
     QPointer<QTreeView> tree_;
     QPointer<QTreeView> files_;

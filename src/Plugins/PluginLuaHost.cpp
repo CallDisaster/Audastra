@@ -620,6 +620,24 @@ int HostMapSettingsSet(lua_State* L) {
     return 1;
 }
 
+int HostWorldMarkersSet(lua_State* L) {
+    auto& state = StateOf(L);
+    if (!state.services.worldMarkersSet) return luaL_error(L, "这个环境没有世界页，不能画标记。");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    const auto value = DumpJson(L, ToJson(L, 1, 0));
+    Status status;
+    bool failed = false;
+    try { status = state.services.worldMarkersSet(value); } catch (...) { failed = true; }
+    if (failed || !status.Succeeded()) {
+        const auto message = failed ? std::string("画世界页标记失败。") : FirstMessage(status.diagnostics, "画世界页标记失败。");
+        lua_pushnil(L);
+        lua_pushlstring(L, message.data(), message.size());
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 int HostSaveRead(lua_State* L) {
     auto& state = StateOf(L);
     if (!state.services.saveRead) return luaL_error(L, "audastra.save.read 只能在保存检查里用。");
@@ -694,6 +712,36 @@ void CheckKeys(lua_State* L, const Json& spec, std::initializer_list<std::string
     }
 }
 
+// pick = "point"，或 {kinds = {"units", "doodads"}, hint = "……", keep = true}。
+PluginPick ParsePick(lua_State* L, const Json& value) {
+    PluginPick pick;
+    const auto add = [&](const Json& kind) {
+        static constexpr std::string_view kKinds[] = {"point", "units", "doodads", "regions", "cameras"};
+        if (!kind.is_string() || std::find(std::begin(kKinds), std::end(kKinds), kind.get_ref<const std::string&>()) == std::end(kKinds))
+            DeclareError(L, "pick 的种类只能是 point、units、doodads、regions、cameras。");
+        const auto& name = kind.get_ref<const std::string&>();
+        if (std::find(pick.kinds.begin(), pick.kinds.end(), name) == pick.kinds.end()) pick.kinds.push_back(name);
+    };
+    if (value.is_string()) {
+        add(value);
+    } else if (value.is_object()) {
+        CheckKeys(L, value, {"kinds", "hint", "keep"}, "pick");
+        const auto kinds = value.find("kinds");
+        if (kinds == value.end() || !(kinds->is_string() || (kinds->is_array() && !kinds->empty())))
+            DeclareError(L, "pick 要写 kinds：要点什么。");
+        if (kinds->is_string()) add(*kinds);
+        else for (const auto& kind : *kinds) add(kind);
+        pick.hint = StringField(L, value, "hint", 60, false);
+        if (const auto keep = value.find("keep"); keep != value.end() && !keep->is_null()) {
+            if (!keep->is_boolean()) DeclareError(L, "pick 的 keep 必须是布尔值。");
+            pick.keep = keep->get<bool>();
+        }
+    } else {
+        DeclareError(L, "pick 写成种类名，或 {kinds, hint, keep}。");
+    }
+    return pick;
+}
+
 PluginPlacement ParsePlacement(lua_State* L, const Json& item) {
     PluginPlacement placement;
     if (item.is_string()) {
@@ -733,7 +781,7 @@ int HostDeclare(lua_State* L) {
     const auto spec = ToJson(L, 2, 0);
     if (!spec.is_object()) return luaL_error(L, "登记内容必须是键值表。");
     if (kind == "operator") {
-        CheckKeys(L, spec, {"id", "title", "description", "menus", "shortcut", "hasPoll"}, "操作");
+        CheckKeys(L, spec, {"id", "title", "description", "menus", "shortcut", "hasPoll", "pick"}, "操作");
         PluginOperator op;
         op.id = StringField(L, spec, "id", 48, true);
         if (!IsLocalId(op.id)) return luaL_error(L, "操作 id 只能用小写字母、数字、- 和 _，以字母开头：%s", op.id.c_str());
@@ -747,6 +795,7 @@ int HostDeclare(lua_State* L) {
             if (op.placements.size() > 16) return luaL_error(L, "一个操作最多放在 16 个位置。");
         }
         if (const auto poll = spec.find("hasPoll"); poll != spec.end() && poll->is_boolean()) op.hasPoll = poll->get<bool>();
+        if (const auto pick = spec.find("pick"); pick != spec.end() && !pick->is_null()) op.pick = ParsePick(L, *pick);
         const auto same = [&](const PluginOperator& other) { return other.id == op.id; };
         if (std::any_of(state.operators.begin(), state.operators.end(), same))
             return luaL_error(L, "操作 id 重复：%s", op.id.c_str());
@@ -891,6 +940,7 @@ audastra.format = { shortest = host.format_shortest, fixed = host.format_fixed, 
 audastra.map_settings = { get = host.map_settings_get, set = host.map_settings_set }
 audastra.selection = { get = host.selection }
 audastra.save = { read = host.save_read }
+audastra.world = { set_markers = host.world_markers_set }
 audastra.tools = { call = host.call_tool }
 
 audastra.events = {}
@@ -992,6 +1042,7 @@ void PushHostTable(lua_State* L, State& state) {
         {"log", HostLog}, {"notify", HostNotify}, {"call_tool", HostCallTool}, {"setting_get", HostSettingGet},
         {"setting_set", HostSettingSet}, {"selection", HostSelection}, {"read", HostRead}, {"declare", HostDeclare},
         {"map_settings_get", HostMapSettingsGet}, {"map_settings_set", HostMapSettingsSet}, {"save_read", HostSaveRead},
+        {"world_markers_set", HostWorldMarkersSet},
         {"state_get", HostStateGet},
         {"state_set", HostStateSet}, {"format_shortest", HostFormatShortest}, {"format_fixed", HostFormatFixed},
         {"format_parse_fixed", HostFormatParseFixed}, {"format_jass_string", HostFormatJassString}};

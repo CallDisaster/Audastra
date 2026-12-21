@@ -21,6 +21,7 @@
 #include "War3MapCore/Services/CommandRegistry.h"
 #include "McpServer.h"
 #include "SlotMenus.h"
+#include "WorldPickBroker.h"
 
 #include <optional>
 #include <string_view>
@@ -273,6 +274,13 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
             post.title = (raw->name + QStringLiteral("：") + Text(title)).toStdString();
             post.text = std::string(text);
             context_.notify(post);
+        };
+        load.services.worldMarkersSet = [this, raw](std::string_view json) -> Status {
+            if (!context_.worldMarkers) return Status::Failure("Plugins", "PLUGIN_WORLD_MARKERS_UNAVAILABLE", "没有世界页，不能画标记。");
+            auto markers = Plugins::ParseWorldMarkers(json);
+            if (!markers.Succeeded() || !markers.value) return {std::move(markers.diagnostics)};
+            context_.worldMarkers(raw->id, std::move(*markers.value));
+            return Status::Ok();
         };
         load.services.settingGet = [](std::string_view key) -> std::optional<std::string> {
             const auto value = QSettings().value(Text(key));
@@ -532,11 +540,24 @@ void PluginRuntime::Activate(Plugin& plugin) {
         if (!context_.menus) continue;
         for (const auto& placement : op.placements) {
             const auto* slot = context_.menus->Registry().Find(placement.slot);
-            if (!slot || !slot->record.open || (slot->record.kind != Plugins::SlotKind::Menu && slot->record.kind != Plugins::SlotKind::ContextMenu)) {
+            const bool toolbar = slot && slot->record.kind == Plugins::SlotKind::Toolbar;
+            if (!slot || !slot->record.open || (!toolbar && slot->record.kind != Plugins::SlotKind::Menu
+                    && slot->record.kind != Plugins::SlotKind::ContextMenu)) {
                 Log(plugin.id, QStringLiteral("warning"), tr("操作 %1 放不进 %2：这个位置不存在或不对插件开放。").arg(opId, Text(placement.slot)));
                 continue;
             }
             auto group = placement.group;
+            if (toolbar) {
+                // 按钮条上插件只有自己的一组，不插到内置按钮中间。
+                const std::string own(placement.slot == Plugins::UiSlotName(Plugins::UiSlot::WorldToolbar)
+                    ? Plugins::SlotGroup::kBarWorldExtensions : Plugins::SlotGroup::kBarPlugins);
+                if (!group.empty() && group != own) {
+                    Log(plugin.id, QStringLiteral("warning"), tr("操作 %1 放不进 %2：按钮条上的分组只能写 %3 或不写。")
+                        .arg(opId, Text(placement.slot), Text(own)));
+                    continue;
+                }
+                group = own;
+            }
             if (group.empty() && !slot->record.groups.empty()) group = slot->record.groups.back();
             Plugins::SlotItem describe;
             describe.title = op.title;
@@ -547,16 +568,28 @@ void PluginRuntime::Activate(Plugin& plugin) {
             const bool hasPoll = op.hasPoll;
             const auto title = Text(op.title);
             const auto objectName = Text(describe.objectName);
-            const auto status = context_.menus->AddBuilder(placement.slot, group, placement.order, op.id,
-                [this, raw, opId, slotId, hasPoll, title, objectName](QMenu& menu, const QtPlugins::SlotContext& slotContext) {
-                    auto context = QJsonObject::fromVariantMap(slotContext);
-                    context.insert(QStringLiteral("source"), QStringLiteral("menu"));
-                    context.insert(QStringLiteral("slot"), slotId);
-                    if (hasPoll) {
+            const auto from = [slotId](const QtPlugins::SlotContext& slotContext, const QString& source) {
+                auto context = QJsonObject::fromVariantMap(slotContext);
+                context.insert(QStringLiteral("source"), source);
+                context.insert(QStringLiteral("slot"), slotId);
+                return context;
+            };
+            const auto status = toolbar ? context_.menus->AddButton(placement.slot, group, placement.order, op.id,
+                {title, op.description.empty() ? tr("%1（插件 %2）").arg(title, plugin.name) : Text(op.description), objectName,
+                    [this, raw, opId, hasPoll, title, from](const QtPlugins::SlotContext& slotContext) {
+                        const auto context = from(slotContext, QStringLiteral("toolbar"));
                         if (raw->host->Busy()) return;
-                        const auto polled = raw->host->PollOperator(opId.toStdString(), Compact(context));
-                        if (!polled.value || !*polled.value) return;
-                    }
+                        // 按钮一直在条上，点了才问能不能用。
+                        if (!OperatorAvailable(*raw, opId, hasPoll, context)) {
+                            NotifyOperator(*raw, opId, Plugins::NotificationLevel::Info, title, tr("现在不能用。"));
+                            return;
+                        }
+                        QTimer::singleShot(0, this, [this, raw, opId, context]() { ExecuteOperator(*raw, opId, context); });
+                    }}, describe, pluginId)
+                : context_.menus->AddBuilder(placement.slot, group, placement.order, op.id,
+                [this, raw, opId, hasPoll, title, objectName, from](QMenu& menu, const QtPlugins::SlotContext& slotContext) {
+                    const auto context = from(slotContext, QStringLiteral("menu"));
+                    if (!OperatorAvailable(*raw, opId, hasPoll, context)) return;
                     auto* action = menu.addAction(title);
                     action->setObjectName(objectName);
                     QObject::connect(action, &QAction::triggered, this, [this, raw, opId, context]() {
@@ -694,6 +727,12 @@ QString PluginRuntime::RolledBackNote(bool lost, bool changed) const {
 
 void PluginRuntime::ExecuteOperator(Plugin& plugin, const QString& operatorId, QJsonObject context) {
     if (plugin.host->Busy()) return;
+    const auto& operators = plugin.host->Operators();
+    const auto declared = std::find_if(operators.begin(), operators.end(), [&](const auto& op) { return Text(op.id) == operatorId; });
+    if (declared != operators.end() && declared->pick && !context.contains(QStringLiteral("pick"))) {
+        StartPick(plugin, operatorId, *declared->pick, std::move(context));
+        return;
+    }
     toolsChanged_ = false;
     const auto mark = MarkUndo();
     ++writeDepth_;
@@ -704,15 +743,7 @@ void PluginRuntime::ExecuteOperator(Plugin& plugin, const QString& operatorId, Q
         const bool lost = mark.Unrecoverable();
         changed = mark.Rollback();
         const auto message = executed.diagnostics.empty() ? tr("插件操作失败。") : Text(executed.diagnostics.front().message);
-        if (context_.notify) {
-            Plugins::NotificationPost post;
-            post.source = "plugin:" + plugin.id.toStdString();
-            post.key = "plugin.operator." + operatorId.toStdString();
-            post.level = Plugins::NotificationLevel::Error;
-            post.title = tr("%1：操作失败").arg(plugin.name).toStdString();
-            post.text = (message + RolledBackNote(lost, changed)).toStdString();
-            context_.notify(post);
-        }
+        NotifyOperator(plugin, operatorId, Plugins::NotificationLevel::Error, tr("操作失败"), message + RolledBackNote(lost, changed));
     } else {
         // 撤销历史里写成“插件名·操作名：…”，分得清是哪次操作。
         QString title = operatorId;
@@ -723,6 +754,86 @@ void PluginRuntime::ExecuteOperator(Plugin& plugin, const QString& operatorId, Q
     if ((changed || toolsChanged_) && context_.afterEdit) context_.afterEdit();
     toolsChanged_ = false;
     RedrawPanels(plugin);
+    // 连续点选：成功以后接着等下一个，直到作者按 Esc 或换工具；这中间别处已经开始了点选就让给它。
+    if (executed.Succeeded() && declared != operators.end() && declared->pick && declared->pick->keep
+        && context_.worldPick && !context_.worldPick->Active()) {
+        context.remove(QStringLiteral("pick"));
+        StartPick(plugin, operatorId, *declared->pick, std::move(context));
+    }
+}
+
+void PluginRuntime::NotifyOperator(const Plugin& plugin, const QString& operatorId, Plugins::NotificationLevel level,
+    const QString& title, const QString& text) {
+    if (!context_.notify) return;
+    Plugins::NotificationPost post;
+    post.source = "plugin:" + plugin.id.toStdString();
+    post.key = "plugin.operator." + operatorId.toStdString();
+    post.level = level;
+    post.title = (plugin.name + QStringLiteral("：") + title).toStdString();
+    post.text = text.toStdString();
+    context_.notify(post);
+}
+
+bool PluginRuntime::OperatorAvailable(Plugin& plugin, const QString& operatorId, bool hasPoll, const QJsonObject& context) {
+    if (!hasPoll) return true;
+    if (plugin.host->Busy()) return false;
+    const auto polled = plugin.host->PollOperator(operatorId.toStdString(), Compact(context));
+    return polled.value && *polled.value;
+}
+
+void PluginRuntime::StartPick(Plugin& plugin, const QString& operatorId, const Plugins::PluginPick& pick, QJsonObject context) {
+    using Broker = QtProject::WorldPickBroker;
+    if (!context_.worldPick || !context_.worldPick->HasServer()) {
+        NotifyOperator(plugin, operatorId, Plugins::NotificationLevel::Warning, tr("不能点选"), tr("世界页还没有准备好。"));
+        return;
+    }
+    const auto picked = std::make_shared<QJsonObject>();
+    Broker::Request request;
+    QStringList names;
+    const auto wants = [&](std::string_view kind) { return std::find(pick.kinds.begin(), pick.kinds.end(), kind) != pick.kinds.end(); };
+    using Services::WorldCategory;
+    if (wants("units")) { names << tr("单位或物品"); request.categories.insert(request.categories.end(), {WorldCategory::Unit, WorldCategory::Item}); }
+    if (wants("doodads")) {
+        names << tr("装饰物或可破坏物");
+        request.categories.insert(request.categories.end(), {WorldCategory::Doodad, WorldCategory::Destructable});
+    }
+    if (wants("regions")) { names << tr("区域"); request.categories.push_back(WorldCategory::Region); }
+    if (wants("cameras")) { names << tr("镜头"); request.categories.push_back(WorldCategory::Camera); }
+    if (wants("point")) {
+        names << tr("地面位置");
+        request.offerPoint = [picked](double x, double y, std::optional<double> z) -> Broker::OfferResult {
+            *picked = {{QStringLiteral("kind"), QStringLiteral("point")}, {QStringLiteral("x"), x}, {QStringLiteral("y"), y}};
+            if (z) picked->insert(QStringLiteral("z"), *z);
+            return {Broker::Verdict::Accept, {}};
+        };
+    }
+    request.subject = pick.hint.empty() ? names.join(QStringLiteral("、")) : Text(pick.hint);
+    request.offer = [picked](const Services::WorldObjectId& id) -> Broker::OfferResult {
+        // 字段和 entities_query 的行对得上：kind 是它的查询种类，source_index 是它在文件里的序号。
+        std::visit([&](const auto& value) {
+            using Value = std::decay_t<decltype(value)>;
+            picked->insert(QStringLiteral("source_index"), static_cast<qint64>(value.index));
+            if constexpr (std::is_same_v<Value, MapData::PlacementId>) {
+                picked->insert(QStringLiteral("kind"), value.file == MapData::PlacementFile::Units ? QStringLiteral("units") : QStringLiteral("doodads"));
+                picked->insert(QStringLiteral("rawcode"), Text(value.rawcode));
+                picked->insert(QStringLiteral("creation_number"), value.creationId);
+            } else if constexpr (std::is_same_v<Value, MapData::RegionId> || std::is_same_v<Value, MapData::CameraId>) {
+                picked->insert(QStringLiteral("kind"), std::is_same_v<Value, MapData::RegionId> ? QStringLiteral("regions") : QStringLiteral("cameras"));
+                picked->insert(QStringLiteral("name"), Text(value.name));
+            }
+        }, id);
+        return {Broker::Verdict::Accept, {}};
+    };
+    const QPointer<PluginRuntime> self(this);
+    Plugin* raw = &plugin;
+    request.finished = [self, raw, operatorId, context = std::move(context), picked](Broker::End end, const QString&) mutable {
+        if (!self || end != Broker::End::Picked) return;
+        context.insert(QStringLiteral("pick"), *picked);
+        // 等世界页退出点选模式再执行。
+        QTimer::singleShot(0, self.data(), [self, raw, operatorId, context] { if (self) self->ExecuteOperator(*raw, operatorId, context); });
+    };
+    if (context_.showWorld) context_.showWorld();
+    (void)context_.worldPick->Begin(std::move(request));
 }
 
 void PluginRuntime::RegisterAgentTools(LiveEditorTools& tools) {

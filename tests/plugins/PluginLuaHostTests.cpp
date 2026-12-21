@@ -1,5 +1,6 @@
 // 插件的受限 Lua 宿主（PluginLuaHost）：登记、调用、值的转换、require 只读快照、沙盒逃逸、预算（含 C 里的模式匹配）。
 #include "War3MapCore/Plugins/PluginLuaHost.h"
+#include "War3MapCore/Plugins/WorldMarkers.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/PluginState.h"
 #include "War3MapCore/Plugins/PluginToolPaths.h"
@@ -7,8 +8,10 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -71,6 +74,7 @@ struct Fixture {
     std::vector<std::string> logs;
     std::vector<std::string> notices;
     std::map<std::string, std::string, std::less<>> settings;
+    std::vector<WorldMarker> markers;
     PluginLuaHost* host = nullptr;
     std::function<Result<std::string>(std::string_view, std::string_view)> tool;
 
@@ -95,6 +99,12 @@ struct Fixture {
         };
         services.settingSet = [this](std::string_view key, std::string_view value) {
             settings[std::string(key)] = std::string(value);
+            return Status::Ok();
+        };
+        services.worldMarkersSet = [this](std::string_view json) {
+            auto parsed = ParseWorldMarkers(json);
+            if (!parsed.Succeeded() || !parsed.value) return Status{parsed.diagnostics};
+            markers = std::move(*parsed.value);
             return Status::Ok();
         };
         services.selection = [] { return std::string(R"({"module":"objects","ids":["hfoo"]})"); };
@@ -878,6 +888,92 @@ audastra.operators.register{ id = "bad", title = "传错", execute = function(ct
     Require(!refused.Succeeded() && Codes(refused.diagnostics).find("mapSettings") != std::string::npos, "没有地图设置：" + Codes(refused.diagnostics));
 }
 
+// 操作的 pick：写法和拒绝。
+void TestOperatorPick() {
+    const auto load = [](std::string_view pick) {
+        Fixture fixture;
+        return LoadWith(fixture, {{"lua/main.lua", "audastra.operators.register{ id = \"p\", title = \"x\", pick = " + std::string(pick)
+            + ", execute = function(ctx) return ctx.pick end }\nreturn { count = function() end }"}});
+    };
+    auto simple = load("\"point\"");
+    Require(simple.Succeeded() && simple.value, "种类写成一个名字：" + Codes(simple.diagnostics));
+    const auto one = (*simple.value)->Operators();
+    Require(one[0].pick && one[0].pick->kinds == std::vector<std::string>{"point"} && !one[0].pick->keep && one[0].pick->hint.empty(),
+        "只写种类时其余用默认");
+    Require(!one[1].pick, "清单命令没有 pick");
+    auto full = load("{ kinds = { \"units\", \"doodads\", \"units\" }, hint = \"要替换的树\", keep = true }");
+    Require(full.Succeeded() && full.value, "完整写法：" + Codes(full.diagnostics));
+    const auto two = (*full.value)->Operators();
+    Require(two[0].pick->kinds == std::vector<std::string>{"units", "doodads"} && two[0].pick->keep && two[0].pick->hint == "要替换的树",
+        "种类去重，提示和连续点选");
+    auto passed = (*full.value)->ExecuteOperator("p", R"({"pick":{"kind":"units","source_index":3}})");
+    Require(passed.Succeeded() && *passed.value == R"({"kind":"units","source_index":3})", "点到的东西在 ctx.pick 里");
+    for (const std::string_view bad : {"\"trees\"", "{}", "{ kinds = {} }", "{ kinds = { \"point\" }, keep = 1 }",
+             "{ kinds = { \"point\" }, radius = 3 }", "7"})
+        Require(!load(bad).Succeeded(), "写错的 pick 要拒绝：" + std::string(bad));
+}
+
+// 世界页标记：各种形状、写错时整份拒绝、数量上限；没有世界页的环境调用直接报错。
+void TestWorldMarkers() {
+    const auto parsed = ParseWorldMarkers(R"([{"kind":"circle","x":1,"y":2,"radius":64,"color":"#ff8000"},
+        {"kind":"cross","x":0,"y":0,"radius":32},{"kind":"rect","left":-64,"bottom":-32,"right":64,"top":32},
+        {"kind":"line","points":[{"x":0,"y":0},{"x":10,"y":0},{"x":10,"y":10}]}])");
+    Require(parsed.Succeeded() && parsed.value && parsed.value->size() == 4, "四种标记：" + Codes(parsed.diagnostics));
+    const auto& markers = *parsed.value;
+    Require(markers[0].kind == WorldMarker::Kind::Circle && markers[0].radius == 64 && markers[0].color[0] == 1.0f
+        && std::abs(markers[0].color[1] - 128.0f / 255.0f) < 1e-6f && markers[0].color[2] == 0.0f, "圆和颜色");
+    Require(markers[2].points == std::vector<std::array<float, 2>>{{-64, -32}, {64, 32}} && markers[3].points.size() == 3, "矩形和折线");
+    Require(ParseWorldMarkers("{}").value->empty() && ParseWorldMarkers("[]").value->empty(), "空表清掉全部");
+    for (const std::string_view bad : {"3", "[3]", "[{}]", R"([{"kind":"star"}])", R"([{"kind":"circle","x":1,"y":2}])",
+             R"([{"kind":"circle","x":1,"y":2,"radius":0}])", R"([{"kind":"circle","x":1e9,"y":2,"radius":5}])",
+             R"([{"kind":"circle","x":1,"y":2,"radius":5,"color":"red"}])", R"([{"kind":"circle","x":1,"y":2,"radius":5,"z":1}])",
+             R"([{"kind":"rect","left":1,"bottom":0,"right":0,"top":1}])", R"([{"kind":"line","points":[{"x":0,"y":0}]}])",
+             R"([{"kind":"line","points":[{"x":0,"y":0},[1,2]]}])"}) {
+        const auto result = ParseWorldMarkers(bad);
+        Require(!result.Succeeded() && Codes(result.diagnostics).find("PLUGIN_WORLD_MARKERS_INVALID") != std::string::npos,
+            "写错的标记要拒绝：" + std::string(bad));
+    }
+    const auto many = [](std::size_t count) {
+        Json list = Json::array();
+        for (std::size_t i = 0; i < count; ++i) list.push_back({{"kind", "cross"}, {"x", 0}, {"y", 0}, {"radius", 8}});
+        return ParseWorldMarkers(list.dump());
+    };
+    Require(many(kWorldMarkerLimit).Succeeded() && !many(kWorldMarkerLimit + 1).Succeeded(), "数量上限");
+
+    Fixture fixture;
+    auto host = MustLoad(fixture, {{"lua/main.lua", R"lua(
+audastra.operators.register{ id = "draw", title = "画", execute = function(ctx) return { audastra.world.set_markers(ctx.markers) } end }
+return { count = function() end })lua"}});
+    auto drawn = host->ExecuteOperator("draw", R"({"markers":[{"kind":"cross","x":5,"y":6,"radius":8}]})");
+    Require(drawn.Succeeded() && *drawn.value == "[true]" && fixture.markers.size() == 1, "画上去返回 true");
+    drawn = host->ExecuteOperator("draw", R"({"markers":[{"kind":"cross"}]})");
+    Require(drawn.Succeeded() && fixture.markers.size() == 1, "写错时返回 nil 和原因，原来的标记不动");
+    drawn = host->ExecuteOperator("draw", R"({"markers":{}})");
+    Require(drawn.Succeeded() && fixture.markers.empty(), "空表清掉");
+}
+
+// SDK 示例插件 measure：工具条按钮、连续点选、标记；开图时清空。
+void TestMeasureSample() {
+    auto load = SampleLoad("measure");
+    Fixture fixture;
+    load.services = fixture.Services();
+    auto loaded = PluginLuaHost::Load(std::move(load));
+    Require(loaded.Succeeded() && loaded.value, "测距示例加载：" + Codes(loaded.diagnostics));
+    auto& host = **loaded.value;
+    const auto ops = host.Operators();
+    Require(ops.size() == 2 && ops[0].placements[0].slot == "world.toolbar" && ops[0].pick && ops[0].pick->keep, "工具条按钮和连续点选");
+    const auto usable = [&host] { const auto poll = host.PollOperator("clear", "{}"); return poll.value && *poll.value; };
+    Require(!usable(), "没有点时不能清除");
+    Require(host.ExecuteOperator("add", R"({"pick":{"kind":"point","x":0,"y":0,"z":12}})").Succeeded() && fixture.markers.size() == 1
+        && fixture.notices.empty(), "第一个点只画叉");
+    const auto second = host.ExecuteOperator("add", R"({"pick":{"kind":"point","x":300,"y":400}})");
+    Require(second.Succeeded() && Json::parse(*second.value)["length"] == 500.0 && fixture.markers.size() == 3
+        && fixture.markers[2].kind == WorldMarker::Kind::Line && fixture.notices.size() == 1, "第二个点画出线并报总长");
+    Require(usable() && host.ExecuteOperator("clear", "{}").Succeeded() && fixture.markers.empty() && !usable(), "清除");
+    Require(host.ExecuteOperator("add", R"({"pick":{"kind":"point","x":1,"y":1}})").Succeeded()
+        && host.DispatchEvent("map.opened", "{}").empty() && fixture.markers.empty(), "开图时清空");
+}
+
 int main() {
     const std::pair<const char*, void (*)()> tests[] = {
         {"map-settings", TestMapSettings},
@@ -893,6 +989,9 @@ int main() {
         {"large-panel", TestLargePanel},
         {"sample-plugin", TestSamplePlugin},
         {"sample-world-panel", TestWorldPanelSample},
+        {"operator-pick", TestOperatorPick},
+        {"world-markers", TestWorldMarkers},
+        {"sample-measure", TestMeasureSample},
         {"tool-path-fields", TestToolPathFields},
         {"state-and-format", TestStateAndFormat},
     };

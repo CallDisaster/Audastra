@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "measure",
+  "name": "测距",
+  "description": "在世界页的地面上依次点选，画出折线并算出总长。示范工具条按钮、点选和世界页标记。",
+  "version": "1.0.0",
+  "publisher": "Audastra 示例",
+  "api": "^1.0",
+  "runtimes": {
+    "lua": {
+      "main": "lua/main.lua"
+    }
+  },
+  "permissions": []
+}

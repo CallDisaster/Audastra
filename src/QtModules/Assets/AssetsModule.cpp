@@ -123,6 +123,19 @@ QWidget* AssetsModule::Widget() {
     moreButton_->setMenu(more);
     moreButton_->hide();
     toolbar->addWidget(moreButton_);
+    slotMenus_.Get().ShowButtons(Plugins::SlotId::kToolbarAssets, toolbar_, [this] {
+        return QtPlugins::SlotContext{{QStringLiteral("folder"), folder_}, {QStringLiteral("document_revision"), project_.DocumentRevisionText()}};
+    }, [this, more, place = QtPlugins::SlotMenus::PlaceAfter(toolbar, deleteButton)](QPushButton* control, QPushButton* previous) {
+        place(control, previous);
+        // 窄窗口里和内置的次要按钮一样收进“更多”；按钮随插件移除时，菜单项跟着它一起销毁。
+        std::erase_if(pluginButtons_, [](const auto& button) { return button.isNull(); });
+        pluginButtons_.push_back(control);
+        auto* action = new QAction(control->text(), control);
+        action->setToolTip(control->toolTip());
+        connect(action, &QAction::triggered, control, &QPushButton::click);
+        more->addAction(action);
+        QueueResponsiveLayout();
+    });
     toolbar->addStretch();
     search_ = new QLineEdit(page_);
     search_->setObjectName("assetSearch");
@@ -429,12 +442,19 @@ void AssetsModule::UpdateResponsiveLayout() {
     int expandedWidth = toolbarTitle_->sizeHint().width() + importButton_->sizeHint().width() +
         240 + 12 + 6 * toolbar_->layout()->spacing();
     for (const auto& control : secondaryButtons_) expandedWidth += control->sizeHint().width();
+    for (const auto& control : pluginButtons_)
+        if (control) expandedWidth += control->sizeHint().width() + toolbar_->layout()->spacing();
     const bool compact = toolbar_->width() < expandedWidth;
     bool moveFocus = !compact && moreButton_->hasFocus();
     for (const auto& control : secondaryButtons_) {
         moveFocus = moveFocus || (compact && control->hasFocus());
         control->setVisible(!compact);
     }
+    for (const auto& control : pluginButtons_)
+        if (control) {
+            moveFocus = moveFocus || (compact && control->hasFocus());
+            control->setVisible(!compact);
+        }
     moreButton_->setVisible(compact);
     if (moveFocus) {
         if (compact) moreButton_->setFocus(Qt::OtherFocusReason);

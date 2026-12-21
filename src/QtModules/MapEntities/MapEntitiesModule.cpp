@@ -214,6 +214,8 @@ QWidget* MapEntitiesModule::Widget() {
     bar.Add("add", add);
     bar.Add("deleteSelected", remove);
     (void)bar.Fill([actions](QWidget* widget) { actions->addWidget(widget); });
+    slotMenus_.Get().ShowButtons(Plugins::SlotId::kToolbarEntities, page_,
+        [this] { return QtPlugins::SlotContext{{QStringLiteral("document_revision"), project_.DocumentRevisionText()}}; }, QtPlugins::SlotMenus::PlaceAfter(actions, remove));
     actions->addWidget(filter_, 1);
     actions->addStretch();
     actions->addWidget(rawFields_);

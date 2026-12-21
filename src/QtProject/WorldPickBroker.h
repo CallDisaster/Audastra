@@ -34,6 +34,8 @@ public:
         // 不改状态的预判（如 Services::MapPickCandidates）：世界页只让这些对象被命中，其余让开。为空时只按类别。
         std::function<bool(const Services::WorldObjectId&)> eligible;
         std::function<OfferResult(const Services::WorldObjectId&)> offer;
+        // 给了它就也接受地面上的点（世界坐标；z 是显示地面的高度，点在地形外时没有）。点中可接受的对象时对象优先。
+        std::function<OfferResult(double x, double y, std::optional<double> z)> offerPoint;
         std::function<void(End, const QString& message)> finished;
     };
 
@@ -48,6 +50,8 @@ public:
     std::uint64_t Begin(Request request);
     // 世界页：点到对象。Accept / Abort 结束会话，Reject 继续等待；没有请求时返回 Reject。
     OfferResult Offer(const Services::WorldObjectId& picked);
+    // 世界页：点到地面。请求不接受点时返回 Reject，不改状态。
+    OfferResult OfferPoint(double x, double y, std::optional<double> z);
     // 结束当前请求（serial 非 0 时只结束这一次请求，已被顶替则不动）。
     void Cancel(End reason = End::Cancelled, std::uint64_t serial = 0);
     [[nodiscard]] bool Active() const noexcept { return request_.has_value(); }
@@ -60,6 +64,7 @@ signals:
 
 private:
     void Finish(End end, const QString& message);
+    OfferResult Settle(const std::function<OfferResult()>& offer);
 
     QPointer<QObject> server_;
     std::optional<Request> request_;

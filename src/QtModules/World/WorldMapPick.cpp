@@ -154,6 +154,51 @@ bool WorldModule::OfferMapPick(const std::optional<Services::WorldObjectId>& pic
     return true;
 }
 
+// 请求也接受地面点时交出这一点；返回 false 表示它只要对象，按“点到空处”继续等。
+bool WorldModule::OfferMapPickPoint(double x, double y) {
+    const auto* request = mapPick_ ? mapPick_->Current() : nullptr;
+    if (!request || !request->offerPoint) return false;
+    const auto height = terrain_ ? MapData::SampleGroundHeight(*terrain_, x, y) : std::nullopt;
+    const QPointer<QLabel> status(selectionStatus_);
+    const auto result = mapPick_->OfferPoint(x, y, height ? std::optional<double>(*height) : std::nullopt);
+    if (status && result.verdict == Broker::Verdict::Reject && !result.message.isEmpty()) status->setText(result.message);
+    return true;
+}
+
+void WorldModule::SetPluginMarkers(const QString& pluginId, std::vector<Plugins::WorldMarker> markers) {
+    if (markers.empty()) pluginMarkers_.erase(pluginId);
+    else pluginMarkers_.insert_or_assign(pluginId, PluginMarkers{MapKey(), std::move(markers)});
+    UpdateOverlay();
+}
+
+// 标记只属于画它时的那张地图：换了地图就不再画。
+void WorldModule::AppendPluginMarkers(Render::OverlayLines& lines) {
+    const auto key = MapKey();
+    std::erase_if(pluginMarkers_, [&key](const auto& entry) { return entry.second.mapKey != key; });
+    for (const auto& [plugin, entry] : pluginMarkers_)
+        for (const auto& marker : entry.markers) {
+            const auto& points = marker.points;
+            switch (marker.kind) {
+            case Plugins::WorldMarker::Kind::Circle:
+                Render::AppendGroundCircle(lines, terrain_.get(), points[0][0], points[0][1], marker.radius, marker.color);
+                break;
+            case Plugins::WorldMarker::Kind::Rect:
+                Render::AppendGroundRectangle(lines, terrain_.get(), points[0][0], points[0][1], points[1][0], points[1][1], marker.color);
+                break;
+            case Plugins::WorldMarker::Kind::Line:
+                for (std::size_t i = 1; i < points.size(); ++i)
+                    Render::AppendGroundLine(lines, terrain_.get(), points[i - 1], points[i], marker.color);
+                break;
+            case Plugins::WorldMarker::Kind::Cross: {
+                const auto [x, y] = points[0];
+                Render::AppendGroundLine(lines, terrain_.get(), {x - marker.radius, y}, {x + marker.radius, y}, marker.color);
+                Render::AppendGroundLine(lines, terrain_.get(), {x, y - marker.radius}, {x, y + marker.radius}, marker.color);
+                break;
+            }
+            }
+        }
+}
+
 bool WorldModule::InWorldPage(const QObject* object) const {
     // 浮动出去的面板是独立窗口，但父控件链仍经过世界页（isAncestorOf 在窗口边界停止，不能用）。
     for (const auto* widget = qobject_cast<const QWidget*>(object); widget; widget = widget->parentWidget())

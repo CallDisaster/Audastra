@@ -237,6 +237,7 @@ void WorldModule::SelectBox(const QVector<int>& requests, int modifiers) {
 void WorldModule::SelectGround(double x, double y, int modifiers) {
     const bool picking = MapPicking();
     const auto candidate = AuxiliaryAt(x, y, picking);
+    if (picking && !candidate && OfferMapPickPoint(x, y)) return;
     if (OfferMapPick(candidate)) return;
     (void)SelectObjects(candidate ? std::span(&*candidate, 1) : std::span<const Services::WorldObjectId>{},
         ViewportSelectionMode(Qt::KeyboardModifiers(modifiers)));
@@ -1499,6 +1500,7 @@ void WorldModule::UpdateOverlay() {
     AppendStartLocationOverlay(lines);
     AppendTerrainBlockOverlay(lines);
     const auto* terrain = terrain_.get();
+    AppendPluginMarkers(lines);
     const auto* region = SelectedRegion();
     const auto* camera = SelectedCamera();
     if (region && !worldSelection_.Flags(*selectedRegion_).visible) region = nullptr;

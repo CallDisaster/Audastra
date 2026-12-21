@@ -21,9 +21,18 @@ std::uint64_t WorldPickBroker::Begin(Request request) {
 
 WorldPickBroker::OfferResult WorldPickBroker::Offer(const Services::WorldObjectId& picked) {
     if (!request_ || !request_->offer) return {Verdict::Reject, {}};
+    // 判定回调里可能顶替或取消本次请求，先复制再调用
+    return Settle([offer = request_->offer, picked] { return offer(picked); });
+}
+
+WorldPickBroker::OfferResult WorldPickBroker::OfferPoint(double x, double y, std::optional<double> z) {
+    if (!request_ || !request_->offerPoint) return {Verdict::Reject, {}};
+    return Settle([offer = request_->offerPoint, x, y, z] { return offer(x, y, z); });
+}
+
+WorldPickBroker::OfferResult WorldPickBroker::Settle(const std::function<OfferResult()>& offer) {
     const auto serial = serial_;
-    const auto offer = request_->offer; // 判定回调里可能顶替或取消本次请求，先复制再调用
-    auto result = offer(picked);
+    auto result = offer();
     if (!request_ || serial_ != serial) return result;
     if (result.verdict == Verdict::Accept) Finish(End::Picked, result.message);
     else if (result.verdict == Verdict::Abort) Finish(End::Aborted, result.message);

@@ -134,10 +134,11 @@ void CampaignModule::BuildPage() {
     action(tr("另存为…"), "saveCampaignAs", nullptr, [this] { (void)Save(true); });
     bar.Group(Plugins::SlotGroup::kBarCampaignShared);
     action(tr("应用共享修改"), "applyCampaignShared", "lucide/check", [this] { (void)FlushDraft(); });
-    action(tr("放弃共享草稿"), "discardCampaignShared", "lucide/rotate-ccw", [this] { ReloadShared(); RefreshSettings(); settingsDirty_ = false; emit Changed(); });
+    auto* discard = action(tr("放弃共享草稿"), "discardCampaignShared", "lucide/rotate-ccw", [this] { ReloadShared(); RefreshSettings(); settingsDirty_ = false; emit Changed(); });
     (void)bar.Fill([toolbar](QWidget* widget) { toolbar->addWidget(widget); }, [toolbar](std::string_view group) {
         if (group == Plugins::SlotGroup::kBarCampaignShared) toolbar->addStretch();
     });
+    slotMenus_.Get().ShowButtons(Plugins::SlotId::kToolbarCampaign, page_, {}, QtPlugins::SlotMenus::PlaceAfter(toolbar, discard));
     layout->addLayout(toolbar);
     summary_ = new QLabel(tr("未打开战役"), page_); summary_->setWordWrap(true); summary_->setObjectName("campaignStatus"); layout->addWidget(summary_);
     tabs_ = new QTabWidget(page_); tabs_->setObjectName("campaignTabs"); layout->addWidget(tabs_, 1);

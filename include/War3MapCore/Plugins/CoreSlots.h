@@ -101,6 +101,8 @@ inline constexpr std::string_view kBarCampaignFile = "file";
 inline constexpr std::string_view kBarCampaignShared = "shared";      // 共享数据的应用、放弃（靠右）
 // toolbars.entities
 inline constexpr std::string_view kBarEntitiesActions = "actions";
+// 各页头按钮条共有：插件的按钮（world.toolbar 用它自己的 extensions）
+inline constexpr std::string_view kBarPlugins = "plugins";
 // world.dock、panels.shell：分组是面板默认停靠的一侧；同一侧的第二个起和第一个叠成标签页。
 inline constexpr std::string_view kPanelLeft = "left";
 inline constexpr std::string_view kPanelRight = "right";

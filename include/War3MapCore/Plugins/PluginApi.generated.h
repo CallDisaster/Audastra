@@ -33,10 +33,10 @@ inline constexpr Contract kServices[] = {
 
 inline constexpr Contract kSlots[] = {
     {"contextMenus.assets.item", "1.0.0"},
-    {"contextMenus.objects.field", "1.0.0"},
+    {"contextMenus.objects.field", "1.1.0"},
     {"contextMenus.objects.item", "1.0.0"},
     {"contextMenus.objects.tree", "1.0.0"},
-    {"contextMenus.triggers.blueprint", "1.0.0"},
+    {"contextMenus.triggers.blueprint", "1.1.0"},
     {"contextMenus.triggers.node", "1.0.0"},
     {"contextMenus.triggers.tree", "1.0.0"},
     {"map_settings.section", "1.0.0"},
@@ -49,15 +49,15 @@ inline constexpr Contract kSlots[] = {
     {"panels.shell", "1.0.0"},
     {"settings.map_test", "1.0.0"},
     {"settings.world_effects", "1.0.0"},
-    {"toolbars.assets", "1.0.0"},
-    {"toolbars.campaign", "1.0.0"},
-    {"toolbars.entities", "1.0.0"},
-    {"toolbars.gameUi", "1.0.0"},
-    {"toolbars.objects", "1.0.0"},
-    {"toolbars.triggers", "1.0.0"},
+    {"toolbars.assets", "1.1.0"},
+    {"toolbars.campaign", "1.1.0"},
+    {"toolbars.entities", "1.1.0"},
+    {"toolbars.gameUi", "1.1.0"},
+    {"toolbars.objects", "1.1.0"},
+    {"toolbars.triggers", "1.1.0"},
     {"toolbars.triggers.explorer", "1.0.0"},
     {"world.dock", "1.0.0"},
-    {"world.toolbar", "1.0.0"},
+    {"world.toolbar", "1.1.0"},
 };
 
 inline constexpr Contract kEvents[] = {

@@ -1,10 +1,10 @@
 {
   "id": "contextMenus.triggers.blueprint",
-  "contract": "1.0.0",
+  "contract": "1.1.0",
   "summary": "触发器蓝图画布的右键菜单。",
   "kind": "context_menu",
   "owner": "core",
-  "open": false,
+  "open": true,
   "groups": [
     {
       "name": "insert",

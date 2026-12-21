@@ -98,7 +98,7 @@ audastra.operators.register{
   description = "命令面板里的搜索关键词",
   shortcut = "",                  -- 可选
   menus = { "menus.plugins", { slot = "contextMenus.objects.item", group = "references", order = 900 } },
-  poll = function(ctx) return true end,     -- 可选：返回假时菜单里不出现，命令面板里灰掉
+  poll = function(ctx) return true end,     -- 可选：返回假时菜单里不出现，命令面板里灰掉，工具条按钮点了提示“现在不能用”
   execute = function(ctx) return { ok = true } end,
 }
 ```
@@ -110,18 +110,38 @@ audastra.operators.register{
 |---|---|---|
 | `menus.plugins` | 顶栏“插件”菜单 | 无 |
 | `contextMenus.objects.item` | 物体页对象列表右键 | `object_type`、`object_id`、`custom`、`document_revision` |
-| `contextMenus.objects.tree` | 物体页对象目录右键 | 同上 |
+| `contextMenus.objects.tree` | 物体页对象目录右键 | 同上，另有 `selection_count` |
+| `contextMenus.objects.field` | 物体页字段表右键 | `object_type`、`object_id`、`field_id`、`document_revision` |
 | `contextMenus.assets.item` | 资源页右键 | `kind`、`path`、`folder`、`document_revision` |
 | `contextMenus.triggers.tree` | 触发器目录右键 | `kind`、`trigger_id`、`category_id`、`selection_count`、`document_revision` |
 | `contextMenus.triggers.node` | 触发器语句树右键 | `trigger_id`、`eca_id`、`document_revision` |
+| `contextMenus.triggers.blueprint` | 触发器蓝图画布右键 | 同上 |
+| `toolbars.objects` | 物体页头的按钮 | `object_type`、`object_id`、`custom`、`selection_count`、`document_revision` |
+| `toolbars.triggers` | 触发器页头的按钮 | `trigger_id`、`document_revision` |
+| `toolbars.assets` | 资源页头的按钮 | `folder`、`document_revision` |
+| `toolbars.gameUi`、`toolbars.entities` | 界面页、物体管理页头的按钮 | `document_revision` |
+| `toolbars.campaign` | 战役页头的按钮 | 无 |
+| `world.toolbar` | 世界页工具条的按钮 | `document_revision` |
 
   分组名见 [api/README.md](api/README.md) 的插槽一节。这里（Lua 的 `menus`）不写分组时编辑器放在该插槽的最后一组；
   清单 `contributes` 里静态声明的贡献项，插槽有分组时必须写。
-- `ctx` 里另有 `source`（`commands`、`menu`、`panel`），从菜单来的还有 `slot`；从面板来的（按钮、列表行双击、画布点击）还有 `args`。
+- 工具条按钮的文字就是 `title`，悬停时显示 `description`。插件的按钮摆在内置按钮后面，彼此按 `order` 排；分组不用写，写了别的分组不放。
+- `ctx` 里另有 `source`（`commands`、`menu`、`toolbar`、`panel`），从菜单和工具条来的还有 `slot`；从面板来的（按钮、列表行双击、画布点击）还有 `args`。
   `trigger_id`、`eca_id`、`category_id`、`selection_count` 是整数，其余是字符串或布尔。
 - `execute` 的返回值本版不使用，可以不写 `return`。`poll` 收到的 ctx 和 `execute` 相同（没有 `args`）。
 - 每个操作都进命令面板，本版不能隐藏；只给面板按钮用的操作，`title` 写清楚它做什么即可。
 - 插槽 ctx 里的 `document_revision` 只用来判断地图变没变，不是工具要的 `expected_revision`；改地图时按 §9 用 `binding_token`。
+- **先点选再执行**（`pick`）：执行时编辑器切到世界页等作者点，点到以后才调 `execute`，点到的东西在 `ctx.pick` 里；按 Esc、换工具或离开世界页就不执行。
+
+  ```lua
+  pick = "point",                                                  -- 只点一个地面位置
+  pick = { kinds = { "units", "doodads" }, hint = "要替换的对象", keep = true },
+  ```
+
+  `kinds` 可以写 `point`（地面位置）、`units`（单位和物品）、`doodads`（装饰物和可破坏物）、`regions`、`cameras`，写几种就接受几种，
+  点中能接受的对象时对象优先。`hint` 是提示“在地图中选择……”里的文字。`keep = true` 时执行成功后接着等下一次点选。
+  `ctx.pick.kind` 是点到的种类：`point` 另有 `x`、`y`、`z`（世界坐标；点在地形外时没有 `z`）；`units`、`doodads` 另有 `source_index`、`rawcode`、`creation_number`；
+  `regions`、`cameras` 另有 `source_index`、`name`。`source_index` 是它在地图文件里的序号（从 0 起，整数），和 `entities_query` 里这一行的 `source_index` 是同一个（那边写成字符串）。
 - **失败会撤回**：execute 出错或超了预算，这次执行期间对地图做的修改整次撤回，右下角弹出原因。
   成功时修改照常留在各自的撤销栈里：每调一次改地图的工具是一步，撤销历史里写成“插件名·操作名：…”，所以一个操作的修改可能要撤销几步才退完。
 
@@ -211,9 +231,25 @@ audastra.events.on("map.opened", function(payload) ... end)
 | `audastra.settings.get(键)` / `.set(键, 值)` | 插件自己的设置，存在 `plugins/settings/<id>/<键>` 下。值可以是任意能转成 JSON 的值；set 成功返回 true，失败返回 nil 和原因。键按“/”分段，不能有 `.`、`..`、控制字符 |
 | `audastra.map_settings.get()` / `.set(表)` | 插件自己的地图设置（清单声明了 `mapSettings` 才有，没声明时调用直接报错；见下“地图设置”）。get 返回当前值表，要 `map.read` 或 `map.edit`；set 整份写入、成功返回 true，要 `map.edit`，并且和改地图的工具一样只能在操作和插件的 Agent 工具里调用。失败都返回 nil 和原因 |
 | `audastra.save.read(名字)` | 只在保存检查里能用：读待保存的地图成员，返回原字节的字符串；没有这个成员返回 nil 和原因（见 §9“保存检查”） |
+| `audastra.world.set_markers(列表)` | 换掉这个插件画在世界页里的全部标记，成功返回 true，写错时返回 nil 和原因、原来的不动。见下“世界页标记” |
 | `audastra.selection.get()` | 各页当前选中：`{ objects = {kind, container, ids, count}, triggers = {…}, … }`。`ids` 一律是字符串列表（触发器的 id 也是数字写成的字符串，要和插槽 ctx 里的整数比较时先 `tonumber`） |
 | `audastra.tools.call(名字, 参数表)` | 调用编辑器工具，成功返回结果表，失败返回 nil 和原因（一段文字，见 §9） |
 | `audastra.null` | JSON 的 null |
+
+### 世界页标记
+
+标记是画在世界页视口里的贴地线条，只在编辑器里看得见，不写进地图，也不进撤销。每次调用传完整的列表；空表清掉。换地图时自动清掉。
+
+```lua
+audastra.world.set_markers{
+  { kind = "circle", x = 0, y = 0, radius = 600, color = "#ff8000" },
+  { kind = "cross", x = 0, y = 0, radius = 48 },
+  { kind = "rect", left = -256, bottom = -256, right = 256, top = 256 },
+  { kind = "line", points = { { x = 0, y = 0 }, { x = 512, y = 0 }, { x = 512, y = 512 } } },
+}
+```
+
+坐标是世界坐标，`color` 写成 `#rrggbb`，不写用默认颜色。一个插件最多 1000 个标记，折线的点合计最多 20000 个；没有文字标记。
 
 ### 设置页
 
@@ -459,7 +495,7 @@ return { { severity = "error", code = "WELCOMETEXT_TOO_LONG", message = "开场�
 - 用户插件不能提供渲染后端、原生代码、外部程序。清单里的 `renderBackends`、`nativeTools`、`lightingProviders` 只对随编辑器安装的官方插件包生效。
   `contracts/world.lighting` 是世界页视口光照（`world.lighting` 服务）的契约：一组输入和期望输出，官方的 WarVK 实现由编辑器的测试按它逐项核对；以后开放替换这个服务时，第三方实现也要过同一套。
   期望值由 WarVK 的游戏端代码生成，生成器的提交和每个文件的 SHA-256 写在同目录的 `SOURCE.txt` 里，测试先核对字节再读；文件不要手改。
-- 第三方插件不能把按钮放进页头工具条。只有本版开放的插槽可以放（§5）。
+- 顶栏的文件、地图、设置、帮助菜单和触发器目录上面的小按钮条不对插件开放，开放的位置见 §5。
 
 ## 13. 示例
 
@@ -474,6 +510,11 @@ return { { severity = "error", code = "WELCOMETEXT_TOO_LONG", message = "开场�
 - 开图、保存后用 `editor_query_minimap_markers` 分页读完小地图图标（每页 256 条，按 `next_offset` 往下取；结果字段见 §9）；
 - 画布画出每个图标，点中的矩形带 `id`，点击执行 `pick`；列表双击执行同一个操作；
 - 读取失败时清空、右下角提示，面板写出原因。
+
+`examples/measure`：测距，由编辑器的测试（`plugins-lua`）跑过：
+- 世界页工具条上的两个按钮，其中一个用 `pick` 连续点选地面；
+- 用 `audastra.world.set_markers` 画出测量点和折线，总长用通知报出来；
+- 开图时清空。
 
 `examples/welcometext`：开场文字，由编辑器的测试（`script-map-overlay`）按完整的脚本生成跑过：
 - 地图设置（map-settings.json）；

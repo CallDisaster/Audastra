@@ -5,6 +5,8 @@
 #include "Modules/EditorModule.h"
 #include "Modules/SelectionReporter.h"
 #include "SlotMenus.h"
+#include "War3MapCore/Plugins/WorldMarkers.h"
+#include "War3MapCore/Render/EditorOverlay.h"
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/TerrainBlockEditing.h"
 #include "War3MapCore/MapData/TerrainHeightfield.h"
@@ -142,6 +144,8 @@ public:
     // 插件面板（host = world，插槽 world.dock）：停进世界页的停靠区。页面还没建时先记下，建好后加入；
     // 存过的布局里有它（按 objectName）时放回原处，否则停在 area 一侧。
     void AddPluginDock(QDockWidget* dock, Qt::DockWidgetArea area);
+    // 换掉这个插件画在视口里的全部标记；空列表清掉。只对当前地图有效。
+    void SetPluginMarkers(const QString& pluginId, std::vector<Plugins::WorldMarker> markers);
     [[nodiscard]] std::optional<QJsonObject> CaptureNavigationBookmark() const override;
     [[nodiscard]] Shell::NavigationRestoreResult RestoreNavigationBookmark(const QJsonObject& state) override;
     [[nodiscard]] bool PrepareNavigationLeave() override;
@@ -490,6 +494,8 @@ private:
     // 点选模式（WorldMapPick.cpp）：随请求进入 / 退出；有请求时把点到的对象交给请求方，返回 true 表示已处理。
     void SyncMapPick();
     bool OfferMapPick(const std::optional<Services::WorldObjectId>& picked);
+    bool OfferMapPickPoint(double x, double y);
+    void AppendPluginMarkers(Render::OverlayLines& lines);
     // 视口能否命中这个摆放（来源请求编号）：平时要求可见、未锁定；点选时按 MapPickTargetable。
     [[nodiscard]] bool InstanceSelectable(std::uint32_t request) const;
     void RefreshInstancePickPolicy();
@@ -659,6 +665,8 @@ private:
     QPointer<QThread> worker_;
     QPointer<QThread> modelWorker_;
     QPointer<QThread> nearbyWorker_;
+    struct PluginMarkers { QString mapKey; std::vector<Plugins::WorldMarker> markers; };
+    std::map<QString, PluginMarkers> pluginMarkers_; // 插件 id
     std::vector<MapData::PlacementId> nearbyIds_; // 视口正显示附近模型时，场景请求序号对应的摆放；其余时候为空
     QPointer<QThread> terrainBoundsWorker_;
     std::unique_ptr<QObject> terrainBoundsCommitToken_;

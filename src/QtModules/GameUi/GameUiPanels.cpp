@@ -238,6 +238,8 @@ void GameUiModule::BuildToolbar(QWidget* page, QVBoxLayout* layout) {
     (void)bar.Fill([row](QWidget* widget) { row->addWidget(widget); }, [row](std::string_view group) {
         if (group == Plugins::SlotGroup::kBarGameUiAuthoring) row->addStretch(1);
     });
+    slotMenus_.Get().ShowButtons(Plugins::SlotId::kToolbarGameUi, toolbar,
+        [this] { return QtPlugins::SlotContext{{QStringLiteral("document_revision"), project_.DocumentRevisionText()}}; }, QtPlugins::SlotMenus::PlaceAfter(row, reload));
     layout->addWidget(toolbar);
 
     connect(raceBox_, &QComboBox::currentIndexChanged, this, [this] { SetRace(raceBox_->currentData().toString()); });

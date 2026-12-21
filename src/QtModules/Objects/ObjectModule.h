@@ -148,6 +148,7 @@ private:
     // 选中上报（ObjectTreeActions.cpp）：目录里选中的物体；没有多选时是字段面板正在显示的那个。
     [[nodiscard]] Plugins::SelectionRecord CurrentSelection() const;
     void ShowObjectTreeMenu(const QPoint& globalPos);
+    [[nodiscard]] QtPlugins::SlotContext ObjectTreeContext() const;
     // 创建与复制（ObjectCreation.cpp）
     bool EnsureObjectDocument(int typeIndex);
     void SelectMapObject(int typeIndex, const QString& rawcode);

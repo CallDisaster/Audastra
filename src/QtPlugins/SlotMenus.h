@@ -5,6 +5,8 @@
 
 #include "War3MapCore/Plugins/SlotRegistry.h"
 
+#include <QPointer>
+#include <QString>
 #include <QVariantMap>
 
 #include <functional>
@@ -16,7 +18,10 @@
 #include <vector>
 
 class QAction;
+class QBoxLayout;
 class QMenu;
+class QPushButton;
+class QWidget;
 
 namespace War3Map::QtPlugins {
 
@@ -39,6 +44,20 @@ public:
     // 上下文项：每次弹出时现建。describe 里可以写标题、objectName、命令和显示条件，供导出核对。
     [[nodiscard]] Status AddBuilder(std::string_view slot, std::string_view group, int order, std::string id, Build build,
         Plugins::SlotItem describe = {}, std::string_view pluginId = "core");
+    // 页头按钮条上的按钮（插件用）：条的主人用 ShowButtons 把它们摆出来。点下去时 run 拿到这一页当时的上下文。
+    struct Button {
+        QString text, toolTip, objectName;
+        std::function<void(const SlotContext& context)> run;
+    };
+    [[nodiscard]] Status AddButton(std::string_view slot, std::string_view group, int order, std::string id, Button button,
+        Plugins::SlotItem describe, std::string_view pluginId);
+    // previous：显示顺序里排在它前面的那个插件按钮，没有时为空。
+    using PlaceButton = std::function<void(QPushButton* button, QPushButton* previous)>;
+    // 把插槽里登记的按钮建成 owner 的子控件，逐个交给 place 摆放；以后登记和移除的随时跟上。
+    // owner 销毁后自动停止。context 在点下去时调用。
+    void ShowButtons(std::string_view slot, QWidget* owner, std::function<SlotContext()> context, PlaceButton place);
+    // 常用的摆法：依次放在 layout 里 anchor 的后面。
+    [[nodiscard]] static PlaceButton PlaceAfter(QBoxLayout* layout, QWidget* anchor);
     // 停用插件时移除它登记的项（清单和这里的对应一起移除）。
     void RemovePlugin(std::string_view pluginId);
 
@@ -55,6 +74,15 @@ private:
     struct Binding {
         QAction* action = nullptr;
         Build build;
+        std::shared_ptr<const Button> button;
+    };
+    // 一条按钮条：主人、怎么摆，以及已经建出来的按钮。
+    struct ButtonBar {
+        std::string slot;
+        QPointer<QWidget> owner;
+        std::function<SlotContext()> context;
+        PlaceButton place;
+        std::map<std::pair<std::string, std::string>, QPointer<QPushButton>> shown; // 插件、贡献 id
     };
     using Key = std::tuple<std::string, std::string, std::string>; // 插槽、插件、贡献 id
 
@@ -62,6 +90,9 @@ private:
 
     Plugins::SlotRegistry& registry_;
     std::map<Key, Binding, std::less<>> bindings_;
+    std::vector<ButtonBar> bars_;
+    void SyncButtons(ButtonBar& bar);
+    void SyncBars();
 };
 
 // 右键菜单里“选中以后要做的事”。内置模块原来的写法是先 exec、再按返回的动作去做事；菜单项登记到插槽以后分散在各自的

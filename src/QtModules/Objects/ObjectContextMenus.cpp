@@ -185,7 +185,8 @@ void ObjectModule::ShowObjectListContextMenu(const QPoint& pos) {
     menuRuns_.Run(menu.exec(objectListView_->viewport()->mapToGlobal(pos)));
 }
 
-void ObjectModule::ShowObjectTreeMenu(const QPoint& globalPos) {
+// 目录里的当前对象：目录右键菜单和页头按钮条给插件的上下文是同一份。
+SlotContext ObjectModule::ObjectTreeContext() const {
     SlotContext context;
     context.insert(QStringLiteral("object_type"), Kind(static_cast<ObjectType>(currentObjectType_)));
     if (const auto current = objectTree_->Current(); current.has_value()) {
@@ -194,9 +195,13 @@ void ObjectModule::ShowObjectTreeMenu(const QPoint& globalPos) {
     }
     context.insert(QStringLiteral("selection_count"), static_cast<qlonglong>(objectTree_->SelectedObjects().size()));
     context.insert(QStringLiteral("document_revision"), project_->DocumentRevisionText());
+    return context;
+}
+
+void ObjectModule::ShowObjectTreeMenu(const QPoint& globalPos) {
     QMenu menu(page_);
     menuRuns_.Clear();
-    (void)slotMenus_.Get().Populate(menu, Plugins::SlotId::kContextObjectsTree, context);
+    (void)slotMenus_.Get().Populate(menu, Plugins::SlotId::kContextObjectsTree, ObjectTreeContext());
     menuRuns_.Run(menu.exec(globalPos));
 }
 

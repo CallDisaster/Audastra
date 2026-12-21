@@ -52,10 +52,10 @@
 | id | 契约 | 类型 | 开放 | 说明 |
 |---|---|---|---|---|
 | `contextMenus.assets.item` | 1.0.0 | 右键菜单 | 是 | 资源页文件夹树和文件列表的右键菜单。 |
-| `contextMenus.objects.field` | 1.0.0 | 右键菜单 | 否 | 物体页字段表的右键菜单。 |
+| `contextMenus.objects.field` | 1.1.0 | 右键菜单 | 是 | 物体页字段表的右键菜单。 |
 | `contextMenus.objects.item` | 1.0.0 | 右键菜单 | 是 | 物体页地图对象列表的右键菜单。 |
 | `contextMenus.objects.tree` | 1.0.0 | 右键菜单 | 是 | 物体页对象目录的右键菜单。 |
-| `contextMenus.triggers.blueprint` | 1.0.0 | 右键菜单 | 否 | 触发器蓝图画布的右键菜单。 |
+| `contextMenus.triggers.blueprint` | 1.1.0 | 右键菜单 | 是 | 触发器蓝图画布的右键菜单。 |
 | `contextMenus.triggers.node` | 1.0.0 | 右键菜单 | 是 | 触发器传统视图语句树的右键菜单。 |
 | `contextMenus.triggers.tree` | 1.0.0 | 右键菜单 | 是 | 触发器目录的右键菜单。 |
 | `map_settings.section` | 1.0.0 | 单个入口 | 否 | 地图设置页里的一个小节。沿用旧名。 |
@@ -68,15 +68,15 @@
 | `panels.shell` | 1.0.0 | 停靠面板 | 是 | 外壳的停靠面板（诊断、修改、助手）。分组是面板默认停靠的一侧；同一侧第二个起和第一个叠成标签页。 |
 | `settings.map_test` | 1.0.0 | 单个入口 | 否 | 设置里“地图测试”一页上的单个入口。沿用旧名。 |
 | `settings.world_effects` | 1.0.0 | 单个入口 | 否 | 设置里“世界效果”一页上的单个入口。沿用旧名。 |
-| `toolbars.assets` | 1.0.0 | 按钮条 | 否 | 资源页头的按钮条。 |
-| `toolbars.campaign` | 1.0.0 | 按钮条 | 否 | 战役页头的按钮条。 |
-| `toolbars.entities` | 1.0.0 | 按钮条 | 否 | 地图实例页头的按钮条。 |
-| `toolbars.gameUi` | 1.0.0 | 按钮条 | 否 | 界面页头的按钮条。 |
-| `toolbars.objects` | 1.0.0 | 按钮条 | 否 | 物体页头的按钮条。 |
-| `toolbars.triggers` | 1.0.0 | 按钮条 | 否 | 触发器页头的按钮条。 |
+| `toolbars.assets` | 1.1.0 | 按钮条 | 是 | 资源页头的按钮条。 |
+| `toolbars.campaign` | 1.1.0 | 按钮条 | 是 | 战役页头的按钮条。 |
+| `toolbars.entities` | 1.1.0 | 按钮条 | 是 | 地图实例页头的按钮条。 |
+| `toolbars.gameUi` | 1.1.0 | 按钮条 | 是 | 界面页头的按钮条。 |
+| `toolbars.objects` | 1.1.0 | 按钮条 | 是 | 物体页头的按钮条。 |
+| `toolbars.triggers` | 1.1.0 | 按钮条 | 是 | 触发器页头的按钮条。 |
 | `toolbars.triggers.explorer` | 1.0.0 | 按钮条 | 否 | 触发器目录栏标题行上的按钮。 |
 | `world.dock` | 1.0.0 | 停靠面板 | 是 | 世界页的停靠面板。分组是默认停靠的一侧；同一侧第二个起和第一个叠成标签页。插件面板写 host = "world" 放进来（只有左右两侧）。沿用旧名。 |
-| `world.toolbar` | 1.0.0 | 按钮条 | 否 | 世界页工具条。沿用旧名，以后统一改名时升契约版本。 |
+| `world.toolbar` | 1.1.0 | 按钮条 | 是 | 世界页工具条。沿用旧名，以后统一改名时升契约版本。 |
 
 ### `contextMenus.assets.item`
 
@@ -247,6 +247,14 @@
 分组（按显示顺序）：
 
 - `actions`：导入、新建文件夹、重命名、删除。
+- `plugins`：插件的按钮，摆在内置按钮后面。插件只能放进这一组。
+
+上下文：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `folder` | string | 正在显示的文件夹；地图根目录为空。 |
+| `document_revision` | string | 点下去时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。 |
 
 ### `toolbars.campaign`
 
@@ -254,12 +262,20 @@
 
 - `file`：打开、保存战役。
 - `shared`：共享数据的应用、放弃（靠右）。
+- `plugins`：插件的按钮，摆在内置按钮后面。插件只能放进这一组。
 
 ### `toolbars.entities`
 
 分组（按显示顺序）：
 
 - `actions`：添加、删除选中。
+- `plugins`：插件的按钮，摆在内置按钮后面。插件只能放进这一组。
+
+上下文：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `document_revision` | string | 点下去时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。 |
 
 ### `toolbars.gameUi`
 
@@ -269,12 +285,30 @@
 - `view`：渲染、边框、名称、网格、参考图等显示开关。
 - `authoring`：新建界面、添加控件、删除、生成触发器、运行库（靠右）。
 - `library`：添加界面、重新读取。
+- `plugins`：插件的按钮，摆在内置按钮后面。插件只能放进这一组。
+
+上下文：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `document_revision` | string | 点下去时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。 |
 
 ### `toolbars.objects`
 
 分组（按显示顺序）：
 
 - `actions`：显示原始字段、游戏目录、批量修改、新建对象。
+- `plugins`：插件的按钮，摆在内置按钮后面。插件只能放进这一组。
+
+上下文：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `object_type` | string | 对象类型：unit、item、destructable、doodad、ability、buff、upgrade。 |
+| `object_id` | string | 目录里的当前对象的 rawcode；没有时没有。 |
+| `custom` | boolean | 它是不是自定义对象。 |
+| `selection_count` | integer | 目录里选中的对象数。 |
+| `document_revision` | string | 点下去时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。 |
 
 ### `toolbars.triggers`
 
@@ -283,6 +317,14 @@
 - `statement`：新事件、新条件、新动作、编辑参数。
 - `edit`：撤销重做、变量、查找替换、地图脚本、全局代码。
 - `library`：函数库、UI 数据根（靠右）。
+- `plugins`：插件的按钮，摆在内置按钮后面。插件只能放进这一组。
+
+上下文：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `trigger_id` | integer | 正在显示的触发器的稳定 id；没有打开触发器时没有。 |
+| `document_revision` | string | 点下去时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。 |
 
 ### `toolbars.triggers.explorer`
 
@@ -303,9 +345,15 @@
 
 - `tools`：选择、摆放、地形、散布。
 - `view`：区域、镜头、路径阻断器的显示开关和旋转步长。
-- `extensions`：插件加的控件。
+- `extensions`：插件加的控件。插件只能放进这一组。
 - `animation`：动画播放、暂停、单步。
 - `panels`：重置视角、大纲、属性（靠右）。
+
+上下文：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `document_revision` | string | 点下去时的文档修订（代次.修订号）。晚一步才做事的可以先核对文档有没有变。 |
 
 ## 插件能调用的工具
 

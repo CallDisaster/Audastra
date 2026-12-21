@@ -10,6 +10,8 @@
 #include <QPushButton>
 #include <QtTest>
 
+#include <memory>
+
 using War3Map::Plugins::SlotItem;
 using War3Map::Plugins::SlotKind;
 using War3Map::Plugins::SlotRegistry;
@@ -304,6 +306,62 @@ private slots:
     }
 
     // 面板：每项是一件现做的事（建一个面板），按清单的顺序做；分组是默认停靠的一侧。
+    // 插件按钮：条建好以后才登记的也摆上，顺序按清单；停用插件时撤走；点下去拿到这一页当时的上下文。
+    void PluginButtonsFollowTheRegistry() {
+        SlotRegistry registry;
+        QVERIFY(registry.Define({"toolbars.demo", "1.0.0", SlotKind::Toolbar, "core", {"actions", "plugins"}, {"object_id"}, true}).Succeeded());
+        SlotMenus menus(registry);
+        auto page = std::make_unique<QWidget>();
+        auto* row = new QHBoxLayout(page.get());
+        SlotLayout bar(registry, "toolbars.demo");
+        bar.Group("actions");
+        auto* create = bar.Add("create", NamedButton(page.get(), "create", "新建"));
+        (void)bar.Fill([row](QWidget* widget) { row->addWidget(widget); });
+        row->addStretch();
+        QString object = QStringLiteral("h001");
+        menus.ShowButtons("toolbars.demo", page.get(), [&object] { return SlotContext{{"object_id", object}}; },
+            SlotMenus::PlaceAfter(row, create));
+        const auto shape = [row] {
+            QStringList names;
+            for (int i = 0; i < row->count(); ++i) {
+                auto* widget = row->itemAt(i)->widget();
+                if (!widget || !widget->isHidden()) names << (widget ? widget->objectName() : QStringLiteral("-"));
+            }
+            return names;
+        };
+        QCOMPARE(shape(), (QStringList{"create", "-"}));
+
+        QStringList ran;
+        const auto add = [&](const char* plugin, const char* id, int order) {
+            return menus.AddButton("toolbars.demo", "plugins", order, id, {QString::fromUtf8(id), QStringLiteral("说明"),
+                QString::fromUtf8(plugin) + QLatin1Char('_') + QString::fromUtf8(id), [&ran, id](const SlotContext& context) {
+                    ran << QString::fromUtf8(id) + QLatin1Char(':') + context.value("object_id").toString();
+                }}, {}, plugin);
+        };
+        QVERIFY(add("two", "late", 20).Succeeded());
+        QVERIFY(add("one", "early", 10).Succeeded());
+        QVERIFY(add("two", "last", 30).Succeeded());
+        QVERIFY(!add("two", "last", 30).Succeeded());
+        QCOMPARE(shape(), (QStringList{"create", "one_early", "two_late", "two_last", "-"}));
+        auto* late = page->findChild<QPushButton*>("two_late");
+        QVERIFY(late && late->toolTip() == QStringLiteral("说明"));
+        late->click();
+        object = QStringLiteral("h002");
+        late->click();
+        QCOMPARE(ran, (QStringList{"late:h001", "late:h002"}));
+
+        // 按钮不是菜单项：同一个插槽拿去填菜单时跳过它们。
+        QMenu menu;
+        QCOMPARE(menus.Populate(menu, "toolbars.demo"), 0);
+
+        menus.RemovePlugin("two");
+        QCOMPARE(shape(), (QStringList{"create", "one_early", "-"}));
+        // 页面销毁以后登记和移除都不再碰它。
+        page.reset();
+        QVERIFY(add("three", "gone", 5).Succeeded());
+        menus.RemovePlugin("one");
+    }
+
     void PanelStepsRunInSlotOrder() {
         SlotRegistry registry;
         QVERIFY(registry.Define({"panels.demo", "1.0.0", SlotKind::Panel, "core", {"left", "right"}, {}, false}).Succeeded());

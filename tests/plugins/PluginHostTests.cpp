@@ -537,10 +537,9 @@ void TestSlotRegistry() {
              SlotId::kContextAssetsItem, SlotId::kContextTriggersTree, SlotId::kContextTriggersNode,
              SlotId::kContextTriggersBlueprint}) {
         const auto* slot = core.Find(id);
-        // 开放给插件的右键菜单：物体的对象列表与目录、资源、触发器目录与语句树；字段表和蓝图画布不开放。
-        const bool open = id != SlotId::kContextObjectsField && id != SlotId::kContextTriggersBlueprint;
+        // 右键菜单全部开放给插件（字段表和蓝图画布从 0.7.1 起）。
         Require(slot && slot->record.kind == SlotKind::ContextMenu && slot->record.groups.size() >= 2
-                && !slot->record.context.empty() && slot->record.open == open && IsOpenSlot(id) == open, "context menu slot");
+                && !slot->record.context.empty() && slot->record.open && IsOpenSlot(id), "context menu slot");
     }
     std::size_t legacyItems = 0;
     for (const UiSlot slot : {UiSlot::MapTestSettings, UiSlot::WorldEffectsSettings, UiSlot::MapSettingsSection, UiSlot::WorldDock,
@@ -549,9 +548,8 @@ void TestSlotRegistry() {
         // 世界页的工具条和停靠面板按清单摆，有分组；其余四个仍是单个入口。
         const bool placed = slot == UiSlot::WorldDock || slot == UiSlot::WorldToolbar;
         Require(found && found->record.groups.empty() != placed, "legacy entry slot keeps its name");
-        // R4：世界页的停靠面板开放给插件面板（host = world）；其余沿用旧名的入口仍不开放。
-        Require(found->record.open == (slot == UiSlot::WorldDock) && IsOpenSlot(UiSlotName(slot)) == (slot == UiSlot::WorldDock),
-            "only world.dock of the legacy slots is open");
+        // 世界页的停靠面板开放给插件面板（host = world），工具条开放给插件按钮；其余沿用旧名的入口不开放。
+        Require(found->record.open == placed && IsOpenSlot(UiSlotName(slot)) == placed, "only the world slots of the legacy ones are open");
         legacyItems += found->items.Size();
     }
     Require(legacyItems == BuiltinUiContributions().Size() && legacyItems == 7, "builtin entries are listed in their slots");
@@ -567,8 +565,10 @@ void TestSlotRegistry() {
     for (const std::string_view id : {SlotId::kToolbarTriggers, SlotId::kToolbarTriggersExplorer, SlotId::kToolbarObjects,
              SlotId::kToolbarGameUi, SlotId::kToolbarAssets, SlotId::kToolbarCampaign, SlotId::kToolbarEntities}) {
         const auto* slot = core.Find(id);
+        // 页头按钮条开放给插件，插件的按钮只进最后的 plugins 组；触发器目录上面那一小条不开放。
+        const bool open = id != SlotId::kToolbarTriggersExplorer;
         Require(slot && slot->record.kind == SlotKind::Toolbar && !slot->record.groups.empty() && slot->items.Size() == 0
-                && !slot->record.open, "page toolbar slot");
+                && slot->record.open == open && (slot->record.groups.back() == SlotGroup::kBarPlugins) == open, "page toolbar slot");
     }
     const auto* shellPanels = core.Find(SlotId::kPanelsShell);
     Require(shellPanels && shellPanels->record.kind == SlotKind::Panel && shellPanels->record.groups.size() == 2, "shell panel slot");

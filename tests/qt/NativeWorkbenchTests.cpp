@@ -27,6 +27,8 @@
 #include "AssetsModule.h"
 #include "ObjectModels.h"
 #include "WorldModule.h"
+#include "WorldPickBroker.h"
+#include "WorldViewport.h"
 #include "ManagerModule.h"
 #include "VariablesModule.h"
 #include "WorldViewport.h"
@@ -681,6 +683,7 @@ private slots:
     void ThirdPartyPluginRunsInMainWindow();
     void MapTestPrepareHooksFollowWarVKPackage();
     void TroublemakerLeavesWarVKPrepareAlone();
+    void PluginButtonsPickInTheWorld();
     void PluginFailureRollsBackEveryEditTool();
     void ApplicationIdentityUsesAudastraWithoutMigration();
     void WindowTitleTracksMapSaveUndoAndClose();
@@ -1588,6 +1591,98 @@ void NativeWorkbenchTests::TroublemakerLeavesWarVKPrepareAlone() {
     QVERIFY(std::any_of(section.rows.begin(), section.rows.end(), [](const auto& row) {
         return row.first == "troublemaker" && row.second.find("底层改动：mapTest.prepare（调用前）") != std::string::npos; }));
     window.warvkPrepared_.reset();
+}
+
+// 插件的工具条按钮、先点选再执行的操作和世界页标记（0.7.1）：点按钮进世界页等点选，点到以后带着 ctx.pick 执行；
+// 连续点选接着等下一个；写错分组的位置不放；poll 不通过时按钮不执行。
+void NativeWorkbenchTests::PluginButtonsPickInTheWorld() {
+    const auto plugins = War3Map::QtApp::UserPluginsDirectory();
+    QVERIFY(!plugins.isEmpty());
+    const auto root = QDir(plugins).filePath(QStringLiteral("e2epick"));
+    QVERIFY(QDir(root).removeRecursively());
+    QVERIFY(WriteText(root + "/plugin.json", R"({"schema":1,"id":"e2epick","name":"点选","description":"点选回归","version":"1.0.0",
+"publisher":"Test","api":"^1.0","runtimes":{"lua":{"main":"lua/main.lua"}},"permissions":[]})"));
+    QVERIFY(WriteText(root + "/lua/main.lua", R"lua(
+local count = 0
+audastra.operators.register{ id = "point", title = "点地面", menus = { "world.toolbar" },
+  pick = { kinds = { "point" }, hint = "落点", keep = true },
+  execute = function(ctx)
+    count = count + 1
+    audastra.world.set_markers{ { kind = "circle", x = ctx.pick.x, y = ctx.pick.y, radius = 100 } }
+    audastra.notify{ title = "落点", text = string.format("%d %s %s %d,%d", count, ctx.source, ctx.pick.kind, ctx.pick.x, ctx.pick.y) }
+  end }
+audastra.operators.register{ id = "unit", title = "选单位", pick = "units",
+  menus = { { slot = "toolbars.objects", group = "actions" }, "toolbars.assets" },
+  execute = function(ctx)
+    audastra.notify{ title = "单位", text = string.format("%s %d %s %d", ctx.pick.kind, ctx.pick.source_index, ctx.pick.rawcode, ctx.pick.creation_number) }
+  end }
+audastra.operators.register{ id = "never", title = "不能用", menus = { "world.toolbar" }, poll = function() return false end,
+  execute = function() audastra.notify{ title = "单位", text = "不该执行" } end }
+)lua"));
+    const auto cleanup = qScopeGuard([&] {
+        War3Map::QtApp::DisableThirdPartyPlugin(QStringLiteral("e2epick"));
+        QSettings().remove(QString::fromStdString(War3Map::Plugins::PluginGrantSettingsKey("e2epick")));
+        QDir(root).removeRecursively();
+    });
+    const auto records = War3Map::QtApp::ScanEditorPlugins();
+    const auto record = std::find_if(records.begin(), records.end(), [](const auto& item) { return item.id == "e2epick"; });
+    QVERIFY(record != records.end());
+    QCOMPARE(War3Map::QtApp::EnableThirdPartyPlugin(*record), QString());
+
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    window.LoadUserPlugins();
+    bool loaded = false;
+    const auto status = War3Map::QtApp::PluginLoadStatus(QStringLiteral("e2epick"), &loaded);
+    QVERIFY2(loaded, qPrintable(status));
+    window.resize(1600, 900);
+    window.show();
+    window.ActivateModule("assets");
+    QCoreApplication::processEvents();
+    auto* unit = window.findChild<QPushButton*>(QStringLiteral("plugin_e2epick_unit"));
+    QVERIFY(unit && unit->text() == QStringLiteral("选单位"));
+    QCOMPARE(window.findChildren<QPushButton*>(QStringLiteral("plugin_e2epick_unit")).size(), 1); // 写错分组的那一处没有放
+    const auto notice = [&window](const char* title) {
+        for (const auto& item : window.notifications_.Live())
+            if (item.post.source == "plugin:e2epick" && item.post.title.ends_with(title)) return QString::fromStdString(item.post.text);
+        return QString();
+    };
+    auto& broker = *window.worldPick_;
+    QVERIFY(!broker.Active());
+    unit->click();
+    QTRY_VERIFY(broker.Active());
+    QCOMPARE(broker.Current()->subject, QStringLiteral("单位或物品"));
+    auto* point = window.findChild<QPushButton*>(QStringLiteral("plugin_e2epick_point"));
+    QVERIFY(point && point->isVisible()); // 已经切到世界页
+    QVERIFY(broker.OfferPoint(1, 2, {}).verdict == War3Map::QtProject::WorldPickBroker::Verdict::Reject);
+    const War3Map::MapData::PlacementId placed{War3Map::MapData::PlacementFile::Units, 4, "hfoo", 17};
+    QVERIFY(broker.Offer(placed).verdict == War3Map::QtProject::WorldPickBroker::Verdict::Accept);
+    QTRY_COMPARE(notice("单位"), QStringLiteral("units 4 hfoo 17"));
+    QVERIFY(!broker.Active()); // 没写 keep：点一次就结束
+
+    point->click();
+    QTRY_VERIFY(broker.Active());
+    QCOMPARE(broker.Current()->subject, QStringLiteral("落点"));
+    QVERIFY(broker.OfferPoint(128, -64, 32.0).verdict == War3Map::QtProject::WorldPickBroker::Verdict::Accept);
+    QTRY_COMPARE(notice("落点"), QStringLiteral("1 toolbar point 128,-64"));
+    QTRY_VERIFY(broker.Active()); // 连续点选
+    if (auto* viewport = window.worldModule_->Viewport()) QVERIFY(viewport->OverlayLineCount() > 0);
+    (void)broker.OfferPoint(0, 0, {});
+    QTRY_COMPARE(notice("落点"), QStringLiteral("2 toolbar point 0,0"));
+    QTRY_VERIFY(broker.Active());
+    broker.Cancel();
+    QCoreApplication::processEvents();
+    QVERIFY(!broker.Active()); // 取消以后不再接着等
+
+    auto* never = window.findChild<QPushButton*>(QStringLiteral("plugin_e2epick_never"));
+    QVERIFY(never);
+    never->click();
+    QTRY_COMPARE(notice("不能用"), QStringLiteral("现在不能用。"));
+    QCOMPARE(notice("单位"), QStringLiteral("units 4 hfoo 17"));
+    if (window.worldModule_->Viewport()) {
+        const auto before = window.worldModule_->Viewport()->OverlayLineCount();
+        window.worldModule_->SetPluginMarkers(QStringLiteral("e2epick"), {});
+        QVERIFY(window.worldModule_->Viewport()->OverlayLineCount() < before);
+    }
 }
 
 void NativeWorkbenchTests::ThirdPartyPluginRunsInMainWindow() {

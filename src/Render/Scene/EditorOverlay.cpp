@@ -65,19 +65,22 @@ void AppendGroundRectangle(OverlayLines& lines, const MapData::TerrainGridSnapsh
     float left, float bottom, float right, float top, const OverlayColor& color, float lift) {
     if (!Valid(left) || !Valid(bottom) || !Valid(right) || !Valid(top) || !(left < right) || !(bottom < top)) return;
     const std::array<std::array<float, 2>, 5> corners{{{left, bottom}, {right, bottom}, {right, top}, {left, top}, {left, bottom}}};
-    for (std::size_t edge = 0; edge < 4; ++edge) {
-        const auto& a = corners[edge];
-        const auto& b = corners[edge + 1];
-        const double length = std::hypot(b[0] - a[0], b[1] - a[1]);
-        const int segments = std::clamp(static_cast<int>(std::ceil(length / 64.0)), 1, 256);
-        std::array<float, 3> previous{a[0], a[1], Ground(terrain, a[0], a[1]) + lift};
-        for (int step = 1; step <= segments; ++step) {
-            const double t = static_cast<double>(step) / segments;
-            const double x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t;
-            const std::array<float, 3> point{static_cast<float>(x), static_cast<float>(y), Ground(terrain, x, y) + lift};
-            Line(lines, previous, point, color);
-            previous = point;
-        }
+    for (std::size_t edge = 0; edge < 4; ++edge) AppendGroundLine(lines, terrain, corners[edge], corners[edge + 1], color, lift);
+}
+
+void AppendGroundLine(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
+    const std::array<float, 2>& a, const std::array<float, 2>& b, const OverlayColor& color, float lift) {
+    if (!Valid(a[0]) || !Valid(a[1]) || !Valid(b[0]) || !Valid(b[1])) return;
+    const double length = std::hypot(b[0] - a[0], b[1] - a[1]);
+    if (!(length > 0)) return;
+    const int segments = std::clamp(static_cast<int>(std::ceil(length / 64.0)), 1, 256);
+    std::array<float, 3> previous{a[0], a[1], Ground(terrain, a[0], a[1]) + lift};
+    for (int step = 1; step <= segments; ++step) {
+        const double t = static_cast<double>(step) / segments;
+        const double x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t;
+        const std::array<float, 3> point{static_cast<float>(x), static_cast<float>(y), Ground(terrain, x, y) + lift};
+        Line(lines, previous, point, color);
+        previous = point;
     }
 }
 

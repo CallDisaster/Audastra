@@ -1,10 +1,10 @@
 {
   "id": "toolbars.campaign",
-  "contract": "1.0.0",
+  "contract": "1.1.0",
   "summary": "战役页头的按钮条。",
   "kind": "toolbar",
   "owner": "core",
-  "open": false,
+  "open": true,
   "groups": [
     {
       "name": "file",
@@ -13,6 +13,10 @@
     {
       "name": "shared",
       "summary": "共享数据的应用、放弃（靠右）。"
+    },
+    {
+      "name": "plugins",
+      "summary": "插件的按钮，摆在内置按钮后面。插件只能放进这一组。"
     }
   ],
   "context": []

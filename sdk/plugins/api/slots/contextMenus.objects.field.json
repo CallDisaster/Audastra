@@ -1,10 +1,10 @@
 {
   "id": "contextMenus.objects.field",
-  "contract": "1.0.0",
+  "contract": "1.1.0",
   "summary": "物体页字段表的右键菜单。",
   "kind": "context_menu",
   "owner": "core",
-  "open": false,
+  "open": true,
   "groups": [
     {
       "name": "clipboard",

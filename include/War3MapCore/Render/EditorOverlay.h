@@ -21,6 +21,10 @@ void AppendBoxLines(OverlayLines& lines, const std::array<std::array<float, 3>, 
 void AppendGroundRectangle(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
     float left, float bottom, float right, float top, const OverlayColor& color, float lift = 4.0f);
 
+// 贴地线段：按不超过 64 单位分段采样地表高度；两端重合时不输出。
+void AppendGroundLine(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
+    const std::array<float, 2>& from, const std::array<float, 2>& to, const OverlayColor& color, float lift = 4.0f);
+
 // 贴地圆形轮廓（笔刷落点等）：按周长不超过 32 单位分段，至少 24 段；半径须为正。
 void AppendGroundCircle(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
     double centerX, double centerY, double radius, const OverlayColor& color, float lift = 4.0f);

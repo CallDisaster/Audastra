@@ -14,7 +14,9 @@
 #include "War3MapCore/Plugins/NotificationQueue.h"
 #include "War3MapCore/Plugins/PluginCatalog.h"
 #include "War3MapCore/Plugins/PluginMapSettings.h"
+#include "War3MapCore/Plugins/PluginLuaHost.h"
 #include "War3MapCore/Plugins/PluginSaveLua.h"
+#include "War3MapCore/Plugins/WorldMarkers.h"
 
 #include <QHash>
 #include <QJsonObject>
@@ -37,7 +39,7 @@ class QUndoStack;
 namespace War3Map::Services { class CommandRegistry; }
 namespace War3Map::Plugins { class EventBus; class SelectionBroadcast; }
 namespace War3Map::QtPlugins { class SlotMenus; }
-namespace War3Map::QtProject { class EditorProject; }
+namespace War3Map::QtProject { class EditorProject; class WorldPickBroker; }
 
 namespace War3Map::QtApp {
 
@@ -62,6 +64,11 @@ public:
         std::function<QList<QUndoStack*>()> undoStacks;
         // 世界页的停靠区（插槽 world.dock）：host = world 的面板交给它；没给时这些面板放在外壳。
         std::function<void(QDockWidget*, Qt::DockWidgetArea)> worldDock;
+        // 世界页的点选会话（操作的 pick），以及切到世界页；没给时带 pick 的操作说明原因、不执行。
+        QtProject::WorldPickBroker* worldPick = nullptr;
+        std::function<void()> showWorld;
+        // 换掉一个插件画在世界页里的标记（audastra.world.set_markers）。
+        std::function<void(const QString& pluginId, std::vector<Plugins::WorldMarker>)> worldMarkers;
         // mapTest.prepare 的 hook 链（危险层插件的 unsafe.hooks 挂在这里）；没给时这类 hook 不挂、写日志。
         MapTestPrepareChain* mapTestPrepare = nullptr;
         // 挂 hook 时发现的问题（宿主核对去掉的环境变量等）进问题列表。
@@ -102,7 +109,13 @@ private:
     void Activate(Plugin& plugin);
     // 危险层插件清单里的 hook（unsafe.hooks，带 handler）：挂到对应的 hook 链上。返回挂上的个数。
     int RegisterHooks(Plugin& plugin);
+    // 带 pick 的操作先进世界页等点选，点到以后带着 ctx.pick 再执行。
     void ExecuteOperator(Plugin& plugin, const QString& operatorId, QJsonObject context);
+    void StartPick(Plugin& plugin, const QString& operatorId, const Plugins::PluginPick& pick, QJsonObject context);
+    void NotifyOperator(const Plugin& plugin, const QString& operatorId, Plugins::NotificationLevel level,
+        const QString& title, const QString& text);
+    // 菜单和按钮共用：poll 不通过时返回 false。
+    [[nodiscard]] bool OperatorAvailable(Plugin& plugin, const QString& operatorId, bool hasPoll, const QJsonObject& context);
     // 经助手或外部 MCP 调到插件 Agent 工具时，调用方当时的工具权限；插件在工具里再调编辑器工具时照它收紧。
     struct Caller {
         Mcp::ToolPolicy policy;
