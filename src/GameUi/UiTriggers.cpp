@@ -1202,7 +1202,9 @@ Result<UiTriggerPlan> GenerateUiTriggers(const UiDescription& description, const
 }
 
 std::string UiTemplateTocText() {
-    return std::string(kUiTemplateFdfMember) + "\r\n\r\n";
+    // EscMenuTemplates.fdf 是游戏自带的：进图时只被别的界面文件 IncludeFile，里面的模板能继承，却不能直接按名字创建；
+    // 列进目录再读一次就能创建（1.27a 实测）。主菜单用的 Glue 模板文件不能这样加，实测会让游戏崩溃。
+    return "UI\\FrameDef\\UI\\EscMenuTemplates.fdf\r\n" + std::string(kUiTemplateFdfMember) + "\r\n\r\n";
 }
 
 std::string UiTemplateFdfText() {

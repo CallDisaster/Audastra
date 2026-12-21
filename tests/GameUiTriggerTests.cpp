@@ -629,7 +629,9 @@ void TestRefusalsAndTemplates() {
              "AudastraClickButton", "AudastraHitArea"}) {
         Require(library.FindTemplate(name).has_value(), std::string("基础模板 ") + name);
     }
-    Require(ParseToc(UiTemplateTocText()) == std::vector<std::string>{std::string(kUiTemplateFdfMember)}, "基础 toc 列出基础 fdf");
+    Require(ParseToc(UiTemplateTocText())
+            == std::vector<std::string>{"UI\\FrameDef\\UI\\EscMenuTemplates.fdf", std::string(kUiTemplateFdfMember)},
+        "基础 toc 先列出 Esc 菜单模板文件，再列基础 fdf");
 
     // 模板框架按目录里的框架类型决定创建方式；目录里没有时按普通框架创建并警告。
     const auto simple = ParseFdf("Frame \"SIMPLEFRAME\" \"MapSimple\" {\r\n}\r\nFrame \"BACKDROP\" \"MapBackdrop\" {\r\n}\r\n", "map.fdf");
