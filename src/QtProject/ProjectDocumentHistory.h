@@ -67,7 +67,8 @@ private:
     [[nodiscard]] std::optional<QByteArray> Context(std::size_t scope) const;
     [[nodiscard]] bool MatchesStack(const Track& track) const;
     [[nodiscard]] bool ContextMatches(std::size_t scope, const State& state) const;
-    void Attach(std::size_t scope, QUndoStack* stack);
+    // initial 是已经算好的当前状态（内层为空表示不能记录）；不给时在这里算。
+    void Attach(std::size_t scope, QUndoStack* stack, std::optional<std::optional<State>> initial = {});
     void Observe(std::size_t scope, Encoding bytes, bool refresh = false);
     void EnforceBudget(std::size_t keepScope, std::size_t keepIndex);
     void ReportLimit(std::size_t scope);

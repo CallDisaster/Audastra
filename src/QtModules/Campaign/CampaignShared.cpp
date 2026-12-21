@@ -22,6 +22,8 @@
 
 namespace War3Map::Modules {
 void CampaignModule::ReloadShared() {
+    // 没有打开战役时共享页不可用、也没有草稿；物编目录等打开战役再载入，免得第一次切到本页就读两遍。
+    if (!session_) return;
     const QScopedValueRollback guard(refreshing_, true);
     objects_->DetachDocuments();
     for (auto* stack : shared_->objectUndoStacks_) stack->clear();
@@ -36,7 +38,7 @@ void CampaignModule::ReloadShared() {
     shared_->projectRoot_ = workspace_->isValid() && session_ ? std::filesystem::path(workspace_->path().toStdWString()) : std::filesystem::path{};
     shared_->war3GameRoot_ = mainProject_.war3GameRoot_; shared_->uiDataRoot_ = mainProject_.uiDataRoot_;
     shared_->worldEditStrings_ = mainProject_.worldEditStrings_;
-    shared_->standardCatalog_ = mainProject_.standardCatalog_ ? std::make_unique<ObjectData::StandardObjectCatalog>(*mainProject_.standardCatalog_) : nullptr;
+    // 物编目录由下面的刷新按本战役建立；来源没变时继续用已有的一份，不能换成主地图的。
     shared_->objectFieldSchema_ = mainProject_.objectFieldSchema_ ? std::make_unique<ObjectData::ObjectFieldSchema>(*mainProject_.objectFieldSchema_) : nullptr;
     shared_->iconProvider_->SetGameRoot(shared_->war3GameRoot_);
     shared_->iconProvider_->SetUiToolRoot(shared_->uiDataRoot_);
@@ -86,7 +88,7 @@ void CampaignModule::ReloadShared() {
     }
     shared_->ResetEditTracking();
     shared_->NotifyImportsChanged();
-    objects_->ResetView(); objects_->RefreshStandardCatalog(); objects_->SelectFirstType(); objects_->RefreshIcons();
+    objects_->ResetView(); objects_->RefreshStandardCatalog(false); objects_->SelectFirstType(); objects_->RefreshIcons();
 }
 
 bool CampaignModule::CommitShared() {

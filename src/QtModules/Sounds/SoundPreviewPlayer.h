@@ -20,8 +20,10 @@ public:
 signals:
     void Error(const QString& message);
 private:
-    QMediaPlayer* player_;
-    QAudioOutput* output_;
-    QBuffer* buffer_;
+    void EnsurePlayer();
+    // 第一次播放才建立：载入系统解码组件和枚举音频设备要半秒多，打开页面时不等它。
+    QMediaPlayer* player_ = nullptr;
+    QAudioOutput* output_ = nullptr;
+    QBuffer* buffer_ = nullptr;
 };
 }

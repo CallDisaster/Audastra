@@ -1,6 +1,8 @@
 #include "ProjectDocumentHistory.h"
 
 #include "EditorProject.h"
+#include "../QtCommon/DiagnosticTimings.h"
+#include "War3MapCore/Parallel.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/Trigger/TriggerCodeEditing.h"
@@ -136,7 +138,7 @@ std::optional<ProjectDocumentHistory::State> ProjectDocumentHistory::Capture(std
     return state;
 }
 
-void ProjectDocumentHistory::Attach(std::size_t scope, QUndoStack* stack) {
+void ProjectDocumentHistory::Attach(std::size_t scope, QUndoStack* stack, std::optional<std::optional<State>> initial) {
     auto& track = tracks_[scope];
     QObject::disconnect(track.connection);
     track = {};
@@ -145,7 +147,7 @@ void ProjectDocumentHistory::Attach(std::size_t scope, QUndoStack* stack) {
     for (int i = 0; i < stack->count(); ++i) track.commands.push_back(stack->command(i));
     track.index = std::size_t(stack->index());
     track.states.resize(track.commands.size() + 1);
-    track.states[track.index] = Capture(scope, {});
+    track.states[track.index] = initial ? std::move(*initial) : Capture(scope, {});
     track.connection = QObject::connect(stack, &QUndoStack::indexChanged, &project_,
         [this, scope, stack] {
             const auto index = stack->index();
@@ -157,8 +159,15 @@ void ProjectDocumentHistory::Attach(std::size_t scope, QUndoStack* stack) {
     EnforceBudget(scope, track.index);
 }
 void ProjectDocumentHistory::Reset() {
-    Attach(0, project_.triggerUndoStack_);
-    for (std::size_t i = 0; i < project_.objectUndoStacks_.size(); ++i) Attach(i + 1, project_.objectUndoStacks_[i]);
+    QtCommon::DiagnosticTimingScope timing("edit-tracking-history");
+    const auto stackOf = [this](std::size_t scope) {
+        return scope ? project_.objectUndoStacks_[scope - 1] : project_.triggerUndoStack_;
+    };
+    static_assert(std::tuple_size_v<decltype(tracks_)> == std::tuple_size_v<decltype(project_.objectUndoStacks_)> + 1);
+    // 触发器和七类物编各编码自己的文档，只读、互不相关：大地图逐个编码要 0.3 秒，分给各核同时做。
+    std::array<std::optional<State>, std::tuple_size_v<decltype(tracks_)>> initial;
+    ParallelForIndex(initial.size(), [&](std::size_t scope) { if (stackOf(scope)) initial[scope] = Capture(scope, {}); });
+    for (std::size_t scope = 0; scope < initial.size(); ++scope) Attach(scope, stackOf(scope), std::move(initial[scope]));
     const auto stacks = project_.MapDataUndoStacks();
     static constexpr std::array<const char*, 3> names{"世界地图数据与地形", "地图设置", "声音"};
     for (std::size_t lane = 0; lane < stacks.size(); ++lane) {

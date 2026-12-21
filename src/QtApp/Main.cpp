@@ -731,7 +731,10 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
             window.move(QGuiApplication::primaryScreen()->availableGeometry().topLeft());
         else window.move(desktop.left() - window.width() - 256, desktop.top() - window.height() - 256);
     }
-    window.show();
+    {
+        War3Map::QtCommon::DiagnosticTimingScope showTiming("startup-show");
+        window.show();
+    }
     if (!isolatedRun)
         QTimer::singleShot(0, &window, [&window] {
             War3Map::QtApp::MarkPluginStartupReady();
