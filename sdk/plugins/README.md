@@ -387,7 +387,7 @@ audastra.events.on("map.opened", function(payload) ... end)
 
 ## 12. 本版还不支持
 
-- 清单里的 `saveValidators`、`scriptSections` 可以声明、会在插件页列出，但第三方插件在 0.6.0 里还不运行这两类，插件页的说明会写出来。
+- 清单里的 `saveValidators`、`scriptSections` 可以声明、会在插件页列出，但第三方插件在 0.7.0 里还不运行这两类，插件页的说明会写出来。
 - 用户插件不能提供渲染后端、原生代码、外部程序。清单里的 `renderBackends`、`nativeTools`、`lightingProviders` 只对随编辑器安装的官方插件包生效。
   `contracts/world.lighting` 是世界页视口光照（`world.lighting` 服务）的契约：一组输入和期望输出，官方的 WarVK 实现由编辑器的测试按它逐项核对；以后开放替换这个服务时，第三方实现也要过同一套。
   期望值由 WarVK 的游戏端代码生成，生成器的提交和每个文件的 SHA-256 写在同目录的 `SOURCE.txt` 里，测试先核对字节再读；文件不要手改。
@@ -418,20 +418,20 @@ audastra.events.on("map.opened", function(payload) ... end)
   "permissions": ["game.env"],
   "unsafe": {
     "hooks": [{ "target": "mapTest.prepare", "mode": "before", "reason": "测试前写我的调试开关", "handler": "onPrepare" }],
-    "testedEditors": ["0.6.0"]
+    "testedEditors": ["0.6.0", "0.7.0"]
   }
 }
 ```
 
 - `hooks`：要挂的地方。没声明的挂不上。
-  - `target`：服务 id。这一版只开放的挂点和方式见 `hook-points/0.6.0.json`；声明了别的目标或方式，插件判为不兼容、整个不加载，插件页写“这一版不开放……”。
+  - `target`：服务 id。这一版只开放的挂点和方式见 `hook-points/0.7.0.json`（和 0.6.0 相同）；声明了别的目标或方式，插件判为不兼容、整个不加载，插件页写“这一版不开放……”。
     hook-points 里 `thirdParty` 为 `false` 的挂点（这一版是 `world.viewport.frame`）还没有接给第三方插件：插件照常加载，这个 hook 不挂，插件日志里写明。第三方插件实际能用的只有 `mapTest.prepare` 的 `before`。
   - `mode`：`before`（调用前）、`after`（调用后）、`around`（包住调用）、`replace`（整个替掉）。
   - `reason`：给作者看，出现在确认框和插件页。
   - `priority`：同一处多个插件时，大的先跑；一样大按插件 id。默认 0，范围 -1000 到 1000。
   - `handler`：main.lua 返回表里的函数名（要声明 `runtimes.lua`）。
 - `testedEditors`：你测过的编辑器版本。当前版本不在里面时插件默认不启用，作者可以在插件页选“仍然尝试”。
-  - 按三段版本号逐个比相等，不是范围：`"0.6.0"` 不包括 0.6.1。预览版和同号的正式版版本号相同。
+  - 按三段版本号逐个比相等，不是范围：`"0.7.0"` 不包括 0.7.1，也不包括 0.6.0。预览版和同号的正式版版本号相同。
   - 和顶层的 `editor` 互不替代：`editor` 不满足时插件不加载，也不能“仍然尝试”；`testedEditors` 只决定危险层插件默认启不启用。
 - `compatibleWith`、`conflictsWith`：你知道能一起用、不能一起用的插件 id，插件页照着提示作者。
 - `provides`（顶层）：要替换的编辑器部件（服务 id）。服务表里标着各服务能不能替换（`mapTest.prepare` 标的是“只有危险层可以”），但这一版没有接上任何替换：写了只在确认框和插件页列出，不生效。写的是流程类服务（如 `mapTest.prepare`）时，清单必须同时有 `unsafe`。
