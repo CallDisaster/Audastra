@@ -37,6 +37,7 @@
 
 #include "War3MapCore/Feedback/RunLog.h"
 #include "GuiStallWatch.h"
+#include "MeasurementSaveGuard.h"
 #include "AppHelpers.h"
 #include "StartupGameData.h"
 #include "ErrorReportEnvironment.h"
@@ -622,6 +623,16 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     if (!backgroundValid || (backgroundOption >= 0 && (backgroundSeconds < 1 || backgroundSeconds > 3600))) return 1;
     if ((cameraTour || periodicEdits || onscreen || saveAfterMeasurement || delayOption >= 0) && backgroundOption < 0) return 1;
     if (!delayValid || delaySeconds < 0 || delaySeconds > 60) return 1;
+    if (saveAfterMeasurement) {
+        const qsizetype map = arguments.indexOf(QStringLiteral("--open-map"));
+        const auto refusal = War3Map::QtApp::MeasurementSaveRefusal(
+            map >= 0 && map + 1 < arguments.size() ? std::filesystem::path(arguments[map + 1].toStdWString()) : std::filesystem::path{},
+            measurementOption >= 0 ? std::filesystem::path(arguments[measurementOption + 1].toStdWString()) : std::filesystem::path{});
+        if (!refusal.empty()) {
+            QTextStream(stderr) << "WORLD_MEASUREMENT_SAVE_REFUSED: " << QString::fromStdString(refusal) << '\n';
+            return 1;
+        }
+    }
     // 运行时重启世界渲染的探针：--probe-renderer-restart <输出目录> --open-map <地图>
     //   [--probe-renderer-restart-round-trips 1..50（默认 5）] [--probe-renderer-restart-floats 0..10（默认 3）]
     //   [--probe-renderer-restart-onscreen] [--probe-renderer-restart-backend d3d11|vulkan（每步都按这个后端重启）]。
