@@ -5,6 +5,7 @@
 #include <QSignalBlocker>
 #include <QCheckBox>
 
+#include "DeletionReportText.h"
 #include "EditorProject.h"
 #include "Icons/SvgIcons.h"
 #include "Modules/ModuleHost.h"
@@ -644,12 +645,10 @@ void ManagerModule::ShowDetail() {
                 reasons << tr("脚本文本有 %1 处候选（包括注释或字符串，尚未确认为引用）")
                     .arg(audit.scriptHintCount);
                 for (const auto& hint : audit.scriptHints)
-                    reasons << tr("候选位置：%1 第 %2 行")
-                        .arg(QString::fromUtf8(hint.source)).arg(hint.line);
+                    reasons << tr("候选位置：%1").arg(QtProject::ScriptPlaceText(project_, hint.source, hint.line));
             }
-            if (audit.dynamicValueCount != 0)
-                reasons << tr("GUI 中有 %1 处变量、函数或数组取值需要分析")
-                    .arg(audit.dynamicValueCount);
+            for (const auto& place : audit.computedIds)
+                reasons << tr("运行时才算出编号：%1").arg(QtProject::ComputedIdPlaceText(project_, place));
             if (!warning.isEmpty()) warning += QStringLiteral("\n");
             // 物编里删除：确定的引用拦下；其余不确定项列给作者确认（与删除对话框同一份审计）。
             warning += audit.objectReferences.definite.empty()

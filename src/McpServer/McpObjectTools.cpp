@@ -150,12 +150,17 @@ QJsonObject AuditJson(const ObjectDeletionAssessment& assessment) {
         coverage.append(QJsonObject{{"member", QString::fromStdString(row.memberName)}, {"state", state},
             {"detail", QString::fromStdString(row.detail)}});
     }
+    // 运行时才算出编号的地方：要作者或助手自己看一眼。
+    QJsonArray computed;
+    for (const auto& place : assessment.computedIds) computed.append(place.function.empty()
+        ? QJsonObject{{"source", QString::fromStdString(place.source)}, {"line", static_cast<qint64>(place.line)}}
+        : QJsonObject{{"trigger_id", QString::number(place.triggerId)}, {"function", QString::fromStdString(place.function)}});
     const auto possibleCount = assessment.objectReferences.possible.size() + assessment.untypedGuiReferences.size() + assessment.scriptHintCount;
     return {{"reasons", reasons}, {"definite_references", definite}, {"possible_references", possible}, {"coverage", coverage},
         {"definite_count", QString::number(assessment.objectReferences.definite.size())},
         {"possible_count", QString::number(possibleCount)}, {"coverage_count", QString::number(assessment.coverage.size())},
         {"truncated", assessment.objectReferences.definite.size() > 128 || possibleCount > 128 || assessment.coverage.size() > 128},
-        {"dynamic_value_count", QString::number(assessment.dynamicValueCount)}, {"complete", false}};
+        {"dynamic_value_count", QString::number(assessment.computedIdCount)}, {"computed_ids", computed}, {"complete", false}};
 }
 QJsonObject ChangesJson(const ObjectCommandPlan& plan, const ObjectCommandContext& context) {
     QJsonArray items;

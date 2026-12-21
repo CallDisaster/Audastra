@@ -4,6 +4,7 @@
 #include "War3MapCore/MapData/MapDataEditSession.h"
 
 #include "War3MapCore/MapDocument.h"
+#include "War3MapCore/Services/ComputedObjectIds.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
@@ -230,15 +231,7 @@ ObjectPresentation ResolveProjectObjectPresentation(const War3Map::QtProject::Ed
 }
 
 std::optional<War3Map::ObjectData::ObjectType> ObjectTypeOfTriggerType(std::string_view uiType) {
-    using War3Map::ObjectData::ObjectType;
-    if (uiType == "unitcode") return ObjectType::Unit;
-    if (uiType == "itemcode") return ObjectType::Item;
-    if (uiType == "abilcode" || uiType == "heroskillcode") return ObjectType::Ability;
-    if (uiType == "buffcode") return ObjectType::Buff;
-    if (uiType == "techcode") return ObjectType::Upgrade;
-    if (uiType == "doodadcode") return ObjectType::Doodad;
-    if (uiType == "destructablecode") return ObjectType::Destructable;
-    return std::nullopt;
+    return War3Map::Services::ObjectTypeOfTriggerType(uiType);
 }
 
 std::vector<ProjectObjectChoice> ProjectObjectChoices(const War3Map::QtProject::EditorProject& project, std::string_view uiType) {

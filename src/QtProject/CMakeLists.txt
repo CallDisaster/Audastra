@@ -78,6 +78,8 @@ qt_add_library(War3MapQtProject STATIC
     BundledUiLibrary.cpp BundledUiLibrary.h
     ProjectReferences.cpp
     ProjectDeletionAssessment.cpp
+    DeletionReportText.cpp
+    DeletionReportText.h
     ProjectValidation.cpp
     ObjectNames.h
     EditorProject.h

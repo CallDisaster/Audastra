@@ -5,6 +5,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <charconv>
+#include <iterator>
+#include <optional>
 #include <set>
 #include <string_view>
 #include <utility>
@@ -28,18 +32,36 @@ void AddReason(ObjectDeletionAssessment& result, std::string code,
     result.reasons.push_back({std::move(code), std::move(source), std::move(message)});
 }
 
+bool WordCharacter(char character) {
+    const auto value = static_cast<unsigned char>(character);
+    return std::isalnum(value) || value == '_' || value >= 0x80;
+}
+
+// 编号写成四个字母，或写成同一个数（0x68666F6F、$68666F6F、1751543663）。
 void ScanScriptText(ObjectDeletionAssessment& result,
     std::string_view text, const std::string& source) {
     const std::string& rawcode = result.subject.rawcode;
     if (rawcode.size() != 4) return;
+    std::uint32_t number = 0;
+    for (const char character : rawcode) number = number << 8 | static_cast<unsigned char>(character);
     std::size_t line = 1;
+    const auto hit = [&](std::size_t offset) {
+        ++result.scriptHintCount;
+        if (result.scriptHints.size() < kMaxDisplayedEvidence) result.scriptHints.push_back({source, offset, line});
+    };
     for (std::size_t offset = 0; offset < text.size(); ++offset) {
         if (offset + rawcode.size() <= text.size()
-            && text.compare(offset, rawcode.size(), rawcode) == 0) {
-            ++result.scriptHintCount;
-            if (result.scriptHints.size() < kMaxDisplayedEvidence) {
-                result.scriptHints.push_back({source, offset, line});
-            }
+            && text.compare(offset, rawcode.size(), rawcode) == 0) hit(offset);
+        else if (std::isdigit(static_cast<unsigned char>(text[offset])) || text[offset] == '$') {
+            if (offset != 0 && WordCharacter(text[offset - 1])) continue;
+            const bool prefixed = text.substr(offset).starts_with("0x") || text.substr(offset).starts_with("0X");
+            const bool hexadecimal = prefixed || text[offset] == '$';
+            const auto first = offset + (prefixed ? 2 : hexadecimal ? 1 : 0);
+            std::size_t end = first;
+            while (end < text.size() && WordCharacter(text[end])) ++end;
+            std::uint32_t value = 0;
+            const auto parsed = std::from_chars(text.data() + first, text.data() + end, value, hexadecimal ? 16 : 10);
+            if (parsed.ec == std::errc{} && parsed.ptr == text.data() + end && value == number) hit(offset);
         }
         if (text[offset] == '\n') ++line;
     }
@@ -50,7 +72,8 @@ void ScanScriptText(ObjectDeletionAssessment& result,
 ObjectDeletionAssessment AssessObjectDeletion(
     const ProjectReferenceInputs& inputs,
     const ObjectData::ObjectKey& subject,
-    std::span<const ScriptSourceInput> suppliedScripts) {
+    std::span<const ScriptSourceInput> suppliedScripts,
+    const ObjectDeletionPrebuilt& prebuilt) {
     ObjectDeletionAssessment result;
     result.subject = subject;
 
@@ -81,8 +104,10 @@ ObjectDeletionAssessment AssessObjectDeletion(
         AddReason(result, "map-unavailable", "map", "地图数据未载入，无法检查放置实例。");
     }
     const MapDocument emptyMap = MapDocument::FromMembers({});
-    const auto staticIndex = ObjectData::ObjectReferenceIndex::Build(
-        inputs.objects, inputs.map != nullptr ? *inputs.map : emptyMap, inputs.schema);
+    std::optional<ObjectData::ObjectReferenceIndex> ownIndex;
+    if (!prebuilt.objects) ownIndex.emplace(ObjectData::ObjectReferenceIndex::Build(
+        inputs.objects, inputs.map != nullptr ? *inputs.map : emptyMap, inputs.schema));
+    const auto& staticIndex = prebuilt.objects ? *prebuilt.objects : *ownIndex;
     result.objectReferences = staticIndex.Find(subject);
     result.coverage.assign(staticIndex.Coverage().begin(), staticIndex.Coverage().end());
     for (const auto& coverage : result.coverage) {
@@ -97,6 +122,7 @@ ObjectDeletionAssessment AssessObjectDeletion(
             "对象 ID 出现在目标类型不确定的字段或放置实例中：" + first.location);
     }
 
+    std::vector<ComputedIdPlace> computed;
     if (inputs.triggers == nullptr) {
         AddReason(result, "triggers-unavailable", "war3map.wtg/wct",
             "触发器文档未载入，无法检查 GUI 参数和自定义文本。");
@@ -110,32 +136,25 @@ ObjectDeletionAssessment AssessObjectDeletion(
             AddReason(result, "wct-custom-code", "war3map.wct",
                 "地图包含 WCT 自定义代码，当前索引不解析其中的对象引用。");
             ScanScriptText(result, triggers.wct.customCode.text, "war3map.wct:header");
+            ScanComputedObjectIds(triggers.wct.customCode.text, "war3map.wct:header", computed);
         }
         for (const auto& trigger : triggers.triggers) {
             if (trigger.customTextFlag == 0 && trigger.customText.text.empty()) continue;
             AddReason(result, "trigger-custom-text", "war3map.wct",
                 "触发器包含自定义文本，当前索引不解析其中的对象引用。");
-            ScanScriptText(result, trigger.customText.text,
-                "war3map.wct:trigger:" + std::to_string(trigger.id));
+            const auto place = "war3map.wct:trigger:" + std::to_string(trigger.id);
+            ScanScriptText(result, trigger.customText.text, place);
+            ScanComputedObjectIds(trigger.customText.text, place, computed);
         }
-        for (std::size_t index = 0; index < triggers.argumentNodes.size(); ++index) {
-            const auto& argument = triggers.argumentNodes[index];
-            const bool variable = argument.type == 1;
-            const bool functionCall = argument.callEca.has_value();
-            const bool arrayIndex = argument.indexArgument.has_value();
-            if (!variable && !functionCall && !arrayIndex) continue;
-            ++result.dynamicValueCount;
-            if (result.dynamicValues.size() < kMaxDisplayedEvidence) {
-                result.dynamicValues.push_back({index, variable, functionCall, arrayIndex,
-                    argument.value.text});
-            }
-        }
-        if (result.dynamicValueCount != 0) {
-            AddReason(result, "dynamic-gui-value", "war3map.wtg",
-                "GUI 含变量、函数或数组取值；尚未按参数类型证明其运行时对象 ID。");
+        if (prebuilt.computedIds) computed.insert(computed.begin(), prebuilt.computedIds->begin(), prebuilt.computedIds->end());
+        else if (inputs.catalog) {
+            auto found = FindComputedObjectIds(triggers, *inputs.catalog, subject.type);
+            computed.insert(computed.begin(), std::make_move_iterator(found.begin()), std::make_move_iterator(found.end()));
         }
         const auto tokens = std::array<std::string, 1>{subject.rawcode};
-        const auto projectIndex = ProjectReferenceIndex::Build(inputs);
+        std::optional<ProjectReferenceIndex> ownProjectIndex;
+        if (!prebuilt.project) ownProjectIndex.emplace(ProjectReferenceIndex::Build(inputs));
+        const auto& projectIndex = prebuilt.project ? *prebuilt.project : *ownProjectIndex;
         for (const Usage* usage : projectIndex.UsagesOf(tokens)) {
             if (usage->module == UsageModule::Triggers || usage->module == UsageModule::Variables) {
                 result.untypedGuiReferences.push_back(*usage);
@@ -165,9 +184,10 @@ ObjectDeletionAssessment AssessObjectDeletion(
                 "脚本来源没有可检查的字节。");
             continue;
         }
-        ScanScriptText(result,
-            {reinterpret_cast<const char*>(script.bytes.data()), script.bytes.size()},
-            script.name.empty() ? "<unnamed-script>" : script.name);
+        const std::string_view text(reinterpret_cast<const char*>(script.bytes.data()), script.bytes.size());
+        const auto name = script.name.empty() ? std::string("<unnamed-script>") : script.name;
+        ScanScriptText(result, text, name);
+        ScanComputedObjectIds(text, name, computed);
     }
     if (result.scriptHintCount != 0) {
         AddReason(result, "possible-script-reference", "script",
@@ -177,9 +197,16 @@ ObjectDeletionAssessment AssessObjectDeletion(
         AddReason(result, "script-hints-truncated", "script",
             "可疑脚本位置过多，结果只展开前 32 处。");
     }
-    if (result.dynamicValueCount > result.dynamicValues.size()) {
-        AddReason(result, "dynamic-values-truncated", "war3map.wtg",
-            "动态 GUI 参数过多，结果只展开前 32 处。");
+    result.computedIdCount = computed.size();
+    if (computed.size() > kMaxDisplayedEvidence) computed.resize(kMaxDisplayedEvidence);
+    result.computedIds = std::move(computed);
+    if (result.computedIdCount != 0) {
+        AddReason(result, "dynamic-gui-value", "war3map.wtg/wct",
+            "有触发器或代码在运行时才算出物体编号，看不出会不会用到这个物体。");
+    }
+    if (result.computedIdCount > result.computedIds.size()) {
+        AddReason(result, "dynamic-values-truncated", "war3map.wtg/wct",
+            "运行时算出编号的地方过多，结果只展开前 32 处。");
     }
     // ProjectReferenceInputs 没有 war3map.j、导入脚本及脚本构建来源的完整性证明。
     // 即使所有可见静态来源为 Ready 且零命中，也不能由此推导出可删除。

@@ -619,6 +619,10 @@ void ObjectDirectEditTests::DeleteCustomObjectsAfterConfirmation() {
     std::ofstream(ui / "ui" / "config", std::ios::binary) << "base\n";
     std::ofstream(ui / "ui" / "base" / "action.txt", std::ios::binary)
         << "[CreateUnit]\ntitle=\"Create\"\ndescription=\"Create ${unit}\"\n[[.args]]\ntype=unitcode\n";
+    std::ofstream(ui / "ui" / "base" / "define.txt", std::ios::binary)
+        << "[TriggerTypes]\ninteger=0,1,1,Integer,integer\nunitcode=0,1,1,UnitCode,integer\n";
+    std::ofstream(ui / "ui" / "base" / "call.txt", std::ios::binary)
+        << "[RandomUnitType]\ntitle=\"Any creep\"\nreturns=unitcode\n";
     auto catalog = War3Map::Trigger::UiCatalog::Load(ui);
     QVERIFY(catalog.Succeeded());
     project.uiCatalog_ = std::make_unique<War3Map::Trigger::UiCatalog>(std::move(*catalog.value));
@@ -632,6 +636,18 @@ void ObjectDirectEditTests::DeleteCustomObjectsAfterConfirmation() {
     War3Map::Trigger::ArgumentNode code;
     code.id = 1; code.type = 3; code.value.text = "h002";
     triggers->argumentNodes.push_back(code);
+    War3Map::Trigger::TriggerRecord random;
+    random.id = 2; random.name.text = "Wave"; random.categoryId = 1; random.ecas = {1};
+    triggers->triggers.push_back(random);
+    War3Map::Trigger::EcaNode wave;
+    wave.id = 2; wave.sourceTriggerId = 2; wave.type = 2; wave.name.text = "CreateUnit"; wave.arguments = {1};
+    triggers->ecaNodes.push_back(wave);
+    War3Map::Trigger::EcaNode pick;
+    pick.id = 3; pick.sourceTriggerId = 2; pick.type = 3; pick.name.text = "RandomUnitType";
+    triggers->ecaNodes.push_back(pick);
+    War3Map::Trigger::ArgumentNode picked;
+    picked.id = 2; picked.type = 2; picked.value.text = "RandomUnitType"; picked.insertCall = 1; picked.callEca = 2;
+    triggers->argumentNodes.push_back(picked);
     triggers->wct.customCode.text = "// spawn h002\n";
     project.triggerDocument_ = std::move(triggers);
 
@@ -667,6 +683,8 @@ void ObjectDirectEditTests::DeleteCustomObjectsAfterConfirmation() {
     QCOMPARE(questions, 1);
     QVERIFY2(bodies.back().contains(QStringLiteral("Spawn")) && bodies.back().contains(QStringLiteral("全局自定义代码")),
         qPrintable(bodies.back()));
+    // 随机选取的那个触发器单独列出来，用函数的显示名。
+    QVERIFY2(bodies.back().contains(QStringLiteral("触发器“Wave”：Any creep")), qPrintable(bodies.back()));
     QCOMPARE(project.objectDocuments_[0]->DocumentFingerprint(), fingerprint);
 
     answer = true;

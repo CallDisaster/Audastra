@@ -2,6 +2,7 @@
 #include "ObjectModuleShared.h"
 #include "Widgets/ObjectTreeBrowser.h"
 
+#include "DeletionReportText.h"
 #include "EditorProject.h"
 #include "Modules/ModuleHost.h"
 #include "ObjectNames.h"
@@ -33,20 +34,6 @@ QString ObjectLabel(const QtProject::EditorProject& project, const ObjectKey& ke
     const auto name = ResolveProjectObjectPresentation(project, key).name;
     const auto id = U8(key.rawcode);
     return name.isEmpty() || name == id ? id : QStringLiteral("%1（%2）").arg(name, id);
-}
-
-// 代码候选位置的来源换成作者看得懂的说法：全局代码 / 某触发器的自定义代码。
-QString ScriptPlace(const QtProject::EditorProject& project, const Services::ScriptReferenceHint& hint) {
-    constexpr std::string_view triggerPrefix = "war3map.wct:trigger:";
-    QString place = U8(hint.source);
-    if (hint.source == "war3map.wct:header") {
-        place = QObject::tr("全局自定义代码");
-    } else if (std::string_view(hint.source).starts_with(triggerPrefix) && project.triggerDocument_) {
-        const auto id = std::string_view(hint.source).substr(triggerPrefix.size());
-        for (const auto& trigger : project.triggerDocument_->triggers)
-            if (std::to_string(trigger.id) == id) place = QObject::tr("触发器“%1”的自定义代码").arg(U8(trigger.name.text));
-    }
-    return QObject::tr("%1 第 %2 行").arg(place).arg(hint.line);
 }
 
 // 引用位置换成作者的说法：哪个物体的哪个字段 / 地图上放置的实例；放置类按目标合并成一行计数。
@@ -96,10 +83,10 @@ void ObjectModule::DeleteSelectedObject() {
     std::vector<Services::ObjectDeletionAssessment> assessments;
     QStringList refusals, possible, gui, scripts;
     qsizetype possibleTotal = 0, guiTotal = 0, scriptTotal = 0;
-    bool dynamic = false;
+    const auto imported = project_->CaptureDeletionScripts();
     for (const auto& id : targets) {
         const ObjectKey key{type, id.toStdString()};
-        auto assessment = project_->AssessDeletion(key);
+        auto assessment = project_->AssessDeletion(key, &imported);
         const QString label = ObjectLabel(*project_, key);
         qsizetype placed = 0;
         for (const auto& reference : assessment.objectReferences.definite) {
@@ -114,9 +101,8 @@ void ObjectModule::DeleteSelectedObject() {
         for (const auto& usage : assessment.untypedGuiReferences)
             if (owners.insert(usage.ownerId).second) gui << tr("%1：触发器“%2”").arg(label, U8(usage.owner));
         guiTotal += static_cast<qsizetype>(owners.size());
-        for (const auto& hint : assessment.scriptHints) scripts << tr("%1：%2").arg(label, ScriptPlace(*project_, hint));
+        for (const auto& hint : assessment.scriptHints) scripts << tr("%1：%2").arg(label, QtProject::ScriptPlaceText(*project_, hint.source, hint.line));
         scriptTotal += static_cast<qsizetype>(assessment.scriptHintCount);
-        dynamic = dynamic || assessment.dynamicValueCount != 0;
         assessments.push_back(std::move(assessment));
     }
     const QString title = tr("删除物体");
@@ -166,7 +152,17 @@ void ObjectModule::DeleteSelectedObject() {
         body += tr("\n\n没有找到确定的引用，但下面这些地方出现了同样的编号，不能确定是不是在用它：");
         AppendList(body, possible + gui + scripts, possibleTotal + guiTotal + scriptTotal);
     }
-    if (dynamic) body += tr("\n\n按变量或函数取值的参数、地图导入的脚本无法静态检查。");
+    // 这些地方和具体是哪个物体无关，同一批只列一次。
+    if (const auto& any = assessments.front(); any.computedIdCount != 0) {
+        body += tr("\n\n下面这些地方运行时才算出编号，看不出会不会用到：");
+        QStringList places;
+        for (const auto& place : any.computedIds) places << QtProject::ComputedIdPlaceText(*project_, place);
+        AppendList(body, places, static_cast<qsizetype>(any.computedIdCount));
+    }
+    if (!imported.unread.isEmpty()) {
+        body += tr("\n\n这些脚本没能读出来，没有检查：");
+        AppendList(body, imported.unread, imported.unread.size());
+    }
     body += tr("\n删除后可以撤销。");
     bool accepted = false;
     if (confirm_) {

@@ -2,8 +2,12 @@
 
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
+#include "War3MapCore/Trigger/UiCatalog.h"
 
 #include <array>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -139,13 +143,126 @@ void TestCustomTextDynamicValueAndGuiToken() {
         "custom code and dynamic GUI input must block eligibility");
     Expect(HasReason(assessment, "wct-custom-code"), "WCT custom code reason missing");
     Expect(HasReason(assessment, "trigger-custom-text"), "trigger custom text reason missing");
-    Expect(HasReason(assessment, "dynamic-gui-value"), "dynamic GUI reason missing");
+    Expect(!HasReason(assessment, "dynamic-gui-value"), "a variable alone is not a computed ID: its assignment is what counts");
     Expect(HasReason(assessment, "untyped-gui-reference"), "untyped GUI match reason missing");
     Expect(assessment.untypedGuiReferences.size() == 1, "GUI reference location must be available");
-    Expect(assessment.dynamicValueCount == 1 && assessment.dynamicValues.front().variable,
-        "dynamic argument position must be available");
+    Expect(assessment.computedIdCount == 0, "nothing here computes an ID");
     Expect(assessment.scriptHintCount == 1 && assessment.scriptHints.front().line == 2,
         "WCT candidate rawcode line must be available without treating it as a proven reference");
+}
+
+void Write(const std::filesystem::path& path, const std::string& text) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary) << text;
+}
+
+// 参数要单位类型：写死的编号和变量不列；随机选取、从表里读列出来；从已有单位读的不列；别的物体类型不混进来。
+void TestComputedIdsFromTriggers() {
+    const auto root = std::filesystem::temp_directory_path()
+        / ("audastra-computed-ids-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    Write(root / "ui/config", "base\n");
+    Write(root / "ui/base/define.txt", "[TriggerTypes]\ninteger=0,1,1,Integer,integer\nstring=0,1,1,String,string\n"
+        "unit=0,1,1,Unit,unit\nunitcode=0,1,1,UnitCode,integer\nabilcode=0,1,1,AbilityCode,integer\n"
+        "scriptcode=0,0,0,Script\n");
+    Write(root / "ui/base/action.txt", "[SetVariable]\ntitle=\"Set\"\n[[.args]]\ntype=AnyGlobal\n[[.args]]\ntype=Null\n"
+        "[CreateUnit]\ntitle=\"Create\"\n[[.args]]\ntype=unitcode\n"
+        "[AddAbility]\ntitle=\"Add\"\n[[.args]]\ntype=abilcode\n");
+    Write(root / "ui/base/call.txt", "[RandomUnitType]\ntitle=\"Random\"\nreturns=unitcode\n[[.args]]\ntype=integer\n"
+        "[GetUnitTypeId]\ntitle=\"Type of\"\nreturns=unitcode\n[[.args]]\ntype=unit\n"
+        "[LoadNumber]\ntitle=\"Load\"\nreturns=integer\n[[.args]]\ntype=string\n"
+        "[ReadLocal]\ntitle=\"Local\"\nreturns=AnyReturnType\n[[.args]]\ntype=string\n"
+        "[ReadCode]\ntitle=\"Code\"\nreturns=AnyReturnType\n[[.args]]\ntype=scriptcode\n"
+        "[GetTriggerUnit]\ntitle=\"Trigger unit\"\nreturns=unit\n");
+    auto loaded = Trigger::UiCatalog::Load(root);
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    Expect(loaded.Succeeded() && loaded.value.has_value(), "synthetic catalog must load");
+    const auto& catalog = *loaded.value;
+
+    Trigger::TriggerDocument document;
+    Trigger::VariableRecord variable;
+    variable.name.text = "Kind"; variable.typeName.text = "unitcode";
+    document.variables.push_back(variable);
+    const auto argument = [&](std::int32_t type, std::string text, std::optional<std::uint32_t> call = {}) {
+        Trigger::ArgumentNode node;
+        node.type = type; node.value.text = std::move(text); node.callEca = call; node.insertCall = call ? 1 : 0;
+        document.argumentNodes.push_back(node);
+        return static_cast<std::uint32_t>(document.argumentNodes.size() - 1);
+    };
+    const auto eca = [&](std::int32_t type, std::string name, std::vector<std::uint32_t> arguments) {
+        Trigger::EcaNode node;
+        node.type = type; node.name.text = std::move(name); node.arguments = std::move(arguments);
+        document.ecaNodes.push_back(node);
+        return static_cast<std::uint32_t>(document.ecaNodes.size() - 1);
+    };
+    const auto call = [&](std::string name, std::vector<std::uint32_t> arguments) {
+        const auto node = eca(3, name, std::move(arguments));
+        return argument(2, std::move(name), node);
+    };
+    const auto trigger = [&](std::uint32_t id, std::vector<std::uint32_t> ecas) {
+        Trigger::TriggerRecord record;
+        record.id = id; record.name.text = "T" + std::to_string(id); record.ecas = std::move(ecas);
+        document.triggers.push_back(record);
+    };
+    trigger(1, {eca(2, "CreateUnit", {argument(3, "H000")}), eca(2, "CreateUnit", {argument(1, "Kind")})});
+    trigger(2, {eca(2, "SetVariable", {argument(1, "Kind"), call("RandomUnitType", {argument(3, "3")})}),
+        eca(2, "CreateUnit", {call("RandomUnitType", {argument(3, "5")})})});
+    trigger(3, {eca(2, "CreateUnit", {call("GetUnitTypeId", {call("GetTriggerUnit", {})})})});
+    trigger(4, {eca(2, "CreateUnit", {call("LoadNumber", {argument(3, "k")})}),
+        eca(2, "CreateUnit", {call("ReadLocal", {argument(3, "k")})}), eca(2, "CreateUnit", {call("ReadCode", {argument(3, "x")})})});
+    trigger(5, {eca(2, "AddAbility", {call("LoadNumber", {argument(3, "k")})})});
+
+    const std::vector<ComputedIdPlace> units{{2, "RandomUnitType", {}, 0}, {4, "LoadNumber", {}, 0}, {4, "ReadCode", {}, 0}};
+    Expect(FindComputedObjectIds(document, catalog, ObjectType::Unit) == units, "computed unit types, once per trigger and function");
+    const std::vector<ComputedIdPlace> abilities{{5, "LoadNumber", {}, 0}};
+    Expect(FindComputedObjectIds(document, catalog, ObjectType::Ability) == abilities, "computed abilities only");
+    Expect(FindComputedObjectIds(document, catalog, ObjectType::Doodad).empty(), "no doodad types here");
+
+    const std::vector<ObjectRecord> records{Custom("H000")};
+    const auto sources = Sources(records);
+    const MapDocument map = MapDocument::FromMembers({});
+    ProjectReferenceInputs inputs;
+    inputs.objects = sources; inputs.map = &map; inputs.triggers = &document; inputs.catalog = &catalog;
+    const auto assessment = AssessObjectDeletion(inputs, {ObjectType::Unit, "H000"});
+    Expect(HasReason(assessment, "dynamic-gui-value") && assessment.computedIdCount == 3 && assessment.computedIds == units,
+        "the assessment carries the places");
+    const auto objects = ObjectReferenceIndex::Build(sources, map);
+    const auto project = ProjectReferenceIndex::Build(inputs);
+    const auto reused = AssessObjectDeletion(inputs, {ObjectType::Unit, "H000"}, {}, {&objects, &project, &units});
+    Expect(reused.computedIds == assessment.computedIds && reused.reasons.size() == assessment.reasons.size()
+        && reused.untypedGuiReferences.size() == assessment.untypedGuiReferences.size(), "prebuilt indexes give the same answer");
+}
+
+void TestComputedIdsInScripts() {
+    const auto lines = [](std::string_view text, const std::string& source) {
+        std::vector<ComputedIdPlace> places;
+        ScanComputedObjectIds(text, source, places);
+        std::vector<std::size_t> result;
+        for (const auto& place : places) {
+            Expect(place.source == source && place.triggerId == 0 && place.function.empty(), "script place");
+            result.push_back(place.line);
+        }
+        return result;
+    };
+    Expect(lines("call F('H000')\n// S2Id(x)\nset a = 'H000' + i\nset b = i + 'H000'\nset c = \"S2Id(\" + s\n"
+        "set d = S2Id(s) + S2Id(t)\nset e = MyS2Id(s)\nset f = S2Id(\"H000\")\nset g = S2Id(\"H00\" + I2S(i))\n", "a.j")
+        == std::vector<std::size_t>{3, 4, 6, 9}, "JASS conversions and rawcode arithmetic");
+    Expect(lines("local a = FourCC('H000')\nlocal b = FourCC(name)\n-- FourCC(name)\nlocal c = 'S2Id(' .. x\n"
+        "local d = FourCC('H00' .. i)\n", "a.lua") == std::vector<std::size_t>{2, 5}, "Lua FourCC with a computed name");
+}
+
+// 编号也可能写成同一个数。
+void TestRawcodeWrittenAsNumber() {
+    const std::vector<ObjectRecord> units{Custom("H000")};
+    const auto sources = Sources(units);
+    const MapDocument map = MapDocument::FromMembers({});
+    ProjectReferenceInputs inputs;
+    inputs.objects = sources; inputs.map = &map;
+    const std::string script = "set a = 0x48303030\nset b = $48303030\nset c = 1211117616\nset d = 12111176160\nset e = x1211117616\n";
+    const std::array<ScriptSourceInput, 1> scripts{{{"a.j", {reinterpret_cast<const std::byte*>(script.data()), script.size()}}}};
+    const auto assessment = AssessObjectDeletion(inputs, {ObjectType::Unit, "H000"}, scripts);
+    Expect(assessment.scriptHintCount == 3 && assessment.scriptHints[0].line == 1 && assessment.scriptHints[1].line == 2
+        && assessment.scriptHints[2].line == 3, "hexadecimal and decimal forms of the rawcode");
 }
 
 void TestSuppliedScriptBytesAreHintsNotAuthorization() {
@@ -211,6 +328,9 @@ int main() {
         TestZeroStaticMatchesNeverAuthorizesDeletion();
         TestPossibleReferenceAndIncompleteObjectField();
         TestCustomTextDynamicValueAndGuiToken();
+        TestComputedIdsFromTriggers();
+        TestComputedIdsInScripts();
+        TestRawcodeWrittenAsNumber();
         TestSuppliedScriptBytesAreHintsNotAuthorization();
         TestInvalidSourcesAndOriginalObject();
         std::cout << "ObjectDeletionAssessment tests passed\n";

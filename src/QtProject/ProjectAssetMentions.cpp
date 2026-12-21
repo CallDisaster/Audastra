@@ -1,4 +1,5 @@
 #include "EditorProject.h"
+#include "ProjectLuaFolder.h"
 
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapArchiveSession.h"
@@ -80,9 +81,25 @@ EditorProject::AssetMentionScan EditorProject::FindAssetMentions(const QStringLi
     }
 
     // 资源：当前路径（含改名、待导入与 Lua 草稿），只读可能写路径的类型。
+    VisitAssetBytes(ScannableAsset, [&](const QString& path, std::vector<std::byte> bytes) {
+        scanBytes(path.toStdString(), std::move(bytes));
+    }, scan.unread);
+    return scan;
+}
+
+void EditorProject::VisitAssetBytes(const std::function<bool(const QString& key)>& accept,
+    const std::function<void(const QString& path, std::vector<std::byte> bytes)>& visit, QStringList& unread) const {
+    const auto& folder = LuaFolderSource();
+    if (folder.Active()) {
+        for (const auto& file : folder.Snapshot()->files)
+            if (const auto path = QString::fromStdString(file.path); accept(AssetKey(path))) visit(path, *file.bytes);
+    } else if (folder.Linked() && !folder.Missing()) {
+        unread << QStringLiteral("*.lua");
+    }
+    const bool foldersLua = folder.Linked() && !folder.Missing();
     for (const auto& entry : AssetEntries()) {
         const auto key = AssetKey(entry.path);
-        if (!ScannableAsset(key)) continue;
+        if (!accept(key) || (foldersLua && key.endsWith(QLatin1String(".lua")))) continue;
         std::optional<std::vector<std::byte>> bytes;
         if (entry.ownedPayload) bytes = *entry.ownedPayload;
         else if (!entry.diskPath.isEmpty()) {
@@ -92,10 +109,9 @@ EditorProject::AssetMentionScan EditorProject::FindAssetMentions(const QStringLi
             auto read = ReadMapMember(entry.originalPath.toStdString());
             if (read.Succeeded() && read.value) bytes = std::move(*read.value);
         }
-        if (bytes) scanBytes(entry.path.toStdString(), std::move(*bytes));
-        else scan.unread << entry.path;
+        if (bytes) visit(entry.path, std::move(*bytes));
+        else unread << entry.path;
     }
-    return scan;
 }
 
 } // namespace War3Map::QtProject

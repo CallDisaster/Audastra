@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/Services/ComputedObjectIds.h"
 #include "War3MapCore/Services/ProjectReferenceIndex.h"
 
 #include <cstddef>
@@ -37,12 +38,11 @@ struct ScriptReferenceHint {
     std::size_t line = 1;
 };
 
-struct DynamicValueRisk {
-    std::size_t argumentIndex = 0;
-    bool variable = false;
-    bool functionCall = false;
-    bool arrayIndex = false;
-    std::string text;
+// 调用方在同一份工程内容上已经建好的结果；不给的现场建。
+struct ObjectDeletionPrebuilt {
+    const ObjectData::ObjectReferenceIndex* objects = nullptr;
+    const ProjectReferenceIndex* project = nullptr;
+    const std::vector<ComputedIdPlace>* computedIds = nullptr; // 触发器参数那一部分，按对象类型
 };
 
 struct ObjectDeletionAssessment {
@@ -55,8 +55,9 @@ struct ObjectDeletionAssessment {
     // 脚本是文字候选位置，可能位于注释/字符串；不是语义解析的确定引用。
     std::vector<ScriptReferenceHint> scriptHints;
     std::size_t scriptHintCount = 0;
-    std::vector<DynamicValueRisk> dynamicValues;
-    std::size_t dynamicValueCount = 0;
+    // 运行时才算出编号的地方：看不出会不会用到这个物体，列给作者看。
+    std::vector<ComputedIdPlace> computedIds;
+    std::size_t computedIdCount = 0;
     std::vector<ObjectDeletionReason> reasons;
 };
 
@@ -67,6 +68,7 @@ struct ObjectDeletionAssessment {
 [[nodiscard]] ObjectDeletionAssessment AssessObjectDeletion(
     const ProjectReferenceInputs& inputs,
     const ObjectData::ObjectKey& subject,
-    std::span<const ScriptSourceInput> suppliedScripts = {});
+    std::span<const ScriptSourceInput> suppliedScripts = {},
+    const ObjectDeletionPrebuilt& prebuilt = {});
 
 } // namespace War3Map::Services

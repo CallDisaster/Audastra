@@ -1,4 +1,5 @@
 #include "War3MapCore/Services/NameResolution.h"
+#include "War3MapCore/Services/ComputedObjectIds.h"
 
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
@@ -80,18 +81,6 @@ NameResolution StringName(const NameResolutionContext& context, std::string_view
     result.reference = value;
     if (entry->value.empty()) result.reason = "地图字符串条目为空";
     return result;
-}
-
-std::optional<ObjectData::ObjectType> TypeFor(std::string_view type) {
-    using enum ObjectData::ObjectType;
-    if (type == "unitcode") return Unit;
-    if (type == "itemcode") return Item;
-    if (type == "abilcode" || type == "heroskillcode") return Ability;
-    if (type == "buffcode") return Buff;
-    if (type == "techcode") return Upgrade;
-    if (type == "doodadcode") return Doodad;
-    if (type == "destructablecode") return Destructable;
-    return {};
 }
 
 const ObjectData::ObjectRecord* FindObject(const NameResolutionContext& context, const ObjectData::ObjectKey& key,
@@ -261,14 +250,14 @@ NameResolution ResolveName(const NameResolutionContext& context, std::string_vie
     const auto value = Unquote(rawValue);
     if (value.starts_with("TRIGSTR_")) return StringName(context, rawValue, value);
     std::string canonicalType(uiType);
-    if (context.types) for (std::size_t depth = 0; depth < 64 && !TypeFor(canonicalType) && canonicalType != "string"; ++depth) {
+    if (context.types) for (std::size_t depth = 0; depth < 64 && !ObjectTypeOfTriggerType(canonicalType) && canonicalType != "string"; ++depth) {
         const auto* type = context.types->Find(canonicalType);
         if (!type || type->baseType.empty() || type->baseType == canonicalType) break;
         canonicalType = type->baseType;
     }
     uiType = canonicalType;
     if (uiType == "string") return StringName(context, rawValue, context.preserveStringFormatting ? rawValue : value);
-    if (const auto type = TypeFor(uiType)) {
+    if (const auto type = ObjectTypeOfTriggerType(uiType)) {
         auto result = ResolveObjectName(context, {*type, std::string(value)});
         result.rawValue = rawValue;
         if (result.state != NameResolutionState::Resolved) result.displayName = rawValue;

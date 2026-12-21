@@ -43,6 +43,7 @@ add_library(War3MapServices STATIC
     MapCustomSettingsQuery.cpp
     AuxiliaryTransaction.cpp
     ObjectDeletionAssessment.cpp
+    ComputedObjectIds.cpp
     ObjectCommands.cpp
     ObjectFieldText.cpp
     ObjectResourceQuery.cpp

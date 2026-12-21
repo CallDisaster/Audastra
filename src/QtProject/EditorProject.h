@@ -358,8 +358,15 @@ public:
     [[nodiscard]] const MapData::MapDataEditSession* MapEdits() const noexcept { return mapEdits_.get(); }
     // 工程级引用索引（ProjectReferences.cpp）：文档替换或撤销栈变化后在下次查询时重建。
     [[nodiscard]] const Services::ProjectReferenceIndex& References() const;
+    // 删除物体前的引用检查（ProjectDeletionAssessment.cpp）。要连导入的脚本一起查时，先取一次 CaptureDeletionScripts 传进来；
+    // 只在列表里看一眼的场合不传，免得每次都读脚本。
+    struct DeletionScripts {
+        std::vector<std::pair<std::string, std::vector<std::byte>>> files;
+        QStringList unread;
+    };
+    [[nodiscard]] DeletionScripts CaptureDeletionScripts() const;
     [[nodiscard]] Services::ObjectDeletionAssessment AssessDeletion(
-        const ObjectData::ObjectKey& subject) const;
+        const ObjectData::ObjectKey& subject, const DeletionScripts* scripts = nullptr) const;
     [[nodiscard]] qint64 LastReferenceBuildMs() const noexcept { return referenceBuildMs_; }
     // 每次重建递增；视图据此判断缓存的行是否过期。
     [[nodiscard]] std::uint64_t ReferenceGeneration() const { (void)References(); return referenceGeneration_; }
@@ -482,6 +489,9 @@ public:
         std::size_t scannedMembers = 0;
     };
     [[nodiscard]] AssetMentionScan FindAssetMentions(const QStringList& paths) const;
+    // 当前内容里的资源（含改名、待导入与草稿），accept 按归一后的路径挑；关联了 Lua 文件夹时 .lua 取文件夹里的。
+    void VisitAssetBytes(const std::function<bool(const QString& key)>& accept,
+        const std::function<void(const QString& path, std::vector<std::byte> bytes)>& visit, QStringList& unread) const;
     // 搜索等只读调用可请求当前序列的有界前缀；原无参数调用仍取完整资源列表。
     [[nodiscard]] std::vector<AssetEntry> AssetEntries(
         std::size_t maxEntries = (std::numeric_limits<std::size_t>::max)()) const;
@@ -754,6 +764,8 @@ private:
     mutable std::string referenceStamp_;
     mutable qint64 referenceBuildMs_ = 0;
     mutable std::uint64_t referenceGeneration_ = 0;
+    struct DeletionIndexes; // 删除检查用的索引，跟 referenceGeneration_ 一起失效
+    mutable std::shared_ptr<DeletionIndexes> deletionIndexes_;
     mutable std::string codeCheckStamp_;
     [[nodiscard]] std::string CodeCheckSourceStamp() const;
     mutable std::shared_ptr<const Services::CodeCheckProjectSnapshot> codeCheckSnapshot_;

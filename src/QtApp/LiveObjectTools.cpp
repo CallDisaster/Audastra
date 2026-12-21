@@ -33,7 +33,10 @@ public:
             },
             [this](ObjectType type) { return Context(type); },
             [this](const Services::ObjectCommandPlan& plan) { return Commit(plan); },
-            [this](const ObjectKey& key) { return project_.AssessDeletion(key); }
+            [this](const ObjectKey& key) {
+                const auto scripts = project_.CaptureDeletionScripts();
+                return project_.AssessDeletion(key, &scripts);
+            }
         };
     }
     Result<Services::ObjectCommandContext> Context(ObjectType type) {
