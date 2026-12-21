@@ -14,6 +14,7 @@
 #include "WorldTerrainBuild.h"
 #include "WorldCliffSourceFailureChecks.h"
 #include "WorldShadowRelationMemo.h"
+#include "WorldSkyLayer.h"
 #include "WorldDiagnosticJson.h"
 #include "WorldSelectionPresenter.h"
 #include "WorldPlacementPreview.h"
@@ -815,6 +816,7 @@ private slots:
     void ViewportLifecycleAndInput();
     void MapSwitchDoesNotEdit();
     void PlaybackSnapshotKeepsServiceAndRetainedPictureDistinct();
+    void WarVKSkyModelIsPreparedForTheMainSceneGeneration();
     void TerrainLoadSnapshotPreservesFailureAndClearsOnRefresh_data();
     void TerrainLoadSnapshotPreservesFailureAndClearsOnRefresh();
     void ObjectEditsKeepLoadedTerrain();
@@ -2326,6 +2328,25 @@ void WorldModuleTests::TerrainOnlySceneRejectsStaleSourceAndRefresh() {
     QVERIFY(!module.ModelDiagnosticsReady());
     QVERIFY(!project.mapEdits_->IsDirty());
     QCOMPARE(project.mapDataUndoStack_->count(), 0);
+}
+
+// 天空层用主场景的会话读取自己的模型。会话代次不是 1，也不会等于新取的流水号：实例代次写错时动画服务整层拒收，天空永远不显示。
+void WorldModuleTests::WarVKSkyModelIsPreparedForTheMainSceneGeneration() {
+    const Render::AnimationSession session{57, 12, "Qt-sky-synthetic"};
+    const auto sky = PrepareWorldSky("synthetic-sky.mdx", session, [](std::string_view path, std::uint64_t) {
+        if (path != "synthetic-sky.mdx")
+            return Result<Render::AnimationResource>::Failure("Test", "RESOURCE_NOT_FOUND", "原创模型没有游戏贴图。");
+        return Result<Render::AnimationResource>::Success({
+            AnimationTest::WithoutSyntheticConstantKmtf(MdxTest::BuildTestMdx()), "synthetic", std::string(64, 'a')});
+    });
+    QVERIFY2(sky.Succeeded(), sky.diagnostics.empty() ? "no diagnostics" : sky.diagnostics.front().code.c_str());
+    QCOMPARE(sky.value->service->Scene()->generation, session.generation);
+    QVERIFY(sky.value->frame && sky.value->frame->states.size() == 1);
+
+    const auto missing = PrepareWorldSky("missing-sky.mdx", session, [](std::string_view, std::uint64_t) {
+        return Result<Render::AnimationResource>::Failure("Test", "RESOURCE_NOT_FOUND", "没有这个模型。");
+    });
+    QVERIFY(!missing.Succeeded() && !missing.diagnostics.empty());
 }
 
 void WorldModuleTests::PlaybackSnapshotKeepsServiceAndRetainedPictureDistinct() {

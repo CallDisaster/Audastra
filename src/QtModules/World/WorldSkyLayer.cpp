@@ -17,11 +17,36 @@ QString DiagnosticText(const std::vector<Diagnostic>& diagnostics) {
     return QString::fromUtf8(diagnostics.front().code + "：" + diagnostics.front().message);
 }
 }
+Result<PreparedWorldSky> PrepareWorldSky(const std::string& modelPath, const Render::AnimationSession& session,
+    const Render::AnimationResourceReader& read) {
+    using Output = Result<PreparedWorldSky>;
+    Render::AnimationInstanceSpec spec;
+    spec.identity = {1, session.generation}; spec.hostKey = "world-sky"; // 实例代次必须等于会话代次
+    spec.model.modelPath = modelPath; spec.elapsedMs = 0; spec.playing = true;
+    auto limits = Render::InteractiveAnimationPreviewLimits();
+    limits.retainUnsupportedStatic = true; limits.enableParticles = false; limits.poseWorkers = 1;
+    limits.geometry.maxModels = 1; limits.geometry.maxInstances = 1;
+    limits.geometry.maxTextureDimension = 1024; // 天空铺满画面，贴图按 1024 读取
+    auto service = Render::ModelAnimationService::Create(session, std::span(&spec, 1), read, limits);
+    if (!service.Succeeded()) return {std::nullopt, std::move(service.diagnostics)};
+    const auto scene = (*service.value)->Scene();
+    if (!scene->unavailableInstances.empty() || scene->models.empty()) {
+        const auto code = scene->unavailableInstances.empty() ? std::string("没有可画的网格")
+                                                               : scene->unavailableInstances.front().code;
+        return {std::nullopt, {{DiagnosticSeverity::Warning, "World.Sky", "WORLD_SKY_MODEL_UNAVAILABLE",
+            "天空模型“" + modelPath + "”无法显示（" + code + "）。", std::nullopt}}};
+    }
+    auto frame = (*service.value)->Prepare(nullptr);
+    if (!frame.Succeeded()) return {std::nullopt, std::move(frame.diagnostics)};
+    const auto& states = (*frame.value)->states;
+    const auto& sequences = scene->sequences[0];
+    const bool animated = !states.empty() && states[0].sequenceIndex < sequences.size()
+        && sequences[states[0].sequenceIndex].end > sequences[states[0].sequenceIndex].start;
+    return Output::Success({std::move(*service.value), std::move(*frame.value), animated});
+}
 struct WorldSkyLayer::Work {
-    std::shared_ptr<Render::ModelAnimationService> service;
-    std::shared_ptr<const Render::AnimationFrame> frame;
+    std::optional<PreparedWorldSky> sky;
     std::vector<Diagnostic> diagnostics;
-    bool animated = false;
 };
 WorldSkyLayer::WorldSkyLayer(WorldViewport& viewport, QObject* parent)
     : QObject(parent), viewport_(&viewport), layerId_(Render::NextAnimationSerial()) {
@@ -49,40 +74,18 @@ void WorldSkyLayer::Show(std::string modelPath, WorldTerrainSources sources, Ren
     Clear();
     path_ = std::move(modelPath); sources_ = std::move(sources); session_ = std::move(session); current_ = std::move(current);
     const auto serial = serial_;
-    const auto epoch = Render::NextAnimationSerial();
     auto work = std::make_shared<Work>();
-    auto* worker = QThread::create([work, path = path_, sources = *sources_, session = session_, epoch] {
+    auto* worker = QThread::create([work, path = path_, sources = *sources_, session = session_] {
         try {
             auto reader = WorldResourceReader::Open(sources);
             if (!reader.Succeeded()) { work->diagnostics = std::move(reader.diagnostics); return; }
             const std::shared_ptr<WorldResourceReader> source(std::move(*reader.value));
-            Render::AnimationInstanceSpec spec;
-            spec.identity = {1, epoch}; spec.hostKey = "world-sky";
-            spec.model.modelPath = path; spec.elapsedMs = 0; spec.playing = true;
-            auto limits = Render::InteractiveAnimationPreviewLimits();
-            limits.retainUnsupportedStatic = true; limits.enableParticles = false; limits.poseWorkers = 1;
-            limits.geometry.maxModels = 1; limits.geometry.maxInstances = 1;
-            limits.geometry.maxTextureDimension = 1024; // 天空铺满画面，贴图按 1024 读取
-            auto service = Render::ModelAnimationService::Create(session, std::span(&spec, 1),
-                [&](auto resource, auto maximum) { return source->ReadAnimationResource(resource, maximum); }, limits);
-            if (!service.Succeeded()) { work->diagnostics = std::move(service.diagnostics); return; }
-            const auto scene = (*service.value)->Scene();
-            if (!scene->unavailableInstances.empty() || scene->models.empty()) {
-                const auto code = scene->unavailableInstances.empty() ? std::string("没有可画的网格")
-                                                                       : scene->unavailableInstances.front().code;
-                work->diagnostics.push_back({DiagnosticSeverity::Warning, "World.Sky", "WORLD_SKY_MODEL_UNAVAILABLE",
-                    "天空模型“" + path + "”无法显示（" + code + "）。", std::nullopt});
-                return;
-            }
-            auto frame = (*service.value)->Prepare(nullptr);
-            if (!frame.Succeeded()) { work->diagnostics = std::move(frame.diagnostics); return; }
-            const auto& states = (*frame.value)->states;
-            const auto& sequences = scene->sequences[0];
-            work->animated = !states.empty() && states[0].sequenceIndex < sequences.size()
-                && sequences[states[0].sequenceIndex].end > sequences[states[0].sequenceIndex].start;
+            auto sky = PrepareWorldSky(path, session,
+                [&](auto resource, auto maximum) { return source->ReadAnimationResource(resource, maximum); });
+            if (!sky.Succeeded()) { work->diagnostics = std::move(sky.diagnostics); return; }
             const auto valid = source->VerifyCurrentSource();
             if (!valid.Succeeded()) { work->diagnostics = valid.diagnostics; return; }
-            work->service = std::move(*service.value); work->frame = std::move(*frame.value);
+            work->sky = std::move(*sky.value);
         } catch (const std::exception& error) {
             work->diagnostics.push_back({DiagnosticSeverity::Error, "World.Sky", "WORLD_SKY_BUILD", error.what(), std::nullopt});
         }
@@ -91,8 +94,8 @@ void WorldSkyLayer::Show(std::string modelPath, WorldTerrainSources sources, Ren
     connect(worker, &QThread::finished, this, [this, work, serial] {
         worker_ = nullptr;
         if (serial != serial_ || !current_ || !current_()) return;
-        if (!work->frame) { Report(DiagnosticText(work->diagnostics), work->diagnostics); return; }
-        service_ = std::move(work->service); frame_ = std::move(work->frame); animated_ = work->animated;
+        if (!work->sky) { Report(DiagnosticText(work->diagnostics), work->diagnostics); return; }
+        service_ = std::move(work->sky->service); frame_ = std::move(work->sky->frame); animated_ = work->sky->animated;
         clock_.start();
         Submit(); UpdateTimer();
     });

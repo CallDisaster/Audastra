@@ -15,6 +15,15 @@
 namespace War3Map::Modules {
 class WorldViewport;
 
+struct PreparedWorldSky {
+    std::shared_ptr<Render::ModelAnimationService> service;
+    std::shared_ptr<const Render::AnimationFrame> frame;
+    bool animated = false;
+};
+// 读取天空模型并求第一帧；在后台线程调用。模型没有可画的网格时返回 WORLD_SKY_MODEL_UNAVAILABLE。
+[[nodiscard]] Result<PreparedWorldSky> PrepareWorldSky(const std::string& modelPath,
+    const Render::AnimationSession& session, const Render::AnimationResourceReader& read);
+
 // 地图天空模型（WarVK 设置的 sky.model，游戏里由 SetSkyModel 设置）单独成一个天空附加层：
 // 插件以镜头为原点最先画、不受雾影响、不遮挡场景。模型在后台线程读取；有动作时按 10 帧/秒播放。
 // 附加层挂在主模型场景上，主场景换代后重新提交；地图没有任何模型（没有主场景）时不显示。
