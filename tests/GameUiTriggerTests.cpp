@@ -1,4 +1,5 @@
 #include "AudastraUiCatalog.h"
+#include "GameUiTestSupport.h"
 #include "War3MapCore/GameUi/FrameDefinition.h"
 #include "War3MapCore/GameUi/FrameLibrary.h"
 #include "War3MapCore/GameUi/UiTriggers.h"
@@ -663,6 +664,36 @@ void TestRefusalsAndTemplates() {
         "模板创建方式：\n" + text);
     Require(plan.diagnostics.size() == 1 && plan.diagnostics.front().code == "AUI_TRIGGER_TEMPLATE_UNKNOWN", "缺模板只警告一次");
     Require(plan.value->triggers.size() == 2, "无状态时只有创建与更新");
+
+    // 只被别的界面文件引用的模板在游戏里建不出来：生成时警告；生成的目录自己会列出 Esc 菜单模板文件，那里的可以。
+    {
+        const auto reader = Testing::MemoryReader({{"ui\\game.toc", "UI\\Main.fdf\r\n"},
+            {"ui\\main.fdf", "IncludeFile \"UI\\Shared.fdf\",\r\nIncludeFile \"UI\\FrameDef\\UI\\EscMenuTemplates.fdf\",\r\n"
+                             "Frame \"BACKDROP\" \"MainBack\" {\r\n}\r\n"},
+            {"ui\\shared.fdf", "Frame \"BACKDROP\" \"SharedBack\" {\r\n}\r\n"},
+            {"ui\\framedef\\ui\\escmenutemplates.fdf", "Frame \"BACKDROP\" \"EscBack\" {\r\n}\r\n"}});
+        FrameLibrary included;
+        included.LoadToc(reader, "UI\\Game.toc", "game");
+        Require(UiTemplateCreatable(included, "mainback") && UiTemplateCreatable(included, "EscBack")
+                && !UiTemplateCreatable(included, "SharedBack") && !UiTemplateCreatable(included, "Missing"),
+            "按名字能不能创建");
+        UiDescription d;
+        d.id = "inc";
+        UiFrame shared = b;
+        shared.id = "shared";
+        shared.templateName = "SharedBack";
+        UiFrame esc = b;
+        esc.id = "esc";
+        esc.templateName = "EscBack";
+        d.frames = {shared, esc};
+        UiTriggerOptions includedOptions;
+        includedOptions.library = &included;
+        const auto includedPlan = GenerateUiTriggers(d, includedOptions);
+        Require(includedPlan.Succeeded() && includedPlan.diagnostics.size() == 1
+                && includedPlan.diagnostics.front().code == "AUI_TRIGGER_TEMPLATE_NOT_CREATABLE"
+                && Contains(includedPlan.diagnostics.front().message, "SharedBack"),
+            "建不出来的模板警告一次：" + First(includedPlan.diagnostics));
+    }
 
     // Simple 模板不能挂在普通框架下：改挂游戏界面根并警告；它的普通子框架也不能挂它，改挂最近的普通祖先。
     UiDescription nestedSimple;

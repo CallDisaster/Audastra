@@ -50,6 +50,9 @@ struct UiTriggerPlan {
 // 成功时 diagnostics 里可能有警告（例如模板不在已读入的界面目录里）。
 [[nodiscard]] Result<UiTriggerPlan> GenerateUiTriggers(const UiDescription& description, const UiTriggerOptions& options = {});
 
+// 模板能不能在游戏里按名字创建（1.27a 实测）：所在文件要由某个 toc 直接列出（生成的 toc 也算），只被 IncludeFile 带进来的不行。
+// 找不到模板时为假。
+[[nodiscard]] bool UiTemplateCreatable(const FrameLibrary& library, std::string_view templateName);
 [[nodiscard]] std::string UiTemplateTocText();
 [[nodiscard]] std::string UiTemplateFdfText();
 

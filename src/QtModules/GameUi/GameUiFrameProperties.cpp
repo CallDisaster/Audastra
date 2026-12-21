@@ -6,6 +6,7 @@
 #include "War3MapCore/GameUi/UiFrameKinds.h"
 #include "War3MapCore/GameUi/UiDescriptionEdit.h"
 #include "War3MapCore/GameUi/UiStyles.h"
+#include "War3MapCore/GameUi/UiTriggers.h"
 #include "Modules/ModuleHost.h"
 #include "War3MapCore/GameUi/GameCodeLayout.h"
 #include "War3MapCore/GameUi/ScriptFrames.h"
@@ -311,6 +312,8 @@ QStringList GameUiModule::FrameTemplates() const {
     QStringList names = AvailableTemplates();
     names.removeAll(Text(kGameCodeRoot));
     names.removeAll(Text(kScriptRoot));
+    // 游戏里建不出来的模板（只被别的界面文件引用）不列：选了也不会显示。
+    names.removeIf([&](const QString& name) { return !UiTemplateCreatable(*definitions_->library, name.toStdString()); });
     return names;
 }
 

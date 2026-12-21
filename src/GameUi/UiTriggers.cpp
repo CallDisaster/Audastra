@@ -4,6 +4,7 @@
 #include "War3MapCore/GameUi/GameCodeLayout.h"
 #include "War3MapCore/GameUi/UiOrigins.h"
 #include "War3MapCore/GameUi/UiStyles.h"
+#include "War3MapCore/Text/TextUtil.h"
 #include "FeatureTextWriter.h"
 #include "UiDescriptionText.h"
 
@@ -22,6 +23,9 @@
 
 namespace War3Map::GameUi {
 namespace {
+
+// 生成的目录额外列出的游戏自带模板文件，见 UiTemplateTocText。
+constexpr std::string_view kEscMenuTemplates = "UI\\FrameDef\\UI\\EscMenuTemplates.fdf";
 
 constexpr double kTemplateFontHeight = 0.011;
 constexpr std::string_view kLoopIndex = "GetForLoopIndexA()";
@@ -397,6 +401,11 @@ private:
             warnings_.push_back(Note(DiagnosticSeverity::Warning, "AUI_TRIGGER_TEMPLATE_UNKNOWN",
                 "框架 " + frame.id + " 的模板 " + frame.templateName + " 不在已读入的界面目录里，按普通框架创建"));
             return false;
+        }
+        if (!UiTemplateCreatable(*options_.library, frame.templateName)) {
+            warnings_.push_back(Note(DiagnosticSeverity::Warning, "AUI_TRIGGER_TEMPLATE_NOT_CREATABLE",
+                "框架 " + frame.id + " 的模板 " + frame.templateName + " 所在的 " + options_.library->Files()[found->fileIndex]->file.path
+                    + " 只被别的界面文件引用，游戏不能直接创建它，进游戏后不会显示"));
         }
         std::string type = found->definition->frameType;
         for (auto& c : type) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -1201,10 +1210,18 @@ Result<UiTriggerPlan> GenerateUiTriggers(const UiDescription& description, const
     return Generator(description, options).Run();
 }
 
+bool UiTemplateCreatable(const FrameLibrary& library, std::string_view templateName) {
+    const auto found = library.FindTemplate(templateName);
+    if (!found) return false;
+    const auto& source = *library.Files()[found->fileIndex];
+    return source.listed || Text::LowerAscii(source.file.path) == Text::LowerAscii(kEscMenuTemplates);
+}
+
 std::string UiTemplateTocText() {
     // EscMenuTemplates.fdf 是游戏自带的：进图时只被别的界面文件 IncludeFile，里面的模板能继承，却不能直接按名字创建；
-    // 列进目录再读一次就能创建（1.27a 实测）。主菜单用的 Glue 模板文件不能这样加，实测会让游戏崩溃。
-    return "UI\\FrameDef\\UI\\EscMenuTemplates.fdf\r\n" + std::string(kUiTemplateFdfMember) + "\r\n\r\n";
+    // 列进目录再读一次就能创建（1.27a 实测）。主菜单的 Glue\StandardTemplates.fdf、Glue\BattleNetTemplates.fdf 不能这样加：
+    // 读进来没事，但随后按名字创建其中的模板会让游戏崩溃；不加时只是不显示。
+    return std::string(kEscMenuTemplates) + "\r\n" + std::string(kUiTemplateFdfMember) + "\r\n\r\n";
 }
 
 std::string UiTemplateFdfText() {

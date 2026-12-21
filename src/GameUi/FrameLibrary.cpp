@@ -50,7 +50,14 @@ void FrameLibrary::LoadFile(const FrameFileReader& reader, const std::string& fd
 
 void FrameLibrary::LoadFileAt(const FrameFileReader& reader, const std::string& fdfPath, const std::string& origin, int depth) {
     const std::string key = NormalizePath(fdfPath);
-    if (loadedPaths_.contains(key)) return;
+    if (loadedPaths_.contains(key)) {
+        if (depth == 0) {
+            for (auto& source : files_) {
+                if (NormalizePath(source->file.path) == key) source->listed = true;
+            }
+        }
+        return;
+    }
     loadedPaths_[key] = true;
     auto bytes = reader(fdfPath);
     if (!bytes.Succeeded() || !bytes.value) {
@@ -71,6 +78,7 @@ void FrameLibrary::LoadFileAt(const FrameFileReader& reader, const std::string& 
         }
     }
     AddParsed(std::move(*parsed.value), origin);
+    files_.back()->listed = depth == 0;
 }
 
 void FrameLibrary::AddParsed(FdfFile file, const std::string& origin) {

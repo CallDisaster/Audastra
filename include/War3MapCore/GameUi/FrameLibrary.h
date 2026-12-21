@@ -27,6 +27,7 @@ struct FrameTemplateRef {
 struct FrameSourceFile {
     FdfFile file;
     std::string origin;  // 调用方给的来源标签，例如 "game"、"map"
+    bool listed = true;  // 由 toc 直接列出；只被别的文件 IncludeFile 带进来的为假，游戏不能按名字创建里面的模板
 };
 
 class FrameLibrary {

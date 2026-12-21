@@ -114,6 +114,9 @@ void TestLibrary() {
     library.LoadToc(reader, "UI\\FrameDef\\Test.toc", "game");
     Require(library.Files().size() == 2, "each file loaded once despite mutual include");
     Require(library.Files()[0]->file.path == "UI\\Base.fdf", "included file registered first");
+    Require(!library.Files()[0]->listed && library.Files()[1]->listed, "only the toc entry counts as listed");
+    library.LoadFile(reader, "ui/BASE.fdf", "map");
+    Require(library.Files().size() == 2 && library.Files()[0]->listed, "a later toc entry marks the file as listed without reading it twice");
     const auto shared = library.FindTemplate("shared");
     Require(shared && shared->definition->properties[0].values[0].text == "0.2", "includer overrides included template");
     Require(library.FindTemplate("BaseOnly").has_value(), "included template visible");
