@@ -49,6 +49,7 @@
 #include <filesystem>
 #include <limits>
 #include <optional>
+#include <vector>
 
 namespace {
 QtMessageHandler previousMessageHandler = nullptr;
@@ -324,21 +325,19 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         worldFocusHostKey = arguments[worldFocusOption + 1];
         if (worldFocusHostKey.isEmpty() || worldFocusHostKey.size() > 512 || worldFocusHostKey.startsWith(QStringLiteral("--"))) return 1;
     }
-    // 指定镜头：目标点 x,y,z 与距离（世界单位），用于在已知位置核对显示结果；不写入用户设置。
-    std::optional<std::array<double, 4>> worldCamera;
+    // 指定镜头：目标点 x,y,z 与距离（世界单位），后面可再给俯角和朝向（度），用于在已知位置核对显示结果；不写入用户设置。
+    std::vector<double> worldCamera;
     if (const auto at = arguments.indexOf(QStringLiteral("--probe-world-camera")); at >= 0) {
         if (arguments.count(QStringLiteral("--probe-world-camera")) != 1 || !headlessProbe || !frameOnlyWorldProbe
             || worldOption < 0 || worldFocusOption >= 0 || modelListOnlyWorldProbe || at + 1 >= arguments.size()) return 1;
         const auto parts = arguments[at + 1].split(QLatin1Char(','));
-        if (parts.size() != 4) return 1;
-        std::array<double, 4> value{};
-        for (qsizetype i = 0; i < 4; ++i) {
+        if (parts.size() < 4 || parts.size() > 6) return 1;
+        for (const auto& part : parts) {
             bool valid = false;
-            value[static_cast<std::size_t>(i)] = parts[i].toDouble(&valid);
-            if (!valid || !(std::abs(value[static_cast<std::size_t>(i)]) <= 1000000.0)) return 1;
+            worldCamera.push_back(part.toDouble(&valid));
+            if (!valid || !(std::abs(worldCamera.back()) <= 1000000.0)) return 1;
         }
-        if (!(value[3] >= 100.0)) return 1;
-        worldCamera = value;
+        if (!(worldCamera[3] >= 100.0)) return 1;
     }
     // WarVK 光照预览：本进程打开并定在给定时刻（0..24 时），用于逐时刻截图核对；不写入用户设置。
     std::optional<float> worldWarVKLightingHours;

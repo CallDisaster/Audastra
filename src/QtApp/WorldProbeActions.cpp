@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <numbers>
 
 // 无界面世界交互探针：窗口放在桌面可见范围之外、不抢焦点，只向本进程控件发送 Qt 合成事件，
 // 不产生系统级鼠标键盘输入。用于在真实大地图副本上复现播放、点选、框选与镜头旋转。
@@ -64,7 +65,7 @@ void MainWindow::PreviewWarVKLighting(float hours) {
 bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passive, int readyTimeoutSeconds,
     const std::filesystem::path& captureOutput, bool frameOnly, bool modelListOnly, const QString& focusHostKey,
     std::optional<std::uint32_t> sequenceIndex, std::optional<std::uint64_t> elapsedMs, std::optional<std::uint64_t> globalMs,
-    std::optional<std::array<double, 4>> cameraTarget, std::optional<float> warvkLightingHours,
+    std::vector<double> cameraTarget, std::optional<float> warvkLightingHours,
     std::optional<std::int32_t> warvkShadows, std::vector<std::string> warvkCommands,
     std::optional<std::uint32_t> warvkShadowResolution, bool hidePathingHelpers) {
     log << QStringLiteral("world-probe-actual-qt-platform=%1").arg(QApplication::platformName());
@@ -292,18 +293,20 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
                 .arg(*sequenceIndex).arg(*elapsedMs).arg(*globalMs);
         }
     }
-    if (cameraTarget) {
+    if (cameraTarget.size() >= 4) {
         // 显示问题常与镜头位置有关：按给定目标点和距离取景，再等新视野的那一帧被接受。
         auto camera = viewport->SaveCamera();
-        camera["x"] = (*cameraTarget)[0]; camera["y"] = (*cameraTarget)[1];
-        camera["z"] = (*cameraTarget)[2]; camera["distance"] = (*cameraTarget)[3];
+        camera["x"] = cameraTarget[0]; camera["y"] = cameraTarget[1];
+        camera["z"] = cameraTarget[2]; camera["distance"] = cameraTarget[3];
+        if (cameraTarget.size() > 4) camera["pitch"] = cameraTarget[4] * std::numbers::pi / 180.0;
+        if (cameraTarget.size() > 5) camera["yaw"] = cameraTarget[5] * std::numbers::pi / 180.0;
         if (!viewport->RestoreCamera(camera)) { log << QStringLiteral("world-camera=refused"); return false; }
         Pump(1500);
         const auto* player = worldModule_->AnimationPlayer();
         QElapsedTimer settle; settle.start();
         while (settle.elapsed() < 10000 && player && (player->Busy() || player->InstancesBusy())) Pump(50);
-        log << QStringLiteral("world-camera=%1,%2,%3,%4").arg((*cameraTarget)[0]).arg((*cameraTarget)[1])
-            .arg((*cameraTarget)[2]).arg((*cameraTarget)[3]);
+        log << QStringLiteral("world-camera=%1,%2,%3,%4").arg(cameraTarget[0]).arg(cameraTarget[1])
+            .arg(cameraTarget[2]).arg(cameraTarget[3]);
         snapshot(QStringLiteral("camera-set"));
     }
 
