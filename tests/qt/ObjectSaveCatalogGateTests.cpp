@@ -5,6 +5,8 @@
 #include "War3MapCore/Game/WorldEditStrings.h"
 #include "War3MapCore/Mpq/MpqWriter.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
+#include "War3MapCore/ObjectData/ReferenceAudit.h"
+#include "War3MapCore/ObjectData/SkinObjectCatalog.h"
 #include "../MapDataFixtures.h"
 #include "../services/ObjectCommandsFixture.h"
 
@@ -28,12 +30,27 @@ bool ProjectHasCode(const QtProject::EditorProject& project, QStringView code) {
         if (project.diagnosticsModel_->index(row, 2).data().toString() == code) return true;
     return false;
 }
+ObjectKey Unit(const char* rawcode) { return {ObjectType::Unit, rawcode}; }
+NativeObjectDocument EmptyNative(std::int32_t version) {
+    std::vector<std::byte> bytes(12);
+    bytes[0] = static_cast<std::byte>(version); // 版本、原版表 0 项、自定义表 0 项
+    const auto parsed = NativeObjectCodec(ObjectType::Unit).Parse(bytes);
+    const auto* native = parsed.Succeeded() ? dynamic_cast<const NativeObjectDocument*>(parsed.document.get()) : nullptr;
+    Require(native && native->IsStructurallySafe(), "create an empty native table");
+    return *native;
+}
+void AddUnit(NativeObjectDocument& document, const char* rawcode, const char* field, Value value) {
+    Require(document.AddCustomObject(rawcode, "u001").Succeeded(), "add a custom unit");
+    const auto type = std::holds_alternative<std::string>(value) ? NativeValueType::String : NativeValueType::Int32;
+    Require(document.AddModification(Unit(rawcode), {field, {}, {}, {}}, type, std::move(value)).Succeeded(), "set a field of the custom unit");
+}
 struct Fixture {
     QTemporaryDir temporary;
     std::filesystem::path source, game;
     std::unique_ptr<QtProject::EditorProject> project;
     std::string originalSha;
-    Fixture() {
+    // modern：新版编辑器保存的地图，物编是第 3 版，名称另存在 war3mapSkin.w3u。
+    explicit Fixture(bool modern = false) {
         Require(temporary.isValid(), "create unique original fixture");
         const auto root = std::filesystem::path(temporary.path().toStdWString());
         source = root / "source.w3x"; game = root / "game";
@@ -43,15 +60,25 @@ struct Fixture {
             {{"ID", "u002"}, {"Name", "Other game base"}, {"HP", "150"}}});
         const std::vector<Mpq::MpqBuildFile> gameFiles{{"Units/UnitData.slk", Tests::ObjectBytes(data), false}};
         Require(Mpq::WriteMpqArchive(game / "war3.mpq", gameFiles).Succeeded(), "write synthetic game table");
-        auto native = NativeObjectDocument::CreateEmpty(ObjectType::Unit, 2);
+        auto native = Result<NativeObjectDocument>::Success(EmptyNative(modern ? 3 : 2));
         Require(native.Succeeded() && native.value->AddOriginalObject("u001").Succeeded(), "create owned native baseline");
         Require(native.value->AddModification({ObjectType::Unit, "u001"}, {"uhpm", {}, {}, {}},
             NativeValueType::Int32, std::int32_t{100}).Succeeded(), "populate original native health");
+        auto skin = EmptyNative(3);
+        if (modern) for (const auto* rawcode : {"h001", "h002"}) {
+            AddUnit(*native.value, rawcode, "uhpm", std::int32_t{500});
+            AddUnit(skin, rawcode, "unam", std::string("Name of ") + rawcode);
+        }
         const auto encoded = NativeObjectCodec(ObjectType::Unit).Serialize(*native.value);
         Require(encoded.Succeeded(), "serialize original native baseline");
-        const std::vector<MapArchiveMember> members{
+        std::vector<MapArchiveMember> members{
             {"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes}, {"war3map.w3u", *encoded.value},
             {"war3map.j", Tests::ObjectBytes("function main takes nothing returns nothing\nendfunction\n")}};
+        if (modern) {
+            const auto encodedSkin = NativeObjectCodec(ObjectType::Unit).Serialize(skin);
+            Require(encodedSkin.Succeeded(), "serialize the appearance file");
+            members.push_back({SkinObjectFileName(ObjectType::Unit), *encodedSkin.value});
+        }
         Require(WriteVerifiedArchive(source, members).Succeeded(), "create own source map");
         auto archive = MapArchiveSession::Open(source);
         Require(archive.Succeeded(), "capture own source map");
@@ -101,6 +128,44 @@ struct Fixture {
         Require(!std::filesystem::exists(source.parent_path() / "candidate.w3x"), "preparation never publishes a candidate");
     }
 };
+
+// 新版地图：改字段、复制、删除以后保存，物编和外观两份文件一起改，格式仍是第 3 版。
+void ModernMapSavesObjectsAndAppearanceTogether() {
+    Fixture fixture(true);
+    auto& document = *fixture.project->objectDocuments_[0];
+    Require(document.SetModification(Unit("h001"), {"uhpm", {}, {}, {}}, std::int32_t{900}).Succeeded(), "edit a custom unit");
+    Require(document.CloneCustomObject(Unit("h001"), "h003").Succeeded(), "copy the custom unit");
+    ReferenceAuditReport report;
+    report.subject = Unit("h002"); report.documentFingerprint = document.DocumentFingerprint();
+    report.inspectedSources = RequiredReferenceSources();
+    const auto token = ReferenceAuditAuthority::IssueDeletionToken(report, true);
+    Require(token.Succeeded() && document.DeleteObject(Unit("h002"), *token.value).Succeeded(), "delete the other custom unit");
+    fixture.project->objectDirty_[0] = true;
+    fixture.project->ObserveObjectEdit(0);
+    const auto job = fixture.Prepare();
+    Require(bool(job), "a modern map can be saved after object edits");
+    const auto written = [&](const std::string& name) {
+        const auto found = std::find_if(job->replacements.begin(), job->replacements.end(),
+            [&](const auto& member) { return member.name == name; });
+        Require(found != job->replacements.end(), "the save writes both object files");
+        const auto parsed = NativeObjectCodec(ObjectType::Unit).Parse(found->data);
+        const auto* native = parsed.Succeeded() ? dynamic_cast<const NativeObjectDocument*>(parsed.document.get()) : nullptr;
+        Require(native && native->Version() == 3 && native->IsStructurallySafe(), "written object files stay in format 3");
+        return *native;
+    };
+    const auto value = [](const NativeObjectDocument& native, const char* rawcode, std::string_view field) -> std::optional<Value> {
+        if (const auto* record = native.FindObject(Unit(rawcode)))
+            for (const auto& item : record->modifications) if (item.key.fieldId == field) return item.value;
+        return std::nullopt;
+    };
+    const auto objects = written(std::string(NativeFileName(ObjectType::Unit))), skins = written(SkinObjectFileName(ObjectType::Unit));
+    Require(value(objects, "h001", "uhpm") == Value(std::int32_t{900}) && value(objects, "h003", "uhpm") == Value(std::int32_t{900})
+        && value(objects, "u001", "uhpm") == Value(std::int32_t{100}) && !objects.FindObject(Unit("h002")),
+        "the object file holds the edit, the copy and no deleted unit");
+    Require(value(skins, "h001", "unam") == Value(std::string("Name of h001")) && value(skins, "h003", "unam") == Value(std::string("Name of h001"))
+        && !skins.FindObject(Unit("h002")), "the appearance file follows the copy and the deletion");
+    fixture.Unchanged();
+}
 
 void DirtyGameEditsCannotAcquireReadOnlyMapWriteback() {
     for (const bool notifiedImport : {true, false}) {
@@ -312,6 +377,7 @@ int main(int argc, char** argv) {
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settings.path());
         qunsetenv("FORGE_SCRIPT_SOURCE_ENCODINGS_FILE"); // 仅清除此独立测试进程的继承设置。
         DirtyGameEditsCannotAcquireReadOnlyMapWriteback();
+        ModernMapSavesObjectsAndAppearanceTogether();
         FrozenTaskOwnsSourcesAndChecksFinalTableChanges();
         FrozenTaskChecksEveryChangedNativeObject();
         FrozenTaskRejectsSameBytesAtChangedGameSourceIdentity();
