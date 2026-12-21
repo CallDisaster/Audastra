@@ -169,10 +169,17 @@ void WorldAssetBrowserTests::DoodadVariationsUseTheirOwnColour() {
     QVERIFY(parsed.Succeeded());
     project.objectDocuments_[static_cast<std::size_t>(ObjectData::ObjectType::Doodad)].reset(
         dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
+    // 走正式摆放的读取路径：样式编号来自摆放文件（预览的第 4 个参数是所有者，不是样式）。
     const auto tint = [&](const char* rawcode, int variation) {
-        MapData::PlacementTransform placement; placement.rawcode = rawcode;
-        const auto preview = CapturePlacementPreview(project, ObjectData::ObjectType::Doodad, placement, variation);
-        return preview ? preview->tint : std::array<float, 3>{-1, -1, -1};
+        MapData::DoodadPlacements doodads;
+        auto placement = std::get<MapData::DoodadPlacement>(MakeNewPlacement(ObjectData::ObjectType::Doodad, rawcode, 0, {0, 0, 0}));
+        placement.variation = variation;
+        doodads.doodads.push_back(std::move(placement));
+        const auto encoded = doodads.Serialize();
+        if (!encoded.Succeeded()) return std::array<float, 3>{-1, -1, -1};
+        const std::vector<MapArchiveMember> members{{"war3map.doo", *encoded.value}};
+        const auto captured = CaptureWorldPlacements(project, MapDocument::FromMembers(members));
+        return captured.requests.size() == 1 ? captured.requests.front().tint : std::array<float, 3>{-1, -1, -1};
     };
     const auto is = [](const std::array<float, 3>& actual, int red, int green, int blue) {
         return std::abs(actual[0] * 255 - red) < 0.01f && std::abs(actual[1] * 255 - green) < 0.01f && std::abs(actual[2] * 255 - blue) < 0.01f;
