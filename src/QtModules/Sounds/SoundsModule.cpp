@@ -839,18 +839,23 @@ void SoundsModule::RebuildResources() {
         ? resourceRows_[static_cast<std::size_t>(resourceTable_->currentRow())].path : QString{};
     resourceRows_.clear();
     QSignalBlocker blocker(resourceTable_);
-    resourceTable_->setRowCount(0);
     const QString filter = search_ ? search_->text().trimmed() : QString{};
-    int selectedRow = -1;
     constexpr int kVisibleLimit = 400;
     int totalMatches = 0;
     for (auto& row : found) {
         if (!filter.isEmpty() && !row.path.contains(filter, Qt::CaseInsensitive)
             && !row.source.contains(filter, Qt::CaseInsensitive)) continue;
         ++totalMatches;
-        if (resourceTable_->rowCount() >= kVisibleLimit) continue;
-        const int index = resourceTable_->rowCount();
-        resourceTable_->insertRow(index);
+        if (resourceRows_.size() < static_cast<std::size_t>(kVisibleLimit)) resourceRows_.push_back(std::move(row));
+    }
+    // 行数一次设好；填表期间来源列先不按内容调宽：每插一行、每放一格都会让表头把已有各行重量一遍，几百行要几百毫秒。
+    int selectedRow = -1;
+    auto* header = resourceTable_->horizontalHeader();
+    header->setSectionResizeMode(1, QHeaderView::Fixed);
+    resourceTable_->setRowCount(0);
+    resourceTable_->setRowCount(static_cast<int>(resourceRows_.size()));
+    for (int index = 0; index < resourceTable_->rowCount(); ++index) {
+        const auto& row = resourceRows_[static_cast<std::size_t>(index)];
         auto* pathCell = new QTableWidgetItem(row.path);
         pathCell->setToolTip(row.path);
         resourceTable_->setItem(index, 0, pathCell);
@@ -860,8 +865,8 @@ void SoundsModule::RebuildResources() {
             sourceCell->setToolTip(QString::fromStdWString(project_.archiveSession_->SourcePath().wstring()));
         resourceTable_->setItem(index, 1, sourceCell);
         if (row.path == selected) selectedRow = index;
-        resourceRows_.push_back(std::move(row));
     }
+    header->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     if (selectedRow >= 0) resourceTable_->selectRow(selectedRow);
     resourceTable_->setToolTip(totalMatches > kVisibleLimit
         ? tr("匹配 %1 项，当前显示前 %2 项；继续输入关键词以缩小范围").arg(totalMatches).arg(kVisibleLimit)
