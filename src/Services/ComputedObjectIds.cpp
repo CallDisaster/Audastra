@@ -88,7 +88,7 @@ private:
     const Trigger::TriggerDocument& document_;
     TriggerTypeSystem types_;
     ObjectData::ObjectType type_;
-    Trigger::StableId trigger_ = 0;
+    StableId trigger_ = 0;
     std::set<std::string> functions_;
     std::unordered_set<std::uint32_t> visited_;
     std::vector<ComputedIdPlace> places_;

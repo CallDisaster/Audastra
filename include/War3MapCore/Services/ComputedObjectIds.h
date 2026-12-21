@@ -17,7 +17,7 @@ namespace War3Map::Trigger { class UiCatalog; class TriggerTypeSystem; }
 namespace War3Map::Services {
 
 struct ComputedIdPlace {
-    Trigger::StableId triggerId = 0; // 触发器参数：所在触发器；代码为 0
+    StableId triggerId = 0;          // 触发器参数：所在触发器；代码为 0
     std::string function;            // 触发器参数：取值函数（界面定义的内部名）
     std::string source;              // 代码：来源名，与 ScriptReferenceHint::source 同一写法
     std::size_t line = 0;
