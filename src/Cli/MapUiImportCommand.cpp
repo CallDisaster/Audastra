@@ -1,6 +1,9 @@
 #include "MapUiImportCommand.h"
 #include "War3MapCore/ApplicationPaths.h"
+#include "War3MapCore/Game/GameDataSource.h"
+#include "War3MapCore/GameUi/FrameLibrary.h"
 #include "War3MapCore/GameUi/UiDescription.h"
+#include "War3MapCore/GameUi/UiSkin.h"
 #include "War3MapCore/GameUi/UiTriggers.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
@@ -44,6 +47,28 @@ std::string Utf8(const wchar_t* value) {
 std::vector<std::byte> Bytes(std::string_view text) {
     const auto* begin = reinterpret_cast<const std::byte*>(text.data());
     return {begin, begin + text.size()};
+}
+
+// 游戏进图时读入的界面模板与默认字体，与编辑器“生成触发器”用的一致：模板按它自己的类别创建，按钮的文字写进模板里的文字框架。
+// 同名文件以地图里的为准；地图里有却读不出时不改用游戏的。
+struct GameTemplates {
+    GameUi::FrameLibrary library;
+    std::string defaultFont;
+};
+
+GameTemplates LoadGameTemplates(const std::filesystem::path& gameRoot, const MapArchiveSession& source) {
+    constexpr std::uint64_t kMaxFileBytes = 8u * 1024u * 1024u;
+    auto game = Take(Game::GameDataSource::Mount(gameRoot));
+    const GameUi::FrameFileReader read = [&](const std::string& path) -> Result<std::vector<std::byte>> {
+        return source.HasMember(path) ? source.ReadMember(path) : game.ReadFileBounded(path, kMaxFileBytes);
+    };
+    GameTemplates result;
+    result.library.LoadToc(read, "UI\\FrameDef\\FrameDef.toc", "game");
+    GameUi::UiSkin skin;
+    skin.SetGameSkins(GameUi::BytesToText(Take(read("UI\\war3skins.txt"))));
+    if (source.HasMember("war3mapSkin.txt")) skin.SetMapSkin(GameUi::BytesToText(Take(source.ReadMember("war3mapSkin.txt"))));
+    if (const auto font = skin.Lookup("MasterFont", "Human")) result.defaultFont = font->value;
+    return result;
 }
 
 // 计划和输入只接受有界的 UTF-8 文本文件。
@@ -111,6 +136,10 @@ int Import(wchar_t** argv) {
         Check(imports.Upsert(name, [&](std::string_view member) { return source.HasMember(member); }));
     };
 
+    const auto templatesOfGame = LoadGameTemplates(argv[7], source);
+    GameUi::UiTriggerOptions generation;
+    generation.library = &templatesOfGame.library;
+    generation.defaultFont = templatesOfGame.defaultFont;
     std::set<std::string> ids;
     std::size_t generatedCount = 0;
     for (const auto& item : plan.at("items")) {
@@ -125,7 +154,7 @@ int Import(wchar_t** argv) {
             auto description = Take(GameUi::ParseUiDescription(input(item, "description", ".json"), "map-ui-import"));
             category = description.label.empty() ? description.id : description.label;
             if (!ids.insert(description.id).second) throw std::runtime_error("MAP_UI_DESCRIPTION_DUPLICATE");
-            const auto generated = Take(GameUi::GenerateUiTriggers(description));
+            const auto generated = Take(GameUi::GenerateUiTriggers(description, generation));
             generatedCount += generated.triggers.size();
             batch.operations.emplace_back(
                 Trigger::GraphApplyFeatureText{std::string(GameUi::kUiTriggerCategory), generated.featureText, "ui", {}});
