@@ -436,7 +436,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         if (worldTimeoutOption + 1 < arguments.size()) worldTimeoutSeconds = arguments[worldTimeoutOption + 1].toInt(&valid);
         if (worldOption < 0 || !valid || worldTimeoutSeconds < 1 || worldTimeoutSeconds > 180) return 1;
     }
-    if (headlessProbe && arguments.contains(QStringLiteral("--measure-world"))) return 1;
+    if (headlessProbe && (arguments.contains(QStringLiteral("--measure-world")) || arguments.contains(QStringLiteral("--measure-ui")))) return 1;
 
     // 启动探针不显示窗口，也不进入事件循环。同步完成打开和析构可以避免
     // QCoreApplication::exit() 与工作区初始化中的 Qt 对象生命周期交叠。
@@ -589,7 +589,8 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     }
 
     // 正常宿主先取得唯一队列，之后的主窗/字体启动异常才能同步落草稿。探针不进入这里。
-    if (!arguments.contains(QStringLiteral("--measure-world")) && !arguments.contains(QStringLiteral("--probe-renderer-restart"))) {
+    if (!arguments.contains(QStringLiteral("--measure-world")) && !arguments.contains(QStringLiteral("--measure-ui"))
+        && !arguments.contains(QStringLiteral("--probe-renderer-restart"))) {
         const auto feedback = War3Map::Mcp::ApplicationFeedbackQueue();
         if (feedback.Succeeded()) {
             application.SetProgramIssueReporter(std::make_shared<War3Map::QtFeedback::ProgramIssueReporter>(*feedback.value,
@@ -663,7 +664,11 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     } else if (restartProbeOnscreen) {
         return 1;
     }
-    const bool isolatedRun = measurementOption >= 0 || restartProbeOption >= 0;
+    // 界面巡检：--measure-ui --open-map <地图>。开图后逐页切换并记录停顿，窗口放在桌面外；不能和别的探针同时用。
+    const bool measureUi = arguments.contains(QStringLiteral("--measure-ui"));
+    if (measureUi && (measurementOption >= 0 || restartProbeOption >= 0 || !arguments.contains(QStringLiteral("--open-map"))
+        || arguments.contains(QStringLiteral("--probe-selection-events")) || arguments.contains(QStringLiteral("--probe-selection-box")))) return 1;
+    const bool isolatedRun = measurementOption >= 0 || restartProbeOption >= 0 || measureUi;
     // 测量对照用：本进程动画求值的并行数（1–8，含调用线程），不写回设置。
     if (const qsizetype threadsOption = arguments.indexOf(QStringLiteral("--animation-threads")); threadsOption >= 0) {
         bool valid = false;
@@ -715,7 +720,7 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     if (gameRootOption >= 0 && gameRootOption + 1 < arguments.size()) {
         if (!window.OpenGameResources(std::filesystem::path(arguments[gameRootOption + 1].toStdWString()))) return 3;
     }
-    if (backgroundOption >= 0 || restartProbeOption >= 0) {
+    if (backgroundOption >= 0 || restartProbeOption >= 0 || measureUi) {
         window.setAttribute(Qt::WA_ShowWithoutActivating);
         window.setWindowFlag(Qt::WindowDoesNotAcceptFocus);
         window.resize(1600, 1000);
@@ -763,15 +768,16 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         const QString boxDirectory = boxProbeOption >= 0 ? arguments[boxProbeOption + 1] : QString{};
         const QString restartDirectory = restartProbeOption >= 0 ? arguments[restartProbeOption + 1] : QString{};
         const bool userOpen = measurementDirectory.isEmpty() && selectionDirectory.isEmpty() && boxDirectory.isEmpty()
-            && restartDirectory.isEmpty() && backgroundSeconds == 0 && !healthRequested;
+            && restartDirectory.isEmpty() && backgroundSeconds == 0 && !healthRequested && !measureUi;
         QTimer::singleShot(0, &window, [&window, archive, measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, userOpen,
             measureWarVKLightingHours, selectionDirectory, boxDirectory, restartDirectory, restartProbeRoundTrips, restartProbeFloats,
-            restartProbeBackend, delaySeconds, saveAfterMeasurement]() {
+            restartProbeBackend, delaySeconds, saveAfterMeasurement, measureUi]() {
             if (!(userOpen ? window.OpenUserMapArchivePath(archive) : window.OpenMapArchivePath(archive))) {
                 if (!measurementDirectory.isEmpty() || !selectionDirectory.isEmpty() || !boxDirectory.isEmpty()
-                    || !restartDirectory.isEmpty()) QCoreApplication::exit(4);
+                    || !restartDirectory.isEmpty() || measureUi) QCoreApplication::exit(4);
                 return;
             }
+            if (measureUi) { window.RunUiMeasurement(); return; }
             if (!boxDirectory.isEmpty()) {
                 if (!window.EnableSelectionBoxTiming(boxDirectory)) QCoreApplication::exit(4);
                 return;
