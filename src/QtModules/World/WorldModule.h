@@ -28,6 +28,7 @@
 #include "WorldGeosetLimitMarks.h"
 #include "WorldPlacementModels.h"
 #include "WorldPlacementPending.h"
+#include "WorldNearbyModels.h"
 #include "WorldPointLightPanel.h"
 #include "WorldInstanceTiming.h"
 #include "RenderPluginFailure.h"
@@ -679,7 +680,7 @@ private:
         bool expanded = false;
     };
     std::map<QString, PluginMarkers> pluginMarkers_; // 插件 id
-    std::vector<MapData::PlacementId> nearbyIds_; // 视口正显示附近模型时，场景请求序号对应的摆放；其余时候为空
+    NearbyModelsShown nearby_; // 视口正显示附近模型时，场景请求序号对应的摆放
     QPointer<QThread> terrainBoundsWorker_;
     std::unique_ptr<QObject> terrainBoundsCommitToken_;
     QWidget* terrainBoundsSection_ = nullptr;

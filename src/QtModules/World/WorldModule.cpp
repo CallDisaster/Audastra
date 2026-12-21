@@ -1111,7 +1111,9 @@ void WorldModule::StartStaticModels(std::uint64_t generation, QString animationR
             const auto verified = (*preparedHelpers)->cache->sourceOwner->VerifyCurrentSource();
             if (!verified.Succeeded()) { ReportModelPreparationFailure(tr("静态模型来源已变化"), verified.diagnostics); return; }
         }
+        auto nearby = nearby_.Take(); // 静态场景提交时按它自己的摆放算显隐
         if (!viewport_->SetModelScene(scene)) {
+            nearby_.Restore(std::move(nearby), viewport_->CurrentAnimationScene());
             ReportModelPreparationFailure(tr("模型提交失败"), Status::Failure("World", "WORLD_STATIC_MODEL_SUBMIT_FAILED",
                 "静态模型没有被渲染插件接受；没有授予当前场景完成资格。").diagnostics); return;
         }

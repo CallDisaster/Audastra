@@ -153,6 +153,7 @@ public:
     [[nodiscard]] Result<War3RenderInstanceRosterResultV2> CancelPendingAnimationRoster(std::uint64_t ticket);
     [[nodiscard]] const Status& LastAnimationFailure() const noexcept { return animationFailure_; }
     [[nodiscard]] bool HasAnimationScene() const noexcept { return animationScene_ != nullptr; }
+    [[nodiscard]] const std::shared_ptr<const Render::AnimatedModelScene>& CurrentAnimationScene() const noexcept { return animationScene_; }
     [[nodiscard]] std::shared_ptr<const Render::AnimationFrame> AnimationTarget() const noexcept { return animationFrame_; }
     struct FrameMetricsPage {
         War3RenderFrameMetricsPageV2 page{};

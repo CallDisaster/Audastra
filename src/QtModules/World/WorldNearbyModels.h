@@ -36,6 +36,29 @@ struct NearbyModelsRequest {
 [[nodiscard]] NearbyModels PrepareNearbyModels(NearbyModelsRequest request, const WorldTerrainSources& sources,
     const WorldResourceReader* verified);
 
+// 先显示的附近模型在画面里时，视口的请求序号对应它自己的摆放名单。画面换成别的场景（整图、静态回退、清空）后不再用。
+// 换主场景前先 Take（换的过程中按新场景算显隐），没换成、附近场景还在画面里时 Restore。
+class NearbyModelsShown {
+public:
+    // 提交附近场景之前调用：提交时视口还没把它当作当前场景，显隐已经要按它的名单算；提交成功后 Confirm。
+    void Show(const std::shared_ptr<const Render::AnimatedModelScene>& scene, std::vector<MapData::PlacementId> ids);
+    void Confirm() noexcept { submitting_ = false; }
+    // shown 是视口当前的动画场景；不是先显示的附近场景时返回 nullptr。
+    [[nodiscard]] const std::vector<MapData::PlacementId>* Ids(
+        const std::shared_ptr<const Render::AnimatedModelScene>& shown) const noexcept;
+    [[nodiscard]] std::vector<MapData::PlacementId> Take() noexcept;
+    void Restore(std::vector<MapData::PlacementId> ids, const std::shared_ptr<const Render::AnimatedModelScene>& shown);
+    void Clear() noexcept;
+    [[nodiscard]] std::size_t Count() const noexcept { return ids_.size(); }
+private:
+    [[nodiscard]] bool Shows(const std::shared_ptr<const Render::AnimatedModelScene>& shown) const noexcept;
+    // 只记弱引用：不让附近场景在换掉后还占着内存；控制块仍在，新场景落在同一地址也不会被认成它。
+    std::weak_ptr<const Render::AnimatedModelScene> scene_;
+    const Render::AnimatedModelScene* address_ = nullptr;
+    std::vector<MapData::PlacementId> ids_;
+    bool submitting_ = false;
+};
+
 // 世界页的动画场景上限；整图加载与附近先显示共用。
 [[nodiscard]] Render::AnimationLimits WorldAnimationLimits(bool particles);
 // 各实例的站立动作错开起点（同一摆放每次相同），避免同种单位动作整齐划一。

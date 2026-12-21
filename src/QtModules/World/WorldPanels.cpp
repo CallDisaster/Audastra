@@ -756,8 +756,8 @@ void WorldModule::ConnectEditing() {
     });
     RefreshInstancePickPolicy();
     viewport_->SetInstanceVisible([this](std::uint32_t request) {
-        if (!nearbyIds_.empty())
-            return request >= nearbyIds_.size() || worldSelection_.Flags(Services::WorldObjectId{nearbyIds_[request]}).visible;
+        if (const auto* nearby = nearby_.Ids(viewport_->CurrentAnimationScene()))
+            return request >= nearby->size() || worldSelection_.Flags(Services::WorldObjectId{(*nearby)[request]}).visible;
         const bool helperHidden = showPathingHelpers_ && !showPathingHelpers_->isChecked()
             && request < pathingHelperRequests_.size() && pathingHelperRequests_[request];
         return !helperHidden && (request >= placementIds_.size() || worldSelection_.Flags(Services::WorldObjectId{placementIds_[request]}).visible);

@@ -1579,8 +1579,10 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             return;
         }
         modelStatus_->setProperty("animationUnresolvedPlacements",QVariant::fromValue(static_cast<qulonglong>(placed->unresolved)));
-        nearbyIds_.clear();
+        // 换场景期间按新场景的摆放算显隐；没换成、附近模型还在画面里时放回它的名单。
+        auto nearby = nearby_.Take();
         if (!animation_->Install(work->service,work->frame,work->source,current)) {
+            nearby_.Restore(std::move(nearby), viewport_->CurrentAnimationScene());
             RecordModelLoad("animated-submit-failed", viewport_->LastAnimationFailure().diagnostics, true);
             const bool retained = animation_->CanRetainCurrentScene();
             if (!retained) { animation_->Clear(); viewport_->InvalidateAnimationPicking(); }
@@ -1592,6 +1594,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             else StartStaticModels(generation, reason);
             return;
         }
+        nearby_.Clear();
         scene_=animation_->Picking(); requests_=placed->requests; placementIds_=placed->ids;
         SyncScatterScene();
         RecordModelLoad("prepared-animated");
@@ -1635,7 +1638,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
 }
 void WorldModule::StartNearbyModels(std::uint64_t generation, const WorldPlacementCapture& placed, const WorldTerrainSources& sources,
     const Render::AnimationView& view) {
-    nearbyIds_.clear();
+    nearby_.Clear();
     // 视口里还有模型（换来源时保留的旧画面）就等整图，不用一小部分替换完整画面。
     if (nearbyWorker_ || viewport_->HasAnimationScene() || viewport_->HasModelInstances()) return;
     const auto rows = NearbyPlacements(placed.requests, view.camera.targetX, view.camera.targetY);
@@ -1655,13 +1658,14 @@ void WorldModule::StartNearbyModels(std::uint64_t generation, const WorldPlaceme
         if (!page_ || !result->frame || !modelWorker_ || generation != generation_ || MapKey() != mapKey || cliffs_ != cliffs
             || placementsDirty_ || !viewport_->VertexCount() || viewport_->HasAnimationScene() || viewport_->HasModelInstances()) return;
         QtCommon::DiagnosticTimingScope timing("world-models-nearby-install");
-        nearbyIds_ = std::move(result->ids);
         const auto& scene = result->service->Scene();
+        nearby_.Show(scene, std::move(result->ids));
         if (!viewport_->SetAnimationScene(scene, result->frame, Render::AnimationPickingScene(*scene, *result->frame))) {
-            nearbyIds_.clear(); return;
+            nearby_.Clear(); return;
         }
+        nearby_.Confirm();
         viewport_->InvalidateAnimationPicking(); // 只看，不能点选；整图替换后才能编辑
-        War3Map::RunLog::Info("世界加载", "镜头附近的 " + std::to_string(nearbyIds_.size()) + " 个模型先显示，其余继续读取");
+        War3Map::RunLog::Info("世界加载", "镜头附近的 " + std::to_string(nearby_.Count()) + " 个模型先显示，其余继续读取");
     });
     connect(worker, &QThread::finished, worker, &QObject::deleteLater); worker->start(QThread::LowPriority);
 }

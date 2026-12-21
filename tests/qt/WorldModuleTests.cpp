@@ -2465,9 +2465,38 @@ void WorldModuleTests::NearbyModelsPrepareFromTheMapAndStayReadOnly() {
     WorldViewport viewport(nullptr, &api); state.viewport = &viewport;
     viewport.resize(320, 240); QVERIFY(BindTerrain(viewport, TestTerrain())); viewport.show();
     QTRY_VERIFY(viewport.RendererReady() && state.frames > 0);
+    // 显隐名单跟着场景走，和世界页的写法相同：附近场景在画面里（含提交过程中）用它的名单，换成别的场景后用主场景的。
+    NearbyModelsShown shown;
+    std::vector<MapData::PlacementId> placements(3);
+    for (std::uint32_t i = 0; i < 3; ++i) { placements[i].index = 2 - i; placements[i].rawcode = "hfoo"; } // 整图里顺序不同
+    const auto hidden = [](const MapData::PlacementId& id) { return id.index == 2; }; // 隐藏的那个摆放
+    const std::function<bool(std::uint32_t)> visible = [&](std::uint32_t request) {
+        if (const auto* ids = shown.Ids(viewport.CurrentAnimationScene())) return request >= ids->size() || !hidden((*ids)[request]);
+        return request >= placements.size() || !hidden(placements[request]);
+    };
+    std::vector<std::pair<std::uint32_t, bool>> asked;
+    viewport.SetInstanceVisible([&](std::uint32_t request) { const bool result = visible(request); asked.emplace_back(request, result); return result; });
+    shown.Show(nearby.service->Scene(), nearby.ids);
     QVERIFY(viewport.SetAnimationScene(nearby.service->Scene(), nearby.frame, picking));
+    shown.Confirm();
     viewport.InvalidateAnimationPicking();
     QVERIFY(viewport.HasAnimationScene() && !viewport.ModelPresentationCurrent());
+    // 提交时视口就按附近名单算过：第 2 个请求是隐藏的那个摆放（按整图的顺序它是可见的）
+    QVERIFY(std::find(asked.begin(), asked.end(), std::pair<std::uint32_t, bool>{2, false}) != asked.end());
+    QVERIFY(visible(0) && !visible(2));
+    // 整图没换成：附近场景还在画面里，名单放回
+    auto taken = shown.Take(); shown.Restore(std::move(taken), viewport.CurrentAnimationScene());
+    QVERIFY(visible(0) && !visible(2));
+    // 整图失败后静态回退：附近场景被换掉，隐藏的是整图里第 0 个请求
+    taken = shown.Take();
+    QVERIFY(viewport.SetModelScene(std::make_shared<Render::WorldModelScene>(*picking)));
+    QVERIFY(!viewport.HasAnimationScene());
+    shown.Restore(std::move(taken), viewport.CurrentAnimationScene());
+    QVERIFY(!visible(0) && visible(2) && shown.Count() == 0);
+    // 换下的场景之后，同一地址、别的所有者也不算它
+    auto again = nearby.service->Scene(); shown.Show(again, nearby.ids); shown.Confirm();
+    const std::shared_ptr<const Render::AnimatedModelScene> alias(std::make_shared<int>(0), again.get());
+    QVERIFY(shown.Ids(again) && !shown.Ids(alias) && !shown.Ids(nullptr));
 }
 
 void WorldModuleTests::PlaybackSnapshotKeepsServiceAndRetainedPictureDistinct() {

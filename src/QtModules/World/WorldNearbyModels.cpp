@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 
 namespace War3Map::Modules {
 namespace {
@@ -122,4 +123,20 @@ NearbyModels PrepareNearbyModels(NearbyModelsRequest request, const WorldTerrain
     result.diagnostics.push_back({DiagnosticSeverity::Error, "World", "WORLD_NEARBY_MODELS", error.what(), std::nullopt});
     return result;
 }
+void NearbyModelsShown::Show(const std::shared_ptr<const Render::AnimatedModelScene>& scene, std::vector<MapData::PlacementId> ids) {
+    scene_ = scene; address_ = scene.get(); ids_ = std::move(ids); submitting_ = true;
+}
+bool NearbyModelsShown::Shows(const std::shared_ptr<const Render::AnimatedModelScene>& shown) const noexcept {
+    return shown && shown.get() == address_ && !scene_.owner_before(shown) && !shown.owner_before(scene_);
+}
+const std::vector<MapData::PlacementId>* NearbyModelsShown::Ids(
+    const std::shared_ptr<const Render::AnimatedModelScene>& shown) const noexcept {
+    return !ids_.empty() && (submitting_ || Shows(shown)) ? &ids_ : nullptr;
+}
+std::vector<MapData::PlacementId> NearbyModelsShown::Take() noexcept { submitting_ = false; return std::exchange(ids_, {}); }
+void NearbyModelsShown::Restore(std::vector<MapData::PlacementId> ids, const std::shared_ptr<const Render::AnimatedModelScene>& shown) {
+    if (Shows(shown)) ids_ = std::move(ids); else Clear();
+}
+void NearbyModelsShown::Clear() noexcept { scene_.reset(); address_ = nullptr; ids_.clear(); submitting_ = false; }
+
 }
