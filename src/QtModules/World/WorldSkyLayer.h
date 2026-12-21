@@ -34,7 +34,7 @@ struct PreparedWorldSky {
     float hours = Render::kDefaultDayNightHours);
 
 // 地图天空模型（WarVK 设置的 sky.model，游戏里由 SetSkyModel 设置）单独成一个天空附加层：
-// 插件以镜头为原点最先画、不受雾影响、不遮挡场景。模型在后台线程读取；画面跟着时刻走，只有带全局序列的才按 10 帧/秒更新。
+// 插件以镜头为原点最先画、雾按材质自己的标志、不遮挡场景。模型在后台线程读取；画面跟着时刻走，只有带全局序列的才按 10 帧/秒更新。
 // 附加层挂在主模型场景上，主场景换代后重新提交；地图没有任何模型（没有主场景）时不显示。
 class WorldSkyLayer final : public QObject {
     Q_OBJECT

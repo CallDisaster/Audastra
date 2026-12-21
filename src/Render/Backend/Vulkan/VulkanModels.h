@@ -9,12 +9,10 @@ namespace War3Map::Render {
 
 struct VulkanScene::ModelBatch {
     explicit ModelBatch(VulkanScene& scene, std::uint32_t role = WAR3_RENDER_MODEL_LAYER_MODEL)
-        : owner(scene), decal(role == WAR3_RENDER_MODEL_LAYER_GROUND_DECAL_PREVIEW), sky(role == WAR3_RENDER_MODEL_LAYER_SKY),
-          forcedFlags(sky ? WAR3_RENDER_MODEL_UNFOGGED : 0u) {}
+        : owner(scene), decal(role == WAR3_RENDER_MODEL_LAYER_GROUND_DECAL_PREVIEW), sky(role == WAR3_RENDER_MODEL_LAYER_SKY) {}
     VulkanScene& owner;
     const bool decal;
     const bool sky; // 天空层：由 DrawSkyLayers 以镜头为原点先画，不在普通附加层里画
-    const UINT forcedFlags; // 按角色强加的层标志（天空层：不受雾影响）
 
     using BufferPtr = std::shared_ptr<Buffer>;
     using ImagePtr = std::shared_ptr<Image>;

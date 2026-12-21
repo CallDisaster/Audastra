@@ -256,7 +256,7 @@ void VulkanScene::ModelBatch::Draw(Frame& frame, bool blended) {
         if ((layer.filterMode >= 2) != blended) return false;
         const auto pipeline = LayerPipeline(layer, slot != nullptr);
         owner.vk_.vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-        layerValues = {layer.alpha, layer.filterMode, layer.flags | forcedFlags, 0u};
+        layerValues = {layer.alpha, layer.filterMode, layer.flags, 0u};
         surfaceImages = {};
         surface = ApplySurface(m, layer, layerValues, surfaceImages);
         return true;

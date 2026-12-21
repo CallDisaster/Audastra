@@ -355,7 +355,6 @@ private:
     std::vector<War3RenderModelSurfaceV2> modelSurfaces_; // 空=没有表面材质，否则与模型同序
     float cameraEye_[3]{}; // 本帧相机位置（世界坐标），表面材质的视线方向用
     War3RenderCameraProjectionV2 projection_{sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0};
-    std::uint32_t forcedLayerFlags_ = 0; // 附加层按角色强加的层标志（天空层：不受雾影响）
     std::vector<std::uint32_t> skinModelLayerCounts_;
     std::vector<std::uint32_t> skinChanges_; // 本次按变化记录上传的实例，复用容量
     struct SkinMeshConstants {

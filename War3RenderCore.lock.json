@@ -2,7 +2,7 @@
   "schema": 1,
   "version": "0.1.31",
   "repository": "https://github.com/CallDisaster/Audastra-RenderCore.git",
-  "commit": "96beb355bbacf25e877628e1e6cd475bae1499a4",
+  "commit": "5b7639c34a407aa3dcdc45b7918263948e88b6b3",
   "files": [
     {
       "path": ".gitattributes",
@@ -26,7 +26,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "245bee08e11f602b6f18dae56112ecd43c074340b929019921dfcf8e9861102f"
+      "sha256": "caeb44020522eb814a40ab95d861620b59094b624649d72550146f816e558076"
     },
     {
       "path": "docs/DRAW_ASSET_VIEW.md",
@@ -122,7 +122,7 @@
     },
     {
       "path": "include/War3MapCore/RenderPluginModelLayers.h",
-      "sha256": "1f0012df6015ccf8cf462dcaf3f45b5d6ef2feb60bd7f8f5de45acd680ed6387"
+      "sha256": "9c8a7cd96bd03add1f6ec970ff818cfc2fa1adf01aa08e03ed2c74844b2a82a7"
     },
     {
       "path": "include/War3MapCore/RenderPluginParticleMaterial.h",

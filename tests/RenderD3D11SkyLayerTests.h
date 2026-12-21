@@ -4,7 +4,7 @@
 #include "RenderSkinFixture.h"
 
 // 天空附加层（地图天空模型预览）：最先画、以镜头为原点（镜头平移时天空在屏幕上不动）、
-// 不受雾影响、画完清深度所以不挡场景；能力位、未知角色、带粒子与更换角色一律拒绝。复用 RenderD3D11Tests 的 Require 等。
+// 按材质标志受雾影响、画完清深度所以不挡场景；能力位、未知角色、带粒子与更换角色一律拒绝。复用 RenderD3D11Tests 的 Require 等。
 void TestSkyLayer(const War3RenderPluginApiV2* api, const War3RenderCreateInfoV2& info) {
     using War3Map::Render::ModelSceneLayerRenderer;
     RendererOwner renderer{api, api->createRenderer(&info)};
@@ -73,23 +73,31 @@ void TestSkyLayer(const War3RenderPluginApiV2* api, const War3RenderCreateInfoV2
     camera.targetY = 0;
     Require(api->setCamera(renderer.handle, &camera) == 0, "sky camera restore rejected");
     Require(capture() == withSky, "sky frame not reproducible after camera restore");
-    // 线性雾 100..200：场景整块变成雾色，天空不受雾影响。
+    // 线性雾 500..1500：场景整块变成雾色；天空和游戏里一样按离镜头的距离（1000）混一半雾色。
     War3RenderEnvironmentV2 environment{sizeof(environment), {0, 0, 1}, {0.6f, 0.6f, 0.6f}, {0.3f, 0.3f, 0.3f},
-        WAR3_RENDER_FOG_LINEAR, 100, 200, 0.01f, {0.5f, 0.5f, 0.5f}, 0, 0, 0, 0, 0, 0, nullptr};
+        WAR3_RENDER_FOG_LINEAR, 500, 1500, 0.01f, {0.5f, 0.5f, 0.5f}, 0, 0, 0, 0, 0, 0, nullptr};
     Require(api->setEnvironment(renderer.handle, &environment) == 0, "sky fog rejected");
     const auto fogged = capture();
     RequireWorldColor(fogged, receipt.world.frame.view, -500, 0, fog, 2);
-    RequireWorldColor(fogged, receipt.world.frame.view, 100, -300, blue, 2);
+    RequireWorldColor(fogged, receipt.world.frame.view, 100, -300, {64, 64, 191}, 3);
+    // 材质写了“不受雾影响”的天空保持原色。
+    sky.layer.flags |= WAR3_RENDER_MODEL_UNFOGGED;
+    skyPose.sceneVersion = 3; skyScene = sky.Scene(skyPose);
+    layer.revision = 2; layer.expectedRevision = 1;
+    Require(api->submitModelSceneLayer(renderer.handle, &layer) == 0, "unfogged sky layer rejected");
+    const auto unfogged = capture();
+    RequireWorldColor(unfogged, receipt.world.frame.view, -500, 0, fog, 2);
+    RequireWorldColor(unfogged, receipt.world.frame.view, 100, -300, blue, 2);
     environment.fogMode = WAR3_RENDER_FOG_NONE;
     Require(api->setEnvironment(renderer.handle, &environment) == 0, "sky fog clear rejected");
     // 同一层号不能改成普通角色；移除后恢复原画面。
-    auto ordinary = layer; ordinary.role = WAR3_RENDER_MODEL_LAYER_MODEL; ordinary.revision = 2; ordinary.expectedRevision = 1;
+    auto ordinary = layer; ordinary.role = WAR3_RENDER_MODEL_LAYER_MODEL; ordinary.revision = 3; ordinary.expectedRevision = 2;
     Require(api->submitModelSceneLayer(renderer.handle, &ordinary) != 0, "sky layer role change accepted");
-    Require(api->removeModelSceneLayer(renderer.handle, 701, layer.parentModelEpoch, 1) == 0, "sky layer removal rejected");
+    Require(api->removeModelSceneLayer(renderer.handle, 701, layer.parentModelEpoch, 2) == 0, "sky layer removal rejected");
     const auto removed = capture();
     Require(receipt.layerCount == 0, "sky layer still present");
     RequireWorldColor(removed, receipt.world.frame.view, 100, -300, background, 2);
-    std::cout << "sky layer WARP: camera-origin first pass, depth cleared, follows camera, unfogged, role/particle rejection passed\n";
+    std::cout << "sky layer WARP: camera-origin first pass, depth cleared, follows camera, fog by material flag, role/particle rejection passed\n";
 }
 
 // 天空光（RenderPluginSkyLight.h）：受光的天空层改用自己的光，场景里受光的模型不变，setEnvironment 不清除，清空后逐位复原。

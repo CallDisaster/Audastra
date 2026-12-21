@@ -48,7 +48,6 @@ void D3D11Scene::SetModelLayers(const ModelSceneLayers& layers) {
                     gpu->particleSampler_ = particleSampler_;
                     gpu->modelConstants_ = modelConstants_; gpu->modelBlend_ = modelBlend_;
                     gpu->terrainDepth_ = terrainDepth_; gpu->modelDepthRead_ = modelDepthRead_;
-                    gpu->forcedLayerFlags_ = input->role == WAR3_RENDER_MODEL_LAYER_SKY ? WAR3_RENDER_MODEL_UNFOGGED : 0u;
 #ifdef WAR3_RENDER_TEST_FAULTS
                     gpu->testFault_ = testFault_;
 #endif
