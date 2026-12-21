@@ -5,9 +5,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 
 namespace War3Map::Render {
 namespace {
+// 每个辅助线程各有一个独立读取器（地图索引加整套游戏归档索引），核心很多的机器也不无限加。
+constexpr std::uint32_t kMaximumPrefetchWorkers = 12;
 using Clock = std::chrono::steady_clock;
 std::uint64_t Nanoseconds(Clock::duration value) {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(value).count());
@@ -18,7 +21,7 @@ std::string DecodedKey(std::string_view path, std::uint32_t dimension) {
 } // namespace
 
 TexturePrefetcher::TexturePrefetcher(std::vector<ModelTextureCandidate> candidates, const AnimationLimits& limits,
-    std::uint64_t readBudget, std::uint64_t decodeCeiling)
+    std::uint64_t readBudget, std::uint64_t decodeCeiling, const ThreadStarter& start)
     : candidates_(std::move(candidates)), factory_(limits.loadReaderFactory), readBudget_(readBudget),
       decodeCeiling_(decodeCeiling), windowLimit_(std::max<std::uint64_t>(1, limits.loadWindowBytes)),
       entries_(candidates_.size()) {
@@ -35,11 +38,19 @@ TexturePrefetcher::TexturePrefetcher(std::vector<ModelTextureCandidate> candidat
             for (const auto& variant : *variants.value) add(variant);
     }
     if (!factory_ || candidates_.empty() || !decodeCeiling_) return;
-    const auto requested = limits.loadWorkers ? limits.loadWorkers : std::max(1u, AnimationLoadParallelism() - 1);
+    const auto requested = limits.loadWorkers ? limits.loadWorkers
+        : std::clamp(AnimationLoadParallelism() - 1, 1u, kMaximumPrefetchWorkers);
     const auto workers = static_cast<std::size_t>(std::min<std::size_t>(requested, candidates_.size()));
-    stats_.workers = workers;
     threads_.reserve(workers);
-    for (std::size_t worker = 0; worker < workers; ++worker) threads_.emplace_back([this] { Work(); });
+    // 线程起不来不能让异常离开构造函数：已经起来的线程会在窗口满时一直等人来取，析构它们就永远等不完。
+    try {
+        while (threads_.size() < workers) {
+            if (start) threads_.push_back(start([this] { Work(); }));
+            else threads_.emplace_back([this] { Work(); });
+        }
+    } catch (const std::exception&) {}
+    std::lock_guard lock(mutex_);
+    stats_.workers = threads_.size();
 }
 
 TexturePrefetcher::~TexturePrefetcher() { (void)Finish(); }

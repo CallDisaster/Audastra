@@ -15,6 +15,7 @@
 #include "War3MapCore/Workspace.h"
 
 #include <Windows.h>
+#include <Psapi.h>
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -193,6 +194,13 @@ void RememberVerifiedLease(const std::shared_ptr<const ReadLease>& lease, const 
     std::lock_guard lock(leases.mutex);
     std::erase_if(leases.rows, [](const auto& row) { return row.second.expired(); });
     leases.rows.emplace_back(sha, lease);
+}
+// 诊断用：进程私有内存（KiB），开读取器、挂载游戏归档前后各取一次。
+std::int64_t PrivateMemoryKib() noexcept {
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb = sizeof(counters);
+    return K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters))
+        ? static_cast<std::int64_t>(counters.PrivateUsage >> 10) : 0;
 }
 std::uint64_t ResourceStampNs() noexcept {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -674,6 +682,7 @@ Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const Wor
     }
     if (!sources.readOnlyArchive) RememberVerifiedLease(state.lease, sources.archiveSha);
     const auto archiveStarted = ResourceStampNs();
+    const auto memoryBefore = DiagnosticTrace::observer.load() ? PrivateMemoryKib() : 0;
     auto archive = Mpq::MpqArchive::OpenReadOnlyHandle(state.lease->handle, sources.archivePath);
     if (timings) timings->archiveNs = ResourceStampNs() - archiveStarted;
     if (!archive.Succeeded()) return {std::nullopt, archive.diagnostics};
@@ -696,6 +705,8 @@ Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const Wor
             if (entry.ownedPayload || !entry.diskPath.empty()) previous->second = entry;
         } else return fail("WORLD_ASSET_CONFLICT", "地图资源同层存在大小写或路径冲突，地图资源未启用。");
     }
+    if (DiagnosticTrace::observer.load())
+        DiagnosticTrace::Event("world-reader-open/private_kib=" + std::to_string(PrivateMemoryKib() - memoryBefore));
     State* shared = &state;
     ResourceSource mapSource;
     mapSource.id = "world-map-" + sources.archiveSha;
@@ -744,6 +755,7 @@ Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const Wor
                 // 嵌套包是父归档内的 owned 快照；静态贴图和动画都绑定父归档身份。
                 auto guard = shared->animationGuard.WatchGameRoot(shared->sources.gameRoot);
                 if (!guard.Succeeded()) return Result<ResourceProbe>{std::nullopt, std::move(guard.diagnostics)};
+                const auto memoryBefore = DiagnosticTrace::observer.load() ? PrivateMemoryKib() : 0;
                 auto mounted = shared->sources.mainTileset
                     ? Game::GameDataSource::MountStrict(shared->sources.gameRoot, *shared->sources.mainTileset)
                     : Game::GameDataSource::MountStrict(shared->sources.gameRoot);
@@ -751,6 +763,8 @@ Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const Wor
                 guard = shared->animationGuard.Verify();
                 if (!guard.Succeeded()) return Result<ResourceProbe>{std::nullopt, std::move(guard.diagnostics)};
                 shared->game = std::move(*mounted.value);
+                if (DiagnosticTrace::observer.load())
+                    DiagnosticTrace::Event("world-game-mount/private_kib=" + std::to_string(PrivateMemoryKib() - memoryBefore));
             }
             return Result<ResourceProbe>::Success(shared->game->HasFile(std::string(path))
                 ? ResourceProbe{ResourceProbeState::Found, std::string(path)} : ResourceProbe{});

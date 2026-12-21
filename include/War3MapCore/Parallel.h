@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <exception>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -32,7 +33,10 @@ void ParallelForIndex(std::size_t count, Function&& function, unsigned maxWorker
     {
         std::vector<std::jthread> pool;
         pool.reserve(workers > 0 ? workers - 1 : 0);
-        for (unsigned index = 1; index < workers; ++index) pool.emplace_back(work);
+        // 系统起不出更多线程时用已经起来的继续：任务按下标领取，线程少只是慢一些，不漏做。
+        try {
+            for (unsigned index = 1; index < workers; ++index) pool.emplace_back(work);
+        } catch (const std::system_error&) {}
         work();
     }
     if (failure) std::rethrow_exception(failure);

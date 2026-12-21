@@ -5,6 +5,7 @@
 #include "War3MapCore/Image/BlpImage.h"
 #include "War3MapCore/Render/ModelAnimation.h"
 #include "AnimationTestModel.h"
+#include "../src/Render/Animation/AnimationTexturePrefetch.h"
 
 #include <algorithm>
 #include <array>
@@ -16,6 +17,8 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -404,12 +407,49 @@ void TestLoadPrefetchMatchesSerial() {
                     Require(files.reads[Key("Textures\\RB.tga")] == 1, "the missing preferred TGA is still checked by the main reader");
                 }
 }
+
+// 系统起不出全部辅助线程：用已经起来的继续；一个都起不来就全部留给合并自己读。窗口只有 1 字节时，
+// 已起来的线程解完一张就在等人来取，这时构造函数若让异常离开，加载会永远等下去。
+void TestPrefetchSurvivesThreadStartFailure() {
+    const auto bytes = Blp(10);
+    std::vector<ModelTextureCandidate> candidates;
+    for (std::uint32_t index = 0; index < 8; ++index)
+        candidates.push_back({"Textures\\T" + std::to_string(index) + ".blp", false, 2, index});
+    AnimationLimits limits;
+    limits.loadWorkers = 4; limits.loadWindowBytes = 1;
+    limits.loadReaderFactory = [&bytes] {
+        return Result<AnimationResourceReader>::Success([&bytes](std::string_view, std::uint64_t) {
+            AnimationResource resource; resource.bytes = bytes; resource.sourceLayer = "test"; resource.digest = "digest";
+            return Result<AnimationResource>::Success(std::move(resource));
+        });
+    };
+    constexpr std::uint64_t budget = 1024 * 1024;
+    for (const std::size_t available : {std::size_t{0}, std::size_t{1}, std::size_t{3}}) {
+        std::size_t started = 0;
+        TexturePrefetcher prefetcher(candidates, limits, budget, budget, [&](std::function<void()> work) -> std::jthread {
+            if (started == available) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            ++started;
+            return std::jthread(std::move(work));
+        });
+        std::size_t served = 0;
+        for (const auto& candidate : candidates)
+            if (const auto read = prefetcher.TakeRead(candidate.path, budget)) {
+                Require(read->bytes == bytes, "prefetched bytes equal the source"); ++served;
+                (void)prefetcher.TakeDecoded(candidate.path, candidate.dimension, read->sourceLayer, read->digest);
+            }
+        const auto stats = prefetcher.Finish();
+        Require(stats.workers == available, "only the threads that started are counted");
+        Require(served == stats.servedReads && served + stats.claimed >= candidates.size(), "every texture is served or left to the merge");
+        if (!available) Require(served == 0 && stats.claimed == candidates.size(), "without threads the merge reads everything itself");
+    }
+}
 } // namespace
 
 int main() {
     try {
         TestCandidateSourceOrder(); TestFailureBoundaries(); TestSceneEntryAndCache();
         TestAnimationPreparedSources(); TestParticleReplacementSource(); TestLoadPrefetchMatchesSerial();
+        TestPrefetchSurvivesThreadStartFailure();
         std::cout << "classic_object_texture_sources=1 exact_texs_unchanged=1 prepared_source_identity=1 particles=1 load_prefetch=1\n";
         return 0;
     } catch (const std::exception& error) {

@@ -29,8 +29,12 @@ public:
         std::uint64_t readNs = 0, decodeNs = 0, waitNs = 0, peakWindowBytes = 0;
     };
 
+    // 起一个辅助线程；起不来时抛异常。只有测试传自己的实现，用来模拟系统资源不足。
+    using ThreadStarter = std::function<std::jthread(std::function<void()>)>;
+
+    // 起不满线程就用已经起来的；一个都起不来等于不预读，合并照常自己读、自己解。
     TexturePrefetcher(std::vector<ModelTextureCandidate> candidates, const AnimationLimits& limits,
-        std::uint64_t readBudget, std::uint64_t decodeCeiling);
+        std::uint64_t readBudget, std::uint64_t decodeCeiling, const ThreadStarter& start = {});
     ~TexturePrefetcher();
     TexturePrefetcher(const TexturePrefetcher&) = delete;
     TexturePrefetcher& operator=(const TexturePrefetcher&) = delete;
