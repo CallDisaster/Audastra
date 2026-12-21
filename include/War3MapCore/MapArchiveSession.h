@@ -157,9 +157,11 @@ public:
     // 此接口不改变 Members()/HasMember()/ReadMember() 的命名快照语义，也不扩大保存资格。
     [[nodiscard]] Result<std::vector<ArchiveExactMember>> CaptureExactMembers(
         std::span<const std::string> names, const ArchiveExactMemberLimits& limits = {}) const;
-    // 按明确名字读一个成员并记住结果：同名再读直接取，不再核对整张地图。会话打开时已完整核对过归档目录，
-    // 目录里没有的名字直接回答“没有”。与 ReadMember 的命名
+    // 按明确名字读一个成员并记住结果（含“没有这个成员”）：同名再读直接取，不再核对整张地图。与 ReadMember 的命名
     // 快照一样，内容属于本会话的来源 SHA；来源之后变化由来源监视和保存前核对发现。失败不记。副本共用，可多线程调用。
+    // 打开（或保存后）时核对过的归档目录里没有这个名字（含未列进文件清单的成员）。只说明那一版文件，不重新核对来源：
+    // 适合导入前查重名这类问题，之后来源若被外部改动，由保存前的核对发现。只读审计会话一律返回 false。
+    [[nodiscard]] bool OpenedDirectoryLacks(std::string_view name) const;
     [[nodiscard]] Result<ArchiveExactMember> ReadExactMember(const std::string& name,
         const ArchiveExactMemberLimits& limits = {}) const;
     // 强制绑定合法期望源SHA，复用同一精确捕获与预算，仅散列拥有的字节，不解析成员内容。

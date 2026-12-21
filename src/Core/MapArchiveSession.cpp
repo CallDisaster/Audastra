@@ -619,6 +619,12 @@ Result<std::vector<std::byte>> MapArchiveSession::ReadMember(std::string_view na
     return copy(found->data);
 }
 
+bool MapArchiveSession::OpenedDirectoryLacks(std::string_view name) const {
+    const auto key = Resources::CanonicalImportPath(name);
+    return nameHashes_ && key.Succeeded() && key.value && *key.value != "(LISTFILE)"
+        && !Mpq::IsMpqMetadataMemberName(*key.value) && !ListsName(*nameHashes_, *key.value);
+}
+
 Result<ArchiveExactMember> MapArchiveSession::ReadExactMember(
     const std::string& name, const ArchiveExactMemberLimits& limits) const {
     constexpr std::size_t kMaxMembers = 64, kMaxBytes = 64u * 1024u * 1024u;
@@ -636,9 +642,6 @@ Result<ArchiveExactMember> MapArchiveSession::ReadExactMember(
             member.name = name;
             return Result<Output>::Success(std::move(member));
         }
-        if (nameHashes_ && *key.value != "(LISTFILE)" && !Mpq::IsMpqMetadataMemberName(*key.value)
-            && !ListsName(*nameHashes_, *key.value))
-            return Result<Output>::Success(Output{name, false, {}});
     }
     auto captured = CaptureExactMembers(std::span<const std::string>(&name, 1), limits);
     if (!captured.Succeeded() || !captured.value) return ForwardFailure<Output>(std::move(captured.diagnostics));

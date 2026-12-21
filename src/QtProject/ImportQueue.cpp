@@ -150,7 +150,8 @@ QString EditorProject::PrepareImportPayloads(AssetState& state, std::vector<Impo
         if (existing != entries.end() && existing->ambiguous)
             return payload.archivePath + tr("：该路径有多份来源，未导入。");
         payload.replaced = existing != entries.end();
-        if (!payload.replaced && archiveSession_) {
+        // 打开时的归档目录里没有这个名字就不用整图核对（大地图上要一两秒）；来源之后若被外部改动，保存前会发现。
+        if (!payload.replaced && archiveSession_ && !archiveSession_->OpenedDirectoryLacks(payload.archivePath.toStdString())) {
             // 未列入文件清单的成员也要按名字核对，不能当作不存在。
             const auto exact = archiveSession_->ReadExactMember(payload.archivePath.toStdString());
             if (!exact.Succeeded() || !exact.value)

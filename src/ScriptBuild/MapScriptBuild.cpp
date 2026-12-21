@@ -247,7 +247,8 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
         std::vector<std::string> others;
         for (auto& plugin : Plugins::FindPluginMapMembers(names)) {
             if (!plugin.hasCache || registeredPlugins.contains(plugin.pluginId)) continue;
-            if (present(plugin.pluginId)) {
+            // 只看编辑器这次确实加载着的插件，不按调用方给的“在”推断它的新版本内容。
+            if (present(plugin.pluginId) && Plugins::PluginPresent(plugin.pluginId)) {
                 const auto packages = Plugins::LoadedPluginSavePackages();
                 const bool declares = std::any_of(packages->begin(), packages->end(), [&](const auto& package) {
                     return package->manifest.id == plugin.pluginId && !package->manifest.contributes.scriptSections.empty();
