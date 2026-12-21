@@ -4,6 +4,8 @@
 // 每一步记下线程数、句柄数（总数和按内核对象类型）、GDI/USER 对象数、私有内存、相关模块在不在、钉住的模块和本进程
 // 挡住的后端，写成 jsonl 和一份汇总；重启那一步另在旧渲染器销毁后、新渲染器建好后各采一次。
 // --probe-renderer-restart-backend 给定时每一步都按同一后端重启，用来看句柄是不是每轮都涨、涨的是哪类。
+// 另给 --probe-renderer-restart-frames 时，把镜头放平（能看到天空）并在每一步存一张完成帧 step-<步>-<后端>.png；读回画面要占
+// 显存和句柄，所以查句柄时不要给。
 // 只动本进程自己的窗口和设置档，不发送键鼠，不改地图、不保存。
 #include "MainWindow.h"
 
@@ -15,6 +17,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -182,10 +185,20 @@ struct RestartProbe {
     QJsonObject afterDestroy;
     QJsonObject afterCreate;
     std::optional<RenderBackend> sameBackend;
+    bool frames = false; // 每一步存一张完成帧
     QJsonArray records;
 };
 
 qint64 Number(const QJsonValue& value) { return value.toString().toLongLong(); }
+
+bool SaveCompletedFrame(const War3Map::Modules::WorldViewport& view, const QString& path) {
+    const auto frame = view.CaptureCompletedFrame(view.DocumentRevision(), War3Map::Render::kMaximumFrameCaptureBytes);
+    if (!frame.Succeeded() || !frame.value) return false;
+    const auto width = frame.value->view.physicalWidth, height = frame.value->view.physicalHeight;
+    if (!width || !height || frame.value->rgba.size() != static_cast<std::size_t>(width) * height * 4) return false;
+    return QImage(reinterpret_cast<const uchar*>(frame.value->rgba.data()), static_cast<int>(width), static_cast<int>(height),
+        static_cast<qsizetype>(width) * 4, QImage::Format_RGBA8888).save(path, "PNG");
+}
 
 } // namespace
 
@@ -199,6 +212,7 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
     auto probe = std::make_shared<RestartProbe>();
     probe->directory = directory;
     probe->sameBackend = same;
+    probe->frames = QCoreApplication::arguments().contains(QStringLiteral("--probe-renderer-restart-frames"));
     if (same) {
         // 同一后端：先切到这个后端，再连续重启 2×roundTrips 次（与来回模式的重启次数相同），浮出/停靠也在这个后端下做。
         for (int step = 0; step < 1 + 2 * roundTrips; ++step) probe->plan.push_back({StepKind::Restart, *same});
@@ -380,6 +394,11 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
         const auto& step = probe->plan[probe->index];
         const auto snapshot = view->BackendDiagnosticSnapshot();
         if (probe->acting) {
+            if (probe->frames) {
+                auto camera = view->SaveCamera();
+                camera["distance"] = 1650; camera["pitch"] = 0.17;
+                (void)view->RestoreCamera(camera);
+            }
             probe->rendererEpochBefore = Number(snapshot.value("renderer_epoch"));
             probe->windowBefore = static_cast<qulonglong>(view->winId());
             probe->frameCountBefore = Number(snapshot.value("observed_renderer_status").toObject().value("frame_count"));
@@ -445,7 +464,12 @@ bool MainWindow::EnableRendererRestartProbe(const QString& directory, int roundT
             probe->settleClock.start();
             return;
         }
-        if (probe->settleClock.elapsed() < 1000) return;
+        if (probe->settleClock.elapsed() < (probe->frames ? 4000 : 1000)) return;
+        if (probe->frames) {
+            const auto path = QDir(probe->directory).filePath(QStringLiteral("step-%1-%2.png")
+                .arg(probe->index).arg(War3Map::Modules::RenderBackendKey(step.backend)));
+            if (!SaveCompletedFrame(*view, path) && probe->settleClock.elapsed() < 20000) return; // 等下一张能读回的完成帧
+        }
         const auto backend = snapshot.value("backend").toString();
         QJsonObject record{{"step", static_cast<qint64>(probe->index)}, {"kind", KindName(step.kind)},
             {"backend", War3Map::Modules::RenderBackendKey(step.backend)}, {"actual_backend", backend},
