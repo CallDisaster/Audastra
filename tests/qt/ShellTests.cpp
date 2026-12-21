@@ -473,7 +473,7 @@ void ShellTests::hiddenPagesRefreshOnceWhenShown() {
     int refreshed = 0;
     QWidget window;
     auto* page = new QWidget(&window);
-    QtCommon::HiddenPageRefresh refresh([&refreshed] { ++refreshed; });
+    War3Map::QtCommon::HiddenPageRefresh refresh([&refreshed] { ++refreshed; });
     refresh.Request(); QCOMPARE(refreshed, 1); // 还没有页面：由模块自己决定做不做
     refresh.Attach(page);
     refresh.Request(); QCOMPARE(refreshed, 2); // 窗口没显示
