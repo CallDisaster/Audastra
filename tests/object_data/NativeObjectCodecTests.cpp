@@ -625,18 +625,45 @@ void TestUnknownEndMarkersStillRequireCompleteBoundaries() {
     for (const auto type : {ObjectType::Unit, ObjectType::Ability, ObjectType::Item, ObjectType::Buff,
         ObjectType::Upgrade, ObjectType::Doodad, ObjectType::Destructable}) {
         // 使用真正的 v3 整数段分帧，避免只改 v2 版本头造成伪反例。
-        std::vector<std::byte> source;
-        AppendInt32(source, 3);
-        AppendInt32(source, 1);
-        AppendId(source, "hfoo");
-        AppendZeroId(source);
-        AppendInt32(source, 0);
-        AppendInt32(source, 1);
-        AppendModificationHeader(source, type, "V003", NativeValueType::Int32);
-        AppendInt32(source, 42);
-        AppendEndMarker(source, "X999");
-        AppendInt32(source, 0);
-        refused(type, source, "native-end-marker-invalid");
+        const auto build = [type](std::initializer_list<std::int32_t> setFlags) {
+            std::vector<std::byte> bytes;
+            AppendInt32(bytes, 3);
+            AppendInt32(bytes, 1);
+            AppendId(bytes, "hfoo");
+            AppendZeroId(bytes);
+            AppendInt32(bytes, static_cast<std::int32_t>(setFlags.size()));
+            for (const auto flag : setFlags) AppendInt32(bytes, flag);
+            AppendInt32(bytes, 1);
+            AppendModificationHeader(bytes, type, "V003", NativeValueType::Int32);
+            AppendInt32(bytes, 42);
+            AppendEndMarker(bytes, "X999");
+            AppendInt32(bytes, 0);
+            return bytes;
+        };
+        // v3 可编辑以后，未知结束标记与 v2 同样处理：整份边界完整时原样保留并允许改值，截断和尾部多余仍拒绝。
+        const auto source = build({0});
+        for (std::size_t size = 0; size < source.size(); ++size)
+            refused(type, std::span<const std::byte>(source).first(size));
+        auto trailing = source;
+        trailing.push_back(std::byte{0x55});
+        refused(type, trailing, "native-trailing-bytes");
+        NativeObjectCodec codec(type);
+        const auto document = ParseOwned(codec, source);
+        Check(document && document->IsEditable() && document->Supports(NativeObjectOperation::PreserveSource)
+            && document->Supports(NativeObjectOperation::EditExistingValue)
+            && !document->Supports(NativeObjectOperation::ReplaceFromTemplate),
+            "complete v3 boundary keeps an unknown marker editable");
+        if (document) {
+            const auto written = codec.Serialize(*document);
+            Check(written.Succeeded() && written.value && *written.value == source, "v3 unknown marker round-trips byte for byte");
+        }
+        // 整数段不是恰好一个时含义不确定：只能查看，不能改。
+        for (const auto& uncertain : {build({}), build({0, 0})}) {
+            const auto readOnly = ParseOwned(codec, uncertain);
+            Check(readOnly && !readOnly->Supports(NativeObjectOperation::EditExistingValue)
+                && !readOnly->Supports(NativeObjectOperation::EditStructure),
+                "v3 with an uncertain set count stays read-only next to an unknown marker");
+        }
     }
     auto unsupported = BuildFixture(ObjectType::Unit);
     unsupported[0] = std::byte{4};
