@@ -5,6 +5,7 @@
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Render/MdxModel.h"
+#include "War3MapCore/Render/UnitModelFile.h"
 #include "War3MapCore/Text/SlkCells.h"
 #include "War3MapCore/Text/TextUtil.h"
 
@@ -273,6 +274,13 @@ int RunObjectModelList(const std::filesystem::path& gameRoot, const std::filesys
                         add(War3Map::Render::MdxModelFile(*path, variation, *count), entry, key);
                 } else add(*path, entry, key);
                 if (entry.key.type == ObjectType::Unit && key == "file") {
+                    const auto flags = std::string(entry.Field("fileverflags"));
+                    if (const auto expansion = War3Map::Render::ExpansionUnitModelFile(*path, flags.size() == 1 ? flags[0] - '0' : 0);
+                        expansion && game.HasFile(*expansion)) {
+                        add(*expansion, entry, "file:_V1");
+                        const auto portrait = expansion->substr(0, expansion->size() - 4) + "_Portrait.mdx";
+                        if (game.HasFile(portrait)) portraitPaths += add(portrait, entry, "file:_V1_Portrait") ? 1 : 0;
+                    }
                     std::string portrait = path->substr(0, path->size() - 4) + "_Portrait.mdx";
                     if (game.HasFile(portrait)) {
                         portraitPaths += add(portrait, entry, "file:_Portrait") ? 1 : 0;

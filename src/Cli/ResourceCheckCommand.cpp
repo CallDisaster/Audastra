@@ -12,6 +12,7 @@
 #include "War3MapCore/Services/ObjectCommands.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/Render/MdxModel.h"
+#include "War3MapCore/Render/UnitModelFile.h"
 #include "War3MapCore/Render/ModelGameLimits.h"
 #include "War3MapCore/Render/TerrainMaterials.h"
 #include "War3MapCore/Render/TerrainTextureAtlas.h"
@@ -258,6 +259,7 @@ int RunResourceCheck(const std::filesystem::path& mapPath, const std::filesystem
         const auto* countField = type == ObjectData::ObjectType::Doodad ? "dvar" : "bvar";
         const std::string* model = nullptr;
         std::optional<std::int32_t> count;
+        std::int32_t modelVersion = 0;
         bool badField = false;
         for (const auto& row : *values.value) {
             if (row.key.fieldId == field->second) {
@@ -270,12 +272,22 @@ int RunResourceCheck(const std::filesystem::path& mapPath, const std::filesystem
                 if (!value || count) badField = true;
                 else count = *value;
             }
+            if (type == ObjectData::ObjectType::Unit && row.key.fieldId == "uver")
+                if (const auto* value = row.value ? std::get_if<std::int32_t>(&*row.value) : nullptr) modelVersion = *value;
         }
         if (!model || badField) { checker.Fail("OBJECT_MODEL_FIELD_UNAVAILABLE", owner + " 模型或变体字段缺失、歧义或不透明"); continue; }
             // 与世界页相同：空、"_"、"-" 或只有扩展名（".mdl"）表示不显示模型。
             const auto stem = Text::LowerAscii(Text::TrimCWhitespace(*model));
             if (stem.empty() || stem == "_" || stem == "-" || stem == ".mdl" || stem == ".mdx") { ++checker.tally["model-empty"]; continue; }
             if (count && (*count < 0 || *count > 64)) { checker.Fail("OBJECT_VARIATION_BUDGET", owner + " 变体数不在当前检查预算0..64内，未截断冒充检查完整"); continue; }
+            if (const auto expansion = Render::ExpansionUnitModelFile(*model, modelVersion)) {
+                // 与世界页和游戏相同：有 _V1 文件就用它，没有时用原来的模型。
+                const auto located = checker.resolver.Locate(*expansion);
+                const bool missing = !located.Succeeded() && !located.diagnostics.empty()
+                    && located.diagnostics.front().code == "RESOURCE_NOT_FOUND";
+                if (!missing) { checker.Model(*expansion, owner); continue; }
+                ++checker.tally["model-version-fallback"];
+            }
             const auto total = static_cast<std::uint32_t>(std::max(count.value_or(1), 1));
             for (std::uint32_t variation = 0; variation < total; ++variation) {
                 // 与世界页相同：变体文件确实不存在、无编号文件存在时改用无编号模型。

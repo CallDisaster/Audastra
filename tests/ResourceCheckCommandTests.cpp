@@ -143,10 +143,13 @@ void WriteGame(const std::filesystem::path& root) {
     // 七类默认主表均真实存在，避免类别来源缺席掩盖摆放分类行为。
     add("Units/UnitData.slk", Slk({"alias", "Name"}, {
         {"u001", "Fixed original unit"}, {"u002", "Missing model unit"},
-        {"u003", "Missing texture unit"}, {"u004", "Malformed model unit"}}));
-    add("Units/UnitUI.slk", Slk({"alias", "file"}, {
-        {"u001", "_"}, {"u002", "Models/Missing.mdx"},
-        {"u003", "Models/TextureReference.mdx"}, {"u004", "Models/Malformed.mdx"}}));
+        {"u003", "Missing texture unit"}, {"u004", "Malformed model unit"},
+        {"u005", "Expansion model unit"}, {"u006", "No expansion model unit"}}));
+    // u005 只有冰封王座版的文件（Versioned_V1.mdx）；u006 也标了冰封王座版，但只有原来的文件，要退回去用。
+    add("Units/UnitUI.slk", Slk({"alias", "file", "fileVerFlags"}, {
+        {"u001", "_", "0"}, {"u002", "Models/Missing.mdx", "0"},
+        {"u003", "Models/TextureReference.mdx", "0"}, {"u004", "Models/Malformed.mdx", "1"},
+        {"u005", "Models/Versioned", "2"}, {"u006", "Models/TextureReference.mdx", "2"}}));
     for (const auto path : {"Units/UnitBalance.slk", "Units/UnitWeapons.slk", "Units/UnitAbilities.slk",
         "Units/ItemData.slk", "Units/AbilityData.slk", "Units/AbilityBuffData.slk",
         "Units/UpgradeData.slk", "Doodads/Doodads.slk", "Units/DestructableData.slk"})
@@ -155,6 +158,7 @@ void WriteGame(const std::filesystem::path& root) {
     const Row metadata{"ID", "field", "slk", "type", "useUnit", "useHero", "useBuilding", "useItem", "useCreep"};
     add("Units/UnitMetaData.slk", Slk(metadata, {
         {"umdl", "file", "UnitUI", "model", "1", "1", "1", "0", "1"},
+        {"uver", "fileVerFlags", "UnitUI", "int", "1", "1", "1", "0", "1"},
         {"ifil", "file", "ItemData", "model", "0", "0", "0", "1", "0"}}));
     add("Doodads/DoodadMetaData.slk", Slk(metadata, {
         {"dfil", "file", "Doodads", "model", "1", "1", "1", "1", "1"}}));
@@ -178,6 +182,7 @@ void WriteGame(const std::filesystem::path& root) {
     files.push_back({"Original/Ground.blp", GroundTexture(), false});
     files.push_back({"Original/Water00.blp", GroundTexture(), false});
     files.push_back({"Models/TextureReference.mdx", TextureReferenceModel(), false});
+    files.push_back({"Models/Versioned_V1.mdx", TextureReferenceModel(), false});
     files.push_back({"Models/Malformed.mdx", Bytes("broken original model"), false});
     Require(Mpq::WriteMpqArchive(root / "war3.mpq", files).Succeeded(), "write the original game-data MPQ");
 }
@@ -199,7 +204,7 @@ void WriteMap(const std::filesystem::path& path) {
     add("u001", MapData::RandomAnyUnit{1, 0}); // mode=0 默认配置仍是普通固定对象。
     add("n999", std::monostate{});
     add("sloc", std::monostate{});
-    for (const auto rawcode : {"u002", "u003", "u004"}) add(rawcode, std::monostate{});
+    for (const auto rawcode : {"u002", "u003", "u004", "u005", "u006"}) add(rawcode, std::monostate{});
 
     MapData::DoodadPlacements doodads;
     MapData::DoodadPlacement sameName;
@@ -274,7 +279,8 @@ void RealCommandPreservesResourceErrorsAndPlacementBoundaries() {
         const Tally expected{
             {"PLACEMENT_RANDOM_UNSUPPORTED", 6}, {"PLACEMENT_OBJECT_UNDEFINED", 2},
             {"MODEL_RESOURCE_NOT_FOUND", 1}, {"MODEL_PARSE_MDX_MAGIC", 1}, {"TEXTURE_RESOURCE_NOT_FOUND", 1},
-            {"ground-ok/游戏", 1}, {"model-ok/游戏", 1}, {"model-empty", 1}, {"placement-start-location", 1}};
+            {"ground-ok/游戏", 1}, {"model-ok/游戏", 2}, {"model-empty", 1}, {"model-version-fallback", 1},
+            {"placement-start-location", 1}};
         const auto tally = Summary(output);
         Require(tally == expected, "exact real summary preserves each unsupported placement and independent resource error");
         for (const auto marker : {"uDNR", "bDNR", "iDNR"}) {
@@ -283,7 +289,7 @@ void RealCommandPreservesResourceErrorsAndPlacementBoundaries() {
         }
         Require(Occurrences(output, "  失败 n999\n") == 1 && Occurrences(output, "  失败 uDNR\n") == 1,
             "ordinary unknown and same-name doodad retain ordinary undefined diagnostics");
-        Require(output.find("摆放 13，已分类 5；待查对象 4") != std::string::npos,
+        Require(output.find("摆放 15，已分类 7；待查对象 6") != std::string::npos,
             "random rows remain placed but unclassified; fixed default-config rows remain classified");
         std::istringstream lines(output);
         std::string line;
@@ -292,7 +298,8 @@ void RealCommandPreservesResourceErrorsAndPlacementBoundaries() {
         int errorTotal = 0;
         for (const auto& [code, count] : tally) {
             if (code.starts_with("ground-ok/") || code.starts_with("model-ok/") || code.starts_with("texture-ok/")
-                || code == "model-empty" || code == "model-variant-fallback" || code == "placement-start-location") continue;
+                || code == "model-empty" || code == "model-variant-fallback" || code == "model-version-fallback"
+                || code == "placement-start-location") continue;
             errorTotal += count;
         }
         Require(errorTotal == 11 && failureLines == errorTotal,

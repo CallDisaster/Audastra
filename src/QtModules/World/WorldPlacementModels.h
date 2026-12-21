@@ -67,6 +67,7 @@ struct WorldPlacementCapture {
     QStringList unresolvedCodes;  // 去重后的前若干个 rawcode
     std::vector<WorldUnresolvedPlacement> unresolvedRows; // 完整逐项，不随摘要截断。
     // 多变体装饰物/可破坏物：变体文件不存在时改用无编号模型（地图自带模型常照抄原版的变体数）。
+    // 带冰封王座版本标记的单位：没有 _V1 文件时用原来的模型（Render/UnitModelFile.h）。
     struct VariantFallback { std::uint32_t request = 0; std::string variant, base; };
     std::vector<VariantFallback> variantFallbacks;
 };

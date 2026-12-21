@@ -71,6 +71,7 @@ class WorldAssetBrowserTests final : public QObject {
 private slots:
     void PagesKeepMapOverridesAndParentPresentation();
     void CapturedAnimationProperties();
+    void UnitsWithAnExpansionModelUseIt();
     void CapturedFlightHeightAndCircleFieldsKeepRawPlacements();
     void UnitsStandOnTheDisplayedGroundWhateverHeightIsStored();
     void DoodadsKeepStoredHeightAndScaleWithoutSurfaceMaterials();
@@ -147,6 +148,50 @@ void WorldAssetBrowserTests::PagesKeepMapOverridesAndParentPresentation() {
     QCOMPARE(undoPage.rows.front().entry.name, QString("Native name"));
     QCOMPARE(QtApp::BuildObjectViewEntries(project).size(), 2); // 旧完整目录入口行为保留。
     query.offset = 0; query.limit = 129; QVERIFY(QtApp::QueryObjectViewEntries(project, query).partial);
+}
+void WorldAssetBrowserTests::UnitsWithAnExpansionModelUseIt() {
+    // 原版 ohun 标了冰封王座版：游戏用 HeadHunter_V1.mdx。自定义单位换了模型却没改这个标记时，没有 _V1 文件就用换上的模型。
+    QtProject::EditorProject project;
+    const std::string slk = "ID;PWXL\nC;X1;Y1;K\"alias\"\nC;X2;K\"Name\"\nC;X3;K\"file\"\nC;X4;K\"fileVerFlags\"\n"
+        "C;X1;Y2;K\"hfoo\"\nC;X2;K\"Footman\"\nC;X3;K\"units\\human\\Footman\\Footman\"\nC;X4;K0\n"
+        "C;X1;Y3;K\"ohun\"\nC;X2;K\"Headhunter\"\nC;X3;K\"units\\orc\\HeadHunter\\HeadHunter\"\nC;X4;K2\nE\n";
+    ObjectData::CatalogLoadOptions options; options.stringFiles.clear();
+    options.sources = {{ObjectData::ObjectType::Unit, {"unit.slk"}, {}, {"name"}, {"art"}}};
+    auto catalog = ObjectData::StandardObjectCatalog::Load([&](const std::string&) {
+        const auto bytes = std::as_bytes(std::span(slk.data(), slk.size()));
+        return Result<std::vector<std::byte>>::Success({bytes.begin(), bytes.end()});
+    }, options);
+    QVERIFY(catalog.Succeeded());
+    project.standardCatalog_ = std::make_unique<ObjectData::StandardObjectCatalog>(std::move(*catalog.value));
+    const std::string lni = "[U001]\n_parent=\"ohun\"\n"
+        "[U002]\n_parent=\"ohun\"\numdl=\"war3mapImported\\\\Custom.mdl\"\n"
+        "[U003]\n_parent=\"ohun\"\nuver=0\n"
+        "[U004]\n_parent=\"hfoo\"\numdl=\"Units\\\\Orc\\\\HeadHunter\\\\HeadHunter.mdl\"\nuver=2\n";
+    auto parsed = ObjectData::LniObjectCodec(ObjectData::ObjectType::Unit).Parse(std::as_bytes(std::span(lni.data(), lni.size())));
+    QVERIFY(parsed.Succeeded()); project.objectDocuments_[0].reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
+
+    const std::vector<std::pair<std::string, std::string>> expected{
+        {"hfoo", "units\\human\\Footman\\Footman.mdx"}, {"ohun", "units\\orc\\HeadHunter\\HeadHunter_V1.mdx"},
+        {"U001", "units\\orc\\HeadHunter\\HeadHunter_V1.mdx"}, {"U002", "war3mapImported\\Custom.mdx"},
+        {"U003", "units\\orc\\HeadHunter\\HeadHunter.mdx"}, {"U004", "Units\\Orc\\HeadHunter\\HeadHunter_V1.mdx"}};
+    MapData::UnitPlacements units;
+    for (const auto& [rawcode, model] : expected) {
+        MapData::PlacementTransform placement; placement.rawcode = rawcode;
+        const auto preview = CapturePlacementPreview(project, ObjectData::ObjectType::Unit, placement, 0);
+        QVERIFY(preview); QCOMPARE(preview->modelPath, model);
+        units.units.push_back(std::get<MapData::UnitPlacement>(MakeNewPlacement(ObjectData::ObjectType::Unit, rawcode, 0, {0, 0, 0})));
+    }
+    const auto encoded = units.Serialize(); QVERIFY(encoded.Succeeded());
+    const std::vector<MapArchiveMember> members{{"war3mapUnits.doo", *encoded.value}};
+    auto captured = CaptureWorldPlacements(project, MapDocument::FromMembers(members));
+    QCOMPARE(captured.requests.size(), expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) QCOMPARE(captured.requests[i].modelPath, expected[i].second);
+    QCOMPARE(captured.variantFallbacks.size(), std::size_t{4}); // 没标记的 hfoo、U003 不用判定
+    // 后台查到实际文件以后两个方向都能改正：Custom_V1.mdx 真的在就用它；HeadHunter_V1.mdx 不在就退回原来的模型。
+    (void)ApplyModelVariantFallbacks(captured, {{"war3mapImported\\Custom_V1.mdx", ""},
+        {"units\\orc\\HeadHunter\\HeadHunter_V1.mdx", "units\\orc\\HeadHunter\\HeadHunter.mdx"}});
+    QCOMPARE(captured.requests[3].modelPath, std::string("war3mapImported\\Custom_V1.mdx"));
+    QCOMPARE(captured.requests[2].modelPath, std::string("units\\orc\\HeadHunter\\HeadHunter.mdx"));
 }
 void WorldAssetBrowserTests::CapturedAnimationProperties() {
     QtProject::EditorProject project; QVERIFY(InstallObjects(project));

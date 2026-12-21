@@ -11,6 +11,7 @@
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/Render/MdxModel.h"
+#include "War3MapCore/Render/UnitModelFile.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Text/TextUtil.h"
 
@@ -22,6 +23,7 @@
 #include <cctype>
 #include <map>
 #include <optional>
+#include <set>
 
 namespace War3Map::Modules {
 namespace {
@@ -204,6 +206,19 @@ public:
         return shape;
     }
     double Value(std::initializer_list<std::string_view> ids, double fallback) const { return Number(Text(ids)).value_or(fallback); }
+    // 原版目录里有标了冰封王座版本的单位用这个模型：游戏自带它的 _V1 文件。模型路径为 MdxModelFile 的结果。
+    bool StockExpansionModel(std::string_view modelFile) const {
+        if (!stockExpansionModels_) {
+            stockExpansionModels_.emplace();
+            if (const auto* catalog = project_.standardCatalog_.get()) for (const auto& entry : catalog->Entries()) {
+                if (entry.key.type != ObjectType::Unit) continue;
+                const auto flags = Number(std::string(entry.Field("fileverflags")));
+                if (flags && (static_cast<std::int32_t>(*flags) & Render::kUnitModelVersionExpansion))
+                    stockExpansionModels_->insert(War3Map::Text::LowerAscii(Render::MdxModelFile(entry.Field("file"), 0, 1)));
+            }
+        }
+        return stockExpansionModels_->contains(War3Map::Text::LowerAscii(modelFile));
+    }
     std::string AnimationProperties() const {
         const auto properties = Text({"uani", "animprops"});
         return Blank(properties) ? std::string{} : *properties;
@@ -349,6 +364,7 @@ private:
     std::string rawcode_;
     mutable std::map<std::pair<ObjectType, std::string>, std::shared_ptr<const Services::PlacementPresentationFields>> presentations_;
     mutable std::map<std::pair<ObjectType, std::string>, PlacedShape> shapes_;
+    mutable std::optional<std::set<std::string>> stockExpansionModels_; // 小写模型文件名，用到时才从原版目录收集
     mutable std::map<std::pair<ObjectType, std::string>, bool> helpers_; // 当前只读capture一次分类，不逐实例重算SHA。
 };
 
@@ -466,9 +482,11 @@ std::array<float, 3> WorldPlacementTilt(const Render::ModelInstanceRequest& requ
 }
 
 namespace {
+// 先找的模型文件与它不存在时改用的模型文件。
+struct ModelVariantPaths { std::string variant, base; };
 std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields& fields, ObjectType type,
     const MapData::PlacementTransform& placement, std::int32_t owner, std::int32_t teamColor, std::int32_t variationIndex,
-    const WorldPlacementGround& ground, std::string* variantFallback = nullptr) {
+    const WorldPlacementGround& ground, ModelVariantPaths* variant = nullptr) {
     const bool doodad = type == ObjectType::Doodad;
     const bool destructable = type == ObjectType::Destructable;
     const bool unit = type == ObjectType::Unit;
@@ -483,8 +501,14 @@ std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields
     const auto variation = doodad || destructable ? Variation(variationIndex, count) : 0;
     auto request = Place(placement, Blank(model) ? std::string{} : Render::MdxModelFile(*model, variation,
         static_cast<std::uint32_t>(std::max(1.0, count))));
-    if (variantFallback && !Blank(model) && count > 1) *variantFallback = Render::MdxModelFile(*model, 0, 1);
+    if (variant && !Blank(model) && count > 1) *variant = {request.modelPath, Render::MdxModelFile(*model, 0, 1)};
     if (unit) {
+        const auto version = static_cast<std::int32_t>(std::clamp(fields.Value({"fileverflags", "uver"}, 0), 0.0, 3.0));
+        if (auto expansion = Render::ExpansionUnitModelFile(request.modelPath, version)) {
+            // 有没有 _V1 文件由后台按实际来源判定；判定前，原版自带的先用 _V1，其余（多半换了自定义模型）先用原来的模型。
+            if (variant) *variant = {*expansion, request.modelPath};
+            if (fields.StockExpansionModel(request.modelPath)) request.modelPath = std::move(*expansion);
+        }
         request.animationProperties = fields.AnimationProperties();
         UnitPresentation(fields, request);
     }
@@ -538,8 +562,8 @@ void CaptureRow(const QtProject::EditorProject& project, ObjectFields& fields, c
         if (fields.Find(ObjectType::Unit, id.rawcode)) type = ObjectType::Unit;
         else if (fields.Find(ObjectType::Item, id.rawcode)) type = ObjectType::Item;
     }
-    std::string fallback;
-    auto request = type ? RequestFromFields(fields, *type, *placement, owner, teamColor, variation, ground, &fallback) : std::nullopt;
+    ModelVariantPaths variant;
+    auto request = type ? RequestFromFields(fields, *type, *placement, owner, teamColor, variation, ground, &variant) : std::nullopt;
     if (!request) {
         WorldUnresolvedPlacement row; row.owner = id; row.position = placement->position; row.objectType = type;
         if (!type) { row.reasonCode = "WORLD_OBJECT_DEFINITION_MISSING"; row.reason = "摆放rawcode在当前地图/原版目录中没有可解析物体定义。"; }
@@ -560,8 +584,8 @@ void CaptureRow(const QtProject::EditorProject& project, ObjectFields& fields, c
     else ++capture.destructibles;
     if (*type == ObjectType::Destructable) capture.presentations.push_back({static_cast<std::uint32_t>(capture.requests.size()),
         {*type, id.rawcode}, id, fields.Presentation()});
-    if (!fallback.empty())
-        capture.variantFallbacks.push_back({static_cast<std::uint32_t>(capture.requests.size()), request->modelPath, std::move(fallback)});
+    if (!variant.base.empty())
+        capture.variantFallbacks.push_back({static_cast<std::uint32_t>(capture.requests.size()), std::move(variant.variant), std::move(variant.base)});
     capture.requests.push_back(std::move(*request)); capture.ids.push_back(id);
 }
 } // namespace
