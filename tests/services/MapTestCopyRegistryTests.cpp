@@ -58,6 +58,32 @@ void LeftoverCopiesAreRemovedOnceNobodyUsesThem() {
     Require(std::filesystem::exists(f.game.parent_path() / "author.w3x"), "the author's map next to it is untouched");
 }
 
+// 影片自动化的用法：每次新开一个编辑器测一次，读完结果就结束编辑器。开测前先清理，所以同时留着的不超过两份。
+void RepeatedRunsKeepAtMostOneLeftover() {
+    Fixture f;
+    ForgetMapTestCopies(f.registry, f.name);
+    std::filesystem::remove_all(f.run); std::filesystem::remove_all(f.game);
+    const auto copies = [&] {
+        std::size_t count = 0;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(f.root)) count += entry.path().filename() == "test.w3x";
+        return count;
+    };
+    for (int round = 0; round < 6; ++round) {
+        (void)SweepMapTestCopies(f.registry);
+        Require(copies() == 0, "the previous run is gone before the next one starts");
+        const auto name = f.name + "-" + std::to_string(round);
+        const auto run = f.registry / name;
+        const auto game = f.game.parent_path() / ("0123456789abcde" + std::to_string(round));
+        Write(run / "prepared" / "test.w3x", "map copy");
+        // 启动前先登记准备好的一份；偶数轮在游戏起来之前就被结束。
+        Require(RegisterMapTestCopies(f.registry, name, {MapTestCopyKind::Test, {run}, {Ended()}}).Succeeded(), "register before launch");
+        if (round % 2 == 0) continue;
+        Write(game / "test.w3x", "map copy");
+        Require(RegisterMapTestCopies(f.registry, name, {MapTestCopyKind::Test, {run, game}, {Ended()}}).Succeeded(), "register after launch");
+        Require(copies() == 2, "one run keeps its two files");
+    }
+}
+
 void ChangedOrForeignFilesStay() {
     Fixture f;
     Require(RegisterMapTestCopies(f.registry, f.name, f.Registration(MapTestCopyKind::Test, {Ended()})).Succeeded(), "register");
@@ -102,6 +128,7 @@ void OnlyTestDirectoriesAreAccepted() {
 int main() {
     try {
         LeftoverCopiesAreRemovedOnceNobodyUsesThem();
+        RepeatedRunsKeepAtMostOneLeftover();
         ChangedOrForeignFilesStay();
         PreparedCopiesWaitForTheirGrace();
         OnlyTestDirectoriesAreAccepted();

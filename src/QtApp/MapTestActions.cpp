@@ -354,7 +354,11 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                 artifact.value->cloakedWindow = hiddenDesktop;
                 artifact.value->display = display;
                 artifact.value->gameEnvironment = prepareContext.environment;
-                if (!prepareOnly) launched = Script::LaunchMapTest(*artifact.value, update);
+                // 启动前先登记准备好的副本：还没等到游戏起来编辑器就被结束时，下次也能清掉。起来后再补记游戏目录里的那份和进程。
+                if (!prepareOnly) {
+                    registerCopies(Services::MapTestCopyKind::Test, {}, {});
+                    launched = Script::LaunchMapTest(*artifact.value, update);
+                }
             }
         } catch (const std::exception&) {
             if (reporter) (void)reporter->UnhandledException(QtFeedback::ExceptionBoundary::SaveWorker, true);
