@@ -307,6 +307,46 @@ void TestTree() {
         "button text fills the button");
     Require(NodeNamed(controlTree, "Unreferenced").layout == LayoutState::Unplaced, "unreferenced child not auto-placed");
 
+    // 滑块的圆钮按初始值摆放：没有初始值时贴着左边，竖直的滚动条贴着下边。
+    const std::string sliders =
+        "Frame \"SLIDER\" \"Volume\" {\n"
+        "    Width 0.2, Height 0.012, SliderLayoutHorizontal,\n"
+        "    SetPoint CENTER, \"Volume\", CENTER, 0, 0,\n"
+        "    SliderMinValue 0, SliderMaxValue 100, SliderInitialValue 25,\n"
+        "    SliderThumbButtonFrame \"VolumeThumb\",\n"
+        "    Frame \"BUTTON\" \"VolumeThumb\" { Width 0.02, Height 0.02, }\n"
+        "}\n"
+        "Frame \"SLIDER\" \"Plain\" {\n"
+        "    Width 0.2, Height 0.012, SliderLayoutHorizontal,\n"
+        "    SliderThumbButtonFrame \"PlainThumb\",\n"
+        "    Frame \"BUTTON\" \"PlainThumb\" { Width 0.02, Height 0.02, }\n"
+        "}\n"
+        "Frame \"SCROLLBAR\" \"List\" {\n"
+        "    Width 0.012, Height 0.12, SliderLayoutVertical,\n"
+        "    SliderThumbButtonFrame \"ListThumb\",\n"
+        "    Frame \"BUTTON\" \"ListThumb\" { Width 0.016, Height 0.016, }\n"
+        "}\n";
+    const auto sliderTree = [&](const char* name) {
+        auto parsed = ParseFdf(sliders, "UI\\Sliders.fdf");
+        Require(parsed.Succeeded(), "slider fixture parses");
+        FrameLibrary sliderLibrary;
+        sliderLibrary.AddParsed(std::move(*parsed.value), "game");
+        FrameTree tree;
+        (void)tree.Instantiate(sliderLibrary, &skin, name, center);
+        (void)tree.Layout();
+        return tree;
+    };
+    const auto volume = sliderTree("Volume"), plain = sliderTree("Plain"), list = sliderTree("List");
+    const auto& volumeThumb = NodeNamed(volume, "VolumeThumb");
+    Require(volumeThumb.layout == LayoutState::Placed && Near(volumeThumb.rect.left, NodeNamed(volume, "Volume").rect.left + 0.045f)
+        && Near(volumeThumb.rect.top + volumeThumb.rect.bottom, NodeNamed(volume, "Volume").rect.top + NodeNamed(volume, "Volume").rect.bottom),
+        "the slider thumb sits at the initial value, centred on the track");
+    Require(Near(NodeNamed(plain, "PlainThumb").rect.left, NodeNamed(plain, "Plain").rect.left), "without a value the thumb sits at the left end");
+    const auto& listThumb = NodeNamed(list, "ListThumb");
+    Require(Near(listThumb.rect.bottom, NodeNamed(list, "List").rect.bottom)
+        && Near(listThumb.rect.left + listThumb.rect.right, NodeNamed(list, "List").rect.left + NodeNamed(list, "List").rect.right),
+        "a vertical thumb sits at the bottom");
+
     FrameTree mapText;
     (void)mapText.Instantiate(library, &skin, "Bar");
     Require(NodeNamed(mapText, "BarButton").text->text == "确定" &&

@@ -298,6 +298,7 @@ void FrameTree::Build(BuildContext& context, const FdfDefinition& definition, co
     // WITHCHILDREN 带来的子定义记录模板所在文件。
     for (const auto& child : children) Build(context, *child.definition, child.file, id, {}, depth + 1);
     ApplyControlFill(id);
+    PlaceSliderThumb(id);
 }
 
 void FrameTree::ApplyControlFill(std::uint32_t id) {
@@ -318,6 +319,34 @@ void FrameTree::ApplyControlFill(std::uint32_t id) {
             child.autoFillBy = property.key;
             break;
         }
+    }
+}
+
+// 滑块和滚动条的圆钮（SliderThumbButtonFrame）由控件按当前值摆放：最小值时贴着左边，竖直的贴着下边，最大值时贴着另一边。
+// 1.27a 截图量过原版 Esc 菜单的两种模板。
+void FrameTree::PlaceSliderThumb(std::uint32_t id) {
+    const auto& properties = nodes_[id].properties;
+    const auto* thumb = FindProperty(properties, "sliderthumbbuttonframe");
+    if (!thumb || thumb->values.empty()) return;
+    const auto number = [&](std::string_view key, float fallback) {
+        const auto* property = FindProperty(properties, key);
+        return property ? PropertyNumber(*property, 0).value_or(fallback) : fallback;
+    };
+    const float minimum = number("sliderminvalue", 0.0f), maximum = number("slidermaxvalue", 0.0f);
+    const float ratio = maximum > minimum
+        ? std::clamp((number("sliderinitialvalue", minimum) - minimum) / (maximum - minimum), 0.0f, 1.0f) : 0.0f;
+    const bool vertical = FindProperty(properties, "sliderlayoutvertical")
+        || (!FindProperty(properties, "sliderlayouthorizontal") && Text::LowerAscii(nodes_[id].frameType) == "scrollbar");
+    const std::string target = Text::LowerAscii(thumb->values[0].text);
+    for (const std::uint32_t childId : nodes_[id].children) {
+        FrameNode& child = nodes_[childId];
+        if (child.kind != DefinitionKind::Frame || !child.anchors.empty() || Text::LowerAscii(child.name) != target) continue;
+        const auto point = vertical ? FramePoint::Bottom : FramePoint::Left;
+        const auto& length = vertical ? nodes_[id].height : nodes_[id].width;
+        const auto& size = vertical ? child.height : child.width;
+        const float travel = length && size ? std::max(0.0f, *length - *size) * ratio : 0.0f;
+        child.anchors.push_back(FrameAnchor{point, {}, point, vertical ? 0.0f : travel, vertical ? travel : 0.0f});
+        break;
     }
 }
 

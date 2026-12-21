@@ -188,6 +188,7 @@ private:
         std::string_view layer, int depth);
     void ResolveResources(BuildContext& context, FrameNode& node);
     void ApplyControlFill(std::uint32_t id);
+    void PlaceSliderThumb(std::uint32_t id);
     [[nodiscard]] std::uint32_t LayoutParent(std::uint32_t id) const;
     [[nodiscard]] std::optional<std::uint32_t> FindRelative(std::uint32_t from, std::string_view name) const;
     void Solve(std::uint32_t id, std::vector<std::uint8_t>& state, std::vector<Diagnostic>& diagnostics);
