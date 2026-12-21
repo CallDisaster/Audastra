@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <thread>
 #include <unordered_map>
 
 namespace {
@@ -102,6 +103,73 @@ void Synthetic() {
     Check(!StandardObjectCatalog::Load(reader, options).Succeeded(), "bounded source size");
 }
 
+// 解析和合并分给多核后，读取顺序、已读文件、诊断顺序和每个物体的内容都要与逐张串行处理时相同。
+void SharedTablesAcrossKinds() {
+    std::string units = "ID;PWXL\nC;X1;Y1;K\"id\"\nC;X2;K\"race\"\n", balance = "ID;PWXL\nC;X1;Y1;K\"id\"\nC;X2;K\"hp\"\nC;X3;K\"Race\"\n", shared;
+    const auto rawcode = [](char prefix, int index) {
+        std::string id{prefix};
+        for (int digit = 100; digit; digit /= 10) id += static_cast<char>('0' + index / digit % 10);
+        return id;
+    };
+    constexpr int kCount = 300;
+    for (int index = 0; index < kCount; ++index) {
+        const auto id = rawcode('u', index);
+        units += "C;X1;Y" + std::to_string(index + 2) + ";K\"" + id + "\"\nC;X2;K\"human\"\n";
+        balance += "C;X1;Y" + std::to_string(index + 2) + ";K\"" + id + "\"\nC;X2;K" + std::to_string(index) + "\n";
+        if (index % 3 == 0) balance += "C;X3;K\"orc\"\n";
+        shared += "[" + id + "]\nName=Unit " + std::to_string(index) + "\n";
+        shared += "[" + rawcode('b', index) + "]\nName=Buff " + std::to_string(index) + "\nArt=Icons\\B.blp\n";
+    }
+    const std::unordered_map<std::string, std::string> files{
+        {"units.slk", units + "E\n"}, {"balance.slk", balance + "E\n"}, {"shared.txt", shared},
+        {"late.txt", "[u003]\nName=Later name\n[u003]\nTip=repeated section\n"},
+        {"broken.slk", "ID;PWXL\nC;X1;Y1;K\"id\"\n"},
+        {"buffs.slk", "ID;PWXL\nC;X1;Y1;K\"id\"\nC;X2;K\"code\"\nC;X1;Y2;K\"B001\"\nC;X2;K\"b007\"\nE\n"}};
+    CatalogLoadOptions options;
+    options.stringFiles = {"strings-missing.txt"};
+    options.sources = {{ObjectType::Unit, {"units.slk", "balance.slk", "broken.slk"}, {"shared.txt", "late.txt"}},
+        {ObjectType::Buff, {"buffs.slk", "gone.slk"}, {"late.txt", "shared.txt", "profile-missing.txt"}}};
+    options.sources[1].presentationParentField = "code";
+    const std::vector<std::string> expectedReads{"strings-missing.txt", "units.slk", "balance.slk", "broken.slk", "shared.txt",
+        "late.txt", "buffs.slk", "gone.slk", "profile-missing.txt"};
+    for (int round = 0; round < 8; ++round) {
+        std::vector<std::string> reads;
+        bool sameThread = true;
+        const auto caller = std::this_thread::get_id();
+        const auto loaded = StandardObjectCatalog::Load([&](const std::string& path) {
+            sameThread = sameThread && std::this_thread::get_id() == caller;
+            reads.push_back(path);
+            const auto found = files.find(path);
+            return found == files.end() ? Result<std::vector<std::byte>>::Failure("Test", "missing", path)
+                : Result<std::vector<std::byte>>::Success(Bytes(found->second));
+        }, options);
+        Check(sameThread && reads == expectedReads, "tables are read once, in order, on the calling thread");
+        Check(loaded.Succeeded(), "shared tables load");
+        if (!loaded.Succeeded()) return;
+        const auto& catalog = *loaded.value;
+        Check(catalog.LoadedFiles() == std::vector<std::string>{"units.slk", "balance.slk", "broken.slk", "shared.txt", "late.txt", "buffs.slk"},
+            "loaded file order");
+        std::vector<std::string> codes;
+        for (const auto& diagnostic : loaded.diagnostics) codes.push_back(diagnostic.code);
+        Check(codes == std::vector<std::string>{"slk-invalid", "source-unavailable"}, "diagnostics keep the serial order");
+        Check(catalog.Entries().size() == kCount + 1, "one entry per definition row");
+        for (int index = 0; index < kCount && index < static_cast<int>(catalog.Entries().size()); ++index) {
+            const auto& entry = catalog.Entries()[static_cast<std::size_t>(index)];
+            Check(entry.key.rawcode == rawcode('u', index) && entry.Field("hp") == std::to_string(index)
+                && entry.race == (index % 3 == 0 ? "orc" : "human")
+                && entry.displayName == (index == 3 ? "Later name" : "Unit " + std::to_string(index)), "every entry keeps its own fields");
+            Check(entry.definitionSourceFile == "units.slk" && entry.fieldSourceFiles.at("hp") == "balance.slk"
+                && entry.nameSourceFile == (index == 3 ? "late.txt" : "shared.txt")
+                && entry.sourceFiles.size() == (index == 3 ? 4u : 3u), "field origins follow the last writer");
+        }
+        const auto* buff = catalog.Find(ObjectType::Buff, "B001");
+        Check(buff && buff->displayName == "Buff 7" && buff->iconPath == "Icons\\B.blp" && buff->nameSourceRawcode == "b007"
+            && buff->nameSourceFile == "shared.txt" && buff->sourceFiles == std::vector<std::string>{"buffs.slk"},
+            "a shared profile table still serves the second kind");
+        if (failures) return;
+    }
+}
+
 void CategoryArt() {
     // 原创的分类段写法：段名不分大小写，类别码转大写，同码以后写的为准，无关段忽略。
     const auto categories = ParseObjectCategoryArt(
@@ -176,6 +244,7 @@ void RealGame(const std::filesystem::path& root) {
 
 int wmain(int argc, wchar_t* argv[]) {
     Synthetic();
+    SharedTablesAcrossKinds();
     CategoryArt();
     if (argc == 3 && std::wstring_view(argv[1]) == L"--game-root") RealGame(argv[2]);
     std::cout << "standard-object-catalog failures=" << failures << '\n';

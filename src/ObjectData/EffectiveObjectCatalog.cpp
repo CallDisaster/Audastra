@@ -126,21 +126,17 @@ Result<EffectiveObjectCatalog> EffectiveObjectCatalog::Capture(const ObjectCatal
     if (!catalog.Succeeded()) return {{}, std::move(catalog.diagnostics)};
     if (const auto status = result.VerifyCapturedSources(); !status.Succeeded()) return {{}, status.diagnostics};
     result.catalog_ = std::move(*catalog.value);
-    for (auto& entry : result.catalog_.entries_) {
-        const auto writable = [&](const std::string& file) {
-            const auto* input = result.Input(file);
-            return input && input->present && input->location.layer == Resources::ResourceLayer::Game;
-        };
-        if (!writable(entry.definitionSourceFile) || (!entry.nameSourceFile.empty() && !writable(entry.nameSourceFile))
-            || (!entry.iconSourceFile.empty() && !writable(entry.iconSourceFile))) entry.nativeOverridesSupported = false;
-        for (const auto& [field, file] : entry.fieldSourceFiles) {
-            (void)field;
-            const auto* input = result.Input(file);
-            if (!input || !input->present || input->location.layer != Resources::ResourceLayer::Game) {
-                entry.nativeOverridesSupported = false;
-                break;
-            }
-        }
+    // 每个文件只核一次来源层；全部来自游戏时（多数地图）不必逐个物体、逐个字段再查。
+    std::set<std::string, std::less<>> readOnlyFiles;
+    for (const auto& file : result.catalog_.loadedFiles_) {
+        const auto* input = result.Input(file);
+        if (!input || !input->present || input->location.layer != Resources::ResourceLayer::Game) readOnlyFiles.insert(file);
+    }
+    if (!readOnlyFiles.empty()) for (auto& entry : result.catalog_.entries_) {
+        entry.nativeOverridesSupported = !readOnlyFiles.contains(entry.definitionSourceFile)
+            && !readOnlyFiles.contains(entry.nameSourceFile) && !readOnlyFiles.contains(entry.iconSourceFile)
+            && std::none_of(entry.fieldSourceFiles.begin(), entry.fieldSourceFiles.end(),
+                [&](const auto& field) { return readOnlyFiles.contains(field.second); });
     }
     auto output = Result<EffectiveObjectCatalog>::Success(std::move(result));
     output.diagnostics = std::move(catalog.diagnostics);

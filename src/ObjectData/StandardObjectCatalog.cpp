@@ -2,12 +2,14 @@
 
 #include "War3MapCore/Game/WorldEditStrings.h"
 #include "War3MapCore/Game/GameDataSource.h"
+#include "War3MapCore/Parallel.h"
 #include "War3MapCore/Text/SlkCells.h"
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <deque>
 #include <map>
 #include <set>
 
@@ -82,18 +84,19 @@ Result<Rows> ParseSlk(std::string_view text, std::set<std::string>* repeatedRows
         failed.diagnostics = std::move(parsed.diagnostics);
         return failed;
     }
-    const auto& cells = *parsed.value;
-    const auto& headers = cells.at(1);
+    auto& cells = *parsed.value;
+    std::map<int, std::string> headers;
+    for (const auto& [column, name] : cells.at(1)) headers.emplace(column, War3Map::Text::LowerAscii(name));
     Rows rows;
-    for (const auto& [rowIndex, row] : cells) {
+    for (auto& [rowIndex, row] : cells) {
         if (rowIndex == 1) continue;
         const auto id = row.find(1);
         if (id == row.end() || id->second.size() != 4) continue;
         if (repeatedRows && rows.contains(id->second)) repeatedRows->insert(id->second);
         auto& fields = rows[id->second];
-        for (const auto& [column, value] : row) {
+        for (auto& [column, value] : row) {
             const auto header = headers.find(column);
-            if (header != headers.end()) fields[War3Map::Text::LowerAscii(header->second)] = value;
+            if (header != headers.end()) fields[header->second] = std::move(value);
         }
     }
     return Result<Rows>::Success(std::move(rows));
@@ -181,45 +184,143 @@ std::string Category(const StandardObjectEntry& entry) {
     return {};
 }
 
+// 一张待解析的表。读取按固定顺序在调用线程完成（读取器不要求可并发），解析再分给多核；
+// 诊断随表保存，汇总时放回原来的位置，结果与逐张串行处理相同。
+struct SourceTable {
+    std::string path;
+    bool loaded = false;
+    std::vector<std::byte> bytes;
+    std::vector<Diagnostic> readDiagnostics;
+    Result<Rows> parsed;
+    std::set<std::string> repeatedRows;
+    ProfileCoverage coverage;
+};
+
+// 一类物编用到的表。profile 表由几类共用，诊断只算在第一次用到它的那一类。
+struct SpecTables {
+    struct Profile { SourceTable* table; bool first; };
+    const CatalogSourceSpec* spec = nullptr;
+    std::vector<SourceTable*> slk;
+    std::vector<Profile> profiles;
+    // 以下由汇总阶段填写。
+    std::vector<StandardObjectEntry> entries; // 按 rawcode 升序
+    std::vector<char> ambiguous;              // 与 entries 同下标；分给多核写，不用 vector<bool>
+    std::set<std::string> ambiguousRows;
+    bool completeSources = false;
+};
+
+const StandardObjectEntry* FindEntry(const std::vector<StandardObjectEntry>& entries, const std::string& rawcode) {
+    const auto found = std::lower_bound(entries.begin(), entries.end(), rawcode,
+        [](const StandardObjectEntry& entry, const std::string& id) { return entry.key.rawcode < id; });
+    return found == entries.end() || found->key.rawcode != rawcode ? nullptr : &*found;
+}
+
+struct FieldRef { const std::string* value = nullptr; const std::string* sourceFile = nullptr; };
+
+// 展示字段的一个来源：目录里的物体，或只有 profile 节的原型（后写入的文件覆盖先写入的）。
+FieldRef EntryField(const StandardObjectEntry& entry, const std::string& key) {
+    const auto found = entry.fields.find(key);
+    if (found == entry.fields.end()) return {};
+    const auto source = entry.fieldSourceFiles.find(key);
+    return {&found->second, source == entry.fieldSourceFiles.end() ? nullptr : &source->second};
+}
+FieldRef DonorField(const SpecTables& tables, const std::string& rawcode, const std::string& key) {
+    if (rawcode.size() != 4) return {};
+    for (auto profile = tables.profiles.rbegin(); profile != tables.profiles.rend(); ++profile) {
+        const auto row = profile->table->parsed.value->find(rawcode);
+        if (row == profile->table->parsed.value->end()) continue;
+        const auto found = row->second.find(key);
+        if (found != row->second.end()) return {&found->second, &profile->table->path};
+    }
+    return {};
+}
+
 struct PresentationField { std::string value, rawcode, sourceFile; };
-PresentationField PresentationValue(
-    const StandardObjectEntry& entry, const std::vector<std::string>& candidates,
-    const std::string& parentField, const std::map<std::string, StandardObjectEntry>& entries,
-    const Rows& profiles, const Rows& profileSources) {
-    const Fields* current = &entry.fields;
-    const Fields* origins = &entry.fieldSourceFiles;
+PresentationField PresentationValue(const StandardObjectEntry& entry,
+    const std::vector<std::string>& candidates, const std::string& parentField, const SpecTables& tables) {
+    // 部分原生 code 只有 profile 原型，不在 SLK 可选择物体集合中。
+    // 只借用展示字段，不能把这些原型变成额外目录成员。
+    const StandardObjectEntry* current = &entry; // 空表示当前是 profile 原型
     std::string currentRawcode = entry.key.rawcode;
+    const auto field = [&](const std::string& key) {
+        return current ? EntryField(*current, key) : DonorField(tables, currentRawcode, key);
+    };
     std::set<std::string> visited;
-    while (current && visited.insert(currentRawcode).second) {
+    while (visited.insert(currentRawcode).second) {
         bool explicitlySet = false;
         for (const auto& candidate : candidates) {
-            const auto found = current->find(War3Map::Text::LowerAscii(candidate));
-            if (found == current->end()) continue;
+            const auto found = field(War3Map::Text::LowerAscii(candidate));
+            if (!found.value) continue;
             explicitlySet = true;
-            const auto value = FirstValue(found->second);
-            if (Present(value)) {
-                const auto source = origins ? origins->find(War3Map::Text::LowerAscii(candidate)) : Fields::const_iterator{};
-                return {value, currentRawcode, origins && source != origins->end() ? source->second : std::string{}};
-            }
+            const auto value = FirstValue(*found.value);
+            if (Present(value)) return {value, currentRawcode, found.sourceFile ? *found.sourceFile : std::string{}};
         }
         // 显式清空的字段不应被基类图标/名称重新填上。
         if (explicitlySet || parentField.empty()) break;
-        currentRawcode = Get(*current, parentField);
-        const auto parent = entries.find(currentRawcode);
-        if (parent != entries.end()) {
-            current = &parent->second.fields;
-            origins = &parent->second.fieldSourceFiles;
-        }
-        else {
-            // 部分原生 code 只有 profile 原型，不在 SLK 可选择物体集合中。
-            // 只借用展示字段，不能把这些原型变成额外目录成员。
-            const auto donor = profiles.find(currentRawcode);
-            current = donor == profiles.end() ? nullptr : &donor->second;
-            const auto source = profileSources.find(currentRawcode);
-            origins = source == profileSources.end() ? nullptr : &source->second;
-        }
+        const auto parent = field(War3Map::Text::LowerAscii(parentField));
+        currentRawcode = parent.value ? *parent.value : std::string{};
+        current = FindEntry(tables.entries, currentRawcode);
     }
     return {};
+}
+
+// 把各张表里属于这个物体的行依次并入。行只属于一个物体，SLK 的值可以直接移走；profile 表由几类共用，只能复制。
+// 写入顺序与逐表处理时相同，字段表的遍历顺序也就不变。
+void MergeEntryFields(SpecTables& tables, std::size_t index) {
+    auto& entry = tables.entries[index];
+    const std::string& id = entry.key.rawcode;
+    for (std::size_t table = 0; table < tables.slk.size(); ++table) {
+        auto& source = *tables.slk[table];
+        if (!source.loaded || !source.parsed.Succeeded()) continue;
+        const auto row = source.parsed.value->find(id);
+        if (row == source.parsed.value->end()) continue;
+        if (table == 0) entry.definitionSourceFile = source.path;
+        for (auto& [key, value] : row->second) {
+            entry.fields[key] = std::move(value);
+            entry.fieldSourceFiles[key] = source.path;
+        }
+        entry.sourceFiles.push_back(source.path);
+    }
+    for (const auto& profile : tables.profiles) {
+        const auto row = profile.table->parsed.value->find(id);
+        if (row == profile.table->parsed.value->end()) continue;
+        const auto& path = profile.table->path;
+        for (const auto& [key, value] : row->second) {
+            const auto previous = entry.fieldSourceFiles.find(key);
+            if (previous != entry.fieldSourceFiles.end()
+                && std::find(entry.profileSectionFiles.begin(), entry.profileSectionFiles.end(), previous->second)
+                    != entry.profileSectionFiles.end()) tables.ambiguous[index] = 1;
+            entry.fields[key] = value;
+            entry.fieldSourceFiles[key] = path;
+        }
+        entry.sourceFiles.push_back(path);
+        entry.profileSectionFiles.push_back(path);
+    }
+}
+
+// 所有物体的字段都并好之后才能调用：名称和图标可能取自同表的另一个物体。只写本物体的展示字段。
+void PresentEntry(SpecTables& tables, std::size_t index, const Fields& strings, const Game::WorldEditStrings* table) {
+    const auto& spec = *tables.spec;
+    auto& entry = tables.entries[index];
+    entry.completeProfileAndSlk = tables.completeSources && !tables.ambiguous[index]
+        && !tables.ambiguousRows.contains(entry.key.rawcode) && !entry.profileSectionFiles.empty()
+        && std::all_of(spec.slkFiles.begin(), spec.slkFiles.end(), [&](const auto& path) {
+            return std::find(entry.sourceFiles.begin(), entry.sourceFiles.end(), path) != entry.sourceFiles.end();
+        });
+    auto name = PresentationValue(entry, spec.nameFields, spec.presentationParentField, tables);
+    entry.displayName = Resolve(std::move(name.value), strings, table);
+    entry.nameSourceRawcode = std::move(name.rawcode);
+    entry.nameSourceFile = std::move(name.sourceFile);
+    entry.nameResolved = Present(entry.displayName) && !entry.displayName.starts_with("WESTRING_");
+    if (entry.displayName.empty()) entry.displayName = entry.key.rawcode;
+    auto icon = PresentationValue(entry, spec.iconFields, spec.presentationParentField, tables);
+    entry.iconPath = std::move(icon.value);
+    entry.iconSourceRawcode = std::move(icon.rawcode);
+    entry.iconSourceFile = std::move(icon.sourceFile);
+    entry.race = FirstValue(Get(entry.fields, "race"));
+    entry.category = Category(entry);
+    entry.editorVisible = Get(entry.fields, "ineditor") != "0" &&
+        Get(entry.fields, "useineditor") != "0" && Get(entry.fields, "hiddenineditor") != "1";
 }
 
 std::vector<std::string> Profiles(std::string_view suffix, bool ability = false) {
@@ -264,150 +365,165 @@ Result<StandardObjectCatalog> StandardObjectCatalog::Load(
     const FileReader& reader, const CatalogLoadOptions& options) {
     StandardObjectCatalog catalog;
     std::vector<Diagnostic> diagnostics;
-    std::unordered_map<std::string, Rows> profileCache;
-    std::unordered_map<std::string, ProfileCoverage> profileCoverage;
-    auto warn = [&](std::string code, std::string message) {
-        diagnostics.push_back({DiagnosticSeverity::Warning, "Object.Catalog", std::move(code), std::move(message), std::nullopt});
+    const auto warning = [](std::string code, std::string message) {
+        return Diagnostic{DiagnosticSeverity::Warning, "Object.Catalog", std::move(code), std::move(message), std::nullopt};
     };
-    auto read = [&](const std::string& path, bool required) -> std::optional<std::vector<std::byte>> {
+    const auto append = [&diagnostics](const std::vector<Diagnostic>& more) {
+        diagnostics.insert(diagnostics.end(), more.begin(), more.end());
+    };
+    std::deque<SourceTable> tables; // 地址稳定：各类按指针引用
+    const auto read = [&](const std::string& path, bool required) -> SourceTable& {
+        auto& table = tables.emplace_back();
+        table.path = path;
         auto loaded = reader(path);
         if (!loaded.Succeeded()) {
             const bool missing = !loaded.diagnostics.empty() && std::all_of(loaded.diagnostics.begin(), loaded.diagnostics.end(),
                 [](const auto& diagnostic) { return diagnostic.code == "OBJECT_CATALOG_SOURCE_MISSING"; });
             if (options.rejectInvalidPresentSources && !missing) {
-                diagnostics.push_back({DiagnosticSeverity::Error, "Object.Catalog", "OBJECT_CATALOG_READ_FAILED",
+                table.readDiagnostics.push_back({DiagnosticSeverity::Error, "Object.Catalog", "OBJECT_CATALOG_READ_FAILED",
                     "无法确认物编表来源：" + path, std::nullopt});
-                diagnostics.insert(diagnostics.end(), loaded.diagnostics.begin(), loaded.diagnostics.end());
+                table.readDiagnostics.insert(table.readDiagnostics.end(), loaded.diagnostics.begin(), loaded.diagnostics.end());
             }
-            if (required) warn("source-unavailable", "无法读取物体目录表: " + path);
-            return std::nullopt;
+            if (required) table.readDiagnostics.push_back(warning("source-unavailable", "无法读取物体目录表: " + path));
+            return table;
         }
         if (loaded.value->size() > options.maximumFileBytes) {
-            if (options.rejectInvalidPresentSources) diagnostics.push_back({DiagnosticSeverity::Error,
+            if (options.rejectInvalidPresentSources) table.readDiagnostics.push_back({DiagnosticSeverity::Error,
                 "Object.Catalog", "OBJECT_CATALOG_SOURCE_BUDGET", "目录数据超过读取大小限制: " + path, std::nullopt});
-            warn("source-too-large", "目录数据超过读取大小限制: " + path);
-            return std::nullopt;
+            table.readDiagnostics.push_back(warning("source-too-large", "目录数据超过读取大小限制: " + path));
+            return table;
         }
         if (std::find(catalog.loadedFiles_.begin(), catalog.loadedFiles_.end(), path) == catalog.loadedFiles_.end()) {
             catalog.loadedFiles_.push_back(path);
         }
-        return std::move(*loaded.value);
+        table.bytes = std::move(*loaded.value);
+        table.loaded = true;
+        return table;
     };
-    Fields strings;
+
+    // 一、按固定顺序读入全部表。
+    struct ParseTask { SourceTable* table; bool slk; bool coverage; };
+    std::vector<ParseTask> parseTasks;
+    std::vector<SourceTable*> stringTables;
     for (const auto& path : options.stringFiles) {
-        if (const auto bytes = read(path, false)) {
-            const auto parsed = ParseProfile(Text(*bytes), options.rejectInvalidPresentSources, path);
-            if (!parsed.Succeeded()) {
-                diagnostics.insert(diagnostics.end(), parsed.diagnostics.begin(), parsed.diagnostics.end());
-                continue;
-            }
-            for (const auto& [section, values] : *parsed.value) {
-                (void)section;
-                for (const auto& [key, value] : values) strings[key] = value;
-            }
-        }
+        stringTables.push_back(&read(path, false));
+        parseTasks.push_back({stringTables.back(), false, false});
     }
     const auto sources = options.sources.empty() ? DefaultSources() : options.sources;
+    std::vector<SpecTables> specs;
+    std::unordered_map<std::string, SourceTable*> profileTables;
     for (const auto& spec : sources) {
         if (spec.slkFiles.empty()) continue;
-        std::map<std::string, StandardObjectEntry> entries;
-        Rows presentationProfiles;
-        Rows presentationProfileSources;
-        bool completeSources = options.rejectInvalidPresentSources;
-        std::set<std::string> ambiguousRows;
-        for (std::size_t table = 0; table < spec.slkFiles.size(); ++table) {
-            const auto& path = spec.slkFiles[table];
-            const auto bytes = read(path, true);
-            if (!bytes) { completeSources = false; continue; }
-            auto parsed = ParseSlk(Text(*bytes), &ambiguousRows);
-            if (!parsed.Succeeded()) {
-                completeSources = false;
-                if (options.rejectInvalidPresentSources) {
-                    diagnostics.push_back({DiagnosticSeverity::Error, "Object.Catalog", "OBJECT_CATALOG_PARSE_FAILED",
-                        "已命中的物编表无法解析：" + path, std::nullopt});
-                    diagnostics.insert(diagnostics.end(), parsed.diagnostics.begin(), parsed.diagnostics.end());
-                }
-                warn("slk-invalid", "未接受无效 SLK: " + path + " — " + parsed.diagnostics.front().message);
-                continue;
-            }
-            for (const auto& [id, fields] : *parsed.value) {
-                if (table != 0 && !entries.contains(id)) continue;
-                auto& entry = entries[id];
-                entry.key = {spec.type, id};
-                if (table == 0) entry.definitionSourceFile = path;
-                for (const auto& [key, value] : fields) {
-                    entry.fields[key] = value;
-                    entry.fieldSourceFiles[key] = path;
-                }
-                entry.sourceFiles.push_back(path);
-            }
+        auto& current = specs.emplace_back();
+        current.spec = &spec;
+        for (const auto& path : spec.slkFiles) {
+            current.slk.push_back(&read(path, true));
+            parseTasks.push_back({current.slk.back(), true, false});
         }
         for (const auto& path : spec.profileFiles) {
-            if (!profileCache.contains(path)) {
-                const auto bytes = read(path, false);
-                auto& coverage = profileCoverage[path];
-                if (!bytes) coverage.complete = false;
-                auto parsed = bytes ? ParseProfile(Text(*bytes), options.rejectInvalidPresentSources, path, &coverage)
-                    : Result<Rows>::Success({});
-                if (!parsed.Succeeded()) { coverage.complete = false; diagnostics.insert(diagnostics.end(), parsed.diagnostics.begin(), parsed.diagnostics.end()); }
-                profileCache[path] = parsed.Succeeded() ? std::move(*parsed.value) : Rows{};
+            const auto known = profileTables.find(path);
+            if (known != profileTables.end()) { current.profiles.push_back({known->second, false}); continue; }
+            auto* table = &read(path, false);
+            profileTables.emplace(path, table);
+            current.profiles.push_back({table, true});
+            parseTasks.push_back({table, false, true});
+        }
+    }
+
+    // 二、逐张解析，各张互不相关。
+    ParallelForIndex(parseTasks.size(), [&](std::size_t index) {
+        const auto& task = parseTasks[index];
+        auto& table = *task.table;
+        if (table.loaded) {
+            table.parsed = task.slk ? ParseSlk(Text(table.bytes), &table.repeatedRows)
+                : ParseProfile(Text(table.bytes), options.rejectInvalidPresentSources, table.path, task.coverage ? &table.coverage : nullptr);
+            std::vector<std::byte>().swap(table.bytes);
+        } else table.coverage.complete = false;
+        if (!task.coverage) return;
+        // 读不到或解析不了的 profile 表按没有任何节处理。
+        if (!table.loaded) table.parsed = Result<Rows>::Success({});
+        else if (!table.parsed.Succeeded()) { table.coverage.complete = false; table.parsed.value.emplace(); }
+    });
+
+    Fields strings;
+    for (const auto* table : stringTables) {
+        append(table->readDiagnostics);
+        if (!table->loaded) continue;
+        if (!table->parsed.Succeeded()) { append(table->parsed.diagnostics); continue; }
+        for (const auto& [section, values] : *table->parsed.value) {
+            (void)section;
+            for (const auto& [key, value] : values) strings[key] = value;
+        }
+    }
+
+    // 三、第一张 SLK 定义每一类有哪些物体；字段合并和展示字段逐个物体独立，按小段分给多核。
+    struct Span { SpecTables* tables; std::size_t begin, end; };
+    std::vector<Span> spans;
+    for (auto& current : specs) {
+        current.completeSources = options.rejectInvalidPresentSources;
+        for (const auto* table : current.slk) {
+            if (!table->loaded || !table->parsed.Succeeded()) current.completeSources = false;
+            current.ambiguousRows.insert(table->repeatedRows.begin(), table->repeatedRows.end());
+        }
+        for (const auto& profile : current.profiles) {
+            current.completeSources = current.completeSources && profile.table->coverage.complete;
+            current.ambiguousRows.insert(profile.table->coverage.repeatedSections.begin(), profile.table->coverage.repeatedSections.end());
+        }
+        const auto& definitions = *current.slk.front();
+        if (!definitions.loaded || !definitions.parsed.Succeeded()) continue;
+        current.entries.reserve(definitions.parsed.value->size());
+        for (const auto& [id, fields] : *definitions.parsed.value) {
+            (void)fields;
+            current.entries.emplace_back().key = {current.spec->type, id};
+        }
+        current.ambiguous.assign(current.entries.size(), 0);
+        constexpr std::size_t kSpan = 32;
+        for (std::size_t begin = 0; begin < current.entries.size(); begin += kSpan)
+            spans.push_back({&current, begin, (std::min)(begin + kSpan, current.entries.size())});
+    }
+    ParallelForIndex(spans.size(), [&](std::size_t index) {
+        for (auto at = spans[index].begin; at < spans[index].end; ++at) MergeEntryFields(*spans[index].tables, at);
+    });
+    ParallelForIndex(spans.size(), [&](std::size_t index) {
+        for (auto at = spans[index].begin; at < spans[index].end; ++at) PresentEntry(*spans[index].tables, at, strings, options.strings);
+    });
+
+    // 四、按类别顺序汇总物体与诊断。一次留够位置：物体带两张字段表，标准库扩容时只会整份复制它们。
+    std::size_t total = 0;
+    for (const auto& current : specs) total += current.entries.size();
+    catalog.entries_.reserve(total);
+    catalog.index_.reserve(total);
+    for (auto& current : specs) {
+        const auto& spec = *current.spec;
+        for (const auto* table : current.slk) {
+            append(table->readDiagnostics);
+            if (!table->loaded || table->parsed.Succeeded()) continue;
+            if (options.rejectInvalidPresentSources) {
+                diagnostics.push_back({DiagnosticSeverity::Error, "Object.Catalog", "OBJECT_CATALOG_PARSE_FAILED",
+                    "已命中的物编表无法解析：" + table->path, std::nullopt});
+                append(table->parsed.diagnostics);
             }
-            completeSources = completeSources && profileCoverage.at(path).complete;
-            ambiguousRows.insert(profileCoverage.at(path).repeatedSections.begin(), profileCoverage.at(path).repeatedSections.end());
-            for (const auto& [id, fields] : profileCache.at(path)) {
-                if (id.size() == 4) {
-                    for (const auto& [key, value] : fields) {
-                        presentationProfiles[id][key] = value;
-                        presentationProfileSources[id][key] = path;
-                    }
-                }
-                const auto found = entries.find(id);
-                if (found == entries.end()) continue;
-                for (const auto& [key, value] : fields) {
-                    const auto previous = found->second.fieldSourceFiles.find(key);
-                    if (previous != found->second.fieldSourceFiles.end()
-                        && std::find(found->second.profileSectionFiles.begin(), found->second.profileSectionFiles.end(), previous->second)
-                            != found->second.profileSectionFiles.end()) ambiguousRows.insert(id);
-                    found->second.fields[key] = value;
-                    found->second.fieldSourceFiles[key] = path;
-                }
-                found->second.sourceFiles.push_back(path);
-                found->second.profileSectionFiles.push_back(path);
-            }
+            diagnostics.push_back(warning("slk-invalid", "未接受无效 SLK: " + table->path + " — " + table->parsed.diagnostics.front().message));
+        }
+        for (const auto& profile : current.profiles) {
+            if (!profile.first) continue;
+            append(profile.table->readDiagnostics);
+            append(profile.table->parsed.diagnostics);
         }
         std::size_t unresolved = 0;
-        for (auto& [id, entry] : entries) {
-            entry.completeProfileAndSlk = completeSources && !ambiguousRows.contains(id) && !entry.profileSectionFiles.empty()
-                && std::all_of(spec.slkFiles.begin(), spec.slkFiles.end(), [&](const auto& path) {
-                    return std::find(entry.sourceFiles.begin(), entry.sourceFiles.end(), path) != entry.sourceFiles.end();
-                });
-            const auto name = PresentationValue(entry, spec.nameFields, spec.presentationParentField, entries, presentationProfiles, presentationProfileSources);
-            entry.displayName = Resolve(name.value, strings, options.strings);
-            entry.nameSourceRawcode = name.rawcode;
-            entry.nameSourceFile = name.sourceFile;
-            entry.nameResolved = Present(entry.displayName) && !entry.displayName.starts_with("WESTRING_");
+        for (auto& entry : current.entries) {
             if (!entry.nameResolved) ++unresolved;
-            if (entry.displayName.empty()) entry.displayName = id;
-            const auto icon = PresentationValue(entry, spec.iconFields, spec.presentationParentField, entries, presentationProfiles, presentationProfileSources);
-            entry.iconPath = icon.value;
-            entry.iconSourceRawcode = icon.rawcode;
-            entry.iconSourceFile = icon.sourceFile;
-            entry.race = FirstValue(Get(entry.fields, "race"));
-            entry.category = Category(entry);
-            entry.editorVisible = Get(entry.fields, "ineditor") != "0" &&
-                Get(entry.fields, "useineditor") != "0" && Get(entry.fields, "hiddenineditor") != "1";
-            const auto key = IndexKey(entry.key.type, id);
+            auto key = IndexKey(entry.key.type, entry.key.rawcode);
             if (const auto existing = catalog.index_.find(key); existing != catalog.index_.end()) {
                 entry.completeProfileAndSlk = false;
-                catalog.entries_[existing->second] = entry;
+                catalog.entries_[existing->second] = std::move(entry);
             } else {
-                catalog.index_[key] = catalog.entries_.size();
-                // 同一表里稍后的别名仍可能读取本行的展示字段。
-                catalog.entries_.push_back(entry);
+                catalog.index_.emplace(std::move(key), catalog.entries_.size());
+                catalog.entries_.push_back(std::move(entry));
             }
         }
-        if (unresolved) warn("name-unresolved", std::string(ToString(spec.type)) + ": " +
-            std::to_string(unresolved) + " 个物体没有可解析的显示名称，保留原字符串或 rawcode。");
+        if (unresolved) diagnostics.push_back(warning("name-unresolved", std::string(ToString(spec.type)) + ": " +
+            std::to_string(unresolved) + " 个物体没有可解析的显示名称，保留原字符串或 rawcode。"));
     }
     if (std::any_of(diagnostics.begin(), diagnostics.end(), [](const auto& diagnostic) {
             return diagnostic.severity == DiagnosticSeverity::Error;
