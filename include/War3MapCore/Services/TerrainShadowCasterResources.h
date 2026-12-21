@@ -47,11 +47,11 @@ struct TerrainShadowCasterModel {
 struct TerrainShadowCasterInstance {
     std::size_t sourceRow = 0, modelIndex = 0;
     MapData::DoodadPlacement placement;
-    // 真实标准表的变换参数；不从显示transform反推。初始支持域不含倾斜、
-    // 固定转角或漂浮，最终Z须等于同份实际普通无水地形的中心高度。
-    float defaultScale = 0, maximumPitch = 0, maximumRoll = 0, fixedRotation = 0;
+    // 真实标准表的变换参数；不从显示transform反推。支持域不含漂浮和一般固定转角，
+    // 最终Z须等于同份实际普通无水地形的中心高度。俯仰、横滚上限按原版编辑器随坡面倾斜，负数为固定角度。
+    float defaultScale = 0, maximumPitch = 0, maximumRoll = 0, visibleRadius = 0, fixedRotation = 0;
     bool floating = false;
-    // 已核同一实际地形中心高与wire Z的普通非浮动/无倾斜域，行主序3x4。
+    // 已核同一实际地形中心高与wire Z的普通非浮动域（含坡面倾斜），行主序3x4。
     std::array<float, 12> nativeMatrix{};
 };
 

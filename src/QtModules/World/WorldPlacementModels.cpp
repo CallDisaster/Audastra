@@ -20,7 +20,6 @@
 #include <bit>
 #include <cctype>
 #include <map>
-#include <numbers>
 #include <optional>
 
 namespace War3Map::Modules {
@@ -443,38 +442,9 @@ std::array<float, 3> WorldPlacementDisplayPosition(const Render::ModelInstanceRe
 
 std::array<float, 3> WorldPlacementTilt(const Render::ModelInstanceRequest& request, const WorldPlacementGround& ground) {
     if (!request.groundTilt) return {};
-    using Vector = std::array<double, 3>;
-    const auto cross = [](const Vector& a, const Vector& b) {
-        return Vector{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
-    };
-    const auto normalized = [](Vector value) {
-        const auto length = std::hypot(value[0], value[1], value[2]);
-        for (auto& axis : value) axis /= length;
-        return value;
-    };
-    const double radius = std::abs(request.groundTilt->radius) < 1e-6f ? 50.0 : request.groundTilt->radius;
-    const double angle = request.angle, quarter = std::numbers::pi / 4;
-    const auto sample = [&](double direction, double distance) {
-        const double x = request.position[0] + std::cos(direction) * distance, y = request.position[1] + std::sin(direction) * distance;
-        const auto height = ground.terrain ? MapData::SampleGroundHeight(*ground.terrain, x, y) : std::nullopt;
-        return Vector{x, y, height && std::isfinite(*height) ? *height : 0.0}; // 地图外的地面高度是 0。
-    };
-    const auto back = sample(angle, -radius), right = sample(angle - quarter, radius), left = sample(angle + quarter, radius);
-    const auto up = normalized(cross({right[0] - back[0], right[1] - back[1], right[2] - back[2]},
-        {left[0] - back[0], left[1] - back[1], left[2] - back[2]}));
-    const auto side = normalized(cross(up, {std::cos(angle), std::sin(angle), 0}));
-    const auto forward = cross(side, up);
-    // 上限为负时两个比较都落到“取绝对值”，也就是固定角度。
-    const auto limited = [](double value, double limit) { return -limit > value ? -limit : value > limit ? limit : value; };
-    const std::array<double, 3> tilt{std::remainder(std::atan2(forward[1], forward[0]) - angle, 2 * std::numbers::pi),
-        limited(std::asin(std::clamp(-forward[2], -1.0, 1.0)), request.groundTilt->maxPitch),
-        limited(std::atan2(side[2], up[2]), request.groundTilt->maxRoll)};
-    std::array<float, 3> result{};
-    for (std::size_t i = 0; i < 3; ++i) {
-        if (!std::isfinite(tilt[i])) return {};
-        if (std::abs(tilt[i]) > 1e-6) result[i] = static_cast<float>(tilt[i]);
-    }
-    return result;
+    return Render::ModelGroundTiltAngles(*request.groundTilt, request.position, request.angle, [&](double x, double y) {
+        return ground.terrain ? MapData::SampleGroundHeight(*ground.terrain, x, y) : std::nullopt;
+    });
 }
 
 namespace {

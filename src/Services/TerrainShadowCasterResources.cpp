@@ -392,7 +392,7 @@ std::int32_t Integer(std::string_view value, std::string_view field, std::string
 float Real(std::string_view value, std::string_view field, std::string_view rawcode) {
     // 标准装饰物的角度列使用字符串'-'。原版typed读取仅消费F/I，
     // 这个明确的非数值标记返回0；不把空、缺失或其它坏字符串当作默认值。
-    if (value == "-" && (field == "maxPitch" || field == "maxRoll")) return 0;
+    if (value == "-" && (field == "maxPitch" || field == "maxRoll" || field == "visRadius")) return 0;
     float result = 0;
     const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
     if (value.empty() || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || !std::isfinite(result))
@@ -466,12 +466,14 @@ Result<std::shared_ptr<const TerrainShadowCasterResources>> TerrainShadowCasterR
                     const auto defaultScale = Real(doodads.Field(placement.rawcode, "defscale"), "defScale", placement.rawcode);
                     const auto pitch = Real(doodads.Field(placement.rawcode, "maxpitch"), "maxPitch", placement.rawcode);
                     const auto roll = Real(doodads.Field(placement.rawcode, "maxroll"), "maxRoll", placement.rawcode);
+                    // 坡面取样半径只在有倾斜时使用；0 按 50（与原版相同）。
+                    const auto radius = pitch != 0 || roll != 0
+                        ? Real(doodads.Field(placement.rawcode, "visradius"), "visRadius", placement.rawcode) : 0;
                     const auto fixedRotation = Real(doodads.Field(placement.rawcode, "fixedrot"), "fixedRot", placement.rawcode);
                     const auto floating = Integer(doodads.Field(placement.rawcode, "floats"), "floats", placement.rawcode);
                     // 固定角新域仅接受无占地且wire已归一的姿势；矩阵不重复叠角。
-                    if (defaultScale < 0.01f || pitch != 0 || roll != 0
-                        || (fixedRotation >= 0 && fixedRotation != 270) || floating != 0)
-                        Fail("TERRAIN_SHADOW_CASTER_TRANSFORM_UNSUPPORTED", "阴影模型的缩放、倾斜或固定转角不在已接通的原版变换域：" + placement.rawcode
+                    if (defaultScale < 0.01f || (fixedRotation >= 0 && fixedRotation != 270) || floating != 0)
+                        Fail("TERRAIN_SHADOW_CASTER_TRANSFORM_UNSUPPORTED", "阴影模型的缩放、固定转角或漂浮不在已接通的原版变换域：" + placement.rawcode
                             + "（defScale=" + std::to_string(defaultScale) + ", maxPitch=" + std::to_string(pitch)
                             + ", maxRoll=" + std::to_string(roll) + ", fixedRot=" + std::to_string(fixedRotation)
                             + ", floats=" + std::to_string(floating) + "）。");
@@ -498,7 +500,7 @@ Result<std::shared_ptr<const TerrainShadowCasterResources>> TerrainShadowCasterR
                         owner->models_.push_back({path, {}, {}});
                         found = modelIndex.emplace(key, index).first;
                     }
-                    owner->casters_.push_back({row, found->second, std::move(placement), defaultScale, pitch, roll, fixedRotation, false, {}});
+                    owner->casters_.push_back({row, found->second, std::move(placement), defaultScale, pitch, roll, radius, fixedRotation, false, {}});
                 }
                 if (!owner->casters_.empty()) {
                     MapData::TerrainShadowRebuildLimits surfaceLimits;
@@ -527,6 +529,13 @@ Result<std::shared_ptr<const TerrainShadowCasterResources>> TerrainShadowCasterR
                             request.scale[axis] = placement.scale[axis] * caster.defaultScale;
                             if (!std::isfinite(request.scale[axis]))
                                 Fail("TERRAIN_SHADOW_CASTER_TRANSFORM", "阴影模型实际组合缩放不能表示为有限数：" + placement.rawcode);
+                        }
+                        if (caster.maximumPitch != 0 || caster.maximumRoll != 0) {
+                            request.groundTilt = Render::ModelGroundTilt{caster.maximumPitch, caster.maximumRoll, caster.visibleRadius};
+                            request.tilt = Render::ModelGroundTiltAngles(*request.groundTilt, request.position, request.angle,
+                                [&](double x, double y) {
+                                    return MapData::SampleGroundHeight(*owner->terrain_, x, y, MapData::TerrainHeightSource::RawWithRamps);
+                                });
                         }
                         caster.nativeMatrix = Render::ModelInstanceTransform(request);
                         if (!std::all_of(caster.nativeMatrix.begin(), caster.nativeMatrix.end(), [](float value) { return std::isfinite(value); }))

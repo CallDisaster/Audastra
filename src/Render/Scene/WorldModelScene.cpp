@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <unordered_map>
@@ -1013,6 +1014,42 @@ std::array<float, 12> ModelInstanceTransform(const ModelInstanceRequest& request
     return {request.scale[0] * c, -request.scale[0] * s, 0, request.position[0],
         request.scale[1] * s, request.scale[1] * c, 0, request.position[1],
         0, 0, request.scale[2], request.position[2]};
+}
+
+std::array<float, 3> ModelGroundTiltAngles(const ModelGroundTilt& limits, const std::array<float, 3>& position,
+    float facing, const ModelGroundHeight& groundHeight) {
+    using Vector = std::array<double, 3>;
+    const auto cross = [](const Vector& a, const Vector& b) {
+        return Vector{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+    };
+    const auto normalized = [](Vector value) {
+        const auto length = std::hypot(value[0], value[1], value[2]);
+        for (auto& axis : value) axis /= length;
+        return value;
+    };
+    const double radius = std::abs(limits.radius) < 1e-6f ? 50.0 : limits.radius;
+    const double angle = facing, quarter = std::numbers::pi / 4;
+    const auto sample = [&](double direction, double distance) {
+        const double x = position[0] + std::cos(direction) * distance, y = position[1] + std::sin(direction) * distance;
+        const auto height = groundHeight ? groundHeight(x, y) : std::nullopt;
+        return Vector{x, y, height && std::isfinite(*height) ? *height : 0.0}; // 地图外的地面高度是 0。
+    };
+    const auto back = sample(angle, -radius), right = sample(angle - quarter, radius), left = sample(angle + quarter, radius);
+    const auto up = normalized(cross({right[0] - back[0], right[1] - back[1], right[2] - back[2]},
+        {left[0] - back[0], left[1] - back[1], left[2] - back[2]}));
+    const auto side = normalized(cross(up, {std::cos(angle), std::sin(angle), 0}));
+    const auto forward = cross(side, up);
+    // 上限为负时两个比较都落到“取绝对值”，也就是固定角度。
+    const auto limited = [](double value, double limit) { return -limit > value ? -limit : value > limit ? limit : value; };
+    const std::array<double, 3> tilt{std::remainder(std::atan2(forward[1], forward[0]) - angle, 2 * std::numbers::pi),
+        limited(std::asin(std::clamp(-forward[2], -1.0, 1.0)), limits.maxPitch),
+        limited(std::atan2(side[2], up[2]), limits.maxRoll)};
+    std::array<float, 3> result{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        if (!std::isfinite(tilt[i])) return {};
+        if (std::abs(tilt[i]) > 1e-6) result[i] = static_cast<float>(tilt[i]);
+    }
+    return result;
 }
 
 std::string TeamColorTexture(std::uint32_t index) {

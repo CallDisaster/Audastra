@@ -10,8 +10,10 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cmath>
 #include <iostream>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 
 namespace {
@@ -254,8 +256,9 @@ void ExplicitNonNumericAngleMarker() {
         output[0].data = table("-", invalid);
         Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_FIELD");
     }
+    // 有倾斜时要用取样半径，缺这一列不能猜默认值。
     output[0].data = table("0.01", "-");
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_TRANSFORM_UNSUPPORTED");
+    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_FIELD");
     output[0].data = Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxRoll", "fixedRot", "floats"},
         {{"N001", "0", "_", "0", "1", "0", "-1", "0"},
          {"C001", "1", "Fixture/Caster", "2", "1.25", "-", "-1", "0"}});
@@ -348,8 +351,7 @@ void StrictVariationAndUniqueModelLimit() {
 void NativeTransformAndSurfaceRefusals() {
     Fixture f;
     for (const auto& values : std::vector<std::array<std::string, 5>>{
-        {"0.001", "0", "0", "-1", "0"}, {"1", "1", "0", "-1", "0"},
-        {"1", "0", "1", "-1", "0"}, {"1", "0", "0", "0", "0"}, {"1", "0", "0", "-1", "1"}}) {
+        {"0.001", "0", "0", "-1", "0"}, {"1", "0", "0", "0", "0"}, {"1", "0", "0", "-1", "1"}}) {
         const std::vector<MemberReplacement> output{{"Doodads/Doodads.slk",
             Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxPitch", "maxRoll", "fixedRot", "floats"},
                 {{"N001", "0", "_", "0", "1", "0", "0", "-1", "0"},
@@ -368,6 +370,55 @@ void NativeTransformAndSurfaceRefusals() {
     placements = f.placements; placements.specialDoodads.push_back({"S001", 0, {1, 1}});
     output[0] = {"war3map.doo", Take(placements.Serialize())};
     Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output));
+}
+
+// 俯仰、横滚与原版编辑器 58EF10 同一算法：随坡面倾斜并限制到上限，负的上限是固定角度。
+void TiltedCastersFollowGroundAndFixedAngles() {
+    Fixture f;
+    const auto table = [](std::string pitch, std::string roll, std::string radius) {
+        return Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxPitch", "maxRoll", "visRadius", "fixedRot", "floats"},
+            {{"N001", "0", "_", "0", "1", "0", "0", "-", "-1", "0"},
+             {"C001", "1", "Fixture/Caster", "2", "1", std::move(pitch), std::move(roll), std::move(radius), "-1", "0"}});
+    };
+    // 逐列写出 T·S·Rz·Ry·Rx，不调用产品矩阵函数。
+    const auto expect = [](const TerrainShadowCasterInstance& caster, double yaw, double pitch, double roll, const char* what) {
+        const double cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch), cr = std::cos(roll), sr = std::sin(roll);
+        const double rotation[3][3] = {{cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr},
+            {sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr}, {-sp, cp * sr, cp * cr}};
+        for (std::size_t row = 0; row < 3; ++row) {
+            for (std::size_t column = 0; column < 3; ++column)
+                Require(std::abs(caster.nativeMatrix[row * 4 + column] - rotation[row][column] * caster.placement.scale[row]) < 1e-4, what);
+            Require(caster.nativeMatrix[row * 4 + 3] == caster.placement.position[row], "倾斜不移动锚点");
+        }
+    };
+    std::vector<MemberReplacement> output{{"Doodads/Doodads.slk", table("-1.55", "-0.5", "0")}};
+    const auto fixed = f.Capture(output);
+    expect(fixed->Casters()[0], 0.75, 1.55, 0.5, "负的上限固定成它的绝对值");
+    expect(fixed->Casters()[1], 0, 1.55, 0.5, "朝向为零的固定角度");
+    output[0].data = table("1", "1", "50");
+    const auto level = f.Capture(output), upright = f.Capture();
+    Require(level->Casters()[0].nativeMatrix != upright->Casters()[0].nativeMatrix
+        && level->Casters()[0].maximumPitch == 1 && level->Casters()[0].visibleRadius == 50, "表格上限与取样半径被保留");
+    expect(level->Casters()[0], 0.75, 0, 0, "平地上不倾斜");
+
+    // 沿 X 每格升高 32（坡度 0.25）。
+    auto grid = *Take(ParseMapTerrain(f.Member("war3map.w3e"))).Snapshot();
+    for (std::size_t y = 0; y < 9; ++y) for (std::size_t x = 0; x < 9; ++x)
+        grid.vertices[y * 9 + x].groundHeightRaw = static_cast<std::uint16_t>(8192 + 128 * x);
+    RefreshTerrainDerived(grid, 0, 0, 9, 9);
+    auto placements = f.placements;
+    placements.doodads[2].position[2] = 96; placements.doodads[2].rotation = std::numbers::pi_v<float> / 2;
+    placements.doodads[3].position[2] = 128;
+    output.push_back({"war3map.w3e", Take(SerializeMapTerrain(grid))});
+    output.push_back({"war3map.doo", Take(placements.Serialize())});
+    const auto slope = f.Capture(output);
+    expect(slope->Casters()[1], 0, -std::atan(0.25), 0, "朝上坡时仰起坡面的角度");
+    expect(slope->Casters()[0], std::numbers::pi / 2, 0, -std::atan(0.25), "横在坡上时横滚坡面的角度");
+    output[0].data = table("0.1", "0.05", "50");
+    const auto limited = f.Capture(output);
+    expect(limited->Casters()[1], 0, -0.1, 0, "不超过俯仰上限");
+    expect(limited->Casters()[0], std::numbers::pi / 2, 0, -0.05, "不超过横滚上限");
+    Check(limited->VerifySources(*f.source, output));
 }
 
 void DestructableDisplayOverridesUseActualMetadata() {
@@ -585,7 +636,7 @@ int main() {
         ActualClassificationAndExactInstances(); FinalViewAndPublicationIdentity(); GameWinnerAndKnownAbsence();
         ActualTilesetAndFinalTableOverrides(); UnsupportedAndCorruptAreNotEmpty(); ExplicitNonNumericAngleMarker();
         Fixed270PreservesActualPlacementPose(); EmptyAndSpecialListsRemainExplicit();
-        StrictVariationAndUniqueModelLimit(); NativeTransformAndSurfaceRefusals(); DestructableDisplayOverridesUseActualMetadata();
+        StrictVariationAndUniqueModelLimit(); NativeTransformAndSurfaceRefusals(); TiltedCastersFollowGroundAndFixedAngles(); DestructableDisplayOverridesUseActualMetadata();
         LimitsCancellationAndRealSourceDrift();
         StoredAndDecodedSourceBudgets(); BoundedDependencyVerification(); BatchedDependencyVerificationPreservesEveryFact();
         std::cout << "TerrainShadowCasterResourcesTests passed\n"; return 0;

@@ -341,6 +341,13 @@ constexpr std::uint32_t kBakedInstance = UINT32_MAX;
 // 行主序 3×4 实例变换（平移 × 世界轴缩放 × 朝向 × 倾斜，与游戏一致），与场景构建一致；供拖动等局部更新复用。
 [[nodiscard]] std::array<float, 12> ModelInstanceTransform(const ModelInstanceRequest& request);
 
+// 坡面取样：给出 (x, y) 处的地面高度；没有地面的点返回空，按 0 算（与游戏相同）。
+using ModelGroundHeight = std::function<std::optional<float>(double x, double y)>;
+// 按 position 和 angle 处的地面算出倾斜（朝向修正、俯仰、横滚），游戏与原版编辑器同一算法（编辑器 58EF10）：
+// 取身后与左右前方三点的地面得到坡面，再把俯仰、横滚限制到物编上限。世界页显示和静态阴影共用。
+[[nodiscard]] std::array<float, 3> ModelGroundTiltAngles(const ModelGroundTilt& limits,
+    const std::array<float, 3>& position, float angle, const ModelGroundHeight& height);
+
 // 摆放变化后原位重排实例（移动、删除、增加已载入的模型变体），不重新读取模型与贴图。
 // previous 为构建当前场景所用请求；next 中每个请求的模型变体（路径 + 队伍色 + 替换贴图）
 // 必须已在 previous 中出现过：已显示则复用其模型，此前不可用则同样跳过。出现新变体、
