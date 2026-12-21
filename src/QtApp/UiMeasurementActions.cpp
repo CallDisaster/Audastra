@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "GameUiModule.h"
 #include "ObjectModule.h"
 #include "../QtCommon/DiagnosticTimings.h"
 
@@ -9,13 +10,14 @@
 #include <QListWidget>
 #include <QTextStream>
 #include <QThread>
+#include <QUndoStack>
 
 #include <algorithm>
 #include <functional>
 #include <unordered_map>
 
 // 界面巡检（--measure-ui）：开图后依次切换页面、物编类别和物体管理各页，选中最大的几个触发器，做几次全局搜索，
-// 每一步写一行界面线程被占住的时长。只读：不发送键鼠，不改内容，不保存。
+// 每一步写一行界面线程被占住的时长。不发送键鼠，不保存；只有新建界面几步会改内存里的内容，随后撤销。
 namespace {
 
 constexpr qint64 kBlockMs = 50; // 一次事件占住界面线程超过它才算停顿
@@ -110,6 +112,16 @@ void MainWindow::RunUiMeasurement() {
         step(QStringLiteral("search:%1").arg(QString::fromUtf8(query)), [this, query] {
             (void)QueryProjectSearchPage(CommandContextRevision(), query, {}, 40);
         });
+    ActivateModule("game-ui");
+    (void)Settle(700, 20000);
+    const QString uiId = gameUiModule_->SuggestDescriptionId();
+    QString uiError;
+    for (const auto* from : {"game-ui", "triggers"}) { // 在界面页里建，和助手在别的页面建
+        ActivateModule(from);
+        step(QStringLiteral("ui-create:%1").arg(QLatin1String(from)), [&] { (void)gameUiModule_->CreateDescription(uiId, QStringLiteral("巡检"), &uiError, true); });
+        if (!uiError.isEmpty()) { out << "ui_create_error=" << uiError << '\n'; break; }
+        step(QStringLiteral("ui-undo:%1").arg(QLatin1String(from)), [this] { project_->AssetUndoStack()->undo(); });
+    }
     out << "ui_steps_done\n";
     out.flush();
     QCoreApplication::exit(0);

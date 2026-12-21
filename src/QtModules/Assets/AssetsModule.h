@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../QtCommon/HiddenPageRefresh.h"
 #include "Modules/EditorModule.h"
 #include "Modules/SelectionReporter.h"
 #include "SlotMenus.h"
@@ -116,6 +117,7 @@ private:
     };
     ContextTarget contextTarget_;
     QPointer<QWidget> page_;
+    QtCommon::HiddenPageRefresh whenShown_{[this] { Refresh(); }};
     QPointer<QWidget> toolbar_;
     QPointer<QLabel> toolbarTitle_;
     QPointer<QPushButton> importButton_;

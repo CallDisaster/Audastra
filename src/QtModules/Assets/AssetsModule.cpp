@@ -43,7 +43,7 @@ using namespace AssetsDetail;
 
 AssetsModule::AssetsModule(QtProject::EditorProject& project)
     : project_(project), undoStack_(project.AssetUndoStack()) {
-    connect(&project_, &QtProject::EditorProject::ImportsChanged, this, &AssetsModule::Refresh);
+    connect(&project_, &QtProject::EditorProject::ImportsChanged, this, [this] { whenShown_.Request(); });
     selectionReporter_.Bind(this, [this] { return CurrentSelection(); });
 }
 
@@ -75,6 +75,7 @@ QWidget* AssetsModule::Widget() {
     }
     page_ = new QWidget;
     page_->setObjectName("assetsWorkspace");
+    whenShown_.Attach(page_);
     page_->installEventFilter(this);
     auto* layout = new QVBoxLayout(page_);
     layout->setContentsMargins(12, 12, 12, 12);
@@ -646,6 +647,7 @@ Shell::NavigationRestoreResult AssetsModule::RestoreNavigationBookmark(const QJs
         || !bookmark.value("selected").isArray() || bookmark.value("selected").toArray().size() > 128
         || Normalized(*folder) != *folder || Normalized(*current) != *current
         || QJsonDocument(bookmark).toJson(QJsonDocument::Compact).size() > 16 * 1024) return NavigationRestoreResult::Invalid;
+    whenShown_.Flush();
     // 只核当前有效成员目录；不读载荷或作者磁盘，不调用会退回上级的 OpenFolder 做验证。
     const auto entries = project_.AssetEntries();
     QSet<QString> folders{QString{}};
