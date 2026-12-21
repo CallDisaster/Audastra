@@ -2462,6 +2462,7 @@ void WorldModuleTests::NearbyModelsPrepareFromTheMapAndStayReadOnly() {
     BackendState state; activeBackend = &state;
     auto api = modelBackend; api.submitSkinnedModelScene = SkinScene; api.updateSkinMatrices = SkinUpdate;
     api.getSkinStatus = SkinStatus; api.captureSkinnedFrameRgba = SkinCapture;
+    EditorPresentationFixture<BackendState>::Enable(api, state.editor); // 隐藏分类要靠编辑器显隐
     WorldViewport viewport(nullptr, &api); state.viewport = &viewport;
     viewport.resize(320, 240); QVERIFY(BindTerrain(viewport, TestTerrain())); viewport.show();
     QTRY_VERIFY(viewport.RendererReady() && state.frames > 0);
