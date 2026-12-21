@@ -1,6 +1,7 @@
 // 世界页的 WarVK 光照预览：地图 WarVK 设置的受管命令套成光照输入，按预览时刻求出 WarVK 的世界光照，
 // 地表按 grid 格式 2（不烘焙光照）提交，地表与模型共用同一份光照覆盖；插件支持时同时画 WarVK 的太阳阴影。
 #include "WorldModule.h"
+#include "WorldSkyLayer.h"
 #include "WorldTerrainAssets.h"
 #include "WorldViewport.h"
 #include "EditorProject.h"
@@ -200,6 +201,7 @@ WorldModule::WarVKLightingFrame WorldModule::ResolveWarVKLighting() const {
 void WorldModule::ApplyWarVKLighting() {
     SyncWarVKLightingControls();
     if (!viewport_) return;
+    if (skyLayer_) skyLayer_->SetHours(WarVKLightingActive() ? WarVKLightingHours() : Render::kDefaultDayNightHours);
     if (WarVKLightingBaseActive()) (void)EnsureWarVKLightingProvider();
     if (WarVKLightingActive()) {
         PublishWarVKLightingState();

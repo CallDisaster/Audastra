@@ -2345,6 +2345,16 @@ void WorldModuleTests::WarVKSkyModelIsPreparedForTheMainSceneGeneration() {
     QCOMPARE(sky.value->service->Scene()->generation, session.generation);
     QVERIFY(sky.value->frame && sky.value->frame->states.size() == 1);
 
+    // 动作跟着时刻走，不自己播：整段动作对应一天，正午在正中间。
+    const auto duration = sky.value->durationMs;
+    QVERIFY(duration > 0);
+    QCOMPARE(sky.value->frame->states[0].elapsedMs, WorldSkyElapsedMs(duration, 12));
+    QCOMPARE(WorldSkyElapsedMs(60000, 12), std::uint64_t{30000});
+    QCOMPARE(WorldSkyElapsedMs(60000, 0), std::uint64_t{0});
+    QCOMPARE(WorldSkyElapsedMs(60000, 24), std::uint64_t{59999});
+    QCOMPARE(WorldSkyElapsedMs(60000, std::numeric_limits<float>::quiet_NaN()), std::uint64_t{30000});
+    QCOMPARE(WorldSkyElapsedMs(0, 12), std::uint64_t{0});
+
     const auto missing = PrepareWorldSky("missing-sky.mdx", session, [](std::string_view, std::uint64_t) {
         return Result<Render::AnimationResource>::Failure("Test", "RESOURCE_NOT_FOUND", "没有这个模型。");
     });
