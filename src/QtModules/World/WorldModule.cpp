@@ -1727,6 +1727,10 @@ bool WorldModule::PresentTerrainRender(WorldTerrainLoaded& loaded, bool preview,
         // 或刷新先于新地形完成），而它们脚下的地面或水面确实变了，就补一次，免得留在旧高度。
         const auto ground = PlacementGround();
         const bool moved = std::any_of(requests_.begin(), requests_.end(), [&ground](const Render::ModelInstanceRequest& request) {
+            if (request.groundTilt) {
+                const auto tilt = WorldPlacementTilt(request, ground);
+                for (std::size_t i = 0; i < tilt.size(); ++i) if (std::abs(tilt[i] - request.tilt[i]) > 0.005f) return true;
+            }
             if (request.groundAnchor == Render::ModelGroundAnchor::Stored) return false;
             auto raw = request.position;
             if (request.selection && request.selection->heightPreviewApproximate) raw[2] -= request.selection->flyHeightOffset;

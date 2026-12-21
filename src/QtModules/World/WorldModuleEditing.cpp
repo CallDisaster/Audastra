@@ -360,6 +360,7 @@ void WorldModule::DragSelection(double x, double y) {
             const auto instance = InstanceOfRequest(index);
             if (!instance) continue;
             auto moved = requests_[index]; moved.position = WorldPlacementDisplayPosition(moved, move.position, PlacementGround());
+            moved.tilt = WorldPlacementTilt(moved, PlacementGround());
             const auto transform = Render::ModelInstanceTransform(moved);
             std::copy(transform.begin(), transform.end(), scene_->instances[*instance].transform);
         }
@@ -409,6 +410,7 @@ void WorldModule::RotateSelection(double x, double y) {
         if (!instance || request >= requests_.size()) continue;
         auto preview = requests_[request]; preview.position = WorldPlacementDisplayPosition(preview, move.position, PlacementGround());
         if (move.rotation) preview.angle = *move.rotation;
+        preview.tilt = WorldPlacementTilt(preview, PlacementGround());
         const auto transform = Render::ModelInstanceTransform(preview);
         std::copy(transform.begin(), transform.end(), scene_->instances[*instance].transform);
     }
@@ -739,7 +741,8 @@ void WorldModule::StartPlacementPreview() {
         const auto placement = MakeNewPlacement(placing_->first, placing_->second, owner, {0, 0, 0});
         const auto& transform = std::visit([](const auto& value) -> const MapData::PlacementTransform& { return value; }, placement);
         WorldPlacementPresentationCandidate presentation;
-        if (auto request = CapturePlacementPreview(project_, placing_->first, transform, owner, &presentation, PlacementGround())) {
+        // 跟随光标的预览只平移，不逐帧重算坡面；落点由 PreviewTransforms 按地形取高度，落下后按实际位置倾斜。
+        if (auto request = CapturePlacementPreview(project_, placing_->first, transform, owner, &presentation, {})) {
             previewRequests_.push_back(std::move(*request));
             if (presentation.fields) presentations.push_back(std::move(presentation));
         }

@@ -1017,7 +1017,7 @@ Result<std::shared_ptr<const AnimationPreparedAssets>> ModelAnimationService::Pr
         "正式静态预取不接收ghost材质请求，预览与正式材质必须分开准备。");
     const auto& base = *state_->scene;
     AnimationInstanceSpec spec; spec.identity = {1, base.generation}; spec.hostKey = "static-asset-preparation";
-    spec.model = request; spec.model.position = {}; spec.model.angle = 0; spec.model.scale = {1, 1, 1};
+    spec.model = request; spec.model.position = {}; spec.model.angle = 0; spec.model.tilt = {}; spec.model.scale = {1, 1, 1};
     spec.model.tint = {1, 1, 1}; spec.model.selection.reset(); spec.model.animationProperties.clear();
     auto built = BuildStaticAssets({base.generation, base.documentRevision, base.sourceIdentity}, std::span(&spec, 1),
         read, state_->limits, {}, state_.get(), std::move(preloaded));

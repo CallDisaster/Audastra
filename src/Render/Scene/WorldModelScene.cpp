@@ -83,7 +83,7 @@ public:
 
     Status Add(const ModelInstanceRequest& request, std::uint32_t requestIndex) {
         ++scene_.requestedInstances;
-        if (!Finite(request.position) || !Finite(request.scale) || !Finite(std::span<const float>(&request.angle, 1))
+        if (!Finite(request.position) || !Finite(request.scale) || !Finite(std::span<const float>(&request.angle, 1)) || !Finite(request.tilt)
             || std::any_of(request.tint.begin(), request.tint.end(), [](float value) { return !(value >= 0 && value <= 1); }))
             return Status::Failure(std::string(kSubsystem), "WORLD_MODEL_INSTANCE_INVALID", "摆放实例的坐标、缩放或颜色不是有效数值。");
         if (request.ownedStaticAsset) return AddOwned(request, requestIndex);
@@ -999,6 +999,16 @@ Result<ModelTextureRgba> DecodeModelTexture(std::string path, std::span<const st
 std::array<float, 12> ModelInstanceTransform(const ModelInstanceRequest& request) {
     // 游戏先按朝向旋转，再沿世界 X/Y/Z 轴缩放（T·S·R）：非等比缩放的装饰物转 90° 后，
     // 作者要对调 X/Y 缩放才得到同样的形状，地图里的摆放数据正是这样写的。
+    const auto& scale = request.scale;
+    if (request.tilt != std::array<float, 3>{}) {
+        // 倾斜的对象：先绕自身 X 横滚，再绕 Y 俯仰（正值朝前倒），最后转到朝向。
+        const float cy = std::cos(request.angle + request.tilt[0]), sy = std::sin(request.angle + request.tilt[0]);
+        const float cp = std::cos(request.tilt[1]), sp = std::sin(request.tilt[1]);
+        const float cr = std::cos(request.tilt[2]), sr = std::sin(request.tilt[2]);
+        return {scale[0] * cp * cy, scale[0] * (sr * sp * cy - cr * sy), scale[0] * (cr * sp * cy + sr * sy), request.position[0],
+            scale[1] * cp * sy, scale[1] * (sr * sp * sy + cr * cy), scale[1] * (cr * sp * sy - sr * cy), request.position[1],
+            -scale[2] * sp, scale[2] * sr * cp, scale[2] * cr * cp, request.position[2]};
+    }
     const float c = std::cos(request.angle), s = std::sin(request.angle);
     return {request.scale[0] * c, -request.scale[0] * s, 0, request.position[0],
         request.scale[1] * s, request.scale[1] * c, 0, request.position[1],
@@ -1126,7 +1136,7 @@ bool ReplaceModelInstances(WorldModelScene& scene, std::span<const ModelInstance
     std::size_t skipped = 0;
     for (std::size_t r = 0; r < next.size(); ++r) {
         const auto& request = next[r];
-        if (!Finite(request.position) || !Finite(request.scale) || !Finite(std::span<const float>(&request.angle, 1))
+        if (!Finite(request.position) || !Finite(request.scale) || !Finite(std::span<const float>(&request.angle, 1)) || !Finite(request.tilt)
             || std::any_of(request.tint.begin(), request.tint.end(), [](float value) { return !(value >= 0 && value <= 1); }))
             return false;
         const auto found = variants.find(variantKey(request));

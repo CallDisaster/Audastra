@@ -26,7 +26,9 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <cmath>
 #include <limits>
+#include <numbers>
 
 using namespace War3Map;
 using namespace War3Map::Modules;
@@ -72,6 +74,7 @@ private slots:
     void CapturedFlightHeightAndCircleFieldsKeepRawPlacements();
     void UnitsStandOnTheDisplayedGroundWhateverHeightIsStored();
     void DoodadsKeepStoredHeightAndScaleWithoutSurfaceMaterials();
+    void DoodadsApplyDefaultScaleAndTilt();
     void BoatsAndHoverUnitsFloatOnWaterLikeTheGame();
     void SelectionCircleBatchCachesNativeTextureAndKeepsDisplayHeightSeparate();
     void SelectionOutlineUsesRendererEdges();
@@ -203,6 +206,82 @@ void WorldAssetBrowserTests::CapturedFlightHeightAndCircleFieldsKeepRawPlacement
     project.objectDocuments_[0].reset(); project.nativeObjectDocuments_[0] = std::make_unique<ObjectData::NativeObjectDocument>(std::move(*native.value));
     const auto nativePreview = CapturePlacementPreview(project, ObjectData::ObjectType::Unit, units.units.front(), 0);
     QVERIFY(nativePreview); QCOMPARE(nativePreview->position[2], 500.0f); QCOMPARE(document.Units()->units.front().position[2],25.0f);
+}
+void WorldAssetBrowserTests::DoodadsApplyDefaultScaleAndTilt() {
+    // 游戏显示装饰物：大小 = 摆放缩放 × 物编默认缩放（小于 0.01 按 1）；俯仰、横滚上限为负是固定角度，非负时随地面倾斜。
+    QtProject::EditorProject project;
+    const auto install = [&](ObjectData::ObjectType type, const std::string& text) {
+        auto parsed = ObjectData::LniObjectCodec(type).Parse(std::as_bytes(std::span(text.data(), text.size())));
+        if (!parsed.document) return false;
+        auto& target = project.objectDocuments_[static_cast<std::size_t>(type)];
+        target.reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
+        return target != nullptr;
+    };
+    QVERIFY(install(ObjectData::ObjectType::Doodad,
+        "[d001]\ndfil=\"Rock.mdl\"\nddes=0.25\n[d002]\ndfil=\"Beam.mdl\"\nddes=5\n[d003]\ndfil=\"Small.mdl\"\nddes=0.001\n"
+        "[d004]\ndfil=\"Pillar.mdl\"\ndmap=-1.55\n[d005]\ndfil=\"Torch.mdl\"\ndmar=-0.5\n"
+        "[d006]\ndfil=\"Slope.mdl\"\ndmap=5\ndmar=5\n[d007]\ndfil=\"Limited.mdl\"\ndmap=0.1\ndmar=0.1\n"));
+    QVERIFY(install(ObjectData::ObjectType::Destructable, "[b001]\nbfil=\"Tree.mdl\"\nbmap=-0.25\n"));
+    const auto capture = [&](const std::string& rawcode, float angle, const WorldPlacementGround& ground) {
+        MapData::DoodadPlacements doodads;
+        auto placement = std::get<MapData::DoodadPlacement>(MakeNewPlacement(
+            rawcode[0] == 'd' ? ObjectData::ObjectType::Doodad : ObjectData::ObjectType::Destructable, rawcode, 0, {0, 0, 900}));
+        placement.scale = {3, 4, 2}; placement.rotation = angle;
+        doodads.doodads.push_back(std::move(placement));
+        const auto encoded = doodads.Serialize();
+        const std::vector<MapArchiveMember> members{{"war3map.doo", *encoded.value}};
+        auto result = CaptureWorldPlacements(project, MapDocument::FromMembers(members), std::nullopt, ground);
+        return result.requests.size() == 1 ? result.requests.front() : Render::ModelInstanceRequest{};
+    };
+    const auto flat = FlatGround(364);
+    const WorldPlacementGround level{&flat};
+    const auto near = [](float a, double b) { return std::abs(a - b) < 1e-4; };
+
+    QCOMPARE(capture("d001", 0, level).scale, (std::array<float, 3>{0.75f, 1.0f, 0.5f}));
+    QCOMPARE(capture("d002", 0, level).scale, (std::array<float, 3>{15, 20, 10}));
+    QCOMPARE(capture("d003", 0, level).scale, (std::array<float, 3>{3, 4, 2}));
+    QCOMPARE(capture("b001", 0, level).scale, (std::array<float, 3>{3, 4, 2}));
+    QCOMPARE(capture("d001", 0, level).tilt, (std::array<float, 3>{}));
+    // 拖放预览与落下后的显示同一大小。
+    MapData::PlacementTransform fresh; fresh.rawcode = "d002"; fresh.scale = {1, 1, 1};
+    const auto preview = CapturePlacementPreview(project, ObjectData::ObjectType::Doodad, fresh, 0);
+    QVERIFY(preview); QCOMPARE(preview->scale, (std::array<float, 3>{5, 5, 5}));
+
+    // 固定俯仰：立着的模型朝自己的朝向倒下（局部 Z 轴落到朝向上），缩放仍沿世界轴。
+    for (const float angle : {0.0f, 1.2f}) {
+        const auto pillar = capture("d004", angle, level);
+        QVERIFY(near(pillar.tilt[0], 0) && near(pillar.tilt[1], 1.55) && near(pillar.tilt[2], 0));
+        const auto matrix = Render::ModelInstanceTransform(pillar);
+        QVERIFY(near(matrix[2], 3 * std::sin(1.55) * std::cos(angle)));
+        QVERIFY(near(matrix[6], 4 * std::sin(1.55) * std::sin(angle)));
+        QVERIFY(near(matrix[10], 2 * std::cos(1.55)));
+        QCOMPARE(matrix[11], 900.0f);
+    }
+    // 固定横滚：局部 Y 轴抬起。可破坏物用自己的字段。
+    const auto torch = capture("d005", 0, level);
+    QVERIFY(near(torch.tilt[1], 0) && near(torch.tilt[2], 0.5));
+    QVERIFY(near(Render::ModelInstanceTransform(torch)[9], 2 * std::sin(0.5)));
+    QVERIFY(near(capture("b001", 0, level).tilt[1], 0.25));
+
+    // 向 +X 升高的坡面：不论朝哪边，局部 Z 轴都贴着坡面法线；上限较小时只倾斜到上限。
+    auto slope = FlatGround(0);
+    for (auto& vertex : slope.vertices) vertex.position[2] = vertex.position[0] * 0.5f;
+    slope.minimum[2] = -32; slope.maximum[2] = 32;
+    const WorldPlacementGround hill{&slope};
+    const double length = std::sqrt(1.25);
+    for (const float angle : {0.0f, 0.7f, 2.0f, -2.5f}) {
+        const auto rock = capture("d006", angle, hill);
+        const auto matrix = Render::ModelInstanceTransform(rock);
+        QVERIFY(near(matrix[2], 3 * -0.5 / length) && near(matrix[6], 0) && near(matrix[10], 2 / length));
+        QCOMPARE(rock.position, (std::array<float, 3>{0, 0, 900}));
+    }
+    QVERIFY(near(capture("d006", 0, hill).tilt[1], -std::atan(0.5)));
+    QVERIFY(near(capture("d007", 0, hill).tilt[1], -0.1) && near(capture("d007", 0, hill).tilt[2], 0));
+    QVERIFY(near(std::abs(capture("d007", std::numbers::pi_v<float> / 2, hill).tilt[2]), 0.1));
+    QCOMPARE(capture("d006", 0, level).tilt, (std::array<float, 3>{}));
+    // 移到平地后重算。
+    auto moved = capture("d006", 0, hill);
+    QCOMPARE(WorldPlacementTilt(moved, level), (std::array<float, 3>{}));
 }
 void WorldAssetBrowserTests::DoodadsKeepStoredHeightAndScaleWithoutSurfaceMaterials() {
     // 装饰物与可破坏物按摆放文件里的 z 与缩放画（游戏同样如此），不像单位那样贴地；地图没有 WarVK 材质表时也一样。

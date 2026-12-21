@@ -20,6 +20,7 @@
 #include <bit>
 #include <cctype>
 #include <map>
+#include <numbers>
 #include <optional>
 
 namespace War3Map::Modules {
@@ -420,6 +421,42 @@ std::array<float, 3> WorldPlacementDisplayPosition(const Render::ModelInstanceRe
     return result;
 }
 
+std::array<float, 3> WorldPlacementTilt(const Render::ModelInstanceRequest& request, const WorldPlacementGround& ground) {
+    if (!request.groundTilt) return {};
+    using Vector = std::array<double, 3>;
+    const auto cross = [](const Vector& a, const Vector& b) {
+        return Vector{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+    };
+    const auto normalized = [](Vector value) {
+        const auto length = std::hypot(value[0], value[1], value[2]);
+        for (auto& axis : value) axis /= length;
+        return value;
+    };
+    const double radius = std::abs(request.groundTilt->radius) < 1e-6f ? 50.0 : request.groundTilt->radius;
+    const double angle = request.angle, quarter = std::numbers::pi / 4;
+    const auto sample = [&](double direction, double distance) {
+        const double x = request.position[0] + std::cos(direction) * distance, y = request.position[1] + std::sin(direction) * distance;
+        const auto height = ground.terrain ? MapData::SampleGroundHeight(*ground.terrain, x, y) : std::nullopt;
+        return Vector{x, y, height && std::isfinite(*height) ? *height : 0.0}; // 地图外的地面高度是 0。
+    };
+    const auto back = sample(angle, -radius), right = sample(angle - quarter, radius), left = sample(angle + quarter, radius);
+    const auto up = normalized(cross({right[0] - back[0], right[1] - back[1], right[2] - back[2]},
+        {left[0] - back[0], left[1] - back[1], left[2] - back[2]}));
+    const auto side = normalized(cross(up, {std::cos(angle), std::sin(angle), 0}));
+    const auto forward = cross(side, up);
+    // 上限为负时两个比较都落到“取绝对值”，也就是固定角度。
+    const auto limited = [](double value, double limit) { return -limit > value ? -limit : value > limit ? limit : value; };
+    const std::array<double, 3> tilt{std::remainder(std::atan2(forward[1], forward[0]) - angle, 2 * std::numbers::pi),
+        limited(std::asin(std::clamp(-forward[2], -1.0, 1.0)), request.groundTilt->maxPitch),
+        limited(std::atan2(side[2], up[2]), request.groundTilt->maxRoll)};
+    std::array<float, 3> result{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        if (!std::isfinite(tilt[i])) return {};
+        if (std::abs(tilt[i]) > 1e-6) result[i] = static_cast<float>(tilt[i]);
+    }
+    return result;
+}
+
 namespace {
 std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields& fields, ObjectType type,
     const MapData::PlacementTransform& placement, std::int32_t owner, std::int32_t teamColor, std::int32_t variationIndex,
@@ -454,7 +491,23 @@ std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields
     } else if (doodad) request.tint = fields.Tint({"vertr", "dvr1"}, {"vertg", "dvg1"}, {"vertb", "dvb1"});
     if ((doodad || destructable) && !helper && ground.surfaceMaterials)
         request.surfaceMaterial = ground.surfaceMaterials->Find(placement.rawcode);
-    // 只有单位与物品按类型缩放并贴地；装饰物与可破坏物用摆放文件里的 z 与缩放（游戏同样如此），有没有材质表都一样。
+    // 只有单位与物品贴地；装饰物与可破坏物用摆放文件里的 z（游戏同样如此），有没有材质表都一样。
+    if (doodad) {
+        // 游戏把物编的默认缩放乘在摆放缩放上（可破坏物没有这个字段）；小于 0.01 时按 1。
+        if (const auto scale = static_cast<float>(fields.Value({"defscale", "ddes"}, 1)); std::isfinite(scale) && scale >= 0.01f)
+            for (auto& axis : request.scale) axis *= scale;
+    }
+    if ((doodad || destructable) && !helper) {
+        Render::ModelGroundTilt limits;
+        limits.maxPitch = static_cast<float>(doodad ? fields.Value({"maxpitch", "dmap"}, 0) : fields.Value({"maxpitch", "bmap"}, 0));
+        limits.maxRoll = static_cast<float>(doodad ? fields.Value({"maxroll", "dmar"}, 0) : fields.Value({"maxroll", "bmar"}, 0));
+        limits.radius = static_cast<float>(doodad ? fields.Value({"visradius", "dvis"}, 0) : fields.Value({"radius", "brad"}, 0));
+        if ((limits.maxPitch != 0 || limits.maxRoll != 0) && std::isfinite(limits.maxPitch) && std::isfinite(limits.maxRoll)
+            && std::isfinite(limits.radius)) {
+            request.groundTilt = limits;
+            request.tilt = WorldPlacementTilt(request, ground);
+        }
+    }
     if (!doodad && !destructable) {
         const auto scale = unit ? fields.Value({"modelscale", "usca"}, 1) : fields.Value({"scale", "isca"}, 1);
         for (auto& axis : request.scale) axis = static_cast<float>(axis * std::clamp(scale, 0.01, 100.0));

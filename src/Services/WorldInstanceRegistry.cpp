@@ -249,7 +249,7 @@ Result<Render::AnimationInstanceDelta> WorldInstanceRegistry::DeltaTo(const Worl
             return std::all_of(values.begin(), values.end(), [](float value) { return std::isfinite(value); });
         };
         if (old.model.position != spec.model.position || old.model.angle != spec.model.angle || old.model.scale != spec.model.scale
-            || !std::isfinite(spec.model.angle) || !finite(spec.model.position) || !finite(spec.model.scale)) {
+            || old.model.tilt != spec.model.tilt || !finite(spec.model.tilt) || !std::isfinite(spec.model.angle) || !finite(spec.model.position) || !finite(spec.model.scale)) {
             const auto transform = Render::ModelInstanceTransform(spec.model);
             if (transform != Render::ModelInstanceTransform(old.model)) edit.transform = transform;
         }

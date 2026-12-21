@@ -254,6 +254,7 @@ QString WorldThumbnailCache::Request(Render::ModelInstanceRequest request, int p
     Field(identity, QByteArray::number(state_->binding.generation)); Field(identity, QByteArray::number(state_->binding.revision));
     Field(identity, state_->sourceKey.toLatin1()); Field(identity, VariantKey(request).toLatin1());
     for (auto scale : request.scale) Field(identity, QByteArray::number(scale, 'g', 9));
+    for (auto tilt : request.tilt) Field(identity, QByteArray::number(tilt, 'g', 9));
     for (auto tint : request.tint) Field(identity, QByteArray::number(tint, 'g', 9));
     Field(identity, QByteArray::number(pixels)); Field(identity, "Stand:0:0"); const auto key = Digest(identity);
     if ((state_->activeKey == key && state_->activeSerial == state_->serial)

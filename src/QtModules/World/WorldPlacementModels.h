@@ -125,6 +125,11 @@ struct WorldBuildingSplatCapture {
     const Render::ModelInstanceRequest& request, const std::array<float, 3>& rawPosition,
     const WorldPlacementGround& ground = {});
 
+// 按 position 和 angle 处的地面算出倾斜（朝向修正、俯仰、横滚）；没有 groundTilt 时全 0。
+// 与游戏相同：取身后与左右前方三点的地面得到坡面，再把俯仰、横滚限制到物编上限；没有地形时按平地。
+[[nodiscard]] std::array<float, 3> WorldPlacementTilt(
+    const Render::ModelInstanceRequest& request, const WorldPlacementGround& ground);
+
 // 单位的移动类型（umvt/movetp，例如 foot、horse、fly、hover、float、amph）；rawcode 不是单位时为空。
 [[nodiscard]] std::optional<std::string> WorldUnitMovementType(const QtProject::EditorProject& project, const std::string& rawcode);
 

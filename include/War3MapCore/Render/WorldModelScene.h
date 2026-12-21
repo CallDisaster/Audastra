@@ -55,12 +55,20 @@ struct ModelSurfaceMaterial {
 inline constexpr War3RenderModelSurfaceV2 kNoModelSurface{WAR3_RENDER_MODEL_NO_TEXTURE, WAR3_RENDER_MODEL_NO_TEXTURE,
     WAR3_RENDER_MODEL_NO_TEXTURE, WAR3_RENDER_MODEL_NO_TEXTURE, WAR3_RENDER_MODEL_NO_TEXTURE,
     1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 256.0f, 1.0f, {1.0f, 1.0f}, 1.0f};
+// 装饰物与可破坏物的倾斜上限（弧度，物编 maxPitch/maxRoll）：非负时随地面倾斜、不超过它；负数固定成它的绝对值。
+struct ModelGroundTilt {
+    float maxPitch = 0, maxRoll = 0;
+    float radius = 0; // 取地面坡度的半径（visRadius/radius）；0 按 50。
+};
+
 struct ModelInstanceRequest {
     std::string modelPath;          // 含 .mdx 扩展名的虚拟路径
     std::string replaceableTexture; // 替换贴图 ID ≥ 3（树木等）使用的贴图路径；空则该层按白色
     std::uint32_t teamColor = 0;    // 队伍色/光晕编号 0..15
     std::array<float, 3> position{};
     float angle = 0;                // 绕 Z 轴，弧度
+    std::array<float, 3> tilt{};    // 朝向修正、俯仰、横滚，弧度；先横滚、再俯仰、最后朝向。由 groundTilt 算出，全 0 为直立
+    std::optional<ModelGroundTilt> groundTilt; // 有倾斜字段的类型；宿主移动它或地形改变后据此重算 tilt
     std::array<float, 3> scale{1, 1, 1};
     std::array<float, 3> tint{1, 1, 1};
     bool previewGhost = false;      // 编辑器临时实例：独立材质变体，使用半透明混合；不写地图。
@@ -330,7 +338,7 @@ struct ModelTextureCandidate {
 
 constexpr std::uint32_t kBakedInstance = UINT32_MAX;
 
-// 行主序 3×4 实例变换（平移 × 世界轴缩放 × 绕 Z 旋转，与游戏一致），与场景构建一致；供拖动等局部更新复用。
+// 行主序 3×4 实例变换（平移 × 世界轴缩放 × 朝向 × 倾斜，与游戏一致），与场景构建一致；供拖动等局部更新复用。
 [[nodiscard]] std::array<float, 12> ModelInstanceTransform(const ModelInstanceRequest& request);
 
 // 摆放变化后原位重排实例（移动、删除、增加已载入的模型变体），不重新读取模型与贴图。
