@@ -31,6 +31,7 @@
 #include "War3MapCore/Services/PluginSaveValidators.h"
 #include "War3MapCore/Services/ObjectCommands.h"
 #include "War3MapCore/Services/SkinObjectSync.h"
+#include "War3MapCore/ObjectData/SkinObjectCatalog.h"
 #include "War3MapCore/Trigger/TriggerVariableReference.h"
 
 #include <QFile>
