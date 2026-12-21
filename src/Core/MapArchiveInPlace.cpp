@@ -1,6 +1,9 @@
 #include "MapBackupStorage.h"
 
 #include <exception>
+#include <optional>
+#include <system_error>
+#include <thread>
 
 namespace War3Map {
 using namespace BackupStorage;
@@ -227,9 +230,11 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
     if (!key.Succeeded() || !key.value) return Forward<InPlaceSaveResult>(key.diagnostics);
     const auto suffix = UniqueSuffix();
     const auto temporary = directory / (L"." + stem + L".saving-" + suffix + extension);
-    auto written = WriteCandidate(temporary, replacements, removals, false);
-    if (!written.Succeeded() || !written.value) return Forward<InPlaceSaveResult>(std::move(written.diagnostics));
-    const auto discardTemporary = [&temporary] { DeleteFileW(WindowsApiPath(temporary).c_str()); };
+    // 只删除本次写成的临时文件；写新图失败时由写出函数自己清理。
+    bool temporaryWritten = false;
+    const auto discardTemporary = [&temporary, &temporaryWritten] {
+        if (temporaryWritten) DeleteFileW(WindowsApiPath(temporary).c_str());
+    };
 
     const auto backup = backupDirectory / (L"forge-map-" + std::wstring(key.value->begin(), key.value->end()) + L"-" + suffix + extension);
     const auto receipt = indexDirectory / (backup.filename().wstring() + L".json");
@@ -252,7 +257,37 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
         discardTemporary();
         return Fail<InPlaceSaveResult>("BACKUP_WRITE_FAILED", "无法创建备份归属记录，地图未保存。" + FailureDetails("backup-record-create", metadataError, receipt));
     }
-    if (const auto failure = CopySource(lease.Get(), backupFile.Get())) {
+    // 复制并核对原图备份只读原图租约，写新图只读冻结的成员，互不依赖：大图同时做。
+    // 两边都完成并通过核验之后才替换原图，次序不变。
+    std::optional<Win32Failure> copyFailure;
+    std::optional<Result<std::string>> backupHash;
+    const auto copyBackup = [&] {
+        copyFailure = CopySource(lease.Get(), backupFile.Get());
+        if (!copyFailure) backupHash = Sha256Handle(backupFile.Get());
+    };
+    std::exception_ptr backupException;
+    std::thread backupWorker;
+    try {
+        backupWorker = std::thread([&] {
+            try { copyBackup(); } catch (...) { backupException = std::current_exception(); }
+        });
+    } catch (const std::system_error&) {} // 起不了线程时写完新图再备份
+    auto written = [&] {
+        struct Join { std::thread& worker; ~Join() { if (worker.joinable()) worker.join(); } } join{backupWorker};
+        return WriteCandidate(temporary, replacements, removals, false);
+    }();
+    if (!written.Succeeded() || !written.value) {
+        discardBackup();
+        return Forward<InPlaceSaveResult>(std::move(written.diagnostics));
+    }
+    temporaryWritten = true;
+    if (backupException) {
+        discardBackup();
+        discardTemporary();
+        return Fail<InPlaceSaveResult>("BACKUP_WRITE_FAILED", "复制原图备份时发生异常，地图未保存。");
+    }
+    if (!copyFailure && !backupHash) copyBackup();
+    if (const auto& failure = copyFailure) {
         discardBackup();
         discardTemporary();
         return Fail<InPlaceSaveResult>("BACKUP_WRITE_FAILED", "无法复制并刷盘原图备份，地图未保存。" + FailureDetails(failure->stage, failure->error, backup));
@@ -264,7 +299,7 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
         discardTemporary();
         return Fail<InPlaceSaveResult>("BACKUP_WRITE_FAILED", "无法核对原图备份身份，地图未保存。" + FailureDetails("backup-file-identity", code, backup));
     }
-    const auto copiedHash = Sha256Handle(backupFile.Get());
+    const auto& copiedHash = *backupHash;
     if (!copiedHash.Succeeded() || !copiedHash.value || *copiedHash.value != sourceSha256_) {
         discardBackup();
         discardTemporary();
