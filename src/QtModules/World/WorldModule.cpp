@@ -741,7 +741,8 @@ void WorldModule::Refresh() {
     WorldShadowInput shadow;
     shadow.context = ShadowContextFor(project_, sourceRaw.get(), shadowRelationMemo_);
     // 命名清单里有就照旧在这里读（内存快照，很快）；没有时界面线程上的精确捕获要整图重新散列，交给地形工作线程。
-    if (project_.archiveSession_ && sources.Succeeded() && !project_.archiveSession_->HasMember("war3map.shd"))
+    // 来源捕获失败时工作线程直接报错、不用阴影，也不必在这里读。
+    if (project_.archiveSession_ && !project_.archiveSession_->HasMember("war3map.shd"))
         shadow.readInWorker = true;
     else shadow.read.emplace(project_.ReadMapMember("war3map.shd"));
     if (War3Map::Plugins::PluginEntriesShown(War3Map::Plugins::kWarVKPluginId)) {

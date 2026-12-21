@@ -148,7 +148,8 @@ void EditorProject::RememberDisplayMembers(const MapArchiveSession& session) {
     if (!session.HasSourceCaptureLease()) return; // 没有可复用的来源证明时，每个名字都要整图核对，不预读
     ArchiveExactMemberLimits limits;
     limits.memberCount = 1;
-    for (const auto name : {std::string_view("war3map.shd"), Render::kSurfaceMaterialTablePath, MapData::kWarVKSettingsMember})
+    // 地图阴影不在这里：清单没列出它时由地形工作线程用自己的读取器读（见 WorldShadowInput::readInWorker）。
+    for (const auto name : {Render::kSurfaceMaterialTablePath, MapData::kWarVKSettingsMember})
         if (!session.HasMember(name) || name == MapData::kWarVKSettingsMember)
             (void)session.ReadExactMember(std::string(name), limits); // 失败不记，用到时照常读并给出诊断
 }
