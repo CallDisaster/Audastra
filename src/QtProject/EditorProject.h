@@ -28,6 +28,7 @@
 #include "War3MapCore/Services/MapTestScenario.h"
 #include "War3MapCore/Services/MapRuntimePackage.h"
 #include "War3MapCore/Services/MapRuntimeCatalog.h"
+#include "War3MapCore/Services/SkinObjectSync.h"
 #include "War3MapCore/Services/TerrainMinimapSaveChoice.h"
 #include "War3MapCore/Trigger/GuiConversionSnapshots.h"
 
