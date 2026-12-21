@@ -162,7 +162,8 @@ void TargetedRowsShareFullCaptureRules() {
 }
 // 两栖单位浮水用的深水阈值：取 UI/MiscData.txt [Water] DeepLevelPathing 的第一个值，读不到或无效时为空。
 void DeepWaterLevelComesFromTheGameConfiguration() {
-    const auto level = [](std::optional<std::string> text) {
+    std::optional<MapData::FlyerMapRules> flyer;
+    const auto level = [&flyer](std::optional<std::string> text) {
         Resources::ResourceResolver resolver;
         Resources::ResourceSource source;
         source.id = "fixture"; source.layer = Resources::ResourceLayer::MapImport; source.priority = Resources::ResourcePriority::MapArchive;
@@ -180,6 +181,7 @@ void DeepWaterLevelComesFromTheGameConfiguration() {
             return Result<std::vector<std::byte>>::Success({bytes.begin(), bytes.end()});
         };
         Require(resolver.AddSource(std::move(source)).Succeeded(), "deep water fixture source");
+        flyer = LoadWorldFlyerMapRules(resolver);
         return LoadWorldDeepWaterLevel(resolver);
     };
     Require(level("[Water]\r\nDeepLevel=64\r\n// DeepLevelPathing=1\r\nDeepLevelPathing=52\r\n") == 52.0f, "deep level from MiscData");
@@ -187,6 +189,13 @@ void DeepWaterLevelComesFromTheGameConfiguration() {
     Require(!level("[Water]\nDeepLevel=64\n[Other]\nDeepLevelPathing=52\n"), "key outside [Water] ignored");
     Require(!level("[Water]\nDeepLevelPathing=-3\n") && !level("[Water]\nDeepLevelPathing=deep\n"), "invalid value means unknown");
     Require(!level(std::nullopt), "missing file means unknown");
+    // 同一文件的 [FlyerMap]：两项都要有。
+    (void)level("[FlyerMap]\n// Radius\nMaximizeRadius=6\nSmoothLevels=3\n");
+    Require(flyer && *flyer == MapData::FlyerMapRules{6, 3}, "flyer map rules from MiscData");
+    (void)level("[FlyerMap]\nMaximizeRadius=6\n");
+    Require(!flyer, "incomplete flyer map rules mean unknown");
+    (void)level("[FlyerMap]\nMaximizeRadius=6\nSmoothLevels=30\n");
+    Require(!flyer, "absurd flyer map rules mean unknown");
 }
 }
 int main(int argc, char** argv) {

@@ -199,7 +199,8 @@ Result<WorldSelectionCircleFrame> BuildWorldSelectionCircleFrame(const WorldSele
         const auto center = terrain ? Render::SampleTerrainHeight(*terrain, x, y) : std::nullopt;
         float rawZ = request.position[2] - (selection.heightPreviewApproximate ? selection.flyHeightOffset : 0);
         // doo原Z可以低于当前显示地表。圈采用采样地面作近似锚点，保留更高的原Z及selZ，绝不写回地图。
-        if (center) rawZ = std::max(rawZ, *center);
+        // 飞行单位在悬崖附近会提前升高，圈仍画在它正下方的地面上。
+        if (center) rawZ = request.unitGround && request.unitGround->flying ? *center : std::max(rawZ, *center);
         bool onWater = false;
         if (selection.circleOnWater) {
             if (waterHeight) {

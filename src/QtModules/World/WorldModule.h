@@ -706,6 +706,7 @@ private:
     std::uint64_t modelGeneration_ = 0; // 模型线程运行期间又换代时，结束后按此补一次加载
     std::shared_ptr<const MapData::TerrainGridSnapshot> terrain_;
     std::optional<float> waterSurfaceOffset_, deepWaterLevel_; // 与 terrain_ 同时发布，单位浮水用
+    std::shared_ptr<const MapData::FlyerHeightMap> flyers_;    // 同上，飞行单位用
     std::shared_ptr<const Render::SurfaceMaterialTable> surfaceMaterials_; // 地图 WarVK 材质表；仅 WarVK 入口显示时读取
     std::string skyModelPath_; // 地图 WarVK 设置的天空模型；仅 WarVK 入口显示时读取，空为不显示
     bool warvkLighting_ = false;

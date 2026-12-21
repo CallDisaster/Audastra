@@ -235,21 +235,34 @@ Result<Resources::ResourceReadResult> WithReadProvenance(Result<std::vector<std:
 Result<std::string> BlightTexturePath(Resources::ResourceResolver& resolver, std::uint8_t mainTileset);
 } // namespace
 
-std::optional<float> LoadWorldDeepWaterLevel(Resources::ResourceResolver& resolver) {
+namespace {
+// UI/MiscData.txt 里一节的一项数值（节名、键名小写）：取第一个能读懂的值，与游戏一致。
+std::optional<float> MiscDataNumber(Resources::ResourceResolver& resolver, std::string_view wantedSection, std::string_view wantedKey) {
     auto data = resolver.Read("UI\\MiscData.txt");
     if (!data.Succeeded() || data.value->bytes.size() > 4 * 1024 * 1024) return std::nullopt;
     std::string_view text(reinterpret_cast<const char*>(data.value->bytes.data()), data.value->bytes.size());
     if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
-    std::optional<float> level;
+    std::optional<float> number;
     Text::VisitProfileFields(text, [&](std::string_view section, std::string_view key, std::string_view value) {
-        if (level || section != "water" || key != "deeplevelpathing") return;
+        if (number || section != wantedSection || key != wantedKey) return;
         const auto trimmed = Text::TrimCWhitespace(value);
         float parsed = 0;
         const auto end = trimmed.data() + trimmed.size();
         if (const auto [at, error] = std::from_chars(trimmed.data(), end, parsed); error == std::errc{} && at == end
-            && std::isfinite(parsed) && parsed >= 0) level = parsed;
+            && std::isfinite(parsed) && parsed >= 0) number = parsed;
     });
-    return level;
+    return number;
+}
+} // namespace
+
+std::optional<float> LoadWorldDeepWaterLevel(Resources::ResourceResolver& resolver) {
+    return MiscDataNumber(resolver, "water", "deeplevelpathing");
+}
+
+std::optional<MapData::FlyerMapRules> LoadWorldFlyerMapRules(Resources::ResourceResolver& resolver) {
+    const auto radius = MiscDataNumber(resolver, "flyermap", "maximizeradius"), levels = MiscDataNumber(resolver, "flyermap", "smoothlevels");
+    if (!radius || !levels || *radius > 256 || *levels > 8) return std::nullopt;
+    return MapData::FlyerMapRules{static_cast<std::uint32_t>(*radius), static_cast<std::uint32_t>(*levels)};
 }
 
 namespace {

@@ -1034,7 +1034,11 @@ std::array<float, 3> ModelGroundTiltAngles(const ModelGroundTilt& limits, const 
         const auto height = groundHeight ? groundHeight(x, y) : std::nullopt;
         return Vector{x, y, height && std::isfinite(*height) ? *height : 0.0}; // 地图外的地面高度是 0。
     };
-    const auto back = sample(angle, -radius), right = sample(angle - quarter, radius), left = sample(angle + quarter, radius);
+    auto back = sample(angle, -radius), right = sample(angle - quarter, radius), left = sample(angle + quarter, radius);
+    if (limits.maxDrop > 0) {
+        const double highest = std::max({back[2], right[2], left[2]});
+        for (auto* point : {&back, &right, &left}) if (highest - (*point)[2] >= limits.maxDrop) (*point)[2] = highest;
+    }
     const auto up = normalized(cross({right[0] - back[0], right[1] - back[1], right[2] - back[2]},
         {left[0] - back[0], left[1] - back[1], left[2] - back[2]}));
     const auto side = normalized(cross(up, {std::cos(angle), std::sin(angle), 0}));

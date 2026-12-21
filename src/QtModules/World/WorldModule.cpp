@@ -663,7 +663,7 @@ void WorldModule::Refresh() {
         pendingCamera_ = viewport_->SaveCamera(); pendingCameraMap_ = shownMap_;
     }
     shownMap_.clear();
-    terrain_.reset(); waterSurfaceOffset_.reset(); deepWaterLevel_.reset(); surfaceMaterials_.reset(); skyModelPath_.clear();
+    terrain_.reset(); waterSurfaceOffset_.reset(); deepWaterLevel_.reset(); flyers_.reset(); surfaceMaterials_.reset(); skyModelPath_.clear();
     if (skyLayer_) skyLayer_->Clear();
     terrainHeightRules_.reset();
     rawTerrain_.reset();
@@ -804,6 +804,7 @@ void WorldModule::Refresh() {
         }
         terrain_ = result->value->terrain;
         waterSurfaceOffset_ = result->value->waterSurfaceOffset; deepWaterLevel_ = result->value->deepWaterLevel;
+        flyers_ = result->value->flyers;
         terrainHeightRules_ = result->value->heightRules;
         rawTerrain_ = sourceRaw ? sourceRaw : result->value->rawTerrain;
         if (!viewport_->SetPickingTerrain(terrain_, mesh.stride, displayRevision)) {
@@ -1689,6 +1690,7 @@ bool WorldModule::PresentTerrainRender(WorldTerrainLoaded& loaded, bool preview,
     terrain_ = loaded.terrain;
     groundUnlitForWarVK_ = ground && loaded.unlitGround;
     waterSurfaceOffset_ = loaded.waterSurfaceOffset; deepWaterLevel_ = loaded.deepWaterLevel;
+    flyers_ = loaded.flyers;
     terrainHeightRules_ = loaded.heightRules;
     // 拖动预览与正式提交都把新悬崖层和地面一起显示；地面隐藏的悬崖格不会出现空洞。
     if (layered) cliffLayer_->Show(*loaded.cliffLayer);

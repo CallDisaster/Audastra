@@ -75,6 +75,7 @@ private slots:
     void UnitsStandOnTheDisplayedGroundWhateverHeightIsStored();
     void DoodadsKeepStoredHeightAndScaleWithoutSurfaceMaterials();
     void DoodadsApplyDefaultScaleAndTilt();
+    void UnitsFollowTheirSamplePointsAndTiltLimits();
     void BoatsAndHoverUnitsFloatOnWaterLikeTheGame();
     void SelectionCircleBatchCachesNativeTextureAndKeepsDisplayHeightSeparate();
     void SelectionOutlineUsesRendererEdges();
@@ -282,6 +283,53 @@ void WorldAssetBrowserTests::DoodadsApplyDefaultScaleAndTilt() {
     // 移到平地后重算。
     auto moved = capture("d006", 0, hill);
     QCOMPARE(WorldPlacementTilt(moved, level), (std::array<float, 3>{}));
+}
+void WorldAssetBrowserTests::UnitsFollowTheirSamplePointsAndTiltLimits() {
+    // 单位按物编的取样点数、半径取地面高度，随坡面倾斜到物编上限（角度）；规则本身的数值见 UnitGroundHeightTests。
+    QtProject::EditorProject project; QVERIFY(InstallObjects(project));
+    const std::string lni = "[hfoo]\numdl=\"Foot.mdl\"\n[U010]\n_parent=\"hfoo\"\numdl=\"Foot.mdl\"\n[U011]\n_parent=\"hfoo\"\numdl=\"Cart.mdl\"\nuept=3\nuerd=90\numxp=45\numxr=10\n"
+        "[U012]\n_parent=\"hfoo\"\numdl=\"Tower.mdl\"\nuept=4\nuerd=64\nubdg=1\n[U013]\n_parent=\"hfoo\"\numdl=\"Bird.mdl\"\numvt=\"fly\"\numvh=200\nuept=2\nuerd=50\n"
+        "[U014]\n_parent=\"hfoo\"\numdl=\"Foot.mdl\"\numxp=10\numxr=10\n";
+    auto parsed = ObjectData::LniObjectCodec(ObjectData::ObjectType::Unit).Parse(std::as_bytes(std::span(lni.data(), lni.size())));
+    QVERIFY(parsed.Succeeded()); project.objectDocuments_[0].reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
+    // 向 +X 升高、坡度 0.5 的 8×8 格地面。
+    MapData::TerrainGridSnapshot slope;
+    slope.header.width = slope.header.height = 9; slope.header.offset = {-512, -512};
+    for (int y = 0; y < 9; ++y) for (int x = 0; x < 9; ++x) {
+        MapData::TerrainVertex vertex;
+        vertex.position = {-512.0f + 128 * x, -512.0f + 128 * y, (-512.0f + 128 * x) * 0.5f};
+        slope.vertices.push_back(vertex);
+    }
+    WorldPlacementGround ground{&slope};
+    ground.flyers = MapData::FlyerHeightMap::Build(slope, std::nullopt, {0, 0}); QVERIFY(ground.flyers);
+    const auto capture = [&](const std::string& rawcode, float angle, const WorldPlacementGround& where) {
+        MapData::PlacementTransform placement; placement.rawcode = rawcode; placement.position = {100, 0, -999}; placement.rotation = angle; placement.scale = {1, 1, 1};
+        return CapturePlacementPreview(project, ObjectData::ObjectType::Unit, placement, 0, nullptr, where).value_or(Render::ModelInstanceRequest{});
+    };
+    const auto near = [](float a, double b) { return std::abs(a - b) < 0.02; };
+    const auto foot = capture("U010", 0, ground);
+    QVERIFY(foot.unitGround && foot.unitGround->points == 1 && !foot.groundTilt); QVERIFY(near(foot.position[2], 50));
+    QCOMPARE(foot.tilt, (std::array<float, 3>{}));
+    // 三点偏前；俯仰到坡面的角度（上限 45 度），转 90 度以后变成横滚，只到 10 度。
+    const double forward = 90 * (std::sqrt(2.0) - 1) / 3 * 0.5, degree = std::numbers::pi / 180;
+    const auto cart = capture("U011", 0, ground);
+    QVERIFY(near(cart.position[2], 50 + forward) && near(cart.tilt[1], -std::atan(0.5)) && near(cart.tilt[2], 0));
+    const auto side = capture("U011", std::numbers::pi_v<float> / 2, ground);
+    QVERIFY(near(side.position[2], 50) && near(std::abs(side.tilt[2]), 10 * degree) && near(side.tilt[1], 0));
+    QVERIFY(near(capture("U014", 0, ground).tilt[1], -10 * degree));
+    // 建筑取四点里最高的；飞行单位站在飞行高度图上，再加飞行高度。
+    QVERIFY(near(capture("U012", 0, ground).position[2], (100 + 64) * 0.5));
+    const auto bird = capture("U013", 0, ground);
+    QVERIFY(bird.unitGround && bird.unitGround->flying);
+    QCOMPARE(bird.position[2], ground.flyers->Sample(100, 0) + 200);
+    // 旋转后重算：朝反方向时三点的重心也反过来。
+    auto turned = cart; turned.angle = std::numbers::pi_v<float>;
+    QVERIFY(near(WorldPlacementDisplayPosition(turned, {100, 0, 0}, ground)[2], 50 - forward));
+    // 平地上不倾斜，高度就是地面。
+    const auto flat = FlatGround(364);
+    MapData::PlacementTransform level; level.rawcode = "U011"; level.scale = {1, 1, 1};
+    const auto still = CapturePlacementPreview(project, ObjectData::ObjectType::Unit, level, 0, nullptr, WorldPlacementGround{&flat});
+    QVERIFY(still); QCOMPARE(still->position[2], 364.0f); QVERIFY(near(still->tilt[1], 0) && near(still->tilt[2], 0));
 }
 void WorldAssetBrowserTests::DoodadsKeepStoredHeightAndScaleWithoutSurfaceMaterials() {
     // 装饰物与可破坏物按摆放文件里的 z 与缩放画（游戏同样如此），不像单位那样贴地；地图没有 WarVK 材质表时也一样。

@@ -1,4 +1,5 @@
 #pragma once
+#include "War3MapCore/MapData/UnitGroundHeight.h"
 
 #include "War3MapCore/RenderPluginV2.h"
 #include "War3MapCore/RenderPluginStaticSamplers.h"
@@ -55,10 +56,11 @@ struct ModelSurfaceMaterial {
 inline constexpr War3RenderModelSurfaceV2 kNoModelSurface{WAR3_RENDER_MODEL_NO_TEXTURE, WAR3_RENDER_MODEL_NO_TEXTURE,
     WAR3_RENDER_MODEL_NO_TEXTURE, WAR3_RENDER_MODEL_NO_TEXTURE, WAR3_RENDER_MODEL_NO_TEXTURE,
     1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 256.0f, 1.0f, {1.0f, 1.0f}, 1.0f};
-// 装饰物与可破坏物的倾斜上限（弧度，物编 maxPitch/maxRoll）：非负时随地面倾斜、不超过它；负数固定成它的绝对值。
+// 倾斜上限（弧度，物编 maxPitch/maxRoll）：非负时随地面倾斜、不超过它；负数固定成它的绝对值。
 struct ModelGroundTilt {
     float maxPitch = 0, maxRoll = 0;
-    float radius = 0; // 取地面坡度的半径（visRadius/radius）；0 按 50。
+    float radius = 0; // 取地面坡度的半径（装饰物 visRadius、可破坏物 radius、单位 elevRad）；0 按 50。
+    float maxDrop = 0; // 大于 0 时，比三点中最高的低这么多以上的点按最高点算（单位：2.5 倍半径，脚悬在崖外时不会翻下去）
 };
 
 struct ModelInstanceRequest {
@@ -68,6 +70,7 @@ struct ModelInstanceRequest {
     std::array<float, 3> position{};
     float angle = 0;                // 绕 Z 轴，弧度
     std::array<float, 3> tilt{};    // 朝向修正、俯仰、横滚，弧度；先横滚、再俯仰、最后朝向。由 groundTilt 算出，全 0 为直立
+    std::optional<MapData::UnitGroundRule> unitGround; // 单位怎样取脚下的地面高度；其它物体为空
     std::optional<ModelGroundTilt> groundTilt; // 有倾斜字段的类型；宿主移动它或地形改变后据此重算 tilt
     std::array<float, 3> scale{1, 1, 1};
     std::array<float, 3> tint{1, 1, 1};

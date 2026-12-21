@@ -3193,8 +3193,11 @@ void EditorProjectTests::WalkableDestructableOriginalWorkerRejectsBeforeWrite_da
             const auto name = QString("walkable-original-%1-%2").arg(scenario).arg(inPlace ? "in-place" : "save-as").toUtf8();
             QTest::newRow(name.constData()) << QString::fromLatin1(scenario) << inPlace << QString::fromLatin1(code);
         };
-        for (const auto* scenario : {"other-field", "path-empty", "path-underscore", "path-none"})
-            add(scenario, "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED");
+        add("other-field", "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED");
+        // 通行图清空的桥没有占地；这张样图的通行数据里还留着桥的占地，对不上，照样不写。
+        // 通行数据也没有占地时能保存，见 TerrainNativeObjectSaveTests。
+        for (const auto* scenario : {"path-empty", "path-underscore", "path-none"})
+            add(scenario, "TERRAIN_PATHING_SOURCE_UNEXPLAINED");
         add("parent-with-fields", "TERRAIN_NATIVE_OBJECT_INHERITANCE");
         for (const auto* scenario : {"walkable-wire-real", "walkable-value-two"})
             add(scenario, "TERRAIN_NATIVE_OBJECT_WALKABLE_TYPE");

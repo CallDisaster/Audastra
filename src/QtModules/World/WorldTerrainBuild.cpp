@@ -123,6 +123,7 @@ void Surface(WorldTerrainLoaded& loaded, WorldTerrainCache& cache, std::shared_p
     }
     loaded.waterSurfaceOffset = cache.water ? std::optional<float>(cache.water->heightOffset) : std::nullopt;
     loaded.deepWaterLevel = cache.deepWaterLevel;
+    if (cache.flyerRules && loaded.terrain) loaded.flyers = MapData::FlyerHeightMap::Build(*loaded.terrain, loaded.waterSurfaceOffset, *cache.flyerRules);
     if (groundChanged || cliffsChanged) {
         cache.names = {};
         if (auto names = LoadWorldTerrainNames(cache.reader->Resolver(), header); names.Succeeded())
@@ -312,6 +313,7 @@ Result<WorldTerrainLoaded> LoadWorldTerrain(std::span<const std::byte> bytes, co
         if (auto names = LoadWorldTerrainNames(resolver, loaded.terrain->header); names.Succeeded())
             created->names = std::move(*names.value);
         created->deepWaterLevel = LoadWorldDeepWaterLevel(resolver);
+        created->flyerRules = LoadWorldFlyerMapRules(resolver);
         Surface(loaded, *created, nullptr, nullptr, blightPolicy, representation, unlitGround);
         if (const auto current = created->reader->VerifyCurrentSource(); !current.Succeeded())
             return {std::nullopt, current.diagnostics};

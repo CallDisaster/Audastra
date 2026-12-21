@@ -15,6 +15,7 @@
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <algorithm>
+#include <numbers>
 #include <charconv>
 #include <cmath>
 #include <bit>
@@ -386,6 +387,18 @@ void UnitPresentation(const ObjectFields& fields, Render::ModelInstanceRequest& 
         }
     }
     request.selection = display;
+    MapData::UnitGroundRule rule;
+    rule.points = static_cast<std::uint8_t>(std::clamp(fields.Value({"elevpts", "uept"}, 1), 0.0, 255.0));
+    if (const auto radius = static_cast<float>(fields.Value({"elevrad", "uerd"}, 50)); std::isfinite(radius)) rule.radius = radius;
+    rule.structure = fields.Value({"isbldg", "ubdg"}, 0) != 0;
+    rule.flying = movement && *movement == "fly";
+    request.unitGround = rule;
+    // 单位随坡面倾斜的上限在物编里是角度；取样半径就是上面的 elevRad。
+    constexpr float degree = std::numbers::pi_v<float> / 180;
+    Render::ModelGroundTilt limits{static_cast<float>(fields.Value({"maxpitch", "umxp"}, 0)) * degree,
+        static_cast<float>(fields.Value({"maxroll", "umxr"}, 0)) * degree, rule.radius, rule.radius * 2.5f};
+    if ((std::abs(limits.maxPitch) >= 0.001f || std::abs(limits.maxRoll) >= 0.001f) && std::isfinite(limits.maxPitch)
+        && std::isfinite(limits.maxRoll)) request.groundTilt = limits;
     // 游戏按移动类型落地：船（float）和悬浮（hover）在有水处取地面与水面的高者，
     // 两栖（amph）只在深水里浮上水面，其余站在地面上。
     request.groundAnchor = movement && (*movement == "float" || *movement == "hover") ? Render::ModelGroundAnchor::GroundOrWater
@@ -428,7 +441,8 @@ std::array<float, 3> WorldPlacementDisplayPosition(const Render::ModelInstanceRe
     using Render::ModelGroundAnchor;
     auto result = rawPosition;
     if (request.groundAnchor != ModelGroundAnchor::Stored && ground.terrain)
-        if (auto height = MapData::SampleGroundHeight(*ground.terrain, rawPosition[0], rawPosition[1]); height && std::isfinite(*height)) {
+        if (auto height = MapData::UnitGroundHeight(request.unitGround.value_or(MapData::UnitGroundRule{}), *ground.terrain,
+                ground.flyers.get(), rawPosition[0], rawPosition[1], request.angle); height && std::isfinite(*height)) {
             if (request.groundAnchor == ModelGroundAnchor::GroundOrWater || request.groundAnchor == ModelGroundAnchor::GroundOrDeepWater)
                 if (const auto water = WorldPlacementWaterSurface(ground, rawPosition[0], rawPosition[1],
                         request.groundAnchor == ModelGroundAnchor::GroundOrDeepWater); water && *water > *height)
@@ -442,9 +456,13 @@ std::array<float, 3> WorldPlacementDisplayPosition(const Render::ModelInstanceRe
 
 std::array<float, 3> WorldPlacementTilt(const Render::ModelInstanceRequest& request, const WorldPlacementGround& ground) {
     if (!request.groundTilt) return {};
-    return Render::ModelGroundTiltAngles(*request.groundTilt, request.position, request.angle, [&](double x, double y) {
-        return ground.terrain ? MapData::SampleGroundHeight(*ground.terrain, x, y) : std::nullopt;
-    });
+    return Render::ModelGroundTiltAngles(*request.groundTilt, request.position, request.angle,
+        [&](double x, double y) -> std::optional<float> {
+            if (!ground.terrain) return std::nullopt;
+            if (!request.unitGround) return MapData::SampleGroundHeight(*ground.terrain, x, y);
+            if (request.unitGround->flying && ground.flyers) return ground.flyers->Sample(x, y);
+            return MapData::SampleTileGroundHeight(*ground.terrain, x, y);
+        });
 }
 
 namespace {
@@ -499,6 +517,7 @@ std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields
         // 单位按移动类型落地（UnitPresentation 已设定），物品站在地面上；原 Z 仍留在地图里。
         if (!unit) request.groundAnchor = Render::ModelGroundAnchor::Ground;
         request.position = WorldPlacementDisplayPosition(request, request.position, ground);
+        if (unit) request.tilt = WorldPlacementTilt(request, ground);
     }
     return request;
 }

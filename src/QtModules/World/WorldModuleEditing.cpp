@@ -115,6 +115,7 @@ std::vector<std::array<float, 12>> PreviewTransforms(const std::vector<Render::M
                 request.position = WorldPlacementDisplayPosition(request, raw, ground);
             }
         } else request.position = WorldPlacementDisplayPosition(request, *hover, ground);
+        request.tilt = WorldPlacementTilt(request, ground);
         transforms.push_back(Render::ModelInstanceTransform(request));
     }
     return transforms;
@@ -408,8 +409,9 @@ void WorldModule::RotateSelection(double x, double y) {
         const auto request = static_cast<std::uint32_t>(found - placementIds_.begin());
         const auto instance = InstanceOfRequest(request);
         if (!instance || request >= requests_.size()) continue;
-        auto preview = requests_[request]; preview.position = WorldPlacementDisplayPosition(preview, move.position, PlacementGround());
-        if (move.rotation) preview.angle = *move.rotation;
+        auto preview = requests_[request];
+        if (move.rotation) preview.angle = *move.rotation; // 单位取地面高度的几个点跟着朝向转，先定朝向再算高度。
+        preview.position = WorldPlacementDisplayPosition(preview, move.position, PlacementGround());
         preview.tilt = WorldPlacementTilt(preview, PlacementGround());
         const auto transform = Render::ModelInstanceTransform(preview);
         std::copy(transform.begin(), transform.end(), scene_->instances[*instance].transform);

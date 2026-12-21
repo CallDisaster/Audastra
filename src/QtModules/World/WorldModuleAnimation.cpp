@@ -1389,7 +1389,7 @@ Result<WorldModelDiagnosticsCapture> WorldModule::CaptureModelDiagnosticsView() 
 }
 
 WorldPlacementGround WorldModule::PlacementGround() const {
-    return {terrain_.get(), waterSurfaceOffset_, deepWaterLevel_, surfaceMaterials_};
+    return {terrain_.get(), waterSurfaceOffset_, deepWaterLevel_, surfaceMaterials_, flyers_};
 }
 std::shared_ptr<const WorldResourceReader> WorldModule::VerifiedTerrainReader() const {
     if (!terrainCache_ || !terrainCache_->reader) return nullptr;
