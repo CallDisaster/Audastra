@@ -213,6 +213,34 @@ Fixture BridgeOriginalFixture() {
     return fixture;
 }
 
+// 第 3 版物编（新版编辑器保存的）：一组字段时与第 2 版同样读取；多组字段含义不唯一，仍拒绝。
+void Version3TablesReadLikeVersion2() {
+    Bytes empty(12);
+    Put32(empty, 0, 3);
+    const auto parsed = NativeObjectCodec(ObjectType::Destructable).Parse(empty);
+    const auto* native = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
+    Require(parsed.Succeeded() && native, "空的第3版表能读");
+    auto document = *native;
+    Check(document.AddOriginalObject("S001"));
+    Modification(document, "S001", "X001", NativeValueType::Int32, std::int32_t{0});
+    Fixture fixture;
+    fixture.SetNative(document);
+    Accepted(fixture.Validate({"S001"}), "第3版里的walkable覆盖同样生效");
+    Fixture blocked;
+    auto walkable = *native;
+    Check(walkable.AddOriginalObject("S002"));
+    Modification(walkable, "S002", "X001", NativeValueType::Int32, std::int32_t{1});
+    blocked.SetNative(walkable);
+    Fixture classic;
+    classic.SetNative(Original("S002", "X001", NativeValueType::Int32, std::int32_t{1}));
+    Require(blocked.Validate().Succeeded() == classic.Validate().Succeeded()
+        && blocked.Validate({"S001"}).Succeeded() == classic.Validate({"S001"}).Succeeded(), "两种版本的结论相同");
+    // 头 12 字节之后是第一个物体：原编号、新编号、字段组数。
+    auto& bytes = fixture.sources[kW3b].bytes;
+    Put32(bytes, 16, 2);
+    Require(!fixture.Validate({"S001"}).Succeeded(), "多组字段仍拒绝");
+}
+
 void TypedOriginalAndMetadataIdentity() {
     for (const std::string field : {"X001", "Ab9z"}) {
         Fixture fixture;
@@ -1601,6 +1629,7 @@ void SpecialDoodadFieldsDoNotBorrowOrdinaryPoseRules() {
 
 int main() {
     try {
+        Version3TablesReadLikeVersion2();
         TypedOriginalAndMetadataIdentity();
         StandardAndSingleParentContext();
         WalkableValuesAndWireTypes();

@@ -318,6 +318,19 @@ void RealMetadataAndAbilityInheritance() {
     Fixture fixture;
     std::vector<MemberReplacement> output{{"war3map.w3u", UnitOverride(NativeValueType::Int32, std::int32_t{0})}};
     Require(fixture.Capture(output)->MarkerCount() == 3, "实际单位覆盖isbldg=0移除商店图标");
+    {
+        // 新版编辑器保存的第 3 版单位表：同一个覆盖，同样的结果。
+        const Bytes header{std::byte{3}, std::byte{}, std::byte{}, std::byte{}, std::byte{}, std::byte{}, std::byte{}, std::byte{},
+            std::byte{}, std::byte{}, std::byte{}, std::byte{}};
+        const auto parsed = NativeObjectCodec(ObjectType::Unit).Parse(header);
+        const auto* empty = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
+        Require(parsed.Succeeded() && empty, "空的第3版单位表能读");
+        auto version3 = *empty;
+        Check(version3.AddOriginalObject("S001"));
+        Check(version3.AddModification({ObjectType::Unit, "S001"}, {"p001"}, NativeValueType::Int32, std::int32_t{0}));
+        const std::vector<MemberReplacement> v3Output{{"war3map.w3u", Take(NativeObjectCodec(ObjectType::Unit).Serialize(version3))}};
+        Require(fixture.Capture(v3Output)->MarkerCount() == 3, "第3版单位覆盖isbldg=0同样移除商店图标");
+    }
     auto race = Take(NativeObjectDocument::CreateEmpty(ObjectType::Unit));
     Check(race.AddOriginalObject("S001"));
     Check(race.AddModification({ObjectType::Unit, "S001"}, {"p002"}, NativeValueType::String, std::string{"human"}));

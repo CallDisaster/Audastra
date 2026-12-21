@@ -235,9 +235,8 @@ std::unique_ptr<NativeObjectDocument> Native(Context& context, std::string_view 
     auto parsed = NativeObjectCodec(type).Parse(file.bytes);
     if (!parsed.Succeeded() || !parsed.document) throw Failure{std::move(parsed.diagnostics)};
     auto* native = dynamic_cast<NativeObjectDocument*>(parsed.document.get());
-    if (!native || !native->IsStructurallySafe()
-        || (native->Version() != 2 && !(type == ObjectType::Unit && native->Version() == 1)))
-        Fail("TERRAIN_MMP_OBJECT_LAYOUT", "MMP只解释完整经典v2及已支持的单位v1原生物编：" + std::string(name));
+    if (!native || !native->Supports(NativeObjectOperation::PreserveSource))
+        Fail("TERRAIN_MMP_OBJECT_LAYOUT", "MMP只解释完整的v2、单组v3及已支持的单位v1原生物编：" + std::string(name));
     if (std::any_of(parsed.diagnostics.begin(), parsed.diagnostics.end(), [](const auto& diagnostic) {
         return diagnostic.code == "native-object-id-duplicate" || diagnostic.code == "native-modification-duplicate";
     })) Fail("TERRAIN_MMP_OBJECT_LAYOUT", "MMP不从重复对象或字段地址中猜测获胜记录：" + std::string(name));

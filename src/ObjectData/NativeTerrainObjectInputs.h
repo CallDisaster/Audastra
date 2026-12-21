@@ -176,9 +176,9 @@ inline std::unique_ptr<CodecDocument> Native(const ArchiveExactMember& source, O
     auto parsed = NativeObjectCodec(type).Parse(source.bytes);
     if (!parsed.Succeeded() || !parsed.document) throw Failure{std::move(parsed.diagnostics)};
     const auto* document = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
-    if (!document || !document->IsStructurallySafe() || !document->Supports(NativeObjectOperation::EditExistingValue)
-        || document->Version() != 2)
-        Fail("TERRAIN_NATIVE_OBJECT_DOCUMENT", source.name + "不属于可唯一读取wire类型的完整经典v2对象表。");
+    // 第 2 版，或每个物体只有一组字段的第 3 版：两者读出来的记录含义相同。
+    if (!document || !document->Supports(NativeObjectOperation::EditStructure))
+        Fail("TERRAIN_NATIVE_OBJECT_DOCUMENT", source.name + "不属于可唯一读取wire类型的完整v2或单组v3对象表。");
     return std::move(parsed.document);
 }
 using ObjectIndex = std::map<std::string_view, const ObjectRecord*, std::less<>>;
@@ -194,7 +194,7 @@ inline ObjectIndex Index(const NativeObjectDocument* document) {
 }
 inline bool HasUnsupportedParentRecord(const ObjectIndex& index, std::string_view rawcode) {
     const auto parent = index.find(rawcode);
-    // Native()已要求完整、无歧义的经典v2；codec只为Custom设置parentRawcode。
+    // Native()已要求完整、无歧义的v2或单组v3；codec只为Custom设置parentRawcode。
     // 空Original没有modifier，不能改变标准父的字段；任一实际字段仍未解释。
     return parent != index.end()
         && (parent->second->parentRawcode.has_value() || !parent->second->modifications.empty());
