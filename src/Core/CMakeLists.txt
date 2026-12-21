@@ -16,6 +16,7 @@ add_library(War3MapCore STATIC
     Services/ClassicLuaMapSources.cpp
     Services/MapTestService.cpp
     Services/MapTestWorkspace.cpp
+    Services/MapTestCopyRegistry.cpp
     Services/LuaTestMailboxSession.cpp
     Services/RuntimeTestSession.cpp
     Services/WarVKLiveLink.cpp

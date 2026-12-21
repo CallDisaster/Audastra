@@ -371,6 +371,7 @@ private:
     [[nodiscard]] QJsonObject WarVKLiveLinkStatusJson() const;
     // 只准备的联动测试留着的副本目录：联动结束或下一次测试开始时按目录租约清理。
     void ReleaseLiveLinkPreparedFiles();
+    void SweepLeftoverMapTestCopies();
     // 上一次只准备的联动测试，游戏还连着时返回原因（新测试会断开它）；否则为空。
     [[nodiscard]] QString LiveLinkPreparedBusy() const;
     // Agent 进游戏测试：map_test_start / map_test_stop / map_test_eval（MapTestAgentActions.cpp）。

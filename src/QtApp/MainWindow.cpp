@@ -220,6 +220,8 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
         LoadGameRootFromSettings();
         SetupAgentWorkspace();
         SetupProductServices();
+        // 启动忙完再清理以前留下的测试副本，不和打开地图抢磁盘。
+        QTimer::singleShot(20000, this, &MainWindow::SweepLeftoverMapTestCopies);
     }
     phase.reset();
     UpdateBreadcrumb();

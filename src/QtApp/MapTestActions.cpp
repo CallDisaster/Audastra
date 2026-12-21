@@ -12,6 +12,7 @@
 
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/HLua/Test.h"
+#include "War3MapCore/Services/MapTestCopyRegistry.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
 #include "War3MapCore/Script/MapTestToolchain.h"
 #include "War3MapCore/Feedback/RunLog.h"
@@ -57,6 +58,28 @@ QString TestStage(std::string_view stage) {
 }
 
 void MainWindow::TestMap() { (void)StartMapTest(true); }
+
+void MainWindow::SweepLeftoverMapTestCopies() {
+    // 上次编辑器先于游戏关掉时留下的测试副本。只删登记过、没人用、内容没变的；在后台做，不碰没有登记的旧副本。
+    const std::vector<std::filesystem::path> directories{
+        std::filesystem::path(QDir(QtCommon::InstallationRoot()).filePath(QStringLiteral("test-maps")).toStdWString()),
+        std::filesystem::path(QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+            .filePath(QStringLiteral("test-maps")).toStdWString())};
+    auto* worker = QThread::create([directories] {
+        Services::MapTestCopySweep total;
+        for (const auto& directory : directories) {
+            const auto swept = Services::SweepMapTestCopies(directory);
+            total.removedRuns += swept.removedRuns; total.removedFiles += swept.removedFiles;
+            total.removedBytes += swept.removedBytes; total.inUse += swept.inUse; total.changed += swept.changed;
+        }
+        if (total.removedFiles || total.changed)
+            War3Map::RunLog::Info("测试", "清理以前留下的测试副本：删除 " + std::to_string(total.removedFiles) + " 个文件（"
+                + std::to_string(total.removedBytes / (1024 * 1024)) + " MB）；还在使用 " + std::to_string(total.inUse)
+                + " 份，内容有变化而保留 " + std::to_string(total.changed) + " 份");
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start(QThread::LowestPriority);
+}
 
 QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLiveLinkPreparedTest* prepareOnly) {
     // 界面启动时弹出说明；助手调用时只返回原因，不出现需要点击的窗口。
@@ -116,8 +139,23 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
             return installed;
         return QDir(QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("test-maps")));
     }();
+    SweepLeftoverMapTestCopies();
     const auto runName = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto runDirectory = testRoot.filePath(runName);
+    // 登记本轮副本的身份和用着它的进程：编辑器在游戏结束前关掉时，下次启动或测试时在后台清理。
+    const std::filesystem::path copyRegistry(testRoot.absolutePath().toStdWString());
+    const auto registerCopies = [copyRegistry, runName, runPath = std::filesystem::path(runDirectory.toStdWString())](
+        Services::MapTestCopyKind kind, const std::filesystem::path& gameMapCopy, const std::vector<std::uint32_t>& processIds) {
+        Services::MapTestCopyRegistration registration;
+        registration.kind = kind;
+        registration.roots.push_back(runPath);
+        if (!gameMapCopy.empty()) registration.roots.push_back(gameMapCopy.parent_path());
+        registration.processes.push_back(Services::CurrentMapTestProcess());
+        for (const auto id : processIds) registration.processes.push_back(Services::DescribeMapTestProcess(id));
+        const auto registered = Services::RegisterMapTestCopies(copyRegistry, runName.toStdString(), registration);
+        if (!registered.Succeeded() && !registered.diagnostics.empty())
+            War3Map::RunLog::Warning("测试", registered.diagnostics.front().message);
+    };
     std::error_code directoryError;
     if (!QDir().mkpath(testRoot.absolutePath())
         || !std::filesystem::create_directory(std::filesystem::path(runDirectory.toStdWString()), directoryError)) {
@@ -368,6 +406,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         for (const auto& file : prepared.legacyPluginFiles)
             prepareOnly->launcherNeeds << tr("旧平台插件 %1").arg(QString::fromStdWString(file.path.filename().wstring()));
         liveLinkPreparedFiles_ = *workspace.value;
+        registerCopies(Services::MapTestCopyKind::Prepared, {}, {});
         // 上一局的清理定时器认的是自己的租约：清掉旧租约，它不会把这次的联动当成自己那局结束掉。
         mapTestLease_.reset();
         StartWarVKLiveLink(std::move(liveLink->pipeName), omittedObjects);
@@ -398,6 +437,12 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
         statusLiveLink_->hide();
     }
     mapTestRunName_ = runName; mapTestCaptures_ = 0; mapTestGameShotRetryAt_ = 0;
+    std::filesystem::path gameMapCopy;
+    if (mapTestLease_)
+        if (const auto state = mapTestLease_->InspectRetainedState(); state.Succeeded()) gameMapCopy = state.value->gameMapCopy;
+    const auto registeredProcesses = std::make_shared<std::vector<std::uint32_t>>(
+        mapTestLease_ ? mapTestLease_->ProcessIds() : std::vector<std::uint32_t>{});
+    registerCopies(Services::MapTestCopyKind::Test, gameMapCopy, *registeredProcesses);
     PublishEvent(War3Map::Plugins::EventId::kTestStarted,
         {War3Map::Plugins::EventField::Text("run", runName.toStdString()),
             War3Map::Plugins::EventField::Text("map", War3Map::IO::PathUtf8(artifact.value->testMap)),
@@ -438,14 +483,22 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     cleanup->setInterval(2000);
     const auto lease = mapTestLease_;
     const auto files = *workspace.value;
-    connect(cleanup, &QTimer::timeout, this, [this, cleanup, lease, files, interactive, runName] {
-        if (lease && lease->IsActive()) return;
+    connect(cleanup, &QTimer::timeout, this, [this, cleanup, lease, files, interactive, runName, copyRegistry, registerCopies, gameMapCopy,
+        registeredProcesses] {
+        if (lease && lease->IsActive()) {
+            // 启动器随后才起游戏进程：进程换了就补记，免得编辑器先关掉以后，下次启动把还在玩的那局的副本当成没人用。
+            if (auto ids = lease->ProcessIds(); !ids.empty() && ids != *registeredProcesses) {
+                *registeredProcesses = std::move(ids);
+                registerCopies(Services::MapTestCopyKind::Test, gameMapCopy, *registeredProcesses);
+            }
+            return;
+        }
         cleanup->stop();
         PublishEvent(War3Map::Plugins::EventId::kTestFinished, {War3Map::Plugins::EventField::Text("run", runName.toStdString())});
         // 清理绑定创建时的目录/文件身份，新增或变化的内容保留，不按路径递归删除。
         // 大地图的身份/SHA 核验不能在 GUI 线程执行；关闭窗口时工作线程仍只持有自己的租约。
         const auto result = std::make_shared<War3Map::Status>();
-        auto* worker = QThread::create([files, lease, result] {
+        auto* worker = QThread::create([files, lease, result, copyRegistry, run = runName.toStdString()] {
             try {
                 // 运行日志：各进程退出码与启动器回执（装了哪些模块、失败在哪一步）。
                 if (lease) {
@@ -466,6 +519,9 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                 if (!unknownTree) {
                     const auto ownFiles = files->Cleanup(true);
                     result->diagnostics.insert(result->diagnostics.end(), ownFiles.diagnostics.begin(), ownFiles.diagnostics.end());
+                    std::error_code gone;
+                    if (ownFiles.Succeeded() && !std::filesystem::exists(files->Root(), gone))
+                        Services::ForgetMapTestCopies(copyRegistry, run);
                 }
             } catch (...) {
                 *result = War3Map::Status::Failure("Map.Test", "MAP_TEST_CLEANUP_EXCEPTION",
