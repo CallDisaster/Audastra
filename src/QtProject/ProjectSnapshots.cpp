@@ -137,7 +137,8 @@ std::string EditorProject::ProjectFingerprint() const {
     return ProjectFingerprint(imports);
 }
 
-std::string EditorProject::ProjectFingerprint(std::span<const std::string> importSha256) const {
+std::string EditorProject::ProjectFingerprint(std::span<const std::string> importSha256,
+    const Trigger::EncodedTriggerDocument* encodedTriggers) const {
     if (importSha256.size() != pendingImports_.size()) return {};
     for (const auto& sha : importSha256) {
         if (sha.size() != 64 || !std::all_of(sha.begin(), sha.end(), [](char value) {
@@ -146,11 +147,24 @@ std::string EditorProject::ProjectFingerprint(std::span<const std::string> impor
     }
     QCryptographicHash hash(QCryptographicHash::Sha256);
     const auto add = [&hash](const std::string& text) { hash.addData(QByteArray::fromStdString(text)); hash.addData(QByteArrayView("\0", 1)); };
-    for (const auto& document : objectDocuments_) add(document ? document->DocumentFingerprint() : "absent");
-    if (triggerDocument_ && uiCatalog_) {
-        const auto encoded = Trigger::WtgWctCodec{}.Serialize(*triggerDocument_, *uiCatalog_);
-        if (!encoded.Succeeded() || !encoded.value) return {};
-        hash.addData(Array(encoded.value->wtg)); hash.addData(Array(encoded.value->wct));
+    std::array<std::string, kObjectTypeCount> objects;
+    Result<Trigger::EncodedTriggerDocument> encoded;
+    const bool triggers = triggerDocument_ && uiCatalog_;
+    ParallelForIndex(kObjectTypeCount + 1, [&](std::size_t task) {
+        if (task == 0) {
+            if (triggers && !encodedTriggers) encoded = Trigger::WtgWctCodec{}.Serialize(*triggerDocument_, *uiCatalog_);
+        } else {
+            const auto& document = objectDocuments_[task - 1];
+            objects[task - 1] = document ? document->DocumentFingerprint() : "absent";
+        }
+    });
+    for (const auto& fingerprint : objects) add(fingerprint);
+    if (triggers) {
+        if (!encodedTriggers) {
+            if (!encoded.Succeeded() || !encoded.value) return {};
+            encodedTriggers = &*encoded.value;
+        }
+        hash.addData(Array(encodedTriggers->wtg)); hash.addData(Array(encodedTriggers->wct));
     }
     add("gui-conversion-snapshots:" + (triggerDocument_ && uiCatalog_
         ? guiConversionSnapshots_.ActiveFingerprint(*triggerDocument_, *uiCatalog_) : std::string{}));

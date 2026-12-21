@@ -3,6 +3,8 @@
 #include "WorldViewport.h"
 #include "WorldAnimationPlayer.h"
 #include "WorldFrameRecorder.h"
+#include "ProjectSaveJob.h"
+#include "../QtCommon/DiagnosticTimings.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include <QApplication>
 #include <QCheckBox>
@@ -189,6 +191,12 @@ bool MainWindow::EnableWorldMeasurement(const QString& directory, int background
                     recorder->Stop(QStringLiteral("后台隔离测量结束，非可见验收"));
                     if (!saveAfter) { QCoreApplication::quit(); return; }
                     // 停在世界页走一次与 Ctrl+S 相同的原地保存（没有修改也重建），再留 8 秒让保存后的刷新发生完。
+                    // 先单独量一次恢复副本的准备（界面线程部分），内容不写出。
+                    {
+                        War3Map::QtCommon::DiagnosticTimingScope timing("measurement-recovery-snapshot");
+                        (void)project_->PrepareProjectSave(std::filesystem::path(
+                            QDir::temp().filePath(QStringLiteral("audastra-measurement.forge")).toStdWString()), true, std::nullopt);
+                    }
                     bool saved = false;
                     {
                         project_->rebuildUnchangedMap_ = true;

@@ -3,6 +3,8 @@
 #include "ProjectDocumentHistory.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Parallel.h"
+#include "../QtCommon/DiagnosticTimings.h"
 #include "War3MapCore/Services/TerrainPathingSave.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
@@ -19,6 +21,7 @@
 
 #include <exception>
 #include <algorithm>
+#include <array>
 
 namespace War3Map::QtProject {
 namespace {
@@ -93,6 +96,19 @@ Result<std::unique_ptr<ProjectSaveJob>> EditorProject::PrepareProjectSave(
             job->overlays_.push_back({std::move(name), std::move(payload)});
             return true;
         };
+        // 物编与触发器各自序列化，只读、互不相关：分给各核同时算，结果仍按原顺序写入工程。
+        std::array<Result<std::vector<std::byte>>, kObjectTypeCount> objectBytes;
+        Result<Trigger::EncodedTriggerDocument> triggerBytes;
+        {
+            QtCommon::DiagnosticTimingScope serializeTiming("project-save-serialize");
+            ParallelForIndex(kObjectTypeCount + 1, [&](std::size_t task) {
+                if (task == 0) {
+                    if (triggerDocument_ && uiCatalog_) triggerBytes = Trigger::WtgWctCodec{}.Serialize(*triggerDocument_, *uiCatalog_);
+                } else if (const auto& document = objectDocuments_[task - 1]) {
+                    objectBytes[task - 1] = ObjectData::LniObjectCodec(document->Type()).Serialize(*document);
+                }
+            });
+        }
         QJsonArray objectCloneSources;
         for (std::size_t index = 0; index < objectDocuments_.size(); ++index) {
             const auto& document = objectDocuments_[index];
@@ -138,7 +154,7 @@ Result<std::unique_ptr<ProjectSaveJob>> EditorProject::PrepareProjectSave(
                     job->nativeBaselines_.push_back(std::move(baseline));
                 }
             }
-            auto serialized = ObjectData::LniObjectCodec(document->Type()).Serialize(*document);
+            auto& serialized = objectBytes[index];
             if (!serialized.Succeeded() || !serialized.value) return fail(tr("物编文档不能完整保存"));
             if (!append("overlay/table/" + std::string(ObjectData::LniFileName(document->Type())), std::move(*serialized.value)))
                 return fail(tr("工程超过容量限制"));
@@ -146,10 +162,9 @@ Result<std::unique_ptr<ProjectSaveJob>> EditorProject::PrepareProjectSave(
         if (!objectCloneSources.isEmpty()) job->manifest_["objectCloneSources"] = objectCloneSources;
         if (triggerDocument_) {
             if (!uiCatalog_) return fail(tr("触发器定义不可用"));
-            auto encoded = Trigger::WtgWctCodec{}.Serialize(*triggerDocument_, *uiCatalog_);
-            if (!encoded.Succeeded() || !encoded.value) return fail(tr("触发器未通过结构检查"));
-            if (!append("overlay/map/war3map.wtg", std::move(encoded.value->wtg))
-                || !append("overlay/map/war3map.wct", std::move(encoded.value->wct))) return fail(tr("工程超过容量限制"));
+            if (!triggerBytes.Succeeded() || !triggerBytes.value) return fail(tr("触发器未通过结构检查"));
+            if (!append("overlay/map/war3map.wtg", triggerBytes.value->wtg)
+                || !append("overlay/map/war3map.wct", triggerBytes.value->wct)) return fail(tr("工程超过容量限制"));
             if (!guiConversionSnapshots_.Empty()) {
                 const auto source = std::string(archiveSession_ ? "archive:" : "directory:") + job->sourceSha256_;
                 auto snapshots = guiConversionSnapshots_.Serialize(*triggerDocument_, *uiCatalog_, source);
@@ -268,7 +283,7 @@ Result<std::unique_ptr<ProjectSaveJob>> EditorProject::PrepareProjectSave(
         std::vector<std::string> importSha256;
         importSha256.reserve(job->imports_.size());
         for (const auto& entry : job->imports_) importSha256.push_back(entry.sha256);
-        job->fingerprint_ = ProjectFingerprint(importSha256);
+        job->fingerprint_ = ProjectFingerprint(importSha256, triggerBytes.value ? &*triggerBytes.value : nullptr);
         if (job->fingerprint_.empty()) return fail(tr("无法确认编辑文档指纹"));
         job->manifest_["documentFingerprint"] = Text(job->fingerprint_);
         job->options_.protectedSourcePaths.push_back(projectRoot_);

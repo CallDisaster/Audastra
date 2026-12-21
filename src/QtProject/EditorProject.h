@@ -75,6 +75,7 @@ struct SoundTables;
 } // namespace Game
 
 namespace Trigger {
+struct EncodedTriggerDocument;
 class MapObjectReferenceSnapshot;
 class TriggerDocument;
 class UiCatalog;
@@ -176,7 +177,8 @@ public:
     [[nodiscard]] std::optional<EditScopeSnapshot> CaptureMapEditScopes() const;
     [[nodiscard]] std::string ProjectFingerprint() const;
     // 保存准备阶段使用 CaptureEditScopes 已冻结的导入 SHA，避免再次读盘产生混合身份。
-    [[nodiscard]] std::string ProjectFingerprint(std::span<const std::string> importSha256) const;
+    [[nodiscard]] std::string ProjectFingerprint(std::span<const std::string> importSha256,
+        const Trigger::EncodedTriggerDocument* encodedTriggers = nullptr) const;
 
     // 不依赖任何窗口的编辑修订生命周期；保存输出验证成功后才提交地图基线。
     void ResetEditTracking();
