@@ -10,8 +10,11 @@
 #include "War3MapCore/Trigger/TriggerGraphEditing.h"
 #include "War3MapCore/Workspace.h"
 
+#include <QThreadPool>
 #include <QUndoStack>
+#include <algorithm>
 #include <limits>
+#include <memory>
 #include <utility>
 
 namespace War3Map::QtProject {
@@ -62,7 +65,13 @@ bool TriggerSourceMissing(const EditorProject& project) {
 
 void EditorProject::CaptureContentChangesBaseline() {
     const auto sources = CaptureProjectObjectSources(*this);
-    // 八份文档各自复制（并放掉上一份基线），互不相关：分给各核同时做。
+    // 上一份基线整份交给后台释放：触发器和物编有几十万个小对象，析构和复制差不多久，不必让保存收尾等它。
+    if (changeTriggerBaseline_ || std::ranges::any_of(changeObjectBaselines_, [](const auto& document) { return document != nullptr; })) {
+        auto retired = std::make_shared<std::pair<decltype(changeObjectBaselines_), decltype(changeTriggerBaseline_)>>(
+            std::move(changeObjectBaselines_), std::move(changeTriggerBaseline_));
+        QThreadPool::globalInstance()->start([retired = std::move(retired)]() mutable { retired.reset(); });
+    }
+    // 八份文档各自复制，互不相关：分给各核同时做。
     ParallelForIndex(kObjectTypeCount + 1, [&](std::size_t i) {
         if (i == kObjectTypeCount)
             changeTriggerBaseline_ = triggerDocument_ ? std::make_unique<Trigger::TriggerDocument>(*triggerDocument_) : nullptr;
