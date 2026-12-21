@@ -45,14 +45,14 @@ public:
     [[nodiscard]] std::int32_t Version() const noexcept;
     [[nodiscard]] std::span<const ObjectRecord> Objects() const noexcept;
     [[nodiscard]] const ObjectRecord* FindObject(const ObjectKey& key) const noexcept;
-    // v3 在对象 ID 与字段数量之间的整数段尚无可靠语义；只暴露原值和顺序。
+    // 第 3 版在对象编号与字段数量之间的整数段，按原值和顺序给出；每个对象恰好一个时可以编辑。
     [[nodiscard]] std::optional<std::span<const std::int32_t>> Version3UnknownValues(
         const ObjectKey& object) const noexcept;
     // 只读取得实际二进制存储类型；缺对象/字段、不安全或歧义文档返回空，绝不从 Value 猜 Real/Unreal。
     [[nodiscard]] std::optional<NativeValueType> ModificationValueType(
         const ObjectKey& object, const ModificationKey& modification) const noexcept;
-    // 只读计算经典 v2 的实际 wire 大小，不序列化、不复制字段，也不从元数据猜存储类型。
-    // 不安全、非 v2 或内部存储不一致时返回空；对象大小包含十二字节对象头。
+    // 只读计算可编辑结构（第 2、3 版）的实际 wire 大小，不序列化、不复制字段，也不从元数据猜存储类型。
+    // 不安全、不能编辑结构或内部存储不一致时返回空；对象大小包含对象头。
     [[nodiscard]] std::optional<std::size_t> SerializedByteSize() const noexcept;
     [[nodiscard]] std::optional<std::size_t> ObjectSerializedByteSize(
         const ObjectKey& object) const noexcept;
@@ -149,6 +149,7 @@ private:
     std::vector<ObjectStorage> storage_;
     std::vector<Diagnostic> parseDiagnostics_;
     std::string identityConflict_;  // 第一处重复对象/字段的作者可读说明
+    std::string version3MultipleSets_;  // 第 3 版里第一个字段组数不是 1 的对象；为空表示结构解释唯一
 };
 
 class NativeObjectCodec final : public IFormatCodec {

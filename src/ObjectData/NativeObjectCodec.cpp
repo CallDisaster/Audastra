@@ -19,7 +19,10 @@ namespace {
 constexpr std::string_view kSubsystem = "ObjectData.Native";
 constexpr std::int32_t kSupportedVersion = 2;
 constexpr std::int32_t kClassicVersion1 = 1;
-constexpr std::int32_t kReadOnlyVersion3 = 3;
+constexpr std::int32_t kVersion3 = 3;
+// 第 3 版在编号与字段数量之间多一段整数。公开工具对它有两种解释（一段未知整数；或“字段组数 + 每组标志”），
+// 只有恰好一个整数时两种解释得出同一结构，此时开放编辑。新物体写 0，与新版编辑器的默认值相同。
+constexpr std::int32_t kVersion3DefaultSetFlag = 0;
 constexpr std::size_t kMaximumInputBytes = 1024ull * 1024ull * 1024ull;
 constexpr std::int32_t kMaximumObjectCount = 1'000'000;
 constexpr std::int32_t kMaximumModificationsPerObject = 1'000'000;
@@ -131,7 +134,7 @@ private:
 
 [[nodiscard]] bool AllowsUnknownEndMarkerPreservation(ObjectType type, std::int32_t version) noexcept {
     // Unit 的经典 v1/v2 使用相同字段分帧；其他 v1 类别不继承这条只读规则。
-    return version == kSupportedVersion || (version == kClassicVersion1 && type == ObjectType::Unit);
+    return version == kSupportedVersion || version == kVersion3 || (version == kClassicVersion1 && type == ObjectType::Unit);
 }
 
 [[nodiscard]] bool IsZeroId(const std::array<std::byte, 4>& id) noexcept {
@@ -377,7 +380,7 @@ const ObjectRecord* NativeObjectDocument::FindObject(const ObjectKey& key) const
 
 std::optional<std::span<const std::int32_t>> NativeObjectDocument::Version3UnknownValues(
     const ObjectKey& object) const noexcept {
-    if (version_ != kReadOnlyVersion3 || !structurallySafe_) return std::nullopt;
+    if (version_ != kVersion3 || !structurallySafe_) return std::nullopt;
     if (std::count_if(objects_.begin(), objects_.end(), [&object](const ObjectRecord& entry) {
         return entry.key == object;
     }) != 1) return std::nullopt;
@@ -413,11 +416,12 @@ std::optional<NativeValueType> NativeObjectDocument::ModificationValueType(
 std::optional<std::size_t> NativeObjectDocument::StoredObjectSerializedByteSize(
     const ObjectStorage& object) const noexcept {
     if (object.deleted || object.publicObjectIndex >= objects_.size()
-        || !object.version3UnknownValues.empty()
+        || (version_ != kVersion3 && !object.version3UnknownValues.empty())
         || object.modifications.size() != objects_[object.publicObjectIndex].modifications.size()) {
         return std::nullopt;
     }
-    std::size_t bytes = 12; // originalId、newId、字段数量。
+    // originalId、newId、字段数量；第 3 版另有整数段的数量与内容。
+    std::size_t bytes = version_ == kVersion3 ? 16 + object.version3UnknownValues.size() * sizeof(std::int32_t) : 12;
     const auto add = [&bytes](std::size_t amount) {
         if (amount > std::numeric_limits<std::size_t>::max() - bytes) return false;
         bytes += amount;
@@ -494,17 +498,18 @@ bool NativeObjectDocument::IsEditable() const noexcept {
 bool NativeObjectDocument::Supports(NativeObjectOperation operation) const noexcept {
     if (!structurallySafe_) return false;
     const bool classicV1 = version_ == kClassicVersion1 && SupportsClassicV1ValueEdits(type_);
+    const bool structured = version_ == kSupportedVersion || (version_ == kVersion3 && version3MultipleSets_.empty());
     switch (operation) {
     case NativeObjectOperation::PreserveSource:
         // v1 Unit 未知标记只允许完整来源透传；v1 身份歧义仍由结构失败拒绝。
-        return version_ == kSupportedVersion || (classicV1 && (editable_
+        return structured || (classicV1 && (editable_
             || (AllowsUnknownEndMarkerPreservation(type_, version_) && HasUnknownEndMarkerDiagnostic(parseDiagnostics_))));
     case NativeObjectOperation::EditExistingValue:
-        return editable_ && (version_ == kSupportedVersion || classicV1);
+        return editable_ && (structured || classicV1);
     case NativeObjectOperation::EditStructure:
-        return editable_ && version_ == kSupportedVersion;
+        return editable_ && structured;
     case NativeObjectOperation::ReplaceFromTemplate:
-        // 整类替换按生成结果重写字段，会丢掉源文件里不认识的结束标记，因此仍不授权。
+        // 整类替换按生成结果重写字段，会丢掉源文件里不认识的结束标记和第 3 版的整数段，因此仍不授权。
         return editable_ && version_ == kSupportedVersion && !HasUnknownEndMarkerDiagnostic(parseDiagnostics_);
     }
     return false;
@@ -521,7 +526,8 @@ std::string NativeObjectDocument::StructureEditBlockReason() const {
         return "物编文件结构有误" + (error == parseDiagnostics_.end() ? std::string{} : "（" + error->code + "）")
             + "，只能原样保留";
     }
-    if (version_ == kReadOnlyVersion3) return "物编文件是第 3 版格式（新版编辑器保存），目前只能查看";
+    if (version_ == kVersion3 && !version3MultipleSets_.empty())
+        return "物编文件是第 3 版格式，其中 " + version3MultipleSets_ + " 带有多组字段，目前只能查看";
     if (version_ == kClassicVersion1) return "物编文件是第 1 版旧格式，只能修改已有物体的字段";
     return "物编文件版本 " + std::to_string(version_) + " 不支持新建或删除物体";
 }
@@ -842,6 +848,7 @@ Status NativeObjectDocument::AddCustomObject(
         newStorage.newId.begin());
     newStorage.publicObjectIndex = objects_.size();
     newStorage.deleted = false;
+    if (version_ == kVersion3) newStorage.version3UnknownValues = {kVersion3DefaultSetFlag};
 
     // 构建公开 ObjectRecord
     ObjectRecord publicObject;
@@ -875,6 +882,7 @@ Status NativeObjectDocument::AddOriginalObject(const std::string& rawcode) {
     stored.table = NativeObjectTable::Original;
     std::copy_n(reinterpret_cast<const std::byte*>(rawcode.data()), 4, stored.originalId.begin());
     stored.publicObjectIndex = objects_.size();
+    if (version_ == kVersion3) stored.version3UnknownValues = {kVersion3DefaultSetFlag};
     ObjectRecord record;
     record.key = key;
     record.stableId = MakeObjectStableId(key);
@@ -1123,8 +1131,8 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
     }
     const bool classicV1 = document->version_ == kClassicVersion1
         && SupportsClassicV1ValueEdits(type_);
-    const bool readOnlyV3 = document->version_ == kReadOnlyVersion3;
-    if (document->version_ != kSupportedVersion && !classicV1 && !readOnlyV3) {
+    const bool version3 = document->version_ == kVersion3;
+    if (document->version_ != kSupportedVersion && !classicV1 && !version3) {
         fail(
             "native-version-unsupported",
             "不支持的 native 对象版本 " + std::to_string(document->version_)
@@ -1137,17 +1145,12 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
     }
 
     document->structurallySafe_ = true;
-    document->editable_ = !readOnlyV3;
+    document->editable_ = true;
     if (classicV1) {
         document->parseDiagnostics_.push_back(MakeDiagnostic(DiagnosticSeverity::Warning,
             "native-v1-" + std::string(ToString(type_)) + "-read-only",
             "经典 native v1 保留来源结构；在没有额外只读限制时，仅允许修改已存在字段的值并保源写出，新增、删除、重定父及模板整类替换仍被拒绝。",
             0, sizeof(std::int32_t)));
-    }
-    if (readOnlyV3) {
-        makeReadOnly("native-v3-read-only",
-            "native v3 对象的新增整数段只读显示并保留原成员；未知语义禁止编辑或序列化。",
-            0, sizeof(std::int32_t));
     }
     // 战役原图中的 v1 Doodad 字段没有 v2 的 variation/dataIndex 两个整数。
     // v1 写出只替换已有值的源范围，不用 v2 结构重编码。
@@ -1170,7 +1173,7 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
             fail("native-object-count-invalid", "native 对象数量超出安全范围。", countOffset, sizeof(std::int32_t));
             return false;
         }
-        const std::size_t minimumObjectBytes = readOnlyV3 ? 16 : 12;
+        const std::size_t minimumObjectBytes = version3 ? 16 : 12;
         if (static_cast<std::size_t>(objectCount) > reader.Remaining() / minimumObjectBytes) {
             fail(
                 "native-object-count-exceeds-input",
@@ -1209,7 +1212,7 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
                 return false;
             }
 
-            if (readOnlyV3) {
+            if (version3) {
                 const std::size_t unknownCountOffset = reader.Position();
                 std::int32_t unknownCount = 0;
                 if (!reader.ReadInt32(unknownCount)) {
@@ -1239,6 +1242,13 @@ CodecParseResult NativeObjectCodec::Parse(std::span<const std::byte> input) cons
                         return false;
                     }
                     storedObject.version3UnknownValues.push_back(value);
+                }
+                if (unknownCount != 1 && document->version3MultipleSets_.empty()) {
+                    document->version3MultipleSets_ = IdForDiagnostic(
+                        table == NativeObjectTable::Original ? storedObject.originalId : storedObject.newId);
+                    makeReadOnly("native-v3-read-only",
+                        "物编文件是第 3 版格式，" + document->version3MultipleSets_ + " 的字段组数不是 1，结构解释不唯一；整份文件只读并原样保留。",
+                        unknownCountOffset, sizeof(std::int32_t));
                 }
             }
 
@@ -1584,6 +1594,12 @@ Result<std::vector<std::byte>> NativeObjectCodec::Serialize(
             ++actualCount;
             AppendArray(output, object.originalId);
             AppendArray(output, object.newId);
+            if (native->version_ == kVersion3) {
+                AppendInt32(output, static_cast<std::int32_t>(object.version3UnknownValues.size()));
+                for (const auto value : object.version3UnknownValues) AppendInt32(output, value);
+            } else if (!object.version3UnknownValues.empty()) {
+                return false;
+            }
             if (object.modifications.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
                 return false;
             }

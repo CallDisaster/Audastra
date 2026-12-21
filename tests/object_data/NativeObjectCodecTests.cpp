@@ -793,7 +793,7 @@ void TestVersion3ReadOnlyAcrossSevenTypes() {
             "v3 per-object unknown integers keep exact order and signed values");
         Check(document && !codec.Serialize(*document).Succeeded()
             && !document->SetModification({type, "hfoo"}, FixtureKey(type, "I001"), std::int32_t{43}).Succeeded(),
-            "v3 read-only inspection never permits native writeback");
+            "v3 with several field sets never permits native writeback");
         Check(document && !document->Supports(NativeObjectOperation::PreserveSource)
             && !document->Supports(NativeObjectOperation::EditExistingValue)
             && !document->Supports(NativeObjectOperation::EditStructure)
@@ -805,6 +805,57 @@ void TestVersion3ReadOnlyAcrossSevenTypes() {
         invalid[18] = std::byte{0xff};
         invalid[19] = std::byte{0xff};
         Check(!codec.Parse(invalid).Succeeded(), "v3 negative unknown count fails closed");
+    }
+}
+
+// 每个物体恰好一组字段的第 3 版文件：公开工具对它的结构解释一致，可以完整编辑。
+void TestVersion3SingleSetEditsStructure() {
+    for (const auto type : {ObjectType::Unit, ObjectType::Ability, ObjectType::Item, ObjectType::Buff,
+        ObjectType::Upgrade, ObjectType::Doodad, ObjectType::Destructable}) {
+        const auto object = [type](std::vector<std::byte>& bytes, std::string_view parent, std::string_view id, std::int32_t flag,
+                                std::optional<std::int32_t> value) {
+            AppendId(bytes, parent);
+            if (id.empty()) AppendZeroId(bytes); else AppendId(bytes, id);
+            AppendInt32(bytes, 1);
+            AppendInt32(bytes, flag);
+            AppendInt32(bytes, value ? 1 : 0);
+            if (!value) return;
+            AppendModificationHeader(bytes, type, "I001", NativeValueType::Int32);
+            AppendInt32(bytes, *value);
+            AppendEndMarker(bytes, {});
+        };
+        std::vector<std::byte> source;
+        AppendInt32(source, 3);
+        AppendInt32(source, 1); object(source, "hfoo", {}, 2, 42);
+        AppendInt32(source, 1); object(source, "hfoo", "H001", 7, 5);
+        NativeObjectCodec codec(type);
+        auto document = ParseOwned(codec, source);
+        Check(document && document->IsEditable() && document->Supports(NativeObjectOperation::PreserveSource)
+            && document->Supports(NativeObjectOperation::EditExistingValue)
+            && !document->Supports(NativeObjectOperation::ReplaceFromTemplate) && document->StructureEditBlockReason().empty()
+            && codec.Validate(*document).Succeeded() && codec.Serialize(*document).value == std::optional{source}
+            && document->SerializedByteSize() == std::optional<std::size_t>(source.size()),
+            "v3 with one field set per object is fully editable and round trips byte for byte");
+        if (!document) continue;
+        Check(document->SetModification({type, "hfoo"}, FixtureKey(type, "I001"), std::int32_t{43}).Succeeded()
+            && document->AddCustomObject("H002", "hfoo").Succeeded()
+            && document->AddModification({type, "H002"}, FixtureKey(type, "I001"), NativeValueType::Int32, std::int32_t{9}).Succeeded()
+            && document->CloneCustomObject({type, "H001"}, "H003").Succeeded()
+            && document->DeleteCustomObject({type, "H001"}).Succeeded(), "v3 accepts edits, new, copied and deleted objects");
+        const auto output = codec.Serialize(*document);
+        Check(output.Succeeded() && output.value && document->SerializedByteSize() == std::optional<std::size_t>(output.value->size()),
+            "v3 edited size is known without serializing");
+        if (!output.value) continue;
+        auto reopened = ParseOwned(codec, *output.value);
+        const auto flag = [&](const char* id) {
+            const auto values = reopened ? reopened->Version3UnknownValues({type, id}) : std::nullopt;
+            return values && values->size() == 1 ? (*values)[0] : -1;
+        };
+        Check(reopened && reopened->Version() == 3 && reopened->IsEditable() && reopened->OriginalObjectCount() == 1
+            && reopened->CustomObjectCount() == 2 && !reopened->FindObject({type, "H001"})
+            && flag("hfoo") == 2 && flag("H002") == 0 && flag("H003") == 7
+            && reopened->FindObject({type, "H003"})->modifications.size() == 1,
+            "v3 keeps every set flag, copies carry the flag of their source and new objects use the default");
     }
 }
 
@@ -2075,6 +2126,7 @@ int main(int argc, char** argv) {
     TestClassicV1ExistingValueEdits();
     TestClassicV1DuplicateIdentityDenied();
     TestVersion3ReadOnlyAcrossSevenTypes();
+    TestVersion3SingleSetEditsStructure();
     TestIndependentSkinMembersStayReadOnly();
     TestNativeToLniConversion();
     TestDoodadVariationLniRoundTrip();

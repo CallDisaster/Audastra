@@ -601,7 +601,7 @@ Result<std::vector<std::size_t>> PlanNativeCloneProjection(
                 if (!actualBytes) return reject("lni-native-clone-size-unknown", "无法确认实际克隆来源的 wire 大小。");
                 bytes = *actualBytes;
             } else {
-                bytes = 12;
+                bytes = nativeDocument.Version() == 3 ? 20 : 12; // 第 3 版对象头多一段整数
                 const auto* current = lniDocument.FindObject({type, source.sourceRawcode});
                 std::unordered_set<std::string> visited;
                 bool inheritsCustom = false;

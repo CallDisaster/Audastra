@@ -1,4 +1,5 @@
 #include "War3MapCore/Services/MapEditSaveService.h"
+#include "War3MapCore/Services/SkinObjectSync.h"
 #include "MapEditCodeIdentityInternal.h"
 #include "SaveProgressStage.h"
 #include "War3MapCore/Services/TerrainShadowBake.h"
@@ -413,6 +414,26 @@ Status ApplyObjectTransactions(const MapEditSaveRequest& request, const MapArchi
             return FieldFailure("SAVE_NO_OBJECT_CHANGE", "物编冻结候选与原生成员完全相同，未提交空改动。");
         replacements.push_back({names[index], {snapshot.EncodedNative().begin(), snapshot.EncodedNative().end()}});
         receipts.push_back({names[index], snapshot.OriginalSha256(), snapshot.CandidateSha256()});
+        // 新版地图的外观记录跟着删除、复制和改动走。
+        std::vector<ObjectData::ObjectRecord> before;
+        if (member.present) {
+            const auto parsed = ObjectData::NativeObjectCodec(snapshot.Type()).Parse(member.bytes);
+            const auto* native = dynamic_cast<const ObjectData::NativeObjectDocument*>(parsed.document.get());
+            if (!native) return ForwardStatus(parsed.diagnostics);
+            before.assign(native->Objects().begin(), native->Objects().end());
+        }
+        auto skin = SyncSkinObjects(source, snapshot.Type(), before, snapshot.CandidateNative().Objects(),
+            snapshot.EditedDocument().CloneSources());
+        if (!skin.Succeeded() || !skin.value) return ForwardStatus(std::move(skin.diagnostics));
+        if (*skin.value) {
+            const auto skinSource = source.ReadExactMember((*skin.value)->name);
+            if (!skinSource.Succeeded() || !skinSource.value) return ForwardStatus(skinSource.diagnostics);
+            const auto skinBefore = Sha256(skinSource.value->bytes), skinAfter = Sha256((*skin.value)->data);
+            if (!skinBefore.Succeeded() || !skinBefore.value) return ForwardStatus(skinBefore.diagnostics);
+            if (!skinAfter.Succeeded() || !skinAfter.value) return ForwardStatus(skinAfter.diagnostics);
+            receipts.push_back({(*skin.value)->name, *skinBefore.value, *skinAfter.value});
+            replacements.push_back(std::move(**skin.value));
+        }
     }
     return Status::Ok();
 }
@@ -590,9 +611,10 @@ Status PrepareScript(MapSaveTask& task, const MapArchiveSession& source,
         const ObjectData::NativeObjectCodec codec(type);
         auto parsed = codec.Parse(*bytes.value);
         auto* native = dynamic_cast<ObjectData::NativeObjectDocument*>(parsed.document.get());
-        if (native && native->Version() == 1) {
+        // 第 1、3 版只提供查询记录：字段编辑走物编事务，模板不能整类改写它们。
+        if (native && (native->Version() == 1 || (native->Version() == 3 && native->IsEditable()))) {
             const std::string expectedCode = "native-v1-" + std::string(ObjectData::ToString(type)) + "-read-only";
-            const bool recognizedReadOnly = parsed.Succeeded() && native->IsStructurallySafe()
+            const bool recognizedReadOnly = native->Version() == 3 ? parsed.Succeeded() : parsed.Succeeded() && native->IsStructurallySafe()
                 && native->Supports(ObjectData::NativeObjectOperation::EditExistingValue)
                 && !native->Supports(ObjectData::NativeObjectOperation::ReplaceFromTemplate)
                 && parsed.diagnostics.size() == 1
@@ -600,12 +622,12 @@ Status PrepareScript(MapSaveTask& task, const MapArchiveSession& source,
                 && parsed.diagnostics.front().code == expectedCode;
             if (!recognizedReadOnly) {
                 return Status::Failure("MapEdit.Save", "SAVE_OBJECT_BASELINE_UNSAFE",
-                    "源地图经典 v1 物编成员无法建立完整只读查询记录：" + member);
+                    "源地图物编成员无法建立完整只读查询记录：" + member);
             }
             const auto encoded = codec.Serialize(*native);
             if (!encoded.Succeeded() || !encoded.value || *encoded.value != *bytes.value)
                 return Status::Failure("MapEdit.Save", "SAVE_OBJECT_BASELINE_UNSAFE",
-                    "源地图经典v1物编未通过保版本原字节往返：" + member);
+                    "源地图物编未通过保版本原字节往返：" + member);
             const auto records = native->Objects();
             if (type == ObjectData::ObjectType::Unit) sources.units.assign(records.begin(), records.end());
             else if (type == ObjectData::ObjectType::Item) sources.items.assign(records.begin(), records.end());

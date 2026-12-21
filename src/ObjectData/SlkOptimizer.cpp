@@ -480,7 +480,8 @@ Result<SlkOptimizerResult> OptimizeObjectDataToSlk(const SlkOptimizerInput& inpu
         std::vector<const ObjectRecord*> customs;
         for (const auto& record : document->Objects()) if (record.parentRawcode) customs.push_back(&record);
         if (customs.empty()) continue;
-        if (!document->Supports(NativeObjectOperation::EditStructure)) {
+        // 第 3 版地图的外观字段另存在 war3mapSkin.*，只搬走一半会让物体丢名字和图标，因此整类保留。
+        if (document->Version() == 3 || !document->Supports(NativeObjectOperation::EditStructure)) {
             result.keptCustomObjects += customs.size();
             result.notes.push_back(std::string(objectFile) + " 的格式版本不支持结构修改，" + std::to_string(customs.size()) + " 个自定义物体保留在物编文件里。");
             continue;

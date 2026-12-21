@@ -29,6 +29,7 @@
 #include "War3MapCore/Services/AuxiliaryTransaction.h"
 #include "War3MapCore/Services/ObjectCatalogSources.h"
 #include "War3MapCore/Services/ObjectCommands.h"
+#include "War3MapCore/Services/SkinObjectSync.h"
 #include "War3MapCore/Trigger/TriggerVariableReference.h"
 
 #include <QFile>
@@ -505,6 +506,12 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
             return fail(QString::fromStdString(frozen.failure.code), QString::fromStdString(frozen.failure.message));
         *nextBaselines[index] = std::move(frozen.value->document);
         replaceMember(std::string(ObjectData::NativeFileName(type)), std::move(frozen.value->bytes));
+        // 新版地图的外观记录（war3mapSkin.*）跟着删除、复制和改动走。
+        auto skin = Services::SyncSkinObjects(*job->archive, type, nativeObjectDocuments_[index]->Objects(),
+            nextBaselines[index]->Objects(), objectDocuments_[index]->CloneSources());
+        AddDiagnostics(skin.diagnostics);
+        if (!skin.Succeeded() || !skin.value) return nullptr;
+        if (*skin.value) replaceMember((*skin.value)->name, std::move((*skin.value)->data));
     }
 
     auto importTable = Resources::ImportTable::CreateEmpty();

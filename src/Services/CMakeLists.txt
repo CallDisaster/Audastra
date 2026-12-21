@@ -18,6 +18,7 @@ add_library(War3MapServices STATIC
     CommandRegistry.cpp
     ProjectSearch.cpp
     RecycleBin.cpp
+    SkinObjectSync.cpp
     TriggerReplace.cpp
     NameResolution.cpp
     TriggerStringEditing.cpp
