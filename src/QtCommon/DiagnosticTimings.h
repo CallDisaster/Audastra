@@ -62,6 +62,7 @@ inline void DiagnosticTimingEvent(std::string_view event) noexcept {
 }
 class DiagnosticTimingScope {
 public:
+    // name 必须是常量字符串：这里只留引用，结束时还要用它。
     explicit DiagnosticTimingScope(std::string_view name) noexcept
         : name_(name), enabled_(DiagnosticTimingsEnabled()), gui_(RunLog::EnterGuiActivity(name)) {
         if (enabled_ && TimingDetail::IsUiThread() && TimingDetail::heartbeat.operation.empty() &&
