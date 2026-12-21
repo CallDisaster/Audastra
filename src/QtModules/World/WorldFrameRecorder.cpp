@@ -4,6 +4,7 @@
 #include "WorldAnimationPlayer.h"
 #include "WorldScreenshotEncoder.h"
 #include "War3MapCore/Render/FrameMeasurement.h"
+#include "../../QtCommon/DiagnosticTimings.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -44,6 +45,8 @@ QString Text(const std::string& value) { return QString::fromUtf8(value.data(), 
 QJsonValue Number(std::uint64_t value) { return QString::number(value); }
 QJsonValue Optional(const std::optional<std::uint64_t>& value) { return value ? Number(*value) : QJsonValue(); }
 QString FileSha(const QString& path) {
+    // 测量工具自己的开销：开始和停止各核对一次整张地图。单独命名，分析界面停顿时不算到编辑器头上。
+    QtCommon::DiagnosticTimingScope timing("measurement-map-hash");
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return {};
     constexpr qint64 maximum = 512ll * 1024 * 1024;

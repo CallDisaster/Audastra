@@ -75,6 +75,8 @@ public:
     };
     // verifiedSource只授予其已SHA验证且仍持有拒写租约的同一归档身份；新reader仍有
     // 独立租约/MPQ/解析器。路径替换、SHA或文件身份不同直接拒绝，不静默信任缓存。
+    // 不给 verifiedSource 时，进程里若还有别的读取器持有同一 SHA、同一文件的已校验租约，同样免去整图散列；
+    // 没有（都已释放、文件被替换）就照常完整校验。
     [[nodiscard]] static Result<std::unique_ptr<WorldResourceReader>> Open(const WorldTerrainSources& sources,
         const WorldResourceReader* verifiedSource = nullptr, OpenTimings* timings = nullptr);
     ~WorldResourceReader();

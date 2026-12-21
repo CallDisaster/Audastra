@@ -171,6 +171,29 @@ bool SameFile(const ReadLease& a, const ReadLease& b) noexcept {
         && first.nFileSizeHigh == second.nFileSizeHigh && first.nFileSizeLow == second.nFileSizeLow
         && CompareFileTime(&first.ftLastWriteTime, &second.ftLastWriteTime) == 0;
 }
+// 已完整校验、仍占着文件不让写的租约，按来源 SHA 登记（弱引用，不延长任何读取器的寿命）。缩略图、贴花、选中圈、天空等
+// 各自打开读取器时，只要还有一份这样的租约指着同一个文件，内容自那次校验起就没变过，不必再各散列一遍整张地图。
+struct VerifiedLeases {
+    std::mutex mutex;
+    std::vector<std::pair<std::string, std::weak_ptr<const ReadLease>>> rows;
+};
+VerifiedLeases& SharedVerifiedLeases() { static VerifiedLeases instance; return instance; }
+// fresh 须已打开：旧租约此刻还在，两份租约的占用时间相接，中间没有写入的机会。
+bool HeldByVerifiedLease(const ReadLease& fresh, const std::string& sha) {
+    auto& leases = SharedVerifiedLeases();
+    std::lock_guard lock(leases.mutex);
+    return std::any_of(leases.rows.begin(), leases.rows.end(), [&](const auto& row) {
+        if (row.first != sha) return false;
+        const auto held = row.second.lock();
+        return held && SameFile(*held, fresh);
+    });
+}
+void RememberVerifiedLease(const std::shared_ptr<const ReadLease>& lease, const std::string& sha) {
+    auto& leases = SharedVerifiedLeases();
+    std::lock_guard lock(leases.mutex);
+    std::erase_if(leases.rows, [](const auto& row) { return row.second.expired(); });
+    leases.rows.emplace_back(sha, lease);
+}
 std::uint64_t ResourceStampNs() noexcept {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -364,7 +387,7 @@ private:
 // 后台线程独占：地图只读租约 + 归档 + 导入快照 + 游戏包，按“会话导入 → 地图 → 游戏”解析。
 struct WorldResourceReader::State {
     WorldTerrainSources sources;
-    std::optional<ReadLease> lease;
+    std::shared_ptr<const ReadLease> lease;
     std::optional<Mpq::MpqArchive> archive;
     std::map<std::string, WorldAssetEntry, std::less<>> entries;
     // 地图 (listfile) 列出的成员；不在其中的成员只能按名字哈希找到（加密/优化地图常删去清单）。
@@ -609,7 +632,7 @@ Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const Wor
     Reader reader(new WorldResourceReader);
     auto& state = *reader->state_;
     state.sources = sources;
-    state.lease.emplace(sources.archivePath);
+    state.lease = std::make_shared<const ReadLease>(sources.archivePath);
     if (state.lease->handle == INVALID_HANDLE_VALUE) return fail("WORLD_ASSET_SOURCE", "地图来源无法取得只读资源租约。");
     if (sources.readOnlyArchive) {
         const auto verified = sources.readOnlyArchive->VerifySourceHandle(state.lease->handle);
@@ -627,6 +650,9 @@ Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const Wor
             return fail("WORLD_ASSET_SOURCE_CHANGED", "地图来源与已验证的只读租约不一致，请重新加载地形。");
         if (timings) timings->verifiedArchiveReused = true;
         if (DiagnosticTrace::observer.load()) DiagnosticTrace::Event("world-archive-source/verified-lease-reused");
+    } else if (HeldByVerifiedLease(*state.lease, sources.archiveSha)) {
+        if (timings) timings->verifiedArchiveReused = true;
+        if (DiagnosticTrace::observer.load()) DiagnosticTrace::Event("world-archive-source/verified-lease-shared");
     } else {
         const auto hashStarted = ResourceStampNs();
         // 整图散列：诊断记录里按这一行数次数；落在界面线程上时卡顿记录也会写明。
@@ -646,6 +672,7 @@ Result<std::unique_ptr<WorldResourceReader>> WorldResourceReader::Open(const Wor
         if (!hash.Succeeded()) return {std::nullopt, hash.diagnostics};
         if (*hash.value != sources.archiveSha) return fail("WORLD_ASSET_SOURCE_CHANGED", "地图来源已变化，请重新加载地形。");
     }
+    if (!sources.readOnlyArchive) RememberVerifiedLease(state.lease, sources.archiveSha);
     const auto archiveStarted = ResourceStampNs();
     auto archive = Mpq::MpqArchive::OpenReadOnlyHandle(state.lease->handle, sources.archivePath);
     if (timings) timings->archiveNs = ResourceStampNs() - archiveStarted;

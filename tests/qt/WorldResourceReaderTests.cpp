@@ -94,6 +94,30 @@ void VerifiedLeaseSkipsHashWithoutSharingTheReader() {
     Require(!refused.Succeeded() && refused.diagnostics.front().code == "WORLD_ASSET_SOURCE_CHANGED",
         "caller supplied expected SHA remains mandatory");
 }
+// 不传已校验读取器也只散列一次：只要还有一份已校验租约指着同一文件；全部释放后照常完整校验。
+void LiveVerifiedLeaseIsSharedAcrossIndependentOpens() {
+    QTemporaryDir directory; Require(directory.isValid(), "temporary directory");
+    const auto sources = Fixture(std::filesystem::path(directory.path().toStdWString()) / L"shared.w3x");
+    WorldResourceReader::OpenTimings timing;
+    auto first = WorldResourceReader::Open(sources, nullptr, &timing);
+    Require(first.Succeeded() && timing.hashedBytes != 0, "the first open performs the complete SHA");
+    auto second = WorldResourceReader::Open(sources, nullptr, &timing);
+    Require(second.Succeeded() && timing.verifiedArchiveReused && timing.hashedBytes == 0, "an independent open shares the live proof");
+    first.value->reset();
+    auto third = WorldResourceReader::Open(sources, nullptr, &timing);
+    Require(third.Succeeded() && timing.verifiedArchiveReused, "the proof passes on while any verified lease is alive");
+    const auto copy = sources.archivePath.parent_path() / L"copy.w3x";
+    std::filesystem::copy_file(sources.archivePath, copy);
+    auto other = sources; other.archivePath = copy;
+    const auto foreign = WorldResourceReader::Open(other, nullptr, &timing);
+    Require(foreign.Succeeded() && !timing.verifiedArchiveReused && timing.hashedBytes != 0, "identical bytes in another file are hashed again");
+    auto wrong = sources; wrong.archiveSha.assign(64, '0');
+    const auto refused = WorldResourceReader::Open(wrong);
+    Require(!refused.Succeeded() && refused.diagnostics.front().code == "WORLD_ASSET_SOURCE_CHANGED", "a different expected SHA is still checked");
+    second.value->reset(); third.value->reset();
+    const auto fresh = WorldResourceReader::Open(sources, nullptr, &timing);
+    Require(fresh.Succeeded() && !timing.verifiedArchiveReused && timing.hashedBytes != 0, "no live lease means a complete SHA again");
+}
 void ReplacementWithIdenticalBytesDoesNotReuseOldIdentity() {
     QTemporaryDir directory; Require(directory.isValid(), "temporary directory");
     const auto sources = Fixture(std::filesystem::path(directory.path().toStdWString()) / L"source.w3x");
@@ -609,6 +633,7 @@ int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     try {
         VerifiedLeaseSkipsHashWithoutSharingTheReader();
+        LiveVerifiedLeaseIsSharedAcrossIndependentOpens();
         ReplacementWithIdenticalBytesDoesNotReuseOldIdentity();
         OwnedImportsWinAndKeepAnimationProvenance();
         EmptyOwnedOverridesAndPerResourceBudgetsRemainLocal();
