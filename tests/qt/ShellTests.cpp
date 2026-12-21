@@ -1,4 +1,5 @@
 #include "Dock/DockHost.h"
+#include "../../src/QtCommon/HiddenPageRefresh.h"
 #include "Dock/FloatFrame.h"
 #include "Dock/ModuleSwitcher.h"
 #include "Dock/SideGroup.h"
@@ -158,6 +159,8 @@ private slots:
     void closingFloatKeepsTheMainPage();
     void floatPinKeepsTheWindowAboveTheEditorOnlyWhenPinned();
     void dockTargetsForFloatingWindows();
+    void idlePreparationBuildsPagesWithoutShowingThem();
+    void hiddenPagesRefreshOnceWhenShown();
     void undoFollowsCurrentModule();
     void layoutChangesRetargetUndo();
     void navigationRevealsAndGoesBack();
@@ -440,6 +443,47 @@ void ShellTests::dockTargetsForFloatingWindows() {
     // 主编辑区中部不是停靠目标：浮动窗口经常被移到主窗口上方。
     const QPoint middle = dock->mapToGlobal(QPoint(dock->width() / 3, dock->height() / 2));
     QVERIFY(!dock->DockTargetAt(middle).has_value());
+}
+
+// 空闲时提前建页：一步建控件、一步上样式和排版；不切换当前页，之后打开直接用这一份。
+void ShellTests::idlePreparationBuildsPagesWithoutShowingThem() {
+    Fixture f;
+    ShellWindow shell(f.registry, nullptr);
+    shell.resize(1200, 800);
+    shell.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&shell));
+    shell.ActivateModule("triggers");
+    DockHost* dock = shell.Dock();
+    QWidget* shown = dock->MainStack()->currentWidget();
+    const std::vector<ModuleId> order{"manager", "campaign", "missing"}; // 不可用的和没有的跳过
+    QVERIFY(!dock->IsCreated("manager"));
+    QVERIFY(dock->PrepareNextPage(order));
+    QVERIFY(dock->IsCreated("manager")); QCOMPARE(f.manager->created, 1);
+    QVERIFY(dock->PrepareNextPage(order));
+    QVERIFY(!dock->PrepareNextPage(order));
+    QCOMPARE(dock->MainStack()->currentWidget(), shown);
+    QCOMPARE(*shell.CurrentModule(), ModuleId("triggers"));
+    QVERIFY(!f.manager->widget_->isVisible()); QCOMPARE(f.campaign->created, 0);
+    shell.ActivateModule("manager");
+    QCOMPARE(f.manager->created, 1); QVERIFY(f.manager->widget_->isVisible());
+}
+
+// 看不见的页面把多次变化合成一次，显示时补上；主窗口没显示时照常立即刷新。
+void ShellTests::hiddenPagesRefreshOnceWhenShown() {
+    int refreshed = 0;
+    QWidget window;
+    auto* page = new QWidget(&window);
+    QtCommon::HiddenPageRefresh refresh([&refreshed] { ++refreshed; });
+    refresh.Request(); QCOMPARE(refreshed, 1); // 还没有页面：由模块自己决定做不做
+    refresh.Attach(page);
+    refresh.Request(); QCOMPARE(refreshed, 2); // 窗口没显示
+    window.show(); page->hide();
+    refresh.Request(); refresh.Request(); QCOMPARE(refreshed, 2);
+    page->show(); QCOMPARE(refreshed, 3);
+    refresh.Request(); QCOMPARE(refreshed, 4);
+    page->hide(); refresh.Request(); QCOMPARE(refreshed, 4);
+    refresh.Flush(); QCOMPARE(refreshed, 5);
+    page->show(); QCOMPARE(refreshed, 5);
 }
 
 void ShellTests::undoFollowsCurrentModule() {

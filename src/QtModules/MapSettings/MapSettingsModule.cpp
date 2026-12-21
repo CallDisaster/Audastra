@@ -194,10 +194,12 @@ private:
 } // namespace
 
 MapSettingsModule::MapSettingsModule(QtProject::EditorProject& project) : project_(project) {
-    connect(&project_, &QtProject::EditorProject::MapDocumentChanged, this, &MapSettingsModule::Refresh);
+    // 有未应用的修改时马上核对来源（只比较，不重建表单）；其余情况看不见就等到显示时再重建。
+    const auto refresh = [this] { if (pending_) Refresh(); else whenShown_.Request(); };
+    connect(&project_, &QtProject::EditorProject::MapDocumentChanged, this, refresh);
     // 世界页的起始位置、可玩范围也写W3I，两个栈的变化都要刷新显示。
     for (auto* stack : {project_.mapDataUndoStack_, project_.mapSettingsUndoStack_})
-        if (stack) connect(stack, &QUndoStack::indexChanged, this, &MapSettingsModule::Refresh);
+        if (stack) connect(stack, &QUndoStack::indexChanged, this, refresh);
 }
 
 MapSettingsModule::~MapSettingsModule() {
@@ -224,6 +226,7 @@ QUndoStack* MapSettingsModule::UndoStack() { return project_.mapSettingsUndoStac
 bool MapSettingsModule::Reveal(const Shell::NavigationTarget& target) {
     if (target.module != "map-settings") return false;
     (void)Widget();
+    whenShown_.Flush();
     const QString section = target.kind.isEmpty() ? target.id : target.kind;
     if (section.isEmpty()) return true;
     const int index = SectionIndex(section);
@@ -276,6 +279,7 @@ Shell::NavigationRestoreResult MapSettingsModule::RestoreNavigationBookmark(cons
     using Shell::NavigationRestoreResult;
     namespace Nav = NavigationBookmarkDetail;
     if (pending_) { (void)PrepareNavigationLeave(); return NavigationRestoreResult::Blocked; }
+    whenShown_.Flush();
     const auto section = Nav::Text(bookmark, "section", 48);
     const auto vertical = Nav::Scroll(bookmark, "scroll_v"), horizontal = Nav::Scroll(bookmark, "scroll_h");
     if (!Nav::Header(bookmark, "map-settings-view") || !section || !vertical || !horizontal || !page_ || !pages_ || !sections_)
@@ -354,6 +358,7 @@ void MapSettingsModule::BuildPage() {
     });
     connect(discard_, &QPushButton::clicked, this, &MapSettingsModule::DiscardDraft);
     connect(apply_, &QPushButton::clicked, this, [this] { (void)ApplyDraft(); });
+    whenShown_.Attach(page_);
     Refresh();
     UpdateResponsiveLayout();
 }

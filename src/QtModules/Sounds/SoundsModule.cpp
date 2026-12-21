@@ -341,16 +341,23 @@ SoundsModule::SoundsModule(QtProject::EditorProject& project) : project_(project
         StopPreview();
         selectedDefinition_ = -1;
         selectedBytes_.clear();
-        Refresh(true);
+        if (draftChanged_) Refresh(true);
+        else whenShown_.Request();
     });
     connect(&project_, &QtProject::EditorProject::ImportsChanged, this, [this] {
         using Use = QtProject::EditorProject::ImportUse;
-        if (!project_.ImportChangeOnly({Use::UiDescription, Use::Script, Use::Model, Use::Texture, Use::SurfaceMaterial})) RebuildResources();
+        if (!project_.ImportChangeOnly({Use::UiDescription, Use::Script, Use::Model, Use::Texture, Use::SurfaceMaterial})) {
+            if (whenShown_.Hidden()) whenShown_.Request();
+            else RebuildResources();
+        }
     });
     // 游戏目录或数据根变化后通道名随字符串表重读。
     connect(&project_, &QtProject::EditorProject::WorldEditStringsChanged, this, &SoundsModule::SyncFieldChoices);
     if (auto* stack = UndoStack())
-        connect(stack, &QUndoStack::indexChanged, this, [this] { Refresh(); });
+        connect(stack, &QUndoStack::indexChanged, this, [this] {
+            if (draftChanged_) Refresh();
+            else whenShown_.Request();
+        });
 }
 
 SoundsModule::~SoundsModule() { StopPreview(); delete page_.data(); }
@@ -370,6 +377,7 @@ QWidget* SoundsModule::Widget() {
 void SoundsModule::BuildPage() {
     page_ = new QWidget;
     page_->setObjectName("soundsWorkspace");
+    whenShown_.Attach(page_);
     auto* outer = new QVBoxLayout(page_);
     outer->setContentsMargins(14, 12, 14, 10);
     outer->setSpacing(8);
@@ -1251,6 +1259,7 @@ Status SoundsModule::ApplyInspector() {
 bool SoundsModule::Reveal(const Shell::NavigationTarget& target) {
     if (target.module != "sounds" || (!target.kind.isEmpty() && target.kind != "sound")) return false;
     (void)Widget();
+    whenShown_.Flush();
     if (target.extra.contains("sourceIndex")) {
         const auto value = target.extra.value("sourceIndex");
         const auto text = value.toString();
@@ -1398,6 +1407,7 @@ Shell::NavigationRestoreResult SoundsModule::RestoreNavigationBookmark(const QJs
     using Shell::NavigationRestoreResult;
     namespace Nav = NavigationBookmarkDetail;
     if (draftChanged_) { (void)PrepareNavigationLeave(); return NavigationRestoreResult::Blocked; }
+    whenShown_.Flush();
     const auto session = Nav::Unsigned(bookmark, "session_identity"), revision = Nav::Unsigned(bookmark, "map_revision");
     const auto catalogGeneration = Nav::Unsigned(bookmark, "resource_catalog_generation");
     const auto resource = Nav::Text(bookmark, "resource_path"), filter = Nav::Text(bookmark, "filter", 512);

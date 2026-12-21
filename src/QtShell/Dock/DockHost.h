@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 
 class QFrame;
 class QSplitter;
@@ -45,6 +46,9 @@ public:
     [[nodiscard]] SideGroup* Side() const noexcept { return side_; }
     [[nodiscard]] QStackedWidget* MainStack() const noexcept { return main_; }
     [[nodiscard]] bool IsCreated(const ModuleId& id) const { return created_.contains(id); }
+    // 提前建好还没打开过的主区页面：一次只做一小步（先建控件，下一次再上样式和排版），不显示也不切换。
+    // 按 order 的次序；全部就绪返回 false。不在当前可用模块里的跳过。
+    bool PrepareNextPage(std::span<const ModuleId> order);
 
 signals:
     void PlaceRequested(const War3Map::Shell::ModuleId& id, const War3Map::Shell::Placement& target);
@@ -79,6 +83,7 @@ private:
     SideGroup* side_ = nullptr;
     QFrame* edgeZone_ = nullptr;
     std::map<ModuleId, FloatFrame*> frames_;
+    QPointer<QWidget> preparing_; // 控件已建好、还没上样式和排版的页面
     std::set<ModuleId> created_;
     int sideWidth_ = 520;
     bool applying_ = false;

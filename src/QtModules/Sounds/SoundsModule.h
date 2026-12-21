@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../QtCommon/HiddenPageRefresh.h"
 #include "Modules/EditorModule.h"
 #include "War3MapCore/MapData/MapAuxiliary.h"
 
@@ -106,6 +107,7 @@ private:
     QtProject::EditorProject& project_;
     Shell::ModuleHost* host_ = nullptr;
     QPointer<QWidget> page_;
+    QtCommon::HiddenPageRefresh whenShown_{[this] { Refresh(); }}; // 看不见时欠着，显示时补
     QTableWidget* resourceTable_ = nullptr;
     QTableWidget* definitionsTable_ = nullptr;
     QCheckBox* showRawValues_ = nullptr;

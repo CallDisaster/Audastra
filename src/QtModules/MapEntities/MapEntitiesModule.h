@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../QtCommon/HiddenPageRefresh.h"
 #include "Modules/EditorModule.h"
 #include "SlotMenus.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
@@ -56,6 +57,7 @@ private:
     void ShowError(const Status& status);
     QtProject::EditorProject& project_;
     QPointer<QWidget> page_;
+    QtCommon::HiddenPageRefresh whenShown_{[this] { Refresh(); }}; // 看不见时欠着，显示时补
     QTabWidget* tabs_ = nullptr;
     QCheckBox* rawFields_ = nullptr;
     QLineEdit* filter_ = nullptr;

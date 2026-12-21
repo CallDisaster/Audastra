@@ -174,9 +174,10 @@ Status SetCatalogFloat(float& output, MapDataKind kind, std::string_view fieldId
 } // namespace
 
 MapEntitiesModule::MapEntitiesModule(QtProject::EditorProject& project) : project_(project) {
-    connect(&project_, &QtProject::EditorProject::MapDocumentChanged, this, &MapEntitiesModule::Refresh);
+    const auto refresh = [this] { whenShown_.Request(); };
+    connect(&project_, &QtProject::EditorProject::MapDocumentChanged, this, refresh);
     for (auto* stack : {project_.mapDataUndoStack_, project_.mapSettingsUndoStack_})
-        if (stack) connect(stack, &QUndoStack::indexChanged, this, &MapEntitiesModule::Refresh);
+        if (stack) connect(stack, &QUndoStack::indexChanged, this, refresh);
 }
 
 MapEntitiesModule::~MapEntitiesModule() { delete page_.data(); }
@@ -271,6 +272,7 @@ QWidget* MapEntitiesModule::Widget() {
         ShowError(DeleteAuxiliaryRows(kKinds[category], std::move(rows)));
     });
     layout->addWidget(tabs_, 1);
+    whenShown_.Attach(page_);
     Refresh();
     return page_;
 }
@@ -707,6 +709,7 @@ void MapEntitiesModule::EditSelected(int category, int row, int column) {
 bool MapEntitiesModule::Reveal(const Shell::NavigationTarget& target) {
     if (target.module != "entities") return false;
     (void)Widget();
+    whenShown_.Flush();
     if (filter_ && !filter_->text().isEmpty()) filter_->clear();
     for (int category = 0; category < 4; ++category) {
         const QStringList categories{"unit", "doodad", "region", "camera"};
@@ -771,6 +774,7 @@ std::optional<QJsonObject> MapEntitiesModule::CaptureNavigationBookmark() const 
 Shell::NavigationRestoreResult MapEntitiesModule::RestoreNavigationBookmark(const QJsonObject& state) {
     using Restore = Shell::NavigationRestoreResult;
     if (!PrepareNavigationLeave()) return Restore::Blocked;
+    whenShown_.Flush();
     const auto schema = WorldNavigation::Integer(state.value("schema"), 1, 1);
     const auto tab = WorldNavigation::Integer(state.value("tab"), 0, 3);
     if (!schema || !tab || !state.value("rawFields").isBool() || !state.value("tables").isArray()

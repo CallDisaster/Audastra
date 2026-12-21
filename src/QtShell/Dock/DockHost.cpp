@@ -17,6 +17,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <utility>
 
 namespace War3Map::Shell {
 namespace {
@@ -127,6 +128,26 @@ QWidget* DockHost::WidgetFor(const ModuleId& id) {
     }
     created_.insert(id);
     return module->Widget();
+}
+
+bool DockHost::PrepareNextPage(std::span<const ModuleId> order) {
+    if (QWidget* page = std::exchange(preparing_, nullptr)) {
+        if (page->isVisible()) return true; // 作者已经自己打开了
+        page->resize(main_->size());
+        page->ensurePolished();
+        for (auto* child : page->findChildren<QWidget*>()) child->ensurePolished();
+        if (auto* pageLayout = page->layout()) pageLayout->activate();
+        return true;
+    }
+    for (const auto& id : order) {
+        if (created_.contains(id)) continue;
+        QWidget* page = WidgetFor(id);
+        if (page == nullptr) continue;
+        if (main_->indexOf(page) < 0) main_->addWidget(page);
+        preparing_ = page;
+        return true;
+    }
+    return false;
 }
 
 FloatFrame* DockHost::Frame(const ModuleId& id) const {

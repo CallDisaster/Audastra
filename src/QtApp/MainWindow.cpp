@@ -156,6 +156,7 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
     // 加载完冻结 hook 链，运行中不再变（平台设计 §8.1；LoadUserPlugins 末尾）。
     RegisterFirstPartyMapTestHooks();
     if (startupMode_ == StartupMode::Normal) LoadUserPlugins();
+    if (startupMode_ == StartupMode::Normal) StartPageWarmup();
     SetupMapFileDrop();
     SetupCampaignActions();
 

@@ -66,6 +66,15 @@ void MainWindow::RunUiMeasurement() {
             << "|after_blocks=" << after.count << "|after_blocked_ms=" << after.total << "|step_ms=" << clock.elapsed() << '\n';
         out.flush();
     };
+    // 加 --warm-pages 时照作者平常的情形：打开后停一会儿，空闲时先建好页面；不加则量“一打开就切过去”。
+    if (QApplication::arguments().contains(QStringLiteral("--warm-pages"))) {
+        StartPageWarmup();
+        step(QStringLiteral("warm-pages"), [this] {
+            QElapsedTimer waited;
+            waited.start();
+            while (pageWarmup_->isActive() && waited.elapsed() < 60000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        }, 2500, 30000);
+    }
     step(QStringLiteral("after-open"), [] {}, 2500, 30000);
     // 第一轮含首次建页，第二轮是平时来回切换。世界页第一次要等模型和贴图装完。
     for (const auto* round : {"first", "again"})

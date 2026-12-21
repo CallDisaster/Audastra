@@ -605,6 +605,9 @@ private:
     War3Map::UiKit::NotificationStack* notificationStack_ = nullptr;
     QToolButton* notificationsButton_ = nullptr;
     QTimer* notificationTimer_ = nullptr;
+    QTimer* pageWarmup_ = nullptr;
+    void StartPageWarmup(); // 空闲时提前建好没打开过的页面（PageWarmup.cpp）
+    void WarmNextPage();
     QElapsedTimer notificationClock_;
     bool notificationSyncQueued_ = false;
     // 第三方 Lua 插件（用户目录、已确认）：启动时加载一次；“插件”菜单只在有插件往里放东西时显示。
