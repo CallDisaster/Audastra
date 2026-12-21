@@ -3,14 +3,32 @@
 #include "AnimationWorkers.h"
 #include "War3MapCore/Resources/ClassicObjectTexture.h"
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+
 #include <algorithm>
 #include <chrono>
 #include <exception>
 
 namespace War3Map::Render {
 namespace {
-// 每个辅助线程各有一个独立读取器（地图索引加整套游戏归档索引），核心很多的机器也不无限加。
+// 每个辅助线程各有一个独立读取器（地图索引加整套游戏归档索引）。大地图实测多开 6 个读取器最多多占 234 MiB，
+// 合每个不到 40 MiB；12 个约 0.5 GiB，核心更多的机器也不再加。
 constexpr std::uint32_t kMaximumPrefetchWorkers = 12;
+// 系统剩余可提交内存少时少开几个：先留 1 GiB 给解码后的模型和贴图，其余按每个读取器 64 MiB 分。
+std::uint32_t MemoryLimitedWorkers() {
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    if (!GlobalMemoryStatusEx(&status)) return kMaximumPrefetchWorkers;
+    constexpr std::uint64_t reserve = 1024ull * 1024 * 1024, each = 64ull * 1024 * 1024;
+    const auto spare = status.ullAvailPageFile > reserve ? status.ullAvailPageFile - reserve : 0;
+    return static_cast<std::uint32_t>(std::clamp<std::uint64_t>(spare / each, 1, kMaximumPrefetchWorkers));
+}
 using Clock = std::chrono::steady_clock;
 std::uint64_t Nanoseconds(Clock::duration value) {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(value).count());
@@ -39,7 +57,7 @@ TexturePrefetcher::TexturePrefetcher(std::vector<ModelTextureCandidate> candidat
     }
     if (!factory_ || candidates_.empty() || !decodeCeiling_) return;
     const auto requested = limits.loadWorkers ? limits.loadWorkers
-        : std::clamp(AnimationLoadParallelism() - 1, 1u, kMaximumPrefetchWorkers);
+        : std::min(std::clamp(AnimationLoadParallelism() - 1, 1u, kMaximumPrefetchWorkers), MemoryLimitedWorkers());
     const auto workers = static_cast<std::size_t>(std::min<std::size_t>(requested, candidates_.size()));
     threads_.reserve(workers);
     // 线程起不来不能让异常离开构造函数：已经起来的线程会在窗口满时一直等人来取，析构它们就永远等不完。
