@@ -41,6 +41,7 @@
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/Workspace.h"
 #include "Icons/IconProvider.h"
+#include "../QtCommon/DiagnosticTimings.h"
 
 #include <QAbstractItemView>
 #include <QAction>
@@ -126,12 +127,17 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
     // 宽度沿用共享外壳的下限，让响应式工具栏在1024宽度下正常折叠。
     setMinimumHeight(680);
     setDockOptions(AllowNestedDocks | AllowTabbedDocks | AnimatedDocks);
+    std::optional<War3Map::QtCommon::DiagnosticTimingScope> phase;
     // 实际模块的控件先全部创建：打开地图、切换游戏资源时可以直接刷新任何模块，
     // 不必等它第一次显示。控件仍由外壳按布局安置。
+    phase.emplace("startup-triggers-page");
     (void)triggersModule_->Widget();
+    phase.reset(); phase.emplace("startup-objects-page");
     (void)objectsModule_->Widget();
+    phase.reset(); phase.emplace("startup-other-pages");
     (void)variablesModule_->Widget();
     (void)assetsModule_->Widget();
+    phase.reset(); phase.emplace("startup-shell");
     ConnectModules();
     ConnectShellEvents();
     BuildHeader();
@@ -139,8 +145,10 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
     BuildStatusBar();
     RegisterShellPanels();
     BuildDiagnosticsView();
+    phase.reset(); phase.emplace("startup-theme");
     ApplyTheme();
 
+    phase.reset(); phase.emplace("startup-commands-plugins");
     SetupCommandPalette();
     SetupChangesPanel();
     SetupNotifications();
@@ -197,6 +205,7 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
 
     statusBar()->showMessage(tr("未打开地图"));
 
+    phase.reset(); phase.emplace("startup-settings-services");
     // 启动探针只读取命令行指定工作区，不接触用户持久化设置或 Warcraft 安装目录。
     if (startupMode_ == StartupMode::Normal) {
         if (auto* migration = War3Map::Agent::MapBackupMigrationService::Application()) {
@@ -212,6 +221,7 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
         SetupAgentWorkspace();
         SetupProductServices();
     }
+    phase.reset();
     UpdateBreadcrumb();
     SetupProjectNotices();
     ShowRecoveryNotice();
