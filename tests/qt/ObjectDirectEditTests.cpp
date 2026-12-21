@@ -258,8 +258,22 @@ void ObjectDirectEditTests::MapFieldNamesUseSharedStringResolutionWithoutWriting
     project.mapEdits_ = std::make_unique<War3Map::MapData::MapDataEditSession>(*project.mapDocument_);
     War3Map::Modules::ObjectModule module(project);
     (void)module.Widget();
-    module.SelectFirstType();
+    // 打开地图收尾：页面没显示时只记待办，自检或第一次显示时才排列表。
+    module.SelectFirstTypeWhenShown();
     module.UpdateObjectReferenceEntries();
+    QVERIFY(!module.HasLoadedContent());
+    QCOMPARE(module.CurrentObjectType(), 0);
+    module.Widget()->show();
+    QCOMPARE(module.objectListModel_->rowCount(), 1);
+    module.Widget()->hide();
+    module.ResetView();
+    module.SelectFirstTypeWhenShown();
+    QCOMPARE(module.objectListModel_->rowCount(), 0);
+    module.EnsureTypeShown();
+    QCOMPARE(module.objectListModel_->rowCount(), 1);
+    module.ResetView();
+    module.SelectFirstTypeWhenShown();
+    // 直接定位也要先排好，不能当成“没有这个物体”。
     module.SelectMapObject(0, "H001");
     auto* fields = module.objectFieldModel_;
     QVERIFY(module.HasLoadedContent());

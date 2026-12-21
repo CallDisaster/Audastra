@@ -104,6 +104,7 @@ bool ObjectModule::EnsureObjectDocument(int index) {
 }
 
 void ObjectModule::SelectMapObject(int index, const QString& rawcode) {
+    EnsureTypeShown();
     if (currentObjectType_ != index) objectCategories_->setCurrentRow(index);
     if (currentObjectType_ != index) ShowObjectType(index);
     objectSourceTabs_->setCurrentIndex(1);

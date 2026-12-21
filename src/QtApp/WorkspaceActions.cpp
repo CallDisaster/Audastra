@@ -615,7 +615,9 @@ bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, Archiv
     SetOpenStage(StagePrepareViews);
     War3Map::QtCommon::DiagnosticTimingScope viewsTiming("open-bind-views");
     ActivateModule(project_->triggerDocument_ != nullptr ? "triggers" : "objects");
-    objectsModule_->SelectFirstType();
+    // 主窗口没显示（自检、截图、无界面验收）时没有“第一次显示”可等，照旧当场排好。
+    if (isVisible()) objectsModule_->SelectFirstTypeWhenShown();
+    else objectsModule_->SelectFirstType();
     objectsModule_->EnsureObjectReferenceEntries();
     RefreshVariablesPage();
     if (project_->triggerDocument_ != nullptr) {

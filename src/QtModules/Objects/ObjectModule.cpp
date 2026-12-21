@@ -22,6 +22,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QEvent>
 #include <QFrame>
 #include <QHeaderView>
 #include <QLabel>
@@ -166,8 +167,38 @@ void ObjectModule::SelectFirstType() {
     ShowObjectType(0);
 }
 
+void ObjectModule::SelectFirstTypeWhenShown() {
+    if (Widget()->isVisible()) { SelectFirstType(); return; }
+    {
+        const QSignalBlocker blocker(objectCategories_);
+        objectCategories_->setCurrentRow(0);
+    }
+    // 旧文档已在 ResetView 里解除引用；没排好之前本页等同没有选中任何物体。
+    currentObjectType_ = 0;
+    objectFieldModel_->SetUndoStack(project_->objectUndoStacks_[0]);
+    if (host_ != nullptr) host_->UndoStackChanged("objects");
+    emit ContextChanged();
+    catalogRedrawDeferred_ = true;
+}
+
+void ObjectModule::EnsureTypeShown() {
+    if (!catalogRedrawDeferred_ || !page_) return;
+    ShowObjectType(currentObjectType_);
+    UpdateObjectFieldControls();
+}
+
+bool ObjectModule::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == page_ && event->type() == QEvent::Show && catalogRedrawDeferred_) {
+        // 打开过程中切过来的页面等打开结束再排，不提前按半成品排一遍。
+        if (project_->mapOpening_ == 0) EnsureTypeShown();
+        else QTimer::singleShot(100, this, &ObjectModule::FlushDeferredCatalogRedraw);
+    }
+    return QObject::eventFilter(watched, event);
+}
+
 void ObjectModule::SelectType(int index) {
     (void)Widget();
+    EnsureTypeShown();
     objectCategories_->setCurrentRow(std::clamp(index, 0, 6));
 }
 
@@ -179,6 +210,7 @@ bool ObjectModule::HasLoadedContent() const {
 bool ObjectModule::Reveal(const Shell::NavigationTarget& target) {
     // 目标 ID 形如 "unit:hfoo" 或纯 rawcode（在当前类别中定位）。
     if (target.module != "objects") return false;
+    EnsureTypeShown();
     if (target.extra.contains("source")) {
         const auto origin = target.extra.value("source");
         if (target.kind != QLatin1String("object") || origin.typeId() != QMetaType::QString
@@ -242,6 +274,7 @@ QJsonObject ObjectModule::SaveViewState() const {
 
 void ObjectModule::RestoreViewState(const QJsonObject& state) {
     (void)Widget();
+    EnsureTypeShown();
     const int type = std::clamp(state["type"].toInt(), 0, 6);
     objectCategories_->setCurrentRow(type);
     showRawFields_->setChecked(state["rawFields"].toBool());
@@ -255,6 +288,7 @@ void ObjectModule::RestoreViewState(const QJsonObject& state) {
 void ObjectModule::BuildPage() {
     auto* page = new QWidget;
     page_ = page;
+    page->installEventFilter(this);
     page->setObjectName("objectWorkspace");
     auto* layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -577,8 +611,9 @@ void ObjectModule::DeferCatalogRedraw() {
 void ObjectModule::FlushDeferredCatalogRedraw() {
     if (!catalogRedrawDeferred_ || !page_) return;
     if (project_->mapOpening_ > 0) { QTimer::singleShot(100, this, &ObjectModule::FlushDeferredCatalogRedraw); return; }
-    ShowObjectType(currentObjectType_);
-    UpdateObjectFieldControls();
+    // 主窗口显示着、只是停在别的页：留到切过来时再排。主窗口没显示时照旧补画。
+    if (!page_->isVisible() && page_->window()->isVisible()) return;
+    EnsureTypeShown();
 }
 
 void ObjectModule::ShowObjectType(int index) {
@@ -595,6 +630,7 @@ void ObjectModule::ShowObjectType(int index) {
     if (host_ != nullptr) host_->UndoStackChanged("objects");
     emit ContextChanged();
     selectionReporter_.Queue();
+    QtCommon::DiagnosticTimingScope browserTiming("object-type-browser");
     if (standardObjectBrowser_) {
         standardObjectBrowser_->SetKindFilter(Kind(static_cast<ObjectType>(index)), true);
         standardFieldModel_->removeRows(0, standardFieldModel_->rowCount());
@@ -602,6 +638,8 @@ void ObjectModule::ShowObjectType(int index) {
         objectPreviewSource_->clear();
         objectPreviewIcon_->clear();
     }
+    browserTiming.Finish();
+    QtCommon::DiagnosticTimingScope listTiming("object-type-list");
     objectListModel_->SetDocument(project_->objectDocuments_[static_cast<std::size_t>(index)].get());
     objectFieldModel_->SetDocument(nullptr, nullptr);
     if (objectFilter_ != nullptr) {
@@ -621,11 +659,15 @@ void ObjectModule::ShowObjectType(int index) {
                 }
             }
         }
+        listTiming.Finish();
+        QtCommon::DiagnosticTimingScope selectTiming("object-type-select");
         objectListView_->selectRow(targetRow);
         objectListView_->setCurrentIndex(objectFilter_->index(targetRow, 0));
         ShowSelectedObject();
     }
+    listTiming.Finish();
     if (objectSourceTabs_->currentIndex() == 0) {
+        QtCommon::DiagnosticTimingScope standardTiming("object-type-standard");
         if (const auto entry = standardObjectBrowser_->CurrentEntry()) ShowStandardObject(*entry);
     }
     RebuildObjectTree();

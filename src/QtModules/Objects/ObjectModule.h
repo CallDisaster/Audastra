@@ -74,6 +74,10 @@ public:
     void DetachDocuments();
     void ShowObjectType(int index);
     void SelectFirstType();
+    // 打开地图收尾用：页面没显示时只记下待办，第一次显示、定位或自检需要内容时才排列表（大地图约 0.25 秒）。
+    void SelectFirstTypeWhenShown();
+    // 有待办就现在排好；没有则什么也不做。
+    void EnsureTypeShown();
     void SelectType(int index);
     void UpdateObjectReferenceEntries();
     // 本页已按当前目录、图标源和最近一次地图变更通知建过引用表时不再重建；打开地图的收尾步骤用它，
@@ -125,6 +129,7 @@ private:
     // 打开结束后按新目录补画一次。任何一次 ShowObjectType 都会清掉这个待办。
     void DeferCatalogRedraw();
     void FlushDeferredCatalogRedraw();
+    bool eventFilter(QObject* watched, QEvent* event) override;
     bool catalogRedrawDeferred_ = false;
     void ShowObjectFieldContextMenu(const QPoint& pos);
     // 字段值复制粘贴（Ctrl+C / Ctrl+V 与右键菜单）：同类型字段之间直接粘贴，外部纯文本按目标字段校验。

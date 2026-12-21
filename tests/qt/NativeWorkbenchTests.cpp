@@ -2167,6 +2167,7 @@ void NativeWorkbenchTests::WindowTitleTracksMapSaveUndoAndClose() {
     QCOMPARE(window.windowTitle(), QStringLiteral("标题验证.w3x — Audastra"));
     QVERIFY(capture(QStringLiteral("brand-map")));
     QVERIFY(InstallSyntheticEditorContext(window));
+    window.objectsModule_->EnsureTypeShown();
     window.objectsModule_->objectSourceTabs_->setCurrentIndex(1);
     window.objectsModule_->objectListView_->selectRow(0);
     window.objectsModule_->ShowSelectedObject();

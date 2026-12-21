@@ -267,6 +267,7 @@ MainWindow::~MainWindow() {
 
 bool MainWindow::HasLoadedTriggerAndObjectModels() const noexcept {
     const auto* unitDocument = project_->objectDocuments_[0].get();
+    if (objectsModule_) try { objectsModule_->EnsureTypeShown(); } catch (...) { return false; }
     return triggersModule_ != nullptr && triggersModule_->HasLoadedContent() &&
         unitDocument != nullptr && !unitDocument->Objects().empty() &&
         objectsModule_ != nullptr && objectsModule_->HasLoadedContent();

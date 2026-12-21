@@ -88,6 +88,7 @@ Shell::NavigationRestoreResult ObjectModule::RestoreNavigationBookmark(const QJs
     } else return Result::Invalid;
     // stable category+rawcode+source 都通过后才改变视图；禁止调用会回退来源的 Reveal。
     (void)Widget();
+    EnsureTypeShown();
     objectCategories_->setCurrentRow(type);
     if (currentObjectType_ != type) ShowObjectType(type);
     showRawFields_->setChecked(state.value("rawFields").toBool());
