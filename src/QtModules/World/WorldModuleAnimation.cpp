@@ -5,6 +5,7 @@
 #include "../../QtCommon/DiagnosticTimings.h"
 #include "War3MapCore/DiagnosticTrace.h"
 #include "WorldAnimationDiagnostics.h"
+#include "WorldNearbyModels.h"
 #include "WorldPlacementModels.h"
 #include "WorldPlacementPreview.h"
 #include "WorldSelectionPresenter.h"
@@ -1469,6 +1470,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
         std::optional<WorldCliffLayerFrame> cliffLayer;
         ModelVariantFallbacks variants;
     };
+    StartNearbyModels(generation, *placed, *sources.value, worldView);
     auto work=std::make_shared<Work>();
     auto* worker=QThread::create([work,sources=std::move(*sources.value),placed,cliffs,revision,epoch,worldView,particles,registry,
         firstParticleBudget, presentationVersion, helperIdentity = std::move(*helperIdentity.value), helperCache, cliffLayer,
@@ -1503,26 +1505,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
                 spec.elapsedMs=0; spec.globalMs=1000;
                 specs.push_back(std::move(spec));
             }
-            auto limits=Render::InteractiveAnimationPreviewLimits();
-            limits.retainUnsupportedStatic=true; limits.enableParticles=particles;
-            limits.enablePremPreview=true;
-            // 整张世界共用一份帧预算：上万实例的姿势会占满默认 64 MiB，粒子几乎全被预算拒绝。
-            // 世界页放宽到 512 MiB（仍是有界活跃预算，独立预览/缩略图保持原默认）。
-            limits.maxFrameBytes=512ull*1024*1024;
-            // 视野内全部特效共用的粒子池：默认 65536 个粒子在特效多的大图上只够一百多个实例，其余全被省略。
-            // 世界页放宽到 8 倍，顶点用到单帧硬上限；实际显示多少仍由帧预算和按帧耗时自适应的实例数控制。
-            limits.particles.maxParticles=524288; limits.particles.maxRibbonSegments=262144;
-            limits.particles.maxVertices=Render::kMaxParticleFrameVertices;
-            // 整张世界的模型与贴图原始字节：大型地图光导入资源就有几百 MiB，默认 256 MiB 会让后读到的资源全部不可用。
-            limits.maxAssetBytes=2048ull*1024*1024;
-            // 贴图用满总量时仍给 sampler / 绑定留出位置：多出的贴图逐张降级，不让整个场景加载失败。
-            limits.geometry.textureMetadataReserveBytes=16ull*1024*1024;
-            // 测量对照用 FORGE_WORLD_TEXTURE_BUDGET_MIB 压低贴图总量（不低于预留），验证超预算时逐张降级的是同一批贴图。
-            if(const auto* budget=std::getenv("FORGE_WORLD_TEXTURE_BUDGET_MIB")){
-                const auto mib=std::strtoull(budget,nullptr,10);
-                if(mib>0&&mib<limits.geometry.maxTotalTextureBytes/(1024*1024))
-                    limits.geometry.maxTotalTextureBytes=std::max(limits.geometry.textureMetadataReserveBytes+1,mib*1024*1024);
-            }
+            auto limits=WorldAnimationLimits(particles);
             // 贴图在多个线程里预读、解码，再按原顺序串行合并：结果与线程数无关，也与不预读时相同。
             // 测量对照用 FORGE_WORLD_LOAD_PREFETCH=0 关掉预读，走改前的纯串行路径。
             const auto* prefetchSwitch=std::getenv("FORGE_WORLD_LOAD_PREFETCH");
@@ -1545,16 +1528,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             first.worldCamera=Render::AnimationWorldCamera(worldView.camera);
             first.previewParticleBudget=firstParticleBudget;
             const auto& scene=*work->service->Scene();
-            for (std::size_t i=0;i<placed->requests.size();++i) {
-                const auto stand=Render::FindAnimationSequence(scene.sequences[i],"Stand",specs[i].model.animationProperties);
-                if (!stand) continue;
-                const auto& sequence=scene.sequences[i][*stand];
-                if (sequence.end<=sequence.start) continue;
-                Render::AnimationEdit phase; phase.identity=specs[i].identity;
-                phase.elapsedMs=WorldStandStartMs(specs[i].hostKey,
-                    std::min<std::uint64_t>(1000, static_cast<std::uint64_t>(sequence.end)-sequence.start));
-                first.edits.push_back(std::move(phase));
-            }
+            AppendStandPhases(first, scene, specs);
             auto frame=work->service->Prepare(nullptr,first);
             if (!frame.Succeeded()) { work->diagnostics=std::move(frame.diagnostics); return; }
             phase.reset(); phase.emplace("world-models-verify-source");
@@ -1605,6 +1579,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             return;
         }
         modelStatus_->setProperty("animationUnresolvedPlacements",QVariant::fromValue(static_cast<qulonglong>(placed->unresolved)));
+        nearbyIds_.clear();
         if (!animation_->Install(work->service,work->frame,work->source,current)) {
             RecordModelLoad("animated-submit-failed", viewport_->LastAnimationFailure().diagnostics, true);
             const bool retained = animation_->CanRetainCurrentScene();
@@ -1657,5 +1632,37 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
         (void)viewport_->RefreshEditorVisibility(); // 分类只在真实accepted世界发布后加入独立显隐。
     });
     connect(worker,&QThread::finished,worker,&QObject::deleteLater); worker->start(QThread::LowPriority);
+}
+void WorldModule::StartNearbyModels(std::uint64_t generation, const WorldPlacementCapture& placed, const WorldTerrainSources& sources,
+    const Render::AnimationView& view) {
+    nearbyIds_.clear();
+    // 视口里还有模型（换来源时保留的旧画面）就等整图，不用一小部分替换完整画面。
+    if (nearbyWorker_ || viewport_->HasAnimationScene() || viewport_->HasModelInstances()) return;
+    const auto rows = NearbyPlacements(placed.requests, view.camera.targetX, view.camera.targetY);
+    if (rows.empty()) return;
+    NearbyModelsRequest request; request.cliffs = cliffs_; request.camera = Render::AnimationWorldCamera(view.camera);
+    request.session = {Render::NextAnimationSerial(), project_.mapEdits_ ? project_.mapEdits_->Revision() : 0, sources.archiveSha};
+    request.models.reserve(rows.size()); request.ids.reserve(rows.size());
+    for (const auto row : rows) { request.models.push_back(placed.requests[row]); request.ids.push_back(placed.ids[row]); }
+    auto result = std::make_shared<NearbyModels>();
+    auto* worker = QThread::create([result, request = std::move(request), sources, verified = VerifiedTerrainReader()]() mutable {
+        *result = PrepareNearbyModels(std::move(request), sources, verified.get());
+    });
+    nearbyWorker_ = worker;
+    connect(worker, &QThread::finished, this, [this, result, generation, mapKey = MapKey(), cliffs = cliffs_] {
+        nearbyWorker_ = nullptr;
+        // 整图已经读完、来源已换或画面里已有模型时，这份结果作废。
+        if (!page_ || !result->frame || !modelWorker_ || generation != generation_ || MapKey() != mapKey || cliffs_ != cliffs
+            || placementsDirty_ || !viewport_->VertexCount() || viewport_->HasAnimationScene() || viewport_->HasModelInstances()) return;
+        QtCommon::DiagnosticTimingScope timing("world-models-nearby-install");
+        nearbyIds_ = std::move(result->ids);
+        const auto& scene = result->service->Scene();
+        if (!viewport_->SetAnimationScene(scene, result->frame, Render::AnimationPickingScene(*scene, *result->frame))) {
+            nearbyIds_.clear(); return;
+        }
+        viewport_->InvalidateAnimationPicking(); // 只看，不能点选；整图替换后才能编辑
+        War3Map::RunLog::Info("世界加载", "镜头附近的 " + std::to_string(nearbyIds_.size()) + " 个模型先显示，其余继续读取");
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater); worker->start(QThread::LowPriority);
 }
 } // namespace War3Map::Modules

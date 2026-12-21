@@ -1,3 +1,4 @@
+#include "WorldNearbyModels.h"
 #include "WorldPlacementPending.h"
 #include "WorldPlacementModels.h"
 #include "WorldTerrainAssets.h"
@@ -10,6 +11,7 @@
 
 #include <cctype>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -160,6 +162,21 @@ void TargetedRowsShareFullCaptureRules() {
     auto stale = row; ++stale.creationId;
     Require(!CapturePlacementRows(project, document, std::span(&stale,1)).Succeeded(), "query rejects stale typed row");
 }
+// 大图先显示镜头附近的模型：由近到远、种类有上限，其余种类不多时不分两次。
+void NearbyPlacementsComeFirst() {
+    std::vector<Render::ModelInstanceRequest> requests;
+    const auto add = [&](std::string path, float x) { Render::ModelInstanceRequest r; r.modelPath = std::move(path); r.position = {x, 0, 0}; requests.push_back(std::move(r)); };
+    add("Far.mdx", 9000); add("B.mdx", 300); add("a.mdx", 100); add({}, 0); add("A.MDX", 200); add("c.mdx", 400); add("b.mdx", 500);
+    add("Nan.mdx", std::numeric_limits<float>::quiet_NaN());
+    NearbyPlacementLimits limits; limits.models = 2; limits.minimumRemaining = 3;
+    Require(NearbyPlacements(requests, 0, 0, limits) == std::vector<std::uint32_t>{2, 4, 1, 6}, "nearest first, two kinds, case-insensitive");
+    limits.instances = 2;
+    Require(NearbyPlacements(requests, 0, 0, limits) == std::vector<std::uint32_t>{2, 4}, "instance limit");
+    limits.minimumRemaining = 5;
+    Require(NearbyPlacements(requests, 0, 0, limits).empty(), "few remaining models load at once");
+    limits.minimumRemaining = 0;
+    Require(NearbyPlacements(requests, 90000, 0, limits).empty(), "nothing near the camera");
+}
 // 两栖单位浮水用的深水阈值：取 UI/MiscData.txt [Water] DeepLevelPathing 的第一个值，读不到或无效时为空。
 void DeepWaterLevelComesFromTheGameConfiguration() {
     std::optional<MapData::FlyerMapRules> flyer;
@@ -201,6 +218,7 @@ void DeepWaterLevelComesFromTheGameConfiguration() {
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen"); QApplication application(argc, argv);
     try { VariantFallbackOnlyForActuallyMissingFiles(); CreationRemapsAndUndoDoesNotLeaveAGhost(); CachedPreviewOnlyTranslatesOwnedPose(); TargetedRowsShareFullCaptureRules();
+        NearbyPlacementsComeFirst();
         DeepWaterLevelComesFromTheGameConfiguration();
         std::cout << "placement pending checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

@@ -18,6 +18,7 @@
 #include "WorldDiagnosticJson.h"
 #include "WorldSelectionPresenter.h"
 #include "WorldPlacementPreview.h"
+#include "WorldNearbyModels.h"
 #include "WorldPlacementModels.h"
 #include "WorldScatterBrush.h"
 #include "WorldAuxiliaryDialog.h"
@@ -815,6 +816,7 @@ private slots:
     void MeshBoundsAndSampling();
     void ViewportLifecycleAndInput();
     void MapSwitchDoesNotEdit();
+    void NearbyModelsPrepareFromTheMapAndStayReadOnly();
     void PlaybackSnapshotKeepsServiceAndRetainedPictureDistinct();
     void WarVKSkyModelIsPreparedForTheMainSceneGeneration();
     void TerrainLoadSnapshotPreservesFailureAndClearsOnRefresh_data();
@@ -2347,6 +2349,44 @@ void WorldModuleTests::WarVKSkyModelIsPreparedForTheMainSceneGeneration() {
         return Result<Render::AnimationResource>::Failure("Test", "RESOURCE_NOT_FOUND", "没有这个模型。");
     });
     QVERIFY(!missing.Succeeded() && !missing.diagnostics.empty());
+}
+
+void WorldModuleTests::NearbyModelsPrepareFromTheMapAndStayReadOnly() {
+    // 先显示的附近模型：从地图读取、缺文件的跳过、不按视区裁剪；放进视口后只能看，套用隐藏分类。
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const auto mapPath = directory.filePath(QStringLiteral("nearby.w3x"));
+    QVERIFY(WriteVerifiedArchive(mapPath.toStdWString(), PlacementPreviewMembers()).Succeeded());
+    auto archive = MapArchiveSession::Open(mapPath.toStdWString()); QVERIFY(archive.Succeeded());
+    QtProject::EditorProject project; project.sourceArchivePath_ = mapPath.toStdWString();
+    project.archiveSession_ = std::make_unique<MapArchiveSession>(std::move(*archive.value));
+    const auto sources = CaptureWorldTerrainSources(project); QVERIFY(sources.Succeeded());
+    const auto request = [&](std::uint64_t generation) {
+        NearbyModelsRequest value; value.session = {generation, 12, sources.value->archiveSha};
+        for (std::uint32_t i = 0; i < 3; ++i) {
+            Render::ModelInstanceRequest model; model.modelPath = i == 1 ? "Synthetic\\Missing.mdx" : "Synthetic\\Arcane.mdx";
+            model.position = {i * 1.0e6f, 0, 0}; // 一个远在视区之外，仍要有姿势
+            value.models.push_back(std::move(model));
+            MapData::PlacementId id; id.index = i; id.rawcode = "hfoo"; value.ids.push_back(std::move(id));
+        }
+        return value;
+    };
+    const auto nearby = PrepareNearbyModels(request(91), *sources.value, nullptr);
+    QVERIFY2(nearby.frame && nearby.service, qPrintable(WorldDiagnosticText(nearby.diagnostics)));
+    QCOMPARE(nearby.ids.size(), std::size_t{3}); QCOMPARE(nearby.frame->states.size(), std::size_t{3});
+    const auto picking = Render::AnimationPickingScene(*nearby.service->Scene(), *nearby.frame);
+    QCOMPARE(picking->instanceRequests, (std::vector<std::uint32_t>{0, 2}));
+    auto broken = *sources.value; broken.archiveSha = std::string(64, '0');
+    QVERIFY(!PrepareNearbyModels(request(92), broken, nullptr).frame); // 来源对不上：不显示，也不抛出
+
+    BackendState state; activeBackend = &state;
+    auto api = modelBackend; api.submitSkinnedModelScene = SkinScene; api.updateSkinMatrices = SkinUpdate;
+    api.getSkinStatus = SkinStatus; api.captureSkinnedFrameRgba = SkinCapture;
+    WorldViewport viewport(nullptr, &api); state.viewport = &viewport;
+    viewport.resize(320, 240); QVERIFY(BindTerrain(viewport, TestTerrain())); viewport.show();
+    QTRY_VERIFY(viewport.RendererReady() && state.frames > 0);
+    QVERIFY(viewport.SetAnimationScene(nearby.service->Scene(), nearby.frame, picking));
+    viewport.InvalidateAnimationPicking();
+    QVERIFY(viewport.HasAnimationScene() && !viewport.ModelPresentationCurrent());
 }
 
 void WorldModuleTests::PlaybackSnapshotKeepsServiceAndRetainedPictureDistinct() {

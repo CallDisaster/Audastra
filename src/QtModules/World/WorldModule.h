@@ -68,11 +68,12 @@ namespace War3Map::QtProject { class EditorProject; struct AuxiliaryEditBinding;
 namespace War3Map::Services { struct AuxiliaryEditRequest; }
 namespace War3Map::QtApp { class ObjectCatalogWidget; struct ObjectViewEntry; }
 namespace War3Map::UiKit { class ElidedLabel; class SlidingHighlight; }
-namespace War3Map::Render { struct TerrainGroundMesh; struct AnimatedModelScene; struct CapturedFrameRgba; class AnimationDiagnosticQuery; }
+namespace War3Map::Render { struct TerrainGroundMesh; struct AnimatedModelScene; struct AnimationView; struct CapturedFrameRgba; class AnimationDiagnosticQuery; }
 
 namespace War3Map::Modules {
 class WorldViewport;
 class WorldResourceReader;
+struct WorldTerrainSources;
 struct WorldDayNightModels;
 class WorldSurfaceMaterialPanel;
 class WorldAnimationPlayer;
@@ -228,6 +229,9 @@ private:
     // 地形显示后在后台读取摆放模型；换代时丢弃过期结果。
     void StartModels(std::uint64_t generation);
     void StartAnimatedModels(std::uint64_t generation);
+    // 第一次打开大图时先显示镜头附近的模型；整图加载同时进行，完成后整体替换。
+    void StartNearbyModels(std::uint64_t generation, const WorldPlacementCapture& placed, const WorldTerrainSources& sources,
+        const Render::AnimationView& view);
     void StartPlacementPreview();
     void StartStaticModels(std::uint64_t generation, QString animationReason = {});
     void ReportModelPreparationFailure(const QString& stage, const std::vector<Diagnostic>& diagnostics);
@@ -654,6 +658,8 @@ private:
     Tool shownTool_ = Tool::Select;
     QPointer<QThread> worker_;
     QPointer<QThread> modelWorker_;
+    QPointer<QThread> nearbyWorker_;
+    std::vector<MapData::PlacementId> nearbyIds_; // 视口正显示附近模型时，场景请求序号对应的摆放；其余时候为空
     QPointer<QThread> terrainBoundsWorker_;
     std::unique_ptr<QObject> terrainBoundsCommitToken_;
     QWidget* terrainBoundsSection_ = nullptr;
