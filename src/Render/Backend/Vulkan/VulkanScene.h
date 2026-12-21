@@ -99,6 +99,10 @@ public:
         if (light) terrainLight_ = *light; else terrainLight_.reset();
         SetTerrainLightConstants(environment_, light);
     }
+    // 天空层的光（RenderPluginSkyLight.h）：空 = 用 setEnvironment 的模型光。每帧画前由插件交来。
+    void SetSkyLight(const War3RenderSkyLightV2* light) noexcept {
+        if (light) skyLight_ = *light; else skyLight_.reset();
+    }
     // deferCapture：capture 非空时只把本帧拷进推迟读回缓冲即返回（capture 置空），像素随后由 TryCollectCapture 取回。
     // 挂窗口时返回值同 D3D11 的 Present：窗口最小化等无可见区域时为 DXGI_STATUS_OCCLUDED（成功码），设备丢失为
     // DXGI_ERROR_DEVICE_REMOVED。
@@ -309,6 +313,7 @@ private:
     UINT overlayCount_ = 0;
     EnvironmentConstants environment_{};
     std::optional<War3RenderTerrainLightV2> terrainLight_;
+    std::optional<War3RenderSkyLightV2> skyLight_;
     Image shadow_;
 
     Buffer vertices_, indices_;

@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace War3Map::Render {
@@ -152,6 +153,10 @@ public:
     HRESULT SetOverlay(const std::vector<War3RenderVertexV2>& vertices);
     // setCameraProjection 的投影（见 RenderPluginViewportLighting.h），渲染线程在每次 Draw 前设置。
     void SetProjection(const War3RenderCameraProjectionV2& projection) noexcept { projection_ = projection; }
+    // 天空层的光（RenderPluginSkyLight.h）：空 = 用 setEnvironment 的模型光。每帧画前由插件交来。
+    void SetSkyLight(const War3RenderSkyLightV2* light) noexcept {
+        if (light) skyLight_ = *light; else skyLight_.reset();
+    }
     // deferCapture：capture 非空时只把本帧拷进暂存纹理即返回（capture 置空），像素随后由 TryCollectCapture 取回。
     HRESULT Draw(const War3RenderCameraV2& camera, std::vector<std::uint8_t>* capture, const std::atomic<bool>& closing,
         float (&viewProjection)[16], DrawTimings* timings = nullptr, bool deferCapture = false);
@@ -380,6 +385,8 @@ private:
         ID3D11ShaderResourceView* (&views)[5]) const;
     // 场景环境常量见 SceneEnvironmentConstants.h（与 Vulkan 共用）。
     Ptr<ID3D11Buffer> environmentConstants_;
+    EnvironmentConstants environment_{}; // environmentConstants_ 里的值；画完天空后换回
+    std::optional<War3RenderSkyLightV2> skyLight_;
     Ptr<ID3D11ShaderResourceView> shadow_;
     Ptr<ID3D11SamplerState> shadowSampler_;
     Ptr<ID3D11BlendState> overlayBlend_;

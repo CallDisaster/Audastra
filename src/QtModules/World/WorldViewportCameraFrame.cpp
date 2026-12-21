@@ -133,6 +133,30 @@ bool WorldViewport::SubmitTerrainLight() {
     return true;
 }
 
+bool WorldViewport::HasSkyLightSupport() const {
+    return renderer_ && api_
+        && api_->structSize >= offsetof(War3RenderPluginApiV2, setSkyLight) + sizeof(api_->setSkyLight)
+        && api_->setSkyLight && (ViewportLightingCapabilities() & WAR3_RENDER_VIEWPORT_CAP_SKY_LIGHT) != 0;
+}
+
+bool WorldViewport::SetSkyLight(std::optional<War3RenderSkyLightV2> light) {
+    skyLight_ = std::move(light);
+    if (!renderer_) return true; // 渲染器建好后提交
+    return SubmitSkyLight();
+}
+
+bool WorldViewport::SubmitSkyLight() {
+    const auto wanted = lightingOverride_ ? std::optional<War3RenderSkyLightV2>{} : skyLight_;
+    if (!renderer_ || (!wanted && !appliedSkyLight_)) return true;
+    if (!HasSkyLightSupport()) { appliedSkyLight_.reset(); return !wanted; }
+    if (wanted.has_value() == appliedSkyLight_.has_value()
+        && (!wanted || std::memcmp(&*wanted, &*appliedSkyLight_, sizeof(*wanted)) == 0)) return true;
+    const auto result = api_->setSkyLight(renderer_, wanted ? &*wanted : nullptr);
+    if (result != 0) { ReportPluginFailure("setSkyLight", result); return false; } // 插件保留上次接受的
+    appliedSkyLight_ = wanted;
+    return true;
+}
+
 bool WorldViewport::SetSunShadows(std::optional<War3RenderSunShadowsV2> settings) {
     if (settings && !settings->enabled) settings.reset();
     sunShadows_ = std::move(settings);

@@ -1,5 +1,6 @@
 #pragma once
 #include "War3MapCore/Render/ModelSceneLayerRenderer.h"
+#include "War3MapCore/RenderPluginSkyLight.h"
 #include "RenderSkinFixture.h"
 
 // 天空附加层（地图天空模型预览）：最先画、以镜头为原点（镜头平移时天空在屏幕上不动）、
@@ -89,4 +90,72 @@ void TestSkyLayer(const War3RenderPluginApiV2* api, const War3RenderCreateInfoV2
     Require(receipt.layerCount == 0, "sky layer still present");
     RequireWorldColor(removed, receipt.world.frame.view, 100, -300, background, 2);
     std::cout << "sky layer WARP: camera-origin first pass, depth cleared, follows camera, unfogged, role/particle rejection passed\n";
+}
+
+// 天空光（RenderPluginSkyLight.h）：受光的天空层改用自己的光，场景里受光的模型不变，setEnvironment 不清除，清空后逐位复原。
+void TestSkyLight(const War3RenderPluginApiV2* api, const War3RenderCreateInfoV2& info) {
+    RendererOwner renderer{api, api->createRenderer(&info)};
+    Require(renderer.handle != nullptr, "sky light renderer unavailable");
+    std::uint32_t flags = 0;
+    Require(api->structSize >= offsetof(War3RenderPluginApiV2, setSkyLight) + sizeof(api->setSkyLight) && api->setSkyLight
+        && api->getViewportLightingCapabilities(renderer.handle, &flags) == 0
+        && (flags & WAR3_RENDER_VIEWPORT_CAP_SKY_LIGHT), "sky light tail or capability missing");
+    const War3RenderCameraV2 camera{sizeof(camera), 0, 0, 0, 3500, -1.5707963f, 1.5f};
+    Require(api->setCamera(renderer.handle, &camera) == 0, "sky light camera rejected");
+    War3RenderEnvironmentV2 environment{sizeof(environment), {0, 0, 1}, {0.6f, 0.6f, 0.6f}, {0.3f, 0.3f, 0.3f},
+        WAR3_RENDER_FOG_NONE, 0, 1, 0, {0, 0, 0}, 0, 0, 0, 0, 0, 0, nullptr};
+    Require(api->setEnvironment(renderer.handle, &environment) == 0, "sky light environment rejected");
+    // 与上面的天空测试同样的摆法，两边的材质都改成受光。
+    RenderSkinFixture world; world.layer.flags = 0;
+    auto worldPose = world.Update(); auto worldScene = world.Scene(worldPose);
+    Require(api->submitSkinnedModelScene(renderer.handle, &worldScene) == 0, "sky light world rejected");
+    War3RenderModelLayersTargetV2 target{sizeof(target)};
+    War3RenderLayeredCapturedFrameV2 receipt{sizeof(receipt)};
+    const auto capture = [&] {
+        Require(api->getModelLayersTarget(renderer.handle, &target) == 0, "sky light target query failed");
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(info.width) * info.height * 4);
+        Require(api->captureLayeredFrameRgba(renderer.handle, target.layersRevision, pixels.data(), pixels.size(), &receipt) == 0,
+            "sky light capture failed");
+        return pixels;
+    };
+    (void)capture();
+    RenderSkinFixture sky; sky.layer.flags = 0;
+    for (auto& instance : sky.instances) {
+        instance.instance.transform[11] = -1020;
+        instance.instance.color[0] = 0; instance.instance.color[1] = 0; instance.instance.color[2] = 1;
+    }
+    for (auto& group : sky.groups) group.values[9] = 0;
+    auto skyPose = sky.Update(); skyPose.sceneVersion = 2; auto skyScene = sky.Scene(skyPose);
+    const War3RenderModelSceneLayerV2 layer{sizeof(layer), 0, 702, target.parentModelEpoch, 1, 0, &skyScene, nullptr,
+        WAR3_RENDER_MODEL_LAYER_SKY, 0};
+    Require(api->submitModelSceneLayer(renderer.handle, &layer) == 0, "sky light layer rejected");
+    const std::array<int, 3> worldRed{230, 0, 0}, sameLight{0, 0, 230}, ownLight{0, 0, 128};
+    const auto shared = capture();
+    RequireWorldColor(shared, receipt.world.frame.view, 100, -300, sameLight, 2); // 没设：与场景同一组光（0.6 + 0.3）
+    RequireWorldColor(shared, receipt.world.frame.view, -500, 0, worldRed, 2);
+
+    // 光向不必是单位长度；0.375 + 0.125 = 0.5。
+    const War3RenderSkyLightV2 light{sizeof(light), {0, 0, 5}, {0.375f, 0.375f, 0.375f}, {0.125f, 0.125f, 0.125f}, {0, 0}};
+    Require(api->setSkyLight(nullptr, &light) != 0, "null renderer sky light accepted");
+    for (int which = 0; which < 6; ++which) {
+        auto invalid = light;
+        switch (which) {
+        case 0: ++invalid.structSize; break;
+        case 1: invalid.towardLight[2] = 0; break;
+        case 2: invalid.towardLight[1] = std::numeric_limits<float>::quiet_NaN(); break;
+        case 3: invalid.lightColor[2] = 16.5f; break;
+        case 4: invalid.ambientColor[0] = -0.1f; break;
+        default: invalid.reserved[1] = 1; break;
+        }
+        Require(api->setSkyLight(renderer.handle, &invalid) != 0, "invalid sky light accepted");
+    }
+    Require(capture() == shared, "rejected sky lights changed pixels");
+    Require(api->setSkyLight(renderer.handle, &light) == 0, "sky light rejected");
+    const auto own = capture();
+    RequireWorldColor(own, receipt.world.frame.view, 100, -300, ownLight, 2);
+    RequireWorldColor(own, receipt.world.frame.view, -500, 0, worldRed, 2); // 场景在天空之后画，仍是场景的光
+    Require(api->setEnvironment(renderer.handle, &environment) == 0 && capture() == own, "setEnvironment cleared the sky light");
+    Require(api->setSkyLight(renderer.handle, nullptr) == 0, "sky light clear rejected");
+    Require(capture() == shared, "clearing the sky light did not restore the frame");
+    std::cout << "sky light: capability, invalid input, lit sky uses its own light, scene unchanged, clear restores passed\n";
 }

@@ -216,11 +216,15 @@ HRESULT VulkanScene::Draw(const War3RenderCameraV2& camera, std::vector<std::uin
     vk_.vkCmdSetScissor(commands, 0, 1, &scissor);
 
     if (HasSkyLayer()) {
-        // 天空最先画，用以镜头为原点的矩阵；画完换回场景矩阵并清深度，天空因此不遮挡场景里的任何东西。
-        const auto sceneCamera = frame.camera;
+        // 天空最先画，用以镜头为原点的矩阵和自己的光；画完换回场景的并清深度，天空因此不遮挡场景里的任何东西。
+        const auto sceneCamera = frame.camera, sceneEnvironment = frame.environment;
         frame.camera = Uniform(frame, &cameraMatrices.sky, sizeof(cameraMatrices.sky));
+        if (skyLight_) {
+            const auto lit = SkyEnvironmentConstants(environment_, *skyLight_);
+            frame.environment = Uniform(frame, &lit, sizeof(lit));
+        }
         DrawSkyLayers(frame);
-        frame.camera = sceneCamera;
+        frame.camera = sceneCamera; frame.environment = sceneEnvironment;
         VkClearAttachment clearDepth{};
         clearDepth.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
         clearDepth.clearValue.depthStencil = {1.0f, 0};

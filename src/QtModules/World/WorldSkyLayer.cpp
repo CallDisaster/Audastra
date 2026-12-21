@@ -31,6 +31,24 @@ std::uint64_t WorldSkyElapsedMs(std::uint64_t durationMs, float hours) {
     // 24 时取最后一毫秒：动作末尾一到就会绕回开头。
     return std::min(static_cast<std::uint64_t>(std::llround(static_cast<double>(durationMs) * day)), durationMs - 1);
 }
+std::optional<War3RenderSkyLightV2> WorldSkyLight(const Render::MdxModel& model, float hours) {
+    const auto sampled = Render::SampleDayNight(model, hours);
+    if (!sampled) return std::nullopt;
+    War3RenderSkyLightV2 output{};
+    output.structSize = sizeof(output);
+    float length = 0;
+    for (std::size_t i = 0; i < 3; ++i) {
+        // 模型里的数值不可信：非有限的不用，超出插件范围的夹住。
+        if (!std::isfinite(sampled->towardLight[i]) || !std::isfinite(sampled->diffuse[i]) || !std::isfinite(sampled->ambient[i]))
+            return std::nullopt;
+        output.towardLight[i] = sampled->towardLight[i];
+        output.lightColor[i] = std::clamp(sampled->diffuse[i], 0.0f, 16.0f);
+        output.ambientColor[i] = std::clamp(sampled->ambient[i], 0.0f, 16.0f);
+        length += output.towardLight[i] * output.towardLight[i];
+    }
+    if (!(length > 1.0e-6f)) return std::nullopt;
+    return output;
+}
 Result<PreparedWorldSky> PrepareWorldSky(const std::string& modelPath, const Render::AnimationSession& session,
     const Render::AnimationResourceReader& read, float hours) {
     using Output = Result<PreparedWorldSky>;
@@ -41,14 +59,20 @@ Result<PreparedWorldSky> PrepareWorldSky(const std::string& modelPath, const Ren
     limits.retainUnsupportedStatic = true; limits.enableParticles = false; limits.poseWorkers = 1;
     limits.geometry.maxModels = 1; limits.geometry.maxInstances = 1;
     limits.geometry.maxTextureDimension = 1024; // 天空铺满画面，贴图按 1024 读取
-    // 全局序列与时刻无关，场景里不带这一项：从模型字节里看有没有。
+    // 场景里不带全局序列和光源这两项：从模型字节里取。
     bool looping = false;
+    std::shared_ptr<Render::MdxModel> light;
     const Render::AnimationResourceReader reader = [&](std::string_view path, std::uint64_t maximum) {
         auto resource = read(path, maximum);
         if (path == modelPath && resource.Succeeded() && resource.value)
-            if (const auto model = Render::ParseMdx(resource.value->bytes); model.Succeeded() && model.value)
+            if (auto model = Render::ParseMdx(resource.value->bytes); model.Succeeded() && model.value) {
                 looping = std::any_of(model.value->globalSequences.begin(), model.value->globalSequences.end(),
                     [](std::uint32_t period) { return period > 0; });
+                if (!model.value->lights.empty()) {
+                    light = std::make_shared<Render::MdxModel>();
+                    light->lights = std::move(model.value->lights); light->sequences = std::move(model.value->sequences);
+                }
+            }
         return resource;
     };
     auto service = Render::ModelAnimationService::Create(session, std::span(&spec, 1), reader, limits);
@@ -73,7 +97,7 @@ Result<PreparedWorldSky> PrepareWorldSky(const std::string& modelPath, const Ren
         if (!timed.Succeeded()) return {std::nullopt, std::move(timed.diagnostics)};
         *frame.value = std::move(*timed.value);
     }
-    return Output::Success({std::move(*service.value), std::move(*frame.value), duration, looping});
+    return Output::Success({std::move(*service.value), std::move(*frame.value), duration, looping, std::move(light)});
 }
 struct WorldSkyLayer::Work {
     std::optional<PreparedWorldSky> sky;
@@ -131,12 +155,13 @@ void WorldSkyLayer::Show(std::string modelPath, WorldTerrainSources sources, Ren
         if (!current_ || !current_()) return;
         if (!work->sky) {
             // 旧天空不属于现在的设置，不能留着。
-            Remove(); service_.reset(); frame_.reset(); UpdateTimer();
+            Remove(); service_.reset(); frame_.reset(); light_.reset(); UpdateTimer();
             Report(DiagnosticText(work->diagnostics), work->diagnostics);
             return;
         }
         service_ = std::move(work->sky->service); frame_ = std::move(work->sky->frame);
         shownPath_ = path_; durationMs_ = work->sky->durationMs; looping_ = work->sky->looping;
+        light_ = std::move(work->sky->light);
         submitted_ = false; failedEpoch_ = 0; // 插件里还是旧天空，下面的 Submit 原地替换它
         shownHours_ = hours; ShowHours();
         clock_.start();
@@ -149,6 +174,11 @@ void WorldSkyLayer::SetHours(float hours) {
     if (!std::isfinite(hours) || hours == hours_) return;
     hours_ = hours;
     ShowHours();
+    if (submitted_) ApplyLight();
+}
+// 天空挂着时用它自己的光；撤下时清掉（见 Remove）。模型没有光源的保持原样：与模型同一组光。
+void WorldSkyLayer::ApplyLight() {
+    if (viewport_) (void)viewport_->SetSkyLight(light_ ? WorldSkyLight(*light_, hours_) : std::nullopt);
 }
 // 时刻变了：求那一刻的画面；已经挂上的原地更新，没挂上的下次提交带走。
 void WorldSkyLayer::ShowHours() {
@@ -175,12 +205,15 @@ void WorldSkyLayer::SetSubmissionDeferred(bool deferred) {
 void WorldSkyLayer::Clear() {
     ++serial_; timer_.stop();
     Remove();
-    service_.reset(); frame_.reset(); path_.clear(); shownPath_.clear(); sources_.reset(); session_ = {}; current_ = {};
+    service_.reset(); frame_.reset(); light_.reset(); path_.clear(); shownPath_.clear(); sources_.reset(); session_ = {}; current_ = {};
     durationMs_ = 0; looping_ = false; parentEpoch_ = failedEpoch_ = 0; lastMessage_.clear(); lastDiagnostics_.clear();
 }
 void WorldSkyLayer::Remove() {
     if (deferred_) { removalPending_ = submitted_ || removalPending_; submitted_ = false; return; }
-    if (viewport_ && (submitted_ || removalPending_)) (void)viewport_->RemoveModelLayer(layerId_);
+    if (viewport_ && (submitted_ || removalPending_)) {
+        (void)viewport_->RemoveModelLayer(layerId_);
+        (void)viewport_->SetSkyLight(std::nullopt);
+    }
     submitted_ = false; removalPending_ = false;
 }
 void WorldSkyLayer::UpdateTimer() {
@@ -196,7 +229,10 @@ void WorldSkyLayer::Submit() {
     submitted_ = status.Succeeded();
     parentEpoch_ = submitted_ ? epoch : 0;
     failedEpoch_ = submitted_ ? 0 : epoch; // 同一主场景上失败不反复重试
-    if (submitted_) Report(tr("天空模型：%1").arg(QString::fromStdString(shownPath_)), {});
+    if (submitted_) {
+        ApplyLight();
+        Report(tr("天空模型：%1").arg(QString::fromStdString(shownPath_)), {});
+    }
     else {
         (void)viewport_->RemoveModelLayer(layerId_); // 换模型时被拒：旧天空也不能留着
         Report(DiagnosticText(status.diagnostics), status.diagnostics);

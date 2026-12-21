@@ -91,6 +91,7 @@ struct BackendState {
     War3RenderSunShadowStatusV2 sunShadowStatus{sizeof(War3RenderSunShadowStatusV2)};
     bool rejectTerrainLight = false;
     std::vector<std::optional<War3RenderTerrainLightV2>> terrainLights; // 空 = 清除
+    std::vector<std::optional<War3RenderSkyLightV2>> skyLights;         // 空 = 清除
 };
 BackendState* active = nullptr;
 
@@ -196,6 +197,10 @@ std::int32_t WAR3_RENDER_CALL SunShadows(War3RendererHandle handle, const War3Re
 std::int32_t WAR3_RENDER_CALL SunShadowStatus(War3RendererHandle handle, War3RenderSunShadowStatusV2* status) {
     *status = static_cast<BackendState*>(handle)->sunShadowStatus;
     status->structSize = sizeof(*status);
+    return 0;
+}
+std::int32_t WAR3_RENDER_CALL SkyLight(War3RendererHandle handle, const War3RenderSkyLightV2* light) {
+    static_cast<BackendState*>(handle)->skyLights.push_back(light ? std::optional<War3RenderSkyLightV2>(*light) : std::nullopt);
     return 0;
 }
 std::int32_t WAR3_RENDER_CALL TerrainLight(War3RendererHandle handle, const War3RenderTerrainLightV2* light) {
@@ -473,6 +478,7 @@ private slots:
     void WarVKPreviewNearPlaneFollowsDistance();
     void SunShadowsCarryGroundHintAndFollowCapability();
     void TerrainLightFollowsCapabilityAndSkipsRepeats();
+    void SkyLightYieldsToTheLightingOverride();
     void ViewportServiceFreezesCompletedFrameAndRejectsReplacedContext();
     void CaptureRejectsUnsupportedStaleAndBudget();
     void GridCaptureBindsActualCountsAndRejectsStaleFacts();
@@ -1134,6 +1140,36 @@ void WorldViewportTests::TerrainLightFollowsCapabilityAndSkipsRepeats() {
     QCOMPARE(state.terrainLights.size(), std::size_t{3}); QVERIFY(!state.terrainLights.back());
     QVERIFY(!viewport.AppliedTerrainLight());
     QVERIFY(viewport.SetTerrainLight(std::nullopt)); QCOMPARE(state.terrainLights.size(), std::size_t{3});
+}
+
+// 天空光：声明 SKY_LIGHT 才提交；有光照覆盖（WarVK 光照）时撤下，覆盖撤掉后自动恢复；值没变不重交。
+void WorldViewportTests::SkyLightYieldsToTheLightingOverride() {
+    BackendState state; active = &state; auto api = backend;
+    api.getViewportLightingCapabilities = ViewportCaps; api.setCameraProjection = Projection; api.setSkyLight = SkyLight;
+    WorldViewport viewport(nullptr, &api); viewport.resize(320, 240);
+    auto fixture = MakeGridFixture();
+    QVERIFY(viewport.SetMesh(std::move(fixture.heights), kGridFixtureIndices, 17));
+    viewport.show(); QApplication::processEvents();
+    QVERIFY(viewport.RendererReady());
+    const War3RenderSkyLightV2 light{sizeof(War3RenderSkyLightV2), {0, 0, 1}, {1.3f, 1.3f, 1.3f}, {0.8f, 0.8f, 0.8f}, {0, 0}};
+    QVERIFY(!viewport.HasSkyLightSupport());
+    QVERIFY(!viewport.SetSkyLight(light)); QVERIFY(state.skyLights.empty()); QVERIFY(!viewport.AppliedSkyLight());
+    QVERIFY(viewport.SetSkyLight(std::nullopt)); QVERIFY(state.skyLights.empty());
+    state.viewportCaps = WAR3_RENDER_VIEWPORT_CAP_SKY_LIGHT; QVERIFY(viewport.HasSkyLightSupport());
+    QVERIFY(viewport.SetSkyLight(light)); QVERIFY(viewport.SetSkyLight(light));
+    QCOMPARE(state.skyLights.size(), std::size_t{1});
+    QVERIFY(state.skyLights.back() && std::memcmp(&*state.skyLights.back(), &light, sizeof(light)) == 0);
+
+    War3RenderEnvironmentV2 values{}; values.structSize = sizeof(values); values.towardLight[2] = 1;
+    (void)viewport.SetLightingOverride(values);
+    QCOMPARE(state.skyLights.size(), std::size_t{2}); QVERIFY(!state.skyLights.back()); QVERIFY(!viewport.AppliedSkyLight());
+    auto dusk = light; dusk.lightColor[0] = 0.5f;
+    QVERIFY(viewport.SetSkyLight(dusk)); QCOMPARE(state.skyLights.size(), std::size_t{2}); // 覆盖期间只记下
+    (void)viewport.SetLightingOverride(std::nullopt);
+    QCOMPARE(state.skyLights.size(), std::size_t{3});
+    QVERIFY(state.skyLights.back()); QCOMPARE(state.skyLights.back()->lightColor[0], 0.5f);
+    QVERIFY(viewport.SetSkyLight(std::nullopt));
+    QCOMPARE(state.skyLights.size(), std::size_t{4}); QVERIFY(!state.skyLights.back());
 }
 
 void WorldViewportTests::ViewportServiceFreezesCompletedFrameAndRejectsReplacedContext() {

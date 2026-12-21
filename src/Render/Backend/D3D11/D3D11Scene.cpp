@@ -417,6 +417,7 @@ HRESULT D3D11Scene::SetEnvironment(const Environment& environment) try {
     }
     const auto constants = MakeEnvironmentConstants(v, shadow != nullptr); // D3D11 不报地表光：地表光与模型相同
     context_->UpdateSubresource(environmentConstants_.Get(), 0, nullptr, &constants, 0, 0);
+    environment_ = constants;
     shadow_ = std::move(shadow);
     return S_OK;
 } catch (const std::bad_alloc&) {
@@ -791,8 +792,13 @@ HRESULT D3D11Scene::Draw(const War3RenderCameraV2& camera, std::vector<std::uint
     context_->VSSetConstantBuffers(3, 1, &environment);
     context_->PSSetConstantBuffers(3, 1, &environment);
     if (sky) {
-        // 天空最先画；换回场景矩阵并清深度，天空因此不遮挡场景里的任何东西。
+        // 天空最先画，用自己的光；换回场景矩阵并清深度，天空因此不遮挡场景里的任何东西。
+        if (skyLight_) {
+            const auto lit = SkyEnvironmentConstants(environment_, *skyLight_);
+            context_->UpdateSubresource(environmentConstants_.Get(), 0, nullptr, &lit, 0, 0);
+        }
         DrawSkyLayers();
+        if (skyLight_) context_->UpdateSubresource(environmentConstants_.Get(), 0, nullptr, &environment_, 0, 0);
         context_->UpdateSubresource(constants_.Get(), 0, nullptr, &matrix, 0, 0);
         context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH, 1, 0);
         context_->RSSetState(rasterizer_.Get());

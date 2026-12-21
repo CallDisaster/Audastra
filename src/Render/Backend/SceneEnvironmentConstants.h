@@ -1,5 +1,6 @@
 #pragma once
 // 两个渲染后端共用：Scene.hlsl 的 Environment 常量（b3）布局与填法。各后端只负责把它写进 b3，填法只在这里一份。
+#include "War3MapCore/RenderPluginSkyLight.h"
 #include "War3MapCore/RenderPluginTerrainLight.h"
 #include "War3MapCore/RenderPluginV2.h"
 #include <cmath>
@@ -59,6 +60,18 @@ inline EnvironmentConstants MakeEnvironmentConstants(const War3RenderEnvironment
         constants.shadowDarkness = v.shadowDarkness;
     }
     SetTerrainLightConstants(constants, nullptr);
+    return constants;
+}
+
+// 画天空层时用的常量：模型光换成天空自己的光（setSkyLight，光向归一化），雾、阴影与地表光照旧。插件已校验过取值范围。
+inline EnvironmentConstants SkyEnvironmentConstants(EnvironmentConstants constants, const War3RenderSkyLightV2& light) noexcept {
+    const auto length = std::sqrt(light.towardLight[0] * light.towardLight[0] + light.towardLight[1] * light.towardLight[1]
+        + light.towardLight[2] * light.towardLight[2]);
+    for (int i = 0; i < 3; ++i) {
+        constants.towardLight[i] = light.towardLight[i] / length;
+        constants.diffuse[i] = light.lightColor[i];
+        constants.ambient[i] = light.ambientColor[i];
+    }
     return constants;
 }
 

@@ -3,6 +3,7 @@
 #include "War3MapCore/RenderPluginV2.h"
 #include "War3MapCore/RenderPluginTerrainBlight.h"
 #include "War3MapCore/RenderPluginPointLights.h"
+#include "War3MapCore/RenderPluginSkyLight.h"
 #include "War3MapCore/RenderPluginTerrainLight.h"
 #include "War3MapCore/Render/ViewRay.h"
 #include "War3MapCore/Render/FrameCapture.h"
@@ -222,6 +223,12 @@ public:
     [[nodiscard]] bool HasTerrainLightSupport() const;
     // 插件最后接受的地表光，空 = 插件里没设。
     [[nodiscard]] const std::optional<War3RenderTerrainLightV2>& AppliedTerrainLight() const noexcept { return appliedTerrainLight_; }
+    // 天空层自己的光（RenderPluginSkyLight.h）：空 = 与模型同一组。有光照覆盖（WarVK 光照）时天空也用覆盖的光，这里的值
+    // 等覆盖撤掉再生效。值没变不重发，渲染器重建时自动重交；插件不支持时返回 false（清空总是成功）。
+    bool SetSkyLight(std::optional<War3RenderSkyLightV2> light);
+    [[nodiscard]] bool HasSkyLightSupport() const;
+    // 插件最后接受的天空光，空 = 插件里没设。
+    [[nodiscard]] const std::optional<War3RenderSkyLightV2>& AppliedSkyLight() const noexcept { return appliedSkyLight_; }
     // WarVK 点光（RenderPluginPointLights.h）：空 = 没有点光。值没变不重发，渲染器重建时自动重交。
     // 插件不支持时返回 false（清空总是成功）。
     bool SetPointLights(std::optional<War3RenderPointLightsV2> lights);
@@ -462,6 +469,7 @@ private:
     void SubmitCamera();
     bool SubmitSunShadows(); // 插件里的设置就是要的（或都关着）时为 true；被拒绝或不支持时为 false
     bool SubmitTerrainLight(); // 同上
+    bool SubmitSkyLight(); // 同上
     bool SubmitPointLights(); // 同上
     void ResizeRenderer();
     void SetStatus(QString text);
@@ -681,6 +689,8 @@ private:
     std::uint64_t sunShadowsRevision_ = 0;                    // 本渲染器上被接受的 setSunShadows 次数
     std::optional<War3RenderTerrainLightV2> terrainLight_;        // 宿主要的地表光
     std::optional<War3RenderTerrainLightV2> appliedTerrainLight_; // 插件最后接受的
+    std::optional<War3RenderSkyLightV2> skyLight_;        // 天空模型自己的光
+    std::optional<War3RenderSkyLightV2> appliedSkyLight_; // 插件最后接受的
     std::optional<War3RenderPointLightsV2> pointLights_;        // 宿主要的点光灯表
     std::optional<War3RenderPointLightsV2> appliedPointLights_; // 插件最后接受的
     std::uint64_t pointLightsRevision_ = 0;                     // 本渲染器上被接受的 setPointLights 次数

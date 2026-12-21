@@ -11,6 +11,7 @@
 #include "WorldNavigationBookmark.h"
 #include "WorldAssetBrowser.h"
 #include "WorldTerrainAssets.h"
+#include <limits>
 #include "WorldTerrainBuild.h"
 #include "WorldCliffSourceFailureChecks.h"
 #include "WorldShadowRelationMemo.h"
@@ -2354,6 +2355,18 @@ void WorldModuleTests::WarVKSkyModelIsPreparedForTheMainSceneGeneration() {
     QCOMPARE(WorldSkyElapsedMs(60000, 24), std::uint64_t{59999});
     QCOMPARE(WorldSkyElapsedMs(60000, std::numeric_limits<float>::quiet_NaN()), std::uint64_t{30000});
     QCOMPARE(WorldSkyElapsedMs(0, 12), std::uint64_t{0});
+
+    // 天空自己的光：取模型的平行光；没有光源的模型没有自己的光；超出插件范围的夹住，写坏的不用。
+    Render::MdxModel lit;
+    QVERIFY(!WorldSkyLight(lit, 12));
+    lit.sequences.resize(1); lit.sequences[0].name = "Stand"; lit.sequences[0].start = 0; lit.sequences[0].end = 60000;
+    lit.lights.resize(1); lit.lights[0].type = 1; lit.lights[0].intensity = 1.3f; lit.lights[0].ambientIntensity = 0.8f;
+    const auto skyLight = WorldSkyLight(lit, 12);
+    QVERIFY(skyLight && skyLight->structSize == sizeof(War3RenderSkyLightV2));
+    QCOMPARE(skyLight->towardLight[2], 1.0f);
+    QCOMPARE(skyLight->lightColor[0], 1.3f); QCOMPARE(skyLight->ambientColor[2], 0.8f);
+    lit.lights[0].intensity = 40; QCOMPARE(WorldSkyLight(lit, 12)->lightColor[1], 16.0f);
+    lit.lights[0].intensity = std::numeric_limits<float>::infinity(); QVERIFY(!WorldSkyLight(lit, 12));
 
     const auto missing = PrepareWorldSky("missing-sky.mdx", session, [](std::string_view, std::uint64_t) {
         return Result<Render::AnimationResource>::Failure("Test", "RESOURCE_NOT_FOUND", "没有这个模型。");

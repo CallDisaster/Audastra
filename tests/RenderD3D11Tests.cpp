@@ -2484,6 +2484,7 @@ int wmain(int argc, wchar_t** argv) {
         TestSkinnedModels(api, info);
         TestSurfaceMaterials(api, info);
         TestSkyLayer(api, info);
+        TestSkyLight(api, info);
         TestMaterialLayerAlphas(api, info);
         TestMaterialStates(api, info);
         TestUnfoggedMaterials(api, info);

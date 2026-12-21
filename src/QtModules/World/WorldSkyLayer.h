@@ -1,5 +1,6 @@
 #pragma once
 #include "WorldTerrainAssets.h"
+#include "War3MapCore/RenderPluginSkyLight.h"
 #include "War3MapCore/Render/DayNightLighting.h"
 #include "War3MapCore/Render/ModelAnimation.h"
 #include <QElapsedTimer>
@@ -21,9 +22,12 @@ struct PreparedWorldSky {
     std::shared_ptr<const Render::AnimationFrame> frame;
     std::uint64_t durationMs = 0; // 动作的长度；0 表示没有动作
     bool looping = false;         // 带全局序列：与时刻无关，一直在动
+    std::shared_ptr<const Render::MdxModel> light; // 只含模型的光源与动作，求天空自己的光用；没有光源为空
 };
 // 天空模型的动作由游戏时刻决定，不自己循环：整段动作线性对应一天 0–24 时（1.27a 与昼夜模型同一个回调）。
 [[nodiscard]] std::uint64_t WorldSkyElapsedMs(std::uint64_t durationMs, float hours);
+// 天空自己的光：1.27a 画天空用光照组 0，即天空模型带的平行光（取法与昼夜模型相同）。模型没有平行光时为空。
+[[nodiscard]] std::optional<War3RenderSkyLightV2> WorldSkyLight(const Render::MdxModel& model, float hours);
 // 读取天空模型并求 hours 时刻的画面；在后台线程调用。模型没有可画的网格时返回 WORLD_SKY_MODEL_UNAVAILABLE。
 [[nodiscard]] Result<PreparedWorldSky> PrepareWorldSky(const std::string& modelPath,
     const Render::AnimationSession& session, const Render::AnimationResourceReader& read,
@@ -59,6 +63,7 @@ private:
     void Remove();
     void UpdateTimer();
     void ShowHours();
+    void ApplyLight();
     void Report(QString text, std::vector<Diagnostic> diagnostics);
     QPointer<WorldViewport> viewport_;
     QPointer<QThread> worker_;
@@ -70,6 +75,7 @@ private:
     std::function<bool()> current_;
     std::shared_ptr<Render::ModelAnimationService> service_;
     std::shared_ptr<const Render::AnimationFrame> frame_;
+    std::shared_ptr<const Render::MdxModel> light_;
     std::uint64_t serial_ = 0, parentEpoch_ = 0, failedEpoch_ = 0;
     std::uint64_t durationMs_ = 0;
     float hours_ = Render::kDefaultDayNightHours, shownHours_ = Render::kDefaultDayNightHours;

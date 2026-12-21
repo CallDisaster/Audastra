@@ -23,6 +23,7 @@
 #include "Scene/ModelSceneLayerData.h"
 #include "War3MapCore/RenderPluginViewportLighting.h"
 #include "War3MapCore/RenderPluginSunShadows.h"
+#include "War3MapCore/RenderPluginSkyLight.h"
 #include "War3MapCore/RenderPluginTerrainLight.h"
 #include "War3MapCore/RenderPluginPointLights.h"
 #include <algorithm>
@@ -69,6 +70,11 @@ template<class Scene> concept TerrainLightScene = requires(Scene& scene, const W
     scene.SetTerrainLight(light);
 };
 constexpr bool kTerrainLight = TerrainLightScene<RenderScene>;
+// 天空光（RenderPluginSkyLight.h）：实现了 SetSkyLight 的后端报能力。
+template<class Scene> concept SkyLightScene = requires(Scene& scene, const War3RenderSkyLightV2* light) {
+    scene.SetSkyLight(light);
+};
+constexpr bool kSkyLight = SkyLightScene<RenderScene>;
 // 点光（RenderPluginPointLights.h）只有实现了 SetPointLights 的后端（Vulkan）报能力并画。
 template<class Scene> concept PointLightScene = requires(Scene& scene, const War3RenderPointLightsV2* lights) {
     scene.SetPointLights(lights, std::uint64_t{});
@@ -167,6 +173,7 @@ struct FrameState {
     War3RenderSunShadowsV2 sunShadows{sizeof(War3RenderSunShadowsV2)};
     std::uint64_t sunShadowsRevision = 0;
     std::optional<War3RenderTerrainLightV2> terrainLight; // 空 = 格式 2 地表用 setEnvironment 的光
+    std::optional<War3RenderSkyLightV2> skyLight;         // 空 = 天空层用 setEnvironment 的光
     // 点光灯表（空 = 没有点光）与其序号（每次接受加一，含清空；0 = 从未设置）。
     std::optional<War3RenderPointLightsV2> pointLights;
     std::uint64_t pointLightsRevision = 0;
@@ -200,6 +207,9 @@ template<class Scene> void ApplySunShadows(Scene& scene, const FrameState& state
 }
 template<class Scene> void ApplyTerrainLight(Scene& scene, const FrameState& state) {
     if constexpr (TerrainLightScene<Scene>) scene.SetTerrainLight(state.terrainLight ? &*state.terrainLight : nullptr);
+}
+template<class Scene> void ApplySkyLight(Scene& scene, const FrameState& state) {
+    if constexpr (SkyLightScene<Scene>) scene.SetSkyLight(state.skyLight ? &*state.skyLight : nullptr);
 }
 template<class Scene> void ApplyPointLights(Scene& scene, const FrameState& state) {
     if constexpr (PointLightScene<Scene>)
@@ -640,6 +650,7 @@ struct Renderer {
                     scene.SetProjection(next.projection);
                     ApplySunShadows(scene, next);
                     ApplyTerrainLight(scene, next);
+                    ApplySkyLight(scene, next);
                     ApplyPointLights(scene, next);
                     hr = DrawScene(scene, next.camera, capture ? &captured : nullptr, closing, viewProjection, &drawTimings, deferCapture);
                 }
@@ -834,7 +845,8 @@ std::int32_t WAR3_RENDER_CALL GetViewportLightingCapabilities(War3RendererHandle
         | (kTerrainGridUnlit ? WAR3_RENDER_VIEWPORT_CAP_TERRAIN_GRID_UNLIT : 0u)
         | (kSunShadows ? WAR3_RENDER_VIEWPORT_CAP_SUN_SHADOWS : 0u)
         | (kTerrainLight ? WAR3_RENDER_VIEWPORT_CAP_TERRAIN_LIGHT : 0u)
-        | (kPointLights ? WAR3_RENDER_VIEWPORT_CAP_POINT_LIGHTS : 0u);
+        | (kPointLights ? WAR3_RENDER_VIEWPORT_CAP_POINT_LIGHTS : 0u)
+        | (kSkyLight ? WAR3_RENDER_VIEWPORT_CAP_SKY_LIGHT : 0u);
     return 0;
 }
 // 太阳阴影设置的范围见 RenderPluginSunShadows.h；enabled=0 时其余字段不读。
@@ -2245,16 +2257,25 @@ std::int32_t WAR3_RENDER_CALL SetEnvironment(War3RendererHandle renderer, const 
         return Update(renderer, [&published](auto& state) { state.environment = std::move(published); });
     } catch (...) { return static_cast<std::int32_t>(E_OUTOFMEMORY); }
 }
-// 地表光的范围与 setEnvironment 的模型光相同（RenderPluginTerrainLight.h）；空指针清除。
+// 地表光与天空光的字段相同，范围与 setEnvironment 的模型光相同（RenderPluginTerrainLight.h、RenderPluginSkyLight.h）。
+template<class Light> bool ValidLight(const Light& t) noexcept {
+    const auto lengthSquared = t.towardLight[0] * t.towardLight[0] + t.towardLight[1] * t.towardLight[1]
+        + t.towardLight[2] * t.towardLight[2];
+    return t.structSize == sizeof(t) && Finite(t.towardLight, 3, -1.0e6f, 1.0e6f) && lengthSquared > 1.0e-12f
+        && Finite(t.lightColor, 3, 0, 16) && Finite(t.ambientColor, 3, 0, 16) && !t.reserved[0] && !t.reserved[1];
+}
+// 空指针清除。
 std::int32_t WAR3_RENDER_CALL SetTerrainLight(War3RendererHandle renderer, const War3RenderTerrainLightV2* light) noexcept {
     if (!kTerrainLight || !renderer) return kInvalid;
     if (!light) return Update(renderer, [](auto& state) { state.terrainLight.reset(); });
-    const auto& t = *light;
-    const auto lengthSquared = t.towardLight[0] * t.towardLight[0] + t.towardLight[1] * t.towardLight[1]
-        + t.towardLight[2] * t.towardLight[2];
-    if (t.structSize != sizeof(t) || !Finite(t.towardLight, 3, -1.0e6f, 1.0e6f) || !(lengthSquared > 1.0e-12f)
-        || !Finite(t.lightColor, 3, 0, 16) || !Finite(t.ambientColor, 3, 0, 16) || t.reserved[0] || t.reserved[1]) return kInvalid;
-    return Update(renderer, [value = t](auto& state) { state.terrainLight = value; });
+    if (!ValidLight(*light)) return kInvalid;
+    return Update(renderer, [value = *light](auto& state) { state.terrainLight = value; });
+}
+std::int32_t WAR3_RENDER_CALL SetSkyLight(War3RendererHandle renderer, const War3RenderSkyLightV2* light) noexcept {
+    if (!kSkyLight || !renderer) return kInvalid;
+    if (!light) return Update(renderer, [](auto& state) { state.skyLight.reset(); });
+    if (!ValidLight(*light)) return kInvalid;
+    return Update(renderer, [value = *light](auto& state) { state.skyLight = value; });
 }
 std::int32_t WAR3_RENDER_CALL UpdateModelInstances(War3RendererHandle handle, const War3RenderModelInstanceV2* input,
     std::uint32_t count) noexcept {
@@ -2600,7 +2621,7 @@ const War3RenderPluginApiV2 api{sizeof(War3RenderPluginApiV2), WAR3_RENDER_PLUGI
     &GetTerrainBlightCapabilities, &SubmitTerrainBlightFrame,
     &GetTerrainGridCapabilities, &SubmitTerrainGridFrame, &GetTerrainGridCaptureFacts,
     &GetViewportLightingCapabilities, &SetCameraProjection, &SetSunShadows, &GetSunShadowStatus, &SetTerrainLight,
-    &SetPointLights, &GetPointLightStatus};
+    &SetPointLights, &GetPointLightStatus, &SetSkyLight};
 }
 extern "C" WAR3_RENDER_EXPORT const War3RenderPluginApiV2* WAR3_RENDER_CALL
 War3MapEditor_GetRenderPluginApiV2(std::uint32_t version) { return version == WAR3_RENDER_PLUGIN_API_V2 ? &api : nullptr; }

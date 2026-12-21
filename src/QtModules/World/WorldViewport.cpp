@@ -228,6 +228,7 @@ void WorldViewport::EnsureRenderer() {
             (void)SubmitModels(); // 模型失败不影响地形视图，状态行给出原因
             (void)SubmitEnvironment();
             (void)SubmitTerrainLight();
+            (void)SubmitSkyLight();
             (void)SubmitPointLights();
             (void)SubmitOverlay();
             SubmitCamera();
@@ -396,6 +397,7 @@ void WorldViewport::DestroyRenderer() {
     appliedProjection_ = {sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0}; // 新渲染器从旧投影开始
     appliedSunShadows_.reset(); sunShadowsRevision_ = 0; // 新渲染器里阴影是关的，随镜头重交
     appliedTerrainLight_.reset(); // 新渲染器里没有地表光，建好后重交
+    appliedSkyLight_.reset(); // 天空光同上
     appliedPointLights_.reset(); pointLightsRevision_ = 0; // 新渲染器里没有点光，建好后重交
     if (renderer_) {
         api_->destroyRenderer(renderer_);
@@ -745,6 +747,7 @@ bool WorldViewport::SetEnvironment(std::shared_ptr<const Render::SceneEnvironmen
 
 bool WorldViewport::SetLightingOverride(std::optional<War3RenderEnvironmentV2> values) {
     lightingOverride_ = std::move(values);
+    (void)SubmitSkyLight(); // 覆盖期间天空也用覆盖的光
     if (!environment_) return !lightingOverride_;
     if (!renderer_) return !api_ || HasEnvironmentSupport();
     return SubmitEnvironment();
