@@ -14,6 +14,7 @@
 #include "War3MapCore/Services/LuaTestMailboxSession.h"
 #include "War3MapCore/HLua/Project.h"
 #include "War3MapCore/HLua/ProjectConfiguration.h"
+#include "../QtCommon/DiagnosticTimings.h"
 #include <QSettings>
 
 #include <QJsonObject>
@@ -84,6 +85,7 @@ void MainWindow::RememberReloadedLuaFile(const QString& path, const std::string&
 }
 
 void MainWindow::UpdateLuaReloadPending() {
+    War3Map::QtCommon::DiagnosticTimingScope refreshTiming("refresh-lua-reload-pending");
     War3Map::RunLog::SlowScope slowScope("主窗口：Lua 热重载待办");
     if (!luaReloadAction_) return;
     if(!luaFileReload_ || luaFileReloadStopped_ || !LuaTestSessionCurrent())hluaRebuildRequired_=false;

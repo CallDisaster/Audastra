@@ -4,6 +4,7 @@
 #include "Widgets/ProblemList.h"
 
 #include "War3MapCore/Script/ScriptSections.h"
+#include "../QtCommon/DiagnosticTimings.h"
 
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -30,6 +31,7 @@ QString MainWindow::PluginDataNoticeSubsystem() {
 // 开图提示（P3 设计 B）：每个不在的插件一条，写插件、状态和重建脚本时会插入几行；行内“查看…”。
 // 打开地图、保存提交和资源变化（移除插件数据、撤销）后重算；文字没变就不动问题列表。
 void MainWindow::RefreshPluginDataNotices() {
+    War3Map::QtCommon::DiagnosticTimingScope refreshTiming("refresh-plugin-data-notices");
     auto* model = project_->diagnosticsModel_;
     const auto subsystem = PluginDataNoticeSubsystem();
     const auto summaries = War3Map::QtApp::AbsentPluginSummaries(*project_);

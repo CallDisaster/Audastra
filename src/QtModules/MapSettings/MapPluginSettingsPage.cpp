@@ -9,6 +9,7 @@
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/TerrainEditing.h"
+#include "../../QtCommon/DiagnosticTimings.h"
 
 #include <QCheckBox>
 #include <QColorDialog>
@@ -573,6 +574,7 @@ void MapPluginSettingsPage::SetRaw(bool raw) {
 }
 
 void MapPluginSettingsPage::Fill() {
+    QtCommon::DiagnosticTimingScope refreshTiming("refresh-plugin-settings-page");
     const auto read = project_.QueryPluginMapSettings(pluginId_);
     const bool ok = schema_ && read.Succeeded() && read.value;
     for (const auto& binding : bindings_)

@@ -23,6 +23,7 @@
 #include "War3MapCore/Services/AuxiliaryEditing.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
+#include "../../QtCommon/DiagnosticTimings.h"
 
 #include <QAbstractItemModel>
 #include <QAction>
@@ -830,6 +831,7 @@ std::vector<SoundsModule::ResourceRow> SoundsModule::ResourceCatalogRows() const
 }
 
 void SoundsModule::RebuildResources() {
+    QtCommon::DiagnosticTimingScope refreshTiming("refresh-sounds-resources");
     War3Map::RunLog::SlowScope slowScope("声音页：重建资源");
     if (!resourceTable_) return;
     StartGameIndex();

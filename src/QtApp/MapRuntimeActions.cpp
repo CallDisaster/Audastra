@@ -3,6 +3,7 @@
 #include "Commands/TriggerCommands.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 #include "Widgets/ProblemList.h"
+#include "../QtCommon/DiagnosticTimings.h"
 #include <QStandardItemModel>
 #include <QThread>
 #include <QTimer>
@@ -15,6 +16,7 @@ constexpr auto kSubsystem = "地图运行库";
 }
 
 void MainWindow::RefreshRuntimeCompatibility() {
+    War3Map::QtCommon::DiagnosticTimingScope refreshTiming("refresh-runtime-compatibility");
     War3Map::RunLog::SlowScope slowScope("主窗口：运行时兼容检查");
     const auto serial = ++runtimeCompatibilitySerial_;
     if (runtimeCompatibilityRunning_) return;

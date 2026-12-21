@@ -156,6 +156,7 @@ void EditorProject::ResetEditTracking() {
     } catch (...) { editTrackingUiBaseline_.reset(); } // UI 失去优化，不修改实际 Reset 结果。
     // 冷路径：Module 必须完整重绑，不能从新 generation 推断此前模型拓扑未变化。
     // emit 是尾操作，接收器可同步删除 Project；不在返回后访问 this。
+    QtCommon::DiagnosticTimingScope notifyTiming("edit-tracking-notify");
     emit EditTrackingBaselineChanged(editRevision_.Generation(), editRevision_.Revision());
 }
 

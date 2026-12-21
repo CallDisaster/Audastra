@@ -9,6 +9,7 @@
 #include "SlotLayout.h"
 #include "War3MapCore/Plugins/CoreSlots.h"
 #include "Widgets/SearchField.h"
+#include "../../QtCommon/DiagnosticTimings.h"
 
 #include <QAction>
 #include <QApplication>
@@ -237,6 +238,7 @@ QWidget* AssetsModule::Widget() {
 }
 
 void AssetsModule::Refresh() {
+    QtCommon::DiagnosticTimingScope refreshTiming("refresh-assets-page");
     War3Map::RunLog::SlowScope slowScope("资源页：整体刷新");
     if (!page_) {
         return;

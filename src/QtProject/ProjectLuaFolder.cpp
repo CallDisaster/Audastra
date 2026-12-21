@@ -9,6 +9,7 @@
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "../QtCommon/DiagnosticTimings.h"
 
 #include <QScopedValueRollback>
 #include <algorithm>
@@ -58,6 +59,7 @@ ProjectLuaFolder::ProjectLuaFolder(EditorProject& project) : QObject(&project), 
 }
 
 void ProjectLuaFolder::Refresh(bool force) {
+    QtCommon::DiagnosticTimingScope refreshTiming("refresh-lua-folder");
     if (refreshing_) return;
     if (project_.savingMap_) { debounce_.start(250); return; }
     QScopedValueRollback guard(refreshing_, true);

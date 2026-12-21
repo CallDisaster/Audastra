@@ -6,6 +6,7 @@
 #include "ObjectModels.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/PluginMapSettings.h"
+#include "../../QtCommon/DiagnosticTimings.h"
 
 #include <QCheckBox>
 #include <QHBoxLayout>
@@ -74,6 +75,7 @@ QString ObjectModule::CurrentObjectRawcode() const {
 }
 
 void ObjectModule::UpdatePluginInspector() {
+    QtCommon::DiagnosticTimingScope refreshTiming("refresh-object-plugin-inspector");
     if (!pluginInspector_) return;
     const auto entries = Plugins::RuntimePluginMapSettings();
     const auto fields = ShownInspectorFields(*entries);

@@ -163,7 +163,9 @@ bool EditorProject::LoadTriggers(PreparedTriggerLoad* prepared) {
         loadedCatalog = std::move(prepared->catalog);
     } else loadedCatalog = LoadEffectiveUiCatalog(uiRoot);
     catalogTiming.Finish();
+    QtCommon::DiagnosticTimingScope diagnosticsTiming("triggers-diagnostics");
     AddDiagnostics(loadedCatalog.diagnostics);
+    diagnosticsTiming.Finish();
     QtCommon::DiagnosticTimingScope watchTiming("triggers-watch-libraries");
     WatchUiLibraries(); // 热重载：按本次扫描到的包重新挂监视
     watchTiming.Finish();
@@ -171,7 +173,9 @@ bool EditorProject::LoadTriggers(PreparedTriggerLoad* prepared) {
         return fail(tr("UI Catalog 加载失败；请查看诊断中的原始路径与层名称。"));
     }
     // 目录先生效（与旧行为一致：WTG 解析失败时仍保留已载入的目录）。
+    QtCommon::DiagnosticTimingScope installTiming("triggers-install-catalog");
     ReplaceTriggerWorkspace(std::make_unique<Trigger::UiCatalog>(std::move(*loadedCatalog.value)), nullptr);
+    installTiming.Finish();
 
     // 仅从当前 Catalog 动态补充函数→分类与分类→纹理映射。
     // 未安装的库不会被虚构，WTG 缺失定义诊断仍保留原函数名。
@@ -221,10 +225,14 @@ bool EditorProject::LoadTriggers(PreparedTriggerLoad* prepared) {
     }
     triggerStatus_.clear();
     auto catalog = std::move(uiCatalog_);
+    QtCommon::DiagnosticTimingScope documentTiming("triggers-install-document");
     ReplaceTriggerWorkspace(std::move(catalog), std::make_unique<Trigger::TriggerDocument>(std::move(*parsed.value)));
+    documentTiming.Finish();
 
+    QtCommon::DiagnosticTimingScope inspectTiming("triggers-library-usage-and-inspect");
     RecordUiLibraryUsage();
     const Trigger::TriggerInspection inspection = codec.Inspect(*triggerDocument_);
+    inspectTiming.Finish();
     AddDiagnostic(tr("信息"), tr("触发器"), tr("WTG_WCT_OPENED"),
         tr("WTG/WCT 已按当前动态 UI Catalog 打开：%1 个触发器、%2 个 ECA、%3 个参数；普通 GUI 节点可编辑。")
             .arg(inspection.triggerCount).arg(inspection.ecaCount).arg(inspection.argumentCount));

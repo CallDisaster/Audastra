@@ -353,6 +353,7 @@ void TriggerModule::BindDocument() {
             }
         }
     }
+    QtCommon::DiagnosticTimingScope selectionTiming("trigger-restore-selection");
     if (restored) ShowSelectedTrigger();
     // 默认选中第一个非空类别的第一个触发器。
     for (int categoryRow = 0; !restored && categoryRow < filter_->rowCount(); ++categoryRow) {
