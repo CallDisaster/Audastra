@@ -671,7 +671,13 @@ private:
     QPointer<QThread> worker_;
     QPointer<QThread> modelWorker_;
     QPointer<QThread> nearbyWorker_;
-    struct PluginMarkers { QString mapKey; std::vector<Plugins::WorldMarker> markers; };
+    struct PluginMarkers {
+        QString mapKey;
+        std::vector<Plugins::WorldMarker> markers;
+        std::shared_ptr<const MapData::TerrainGridSnapshot> ground{}; // lines 是贴着哪份地形展开的
+        Render::OverlayLines lines{};
+        bool expanded = false;
+    };
     std::map<QString, PluginMarkers> pluginMarkers_; // 插件 id
     std::vector<MapData::PlacementId> nearbyIds_; // 视口正显示附近模型时，场景请求序号对应的摆放；其余时候为空
     QPointer<QThread> terrainBoundsWorker_;

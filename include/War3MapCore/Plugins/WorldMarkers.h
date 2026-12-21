@@ -20,6 +20,10 @@ struct WorldMarker {
 
 inline constexpr std::size_t kWorldMarkerLimit = 1000;        // 一个插件最多的标记数
 inline constexpr std::size_t kWorldMarkerPointLimit = 20000;  // 其中折线的点数合计
+// 标记贴着地面画，长的线和大的圆会拆成很多小段；一个插件的小段合计不超过这么多。
+inline constexpr std::size_t kWorldMarkerSegmentLimit = 60000;
+// 全部插件合计：世界页一次最多画 262144 段，要给选择框、区域、镜头这些留出余地。
+inline constexpr std::size_t kWorldMarkerSegmentTotal = 180000;
 
 // json：标记的数组。写错的整份拒绝并说明是第几个，不画一半。
 [[nodiscard]] Result<std::vector<WorldMarker>> ParseWorldMarkers(std::string_view json);

@@ -1,5 +1,7 @@
 #include "War3MapCore/Plugins/WorldMarkers.h"
 
+#include "War3MapCore/Render/EditorOverlay.h"
+
 #include <nlohmann/json.hpp>
 
 #include <cmath>
@@ -41,6 +43,25 @@ std::optional<std::array<float, 3>> Color(const std::string& text) {
         color[i / 2] += static_cast<float>(i % 2 ? digit : digit * 16) / 255.0f;
     }
     return color;
+}
+
+// 贴地画这个标记要用多少小段（和 EditorOverlay 的画法一致）。
+std::size_t Segments(const WorldMarker& marker) {
+    const auto line = [](const std::array<float, 2>& a, const std::array<float, 2>& b) {
+        return Render::GroundLineSegments(std::hypot(static_cast<double>(b[0]) - a[0], static_cast<double>(b[1]) - a[1]));
+    };
+    const auto& points = marker.points;
+    switch (marker.kind) {
+    case WorldMarker::Kind::Circle: return Render::GroundCircleSegments(marker.radius);
+    case WorldMarker::Kind::Cross: return 2 * Render::GroundLineSegments(2.0 * marker.radius);
+    case WorldMarker::Kind::Rect:
+        return 2 * (Render::GroundLineSegments(static_cast<double>(points[1][0]) - points[0][0])
+            + Render::GroundLineSegments(static_cast<double>(points[1][1]) - points[0][1]));
+    case WorldMarker::Kind::Line: break;
+    }
+    std::size_t total = 0;
+    for (std::size_t i = 1; i < points.size(); ++i) total += line(points[i - 1], points[i]);
+    return total;
 }
 
 // 返回空串表示通过，否则是原因。
@@ -101,11 +122,15 @@ Result<std::vector<WorldMarker>> ParseWorldMarkers(std::string_view json) {
     if (root.size() > kWorldMarkerLimit) return invalid("最多 " + std::to_string(kWorldMarkerLimit) + " 个");
     Markers markers;
     markers.reserve(root.size());
-    std::size_t points = 0;
+    std::size_t points = 0, segments = 0;
     for (const auto& item : root) {
         WorldMarker marker;
         if (const auto why = Parse(item, marker, points); !why.empty())
             return invalid("第 " + std::to_string(markers.size() + 1) + " 个：" + why);
+        segments += Segments(marker);
+        if (segments > kWorldMarkerSegmentLimit)
+            return invalid("画到第 " + std::to_string(markers.size() + 1) + " 个时太多了：线和圆贴着地面拆成小段画（线每 64、圆每 32 一段），合计上限 "
+                + std::to_string(kWorldMarkerSegmentLimit) + " 段；请少画一些，或者把线和圆改短、改小");
         markers.push_back(std::move(marker));
     }
     return Result<Markers>::Success(std::move(markers));

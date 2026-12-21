@@ -4,7 +4,10 @@
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/RenderPluginV2.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstddef>
 #include <vector>
 
 namespace War3Map::Render {
@@ -18,6 +21,13 @@ using OverlayColor = std::array<float, 3>;
 void AppendBoxLines(OverlayLines& lines, const std::array<std::array<float, 3>, 8>& corners, const OverlayColor& color);
 
 // 贴地矩形轮廓：沿边按不超过 64 单位分段采样地表高度并抬高 lift；无效矩形不输出。
+// 贴地的直线、圆画成多少段：直线每段不超过 64 单位（1–256 段），圆每段不超过 32 单位（24–512 段）。
+[[nodiscard]] inline std::size_t GroundLineSegments(double length) {
+    return static_cast<std::size_t>(std::clamp(std::ceil(length / 64.0), 1.0, 256.0));
+}
+[[nodiscard]] inline std::size_t GroundCircleSegments(double radius) {
+    return static_cast<std::size_t>(std::clamp(std::ceil(2.0 * 3.14159265358979323846 * radius / 32.0), 24.0, 512.0));
+}
 void AppendGroundRectangle(OverlayLines& lines, const MapData::TerrainGridSnapshot* terrain,
     float left, float bottom, float right, float top, const OverlayColor& color, float lift = 4.0f);
 

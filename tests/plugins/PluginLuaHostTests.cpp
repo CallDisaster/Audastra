@@ -939,6 +939,15 @@ void TestWorldMarkers() {
         return ParseWorldMarkers(list.dump());
     };
     Require(many(kWorldMarkerLimit).Succeeded() && !many(kWorldMarkerLimit + 1).Succeeded(), "数量上限");
+    // 很大的圆每个 512 段：117 个还画得下，118 个超过合计上限，说明原因。
+    const auto circles = [](std::size_t count) {
+        Json list = Json::array();
+        for (std::size_t i = 0; i < count; ++i) list.push_back({{"kind", "circle"}, {"x", 0}, {"y", 0}, {"radius", 3000}});
+        return ParseWorldMarkers(list.dump());
+    };
+    const auto tooMany = circles(118);
+    Require(circles(117).Succeeded() && !tooMany.Succeeded() && tooMany.diagnostics.front().message.find("第 118 个") != std::string::npos,
+        "展开后的线段合计上限");
 
     Fixture fixture;
     auto host = MustLoad(fixture, {{"lua/main.lua", R"lua(

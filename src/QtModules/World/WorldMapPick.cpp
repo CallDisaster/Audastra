@@ -4,6 +4,7 @@
 #include "WorldPickBroker.h"
 #include "Widgets/ElidedLabel.h"
 
+#include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/MapData/MapAuxiliary.h"
 #include "War3MapCore/MapData/PlacementEditing.h"
 
@@ -175,28 +176,39 @@ void WorldModule::SetPluginMarkers(const QString& pluginId, std::vector<Plugins:
 void WorldModule::AppendPluginMarkers(Render::OverlayLines& lines) {
     const auto key = MapKey();
     std::erase_if(pluginMarkers_, [&key](const auto& entry) { return entry.second.mapKey != key; });
-    for (const auto& [plugin, entry] : pluginMarkers_)
+    std::size_t total = 0;
+    for (auto& [plugin, entry] : pluginMarkers_) {
+        // 地形没变就用上次展开好的线：移动笔刷、改选择都会重画叠加层，不必每次重新贴地。
+        if (entry.expanded && entry.ground == terrain_) {
+            if ((total += entry.lines.size()) <= Plugins::kWorldMarkerSegmentTotal) lines.insert(lines.end(), entry.lines.begin(), entry.lines.end());
+            continue;
+        }
+        entry.lines.clear();
         for (const auto& marker : entry.markers) {
             const auto& points = marker.points;
             switch (marker.kind) {
             case Plugins::WorldMarker::Kind::Circle:
-                Render::AppendGroundCircle(lines, terrain_.get(), points[0][0], points[0][1], marker.radius, marker.color);
+                Render::AppendGroundCircle(entry.lines, terrain_.get(), points[0][0], points[0][1], marker.radius, marker.color);
                 break;
             case Plugins::WorldMarker::Kind::Rect:
-                Render::AppendGroundRectangle(lines, terrain_.get(), points[0][0], points[0][1], points[1][0], points[1][1], marker.color);
+                Render::AppendGroundRectangle(entry.lines, terrain_.get(), points[0][0], points[0][1], points[1][0], points[1][1], marker.color);
                 break;
             case Plugins::WorldMarker::Kind::Line:
                 for (std::size_t i = 1; i < points.size(); ++i)
-                    Render::AppendGroundLine(lines, terrain_.get(), points[i - 1], points[i], marker.color);
+                    Render::AppendGroundLine(entry.lines, terrain_.get(), points[i - 1], points[i], marker.color);
                 break;
             case Plugins::WorldMarker::Kind::Cross: {
                 const auto [x, y] = points[0];
-                Render::AppendGroundLine(lines, terrain_.get(), {x - marker.radius, y}, {x + marker.radius, y}, marker.color);
-                Render::AppendGroundLine(lines, terrain_.get(), {x, y - marker.radius}, {x, y + marker.radius}, marker.color);
+                Render::AppendGroundLine(entry.lines, terrain_.get(), {x - marker.radius, y}, {x + marker.radius, y}, marker.color);
+                Render::AppendGroundLine(entry.lines, terrain_.get(), {x, y - marker.radius}, {x, y + marker.radius}, marker.color);
                 break;
             }
             }
         }
+        entry.ground = terrain_; entry.expanded = true;
+        if ((total += entry.lines.size()) <= Plugins::kWorldMarkerSegmentTotal) lines.insert(lines.end(), entry.lines.begin(), entry.lines.end());
+        else War3Map::RunLog::Info("世界页标记", "全部插件的标记合计太多，这次没有画插件 " + plugin.toStdString() + " 的标记");
+    }
 }
 
 bool WorldModule::InWorldPage(const QObject* object) const {

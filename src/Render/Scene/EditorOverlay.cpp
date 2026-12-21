@@ -31,13 +31,12 @@ std::optional<float> LightGround(const MapData::TerrainGridSnapshot* terrain, do
     return MapData::SampleGroundHeight(*terrain, x, y, MapData::TerrainHeightSource::RawWithRamps);
 }
 
-// 圆：按周长不超过 32 单位分段，24–512 段；height(x, y) 给每个采样点的 z。
+// 圆：按 GroundCircleSegments 分段；height(x, y) 给每个采样点的 z。
 template <typename Height>
 void Circle(OverlayLines& lines, double centerX, double centerY, double radius, const OverlayColor& color, const Height& height) {
     if (!std::isfinite(centerX) || !std::isfinite(centerY) || !std::isfinite(radius) || !(radius > 0)
         || std::abs(centerX) + radius > kMaximumCoordinate || std::abs(centerY) + radius > kMaximumCoordinate) return;
-    const double circumference = 2.0 * 3.14159265358979323846 * radius;
-    const int segments = std::clamp(static_cast<int>(std::ceil(circumference / 32.0)), 24, 512);
+    const int segments = static_cast<int>(GroundCircleSegments(radius));
     const auto at = [&](int step) {
         const double angle = 2.0 * 3.14159265358979323846 * step / segments;
         const double x = centerX + std::cos(angle) * radius, y = centerY + std::sin(angle) * radius;
@@ -73,7 +72,7 @@ void AppendGroundLine(OverlayLines& lines, const MapData::TerrainGridSnapshot* t
     if (!Valid(a[0]) || !Valid(a[1]) || !Valid(b[0]) || !Valid(b[1])) return;
     const double length = std::hypot(b[0] - a[0], b[1] - a[1]);
     if (!(length > 0)) return;
-    const int segments = std::clamp(static_cast<int>(std::ceil(length / 64.0)), 1, 256);
+    const int segments = static_cast<int>(GroundLineSegments(length));
     std::array<float, 3> previous{a[0], a[1], Ground(terrain, a[0], a[1]) + lift};
     for (int step = 1; step <= segments; ++step) {
         const double t = static_cast<double>(step) / segments;
