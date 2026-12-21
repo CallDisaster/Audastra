@@ -11,6 +11,7 @@
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 #include "War3MapCore/Plugins/PluginMapData.h"
+#include "War3MapCore/Plugins/PluginSaveLua.h"
 #include "War3MapCore/Script/ScriptSectionCache.h"
 #include "War3MapCore/Script/LuaTemplateSandbox.h"
 #include "War3MapCore/Script/ScriptQueries.h"
@@ -229,7 +230,11 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     const auto& registry = request.sections ? *request.sections : *runtimeSections;
     const auto& owned = registry.OwnedMembers();
     // 图里有脚本段缓存、但本编辑器没登记段的插件（第三方插件不在）：它成员目录下的成员和缓存一起在同一个只读租约里捕获。
-    std::vector<std::string> discoveredCaches, discoveredMembers;
+    // 插件在、但现在的版本不再写脚本段（清单里没有 scriptSections）：旧版留在图里的段和缓存都不再写入。
+    std::vector<std::string> discoveredCaches, discoveredMembers, retiredCaches;
+    const auto present = [&](std::string_view pluginId) {
+        return request.pluginPresent ? request.pluginPresent(pluginId) : Plugins::PluginPresent(pluginId);
+    };
     {
         std::vector<std::string> names;
         for (const auto& member : archive.Members())
@@ -242,6 +247,16 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
         std::vector<std::string> others;
         for (auto& plugin : Plugins::FindPluginMapMembers(names)) {
             if (!plugin.hasCache || registeredPlugins.contains(plugin.pluginId)) continue;
+            if (present(plugin.pluginId)) {
+                const auto packages = Plugins::LoadedPluginSavePackages();
+                const bool declares = std::any_of(packages->begin(), packages->end(), [&](const auto& package) {
+                    return package->manifest.id == plugin.pluginId && !package->manifest.contributes.scriptSections.empty();
+                });
+                if (!declares) {
+                    retiredCaches.push_back(plugin.pluginId);
+                    continue;
+                }
+            }
             discoveredCaches.push_back(plugin.pluginId);
             const auto cacheKey = Plugins::OwnedMemberKey(Plugins::ScriptSectionCacheMember(plugin.pluginId));
             for (auto& member : plugin.members)
@@ -273,9 +288,6 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     auto strings = ParseMember<MapData::StringTableDocument>(archive, edits, removals, "war3map.wts", [](auto bytes) { return MapData::ParseStringTable(bytes); }, diagnostics, capturedInputs);
     // 插件脚本段：插件在（停用也算）时按登记顺序读各自声明的自有成员（同一租约里捕获的版本）并准备本次实例，
     // 记下输入哈希供写缓存；插件不在时按图里的脚本段缓存插回。已捕获的成员读出即移走，所以每个成员只读一次。
-    const auto present = [&](std::string_view pluginId) {
-        return request.pluginPresent ? request.pluginPresent(pluginId) : Plugins::PluginPresent(pluginId);
-    };
     std::map<std::string, std::optional<std::vector<std::byte>>> readMembers;
     const auto readMember = [&](std::string_view name) -> const std::optional<std::vector<std::byte>>* {
         const auto key = Plugins::OwnedMemberKey(name);
@@ -529,6 +541,13 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     // 联动测试的副本这一次去掉了对象，段文本不能当缓存，不动。段文本不是合法 UTF-8 时这次不写，删掉旧的并提醒。
     const auto writeCaches = [&](const std::vector<GeneratedScriptSection>& generated) {
         if (request.omitWarVKObjects) return;
+        for (const auto& pluginId : retiredCaches) {
+            Diagnostic diagnostic{DiagnosticSeverity::Warning, "Script.Sections", "PLUGIN_SCRIPT_CACHE_RETIRED",
+                Plugins::PluginMention(pluginId) + "现在的版本不再往地图脚本里写内容；它的旧版本留在这张图脚本里的那一段，重新生成脚本时会去掉。", std::nullopt};
+            Plugins::AttributeToPlugin(diagnostic, pluginId);
+            result.diagnostics.push_back(std::move(diagnostic));
+            result.sectionCaches.push_back({pluginId, Plugins::ScriptSectionCacheMember(pluginId), std::nullopt});
+        }
         for (auto& plugin : presentPlugins) {
             const auto member = Plugins::ScriptSectionCacheMember(plugin.pluginId);
             const auto needed = hasScriptMember(plugin.pluginId);

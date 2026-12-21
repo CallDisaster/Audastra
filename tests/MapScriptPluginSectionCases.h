@@ -120,6 +120,18 @@ void TestThirdPartyScriptSections() {
     const auto changed = build({{std::string(kSettings), bytes("{}")}, {std::string(kCache), cache}});
     Require(!changed.Succeeded() && has(changed, "PLUGIN_SCRIPT_CACHE_MEMBER_CHANGED"), "a changed member without the plugin is refused");
 
+    // 插件更新后不再写脚本段（清单里去掉了声明）：旧版留下的段和缓存不再写，设置改了也能保存。
+    {
+        auto package = std::make_shared<Plugins::PluginSavePackage>(*SamplePackage("welcometext"));
+        package->manifest.contributes.scriptSections.clear();
+        LoadedPlugin loaded(package);
+        const auto retired = build({{std::string(kSettings), bytes("{}")}, {std::string(kCache), cache}});
+        Require(retired.Succeeded() && retired.generated.text == plain.generated.text && has(retired, "PLUGIN_SCRIPT_CACHE_RETIRED")
+            && !has(retired, "PLUGIN_SCRIPT_CACHE_USED"), "a loaded plugin without a section no longer gets its old lines back");
+        Require(retired.sectionCaches.size() == 1 && retired.sectionCaches.front().member == kCache && !retired.sectionCaches.front().bytes,
+            "and its old cache is removed from the map");
+    }
+
     // 写坏的段：各给出原因，整次生成失败。
     const auto broken = [&](std::string_view body, std::string_view code, std::string_view text) {
         LoadedPlugin loaded(SamplePackage("welcometext", "return { checkText = function() end, showSection = function(input) " + std::string(body) + " end }"));
