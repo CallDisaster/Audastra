@@ -184,6 +184,25 @@ public:
         const bool helper = row.Succeeded() && row.value->kind == Services::PlacementPresentationKind::PathingBlockerHelper;
         helpers_.emplace(key, helper); return helper;
     }
+    // 装饰物的默认缩放与两类物体的倾斜上限；按类型算一次，不逐个摆放查父链。
+    struct PlacedShape { float scale = 1; std::optional<Render::ModelGroundTilt> tilt; };
+    const PlacedShape& Shape() const {
+        const auto [entry, added] = shapes_.try_emplace(std::pair{type_, rawcode_});
+        auto& shape = entry->second;
+        if (!added) return shape;
+        const bool doodad = type_ == ObjectType::Doodad;
+        // 游戏把物编的默认缩放乘在摆放缩放上（可破坏物没有这个字段）；小于 0.01 时按 1。
+        if (doodad)
+            if (const auto scale = static_cast<float>(Value({"defscale", "ddes"}, 1)); std::isfinite(scale) && scale >= 0.01f)
+                shape.scale = scale;
+        Render::ModelGroundTilt limits;
+        limits.maxPitch = static_cast<float>(doodad ? Value({"maxpitch", "dmap"}, 0) : Value({"maxpitch", "bmap"}, 0));
+        limits.maxRoll = static_cast<float>(doodad ? Value({"maxroll", "dmar"}, 0) : Value({"maxroll", "bmar"}, 0));
+        limits.radius = static_cast<float>(doodad ? Value({"visradius", "dvis"}, 0) : Value({"radius", "brad"}, 0));
+        if ((limits.maxPitch != 0 || limits.maxRoll != 0) && std::isfinite(limits.maxPitch) && std::isfinite(limits.maxRoll)
+            && std::isfinite(limits.radius)) shape.tilt = limits;
+        return shape;
+    }
     double Value(std::initializer_list<std::string_view> ids, double fallback) const { return Number(Text(ids)).value_or(fallback); }
     std::string AnimationProperties() const {
         const auto properties = Text({"uani", "animprops"});
@@ -329,6 +348,7 @@ private:
     ObjectType type_ = ObjectType::Unit;
     std::string rawcode_;
     mutable std::map<std::pair<ObjectType, std::string>, std::shared_ptr<const Services::PlacementPresentationFields>> presentations_;
+    mutable std::map<std::pair<ObjectType, std::string>, PlacedShape> shapes_;
     mutable std::map<std::pair<ObjectType, std::string>, bool> helpers_; // 当前只读capture一次分类，不逐实例重算SHA。
 };
 
@@ -492,19 +512,11 @@ std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields
     if ((doodad || destructable) && !helper && ground.surfaceMaterials)
         request.surfaceMaterial = ground.surfaceMaterials->Find(placement.rawcode);
     // 只有单位与物品贴地；装饰物与可破坏物用摆放文件里的 z（游戏同样如此），有没有材质表都一样。
-    if (doodad) {
-        // 游戏把物编的默认缩放乘在摆放缩放上（可破坏物没有这个字段）；小于 0.01 时按 1。
-        if (const auto scale = static_cast<float>(fields.Value({"defscale", "ddes"}, 1)); std::isfinite(scale) && scale >= 0.01f)
-            for (auto& axis : request.scale) axis *= scale;
-    }
     if ((doodad || destructable) && !helper) {
-        Render::ModelGroundTilt limits;
-        limits.maxPitch = static_cast<float>(doodad ? fields.Value({"maxpitch", "dmap"}, 0) : fields.Value({"maxpitch", "bmap"}, 0));
-        limits.maxRoll = static_cast<float>(doodad ? fields.Value({"maxroll", "dmar"}, 0) : fields.Value({"maxroll", "bmar"}, 0));
-        limits.radius = static_cast<float>(doodad ? fields.Value({"visradius", "dvis"}, 0) : fields.Value({"radius", "brad"}, 0));
-        if ((limits.maxPitch != 0 || limits.maxRoll != 0) && std::isfinite(limits.maxPitch) && std::isfinite(limits.maxRoll)
-            && std::isfinite(limits.radius)) {
-            request.groundTilt = limits;
+        const auto& shape = fields.Shape();
+        for (auto& axis : request.scale) axis *= shape.scale;
+        if (shape.tilt) {
+            request.groundTilt = shape.tilt;
             request.tilt = WorldPlacementTilt(request, ground);
         }
     }

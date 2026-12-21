@@ -13,7 +13,7 @@ bool SameRequests(const std::vector<Render::ModelInstanceRequest>& a,
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const auto& x, const auto& y) {
         // 落点由完整 transforms 提供；类型/材质/动画属性改变不能借用上一类型的资产。
         return x.modelPath == y.modelPath && x.replaceableTexture == y.replaceableTexture
-            && x.teamColor == y.teamColor && x.angle == y.angle && x.scale == y.scale
+            && x.teamColor == y.teamColor && x.angle == y.angle && x.tilt == y.tilt && x.scale == y.scale
             && x.tint == y.tint && x.previewGhost == y.previewGhost && x.animationProperties == y.animationProperties
             && static_cast<bool>(x.ownedStaticAsset) == static_cast<bool>(y.ownedStaticAsset)
             && (!x.ownedStaticAsset || x.ownedStaticAsset->IdentitySha256() == y.ownedStaticAsset->IdentitySha256());

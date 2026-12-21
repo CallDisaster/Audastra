@@ -6,6 +6,7 @@
 #include "ShadowCasterCull.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -43,6 +44,14 @@ Transform Translate(float x, float y, float z) { return {{1, 0, 0, x, 0, 1, 0, y
 Transform ScaledRotated(float sx, float sy, float sz, float angle, float x, float y, float z) {
     const float c = std::cos(angle), s = std::sin(angle);
     return {{c * sx, -s * sy, 0, x, s * sx, c * sy, 0, y, 0, 0, sz, z}};
+}
+
+// 游戏摆放倾斜物体的变换：横滚、俯仰、朝向之后沿世界轴缩放、再平移（世界 = S·Rz·Ry·Rx·p + t）。
+Transform Placed(const std::array<float, 3>& scale, float yaw, float pitch, float roll, float x, float y, float z) {
+    const float cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch), cr = std::cos(roll), sr = std::sin(roll);
+    return {{scale[0] * cp * cy, scale[0] * (sr * sp * cy - cr * sy), scale[0] * (cr * sp * cy + sr * sy), x,
+        scale[1] * cp * sy, scale[1] * (sr * sp * sy + cr * cy), scale[1] * (cr * sp * sy - sr * cy), y,
+        -scale[2] * sp, scale[2] * sr * cp, scale[2] * cr * cp, z}};
 }
 
 CasterBox UnitBox() {
@@ -254,8 +263,11 @@ void RandomAgainstCorners() {
         Mat4 light;
         for (int j = 0; j < 3; ++j) light[j] = Vec4(unit(random) * 0.01f, unit(random) * 0.01f, unit(random) * 0.002f, 0);
         light[3] = Vec4(unit(random) * 1.5f, unit(random) * 1.5f, 0.5f + unit(random), 1);
-        const auto t = ScaledRotated(scale(random), scale(random), scale(random), angle(random), unit(random) * 150.0f,
-            unit(random) * 150.0f, unit(random) * 500.0f);
+        // 一半轮次用倾斜物体的摆放变换，另一半是先缩放再转的变换。
+        const auto t = round % 2 ? Placed({scale(random), scale(random), scale(random)}, angle(random), angle(random), angle(random),
+                unit(random) * 150.0f, unit(random) * 150.0f, unit(random) * 500.0f)
+            : ScaledRotated(scale(random), scale(random), scale(random), angle(random), unit(random) * 150.0f,
+                unit(random) * 150.0f, unit(random) * 500.0f);
         // 再绕 x 转一下，让 3×3 不只在 xy 平面里旋转。
         Transform tilted = t;
         const float a = angle(random), c = std::cos(a), s = std::sin(a);
@@ -312,8 +324,10 @@ void Spheres() {
         CasterBox sample;
         for (int i = 0; i < 3; ++i) { sample.center[i] = 50.0f * unit(random); sample.half[i] = 30.0f * std::abs(unit(random)); }
         sample.valid = true;
-        const auto t = ScaledRotated(scale(random), scale(random), scale(random), angle(random),
-            500.0f * unit(random), 500.0f * unit(random), 200.0f * unit(random));
+        const auto t = round % 2 ? Placed({scale(random), scale(random), scale(random)}, angle(random), angle(random), angle(random),
+                500.0f * unit(random), 500.0f * unit(random), 200.0f * unit(random))
+            : ScaledRotated(scale(random), scale(random), scale(random), angle(random),
+                500.0f * unit(random), 500.0f * unit(random), 200.0f * unit(random));
         const auto sphere = CasterSphere(t.m, sample);
         for (int corner = 0; corner < 8; ++corner) {
             float p[3];
