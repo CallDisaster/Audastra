@@ -4,9 +4,14 @@
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/ObjectTypes.h"
 
+#include <Windows.h>
+
 #include <algorithm>
 #include <map>
+#include <stdexcept>
 #include <string>
+#include <system_error>
+#include <utility>
 
 namespace War3Map::Services::ScriptPreservation {
 namespace {
@@ -78,32 +83,20 @@ std::optional<std::map<std::string, std::string>> Functions(std::span<const std:
     return functions;
 }
 
-} // namespace
-
-std::optional<std::vector<std::byte>> UnaffectedSourceScript(const MapSaveTask& task,
-    const Script::MapScriptBuildRequest& request, const Script::MapScriptBuildResult& built,
-    std::span<const MemberReplacement> prepared, std::string_view scriptMember) {
-    if (!task.preserveUnaffectedScript || !task.archive || request.luaTarget || !built.pipeline || built.luaPipeline || built.classicLuaBundle)
-        return std::nullopt;
-    // 联动测试的副本这一次真去掉了 WarVK 对象：源脚本可能正建着它们，不能沿用。当前一个对象都没有时
-    // 副本与正常保存相同，照常按下面的比较判断（源状态一律按正常保存生成），和不联动的测试等价。
-    if (built.omittedWarVKObjects > 0) return std::nullopt;
-    const auto& pipeline = *built.pipeline;
+// 不看本次构建结果就能确定的条件。
+bool MayPreserve(const MapSaveTask& task, const Script::MapScriptBuildRequest& request) {
+    if (!task.preserveUnaffectedScript || !task.archive || request.luaTarget) return false;
     // 启动和客户端身份属于构建语义；仅有历史按需批准、实际无依赖时仍可保留作者脚本。
-    if (request.toolchain.mapRuntimeBoot) {
-        const auto& boot = *request.toolchain.mapRuntimeBoot;
-        if (boot.ownsExisting || (boot.enabled && !boot.onlyIfUsed)) return std::nullopt;
-        if (boot.enabled) {
-            const auto usage = Script::AnalyzeMapRuntimeUsage(pipeline.script);
-            if (!usage.Succeeded() || usage.value->required) return std::nullopt;
-        }
-    }
-    // 模板生成物编或导入文件时这些产物也要写入，不能只沿用脚本。
-    if (!pipeline.objectMembers.empty() || !pipeline.templateImports.empty()) return std::nullopt;
-    if (prepared.size() != 1 || !SameName(prepared.front().name, scriptMember)) return std::nullopt;
+    if (!request.toolchain.mapRuntimeBoot) return true;
+    const auto& boot = *request.toolchain.mapRuntimeBoot;
+    return !boot.ownsExisting && !(boot.enabled && !boot.onlyIfUsed);
+}
+
+// 触发器或脚本成员有改动、源物编读不出时返回空。
+std::optional<Script::MapScriptBuildRequest> SourceRequest(const MapSaveTask& task,
+    const Script::MapScriptBuildRequest& request, std::string_view scriptMember) {
     for (const std::string_view name : {std::string_view("war3map.wtg"), std::string_view("war3map.wct"), scriptMember})
         if (!Unchanged(task, name)) return std::nullopt;
-
     auto source = request;
     source.omitWarVKObjects = false;
     source.finalSaveMembers.reset();
@@ -118,19 +111,106 @@ std::optional<std::vector<std::byte>> UnaffectedSourceScript(const MapSaveTask& 
     source.units = std::move(*units);
     source.items = std::move(*items);
     source.abilities = std::move(*abilityRecords);
+    return source;
+}
+
+std::filesystem::path SourceWorkDirectory(const Script::MapScriptBuildRequest& request) {
+    return request.toolchain.workDir / "source-check";
+}
+
+// 第二份构建多占约一个核和几百 MB 内存；核少或内存紧时仍先后进行。
+bool RoomForSecondBuild() {
+    if (std::thread::hardware_concurrency() < 4) return false;
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    constexpr ULONGLONG kGiB = 1024ull * 1024 * 1024;
+    return GlobalMemoryStatusEx(&status) && status.ullAvailPageFile >= 3 * kGiB && status.ullAvailPhys >= 2 * kGiB;
+}
+
+} // namespace
+
+void SourceScriptBuild::Start(const MapSaveTask& task, const Script::MapScriptBuildRequest& request,
+    std::string_view scriptMember) {
+    const auto& toolchain = request.toolchain;
+    using Script::ScriptEngine;
+    // 外部工具可能共用自己目录里的文件，不同时跑两份。
+    if (worker_.joinable() || !task.concurrentSourceCheck || !MayPreserve(task, request) || toolchain.workDir.empty()
+        || !toolchain.layout || toolchain.preprocessor != ScriptEngine::Builtin || toolchain.vjass != ScriptEngine::Builtin
+        || toolchain.checker != ScriptEngine::Builtin || toolchain.crossCheck || !RoomForSecondBuild()) return;
+    cancelled_ = false;
+    result_.reset();
+    workDir_ = SourceWorkDirectory(request);
+    try {
+        worker_ = std::thread([this, &task, input = request, member = std::string(scriptMember)] {
+            try {
+                auto source = SourceRequest(task, input, member);
+                if (!source || cancelled_) return;
+                source->compile = true;
+                source->toolchain.workDir = workDir_;
+                source->toolchain.inProcessOnly = true;
+                source->toolchain.onStage = [this](std::string_view) {
+                    if (cancelled_) throw std::runtime_error("source script build cancelled");
+                };
+                auto built = Script::BuildMapScript(*source);
+                if (!cancelled_ && built.FinalScript() && built.generated.Succeeded()) result_ = std::move(built);
+            } catch (...) {} // 没有结果时由判定处当场构建并报告
+        });
+    } catch (const std::system_error&) {} // 起不了线程：照旧先后进行
+}
+
+std::optional<Script::MapScriptBuildResult> SourceScriptBuild::Take() {
+    if (worker_.joinable()) worker_.join();
+    return std::exchange(result_, std::nullopt);
+}
+
+void SourceScriptBuild::Discard() noexcept {
+    if (!worker_.joinable()) return;
+    cancelled_ = true;
+    worker_.join();
+    result_.reset();
+    std::error_code ignored;
+    std::filesystem::remove_all(workDir_, ignored);
+}
+
+std::optional<std::vector<std::byte>> UnaffectedSourceScript(const MapSaveTask& task,
+    const Script::MapScriptBuildRequest& request, const Script::MapScriptBuildResult& built,
+    std::span<const MemberReplacement> prepared, std::string_view scriptMember, SourceScriptBuild& sourceBuild) {
+    if (!MayPreserve(task, request) || !built.pipeline || built.luaPipeline || built.classicLuaBundle)
+        return std::nullopt;
+    // 联动测试的副本这一次真去掉了 WarVK 对象：源脚本可能正建着它们，不能沿用。当前一个对象都没有时
+    // 副本与正常保存相同，照常按下面的比较判断（源状态一律按正常保存生成），和不联动的测试等价。
+    if (built.omittedWarVKObjects > 0) return std::nullopt;
+    const auto& pipeline = *built.pipeline;
+    if (request.toolchain.mapRuntimeBoot && request.toolchain.mapRuntimeBoot->enabled) {
+        const auto usage = Script::AnalyzeMapRuntimeUsage(pipeline.script);
+        if (!usage.Succeeded() || usage.value->required) return std::nullopt;
+    }
+    // 模板生成物编或导入文件时这些产物也要写入，不能只沿用脚本。
+    if (!pipeline.objectMembers.empty() || !pipeline.templateImports.empty()) return std::nullopt;
+    if (prepared.size() != 1 || !SameName(prepared.front().name, scriptMember)) return std::nullopt;
     const bool templates = pipeline.templateWholeChunk || pipeline.templateExpressions > 0;
-    // 档案已冻结时，完整构建里的生成器用相同输入；借用这一次实际生成结果作比较。
-    // 未冻结档案时 compile=false 的 include 解析路径不同，仍保留原单独生成核对。
-    if ((!templates || !source.toolchain.layout) && !Script::GeneratedTextMatchesSource(source, built)) return std::nullopt;
-    if (templates) {
+    // 与本次构建同时进行的那一份只在条件和输入完全相同时启动；拿不到就在这里当场构建。
+    std::optional<Script::MapScriptBuildResult> full;
+    if (templates) full = sourceBuild.Take();
+    else sourceBuild.Discard();
+    if (!full) {
+        auto source = SourceRequest(task, request, scriptMember);
+        if (!source) return std::nullopt;
+        // 档案已冻结时，完整构建里的生成器用相同输入；借用这一次实际生成结果作比较。
+        // 未冻结档案时 compile=false 的 include 解析路径不同，仍保留原单独生成核对。
+        if ((!templates || !source->toolchain.layout) && !Script::GeneratedTextMatchesSource(*source, built)) return std::nullopt;
+        if (templates) {
+            source->compile = true;
+            source->toolchain.workDir = SourceWorkDirectory(request);
+            full = Script::BuildMapScript(*source);
+        }
+    }
+    if (full) {
         // 模板还会读物编（slk 库、技能命令串）：用源地图状态完整构建一次，最终脚本相同才算不受影响。
-        source.compile = true;
-        source.toolchain.workDir = request.toolchain.workDir / "source-check";
-        const auto full = Script::BuildMapScript(source);
-        const auto* script = full.FinalScript();
-        if (!full.generated.Succeeded() || full.generated.text != built.generated.text
-            || !full.pipeline || !script || *script != pipeline.script
-            || !full.pipeline->objectMembers.empty() || !full.pipeline->templateImports.empty())
+        const auto* script = full->FinalScript();
+        if (!full->generated.Succeeded() || full->generated.text != built.generated.text
+            || !full->pipeline || !script || *script != pipeline.script
+            || !full->pipeline->objectMembers.empty() || !full->pipeline->templateImports.empty())
             return std::nullopt;
     }
 

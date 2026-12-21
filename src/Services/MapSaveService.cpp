@@ -213,6 +213,9 @@ void RebuildScript(MapSaveTask& task, const MapSaveService::Progress& progress) 
 
     const auto started = std::chrono::steady_clock::now();
     const auto firstScriptDiagnostic = task.diagnostics.size();
+    // 判定“改动不影响脚本”要用源地图状态再完整构建一次；两份构建互不依赖，同时进行。
+    ScriptPreservation::SourceScriptBuild sourceBuild;
+    sourceBuild.Start(task, request, frozen.scriptMember);
     Detail::SaveProgressStage compileTiming(progress, "script-generation-compile");
     auto result = Script::BuildMapScript(request);
     compileTiming.Finish();
@@ -230,6 +233,7 @@ void RebuildScript(MapSaveTask& task, const MapSaveService::Progress& progress) 
         // 写明实际失败原因（模板、预处理、编译或检查），不笼统说成语法检查。
         const auto failed = std::find_if(task.diagnostics.begin() + static_cast<std::ptrdiff_t>(firstScriptDiagnostic),
             task.diagnostics.end(), [](const auto& diagnostic) { return diagnostic.severity == DiagnosticSeverity::Error; });
+        sourceBuild.Discard(); // 错误报告按目录收集各阶段文件，先清掉对照构建的那一份
         const auto reason = failed != task.diagnostics.end() ? failed->code + "：" + failed->message
                                                              : std::string("构建没有给出错误诊断");
         Error(task, "REPACK_SCRIPT_REJECTED",
@@ -354,7 +358,7 @@ void RebuildScript(MapSaveTask& task, const MapSaveService::Progress& progress) 
         // 改动不影响脚本时沿用作者原脚本：本机函数库版本不同会让重建结果与原图不同。
         Detail::SaveProgressStage preservationTiming(progress, "script-source-preservation");
         if (auto original = ScriptPreservation::UnaffectedSourceScript(
-                task, request, result, prepared.value->members, frozen.scriptMember)) {
+                task, request, result, prepared.value->members, frozen.scriptMember, sourceBuild)) {
             preservationTiming.Finish();
             Detail::SaveProgressStage signaturesTiming(progress, "script-signature-diagnostics");
             ScriptPreservation::ReportSignatureChanges(*original, prepared.value->members.front().data, true,
@@ -373,6 +377,7 @@ void RebuildScript(MapSaveTask& task, const MapSaveService::Progress& progress) 
             ScriptPreservation::ReportSignatureChanges(*source.value, prepared.value->members.front().data, false,
                 task.diagnostics);
     }
+    sourceBuild.Discard(); // 下面要改待写成员，对照构建不能还在读
     // 要写新脚本了：不在的插件又没有缓存，新脚本会丢掉它的段，拒绝保存。
     if (const auto missing = MissingScriptSectionDiagnostics(result.missingSectionPlugins, false); !missing.empty()) {
         Append(task.diagnostics, missing);

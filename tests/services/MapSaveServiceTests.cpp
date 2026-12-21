@@ -373,11 +373,12 @@ void TestOptionalRealScriptPreservation(bool withTemplate = false) {
     auto author = MapArchiveSession::Open(source);
     Require(author.Succeeded() && author.value, "open author fixture");
 
-    const auto save = [&](std::string_view label, bool preserve, bool editTriggers) {
+    const auto save = [&](std::string_view label, bool preserve, bool editTriggers, bool concurrent = true) {
         auto task = std::make_unique<MapSaveTask>();
         Require(task->FreezeArchive(*author.value).Succeeded(), "freeze author fixture");
         task->target = scratch.Path() / (std::string(label) + ".w3x");
         task->preserveUnaffectedScript = preserve;
+        task->concurrentSourceCheck = concurrent;
         task->replacements.push_back({"notes\\readme.txt", Bytes("unrelated asset\n")});
         auto catalog = Trigger::UiCatalog::Load(ydwe);
         Require(catalog.Succeeded() && catalog.value, "load real UI catalog");
@@ -422,12 +423,20 @@ void TestOptionalRealScriptPreservation(bool withTemplate = false) {
     const auto asset = kept->nextSession->ReadMember("notes\\readme.txt");
     Require(asset.Succeeded() && asset.value == std::optional{Bytes("unrelated asset\n")}, "unrelated edit is written");
 
+    // 对照构建先后进行时判定相同、写出的脚本相同。
+    const auto sequential = save("asset-only-sequential", true, false, false);
+    Require(sequential->scriptPreserved && readScript(*sequential) == authorScript
+        && HasCode(sequential->diagnostics, "SCRIPT_SOURCE_PRESERVED"), "sequential source check reaches the same decision");
+
     const auto rebuilt = save("no-preserve", false, false);
     Require(!rebuilt->scriptPreserved && readScript(*rebuilt) != authorScript
         && HasCode(rebuilt->diagnostics, "SCRIPT_FUNCTION_SIGNATURE_CHANGED"), "hosts without opt-in rebuild and warn on drift");
 
     const auto edited = save("trigger-edit", true, true);
     Require(!edited->scriptPreserved && readScript(*edited) != authorScript, "trigger edits always write the rebuilt script");
+    const auto editedSequential = save("trigger-edit-sequential", true, true, false);
+    Require(!editedSequential->scriptPreserved && readScript(*editedSequential) == readScript(*edited),
+        "a discarded source check leaves the written script unchanged");
 }
 
 void TestOptionalRealClassicV1MapSave() {
