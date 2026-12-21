@@ -59,7 +59,7 @@ struct MapScriptBuildRequest {
     // 联动测试的副本：WarVK 对象（点光）以联动为准，受管初始化段不建；设置类指令照写。
     // 只在这一局确实给游戏设了 WARVK_LIVELINK=1 时由测试启动方打开，正常保存不用。
     bool omitWarVKObjects = false;
-    // 插件脚本段登记表；为空时用编辑器内置的（ScriptSections.h）。
+    // 插件脚本段登记表；为空时用本次运行登记的（RuntimeScriptSections，ScriptSections.h）。
     const ScriptSectionRegistry* sections = nullptr;
     // 登记了段的插件这次在不在（停用也算在）；为空时问 Plugins::PluginPresent。
     // 在：照常准备、写出，并给出要写的脚本段缓存；不在：按地图里的缓存插回（ScriptSectionCache.h）。

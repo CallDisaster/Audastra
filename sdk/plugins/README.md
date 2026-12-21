@@ -85,7 +85,8 @@ return {
 |---|---|---|
 | `contributes.commands[].handler` | ctx，和操作相同（§5） | 插件不加载 |
 | `contributes.mcpTools[].handler` | 工具参数表（§9） | 插件不加载 |
-| `contributes.saveValidators`、`contributes.scriptSections` 的 `handler` | 本版不调用（§12） | 插件不加载 |
+| `contributes.saveValidators[].handler` | 保存时的地图概况（§9“保存检查”） | 插件不加载 |
+| `contributes.scriptSections[].handler` | 段的输入（§9“脚本段”） | 插件不加载 |
 | `unsafe.hooks[].handler` | 调用请求（§14） | 插件照常加载，这个 hook 不挂，插件日志里写明 |
 
 ## 5. 操作（operators）
@@ -209,6 +210,7 @@ audastra.events.on("map.opened", function(payload) ... end)
 | `audastra.notify{level, title, text}` | 右下角通知；level 同上 |
 | `audastra.settings.get(键)` / `.set(键, 值)` | 插件自己的设置，存在 `plugins/settings/<id>/<键>` 下。值可以是任意能转成 JSON 的值；set 成功返回 true，失败返回 nil 和原因。键按“/”分段，不能有 `.`、`..`、控制字符 |
 | `audastra.map_settings.get()` / `.set(表)` | 插件自己的地图设置（清单声明了 `mapSettings` 才有，没声明时调用直接报错；见下“地图设置”）。get 返回当前值表，要 `map.read` 或 `map.edit`；set 整份写入、成功返回 true，要 `map.edit`，并且和改地图的工具一样只能在操作和插件的 Agent 工具里调用。失败都返回 nil 和原因 |
+| `audastra.save.read(名字)` | 只在保存检查里能用：读待保存的地图成员，返回原字节的字符串；没有这个成员返回 nil 和原因（见 §9“保存检查”） |
 | `audastra.selection.get()` | 各页当前选中：`{ objects = {kind, container, ids, count}, triggers = {…}, … }`。`ids` 一律是字符串列表（触发器的 id 也是数字写成的字符串，要和插槽 ctx 里的整数比较时先 `tonumber`） |
 | `audastra.tools.call(名字, 参数表)` | 调用编辑器工具，成功返回结果表，失败返回 nil 和原因（一段文字，见 §9） |
 | `audastra.null` | JSON 的 null |
@@ -368,6 +370,73 @@ audastra.events.on("map.opened", function(payload) ... end)
 - 工具执行时花的预算记在插件名下，和操作一样受 §3 的上限。
 - 撤销历史里，插件工具做的修改前面标着“插件名·工具名”。
 
+### 脚本段（`contributes.scriptSections`）
+
+插件按自己存在地图里的数据，往地图脚本里写代码。清单要申请 `map.save`：
+
+```json
+"permissions": ["map.read", "map.edit", "map.save"],
+"contributes": {
+  "mapSettings": { "schema": "map-settings.json", "title": "开场文字" },
+  "scriptSections": [{ "id": "show", "inputs": ["settings.json"], "handler": "showSection" }]
+}
+```
+
+- `inputs` 是这一段读的东西：本插件声明过的地图成员（相对 `audastra\<插件 id>\` 的路径；地图设置默认是 `settings.json`），另可加 `terrain.ground`（地形范围和最低地面）。至少要有一个自己的成员。
+- 这些成员改过以后再保存，地图脚本会重新生成。地图里一个都没有时，编辑器不调用处理函数，什么都不写。
+
+处理函数收到一个表：
+
+| 字段 | 内容 |
+|---|---|
+| `section` | 段的 id |
+| `target` | `"jass"` 或 `"lua"` |
+| `testCopy` | 联动测试的副本时为真 |
+| `inputs` | 键是清单里写的路径；值是文本，没有这个成员时是 `audastra.null`，不是 UTF-8 文本时是 `{ hex = "…" }` |
+| `settings` | `inputs` 里有地图设置的成员时才有：和 `audastra.map_settings.get()` 一样的值 |
+| `terrain` | 写了 `terrain.ground` 才有：`{ west, east, south, north, lowest }`；读不到地形时是 `audastra.null` |
+
+返回要写的行，按位置分四组，都可以不写；不返回表示这次什么都不写：
+
+```lua
+return {
+  anchors = {
+    globals = { "integer welcometext_Count = 0" },      -- globals 块里
+    functions = { "function welcometext_Show takes nothing returns nothing", "endfunction" },  -- main 之前
+    main_begin = {},                                      -- main 开头，镜头边界之前
+    main_end = { "call welcometext_Show()" },             -- main 结尾，触发器初始化之后
+  },
+  diagnostics = { { severity = "warning", code = "WELCOMETEXT_NOTE", message = "…" } },
+}
+```
+
+- 声明的全局变量和函数名以 `<插件 id>_` 开头（不分大小写）；不能写 `globals`、`endglobals`、`native`、`type` 和 `//!` 开头的命令。
+- 每行不带换行，最长 4096 字节；一段合计不超过 256 KiB。文字用 `audastra.format.jassString` 写成 JASS 字符串，数用 `audastra.format.fixed`。
+- 只能写 JASS。Lua 地图里这一段有内容时保存会被拒绝。
+- 同样的输入必须写出同样的内容：编辑器每次在两个新建的 Lua 状态里各跑一遍，结果不同就拒绝保存。不要按 `pairs` 的顺序写，也不要写时间。
+- 处理函数报错、超时（10 秒）、结果不合上面的规则时，这次不保存，原图不变，问题里写明是哪个插件的哪一段。
+- 写出的内容同时记在地图的 `audastra\<插件 id>\script-sections.json` 里。没装这个插件的人也能保存这张图：编辑器按记录原样写回。
+
+### 保存检查（`contributes.saveValidators`）
+
+保存（覆盖保存、另存、保存前检查）时，在生成脚本之前运行，同样要 `map.save`。测试地图时不运行。
+
+```json
+"saveValidators": [{ "id": "text", "handler": "checkText" }]
+```
+
+处理函数收到 `{ check, inPlace, members, changed, removed, membersTruncated }`：检查的 id、是不是覆盖保存、地图里全部成员的名字、这次改过的、这次删掉的、名字太多没列全时为真。
+用 `audastra.save.read(名字)` 读内容（要 `map.read`；一个成员最大 16 MiB，一个检查合计 48 MiB）。返回问题的数组，没有问题可以不返回：
+
+```lua
+return { { severity = "error", code = "WELCOMETEXT_TOO_LONG", message = "开场文字太长。", member = "audastra\\welcometext\\settings.json" } }
+```
+
+- `error` 挡住保存，原图不变；`warning`、`info` 列在问题里。`code` 以大写的插件 id 加下划线开头，最多 256 条。
+- 检查自己出错（报错、超时、返回的内容读不懂）只记一条警告，不挡保存。
+
+脚本段和保存检查都在后台、用新建的 Lua 状态运行：没有编辑器工具、插件设置、通知和当前选择，全局变量也不会留到下一次。`main.lua` 顶层的 `register`、`events.on` 会照常执行，但不起作用。
+
 ## 10. 值的转换
 
 - 编辑器和插件之间交换的值一律按 JSON 转换：
@@ -387,7 +456,6 @@ audastra.events.on("map.opened", function(payload) ... end)
 
 ## 12. 本版还不支持
 
-- 清单里的 `saveValidators`、`scriptSections` 可以声明、会在插件页列出，但第三方插件在 0.7.0 里还不运行这两类，插件页的说明会写出来。
 - 用户插件不能提供渲染后端、原生代码、外部程序。清单里的 `renderBackends`、`nativeTools`、`lightingProviders` 只对随编辑器安装的官方插件包生效。
   `contracts/world.lighting` 是世界页视口光照（`world.lighting` 服务）的契约：一组输入和期望输出，官方的 WarVK 实现由编辑器的测试按它逐项核对；以后开放替换这个服务时，第三方实现也要过同一套。
   期望值由 WarVK 的游戏端代码生成，生成器的提交和每个文件的 SHA-256 写在同目录的 `SOURCE.txt` 里，测试先核对字节再读；文件不要手改。
@@ -406,6 +474,11 @@ audastra.events.on("map.opened", function(payload) ... end)
 - 开图、保存后用 `editor_query_minimap_markers` 分页读完小地图图标（每页 256 条，按 `next_offset` 往下取；结果字段见 §9）；
 - 画布画出每个图标，点中的矩形带 `id`，点击执行 `pick`；列表双击执行同一个操作；
 - 读取失败时清空、右下角提示，面板写出原因。
+
+`examples/welcometext`：开场文字，由编辑器的测试（`script-map-overlay`）按完整的脚本生成跑过：
+- 地图设置（map-settings.json）；
+- 脚本段：按设置写一个函数和一行计时器调用；
+- 保存检查：文字太长时挡住保存。
 
 `examples/troublemaker`：危险层示例。在 `mapTest.prepare` 的调用前挂一个 hook（priority 100，排在 WarVK 前面），写自己的 `TROUBLEMAKER_SEEN`，再故意写 `WARVK_LIVELINK=0` 和没有前缀的 `PATH`；后两项被宿主挡回，WarVK 的结果不变。编辑器的测试（`qt-native-workbench`）拿它核对这一点。
 

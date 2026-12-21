@@ -1,0 +1,8 @@
+{
+  "storage": { "order": ["text", "delay", "seconds"] },
+  "fields": [
+    { "key": "text", "type": "string", "text": "文字", "maxBytes": 4096 },
+    { "key": "delay", "type": "number", "text": "开局后几秒显示", "min": 0, "max": 60, "decimals": 2, "default": 1, "always": true },
+    { "key": "seconds", "type": "number", "text": "显示几秒", "min": 1, "max": 60, "decimals": 2, "default": 10, "always": true }
+  ]
+}

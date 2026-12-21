@@ -3,6 +3,8 @@
 #include "War3MapCore/Script/ScriptSectionCache.h"
 #include "War3MapCore/Plugins/OwnedMembers.h"
 #include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/Plugins/BuiltinPlugins.h"
+#include "War3MapCore/Plugins/PluginSaveLua.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapDocument.h"
@@ -709,6 +711,7 @@ void TestLiveLinkCopyComparesSourceAsNormalSave() {
 }
 
 #include "MapScriptSectionCacheCases.h"
+#include "MapScriptPluginSectionCases.h"
 
 } // namespace
 
@@ -723,6 +726,7 @@ int main() {
         TestWarVKScriptBytesStayFixed();
         TestScriptSectionRegistryAndAnchors();
         TestScriptSectionCache();
+        TestThirdPartyScriptSections();
         std::cout << "MapScriptOverlay: edited typed data generated into config/main\n";
         return 0;
     } catch (const std::exception& error) {

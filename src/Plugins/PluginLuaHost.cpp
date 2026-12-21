@@ -620,6 +620,25 @@ int HostMapSettingsSet(lua_State* L) {
     return 1;
 }
 
+int HostSaveRead(lua_State* L) {
+    auto& state = StateOf(L);
+    if (!state.services.saveRead) return luaL_error(L, "audastra.save.read 只能在保存检查里用。");
+    luaL_checkstring(L, 1);
+    Result<std::optional<std::string>> value;
+    bool failed = false;
+    try { value = state.services.saveRead(ToView(L, 1)); } catch (...) { failed = true; }
+    if (failed || !value.Succeeded() || !value.value || !value.value->has_value()) {
+        const auto message = failed ? std::string("读地图成员失败。") : FirstMessage(value.diagnostics, "地图里没有这个成员。");
+        lua_pushnil(L);
+        lua_pushlstring(L, message.data(), message.size());
+        return 2;
+    }
+    const auto& text = **value.value;
+    LuaSandbox::Charge(L, text.size() / 64 + 1);
+    lua_pushlstring(L, text.data(), text.size());
+    return 1;
+}
+
 int HostSelection(lua_State* L) {
     auto& state = StateOf(L);
     if (!state.services.selection) { lua_createtable(L, 0, 0); return 1; }
@@ -871,6 +890,7 @@ audastra.format = { shortest = host.format_shortest, fixed = host.format_fixed, 
   jassString = host.format_jass_string }
 audastra.map_settings = { get = host.map_settings_get, set = host.map_settings_set }
 audastra.selection = { get = host.selection }
+audastra.save = { read = host.save_read }
 audastra.tools = { call = host.call_tool }
 
 audastra.events = {}
@@ -971,7 +991,8 @@ void PushHostTable(lua_State* L, State& state) {
     const std::pair<const char*, lua_CFunction> functions[] = {
         {"log", HostLog}, {"notify", HostNotify}, {"call_tool", HostCallTool}, {"setting_get", HostSettingGet},
         {"setting_set", HostSettingSet}, {"selection", HostSelection}, {"read", HostRead}, {"declare", HostDeclare},
-        {"map_settings_get", HostMapSettingsGet}, {"map_settings_set", HostMapSettingsSet}, {"state_get", HostStateGet},
+        {"map_settings_get", HostMapSettingsGet}, {"map_settings_set", HostMapSettingsSet}, {"save_read", HostSaveRead},
+        {"state_get", HostStateGet},
         {"state_set", HostStateSet}, {"format_shortest", HostFormatShortest}, {"format_fixed", HostFormatFixed},
         {"format_parse_fixed", HostFormatParseFixed}, {"format_jass_string", HostFormatJassString}};
     for (const auto& [name, function] : functions) {

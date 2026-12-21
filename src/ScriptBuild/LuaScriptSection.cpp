@@ -1,4 +1,5 @@
 #include "LuaScriptSection.h"
+#include "LuaSectionOutput.h"
 
 #include "War3MapCore/Plugins/OfficialLua.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
@@ -21,28 +22,6 @@ using Json = nlohmann::json;
 
 constexpr std::size_t kMaxLines = 20000;
 constexpr std::size_t kMaxLineBytes = 4096;
-
-struct TextCheck {
-    ScriptAnchor anchor = ScriptAnchor::Functions;
-    std::string contains;
-    Diagnostic diagnostic;
-};
-
-struct SectionOutput {
-    bool section = false;
-    bool needsTerrainGround = false;
-    std::size_t omittedObjects = 0;
-    std::vector<Diagnostic> diagnostics;
-    ScriptAnchorTexts anchors;  // 每个锚点的行，按行拼好（各行之间 '\n'，没有就是空）
-    std::array<std::vector<std::string>, kScriptAnchorCount> lines;
-    std::vector<TextCheck> checks;
-};
-
-std::string UpperId(std::string_view pluginId) {
-    std::string upper(pluginId);
-    std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-    return upper;
-}
 
 Diagnostic Failure(const LuaSectionSource& source, std::string message) {
     Diagnostic diagnostic{DiagnosticSeverity::Error, "Script.Sections", "PLUGIN_SCRIPT_SECTION_FAILED",
@@ -68,42 +47,9 @@ std::optional<ScriptAnchor> AnchorNamed(std::string_view name) {
     return std::nullopt;
 }
 
-std::optional<std::string> ReadDiagnostic(const LuaSectionSource& source, const Json& item, Diagnostic& out) {
-    if (!item.is_object()) return "问题不是对象";
-    const auto text = [&](const char* key) -> std::optional<std::string> {
-        const auto found = item.find(key);
-        if (found == item.end() || !found->is_string()) return std::nullopt;
-        return found->get<std::string>();
-    };
-    const auto severity = text("severity");
-    const auto code = text("code");
-    const auto message = text("message");
-    if (!severity || !code || !message || message->empty() || message->size() > 4096) return "问题缺少 severity、code 或 message";
-    if (*severity == "error") out.severity = DiagnosticSeverity::Error;
-    else if (*severity == "warning") out.severity = DiagnosticSeverity::Warning;
-    else if (*severity == "info") out.severity = DiagnosticSeverity::Info;
-    else return "问题的 severity 只能是 error、warning、info";
-    // 码以大写的插件 id 加下划线开头，和编辑器自己的码分开。
-    const auto prefix = UpperId(source.pluginId) + "_";
-    if (code->size() <= prefix.size() || code->size() > 64 || code->compare(0, prefix.size(), prefix) != 0
-        || !std::all_of(code->begin(), code->end(), [](unsigned char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }))
-        return "问题的码“" + *code + "”要以 " + prefix + " 开头、只用大写字母数字和下划线";
-    // 子系统可选（问题列表按它分组）：字母、数字和点，最长 48；不给时记为脚本段。
-    out.subsystem = "Script.Sections";
-    if (const auto subsystem = text("subsystem")) {
-        if (subsystem->empty() || subsystem->size() > 48 || !std::all_of(subsystem->begin(), subsystem->end(), [](unsigned char c) {
-                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.'; }))
-            return "问题的 subsystem“" + *subsystem + "”只能用字母、数字和点，最长 48 字节";
-        out.subsystem = *subsystem;
-    }
-    out.code = *code;
-    out.message = *message;
-    if (const auto member = text("member")) out.origin = OriginSpan{*member, 0, 0, {}};
-    return std::nullopt;
-}
+} // namespace
 
-// 读处理函数的结果；读不懂的地方当作插件的错，返回原因。
-std::optional<std::string> ReadOutput(const LuaSectionSource& source, std::string_view text, SectionOutput& out) {
+std::optional<std::string> ReadLuaSectionOutput(std::string_view pluginId, std::string_view text, LuaSectionOutput& out) {
     const auto json = Json::parse(text.begin(), text.end(), nullptr, false);
     if (json.is_discarded() || !json.is_object()) return "结果不是对象";
     bool bad = false;
@@ -122,12 +68,7 @@ std::optional<std::string> ReadOutput(const LuaSectionSource& source, std::strin
         out.omittedObjects = static_cast<std::size_t>(found->get<std::uint64_t>());
     }
     if (const auto* list = ListField(json, "diagnostics", bad)) {
-        if (list->size() > 256) return "问题超过 256 条";
-        for (const auto& item : *list) {
-            Diagnostic diagnostic;
-            if (auto why = ReadDiagnostic(source, item, diagnostic)) return why;
-            out.diagnostics.push_back(std::move(diagnostic));
-        }
+        if (auto why = Plugins::ReadReportedDiagnostics(pluginId, list->dump(), "Script.Sections", out.diagnostics)) return why;
     }
     if (bad) return "diagnostics 不是数组";
     std::size_t total = 0;
@@ -182,14 +123,16 @@ std::optional<std::string> ReadOutput(const LuaSectionSource& source, std::strin
             const auto anchor = AnchorNamed(anchorField->get<std::string>());
             const auto contains = containsField->get<std::string>();
             if (!anchor || contains.empty()) return "textChecks 的项缺少 anchor 或 contains";
-            TextCheck check{*anchor, contains, {}};
-            if (auto why = ReadDiagnostic(source, item, check.diagnostic)) return why;
-            out.checks.push_back(std::move(check));
+            std::vector<Diagnostic> reported;
+            if (auto why = Plugins::ReadReportedDiagnostics(pluginId, Json::array({item}).dump(), "Script.Sections", reported)) return why;
+            out.checks.push_back({*anchor, contains, std::move(reported.front())});
         }
     }
     if (bad) return "textChecks 不是数组";
     return std::nullopt;
 }
+
+namespace {
 
 Json Input(const LuaSectionSource& source, std::string_view phase, bool luaTarget, bool omitObjects) {
     Json input;
@@ -201,14 +144,14 @@ Json Input(const LuaSectionSource& source, std::string_view phase, bool luaTarge
     return input;
 }
 
-std::optional<std::string> Call(const LuaSectionSource& source, const Json& input, SectionOutput& out) {
+std::optional<std::string> Call(const LuaSectionSource& source, const Json& input, LuaSectionOutput& out) {
     auto result = Plugins::CallOfficialLua(source.pluginId, source.handler, input.dump());
     if (!result.Succeeded() || !result.value) {
         std::string why;
         for (const auto& diagnostic : result.diagnostics) why += diagnostic.message;
         return why.empty() ? std::string("Lua 没有返回结果。") : why;
     }
-    if (auto why = ReadOutput(source, *result.value, out)) return "Lua 的结果读不懂（" + *why + "）。";
+    if (auto why = ReadLuaSectionOutput(source.pluginId, *result.value, out)) return "Lua 的结果读不懂（" + *why + "）。";
     return std::nullopt;
 }
 
@@ -259,7 +202,7 @@ private:
     mutable std::mutex mutex_;
     mutable bool ran_ = false;
     mutable std::optional<MapData::TerrainGround> ranGround_;
-    mutable SectionOutput output_;
+    mutable LuaSectionOutput output_;
     mutable std::optional<Diagnostic> failure_;
 };
 
@@ -267,7 +210,7 @@ private:
 
 PreparedScriptSection PrepareLuaScriptSection(const LuaSectionSource& source, const ScriptSectionRequest& request) {
     PreparedScriptSection prepared;
-    SectionOutput output;
+    LuaSectionOutput output;
     if (auto why = Call(source, Input(source, "prepare", request.luaTarget, request.omitObjects), output)) {
         prepared.diagnostics.push_back(Failure(source, std::move(*why)));
         return prepared;

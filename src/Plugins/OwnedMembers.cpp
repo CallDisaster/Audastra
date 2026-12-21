@@ -50,8 +50,17 @@ std::string MapSettingsMemberPath(std::string_view pluginId, const MapSettingsDe
     return decl.legacyMember.empty() ? PluginMemberPrefix(pluginId) + decl.member : decl.legacyMember;
 }
 
-std::vector<Diagnostic> AddManifestOwnedMembers(OwnedMemberRegistry& registry, const PluginManifest& manifest) {
+std::vector<Diagnostic> AddManifestOwnedMembers(OwnedMemberRegistry& registry, const PluginManifest& manifest, bool runsSections) {
     std::vector<Diagnostic> problems;
+    // 段读的成员（清单里写相对路径）变了就要重建脚本。
+    const auto sectionInput = [&](const std::string& path) {
+        if (!runsSections) return false;
+        const auto key = OwnedMemberKey(path);
+        for (const auto& section : manifest.contributes.scriptSections)
+            for (const auto& input : section.inputs)
+                if (OwnedMemberKey(input) == key) return true;
+        return false;
+    };
     const auto add = [&](const std::string& id, OwnedMember member) {
         if (const auto* owner = registry.FindByMember(member.member); owner && owner->pluginId == manifest.id) return;
         const auto added = registry.Add(manifest.id, id, std::move(member), manifest.legacy.members);
@@ -59,10 +68,11 @@ std::vector<Diagnostic> AddManifestOwnedMembers(OwnedMemberRegistry& registry, c
     };
     for (const auto& decl : manifest.contributes.ownedMembers)
         add(decl.id, {PluginMemberPrefix(manifest.id) + decl.path, decl.maxBytes, "Plugins", "PLUGIN_OWNED_MEMBER_INVALID",
-            manifest.name + "：" + decl.id, false, false, {}});
+            manifest.name + "：" + decl.id, sectionInput(decl.path), sectionInput(decl.path), {}});
     for (const auto& decl : manifest.contributes.mapSettings)
         add(std::string(kMapSettingsOwnedId), {MapSettingsMemberPath(manifest.id, decl), kPluginMapSettingsMaxBytes, "Plugins.MapSettings",
-            "PLUGIN_MAP_SETTING_INVALID", manifest.name + "：" + decl.title, false, false, "plugin:" + manifest.id + ".mapSettings"});
+            "PLUGIN_MAP_SETTING_INVALID", manifest.name + "：" + decl.title, sectionInput(decl.member), sectionInput(decl.member),
+            "plugin:" + manifest.id + ".mapSettings"});
     return problems;
 }
 

@@ -4,6 +4,7 @@
 #include <Windows.h>
 
 #include <cstring>
+#include <limits>
 #include <string>
 
 namespace War3Map::Text {
@@ -77,6 +78,12 @@ Result<SourceScalar> ReadSourceScalar(std::string_view text, std::uint32_t offse
     const auto first = static_cast<unsigned char>(text[offset]);
     if (first < 0x80) return Result<SourceScalar>::Success({first, offset, 1});
     return encoding == SourceEncoding::Utf8 ? Utf8(text, offset) : Gbk(text, offset);
+}
+
+bool IsUtf8(std::string_view text) noexcept {
+    if (text.empty()) return true;
+    if (text.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)())) return false;
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0) > 0;
 }
 
 } // namespace War3Map::Text

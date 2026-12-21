@@ -518,7 +518,8 @@ set_tests_properties(script-lua-template PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(war3-map-script-overlay-tests MapScriptOverlayTests.cpp)
 target_link_libraries(war3-map-script-overlay-tests PRIVATE War3MapEditor::ScriptBuild)
-target_compile_definitions(war3-map-script-overlay-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_definitions(war3-map-script-overlay-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN
+    AUDASTRA_SDK_DIR="${PROJECT_SOURCE_DIR}/sdk/plugins")
 target_compile_options(war3-map-script-overlay-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME script-map-overlay COMMAND war3-map-script-overlay-tests)
 

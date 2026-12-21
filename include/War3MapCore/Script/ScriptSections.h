@@ -126,6 +126,9 @@ private:
 // 编辑器内置的脚本段（迁出前由内置的 warvk 登记 WarVK 受管初始化）。与 Plugins::BuiltinOwnedMembers() 同一次组装，不可修改。
 // 这里登记的是插件贡献了哪些段；生成时插件在不在另看 MapScriptBuildRequest::pluginPresent。
 [[nodiscard]] const ScriptSectionRegistry& BuiltinScriptSections();
+// 内置的加上已加载的第三方插件的段（Plugins::SetRuntimePluginManifests 登记）；和 Plugins::RuntimeOwnedMembers() 是同一次组装。
+// 命令行和独立 MCP 不加载第三方插件，得到的就是内置表。
+[[nodiscard]] std::shared_ptr<const ScriptSectionRegistry> RuntimeScriptSections();
 
 // WarVK 受管初始化段（audastra\warvk.ini）；测试用它直接给定设置。段的命令和 JASS 行由 WarVK 包里的 Lua 生成
 // （Plugins/OfficialLua.h），编辑器只解析设置；包没装或 Lua 出错时写出阶段报 PLUGIN_SCRIPT_SECTION_FAILED。

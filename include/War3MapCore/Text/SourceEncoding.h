@@ -21,4 +21,7 @@ struct SourceScalar {
 [[nodiscard]] Result<SourceScalar> ReadSourceScalar(
     std::string_view text, std::uint32_t offset, SourceEncoding encoding);
 
+// 整段是不是合法的 UTF-8（空串算；拒绝过长编码和代理区）。
+[[nodiscard]] bool IsUtf8(std::string_view text) noexcept;
+
 } // namespace War3Map::Text

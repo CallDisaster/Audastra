@@ -54,6 +54,8 @@ struct PluginLuaServices {
     // 写入由宿主核对权限（map.edit）和场合（只在操作和插件 Agent 工具里），一次一条地图设置撤销。
     std::function<Result<std::string>()> mapSettingsGet;
     std::function<Status(std::string_view valueJson)> mapSettingsSet;
+    // 待保存的地图成员的字节（没有这个成员时为空）。只有保存检查给，其他场合插件调到时直接报错。
+    std::function<Result<std::optional<std::string>>(std::string_view member)> saveRead;
 };
 
 // 操作出现在哪：菜单、右键菜单或按钮条的插槽 id（SlotRegistry），分组和组内顺序。宿主再核对插槽存在、对第三方开放。

@@ -28,6 +28,7 @@
 #include "War3MapCore/Services/MapObjectReferenceCapture.h"
 #include "War3MapCore/Services/AuxiliaryTransaction.h"
 #include "War3MapCore/Services/ObjectCatalogSources.h"
+#include "War3MapCore/Services/PluginSaveValidators.h"
 #include "War3MapCore/Services/ObjectCommands.h"
 #include "War3MapCore/Services/SkinObjectSync.h"
 #include "War3MapCore/Trigger/TriggerVariableReference.h"
@@ -360,6 +361,7 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
     job->runtimeApprovedPackageSha256 = runtimeApprovedPackageSha256_;
     job->target = target;
     job->inPlace = inPlace;
+    job->participants = Services::PluginSaveValidators(*Plugins::LoadedPluginSavePackages());
     // 官方地图文件尾的签名只对未改动的原图有效，保存结果都不带它；正常保存时提醒一次。
     if (!contentOnly && purpose == Services::MapRuntimeSavePurpose::Normal && archiveSession_->SourceHasStrongSignature()) {
         job->strongSignatureDropped = true;

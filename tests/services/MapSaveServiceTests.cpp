@@ -15,6 +15,7 @@
 #include "War3MapCore/Services/MapSaveService.h"
 #include "War3MapCore/Services/MapCreateService.h"
 #include "War3MapCore/Services/MapEditSaveService.h"
+#include "War3MapCore/Services/PluginSaveValidators.h"
 #include "War3MapCore/Services/ScriptSavePreparation.h"
 #include "War3MapCore/Services/TerrainBlightSaveService.h"
 #include "War3MapCore/Script/ScriptFrameworkInputs.h"
@@ -1038,6 +1039,65 @@ void TestPluginParticipantsRunAtFixedHooks() {
         Require(task.succeeded && task.nextSession, "declared removal saves");
         Require(!task.nextSession->HasMember("unmanaged.bin"), "declared removal takes effect");
     }
+}
+
+// 第三方插件的保存检查（清单 contributes.saveValidators）：error 挡住保存，warning 只提醒；插件自己出错不挡保存；测试副本不跑。
+void TestPluginSaveValidators() {
+    TempDirectory directory;
+    const auto source = Source(directory);
+    auto opened = MapArchiveSession::Open(source);
+    Require(opened.Succeeded() && opened.value, "open save check fixture");
+    const auto package = [](std::string_view lua, std::string_view permissions = "\"map.read\",\"map.save\"") {
+        const auto manifest = Bytes("{\"schema\":1,\"id\":\"demo\",\"name\":\"示例\",\"version\":\"1.0.0\",\"publisher\":\"t\",\"api\":\"^1.0\","
+            "\"runtimes\":{\"lua\":{\"main\":\"lua/main.lua\"}},\"permissions\":[" + std::string(permissions) + "],"
+            "\"contributes\":{\"saveValidators\":[{\"id\":\"names\",\"handler\":\"check\"}]}}");
+        auto parsed = Plugins::ParsePluginManifest(manifest);
+        Require(parsed.Succeeded() && parsed.value.has_value(), parsed.diagnostics.empty() ? "manifest" : parsed.diagnostics.front().message);
+        return std::make_shared<const Plugins::PluginSavePackage>(Plugins::PluginSavePackage{std::move(*parsed.value),
+            {{"plugin.json", manifest}, {"lua/main.lua", Bytes("return { check = function(input) " + std::string(lua) + " end }")}}});
+    };
+    int number = 0;
+    const auto save = [&](std::shared_ptr<const Plugins::PluginSavePackage> plugin, bool testCopy = false) {
+        auto task = std::make_unique<MapSaveTask>();
+        Require(task->FreezeArchive(*opened.value).Succeeded(), "freeze save check source");
+        task->target = directory.Path() / ("checked-" + std::to_string(++number) + ".w3x");
+        task->testCopyOnly = testCopy;
+        task->ReplaceMember("New File.txt", Bytes("fresh"));
+        task->RemoveMember("unmanaged.bin");
+        task->participants = PluginSaveValidators({std::move(plugin)});
+        Require(task->participants.size() == 1, "one participant per declared check");
+        MapSaveService::Run(*task);
+        return task;
+    };
+    const auto find = [](const MapSaveTask& task, std::string_view code) {
+        const auto found = std::find_if(task.diagnostics.begin(), task.diagnostics.end(), [&](const Diagnostic& item) { return item.code == code; });
+        return found == task.diagnostics.end() ? nullptr : &*found;
+    };
+    // 看得到这次要写出的地图：改过的、删掉的、内容。
+    const auto seen = save(package("local has = {} for _, name in ipairs(input.members) do has[name] = true end "
+        "local text = audastra.save.read('new file.TXT') local gone, why = audastra.save.read('unmanaged.bin') "
+        "if input.check == 'names' and not input.inPlace and has['New File.txt'] and not has['unmanaged.bin'] and text == 'fresh' and gone == nil and why "
+        "and input.changed[1] == 'New File.txt' and input.removed[1] == 'unmanaged.bin' then "
+        "return { { severity = 'warning', code = 'DEMO_SEEN', message = '都看到了', member = 'New File.txt' } } end"));
+    const auto* note = find(*seen, "DEMO_SEEN");
+    Require(seen->succeeded && note && note->severity == DiagnosticSeverity::Warning && note->subsystem == "plugin:demo/SaveCheck"
+        && note->origin.has_value(), "a check sees the map being saved; warnings do not block");
+    const auto refused = save(package("return { { severity = 'error', code = 'DEMO_BAD', message = '名字里有空格' } }"));
+    Require(!refused->succeeded && !std::filesystem::exists(refused->target) && find(*refused, "DEMO_BAD"), "an error blocks the save");
+    const auto quiet = save(package("return nil"));
+    Require(quiet->succeeded && !find(*quiet, "PLUGIN_SAVE_CHECK_FAILED"), "a check without problems is silent");
+    for (const std::string_view lua : {"error('坏了')", "while true do end", "return { { severity = 'error', code = 'OTHER', message = 'x' } }", "return 'text'"}) {
+        const auto broken = save(package(lua));
+        const auto* failure = find(*broken, "PLUGIN_SAVE_CHECK_FAILED");
+        Require(broken->succeeded && failure && failure->severity == DiagnosticSeverity::Warning,
+            "a check that fails itself does not block the save: " + std::string(lua));
+    }
+    const auto blind = save(package("local text, why = audastra.save.read('New File.txt') "
+        "return { { severity = 'info', code = 'DEMO_BLIND', message = tostring(text) .. why } }", "\"map.save\""));
+    Require(blind->succeeded && find(*blind, "DEMO_BLIND") && find(*blind, "DEMO_BLIND")->message.find("map.read") != std::string::npos,
+        "reading members needs map.read");
+    const auto copy = save(package("return { { severity = 'error', code = 'DEMO_BAD', message = 'x' } }"), true);
+    Require(!find(*copy, "DEMO_BAD"), "test copies are not checked");
 }
 
 void TestAutomaticPartialArchivePreservesExistingMinimapOnSave() {
@@ -2868,6 +2928,7 @@ int main() {
         TestFinalDerivedPreparationRunsOnceAfterScriptStage();
         TestFinalDerivedExceptionClosesStage();
         TestPluginParticipantsRunAtFixedHooks();
+        TestPluginSaveValidators();
         TestAutomaticPartialArchivePreservesExistingMinimapOnSave();
         TestProgramExceptionsFailClosedWithoutCollectingPrivateWhat();
         TestBlightSaveRejectsStaleOrMissingTerrainPair();

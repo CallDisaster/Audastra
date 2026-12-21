@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "welcometext",
+  "name": "开场文字",
+  "description": "按地图设置在开局时显示一段文字，示范地图设置、脚本段和保存检查。",
+  "version": "1.0.0",
+  "publisher": "Audastra 示例",
+  "api": "^1.0",
+  "runtimes": { "lua": { "main": "lua/main.lua" } },
+  "permissions": ["map.read", "map.edit", "map.save"],
+  "contributes": {
+    "mapSettings": { "schema": "map-settings.json", "title": "开场文字" },
+    "scriptSections": [{ "id": "show", "inputs": ["settings.json"], "handler": "showSection" }],
+    "saveValidators": [{ "id": "text", "handler": "checkText" }]
+  }
+}

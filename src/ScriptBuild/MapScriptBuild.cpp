@@ -225,7 +225,8 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
         if (!bases.Succeeded()) return result;
         options.baseInputs = std::make_shared<const ScriptBaseInputs>(std::move(*bases.value));
     }
-    const auto& registry = request.sections ? *request.sections : BuiltinScriptSections();
+    const auto runtimeSections = RuntimeScriptSections();
+    const auto& registry = request.sections ? *request.sections : *runtimeSections;
     const auto& owned = registry.OwnedMembers();
     // 图里有脚本段缓存、但本编辑器没登记段的插件（第三方插件不在）：它成员目录下的成员和缓存一起在同一个只读租约里捕获。
     std::vector<std::string> discoveredCaches, discoveredMembers;

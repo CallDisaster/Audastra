@@ -55,6 +55,7 @@ add_library(War3MapServices STATIC
     MapSaveService.cpp
     ScriptBuildEvidence.cpp
     SaveParticipantRegistry.cpp
+    PluginSaveValidators.cpp
     MapRuntimePackage.cpp
     MapRuntimeCompatibility.cpp
     MapRuntimePreparation.cpp

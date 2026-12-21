@@ -25,6 +25,7 @@ add_library(War3MapPlugins STATIC
     PluginState.cpp
     PluginLoad.cpp
     OfficialLua.cpp
+    PluginSaveLua.cpp
     WarVKPackageCommands.cpp
     PluginSettingsSchema.cpp
     PluginMapSettings.cpp)

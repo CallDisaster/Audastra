@@ -150,6 +150,7 @@ struct PluginRuntime::Plugin {
     std::vector<Plugins::EventBus::Subscription> subscriptions;
     std::vector<std::string> commands;
     std::optional<Plugins::PluginMapSettingsEntry> mapSettings;  // 清单声明了 mapSettings 时，加载前校验过的描述
+    std::shared_ptr<const Plugins::PluginSavePackage> savePackage;  // 保存时要跑的检查和脚本段；没有时为空
     bool installed = false;  // 官方插件包（R5）：地图设置、资源检查、在场与否由启动登记的插件包管，不算第三方插件
     bool dataOnly = false;   // 入口没开：只跑数据通路，不登记操作、面板、菜单、Agent 工具和 hook
 };
@@ -250,6 +251,12 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
             plugin->mapSettings = Plugins::PluginMapSettingsEntry{record.id, declared.front().title,
                 Plugins::MapSettingsMemberPath(record.id, declared.front()), std::move(*schema.value)};
         }
+
+        if (const auto& contributes = prepared.value->manifest.contributes;
+            !installed && Has(plugin->permissions, Plugins::PluginPermission::MapSave)
+            && (!contributes.saveValidators.empty() || !contributes.scriptSections.empty()))
+            plugin->savePackage = std::make_shared<const Plugins::PluginSavePackage>(
+                Plugins::PluginSavePackage{prepared.value->manifest, prepared.value->files});
 
         Plugins::PluginLuaLoad load;
         load.manifest = std::move(prepared.value->manifest);
@@ -370,14 +377,14 @@ void PluginRuntime::Load(const std::vector<Plugins::PluginRecord>& records) {
         const int hooks = RegisterHooks(*raw);
         auto status = tr("已加载：%1 个操作、%2 个面板").arg(raw->host->Operators().size()).arg(raw->host->Panels().size());
         if (hooks > 0) status += tr("、%1 处 hook").arg(hooks);
-        // 清单能声明、但本版第三方插件还不运行的贡献：写进说明，免得作者以为它们生效了。
+        // 保存检查和脚本段要 map.save：没申请时不运行，写进说明，免得作者以为它们生效了。
         const auto& contributes = raw->host->Manifest().contributes;
-        QStringList idle;
-        if (!contributes.saveValidators.empty()) idle << QStringLiteral("saveValidators");
-        if (!contributes.scriptSections.empty()) idle << QStringLiteral("scriptSections");
-        if (!idle.isEmpty()) {
-            status += tr("；本版不运行 %1").arg(idle.join(QStringLiteral("、")));
-            Log(id, QStringLiteral("warning"), tr("本版第三方插件不运行清单里的 %1。").arg(idle.join(QStringLiteral("、"))));
+        if (raw->savePackage) {
+            if (const auto count = contributes.saveValidators.size()) status += tr("、%1 个保存检查").arg(count);
+            if (const auto count = contributes.scriptSections.size()) status += tr("、%1 个脚本段").arg(count);
+        } else if (!installed && (!contributes.saveValidators.empty() || !contributes.scriptSections.empty())) {
+            status += tr("；清单没有申请 map.save，保存检查和脚本段不运行");
+            Log(id, QStringLiteral("warning"), tr("清单没有申请 map.save 权限，保存检查和脚本段不运行。"));
         }
         SetPluginLoadStatus(id, true, status);
         SetPluginSettingsLayout(id, Text(raw->host->SettingsLayout()));
@@ -473,6 +480,13 @@ Plugins::PluginMapSettingsEntries PluginRuntime::LoadedMapSettings() const {
     Plugins::PluginMapSettingsEntries entries;
     for (const auto& plugin : plugins_) if (plugin->mapSettings && !plugin->installed) entries.push_back(*plugin->mapSettings);
     return entries;
+}
+
+Plugins::PluginSavePackages PluginRuntime::LoadedSavePackages() const {
+    Plugins::PluginSavePackages packages;
+    for (const auto& plugin : plugins_)
+        if (plugin->savePackage) packages.push_back(plugin->savePackage);
+    return packages;
 }
 
 std::vector<Plugins::PluginAssetCheck> PluginRuntime::LoadedAssetChecks() const {

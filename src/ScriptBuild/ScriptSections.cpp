@@ -1,8 +1,10 @@
 #include "MapSections.h"
+#include "PluginLuaSection.h"
 
 #include "War3MapCore/Plugins/BuiltinPlugins.h"
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
+#include "War3MapCore/Plugins/PluginSaveLua.h"
 #include "War3MapCore/Script/ScriptSections.h"
 
 #include <algorithm>
@@ -17,7 +19,7 @@ Status Fail(const char* code, std::string message) {
     return Status::Failure("Script.Sections", code, std::move(message));
 }
 
-// 内置自有成员与内置脚本段一次组装：登记段会给插件补登缓存成员，组装完两张表都不再改。
+// 自有成员与脚本段一次组装：登记段会给插件补登缓存成员，组装完两张表都不再改。
 struct BuiltinRegistries {
     Plugins::OwnedMemberRegistry owned = Plugins::MakeBuiltinOwnedMembers();
     ScriptSectionRegistry sections{owned};
@@ -84,6 +86,19 @@ const ScriptSectionRegistry& BuiltinScriptSections() {
     return Builtins().sections;
 }
 
+namespace {
+// 编辑器加载插件后重新组装的一份（内置的加上插件的）；没组装过时为空。
+std::atomic<std::shared_ptr<const BuiltinRegistries>>& Runtime() {
+    static std::atomic<std::shared_ptr<const BuiltinRegistries>> registries;
+    return registries;
+}
+} // namespace
+
+std::shared_ptr<const ScriptSectionRegistry> RuntimeScriptSections() {
+    if (auto registries = Runtime().load()) return {registries, &registries->sections};
+    return {std::shared_ptr<const ScriptSectionRegistry>{}, &BuiltinScriptSections()};
+}
+
 } // namespace War3Map::Script
 
 namespace War3Map::Plugins {
@@ -92,27 +107,29 @@ const OwnedMemberRegistry& BuiltinOwnedMembers() {
     return Script::Builtins().owned;
 }
 
-namespace {
-std::atomic<std::shared_ptr<const OwnedMemberRegistry>>& RuntimeRegistry() {
-    static std::atomic<std::shared_ptr<const OwnedMemberRegistry>> registry;
-    return registry;
-}
-} // namespace
-
 std::shared_ptr<const OwnedMemberRegistry> RuntimeOwnedMembers() {
-    if (auto registry = RuntimeRegistry().load()) return registry;
+    if (auto registries = Script::Runtime().load()) return {registries, &registries->owned};
     // 没登记过插件：别名指向内置表（不拷贝、不接管）。
     return std::shared_ptr<const OwnedMemberRegistry>(std::shared_ptr<const OwnedMemberRegistry>{}, &BuiltinOwnedMembers());
 }
 
 std::vector<Diagnostic> SetRuntimePluginManifests(std::span<const PluginManifest> manifests) {
-    auto registry = std::make_shared<OwnedMemberRegistry>(BuiltinOwnedMembers());
+    auto registries = std::make_shared<Script::BuiltinRegistries>();
+    const auto packages = LoadedPluginSavePackages();
     std::vector<Diagnostic> problems;
     for (const auto& manifest : manifests) {
-        auto added = AddManifestOwnedMembers(*registry, manifest);
+        const auto package = std::find_if(packages->begin(), packages->end(),
+            [&](const auto& item) { return item->manifest.id == manifest.id; });
+        const bool runs = package != packages->end();
+        auto added = AddManifestOwnedMembers(registries->owned, manifest, runs);
         problems.insert(problems.end(), added.begin(), added.end());
+        if (!runs) continue;
+        for (const auto& decl : (*package)->manifest.contributes.scriptSections) {
+            const auto registered = registries->sections.Add(Script::detail::PluginLuaSection(*package, decl));
+            problems.insert(problems.end(), registered.diagnostics.begin(), registered.diagnostics.end());
+        }
     }
-    RuntimeRegistry().store(std::move(registry));
+    Script::Runtime().store(std::move(registries));
     return problems;
 }
 

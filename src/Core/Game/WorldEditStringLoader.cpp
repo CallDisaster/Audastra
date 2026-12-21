@@ -1,6 +1,7 @@
 #include "War3MapCore/Game/WorldEditStringLoader.h"
 
 #include "War3MapCore/Game/GameDataSource.h"
+#include "War3MapCore/Text/SourceEncoding.h"
 
 #include <Windows.h>
 
@@ -108,8 +109,7 @@ std::vector<std::filesystem::path> LegacyOverlayRoots(const std::filesystem::pat
 }
 
 bool IsUtf8(std::span<const std::byte> bytes) {
-    return bytes.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, reinterpret_cast<const char*>(bytes.data()),
-        static_cast<int>(bytes.size()), nullptr, 0) > 0;
+    return Text::IsUtf8({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
 }
 
 } // namespace

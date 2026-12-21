@@ -24,6 +24,14 @@ void AttributeToPlugin(std::span<Diagnostic> diagnostics, std::string_view plugi
 // 子系统以“plugin:<合法插件 id>”开头时给出插件 id，否则为空。
 [[nodiscard]] std::optional<std::string> PluginOfSubsystem(std::string_view subsystem);
 
+// 插件的 Lua 处理函数报的问题（JSON 数组文本，最多 256 条），追加到 out；读不懂时返回原因。每条：
+//   severity  "error"、"warning"、"info"
+//   code      以大写的插件 id 加下划线开头，只用大写字母、数字和下划线，最长 64 字节
+//   message   最长 4096 字节；member 可选，问题落在哪个地图成员上
+//   subsystem 可选（问题列表按它分组）：字母、数字和点，最长 48 字节；不写时用 defaultSubsystem
+[[nodiscard]] std::optional<std::string> ReadReportedDiagnostics(std::string_view pluginId, std::string_view arrayJson,
+    std::string_view defaultSubsystem, std::vector<Diagnostic>& out);
+
 // 回执里插件警告的名额：limit 条按插件 id 轮流取，每个插件内按出现顺序，一个插件报得再多也挤不掉别的插件。
 // plugins[i] 是第 i 条警告的插件 id。只有一个插件时就是前 limit 条。
 struct PluginWarningSelection {

@@ -67,6 +67,8 @@ void MainWindow::LoadUserPlugins() {
         if (record.manifest && record.state != State::Incompatible && record.state != State::Invalid && record.state != State::Duplicate)
             manifests.push_back(*record.manifest);
     }
+    // 先登记要在保存时运行的插件：脚本段和它们读的成员在下一步一起进登记表。
+    War3Map::Plugins::SetLoadedPluginSavePackages(pluginRuntime_->LoadedSavePackages());
     for (const auto& problem : War3Map::Plugins::SetRuntimePluginManifests(manifests))
         War3Map::RunLog::Warning("插件", problem.message);
     War3Map::Plugins::SetLoadedThirdPartyPlugins(pluginRuntime_->LoadedPluginIds());
