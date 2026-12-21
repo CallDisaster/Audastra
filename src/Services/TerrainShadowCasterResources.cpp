@@ -466,6 +466,10 @@ Result<std::shared_ptr<const TerrainShadowCasterResources>> TerrainShadowCasterR
                     const auto defaultScale = Real(doodads.Field(placement.rawcode, "defscale"), "defScale", placement.rawcode);
                     const auto pitch = Real(doodads.Field(placement.rawcode, "maxpitch"), "maxPitch", placement.rawcode);
                     const auto roll = Real(doodads.Field(placement.rawcode, "maxroll"), "maxRoll", placement.rawcode);
+                    // 倾斜的投影物还没有和原版编辑器算出的阴影逐格对照过：保存时仍拒绝，世界页显示已按原版倾斜。
+                    if (pitch != 0 || roll != 0)
+                        Fail("TERRAIN_SHADOW_CASTER_TRANSFORM_UNSUPPORTED", "带倾斜的投影装饰物暂不支持计算阴影：" + placement.rawcode
+                            + "（maxPitch=" + std::to_string(pitch) + ", maxRoll=" + std::to_string(roll) + "）。");
                     // 坡面取样半径只在有倾斜时使用；0 按 50（与原版相同）。
                     const auto radius = pitch != 0 || roll != 0
                         ? Real(doodads.Field(placement.rawcode, "visradius"), "visRadius", placement.rawcode) : 0;
