@@ -1,4 +1,5 @@
 #include "WorldModule.h"
+#include "WorldTerrainBuild.h"
 #include "WorldAnimationPlayer.h"
 #include "WorldDiagnosticJson.h"
 #include "../../QtCommon/DiagnosticTimings.h"
