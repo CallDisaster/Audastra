@@ -71,6 +71,8 @@ ctest --test-dir build/vs2026 -C Release -j 1
 
 部分测试需要本机的游戏或 YDWE 文件，找不到时会跳过。
 
+在同一个构建目录里来回切换版本时，程序旁的 `plugins/warvk` 可能留下别的版本的文件。遇到奇怪的问题，先删掉 `plugins/warvk` 再编译。
+
 ## 许可证
 
 - 编辑器：[PolyForm Noncommercial 1.0.0](LICENSE.txt)，源码公开，非商业使用免费。
