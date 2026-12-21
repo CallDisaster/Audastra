@@ -62,6 +62,11 @@ public:
     void ClearCloneSources() noexcept;
     // 从撤销快照恢复时，只保留当前实际原生基线尚未拥有的克隆来源。
     void DropSavedCloneSources(const NativeObjectDocument& baseline);
+    // DropSavedCloneSources 去掉的来源：文档退回到保存以前时，外观文件仍要按它们还原（SkinObjectHistory）。
+    [[nodiscard]] std::span<const CloneSource> SavedCloneSources() const noexcept { return savedCloneSources_; }
+    // 这份内容是在第几次保存之后改出来的；撤销快照带着自己的值，和当前地图不一样时说明退回了更早的保存。
+    [[nodiscard]] std::uint64_t SavePoint() const noexcept { return savePoint_; }
+    void MarkSaved(std::uint64_t savePoint) noexcept { savePoint_ = savePoint; savedCloneSources_.clear(); }
     [[nodiscard]] Status DeleteObject(
         const ObjectKey& object,
         const DeletionAuditToken& token);
@@ -101,6 +106,8 @@ private:
     std::vector<SourceLine> lines_;
     std::vector<ObjectRecord> objects_;
     std::vector<CloneSource> cloneSources_;
+    std::vector<CloneSource> savedCloneSources_;
+    std::uint64_t savePoint_ = 0;
     std::vector<Diagnostic> parseDiagnostics_;
 };
 

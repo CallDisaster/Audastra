@@ -1,5 +1,6 @@
 #include "War3MapCore/Services/SkinObjectSync.h"
 
+#include "War3MapCore/Hash.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/SkinObjectCatalog.h"
 
@@ -167,6 +168,69 @@ Result<std::optional<MapArchiveMember>> SyncSkinObjects(const MapArchiveSession&
         return result;
     }
     return SyncSkinObjects(type, before, after, clones, *captured.value);
+}
+
+Result<SkinObjectHistory::Prepared> SkinObjectHistory::Prepare(ObjectType type, const LniObjectDocument& edited,
+    std::span<const ObjectRecord> before, std::span<const ObjectRecord> after,
+    std::optional<std::vector<std::byte>> nativeBefore, ArchiveExactMember skin) const {
+    using Output = Result<Prepared>;
+    Prepared prepared;
+    if (!skin.present) return Output::Success(std::move(prepared));
+    const auto current = Sha256(skin.bytes);
+    if (!current.Succeeded() || !current.value) return {std::nullopt, current.diagnostics};
+    std::vector<Diagnostic> warnings;
+    // 外观文件在两次保存之间被换掉（导入了另一份）时，以前的记录不再适用。
+    const bool returned = edited.SavePoint() != current_ && *current.value == skinSha256_;
+    const auto earlier = returned ? files_.find(edited.SavePoint()) : files_.end();
+    if (returned && earlier == files_.end())
+        warnings.push_back({DiagnosticSeverity::Warning, "Object.SkinSync", "SKIN_OBJECT_HISTORY_DROPPED",
+            "撤销退回到了很早以前的保存，" + skin.name + " 当时的内容已经不在；找回来的物体可能缺少名称、图标，请检查。", std::nullopt});
+    if (earlier != files_.end()) {
+        CodecParseResult parsed;
+        std::span<const ObjectRecord> then;
+        if (earlier->second->native) {
+            parsed = NativeObjectCodec(type).Parse(*earlier->second->native);
+            const auto* native = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
+            if (!parsed.Succeeded() || !native) return {std::nullopt, std::move(parsed.diagnostics)};
+            then = native->Objects();
+        }
+        std::vector<LniObjectDocument::CloneSource> clones(edited.SavedCloneSources().begin(), edited.SavedCloneSources().end());
+        clones.insert(clones.end(), edited.CloneSources().begin(), edited.CloneSources().end());
+        auto synced = SyncSkinObjects(type, then, after, clones, {skin.name, true, earlier->second->skin});
+        if (!synced.Succeeded() || !synced.value) return {std::nullopt, std::move(synced.diagnostics)};
+        auto bytes = *synced.value ? std::move((*synced.value)->data) : earlier->second->skin;
+        if (bytes != skin.bytes) prepared.member = MapArchiveMember{skin.name, std::move(bytes)};
+    } else {
+        auto synced = SyncSkinObjects(type, before, after, edited.CloneSources(), skin);
+        if (!synced.Succeeded() || !synced.value) return {std::nullopt, std::move(synced.diagnostics)};
+        prepared.member = std::move(*synced.value);
+    }
+    prepared.skinSha256 = *current.value;
+    if (prepared.member) {
+        const auto written = Sha256(prepared.member->data);
+        if (!written.Succeeded() || !written.value) return {std::nullopt, written.diagnostics};
+        prepared.skinSha256 = *written.value;
+    }
+    prepared.before = std::make_shared<const Files>(Files{std::move(nativeBefore), std::move(skin.bytes)});
+    auto output = Output::Success(std::move(prepared));
+    output.diagnostics = std::move(warnings);
+    return output;
+}
+
+void SkinObjectHistory::Commit(Prepared prepared) {
+    if (!prepared.before) return;
+    files_.insert_or_assign(current_, std::move(prepared.before));
+    ++current_;
+    skinSha256_ = std::move(prepared.skinSha256);
+    std::size_t total = 0;
+    for (auto item = files_.end(); item != files_.begin();) {
+        --item;
+        total += item->second->skin.size() + (item->second->native ? item->second->native->size() : 0);
+        if (total > kMaximumBytes && std::next(item) != files_.end()) {
+            files_.erase(files_.begin(), std::next(item));
+            break;
+        }
+    }
 }
 
 } // namespace War3Map::Services

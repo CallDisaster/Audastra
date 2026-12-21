@@ -1,5 +1,6 @@
 #include "War3MapCore/Services/SkinObjectSync.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
+#include "War3MapCore/ObjectData/ObjectImport.h"
 #include "War3MapCore/ObjectData/SkinObjectCatalog.h"
 
 #include <Windows.h>
@@ -166,6 +167,95 @@ void ReadsTheSourceArchive() {
     } catch (...) { std::error_code ec; std::filesystem::remove_all(root, ec); throw; }
     std::error_code ec; std::filesystem::remove_all(root, ec);
 }
+
+LniObjectDocument Editable(const NativeObjectDocument& native) {
+    const auto parsed = LniObjectCodec(kType).Parse(Take(ConvertNativeObjectDataToLni(kType, Encode(native))));
+    const auto* document = dynamic_cast<const LniObjectDocument*>(parsed.document.get());
+    Require(parsed.Succeeded() && document, "editable copy of the object table");
+    return *document;
+}
+
+// 编辑器打开着的一张地图：保存、撤销到保存以前、再保存。
+struct OpenMap {
+    SkinObjectHistory history;
+    NativeObjectDocument native;
+    std::vector<std::byte> skin;
+    explicit OpenMap(const Fixture& f) : native(f.before), skin(Encode(f.skin)) {}
+    void Save(LniObjectDocument& edited, const NativeObjectDocument& after) {
+        auto prepared = Take(history.Prepare(kType, edited, native.Objects(), after.Objects(), Encode(native),
+            {SkinObjectFileName(kType), true, skin}));
+        if (prepared.member) skin = std::move(prepared.member->data);
+        prepared.member.reset();
+        history.Commit(std::move(prepared));
+        native = after;
+        edited.ClearCloneSources();
+        edited.MarkSaved(history.SavePoint());
+    }
+    NativeObjectDocument Skin() const { return Decode(skin); }
+};
+
+void UndoAcrossASaveRestoresTheLook() {
+    Fixture f;
+    OpenMap map(f);
+    const auto originalSkin = map.skin;
+    const auto beforeDeletion = Editable(f.before); // 撤销栈里的快照
+    auto deleted = f.before;
+    Good(deleted.DeleteCustomObject(Key("h001")));
+    Text(deleted, "h002", kName, "Renamed");
+    auto live = Editable(deleted);
+    map.Save(live, deleted);
+    Require(!map.Skin().FindObject(Key("h001")) && TextOf(map.Skin(), "h002", kName).empty(), "saving drops the deleted and renamed records");
+
+    live = beforeDeletion;
+    map.Save(live, f.before);
+    Require(map.skin == originalSkin, "undoing past the save brings back exactly the old appearance file");
+
+    // 重做删除并保存，再新建一个编号相同的物体：不能沿用旧物体的外观。
+    auto redone = Editable(deleted);
+    map.Save(redone, deleted);
+    auto reused = deleted;
+    Good(reused.AddCustomObject("h001", "hfoo")); Life(reused, "h001", 1);
+    auto fresh = Editable(reused);
+    fresh.MarkSaved(map.history.SavePoint());
+    map.Save(fresh, reused);
+    Require(!map.Skin().FindObject(Key("h001")), "a new object with the same id starts without the old look");
+}
+
+void RedoingASavedCopyKeepsItsLook() {
+    Fixture f;
+    OpenMap map(f);
+    auto copied = f.before;
+    Good(copied.CloneCustomObject(Key("h001"), "h010"));
+    auto copy = Editable(f.before);
+    Good(copy.CloneCustomObject(Key("h001"), "h010"));
+    auto live = copy;
+    map.Save(live, copied);
+    Require(TextOf(map.Skin(), "h010", kName) == "h001", "the copy is saved with its look");
+    // 撤销到复制以前又重做（中间没有保存），再改一个字段后保存。
+    live = copy;
+    live.DropSavedCloneSources(map.native);
+    Require(live.CloneSources().empty() && live.SavedCloneSources().size() == 1, "the saved copy no longer needs its source");
+    auto edited = copied;
+    Good(edited.SetModification(Key("h010"), kLife, std::int32_t{7}));
+    map.Save(live, edited);
+    Require(TextOf(map.Skin(), "h010", kName) == "h001" && TextOf(map.Skin(), "h001", kName) == "h001", "the redone copy keeps its look");
+}
+
+void AReplacedSkinFileIsNotOverwrittenWithTheOldOne() {
+    Fixture f;
+    OpenMap map(f);
+    const auto snapshot = Editable(f.before);
+    auto deleted = f.before;
+    Good(deleted.DeleteCustomObject(Key("h001")));
+    auto live = Editable(deleted);
+    map.Save(live, deleted);
+    auto other = EmptyVersion3();
+    Good(other.AddCustomObject("h002", "hfoo")); Text(other, "h002", kName, "Imported");
+    map.skin = Encode(other);
+    live = snapshot;
+    map.Save(live, f.before);
+    Require(map.skin == Encode(other), "an appearance file replaced in between is left alone");
+}
 } // namespace
 
 int main() {
@@ -175,6 +265,9 @@ int main() {
         ReusedAndConflictingIds();
         UnsafeSkinFilesAreNotRewritten();
         ReadsTheSourceArchive();
+        UndoAcrossASaveRestoresTheLook();
+        RedoingASavedCopyKeepsItsLook();
+        AReplacedSkinFileIsNotOverwrittenWithTheOldOne();
         std::cout << "Skin object sync passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

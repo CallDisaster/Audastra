@@ -588,6 +588,8 @@ std::optional<MapCopySaveResult> EditorProject::CommitMapSave(MapSaveJob& job) {
     }
     nativeObjectDocuments_ = std::move(job.nextBaselines);
     for (std::size_t i = 0; i < kObjectTypeCount; ++i) {
+        skinObjectHistory_[i].Commit(std::move(job.skinObjects[i]));
+        if (objectDocuments_[i]) objectDocuments_[i]->MarkSaved(skinObjectHistory_[i].SavePoint());
         if (!objectDocuments_[i] || objectDocuments_[i]->CloneSources().empty()) continue;
         // 读回确认了本次实际写出的克隆。撤销时再按当时的native基线核对旧快照。
         objectDocuments_[i]->ClearCloneSources();

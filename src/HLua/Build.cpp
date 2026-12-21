@@ -2,6 +2,7 @@
 #include "War3MapCore/HLua/ProjectConfiguration.h"
 #include "War3MapCore/Services/ObjectCatalogSources.h"
 #include "War3MapCore/Services/ObjectTransactionSnapshot.h"
+#include "War3MapCore/Services/SkinObjectSync.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
 #include "War3MapCore/ObjectData/SlkOptimizer.h"
 #include "War3MapCore/Resources/ImportTable.h"
@@ -177,6 +178,18 @@ static Output BuildProjectImpl(const BuildRequest& input, const Services::MapSav
             if (!snapshot.Succeeded()) return {std::nullopt, std::move(snapshot.diagnostics)};
             task.objectTransactions.push_back(*snapshot.value);
             Replace(task, std::string(NativeFileName(type)), {snapshot.value->get()->EncodedNative().begin(), snapshot.value->get()->EncodedNative().end()});
+            // 底图是新版编辑器保存的：外观记录（war3mapSkin.*）跟着改过的物编走。
+            std::vector<ObjectRecord> before;
+            if (original) {
+                const auto parsed = NativeObjectCodec(type).Parse(*original);
+                const auto* native = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
+                if (!native) return {std::nullopt, parsed.diagnostics};
+                before.assign(native->Objects().begin(), native->Objects().end());
+            }
+            auto skin = Services::SyncSkinObjects(*task.archive, type, before, snapshot.value->get()->CandidateNative().Objects(),
+                snapshot.value->get()->EditedDocument().CloneSources());
+            if (!skin.Succeeded() || !skin.value) return {std::nullopt, std::move(skin.diagnostics)};
+            if (*skin.value) Replace(task, (*skin.value)->name, std::move((*skin.value)->data));
         }
         const auto verifyInputs = [&]() -> Status {
             auto checked = VerifyProjectConfiguration(request.project, *configuration.value); if (!checked.Succeeded()) return checked;

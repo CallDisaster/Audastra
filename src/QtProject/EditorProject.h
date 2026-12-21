@@ -668,6 +668,7 @@ public:
     std::array<std::unique_ptr<ObjectData::LniObjectDocument>, kObjectTypeCount> objectDocuments_;
     // native 物体基线文档（另存为写回的回灌目标），与 objectDocuments_ 同索引。
     std::array<std::unique_ptr<ObjectData::NativeObjectDocument>, kObjectTypeCount> nativeObjectDocuments_;
+    std::array<Services::SkinObjectHistory, kObjectTypeCount> skinObjectHistory_; // 新版地图的外观文件随各次保存的变化
     std::array<bool, kObjectTypeCount> objectDirty_{};
     std::array<QUndoStack*, kObjectTypeCount> objectUndoStacks_{};
     // 目录加载后只读；后台资源索引持有同一不可变快照，避免UI复制整份原版字段。

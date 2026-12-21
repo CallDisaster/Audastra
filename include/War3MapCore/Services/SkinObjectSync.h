@@ -5,8 +5,13 @@
 #include "War3MapCore/ObjectData/ObjectTypes.h"
 #include "War3MapCore/Types.h"
 
+#include <cstdint>
+#include <map>
+#include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <vector>
 
 namespace War3Map::Services {
 
@@ -24,5 +29,36 @@ namespace War3Map::Services {
     ObjectData::ObjectType type, std::span<const ObjectData::ObjectRecord> before,
     std::span<const ObjectData::ObjectRecord> after,
     std::span<const ObjectData::LniObjectDocument::CloneSource> clones);
+
+// 编辑器打开着一张地图时，一类物体的外观记录随各次保存的变化。
+// 保存会从外观文件里去掉删除的物体和改过的字段，而撤销能退回到保存以前；那时要按当时的外观文件重新同步，
+// 才能把名称、图标找回来。每份物编文档记着自己基于第几次保存（LniObjectDocument::SavePoint）。
+class SkinObjectHistory final {
+public:
+    struct Files {
+        std::optional<std::vector<std::byte>> native;
+        std::vector<std::byte> skin;
+    };
+    struct Prepared {
+        std::optional<MapArchiveMember> member; // 要写的外观文件；空表示不变
+        std::shared_ptr<const Files> before;    // 保存成功后交给 Commit；地图没有外观文件时为空
+        std::string skinSha256;                 // 这次保存以后外观文件的摘要
+    };
+
+    // before / nativeBefore 是地图里现有的物编，after 是这次要写的；skin 是地图里现有的外观文件。
+    [[nodiscard]] Result<Prepared> Prepare(ObjectData::ObjectType type, const ObjectData::LniObjectDocument& edited,
+        std::span<const ObjectData::ObjectRecord> before, std::span<const ObjectData::ObjectRecord> after,
+        std::optional<std::vector<std::byte>> nativeBefore, ArchiveExactMember skin) const;
+    void Commit(Prepared prepared);
+    // 当前地图是第几次保存的结果；保存成功后写进现用的物编文档。
+    [[nodiscard]] std::uint64_t SavePoint() const noexcept { return current_; }
+
+private:
+    // 太早的保存点先丢：两份文件合计不超过这么多。
+    static constexpr std::size_t kMaximumBytes = 64ull * 1024ull * 1024ull;
+    std::uint64_t current_ = 0;
+    std::map<std::uint64_t, std::shared_ptr<const Files>> files_;
+    std::string skinSha256_;
+};
 
 } // namespace War3Map::Services

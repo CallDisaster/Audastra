@@ -509,11 +509,16 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
         *nextBaselines[index] = std::move(frozen.value->document);
         replaceMember(std::string(ObjectData::NativeFileName(type)), std::move(frozen.value->bytes));
         // 新版地图的外观记录（war3mapSkin.*）跟着删除、复制和改动走。
-        auto skin = Services::SyncSkinObjects(*job->archive, type, nativeObjectDocuments_[index]->Objects(),
-            nextBaselines[index]->Objects(), objectDocuments_[index]->CloneSources());
+        auto appearance = job->archive->ReadExactMember(ObjectData::SkinObjectFileName(type));
+        AddDiagnostics(appearance.diagnostics);
+        if (!appearance.Succeeded() || !appearance.value) return nullptr;
+        auto skin = skinObjectHistory_[index].Prepare(type, *objectDocuments_[index], nativeObjectDocuments_[index]->Objects(),
+            nextBaselines[index]->Objects(), std::move(*original.value), std::move(*appearance.value));
         AddDiagnostics(skin.diagnostics);
         if (!skin.Succeeded() || !skin.value) return nullptr;
-        if (*skin.value) replaceMember((*skin.value)->name, std::move((*skin.value)->data));
+        if (skin.value->member) replaceMember(skin.value->member->name, std::move(skin.value->member->data));
+        skin.value->member.reset();
+        job->skinObjects[index] = std::move(*skin.value);
     }
 
     auto importTable = Resources::ImportTable::CreateEmpty();

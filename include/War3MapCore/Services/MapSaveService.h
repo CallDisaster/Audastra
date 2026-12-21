@@ -9,6 +9,7 @@
 #include "War3MapCore/Script/MapScriptBuild.h"
 #include "War3MapCore/Services/MapScriptTargetSelection.h"
 #include "War3MapCore/Services/MapRuntimePackage.h"
+#include "War3MapCore/Services/SkinObjectSync.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 #include "War3MapCore/Trigger/MapObjectReferences.h"
@@ -114,6 +115,7 @@ struct MapSaveTask {
     std::vector<std::string> luaFolderDeletedFiles;
     std::array<std::unique_ptr<ObjectData::NativeObjectDocument>, kMapSaveObjectTypeCount> nextBaselines;
     std::array<std::unique_ptr<ObjectData::LniObjectDocument>, kMapSaveObjectTypeCount> generatedObjectBaselines;
+    std::array<SkinObjectHistory::Prepared, kMapSaveObjectTypeCount> skinObjects; // 提交后记进工程的外观历史
     bool triggerChanges = false;
     bool scriptSkipped = false;
     // 仅供地图数据类的窄事务：脚本模板可以运行，但不得顺带修改或新增七类物编。

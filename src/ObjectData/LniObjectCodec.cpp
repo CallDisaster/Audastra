@@ -869,7 +869,9 @@ void LniObjectDocument::DropSavedCloneSources(const NativeObjectDocument& baseli
     std::erase_if(cloneSources_, [&](const auto& source) {
         const auto* editable = FindObject({Type(), source.newRawcode});
         const auto* saved = baseline.FindObject({Type(), source.newRawcode});
-        return editable && saved && editable->parentRawcode == saved->parentRawcode;
+        if (!editable || !saved || editable->parentRawcode != saved->parentRawcode) return false;
+        savedCloneSources_.push_back(source);
+        return true;
     });
 }
 
@@ -1037,6 +1039,7 @@ Status LniObjectDocument::DeleteObject(
         lines_.begin() + static_cast<std::ptrdiff_t>(end));
     objects_.erase(objectIterator);
     std::erase_if(cloneSources_, [&](const auto& source) { return source.newRawcode == object.rawcode; });
+    std::erase_if(savedCloneSources_, [&](const auto& source) { return source.newRawcode == object.rawcode; });
 
     for (ObjectRecord& candidate : objects_) {
         if (candidate.sectionLine >= end) {

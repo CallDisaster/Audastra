@@ -167,6 +167,38 @@ void ModernMapSavesObjectsAndAppearanceTogether() {
     fixture.Unchanged();
 }
 
+// 保存以后再撤销到保存以前：删掉的物体回来时，名称也要回来（名称只存在外观文件里）。
+void UndoingPastASaveBringsTheAppearanceBack() {
+    Fixture fixture(true);
+    auto& project = *fixture.project;
+    const auto snapshot = *project.objectDocuments_[0];
+    const auto skins = [&] {
+        const auto bytes = project.archiveSession_->ReadExactMember(SkinObjectFileName(ObjectType::Unit));
+        Require(bytes.Succeeded() && bytes.value->present, "the saved map keeps its appearance file");
+        const auto parsed = NativeObjectCodec(ObjectType::Unit).Parse(bytes.value->bytes);
+        const auto* native = parsed.Succeeded() ? dynamic_cast<const NativeObjectDocument*>(parsed.document.get()) : nullptr;
+        Require(native, "the saved appearance file parses");
+        return *native;
+    };
+    const auto edited = [&] { project.objectDirty_[0] = true; project.ObserveObjectEdit(0); };
+    auto& document = *project.objectDocuments_[0];
+    ReferenceAuditReport report;
+    report.subject = Unit("h002"); report.documentFingerprint = document.DocumentFingerprint();
+    report.inspectedSources = RequiredReferenceSources();
+    const auto token = ReferenceAuditAuthority::IssueDeletionToken(report, true);
+    Require(token.Succeeded() && document.DeleteObject(Unit("h002"), *token.value).Succeeded(), "delete a custom unit");
+    edited();
+    Require(project.SaveMapCopy(fixture.source.parent_path() / "deleted.w3x").has_value(), "save the deletion");
+    Require(!skins().FindObject(Unit("h002")) && project.objectDocuments_[0]->SavePoint() == 1, "the deletion reaches the appearance file");
+    *project.objectDocuments_[0] = snapshot;
+    edited();
+    Require(project.SaveMapCopy(fixture.source.parent_path() / "restored.w3x").has_value(), "save again after undoing the deletion");
+    const auto restored = skins();
+    const auto* record = restored.FindObject(Unit("h002"));
+    Require(record && !record->modifications.empty() && record->modifications.front().value == Value(std::string("Name of h002")),
+        "the restored unit has its name again");
+}
+
 void DirtyGameEditsCannotAcquireReadOnlyMapWriteback() {
     for (const bool notifiedImport : {true, false}) {
         Fixture fixture; fixture.Dirty(); fixture.ImportReadOnlyProfile(notifiedImport);
@@ -378,6 +410,7 @@ int main(int argc, char** argv) {
         qunsetenv("FORGE_SCRIPT_SOURCE_ENCODINGS_FILE"); // 仅清除此独立测试进程的继承设置。
         DirtyGameEditsCannotAcquireReadOnlyMapWriteback();
         ModernMapSavesObjectsAndAppearanceTogether();
+        UndoingPastASaveBringsTheAppearanceBack();
         FrozenTaskOwnsSourcesAndChecksFinalTableChanges();
         FrozenTaskChecksEveryChangedNativeObject();
         FrozenTaskRejectsSameBytesAtChangedGameSourceIdentity();

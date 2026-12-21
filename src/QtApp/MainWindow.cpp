@@ -442,6 +442,7 @@ void MainWindow::ResetProjectState() {
     for (auto& document : project_->nativeObjectDocuments_) {
         document.reset();
     }
+    project_->skinObjectHistory_ = {};
     project_->restoredFiles_.reset();
     project_->mapWorkspace_.reset();
     // 来源通知会同步刷新物编页面；等旧文档全部释放后再通知，避免页面重新引用待销毁文档。
