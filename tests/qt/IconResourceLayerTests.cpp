@@ -11,10 +11,12 @@
 #include <QImage>
 #include <QTemporaryDir>
 #include <QStringList>
+#include <QThreadPool>
 #include <QTest>
 
 #include <array>
 #include <filesystem>
+#include <memory>
 
 namespace {
 using War3Map::QtApp::IconProvider;
@@ -76,6 +78,7 @@ private slots:
     void RejectPathsOutsideResourceRoot();
     void UiLibraryCategoryIconsResolveToolAndLayerPaths();
     void DecodesImportedTgaIcons();
+    void BackgroundLoadFillsTheCacheAndFollowsSourceChanges();
 };
 
 void IconResourceLayerTests::ArchiveWorkspaceGameExtraPriority() {
@@ -103,6 +106,47 @@ void IconResourceLayerTests::ArchiveWorkspaceGameExtraPriority() {
     QCOMPARE(Pixel(provider), QColor(Qt::green));
     provider.SetMapResourceDirectory({});
     QCOMPARE(Pixel(provider), QColor(Qt::blue));
+}
+
+void IconResourceLayerTests::BackgroundLoadFillsTheCacheAndFollowsSourceChanges() {
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const auto first = temporary.filePath("first.mpq");
+    const auto second = temporary.filePath("second.mpq");
+    QVERIFY(Archive(first, QColor(Qt::red)));
+    QVERIFY(Archive(second, QColor(Qt::magenta)));
+    const QStringList paths{"Textures/Shared.png", "textures\\shared.png", "Textures/Missing.png", "none", ""};
+    QObject receiver;
+    int ready = 0;
+    IconProvider provider;
+    QVERIFY(provider.SetMapArchive(Path(first)));
+    provider.LoadTextures(&receiver, paths, [&] { ++ready; });
+    QCOMPARE(ready, 0); // 解码在后台，不占用调用线程
+    QTRY_COMPARE(ready, 1);
+    QCOMPARE(Pixel(provider), QColor(Qt::red));
+    QVERIFY(provider.IconForTexture("Textures/Missing.png").isNull());
+    provider.LoadTextures(&receiver, paths, [&] { ++ready; });
+    QCOMPARE(ready, 2); // 全部已有缓存：立即可用
+    // 解码期间换了地图：旧来源的结果作废，按新来源重做后才通知。
+    provider.SetExtraIconDir(Path(temporary.path()));
+    provider.LoadTextures(&receiver, paths, [&] { ++ready; });
+    QVERIFY(provider.SetMapArchive(Path(second)));
+    QTRY_COMPARE(ready, 3);
+    QCOMPARE(Pixel(provider), QColor(Qt::magenta));
+    // 接收者先销毁：不再通知。
+    provider.SetExtraIconDir({});
+    auto gone = std::make_unique<QObject>();
+    provider.LoadTextures(gone.get(), paths, [&] { ++ready; });
+    gone.reset();
+    // 图标服务先销毁：同样不再通知，也不访问已销毁的缓存。
+    {
+        IconProvider brief;
+        QVERIFY(brief.SetMapArchive(Path(first)));
+        brief.LoadTextures(&receiver, paths, [&] { ++ready; });
+    }
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(10000));
+    QCoreApplication::processEvents();
+    QCOMPARE(ready, 3);
 }
 
 void IconResourceLayerTests::MapSwitchAndFailedMountInvalidateCache() {

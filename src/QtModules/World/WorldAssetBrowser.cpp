@@ -4,6 +4,7 @@
 #include "Icons/IconProvider.h"
 #include "Icons/SvgIcons.h"
 #include "Widgets/SearchField.h"
+#include "../../QtCommon/DiagnosticTimings.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
@@ -201,7 +202,9 @@ void WorldAssetBrowser::SetContext(QtProject::EditorProject& project, WorldAsset
     SetContext(project, std::move(binding), std::move(current));
 }
 void WorldAssetBrowser::SetContext(QtProject::EditorProject& project, WorldAssetBinding binding, std::function<bool()> current) {
+    QtCommon::DiagnosticTimingScope contextTiming("asset-browser-context");
     auto content = CaptureContentContext(project);
+    contextTiming.Finish();
     const auto revision = project.editRevision_.Revision();
     const bool sameContext = project_ == &project && binding_.mapKey == binding.mapKey && binding_.generation == binding.generation;
     // 地图修订变而 Observe 修订未前进时缺少同步水印，保守重载；正常入口须先完成 Observe。
@@ -211,6 +214,7 @@ void WorldAssetBrowser::SetContext(QtProject::EditorProject& project, WorldAsset
     contentContext_ = observed ? std::move(content) : nullptr; observedEditRevision_ = revision;
     if (rebind) return; // queued LoadBatch 保留内容 token，使用刚更新的 current_ 和交互 binding。
     files_.clear(); filesTruncated_ = false;
+    QtCommon::DiagnosticTimingScope fileTiming("asset-browser-files");
     auto files = project.AssetEntries(4097); filesTruncated_ = files.size() > 4096;
     std::size_t bytes = 0;
     for (std::size_t i = 0; i < std::min<std::size_t>(files.size(), 4096); ++i) {
@@ -218,6 +222,7 @@ void WorldAssetBrowser::SetContext(QtProject::EditorProject& project, WorldAsset
         if (file.path.toUtf8().size() > 4096 || bytes > 1024 * 1024) { filesTruncated_ = true; break; }
         files_.push_back({file.path, file.Pending() ? tr("待导入") : tr("地图归档"), file.size});
     }
+    fileTiming.Finish();
     Reload();
 }
 void WorldAssetBrowser::Clear() {
@@ -307,12 +312,17 @@ void WorldAssetBrowser::LoadBatch(std::uint64_t generation) {
     const bool unit = query.kind == QLatin1String("unit");
     if (unit) { query.catalogSet = catalogSet_->currentData().toString(); query.catalogCategory = category_->currentData().toString(); }
     if (grouped_) query.catalogCategory = Sections()[section_];
-    query.offset = cursor_; query.limit = 128;
+    query.offset = cursor_; query.limit = 64;
+    QtCommon::DiagnosticTimingScope queryTiming("asset-browser-query");
     auto page = QtApp::QueryObjectViewEntries(*project_, query); cursor_ = page.nextOffset;
+    queryTiming.Finish();
     if (page.preparing) {
         status_->setText(tr("目录索引构建中 · 按当前来源继续读取"));
         QTimer::singleShot(0, this, [this, generation] { LoadBatch(generation); }); return;
     }
+    QtCommon::DiagnosticTimingScope rowTiming("asset-browser-rows");
+    const int firstRow = rows_->count();
+    QStringList iconPaths;
     for (auto& row : page.rows) {
         if (grouped_ && !sectionStarted_) {
             auto* section = new QListWidgetItem(Sections()[section_], rows_);
@@ -330,15 +340,16 @@ void WorldAssetBrowser::LoadBatch(std::uint64_t generation) {
         item->setData(Qt::UserRole, row.entry.id);
         if (row.mapObject) item->setForeground(QColor(0xd5, 0x98, 0xd7));
         if (!row.entry.available) item->setForeground(palette().brush(QPalette::Disabled, QPalette::Text));
-        if (icons_) {
-            // 装饰物/可破坏物没有自身图标，与原版一样显示类别图标。
-            QIcon icon = icons_->IconForTexture(row.entry.iconPath);
-            if (icon.isNull()) icon = icons_->IconForObjectCategory(row.object.type, row.classification.category);
-            item->setIcon(icon);
-        }
+        iconPaths.push_back(row.entry.iconPath);
         UpdateItemLayout(*item);
         objects_.push_back(std::move(row));
     }
+    // 名称先显示，头像在后台解码完再补；目录换过或重新查询后，旧一批直接作废。
+    if (icons_ && rows_->count() > firstRow)
+        icons_->LoadTextures(this, iconPaths, [this, generation, firstRow, end = rows_->count()] {
+            if (generation == queryGeneration_) ShowIcons(firstRow, end);
+        });
+    rowTiming.Finish();
     if (!page.issue.isEmpty()) queryIssue_ = page.issue;
     status_->setText(tr("%1 个物体%2 · 单击摆放，拖入世界，双击定义%3").arg(objects_.size())
         .arg(page.hasMore ? tr(" · 目录读取中") : QString()).arg(queryIssue_.isEmpty() ? QString() : " · " + queryIssue_));
@@ -347,6 +358,19 @@ void WorldAssetBrowser::LoadBatch(std::uint64_t generation) {
     else if (grouped_ && section_ + 1 < Sections().size()) {
         ++section_; cursor_ = 0; sectionStarted_ = false;
         QTimer::singleShot(0, this, [this, generation] { LoadBatch(generation); });
+    }
+}
+void WorldAssetBrowser::ShowIcons(int firstRow, int end) {
+    QtCommon::DiagnosticTimingScope timing("asset-browser-icons");
+    for (int index = firstRow; index < std::min(end, rows_->count()); ++index) {
+        auto* item = rows_->item(index);
+        const auto object = item->data(kObjectIndexRole);
+        if (!object.isValid() || object.toInt() < 0 || object.toInt() >= objects_.size()) continue;
+        const auto& row = objects_[object.toInt()];
+        // 装饰物/可破坏物没有自身图标，与原版一样显示类别图标。
+        QIcon icon = icons_->IconForTexture(row.entry.iconPath);
+        if (icon.isNull()) icon = icons_->IconForObjectCategory(row.object.type, row.classification.category);
+        item->setIcon(icon);
     }
 }
 bool WorldAssetBrowser::eventFilter(QObject* watched, QEvent* event) {

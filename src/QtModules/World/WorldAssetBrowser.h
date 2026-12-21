@@ -59,6 +59,7 @@ private:
     [[nodiscard]] static std::shared_ptr<const ContentContext> CaptureContentContext(const QtProject::EditorProject& project);
     void Reload();
     void LoadBatch(std::uint64_t queryGeneration);
+    void ShowIcons(int firstRow, int end);
     void RefreshFilters();
     void ApplyLayout();
     void UpdateItemLayout(QListWidgetItem& item);

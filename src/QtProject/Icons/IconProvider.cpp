@@ -2,13 +2,19 @@
 
 #include "War3MapCore/Game/WorldEditStringLoader.h"
 #include "War3MapCore/Image/TextureImage.h"
+#include "War3MapCore/Parallel.h"
 #include "War3MapCore/Trigger/TriggerDataText.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 #include "War3MapCore/Text/TextUtil.h"
 
+#include <QCoreApplication>
 #include <QImage>
 #include <QPixmap>
 #include <QFileInfo>
+#include <QMetaObject>
+#include <QPointer>
+#include <QSet>
+#include <QThreadPool>
 
 #include <cstring>
 #include <span>
@@ -57,8 +63,8 @@ bool IconProvider::SetGameRoot(const std::filesystem::path& war3Root) {
     if (!mounted.Succeeded() || !mounted.value.has_value()) {
         return false;
     }
-    source_ = std::make_unique<War3Map::Game::GameDataSource>(std::move(*mounted.value));
-    iconCache_.clear();
+    sources_.game = std::make_shared<const War3Map::Game::GameDataSource>(std::move(*mounted.value));
+    ClearIconCache();
     categoryToTexture_.clear();
     functionToCategory_.clear();
     objectCategories_.reset();
@@ -68,10 +74,10 @@ bool IconProvider::SetGameRoot(const std::filesystem::path& war3Root) {
 }
 
 void IconProvider::LoadFromGameTriggerData() {
-    if (source_ == nullptr) {
+    if (sources_.game == nullptr) {
         return;
     }
-    auto data = source_->ReadFile("UI\\TriggerData.txt");
+    auto data = sources_.game->ReadFile("UI\\TriggerData.txt");
     if (!data.Succeeded() || !data.value.has_value() || data.value->empty()) {
         return;
     }
@@ -111,12 +117,12 @@ void IconProvider::MergeCatalogCategories(
 void IconProvider::SetUiToolRoot(const std::filesystem::path& toolRoot) {
     auto overlays = War3Map::Game::YdweOverlayRoots(toolRoot);
     auto roots = War3Map::Game::YdweRootDirectories(toolRoot);
-    if (overlays == overlayRoots_ && roots == toolRoots_) {
+    if (overlays == sources_.overlays && roots == sources_.tools) {
         return;
     }
-    overlayRoots_ = std::move(overlays);
-    toolRoots_ = std::move(roots);
-    iconCache_.clear();
+    sources_.overlays = std::move(overlays);
+    sources_.tools = std::move(roots);
+    ClearIconCache();
 }
 
 void IconProvider::ResetUiMappings() {
@@ -191,34 +197,101 @@ QIcon IconProvider::IconForTexture(const QString& texturePath) {
     return IconForTexture(texturePath, {});
 }
 
-std::vector<std::byte> IconProvider::ReadTexture(const QString& key, const QString& layer) const {
+void IconProvider::ClearIconCache() {
+    iconCache_.clear();
+    ++cacheGeneration_;
+}
+
+std::vector<std::byte> IconProvider::Sources::Read(const QString& key, const QString& layer) const {
     // 地图归档/展开资源先于原版游戏。同路径替换应与地图实际使用的资源一致。
-    if (mapArchive_) {
-        auto mapped = mapArchive_->ReadFile(key.toStdString());
+    if (map) {
+        auto mapped = map->ReadFile(key.toStdString());
         if (mapped.Succeeded() && mapped.value && !mapped.value->empty()) return std::move(*mapped.value);
     }
-    if (auto bytes = ReadTextureInside(mapResourceDirectory_, key); !bytes.empty()) return bytes;
+    if (auto bytes = ReadTextureInside(mapDirectory, key); !bytes.empty()) return bytes;
     // YDWE share 覆盖层整文件替代游戏同名文件。
-    for (const auto& root : overlayRoots_) {
+    for (const auto& root : overlays) {
         if (auto bytes = ReadTextureInside(root, key); !bytes.empty()) return bytes;
     }
-    if (source_ != nullptr) {
-        auto blp = source_->ReadFile(key.toStdString());
+    if (game != nullptr) {
+        auto blp = game->ReadFile(key.toStdString());
         if (blp.Succeeded() && blp.value.has_value() && !blp.value->empty()) return std::move(*blp.value);
     }
     // 游戏未命中：相对 YDWE 根目录的函数库图标，再到分类所在层目录，最后是额外图标目录。
-    for (const auto& root : toolRoots_) {
+    for (const auto& root : tools) {
         if (auto bytes = ReadTextureInside(root, key); !bytes.empty()) return bytes;
     }
     if (!layer.isEmpty()) {
         const std::filesystem::path layerPath(layer.toStdWString());
-        for (const auto& root : toolRoots_) {
+        for (const auto& root : tools) {
             for (const auto& directory : {root / layerPath, root / "ui" / layerPath}) {
                 if (auto bytes = ReadTextureInside(directory, key); !bytes.empty()) return bytes;
             }
         }
     }
-    return ReadTextureInside(extraIconDir_, key);
+    return ReadTextureInside(extraDirectory, key);
+}
+
+QImage IconProvider::Sources::Image(const QString& key, const QString& layer) const {
+    const auto bytes = Read(key, layer);
+    if (bytes.empty()) return {};
+    if (key.endsWith(".blp") || key.endsWith(".tga")) {
+        const auto decoded = War3Map::Image::DecodeTexture(key.toStdString(), bytes);
+        if (!decoded.Succeeded() || !decoded.value.has_value() || !decoded.value->Valid()) return {};
+        const auto& img = *decoded.value;
+        QImage image(static_cast<int>(img.width), static_cast<int>(img.height), QImage::Format_RGBA8888);
+        for (std::uint32_t y = 0; y < img.height; ++y) {
+            std::memcpy(image.scanLine(static_cast<int>(y)),
+                        img.rgba.data() + static_cast<std::size_t>(y) * img.width * 4,
+                        static_cast<std::size_t>(img.width) * 4);
+        }
+        return image;
+    }
+    return QImage::fromData(reinterpret_cast<const uchar*>(bytes.data()), static_cast<int>(bytes.size()));
+}
+
+void IconProvider::LoadTextures(QObject* receiver, const QStringList& texturePaths, std::function<void()> ready) {
+    auto keys = std::make_shared<QStringList>();
+    QSet<QString> seen;
+    for (const auto& path : texturePaths) {
+        if (path.isEmpty() || IsNoTexture(path)) continue;
+        const QString key = NormalizeTexturePath(path);
+        if (key.isEmpty() || iconCache_.contains(key) || seen.contains(key)) continue;
+        seen.insert(key);
+        keys->push_back(key);
+    }
+    if (keys->isEmpty()) {
+        ready();
+        return;
+    }
+    QThreadPool::globalInstance()->start([this, alive = std::weak_ptr<const bool>(alive_), sources = sources_, keys,
+        generation = cacheGeneration_, target = QPointer<QObject>(receiver), ready = std::move(ready)]() mutable {
+        auto images = std::make_shared<std::vector<QImage>>(static_cast<std::size_t>(keys->size()));
+        try {
+            War3Map::ParallelForIndex(images->size(), [&](std::size_t index) {
+                (*images)[index] = sources.Image(keys->at(static_cast<qsizetype>(index)), {});
+            });
+        } catch (const std::exception&) {
+            // 个别纹理解码出错或内存不足：留空图，与单独读取失败时一样不显示图标。
+        }
+        sources = {};
+        auto* application = QCoreApplication::instance();
+        if (application == nullptr) return;
+        QMetaObject::invokeMethod(application, [this, alive = std::move(alive), keys, images, generation,
+            target = std::move(target), ready = std::move(ready)]() mutable {
+            if (alive.expired() || target.isNull()) return;
+            if (generation != cacheGeneration_) {
+                LoadTextures(target, *keys, std::move(ready));
+                return;
+            }
+            for (qsizetype index = 0; index < keys->size(); ++index) {
+                const auto& image = (*images)[static_cast<std::size_t>(index)];
+                if (!iconCache_.contains(keys->at(index)))
+                    iconCache_.insert(keys->at(index), image.isNull() ? QIcon{} : QIcon(QPixmap::fromImage(image)));
+            }
+            ready();
+        }, Qt::QueuedConnection);
+    });
 }
 
 QIcon IconProvider::IconForTexture(const QString& texturePath, const QString& layer) {
@@ -233,41 +306,15 @@ QIcon IconProvider::IconForTexture(const QString& texturePath, const QString& la
     if (cached != iconCache_.end()) {
         return cached.value();
     }
-    const auto bytes = ReadTexture(key, layer);
-    if (bytes.empty()) {
-        iconCache_.insert(cacheKey, QIcon{}); // 缓存空结果，避免重复失败查找
-        return {};
-    }
-
-    if (key.endsWith(".blp") || key.endsWith(".tga")) {
-        auto decoded = War3Map::Image::DecodeTexture(key.toStdString(), bytes);
-        if (!decoded.Succeeded() || !decoded.value.has_value() || !decoded.value->Valid()) {
-            iconCache_.insert(cacheKey, QIcon{});
-            return {};
-        }
-
-        const auto& img = *decoded.value;
-        QImage qimg(static_cast<int>(img.width), static_cast<int>(img.height),
-                    QImage::Format_RGBA8888);
-        for (std::uint32_t y = 0; y < img.height; ++y) {
-            std::memcpy(qimg.scanLine(static_cast<int>(y)),
-                        img.rgba.data() + static_cast<std::size_t>(y) * img.width * 4,
-                        static_cast<std::size_t>(img.width) * 4);
-        }
-        QIcon icon(QPixmap::fromImage(qimg));
-        iconCache_.insert(cacheKey, icon);
-        return icon;
-    }
-
-    const auto qimg = QImage::fromData(reinterpret_cast<const uchar*>(bytes.data()), static_cast<int>(bytes.size()));
-    const QIcon icon = qimg.isNull() ? QIcon{} : QIcon(QPixmap::fromImage(qimg));
-    iconCache_.insert(cacheKey, icon);
+    const auto image = sources_.Image(key, layer);
+    const QIcon icon = image.isNull() ? QIcon{} : QIcon(QPixmap::fromImage(image));
+    iconCache_.insert(cacheKey, icon); // 空结果也缓存，避免重复失败查找
     return icon;
 }
 
 bool IconProvider::HasGameFile(const QString& path) const {
     // 只读开头几个字节确认能打开即可：保存前与资源页要对每个按钮图标查一次，整份读出解压太慢。
-    return source_ != nullptr && source_->ReadFileHead(NormalizeTexturePath(path).toStdString(), 16).Succeeded();
+    return sources_.game != nullptr && sources_.game->ReadFileHead(NormalizeTexturePath(path).toStdString(), 16).Succeeded();
 }
 
 QIcon IconProvider::IconForEditor(EditorIcon icon) {
@@ -283,8 +330,8 @@ QIcon IconProvider::IconForEditor(EditorIcon icon) {
 QIcon IconProvider::IconForObjectCategory(War3Map::ObjectData::ObjectType type, const std::string& category) {
     if (!objectCategories_) {
         objectCategories_.emplace();
-        if (source_ != nullptr) {
-            const auto data = source_->ReadFile("UI\\WorldEditData.txt");
+        if (sources_.game != nullptr) {
+            const auto data = sources_.game->ReadFile("UI\\WorldEditData.txt");
             if (data.Succeeded() && data.value.has_value())
                 *objectCategories_ = War3Map::ObjectData::ParseObjectCategoryArt(
                     std::string_view(reinterpret_cast<const char*>(data.value->data()), data.value->size()));
@@ -302,8 +349,8 @@ QIcon IconProvider::GameUiIcon(const QString& texturePath) {
         return cached.value();
     }
     QIcon result;
-    if (source_ != nullptr && !normalized.isEmpty()) {
-        auto blp = source_->ReadFile(normalized.toStdString());
+    if (sources_.game != nullptr && !normalized.isEmpty()) {
+        auto blp = sources_.game->ReadFile(normalized.toStdString());
         Result<War3Map::Image::DecodedImage> decoded;
         if (blp.Succeeded() && blp.value) decoded = War3Map::Image::DecodeBlp(*blp.value);
         if (decoded.Succeeded() && decoded.value && decoded.value->Valid()) {
@@ -322,26 +369,26 @@ QIcon IconProvider::GameUiIcon(const QString& texturePath) {
 }
 
 void IconProvider::SetExtraIconDir(const std::filesystem::path& dir) {
-    if (extraIconDir_ == dir) {
+    if (sources_.extraDirectory == dir) {
         return;
     }
-    extraIconDir_ = dir;
-    iconCache_.clear(); // 已缓存的空结果可能因新目录而变为可解析
+    sources_.extraDirectory = dir;
+    ClearIconCache(); // 已缓存的空结果可能因新目录而变为可解析
 }
 
 bool IconProvider::SetMapArchive(const std::filesystem::path& path) {
-    mapArchive_.reset();
-    iconCache_.clear();
+    sources_.map.reset();
+    ClearIconCache();
     if (path.empty()) return true;
     auto opened = War3Map::Mpq::MpqArchive::OpenReadOnly(path);
     if (!opened.Succeeded() || !opened.value) return false;
-    mapArchive_ = std::make_unique<War3Map::Mpq::MpqArchive>(std::move(*opened.value));
+    sources_.map = std::make_shared<const War3Map::Mpq::MpqArchive>(std::move(*opened.value));
     return true;
 }
 
 void IconProvider::SetMapResourceDirectory(const std::filesystem::path& path) {
-    mapResourceDirectory_ = path;
-    iconCache_.clear();
+    sources_.mapDirectory = path;
+    ClearIconCache();
 }
 
 QIcon IconProvider::IconForCategory(const QString& categoryId) {
