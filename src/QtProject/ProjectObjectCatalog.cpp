@@ -13,9 +13,11 @@
 #include "War3MapCore/Workspace.h"
 
 #include <QPointer>
+#include <QThreadPool>
 #include <algorithm>
 #include <map>
 #include <set>
+#include <utility>
 
 namespace War3Map::QtProject {
 namespace {
@@ -258,6 +260,17 @@ void DiscardPreparedProjectObjectCatalog(EditorProject& project) noexcept {
     if (project.objectCatalogState_) project.objectCatalogState_->prepared = {};
 }
 
+namespace {
+// 旧目录有上万个对象，析构要几十毫秒：没有别处在用时交给后台线程。来源文件的占用当场放开，不等后台。
+void RetireCatalog(std::shared_ptr<const ObjectData::EffectiveObjectCatalog> catalog) {
+    if (catalog.use_count() != 1) return;
+    // 目录对象本身都是以非 const 建立的（准备任务的 State、make_shared），这里是最后一个持有者。
+    auto owned = std::const_pointer_cast<ObjectData::EffectiveObjectCatalog>(std::move(catalog));
+    owned->ReleaseSources();
+    QThreadPool::globalInstance()->start([owned = std::move(owned)]() mutable { owned.reset(); });
+}
+} // namespace
+
 Status EnsureProjectObjectCatalog(EditorProject& project, bool force) {
     War3Map::RunLog::SlowScope slowScope("物编目录：核对或重建");
     if (project.war3GameRoot_.empty() && !project.objectCatalogState_ && !project.archiveSession_
@@ -285,7 +298,8 @@ Status EnsureProjectObjectCatalog(EditorProject& project, bool force) {
     struct Finish { bool& active; ~Finish() { active = false; } } finish{state.refreshing};
     emit project.ObjectCatalogAboutToChange();
     struct Notify { EditorProject& project; ~Notify() { emit project.ObjectCatalogChanged(); } } notify{project};
-    project.standardCatalog_.reset(); state.catalog.reset();
+    project.standardCatalog_.reset();
+    RetireCatalog(std::exchange(state.catalog, nullptr));
     auto prepared = std::move(state.prepared);
     state.prepared = {};
     // 来源必须与这次重建会捕获的完全相同：归档会话，或（没有会话时）同一只读工作区。
@@ -303,7 +317,8 @@ Status EnsureProjectObjectCatalog(EditorProject& project, bool force) {
         && prepared.state_->gameRoot == project.war3GameRoot_ && prepared.state_->strings == strings
         && !project.campaignScope_ && assets.imports.empty() && assets.edits.empty()
         && !project.sourceChangeSuspected_ && !project.sourceChangeConfirmed_;
-    auto loaded = [&]() -> Result<ObjectData::EffectiveObjectCatalog> {
+    using SharedCatalog = std::shared_ptr<const ObjectData::EffectiveObjectCatalog>;
+    auto loaded = [&]() -> Result<SharedCatalog> {
         if (preparedMatches) {
             // 只复用同一次真实捕获；目录自身仍复核所有已捕获来源。
             QtCommon::DiagnosticTimingScope reuseTiming("object-catalog-reuse-prepared");
@@ -311,19 +326,22 @@ Status EnsureProjectObjectCatalog(EditorProject& project, bool force) {
             if (!captured.Succeeded() || !captured.value) return {{}, captured.diagnostics};
             const auto verified = captured.value->VerifyCapturedSources();
             if (!verified.Succeeded()) return {{}, verified.diagnostics};
-            return captured;
+            // 直接共用后台准备好的那一份（别名指针连同它的持有者一起保活），不在界面线程再复制整份目录。
+            return {SharedCatalog(prepared.state_, &*captured.value), captured.diagnostics};
         }
         QtCommon::DiagnosticTimingScope loadTiming(prepared.state_ ? "object-catalog-load-prepared-mismatch" : "object-catalog-load");
         const auto source = CaptureProjectObjectCatalogSources(project);
         if (!source.Succeeded()) return {{}, source.diagnostics};
         ObjectData::CatalogLoadOptions options; options.strings = strings.get();
-        return Services::LoadEffectiveObjectCatalog(source.value->Sources(), options);
+        auto catalog = Services::LoadEffectiveObjectCatalog(source.value->Sources(), options);
+        if (!catalog.Succeeded() || !catalog.value) return {{}, std::move(catalog.diagnostics)};
+        return {std::make_shared<ObjectData::EffectiveObjectCatalog>(std::move(*catalog.value)), std::move(catalog.diagnostics)};
     }();
     if (!loaded.Succeeded()) return {loaded.diagnostics};
     state.archive = project.archiveSession_.get(); state.readOnly = project.readOnlyArchive_.get();
     state.directory = project.directorySnapshot_.get(); state.campaign = project.campaignScope_.get();
     state.campaignRevision = campaignRevision; state.gameRoot = project.war3GameRoot_; state.assets = assets; state.strings = strings;
-    state.catalog = std::make_shared<const ObjectData::EffectiveObjectCatalog>(std::move(*loaded.value));
+    state.catalog = std::move(*loaded.value);
     project.standardCatalog_ = std::shared_ptr<const ObjectData::StandardObjectCatalog>(state.catalog, &state.catalog->Catalog());
     return {std::move(loaded.diagnostics)};
 }

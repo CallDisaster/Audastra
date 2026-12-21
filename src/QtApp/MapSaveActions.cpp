@@ -399,7 +399,7 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
     campaignModule_->NoteChapterSaved(sourceBeforeSave, saved->target);
     mapDataAction_->setEnabled(project_->mapDocument_ != nullptr);
     objectsModule_->RefreshIcons();
-    objectsModule_->UpdateObjectReferenceEntries();
+    objectsModule_->EnsureObjectReferenceEntries(); // 提交时的通知已按新来源建好；没建成才在这里补。
     UpdateStatusBar();
     UpdateExportAvailability();
     savedNotice.dismiss();

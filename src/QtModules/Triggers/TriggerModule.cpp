@@ -320,13 +320,16 @@ void TriggerModule::BindDocument() {
         // 保留现场时模型重置引起的选区信号不改当前项，最后按原项恢复。
         const QScopedValueRollback quiet(refreshingExplorer_, sameDocument || refreshingExplorer_);
         QtCommon::DiagnosticTimingScope explorerTiming("trigger-explorer-bind");
-        explorerModel_->SetDocument(document);
+        // 同一份文档再次绑定（打开结束建立修订基线时必有一次）：编号和类别逐项核对后只更新变化的行，
+        // 结构变了才重置整棵树；展开、折叠状态随之保留，不必全部重新展开。
+        const bool explorerReset = !sameDocument || explorerModel_->RefreshDocument(document);
+        if (!sameDocument) explorerModel_->SetDocument(document);
         explorerTiming.Finish();
         QtCommon::DiagnosticTimingScope ecaTiming("trigger-eca-bind");
         ecaModel_->SetDocument(document, project_.uiCatalog_.get());
         ecaTiming.Finish();
         QtCommon::DiagnosticTimingScope expandTiming("trigger-explorer-expand");
-        ApplyExplorerExpansion();
+        if (explorerReset) ApplyExplorerExpansion();
         expandTiming.Finish();
         if (sameDocument) {
             StableId trigger = keptTrigger;

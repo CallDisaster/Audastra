@@ -361,6 +361,7 @@ Shell::ModuleInfo WorldModule::Info() const {
 // 文字说明收进属性栏的逐项概况与状态栏，不再在视口下方堆叠段落。
 QWidget* WorldModule::Widget() {
     if (page_) return page_;
+    QtCommon::DiagnosticTimingScope buildTiming("world-page-build");
     page_ = new QWidget;
     page_->setObjectName(QStringLiteral("worldModule"));
     page_->installEventFilter(this);
@@ -495,7 +496,9 @@ QWidget* WorldModule::Widget() {
     for (auto& [dock, area] : std::exchange(pendingPluginDocks_, {}))
         if (dock) { worldDockHost_->addDockWidget(area, dock); dock->show(); }
     if (!retainedViewState_.isEmpty()) RestoreViewState(retainedViewState_);
+    buildingPage_ = true;
     Refresh();
+    buildingPage_ = false;
     SyncMapPick(); // 页面建好前开始的点选请求
     return page_;
 }
@@ -692,6 +695,11 @@ void WorldModule::Refresh() {
     if (const auto document = CurrentDocument()) CaptureAuxiliary(*document);
     if (viewport_) (void)viewport_->SetOverlayLines({});
     auxiliaryTiming.Finish();
+    // 页面刚建好、还没显示：显示时会整体重读一次，资源浏览器、调色板、大纲和属性留到那时只建一遍。
+    if (buildingPage_) {
+        viewport_->ClearMesh(generation);
+        DeferHiddenRefresh(); RecordTerrainLoad("deferred-hidden"); return;
+    }
     QtCommon::DiagnosticTimingScope assetTiming("world-refresh-asset-browser");
     RefreshAssetBrowser();
     assetTiming.Finish();

@@ -562,6 +562,10 @@ std::optional<MapCopySaveResult> EditorProject::CommitMapSave(MapSaveJob& job) {
         }
     }
     QtCommon::DiagnosticTimingScope bindTiming("save-commit-bind");
+    // 换来源时会连着发几条通知。和打开地图一样，世界页、物编页等到提交结束再整体刷新一次，不每条通知各刷一遍。
+    ++mapOpening_;
+    const QPointer<EditorProject> committingProject(this);
+    const auto committingGuard = qScopeGuard([committingProject] { if (committingProject) --committingProject->mapOpening_; });
     // 唯一提交点。后续保存以新文件为来源，包含此前已保存的物编及导入资源。
     if (job.inPlace) {
         // 写回替换了被监视的源文件；这是自己的操作，不提示“来源已变化”。

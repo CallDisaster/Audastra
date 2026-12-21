@@ -545,6 +545,7 @@ private:
     QComboBox* outlinerCategory_ = nullptr;
     QLabel* outlinerStatus_ = nullptr;
     bool outlinerDirty_ = true;
+    bool buildingPage_ = false; // Widget() 正在建页面，还没交给外壳显示。
     bool outlinerSelectionStale_ = false; // 目录不可见时没能同步选择，再显示时补上
     Services::WorldSelection worldSelection_;
     std::shared_ptr<const MapDocument> selectionDocument_;

@@ -9,6 +9,7 @@
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/Parallel.h"
 
 #include <QHash>
 #include <QObject>
@@ -19,6 +20,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace War3Map::QtApp {
 
@@ -276,10 +278,21 @@ QVector<ObjectViewEntry> BuildObjectViewEntries(const QtProject::EditorProject& 
     // 逐条线性查找在几千个标准对象 × 几千个地图对象时要两百毫秒以上。
     QHash<QString, qsizetype> positions;
     const auto key = [](const ObjectViewEntry& entry) { return entry.kind + QChar(':') + entry.id; };
+    // 各条目只读目录、物编文档和字符串表，互不相关：分给各核一起算，再按原顺序合并，结果与逐条计算相同。
+    const auto build = [](std::size_t count, auto&& make) {
+        std::vector<ObjectViewEntry> rows(count);
+        constexpr std::size_t kBlock = 64;
+        ParallelForIndex((count + kBlock - 1) / kBlock, [&](std::size_t block) {
+            for (auto index = block * kBlock; index < (std::min)(count, (block + 1) * kBlock); ++index) rows[index] = make(index);
+        });
+        return rows;
+    };
     if (project.standardCatalog_) {
         const auto effective = QtProject::ProjectEffectiveObjectCatalog(project);
-        for (const auto& object : project.standardCatalog_->Entries()) {
-            auto entry = StandardEntry(object, project.standardCatalog_.get(), effective.get());
+        const auto objects = project.standardCatalog_->Entries();
+        entries.reserve(static_cast<qsizetype>(objects.size()));
+        for (auto& entry : build(objects.size(), [&](std::size_t index) {
+                return StandardEntry(objects[index], project.standardCatalog_.get(), effective.get()); })) {
             if (standardOnly) standardOnly->push_back(entry);
             positions.insert(key(entry), entries.size());
             entries.push_back(std::move(entry));
@@ -287,8 +300,8 @@ QVector<ObjectViewEntry> BuildObjectViewEntries(const QtProject::EditorProject& 
     }
     for (const auto& document : project.objectDocuments_) {
         if (!document) continue;
-        for (const auto& object : document->Objects()) {
-            auto entry = MapEntry(project, *document, object);
+        const auto objects = document->Objects();
+        for (auto& entry : build(objects.size(), [&](std::size_t index) { return MapEntry(project, *document, objects[index]); })) {
             const auto found = positions.constFind(key(entry));
             if (found != positions.cend()) entries[*found] = std::move(entry);
             else {

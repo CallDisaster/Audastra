@@ -41,6 +41,9 @@ public:
     [[nodiscard]] std::span<const ObjectCatalogInputIdentity> Inputs() const noexcept { return inputs_; }
     [[nodiscard]] const ObjectCatalogInputIdentity* Input(std::string_view logicalPath) const;
     [[nodiscard]] bool HasNonGameInputs() const noexcept;
+    // 目录退役时先放开来源文件的占用（外部随后可以改这些文件），剩下的数据可以交给别的线程慢慢析构。
+    // 之后不能再用它核对来源。
+    void ReleaseSources() noexcept { verifier_ = {}; }
 
 private:
     StandardObjectCatalog catalog_;

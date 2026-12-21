@@ -3,6 +3,7 @@
 #include "ProjectDocumentHistory.h"
 #include "PendingImportPayload.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Parallel.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/Workspace.h"
@@ -13,6 +14,7 @@
 #include <QCryptographicHash>
 
 #include <algorithm>
+#include <array>
 
 namespace War3Map::QtProject {
 namespace {
@@ -52,19 +54,31 @@ std::optional<EditScopeSnapshot> EditorProject::CaptureEditScopes(const AssetSta
     else if (directorySnapshot_) scopes["source"] = "directory:" + directorySnapshot_->Snapshot().aggregateSha256;
     else return {};
     const auto baseline = editTrackingReady_ ? editRevision_.Baseline(EditSaveTarget::Map) : std::nullopt;
-    for (int i = 0; i < 7; ++i) {
-        if (!objectDocuments_[i]) continue;
-        const auto key = ObjectScope(i);
+    if (triggerDocument_ && !uiCatalog_) return {};
+    // 七类物编、触发器和地图数据各算各的指纹，只读、互不相关：分给各核同时算（大地图逐个算要近 0.1 秒）。
+    std::array<std::string, kObjectTypeCount> objectFingerprints;
+    std::array<bool, kObjectTypeCount> objectWanted{};
+    for (std::size_t i = 0; i < kObjectTypeCount; ++i)
         // 创建后全部撤销，不凭空产生原地图没有的空类别。
-        if (baseline && !baseline->scopes.contains(key) && objectDocuments_[i]->Objects().empty()) continue;
-        scopes[key] = objectDocuments_[i]->DocumentFingerprint();
-        if (scopes[key].empty()) return {};
+        objectWanted[i] = objectDocuments_[i] && !(baseline && !baseline->scopes.contains(ObjectScope(static_cast<int>(i)))
+            && objectDocuments_[i]->Objects().empty());
+    std::optional<std::string> triggerFingerprint;
+    std::optional<EditScopeSnapshot> mapScopes;
+    ParallelForIndex(kObjectTypeCount + 2, [&](std::size_t task) {
+        if (task < kObjectTypeCount) {
+            if (objectWanted[task]) objectFingerprints[task] = objectDocuments_[task]->DocumentFingerprint();
+        } else if (task == kObjectTypeCount) {
+            if (triggerDocument_) triggerFingerprint = CaptureTriggerFingerprint();
+        } else mapScopes = CaptureMapEditScopes();
+    });
+    for (std::size_t i = 0; i < kObjectTypeCount; ++i) {
+        if (!objectWanted[i]) continue;
+        if (objectFingerprints[i].empty()) return {};
+        scopes[ObjectScope(static_cast<int>(i))] = std::move(objectFingerprints[i]);
     }
     if (triggerDocument_) {
-        if (!uiCatalog_) return {};
-        const auto value = CaptureTriggerFingerprint();
-        if (!value) return {};
-        scopes["triggers"] = *value;
+        if (!triggerFingerprint) return {};
+        scopes["triggers"] = std::move(*triggerFingerprint);
     }
     // 使用导入顺序、虚拟路径和字节指纹，不使用磁盘时间戳冒充内容。
     const auto& imports = candidateAssets ? candidateAssets->imports : pendingImports_;
@@ -82,7 +96,6 @@ std::optional<EditScopeSnapshot> EditorProject::CaptureEditScopes(const AssetSta
         scopes["assets/" + std::to_string(i)] = edits[i].from.toStdString() + ">" + edits[i].to.toStdString();
     }
     if (!approval.empty()) scopes["runtime/approval"] = approval;
-    const auto mapScopes = CaptureMapEditScopes();
     if (!mapScopes) return {};
     scopes.insert(mapScopes->begin(), mapScopes->end());
     return scopes;

@@ -4,6 +4,7 @@
 #include "../QtCommon/DiagnosticTimings.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
+#include "War3MapCore/Parallel.h"
 #include "War3MapCore/Trigger/TriggerCodeEditing.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
 #include "War3MapCore/Trigger/TriggerGraphEditing.h"
@@ -61,11 +62,15 @@ bool TriggerSourceMissing(const EditorProject& project) {
 
 void EditorProject::CaptureContentChangesBaseline() {
     const auto sources = CaptureProjectObjectSources(*this);
-    for (std::size_t i = 0; i < kObjectTypeCount; ++i) {
-        changeObjectBaselines_[i] = objectDocuments_[i] ? std::make_unique<ObjectData::LniObjectDocument>(*objectDocuments_[i]) : nullptr;
+    // 八份文档各自复制（并放掉上一份基线），互不相关：分给各核同时做。
+    ParallelForIndex(kObjectTypeCount + 1, [&](std::size_t i) {
+        if (i == kObjectTypeCount)
+            changeTriggerBaseline_ = triggerDocument_ ? std::make_unique<Trigger::TriggerDocument>(*triggerDocument_) : nullptr;
+        else changeObjectBaselines_[i] = objectDocuments_[i]
+            ? std::make_unique<ObjectData::LniObjectDocument>(*objectDocuments_[i]) : nullptr;
+    });
+    for (std::size_t i = 0; i < kObjectTypeCount; ++i)
         changeObjectBaselineKnown_[i] = objectDocuments_[i] != nullptr || sources[i].state == Services::ProjectSearchState::Missing;
-    }
-    changeTriggerBaseline_ = triggerDocument_ ? std::make_unique<Trigger::TriggerDocument>(*triggerDocument_) : nullptr;
     changeTriggerBaselineKnown_ = triggerDocument_ != nullptr || TriggerSourceMissing(*this);
     changeBaselineGeneration_ = editRevision_.Generation();
     const auto saved = editRevision_.Baseline(EditSaveTarget::Map);
@@ -117,12 +122,17 @@ void EditorProject::ResetEditTracking() {
     scalarUiNotice_.reset(); editTrackingUiBaseline_.reset();
     changeBaselineGeneration_ = 0;
     editTrackingReady_ = false;
+    QtCommon::DiagnosticTimingScope scopesTiming("edit-tracking-scopes");
     const auto current = CaptureEditScopes();
+    scopesTiming.Finish();
     editTrackingFailed_ = !current.has_value();
     if (!current) return;
     editTrackingReady_ = editRevision_.Reset(*current, *current, *current).Succeeded();
     documentUndoHistory_->Reset();
-    if (editTrackingReady_) { CaptureContentChangesBaseline(); UpdateEditDirtyFlags(); }
+    if (editTrackingReady_) {
+        QtCommon::DiagnosticTimingScope baselineTiming("edit-tracking-baseline");
+        CaptureContentChangesBaseline(); UpdateEditDirtyFlags();
+    }
     if (!editTrackingReady_ || editTrackingFailed_) return;
     try {
         auto baseline = std::make_shared<detail::TriggerUiBaseline>();

@@ -4,6 +4,7 @@
 #include "MapSaveJob.h"
 
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/Parallel.h"
 #include "War3MapCore/PluginEntries.h"
 #include "War3MapCore/Plugins/PluginMapData.h"
 #include "War3MapCore/Script/ScriptPipeline.h"
@@ -134,15 +135,7 @@ EditorProject::ScriptRebuild EditorProject::PrepareScriptRebuild(MapSaveJob& job
     declarationsTiming.Finish();
     QtCommon::DiagnosticTimingScope cloneTiming("save-prepare-script-clones");
     sources.includeAccess = scriptSourceIncludeAccess_;
-    if (triggerDocument_) sources.triggers = std::make_unique<Trigger::TriggerDocument>(*triggerDocument_);
-    if (uiCatalog_) sources.catalog = std::make_unique<Trigger::UiCatalog>(*uiCatalog_);
-    sources.documentRevision = editRevision_.Revision();
-    if (sources.catalog) sources.layers = sources.catalog->Layers();
-    if (!uiLibraryPackages_.empty()) {
-        sources.expectedEffectiveLayers = UiLibrary::EffectiveLayers(
-            uiLibraryGlobal_, uiLibraryMapOnly_, uiLibraryPackages_);
-    }
-
+    // 触发器、函数目录和各类物编各复制一份给后台用；只读、互不相关，分给各核同时复制。
     const auto records = [&job](std::size_t index) {
         std::vector<ObjectData::ObjectRecord> objects;
         if (job.nextBaselines[index]) {
@@ -150,20 +143,34 @@ EditorProject::ScriptRebuild EditorProject::PrepareScriptRebuild(MapSaveJob& job
         }
         return objects;
     };
-    sources.units = records(kUnitIndex);
-    sources.items = records(kItemIndex);
-    sources.abilities = records(kAbilityIndex);
-    for (std::size_t index = 0; index < kObjectTypeCount; ++index) {
-        if (!objectDocuments_[index]) continue;
+    const auto editableInput = [&](std::size_t index) -> std::unique_ptr<ObjectData::LniObjectDocument> {
+        if (!objectDocuments_[index]) return {};
         // v1的已有字段可修改，不等于模板可以整类替换。脚本查询仍读取当前值，
         // 模板的完整基线资格单独检查，不能从一般编辑能力推定。
         if (job.nextBaselines[index]
-            && !job.nextBaselines[index]->Supports(ObjectData::NativeObjectOperation::ReplaceFromTemplate)) continue;
+            && !job.nextBaselines[index]->Supports(ObjectData::NativeObjectOperation::ReplaceFromTemplate)) return {};
         const auto type = static_cast<ObjectData::ObjectType>(index);
         if (!job.nextBaselines[index] && job.archive
-            && job.archive->HasMember(ObjectData::NativeFileName(type))) continue;
-        sources.editableInputs[index] = std::make_unique<ObjectData::LniObjectDocument>(*objectDocuments_[index]);
+            && job.archive->HasMember(ObjectData::NativeFileName(type))) return {};
+        return std::make_unique<ObjectData::LniObjectDocument>(*objectDocuments_[index]);
+    };
+    ParallelForIndex(kObjectTypeCount + 5, [&](std::size_t task) {
+        if (task < kObjectTypeCount) sources.editableInputs[task] = editableInput(task);
+        else if (task == kObjectTypeCount) {
+            if (triggerDocument_) sources.triggers = std::make_unique<Trigger::TriggerDocument>(*triggerDocument_);
+        } else if (task == kObjectTypeCount + 1) {
+            if (uiCatalog_) sources.catalog = std::make_unique<Trigger::UiCatalog>(*uiCatalog_);
+        } else if (task == kObjectTypeCount + 2) sources.units = records(kUnitIndex);
+        else if (task == kObjectTypeCount + 3) sources.items = records(kItemIndex);
+        else sources.abilities = records(kAbilityIndex);
+    });
+    sources.documentRevision = editRevision_.Revision();
+    if (sources.catalog) sources.layers = sources.catalog->Layers();
+    if (!uiLibraryPackages_.empty()) {
+        sources.expectedEffectiveLayers = UiLibrary::EffectiveLayers(
+            uiLibraryGlobal_, uiLibraryMapOnly_, uiLibraryPackages_);
     }
+
     testScenarioPlan_.reset();
     if (testScenario_) {
         // 测试场景只加进本次生成用的副本，必须真正重建脚本，不能沿用源脚本把场景丢掉。

@@ -41,11 +41,15 @@ public:
         const bool timed = depth == 0 && current == thread();
         if (timed) { entryLoopLevel = current->loopLevel(); nestedLoop = false; }
         else if (depth > 0 && current == thread() && current->loopLevel() > entryLoopLevel) nestedLoop = true;
-        const auto started = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        // 测量时把阈值调到 50 毫秒以内：内层事件（布局、绘制等）也记，并带上控件名，看得出时间花在哪个面板。
+        static const bool detailed = RunLog::SlowThreshold() <= std::chrono::milliseconds(50);
+        const bool inner = detailed && !timed && depth > 0 && current == thread();
+        const auto started = timed || inner ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         struct Depth {
             int& value; bool timed; std::chrono::steady_clock::time_point started; const char* className; int type;
+            QString objectName;
             ~Depth() {
-                --value;
+                const int level = --value;
                 if (!timed || nestedLoop) return;
                 const auto elapsed = std::chrono::steady_clock::now() - started;
                 if (elapsed < RunLog::SlowThreshold()) return;
@@ -53,11 +57,13 @@ public:
                     // receiver 可能已在处理中销毁，这里只用进入前记下的类名（元对象里的静态字符串）。
                     RunLog::Info("耗时", "界面线程处理一个事件用了 " + std::to_string(
                         std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()) + " 毫秒："
-                        + (className ? className : "未知") + "，事件 " + std::to_string(type));
+                        + (className ? className : "未知") + "，事件 " + std::to_string(type)
+                        + (objectName.isEmpty() ? std::string() : "，控件 " + objectName.toStdString())
+                        + (level > 0 ? "，内层 " + std::to_string(level) : std::string()));
                 } catch (...) {}
             }
-        } guard{++depth, timed, started, timed && receiver ? receiver->metaObject()->className() : nullptr,
-            event ? static_cast<int>(event->type()) : 0};
+        } guard{++depth, timed || inner, started, (timed || inner) && receiver ? receiver->metaObject()->className() : nullptr,
+            event ? static_cast<int>(event->type()) : 0, detailed && receiver && current == thread() ? receiver->objectName() : QString{}};
         try { return QApplication::notify(receiver, event); }
         catch (const std::exception& error) {
             // 本机运行日志记下异常文字与接收者，便于错误报告定位；反馈队列仍只收固定代码。

@@ -19,6 +19,7 @@
 #include "War3MapCore/ObjectData/NativeObjectFreeze.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
+#include "War3MapCore/Parallel.h"
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Script/MapScriptBuild.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
@@ -422,11 +423,10 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
 
     // 任务内的副本承接全部回灌，失败时原基线（包括修改标志与源字节）保持不动。
     auto& nextBaselines = job->nextBaselines;
-    for (std::size_t index = 0; index < kObjectTypes.size(); ++index) {
-        if (nativeObjectDocuments_[index]) {
+    ParallelForIndex(kObjectTypes.size(), [&](std::size_t index) {
+        if (nativeObjectDocuments_[index])
             nextBaselines[index] = std::make_unique<ObjectData::NativeObjectDocument>(*nativeObjectDocuments_[index]);
-        }
-    }
+    });
     std::vector<MapArchiveMember> auxiliarySaveMembers;
     if (mapEdits_ && mapEdits_->IsDirty()) {
         job->terrainDerivationRequired = !explicitMinimap && MapData::TerrainSavePlan::HasTerrainChanges(*mapEdits_);
