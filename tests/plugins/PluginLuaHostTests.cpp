@@ -942,12 +942,16 @@ void TestWorldMarkers() {
 
     Fixture fixture;
     auto host = MustLoad(fixture, {{"lua/main.lua", R"lua(
-audastra.operators.register{ id = "draw", title = "画", execute = function(ctx) return { audastra.world.set_markers(ctx.markers) } end }
+audastra.operators.register{ id = "draw", title = "画", execute = function(ctx)
+  local ok, why = audastra.world.set_markers(ctx.markers)
+  return { ok = ok == true, why = why or "" }
+end }
 return { count = function() end })lua"}});
     auto drawn = host->ExecuteOperator("draw", R"({"markers":[{"kind":"cross","x":5,"y":6,"radius":8}]})");
-    Require(drawn.Succeeded() && *drawn.value == "[true]" && fixture.markers.size() == 1, "画上去返回 true");
+    Require(drawn.Succeeded() && Json::parse(*drawn.value).at("ok") == true && fixture.markers.size() == 1, "画上去返回 true：" + Codes(drawn.diagnostics));
     drawn = host->ExecuteOperator("draw", R"({"markers":[{"kind":"cross"}]})");
-    Require(drawn.Succeeded() && fixture.markers.size() == 1, "写错时返回 nil 和原因，原来的标记不动");
+    Require(drawn.Succeeded() && Json::parse(*drawn.value).at("ok") == false && !Json::parse(*drawn.value).at("why").get<std::string>().empty()
+        && fixture.markers.size() == 1, "写错时返回 nil 和原因，原来的标记不动：" + Codes(drawn.diagnostics));
     drawn = host->ExecuteOperator("draw", R"({"markers":{}})");
     Require(drawn.Succeeded() && fixture.markers.empty(), "空表清掉");
 }

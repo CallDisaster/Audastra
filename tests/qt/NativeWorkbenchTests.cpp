@@ -1652,7 +1652,18 @@ audastra.operators.register{ id = "never", title = "不能用", menus = { "world
     QTRY_VERIFY(broker.Active());
     QCOMPARE(broker.Current()->subject, QStringLiteral("单位或物品"));
     auto* point = window.findChild<QPushButton*>(QStringLiteral("plugin_e2epick_point"));
-    QVERIFY(point && point->isVisible()); // 已经切到世界页
+    QVERIFY(point);
+    // 已经切到世界页；条上放不下时按钮收进“更多操作”菜单，也算找得到。
+    auto* worldBar = window.findChild<QWidget*>(QStringLiteral("worldToolbar"));
+    QVERIFY(worldBar);
+    QTRY_VERIFY(worldBar->isVisible());
+    const auto reachable = [&] {
+        if (point->isVisible()) return true;
+        auto* more = worldBar->findChild<QToolButton*>(QStringLiteral("responsiveToolbarMore"));
+        if (!more || !more->isVisible() || !more->menu()) return false;
+        return std::ranges::any_of(more->menu()->actions(), [&](const QAction* action) { return action->text() == point->text(); });
+    };
+    QTRY_VERIFY(reachable());
     QVERIFY(broker.OfferPoint(1, 2, {}).verdict == War3Map::QtProject::WorldPickBroker::Verdict::Reject);
     const War3Map::MapData::PlacementId placed{War3Map::MapData::PlacementFile::Units, 4, "hfoo", 17};
     QVERIFY(broker.Offer(placed).verdict == War3Map::QtProject::WorldPickBroker::Verdict::Accept);
