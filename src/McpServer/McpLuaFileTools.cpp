@@ -80,12 +80,14 @@ std::vector<ToolDefinition> LuaFileToolDefinitions() {
     add("lua_file_write", "写当前来源的Lua；关联时直接写文件夹且不进地图撤销，否则作为地图资源事务。替换须给出读取时sha256", ToolPermission::Edit,
         {{"path", path}, {"text", QJsonObject{{"type", "string"}, {"maxLength", kMaxLuaText}}},
             {"expected_sha256", QJsonObject{{"type", "string"}, {"pattern", "^[0-9a-f]{64}$"}}}}, {"path", "text"});
-    add("lua_files_delete", "批量删除地图里的 Lua 文件（未关联外部文件夹时整批进入资源撤销栈，保存地图时生效；关联外部文件夹时逐项核对 SHA 后删除）；一次1..256个。"
-        "删除前按当前内容查找引用（同批待删文件自身不计为存活引用），找到则拒绝（LUA_FILES_DELETE_REFERENCED），确认要删时传 allow_referenced=true；dry_run=true 只预检不删除",
+    add("lua_files_delete", "批量删除地图里的 Lua 文件（未关联外部文件夹时整批进入资源撤销栈，保存地图时生效；关联外部文件夹时逐项核对 SHA 后放进系统回收站，不进撤销）；一次1..256个。"
+        "删除前按当前内容查找引用（同批待删文件自身不计为存活引用），找到则拒绝（LUA_FILES_DELETE_REFERENCED），确认要删时传 allow_referenced=true；dry_run=true 只预检不删除。"
+        "外部文件夹所在磁盘没有回收站时返回 RECYCLE_BIN_UNAVAILABLE 且不删除，确认要永久删除时传 permanent=true",
         ToolPermission::Edit,
         {{"paths", QJsonObject{{"type", "array"}, {"minItems", 1}, {"maxItems", kMaxLuaDeleteFiles}, {"items", path}}},
             {"allow_referenced", QJsonObject{{"type", "boolean"}, {"default", false}}},
-            {"dry_run", QJsonObject{{"type", "boolean"}, {"default", false}}}}, {"paths"});
+            {"dry_run", QJsonObject{{"type", "boolean"}, {"default", false}}},
+            {"permanent", QJsonObject{{"type", "boolean"}, {"default", false}}}}, {"paths"});
     const QJsonObject folderPath{{"type", "string"}, {"maxLength", 4096}};
     add("lua_folder_review", "审阅外部Lua文件夹与当前地图的差异，不改文件；返回文件夹SHA和三类路径，链接和点目录不导入", ToolPermission::Query,
         {{"folder_path", folderPath}}, {"folder_path"});
@@ -148,7 +150,7 @@ QJsonObject InvokeLuaFileTool(const QString& name, const QJsonObject& args, cons
     else if (name == "lua_folder_unlink" || name == "lua_folder_reconnect") {}
     else if (name == "lua_file_read") allowed << "path";
     else if (name == "lua_file_write") allowed << "path" << "text" << "expected_sha256";
-    else if (name == "lua_files_delete") allowed << "paths" << "allow_referenced" << "dry_run";
+    else if (name == "lua_files_delete") allowed << "paths" << "allow_referenced" << "dry_run" << "permanent";
     else if (name == "imports_add") allowed << "files" << "replace_existing";
     else if (name == "imports_remove") allowed << "archive_paths" << "allow_referenced";
     else if (name == "map_test_eval") allowed << "actions" << "reads" << "wait_ms";
@@ -237,6 +239,8 @@ QJsonObject InvokeLuaFileTool(const QString& name, const QJsonObject& args, cons
             return Failure("LUA_FILES_DELETE_ARGUMENT_INVALID", "allow_referenced 必须是 true 或 false。");
         if (args.contains("dry_run") && !args.value("dry_run").isBool())
             return Failure("LUA_FILES_DELETE_ARGUMENT_INVALID", "dry_run 必须是 true 或 false。");
+        if (args.contains("permanent") && !args.value("permanent").isBool())
+            return Failure("LUA_FILES_DELETE_ARGUMENT_INVALID", "permanent 必须是 true 或 false。");
     }
     if (name == "imports_remove") {
         const auto paths = args.value("archive_paths");

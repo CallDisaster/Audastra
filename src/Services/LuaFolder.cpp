@@ -1,5 +1,6 @@
 #include "War3MapCore/Services/LuaFolder.h"
 #include "War3MapCore/Services/ImportPayloadPolicy.h"
+#include "War3MapCore/Services/RecycleBin.h"
 #include "War3MapCore/Services/ClassicLuaMapSources.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Lua/LuaSyntax.h"
@@ -40,9 +41,9 @@ using Handles = std::vector<std::shared_ptr<Handle>>;
 [[noreturn]] void Fail(const char* code, const std::filesystem::path& path, const char* reason) {
     throw Failure(code, Utf8(path) + "：" + reason);
 }
-std::shared_ptr<Handle> Open(const std::filesystem::path& path, DWORD access, DWORD creation, bool directory) {
+std::shared_ptr<Handle> Open(const std::filesystem::path& path, DWORD access, DWORD creation, bool directory, DWORD share = 0) {
     auto handle = std::make_shared<Handle>(CreateFileW(path.c_str(), access,
-        FILE_SHARE_READ | (directory ? FILE_SHARE_WRITE : 0), nullptr, creation,
+        FILE_SHARE_READ | share | (directory ? FILE_SHARE_WRITE : 0), nullptr, creation,
         FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL), nullptr));
     if (handle->value == INVALID_HANDLE_VALUE) Fail("LUA_FOLDER_IO", path, "文件被占用、无权限或已改变。");
     BY_HANDLE_FILE_INFORMATION info{};
@@ -282,12 +283,21 @@ Result<std::optional<LuaFolderFile>> ReadHLuaFolderConfiguration(const std::file
     catch (...) { return Result<std::optional<LuaFolderFile>>::Failure("HLua", "HLUA_CONFIG_IO", "无法读取工程配置。"); }
 }
 
-Status RemoveLuaFolderFile(const std::filesystem::path& root, const LuaFolderFile& expected) {
+Status RemoveLuaFolderFile(const std::filesystem::path& root, const LuaFolderFile& expected, LuaFileRemoval removal) {
     try {
         Check(ValidateLuaFolderFile(expected.path, {}, false));
         const auto path = root / std::filesystem::u8path(expected.path);
         Handles directories;
         PinDirectories(path.parent_path(), directories);
+        if (removal != LuaFileRemoval::Permanent) {
+            // 核对后句柄留到移动完成，期间别人写不进去；允许删除共享，外壳才能把文件移走。
+            const auto file = Open(path, GENERIC_READ, OPEN_EXISTING, false, FILE_SHARE_DELETE);
+            if (Hash(Read(file->value, path)) != expected.sha256) Fail("LUA_FOLDER_WRITE_CONFLICT", path, "删除前文件已改变，未删除。");
+            auto recycled = MoveFileToRecycleBin(path);
+            if (recycled.Succeeded()) return Status::Ok();
+            const bool unavailable = !recycled.diagnostics.empty() && recycled.diagnostics.front().code == kRecycleBinUnavailable;
+            if (removal == LuaFileRemoval::RecycleBin || !unavailable) return Status{std::move(recycled.diagnostics)};
+        }
         auto file = Open(path, GENERIC_READ | DELETE, OPEN_EXISTING, false);
         if (Hash(Read(file->value, path)) != expected.sha256) Fail("LUA_FOLDER_WRITE_CONFLICT", path, "删除前文件已改变，未删除。");
         FILE_DISPOSITION_INFO remove{TRUE};
@@ -333,7 +343,7 @@ Status ReconcileLuaFolder(const LuaFolderSnapshot& reviewed, std::span<const Lua
         if (found != remaining.end()) remaining.erase(found);
     }
     for (const auto& [key, file] : remaining) {
-        const auto removed = RemoveLuaFolderFile(reviewed.root, *file);
+        const auto removed = RemoveLuaFolderFile(reviewed.root, *file, LuaFileRemoval::RecycleBinIfAny);
         if (!removed.Succeeded()) return partial(removed);
         written.push_back(file->path + "（已删除）");
     }

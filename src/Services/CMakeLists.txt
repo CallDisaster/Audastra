@@ -17,6 +17,7 @@ add_library(War3MapServices STATIC
     ObjectCatalogSources.cpp
     CommandRegistry.cpp
     ProjectSearch.cpp
+    RecycleBin.cpp
     TriggerReplace.cpp
     NameResolution.cpp
     TriggerStringEditing.cpp

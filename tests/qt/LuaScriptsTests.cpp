@@ -237,6 +237,14 @@ private slots:
         const auto restored = QtProject::ReadLuaScript(project, "lessons\\reload.lua"); QVERIFY(restored.Succeeded());
         QVERIFY(restored.value->text.contains("return 7"));
         QVERIFY(!scripts.StatusText().contains(QStringLiteral("不存在")));
+        // 关联文件夹里的脚本在界面上删除：文件离开文件夹，不进地图撤销栈。
+        const auto extra = folder + "/extra.lua";
+        { QFile out(extra); QVERIFY(out.open(QIODevice::WriteOnly)); QVERIFY(out.write("return 8\n") > 0); }
+        source.Refresh();
+        const auto undoBeforeDelete = project.AssetUndoStack()->count();
+        QVERIFY2(scripts.DeleteScript("extra.lua"), qPrintable(scripts.StatusText()));
+        QVERIFY(!QFileInfo::exists(extra)); QVERIFY(QFileInfo::exists(file));
+        QCOMPARE(project.AssetUndoStack()->count(), undoBeforeDelete);
         QVERIFY(put(QByteArray("return '\xff'", 10))); source.Refresh(); QVERIFY(!source.Active());
         const auto assets = project.CaptureAssets();
         QVERIFY(!scripts.CreateScript("unavailable.lua", "return 9\n")); QVERIFY(project.CaptureAssets() == assets);

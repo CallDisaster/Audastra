@@ -47,7 +47,11 @@ struct LuaFolderDifference {
 [[nodiscard]] Result<std::optional<LuaFolderFile>> ReadHLuaFolderConfiguration(const std::filesystem::path& root);
 [[nodiscard]] Status WriteHLuaFolderConfiguration(const std::filesystem::path& root,
     std::span<const std::byte> bytes, std::string_view expectedSha256);
-[[nodiscard]] Status RemoveLuaFolderFile(const std::filesystem::path& root, const LuaFolderFile& expected);
+// 删除前核对SHA。RecycleBin：放不进回收站就不删（没有回收站时返回 kRecycleBinUnavailable）；
+// RecycleBinIfAny：所在磁盘没有回收站时才直接删；Permanent：直接删。
+enum class LuaFileRemoval { RecycleBin, RecycleBinIfAny, Permanent };
+[[nodiscard]] Status RemoveLuaFolderFile(const std::filesystem::path& root, const LuaFolderFile& expected,
+    LuaFileRemoval removal = LuaFileRemoval::RecycleBin);
 [[nodiscard]] Status RenameLuaFolderFile(const std::filesystem::path& root,
     const LuaFolderFile& expected, std::string_view newPath);
 [[nodiscard]] Status ReconcileLuaFolder(const LuaFolderSnapshot& reviewed,

@@ -5,6 +5,7 @@
 #include "LuaCodeAssist.h"
 #include "ProjectLuaFolder.h"
 #include "War3MapCore/Services/LuaRuntimeCatalog.h"
+#include "War3MapCore/Services/RecycleBin.h"
 #include "Widgets/CodeView.h"
 #include "Widgets/CodeProblemsView.h"
 #include "War3MapCore/MapArchiveSession.h"
@@ -383,7 +384,12 @@ bool TriggerLuaScripts::DeleteScript(const QString& path) {
     if (auto& folder = project_.LuaFolderSource(); folder.Active()) {
         const auto read = QtProject::ReadOwnedAsset(project_, path);
         if (!read.Succeeded()) { Status(Problem(read.diagnostics)); return false; }
-        const auto result = Services::RemoveLuaFolderFile(folder.Root(), {path.toStdString(), read.value->sha256, read.value->bytes});
+        const Services::LuaFolderFile file{path.toStdString(), read.value->sha256, read.value->bytes};
+        auto result = Services::RemoveLuaFolderFile(folder.Root(), file);
+        if (!result.Succeeded() && !result.diagnostics.empty() && result.diagnostics.front().code == Services::kRecycleBinUnavailable) {
+            if (QMessageBox::question(this, tr("删除 Lua 脚本"), tr("这个磁盘没有回收站，永久删除 %1？").arg(path)) != QMessageBox::Yes) return false;
+            result = Services::RemoveLuaFolderFile(folder.Root(), file, Services::LuaFileRemoval::Permanent);
+        }
         if (!result.Succeeded()) { Status(Problem(result.diagnostics)); return false; }
         folder.Refresh(); return true;
     }

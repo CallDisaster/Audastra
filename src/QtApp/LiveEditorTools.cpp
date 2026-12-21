@@ -2789,8 +2789,10 @@ private:
                 const auto verified = Services::VerifyLuaFolder(*folder.Snapshot());
                 if (!verified.Succeeded()) return Mcp::Failure(verified);
                 int removedCount = 0;
+                const bool permanent = arguments.value("permanent").toBool(false);
                 for (const auto& target : externalTargets) {
-                    const auto removed = Services::RemoveLuaFolderFile(folder.Root(), target);
+                    const auto removed = Services::RemoveLuaFolderFile(folder.Root(), target,
+                        permanent ? Services::LuaFileRemoval::Permanent : Services::LuaFileRemoval::RecycleBin);
                     if (!removed.Succeeded()) {
                         folder.Refresh();
                         SyncIdentity();
@@ -2805,7 +2807,7 @@ private:
                 SyncIdentity();
                 emit owner_.Changed();
                 return QJsonObject{{"ok", true}, {"dry_run", false}, {"deleted", deletedRows},
-                    {"deleted_count", deletedRows.size()}, {"saved", false}, {"disk_written", true},
+                    {"deleted_count", deletedRows.size()}, {"saved", false}, {"disk_written", true}, {"recycled", !permanent},
                     {"map_undo", false}, {"references_checked", false}, {"unread_sources", unread},
                     {"lua_source", QtProject::LuaFolderSourceInfo(project_)},
                     {"project_identity", projectIdentity_}, {"revision", QString::number(project_.editRevision_.Revision())},

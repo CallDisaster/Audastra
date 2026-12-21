@@ -1,5 +1,6 @@
 #include "War3MapCore/Services/LuaFolder.h"
 #include "War3MapCore/Services/LuaFolderSave.h"
+#include "War3MapCore/Services/RecycleBin.h"
 #include "War3MapCore/Services/MapSaveService.h"
 #include "War3MapCore/Services/MapTestService.h"
 #include "War3MapCore/Hash.h"
@@ -57,6 +58,10 @@ void SnapshotAndWrites() {
     Good(RenameLuaFolderFile(folder, current.value->files.front(), "lessons/renamed.lua"), "rename keeps same source");
     auto renamed = CaptureLuaFolder(folder);
     Good(renamed, "read rename");
+    Require(!RemoveLuaFolderFile(folder, old).Succeeded(), "removed path is not deleted again");
+    auto stale = renamed.value->files.front(); stale.sha256 = old.sha256;
+    Require(!RemoveLuaFolderFile(folder, stale).Succeeded(), "changed file is not recycled");
+    Require(std::filesystem::exists(folder / "lessons/renamed.lua"), "refused delete keeps the file");
     Good(RemoveLuaFolderFile(folder, renamed.value->files.front()), "delete exact file");
     Require(!std::filesystem::exists(folder / "lessons/renamed.lua"), "actual deleted path");
     Put(folder / "bad.lua", std::string("return \xff", 8));
@@ -77,6 +82,36 @@ void SnapshotAndWrites() {
         Good(linked, "external directory link ignored");
         Require(linked.value->files.empty() && linked.value->skippedLinks == 1, "no outside Lua reads");
     }
+}
+std::string Text(const std::filesystem::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(stream), {}};
+}
+void RecycleBinKeepsDeletedFiles() {
+    Temp temp;
+    const auto file = temp.root / L"回收 站.lua";
+    Put(file, "return 'kept'");
+    const auto recycled = MoveFileToRecycleBin(file);
+    Good(recycled, "recycle one file");
+    Require(!std::filesystem::exists(file), "file left its folder");
+    Require(Text(*recycled.value) == "return 'kept'", "recycled bytes can be restored");
+    // 只清掉本测试放进去的这一份：$R 是正文，$I 是同名的还原信息。
+    auto info = recycled.value->filename().wstring();
+    Require(info.starts_with(L"$R"), "recycle bin entry name");
+    info[1] = L'I';
+    std::error_code ec;
+    std::filesystem::remove(recycled.value->parent_path() / info, ec);
+    std::filesystem::remove(*recycled.value, ec);
+    Require(!MoveFileToRecycleBin(file).Succeeded(), "missing file is an error");
+
+    // 网络路径没有回收站：必须报出来并留着文件，不能悄悄变成永久删除。
+    Put(file, "return 'share'");
+    const auto local = file.wstring();
+    const std::filesystem::path share = std::wstring(L"\\\\localhost\\") + local[0] + L"$" + local.substr(2);
+    if (!std::filesystem::exists(share, ec)) { std::cout << "SKIP recycle on a share: administrative share not readable\n"; return; }
+    const auto refused = MoveFileToRecycleBin(share);
+    Require(!refused.Succeeded() && refused.diagnostics.front().code == kRecycleBinUnavailable, "share has no recycle bin");
+    Require(Text(file) == "return 'share'", "refused recycle keeps the file");
 }
 void ReconcileAndMetadata() {
     Temp temp;
@@ -207,6 +242,6 @@ void GeneratedModulesKeepFinalFolderAnchor() {
 }
 }
 int main() {
-    try { SnapshotAndWrites(); ReconcileAndMetadata(); SaveRoundTripAndMissingFallback(); GeneratedModulesKeepFinalFolderAnchor(); std::cout << "Lua folder: all scenarios passed\n"; return 0; }
+    try { SnapshotAndWrites(); RecycleBinKeepsDeletedFiles(); ReconcileAndMetadata(); SaveRoundTripAndMissingFallback(); GeneratedModulesKeepFinalFolderAnchor(); std::cout << "Lua folder: all scenarios passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }
