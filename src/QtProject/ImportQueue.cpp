@@ -7,7 +7,6 @@
 #include <QUndoStack>
 
 #include <algorithm>
-#include <array>
 
 // 会话级导入队列：只记录磁盘来源与归档内路径，文件字节在保存时按快照校验后读取。
 namespace War3Map::QtProject {
@@ -153,11 +152,10 @@ QString EditorProject::PrepareImportPayloads(AssetState& state, std::vector<Impo
         payload.replaced = existing != entries.end();
         if (!payload.replaced && archiveSession_) {
             // 未列入文件清单的成员也要按名字核对，不能当作不存在。
-            const std::array<std::string, 1> names{payload.archivePath.toStdString()};
-            const auto exact = archiveSession_->CaptureExactMembers(names);
-            if (!exact.Succeeded() || !exact.value || exact.value->size() != 1)
+            const auto exact = archiveSession_->ReadExactMember(payload.archivePath.toStdString());
+            if (!exact.Succeeded() || !exact.value)
                 return payload.archivePath + tr("：无法确认地图里是否已有该文件，未导入。");
-            payload.replaced = exact.value->front().present;
+            payload.replaced = exact.value->present;
         }
         if (payload.replaced && !replaceExisting)
             return payload.archivePath + tr("：地图里已有该文件；确认覆盖时请明确要求替换。");

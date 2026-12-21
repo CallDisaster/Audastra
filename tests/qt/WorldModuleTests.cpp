@@ -808,6 +808,7 @@ class WorldModuleTests final : public QObject {
 private slots:
     void HeroLevelEditsOnlyHeroes();
     void TerrainFogFollowsMapSettingsFlag();
+    void EffectCostCountsTheSlowestStage();
     void SourceShadowObservationKeepsUnknownAndCodecFailures_data();
     void SourceShadowObservationKeepsUnknownAndCodecFailures();
     void SourceShadowObservationSurvivesRebuildWithoutRawOrRepeatedDiagnostics();
@@ -925,6 +926,19 @@ private slots:
     void ShadowRelationMemoTracksAttachGenerationsAndSessionIdentity();
 };
 
+void WorldModuleTests::EffectCostCountsTheSlowestStage() {
+    // 两段后台计算和界面接收相互重叠：16 + 12 + 3 毫秒的一帧按 16 毫秒算，不能当成 31 毫秒去减少特效。
+    WorldAnimationTiming timing;
+    timing.workerStartedNs = 100'000'000; timing.computeFinishedNs = 116'000'000;
+    timing.workerTotalNs = 28'000'000; timing.uiAcceptNs = 3'000'000;
+    QCOMPARE(WorldAnimationSlowestStageNs(timing), std::uint64_t{16'000'000});
+    timing.workerTotalNs = 36'000'000; // 收尾 20 毫秒
+    QCOMPARE(WorldAnimationSlowestStageNs(timing), std::uint64_t{20'000'000});
+    timing.uiAcceptNs = 25'000'000;
+    QCOMPARE(WorldAnimationSlowestStageNs(timing), std::uint64_t{25'000'000});
+    timing = {}; timing.workerTotalNs = 9'000'000; // 没有分段时刻时整段算求值
+    QCOMPARE(WorldAnimationSlowestStageNs(timing), std::uint64_t{9'000'000});
+}
 void WorldModuleTests::PlacementCaptureFileScopeMatchesFullCapture() {
     QtProject::EditorProject project;
     const auto install = [&](ObjectData::ObjectType type, const std::string& text) {

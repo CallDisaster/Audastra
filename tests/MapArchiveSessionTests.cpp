@@ -393,7 +393,8 @@ void TestCopiesShareMemberBytes() {
     Require(read.Succeeded() && *read.value == before, "the copy keeps the bytes alive on its own");
 }
 
-// 按名字读过的成员（含“没有”）记在会话里：同名再读不再核对整图；预算更小照常报错；来源变化后没读过的名字仍被拒绝。
+// 按名字读过的成员记在会话里：同名再读不再核对整图；归档目录里没有的名字不用核对整图；预算更小照常报错；
+// 来源变化后没读过的成员仍被拒绝。
 void TestExactReadIsRememberedForItsBaseline() {
     TempDirectory directory;
     const auto source = CreateOpaqueSource(directory);
@@ -407,19 +408,30 @@ void TestExactReadIsRememberedForItsBaseline() {
     RequireSuccess(first, "first exact read");
     const auto absent = session.value->ReadExactMember("absent.bin");
     RequireSuccess(absent, "first missing read");
-    Require(first.value->present && first.value->bytes == Bytes("secret-raw-12345") && !absent.value->present && full == 2,
-        "each name is proven once against the source");
+    Require(first.value->present && first.value->bytes == Bytes("secret-raw-12345") && !absent.value->present
+        && absent.value->name == "absent.bin" && absent.value->bytes.empty() && full == 1,
+        "a member is proven once against the source, an absent name by the opened directory");
     const auto again = copy.ReadExactMember("opaque.bin");
     RequireSuccess(again, "a copy shares the remembered members");
     const auto stillAbsent = session.value->ReadExactMember("absent.bin");
     Require(again.value->name == "opaque.bin" && again.value->bytes == first.value->bytes
-        && stillAbsent.Succeeded() && stillAbsent.value && !stillAbsent.value->present && full == 2,
+        && stillAbsent.Succeeded() && stillAbsent.value && !stillAbsent.value->present && full == 1,
         "remembered members and absences need no second full read");
+    TempDirectory savedDirectory; // 保存后换成新文件的会话同样按新文件的目录回答
+    auto named = MapArchiveSession::Open(CreateSource(savedDirectory));
+    RequireSuccess(named, "open a fully listed source");
+    const auto saved = named.value->SaveCandidate(savedDirectory.Path() / "after.w3x", {});
+    RequireSuccess(saved, "write the next baseline");
+    const auto next = named.value->AfterSave(*saved.value, {});
+    RequireSuccess(next, "rebase onto the written file");
+    const auto missing = next.value->ReadExactMember("absent.bin");
+    Require(missing.Succeeded() && missing.value && !missing.value->present && full == 1, "a saved baseline proves absence too");
     ArchiveExactMemberLimits tight; tight.memberBytes = 15;
-    Require(!session.value->ReadExactMember("opaque.bin", tight).value && full == 3, "a tighter budget still rejects the member");
+    Require(!session.value->ReadExactMember("opaque.bin", tight).value && full == 2, "a tighter budget still rejects the member");
     Require(!session.value->HasMember("opaque.bin") && !session.value->ReadMember("opaque.bin").Succeeded(),
         "remembering does not promote the member into the named inventory");
-    Require(!session.value->ReadExactMember("(listfile)").value, "reserved names stay rejected");
+    Require(!session.value->ReadExactMember("(listfile)").value && !session.value->ReadExactMember("(attributes)").value,
+        "reserved names stay rejected");
     { std::ofstream changed(source, std::ios::binary | std::ios::app); changed.put('\0'); Require(changed.good(), "change the source"); }
     const auto baseline = session.value->ReadExactMember("opaque.bin");
     Require(baseline.Succeeded() && baseline.value && baseline.value->bytes == first.value->bytes,

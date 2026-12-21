@@ -302,6 +302,11 @@ bool AwaitAnimationChain(WorldAnimationChain& chain, WorldAnimationWork& work) {
     return true;
 }
 } // namespace
+std::uint64_t WorldAnimationSlowestStageNs(const WorldAnimationTiming& timing) noexcept {
+    const auto compute = timing.computeFinishedNs > timing.workerStartedNs
+        ? std::min(timing.computeFinishedNs - timing.workerStartedNs, timing.workerTotalNs) : timing.workerTotalNs;
+    return std::max({compute, timing.workerTotalNs - compute, timing.uiAcceptNs});
+}
 std::string_view WorldAnimationTimingOutcomeName(WorldAnimationTimingOutcome outcome) noexcept {
     switch (outcome) {
     case WorldAnimationTimingOutcome::Installed: return "installed";
@@ -409,7 +414,7 @@ void WorldAnimationPlayer::PollEffectBudget() {
         sample.completedCpuNs = add(add(record.uploadCpuNs, record.drawCpuNs), record.presentCpuNs);
         sample.animationCpuNs = accepted_->timings.prepareNs;
         if (const auto timing = Timing(accepted_->sceneVersion, accepted_->contentVersion))
-            sample.animationCpuNs = add(timing->workerTotalNs, timing->uiAcceptNs);
+            sample.animationCpuNs = WorldAnimationSlowestStageNs(*timing);
         if (record.flags & WAR3_RENDER_FRAME_METRICS_GPU_TIME_AVAILABLE) sample.gpuDrawNs = record.gpuDrawNs;
         const auto before = effectBudget_.Status();
         changed |= effectBudget_.Observe(sample);

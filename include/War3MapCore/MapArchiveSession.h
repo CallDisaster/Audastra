@@ -157,7 +157,8 @@ public:
     // 此接口不改变 Members()/HasMember()/ReadMember() 的命名快照语义，也不扩大保存资格。
     [[nodiscard]] Result<std::vector<ArchiveExactMember>> CaptureExactMembers(
         std::span<const std::string> names, const ArchiveExactMemberLimits& limits = {}) const;
-    // 按明确名字读一个成员并记住结果（含“没有这个成员”）：同名再读直接取，不再核对整张地图。与 ReadMember 的命名
+    // 按明确名字读一个成员并记住结果：同名再读直接取，不再核对整张地图。会话打开时已完整核对过归档目录，
+    // 目录里没有的名字直接回答“没有”。与 ReadMember 的命名
     // 快照一样，内容属于本会话的来源 SHA；来源之后变化由来源监视和保存前核对发现。失败不记。副本共用，可多线程调用。
     [[nodiscard]] Result<ArchiveExactMember> ReadExactMember(const std::string& name,
         const ArchiveExactMemberLimits& limits = {}) const;
@@ -233,6 +234,7 @@ private:
         std::size_t bytes = 0;
     };
     std::shared_ptr<RememberedMembers> remembered_ = std::make_shared<RememberedMembers>();
+    std::shared_ptr<const std::vector<std::uint64_t>> nameHashes_; // 归档目录里全部有效条目的名字哈希，已排序；只读审计会话为空
     std::uint32_t volumeSerial_ = 0;
     std::uint64_t fileId_ = 0;
     std::vector<std::byte> prefix_;

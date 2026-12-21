@@ -269,6 +269,24 @@ struct ArchiveExactReadLease {
     }
 };
 
+namespace {
+std::shared_ptr<const std::vector<std::uint64_t>> NameHashes(const Mpq::MpqArchive& archive) {
+    auto hashes = std::make_shared<std::vector<std::uint64_t>>();
+    for (const auto& entry : archive.HashTableEntries())
+        if (entry.blockIndex != Mpq::kMpqHashEmpty && entry.blockIndex != Mpq::kMpqHashDeleted)
+            hashes->push_back(std::uint64_t{entry.name1} << 32 | entry.name2);
+    std::sort(hashes->begin(), hashes->end());
+    hashes->shrink_to_fit();
+    return hashes;
+}
+bool ListsName(const std::vector<std::uint64_t>& hashes, std::string_view canonical) {
+    const auto& crypt = Mpq::MpqCrypt::Instance();
+    return std::binary_search(hashes.begin(), hashes.end(),
+        std::uint64_t{crypt.HashString(canonical, Mpq::MpqCrypt::HashType::NameA)} << 32
+            | crypt.HashString(canonical, Mpq::MpqCrypt::HashType::NameB));
+}
+}
+
 Status MapArchiveSession::PinSourceForExactCaptures(const ProjectSaveControl* control) {
     try {
         if (exactReadLease_) {
@@ -499,6 +517,7 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
         session.fileId_ = FileId(info);
         session.opaqueMembers_ = opaqueMembers;
         session.strongSignature_ = opened.value->StrongSignatureSize() != 0;
+        if (!scriptAuditOnly && !minimapAuditOnly) session.nameHashes_ = NameHashes(*opened.value);
         session.opaqueMemberCount_ = opaqueMembers ? opened.value->FileCount() - inventory.value->size() : 0;
         session.prefix_ = std::move(*prefix.value);
         ArchiveOpenPhase decodeTiming(observer, "open-snapshot-decode-members");
@@ -617,6 +636,9 @@ Result<ArchiveExactMember> MapArchiveSession::ReadExactMember(
             member.name = name;
             return Result<Output>::Success(std::move(member));
         }
+        if (nameHashes_ && *key.value != "(LISTFILE)" && !Mpq::IsMpqMetadataMemberName(*key.value)
+            && !ListsName(*nameHashes_, *key.value))
+            return Result<Output>::Success(Output{name, false, {}});
     }
     auto captured = CaptureExactMembers(std::span<const std::string>(&name, 1), limits);
     if (!captured.Succeeded() || !captured.value) return ForwardFailure<Output>(std::move(captured.diagnostics));
@@ -1101,6 +1123,7 @@ Result<MapArchiveSession> MapArchiveSession::AfterSave(const ArchiveSaveResult& 
         session.fileId_ = FileId(info);
         session.prefix_ = prefix_;
         session.listfile_ = std::move(*listfile.value);
+        session.nameHashes_ = NameHashes(*opened.value);
         if (exactReadLease_) {
             if (savedLease && savedLease->Stable()
                 && savedLease->Matches(session.sourcePath_, session.sourceSha256_, session.volumeSerial_, session.fileId_))

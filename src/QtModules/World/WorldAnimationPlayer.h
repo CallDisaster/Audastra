@@ -23,6 +23,9 @@ void SetAnimationChainBacklogOverride(std::uint32_t frames) noexcept;
 enum class WorldAnimationTimingOutcome { Installed, Accepted, Cancelled, Stale, SourceRejected, PrepareRejected, ViewportRejected };
 enum class WorldAnimationSourceCheck { NotRun, Passed, Rejected };
 [[nodiscard]] std::string_view WorldAnimationTimingOutcomeName(WorldAnimationTimingOutcome outcome) noexcept;
+struct WorldAnimationTiming;
+// 一帧里最慢一段的耗时。求值、收尾、界面接收分在三个线程，相邻帧重叠进行：能跟上的更新频率由最慢的一段决定，不是三段之和。
+[[nodiscard]] std::uint64_t WorldAnimationSlowestStageNs(const WorldAnimationTiming& timing) noexcept;
 // 紧凑 CPU 尝试回执，不保留巨大的 AnimationFrame；只有 Installed/Accepted 可绑定完成帧。
 struct WorldAnimationTiming {
     std::uint64_t sequence = 0, attemptSerial = 0;
