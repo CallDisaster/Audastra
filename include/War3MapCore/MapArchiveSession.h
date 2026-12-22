@@ -230,8 +230,15 @@ private:
     std::string sourceSha256_;
     std::shared_ptr<const ArchiveExactReadLease> exactReadLease_;
     std::shared_ptr<const MapArchiveSession> namedSnapshotOwner_;
+    // 来源文件的大小和时间；上一次完整散列以后都没变过，说明没有人写过它。
+    struct SourceStamp {
+        std::int64_t size = 0, written = 0, changed = 0;
+        bool operator==(const SourceStamp&) const = default;
+    };
+    [[nodiscard]] static std::optional<SourceStamp> StampOf(void* file) noexcept;
     struct RememberedMembers {
         std::mutex mutex;
+        std::optional<SourceStamp> verified; // 这时的来源与 sourceSha256_ 完整核对过
         std::map<std::string, ArchiveExactMember, std::less<>> members; // 规范名 → 结果
         std::size_t bytes = 0;
     };

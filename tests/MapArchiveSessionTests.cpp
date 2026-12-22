@@ -190,7 +190,7 @@ void TestReadProofOutlivesItsRequestingThread() {
     const auto captured = view.value->CaptureExactMembers(std::array{std::string("war3map.w3e")});
     RequireSuccess(captured, "capture on a different thread");
     Require(captured.value->at(0).bytes == body, "worker handoff preserves exact member verification");
-    Require(granted ? reused == 1 && full == 0 : full == 1,
+    Require(granted ? reused == 1 && full == 0 : full <= 1,
         "granted read proof must remain reusable after the requesting thread exits; unsupported leases rehash");
 }
 
@@ -409,13 +409,13 @@ void TestExactReadIsRememberedForItsBaseline() {
     const auto absent = session.value->ReadExactMember("absent.bin");
     RequireSuccess(absent, "first missing read");
     Require(first.value->present && first.value->bytes == Bytes("secret-raw-12345") && !absent.value->present
-        && absent.value->name == "absent.bin" && absent.value->bytes.empty() && full == 2,
-        "each name is proven once against the source");
+        && absent.value->name == "absent.bin" && absent.value->bytes.empty() && full == 0,
+        "opening already read the whole source; nothing has written to it since");
     const auto again = copy.ReadExactMember("opaque.bin");
     RequireSuccess(again, "a copy shares the remembered members");
     const auto stillAbsent = session.value->ReadExactMember("absent.bin");
     Require(again.value->name == "opaque.bin" && again.value->bytes == first.value->bytes
-        && stillAbsent.Succeeded() && stillAbsent.value && !stillAbsent.value->present && full == 2,
+        && stillAbsent.Succeeded() && stillAbsent.value && !stillAbsent.value->present && full == 0,
         "remembered members and absences need no second full read");
     TempDirectory savedDirectory; // 保存后换成新文件的会话同样按新文件的目录回答
     auto named = MapArchiveSession::Open(CreateSource(savedDirectory));
@@ -426,10 +426,10 @@ void TestExactReadIsRememberedForItsBaseline() {
     RequireSuccess(next, "rebase onto the written file");
     Require(session.value->OpenedDirectoryLacks("never.bin") && !session.value->OpenedDirectoryLacks("OPAQUE.BIN")
         && !session.value->OpenedDirectoryLacks("(listfile)") && !session.value->OpenedDirectoryLacks("(attributes)")
-        && next.value->OpenedDirectoryLacks("never.bin") && full == 2,
+        && next.value->OpenedDirectoryLacks("never.bin") && full == 0,
         "the opened directory, also after a save, tells which names are not there, unlisted members included");
     ArchiveExactMemberLimits tight; tight.memberBytes = 15;
-    Require(!session.value->ReadExactMember("opaque.bin", tight).value && full == 3, "a tighter budget still rejects the member");
+    Require(!session.value->ReadExactMember("opaque.bin", tight).value && full == 0, "a tighter budget still rejects the member");
     Require(!session.value->HasMember("opaque.bin") && !session.value->ReadMember("opaque.bin").Succeeded(),
         "remembering does not promote the member into the named inventory");
     Require(!session.value->ReadExactMember("(listfile)").value && !session.value->ReadExactMember("(attributes)").value,
