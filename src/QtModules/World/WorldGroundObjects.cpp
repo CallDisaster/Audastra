@@ -1,9 +1,11 @@
 #include "WorldGroundObjects.h"
+#include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/Render/ModelStandPose.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <functional>
 #include <utility>
 
@@ -64,15 +66,21 @@ void WorldGroundObjects::Load(std::span<const Render::ModelInstanceRequest> requ
 }
 
 bool WorldGroundObjects::TryLoad(std::span<const Render::ModelInstanceRequest> requests,
-    const std::function<const Resources::ResourceResolver*()>& open) noexcept {
+    const std::function<const Resources::ResourceResolver*()>& open) {
+    std::string reason = "来源打不开";
     try {
         const auto* resolver = open();
-        if (!resolver) return false;
-        Load(requests, *resolver);
-        return true;
+        if (resolver) {
+            Load(requests, *resolver);
+            return true;
+        }
+    } catch (const std::exception& error) {
+        reason = error.what();
     } catch (...) {
-        return false;
+        reason = "未知错误";
     }
+    RunLog::Warning("世界加载", "没能补读桥和树的模型，站在上面的物体先按地面高度显示，下次编辑或重新加载时再读。原因：" + reason);
+    return false;
 }
 
 bool WorldGroundObjects::Update(std::span<const Render::ModelInstanceRequest> requests) {

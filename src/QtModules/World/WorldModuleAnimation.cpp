@@ -52,6 +52,7 @@
 #include <chrono>
 #include <exception>
 #include <iterator>
+#include <stdexcept>
 #include <unordered_set>
 
 namespace War3Map::Modules {
@@ -1428,7 +1429,10 @@ void WorldModule::LoadGroundObjects(std::span<const Render::ModelInstanceRequest
         std::unique_ptr<WorldResourceReader> reader;
         *loaded = objects->TryLoad(pending, [&]() -> const Resources::ResourceResolver* {
             auto opened = OpenWorldResourceReader(sources, verified.get());
-            if (!opened.Succeeded()) return nullptr;
+            if (!opened.Succeeded()) {
+                if (opened.diagnostics.empty()) return nullptr;
+                throw std::runtime_error(opened.diagnostics.front().code + " " + opened.diagnostics.front().message);
+            }
             reader = std::move(*opened.value);
             return &reader->Resolver();
         });
