@@ -530,6 +530,9 @@ void WorldAssetBrowserTests::UnitsStandOnBridgesAndTreesRaiseFlyers() {
     // 西、南两边各差一格没盖满，四个大格平均是 (7/8 + 1)² / 4 = 87.89%。
     const double tree = 200 + 100 * (15.0 / 16) * (15.0 / 16);
     QVERIFY(near(requests[6].position[2], 456)); QVERIFY(near(requests[7].position[2], tree)); QCOMPARE(requests[8].position[2], 200.0f);
+    // 8×4 像素的占地在朝向 0° 时横竖对调：沿 Y 伸得更远。
+    const auto raised = work.objects.Flyers(work.terrainFlyers);
+    QVERIFY(near(raised->Sample(384, 0), 256.0 / 8) && near(raised->Sample(0, 384), 256.0 * 3 / 8));
     QCOMPARE(requests[0].position, (std::array<float, 3>{0, 0, 20})); // 桥自己保持存的高度
     QCOMPARE(reads.size(), std::size_t{3});
     // 再次准备同样的内容：不重读文件，结果不变。
@@ -551,9 +554,12 @@ void WorldAssetBrowserTests::UnitsStandOnBridgesAndTreesRaiseFlyers() {
     (void)RegroundPlacements(requests, ground()); QCOMPARE(requests[4].position[2], 0.0f); QCOMPARE(requests[6].position[2], 200.0f);
     objects.Load(requests, resolver); QVERIFY(!objects.Update(requests)); QVERIFY(!objects.Incomplete());
     QCOMPARE(reads.size(), std::size_t{3});
-    // 放回桥（转 90° 时占地宽高对调），再删掉全部可破坏物。
+    // 放回桥并转 90°：占地沿 X 伸得更远。再删掉全部可破坏物。
     requests[0] = bridge; requests[0].angle = std::numbers::pi_v<float> / 2;
     QVERIFY(objects.Update(requests)); (void)RegroundPlacements(requests, ground()); QVERIFY(near(requests[4].position[2], 170));
+    requests[0].position[0] = 0; QVERIFY(objects.Update(requests));
+    const auto turned = objects.Flyers(work.terrainFlyers);
+    QVERIFY(near(turned->Sample(384, 0), 256.0 * 3 / 8) && near(turned->Sample(0, 384), 256.0 / 8));
     requests.erase(requests.begin(), requests.begin() + 3);
     QVERIFY(objects.Update(requests)); QVERIFY(!objects.Surfaces()); QCOMPARE(objects.Flyers(work.terrainFlyers), work.terrainFlyers);
     (void)RegroundPlacements(requests, ground());

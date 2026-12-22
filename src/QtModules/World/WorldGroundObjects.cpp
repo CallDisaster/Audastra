@@ -40,12 +40,10 @@ void PoseForStand(Render::MdxModel& model) {
         if (posed[i].size() == model.geosets[i].positions.size() && !posed[i].empty()) model.geosets[i].positions = std::move(posed[i]);
 }
 
-// 占地范围：每个像素 32 世界单位，以放置点为中心。游戏只认正 0° 和 180°，其余朝向一律按转了 90° 交换宽高（6F234F00、6F211540）。
+// 占地范围：每个像素 32 世界单位，以放置点为中心。贴图按朝向 270° 画，所以只有正 90° 和 270° 保持宽高，
+// 其余朝向（包括 0° 和 180°）一律交换（Game.dll 6F234F00、6F211540；1.27a 实测）。
 MapData::FlyerObstacle Obstacle(const Render::ModelInstanceRequest& request, std::array<std::uint32_t, 2> size) {
-    constexpr double turn = 2 * std::numbers::pi;
-    double angle = std::fmod(static_cast<double>(request.angle), turn);
-    if (angle < 0) angle += turn;
-    const bool upright = angle < 0.001 || turn - angle < 0.001 || std::abs(angle - std::numbers::pi) < 0.001;
+    const bool upright = std::abs(std::abs(std::fmod(static_cast<double>(request.angle), std::numbers::pi)) - std::numbers::pi / 2) < 0.001;
     const float halfX = 16.0f * static_cast<float>(size[upright ? 0 : 1]), halfY = 16.0f * static_cast<float>(size[upright ? 1 : 0]);
     return {request.position[0] - halfX, request.position[1] - halfY, request.position[0] + halfX, request.position[1] + halfY,
         request.groundObject->flyOver};
