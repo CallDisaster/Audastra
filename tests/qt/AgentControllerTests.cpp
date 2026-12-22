@@ -404,8 +404,12 @@ void AgentControllerTests::realWorkerStreamsToolsAndRestoresCompleteSession() {
         QVERIFY(!resumed.contains(kFakeKey.toUtf8()));
         QVERIFY(HasEvent(events, QStringLiteral("history_restored")));
         const auto restoredState = LastEvent(events, QStringLiteral("history_restored"));
-        // 重新打开后接着累计，不从零开始。
-        QCOMPARE(restoredState.value(QStringLiteral("session_usage")).toObject().value(QStringLiteral("input_tokens")).toInt(), 3000);
+        // 重新打开后接着累计，不从零开始；每一条恢复事件都要带上累计用量。
+        for (const auto& recorded : events) {
+            const auto event = recorded.at(0).toJsonObject();
+            if (event.value(QStringLiteral("type")).toString() == QStringLiteral("history_restored"))
+                QCOMPARE(event.value(QStringLiteral("session_usage")).toObject().value(QStringLiteral("input_tokens")).toInt(), 3000);
+        }
         const auto resumedTotals = LastEvent(events, QStringLiteral("usage")).value(QStringLiteral("session_usage")).toObject();
         QCOMPARE(resumedTotals.value(QStringLiteral("requests")).toInt(), 3);
         QCOMPARE(resumedTotals.value(QStringLiteral("input_tokens")).toInt(), 5000);

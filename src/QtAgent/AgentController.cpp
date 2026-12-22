@@ -394,6 +394,20 @@ public:
         return history;
     }
 
+    // “历史已恢复”事件都从这里生成：带上会话累计用量，超过单行上限时去掉界面事件，由视图按消息重建。
+    static QJsonObject RestoredHistory(const QString& sessionId, const QString& text, const QJsonArray& messages,
+        const QJsonArray& uiEvents, const QJsonObject& usageTotals) {
+        QJsonObject restored{{QStringLiteral("type"), QStringLiteral("history_restored")}, {QStringLiteral("text"), text},
+            {QStringLiteral("messages"), messages}, {QStringLiteral("ui_events"), uiEvents},
+            {QStringLiteral("session_usage"), usageTotals}};
+        if (!sessionId.isEmpty()) restored.insert(QStringLiteral("session_id"), sessionId);
+        if (QJsonDocument(restored).toJson(QJsonDocument::Compact).size() > kLineBudget - 4096) {
+            restored.remove(QStringLiteral("ui_events"));
+            restored.insert(QStringLiteral("ui_events_omitted"), true);
+        }
+        return restored;
+    }
+
     void RestoreSession() {
         Publish({{QStringLiteral("type"), QStringLiteral("conversation_reset")}});
         if (!currentSession || (currentSession->messages.isEmpty() && currentSession->transcriptLog.isEmpty())) {
@@ -403,16 +417,8 @@ public:
         const QJsonArray uiEvents = !currentSession->transcriptLog.isEmpty()
             ? currentSession->transcriptLog
             : HistoryUiEvents(currentSession->messages);
-        QJsonObject restored{{QStringLiteral("type"), QStringLiteral("history_restored")},
-            {QStringLiteral("session_id"), currentSession->id},
-            {QStringLiteral("text"), QStringLiteral("已恢复此地图的完整历史；继续编辑前会重新查询当前修订。")},
-            {QStringLiteral("messages"), currentSession->messages},
-            {QStringLiteral("ui_events"), uiEvents}};
-        if (QJsonDocument(restored).toJson(QJsonDocument::Compact).size() > kLineBudget - 4096) {
-            restored.remove(QStringLiteral("ui_events"));
-            restored.insert(QStringLiteral("ui_events_omitted"), true);
-        }
-        Publish(restored);
+        Publish(RestoredHistory(currentSession->id, QStringLiteral("已恢复此地图的完整历史；继续编辑前会重新查询当前修订。"),
+            currentSession->messages, uiEvents, currentSession->usageTotals));
         if (!currentSession->lastUsage.isEmpty()) {
             Publish(currentSession->lastUsage);
         }
@@ -870,14 +876,8 @@ public:
         busy = true; taskSent = false; runClock.start(); emit q->BusyChanged(true);
         lateToolNotices.clear();
         if (restoreHistory && (!messages.isEmpty() || !activeTranscriptLog.isEmpty())) {
-            QJsonObject restored{{QStringLiteral("type"), QStringLiteral("history_restored")},
-                {QStringLiteral("text"), QStringLiteral("已恢复此地图的完整历史；继续编辑前会重新查询当前修订。")},
-                {QStringLiteral("messages"), messages}, {QStringLiteral("ui_events"), activeTranscriptLog}};
-            if (QJsonDocument(restored).toJson(QJsonDocument::Compact).size() > kLineBudget - 4096) {
-                restored.remove(QStringLiteral("ui_events"));
-                restored.insert(QStringLiteral("ui_events_omitted"), true);
-            }
-            Publish(restored);
+            Publish(RestoredHistory({}, QStringLiteral("已恢复此地图的完整历史；继续编辑前会重新查询当前修订。"),
+                messages, activeTranscriptLog, activeUsageTotals));
         }
 
         // 提交即落盘：在向模型发起请求之前先把用户长提示词写入磁盘检查点，确保中途失败/停止/断网也绝不丢失！
@@ -1426,16 +1426,9 @@ public:
                 : AgentController::SessionTranscript(*currentSession);
             const QJsonArray messages = busy ? candidateHistory : currentSession->messages;
             if (!uiEvents.isEmpty() || !messages.isEmpty()) {
-                QJsonObject restored{{QStringLiteral("type"), QStringLiteral("history_restored")},
-                    {QStringLiteral("session_id"), busy ? taskBinding : currentSession->id},
-                    {QStringLiteral("text"), QStringLiteral("已恢复此会话的完整历史；继续编辑前会重新查询当前修订。")},
-                    {QStringLiteral("messages"), messages}, {QStringLiteral("ui_events"), uiEvents},
-                    {QStringLiteral("session_usage"), busy ? activeUsageTotals : currentSession->usageTotals}};
-                if (QJsonDocument(restored).toJson(QJsonDocument::Compact).size() > kLineBudget - 4096) {
-                    restored.remove(QStringLiteral("ui_events"));
-                    restored.insert(QStringLiteral("ui_events_omitted"), true);
-                }
-                EmitReplay(restored);
+                EmitReplay(RestoredHistory(busy ? taskBinding : currentSession->id,
+                    QStringLiteral("已恢复此会话的完整历史；继续编辑前会重新查询当前修订。"),
+                    messages, uiEvents, busy ? activeUsageTotals : currentSession->usageTotals));
             }
             const QJsonObject usage = busy ? activeLastUsage : currentSession->lastUsage;
             if (!usage.isEmpty()) EmitReplay(usage);
