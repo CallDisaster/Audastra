@@ -1612,7 +1612,12 @@ void EditorProjectTests::NativeCloneOriginsSurviveProjectRestore() {
     auto cycle = category; cycle["sources"] = QJsonArray{QJsonObject{{"new_id", "E001"}, {"source_id", "E002"}},
         QJsonObject{{"new_id", "E002"}, {"source_id", "E001"}}}; assertRejected(QJsonArray{cycle});
     auto missing = category; missing["sources"] = QJsonArray{QJsonObject{{"new_id", "E001"}, {"source_id", "E999"}}}; assertRejected(QJsonArray{missing});
-    auto existing = category; existing["sources"] = QJsonArray{QJsonObject{{"new_id", "E000"}, {"source_id", "E001"}}}; assertRejected(QJsonArray{existing});
+    auto itself = category; itself["sources"] = QJsonArray{QJsonObject{{"new_id", "E000"}, {"source_id", "E000"}}}; assertRejected(QJsonArray{itself});
+    // 目标编号在地图里已有：删掉旧物体、再用同一编号复制出新的，是合法的编辑，能恢复。
+    auto recreated = category; recreated["sources"] = QJsonArray{QJsonObject{{"new_id", "E000"}, {"source_id", "E001"}}};
+    auto recreatedManifest = manifest; recreatedManifest["objectCloneSources"] = QJsonArray{recreated};
+    const auto recreatedPath = writeManifest(recreatedManifest); QVERIFY(!recreatedPath.empty());
+    QVERIFY(PrepareProjectOpen(recreatedPath).Succeeded());
     auto extra = category; extra["unexpected"] = true; assertRejected(QJsonArray{extra});
     auto oldCategory = category; oldCategory.remove("source_present");
     auto oldManifest = manifest; oldManifest["objectCloneSources"] = QJsonArray{oldCategory};

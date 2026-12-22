@@ -594,8 +594,9 @@ void WorldAssetBrowserTests::DestructablesLandOnTheGameGrid() {
     Resources::ResourceResolver resolver;
     Resources::ResourceSource source; source.id = "fixture"; source.priority = 1;
     const auto size = [](std::string_view name) -> std::array<int, 2> {
-        return name.find("our") != name.npos ? std::array{4, 4} : name.find("wo") != name.npos ? std::array{2, 2}
-            : name.find("ong") != name.npos ? std::array{32, 18} : std::array{0, 0};
+        // 解析器按统一的大写路径来问。
+        return name.find("FOUR") != name.npos ? std::array{4, 4} : name.find("TWO") != name.npos ? std::array{2, 2}
+            : name.find("LONG") != name.npos ? std::array{32, 18} : std::array{0, 0};
     };
     source.probe = [size](std::string_view name) { return Result<Resources::ResourceProbe>::Success(size(name)[0]
         ? Resources::ResourceProbe{Resources::ResourceProbeState::Found, std::string(name)} : Resources::ResourceProbe{}); };
