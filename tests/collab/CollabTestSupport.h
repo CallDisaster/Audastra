@@ -1,0 +1,279 @@
+#pragma once
+
+#include "War3MapCore/Collab/ObjectItems.h"
+#include "War3MapCore/Collab/SharedWorkspace.h"
+#include "War3MapCore/Trigger/TriggerCodec.h"
+#include "War3MapCore/Trigger/TriggerDirectory.h"
+#include "War3MapCore/Trigger/TriggerEditing.h"
+
+#include <Windows.h>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <random>
+#include <stdexcept>
+
+// 联机测试共用：一小套原创函数库、一份起始触发器文档，以及会随机修改自己那份文档的成员。
+namespace CollabTest {
+using namespace War3Map;
+using namespace War3Map::Collab;
+using namespace War3Map::Trigger;
+using Editor = TriggerDocumentEditor;
+
+inline void Require(bool value, const std::string& message) { if (!value) throw std::runtime_error(message); }
+inline std::string Reason(const std::vector<War3Map::Diagnostic>& diagnostics) {
+    return diagnostics.empty() ? "?" : diagnostics.front().code + " " + diagnostics.front().message;
+}
+inline void Write(const std::filesystem::path& file, std::string_view text) {
+    std::filesystem::create_directories(file.parent_path());
+    std::ofstream stream(file, std::ios::binary);
+    stream << text;
+    Require(stream.good(), "write synthetic catalog");
+}
+
+inline std::string Visible(std::string_view bytes) {
+    std::string shown;
+    for (const unsigned char code : bytes) shown += code >= 32 && code < 127 ? std::string(1, static_cast<char>(code)) : "<" + std::to_string(code) + ">";
+    return shown;
+}
+
+struct Library {
+    std::filesystem::path root = std::filesystem::temp_directory_path() / ("Audastra-Collab-"
+        + std::to_string(GetCurrentProcessId()) + '-' + std::to_string(GetTickCount64()));
+    UiCatalog catalog;
+    Library() {
+        Write(root / "ui/config", "base\n");
+        Write(root / "ui/base/define.txt", "[TriggerTypes]\ninteger=0,1,1,Integer,integer\nreal=0,1,1,Real,real\nstring=0,1,1,String,string\n"
+            "trigger=0,1,0,Trigger,trigger\nunit=0,1,1,Unit,unit\n");
+        Write(root / "ui/base/action.txt", "[Block]\n[StoreInteger]\n[[.args]]\ntype=integer\n[StoreString]\n[[.args]]\ntype=string\n"
+            "[RunTrigger]\n[[.args]]\ntype=trigger\n[MoveUnit]\n[[.args]]\ntype=unit\n[[.args]]\ntype=real\n[[.args]]\ntype=real\n"
+            "[IfThenElseMultiple]\n");
+        Write(root / "ui/base/event.txt", "[TriggerRegisterUnitEvent]\n[[.args]]\ntype=unit\n");
+        Write(root / "ui/base/call.txt", "[ReadInteger]\nreturns=integer\n[AddInteger]\nreturns=integer\n[[.args]]\ntype=integer\n[[.args]]\ntype=integer\n"
+            "[GetTriggerUnit]\nreturns=unit\n[GetUnitLevel]\nreturns=integer\n[[.args]]\ntype=unit\n");
+        Write(root / "ui/base/condition.txt", "[IsReady]\nreturns=boolean\n[[.args]]\ntype=integer\n");
+        auto loaded = UiCatalog::Load(root / "ui");
+        Require(loaded.Succeeded(), "load catalog");
+        catalog = std::move(*loaded.value);
+    }
+    ~Library() { std::error_code error; std::filesystem::remove_all(root, error); }
+};
+
+inline StableId CategoryId(const TriggerDocument& document, std::int32_t number) {
+    for (const auto& row : document.categories) if (row.categoryId == number) return row.id;
+    return 0;
+}
+inline TriggerDocument StartDocument(const UiCatalog& catalog, bool withCode = true) {
+    auto empty = WtgWctCodec{}.CreateEmpty(catalog);
+    Require(empty.Succeeded(), "empty document");
+    auto document = std::move(*empty.value);
+    for (int folder = 0; folder < 3; ++folder) {
+        const auto number = TriggerDirectoryEditor::AddCategory(document, "Folder" + std::to_string(folder));
+        Require(number.Succeeded(), "category");
+        for (int index = 0; index < 4; ++index) {
+            const auto trigger = Editor::AddTrigger(document, *number.value, "Start" + std::to_string(folder * 4 + index));
+            Require(trigger.Succeeded(), "trigger");
+            for (const auto* action : {"StoreInteger", "Block", "MoveUnit", "RunTrigger"})
+                Require(Editor::AppendRootEca(document, catalog, *trigger.value, UiDefinitionKind::Action, action).Succeeded(), "action");
+        }
+    }
+    Require(Editor::AddVariable(document, "Count", "integer").Succeeded() && Editor::AddVariable(document, "Heroes", "unit", true).Succeeded(), "variables");
+    if (withCode) document.wct.customCode.text = "globals\nendglobals\nfunction A takes nothing returns nothing\nendfunction\n";
+    const auto encoded = WtgWctCodec{}.Serialize(document, catalog);
+    Require(encoded.Succeeded(), "encode: " + Reason(encoded.diagnostics));
+    auto parsed = WtgWctCodec{}.Parse(encoded.value->wtg, encoded.value->wct, catalog);
+    Require(parsed.Succeeded(), "parse");
+    return std::move(*parsed.value);
+}
+
+// 只比较两份文档对使用者可见的全部内容与编号，不比较来源位置。
+inline std::string Fingerprint(const TriggerDocument& document, const std::map<ItemKey, SharedState::Entry>& items) {
+    const auto bytes = WtgWctCodec{}.EncodeForIdentity(document);
+    Require(bytes.Succeeded(), "encode for compare");
+    std::string text(reinterpret_cast<const char*>(bytes.value->wtg.data()), bytes.value->wtg.size());
+    text.append(reinterpret_cast<const char*>(bytes.value->wct.data()), bytes.value->wct.size());
+    for (const auto& [key, entry] : items) if (entry.doc) { text += key.id; text += *entry.doc; }
+    return text;
+}
+
+inline std::unique_ptr<ObjectData::LniObjectDocument> ParseUnits(std::string_view text) {
+    auto parsed = ObjectData::LniObjectCodec(ObjectData::ObjectType::Unit).Parse(std::as_bytes(std::span(text)));
+    Require(parsed.Succeeded(), "parse units");
+    auto* document = dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release());
+    Require(document != nullptr, "unit document");
+    return std::unique_ptr<ObjectData::LniObjectDocument>(document);
+}
+inline const std::string kStartUnits =
+    "[u001]\n_parent = \"hpea\"\nName = \"Worker One\"\nHP = 250\n\n[u002]\n_parent = \"hfoo\"\nName = \"Guard Two\"\nHP = 420\nabilList = \"A000,A001\"\n\n"
+    "[hfoo]\nName = \"Changed Original\"\n";
+
+// 两份应当相同的内容差在哪里，写进失败信息。
+inline std::string Difference(const TriggerDocument& left, const std::map<ItemKey, SharedState::Entry>& leftItems,
+    const TriggerDocument& right, const std::map<ItemKey, SharedState::Entry>& rightItems) {
+    std::string text;
+    for (const auto& [key, entry] : leftItems) {
+        const auto found = rightItems.find(key);
+        const auto other = found == rightItems.end() ? nullptr : found->second.doc;
+        if (!SameValue(entry.doc, other)) text += " item " + std::to_string(static_cast<int>(key.kind)) + "/" + std::to_string(ItemStableId(key))
+            + (entry.doc ? "" : " missing left") + (other ? "" : " missing right");
+    }
+    for (const auto& [key, entry] : rightItems) if (entry.doc && !leftItems.contains(key)) text += " only right " + std::to_string(static_cast<int>(key.kind));
+    const auto list = [](const auto& rows) { std::string names; for (const auto& row : rows) names += row.name.text + ","; return names; };
+    if (list(left.categories) != list(right.categories)) text += " categories " + list(left.categories) + " / " + list(right.categories);
+    if (list(left.triggers) != list(right.triggers)) text += " triggers " + list(left.triggers) + " / " + list(right.triggers);
+    if (list(left.variables) != list(right.variables)) text += " variables " + list(left.variables) + " / " + list(right.variables);
+    const auto a = WtgWctCodec{}.EncodeForIdentity(left), b = WtgWctCodec{}.EncodeForIdentity(right);
+    if (a.Succeeded() && b.Succeeded()) {
+        const auto bytes = [&](const char* name, const std::vector<std::byte>& x, const std::vector<std::byte>& y) {
+            if (x == y) return;
+            const auto at = static_cast<std::size_t>(std::mismatch(x.begin(), x.end(), y.begin(), y.end()).first - x.begin());
+            const auto around = [&](const std::vector<std::byte>& from) {
+                const auto first = at < 40 ? 0 : at - 40;
+                return Visible({reinterpret_cast<const char*>(from.data()) + first, (std::min)(from.size(), at + 24) - first});
+            };
+            text += std::string(" ") + name + " " + std::to_string(x.size()) + "/" + std::to_string(y.size()) + " at " + std::to_string(at) + "\n  " + around(x) + "\n  " + around(y);
+        };
+        bytes("wtg", a.value->wtg, b.value->wtg);
+        bytes("wct", a.value->wct, b.value->wct);
+    }
+    return text;
+}
+
+struct Peer {
+    TriggerDocument document;
+    TriggerSource source;
+    std::unique_ptr<ObjectData::LniObjectDocument> units = ParseUnits(kStartUnits);
+    ObjectSource objects{[this](ObjectData::ObjectType type) { return type == ObjectData::ObjectType::Unit ? units.get() : nullptr; }};
+    SharedWorkspace workspace{{&source, &objects}};
+    std::mt19937 random;
+    std::size_t edits = 0, notices = 0;
+
+    Peer(TriggerDocument start, const UiCatalog& catalog, unsigned seed) : document(std::move(start)), source(document, catalog), random(seed) {}
+    int Pick(int count) { return static_cast<int>(random() % static_cast<unsigned>(count)); }
+    template <class Rows> auto* Any(Rows& rows) { return rows.empty() ? nullptr : &rows[random() % rows.size()]; }
+    void EditUnits() {
+        using namespace ObjectData;
+        const auto rows = units->Objects();
+        const auto* row = rows.empty() ? nullptr : &rows[random() % rows.size()];
+        static const char* const fields[]{"Name", "HP", "Art", "abilList", "goldcost"};
+        const ModificationKey field{fields[Pick(5)], Pick(4) ? std::nullopt : std::optional(1u + random() % 3), std::nullopt, std::nullopt};
+        objects.Touch(ObjectType::Unit);
+        switch (Pick(8)) {
+        case 0: { // 每个人用自己的编号段新建
+            const std::string code{'n', static_cast<char>('a' + document.idSeat % 26), static_cast<char>('0' + Pick(10)), static_cast<char>('0' + Pick(4))};
+            (void)units->AddObject(code, "hfoo");
+            break;
+        }
+        case 1:
+            if (row && row->parentRawcode) (void)units->CloneCustomObject(row->key, std::string{'c', static_cast<char>('a' + document.idSeat % 26), static_cast<char>('0' + Pick(10)), '0'});
+            break;
+        case 2:
+            if (row && Pick(2)) (void)units->RemoveSharedObject(ObjectKey(row->key));
+            break;
+        case 3:
+            if (row && !row->modifications.empty()) {
+                const auto key = row->key;
+                const auto gone = row->modifications[random() % row->modifications.size()].key;
+                (void)units->RemoveModification(key, gone);
+            }
+            break;
+        default:
+            if (row) {
+                const auto key = row->key;
+                (void)units->SetModification(key, field, field.fieldId == "HP" || field.fieldId == "goldcost" ? Value(std::int32_t(Pick(900))) : Value("text " + std::to_string(Pick(50))));
+            }
+        }
+        ++edits;
+    }
+    // 当前文档里不违反编辑器规则的一次随机修改；做不成就跳过。
+    void Edit(const UiCatalog& catalog) {
+        if (Pick(5) == 0) return EditUnits();
+        static const char* const actions[]{"StoreInteger", "StoreString", "Block", "MoveUnit", "RunTrigger", "IfThenElseMultiple"};
+        auto* trigger = Any(document.triggers);
+        auto* node = Any(document.ecaNodes);
+        auto* argument = Any(document.argumentNodes);
+        auto* folder = Any(document.categories);
+        switch (Pick(21)) {
+        case 0: case 1: case 2:
+            if (trigger) (void)Editor::AppendRootEca(document, catalog, trigger->id, UiDefinitionKind::Action, actions[Pick(6)], static_cast<std::size_t>(Pick(8)));
+            break;
+        case 3: case 4:
+            if (node && Editor::LocateEcaPlacement(document, node->id).found) (void)Editor::RemoveEcaSubtree(document, node->id);
+            break;
+        case 5: case 6: case 7:
+            if (argument && !argument->callEca) (void)Editor::SetScalarArgument(document, argument->id, 3, std::to_string(Pick(1000)));
+            break;
+        case 8:
+            if (argument && !argument->callEca) (void)Editor::AppendArgumentCall(document, catalog, argument->id, "integer", Pick(2) ? "AddInteger" : "GetUnitLevel");
+            break;
+        case 9:
+            if (argument && argument->callEca) (void)Editor::DetachArgumentCall(document, argument->id);
+            break;
+        case 10: case 11: { // 挪动
+            if (!node) break;
+            const auto owner = Editor::EcaOwnerTrigger(document, node->id);
+            if (!owner) break;
+            const auto* target = Any(document.ecaNodes);
+            if (Pick(2) && target && target->name.text == "IfThenElseMultiple" && Editor::EcaOwnerTrigger(document, target->id) == owner)
+                (void)Editor::MoveEca(document, node->id, 0, target->id, Pick(3));
+            else (void)Editor::MoveEca(document, node->id, owner, 0, std::nullopt, 0);
+            break;
+        }
+        case 12:
+            if (node) (void)Editor::SetEcaEnabled(document, node->id, Pick(2) != 0);
+            break;
+        case 13:
+            if (folder) (void)Editor::AddTrigger(document, folder->categoryId, "New" + std::to_string(Pick(12)));
+            break;
+        case 14:
+            if (trigger && Pick(3) == 0) (void)Editor::RemoveTrigger(document, trigger->id);
+            break;
+        case 15: // 改名连同引用
+            if (trigger) (void)Editor::RenameTriggerAtomic(document, catalog, trigger->id, "Renamed" + std::to_string(Pick(12)));
+            break;
+        case 16:
+            if (Pick(2)) { if (auto* row = Any(document.variables)) (void)Editor::RenameVariableAtomic(document, catalog, row->id, "Var" + std::to_string(Pick(8))); }
+            else (void)Editor::AddVariable(document, "Var" + std::to_string(Pick(8)), Pick(2) ? "integer" : "unit", Pick(2) != 0);
+            break;
+        case 17: // 变量引用
+            if (argument && !argument->callEca) if (const auto* row = Any(document.variables)) (void)Editor::SetScalarArgument(document, argument->id, 1, row->name.text);
+            break;
+        case 18: // 整个触发器或类别换位置
+            if (Pick(2)) {
+                if (document.triggers.size() > 1) std::swap(document.triggers[random() % document.triggers.size()], document.triggers[random() % document.triggers.size()]);
+                if (auto* moved = Any(document.triggers); moved && folder) moved->categoryId = folder->categoryId;
+            } else if (Pick(3) == 0) (void)TriggerDirectoryEditor::AddCategory(document, "Folder" + std::to_string(Pick(40)));
+            else if (folder) (void)TriggerDirectoryEditor::RemoveEmptyCategory(document, folder->categoryId);
+            break;
+        case 19:
+            if (trigger) (void)Editor::SetTriggerComment(document, trigger->id, "note " + std::to_string(Pick(100)) + "\n" + trigger->description.text.substr(0, 200));
+            break;
+        default: { // 自定义代码换掉一行
+            auto text = document.wct.customCode.text;
+            const auto at = text.find('\n', text.empty() ? 0 : random() % text.size());
+            if (at != std::string::npos && text.size() < 4000) text.insert(at + 1, "// line " + std::to_string(Pick(1000)) + "\n");
+            (void)Editor::SetGlobalCustomCode(document, std::move(text));
+        }
+        }
+        ++edits;
+    }
+    void RequireValid(const UiCatalog& catalog, const char* where) {
+        const auto valid = WtgWctCodec{}.Validate(document, catalog);
+        for (const auto& item : valid.diagnostics)
+            if (item.code != "wtg.variable.duplicate-name") Require(false, std::string(where) + ": " + item.code + " " + item.message);
+    }
+};
+
+// 每一条都应当写得进去；写不进去时说出是哪一条、内容是什么。
+inline void RequireWritten(const Peer& peer, const SharedWorkspace::Outcome& outcome) {
+    if (outcome.rejected.empty()) return;
+    std::string text = "every item can be written:";
+    for (const auto& key : outcome.rejected) {
+        const auto& entry = peer.workspace.State().Items().at(key);
+        text += "\n  kind " + std::to_string(static_cast<int>(key.kind)) + " id " + (key.kind == ItemKind::Object ? Visible(key.id) : std::to_string(ItemStableId(key)))
+            + "\n  server " + (entry.server ? Visible(*entry.server) : "removed") + "\n  mine   " + (entry.doc ? Visible(*entry.doc) : "removed");
+    }
+    Require(false, text);
+}
+
+} // namespace CollabTest

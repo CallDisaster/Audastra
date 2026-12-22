@@ -1,0 +1,96 @@
+#pragma once
+
+#include "War3MapCore/Collab/FileBlocks.h"
+#include "War3MapCore/Collab/RoomProtocol.h"
+
+#include <deque>
+#include <map>
+#include <memory>
+
+namespace War3Map::Collab {
+
+// 房主那一侧的全部规则：谁在房间里、内容账本、聊天、在看哪里、发地图。只处理消息，不碰套接字和线程，
+// 所以能在测试里和几个模拟来宾直接对接。房主自己的编辑器也是一个连接，规则与来宾相同，只是不用等批准。
+class RoomHost final {
+public:
+    using Connection = std::uint64_t;
+    struct Outgoing { Connection to = 0; std::shared_ptr<const std::string> message; bool compress = true; };
+    // 界面要处理的事。
+    struct Request { Connection connection = 0; MemberProfile profile; std::string version; }; // 有人想加入
+    struct Base { // 房间对齐用的地图文件
+        MapFile map;
+        std::filesystem::path file; // 房间期间不会变的副本
+        std::string identities;     // 对应这份文件的编号表
+    };
+    static constexpr std::size_t kMaximumMembers = 32;
+
+    RoomHost(std::string roomKey, std::string version);
+    ~RoomHost();
+
+    // 开房：items 是房主现在的全部内容，base 是磁盘上的地图文件。chat 是以前留下的聊天记录。
+    void Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat = {});
+    // 房主存盘后换成新文件：之后加入的人要补的内容更少。signature 由调用方在后台算好。
+    void SetBase(Base base, std::shared_ptr<const FileSignature> signature);
+    void SetSignature(std::shared_ptr<const FileSignature> signature);
+
+    void Connected(Connection connection, bool own = false);
+    // 返回 false：这个连接发来了不合规则的内容，应当断开。
+    [[nodiscard]] bool Received(Connection connection, std::string_view message, std::int64_t nowMs);
+    void Disconnected(Connection connection, std::int64_t nowMs);
+    // 房主对加入请求的答复。
+    void Decide(Connection connection, bool accept, std::int64_t nowMs);
+    void Remove(std::uint32_t member, std::int64_t nowMs); // 请出房间，凭证作废
+    void Close();
+
+    [[nodiscard]] std::vector<Outgoing> TakeOutgoing() { return std::exchange(outgoing_, {}); }
+    [[nodiscard]] std::vector<Request> TakeRequests() { return std::exchange(requests_, {}); }
+    [[nodiscard]] std::vector<Connection> TakeDropped() { return std::exchange(dropped_, {}); } // 发完最后一条后断开
+    [[nodiscard]] std::vector<ChatEntry> TakeNewChat() { return std::exchange(newChat_, {}); }  // 供落盘
+    [[nodiscard]] const RoomLedger& Ledger() const noexcept { return ledger_; }
+    [[nodiscard]] const std::vector<ChatEntry>& Chat() const noexcept { return chat_; }
+    [[nodiscard]] std::vector<RoomMember> Members() const;
+    // 正在发文件的连接还想要更多数据：每次给出一小段，直到没有为止。调用方按发送缓冲的余量调用，不会一次塞满内存。
+    [[nodiscard]] std::optional<Outgoing> NextFileData(Connection connection);
+
+private:
+    struct FileFeed;
+    struct Member { RoomMember info; std::string token; Connection connection = 0; std::map<bool, MemberPresence> presence; };
+    struct Link {
+        bool own = false;
+        std::uint32_t member = 0;       // 0：还没进来
+        std::optional<HelloMessage> hello;
+        bool live = false;              // 已经拿过清单，之后的修改要逐条送
+        std::shared_ptr<FileFeed> feed; // 正在给他发的那份文件；房主换了新文件时这一份照样发完
+    };
+    template <class T> void Send(Connection to, const T& message, bool compress = true) {
+        outgoing_.push_back({to, std::make_shared<const std::string>(PackMessage(message)), compress});
+    }
+    template <class T> void Broadcast(const T& message, Connection except = 0, bool liveOnly = false);
+    void Admit(Connection connection, std::int64_t nowMs);
+    void Refuse(Connection connection, RefuseReason reason);
+    void Drop(Connection connection);
+    void Say(ChatEntry entry);
+    void SendMembers();
+    void Welcome(Connection connection, const Member& member, bool resumed);
+    [[nodiscard]] bool SendSnapshot(Connection connection, const std::string& sha256);
+    void SendFileInfo(Connection connection);
+    [[nodiscard]] Member* MemberOf(Connection connection);
+    [[nodiscard]] static bool Acceptable(const MemberProfile& profile);
+
+    std::string roomKey_, version_;
+    RoomLedger ledger_;
+    Base base_;
+    std::deque<std::pair<std::string, std::string>> identities_; // 最近几份文件的编号表：有人下载期间房主可能又存了盘
+    std::shared_ptr<const FileSignature> signature_;
+    std::vector<Connection> waitingForFile_;
+    std::map<std::uint32_t, Member> members_;
+    std::map<Connection, Link> links_;
+    std::vector<ChatEntry> chat_, newChat_;
+    std::vector<Outgoing> outgoing_;
+    std::vector<Request> requests_;
+    std::vector<Connection> dropped_;
+    std::uint32_t nextMember_ = 1;
+    bool open_ = false;
+};
+
+} // namespace War3Map::Collab

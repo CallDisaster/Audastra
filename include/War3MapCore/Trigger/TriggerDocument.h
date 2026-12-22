@@ -32,6 +32,8 @@ struct RawText {
 // 复用 WTG/WCT 的逐段解码：严格 UTF-8、GB18030，最后为保留字节的 Latin-1。
 // text 是展示用 UTF-8；originalBytes 和 encoding 用于未修改往返及原编码写回。
 [[nodiscard]] RawText DecodeSourceText(std::span<const std::byte> raw);
+// 编码已经由别处认定时按它解码；字节不符合该编码时为空。
+[[nodiscard]] std::optional<RawText> DecodeSourceText(std::span<const std::byte> raw, TextEncoding encoding);
 
 struct CategoryRecord {
     StableId id = 0;
@@ -121,6 +123,8 @@ public:
     std::vector<EcaNode> ecaNodes;
     std::vector<ArgumentNode> argumentNodes;
     WctHeader wct;
+    std::uint16_t idSeat = 0;  // 新建记录的编号分段：单机为 0，联机时每人一段，各自新建的编号互不相撞
+    std::uint64_t idFloor = 0; // 联机时本段里已经用过的计数：删掉的编号别人那里可能还在，不再分给新建的内容
 
 private:
     struct SourceSeal;

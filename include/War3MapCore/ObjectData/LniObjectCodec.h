@@ -87,6 +87,8 @@ public:
     [[nodiscard]] Status DeleteObject(
         const ObjectKey& object,
         const DeletionAuditToken& token);
+    // 联机时别人已经在他那边核对过引用的删除。本机发起的删除一律走 DeleteObject。
+    [[nodiscard]] Status RemoveSharedObject(const ObjectKey& object);
 
 private:
     friend class LniObjectCodec;

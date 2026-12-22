@@ -655,6 +655,30 @@ void WriteArgument(
 } // namespace
 
 RawText DecodeSourceText(std::span<const std::byte> raw) { return MakeRawText(raw); }
+std::optional<RawText> DecodeSourceText(std::span<const std::byte> raw, TextEncoding encoding) {
+    try {
+        std::string text;
+        switch (encoding) {
+        case TextEncoding::Utf8:
+        case TextEncoding::Utf8Bom:
+            text = WideToUtf8(BytesToWide(raw, CP_UTF8, MB_ERR_INVALID_CHARS));
+            break;
+        case TextEncoding::Gb18030:
+            text = WideToUtf8(BytesToWide(raw, 54936, MB_ERR_INVALID_CHARS));
+            break;
+        case TextEncoding::Latin1: {
+            std::wstring wide;
+            wide.reserve(raw.size());
+            for (const std::byte value : raw) wide.push_back(static_cast<wchar_t>(std::to_integer<unsigned char>(value)));
+            text = WideToUtf8(wide);
+            break;
+        }
+        }
+        return RawText{std::move(text), encoding, ByteVector(raw.begin(), raw.end())};
+    } catch (const std::runtime_error&) {
+        return std::nullopt;
+    }
+}
 RawText Detail::DecodeSourceText(std::span<const std::byte> raw) { return Trigger::DecodeSourceText(raw); }
 
 Result<std::vector<std::byte>> RawText::ToBytes() const {

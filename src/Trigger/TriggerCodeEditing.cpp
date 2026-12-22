@@ -650,6 +650,7 @@ Result<TriggerCodeEditPlan> TriggerCodeEditor::PrepareNewCustom(const TriggerDoc
         // 只复制目录、变量与触发器记录来分配名称和身份，不复制十万级 ECA/参数节点；
         // 节点里已用的生成身份用一个占位记录带入，保证新身份与全图不冲突。
         TriggerDocument probe;
+        probe.idSeat = document.idSeat;
         probe.categories = document.categories; probe.variables = document.variables; probe.triggers = document.triggers;
         if (const auto counter = detail::NextGeneratedCounter(document); counter > 1) {
             EcaNode marker; marker.id = detail::kGeneratedDomain | (counter - 1);

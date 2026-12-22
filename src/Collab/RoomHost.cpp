@@ -1,0 +1,341 @@
+#include "War3MapCore/Collab/RoomHost.h"
+
+#include <algorithm>
+#include <fstream>
+
+namespace War3Map::Collab {
+namespace {
+constexpr std::size_t kSnapshotItems = 16000; // 一条清单消息最多放这么多，别的消息不用等太久
+constexpr std::size_t kChatHistory = 2000;    // 给新来的人补发的聊天条数
+constexpr std::size_t kItemsBytes = 1024 * 1024;
+constexpr std::size_t kKeptIdentities = 8;
+
+std::string NewToken() {
+    std::string token(24, '\0');
+    FillRandom(token.data(), token.size());
+    return token;
+}
+bool KnownChannel(std::string_view channel) { return std::ranges::find(kRoomChannels, channel) != kRoomChannels.end(); }
+} // namespace
+
+struct RoomHost::FileFeed {
+    std::shared_ptr<const FileSignature> signature;
+    std::ifstream input;
+    std::deque<BlockRange> ranges;
+};
+
+RoomHost::RoomHost(std::string roomKey, std::string version) : roomKey_(std::move(roomKey)), version_(std::move(version)) {}
+RoomHost::~RoomHost() = default;
+
+void RoomHost::Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat) {
+    ledger_.Reset(std::move(items));
+    identities_.clear();
+    SetBase(std::move(base), nullptr);
+    chat_ = std::move(chat);
+    std::uint64_t number = 0;
+    for (auto& entry : chat_) entry.number = ++number;
+    open_ = true;
+}
+
+void RoomHost::SetBase(Base base, std::shared_ptr<const FileSignature> signature) {
+    base_ = std::move(base);
+    std::erase_if(identities_, [&](const auto& item) { return item.first == base_.map.sha256; });
+    identities_.emplace_back(base_.map.sha256, base_.identities);
+    if (identities_.size() > kKeptIdentities) identities_.pop_front();
+    signature_ = std::move(signature);
+    if (signature_) SetSignature(signature_);
+}
+
+void RoomHost::SetSignature(std::shared_ptr<const FileSignature> signature) {
+    signature_ = std::move(signature);
+    for (const auto connection : std::exchange(waitingForFile_, {})) SendFileInfo(connection);
+}
+
+template <class T> void RoomHost::Broadcast(const T& message, Connection except, bool liveOnly) {
+    const auto packed = std::make_shared<const std::string>(PackMessage(message));
+    for (const auto& [connection, link] : links_)
+        if (link.member && connection != except && (link.live || !liveOnly)) outgoing_.push_back({connection, packed, true});
+}
+
+RoomHost::Member* RoomHost::MemberOf(Connection connection) {
+    const auto link = links_.find(connection);
+    if (link == links_.end() || !link->second.member) return nullptr;
+    const auto member = members_.find(link->second.member);
+    return member == members_.end() ? nullptr : &member->second;
+}
+
+bool RoomHost::Acceptable(const MemberProfile& profile) {
+    return !profile.name.empty() && profile.name.size() <= MemberProfile::kMaximumName && profile.picture.size() <= MemberProfile::kMaximumPicture;
+}
+
+std::vector<RoomMember> RoomHost::Members() const {
+    std::vector<RoomMember> members;
+    for (const auto& [id, member] : members_) members.push_back(member.info);
+    return members;
+}
+
+void RoomHost::Connected(Connection connection, bool own) { links_[connection].own = own; }
+
+void RoomHost::Drop(Connection connection) {
+    const auto link = links_.find(connection);
+    if (link == links_.end()) return;
+    dropped_.push_back(connection);
+    links_.erase(link);
+    std::erase(waitingForFile_, connection);
+}
+
+void RoomHost::Disconnected(Connection connection, std::int64_t nowMs) {
+    auto* member = MemberOf(connection);
+    links_.erase(connection);
+    std::erase(waitingForFile_, connection);
+    std::erase_if(requests_, [&](const auto& request) { return request.connection == connection; });
+    if (!member) return;
+    member->connection = 0;
+    member->info.online = false;
+    member->presence.clear();
+    SendMembers();
+    Say({0, 0, false, member->info.profile.name, std::string(kRoomChannels[0]), "left", {}, nowMs});
+}
+
+void RoomHost::Refuse(Connection connection, RefuseReason reason) {
+    Send(connection, RefusedMessage{reason, version_});
+    Drop(connection);
+}
+
+void RoomHost::Decide(Connection connection, bool accept, std::int64_t nowMs) {
+    const auto link = links_.find(connection);
+    if (link == links_.end() || link->second.member || !link->second.hello) return; // 等答复时已经走了
+    if (accept) Admit(connection, nowMs); else Refuse(connection, RefuseReason::Declined);
+}
+
+void RoomHost::Admit(Connection connection, std::int64_t nowMs) {
+    auto& link = links_.at(connection);
+    const auto hello = *link.hello;
+    const auto known = std::ranges::find_if(members_, [&](const auto& item) { return !hello.token.empty() && item.second.token == hello.token; });
+    if (known == members_.end()) {
+        if (std::ranges::count_if(members_, [](const auto& item) { return item.second.info.online; }) >= static_cast<std::ptrdiff_t>(kMaximumMembers))
+            return Refuse(connection, RefuseReason::Full);
+    }
+    const auto id = known == members_.end() ? nextMember_++ : known->first;
+    auto& member = members_[id];
+    if (known == members_.end()) {
+        member.info.id = id;
+        member.info.color = id - 1;
+        member.info.host = link.own;
+        member.token = NewToken();
+    } else if (member.connection) {
+        Drop(member.connection); // 旧连接还没察觉已经断了
+    }
+    member.info.profile = hello.profile;
+    member.info.online = true;
+    member.connection = connection;
+    member.presence.clear();
+    link.member = id;
+
+    std::optional<std::vector<std::shared_ptr<const SharedChange>>> missed;
+    if (known != members_.end() && hello.sequence) missed = ledger_.Since(hello.sequence);
+    Welcome(connection, member, missed.has_value());
+    if (missed) {
+        link.live = true;
+        for (const auto& change : *missed) Send(connection, ChangeMessage{*change});
+    }
+    SendMembers();
+    const auto from = (std::max)(static_cast<std::size_t>((std::min<std::uint64_t>)(hello.chat, chat_.size())), chat_.size() - (std::min)(chat_.size(), kChatHistory));
+    if (from < chat_.size()) Send(connection, ChatMessage{std::vector(chat_.begin() + static_cast<std::ptrdiff_t>(from), chat_.end())});
+    for (const auto& [other, info] : members_)
+        for (const auto& [agent, presence] : info.presence) Send(connection, PresenceMessage{other, agent, presence});
+    Say({0, 0, false, hello.profile.name, std::string(kRoomChannels[0]), "joined", {}, nowMs});
+}
+
+void RoomHost::Welcome(Connection connection, const Member& member, bool resumed) {
+    Send(connection, WelcomeMessage{member.info.id, member.token, roomKey_, base_.map, resumed, ledger_.Sequence()});
+}
+
+void RoomHost::SendMembers() { Broadcast(MembersMessage{Members()}); }
+
+void RoomHost::Say(ChatEntry entry) {
+    entry.number = chat_.size() + 1;
+    chat_.push_back(entry);
+    newChat_.push_back(entry);
+    Broadcast(ChatMessage{{std::move(entry)}});
+}
+
+void RoomHost::Remove(std::uint32_t id, std::int64_t nowMs) {
+    const auto member = members_.find(id);
+    if (member == members_.end() || member->second.info.host) return;
+    member->second.token = NewToken(); // 旧凭证作废，再来要重新等批准
+    if (const auto connection = member->second.connection) {
+        Send(connection, ClosedMessage{});
+        Disconnected(connection, nowMs);
+        dropped_.push_back(connection);
+    }
+}
+
+void RoomHost::Close() {
+    for (const auto& [connection, link] : links_) if (!link.own) { Send(connection, ClosedMessage{}); dropped_.push_back(connection); }
+    links_.clear();
+    open_ = false;
+}
+
+bool RoomHost::SendSnapshot(Connection connection, const std::string& sha256) {
+    SnapshotMessage part;
+    part.sequence = ledger_.Sequence();
+    if (!sha256.empty()) {
+        const auto table = std::ranges::find(identities_, sha256, [](const auto& item) { return item.first; });
+        if (table == identities_.end()) return false;
+        part.identities = table->second;
+    }
+    for (const auto& [key, entry] : ledger_.Items()) {
+        if (part.items.size() == kSnapshotItems) {
+            part.last = false;
+            Send(connection, part);
+            part.items.clear(); part.identities.clear(); part.last = true;
+        }
+        part.items.push_back({key, entry.version, entry.value != nullptr, entry.value ? DigestOf(*entry.value) : ItemDigest{}});
+    }
+    Send(connection, part);
+    links_.at(connection).live = true;
+    return true;
+}
+
+void RoomHost::SendFileInfo(Connection connection) {
+    const auto link = links_.find(connection);
+    if (link == links_.end()) return;
+    if (!signature_) { waitingForFile_.push_back(connection); return; }
+    auto feed = std::make_shared<FileFeed>();
+    feed->signature = signature_;
+    feed->input.open(base_.file, std::ios::binary);
+    link->second.feed = std::move(feed);
+    Send(connection, FileInfoMessage{base_.map, signature_->blockSize, signature_->EncodeBlocks()});
+}
+
+std::optional<RoomHost::Outgoing> RoomHost::NextFileData(Connection connection) {
+    const auto link = links_.find(connection);
+    if (link == links_.end() || !link->second.feed) return std::nullopt;
+    auto& feed = *link->second.feed;
+    if (feed.ranges.empty()) return std::nullopt;
+    auto& range = feed.ranges.front();
+    FileDataMessage message{feed.signature->sha256, range.first, {}};
+    message.bytes.resize(feed.signature->BlockBytes(range.first));
+    feed.input.clear();
+    feed.input.seekg(static_cast<std::streamoff>(static_cast<std::uint64_t>(range.first) * feed.signature->blockSize));
+    if (!feed.input.read(message.bytes.data(), static_cast<std::streamsize>(message.bytes.size()))) { // 副本被人动过
+        link->second.feed.reset();
+        Send(connection, ClosedMessage{});
+        Drop(connection);
+        return std::nullopt;
+    }
+    ++range.first;
+    if (!--range.count) feed.ranges.pop_front();
+    return Outgoing{connection, std::make_shared<const std::string>(PackMessage(message)), false}; // 地图本身已经压缩过
+}
+
+bool RoomHost::Received(Connection connection, std::string_view bytes, std::int64_t nowMs) {
+    const auto found = links_.find(connection);
+    const auto type = MessageType(bytes);
+    if (found == links_.end()) return true; // 已经在断开的连接
+    if (!type) return false;
+    auto& link = found->second;
+
+    if (*type == RoomMessage::Hello) {
+        auto hello = UnpackMessage<HelloMessage>(bytes);
+        // 版本不同时后面的字段可能对不上，只认协议号。
+        MessageReader head{ItemReader(bytes.substr(1))};
+        std::uint32_t protocol = 0;
+        head(protocol);
+        if (link.member || link.hello || !head.in.Ok()) return false;
+        if (protocol != kRoomProtocol) { Refuse(connection, RefuseReason::Protocol); return true; }
+        if (!hello || !Acceptable(hello->profile)) return false;
+        if (!open_) { Refuse(connection, RefuseReason::NotReady); return true; }
+        link.hello = std::move(hello);
+        const bool known = !link.hello->token.empty()
+            && std::ranges::any_of(members_, [&](const auto& item) { return item.second.token == link.hello->token; });
+        if (link.own || known) { Admit(connection, nowMs); return true; }
+        requests_.push_back({connection, link.hello->profile, link.hello->version});
+        Send(connection, WaitingMessage{});
+        return true;
+    }
+    auto* member = MemberOf(connection);
+    if (!member) return *type == RoomMessage::Leave;
+
+    switch (*type) {
+    case RoomMessage::Submit: {
+        auto message = UnpackMessage<SubmitMessage>(bytes);
+        if (!message || !link.live) return false;
+        auto& change = message->change;
+        for (const auto& write : change.writes) if (!ReadableItem(write.key, write.value)) return false;
+        change.member = link.member;
+        const auto number = change.clientNumber;
+        const auto outcome = ledger_.Submit(std::move(change));
+        if (!outcome.accepted) { Send(connection, StaleMessage{number}); return true; }
+        Send(connection, AcceptedMessage{number, outcome.sequence});
+        Broadcast(ChangeMessage{*ledger_.Latest()}, connection, true);
+        return true;
+    }
+    case RoomMessage::Say: {
+        auto message = UnpackMessage<SayMessage>(bytes);
+        if (!message || !KnownChannel(message->channel) || message->text.size() > ChatEntry::kMaximumText
+            || message->cards.size() > ChatEntry::kMaximumCards || (message->text.empty() && message->cards.empty())) return false;
+        Say({0, link.member, message->agent, member->info.profile.name, std::move(message->channel), std::move(message->text), std::move(message->cards), nowMs});
+        return true;
+    }
+    case RoomMessage::SetPresence: {
+        auto message = UnpackMessage<SetPresenceMessage>(bytes);
+        if (!message) return false;
+        member->presence[message->agent] = message->presence;
+        Broadcast(PresenceMessage{link.member, message->agent, std::move(message->presence)}, connection);
+        return true;
+    }
+    case RoomMessage::SetProfile: {
+        auto message = UnpackMessage<SetProfileMessage>(bytes);
+        if (!message || !Acceptable(message->profile)) return false;
+        member->info.profile = std::move(message->profile);
+        SendMembers();
+        return true;
+    }
+    case RoomMessage::WantFile:
+        if (!UnpackMessage<WantFileMessage>(bytes)) return false;
+        SendFileInfo(connection);
+        return true;
+    case RoomMessage::WantBlocks: {
+        auto message = UnpackMessage<WantBlocksMessage>(bytes);
+        if (!message || !link.feed) return false;
+        if (message->sha256 != link.feed->signature->sha256) { SendFileInfo(connection); return true; }
+        const auto blocks = link.feed->signature->blocks.size();
+        for (const auto& range : message->ranges) {
+            if (!range.count || range.first >= blocks || range.count > blocks - range.first) return false;
+            link.feed->ranges.push_back(range);
+        }
+        return true;
+    }
+    case RoomMessage::WantSnapshot: {
+        const auto message = UnpackMessage<WantSnapshotMessage>(bytes);
+        if (!message) return false;
+        // 他手里的文件太旧，编号表已经不在了：告诉他现在的文件，重新取一次。
+        if (!SendSnapshot(connection, message->sha256)) Welcome(connection, *member, false);
+        return true;
+    }
+    case RoomMessage::WantItems: {
+        auto message = UnpackMessage<WantItemsMessage>(bytes);
+        if (!message) return false;
+        ItemsMessage part;
+        std::size_t size = 0;
+        for (auto& key : message->keys) {
+            const auto item = ledger_.Items().find(key);
+            if (item == ledger_.Items().end()) return false; // 清单里没有的编号
+            size += 64 + (item->second.value ? item->second.value->size() : 0);
+            part.items.push_back({std::move(key), item->second.version, item->second.value});
+            if (size >= kItemsBytes) { Send(connection, part); part.items.clear(); size = 0; }
+        }
+        if (!part.items.empty()) Send(connection, part);
+        return true;
+    }
+    case RoomMessage::Leave:
+        Disconnected(connection, nowMs);
+        dropped_.push_back(connection);
+        return true;
+    default: return false;
+    }
+}
+
+} // namespace War3Map::Collab

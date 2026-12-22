@@ -1,0 +1,148 @@
+#pragma once
+
+#include "War3MapCore/Types.h"
+
+#include <compare>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// 联机编辑的共享内容：地图拆成一条条带编号的条目（一个触发器、一个变量、一个物体……），
+// 每次修改是“哪几条变成了什么”。房主只按先后排队，不需要懂内容；合并在提出修改的那台电脑上做。
+namespace War3Map::Collab {
+
+enum class ItemKind : std::uint8_t {
+    TriggerGlobals = 1, // 地图头注释与自定义代码
+    Category = 2,
+    Variable = 3,
+    Trigger = 4,
+    Object = 5,
+};
+
+struct ItemKey {
+    ItemKind kind = ItemKind::Trigger;
+    std::string id; // 触发器类按 8 字节稳定编号，物体按“类别 + 编号”
+    auto operator<=>(const ItemKey&) const = default;
+};
+[[nodiscard]] ItemKey MakeItemKey(ItemKind kind, StableId id);
+[[nodiscard]] StableId ItemStableId(const ItemKey& key) noexcept;
+
+// 条目内容不可变，多处共用；空指针表示这一条不存在（没建过或已删除）。
+using ItemValue = std::shared_ptr<const std::string>;
+[[nodiscard]] ItemValue MakeItemValue(std::string bytes);
+[[nodiscard]] bool SameValue(const ItemValue& left, const ItemValue& right) noexcept;
+
+struct ItemWrite {
+    ItemKey key;
+    std::uint64_t baseVersion = 0; // 修改所依据的版本；0 表示依据“从来没有过”
+    ItemValue value;
+};
+// 一次修改：要么整份生效，要么整份不生效。
+struct SharedChange {
+    std::uint64_t sequence = 0;     // 房主排的顺序，从 1 起
+    std::uint32_t member = 0;
+    std::uint64_t clientNumber = 0; // 提出者自己的编号，用来对上回执
+    std::int64_t timeMs = 0;
+    std::string label;              // 给人看的动作名，例如“修改参数”
+    std::vector<ItemWrite> writes;
+};
+
+// 房主保存的那份：只比版本、排顺序。依据的版本已经旧了就整份退回，由提出者并入新内容后重发。
+class RoomLedger final {
+public:
+    struct Entry { ItemValue value; std::uint64_t version = 0; std::uint32_t member = 0; };
+    struct Outcome { bool accepted = false; std::uint64_t sequence = 0; };
+
+    void Reset(std::map<ItemKey, ItemValue> items, std::uint64_t sequence = 1);
+    [[nodiscard]] Outcome Submit(SharedChange change);
+    [[nodiscard]] const std::map<ItemKey, Entry>& Items() const noexcept { return items_; }
+    [[nodiscard]] std::uint64_t Sequence() const noexcept { return sequence_; }
+    [[nodiscard]] std::shared_ptr<const SharedChange> Latest() const { return journal_.empty() ? nullptr : journal_.back(); }
+    // sequence 之后的全部修改；记录已经不够长时为空，改用逐条对照补齐。
+    [[nodiscard]] std::optional<std::vector<std::shared_ptr<const SharedChange>>> Since(std::uint64_t sequence) const;
+
+    static constexpr std::size_t kMaximumJournalBytes = 64u * 1024u * 1024u;
+
+private:
+    std::map<ItemKey, Entry> items_;
+    std::deque<std::shared_ptr<const SharedChange>> journal_;
+    std::size_t journalBytes_ = 0;
+    std::uint64_t sequence_ = 0, firstSequence_ = 0;
+};
+
+// 合并时两边改了同一处：先到的生效，这里记下没有生效的那一份，由界面交给作者挑。
+struct MergeConflict {
+    ItemKey key;
+    StableId node = 0;        // 触发器里的条件/动作；0 表示这一条自己的属性
+    std::string field;        // 稳定的字段名，界面据此写中文
+    std::string mine, theirs; // 可读内容；太长或不是文字时为空
+};
+struct MergedItem {
+    ItemValue value;
+    std::vector<MergeConflict> conflicts;
+    ItemValue mineWins; // 冲突处改以本机为准时的内容；“用我的”就是把 value 改成它
+};
+// base 是两边共同的起点，theirs 是房主认可的内容，mine 是本机内容。只有一边改过时直接取那一边。
+[[nodiscard]] MergedItem MergeItems(const ItemKey& key, const ItemValue& base, const ItemValue& theirs, const ItemValue& mine);
+// 编号与内容都合规、本版本读得懂。房主收下修改前逐条检查，坏内容进不了账本。
+[[nodiscard]] bool ReadableItem(const ItemKey& key, const ItemValue& value);
+
+// 一台电脑上的共享状态。每条记三份内容：server 是房主认可的，base 是本机文档已经并入的，doc 是本机文档现在的。
+// doc 与 base 不同就是还没发出去的本机修改；base 与 server 不同就是还没并进文档的别人的修改。
+class SharedState final {
+public:
+    struct Entry { ItemValue server, base, doc; std::uint64_t version = 0; };
+    struct LocalEdit { ItemKey key; ItemValue before, after; };
+    struct Incoming { ItemKey key; ItemValue base, server, doc; };
+
+    // 开始或加入：server 与 base 不同的条目之后按“别人的修改”并进文档。
+    void Reset(std::map<ItemKey, Entry> items, std::uint64_t sequence, std::uint32_t member);
+    [[nodiscard]] std::uint32_t Member() const noexcept { return member_; }
+    [[nodiscard]] std::uint64_t Sequence() const noexcept { return sequence_; }
+    [[nodiscard]] const std::map<ItemKey, Entry>& Items() const noexcept { return items_; }
+
+    void RecordLocal(std::span<const LocalEdit> edits);
+    // 上一份没有回执前不发下一份，期间的修改自然并成一份；有别人的修改还没并进文档时也先不发。
+    [[nodiscard]] std::optional<SharedChange> TakeOutgoing(std::string label, std::int64_t timeMs);
+    void OnAccepted(std::uint64_t clientNumber, std::uint64_t sequence);
+    void OnStale(std::uint64_t clientNumber);
+    // 只接受紧接着的下一份；顺序断了返回 false，由会话重新对照。
+    [[nodiscard]] bool OnRemote(const SharedChange& change);
+
+    [[nodiscard]] bool HasIncoming() const noexcept { return !incoming_.empty(); }
+    [[nodiscard]] std::vector<Incoming> IncomingItems() const;
+    // 这一条已经按 server 合并并写进文档，文档里现在是 doc。
+    void CommitIncoming(const ItemKey& key, const ItemValue& server, ItemValue doc);
+
+    [[nodiscard]] bool HasUnsent() const noexcept { return !dirty_.empty() || inflight_.has_value(); }
+    [[nodiscard]] bool Waiting() const noexcept { return inflight_.has_value(); }
+    [[nodiscard]] std::uint64_t WaitingNumber() const noexcept { return inflight_ ? inflight_->clientNumber : 0; }
+    // 断线后回到“没有在等回执”；没有确认的内容仍算本机修改，重新连上后再发。
+    void DropInflight();
+    // 断线太久、修改记录补不齐时，直接告知这一条在房间里的现状；全部告知后用 SetSequence 接上顺序。
+    void CatchUp(const ItemKey& key, ItemValue server, std::uint64_t version);
+    void SetSequence(std::uint64_t sequence) noexcept { sequence_ = sequence; }
+
+private:
+    void UpdateDirty(const ItemKey& key, const Entry& entry);
+    std::map<ItemKey, Entry> items_;
+    std::set<ItemKey> dirty_, incoming_;
+    std::optional<SharedChange> inflight_;
+    std::uint64_t sequence_ = 0, nextClientNumber_ = 1;
+    std::uint32_t member_ = 0;
+};
+
+// 先后顺序用可以无限插入的文本键表示：两台电脑各自插入时不需要重排别的条目。空的 low/high 表示最前/最后。
+[[nodiscard]] std::string OrderBetween(std::string_view low, std::string_view high);
+// 按当前顺序给每一项配键：已有键而且顺序没变的保持不动，新来的和挪动过的配新键。
+struct OrderedItem { StableId id = 0; std::string key; };
+void AssignOrder(std::vector<OrderedItem>& items);
+
+} // namespace War3Map::Collab

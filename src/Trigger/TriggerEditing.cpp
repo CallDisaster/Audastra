@@ -7,6 +7,7 @@
 #include "War3MapCore/Trigger/TriggerTypes.h"
 
 #include "TriggerIdAllocation.h"
+#include "TriggerNodeStorage.h"
 #include "TriggerCodeAuditBlocks.h"
 #include "TriggerRenameEvidence.h"
 
@@ -22,6 +23,8 @@ namespace War3Map::Trigger {
 namespace {
 
 using detail::AllocateId;
+using detail::CompactNodes;
+using detail::MarkSubtreeNodes;
 using detail::NewTextEncoding;
 using detail::NextGeneratedCounter;
 
@@ -850,47 +853,6 @@ Status TriggerDocumentEditor::ConvertToCustomText(TriggerDocument& document, Sta
 
 namespace {
 
-// 闭包标记子树涉及的全部 ECA/参数节点
-//（ECA→children/arguments；参数→callEca 嵌套调用 ECA / indexArgument 参数）。
-void MarkSubtreeNodes(
-    const TriggerDocument& document,
-    std::span<const std::uint32_t> roots,
-    std::vector<char>& removedEca,
-    std::vector<char>& removedArg) {
-    std::vector<std::uint32_t> pendingEcas(roots.begin(), roots.end());
-    std::vector<std::uint32_t> pendingArgs;
-    while (!pendingEcas.empty() || !pendingArgs.empty()) {
-        while (!pendingEcas.empty()) {
-            const std::uint32_t index = pendingEcas.back();
-            pendingEcas.pop_back();
-            if (index >= document.ecaNodes.size() || removedEca[index]) {
-                continue;
-            }
-            removedEca[index] = 1;
-            const EcaNode& node = document.ecaNodes[index];
-            pendingEcas.insert(
-                pendingEcas.end(), node.children.begin(), node.children.end());
-            pendingArgs.insert(
-                pendingArgs.end(), node.arguments.begin(), node.arguments.end());
-        }
-        while (!pendingArgs.empty()) {
-            const std::uint32_t index = pendingArgs.back();
-            pendingArgs.pop_back();
-            if (index >= document.argumentNodes.size() || removedArg[index]) {
-                continue;
-            }
-            removedArg[index] = 1;
-            const ArgumentNode& argument = document.argumentNodes[index];
-            if (argument.callEca.has_value()) {
-                pendingEcas.push_back(*argument.callEca);
-            }
-            if (argument.indexArgument.has_value()) {
-                pendingArgs.push_back(*argument.indexArgument);
-            }
-        }
-    }
-}
-
 // 快照被标记的节点（按旧索引升序，撤销时按同一顺序补回）。
 void SnapshotRemovedNodes(
     const TriggerDocument& document,
@@ -911,72 +873,6 @@ void SnapshotRemovedNodes(
             arguments.push_back(document.argumentNodes[i]);
             argumentOldIndices.push_back(static_cast<std::uint32_t>(i));
         }
-    }
-}
-
-// 压实：原地前移保留节点 + 重写全部保留引用（触发器根/children/arguments/
-// callEca/indexArgument），文档保持无孤儿。大图上逐节点重建子表的分配是主要开销，故全部原地完成。
-void CompactNodes(
-    TriggerDocument& document,
-    const std::vector<char>& removedEca,
-    const std::vector<char>& removedArg) {
-    std::vector<std::uint32_t> ecaRemap(document.ecaNodes.size(), kInvalidNodeIndex);
-    std::size_t keptEcas = 0;
-    for (std::size_t i = 0; i < document.ecaNodes.size(); ++i) {
-        if (removedEca[i]) {
-            continue;
-        }
-        ecaRemap[i] = static_cast<std::uint32_t>(keptEcas);
-        if (keptEcas != i) document.ecaNodes[keptEcas] = std::move(document.ecaNodes[i]);
-        ++keptEcas;
-    }
-    document.ecaNodes.erase(document.ecaNodes.begin() + static_cast<std::ptrdiff_t>(keptEcas), document.ecaNodes.end());
-    std::vector<std::uint32_t> argRemap(document.argumentNodes.size(), kInvalidNodeIndex);
-    std::size_t keptArgs = 0;
-    for (std::size_t i = 0; i < document.argumentNodes.size(); ++i) {
-        if (removedArg[i]) {
-            continue;
-        }
-        argRemap[i] = static_cast<std::uint32_t>(keptArgs);
-        if (keptArgs != i) document.argumentNodes[keptArgs] = std::move(document.argumentNodes[i]);
-        ++keptArgs;
-    }
-    document.argumentNodes.erase(
-        document.argumentNodes.begin() + static_cast<std::ptrdiff_t>(keptArgs), document.argumentNodes.end());
-    const auto remapList = [](
-        std::vector<std::uint32_t>& list,
-        const std::vector<std::uint32_t>& remap) {
-        auto out = list.begin();
-        for (const std::uint32_t slot : list) {
-            if (slot < remap.size() && remap[slot] != kInvalidNodeIndex) {
-                *out++ = remap[slot];
-            }
-            // 指向已删除子树的槽位（仅摘除点）由调用方先行摘除；其余视为损坏丢弃。
-        }
-        list.erase(out, list.end());
-    };
-    for (auto& node : document.ecaNodes) {
-        remapList(node.children, ecaRemap);
-        remapList(node.arguments, argRemap);
-    }
-    for (auto& argument : document.argumentNodes) {
-        if (argument.callEca.has_value()) {
-            const std::uint32_t slot = *argument.callEca;
-            argument.callEca =
-                (slot < ecaRemap.size() && ecaRemap[slot] != kInvalidNodeIndex)
-                ? std::optional<std::uint32_t>(ecaRemap[slot])
-                : std::nullopt;
-        }
-        if (argument.indexArgument.has_value()) {
-            const std::uint32_t slot = *argument.indexArgument;
-            argument.indexArgument =
-                (slot < argRemap.size() && argRemap[slot] != kInvalidNodeIndex)
-                ? std::optional<std::uint32_t>(argRemap[slot])
-                : std::nullopt;
-        }
-    }
-    for (auto& trigger : document.triggers) {
-        remapList(trigger.ecas, ecaRemap);
     }
 }
 
@@ -1617,13 +1513,10 @@ Status TriggerDocumentEditor::AddVariable(
         }
     }
     VariableRecord var;
-    // 简单稳定 ID：基于名称的 FNV-1a 哈希。
-    std::uint64_t hash = 14695981039346656037ull;
-    for (const char c : name) {
-        hash ^= static_cast<std::uint64_t>(static_cast<unsigned char>(c));
-        hash *= 1099511628211ull;
-    }
-    var.id = hash;
+    // 不能按名称算编号：变量改名后再用旧名新建一个，两个变量会同号，地图存不了。
+    std::uint64_t counter = NextGeneratedCounter(document);
+    var.id = AllocateId(counter);
+    if (var.id == 0) return Status::Failure("Trigger", "var-id-exhausted", "生成变量编号空间已耗尽。");
     var.name.text = std::string(name);
     var.typeName.text = std::string(typeName);
     var.isArray = isArray ? 1 : 0;

@@ -48,6 +48,7 @@ add_library(War3MapTrigger STATIC
     TriggerDirectory.cpp
     TriggerSelection.cpp
     TriggerEcaMove.cpp
+    TriggerNodeReplacement.cpp
     TriggerBlocks.cpp
     TriggerEditing.cpp
     TriggerCodeAuditBlocks.cpp

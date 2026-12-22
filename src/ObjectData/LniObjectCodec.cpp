@@ -1056,7 +1056,20 @@ Status LniObjectDocument::DeleteObject(
             "lni-delete-token-mismatch",
             "删除令牌未绑定当前对象和当前文档版本，必须重新完成引用审计。");
     }
+    if (FindObject(object) && std::any_of(cloneSources_.begin(), cloneSources_.end(), [&](const auto& source) {
+        return source.sourceRawcode == object.rawcode;
+    })) {
+        return Status::Failure(std::string(kSubsystem), "lni-clone-source-in-use",
+            "对象仍被本次事务的克隆来源链使用，未丢弃 native 类型来源。");
+    }
+    return RemoveSharedObject(object);
+}
 
+Status LniObjectDocument::RemoveSharedObject(const ObjectKey& object) {
+    Status editable = RequireEditable("删除");
+    if (!editable.Succeeded()) {
+        return editable;
+    }
     const auto objectIterator = std::find_if(
         objects_.begin(),
         objects_.end(),
@@ -1069,12 +1082,17 @@ Status LniObjectDocument::DeleteObject(
             "lni-object-not-found",
             "目标对象不存在。");
     }
-    if (std::any_of(cloneSources_.begin(), cloneSources_.end(), [&](const auto& source) {
-        return source.sourceRawcode == object.rawcode;
-    })) {
-        return Status::Failure(std::string(kSubsystem), "lni-clone-source-in-use",
-            "对象仍被本次事务的克隆来源链使用，未丢弃 native 类型来源。");
+    // 从它复制出来的物体：它自己也是复制来的就接到上一级来源，否则改按普通新建物体保存（字段在复制时已经齐全）。
+    const auto own = std::find_if(cloneSources_.begin(), cloneSources_.end(), [&](const auto& source) { return source.newRawcode == object.rawcode; });
+    const auto upstream = own == cloneSources_.end() ? std::nullopt : std::optional(own->sourceRawcode);
+    for (auto& source : cloneSources_) {
+        if (source.sourceRawcode != object.rawcode) continue;
+        if (upstream) { source.sourceRawcode = *upstream; continue; }
+        MarkCreated(source.newRawcode);
+        if (const auto* copy = FindObject({type_, source.newRawcode}))
+            for (const auto& field : copy->modifications) MarkAppearanceFieldEdited(source.newRawcode, field.key);
     }
+    if (!upstream) std::erase_if(cloneSources_, [&](const auto& source) { return source.sourceRawcode == object.rawcode; });
 
     const std::size_t start = objectIterator->sectionLine;
     std::size_t end = lines_.size();

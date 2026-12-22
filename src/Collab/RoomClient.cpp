@@ -1,0 +1,302 @@
+#include "War3MapCore/Collab/RoomClient.h"
+
+#include <algorithm>
+
+namespace War3Map::Collab {
+namespace {
+constexpr std::size_t kWantedPerMessage = 20000;
+}
+
+void RoomClient::Connected() {
+    if (stage_ == Stage::Ended) return;
+    HelloMessage hello;
+    hello.version = version_;
+    hello.profile = profile_;
+    hello.token = welcome_.token;
+    hello.sequence = entered_ ? workspace_->State().Sequence() : 0;
+    hello.chat = chat_.size();
+    Send(hello);
+}
+
+void RoomClient::Disconnected() {
+    if (stage_ == Stage::Ended) return;
+    outgoing_.clear();
+    snapshot_.reset(); wanted_.clear(); queued_.clear(); room_.clear(); local_.clear();
+    resumeUntil_.reset();
+    if (!presences_.empty()) { presences_.clear(); news_.presence = true; }
+    for (auto& [id, member] : members_) member.online = false;
+    news_.members = true;
+    SetStage(entered_ ? Stage::Lost : Stage::Greeting);
+}
+
+void RoomClient::Leave() {
+    if (stage_ == Stage::Ended) return;
+    Send(LeaveMessage{});
+    End(EndReason::Left);
+}
+
+void RoomClient::SetPresence(bool agent, const MemberPresence& presence) {
+    ownPresence_[agent] = presence;
+    if (stage_ == Stage::Live) Send(SetPresenceMessage{agent, presence});
+}
+
+void RoomClient::SetProfile(MemberProfile profile) {
+    profile_ = std::move(profile);
+    if (welcome_.member && stage_ != Stage::Lost && stage_ != Stage::Ended) Send(SetProfileMessage{profile_});
+}
+
+void RoomClient::MapReady(SharedWorkspace& workspace, std::string openedSha256, Prepare prepare) {
+    if (stage_ != Stage::Opening) return;
+    workspace_ = &workspace;
+    opened_ = std::move(openedSha256);
+    prepare_ = std::move(prepare);
+    SetStage(Stage::Comparing);
+    Send(WantSnapshotMessage{opened_});
+}
+
+bool RoomClient::Flush(std::string label, std::int64_t nowMs) {
+    if (stage_ != Stage::Live || resumeUntil_) return false;
+    auto change = workspace_->State().TakeOutgoing(std::move(label), nowMs);
+    if (!change) return false;
+    Send(SubmitMessage{std::move(*change)});
+    return true;
+}
+
+void RoomClient::AfterResume() {
+    if (!resumeUntil_ || workspace_->State().Sequence() < *resumeUntil_) return;
+    resumeUntil_.reset();
+    workspace_->State().DropInflight(); // 补发完了仍没有回执，说明断线时没送到
+    for (const auto& [agent, presence] : ownPresence_) Send(SetPresenceMessage{agent, presence});
+}
+
+bool RoomClient::OnChange(const SharedChange& change) {
+    if (stage_ == Stage::Comparing) { queued_.push_back(change); return true; }
+    if (stage_ != Stage::Live) return false;
+    auto& state = workspace_->State();
+    news_.items = true;
+    // 断线前发出、没等到回执的那一份，房间里其实已经收下了。
+    if (change.member == state.Member() && change.clientNumber == state.WaitingNumber() && change.sequence == state.Sequence() + 1)
+        state.OnAccepted(change.clientNumber, change.sequence);
+    else if (!state.OnRemote(change)) return false;
+    AfterResume();
+    return true;
+}
+
+bool RoomClient::OnSnapshot(SnapshotMessage message) {
+    if (stage_ != Stage::Comparing) return false;
+    if (!snapshot_) snapshot_ = std::move(message);
+    else {
+        if (message.sequence != snapshot_->sequence || snapshot_->last) return false;
+        std::ranges::move(message.items, std::back_inserter(snapshot_->items));
+        snapshot_->last = message.last;
+    }
+    if (!snapshot_->last) return true;
+    Compare();
+    return true;
+}
+
+void RoomClient::Compare() {
+    if (!entered_) {
+        auto prepared = prepare_(snapshot_->identities);
+        if (!prepared.Succeeded()) {
+            failure_ = prepared.diagnostics.empty() ? std::string{} : prepared.diagnostics.front().message;
+            Send(LeaveMessage{});
+            return End(EndReason::Mismatch);
+        }
+        local_ = std::move(*prepared.value);
+    }
+    for (const auto& header : snapshot_->items) {
+        ItemValue known;
+        if (entered_) {
+            const auto found = workspace_->State().Items().find(header.key);
+            if (found != workspace_->State().Items().end()) {
+                if (found->second.version == header.version) continue;
+                known = found->second.server;
+            }
+        } else if (const auto found = local_.find(header.key); found != local_.end()) known = found->second;
+        if (!header.present) room_[header.key] = {nullptr, header.version};
+        else if (known && DigestOf(*known) == header.digest) room_[header.key] = {std::move(known), header.version};
+        else wanted_.insert(header.key);
+    }
+    WantItemsMessage want;
+    for (const auto& key : wanted_) {
+        want.keys.push_back(key);
+        if (want.keys.size() == kWantedPerMessage) { Send(want); want.keys.clear(); }
+    }
+    if (!want.keys.empty()) Send(want);
+    if (wanted_.empty()) (void)FinishCompare();
+}
+
+bool RoomClient::OnItems(ItemsMessage message) {
+    if (stage_ != Stage::Comparing || !snapshot_ || !snapshot_->last) return false;
+    for (auto& item : message.items) {
+        if (!wanted_.erase(item.key) || (item.value && !ReadableItem(item.key, item.value))) return false;
+        room_[std::move(item.key)] = {std::move(item.value), item.version};
+    }
+    return !wanted_.empty() || FinishCompare();
+}
+
+bool RoomClient::FinishCompare() {
+    const auto sequence = snapshot_->sequence;
+    if (entered_) {
+        auto& state = workspace_->State();
+        for (auto& [key, item] : room_) state.CatchUp(key, std::move(item.value), item.version);
+        state.SetSequence(sequence);
+        state.DropInflight();
+    } else {
+        workspace_->Enter(local_, room_, sequence, welcome_.member);
+        entered_ = true;
+    }
+    snapshot_.reset(); local_.clear(); room_.clear();
+    news_.items = true;
+    SetStage(Stage::Live);
+    for (const auto& change : std::exchange(queued_, {})) if (!OnChange(change)) return false;
+    for (const auto& [agent, presence] : ownPresence_) Send(SetPresenceMessage{agent, presence});
+    return true;
+}
+
+bool RoomClient::Received(std::string_view bytes) {
+    const auto type = MessageType(bytes);
+    if (!type) return false;
+    if (stage_ == Stage::Ended) return true;
+    switch (*type) {
+    case RoomMessage::Waiting:
+        if (stage_ != Stage::Greeting) return false;
+        SetStage(Stage::Waiting);
+        return true;
+    case RoomMessage::Refused: {
+        const auto message = UnpackMessage<RefusedMessage>(bytes);
+        if (!message) return false;
+        hostVersion_ = message->version;
+        End(message->reason == RefuseReason::Protocol ? EndReason::Version : message->reason == RefuseReason::Full ? EndReason::Full
+            : message->reason == RefuseReason::NotReady ? EndReason::NotReady : EndReason::Declined);
+        return true;
+    }
+    case RoomMessage::Welcome: {
+        auto message = UnpackMessage<WelcomeMessage>(bytes);
+        if (!message || !message->member || (message->resumed && !entered_)) return false;
+        welcome_ = std::move(*message);
+        if (welcome_.resumed) {
+            resumeUntil_ = welcome_.sequence;
+            SetStage(Stage::Live);
+            AfterResume();
+        } else if (entered_) { // 缺的修改太多，逐条对照
+            SetStage(Stage::Comparing);
+            Send(WantSnapshotMessage{});
+        } else {
+            stage_ = Stage::Opening; // 也可能是让本机重新取一次地图，所以总要通知
+            news_.stage = true;
+        }
+        return true;
+    }
+    case RoomMessage::Snapshot: {
+        auto message = UnpackMessage<SnapshotMessage>(bytes);
+        return message && OnSnapshot(std::move(*message));
+    }
+    case RoomMessage::Items: {
+        auto message = UnpackMessage<ItemsMessage>(bytes);
+        return message && OnItems(std::move(*message));
+    }
+    case RoomMessage::Change: {
+        const auto message = UnpackMessage<ChangeMessage>(bytes);
+        return message && OnChange(message->change);
+    }
+    case RoomMessage::Accepted: {
+        const auto message = UnpackMessage<AcceptedMessage>(bytes);
+        if (!message || stage_ != Stage::Live) return false;
+        workspace_->State().OnAccepted(message->clientNumber, message->sequence);
+        news_.items = true;
+        return true;
+    }
+    case RoomMessage::Stale: {
+        const auto message = UnpackMessage<StaleMessage>(bytes);
+        if (!message || stage_ != Stage::Live) return false;
+        workspace_->State().OnStale(message->clientNumber);
+        news_.items = true;
+        return true;
+    }
+    case RoomMessage::Members: {
+        auto message = UnpackMessage<MembersMessage>(bytes);
+        if (!message) return false;
+        members_.clear();
+        for (auto& member : message->members) members_[member.id] = std::move(member);
+        if (std::erase_if(presences_, [&](const auto& item) {
+                const auto found = members_.find(item.first.member);
+                return found == members_.end() || !found->second.online;
+            })) news_.presence = true;
+        news_.members = true;
+        return true;
+    }
+    case RoomMessage::Presence: {
+        auto message = UnpackMessage<PresenceMessage>(bytes);
+        if (!message) return false;
+        if (message->member == welcome_.member) return true;
+        presences_[{message->member, message->agent}] = std::move(message->presence);
+        news_.presence = true;
+        return true;
+    }
+    case RoomMessage::Chat: {
+        auto message = UnpackMessage<ChatMessage>(bytes);
+        if (!message) return false;
+        for (auto& entry : message->entries) if (chat_.empty() || entry.number > chat_.back().number) chat_.push_back(std::move(entry));
+        news_.chat = true;
+        return true;
+    }
+    case RoomMessage::Closed:
+        End(EndReason::Closed);
+        return true;
+    default: return false;
+    }
+}
+
+std::string MapDownload::WantMissing() const {
+    WantBlocksMessage want{assembly_->Signature().sha256, {}};
+    const auto& have = assembly_->Have();
+    for (std::uint32_t i = 0; i < have.size(); ++i) {
+        if (have[i]) continue;
+        if (!want.ranges.empty() && want.ranges.back().first + want.ranges.back().count == i) ++want.ranges.back().count;
+        else want.ranges.push_back({i, 1});
+    }
+    return PackMessage(want);
+}
+
+
+MapDownload::Step MapDownload::Received(std::string_view bytes, const KeepGoing& keepGoing) {
+    Step step;
+    const auto fail = [&](std::string code, std::string message) {
+        step.failed = Status::Failure("Collab", std::move(code), std::move(message)).diagnostics;
+        return step;
+    };
+    if (MessageType(bytes) == RoomMessage::FileInfo) {
+        auto message = UnpackMessage<FileInfoMessage>(bytes);
+        auto blocks = message ? FileSignature::DecodeBlocks(message->signature, message->map.size, message->blockSize) : std::nullopt;
+        if (!blocks || message->blockSize > 1024 * 1024) return fail("COLLAB_FILE_INFO", "房主发来的地图信息不完整。");
+        const bool same = assembly_ && assembly_->Signature().sha256 == message->map.sha256; // 重连后还是同一份，接着收
+        if (!same) {
+            std::error_code error;
+            assembly_.reset();
+            std::filesystem::remove(target_, error);
+            FileSignature signature{message->map.size, message->blockSize, message->map.sha256, std::move(*blocks)};
+            auto started = FileAssembly::Start(target_, std::move(signature), oldFile_, keepGoing);
+            if (!started.Succeeded()) { step.failed = std::move(started.diagnostics); return step; }
+            assembly_ = std::move(*started.value);
+        }
+        map_ = std::move(message->map);
+        missing_ = assembly_->MissingBytes();
+        if (missing_) step.send.push_back(WantMissing());
+    } else {
+        const auto message = UnpackMessage<FileDataMessage>(bytes);
+        if (!message || !assembly_) return fail("COLLAB_FILE_DATA", "收到的地图数据不完整。");
+        if (message->sha256 != assembly_->Signature().sha256) return step; // 换文件前的余量
+        const bool had = message->block < assembly_->Have().size() && assembly_->Have()[message->block];
+        if (const auto written = assembly_->Write(message->block, message->bytes); !written.Succeeded()) { step.failed = written.diagnostics; return step; }
+        if (!had) missing_ -= message->bytes.size();
+    }
+    if (assembly_->Complete()) {
+        if (const auto finished = assembly_->Finish(); !finished.Succeeded()) { step.failed = finished.diagnostics; return step; }
+        step.done = true;
+    }
+    return step;
+}
+
+} // namespace War3Map::Collab
