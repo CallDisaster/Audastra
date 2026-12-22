@@ -201,6 +201,23 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
         }
         objects[i].reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
     }
+    // 作者改过或恢复过的外观字段（新版地图）；旧工程没有这一项。
+    if (manifest.contains("objectAppearanceEdits")) {
+        if (!manifest["objectAppearanceEdits"].isArray()) return fail(QObject::tr("工程外观字段记录格式无效"));
+        for (const auto& value : manifest["objectAppearanceEdits"].toArray()) {
+            const auto row = value.toObject();
+            const auto id = row["id"].toString().toStdString(), field = row["field"].toString().toStdString();
+            const auto number = [&](const char* name) { return row[QLatin1String(name)].toInteger(-1); };
+            const auto level = number("level"), data = number("data"), variation = number("variation");
+            const auto document = std::find_if(objects.begin(), objects.end(), [&](const auto& item) {
+                return item && row["kind"].toString() == Text(ObjectData::ToString(item->Type())); });
+            if (id.size() != 4 || field.size() != 4 || document == objects.end()
+                || level < 0 || data < 0 || variation < 0 || level > 65535 || data > 65535 || variation > 65535)
+                return fail(QObject::tr("工程外观字段记录无效"));
+            (*document)->MarkAppearanceFieldEdited(id, {field, static_cast<std::uint32_t>(level),
+                static_cast<std::uint32_t>(data), static_cast<std::uint32_t>(variation)});
+        }
+    }
     std::unique_ptr<Trigger::TriggerDocument> triggers;
     const bool wtg = archive.HasMember("overlay/map/war3map.wtg");
     const bool wct = archive.HasMember("overlay/map/war3map.wct");

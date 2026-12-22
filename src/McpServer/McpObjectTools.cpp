@@ -532,12 +532,12 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
     const auto latest = host.identity();
     if (latest.value("project_identity") != identity.value("project_identity") || latest.value("revision") != identity.value("revision"))
         return Failure("OBJECT_REVISION_CONFLICT", "物编校验期间地图身份或修订变化；整批未发布。");
-    if (!plan.value->changes.Empty()) {
+    if (plan.value->HasChanges()) {
         const auto committed = host.commit(*plan.value);
         if (!committed.Succeeded()) return Failure(committed);
     }
     return finish({{"ok", true}, {"id", QString::fromStdString(plan.value->subject.rawcode)},
-        {"stable_id", QString::number(MakeObjectStableId(plan.value->subject))}, {"changed", !plan.value->changes.Empty()},
+        {"stable_id", QString::number(MakeObjectStableId(plan.value->subject))}, {"changed", plan.value->HasChanges()},
         {"saved", false}, {"changes", changes}});
 }
 

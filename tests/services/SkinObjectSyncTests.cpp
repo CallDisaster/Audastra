@@ -256,6 +256,89 @@ void AReplacedSkinFileIsNotOverwrittenWithTheOldOne() {
     map.Save(live, f.before);
     Require(map.skin == Encode(other), "an appearance file replaced in between is left alone");
 }
+
+// 物体编辑器显示的名称：外观文件里仍有效的 → 普通物编里的 → 空（基础物体的）。
+std::string Shown(const OpenMap& map, const LniObjectDocument& live, const char* id, const ModificationKey& key) {
+    const auto overlay = Take(map.history.Appearance(kType, &live, map.native.Objects(), {SkinObjectFileName(kType), true, map.skin}));
+    const auto* record = live.FindObject(Key(id));
+    for (const auto* field : overlay->Fields(id, record, &live))
+        if (SameFieldAddress(field->key, key)) return ValueToDisplayString(field->value);
+    if (record) for (const auto& field : record->modifications)
+        if (SameFieldAddress(field.key, key)) return ValueToDisplayString(field.value);
+    return {};
+}
+
+// 显示的内容必须就是保存后的内容：每一步都先记下显示值，保存以后再看一次。
+void TheEditorShowsWhatTheSaveWrites() {
+    Fixture f;
+    Text(f.before, "h002", kName, "Hidden old name");
+    Good(f.skin.AddOriginalObject("hkni")); Text(f.skin, "hkni", kName, "Captain"); // 普通物编里没有它的记录
+    OpenMap map(f);
+    const auto opened = Editable(f.before);
+    auto live = opened;
+    Require(Shown(map, live, "h001", kName) == "h001" && Shown(map, live, "h002", kName) == "h002"
+        && Shown(map, live, "hpea", kName) == "Worker" && Shown(map, live, "hkni", kName) == "Captain", "names come from the appearance file");
+    Require(Shown(map, live, "h009", kName).empty(), "unknown objects have no appearance");
+
+    const auto check = [&](LniObjectDocument& document, const NativeObjectDocument& after,
+        std::initializer_list<std::pair<const char*, std::string>> names, const char* step) {
+        for (const auto& [id, name] : names)
+            Require(Shown(map, document, id, kName) == name, std::string(step) + ": shown before saving: " + id + " = " + Shown(map, document, id, kName));
+        map.Save(document, after);
+        for (const auto& [id, name] : names)
+            Require(Shown(map, document, id, kName) == name, std::string(step) + ": shown after saving: " + id + " = " + Shown(map, document, id, kName));
+    };
+    auto after = f.before;
+    // 改名、复制改过名的物体、复制没改过的物体、换父物体沿用编号。
+    Text(after, "h001", kName, "Renamed");
+    Good(after.CloneCustomObject(Key("h001"), "h010"));
+    Good(after.CloneCustomObject(Key("h002"), "h011"));
+    Good(live.SetModification(Key("h001"), kName, std::string("Renamed")));
+    Good(live.CloneCustomObject(Key("h001"), "h010"));
+    Good(live.CloneCustomObject(Key("h002"), "h011"));
+    Require(Shown(map, live, "h010", kIcon) == "icon.blp", "a copy keeps the icon before it is saved");
+    check(live, after, {{"h001", "Renamed"}, {"h002", "h002"}, {"h010", "Renamed"}, {"h011", "h002"}, {"hpea", "Worker"}}, "rename and copy");
+
+    // 改成的名称恰好等于普通物编里被盖住的旧值：内容没变，但作者要的就是它。
+    Good(live.SetModification(Key("h002"), kName, std::string("Hidden old name")));
+    live.MarkAppearanceFieldEdited("h002", kName);
+    Require(live.EditFingerprint() != live.DocumentFingerprint(), "the edit counts as a change");
+    auto copy = live;
+    Good(copy.CloneCustomObject(Key("h002"), "h012"));
+    Require(Shown(map, copy, "h012", kName) == "Hidden old name", "a copy follows the edited name");
+    check(live, after, {{"h002", "Hidden old name"}, {"h011", "h002"}}, "set back to the hidden value");
+    Require(live.EditFingerprint() == live.DocumentFingerprint() && Shown(map, live, "h002", kIcon) == "icon.blp",
+        "saving clears the record and keeps the icon");
+
+    // 恢复继承值：普通物编里没有这个字段，只从外观文件去掉；原版物体没有任何普通记录时也一样。
+    live.MarkAppearanceFieldEdited("h011", kIcon);
+    live.MarkAppearanceFieldEdited("hpea", kName);
+    live.MarkAppearanceFieldEdited("hkni", kName);
+    check(live, after, {{"hpea", ""}, {"hkni", ""}, {"h011", "h002"}}, "restore the inherited value");
+    Require(Shown(map, live, "h011", kIcon).empty(), "the icon is inherited again");
+
+    // 撤销到第一次保存以前：当时的外观回来，再保存也一样。
+    auto undone = opened;
+    check(undone, f.before, {{"h001", "h001"}, {"h002", "h002"}, {"hpea", "Worker"}, {"hkni", "Captain"}}, "undo past the saves");
+
+    // 编号沿用、父物体换了：旧外观不再显示。
+    auto reused = f.before;
+    Good(reused.DeleteCustomObject(Key("h001"))); Good(reused.AddCustomObject("h001", "hkni"));
+    auto fresh = Editable(reused);
+    fresh.MarkSaved(map.history.SavePoint());
+    check(fresh, reused, {{"h001", ""}, {"h002", "h002"}}, "reused id with another parent");
+}
+
+void DamagedOrMissingSkinFilesShowNothing() {
+    Fixture f;
+    OpenMap map(f);
+    const auto live = Editable(f.before);
+    const auto name = SkinObjectFileName(kType);
+    Require(!Take(map.history.Appearance(kType, &live, f.before.Objects(), {name, false, {}})), "maps without the file have no overlay");
+    auto damaged = map.skin; damaged.pop_back();
+    const auto result = map.history.Appearance(kType, &live, f.before.Objects(), {name, true, damaged});
+    Require(!result.Succeeded() && HasCode(result.diagnostics, "SKIN_OBJECT_UNSAFE"), "a damaged file is reported, not guessed");
+}
 } // namespace
 
 int main() {
@@ -268,6 +351,8 @@ int main() {
         UndoAcrossASaveRestoresTheLook();
         RedoingASavedCopyKeepsItsLook();
         AReplacedSkinFileIsNotOverwrittenWithTheOldOne();
+        TheEditorShowsWhatTheSaveWrites();
+        DamagedOrMissingSkinFilesShowNothing();
         std::cout << "Skin object sync passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

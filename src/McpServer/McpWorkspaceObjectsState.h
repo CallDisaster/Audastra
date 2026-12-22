@@ -5,6 +5,7 @@
 #include "War3MapCore/ObjectData/EffectiveObjectCatalog.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
+#include "War3MapCore/ObjectData/SkinFieldOverlay.h"
 
 #include <array>
 #include <map>
@@ -28,6 +29,7 @@ struct McpObjectWorkspaceState {
         std::optional<ObjectData::NativeObjectDocument> native;
         std::optional<std::vector<std::byte>> nativeBytes;
         std::vector<std::byte> sourceBytes;
+        std::shared_ptr<const ObjectData::SkinFieldOverlay> appearance; // 新版地图另存的名称、图标
         bool nativeSource = false;
         bool sourcePresent = false;
     };

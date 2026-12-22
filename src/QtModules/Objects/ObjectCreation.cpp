@@ -3,6 +3,7 @@
 #include "Widgets/ObjectTreeBrowser.h"
 
 #include "EditorProject.h"
+#include "ObjectAppearance.h"
 #include "ProjectObjectCatalog.h"
 #include "ObjectModels.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
@@ -335,6 +336,7 @@ bool ObjectModule::CommitStandardFieldValue(const QString& rawcode, const QStrin
 
     ObjectFieldModel trial;
     trial.SetContext(project_->standardCatalog_.get(), project_->objectFieldSchema_.get());
+    trial.SetAppearanceSource([this](ObjectType kind) { return QtProject::ProjectObjectAppearance(*project_, kind); });
     trial.SetDocument(&*candidate, &key);
     int fieldRow = -1;
     for (int row = 0; row < trial.rowCount(); ++row) {
@@ -345,7 +347,7 @@ bool ObjectModule::CommitStandardFieldValue(const QString& rawcode, const QStrin
         }
     }
     if (fieldRow < 0 || !(trial.flags(trial.index(fieldRow, 3)) & Qt::ItemIsEditable)) return false;
-    const auto before = candidate->DocumentFingerprint();
+    const auto before = candidate->EditFingerprint();
     QString editedValue = value;
     for (const auto& choice : match.definition->choices) {
         if (value == U8(choice.displayName)) {
@@ -354,7 +356,7 @@ bool ObjectModule::CommitStandardFieldValue(const QString& rawcode, const QStrin
         }
     }
     if (!trial.setData(trial.index(fieldRow, 3), editedValue, Qt::EditRole) ||
-        candidate->DocumentFingerprint() == before) return false;
+        candidate->EditFingerprint() == before) return false;
     if (!EnsureObjectDocument(index)) return false;
     // 确认真实文档在校验期间没有被换掉；最终只产生当前分类的一条撤销记录。
     if (current && current != project_->objectDocuments_[index].get()) return false;

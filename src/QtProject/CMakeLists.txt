@@ -50,6 +50,7 @@ qt_add_library(War3MapQtProject STATIC
     WorldPickBroker.cpp WorldPickBroker.h
     ProjectStrings.cpp
     ProjectLuaCatalog.cpp ProjectLuaModules.h
+    ObjectAppearance.cpp
     ObjectNames.cpp
     ObjectContextProvider.cpp ObjectContextProvider.h
     ObjectPlanCommit.cpp ObjectPlanCommit.h

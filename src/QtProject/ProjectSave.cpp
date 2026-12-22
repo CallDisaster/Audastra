@@ -109,7 +109,7 @@ Result<std::unique_ptr<ProjectSaveJob>> EditorProject::PrepareProjectSave(
                 }
             });
         }
-        QJsonArray objectCloneSources;
+        QJsonArray objectCloneSources, appearanceEdits;
         for (std::size_t index = 0; index < objectDocuments_.size(); ++index) {
             const auto& document = objectDocuments_[index];
             if (!document) continue;
@@ -154,12 +154,19 @@ Result<std::unique_ptr<ProjectSaveJob>> EditorProject::PrepareProjectSave(
                     job->nativeBaselines_.push_back(std::move(baseline));
                 }
             }
+            for (const auto& [rawcode, fields] : document->EditedAppearanceFields())
+                for (const auto& field : fields)
+                    appearanceEdits.push_back(QJsonObject{{"kind", Text(ObjectData::ToString(document->Type()))}, {"id", Text(rawcode)},
+                        {"field", Text(field.fieldId)}, {"level", static_cast<double>(field.level.value_or(0))},
+                        {"data", static_cast<double>(field.dataIndex.value_or(0))},
+                        {"variation", static_cast<double>(field.variation.value_or(0))}});
             auto& serialized = objectBytes[index];
             if (!serialized.Succeeded() || !serialized.value) return fail(tr("物编文档不能完整保存"));
             if (!append("overlay/table/" + std::string(ObjectData::LniFileName(document->Type())), std::move(*serialized.value)))
                 return fail(tr("工程超过容量限制"));
         }
         if (!objectCloneSources.isEmpty()) job->manifest_["objectCloneSources"] = objectCloneSources;
+        if (!appearanceEdits.isEmpty()) job->manifest_["objectAppearanceEdits"] = appearanceEdits;
         if (triggerDocument_) {
             if (!uiCatalog_) return fail(tr("触发器定义不可用"));
             if (!triggerBytes.Succeeded() || !triggerBytes.value) return fail(tr("触发器未通过结构检查"));

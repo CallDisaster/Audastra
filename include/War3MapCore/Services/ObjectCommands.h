@@ -7,6 +7,7 @@
 #include "War3MapCore/Services/ObjectDeletionAssessment.h"
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -22,6 +23,7 @@ struct ObjectCommandContext {
     const ObjectData::ObjectFieldSchema* schema = nullptr;
     std::array<const ObjectData::LniObjectDocument*, 7> documents{};
     const MapDocument* nameMap = nullptr; // 当前 WTS overlay 的借用视图，仅用于名称展示。
+    std::shared_ptr<const ObjectData::SkinFieldOverlay> appearance = {}; // 新版地图另存的名称、图标；没有时为空。
 };
 
 enum class ObjectListScope { Standard, Custom, All };
@@ -45,6 +47,7 @@ struct ObjectFieldRow {
     bool editable = false;
     std::string valueSource;
     std::string reason;
+    bool appearance = false; // 当前值来自外观文件（war3mapSkin.*）
 };
 
 struct ObjectFieldChange {
@@ -57,6 +60,8 @@ struct ObjectFieldChange {
 // 只有全部字段校验、LNI 序列化与复解析完成，才返回拥有前后状态的计划。
 // 宿主在核对 expected_revision 后，一次进入原有撤销栈或 EditorSession。
 struct ObjectCommandPlan {
+    // 外观字段改成和普通物编相同的值时，changes 为空但仍要提交。
+    [[nodiscard]] bool HasChanges() const { return !changes.Empty() || before.EditedAppearanceFields() != after.EditedAppearanceFields(); }
     ObjectData::ObjectKey subject;
     ObjectData::LniObjectDocument before;
     ObjectData::LniObjectDocument after;

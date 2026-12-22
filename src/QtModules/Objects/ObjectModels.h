@@ -5,6 +5,7 @@
 #include "War3MapCore/ObjectData/LevelAutofill.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
+#include "War3MapCore/ObjectData/SkinFieldOverlay.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "Widgets/ObjectCatalogWidgets.h"
 #include "Widgets/ObjectResourcePicker.h"
@@ -16,6 +17,7 @@
 #include <QtWidgets/QStyledItemDelegate>
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <unordered_set>
 
@@ -67,6 +69,10 @@ public:
     void SetDocument(
         War3Map::ObjectData::LniObjectDocument* document,
         const War3Map::ObjectData::ObjectKey* object);
+    // 新版地图另存在 war3mapSkin.* 里的名称、图标等字段：显示时叠加，改动和恢复时写回普通物编并记下来。
+    // 每次重建字段时现取：撤销可能退回到更早的保存，那时的外观不同。
+    using AppearanceSource = std::function<std::shared_ptr<const War3Map::ObjectData::SkinFieldOverlay>(War3Map::ObjectData::ObjectType)>;
+    void SetAppearanceSource(AppearanceSource source) { appearanceSource_ = std::move(source); }
     void SetEditCallback(std::function<void()> callback);
     // 宿主在每次发布前复核有效目录；无宿主的离线模型只执行字段与结构校验。
     void SetWriteGate(std::function<bool()> gate) { writeGate_ = std::move(gate); }
@@ -125,8 +131,12 @@ private:
         bool overridden = false;
         bool editable = false;
         QString reason;
+        bool appearance = false; // 当前值来自外观文件
+        bool stored = false;     // 普通物编里有这个字段的记录
     };
     [[nodiscard]] const War3Map::ObjectData::ObjectRecord* CurrentObject() const;
+    // 字段写入的唯一出口：写普通物编；原来显示的是外观文件的值时，同时记下作者改过它。
+    [[nodiscard]] bool StoreValue(War3Map::ObjectData::LniObjectDocument& next, const FieldRow& field, War3Map::ObjectData::Value value) const;
     void RebuildRows();
     void CommitSnapshot(War3Map::ObjectData::LniObjectDocument next, const QString& label);
     [[nodiscard]] const FieldRow* RowAt(int row) const;
@@ -151,6 +161,7 @@ private:
     StringReferenceResolver stringReference_;
     const War3Map::ObjectData::StandardObjectCatalog* catalog_ = nullptr;
     const War3Map::ObjectData::ObjectFieldSchema* schema_ = nullptr;
+    AppearanceSource appearanceSource_;
     QPointer<QUndoStack> undoStack_;
     std::vector<FieldRow> rows_;
     std::vector<std::size_t> visible_;

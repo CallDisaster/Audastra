@@ -1,4 +1,6 @@
 #include "EditorProject.h"
+#include "ObjectContextProvider.h"
+#include "ObjectNames.h"
 #include "MapSaveJob.h"
 #include "ProjectObjectCatalog.h"
 #include "War3MapCore/Hash.h"
@@ -7,6 +9,7 @@
 #include "War3MapCore/ObjectData/ObjectImport.h"
 #include "War3MapCore/ObjectData/ReferenceAudit.h"
 #include "War3MapCore/ObjectData/SkinObjectCatalog.h"
+#include "War3MapCore/Services/ObjectCommands.h"
 #include "../MapDataFixtures.h"
 #include "../services/ObjectCommandsFixture.h"
 
@@ -197,6 +200,52 @@ void UndoingPastASaveBringsTheAppearanceBack() {
     const auto* record = restored.FindObject(Unit("h002"));
     Require(record && !record->modifications.empty() && record->modifications.front().value == Value(std::string("Name of h002")),
         "the restored unit has its name again");
+}
+
+// 新版地图的名称在编辑器各处按外观文件显示；改回普通物编里原来的值、恢复继承值也算修改，保存后外观文件跟着变。
+void ModernMapShowsItsNames() {
+    Fixture fixture(true);
+    auto& project = *fixture.project;
+    const auto shown = [&](const char* rawcode) { return ResolveProjectObjectPresentation(project, Unit(rawcode)).name.toStdString(); };
+    const auto expect = [&](const char* rawcode, const std::string& name, const char* message) {
+        if (shown(rawcode) != name) std::cerr << rawcode << " shows " << shown(rawcode) << " instead of " << name << '\n';
+        Require(shown(rawcode) == name, message);
+    };
+    expect("h001", "Name of h001", "the name comes from the appearance file");
+    expect("u001", "Game base", "objects without an appearance record keep the game name");
+    // Agent 看到的和界面一致。
+    const auto provider = QtProject::MakeObjectContextProvider(project);
+    const auto context = provider(ObjectType::Unit);
+    Require(context.Succeeded(), "object context is available");
+    const auto listed = Services::ListObjects(*context.value, Services::ObjectListScope::Custom);
+    Require(listed.Succeeded() && std::any_of(listed.value->begin(), listed.value->end(),
+        [](const auto& row) { return row.key.rawcode == "h002" && row.name == "Name of h002"; }), "the agent list shows the same name");
+
+    auto& document = *project.objectDocuments_[0];
+    const auto opened = document;
+    Require(document.CloneCustomObject(Unit("h001"), "h003").Succeeded(), "copy a unit");
+    project.ObserveObjectEdit(0);
+    expect("h003", "Name of h001", "an unsaved copy shows the name of its source");
+    document.MarkAppearanceFieldEdited("h002", {"unam", {}, {}, {}});
+    project.ObserveObjectEdit(0);
+    expect("h002", "Game base", "a restored field shows the inherited name");
+    Require(project.SaveMapCopy(fixture.source.parent_path() / "names.w3x").has_value(), "save the edits");
+    expect("h003", "Name of h001", "the copy keeps its name after saving");
+    expect("h002", "Game base", "the restored field stays restored after saving");
+    Require(!project.objectDirty_[0], "the saved map has no pending object edits");
+
+    // 只有“恢复继承值”这一处、物编文字没有变化时，也必须算作修改并写出。
+    project.objectDocuments_[0]->MarkAppearanceFieldEdited("h001", {"unam", {}, {}, {}});
+    project.ObserveObjectEdit(0);
+    Require(project.objectDirty_[0], "an edit that only touches the appearance file marks the map as changed");
+    Require(project.SaveMapCopy(fixture.source.parent_path() / "restored-name.w3x").has_value(), "save an appearance-only edit");
+    expect("h001", "Game base", "the appearance-only edit is saved");
+    expect("h003", "Name of h001", "other units keep their names");
+
+    *project.objectDocuments_[0] = opened;
+    project.ObserveObjectEdit(0);
+    expect("h001", "Name of h001", "undoing past both saves brings the names back");
+    expect("h002", "Name of h002", "undoing past both saves brings the names back");
 }
 
 void DirtyGameEditsCannotAcquireReadOnlyMapWriteback() {
@@ -411,6 +460,7 @@ int main(int argc, char** argv) {
         DirtyGameEditsCannotAcquireReadOnlyMapWriteback();
         ModernMapSavesObjectsAndAppearanceTogether();
         UndoingPastASaveBringsTheAppearanceBack();
+        ModernMapShowsItsNames();
         FrozenTaskOwnsSourcesAndChecksFinalTableChanges();
         FrozenTaskChecksEveryChangedNativeObject();
         FrozenTaskRejectsSameBytesAtChangedGameSourceIdentity();

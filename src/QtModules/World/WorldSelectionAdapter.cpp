@@ -7,6 +7,7 @@
 #include "WorldNavigationBookmark.h"
 #include "Widgets/ElidedLabel.h"
 #include "EditorProject.h"
+#include "ObjectAppearance.h"
 #include "ProjectQuerySources.h"
 #include "ObjectNames.h"
 #include "Commands/MapDataCommands.h"
@@ -48,9 +49,10 @@ Services::WorldSelectionContext WorldModule::SelectionContext() const {
     if (context.standardObjects) context.standardState = Services::ProjectSearchState::Ready;
     context.objectNameReader = [this](const ObjectData::ObjectKey& key) {
         const auto index = static_cast<std::size_t>(key.type);
+        const auto appearance = QtProject::ProjectObjectAppearance(project_, key.type);
         const auto shown = project_.objectDocuments_[index]
-            ? ResolveObjectPresentation(key, project_.objectDocuments_[index].get(), project_.standardCatalog_.get(), selectionDocument_ ? &*selectionDocument_ : nullptr)
-            : ResolveNativeObjectPresentation(key, project_.nativeObjectDocuments_[index].get(), project_.standardCatalog_.get(), selectionDocument_ ? &*selectionDocument_ : nullptr);
+            ? ResolveObjectPresentation(key, project_.objectDocuments_[index].get(), project_.standardCatalog_.get(), selectionDocument_ ? &*selectionDocument_ : nullptr, appearance)
+            : ResolveNativeObjectPresentation(key, project_.nativeObjectDocuments_[index].get(), project_.standardCatalog_.get(), selectionDocument_ ? &*selectionDocument_ : nullptr, appearance);
         Services::MapDataQueryText text;
         text.rawBytes = key.rawcode;
         text.displayBytes = shown.name.toStdString();

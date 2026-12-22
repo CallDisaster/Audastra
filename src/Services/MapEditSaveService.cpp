@@ -424,7 +424,7 @@ Status ApplyObjectTransactions(const MapEditSaveRequest& request, const MapArchi
             before.assign(native->Objects().begin(), native->Objects().end());
         }
         auto skin = SyncSkinObjects(source, snapshot.Type(), before, snapshot.CandidateNative().Objects(),
-            snapshot.EditedDocument().CloneSources());
+            snapshot.EditedDocument().CloneSources(), snapshot.EditedDocument().EditedAppearanceFields());
         if (!skin.Succeeded() || !skin.value) return ForwardStatus(std::move(skin.diagnostics));
         if (*skin.value) {
             const auto skinSource = source.ReadExactMember((*skin.value)->name);

@@ -1,5 +1,6 @@
 #include "ObjectContextProvider.h"
 #include "EditorProject.h"
+#include "ObjectAppearance.h"
 #include "ProjectObjectCatalog.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
@@ -73,6 +74,7 @@ public:
             nameMap_ = std::make_shared<MapDocument>(std::move(*names.value));
         }
         context.nameMap = nameMap_ ? nameMap_.get() : project.mapDocument_.get();
+        context.appearance = ProjectObjectAppearance(project, type);
         return ContextResult::Success(context);
     }
 private:

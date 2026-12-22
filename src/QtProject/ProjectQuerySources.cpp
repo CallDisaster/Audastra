@@ -1,6 +1,7 @@
 #include "ProjectQuerySources.h"
 
 #include "EditorProject.h"
+#include "ObjectAppearance.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
@@ -40,8 +41,10 @@ std::array<Services::ProjectSearchObjectSource, 7> CaptureProjectObjectSources(c
     for (std::size_t index = 0; index < sources.size(); ++index) {
         auto& source = sources[index];
         source.type = static_cast<ObjectData::ObjectType>(index);
+        source.appearance = ProjectObjectAppearance(project, source.type);
         if (const auto* document = project.objectDocuments_[index].get()) {
             source.records = document->Objects();
+            source.edited = document;
             source.state = document->IsStructurallySafe() ? Services::ProjectSearchState::Ready : Services::ProjectSearchState::Partial;
         } else if (const auto* native = project.nativeObjectDocuments_[index].get()) {
             source.records = native->Objects();

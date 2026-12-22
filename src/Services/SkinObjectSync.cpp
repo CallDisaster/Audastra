@@ -50,7 +50,7 @@ std::vector<ModificationKey> ChangedFields(const ObjectRecord* before, const Obj
 
 Result<std::optional<MapArchiveMember>> SyncSkinObjects(ObjectType type, std::span<const ObjectRecord> before,
     std::span<const ObjectRecord> after, std::span<const LniObjectDocument::CloneSource> clones,
-    const ArchiveExactMember& skin) {
+    const ArchiveExactMember& skin, const LniObjectDocument::FieldEdits& edited) {
     if (!skin.present) return SyncResult::Success(std::nullopt);
     const auto old = Index(before), now = Index(after);
     std::unordered_map<std::string_view, std::string_view> sourceOf;
@@ -88,8 +88,13 @@ Result<std::optional<MapArchiveMember>> SyncSkinObjects(ObjectType type, std::sp
             if (const auto from = copy ? old.find(root) : old.end(); from != old.end()) baseline = from->second;
         }
         auto fields = ChangedFields(baseline, record);
+        if (const auto own = edited.find(record.key.rawcode); own != edited.end())
+            fields.insert(fields.end(), own->second.begin(), own->second.end());
         if (!fields.empty()) changed.emplace_back(record.key, std::move(fields));
     }
+    // 恢复继承值以后，普通物编里可能已经没有这个物体的记录。
+    for (const auto& [rawcode, fields] : edited)
+        if (!now.contains(rawcode)) changed.emplace_back(ObjectKey{type, rawcode}, fields);
     if (removed.empty() && added.empty() && changed.empty()) return SyncResult::Success(std::nullopt);
 
     const NativeObjectCodec codec(type);
@@ -119,7 +124,7 @@ Result<std::optional<MapArchiveMember>> SyncSkinObjects(ObjectType type, std::sp
         return !record || replaced.contains(item.first.rawcode)
             || std::none_of(item.second.begin(), item.second.end(), [&](const ModificationKey& key) {
                 return std::any_of(record->modifications.begin(), record->modifications.end(),
-                    [&](const ObjectModification& field) { return field.key == key; });
+                    [&](const ObjectModification& field) { return SameFieldAddress(field.key, key); });
             });
     });
     if (removed.empty() && added.empty() && changed.empty()) return SyncResult::Success(std::nullopt);
@@ -143,9 +148,12 @@ Result<std::optional<MapArchiveMember>> SyncSkinObjects(ObjectType type, std::sp
     for (const auto& [object, fields] : changed) {
         for (const auto& key : fields) {
             const auto* record = document->FindObject(object);
-            if (!record || std::none_of(record->modifications.begin(), record->modifications.end(),
-                    [&](const ObjectModification& field) { return field.key == key; })) continue;
-            if (auto done = document->RemoveModification(object, key); !done.Succeeded()) return Forward(std::move(done));
+            if (!record) continue;
+            const auto found = std::find_if(record->modifications.begin(), record->modifications.end(),
+                [&](const ObjectModification& field) { return SameFieldAddress(field.key, key); });
+            if (found == record->modifications.end()) continue;
+            const auto address = found->key; // 移除会改动记录，先取出地址
+            if (auto done = document->RemoveModification(object, address); !done.Succeeded()) return Forward(std::move(done));
         }
     }
 
@@ -160,14 +168,14 @@ Result<std::optional<MapArchiveMember>> SyncSkinObjects(ObjectType type, std::sp
 
 Result<std::optional<MapArchiveMember>> SyncSkinObjects(const MapArchiveSession& source, ObjectType type,
     std::span<const ObjectRecord> before, std::span<const ObjectRecord> after,
-    std::span<const LniObjectDocument::CloneSource> clones) {
+    std::span<const LniObjectDocument::CloneSource> clones, const LniObjectDocument::FieldEdits& edited) {
     const auto captured = source.ReadExactMember(SkinObjectFileName(type));
     if (!captured.Succeeded() || !captured.value) {
         SyncResult result;
         result.diagnostics = captured.diagnostics;
         return result;
     }
-    return SyncSkinObjects(type, before, after, clones, *captured.value);
+    return SyncSkinObjects(type, before, after, clones, *captured.value, edited);
 }
 
 Result<SkinObjectHistory::Prepared> SkinObjectHistory::Prepare(ObjectType type, const LniObjectDocument& edited,
@@ -196,12 +204,13 @@ Result<SkinObjectHistory::Prepared> SkinObjectHistory::Prepare(ObjectType type, 
         }
         std::vector<LniObjectDocument::CloneSource> clones(edited.SavedCloneSources().begin(), edited.SavedCloneSources().end());
         clones.insert(clones.end(), edited.CloneSources().begin(), edited.CloneSources().end());
-        auto synced = SyncSkinObjects(type, then, after, clones, {skin.name, true, earlier->second->skin});
+        auto synced = SyncSkinObjects(type, then, after, clones, {skin.name, true, earlier->second->skin},
+            edited.EditedAppearanceFields());
         if (!synced.Succeeded() || !synced.value) return {std::nullopt, std::move(synced.diagnostics)};
         auto bytes = *synced.value ? std::move((*synced.value)->data) : earlier->second->skin;
         if (bytes != skin.bytes) prepared.member = MapArchiveMember{skin.name, std::move(bytes)};
     } else {
-        auto synced = SyncSkinObjects(type, before, after, edited.CloneSources(), skin);
+        auto synced = SyncSkinObjects(type, before, after, edited.CloneSources(), skin, edited.EditedAppearanceFields());
         if (!synced.Succeeded() || !synced.value) return {std::nullopt, std::move(synced.diagnostics)};
         prepared.member = std::move(*synced.value);
     }
@@ -215,6 +224,30 @@ Result<SkinObjectHistory::Prepared> SkinObjectHistory::Prepare(ObjectType type, 
     auto output = Output::Success(std::move(prepared));
     output.diagnostics = std::move(warnings);
     return output;
+}
+
+Result<std::shared_ptr<const SkinFieldOverlay>> SkinObjectHistory::Appearance(ObjectType type,
+    const LniObjectDocument* edited, std::span<const ObjectRecord> before, const ArchiveExactMember& skin) const {
+    using Output = Result<std::shared_ptr<const SkinFieldOverlay>>;
+    if (!skin.present) return Output::Success(nullptr);
+    if (edited && edited->SavePoint() != current_) {
+        const auto digest = Sha256(skin.bytes);
+        if (!digest.Succeeded() || !digest.value) return {std::nullopt, digest.diagnostics};
+        // 和 Prepare 相同：外观文件在两次保存之间被换掉时，以前的记录不再适用。
+        const auto earlier = *digest.value == skinSha256_ ? files_.find(edited->SavePoint()) : files_.end();
+        if (earlier != files_.end()) {
+            CodecParseResult parsed;
+            std::span<const ObjectRecord> then;
+            if (earlier->second->native) {
+                parsed = NativeObjectCodec(type).Parse(*earlier->second->native);
+                const auto* native = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
+                if (!parsed.Succeeded() || !native) return {std::nullopt, std::move(parsed.diagnostics)};
+                then = native->Objects();
+            }
+            return SkinFieldOverlay::Create(type, earlier->second->skin, then, true);
+        }
+    }
+    return SkinFieldOverlay::Create(type, skin.bytes, before);
 }
 
 void SkinObjectHistory::Commit(Prepared prepared) {

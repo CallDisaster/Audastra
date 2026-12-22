@@ -2,6 +2,7 @@
 #include "ObjectModuleShared.h"
 
 #include "EditorProject.h"
+#include "ObjectAppearance.h"
 #include "ProjectObjectCatalog.h"
 #include "ObjectModels.h"
 #include "ObjectModelsDetail.h"
@@ -97,10 +98,12 @@ bool ObjectModule::CommitBatchFieldValue(const std::vector<ObjectKey>& targets,
     LniObjectDocument validated = *document;
     std::vector<ObjectKey> changed;
     std::optional<Value> typedValue;
+    const auto appearance = QtProject::ProjectObjectAppearance(*project_, static_cast<ObjectType>(index));
     for (const auto& target : targets) {
         if (target.type != static_cast<ObjectType>(index) || !validated.FindObject(target)) return false;
         ObjectFieldModel trial;
         trial.SetContext(project_->standardCatalog_.get(), project_->objectFieldSchema_.get());
+        trial.SetAppearanceSource([&](ObjectType) { return appearance; });
         trial.SetDocument(&validated, &target);
         int matchingRow = -1;
         for (int row = 0; row < trial.rowCount(); ++row) {
@@ -110,9 +113,9 @@ bool ObjectModule::CommitBatchFieldValue(const std::vector<ObjectKey>& targets,
             matchingRow = row;
         }
         if (matchingRow < 0 || !(trial.flags(trial.index(matchingRow, 3)) & Qt::ItemIsEditable)) return false;
-        const auto before = validated.DocumentFingerprint();
+        const auto before = validated.EditFingerprint();
         if (!trial.setData(trial.index(matchingRow, 3), value, Qt::EditRole)) return false;
-        if (validated.DocumentFingerprint() == before) continue;
+        if (validated.EditFingerprint() == before) continue;
         const auto* modified = FindModification(validated.FindObject(target), field);
         if (!modified) return false;
         if (typedValue && (typedValue->index() != modified->value.index() ||
@@ -138,6 +141,8 @@ bool ObjectModule::CommitBatchFieldValue(const std::vector<ObjectKey>& targets,
     auto applied = ApplyBatchModification(*document, changed, field, *typedValue);
     if (!applied.Succeeded() || !applied.value ||
         applied.value->DocumentFingerprint() != validated.DocumentFingerprint()) return false;
+    for (const auto& target : changed)
+        if (validated.AppearanceFieldEdited(target.rawcode, field)) applied.value->MarkAppearanceFieldEdited(target.rawcode, field);
     CommitObjectCreation(index, std::move(*applied.value), U8(targets.front().rawcode),
         tr("批量修改 %1 个物体的 %2").arg(changed.size()).arg(U8(field.fieldId)));
     ShowStatus(tr("已修改 %1 个对象 · 可一次撤销").arg(changed.size()), 5000);

@@ -90,6 +90,7 @@ class ProjectDocumentHistory;
 
 class TriggerGraphSnapshotUndoCommand;
 class ProjectObjectCatalogState;
+class ObjectAppearanceCache;
 namespace detail { struct TriggerScalarUiNotice; struct TriggerUiBaseline; }
 
 inline constexpr std::size_t kObjectTypeCount = 7;
@@ -675,6 +676,7 @@ public:
     // 目录加载后只读；后台资源索引持有同一不可变快照，避免UI复制整份原版字段。
     std::shared_ptr<const ObjectData::StandardObjectCatalog> standardCatalog_;
     std::shared_ptr<ProjectObjectCatalogState> objectCatalogState_;
+    mutable std::shared_ptr<ObjectAppearanceCache> objectAppearance_; // 新版地图外观文件的显示叠加，见 ObjectAppearance.h
     std::shared_ptr<const ObjectData::ObjectFieldSchema> objectFieldSchema_;
 
     // ── 导入资源 ──

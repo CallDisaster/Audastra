@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
+#include "War3MapCore/ObjectData/SkinObjectCatalog.h"
 
 #include <algorithm>
 #include <cctype>
@@ -141,6 +142,18 @@ StateResult CaptureObjectWorkspaceState(
             input.initial = *parsed.value;
         }
         input.committed = input.initial;
+        const auto skinName = Lower(SkinObjectFileName(type));
+        for (const auto& file : members.files) {
+            const auto name = Lower(Utf8(file));
+            if (name != skinName && name != "map/" + skinName) continue;
+            auto bytes = readMember(file);
+            if (!bytes.Succeeded()) return Fail(bytes.diagnostics);
+            const auto records = input.native ? input.native->Objects() : std::span<const ObjectRecord>{};
+            // 读不懂的外观文件只影响名称显示；保存时仍按原来的规则检查。
+            if (auto overlay = SkinFieldOverlay::Create(type, *bytes.value, records); overlay.Succeeded())
+                input.appearance = std::move(*overlay.value);
+            break;
+        }
     }
     state->map = std::make_unique<MapDocument>(std::move(map));
     // 只读实际主脚本供删除提示；.ai 不读取、不检查。
@@ -170,6 +183,7 @@ Result<Services::ObjectCommandContext> CommittedObjectContext(const McpObjectWor
     for (std::size_t i = 0; i < context.documents.size(); ++i) context.documents[i] = state.mapInputs[i].committed.get();
     context.document = context.documents[index];
     context.nameMap = state.map.get();
+    context.appearance = state.mapInputs[index].appearance;
     return Result<Services::ObjectCommandContext>::Success(context);
 }
 

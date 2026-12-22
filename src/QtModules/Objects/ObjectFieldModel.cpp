@@ -125,6 +125,7 @@ void ObjectFieldModel::RebuildRows() {
         // 保留全部子对象修改的源键与次序；新的继承覆盖使用已确认的原生地址。
         for (const auto& modification : object->modifications) {
             rows_.push_back(makeMapRow(modification, *object));
+            rows_.back().stored = true;
         }
         if (base && schema_) {
             // 标准目录是只读字符串快照；只有可靠的 metadata 地址参与继承编辑。
@@ -210,6 +211,24 @@ void ObjectFieldModel::RebuildRows() {
                     }
                 } else *existing = std::move(parentRow);
             }
+        }
+        const auto appearance = appearanceSource_ ? appearanceSource_(object->key.type) : nullptr;
+        if (appearance) for (const auto* modification : appearance->Fields(object->key.rawcode, object, document_)) {
+            FieldRow skin = makeMapRow(*modification, *object);
+            skin.valueSource = tr("地图外观文件（war3mapSkin）");
+            skin.appearance = true;
+            auto existing = std::find_if(rows_.begin(), rows_.end(), [&](const FieldRow& row) {
+                return SameFieldAddress(row.canonicalKey, skin.canonicalKey);
+            });
+            if (existing == rows_.end()) { rows_.push_back(std::move(skin)); continue; }
+            if (existing->appearance) continue;
+            // 写入地址仍用普通物编的；显示值换成外观文件里的。
+            existing->effective.value = modification->value;
+            existing->effective.originalValueToken = modification->originalValueToken;
+            existing->valueSource = skin.valueSource;
+            existing->appearance = existing->overridden = true;
+            existing->editable = existing->editable && skin.editable;
+            if (!skin.editable && existing->reason.isEmpty()) existing->reason = skin.reason;
         }
         if (base && !base->nativeOverridesSupported) {
             for (auto& row : rows_) {
@@ -459,11 +478,7 @@ QString ObjectFieldModel::SetLevelValues(int row, const std::vector<std::pair<st
         const auto converted = ConvertedValue(target, text);
         if (!converted) return tr("第 %1 级的值 %2 不符合字段类型或取值范围。").arg(level).arg(text);
         if (ValueToDisplayString(*converted) == ValueToDisplayString(target.effective.value)) continue;
-        const auto status = next.SetModification(*object_, target.effective.key, *converted);
-        if (!status.Succeeded()) {
-            return tr("第 %1 级写入失败：%2").arg(level)
-                .arg(status.diagnostics.empty() ? tr("未知原因") : ToQString(status.diagnostics.front().message));
-        }
+        if (!StoreValue(next, target, *converted)) return tr("第 %1 级写入失败。").arg(level);
         changed = true;
     }
     if (changed) CommitSnapshot(std::move(next), label);
@@ -515,6 +530,12 @@ QString ObjectFieldModel::PasteValueAt(int row, const FieldClipboard& value) {
     return {};
 }
 
+bool ObjectFieldModel::StoreValue(LniObjectDocument& next, const FieldRow& field, Value value) const {
+    if (!next.SetModification(*object_, field.effective.key, std::move(value)).Succeeded()) return false;
+    if (field.appearance) next.MarkAppearanceFieldEdited(object_->rawcode, field.effective.key);
+    return true;
+}
+
 bool ObjectFieldModel::WriteValue(int row, const QVariant& input) {
     const auto* field = RowAt(row);
     if (!field || !field->editable || !document_ || !object_) return false;
@@ -537,8 +558,7 @@ bool ObjectFieldModel::WriteValue(int row, const QVariant& input) {
     if (!converted) return false;
     if (ValueToDisplayString(*converted) == ValueToDisplayString(field->effective.value)) return true;
     LniObjectDocument next = *document_;
-    const auto status = next.SetModification(*object_, field->effective.key, *converted);
-    if (!status.Succeeded()) return false;
+    if (!StoreValue(next, *field, *converted)) return false;
     // 提高技能等级数：新等级沿用上一级的值一起写入，同一步撤销（游戏不会替缺数据的等级补值）。
     if (field->definition && IsLevelCountField(*field->definition)) {
         const auto before = LevelCountValue(field->effective.value);
@@ -565,7 +585,8 @@ bool ObjectFieldModel::ResetField(int row) {
     if (!CanReset(row) || !document_ || !object_) return false;
     const auto* field = RowAt(row);
     LniObjectDocument next = *document_;
-    if (!next.RemoveModification(*object_, field->effective.key).Succeeded()) return false;
+    if (field->stored && !next.RemoveModification(*object_, field->effective.key).Succeeded()) return false;
+    if (field->appearance) next.MarkAppearanceFieldEdited(object_->rawcode, field->effective.key);
     CommitSnapshot(std::move(next), tr("恢复继承值"));
     return true;
 }

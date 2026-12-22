@@ -6,6 +6,7 @@
 #include "Widgets/TablePopupAnchor.h"
 
 #include "EditorProject.h"
+#include "ObjectAppearance.h"
 #include "ProjectObjectCatalog.h"
 #include "Modules/ModuleHost.h"
 #include "LevelAutofillDialog.h"
@@ -147,6 +148,9 @@ void ObjectModule::UpdateObjectReferenceEntries() {
                 : UiKit::WarcraftTextSourceResolver{};
         };
         objectFieldModel_->SetColourPreviewFactory(previewFactory);
+        objectFieldModel_->SetAppearanceSource([project](ObjectType type) {
+            return project ? QtProject::ProjectObjectAppearance(*project, type) : nullptr;
+        });
         objectFieldModel_->SetStringReferenceResolver([project = project_](std::string_view raw) -> std::optional<std::string> {
             return project ? ResolveProjectStringText(*project, raw) : std::nullopt;
         });

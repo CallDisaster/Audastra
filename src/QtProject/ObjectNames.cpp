@@ -1,5 +1,6 @@
 #include "ObjectNames.h"
 #include "EditorProject.h"
+#include "ObjectAppearance.h"
 #include "ProjectQuerySources.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 
@@ -17,6 +18,7 @@
 #include <array>
 #include <cctype>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 #include <unordered_map>
 
@@ -29,8 +31,10 @@ ObjectPresentation QtPresentation(const War3Map::Services::NameResolution& resol
 template<class Document>
 ObjectPresentation ResolvePresentationImpl(const War3Map::ObjectData::ObjectKey& key,
     const Document* document, const War3Map::ObjectData::StandardObjectCatalog* catalog,
-    const War3Map::MapDocument* map) {
+    const War3Map::MapDocument* map, std::shared_ptr<const War3Map::ObjectData::SkinFieldOverlay> appearance) {
     War3Map::Services::ProjectSearchObjectSource source;
+    source.appearance = std::move(appearance);
+    if constexpr (std::is_same_v<Document, War3Map::ObjectData::LniObjectDocument>) source.edited = document;
     source.type = key.type;
     source.state = War3Map::Services::ProjectSearchState::Missing;
     if (document) {
@@ -277,14 +281,14 @@ War3Map::Trigger::ReferencePresentation ResolveProjectReferencePresentation(
 }
 ObjectPresentation ResolveObjectPresentation(const War3Map::ObjectData::ObjectKey& key,
     const War3Map::ObjectData::LniObjectDocument* document, const War3Map::ObjectData::StandardObjectCatalog* catalog,
-    const War3Map::MapDocument* map) {
-    return ResolvePresentationImpl(key, document, catalog, map);
+    const War3Map::MapDocument* map, std::shared_ptr<const War3Map::ObjectData::SkinFieldOverlay> appearance) {
+    return ResolvePresentationImpl(key, document, catalog, map, std::move(appearance));
 }
 
 ObjectPresentation ResolveNativeObjectPresentation(const War3Map::ObjectData::ObjectKey& key,
     const War3Map::ObjectData::NativeObjectDocument* document, const War3Map::ObjectData::StandardObjectCatalog* catalog,
-    const War3Map::MapDocument* map) {
-    return ResolvePresentationImpl(key, document, catalog, map);
+    const War3Map::MapDocument* map, std::shared_ptr<const War3Map::ObjectData::SkinFieldOverlay> appearance) {
+    return ResolvePresentationImpl(key, document, catalog, map, std::move(appearance));
 }
 
 ObjectInheritanceChain ResolveObjectInheritance(const War3Map::ObjectData::LniObjectDocument& document,
@@ -355,7 +359,7 @@ ObjectPresentation PlacementPresentation(const War3Map::QtProject::EditorProject
     const auto index = static_cast<std::size_t>(*type);
     if (!project.objectDocuments_[index] && project.nativeObjectDocuments_[index])
         return ResolveNativeObjectPresentation({*type, rawcode}, project.nativeObjectDocuments_[index].get(),
-            project.standardCatalog_.get(), &snapshot);
+            project.standardCatalog_.get(), &snapshot, War3Map::QtProject::ProjectObjectAppearance(project, *type));
     return ResolveObjectPresentation({*type, rawcode}, project.objectDocuments_[index].get(),
-        project.standardCatalog_.get(), &snapshot);
+        project.standardCatalog_.get(), &snapshot, War3Map::QtProject::ProjectObjectAppearance(project, *type));
 }

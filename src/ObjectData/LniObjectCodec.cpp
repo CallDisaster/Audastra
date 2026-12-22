@@ -840,6 +840,8 @@ Status LniObjectDocument::CloneCustomObject(
     }
     candidate.objects_.push_back(std::move(cloned));
     candidate.cloneSources_.push_back({newRawcode, source.rawcode});
+    if (const auto edits = candidate.fieldEdits_.find(source.rawcode); edits != candidate.fieldEdits_.end())
+        candidate.fieldEdits_.insert_or_assign(newRawcode, std::vector<ModificationKey>(edits->second));
 
     const std::string rendered = candidate.Render();
     const auto* bytes = reinterpret_cast<const std::byte*>(rendered.data());
@@ -858,6 +860,30 @@ Status LniObjectDocument::CloneCustomObject(
 
 std::span<const LniObjectDocument::CloneSource> LniObjectDocument::CloneSources() const noexcept {
     return cloneSources_;
+}
+
+bool LniObjectDocument::AppearanceFieldEdited(std::string_view rawcode, const ModificationKey& field) const noexcept {
+    const auto found = fieldEdits_.find(rawcode);
+    return found != fieldEdits_.end() && std::any_of(found->second.begin(), found->second.end(),
+        [&](const ModificationKey& key) { return SameFieldAddress(key, field); });
+}
+
+void LniObjectDocument::MarkAppearanceFieldEdited(const std::string& rawcode, const ModificationKey& field) {
+    if (!AppearanceFieldEdited(rawcode, field)) fieldEdits_[rawcode].push_back(field);
+}
+
+std::string LniObjectDocument::AppearanceEditTag() const {
+    std::string result;
+    for (const auto& [rawcode, fields] : fieldEdits_) {
+        std::vector<std::string> names;
+        for (const auto& field : fields)
+            names.push_back(field.fieldId + '.' + std::to_string(field.level.value_or(0)) + '.'
+                + std::to_string(field.dataIndex.value_or(0)) + '.' + std::to_string(field.variation.value_or(0)));
+        std::sort(names.begin(), names.end());
+        result += '|' + rawcode;
+        for (const auto& name : names) result += ',' + name;
+    }
+    return result;
 }
 
 void LniObjectDocument::ClearCloneSources() noexcept {
@@ -1040,6 +1066,7 @@ Status LniObjectDocument::DeleteObject(
     objects_.erase(objectIterator);
     std::erase_if(cloneSources_, [&](const auto& source) { return source.newRawcode == object.rawcode; });
     std::erase_if(savedCloneSources_, [&](const auto& source) { return source.newRawcode == object.rawcode; });
+    fieldEdits_.erase(object.rawcode);
 
     for (ObjectRecord& candidate : objects_) {
         if (candidate.sectionLine >= end) {

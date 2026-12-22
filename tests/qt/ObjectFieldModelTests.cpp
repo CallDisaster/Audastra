@@ -6,7 +6,9 @@
 #include "Widgets/WarcraftTextPreview.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapDocument.h"
+#include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
+#include "War3MapCore/ObjectData/SkinFieldOverlay.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include <QApplication>
 #include <QCoreApplication>
@@ -142,7 +144,70 @@ private slots:
     void FieldValuesCopyAndPasteBetweenSameTypes();
     void PairedFieldsStayAdjacentRegardlessOfEditOrder();
     void LevelCountHidesAndCarriesLevels();
+    void AppearanceFileValuesAreShownEditedAndRestored();
 };
+
+void ObjectFieldModelTests::AppearanceFileValuesAreShownEditedAndRestored() {
+    Fixture fixture;
+    QVERIFY(fixture.valid);
+    // 新版地图：普通物编里是旧名称，外观文件里是现在的名称和扩展说明。
+    std::vector<std::byte> empty(12); empty[0] = std::byte{3};
+    auto parsed = NativeObjectCodec(ObjectType::Unit).Parse(empty);
+    auto* native = dynamic_cast<NativeObjectDocument*>(parsed.document.get());
+    QVERIFY(native);
+    const ObjectKey object{ObjectType::Unit, "u000"};
+    auto skin = *native;
+    QVERIFY(native->AddCustomObject("u000", "hfoo").Succeeded() && skin.AddCustomObject("u000", "hfoo").Succeeded());
+    QVERIFY(native->AddModification(object, {"unam"}, NativeValueType::String, std::string("Old")).Succeeded());
+    QVERIFY(skin.AddModification(object, {"unam"}, NativeValueType::String, std::string("Current")).Succeeded());
+    QVERIFY(skin.AddModification(object, {"utub"}, NativeValueType::String, std::string("Current text")).Succeeded());
+    const auto bytes = NativeObjectCodec(ObjectType::Unit).Serialize(skin);
+    QVERIFY(bytes.Succeeded());
+    const auto overlay = SkinFieldOverlay::Create(ObjectType::Unit, *bytes.value, native->Objects());
+    QVERIFY(overlay.Succeeded());
+
+    auto document = Parse(ObjectType::Unit, "[u000]\n_parent=\"hfoo\"\nunam=\"Old\"\n");
+    QVERIFY(document);
+    const auto original = Serialize(*document);
+    ObjectFieldModel model;
+    QUndoStack undo;
+    model.SetUndoStack(&undo);
+    model.SetContext(&fixture.catalog, &fixture.schema);
+    model.SetAppearanceSource([&](ObjectType) { return *overlay.value; });
+    model.SetDocument(document.get(), &object);
+    const auto shown = [&](const char* id) { return model.index(FindRow(model, id), 3).data(Qt::EditRole).toString(); };
+    const auto rows = model.rowCount();
+    QCOMPARE(shown("unam"), QStringLiteral("Current"));
+    QCOMPARE(shown("utub"), QStringLiteral("Current text"));
+    QVERIFY(model.CanReset(FindRow(model, "unam")) && model.CanReset(FindRow(model, "utub")));
+
+    // 改成新名称。
+    QVERIFY(model.setData(model.index(FindRow(model, "unam"), 3), QStringLiteral("New"), Qt::EditRole));
+    QCOMPARE(shown("unam"), QStringLiteral("New"));
+    undo.undo();
+    QCOMPARE(shown("unam"), QStringLiteral("Current"));
+    QCOMPARE(Serialize(*document), original);
+    QVERIFY(document->EditedAppearanceFields().empty());
+
+    // 改成普通物编里被盖住的旧名称：文档文字不变，但显示和修改状态都要跟上。
+    QVERIFY(model.setData(model.index(FindRow(model, "unam"), 3), QStringLiteral("Old"), Qt::EditRole));
+    QCOMPARE(shown("unam"), QStringLiteral("Old"));
+    QCOMPARE(Serialize(*document), original);
+    QVERIFY(document->EditFingerprint() != document->DocumentFingerprint());
+    undo.undo();
+    QCOMPARE(shown("unam"), QStringLiteral("Current"));
+
+    // 恢复继承值：两个字段都回到基础物体的值。
+    QVERIFY(model.ResetField(FindRow(model, "unam")) && model.ResetField(FindRow(model, "utub")));
+    QCOMPARE(shown("unam"), QStringLiteral("步兵"));
+    QCOMPARE(shown("utub"), QStringLiteral("原版说明"));
+    QVERIFY(!model.CanReset(FindRow(model, "unam")) && !model.CanReset(FindRow(model, "utub")));
+    QCOMPARE(model.rowCount(), rows);
+    undo.undo(); undo.undo();
+    QCOMPARE(shown("unam"), QStringLiteral("Current"));
+    QCOMPARE(shown("utub"), QStringLiteral("Current text"));
+    QCOMPARE(Serialize(*document), original);
+}
 
 void ObjectFieldModelTests::EffectiveInheritedFieldsCreateOverlaysAndUndo() {
     Fixture fixture;

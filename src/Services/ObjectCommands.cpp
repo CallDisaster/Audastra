@@ -1,5 +1,6 @@
 #include "War3MapCore/Services/ObjectCommands.h"
 #include "War3MapCore/ObjectData/LevelCount.h"
+#include "War3MapCore/ObjectData/SkinFieldOverlay.h"
 
 #include <algorithm>
 #include <charconv>
@@ -307,6 +308,7 @@ Result<std::vector<ObjectListRow>> ListObjects(const ObjectCommandContext& conte
     source.type = context.type;
     source.state = context.document ? ProjectSearchState::Ready : ProjectSearchState::Missing;
     if (context.document) source.records = context.document->Objects();
+    source.appearance = context.appearance; source.edited = context.document;
     NameResolutionContext names;
     names.objects = std::span(&source, 1); names.standardObjects = context.standard; names.mapDocument = context.nameMap;
     for (auto& [id, row] : rows) {
@@ -409,6 +411,27 @@ Result<std::vector<ObjectFieldRow>> ReadObjectFields(const ObjectCommandContext&
             }
         }
     }
+    if (context.appearance) {
+        const auto* record = context.document ? context.document->FindObject({context.type, id}) : nullptr;
+        for (const auto* modification : context.appearance->Fields(id, record, context.document)) {
+            const auto match = MatchModification(context, *chain.value, modification->key);
+            const auto key = match.definition ? match.modification : modification->key;
+            const bool safe = match.safeToEdit && !modification->valueWasOpaque && !std::holds_alternative<UnknownBytesValue>(modification->value);
+            auto existing = std::find_if(rows.begin(), rows.end(), [&](const ObjectFieldRow& row) { return SameFieldAddress(row.key, key); });
+            if (existing == rows.end()) {
+                rows.push_back({key, modification->key.fieldId, match.definition, modification->value, {}, true, safe, {}, match.reason});
+                existing = std::prev(rows.end());
+            } else {
+                if (existing->appearance) continue;
+                if (!existing->overridden) existing->defaultValue = existing->value;
+                existing->value = modification->value;
+                existing->overridden = true;
+                existing->editable = existing->editable && safe;
+            }
+            existing->valueSource = "skin:" + id;
+            existing->appearance = true;
+        }
+    }
     std::sort(rows.begin(), rows.end(), [](const ObjectFieldRow& a, const ObjectFieldRow& b) {
         return std::tuple{a.key.fieldId, a.key.level, a.key.dataIndex, a.key.variation} <
             std::tuple{b.key.fieldId, b.key.level, b.key.dataIndex, b.key.variation};
@@ -473,6 +496,7 @@ Status ApplyFieldChanges(const ObjectCommandContext& context, LniObjectDocument&
         }
         const auto applied = after.SetModification(subject, target, std::move(*normalized.value));
         if (!applied.Succeeded()) return CopyStatus(applied);
+        if (old != fields.end() && old->appearance) after.MarkAppearanceFieldEdited(id, target);
     }
     if (raisedLevels) {
         std::vector<ObjectData::LevelFieldValue> known;

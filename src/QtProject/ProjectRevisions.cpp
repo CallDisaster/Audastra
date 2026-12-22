@@ -221,7 +221,7 @@ void EditorProject::ObserveObjectEdit(int typeIndex) {
             auto serialized = ObjectData::LniObjectCodec(document->Type()).SerializeWithFingerprint(*document, fingerprint);
             if (serialized.Succeeded()) encoding = std::move(serialized.value);
         }
-        current[key] = fingerprint.empty() ? document->DocumentFingerprint() : std::move(fingerprint);
+        current[key] = (fingerprint.empty() ? document->DocumentFingerprint() : std::move(fingerprint)) + document->AppearanceEditTag();
     }
     // 物编操作只计算当前类别，不反复序列化整个触发器目录。
     const auto status = editRevision_.Observe(std::move(current), "修改物体数据");

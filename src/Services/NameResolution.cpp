@@ -2,6 +2,7 @@
 #include "War3MapCore/Services/ComputedObjectIds.h"
 
 #include "War3MapCore/MapDocument.h"
+#include "War3MapCore/ObjectData/SkinFieldOverlay.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/MapObjectReferences.h"
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <type_traits>
 #include <unordered_set>
 
 namespace War3Map::Services {
@@ -105,11 +107,24 @@ const ObjectData::ObjectRecord* FindObject(const NameResolutionContext& context,
     return found;
 }
 
-std::optional<std::string> Field(const ObjectData::ObjectRecord& record, std::span<const std::string_view> keys) {
-    for (auto key : keys) for (const auto& modification : record.modifications)
-        if (Text::LowerAscii(modification.key.fieldId) == key)
-            return std::string(Unquote(ObjectData::ValueToDisplayString(modification.value)));
+template<class Fields>
+std::optional<std::string> Field(const Fields& fields, std::span<const std::string_view> keys) {
+    for (auto key : keys) for (const auto& item : fields) {
+        const ObjectData::ObjectModification* modification = nullptr;
+        if constexpr (std::is_pointer_v<std::remove_cvref_t<decltype(item)>>) modification = item;
+        else modification = &item;
+        if (Text::LowerAscii(modification->key.fieldId) == key)
+            return std::string(Unquote(ObjectData::ValueToDisplayString(modification->value)));
+    }
     return std::nullopt;
+}
+
+// 新版地图另存在 war3mapSkin.* 里、当前仍然有效的名称和图标。
+std::vector<const ObjectData::ObjectModification*> AppearanceFields(const NameResolutionContext& context,
+    const ObjectData::ObjectKey& key, const ObjectData::ObjectRecord* record) {
+    for (const auto& source : context.objects)
+        if (source.type == key.type && source.appearance) return source.appearance->Fields(key.rawcode, record, source.edited);
+    return {};
 }
 
 NameResolution MatchedNames(std::string_view raw, std::vector<std::string> names, std::string missing) {
@@ -221,9 +236,14 @@ NameResolution ResolveObjectName(const NameResolutionContext& context, const Obj
             ambiguous ? "当前物体定义有重复来源" : "当前物体定义不可安全解析");
         // 经父链到达的原版对象地图修改不继承名称/图标（见 IsStandardObjectOverride）。
         if (record && depth > 0 && ObjectData::IsStandardObjectOverride(*record)) record = nullptr;
+        if (record || depth == 0) {
+            const auto appearance = AppearanceFields(context, {key.type, current}, record);
+            if (name.empty()) name = Field(appearance, names).value_or(std::string{});
+            if (!icon) icon = Field(appearance, icons);
+        }
         if (record) {
-            if (name.empty()) name = Field(*record, names).value_or(std::string{});
-            if (!icon) icon = Field(*record, icons);
+            if (name.empty()) name = Field(record->modifications, names).value_or(std::string{});
+            if (!icon) icon = Field(record->modifications, icons);
             const auto parent = record->parentRawcode.value_or(current);
             if (!parent.empty() && parent != current) { current = parent; continue; }
         }

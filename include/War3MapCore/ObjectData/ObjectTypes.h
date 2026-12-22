@@ -46,6 +46,11 @@ struct ModificationKey {
 
     [[nodiscard]] bool operator==(const ModificationKey&) const noexcept = default;
 };
+// 同一个字段地址。LNI 文档和 native 文件对“没有等级”的写法不同（空或 0），跨来源比较时按同一个地址算。
+[[nodiscard]] inline bool SameFieldAddress(const ModificationKey& left, const ModificationKey& right) noexcept {
+    return left.fieldId == right.fieldId && left.level.value_or(0) == right.level.value_or(0)
+        && left.dataIndex.value_or(0) == right.dataIndex.value_or(0) && left.variation.value_or(0) == right.variation.value_or(0);
+}
 
 struct RawcodeValue {
     std::string value;

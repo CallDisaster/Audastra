@@ -5,10 +5,11 @@
 #include "War3MapCore/Jass/JassDeclarationIndex.h"
 
 #include <array>
+#include <memory>
 #include <span>
 
 namespace War3Map::Trigger { class TriggerDocument; class TriggerTypeSystem; }
-namespace War3Map::ObjectData { class StandardObjectCatalog; }
+namespace War3Map::ObjectData { class LniObjectDocument; class SkinFieldOverlay; class StandardObjectCatalog; }
 namespace War3Map::Resources { class ImportTable; }
 
 namespace War3Map::Services {
@@ -28,6 +29,9 @@ struct ProjectSearchObjectSource {
     std::span<const ObjectData::ObjectRecord> records;
     ProjectSearchState state = ProjectSearchState::Unavailable;
     ProjectSearchObjectOrigin origin = ProjectSearchObjectOrigin::Lni;
+    // 新版地图另存的名称、图标（war3mapSkin.*）；没有时为空。edited 提供还没保存的复制来源。
+    std::shared_ptr<const ObjectData::SkinFieldOverlay> appearance = {};
+    const ObjectData::LniObjectDocument* edited = nullptr;
 };
 
 // 宿主从当前资源编辑态组装（含待导入、改名、删除），UTF8 字符串的所有权由宿主持有。

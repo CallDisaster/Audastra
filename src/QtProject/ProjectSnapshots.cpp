@@ -66,7 +66,7 @@ std::optional<EditScopeSnapshot> EditorProject::CaptureEditScopes(const AssetSta
     std::optional<EditScopeSnapshot> mapScopes;
     ParallelForIndex(kObjectTypeCount + 2, [&](std::size_t task) {
         if (task < kObjectTypeCount) {
-            if (objectWanted[task]) objectFingerprints[task] = objectDocuments_[task]->DocumentFingerprint();
+            if (objectWanted[task]) objectFingerprints[task] = objectDocuments_[task]->EditFingerprint();
         } else if (task == kObjectTypeCount) {
             if (triggerDocument_) triggerFingerprint = CaptureTriggerFingerprint();
         } else mapScopes = CaptureMapEditScopes();
@@ -155,7 +155,7 @@ std::string EditorProject::ProjectFingerprint(std::span<const std::string> impor
             if (triggers && !encodedTriggers) encoded = Trigger::WtgWctCodec{}.Serialize(*triggerDocument_, *uiCatalog_);
         } else {
             const auto& document = objectDocuments_[task - 1];
-            objects[task - 1] = document ? document->DocumentFingerprint() : "absent";
+            objects[task - 1] = document ? document->EditFingerprint() : "absent";
         }
     });
     for (const auto& fingerprint : objects) add(fingerprint);

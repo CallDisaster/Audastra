@@ -6,6 +6,7 @@
 #include "War3MapCore/ObjectData/ReferenceAudit.h"
 
 #include <cstddef>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -66,7 +67,16 @@ public:
     [[nodiscard]] std::span<const CloneSource> SavedCloneSources() const noexcept { return savedCloneSources_; }
     // 这份内容是在第几次保存之后改出来的；撤销快照带着自己的值，和当前地图不一样时说明退回了更早的保存。
     [[nodiscard]] std::uint64_t SavePoint() const noexcept { return savePoint_; }
-    void MarkSaved(std::uint64_t savePoint) noexcept { savePoint_ = savePoint; savedCloneSources_.clear(); }
+    void MarkSaved(std::uint64_t savePoint) noexcept { savePoint_ = savePoint; savedCloneSources_.clear(); fieldEdits_.clear(); }
+    // 新版地图把名称、图标另存在外观文件里。作者改过或恢复过的外观字段记在这里：改成的值可能恰好等于普通物编里
+    // 原来的值，或者普通物编里本来就没有这个字段，只比较前后内容看不出来。保存后清空，撤销快照带着自己的记录。
+    using FieldEdits = std::map<std::string, std::vector<ModificationKey>, std::less<>>;
+    [[nodiscard]] const FieldEdits& EditedAppearanceFields() const noexcept { return fieldEdits_; }
+    [[nodiscard]] bool AppearanceFieldEdited(std::string_view rawcode, const ModificationKey& field) const noexcept;
+    void MarkAppearanceFieldEdited(const std::string& rawcode, const ModificationKey& field);
+    // 上面那份记录的文字形式，没有记录时为空；和 DocumentFingerprint 合起来才说明有没有改动。
+    [[nodiscard]] std::string AppearanceEditTag() const;
+    [[nodiscard]] std::string EditFingerprint() const { return DocumentFingerprint() + AppearanceEditTag(); }
     [[nodiscard]] Status DeleteObject(
         const ObjectKey& object,
         const DeletionAuditToken& token);
@@ -107,6 +117,7 @@ private:
     std::vector<ObjectRecord> objects_;
     std::vector<CloneSource> cloneSources_;
     std::vector<CloneSource> savedCloneSources_;
+    FieldEdits fieldEdits_;
     std::uint64_t savePoint_ = 0;
     std::vector<Diagnostic> parseDiagnostics_;
 };

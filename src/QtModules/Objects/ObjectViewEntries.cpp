@@ -1,12 +1,14 @@
 #include "ObjectViewEntries.h"
 
 #include "EditorProject.h"
+#include "ObjectAppearance.h"
 #include "ProjectObjectCatalog.h"
 #include "ObjectModuleShared.h"
 #include "ObjectClassification.h"
 #include "ObjectNames.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
+#include "War3MapCore/ObjectData/SkinFieldOverlay.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/Parallel.h"
@@ -75,7 +77,8 @@ ObjectViewEntry StandardEntry(const ObjectData::StandardObjectEntry& object, con
 
 template <typename Document>
 ObjectViewEntry MapEntry(const QtProject::EditorProject& project,
-    const Document& document, const ObjectData::ObjectRecord& object, const MapDocument* names = nullptr) {
+    const Document& document, const ObjectData::ObjectRecord& object,
+    const std::shared_ptr<const ObjectData::SkinFieldOverlay>& appearance, const MapDocument* names = nullptr) {
     ObjectViewEntry entry;
     entry.kind = Kind(object.key.type);
     entry.id = U8(object.key.rawcode);
@@ -89,9 +92,9 @@ ObjectViewEntry MapEntry(const QtProject::EditorProject& project,
     const auto presentation = [&] {
         if constexpr (std::is_same_v<Document, ObjectData::NativeObjectDocument>)
             return ResolveNativeObjectPresentation(object.key, &document, project.standardCatalog_.get(),
-                names ? names : project.mapDocument_.get());
+                names ? names : project.mapDocument_.get(), appearance);
         else return ResolveObjectPresentation(object.key, &document, project.standardCatalog_.get(),
-            names ? names : project.mapDocument_.get());
+            names ? names : project.mapDocument_.get(), appearance);
     }();
     entry.name = presentation.name;
     entry.iconPath = presentation.iconPath;
@@ -106,6 +109,17 @@ ObjectViewEntry MapEntry(const QtProject::EditorProject& project,
     if (base) entry.details.push_back(QObject::tr("原版基础：%1 · %2").arg(U8(base->displayName), U8(base->key.rawcode)));
     if (!chain.IsComplete()) entry.details.push_back(chain.reason);
     return entry;
+}
+
+// 只在外观文件里改过的原版物体：普通物编没有它的记录，名称和图标仍要按地图的显示。
+void ApplyStandardAppearance(ObjectViewEntry& entry, const ObjectData::ObjectKey& key, const QtProject::EditorProject& project,
+    const std::shared_ptr<const ObjectData::SkinFieldOverlay>& appearance, const MapDocument* names = nullptr) {
+    const auto* document = project.objectDocuments_[static_cast<std::size_t>(key.type)].get();
+    if (!appearance || appearance->Fields(key.rawcode, nullptr, document).empty()) return;
+    const auto shown = ResolveObjectPresentation(key, document, project.standardCatalog_.get(),
+        names ? names : project.mapDocument_.get(), appearance);
+    entry.name = shown.name;
+    entry.iconPath = shown.iconPath;
 }
 
 struct ObjectMapIndex {
@@ -291,9 +305,14 @@ QVector<ObjectViewEntry> BuildObjectViewEntries(const QtProject::EditorProject& 
         const auto effective = QtProject::ProjectEffectiveObjectCatalog(project);
         const auto objects = project.standardCatalog_->Entries();
         entries.reserve(static_cast<qsizetype>(objects.size()));
+        std::array<std::shared_ptr<const ObjectData::SkinFieldOverlay>, 7> appearances;
+        for (std::size_t type = 0; type < appearances.size(); ++type)
+            appearances[type] = QtProject::ProjectObjectAppearance(project, static_cast<ObjectData::ObjectType>(type));
         for (auto& entry : build(objects.size(), [&](std::size_t index) {
                 return StandardEntry(objects[index], project.standardCatalog_.get(), effective.get()); })) {
             if (standardOnly) standardOnly->push_back(entry);
+            const auto& object = objects[static_cast<std::size_t>(entries.size())].key;
+            ApplyStandardAppearance(entry, object, project, appearances[static_cast<std::size_t>(object.type)]);
             positions.insert(key(entry), entries.size());
             entries.push_back(std::move(entry));
         }
@@ -301,7 +320,8 @@ QVector<ObjectViewEntry> BuildObjectViewEntries(const QtProject::EditorProject& 
     for (const auto& document : project.objectDocuments_) {
         if (!document) continue;
         const auto objects = document->Objects();
-        for (auto& entry : build(objects.size(), [&](std::size_t index) { return MapEntry(project, *document, objects[index]); })) {
+        const auto appearance = QtProject::ProjectObjectAppearance(project, document->Type()); // 先取好，下面分给各核只读
+        for (auto& entry : build(objects.size(), [&](std::size_t index) { return MapEntry(project, *document, objects[index], appearance); })) {
             const auto found = positions.constFind(key(entry));
             if (found != positions.cend()) entries[*found] = std::move(entry);
             else {
@@ -381,9 +401,10 @@ ObjectViewPage QueryObjectViewEntries(const QtProject::EditorProject& project, c
             row.object = object->key; row.mapObject = true;
             row.customObject = object->parentRawcode && *object->parentRawcode != object->key.rawcode;
             if (!query.kind.isEmpty() && Kind(row.object.type) != query.kind) continue;
+            const auto appearance = QtProject::ProjectObjectAppearance(project, row.object.type);
             if (boundedChain(*object)) row.entry = source->document
-                ? MapEntry(project, *source->document, *object, names)
-                : MapEntry(project, *source->native, *object, names);
+                ? MapEntry(project, *source->document, *object, appearance, names)
+                : MapEntry(project, *source->native, *object, appearance, names);
             else {
                 row.entry.kind = Kind(row.object.type); row.entry.id = U8(row.object.rawcode);
                 row.entry.name = row.entry.id; row.entry.available = false;
@@ -403,6 +424,7 @@ ObjectViewPage QueryObjectViewEntries(const QtProject::EditorProject& project, c
                 page.partial = true; page.issue = QObject::tr("部分原版展示文本超过预算"); continue;
             }
             row.entry = StandardEntry(source, project.standardCatalog_.get(), QtProject::ProjectEffectiveObjectCatalog(project).get());
+            ApplyStandardAppearance(row.entry, source.key, project, QtProject::ProjectObjectAppearance(project, source.key.type), names);
         }
         if (row.entry.available) row.classification = ResolveObjectViewClassification(project, row.object);
         else {

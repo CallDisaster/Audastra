@@ -7,6 +7,7 @@
 #include <QString>
 
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -15,6 +16,7 @@
 namespace War3Map::ObjectData {
 class LniObjectDocument;
 class NativeObjectDocument;
+class SkinFieldOverlay;
 class StandardObjectCatalog;
 struct StandardObjectEntry;
 }
@@ -58,14 +60,16 @@ struct ProjectObjectChoice {
     const War3Map::ObjectData::ObjectKey& key,
     const War3Map::ObjectData::LniObjectDocument* document,
     const War3Map::ObjectData::StandardObjectCatalog* catalog,
-    const War3Map::MapDocument* map = nullptr);
+    const War3Map::MapDocument* map = nullptr,
+    std::shared_ptr<const War3Map::ObjectData::SkinFieldOverlay> appearance = nullptr);
 
 // 原生IR只读入口，复用同一名称/图标/父链与WTS规则；不替换当前LNI覆盖。
 [[nodiscard]] ObjectPresentation ResolveNativeObjectPresentation(
     const War3Map::ObjectData::ObjectKey& key,
     const War3Map::ObjectData::NativeObjectDocument* document,
     const War3Map::ObjectData::StandardObjectCatalog* catalog,
-    const War3Map::MapDocument* map = nullptr);
+    const War3Map::MapDocument* map = nullptr,
+    std::shared_ptr<const War3Map::ObjectData::SkinFieldOverlay> appearance = nullptr);
 
 // 当前工程（地图覆盖或原版目录）是否认得这个类别的 rawcode。
 [[nodiscard]] bool ProjectObjectKnown(const War3Map::QtProject::EditorProject& project,

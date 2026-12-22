@@ -4,6 +4,7 @@ add_library(War3MapObjectData STATIC
     NativeObjectFreeze.cpp
     NativeDestructablePathing.cpp
     NativeTerrainDependencies.cpp
+    SkinFieldOverlay.cpp
     SkinObjectCatalog.cpp
     ObjectImport.cpp
     ObjectBatchEdit.cpp
