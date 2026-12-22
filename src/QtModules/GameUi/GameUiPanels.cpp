@@ -529,7 +529,7 @@ void GameUiModule::UpdateProperties() {
     const auto bold = [](QTreeWidgetItem* item) {
         item->setFirstColumnSpanned(true);
         QFont font = item->font(0);
-        font.setWeight(QFont::DemiBold);
+        font.setWeight(QFont::Bold);
         item->setFont(0, font);
     };
     if (ownFrame) {

@@ -254,7 +254,7 @@ QList<QTextLayout::FormatRange> CodeFormats(const CodeLexLine& line, QStringView
     const auto& control = ControlKeywords(language);
     const auto add = [&](int start, int length, CodeTokenKind kind) {
         QTextCharFormat format; format.setForeground(CodeTokenColor(kind, light));
-        if (kind == CodeTokenKind::Keyword || kind == CodeTokenKind::ControlKeyword) format.setFontWeight(QFont::DemiBold);
+        if (kind == CodeTokenKind::Keyword || kind == CodeTokenKind::ControlKeyword) format.setFontWeight(QFont::Bold);
         result.push_back({start, length, format});
     };
     // 声明位置的局部规则：takes 列表里“类型 名称”成对出现，local/constant/returns/extends 后紧跟类型。

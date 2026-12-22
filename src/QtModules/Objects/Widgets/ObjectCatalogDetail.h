@@ -2,6 +2,7 @@
 
 #include "Widgets/ObjectCatalogWidgets.h"
 
+#include "Fonts/FontLoader.h"
 #include "Icons/IconProvider.h"
 
 #include <QAbstractListModel>
@@ -180,7 +181,7 @@ public:
 
         QFont nameFont = option.font;
         nameFont.setPixelSize(12);
-        nameFont.setWeight(selected ? QFont::Medium : QFont::Normal);
+        nameFont.setWeight(selected ? UiKit::MediumWeight() : QFont::Normal);
         painter->setFont(nameFont);
         painter->setPen(selected && enabled ? accent : text);
         const QRect nameRect = grid ? QRect(tile.left() + 5, iconRect.bottom() + 4, tile.width() - 10, 18)

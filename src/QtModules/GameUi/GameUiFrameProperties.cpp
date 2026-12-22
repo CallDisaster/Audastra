@@ -127,7 +127,7 @@ void GameUiModule::AddEditableRows(QTreeWidgetItem* root, const UiFrame& frame) 
         auto* item = new QTreeWidgetItem(parent, {title});
         item->setFirstColumnSpanned(true);
         QFont font = item->font(0);
-        font.setWeight(QFont::DemiBold);
+        font.setWeight(QFont::Bold);
         item->setFont(0, font);
         MarkPropertyGroup(item, key);
         return item;

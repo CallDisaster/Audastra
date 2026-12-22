@@ -82,7 +82,7 @@ StartupPage::StartupPage(QAction* openMapAction, QAction* createMapAction, QWidg
     const auto addAction = [&](QAction* action, const QString& objectName, const QString& fallback) {
         auto* button = new StartupActionButton(content);
         button->setObjectName(objectName);
-        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        button->setToolButtonStyle(Qt::ToolButtonTextOnly); // 带图标时文字靠左，和另一个按钮对不齐
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         button->setMinimumHeight(UiKit::Tokens::Size::kMenuItemHeight);
         button->setFocusPolicy(Qt::StrongFocus);

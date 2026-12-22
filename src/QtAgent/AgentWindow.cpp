@@ -510,7 +510,6 @@ void AgentWindow::Private::BuildLeftSidebar(QHBoxLayout* root) {
     sidebarNew = new QPushButton(UiKit::SvgIcon(QStringLiteral("lucide/plus")), QStringLiteral("新建会话"), navBody);
     sidebarNew->setObjectName(QStringLiteral("agentSidebarNew"));
     sidebarNew->setIconSize(QSize(15, 15));
-    sidebarNew->setFixedHeight(32);
     sidebarNew->setCursor(Qt::PointingHandCursor);
     QObject::connect(sidebarNew, &QPushButton::clicked, q, &AgentWindow::NewConversationRequested);
     navLayout->addWidget(sidebarNew);
@@ -1034,17 +1033,17 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QFrame#agentCenterWorkspace { background:%2; border:0; }"
         "QFrame#agentLeftRailHeader { background:%1; border:0; border-bottom:1px solid %5; }"
         "QFrame#agentSidebarFooter { background:%1; border:0; border-top:1px solid %5; }"
-        "QLabel#agentRailTitle { font-size:12px; font-weight:600; color:%7; }"
+        "QLabel#agentRailTitle { font-size:12px; font-weight:700; color:%7; }"
         "QPushButton#agentSidebarNew {"
         " background:%3; border:1px solid %5; border-radius:8px; color:%6;"
-        " font-size:12px; font-weight:500; text-align:left; padding:0 10px; }"
+        " font-size:12px; font-weight:500; text-align:left; padding:0 10px; min-height:28px; max-height:28px; }"
         "QPushButton#agentSidebarNew:hover { background:%4; border-color:%12; }"
         "QPushButton#agentSidebarNew:disabled { color:%9; background:transparent; }"
         "QLineEdit#agentSidebarSearch {"
         " background:%2; border:1px solid %5; border-radius:7px; color:%6;"
         " font-size:12px; padding-right:6px; }"
         "QLineEdit#agentSidebarSearch:focus { border-color:%12; background:%3; }"
-        "QLabel#agentSidebarGroupTitle { font-size:11px; font-weight:600; color:%8; }"
+        "QLabel#agentSidebarGroupTitle { font-size:11px; font-weight:700; color:%8; }"
         "QLabel#agentSidebarGroupCount { font-size:11px; color:%9; }"
         "QListWidget#agentSidebarSessionList { background:transparent; border:0; outline:0; }"
         "QListWidget#agentSidebarSessionList::item { border-radius:7px; padding:0; margin:1px 0; border:1px solid transparent; }"
@@ -1061,7 +1060,7 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QLabel#agentContextSourceBadge { font-size:11px; color:%9; }"
         "QLabel#agentContextFraction { font-size:13px; font-weight:500; color:%6; }"
         "QLabel#agentContextTokens { font-size:12px; color:%8; }"
-        "QLabel#agentContextSubheading { font-size:11px; font-weight:600; color:%8; }"
+        "QLabel#agentContextSubheading { font-size:11px; font-weight:700; color:%8; }"
         "QLabel#agentContextLegendName, QLabel#agentContextLegendValue { font-size:12px; color:%8; }"
         "QLabel#agentContextLegendShare { font-size:12px; color:%7; }"
         "QLabel#agentAutocompactRemaining { font-size:11px; color:%8; }"
@@ -1086,7 +1085,7 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
     // 标题栏、会话与输入区。
     qss += QStringLiteral(
         "QFrame#agentConversationHeader { background:%2; border:0; border-bottom:1px solid %5; }"
-        "QLabel#agentHeaderTitle { font-size:13px; font-weight:600; color:%6; padding-left:2px; }"
+        "QLabel#agentHeaderTitle { font-size:13px; font-weight:700; color:%6; padding-left:2px; }"
         "QLabel#agentActiveMap { font-size:13px; color:%9; padding-left:6px; }"
         "QLabel#agentHistoryNotice { font-size:12px; color:%9; padding:0 2px 4px 2px; }"
         "QLabel#agentMessageAnnotation { font-size:11px; color:%8; }"
@@ -1109,7 +1108,7 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QLabel#agentLiveActivityText { font-size:13px; color:%8; }"
         "QLabel#agentLiveActivityElapsed { font-size:12px; color:%9; }"
         "QLabel#agentEmptyBadge { background:%3; border:1px solid %5; border-radius:12px; }"
-        "QLabel#agentEmptyTitle { font-size:22px; font-weight:600; color:%6; }"
+        "QLabel#agentEmptyTitle { font-size:22px; font-weight:700; color:%6; }"
         "QPushButton#agentSuggestion { border:1px solid %5; border-radius:16px; background:%3;"
         " padding:6px 14px; font-size:12px; color:%7; }"
         "QPushButton#agentSuggestion:hover { color:%6; background:%4; border-color:%12; }"
@@ -1172,9 +1171,9 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QMenu#agentPermissionMenu, QMenu#agentThinkingMenu { background:%3; color:%6; border:1px solid %5; border-radius:12px; padding:4px 0 6px 0; }"
         "QMenu#agentThinkingMenu::item { padding:6px 20px 6px 12px; font-size:12px; border-radius:6px; margin:1px 4px; }"
         "QMenu#agentThinkingMenu::item:selected { background:%4; color:%6; }"
-        "QMenu#agentThinkingMenu::item:disabled { color:%9; font-size:11px; font-weight:600; }"
+        "QMenu#agentThinkingMenu::item:disabled { color:%9; font-size:11px; font-weight:700; }"
         "QMenu#agentThinkingMenu::separator { height:1px; background:%5; margin:4px 8px; }"
-        "QLabel#agentPermissionMenuTitle { font-size:11px; font-weight:600; color:%8; }"
+        "QLabel#agentPermissionMenuTitle { font-size:11px; font-weight:700; color:%8; }"
         "QLabel#agentPermissionTitle { font-size:13px; font-weight:500; color:%6; }"
         "QLabel#agentPermissionTitle[warning=\"true\"] { color:%14; }"
         "QPushButton#agentSend { border:1px solid transparent; border-radius:15px; padding:0; background:%6;"
