@@ -13,6 +13,7 @@
 #include <QPainterPath>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <vector>
 
 namespace War3Map::Modules {
 class MinimapCanvas final : public QLabel {
@@ -210,6 +211,7 @@ void WorldMinimapPreview::Display() {
             if (!options_.current && (project_.HasPendingCandidateEdits() || project_.HasPendingAssetEdits() ||
                                       (project_.mapEdits_ && project_.mapEdits_->IsDirty())))
                 state = tr("有未保存修改");
+            if (options_.current) state = Approximations();
         }
         setProperty("sourceSha256", QString::fromStdString(value.sourceSha256));
         setProperty("rgbaSha256", QString::fromStdString(value.rgbaSha256));
@@ -219,8 +221,33 @@ void WorldMinimapPreview::Display() {
         displayedCurrent_ = value.current;
     }
     state_->setText(state);
+    if (preview_.Pending() || !options_.current) state_->setToolTip({});
     state_->setVisible(!state.isEmpty());
     Outline();
+}
+QString WorldMinimapPreview::Approximations() {
+    constexpr std::size_t kListed = 12;
+    std::vector<Diagnostic> found;
+    for (const auto& diagnostic : preview_.ResultValue()->diagnostics)
+        if (diagnostic.code == "CLASSIC_MINIMAP_OBJECT_APPROXIMATED") found.push_back(diagnostic);
+    QStringList lines;
+    for (const auto& diagnostic : found) lines << QString::fromStdString(diagnostic.message);
+    const auto content = lines.join(QLatin1Char('\n'));
+    const auto generation = project_.editRevision_.Generation();
+    if (content != approximations_ || generation != approximationsGeneration_) {
+        if (!content.isEmpty() || generation == approximationsGeneration_)
+            project_.ReplaceDiagnostics(tr("小地图"), found);
+        approximations_ = content;
+        approximationsGeneration_ = generation;
+    }
+    if (found.empty()) {
+        state_->setToolTip({});
+        return {};
+    }
+    auto shown = lines.mid(0, kListed);
+    if (found.size() > kListed) shown << tr("……共 %1 种，全部在错误列表里").arg(found.size());
+    state_->setToolTip(shown.join(QLatin1Char('\n')));
+    return tr("有 %1 种物体近似显示").arg(found.size());
 }
 void WorldMinimapPreview::Pan(QPointF normalized) {
     const auto &result = preview_.ResultValue();

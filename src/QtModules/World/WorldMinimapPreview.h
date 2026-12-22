@@ -26,6 +26,8 @@ private:
     void Display();
     void Pan(QPointF normalized);
     void Outline();
+    // 哪几种物体只能用固定颜色画；没有时返回空。内容变了才写进错误列表，刷新不会重复写。
+    [[nodiscard]] QString Approximations();
     QtProject::EditorProject& project_;
     QtProject::ProjectMinimapPreview preview_;
     QPointer<WorldViewport> viewport_;
@@ -38,5 +40,7 @@ private:
     QtProject::MinimapPreviewOptions options_;
     std::uint64_t displayedGeneration_ = 0;
     bool displayedCurrent_ = false;
+    QString approximations_; // 已写进错误列表的内容
+    std::uint64_t approximationsGeneration_ = 0;
 };
 } // namespace War3Map::Modules

@@ -43,7 +43,8 @@ void RegisterReadOnlyTools(McpServer& server);
 void RegisterArchiveIdentityTools(McpServer& server);
 void RegisterMinimapPreviewTool(McpServer& server);
 [[nodiscard]] ToolDefinition MinimapPreviewToolDefinition();
-QJsonObject MinimapPreviewJson(const Services::MinimapPreview& value, bool includeRgba);
+// diagnostics 里的警告（例如个别物体只能近似显示）放进 warnings。
+QJsonObject MinimapPreviewJson(const Result<Services::MinimapPreview>& preview, bool includeRgba);
 Result<Services::CurrentMinimapPreviewInput> ParseMinimapPreviewArguments(const QJsonObject& arguments);
 void RegisterArchiveMemberTools(McpServer& server);
 void RegisterImportTools(McpServer& server);

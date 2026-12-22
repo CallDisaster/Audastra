@@ -34,7 +34,8 @@ Result<Services::CurrentMinimapPreviewInput> ParseMinimapPreviewArguments(const 
     input.icons = args["icons"].toBool();
     return R::Success(std::move(input));
 }
-QJsonObject MinimapPreviewJson(const Services::MinimapPreview &value, bool includeRgba) {
+QJsonObject MinimapPreviewJson(const Result<Services::MinimapPreview>& preview, bool includeRgba) {
+    const auto& value = *preview.value;
     QJsonObject result{{"ok", true},
                        {"read_only", true},
                        {"saved_map_modified", false},
@@ -54,6 +55,7 @@ QJsonObject MinimapPreviewJson(const Services::MinimapPreview &value, bool inclu
             QByteArray(reinterpret_cast<const char *>(value.image.rgba.data()), qsizetype(value.image.rgba.size()))
                 .toBase64());
     }
+    if (!preview.diagnostics.empty()) result["warnings"] = DiagnosticsJson(preview.diagnostics).value("diagnostics");
     return result;
 }
 ToolDefinition MinimapPreviewToolDefinition() {
@@ -91,7 +93,7 @@ ToolDefinition MinimapPreviewToolDefinition() {
                                                       input.value->units, input.value->starts, input.value->icons)
                 : Services::OpenMinimapPreview(*path.value, expected);
         if (!captured.Succeeded()) return Failure(captured);
-        return MinimapPreviewJson(*captured.value, arguments.value("include_rgba").toBool());
+        return MinimapPreviewJson(captured, arguments.value("include_rgba").toBool());
     };
     return tool;
 }

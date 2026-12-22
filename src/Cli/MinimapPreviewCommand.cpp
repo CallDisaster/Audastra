@@ -69,6 +69,8 @@ int RunMinimapPreview(int argc, wchar_t** argv) {
         const auto written = Services::ExportMinimapPreviewPpm(value, exportPath);
         if (!written.Succeeded()) return fail(written.diagnostics);
     }
+    auto warnings = nlohmann::json::array();
+    for (const auto& d : preview.diagnostics) warnings.push_back({{"code", d.code}, {"message", d.message}});
     std::cout << nlohmann::json{{"ok", true},
                                 {"read_only", true},
                                 {"saved_map_modified", false},
@@ -82,7 +84,8 @@ int RunMinimapPreview(int argc, wchar_t** argv) {
                                 {"rgba_sha256", value.rgbaSha256},
                                 {"width", value.image.width},
                                 {"height", value.image.height},
-                                {"preview_exported", !exportPath.empty()}}
+                                {"preview_exported", !exportPath.empty()},
+                                {"warnings", std::move(warnings)}}
                      .dump()
               << '\n';
     return 0;

@@ -3147,7 +3147,7 @@ private:
                         if (!preview.ResultValue()->Succeeded())
                             return Mcp::Failure(*preview.ResultValue());
                         auto result =
-                            Mcp::MinimapPreviewJson(*preview.ResultValue()->value, arguments["include_rgba"].toBool());
+                            Mcp::MinimapPreviewJson(*preview.ResultValue(), arguments["include_rgba"].toBool());
                         // 已保存像素可复用；文档修订标明本次查询上下文，不重开整个归档。
                         result.insert("document_revision", QString::number(project_.editRevision_.Revision()));
                         return result;

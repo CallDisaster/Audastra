@@ -97,6 +97,7 @@ private slots:
     void CurrentKeepsPixelsUntilReplacementAndClearsFailures();
     void CurrentPathingLayerBlendsFinalWpm();
     void UnsavedObjectColorUsesFrozenNativeProjection();
+    void UnreadableObjectIsNamedOnce();
     void OwnedImportUsesFrozenPayloadAndRejectsDiskSource();
     void AuthoredMarkersUseOneUndoStepAndRejectStaleRows();
     void MarkerDialogPlacesDragsAndRemovesBatch();
@@ -455,6 +456,71 @@ void MinimapPreviewTests::UnsavedObjectColorUsesFrozenNativeProjection() try {
     QFAIL(error.what());
 }
 
+void MinimapPreviewTests::UnreadableObjectIsNamedOnce() try {
+    F::Fixture fixture;
+    namespace M = Tests::MinimapPreviewFixtures;
+    auto members = M::MapMembers();
+    MapData::DoodadPlacements doodads;
+    MapData::DoodadPlacement placement;
+    placement.rawcode = "Doo0";
+    placement.position = {4 * 128, 4 * 128, 0};
+    placement.scale = {1, 1, 1};
+    doodads.doodads.push_back(placement);
+    members.push_back({"war3map.doo", F::Take(doodads.Serialize())});
+    const auto configuration = std::find_if(members.begin(), members.end(), [](const auto& member) {
+        return member.name == "UI\\WorldEditData.txt";
+    });
+    QVERIFY(configuration != members.end());
+    configuration->data = M::Text("[CameraMargins]\nLeft=0\nRight=0\nBottom=0\nTop=0\n"
+        "[WorldEditArt]\nInvalidModel=Fixture\\Invalid.mdx\n");
+    // 不用固定颜色，而它的模型文件读不出来：只能近似显示。
+    members.push_back({"Fixture/Broken.mdx", M::Text("not a model")});
+    members.push_back(
+        {"Doodads/Doodads.slk",
+         M::Slk({"doodID", "code", "showInMM", "useMMColor", "MMRed", "MMGreen", "MMBlue", "file", "pathTex", "numVar"},
+                {{"Doo0", "Doo0", "1", "0", "10", "20", "30", "Fixture\\Broken", "_", "1"}})});
+    members.push_back({"Units/DestructableData.slk", M::Slk({"destructableID", "code"})});
+    members.push_back({"Doodads/DoodadMetaData.slk", M::Slk({"ID", "field", "slk", "type", "repeat", "index"},
+                                                            {{"Mmr0", "MMRed", "DoodadData", "int", "0", "0"}})});
+    members.push_back({"Units/DestructableMetaData.slk", M::Slk({"ID", "field", "slk", "type", "repeat", "index"})});
+    const auto path = F::Take(WriteVerifiedArchive(fixture.root / "approximated.w3x", members)).path;
+    QtProject::EditorProject project;
+    Install(project, path, members);
+    project.war3GameRoot_ = fixture.game;
+    Modules::WorldMinimapPreview view(project);
+    view.show();
+    auto* state = view.findChild<QLabel*>("worldMinimapState");
+    auto* refresh = view.findChild<QPushButton*>("worldMinimapRefresh");
+    QVERIFY(state && refresh);
+    const auto listed = [&] {
+        int count = 0;
+        for (int row = 0; row < project.diagnosticsModel_->rowCount(); ++row)
+            count += project.diagnosticsModel_->item(row, 2)->text() == "CLASSIC_MINIMAP_OBJECT_APPROXIMATED";
+        return count;
+    };
+    QTRY_VERIFY2_WITH_TIMEOUT(!view.property("rgbaSha256").toString().isEmpty(),
+        PreviewDiagnostics(project).constData(), 15000);
+    QCOMPARE(state->text(), QString("有 1 种物体近似显示"));
+    QVERIFY(!state->isHidden());
+    QVERIFY(state->toolTip().contains("Doo0"));
+    QCOMPARE(listed(), 1);
+    // 再刷新一次：界面照样写着，错误列表不增加。
+    refresh->click();
+    QTRY_VERIFY_WITH_TIMEOUT(state->text() == QString("有 1 种物体近似显示"), 15000);
+    QCOMPARE(listed(), 1);
+    // 命令行也带上这条警告。
+    QProcess cli;
+    cli.start(QString::fromUtf8(AUDASTRA_PREVIEW_CLI), {"minimap-preview", QString::fromStdWString(path.wstring()),
+        QString::fromStdString(F::Take(Sha256File(path))), "--source", "current", "--game-root",
+        QString::fromStdWString(fixture.game.wstring())});
+    QVERIFY(cli.waitForFinished(30000));
+    const auto output = QJsonDocument::fromJson(cli.readAllStandardOutput()).object();
+    QVERIFY2(output["ok"].toBool(), cli.readAllStandardError().constData());
+    QCOMPARE(output["warnings"].toArray().size(), 1);
+    QCOMPARE(output["warnings"].toArray()[0].toObject()["code"].toString(), QString("CLASSIC_MINIMAP_OBJECT_APPROXIMATED"));
+} catch (const std::exception& error) {
+    QFAIL(error.what());
+}
 void MinimapPreviewTests::OwnedImportUsesFrozenPayloadAndRejectsDiskSource() try {
     F::Fixture fixture;
     namespace M = Tests::MinimapPreviewFixtures;
