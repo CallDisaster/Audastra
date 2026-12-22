@@ -20,7 +20,7 @@ namespace War3Map::QtApp {
 class MapTestSettingsPage final : public QWidget {
 public:
     explicit MapTestSettingsPage(const QString& installationRoot, QWidget* parent = nullptr);
-    MapTestSettingsPage(const QString& installationRoot, const QString& genericDataRoot, QWidget* parent = nullptr);
+    MapTestSettingsPage(const QString& installationRoot, const QString& mapLibraryRoot, QWidget* parent = nullptr);
     [[nodiscard]] bool Validate(QString* error = nullptr) const;
     [[nodiscard]] Agent::ApplicationServicePreferences Preferences() const;
     // 后台检查由应用服务负责；本页不枚举、散列、搬移或写入备份。
@@ -33,7 +33,7 @@ private:
     QString legacyBackupInspectionText_;
     QString backupMigrationText_;
     bool backupMigrationBusy_ = false;
-    QString genericDataRoot_;
+    QString mapLibraryRoot_;
     QLineEdit* backupDirectory_ = nullptr;
     QSpinBox* backupLimit_ = nullptr;
     QLineEdit* runtimeRoot_ = nullptr;

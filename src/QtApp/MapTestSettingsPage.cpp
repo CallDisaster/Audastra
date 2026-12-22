@@ -93,11 +93,11 @@ bool ValidateDirectory(const QString& value, const QString& label, QString* erro
 
 MapTestSettingsPage::MapTestSettingsPage(const QString& installationRoot, QWidget* parent)
     : MapTestSettingsPage(installationRoot,
-        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation), parent) {}
+        QtCommon::MapLibraryRoot(), parent) {}
 
 MapTestSettingsPage::MapTestSettingsPage(
-    const QString& installationRoot, const QString& genericDataRoot, QWidget* parent)
-    : QWidget(parent), installationRoot_(installationRoot), genericDataRoot_(genericDataRoot) {
+    const QString& installationRoot, const QString& mapLibraryRoot, QWidget* parent)
+    : QWidget(parent), installationRoot_(installationRoot), mapLibraryRoot_(mapLibraryRoot) {
     setObjectName(QStringLiteral("mapTestSettingsPage"));
     QSettings stored;
     auto* layout = new QVBoxLayout(this);
@@ -179,7 +179,7 @@ MapTestSettingsPage::MapTestSettingsPage(
     backupForm->setSpacing(12);
     backupForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
     backupForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    const auto resolvedDefault = QtCommon::DefaultMapBackupDirectory(genericDataRoot_);
+    const auto resolvedDefault = QtCommon::DefaultMapBackupDirectory(mapLibraryRoot_);
     const auto defaultBackup = resolvedDefault.Succeeded() ? *resolvedDefault.value : QString{};
     backupDirectory_ = new QLineEdit(stored.value(QStringLiteral("mapSave/backupDirectory"), QString()).toString(), backupGroup);
     backupDirectory_->setObjectName(QStringLiteral("mapBackupDirectory"));
@@ -254,7 +254,7 @@ bool MapTestSettingsPage::Validate(QString* error) const {
         const auto checked=HLua::HLuaFrameworkLocator::Capture({std::filesystem::path(framework.toStdWString()),{},{}});
         if(!checked.Succeeded()) {if(error)*error=QString::fromStdString(checked.diagnostics.front().message);return false;}
     }
-    const auto directory = QtCommon::ResolveMapBackupDirectory(backupDirectory_->text(), genericDataRoot_);
+    const auto directory = QtCommon::ResolveMapBackupDirectory(backupDirectory_->text(), mapLibraryRoot_);
     if (!directory.Succeeded()) {
         if (error) *error = QString::fromUtf8(directory.diagnostics.front().message);
         return false;

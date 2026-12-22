@@ -96,6 +96,13 @@ struct TreeDeletionReceipt {
     }
 };
 
+// 作者的地图、联机记录和保存备份放在安装目录的这个文件夹里，可能有好几 GB。更新和回滚不盘点也不复制它，
+// 整个文件夹跟着正在使用的安装目录走，任何时刻只在一个地方；清理旧版本时里面还有它就整个不删。
+inline constexpr std::wstring_view kAuthorMapFolder = L"Map";
+[[nodiscard]] bool InAuthorMapFolder(const std::wstring& relative);
+// 两边都有时都不动；没有时什么也不做。
+[[nodiscard]] Status MoveAuthorMapFolder(const std::filesystem::path& from, const std::filesystem::path& to);
+
 [[nodiscard]] Result<TreeInventory> InspectUpdateTree(const std::filesystem::path& root);
 [[nodiscard]] Result<RootIdentity> ReadRootIdentity(const std::filesystem::path& root);
 [[nodiscard]] Status CopyInventory(const std::filesystem::path& source,

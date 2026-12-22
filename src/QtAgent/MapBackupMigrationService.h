@@ -20,7 +20,7 @@ struct MapBackupMigrationRequest {
     QString unavailableReason; // 旧偏好无效时只报告，不推测迁移源。
 };
 struct MapBackupMigrationDispatch {
-    std::optional<QString> genericDataRoot; // 缺省使用本机GenericDataLocation；测试可显式隔离。
+    std::optional<QString> mapLibraryRoot; // 缺省使用编辑器的 Map 文件夹；测试可显式隔离。
     std::function<void(MapBackupMigrationRequest)> submit;
 };
 struct MapBackupMigrationReport {

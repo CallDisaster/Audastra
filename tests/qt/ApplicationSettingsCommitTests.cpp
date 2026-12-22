@@ -604,7 +604,7 @@ void ApplicationSettingsCommitTests::mapTestAndBackupPreferencesCommitOrRollback
     services.mapTestSlk = true;
     std::vector<MapBackupMigrationRequest> requests;
     MapBackupMigrationDispatch migration;
-    migration.genericDataRoot = directory.filePath(QStringLiteral("generic-data"));
+    migration.mapLibraryRoot = directory.filePath(QStringLiteral("generic-data"));
     migration.submit = [&](MapBackupMigrationRequest request) { requests.push_back(std::move(request)); };
     QString error;
     const auto failFinal = [](QSettings& current, ApplicationSettingsSyncStage stage, QString* diagnostic) {
@@ -652,7 +652,7 @@ void ApplicationSettingsCommitTests::mapTestAndBackupPreferencesCommitOrRollback
     QVERIFY(requests.empty());
     QVERIFY2(ApplicationSettingsCommit::Commit(preferences, store, Candidate(), Preferences(), &error, {}, services, migration), qPrintable(error));
     QCOMPARE(requests.size(), std::size_t{1});
-    QCOMPARE(requests.front().from, QDir(*migration.genericDataRoot).filePath(QStringLiteral("Audastra/backups")));
+    QCOMPARE(requests.front().from, QDir(*migration.mapLibraryRoot).filePath(QStringLiteral("backups")));
     QCOMPARE(requests.front().to, *services.mapBackupDirectory);
     QCOMPARE(requests.front().keepBackups, std::size_t{0});
     QCOMPARE(preferences.value(QStringLiteral("mapSave/backupDirectory")).toString(), *services.mapBackupDirectory);

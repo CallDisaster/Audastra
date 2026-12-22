@@ -50,6 +50,8 @@ PlanResult BuildUpdateInstallPlan(const VerifiedUpdateManifest& target, const Ve
         for (const auto& directory : inventory.directories) plan.directories.push_back(
             IO::GenericPathUtf8(std::filesystem::path(directory)));
         for (const auto& [path, file] : newFiles) {
+            if (Detail::InAuthorMapFolder(path)) return Failure("UPDATE_USER_PATH_CONFLICT",
+                "更新包不能往作者的 Map 文件夹里写文件。", plan.installDirectory / path);
             if (inventory.directories.contains(path)) return Failure("UPDATE_USER_PATH_CONFLICT",
                 "新的程序文件路径已被现有目录占用，拒绝覆盖用户内容。", plan.installDirectory / path);
             for (auto end = path.find(L'/'); end != std::wstring::npos; end = path.find(L'/', end + 1)) {

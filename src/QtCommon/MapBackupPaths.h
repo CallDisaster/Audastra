@@ -1,19 +1,19 @@
 #pragma once
 
+#include "MapLibrary.h"
 #include "War3MapCore/Types.h"
 #include "War3MapCore/MapArchiveSession.h"
 
 #include <QDir>
 #include <QString>
-#include <QStandardPaths>
 #include <QSettings>
 
 namespace War3Map::QtCommon {
 
-// 只解析，不创建目录。使用 generic 用户数据根，避免 Qt 追加组织名。
+// 只解析，不创建目录。没有另外设置时放在 Map 文件夹（见 MapLibraryRoot）的 backups 里。
 // 显式注入的根允许测试完全留在自己的临时目录。
 [[nodiscard]] inline Result<QString> ResolveMapBackupDirectory(
-    const QString& configuredDirectory, const QString& genericDataRoot) {
+    const QString& configuredDirectory, const QString& mapLibraryRoot) {
     using Output = Result<QString>;
     if (configuredDirectory.size() > 4096)
         return Output::Failure("MapSave.Preferences", "MAP_BACKUP_DIRECTORY_INVALID",
@@ -42,23 +42,23 @@ namespace War3Map::QtCommon {
             return Output::Failure("MapSave.Preferences", "MAP_BACKUP_DIRECTORY_INVALID",
                 "备份目录不能包含控制字符。");
     }
-    const auto root = validate(genericDataRoot, "MAP_BACKUP_DEFAULT_UNAVAILABLE", "本地用户数据目录");
+    const auto root = validate(mapLibraryRoot, "MAP_BACKUP_DEFAULT_UNAVAILABLE", "Map 文件夹");
     if (!root.Succeeded()) return root;
-    return validate(QDir(*root.value).filePath(QStringLiteral("Audastra/backups")),
+    return validate(QDir(*root.value).filePath(QStringLiteral("backups")),
         "MAP_BACKUP_DEFAULT_UNAVAILABLE", "默认备份目录");
 }
 
-[[nodiscard]] inline Result<QString> DefaultMapBackupDirectory(const QString& genericDataRoot) {
-    return ResolveMapBackupDirectory({}, genericDataRoot);
+[[nodiscard]] inline Result<QString> DefaultMapBackupDirectory(const QString& mapLibraryRoot) {
+    return ResolveMapBackupDirectory({}, mapLibraryRoot);
 }
 
 [[nodiscard]] inline Result<QString> DefaultMapBackupDirectory() {
-    return DefaultMapBackupDirectory(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
+    return DefaultMapBackupDirectory(MapLibraryRoot());
 }
 
 // GUI 地图、战役与独立 MCP 共同读取同一份备份偏好；这里只解析，不创建目录。
 [[nodiscard]] inline Result<InPlaceSaveOptions> ReadMapInPlaceSaveOptions(
-    const QSettings& settings, const QString& genericDataRoot) {
+    const QSettings& settings, const QString& mapLibraryRoot) {
     using Output = Result<InPlaceSaveOptions>;
     if (!settings.group().isEmpty()) return Output::Failure("MapSave.Preferences", "MAP_SAVE_PREFERENCES_UNAVAILABLE",
         "无法从设置子组读取地图保存偏好，保存已中止。");
@@ -67,7 +67,7 @@ namespace War3Map::QtCommon {
     const auto limit = settings.value(QStringLiteral("mapSave/backupLimit"), 10).toInt(&valid);
     if (settings.status() != QSettings::NoError) return Output::Failure("MapSave.Preferences", "MAP_SAVE_PREFERENCES_UNAVAILABLE",
         "无法读取地图保存偏好，保存已中止。");
-    const auto directory = ResolveMapBackupDirectory(configured, genericDataRoot);
+    const auto directory = ResolveMapBackupDirectory(configured, mapLibraryRoot);
     if (!directory.Succeeded()) return {std::nullopt, directory.diagnostics};
     InPlaceSaveOptions options;
     options.backupDirectory = std::filesystem::path(directory.value->toStdWString());

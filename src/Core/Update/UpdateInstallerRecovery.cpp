@@ -46,6 +46,11 @@ void RestartAndExplain(UpdateInstallReceipt& receipt, const InstallJournal& jour
     receipt.reason += diagnostic.code + ": " + diagnostic.message;
 }
 R Restored(InstallJournal& journal, const VerifiedUpdateManifest* baseline, const InstallerTestHooks& hooks) {
+    // 作者的 Map 停在哪一边取决于更新走到哪一步；没能搬回来就不算恢复完，下次再搬。
+    for (const auto& from : {journal.failed, journal.backup}) {
+        const auto maps = MoveAuthorMapFolder(from, journal.install);
+        if (!maps.Succeeded()) return Pending(journal, maps.diagnostics.front().code, maps.diagnostics.front().message);
+    }
     journal.phase = "rolled-back";
     const auto written = WriteJournal(journal);
     if (!written.Succeeded()) return Pending(journal, "UPDATE_JOURNAL_WRITE_FAILED", "原目录已恢复，但终态未能持久记录。");

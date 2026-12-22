@@ -79,8 +79,7 @@ int main(int argc, char* argv[]) {
     server.SetCampaignBackupOptionsProvider([] {
         // 独立 MCP 的应用名不同于 GUI，明确只读产品的同一份备份配置。
         const auto preferences = War3Map::QtCommon::OpenEditorSettings();
-        return War3Map::QtCommon::ReadMapInPlaceSaveOptions(preferences,
-            QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
+        return War3Map::QtCommon::ReadMapInPlaceSaveOptions(preferences, War3Map::QtCommon::MapLibraryRoot());
     });
     if (parser.isSet(luaTargetOpt)) {
         auto target = War3Map::Services::LoadLuaMapTargetConfiguration(

@@ -156,7 +156,7 @@ void MapTestSettingsTests::DefaultsAndPlaceholders() {
     auto* slk = page.findChild<QCheckBox*>(QStringLiteral("mapTestSlkEnabled"));
     QVERIFY(backup); QVERIFY(runtime); QVERIFY(limit); QVERIFY(slk);
     const auto* framework=page.findChild<QLineEdit*>("hluaFrameworkRoot");QVERIFY(framework);QVERIFY(framework->text().isEmpty());
-    QCOMPARE(backup->placeholderText(), QDir::toNativeSeparators(QDir(localData).filePath(QStringLiteral("Audastra/backups"))));
+    QCOMPARE(backup->placeholderText(), QDir::toNativeSeparators(QDir(localData).filePath(QStringLiteral("backups"))));
     QVERIFY(!page.findChild<QLineEdit*>(QStringLiteral("mapTestSlkToolRoot")));
     QCOMPARE(runtime->placeholderText(), QStringLiteral("留空使用已配置的本机 YDWE 目录"));
     QVERIFY(backup->text().isEmpty()); QVERIFY(runtime->text().isEmpty());
@@ -342,7 +342,7 @@ void MapTestSettingsTests::UnknownStoredValuesKeepConservativeDefaults() {
 
 void MapTestSettingsTests::DefaultBackupPathAndPreferenceResolution() {
     const auto localData = settingsRoot_.filePath(QStringLiteral("独立用户数据"));
-    const auto expected = QDir(localData).filePath(QStringLiteral("Audastra/backups"));
+    const auto expected = QDir(localData).filePath(QStringLiteral("backups"));
     const auto beforeBytes = StoredBytes();
     const auto beforeEntries = TemporaryEntries(settingsRoot_.path());
     QSettings stored;
@@ -358,11 +358,10 @@ void MapTestSettingsTests::DefaultBackupPathAndPreferenceResolution() {
         QVERIFY(page.Validate());
         QVERIFY(page.Preferences().mapBackupDirectory->isEmpty());
     }
-    // 生产无参路径同样不受当前测试进程的组织名影响；这里只查询 OS 路径，不访问该目录。
+    // 生产无参路径同样不受当前测试进程的组织名影响：在编辑器自己的 Map 文件夹里，这里只查询，不创建。
     const auto actual = War3Map::QtCommon::DefaultMapBackupDirectory();
     QVERIFY(actual.Succeeded());
-    QCOMPARE(*actual.value, QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
-        .filePath(QStringLiteral("Audastra/backups")));
+    QCOMPARE(*actual.value, QDir(War3Map::QtCommon::MapLibraryRoot()).filePath(QStringLiteral("backups")));
     QCOMPARE(StoredBytes(), beforeBytes);
     QCOMPARE(TemporaryEntries(settingsRoot_.path()), beforeEntries);
     QVERIFY(!QDir(localData).exists());
@@ -464,7 +463,7 @@ void MapTestSettingsTests::ResolvedDefaultDrivesRealInPlaceBackup() {
     QCOMPARE(saved.value->backup.parent_path(), options.value->backupDirectory);
     const auto backupSha = War3Map::Sha256File(saved.value->backup); QVERIFY(backupSha.Succeeded());
     QCOMPARE(*backupSha.value, *sourceSha.value);
-    QVERIFY(QDir(QDir(localData).filePath(QStringLiteral("Audastra/backups/.forge-backup-owners"))).exists());
+    QVERIFY(QDir(QDir(localData).filePath(QStringLiteral("backups/.forge-backup-owners"))).exists());
     QVERIFY(!QDir(settingsRoot_.filePath(QStringLiteral("War3MapEditor Backups"))).exists());
     const auto reopened = War3Map::MapArchiveSession::Open(source); QVERIFY(reopened.Succeeded());
     const auto script = reopened.value->ReadMember("war3map.j"); QVERIFY(script.Succeeded());
@@ -581,7 +580,7 @@ void MapTestSettingsTests::AppliedDirectoryChangeMigratesAndReports() {
     AgentSettingsStore store(directory.filePath(QStringLiteral("agent.json")));
     AgentSettings agent;
     QSettings preferences;
-    MapBackupMigrationDispatch migration; migration.genericDataRoot = data;
+    MapBackupMigrationDispatch migration; migration.mapLibraryRoot = data;
     QVERIFY(ApplicationSettingsCommit::Commit(preferences, store, agent, {}, nullptr, {}, page.Preferences(), migration));
     auto* service = MapBackupMigrationService::Application(); QVERIFY(service);
     auto* status = page.findChild<QLabel*>(QStringLiteral("mapLegacyBackupInspection")); QVERIFY(status);

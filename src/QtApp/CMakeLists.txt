@@ -39,6 +39,7 @@ qt_add_executable(war3-map-editor WIN32
     ProjectSearchCapture.cpp ProjectSearchCapture.h
     MapSizeActions.cpp MapSizeDialog.cpp MapSizeDialog.h
     MainWindowChanges.cpp
+    MapLibraryActions.cpp
     ResourceSettingsActions.cpp
     MapSaveActions.cpp
     MapRuntimeActions.cpp

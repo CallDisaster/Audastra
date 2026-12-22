@@ -208,6 +208,8 @@ Result<UpdateInstallReceipt> InstallUpdateWithHooks(const UpdateInstallRequest& 
         renamed = RenameOwnedRoot(journal->next, install, journal->nextId);
         if (!renamed.Succeeded()) return abort(renamed);
         journal->phase = "activated"; persisted = WriteJournal(*journal); if (!persisted.Succeeded()) return abort(persisted);
+        const auto maps = MoveAuthorMapFolder(journal->backup, install);
+        if (!maps.Succeeded()) return abort(maps);
         hook = checkpoint("after-activation"); if (!hook.Succeeded()) return abort(hook);
         const auto activated = InspectUpdateTree(install);
         if (!activated.Succeeded() || activated.value->sha256 != journal->stagedInventory)

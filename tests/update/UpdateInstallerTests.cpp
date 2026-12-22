@@ -853,6 +853,108 @@ void RenameAndRecoveryTests() {
     }
 }
 
+// 作者的 Map 文件夹整个跟着安装目录走：更新、中途断电、回滚都不复制它，也不动里面的内容。
+void MapFolderTests() {
+    const auto prepare = [](Fixture& fixture) {
+        Write(fixture.request.installDirectory / L"Map/backups/旧备份.w3x", "original backup bytes");
+        Write(fixture.request.installDirectory / L"Map/Meadow/Meadow.w3x", "original map bytes");
+        const auto identity = Detail::ReadRootIdentity(fixture.request.installDirectory / L"Map");
+        if (!identity.Succeeded()) throw std::runtime_error("fixture map folder identity failed");
+        return *identity.value;
+    };
+    const auto kept = [](const Fixture& fixture, const Detail::RootIdentity& owned, const std::string& context) {
+        const auto current = Detail::ReadRootIdentity(fixture.request.installDirectory / L"Map");
+        Check(current.Succeeded() && *current.value == owned, context + ": the very same Map folder, not a copy");
+        Check(fixture.FileIs(L"Map/backups/旧备份.w3x", "original backup bytes") && fixture.FileIs(L"Map/Meadow/Meadow.w3x", "original map bytes"),
+            context + ": Map contents untouched");
+        for (const auto& entry : std::filesystem::directory_iterator(fixture.temp.path))
+            if (entry.path() != fixture.request.installDirectory)
+                Check(!std::filesystem::exists(entry.path() / L"Map"), context + ": no second Map folder left behind");
+    };
+    const auto transaction = [](const Fixture& fixture) {
+        for (const auto& entry : std::filesystem::directory_iterator(fixture.temp.path))
+            if (entry.path().filename().native().ends_with(L".transaction")) return entry.path();
+        throw std::runtime_error("fixture transaction missing");
+    };
+    const auto stopAt = [](std::string_view wanted) {
+        Detail::InstallerTestHooks hooks;
+        hooks.leaveForRecovery = true;
+        hooks.checkpoint = [wanted](std::string_view phase) {
+            return phase == wanted ? Status::Failure("UpdateTest", "UPDATE_TEST_INTERRUPTED", "原创夹具模拟断电。") : Status::Ok();
+        };
+        return hooks;
+    };
+    {
+        Fixture fixture;
+        const auto owned = prepare(fixture);
+        Check(fixture.Unchanged(), "Map folder is not part of the inventory");
+        const auto committed = InstallUpdate(fixture.request, fixture.signer.key);
+        Check(committed.Succeeded() && committed.value->outcome == UpdateInstallOutcome::Committed, "update with a Map folder commits");
+        if (!committed.Succeeded()) return;
+        WaitNatural(committed.value->childProcess);
+        kept(fixture, owned, "after an update");
+        // 旧版本备份里又出现 Map 时，清理必须整个留下。
+        fixture.Next("0.2.0", "0.3.0");
+        const auto second = InstallUpdate(fixture.request, fixture.signer.key);
+        Check(second.Succeeded() && second.value->outcome == UpdateInstallOutcome::Committed, "second update with a Map folder commits");
+        if (!second.Succeeded()) return;
+        WaitNatural(second.value->childProcess);
+        kept(fixture, owned, "after a second update");
+        Write(committed.value->backupDirectory / L"Map/late.w3x", "author put a map here");
+        const auto cleanup = CleanupUpdateBackups(fixture.request.installDirectory, fixture.signer.key);
+        Check(cleanup.Succeeded() && std::filesystem::exists(committed.value->backupDirectory / L"Map/late.w3x")
+            && std::filesystem::exists(committed.value->backupDirectory / L"program.txt"), "a backup that still holds a Map folder is never deleted");
+    }
+    for (const auto* phase : {"after-old-rename", "after-activation", "map-not-moved-yet"}) {
+        Fixture fixture;
+        const auto owned = prepare(fixture);
+        const bool early = std::string_view(phase) == "map-not-moved-yet";
+        Check(Code(Detail::InstallUpdateWithHooks(fixture.request, fixture.signer.key, stopAt(early ? "after-activation" : phase)), "UPDATE_TEST_INTERRUPTED"),
+            "update with a Map folder is interrupted");
+        const auto journal = Detail::ReadJournal(transaction(fixture));
+        Check(journal.Succeeded(), "interrupted journal readable");
+        if (!journal.Succeeded()) return;
+        if (early) std::filesystem::rename(fixture.request.installDirectory / L"Map", journal.value->backup / L"Map"); // 切换后、搬 Map 前断电
+        const auto recovered = RecoverUpdate(transaction(fixture), fixture.signer.key);
+        Diagnostics(recovered, phase);
+        Check(recovered.Succeeded() && recovered.value->outcome == UpdateInstallOutcome::RolledBack, "interrupted update with a Map folder recovers");
+        Check(fixture.FileIs(L"program.txt", "old program"), "old program is back");
+        kept(fixture, owned, std::string("recovered from ") + phase);
+    }
+    {
+        // 地图正被别的程序打开：更新退回旧版本，Map 等占用结束后由恢复搬回来。
+        Fixture fixture;
+        const auto owned = prepare(fixture);
+        Detail::NativeHandle lock;
+        Detail::InstallerTestHooks hooks;
+        hooks.checkpoint = [&](std::string_view phase) {
+            if (phase == "before-activation") for (const auto& entry : std::filesystem::directory_iterator(fixture.temp.path))
+                if (entry.path().filename().native().ends_with(L".backup")) lock = Detail::NativeHandle(CreateFileW((entry.path() / L"Map/Meadow/Meadow.w3x").c_str(),
+                    GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+            return Status::Ok();
+        };
+        const auto pending = Detail::InstallUpdateWithHooks(fixture.request, fixture.signer.key, hooks);
+        Check(lock.Valid(), "map file inside the old installation is open");
+        Check(pending.Succeeded() && pending.value->outcome == UpdateInstallOutcome::RollbackPending, "a busy Map folder is reported, not left behind silently");
+        if (!pending.Succeeded()) return;
+        lock = Detail::NativeHandle{};
+        const auto recovered = RecoverUpdate(pending.value->transactionDirectory, fixture.signer.key);
+        Diagnostics(recovered, "map folder released");
+        Check(recovered.Succeeded() && recovered.value->outcome == UpdateInstallOutcome::RolledBack, "recovery finishes once the map is closed");
+        kept(fixture, owned, "after a busy Map folder");
+    }
+    {
+        Fixture fixture;
+        const auto owned = prepare(fixture);
+        const Payload payload{{"app.exe", fixture.image}, {"Map/evil.w3x", Data("package content")}};
+        const auto archive = Zip(payload);
+        const auto raw = Manifest("0.2.0", payload, archive);
+        Write(fixture.request.packagePath, archive); Write(fixture.request.manifestPath, raw); Write(fixture.request.signaturePath, fixture.signer.Sign(raw));
+        Check(Code(InstallUpdate(fixture.request, fixture.signer.key), "UPDATE_USER_PATH_CONFLICT") && fixture.Unchanged(), "a package may not write into the Map folder");
+        kept(fixture, owned, "after a refused package");
+    }
+}
+
 Detail::InstallJournal InterruptAfterRollbackActivation(Fixture& fixture,
     std::string_view stoppedPhase = "after-rollback-activation") {
     Detail::InstallerTestHooks initial;
@@ -1466,7 +1568,7 @@ int wmain(int argc, wchar_t** argv) {
         suite("baseline", BaselineTests); suite("guards", GuardTests); suite("commit-cleanup", CommitAndCleanupTests);
         suite("cleanup-root-replacement", CleanupRootReplacementTests); suite("cleanup-busy-last", CleanupBusyLastFileTests);
         suite("cleanup-mutation", CleanupMutationTests);
-        suite("rename-recovery", RenameAndRecoveryTests);
+        suite("rename-recovery", RenameAndRecoveryTests); suite("map-folder", MapFolderTests);
         suite("rollback-terminal", RollbackTerminalBoundaryTests); suite("between-rollback-renames", BetweenRollbackRenamesTests);
         suite("old-restart-guards", OldRestartGuardsTests); suite("inventory-change", InventoryChangeTests);
         suite("origin-inventory-copy", OriginInventoryCopyTests); suite("origin-commit-rollback", OriginCommitRollbackTests);

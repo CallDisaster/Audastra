@@ -216,6 +216,7 @@ Result<TreeInventory> InspectUpdateTree(const std::filesystem::path& root) {
         do {
             const std::wstring name(data.cFileName);
             if (name == L"." || name == L"..") continue;
+            if (directory == root && (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && InAuthorMapFolder(name)) continue;
             if (!SafeWindowsComponent(name) || (data.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)))
                 return R::Failure("Update", "UPDATE_INVENTORY_PATH_REJECTED", "安装树包含reparse、设备或不支持的文件名。");
             const auto path = directory / name;
@@ -403,6 +404,32 @@ Status RenameOwnedRoot(const std::filesystem::path& from, const std::filesystem:
         Sleep(wait);
     }
     return CheckOpenedPath(handle.Get(), *destination.value, true);
+}
+
+bool InAuthorMapFolder(const std::wstring& relative) {
+    const auto first = relative.substr(0, relative.find(L'/'));
+    const std::wstring folder(kAuthorMapFolder);
+    return !WindowsPathLess{}(first, folder) && !WindowsPathLess{}(folder, first);
+}
+
+Status MoveAuthorMapFolder(const std::filesystem::path& from, const std::filesystem::path& to) {
+    const auto source = from / kAuthorMapFolder, destination = to / kAuthorMapFolder;
+    const auto attributes = GetFileAttributesW(source.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const auto error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? Status::Ok()
+            : Failure("UPDATE_MAP_FOLDER_UNKNOWN", "暂时读不到 Map 文件夹（Windows 错误 " + std::to_string(error) + "）。");
+    }
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) return Status::Ok(); // 叫 Map 的文件按普通用户文件处理
+    // 同一个磁盘上改名，不复制内容；刚被别的程序看过时等一小会儿再试（总计约 2 秒）。
+    for (DWORD attempt = 1, wait = 25;; ++attempt, wait = std::min<DWORD>(wait * 2, 400)) {
+        if (MoveFileExW(source.c_str(), destination.c_str(), 0)) return Status::Ok();
+        const auto error = GetLastError();
+        if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) return Status::Ok();
+        if (attempt >= 8 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION))
+            return Failure("UPDATE_MAP_FOLDER_BUSY", "Map 文件夹正被占用，无法跟随安装目录移动（Windows 错误 " + std::to_string(error) + "）。");
+        Sleep(wait);
+    }
 }
 
 Status VerifyProgramTree(const std::filesystem::path& root, const VerifiedUpdateManifest& target) {

@@ -193,9 +193,9 @@ bool ApplicationSettingsCommit::Commit(QSettings& preferences, const AgentSettin
 
     std::optional<MapBackupMigrationRequest> moveBackups;
     if (services.mapBackupDirectory) {
-        const auto dataRoot = migration.genericDataRoot.value_or(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
-        const auto from = QtCommon::ResolveMapBackupDirectory(preferences.value(QStringLiteral("mapSave/backupDirectory")).toString(), dataRoot);
-        const auto to = QtCommon::ResolveMapBackupDirectory(*services.mapBackupDirectory, dataRoot);
+        const auto library = migration.mapLibraryRoot.value_or(QtCommon::MapLibraryRoot());
+        const auto from = QtCommon::ResolveMapBackupDirectory(preferences.value(QStringLiteral("mapSave/backupDirectory")).toString(), library);
+        const auto to = QtCommon::ResolveMapBackupDirectory(*services.mapBackupDirectory, library);
         if (!to.Succeeded()) return Fail(error, QString::fromStdString(to.diagnostics.front().message));
         if (!from.Succeeded() || *from.value != *to.value) {
             bool validLimit = false;

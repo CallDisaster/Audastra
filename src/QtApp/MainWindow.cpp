@@ -225,6 +225,7 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
         QTimer::singleShot(20000, this, &MainWindow::SweepLeftoverMapTestCopies);
     }
     phase.reset();
+        QTimer::singleShot(5000, this, &MainWindow::PrepareMapLibrary);
     UpdateBreadcrumb();
     SetupProjectNotices();
     ShowRecoveryNotice();

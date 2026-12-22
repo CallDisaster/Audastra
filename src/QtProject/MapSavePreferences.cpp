@@ -2,19 +2,17 @@
 #include "../QtCommon/MapBackupPaths.h"
 
 #include <QSettings>
-#include <QStandardPaths>
 
 namespace War3Map::QtProject {
 
 Result<InPlaceSaveOptions> ReadMapInPlaceSaveOptions() {
     const QSettings settings;
-    return ReadMapInPlaceSaveOptions(settings,
-        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
+    return ReadMapInPlaceSaveOptions(settings, QtCommon::MapLibraryRoot());
 }
 
 Result<InPlaceSaveOptions> ReadMapInPlaceSaveOptions(
-    const QSettings& settings, const QString& genericDataRoot) {
-    return QtCommon::ReadMapInPlaceSaveOptions(settings, genericDataRoot);
+    const QSettings& settings, const QString& mapLibraryRoot) {
+    return QtCommon::ReadMapInPlaceSaveOptions(settings, mapLibraryRoot);
 }
 
 } // namespace War3Map::QtProject
