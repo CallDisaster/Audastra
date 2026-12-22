@@ -7,6 +7,7 @@
 #include "ProbeStallWatch.h"
 #include "RoomController.h"
 #include "RoomPanel.h"
+#include "RoomProbeShake.h"
 #include "TriggerDirectoryItem.h"
 #include "TriggerModule.h"
 
@@ -21,6 +22,7 @@
 #include "War3MapCore/Trigger/TriggerEditing.h"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -28,6 +30,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <QTreeView>
 #include <QUndoStack>
@@ -61,6 +64,7 @@ struct Probe {
     qint64 slowest = 0; // 这一步里界面线程最长一次没有响应
     std::unique_ptr<ProbeStallWatch> watch;
     std::string savedFrom; // 存盘以前打开的是哪一份文件
+    std::unique_ptr<War3Map::QtApp::RoomShake> shake; // 乱点模式
 };
 
 // 地图里可用的触发器不够时补几个原创的，内容只用原版就有的事件、条件和动作。
@@ -277,6 +281,28 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
     const auto saved = [probe, project] {
         return !project->savingMap_ && project->archiveSession_ && project->archiveSession_->SourceSha256() != probe->savedFrom;
     };
+    // 乱点模式：时间到之前每次轮到就随手做一件事。弹出来的窗口关掉并记下来。
+    const auto shaking = [this, probe] {
+        auto& shake = *probe->shake;
+        if (!shake.clock.isValid()) shake.clock.start();
+        if (auto* dialog = QApplication::activeModalWidget()) {
+            shake.dialogs << dialog->windowTitle();
+            dialog->close();
+            return false;
+        }
+        if (shake.acting) return false;
+        const QScopedValueRollback acting(shake.acting, true);
+        War3Map::QtApp::RoomShake::CloseEditors(*this);
+        if (shake.clock.elapsed() > shake.seconds * 1000) return true;
+        if (shake.Pick(3)) return false;
+        QElapsedTimer took;
+        took.start();
+        const auto what = ShakeRoom(shake);
+        ++shake.done[what];
+        auto& slowest = shake.slowest[what];
+        slowest = (std::max)(slowest, took.elapsed());
+        return false;
+    };
     auto& steps = probe->steps;
     const auto finish = [this, probe, project, session, put] {
         // 两台最后的触发器内容要逐字节相同。
@@ -308,6 +334,13 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         put(probe->role + QStringLiteral("-result.json"), QJsonDocument(result).toJson());
     };
 
+    if (QFile file(probe->directory.filePath("shake.txt")); file.open(QIODevice::ReadOnly)) {
+        const auto words = QString::fromUtf8(file.readAll()).simplified().split(QLatin1Char(' '));
+        probe->shake = std::make_unique<War3Map::QtApp::RoomShake>(*project, words.value(1).toUInt() * 2 + (host ? 0 : 1));
+        probe->shake->seconds = words.value(0).toInt();
+        room_->RegisterTools(probe->shake->tools);
+        triggersModule_->SetConfirmHandler([](const QString&, const QString&, const QStringList&) { return true; });
+    }
     if (host) {
         steps.push_back({"sample-content", [this] { return !project_->sourceArchivePath_.empty() && project_->triggerDocument_; }, [this, sample] {
             if (!sample(3)) AddSampleTriggers(*project_);
@@ -322,6 +355,33 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         steps.push_back({"write-invite", [session, has] { return session->Live() && (!has("relay.txt") || session->Relay() == RoomSession::RelayState::Ready); }, [session, put, shot] { shot("1-room"); put("invite.txt", session->InviteText().toUtf8()); }, 120000, 300});
         steps.push_back({"accept", [session] { return !session->Requests().empty(); }, [session, shot] { shot("2-request"); session->Decide(session->Requests().front().connection, true); }, 180000, 300});
         steps.push_back({"select", live, [select] { select(1); }, 240000, 500});
+    } else {
+        steps.push_back({"join", [has] { return has("invite.txt"); }, [this, probe, session] {
+            room_->SetProfile(tr("阿宁"), {});
+            room_->ShowPanel();
+            QFile file(probe->directory.filePath("invite.txt"));
+            if (!file.open(QIODevice::ReadOnly)) return;
+            auto invite = War3Map::Collab::RoomInvite::FromText(QString::fromUtf8(file.readAll()).toStdString());
+            if (invite && QFile::exists(probe->directory.filePath("relay.txt"))) invite->addresses.clear(); // 只留中转这一条路
+            if (invite) session->StartGuest(*invite, {});
+        }, 180000});
+        steps.push_back({"waiting", [session] { return session->CurrentPhase() == Phase::Waiting; }, [shot] { shot("1-waiting"); }, 60000, 200});
+        steps.push_back({"joined", live, [select] { select(0); }, 240000, 500});
+    }
+    if (probe->shake) { // 乱点结束后等两边都没有要发要收的，再比较
+        const auto own = probe->role + QStringLiteral("-shaken"), others = (host ? QStringLiteral("guest") : QStringLiteral("host")) + QStringLiteral("-shaken");
+        steps.push_back({"shake", shaking, [probe, put, own] {
+            QJsonObject done, slowest;
+            for (const auto& [what, count] : probe->shake->done) done.insert(what, count);
+            for (const auto& [what, ms] : probe->shake->slowest) if (ms >= 100) slowest.insert(what, ms);
+            probe->record.append(QJsonObject{{"done", done}, {"slow_ms", slowest}, {"dialogs", QJsonArray::fromStringList(probe->shake->dialogs)},
+                {"problems", QJsonArray::fromStringList(probe->shake->problems)}});
+            put(own, "1");
+        }, probe->shake->seconds * 1000 + 60000});
+        steps.push_back({"calm", [this, session, has, others] { War3Map::QtApp::RoomShake::CloseEditors(*this); return session->Settled() && has(others); }, [shot] { shot("shaken"); }, 60000, 5000});
+        steps.push_back({"compare", [session] { return session->Settled(); }, [finish] { finish(); }, 60000, 500});
+        if (host) steps.push_back({"leave", [has] { return has("guest-result.json"); }, [session] { session->Leave(); }});
+    } else if (host) {
         steps.push_back({"see-other", [other, statement] { const auto* at = other(); return at && at->at.kind == "statement" && at->at.id == std::to_string(statement(2)); }, [shot] { shot("3-presence"); }, 60000, 500});
         steps.push_back({"edit", always, [this, rename, sample, say] {
             triggersModule_->SetSelectedEcaEnabled(false);
@@ -366,17 +426,6 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         steps.push_back({"leave", [has] { return has("guest-result.json"); }, [session] { session->Leave(); }});
         steps.push_back({"left", [session] { return !session->Active(); }, [shot] { shot("8-left"); }, 60000, 300});
     } else {
-        steps.push_back({"join", [has] { return has("invite.txt"); }, [this, probe, session] {
-            room_->SetProfile(tr("阿宁"), {});
-            room_->ShowPanel();
-            QFile file(probe->directory.filePath("invite.txt"));
-            if (!file.open(QIODevice::ReadOnly)) return;
-            auto invite = War3Map::Collab::RoomInvite::FromText(QString::fromUtf8(file.readAll()).toStdString());
-            if (invite && QFile::exists(probe->directory.filePath("relay.txt"))) invite->addresses.clear(); // 只留中转这一条路
-            if (invite) session->StartGuest(*invite, {});
-        }, 180000});
-        steps.push_back({"waiting", [session] { return session->CurrentPhase() == Phase::Waiting; }, [shot] { shot("1-waiting"); }, 60000, 200});
-        steps.push_back({"joined", live, [select] { select(0); }, 240000, 500});
         steps.push_back({"see-other", [other, statement] { const auto* at = other(); return at && at->at.kind == "statement" && at->at.id == std::to_string(statement(1)); }, [select] { select(2); }, 60000, 300});
         steps.push_back({"other-edited", [named, session] { return named(QStringLiteral("联机改名 A")) && !session->Chat().empty(); }, [shot, rename, sample, say, select] {
             shot("2-edited");
@@ -393,6 +442,11 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
             EditMap(*project_, false);
             ImportSample(*project_, false);
             for (const auto& [id, member] : session->Members()) if (id != session->Self()) room_->Panel().FollowRequested(id, false);
+            QByteArray picture; // 发一张自己的画面
+            QBuffer buffer(&picture);
+            buffer.open(QIODevice::WriteOnly);
+            grab().toImage().scaled(800, 800, Qt::KeepAspectRatio, Qt::SmoothTransformation).save(&buffer, "JPG", 80);
+            session->Say({false, "all", tr("我这边现在是这样").toStdString(), {}, picture.toStdString()});
             put("guest-map", "1");
         }});
         // 跟着对方走：对方换到物体管理，这边也过来。

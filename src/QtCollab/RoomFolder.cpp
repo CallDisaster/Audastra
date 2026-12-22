@@ -17,7 +17,7 @@
 
 namespace War3Map::QtCollab {
 namespace {
-constexpr qint64 kMaximumChatBytes = 32 * 1024 * 1024;
+constexpr qint64 kMaximumChatBytes = 256 * 1024 * 1024, kTidyChatBytes = 16 * 1024 * 1024;
 
 QString Text(const std::string& text) { return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())); }
 QJsonObject ReadJson(const QString& file) {
@@ -140,6 +140,14 @@ std::vector<Collab::ChatEntry> RoomFolder::LoadChat() const {
         const auto message = Collab::UnpackMessage<Collab::ChatMessage>(in.Text());
         if (!message) break;
         entries.insert(entries.end(), message->entries.begin(), message->entries.end());
+    }
+    DropOldPictures(entries);
+    if (bytes.size() > kTidyChatBytes) { // 旧图片已经不留，趁这时把文件写小
+        QSaveFile output(Team(QStringLiteral("chat.bin")));
+        Collab::ItemWriter out;
+        out.Text(Collab::PackMessage(Collab::ChatMessage{entries}));
+        const auto tidy = out.Take();
+        if (output.open(QIODevice::WriteOnly)) { output.write(tidy.data(), static_cast<qint64>(tidy.size())); (void)output.commit(); }
     }
     return entries;
 }

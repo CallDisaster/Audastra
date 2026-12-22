@@ -40,7 +40,7 @@ qt_add_executable(war3-map-editor WIN32
     MapSizeActions.cpp MapSizeDialog.cpp MapSizeDialog.h
     MainWindowChanges.cpp
     MapLibraryActions.cpp
-    RoomActions.cpp RoomController.cpp RoomController.h RoomMapRows.cpp RoomMapRows.h RoomAgentTools.cpp RoomProbe.cpp
+    RoomActions.cpp RoomController.cpp RoomController.h RoomMapRows.cpp RoomMapRows.h RoomAgentTools.cpp RoomProbe.cpp RoomProbeShake.cpp RoomProbeShake.h
     ResourceSettingsActions.cpp
     MapSaveActions.cpp
     MapRuntimeActions.cpp

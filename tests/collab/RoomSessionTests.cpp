@@ -495,6 +495,18 @@ void Run(const Library& library, unsigned seed) {
     guest.session.Say({false, "triggers", "看看这个", {{{"triggers", "trigger", {}, "5"}, "Start0", {}}}});
     Wait([&] { return !host.session.Chat().empty() && host.session.Chat().back().text == "看看这个"; }, "chat");
     Require(host.session.Chat().back().cards.size() == 1 && host.session.Chat().back().author == "Guest", "chat card");
+    // 聊天里的图片：只有最近几张留着，旧的只剩文字。
+    const auto send = [&](Desk& from, Desk& to, int number) {
+        const auto picture = "\x89PNG\r\n\x1a\n" + std::string(2000, 'p') + std::to_string(number);
+        from.session.Say({false, "all", "图 " + std::to_string(number), {}, picture});
+        Wait([&] { return to.session.Chat().back().picture == picture; }, "picture " + std::to_string(number));
+    };
+    const auto first = host.session.Chat().size();
+    for (int i = 0; i <= static_cast<int>(ChatEntry::kKeptPictures); ++i) send(i % 2 ? guest : host, i % 2 ? host : guest, i);
+    for (auto* desk : {&host, &guest}) {
+        Wait([&] { return desk->session.Chat().size() == first + ChatEntry::kKeptPictures + 1; }, "all pictures");
+        Require(desk->session.Chat()[first].picture.empty() && desk->session.Chat()[first].text == "图 0" && !desk->session.Chat()[first + 1].picture.empty(), "only the newest pictures are kept");
+    }
     std::cout << "chat ok\n";
     guest.session.SetPresence(false, {{"triggers", "statement", "5", "9"}, 1, false, {}});
     Wait([&] { return host.session.Presences().contains({guest.session.Self(), false}); }, "presence");

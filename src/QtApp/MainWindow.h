@@ -86,6 +86,7 @@ class AiWorkspace;
 class LiveEditorTools;
 class PluginRuntime;
 class RoomController;
+struct RoomShake;
 class GlobalSearchDialog;
 class MapSizeDialog;
 }
@@ -212,6 +213,7 @@ public:
     bool EnableSelectionEventProbe(const QString& directory);
     // 联机的实机探针（RoomProbe.cpp）：role 为 host 或 guest，两台编辑器共用同一个目录。
     bool EnableRoomProbe(const QString& role, const QString& directory);
+    QString ShakeRoom(War3Map::QtApp::RoomShake& shake); // 随手做一件事，返回做了什么
     // 世界页框选计时（--probe-selection-box）：不挂选区监听者，量框选几千个实例后界面多久恢复。
     bool EnableSelectionBoxTiming(const QString& directory);
     // 运行时重启世界渲染的探针（RendererRestartProbe.cpp）：D3D11 与 Vulkan 来回 roundTrips 轮，再在 Vulkan 下

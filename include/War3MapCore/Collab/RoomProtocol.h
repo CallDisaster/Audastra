@@ -155,18 +155,22 @@ struct ChatEntry {
     std::string text;
     std::vector<ChatCard> cards;
     std::int64_t timeMs = 0;
+    std::string picture;      // PNG 或 JPEG；只有最近几张还留着，见 DropOldPictures
     static void Fields(auto& self, auto& archive) {
-        archive(self.number, self.member, self.agent, self.author, self.channel, self.text, self.cards, self.timeMs);
+        archive(self.number, self.member, self.agent, self.author, self.channel, self.text, self.cards, self.timeMs, self.picture);
     }
-    static constexpr std::size_t kMaximumText = 16 * 1024, kMaximumCards = 16;
+    static constexpr std::size_t kMaximumText = 16 * 1024, kMaximumCards = 16, kMaximumPicture = 256 * 1024, kKeptPictures = 20;
 };
+[[nodiscard]] bool IsPicture(std::string_view bytes) noexcept; // 开头是不是 PNG 或 JPEG
+void DropOldPictures(std::vector<ChatEntry>& chat); // 新加入的人要整份下载聊天记录，不能越攒越大
 inline constexpr std::array<std::string_view, 5> kRoomChannels{"all", "triggers", "terrain", "objects", "ai"};
 struct SayMessage {
     static constexpr auto kType = RoomMessage::Say;
     bool agent = false;
     std::string channel, text;
     std::vector<ChatCard> cards;
-    static void Fields(auto& self, auto& archive) { archive(self.agent, self.channel, self.text, self.cards); }
+    std::string picture;
+    static void Fields(auto& self, auto& archive) { archive(self.agent, self.channel, self.text, self.cards, self.picture); }
 };
 struct ChatMessage {
     static constexpr auto kType = RoomMessage::Chat;

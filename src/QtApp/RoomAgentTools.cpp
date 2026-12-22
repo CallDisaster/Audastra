@@ -51,6 +51,7 @@ QJsonObject RoomController::AgentStatus(const QJsonObject& arguments) const {
     for (const auto& [id, member] : session_.Members()) {
         QJsonObject row{{"id", static_cast<int>(id)}, {"name", Text(member.profile.name)}, {"online", member.online}};
         if (member.host) row.insert("host", true);
+        if (member.viewOnly) row.insert("view_only", true);
         if (id == session_.Self()) row.insert("self", true);
         for (const bool agent : {false, true})
             if (const auto found = session_.Presences().find({id, agent}); member.online && found != session_.Presences().end()) {
@@ -73,6 +74,7 @@ QJsonObject RoomController::AgentStatus(const QJsonObject& arguments) const {
             {"text", Text((*entry)->text)}, {"time", QDateTime::fromMSecsSinceEpoch((*entry)->timeMs).toString(Qt::ISODate)}};
         if (!(*entry)->member) row.insert("system", true);
         if ((*entry)->agent) row.insert("agent", true);
+        if (!(*entry)->picture.empty()) row.insert("picture", true);
         if (!(*entry)->cards.empty()) {
             QJsonArray cards;
             for (const auto& card : (*entry)->cards) {
@@ -99,8 +101,21 @@ QJsonObject RoomController::AgentStatus(const QJsonObject& arguments) const {
         if (!targets.isEmpty()) row.insert("targets", targets);
         tasks.append(row);
     }
+    const auto changesSince = static_cast<std::uint64_t>((std::max)(0.0, arguments.value("changes_since").toDouble()));
+    const auto& edits = session_.Edits();
+    QJsonArray changes;
+    for (std::size_t i = edits.size() - (std::min)(edits.size(), std::size_t{20}); i < edits.size(); ++i) {
+        const auto& edit = edits[i];
+        if (edit.sequence <= changesSince) continue;
+        const auto author = session_.Members().find(edit.member);
+        QJsonArray places;
+        for (const auto& revision : edit.revisions)
+            if (const auto name = ItemName(revision.key).trimmed(); places.size() < 6 && !name.isEmpty() && !places.contains(name)) places.append(name);
+        changes.append(QJsonObject{{"number", static_cast<double>(edit.sequence)}, {"by", author == session_.Members().end() ? QString() : Text(author->second.profile.name)},
+            {"what", Text(edit.label)}, {"places", places}, {"count", static_cast<int>(edit.revisions.size())}, {"time", QDateTime::fromMSecsSinceEpoch(edit.timeMs).toString(Qt::ISODate)}});
+    }
     return {{"ok", true}, {"live", session_.Live()}, {"role", session_.CurrentRole() == QtCollab::RoomSession::Role::Host ? "host" : "guest"}, {"map", session_.MapName()},
-        {"members", members}, {"tasks", tasks}, {"chat", chat}, {"last_number", entries.empty() ? 0.0 : static_cast<double>(entries.back().number)}};
+        {"members", members}, {"tasks", tasks}, {"changes", changes}, {"chat", chat}, {"last_number", entries.empty() ? 0.0 : static_cast<double>(entries.back().number)}};
 }
 
 void RoomController::RegisterTools(LiveEditorTools& tools) {
@@ -135,10 +150,11 @@ void RoomController::RegisterTools(LiveEditorTools& tools) {
             qWarning("room tool %s was not registered", name);
     };
     const auto notLive = [] { return Mcp::Failure("ROOM_NOT_LIVE", "现在没有联机。"); };
-    add("room_status", tr("联机房间的状态：成员、每个人和他的 AI 正在看哪里或做什么、聊天记录（用 since 只取新的）。live 为 false 表示没有联机。"
+    add("room_status", tr("联机房间的状态：成员、每个人和他的 AI 正在看哪里或做什么、任务、最近 20 次修改、聊天记录（用 since 只取新的）。live 为 false 表示没有联机。"
                           "联机时改地图前先看一眼：别人或别人的 AI 正在改的触发器先不要动，在 ai 频道商量分工"),
         Mcp::ToolPermission::Query,
         {{"since", QJsonObject{{"type", "integer"}, {"minimum", 0}, {"description", tr("只返回编号比它大的消息")}}},
+            {"changes_since", QJsonObject{{"type", "integer"}, {"minimum", 0}, {"description", tr("只返回编号比它大的修改")}}},
             {"channel", QJsonObject{{"type", "string"}, {"enum", ChannelNames()}}}, {"limit", QJsonObject{{"type", "integer"}, {"minimum", 1}, {"maximum", 200}, {"default", 30}}},
             {"done_tasks", QJsonObject{{"type", "boolean"}, {"default", false}, {"description", tr("连做完的任务一起返回")}}}},
         {}, [this](const QJsonObject& arguments) { return AgentStatus(arguments); });

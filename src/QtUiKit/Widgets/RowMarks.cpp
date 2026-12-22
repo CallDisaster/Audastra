@@ -3,8 +3,10 @@
 #include "Icons/SvgIcons.h"
 
 #include <QAbstractItemView>
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QHelpEvent>
+#include <QImageReader>
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollBar>
@@ -103,6 +105,18 @@ QColor MemberColor(unsigned index) {
     return QColor::fromRgb(colors[index % colors.size()]);
 }
 
+QImage ReceivedPicture(const QByteArray& bytes, int maximumSide) {
+    QBuffer buffer;
+    buffer.setData(bytes);
+    if (bytes.isEmpty() || !buffer.open(QIODevice::ReadOnly)) return {};
+    QImageReader reader(&buffer);
+    reader.setDecideFormatFromContent(true);
+    const auto format = reader.format();
+    const auto size = reader.size();
+    if ((format != "png" && format != "jpeg") || !size.isValid() || size.width() > maximumSide || size.height() > maximumSide) return {};
+    return reader.read();
+}
+
 QPixmap MemberAvatar(const QByteArray& picture, const QString& name, const QColor& color, int size, qreal ratio, bool agent) {
     QPixmap result(QSize(size, size) * ratio);
     result.setDevicePixelRatio(ratio);
@@ -115,8 +129,7 @@ QPixmap MemberAvatar(const QByteArray& picture, const QString& name, const QColo
     painter.setPen(Qt::NoPen);
     painter.setBrush(color);
     painter.drawEllipse(outer);
-    QImage image;
-    if (!picture.isEmpty() && image.loadFromData(picture, "PNG") && !image.isNull() && image.width() <= 1024 && image.height() <= 1024) {
+    if (const auto image = ReceivedPicture(picture, 1024); !image.isNull()) {
         QPainterPath circle;
         circle.addEllipse(inner);
         painter.save();

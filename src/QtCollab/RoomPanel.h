@@ -9,6 +9,7 @@
 #include <optional>
 
 class QButtonGroup;
+class QMimeData;
 class QTabBar;
 class QFrame;
 class QLabel;
@@ -86,6 +87,9 @@ private:
     [[nodiscard]] bool Shown(const Collab::ChatEntry& entry) const;
     void RefreshChannels();
     void RefreshAttached();
+    void AttachPicture(const QImage& image);
+    [[nodiscard]] bool TakePicture(const QMimeData& data); // 粘贴或拖进来的图片；不是图片时返回 false
+    void ShowPicture(const QImage& image, const QString& title);
     void Send();
     void SetUnread(int count);
     void ScrollToEnd();
@@ -117,6 +121,7 @@ private:
     QVBoxLayout* attachedRows_ = nullptr;
     QPlainTextEdit* input_ = nullptr;
     std::vector<Collab::ChatCard> attached_;
+    QByteArray attachedPicture_; // 要跟着下一条消息发出去的图
     QHash<QString, int> channelUnread_;
     int unread_ = 0;
     bool atEnd_ = true, membersQueued_ = false, editsQueued_ = false;

@@ -9,6 +9,7 @@
 #include <QButtonGroup>
 #include <QClipboard>
 #include <QDateTime>
+#include <QDialog>
 #include <QDragEnterEvent>
 #include <QFileDialog>
 #include <QFrame>
@@ -24,12 +25,14 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStackedWidget>
 #include <QTabBar>
 #include <QTimer>
 #include <QToolButton>
+#include <QUrl>
 
 namespace War3Map::QtCollab {
 using namespace Collab;
@@ -82,6 +85,28 @@ QByteArray SmallPicture(const QString& file) {
     buffer.open(QIODevice::WriteOnly);
     image.save(&buffer, "PNG");
     return bytes.size() <= static_cast<qsizetype>(MemberProfile::kMaximumPicture) ? bytes : QByteArray{};
+}
+// 聊天里的图：长边不超过 1600 像素。截图存 PNG 最清楚，太大才换成 JPEG，再不行就缩小。
+QByteArray ChatPicture(const QImage& image) {
+    for (int side = 1600; side >= 300; side = side * 3 / 4) {
+        const bool large = (std::max)(image.width(), image.height()) > side;
+        const auto scaled = large ? image.scaled(side, side, Qt::KeepAspectRatio, Qt::SmoothTransformation) : image;
+        for (const auto& [format, quality] : {std::pair{"PNG", -1}, std::pair{"JPG", 88}, std::pair{"JPG", 72}}) {
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::WriteOnly);
+            if (scaled.save(&buffer, format, quality) && bytes.size() <= static_cast<qsizetype>(ChatEntry::kMaximumPicture)) return bytes;
+        }
+    }
+    return {};
+}
+constexpr int kPictureSide = 4096;
+QPixmap Thumbnail(const QImage& image, const QSize& room, qreal ratio) {
+    if (image.isNull()) return {};
+    const auto target = QSizeF(image.size()) * (std::min)({1.0, room.width() * ratio / image.width(), room.height() * ratio / image.height()});
+    auto pixmap = QPixmap::fromImage(image.scaled(target.toSize().expandedTo({1, 1}), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    pixmap.setDevicePixelRatio(ratio);
+    return pixmap;
 }
 // 一整块可以点的区域。
 class ClickArea final : public QFrame {
@@ -626,8 +651,49 @@ QWidget* RoomPanel::ChatRow(const ChatEntry& entry, const ChatEntry* previous) {
         body->addWidget(text);
     }
     for (const auto& card : entry.cards) body->addWidget(CardButton(card));
+    if (const auto image = UiKit::ReceivedPicture(QByteArray::fromStdString(entry.picture), kPictureSide); !image.isNull()) {
+        auto* area = new ClickArea([this, image, title = QStringLiteral("%1 %2").arg(Text(entry.author), time.toString(QStringLiteral("HH:mm")))] { ShowPicture(image, title); }, row);
+        auto* picture = new QLabel(area);
+        picture->setPixmap(Thumbnail(image, {220, 160}, devicePixelRatioF()));
+        auto* fit = new QHBoxLayout(area);
+        fit->setContentsMargins(0, 0, 0, 0);
+        fit->addWidget(picture, 0, Qt::AlignLeft);
+        body->addWidget(area, 0, Qt::AlignLeft);
+    }
     layout->addLayout(body, 1);
     return row;
+}
+
+void RoomPanel::ShowPicture(const QImage& image, const QString& title) {
+    auto* viewer = new QDialog(window());
+    viewer->setAttribute(Qt::WA_DeleteOnClose);
+    viewer->setWindowTitle(title);
+    auto* layout = new QVBoxLayout(viewer);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSizeConstraint(QLayout::SetFixedSize);
+    auto* picture = new QLabel(viewer);
+    picture->setPixmap(Thumbnail(image, screen()->availableSize() * 0.85, devicePixelRatioF()));
+    layout->addWidget(picture);
+    viewer->show();
+}
+
+void RoomPanel::AttachPicture(const QImage& image) {
+    attachedPicture_ = image.isNull() ? QByteArray() : ChatPicture(image);
+    RefreshAttached();
+    input_->setFocus();
+}
+
+bool RoomPanel::TakePicture(const QMimeData& data) {
+    if (CurrentView() != View::Chat) return false;
+    if (data.hasImage()) { AttachPicture(qvariant_cast<QImage>(data.imageData())); return true; }
+    const auto urls = data.urls();
+    if (urls.size() != 1 || !urls.front().isLocalFile()) return false;
+    QImageReader reader(urls.front().toLocalFile());
+    reader.setAutoTransform(true);
+    if (!reader.canRead()) return false;
+    if (const auto size = reader.size(); size.isValid() && (std::max)(size.width(), size.height()) > 3200) reader.setScaledSize(size.scaled(3200, 3200, Qt::KeepAspectRatio));
+    AttachPicture(reader.read());
+    return true;
 }
 
 RoomPanel::View RoomPanel::CurrentView() const { return views_ ? static_cast<View>(views_->currentIndex()) : View::Chat; }
@@ -755,6 +821,7 @@ void RoomPanel::RebuildChat() {
     chatRows_->setSpacing(tasks ? 6 : 0);
     channelBar_->setVisible(view == View::Chat);
     compose_->setVisible(view != View::Edits);
+    RefreshAttached();
     input_->setPlaceholderText(tasks ? tr("加一条任务") : tr("发消息"));
     if (view == View::Edits) {
         RefreshChannels();
@@ -862,12 +929,25 @@ void RoomPanel::RefreshAttached() {
         layout->addWidget(remove);
         attachedRows_->addWidget(row);
     }
-    attachedArea_->setVisible(!attached_.empty());
+    const bool picture = !attachedPicture_.isEmpty() && CurrentView() == View::Chat;
+    if (picture) {
+        auto* row = new QWidget(attachedArea_);
+        auto* layout = new QHBoxLayout(row);
+        layout->setContentsMargins(0, 0, 0, 0);
+        auto* preview = new QLabel(row);
+        preview->setPixmap(Thumbnail(QImage::fromData(attachedPicture_), {180, 90}, devicePixelRatioF()));
+        layout->addWidget(preview, 1, Qt::AlignLeft);
+        auto* remove = IconButton("lucide/x", tr("去掉"), row);
+        connect(remove, &QToolButton::clicked, this, [this] { attachedPicture_.clear(); RefreshAttached(); });
+        layout->addWidget(remove, 0, Qt::AlignTop);
+        attachedRows_->addWidget(row);
+    }
+    attachedArea_->setVisible(!attached_.empty() || picture);
 }
 
 void RoomPanel::Send() {
     const auto text = input_->toPlainText().trimmed();
-    if ((text.isEmpty() && attached_.empty()) || !session_.Live()) return;
+    if ((text.isEmpty() && attached_.empty() && attachedPicture_.isEmpty()) || !session_.Live()) return;
     auto bytes = text.toUtf8();
     if (CurrentView() == View::Tasks) {
         if (text.isEmpty()) return;
@@ -878,7 +958,8 @@ void RoomPanel::Send() {
         return;
     }
     if (bytes.size() > static_cast<qsizetype>(ChatEntry::kMaximumText)) bytes = text.left(ChatEntry::kMaximumText / 4).toUtf8();
-    session_.Say({false, Channels()[static_cast<std::size_t>((std::max)(0, channels_->checkedId()))].id, bytes.toStdString(), std::exchange(attached_, {})});
+    session_.Say({false, Channels()[static_cast<std::size_t>((std::max)(0, channels_->checkedId()))].id, bytes.toStdString(), std::exchange(attached_, {}),
+        std::exchange(attachedPicture_, {}).toStdString()});
     input_->clear();
     RefreshAttached();
 }
@@ -887,8 +968,10 @@ bool RoomPanel::eventFilter(QObject* watched, QEvent* event) {
     if (watched == input_ && event->type() == QEvent::KeyPress) {
         const auto* key = static_cast<QKeyEvent*>(event);
         if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) && !(key->modifiers() & Qt::ShiftModifier)) { Send(); return true; }
-        if (key->matches(QKeySequence::Paste))
+        if (key->matches(QKeySequence::Paste)) {
             if (auto cards = copied_ ? copied_() : std::vector<ChatCard>{}; !cards.empty()) { Attach(std::move(cards)); return true; }
+            if (const auto* data = QGuiApplication::clipboard()->mimeData(); data && !data->hasText() && TakePicture(*data)) return true;
+        }
     }
     // 从触发器目录、逻辑区拖过来：拖的就是当前选中的内容。
     if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove || event->type() == QEvent::Drop) {
@@ -898,6 +981,12 @@ bool RoomPanel::eventFilter(QObject* watched, QEvent* event) {
             drop->setDropAction(Qt::CopyAction);
             drop->accept();
             if (event->type() == QEvent::Drop && selection_) Attach(selection_());
+            return true;
+        }
+        if (CurrentView() == View::Chat && (drop->mimeData()->hasImage() || drop->mimeData()->hasUrls())) {
+            drop->setDropAction(Qt::CopyAction);
+            drop->accept();
+            if (event->type() == QEvent::Drop) (void)TakePicture(*drop->mimeData());
             return true;
         }
     }

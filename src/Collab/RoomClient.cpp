@@ -311,6 +311,7 @@ bool RoomClient::Received(std::string_view bytes) {
         auto message = UnpackMessage<ChatMessage>(bytes);
         if (!message) return false;
         for (auto& entry : message->entries) if (chat_.empty() || entry.number > chat_.back().number) chat_.push_back(std::move(entry));
+        DropOldPictures(chat_);
         news_.chat = true;
         return true;
     }

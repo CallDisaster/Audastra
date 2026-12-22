@@ -86,7 +86,15 @@ bool RoomHost::Acceptable(const MemberProfile& profile) {
 
 bool RoomHost::Acceptable(const SayMessage& message) {
     return KnownChannel(message.channel) && message.text.size() <= ChatEntry::kMaximumText && message.cards.size() <= ChatEntry::kMaximumCards
-        && !(message.text.empty() && message.cards.empty()) && std::ranges::all_of(message.cards, [](const auto& card) { return card.Reasonable(); });
+        && !(message.text.empty() && message.cards.empty() && message.picture.empty()) && std::ranges::all_of(message.cards, [](const auto& card) { return card.Reasonable(); })
+        && message.picture.size() <= ChatEntry::kMaximumPicture && (message.picture.empty() || IsPicture(message.picture));
+}
+
+bool IsPicture(std::string_view bytes) noexcept { return bytes.starts_with("\x89PNG\r\n\x1a\n") || bytes.starts_with("\xff\xd8\xff"); }
+
+void DropOldPictures(std::vector<ChatEntry>& chat) {
+    std::size_t kept = 0;
+    for (auto entry = chat.rbegin(); entry != chat.rend(); ++entry) if (!entry->picture.empty() && ++kept > ChatEntry::kKeptPictures) std::string().swap(entry->picture);
 }
 
 std::vector<RoomMember> RoomHost::Members() const {
@@ -187,6 +195,7 @@ void RoomHost::SendMembers() { Broadcast(MembersMessage{Members()}); }
 void RoomHost::Say(ChatEntry entry) {
     entry.number = chat_.size() + 1;
     chat_.push_back(entry);
+    DropOldPictures(chat_);
     newChat_.push_back(entry);
     Broadcast(ChatMessage{{std::move(entry)}});
 }
@@ -350,7 +359,7 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
     case RoomMessage::Say: {
         auto message = UnpackMessage<SayMessage>(bytes);
         if (!message || !Acceptable(*message)) return false;
-        Say({0, link.member, message->agent, member->info.profile.name, std::move(message->channel), std::move(message->text), std::move(message->cards), nowMs});
+        Say({0, link.member, message->agent, member->info.profile.name, std::move(message->channel), std::move(message->text), std::move(message->cards), nowMs, std::move(message->picture)});
         return true;
     }
     case RoomMessage::EditTask: {
