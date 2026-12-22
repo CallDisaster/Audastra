@@ -269,6 +269,12 @@ QModelIndex ObjectTreeBrowser::FindProxy(const QString& id, bool custom) const {
     return filter_->mapFromSource(found);
 }
 
+QModelIndex ObjectTreeBrowser::Find(const QString& typeKey, const QString& id) const {
+    if (typeKey != typeKey_) return {};
+    const auto custom = FindProxy(id, true);
+    return custom.isValid() ? custom : FindProxy(id, false);
+}
+
 void ObjectTreeBrowser::MakeCurrent(const QModelIndex& proxy, bool keepSelection) {
     // 直接经选择模型设置，不受当时按住的修饰键影响。
     view_->selectionModel()->setCurrentIndex(proxy, keepSelection ? QItemSelectionModel::NoUpdate

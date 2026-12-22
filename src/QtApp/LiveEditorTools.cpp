@@ -88,6 +88,7 @@
 #include <cctype>
 #include <cstring>
 #include <map>
+#include <deque>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -621,6 +622,15 @@ public:
         return response ? response->result.toObject().value("tools").toArray() : QJsonArray{};
     }
 
+    void NoteRoomChange(LiveEditorTools::RoomChange change) {
+        if (change.before == change.after) return;
+        if (roomChanges_.size() >= 4096) roomChanges_.pop_front();
+        roomChanges_.push_back(std::move(change));
+    }
+    [[nodiscard]] bool Writing() const noexcept { return busy_; }
+    void SetRoomState(std::function<QJsonObject()> provider) { roomState_ = std::move(provider); }
+    void HoldWhile(std::function<bool()> joining, std::function<bool()> viewOnly) { joining_ = std::move(joining); viewOnly_ = std::move(viewOnly); }
+
 private:
     // tools/call 的 JSON-RPC 错误对象转成工具失败结构；同步调用与后台派发前的参数核对共用。
     static QJsonObject RpcErrorFailure(const QJsonObject& error) {
@@ -639,6 +649,7 @@ private:
             projectIdentity_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
             root_ = root; archive_ = archive; uiRoot_ = uiRoot; generation_ = generation;
             document_ = project_.triggerDocument_.get(); catalog_ = project_.uiCatalog_.get();
+            roomChanges_.clear(); givenTokens_.clear();
             InvalidateReadSnapshot();
             if (batchRemovalCache_) batchRemovalCache_->Clear();
             configSha_.clear();
@@ -658,7 +669,7 @@ private:
             {"lua_source", QtProject::LuaFolderSourceInfo(project_)},
             {"hlua_project", QtProject::HLuaFolderSourceInfo(project_)},
             {"document_generation", QString::number(generation_)}, {"revision", QString::number(project_.editRevision_.Revision())},
-            {"opened", opened}, {"busy", busy_ || project_.savingMap_},
+            {"opened", opened}, {"busy", Busy()},
             {"edit_tracking_ready", project_.editTrackingReady_ && !project_.editTrackingFailed_},
             {"trigger_tools_ready", project_.triggerDocument_ != nullptr && project_.uiCatalog_ != nullptr},
             {"map", QString::fromStdWString((archive_.empty() ? root_ : archive_).wstring())},
@@ -676,6 +687,8 @@ private:
             }
             if (!absentPlugins_.isEmpty()) state.insert("absent_plugins", absentPlugins_);
         }
+        if (roomState_)
+            if (const auto room = roomState_(); !room.isEmpty()) state.insert("room", room);
         return state;
     }
 
@@ -744,9 +757,94 @@ private:
         const auto text = (projectIdentity_ + QLatin1Char('|') + QString::number(project_.editRevision_.Revision()) + QLatin1Char('|')
             + (binding ? QString::fromUtf8(QJsonDocument(Binding(*binding)).toJson(QJsonDocument::Compact)) : QString{})).toStdString();
         const auto sha = Sha256(std::as_bytes(std::span(text.data(), text.size())));
-        return sha.Succeeded() ? QStringLiteral("bt1-") + QString::fromStdString(sha.value->substr(0, 32)) : QString{};
+        if (!sha.Succeeded()) return {};
+        auto token = QStringLiteral("bt1-") + QString::fromStdString(sha.value->substr(0, 32));
+        if (givenTokens_.empty() || givenTokens_.back().first != token) {
+            if (givenTokens_.size() >= 256) givenTokens_.pop_front();
+            givenTokens_.emplace_back(token, project_.editRevision_.Revision());
+        }
+        return token;
     }
-    QJsonObject ExpandBindingToken(QJsonObject& arguments, bool withBinding, const QStringList& requiredFields) {
+
+    // 正在保存、打开、执行写命令，或刚进联机房间还没对照完：这时不读也不写。
+    [[nodiscard]] bool Busy() const { return busy_ || project_.savingMap_ || (joining_ && joining_()); }
+    // 见 LiveEditorTools::NoteRoomChange。
+    bool StaleOnlyByRoom(const QString& tool, std::uint64_t revision, const QJsonObject& arguments) const {
+        // 这几类工具不看单位、装饰物、区域、镜头、声音和地图设置；其余的按行号或整份内容认，别人动过就要重新读。
+        static constexpr const char* kApart[]{"editor_", "triggers_", "variables_", "object_", "objects_", "imports_", "lua_", "game_ui_"};
+        static constexpr const char* kFiles[]{"imports_", "lua_", "game_ui_"};
+        const auto among = [&](const auto& prefixes) { return std::ranges::any_of(prefixes, [&](const char* prefix) { return tool.startsWith(QLatin1String(prefix)); }); };
+        const bool usesMap = !among(kApart), usesFiles = usesMap || among(kFiles);
+        const auto current = project_.editRevision_.Revision();
+        std::set<QString> touched;
+        std::vector<StableId> triggers;
+        for (const auto& change : roomChanges_) {
+            if (change.after <= revision) continue;
+            if (change.before != revision) return false; // 中间夹着本机自己的修改
+            if ((change.map && usesMap) || (change.assets && usesFiles)) return false;
+            revision = change.after;
+            for (const auto id : change.records) { touched.insert(QString::number(id)); triggers.push_back(id); }
+            for (const auto& code : change.objects) touched.insert(code);
+        }
+        if (revision != current) return false;
+        if (const auto* document = project_.triggerDocument_.get()) for (const auto& trigger : document->triggers) {
+            if (std::find(triggers.begin(), triggers.end(), trigger.id) == triggers.end()) continue;
+            std::vector<std::pair<bool, std::uint32_t>> pending;
+            std::set<std::pair<bool, std::uint32_t>> seen;
+            for (const auto node : trigger.ecas) pending.emplace_back(false, node);
+            while (!pending.empty()) {
+                const auto [argument, index] = pending.back();
+                pending.pop_back();
+                if (!seen.emplace(argument, index).second) continue;
+                if (argument) {
+                    if (index >= document->argumentNodes.size()) continue;
+                    const auto& node = document->argumentNodes[index];
+                    touched.insert(QString::number(node.id));
+                    if (node.callEca) pending.emplace_back(false, *node.callEca);
+                    if (node.indexArgument) pending.emplace_back(true, *node.indexArgument);
+                } else {
+                    if (index >= document->ecaNodes.size()) continue;
+                    const auto& node = document->ecaNodes[index];
+                    touched.insert(QString::number(node.id));
+                    for (const auto next : node.arguments) pending.emplace_back(true, next);
+                    for (const auto next : node.children) pending.emplace_back(false, next);
+                }
+            }
+        }
+        const std::function<bool(const QJsonValue&)> mentions = [&](const QJsonValue& value) {
+            if (value.isString()) return touched.contains(value.toString());
+            if (value.isDouble()) return touched.contains(QString::number(static_cast<qulonglong>((std::max)(0.0, value.toDouble()))));
+            if (value.isArray()) { const auto array = value.toArray(); return std::any_of(array.begin(), array.end(), mentions); }
+            const auto object = value.toObject();
+            return std::any_of(object.begin(), object.end(), mentions);
+        };
+        return !mentions(QJsonValue(arguments));
+    }
+    std::optional<std::uint64_t> GivenRevision(const QJsonObject& arguments) const {
+        if (arguments.contains("expected_revision")) {
+            if (arguments.value("project_identity").toString() != projectIdentity_) return std::nullopt;
+            bool ok = false;
+            const auto revision = arguments.value("expected_revision").toString().toULongLong(&ok);
+            return ok ? std::optional<std::uint64_t>(revision) : std::nullopt;
+        }
+        const auto token = arguments.value("binding_token").toString();
+        const auto found = std::find_if(givenTokens_.rbegin(), givenTokens_.rend(), [&](const auto& given) { return given.first == token; });
+        return found == givenTokens_.rend() ? std::nullopt : std::optional(found->second);
+    }
+    QJsonObject ExpandBindingToken(const QString& tool, QJsonObject& arguments, bool withBinding, const QStringList& requiredFields) {
+        if (viewOnly_ && viewOnly_() && editTools_.contains(tool)) return Mcp::Failure("ROOM_VIEW_ONLY", "房主只让这台电脑看，不能修改地图；要改什么可以在联机聊天里说。");
+        if (!roomChanges_.empty()) {
+            SyncIdentity();
+            const auto given = GivenRevision(arguments);
+            if (given && *given != project_.editRevision_.Revision()) {
+                auto named = arguments;
+                for (const auto* field : {"binding_token", "project_identity", "expected_revision", "expected"}) named.remove(field);
+                if (StaleOnlyByRoom(tool, *given, named)) {
+                    for (const auto* field : {"project_identity", "expected_revision", "expected"}) arguments.remove(field);
+                    arguments.insert("binding_token", BindingToken());
+                }
+            }
+        }
         if (!arguments.contains("binding_token")) {
             for (const auto& field : requiredFields) if (!arguments.contains(field))
                 return Mcp::Failure("LIVE_EDITOR_IDENTITY_REQUIRED", "缺少 " + field.toStdString() + "；也可以只传 binding_token。");
@@ -772,7 +870,7 @@ private:
     // 新令牌的预放引用捕获复用这次证明；命令结束即释放，交互期间不持有。租约不获准或失效时各处照旧完整核对。
     QJsonObject Write(const QJsonObject& arguments, bool triggers, const std::function<QJsonObject()>& action,
         bool uiSources = true, bool pinSource = false) {
-        if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
         QScopedValueRollback<bool> lease(busy_, true);
         if (beforeWrite_ && !beforeWrite_()) return Mcp::Failure("LIVE_EDITOR_DRAFT_REJECTED", "当前界面草稿未能提交；地图未修改。");
         struct SourcePin {
@@ -1019,10 +1117,10 @@ private:
         if (!owner || shuttingDown_) return;
         auto expanded = arguments;
         if (meta.tokenable) {
-            const auto rejected = ExpandBindingToken(expanded, meta.withBinding, meta.tokenFields);
+            const auto rejected = ExpandBindingToken(name, expanded, meta.withBinding, meta.tokenFields);
             if (!rejected.isEmpty()) { FinishAsyncTool(call, rejected, std::move(done)); return; }
         }
-        if (busy_ || project_.savingMap_) {
+        if (Busy()) {
             FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行；稍后重新查询。"), std::move(done));
             return;
         }
@@ -1090,10 +1188,10 @@ private:
         if (!owner || shuttingDown_) return;
         auto expanded = arguments;
         if (meta.tokenable) {
-            const auto rejected = ExpandBindingToken(expanded, meta.withBinding, meta.tokenFields);
+            const auto rejected = ExpandBindingToken(name, expanded, meta.withBinding, meta.tokenFields);
             if (!rejected.isEmpty()) { FinishAsyncTool(call, rejected, std::move(done)); return; }
         }
-        if (busy_ || project_.savingMap_) {
+        if (Busy()) {
             FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。"), std::move(done));
             return;
         }
@@ -1290,10 +1388,10 @@ private:
         if (!owner || shuttingDown_) return;
         auto expanded = arguments;
         if (meta.tokenable) {
-            const auto rejected = ExpandBindingToken(expanded, meta.withBinding, meta.tokenFields);
+            const auto rejected = ExpandBindingToken(name, expanded, meta.withBinding, meta.tokenFields);
             if (!rejected.isEmpty()) { FinishAsyncTool(call, rejected, std::move(done)); return; }
         }
-        if (busy_ || project_.savingMap_) {
+        if (Busy()) {
             FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。"), std::move(done));
             return;
         }
@@ -1487,7 +1585,7 @@ private:
         if (!owner || shuttingDown_) return;
         auto expanded = arguments;
         if (meta.tokenable) {
-            const auto rejected = ExpandBindingToken(expanded, meta.withBinding, meta.tokenFields);
+            const auto rejected = ExpandBindingToken(name, expanded, meta.withBinding, meta.tokenFields);
             if (!rejected.isEmpty()) { FinishAsyncTool(call, rejected, std::move(done)); return; }
         }
         const auto action = expanded.value("action").toString(QStringLiteral("submit"));
@@ -1507,7 +1605,7 @@ private:
             FinishAsyncTool(call, Mcp::Failure("TRIGGER_CHECK_ACTION_INVALID", "action 须为 submit、status 或 cancel。"), std::move(done));
             return;
         }
-        if (busy_ || project_.savingMap_) {
+        if (Busy()) {
             FinishAsyncTool(call, Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。"), std::move(done));
             return;
         }
@@ -1613,7 +1711,7 @@ private:
     }
 
     QJsonObject Query(const QJsonObject& arguments) {
-        if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行；稍后重新查询。");
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行；稍后重新查询。");
         const auto check = CheckContext(arguments, true, false);
         if (!check.value("ok").toBool()) return check;
         auto request = arguments;
@@ -1775,7 +1873,7 @@ private:
             return codeChecks_.Report(arguments, project_.CaptureCodeCheckSnapshot()->binding);
         }
         if (action != QStringLiteral("submit")) return Mcp::Failure("TRIGGER_CHECK_ACTION_INVALID", "action 须为 submit、status 或 cancel。");
-        if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
         const auto check = CheckContext(arguments, true, false);
         if (!check.value("ok").toBool()) return check;
         TriggerDocument candidate(*project_.triggerDocument_);
@@ -1860,7 +1958,7 @@ private:
             return Mcp::InvokeVariableTool(name, arguments, host);
         };
         if (write) return Write(arguments, true, invoke);
-        if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行；稍后重新查询。");
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行；稍后重新查询。");
         SyncIdentity();
         if (!project_.editTrackingReady_ || project_.editTrackingFailed_ ||
             (!project_.archiveSession_ && !project_.directorySnapshot_))
@@ -1890,7 +1988,7 @@ private:
     QJsonObject ProjectSearchTool(const QString& name, const QJsonObject& arguments) {
         if (!projectSearchRevision_ || !projectSearchQuery_)
             return Mcp::Failure("PROJECT_SEARCH_HOST_UNAVAILABLE", "没有绑定活动窗口的共用全局搜索查询。");
-        if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
         bool sourceChecked = false;
         if (project_.sourceChangeSuspected_ || project_.sourceChangeConfirmed_) {
             // 文件监视只给出“可能变化”；与界面“检查来源”共用同一只读核对，通过即清除提示继续搜索。
@@ -1934,7 +2032,7 @@ private:
     }
 
     QJsonObject ImportTool(const QString& name, const QJsonObject& arguments) {
-        if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
         SyncIdentity();
         if (!project_.editTrackingReady_ || project_.editTrackingFailed_ ||
             (!project_.archiveSession_ && !project_.directorySnapshot_))
@@ -1987,7 +2085,7 @@ private:
             return Mcp::InvokeMapDataTool(name, arguments, host);
         };
         if (write) return Write(arguments, false, invoke);
-        if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
         auto bound = arguments;
         if (!bound.contains("project_identity") && !bound.contains("expected_revision")) {
             const auto identity = State();
@@ -2013,7 +2111,7 @@ private:
             return Mcp::InvokeMapCustomSettingsTool(name, arguments, host);
         };
         if (write) return Write(arguments, false, invoke);
-        if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
         const auto checked = CheckContext(arguments, false, true); if (!checked.value("ok").toBool()) return checked;
         return invoke();
     }
@@ -2052,7 +2150,7 @@ private:
             return Mcp::Failure("ENTITY_ARGUMENT_TYPE", "dry_run 须为布尔值。");
         if (!arguments.value("dry_run").toBool()) return Write(arguments, false, invoke);
         // 预览只读当前已提交到工程的 UI 状态，不能因提交草稿而改变修订或撤销历史。
-        if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
         const auto checked = CheckContext(arguments, false, true);
         if (!checked.value("ok").toBool()) return checked;
         return invoke();
@@ -2067,7 +2165,7 @@ private:
         };
         if (!arguments.value("dry_run").toBool()) return Write(arguments, false, invoke);
         // 与实际命令使用同一来源检查；预览不提交 UI 草稿或取得写租约。
-        if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
         const auto checked = CheckContext(arguments, false, true);
         if (!checked.value("ok").toBool()) return checked;
         return invoke();
@@ -2398,7 +2496,7 @@ private:
         // 预览不触发界面草稿提交；dry_run 无效时也不能先写入再由 façade 拒绝。
         const auto dryRun = arguments.value("dry_run");
         if (write && dryRun.isBool() && !dryRun.toBool()) return Write(arguments, false, invoke);
-        if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
         auto bound = arguments;
         if (!bound.contains("project_identity") && !bound.contains("expected_revision")) {
             const auto identity = State();
@@ -2945,7 +3043,7 @@ private:
     }
 
     QJsonObject Catalog(const QJsonObject& arguments) {
-        if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "当前地图正在写入。");
+        if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "当前地图正在写入。");
         const auto check = CheckContext(arguments, true, false);
         if (!check.value("ok").toBool()) return check;
         // 不给 kind 时按事件、条件、动作、函数依次搜索全部种类；签名前缀标明种类。
@@ -2984,6 +3082,7 @@ private:
         std::function<QJsonObject(const QJsonObject&)> handler, std::size_t maxRequestIdBytes = 0,
         std::size_t maxResponseBytes = 1024 * 1024, bool pngImageResult = false) {
         const QString registeredName = name;
+        if (permission == Mcp::ToolPermission::Edit) editTools_.insert(name); else editTools_.remove(name);
         Mcp::ToolDefinition tool;
         tool.name = name; tool.description = title; tool.permission = permission; tool.inputSchema = std::move(schema);
         tool.maxResponseBytes = maxResponseBytes;
@@ -3013,7 +3112,7 @@ private:
             QJsonObject result;
             try {
                 auto expanded = arguments;
-                const auto rejected = tokenable ? ExpandBindingToken(expanded, withBinding, tokenFields) : QJsonObject{};
+                const auto rejected = tokenable ? ExpandBindingToken(toolName, expanded, withBinding, tokenFields) : QJsonObject{};
                 result = rejected.isEmpty() ? invoke(expanded) : rejected;
                 if (owner && result.value("ok").toBool() && result.contains("project_identity")) {
                     RunLog::SlowScope slowToken("Agent 工具：生成新的绑定令牌");
@@ -3085,7 +3184,7 @@ private:
                 if (!edited.Succeeded()) return Mcp::Failure(edited);
                 return query();
             });
-            if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
+            if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
             auto bound = arguments;
             if (!bound.contains("project_identity") && !bound.contains("expected_revision")) {
                 const auto state = State(); bound.insert("project_identity", state.value("project_identity"));
@@ -3101,7 +3200,7 @@ private:
             const auto definition = Mcp::MinimapPreviewToolDefinition();
             AddTool(definition.name, definition.description, definition.permission, definition.inputSchema,
                 [this, handler = definition.handler](const QJsonObject& arguments) {
-                    if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
+                    if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
                     const bool current = arguments.value("source").toString("saved") == "current";
                     const auto path = Mcp::ParseAbsolutePath(arguments, "source_path");
                     if (!path.Succeeded())
@@ -3206,7 +3305,7 @@ private:
                         || (name == "lua_files_delete" && !(args.value("dry_run").isBool() && args.value("dry_run").toBool()))
                         || (name == "lua_folder_link" && args.value("choice") != QJsonValue("cancel")))
                         return Write(args, false, [&] { return Mcp::InvokeLuaFileTool(name, args, host); });
-                    if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
+                    if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
                     const auto check = CheckContext(args, false, false);
                     if (!check.value("ok").toBool()) return check;
                     return Mcp::InvokeLuaFileTool(name, args, host);
@@ -3336,7 +3435,7 @@ private:
             const auto name = definition.name;
             AddTool(name, definition.description, definition.permission, definition.inputSchema,
                 [this, name](const QJsonObject& arguments) {
-                    if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
+                    if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
                     return objectResources_->Invoke(name, arguments, [this] { return State(); });
                 }, definition.maxRequestIdBytes, definition.maxResponseBytes);
         }
@@ -3384,7 +3483,7 @@ private:
             AddTool("editor_query_minimap_markers", "列出当前小地图图标的原始类型、坐标、BGRA 和来源，每页最多 256 条。",
                 Mcp::ToolPermission::Query, Schema(queryMarkers, {"project_identity", "expected_revision"}),
                 [this](const QJsonObject& arguments) -> QJsonObject {
-                    if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
+                    if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
                     const auto check = CheckContext(arguments, false, false);
                     if (!check.value("ok").toBool()) return check;
                     const int offset = arguments.contains("offset") ? arguments.value("offset").toInt(-1) : 0;
@@ -3453,7 +3552,7 @@ private:
             AddTool(definition.name, definition.description, definition.permission, Schema(properties, required),
                 [this, definition](const QJsonObject& arguments) -> QJsonObject {
                     if (definition.handler) return Write(arguments, false, [&] { return definition.handler(project_, arguments); });
-                    if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
+                    if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
                     const auto check = CheckContext(arguments, false, false);
                     return check.value("ok").toBool() ? definition.query(project_, arguments) : check;
                 });
@@ -3465,7 +3564,7 @@ private:
         // 只准备、不启动的联动测试：转给测试服务（MapTestAgentActions.cpp）。
         nativeHandlers.push_back({War3Map::Plugins::kWarVKPluginId, "map_test_prepare_warvk_link", {}, {},
             [this](const QJsonObject& arguments) -> QJsonObject {
-                if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
+                if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图保存或另一个写命令正在执行。");
                 const auto check = CheckContext(arguments, false, false);
                 if (!check.value("ok").toBool()) return check;
                 return ForwardMapTest("map_test_prepare_warvk_link", arguments);
@@ -3511,7 +3610,7 @@ private:
                         return InvokeLiveObjectTool(project_, name, arguments, State());
                     };
                     if (write) return Write(arguments, false, invoke, false, true);
-                    if (busy_ || project_.savingMap_) return Mcp::Failure("LIVE_EDITOR_BUSY", "当前地图正在执行写任务。");
+                    if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "当前地图正在执行写任务。");
                     SyncIdentity();
                     if (!project_.editTrackingReady_ || project_.editTrackingFailed_ ||
                         (!project_.archiveSession_ && !project_.directorySnapshot_))
@@ -3599,6 +3698,11 @@ private:
     ProjectSearchRevisionQuery projectSearchRevision_;
     ProjectSearchPageQuery projectSearchQuery_;
     std::shared_ptr<const int> projectSearchToken_;
+    std::function<QJsonObject()> roomState_;
+    std::function<bool()> joining_, viewOnly_;
+    QSet<QString> editTools_; // 会改地图的工具
+    std::deque<LiveEditorTools::RoomChange> roomChanges_; // 联机时别人的修改，按先后；只留最近的
+    std::deque<std::pair<QString, std::uint64_t>> givenTokens_; // 最近给出过的令牌各对应哪一版
     QString bindingKey_, bindingContentKey_;
     std::optional<Trigger::TriggerGraphBinding> cachedBinding_;
     QString snapshotContentKey_;
@@ -3667,6 +3771,11 @@ void LiveEditorTools::InvokeAsync(const QString& name, const QJsonObject& argume
 }
 QJsonArray LiveEditorTools::Tools() { return impl_->Tools(); }
 QStringList LiveEditorTools::RegisteredToolNames() const { return impl_->RegisteredToolNames(); }
+void LiveEditorTools::NoteRoomChange(RoomChange change) { impl_->NoteRoomChange(std::move(change)); }
+bool LiveEditorTools::Writing() const noexcept { return impl_->Writing(); }
+void LiveEditorTools::SetRoomState(std::function<QJsonObject()> provider) { impl_->SetRoomState(std::move(provider)); }
+void LiveEditorTools::HoldWhile(std::function<bool()> joining, std::function<bool()> viewOnly) { impl_->HoldWhile(std::move(joining), std::move(viewOnly)); }
+
 bool LiveEditorTools::RegisterPluginTool(const QString& pluginId, const QString& name, const QString& description,
     Mcp::ToolPermission permission, QJsonObject inputSchema, std::function<QJsonObject(const QJsonObject&)> handler) {
     return impl_->RegisterPluginTool(pluginId, name, description, permission, std::move(inputSchema), std::move(handler));

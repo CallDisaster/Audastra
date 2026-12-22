@@ -110,6 +110,7 @@ QToolButton, QPushButton {
     border-radius: @radiusMd; padding: 5px 12px; min-height: 18px;
 }
 QToolButton { background: transparent; border-color: transparent; padding: 5px 7px; }
+QToolButton#roomChannel { padding: 5px 4px; }
 QToolButton:hover { background: @hover; border-color: transparent; color: @text; }
 QPushButton:hover { background: @hover; border-color: @scrollbar; }
 QToolButton:pressed, QPushButton:pressed { background: @selection; border-color: @scrollbar; color: @text; }

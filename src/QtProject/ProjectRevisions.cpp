@@ -345,6 +345,17 @@ void EditorProject::PublishScalarTriggerChange(const QUndoCommand* command,
     emit TriggerDocumentChanged();
 }
 
+Status EditorProject::UpdateTriggerIdentities(const std::function<Status(Trigger::TriggerDocument&)>& apply) {
+    if (!triggerDocument_) return Status::Ok();
+    if (auto applied = apply(*triggerDocument_); !applied.Succeeded()) return applied;
+    return changeTriggerBaselineKnown_ && changeTriggerBaseline_ ? apply(*changeTriggerBaseline_) : Status::Ok();
+}
+
+void EditorProject::SetRoomSeat(std::uint16_t seat) {
+    roomSeat_ = seat;
+    documentUndoHistory_->Suspend(seat != 0);
+}
+
 void EditorProject::OfferKnownTriggerFingerprint(int stackIndex, std::string fingerprint) {
     if (!triggerDocument_ || !triggerUndoStack_ || fingerprint.empty()) { knownTriggerFingerprint_.reset(); return; }
     knownTriggerFingerprint_ = KnownTriggerFingerprint{triggerDocument_.get(), triggerUndoStack_, stackIndex, std::move(fingerprint)};

@@ -355,6 +355,34 @@ void TriggerBlueprint::mouseDoubleClickEvent(QMouseEvent* event) {
     QGraphicsView::mouseDoubleClickEvent(event);
 }
 
+void TriggerBlueprint::SetVisitors(std::vector<Visitor> visitors) {
+    if (visitors.empty() && visitors_.empty()) return;
+    visitors_ = std::move(visitors);
+    viewport()->update();
+}
+
+void TriggerBlueprint::drawForeground(QPainter* painter, const QRectF& rect) {
+    QGraphicsView::drawForeground(painter, rect);
+    std::unordered_map<War3Map::StableId, int> shown; // 同一节点上已经画了几个人
+    const double pixel = 1.0 / (std::max)(0.2, transform().m11());
+    for (const auto& visitor : visitors_) {
+        const auto found = nodes_.find(visitor.ecaId);
+        if (found == nodes_.end()) continue;
+        const int order = shown[visitor.ecaId]++;
+        const auto around = 3.0 + 3.0 * order;
+        const auto box = found->second->mapRectToScene(found->second->boundingRect()).adjusted(-around, -around, around, around);
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setBrush(Qt::NoBrush);
+        painter->setPen(QPen(visitor.color, 2.0));
+        painter->drawRoundedRect(box, 8, 8);
+        // 头像不随缩放变小，缩小看全图时仍认得出是谁。
+        const auto size = QSizeF(visitor.badge.deviceIndependentSize()) * (std::max)(1.0, pixel);
+        const QRectF badge(QPointF(box.right() - size.width() * 0.75 - order * size.width() * 0.8, box.top() - size.height() * 0.5), size);
+        painter->setRenderHint(QPainter::SmoothPixmapTransform);
+        painter->drawPixmap(badge, visitor.badge, QRectF(visitor.badge.rect()));
+    }
+}
+
 void TriggerBlueprint::drawBackground(QPainter* painter, const QRectF& rect) {
     painter->fillRect(rect, palette().color(QPalette::Window));
     if (transform().m11() < 0.5) {

@@ -150,6 +150,16 @@ public:
     void AddPluginDock(QDockWidget* dock, Qt::DockWidgetArea area);
     // 换掉这个插件画在视口里的全部标记；空列表清掉。只对当前地图有效。
     void SetPluginMarkers(const QString& pluginId, std::vector<Plugins::WorldMarker> markers);
+    // 联机时别人选中的东西：在地上画一圈他的颜色。每次重画时现找是哪一行，地图改过也不会指错。
+    // 没选东西时画他正在看或正在刷的那一处地面。
+    struct Visitor { std::function<std::optional<Services::WorldObjectId>()> find; Render::OverlayColor color{}; std::optional<std::array<double, 2>> ground; };
+    void SetVisitors(std::vector<Visitor> visitors);
+    // 作者正在看的地面，刷地形时是笔刷所在的位置；世界页还没打开过时为空。
+    struct GroundFocus { std::array<double, 2> at{}; bool brushing = false; };
+    [[nodiscard]] std::optional<GroundFocus> Focus() const;
+    [[nodiscard]] QTreeView* Outliner() const noexcept { return outliner_; } // 世界页还没打开过时为空
+    // 场景目录里的行；目录还没建、没加载到或被筛掉时无效。
+    [[nodiscard]] QModelIndex OutlinerRow(const Services::WorldObjectId& id) const;
     [[nodiscard]] std::optional<QJsonObject> CaptureNavigationBookmark() const override;
     [[nodiscard]] Shell::NavigationRestoreResult RestoreNavigationBookmark(const QJsonObject& state) override;
     [[nodiscard]] bool PrepareNavigationLeave() override;
@@ -511,6 +521,7 @@ private:
     bool OfferMapPick(const std::optional<Services::WorldObjectId>& picked);
     bool OfferMapPickPoint(double x, double y);
     void AppendPluginMarkers(Render::OverlayLines& lines);
+    void AppendVisitors(Render::OverlayLines& lines) const;
     // 视口能否命中这个摆放（来源请求编号）：平时要求可见、未锁定；点选时按 MapPickTargetable。
     [[nodiscard]] bool InstanceSelectable(std::uint32_t request) const;
     void RefreshInstancePickPolicy();
@@ -773,6 +784,7 @@ private:
     std::shared_ptr<Render::WorldModelScene> scene_;
     std::vector<Render::ModelInstanceRequest> requests_;
     std::vector<MapData::PlacementId> placementIds_;
+    std::vector<Visitor> visitors_;
     std::vector<WorldUnresolvedPlacement> unresolvedPlacements_;
     // 超出游戏几何体上限的摆放：随场景警告与请求表重算，模型诊断与警示框共用。
     mutable WorldGeosetLimitMarks geosetLimitMarks_;

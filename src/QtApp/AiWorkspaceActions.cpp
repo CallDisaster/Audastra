@@ -4,6 +4,7 @@
 #include "CampaignModule.h"
 #include "LiveEditorTools.h"
 #include "PluginRuntime.h"
+#include "RoomController.h"
 #include "AgentController.h"
 #include "AgentHub.h"
 #include "AgentSettingsDialog.h"
@@ -536,6 +537,13 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
             false, War3Map::Services::MapRuntimeSavePurpose::InternalValidation, MinimapRiskSave::Decline);
     });
     state->tools->SetLuaTestHandler([this](bool submit) { return LuaTestReload(submit); });
+    if (room_) {
+        room_->RegisterTools(*state->tools);
+        connect(state->tools.get(), &War3Map::QtApp::LiveEditorTools::Activity, room_, [room = room_](const QJsonObject& event) {
+            if (event.value(QStringLiteral("type")).toString() == QStringLiteral("tool_start"))
+                room->NoteAgentTool(event.value(QStringLiteral("tool_name")).toString(), event.value(QStringLiteral("title")).toString());
+        });
+    }
     state->tools->SetMapTestHandler([this](const QString& name, const QJsonObject& arguments) { return MapTestTool(name, arguments); });
     const QPointer<War3Map::Modules::WorldModule> world(worldModule_);
     auto viewportTools = std::make_shared<War3Map::Modules::WorldViewportToolService>([world]() {

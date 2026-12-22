@@ -32,6 +32,8 @@ public:
 
     void Reset();
     void ResetTriggers();
+    // 停用期间不记录状态，写出的工程没有撤销步骤；恢复时从当前状态重新开始记。
+    void Suspend(bool on);
     void RefreshSavedObjects();
     [[nodiscard]] bool NeedsCapture(std::size_t scope) const;
     static std::optional<std::string> TriggerFingerprint(const EditorProject& project,
@@ -80,6 +82,7 @@ private:
     std::array<const QUndoCommand*, 3> firstMapCommands_{};
     std::uint64_t revision_ = 0;
     bool installing_ = false;
+    bool suspended_ = false;
 };
 
 } // namespace War3Map::QtProject

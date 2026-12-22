@@ -85,6 +85,7 @@ class IconProvider;
 class AiWorkspace;
 class LiveEditorTools;
 class PluginRuntime;
+class RoomController;
 class GlobalSearchDialog;
 class MapSizeDialog;
 }
@@ -209,6 +210,8 @@ public:
     // 选中广播的实机探针（SelectionEventProbe.cpp）：在世界页和界面页按作者平常的操作改选中，记下每次操作后
     // selection.changed 发了几次、带了什么。结果写进 directory，完成后退出（0 全部符合预期，4 有不符）。
     bool EnableSelectionEventProbe(const QString& directory);
+    // 联机的实机探针（RoomProbe.cpp）：role 为 host 或 guest，两台编辑器共用同一个目录。
+    bool EnableRoomProbe(const QString& role, const QString& directory);
     // 世界页框选计时（--probe-selection-box）：不挂选区监听者，量框选几千个实例后界面多久恢复。
     bool EnableSelectionBoxTiming(const QString& directory);
     // 运行时重启世界渲染的探针（RendererRestartProbe.cpp）：D3D11 与 Vulkan 来回 roundTrips 轮，再在 Vulkan 下
@@ -374,10 +377,10 @@ private:
     // 只准备的联动测试留着的副本目录：联动结束或下一次测试开始时按目录租约清理。
     void ReleaseLiveLinkPreparedFiles();
     void SweepLeftoverMapTestCopies();
+    void PrepareMapLibrary();
     // 上一次只准备的联动测试，游戏还连着时返回原因（新测试会断开它）；否则为空。
     [[nodiscard]] QString LiveLinkPreparedBusy() const;
     // Agent 进游戏测试：map_test_start / map_test_stop / map_test_eval（MapTestAgentActions.cpp）。
-    void PrepareMapLibrary();
     QJsonObject MapTestTool(const QString& name, const QJsonObject& arguments);
     QJsonObject MapTestSteps(const QJsonObject& arguments);
     QJsonObject MapTestScenarioResult(const QJsonObject& arguments);
@@ -467,6 +470,9 @@ private:
     void InvalidateCommandContext();
     [[nodiscard]] QString RefreshCommandMapSnapshot();
     void SetupChangesPanel();
+    void SetupRoom(); // 联机面板（RoomActions.cpp）
+    void ToggleRoomPanel();
+    [[nodiscard]] QString RefuseReceivedPrograms(bool interactive); // 不测试的原因；可以测试时为空
     void RefreshChangesPanel();
     void ScheduleChangesRefresh();
     void ShowChangesPanel();
@@ -597,6 +603,9 @@ private:
     QDockWidget* changesDock_ = nullptr;
     ChangesPanel* changesPanel_ = nullptr;
     QAction* changesAction_ = nullptr;
+    QDockWidget* roomDock_ = nullptr;
+    QAction* roomAction_ = nullptr;
+    War3Map::QtApp::RoomController* room_ = nullptr;
     bool changesRefreshQueued_ = false;
     bool changesChecking_ = false;
     bool mapDropQueued_ = false;

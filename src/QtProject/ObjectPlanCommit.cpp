@@ -13,6 +13,24 @@
 namespace War3Map::QtProject {
 using namespace ObjectData;
 
+Status EditorProject::EnsureObjectDocument(std::size_t typeIndex) {
+    if (typeIndex >= objectDocuments_.size()) return Status::Failure("Object.Live", "OBJECT_KIND_INVALID", "物编类别无效。");
+    if (objectDocuments_[typeIndex]) return Status::Ok();
+    if (nativeObjectDocuments_[typeIndex])
+        return Status::Failure("Object.Live", "OBJECT_DOCUMENT_UNAVAILABLE", "原生物编存在但未完整转换，不能用空文档替代。");
+    const auto type = static_cast<ObjectType>(typeIndex);
+    auto parsed = LniObjectCodec(type).Parse({});
+    auto native = NativeObjectDocument::CreateEmpty(type, 2);
+    auto* document = parsed.Succeeded() ? dynamic_cast<LniObjectDocument*>(parsed.document.get()) : nullptr;
+    if (!document || !native.Succeeded()) return Status::Failure("Object.Live", "OBJECT_EMPTY_DOCUMENT_FAILED", "无法建立空物编快照。");
+    parsed.document.release();
+    emit ObjectDocumentsAboutToReplace();
+    objectDocuments_[typeIndex].reset(document);
+    nativeObjectDocuments_[typeIndex] = std::make_unique<NativeObjectDocument>(std::move(*native.value));
+    emit ObjectDocumentsReplaced();
+    return Status::Ok();
+}
+
 Status CommitObjectCommandPlan(EditorProject& project, const Services::ObjectCommandPlan& plan) {
     const auto index = static_cast<std::size_t>(plan.subject.type);
     if (index >= project.objectDocuments_.size())

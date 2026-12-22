@@ -103,6 +103,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     }
     if (!project_->archiveSession_ || project_->sourceArchivePath_.empty()) return busy(tr("请先打开一张地图，再运行测试。"));
     if (const auto linked = LiveLinkPreparedBusy(); !linked.isEmpty()) return busy(linked);
+    if (const auto refused = RefuseReceivedPrograms(interactive); !refused.isEmpty()) return busy(refused);
     QSettings settings;
     const bool hlua=HasHLuaProject();
     const bool ownedLua = project_->luaMapTarget_

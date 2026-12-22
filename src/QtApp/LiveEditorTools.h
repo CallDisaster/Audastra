@@ -58,6 +58,22 @@ public:
     // 参数由处理函数自己核对；插件在处理函数里再调编辑器工具时，照常核对身份与修订。名字已被占用时返回 false。
     bool RegisterPluginTool(const QString& pluginId, const QString& name, const QString& description,
         Mcp::ToolPermission permission, QJsonObject inputSchema, std::function<QJsonObject(const QJsonObject&)> handler);
+    // 联机时别人的修改也让修订前进。AI 手里的修订或令牌只落后这些步，而且别人没有动它这次点名的触发器、变量和物体，
+    // 写工具按现在的修订执行；动过就照常拒绝，让它重新读取。不这样，几个人一起改时 AI 的写入总是过期。
+    struct RoomChange {
+        std::uint64_t before = 0, after = 0;
+        std::vector<War3Map::StableId> records; // 触发器、类别、变量
+        QStringList objects;                    // 物体编号
+        bool map = false;                       // 动了摆放、区域、镜头、声音、文字或地图设置
+        bool assets = false;                    // 动了导入文件
+    };
+    void NoteRoomChange(RoomChange change);
+    // 写命令正在后台计算：这期间别人的修改先不写进地图。
+    [[nodiscard]] bool Writing() const noexcept;
+    // 联机时 editor_state 里带的房间概况；没有联机时返回空对象。
+    void SetRoomState(std::function<QJsonObject()> provider);
+    // joining 返回 true 时按“正忙”拒绝：刚进房间、内容还没对照完。viewOnly 返回 true 时不收修改：房主只让看。
+    void HoldWhile(std::function<bool()> joining, std::function<bool()> viewOnly);
 
 signals:
     void Activity(const QJsonObject& event);

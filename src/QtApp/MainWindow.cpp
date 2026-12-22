@@ -12,6 +12,7 @@
 #include "AssetsModule.h"
 #include "ManagerRows.h"
 #include "ObjectModule.h"
+#include "RoomController.h"
 #include "TriggerBlueprint.h"
 #include "TriggerModule.h"
 #include "VariablesModule.h"
@@ -152,6 +153,7 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
     SetupCommandPalette();
     SetupChangesPanel();
     SetupNotifications();
+    SetupRoom();
     // 官方插件的 hook 先挂；第三方插件在外壳、菜单、命令表和通知都建好以后加载（启动探针和测试模式不加载），
     // 加载完冻结 hook 链，运行中不再变（平台设计 §8.1；LoadUserPlugins 末尾）。
     RegisterFirstPartyMapTestHooks();
@@ -223,9 +225,9 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
         SetupProductServices();
         // 启动忙完再清理以前留下的测试副本，不和打开地图抢磁盘。
         QTimer::singleShot(20000, this, &MainWindow::SweepLeftoverMapTestCopies);
+        QTimer::singleShot(5000, this, &MainWindow::PrepareMapLibrary);
     }
     phase.reset();
-        QTimer::singleShot(5000, this, &MainWindow::PrepareMapLibrary);
     UpdateBreadcrumb();
     SetupProjectNotices();
     ShowRecoveryNotice();
@@ -246,6 +248,8 @@ MainWindow::~MainWindow() {
         delete productWorker_;
         productWorker_ = nullptr;
     }
+    // 先离开房间：之后清撤销栈、放掉文档都不再是联机的修改。
+    delete std::exchange(room_, nullptr);
     // 先停止产品工作线程，避免关闭过程中访问已经释放的诊断模型或当前会话。
     delete feedbackClient_;
     feedbackClient_ = nullptr;

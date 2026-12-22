@@ -1,0 +1,126 @@
+#pragma once
+
+#include "RoomSession.h"
+
+#include <QHash>
+#include <QPointer>
+#include <QWidget>
+
+#include <optional>
+
+class QButtonGroup;
+class QTabBar;
+class QFrame;
+class QLabel;
+class QLineEdit;
+class QPlainTextEdit;
+class QProgressBar;
+class QPushButton;
+class QScrollArea;
+class QStackedWidget;
+class QToolButton;
+class QVBoxLayout;
+
+namespace War3Map::QtCollab {
+
+// 联机面板：没联机时开房或加入；联机后显示成员、各自在看哪里、加入请求和聊天。
+class RoomPanel final : public QWidget {
+    Q_OBJECT
+public:
+    explicit RoomPanel(RoomSession& session, QWidget* parent = nullptr);
+
+    // 一个位置怎么叫、现在能不能跳过去，由编辑器告诉面板。
+    struct Place { QString page, name; bool reachable = false; };
+    void SetPlaces(std::function<Place(const Collab::RoomTarget&)> describe) { describe_ = std::move(describe); }
+    void SetItemPlaces(std::function<Place(const Collab::ItemKey&)> describe) { describeItem_ = std::move(describe); }
+    // 当前选中的东西做成聊天卡片；拖放和“附上当前选中”都用它。
+    void SetSelectionCards(std::function<std::vector<Collab::ChatCard>()> cards) { selection_ = std::move(cards); }
+    // 输入框里按粘贴时先问这里：刚复制的是触发器或条件动作就附成卡片，没有时照常粘贴文字。
+    void SetCopiedCards(std::function<std::vector<Collab::ChatCard>()> cards) { copied_ = std::move(cards); }
+    void Attach(std::vector<Collab::ChatCard> cards); // 放进输入框上方，等作者发送
+    void SetMapName(const QString& name);             // 为空：没有可以开房的地图
+    void SetProfile(const QString& name, const QByteArray& picture);
+    void SetRelay(const QString& address);
+    void ShowProblem(const QString& reason); // 空串收起
+    void ShowTasks() { ShowView(View::Tasks); }
+    void ShowEdits() { ShowView(View::Edits); }
+    void SetFollowing(std::optional<Collab::RoomClient::PresenceKey> who); // 正在跟着谁走
+    void RefreshPlaces() { RefreshMembers(); }         // 改名、换页之后重写成员所在位置
+    [[nodiscard]] int Unread() const noexcept { return unread_; }
+    [[nodiscard]] static QPixmap Avatar(const Collab::MemberProfile& profile, std::uint32_t color, int size, qreal ratio, bool agent = false);
+
+signals:
+    void HostRequested();
+    void JoinRequested(const QString& invite);
+    void GoTo(const War3Map::Collab::ChatCard& card); // 点成员时只有位置
+    void GoToItem(const War3Map::Collab::ItemKey& key);
+    void RevertRequested(quint64 sequence);
+    void FollowRequested(quint32 member, bool agent); // 再点一次是不跟了
+    void ProfileEdited(const QString& name, const QByteArray& picture);
+    void RelayEdited(const QString& address);
+    void UnreadChanged(int count);
+
+protected:
+    void changeEvent(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    enum class View { Chat, Tasks, Edits };
+    [[nodiscard]] View CurrentView() const;
+    void ShowView(View view);
+    [[nodiscard]] QWidget* BuildLobby();
+    void RefreshLobby();
+    [[nodiscard]] QWidget* BuildProgress();
+    [[nodiscard]] QWidget* BuildRoom();
+    void RefreshPhase();
+    void RefreshProgress();
+    void RefreshMembers();
+    void RefreshRequests();
+    void RebuildChat();
+    void AppendChat(int count);
+    [[nodiscard]] QWidget* ChatRow(const Collab::ChatEntry& entry, const Collab::ChatEntry* previous);
+    [[nodiscard]] QWidget* CardButton(const Collab::ChatCard& card);
+    [[nodiscard]] QWidget* TaskRow(const Collab::RoomTask& task);
+    [[nodiscard]] QWidget* EditRow(const RoomSession::Edit& edit);
+    [[nodiscard]] bool Shown(const Collab::ChatEntry& entry) const;
+    void RefreshChannels();
+    void RefreshAttached();
+    void Send();
+    void SetUnread(int count);
+    void ScrollToEnd();
+
+    RoomSession& session_;
+    std::function<Place(const Collab::RoomTarget&)> describe_;
+    std::function<Place(const Collab::ItemKey&)> describeItem_;
+    std::function<std::vector<Collab::ChatCard>()> selection_, copied_;
+    QStackedWidget* pages_ = nullptr;
+    // 没联机
+    QLineEdit *name_ = nullptr, *relay_ = nullptr;
+    QToolButton* picture_ = nullptr;
+    QByteArray pictureBytes_;
+    QLabel *mapName_ = nullptr, *problem_ = nullptr;
+    QPushButton *host_ = nullptr, *join_ = nullptr;
+    QPlainTextEdit* invite_ = nullptr;
+    // 正在进
+    QLabel *progressText_ = nullptr, *progressDetail_ = nullptr;
+    QProgressBar* progress_ = nullptr;
+    // 房间
+    QLabel *roomName_ = nullptr, *roomState_ = nullptr;
+    QToolButton *copyInvite_ = nullptr, *leave_ = nullptr;
+    QVBoxLayout *requestRows_ = nullptr, *memberRows_ = nullptr, *chatRows_ = nullptr;
+    QTabBar* views_ = nullptr; // 次序与 View 相同
+    QButtonGroup* channels_ = nullptr;
+    QWidget *channelBar_ = nullptr, *compose_ = nullptr;
+    QScrollArea* chatArea_ = nullptr;
+    QFrame* attachedArea_ = nullptr;
+    QVBoxLayout* attachedRows_ = nullptr;
+    QPlainTextEdit* input_ = nullptr;
+    std::vector<Collab::ChatCard> attached_;
+    QHash<QString, int> channelUnread_;
+    int unread_ = 0;
+    bool atEnd_ = true, membersQueued_ = false, editsQueued_ = false;
+    std::optional<Collab::RoomClient::PresenceKey> following_;
+};
+
+} // namespace War3Map::QtCollab

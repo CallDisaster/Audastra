@@ -345,6 +345,7 @@ private slots:
     void BatchKeepsDocumentAndExistingUndoCommands();
     void StaleAndInvalidBatchesAreAtomic();
     void BindingTokenReplacesIdentityFields();
+    void RoomChangesOnlyBlockWhatTheyTouched();
     void SourceAndUiDriftRefuseBeforePublishing();
     void SelectedLayersRemainWritable();
     void GenerationRotatesIdentity();
@@ -1002,6 +1003,83 @@ void LiveEditorToolsTests::BindingTokenReplacesIdentityFields() {
     QVERIFY2(legacy.value("ok").toBool(), qPrintable(Explain(legacy)));
     QVERIFY(legacy.value("references").toArray().isEmpty() && legacy.value("operations").toArray().isEmpty());
     QVERIFY(legacy.value("binding").isObject() && !legacy.value("truncated").toBool());
+}
+
+// 联机：别人改了别处时，AI 手里的令牌和修订照样能用；别人动过同一个触发器、或者中间夹着本机自己的修改，照常拒绝。
+void LiveEditorToolsTests::RoomChangesOnlyBlockWhatTheyTouched() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    auto& document = *f.project.triggerDocument_;
+    const auto other = TriggerDocumentEditor::AddTrigger(document, document.triggers[0].categoryId, "0-0-2 别人的触发器");
+    QVERIFY(other.Succeeded());
+    f.project.ObserveTriggerEdit();
+    const auto foreign = [&](StableId id, const char* text) {
+        LiveEditorTools::RoomChange change;
+        change.before = f.project.editRevision_.Revision();
+        QVERIFY(TriggerDocumentEditor::SetTriggerComment(document, id, text).Succeeded());
+        f.project.ObserveTriggerEdit();
+        change.after = f.project.editRevision_.Revision();
+        change.records = {id};
+        QVERIFY(change.after != change.before);
+        f.tools->NoteRoomChange(std::move(change));
+    };
+    const auto description = [&](const char* text) {
+        return QJsonArray{SetField(f.trigger, "description",
+            QString::fromStdString(TriggerDocumentEditor::FindTrigger(document, f.trigger)->description.text), QString::fromUtf8(text))};
+    };
+    const auto token = [&] { return f.tools->Invoke("editor_state", {}).value("binding_token").toString(); };
+
+    auto held = token();
+    foreign(*other.value, "别人改的说明");
+    foreign(*other.value, "又改了一次");
+    QVERIFY(token() != held);
+    const auto kept = f.tools->Invoke("editor_edit_trigger_graph", {{"binding_token", held}, {"operations", description("AI 写的说明")}});
+    QVERIFY2(kept.value("ok").toBool(), qPrintable(Explain(kept)));
+    QCOMPARE(TriggerDocumentEditor::FindTrigger(document, *other.value)->description.text, std::string("又改了一次"));
+
+    auto explicitIdentity = f.EditRequest(description("按修订号写的说明"));
+    foreign(*other.value, "第三次");
+    const auto byRevision = f.tools->Invoke("editor_edit_trigger_graph", explicitIdentity);
+    QVERIFY2(byRevision.value("ok").toBool(), qPrintable(Explain(byRevision)));
+
+    // 别人只动了地图资料或导入文件：改触发器的工具照常，自己要看这些内容的工具先重新读。
+    const auto elsewhere = [&](bool map, bool assets) {
+        LiveEditorTools::RoomChange change;
+        change.before = f.project.editRevision_.Revision();
+        QVERIFY(TriggerDocumentEditor::SetTriggerComment(document, *other.value, "第几次" + std::to_string(change.before)).Succeeded());
+        f.project.ObserveTriggerEdit();
+        change.after = f.project.editRevision_.Revision();
+        change.map = map; change.assets = assets;
+        f.tools->NoteRoomChange(std::move(change));
+    };
+    const auto conflict = QStringLiteral("LIVE_EDITOR_REVISION_CONFLICT");
+    const auto settings = [&] {
+        return ErrorCode(f.tools->Invoke("map_settings_set", {{"binding_token", held}, {"setting_id", "w3i"}, {"write_mode", "literal"}, {"expected_member_sha256", QString(64, u'0')},
+            {"changes", QJsonArray{QJsonObject{{"field", "author"}, {"expected_raw", ""}, {"value", "新作者"}}}}}));
+    };
+    const auto luaFiles = [&] { return ErrorCode(f.tools->Invoke("lua_files_list", {{"binding_token", held}})); };
+    held = token();
+    elsewhere(true, false);
+    QCOMPARE(settings(), conflict);
+    QVERIFY2(luaFiles() != conflict, "lua files");
+    held = token();
+    elsewhere(false, true);
+    QCOMPARE(settings(), conflict);
+    QCOMPARE(luaFiles(), conflict);
+    const auto graph = f.tools->Invoke("editor_edit_trigger_graph", {{"binding_token", held}, {"operations", description("别人导入了文件")}});
+    QVERIFY2(graph.value("ok").toBool(), qPrintable(Explain(graph)));
+
+    held = token();
+    const auto touched = description("不能盖掉别人的说明");
+    foreign(f.trigger, "别人刚写的说明");
+    QCOMPARE(ErrorCode(f.tools->Invoke("editor_edit_trigger_graph", {{"binding_token", held}, {"operations", touched}})), QStringLiteral("LIVE_EDITOR_REVISION_CONFLICT"));
+    QCOMPARE(TriggerDocumentEditor::FindTrigger(document, f.trigger)->description.text, std::string("别人刚写的说明"));
+
+    held = token();
+    foreign(*other.value, "第四次");
+    QVERIFY(TriggerDocumentEditor::SetTriggerComment(document, *other.value, "作者自己改的").Succeeded());
+    f.project.ObserveTriggerEdit();
+    QCOMPARE(ErrorCode(f.tools->Invoke("editor_edit_trigger_graph", {{"binding_token", held}, {"operations", description("中间有本机修改")}})),
+        QStringLiteral("LIVE_EDITOR_REVISION_CONFLICT"));
 }
 
 void LiveEditorToolsTests::StaleAndInvalidBatchesAreAtomic() {

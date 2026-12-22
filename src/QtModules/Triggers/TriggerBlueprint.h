@@ -5,8 +5,10 @@
 #include "War3MapCore/Trigger/TriggerPresentation.h"
 #include "War3MapCore/Types.h"
 
+#include <QColor>
 #include <QGraphicsView>
 #include <QIcon>
+#include <QPixmap>
 
 #include <cstddef>
 #include <functional>
@@ -58,6 +60,13 @@ public:
     [[nodiscard]] War3Map::StableId SelectedEca() const;
     void Fit();
     void ZoomBy(double factor);
+    // 联机时别人正停在哪条语句：节点外面描一圈他的颜色，右上角放头像。
+    struct Visitor {
+        War3Map::StableId ecaId = 0;
+        QColor color;
+        QPixmap badge;
+    };
+    void SetVisitors(std::vector<Visitor> visitors);
 
     // 测试与探针。
     [[nodiscard]] std::size_t NodeCount() const noexcept { return nodes_.size(); }
@@ -85,6 +94,7 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void drawBackground(QPainter* painter, const QRectF& rect) override;
+    void drawForeground(QPainter* painter, const QRectF& rect) override;
     void resizeEvent(QResizeEvent* event) override;
 
 private:
@@ -135,4 +145,5 @@ private:
     QGraphicsPathItem* dragWire_ = nullptr;
     Callbacks callbacks_;
     std::function<QIcon(std::string_view)> iconResolver_;
+    std::vector<Visitor> visitors_;
 };

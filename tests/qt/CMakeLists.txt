@@ -742,9 +742,9 @@ target_link_libraries(war3-map-qt-model-tests PRIVATE War3MapEditor::QtModuleTri
 
 target_link_libraries(war3-map-variable-dialog-tests PRIVATE War3MapEditor::QtModuleTriggers)
 
-target_link_libraries(war3-map-native-workbench-tests PRIVATE War3MapEditor::QtModuleVariables War3MapEditor::QtModuleAssets War3MapEditor::QtModuleTriggers War3MapEditor::QtModuleObjects War3MapEditor::QtModuleManager)
+target_link_libraries(war3-map-native-workbench-tests PRIVATE War3MapEditor::QtModuleVariables War3MapEditor::QtModuleAssets War3MapEditor::QtModuleTriggers War3MapEditor::QtModuleObjects War3MapEditor::QtModuleManager War3MapEditor::QtCollab)
 
-target_link_libraries(war3-map-project-watch-tests PRIVATE War3MapEditor::QtModuleVariables War3MapEditor::QtModuleAssets War3MapEditor::QtModuleTriggers War3MapEditor::QtModuleObjects War3MapEditor::QtModuleManager)
+target_link_libraries(war3-map-project-watch-tests PRIVATE War3MapEditor::QtModuleVariables War3MapEditor::QtModuleAssets War3MapEditor::QtModuleTriggers War3MapEditor::QtModuleObjects War3MapEditor::QtModuleManager War3MapEditor::QtCollab)
 
 qt_add_executable(war3-map-variables-module-tests VariablesModuleTests.cpp)
 target_link_libraries(war3-map-variables-module-tests PRIVATE War3MapEditor::QtModuleVariables Qt6::Test)

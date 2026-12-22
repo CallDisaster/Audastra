@@ -40,6 +40,7 @@ qt_add_executable(war3-map-editor WIN32
     MapSizeActions.cpp MapSizeDialog.cpp MapSizeDialog.h
     MainWindowChanges.cpp
     MapLibraryActions.cpp
+    RoomActions.cpp RoomController.cpp RoomController.h RoomMapRows.cpp RoomMapRows.h RoomAgentTools.cpp RoomProbe.cpp
     ResourceSettingsActions.cpp
     MapSaveActions.cpp
     MapRuntimeActions.cpp
@@ -148,6 +149,7 @@ target_link_libraries(war3-map-editor
         War3MapEditor::QtModuleManager
         War3MapEditor::QtShell
         War3MapEditor::QtProject
+        War3MapEditor::QtCollab
         War3MapEditor::QtUiKit
         War3MapEditor::QtAgent
         War3MapEditor::QtFeedback

@@ -148,8 +148,11 @@ QString ObjectModule::SuggestObjectId(int index, const QString& baseRawcode,
     const auto type = static_cast<ObjectType>(index);
     const auto* document = occupied ? occupied : project_->objectDocuments_[index].get();
     const QChar prefix = baseRawcode.isEmpty() ? QChar('X') : baseRawcode.front();
-    for (int counter = 0; counter < 46656; ++counter) {
-        const auto candidate = prefix + QString::number(counter, 36).toUpper().rightJustified(3, QChar('0'));
+    // 联机时每个席位从自己的一段开始找，同时新建也拿不到同一个编号。
+    constexpr int kCodes = 36 * 36 * 36, kSeatCodes = 36 * 36;
+    const int first = project_->RoomSeat() ? (project_->RoomSeat() - 1) % 36 * kSeatCodes : 0;
+    for (int counter = 0; counter < kCodes; ++counter) {
+        const auto candidate = prefix + QString::number((first + counter) % kCodes, 36).toUpper().rightJustified(3, QChar('0'));
         if (project_->standardCatalog_ && project_->standardCatalog_->Find(type, candidate.toStdString())) continue;
         if (document && document->FindObject({type, candidate.toStdString()})) continue;
         return candidate;

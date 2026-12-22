@@ -193,6 +193,8 @@ signals:
     void DraftEdited();
     // 请求组装处切换 UI 数据根（涉及本机设置与确认对话框）。
     void UiRootRequested();
+    // 刚复制了选中的触发器、条件或动作；剪切不算。
+    void Copied();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;

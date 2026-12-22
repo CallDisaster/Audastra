@@ -18,6 +18,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <utility>
 
 namespace War3Map::QtProject {
 namespace {
@@ -166,7 +167,7 @@ void ProjectDocumentHistory::Reset() {
     static_assert(std::tuple_size_v<decltype(tracks_)> == std::tuple_size_v<decltype(project_.objectUndoStacks_)> + 1);
     // 触发器和七类物编各编码自己的文档，只读、互不相关：大地图逐个编码要 0.3 秒，分给各核同时做。
     std::array<std::optional<State>, std::tuple_size_v<decltype(tracks_)>> initial;
-    ParallelForIndex(initial.size(), [&](std::size_t scope) { if (stackOf(scope)) initial[scope] = Capture(scope, {}); });
+    if (!suspended_) ParallelForIndex(initial.size(), [&](std::size_t scope) { if (stackOf(scope)) initial[scope] = Capture(scope, {}); });
     for (std::size_t scope = 0; scope < initial.size(); ++scope) Attach(scope, stackOf(scope), std::move(initial[scope]));
     const auto stacks = project_.MapDataUndoStacks();
     static constexpr std::array<const char*, 3> names{"世界地图数据与地形", "地图设置", "声音"};
@@ -185,8 +186,11 @@ void ProjectDocumentHistory::Reset() {
     ++revision_;
 }
 void ProjectDocumentHistory::ResetTriggers() {
-    Attach(0, project_.triggerUndoStack_);
+    Attach(0, project_.triggerUndoStack_, suspended_ ? std::optional<std::optional<State>>(std::in_place) : std::nullopt);
     ++revision_;
+}
+void ProjectDocumentHistory::Suspend(bool on) {
+    if (std::exchange(suspended_, on) != on) Reset();
 }
 void ProjectDocumentHistory::ReportLimit(std::size_t scope) {
     auto& track = tracks_[scope];
@@ -210,7 +214,7 @@ bool ProjectDocumentHistory::ContextMatches(std::size_t scope, const State& stat
 
 bool ProjectDocumentHistory::NeedsCapture(std::size_t scope) const {
     const auto& track = tracks_[scope];
-    if (installing_ || !track.stack) return false;
+    if (installing_ || suspended_ || !track.stack) return false;
     if (!MatchesStack(track)) return true;
     const auto index = std::size_t(track.stack->index());
     if (index == track.index) return false;
@@ -230,6 +234,7 @@ void ProjectDocumentHistory::Observe(std::size_t scope, Encoding bytes, bool ref
     auto& track = tracks_[scope];
     auto* stack = track.stack.data();
     if (installing_ || !stack) return;
+    if (suspended_) { ++revision_; return; }
     const bool sameCommands = MatchesStack(track);
     const auto index = std::size_t(stack->index());
     if (!refresh && sameCommands && index == track.index) return;
@@ -297,6 +302,7 @@ Result<std::vector<std::byte>> ProjectDocumentHistory::Freeze() const {
     QDataStream out(&data, QIODevice::WriteOnly);
     out << kMagic;
     Result<std::vector<std::byte>> result = Result<std::vector<std::byte>>::Success({});
+    if (suspended_) return result;
     for (std::size_t scope = 0; scope < tracks_.size(); ++scope) {
         const auto& track = tracks_[scope];
         const auto* stack = track.stack.data();

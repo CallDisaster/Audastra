@@ -1,0 +1,919 @@
+#include "RoomPanel.h"
+
+#include "Icons/SvgIcons.h"
+#include "Theme/ThemeManager.h"
+#include "Widgets/ElidedLabel.h"
+#include "Widgets/RowMarks.h"
+
+#include <QBuffer>
+#include <QButtonGroup>
+#include <QClipboard>
+#include <QDateTime>
+#include <QDragEnterEvent>
+#include <QFileDialog>
+#include <QFrame>
+#include <QGuiApplication>
+#include <QHBoxLayout>
+#include <QImageReader>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QPlainTextEdit>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QStackedWidget>
+#include <QTabBar>
+#include <QTimer>
+#include <QToolButton>
+
+namespace War3Map::QtCollab {
+using namespace Collab;
+using UiKit::SvgIcon;
+using Phase = RoomSession::Phase;
+namespace {
+constexpr int kAvatar = 28, kSmallAvatar = 16, kRecentRows = 200;
+constexpr std::int64_t kSameSpeakerMs = 5 * 60 * 1000;
+QString Text(const std::string& text) { return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())); }
+
+QLabel* Label(const QString& text, const char* style, QWidget* parent) {
+    auto* label = new QLabel(text, parent);
+    label->setObjectName(QLatin1String(style));
+    label->setTextFormat(Qt::PlainText);
+    return label;
+}
+QToolButton* IconButton(const char* icon, const QString& text, QWidget* parent) {
+    auto* button = new QToolButton(parent);
+    UiKit::SetToolButtonSvgIcon(*button, QLatin1String(icon), text);
+    button->setToolTip(text);
+    button->setAutoRaise(true);
+    return button;
+}
+void Clear(QVBoxLayout& layout) {
+    while (auto* item = layout.takeAt(0)) {
+        if (auto* widget = item->widget()) { widget->hide(); widget->deleteLater(); }
+        delete item;
+    }
+}
+struct Channel { const char* id; QString name; };
+const std::vector<Channel>& Channels() {
+    static const std::vector<Channel> channels{{"all", QObject::tr("全部")}, {"triggers", QObject::tr("触发")}, {"terrain", QObject::tr("地形")},
+        {"objects", QObject::tr("物编")}, {"ai", QObject::tr("AI")}};
+    return channels;
+}
+QString Size(quint64 bytes) {
+    return bytes >= 1024 * 1024 ? QStringLiteral("%1 MB").arg(static_cast<double>(bytes) / (1024 * 1024), 0, 'f', 1) : QStringLiteral("%1 KB").arg(bytes / 1024);
+}
+// 只要一张小头像：裁成正方形，缩到 96 像素。
+QByteArray SmallPicture(const QString& file) {
+    QImageReader reader(file);
+    reader.setAutoTransform(true);
+    if (const auto size = reader.size(); size.isValid() && (size.width() > 512 || size.height() > 512)) reader.setScaledSize(size.scaled(512, 512, Qt::KeepAspectRatio));
+    auto image = reader.read();
+    if (image.isNull()) return {};
+    const int side = (std::min)(image.width(), image.height());
+    image = image.copy((image.width() - side) / 2, (image.height() - side) / 2, side, side).scaled(96, 96, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    return bytes.size() <= static_cast<qsizetype>(MemberProfile::kMaximumPicture) ? bytes : QByteArray{};
+}
+// 一整块可以点的区域。
+class ClickArea final : public QFrame {
+public:
+    ClickArea(std::function<void()> clicked, QWidget* parent) : QFrame(parent), clicked_(std::move(clicked)) { if (clicked_) setCursor(Qt::PointingHandCursor); }
+
+protected:
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (clicked_ && event->button() == Qt::LeftButton && rect().contains(event->position().toPoint())) clicked_();
+        QFrame::mouseReleaseEvent(event);
+    }
+
+private:
+    std::function<void()> clicked_;
+};
+} // namespace
+
+QPixmap RoomPanel::Avatar(const MemberProfile& profile, std::uint32_t color, int size, qreal ratio, bool agent) {
+    return UiKit::MemberAvatar(QByteArray(profile.picture.data(), static_cast<qsizetype>(profile.picture.size())), Text(profile.name), UiKit::MemberColor(color), size, ratio, agent);
+}
+
+RoomPanel::RoomPanel(RoomSession& session, QWidget* parent) : QWidget(parent), session_(session) {
+    setObjectName(QStringLiteral("roomPanel"));
+    setMinimumWidth(280);
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    pages_ = new QStackedWidget(this);
+    pages_->addWidget(BuildLobby());
+    pages_->addWidget(BuildProgress());
+    pages_->addWidget(BuildRoom());
+    layout->addWidget(pages_);
+    connect(&session_, &RoomSession::PhaseChanged, this, &RoomPanel::RefreshPhase);
+    connect(&session_, &RoomSession::ProgressChanged, this, &RoomPanel::RefreshProgress);
+    connect(&session_, &RoomSession::RequestsChanged, this, &RoomPanel::RefreshRequests);
+    const auto membersLater = [this] { // 位置一秒会变很多次，攒到下一轮画一次
+        if (std::exchange(membersQueued_, true)) return;
+        QTimer::singleShot(60, this, [this] { membersQueued_ = false; RefreshMembers(); });
+    };
+    connect(&session_, &RoomSession::MembersChanged, this, membersLater);
+    connect(&session_, &RoomSession::PresenceChanged, this, membersLater);
+    connect(&session_, &RoomSession::HeldChanged, this, membersLater);
+    connect(&session_, &RoomSession::RelayChanged, this, membersLater);
+    connect(&session_, &RoomSession::ChatArrived, this, &RoomPanel::AppendChat);
+    connect(&session_, &RoomSession::TasksChanged, this, [this] { if (CurrentView() == View::Tasks) RebuildChat(); else RefreshChannels(); });
+    connect(&session_, &RoomSession::EditsChanged, this, [this] {
+        if (CurrentView() != View::Edits || std::exchange(editsQueued_, true)) return;
+        QTimer::singleShot(150, this, [this] { editsQueued_ = false; if (CurrentView() == View::Edits) RebuildChat(); });
+    });
+    connect(&session_, &RoomSession::Failed, this, &RoomPanel::ShowProblem);
+    connect(&session_, &RoomSession::Left, this, &RoomPanel::ShowProblem);
+    connect(&session_, &RoomSession::Unreachable, this, [this](const QStringList& tried) { progressDetail_->setText(tr("连不上：%1").arg(tried.join(QStringLiteral("、")))); });
+    RefreshPhase();
+}
+
+// ---- 没联机 ----
+QWidget* RoomPanel::BuildLobby() {
+    auto* page = new QWidget;
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(14, 12, 14, 14);
+    layout->setSpacing(8);
+    problem_ = Label({}, "formProblem", page);
+    problem_->setWordWrap(true);
+    problem_->hide();
+    layout->addWidget(problem_);
+
+    layout->addWidget(Label(tr("我的名字"), "subtitle", page));
+    auto* who = new QHBoxLayout;
+    picture_ = new QToolButton(page);
+    picture_->setToolTip(tr("选择头像"));
+    picture_->setAutoRaise(true);
+    picture_->setIconSize({kAvatar, kAvatar});
+    name_ = new QLineEdit(page);
+    name_->setObjectName(QStringLiteral("roomMemberName"));
+    name_->setMaxLength(20);
+    who->addWidget(picture_);
+    who->addWidget(name_, 1);
+    layout->addLayout(who);
+    connect(name_, &QLineEdit::textChanged, this, &RoomPanel::RefreshLobby);
+    connect(name_, &QLineEdit::editingFinished, this, [this] { emit ProfileEdited(name_->text().trimmed(), pictureBytes_); });
+    connect(picture_, &QToolButton::clicked, this, [this] {
+        const auto file = QFileDialog::getOpenFileName(this, tr("选择头像"), {}, tr("图片 (*.png *.jpg *.jpeg *.bmp *.webp)"));
+        if (file.isEmpty()) return;
+        if (const auto bytes = SmallPicture(file); !bytes.isEmpty()) {
+            pictureBytes_ = bytes;
+            RefreshLobby();
+            emit ProfileEdited(name_->text().trimmed(), pictureBytes_);
+        }
+    });
+
+    layout->addSpacing(12);
+    layout->addWidget(Label(tr("开房间"), "sectionTitle", page));
+    mapName_ = Label({}, "subtitle", page);
+    layout->addWidget(mapName_);
+    host_ = new QPushButton(SvgIcon(QStringLiteral("lucide/users")), tr("用这张地图开房间"), page);
+    host_->setObjectName(QStringLiteral("primaryButton"));
+    connect(host_, &QPushButton::clicked, this, [this] { problem_->hide(); emit HostRequested(); });
+    layout->addWidget(host_);
+    auto* relay = new QHBoxLayout;
+    relay_ = new QLineEdit(page);
+    relay_->setObjectName(QStringLiteral("roomRelay"));
+    relay_->setPlaceholderText(tr("不用中转"));
+    relay->addWidget(Label(tr("中转服务器"), "subtitle", page));
+    relay->addWidget(relay_, 1);
+    layout->addLayout(relay);
+    connect(relay_, &QLineEdit::textChanged, this, &RoomPanel::RefreshLobby);
+    connect(relay_, &QLineEdit::editingFinished, this, [this] { emit RelayEdited(relay_->text().trimmed()); });
+
+    layout->addSpacing(12);
+    layout->addWidget(Label(tr("加入房间"), "sectionTitle", page));
+    invite_ = new QPlainTextEdit(page);
+    invite_->setObjectName(QStringLiteral("roomInvite"));
+    invite_->setPlaceholderText(tr("粘贴邀请"));
+    invite_->setFixedHeight(74);
+    invite_->setTabChangesFocus(true);
+    layout->addWidget(invite_);
+    join_ = new QPushButton(tr("加入"), page);
+    connect(invite_, &QPlainTextEdit::textChanged, this, &RoomPanel::RefreshLobby);
+    connect(join_, &QPushButton::clicked, this, [this] { problem_->hide(); emit JoinRequested(invite_->toPlainText()); });
+    layout->addWidget(join_);
+    layout->addStretch(1);
+    RefreshLobby();
+    return page;
+}
+
+void RoomPanel::RefreshLobby() {
+    const auto name = name_->text().trimmed();
+    picture_->setIcon(QIcon(UiKit::MemberAvatar(pictureBytes_, name, UiKit::MemberColor(0), kAvatar, devicePixelRatioF())));
+    const bool relay = relay_->text().trimmed().isEmpty() || ParseRelayAddress(relay_->text());
+    host_->setEnabled(!mapName_->text().isEmpty() && !name.isEmpty() && relay);
+    join_->setEnabled(!name.isEmpty() && RoomInvite::FromText(invite_->toPlainText().toStdString()).has_value());
+}
+
+void RoomPanel::SetMapName(const QString& name) {
+    mapName_->setText(name);
+    mapName_->setVisible(!name.isEmpty());
+    RefreshLobby();
+}
+
+void RoomPanel::SetProfile(const QString& name, const QByteArray& picture) {
+    pictureBytes_ = picture;
+    const QSignalBlocker quiet(name_);
+    name_->setText(name);
+    RefreshLobby();
+}
+
+void RoomPanel::SetRelay(const QString& address) {
+    const QSignalBlocker quiet(relay_);
+    relay_->setText(address);
+    RefreshLobby();
+}
+
+void RoomPanel::ShowProblem(const QString& reason) {
+    problem_->setText(reason);
+    problem_->setVisible(!reason.isEmpty());
+}
+
+// ---- 正在进 ----
+QWidget* RoomPanel::BuildProgress() {
+    auto* page = new QWidget;
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(14, 12, 14, 14);
+    layout->setSpacing(8);
+    progressText_ = Label({}, "sectionTitle", page);
+    progressDetail_ = Label({}, "subtitle", page);
+    progressDetail_->setWordWrap(true);
+    progress_ = new QProgressBar(page);
+    progress_->setTextVisible(false);
+    progress_->setFixedHeight(6);
+    auto* cancel = new QPushButton(tr("取消"), page);
+    connect(cancel, &QPushButton::clicked, this, [this] { session_.Leave(); });
+    layout->addWidget(progressText_);
+    layout->addWidget(progress_);
+    layout->addWidget(progressDetail_);
+    layout->addWidget(cancel, 0, Qt::AlignLeft);
+    layout->addStretch(1);
+    return page;
+}
+
+void RoomPanel::RefreshProgress() {
+    const auto download = session_.Download();
+    if (session_.CurrentPhase() != Phase::Downloading || !download.total) { progress_->setRange(0, 0); return; }
+    progress_->setRange(0, 1000);
+    progress_->setValue(static_cast<int>((download.total - (std::min)(download.missing, download.total)) * 1000 / download.total));
+    progressDetail_->setText(download.missing ? tr("还差 %1，共 %2").arg(Size(download.missing), Size(download.total)) : Size(download.total));
+}
+
+void RoomPanel::RefreshPhase() {
+    const auto phase = session_.CurrentPhase();
+    const bool room = phase == Phase::Live || phase == Phase::Lost;
+    pages_->setCurrentIndex(phase == Phase::Off ? 0 : room ? 2 : 1);
+    switch (phase) {
+    case Phase::Off: SetUnread(0); channelUnread_.clear(); attached_.clear(); RefreshAttached(); Clear(*chatRows_); return;
+    case Phase::Preparing: progressText_->setText(tr("正在开房间")); break;
+    case Phase::Connecting: progressText_->setText(tr("正在连接")); break;
+    case Phase::Waiting: progressText_->setText(tr("等房主同意")); break;
+    case Phase::Downloading: progressText_->setText(tr("正在取地图")); break;
+    case Phase::Opening: progressText_->setText(tr("正在打开地图")); break;
+    case Phase::Comparing: progressText_->setText(tr("正在对照内容")); break;
+    default: break;
+    }
+    if (phase != Phase::Downloading) progressDetail_->clear();
+    RefreshProgress();
+    if (!room) return;
+    roomName_->setText(session_.MapName());
+    copyInvite_->setVisible(session_.CurrentRole() == RoomSession::Role::Host);
+    leave_->setToolTip(session_.CurrentRole() == RoomSession::Role::Host ? tr("关闭房间") : tr("离开房间"));
+    RefreshMembers();
+    RefreshRequests();
+    RebuildChat();
+}
+
+// ---- 房间 ----
+QWidget* RoomPanel::BuildRoom() {
+    auto* page = new QWidget;
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(0, 8, 0, 0);
+    layout->setSpacing(0);
+
+    auto* head = new QHBoxLayout;
+    head->setContentsMargins(14, 0, 8, 6);
+    auto* titles = new QVBoxLayout;
+    titles->setSpacing(1);
+    roomName_ = Label({}, "paneTitle", page);
+    roomState_ = Label({}, "subtitle", page);
+    titles->addWidget(roomName_);
+    titles->addWidget(roomState_);
+    head->addLayout(titles, 1);
+    copyInvite_ = IconButton("lucide/copy", tr("复制邀请"), page);
+    copyInvite_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    connect(copyInvite_, &QToolButton::clicked, this, [this] {
+        QGuiApplication::clipboard()->setText(session_.InviteText());
+        copyInvite_->setText(tr("已复制"));
+        QTimer::singleShot(1500, copyInvite_, [this] { copyInvite_->setText(tr("复制邀请")); });
+    });
+    leave_ = IconButton("lucide/power", tr("离开房间"), page);
+    connect(leave_, &QToolButton::clicked, this, [this] {
+        const auto others = std::ranges::count_if(session_.Members(), [](const auto& item) { return item.second.online && !item.second.host; });
+        if (session_.CurrentRole() == RoomSession::Role::Host && others
+            && QMessageBox::question(this, tr("关闭房间"), tr("房间里还有 %1 人，关闭后他们会断开。").arg(others), QMessageBox::Close | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Close)
+            return;
+        session_.Leave();
+    });
+    head->addWidget(copyInvite_, 0, Qt::AlignTop);
+    head->addWidget(leave_, 0, Qt::AlignTop);
+    layout->addLayout(head);
+
+    auto* requests = new QWidget(page);
+    requestRows_ = new QVBoxLayout(requests);
+    requestRows_->setContentsMargins(10, 0, 10, 0);
+    layout->addWidget(requests);
+    auto* members = new QWidget(page);
+    memberRows_ = new QVBoxLayout(members);
+    memberRows_->setContentsMargins(8, 0, 8, 6);
+    memberRows_->setSpacing(1);
+    layout->addWidget(members);
+
+    auto* line = new QFrame(page);
+    line->setObjectName(QStringLiteral("commandDivider"));
+    line->setFixedHeight(1);
+    layout->addWidget(line);
+
+    views_ = new QTabBar(page);
+    views_->setDrawBase(false);
+    views_->setExpanding(false);
+    for (const auto& name : {tr("聊天"), tr("任务"), tr("改动")}) views_->addTab(name);
+    connect(views_, &QTabBar::currentChanged, this, [this] { RebuildChat(); });
+    auto* views = new QHBoxLayout;
+    views->setContentsMargins(4, 2, 4, 4);
+    views->addWidget(views_, 1);
+    layout->addLayout(views);
+
+    channelBar_ = new QWidget(page);
+    auto* tabs = new QHBoxLayout(channelBar_);
+    tabs->setContentsMargins(8, 0, 8, 4);
+    tabs->setSpacing(2);
+    channels_ = new QButtonGroup(this);
+    for (std::size_t i = 0; i < Channels().size(); ++i) {
+        auto* tab = new QToolButton(page);
+        tab->setObjectName(QStringLiteral("roomChannel"));
+        tab->setText(Channels()[i].name);
+        tab->setCheckable(true);
+        tab->setChecked(i == 0);
+        channels_->addButton(tab, static_cast<int>(i));
+        tabs->addWidget(tab);
+    }
+    tabs->addStretch(1);
+    connect(channels_, &QButtonGroup::idClicked, this, [this] { RebuildChat(); });
+    layout->addWidget(channelBar_);
+
+    chatArea_ = new QScrollArea(page);
+    chatArea_->setObjectName(QStringLiteral("roomChat"));
+    chatArea_->setWidgetResizable(true);
+    chatArea_->setFrameShape(QFrame::NoFrame);
+    chatArea_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* rows = new QWidget;
+    auto* rowsLayout = new QVBoxLayout(rows);
+    rowsLayout->setContentsMargins(12, 4, 12, 8);
+    rowsLayout->setSpacing(0);
+    chatRows_ = new QVBoxLayout;
+    chatRows_->setSpacing(0);
+    rowsLayout->addStretch(1);
+    rowsLayout->addLayout(chatRows_);
+    rowsLayout->addStretch(0);
+    chatArea_->setWidget(rows);
+    connect(chatArea_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) { atEnd_ = value >= chatArea_->verticalScrollBar()->maximum() - 24; });
+    connect(chatArea_->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] { if (atEnd_) ScrollToEnd(); });
+    layout->addWidget(chatArea_, 1);
+
+    auto* compose = new QFrame(page);
+    compose_ = compose;
+    auto* composeLayout = new QVBoxLayout(compose);
+    composeLayout->setContentsMargins(10, 4, 10, 10);
+    composeLayout->setSpacing(4);
+    attachedArea_ = new QFrame(compose);
+    attachedRows_ = new QVBoxLayout(attachedArea_);
+    attachedRows_->setContentsMargins(0, 0, 0, 0);
+    attachedRows_->setSpacing(3);
+    attachedArea_->hide();
+    composeLayout->addWidget(attachedArea_);
+    auto* line2 = new QHBoxLayout;
+    line2->setSpacing(4);
+    auto* attach = IconButton("lucide/plus", tr("附上当前选中"), compose);
+    connect(attach, &QToolButton::clicked, this, [this] { if (selection_) Attach(selection_()); });
+    input_ = new QPlainTextEdit(compose);
+    input_->setObjectName(QStringLiteral("roomChatInput"));
+    input_->setPlaceholderText(tr("发消息"));
+    input_->setTabChangesFocus(true);
+    input_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    input_->installEventFilter(this);
+    input_->viewport()->installEventFilter(this);
+    const auto fit = [this] { // 随内容长高，最多六行
+        const auto lines = (std::clamp)(input_->document()->size().height(), 1.0, 6.0);
+        input_->setFixedHeight(static_cast<int>(lines * input_->fontMetrics().lineSpacing() + 2 * input_->document()->documentMargin() + 2 * input_->frameWidth() + 8));
+    };
+    connect(input_, &QPlainTextEdit::textChanged, this, fit);
+    fit();
+    auto* send = IconButton("lucide/arrow-up", tr("发送"), compose);
+    connect(send, &QToolButton::clicked, this, &RoomPanel::Send);
+    line2->addWidget(attach, 0, Qt::AlignBottom);
+    line2->addWidget(input_, 1);
+    line2->addWidget(send, 0, Qt::AlignBottom);
+    composeLayout->addLayout(line2);
+    layout->addWidget(compose);
+    page->setAcceptDrops(true);
+    page->installEventFilter(this);
+    return page;
+}
+
+void RoomPanel::RefreshMembers() {
+    if (pages_->currentIndex() != 2) return;
+    Clear(*memberRows_);
+    const auto& theme = UiKit::ThemeManager::ThemeForWidget(this);
+    int online = 0;
+    const auto addRow = [&](const RoomMember& member, bool agent) {
+        const auto found = session_.Presences().find({member.id, agent});
+        const auto* presence = found == session_.Presences().end() ? nullptr : &found->second;
+        if (agent && !presence) return;
+        const bool self = member.id == session_.Self();
+        const auto place = presence && !presence->at.page.empty() && describe_ ? describe_(presence->at) : Place{};
+        const auto target = presence ? presence->at : RoomTarget{};
+        auto* row = new ClickArea(place.reachable && !self ? std::function<void()>([this, target] { emit GoTo({target, {}, {}}); }) : nullptr, this);
+        row->setObjectName(QStringLiteral("roomMember"));
+        row->setStyleSheet(QStringLiteral("QFrame#roomMember { border:0; border-radius:8px; background:transparent; } QFrame#roomMember:hover { background:%1; }")
+                               .arg(place.reachable && !self ? UiKit::ToCss(theme.colors.hover) : QStringLiteral("transparent")));
+        auto* layout = new QHBoxLayout(row);
+        layout->setContentsMargins(6, 4, 6, 4);
+        layout->setSpacing(9);
+        auto* avatar = new QLabel(row);
+        avatar->setPixmap(Avatar(member.profile, member.color, kAvatar, devicePixelRatioF(), agent));
+        avatar->setFixedSize(kAvatar, kAvatar);
+        avatar->setEnabled(member.online);
+        layout->addWidget(avatar);
+        auto* texts = new QVBoxLayout;
+        texts->setSpacing(0);
+        auto name = agent ? tr("%1 的 AI").arg(Text(member.profile.name)) : Text(member.profile.name);
+        if (!agent) {
+            QStringList notes;
+            if (self) notes << tr("我");
+            if (member.host) notes << tr("房主");
+            if (member.viewOnly) notes << tr("只看");
+            if (!member.online) notes << tr("离线");
+            if (!notes.isEmpty()) name += QStringLiteral("（%1）").arg(notes.join(QStringLiteral("，")));
+        }
+        auto* title = new QLabel(name, row);
+        title->setTextFormat(Qt::PlainText);
+        texts->addWidget(title);
+        QString where = agent && !presence->activity.empty() ? Text(presence->activity) : place.name.isEmpty() ? place.page : QStringLiteral("%1 · %2").arg(place.page, place.name);
+        if (!self && member.online && !where.isEmpty()) {
+            auto* detail = new UiKit::ElidedLabel(row);
+            detail->setObjectName(QStringLiteral("subtitle"));
+            detail->setText(where);
+            texts->addWidget(detail);
+        }
+        layout->addLayout(texts, 1);
+        if (!self && member.online && presence) {
+            const bool on = following_ && following_->member == member.id && following_->agent == agent;
+            auto* follow = IconButton("lucide/eye", on ? tr("停止跟随") : tr("跟随"), row);
+            follow->setCheckable(true);
+            follow->setChecked(on);
+            connect(follow, &QToolButton::clicked, this, [this, id = member.id, agent] { emit FollowRequested(id, agent); });
+            layout->addWidget(follow);
+        }
+        if (session_.CurrentRole() == RoomSession::Role::Host && !self && !agent) {
+            row->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(row, &QWidget::customContextMenuRequested, this, [this, row, id = member.id, viewOnly = member.viewOnly](const QPoint& at) {
+                QMenu menu(this);
+                menu.addAction(viewOnly ? tr("允许修改") : tr("只让看"), this, [this, id, viewOnly] { session_.SetViewOnly(id, !viewOnly); });
+                menu.addAction(tr("请出房间"), this, [this, id] { session_.RemoveMember(id); });
+                menu.exec(row->mapToGlobal(at));
+            });
+        }
+        memberRows_->addWidget(row);
+    };
+    for (const auto& [id, member] : session_.Members()) {
+        online += member.online;
+        addRow(member, false);
+        if (member.online) addRow(member, true);
+    }
+    QStringList state;
+    if (session_.CurrentPhase() == Phase::Lost) state << tr("连接断开，正在重连");
+    else {
+        state << tr("%1 人在线").arg(online);
+        if (session_.CurrentRole() == RoomSession::Role::Guest && session_.LatencyMs() > 0) state << QStringLiteral("%1 ms").arg(session_.LatencyMs());
+    }
+    if (const auto held = session_.HeldItems().size()) state << tr("%1 处没有同步").arg(held);
+    if (session_.Relay() == RoomSession::RelayState::Ready) state << tr("中转已连上");
+    else if (session_.Relay() == RoomSession::RelayState::Failed) state << tr("中转连不上");
+    roomState_->setText(state.join(QStringLiteral(" · ")));
+}
+
+void RoomPanel::RefreshRequests() {
+    Clear(*requestRows_);
+    for (const auto& request : session_.Requests()) {
+        auto* card = new QFrame(this);
+        card->setObjectName(QStringLiteral("valuePanelCurrentCard"));
+        auto* rows = new QVBoxLayout(card);
+        rows->setContentsMargins(9, 7, 7, 7);
+        auto* layout = new QHBoxLayout;
+        rows->addLayout(layout);
+        auto* avatar = new QLabel(card);
+        avatar->setPixmap(UiKit::MemberAvatar(request.picture, request.name, UiKit::MemberColor(static_cast<unsigned>(session_.Members().size())), kAvatar, devicePixelRatioF()));
+        layout->addWidget(avatar);
+        auto* text = new QLabel(tr("%1 想加入").arg(request.name), card);
+        text->setTextFormat(Qt::PlainText);
+        text->setWordWrap(true);
+        layout->addWidget(text, 1);
+        auto* accept = new QPushButton(tr("同意"), card);
+        accept->setObjectName(QStringLiteral("accentButton"));
+        auto* view = new QPushButton(tr("只让看"), card);
+        auto* decline = new QPushButton(tr("拒绝"), card);
+        connect(accept, &QPushButton::clicked, this, [this, id = request.connection] { session_.Decide(id, true); });
+        connect(view, &QPushButton::clicked, this, [this, id = request.connection] { session_.Decide(id, true, true); });
+        connect(decline, &QPushButton::clicked, this, [this, id = request.connection] { session_.Decide(id, false); });
+        auto* buttons = new QHBoxLayout;
+        rows->addLayout(buttons);
+        buttons->addStretch(1);
+        for (auto* button : {decline, view, accept}) buttons->addWidget(button);
+        requestRows_->addWidget(card);
+    }
+    requestRows_->setContentsMargins(10, 0, 10, session_.Requests().empty() ? 0 : 6);
+}
+
+// ---- 聊天 ----
+bool RoomPanel::Shown(const ChatEntry& entry) const {
+    const auto id = channels_->checkedId();
+    return id <= 0 || (entry.member && entry.channel == Channels()[static_cast<std::size_t>(id)].id);
+}
+
+QWidget* RoomPanel::CardButton(const ChatCard& card) {
+    const auto& theme = UiKit::ThemeManager::ThemeForWidget(this);
+    const auto place = describe_ ? describe_(card.at) : Place{};
+    auto* area = new ClickArea(place.reachable ? std::function<void()>([this, card] { emit GoTo(card); }) : nullptr, this);
+    area->setObjectName(QStringLiteral("roomCard"));
+    area->setStyleSheet(QStringLiteral("QFrame#roomCard { background:%1; border:1px solid %2; border-radius:8px; } QFrame#roomCard:hover { border-color:%3; }")
+                            .arg(UiKit::ToCss(theme.colors.raised), UiKit::ToCss(theme.colors.line), UiKit::ToCss(place.reachable ? theme.colors.accentLine : theme.colors.line)));
+    auto* layout = new QHBoxLayout(area);
+    layout->setContentsMargins(9, 6, 9, 6);
+    layout->setSpacing(8);
+    auto* icon = new QLabel(area);
+    const char* name = card.at.page == "objects" ? "lucide/box" : card.at.kind == "statement" ? "lucide/list-tree" : card.at.kind == "category" ? "lucide/folder" : "lucide/zap";
+    icon->setPixmap(SvgIcon(QLatin1String(name)).pixmap(QSize(kSmallAvatar, kSmallAvatar), devicePixelRatioF()));
+    layout->addWidget(icon, 0, Qt::AlignTop);
+    auto* texts = new QVBoxLayout;
+    texts->setSpacing(1);
+    auto* title = new UiKit::ElidedLabel(area);
+    title->setText(Text(card.title));
+    texts->addWidget(title);
+    if (!card.detail.empty()) {
+        auto* detail = new UiKit::ElidedLabel(area);
+        detail->setObjectName(QStringLiteral("subtitle"));
+        detail->setText(Text(card.detail));
+        texts->addWidget(detail);
+    }
+    layout->addLayout(texts, 1);
+    return area;
+}
+
+QWidget* RoomPanel::ChatRow(const ChatEntry& entry, const ChatEntry* previous) {
+    auto* row = new QWidget(this);
+    const auto time = QDateTime::fromMSecsSinceEpoch(entry.timeMs);
+    if (!entry.member) { // 加入、离开
+        auto* layout = new QVBoxLayout(row);
+        layout->setContentsMargins(0, 6, 0, 6);
+        auto* text = Label((entry.text == "joined" ? tr("%1 加入了房间") : tr("%1 离开了房间")).arg(Text(entry.author)), "subtitle", row);
+        text->setAlignment(Qt::AlignCenter);
+        layout->addWidget(text);
+        return row;
+    }
+    const bool follows = previous && previous->member == entry.member && previous->agent == entry.agent && previous->channel == entry.channel
+        && entry.timeMs - previous->timeMs < kSameSpeakerMs;
+    auto* layout = new QHBoxLayout(row);
+    layout->setContentsMargins(0, follows ? 2 : 9, 0, 0);
+    layout->setSpacing(9);
+    auto* avatar = new QLabel(row);
+    avatar->setFixedWidth(kAvatar);
+    const auto member = session_.Members().find(entry.member);
+    if (!follows)
+        avatar->setPixmap(member == session_.Members().end() ? Avatar({entry.author, {}}, entry.member - 1, kAvatar, devicePixelRatioF(), entry.agent)
+                                                             : Avatar(member->second.profile, member->second.color, kAvatar, devicePixelRatioF(), entry.agent));
+    layout->addWidget(avatar, 0, Qt::AlignTop);
+    auto* body = new QVBoxLayout;
+    body->setSpacing(3);
+    if (!follows) {
+        auto* line = new QHBoxLayout;
+        line->setSpacing(7);
+        auto* author = new QLabel(entry.agent ? tr("%1 的 AI").arg(Text(entry.author)) : Text(entry.author), row);
+        author->setTextFormat(Qt::PlainText);
+        author->setObjectName(QStringLiteral("paneTitle"));
+        line->addWidget(author);
+        QString when = time.date() == QDate::currentDate() ? time.toString(QStringLiteral("HH:mm")) : time.toString(QStringLiteral("M月d日 HH:mm"));
+        for (const auto& channel : Channels()) if (entry.channel == channel.id && entry.channel != Channels().front().id) when += QStringLiteral(" · ") + channel.name;
+        line->addWidget(Label(when, "subtitle", row), 0, Qt::AlignBottom);
+        line->addStretch(1);
+        body->addLayout(line);
+    }
+    if (!entry.text.empty()) {
+        auto* text = new QLabel(Text(entry.text), row);
+        text->setTextFormat(Qt::PlainText);
+        text->setWordWrap(true);
+        text->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        text->setCursor(Qt::IBeamCursor);
+        body->addWidget(text);
+    }
+    for (const auto& card : entry.cards) body->addWidget(CardButton(card));
+    layout->addLayout(body, 1);
+    return row;
+}
+
+RoomPanel::View RoomPanel::CurrentView() const { return views_ ? static_cast<View>(views_->currentIndex()) : View::Chat; }
+void RoomPanel::ShowView(View view) { views_->setCurrentIndex(static_cast<int>(view)); }
+
+// ---- 改动记录 ----
+QWidget* RoomPanel::EditRow(const RoomSession::Edit& edit) {
+    const auto& theme = UiKit::ThemeManager::ThemeForWidget(this);
+    const auto owner = session_.Members().find(edit.member);
+    QStringList names, all;
+    std::optional<ItemKey> target;
+    // 刷一笔地形会带着上面的单位和装饰物升降：先说地形。
+    std::vector<const SharedWorkspace::Revision*> revisions;
+    for (const auto& revision : edit.revisions) revisions.push_back(&revision);
+    std::ranges::stable_partition(revisions, [](const auto* revision) { return IsTerrainItem(revision->key.kind); });
+    for (const auto* revision : revisions) {
+        const auto place = describeItem_ ? describeItem_(revision->key) : Place{};
+        if (!target && place.reachable) target = revision->key;
+        if (place.name.isEmpty() || all.contains(place.name)) continue;
+        if (names.size() < 2) names << place.name;
+        if (all.size() < 20) all << place.name;
+    }
+    auto* row = new ClickArea(target ? std::function<void()>([this, key = *target] { emit GoToItem(key); }) : nullptr, this);
+    row->setObjectName(QStringLiteral("roomEdit"));
+    row->setStyleSheet(QStringLiteral("QFrame#roomEdit { border:0; border-radius:8px; background:transparent; } QFrame#roomEdit:hover { background:%1; }")
+                           .arg(target ? UiKit::ToCss(theme.colors.hover) : QStringLiteral("transparent")));
+    if (all.size() > names.size()) row->setToolTip(all.join(QLatin1Char('\n')));
+    auto* layout = new QHBoxLayout(row);
+    layout->setContentsMargins(6, 5, 4, 5);
+    layout->setSpacing(9);
+    auto* avatar = new QLabel(row);
+    const auto profile = owner == session_.Members().end() ? MemberProfile{tr("已离开").toStdString(), {}} : owner->second.profile;
+    avatar->setPixmap(Avatar(profile, owner == session_.Members().end() ? 0 : owner->second.color, kAvatar, devicePixelRatioF()));
+    layout->addWidget(avatar, 0, Qt::AlignTop);
+    auto* texts = new QVBoxLayout;
+    texts->setSpacing(0);
+    auto* head = new QHBoxLayout;
+    head->setSpacing(6);
+    auto* who = new QLabel(Text(profile.name), row);
+    who->setTextFormat(Qt::PlainText);
+    head->addWidget(who);
+    head->addWidget(Label(QDateTime::fromMSecsSinceEpoch(edit.timeMs).toString(QStringLiteral("HH:mm")), "subtitle", row));
+    head->addStretch(1);
+    texts->addLayout(head);
+    auto where = names.join(QStringLiteral("、"));
+    if (const auto more = edit.revisions.size() - (std::min)(edit.revisions.size(), static_cast<std::size_t>(names.size())); more && !names.isEmpty())
+        where = tr("%1 等 %2 处").arg(where).arg(edit.revisions.size());
+    const auto label = Text(edit.label);
+    auto* what = new UiKit::ElidedLabel(row);
+    what->setObjectName(QStringLiteral("subtitle"));
+    what->setText(label.isEmpty() ? where : where.isEmpty() ? label : QStringLiteral("%1 · %2").arg(label, where));
+    texts->addWidget(what);
+    layout->addLayout(texts, 1);
+    if (!session_.ViewOnly()) {
+        auto* revert = IconButton("lucide/undo-2", tr("退回这次改动"), row);
+        connect(revert, &QToolButton::clicked, this, [this, sequence = edit.sequence] { emit RevertRequested(sequence); });
+        layout->addWidget(revert, 0, Qt::AlignVCenter);
+    }
+    return row;
+}
+
+// ---- 任务 ----
+QWidget* RoomPanel::TaskRow(const RoomTask& task) {
+    using Action = EditTaskMessage::Action;
+    const auto& theme = UiKit::ThemeManager::ThemeForWidget(this);
+    const bool done = task.state == RoomTask::State::Done, taken = task.state == RoomTask::State::Taken;
+    const bool mine = taken && task.owner == session_.Self();
+    const auto act = [this, id = task.id](Action action) { session_.EditTask({action, false, id, {}, {}}); };
+    auto* row = new QFrame(this);
+    row->setObjectName(QStringLiteral("roomTask"));
+    row->setStyleSheet(QStringLiteral("QFrame#roomTask { background:%1; border:1px solid %2; border-radius:8px; }")
+                           .arg(UiKit::ToCss(theme.colors.raised), UiKit::ToCss(mine ? theme.colors.accentLine : theme.colors.line)));
+    auto* layout = new QVBoxLayout(row);
+    layout->setContentsMargins(9, 7, 7, 7);
+    layout->setSpacing(4);
+    auto* text = new QLabel(Text(task.text), row);
+    text->setTextFormat(Qt::PlainText);
+    text->setWordWrap(true);
+    text->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    if (done) { auto font = text->font(); font.setStrikeOut(true); text->setFont(font); text->setEnabled(false); }
+    layout->addWidget(text);
+    if (!task.result.empty()) {
+        auto* result = Label(Text(task.result), "subtitle", row);
+        result->setWordWrap(true);
+        layout->addWidget(result);
+    }
+    for (const auto& card : task.cards) layout->addWidget(CardButton(card));
+    auto* foot = new QHBoxLayout;
+    foot->setSpacing(6);
+    if (!task.ownerName.empty()) {
+        const auto owner = session_.Members().find(task.owner);
+        auto* avatar = new QLabel(row);
+        avatar->setPixmap(owner == session_.Members().end() ? Avatar({task.ownerName, {}}, 0, kSmallAvatar, devicePixelRatioF(), task.agent)
+                                                            : Avatar(owner->second.profile, owner->second.color, kSmallAvatar, devicePixelRatioF(), task.agent));
+        foot->addWidget(avatar);
+        foot->addWidget(Label(task.agent ? tr("%1 的 AI").arg(Text(task.ownerName)) : Text(task.ownerName), "subtitle", row));
+    } else foot->addWidget(Label(tr("%1 提出").arg(Text(task.author)), "subtitle", row));
+    foot->addStretch(1);
+    const auto button = [&](const QString& label, Action action, bool main) {
+        auto* push = new QPushButton(label, row);
+        if (main) push->setObjectName(QStringLiteral("accentButton"));
+        connect(push, &QPushButton::clicked, this, [act, action] { act(action); });
+        foot->addWidget(push);
+    };
+    if (mine) { button(tr("放回"), Action::Release, false); button(tr("完成"), Action::Finish, true); }
+    else if (task.state == RoomTask::State::Open) button(tr("我来做"), Action::Take, true);
+    layout->addLayout(foot);
+    row->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(row, &QWidget::customContextMenuRequested, this, [this, row, act, done, taken](const QPoint& at) {
+        QMenu menu(this);
+        if (done || taken) menu.addAction(tr("重新放出来"), this, [act] { act(Action::Release); });
+        menu.addAction(tr("删除"), this, [act] { act(Action::Remove); });
+        menu.exec(row->mapToGlobal(at));
+    });
+    return row;
+}
+
+void RoomPanel::RebuildChat() {
+    Clear(*chatRows_);
+    const auto view = CurrentView();
+    const bool tasks = view == View::Tasks, fromTop = view != View::Chat;
+    auto* rows = static_cast<QVBoxLayout*>(chatArea_->widget()->layout());
+    rows->setStretch(0, fromTop ? 0 : 1); // 任务和改动从上往下排，聊天贴着底
+    rows->setStretch(2, fromTop ? 1 : 0);
+    chatRows_->setSpacing(tasks ? 6 : 0);
+    channelBar_->setVisible(view == View::Chat);
+    compose_->setVisible(view != View::Edits);
+    input_->setPlaceholderText(tasks ? tr("加一条任务") : tr("发消息"));
+    if (view == View::Edits) {
+        RefreshChannels();
+        const auto& edits = session_.Edits();
+        const auto shown = (std::min)(edits.size(), static_cast<std::size_t>(kRecentRows));
+        for (std::size_t i = 0; i < shown; ++i) chatRows_->addWidget(EditRow(edits[edits.size() - 1 - i])); // 新的在前
+        atEnd_ = false;
+        return;
+    }
+    if (tasks) {
+        RefreshChannels();
+        // 正在做的在前，做完的在后；同一类里新的在前。
+        std::vector<const RoomTask*> shown;
+        for (const auto& task : session_.Tasks()) shown.push_back(&task);
+        const auto rank = [](const RoomTask& task) { return task.state == RoomTask::State::Taken ? 0 : task.state == RoomTask::State::Open ? 1 : 2; };
+        std::ranges::stable_sort(shown, [&](const auto* a, const auto* b) { return rank(*a) != rank(*b) ? rank(*a) < rank(*b) : a->timeMs > b->timeMs; });
+        for (const auto* task : shown) chatRows_->addWidget(TaskRow(*task));
+        atEnd_ = false;
+        return;
+    }
+    if (const auto id = channels_->checkedId(); id <= 0) channelUnread_.clear();
+    else channelUnread_.remove(QLatin1String(Channels()[static_cast<std::size_t>(id)].id));
+    RefreshChannels();
+    std::vector<const ChatEntry*> shown;
+    for (const auto& entry : session_.Chat()) if (Shown(entry)) shown.push_back(&entry);
+    const auto first = shown.size() > kRecentRows ? shown.size() - kRecentRows : 0;
+    for (std::size_t i = first; i < shown.size(); ++i) chatRows_->addWidget(ChatRow(*shown[i], i > first ? shown[i - 1] : nullptr));
+    atEnd_ = true;
+    ScrollToEnd();
+}
+
+void RoomPanel::AppendChat(int count) {
+    if (pages_->currentIndex() != 2 || count <= 0) return;
+    const bool elsewhere = CurrentView() != View::Chat;
+    const auto& chat = session_.Chat();
+    const auto first = chat.size() - (std::min)(chat.size(), static_cast<std::size_t>(count));
+    const ChatEntry* previous = nullptr;
+    for (std::size_t i = first; i-- > 0;) if (Shown(chat[i])) { previous = &chat[i]; break; }
+    int unread = unread_;
+    for (std::size_t i = first; i < chat.size(); ++i) {
+        const auto& entry = chat[i];
+        const bool own = entry.member == session_.Self() && !entry.agent;
+        if (elsewhere) {
+            if (entry.member && !own) ++channelUnread_[Text(entry.channel)];
+        } else if (Shown(entry)) {
+            chatRows_->addWidget(ChatRow(entry, previous));
+            previous = &entry;
+        } else if (entry.member && !own) ++channelUnread_[Text(entry.channel)];
+        if (own && !elsewhere) atEnd_ = true;
+        else if (!own && entry.member && !isVisible()) ++unread;
+    }
+    while (chatRows_->count() > kRecentRows * 2) { auto* item = chatRows_->takeAt(0); item->widget()->deleteLater(); delete item; }
+    RefreshChannels();
+    SetUnread(unread);
+    if (atEnd_) ScrollToEnd();
+}
+
+void RoomPanel::RefreshChannels() {
+    for (std::size_t i = 0; i < Channels().size(); ++i) {
+        const auto unread = channelUnread_.value(QLatin1String(Channels()[i].id));
+        channels_->button(static_cast<int>(i))->setText(unread ? QStringLiteral("%1 %2").arg(Channels()[i].name).arg(unread) : Channels()[i].name);
+    }
+    int unread = 0;
+    for (const auto count : channelUnread_) unread += count;
+    const auto open = std::ranges::count_if(session_.Tasks(), [](const auto& task) { return task.state != RoomTask::State::Done; });
+    views_->setTabText(static_cast<int>(View::Chat), unread && CurrentView() != View::Chat ? tr("聊天 %1").arg(unread) : tr("聊天"));
+    views_->setTabText(static_cast<int>(View::Tasks), open ? tr("任务 %1").arg(open) : tr("任务"));
+}
+
+void RoomPanel::SetFollowing(std::optional<RoomClient::PresenceKey> who) {
+    following_ = who;
+    RefreshMembers();
+}
+
+void RoomPanel::ScrollToEnd() {
+    QTimer::singleShot(0, this, [this] { if (atEnd_) chatArea_->verticalScrollBar()->setValue(chatArea_->verticalScrollBar()->maximum()); });
+}
+
+void RoomPanel::SetUnread(int count) {
+    if (std::exchange(unread_, count) != count) emit UnreadChanged(count);
+}
+
+void RoomPanel::Attach(std::vector<ChatCard> cards) {
+    for (auto& card : cards) {
+        if (attached_.size() >= ChatEntry::kMaximumCards) break;
+        if (std::ranges::none_of(attached_, [&](const ChatCard& known) { return known.at == card.at; })) attached_.push_back(std::move(card));
+    }
+    RefreshAttached();
+    if (pages_->currentIndex() == 2) input_->setFocus();
+}
+
+void RoomPanel::RefreshAttached() {
+    if (!attachedRows_) return;
+    Clear(*attachedRows_);
+    for (std::size_t i = 0; i < attached_.size(); ++i) {
+        auto* row = new QWidget(attachedArea_);
+        auto* layout = new QHBoxLayout(row);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->addWidget(CardButton(attached_[i]), 1);
+        auto* remove = IconButton("lucide/x", tr("去掉"), row);
+        connect(remove, &QToolButton::clicked, this, [this, i] {
+            if (i < attached_.size()) attached_.erase(attached_.begin() + static_cast<std::ptrdiff_t>(i));
+            RefreshAttached();
+        });
+        layout->addWidget(remove);
+        attachedRows_->addWidget(row);
+    }
+    attachedArea_->setVisible(!attached_.empty());
+}
+
+void RoomPanel::Send() {
+    const auto text = input_->toPlainText().trimmed();
+    if ((text.isEmpty() && attached_.empty()) || !session_.Live()) return;
+    auto bytes = text.toUtf8();
+    if (CurrentView() == View::Tasks) {
+        if (text.isEmpty()) return;
+        if (bytes.size() > static_cast<qsizetype>(RoomTask::kMaximumText)) bytes = text.left(RoomTask::kMaximumText / 4).toUtf8();
+        session_.EditTask({EditTaskMessage::Action::Add, false, 0, bytes.toStdString(), std::exchange(attached_, {})});
+        input_->clear();
+        RefreshAttached();
+        return;
+    }
+    if (bytes.size() > static_cast<qsizetype>(ChatEntry::kMaximumText)) bytes = text.left(ChatEntry::kMaximumText / 4).toUtf8();
+    session_.Say({false, Channels()[static_cast<std::size_t>((std::max)(0, channels_->checkedId()))].id, bytes.toStdString(), std::exchange(attached_, {})});
+    input_->clear();
+    RefreshAttached();
+}
+
+bool RoomPanel::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == input_ && event->type() == QEvent::KeyPress) {
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) && !(key->modifiers() & Qt::ShiftModifier)) { Send(); return true; }
+        if (key->matches(QKeySequence::Paste))
+            if (auto cards = copied_ ? copied_() : std::vector<ChatCard>{}; !cards.empty()) { Attach(std::move(cards)); return true; }
+    }
+    // 从触发器目录、逻辑区拖过来：拖的就是当前选中的内容。
+    if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove || event->type() == QEvent::Drop) {
+        auto* drop = static_cast<QDropEvent*>(event);
+        const auto formats = drop->mimeData()->formats();
+        if (std::ranges::any_of(formats, [](const QString& format) { return format.startsWith(QLatin1String("application/x-war3-trigger")); })) {
+            drop->setDropAction(Qt::CopyAction);
+            drop->accept();
+            if (event->type() == QEvent::Drop && selection_) Attach(selection_());
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void RoomPanel::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    SetUnread(0);
+    RefreshMembers();
+    ScrollToEnd();
+}
+
+void RoomPanel::changeEvent(QEvent* event) {
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange && pages_ && pages_->currentIndex() == 2) QTimer::singleShot(0, this, [this] { RefreshMembers(); RebuildChat(); });
+}
+
+} // namespace War3Map::QtCollab

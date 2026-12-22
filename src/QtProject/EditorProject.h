@@ -196,6 +196,18 @@ public:
     [[nodiscard]] std::optional<std::string> ObservedTriggerFingerprint() const;
     void UpdateEditDirtyFlags();
     void CommitMapEditBaseline();
+    // 上次打开或保存时的触发器文档，与磁盘上的地图文件对应；没有可靠基线时为空。
+    [[nodiscard]] const Trigger::TriggerDocument* SavedTriggerDocument() const noexcept {
+        return changeTriggerBaselineKnown_ ? changeTriggerBaseline_.get() : nullptr;
+    }
+    // 只换稳定编号、不动内容：现在的文档与上次保存的那份一起换，修改对照才认得出是同一批触发器。
+    [[nodiscard]] Status UpdateTriggerIdentities(const std::function<Status(Trigger::TriggerDocument&)>& apply);
+    // 联机时在房间里的编号，0 表示不在房间里。联机期间撤销按条目进行，步骤不能由文档状态重建：
+    // 工程里只保存当前内容，不写撤销步骤；新物体的编号按席位错开，几个人同时新建也不会撞在一起。
+    void SetRoomSeat(std::uint16_t seat);
+    [[nodiscard]] std::uint16_t RoomSeat() const noexcept { return roomSeat_; }
+    // 地图里还没有这一类物编时先建一份空文档；已有时什么也不做。
+    [[nodiscard]] Status EnsureObjectDocument(std::size_t typeIndex);
 
     // 文件事件只标疑似变更；显式复核保留全部诊断，不触发自动重载或保存。
     void ResetProjectWatch();
@@ -748,6 +760,7 @@ private:
     };
     [[nodiscard]] Status PublishOwnedMemberBytes(const OwnedMemberPublish& publish, EditOperation operation);
     std::unique_ptr<ProjectDocumentHistory> documentUndoHistory_;
+    std::uint16_t roomSeat_ = 0;
     // writablePlugins：这次允许改动其成员的不在的插件（“移除插件数据”）；其余不在的插件的成员只读。
     [[nodiscard]] Result<std::shared_ptr<PreparedAssetStateEdit>> PrepareAssetStateEditImpl(AssetState candidate,
         std::uint64_t expectedGeneration, std::uint64_t expectedRevision, std::string description,

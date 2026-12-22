@@ -264,7 +264,7 @@ void TriggerModule::CopySelectedEca(bool cut) {
     ShowStatus(cut ? tr("已剪切 %1 个节点，Ctrl+V 粘贴。").arg(nodeCount) : tr("已复制 %1 个节点，Ctrl+V 粘贴。").arg(nodeCount), 6000);
     if (cut) {
         DeleteSelectedEca();
-    }
+    } else emit Copied();
 }
 
 void TriggerModule::PasteEca() {

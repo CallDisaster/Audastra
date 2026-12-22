@@ -439,6 +439,12 @@ void MainWindow::BuildHeader() {
     connect(changesAction_, &QAction::triggered, this, &MainWindow::ShowChangesPanel);
     RegisterCommandAction("project.changes", changesAction_, tr("工程"));
     header->AddAction(changesAction_)->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    roomAction_ = MenuAction(this, "lucide/users", tr("联机"));
+    roomAction_->setObjectName("roomAction");
+    roomAction_->setCheckable(true);
+    connect(roomAction_, &QAction::triggered, this, &MainWindow::ToggleRoomPanel);
+    RegisterCommandAction("room.panel", roomAction_, tr("联机"));
+    header->AddAction(roomAction_)->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     auto* assistant = MenuAction(this, "lucide/sparkles", tr("助手"));
     assistant->setObjectName("agentWorkspaceAction");
     assistant->setCheckable(true);
@@ -493,6 +499,7 @@ void MainWindow::RegisterShellPanels() {
     add(SlotGroup::kPanelBottom, 10, "diagnostics", tr("诊断"), "diagnosticsDock");
     add(SlotGroup::kPanelRight, 10, "changes", tr("修改"), "projectChangesDock");
     add(SlotGroup::kPanelRight, 20, "assistant", tr("AI 助手"), "agentWorkspaceDock");
+    add(SlotGroup::kPanelRight, 30, "room", tr("联机"), "roomDock");
 }
 
 QDockWidget* MainWindow::NewShellPanel(std::string_view id) {

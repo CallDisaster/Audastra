@@ -1523,6 +1523,7 @@ void WorldModule::UpdateOverlay() {
     AppendTerrainBlockOverlay(lines);
     const auto* terrain = terrain_.get();
     AppendPluginMarkers(lines);
+    AppendVisitors(lines);
     const auto* region = SelectedRegion();
     const auto* camera = SelectedCamera();
     if (region && !worldSelection_.Flags(*selectedRegion_).visible) region = nullptr;

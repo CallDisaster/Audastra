@@ -60,6 +60,8 @@ public:
     void SetShowIds(bool enabled);
     [[nodiscard]] bool ShowIds() const;
     [[nodiscard]] QTreeView* View() const noexcept { return view_; }
+    // 视图里的这个物体；现在显示的是别的类别、或被搜索隐藏时返回无效索引。
+    [[nodiscard]] QModelIndex Find(const QString& typeKey, const QString& id) const;
 
 signals:
     void ObjectSelected(const QString& id, bool custom);

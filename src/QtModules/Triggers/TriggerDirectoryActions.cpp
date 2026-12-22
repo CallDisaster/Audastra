@@ -695,6 +695,7 @@ void TriggerModule::CopyCurrentTrigger() {
                                   : tr("已复制 %1 个触发器").arg(copies.size()), 4000);
     triggerCut_.clear();
     triggerClipboard_ = std::move(copies);
+    emit Copied();
 }
 
 void TriggerModule::PasteTrigger() {

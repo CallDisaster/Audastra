@@ -1,0 +1,166 @@
+#pragma once
+
+#include "RoomDocument.h"
+#include "RoomFolder.h"
+#include "RoomTransport.h"
+
+#include <QThread>
+#include <QTimer>
+
+#include <set>
+#include <utility>
+
+namespace War3Map::QtCollab {
+
+// 联机会话：把打开着的地图、房间规则和网络线程接起来。界面只看它的状态和信号。全部在界面线程。
+class RoomSession final : public QObject {
+    Q_OBJECT
+public:
+    enum class Phase { Off, Preparing, Connecting, Waiting, Downloading, Opening, Comparing, Live, Lost };
+    enum class Role { None, Host, Guest };
+
+    explicit RoomSession(QtProject::EditorProject& project, QObject* parent = nullptr);
+    ~RoomSession() override;
+
+    void SetProfile(Collab::MemberProfile profile);
+    void SetVersion(std::string version) { version_ = std::move(version); }
+    // 返回 true 时别人的修改先等着，见 RoomDocument::HoldWhile。
+    void HoldWhile(std::function<bool()> busy) { hold_ = std::move(busy); }
+
+    // 房主：把打开着的地图开成房间。失败时说明原因，什么也没发生。
+    [[nodiscard]] Status StartHost(quint16 port = kDefaultRoomPort);
+    // 直连连不上的人改走这台服务器；写进邀请里，来宾不用再设。为空时只直连，开房以后再改要重新开。
+    void SetRelay(const QString& address) { relay_ = address.trimmed(); }
+    enum class RelayState { None, Connecting, Ready, Failed };
+    [[nodiscard]] RelayState Relay() const noexcept { return relayState_; }
+    void Decide(quint64 connection, bool accept, bool viewOnly = false);
+    void SetViewOnly(quint32 member, bool viewOnly);
+    void RemoveMember(quint32 member);
+    // 房间开好以后才有。extra 是作者自己加的地址（例如路由器的公网地址）。
+    [[nodiscard]] QString InviteText(const QStringList& extra = {}) const;
+    [[nodiscard]] quint16 Port() const noexcept { return port_; }
+    // 来宾
+    void StartGuest(const Collab::RoomInvite& invite, const QStringList& recentMaps);
+    void Leave();
+
+    // 编辑器发生的事
+    void MapOpened();
+    void MapOpenFailed(); // 没能打开房间里的地图，或者作者不想关掉现在这张
+    void MapClosing();
+    void MapSaved();
+
+    [[nodiscard]] Phase CurrentPhase() const noexcept { return phase_; }
+    [[nodiscard]] Role CurrentRole() const noexcept { return role_; }
+    [[nodiscard]] bool Active() const noexcept { return phase_ != Phase::Off; }
+    [[nodiscard]] bool Live() const noexcept { return phase_ == Phase::Live; }
+    // 来宾的地图已经打开、还没和房间对照完：编号还没换成房间里的，这时的修改对不上，编辑器先不收修改。
+    [[nodiscard]] bool Joining() const noexcept { return role_ == Role::Guest && document_ && !entered_; }
+    [[nodiscard]] std::uint32_t Self() const { return client_ ? client_->Room().member : 0; }
+    // 房主只让看：本机改了也会换回房间里的内容。
+    [[nodiscard]] bool ViewOnly() const { return client_ && client_->ViewOnly(); }
+    [[nodiscard]] QString MapName() const;
+    [[nodiscard]] const RoomFolder& Folder() const noexcept { return folder_; }
+    [[nodiscard]] const std::map<std::uint32_t, Collab::RoomMember>& Members() const;
+    [[nodiscard]] const std::map<Collab::RoomClient::PresenceKey, Collab::MemberPresence>& Presences() const;
+    [[nodiscard]] const std::vector<Collab::ChatEntry>& Chat() const;
+    [[nodiscard]] const std::vector<Collab::RoomTask>& Tasks() const;
+    using Edit = Collab::RoomClient::Edit;
+    [[nodiscard]] const std::deque<Edit>& Edits() const; // 进来以后大家的修改，旧的在前
+    struct Request { quint64 connection = 0; QString name; QByteArray picture; QString version; };
+    [[nodiscard]] const std::vector<Request>& Requests() const noexcept { return requests_; }
+    struct Progress { quint64 missing = 0, total = 0, reused = 0; };
+    [[nodiscard]] Progress Download() const noexcept { return download_; }
+    [[nodiscard]] int LatencyMs() const noexcept { return latency_; }
+    // 只能看的人除了刚改的、马上要退回的，没有要发的东西。
+    [[nodiscard]] bool HasUnsent() const { return document_ && document_->Workspace().HasUnsent() && (edited_ || !ViewOnly()); }
+    [[nodiscard]] std::vector<Collab::ItemKey> HeldItems() const { return document_ ? document_->Workspace().HeldItems() : std::vector<Collab::ItemKey>{}; } // 没有同步、只留在本机的内容
+    [[nodiscard]] std::uint64_t Sequence() const { return document_ ? document_->Workspace().State().Sequence() : 0; } // 房间里第几次修改
+    // 本机的修改都被房间收下，收到的修改也都写进了文档。
+    [[nodiscard]] bool Settled() const { return document_ && !HasUnsent() && !document_->Workspace().HasIncoming(); }
+
+    void Say(Collab::SayMessage message);
+    void EditTask(Collab::EditTaskMessage message); // 能不能领到由房主说了算，结果看 TasksChanged
+    void SetPresence(bool agent, Collab::MemberPresence presence);
+    void TakeMine(const Collab::SharedWorkspace::Notice& notice, const QString& label);
+    // 退回一次修改。现在动不了文档时（正在保存、开着对话框）返回 false。
+    [[nodiscard]] bool RevertEdit(std::uint64_t sequence, const QString& label);
+
+signals:
+    void PhaseChanged();
+    void MembersChanged();
+    void PresenceChanged();
+    void ChatArrived(int count); // 最后 count 条是新的
+    void TasksChanged();
+    void EditsChanged();
+    void RequestsChanged();
+    void ProgressChanged();
+    void Failed(const QString& reason); // 房间开不了、进不去或中断；随后回到 Off
+    void Left(const QString& reason);   // 房间结束：自己离开时 reason 为空
+    void Unreachable(const QStringList& tried);
+    void OpenMap(const QString& file);  // 地图已经在本机，请编辑器打开它，之后会经 MapOpened 告诉会话
+    void Integrated(const War3Map::QtCollab::RoomDocument::Integrated& result);
+    void UndoBlocked(int places);
+    void UndoRenamed(const std::vector<War3Map::Collab::RenamedItem>& renamed);
+    void HeldChanged();
+    void MapUnreadable(); // 房主：给别人下载的地图副本读不出来
+    void RelayChanged();
+    void Withdrawn(); // 只能看的时候改了东西，已经换回去
+
+private:
+    void SetPhase(Phase phase);
+    void End(const QString& reason, bool failure);
+    void StopWorker();
+    [[nodiscard]] std::unique_ptr<Collab::RoomClient> NewClient();
+    void OnMessage(const QByteArray& message);
+    void AfterClient(); // 发出 RoomClient 攒下的消息，按它的消息更新状态
+    // 工作线程的信号是排着队送来的：离开房间以后才轮到的、或者属于上一个房间的，不再处理。
+    template<class Function> [[nodiscard]] auto WhileHere(Function function) {
+        return [this, run = run_, function = std::move(function)](auto&&... values) { if (run == run_) function(std::forward<decltype(values)>(values)...); };
+    }
+    void Pump();
+    void EnterStage();
+    void AttachDocument(std::shared_ptr<RoomDocument> document);
+    void PrepareGuestMap();
+    void PlaceGuestMap(const QString& file, bool move);
+    void RequestOpen(const QString& file);
+    void ReadyToCompare();
+    void Flush();
+    void Integrate();
+    void MakeBase(std::function<void(std::optional<Collab::RoomHost::Base>)> done);
+    void OpenDoors(quint16 port, Collab::RoomHost::Base base);
+
+    QtProject::EditorProject& project_;
+    Collab::MemberProfile profile_;
+    std::function<bool()> hold_;
+    std::string version_;
+    Phase phase_ = Phase::Off;
+    Role role_ = Role::None;
+    quint64 run_ = 0; // 每次开始加一；后台任务回来时对不上就作废
+    QThread* thread_ = nullptr;
+    HostWorker* host_ = nullptr;
+    GuestWorker* guest_ = nullptr;
+    std::unique_ptr<Collab::RoomClient> client_;
+    std::shared_ptr<RoomDocument> document_;
+    RoomDocument::Items started_; // 房主开房时的内容，对照时原样交回
+    Collab::RoomInvite invite_;
+    quint16 port_ = 0;
+    QString relay_;
+    RelayState relayState_ = RelayState::None;
+    RoomFolder folder_;
+    QStringList recentMaps_;
+    enum class Fetch { None, Searching, Downloading, Opening }; // 来宾的地图准备到哪一步
+    Fetch fetch_ = Fetch::None;
+    QString wantedFile_, openedSha_, triedSha_;
+    std::vector<Request> requests_;
+    Progress download_;
+    int latency_ = 0, violations_ = 0;
+    QStringList labels_; // 上次发送以后做过的几样修改的名字
+    QTimer flush_, integrate_, presence_;
+    std::map<bool, Collab::MemberPresence> ownPresence_;
+    std::uint64_t storedChat_ = 0, shownChat_ = 0; // 已经落盘、已经告诉界面的聊天到第几条
+    bool entered_ = false; // 对照完过一次，断线重连时照样能编辑
+    bool edited_ = false, withdrawn_ = false; // 上次发送以后本机改过；有作废的修改还没换回去
+    std::vector<QPointer<QThread>> closing_; // 正在收尾的网络线程，退出前等它们结束
+};
+
+} // namespace War3Map::QtCollab

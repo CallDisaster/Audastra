@@ -273,6 +273,58 @@ void WorldModule::SyncOutlinerSelection() {
     }
 }
 
+QModelIndex WorldModule::OutlinerRow(const Services::WorldObjectId& id) const {
+    return outlinerModel_ && !outlinerDirty_ ? outlinerModel_->Find(id) : QModelIndex{};
+}
+
+void WorldModule::SetVisitors(std::vector<Visitor> visitors) {
+    if (visitors.empty() && visitors_.empty()) return;
+    visitors_ = std::move(visitors);
+    UpdateOverlay();
+}
+
+std::optional<WorldModule::GroundFocus> WorldModule::Focus() const {
+    if (!viewport_ || !terrain_) return std::nullopt;
+    if (brushCursor_ && CurrentTool() == Tool::Terrain) return GroundFocus{*brushCursor_, true};
+    const auto camera = viewport_->SaveCamera();
+    return GroundFocus{{camera["x"].toDouble(), camera["y"].toDouble()}, false};
+}
+
+void WorldModule::AppendVisitors(Render::OverlayLines& lines) const {
+    const auto document = visitors_.empty() ? nullptr : CurrentDocument();
+    if (!document) return;
+    constexpr float lift = 5.0f; // 比自己选中的低一点，重叠时自己的在上面
+    for (const auto& visitor : visitors_) {
+        if (visitor.ground) {
+            const auto [x, y] = *visitor.ground;
+            Render::AppendGroundCircle(lines, terrain_.get(), x, y, 64, visitor.color, lift);
+            Render::AppendGroundCircle(lines, terrain_.get(), x, y, 10, visitor.color, lift);
+            continue;
+        }
+        const auto id = visitor.find();
+        if (!id || !worldSelection_.Flags(*id).visible) continue;
+        if (const auto* placed = std::get_if<MapData::PlacementId>(&*id)) {
+            const auto found = MapData::FindPlacement(*document, *placed);
+            if (!found.Succeeded()) continue;
+            const auto request = static_cast<std::size_t>(std::ranges::find(placementIds_, *placed) - placementIds_.begin());
+            const auto* row = request < requests_.size() ? &requests_[request] : nullptr;
+            const auto instance = row && !row->selection && scene_ ? InstanceOfRequest(static_cast<std::uint32_t>(request)) : std::nullopt;
+            if (const auto box = instance ? Render::ModelInstanceBox(*scene_, *instance) : std::nullopt) { Render::AppendBoxLines(lines, *box, visitor.color); continue; }
+            // 单位的圈比原版选取圈（比例 1 约 72 单位宽）大一点，两圈都看得见。
+            const double radius = row && row->selection && row->selection->circleScaleKnown ? (std::max)(row->selection->circleScale * 36.0 + 12.0, 40.0) : 48.0;
+            for (const double ring : {radius, radius + 6.0})
+                Render::AppendGroundCircle(lines, terrain_.get(), found.value->position[0], found.value->position[1], ring, visitor.color, lift);
+        } else if (const auto* region = std::get_if<MapData::RegionId>(&*id)) {
+            if (region->index >= regions_.size()) continue;
+            const auto& entry = regions_[region->index];
+            for (const float inset : {0.0f, 8.0f})
+                Render::AppendGroundRectangle(lines, terrain_.get(), entry.left - inset, entry.bottom - inset, entry.right + inset, entry.top + inset, visitor.color, lift);
+        } else if (const auto* camera = std::get_if<MapData::CameraId>(&*id)) {
+            if (camera->index < cameras_.size()) Render::AppendCameraMarker(lines, terrain_.get(), cameras_[camera->index], visitor.color);
+        }
+    }
+}
+
 void WorldModule::ActivateOutlinerItem(const QModelIndex& index, bool center) {
     const auto* row = outlinerModel_ ? outlinerModel_->RowAt(index) : nullptr;
     if (!row || !row->id || !outlinerModel_->Version() || outlinerModel_->Version() != worldSelection_.Version()) return;

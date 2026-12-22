@@ -1793,6 +1793,11 @@ bool WorldModule::Reveal(const Shell::NavigationTarget& target) {
     }
     if (!target.kind.isEmpty() && target.kind != "terrain") return false;
     (void)Widget();
+    if (const auto at = target.id.split(QLatin1Char(':')); target.kind == "terrain" && at.size() == 2) {
+        bool xOk = false, yOk = false; // 地面上的一处：世界坐标 X:Y
+        const double x = at[0].toDouble(&xOk), y = at[1].toDouble(&yOk);
+        if (xOk && yOk) FlyTo(static_cast<float>(x), static_cast<float>(y), std::nullopt);
+    }
     return true;
 }
 
