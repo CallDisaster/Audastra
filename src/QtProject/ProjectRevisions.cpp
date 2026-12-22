@@ -1,4 +1,5 @@
 #include "EditorProject.h"
+#include "ObjectAppearance.h"
 #include "ProjectDocumentHistory.h"
 #include "ProjectQuerySources.h"
 #include "../QtCommon/DiagnosticTimings.h"
@@ -208,7 +209,13 @@ void EditorProject::ObserveObjectEdit(int typeIndex) {
     if (typeIndex < 0 || typeIndex >= 7) return;
     const auto& document = objectDocuments_[typeIndex];
     const auto& native = nativeObjectDocuments_[typeIndex];
-    if (document && native) document->DropSavedCloneSources(*native);
+    if (document && native) {
+        // 有外观文件的地图里，和当前地图同一个保存点的复制和新建都还没保存：编号就算在地图里，也是刚删掉的旧物体，记录要留着。
+        const bool unsaved = (!document->CloneSources().empty() || !document->EditedAppearanceFields().empty())
+            && document->SavePoint() == skinObjectHistory_[typeIndex].SavePoint()
+            && ProjectObjectAppearance(*this, document->Type());
+        if (!unsaved) document->DropSavedCloneSources(*native);
+    }
     if (!editTrackingReady_) return;
     auto current = editRevision_.Current();
     const auto key = ObjectScope(typeIndex);

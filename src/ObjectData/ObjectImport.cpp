@@ -466,6 +466,31 @@ Result<LniObjectDocument> MergeMutationFailure(
 
 } // namespace
 
+namespace {
+// 同一次编辑里删掉、又用同一个编号新建或复制的物体：地图里的旧记录和它无关。先去掉，再按新增写入，
+// 否则会被当成改旧物体的字段，父物体不同或来源是复制时还会拒绝保存。
+std::vector<ObjectKey> RecreatedObjects(const NativeObjectDocument& nativeDocument, const LniObjectDocument& lniDocument) {
+    std::set<std::string_view> fresh;
+    for (const auto& source : lniDocument.CloneSources()) fresh.insert(source.newRawcode);
+    for (const auto& [rawcode, fields] : lniDocument.EditedAppearanceFields())
+        if (LniObjectDocument::Created(lniDocument.EditedAppearanceFields(), rawcode)) fresh.insert(rawcode);
+    std::vector<ObjectKey> old;
+    if (fresh.empty()) return old;
+    for (const auto& record : nativeDocument.Objects()) {
+        if (!record.parentRawcode || !fresh.contains(record.key.rawcode)) continue;
+        const auto* current = lniDocument.FindObject(record.key);
+        if (current && current->parentRawcode) old.push_back(record.key);
+    }
+    return old;
+}
+Status RemoveRecreatedObjects(NativeObjectDocument& nativeDocument, const LniObjectDocument& lniDocument) {
+    if (!nativeDocument.Supports(NativeObjectOperation::EditStructure)) return Status::Ok(); // 由后面的检查说明原因
+    for (const auto& key : RecreatedObjects(nativeDocument, lniDocument))
+        if (auto removed = nativeDocument.DeleteCustomObject(key); !removed.Succeeded()) return removed;
+    return Status::Ok();
+}
+} // namespace
+
 Result<std::vector<std::size_t>> PlanNativeCloneProjection(
     const NativeObjectDocument& nativeDocument, const LniObjectDocument& lniDocument,
     const ObjectFieldSchema* schema) {
@@ -481,6 +506,12 @@ Result<std::vector<std::size_t>> PlanNativeCloneProjection(
     if (!lniDocument.IsStructurallySafe() || nativeDocument.Type() != lniDocument.Type()
         || !nativeDocument.Supports(NativeObjectOperation::EditStructure)) {
         return reject("lni-native-clone-unsafe", "克隆要求同类、结构完整且允许结构编辑的实际 native 基线。");
+    }
+    if (!RecreatedObjects(nativeDocument, lniDocument).empty()) {
+        auto remaining = nativeDocument;
+        const auto removed = RemoveRecreatedObjects(remaining, lniDocument);
+        if (!removed.Succeeded()) return {std::nullopt, removed.diagnostics};
+        return PlanNativeCloneProjection(remaining, lniDocument, schema);
     }
     const auto validRawcode = [](std::string_view rawcode) {
         return rawcode.size() == 4 && std::all_of(rawcode.begin(), rawcode.end(), [](unsigned char value) {
@@ -641,14 +672,16 @@ Status StagePendingNativeCloneSources(
     if (sources.empty()) return Status::Ok();
     const auto plan = PlanNativeCloneProjection(nativeDocument, lniDocument, schema);
     if (!plan.Succeeded()) { Status failed; failed.diagnostics = plan.diagnostics; return failed; }
+    NativeObjectDocument candidate = nativeDocument;
+    if (auto removed = RemoveRecreatedObjects(candidate, lniDocument); !removed.Succeeded()) return removed;
     std::set<std::string> destinations, pendingRoots;
     for (const auto& source : sources) destinations.insert(source.newRawcode);
     for (const auto& source : sources) {
         if (destinations.contains(source.sourceRawcode)
-            || nativeDocument.FindObject({lniDocument.Type(), source.sourceRawcode})) continue;
+            || candidate.FindObject({lniDocument.Type(), source.sourceRawcode})) continue;
         pendingRoots.insert(source.sourceRawcode);
     }
-    if (pendingRoots.empty()) return Status::Ok();
+    if (pendingRoots.empty()) { nativeDocument = std::move(candidate); return Status::Ok(); }
     const std::vector<ObjectRecord> editable(lniDocument.Objects().begin(), lniDocument.Objects().end());
     auto flattened = FlattenCustomParents(editable, standardCatalog, schema);
     if (!flattened.Succeeded() || !flattened.value) {
@@ -656,10 +689,9 @@ Status StagePendingNativeCloneSources(
     }
     // 已有来源仍取原 native 记录。只加入普通新根，再由现有 Added-object 分支
     // 校验每个字段；因此旧 E000 的真实 wire 类型不会先被当前 LNI 编辑重写。
-    std::vector<ObjectRecord> sourceView(nativeDocument.Objects().begin(), nativeDocument.Objects().end());
+    std::vector<ObjectRecord> sourceView(candidate.Objects().begin(), candidate.Objects().end());
     for (const auto& record : *flattened.value)
         if (pendingRoots.contains(record.key.rawcode)) sourceView.push_back(record);
-    NativeObjectDocument candidate = nativeDocument;
     const auto applied = ApplyLniChangesToNativeStaged(candidate, sourceView, schema);
     if (!applied.Succeeded()) return applied;
     nativeDocument = std::move(candidate);
@@ -677,10 +709,11 @@ Status ApplyLniChangesToNative(
     if (!nativeDocument.Supports(NativeObjectOperation::EditExistingValue) || !lniDocument.IsStructurallySafe()) {
         return Status::Failure("ObjectData.Import", "lni-native-document-unsafe", "写回要求两侧文档结构完整且 native 文档允许已有字段值编辑。");
     }
-    const auto plan = PlanNativeCloneProjection(nativeDocument, lniDocument, schema);
-    if (!plan.Succeeded()) { Status failed; failed.diagnostics = plan.diagnostics; return failed; }
     // 保留全部来源字节及内部索引的隔离副本；任何后续失败均不会污染调用方。
     NativeObjectDocument staged = nativeDocument;
+    if (auto removed = RemoveRecreatedObjects(staged, lniDocument); !removed.Succeeded()) return removed;
+    const auto plan = PlanNativeCloneProjection(staged, lniDocument, schema);
+    if (!plan.Succeeded()) { Status failed; failed.diagnostics = plan.diagnostics; return failed; }
     std::vector<ObjectRecord> sourceObjects(lniDocument.Objects().begin(), lniDocument.Objects().end());
     AlignLevelPlaceholders(nativeDocument, sourceObjects);
     // v1 不展平父链或补继承字段，否则值编辑会暗中改变源结构。
@@ -694,7 +727,7 @@ Status ApplyLniChangesToNative(
     }
     for (std::size_t index = 0; index < sourceObjects.size(); ++index) {
         if (sourceObjects[index].parentRawcode == (*flattened.value)[index].parentRawcode) continue;
-        const ObjectRecord* previous = nativeDocument.FindObject(sourceObjects[index].key);
+        const ObjectRecord* previous = staged.FindObject(sourceObjects[index].key);
         if (previous && previous->parentRawcode != (*flattened.value)[index].parentRawcode) {
             return Status::Failure("ObjectData.Import", "lni-existing-parent-unflattened",
                 "对象 " + sourceObjects[index].key.rawcode +

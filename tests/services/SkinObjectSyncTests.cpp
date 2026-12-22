@@ -126,6 +126,19 @@ void ReusedAndConflictingIds() {
     skin = Decode(Take(plain.Sync())->data);
     Require(!skin.FindObject(Key("h001")) && skin.FindObject(Key("h002")), "reused id with another parent drops the old look");
 
+    // 父物体相同，但是删掉以后重新建的：也不沿用。
+    Fixture same;
+    Good(same.after.DeleteCustomObject(Key("h001"))); Good(same.after.AddCustomObject("h001", "hfoo"));
+    LniObjectDocument::FieldEdits created{{"h001", {ModificationKey{std::string(LniObjectDocument::kCreatedMark), {}, {}, {}}}}};
+    const ArchiveExactMember old{SkinObjectFileName(kType), true, Encode(same.skin)};
+    skin = Decode(Take(SyncSkinObjects(kType, same.before.Objects(), same.after.Objects(), {}, old, created))->data);
+    Require(!skin.FindObject(Key("h001")) && skin.FindObject(Key("h002")), "an object created under a freed id drops the old look");
+    // 再复制这个新建的物体：来源没有外观，不能取到旧物体的。
+    Good(same.after.CloneCustomObject(Key("h001"), "h010"));
+    created.emplace("h010", created.at("h001"));
+    skin = Decode(Take(SyncSkinObjects(kType, same.before.Objects(), same.after.Objects(), std::vector<CloneSource>{{"h010", "h001"}}, old, created))->data);
+    Require(!skin.FindObject(Key("h001")) && !skin.FindObject(Key("h010")), "a copy of the new object has no old look either");
+
     Fixture orphan;
     Good(orphan.skin.AddCustomObject("h099", "hfoo")); Text(orphan.skin, "h099", kName, "Skin only");
     Good(orphan.after.AddCustomObject("h099", "hkni"));
@@ -327,6 +340,20 @@ void TheEditorShowsWhatTheSaveWrites() {
     auto fresh = Editable(reused);
     fresh.MarkSaved(map.history.SavePoint());
     check(fresh, reused, {{"h001", ""}, {"h002", "h002"}}, "reused id with another parent");
+
+    // 父物体也相同，但是新建的：同样不再显示。
+    auto again = reused;
+    Good(again.DeleteCustomObject(Key("h002"))); Good(again.AddCustomObject("h002", "hfoo"));
+    auto renewed = Editable(again);
+    renewed.MarkSaved(map.history.SavePoint());
+    renewed.MarkCreated("h002");
+    const auto snapshot = renewed; // 撤销栈里的快照
+    check(renewed, again, {{"h002", ""}}, "reused id with the same parent");
+    // 保存以后撤销再重做：标记不再算修改，外观也仍然不回来。
+    auto redone = snapshot;
+    redone.DropSavedCloneSources(map.native);
+    Require(redone.EditFingerprint() == redone.DocumentFingerprint(), "a saved new object is no longer a change");
+    check(redone, again, {{"h002", ""}}, "redo of a saved new object");
 }
 
 void DamagedOrMissingSkinFilesShowNothing() {

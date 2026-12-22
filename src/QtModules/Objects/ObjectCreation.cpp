@@ -167,6 +167,7 @@ bool ObjectModule::CreateObjectFromBase(int index, const QString& baseRawcode,
     auto next = *project_->objectDocuments_[index];
     const auto added = next.AddObject(rawcode.toStdString(), baseRawcode.toStdString());
     if (!added.Succeeded()) return false;
+    next.MarkCreated(rawcode.toStdString());
     if (!name.trimmed().isEmpty()) {
         if (!project_->objectFieldSchema_) return false;
         ObjectFieldContext context;

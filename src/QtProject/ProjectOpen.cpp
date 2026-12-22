@@ -148,6 +148,26 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
             cloneNativeHashes[static_cast<std::size_t>(index)] = category["native_sha256"].toString().toStdString();
         }
     }
+    // 作者改过或恢复过的外观字段（新版地图）、新建的物体；旧工程没有这一项。要在核对复制来源之前放回文档里。
+    std::array<std::vector<std::pair<std::string, ObjectData::ModificationKey>>, 7> appearanceEdits;
+    if (manifest.contains("objectAppearanceEdits")) {
+        if (!manifest["objectAppearanceEdits"].isArray()) return fail(QObject::tr("工程外观字段记录格式无效"));
+        for (const auto& value : manifest["objectAppearanceEdits"].toArray()) {
+            const auto row = value.toObject();
+            const auto id = row["id"].toString().toStdString(), field = row["field"].toString().toStdString();
+            const auto number = [&](const char* name) { return row[QLatin1String(name)].toInteger(-1); };
+            const auto level = number("level"), data = number("data"), variation = number("variation");
+            std::size_t kind = 0;
+            while (kind < appearanceEdits.size()
+                && row["kind"].toString() != Text(ObjectData::ToString(static_cast<ObjectData::ObjectType>(kind)))) ++kind;
+            if (id.size() != 4 || field.size() != 4 || kind == appearanceEdits.size()
+                || !archive.HasMember("overlay/table/" + std::string(ObjectData::LniFileName(static_cast<ObjectData::ObjectType>(kind))))
+                || level < 0 || data < 0 || variation < 0 || level > 65535 || data > 65535 || variation > 65535)
+                return fail(QObject::tr("工程外观字段记录无效"));
+            appearanceEdits[kind].push_back({id, {field, static_cast<std::uint32_t>(level),
+                static_cast<std::uint32_t>(data), static_cast<std::uint32_t>(variation)}});
+        }
+    }
     for (int i = 0; i < 7; ++i) {
         const auto type = static_cast<ObjectData::ObjectType>(i);
         const auto name = "overlay/table/" + std::string(ObjectData::LniFileName(type));
@@ -158,6 +178,8 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
         const auto bytes = archive.ReadMember(name);
         auto parsed = ObjectData::LniObjectCodec(type).Parse(*bytes.value);
         if (!parsed.Succeeded() || !parsed.document) return fail(QObject::tr("工程物编覆盖无法解析"));
+        if (auto* editable = dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.get()))
+            for (const auto& [id, field] : appearanceEdits[i]) editable->MarkAppearanceFieldEdited(id, field);
         std::optional<std::vector<std::byte>> originalBytes;
         if (baseline && baseline->HasMember(ObjectData::NativeFileName(type))) {
             const auto original = baseline->ReadMember(ObjectData::NativeFileName(type));
@@ -200,23 +222,6 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
             }
         }
         objects[i].reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
-    }
-    // 作者改过或恢复过的外观字段（新版地图）；旧工程没有这一项。
-    if (manifest.contains("objectAppearanceEdits")) {
-        if (!manifest["objectAppearanceEdits"].isArray()) return fail(QObject::tr("工程外观字段记录格式无效"));
-        for (const auto& value : manifest["objectAppearanceEdits"].toArray()) {
-            const auto row = value.toObject();
-            const auto id = row["id"].toString().toStdString(), field = row["field"].toString().toStdString();
-            const auto number = [&](const char* name) { return row[QLatin1String(name)].toInteger(-1); };
-            const auto level = number("level"), data = number("data"), variation = number("variation");
-            const auto document = std::find_if(objects.begin(), objects.end(), [&](const auto& item) {
-                return item && row["kind"].toString() == Text(ObjectData::ToString(item->Type())); });
-            if (id.size() != 4 || field.size() != 4 || document == objects.end()
-                || level < 0 || data < 0 || variation < 0 || level > 65535 || data > 65535 || variation > 65535)
-                return fail(QObject::tr("工程外观字段记录无效"));
-            (*document)->MarkAppearanceFieldEdited(id, {field, static_cast<std::uint32_t>(level),
-                static_cast<std::uint32_t>(data), static_cast<std::uint32_t>(variation)});
-        }
     }
     std::unique_ptr<Trigger::TriggerDocument> triggers;
     const bool wtg = archive.HasMember("overlay/map/war3map.wtg");

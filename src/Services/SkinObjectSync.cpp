@@ -5,6 +5,7 @@
 #include "War3MapCore/ObjectData/SkinObjectCatalog.h"
 
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -68,8 +69,9 @@ Result<std::optional<MapArchiveMember>> SyncSkinObjects(ObjectType type, std::sp
         const auto found = old.find(record.key.rawcode);
         const auto* previous = found == old.end() ? nullptr : found->second;
         const bool custom = record.parentRawcode.has_value();
+        const bool created = LniObjectDocument::Created(edited, record.key.rawcode); // 自己新建，或复制自新建的物体
         const bool replacement = custom && previous
-            && (sourceOf.contains(record.key.rawcode) || previous->parentRawcode != record.parentRawcode);
+            && (created || sourceOf.contains(record.key.rawcode) || previous->parentRawcode != record.parentRawcode);
         if (replacement) {
             removed.push_back(record.key.rawcode);
             replaced.insert(record.key.rawcode);
@@ -82,14 +84,15 @@ Result<std::optional<MapArchiveMember>> SyncSkinObjects(ObjectType type, std::sp
                 if (next == sourceOf.end()) break;
                 root = next->second;
             }
-            const bool copy = root != record.key.rawcode;
+            const bool copy = !created && root != record.key.rawcode;
             added.push_back({record.key.rawcode, copy ? std::string(root) : std::string{}});
             // 复制来的物体和来源比较：没改过的字段保持与来源相同的写法。
             if (const auto from = copy ? old.find(root) : old.end(); from != old.end()) baseline = from->second;
         }
         auto fields = ChangedFields(baseline, record);
         if (const auto own = edited.find(record.key.rawcode); own != edited.end())
-            fields.insert(fields.end(), own->second.begin(), own->second.end());
+            std::copy_if(own->second.begin(), own->second.end(), std::back_inserter(fields),
+                [](const ModificationKey& key) { return key.fieldId != LniObjectDocument::kCreatedMark; });
         if (!fields.empty()) changed.emplace_back(record.key, std::move(fields));
     }
     // 恢复继承值以后，普通物编里可能已经没有这个物体的记录。
@@ -205,7 +208,7 @@ Result<SkinObjectHistory::Prepared> SkinObjectHistory::Prepare(ObjectType type, 
         std::vector<LniObjectDocument::CloneSource> clones(edited.SavedCloneSources().begin(), edited.SavedCloneSources().end());
         clones.insert(clones.end(), edited.CloneSources().begin(), edited.CloneSources().end());
         auto synced = SyncSkinObjects(type, then, after, clones, {skin.name, true, earlier->second->skin},
-            edited.EditedAppearanceFields());
+            edited.EditsSinceSavePoint());
         if (!synced.Succeeded() || !synced.value) return {std::nullopt, std::move(synced.diagnostics)};
         auto bytes = *synced.value ? std::move((*synced.value)->data) : earlier->second->skin;
         if (bytes != skin.bytes) prepared.member = MapArchiveMember{skin.name, std::move(bytes)};

@@ -67,6 +67,8 @@ std::vector<const ObjectModification*> SkinFieldOverlay::Fields(std::string_view
                 if (!edited || !edited->AppearanceFieldEdited(rawcode, field.key)) result.push_back(&field);
         return result;
     }
+    if (edited && !IsStandardObjectOverride(*current)
+        && LniObjectDocument::Created(savedClones_ ? edited->EditsSinceSavePoint() : edited->EditedAppearanceFields(), rawcode)) return result; // 同编号的旧记录属于刚删掉的物体
     auto root = rawcode;
     if (edited) {
         root = CloneRoot(edited->CloneSources(), rawcode);

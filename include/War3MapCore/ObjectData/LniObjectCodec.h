@@ -61,19 +61,26 @@ public:
         const StandardObjectCatalog* standardCatalog = nullptr);
     // 仅在成功切换到已包含新对象的地图基线后丢弃临时来源。
     void ClearCloneSources() noexcept;
-    // 从撤销快照恢复时，只保留当前实际原生基线尚未拥有的克隆来源。
+    // 从撤销快照恢复时，只保留当前实际原生基线尚未拥有的克隆来源和新建标记（MarkCreated）。
     void DropSavedCloneSources(const NativeObjectDocument& baseline);
     // DropSavedCloneSources 去掉的来源：文档退回到保存以前时，外观文件仍要按它们还原（SkinObjectHistory）。
     [[nodiscard]] std::span<const CloneSource> SavedCloneSources() const noexcept { return savedCloneSources_; }
     // 这份内容是在第几次保存之后改出来的；撤销快照带着自己的值，和当前地图不一样时说明退回了更早的保存。
     [[nodiscard]] std::uint64_t SavePoint() const noexcept { return savePoint_; }
-    void MarkSaved(std::uint64_t savePoint) noexcept { savePoint_ = savePoint; savedCloneSources_.clear(); fieldEdits_.clear(); }
+    void MarkSaved(std::uint64_t savePoint) noexcept { savePoint_ = savePoint; savedCloneSources_.clear(); savedCreated_.clear(); fieldEdits_.clear(); }
     // 新版地图把名称、图标另存在外观文件里。作者改过或恢复过的外观字段记在这里：改成的值可能恰好等于普通物编里
     // 原来的值，或者普通物编里本来就没有这个字段，只比较前后内容看不出来。保存后清空，撤销快照带着自己的记录。
     using FieldEdits = std::map<std::string, std::vector<ModificationKey>, std::less<>>;
     [[nodiscard]] const FieldEdits& EditedAppearanceFields() const noexcept { return fieldEdits_; }
     [[nodiscard]] bool AppearanceFieldEdited(std::string_view rawcode, const ModificationKey& field) const noexcept;
     void MarkAppearanceFieldEdited(const std::string& rawcode, const ModificationKey& field);
+    // 作者新建的物体。地图里可能还有同编号的旧物体（同一次编辑里刚删掉的）：保存时先去掉旧记录再写入，也不沿用它的外观。
+    // 用一个特殊的字段名放在上面那份记录里，撤销和工程保存都带着它。
+    static constexpr std::string_view kCreatedMark = "*new";
+    void MarkCreated(const std::string& rawcode) { MarkAppearanceFieldEdited(rawcode, {std::string(kCreatedMark), {}, {}, {}}); }
+    [[nodiscard]] static bool Created(const FieldEdits& edits, std::string_view rawcode) noexcept;
+    // 连同 DropSavedCloneSources 去掉的新建标记，用法同 SavedCloneSources。
+    [[nodiscard]] FieldEdits EditsSinceSavePoint() const;
     // 上面那份记录的文字形式，没有记录时为空；和 DocumentFingerprint 合起来才说明有没有改动。
     [[nodiscard]] std::string AppearanceEditTag() const;
     [[nodiscard]] std::string EditFingerprint() const { return DocumentFingerprint() + AppearanceEditTag(); }
@@ -117,6 +124,7 @@ private:
     std::vector<ObjectRecord> objects_;
     std::vector<CloneSource> cloneSources_;
     std::vector<CloneSource> savedCloneSources_;
+    std::vector<std::string> savedCreated_;
     FieldEdits fieldEdits_;
     std::uint64_t savePoint_ = 0;
     std::vector<Diagnostic> parseDiagnostics_;

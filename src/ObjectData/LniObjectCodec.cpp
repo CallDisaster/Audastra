@@ -842,6 +842,8 @@ Status LniObjectDocument::CloneCustomObject(
     candidate.cloneSources_.push_back({newRawcode, source.rawcode});
     if (const auto edits = candidate.fieldEdits_.find(source.rawcode); edits != candidate.fieldEdits_.end())
         candidate.fieldEdits_.insert_or_assign(newRawcode, std::vector<ModificationKey>(edits->second));
+    if (std::find(savedCreated_.begin(), savedCreated_.end(), source.rawcode) != savedCreated_.end())
+        candidate.savedCreated_.push_back(newRawcode);
 
     const std::string rendered = candidate.Render();
     const auto* bytes = reinterpret_cast<const std::byte*>(rendered.data());
@@ -868,6 +870,19 @@ bool LniObjectDocument::AppearanceFieldEdited(std::string_view rawcode, const Mo
         [&](const ModificationKey& key) { return SameFieldAddress(key, field); });
 }
 
+bool LniObjectDocument::Created(const FieldEdits& edits, std::string_view rawcode) noexcept {
+    const auto found = edits.find(rawcode);
+    return found != edits.end() && std::any_of(found->second.begin(), found->second.end(),
+        [](const ModificationKey& key) { return key.fieldId == kCreatedMark; });
+}
+
+LniObjectDocument::FieldEdits LniObjectDocument::EditsSinceSavePoint() const {
+    auto edits = fieldEdits_;
+    for (const auto& rawcode : savedCreated_)
+        if (!Created(edits, rawcode)) edits[rawcode].push_back({std::string(kCreatedMark), {}, {}, {}});
+    return edits;
+}
+
 void LniObjectDocument::MarkAppearanceFieldEdited(const std::string& rawcode, const ModificationKey& field) {
     if (!AppearanceFieldEdited(rawcode, field)) fieldEdits_[rawcode].push_back(field);
 }
@@ -891,13 +906,22 @@ void LniObjectDocument::ClearCloneSources() noexcept {
 }
 
 void LniObjectDocument::DropSavedCloneSources(const NativeObjectDocument& baseline) {
-    if (baseline.Type() != Type() || cloneSources_.empty()) return;
+    if (baseline.Type() != Type()) return;
+    const auto saved = [&](const std::string& rawcode) {
+        const auto* editable = FindObject({Type(), rawcode});
+        const auto* record = editable ? baseline.FindObject({Type(), rawcode}) : nullptr;
+        return record && editable->parentRawcode == record->parentRawcode;
+    };
     std::erase_if(cloneSources_, [&](const auto& source) {
-        const auto* editable = FindObject({Type(), source.newRawcode});
-        const auto* saved = baseline.FindObject({Type(), source.newRawcode});
-        if (!editable || !saved || editable->parentRawcode != saved->parentRawcode) return false;
+        if (!saved(source.newRawcode)) return false;
         savedCloneSources_.push_back(source);
         return true;
+    });
+    std::erase_if(fieldEdits_, [&](auto& entry) {
+        if (!Created(fieldEdits_, entry.first) || !saved(entry.first)) return false;
+        std::erase_if(entry.second, [](const ModificationKey& key) { return key.fieldId == kCreatedMark; });
+        savedCreated_.push_back(entry.first);
+        return entry.second.empty();
     });
 }
 
@@ -1066,6 +1090,7 @@ Status LniObjectDocument::DeleteObject(
     objects_.erase(objectIterator);
     std::erase_if(cloneSources_, [&](const auto& source) { return source.newRawcode == object.rawcode; });
     std::erase_if(savedCloneSources_, [&](const auto& source) { return source.newRawcode == object.rawcode; });
+    std::erase(savedCreated_, object.rawcode);
     fieldEdits_.erase(object.rawcode);
 
     for (ObjectRecord& candidate : objects_) {

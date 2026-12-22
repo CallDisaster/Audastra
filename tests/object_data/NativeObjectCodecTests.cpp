@@ -1304,8 +1304,8 @@ void TestLniCloneKeepsActualWireTypes() {
     for (const auto& invalid : std::vector<std::vector<LniObjectDocument::CloneSource>>{
         {{"E001", "E000"}, {"E001", "E000"}},
         {{"E001", "E002"}, {"E002", "E001"}},
-        {{"E001", "E999"}}, {{"E000", "E001"}}, {{"E001", "Eevi"}}}) {
-        Check(!restored->RestoreCloneSources(invalid, *baseline.value).Succeeded(), "duplicate/cycle/missing/native target/original source rejects");
+        {{"E001", "E999"}}, {{"E001", "Eevi"}}}) {
+        Check(!restored->RestoreCloneSources(invalid, *baseline.value).Succeeded(), "duplicate/cycle/missing/original source rejects");
         Check(restored->DocumentFingerprint() == fingerprint, "failed restore preserves complete clone identity");
         Check(nativeCodec.Serialize(*baseline.value).value == original.value, "failed restore leaves native source exact");
     }
@@ -1343,6 +1343,68 @@ void TestLniCloneKeepsActualWireTypes() {
     restored->ClearCloneSources();
     Check(ApplyLniChangesToNative(candidate, *restored, &*schema.value).Succeeded()
         && nativeCodec.Serialize(candidate).value == saved.value, "rebased clone can save again without stale source metadata");
+}
+
+void TestRecreatedObjectsReplaceTheOldRecord() {
+    // 删掉一个自定义物体，又用同一个编号新建或复制：按新增写回，旧记录一个字段也不留。以前会拒绝保存。
+    constexpr auto type = ObjectType::Unit;
+    const NativeObjectCodec nativeCodec(type);
+    auto baseline = NativeObjectDocument::CreateEmpty(type);
+    if (!baseline.value) { Check(false, "empty native table"); return; }
+    for (const auto& [id, name] : {std::pair{"h000", "Old"}, std::pair{"h005", "Five"}}) {
+        Check(baseline.value->AddCustomObject(id, "hfoo").Succeeded(), "native fixture object");
+        Check(baseline.value->AddModification({type, id}, {"unam"}, NativeValueType::String, std::string(name)).Succeeded(), "native fixture name");
+    }
+    Check(baseline.value->AddModification({type, "h000"}, {"uhpm"}, NativeValueType::Int32, std::int32_t{777}).Succeeded(), "native fixture life");
+    const auto bytes = nativeCodec.Serialize(*baseline.value);
+    if (!bytes.value) { Check(false, "native fixture bytes"); return; }
+    const auto editable = [&] {
+        const auto text = ConvertNativeObjectDataToLni(type, *bytes.value);
+        auto parsed = LniObjectCodec(type).Parse(*text.value);
+        return *dynamic_cast<LniObjectDocument*>(parsed.document.get());
+    };
+    const auto remove = [](LniObjectDocument& document, const char* id) {
+        ReferenceAuditReport report;
+        report.subject = {type, id};
+        report.documentFingerprint = document.DocumentFingerprint();
+        report.inspectedSources = RequiredReferenceSources();
+        const auto token = ReferenceAuditAuthority::IssueDeletionToken(report, true);
+        Check(token.value && document.DeleteObject(report.subject, *token.value).Succeeded(), "delete the old object");
+    };
+    const auto name = [](const NativeObjectDocument& document, const char* id) -> std::string {
+        const auto* record = document.FindObject({type, id});
+        if (!record || record->modifications.size() != 1 || record->modifications[0].key.fieldId != "unam") return "unexpected fields";
+        return *record->parentRawcode + "/" + std::get<std::string>(record->modifications[0].value);
+    };
+
+    auto created = editable();
+    remove(created, "h000");
+    Check(created.AddObject("h000", "hkni").Succeeded()
+        && created.SetModification({type, "h000"}, {"unam"}, std::string("New")).Succeeded(), "create under the freed id");
+    auto native = *baseline.value;
+    const auto unmarked = ApplyLniChangesToNative(native, created);
+    Check(!unmarked.Succeeded() && nativeCodec.Serialize(native).value == bytes.value, "a changed parent without a new object is still refused");
+    created.MarkCreated("h000");
+    Check(created.EditFingerprint() != created.DocumentFingerprint(), "the mark is part of the edit identity");
+    Check(ApplyLniChangesToNative(native, created).Succeeded() && name(native, "h000") == "hkni/New" && name(native, "h005") == "hfoo/Five",
+        "a new object replaces the old record");
+    // 再复制它：来源是新建的，不是地图里同编号的旧物体。
+    Check(created.CloneCustomObject({type, "h000"}, "h001").Succeeded() && created.Created(created.EditedAppearanceFields(), "h001"), "copy of the new object");
+    native = *baseline.value;
+    Check(ApplyLniChangesToNative(native, created).Succeeded() && name(native, "h001") == "hkni/New" && name(native, "h000") == "hkni/New",
+        "a copy follows the new object");
+    remove(created, "h001");
+    Check(!created.Created(created.EditedAppearanceFields(), "h001"), "deleting removes the mark");
+
+    auto copied = editable();
+    remove(copied, "h000");
+    Check(copied.CloneCustomObject({type, "h005"}, "h000").Succeeded(), "copy onto the freed id");
+    native = *baseline.value;
+    Check(ApplyLniChangesToNative(native, copied).Succeeded() && name(native, "h000") == "hfoo/Five", "a copy replaces the old record");
+    const std::vector<LniObjectDocument::CloneSource> sources(copied.CloneSources().begin(), copied.CloneSources().end());
+    copied.ClearCloneSources();
+    Check(copied.RestoreCloneSources(sources, *baseline.value).Succeeded() && copied.CloneSources().size() == 1,
+        "a project keeps the source of a copy onto a freed id");
 }
 
 void TestLniCloneOfPendingCustomSource() {
@@ -2161,6 +2223,7 @@ int main(int argc, char** argv) {
     TestResetFieldWriteBack();
     TestSchemaPreservesNewUnrealType();
     TestLniCloneKeepsActualWireTypes();
+    TestRecreatedObjectsReplaceTheOldRecord();
     TestLniCloneOfPendingCustomSource();
     TestNativeWireByteSizes();
     TestNativeCloneProjectionBudget();

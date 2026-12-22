@@ -540,6 +540,7 @@ Result<std::string> AddCreatedObject(const ObjectCommandContext& context, LniObj
     const auto inherited = source && !source->parentRawcode ? source->modifications : decltype(source->modifications){};
     const auto added = cloneCustom ? after.CloneCustomObject({context.type, baseId}, id) : after.AddObject(id, baseId);
     if (!added.Succeeded()) return CopyFailure<std::string>(added);
+    if (!cloneCustom) after.MarkCreated(id);
     for (const auto& field : inherited) {
         const auto applied = after.SetModification({context.type, id}, field.key, field.value);
         if (!applied.Succeeded()) return CopyFailure<std::string>(applied);
