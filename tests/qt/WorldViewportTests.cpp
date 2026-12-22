@@ -19,6 +19,7 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QLabel>
 #include <QImage>
@@ -488,6 +489,7 @@ private slots:
     void ModelOnlyCompletedFrameKeepsSceneAndCameraBinding();
     void RejectedModelSceneKeepsCpuSceneAndSelection();
     void AnimationPauseStepAndCaptureStayBound();
+    void EffectBudgetFollowsCompletedFramesWhilePlaying();
     void AnimationPickHistorySharesAcceptedFrames();
     void AnimationPickHistoryChargesWholeSharedFrames();
     void RenderAdapterPreferenceFindsKeysNamesAndOverride();
@@ -1989,6 +1991,7 @@ void WorldViewportTests::AnimationPauseStepAndCaptureStayBound() {
 }
 
 #include "WorldModelPreviewChecks.inl"
+#include "WorldEffectBudgetChecks.inl"
 
 QTEST_MAIN(WorldViewportTests)
 #include "WorldViewportTests.moc"

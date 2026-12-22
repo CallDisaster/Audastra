@@ -400,7 +400,8 @@ void WorldAnimationPlayer::PollEffectBudget() {
         effectMetricsCursor_ = std::max(effectMetricsCursor_, completed.view.frameCount);
         if (completed.view.structSize < sizeof(completed.view) || completed.skin.structSize < sizeof(completed.skin) ||
             completed.skin.sceneVersion != accepted_->sceneVersion || completed.skin.contentVersion != accepted_->contentVersion ||
-            completed.view.documentRevision != accepted_->documentRevision || record.result != 0 || record.presentResult != 0 ||
+            // 画面修订由视口自己编号，和动画帧上的地图编辑修订是两套数，只能和视口的比。
+            completed.view.documentRevision != viewport_.DocumentRevision() || record.result != 0 || record.presentResult != 0 ||
             (record.flags & (WAR3_RENDER_FRAME_METRICS_DRAW_COMPLETED | WAR3_RENDER_FRAME_METRICS_UPLOAD_VALID |
                 WAR3_RENDER_FRAME_METRICS_WINDOW_ATTACHED)) !=
                 (WAR3_RENDER_FRAME_METRICS_DRAW_COMPLETED | WAR3_RENDER_FRAME_METRICS_UPLOAD_VALID | WAR3_RENDER_FRAME_METRICS_WINDOW_ATTACHED) ||
