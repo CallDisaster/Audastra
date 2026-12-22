@@ -371,7 +371,7 @@ void SlopesTiltTheCaster() {
         output[2] = {"Doodads/Doodads.slk", Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxPitch", "maxRoll", "visRadius", "fixedRot", "floats"},
             {{"N001", "0", "_", "0", "1", "0", "0", "50", "-1", "0"},
              {"C001", "1", "Fixture/Caster", "2", "1", std::move(pitch), "0", "50", "-1", "0"}})};
-        const auto matrix = f.Capture(output)->Casters().at(0).nativeMatrix;
+        const auto matrix = f.Capture(output)->Casters()[0].nativeMatrix;
         return std::array<float, 3>{matrix[0], matrix[4], matrix[8]}; // 模型 +X 在世界里的方向
     };
     const auto close = [](std::array<float, 3> actual, std::array<double, 3> expected) {
@@ -408,7 +408,7 @@ void StrictVariationAndUniqueModelLimit() {
     Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_VARIATION");
     output[0] = {"Doodads/Doodads.slk", Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxPitch", "maxRoll", "fixedRot", "floats"},
         {{"N001", "0", "_", "0", "1", "0", "0", "-1", "0"}, {"C001", "1", "Fixture/Caster.mdl", "2", "1", "0", "0", "-1", "0"}})};
-    Require(f.Capture(output)->Models().at(0).path == "Fixture/Caster1.mdx", "带扩展名的模型字段先去掉扩展名再加变体编号");
+    Require(f.Capture(output)->Models()[0].path == "Fixture/Caster1.mdx", "带扩展名的模型字段先去掉扩展名再加变体编号");
     changed = f.placements; changed.doodads[3].rawcode = "C002"; changed.doodads[3].variation = 0;
     output[0] = {"war3map.doo", Take(changed.Serialize())};
     output.push_back({"Doodads/Doodads.slk", Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxPitch", "maxRoll", "fixedRot", "floats"},
