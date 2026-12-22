@@ -140,6 +140,30 @@ void MinimumUsesFullFootprint(bool rleFootprint = false, bool bottomOrigin = fal
     RequireF32At(grid.receiverHeights[44 * 64 + 44], 0x42803333u, 44 * 64 + 44,
         "special最低层须扫完整闭区间四角顶点，不能只取锚点或display高度");
 }
+void CliffUnderTheAnchorComesFirst() {
+    // 原版登记悬崖面时还没读到地形装饰物：锚点格是悬崖，就先选中那块悬崖面，其余格没命中时用最近顶点的高度。
+    Fixture fixture(true); SetFlat(fixture);
+    fixture.terrain.vertices[11 * 17 + 11].cliffAndLayerRaw = 3;
+    RefreshTerrainDerived(fixture.terrain, 0, 0, 17, 17);
+    fixture.Set("war3map.w3e", Take(SerializeMapTerrain(fixture.terrain)));
+    auto footprint = Footprint(); footprint[18 + 3 * 8 * 4 + 3] = std::byte{128};
+    fixture.Set(std::string(kFootprint), footprint);
+    for (const auto shape : {"ABAA", "BAAA", "AABA"})
+        fixture.Set("Doodads/Terrain/Fixture/Cliff/Fixture/Cliff" + std::string(shape) + "0.mdx", Model(0));
+    const auto sample = [&](unsigned recordCount, std::uint32_t anchorTile, std::uint32_t nextTile, const char* message) {
+        fixture.Open(); const auto owner = Take(fixture.Capture());
+        Require(owner->RecordCount() == recordCount, message);
+        const auto grid = Take(owner->Sample());
+        for (unsigned y = 44; y < 48; ++y) for (unsigned x = 44; x < 52; ++x)
+            RequireF32At(grid.receiverHeights[std::size_t(y) * 64 + x], x < 48 ? anchorTile : nextTile,
+                std::size_t(y) * 64 + x, message);
+    };
+    // 锚点格的悬崖模型不存在：不登记，仍用装饰物表面（64 + 0.1），也不拒绝整张图。
+    sample(4, 0x42803333u, 0x42803333u, "被盖住的格缺悬崖模型时只跳过这一格");
+    fixture.Set("Doodads/Terrain/Fixture/Cliff/Fixture/CliffAAAB0.mdx", Model(32));
+    // 锚点格用悬崖面 32 + 0.1；旁边一格射线落空，用最近顶点 0 + 0.1，不是装饰物的 64。
+    sample(5, 0x42006666u, 0x3dcccccdu, "锚点格的悬崖面排在地形装饰物前面");
+}
 void SourcesAndFormalSave(bool rleFootprint = false) {
     Fixture fixture(true); SetFlat(fixture, false, false, rleFootprint);
     const auto owner = Take(fixture.Capture()); const auto originalSha = Take(Sha256File(fixture.source->SourcePath()));
@@ -263,6 +287,7 @@ void RunTerrainShadowSpecialReceiverCases() {
     SpecialReceiverCases::GeometryOrderAndFallback();
     SpecialReceiverCases::OrdinaryRecordsStayBeforeSpecial();
     SpecialReceiverCases::MinimumUsesFullFootprint();
+    SpecialReceiverCases::CliffUnderTheAnchorComesFirst();
     SpecialReceiverCases::SourcesAndFormalSave();
     SpecialReceiverCases::Guards();
     SpecialReceiverCases::GeometryOrderAndFallback(true);

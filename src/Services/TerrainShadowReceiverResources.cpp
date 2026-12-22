@@ -659,7 +659,9 @@ Result<std::shared_ptr<const TerrainShadowReceiverResources>> TerrainShadowRecei
         // 每block的原记录顺序为x外/y内；不合批，不按材质重排。
         for (std::uint32_t x = 0; x < width; ++x) for (std::uint32_t y = 0; y < height; ++y) {
             state->Tick(4, cancellation);
-            if (hasSpecials && state->specialAnchors[static_cast<std::size_t>(y) * width + x]) continue;
+            // 原版 587620 / 6011E0：悬崖面在打开地图时登记，那时还没读到地形装饰物；算阴影前才把装饰物追加到最后。
+            // 所以它盖住的格仍有自己的悬崖面，而且排在它前面：锚点格是悬崖时先选中那块悬崖面。
+            const bool covered = hasSpecials && state->specialAnchors[static_cast<std::size_t>(y) * width + x];
             const auto corners = Corners(terrain, x, y);
             std::array<std::uint8_t, 4> levels{};
             for (std::size_t i = 0; i < 4; ++i) levels[i] = terrain.vertices[corners[i]].CliffLevel();
@@ -670,7 +672,7 @@ Result<std::shared_ptr<const TerrainShadowReceiverResources>> TerrainShadowRecei
             for (const auto label : labels) weight += label == 'R' ? 1u : label == 'S' ? 2u : 0u;
             const auto* ramp = weight && weight <= 1 ? MatchRamp(labels, false) : nullptr;
             // 57E210：有R/S时仅模式匹配才走模型，不回退异层判断。
-            state->modelCells[static_cast<std::size_t>(y) * width + x] = weight
+            if (!covered) state->modelCells[static_cast<std::size_t>(y) * width + x] = weight
                 ? MatchRamp(labels, true) != nullptr : maximum != minimum;
             if (weight ? !ramp : maximum == minimum) continue;
             auto [slot, variation] = CliffSlot(terrain, x, y);
@@ -694,13 +696,18 @@ Result<std::shared_ptr<const TerrainShadowReceiverResources>> TerrainShadowRecei
                 if (maximum > maximumLevel) continue; // 原版不构造该record，模型路径高度为0
                 for (auto& level : levels) level = static_cast<std::uint8_t>(std::min<unsigned>(level, maximum) - minimum);
             }
-            if (slot >= terrain.header.cliffTilesets.size())
+            // 被盖住的格在游戏里看不见，缺模型时不登记，不因此放弃整张图。
+            if (slot >= terrain.header.cliffTilesets.size()) {
+                if (covered) continue;
                 Fail("TERRAIN_SHADOW_RECEIVER_CLIFF_SLOT", "实际悬崖槽超出W3E调色板。");
+            }
             const auto& id = terrain.header.cliffTilesets[slot];
             const auto row = std::find_if(rows.begin(), rows.end(), [&](const auto& item) { return item.id == id; });
             const auto field = ramp ? "rampmodeldir" : "cliffmodeldir";
-            if (row == rows.end() || !row->fields.contains(field) || row->fields.at(field).empty())
+            if (row == rows.end() || !row->fields.contains(field) || row->fields.at(field).empty()) {
+                if (covered) continue;
                 Fail("TERRAIN_SHADOW_RECEIVER_CLIFF_ROW", "实际CliffTypes缺少唯一模型目录：" + id);
+            }
             std::string shape;
             if (ramp) for (const auto label : labels) shape.push_back(label == 'R' ? 'L' : label);
             else for (const auto corner : {2u, 3u, 1u, 0u}) shape.push_back(static_cast<char>('A' + levels[corner]));
@@ -720,7 +727,10 @@ Result<std::shared_ptr<const TerrainShadowReceiverResources>> TerrainShadowRecei
                     if (!inputs.Read(path).present) break;
                     paths.push_back(path);
                 }
-                if (paths.empty()) Fail("TERRAIN_SHADOW_RECEIVER_MODEL_MISSING", "悬崖形状没有原版首变体模型：" + prefix);
+                if (paths.empty()) {
+                    if (covered) continue;
+                    Fail("TERRAIN_SHADOW_RECEIVER_MODEL_MISSING", "悬崖形状没有原版首变体模型：" + prefix);
+                }
                 Charge(inputs.working, prefix.size() + 512, limits.maximumWorkingBytes, 4);
                 found = variants.emplace(prefix, std::move(paths)).first;
             }
