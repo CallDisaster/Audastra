@@ -649,15 +649,15 @@ void RegisterSystemMathFonts() {
 // 一段常见格式都有的原创回复：表格、代码块、列表、公式、引用。
 QString FormattedReply() {
     return QStringLiteral(
-        "## 伤害分发的检查结果\n\n初始化只登记一次，**触发时**再按单位类型分发。先读取 `EventDispatchRegister` 的参数：\n"
-        "- 是否攻击伤害\n- 伤害来源\n- 触发单位\n  - 召唤物按主人计算\n\n实际登记顺序：\n\n"
-        "```text\n读取伤害事件\n      ↓\n按来源类型查表\n      ↓\n执行登记过的触发器\n```\n\n"
-        "### 各阶段耗时\n\n| 阶段 | 事件数 | 中位耗时 | P95 |\n|:--|--:|--:|--:|\n| 登记 | 134 | 0.18 ms | 0.22 ms |\n"
-        "| 分发 | 1,280 | 0.19 ms | 0.24 ms |\n| **清理** | 196 | 0.02 ms | 0.03 ms |\n\n"
-        "| 触发器 | 说明 |\n|---|---|\n| 9-0-1.4 平A触发 | 直接读取分发传入的数据，本身没有独立的全图受伤事件，所以不会重复计数 |\n| 山丘之王 | 每层增加 2% 增伤 |\n\n"
-        "叠层公式是 $D = D_0 (1 + 0.02 n)$，总耗时：\n\n$$\\begin{aligned}T_{\\text{total}} &= T_{\\text{登记}} \\\\ &+ n\\,T_{\\text{分发}}\\end{aligned}$$\n\n"
-        "> 保存结果和进游戏结果分开记录。\n\n```lua\nlocal function dispatch(unit, damage)\n    -- 没有登记时直接返回\n    if not handlers[unit] then return 0 end\n    return handlers[unit](damage) * 1.02\nend\n```\n\n"
-        "接下来两件事：\n1. 确认底层函数正文。\n2. 再决定要不要合并两套逻辑。");
+        "## 示例检查结果\n\n开局只读一次表格，**每轮开始时**再按编号取数量。先核对 `ExampleTableRead` 的三列：\n"
+        "- 示例编号\n- 示例数量\n- 示例间隔\n  - 没有填写时用默认值\n\n处理顺序：\n\n"
+        "```text\n读取示例表格\n      ↓\n按编号查找一行\n      ↓\n写出示例结果\n```\n\n"
+        "### 各阶段耗时\n\n| 阶段 | 事件数 | 中位耗时 | P95 |\n|:--|--:|--:|--:|\n| 读取 | 120 | 0.18 ms | 0.22 ms |\n"
+        "| 查找 | 2,400 | 0.19 ms | 0.24 ms |\n| **写出** | 360 | 0.02 ms | 0.03 ms |\n\n"
+        "| 项目 | 说明 |\n|---|---|\n| 示例项目甲 | 这一格故意写得长一些，用来检查窄窗口里表格的文字会不会按单元格宽度正常换行 |\n| 示例项目乙 | 短说明 |\n\n"
+        "数量公式是 $N = N_0 (1 + 0.05 k)$，总耗时：\n\n$$\\begin{aligned}T_{\\text{total}} &= T_{\\text{读取}} \\\\ &+ k\\,T_{\\text{查找}}\\end{aligned}$$\n\n"
+        "> 这是一段引用，用来检查左边的竖线。\n\n```lua\nlocal function example_count(row, round)\n    -- 没有这一行时返回零\n    if not rows[row] then return 0 end\n    return rows[row].count + round * 2\nend\n```\n\n"
+        "接下来两件事：\n1. 核对示例表格。\n2. 再检查换行和间距。");
 }
 
 // 真实 Windows 文字引擎的截图（离屏平台用另一套字形引擎，看不出文字平滑）。窗口全程不上屏、不抢焦点。
@@ -695,7 +695,7 @@ int CaptureNativeText(QApplication& application, const QString& output) {
         font.setPixelSize(size);
         if (!smooth) { font.setHintingPreference(QFont::PreferDefaultHinting); font.setStyleStrategy(QFont::PreferAntialias); }
         painter.setFont(font);
-        painter.drawText(12, y, QStringLiteral("初始化只登记一次，触发时再按单位类型分发 EventDispatch 1,280 次"));
+        painter.drawText(12, y, QStringLiteral("开局只读一次表格，每轮开始时再按编号取数量 ExampleTable 2,400 行"));
         y += size + 18;
     }
     painter.end();
