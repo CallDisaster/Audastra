@@ -52,10 +52,12 @@ Result<std::uint32_t> StringTableDocument::AddString(std::string value) {
                 "已有字符串表包含重复 ID，不能新增字符串");
         largest = (std::max)(largest, entry.id);
     }
-    if (largest == (std::numeric_limits<std::uint32_t>::max)())
+    const auto shared = numbers.step == 1 ? std::nullopt : numbers.After(largest);
+    if (numbers.step == 1 ? largest == (std::numeric_limits<std::uint32_t>::max)() : !shared)
         return Result<std::uint32_t>::Failure("MapData.WtsWrite", "WTS_ID_EXHAUSTED", "TRIGSTR 编号已经耗尽");
-    entries.push_back({largest + 1, std::move(value), 0, 0, 0});
-    return Result<std::uint32_t>::Success(largest + 1);
+    const auto id = shared ? static_cast<std::uint32_t>(*shared) : largest + 1;
+    entries.push_back({id, std::move(value), 0, 0, 0});
+    return Result<std::uint32_t>::Success(id);
 }
 
 Result<std::vector<std::byte>> StringTableDocument::Serialize() const {
@@ -71,20 +73,17 @@ Result<std::vector<std::byte>> StringTableDocument::Serialize() const {
     if (entries.size() < originals.size())
         return Failure("WTS_EDIT_UNSUPPORTED", "本轮不能删除或重排已有字符串 ID");
     std::unordered_set<std::uint32_t> seen;
-    std::uint32_t largest = 0;
     for (const auto& entry : originals) {
         if (!seen.insert(entry.id).second)
             return Failure("WTS_DUPLICATE_ID", "原始字符串表含重复 ID，不能安全修改");
-        largest = (std::max)(largest, entry.id);
     }
     for (std::size_t i = 0; i < originals.size(); ++i) {
         if (entries[i].id != originals[i].id)
             return Failure("WTS_EDIT_UNSUPPORTED", "已有字符串 ID 的顺序或编号改变");
     }
     for (std::size_t i = originals.size(); i < entries.size(); ++i) {
-        if (largest == (std::numeric_limits<std::uint32_t>::max)() || entries[i].id != largest + 1)
-            return Failure("WTS_ID_INVALID", "新增字符串必须按现有最大 ID 递增分配");
-        largest = entries[i].id;
+        if (!seen.insert(entries[i].id).second)
+            return Failure("WTS_ID_INVALID", "新增字符串的编号已经有人用了");
     }
     try {
         const auto source = Text(originalBytes);

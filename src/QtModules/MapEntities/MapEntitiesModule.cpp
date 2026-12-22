@@ -623,12 +623,9 @@ void MapEntitiesModule::AddAuxiliary() {
         MapData::RegionRecord region{};
         region.name = name.toUtf8().toStdString(); region.left = region.bottom = -256;
         region.right = region.top = 256; region.colorBgra = {255, 128, 0, 255};
-        if (source.Regions()) for (const auto& old : source.Regions()->entries) {
-            if (old.creationNumber == std::numeric_limits<std::int32_t>::max()) {
-                ShowError(Failure("REGION_ID_EXHAUSTED", "区域创建编号已用尽")); return;
-            }
-            region.creationNumber = std::max(region.creationNumber, old.creationNumber + 1);
-        }
+        const auto number = MapData::NextRegionNumber(source);
+        if (!number) { ShowError(Failure("REGION_ID_EXHAUSTED", "区域创建编号已用尽")); return; }
+        region.creationNumber = *number;
         request.record = std::move(region);
     } else {
         MapData::CameraRecord camera{};

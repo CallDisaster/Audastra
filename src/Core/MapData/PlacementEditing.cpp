@@ -6,6 +6,7 @@
 #include <limits>
 #include <set>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace War3Map::MapData {
@@ -176,10 +177,10 @@ Status DeletePlacements(MapDataEditSession& session, std::span<const PlacementId
 
 namespace {
 template <class List>
-std::int32_t NextCreationId(const List& list) {
+std::optional<std::int32_t> FirstCreationId(const MapDocument& document, const List& list, std::size_t count) {
     std::int32_t maximum = -1;
     for (const auto& entry : list) maximum = std::max(maximum, entry.creationId);
-    return maximum == std::numeric_limits<std::int32_t>::max() ? -1 : maximum + 1;
+    return document.Numbers().After(maximum, count);
 }
 
 bool ValidTransform(const PlacementTransform& placement) {
@@ -225,9 +226,8 @@ Status AppendCreations(const MapDocument& document, std::span<const Record> adde
     for (const auto& record : added) if (!ValidTransform(record))
         return Failure("PLACEMENT_COORDINATE_INVALID", "新摆放的 rawcode、坐标、朝向或缩放无效");
     const auto& existing = [&]() -> const auto& { if constexpr (units) return source->units; else return source->doodads; }();
-    const auto first = NextCreationId(existing);
-    if (first < 0 || std::uint64_t(first) + added.size() - 1 > std::uint64_t((std::numeric_limits<std::int32_t>::max)()))
-        return Failure("PLACEMENT_ID_EXHAUSTED", "新增批次的创建编号已用尽");
+    const auto first = FirstCreationId(document, existing, added.size());
+    if (!first) return Failure("PLACEMENT_ID_EXHAUSTED", "新增批次的创建编号已用尽");
     const auto measured = MeasureClassicPlacementAppend(*source, added);
     if (!measured.Succeeded()) return Status{measured.diagnostics};
     auto& next = [&]() -> auto& { if constexpr (units) { candidate.units = *source; return candidate.units->units; }
@@ -235,7 +235,7 @@ Status AppendCreations(const MapDocument& document, std::span<const Record> adde
     next.reserve(next.size() + added.size());
     candidate.newIds.reserve(candidate.newIds.size() + added.size());
     for (std::size_t i = 0; i < added.size(); ++i) {
-        auto record = added[i]; record.creationId = static_cast<std::int32_t>(std::uint64_t(first) + i);
+        auto record = added[i]; record.creationId = *first + static_cast<std::int32_t>(i) * document.Numbers().step;
         next.push_back(std::move(record));
         candidate.newIds.push_back(MakePlacementId(file, static_cast<std::uint32_t>(next.size() - 1), next.back()));
     }
@@ -328,16 +328,14 @@ Result<detail::PlacementEditCandidate> detail::PreparePlacementCopies(const MapD
                 return fail(Failure("PLACEMENT_COORDINATE_INVALID", "复制后的坐标超出地图编辑范围"));
         (id.file == PlacementFile::Units ? unitCount : doodadCount)++;
     }
-    constexpr auto maxId = static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max());
     const auto capacity = PlacementReadLimits{}.maxPlacements;
     const auto validFile = [&](PlacementFile file, std::size_t count) {
         if (count == 0) return true;
         const auto ordinary = file == PlacementFile::Units ? document.Units()->units.size() : document.Doodads()->doodads.size();
         const auto special = file == PlacementFile::Units ? 0 : document.Doodads()->specialDoodads.size();
         const auto first = file == PlacementFile::Units
-            ? NextCreationId(document.Units()->units) : NextCreationId(document.Doodads()->doodads);
-        return count <= capacity && ordinary <= capacity - count && special <= capacity - count - ordinary && first >= 0
-            && static_cast<std::uint64_t>(first) + count - 1 <= maxId;
+            ? FirstCreationId(document, document.Units()->units, count) : FirstCreationId(document, document.Doodads()->doodads, count);
+        return count <= capacity && ordinary <= capacity - count && special <= capacity - count - ordinary && first;
     };
     if (!validFile(PlacementFile::Units, unitCount) || !validFile(PlacementFile::Doodads, doodadCount))
         return fail(Failure("PLACEMENT_ID_EXHAUSTED", "复制组超出文件容量或创建编号已用尽"));
@@ -347,19 +345,18 @@ Result<detail::PlacementEditCandidate> detail::PreparePlacementCopies(const MapD
     // 原 API 保持格式默认 128MiB/4096；先计量全局嵌套记录和真实追加 wire，再整表复制。
     if (unitCount) { const auto measured = MeasureClassicPlacementWire(*document.Units(), unitRows); if (!measured.Succeeded()) return {std::nullopt, measured.diagnostics}; }
     if (doodadCount) { const auto measured = MeasureClassicPlacementWire(*document.Doodads(), doodadRows); if (!measured.Succeeded()) return {std::nullopt, measured.diagnostics}; }
-    const auto firstUnit = unitCount ? NextCreationId(document.Units()->units) : 0;
-    const auto firstDoodad = doodadCount ? NextCreationId(document.Doodads()->doodads) : 0;
+    auto nextUnit = unitCount ? *FirstCreationId(document, document.Units()->units, unitCount) : 0;
+    auto nextDoodad = doodadCount ? *FirstCreationId(document, document.Doodads()->doodads, doodadCount) : 0;
     PlacementEditCandidate candidate;
     candidate.newIds.reserve(ids.size());
     if (unitCount) candidate.units = *document.Units();
     if (doodadCount) candidate.doodads = *document.Doodads();
-    std::size_t nextUnit = 0, nextDoodad = 0;
     for (const auto& id : ids) {
         if (id.file == PlacementFile::Units) {
             auto copy = document.Units()->units[id.index];
             for (std::size_t axis = 0; axis < 3; ++axis)
                 copy.position[axis] = static_cast<float>(double(copy.position[axis]) + offset[axis]);
-            copy.creationId = static_cast<std::int32_t>(std::uint64_t(firstUnit) + nextUnit++);
+            copy.creationId = std::exchange(nextUnit, static_cast<std::int32_t>(std::int64_t{nextUnit} + document.Numbers().step));
             candidate.units->units.push_back(std::move(copy));
             candidate.newIds.push_back(MakePlacementId(PlacementFile::Units,
                 static_cast<std::uint32_t>(candidate.units->units.size() - 1), candidate.units->units.back()));
@@ -367,7 +364,7 @@ Result<detail::PlacementEditCandidate> detail::PreparePlacementCopies(const MapD
             auto copy = document.Doodads()->doodads[id.index];
             for (std::size_t axis = 0; axis < 3; ++axis)
                 copy.position[axis] = static_cast<float>(double(copy.position[axis]) + offset[axis]);
-            copy.creationId = static_cast<std::int32_t>(std::uint64_t(firstDoodad) + nextDoodad++);
+            copy.creationId = std::exchange(nextDoodad, static_cast<std::int32_t>(std::int64_t{nextDoodad} + document.Numbers().step));
             candidate.doodads->doodads.push_back(std::move(copy));
             candidate.newIds.push_back(MakePlacementId(PlacementFile::Doodads,
                 static_cast<std::uint32_t>(candidate.doodads->doodads.size() - 1), candidate.doodads->doodads.back()));
@@ -390,6 +387,17 @@ Result<std::vector<PlacementId>> CopyPlacements(MapDataEditSession& session,
         candidate.value->doodads ? &*candidate.value->doodads : nullptr, std::move(candidate.value->lineage));
     if (!status.Succeeded()) return {std::nullopt, status.diagnostics};
     return Result<std::vector<PlacementId>>::Success(std::move(candidate.value->newIds));
+}
+
+std::optional<std::int32_t> NextRegionNumber(const MapDocument& document) {
+    std::int32_t highest = -1;
+    if (document.Regions()) for (const auto& region : document.Regions()->entries) highest = std::max(highest, region.creationNumber);
+    return document.Numbers().After(highest);
+}
+
+Status ReplacePlacementRows(MapDataEditSession& session, const MapDocument& source,
+    const UnitPlacements* units, const DoodadPlacements* doodads, std::vector<PlacementRowLineage> lineage) {
+    return detail::PlacementEditingAccess::Commit(session, source, units, doodads, std::move(lineage));
 }
 
 RegionId MakeRegionId(std::uint32_t index, const RegionRecord& region) { return {index, region.name, region.creationNumber}; }

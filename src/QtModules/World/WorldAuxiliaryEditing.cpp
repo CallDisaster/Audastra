@@ -4,6 +4,7 @@
 #include "EditorProject.h"
 #include "ProjectAuxiliaryEdits.h"
 #include "Widgets/ElidedLabel.h"
+#include "War3MapCore/MapData/PlacementEditing.h"
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <QAction>
@@ -31,12 +32,6 @@ std::string UniqueName(std::string_view base, const MapDocument& source, MapData
         if (!symbols.contains(Text::ObjectScriptName(name))) return name;
     }
     return {};
-}
-std::optional<std::int32_t> NextRegionNumber(const MapDocument& source) {
-    std::int32_t highest = -1;
-    if (source.Regions()) for (const auto& region : source.Regions()->entries) highest = std::max(highest, region.creationNumber);
-    if (highest == std::numeric_limits<std::int32_t>::max()) return {};
-    return highest + 1;
 }
 Result<Services::AuxiliaryEditRequest> ExistingRequest(const MapDocument& source,
     const std::optional<MapData::RegionId>& region, const std::optional<MapData::CameraId>& camera) {
@@ -120,7 +115,7 @@ void WorldModule::CreateAuxiliary(MapDataKind kind) {
         x = viewport_->SelectedCoordinate()->position[0]; y = viewport_->SelectedCoordinate()->position[1];
     }
     if (kind == MapDataKind::Regions) {
-        const auto number = NextRegionNumber(source);
+        const auto number = MapData::NextRegionNumber(source);
         if (!number) { if (selectionStatus_) selectionStatus_->setText(tr("区域创建编号已用尽")); return; }
         MapData::RegionRecord region{x - 128, y - 128, x + 128, y + 128,
             UniqueName("Region", source, kind, false), *number, {}, {}, {255, 128, 0, 255}};
@@ -199,7 +194,7 @@ void WorldModule::DuplicateSelectedAuxiliary() {
     auto request = ExistingRequest(source, selectedRegion_, selectedCamera_);
     if (!request.Succeeded()) { Report(project_, selectionStatus_, request.diagnostics); return; }
     if (auto* region = std::get_if<MapData::RegionRecord>(&request.value->record)) {
-        const auto number = NextRegionNumber(source);
+        const auto number = MapData::NextRegionNumber(source);
         if (!number) { if (selectionStatus_) selectionStatus_->setText(tr("区域创建编号已用尽")); return; }
         region->name = UniqueName(region->name, source, request.value->kind, true); region->creationNumber = *number;
     } else {

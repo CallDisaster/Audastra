@@ -65,6 +65,10 @@ inline constexpr std::size_t PlacementBatchMaximumRecords = 100000;
 // sloc 不可复制。其余完整字段（所属玩家、随机单位、掉落、物品和技能等）原样保留。
 [[nodiscard]] Result<std::vector<PlacementId>> CopyPlacements(MapDataEditSession& session,
     std::span<const PlacementId> ids, std::array<float, 3> offset);
+// 一起编辑时把别人增删改过的行写进来：source 是会话当前的快照，units / doodads 是改好的整张表（空指针表示不动），
+// lineage 写明原来每一行去了哪里。起始位置等规则与其他摆放编辑相同。
+[[nodiscard]] Status ReplacePlacementRows(MapDataEditSession& session, const MapDocument& source,
+    const UnitPlacements* units, const DoodadPlacements* doodads, std::vector<PlacementRowLineage> lineage);
 
 namespace detail {
 // UI、保存与 prepared facade 共用唯一摆放算法；仅在来源/预算预检后构造副本。
@@ -100,6 +104,8 @@ struct CameraId {
 };
 [[nodiscard]] RegionId MakeRegionId(std::uint32_t index, const RegionRecord& region);
 [[nodiscard]] CameraId MakeCameraId(std::uint32_t index, const CameraRecord& camera);
+// 新区域用的创建编号；用尽时为空。
+[[nodiscard]] std::optional<std::int32_t> NextRegionNumber(const MapDocument& document);
 // 创建者显式提供完整经典记录；不推断原版默认镜头/区域属性。名称与创建编号须唯一。
 [[nodiscard]] Result<RegionId> AddRegion(MapDataEditSession& session, RegionRecord record);
 [[nodiscard]] Result<CameraId> AddCamera(MapDataEditSession& session, CameraRecord record);

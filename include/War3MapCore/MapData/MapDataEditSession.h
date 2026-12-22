@@ -92,6 +92,8 @@ public:
         [[nodiscard]] bool Restoring() const noexcept { return restoring_; } // Replay/Undo/Redo，不能当首次新增。
         [[nodiscard]] bool HasPlacementLineage() const noexcept;
         [[nodiscard]] bool ChangesPlacements() const noexcept;
+        // 动了地形、通行、边界这些不能按条目拆开的内容（可能同时带着单位和装饰物）。
+        [[nodiscard]] bool ChangesTerrain() const noexcept;
         [[nodiscard]] std::span<const PlacementRowLineage> PlacementLineage() const noexcept;
         // 本次应用方向的原生成员字节；未变化成员返回空，span由回执持有的命令保活。
         [[nodiscard]] std::optional<std::span<const std::byte>> PlacementMemberBytes(MapDataKind kind, bool after) const noexcept;
@@ -382,13 +384,17 @@ public:
     [[nodiscard]] std::uint64_t SessionIdentity() const noexcept { return sessionIdentity_; }
     // 按回执重放（撤销/重做）。只核对本事务触及的成员；W3I被另一分区改过时，
     // 若本事务只改世界字段或只改设置字段且本侧仍等于预期，则只搬运本侧字段，否则拒绝。
-    [[nodiscard]] Status Replay(const EditReceipt& receipt, bool forward);
+    // placements=false 时单位和装饰物不动：它们跟着地面升降的那部分由调用方按现在的内容另外处理。
+    [[nodiscard]] Status Replay(const EditReceipt& receipt, bool forward, bool placements = true);
     // 发起模块登记命令所属撤销分区；未登记的命令按触及成员推断，恢复的历史同样推断。
     // 含地形、通行、范围、尺寸或特殊模型状态的命令只能属于世界分区。
     [[nodiscard]] Status AssignEditLane(const EditReceipt& receipt, MapDataEditLane lane);
     // 外层拒绝重放并把该步移出撤销栈后调用：命令保持当前应用状态，改为独占私有分区，
     // 不再参与任何外层栈的后进先出核对；未应用的被拒命令不再导出为可重做历史。
     [[nodiscard]] Status DetachEditLane(const EditReceipt& receipt);
+    // 这一步以后不再按回执撤销（几个人一起编辑时按条目撤销）：释放它留着的整份前后内容。含地形的步骤不受影响。
+    // 之后的历史接不上，工程里附带的地形笔划记录不再导出，草稿照常保存。
+    void ForgetEdit(const EditReceipt& receipt);
     [[nodiscard]] MapDataEditLane EditLane(const EditReceipt& receipt) const noexcept;
 
     [[nodiscard]] bool CanUndo() const noexcept { return cursor_ != 0; }
@@ -413,6 +419,8 @@ public:
     // 已知缺失与来源不可读/歧义分别报告，不把无法确定的来源当作空表。
     [[nodiscard]] Result<MapDocument> Snapshot(MapDataKind kind,
         std::size_t maximumBytes = std::numeric_limits<std::size_t>::max()) const;
+    // 之后取得的快照在新建单位、装饰物、区域和共用文字时用这一组编号。几个人一起编辑时各给一组，单机时恢复默认。
+    void UseCreationNumbers(const CreationNumbers& numbers);
 
 private:
     friend class TerrainPatchCodec;
@@ -616,6 +624,7 @@ private:
     mutable std::mutex snapshotCacheMutex_;
     mutable std::shared_ptr<const MapDocument> snapshotCache_;
     mutable std::uint64_t snapshotCacheStamp_ = 0;
+    CreationNumbers numbers_;
     std::vector<std::shared_ptr<const Command>> history_;
     // 真保存边界的历史前缀身份。Qt Replay追加inverse，不能只比较cursor数字。
     std::shared_ptr<const Command> terrainJournalSavedBoundary_;
@@ -630,6 +639,7 @@ private:
     // 只描述外层栈归属，不进入快照、保存资格或工程字节。
     std::unordered_map<std::uint64_t, std::uint32_t> editLanes_;
     std::uint32_t nextDetachedLane_ = 64;
+    bool forgotEdits_ = false; // 见 ForgetEdit
     // 只由真实来源构造、可信水刷更新；与Command一起撤销，保存只移动基线，不丢历史身份。
     std::shared_ptr<const std::vector<SpecialDoodadPlacement>> specialDoodads_, savedSpecialDoodads_;
     std::shared_ptr<const TerrainBoundsState> boundsState_, savedBoundsState_;

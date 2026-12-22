@@ -1,6 +1,7 @@
 #pragma once
 
 #include "War3MapCore/MapArchiveSession.h"
+#include "War3MapCore/MapData/CreationNumbers.h"
 #include "War3MapCore/MapData/MapAuxiliary.h"
 #include "War3MapCore/MapData/MapPlacements.h"
 #include "War3MapCore/MapData/MapSettings.h"
@@ -57,12 +58,15 @@ public:
     [[nodiscard]] const auto& Cameras() const noexcept { return cameras_; }
     [[nodiscard]] const auto& Sounds() const noexcept { return sounds_; }
     [[nodiscard]] const auto& Strings() const noexcept { return strings_; }
+    // 在这份文档里新建内容时用哪些编号；来自编辑会话。
+    [[nodiscard]] const MapData::CreationNumbers& Numbers() const noexcept { return numbers_; }
 
 private:
     friend class MapData::MapDataEditSession;
     friend struct MapData::detail::MapDataFieldEditingAccess;
     MapDocument();
     void ParseMembers();
+    void UseNumbers(const MapData::CreationNumbers& numbers) { numbers_ = numbers; if (strings_) strings_->numbers = numbers; }
     std::filesystem::path source_;
     std::array<MapMemberState, 7> members_;
     std::optional<MapData::MapSettings> settings_;
@@ -73,6 +77,7 @@ private:
     std::optional<MapData::CamerasDocument> cameras_;
     std::optional<MapData::SoundsDocument> sounds_;
     std::optional<MapData::StringTableDocument> strings_;
+    MapData::CreationNumbers numbers_;
 };
 
 } // namespace War3Map

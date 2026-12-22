@@ -137,6 +137,7 @@ Result<TriggerStringEditPlan> PrepareTriggerStringEdit(const NameResolutionConte
     auto reparsed = MapData::ParseStringTable(*wire.value);
     if (!reparsed.Succeeded()) { Result<TriggerStringEditPlan> result; result.diagnostics = reparsed.diagnostics; return result; }
     plan.stringsAfter_ = std::move(*reparsed.value);
+    plan.stringsAfter_.numbers = strings->numbers;
     plan.usage_ = CountTriggerStringUsage(context, reference);
     std::uint32_t id = 0;
     const auto digits = reference.substr(8);

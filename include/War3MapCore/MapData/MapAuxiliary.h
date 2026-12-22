@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/MapData/CreationNumbers.h"
 #include "War3MapCore/Types.h"
 
 #include <array>
@@ -135,6 +136,8 @@ struct StringTableEntry {
 struct StringTableDocument {
     std::vector<StringTableEntry> entries;
     std::vector<std::byte> originalBytes;
+    CreationNumbers numbers; // AddString 用哪些编号
+    // 原有文字只能改内容；新增的接在后面，编号不能与已有的重复。
     [[nodiscard]] Result<std::vector<std::byte>> Serialize() const;
     [[nodiscard]] Result<std::uint32_t> AddString(std::string value);
 

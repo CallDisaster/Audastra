@@ -673,6 +673,7 @@ bool MapDataEditSession::EditReceipt::ChangesPlacements() const noexcept {
         return change.kind == MapDataKind::Units || change.kind == MapDataKind::Doodads;
     });
 }
+bool MapDataEditSession::EditReceipt::ChangesTerrain() const noexcept { return command_ && !OrdinaryMembersOnly(*command_); }
 bool MapDataEditSession::EditReceipt::HasPlacementLineage() const noexcept {
     if (!command_ || !command_->placements) return false;
     return std::all_of(command_->changes.begin(), command_->changes.end(), [this](const auto& change) {
@@ -692,7 +693,7 @@ std::optional<std::span<const std::byte>> MapDataEditSession::EditReceipt::Place
     return std::nullopt;
 }
 
-Status MapDataEditSession::Replay(const EditReceipt& receipt, bool forward) {
+Status MapDataEditSession::Replay(const EditReceipt& receipt, bool forward, bool placements) {
     if (receipt.session_ != this || !receipt.command_ || receipt.SessionIdentity() != sessionIdentity_)
         return Status::Failure("MapData.Edit", "MAP_EDIT_RECEIPT_INVALID", "编辑回执不属于当前地图会话");
     const auto& source = *receipt.command_;
@@ -704,8 +705,12 @@ Status MapDataEditSession::Replay(const EditReceipt& receipt, bool forward) {
     command.specialAfter = forward ? source.specialAfter : source.specialBefore;
     command.boundsBefore = forward ? source.boundsBefore : source.boundsAfter;
     command.boundsAfter = forward ? source.boundsAfter : source.boundsBefore;
-    command.startsBefore = forward ? source.startsBefore : source.startsAfter;
-    command.startsAfter = forward ? source.startsAfter : source.startsBefore;
+    // 改地图大小和边界时摆放跟着整体换算，只能整步重放。
+    const bool whole = placements || source.fullTerrainAfter || source.resizeAfter || source.resizeDraftAfter || source.boundsAfter;
+    if (whole) {
+        command.startsBefore = forward ? source.startsBefore : source.startsAfter;
+        command.startsAfter = forward ? source.startsAfter : source.startsBefore;
+    }
     command.fullTerrainBefore = forward ? source.fullTerrainBefore : source.fullTerrainAfter;
     command.fullTerrainAfter = forward ? source.fullTerrainAfter : source.fullTerrainBefore;
     command.resizeBefore = forward ? source.resizeBefore : source.resizeAfter;
@@ -713,8 +718,10 @@ Status MapDataEditSession::Replay(const EditReceipt& receipt, bool forward) {
     command.resizeDraftBefore = forward ? source.resizeDraftBefore : source.resizeDraftAfter;
     command.resizeDraftAfter = forward ? source.resizeDraftAfter : source.resizeDraftBefore;
     command.boundsIntent = source.boundsIntent; command.boundsRulesSha256 = source.boundsRulesSha256;
-    command.logicalForward = source.logicalForward == forward; command.placements = source.placements;
+    command.logicalForward = source.logicalForward == forward;
+    if (whole) command.placements = source.placements;
     for (const auto& change : source.changes) {
+        if (!whole && (change.kind == MapDataKind::Units || change.kind == MapDataKind::Doodads)) continue;
         const auto& expected = forward ? change.before : change.after;
         const auto& target = forward ? change.after : change.before;
         const auto& current = current_[Index(change.kind)];
@@ -836,6 +843,26 @@ Status MapDataEditSession::DetachEditLane(const EditReceipt& receipt) {
         return Status::Failure("MapData.Edit", "MAP_EDIT_LANE_EXHAUSTED", "私有撤销分区已用尽。");
     editLanes_[receipt.command_->logicalIdentity] = nextDetachedLane_++;
     return Status::Ok();
+}
+
+void MapDataEditSession::ForgetEdit(const EditReceipt& receipt) {
+    if (receipt.session_ != this || !receipt.command_ || !OrdinaryMembersOnly(*receipt.command_) || cursor_ != history_.size()) return;
+    // 撤销、重做会留下同一身份的几条记录，一起去掉。
+    const auto identity = receipt.command_->logicalIdentity;
+    std::size_t kept = 0, saved = 0;
+    for (std::size_t i = 0; i < history_.size(); ++i) {
+        if (history_[i]->logicalIdentity == identity) continue;
+        if (i < terrainJournalSavedCursor_) ++saved;
+        if (kept != i) history_[kept] = std::move(history_[i]);
+        ++kept;
+    }
+    if (kept == history_.size()) return;
+    history_.resize(kept);
+    cursor_ = kept;
+    terrainJournalSavedCursor_ = saved;
+    terrainJournalSavedBoundary_ = saved ? history_[saved - 1] : nullptr;
+    editLanes_.erase(identity);
+    forgotEdits_ = true;
 }
 
 MapDataEditLane MapDataEditSession::EditLane(const EditReceipt& receipt) const noexcept {
@@ -1146,6 +1173,7 @@ Result<TerrainStrokeJournal> MapDataEditSession::ExportTerrainStrokeJournalInter
     const auto fail = [](const char* code) {
         return Output::Failure("Terrain.Journal", code, "草稿已保留；当前历史不能表达为保存基线后的完整前向笔划，水刷来源未恢复。");
     };
+    if (forgotEdits_) return fail("TERRAIN_JOURNAL_BUDGET");
     // history只会追加或截断尾部；保存边界对象仍在同一索引，即证明此前不可变前缀未被替换。
     if (cursor_ < terrainJournalSavedCursor_
         || (terrainJournalSavedCursor_ && history_[terrainJournalSavedCursor_ - 1] != terrainJournalSavedBoundary_))
@@ -1461,9 +1489,17 @@ std::shared_ptr<const MapDocument> MapDataEditSession::SharedSnapshot() const {
         // 不可编辑来源的状态、原始字节和原诊断仍是最初捕获的事实；不重复追加诊断。
         if (!current_[i] && preservedSources_[i]) document.members_[i] = *preservedSources_[i];
     }
+    document.UseNumbers(numbers_);
     snapshotCache_ = std::make_shared<const MapDocument>(std::move(document));
     snapshotCacheStamp_ = contentStamp_;
     return snapshotCache_;
+}
+
+void MapDataEditSession::UseCreationNumbers(const CreationNumbers& numbers) {
+    std::lock_guard lock(snapshotCacheMutex_);
+    if (numbers_ == numbers) return;
+    numbers_ = numbers;
+    snapshotCache_.reset();
 }
 
 Result<MapDocument> MapDataEditSession::Snapshot(MapDataKind kind, std::size_t maximumBytes) const {
@@ -1487,6 +1523,7 @@ Result<MapDocument> MapDataEditSession::Snapshot(MapDataKind kind, std::size_t m
         const auto member = selected[i];
         if (!current_[member] && preservedSources_[member]) result.members_[member] = *preservedSources_[member];
     }
+    result.UseNumbers(numbers_);
     return Result<MapDocument>::Success(std::move(result));
 }
 

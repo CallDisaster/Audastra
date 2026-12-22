@@ -44,7 +44,7 @@ Result<MapDataEditSession::TerrainHistoryLine> MapDataEditSession::CaptureTerrai
     const auto fail = [](const char* code) { return HistoryFailure<TerrainHistoryLine>(code,
         "草稿已保留；无法验证完整地形撤销历史，未恢复部分撤销栈。"); };
     if (!maximumBytes || maximumBytes > TerrainJournalMaximumBytes || cursor_ > history_.size()
-        || history_.size() > 4096) return fail("TERRAIN_HISTORY_BUDGET");
+        || history_.size() > 4096 || forgotEdits_) return fail("TERRAIN_HISTORY_BUDGET");
     const auto cost = MeasureTerrainJournalDraft(maximumBytes, 64u * 1024u * 1024u);
     if (!cost.Succeeded() || !cost.value) return fail("TERRAIN_HISTORY_BUDGET");
     try {
