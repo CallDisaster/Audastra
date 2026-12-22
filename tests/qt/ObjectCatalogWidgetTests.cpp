@@ -370,7 +370,7 @@ void ObjectCatalogWidgetTests::ObjectTreeGroupsCountsAndSelects() {
         {"hfoo", "步兵", {}, {"人族", "对战", "单位"}, false, true, {}},
         {"hbar", "兵营", {}, {"人族", "对战", "建筑"}, false, false, {}},
         {"ospe", "兽族单位", {}, {"兽族", "对战", "单位"}, false, false, {}},
-        {"h000", "巨盾步兵", {}, {"人族", "对战", "单位"}, true, false, {}},
+        {"h000", "示例步兵", {}, {"人族", "对战", "单位"}, true, false, {}},
     };
     tree.SetObjects("unit", "标准单位", "自定义单位", objects);
     auto* view = tree.findChild<QTreeView*>("objectTree");

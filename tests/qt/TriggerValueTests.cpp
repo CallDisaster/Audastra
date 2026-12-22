@@ -1045,9 +1045,9 @@ void TriggerValueTests::YdweLocalsAndReplacingCalls() {
     // scriptcode：只有文本页，输入原样写入（不裁剪首尾空格）。
     panel = open(2, 0);
     QCOMPARE(tabTexts(panel), QStringList{QStringLiteral("文本")});
-    panel->findChild<QLineEdit*>(QStringLiteral("valuePanelSearch"))->setText(QStringLiteral(" 愈战愈勇 "));
+    panel->findChild<QLineEdit*>(QStringLiteral("valuePanelSearch"))->setText(QStringLiteral(" 示例文字 "));
     panel->Apply();
-    QTRY_COMPARE(argumentOf(2, 0).value.text, std::string(" 愈战愈勇 "));
+    QTRY_COMPARE(argumentOf(2, 0).value.text, std::string(" 示例文字 "));
 
     // 局部变量名（scriptcode）提示已有的变量名。
     panel = open(0, 1);

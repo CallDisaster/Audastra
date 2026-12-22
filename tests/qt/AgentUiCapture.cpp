@@ -160,7 +160,7 @@ public:
                 {QStringLiteral("id"), QStringLiteral("visual-fixture-query-1")},
                 {QStringLiteral("tool_name"), QStringLiteral("editor_query_trigger_graph")},
                 {QStringLiteral("title"), QStringLiteral("视觉夹具：查询初始化与单位类型生命周期事件登记")},
-                {QStringLiteral("target"), QStringLiteral("0-0-1 初始化 / 类型登记 / 生命周期清理")},
+                {QStringLiteral("target"), QStringLiteral("示例分类 / 示例触发器 / 示例说明")},
                 {QStringLiteral("kind"), QStringLiteral("trigger")},
                 {QStringLiteral("object_id"), QStringLiteral("fixture-trigger-101")},
                 {QStringLiteral("fixture"), true},
@@ -479,7 +479,7 @@ private:
             change.insert(QStringLiteral("items"), QJsonArray{QJsonObject{{QStringLiteral("kind"), QStringLiteral("trigger")},
                 {QStringLiteral("object_id"), QStringLiteral("fixture-trigger-106")},
                 {QStringLiteral("title"), QStringLiteral("视觉夹具：长中文动作参数与类型订阅关系")},
-                {QStringLiteral("target"), QStringLiteral("0-0-1 / 初始化 / 原创订阅参数")},
+                {QStringLiteral("target"), QStringLiteral("示例分类 / 示例触发器 / 示例参数")},
                 {QStringLiteral("before"), QStringLiteral("原创参数：类型订阅数量 3")},
                 {QStringLiteral("after"), QStringLiteral("原创参数：类型订阅数量 6")}}});
         }

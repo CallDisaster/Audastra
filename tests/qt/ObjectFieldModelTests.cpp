@@ -710,7 +710,7 @@ void ObjectFieldModelTests::StringReferenceEditorsShowReferencedText() {
     ObjectFieldModel model; QUndoStack undo; model.SetUndoStack(&undo);
     model.SetContext(&fixture.catalog, &fixture.schema); model.SetDocument(document.get(), &object);
     model.SetStringReferenceResolver([](std::string_view raw) -> std::optional<std::string> {
-        if (raw == "TRIGSTR_007") return std::string("圣光突袭(Q)");
+        if (raw == "TRIGSTR_007") return std::string("示例技能(Q)");
         if (raw == "TRIGSTR_008") return std::string("|cffffcc00第一行|r|n第二行");
         return std::nullopt;
     });
@@ -721,7 +721,7 @@ void ObjectFieldModelTests::StringReferenceEditorsShowReferencedText() {
     // 单行：编辑框是引用的正文；原样提交保留引用，改动后写入新文字。
     view.setCurrentIndex(model.index(FindRow(model, "unam"), 3)); QTest::keyClick(&view, Qt::Key_F2);
     auto* edit = view.findChild<QLineEdit*>(); QVERIFY(edit);
-    QCOMPARE(edit->text(), QStringLiteral("圣光突袭(Q)"));
+    QCOMPARE(edit->text(), QStringLiteral("示例技能(Q)"));
     QTest::keyClick(edit, Qt::Key_Return);
     QCoreApplication::processEvents();
     QCOMPARE(value("unam"), QStringLiteral("TRIGSTR_007"));
@@ -729,8 +729,8 @@ void ObjectFieldModelTests::StringReferenceEditorsShowReferencedText() {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     view.setCurrentIndex(model.index(FindRow(model, "unam"), 3)); QTest::keyClick(&view, Qt::Key_F2);
     edit = view.findChild<QLineEdit*>(); QVERIFY(edit);
-    edit->setText(QStringLiteral("圣光突袭(W)")); QTest::keyClick(edit, Qt::Key_Return);
-    QTRY_COMPARE(value("unam"), QStringLiteral("圣光突袭(W)"));
+    edit->setText(QStringLiteral("示例技能(W)")); QTest::keyClick(edit, Qt::Key_Return);
+    QTRY_COMPARE(value("unam"), QStringLiteral("示例技能(W)"));
     QCOMPARE(undo.count(), 1);
 
     // 多行：面板里是引用的原始正文（保留颜色码）；未改动直接应用不写入。

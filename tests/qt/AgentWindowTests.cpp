@@ -1249,7 +1249,7 @@ void AgentWindowTests::finishedReplyLeavesNoGapAndDarkBlocks() {
     palette.setColor(QPalette::Midlight, Qt::white);
     window.setPalette(palette);
     window.resize(1280, 2400); window.show();
-    QString reply = QStringLiteral("## 结构\n\n| 层 | 作用 |\n|---|---|\n| 说明 | 写约定 |\n| 注册 | 挂表 |\n\n```text\nSetVariable\ncall DispatchClear()\n```\n\n");
+    QString reply = QStringLiteral("## 结构\n\n| 层 | 作用 |\n|---|---|\n| 说明 | 写约定 |\n| 注册 | 挂表 |\n\n```text\nSetVariable\ncall ExampleClear()\n```\n\n");
     reply += QStringLiteral("- 第一项 `code`\n- 第二项\n  1. 嵌套\n\n最后一段正文。");
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("run_start")}});
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_delta")}, {QStringLiteral("text"), QStringLiteral("先查询。")}});

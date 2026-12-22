@@ -28,6 +28,8 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
 #include <QComboBox>
@@ -143,6 +145,14 @@ void ObjectDirectEditTests::RealAudastraBatchNamesReadOnlyProjection() {
         const auto* begin = reinterpret_cast<const std::byte*>(data.constData());
         return std::vector<std::byte>(begin, begin + data.size());
     };
+    // 真实地图里的名字只留在样例目录的 expected-names.json，不写进仓库。
+    const auto expectedBytes = read("expected-names.json");
+    const auto expected = QJsonDocument::fromJson(QByteArray(reinterpret_cast<const char*>(expectedBytes.data()),
+        static_cast<qsizetype>(expectedBytes.size()))).object();
+    const auto expectedUnitName = expected.value(QStringLiteral("unit_name")).toString();
+    const auto expectedUnitReference = expected.value(QStringLiteral("unit_reference")).toString();
+    if (expectedUnitName.isEmpty() || expectedUnitReference.isEmpty())
+        QSKIP("真实来源批量列表验收还需要样例目录里的 expected-names.json。");
     const auto nativeBytes = read("war3map.w3u"), wts = read("war3map.wts");
     QVERIFY(!nativeBytes.empty() && !wts.empty());
     auto native = NativeObjectCodec(ObjectType::Unit).Parse(nativeBytes);
@@ -174,8 +184,8 @@ void ObjectDirectEditTests::RealAudastraBatchNamesReadOnlyProjection() {
     const auto lniFingerprint = project.objectDocuments_[0]->DocumentFingerprint();
     const auto etyr = ResolveProjectObjectPresentation(project, {ObjectType::Unit, "Etyr"});
     const auto hamg = ResolveProjectObjectPresentation(project, {ObjectType::Unit, "Hamg"});
-    QCOMPARE(etyr.name, QStringLiteral("和蔼可亲的精灵龙"));
-    QCOMPARE(etyr.nameReference, QStringLiteral("TRIGSTR_469"));
+    QCOMPARE(etyr.name, expectedUnitName);
+    QCOMPARE(etyr.nameReference, expectedUnitReference);
     QCOMPARE(hamg.name, QStringLiteral("大魔法师"));
     QVERIFY(hamg.nameReference.isEmpty());
     qInfo() << "real-source-batch" << "Etyr" << etyr.name << etyr.nameReference << "Hamg" << hamg.name;
@@ -208,11 +218,11 @@ void ObjectDirectEditTests::RealAudastraBatchNamesReadOnlyProjection() {
             if (!etyrItem || !hamgItem) { dialog->reject(); return; }
             verified = etyrItem->text().contains(rawMode ? QStringLiteral("Etyr  ·  Etyr") : etyr.name)
                 && hamgItem->text().contains(rawMode ? QStringLiteral("Hamg  ·  Hamg") : hamg.name)
-                && etyrItem->toolTip().contains(QStringLiteral("TRIGSTR_469"))
+                && etyrItem->toolTip().contains(expectedUnitReference)
                 && (rawMode || (!etyrItem->icon().isNull() && !hamgItem->icon().isNull()));
             dialog->resize(850, 620);
             auto* provenance = new QLabel(rawMode
-                ? QStringLiteral("当前程序原始字段对照（非旧程序截图）· Etyr 名称来源 TRIGSTR_469")
+                ? QStringLiteral("当前程序原始字段对照（非旧程序截图）· Etyr 名称来源 %1").arg(expectedUnitReference)
                 : QStringLiteral("当前程序统一名称解析 · 真实 W3U/WTS 经生产内存 LNI 投影 · 未应用修改"), dialog);
             provenance->setWordWrap(true);
             static_cast<QVBoxLayout*>(dialog->layout())->insertWidget(0, provenance);

@@ -44,6 +44,8 @@
 #include <QInputMethodEvent>
 #include <QInputDialog>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QTreeView>
@@ -1340,6 +1342,15 @@ void TriggerModuleTests::RealAudastraNameSamplesRenderReadOnlyProjection() {
         const auto* begin = reinterpret_cast<const std::byte*>(bytes.constData());
         return std::vector<std::byte>(begin, begin + bytes.size());
     };
+    // 真实地图里的名字只留在样例目录的 expected-names.json，不写进仓库。
+    const auto expectedBytes = read("expected-names.json");
+    const auto expected = QJsonDocument::fromJson(QByteArray(reinterpret_cast<const char*>(expectedBytes.data()),
+        static_cast<qsizetype>(expectedBytes.size()))).object();
+    const auto expectedText = expected.value(QStringLiteral("text")).toString();
+    const auto expectedTriggerVariable = expected.value(QStringLiteral("trigger_variable")).toString();
+    const auto expectedTriggerName = expected.value(QStringLiteral("trigger_name")).toString();
+    if (expectedText.isEmpty() || expectedTriggerVariable.isEmpty() || expectedTriggerName.isEmpty())
+        QSKIP("真实来源离屏 UI 验收还需要样例目录里的 expected-names.json。");
     const auto wtg = read("war3map.wtg"), wct = read("war3map.wct"), wts = read("war3map.wts"), w3u = read("war3map.w3u");
     QVERIFY(!wtg.empty() && !wct.empty() && !wts.empty() && !w3u.empty());
     auto catalog = Trigger::UiCatalog::Load(toolRoot.toStdWString());
@@ -1407,15 +1418,15 @@ void TriggerModuleTests::RealAudastraNameSamplesRenderReadOnlyProjection() {
     QVERIFY(scalarEca);
     const auto scalarName = ResolveProjectName(project, "TRIGSTR_015", "StringExt");
     QCOMPARE(scalarName.state, Services::NameResolutionState::Resolved);
-    QCOMPARE(scalarName.displayName, std::string("显示减伤"));
+    QCOMPARE(scalarName.displayName, expectedText.toStdString());
     const auto& triggerArgument = project.triggerDocument_->argumentNodes[
         project.triggerDocument_->ecaNodes[chosen[0]].arguments[4]];
     const auto triggerArgumentId = triggerArgument.id;
     const auto triggerRaw = triggerArgument.value.text;
-    QCOMPARE(triggerRaw, std::string("gg_trg_9_0_2_________________u"));
+    QCOMPARE(triggerRaw, expectedTriggerVariable.toStdString());
     const auto triggerName = ResolveProjectName(project, triggerRaw, "trigger");
     QCOMPARE(triggerName.state, Services::NameResolutionState::Resolved);
-    QCOMPARE(triggerName.displayName, std::string("9-0-2 提里奥.弗丁"));
+    QCOMPARE(triggerName.displayName, expectedTriggerName.toStdString());
     QVERIFY(triggerName.candidates.empty());
     qInfo() << "real-source-scalar" << QString::fromStdString(scalarName.rawValue) << QString::fromStdString(scalarName.displayName);
     qInfo() << "real-source-trigger-reference" << QString::fromStdString(triggerRaw) << QString::fromStdString(triggerName.displayName);
@@ -1455,7 +1466,7 @@ void TriggerModuleTests::RealAudastraNameSamplesRenderReadOnlyProjection() {
     }
     const auto scalarRow = model->IndexForStableId(project.triggerDocument_->ecaNodes[*scalarEca].id);
     QVERIFY(scalarRow.isValid());
-    QVERIFY(scalarRow.data().toString().contains(QStringLiteral("显示减伤")));
+    QVERIFY(scalarRow.data().toString().contains(expectedText));
     QVERIFY(!scalarRow.data().toString().contains(QStringLiteral("TRIGSTR_015")));
     const auto scalarSpan = scalarRow.data(TriggerEcaModel::ArgumentSpansRole).toList().front().toMap();
     QCOMPARE(scalarSpan["raw"].toString(), QStringLiteral("TRIGSTR_015"));
