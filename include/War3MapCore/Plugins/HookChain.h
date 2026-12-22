@@ -52,7 +52,7 @@ struct HookPointPolicy {
 [[nodiscard]] Status CheckHookDeclaration(const PluginHookDecl& hook, std::string_view pluginId);
 // 挂点清单（平台设计 §8.4）：sdk/plugins/hook-points/<版本>.json 的内容，由 OpenHookPoints 导出，测试逐字节对。
 // 危险层插件的 testedEditors 照它写。没列出的服务这一版都不开放 hook。
-inline constexpr std::string_view kHookPointsListVersion = "0.7.0";
+inline constexpr std::string_view kHookPointsListVersion = "0.7.1";
 [[nodiscard]] std::string HookPointsJson();
 
 template <class Context>
