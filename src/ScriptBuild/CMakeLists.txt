@@ -99,6 +99,7 @@ add_library(War3MapScriptBuild STATIC
     ScriptInjectionSources.cpp
     ScriptPreprocessSources.cpp
     SoundQueries.cpp
+    SoundSettings.cpp
     TriggerActions.cpp
     TriggerEmitter.cpp
     TriggerLocals.cpp

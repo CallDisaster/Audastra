@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -24,6 +25,22 @@ namespace War3Map::Script {
 
 // 当前JASS全局随机表能力；具体版本、对象来源和放置模式仍由生成检查逐项核对。
 [[nodiscard]] bool RandomMapInitializationAvailable() noexcept;
+
+// 声音没有单独写数值时用的参数。初值是原版编辑器的内置默认，声音表里有这一条时换成表里的。
+struct SoundDefaults {
+    std::int32_t volume = 127;
+    float pitch = 1;
+    float pitchVariance = 0;
+    std::int32_t priority = 8;
+    std::int32_t channel = 0;
+    float minDistance = 0;
+    float maxDistance = 10000;
+    float distanceCutoff = 3000;
+    float coneAngleInside = 0;
+    float coneAngleOutside = 0;
+    std::int32_t coneOutsideVolume = 127;
+    std::array<float, 3> coneOrientation{};
+};
 
 // 需要物编 / 游戏数据才能回答的问题。未提供时使用保守的默认规则（见各字段注释）。
 struct ObjectQueries {
@@ -52,6 +69,8 @@ struct ObjectQueries {
     // 游戏声音标签与时长（毫秒）；未提供时省略 SetSoundParamsFromLabel / SetSoundDuration。
     std::function<std::optional<std::string>(std::string_view path)> soundLabel;
     std::function<std::optional<int>(std::string_view path)> soundDuration;
+    // 声音文件的默认参数：声音表里这一条的数值，没有这一条时是内置默认。未提供或返回空表示读不到声音表。
+    std::function<std::optional<SoundDefaults>(std::string_view path)> soundDefaults;
     std::function<std::optional<PlacementInfo>(std::string_view rawcode)> placement;
     std::function<std::optional<AbilityInfo>(std::string_view rawcode)> abilityInitialization;
     std::function<bool(std::string_view rawcode)> knownDestructable;

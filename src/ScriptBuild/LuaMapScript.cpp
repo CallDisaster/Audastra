@@ -1,4 +1,5 @@
 #include "LuaMapScriptInternal.h"
+#include "SoundSettings.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapData/PlacementInitializationRules.h"
 
@@ -237,14 +238,18 @@ void MapWriter::Sounds() {
     Begin("InitSounds");
     for (const auto& value : plan_.sounds) {
         const auto start = ObjectBegin(value.symbol);
-        const auto& sound = value.sound;
+        const auto settings = detail::ResolveSoundSettings(value.sound, value.label.has_value(), value.defaults);
+        const auto& sound = settings.sound;
         if (sound.extended) Fail("LUA_MAP_SOUND_UNSUPPORTED", "新版声音扩展字段尚未支持。");
         if (sound.IsMusic()) {
             Line(value.symbol + " = " + String(sound.filePath).code);
             ObjectEnd(value.symbol, start); continue;
         }
         // classic native没有独立设置priority/pitchVariance的入口；不能把任意override说成label等价。
-        if (!MapData::IsSoundDefaultInteger(sound.priority) || !MapData::IsSoundDefaultReal(sound.pitchVariance))
+        // 与声音表相同的数值会随标签一起生效，不算显式改动。
+        const bool samePriority = MapData::IsSoundDefaultInteger(sound.priority) || (value.defaults && sound.priority == value.defaults->priority);
+        const bool sameVariance = MapData::IsSoundDefaultReal(sound.pitchVariance) || (value.defaults && sound.pitchVariance == value.defaults->pitchVariance);
+        if (!samePriority || !sameVariance)
             Fail("LUA_SOUND_PARAMETER_UNSUPPORTED", "显式priority/pitchVariance缺少可证明的目标设置路径，拒绝静默丢弃。");
         const auto ref = Global(value.symbol, "sound");
         Line(value.symbol + " = " + Api("CreateSound", "sound", {String(sound.filePath), Boolean(sound.IsLooping()),
@@ -252,26 +257,16 @@ void MapWriter::Sounds() {
             String(sound.eaxSetting)}).code);
         if (value.label) Call("SetSoundParamsFromLabel", {ref, String(*value.label)});
         if (value.duration) Call("SetSoundDuration", {ref, Integer(*value.duration)});
-        if (!MapData::IsSoundDefaultInteger(sound.channel)) Call("SetSoundChannel", {ref, Integer(sound.channel)});
-        if (!MapData::IsSoundDefaultInteger(sound.volume)) Call("SetSoundVolume", {ref, Integer(sound.volume)});
-        if (!MapData::IsSoundDefaultReal(sound.pitch)) Call("SetSoundPitch", {ref, Real(sound.pitch)});
-        if (sound.Is3D()) {
-            const auto uniform = [&](std::initializer_list<bool> defaults) {
-                const bool first = *defaults.begin();
-                if (!std::all_of(defaults.begin(), defaults.end(), [&](bool valueDefault) { return first == valueDefault; }))
-                    Fail("LUA_SOUND_DEFAULT_GROUP_MIXED", "声音同组参数混合默认哨兵与显式值。");
-                return first;
-            };
-            if (!uniform({MapData::IsSoundDefaultReal(sound.minDistance), MapData::IsSoundDefaultReal(sound.maxDistance)}))
-                Call("SetSoundDistances", {ref, Real(sound.minDistance), Real(sound.maxDistance)});
-            if (!MapData::IsSoundDefaultReal(sound.distanceCutoff)) Call("SetSoundDistanceCutoff", {ref, Real(sound.distanceCutoff)});
-            if (!uniform({MapData::IsSoundDefaultReal(sound.coneAngleInside), MapData::IsSoundDefaultReal(sound.coneAngleOutside),
-                    MapData::IsSoundDefaultInteger(sound.coneOutsideVolume)}))
-                Call("SetSoundConeAngles", {ref, Real(sound.coneAngleInside), Real(sound.coneAngleOutside), Integer(sound.coneOutsideVolume)});
-            if (!uniform({MapData::IsSoundDefaultReal(sound.coneOrientation[0]), MapData::IsSoundDefaultReal(sound.coneOrientation[1]),
-                    MapData::IsSoundDefaultReal(sound.coneOrientation[2])}))
-                Call("SetSoundConeOrientation", {ref, Real(sound.coneOrientation[0]), Real(sound.coneOrientation[1]), Real(sound.coneOrientation[2])});
-        }
+        if (settings.channel) Call("SetSoundChannel", {ref, Integer(sound.channel)});
+        if (settings.volume) Call("SetSoundVolume", {ref, Integer(sound.volume)});
+        if (settings.pitch) Call("SetSoundPitch", {ref, Real(sound.pitch)});
+        if (settings.unknownGroup) Fail("LUA_SOUND_DEFAULT_GROUP_MIXED", std::string(*settings.unknownGroup) + "有的用默认值、有的写了数值，读不到声音表时不能确定默认是多少。");
+        if (settings.distances) Call("SetSoundDistances", {ref, Real(sound.minDistance), Real(sound.maxDistance)});
+        if (settings.distanceCutoff) Call("SetSoundDistanceCutoff", {ref, Real(sound.distanceCutoff)});
+        if (settings.coneAngles)
+            Call("SetSoundConeAngles", {ref, Real(sound.coneAngleInside), Real(sound.coneAngleOutside), Integer(sound.coneOutsideVolume)});
+        if (settings.coneOrientation)
+            Call("SetSoundConeOrientation", {ref, Real(sound.coneOrientation[0]), Real(sound.coneOrientation[1]), Real(sound.coneOrientation[2])});
         ObjectEnd(value.symbol, start);
     }
     End();

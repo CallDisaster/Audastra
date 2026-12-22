@@ -5,13 +5,17 @@
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Text/SlkCells.h"
 
+#include <array>
+#include <charconv>
 #include <cmath>
 #include <memory>
 #include <mutex>
+#include <type_traits>
 #include <unordered_map>
 
 // 声音标签与时长（WE 输出规则，按参考脚本核对）：
 //   标签：游戏 UI\SoundInfo 各表（按表名排序、表内按行序）中 DirectoryBase + FileNames 与路径相同的第一个 SoundName；
+//   默认参数：同一行的音量、音高、距离等列，空格子用内置默认；
 //   时长（毫秒，就近取偶）：WAV 取 data 块字节数 / 每秒字节数；MP3 取（文件大小 − 首帧偏移）× 8 / 首帧码率；读不到文件时不写。
 namespace War3Map::Script {
 namespace {
@@ -82,11 +86,45 @@ std::optional<int> Mp3Duration(std::string_view bytes) {
     return std::nullopt;
 }
 
+// 声音表里带默认参数的列，顺序与 ReadDefaults 一致；没有这一列时为 0。
+using ParameterColumnList = std::array<int, 14>;
+
+template <class Header>
+ParameterColumnList ParameterColumns(const Header& header) {
+    static constexpr std::array<std::string_view, 14> kTitles{"Volume", "Pitch", "PitchVariance", "Priority", "Channel", "MinDistance",
+        "MaxDistance", "DistanceCutoff", "InsideAngle", "OutsideAngle", "OutsideVolume", "OrientationX", "OrientationY", "OrientationZ"};
+    ParameterColumnList columns{};
+    for (const auto& [column, title] : header)
+        for (std::size_t i = 0; i < kTitles.size(); ++i) if (title == kTitles[i]) columns[i] = column;
+    return columns;
+}
+
+template <class Row>
+SoundDefaults ReadDefaults(const Row& row, const ParameterColumnList& columns) {
+    SoundDefaults result;
+    const auto read = [&](std::size_t index, auto& target) {
+        const auto cell = columns[index] == 0 ? row.end() : row.find(columns[index]);
+        if (cell == row.end()) return;
+        const std::string& text = cell->second;
+        double value = 0;
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (parsed.ec == std::errc{} && std::isfinite(value) && std::abs(value) < 1e9) target = static_cast<std::remove_reference_t<decltype(target)>>(value);
+    };
+    read(0, result.volume); read(1, result.pitch); read(2, result.pitchVariance); read(3, result.priority); read(4, result.channel);
+    read(5, result.minDistance); read(6, result.maxDistance); read(7, result.distanceCutoff);
+    read(8, result.coneAngleInside); read(9, result.coneAngleOutside); read(10, result.coneOutsideVolume);
+    for (std::size_t axis = 0; axis < 3; ++axis) read(11 + axis, result.coneOrientation[axis]);
+    if (result.pitch == 0) result.pitch = 1; // 表里写 0 时原版按 1 处理
+    return result;
+}
+
 struct SoundState {
     const Game::GameDataSource* game = nullptr;
     const MapArchiveSession* archive = nullptr;
     std::once_flag labelsLoaded;
-    std::unordered_map<std::string, std::string> labels;
+    struct Entry { std::string label; SoundDefaults defaults; };
+    std::unordered_map<std::string, Entry> labels; // 键是规范化的声音路径
+    bool tablesRead = false;
 
     void LoadLabels() {
         if (game == nullptr) return;
@@ -107,6 +145,8 @@ struct SoundState {
                 else if (title == "DirectoryBase") baseColumn = column;
             }
             if (nameColumn == 0 || filesColumn == 0) continue;
+            tablesRead = true;
+            const auto columns = ParameterColumns(header->second);
             for (const auto& [row, values] : cells) {
                 if (row == 1) continue;
                 const auto name = values.find(nameColumn);
@@ -114,11 +154,12 @@ struct SoundState {
                 if (name == values.end() || files == values.end()) continue;
                 const auto base = values.find(baseColumn);
                 const std::string directory = base == values.end() ? std::string{} : base->second;
+                const auto defaults = ReadDefaults(values, columns);
                 std::size_t start = 0;
                 while (start <= files->second.size()) {
                     std::size_t comma = files->second.find(',', start);
                     if (comma == std::string::npos) comma = files->second.size();
-                    if (comma > start) labels.try_emplace(Key(directory + files->second.substr(start, comma - start)), name->second);
+                    if (comma > start) labels.try_emplace(Key(directory + files->second.substr(start, comma - start)), Entry{name->second, defaults});
                     start = comma + 1;
                 }
             }
@@ -148,7 +189,13 @@ void AttachSoundQueries(ObjectQueries& queries, const Game::GameDataSource* game
         std::call_once(state->labelsLoaded, [&] { state->LoadLabels(); });
         const auto found = state->labels.find(Key(path));
         if (found == state->labels.end()) return std::nullopt;
-        return found->second;
+        return found->second.label;
+    };
+    queries.soundDefaults = [state](std::string_view path) -> std::optional<SoundDefaults> {
+        std::call_once(state->labelsLoaded, [&] { state->LoadLabels(); });
+        if (!state->tablesRead) return std::nullopt;
+        const auto found = state->labels.find(Key(path));
+        return found == state->labels.end() ? SoundDefaults{} : found->second.defaults;
     };
     queries.soundDuration = [state](std::string_view path) -> std::optional<int> {
         const std::string key = Key(path);

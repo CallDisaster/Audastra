@@ -455,6 +455,10 @@ int main(int argc, char** argv) {
         plan = fixture.plan; plan.sounds[0].sound.pitchVariance = 0.1f; Reject(fixture, plan, fixture.target, "LUA_SOUND_PARAMETER_UNSUPPORTED");
         plan = fixture.plan; plan.sounds[0].sound.minDistance = std::bit_cast<float>(MapData::kSoundDefaultRealBits);
         Reject(fixture, plan, fixture.target, "LUA_SOUND_DEFAULT_GROUP_MIXED");
+        plan.sounds[0].defaults = SoundDefaults{}; plan.sounds[0].defaults->minDistance = 600;
+        const auto halfDefault = GenerateLuaMapScript(plan, fixture.document, fixture.catalog, fixture.target, {}, {});
+        Require(halfDefault.Succeeded() && halfDefault.text.find("SetSoundDistances(" + plan.sounds[0].symbol + ", 600") != std::string::npos,
+            "the default half of a pair comes from the sound table " + Diagnostics(halfDefault.diagnostics));
         for (const auto marker : {"uDNR", "bDNR", "iDNR"}) {
             for (const auto& mode : std::array<MapData::RandomUnitConfig, 3>{
                      std::monostate{}, MapData::RandomAnyUnit{1, 0}, MapData::RandomAnyUnit{}}) {

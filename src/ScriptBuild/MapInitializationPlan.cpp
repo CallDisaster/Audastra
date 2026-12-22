@@ -1,6 +1,7 @@
 #include "MapInitializationPlanInternal.h"
 
 #include "War3MapCore/MapData/ClassicMapLayouts.h"
+#include "SoundSettings.h"
 
 #include <limits>
 #include <map>
@@ -74,6 +75,7 @@ private:
     struct SoundFacts {
         std::optional<std::string> label;
         std::optional<int> duration;
+        std::optional<SoundDefaults> defaults;
     };
 
     void AddSymbol(const std::string& name, std::string type, std::string_view member, std::size_t index) {
@@ -256,18 +258,6 @@ private:
         CheckFinite({sound.pitch, sound.pitchVariance, sound.minDistance, sound.maxDistance, sound.distanceCutoff,
             sound.coneAngleInside, sound.coneAngleOutside, sound.coneOrientation[0], sound.coneOrientation[1],
             sound.coneOrientation[2]}, "声音参数", kSounds, index);
-        if (sound.IsMusic() || !sound.Is3D()) return;
-        const auto uniform = [&](std::initializer_list<bool> defaults, std::string_view field) {
-            const bool first = *defaults.begin();
-            if (!std::all_of(defaults.begin(), defaults.end(), [first](bool value) { return value == first; }))
-                Reject("MAP_INIT_SOUND_DEFAULT_GROUP_MIXED", std::string(field) + " 混用默认哨兵和显式值。", kSounds, index);
-        };
-        using MapData::IsSoundDefaultReal;
-        uniform({IsSoundDefaultReal(sound.minDistance), IsSoundDefaultReal(sound.maxDistance)}, "距离");
-        uniform({IsSoundDefaultReal(sound.coneAngleInside), IsSoundDefaultReal(sound.coneAngleOutside),
-            MapData::IsSoundDefaultInteger(sound.coneOutsideVolume)}, "锥体角度");
-        uniform({IsSoundDefaultReal(sound.coneOrientation[0]), IsSoundDefaultReal(sound.coneOrientation[1]),
-            IsSoundDefaultReal(sound.coneOrientation[2])}, "锥体方向");
     }
 
     void CaptureSounds() {
@@ -287,11 +277,16 @@ private:
                         facts.label = ReadQuery([&] { return inputs_.queries.soundLabel(sound.filePath); }, "soundLabel", kSounds, i);
                     if (inputs_.queries.soundDuration)
                         facts.duration = ReadQuery([&] { return inputs_.queries.soundDuration(sound.filePath); }, "soundDuration", kSounds, i);
+                    if (inputs_.queries.soundDefaults)
+                        facts.defaults = ReadQuery([&] { return inputs_.queries.soundDefaults(sound.filePath); }, "soundDefaults", kSounds, i);
                     if (facts.label) CheckString(*facts.label, "声音标签", kSounds, i);
                     if (facts.duration && *facts.duration < 0)
                         Reject("MAP_INIT_SOUND_DURATION_INVALID", "资源查询返回了负的声音时长。", kSounds, i);
                 }
-                record.label = facts.label; record.duration = facts.duration;
+                record.label = facts.label; record.duration = facts.duration; record.defaults = facts.defaults;
+                if (const auto group = detail::ResolveSoundSettings(sound, record.label.has_value(), record.defaults).unknownGroup)
+                    Reject("MAP_INIT_SOUND_DEFAULT_GROUP_MIXED", std::string(*group)
+                        + "有的用默认值、有的写了数值，要读到游戏的声音表才知道默认是多少。请先设置 Warcraft III 安装目录。", kSounds, i);
             }
             plan_.sounds.push_back(std::move(record));
         }

@@ -47,6 +47,7 @@ struct MapInitSound {
     std::string symbol;
     std::optional<std::string> label;
     std::optional<int> duration;
+    std::optional<SoundDefaults> defaults; // 空表示读不到声音表
 };
 struct MapInitRegion {
     MapData::RegionRecord region;

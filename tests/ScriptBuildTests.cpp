@@ -2039,7 +2039,25 @@ void TestSoundDefaultOverride(MapScriptInputs inputs) {
         && generated.text.find("4294967296.0") == std::string::npos, "one explicit volume must retain label defaults without emitting W3S sentinels");
     sound.maxDistance = 10000.0f;
     const auto mixed = GenerateMapScript(inputs);
-    Require(!mixed.Succeeded() && HasCode(mixed.diagnostics, "SOUND_DEFAULT_GROUP_MIXED"), "a partial distance override cannot be guessed");
+    Require(!mixed.Succeeded() && HasCode(mixed.diagnostics, "SOUND_DEFAULT_GROUP_MIXED"), "a partial distance override cannot be guessed without the sound table");
+    // 原版自带地图里的实例：最小距离用默认，表里这一条是 600，最大距离写了 800，原版脚本是 600.0, 800.0。
+    SoundDefaults table; table.volume = 80; table.channel = 9; table.minDistance = 600; table.maxDistance = 10000; table.coneOutsideVolume = 100;
+    inputs.queries.soundDefaults = [&](std::string_view) { return std::optional(table); };
+    sound.maxDistance = 800.0f;
+    const auto listed = GenerateMapScript(inputs);
+    Require(listed.Succeeded() && listed.text.find("SetSoundParamsFromLabel( gg_snd_Switch, \"Switch\" )") != std::string::npos
+        && listed.text.find("SetSoundDistances( gg_snd_Switch, 600.0, 800.0 )") != std::string::npos, "the default half of a pair comes from the sound table");
+    for (const auto* call : {"SetSoundChannel(", "SetSoundVolume(", "SetSoundPitch(", "SetSoundDistanceCutoff(", "SetSoundConeAngles(", "SetSoundConeOrientation("})
+        Require(listed.text.find(call) == std::string::npos, std::string("a value equal to the sound table is left to the label: ") + call);
+    // 表里没有这个文件：没有标签可用，原版把每一条都写出来。
+    inputs.queries.soundLabel = [](std::string_view) -> std::optional<std::string> { return std::nullopt; };
+    table = {};
+    const auto unlisted = GenerateMapScript(inputs);
+    Require(unlisted.Succeeded() && unlisted.text.find("SetSoundParamsFromLabel(") == std::string::npos, "an imported sound has no label");
+    for (const auto* call : {"SetSoundChannel( gg_snd_Switch, 0 )", "SetSoundVolume( gg_snd_Switch, 80 )", "SetSoundPitch( gg_snd_Switch, 1.0 )",
+             "SetSoundDistances( gg_snd_Switch, 0.0, 800.0 )", "SetSoundDistanceCutoff( gg_snd_Switch, 3000.0 )",
+             "SetSoundConeAngles( gg_snd_Switch, 0.0, 0.0, 127 )", "SetSoundConeOrientation( gg_snd_Switch, 0.0, 0.0, 0.0 )"})
+        Require(unlisted.text.find(call) != std::string::npos, std::string("an imported sound writes every group: ") + call);
 }
 
 void TestObjectCodeEditAndCompilation(const std::filesystem::path& root) {

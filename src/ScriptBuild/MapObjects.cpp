@@ -1,11 +1,11 @@
 #include "MapSections.h"
 
 #include "ScriptNames.h"
+#include "SoundSettings.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <initializer_list>
 #include <map>
 #include <numbers>
 #include <optional>
@@ -96,7 +96,6 @@ std::string Bool(bool value) { return value ? "true" : "false"; }
 
 // W3S uses 2^32 as the floating-point "default" sentinel (the integer fields use -1).
 // It is a finite float, so generic finite-number checks cannot distinguish it from an override.
-bool DefaultSoundReal(float value) { return value == 4294967296.0f; }
 
 struct UnitBucket {
     std::string function;
@@ -219,12 +218,6 @@ void WriteSounds(MapContext& context) {
                 out.Line("set " + name + " = " + path);
                 continue;
             }
-            const auto defaultReal = [](float value) { return DefaultSoundReal(value); };
-            const bool defaultSpatial = defaultReal(sound.minDistance) || defaultReal(sound.maxDistance)
-                || defaultReal(sound.distanceCutoff) || defaultReal(sound.coneAngleInside) || defaultReal(sound.coneAngleOutside)
-                || sound.coneOutsideVolume == -1 || std::any_of(sound.coneOrientation.begin(), sound.coneOrientation.end(), defaultReal);
-            const bool usesDefaults = sound.volume == -1 || sound.channel == -1 || sound.priority == -1
-                || defaultReal(sound.pitch) || defaultReal(sound.pitchVariance) || defaultSpatial;
             for (const float value : {sound.pitch, sound.pitchVariance, sound.minDistance, sound.maxDistance, sound.distanceCutoff,
                     sound.coneAngleInside, sound.coneAngleOutside, sound.coneOrientation[0], sound.coneOrientation[1], sound.coneOrientation[2]}) {
                 if (std::isfinite(value)) continue;
@@ -232,39 +225,29 @@ void WriteSounds(MapContext& context) {
                     "声音 " + name + " 含非有限浮点参数，拒绝脚本重建", {}});
                 break;
             }
-            const auto uniformDefaults = [&](std::initializer_list<bool> fields, std::string_view group) -> std::optional<bool> {
-                const bool first = *fields.begin();
-                if (std::all_of(fields.begin(), fields.end(), [first](bool value) { return value == first; })) return first;
+            const auto label = queries.soundLabel ? queries.soundLabel(sound.filePath) : std::nullopt;
+            const auto settings = ResolveSoundSettings(sound, label.has_value(), queries.soundDefaults ? queries.soundDefaults(sound.filePath) : std::nullopt);
+            const auto& values = settings.sound;
+            if (settings.unknownGroup) {
                 context.diagnostics.push_back({DiagnosticSeverity::Error, "Script.Map", "SOUND_DEFAULT_GROUP_MIXED",
-                    "声音 " + name + " 的" + std::string(group) + "同时含默认哨兵和显式值，无法安全生成一条 JASS 设置语句", {}});
-                return std::nullopt;
-            };
+                    "声音 " + name + " 的" + std::string(*settings.unknownGroup)
+                        + "有的用默认值、有的写了数值，要读到游戏的声音表才知道默认是多少。请先设置 Warcraft III 安装目录。", {}});
+            }
             out.Line("set " + name + " = CreateSound( " + path + ", " + Bool(sound.IsLooping()) + ", " + Bool(sound.Is3D()) + ", " +
                 Bool(sound.StopsOutOfRange()) + ", " + std::to_string(sound.fadeInRate) + ", " +
                 std::to_string(sound.fadeOutRate) + ", " + QuoteJassString(sound.eaxSetting) + " )");
             const auto duration = queries.soundDuration ? queries.soundDuration(sound.filePath) : std::nullopt;
-            if (usesDefaults) {
-                if (const auto label = queries.soundLabel ? queries.soundLabel(sound.filePath) : std::nullopt) {
-                    out.Line("call SetSoundParamsFromLabel( " + name + ", " + QuoteJassString(*label) + " )");
-                }
-            }
+            if (settings.fromLabel) out.Line("call SetSoundParamsFromLabel( " + name + ", " + QuoteJassString(*label) + " )");
             if (duration) out.Line("call SetSoundDuration( " + name + ", " + std::to_string(*duration) + " )");
-            if (sound.channel != -1) out.Line("call SetSoundChannel( " + name + ", " + std::to_string(sound.channel) + " )");
-            if (sound.volume != -1) out.Line("call SetSoundVolume( " + name + ", " + std::to_string(sound.volume) + " )");
-            if (!defaultReal(sound.pitch)) out.Line("call SetSoundPitch( " + name + ", " + Real1(sound.pitch) + " )");
-            if (sound.Is3D()) {
-                const auto distances = uniformDefaults({defaultReal(sound.minDistance), defaultReal(sound.maxDistance)}, "距离参数");
-                if (distances && !*distances) out.Line("call SetSoundDistances( " + name + ", " + Real1(sound.minDistance) + ", " + Real1(sound.maxDistance) + " )");
-                if (!defaultReal(sound.distanceCutoff)) out.Line("call SetSoundDistanceCutoff( " + name + ", " + Real1(sound.distanceCutoff) + " )");
-                const auto angles = uniformDefaults({defaultReal(sound.coneAngleInside), defaultReal(sound.coneAngleOutside),
-                    sound.coneOutsideVolume == -1}, "锥体角度参数");
-                if (angles && !*angles) out.Line("call SetSoundConeAngles( " + name + ", " + Real1(sound.coneAngleInside) + ", " +
-                    Real1(sound.coneAngleOutside) + ", " + std::to_string(sound.coneOutsideVolume) + " )");
-                const auto orientation = uniformDefaults({defaultReal(sound.coneOrientation[0]), defaultReal(sound.coneOrientation[1]),
-                    defaultReal(sound.coneOrientation[2])}, "锥体朝向参数");
-                if (orientation && !*orientation) out.Line("call SetSoundConeOrientation( " + name + ", " + Real1(sound.coneOrientation[0]) + ", " +
-                    Real1(sound.coneOrientation[1]) + ", " + Real1(sound.coneOrientation[2]) + " )");
-            }
+            if (settings.channel) out.Line("call SetSoundChannel( " + name + ", " + std::to_string(values.channel) + " )");
+            if (settings.volume) out.Line("call SetSoundVolume( " + name + ", " + std::to_string(values.volume) + " )");
+            if (settings.pitch) out.Line("call SetSoundPitch( " + name + ", " + Real1(values.pitch) + " )");
+            if (settings.distances) out.Line("call SetSoundDistances( " + name + ", " + Real1(values.minDistance) + ", " + Real1(values.maxDistance) + " )");
+            if (settings.distanceCutoff) out.Line("call SetSoundDistanceCutoff( " + name + ", " + Real1(values.distanceCutoff) + " )");
+            if (settings.coneAngles) out.Line("call SetSoundConeAngles( " + name + ", " + Real1(values.coneAngleInside) + ", " +
+                Real1(values.coneAngleOutside) + ", " + std::to_string(values.coneOutsideVolume) + " )");
+            if (settings.coneOrientation) out.Line("call SetSoundConeOrientation( " + name + ", " + Real1(values.coneOrientation[0]) + ", " +
+                Real1(values.coneOrientation[1]) + ", " + Real1(values.coneOrientation[2]) + " )");
         }
     }
     out.End();

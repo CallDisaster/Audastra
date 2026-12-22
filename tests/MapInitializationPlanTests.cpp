@@ -451,6 +451,11 @@ void SoundSentinelsAndNonFiniteValues() {
     Require(BuildMapInitializationPlan(fixture.inputs).Succeeded(), "exact sound default sentinels are valid finite data");
     fixture.sounds.entries[0].minDistance = 400.0f;
     Rejected(BuildMapInitializationPlan(fixture.inputs), "MAP_INIT_SOUND_DEFAULT_GROUP_MIXED");
+    fixture.inputs.queries.soundDefaults = [](std::string_view) { return std::optional<SoundDefaults>{SoundDefaults{}}; };
+    const auto resolved = BuildMapInitializationPlan(fixture.inputs);
+    Require(resolved.Succeeded() && resolved.value->sounds[0].defaults && resolved.value->sounds[0].defaults->maxDistance == 10000.0f,
+        "the sound table settles a half default distance group");
+    fixture.inputs.queries.soundDefaults = {};
     fixture.sounds.entries[0].maxDistance = 4000.0f;
     Require(BuildMapInitializationPlan(fixture.inputs).Succeeded(), "uniform explicit sound distance group accepted");
     fixture.sounds.entries[0].coneOrientation[1] = 0;
