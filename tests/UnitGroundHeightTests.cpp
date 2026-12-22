@@ -179,10 +179,13 @@ void TestRaisedFlyerMap() {
         const auto plain = FlyerHeightMap::Build(grid, 15.0f, rules); Require(plain != nullptr, "起伏地面的飞行高度图");
         const auto check = [&](const FlyerHeightMap& map, const std::vector<FlyerObstacle>& expected, const std::string& what) {
             const auto cells = ReferenceFlyerCells(grid, 15.0f, rules, expected);
-            const int block = 1 << rules.smoothLevels, width = 48 / block;
+            const std::size_t block = std::size_t{1} << rules.smoothLevels, width = 48 / block;
             for (std::size_t i = 0; i < cells.size(); ++i) {
-                const double x = -768 + 32.0 * block * (static_cast<double>(i % width) + 0.5), y = -768 + 32.0 * block * (static_cast<double>(i / width) + 0.5);
-                Near(map.Sample(x, y), cells[i], what + "，第 " + std::to_string(i) + " 格");
+                const double size = 32.0 * static_cast<double>(block);
+                const double x = -768 + size * (static_cast<double>(i % width) + 0.5), y = -768 + size * (static_cast<double>(i / width) + 0.5);
+                // 最东一列、最北一行的格中心已经在边缘外侧半格里：游戏固定取倒数第二格。
+                const auto column = std::min<std::size_t>(i % width, width - 2), row = std::min<std::size_t>(i / width, width - 2);
+                Near(map.Sample(x, y), cells[row * width + column], what + "，第 " + std::to_string(i) + " 格");
             }
         };
         check(*plain, {}, "没有障碍");

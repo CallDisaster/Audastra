@@ -121,13 +121,13 @@ void WalkableSurfacesTakeTheHighestStandableFace() {
     };
     const auto near = [](std::optional<float> height, double expected) { return height && std::abs(*height - expected) < 0.01; };
     const float quarter = std::numbers::pi_v<float> / 2;
-    // 第二个横着放、X 方向放大 3 倍、高度放大 2 倍，转 90° 以后沿 Y 伸长；第三个叠在第一个上方。
+    // 第二个转 90°、X 方向放大 3 倍、高度放大 2 倍（先转再沿世界轴缩放，所以仍沿 X 伸长）；第三个叠在第一个上方。
     const auto surfaces = WalkableSurfaces::Build({place({0, 0, 100}), place({1000, 0, 50}, {3, 1, 2}, quarter), place({50, 0, 300}, {0.5f, 0.5f, 1})});
     Require(surfaces && surfaces->Count() == 3, "三座桥");
     Require(near(surfaces->Sample(-60, 10), 120), "桥面高度 = 摆放高度 + 模型里的高度，不取下层的面");
     Require(near(surfaces->Sample(50, 10), 320), "两座桥重叠处站在高的那座");
-    Require(near(surfaces->Sample(1000, 290), 90) && near(surfaces->Sample(1090, 0), 90), "旋转和缩放以后的范围");
-    Require(!surfaces->Sample(1000, 310) && !surfaces->Sample(1110, 0) && !surfaces->Sample(500, 0), "桥外没有表面");
+    Require(near(surfaces->Sample(1290, 0), 90) && near(surfaces->Sample(1000, 90), 90), "旋转和缩放以后的范围");
+    Require(!surfaces->Sample(1310, 0) && !surfaces->Sample(1000, 110) && !surfaces->Sample(500, 0), "桥外没有表面");
     // 游戏只从 z = 2560 往下找到 -2560：更高的桥面不算，落到下面那层。
     const auto high = WalkableSurfaces::Build({place({0, 0, 2570})});
     Require(near(high->Sample(0, 0), 2530), "超过 2560 的面不算");
