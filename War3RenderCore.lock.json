@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "0.1.32",
+  "version": "0.1.33",
   "repository": "https://github.com/CallDisaster/Audastra-RenderCore.git",
-  "commit": "f1bbec5644301032d0c66b34546199f337cdaa5d",
+  "commit": "e6c641c67bf219d009472995fe50a320ac5c45f6",
   "files": [
     {
       "path": ".gitattributes",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CMakeLists.txt",
-      "sha256": "101d8ae274dca48d20b277f826e6de69217d7873a5a6728cc8452c5e51ae462b"
+      "sha256": "5e389c658221867c7ee65d752e84c2ed8bf8c71ef298825acb313d68ece9b754"
     },
     {
       "path": "COPYRIGHT.md",
@@ -26,7 +26,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "b9203724945c2a10c20583159c2a75c98b179a11b3594c33f3fbf253de22d3c0"
+      "sha256": "61441309cf06d1fe40b4af041b0537c7bd20de2b6df1640142ffb86ab3e0286e"
     },
     {
       "path": "docs/DRAW_ASSET_VIEW.md",
@@ -334,7 +334,7 @@
     },
     {
       "path": "src/Render/Assets/MdxInheritanceReference.inl",
-      "sha256": "84f543990205061846c127b455be4b768f28692c9774fea4351668b6fe4e6972"
+      "sha256": "016350f22f1305fb8aa1ed4e6227fd23837e1bac5975f8023dcd6db153235a88"
     },
     {
       "path": "src/Render/Assets/MdxModel.cpp",
@@ -358,7 +358,7 @@
     },
     {
       "path": "src/Render/Assets/MdxPose.cpp",
-      "sha256": "84a0ebf5a164c48a7f424be30f953c6d7ce14b9975a1fc144feea32ab7a21341"
+      "sha256": "1eb92a9b5599fa4d0f2983d31f4ebf1e12aa0b70b2dbb32402174c8d001cff6d"
     },
     {
       "path": "src/Render/Assets/MdxPremRead.h",
@@ -434,7 +434,7 @@
     },
     {
       "path": "src/RenderCore/Inheritance.md",
-      "sha256": "24992c3240608102937055016ab4dbe45fa251cd01c8e5e787e24c3675649e89"
+      "sha256": "2da872fac6b9e5e7f619397b1956f2804cce2cebc28e8337d7932ca73ed7290c"
     },
     {
       "path": "src/RenderCore/MaterialChannels.cpp",
@@ -466,19 +466,19 @@
     },
     {
       "path": "src/RenderCore/PoseInheritance.cpp",
-      "sha256": "85981e091f852a540de4812ee96893d6a8a688825f790fa5ea95bc1bf1544b2d"
+      "sha256": "a2de453431b0478171ba7784e08876efd4b668b2719b64b1cab56f033727f5f0"
     },
     {
       "path": "src/RenderCore/PoseMath.cpp",
-      "sha256": "9a637d8edd7954df2d98d37b0ab5326e361bef2b68b2786c2f77c3eedf0ae4c4"
+      "sha256": "a92b246f5e35040997631cd3b4c9ef79e8d921a3ec51029a255db5a3746acf0c"
     },
     {
       "path": "src/RenderCore/PoseMath.h",
-      "sha256": "0ca7b1f14509549aace400670f3f53e15ff0630423e9d2b96106a25c8e80ef93"
+      "sha256": "843f6b69537000f305e1ad39a4c6706d7e3d7d2a31c09814b81c1b1ff24dee35"
     },
     {
       "path": "src/RenderCore/PoseTracks.cpp",
-      "sha256": "4828a71613c80c235496b4d5c19ba63d6ffb00d9e18c6ec2213e13f44a161f64"
+      "sha256": "41dce9dd87031ff017969f73b44be703c725610bf01438211dd289821b7c2664"
     },
     {
       "path": "src/RenderCore/PoseTracks.h",
@@ -550,7 +550,7 @@
     },
     {
       "path": "tests/MdxModelTests.cpp",
-      "sha256": "545174925d0a5fcdc1028f2e98379f9f09ff8fa475842158aabba80a37eb5825"
+      "sha256": "095ce1b5be93823b843eb4e8c4ade0de4add56010a8fadf7660b1b90c41e2a3c"
     },
     {
       "path": "tests/MdxNoControllerStaticTests.cpp",
@@ -590,7 +590,7 @@
     },
     {
       "path": "tests/RenderCoreTests.cpp",
-      "sha256": "655c56e90be5d76098a5a11763728a70ed4bf7c27119acbcd08284ca2d8a919d"
+      "sha256": "910b8611e5374f5e92e5625518e4f2c0c68cb807ea770fa1c44dddccbaa5c766"
     },
     {
       "path": "tests/RenderCoverageNodes.h",

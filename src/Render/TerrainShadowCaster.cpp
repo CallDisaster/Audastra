@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -22,7 +23,8 @@ using Vec3 = std::array<float, 3>;
 using Output = Result<TerrainShadowCasterProjection>;
 struct Triangle { std::array<Vec3, 3> vertices; };
 struct Sphere { Vec3 center{}; float radius = 0; };
-struct ModelTriangles { std::vector<Triangle> triangles; Sphere sphere; };
+struct FacingModel { Render::MdxModel source; std::size_t sequence = 0; };
+struct ModelTriangles { std::vector<Triangle> triangles; Sphere sphere; std::shared_ptr<const FacingModel> facing; };
 
 Output Reject(const char* code, std::string message) {
     return Output::Failure("MapTerrain.Shadow", code, std::move(message));
@@ -164,6 +166,34 @@ bool BlockContainsCaster(std::uint32_t x, std::uint32_t y, std::uint32_t width, 
         && anchor[1] <= static_cast<float>(static_cast<double>(static_cast<float>(static_cast<double>(highY) + 512.0)) + 128.0);
 }
 
+// 原版重算阴影时，朝向镜头的面片按编辑器默认镜头（方位 90°、俯仰 304°）转好再投影。
+// 返回该镜头在实例局部坐标里的位置：距离取远，整张模型的朝向一致。
+std::optional<Render::MdxPoseCamera> DefaultCameraInInstance(const TerrainShadowCasterInstanceInput& instance) {
+    constexpr double pitch = 56.0 * 3.14159265358979323846 / 180.0;
+    const std::array<double, 3> toward{0, -std::cos(pitch), std::sin(pitch)}, up{0, std::sin(pitch), std::cos(pitch)};
+    Render::MdxPoseCamera camera;
+    for (std::size_t column = 0; column < 3; ++column) {
+        double eye = 0, above = 0;
+        for (std::size_t row = 0; row < 3; ++row) {
+            // 实例矩阵是“先转后按世界轴缩放”，除掉行缩放就是旋转，转置即逆。
+            const auto turn = static_cast<double>(instance.nativeMatrix[row * 4 + column]) / instance.actualScale[row];
+            eye += turn * toward[row];
+            above += turn * up[row];
+        }
+        if (!std::isfinite(eye) || !std::isfinite(above)) return std::nullopt;
+        camera.eye[column] = static_cast<float>(eye * 300000.0);
+        camera.up[column] = static_cast<float>(above);
+    }
+    return camera;
+}
+
+// 原版 446F20：透明度字节为 0 的面片和选择标志带 4 的面片不参与求交。
+bool CastsShadow(const Render::MdxGeoset& geoset, bool posed) {
+    if (geoset.selectionFlags & 4u) return false;
+    if (posed) return geoset.visibleInStand;
+    return !geoset.animation || geoset.animation->staticAlpha * 255.0f >= 1.0f;
+}
+
 } // namespace
 
 static Output ProjectCasters(const TerrainShadowHeightSamples& samples,
@@ -242,6 +272,7 @@ static Output ProjectCasters(const TerrainShadowHeightSamples& samples,
             const auto path = "（" + std::string(input.path) + "）";
             std::optional<Render::MdxModel> posed;
             std::optional<std::size_t> sequence;
+            std::shared_ptr<const FacingModel> facing;
             auto parsed = Render::ParseMdxNoControllerStaticBudgeted(input.bytes, limits.maximumParsedBytes);
             if (!parsed.Succeeded()) {
                 const auto has = [&](std::string_view code) {
@@ -262,8 +293,12 @@ static Output ProjectCasters(const TerrainShadowHeightSamples& samples,
                     continue;
                 }
                 posed = std::move(*full.value);
-                if (const int used = Render::PoseModelForStand(*posed); used >= 0 && UsesSequenceSphere(*posed))
-                    sequence = static_cast<std::size_t>(used);
+                std::shared_ptr<FacingModel> original;
+                if (filters && Render::HasCameraFacingNodes(*posed)) original = std::make_shared<FacingModel>(FacingModel{*posed});
+                if (const int used = Render::PoseModelForStand(*posed); used >= 0) {
+                    if (UsesSequenceSphere(*posed)) sequence = static_cast<std::size_t>(used);
+                    if (original) { original->sequence = static_cast<std::size_t>(used); facing = std::move(original); }
+                }
             } else {
                 auto digest = Sha256(input.bytes);
                 if (!digest.Succeeded()) return {std::nullopt, std::move(digest.diagnostics)};
@@ -277,12 +312,7 @@ static Output ProjectCasters(const TerrainShadowHeightSamples& samples,
                     return Reject("TERRAIN_SHADOW_CASTER_DYNAMIC", "模型未通过整模型无控制器静态资格，不能以显示姿态烘焙。" + path);
             }
             const auto& parsedModel = posed ? *posed : parsed.value->model;
-            // 原版 446F20：透明度字节为 0 的面片和选择标志带 4 的面片不参与求交。
-            const auto casts = [&](const Render::MdxGeoset& geoset) {
-                if (geoset.selectionFlags & 4u) return false;
-                if (posed) return geoset.visibleInStand;
-                return !geoset.animation || geoset.animation->staticAlpha * 255.0f >= 1.0f;
-            };
+            const auto casts = [&](const Render::MdxGeoset& geoset) { return CastsShadow(geoset, posed.has_value()); };
             std::size_t visibleTriangles = 0;
             for (const auto& geoset : parsedModel.geosets) {
                 if (cancellation.stop_requested()) return Reject("TERRAIN_SHADOW_CASTER_CANCELLED", "caster geoset检查已取消。");
@@ -299,6 +329,7 @@ static Output ProjectCasters(const TerrainShadowHeightSamples& samples,
             if (candidate.triangles > triangleCapacity || maximumModelTriangles > triangleCapacity - candidate.triangles)
                 return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster局部和单实例几何超过内存预算。");
             ModelTriangles model;
+            model.facing = std::move(facing);
             if (filters) {
                 if (!consume(input.bytes.size())) return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "原始extent回读超过工作预算。");
                 const auto sphere = SourceSphere(input.bytes, sequence);
@@ -346,7 +377,26 @@ static Output ProjectCasters(const TerrainShadowHeightSamples& samples,
                 }
             }
             world.clear();
-            for (const auto& triangle : geometry[instance.modelIndex].triangles) {
+            // 朝向镜头的面片在每个实例的局部坐标里角度都不同，要按这个实例重新摆一次。
+            std::vector<Triangle> turned;
+            const auto& shape = geometry[instance.modelIndex];
+            if (shape.facing) {
+                if (const auto camera = DefaultCameraInInstance(instance)) {
+                    auto model = shape.facing->source;
+                    std::size_t cost = 0;
+                    for (const auto& geoset : model.geosets) cost += geoset.positions.size() + geoset.indices.size() / 3;
+                    if (!consume(cost)) return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster朝向镜头的面片超过工作预算。");
+                    Render::PoseModelAtSequenceStart(model, shape.facing->sequence, camera);
+                    turned.reserve(shape.triangles.size());
+                    for (const auto& geoset : model.geosets) {
+                        if (!CastsShadow(geoset, true)) continue;
+                        for (std::size_t at = 0; at + 2 < geoset.indices.size(); at += 3)
+                            turned.push_back({{geoset.positions[geoset.indices[at]],
+                                geoset.positions[geoset.indices[at + 1]], geoset.positions[geoset.indices[at + 2]]}});
+                    }
+                }
+            }
+            for (const auto& triangle : shape.facing && turned.size() == shape.triangles.size() ? turned : shape.triangles) {
                 if (cancellation.stop_requested()) return Reject("TERRAIN_SHADOW_CASTER_CANCELLED", "caster世界顶点转换已取消。");
                 if (!consume(3)) return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster世界顶点转换超过工作预算。");
                 Triangle transformed{};

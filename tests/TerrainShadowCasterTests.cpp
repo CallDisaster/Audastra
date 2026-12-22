@@ -55,7 +55,7 @@ struct ModelOptions {
     bool reverse = false, animated = false, unknownChunk = false, nonfinitePivot = false;
     float animatedX = 0;               // 骨骼在第 0 毫秒的平移；第 1000 毫秒回到原位
     const char* firstSequence = nullptr; // 排在站立前面的动作，占 0..1000，站立随后移到 1000..2000
-    std::uint32_t selectionFlags = 0;
+    std::uint32_t selectionFlags = 0, nodeFlags = 0;
     float alpha = 1;
     float radius = 256, sequenceRadius = 0;
     Vec3 minimum{0,0,-8}, maximum{128,128,8};
@@ -105,7 +105,7 @@ std::vector<std::byte> Model(const ModelOptions& options = {}) {
     w.Tag("GEOA"); { const auto chunk = w.Begin(), item = w.Begin();
         w.F32(options.alpha); w.U32(0); w.F32(1); w.F32(1); w.F32(1); w.U32(0); w.End(item, true); w.End(chunk); }
     w.Tag("BONE"); { const auto chunk = w.Begin(), node = w.Begin();
-        w.Fixed("Caster", 80); w.U32(0); w.U32(UINT32_MAX); w.U32(0);
+        w.Fixed("Caster", 80); w.U32(0); w.U32(UINT32_MAX); w.U32(options.nodeFlags);
         if (options.animated) {
             w.Tag("KGTR"); w.U32(2); w.U32(1); w.U32(UINT32_MAX);
             w.U32(0); w.F32(options.animatedX); w.F32(0); w.F32(0); w.U32(1000); w.F32(0); w.F32(0); w.F32(0);
@@ -189,6 +189,24 @@ void AnimatedModelsUseTheStandPose() {
     // 只有一个动作时用整模型的球：很多原版模型的动作球是 0。
     fixture.bytes = Model({.animated = true, .radius = 256, .sequenceRadius = 0});
     Require(Take(filtered()).casterShadowBits == TriangleMask, "a single-sequence model is culled with the model extent");
+}
+void CameraFacingQuadsUseTheDefaultEditorCamera() {
+    // 锁 Z 的面片 +X 朝镜头：默认镜头在南边，(x,y) 转到 (y,-x)；实例怎么转都一样。
+    const std::vector<std::uint8_t> turned{1,0,0,0, 1,1,0,0, 1,1,1,0, 1,1,1,1};
+    const TerrainShadowCasterFilterInputs profile{2048,-512};
+    Fixture fixture;
+    const auto run = [&] {
+        const TerrainShadowCasterModelInput model{"facing.mdx", fixture.bytes};
+        return Take(ProjectFilteredStaticTerrainShadowCasters(fixture.Samples(), {0,0}, std::span(&model,1),
+            std::span(&fixture.instance,1), profile)).casterShadowBits;
+    };
+    for (const bool animated : {false, true}) {
+        fixture.bytes = Model({.animated = animated, .nodeFlags = 0x40, .radius = 512});
+        fixture.instance.nativeMatrix = Identity; fixture.instance.nativeMatrix[7] = 128;
+        Require(run() == turned, "a Z-locked quad turns towards the default editor camera");
+        fixture.instance.nativeMatrix = {0,-1,0,0, 1,0,0,128, 0,0,1,0};
+        Require(run() == turned, "the facing of a quad does not depend on the angle of its object");
+    }
 }
 void VisibilityAndBrokenModels() {
     const std::vector<std::uint8_t> none(16, 0);
@@ -318,7 +336,7 @@ void DistantCastersConsumeBlocksBeforePixels() {
 int main() {
     try {
         SignedMinimumAndDoubleSidedEdges(); MatrixLayoutAndIndependentModels();
-        AnimatedModelsUseTheStandPose(); VisibilityAndBrokenModels(); BudgetsAndCancellationDiscardEntireCandidate();
+        AnimatedModelsUseTheStandPose(); CameraFacingQuadsUseTheDefaultEditorCamera(); VisibilityAndBrokenModels(); BudgetsAndCancellationDiscardEntireCandidate();
         NativeSphereAndBlockFiltersAreRequired(); NativeBlockYEndpointUsesReceiverBlockX(); DistantCastersConsumeBlocksBeforePixels();
         std::cout << "Static terrain shadow caster CPU tests passed\n";
         return 0;
