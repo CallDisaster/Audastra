@@ -39,7 +39,8 @@ public:
     [[nodiscard]] bool Received(Connection connection, std::string_view message, std::int64_t nowMs);
     void Disconnected(Connection connection, std::int64_t nowMs);
     // 房主对加入请求的答复。
-    void Decide(Connection connection, bool accept, std::int64_t nowMs);
+    void Decide(Connection connection, bool accept, std::int64_t nowMs, bool viewOnly = false);
+    void SetViewOnly(std::uint32_t member, bool viewOnly);
     void Remove(std::uint32_t member, std::int64_t nowMs); // 请出房间，凭证作废
     void Close();
 
@@ -69,7 +70,7 @@ private:
         outgoing_.push_back({to, std::make_shared<const std::string>(PackMessage(message)), compress});
     }
     template <class T> void Broadcast(const T& message, Connection except = 0, bool liveOnly = false);
-    void Admit(Connection connection, std::int64_t nowMs);
+    void Admit(Connection connection, std::int64_t nowMs, bool viewOnly = false);
     void Refuse(Connection connection, RefuseReason reason);
     void Drop(Connection connection);
     void Say(ChatEntry entry);

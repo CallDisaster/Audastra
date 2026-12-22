@@ -123,13 +123,20 @@ void RoomHost::Refuse(Connection connection, RefuseReason reason) {
     Drop(connection);
 }
 
-void RoomHost::Decide(Connection connection, bool accept, std::int64_t nowMs) {
+void RoomHost::Decide(Connection connection, bool accept, std::int64_t nowMs, bool viewOnly) {
     const auto link = links_.find(connection);
     if (link == links_.end() || link->second.member || !link->second.hello) return; // 等答复时已经走了
-    if (accept) Admit(connection, nowMs); else Refuse(connection, RefuseReason::Declined);
+    if (accept) Admit(connection, nowMs, viewOnly); else Refuse(connection, RefuseReason::Declined);
 }
 
-void RoomHost::Admit(Connection connection, std::int64_t nowMs) {
+void RoomHost::SetViewOnly(std::uint32_t id, bool viewOnly) {
+    const auto member = members_.find(id);
+    if (member == members_.end() || member->second.info.host || member->second.info.viewOnly == viewOnly) return;
+    member->second.info.viewOnly = viewOnly;
+    SendMembers();
+}
+
+void RoomHost::Admit(Connection connection, std::int64_t nowMs, bool viewOnly) {
     auto& link = links_.at(connection);
     const auto hello = *link.hello;
     const auto known = std::ranges::find_if(members_, [&](const auto& item) { return !hello.token.empty() && item.second.token == hello.token; });
@@ -143,6 +150,7 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs) {
         member.info.id = id;
         member.info.color = id - 1;
         member.info.host = link.own;
+        member.info.viewOnly = viewOnly;
         member.token = NewToken();
     } else if (member.connection) {
         Drop(member.connection); // 旧连接还没察觉已经断了
@@ -331,6 +339,8 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         for (const auto& write : change.writes) if (!ReadableItem(write.key, write.value)) return false;
         change.member = link.member;
         const auto number = change.clientNumber;
+        // 他发出时可能还不知道自己只能看；成员名单先到，他会自己退回去。
+        if (member->info.viewOnly) { Send(connection, StaleMessage{number}); return true; }
         const auto outcome = ledger_.Submit(std::move(change));
         if (!outcome.accepted) { Send(connection, StaleMessage{number}); return true; }
         Send(connection, AcceptedMessage{number, outcome.sequence});

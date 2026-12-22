@@ -100,6 +100,8 @@ public:
 
     // 下一份要发的修改；本机写不进去的条目不发，不挡住别的。
     [[nodiscard]] std::optional<SharedChange> TakeOutgoing(std::string label, std::int64_t timeMs);
+    // 只能看的成员：本机的修改作废，之后由 Integrate 换回房间里的内容。返回作废了没有。
+    bool Withdraw() { return state_.Withdraw([this](const ItemKey& key) { return Held(key); }); }
     // 这一条目前只留在本机：别人的内容写不进来，或者本机的内容发不出去。
     [[nodiscard]] bool Held(const ItemKey& key) const;
     [[nodiscard]] std::vector<ItemKey> HeldItems() const;

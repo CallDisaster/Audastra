@@ -96,6 +96,7 @@ void SharedState::UpdateDirty(const ItemKey& key, const Entry& entry) {
 void SharedState::RecordLocal(std::span<const LocalEdit> edits) {
     for (const auto& edit : edits) {
         auto& entry = items_[edit.key];
+        if (!entry.server && !entry.base && !entry.doc) entry.origin = edit.before;
         entry.doc = edit.after;
         UpdateDirty(edit.key, entry);
     }
@@ -131,6 +132,7 @@ bool SharedState::OnAccepted(std::uint64_t clientNumber, std::uint64_t sequence)
     for (const auto& write : inflight_->writes) {
         auto& entry = items_[write.key];
         entry.server = entry.base = write.value;
+        entry.origin = nullptr;
         entry.version = sequence;
         UpdateDirty(write.key, entry);
     }
@@ -141,6 +143,20 @@ bool SharedState::OnAccepted(std::uint64_t clientNumber, std::uint64_t sequence)
 
 void SharedState::OnStale(std::uint64_t clientNumber) {
     if (inflight_ && inflight_->clientNumber == clientNumber) inflight_.reset();
+}
+
+bool SharedState::Withdraw(const Held& held) {
+    inflight_.reset();
+    bool any = false;
+    for (const auto& key : std::set(dirty_)) {
+        if (held && held(key)) continue;
+        auto& entry = items_.at(key);
+        if (key.kind == ItemKind::Text && !entry.server) continue; // 新加的共用文字从文件里删不掉，没人用也不碍事；允许修改以后跟着交出去
+        entry.base = entry.doc;
+        UpdateDirty(key, entry);
+        any = true;
+    }
+    return any;
 }
 
 bool SharedState::OnRemote(const SharedChange& change) {
@@ -171,6 +187,7 @@ void SharedState::CommitIncoming(const ItemKey& key, const ItemValue& server, It
     auto& entry = items_[key];
     entry.base = server;
     entry.doc = std::move(doc);
+    entry.origin = nullptr;
     UpdateDirty(key, entry);
 }
 

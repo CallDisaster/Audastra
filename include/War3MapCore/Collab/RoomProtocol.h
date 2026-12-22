@@ -99,7 +99,8 @@ struct RoomMember {
     MemberProfile profile;
     std::uint32_t color = 0; // 房主按加入顺序分配的颜色序号
     bool host = false, online = true;
-    static void Fields(auto& self, auto& archive) { archive(self.id, self.profile, self.color, self.host, self.online); }
+    bool viewOnly = false; // 房主只让他看：他的修改不收
+    static void Fields(auto& self, auto& archive) { archive(self.id, self.profile, self.color, self.host, self.online, self.viewOnly); }
 };
 
 // 编辑器里的一个位置，写法与选中广播（Plugins::SelectionRecord）相同：页面、种类、所属和稳定编号。

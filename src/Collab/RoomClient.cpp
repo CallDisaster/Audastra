@@ -5,6 +5,12 @@
 namespace War3Map::Collab {
 namespace {
 constexpr std::size_t kWantedPerMessage = 20000;
+constexpr std::int64_t kSameEditMs = 60'000; // 隔得不久又改同一处，算同一次
+std::size_t BytesOf(const RoomClient::Edit& edit) {
+    std::size_t bytes = 0;
+    for (const auto& revision : edit.revisions) bytes += 128 + (revision.before ? revision.before->size() : 0) + (revision.after ? revision.after->size() : 0);
+    return bytes;
+}
 }
 
 void RoomClient::Connected() {
@@ -55,7 +61,11 @@ void RoomClient::MapReady(SharedWorkspace& workspace, std::string openedSha256, 
 }
 
 bool RoomClient::Flush(std::string label, std::int64_t nowMs) {
-    if (stage_ != Stage::Live || resumeUntil_) return false;
+    if (!CanFlush()) return false;
+    if (ViewOnly()) {
+        if (workspace_->Withdraw()) news_.items = news_.withdrawn = true;
+        return false;
+    }
     auto change = workspace_->TakeOutgoing(std::move(label), nowMs);
     if (!change) return false;
     sentAt_ = workspace_->State().Sequence();
@@ -70,6 +80,41 @@ void RoomClient::AfterResume() {
     for (const auto& [agent, presence] : ownPresence_) Send(SetPresenceMessage{agent, presence});
 }
 
+void RoomClient::Remember(const SharedChange& change, std::uint64_t sequence) {
+    Edit edit{sequence, change.member, change.label, change.timeMs, {}};
+    const auto& items = workspace_->State().Items();
+    for (const auto& write : change.writes) {
+        const auto entry = items.find(write.key);
+        edit.revisions.push_back({write.key, entry == items.end() ? nullptr : entry->second.Agreed(), write.value});
+    }
+    if (edit.revisions.empty()) return;
+    news_.edits = true;
+    if (!edits_.empty()) {
+        auto& last = edits_.back();
+        const auto same = [&](auto test) { return std::ranges::equal(last.revisions, edit.revisions, [&](const auto& old, const auto& now) { return old.key == now.key && test(old, now); }); };
+        const auto continues = [](const auto&, const auto&) { return true; };
+        const auto undoes = [](const auto& old, const auto& now) { return SameValue(old.before, now.after); };
+        if (last.member == edit.member && edit.timeMs - last.timeMs < kSameEditMs && ((last.label == edit.label && same(continues)) || same(undoes))) {
+            editBytes_ -= BytesOf(last);
+            for (std::size_t i = 0; i < edit.revisions.size(); ++i) last.revisions[i].after = std::move(edit.revisions[i].after);
+            if (std::ranges::all_of(last.revisions, [](const auto& revision) { return SameValue(revision.before, revision.after); })) { // 改了又撤销，等于没改
+                edits_.pop_back();
+                return;
+            }
+            last.sequence = sequence;
+            last.timeMs = edit.timeMs;
+            editBytes_ += BytesOf(last);
+            return;
+        }
+    }
+    editBytes_ += BytesOf(edit);
+    edits_.push_back(std::move(edit));
+    while (edits_.size() > kKeptEdits || (editBytes_ > kKeptEditBytes && edits_.size() > 1)) {
+        editBytes_ -= BytesOf(edits_.front());
+        edits_.pop_front();
+    }
+}
+
 bool RoomClient::OnChange(const SharedChange& change) {
     if (stage_ == Stage::Comparing) { queued_.push_back(change); return true; }
     if (stage_ != Stage::Live) return false;
@@ -77,6 +122,7 @@ bool RoomClient::OnChange(const SharedChange& change) {
     news_.items = true;
     // 断线前发出、没等到回执的那一份，房间里其实已经收下了。
     const bool own = change.member == state.Member() && state.Waiting() && change.clientNumber == state.WaitingNumber();
+    if (change.sequence == state.Sequence() + 1) Remember(change, change.sequence);
     if (!(own ? state.OnAccepted(change.clientNumber, change.sequence) : state.OnRemote(change))) return false;
     AfterResume();
     return true;
@@ -182,7 +228,11 @@ bool RoomClient::Received(std::string_view bytes) {
     case RoomMessage::Welcome: {
         auto message = UnpackMessage<WelcomeMessage>(bytes);
         if (!message || !message->member || (message->resumed && !entered_)) return false;
-        if (welcome_.member && welcome_.opening != message->opening) chat_.clear(); // 房间重开过，聊天从头给
+        if (welcome_.member && welcome_.opening != message->opening) { // 房间重开过，聊天从头给
+            chat_.clear();
+            edits_.clear();
+            editBytes_ = 0;
+        }
         welcome_ = std::move(*message);
         if (welcome_.resumed) {
             resumeUntil_ = welcome_.sequence;
@@ -211,7 +261,9 @@ bool RoomClient::Received(std::string_view bytes) {
     }
     case RoomMessage::Accepted: {
         const auto message = UnpackMessage<AcceptedMessage>(bytes);
-        if (!message || stage_ != Stage::Live || !workspace_->State().OnAccepted(message->clientNumber, message->sequence)) return false;
+        if (!message || stage_ != Stage::Live) return false;
+        if (const auto* sent = workspace_->State().WaitingChange(); sent && sent->clientNumber == message->clientNumber) Remember(*sent, message->sequence);
+        if (!workspace_->State().OnAccepted(message->clientNumber, message->sequence)) return false;
         diverged_ = 0;
         news_.items = true;
         return true;
@@ -220,6 +272,10 @@ bool RoomClient::Received(std::string_view bytes) {
         const auto message = UnpackMessage<StaleMessage>(bytes);
         if (!message || stage_ != Stage::Live) return false;
         auto& state = workspace_->State();
+        if (ViewOnly()) { // 发出时还能改，到房主那里已经只能看
+            if (workspace_->Withdraw()) news_.items = news_.withdrawn = true;
+            return true;
+        }
         if (!state.Waiting() || state.WaitingNumber() != message->clientNumber) return false;
         state.OnStale(message->clientNumber);
         news_.items = true;

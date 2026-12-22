@@ -576,6 +576,28 @@ void TestDivergedVersions(const Library& library) {
     }
 }
 
+// 只能看的人照样动手、断线、重连：房间里一处也不进，他自己那份也换回来。让他改以后又和别人一样。
+void TestViewOnly(const Library& library) {
+    for (unsigned seed = 941; seed < 946; ++seed) {
+        RoomRun run(library, seed, 4);
+        run.Run(10);
+        const auto watcher = run.seats[2].client->Room().member;
+        const auto from = [&](std::uint64_t sequence) {
+            const auto changes = run.host.Ledger().Since(sequence);
+            Require(changes.has_value(), "the journal goes back far enough");
+            return std::ranges::count_if(*changes, [&](const auto& change) { return change->member == watcher; });
+        };
+        auto sequence = run.host.Ledger().Sequence();
+        run.host.SetViewOnly(watcher, true);
+        run.Run(60);
+        Require(run.seats[2].client->ViewOnly() && run.host.Ledger().Sequence() > sequence && !from(sequence), "a viewer changes nothing");
+        sequence = run.host.Ledger().Sequence();
+        run.host.SetViewOnly(watcher, false);
+        run.Run(100);
+        Require(!run.seats[2].client->ViewOnly() && from(sequence) > 0, "allowed to edit again");
+    }
+}
+
 void TestReopenedRoom(const Library& library) {
     for (unsigned seed = 911; seed < 915; ++seed) {
         RoomRun run(library, seed, 3);
@@ -607,6 +629,7 @@ int main(int argc, char** argv) {
         lap("rooms");
         TestDivergedVersions(library); lap("wrong versions");
         TestReopenedRoom(library); lap("reopened rooms");
+        TestViewOnly(library); lap("view only");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAILED: " << error.what() << '\n';

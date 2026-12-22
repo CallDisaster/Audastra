@@ -53,7 +53,7 @@ Result<std::map<ItemKey, ItemValue>> SharedWorkspace::Capture() {
 void SharedWorkspace::Enter(const std::map<ItemKey, ItemValue>& local, const std::map<ItemKey, RoomItem>& room,
     std::uint64_t sequence, std::uint32_t member) {
     std::map<ItemKey, SharedState::Entry> entries;
-    for (const auto& [key, value] : local) entries[key] = {nullptr, value, value, 0};
+    for (const auto& [key, value] : local) entries[key] = {nullptr, value, value};
     for (const auto& [key, item] : room) {
         auto& entry = entries[key];
         entry.server = item.value;
@@ -164,7 +164,8 @@ SharedWorkspace::Outcome SharedWorkspace::Integrate() {
 
     std::vector<std::pair<ItemKey, ItemValue>> items;
     for (std::size_t i = 0; i < incoming.size(); ++i)
-        if (!SameValue(merged[i].value, incoming[i].doc)) items.emplace_back(incoming[i].key, merged[i].value);
+        if (!SameValue(merged[i].value, incoming[i].doc))
+            items.emplace_back(incoming[i].key, merged[i].value ? merged[i].value : state_.Items().at(incoming[i].key).origin);
     const auto refused = Write(items);
     for (std::size_t i = 0; i < incoming.size(); ++i) {
         const auto& item = incoming[i];

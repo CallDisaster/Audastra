@@ -4,6 +4,8 @@
 #include "War3MapCore/Collab/RoomProtocol.h"
 #include "War3MapCore/Collab/SharedWorkspace.h"
 
+#include <deque>
+
 namespace War3Map::Collab {
 
 // 房间里一台编辑器的状态机：加入、对照内容、收发修改、断线后接上。房主自己的编辑器也用它，经内存直连。
@@ -34,6 +36,7 @@ public:
     void Leave();
 
     // 把本机还没发出的修改发出去；先调用 SharedWorkspace::RecordLocal。没有可发的或还在等回执时不做事。
+    // 只能看的时候不发，改过的作废。
     bool Flush(std::string label, std::int64_t nowMs);
     void Say(SayMessage message) { Send(message); }
     void EditTask(EditTaskMessage message) { Send(message); }
@@ -42,18 +45,30 @@ public:
 
     [[nodiscard]] std::vector<std::string> TakeOutgoing() { return std::exchange(outgoing_, {}); }
     [[nodiscard]] Stage CurrentStage() const noexcept { return stage_; }
+    [[nodiscard]] bool CanFlush() const noexcept { return stage_ == Stage::Live && !resumeUntil_; } // 断线接回来以后先补齐别人的修改
     [[nodiscard]] EndReason Reason() const noexcept { return reason_; }
     [[nodiscard]] const std::string& HostVersion() const noexcept { return hostVersion_; }
     [[nodiscard]] const std::string& Failure() const noexcept { return failure_; } // Mismatch 的具体原因
     [[nodiscard]] const WelcomeMessage& Room() const noexcept { return welcome_; }
     [[nodiscard]] const std::map<std::uint32_t, RoomMember>& Members() const noexcept { return members_; }
+    [[nodiscard]] bool ViewOnly() const { const auto own = members_.find(welcome_.member); return own != members_.end() && own->second.viewOnly; }
     [[nodiscard]] const std::vector<ChatEntry>& Chat() const noexcept { return chat_; }
     [[nodiscard]] const std::vector<RoomTask>& Tasks() const noexcept { return tasks_; }
+    // 进来以后房间收下的修改，供“改动记录”显示和退回。接连改同一处的并成一条；只留最近的。
+    struct Edit {
+        std::uint64_t sequence = 0; // 最后并进来的那一份
+        std::uint32_t member = 0;
+        std::string label;
+        std::int64_t timeMs = 0;
+        std::vector<SharedWorkspace::Revision> revisions;
+    };
+    static constexpr std::size_t kKeptEdits = 300, kKeptEditBytes = 32 * 1024 * 1024;
+    [[nodiscard]] const std::deque<Edit>& Edits() const noexcept { return edits_; }
     struct PresenceKey { std::uint32_t member = 0; bool agent = false; auto operator<=>(const PresenceKey&) const = default; };
     [[nodiscard]] const std::map<PresenceKey, MemberPresence>& Presences() const noexcept { return presences_; }
 
     // 上次取走以来变过什么，界面据此刷新。
-    struct News { bool stage = false, members = false, presence = false, chat = false, tasks = false, items = false; };
+    struct News { bool stage = false, members = false, presence = false, chat = false, tasks = false, items = false, withdrawn = false, edits = false; };
     [[nodiscard]] News TakeNews() noexcept { return std::exchange(news_, {}); }
 
 private:
@@ -63,6 +78,7 @@ private:
     [[nodiscard]] bool OnSnapshot(SnapshotMessage message);
     [[nodiscard]] bool OnItems(ItemsMessage message);
     [[nodiscard]] bool OnChange(const SharedChange& change);
+    void Remember(const SharedChange& change, std::uint64_t sequence); // 生效之前调用，那时还看得到改之前的内容
     void Compare();
     [[nodiscard]] bool FinishCompare();
     void AfterResume();
@@ -92,6 +108,8 @@ private:
     std::map<PresenceKey, MemberPresence> presences_;
     std::vector<ChatEntry> chat_;
     std::vector<RoomTask> tasks_;
+    std::deque<Edit> edits_;
+    std::size_t editBytes_ = 0;
     std::map<bool, MemberPresence> ownPresence_;
     std::vector<std::string> outgoing_;
     News news_;

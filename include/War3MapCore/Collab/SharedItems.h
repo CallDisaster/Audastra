@@ -120,7 +120,12 @@ struct MergedItem {
 // doc 与 base 不同就是还没发出去的本机修改；base 与 server 不同就是还没并进文档的别人的修改。
 class SharedState final {
 public:
-    struct Entry { ItemValue server, base, doc; std::uint64_t version = 0; };
+    struct Entry {
+        ItemValue server, base, doc;
+        std::uint64_t version = 0;
+        ItemValue origin; // 房间里从没提过、只有本机改过的条目：改之前的内容。导入文件动过才算条目，退回时要用
+        [[nodiscard]] const ItemValue& Agreed() const noexcept { return server ? server : origin; }
+    };
     struct LocalEdit { ItemKey key; ItemValue before, after; };
     struct Incoming { ItemKey key; ItemValue base, server, doc; };
 
@@ -138,6 +143,8 @@ public:
     // 编号对不上或中间缺了别人的修改时返回 false，由会话重新对照。
     [[nodiscard]] bool OnAccepted(std::uint64_t clientNumber, std::uint64_t sequence);
     void OnStale(std::uint64_t clientNumber);
+    // 本机的修改全部作废：之后当作别人的内容写回来。held 为真的写不进去，不动。返回作废了没有。
+    bool Withdraw(const Held& held = {});
     // 只接受紧接着的下一份；顺序断了返回 false，由会话重新对照。
     [[nodiscard]] bool OnRemote(const SharedChange& change);
 
@@ -151,6 +158,7 @@ public:
     [[nodiscard]] bool HasUnsent() const noexcept { return !dirty_.empty() || inflight_.has_value(); }
     [[nodiscard]] bool Waiting() const noexcept { return inflight_.has_value(); }
     [[nodiscard]] std::uint64_t WaitingNumber() const noexcept { return inflight_ ? inflight_->clientNumber : 0; }
+    [[nodiscard]] const SharedChange* WaitingChange() const noexcept { return inflight_ ? &*inflight_ : nullptr; }
     // 断线后回到“没有在等回执”；没有确认的内容仍算本机修改，重新连上后再发。
     void DropInflight();
     // 断线太久、修改记录补不齐时，直接告知这一条在房间里的现状；全部告知后用 Rejoin 接上顺序。
