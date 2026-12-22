@@ -1,4 +1,5 @@
 #include "TriggerBlueprintItems.h"
+#include "Fonts/FontLoader.h"
 
 #include <QTextBlock>
 #include <QAbstractTextDocumentLayout>
@@ -194,7 +195,7 @@ void BlueprintNode::paint(QPainter* painter, const QStyleOptionGraphicsItem*, QW
     painter->drawLine(QPointF(card.left() + 1.0, headerRect.bottom()), QPointF(card.right() - 1.0, headerRect.bottom()));
 
     QFont titleFont = painter->font();
-    titleFont.setWeight(QFont::Medium);
+    titleFont.setWeight(War3Map::UiKit::MediumWeight());
     painter->save();
     painter->setFont(titleFont);
     painter->setPen(color_);

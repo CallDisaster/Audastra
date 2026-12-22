@@ -1,4 +1,5 @@
 #include "MapSizeDialog.h"
+#include "Fonts/FontLoader.h"
 #include "Icons/SvgIcons.h"
 #include "Widgets/SearchField.h"
 #include "Widgets/TableRowFilter.h"
@@ -86,7 +87,7 @@ void Cell(QTableWidget* table, int row, int column, const QString& text, bool bo
     if (rawBytes) item->setData(kRawBytesRole, static_cast<qulonglong>(*rawBytes));
     if (bold) {
         QFont font = table->font();
-        font.setWeight(QFont::Medium);
+        font.setWeight(War3Map::UiKit::MediumWeight());
         item->setFont(font);
     }
     table->setItem(row, column, item);

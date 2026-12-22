@@ -1,4 +1,5 @@
 #include "GlobalSearchDialog.h"
+#include "Fonts/FontLoader.h"
 #include "Icons/SvgIcons.h"
 #include "Widgets/SearchField.h"
 
@@ -197,7 +198,7 @@ void GlobalSearchDialog::Populate(const Services::ProjectSearchPage& page) {
             group = new QTreeWidgetItem(results_, {Category(row.category)});
             group->setFlags(group->flags() & ~Qt::ItemIsSelectable);
             QFont groupFont = results_->font();
-            groupFont.setWeight(QFont::Medium);
+            groupFont.setWeight(War3Map::UiKit::MediumWeight());
             group->setFont(0, groupFont);
             group->setExpanded(true);
         }

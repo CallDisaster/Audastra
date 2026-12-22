@@ -1,5 +1,6 @@
 #include "Theme/ThemeManager.h"
 
+#include "Fonts/FontLoader.h"
 #include "Icons/SvgIcons.h"
 #include "Widgets/RoundedPopups.h"
 
@@ -71,7 +72,7 @@ QHash<QString, QString> TokenValues(const Tokens::ThemeTokens& theme) {
     values.insert(QStringLiteral("popoverPadding"), px(Tokens::Size::kPopoverPadding));
     values.insert(QStringLiteral("menuItemHeight"), px(Tokens::Size::kMenuItemHeight));
     values.insert(QStringLiteral("weightRegular"), QString::number(Tokens::Weight::kWeightRegular));
-    values.insert(QStringLiteral("weightMedium"), QString::number(Tokens::Weight::kWeightMedium));
+    values.insert(QStringLiteral("weightMedium"), QString::number(MediumWeight()));
     values.insert(QStringLiteral("weightBold"), QString::number(Tokens::Weight::kWeightBold));
     return values;
 }

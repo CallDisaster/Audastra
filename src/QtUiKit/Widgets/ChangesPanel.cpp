@@ -1,4 +1,5 @@
 #include "ChangesPanel.h"
+#include "Fonts/FontLoader.h"
 #include "Icons/SvgIcons.h"
 #include "Widgets/ElidedLabel.h"
 
@@ -40,7 +41,7 @@ ChangesPanel::ChangesPanel(QWidget* parent) : QWidget(parent) {
     layout->setContentsMargins(12, 12, 12, 12);
     layout->setSpacing(8);
     summary_ = PlainLabel(this, tr("尚未读取修改。"), QStringLiteral("changesSummary"));
-    QFont heading = summary_->font(); heading.setWeight(QFont::Medium); summary_->setFont(heading);
+    QFont heading = summary_->font(); heading.setWeight(War3Map::UiKit::MediumWeight()); summary_->setFont(heading);
     layout->addWidget(summary_);
     unsupported_ = PlainLabel(this, {}, QStringLiteral("changesUnsupported"));
     unsupported_->setForegroundRole(QPalette::PlaceholderText);

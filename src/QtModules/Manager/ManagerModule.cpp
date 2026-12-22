@@ -1,4 +1,5 @@
 #include "ManagerModule.h"
+#include "Fonts/FontLoader.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "../World/WorldNavigationBookmark.h"
 #include <QScrollBar>
@@ -107,7 +108,7 @@ public:
         if (isHeader) {
             QRect r = option.rect.adjusted(14, 6, -14, -2);
             QFont f = option.font;
-            f.setWeight(QFont::Medium);
+            f.setWeight(War3Map::UiKit::MediumWeight());
             painter->setFont(f);
             // 分组标题不可点击，但仍需要用可读的次级文字，而非禁用文字。
             painter->setPen(pal.color(QPalette::Active, QPalette::PlaceholderText));
@@ -132,7 +133,7 @@ public:
         const QString value = index.data(kOverviewValueRole).toString();
         const QRect inner = pill.adjusted(10, 0, -10, 0);
         QFont badgeFont = option.font;
-        badgeFont.setWeight(QFont::Medium);
+        badgeFont.setWeight(War3Map::UiKit::MediumWeight());
         const QFontMetrics badgeMetrics(badgeFont);
         const int chevronReserve = clickable ? 16 : 0;
         const int badgeWidth = std::max(28, badgeMetrics.horizontalAdvance(value) + 16);

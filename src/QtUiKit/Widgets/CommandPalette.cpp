@@ -1,5 +1,6 @@
 #include "CommandPalette.h"
 
+#include "Fonts/FontLoader.h"
 #include "Theme/DesignTokens.generated.h"
 #include "Widgets/RoundedPopups.h"
 #include "Widgets/SearchField.h"
@@ -77,7 +78,7 @@ public:
             } else if (font.pointSizeF() > 0) {
                 font.setPointSizeF(std::max(8.5, font.pointSizeF() - 1.0));
             }
-            font.setWeight(QFont::Medium);
+            font.setWeight(War3Map::UiKit::MediumWeight());
             painter->setPen(palette.color(QPalette::Active, QPalette::PlaceholderText));
             painter->setFont(font);
             painter->drawText(row.adjusted(0, 4, 0, 0), Qt::AlignVCenter, index.data().toString());
@@ -88,7 +89,7 @@ public:
             const QRect title(row.left(), row.top() + (detail.isEmpty() ? 0 : 4),
                 std::max(0, row.width() - (shortcut.isEmpty() ? 0 : keyWidth + 10)),
                 detail.isEmpty() ? row.height() : 22);
-            font.setWeight(selected ? QFont::Medium : QFont::Normal);
+            font.setWeight(selected ? War3Map::UiKit::MediumWeight() : QFont::Normal);
             painter->setFont(font);
             painter->setPen(enabled ? palette.color(QPalette::Text) : palette.color(QPalette::Disabled, QPalette::Text));
             painter->drawText(title, Qt::AlignVCenter, QFontMetrics(font).elidedText(index.data().toString(), Qt::ElideRight, title.width()));

@@ -1046,7 +1046,9 @@ void MainWindow::ShowApplicationSettings() {
     const auto application = dialog.ApplicationSettings();
     if (application.uiFontFamily != before.uiFontFamily)
         War3Map::UiKit::ApplyPreferredUiFamily(application.uiFontFamily);
-    if (themeManager_ && application.themeId != before.themeId) themeManager_->ApplyTheme(application.themeId);
+    // 样式表里的半粗字重随界面字体变，换字体也要重新套一遍。
+    if (themeManager_ && (application.themeId != before.themeId || application.uiFontFamily != before.uiFontFamily))
+        themeManager_->ApplyTheme(application.themeId);
     state->settings = dialog.Settings();
     ApplySettings(*state);
     QString message;

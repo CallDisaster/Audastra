@@ -131,6 +131,19 @@ QFont MonoFont(int pixelSize) {
     return font;
 }
 
+QFont::Weight MediumWeight() {
+    static QString cachedFamily;
+    static QFont::Weight cached = QFont::Bold;
+    const QFont font = QGuiApplication::font();
+    const QString family = font.families().isEmpty() ? font.family() : font.families().front();
+    if (family == cachedFamily) return cached;
+    cachedFamily = family;
+    cached = QFont::Bold;
+    for (const QString& style : QFontDatabase::styles(family))
+        if (const int weight = QFontDatabase::weight(family, style); weight >= 450 && weight < 650) cached = QFont::Medium;
+    return cached;
+}
+
 QString CssFamilies(const QFont& font) {
     QStringList quoted;
     for (QString family : font.families()) quoted << QStringLiteral("'%1'").arg(family.remove(QLatin1Char('\'')).remove(QLatin1Char('"')));

@@ -1199,7 +1199,8 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QFrame#agentAttachmentChip QLabel { font-size:12px; color:%7; }"
         "QFrame#agentAttachmentChip QToolButton { border:0; border-radius:9px; padding:0; background:transparent; }"
         "QFrame#agentAttachmentChip QToolButton:hover { background:%4; }")
-        .arg(bg, panel, raised, hover, line, text, textBody, muted, dim, accent, accentSoft, accentLine, selection, amber, red);
+        .arg(bg, panel, raised, hover, line, text, textBody, muted, dim, accent, accentSoft, accentLine, selection, amber, red)
+        .replace(QStringLiteral("font-weight:500"), QStringLiteral("font-weight:%1").arg(int(UiKit::MediumWeight())));
 
     if (qss == appliedStyleSheet) return;
     appliedStyleSheet = qss;
@@ -1219,7 +1220,7 @@ void AgentWindow::Private::BuildSessionPopover() {
     auto* heading = new QHBoxLayout;
     heading->setContentsMargins(8, 4, 8, 0);
     auto* label = new QLabel(QStringLiteral("本地图会话"), content);
-    QFont font = label->font(); font.setPixelSize(14); font.setWeight(QFont::Medium); label->setFont(font);
+    QFont font = label->font(); font.setPixelSize(14); font.setWeight(UiKit::MediumWeight()); label->setFont(font);
     heading->addWidget(label);
     heading->addStretch();
     auto* create = new QToolButton(content);
@@ -1397,7 +1398,7 @@ void AgentWindow::Private::UpdateSessions() {
                 titleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
                 QFont titleFont = titleLabel->font();
                 titleFont.setPixelSize(12);
-                titleFont.setWeight(id == selectedSession ? QFont::Medium : QFont::Normal);
+                titleFont.setWeight(id == selectedSession ? UiKit::MediumWeight() : QFont::Normal);
                 titleLabel->setFont(titleFont);
                 QPalette titlePal = titleLabel->palette();
                 titlePal.setColor(QPalette::WindowText, id == selectedSession ? primaryText : secondaryText);
