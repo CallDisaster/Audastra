@@ -26,7 +26,8 @@ public:
     void Show(std::vector<Render::ModelInstanceRequest> requests,
         std::shared_ptr<const MapData::TerrainGridSnapshot> terrain,
         std::function<std::optional<float>(double, double)> waterHeight = {},
-        std::vector<MapData::PlacementId> selectedIds = {});
+        std::vector<MapData::PlacementId> selectedIds = {},
+        std::shared_ptr<const MapData::GroundSurface> surfaces = {});
     void Hide(); // 清除当前选择，保留来源/真实圈素材。
     void Clear(); // 来源失效，取消接收；不阻塞在途worker。
     void RebindParent(); // 主世界模型或roster安装后，由宿主显式调用。
@@ -65,6 +66,7 @@ private:
     std::vector<MapData::PlacementId> selectedIds_;
     std::shared_ptr<const MapData::TerrainGridSnapshot> terrain_;
     std::function<std::optional<float>(double, double)> waterHeight_;
+    std::shared_ptr<const MapData::GroundSurface> surfaces_; // 桥面
     std::optional<Signature> failed_;
     QString lastMessage_;
     std::uint64_t sourceSerial_ = 0, rosterSerial_ = 0, requestSerial_ = 0, bindingSerial_ = 0;

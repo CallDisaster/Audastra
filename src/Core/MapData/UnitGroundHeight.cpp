@@ -37,6 +37,16 @@ template <class Value> float Bilinear(double column, double row, std::uint32_t w
 
 struct Point { double x = 0, y = 0; };
 
+// 飞行高度图的一个小格边长；四格合一个地形格。
+constexpr double kFlyerCell = 32;
+
+// 世界坐标落在哪个小格：游戏直接截断取整，西边和南边外侧一格内也算第 0 格。
+std::optional<std::pair<std::uint32_t, std::uint32_t>> CellRange(double low, double high, double origin, std::uint32_t cells) {
+    const double first = std::trunc((low - origin) / kFlyerCell), last = std::trunc((high - origin) / kFlyerCell);
+    if (!(first <= last) || last < 0 || first >= cells) return std::nullopt; // 非有限值不满足第一个比较
+    return std::pair{static_cast<std::uint32_t>(std::max(first, 0.0)), static_cast<std::uint32_t>(std::min(last, cells - 1.0))};
+}
+
 } // namespace
 
 std::optional<float> SampleTileGroundHeight(const TerrainGridSnapshot& terrain, double x, double y) {
@@ -58,22 +68,77 @@ std::shared_ptr<const FlyerHeightMap> FlyerHeightMap::Build(const TerrainGridSna
     std::optional<float> waterSurfaceOffset, const FlyerMapRules& rules) {
     if (!Usable(terrain) || rules.maximizeRadius > 256 || rules.smoothLevels > 8) return nullptr;
     const std::uint32_t columns = terrain.header.width, rows = terrain.header.height;
-    const std::uint32_t cellsX = (columns - 1) * 4, cellsY = (rows - 1) * 4, block = 1u << rules.smoothLevels;
-    if (cellsX / block < 2 || cellsY / block < 2) return nullptr;
-    std::vector<float> base(terrain.vertices.size());
-    for (std::size_t i = 0; i < base.size(); ++i) {
+    const std::uint32_t block = 1u << rules.smoothLevels;
+    if ((columns - 1) * 4 / block < 2 || (rows - 1) * 4 / block < 2) return nullptr;
+    auto source = std::make_shared<Source>();
+    source->columns = columns; source->rows = rows; source->rules = rules;
+    source->west = terrain.vertices.front().position[0]; source->south = terrain.vertices.front().position[1];
+    source->ground.resize(terrain.vertices.size()); source->surface.resize(terrain.vertices.size());
+    for (std::size_t i = 0; i < source->ground.size(); ++i) {
         const auto& vertex = terrain.vertices[i];
-        base[i] = vertex.position[2];
-        if (waterSurfaceOffset && vertex.HasWater()) base[i] = std::max(base[i], vertex.waterBaseHeight + *waterSurfaceOffset);
-        if (!std::isfinite(base[i])) return nullptr;
+        auto& surface = source->surface[i];
+        surface = source->ground[i] = vertex.position[2];
+        if (waterSurfaceOffset && vertex.HasWater()) surface = std::max(surface, vertex.waterBaseHeight + *waterSurfaceOffset);
+        if (!std::isfinite(surface)) return nullptr;
     }
+    auto map = std::make_shared<FlyerHeightMap>();
+    map->width_ = (columns - 1) * 4 / block; map->height_ = (rows - 1) * 4 / block;
+    map->cell_ = kFlyerCell * block;
+    map->source_ = std::move(source);
+    std::call_once(map->computed_, [&] { map->Compute(); });
+    return map;
+}
+
+std::shared_ptr<const FlyerHeightMap> FlyerHeightMap::Raised(std::vector<FlyerObstacle> obstacles) const {
+    auto map = std::make_shared<FlyerHeightMap>();
+    map->source_ = source_; map->width_ = width_; map->height_ = height_; map->cell_ = cell_;
+    map->obstacles_ = std::move(obstacles);
+    return map;
+}
+
+void FlyerHeightMap::Compute() const {
+    if (!source_) return;
+    const auto& rules = source_->rules;
+    const auto& base = source_->surface;
+    const std::uint32_t columns = source_->columns, rows = source_->rows;
+    const std::uint32_t cellsX = (columns - 1) * 4, cellsY = (rows - 1) * 4, block = 1u << rules.smoothLevels;
     // 小格取离它最近的顶点；半径内的最高值就是一段连续顶点里的最高值，先横后纵。
     const auto vertexOf = [](std::uint32_t cell) { return (cell + 2) / 4; };
+    const auto cellWindow = [&](std::uint32_t cell, std::uint32_t cells) {
+        return std::pair{cell > rules.maximizeRadius ? cell - rules.maximizeRadius : 0, std::min(cell + rules.maximizeRadius, cells - 1)};
+    };
     const auto window = [&](std::uint32_t cell, std::uint32_t cells) {
-        const auto low = cell > rules.maximizeRadius ? cell - rules.maximizeRadius : 0;
-        const auto high = std::min(cell + rules.maximizeRadius, cells - 1);
+        const auto [low, high] = cellWindow(cell, cells);
         return std::pair{vertexOf(low), vertexOf(high)};
     };
+    // 可破坏物按小格写入，只有它们碰到的行才分配；横向的最高值先在这里取好，纵向和地形一起取。
+    constexpr float none = -std::numeric_limits<float>::infinity();
+    std::vector<std::vector<float>> raised(obstacles_.empty() ? 0 : cellsY);
+    for (const auto& obstacle : obstacles_) {
+        const auto across = CellRange(obstacle.minX, obstacle.maxX, source_->west, cellsX);
+        const auto along = CellRange(obstacle.minY, obstacle.maxY, source_->south, cellsY);
+        if (!across || !along || !std::isfinite(obstacle.height)) continue;
+        for (auto row = along->first; row <= along->second; ++row) {
+            auto& cells = raised[row];
+            if (cells.empty()) cells.assign(cellsX, none);
+            const auto* ground = source_->ground.data() + static_cast<std::size_t>(vertexOf(row)) * columns;
+            for (auto cell = across->first; cell <= across->second; ++cell)
+                cells[cell] = std::max(cells[cell], ground[vertexOf(cell)] + obstacle.height);
+        }
+    }
+    if (rules.maximizeRadius) {
+        std::vector<float> spread;
+        for (auto& cells : raised) {
+            if (cells.empty()) continue;
+            spread = cells;
+            for (std::uint32_t shift = 1; shift <= rules.maximizeRadius && shift < cellsX; ++shift)
+                for (std::uint32_t cell = 0; cell + shift < cellsX; ++cell) {
+                    spread[cell] = std::max(spread[cell], cells[cell + shift]);
+                    spread[cell + shift] = std::max(spread[cell + shift], cells[cell]);
+                }
+            cells.swap(spread);
+        }
+    }
     std::vector<float> wide(static_cast<std::size_t>(cellsX) * rows);
     for (std::uint32_t row = 0; row < rows; ++row)
         for (std::uint32_t cell = 0; cell < cellsX; ++cell) {
@@ -81,13 +146,9 @@ std::shared_ptr<const FlyerHeightMap> FlyerHeightMap::Build(const TerrainGridSna
             const auto* line = base.data() + static_cast<std::size_t>(row) * columns;
             wide[static_cast<std::size_t>(row) * cellsX + cell] = *std::max_element(line + low, line + high + 1);
         }
-    auto map = std::make_shared<FlyerHeightMap>();
-    map->width_ = cellsX / block; map->height_ = cellsY / block;
-    map->west_ = terrain.vertices.front().position[0]; map->south_ = terrain.vertices.front().position[1];
-    map->cell_ = 32.0 * block;
-    std::vector<double> sums(static_cast<std::size_t>(map->width_) * map->height_);
+    std::vector<double> sums(static_cast<std::size_t>(width_) * height_);
     std::vector<float> line(cellsX);
-    for (std::uint32_t cell = 0; cell < map->height_ * block; ++cell) {
+    for (std::uint32_t cell = 0; cell < height_ * block; ++cell) {
         const auto [low, high] = window(cell, cellsY);
         const auto* first = wide.data() + static_cast<std::size_t>(low) * cellsX;
         std::copy(first, first + cellsX, line.begin());
@@ -95,26 +156,38 @@ std::shared_ptr<const FlyerHeightMap> FlyerHeightMap::Build(const TerrainGridSna
             const auto* other = wide.data() + static_cast<std::size_t>(row) * cellsX;
             for (std::uint32_t x = 0; x < cellsX; ++x) line[x] = std::max(line[x], other[x]);
         }
-        auto* sum = sums.data() + static_cast<std::size_t>(cell / block) * map->width_;
-        for (std::uint32_t x = 0; x < map->width_ * block; ++x) sum[x / block] += line[x];
+        if (!raised.empty()) {
+            const auto [nearest, farthest] = cellWindow(cell, cellsY);
+            for (auto row = nearest; row <= farthest; ++row)
+                if (const auto& cells = raised[row]; !cells.empty())
+                    for (std::uint32_t x = 0; x < cellsX; ++x) line[x] = std::max(line[x], cells[x]);
+        }
+        auto* sum = sums.data() + static_cast<std::size_t>(cell / block) * width_;
+        for (std::uint32_t x = 0; x < width_ * block; ++x) sum[x / block] += line[x];
     }
     const double samples = static_cast<double>(block) * block;
-    map->values_.resize(sums.size());
-    std::transform(sums.begin(), sums.end(), map->values_.begin(), [samples](double sum) { return static_cast<float>(sum / samples); });
-    return map;
+    values_.resize(sums.size());
+    std::transform(sums.begin(), sums.end(), values_.begin(), [samples](double sum) { return static_cast<float>(sum / samples); });
 }
 
 float FlyerHeightMap::Sample(double x, double y) const {
-    return Bilinear((x - west_) / cell_ - 0.5, (y - south_) / cell_ - 0.5, width_, height_,
+    std::call_once(computed_, [this] { Compute(); });
+    if (values_.empty()) return 0;
+    return Bilinear((x - source_->west) / cell_ - 0.5, (y - source_->south) / cell_ - 0.5, width_, height_,
         [this](std::size_t column, std::size_t row) { return static_cast<double>(values_[row * width_ + column]); });
 }
 
 std::optional<float> UnitGroundHeight(const UnitGroundRule& rule, const TerrainGridSnapshot& terrain,
-    const FlyerHeightMap* flyers, double x, double y, double facing) {
+    const FlyerHeightMap* flyers, double x, double y, double facing, const GroundSurface* surfaces) {
     const auto center = SampleGroundHeight(terrain, x, y);
     if (!center) return std::nullopt;
     if (rule.flying && flyers) return flyers->Sample(x, y);
-    if (rule.points <= 1) return center;
+    if (rule.flying) surfaces = nullptr;
+    const auto raise = [&](std::optional<float> height, double px, double py) {
+        if (const auto surface = height && surfaces ? surfaces->Sample(px, py) : std::nullopt; surface && *surface > *height) return surface;
+        return height;
+    };
+    if (rule.points <= 1) return raise(center, x, y);
     constexpr double pi = std::numbers::pi;
     static constexpr std::array<double, 4> kFour{0, pi, -pi / 2, pi / 2};
     static constexpr std::array<double, 3> kThree{pi, -pi / 4, pi / 4};
@@ -123,14 +196,14 @@ std::optional<float> UnitGroundHeight(const UnitGroundRule& rule, const TerrainG
     if (rule.points == 2) angles = std::span<const double>(kFour).first(2);
     else if (rule.points == 3) angles = kThree;
     else if (rule.points == 4 || rule.structure) angles = kFour;
-    if (angles.empty()) return SampleTileGroundHeight(terrain, x, y);
+    if (angles.empty()) return raise(SampleTileGroundHeight(terrain, x, y), x, y);
     const double radius = !rule.structure && std::abs(rule.radius) < 1e-6f ? 50.0 : rule.radius;
     std::array<double, 4> heights{};
     double highest = -std::numeric_limits<double>::infinity();
     for (std::size_t i = 0; i < angles.size(); ++i) {
         const Point at{x + std::cos(facing + angles[i]) * radius, y + std::sin(facing + angles[i]) * radius};
         const auto height = rule.structure ? SampleGroundHeight(terrain, at.x, at.y) : SampleTileGroundHeight(terrain, at.x, at.y);
-        heights[i] = height.value_or(0.0f); // 地图外的地面高度是 0。
+        heights[i] = *raise(height.value_or(0.0f), at.x, at.y); // 地图外的地面高度是 0。
         highest = std::max(highest, heights[i]);
     }
     if (rule.structure) return static_cast<float>(highest);
@@ -138,7 +211,7 @@ std::optional<float> UnitGroundHeight(const UnitGroundRule& rule, const TerrainG
     double sum = 0; int used = 0;
     for (std::size_t i = 0; i < angles.size(); ++i)
         if (highest - heights[i] < radius * 3) { sum += heights[i]; ++used; }
-    return used ? std::optional(static_cast<float>(sum / used)) : center;
+    return used ? std::optional(static_cast<float>(sum / used)) : raise(center, x, y);
 }
 
 } // namespace War3Map::MapData

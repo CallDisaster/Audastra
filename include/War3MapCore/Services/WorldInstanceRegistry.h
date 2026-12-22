@@ -39,6 +39,9 @@ public:
         std::uint64_t nextMapRevision, const MapDocument& nextDocument,
         std::span<const Render::ModelInstanceRequest> requests, std::span<const MapData::PlacementId> rows,
         const Render::AnimationInstanceSpec& newInstanceDefaults = {}) const;
+    // 同一份登记，换上后台读完资源后的模型请求（缺变体时改用的模型、站在桥上的高度）；行、身份和撤销记录不变。
+    // requests 必须与登记时的请求一一对应，数量不同时返回空。
+    [[nodiscard]] std::shared_ptr<const WorldInstanceRegistry> WithModels(std::span<const Render::ModelInstanceRequest> requests) const;
     [[nodiscard]] const WorldInstanceBinding& Binding() const noexcept { return binding_; }
     [[nodiscard]] const std::vector<WorldRegisteredPlacement>& Placements(MapData::PlacementFile file) const noexcept;
     [[nodiscard]] const std::vector<Render::AnimationInstanceSpec>& CapturedSpecs() const noexcept { return captured_; }

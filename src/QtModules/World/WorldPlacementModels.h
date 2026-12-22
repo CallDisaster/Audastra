@@ -32,6 +32,7 @@ struct WorldPlacementGround {
     // 地图的物体类型表面材质（WarVK\materials.ini）；空=不附加。只给装饰物与可破坏物，拖放预览不带。
     std::shared_ptr<const Render::SurfaceMaterialTable> surfaceMaterials;
     std::shared_ptr<const MapData::FlyerHeightMap> flyers; // 飞行单位脚下的高度；缺时按普通地面
+    std::shared_ptr<const MapData::GroundSurface> surfaces; // 桥面这类单位可以站上去的表面；空=没有
 };
 // 与游戏相同：取离 (x, y) 最近的地形顶点，有水标记且水面高于该点地面时返回水面高度。
 // deepOnly 另要求水深不小于 DeepLevelPathing（两栖单位只在深水里浮在水面）。
@@ -122,6 +123,7 @@ struct WorldBuildingSplatCapture {
 // 单位和物品（groundAnchor 不是 Stored）在有地形且该点有地面时按地面高度显示，不看 rawPosition 的 Z：
 // 游戏只按 (x, y) 创建它们，摆放文件里的 Z 常为 0，照它画会把单位埋到地面以下。
 // 单位按物编的取样点数、半径和移动类型取地面（MapData::UnitGroundHeight），所以也要用到 request.angle。
+// 站在可通行的可破坏物（桥）上时取它的表面；飞行单位不看桥面，由飞行高度图抬高。
 // 船和悬浮单位取地面与水面的高者，两栖单位只在深水里取水面（游戏同一规则）。
 // 其余摆放保持原 Z。不把selZ当模型高度；仅显式fly的有效moveHeight作为预览偏移。
 [[nodiscard]] std::array<float, 3> WorldPlacementDisplayPosition(
@@ -130,9 +132,11 @@ struct WorldBuildingSplatCapture {
 
 // 按 position 和 angle 处的地面算出倾斜（朝向修正、俯仰、横滚）；没有 groundTilt 时全 0。
 // 与游戏相同：取身后与左右前方三点的地面得到坡面，再把俯仰、横滚限制到物编上限；没有地形时按平地。
-// 装饰物、可破坏物取真实地面；单位取每格平均的粗高度图，飞行单位取飞行高度图。
+// 装饰物、可破坏物取真实地面；单位取每格平均的粗高度图，飞行单位取飞行高度图，两者都再与桥面取高者。
 [[nodiscard]] std::array<float, 3> WorldPlacementTilt(
     const Render::ModelInstanceRequest& request, const WorldPlacementGround& ground);
+// 单位和物品按 ground 重新落地并重算倾斜（桥、树、地形变了以后）；其它摆放不动。返回变了几个。
+std::size_t RegroundPlacements(std::span<Render::ModelInstanceRequest> requests, const WorldPlacementGround& ground);
 
 // 单位的移动类型（umvt/movetp，例如 foot、horse、fly、hover、float、amph）；rawcode 不是单位时为空。
 [[nodiscard]] std::optional<std::string> WorldUnitMovementType(const QtProject::EditorProject& project, const std::string& rawcode);

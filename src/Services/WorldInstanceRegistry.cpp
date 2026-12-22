@@ -124,6 +124,14 @@ Result<std::shared_ptr<const WorldInstanceRegistry>> WorldInstanceRegistry::Crea
     if (const auto status = output->Capture(requests,rows,defaults); !status.Succeeded()) return {std::nullopt,status.diagnostics};
     return Output::Success(std::move(output));
 }
+std::shared_ptr<const WorldInstanceRegistry> WorldInstanceRegistry::WithModels(std::span<const Render::ModelInstanceRequest> requests) const {
+    if (requests.size() != captured_.size()) return nullptr;
+    auto next = std::shared_ptr<WorldInstanceRegistry>(new WorldInstanceRegistry(*this));
+    next->snapshotIdentity_ = std::make_shared<const SnapshotIdentity>();
+    next->previousSnapshotIdentity_.reset(); next->previousDelta_.reset();
+    for (std::size_t i = 0; i < requests.size(); ++i) next->captured_[i].model = requests[i];
+    return next;
+}
 Result<WorldInstanceRegistryChange> WorldInstanceRegistry::Prepare(const MapData::MapDataEditSession::EditReceipt& receipt,
     const WorldInstanceBinding& expected, std::uint64_t nextMapRevision, const MapDocument& nextDocument,
     std::span<const Render::ModelInstanceRequest> requests, std::span<const MapData::PlacementId> rows,

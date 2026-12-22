@@ -92,6 +92,7 @@ NearbyModels PrepareNearbyModels(NearbyModelsRequest request, const WorldTerrain
     auto opened = OpenWorldResourceReader(sources, verified);
     if (!opened.Succeeded()) { result.diagnostics = std::move(opened.diagnostics); return result; }
     const std::shared_ptr<WorldResourceReader> reader(std::move(*opened.value));
+    request.ground.Apply(request.models, reader->Resolver());
     std::vector<Render::AnimationInstanceSpec> specs;
     specs.reserve(request.models.size());
     for (std::size_t i = 0; i < request.models.size(); ++i) {

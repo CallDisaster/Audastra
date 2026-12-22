@@ -82,7 +82,7 @@ void WorldSelectionPresenter::SetSource(WorldTerrainSources sources, Render::Ani
 void WorldSelectionPresenter::Show(std::vector<Render::ModelInstanceRequest> requests,
     std::shared_ptr<const MapData::TerrainGridSnapshot> terrain,
     std::function<std::optional<float>(double, double)> waterHeight,
-    std::vector<MapData::PlacementId> selectedIds) {
+    std::vector<MapData::PlacementId> selectedIds, std::shared_ptr<const MapData::GroundSurface> surfaces) {
     if (!selectedIds.empty() && selectedIds.size() != requests.size()) {
         Hide(); emit Message(tr("选取圈的对象身份与请求数量不符，未提交新层")); return;
     }
@@ -91,19 +91,20 @@ void WorldSelectionPresenter::Show(std::vector<Render::ModelInstanceRequest> req
     const bool sameTerrain = terrain_ == terrain;
     const bool sameIds = !selectedIds.empty() && selectedIds == selectedIds_;
     const bool sameWater = !waterHeight && !waterHeight_;
-    if (sameRequests && sameTerrain && sameWater && selectedIds == selectedIds_) {
+    if (sameRequests && sameTerrain && sameWater && surfaces == surfaces_ && selectedIds == selectedIds_) {
         UpdateTimer(); BeginNext(); return;
     }
     // 有可信行身份时，移动可接收稍旧的有效位置；对象替换或地形更换须拒绝旧帧。
     if (!sameIds || !sameTerrain) { ++rosterSerial_; RemoveLayer(); prepared_.reset(); }
     requests_ = std::move(requests); selectedIds_ = std::move(selectedIds);
-    terrain_ = std::move(terrain); waterHeight_ = std::move(waterHeight); ++requestSerial_;
+    terrain_ = std::move(terrain); waterHeight_ = std::move(waterHeight);
+    surfaces_ = std::move(surfaces); ++requestSerial_;
     needsSubmit_ = needsSubmit_ || !submitted_;
     UpdateTimer(); BeginNext();
 }
 void WorldSelectionPresenter::Hide() {
     ++rosterSerial_; ++requestSerial_;
-    requests_.clear(); selectedIds_.clear(); terrain_.reset(); waterHeight_ = {};
+    requests_.clear(); selectedIds_.clear(); terrain_.reset(); waterHeight_ = {}; surfaces_.reset();
     prepared_.reset(); needsSubmit_ = false;
     parentTimer_.stop(); RemoveLayer();
 }
@@ -183,9 +184,9 @@ void WorldSelectionPresenter::BeginNext() {
     if (assets_ && (requests_.empty() || (!needsSubmit_ && preparedRequestSerial_ == requestSerial_))) return;
     auto work = std::make_shared<Work>(); work->reader = reader_; work->assets = assets_;
     const auto sources = *sources_; const auto session = session_;
-    const auto requests = requests_; const auto terrain = terrain_; const auto water = waterHeight_;
+    const auto requests = requests_; const auto terrain = terrain_; const auto water = waterHeight_; const auto surfaces = surfaces_;
     const auto content = Render::NextAnimationSerial();
-    auto* worker = QThread::create([work, sources, session, requests, terrain, water, content] {
+    auto* worker = QThread::create([work, sources, session, requests, terrain, water, surfaces, content] {
         try {
             if (!work->reader) {
                 auto reader = WorldResourceReader::Open(sources);
@@ -201,7 +202,7 @@ void WorldSelectionPresenter::BeginNext() {
                 work->assets = std::move(*assets.value);
             }
             if (!requests.empty()) {
-                auto prepared = BuildWorldSelectionCircleFrame(*work->assets, requests, terrain.get(), content, water);
+                auto prepared = BuildWorldSelectionCircleFrame(*work->assets, requests, terrain.get(), content, water, surfaces.get());
                 if (!prepared.Succeeded()) { work->diagnostics = std::move(prepared.diagnostics); return; }
                 work->prepared = std::move(*prepared.value);
             }

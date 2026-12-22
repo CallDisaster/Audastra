@@ -110,6 +110,39 @@ private slots:
         QVERIFY(frame.Succeeded()); QCOMPARE(frame.value->frame->instances[0].instance.transform[11], 336.0f);
         QCOMPARE(frame.value->terrainUnavailable, std::size_t{4});
     }
+    void CircleLiesOnTheBridgeUnderTheUnit() {
+        // 桥面只到 x = 70：圈贴着桥面，伸出桥外的角保持桥面高度；桥低于地面时照旧贴地。
+        struct Deck final : MapData::GroundSurface {
+            float z = 0;
+            std::optional<float> Sample(double x, double) const override { return x <= 70 ? std::optional(z) : std::nullopt; }
+        } deck;
+        WorldSelectionCircleAssets assets;
+        auto scene = std::make_shared<Render::AnimatedModelScene>();
+        scene->sceneVersion = 8; scene->documentRevision = 9; scene->models.resize(1);
+        assets.scene = scene; assets.bands.push_back({100, 0}); assets.scaleFactor = 72; assets.baseHeight = 16;
+        MapData::TerrainGridSnapshot terrain; terrain.header.width = terrain.header.height = 2;
+        terrain.minimum = {0,0,140}; terrain.maximum = {128,128,140};
+        for (const auto xy : std::array<std::array<float,2>,4>{{{0,0},{128,0},{0,128},{128,128}}}) {
+            MapData::TerrainVertex vertex; vertex.position = {xy[0],xy[1],140};
+            vertex.groundHeightRaw = 8192; vertex.cliffAndLayerRaw = 2; terrain.vertices.push_back(vertex);
+        }
+        terrain.tiles.push_back({{0,1,2,3}});
+        std::array<Render::ModelInstanceRequest,1> requests;
+        requests[0].position = {64,64,300}; requests[0].selection = Render::ModelSelectionDescription{1,0,true};
+        const auto plain = BuildWorldSelectionCircleFrame(assets, requests, &terrain, 10); QVERIFY(plain.Succeeded());
+        deck.z = 300;
+        const auto onBridge = BuildWorldSelectionCircleFrame(assets, requests, &terrain, 11, {}, &deck); QVERIFY(onBridge.Succeeded());
+        QCOMPARE(onBridge.value->frame->instances[0].instance.transform[11], 316.0f);
+        QCOMPARE(onBridge.value->terrainUnavailable, plain.value->terrainUnavailable);
+        const auto heights = [](const WorldSelectionCircleFrame& frame) {
+            std::vector<float> z; for (const auto& group : frame.frame->groups) z.push_back(group.values[11]); return z;
+        };
+        QCOMPARE(heights(*onBridge.value), (std::vector<float>{0, 0, 0, 0}));
+        deck.z = 100; requests[0].position[2] = 140;
+        const auto above = BuildWorldSelectionCircleFrame(assets, requests, &terrain, 12, {}, &deck);
+        const auto ground = BuildWorldSelectionCircleFrame(assets, requests, &terrain, 13); QVERIFY(above.Succeeded() && ground.Succeeded());
+        QCOMPARE(heights(*above.value), heights(*ground.value));
+    }
 };
 
 QTEST_APPLESS_MAIN(WorldSelectionPresentationTests)

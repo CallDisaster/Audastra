@@ -1,5 +1,6 @@
 #pragma once
 #include "WorldTerrainAssets.h"
+#include "WorldGroundObjects.h"
 #include "War3MapCore/MapData/PlacementEditing.h"
 #include "War3MapCore/Render/ModelAnimation.h"
 #include <memory>
@@ -28,6 +29,7 @@ struct NearbyModels {
 struct NearbyModelsRequest {
     std::vector<Render::ModelInstanceRequest> models;
     std::vector<MapData::PlacementId> ids;
+    WorldGroundWork ground; // 名单里的单位站在名单里的桥上
     std::shared_ptr<const Render::TerrainCliffs> cliffs;
     Render::AnimationSession session;
     War3RenderCore::LocalCamera camera;

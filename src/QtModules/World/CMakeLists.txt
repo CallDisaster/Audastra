@@ -2,7 +2,7 @@ qt_add_library(War3MapQtModuleWorld STATIC WorldModule.cpp WorldModule.h WorldMo
     WorldMinimapPreview.cpp WorldMinimapPreview.h
     WorldMinimapMarkerDialog.cpp WorldMinimapMarkerDialog.h
     WorldTerrainAssets.cpp WorldTerrainAssets.h WorldTerrainBuild.cpp WorldTerrainBuild.h WorldEnvironment.h WorldPlacementModels.cpp
-    WorldScatterBrush.cpp WorldScatterBrush.h WorldPlacementModels.h
+    WorldScatterBrush.cpp WorldScatterBrush.h WorldPlacementModels.h WorldGroundObjects.cpp WorldGroundObjects.h
     WorldNavigation.cpp WorldNavigationBookmark.h
     WorldAuxiliaryEditing.cpp WorldAuxiliaryDialog.cpp WorldAuxiliaryDialog.h
     WorldStartLocations.cpp WorldStartLocations.h

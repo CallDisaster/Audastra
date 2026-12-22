@@ -1,4 +1,5 @@
 #include "WorldAssetBrowser.h"
+#include "WorldGroundObjects.h"
 #include "WorldPlacementModels.h"
 #include "WorldSelectionPresentation.h"
 #include "EditorProject.h"
@@ -11,6 +12,7 @@
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/Workspace.h"
+#include "MdxTestModel.h"
 
 #include <QApplication>
 #include <QDir>
@@ -65,6 +67,43 @@ MapData::TerrainGridSnapshot FlatGround(float height) {
     grid.tiles.push_back({{0, 1, 2, 3}});
     return grid;
 }
+// 原创桥面：[-128, 128]² 的正方形，绑定姿势高 100，站立动作里骨骼再抬高 50。
+std::vector<std::byte> BridgeModel() {
+    MdxTest::Writer w;
+    w.Tag("MDLX"); w.Tag("VERS"); w.U32(4); w.U32(800);
+    w.Tag("SEQS"); w.U32(132); w.Fixed("Stand", 80); w.U32(0); w.U32(1000); w.F32(0); w.U32(0); w.F32(0); w.U32(0);
+    for (int i = 0; i < 7; ++i) w.F32(0);
+    w.Tag("TEXS"); w.U32(268); w.U32(0); w.Fixed("Synthetic\\deck.blp", 260); w.U32(0);
+    w.Tag("MTLS"); {
+        const auto chunk = w.Begin(), material = w.Begin();
+        w.U32(0); w.U32(0); w.Tag("LAYS"); w.U32(1);
+        const auto layer = w.Begin();
+        w.U32(0); w.U32(0); w.U32(0); w.U32(0xffffffffu); w.U32(0); w.F32(1);
+        w.EndInclusive(layer); w.EndInclusive(material); w.EndChunk(chunk);
+    }
+    w.Tag("GEOS"); {
+        const auto chunk = w.Begin(), geoset = w.Begin();
+        w.Tag("VRTX"); w.U32(4);
+        for (const auto& p : std::array<std::array<float, 3>, 4>{{{-128, -128, 100}, {128, -128, 100}, {128, 128, 100}, {-128, 128, 100}}})
+            for (const auto axis : p) w.F32(axis);
+        w.Tag("NRMS"); w.U32(4); for (int i = 0; i < 4; ++i) { w.F32(0); w.F32(0); w.F32(1); }
+        w.Tag("PTYP"); w.U32(1); w.U32(4); w.Tag("PCNT"); w.U32(1); w.U32(6);
+        w.Tag("PVTX"); w.U32(6); for (const std::uint16_t index : {0, 1, 2, 0, 2, 3}) w.U16(index);
+        w.Tag("GNDX"); w.U32(4); w.Raw("\0\0\0\0", 4);
+        w.Tag("MTGC"); w.U32(1); w.U32(1); w.Tag("MATS"); w.U32(1); w.U32(0);
+        w.U32(0); w.U32(0); w.U32(0); for (int i = 0; i < 7; ++i) w.F32(0); w.U32(0);
+        w.Tag("UVAS"); w.U32(1); w.Tag("UVBS"); w.U32(4); for (int i = 0; i < 8; ++i) w.F32(0);
+        w.EndInclusive(geoset); w.EndChunk(chunk);
+    }
+    w.Tag("BONE"); {
+        const auto chunk = w.Begin(), node = w.Begin();
+        w.Fixed("Deck", 80); w.U32(0); w.U32(0xffffffffu); w.U32(0);
+        w.Tag("KGTR"); w.U32(1); w.U32(0); w.U32(0xffffffffu); w.U32(0); w.F32(0); w.F32(0); w.F32(50);
+        w.EndInclusive(node); w.U32(0xffffffffu); w.U32(0xffffffffu); w.EndChunk(chunk);
+    }
+    w.Tag("PIVT"); w.U32(12); w.F32(0); w.F32(0); w.F32(0);
+    return std::move(w.bytes);
+}
 }
 class WorldAssetBrowserTests final : public QObject {
     Q_OBJECT
@@ -78,6 +117,7 @@ private slots:
     void DoodadsKeepStoredHeightAndScaleWithoutSurfaceMaterials();
     void DoodadsApplyDefaultScaleAndTilt();
     void UnitsFollowTheirSamplePointsAndTiltLimits();
+    void UnitsStandOnBridgesAndTreesRaiseFlyers();
     void BoatsAndHoverUnitsFloatOnWaterLikeTheGame();
     void SelectionCircleBatchCachesNativeTextureAndKeepsDisplayHeightSeparate();
     void SelectionOutlineUsesRendererEdges();
@@ -415,6 +455,109 @@ void WorldAssetBrowserTests::UnitsFollowTheirSamplePointsAndTiltLimits() {
     MapData::PlacementTransform level; level.rawcode = "U011"; level.scale = {1, 1, 1};
     const auto still = CapturePlacementPreview(project, ObjectData::ObjectType::Unit, level, 0, nullptr, WorldPlacementGround{&flat});
     QVERIFY(still); QCOMPARE(still->position[2], 364.0f); QVERIFY(near(still->tilt[1], 0) && near(still->tilt[2], 0));
+}
+void WorldAssetBrowserTests::UnitsStandOnBridgesAndTreesRaiseFlyers() {
+    // 可通行的可破坏物（桥）：地面单位和物品站在它站立姿势的表面上；带飞越高度的桥和树抬高附近的飞行单位。
+    QtProject::EditorProject project;
+    const auto install = [&](ObjectData::ObjectType type, const std::string& text) {
+        auto parsed = ObjectData::LniObjectCodec(type).Parse(std::as_bytes(std::span(text.data(), text.size())));
+        if (!parsed.document) return false;
+        auto& target = project.objectDocuments_[static_cast<std::size_t>(type)];
+        target.reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release()));
+        return target != nullptr;
+    };
+    QVERIFY(install(ObjectData::ObjectType::Unit, "[u001]\numdl=\"Foot.mdl\"\n[u002]\numdl=\"Bird.mdl\"\numvt=\"fly\"\numvh=200\n"));
+    QVERIFY(install(ObjectData::ObjectType::Item, "[i001]\nifil=\"Item.mdl\"\n"));
+    QVERIFY(install(ObjectData::ObjectType::Destructable, "[b001]\nbfil=\"Synthetic/Bridge.mdl\"\nbwal=1\nbflh=256\nbptx=\"Synthetic/Bridge.tga\"\n"
+        "[b002]\nbfil=\"Tree.mdl\"\nbflh=100\nbptx=\"Synthetic/Tree\"\n[b003]\nbfil=\"Synthetic/Other.mdl\"\nbwal=1\n[b004]\nbfil=\"Crate.mdl\"\n"));
+    MapData::DoodadPlacements doodads; MapData::UnitPlacements units;
+    const auto object = [&](const char* rawcode, float x, float y, float z) {
+        auto placement = std::get<MapData::DoodadPlacement>(MakeNewPlacement(ObjectData::ObjectType::Destructable, rawcode, 0, {x, y, z}));
+        placement.position = {x, y, z}; placement.rotation = 0; placement.scale = {1, 1, 1};
+        doodads.doodads.push_back(std::move(placement));
+    };
+    const auto unit = [&](ObjectData::ObjectType type, const char* rawcode, float x, float y) {
+        units.units.push_back(std::get<MapData::UnitPlacement>(MakeNewPlacement(type, rawcode, 0, {x, y, 0})));
+    };
+    object("b001", 0, 0, 20); object("b002", 1024, 0, 0); object("b004", -1024, 0, 0);
+    unit(ObjectData::ObjectType::Unit, "u001", 10, 20); unit(ObjectData::ObjectType::Unit, "u001", 400, 20);
+    unit(ObjectData::ObjectType::Item, "i001", 30, -40);
+    unit(ObjectData::ObjectType::Unit, "u002", 0, 0); unit(ObjectData::ObjectType::Unit, "u002", 1024, 0); unit(ObjectData::ObjectType::Unit, "u002", -1024, 0);
+    const auto doodadBytes = doodads.Serialize(), unitBytes = units.Serialize(); QVERIFY(doodadBytes.Succeeded() && unitBytes.Succeeded());
+    const std::vector<MapArchiveMember> members{{"war3map.doo", *doodadBytes.value}, {"war3mapUnits.doo", *unitBytes.value}};
+    // 32×32 格平地，地面 0。
+    auto terrain = std::make_shared<MapData::TerrainGridSnapshot>();
+    terrain->header.width = terrain->header.height = 33; terrain->header.offset = {-2048, -2048};
+    for (int y = 0; y < 33; ++y) for (int x = 0; x < 33; ++x) {
+        MapData::TerrainVertex vertex; vertex.position = {-2048.0f + 128 * x, -2048.0f + 128 * y, 0}; terrain->vertices.push_back(vertex);
+    }
+    WorldGroundWork work;
+    work.terrain = terrain; work.ground.terrain = terrain.get();
+    work.terrainFlyers = work.ground.flyers = MapData::FlyerHeightMap::Build(*terrain, std::nullopt, {6, 3}); QVERIFY(work.terrainFlyers);
+    auto capture = CaptureWorldPlacements(project, MapDocument::FromMembers(members), std::nullopt, work.ground);
+    auto& requests = capture.requests; QCOMPARE(requests.size(), std::size_t{9});
+    QVERIFY(requests[0].groundObject && requests[0].groundObject->walkable && requests[0].groundObject->flyOver == 256);
+    QVERIFY(requests[1].groundObject && !requests[1].groundObject->walkable && requests[1].groundObject->flyOver == 100);
+    QVERIFY(!requests[2].groundObject && !requests[3].groundObject);
+    // 游戏文件：桥的模型和两张路径贴图（只看尺寸：8×4 和 2×2 像素）；树的贴图路径没有写扩展名。
+    std::vector<std::string> reads;
+    Resources::ResourceResolver resolver;
+    Resources::ResourceSource source; source.id = "fixture"; source.priority = 1;
+    const auto file = [](std::string_view name) -> std::optional<std::vector<std::byte>> {
+        const auto tga = [](int width, int height) {
+            std::vector<std::byte> bytes(18 + static_cast<std::size_t>(width) * height * 3);
+            bytes[2] = std::byte{2}; bytes[12] = static_cast<std::byte>(width); bytes[14] = static_cast<std::byte>(height); bytes[16] = std::byte{24};
+            return bytes;
+        };
+        const auto lower = QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size())).toLower().replace('/', '\\');
+        if (lower == "synthetic\\bridge.mdx") return BridgeModel();
+        if (lower == "synthetic\\bridge.tga") return tga(8, 4);
+        if (lower == "synthetic\\tree.tga") return tga(2, 2);
+        return std::nullopt;
+    };
+    source.probe = [file](std::string_view name) { return Result<Resources::ResourceProbe>::Success(file(name)
+        ? Resources::ResourceProbe{Resources::ResourceProbeState::Found, std::string(name)} : Resources::ResourceProbe{}); };
+    source.read = [file, &reads](std::string_view name) {
+        reads.emplace_back(name); return Result<std::vector<std::byte>>::Success(*file(name)); };
+    QVERIFY(resolver.AddSource(std::move(source)).Succeeded());
+    QCOMPARE(requests[3].position[2], 0.0f); // 读桥的模型之前先按地面显示
+    work.Apply(requests, resolver);
+    const auto near = [](float a, double b) { return std::abs(a - b) < 0.02; };
+    // 桥面 = 摆放高度 20 + 模型 100 + 站立动作 50。
+    QVERIFY2(near(requests[3].position[2], 170), qPrintable(QString::number(requests[3].position[2])));
+    QCOMPARE(requests[4].position[2], 0.0f); QVERIFY(near(requests[5].position[2], 170));
+    // 飞行单位：桥 256、树 100，再加自己的 200；离得远的不变。树占 3×3 小格，扩 6 格后在 8 格的大格里
+    // 西、南两边各差一格没盖满，四个大格平均是 (7/8 + 1)² / 4 = 87.89%。
+    const double tree = 200 + 100 * (15.0 / 16) * (15.0 / 16);
+    QVERIFY(near(requests[6].position[2], 456)); QVERIFY(near(requests[7].position[2], tree)); QCOMPARE(requests[8].position[2], 200.0f);
+    QCOMPARE(requests[0].position, (std::array<float, 3>{0, 0, 20})); // 桥自己保持存的高度
+    QCOMPARE(reads.size(), std::size_t{3});
+    // 再次准备同样的内容：不重读文件，结果不变。
+    auto again = requests; work.Apply(again, resolver); QCOMPARE(reads.size(), std::size_t{3});
+    for (std::size_t i = 0; i < again.size(); ++i) QCOMPARE(again[i].position, requests[i].position);
+    // 主线程的增量：桥挪走，原来桥上的单位落回地面，新位置的单位升上去；不读文件。
+    auto objects = work.objects; QVERIFY(!objects.Update(requests)); QVERIFY(!objects.Incomplete());
+    const auto ground = [&] { return WorldPlacementGround{terrain.get(), {}, {}, {}, objects.Flyers(work.terrainFlyers), objects.Surfaces()}; };
+    requests[0].position[0] = 400;
+    QVERIFY(objects.Update(requests)); QVERIFY(!objects.Incomplete());
+    QCOMPARE(RegroundPlacements(requests, ground()), std::size_t{4});
+    QCOMPARE(requests[3].position[2], 0.0f); QVERIFY(near(requests[4].position[2], 170)); QCOMPARE(requests[5].position[2], 0.0f);
+    QVERIFY(requests[6].position[2] < 456); QVERIFY(near(requests[7].position[2], tree));
+    // 换成还没读过的可通行类型：先按地面显示并报告缺资源；读过以后确认它没有模型，不再报告。
+    const auto bridge = requests[0];
+    requests[0].modelPath = "Synthetic/Other.mdx"; requests[0].groundObject = std::make_shared<const Render::ModelGroundObject>(
+        Render::ModelGroundObject{true, 0, {}});
+    QVERIFY(objects.Update(requests)); QVERIFY(objects.Incomplete()); QVERIFY(!objects.Surfaces());
+    (void)RegroundPlacements(requests, ground()); QCOMPARE(requests[4].position[2], 0.0f); QCOMPARE(requests[6].position[2], 200.0f);
+    objects.Load(requests, resolver); QVERIFY(!objects.Update(requests)); QVERIFY(!objects.Incomplete());
+    QCOMPARE(reads.size(), std::size_t{3});
+    // 放回桥（转 90° 时占地宽高对调），再删掉全部可破坏物。
+    requests[0] = bridge; requests[0].angle = std::numbers::pi_v<float> / 2;
+    QVERIFY(objects.Update(requests)); (void)RegroundPlacements(requests, ground()); QVERIFY(near(requests[4].position[2], 170));
+    requests.erase(requests.begin(), requests.begin() + 3);
+    QVERIFY(objects.Update(requests)); QVERIFY(!objects.Surfaces()); QCOMPARE(objects.Flyers(work.terrainFlyers), work.terrainFlyers);
+    (void)RegroundPlacements(requests, ground());
+    for (std::size_t i = 0; i < requests.size(); ++i) QCOMPARE(requests[i].position[2], i < 3 ? 0.0f : 200.0f);
 }
 void WorldAssetBrowserTests::DoodadsKeepStoredHeightAndScaleWithoutSurfaceMaterials() {
     // 装饰物与可破坏物按摆放文件里的 z 与缩放画（游戏同样如此），不像单位那样贴地；地图没有 WarVK 材质表时也一样。

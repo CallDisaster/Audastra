@@ -560,6 +560,7 @@ void WorldModule::ShowSceneFacts(const WorldTerrainLoaded& loaded, const Render:
 // 属性栏“地图”概况回到未读取状态（换图、重新读取时）。
 void WorldModule::ResetSceneFacts() {
     terrainProblems_.clear(); modelVariants_.clear();
+    groundObjects_ = {}; ++groundObjectsSerial_;
     project_.ReplaceDiagnostics(QStringLiteral("World.Resources"), {});
     for (auto* label : {sceneTerrain_, sceneGround_, sceneWater_, sceneCliffs_, sceneLighting_}) {
         if (!label) continue;
@@ -1057,8 +1058,9 @@ void WorldModule::StartStaticModels(std::uint64_t generation, QString animationR
     (void)ApplyModelVariantFallbacks(capture, modelVariants_);
     auto placed = std::make_shared<WorldPlacementCapture>(std::move(capture));
     auto variants = std::make_shared<ModelVariantFallbacks>();
+    auto groundWork = std::make_shared<WorldGroundWork>(PlacementGroundWork());
     auto* worker = QThread::create([placed, sources = std::move(*sources.value), result, cliffs,
-        presentationVersion, helperIdentity = *helperIdentity.value, helperCache, preparedHelpers, variants,
+        presentationVersion, helperIdentity = *helperIdentity.value, helperCache, preparedHelpers, variants, groundWork,
         verified = VerifiedTerrainReader()] {
         try {
             auto reader = OpenWorldResourceReader(sources, verified.get());
@@ -1073,6 +1075,7 @@ void WorldModule::StartStaticModels(std::uint64_t generation, QString animationR
             auto& resolver = source->Resolver();
             ResolveModelVariantFallbacks(*placed, resolver, *variants);
             (void)ApplyModelVariantFallbacks(*placed, *variants);
+            groundWork->Apply(placed->requests, resolver);
             // 与动画显示一致：缺矩阵组的无控制器模型（常见于地图自带的雾、光效）按静态原位显示，不整种丢掉。
             Render::WorldModelLimits limits; limits.allowRigidStaticPreview = true;
             *result = Render::BuildWorldModelScene(placed->requests, [&resolver](std::string_view path) {
@@ -1090,7 +1093,7 @@ void WorldModule::StartStaticModels(std::uint64_t generation, QString animationR
     modelWorker_ = worker;
     RecordModelLoad("preparing-static");
     connect(worker, &QThread::finished, this, [this, generation, result, placed, counts, unresolved, unresolvedTip, cliffs, animationReason,
-        modelRevision, preparedHelpers, presentationVersion, variants] {
+        modelRevision, preparedHelpers, presentationVersion, variants, groundWork, groundSerial = groundObjectsSerial_] {
         modelWorker_ = nullptr;
         for (const auto& [variant, target] : *variants) modelVariants_.insert_or_assign(variant, target);
         if (!page_) return;
@@ -1106,6 +1109,7 @@ void WorldModule::StartStaticModels(std::uint64_t generation, QString animationR
         }
         if (cliffs_ != cliffs) { StartModels(generation_); return; } // 地形重烘焙已替换旧悬崖网格。
         if (!result->Succeeded()) { ReportModelPreparationFailure(tr("静态模型准备失败"), result->diagnostics); return; }
+        if (groundSerial == groundObjectsSerial_) groundObjects_ = std::move(groundWork->objects);
         auto scene = std::make_shared<Render::WorldModelScene>(std::move(*result->value));
         if (*preparedHelpers && (*preparedHelpers)->cache->sourceOwner) {
             const auto verified = (*preparedHelpers)->cache->sourceOwner->VerifyCurrentSource();
@@ -1309,6 +1313,7 @@ void WorldModule::RefreshPlacements() {
     CaptureAuxiliary(*document);
     auto capture = CaptureWorldPlacements(project_, *document, std::nullopt, PlacementGround());
     (void)ApplyModelVariantFallbacks(capture, modelVariants_);
+    SyncGroundObjects(capture.requests);
     dragStart_.reset(); dragPosition_.reset(); dragRotation_.reset(); dragGroup_.clear();
     regionDraft_.reset(); cameraDraft_.reset();
     std::vector<std::uint32_t> models;
@@ -1751,18 +1756,7 @@ bool WorldModule::PresentTerrainRender(WorldTerrainLoaded& loaded, bool preview,
         && !(animation_ && animation_->InstancesBusy())) {
         // 单位和物品按地面（或水面）高度显示。通常地形提交后紧跟一次摆放刷新；如果这次没有（摆放数据没变、
         // 或刷新先于新地形完成），而它们脚下的地面或水面确实变了，就补一次，免得留在旧高度。
-        const auto ground = PlacementGround();
-        const bool moved = std::any_of(requests_.begin(), requests_.end(), [&ground](const Render::ModelInstanceRequest& request) {
-            if (request.groundTilt) {
-                const auto tilt = WorldPlacementTilt(request, ground);
-                for (std::size_t i = 0; i < tilt.size(); ++i) if (std::abs(tilt[i] - request.tilt[i]) > 0.005f) return true;
-            }
-            if (request.groundAnchor == Render::ModelGroundAnchor::Stored) return false;
-            auto raw = request.position;
-            if (request.selection && request.selection->heightPreviewApproximate) raw[2] -= request.selection->flyHeightOffset;
-            return std::abs(WorldPlacementDisplayPosition(request, raw, ground)[2] - request.position[2]) > 0.5f;
-        });
-        if (moved) {
+        if (PlacementsNeedReground(requests_)) {
             if (viewport_->HasAnimationScene()) StartModels(generation_);
             else placementsDirty_ = true;
         }

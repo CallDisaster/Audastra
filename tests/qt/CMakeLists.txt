@@ -682,6 +682,7 @@ foreach(world_r08_part IN ITEMS WorldInspectorR08 WorldAssetBrowser WorldSelecti
         ATTACHED_FILES_ON_FAIL "${world_r08_qtest}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")
 endforeach()
+target_include_directories(war3-map-WorldAssetBrowser-tests PRIVATE "${WAR3_RENDER_CORE_SOURCE_DIR}/tests")
 # 选取圈附加层须通过渲染核心同一份输入校验（插件提交前的规则）。
 target_link_libraries(war3-map-WorldSelectionPresentation-tests PRIVATE War3RenderCore::SkinInput)
 

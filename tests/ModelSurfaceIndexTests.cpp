@@ -1,4 +1,5 @@
 #include "War3MapCore/Render/ModelSurfaceIndex.h"
+#include "War3MapCore/Render/WalkableSurfaces.h"
 #include "War3MapCore/Render/WorldModelScene.h"
 
 #include <cmath>
@@ -103,6 +104,50 @@ void TriangleBudgetSkipsWholePlacements() {
     Require(hit && hit->source == 1, "收进的摆放照常可用");
     Require(ModelSurfaceIndex::Build({}).value->Empty() && !ModelSurfaceIndex::Build({}).value->Drop(0, 0), "空索引没有落点");
 }
+
+// 桥这类可通行的可破坏物：单位在 (x, y) 处站到哪个高度。
+void WalkableSurfacesTakeTheHighestStandableFace() {
+    auto hidden = Square(100, 500); hidden.visibleInStand = false;
+    auto unselectable = Square(100, 400); unselectable.selectionFlags = 4;
+    const std::vector<ModelSurfaceSource> bridge{{0, Model({Square(100, 20), Square(100, -40), hidden, unselectable}), {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}}};
+    ModelSurfaceLimits limits; limits.skipUnselectable = true;
+    auto built = ModelSurfaceIndex::Build(bridge, limits);
+    Require(built.Succeeded() && built.value->TriangleCount() == 4, "隐藏的和不可选的几何体不能站");
+    Require(ModelSurfaceIndex::Build(bridge).value->TriangleCount() == 6, "其他用途照旧收不可选的几何体");
+    const auto model = std::make_shared<const ModelSurfaceIndex>(std::move(*built.value));
+    const auto place = [&](std::array<float, 3> position, std::array<float, 3> scale = {1, 1, 1}, float angle = 0) {
+        ModelInstanceRequest request; request.position = position; request.scale = scale; request.angle = angle;
+        return WalkablePlacement{model, ModelInstanceTransform(request)};
+    };
+    const auto near = [](std::optional<float> height, double expected) { return height && std::abs(*height - expected) < 0.01; };
+    const float quarter = std::numbers::pi_v<float> / 2;
+    // 第二个横着放、X 方向放大 3 倍、高度放大 2 倍，转 90° 以后沿 Y 伸长；第三个叠在第一个上方。
+    const auto surfaces = WalkableSurfaces::Build({place({0, 0, 100}), place({1000, 0, 50}, {3, 1, 2}, quarter), place({50, 0, 300}, {0.5f, 0.5f, 1})});
+    Require(surfaces && surfaces->Count() == 3, "三座桥");
+    Require(near(surfaces->Sample(-60, 10), 120), "桥面高度 = 摆放高度 + 模型里的高度，不取下层的面");
+    Require(near(surfaces->Sample(50, 10), 320), "两座桥重叠处站在高的那座");
+    Require(near(surfaces->Sample(1000, 290), 90) && near(surfaces->Sample(1090, 0), 90), "旋转和缩放以后的范围");
+    Require(!surfaces->Sample(1000, 310) && !surfaces->Sample(1110, 0) && !surfaces->Sample(500, 0), "桥外没有表面");
+    // 游戏只从 z = 2560 往下找到 -2560：更高的桥面不算，落到下面那层。
+    const auto high = WalkableSurfaces::Build({place({0, 0, 2570})});
+    Require(near(high->Sample(0, 0), 2530), "超过 2560 的面不算");
+    Require(!WalkableSurfaces::Build({place({0, 0, 2700})})->Sample(0, 0) && !WalkableSurfaces::Build({place({0, 0, -2700})})->Sample(0, 0),
+        "整座桥都在范围外时没有表面");
+    Require(!WalkableSurfaces::Build({}) && !WalkableSurfaces::Build({{nullptr, {}}, place({0, 0, 0}, {0, 0, 0})}), "没有能站的面时为空");
+    // 很多桥：和逐个取最高的结果一致。
+    std::vector<WalkablePlacement> many;
+    for (int i = 0; i < 60; ++i) many.push_back(place({static_cast<float>(i * 37 % 900), static_cast<float>(i * 53 % 700), static_cast<float>(i * 29 % 400)},
+        {0.3f + 0.05f * static_cast<float>(i % 9), 0.6f, 1}, 0.2f * static_cast<float>(i)));
+    const auto all = WalkableSurfaces::Build(many);
+    for (int i = 0; i < 400; ++i) {
+        const double x = i * 71 % 1100 - 100, y = i * 97 % 900 - 100;
+        std::optional<float> expected;
+        for (const auto& one : many)
+            if (const auto height = WalkableSurfaces::Build({one})->Sample(x, y); height && (!expected || *height > *expected)) expected = height;
+        const auto actual = all->Sample(x, y);
+        Require(actual.has_value() == expected.has_value() && (!actual || std::abs(*actual - *expected) < 0.01), "很多桥时与逐个查的结果一致");
+    }
+}
 } // namespace
 
 int main() {
@@ -111,6 +156,7 @@ int main() {
         SlopeNormalAndTransform();
         ManyTrianglesMatchBruteForce();
         TriangleBudgetSkipsWholePlacements();
+        WalkableSurfacesTakeTheHighestStandableFace();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

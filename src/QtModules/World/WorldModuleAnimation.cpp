@@ -1390,7 +1390,55 @@ Result<WorldModelDiagnosticsCapture> WorldModule::CaptureModelDiagnosticsView() 
 }
 
 WorldPlacementGround WorldModule::PlacementGround() const {
-    return {terrain_.get(), waterSurfaceOffset_, deepWaterLevel_, surfaceMaterials_, flyers_};
+    return {terrain_.get(), waterSurfaceOffset_, deepWaterLevel_, surfaceMaterials_, groundObjects_.Flyers(flyers_), groundObjects_.Surfaces()};
+}
+WorldGroundWork WorldModule::PlacementGroundWork() const {
+    return {groundObjects_, PlacementGround(), terrain_, flyers_};
+}
+bool WorldModule::PlacementsNeedReground(std::span<const Render::ModelInstanceRequest> requests) const {
+    const auto ground = PlacementGround();
+    return std::any_of(requests.begin(), requests.end(), [&ground](const Render::ModelInstanceRequest& request) {
+        if (request.groundTilt) {
+            const auto tilt = WorldPlacementTilt(request, ground);
+            for (std::size_t i = 0; i < tilt.size(); ++i) if (std::abs(tilt[i] - request.tilt[i]) > 0.005f) return true;
+        }
+        if (request.groundAnchor == Render::ModelGroundAnchor::Stored) return false;
+        auto raw = request.position;
+        if (request.selection && request.selection->heightPreviewApproximate) raw[2] -= request.selection->flyHeightOffset;
+        return std::abs(WorldPlacementDisplayPosition(request, raw, ground)[2] - request.position[2]) > 0.5f;
+    });
+}
+void WorldModule::SyncGroundObjects(std::vector<Render::ModelInstanceRequest>& requests) {
+    if (groundObjects_.Update(requests)) (void)RegroundPlacements(requests, PlacementGround());
+    if (groundObjects_.Incomplete()) LoadGroundObjects(requests);
+}
+// 新放的桥或树用到还没读过的模型、路径贴图。读完再看有没有单位的高度因此变了，变了才重新准备模型。
+void WorldModule::LoadGroundObjects(std::span<const Render::ModelInstanceRequest> requests) {
+    if (groundObjectsWorker_ || modelWorker_) return; // 整图加载会一并读；补读结束时仍有缺的再来一次
+    auto sources = CaptureWorldTerrainSources(project_);
+    if (!sources.Succeeded()) return;
+    auto objects = std::make_shared<WorldGroundObjects>(groundObjects_);
+    std::vector<Render::ModelInstanceRequest> pending;
+    std::copy_if(requests.begin(), requests.end(), std::back_inserter(pending), [](const auto& request) { return request.groundObject != nullptr; });
+    auto* worker = QThread::create([objects, pending = std::move(pending), sources = std::move(*sources.value), verified = VerifiedTerrainReader()] {
+        try {
+            const auto reader = OpenWorldResourceReader(sources, verified.get());
+            if (reader.Succeeded()) objects->Load(pending, (*reader.value)->Resolver());
+        } catch (const std::exception&) {} // 读不到就保持按地面显示
+    });
+    groundObjectsWorker_ = worker;
+    connect(worker, &QThread::finished, this, [this, objects, serial = groundObjectsSerial_] {
+        groundObjectsWorker_ = nullptr;
+        if (!page_ || serial != groundObjectsSerial_ || modelWorker_) return;
+        // 增量编辑先登记、后换画面：以登记的最新一份为准。
+        const auto& current = stagedInstanceRegistry_ ? stagedRequests_ : requests_;
+        groundObjects_ = std::move(*objects);
+        (void)groundObjects_.Update(current);
+        if (groundObjects_.Incomplete()) LoadGroundObjects(current);
+        if (scene_ && PlacementsNeedReground(current)) StartModels(generation_);
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start(QThread::LowPriority);
 }
 std::shared_ptr<const WorldResourceReader> WorldModule::VerifiedTerrainReader() const {
     if (!terrainCache_ || !terrainCache_->reader) return nullptr;
@@ -1469,9 +1517,12 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
         std::optional<WorldPathingHelperPrepared> helpers;
         std::optional<WorldCliffLayerFrame> cliffLayer;
         ModelVariantFallbacks variants;
+        WorldGroundWork ground;
+        std::shared_ptr<const Services::WorldInstanceRegistry> registry;
     };
     StartNearbyModels(generation, *placed, *sources.value, worldView);
     auto work=std::make_shared<Work>();
+    work->ground=PlacementGroundWork();
     auto* worker=QThread::create([work,sources=std::move(*sources.value),placed,cliffs,revision,epoch,worldView,particles,registry,
         firstParticleBudget, presentationVersion, helperIdentity = std::move(*helperIdentity.value), helperCache, cliffLayer,
         verified = VerifiedTerrainReader()] {
@@ -1485,6 +1536,10 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             phase.reset(); phase.emplace("world-models-variant-fallbacks");
             ResolveModelVariantFallbacks(*placed, work->source->Resolver(), work->variants);
             (void)ApplyModelVariantFallbacks(*placed, work->variants);
+            phase.reset(); phase.emplace("world-models-ground-objects");
+            work->ground.Apply(placed->requests, work->source->Resolver());
+            // 登记表是读资源之前建的：换上改用的模型和新的高度，之后的增量编辑才和画面对得上。
+            if (registry) work->registry=registry->WithModels(placed->requests);
             phase.reset(); phase.emplace("world-models-pathing-helpers");
             Services::PlacementPresentationContext helperContext{presentationVersion, helperIdentity,
                 WorldPathingHelperResourceReader(work->source)};
@@ -1541,8 +1596,8 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
     });
     modelWorker_=worker;
     RecordModelLoad("preparing-animated");
-    connect(worker,&QThread::finished,this,[this,work,placed,generation,cliffs,revision,mapKey,registry,revisionGate,selectionSources,
-        catalogRevision = presentationVersion.catalogRevision, cliffLayer] {
+    connect(worker,&QThread::finished,this,[this,work,placed,generation,cliffs,revision,mapKey,revisionGate,selectionSources,
+        groundSerial = groundObjectsSerial_, catalogRevision = presentationVersion.catalogRevision, cliffLayer] {
         QtCommon::DiagnosticTimingScope installTiming("world-models-install");
         modelWorker_=nullptr;
         for (const auto& [variant, target] : work->variants) modelVariants_.insert_or_assign(variant, target);
@@ -1596,6 +1651,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
         }
         nearby_.Clear();
         scene_=animation_->Picking(); requests_=placed->requests; placementIds_=placed->ids;
+        if (groundSerial == groundObjectsSerial_) groundObjects_ = std::move(work->ground.objects);
         SyncScatterScene();
         RecordModelLoad("prepared-animated");
         unresolvedPlacements_ = placed->unresolvedRows;
@@ -1620,7 +1676,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             SyncEditorHelperArt();
         }
         stagedPresentations_ = placed->presentations;
-        instanceRegistry_ = registry; stagedInstanceRegistry_ = registry;
+        instanceRegistry_ = work->registry; stagedInstanceRegistry_ = work->registry;
         stagedRequests_ = requests_; stagedPlacementIds_ = placementIds_;
         instanceRevisionGate_ = revisionGate; allowedInstanceEditRevision_ = revision;
         if (selectionPresenter_) {
@@ -1643,7 +1699,7 @@ void WorldModule::StartNearbyModels(std::uint64_t generation, const WorldPlaceme
     if (nearbyWorker_ || viewport_->HasAnimationScene() || viewport_->HasModelInstances()) return;
     const auto rows = NearbyPlacements(placed.requests, view.camera.targetX, view.camera.targetY);
     if (rows.empty()) return;
-    NearbyModelsRequest request; request.cliffs = cliffs_; request.camera = Render::AnimationWorldCamera(view.camera);
+    NearbyModelsRequest request; request.ground = PlacementGroundWork(); request.cliffs = cliffs_; request.camera = Render::AnimationWorldCamera(view.camera);
     request.session = {Render::NextAnimationSerial(), project_.mapEdits_ ? project_.mapEdits_->Revision() : 0, sources.archiveSha};
     request.models.reserve(rows.size()); request.ids.reserve(rows.size());
     for (const auto row : rows) { request.models.push_back(placed.requests[row]); request.ids.push_back(placed.ids[row]); }

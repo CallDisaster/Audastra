@@ -126,6 +126,29 @@ void PreparedDifferencesRemainOwnedAndCoalesced() {
     MapDataEditSession otherEdits(document); const auto other = Create(document,otherEdits);
     Require(!other->DeltaTo(*first.registry).Succeeded(),"prepared difference cannot authorize another edit session");
 }
+// 后台读完资源后换上的模型描述：之后的增量只改真正编辑过的实例，不把改用的模型当成新的变化。
+void RefreshedModelsKeepIdentityAndDifferences() {
+    const auto document = Source(); MapDataEditSession edits(document); const auto initial = Create(document,edits);
+    const auto resolved = [](std::vector<Render::ModelInstanceRequest> requests) {
+        for (auto& request : requests) { request.modelPath = "Resolved.mdx"; request.position[2] += 5; }
+        return requests;
+    };
+    const auto capture = Capture(document);
+    const auto refreshed = initial->WithModels(resolved(capture.first));
+    Require(refreshed && !initial->WithModels(std::span(capture.first).first(1)), "the row count must match the captured rows");
+    const auto unit = MakePlacementId(PlacementFile::Units,0,document.Units()->units[0]);
+    Require(refreshed->Find(unit) == initial->Find(unit) && refreshed->CapturedSpecs().size() == initial->CapturedSpecs().size(),
+        "refreshing models keeps every identity");
+    Require(refreshed->CapturedSpecs()[0].model.modelPath == "Resolved.mdx" && initial->CapturedSpecs()[0].model.modelPath == "Fixture.mdx",
+        "the earlier snapshot stays as it was");
+    const PlacementMove move{unit,{20,30,40},{}};
+    Require(MovePlacements(edits,std::span(&move,1)).Succeeded(),"move one unit after the refresh");
+    const auto after = edits.Snapshot(); const auto moved = Capture(after);
+    const auto change = refreshed->Prepare(edits.LastAppliedEdit(),refreshed->Binding(),refreshed->Binding().mapRevision + 1,after,
+        resolved(moved.first),moved.second);
+    Require(change.Succeeded() && change.value->delta.edits.size() == 1 && change.value->delta.additions.empty() && change.value->delta.removals.empty(),
+        "only the moved unit changes, no model is replaced");
+}
 void TailAndReorderedCapturesKeepExactDifferences() {
     const auto document = Source(); MapDataEditSession edits(document);
     const auto capture = [](const MapDocument& source) {
@@ -203,7 +226,7 @@ void TailAndReorderedCapturesKeepExactDifferences() {
 }
 }
 int main() {
-    try { DeleteMoveCopyAndReplayKeepExactIdentities(); ReusedCreationNumbersAndUntrustedTablesCannotReuseIdentity(); PreparedDifferencesRemainOwnedAndCoalesced(); TailAndReorderedCapturesKeepExactDifferences(); }
+    try { DeleteMoveCopyAndReplayKeepExactIdentities(); ReusedCreationNumbersAndUntrustedTablesCannotReuseIdentity(); PreparedDifferencesRemainOwnedAndCoalesced(); RefreshedModelsKeepIdentityAndDifferences(); TailAndReorderedCapturesKeepExactDifferences(); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "world instance registry tests passed\n"; return 0;
 }

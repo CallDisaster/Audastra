@@ -46,17 +46,20 @@ Result<ModelSurfaceIndex> ModelSurfaceIndex::Build(std::span<const ModelSurfaceS
     index.bounds_ = EmptyBounds();
     std::size_t skipped = 0;
     std::vector<Diagnostic> warnings;
+    const auto usable = [&limits](const MdxGeoset& geoset) {
+        return geoset.visibleInStand && !(limits.skipUnselectable && (geoset.selectionFlags & 4u));
+    };
     for (const auto& source : sources) {
         if (!source.model) continue;
         std::uint64_t triangles = 0;
         for (const auto& geoset : source.model->geosets)
-            if (geoset.visibleInStand) triangles += geoset.indices.size() / 3;
+            if (usable(geoset)) triangles += geoset.indices.size() / 3;
         if (triangles == 0) continue;
         if (index.triangles_.size() + triangles > limits.maxTriangles) { ++skipped; continue; }
         const auto& m = source.transform;
         if (!std::all_of(m.begin(), m.end(), [](float value) { return std::isfinite(value); })) { ++skipped; continue; }
         for (const auto& geoset : source.model->geosets) {
-            if (!geoset.visibleInStand) continue;
+            if (!usable(geoset)) continue;
             const auto vertexCount = geoset.positions.size();
             for (std::size_t i = 0; i + 2 < geoset.indices.size(); i += 3) {
                 Triangle triangle; triangle.source = source.source;

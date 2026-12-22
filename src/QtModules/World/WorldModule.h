@@ -27,6 +27,7 @@
 #include "WorldAnimationDiagnostics.h"
 #include "WorldGeosetLimitMarks.h"
 #include "WorldPlacementModels.h"
+#include "WorldGroundObjects.h"
 #include "WorldPlacementPending.h"
 #include "WorldNearbyModels.h"
 #include "WorldPointLightPanel.h"
@@ -281,6 +282,11 @@ private:
     [[nodiscard]] Services::WorldSelectionVersion PlacementPresentationVersion() const;
     // 单位和物品落地用的当前显示地形与水面事实；返回值借用 terrain_，只在本次调用内使用。
     [[nodiscard]] WorldPlacementGround PlacementGround() const;
+    [[nodiscard]] WorldGroundWork PlacementGroundWork() const; // 同一份事实，交给后台线程读桥和树的资源后重新落地
+    // 主线程增量捕获之后调用：桥或树变了就按已读的资源重算全部单位的高度；有还没读过的资源时后台补读。
+    void SyncGroundObjects(std::vector<Render::ModelInstanceRequest>& requests);
+    void LoadGroundObjects(std::span<const Render::ModelInstanceRequest> requests);
+    [[nodiscard]] bool PlacementsNeedReground(std::span<const Render::ModelInstanceRequest> requests) const;
     // 当前地形缓存里已完整校验、仍持有租约的读取器（连同缓存一起保活），供后台任务免散列打开新读取器。
     [[nodiscard]] std::shared_ptr<const WorldResourceReader> VerifiedTerrainReader() const;
     void RefreshMapEdits();
@@ -714,6 +720,9 @@ private:
     bool cliffsInLayer_ = false; // 当前动画主场景不含悬崖，悬崖由独立层显示
     std::shared_ptr<const WorldPathingHelperCache> pathingHelperCache_;
     ModelVariantFallbacks modelVariants_; // 后台按实际来源判定；主线程增量捕获复用，换图/重读时清空。
+    WorldGroundObjects groundObjects_;     // 桥面与抬高飞行单位的树；同样换图/重读时清空
+    QThread* groundObjectsWorker_ = nullptr;
+    std::uint64_t groundObjectsSerial_ = 0; // 清空后，还在读的旧结果作废
     std::shared_ptr<const WorldPathingHelperPrepared> pathingHelperPresentation_; // accepted来源/占地原因保活，未验项不丢。
     std::vector<std::uint8_t> pathingHelperRequests_; // 与accepted requests平行，服务实际确认的辅助分类。
     std::vector<WorldPlacementPresentationCandidate> stagedPresentations_, clipboardPresentations_;

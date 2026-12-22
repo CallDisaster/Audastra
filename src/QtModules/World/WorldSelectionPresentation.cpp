@@ -157,7 +157,8 @@ Result<WorldSelectionCircleAssets> LoadWorldSelectionCircleAssets(Render::Animat
 
 Result<WorldSelectionCircleFrame> BuildWorldSelectionCircleFrame(const WorldSelectionCircleAssets& assets,
     std::span<const Render::ModelInstanceRequest> requests, const MapData::TerrainGridSnapshot* terrain,
-    std::uint64_t contentVersion, const std::function<std::optional<float>(double, double)>& waterHeight) {
+    std::uint64_t contentVersion, const std::function<std::optional<float>(double, double)>& waterHeight,
+    const MapData::GroundSurface* surfaces) {
     using Output = Result<WorldSelectionCircleFrame>;
     if (!assets.scene || assets.bands.empty() || !contentVersion || !std::isfinite(assets.scaleFactor) || assets.scaleFactor <= 0 ||
         !std::isfinite(assets.baseHeight) || std::abs(assets.baseHeight) > 1000000 ||
@@ -200,13 +201,17 @@ Result<WorldSelectionCircleFrame> BuildWorldSelectionCircleFrame(const WorldSele
         float rawZ = request.position[2] - (selection.heightPreviewApproximate ? selection.flyHeightOffset : 0);
         // doo原Z可以低于当前显示地表。圈采用采样地面作近似锚点，保留更高的原Z及selZ，绝不写回地图。
         // 飞行单位在悬崖附近会提前升高，圈仍画在它正下方的地面上。
-        if (center) rawZ = request.unitGround && request.unitGround->flying ? *center : std::max(rawZ, *center);
+        const bool flying = request.unitGround && request.unitGround->flying;
+        if (center) rawZ = flying ? *center : std::max(rawZ, *center);
+        auto bridge = surfaces && !flying ? surfaces->Sample(x, y) : std::nullopt;
+        if (bridge && center && *bridge <= *center) bridge.reset();
         bool onWater = false;
         if (selection.circleOnWater) {
             if (waterHeight) {
                 if (auto water = waterHeight(x, y); water && std::isfinite(*water) && *water >= rawZ) { rawZ = *water; onWater = true; }
             } else ++output.waterSemanticsPending;
         }
+        if (onWater) bridge.reset();
         const float z = rawZ + selection.circleHeight + assets.baseHeight;
         if (!std::isfinite(z)) return Output::Failure("World.Selection", "WORLD_SELECTION_FRAME_INVALID", "选取圈最终高度无效。");
         const auto firstGroup = static_cast<std::uint32_t>(frame->groups.size()), firstAlpha = static_cast<std::uint32_t>(frame->alphas.size());
@@ -214,8 +219,9 @@ Result<WorldSelectionCircleFrame> BuildWorldSelectionCircleFrame(const WorldSele
             {assets.tint[0],assets.tint[1],assets.tint[2]}},firstGroup,firstAlpha});
         constexpr std::array<std::array<float,2>,4> corners{{{-0.5f,-0.5f}, {0.5f,-0.5f}, {-0.5f,0.5f}, {0.5f,0.5f}}};
         for (const auto& corner : corners) {
-            const auto ground = terrain && !onWater ? Render::SampleTerrainHeight(*terrain, x + corner[0] * entry.size, y + corner[1] * entry.size) : std::nullopt;
-            const float lift = ground && center ? *ground - *center : 0;
+            const double cornerX = x + corner[0] * entry.size, cornerY = y + corner[1] * entry.size;
+            const auto ground = terrain && !onWater ? Render::SampleTerrainHeight(*terrain, cornerX, cornerY) : std::nullopt;
+            const float lift = bridge ? surfaces->Sample(cornerX, cornerY).value_or(*bridge) - *bridge : ground && center ? *ground - *center : 0;
             if (!std::isfinite(lift) || std::abs(lift) > 10000000)
                 return Output::Failure("World.Selection", "WORLD_SELECTION_FRAME_INVALID", "选取圈地表采样高度无效。");
             frame->groups.push_back({{1,0,0,0,1,0,0,0,1,0,0,lift}});

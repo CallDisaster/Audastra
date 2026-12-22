@@ -205,6 +205,19 @@ public:
             && std::isfinite(limits.radius)) shape.tilt = limits;
         return shape;
     }
+    // 可破坏物怎样改变单位的高度；不改变时为空。
+    std::shared_ptr<const Render::ModelGroundObject> GroundObject() const {
+        const auto [entry, added] = groundObjects_.try_emplace(rawcode_);
+        if (!added) return entry->second;
+        Render::ModelGroundObject object;
+        object.walkable = Value({"walkable", "bwal"}, 0) != 0;
+        if (const auto height = static_cast<float>(Value({"flyh", "bflh"}, 0)); std::isfinite(height) && height > 0) {
+            const auto texture = Text({"pathtex", "bptx"});
+            if (!Blank(texture)) { object.flyOver = height; object.pathTexture = *texture; }
+        }
+        if (object.walkable || object.flyOver > 0) entry->second = std::make_shared<const Render::ModelGroundObject>(std::move(object));
+        return entry->second;
+    }
     double Value(std::initializer_list<std::string_view> ids, double fallback) const { return Number(Text(ids)).value_or(fallback); }
     // 原版目录里有标了冰封王座版本的单位用这个模型：游戏自带它的 _V1 文件。模型路径为 MdxModelFile 的结果。
     bool StockExpansionModel(std::string_view modelFile) const {
@@ -383,6 +396,7 @@ private:
     std::string rawcode_;
     mutable std::map<std::pair<ObjectType, std::string>, std::shared_ptr<const Services::PlacementPresentationFields>> presentations_;
     mutable std::map<std::pair<ObjectType, std::string>, PlacedShape> shapes_;
+    mutable std::map<std::string, std::shared_ptr<const Render::ModelGroundObject>> groundObjects_; // 可破坏物 rawcode
     mutable std::optional<std::set<std::string>> stockExpansionModels_; // 小写模型文件名，用到时才从原版目录收集
     mutable std::map<std::pair<ObjectType, std::string>, bool> helpers_; // 当前只读capture一次分类，不逐实例重算SHA。
 };
@@ -477,7 +491,7 @@ std::array<float, 3> WorldPlacementDisplayPosition(const Render::ModelInstanceRe
     auto result = rawPosition;
     if (request.groundAnchor != ModelGroundAnchor::Stored && ground.terrain)
         if (auto height = MapData::UnitGroundHeight(request.unitGround.value_or(MapData::UnitGroundRule{}), *ground.terrain,
-                ground.flyers.get(), rawPosition[0], rawPosition[1], request.angle); height && std::isfinite(*height)) {
+                ground.flyers.get(), rawPosition[0], rawPosition[1], request.angle, ground.surfaces.get()); height && std::isfinite(*height)) {
             if (request.groundAnchor == ModelGroundAnchor::GroundOrWater || request.groundAnchor == ModelGroundAnchor::GroundOrDeepWater)
                 if (const auto water = WorldPlacementWaterSurface(ground, rawPosition[0], rawPosition[1],
                         request.groundAnchor == ModelGroundAnchor::GroundOrDeepWater); water && *water > *height)
@@ -495,9 +509,27 @@ std::array<float, 3> WorldPlacementTilt(const Render::ModelInstanceRequest& requ
         [&](double x, double y) -> std::optional<float> {
             if (!ground.terrain) return std::nullopt;
             if (!request.unitGround) return MapData::SampleGroundHeight(*ground.terrain, x, y);
-            if (request.unitGround->flying && ground.flyers) return ground.flyers->Sample(x, y);
-            return MapData::SampleTileGroundHeight(*ground.terrain, x, y);
+            const auto height = request.unitGround->flying && ground.flyers ? std::optional(ground.flyers->Sample(x, y))
+                : MapData::SampleTileGroundHeight(*ground.terrain, x, y);
+            if (const auto surface = height && ground.surfaces ? ground.surfaces->Sample(x, y) : std::nullopt; surface && *surface > *height)
+                return surface;
+            return height;
         });
+}
+
+std::size_t RegroundPlacements(std::span<Render::ModelInstanceRequest> requests, const WorldPlacementGround& ground) {
+    std::size_t changed = 0;
+    if (!ground.terrain) return changed;
+    for (auto& request : requests) {
+        if (request.groundAnchor == Render::ModelGroundAnchor::Stored) continue;
+        auto raw = request.position;
+        if (request.selection && request.selection->heightPreviewApproximate) raw[2] -= request.selection->flyHeightOffset;
+        const auto position = WorldPlacementDisplayPosition(request, raw, ground);
+        const auto tilt = WorldPlacementTilt(request, ground);
+        if (position == request.position && tilt == request.tilt) continue;
+        request.position = position; request.tilt = tilt; ++changed;
+    }
+    return changed;
 }
 
 namespace {
@@ -537,6 +569,7 @@ std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields
             request.replaceableTexture = std::move(*texture);
         }
         request.tint = fields.Tint({"colorr", "bvcr"}, {"colorg", "bvcg"}, {"colorb", "bvcb"});
+        request.groundObject = fields.GroundObject();
         // 编辑辅助采用真实来源平面尺寸，原版缩放/锚点未取证；不改持久PlacementTransform。
         if (helper) { request.scale = {1, 1, 1}; request.tint = {1, 1, 1}; request.replaceableTexture.clear(); }
     } else if (doodad) request.tint = fields.DoodadTint(variation);

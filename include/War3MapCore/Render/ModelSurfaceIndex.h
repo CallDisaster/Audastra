@@ -22,6 +22,7 @@ struct ModelSurfaceSource {
 struct ModelSurfaceLimits {
     // 三角形总数上限；超出的摆放整块跳过并在警告里计数，已收进的照常可用。
     std::uint64_t maxTriangles = 8'000'000;
+    bool skipUnselectable = false; // 跳过选择标志带 4 的几何体：游戏的射线检测不碰它们
 };
 
 struct ModelSurfaceHit {

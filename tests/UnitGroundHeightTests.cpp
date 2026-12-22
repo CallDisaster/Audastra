@@ -6,9 +6,11 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 using namespace War3Map::MapData;
 
@@ -107,6 +109,91 @@ void TestFlyerMap() {
         "地形不完整或规则超出范围");
 }
 
+// 桥面：x 在 [low, high] 之内才有，高度固定。
+struct Deck final : GroundSurface {
+    double low = 0, high = 0; float z = 0;
+    Deck(double from, double to, float height) : low(from), high(to), z(height) {}
+    std::optional<float> Sample(double x, double) const override { return x >= low && x <= high ? std::optional(z) : std::nullopt; }
+};
+
+void TestSurfaces() {
+    const auto flat = Grid(16, [](double, double) { return 0.0f; });
+    const Deck deck(-100, 100, 200), sunk(-100, 100, -50);
+    const auto at = [&](UnitGroundRule rule, double x, const GroundSurface& surface) { return UnitGroundHeight(rule, flat, nullptr, x, 0, 0, &surface); };
+    Near(at({}, 0, deck), 200, "站在桥面上");
+    Near(at({}, 150, deck), 0, "桥外还是地面");
+    Near(at({}, 0, sunk), 0, "桥面低于地面时取地面");
+    Near(at({6, 50}, 0, deck), 200, "点数超出范围时取中心，也看桥面");
+    // 每个取样点各自取高者：两点一前一后，前面那点已经离开桥面。
+    Near(at({2, 60}, 60, Deck(-100, 100, 150)), 75, "一半在桥上");
+    Near(at({4, 60, true}, 130, deck), 200, "建筑取最高的一点");
+    // 桥外的点低三倍半径以上：不算，仍按桥面。
+    Near(at({2, 60}, 60, Deck(-100, 100, 400)), 400, "桥外悬空的点不算");
+    // 飞行单位不看桥面，看飞行高度图；没有高度图时按地面。
+    const auto map = FlyerHeightMap::Build(flat, std::nullopt, {6, 3});
+    Near(UnitGroundHeight({1, 50, false, true}, flat, map.get(), 0, 0, 0, &deck), 0, "飞行单位不站在桥面上");
+    Near(UnitGroundHeight({1, 50, false, true}, flat, nullptr, 0, 0, 0, &deck), 0, "没有高度图的飞行单位也不看桥面");
+    Require(!UnitGroundHeight({}, flat, nullptr, 9000, 0, 0, &deck), "地图外没有地面");
+}
+
+// 逐格照规则写的参照：小格取最近顶点（障碍处至少是地面加高度），窗口取最高，再按大格取平均。
+std::vector<double> ReferenceFlyerCells(const TerrainGridSnapshot& grid, std::optional<float> water, FlyerMapRules rules,
+    const std::vector<FlyerObstacle>& obstacles) {
+    const int columns = static_cast<int>(grid.header.width), rows = static_cast<int>(grid.header.height);
+    const int cellsX = (columns - 1) * 4, cellsY = (rows - 1) * 4, radius = static_cast<int>(rules.maximizeRadius), block = 1 << rules.smoothLevels;
+    const double west = grid.vertices.front().position[0], south = grid.vertices.front().position[1];
+    std::vector<double> fine(static_cast<std::size_t>(cellsX) * cellsY), wide(fine.size());
+    const auto at = [&](std::vector<double>& values, int x, int y) -> double& { return values[static_cast<std::size_t>(y) * cellsX + x]; };
+    for (int y = 0; y < cellsY; ++y) for (int x = 0; x < cellsX; ++x) {
+        const auto& vertex = grid.vertices[static_cast<std::size_t>((y + 2) / 4) * columns + (x + 2) / 4];
+        double value = vertex.position[2];
+        if (water && vertex.HasWater()) value = std::max<double>(value, vertex.waterBaseHeight + *water);
+        for (const auto& item : obstacles)
+            if (x >= std::trunc((item.minX - west) / 32) && x <= std::trunc((item.maxX - west) / 32)
+                && y >= std::trunc((item.minY - south) / 32) && y <= std::trunc((item.maxY - south) / 32))
+                value = std::max<double>(value, vertex.position[2] + item.height);
+        at(fine, x, y) = value;
+    }
+    for (int y = 0; y < cellsY; ++y) for (int x = 0; x < cellsX; ++x) {
+        double value = -std::numeric_limits<double>::infinity();
+        for (int j = std::max(0, y - radius); j <= std::min(cellsY - 1, y + radius); ++j)
+            for (int i = std::max(0, x - radius); i <= std::min(cellsX - 1, x + radius); ++i) value = std::max(value, at(fine, i, j));
+        at(wide, x, y) = value;
+    }
+    std::vector<double> result;
+    for (int y = 0; y + block <= cellsY; y += block) for (int x = 0; x + block <= cellsX; x += block) {
+        double sum = 0;
+        for (int j = 0; j < block; ++j) for (int i = 0; i < block; ++i) sum += at(wide, x + i, y + j);
+        result.push_back(sum / (block * block));
+    }
+    return result;
+}
+
+void TestRaisedFlyerMap() {
+    // 起伏地面，南半边有水；障碍有普通的、贴着西南角外侧的、重叠的、整个在地图外的。
+    auto grid = Grid(12, [](double x, double y) { return static_cast<float>(40 * std::sin(x / 170) + 25 * std::cos(y / 230)); });
+    for (auto& vertex : grid.vertices) if (vertex.position[1] < 0) { vertex.textureAndFlagsRaw |= 0x40; vertex.waterBaseHeight = 20; }
+    const std::vector<FlyerObstacle> obstacles{{100, 60, 163, 123, 100}, {130, 90, 290, 122, 256}, {-790, -790, -760, -700, 90},
+        {-300, -420, -236, -356, 100}, {2000, 2000, 2064, 2064, 500}};
+    for (const auto rules : {FlyerMapRules{6, 3}, FlyerMapRules{0, 0}, FlyerMapRules{3, 1}}) {
+        const auto plain = FlyerHeightMap::Build(grid, 15.0f, rules); Require(plain != nullptr, "起伏地面的飞行高度图");
+        const auto check = [&](const FlyerHeightMap& map, const std::vector<FlyerObstacle>& expected, const std::string& what) {
+            const auto cells = ReferenceFlyerCells(grid, 15.0f, rules, expected);
+            const int block = 1 << rules.smoothLevels, width = 48 / block;
+            for (std::size_t i = 0; i < cells.size(); ++i) {
+                const double x = -768 + 32.0 * block * (static_cast<double>(i % width) + 0.5), y = -768 + 32.0 * block * (static_cast<double>(i / width) + 0.5);
+                Near(map.Sample(x, y), cells[i], what + "，第 " + std::to_string(i) + " 格");
+            }
+        };
+        check(*plain, {}, "没有障碍");
+        const auto raised = plain->Raised(obstacles);
+        check(*raised, obstacles, "有障碍");
+        check(*raised->Raised({}), {}, "去掉障碍");      // 重新给一份名单是取代，不是累加
+        check(*raised->Raised({obstacles[0]}), {obstacles[0]}, "只剩一个障碍");
+        check(*plain, {}, "原来的图不变");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -114,6 +201,8 @@ int main() {
         TestTileHeights();
         TestUnitPoints();
         TestFlyerMap();
+        TestSurfaces();
+        TestRaisedFlyerMap();
         std::cout << "UnitGroundHeight: passed\n";
         return 0;
     } catch (const std::exception& error) {

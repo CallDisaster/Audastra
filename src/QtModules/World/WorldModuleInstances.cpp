@@ -193,6 +193,7 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
         // 这里只生成候选数组，不将receipt的“未修改”声明当作SHA证明。下方原Prepare
         // 必须完整核验两个成员的前后SHA和真实谱系，失败时不会发布复用的请求。
     }
+    SyncGroundObjects(capture.requests); // 挪了桥或树时，没有编辑过的单位也要跟着换高度
     stagedInstanceTiming_.captureNs = WorldInstanceNowNs() - stagedInstanceTiming_.captureStartedNs;
     Render::AnimationInstanceSpec defaults; defaults.globalMs = 1000;
     const auto registryStarted = WorldInstanceNowNs();
@@ -399,7 +400,7 @@ void WorldModule::UpdateSelectionCircles() {
             water = [terrain = terrain_, offset = waterSurfaceOffset_](double x, double y) {
                 return WorldPlacementWaterSurface({terrain.get(), offset, std::nullopt}, x, y);
             };
-        selectionPresenter_->Show(std::move(requests), terrain_, std::move(water), std::move(ids));
+        selectionPresenter_->Show(std::move(requests), terrain_, std::move(water), std::move(ids), groundObjects_.Surfaces());
     }
 }
 } // namespace War3Map::Modules
