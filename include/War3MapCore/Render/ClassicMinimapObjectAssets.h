@@ -24,6 +24,8 @@ struct ClassicMinimapObjectAssetLimits {
     // 解析后的实例仍受界限约束；这是对象图层的输入容量，不是地图编辑器的通用上限。
     std::size_t maxPlacements = 65536;
     std::size_t maxNestedRecords = 262144;
+    // 只给实时小地图用，见 ClassicMinimapObjectLayerLimits::approximateUnreadable。
+    bool approximateUnreadableObjects = false;
 };
 
 enum class ClassicMinimapCapturedObjectState { Missing, ParsedEmpty, Parsed };

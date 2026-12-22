@@ -46,6 +46,31 @@ LevelStyle StyleOf(NotificationCardData::Level level) {
     return {"lucide/info", "#58a6ff"};
 }
 
+// 文件路径、标识符这类没有空格的长串，标签不会从中间换行，会顶出卡片右边。
+// 在分隔符后面加零宽空格（没有分隔符的隔一段加一个）：看起来不变，只是允许在那里换行。
+QString Breakable(const QString& text) {
+    constexpr int kAfterSeparator = 8;
+    constexpr int kAnywhere = 24;
+    QString output;
+    output.reserve(text.size() + text.size() / 8);
+    int run = 0;
+    for (qsizetype index = 0; index < text.size(); ++index) {
+        const auto ch = text[index].unicode();
+        output += text[index];
+        if (ch <= 0x20 || ch > 0x7e) {
+            run = 0;
+            continue;
+        }
+        ++run;
+        const bool separator = ch == '\\' || ch == '/' || ch == '_' || ch == '.' || ch == '-' || ch == ':';
+        if ((separator && run >= kAfterSeparator) || run >= kAnywhere) {
+            output += QChar(0x200b);
+            run = 0;
+        }
+    }
+    return output;
+}
+
 } // namespace
 
 // 一张卡：不抢焦点的无边框工具窗口，圆角表面加左边一条级别色。
@@ -117,10 +142,10 @@ public:
         const auto style = StyleOf(level_);
         icon_->setPixmap((style.color ? SvgIcon(QLatin1String(style.icon), QColor(QLatin1String(style.color)))
                                       : SvgIcon(QLatin1String(style.icon))).pixmap(16, 16));
-        title_->setText(data.title);
+        title_->setText(Breakable(data.title));
         count_->setText(data.count > 1 ? QStringLiteral("×%1").arg(data.count) : QString());
         count_->setVisible(data.count > 1);
-        text_->setText(data.text);
+        text_->setText(Breakable(data.text));
         text_->setVisible(!data.text.isEmpty());
         QStringList labels;
         for (const auto& action : data.actions) labels << action.label + QLatin1Char('\n') + action.command;

@@ -471,9 +471,11 @@ Result<ClassicMinimapObjectAssets> CaptureClassicMinimapObjectAssets(TerrainMini
         Charge(objectWorking, doodads.specialDoodads.capacity(), sizeof(MapData::SpecialDoodadPlacement));
         if (objectWorking > limits.maxWorkingBytes)
             Fail("CLASSIC_OBJECT_CAPTURE_BUDGET", "当前对象摆放解析峰值超过累计捕获预算。");
+        ClassicMinimapObjectLayerLimits layerLimits;
+        layerLimits.approximateUnreadable = limits.approximateUnreadableObjects;
         auto objectLayer = Take(CaptureClassicMinimapObjectLayer(doodads.doodads, source, terrain.Binding().gameRoot,
             currentTerrain->header.mainTileset, currentTerrain->header.offset,
-            {0, 0, currentTerrain->header.width - 1, currentTerrain->header.height - 1}, replacements, removals));
+            {0, 0, currentTerrain->header.width - 1, currentTerrain->header.height - 1}, replacements, removals, layerLimits));
         auto objectResultBytes = PlacementCapacity(0, units, doodads);
         Charge(objectResultBytes, objectLayer.pixels.capacity(), sizeof(ClassicMinimapObjectPixel));
         Charge(objectResultBytes, objectLayer.styles.capacity(), sizeof(ClassicMinimapObjectStyle));

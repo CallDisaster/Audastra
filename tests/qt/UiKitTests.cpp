@@ -16,6 +16,7 @@
 #include "Widgets/RoundedPopups.h"
 #include "Widgets/TablePopupAnchor.h"
 #include "Widgets/ToolPopupDismissal.h"
+#include "../../src/QtCommon/DiagnosticArea.h"
 
 #include <QApplication>
 #include <QFileInfo>
@@ -114,6 +115,8 @@ class UiKitTests final : public QObject {
 private slots:
     void problemListActionUsesSourceIdentity();
     void notificationStackStacksAndRoutesClicks();
+    void notificationLongPathsWrapInsideTheCard();
+    void diagnosticAreaNamesArePlainWords();
     void backgroundTasksCrossThreadAndIndicator();
     void loadingCardFollowsStagesAndStaysQuietWhenFast();
     void styleSheetsResolveEveryToken();
@@ -304,6 +307,49 @@ void UiKitTests::notificationStackStacksAndRoutesClicks() {
     stack.Show({});
     QVERIFY(stack.CardWindows().isEmpty());
     QTRY_VERIFY(kept.isNull());
+}
+
+void UiKitTests::notificationLongPathsWrapInsideTheCard() {
+    using War3Map::UiKit::NotificationCardData;
+    QWidget window;
+    window.resize(900, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    War3Map::UiKit::NotificationStack stack(&window);
+    stack.SetReducedMotion(true);
+    NotificationCardData card;
+    card.id = 1;
+    card.title = QStringLiteral("Fixture.Section.WithAnExtremelyLongInternalName.ThatHasNoSpaces.AtAll");
+    card.text = QStringLiteral("读不了 war3mapImported\\a_rather_long_folder_name\\another_quite_long_model_file_name.mdx 这个模型。")
+        + QString(120, QLatin1Char('x'));
+    stack.Show({card});
+    const auto windows = stack.CardWindows();
+    QCOMPARE(windows.size(), 1);
+    for (const auto* name : {"notificationTitle", "notificationText"}) {
+        auto* label = windows[0]->findChild<QLabel*>(QLatin1String(name));
+        QVERIFY(label);
+        // 按标签自己的宽度换行后，最宽的一行也不超出标签；可见文字一个不少。
+        const auto needed = label->fontMetrics().boundingRect(QRect(0, 0, label->contentsRect().width(), 10000),
+            Qt::AlignLeft | Qt::TextWordWrap, label->text());
+        QVERIFY2(needed.width() <= label->contentsRect().width(),
+            qPrintable(QStringLiteral("%1 > %2").arg(needed.width()).arg(label->contentsRect().width())));
+        QVERIFY(needed.height() > label->fontMetrics().height() * 3 / 2);
+        QCOMPARE(QString(label->text()).remove(QChar(0x200b)), QLatin1String(name) == QLatin1String("notificationTitle") ? card.title : card.text);
+    }
+}
+
+void UiKitTests::diagnosticAreaNamesArePlainWords() {
+    using War3Map::QtCommon::DiagnosticArea;
+    QCOMPARE(DiagnosticArea(QStringLiteral("ClassicMinimapObjectLayer")), QStringLiteral("小地图"));
+    QCOMPARE(DiagnosticArea(QStringLiteral("Terrain.MinimapMarkers")), QStringLiteral("小地图"));
+    QCOMPARE(DiagnosticArea(QStringLiteral("Render.WorldModels")), QStringLiteral("世界"));
+    QCOMPARE(DiagnosticArea(QStringLiteral("Trigger.Edit")), QStringLiteral("触发器"));
+    QCOMPARE(DiagnosticArea(QStringLiteral("Object.Save")), QStringLiteral("物体编辑器"));
+    QCOMPARE(DiagnosticArea(QStringLiteral("MapEdit.Save")), QStringLiteral("保存"));
+    QCOMPARE(DiagnosticArea(QStringLiteral("MapArchiveSession")), QStringLiteral("地图文件"));
+    QCOMPARE(DiagnosticArea(QStringLiteral("地图运行库")), QStringLiteral("地图运行库"));
+    QCOMPARE(DiagnosticArea(QStringLiteral("Hash")), QStringLiteral("错误"));
+    QCOMPARE(DiagnosticArea(QString()), QStringLiteral("错误"));
 }
 
 void UiKitTests::problemListActionUsesSourceIdentity() {

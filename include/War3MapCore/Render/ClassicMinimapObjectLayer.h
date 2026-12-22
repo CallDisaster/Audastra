@@ -49,6 +49,9 @@ struct ClassicMinimapObjectLayerLimits {
     std::size_t maxModelBytes = 16 * 1024 * 1024;
     std::size_t maxResourceBytes = 32 * 1024 * 1024;
     std::size_t maxOutputPixels = 1024 * 1024;
+    // 只给实时小地图用：一种物体的定义、模型、贴图或通行图读不了时，只有它用固定色（或不画）并带回
+    // CLASSIC_MINIMAP_OBJECT_APPROXIMATED 警告，其余物体照常。保存用的小地图不开：读不了就保留原图。
+    bool approximateUnreadable = false;
 };
 
 struct ClassicMinimapObjectLayerInput {

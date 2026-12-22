@@ -161,8 +161,14 @@ Result<MinimapPreview> GenerateCurrentMinimapPreview(const CurrentMinimapPreview
                                                                 Render::TerrainMinimapRangePolicy::ClassicPlayable,
                                                                 replacements, input.removals));
         checkpoint();
-        auto assets = Take(Render::CaptureClassicMinimapObjectAssets(std::move(terrain), source, *input.edits, {},
-                                                                     replacements, input.removals));
+        // 实时小地图：个别物体的模型或贴图读不了时只影响它自己，整张照常显示。
+        Render::ClassicMinimapObjectAssetLimits objectLimits;
+        objectLimits.approximateUnreadableObjects = true;
+        auto assets = Take(Render::CaptureClassicMinimapObjectAssets(std::move(terrain), source, *input.edits,
+                                                                     objectLimits, replacements, input.removals));
+        for (const auto& diagnostic : assets.ObjectLayer().diagnostics)
+            if (diagnostic.code == "CLASSIC_MINIMAP_OBJECT_APPROXIMATED")
+                warnings.push_back(diagnostic);
         checkpoint();
         const auto shared = input.edits->SharedSnapshot(); // 复用会话缓存的快照，不整份复制
         const auto& document = *shared;

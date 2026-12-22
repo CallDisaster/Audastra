@@ -22,6 +22,7 @@ namespace {
 
 constexpr char kSubsystem[] = "ClassicMinimapObjectLayer";
 constexpr std::array<std::uint8_t, 4> kFallback{0, 64, 0, 255};
+constexpr std::size_t kMaxApproximationNotes = 64;
 
 Result<ClassicMinimapObjectLayer> Fail(const char* code, const char* message) {
     return Result<ClassicMinimapObjectLayer>::Failure(kSubsystem, code, message);
@@ -57,6 +58,12 @@ std::optional<int> Integer(std::string_view value) {
 
 void AddDiagnostic(ClassicMinimapObjectLayer& output, const char* code, std::string message) {
     output.diagnostics.push_back({DiagnosticSeverity::Warning, kSubsystem, code, std::move(message), {}});
+}
+
+std::string FirstError(const std::vector<Diagnostic>& diagnostics) {
+    for (const auto& diagnostic : diagnostics)
+        if (diagnostic.severity == DiagnosticSeverity::Error) return diagnostic.code + "：" + diagnostic.message;
+    return {};
 }
 
 std::optional<ObjectData::StandardObjectEntry> FindObject(const ClassicMinimapObjectLayerInput& input,
@@ -152,14 +159,15 @@ Result<std::array<std::uint8_t, 4>> ModelColor(const ClassicMinimapObjectStyle& 
         kSubsystem, "CLASSIC_MINIMAP_OBJECT_MODEL_BUDGET", "对象模型超过读取预算。");
     CaptureDependency(*modelBytes.value, output);
     auto model = ParseMdx(modelBytes.value->bytes);
+    // 没有骨骼分组的静态模型，游戏和世界页都照常显示；取色只用材质和贴图，这两部分是完整的。
+    if (IsMdxParseFailure(model.diagnostics))
+        if (auto rigid = ParseMdxRigidStaticPreview(modelBytes.value->bytes); rigid.Succeeded() && rigid.value)
+            model = std::move(rigid);
     if (!model.Succeeded() || !model.value) {
         // 字节已按来源读到，只是解析器不能解释；无法得到原版取色，交由保存端保留原小地图。
         if (!IsMdxParseFailure(model.diagnostics)) return {std::nullopt, std::move(model.diagnostics)};
-        std::string reason;
-        for (const auto& diagnostic : model.diagnostics)
-            if (diagnostic.severity == DiagnosticSeverity::Error) { reason = diagnostic.code + "：" + diagnostic.message; break; }
         return Result<std::array<std::uint8_t, 4>>::Failure(kSubsystem, "CLASSIC_MINIMAP_OBJECT_MODEL_UNSUPPORTED",
-            "对象模型 " + style.modelPath + " 无法解析，不能确定小地图取色：" + reason);
+            "对象模型 " + style.modelPath + " 无法解析，不能确定小地图取色：" + FirstError(model.diagnostics));
     }
     std::uint64_t channels[3]{}; std::uint64_t count = 0;
     for (const auto& material : model.value->materials) for (const auto& layer : material.layers) {
@@ -235,14 +243,27 @@ Result<ClassicMinimapObjectLayer> BuildClassicMinimapObjectLayer(
     output.styles.reserve(input.placements.size());
     std::map<std::string, ClassicMinimapObjectStyle, std::less<>> styleCache;
     std::map<std::string, std::optional<Mask>, std::less<>> maskCache;
+    std::set<std::string, std::less<>> approximated;
+    // 实时小地图里一种物体读不了只影响它自己，每种记一条警告；严格模式返回 false，由调用处按失败处理。
+    const auto approximate = [&](const std::string& rawcode, const std::vector<Diagnostic>& reason) {
+        if (!limits.approximateUnreadable) return false;
+        if (approximated.size() < kMaxApproximationNotes && approximated.insert(rawcode).second)
+            AddDiagnostic(output, "CLASSIC_MINIMAP_OBJECT_APPROXIMATED",
+                "物体 " + rawcode + " 在小地图上只能近似显示：" + FirstError(reason));
+        return true;
+    };
     for (std::size_t index = 0; index < input.placements.size(); ++index) {
         const auto& placement = input.placements[index];
         ObjectData::ObjectType type = ObjectData::ObjectType::Doodad;
         bool missing = false;
         const auto entry = FindObject(input, placement.rawcode, type, missing);
-        if (!entry) return missing
-            ? Fail("CLASSIC_MINIMAP_OBJECT_MISSING", "对象rawcode在同源的装饰物、可破坏物目录及原生覆盖中均不存在，暂不能为其生成小地图。")
-            : Fail("CLASSIC_MINIMAP_OBJECT_UNKNOWN", "对象父链、类型或小地图字段有歧义，不能确定有效取色内容。");
+        if (!entry) {
+            auto failure = missing
+                ? Fail("CLASSIC_MINIMAP_OBJECT_MISSING", "对象rawcode在同源的装饰物、可破坏物目录及原生覆盖中均不存在，暂不能为其生成小地图。")
+                : Fail("CLASSIC_MINIMAP_OBJECT_UNKNOWN", "对象父链、类型或小地图字段有歧义，不能确定有效取色内容。");
+            if (!approximate(placement.rawcode, failure.diagnostics)) return failure;
+            ++output.omittedPlacements; continue;
+        }
         const auto show = Boolean(entry->Field("showinmm"));
         if (!show || !*show) { ++output.omittedPlacements; continue; }
         ClassicMinimapObjectStyle style;
@@ -251,7 +272,11 @@ Result<ClassicMinimapObjectLayer> BuildClassicMinimapObjectLayer(
         else {
         style.object = {type, placement.rawcode}; style.showInMinimap = true;
         const auto variations = std::max(1, Integer(entry->Field("numvar")).value_or(1));
-        if (placement.variation < 0) return Fail("CLASSIC_MINIMAP_OBJECT_VARIATION", "对象变体编号不能为负。");
+        if (placement.variation < 0) {
+            auto failure = Fail("CLASSIC_MINIMAP_OBJECT_VARIATION", "对象变体编号不能为负。");
+            if (!approximate(placement.rawcode, failure.diagnostics)) return failure;
+            ++output.omittedPlacements; continue;
+        }
         const auto modelField = entry->Field("file");
         if (modelField.empty()) {
             if (!input.invalidModelPath || input.invalidModelPath->empty())
@@ -271,25 +296,36 @@ Result<ClassicMinimapObjectLayer> BuildClassicMinimapObjectLayer(
         else if (!style.useMMColor) {
             bool modelColor = false;
             auto color = ModelColor(style, *input.resources, limits.maxModelBytes, output, modelColor);
-            if (!color.Succeeded() || !color.value) return {std::nullopt, std::move(color.diagnostics)};
-            style.color = *color.value;
-            style.colorSource = modelColor ? ClassicMinimapObjectColorSource::ModelTextures : ClassicMinimapObjectColorSource::FallbackDarkGreen;
+            if (color.Succeeded() && color.value) {
+                style.color = *color.value;
+                style.colorSource = modelColor ? ClassicMinimapObjectColorSource::ModelTextures : ClassicMinimapObjectColorSource::FallbackDarkGreen;
+            } else if (!approximate(placement.rawcode, color.diagnostics)) {
+                return {std::nullopt, std::move(color.diagnostics)};
+            } // 近似：沿用模型缺失时的固定色
         } else {
-            return Fail("CLASSIC_MINIMAP_OBJECT_COLOR", "对象声明useMMColor但MM颜色字段无效，不能猜测颜色。");
+            auto failure = Fail("CLASSIC_MINIMAP_OBJECT_COLOR", "对象声明useMMColor但MM颜色字段无效，不能猜测颜色。");
+            if (!approximate(placement.rawcode, failure.diagnostics)) return failure;
         }
         styleCache.emplace(styleKey, style);
         }
         output.styles.push_back(style); ++output.shownPlacements;
         if (!maskCache.contains(style.pathingTexture)) {
             auto loaded = ReadMask(style, *input.resources, limits.maxTexturePixels, output);
-            if (!loaded.Succeeded() || !loaded.value) return {std::nullopt, std::move(loaded.diagnostics)};
-            maskCache.emplace(style.pathingTexture, std::move(*loaded.value));
-            output.diagnostics.insert(output.diagnostics.end(), loaded.diagnostics.begin(), loaded.diagnostics.end());
+            if (loaded.Succeeded() && loaded.value) {
+                maskCache.emplace(style.pathingTexture, std::move(*loaded.value));
+                output.diagnostics.insert(output.diagnostics.end(), loaded.diagnostics.begin(), loaded.diagnostics.end());
+            } else {
+                if (!approximate(placement.rawcode, loaded.diagnostics)) return {std::nullopt, std::move(loaded.diagnostics)};
+                maskCache.emplace(style.pathingTexture, std::nullopt); // 近似：只画所在的一格
+            }
         }
         const auto& mask = maskCache.at(style.pathingTexture);
         const auto width = mask ? mask->width : 1u, height = mask ? mask->height : 1u;
-        if (!std::isfinite(placement.rotation) || !std::isfinite(placement.position[0]) || !std::isfinite(placement.position[1]))
-            return Fail("CLASSIC_MINIMAP_OBJECT_COORDINATE", "对象坐标或角度不是有限数。");
+        if (!std::isfinite(placement.rotation) || !std::isfinite(placement.position[0]) || !std::isfinite(placement.position[1])) {
+            auto failure = Fail("CLASSIC_MINIMAP_OBJECT_COORDINATE", "对象坐标或角度不是有限数。");
+            if (!approximate(placement.rawcode, failure.diagnostics)) return failure;
+            continue;
+        }
         constexpr auto pi = std::numbers::pi_v<double>;
         auto rotation = std::fmod(static_cast<double>(placement.rotation), pi * 2.0);
         if (rotation < 0) rotation += pi * 2.0;
@@ -297,8 +333,11 @@ Result<ClassicMinimapObjectLayer> BuildClassicMinimapObjectLayer(
         // WorldEdit 的 pathing loader 保存 top-down 源纹理。q0/q2 交换宽高，
         // q1/q3 不交换；这与模型空间角度的通常约定不同，不能换成任意角度投影。
         const auto rotatedWidth = (quadrant & 1u) ? width : height, rotatedHeight = (quadrant & 1u) ? height : width;
-        if (static_cast<std::size_t>(width) * height > limits.maxPixelsPerFootprint)
-            return Fail("CLASSIC_MINIMAP_OBJECT_FOOTPRINT_BUDGET", "对象通行覆盖超过单实例预算，不能静默漏画。");
+        if (static_cast<std::size_t>(width) * height > limits.maxPixelsPerFootprint) {
+            auto failure = Fail("CLASSIC_MINIMAP_OBJECT_FOOTPRINT_BUDGET", "对象通行覆盖超过单实例预算，不能静默漏画。");
+            if (!approximate(placement.rawcode, failure.diagnostics)) return failure;
+            continue;
+        }
         const auto sourceScale = input.highResolution ? 1u : 4u;
         const auto left = static_cast<std::int64_t>(std::trunc((placement.position[0] - input.worldOrigin[0]
             - static_cast<float>(rotatedWidth * 32) * 0.5f + (rotatedWidth % 2 == 0 ? 16.0f : 0.0f)) / 32.0f));

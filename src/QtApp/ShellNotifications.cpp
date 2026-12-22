@@ -4,6 +4,7 @@
 #include "MainWindow.h"
 
 #include "EditorPluginReliability.h"
+#include "../QtCommon/DiagnosticArea.h"
 #include "Icons/SvgIcons.h"
 #include "Widgets/NotificationStack.h"
 #include "WorldModule.h"
@@ -124,7 +125,7 @@ void MainWindow::SetupNotifications() {
             post.source = "diagnostics";
             post.key = subsystem.toStdString() + ":" + code.toStdString();
             post.level = NotificationLevel::Error;
-            post.title = (subsystem.isEmpty() ? tr("错误") : subsystem).toStdString();
+            post.title = War3Map::QtCommon::DiagnosticArea(subsystem).toStdString();
             post.text = model->index(row, 3).data().toString().toStdString();
             post.actions = {{"view.diagnostics", tr("查看错误列表").toStdString()}};
             PostNotification(post);

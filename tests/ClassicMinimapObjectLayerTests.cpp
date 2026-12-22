@@ -1,9 +1,11 @@
 #include "War3MapCore/Render/ClassicMinimapObjectLayer.h"
+#include "War3MapCore/Render/MdxModel.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <iostream>
 #include <numbers>
@@ -140,6 +142,79 @@ void UnparseableModelIsUnsupported() {
     }
 }
 
+// 只有材质、贴图和一片三角形，没有骨骼也没有分组的模型（屋顶雾气一类）；严格读法不收。
+Bytes UngroupedStaticModel() {
+    Bytes model;
+    const auto raw = [&](const void* data, std::size_t size) {
+        const auto* begin = static_cast<const std::byte*>(data); model.insert(model.end(), begin, begin + size); };
+    const auto tag = [&](std::string_view name) { raw(name.data(), 4); };
+    const auto u32 = [&](std::uint32_t value) { raw(&value, sizeof(value)); };
+    const auto f32 = [&](float value) { raw(&value, sizeof(value)); };
+    const auto zeros = [&](std::size_t count) { model.insert(model.end(), count, std::byte{0}); };
+    const auto patch = [&](std::size_t at, std::size_t size) {
+        const auto value = static_cast<std::uint32_t>(size); std::memcpy(model.data() + at, &value, sizeof(value)); };
+    tag("MDLX"); tag("VERS"); u32(4); u32(800); tag("MODL"); u32(372); zeros(372);
+    tag("MTLS"); u32(48); u32(48); u32(0); u32(0); tag("LAYS"); u32(1);
+    u32(28); u32(0); u32(0); u32(0); u32(0xFFFFFFFFu); u32(0); f32(1.0f);
+    const std::string_view texture = "Fixture\\Fog.tga";
+    tag("TEXS"); u32(268); u32(0); raw(texture.data(), texture.size()); zeros(260 - texture.size()); u32(0);
+    tag("GEOS"); const auto chunk = model.size(); u32(0); const auto geoset = model.size(); u32(0);
+    tag("VRTX"); u32(3); for (const float value : {0.f, 0.f, 0.f, 64.f, 0.f, 0.f, 0.f, 64.f, 0.f}) f32(value);
+    tag("NRMS"); u32(3); for (int i = 0; i < 3; ++i) { f32(0); f32(0); f32(1); }
+    tag("PTYP"); u32(1); u32(4); tag("PCNT"); u32(1); u32(3);
+    tag("PVTX"); u32(3); for (const std::uint16_t index : {std::uint16_t{0}, std::uint16_t{1}, std::uint16_t{2}}) raw(&index, 2);
+    tag("GNDX"); u32(3); zeros(3); tag("MTGC"); u32(0); tag("MATS"); u32(0);
+    u32(0); u32(0); u32(0); zeros(28); u32(0);
+    tag("UVAS"); u32(1); tag("UVBS"); u32(3); zeros(24);
+    patch(geoset, model.size() - geoset); patch(chunk, model.size() - geoset); return model;
+}
+Bytes SolidTexture() {
+    Bytes bytes(18); bytes[2] = std::byte{2}; bytes[12] = std::byte{2}; bytes[14] = std::byte{2};
+    bytes[16] = std::byte{24}; bytes[17] = std::byte{0x20};
+    for (int i = 0; i < 4; ++i) for (const int channel : {30, 20, 200}) bytes.push_back(static_cast<std::byte>(channel));
+    return bytes;
+}
+// 模型路径一律给同一个模型，其余路径（贴图、通行图）一律给同一份字节。
+Resources::ResourceResolver ModelResources(Bytes model, Bytes other) {
+    Resources::ResourceResolver resolver; Resources::ResourceSource source;
+    source.id = "fixture"; source.layer = Resources::ResourceLayer::MapImport; source.priority = 1;
+    source.probe = [](std::string_view name) { return Result<Resources::ResourceProbe>::Success(
+        Resources::ResourceProbe{Resources::ResourceProbeState::Found, std::string(name)}); };
+    source.read = [model = std::move(model), other = std::move(other)](std::string_view name) {
+        return Result<Bytes>::Success(name.ends_with(".MDX") ? model : other); };
+    Require(resolver.AddSource(std::move(source)).Succeeded(), "register model fixture"); return resolver;
+}
+
+void UngroupedStaticModelKeepsTextureColor() {
+    const auto model = UngroupedStaticModel();
+    const auto strict = ParseMdx(model);
+    Require(!strict.Succeeded() && strict.diagnostics.front().code == "MDX_VALUE_INVALID", "样例必须是严格读法不收的无分组模型");
+    auto catalog = Catalog(); auto resources = ModelResources(model, SolidTexture());
+    const std::vector<MapData::DoodadPlacement> placements{Placement("AUTO")};
+    const auto output = Take(BuildClassicMinimapObjectLayer(Input(catalog, resources, placements)));
+    Require(output.pixels.size() == 1 && output.pixels.front().color == std::array<std::uint8_t, 4>{200, 20, 30, 255}
+        && output.styles.front().colorSource == ClassicMinimapObjectColorSource::ModelTextures,
+        "无分组静态模型按自己的贴图取色，保存和实时小地图一样");
+}
+
+// 实时小地图：读不了的物体只影响自己，每种一条警告；严格模式照旧拒绝。
+void LivePreviewApproximatesOnlyUnreadableObjects() {
+    auto catalog = Catalog(true); auto resources = ModelResources(Text("not a model"), Bytes{std::byte{0}});
+    const std::vector<MapData::DoodadPlacement> placements{Placement("TEST"), Placement("AUTO"), Placement("AUTO"), Placement("NOPE")};
+    const auto input = Input(catalog, resources, placements);
+    Require(!BuildClassicMinimapObjectLayer(input).Succeeded(), "保存用的小地图仍拒绝读不了的物体");
+    ClassicMinimapObjectLayerLimits limits; limits.approximateUnreadable = true;
+    const auto output = Take(BuildClassicMinimapObjectLayer(input, limits));
+    Require(output.pixels.size() == 3 && output.omittedPlacements == 1, "通行图坏的画一格，模型坏的画固定色，没有定义的不画");
+    Require(output.pixels[0].color == std::array<std::uint8_t, 4>{10, 20, 30, 255}
+        && output.pixels[1].color == std::array<std::uint8_t, 4>{0, 64, 0, 255} && output.pixels[2].placementIndex == 2,
+        "能确定的颜色不受影响，读不了的用固定深绿色");
+    const auto notes = std::count_if(output.diagnostics.begin(), output.diagnostics.end(), [](const auto& diagnostic) {
+        return diagnostic.code == "CLASSIC_MINIMAP_OBJECT_APPROXIMATED" && diagnostic.severity == DiagnosticSeverity::Warning; });
+    Require(notes == 3 && std::none_of(output.diagnostics.begin(), output.diagnostics.end(),
+        [](const auto& diagnostic) { return diagnostic.severity == DiagnosticSeverity::Error; }), "每种物体一条警告，不留错误");
+}
+
 void MissingIsDistinctFromParentAndTypeFailures() {
     auto catalog = Catalog(); auto resources = Resources();
     std::vector<MapData::DoodadPlacement> placements{Placement("NOPE")};
@@ -185,6 +260,7 @@ void MissingIsDistinctFromParentAndTypeFailures() {
 
 int main() {
     try { FixedFieldsAndOrder(); FootprintQuarterTurns(); RejectBrokenAndOverBudget();
-        UnparseableModelIsUnsupported(); MissingIsDistinctFromParentAndTypeFailures(); return 0; }
+        UnparseableModelIsUnsupported(); UngroupedStaticModelKeepsTextureColor(); LivePreviewApproximatesOnlyUnreadableObjects();
+        MissingIsDistinctFromParentAndTypeFailures(); return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }
