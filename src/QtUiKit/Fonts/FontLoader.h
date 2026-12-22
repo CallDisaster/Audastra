@@ -22,6 +22,20 @@ struct FontSetup {
 // 发布与开发构建都把字体复制到程序目录下的 fonts。
 [[nodiscard]] QString DefaultFontDirectory();
 
+// 只在创建 QApplication 那一刻存在：Windows 上让 Qt 用 FreeType 画字。Qt 的 DirectWrite 路径只看系统的
+// ClearType 开关，不理会 NoSubpixelAntialias，彩边去不掉。已经指定平台（离屏测试）时不改；
+// 析构时还原环境变量，之后启动的子进程不受影响。
+class SmoothTextEngine {
+public:
+    SmoothTextEngine();
+    ~SmoothTextEngine();
+    SmoothTextEngine(const SmoothTextEngine&) = delete;
+    SmoothTextEngine& operator=(const SmoothTextEngine&) = delete;
+
+private:
+    bool applied_ = false;
+};
+
 // 与浏览器相同的文字平滑：字形按原轮廓落位，不硬对齐像素格；灰度平滑，不带红蓝彩边。
 // Qt 在 100% 缩放下默认用老式 GDI 对齐，微软雅黑的笔画会被压成 1 像素、带彩边。
 void UseSmoothText(QFont& font);

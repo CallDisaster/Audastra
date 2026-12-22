@@ -338,7 +338,7 @@ std::vector<SpecialGeometry> SpecialGeometries(Inputs& inputs, const MapData::Te
     return result;
 }
 
-void ValidateModel(std::span<const std::byte> bytes, Inputs& inputs) {
+void ValidateModel(std::span<const std::byte> bytes, const std::string& path, Inputs& inputs) {
     // 完整静态语法与原序几何分别由共享核心验证。语法解析在分配前精确预收
     // 有效存储，不以源文件大小乘经验系数替代预算，也不借Stand结果筛接收面。
     auto checked = Render::ValidateMdxTerrainReceiverStaticBudgeted(bytes,
@@ -346,7 +346,15 @@ void ValidateModel(std::span<const std::byte> bytes, Inputs& inputs) {
     if (!checked.Succeeded()) {
         if (std::any_of(checked.diagnostics.begin(), checked.diagnostics.end(), [](const auto& diagnostic) {
             return diagnostic.code == "MDX_STATIC_PARSE_UNQUALIFIED";
-        })) Fail("TERRAIN_SHADOW_RECEIVER_CONTROLLER", "悬崖模型超出已解释的静态语法域，原阴影保留。");
+        })) {
+            // 带动画、粒子等内容的悬崖模型：原版对文件里的原始面片求交，不看动画；整个文件读得通就用。
+            if (bytes.size() > std::min<std::size_t>(inputs.AvailableWorkingBytes(), 128u * 1024u * 1024u) / 8)
+                Fail("TERRAIN_SHADOW_RECEIVER_BUDGET", "悬崖模型超过解析预算（" + path + "）。");
+            const auto full = Render::ParseMdx(bytes);
+            if (full.Succeeded() && !full.value->geosets.empty()) return;
+            Fail("TERRAIN_SHADOW_RECEIVER_CONTROLLER", "悬崖模型读不出来，原阴影保留（" + path + "）。"
+                + (full.diagnostics.empty() ? std::string{} : full.diagnostics.front().message));
+        }
         throw Failure{std::move(checked.diagnostics)};
     }
 }
@@ -600,10 +608,8 @@ Result<std::shared_ptr<const TerrainShadowReceiverResources>> TerrainShadowRecei
                 // 共用查询包含固定两圈验证、九点完整分类及S高度，先收其有限工作上界。
                 state->Tick(1024, cancellation);
                 const auto value = Take(MapData::QueryNativeTerrainRamp(terrain, std::uint8_t(maximumLevel), x, y));
-                const auto index = std::size_t(y) * terrain.header.width + x;
-                if (terrain.vertices[index].IsRamp() && (value.corner == '!' || !value.belongsToRampCell))
-                    Fail("TERRAIN_SHADOW_RAMP_GEOMETRY", "孤立或未闭合的原始坡道位不能构造普通接收面，原阴影保留。");
-                state->rampVertices[index] = {value.corner, value.heightOffset};
+                // 孤立的坡道位分类后不是 R/S：不抬高，所在地格按普通地面或悬崖处理，与原版一致。
+                state->rampVertices[std::size_t(y) * terrain.header.width + x] = {value.corner, value.heightOffset};
             }
         }
         const auto rows = TableRows(inputs, "TerrainArt/CliffTypes.slk", "cliffid");
@@ -635,7 +641,7 @@ Result<std::shared_ptr<const TerrainShadowReceiverResources>> TerrainShadowRecei
             if (state->models.size() >= limits.maximumModels)
                 Fail("TERRAIN_SHADOW_RECEIVER_BUDGET", "接收面唯一模型数超过预算。");
             const auto& bytes = inputs.Read(path).bytes;
-            ValidateModel(bytes, inputs);
+            ValidateModel(bytes, path, inputs);
             auto raw = Take(Render::ReadMdxTerrainReceiverSource(bytes,
                 std::min<std::size_t>(128u * 1024u * 1024u, limits.maximumWorkingBytes - inputs.working)));
             for (const auto& geoset : raw.Geosets()) {

@@ -427,10 +427,15 @@ void GuardsAndOrdinary() {
     sampleLimits = {}; sampleLimits.maximumSampleBytes = 1; Rejected(captured->Sample(sampleLimits));
     std::stop_source stop; stop.request_stop(); Rejected(captured->Sample({}, stop.get_token()), "TERRAIN_SHADOW_RECEIVER_CANCELLED");
     fixture.Set(std::string(kOne), Model(96, false, 128, true)); fixture.Open();
-    Rejected(fixture.Capture(), "TERRAIN_SHADOW_RECEIVER_CONTROLLER");
-    fixture.Set(std::string(kOne), Model(96)); fixture.terrain.vertices[0].textureAndFlagsRaw |= 0x10;
+    // 带动画的悬崖模型用文件里的原始面片，结果与同样面片的静态模型相同。
+    const auto animated = Take(Take(fixture.Capture())->Sample()).receiverHeights;
+    fixture.Set(std::string(kOne), Model(96)); fixture.Open();
+    const auto plain = Take(Take(fixture.Capture())->Sample()).receiverHeights;
+    Require(animated == plain, "悬崖模型的动画数据不影响接收面");
+    // 孤立的坡道位不成坡，接收面不变。
+    fixture.terrain.vertices[0].textureAndFlagsRaw |= 0x10;
     fixture.Set("war3map.w3e", Take(SerializeMapTerrain(fixture.terrain))); fixture.Open();
-    Rejected(fixture.Capture(), "TERRAIN_SHADOW_RAMP_GEOMETRY");
+    Require(Take(Take(fixture.Capture())->Sample()).receiverHeights == plain, "孤立坡道位不改变接收面");
     fixture.terrain.vertices[0].textureAndFlagsRaw &= ~0x10;
     fixture.terrain.vertices[0].waterHeightAndFlagsRaw |= 0x8000;
     fixture.Set("war3map.w3e", Take(SerializeMapTerrain(fixture.terrain))); fixture.Open();

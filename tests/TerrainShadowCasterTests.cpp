@@ -175,17 +175,20 @@ void AnimatedModelsUseTheStandPose() {
     Require(Take(fixture.Run()).casterShadowBits == TriangleMask, "the pose comes from Stand, not from the first sequence in the file");
     fixture.bytes = Model({.unknownChunk = true});
     Require(Take(fixture.Run()).casterShadowBits == TriangleMask, "content that does not deform the mesh does not stop the shadow");
-    // 带动画的模型用当前动作的包围球，不用整模型的。
+    // 不止一个动作的带动画模型用当前动作的包围球，不用整模型的。
     const TerrainShadowCasterFilterInputs profile{2048,-512};
     const auto filtered = [&] {
         const TerrainShadowCasterModelInput model{"actual.mdx", fixture.bytes};
         return ProjectFilteredStaticTerrainShadowCasters(fixture.Samples(), {0,0}, std::span(&model,1), std::span(&fixture.instance,1), profile);
     };
-    fixture.bytes = Model({.animated = true, .radius = 1, .sequenceRadius = 256, .minimum = {1000,1000,0}, .maximum = {1000,1000,0},
+    fixture.bytes = Model({.animated = true, .firstSequence = "Death", .radius = 1, .sequenceRadius = 256, .minimum = {1000,1000,0}, .maximum = {1000,1000,0},
         .sequenceMinimum = {0,0,-8}, .sequenceMaximum = {128,128,8}});
     Require(Take(filtered()).casterShadowBits == TriangleMask, "an animated model is culled with the extent of its sequence");
-    fixture.bytes = Model({.animated = true, .radius = 256, .sequenceRadius = 1, .sequenceMinimum = {1000,1000,0}, .sequenceMaximum = {1000,1000,0}});
+    fixture.bytes = Model({.animated = true, .firstSequence = "Death", .radius = 256, .sequenceRadius = 1, .sequenceMinimum = {1000,1000,0}, .sequenceMaximum = {1000,1000,0}});
     Require(Take(filtered()).casterShadowBits == none, "the model extent does not replace a sequence extent that misses");
+    // 只有一个动作时用整模型的球：很多原版模型的动作球是 0。
+    fixture.bytes = Model({.animated = true, .radius = 256, .sequenceRadius = 0});
+    Require(Take(filtered()).casterShadowBits == TriangleMask, "a single-sequence model is culled with the model extent");
 }
 void VisibilityAndBrokenModels() {
     const std::vector<std::uint8_t> none(16, 0);

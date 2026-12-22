@@ -30,7 +30,8 @@ Output Reject(const char* code, std::string message) {
 
 // 共享解析模型不保留SEQS extent；仅从已经完整Parse/Compile过的同份
 // 原字节回读。重复顶层块的原版覆盖/追加语义不在本子集内，明确拒绝。
-// 原版 446900：带动画的模型用当前动作（animated，SEQS 序号）的球，没有动画的模型用整模型的球。
+// 原版 433260：默认用整模型的球，半径为 0 时用第一个动作的球；只有 UsesSequenceSphere 的模型用当前动作
+// （animated，SEQS 序号）的球。
 std::optional<Sphere> SourceSphere(std::span<const std::byte> bytes, std::optional<std::size_t> animated) {
     const auto u32 = [&](std::size_t at) { std::uint32_t value = 0; std::memcpy(&value,bytes.data()+at,4); return value; };
     const auto f32 = [&](std::size_t at) { return std::bit_cast<float>(u32(at)); };
@@ -60,6 +61,16 @@ std::optional<Sphere> SourceSphere(std::span<const std::byte> bytes, std::option
         sphere.center[axis] = static_cast<float>(static_cast<double>(sum) * 0.5);
     }
     return sphere;
+}
+
+// 原版 707D60 / 7003C0：不止一个动作，且面片透明度有轨迹或者骨骼会动，才按动作分别取球。
+// 单动作模型的动作球常常是 0，按动作取会把整个模型漏掉。
+bool UsesSequenceSphere(const Render::MdxModel& model) {
+    if (model.sequences.size() < 2) return false;
+    return std::any_of(model.geosets.begin(), model.geosets.end(),
+               [](const auto& geoset) { return geoset.animation && !geoset.animation->alphaKeys.empty(); })
+        || std::any_of(model.bones.begin(), model.bones.end(), [](const auto& bone) {
+               return bone.translation || bone.rotation || bone.scaling || (bone.flags & 0x7fu) != 0; });
 }
 
 // 566380先按32位端点构造长线，再归一化。不能直接把caller方向视为
@@ -251,7 +262,8 @@ static Output ProjectCasters(const TerrainShadowHeightSamples& samples,
                     continue;
                 }
                 posed = std::move(*full.value);
-                if (const int used = Render::PoseModelForStand(*posed); used >= 0) sequence = static_cast<std::size_t>(used);
+                if (const int used = Render::PoseModelForStand(*posed); used >= 0 && UsesSequenceSphere(*posed))
+                    sequence = static_cast<std::size_t>(used);
             } else {
                 auto digest = Sha256(input.bytes);
                 if (!digest.Succeeded()) return {std::nullopt, std::move(digest.diagnostics)};

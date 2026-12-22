@@ -710,7 +710,9 @@ int main(int argc, char** argv) {
     // 本程序只产生离屏夹具；即使命令行试图覆盖平台，也在创建窗口前拒绝。--native-text 用真实平台但窗口不上屏。
     if (native) qunsetenv("QT_QPA_PLATFORM");
     else qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
+    std::optional<War3Map::UiKit::SmoothTextEngine> smoothText(std::in_place);
     QApplication application(argc, argv);
+    smoothText.reset();
     application.setApplicationName(QStringLiteral("FORGE Agent native UI visual fixture"));
     application.setQuitOnLastWindowClosed(false);
     if (!native && QGuiApplication::platformName() != QStringLiteral("offscreen")) {

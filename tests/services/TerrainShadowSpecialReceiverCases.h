@@ -207,7 +207,7 @@ void Guards() {
     SetFlat(fixture); fixture.Set("Doodads/Doodads.slk", Table(kFootprint, "Fixture/SpecialA.mdx")); fixture.Open();
     Rejected(fixture.Capture(), "TERRAIN_SHADOW_SPECIAL_MODEL_PATH");
     SetFlat(fixture); fixture.Set(std::string(kFirstModel), CenteredModel(64,8,4,false,true)); fixture.Open();
-    Rejected(fixture.Capture(), "TERRAIN_SHADOW_RECEIVER_CONTROLLER");
+    (void)Take(Take(fixture.Capture())->Sample()); // 带动画的模型按原始面片求交
     SetFlat(fixture); fixture.Erase(kFirstModel); fixture.Open();
     Rejected(fixture.Capture(), "TERRAIN_SHADOW_SPECIAL_MODEL_MISSING");
     // 物编改过别的装饰物不影响接收面；改过摆放着的这种地形装饰物才拒绝。

@@ -182,7 +182,8 @@ void LimitsAndIncompleteR() {
     Rejected(fixture.Capture({}, limits), "TERRAIN_SHADOW_RECEIVER_BUDGET");
     fixture.terrain.vertices[8 * 17 + 9].textureAndFlagsRaw = 0;
     fixture.Set("war3map.w3e", Take(SerializeMapTerrain(fixture.terrain))); fixture.Open();
-    Rejected(fixture.Capture(), "TERRAIN_SHADOW_RAMP_GEOMETRY");
+    // 只剩一半的坡道位不再拒绝：按分类结果当普通地面或悬崖。
+    (void)Take(Take(fixture.Capture())->Sample());
 }
 } // namespace RampReceiverCases
 void RunTerrainShadowRampReceiverCases() {

@@ -52,6 +52,17 @@ QFont BaseFont(const QStringList& families, int pixelSize) {
 
 } // namespace
 
+SmoothTextEngine::SmoothTextEngine() {
+#ifdef Q_OS_WIN
+    if (!qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) return;
+    applied_ = qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("windows:fontengine=freetype"));
+#endif
+}
+
+SmoothTextEngine::~SmoothTextEngine() {
+    if (applied_) qunsetenv("QT_QPA_PLATFORM");
+}
+
 void UseSmoothText(QFont& font) {
     font.setHintingPreference(QFont::PreferNoHinting);
     font.setStyleStrategy(static_cast<QFont::StyleStrategy>(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
