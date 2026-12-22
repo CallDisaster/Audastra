@@ -63,11 +63,11 @@ struct ModelGroundTilt {
     float maxDrop = 0; // 大于 0 时，比三点中最高的低这么多以上的点按最高点算（单位：2.5 倍半径，脚悬在崖外时不会翻下去）
 };
 
-// 会改变单位站立高度的可破坏物；同一类型的摆放共用一份。
+// 与地面有关的可破坏物物编：能不能站上去、抬不抬高飞行单位、占地贴图。同一类型的摆放共用一份。
 struct ModelGroundObject {
     bool walkable = false;   // 物编 walkable：单位可以站在它的模型表面上（桥、坡道、平台）
     float flyOver = 0;       // 物编 flyH：在路径贴图的占地范围里抬高飞行单位
-    std::string pathTexture; // 只在 flyOver 大于 0 时有用
+    std::string pathTexture; // 物编 pathTex：决定它落在哪个格子上；空=没有
     friend bool operator==(const ModelGroundObject&, const ModelGroundObject&) = default;
 };
 
@@ -88,7 +88,7 @@ struct ModelInstanceRequest {
     std::optional<ModelSelectionDescription> selection; // 宿主显示描述，不影响资源身份或精确拾取。
     // 宿主按什么高度显示该摆放；只是显示描述，不影响资源身份，也不写回地图。
     ModelGroundAnchor groundAnchor = ModelGroundAnchor::Stored;
-    std::shared_ptr<const ModelGroundObject> groundObject; // 不改变单位高度的物体为空；不影响资源身份
+    std::shared_ptr<const ModelGroundObject> groundObject; // 可破坏物之外和与地面无关的为空；不影响资源身份
     // 编辑器原创辅助几何，独立typed资产身份；modelPath仍是原实际资源描述，不送入伪MDX读取器。
     std::shared_ptr<const OwnedStaticModelAsset> ownedStaticAsset;
     // 地图表面材质；空=没有。带材质的请求按材质身份拆成独立模型变体（同一模型文件可有几种材质）。

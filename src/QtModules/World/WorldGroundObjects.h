@@ -13,14 +13,14 @@
 
 namespace War3Map::Modules {
 
-// 摆放里会改变单位高度的可破坏物：桥这类可通行的按模型表面，树这类带飞越高度的抬高飞行高度图。
+// 摆放里与地面有关的可破坏物：桥这类可通行的按模型表面，树这类带飞越高度的抬高飞行高度图；有路径贴图的落在格子上。
 // 模型和路径贴图由后台线程读取（Load），读过的留在本对象里；之后移动、增删桥和树在主线程按已读的内容重新算（Update），
 // 不重读模型。可复制：后台线程用自己的副本，完成后主线程整体换上。
 class WorldGroundObjects {
 public:
     // 后台线程调用：读取 requests 用到而还没读过的模型与路径贴图。读不到的也记下来，不反复重试。
     void Load(std::span<const Render::ModelInstanceRequest> requests, const Resources::ResourceResolver& resolver);
-    // 按 requests 重建表面与抬高范围；与之前相同时返回 false。还没读过资源的物体先不算，Incomplete 为 true。
+    // 按 requests 重建表面与抬高范围（位置须已由 SnapDestructables 对齐）；与之前相同时返回 false。还没读过资源的物体先不算，Incomplete 为 true。
     bool Update(std::span<const Render::ModelInstanceRequest> requests);
     [[nodiscard]] bool Incomplete() const noexcept { return incomplete_; }
 
@@ -28,6 +28,7 @@ public:
     // terrain 是只按地形算出的飞行高度图；没有抬高范围时原样返回。
     [[nodiscard]] std::shared_ptr<const MapData::FlyerHeightMap> Flyers(
         const std::shared_ptr<const MapData::FlyerHeightMap>& terrain) const;
+    [[nodiscard]] const std::shared_ptr<const PathTextureSizes>& PathTextures() const noexcept { return pathTextures_; }
 
 private:
     struct Walkable {
@@ -36,7 +37,7 @@ private:
         friend bool operator==(const Walkable&, const Walkable&) = default;
     };
     std::map<std::string, std::shared_ptr<const Render::ModelSurfaceIndex>, std::less<>> models_; // 空=读过，没有能站的面
-    std::map<std::string, std::array<std::uint32_t, 2>, std::less<>> footprints_;                 // 路径贴图的像素宽高；0=读过，不可用
+    std::shared_ptr<const PathTextureSizes> pathTextures_ = std::make_shared<const PathTextureSizes>();
     std::vector<Walkable> walkables_;
     std::vector<MapData::FlyerObstacle> obstacles_;
     std::shared_ptr<const Render::WalkableSurfaces> surfaces_;

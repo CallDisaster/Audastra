@@ -1390,7 +1390,8 @@ Result<WorldModelDiagnosticsCapture> WorldModule::CaptureModelDiagnosticsView() 
 }
 
 WorldPlacementGround WorldModule::PlacementGround() const {
-    return {terrain_.get(), waterSurfaceOffset_, deepWaterLevel_, surfaceMaterials_, groundObjects_.Flyers(flyers_), groundObjects_.Surfaces()};
+    return {terrain_.get(), waterSurfaceOffset_, deepWaterLevel_, surfaceMaterials_, groundObjects_.Flyers(flyers_), groundObjects_.Surfaces(),
+        groundObjects_.PathTextures()};
 }
 WorldGroundWork WorldModule::PlacementGroundWork() const {
     return {groundObjects_, PlacementGround(), terrain_, flyers_};
@@ -1402,6 +1403,7 @@ bool WorldModule::PlacementsNeedReground(std::span<const Render::ModelInstanceRe
             const auto tilt = WorldPlacementTilt(request, ground);
             for (std::size_t i = 0; i < tilt.size(); ++i) if (std::abs(tilt[i] - request.tilt[i]) > 0.005f) return true;
         }
+        if (request.groundObject) return WorldPlacementDisplayPosition(request, request.position, ground) != request.position;
         if (request.groundAnchor == Render::ModelGroundAnchor::Stored) return false;
         auto raw = request.position;
         if (request.selection && request.selection->heightPreviewApproximate) raw[2] -= request.selection->flyHeightOffset;
@@ -1409,6 +1411,7 @@ bool WorldModule::PlacementsNeedReground(std::span<const Render::ModelInstanceRe
     });
 }
 void WorldModule::SyncGroundObjects(std::vector<Render::ModelInstanceRequest>& requests) {
+    (void)SnapDestructables(requests, PlacementGround());
     if (groundObjects_.Update(requests)) (void)RegroundPlacements(requests, PlacementGround());
     if (groundObjects_.Incomplete()) LoadGroundObjects(requests);
 }
@@ -1435,6 +1438,7 @@ void WorldModule::LoadGroundObjects(std::span<const Render::ModelInstanceRequest
         groundObjects_ = std::move(*objects);
         (void)groundObjects_.Update(current);
         if (groundObjects_.Incomplete()) LoadGroundObjects(current);
+        UpdatePlacementPreview(); // 正要放的桥或树也可能刚读到占地大小
         if (scene_ && PlacementsNeedReground(current)) StartModels(generation_);
     });
     connect(worker, &QThread::finished, worker, &QObject::deleteLater);

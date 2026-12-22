@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <numbers>
 #include <utility>
 
 namespace War3Map::Modules {
@@ -17,11 +16,11 @@ std::string PathTextureFile(const std::string& path) {
 }
 
 // 只要宽和高：TGA 头第 12 字节起两个小端 16 位数。
-std::array<std::uint32_t, 2> TgaSize(std::span<const std::byte> bytes) {
+MapData::PathTextureSize TgaSize(std::span<const std::byte> bytes) {
     if (bytes.size() < 18) return {};
     const auto word = [&](std::size_t at) { return std::to_integer<std::uint32_t>(bytes[at]) | std::to_integer<std::uint32_t>(bytes[at + 1]) << 8; };
     const std::array size{word(12), word(14)};
-    return size[0] && size[1] && size[0] <= 1024 && size[1] <= 1024 ? size : std::array<std::uint32_t, 2>{};
+    return size[0] && size[1] && size[0] <= 1024 && size[1] <= 1024 ? size : MapData::PathTextureSize{};
 }
 
 // 换成站立动作起点的姿势；采样不出的几何体保持绑定姿势。
@@ -40,11 +39,10 @@ void PoseForStand(Render::MdxModel& model) {
         if (posed[i].size() == model.geosets[i].positions.size() && !posed[i].empty()) model.geosets[i].positions = std::move(posed[i]);
 }
 
-// 占地范围：每个像素 32 世界单位，以放置点为中心。贴图按朝向 270° 画，所以只有正 90° 和 270° 保持宽高，
-// 其余朝向（包括 0° 和 180°）一律交换（Game.dll 6F234F00、6F211540；1.27a 实测）。
-MapData::FlyerObstacle Obstacle(const Render::ModelInstanceRequest& request, std::array<std::uint32_t, 2> size) {
-    const bool upright = std::abs(std::abs(std::fmod(static_cast<double>(request.angle), std::numbers::pi)) - std::numbers::pi / 2) < 0.001;
-    const float halfX = 16.0f * static_cast<float>(size[upright ? 0 : 1]), halfY = 16.0f * static_cast<float>(size[upright ? 1 : 0]);
+// 占地范围：每个像素 32 世界单位，以放置点为中心。
+MapData::FlyerObstacle Obstacle(const Render::ModelInstanceRequest& request, MapData::PathTextureSize size) {
+    const auto sides = MapData::OrientedPathTexture(size, request.angle);
+    const float halfX = 16.0f * static_cast<float>(sides[0]), halfY = 16.0f * static_cast<float>(sides[1]);
     return {request.position[0] - halfX, request.position[1] - halfY, request.position[0] + halfX, request.position[1] + halfY,
         request.groundObject->flyOver};
 }
@@ -52,8 +50,9 @@ MapData::FlyerObstacle Obstacle(const Render::ModelInstanceRequest& request, std
 } // namespace
 
 void WorldGroundObjects::Load(std::span<const Render::ModelInstanceRequest> requests, const Resources::ResourceResolver& resolver) {
+    std::shared_ptr<PathTextureSizes> sizes; // 有新贴图才复制一份
     for (const auto& request : requests) {
-        if (!request.groundObject || request.previewGhost) continue;
+        if (!request.groundObject) continue;
         if (request.groundObject->walkable && !request.modelPath.empty() && !models_.contains(request.modelPath)) {
             std::shared_ptr<const Render::ModelSurfaceIndex> index;
             if (const auto bytes = resolver.Read(request.modelPath); bytes.Succeeded() && bytes.value) {
@@ -70,12 +69,14 @@ void WorldGroundObjects::Load(std::span<const Render::ModelInstanceRequest> requ
             }
             models_.emplace(request.modelPath, std::move(index));
         }
-        if (request.groundObject->flyOver > 0 && !footprints_.contains(request.groundObject->pathTexture)) {
-            const auto bytes = resolver.Read(PathTextureFile(request.groundObject->pathTexture));
-            footprints_.emplace(request.groundObject->pathTexture,
-                bytes.Succeeded() && bytes.value ? TgaSize(bytes.value->bytes) : std::array<std::uint32_t, 2>{});
+        const auto& texture = request.groundObject->pathTexture;
+        if (!texture.empty() && !(sizes ? *sizes : *pathTextures_).contains(texture)) {
+            if (!sizes) sizes = std::make_shared<PathTextureSizes>(*pathTextures_);
+            const auto bytes = resolver.Read(PathTextureFile(texture));
+            sizes->emplace(texture, bytes.Succeeded() && bytes.value ? TgaSize(bytes.value->bytes) : MapData::PathTextureSize{});
         }
     }
+    if (sizes) pathTextures_ = std::move(sizes);
 }
 
 bool WorldGroundObjects::Update(std::span<const Render::ModelInstanceRequest> requests) {
@@ -92,9 +93,9 @@ bool WorldGroundObjects::Update(std::span<const Render::ModelInstanceRequest> re
                 placements.push_back({model->second, walkables.back().transform});
             }
         }
-        if (request.groundObject->flyOver > 0) {
-            if (const auto size = footprints_.find(request.groundObject->pathTexture); size == footprints_.end()) incomplete_ = true;
-            else if (size->second[0]) obstacles.push_back(Obstacle(request, size->second));
+        if (!request.groundObject->pathTexture.empty()) {
+            if (const auto size = pathTextures_->find(request.groundObject->pathTexture); size == pathTextures_->end()) incomplete_ = true;
+            else if (size->second[0] && request.groundObject->flyOver > 0) obstacles.push_back(Obstacle(request, size->second));
         }
     }
     const bool sameSurfaces = walkables == walkables_, sameObstacles = obstacles == obstacles_;
@@ -112,8 +113,10 @@ std::shared_ptr<const MapData::FlyerHeightMap> WorldGroundObjects::Flyers(
 
 void WorldGroundWork::Apply(std::span<Render::ModelInstanceRequest> requests, const Resources::ResourceResolver& resolver) {
     objects.Load(requests, resolver);
-    (void)objects.Update(requests);
     ground.terrain = terrain.get();
+    ground.pathTextures = objects.PathTextures();
+    (void)SnapDestructables(requests, ground);
+    (void)objects.Update(requests);
     ground.surfaces = objects.Surfaces();
     ground.flyers = objects.Flyers(terrainFlyers);
     (void)RegroundPlacements(requests, ground);

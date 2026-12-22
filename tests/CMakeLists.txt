@@ -599,6 +599,12 @@ target_compile_definitions(war3-map-unit-ground-height-tests PRIVATE NOMINMAX WI
 target_compile_options(war3-map-unit-ground-height-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME terrain-unit-ground-height COMMAND war3-map-unit-ground-height-tests)
 
+add_executable(war3-map-destructable-grid-tests DestructableGridTests.cpp)
+target_link_libraries(war3-map-destructable-grid-tests PRIVATE War3MapEditor::Core)
+target_compile_definitions(war3-map-destructable-grid-tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-map-destructable-grid-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME terrain-destructable-grid COMMAND war3-map-destructable-grid-tests)
+
 add_executable(war3-map-terrain-ramp-height-view-tests TerrainRampHeightViewTests.cpp)
 target_link_libraries(war3-map-terrain-ramp-height-view-tests PRIVATE War3MapEditor::RenderSupport War3MapEditor::Services)
 target_compile_definitions(war3-map-terrain-ramp-height-view-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)

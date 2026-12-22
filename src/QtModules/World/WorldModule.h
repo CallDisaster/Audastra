@@ -480,6 +480,8 @@ private:
     void SyncScatterScene();
     void ActivatePlacementTool();
     void PlaceAt(double x, double y, bool snap);
+    // 实际落点：snap 对齐到 32 的格；有路径贴图的可破坏物总是取游戏允许的最近位置。
+    [[nodiscard]] std::array<double, 2> PlacingPoint(double x, double y, bool snap) const;
     void StopPlacing();
     void CopySelection();
     void StartPaste();

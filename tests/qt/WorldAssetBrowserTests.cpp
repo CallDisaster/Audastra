@@ -118,6 +118,7 @@ private slots:
     void DoodadsApplyDefaultScaleAndTilt();
     void UnitsFollowTheirSamplePointsAndTiltLimits();
     void UnitsStandOnBridgesAndTreesRaiseFlyers();
+    void DestructablesLandOnTheGameGrid();
     void BoatsAndHoverUnitsFloatOnWaterLikeTheGame();
     void SelectionCircleBatchCachesNativeTextureAndKeepsDisplayHeightSeparate();
     void SelectionOutlineUsesRendererEdges();
@@ -501,7 +502,7 @@ void WorldAssetBrowserTests::UnitsStandOnBridgesAndTreesRaiseFlyers() {
     QVERIFY(!requests[2].groundObject && !requests[3].groundObject);
     // 物编写了固定朝向的可破坏物按它显示，没写的按地图里存的。
     QVERIFY(requests[2].fixedFacing && std::abs(requests[2].angle - std::numbers::pi / 2) < 1e-4); QVERIFY(!requests[0].fixedFacing && requests[0].angle == 0);
-    // 游戏文件：桥的模型和两张路径贴图（只看尺寸：8×4 和 2×2 像素）；树的贴图路径没有写扩展名。
+    // 游戏文件：桥的模型和两张路径贴图（只看尺寸：8×4 和 4×4 像素）；树的贴图路径没有写扩展名。
     std::vector<std::string> reads;
     Resources::ResourceResolver resolver;
     Resources::ResourceSource source; source.id = "fixture"; source.priority = 1;
@@ -514,7 +515,7 @@ void WorldAssetBrowserTests::UnitsStandOnBridgesAndTreesRaiseFlyers() {
         const auto lower = QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size())).toLower().replace('/', '\\');
         if (lower == "synthetic\\bridge.mdx") return BridgeModel();
         if (lower == "synthetic\\bridge.tga") return tga(8, 4);
-        if (lower == "synthetic\\tree.tga") return tga(2, 2);
+        if (lower == "synthetic\\tree.tga") return tga(4, 4);
         return std::nullopt;
     };
     source.probe = [file](std::string_view name) { return Result<Resources::ResourceProbe>::Success(file(name)
@@ -528,9 +529,8 @@ void WorldAssetBrowserTests::UnitsStandOnBridgesAndTreesRaiseFlyers() {
     // 桥面 = 摆放高度 20 + 模型 100 + 站立动作 50。
     QVERIFY2(near(requests[3].position[2], 170), qPrintable(QString::number(requests[3].position[2])));
     QCOMPARE(requests[4].position[2], 0.0f); QVERIFY(near(requests[5].position[2], 170));
-    // 飞行单位：桥 256、树 100，再加自己的 200；离得远的不变。树占 3×3 小格，扩 6 格后在 8 格的大格里
-    // 西、南两边各差一格没盖满，四个大格平均是 (7/8 + 1)² / 4 = 87.89%。
-    const double tree = 200 + 100 * (15.0 / 16) * (15.0 / 16);
+    // 飞行单位：桥 256、树 100，再加自己的 200；离得远的不变。树占 5×5 小格，扩 6 格后盖满周围四个 8 格的大格。
+    const double tree = 300;
     QVERIFY(near(requests[6].position[2], 456)); QVERIFY(near(requests[7].position[2], tree)); QCOMPARE(requests[8].position[2], 200.0f);
     // 8×4 像素的占地在朝向 0° 时横竖对调：沿 Y 伸得更远。
     const auto raised = work.objects.Flyers(work.terrainFlyers);
@@ -566,6 +566,56 @@ void WorldAssetBrowserTests::UnitsStandOnBridgesAndTreesRaiseFlyers() {
     QVERIFY(objects.Update(requests)); QVERIFY(!objects.Surfaces()); QCOMPARE(objects.Flyers(work.terrainFlyers), work.terrainFlyers);
     (void)RegroundPlacements(requests, ground());
     for (std::size_t i = 0; i < requests.size(); ++i) QCOMPARE(requests[i].position[2], i < 3 ? 0.0f : 200.0f);
+}
+void WorldAssetBrowserTests::DestructablesLandOnTheGameGrid() {
+    // 有路径贴图的可破坏物在游戏里会对齐到格子（坐标是 1.27a 里读回的）；编辑器读到贴图大小后照样显示。
+    QtProject::EditorProject project;
+    const std::string text = "[b001]\nbfil=\"Tree.mdl\"\nbptx=\"Synthetic/Four.tga\"\n[b002]\nbfil=\"Barrel.mdl\"\nbptx=\"Synthetic/Two.tga\"\n"
+        "[b003]\nbfil=\"Bridge.mdl\"\nbptx=\"Synthetic/Long.tga\"\nbfxr=0\n[b004]\nbfil=\"Free.mdl\"\n[b005]\nbfil=\"Lost.mdl\"\nbptx=\"Synthetic/Lost.tga\"\n";
+    auto parsed = ObjectData::LniObjectCodec(ObjectData::ObjectType::Destructable).Parse(std::as_bytes(std::span(text.data(), text.size())));
+    QVERIFY(parsed.document);
+    auto& target = project.objectDocuments_[static_cast<std::size_t>(ObjectData::ObjectType::Destructable)];
+    target.reset(dynamic_cast<ObjectData::LniObjectDocument*>(parsed.document.release())); QVERIFY(target);
+    struct Case { const char* rawcode; std::array<float, 2> stored, game; };
+    const std::array cases{Case{"b001", {-2901.25f, 972.75f}, {-2880, 960}}, Case{"b002", {-2897.875f, 951.875f}, {-2912, 928}},
+        Case{"b003", {300, -900}, {288, -896}}, Case{"b004", {13, 57}, {13, 57}}, Case{"b005", {13, 57}, {13, 57}}};
+    MapData::DoodadPlacements doodads;
+    for (const auto& item : cases) {
+        auto placement = std::get<MapData::DoodadPlacement>(MakeNewPlacement(ObjectData::ObjectType::Destructable, item.rawcode, 0, {item.stored[0], item.stored[1], 70}));
+        placement.rotation = std::numbers::pi_v<float> / 2; doodads.doodads.push_back(std::move(placement));
+    }
+    const auto bytes = doodads.Serialize(); QVERIFY(bytes.Succeeded());
+    const std::vector<MapArchiveMember> members{{"war3map.doo", *bytes.value}};
+    const auto document = MapDocument::FromMembers(members);
+    auto requests = CaptureWorldPlacements(project, document).requests; QCOMPARE(requests.size(), cases.size());
+    for (std::size_t i = 0; i < cases.size(); ++i) // 还没读到贴图：按存的位置
+        QCOMPARE(requests[i].position, (std::array<float, 3>{cases[i].stored[0], cases[i].stored[1], 70}));
+    int reads = 0;
+    Resources::ResourceResolver resolver;
+    Resources::ResourceSource source; source.id = "fixture"; source.priority = 1;
+    const auto size = [](std::string_view name) -> std::array<int, 2> {
+        return name.find("our") != name.npos ? std::array{4, 4} : name.find("wo") != name.npos ? std::array{2, 2}
+            : name.find("ong") != name.npos ? std::array{32, 18} : std::array{0, 0};
+    };
+    source.probe = [size](std::string_view name) { return Result<Resources::ResourceProbe>::Success(size(name)[0]
+        ? Resources::ResourceProbe{Resources::ResourceProbeState::Found, std::string(name)} : Resources::ResourceProbe{}); };
+    source.read = [size, &reads](std::string_view name) {
+        ++reads; std::vector<std::byte> tga(18); tga[12] = static_cast<std::byte>(size(name)[0]); tga[14] = static_cast<std::byte>(size(name)[1]);
+        return Result<std::vector<std::byte>>::Success(std::move(tga)); };
+    QVERIFY(resolver.AddSource(std::move(source)).Succeeded());
+    WorldGroundObjects objects; objects.Load(requests, resolver); QCOMPARE(reads, 3);
+    WorldPlacementGround ground; ground.pathTextures = objects.PathTextures(); QCOMPARE(ground.pathTextures->size(), std::size_t{4});
+    QCOMPARE(SnapDestructables(requests, ground), std::size_t{3}); QCOMPARE(SnapDestructables(requests, ground), std::size_t{0});
+    const auto captured = CaptureWorldPlacements(project, document, std::nullopt, ground).requests; // 之后的捕获直接就是对齐的
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+        const std::array<float, 3> expected{cases[i].game[0], cases[i].game[1], 70};
+        QCOMPARE(requests[i].position, expected); QCOMPARE(captured[i].position, expected);
+    }
+    // 放置和移动取最近的格，不是游戏向零取整的那一格；没有贴图或读不到的不受限制。
+    QCOMPARE(NearestPlacementPoint(requests[0], {-2901.25f, 995}, ground), (std::array<float, 2>{-2880, 1024}));
+    QCOMPARE(NearestPlacementPoint(requests[3], {13, 57}, ground), (std::array<float, 2>{13, 57}));
+    QCOMPARE(NearestPlacementPoint(requests[4], {13, 57}, ground), (std::array<float, 2>{13, 57}));
+    objects.Load(requests, resolver); QCOMPARE(reads, 3); QVERIFY(!objects.Update(requests)); QVERIFY(!objects.Incomplete());
 }
 void WorldAssetBrowserTests::DoodadsKeepStoredHeightAndScaleWithoutSurfaceMaterials() {
     // 装饰物与可破坏物按摆放文件里的 z 与缩放画（游戏同样如此），不像单位那样贴地；地图没有 WarVK 材质表时也一样。

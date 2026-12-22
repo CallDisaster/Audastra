@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/MapData/DestructableGrid.h"
 #include "War3MapCore/MapData/PlacementEditing.h"
 #include "War3MapCore/Render/SurfaceMaterialTable.h"
 #include "War3MapCore/Render/WorldModelScene.h"
@@ -24,6 +25,8 @@ namespace War3Map::MapData { struct TerrainGridSnapshot; }
 namespace War3Map::QtProject { class EditorProject; }
 namespace War3Map::Modules {
 
+// 物编写的路径贴图 → 像素宽高；读过但不可用的为 0。
+using PathTextureSizes = std::map<std::string, MapData::PathTextureSize, std::less<>>;
 // 摆放落地所需的当前显示事实。terrain 只借用，调用期间须有效；不跨线程保存。
 struct WorldPlacementGround {
     const MapData::TerrainGridSnapshot* terrain = nullptr;
@@ -33,6 +36,7 @@ struct WorldPlacementGround {
     std::shared_ptr<const Render::SurfaceMaterialTable> surfaceMaterials;
     std::shared_ptr<const MapData::FlyerHeightMap> flyers; // 飞行单位脚下的高度；缺时按普通地面
     std::shared_ptr<const MapData::GroundSurface> surfaces; // 桥面这类单位可以站上去的表面；空=没有
+    std::shared_ptr<const PathTextureSizes> pathTextures;   // 已读过的路径贴图；没读到的可破坏物按存的位置显示
 };
 // 与游戏相同：取离 (x, y) 最近的地形顶点，有水标记且水面高于该点地面时返回水面高度。
 // deepOnly 另要求水深不小于 DeepLevelPathing（两栖单位只在深水里浮在水面）。
@@ -125,7 +129,7 @@ struct WorldBuildingSplatCapture {
 // 单位按物编的取样点数、半径和移动类型取地面（MapData::UnitGroundHeight），所以也要用到 request.angle。
 // 站在可通行的可破坏物（桥）上时取它的表面；飞行单位不看桥面，由飞行高度图抬高。
 // 船和悬浮单位取地面与水面的高者，两栖单位只在深水里取水面（游戏同一规则）。
-// 其余摆放保持原 Z。不把selZ当模型高度；仅显式fly的有效moveHeight作为预览偏移。
+// 其余摆放保持原 Z。有路径贴图的可破坏物按游戏的格子对齐 (x, y)。不把selZ当模型高度；仅显式fly的有效moveHeight作为预览偏移。
 [[nodiscard]] std::array<float, 3> WorldPlacementDisplayPosition(
     const Render::ModelInstanceRequest& request, const std::array<float, 3>& rawPosition,
     const WorldPlacementGround& ground = {});
@@ -137,6 +141,11 @@ struct WorldBuildingSplatCapture {
     const Render::ModelInstanceRequest& request, const WorldPlacementGround& ground);
 // 单位和物品按 ground 重新落地并重算倾斜（桥、树、地形变了以后）；其它摆放不动。返回变了几个。
 std::size_t RegroundPlacements(std::span<Render::ModelInstanceRequest> requests, const WorldPlacementGround& ground);
+// 可破坏物按 ground.pathTextures 对齐到游戏的格子并重算倾斜；其它摆放不动。返回变了几个。
+std::size_t SnapDestructables(std::span<Render::ModelInstanceRequest> requests, const WorldPlacementGround& ground);
+// 放置和移动时用：离 point 最近的合法位置。不受格子限制或还没读到路径贴图时原样返回。
+[[nodiscard]] std::array<float, 2> NearestPlacementPoint(const Render::ModelInstanceRequest& request,
+    std::array<float, 2> point, const WorldPlacementGround& ground);
 
 // 单位的移动类型（umvt/movetp，例如 foot、horse、fly、hover、float、amph）；rawcode 不是单位时为空。
 [[nodiscard]] std::optional<std::string> WorldUnitMovementType(const QtProject::EditorProject& project, const std::string& rawcode);

@@ -353,12 +353,19 @@ void WorldModule::DragSelection(double x, double y) {
         auto planned = BuildSelectedPlacementOffsetMoves(*document, *terrain_, selectedPlacements_, {dx, dy});
         if (!planned.Succeeded()) return; // 一员无效，整组保持上一份合法草稿。
         auto moves = std::move(*planned.value);
-        for (const auto& move : moves) {
-            if (selection_ && move.id == *selection_) dragPosition_ = move.position;
+        for (auto& move : moves) {
             const auto found = std::find(placementIds_.begin(), placementIds_.end(), move.id);
-            if (!scene_ || found == placementIds_.end()) continue;
             const auto index = static_cast<std::uint32_t>(found - placementIds_.begin());
-            if (index >= requests_.size()) continue;
+            const bool shown = found != placementIds_.end() && index < requests_.size();
+            if (shown && requests_[index].groundObject) {
+                // 桥和树只能落在格子上：取最近的格，离地高度不变。
+                const auto nearest = NearestPlacementPoint(requests_[index], {move.position[0], move.position[1]}, PlacementGround());
+                const auto before = Render::SampleTerrainHeight(*terrain_, move.position[0], move.position[1]);
+                const auto after = Render::SampleTerrainHeight(*terrain_, nearest[0], nearest[1]);
+                if (before && after) move.position = {nearest[0], nearest[1], move.position[2] + (*after - *before)};
+            }
+            if (selection_ && move.id == *selection_) dragPosition_ = move.position;
+            if (!scene_ || !shown) continue;
             const auto instance = InstanceOfRequest(index);
             if (!instance) continue;
             auto moved = requests_[index]; moved.position = WorldPlacementDisplayPosition(moved, move.position, PlacementGround());
@@ -615,8 +622,17 @@ void WorldModule::StopPlacing() {
     if (hadPreview && placementPreview_) placementPreview_->CancelRequest();
 }
 
-void WorldModule::PlaceAt(double x, double y, bool snap) {
+std::array<double, 2> WorldModule::PlacingPoint(double x, double y, bool snap) const {
     if (snap) { x = Snap(x); y = Snap(y); }
+    if (!placing_ || previewRequests_.size() != 1) return {x, y};
+    const std::array point{static_cast<float>(x), static_cast<float>(y)};
+    const auto nearest = NearestPlacementPoint(previewRequests_.front(), point, PlacementGround());
+    return nearest == point ? std::array{x, y} : std::array<double, 2>{nearest[0], nearest[1]};
+}
+
+void WorldModule::PlaceAt(double x, double y, bool snap) {
+    const auto point = PlacingPoint(x, y, snap);
+    x = point[0]; y = point[1];
     if (pasting_) { PasteAt(x, y); return; }
     if (!placing_ || !project_.mapEdits_ || !terrain_) return;
     const auto report = [&](const std::vector<Diagnostic>& diagnostics) {
@@ -772,6 +788,8 @@ void WorldModule::StartPlacementPreview() {
         selectionStatus_->setText(tr("所选物体没有可用的模型路径，仅显示落点标记"));
         UpdateOverlay(); return;
     }
+    if (const auto& object = previewRequests_.front().groundObject; placing_ && object && !object->pathTexture.empty()
+        && !groundObjects_.PathTextures()->contains(object->pathTexture)) LoadGroundObjects(previewRequests_); // 占地大小决定能落在哪些格子上
     const auto sources = CaptureWorldTerrainSources(project_);
     if (!sources.Succeeded()) {
         if (animation_) animation_->CancelAssetPrefetch();
@@ -814,8 +832,8 @@ void WorldModule::StartPlacementPreview() {
 void WorldModule::PreviewAt(double x, double y, double z, bool snap) {
     if (terrainBlockPasting_) { HoverTerrainBlock(x, y); return; }
     if (!placing_ && !pasting_) return;
-    if (snap && terrain_) {
-        x = Snap(x); y = Snap(y);
+    if (const auto point = PlacingPoint(x, y, snap); terrain_ && (point[0] != x || point[1] != y)) {
+        x = point[0]; y = point[1];
         const auto ground = Render::SampleTerrainHeight(*terrain_, x, y);
         if (!ground) { HidePreview(); return; }
         z = *ground;

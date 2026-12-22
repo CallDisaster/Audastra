@@ -209,17 +209,17 @@ public:
             && std::isfinite(limits.radius)) shape.tilt = limits;
         return shape;
     }
-    // 可破坏物怎样改变单位的高度；不改变时为空。
+    // 可破坏物与地面有关的物编；都没有时为空。
     std::shared_ptr<const Render::ModelGroundObject> GroundObject() const {
         const auto [entry, added] = groundObjects_.try_emplace(rawcode_);
         if (!added) return entry->second;
         Render::ModelGroundObject object;
         object.walkable = Value({"walkable", "bwal"}, 0) != 0;
-        if (const auto height = static_cast<float>(Value({"flyh", "bflh"}, 0)); std::isfinite(height) && height > 0) {
-            const auto texture = Text({"pathtex", "bptx"});
-            if (!Blank(texture)) { object.flyOver = height; object.pathTexture = *texture; }
+        if (const auto texture = Text({"pathtex", "bptx"}); !Blank(texture)) {
+            object.pathTexture = *texture;
+            if (const auto height = static_cast<float>(Value({"flyh", "bflh"}, 0)); std::isfinite(height) && height > 0) object.flyOver = height;
         }
-        if (object.walkable || object.flyOver > 0) entry->second = std::make_shared<const Render::ModelGroundObject>(std::move(object));
+        if (object.walkable || !object.pathTexture.empty()) entry->second = std::make_shared<const Render::ModelGroundObject>(std::move(object));
         return entry->second;
     }
     double Value(std::initializer_list<std::string_view> ids, double fallback) const { return Number(Text(ids)).value_or(fallback); }
@@ -489,10 +489,23 @@ std::optional<float> WorldPlacementWaterSurface(const WorldPlacementGround& grou
     return surface;
 }
 
+namespace {
+// 可破坏物的路径贴图大小；没有或还没读到时为 0。
+MapData::PathTextureSize PathTextureOf(const Render::ModelInstanceRequest& request, const WorldPlacementGround& ground) {
+    if (!request.groundObject || request.groundObject->pathTexture.empty() || !ground.pathTextures) return {};
+    const auto found = ground.pathTextures->find(request.groundObject->pathTexture);
+    return found == ground.pathTextures->end() ? MapData::PathTextureSize{} : found->second;
+}
+} // namespace
+
 std::array<float, 3> WorldPlacementDisplayPosition(const Render::ModelInstanceRequest& request,
     const std::array<float, 3>& rawPosition, const WorldPlacementGround& ground) {
     using Render::ModelGroundAnchor;
     auto result = rawPosition;
+    if (request.groundObject) {
+        const auto point = MapData::GameDestructablePoint({rawPosition[0], rawPosition[1]}, request.angle, PathTextureOf(request, ground));
+        return {point[0], point[1], rawPosition[2]};
+    }
     if (request.groundAnchor != ModelGroundAnchor::Stored && ground.terrain)
         if (auto height = MapData::UnitGroundHeight(request.unitGround.value_or(MapData::UnitGroundRule{}), *ground.terrain,
                 ground.flyers.get(), rawPosition[0], rawPosition[1], request.angle, ground.surfaces.get()); height && std::isfinite(*height)) {
@@ -519,6 +532,22 @@ std::array<float, 3> WorldPlacementTilt(const Render::ModelInstanceRequest& requ
                 return surface;
             return height;
         });
+}
+
+std::array<float, 2> NearestPlacementPoint(const Render::ModelInstanceRequest& request, std::array<float, 2> point,
+    const WorldPlacementGround& ground) {
+    return MapData::NearestDestructablePoint(point, request.angle, PathTextureOf(request, ground));
+}
+
+std::size_t SnapDestructables(std::span<Render::ModelInstanceRequest> requests, const WorldPlacementGround& ground) {
+    std::size_t changed = 0;
+    for (auto& request : requests) {
+        if (!request.groundObject) continue;
+        const auto position = WorldPlacementDisplayPosition(request, request.position, ground);
+        if (position == request.position) continue;
+        request.position = position; request.tilt = WorldPlacementTilt(request, ground); ++changed;
+    }
+    return changed;
 }
 
 std::size_t RegroundPlacements(std::span<Render::ModelInstanceRequest> requests, const WorldPlacementGround& ground) {
@@ -574,6 +603,8 @@ std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields
         }
         request.tint = fields.Tint({"colorr", "bvcr"}, {"colorg", "bvcg"}, {"colorb", "bvcb"});
         request.groundObject = fields.GroundObject();
+        if (const auto& facing = fields.Shape().facing) { request.angle = *facing; request.fixedFacing = true; }
+        request.position = WorldPlacementDisplayPosition(request, request.position, ground); // 占地怎么摆取决于朝向，放在它之后
         // 编辑辅助采用真实来源平面尺寸，原版缩放/锚点未取证；不改持久PlacementTransform。
         if (helper) { request.scale = {1, 1, 1}; request.tint = {1, 1, 1}; request.replaceableTexture.clear(); }
     } else if (doodad) request.tint = fields.DoodadTint(variation);
@@ -583,7 +614,6 @@ std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields
     if ((doodad || destructable) && !helper) {
         const auto& shape = fields.Shape();
         for (auto& axis : request.scale) axis *= shape.scale;
-        if (shape.facing) { request.angle = *shape.facing; request.fixedFacing = true; }
         if (shape.tilt) {
             request.groundTilt = shape.tilt;
             request.tilt = WorldPlacementTilt(request, ground);
