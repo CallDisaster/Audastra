@@ -357,10 +357,10 @@ void TestHookChain() {
              decl("save.commit", PluginHookMode::After), decl("plugins.catalog", PluginHookMode::After)})
         Require(HasCode(CheckHookDeclaration(closed, "demo").diagnostics, "PLUGIN_HOOK_TARGET_CLOSED"),
             "closed hook point refused: " + closed.target + " " + std::string(PluginHookModeName(closed.mode)));
-    Require(OpenHookPoints().size() == 2, "0.7.1 opens exactly two hook points");
+    Require(OpenHookPoints().size() == 2, "0.7.2 opens exactly two hook points");
     // 第三方插件这一版只真挂得上 mapTest.prepare；world.viewport.frame 列出但不接（清单和开发指南 §14 都写明）。
     for (const auto& point : OpenHookPoints())
-        Require(point.thirdParty == (point.target == "mapTest.prepare"), "only mapTest.prepare is wired for third-party plugins in 0.7.1");
+        Require(point.thirdParty == (point.target == "mapTest.prepare"), "only mapTest.prepare is wired for third-party plugins in 0.7.2");
     // 挂点清单文件和编辑器的导出逐字节相同。
     {
         const auto path = std::filesystem::path(AUDASTRA_HOOK_POINTS_DIR) / (std::string(kHookPointsListVersion) + ".json");
