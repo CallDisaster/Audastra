@@ -69,9 +69,9 @@ void EditorProject::AddDiagnostic(const QString& level, const QString& subsystem
 void EditorProject::AddDiagnostics(const std::vector<Diagnostic>& diagnostics) {
     for (const auto& diagnostic : diagnostics) {
         auto message = QString::fromUtf8(diagnostic.message);
-        if (diagnostic.origin) {
-            message += tr("\n位置：%1 · 字节 %2").arg(QString::fromStdWString(diagnostic.origin->source.wstring()))
-                .arg(diagnostic.origin->offset);
+        if (diagnostic.origin && !diagnostic.origin->source.empty()) {
+            message += tr("\n位置：%1").arg(QString::fromStdWString(diagnostic.origin->source.wstring()));
+            if (diagnostic.origin->offset != 0) message += tr(" · 字节 %1").arg(diagnostic.origin->offset);
         }
         AddDiagnostic(DiagnosticLevel(diagnostic.severity), QString::fromUtf8(diagnostic.subsystem),
             QString::fromUtf8(diagnostic.code), message);

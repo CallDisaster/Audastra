@@ -35,6 +35,7 @@
 #include "War3MapCore/Trigger/TriggerVariableReference.h"
 
 #include <QFile>
+#include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QUndoStack>
 
@@ -708,8 +709,15 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
     // 未通过则中止保存；工具链不可用时沿用源脚本并警告。
     if (hasChanges) {
         QtCommon::DiagnosticTimingScope scriptTiming("save-prepare-script-inputs");
+        const int earlierRows = diagnosticsModel_->rowCount();
         if (PrepareScriptRebuild(*job) == ScriptRebuild::Failed) {
-            return fail(tr("REPACK_SCRIPT_REJECTED"), tr("无法准备游戏脚本重建，已中止保存；详见构建诊断。"));
+            // 保存结果窗口只显示这一条，把真正的原因写进来；没有记下原因时才让用户去看错误列表。
+            for (int row = earlierRows; row < diagnosticsModel_->rowCount(); ++row) {
+                if (diagnosticsModel_->index(row, 0).data().toString() != tr("错误")) continue;
+                const auto reason = diagnosticsModel_->index(row, 3).data().toString().section(QLatin1Char('\n'), 0, 0);
+                return fail(tr("REPACK_SCRIPT_REJECTED"), tr("无法重建游戏脚本，已中止保存。%1").arg(reason));
+            }
+            return fail(tr("REPACK_SCRIPT_REJECTED"), tr("无法重建游戏脚本，已中止保存；原因见错误列表。"));
         }
         // 最终W3I与外矩形共同决定游戏初始化，范围或尺寸命令不能沿用旧脚本。
         if (mapEdits_ && (mapEdits_->HasTerrainBoundsChanges() || mapEdits_->HasTerrainResizeChanges()))

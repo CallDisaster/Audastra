@@ -2020,6 +2020,9 @@ void EditorProjectTests::TerrainSavePrepareStillRequiresToolchain() {
     QVERIFY(baseline);
     QVERIFY(!project.PrepareMapSave(target, false));
     QVERIFY(ModelHasCode(*project.diagnosticsModel_, QStringLiteral("REPACK_SCRIPT_REJECTED")));
+    // 保存结果只显示最后这一条，原因要写在里面。
+    const auto shown = project.diagnosticsModel_->index(project.diagnosticsModel_->rowCount() - 1, 3).data().toString();
+    QVERIFY2(shown.contains(QStringLiteral("尚未设置 YDWE / KKWE 工具目录")) && !shown.contains(QLatin1Char('\n')), qPrintable(shown));
     QVERIFY(!std::filesystem::exists(target) && project.HasUnsavedMapChanges());
     QCOMPARE(project.editRevision_.Current(), scopes);
     QCOMPARE(project.editRevision_.Baseline(EditSaveTarget::Map)->scopes, baseline->scopes);
