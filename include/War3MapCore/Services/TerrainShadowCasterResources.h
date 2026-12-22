@@ -47,19 +47,18 @@ struct TerrainShadowCasterModel {
 struct TerrainShadowCasterInstance {
     std::size_t sourceRow = 0, modelIndex = 0;
     MapData::DoodadPlacement placement;
-    // 真实标准表的变换参数；不从显示transform反推。支持域不含倾斜、漂浮和一般固定转角（倾斜尚未与原版编辑器的
-    // 阴影结果对照，采集时拒绝），最终Z须等于同份实际普通无水地形的中心高度。
+    // 标准表叠加 war3map.w3d 后的变换参数。位置、角度、缩放取摆放文件里实际写着的值（游戏按它们放置），
+    // 固定角和漂浮只记录，不再改写摆放；倾斜按同一份地形的坡面算。
     float defaultScale = 0, maximumPitch = 0, maximumRoll = 0, visibleRadius = 0, fixedRotation = 0;
     bool floating = false;
-    // 已核同一实际地形中心高与wire Z的普通非浮动域（含坡面倾斜），行主序3x4。
+    // 摆放变换（含坡面倾斜），行主序3x4。
     std::array<float, 12> nativeMatrix{};
 };
 
 // 捕获原版显式SHD计算的普通DOO模型集合：DestructableData存在优先排除，
 // 剩余对象须在Doodads表中唯一存在，shadow非零才读取实际file/numVar模型。
-// 初始支持域为标准对象；任何非空W3B/W3D先明确拒绝，不假装已解释覆盖。
-// 模型只接受无扩展名file、numVar1..10及显式有效变体；不借预览路径的
-// 去扩展名/十进制编号策略扩张原版单字符变体规则。
+// 字段取标准表叠加war3map.w3d的有效值；war3map.w3b只用来认出地图新建的可破坏物，它们不投影。
+// 模型路径与世界页用同一规则（MdxModelFile，变体文件不存在时退到不带编号的文件），numVar限1..10。
 // 本owner不授予几何/姿势资格。调用者还须通过原生静态模型验证，不能
 // 以成功读取MDX或UI模型预览代替阴影完整性。特殊DOO另供接收面owner验证。
 class TerrainShadowCasterResources {
@@ -76,6 +75,8 @@ public:
     [[nodiscard]] const std::filesystem::path& GameRoot() const noexcept { return gameRootIdentity_; }
     [[nodiscard]] std::span<const MapData::SpecialDoodadPlacement> SpecialDoodads() const noexcept { return special_; }
     [[nodiscard]] std::span<const TerrainShadowCasterDependency> Dependencies() const noexcept { return inputs_; }
+    // 没有参与计算的投影装饰物（模型文件找不到），每个模型一条警告。
+    [[nodiscard]] std::span<const Diagnostic> Warnings() const noexcept { return warnings_; }
     [[nodiscard]] std::size_t DestructableCount() const noexcept { return destructableCount_; }
     [[nodiscard]] std::size_t NonShadowDoodadCount() const noexcept { return nonShadowCount_; }
     // 累计捕获的解压正文。MPQ读取另检查存储与解压长度；此计数不是最小准入预算。
@@ -102,6 +103,7 @@ private:
     std::vector<TerrainShadowCasterInstance> casters_;
     std::vector<TerrainShadowCasterModel> models_;
     std::vector<MapData::SpecialDoodadPlacement> special_;
+    std::vector<Diagnostic> warnings_;
     std::shared_ptr<const MapData::TerrainGridSnapshot> terrain_;
     std::size_t destructableCount_ = 0, nonShadowCount_ = 0, sourceBytes_ = 0, workingBytes_ = 0;
 };

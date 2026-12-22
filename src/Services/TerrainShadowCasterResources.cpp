@@ -6,7 +6,7 @@
 #include "War3MapCore/MapData/TerrainEditing.h"
 #include "War3MapCore/MapData/TerrainShadowRebuild.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
-#include "War3MapCore/ObjectData/NativeDestructablePathing.h"
+#include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/Render/AnimationSourceGuard.h"
 #include "War3MapCore/Render/WorldModelScene.h"
 #include "War3MapCore/Resources/ImportTable.h"
@@ -19,6 +19,7 @@
 #include <cmath>
 #include <map>
 #include <new>
+#include <optional>
 #include <set>
 #include <stdexcept>
 
@@ -351,36 +352,30 @@ Table ReadTable(Context& context, std::string_view name, std::string_view idHead
     }
     return table;
 }
-void RequireNoOverrides(Context& context, std::string_view name, ObjectData::ObjectType type) {
+// 地图物编表。地图里改过或新建的对象按编号索引；没有这个文件或文件是空表时为空。
+struct NativeTable {
+    std::unique_ptr<ObjectData::CodecDocument> owner;
+    const ObjectData::NativeObjectDocument* document = nullptr;
+    std::map<std::string, const ObjectData::ObjectRecord*, std::less<>> records;
+    [[nodiscard]] const ObjectData::ObjectRecord* Find(std::string_view id) const {
+        const auto found = records.find(id); return found == records.end() ? nullptr : found->second;
+    }
+};
+NativeTable ReadNative(Context& context, std::string_view name, ObjectData::ObjectType type) {
+    NativeTable result;
     const auto& file = context.Read(name, false, kTableBytes);
-    if (!file.present) return;
+    if (!file.present) return result;
     context.ParseReserve(file.bytes.size());
     auto parsed = ObjectData::NativeObjectCodec(type).Parse(file.bytes);
     if (!parsed.Succeeded() || !parsed.document) throw Failure{std::move(parsed.diagnostics)};
-    const auto* document = dynamic_cast<const ObjectData::NativeObjectDocument*>(parsed.document.get());
-    if (!document || !document->IsStructurallySafe() || document->Version() != 2)
-        Fail("TERRAIN_SHADOW_CASTER_NATIVE_FORMAT", "阴影对象表不属于完整经典v2格式：" + std::string(name));
-    if (document->Objects().empty()) return;
-    if (type == ObjectData::ObjectType::Destructable) {
-        const std::array<std::string, 1> metadata{"Units/DestructableMetaData.slk"};
-        context.Phase(metadata, kTableBytes);
-        const auto& table = context.Required("Units/DestructableData.slk", true, kTableBytes);
-        const auto& fields = context.Required(metadata.front(), true, kTableBytes);
-        const auto bytes = file.bytes.size() + table.bytes.size() + fields.bytes.size();
-        // 在复制解析输入之前预收副本；同一typed验证器返回其完整解析工作预留。
-        context.ParseReserve(bytes, 1);
-        const std::array<ArchiveExactMember, 3> inputs{file, table, fields};
-        auto display = ObjectData::ValidateNativeDestructableDisplayOverrides(inputs,
-            context.limits.maximumWorkingBytes - context.workingBytes);
-        if (display.Succeeded() && display.value) { context.ParseReserve(*display.value, 1); return; }
-        if (std::any_of(display.diagnostics.begin(), display.diagnostics.end(), [](const auto& diagnostic) {
-            return diagnostic.code == "TERRAIN_NATIVE_OBJECT_BUDGET";
-        })) throw Failure{std::move(display.diagnostics)};
-        std::string detail;
-        for (const auto& diagnostic : display.diagnostics) detail += " " + diagnostic.code + ":" + diagnostic.message;
-        Fail("TERRAIN_SHADOW_CASTER_NATIVE_UNSUPPORTED", "阴影对象覆盖不能证明只影响展示，保留原阴影：" + std::string(name) + detail);
-    }
-    Fail("TERRAIN_SHADOW_CASTER_NATIVE_UNSUPPORTED", "阴影模型尚未解释非空原生覆盖，保留原阴影：" + std::string(name));
+    result.owner = std::move(parsed.document);
+    result.document = dynamic_cast<const ObjectData::NativeObjectDocument*>(result.owner.get());
+    if (!result.document || !result.document->IsStructurallySafe())
+        Fail("TERRAIN_SHADOW_CASTER_NATIVE_FORMAT", "物体编辑器数据读不完整，不能确定投影装饰物的字段：" + std::string(name));
+    for (const auto& record : result.document->Objects())
+        if (!result.records.emplace(record.key.rawcode, &record).second)
+            Fail("TERRAIN_SHADOW_CASTER_NATIVE_FORMAT", "物体编辑器数据里有重复的对象：" + std::string(name) + " " + record.key.rawcode);
+    return result;
 }
 std::int32_t Integer(std::string_view value, std::string_view field, std::string_view rawcode) {
     std::int32_t result = 0;
@@ -392,7 +387,7 @@ std::int32_t Integer(std::string_view value, std::string_view field, std::string
 float Real(std::string_view value, std::string_view field, std::string_view rawcode) {
     // 标准装饰物的角度列使用字符串'-'。原版typed读取仅消费F/I，
     // 这个明确的非数值标记返回0；不把空、缺失或其它坏字符串当作默认值。
-    if (value == "-" && (field == "maxPitch" || field == "maxRoll" || field == "visRadius")) return 0;
+    if (value == "-" && (field == "maxpitch" || field == "maxroll" || field == "visradius")) return 0;
     float result = 0;
     const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
     if (value.empty() || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || !std::isfinite(result))
@@ -405,16 +400,78 @@ void Transform(const MapData::DoodadPlacement& placement) {
         || !std::all_of(placement.scale.begin(), placement.scale.end(), [](float x) { return std::isfinite(x); }))
         Fail("TERRAIN_SHADOW_CASTER_TRANSFORM", "阴影模型实际DOO变换包含非有限值：" + placement.rawcode);
 }
-void Fixed270Pose(const Table& table, const MapData::DoodadPlacement& placement) {
-    // 原版两个F32常量的度转弧度结果；不把数学上接近的任意角冒充已归一姿势。
-    if (std::bit_cast<std::uint32_t>(placement.rotation) != 0x4096cbe5u)
-        Fail("TERRAIN_SHADOW_CASTER_POSE_UNSUPPORTED", "固定270度阴影实例尚未归一到已核原版角度：" + placement.rawcode);
-    const auto texture = table.Field(placement.rawcode, "pathtex");
-    if (texture.empty() || texture == "_") return;
-    // 占地栅格的中心不是模型载入时的XY锚点，不能用通行矩形反推模型姿势。
-    Fail("TERRAIN_SHADOW_CASTER_POSE_UNSUPPORTED", "固定270度装饰物带实际占地，载入吸附姿势尚未接通，保留原阴影："
-        + placement.rawcode + "（pathTex=" + std::string(texture) + "）。");
-}
+// 一种装饰物的有效字段：标准表的值，再叠加 war3map.w3d 里这个对象自己的改动。
+// 自定义对象从标准父的原始数据开始，不继承地图对标准父的改动（与游戏一致）。
+struct DoodadType {
+    bool shadow = false, floating = false;
+    float defaultScale = 1, pitch = 0, roll = 0, radius = 0, fixedRotation = -1;
+    std::int32_t variations = 1;
+    std::string file;
+};
+class DoodadTypes {
+public:
+    DoodadTypes(const Table& table, const NativeTable& native, const ObjectData::ObjectFieldSchema* schema)
+        : table_(table), native_(native), schema_(schema) {}
+    // 不是装饰物时返回空。
+    const DoodadType* Find(const std::string& id) {
+        if (const auto known = types_.find(id); known != types_.end()) return known->second ? &*known->second : nullptr;
+        const auto* record = native_.Find(id);
+        const auto base = record && record->parentRawcode ? *record->parentRawcode : id;
+        auto& type = types_[id];
+        if (!table_.Has(base)) return nullptr;
+        std::map<std::string, const ObjectData::ObjectModification*, std::less<>> changed;
+        if (record) for (const auto& modification : record->modifications) {
+            const auto* field = schema_ ? schema_->FindNative(ObjectData::ObjectType::Doodad, modification.key.fieldId) : nullptr;
+            if (!field)
+                Fail("TERRAIN_SHADOW_CASTER_NATIVE_UNSUPPORTED", "装饰物 " + id + " 有认不出的字段 " + modification.key.fieldId
+                    + "，不能确定它是否影响投影，原阴影保留。");
+            auto column = Text::LowerAscii(field->sourceField);
+            if (std::find(kColumns.begin(), kColumns.end(), column) == kColumns.end()) continue;
+            if (modification.key.level || modification.key.variation || modification.key.dataIndex || modification.valueWasOpaque
+                || !changed.emplace(std::move(column), &modification).second)
+                Fail("TERRAIN_SHADOW_CASTER_NATIVE_UNSUPPORTED", "装饰物 " + id + " 的字段 " + modification.key.fieldId
+                    + " 重复或带有额外序号，不能确定取哪一个，原阴影保留。");
+        }
+        const auto wrong = [&](std::string_view column) {
+            Fail("TERRAIN_SHADOW_CASTER_FIELD", "装饰物 " + id + " 的 " + std::string(column) + " 值类型不对，原阴影保留。");
+        };
+        const auto integer = [&](std::string_view column) {
+            const auto found = changed.find(column);
+            if (found == changed.end()) return Integer(table_.Field(base, column), column, id);
+            const auto* value = std::get_if<std::int32_t>(&found->second->value);
+            if (!value) wrong(column);
+            return *value;
+        };
+        const auto real = [&](std::string_view column) {
+            const auto found = changed.find(column);
+            if (found == changed.end()) return Real(table_.Field(base, column), column, id);
+            const auto* value = std::get_if<float>(&found->second->value);
+            if (!value || !std::isfinite(*value)) wrong(column);
+            return *value;
+        };
+        DoodadType result;
+        result.shadow = integer("shadow") != 0;
+        if (result.shadow) {
+            result.defaultScale = real("defscale"); result.pitch = real("maxpitch"); result.roll = real("maxroll");
+            // 坡面取样半径只在有倾斜时使用；0 按 50（与原版相同）。
+            if (result.pitch != 0 || result.roll != 0) result.radius = real("visradius");
+            result.fixedRotation = real("fixedrot"); result.floating = integer("floats") != 0; result.variations = integer("numvar");
+            const auto found = changed.find("file");
+            if (found == changed.end()) result.file = std::string(table_.Field(base, "file"));
+            else if (const auto* value = std::get_if<std::string>(&found->second->value)) result.file = *value;
+            else wrong("file");
+        }
+        type = std::move(result);
+        return &*type;
+    }
+private:
+    static constexpr std::array<std::string_view, 9> kColumns{"shadow", "file", "numvar", "defscale", "maxpitch", "maxroll",
+        "visradius", "fixedrot", "floats"};
+    const Table& table_;
+    const NativeTable& native_;
+    const ObjectData::ObjectFieldSchema* schema_;
+    std::map<std::string, std::optional<DoodadType>, std::less<>> types_;
+};
 } // namespace
 
 Result<std::shared_ptr<const TerrainShadowCasterResources>> TerrainShadowCasterResources::Capture(
@@ -448,85 +505,64 @@ Result<std::shared_ptr<const TerrainShadowCasterResources>> TerrainShadowCasterR
             if (!placements.doodads.empty()) {
                 const std::array<std::string, 4> tables{"war3map.w3b", "war3map.w3d",
                     "Units/DestructableData.slk", "Doodads/Doodads.slk"}; context.Phase(tables, kTableBytes);
-                RequireNoOverrides(context, "war3map.w3b", ObjectData::ObjectType::Destructable);
-                RequireNoOverrides(context, "war3map.w3d", ObjectData::ObjectType::Doodad);
+                const auto nativeDestructables = ReadNative(context, "war3map.w3b", ObjectData::ObjectType::Destructable);
+                const auto nativeDoodads = ReadNative(context, "war3map.w3d", ObjectData::ObjectType::Doodad);
+                std::optional<ObjectData::ObjectFieldSchema> schema;
+                if (!nativeDoodads.records.empty()) {
+                    const auto& metadata = context.Required("Doodads/DoodadMetaData.slk", true, kTableBytes);
+                    context.ParseReserve(metadata.bytes.size());
+                    ObjectData::ObjectFieldSchemaOptions options;
+                    options.sources = {{ObjectData::ObjectType::Doodad, "Doodads/DoodadMetaData.slk"}};
+                    options.stringFiles.clear(); options.worldEditDataFile.clear(); options.unitEditorDataFile.clear();
+                    options.maximumFileBytes = kTableBytes;
+                    schema = Take(ObjectData::ObjectFieldSchema::Load([&](const std::string&) {
+                        return Result<std::vector<std::byte>>::Success(metadata.bytes);
+                    }, options));
+                }
                 const auto destructables = ReadTable(context, "Units/DestructableData.slk", "destructableid");
                 const auto doodads = ReadTable(context, "Doodads/Doodads.slk", "doodid");
+                DoodadTypes types(doodads, nativeDoodads, schema ? &*schema : nullptr);
                 std::map<std::string, std::size_t, std::less<>> modelIndex;
+                std::vector<std::string> fallbacks; // 与 models_ 同序：带编号的文件不存在时改用的文件
                 for (std::size_t row = 0; row < placements.doodads.size(); ++row) {
                     Cancel(cancellation);
                     auto& placement = placements.doodads[row];
-                    if (destructables.Has(placement.rawcode)) { ++owner->destructableCount_; continue; }
-                    if (!doodads.Has(placement.rawcode))
-                        Fail("TERRAIN_SHADOW_CASTER_OBJECT_UNKNOWN", "DOO对象不在真实可破坏物或装饰物目录中：" + placement.rawcode);
-                    if (!Integer(doodads.Field(placement.rawcode, "shadow"), "shadow", placement.rawcode)) {
-                        ++owner->nonShadowCount_; continue;
+                    // 原版只让装饰物投影；可破坏物（含地图里新建的）的阴影由游戏实时画，不写进阴影文件。
+                    if (destructables.Has(placement.rawcode) || nativeDestructables.Find(placement.rawcode)) {
+                        ++owner->destructableCount_; continue;
                     }
+                    const auto* type = types.Find(placement.rawcode);
+                    if (!type)
+                        Fail("TERRAIN_SHADOW_CASTER_OBJECT_UNKNOWN", "DOO对象不在真实可破坏物或装饰物目录中：" + placement.rawcode);
+                    if (!type->shadow) { ++owner->nonShadowCount_; continue; }
                     Transform(placement);
-                    const auto defaultScale = Real(doodads.Field(placement.rawcode, "defscale"), "defScale", placement.rawcode);
-                    const auto pitch = Real(doodads.Field(placement.rawcode, "maxpitch"), "maxPitch", placement.rawcode);
-                    const auto roll = Real(doodads.Field(placement.rawcode, "maxroll"), "maxRoll", placement.rawcode);
-                    // 倾斜的投影物还没有和原版编辑器算出的阴影逐格对照过：保存时仍拒绝，世界页显示已按原版倾斜。
-                    if (pitch != 0 || roll != 0)
-                        Fail("TERRAIN_SHADOW_CASTER_TRANSFORM_UNSUPPORTED", "带倾斜的投影装饰物暂不支持计算阴影：" + placement.rawcode
-                            + "（maxPitch=" + std::to_string(pitch) + ", maxRoll=" + std::to_string(roll) + "）。");
-                    // 坡面取样半径只在有倾斜时使用；0 按 50（与原版相同）。
-                    const auto radius = pitch != 0 || roll != 0
-                        ? Real(doodads.Field(placement.rawcode, "visradius"), "visRadius", placement.rawcode) : 0;
-                    const auto fixedRotation = Real(doodads.Field(placement.rawcode, "fixedrot"), "fixedRot", placement.rawcode);
-                    const auto floating = Integer(doodads.Field(placement.rawcode, "floats"), "floats", placement.rawcode);
-                    // 固定角新域仅接受无占地且wire已归一的姿势；矩阵不重复叠角。
-                    if (defaultScale < 0.01f || (fixedRotation >= 0 && fixedRotation != 270) || floating != 0)
-                        Fail("TERRAIN_SHADOW_CASTER_TRANSFORM_UNSUPPORTED", "阴影模型的缩放、固定转角或漂浮不在已接通的原版变换域：" + placement.rawcode
-                            + "（defScale=" + std::to_string(defaultScale) + ", maxPitch=" + std::to_string(pitch)
-                            + ", maxRoll=" + std::to_string(roll) + ", fixedRot=" + std::to_string(fixedRotation)
-                            + ", floats=" + std::to_string(floating) + "）。");
-                    if (fixedRotation == 270) Fixed270Pose(doodads, placement);
-                    const auto count = Integer(doodads.Field(placement.rawcode, "numvar"), "numVar", placement.rawcode);
+                    if (type->defaultScale < 0.01f)
+                        Fail("TERRAIN_SHADOW_CASTER_TRANSFORM_UNSUPPORTED", "投影装饰物的默认缩放小于 0.01：" + placement.rawcode);
+                    const auto count = type->variations;
                     if (count < 1 || count > 10 || placement.variation < 0 || placement.variation >= count)
                         Fail("TERRAIN_SHADOW_CASTER_VARIATION", "阴影模型变体不在已证的显式有效域中：" + placement.rawcode);
-                    const auto file = doodads.Field(placement.rawcode, "file");
+                    const auto& file = type->file;
                     if (file.empty() || file == "_")
                         Fail("TERRAIN_SHADOW_CASTER_MODEL", "投影装饰物没有实际模型路径：" + placement.rawcode);
-                    if (file.find('.') != std::string_view::npos)
-                        Fail("TERRAIN_SHADOW_CASTER_MODEL_PATH_UNSUPPORTED", "阴影模型的显式扩展名或含点路径尚未接入原版解析规则：" + placement.rawcode);
-                    // 5029A0先追加单字节'0'+variation，再剥扩展名。预览助手的
-                    // 先去扩展名/十进制编号并不等价；这里仅接受无扩展名、0..9的已证域。
-                    std::string path(file);
-                    if (count > 1) path.push_back(static_cast<char>('0' + placement.variation));
-                    path += ".mdx";
+                    auto path = Render::MdxModelFile(file, static_cast<std::uint32_t>(placement.variation), static_cast<std::uint32_t>(count));
                     const auto key = Canonical(path);
                     auto found = modelIndex.find(key);
                     if (found == modelIndex.end()) {
                         if (owner->models_.size() >= limits.maximumModels)
                             Fail("TERRAIN_SHADOW_CASTER_BUDGET", "阴影模型唯一文件数超过预算。");
                         const auto index = owner->models_.size();
-                        owner->models_.push_back({path, {}, {}});
+                        owner->models_.push_back({std::move(path), {}, {}});
+                        fallbacks.push_back(count > 1 ? Render::MdxModelFile(file, 0, 1) : std::string{});
                         found = modelIndex.emplace(key, index).first;
                     }
-                    owner->casters_.push_back({row, found->second, std::move(placement), defaultScale, pitch, roll, radius, fixedRotation, false, {}});
+                    owner->casters_.push_back({row, found->second, std::move(placement), type->defaultScale, type->pitch, type->roll,
+                        type->radius, type->fixedRotation, type->floating, {}});
                 }
                 if (!owner->casters_.empty()) {
-                    MapData::TerrainShadowRebuildLimits surfaceLimits;
-                    surfaceLimits.maximumWork = std::min(surfaceLimits.maximumWork, limits.maximumWorkingBytes - context.workingBytes);
-                    const auto checkedWork = Take(MapData::ValidateOrdinaryTerrainShadowSurface(
-                        *owner->terrain_, owner->special_, surfaceLimits, cancellation));
-                    context.ParseReserve(checkedWork, 1);
-                    context.ParseReserve(owner->terrain_->vertices.size(), 1);
-                    for (const auto& vertex : owner->terrain_->vertices) {
-                        Cancel(cancellation);
-                        if (vertex.HasWater())
-                            Fail("TERRAIN_SHADOW_CASTER_WATER_UNSUPPORTED", "阴影模型最终Z尚不接受含水地形，未套用wire高度。");
-                    }
-                    // 复用既有矩阵数学；实际来源和原版域验证在此owner完成，
-                    // 不能由调用者提供矩阵或“已验证”标志。DOO Z不符合实际表面时拒绝。
+                    // 位置、角度、缩放都用摆放文件里实际写着的值：游戏就按它们放置装饰物。倾斜按同一份地形的坡面算。
                     for (auto& caster : owner->casters_) {
                         Cancel(cancellation); context.ParseReserve(512, 1);
                         const auto& placement = caster.placement;
-                        const auto height = MapData::SampleGroundHeight(*owner->terrain_, placement.position[0], placement.position[1],
-                            MapData::TerrainHeightSource::RawWithRamps);
-                        if (!height || !std::isfinite(*height) || *height != placement.position[2])
-                            Fail("TERRAIN_SHADOW_CASTER_HEIGHT_UNSUPPORTED", "阴影模型wire Z与同份实际地形中心高度不同，不能猜测最终变换：" + placement.rawcode);
                         Render::ModelInstanceRequest request;
                         request.position = placement.position; request.angle = placement.rotation;
                         for (std::size_t axis = 0; axis < 3; ++axis) {
@@ -549,12 +585,29 @@ Result<std::shared_ptr<const TerrainShadowCasterResources>> TerrainShadowCasterR
                 std::vector<std::string> modelPaths; modelPaths.reserve(owner->models_.size());
                 for (const auto& model : owner->models_) modelPaths.push_back(model.path);
                 context.Phase(modelPaths);
-                for (auto& output : owner->models_) {
-                    const auto& model = context.Required(output.path, true);
+                std::vector<std::size_t> kept(owner->models_.size(), SIZE_MAX);
+                std::vector<TerrainShadowCasterModel> models; models.reserve(owner->models_.size());
+                for (std::size_t index = 0; index < owner->models_.size(); ++index) {
+                    auto& output = owner->models_[index];
+                    const auto* model = &context.Read(output.path, true);
+                    if ((!model->present || model->bytes.empty()) && !fallbacks[index].empty()) {
+                        output.path = fallbacks[index]; model = &context.Read(output.path, true);
+                    }
+                    if (!model->present || model->bytes.empty()) {
+                        const auto count = std::count_if(owner->casters_.begin(), owner->casters_.end(),
+                            [&](const auto& caster) { return caster.modelIndex == index; });
+                        owner->warnings_.push_back({DiagnosticSeverity::Warning, kSubsystem, "TERRAIN_SHADOW_CASTER_MODEL_MISSING",
+                            "找不到模型 " + output.path + "，用它的 " + std::to_string(count) + " 个装饰物没有算进阴影。", std::nullopt});
+                        continue;
+                    }
                     // 捕获链已为原字和散列暂存预留两份；持久模型再保留一份实际原字。
-                    context.ParseReserve(model.bytes.size(), 1);
-                    output.bytes = model.bytes; output.sha256 = Take(Sha256(model.bytes));
+                    context.ParseReserve(model->bytes.size(), 1);
+                    output.bytes = model->bytes; output.sha256 = Take(Sha256(model->bytes));
+                    kept[index] = models.size(); models.push_back(std::move(output));
                 }
+                owner->models_ = std::move(models);
+                std::erase_if(owner->casters_, [&](const auto& caster) { return kept[caster.modelIndex] == SIZE_MAX; });
+                for (auto& caster : owner->casters_) caster.modelIndex = kept[caster.modelIndex];
             }
         }
         Cancel(cancellation); Check(context.guard.Verify()); Check(source.VerifySourceUnchanged());

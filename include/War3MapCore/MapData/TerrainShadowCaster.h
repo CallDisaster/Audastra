@@ -48,8 +48,9 @@ struct TerrainShadowCasterProjection {
     std::size_t triangles = 0; // 各不同输入模型可见三角形总数，不乘实例数。
 };
 
-// 纯 CPU 静态模型射线内核。新鲜 ParseMdx + CompileMdxModel 后必须具备
-// UsesNoControllerStatic资格；原selectionFlags必须0，静态GEOA alpha仅0/1。
+// 纯 CPU 模型射线内核。没有动画的模型直接用原顶点；带动画、粒子等内容的模型取站立动作
+// 第一帧的姿势和可见性（原版对屏幕外的物体也是在计算时新建、处在动作起点），粒子和附着模型不投影。
+// 透明度为0的面片和选择标志带4的面片不参与。读不出的模型跳过，并在成功结果里带一条警告。
 // 每模型保留全部命中的最小有符号交距，再判断>0，不能提前丢弃负交距。
 // worldOrigin是实际W3E西南偏移；receiver中心为origin+(x/y)*32+16。
 //
@@ -62,10 +63,10 @@ struct TerrainShadowCasterProjection {
     std::span<const TerrainShadowCasterInstanceInput> instances,
     const TerrainShadowCasterLimits& limits = {}, std::stop_token cancellation = {});
 
-// 正式静态子集：额外重现45F3B0 MODL/首SEQS sphere、46F7F0有限线段
+// 正式入口：额外重现45F3B0 MODL/首SEQS sphere（带动画的模型用当前动作的sphere）、46F7F0有限线段
 // 球筛选，以及560E60/560FB0的512区块/128 anchor halo候选筛选。
 // 原版Y终点使用receiver blockX + directionY；此处保持该真实行为。
-// 只接受有限正scale与已证明无控制器模型；资源集合、变换和profile的
+// 只接受有限正scale；资源集合、变换和profile的
 // 实际来源完整性仍须由Services owner在保存前后校验。
 [[nodiscard]] Result<TerrainShadowCasterProjection> ProjectFilteredStaticTerrainShadowCasters(
     const TerrainShadowHeightSamples& samples, const std::array<float, 2>& worldOrigin,

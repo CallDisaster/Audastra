@@ -547,9 +547,6 @@ Result<std::shared_ptr<const TerrainShadowReceiverResources>> TerrainShadowRecei
         }
         if (state->ordinary)
             return Output::Success(std::shared_ptr<const TerrainShadowReceiverResources>(new TerrainShadowReceiverResources(std::move(state))));
-        // 复杂receiver还没共用于DOO变换Z；不得借wire Z绕过该门。
-        if (!state->casters->Casters().empty())
-            Fail("TERRAIN_SHADOW_RECEIVER_CASTER_UNSUPPORTED", "复杂地形上的投影装饰物Z尚未接通。");
         for (std::size_t axis = 0; axis < 2; ++axis) {
             const auto offset = static_cast<double>(terrain.header.offset[axis]);
             const auto last = offset + ((axis ? terrain.header.height : terrain.header.width) - 1) * 128.0;

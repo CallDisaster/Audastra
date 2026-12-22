@@ -1,6 +1,5 @@
 #include "WorldGroundObjects.h"
-#include "War3MapCore/Render/MdxPose.h"
-#include "War3MapCore/Render/ModelAnimation.h"
+#include "War3MapCore/Render/ModelStandPose.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,22 +22,6 @@ MapData::PathTextureSize TgaSize(std::span<const std::byte> bytes) {
     return size[0] && size[1] && size[0] <= 1024 && size[1] <= 1024 ? size : MapData::PathTextureSize{};
 }
 
-// 换成站立动作起点的姿势；采样不出的几何体保持绑定姿势。
-void PoseForStand(Render::MdxModel& model) {
-    const auto stand = Render::FindAnimationSequence(model.sequences, "Stand", {});
-    if (!stand) return;
-    std::vector<std::vector<std::array<float, 3>>> posed(model.geosets.size());
-    for (std::size_t i = 0; i < posed.size(); ++i) {
-        if (!model.geosets[i].visibleInStand || model.geosets[i].indices.empty()) continue;
-        const Render::MdxRigidSkinRequest request{i, *stand, 0, 0, {}};
-        auto sampled = model.rigidStaticPreviewSource ? Render::SampleMdxRigidStaticPreviewGeoset(model, request)
-            : Render::SampleMdxRigidSkinnedGeoset(model, request);
-        if (sampled.Succeeded() && sampled.value) posed[i] = std::move(sampled.value->positions);
-    }
-    for (std::size_t i = 0; i < posed.size(); ++i)
-        if (posed[i].size() == model.geosets[i].positions.size() && !posed[i].empty()) model.geosets[i].positions = std::move(posed[i]);
-}
-
 // 占地范围：每个像素 32 世界单位，以放置点为中心。
 MapData::FlyerObstacle Obstacle(const Render::ModelInstanceRequest& request, MapData::PathTextureSize size) {
     const auto sides = MapData::OrientedPathTexture(size, request.angle);
@@ -59,7 +42,7 @@ void WorldGroundObjects::Load(std::span<const Render::ModelInstanceRequest> requ
                 auto parsed = Render::ParseMdx(bytes.value->bytes);
                 if (!parsed.Succeeded()) parsed = Render::ParseMdxRigidStaticPreview(bytes.value->bytes, {});
                 if (parsed.Succeeded() && parsed.value) {
-                    PoseForStand(*parsed.value);
+                    Render::PoseModelForStand(*parsed.value);
                     const Render::ModelSurfaceSource source{0, std::make_shared<const Render::MdxModel>(std::move(*parsed.value)),
                         {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}};
                     Render::ModelSurfaceLimits limits; limits.skipUnselectable = true;

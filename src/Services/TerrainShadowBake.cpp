@@ -65,6 +65,7 @@ Result<std::shared_ptr<const TerrainShadowBake>> TerrainShadowBake::Capture(cons
         owner->casters_ = Take(TerrainShadowCasterResources::Capture(source, gameRoot, replacements, removals,
             casterLimits, cancellation));
         owner->casterCount_ = owner->casters_->Casters().size();
+        std::vector<Diagnostic> warnings(owner->casters_->Warnings().begin(), owner->casters_->Warnings().end());
         std::size_t sourceBytes = owner->casters_->SourceBytes(), working = owner->casters_->WorkingBytes(), work = 0;
         owner->light_ = Take(MapData::TerrainShadowResources::Capture(gameRoot,
             Game::NativeEditorStartupRules::Classic127aExpansion,
@@ -134,9 +135,12 @@ Result<std::shared_ptr<const TerrainShadowBake>> TerrainShadowBake::Capture(cons
             rayLimits.maximumCompiledBytes = std::min(rayLimits.maximumCompiledBytes, (scratch - rayLimits.maximumParsedBytes) / 2);
             rayLimits.maximumGeometryBytes = std::min(rayLimits.maximumGeometryBytes,
                 scratch - rayLimits.maximumParsedBytes - rayLimits.maximumCompiledBytes);
-            const auto casterProjection = Take(MapData::ProjectFilteredStaticTerrainShadowCasters(
+            auto casterResult = MapData::ProjectFilteredStaticTerrainShadowCasters(
                 {receiver.width, receiver.height, receiver.receiverHeights, owner->light_->LightDirection()},
-                owner->casters_->Terrain().header.offset, models, instances, {(*bounds)[0], (*bounds)[1]}, rayLimits, cancellation));
+                owner->casters_->Terrain().header.offset, models, instances, {(*bounds)[0], (*bounds)[1]}, rayLimits, cancellation);
+            if (casterResult.Succeeded())
+                warnings.insert(warnings.end(), casterResult.diagnostics.begin(), casterResult.diagnostics.end());
+            const auto casterProjection = Take(std::move(casterResult));
             Charge(work, casterProjection.work, limits.maximumWork);
             Charge(work, projection.terrainShadowBits.size(), limits.maximumWork);
             for (std::size_t i = 0; i < projection.terrainShadowBits.size(); ++i) {
@@ -159,7 +163,9 @@ Result<std::shared_ptr<const TerrainShadowBake>> TerrainShadowBake::Capture(cons
         owner->bytes_ = Take(MapData::SerializeMapShadow(shadow));
         owner->workingBytes_ = working;
         if (cancellation.stop_requested()) Fail("TERRAIN_SHADOW_CANCELLED", "阴影计算已取消，未返回部分输出。");
-        return Output::Success(std::move(owner));
+        auto result = Output::Success(std::move(owner));
+        result.diagnostics = std::move(warnings); // 跳过的模型；阴影本身已算完
+        return result;
     } catch (Failure& failure) { Output result; result.diagnostics = std::move(failure.diagnostics); return result; }
     catch (const std::bad_alloc&) { return Output::Failure(kSubsystem, "TERRAIN_SHADOW_ALLOCATION", "阴影计算分配失败，原文件和编辑保留。"); }
     catch (const std::length_error&) { return Output::Failure(kSubsystem, "TERRAIN_SHADOW_ALLOCATION", "阴影计算容量异常，原文件和编辑保留。"); }
@@ -244,6 +250,7 @@ Status PrepareTerrainShadowBake(MapSaveTask& task, const std::filesystem::path& 
     }
     auto captured = TerrainShadowBake::Capture(*task.archive, gameRoot, task.replacements, task.removals);
     if (!captured.Succeeded() || !captured.value) return {std::move(captured.diagnostics)};
+    auto warnings = std::move(captured.diagnostics);
     auto nextPlan = plan;
     if (plan) {
         if (!edits) return Status::Failure(kSubsystem, "TERRAIN_SHADOW_SAVE_STAGE", "阴影保存计划缺少当前会话。");
@@ -259,6 +266,7 @@ Status PrepareTerrainShadowBake(MapSaveTask& task, const std::filesystem::path& 
     // 才用此次真实生成的present取代已核准的唯一typed删除；失败保留原任务。
     if (removedShadow) task.removals.erase(task.removals.begin() + *removedShadow);
     task.terrainShadow = std::move(*captured.value); plan = std::move(nextPlan);
+    task.diagnostics.insert(task.diagnostics.end(), std::make_move_iterator(warnings.begin()), std::make_move_iterator(warnings.end()));
     return Status::Ok();
 }
 

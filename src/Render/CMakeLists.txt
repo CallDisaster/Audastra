@@ -143,6 +143,7 @@ add_library(War3MapRenderSupport STATIC
     Scene/ModelPicking.cpp
     Scene/ModelPickingPrecise.cpp
     Scene/ModelSurfaceIndex.cpp
+    Scene/ModelStandPose.cpp
     Scene/WalkableSurfaces.cpp
     Scene/EditorOverlay.cpp)
 add_library(War3MapEditor::RenderSupport ALIAS War3MapRenderSupport)

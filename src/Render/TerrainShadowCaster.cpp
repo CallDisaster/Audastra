@@ -1,6 +1,7 @@
 #include "War3MapCore/MapData/TerrainShadowCaster.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Render/MdxModel.h"
+#include "War3MapCore/Render/ModelStandPose.h"
 #include "War3RenderCore/CompiledModel.h"
 #include "TerrainShadowNativeRay.h"
 
@@ -23,16 +24,17 @@ struct Triangle { std::array<Vec3, 3> vertices; };
 struct Sphere { Vec3 center{}; float radius = 0; };
 struct ModelTriangles { std::vector<Triangle> triangles; Sphere sphere; };
 
-Output Reject(const char* code, const char* message) {
-    return Output::Failure("MapTerrain.Shadow", code, message);
+Output Reject(const char* code, std::string message) {
+    return Output::Failure("MapTerrain.Shadow", code, std::move(message));
 }
 
 // 共享解析模型不保留SEQS extent；仅从已经完整Parse/Compile过的同份
 // 原字节回读。重复顶层块的原版覆盖/追加语义不在本子集内，明确拒绝。
-std::optional<Sphere> SourceSphere(std::span<const std::byte> bytes) {
+// 原版 446900：带动画的模型用当前动作（animated，SEQS 序号）的球，没有动画的模型用整模型的球。
+std::optional<Sphere> SourceSphere(std::span<const std::byte> bytes, std::optional<std::size_t> animated) {
     const auto u32 = [&](std::size_t at) { std::uint32_t value = 0; std::memcpy(&value,bytes.data()+at,4); return value; };
     const auto f32 = [&](std::size_t at) { return std::bit_cast<float>(u32(at)); };
-    std::array<std::uint32_t,16> seen{};
+    std::array<std::uint32_t,32> seen{};
     std::size_t seenCount = 0, modl = 0, sequence = 0;
     for (std::size_t at = 4; at < bytes.size();) {
         if (bytes.size() - at < 8 || seenCount == seen.size()) return {};
@@ -40,12 +42,13 @@ std::optional<Sphere> SourceSphere(std::span<const std::byte> bytes) {
         if (size > bytes.size() - at - 8 || std::find(seen.begin(),seen.begin()+seenCount,tag) != seen.begin()+seenCount) return {};
         seen[seenCount++] = tag;
         if (tag == 0x4c444f4du) { if (size != 372) return {}; modl = at+8+340; }
-        if (tag == 0x53514553u && size != 0) { if (size < 132 || size % 132 != 0) return {}; sequence = at+8+104; }
+        if (tag == 0x53514553u && size != 0) { if (size < 132 || size % 132 != 0 || (animated && *animated >= size / 132)) return {};
+            sequence = at+8+animated.value_or(0)*132+104; }
         at += 8 + size;
     }
     if (!modl) return {};
     auto extent = modl;
-    if (std::abs(f32(modl)) < 0x1p-22 && sequence) extent = sequence;
+    if (sequence && (animated || std::abs(f32(modl)) < 0x1p-22)) extent = sequence;
     Sphere sphere;
     sphere.radius = f32(extent);
     if (!std::isfinite(sphere.radius) || sphere.radius < 0 || sphere.radius > 16777216) return {};
@@ -212,6 +215,7 @@ static Output ProjectCasters(const TerrainShadowHeightSamples& samples,
             return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster模型目录超过几何内存预算。");
         const auto triangleCapacity = (limits.maximumGeometryBytes - modelHeaderBytes) / sizeof(Triangle);
         std::vector<ModelTriangles> geometry;
+        std::vector<Diagnostic> warnings;
         geometry.reserve(models.size());
         std::size_t inputBytes = 0, maximumModelTriangles = 0;
         for (std::size_t index = 0; index < models.size(); ++index) {
@@ -224,36 +228,55 @@ static Output ProjectCasters(const TerrainShadowHeightSamples& samples,
             inputBytes += input.bytes.size();
             if (!consume(input.bytes.size()))
                 return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster第二遍解析超过工作预算。");
+            const auto path = "（" + std::string(input.path) + "）";
+            std::optional<Render::MdxModel> posed;
+            std::optional<std::size_t> sequence;
             auto parsed = Render::ParseMdxNoControllerStaticBudgeted(input.bytes, limits.maximumParsedBytes);
             if (!parsed.Succeeded()) {
-                for (const auto& diagnostic : parsed.diagnostics) {
-                    if (diagnostic.code == "MDX_STATIC_PARSE_UNQUALIFIED")
-                        return Reject("TERRAIN_SHADOW_CASTER_DYNAMIC", "模型含动态或未解释语义，不能以显示姿态烘焙。");
-                    if (diagnostic.code == "MDX_STATIC_PARSE_BUDGET")
-                        return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster解析有效存储超过预算。");
+                const auto has = [&](std::string_view code) {
+                    return std::any_of(parsed.diagnostics.begin(), parsed.diagnostics.end(), [&](const auto& item) { return item.code == code; });
+                };
+                if (has("MDX_STATIC_PARSE_BUDGET"))
+                    return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster解析有效存储超过预算。" + path);
+                if (!has("MDX_STATIC_PARSE_UNQUALIFIED")) return {std::nullopt, std::move(parsed.diagnostics)};
+                // 带动画、粒子等内容的模型：原版拿模型当前姿势求交，屏幕外的物体在计算时才新建，正处在动作起点。
+                if (input.bytes.size() > limits.maximumParsedBytes)
+                    return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster解析有效存储超过预算。" + path);
+                auto full = Render::ParseMdx(input.bytes);
+                if (!full.Succeeded()) full = Render::ParseMdxRigidStaticPreview(input.bytes, {});
+                if (!full.Succeeded() || !full.value) {
+                    warnings.push_back({DiagnosticSeverity::Warning, "MapTerrain.Shadow", "TERRAIN_SHADOW_CASTER_MODEL_SKIPPED",
+                        "模型读不出来，用它的装饰物没有算进阴影" + path + (full.diagnostics.empty() ? "" : "：" + full.diagnostics.front().message),
+                        std::nullopt});
+                    geometry.push_back({});
+                    continue;
                 }
-                return {std::nullopt, std::move(parsed.diagnostics)};
+                posed = std::move(*full.value);
+                if (const int used = Render::PoseModelForStand(*posed); used >= 0) sequence = static_cast<std::size_t>(used);
+            } else {
+                auto digest = Sha256(input.bytes);
+                if (!digest.Succeeded()) return {std::nullopt, std::move(digest.diagnostics)};
+                // 独立原字节重新编译，不接受caller的已静态/缓存资格。这里的source
+                // 仅为进程内身份；资源winner、SHA及最终修订须由Services捕获证明。
+                auto compiled = War3RenderCore::CompileMdxModel(parsed.value->model,
+                    {static_cast<std::uint64_t>(index + 1), 1}, {std::string(input.path), "terrain-shadow-cpu", std::move(*digest.value)},
+                    limits.maximumCompiledBytes);
+                if (!compiled.Succeeded()) return {std::nullopt, std::move(compiled.diagnostics)};
+                if (!compiled.value->UsesNoControllerStatic())
+                    return Reject("TERRAIN_SHADOW_CASTER_DYNAMIC", "模型未通过整模型无控制器静态资格，不能以显示姿态烘焙。" + path);
             }
-            const auto& parsedModel = parsed.value->model;
-            auto digest = Sha256(input.bytes);
-            if (!digest.Succeeded()) return {std::nullopt, std::move(digest.diagnostics)};
-            // 独立原字节重新编译，不接受caller的已静态/缓存资格。这里的source
-            // 仅为进程内身份；资源winner、SHA及最终修订须由Services捕获证明。
-            auto compiled = War3RenderCore::CompileMdxModel(parsedModel,
-                {static_cast<std::uint64_t>(index + 1), 1}, {std::string(input.path), "terrain-shadow-cpu", std::move(*digest.value)},
-                limits.maximumCompiledBytes);
-            if (!compiled.Succeeded()) return {std::nullopt, std::move(compiled.diagnostics)};
-            if (!compiled.value->UsesNoControllerStatic())
-                return Reject("TERRAIN_SHADOW_CASTER_DYNAMIC", "模型未通过整模型无控制器静态资格，不能以显示姿态烘焙。");
+            const auto& parsedModel = posed ? *posed : parsed.value->model;
+            // 原版 446F20：透明度字节为 0 的面片和选择标志带 4 的面片不参与求交。
+            const auto casts = [&](const Render::MdxGeoset& geoset) {
+                if (geoset.selectionFlags & 4u) return false;
+                if (posed) return geoset.visibleInStand;
+                return !geoset.animation || geoset.animation->staticAlpha * 255.0f >= 1.0f;
+            };
             std::size_t visibleTriangles = 0;
             for (const auto& geoset : parsedModel.geosets) {
                 if (cancellation.stop_requested()) return Reject("TERRAIN_SHADOW_CASTER_CANCELLED", "caster geoset检查已取消。");
                 if (!consume()) return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster geoset检查超过工作预算。");
-                if (geoset.selectionFlags != 0)
-                    return Reject("TERRAIN_SHADOW_CASTER_VISIBILITY", "GEOS原标志与原版内部可见位尚未闭合。");
-                if (geoset.animation && geoset.animation->staticAlpha != 0 && geoset.animation->staticAlpha != 1)
-                    return Reject("TERRAIN_SHADOW_CASTER_VISIBILITY", "caster只接受已证明静态全显或全隐的GEOA。");
-                if (geoset.animation && geoset.animation->staticAlpha == 0) continue;
+                if (!casts(geoset)) continue;
                 if (geoset.indices.size() / 3 > limits.maximumTriangles - visibleTriangles)
                     return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster模型三角形超过预算。");
                 visibleTriangles += geoset.indices.size() / 3;
@@ -267,14 +290,14 @@ static Output ProjectCasters(const TerrainShadowHeightSamples& samples,
             ModelTriangles model;
             if (filters) {
                 if (!consume(input.bytes.size())) return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "原始extent回读超过工作预算。");
-                const auto sphere = SourceSphere(input.bytes);
-                if (!sphere) return Reject("TERRAIN_SHADOW_CASTER_SPHERE", "模型缺少有限MODL/首SEQS sphere或含重复顶层块。");
+                const auto sphere = SourceSphere(input.bytes, sequence);
+                if (!sphere) return Reject("TERRAIN_SHADOW_CASTER_SPHERE", "模型缺少有限MODL/首SEQS sphere或含重复顶层块。" + path);
                 model.sphere = *sphere;
             }
             model.triangles.reserve(visibleTriangles);
             for (const auto& geoset : parsedModel.geosets) {
-                if (geoset.animation && geoset.animation->staticAlpha == 0) continue;
-                for (std::size_t at = 0; at < geoset.indices.size(); at += 3) {
+                if (!casts(geoset)) continue;
+                for (std::size_t at = 0; at + 2 < geoset.indices.size(); at += 3) {
                     if (cancellation.stop_requested()) return Reject("TERRAIN_SHADOW_CASTER_CANCELLED", "caster几何提取已取消。");
                     if (!consume()) return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster几何提取超过工作预算。");
                     model.triangles.push_back({{geoset.positions[geoset.indices[at]],
@@ -374,7 +397,9 @@ static Output ProjectCasters(const TerrainShadowHeightSamples& samples,
             }
         }
         if (cancellation.stop_requested()) return Reject("TERRAIN_SHADOW_CASTER_CANCELLED", "caster完成前取消，未返回候选。");
-        return Output::Success(std::move(candidate));
+        auto result = Output::Success(std::move(candidate));
+        result.diagnostics = std::move(warnings);
+        return result;
     } catch (const std::bad_alloc&) {
         return Reject("TERRAIN_SHADOW_CASTER_ALLOCATION", "caster分配失败，未返回部分候选。");
     } catch (const std::length_error&) {
