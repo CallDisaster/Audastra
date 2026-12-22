@@ -250,11 +250,16 @@ public:
         HANDLE job = nullptr;
 #endif
 
-        // 远端回显时要遮住的内容；请求头也可以是 en 这样的短词，遮住会毁掉正文，所以只遮够长的。
+        // 远端回显时要遮住的内容。环境变量里的都是作者当密钥填的；请求头也可以是 en 这样的短词，遮住会毁掉正文，
+        // 短的只在名字像密钥时遮。
         [[nodiscard]] QStringList HiddenValues() const {
             QStringList values;
             if (!secret.isEmpty()) values.push_back(secret);
-            for (const auto& extra : extraSecrets) if (extra.second.size() >= 6) values.push_back(extra.second);
+            for (const auto& extra : extraSecrets)
+                if (!extra.second.isEmpty() && (extra.second.size() >= 6 || config.transport == QStringLiteral("stdio")
+                        || ExternalMcpSecretName(extra.first))) values.push_back(extra.second);
+            // 长的先遮：短的若是长的一部分，先遮短的会把长的剩余部分留在正文里。
+            std::sort(values.begin(), values.end(), [](const QString& a, const QString& b) { return a.size() > b.size(); });
             return values;
         }
         void ClearSecrets() {
@@ -407,12 +412,16 @@ public:
         if (!rt.config.credentialRef.isEmpty()) {
             rt.secret = credentialStore->Read(rt.config.credentialRef, &problem);
             if (!problem.isEmpty()) return problem;
+            // 保存时不会写空的密钥：读出来是空的，就是加密文件不在了（换了电脑或用户、被清理）。
+            if (rt.secret.isEmpty()) return QStringLiteral("保存过的密钥在这台电脑上找不到了，请重新填写；未连接。");
             if (!usable(rt.secret)) return QStringLiteral("MCP 密钥包含换行或空字符，未连接。");
         }
         for (const auto& extra : rt.config.extraSecrets) {
             if (extra.credentialRef.isEmpty()) return QStringLiteral("“%1”还没有填写取值，未连接。").arg(extra.name);
             rt.extraSecrets.push_back({extra.name, credentialStore->Read(extra.credentialRef, &problem)});
             if (!problem.isEmpty()) return problem;
+            if (rt.extraSecrets.back().second.isEmpty())
+                return QStringLiteral("“%1”保存过的取值在这台电脑上找不到了，请重新填写；未连接。").arg(extra.name);
             if (!usable(rt.extraSecrets.back().second)) return QStringLiteral("“%1”的取值包含换行或空字符，未连接。").arg(extra.name);
         }
         return {};

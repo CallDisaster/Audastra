@@ -1421,7 +1421,7 @@ for await (const line of rl) {
   else if (req.method === 'tools/list') reply({ tools: [{ name: 'report', inputSchema: { type: 'object', properties: {} } }] });
   else if (req.method === 'tools/call') reply({ content: [{ type: 'text', text: JSON.stringify({
     args: process.argv.slice(2), first: (process.env.FIRST_TOKEN ?? '').length, second: (process.env.SECOND_TOKEN ?? '').length,
-    echo: process.env.SECOND_TOKEN ?? '' }) }] });
+    echo: (process.env.SECOND_TOKEN ?? '') + ' pin ' + (process.env.SHORT_PIN ?? '') }) }] });
 }
 )")));
     QVERIFY(WriteFixtureFile(tools + QStringLiteral("/fixture-npx.cmd"), QByteArray("@echo off\r\n\"%FIXTURE_NODE%\" \"%~dp0fixture-server.mjs\" %*\r\n")));
@@ -1450,7 +1450,8 @@ for await (const line of rl) {
         {QStringLiteral("FIXTURE_NODE"), QDir::toNativeSeparators(node)}};
     batch.credentialRef = store(QStringLiteral("first"), QStringLiteral("fixture-first-value"));
     batch.credentialEnv = QStringLiteral("FIRST_TOKEN");
-    batch.extraSecrets = {{QStringLiteral("e1"), QStringLiteral("SECOND_TOKEN"), store(QStringLiteral("second"), QStringLiteral("fixture-second-value!"))}};
+    batch.extraSecrets = {{QStringLiteral("e1"), QStringLiteral("SECOND_TOKEN"), store(QStringLiteral("second"), QStringLiteral("fixture-second-value!"))},
+        {QStringLiteral("e2"), QStringLiteral("SHORT_PIN"), store(QStringLiteral("pin"), QStringLiteral("7Q#4"))}};
     ExternalMcpServerSettings web;
     web.id = QStringLiteral("batch-http");
     web.name = QStringLiteral("batch_http");
@@ -1466,13 +1467,24 @@ for await (const line of rl) {
     refused.id = QStringLiteral("batch-refused");
     refused.name = QStringLiteral("batch_refused");
     refused.args = {QStringLiteral("100%")};
+    // 记着保存过，但加密文件不在了：不能当成没有密钥去连接。
+    auto lost = web;
+    lost.id = QStringLiteral("batch-lost");
+    lost.name = QStringLiteral("batch_lost");
+    lost.url = http.Url(QStringLiteral("/lost"));
+    lost.credentialRef = QStringLiteral("forge/external-mcp/lost-file");
+    auto lostHeader = web;
+    lostHeader.id = QStringLiteral("batch-lost-header");
+    lostHeader.name = QStringLiteral("batch_lost_header");
+    lostHeader.url = http.Url(QStringLiteral("/lost"));
+    lostHeader.extraSecrets = {{QStringLiteral("h3"), QStringLiteral("X-Lost"), QStringLiteral("forge/external-mcp/lost-header")}};
     QVERIFY2(error.isEmpty(), qPrintable(error));
 
     ExternalMcpManager manager;
     manager.SetCredentialStore(&credentials);
     AgentSettings settings;
     settings.aiEnabled = settings.allowEdits = settings.allowSave = settings.allowCommands = true;
-    settings.externalMcpServers = {batch, web, unset, refused};
+    settings.externalMcpServers = {batch, web, unset, refused, lost, lostHeader};
     QVERIFY2(AgentSettingsStore::Validate(settings, &error), qPrintable(error));
     manager.ApplySettings(settings);
     QTRY_VERIFY2_WITH_TIMEOUT(manager.Statuses().at(0).connected && manager.Statuses().at(1).connected,
@@ -1486,11 +1498,16 @@ for await (const line of rl) {
     QCOMPARE(report.value(QStringLiteral("first")).toInt(), 19);
     QCOMPARE(report.value(QStringLiteral("second")).toInt(), 21);
     QVERIFY(!text.contains(QStringLiteral("fixture-second-value")));
+    QVERIFY2(text.contains(QStringLiteral(" pin ")) && !text.contains(QStringLiteral("7Q#4")), "short secrets are hidden too");
     QVERIFY2(http.lastHeader.toLower().contains("x-api-key: fixture-header-value"), http.lastHeader.constData());
     QVERIFY(http.lastHeader.contains("Bearer fixture-bearer"));
     // 没填取值的请求头、cmd 传不过去的参数：不连接，并说明原因。
     QVERIFY(!manager.Statuses().at(2).connected && manager.Statuses().at(2).error.contains(QStringLiteral("X-Missing")));
     QVERIFY(!manager.Statuses().at(3).connected && manager.Statuses().at(3).error.contains(QStringLiteral("百分号")));
+    for (const int index : {4, 5})
+        QVERIFY2(!manager.Statuses().at(index).connected && manager.Statuses().at(index).error.contains(QStringLiteral("找不到")),
+            qPrintable(manager.Statuses().at(index).error));
+    QVERIFY(manager.Statuses().at(5).error.contains(QStringLiteral("X-Lost")) && http.Count("/lost") == 0);
     manager.StopAll();
 }
 
