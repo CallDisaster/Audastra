@@ -354,7 +354,7 @@ Table ReadTable(Context& context, std::string_view name, std::string_view idHead
 }
 // 地图物编表。地图里改过或新建的对象按编号索引；没有这个文件或文件是空表时为空。
 struct NativeTable {
-    std::unique_ptr<ObjectData::CodecDocument> owner;
+    std::unique_ptr<CodecDocument> owner;
     const ObjectData::NativeObjectDocument* document = nullptr;
     std::map<std::string, const ObjectData::ObjectRecord*, std::less<>> records;
     [[nodiscard]] const ObjectData::ObjectRecord* Find(std::string_view id) const {
