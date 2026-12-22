@@ -155,7 +155,7 @@ void WorldSkyLayer::Show(std::string modelPath, WorldTerrainSources sources, Ren
         if (!current_ || !current_()) return;
         if (!work->sky) {
             // 旧天空不属于现在的设置，不能留着。
-            Remove(); service_.reset(); frame_.reset(); light_.reset(); UpdateTimer();
+            Remove(); service_.reset(); frame_.reset(); light_.reset(); shownPath_.clear(); UpdateTimer();
             Report(DiagnosticText(work->diagnostics), work->diagnostics);
             return;
         }

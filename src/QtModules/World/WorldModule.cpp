@@ -627,7 +627,8 @@ void WorldModule::DeferHiddenRefresh() {
 
 WorldModule::SceneSource WorldModule::CurrentSceneSource() const {
     return {MapKey(), project_.mapEdits_ ? project_.mapEdits_->SessionIdentity() : 0,
-        project_.archiveSession_ ? project_.archiveSession_->SourceSha256() : std::string{}, project_.directorySnapshot_.get()};
+        project_.archiveSession_ ? project_.archiveSession_->SourceSha256() : std::string{},
+        project_.directorySnapshot_ ? project_.directorySnapshot_->Snapshot().aggregateSha256 : std::string{}};
 }
 
 // 换了地图、来源或编辑会话时整体重读。同一会话里的修改（助手改摆放、区域和镜头、共享字符串、科技设置等）和世界页自己的编辑一样，

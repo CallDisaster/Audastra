@@ -292,7 +292,7 @@ private:
     void RefreshMapEdits();
     void OnMapDocumentChanged();
     // 已载入（或正在载入）的场景来自哪张地图、哪次编辑会话、哪份来源文件。
-    using SceneSource = std::tuple<QString, std::uint64_t, std::string, const void*>;
+    using SceneSource = std::tuple<QString, std::uint64_t, std::string, std::string>; // 路径、编辑会话、归档与目录的内容校验值
     [[nodiscard]] SceneSource CurrentSceneSource() const;
     // 材质表：Refresh 与只改材质表时共用的读取；只改材质表时不重读地形。
     static void LogWorldLoadWarnings(const char* what, const std::vector<Diagnostic>& diagnostics);
