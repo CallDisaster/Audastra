@@ -150,6 +150,8 @@ private slots:
     void fieldPopupPlacesByScreenHalfAndFits();
     void fieldPopupFollowsMovedWindow();
     void markdownTypographyUsesQuietCodeAndEvenRhythm();
+    void markdownReportsCodeBlocksAndKeepsGapsAroundTables();
+    void fontsUseBrowserLikeSmoothing();
     void markdownLargeDocumentBatchesLayoutUpdates();
 };
 
@@ -760,19 +762,28 @@ void UiKitTests::markdownRendersGfmBlocks() {
     QVERIFY(plain.contains(QStringLiteral("{\"a\": 1}")));
     QVERIFY(!plain.contains(QStringLiteral("|:--|")));
     QVERIFY(!plain.contains(QStringLiteral("```")));
-    // GFM 表格画细线网格；代码块用的布局表不画边框
-    int gridTables = 0;
+    // 数据表只有横线：表头下面一条、行与行之间各一条细线，没有竖线和外框；撑满正文宽度。
+    int dataTables = 0;
     for (QTextFrame* frame : document.rootFrame()->childFrames()) {
-        if (auto* table = qobject_cast<QTextTable*>(frame)) {
-            if (table->format().border() > 0) {
-                ++gridTables;
-                QCOMPARE(table->format().borderBrush().color(), theme.border);
-                QVERIFY(table->format().borderCollapse());
-                QCOMPARE(table->cellAt(0, 0).format().toTableCellFormat().topBorder(), 1.0);
-            }
+        auto* table = qobject_cast<QTextTable*>(frame);
+        if (!table || table->rows() != 3) continue;
+        ++dataTables;
+        QCOMPARE(table->format().width(), QTextLength(QTextLength::PercentageLength, 100));
+        QCOMPARE(table->format().border(), 0.0);
+        QVERIFY(table->format().borderCollapse());
+        for (int row = 0; row < 3; ++row) for (int column = 0; column < 2; ++column) {
+            const auto cell = table->cellAt(row, column).format().toTableCellFormat();
+            QCOMPARE(cell.bottomBorder(), row < 2 ? 1.0 : 0.0);
+            QCOMPARE(cell.topBorder() + cell.leftBorder() + cell.rightBorder(), 0.0);
         }
+        QCOMPARE(table->cellAt(0, 0).format().toTableCellFormat().bottomBorderBrush().color(), theme.border);
+        QCOMPARE(table->cellAt(1, 0).format().toTableCellFormat().bottomBorderBrush().color(), theme.rowLine);
+        // 表头没写对齐时靠左，不用 Qt 默认的居中；写了靠右的列表头和内容都靠右。
+        QCOMPARE(table->cellAt(0, 0).firstCursorPosition().blockFormat().alignment() & Qt::AlignHorizontal_Mask, Qt::AlignLeft);
+        QCOMPARE(table->cellAt(0, 1).firstCursorPosition().blockFormat().alignment() & Qt::AlignHorizontal_Mask, Qt::AlignRight);
+        QCOMPARE(table->cellAt(2, 1).firstCursorPosition().blockFormat().alignment() & Qt::AlignHorizontal_Mask, Qt::AlignRight);
     }
-    QCOMPARE(gridTables, 1);
+    QCOMPARE(dataTables, 1);
 }
 
 void UiKitTests::markdownCjkStrongAndEscapedHtml() {
@@ -1166,7 +1177,7 @@ void UiKitTests::markdownTypographyUsesQuietCodeAndEvenRhythm() {
         QVERIFY(!block.textList());
         if (block.text() == QStringLiteral("12")) {
             table = true;
-            QCOMPARE(block.blockFormat().lineHeight(), 165.0);
+            QCOMPARE(block.blockFormat().lineHeight(), 150.0);
         }
         if (block.text() == QStringLiteral("引用正文")) {
             quote = true;
@@ -1174,6 +1185,57 @@ void UiKitTests::markdownTypographyUsesQuietCodeAndEvenRhythm() {
         }
     }
     QVERIFY(paragraph && nested && table && quote);
+}
+
+void UiKitTests::markdownReportsCodeBlocksAndKeepsGapsAroundTables() {
+    MarkdownTheme theme;
+    theme.textFamily = QStringLiteral("Segoe UI");
+    theme.codeFamily = QStringLiteral("Consolas");
+    QTextDocument document;
+    const auto blocks = RenderMarkdown(document, QStringLiteral(
+        "先看数据：\n- 第一项\n- 第二项\n\n  ```lua\n  print(1)\n  ```\n\n再看流程：\n```text\n甲\n\n    乙 < 丙\n```\n\n| 名称 | 值 |\n|--|--|\n| 甲 | 1 |"), theme, false);
+    document.setTextWidth(600);
+    // 返回的代码是原文，列表里的也按出现顺序在内；位置指向语言名和最后一行代码。
+    QCOMPARE(blocks.size(), std::size_t(2));
+    QCOMPARE(blocks[0].code, QStringLiteral("print(1)"));
+    QCOMPARE(blocks[1].code, QStringLiteral("甲\n\n    乙 < 丙"));
+    QCOMPARE(document.findBlock(blocks[0].first).text(), QStringLiteral("Lua"));
+    QCOMPARE(document.findBlock(blocks[1].first).text(), QStringLiteral("纯文本"));
+    QVERIFY(document.findBlock(blocks[1].last).text().contains(QStringLiteral("乙 < 丙")));
+    // 段落后面紧跟列表、代码、表格时都要留出间距（Qt 会丢掉段落自己的段后距）。
+    const auto rect = [&](const QString& text) {
+        for (QTextBlock block = document.begin(); block.isValid(); block = block.next())
+            if (block.text().startsWith(text)) return document.documentLayout()->blockBoundingRect(block);
+        return QRectF();
+    };
+    const qreal listGap = rect(QStringLiteral("第一项")).top() - rect(QStringLiteral("先看数据")).bottom();
+    const qreal codeGap = rect(QStringLiteral("纯文本")).top() - rect(QStringLiteral("再看流程")).bottom();
+    QVERIFY2(listGap >= 4 && listGap <= 12, qPrintable(QString::number(listGap)));
+    QVERIFY2(codeGap >= 8 + kCodeBlockPaddingTop && codeGap <= 30, qPrintable(QString::number(codeGap)));
+}
+
+void UiKitTests::fontsUseBrowserLikeSmoothing() {
+    const auto smooth = [](const QFont& font) {
+        return font.hintingPreference() == QFont::PreferNoHinting && (font.styleStrategy() & QFont::NoSubpixelAntialias) != 0;
+    };
+    const FontSetup setup = LoadFonts(QString());
+    const QFont before = QGuiApplication::font();
+    ApplyApplicationFont(setup);
+    QVERIFY(smooth(UiFont(setup)) && smooth(CodeFont(setup)) && smooth(MonoFont()));
+    QLabel label;
+    QMenu menu;
+    label.setStyleSheet(QStringLiteral("font-size:15px; font-weight:600;"));
+    label.ensurePolished(); menu.ensurePolished();
+    QVERIFY(smooth(QGuiApplication::font()) && smooth(label.font()) && smooth(menu.font()));
+    // 富文本里另外指定字族的片段也沿用同样的平滑方式。
+    QTextDocument document;
+    document.setDefaultFont(label.font());
+    MarkdownTheme theme;
+    theme.textFamily = label.font().family();
+    theme.codeFamily = QStringLiteral("Consolas");
+    RenderMarkdown(document, QStringLiteral("正文 `code`"), theme, false);
+    QVERIFY(smooth(document.defaultFont()));
+    QGuiApplication::setFont(before);
 }
 
 void UiKitTests::markdownLargeDocumentBatchesLayoutUpdates() {
@@ -1213,18 +1275,15 @@ void UiKitTests::markdownLargeDocumentBatchesLayoutUpdates() {
     for (QTextFrame* frame : document.rootFrame()->childFrames()) {
         if (auto* tbl = qobject_cast<QTextTable*>(frame); tbl != nullptr && tbl->rows() == 61 && tbl->columns() == 4) {
             sawGfmTable = true;
-            QCOMPARE(tbl->format().border(), 1.0);
-            const QTextTableCellFormat cellFmt = tbl->cellAt(60, 0).format().toTableCellFormat();
-            QCOMPARE(cellFmt.topBorder(), 1.0);
-            QCOMPARE(cellFmt.bottomBorder(), 1.0);
-            QCOMPARE(cellFmt.leftBorder(), 1.0);
-            QCOMPARE(cellFmt.rightBorder(), 1.0);
+            QCOMPARE(tbl->cellAt(59, 0).format().toTableCellFormat().bottomBorder(), 1.0);
+            QCOMPARE(tbl->cellAt(60, 0).format().toTableCellFormat().bottomBorder(), 0.0);
         }
     }
     for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
         if (block.text().contains(QStringLiteral("local integer count_39"))) {
             sawCodeLine = true;
             QCOMPARE(block.blockFormat().lineHeightType(), static_cast<int>(QTextBlockFormat::ProportionalHeight));
+            QCOMPARE(block.blockFormat().lineHeight(), 150.0);
             for (auto it = block.begin(); !it.atEnd(); ++it) {
                 const QTextFragment frag = it.fragment();
                 if (frag.text() == QStringLiteral("local")

@@ -4,6 +4,7 @@
 #include <QString>
 
 #include <functional>
+#include <vector>
 
 class QTextDocument;
 
@@ -16,8 +17,8 @@ struct MarkdownTheme {
     QColor codeText{0xd8, 0xde, 0xdb};
     QColor codeBackground{0x1f, 0x24, 0x26};
     QColor inlineCodeBackground{0x2b, 0x31, 0x33};
-    QColor border{0x3a, 0x42, 0x40};
-    QColor tableHeader{0x26, 0x2c, 0x2e};
+    QColor border{0x3a, 0x42, 0x40};    // 表头下面的线
+    QColor rowLine{0x2c, 0x32, 0x31};   // 表格行与行之间的细线
     QColor quoteBar{0x4c, 0x57, 0x54};
     QColor mathError{0xe0, 0x6c, 0x6c};
     QString textFamily;
@@ -38,7 +39,17 @@ using MathImageFactory = std::function<QString(const QString& tex, bool display)
 [[nodiscard]] QString MarkdownToHtml(const QString& markdown, const MarkdownTheme& theme, bool math,
     const MathImageFactory& mathImage = {});
 
-// 渲染到文档并替换原内容；公式排版成图片资源登记在该文档内。
-void RenderMarkdown(QTextDocument& document, const QString& markdown, const MarkdownTheme& theme, bool math);
+// 文档里的一个代码块。圆角底板和复制按钮由显示它的控件画，位置用这里的首尾字符换算。
+struct MarkdownCodeBlock {
+    int first = 0;   // 语言名一行的位置
+    int last = 0;    // 最后一行代码的位置
+    QString code;    // 代码原文
+};
+inline constexpr int kCodeBlockPaddingX = 16;
+inline constexpr int kCodeBlockPaddingTop = 10;
+inline constexpr int kCodeBlockPaddingBottom = 12;
+
+// 渲染到文档并替换原内容；公式排版成图片资源登记在该文档内。返回按出现顺序排列的代码块。
+std::vector<MarkdownCodeBlock> RenderMarkdown(QTextDocument& document, const QString& markdown, const MarkdownTheme& theme, bool math);
 
 } // namespace War3Map::UiKit

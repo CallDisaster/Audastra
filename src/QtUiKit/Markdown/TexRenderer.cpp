@@ -1,5 +1,7 @@
 #include "Markdown/TexRenderer.h"
 
+#include "Fonts/FontLoader.h"
+
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetricsF>
@@ -726,7 +728,7 @@ public:
         font.setPointSizeF(px * 0.75);      // 参考设备与图片均为 96 DPI，逻辑像素与磅值换算固定
         font.setItalic(face == Face::Italic || face == Face::BoldItalic);
         font.setBold(face == Face::Bold || face == Face::BoldItalic || face == Face::TextBold);
-        font.setStyleStrategy(QFont::PreferAntialias);
+        UseSmoothText(font);
         return font;
     }
 

@@ -22,6 +22,10 @@ struct FontSetup {
 // 发布与开发构建都把字体复制到程序目录下的 fonts。
 [[nodiscard]] QString DefaultFontDirectory();
 
+// 与浏览器相同的文字平滑：字形按原轮廓落位，不硬对齐像素格；灰度平滑，不带红蓝彩边。
+// Qt 在 100% 缩放下默认用老式 GDI 对齐，微软雅黑的笔画会被压成 1 像素、带彩边。
+void UseSmoothText(QFont& font);
+
 // 注册目录中的 .ttf / .otf（不递归），再按令牌顺序解析可用族名。
 // 目录不存在不是错误：自带字体缺失时回退到系统字体。
 [[nodiscard]] FontSetup LoadFonts(const QString& directory);

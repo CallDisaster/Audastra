@@ -581,9 +581,24 @@ function withUsagePlaceholders(messages) {
   return messages.map(m => (m?.role === 'assistant' && !m.usage ? { ...m, usage: ZERO_USAGE } : m));
 }
 
+// 一次模型调用的用量：输入总量 = 未命中 + 缓存命中 + 缓存写入。
+// PI 在未收到站点用量时也保留全零占位，不能当成真实的 0 tokens，返回 null。
+function usageTokens(usage) {
+  const count = key => Math.max(0, Number(usage?.[key] || 0)) || 0;
+  if (!['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'].some(key => count(key) > 0)) return null;
+  const input_tokens = count('input') + count('cacheRead') + count('cacheWrite');
+  return {
+    input_tokens,
+    uncached_input_tokens: count('input'),
+    cache_read_tokens: count('cacheRead'),
+    cache_write_tokens: count('cacheWrite'),
+    output_tokens: count('output'),
+  };
+}
+
 // 摘要请求：原样复用待压缩前缀（热缓存），末尾追加压缩指令。
 // 只有正常结束（stop）才算成功；截断、中断、调用工具或报错都抛出，由压缩模块保持历史或回退确定性摘要。
-function createSummarizer({ runner, model, systemPrompt, toolDecls, sessionId, onStart }) {
+function createSummarizer({ runner, model, systemPrompt, toolDecls, sessionId, onStart, onUsage }) {
   return async (prefixMessages, directive, sumSignal) => {
     if (sumSignal?.aborted) throw createAbortError();
     onStart?.();
@@ -604,6 +619,8 @@ function createSummarizer({ runner, model, systemPrompt, toolDecls, sessionId, o
       if (ev.type === 'text_delta') text += ev.delta;
     }
     const finalMsg = await response.result();
+    const used = usageTokens(finalMsg?.usage);
+    if (used) onUsage?.(used);
     if (sumSignal?.aborted || finalMsg?.stopReason === 'aborted') throw createAbortError();
     if (finalMsg?.stopReason !== 'stop') {
       throw new Error(finalMsg?.errorMessage || `摘要未正常结束（${finalMsg?.stopReason ?? '未知'}）。`);
@@ -653,6 +670,7 @@ export async function runHarness(input, emit, invokeTool, signal, control = unde
     toolDecls: tools.map(toToolDeclaration),
     sessionId: input.sessionId || undefined,
     onStart: () => safeEmit({ type: 'compaction_status', active: true, text: '正在归纳早期上下文检查点…' }),
+    onUsage: used => safeEmit({ type: 'compaction_usage', ...used }),
   });
   // 本次运行内共享的压缩参数；attemptMemo 记录已被拒绝的区间，避免每回合重复无效摘要请求。
   const compactionOptions = {
@@ -874,18 +892,11 @@ export async function runHarness(input, emit, invokeTool, signal, control = unde
       });
     } else if (event.type === 'message_end' && event.message.role === 'assistant') {
       const message = event.message;
-      // PI 在未收到站点用量时也保留全零占位，不能展示成真实的 0 tokens。
-      const available = message.usage && ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens']
-        .some(k => Number.isFinite(message.usage[k]) && message.usage[k] > 0);
-      if (available) {
+      const used = usageTokens(message.usage);
+      if (used) {
         const { cost: _unavailableCost, ...tokenUsage } = message.usage;
-        const uncachedInput = Math.max(0, Number(message.usage.input || 0));
-        const cacheRead = Math.max(0, Number(message.usage.cacheRead || 0));
-        const cacheWrite = Math.max(0, Number(message.usage.cacheWrite || 0));
-        const totalInput = uncachedInput + cacheRead + cacheWrite;
-        const outputTokens = Math.max(0, Number(message.usage.output || 0));
         const reasoningTokens = Math.max(0, Number(message.usage.reasoning || message.usage.reasoningTokens || 0));
-        const contextTokens = totalInput + outputTokens;
+        const contextTokens = used.input_tokens + used.output_tokens;
         const totalTokens = Math.max(contextTokens, Number(message.usage.totalTokens || 0));
         lastObservedPromptTokens = contextTokens;
         safeEmit({
@@ -893,11 +904,7 @@ export async function runHarness(input, emit, invokeTool, signal, control = unde
           available: true,
           details: tokenUsage,
           cost_available: false,
-          input_tokens: totalInput,
-          uncached_input_tokens: uncachedInput,
-          cache_read_tokens: cacheRead,
-          cache_write_tokens: cacheWrite,
-          output_tokens: outputTokens,
+          ...used,
           reasoning_tokens: reasoningTokens,
           context_tokens: contextTokens,
           total_tokens: totalTokens,
@@ -1008,6 +1015,7 @@ export async function runManualCompaction(input, emit, signal) {
         toolDecls,
         sessionId: input.sessionId || undefined,
         onStart: () => safeEmit({ type: 'compaction_status', active: true, text: '正在压缩会话上下文…' }),
+        onUsage: used => safeEmit({ type: 'compaction_usage', ...used }),
       });
     } catch {
       summarizeFn = null;

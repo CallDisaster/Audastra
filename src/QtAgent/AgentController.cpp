@@ -458,6 +458,7 @@ public:
         if (!activeTranscriptLog.isEmpty()) session.transcriptLog = activeTranscriptLog;
         // 任务开始时从会话取初值；压缩后被清空也要写回，避免恢复时显示压缩前的用量。
         session.lastUsage = activeLastUsage;
+        session.usageTotals = activeUsageTotals;
         if (session.title == QStringLiteral("新会话")) {
             for (const auto& value : session.transcriptLog) {
                 const auto ev = value.toObject();
@@ -577,7 +578,7 @@ public:
         else if (!unsettledSteers.isEmpty()) relayGraceTimer->start(kRelayGraceMs);
         busy = false; compactingTask = false; stepLimitReached = false;
         taskSent = false; pendingStart = {}; candidateHistory = {}; pendingState = false; taskPrompt.clear();
-        activeTranscriptLog = {}; activeLastUsage = {};
+        activeTranscriptLog = {}; activeLastUsage = {}; activeUsageTotals = {};
         activeThinkingBuffer.clear(); activeAssistantBuffer.clear();
         eventLog.close(); secret.fill(QChar(0)); secret.clear();
         toolIds.clear(); dispatchedIds.clear();
@@ -833,6 +834,7 @@ public:
             ? currentSession->transcriptLog
             : HistoryUiEvents(messages);
         activeLastUsage = currentSession->lastUsage;
+        activeUsageTotals = currentSession->usageTotals;
 
         const auto logDirectory = QDir(historyDirectory).filePath(QStringLiteral("events"));
         if (!QDir().mkpath(logDirectory)) { Failure(QStringLiteral("无法创建本地 AI 任务记录目录，未启动模型请求。")); return; }
@@ -964,6 +966,7 @@ public:
         activeThinkingBuffer.clear(); activeAssistantBuffer.clear();
         activeTranscriptLog = !currentSession->transcriptLog.isEmpty() ? currentSession->transcriptLog : HistoryUiEvents(messages);
         activeLastUsage = currentSession->lastUsage;
+        activeUsageTotals = currentSession->usageTotals;
         candidateHistory = messages; pendingState = false;
 
         pendingStart = {{QStringLiteral("type"), QStringLiteral("compact")},
@@ -1155,13 +1158,21 @@ public:
             auto recorded = Redacted(event, secret).toObject();
             recorded.insert(QStringLiteral("historical"), true);
             activeTranscriptLog.append(recorded);
-            // 压缩后清掉旧高水位缓存指标，避免旧的 100k 用量掩盖已压缩表层。
+            // 压缩后清掉旧高水位缓存指标，避免旧的 100k 用量掩盖已压缩表层；会话累计不清。
             activeLastUsage = {};
+            event.insert(QStringLiteral("session_usage"), activeUsageTotals);
             Publish(event);
+            return;
+        }
+        if (type == QStringLiteral("compaction_usage")) {
+            // 压缩会话时整理摘要的那次请求：计入会话累计，不改变上下文占用。
+            activeUsageTotals = AddedUsage(activeUsageTotals, event);
             return;
         }
         if (type == QStringLiteral("usage")) {
             if (event.value(QStringLiteral("available")).toBool()) {
+                activeUsageTotals = AddedUsage(activeUsageTotals, event);
+                event.insert(QStringLiteral("session_usage"), activeUsageTotals);
                 activeLastUsage = Redacted(event, secret).toObject();
             }
             Publish(event);
@@ -1418,7 +1429,8 @@ public:
                 QJsonObject restored{{QStringLiteral("type"), QStringLiteral("history_restored")},
                     {QStringLiteral("session_id"), busy ? taskBinding : currentSession->id},
                     {QStringLiteral("text"), QStringLiteral("已恢复此会话的完整历史；继续编辑前会重新查询当前修订。")},
-                    {QStringLiteral("messages"), messages}, {QStringLiteral("ui_events"), uiEvents}};
+                    {QStringLiteral("messages"), messages}, {QStringLiteral("ui_events"), uiEvents},
+                    {QStringLiteral("session_usage"), busy ? activeUsageTotals : currentSession->usageTotals}};
                 if (QJsonDocument(restored).toJson(QJsonDocument::Compact).size() > kLineBudget - 4096) {
                     restored.remove(QStringLiteral("ui_events"));
                     restored.insert(QStringLiteral("ui_events_omitted"), true);
@@ -1496,7 +1508,7 @@ public:
     QProcess* process = nullptr;
     QTimer *startupTimer = nullptr, *stopTimer = nullptr;
     QByteArray output;
-    QJsonObject pendingStart, activeLastUsage;
+    QJsonObject pendingStart, activeLastUsage, activeUsageTotals;
     QJsonArray history, candidateHistory, activeTranscriptLog;
     QString activeThinkingBuffer, activeAssistantBuffer;
     std::optional<AgentSession> currentSession;

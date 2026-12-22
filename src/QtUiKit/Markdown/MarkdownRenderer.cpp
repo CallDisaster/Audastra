@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <vector>
 
 // 规则来源：DSH ui-primitives/markdown（micromark GFM + math + cjkFriendlyStrong）。
@@ -87,6 +88,13 @@ const QRegularExpression& DelimiterRowRe() {
 }
 const QRegularExpression& FootnoteDefRe() { static const QRegularExpression re(QStringLiteral(R"(^\[\^([^\]\s]+)\]:[ \t]*(.*)$)")); return re; }
 
+// Qt 富文本里列表、引用、代码块和数据表都用表格排，间距和边线在载入文档后按种类设置。
+enum class TableKind : std::uint8_t { List, NestedList, Quote, Code, Data, Footnotes };
+struct RenderedTable {
+    TableKind kind = TableKind::Data;
+    QString code;
+};
+
 struct Context {
     const MarkdownTheme& theme;
     bool math = false;
@@ -95,6 +103,7 @@ struct Context {
     QHash<QString, QString> footnotes;
     int inlinePixelSize = 0;
     int listDepth = 0;
+    std::vector<RenderedTable> tables; // 按出现顺序；外层在内层之前
 };
 
 // ---------------------------------------------------------------- 代码高亮
@@ -585,30 +594,46 @@ QString Paragraph(const QString& inlineHtml, const Context& ctx, bool tight) {
         .arg(ctx.theme.pixelSize * 0.75, 0, 'f', 2).arg(inlineHtml);
 }
 
-QString CodeBlock(const QString& code, const QString& info, const Context& ctx) {
+QString LanguageLabel(const QString& info) {
+    static const QHash<QString, QString> names{{QString(), QStringLiteral("纯文本")}, {QStringLiteral("text"), QStringLiteral("纯文本")},
+        {QStringLiteral("txt"), QStringLiteral("纯文本")}, {QStringLiteral("plain"), QStringLiteral("纯文本")},
+        {QStringLiteral("plaintext"), QStringLiteral("纯文本")}, {QStringLiteral("jass"), QStringLiteral("JASS")},
+        {QStringLiteral("j"), QStringLiteral("JASS")}, {QStringLiteral("vjass"), QStringLiteral("vJASS")},
+        {QStringLiteral("zinc"), QStringLiteral("Zinc")}, {QStringLiteral("lua"), QStringLiteral("Lua")},
+        {QStringLiteral("json"), QStringLiteral("JSON")}, {QStringLiteral("jsonc"), QStringLiteral("JSON")},
+        {QStringLiteral("cpp"), QStringLiteral("C++")}, {QStringLiteral("c++"), QStringLiteral("C++")},
+        {QStringLiteral("js"), QStringLiteral("JavaScript")}, {QStringLiteral("javascript"), QStringLiteral("JavaScript")},
+        {QStringLiteral("ts"), QStringLiteral("TypeScript")}, {QStringLiteral("python"), QStringLiteral("Python")},
+        {QStringLiteral("py"), QStringLiteral("Python")}, {QStringLiteral("ini"), QStringLiteral("INI")},
+        {QStringLiteral("powershell"), QStringLiteral("PowerShell")}, {QStringLiteral("bash"), QStringLiteral("Bash")},
+        {QStringLiteral("diff"), QStringLiteral("差异")}, {QStringLiteral("markdown"), QStringLiteral("Markdown")}};
+    const auto found = names.constFind(info.toLower());
+    return found != names.constEnd() ? found.value() : info;
+}
+
+QString CodeBlock(const QString& code, const QString& info, Context& ctx) {
     const auto& theme = ctx.theme;
-    QString label;
-    if (!info.isEmpty()) {
-        label = QStringLiteral("<p style=\"margin-top:0px; margin-bottom:6px; color:%1; font-size:%2px;\">%3</p>")
-            .arg(Css(theme.muted)).arg(std::max(11, theme.pixelSize - 2)).arg(Esc(info));
-    }
-    return QStringLiteral("<table width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"12\" style=\"margin-top:2px; margin-bottom:12px;\">"
-                          "<tr><td bgcolor=\"%1\">%2<pre style=\"margin:0px; font-family:'%3'; font-size:%4px; color:%5; white-space:pre-wrap;\">%6</pre></td></tr></table>")
-        .arg(Css(theme.codeBackground), label, theme.codeFamily).arg(std::max(11, theme.pixelSize - 1))
-        .arg(Css(theme.codeText), Highlight(code, info, theme.dark));
+    ctx.tables.push_back({TableKind::Code, code});
+    return QStringLiteral("<table width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\"><tr><td>"
+                          "<p style=\"margin-top:0px; margin-bottom:6px; color:%1; font-size:%2px;\">%3</p>"
+                          "<pre style=\"margin:0px; font-family:'%4'; font-size:%5px; color:%6; white-space:pre-wrap;\">%7</pre></td></tr></table>")
+        .arg(Css(theme.muted)).arg(std::max(11, theme.pixelSize - 3)).arg(Esc(LanguageLabel(info)), theme.codeFamily)
+        .arg(std::max(11, theme.pixelSize - 2)).arg(Css(theme.codeText), Highlight(code, info, theme.dark));
 }
 
 QString Table(const QStringList& header, const QStringList& aligns, const std::vector<QStringList>& rows, Context& ctx) {
-    const auto& theme = ctx.theme;
-    QString html = QStringLiteral("<table border=\"1\" cellspacing=\"0\" cellpadding=\"7\" style=\"border-collapse:collapse; border-style:solid; border-color:%1; margin-top:2px; margin-bottom:12px;\">")
-        .arg(Css(theme.border));
+    ctx.tables.push_back({TableKind::Data, {}});
+    QString html = QStringLiteral("<table width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\"><tr>");
     const auto align = [&aligns](int column) {
         const QString a = column < aligns.size() ? aligns.at(column) : QString();
         return a.isEmpty() ? QString() : QStringLiteral(" align=\"%1\"").arg(a);
     };
-    html += QStringLiteral("<tr>");
-    for (int c = 0; c < header.size(); ++c)
-        html += QStringLiteral("<th bgcolor=\"%1\"%2>%3</th>").arg(Css(theme.tableHeader), align(c), Inline(header.at(c), ctx));
+    for (int c = 0; c < header.size(); ++c) {
+        // 表头不写对齐时 Qt 会居中，与下面靠左的内容错开。
+        const QString a = align(c);
+        html += QStringLiteral("<th%1 style=\"color:%2;\">%3</th>").arg(a.isEmpty() ? QStringLiteral(" align=\"left\"") : a,
+            Css(ctx.theme.headingText), Inline(header.at(c), ctx));
+    }
     html += QStringLiteral("</tr>");
     for (const auto& row : rows) {
         html += QStringLiteral("<tr>");
@@ -621,7 +646,7 @@ QString Table(const QStringList& header, const QStringList& aligns, const std::v
 
 QString Quote(const QString& inner, const Context& ctx) {
     // Qt 富文本没有单边边框，用一个窄色块单元格做引用竖线
-    return QStringLiteral("<table border=\"0\" cellspacing=\"0\" cellpadding=\"0\" style=\"margin-top:2px; margin-bottom:10px;\">"
+    return QStringLiteral("<table width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\">"
                           "<tr><td width=\"3\" bgcolor=\"%1\"></td><td style=\"padding-left:12px; color:%2;\">%3</td></tr></table>")
         .arg(Css(ctx.theme.quoteBar), Css(ctx.theme.muted), inner);
 }
@@ -688,8 +713,8 @@ int RenderList(const QStringList& lines, int i, Context& ctx, QString& html) {
     const int lastNumber = start + static_cast<int>(items.size()) - 1;
     const int markerWidth = ordered ? (lastNumber >= 100 ? 34 : lastNumber >= 10 ? 28 : 22) : (taskList ? 24 : 18);
     static const QStringList bullets{QStringLiteral("•"), QStringLiteral("◦"), QStringLiteral("▪")};
-    html += QStringLiteral("<table border=\"0\" cellspacing=\"0\" cellpadding=\"0\" style=\"margin-top:0px; margin-bottom:%1px;\">")
-        .arg(depth > 1 ? 4 : 12);
+    ctx.tables.push_back({depth > 1 ? TableKind::NestedList : TableKind::List, {}});
+    html += QStringLiteral("<table width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\">");
     int number = start;
     for (const auto& item : items) {
         const QString content = RenderBlocks(item.lines, ctx, !loose);
@@ -768,8 +793,8 @@ QString RenderBlocks(const QStringList& lines, Context& ctx, bool tight) {
             ctx.inlinePixelSize = headingSize;
             const QString headingHtml = Inline(heading.captured(2), ctx);
             ctx.inlinePixelSize = previousInlineSize;
-            html += QStringLiteral("<h%1 style=\"font-size:%2px; font-weight:700; color:%5; margin-top:%3px; margin-bottom:8px;\">%4</h%1>")
-                .arg(level).arg(headingSize).arg(firstParagraph ? 2 : 14).arg(headingHtml, Css(ctx.theme.headingText));
+            html += QStringLiteral("<h%1 style=\"font-size:%2px; font-weight:700; color:%5; margin-top:%3px; margin-bottom:6px;\">%4</h%1>")
+                .arg(level).arg(headingSize).arg(firstParagraph ? 2 : 18).arg(headingHtml, Css(ctx.theme.headingText));
             ++i;
             firstParagraph = false;
             continue;
@@ -803,6 +828,7 @@ QString RenderBlocks(const QStringList& lines, Context& ctx, bool tight) {
                 else if (!Blank(lines.at(i)) && !inner.isEmpty() && !Blank(inner.last()) && !StartsBlock(lines.at(i), ctx)) { inner << lines.at(i); ++i; }
                 else break;
             }
+            ctx.tables.push_back({TableKind::Quote, {}});
             html += Quote(RenderBlocks(inner, ctx), ctx);
             continue;
         }
@@ -856,35 +882,72 @@ QImage CheckboxImage(bool done, const MarkdownTheme& theme) {
     return image;
 }
 
-void StyleTables(QTextFrame* frame, const MarkdownTheme& theme) {
-    if (auto* table = qobject_cast<QTextTable*>(frame); table != nullptr && table->format().border() > 0) {
-        QTextTableFormat format = table->format();
-        format.setBorder(1);
-        format.setBorderBrush(theme.border);
-        format.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
-        format.setBorderCollapse(true);
-        format.setCellSpacing(0);
-        format.setCellPadding(6);
-        table->setFormat(format);
-        // 合并边框模式下 Qt 只画单元格自身的边框，逐格设置细线
-        for (int row = 0; row < table->rows(); ++row) {
-            for (int column = 0; column < table->columns(); ++column) {
-                QTextTableCell cell = table->cellAt(row, column);
-                QTextTableCellFormat cellFormat = cell.format().toTableCellFormat();
-                cellFormat.setBorder(1);
-                cellFormat.setBorderBrush(theme.border);
-                cellFormat.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
-                cell.setFormat(cellFormat);
+// 一段用自己行距的正文：代码和数据表比普通段落紧。
+struct CompactRange { int first = 0, last = 0; };
+
+void StyleTable(QTextTable& table, TableKind kind, const MarkdownTheme& theme) {
+    // 段落后面紧跟表格时，Qt 不会加上段落自己的段后距，所以上下间距都写在表格上。
+    struct Margins { qreal top, bottom; };
+    const Margins margins = [kind]() -> Margins {
+        switch (kind) {
+        case TableKind::List: return {5, 10};
+        case TableKind::NestedList: return {4, 0};
+        case TableKind::Quote: return {6, 12};
+        case TableKind::Code: return {9, 14};
+        case TableKind::Data: return {4, 16};
+        case TableKind::Footnotes: break;
+        }
+        return {0, 0};
+    }();
+    QTextTableFormat format = table.format();
+    format.setTopMargin(margins.top);
+    format.setBottomMargin(margins.bottom);
+    if (kind == TableKind::Data) format.setBorderCollapse(true); // 只有合并边框模式才能逐格画单边线
+    table.setFormat(format);
+    if (kind == TableKind::Code) {
+        QTextTableCell cell = table.cellAt(0, 0);
+        QTextTableCellFormat cellFormat = cell.format().toTableCellFormat();
+        cellFormat.setLeftPadding(kCodeBlockPaddingX);
+        cellFormat.setRightPadding(kCodeBlockPaddingX);
+        cellFormat.setTopPadding(kCodeBlockPaddingTop);
+        cellFormat.setBottomPadding(kCodeBlockPaddingBottom);
+        cell.setFormat(cellFormat);
+        return;
+    }
+    if (kind != TableKind::Data) return;
+    const int rows = table.rows(), columns = table.columns();
+    for (int row = 0; row < rows; ++row) {
+        for (int column = 0; column < columns; ++column) {
+            QTextTableCell cell = table.cellAt(row, column);
+            QTextTableCellFormat cellFormat = cell.format().toTableCellFormat();
+            cellFormat.setTopPadding(row == 0 ? 4 : 9);
+            cellFormat.setBottomPadding(row == 0 ? 7 : 9);
+            cellFormat.setLeftPadding(0);
+            cellFormat.setRightPadding(column + 1 == columns ? 4 : 22);
+            if (row == 0 || row + 1 < rows) {
+                cellFormat.setBottomBorder(1);
+                cellFormat.setBottomBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+                cellFormat.setBottomBorderBrush(row == 0 ? theme.border : theme.rowLine);
             }
+            cell.setFormat(cellFormat);
         }
     }
-    for (QTextFrame* child : frame->childFrames()) StyleTables(child, theme);
 }
 
-} // namespace
+// 先外后内按出现顺序走一遍，与生成 HTML 时登记的顺序一一对应。
+void StyleTables(QTextFrame* frame, const std::vector<RenderedTable>& tables, std::size_t& next, const MarkdownTheme& theme,
+    std::vector<CompactRange>& compact, std::vector<MarkdownCodeBlock>& codeBlocks) {
+    if (auto* table = qobject_cast<QTextTable*>(frame); table != nullptr && next < tables.size()) {
+        const RenderedTable& info = tables[next++];
+        StyleTable(*table, info.kind, theme);
+        if (info.kind == TableKind::Code || info.kind == TableKind::Data) compact.push_back({table->firstPosition(), table->lastPosition()});
+        if (info.kind == TableKind::Code) codeBlocks.push_back({table->firstPosition(), table->lastPosition(), info.code});
+    }
+    for (QTextFrame* child : frame->childFrames()) StyleTables(child, tables, next, theme, compact, codeBlocks);
+}
 
-QString MarkdownToHtml(const QString& markdown, const MarkdownTheme& theme, bool math, const MathImageFactory& mathImage) {
-    Context ctx{theme, math, mathImage, {}, {}};
+QString Convert(const QString& markdown, Context& ctx) {
+    const MarkdownTheme& theme = ctx.theme;
     QString text = markdown;
     text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     text.replace(u'\r', u'\n');
@@ -892,6 +955,7 @@ QString MarkdownToHtml(const QString& markdown, const MarkdownTheme& theme, bool
     QStringList order = ctx.footnoteOrder;
     for (auto it = ctx.footnotes.constBegin(); it != ctx.footnotes.constEnd(); ++it) if (!order.contains(it.key())) order << it.key();
     if (!order.isEmpty() && !ctx.footnotes.isEmpty()) {
+        ctx.tables.push_back({TableKind::Footnotes, {}});
         html += QStringLiteral("<hr style=\"margin-top:8px; margin-bottom:8px;\"/>"
                                "<table border=\"0\" cellspacing=\"0\" cellpadding=\"0\" style=\"font-size:%1px; color:%2;\">")
             .arg(std::max(11, theme.pixelSize - 1)).arg(Css(theme.muted));
@@ -907,7 +971,14 @@ QString MarkdownToHtml(const QString& markdown, const MarkdownTheme& theme, bool
         .arg(Css(theme.text)).arg(theme.pixelSize).arg(html);
 }
 
-void RenderMarkdown(QTextDocument& document, const QString& markdown, const MarkdownTheme& theme, bool math) {
+} // namespace
+
+QString MarkdownToHtml(const QString& markdown, const MarkdownTheme& theme, bool math, const MathImageFactory& mathImage) {
+    Context ctx{theme, math, mathImage, {}, {}};
+    return Convert(markdown, ctx);
+}
+
+std::vector<MarkdownCodeBlock> RenderMarkdown(QTextDocument& document, const QString& markdown, const MarkdownTheme& theme, bool math) {
     struct Pending { QUrl url; QImage image; };
     std::vector<Pending> images;
     // 公式图片缓存：同一公式在流式重绘、窗口重排时不重复排版
@@ -939,7 +1010,8 @@ void RenderMarkdown(QTextDocument& document, const QString& markdown, const Mark
         return QStringLiteral("<img src=\"%1\" width=\"%2\" height=\"%3\" style=\"vertical-align:middle;\" title=\"%4\"/>")
             .arg(url.toString()).arg(rendered.width).arg(rendered.height).arg(tip);
     };
-    const QString html = MarkdownToHtml(markdown, theme, math, factory);
+    Context ctx{theme, math, factory, {}, {}};
+    const QString html = Convert(markdown, ctx);
     // 整篇重写时暂停撤销栈记录，退出时恢复原状态，避免数百个样式调整逐条记入撤销历史。
     struct UndoGuard {
         QTextDocument& doc;
@@ -969,20 +1041,23 @@ void RenderMarkdown(QTextDocument& document, const QString& markdown, const Mark
     // 将表格边框与段落行距调整合并进同一个 edit block，避免每格/每块触发一次整篇重排与 documentSizeChanged。
     QTextCursor cursor(&document);
     cursor.beginEditBlock();
-    // GFM 表格（HTML 里 border=1 的表）统一细线网格；代码块与引用用的布局表不画边框
-    for (QTextFrame* frame : document.rootFrame()->childFrames()) StyleTables(frame, theme);
-    // 正文、引用与表格采用同一行距，代码块保留等宽排版的紧凑行距。
+    std::vector<CompactRange> compact;
+    std::vector<MarkdownCodeBlock> codeBlocks;
+    std::size_t nextTable = 0, nextCompact = 0;
+    StyleTables(document.rootFrame(), ctx.tables, nextTable, theme, compact, codeBlocks);
+    // 正文与引用 1.65 倍行距；代码块与数据表用 1.5 倍，多行内容才聚得拢。
     const qreal paragraphGap = theme.pixelSize * 0.75;
     const int truncatedGap = static_cast<int>(paragraphGap);
     for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
         QTextBlockFormat format = block.blockFormat();
-        const bool code = block.charFormat().fontFixedPitch() || format.nonBreakableLines();
-        const qreal targetLineHeight = code ? 135.0 : 165.0;
+        while (nextCompact < compact.size() && compact[nextCompact].last < block.position()) ++nextCompact;
+        const bool tight = nextCompact < compact.size() && compact[nextCompact].first <= block.position();
+        const qreal targetLineHeight = tight ? 150.0 : 165.0;
         bool changed = format.lineHeightType() != QTextBlockFormat::ProportionalHeight
             || format.lineHeight() != targetLineHeight;
         if (changed) format.setLineHeight(targetLineHeight, QTextBlockFormat::ProportionalHeight);
         // Qt 的 HTML reader 把 px margin 读成整数；保留 0.75em 的真实段距。
-        if (!code && !block.textList() && format.headingLevel() == 0
+        if (!tight && !block.textList() && format.headingLevel() == 0
             && format.bottomMargin() == truncatedGap && format.bottomMargin() != paragraphGap) {
             format.setBottomMargin(paragraphGap);
             changed = true;
@@ -994,6 +1069,7 @@ void RenderMarkdown(QTextDocument& document, const QString& markdown, const Mark
     }
     cursor.endEditBlock();
     if (!images.empty()) document.markContentsDirty(0, document.characterCount());
+    return codeBlocks;
 }
 
 } // namespace War3Map::UiKit

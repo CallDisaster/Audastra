@@ -22,7 +22,11 @@ struct AgentSession {
     QString migratedFrom;
     QJsonArray transcriptLog;
     QJsonObject lastUsage;
+    QJsonObject usageTotals; // 本会话所有请求的用量累计
 };
+
+// 把一次请求的用量加进会话累计：次数、输入总量、缓存命中、缓存写入、输出。
+[[nodiscard]] QJsonObject AddedUsage(QJsonObject totals, const QJsonObject& usage);
 
 [[nodiscard]] bool IsCompleteAgentTranscript(const QJsonArray& messages);
 [[nodiscard]] bool IsHiddenAgentMessage(const QJsonObject& message);

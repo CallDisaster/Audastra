@@ -34,11 +34,13 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QVBoxLayout>
 
 #include <array>
 #include <algorithm>
 #include <cstdio>
 #include <functional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -641,15 +643,82 @@ void RegisterSystemMathFonts() {
     }
 }
 
+// 一段常见格式都有的原创回复：表格、代码块、列表、公式、引用。
+QString FormattedReply() {
+    return QStringLiteral(
+        "## 伤害分发的检查结果\n\n初始化只登记一次，**触发时**再按单位类型分发。先读取 `EventDispatchRegister` 的参数：\n"
+        "- 是否攻击伤害\n- 伤害来源\n- 触发单位\n  - 召唤物按主人计算\n\n实际登记顺序：\n\n"
+        "```text\n读取伤害事件\n      ↓\n按来源类型查表\n      ↓\n执行登记过的触发器\n```\n\n"
+        "### 各阶段耗时\n\n| 阶段 | 事件数 | 中位耗时 | P95 |\n|:--|--:|--:|--:|\n| 登记 | 134 | 0.18 ms | 0.22 ms |\n"
+        "| 分发 | 1,280 | 0.19 ms | 0.24 ms |\n| **清理** | 196 | 0.02 ms | 0.03 ms |\n\n"
+        "| 触发器 | 说明 |\n|---|---|\n| 9-0-1.4 平A触发 | 直接读取分发传入的数据，本身没有独立的全图受伤事件，所以不会重复计数 |\n| 山丘之王 | 每层增加 2% 增伤 |\n\n"
+        "叠层公式是 $D = D_0 (1 + 0.02 n)$，总耗时：\n\n$$\\begin{aligned}T_{\\text{total}} &= T_{\\text{登记}} \\\\ &+ n\\,T_{\\text{分发}}\\end{aligned}$$\n\n"
+        "> 保存结果和进游戏结果分开记录。\n\n```lua\nlocal function dispatch(unit, damage)\n    -- 没有登记时直接返回\n    if not handlers[unit] then return 0 end\n    return handlers[unit](damage) * 1.02\nend\n```\n\n"
+        "接下来两件事：\n1. 确认底层函数正文。\n2. 再决定要不要合并两套逻辑。");
+}
+
+// 真实 Windows 文字引擎的截图（离屏平台用另一套字形引擎，看不出文字平滑）。窗口全程不上屏、不抢焦点。
+int CaptureNativeText(QApplication& application, const QString& output) {
+    const auto save = [&](const QPixmap& image, const char* name) {
+        const QString path = QDir(output).filePath(QString::fromLatin1(name));
+        QTextStream(stdout) << path << (image.save(path) ? QStringLiteral(" 已写出") : QStringLiteral(" 写出失败")) << Qt::endl;
+    };
+    const auto settle = [&application](int milliseconds) {
+        QElapsedTimer clock; clock.start();
+        while (clock.elapsed() < milliseconds) application.processEvents(QEventLoop::AllEvents, 20);
+    };
+    AgentWindow window;
+    window.setAttribute(Qt::WA_DontShowOnScreen);
+    window.setAttribute(Qt::WA_ShowWithoutActivating);
+    window.SetSettings(VisualFixtureSettings());
+    window.SetPresentationMode(AgentWindow::PresentationMode::Page);
+    window.resize(1280, 1900);
+    window.show();
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("assistant_message")}, {QStringLiteral("text"), FormattedReply()}});
+    settle(500);
+    save(window.grab(), "native-reply-1280.png");
+    window.SetPresentationMode(AgentWindow::PresentationMode::Sidebar);
+    window.resize(420, 2300);
+    settle(500);
+    save(window.grab(), "native-reply-420.png");
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("usage")}, {QStringLiteral("available"), true},
+        {QStringLiteral("context_tokens"), 179522}, {QStringLiteral("input_tokens"), 179389}, {QStringLiteral("output_tokens"), 133},
+        {QStringLiteral("cache_read_tokens"), 168900}, {QStringLiteral("cache_write_tokens"), 10489},
+        {QStringLiteral("session_usage"), QJsonObject{{QStringLiteral("requests"), 21},
+            {QStringLiteral("input_tokens"), 2942817}, {QStringLiteral("cache_read_tokens"), 2730935}}}});
+    if (auto* popup = window.findChild<War3Map::UiKit::PopoverSurface*>(QStringLiteral("agentContextPopover"))) {
+        popup->ContentWidget()->ensurePolished();
+        settle(100);
+        save(popup->ContentWidget()->grab(), "native-context.png");
+    }
+    // 同一段文字：上面是 Qt 默认的对齐方式，下面是现在用的平滑方式。
+    QWidget sample;
+    sample.setStyleSheet(QStringLiteral("background:#1f1f1c; color:#cfccc4;"));
+    auto* rows = new QVBoxLayout(&sample);
+    for (const bool smooth : {false, true}) for (const int size : {12, 13, 15, 20}) {
+        auto* label = new QLabel(QStringLiteral("初始化只登记一次，触发时再按单位类型分发 EventDispatch 1,280 次"), &sample);
+        QFont font = QGuiApplication::font();
+        font.setPixelSize(size);
+        if (!smooth) { font.setHintingPreference(QFont::PreferDefaultHinting); font.setStyleStrategy(QFont::PreferAntialias); }
+        label->setFont(font);
+        rows->addWidget(label);
+    }
+    sample.adjustSize();
+    save(sample.grab(), "native-smoothing.png");
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
-    // 本程序只产生离屏夹具；即使命令行试图覆盖平台，也在创建窗口前拒绝。
-    qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
+    const bool native = std::any_of(argv + 1, argv + argc, [](const char* value) { return std::string_view(value) == "--native-text"; });
+    // 本程序只产生离屏夹具；即使命令行试图覆盖平台，也在创建窗口前拒绝。--native-text 用真实平台但窗口不上屏。
+    if (native) qunsetenv("QT_QPA_PLATFORM");
+    else qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
     QApplication application(argc, argv);
     application.setApplicationName(QStringLiteral("FORGE Agent native UI visual fixture"));
     application.setQuitOnLastWindowClosed(false);
-    if (QGuiApplication::platformName() != QStringLiteral("offscreen")) {
+    if (!native && QGuiApplication::platformName() != QStringLiteral("offscreen")) {
         QTextStream(stderr) << QStringLiteral("拒绝非 offscreen 平台，不能触碰作者前台。") << Qt::endl;
         return 2;
     }
@@ -659,6 +728,7 @@ int main(int argc, char** argv) {
     parser.addPositionalArgument(QStringLiteral("outDir"), QStringLiteral("PNG、JSONL 与实际计数回执输出目录"));
     QCommandLineOption outputOption({QStringLiteral("o"), QStringLiteral("output")}, QStringLiteral("输出目录"), QStringLiteral("directory"));
     parser.addOption(outputOption);
+    parser.addOption({QStringLiteral("native-text"), QStringLiteral("用真实 Windows 文字引擎截取回复排版，窗口不上屏")});
     parser.process(application);
     QString output = parser.value(outputOption);
     const QStringList positional = parser.positionalArguments();
@@ -677,6 +747,7 @@ int main(int argc, char** argv) {
     War3Map::UiKit::ApplyApplicationFont(fonts);
     QTextStream(stdout) << QStringLiteral("bundled_ui_font=true bundled_code_font=true loaded_fonts=%1")
         .arg(fonts.loadedFiles.join(QLatin1Char(','))) << Qt::endl;
+    if (native) return CaptureNativeText(application, output);
     CaptureRun run(application, output);
     run.Start();
     return application.exec();

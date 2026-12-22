@@ -175,6 +175,17 @@ QString RunDiagnostic(const QSignalSpy& events, const AgentController& controlle
         {QStringLiteral("events"), summary}}).toJson(QJsonDocument::Compact));
 }
 
+// 在流结束前补一段站点用量：prompt 是输入总量，其中 cached 命中缓存。
+QByteArray WithUsage(QByteArray stream, int prompt, int cached, int output) {
+    const QJsonObject chunk{{QStringLiteral("id"), QStringLiteral("usage")}, {QStringLiteral("object"), QStringLiteral("chat.completion.chunk")},
+        {QStringLiteral("created"), 1}, {QStringLiteral("model"), QStringLiteral("fixture")}, {QStringLiteral("choices"), QJsonArray{}},
+        {QStringLiteral("usage"), QJsonObject{{QStringLiteral("prompt_tokens"), prompt}, {QStringLiteral("completion_tokens"), output},
+            {QStringLiteral("total_tokens"), prompt + output},
+            {QStringLiteral("prompt_tokens_details"), QJsonObject{{QStringLiteral("cached_tokens"), cached}}}}}};
+    const auto end = stream.lastIndexOf("data: [DONE]");
+    return stream.insert(end < 0 ? stream.size() : end, "data: " + QJsonDocument(chunk).toJson(QJsonDocument::Compact) + "\n\n");
+}
+
 QByteArray HttpReply(int status, const QByteArray& body, const QByteArray& extraHeaders = {}) {
     return QByteArray("HTTP/1.1 ") + QByteArray::number(status) + " Fixture\r\nContent-Type: application/json\r\n"
         + extraHeaders + "Content-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
@@ -303,8 +314,8 @@ void AgentControllerTests::realWorkerStreamsToolsAndRestoresCompleteSession() {
     QTemporaryDir directory; QVERIFY(directory.isValid());
     SseFixture server; QVERIFY(server.Start());
     server.respond = [](const auto&, qsizetype index) {
-        return index == 1 ? ToolResponse(QStringLiteral("editor_state"), QStringLiteral("state-call"))
-            : TextResponse(QStringLiteral("已回读 revision-7，密钥 controller-fixture-secret-123 不得记录。"));
+        return index == 1 ? WithUsage(ToolResponse(QStringLiteral("editor_state"), QStringLiteral("state-call")), 1000, 0, 20)
+            : WithUsage(TextResponse(QStringLiteral("已回读 revision-7，密钥 controller-fixture-secret-123 不得记录。")), 2000, 1900, 30);
     };
     int dispatched = 0;
     {
@@ -324,6 +335,12 @@ void AgentControllerTests::realWorkerStreamsToolsAndRestoresCompleteSession() {
         QVERIFY2(LastEvent(events, QStringLiteral("run_end")).value(QStringLiteral("success")).toBool(),
             qPrintable(RunDiagnostic(events, controller, server.bodies.size())));
         QVERIFY(!controller.IsBusy()); QCOMPARE(dispatched, 1);
+        // 命中率按会话里所有请求累计：1900 / 3000，不是最近一次的 1900 / 2000。
+        const auto totals = LastEvent(events, QStringLiteral("usage")).value(QStringLiteral("session_usage")).toObject();
+        QCOMPARE(totals.value(QStringLiteral("requests")).toInt(), 2);
+        QCOMPARE(totals.value(QStringLiteral("input_tokens")).toInt(), 3000);
+        QCOMPARE(totals.value(QStringLiteral("cache_read_tokens")).toInt(), 1900);
+        QCOMPARE(totals.value(QStringLiteral("output_tokens")).toInt(), 50);
         if (portableRuntimeChild) {
             const auto* runtime = controller.findChild<QProcess*>();
             QVERIFY(runtime != nullptr);
@@ -387,6 +404,12 @@ void AgentControllerTests::realWorkerStreamsToolsAndRestoresCompleteSession() {
         QVERIFY(!resumed.contains(kFakeKey.toUtf8()));
         QVERIFY(HasEvent(events, QStringLiteral("history_restored")));
         const auto restoredState = LastEvent(events, QStringLiteral("history_restored"));
+        // 重新打开后接着累计，不从零开始。
+        QCOMPARE(restoredState.value(QStringLiteral("session_usage")).toObject().value(QStringLiteral("input_tokens")).toInt(), 3000);
+        const auto resumedTotals = LastEvent(events, QStringLiteral("usage")).value(QStringLiteral("session_usage")).toObject();
+        QCOMPARE(resumedTotals.value(QStringLiteral("requests")).toInt(), 3);
+        QCOMPARE(resumedTotals.value(QStringLiteral("input_tokens")).toInt(), 5000);
+        QCOMPARE(resumedTotals.value(QStringLiteral("cache_read_tokens")).toInt(), 3800);
         QCOMPARE(restoredState.value(QStringLiteral("messages")).toArray().at(0).toObject().value(QStringLiteral("role")).toString(), QStringLiteral("system"));
         int restoredUserMessages = 0;
         for (const auto& value : restoredState.value(QStringLiteral("ui_events")).toArray())

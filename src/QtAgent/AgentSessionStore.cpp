@@ -140,6 +140,7 @@ QJsonObject Json(const AgentSession& session, const QJsonArray& logOverride) {
         {QStringLiteral("messages"), session.messages}, {QStringLiteral("migrated_from"), session.migratedFrom}};
     if (!logOverride.isEmpty()) obj.insert(QStringLiteral("transcript_log"), logOverride);
     if (!session.lastUsage.isEmpty()) obj.insert(QStringLiteral("last_usage"), session.lastUsage);
+    if (!session.usageTotals.isEmpty()) obj.insert(QStringLiteral("usage_totals"), session.usageTotals);
     return obj;
 }
 
@@ -192,6 +193,15 @@ bool IsHiddenAgentMessage(const QJsonObject& message) {
             return true;
     }
     return false;
+}
+
+QJsonObject AddedUsage(QJsonObject totals, const QJsonObject& usage) {
+    totals.insert(QStringLiteral("requests"), totals.value(QStringLiteral("requests")).toInteger() + 1);
+    for (const auto* name : {"input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"}) {
+        const QString key = QString::fromLatin1(name);
+        totals.insert(key, totals.value(key).toInteger() + std::max<qint64>(0, usage.value(key).toInteger()));
+    }
+    return totals;
 }
 
 bool IsCompleteAgentTranscript(const QJsonArray& messages) {
@@ -257,7 +267,7 @@ std::optional<AgentSession> AgentSessionStore::Read(const QString& mapIdentity, 
         object.value(QStringLiteral("provider_id")).toString(), object.value(QStringLiteral("model_id")).toString(),
         object.value(QStringLiteral("messages")).toArray(), object.value(QStringLiteral("migrated_from")).toString(),
         object.value(QStringLiteral("transcript_log")).toArray(),
-        object.value(QStringLiteral("last_usage")).toObject()};
+        object.value(QStringLiteral("last_usage")).toObject(), object.value(QStringLiteral("usage_totals")).toObject()};
     return session;
 }
 

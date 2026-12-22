@@ -11,14 +11,18 @@
 #include "Widgets/Motion.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QClipboard>
 #include <QDesktopServices>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHeaderView>
 #include <QHash>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
@@ -26,6 +30,7 @@
 #include <QScrollBar>
 #include <QSet>
 #include <QStyle>
+#include <QTextBlock>
 #include <QTextBlockFormat>
 #include <QTextBrowser>
 #include <QTextCursor>
@@ -44,6 +49,7 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <vector>
 #include <functional>
 
 namespace War3Map::Agent {
@@ -143,6 +149,10 @@ void AddFields(QTreeWidgetItem* parent, const QJsonValue& value, int depth, int&
     }
 }
 
+constexpr int kBodyPixelSize = 15;
+constexpr qreal kCodeCardRadius = 10;
+constexpr int kCodeCopySize = 26;
+
 class MessageText final : public QTextBrowser {
 public:
     MessageText(bool markdown, QWidget* parent) : QTextBrowser(parent), markdown_(markdown) {
@@ -160,7 +170,7 @@ public:
         option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
         document()->setDefaultTextOption(option);
         QFont bodyFont = font();
-        bodyFont.setPixelSize(14);
+        bodyFont.setPixelSize(kBodyPixelSize);
         setFont(bodyFont);
         QObject::connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged,
             this, [this] { UpdateHeight(); });
@@ -182,6 +192,7 @@ public:
         settled_ = false;
         renderedCurrent_ = false;
         if (UsesMarkdown()) { renderTimer_.stop(); Render(true); return; }
+        codeBlocks_.clear();
         // 不解释模型正文中的 HTML，不加载远程图片或本地文件。
         {
             const bool previousAdjusting = adjusting_;
@@ -257,6 +268,21 @@ protected:
         UpdateHeight();
     }
 
+    // 富文本单元格只能铺直角底色，代码块的圆角底板先画在文字下面。
+    void paintEvent(QPaintEvent* event) override {
+        if (!codeBlocks_.empty()) {
+            QPainter painter(viewport());
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(codeLine_, 1));
+            painter.setBrush(codeFill_);
+            for (const auto& block : codeBlocks_) {
+                const QRectF card = CodeCard(block);
+                if (card.intersects(QRectF(event->rect()))) painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), kCodeCardRadius, kCodeCardRadius);
+            }
+        }
+        QTextBrowser::paintEvent(event);
+    }
+
     void changeEvent(QEvent* event) override {
         QTextBrowser::changeEvent(event);
         if ((event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) && UsesMarkdown() && !source_.isEmpty()) {
@@ -267,7 +293,7 @@ protected:
 private:
     static void SetLeading(QTextCursor& cursor) {
         QTextBlockFormat format;
-        format.setLineHeight(24, QTextBlockFormat::FixedHeight);
+        format.setLineHeight(25, QTextBlockFormat::FixedHeight);
         format.setTopMargin(0);
         format.setBottomMargin(0);
         cursor.mergeBlockFormat(format);
@@ -291,22 +317,24 @@ private:
         theme.muted = UiKit::ToQColor(c.muted);
         theme.link = UiKit::ToQColor(c.accent);
         theme.codeText = UiKit::ToQColor(c.text);
-        theme.codeBackground = UiKit::ToQColor(c.bg);
+        theme.codeBackground = UiKit::ToQColor(c.raised);
         theme.inlineCodeBackground = UiKit::ToQColor(c.raised);
         const QColor line = UiKit::ToQColor(c.line), ink = UiKit::ToQColor(c.text);
         theme.border = QColor::fromRgbF(line.redF() * 0.75f + ink.redF() * 0.25f, line.greenF() * 0.75f + ink.greenF() * 0.25f,
             line.blueF() * 0.75f + ink.blueF() * 0.25f);
-        theme.tableHeader = UiKit::ToQColor(c.bg);
+        theme.rowLine = line;
         theme.quoteBar = line;
+        codeFill_ = theme.codeBackground;
+        codeLine_ = line;
         theme.dark = tokens->dark;
         theme.textFamily = font().family();
         theme.codeFamily = UiKit::MonoFont(13).family();
-        theme.pixelSize = 14;
+        theme.pixelSize = kBodyPixelSize;
         theme.devicePixelRatio = devicePixelRatioF();
         // 整篇重排期间阻止 documentSizeChanged 重入 UpdateHeight，待批量样式完成后统一测一次高度。
         const bool previousAdjusting = adjusting_;
         adjusting_ = true;
-        UiKit::RenderMarkdown(*document(), source_, theme, math);
+        codeBlocks_ = UiKit::RenderMarkdown(*document(), source_, theme, math);
         settled_ = math;
         renderedCurrent_ = true;
         adjusting_ = previousAdjusting;
@@ -319,7 +347,48 @@ private:
         document()->setTextWidth(std::max(20, viewport()->width()));
         const int height = std::max(24, static_cast<int>(std::ceil(document()->size().height())) + 2);
         if (height != this->height()) setFixedHeight(height);
+        PlaceCopyButtons();
         adjusting_ = false;
+    }
+
+    // 代码块在正文里占满一行宽；上下边由首尾两段文字的位置加内边距得到。
+    [[nodiscard]] QRectF CodeCard(const UiKit::MarkdownCodeBlock& block) const {
+        const auto* layout = document()->documentLayout();
+        const QRectF first = layout->blockBoundingRect(document()->findBlock(block.first));
+        const QRectF last = layout->blockBoundingRect(document()->findBlock(block.last));
+        const qreal left = std::max<qreal>(0, first.left() - UiKit::kCodeBlockPaddingX);
+        return {QPointF(left, first.top() - UiKit::kCodeBlockPaddingTop),
+            QPointF(document()->textWidth(), last.bottom() + UiKit::kCodeBlockPaddingBottom)};
+    }
+
+    void PlaceCopyButtons() {
+        while (copyButtons_.size() < codeBlocks_.size()) AddCopyButton();
+        for (std::size_t i = 0; i < copyButtons_.size(); ++i) {
+            QToolButton* button = copyButtons_[i];
+            if (i >= codeBlocks_.size()) { button->hide(); continue; }
+            const QRectF card = CodeCard(codeBlocks_[i]);
+            button->move(static_cast<int>(card.right()) - kCodeCopySize - 6, static_cast<int>(card.top()) + 5);
+            button->show();
+        }
+    }
+
+    void AddCopyButton() {
+        auto* button = new QToolButton(viewport());
+        button->setObjectName(QStringLiteral("agentCodeCopy"));
+        button->setFixedSize(kCodeCopySize, kCodeCopySize);
+        button->setIconSize(QSize(14, 14));
+        button->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/copy")));
+        button->setToolTip(QStringLiteral("复制代码"));
+        button->setAccessibleName(QStringLiteral("复制代码"));
+        button->setCursor(Qt::PointingHandCursor);
+        const std::size_t index = copyButtons_.size();
+        QObject::connect(button, &QToolButton::clicked, this, [this, button, index] {
+            if (index >= codeBlocks_.size()) return;
+            QGuiApplication::clipboard()->setText(codeBlocks_[index].code);
+            button->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/check")));
+            QTimer::singleShot(1500, button, [button] { button->setIcon(UiKit::SvgIcon(QStringLiteral("lucide/copy"))); });
+        });
+        copyButtons_.push_back(button);
     }
 
     bool adjusting_ = false;
@@ -328,6 +397,9 @@ private:
     bool renderedCurrent_ = false;
     QString source_;
     QTimer renderTimer_;
+    std::vector<UiKit::MarkdownCodeBlock> codeBlocks_;
+    std::vector<QToolButton*> copyButtons_;
+    QColor codeFill_, codeLine_;
 };
 
 class MessageRow final : public QWidget {
@@ -1274,7 +1346,7 @@ struct AgentConversationView::Private {
     bool follow = true;
     bool scrollInternal = false;
     bool reduced = false;
-    int contentWidth = 760;
+    int contentWidth = 820;
     QTimer diagnosticTimer;
     QElapsedTimer diagnosticClock;
     AgentLayoutDiagnostics diagnostics;
@@ -1394,7 +1466,7 @@ AgentConversationView::AgentConversationView(QWidget* parent) : QScrollArea(pare
     d_->notice = new UiKit::ElidedLabel(d_->canvas);
     d_->notice->setObjectName(QStringLiteral("agentHistoryNotice"));
     d_->notice->setMinimumWidth(0);
-    d_->notice->setMaximumWidth(760);
+    d_->notice->setMaximumWidth(820);
     d_->notice->hide();
     noticeAxis->addStretch();
     noticeAxis->addWidget(d_->notice, 1);
@@ -1405,7 +1477,7 @@ AgentConversationView::AgentConversationView(QWidget* parent) : QScrollArea(pare
     d_->column = new QWidget(d_->canvas);
     d_->column->setObjectName(QStringLiteral("agentReadingColumn"));
     d_->column->setMinimumWidth(0);
-    d_->column->setMaximumWidth(760);
+    d_->column->setMaximumWidth(820);
     d_->column->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     d_->flow = new QVBoxLayout(d_->column);
     d_->flow->setSizeConstraint(QLayout::SetNoConstraint);

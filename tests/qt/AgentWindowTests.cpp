@@ -39,6 +39,8 @@
 #include <QTextFrame>
 #include <QTextTable>
 #include <QAbstractTextDocumentLayout>
+#include <QClipboard>
+#include <QImage>
 #include <QElapsedTimer>
 #include <QTimer>
 #include <QTemporaryDir>
@@ -569,7 +571,7 @@ void AgentWindowTests::presentationSizesShrinkAndKeepComposer() {
         }
         if (mode == AgentWindow::PresentationMode::Page) {
             QVERIFY(column->width() >= 680);
-            QVERIFY(column->width() <= 760);
+            QVERIFY(column->width() <= 820);
         }
     }
     QCOMPARE(conversation->horizontalScrollBar()->maximum(), 0);
@@ -1290,13 +1292,12 @@ void AgentWindowTests::finishedReplyLeavesNoGapAndDarkBlocks() {
     }
     QCOMPARE(rows, 4);
     QVERIFY(finished != nullptr);
-    int tables = 0;
     for (QTextFrame* frame : finished->rootFrame()->childFrames()) {
         const auto* table = qobject_cast<QTextTable*>(frame);
         if (table == nullptr) continue;
         for (int r = 0; r < table->rows(); ++r) for (int c = 0; c < table->columns(); ++c) {
             const QBrush background = table->cellAt(r, c).format().background();
-            if (background.style() != Qt::NoBrush) { ++tables; QVERIFY2(background.color().lightness() < 80, qPrintable(background.color().name())); }
+            if (background.style() != Qt::NoBrush) QVERIFY2(background.color().lightness() < 80, qPrintable(background.color().name()));
         }
         const QBrush frameBackground = table->format().background();
         if (frameBackground.style() != Qt::NoBrush) QVERIFY2(frameBackground.color().lightness() < 80, qPrintable(frameBackground.color().name()));
@@ -1305,7 +1306,16 @@ void AgentWindowTests::finishedReplyLeavesNoGapAndDarkBlocks() {
         const QBrush background = block.blockFormat().background();
         if (background.style() != Qt::NoBrush) QVERIFY2(background.color().lightness() < 80, qPrintable(background.color().name()));
     }
-    QVERIFY(tables > 0);
+    // 代码块的底板由控件画，取实际像素确认是深色；复制按钮拿到的是代码原文。
+    QToolButton* copy = nullptr;
+    for (auto* button : window.findChildren<QToolButton*>(QStringLiteral("agentCodeCopy"))) if (button->isVisible()) copy = button;
+    QVERIFY(copy);
+    const QImage shot = copy->parentWidget()->grab().toImage();
+    const QColor card = shot.pixelColor(copy->geometry().center().x() - 40, copy->geometry().top() + 2);
+    QVERIFY2(card.lightness() < 80, qPrintable(card.name()));
+    copy->click();
+    QVERIFY(!QGuiApplication::clipboard()->text().isEmpty());
+    QVERIFY(reply.contains(QGuiApplication::clipboard()->text().section(QLatin1Char('\n'), 0, 0)));
     QTest::qWait(300);
     QVERIFY(!QFile::exists(diagnosticPath)); // 正常流式完成、宽度变化、下一条提问均不写诊断。
 }
@@ -1336,7 +1346,7 @@ void AgentWindowTests::contextPopoverUsesActualUsageAndKeyboard() {
     QCOMPARE(fraction->text(), QStringLiteral("已用 74%（剩余 26%）"));
     QCOMPARE(tokens->text(), QStringLiteral("已用 192K，共 258K tokens"));
     QVERIFY(!breakdown->isVisible());
-    QVERIFY(popup->ContentWidget()->toolTip().contains(QStringLiteral("缓存命中 120K")));
+    QVERIFY(popup->ContentWidget()->toolTip().isEmpty()); // 浮层里已有同样的数字，提示只会盖住它们
     QVERIFY(breakdown->text().contains(QStringLiteral("缓存命中 120K")));
     QVERIFY(window.findChild<QLabel*>(QStringLiteral("agentContextSource"))->text().contains(QStringLiteral("用户指定")));
     QTest::mouseClick(ring, Qt::LeftButton);
@@ -1405,8 +1415,8 @@ void AgentWindowTests::usageWithoutBreakdownIsNotAttributedToInput() {
     auto settings = TestSettings();
     settings.providers[0].models[0].contextOverride = 258000;
     window.SetSettings(settings);
-    auto* input = FindLabel(window, QStringLiteral("输入上下文 用量"));
-    auto* inputShare = FindLabel(window, QStringLiteral("输入上下文 占比"));
+    auto* input = FindLabel(window, QStringLiteral("新输入 用量"));
+    auto* inputShare = FindLabel(window, QStringLiteral("新输入 占比"));
     auto* cache = FindLabel(window, QStringLiteral("缓存命中 用量"));
     auto* output = FindLabel(window, QStringLiteral("模型输出 用量"));
     auto* remaining = FindLabel(window, QStringLiteral("剩余空间 用量"));
@@ -1418,7 +1428,7 @@ void AgentWindowTests::usageWithoutBreakdownIsNotAttributedToInput() {
     QCOMPARE(remainingShare->text(), QStringLiteral("—"));
     QCOMPARE(fraction->text(), QStringLiteral("暂无用量数据"));
 
-    // 提供商只给总量：分项全部未知，不把总量算成“输入上下文”。
+    // 提供商只给总量：分项全部未知，不把总量算成“新输入”。
     window.AppendEvent({{QStringLiteral("type"), QStringLiteral("usage")}, {QStringLiteral("total_tokens"), 100000}});
     QCOMPARE(fraction->text(), QStringLiteral("已用 39%（剩余 61%）"));
     QCOMPARE(input->text(), QStringLiteral("—"));
@@ -1616,13 +1626,26 @@ void AgentWindowTests::claudeCodeContextBreakdownCacheHitRateAndExternalMcpUi() 
         {QStringLiteral("cache_write_tokens"), 15000},
         {QStringLiteral("output_tokens"), 10000},
         {QStringLiteral("context_tokens"), 350000},
+        {QStringLiteral("session_usage"), QJsonObject{{QStringLiteral("requests"), 12},
+            {QStringLiteral("input_tokens"), 2942817}, {QStringLiteral("cache_read_tokens"), 2730935}}},
     });
 
     QCOMPARE(window.findChildren<QFrame*>(QStringLiteral("agentContextSwatch")).size(), 4);
     QCOMPARE(window.findChildren<QFrame*>(QStringLiteral("agentContextPartSwatch")).size(), 9);
-    auto* hitLabel = window.findChild<QLabel*>(QStringLiteral("agentCacheHitRateLabel"));
-    QVERIFY(hitLabel && !hitLabel->isHidden());
-    QVERIFY(hitLabel->text().contains(QStringLiteral("75%")));
+    // 会话命中率按所有请求累计，与服务商后台一致；最近一次请求单独一行。
+    auto* sessionRate = FindLabel(window, QStringLiteral("本会话 缓存命中 占比"));
+    auto* requestRate = FindLabel(window, QStringLiteral("最近一次请求 缓存命中 占比"));
+    QVERIFY(sessionRate && requestRate && !window.findChild<QWidget*>(QStringLiteral("agentCacheRates"))->isHidden());
+    QCOMPARE(sessionRate->text(), QStringLiteral("92.8%"));
+    QCOMPARE(requestRate->text(), QStringLiteral("75.0%"));
+    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("context_compacted")}, {QStringLiteral("removed_messages"), 3}});
+    QCOMPARE(sessionRate->text(), QStringLiteral("92.8%")); // 压缩清掉上下文占用，累计不清
+    QCOMPARE(requestRate->text(), QStringLiteral("—"));
+    window.AppendEvent({
+        {QStringLiteral("type"), QStringLiteral("usage")}, {QStringLiteral("available"), true},
+        {QStringLiteral("input_tokens"), 340000}, {QStringLiteral("cache_read_tokens"), 255000},
+        {QStringLiteral("cache_write_tokens"), 15000}, {QStringLiteral("output_tokens"), 10000},
+        {QStringLiteral("context_tokens"), 350000}});
 
     auto* remainLabel = window.findChild<QLabel*>(QStringLiteral("agentAutocompactRemaining"));
     QVERIFY(remainLabel);
@@ -2005,7 +2028,7 @@ void AgentWindowTests::inspectorIsAbsentAndContextLivesInRingPopover() {
     QVERIFY(ring);
     QTest::mouseClick(ring, Qt::LeftButton);
     QTRY_VERIFY(popup->isVisible());
-    auto* input = FindLabel(window, QStringLiteral("输入上下文 用量"));
+    auto* input = FindLabel(window, QStringLiteral("新输入 用量"));
     QVERIFY(input && input->isVisible());
     QCOMPARE(input->text(), QStringLiteral("48K"));
     QSignalSpy compactSpy(&window, &AgentWindow::CompactRequested);

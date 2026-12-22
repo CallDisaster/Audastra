@@ -452,6 +452,7 @@ test('DSH 三级压缩：第1级修剪超大工具结果，第2级热前缀摘�
     chunk(res, [{ index: 0, delta: { role: 'assistant',
       content: '<compacted-summary>\n## 原始需求与核心约束\n- 所有英雄升级增加全属性5点，击杀精英掉落玄铁。\n## 待办清单与下一步行动\n- 创建升级与掉落触发器。\n</compacted-summary>' }, finish_reason: null }]);
     chunk(res, [{ index: 0, delta: {}, finish_reason: 'stop' }]);
+    chunk(res, [], { prompt_tokens: 900, completion_tokens: 60, total_tokens: 960, prompt_tokens_details: { cached_tokens: 700 } });
     res.end('data: [DONE]\n\n');
   });
   summaryServer.listen(0, '127.0.0.1');
@@ -479,6 +480,11 @@ test('DSH 三级压缩：第1级修剪超大工具结果，第2级热前缀摘�
     }, ev => compactEvents.push(ev));
     assert(compactEvents.some(e => e.type === 'context_compacted' && e.summary.includes('全属性5点')));
     assert(compactEvents.some(e => e.type === 'compact_end' && e.success && e.compacted));
+    // 整理摘要也是一次真实请求，用量单独上报，计入会话累计但不当成上下文占用。
+    const used = compactEvents.filter(e => e.type === 'compaction_usage');
+    assert.equal(used.length, 1);
+    assert.deepEqual([used[0].input_tokens, used[0].cache_read_tokens, used[0].uncached_input_tokens, used[0].output_tokens], [900, 700, 200, 60]);
+    assert(!compactEvents.some(e => e.type === 'usage'));
     // 保留尾部中的工具名已还原为原编辑器名 code.check（而非合规替换名 code_check）。
     assert(compactedMessages.some(m => m.role === 'toolResult' && m.toolName === 'code.check'));
   } finally {

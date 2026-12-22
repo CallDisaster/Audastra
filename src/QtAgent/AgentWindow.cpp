@@ -303,7 +303,8 @@ struct AgentWindow::Private {
     QLabel* contextBreakdown = nullptr;
     QLabel* contextSource = nullptr;
     std::array<ContextLegendRow, 4> contextRows{};
-    QLabel* contextCacheSummary = nullptr;
+    QWidget* contextCacheBox = nullptr;
+    ContextLegendRow cacheSessionRow{}, cacheRequestRow{};
     QWidget* contextCompositionBox = nullptr;
     std::array<ContextLegendRow, 9> compositionRows{};
     QLabel* contextAutocompactLeft = nullptr;
@@ -373,6 +374,7 @@ struct AgentWindow::Private {
     QLabel* context = nullptr;
     ContextRing* ring = nullptr;
     QJsonObject actualUsage;
+    QJsonObject sessionUsage; // 整个会话的累计用量，随每次用量事件更新
     QJsonObject lastRestoredEvent;
     // 恢复的历史快照（界面事件或已过滤的旧格式消息）与已显示的最早下标。
     QJsonArray restoredItems;
@@ -1064,7 +1066,7 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QLabel#agentContextSubheading { font-size:11px; font-weight:600; color:%8; }"
         "QLabel#agentContextLegendName, QLabel#agentContextLegendValue { font-size:12px; color:%8; }"
         "QLabel#agentContextLegendShare { font-size:12px; color:%7; }"
-        "QLabel#agentCacheHitRateLabel, QLabel#agentAutocompactRemaining { font-size:11px; color:%8; }"
+        "QLabel#agentAutocompactRemaining { font-size:11px; color:%8; }"
         "QPushButton#agentCompactSessionBtn {"
         " background:%3; border:1px solid %5; border-radius:6px; padding:0 8px; font-size:11px; color:%7; }"
         "QPushButton#agentCompactSessionBtn:hover { background:%4; border-color:%12; color:%6; }"
@@ -1115,7 +1117,9 @@ void AgentWindow::Private::ApplyAgentStyleSheet() {
         "QPushButton#agentSuggestion:hover { color:%6; background:%4; border-color:%12; }"
         "QFrame#agentUserBubble { background:%4; border:1px solid %5; border-radius:16px; }"
         "QFrame#agentAssistantBody { background:transparent; border:0; }"
-        "QTextBrowser#agentMessageBody { background:transparent; border:0; padding:0; font-size:14px; color:%7; }"
+        "QTextBrowser#agentMessageBody { background:transparent; border:0; padding:0; font-size:15px; color:%7; }"
+        "QToolButton#agentCodeCopy { border:0; border-radius:6px; padding:0; background:transparent; }"
+        "QToolButton#agentCodeCopy:hover { background:%4; }"
         "QFrame#agentToolRow, QFrame#agentInlineChanges, QFrame#agentToolGroupHeader {"
         " background:transparent; border:0; border-radius:7px; }"
         "QFrame#agentToolRow:hover, QFrame#agentInlineChanges:hover, QFrame#agentToolGroupHeader:hover { background:%3; }"
@@ -1505,7 +1509,7 @@ void AgentWindow::Private::BuildContextPopover() {
         return ContextLegendRow{swatch, tokens, percent};
     };
 
-    constexpr std::array<const char*, 4> kLegendLabels{"输入上下文", "缓存命中", "模型输出", "剩余空间"};
+    constexpr std::array<const char*, 4> kLegendLabels{"新输入", "缓存命中", "模型输出", "剩余空间"};
     auto* legendBox = new QVBoxLayout;
     legendBox->setContentsMargins(0, 2, 0, 0);
     legendBox->setSpacing(5);
@@ -1515,11 +1519,19 @@ void AgentWindow::Private::BuildContextPopover() {
     }
     layout->addLayout(legendBox);
 
-    contextCacheSummary = new QLabel(content);
-    contextCacheSummary->setObjectName(QStringLiteral("agentCacheHitRateLabel"));
-    contextCacheSummary->setFont(UiKit::MonoFont(11));
-    contextCacheSummary->hide();
-    layout->addWidget(contextCacheSummary);
+    contextCacheBox = new QWidget(content);
+    contextCacheBox->setObjectName(QStringLiteral("agentCacheRates"));
+    auto* cacheLayout = new QVBoxLayout(contextCacheBox);
+    cacheLayout->setContentsMargins(0, 4, 0, 0);
+    cacheLayout->setSpacing(5);
+    auto* cacheHeader = new QLabel(QStringLiteral("缓存命中率"), contextCacheBox);
+    cacheHeader->setObjectName(QStringLiteral("agentContextSubheading"));
+    cacheLayout->addWidget(cacheHeader);
+    const QString sessionRate = QStringLiteral("本会话"), requestRate = QStringLiteral("最近一次请求");
+    cacheSessionRow = addLegendRow(contextCacheBox, cacheLayout, sessionRate, "agentCacheSwatch", sessionRate + QStringLiteral(" 缓存命中"));
+    cacheRequestRow = addLegendRow(contextCacheBox, cacheLayout, requestRate, "agentCacheSwatch", requestRate + QStringLiteral(" 缓存命中"));
+    contextCacheBox->hide();
+    layout->addWidget(contextCacheBox);
 
     // 上下文窗口的实际构成；只有收到 context_composition 后显示。
     contextCompositionBox = new QWidget(content);
@@ -1561,7 +1573,7 @@ void AgentWindow::Private::BuildContextPopover() {
     compactRow->addWidget(contextCompactBtn);
     layout->addLayout(compactRow);
 
-    // 明细只进提示文字；对象保留给测试和无障碍读取。
+    // 不显示，保留给测试和无障碍读取。
     contextBreakdown = new QLabel(content);
     contextBreakdown->setObjectName(QStringLiteral("agentContextBreakdown"));
     contextBreakdown->hide();
@@ -1638,18 +1650,19 @@ void AgentWindow::Private::UpdateContext() {
         contextRows[i].percent->setText(values[i].known ? formatPct(values[i].tokens) : QStringLiteral("—"));
     }
 
-    if (usage.hasCache && usage.input > 0) {
-        const int hitRate = static_cast<int>(std::llround(static_cast<double>(usage.cacheRead) / static_cast<double>(usage.input) * 100.0));
-        QString summaryText = QStringLiteral("本轮缓存命中率 %1%（命中 %2 / 总输入 %3）")
-            .arg(hitRate).arg(FormatTokens(usage.cacheRead), FormatTokens(usage.input));
-        if (usage.hasCacheWrite && usage.cacheWrite > 0) {
-            summaryText += QStringLiteral(" · 新写入 %1").arg(FormatTokens(usage.cacheWrite));
-        }
-        contextCacheSummary->setText(summaryText);
-        contextCacheSummary->show();
-    } else {
-        contextCacheSummary->hide();
-    }
+    // 命中率 = 命中 ÷ 输入总量，与服务商后台同一算法。后台统计的是所有请求，这里主要看整个会话的累计；
+    // 单次请求重发的前文越长命中率越高，只看最近一次会明显偏高。
+    const auto showRate = [](const ContextLegendRow& row, bool known, qint64 read, qint64 input) {
+        row.tokens->setText(known ? QStringLiteral("%1 / %2").arg(FormatTokens(read), FormatTokens(input)) : QStringLiteral("—"));
+        row.percent->setText(known ? QStringLiteral("%1%").arg(static_cast<double>(read) / static_cast<double>(input) * 100.0, 0, 'f', 1)
+            : QStringLiteral("—"));
+    };
+    const qint64 sessionInput = Count(sessionUsage.value(QStringLiteral("input_tokens")));
+    const qint64 sessionRead = Count(sessionUsage.value(QStringLiteral("cache_read_tokens")));
+    const bool requestKnown = usage.hasCache && usage.input > 0;
+    showRate(cacheSessionRow, sessionInput > 0, sessionRead, sessionInput);
+    showRate(cacheRequestRow, requestKnown, usage.cacheRead, usage.input);
+    contextCacheBox->setVisible(sessionInput > 0 || requestKnown);
 
     contextCompositionBox->setVisible(hasComposition);
     if (hasComposition) {
@@ -1691,12 +1704,6 @@ void AgentWindow::Private::UpdateContext() {
     }
     contextCompactBtn->setEnabled(!busy && settings.aiEnabled && models && models->currentIndex() >= 0);
 
-    QStringList tip;
-    if (hasUsage) tip.append(QStringLiteral("%1 / %2 tokens").arg(QLocale().toString(used), QLocale().toString(limit)));
-    if (!details.isEmpty()) tip.append(contextBreakdown->text());
-    if (!contextSource->text().isEmpty()) tip.append(contextSource->text());
-    tip.append(QStringLiteral("接近上限时会自动压缩较早的回合。"));
-    contextPopover->ContentWidget()->setToolTip(tip.join(QLatin1Char('\n')));
     contextPopover->ContentWidget()->adjustSize();
 }
 
@@ -2404,7 +2411,7 @@ void AgentWindow::Private::UpdateGeometry() {
         : centerWidth;
     const int available = std::max(220, viewportWidth - 32);
     const int body = mode == PresentationMode::Sidebar || centerWidth < 740 ? available
-        : std::min(available, std::clamp(static_cast<int>(centerWidth * 0.88), 680, 760));
+        : std::min(available, std::clamp(static_cast<int>(centerWidth * 0.88), 680, 820));
     conversation->SetContentWidth(body);
     // 宽页切换为侧栏时，上一尺寸不能成为父布局的新最小宽度。
     composerAxis->setMinimumWidth(0);
@@ -2994,6 +3001,7 @@ void AgentWindow::ClearConversation() {
     d_->totals.fill(0);
     d_->usage->setText(QStringLiteral("上下文用量未提供"));
     d_->actualUsage = {};
+    d_->sessionUsage = {};
     d_->lastRestoredEvent = {};
     d_->restoredItems = {};
     d_->restoredFirst = 0;
@@ -3031,7 +3039,12 @@ void AgentWindow::AppendEvent(const QJsonObject& event) {
         d_->selectedSession = event.value(QStringLiteral("selected_id")).toString();
         d_->UpdateSessions(); return;
     }
-    if (type == QStringLiteral("history_restored")) { d_->RestoreHistory(event); return; }
+    if (type == QStringLiteral("history_restored")) d_->RestoreHistory(event);
+    if (event.contains(QStringLiteral("session_usage"))) {
+        d_->sessionUsage = event.value(QStringLiteral("session_usage")).toObject();
+        d_->UpdateContext();
+    }
+    if (type == QStringLiteral("history_restored")) return;
     if (type == QStringLiteral("user_message")) {
         // 作者自己的提问在发送时已显示；这里只显示其他 Agent 转交来的消息。
         if (!event.value(QStringLiteral("relayed")).toBool()) return;

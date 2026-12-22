@@ -1,5 +1,6 @@
 #include "Fonts/FontLoader.h"
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -45,11 +46,16 @@ QFont BaseFont(const QStringList& families, int pixelSize) {
         font.setFamilies(families);
     }
     font.setPixelSize(pixelSize);
-    font.setStyleStrategy(QFont::PreferAntialias);
+    UseSmoothText(font);
     return font;
 }
 
 } // namespace
+
+void UseSmoothText(QFont& font) {
+    font.setHintingPreference(QFont::PreferNoHinting);
+    font.setStyleStrategy(static_cast<QFont::StyleStrategy>(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+}
 
 QString DefaultFontDirectory() {
     return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("fonts"));
@@ -104,6 +110,7 @@ QFont MonoFont(int pixelSize) {
     font.setPixelSize(pixelSize);
     font.setStyleHint(QFont::Monospace);
     font.setFixedPitch(true);
+    UseSmoothText(font);
     return font;
 }
 
@@ -136,6 +143,16 @@ void ApplyApplicationFont(const FontSetup& setup, const QString& preferredFamily
         font.setFamilies(families);
     }
     QGuiApplication::setFont(font);
+    if (qobject_cast<QApplication*>(QCoreApplication::instance()) == nullptr) return;
+    // 菜单、提示、状态栏等控件类另有系统给的默认字体，不跟应用字体走；字体字号保持不变，只换平滑方式。
+    for (const char* type : {"QMenu", "QMenuBar", "QMenuItem", "QMessageBox", "QLabel", "QTipLabel", "QStatusBar", "QMdiSubWindowTitleBar",
+             "QDockWidgetTitle", "QPushButton", "QCheckBox", "QRadioButton", "QToolButton", "QAbstractItemView", "QListView", "QHeaderView",
+             "QListBox", "QComboMenuItem", "QComboLineEdit", "QSmallFont", "QMiniFont"}) {
+        QFont own = QApplication::font(type);
+        if (own == QGuiApplication::font()) continue;
+        UseSmoothText(own);
+        QApplication::setFont(own, type);
+    }
 }
 
 void ApplyPreferredUiFamily(const QString& preferredFamily) {
