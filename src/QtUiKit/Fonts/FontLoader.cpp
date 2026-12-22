@@ -97,8 +97,9 @@ QFont UiFont(const FontSetup& setup, int pixelSize, int weight) {
 // 等宽字体没有中文字形，中文用界面字体；不写明时 Qt 会挑宋体。
 QFont CodeFont(const FontSetup& setup, int pixelSize) {
     QFont font = BaseFont(setup.codeFamilies + setup.uiFamilies, pixelSize);
-    font.setStyleHint(QFont::Monospace);
+    font.setStyleHint(QFont::Monospace); // 会把平滑方式重置成默认，所以在它后面再设
     font.setFixedPitch(true);
+    UseSmoothText(font);
     return font;
 }
 

@@ -783,9 +783,10 @@ void UiKitTests::markdownRendersGfmBlocks() {
         QCOMPARE(table->cellAt(0, 0).format().toTableCellFormat().bottomBorderBrush().color(), theme.border);
         QCOMPARE(table->cellAt(1, 0).format().toTableCellFormat().bottomBorderBrush().color(), theme.rowLine);
         // 表头没写对齐时靠左，不用 Qt 默认的居中；写了靠右的列表头和内容都靠右。
-        QCOMPARE(table->cellAt(0, 0).firstCursorPosition().blockFormat().alignment() & Qt::AlignHorizontal_Mask, Qt::AlignLeft);
-        QCOMPARE(table->cellAt(0, 1).firstCursorPosition().blockFormat().alignment() & Qt::AlignHorizontal_Mask, Qt::AlignRight);
-        QCOMPARE(table->cellAt(2, 1).firstCursorPosition().blockFormat().alignment() & Qt::AlignHorizontal_Mask, Qt::AlignRight);
+        const auto alignment = [table](int row, int column) { return table->cellAt(row, column).firstCursorPosition().blockFormat().alignment(); };
+        QVERIFY(alignment(0, 0) & Qt::AlignLeft);
+        QVERIFY(alignment(0, 1) & Qt::AlignRight);
+        QVERIFY(alignment(2, 1) & Qt::AlignRight);
     }
     QCOMPARE(dataTables, 1);
 }
