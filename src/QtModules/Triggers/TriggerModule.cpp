@@ -947,12 +947,13 @@ bool TriggerModule::Reveal(const Shell::NavigationTarget& target) {
             ShowStatus(logicHint_->text(), 8000);
             return true;
         }
-        const auto placement = Trigger::TriggerDocumentEditor::LocateEcaPlacement(*document, id);
-        if (!placement.found) {
+        // 嵌套在“如果/循环”里的语句也要找到它所在的触发器。
+        const auto owner = Trigger::TriggerDocumentEditor::EcaOwnerTrigger(*document, id);
+        if (owner == 0) {
             return false;
         }
         explorerSearch_->clear();
-        SelectTrigger(placement.parentTriggerId);
+        SelectTrigger(owner);
         RefreshEditor(id);
         return true;
     }
