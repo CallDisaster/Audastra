@@ -13,8 +13,11 @@ namespace {
 using namespace Audastra::Runtime32::OwnLua;
 void Check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 struct Temp {
+    // 同一个测试会同时用两个目录；计时一格约 16 毫秒，只靠时间会重名，所以再加序号。
+    static inline unsigned sequence = 0;
     std::filesystem::path root = std::filesystem::temp_directory_path()
-        / (L"audastra-lua-types-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        / (L"audastra-lua-types-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64())
+            + L"-" + std::to_wstring(++sequence));
     Temp() { Check(std::filesystem::create_directory(root), "fixture directory"); }
     ~Temp() { std::error_code ignored; std::filesystem::remove_all(root, ignored); }
 };
