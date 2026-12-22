@@ -459,6 +459,7 @@ struct AgentWindow::Private {
     [[nodiscard]] qsizetype RestoredChunk() const { return restoredFromUiEvents ? kHistoryUiEventChunk : kMaximumHistoryMessages; }
     void BuildSessionPopover();
     void UpdateSessions();
+    void ConfirmArchive(const QString& id, const QString& title);
     void BuildContextPopover();
     void UpdateContext();
     void BuildConnectorPopover();
@@ -576,11 +577,7 @@ void AgentWindow::Private::BuildLeftSidebar(QHBoxLayout* root) {
                 QStringLiteral("会话标题："), QLineEdit::Normal, currentTitle, &ok).trimmed();
             if (ok && !updated.isEmpty() && updated != currentTitle) emit q->ConversationRenameRequested(id, updated);
         } else if (picked == archiveAction) {
-            if (QMessageBox::question(q, QStringLiteral("删除会话"),
-                QStringLiteral("将“%1”移到本地归档？完整记录会保留。").arg(currentTitle),
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
-                emit q->ConversationArchiveRequested(id);
-            }
+            ConfirmArchive(id, currentTitle);
         }
     });
     navLayout->addWidget(sidebarSessionList, 1);
@@ -1259,7 +1256,7 @@ void AgentWindow::Private::BuildSessionPopover() {
     actions->setSpacing(8);
     renameSession = new QPushButton(QStringLiteral("重命名"), content);
     renameSession->setObjectName(QStringLiteral("agentSessionRename"));
-    archiveSession = new QPushButton(QStringLiteral("删除"), content);
+    archiveSession = new QPushButton(QStringLiteral("归档"), content);
     archiveSession->setObjectName(QStringLiteral("agentSessionArchive"));
     actions->addWidget(renameSession);
     actions->addStretch();
@@ -1308,14 +1305,18 @@ void AgentWindow::Private::BuildSessionPopover() {
         if (id.isEmpty()) return;
         const auto title = item->data(Qt::UserRole + 1).toString();
         sessionsPopover->Dismiss();
-        if (QMessageBox::question(q, QStringLiteral("删除会话"),
-            QStringLiteral("将“%1”移到本地归档？完整记录会保留。").arg(title),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
-            emit q->ConversationArchiveRequested(id);
+        ConfirmArchive(id, title);
     });
     renameRow->hide();
     layout->addWidget(renameRow);
     UpdateSessions();
+}
+
+void AgentWindow::Private::ConfirmArchive(const QString& id, const QString& title) {
+    if (QMessageBox::question(q, QStringLiteral("移至归档"),
+        QStringLiteral("将“%1”移到本地归档？完整记录会保留。").arg(title),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
+        emit q->ConversationArchiveRequested(id);
 }
 
 void AgentWindow::Private::UpdateSessions() {
