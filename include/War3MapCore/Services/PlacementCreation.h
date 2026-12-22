@@ -13,13 +13,23 @@ using NewPlacementRecord = std::variant<MapData::UnitPlacement, MapData::DoodadP
 [[nodiscard]] NewPlacementRecord MakeDefaultPlacement(ObjectData::ObjectType type, const std::string& rawcode,
     std::int32_t owner, const std::array<float, 3>& position);
 
+// 物编给新摆放定的姿势。写了固定朝向的装饰物和可破坏物（多数桥、门）只有那一个朝向，游戏不理会地图里存的值；
+// 允许的缩放范围不含 1 时取离 1 最近的边界。
+struct PlacementTypePose {
+    float facingRadians = 4.71238898f;
+    bool fixedFacing = false;
+    float scale = 1;
+};
+[[nodiscard]] PlacementTypePose ReadPlacementTypePose(std::span<const ObjectFieldRow> fields);
+[[nodiscard]] PlacementTypePose ReadPlacementTypePose(const ObjectCommandContext& context, const std::string& rawcode);
+
 struct PlacementCreateRequest {
     ObjectData::ObjectType type = ObjectData::ObjectType::Unit;
     std::string rawcode;
     MapData::TerrainStrokePoint point;
     float heightOffset = 0; // 相对当前原始地面的地图记录偏移；不是物编 moveHeight。
-    float facingRadians = 4.71238898f;
-    std::array<float, 3> scale{1, 1, 1};
+    std::optional<float> facingRadians;         // 空则按物编；固定朝向的类型始终按物编
+    std::optional<std::array<float, 3>> scale;  // 空则按物编
     std::int32_t variation = 0;
     std::optional<std::int32_t> owner, heroLevel, hitPointsPercent, mana;
     // 本步接受独立内联掉落组；不猜或创建 W3I 的随机掉落表。

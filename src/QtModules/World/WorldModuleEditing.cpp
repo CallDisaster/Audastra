@@ -411,7 +411,7 @@ void WorldModule::RotateSelection(double x, double y) {
         const auto instance = InstanceOfRequest(request);
         if (!instance || request >= requests_.size()) continue;
         auto preview = requests_[request];
-        if (move.rotation) preview.angle = *move.rotation; // 单位取地面高度的几个点跟着朝向转，先定朝向再算高度。
+        if (move.rotation && !preview.fixedFacing) preview.angle = *move.rotation; // 单位取地面高度的几个点跟着朝向转，先定朝向再算高度。
         preview.position = WorldPlacementDisplayPosition(preview, move.position, PlacementGround());
         preview.tilt = WorldPlacementTilt(preview, PlacementGround());
         const auto transform = Render::ModelInstanceTransform(preview);
@@ -742,7 +742,11 @@ void WorldModule::StartPlacementPreview() {
     if (placing_) {
         const auto owner = owner_ ? owner_->currentData().toInt() : 0;
         const auto placement = MakeNewPlacement(placing_->first, placing_->second, owner, {0, 0, 0});
-        const auto& transform = std::visit([](const auto& value) -> const MapData::PlacementTransform& { return value; }, placement);
+        auto transform = std::visit([](const auto& value) -> MapData::PlacementTransform { return value; }, placement);
+        if (const auto object = QtProject::MakeObjectContextProvider(project_)(placing_->first); object.Succeeded()) {
+            const auto pose = Services::ReadPlacementTypePose(*object.value, placing_->second); // 和落下后的姿势一致。
+            transform.rotation = pose.facingRadians; transform.scale = {pose.scale, pose.scale, pose.scale};
+        }
         WorldPlacementPresentationCandidate presentation;
         // 跟随光标的预览只平移，不逐帧重算坡面；落点由 PreviewTransforms 按地形取高度，落下后按实际位置倾斜。
         if (auto request = CapturePlacementPreview(project_, placing_->first, transform, owner, &presentation, {})) {

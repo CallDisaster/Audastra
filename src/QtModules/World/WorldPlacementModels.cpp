@@ -186,8 +186,8 @@ public:
         const bool helper = row.Succeeded() && row.value->kind == Services::PlacementPresentationKind::PathingBlockerHelper;
         helpers_.emplace(key, helper); return helper;
     }
-    // 装饰物的默认缩放与两类物体的倾斜上限；按类型算一次，不逐个摆放查父链。
-    struct PlacedShape { float scale = 1; std::optional<Render::ModelGroundTilt> tilt; };
+    // 装饰物的默认缩放、可破坏物的固定朝向与两类物体的倾斜上限；按类型算一次，不逐个摆放查父链。
+    struct PlacedShape { float scale = 1; std::optional<float> facing; std::optional<Render::ModelGroundTilt> tilt; };
     const PlacedShape& Shape() const {
         const auto [entry, added] = shapes_.try_emplace(std::pair{type_, rawcode_});
         auto& shape = entry->second;
@@ -197,6 +197,10 @@ public:
         if (doodad)
             if (const auto scale = static_cast<float>(Value({"defscale", "ddes"}, 1)); std::isfinite(scale) && scale >= 0.01f)
                 shape.scale = scale;
+        // 可破坏物写了固定朝向时，游戏不看地图里存的朝向（1.27a 用桥的样本核对）。
+        if (!doodad)
+            if (const auto facing = Value({"fixedrot", "bfxr"}, -1); std::isfinite(facing) && facing >= 0)
+                shape.facing = static_cast<float>(std::fmod(facing, 360.0) * std::numbers::pi / 180);
         Render::ModelGroundTilt limits;
         limits.maxPitch = static_cast<float>(doodad ? Value({"maxpitch", "dmap"}, 0) : Value({"maxpitch", "bmap"}, 0));
         limits.maxRoll = static_cast<float>(doodad ? Value({"maxroll", "dmar"}, 0) : Value({"maxroll", "bmar"}, 0));
@@ -579,6 +583,7 @@ std::optional<Render::ModelInstanceRequest> RequestFromFields(const ObjectFields
     if ((doodad || destructable) && !helper) {
         const auto& shape = fields.Shape();
         for (auto& axis : request.scale) axis *= shape.scale;
+        if (shape.facing) { request.angle = *shape.facing; request.fixedFacing = true; }
         if (shape.tilt) {
             request.groundTilt = shape.tilt;
             request.tilt = WorldPlacementTilt(request, ground);

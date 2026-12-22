@@ -1,5 +1,6 @@
 #include "ObjectCommandsFixture.h"
 #include "War3MapCore/Services/PlacementCreation.h"
+#include <cmath>
 #include <iostream>
 #include <limits>
 
@@ -28,7 +29,7 @@ void FourKindsAndNativeFields() {
             Require(result.Succeeded(), "four standard/custom kinds accepted");
             std::visit([&](const auto& row) {
                 Require(row.rawcode == id && row.position == std::array<float, 3>{64, -128, 42}
-                    && row.rotation == 1.25f && row.variation == 3 && row.scale == request.scale,
+                    && row.rotation == 1.25f && row.variation == 3 && row.scale == *request.scale,
                     "native position, rotation and variation preserved");
             }, *result.value);
             if (kind.type == ObjectType::Item) Require(std::get<MapData::UnitPlacement>(*result.value).owner == 15, "items neutral owner");
@@ -45,6 +46,40 @@ void FourKindsAndNativeFields() {
         && unit.itemSets.size() == 1 && unit.itemSets[0].items.size() == 2 && unit.droppedItemTable == -1,
         "mana remains absolute; native inline drops unchanged");
     Require(context.document->Objects().size() == 1, "preparing placements preserves the existing custom object");
+}
+void PosesFollowTheObjectData() {
+    const auto near = [](float value, double expected) { return std::abs(value - expected) < 1e-5; };
+    PlacementCreateRequest request; request.type = ObjectType::Destructable; request.rawcode = "b001"; request.point = Sample().point;
+    // 物编没写时：朝向 270°、缩放 1。
+    Tests::ObjectCommandsFixture plain;
+    auto record = PreparePlacementCreation(request, plain.Context(ObjectType::Destructable), Sample());
+    Require(record.Succeeded(), "plain destructable");
+    auto placed = std::get<MapData::DoodadPlacement>(*record.value);
+    Require(near(placed.rotation, 4.71238898) && placed.scale == std::array<float, 3>{1, 1, 1}, "default pose without object data");
+    // 固定朝向的类型：给不给朝向都用物编的；缩放没给时取允许范围里离 1 最近的，给了就用给的。
+    Tests::ObjectCommandsFixture gate(false, true);
+    const auto context = gate.Context(ObjectType::Destructable);
+    record = PreparePlacementCreation(request, context, Sample());
+    Require(record.Succeeded(), "gate-like destructable");
+    placed = std::get<MapData::DoodadPlacement>(*record.value);
+    Require(near(placed.rotation, 1.57079633) && near(placed.scale[0], 0.9) && placed.scale[1] == placed.scale[0] && placed.scale[2] == placed.scale[0],
+        "fixed facing and allowed scale come from the object data");
+    request.facingRadians = 3; request.scale = {2, 2, 2};
+    record = PreparePlacementCreation(request, context, Sample());
+    placed = std::get<MapData::DoodadPlacement>(*record.value);
+    Require(near(placed.rotation, 1.57079633) && placed.scale == std::array<float, 3>{2, 2, 2}, "a fixed facing wins over the request, a given scale is kept");
+    // 单独的字段行：-1 表示不固定；类型不是数字或范围写反时按默认。
+    const auto pose = [](std::initializer_list<std::pair<const char*, ObjectData::Value>> fields) {
+        std::vector<ObjectFieldRow> rows;
+        for (const auto& [id, value] : fields) { ObjectFieldRow row; row.key.fieldId = id; row.value = value; rows.push_back(std::move(row)); }
+        return ReadPlacementTypePose(rows);
+    };
+    auto read = pose({{"dfxr", -1.0f}, {"dmis", 0.8f}, {"dmas", 1.2f}});
+    Require(!read.fixedFacing && near(read.facingRadians, 4.71238898) && read.scale == 1, "minus one leaves the facing free, 1 stays when allowed");
+    read = pose({{"dfxr", 0.0f}, {"dmis", 1.5f}, {"dmas", 2.0f}});
+    Require(read.fixedFacing && read.facingRadians == 0 && read.scale == 1.5f, "zero degrees is a fixed facing");
+    read = pose({{"bfxr", std::string("x")}, {"bmis", 2.0f}, {"bmas", 1.0f}});
+    Require(!read.fixedFacing && read.scale == 1, "unusable values fall back to the default pose");
 }
 void RejectUnknownAndInvalidInputs() {
     Tests::ObjectCommandsFixture fixture; auto context = fixture.Context(ObjectType::Unit);
@@ -64,8 +99,8 @@ void RejectUnknownAndInvalidInputs() {
     bad = valid; bad.type = ObjectType::Item; reject(bad);
     bad = valid; bad.point.x += 1; reject(bad);
     bad = valid; bad.heightOffset = std::numeric_limits<float>::infinity(); reject(bad);
-    bad = valid; bad.scale[1] = 0; reject(bad);
-    bad = valid; bad.scale[1] = 1001; reject(bad);
+    bad = valid; bad.scale = {1, 0, 1}; reject(bad);
+    bad = valid; bad.scale = {1, 1001, 1}; reject(bad);
     bad = valid; bad.facingRadians = -0.01f; reject(bad);
     bad = valid; bad.facingRadians = 6.28318530718f; reject(bad);
     bad = valid; bad.owner = 16; reject(bad);
@@ -95,7 +130,7 @@ void RejectUnknownAndInvalidInputs() {
 }
 }
 int main() {
-    try { FourKindsAndNativeFields(); RejectUnknownAndInvalidInputs();
+    try { FourKindsAndNativeFields(); PosesFollowTheObjectData(); RejectUnknownAndInvalidInputs();
         std::cout << "PlacementCreation tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

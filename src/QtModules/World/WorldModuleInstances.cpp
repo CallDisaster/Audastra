@@ -383,11 +383,11 @@ void WorldModule::UpdateSelectionCircles() {
         if (index >= requests_.size() || !requests_[index].selection) continue;
         auto request = requests_[index];
         for (const auto& move : dragGroup_) if (move.id == id) {
-            if (move.rotation) request.angle = *move.rotation;
+            if (move.rotation && !request.fixedFacing) request.angle = *move.rotation;
             request.position = WorldPlacementDisplayPosition(request, move.position, PlacementGround());
         }
         if (selection_ && id == *selection_) {
-            if (dragRotation_) request.angle = *dragRotation_;
+            if (dragRotation_ && !request.fixedFacing) request.angle = *dragRotation_;
             if (dragPosition_) request.position = WorldPlacementDisplayPosition(request, *dragPosition_, PlacementGround());
         }
         requests.push_back(std::move(request)); ids.push_back(id);

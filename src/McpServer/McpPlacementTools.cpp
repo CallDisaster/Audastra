@@ -158,7 +158,7 @@ PlacementCreateRequest Creation(const QJsonObject& object) {
         if (!object.value("scale").isObject()) throw PlacementJsonError("ENTITY_ARGUMENT_TYPE", "scale 须为 XYZ 对象。");
         const auto scale = object.value("scale").toObject();
         Keys(scale, {{"x", QJsonObject{}}, {"y", QJsonObject{}}, {"z", QJsonObject{}}}, {"x", "y", "z"});
-        request.scale = {Number(scale, "x", 0, 1000, false, "PLACEMENT_TRANSFORM_INVALID"),
+        request.scale = std::array<float, 3>{Number(scale, "x", 0, 1000, false, "PLACEMENT_TRANSFORM_INVALID"),
             Number(scale, "y", 0, 1000, false, "PLACEMENT_TRANSFORM_INVALID"), Number(scale, "z", 0, 1000, false, "PLACEMENT_TRANSFORM_INVALID")};
     }
     if (object.contains("variation")) request.variation = Integer(object, "variation", 0, std::numeric_limits<int>::max());
@@ -211,7 +211,7 @@ std::vector<ToolDefinition> PlacementToolDefinitions() {
     add("entities_copy", "按共同游戏世界XYZ偏移复制1..32个同类单位或普通地物，完整原生记录保留；sloc与特殊地物拒绝。GUI用当前已有行与原Undo；独立事务只接受一批原始来源，不混字段/旋转/第二复制。64MiB wire预检，不保存。",
         copy, {"project_identity", "expected_revision", "kind", "expected_member_sha256", "sources", "offset"});
     auto create = common; create.insert("placements", QJsonObject{{"type", "array"}, {"minItems", 1}, {"maxItems", 32}, {"items", CreationSchema()}});
-    add("entities_create", "按实际物编ID新建1..32个实例；units容纳unit/item，doodads容纳doodad/destructable。同界面校验类型、父链和地图边界；height_offset相对当前地面，mana沿现有绝对值协议。内联掉落需真实物品ID。dry_run仅预览，实际编辑返回新行ID；独立事务只接受一批同类操作，不保存。",
+    add("entities_create", "按实际物编ID新建1..32个实例；units容纳unit/item，doodads容纳doodad/destructable。同界面校验类型、父链和地图边界；height_offset相对当前地面，mana沿现有绝对值协议。facing_radians、scale不给时按物编；物编写了固定朝向的装饰物和可破坏物（多数桥、门）始终用固定朝向。内联掉落需真实物品ID。dry_run仅预览，实际编辑返回新行ID；独立事务只接受一批同类操作，不保存。",
         create, {"project_identity", "expected_revision", "kind", "expected_member_sha256", "placements"});
     auto remove = common; remove.insert("sources", QJsonObject{{"type", "array"}, {"minItems", 1}, {"maxItems", 32}, {"items", source}});
     add("entities_delete", "按当前成员SHA和完整行身份删除1..32个实例，单次事务保留原Undo；拒绝sloc和特殊地物。dry_run仅预览，不消耗命令身份，不保存。独立事务只接受一批原始来源操作。",

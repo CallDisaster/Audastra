@@ -77,6 +77,7 @@ struct ModelInstanceRequest {
     std::uint32_t teamColor = 0;    // 队伍色/光晕编号 0..15
     std::array<float, 3> position{};
     float angle = 0;                // 绕 Z 轴，弧度
+    bool fixedFacing = false;       // angle 是物编的固定朝向，不随摆放旋转
     std::array<float, 3> tilt{};    // 朝向修正、俯仰、横滚，弧度；先横滚、再俯仰、最后朝向。由 groundTilt 算出，全 0 为直立
     std::optional<MapData::UnitGroundRule> unitGround; // 单位怎样取脚下的地面高度；其它物体为空
     std::optional<ModelGroundTilt> groundTilt; // 有倾斜字段的类型；宿主移动它或地形改变后据此重算 tilt

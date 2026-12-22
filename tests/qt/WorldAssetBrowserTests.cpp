@@ -469,7 +469,7 @@ void WorldAssetBrowserTests::UnitsStandOnBridgesAndTreesRaiseFlyers() {
     QVERIFY(install(ObjectData::ObjectType::Unit, "[u001]\numdl=\"Foot.mdl\"\n[u002]\numdl=\"Bird.mdl\"\numvt=\"fly\"\numvh=200\n"));
     QVERIFY(install(ObjectData::ObjectType::Item, "[i001]\nifil=\"Item.mdl\"\n"));
     QVERIFY(install(ObjectData::ObjectType::Destructable, "[b001]\nbfil=\"Synthetic/Bridge.mdl\"\nbwal=1\nbflh=256\nbptx=\"Synthetic/Bridge.tga\"\n"
-        "[b002]\nbfil=\"Tree.mdl\"\nbflh=100\nbptx=\"Synthetic/Tree\"\n[b003]\nbfil=\"Synthetic/Other.mdl\"\nbwal=1\n[b004]\nbfil=\"Crate.mdl\"\n"));
+        "[b002]\nbfil=\"Tree.mdl\"\nbflh=100\nbptx=\"Synthetic/Tree\"\n[b003]\nbfil=\"Synthetic/Other.mdl\"\nbwal=1\n[b004]\nbfil=\"Crate.mdl\"\nbfxr=90\n"));
     MapData::DoodadPlacements doodads; MapData::UnitPlacements units;
     const auto object = [&](const char* rawcode, float x, float y, float z) {
         auto placement = std::get<MapData::DoodadPlacement>(MakeNewPlacement(ObjectData::ObjectType::Destructable, rawcode, 0, {x, y, z}));
@@ -499,6 +499,8 @@ void WorldAssetBrowserTests::UnitsStandOnBridgesAndTreesRaiseFlyers() {
     QVERIFY(requests[0].groundObject && requests[0].groundObject->walkable && requests[0].groundObject->flyOver == 256);
     QVERIFY(requests[1].groundObject && !requests[1].groundObject->walkable && requests[1].groundObject->flyOver == 100);
     QVERIFY(!requests[2].groundObject && !requests[3].groundObject);
+    // 物编写了固定朝向的可破坏物按它显示，没写的按地图里存的。
+    QVERIFY(requests[2].fixedFacing && std::abs(requests[2].angle - std::numbers::pi / 2) < 1e-4); QVERIFY(!requests[0].fixedFacing && requests[0].angle == 0);
     // 游戏文件：桥的模型和两张路径贴图（只看尺寸：8×4 和 2×2 像素）；树的贴图路径没有写扩展名。
     std::vector<std::string> reads;
     Resources::ResourceResolver resolver;

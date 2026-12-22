@@ -53,7 +53,8 @@ struct ObjectCommandsFixture {
     std::array<std::unique_ptr<ObjectData::LniObjectDocument>, 7> documents;
 
     // modelFields：为装饰物与单位追加模型字段（dfil/umdl，原值 Base\Model.mdl），供摆放导入等测试新建类型后写模型。
-    explicit ObjectCommandsFixture(bool modelFields = false) {
+    // poseFields：可破坏物 b001 写固定朝向 90° 和只有 0.9 一档的缩放（和原版的门一样）。
+    explicit ObjectCommandsFixture(bool modelFields = false, bool poseFields = false) {
         using namespace ObjectData;
         std::map<std::string, std::string> files;
         CatalogLoadOptions catalogOptions; catalogOptions.stringFiles.clear();
@@ -83,6 +84,13 @@ struct ObjectCommandsFixture {
                 data.front()["file"] = "Base\\Model.mdl";
                 metadata.push_back({{"ID", kind.type == ObjectType::Doodad ? "dfil" : "umdl"}, {"field", "file"},
                     {"slk", "Profile"}, {"index", "0"}, {"type", "string"}, {"displayName", "模型"}});
+            }
+            if (poseFields && kind.type == ObjectType::Destructable) {
+                for (const auto& [id, field, value] : {std::array{"bfxr", "fixedRot", "90"}, std::array{"bmis", "minScale", "0.9"},
+                        std::array{"bmas", "maxScale", "0.9"}}) {
+                    data.front()[field] = value;
+                    metadata.push_back({{"ID", id}, {"field", field}, {"slk", "DestructableData"}, {"type", "unreal"}, {"minVal", "-1"}, {"maxVal", "360"}});
+                }
             }
             files[prefix + ".slk"] = ObjectTable(data);
             files[prefix + ".meta"] = ObjectTable(metadata);

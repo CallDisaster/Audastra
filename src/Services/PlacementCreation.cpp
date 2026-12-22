@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <set>
 #include <type_traits>
 
@@ -14,13 +15,49 @@ Result<NewPlacementRecord> Failure(const char* code, const char* text) {
 }
 }
 
-Status PlacementTypeExists(const ObjectCommandContext& context, const std::string& rawcode) {
+namespace {
+Result<std::vector<ObjectFieldRow>> TypeFields(const ObjectCommandContext& context, const std::string& rawcode) {
+    using Fields = Result<std::vector<ObjectFieldRow>>;
     if (context.document && !context.document->IsStructurallySafe())
-        return Status::Failure("Placement.Create", "PLACEMENT_OBJECT_SOURCE_UNSAFE", "该类物编尚未完整读取，不能确认新建类型。");
-    const auto fields = ReadObjectFields(context, rawcode); // 同一父链/标准来源验证，不另写继承解析。
+        return Fields::Failure("Placement.Create", "PLACEMENT_OBJECT_SOURCE_UNSAFE", "该类物编尚未完整读取，不能确认新建类型。");
+    auto fields = ReadObjectFields(context, rawcode); // 同一父链/标准来源验证，不另写继承解析。
     if (!fields.Succeeded() && fields.diagnostics.empty())
-        return Status::Failure("Placement.Create", "PLACEMENT_OBJECT_UNAVAILABLE", "不能确认物体类型及其父链。");
-    return {fields.diagnostics};
+        return Fields::Failure("Placement.Create", "PLACEMENT_OBJECT_UNAVAILABLE", "不能确认物体类型及其父链。");
+    return fields;
+}
+}
+
+Status PlacementTypeExists(const ObjectCommandContext& context, const std::string& rawcode) {
+    return {TypeFields(context, rawcode).diagnostics};
+}
+
+PlacementTypePose ReadPlacementTypePose(std::span<const ObjectFieldRow> fields) {
+    PlacementTypePose pose;
+    const auto number = [&](std::string_view destructable, std::string_view doodad) -> std::optional<double> {
+        for (const auto& row : fields) {
+            if (row.key.fieldId != destructable && row.key.fieldId != doodad) continue;
+            if (!row.value) return std::nullopt;
+            const auto value = std::visit([](const auto& stored) -> std::optional<double> {
+                if constexpr (std::is_arithmetic_v<std::decay_t<decltype(stored)>>) return static_cast<double>(stored);
+                else return std::nullopt;
+            }, *row.value);
+            return value && std::isfinite(*value) ? value : std::nullopt;
+        }
+        return std::nullopt;
+    };
+    if (const auto degrees = number("bfxr", "dfxr"); degrees && *degrees >= 0) {
+        pose.facingRadians = static_cast<float>(std::fmod(*degrees, 360.0) * std::numbers::pi / 180);
+        pose.fixedFacing = true;
+    }
+    const auto low = number("bmis", "dmis"), high = number("bmas", "dmas");
+    if (low && high && *low > 0 && *low <= *high)
+        if (const auto scale = static_cast<float>(std::clamp(1.0, *low, *high)); MapData::ValidPlacementScale(scale)) pose.scale = scale;
+    return pose;
+}
+
+PlacementTypePose ReadPlacementTypePose(const ObjectCommandContext& context, const std::string& rawcode) {
+    const auto fields = TypeFields(context, rawcode);
+    return fields.Succeeded() ? ReadPlacementTypePose(*fields.value) : PlacementTypePose{};
 }
 
 NewPlacementRecord MakeDefaultPlacement(ObjectType type, const std::string& rawcode,
@@ -56,8 +93,9 @@ Result<NewPlacementRecord> PreparePlacementCreation(const PlacementCreateRequest
     const double z = double(sample.groundHeight) + request.heightOffset;
     if (!std::isfinite(z) || std::abs(z) > 1e6 || std::abs(request.point.x) > 1e6 || std::abs(request.point.y) > 1e6)
         return Failure("PLACEMENT_COORDINATE_INVALID", "新建坐标超出有限世界坐标范围。");
-    if (!std::isfinite(request.facingRadians) || request.facingRadians < 0 || request.facingRadians >= 6.28318530718f
-        || !std::all_of(request.scale.begin(), request.scale.end(), MapData::ValidPlacementScale)
+    if ((request.facingRadians && (!std::isfinite(*request.facingRadians) || *request.facingRadians < 0
+            || *request.facingRadians >= 6.28318530718f))
+        || (request.scale && !std::all_of(request.scale->begin(), request.scale->end(), MapData::ValidPlacementScale))
         || request.variation < 0)
         return Failure("PLACEMENT_TRANSFORM_INVALID", "朝向须为 [0,2π) 弧度、缩放须为 (0,1000]，变体须非负。");
     const bool unit = type == ObjectType::Unit;
@@ -68,7 +106,8 @@ Result<NewPlacementRecord> PreparePlacementCreation(const PlacementCreateRequest
         return Failure("PLACEMENT_UNIT_FIELD_INVALID", "英雄等级与绝对魔法值只用于单位，等级须至少为 1，魔法为 -1 或非负整数。");
     if (request.hitPointsPercent && (*request.hitPointsPercent < (unit ? -1 : 0) || *request.hitPointsPercent > 100 || item))
         return Failure("PLACEMENT_LIFE_INVALID", "单位生命为默认 -1 或 0..100%；地物为 0..100%；物品不接受该字段。");
-    if (const auto exists = PlacementTypeExists(source, request.rawcode); !exists.Succeeded()) return {std::nullopt, exists.diagnostics};
+    const auto fields = TypeFields(source, request.rawcode);
+    if (!fields.Succeeded()) return {std::nullopt, fields.diagnostics};
     if (request.rawcode == "sloc" && unit)
         return Failure("MAP_PLACEMENT_START_CREATE_UNSUPPORTED", "起始位置需要单独同步玩家设置。");
     if (request.itemSets.size() > 32 || (!request.itemSets.empty() && type != ObjectType::Unit && type != ObjectType::Destructable))
@@ -94,8 +133,10 @@ Result<NewPlacementRecord> PreparePlacementCreation(const PlacementCreateRequest
     }
     auto record = MakeDefaultPlacement(type, request.rawcode, request.owner.value_or(0),
         {static_cast<float>(request.point.x), static_cast<float>(request.point.y), static_cast<float>(z)});
+    const auto pose = ReadPlacementTypePose(*fields.value);
     std::visit([&](auto& value) {
-        value.rotation = request.facingRadians; value.scale = request.scale; value.variation = request.variation;
+        value.rotation = pose.fixedFacing ? pose.facingRadians : request.facingRadians.value_or(pose.facingRadians);
+        value.scale = request.scale.value_or(std::array{pose.scale, pose.scale, pose.scale}); value.variation = request.variation;
         value.itemSets = request.itemSets;
         using T = std::decay_t<decltype(value)>;
         if constexpr (std::is_same_v<T, MapData::UnitPlacement>) {
