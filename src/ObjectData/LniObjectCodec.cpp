@@ -1065,6 +1065,24 @@ Status LniObjectDocument::DeleteObject(
     return RemoveSharedObject(object);
 }
 
+void LniObjectDocument::ForgetObject(const std::string& rawcode) {
+    // 从它复制出来的物体：它自己也是复制来的就接到上一级来源，否则改按普通新建物体保存（字段在复制时已经齐全）。
+    const auto own = std::find_if(cloneSources_.begin(), cloneSources_.end(), [&](const auto& source) { return source.newRawcode == rawcode; });
+    const auto upstream = own == cloneSources_.end() ? std::nullopt : std::optional(own->sourceRawcode);
+    for (auto& source : cloneSources_) {
+        if (source.sourceRawcode != rawcode) continue;
+        if (upstream) { source.sourceRawcode = *upstream; continue; }
+        MarkCreated(source.newRawcode);
+        if (const auto* copy = FindObject({type_, source.newRawcode}))
+            for (const auto& field : copy->modifications) MarkAppearanceFieldEdited(source.newRawcode, field.key);
+    }
+    if (!upstream) std::erase_if(cloneSources_, [&](const auto& source) { return source.sourceRawcode == rawcode; });
+    std::erase_if(cloneSources_, [&](const auto& source) { return source.newRawcode == rawcode; });
+    std::erase_if(savedCloneSources_, [&](const auto& source) { return source.newRawcode == rawcode; });
+    std::erase(savedCreated_, rawcode);
+    if (const auto edits = fieldEdits_.find(rawcode); edits != fieldEdits_.end()) fieldEdits_.erase(edits);
+}
+
 Status LniObjectDocument::RemoveSharedObject(const ObjectKey& object) {
     Status editable = RequireEditable("删除");
     if (!editable.Succeeded()) {
@@ -1082,17 +1100,7 @@ Status LniObjectDocument::RemoveSharedObject(const ObjectKey& object) {
             "lni-object-not-found",
             "目标对象不存在。");
     }
-    // 从它复制出来的物体：它自己也是复制来的就接到上一级来源，否则改按普通新建物体保存（字段在复制时已经齐全）。
-    const auto own = std::find_if(cloneSources_.begin(), cloneSources_.end(), [&](const auto& source) { return source.newRawcode == object.rawcode; });
-    const auto upstream = own == cloneSources_.end() ? std::nullopt : std::optional(own->sourceRawcode);
-    for (auto& source : cloneSources_) {
-        if (source.sourceRawcode != object.rawcode) continue;
-        if (upstream) { source.sourceRawcode = *upstream; continue; }
-        MarkCreated(source.newRawcode);
-        if (const auto* copy = FindObject({type_, source.newRawcode}))
-            for (const auto& field : copy->modifications) MarkAppearanceFieldEdited(source.newRawcode, field.key);
-    }
-    if (!upstream) std::erase_if(cloneSources_, [&](const auto& source) { return source.sourceRawcode == object.rawcode; });
+    ForgetObject(ObjectKey(object).rawcode); // 参数可能就指着文档里的那一条
 
     const std::size_t start = objectIterator->sectionLine;
     std::size_t end = lines_.size();
@@ -1106,10 +1114,6 @@ Status LniObjectDocument::RemoveSharedObject(const ObjectKey& object) {
         lines_.begin() + static_cast<std::ptrdiff_t>(start),
         lines_.begin() + static_cast<std::ptrdiff_t>(end));
     objects_.erase(objectIterator);
-    std::erase_if(cloneSources_, [&](const auto& source) { return source.newRawcode == object.rawcode; });
-    std::erase_if(savedCloneSources_, [&](const auto& source) { return source.newRawcode == object.rawcode; });
-    std::erase(savedCreated_, object.rawcode);
-    fieldEdits_.erase(object.rawcode);
 
     for (ObjectRecord& candidate : objects_) {
         if (candidate.sectionLine >= end) {

@@ -1,5 +1,6 @@
 add_library(War3MapObjectData STATIC
     LniObjectCodec.cpp
+    LniObjectBulkEdit.cpp
     NativeObjectCodec.cpp
     NativeObjectFreeze.cpp
     NativeDestructablePathing.cpp

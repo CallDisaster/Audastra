@@ -2,8 +2,12 @@
 #include "War3MapCore/ObjectData/LevelAutofill.h"
 #include "War3MapCore/ObjectData/LevelCount.h"
 
+#include <algorithm>
 #include <array>
 #include <iostream>
+#include <map>
+#include <random>
+#include <set>
 #include <stdexcept>
 
 namespace {
@@ -50,6 +54,100 @@ void AtomicBatch() {
     Require(!ApplyBatchModification(*source, invalid, health, std::int32_t{120}).Succeeded(),
         "cross-type batch rejects instead of guessing a field mapping");
     Require(source->DocumentFingerprint() == fingerprint, "all failed batches leave source unchanged");
+}
+
+// 每个物体的内容，不看行的先后。
+std::map<std::string, std::string> Contents(const LniObjectDocument& document) {
+    std::map<std::string, std::string> rows;
+    for (const auto& record : document.Objects()) {
+        std::set<std::string> fields;
+        for (const auto& field : record.modifications)
+            fields.insert(field.key.fieldId + "/" + std::to_string(field.key.level.value_or(0)) + "=" + ValueToDisplayString(field.value) + (field.valueWasOpaque ? "?" : ""));
+        auto& row = rows[record.key.rawcode];
+        Require(row.empty(), "one record per object");
+        row = record.parentRawcode.value_or("-");
+        for (const auto& field : fields) row += "|" + field;
+    }
+    return rows;
+}
+std::string Text(const LniObjectDocument& document) {
+    const auto bytes = LniObjectCodec(document.Type()).Serialize(document); // 会重新解析一遍，行号错了就过不去
+    Require(bytes.Succeeded(), "the edited document can be written");
+    return {reinterpret_cast<const char*>(bytes.value->data()), bytes.value->size()};
+}
+
+// 一起改和一个一个改，结果必须一样；改不了的那个保持原样，其余照常生效。
+void ManyObjectsAtOnce() {
+    const auto code = [](unsigned number) { return std::string{'u', '0', static_cast<char>('0' + number / 10), static_cast<char>('0' + number % 10)}; };
+    std::string text = "-- head\n\n";
+    for (unsigned i = 0; i < 30; ++i) {
+        text += "[" + code(i) + "]\n";
+        if (i % 3) text += "_parent = \"hfoo\"\n";
+        text += "-- note " + std::to_string(i) + "\nuhpm = " + std::to_string(100 + i) + "\n";
+        if (i % 4 == 0) text += "utip = [=[\nline one\nline two]=]\n";
+        if (i % 5 == 0) text += "ucut = { 1, 2 }\n"; // 不认识的写法，只能原样保留
+        text += i % 2 ? "\n" : "";
+    }
+    text += "[last]\nuhpm = 1"; // 文件末尾没有换行
+    std::mt19937 random(77);
+    for (int round = 0; round < 60; ++round) {
+        auto parsed = LniObjectCodec(ObjectType::Unit).Parse(Bytes(text));
+        Require(parsed.Succeeded(), "sample parses");
+        auto single = *dynamic_cast<LniObjectDocument*>(parsed.document.get());
+        for (unsigned i = 0; i < 3; ++i) if (single.FindObject({ObjectType::Unit, code(1 + i * 3)})) {
+            Require(single.CloneCustomObject({ObjectType::Unit, code(1 + i * 3)}, "c00" + std::to_string(i)).Succeeded(), "copy");
+            Require(single.CloneCustomObject({ObjectType::Unit, "c00" + std::to_string(i)}, "d00" + std::to_string(i)).Succeeded(), "copy of a copy");
+        }
+        auto together = single;
+        std::vector<ObjectKey> keys;
+        std::vector<unsigned> kinds;
+        for (int i = 0; i < 24; ++i) {
+            const auto pick = random() % 40;
+            keys.push_back({ObjectType::Unit, pick < 34 ? code(pick) : pick == 34 ? "last" : pick < 38 ? "c00" + std::to_string(pick - 35) : "d00" + std::to_string(pick - 38)});
+            kinds.push_back(random() % 7);
+        }
+        const auto change = [&](LniObjectDocument& document, const ObjectKey& key, std::size_t index) {
+            const auto value = static_cast<std::int32_t>(1000 + index);
+            switch (kinds[index]) {
+            case 0: return document.FindObject(key) != nullptr && document.RemoveSharedObject(key).Succeeded();
+            case 1: // 删掉重建，换了底子
+                if (document.FindObject(key) && !document.RemoveSharedObject(key).Succeeded()) return false;
+                if (!document.AddObject(key.rawcode, "hpea").Succeeded()) return false;
+                document.MarkCreated(key.rawcode);
+                return document.SetModification(key, {"uhpm"}, value).Succeeded();
+            case 2: return document.AddOriginalObject(key.rawcode).Succeeded() && document.SetModification(key, {"umvs"}, value).Succeeded();
+            case 3: // 改到一半失败
+                (void)document.SetModification(key, {"uhpm"}, std::int32_t{-5});
+                return document.SetModification(key, {"ucut"}, value).Succeeded() && document.RemoveModification(key, {"none"}).Succeeded();
+            case 4: document.MarkAppearanceFieldEdited(key.rawcode, {"utip"}); return document.SetModification(key, {"utip"}, std::string("a\nb ") + std::to_string(index)).Succeeded();
+            case 5: return document.RemoveModification(key, {"uhpm"}).Succeeded();
+            default: return document.SetModification(key, {"new" + std::to_string(index % 5)}, value).Succeeded() && document.SetModification(key, {"uhpm"}, value).Succeeded();
+            }
+        };
+        std::vector<ObjectKey> expected;
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            auto attempt = single;
+            if (change(attempt, keys[i], i)) single = std::move(attempt); else expected.push_back(keys[i]);
+        }
+        const auto refused = together.EditObjects(keys, change);
+        Require(refused == expected, "the same objects are refused");
+        Require(Contents(together) == Contents(single), "editing together gives the same content");
+        Require(together.AppearanceEditTag() == single.AppearanceEditTag(), "the same appearance marks");
+        const auto sources = [](const LniObjectDocument& document) {
+            std::set<std::string> rows;
+            for (const auto& source : document.CloneSources()) rows.insert(source.newRawcode + "<" + source.sourceRawcode);
+            return rows;
+        };
+        Require(sources(together) == sources(single), "the same copy sources");
+        const auto written = Text(together);
+        auto again = LniObjectCodec(ObjectType::Unit).Parse(Bytes(written));
+        Require(again.Succeeded() && Contents(*dynamic_cast<LniObjectDocument*>(again.document.get())) == Contents(single), "the written text says the same");
+        for (unsigned i = 0; i < 30; ++i) {
+            if (std::ranges::find(keys, ObjectKey{ObjectType::Unit, code(i)}) != keys.end()) continue;
+            Require(written.find("-- note " + std::to_string(i) + "\n") != std::string::npos, "comments of untouched objects stay");
+        }
+        Require(written.starts_with("-- head\n\n"), "the head of the file stays");
+    }
 }
 
 // 自动填充等级：上一级×因素 + 等级×因素 + 固定值；整数出现小数时报错不取整；文本替换等级记号。
@@ -109,6 +207,7 @@ void LevelCountFillsAddedLevels() {
 int main() {
     try {
         AtomicBatch();
+        ManyObjectsAtOnce();
         LevelAutofillSequences();
         LevelCountFillsAddedLevels();
         std::cout << "ObjectBatchEdit: atomic multi-object edit and level autofill passed\n";

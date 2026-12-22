@@ -14,12 +14,16 @@ Result<LniObjectDocument> ApplyBatchModification(const LniObjectDocument& docume
         if (target.type != document.Type() || !seen.insert(target.rawcode).second)
             return Result<LniObjectDocument>::Failure("ObjectBatchEdit", "BATCH_TARGET_INVALID",
                 "批量编辑只接受同一类别且互不重复的物体");
-        const auto applied = candidate.SetModification(target, field, value);
-        if (!applied.Succeeded()) {
-            Result<LniObjectDocument> result;
-            result.diagnostics = applied.diagnostics;
-            return result;
-        }
+    }
+    Status applied;
+    const auto refused = candidate.EditObjects(targets, [&](LniObjectDocument& single, const ObjectKey& key, std::size_t) {
+        if (applied.Succeeded()) applied = single.SetModification(key, field, value);
+        return applied.Succeeded();
+    });
+    if (!refused.empty()) {
+        Result<LniObjectDocument> result;
+        result.diagnostics = applied.diagnostics;
+        return result;
     }
     const auto encoded = LniObjectCodec(document.Type()).Serialize(candidate);
     if (!encoded.Succeeded()) {

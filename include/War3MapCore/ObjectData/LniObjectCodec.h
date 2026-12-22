@@ -6,6 +6,7 @@
 #include "War3MapCore/ObjectData/ReferenceAudit.h"
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <span>
 #include <string>
@@ -89,6 +90,11 @@ public:
         const DeletionAuditToken& token);
     // 联机时别人已经在他那边核对过引用的删除。本机发起的删除一律走 DeleteObject。
     [[nodiscard]] Status RemoveSharedObject(const ObjectKey& object);
+    // 一次改很多对象：每个对象单独取出来改，改完一起放回，行号只重排一遍。edit 拿到的文档里只有这一个对象，
+    // 还没有时是空的；可以改它、删掉它或新建它，index 是它在 keys 里的位置。edit 返回假时这个对象保持原样，
+    // 其余照常生效。返回没有生效的对象。
+    using SingleObjectEdit = std::function<bool(LniObjectDocument& single, const ObjectKey& key, std::size_t index)>;
+    [[nodiscard]] std::vector<ObjectKey> EditObjects(std::span<const ObjectKey> keys, const SingleObjectEdit& edit);
 
 private:
     friend class LniObjectCodec;
@@ -116,6 +122,8 @@ private:
     [[nodiscard]] Status RequireEditable(std::string_view operation) const;
     [[nodiscard]] Status AppendObject(const std::string& rawcode,
         const std::optional<std::string>& parentRawcode);
+    // 删除对象时除了那几行以外要一起去掉的：复制来源、新建标记和改过的外观字段。
+    void ForgetObject(const std::string& rawcode);
 
     ObjectType type_ = ObjectType::Unit;
     bool hasUtf8Bom_ = false;
