@@ -1,5 +1,8 @@
+#include "War3MapCore/Collab/AssetItems.h"
+#include "War3MapCore/Collab/MapItems.h"
 #include "War3MapCore/Collab/ObjectItems.h"
 #include "War3MapCore/Collab/SharedItems.h"
+#include "War3MapCore/Collab/TerrainItems.h"
 #include "War3MapCore/Collab/TriggerItems.h"
 #include "War3MapCore/Trigger/TriggerNodeReplacement.h"
 
@@ -17,7 +20,13 @@ MergedItem MergeSide(const ItemKey& key, const ItemValue& base, const ItemValue&
     case ItemKind::Variable:
     case ItemKind::Trigger: return MergeTriggerSide(key, *base, *theirs, *mine);
     case ItemKind::Object: return MergeObjectSide(key, *base, *theirs, *mine);
-    default: return {theirs, {{key, 0, "content", {}, {}}}, {}};
+    case ItemKind::Asset: return MergeAssetSide(key, *base, *theirs, *mine);
+    case ItemKind::TerrainBlock:
+    case ItemKind::PathingBlock:
+    case ItemKind::TerrainTextures: return MergeTerrainSide(key, *base, *theirs, *mine);
+    default:
+        if (IsMapItem(key.kind)) return MergeMapSide(key, *base, *theirs, *mine);
+        return {theirs, {{key, 0, "content", {}, {}}}, {}};
     }
 }
 } // namespace
@@ -29,6 +38,9 @@ bool ReadableItem(const ItemKey& key, const ItemValue& value) {
         const auto item = decode(*value);
         return item && Sound(*item);
     };
+    if (IsMapItem(key.kind)) return ReadableMapItem(key, value);
+    if (key.kind == ItemKind::Asset) return ReadableAssetItem(key, value);
+    if (IsTerrainItem(key.kind)) return ReadableTerrainItem(key, value);
     const auto id = ItemStableId(key);
     if (key.kind == ItemKind::Object) return ItemObjectKey(key) && (!value || DecodeObjectItem(*value));
     if (key.kind == ItemKind::TriggerGlobals ? key != MakeItemKey(key.kind, 0) : key.id.size() != 8 || !Trigger::PlausibleId(id)) return false;
@@ -42,8 +54,9 @@ bool ReadableItem(const ItemKey& key, const ItemValue& value) {
 }
 
 MergedItem MergeItems(const ItemKey& key, const ItemValue& base, const ItemValue& theirs, const ItemValue& mine) {
+    if (key.kind == ItemKind::Text && (!theirs || !mine)) return {theirs ? theirs : mine, {}, {}}; // 共用文字只增不减：别处可能正在用它
     if (SameValue(mine, base) || SameValue(mine, theirs)) return {theirs, {}, {}};
-    if (SameValue(theirs, base)) return {mine, {}, {}};
+    if (SameValue(theirs, base) && (key.kind != ItemKind::TerrainTextures || !theirs || !mine)) return {mine, {}, {}};
     auto result = MergeSide(key, base, theirs, mine);
     if (!result.conflicts.empty()) {
         auto mineFirst = MergeSide(key, base, mine, theirs).value;

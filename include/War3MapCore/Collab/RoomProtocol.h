@@ -19,9 +19,10 @@ inline constexpr std::uint32_t kRoomProtocol = 1; // 消息格式变了就加一
 enum class RoomMessage : std::uint8_t {
     // 来宾 → 房主
     Hello = 1, Submit = 2, Say = 3, SetPresence = 4, WantFile = 5, WantBlocks = 6, WantSnapshot = 7, WantItems = 8, SetProfile = 9, Leave = 10,
+    EditTask = 11,
     // 房主 → 来宾
     Waiting = 32, Refused = 33, Welcome = 34, Change = 35, Accepted = 36, Stale = 37, Members = 38, Chat = 39, Presence = 40,
-    FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45, NoFile = 46,
+    FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45, NoFile = 46, Tasks = 47,
     // 双向：保持连接、测延迟
     Ping = 64, Pong = 65,
 };
@@ -47,7 +48,7 @@ struct MessageReader {
     template <class... T> void operator()(T&... values) { (Get(values), ...); }
     void Get(bool& value) { value = in.Flag(); }
     void Get(std::string& value) { value = std::string(in.Text()); }
-    void Get(ItemKey& key) { key.kind = static_cast<ItemKind>(in.U8()); key.id = std::string(in.Text(64)); }
+    void Get(ItemKey& key) { key.kind = static_cast<ItemKind>(in.U8()); key.id = std::string(in.Text(kMaximumItemId)); }
     void Get(ItemValue& value) { value = in.Flag() ? MakeItemValue(std::string(in.Text())) : nullptr; if (!in.Ok()) value = nullptr; }
     template <class T> requires std::is_enum_v<T> void Get(T& value) { value = static_cast<T>(in.U8()); }
     template <std::unsigned_integral T> void Get(T& value) {
@@ -141,6 +142,7 @@ struct ChatCard { // 拖进聊天的触发器、条件/动作或物体；点开�
     RoomTarget at;
     std::string title, detail;
     static void Fields(auto& self, auto& archive) { archive(self.at, self.title, self.detail); }
+    bool operator==(const ChatCard&) const = default;
     [[nodiscard]] bool Reasonable() const noexcept { return at.Reasonable() && title.size() <= 2048 && detail.size() <= 8192; }
 };
 struct ChatEntry {
@@ -169,6 +171,44 @@ struct ChatMessage {
     static constexpr auto kType = RoomMessage::Chat;
     std::vector<ChatEntry> entries;
     static void Fields(auto& self, auto& archive) { archive(self.entries); }
+};
+
+// ---- 任务 ----
+// 要做的事：谁都能提，一件事同时只有一个人（或他的 AI）在做。清单由房主保管，两边同时领时先到的得到。
+struct RoomTask {
+    enum class State : std::uint8_t { Open, Taken, Done };
+    std::uint64_t id = 0;        // 房主编号，从 1 起
+    std::string text, author;    // 做什么、谁提的
+    std::vector<ChatCard> cards; // 牵涉到的触发器、物体
+    State state = State::Open;
+    std::uint32_t owner = 0;     // 谁在做；0 表示还没人领
+    bool agent = false;          // 是他的 AI 在做
+    std::string ownerName, result; // 做完以后的结果
+    std::int64_t timeMs = 0;     // 最后一次变动
+    static void Fields(auto& self, auto& archive) {
+        archive(self.id, self.text, self.author, self.cards, self.state, self.owner, self.agent, self.ownerName, self.result, self.timeMs);
+    }
+    bool operator==(const RoomTask&) const = default;
+    static constexpr std::size_t kMaximumText = 2 * 1024, kMaximumCount = 200;
+};
+struct EditTaskMessage {
+    static constexpr auto kType = RoomMessage::EditTask;
+    enum class Action : std::uint8_t { Add, Take, Release, Finish, Remove };
+    Action action = Action::Add;
+    bool agent = false;
+    std::uint64_t id = 0;        // 新加的为 0
+    std::string text;            // Add：做什么；Finish：结果
+    std::vector<ChatCard> cards; // Add
+    static void Fields(auto& self, auto& archive) { archive(self.action, self.agent, self.id, self.text, self.cards); }
+    [[nodiscard]] bool Reasonable() const noexcept {
+        return action <= Action::Remove && text.size() <= RoomTask::kMaximumText && cards.size() <= ChatEntry::kMaximumCards
+            && std::ranges::all_of(cards, [](const auto& card) { return card.Reasonable(); });
+    }
+};
+struct TasksMessage { // 每次都是整张清单
+    static constexpr auto kType = RoomMessage::Tasks;
+    std::vector<RoomTask> tasks;
+    static void Fields(auto& self, auto& archive) { archive(self.tasks); }
 };
 
 // ---- 加入 ----

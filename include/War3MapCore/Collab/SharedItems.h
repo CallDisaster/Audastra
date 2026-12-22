@@ -25,11 +25,23 @@ enum class ItemKind : std::uint8_t {
     Variable = 3,
     Trigger = 4,
     Object = 5,
+    Unit = 6,        // 单位、物品和起始位置
+    Doodad = 7,      // 装饰物和可破坏物
+    Region = 8,
+    Camera = 9,
+    Sound = 10,
+    Text = 11,       // 共用文字表（TRIGSTR）
+    MapOptions = 12, // 地图设置，只有一条
+    Asset = 13,      // 导入文件，按归档路径
+    TerrainBlock = 14,    // 地形，每 16×16 个顶点一块
+    PathingBlock = 15,    // 通行限制，每 16×16 格地面一块
+    TerrainTextures = 16, // 地形贴图表，只有一条
+    TerrainPiece = 17,    // 地形自带的模型（悬崖、坡道上的装饰），水和悬崖笔刷会去掉它们
 };
 
 struct ItemKey {
     ItemKind kind = ItemKind::Trigger;
-    std::string id; // 触发器类按 8 字节稳定编号，物体按“类别 + 编号”
+    std::string id; // 触发器类按 8 字节稳定编号，物体按“类别 + 编号”，地图资料见 MapRowId，导入文件是大写的归档路径，地形见 TerrainItems.h
     auto operator<=>(const ItemKey&) const = default;
 };
 [[nodiscard]] ItemKey MakeItemKey(ItemKind kind, StableId id);
@@ -42,6 +54,7 @@ using ItemValue = std::shared_ptr<const std::string>;
 
 // 一条内容最多这么大；更大的不联机，也不接受。一次修改大约到 kMaximumChangeBytes 就分成几份发。
 inline constexpr std::size_t kMaximumItemBytes = 32u * 1024u * 1024u;
+inline constexpr std::size_t kMaximumItemId = 1024; // 镜头和声音按名称分，名称可以很长
 inline constexpr std::size_t kMaximumChangeBytes = 16u * 1024u * 1024u;
 
 struct ItemWrite {
@@ -89,10 +102,13 @@ struct MergeConflict {
     std::string field;        // 稳定的字段名，界面据此写中文
     std::string mine, theirs; // 可读内容；太长或不是文字时为空
 };
+// 重名时换了名称的变量、触发器、区域、镜头、声音，或界面里的框架和数值。
+struct RenamedItem { ItemKey key; std::string from, to; };
 struct MergedItem {
     ItemValue value;
     std::vector<MergeConflict> conflicts;
     ItemValue mineWins; // 冲突处改以本机为准时的内容；“用我的”就是把 value 改成它
+    std::vector<RenamedItem> renamed; // 和别人新建的重名，本机的已经换了编号
 };
 // base 是两边共同的起点，theirs 是房主认可的内容，mine 是本机内容。只有一边改过时直接取那一边。
 [[nodiscard]] MergedItem MergeItems(const ItemKey& key, const ItemValue& base, const ItemValue& theirs, const ItemValue& mine);

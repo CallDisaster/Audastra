@@ -20,6 +20,7 @@ add_library(War3MapGameUi STATIC
     UiDescriptionCheck.cpp
     UiDescriptionClipboard.cpp
     UiDescriptionEdit.cpp
+    UiDescriptionMerge.cpp
     UiDescriptionText.cpp
     UiDescriptionTree.cpp
     UiOrigins.cpp

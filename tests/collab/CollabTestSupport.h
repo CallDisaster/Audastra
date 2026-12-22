@@ -1,7 +1,9 @@
 #pragma once
 
+#include "SharedMapSupport.h"
 #include "War3MapCore/Collab/ObjectItems.h"
 #include "War3MapCore/Collab/SharedWorkspace.h"
+#include "War3MapCore/Collab/TerrainItems.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerDirectory.h"
 #include "War3MapCore/Trigger/TriggerEditing.h"
@@ -145,12 +147,19 @@ struct Peer {
     TriggerSource source;
     std::unique_ptr<ObjectData::LniObjectDocument> units = ParseUnits(kStartUnits);
     ObjectSource objects{[this](ObjectData::ObjectType type) { return type == ObjectData::ObjectType::Unit ? units.get() : nullptr; }};
-    SharedWorkspace workspace{{&source, &objects}};
+    MapDataEditSession map{StartMap()};
+    MapDataSource mapItems{{[this] { return &map; }, {}, [this](const auto& words) { return RenameScriptWords(document, words); }}};
+    TerrainSource ground{{[this] { return &map; }, {}}};
+    SharedWorkspace workspace{{&source, &objects, &mapItems, &ground}};
     std::mt19937 random;
     std::size_t edits = 0, notices = 0, renamed = 0, undone = 0;
     std::vector<std::vector<SharedState::LocalEdit>> steps; // 自己做过、还能撤销的
 
-    Peer(TriggerDocument start, const UiCatalog& catalog, unsigned seed) : document(std::move(start)), source(document, catalog), random(seed) {}
+    Peer(TriggerDocument start, const UiCatalog& catalog, unsigned seed) : document(std::move(start)), source(document, catalog), random(seed) {
+        AttachGround(map, StartGround());
+        map.UseCreationNumbers({32, document.idSeat % 32});
+        map.LockTerrainShape(true);
+    }
     int Pick(int count) { return static_cast<int>(random() % static_cast<unsigned>(count)); }
     template <class Rows> auto* Any(Rows& rows) { return rows.empty() ? nullptr : &rows[random() % rows.size()]; }
     void EditUnits() {
@@ -189,7 +198,8 @@ struct Peer {
     }
     // 当前文档里不违反编辑器规则的一次随机修改；做不成就跳过。
     void Edit(const UiCatalog& catalog) {
-        if (Pick(5) == 0) return EditUnits();
+        if (const auto kind = Pick(10); kind < 2) return EditUnits();
+        else if (kind < 5) { MapEditing(map, random).Edit(); ++edits; return; }
         static const char* const actions[]{"StoreInteger", "StoreString", "Block", "MoveUnit", "RunTrigger", "IfThenElseMultiple"};
         auto* trigger = Any(document.triggers);
         auto* node = Any(document.ecaNodes);
@@ -238,7 +248,8 @@ struct Peer {
             else (void)Editor::AddVariable(document, "Var" + std::to_string(Pick(8)), Pick(2) ? "integer" : "unit", Pick(2) != 0);
             break;
         case 17: // 变量引用
-            if (argument && !argument->callEca) if (const auto* row = Any(document.variables)) (void)Editor::SetScalarArgument(document, argument->id, 1, row->name.text);
+            if (argument && !argument->callEca && Pick(2)) (void)Editor::SetScalarArgument(document, argument->id, 1, MapEditing(map, random).AnyName());
+            else if (argument && !argument->callEca) if (const auto* row = Any(document.variables)) (void)Editor::SetScalarArgument(document, argument->id, 1, row->name.text);
             break;
         case 18: // 整个触发器或类别换位置
             if (Pick(2)) {
@@ -316,6 +327,7 @@ struct Pair {
             (*slot)->workspace.Enter(*items.value, room, ledger.Sequence(), slot == &a ? 1 : 2);
         }
         a->workspace.SetKeeper(true);
+        a->ground.SetKeeper(true);
     }
     // 送到房间，再送到对方，对方先不并入。
     bool Post(Peer& from, SharedChange change) {
@@ -377,11 +389,22 @@ inline void RequireNamesResolve(const TriggerDocument& document, const std::stri
     std::set<std::string> names;
     for (const auto& row : document.variables) Require(names.insert(row.name.text).second, where + ": two variables are called " + row.name.text);
     for (const auto& row : document.argumentNodes)
-        if (row.type == 1 && !row.callEca && !row.value.text.starts_with("gg_trg_")) Require(names.contains(row.value.text), where + ": a value refers to the missing variable " + row.value.text);
+        if (row.type == 1 && !row.callEca && !row.value.text.starts_with("gg_")) Require(names.contains(row.value.text), where + ": a value refers to the missing variable " + row.value.text);
 }
 
 void TestNames(const Library& library);
 void TestHardCases(const Library& library);
 void TestManyObjects(const Library& library);
+void TestMapItems();
+void TestMapPairs(const Library& library);
+void TestLargeMap();
+void TestAssetItems();
+void TestTerrainItems();
+void TestTerrainPairs(const Library& library);
+void TestLargeTerrain();
+// 地图各成员的内容：编号排序的几种逐字节相同；镜头、声音和共用文字的先后次序不影响地图，按名称比较。
+[[nodiscard]] std::string MapContent(const MapDataEditSession& session);
+[[nodiscard]] std::string MapDifference(const MapDataEditSession& left, const MapDataEditSession& right); // 相同时为空
+void RequireMapNames(const MapDataEditSession& session, const std::string& where);
 
 } // namespace CollabTest

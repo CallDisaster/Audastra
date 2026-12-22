@@ -258,6 +258,13 @@ bool RoomClient::Received(std::string_view bytes) {
         news_.chat = true;
         return true;
     }
+    case RoomMessage::Tasks: {
+        auto message = UnpackMessage<TasksMessage>(bytes);
+        if (!message || message->tasks.size() > RoomTask::kMaximumCount) return false;
+        tasks_ = std::move(message->tasks);
+        news_.tasks = true;
+        return true;
+    }
     case RoomMessage::Closed:
         End(EndReason::Closed);
         return true;

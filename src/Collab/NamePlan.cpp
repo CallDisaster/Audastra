@@ -1,5 +1,6 @@
 #include "War3MapCore/Collab/TriggerItems.h"
 
+#include "NameYield.h"
 #include "TriggerItemText.h"
 #include "War3MapCore/Trigger/TriggerDirectory.h"
 
@@ -10,13 +11,13 @@
 namespace War3Map::Collab {
 namespace {
 using namespace Trigger;
+using Detail::kMine;
+using Detail::kRestored;
 using Detail::NameOf;
 using Detail::RawOf;
 using Detail::TextOf;
 using Names = std::map<std::string, std::string, std::less<>>;
 
-// 重名时谁让路：数字大的让小的。已经收下的按房间里的先后，本机还没确认的排在它们后面，撤销找回来的最后。
-constexpr std::uint64_t kMine = UINT64_MAX - 1, kRestored = UINT64_MAX;
 constexpr std::string_view kVariablePrefix = "udg_", kTriggerPrefix = "gg_trg_", kInitPrefix = "InitTrig_";
 
 void SetText(RawText& text, std::string value) {
@@ -67,17 +68,8 @@ Names CodeWords(ItemKind kind, const Names& uses) {
     }
     return words;
 }
-bool ReplaceUses(TriggerDocument& document, ItemKind kind, const Names& uses) {
-    if (uses.empty()) return false;
+bool ReplaceCode(TriggerDocument& document, const Names& words) {
     bool changed = false;
-    for (auto& argument : document.argumentNodes) {
-        if (argument.type != 1 || argument.callEca) continue;
-        const auto* to = UseIn(kind, uses, argument.value.text);
-        if (!to || *to == argument.value.text) continue;
-        SetText(argument.value, *to);
-        changed = true;
-    }
-    const auto words = CodeWords(kind, uses);
     const auto code = [&](RawText& text) {
         auto replaced = text.text;
         if (!ReplaceWords(replaced, words)) return;
@@ -88,7 +80,61 @@ bool ReplaceUses(TriggerDocument& document, ItemKind kind, const Names& uses) {
     code(document.wct.customCode);
     return changed;
 }
+bool ReplaceUses(TriggerDocument& document, ItemKind kind, const Names& uses) {
+    if (uses.empty()) return false;
+    bool changed = false;
+    for (auto& argument : document.argumentNodes) {
+        if (argument.type != 1 || argument.callEca) continue;
+        const auto* to = UseIn(kind, uses, argument.value.text);
+        if (!to || *to == argument.value.text) continue;
+        SetText(argument.value, *to);
+        changed = true;
+    }
+    return ReplaceCode(document, CodeWords(kind, uses)) || changed;
+}
 } // namespace
+
+bool RenameScriptWords(TriggerDocument& document, const std::map<std::string, std::string, std::less<>>& words) {
+    if (words.empty()) return false;
+    bool changed = false;
+    for (auto& argument : document.argumentNodes) {
+        if (argument.callEca) continue;
+        const auto found = words.find(argument.value.text);
+        if (found == words.end()) continue;
+        SetText(argument.value, found->second);
+        changed = true;
+    }
+    return ReplaceCode(document, words) || changed;
+}
+
+void Detail::YieldNames(std::vector<NameRow>& rows, bool keeper, const std::function<std::string(std::size_t, int)>& handleOf) {
+    std::unordered_map<std::string, std::vector<std::size_t>> owners; // 写完以后每个名称归谁
+    std::unordered_set<std::string> taken;                            // 现在文档里有的名称
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].current) taken.insert(rows[i].before);
+        if (!rows[i].gone) owners[rows[i].handle].push_back(i);
+    }
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (!rows[i].arriving || rows[i].handle == rows[i].before || rows[i].gone) continue;
+        const auto shared = rows[i].handle;
+        if (owners[shared].size() < 2) continue;
+        auto group = owners[shared];
+        std::ranges::sort(group, {}, [&](std::size_t index) { return std::pair(rows[index].rank, rows[index].id); });
+        auto arriving = UINT64_MAX;
+        for (const auto index : group) if (rows[index].arriving) arriving = (std::min)(arriving, rows[index].rank);
+        for (std::size_t k = 1; k < group.size(); ++k) {
+            auto& row = rows[group[k]];
+            if (row.fixed || (row.rank < kMine && !keeper && (row.arriving || row.rank <= arriving))) continue;
+            int number = 2;
+            auto handle = handleOf(group[k], number);
+            while (owners.contains(handle) || taken.contains(handle)) handle = handleOf(group[k], ++number);
+            row.number = number;
+            std::erase(owners[shared], group[k]);
+            owners[handle].push_back(group[k]);
+            row.handle = std::move(handle);
+        }
+    }
+}
 
 void NamePlan::Remember(const ItemKey& key, const ItemValue& before, const ItemValue& after) {
     if (!before || !after || (key.kind != ItemKind::Variable && key.kind != ItemKind::Trigger)) return;
@@ -158,13 +204,10 @@ bool NamePlan::ArrangeKind(TriggerDocument& document, ItemKind kind, std::span<c
     }
     if (!affected) return false;
 
-    std::unordered_map<std::string, std::vector<std::size_t>> owners; // 写完以后每个名称归谁
-    std::unordered_map<std::string, int> inDocument;                  // 现在文档里每个名称有几个
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        auto& row = rows[i];
+    std::unordered_map<std::string, int> inDocument; // 现在文档里每个名称有几个
+    for (auto& row : rows) {
         if (row.current) { row.before = HandleOf(kind, *row.current); ++inDocument[row.before]; }
         row.handle = HandleOf(kind, row.name);
-        if (!gone.contains(row.id)) owners[row.handle].push_back(i);
     }
     const auto rank = [&](const Row& row) -> std::uint64_t {
         if (row.arriving && row.arriving->restored) return kRestored;
@@ -175,36 +218,26 @@ bool NamePlan::ArrangeKind(TriggerDocument& document, ItemKind kind, std::span<c
         const auto name = known ? RawOf(known->name) : std::nullopt;
         return name && name->text == row.name.text ? entry->version : kMine; // 名称和房间里的不同，就是本机起的
     };
+    std::vector<Detail::NameRow> yielding;
+    for (const auto& row : rows)
+        yielding.push_back({row.id, row.handle, row.before, rank(row), row.current != nullptr, row.arriving != nullptr,
+            row.arriving && row.arriving->restored, gone.contains(row.id)});
+    const auto numbered = [&](std::size_t index, int number) {
+        RawText name = rows[index].name;
+        SetText(name, name.text + "_" + std::to_string(number));
+        return name;
+    };
+    Detail::YieldNames(yielding, keeper, [&](std::size_t index, int number) { return HandleOf(kind, numbered(index, number)); });
     auto& restoredUses = kind == ItemKind::Variable ? variableUses_ : triggerUses_;
     for (std::size_t i = 0; i < rows.size(); ++i) {
-        if (!rows[i].arriving || rows[i].handle == rows[i].before || gone.contains(rows[i].id)) continue;
-        const auto shared = rows[i].handle;
-        if (owners[shared].size() < 2) continue;
-        std::vector<std::pair<std::uint64_t, std::size_t>> group;
-        for (const auto index : owners[shared]) group.emplace_back(rank(rows[index]), index);
-        std::ranges::sort(group, {}, [&](const auto& item) { return std::pair(item.first, rows[item.second].id); });
-        std::uint64_t arriving = UINT64_MAX;
-        for (const auto& [order, index] : group) if (rows[index].arriving) arriving = (std::min)(arriving, order);
-        for (std::size_t k = 1; k < group.size(); ++k) {
-            const auto [order, index] = group[k];
-            auto& row = rows[index];
-            // 文档里已经有、却比刚到的还晚：是本机起的名称，房间已经收下，只是刚刚才看到别人的。其余的由别的电脑改。
-            if (order < kMine && !keeper && (row.arriving || order <= arriving)) continue;
-            RawText name = row.name;
-            std::string handle;
-            for (int number = 2;; ++number) {
-                SetText(name, row.name.text + "_" + std::to_string(number));
-                handle = HandleOf(kind, name);
-                if (!owners.contains(handle) && !inDocument.contains(handle)) break;
-            }
-            renamed_.push_back({MakeItemKey(kind, row.id), row.name.text, name.text});
-            if (row.arriving) names_[row.arriving->key] = name.text;
-            if (row.arriving && row.arriving->restored) restoredUses.emplace(shared, handle);
-            std::erase(owners[shared], index);
-            owners[handle].push_back(index);
-            row.name = std::move(name);
-            row.handle = std::move(handle);
-        }
+        if (!yielding[i].number) continue;
+        auto& row = rows[i];
+        auto name = numbered(i, yielding[i].number);
+        renamed_.push_back({MakeItemKey(kind, row.id), row.name.text, name.text});
+        if (row.arriving) names_[row.arriving->key] = name.text;
+        if (row.arriving && row.arriving->restored) restoredUses.emplace(row.handle, yielding[i].handle);
+        row.name = std::move(name);
+        row.handle = std::move(yielding[i].handle);
     }
 
     Names uses;

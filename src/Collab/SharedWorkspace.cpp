@@ -69,7 +69,7 @@ std::vector<SharedState::LocalEdit> SharedWorkspace::RecordLocal() {
     skipped_.clear();
     for (auto* source : sources_) {
         auto edits = source->Collect();
-        if (auto* names = source->Names()) for (const auto& edit : edits) names->Remember(edit.key, edit.before, edit.after);
+        for (const auto& edit : edits) source->Remember(edit.key, edit.before, edit.after);
         state_.RecordLocal(edits);
         std::move(edits.begin(), edits.end(), std::back_inserter(all));
         for (auto& key : source->Skipped()) skipped_.insert(std::move(key));
@@ -122,17 +122,16 @@ bool SharedWorkspace::ArrangeNames(const std::vector<NamePlan::Arriving>& items,
     bool moved = false;
     for (auto* source : sources_) {
         if (source->ArrangeNames(items, entries, keeper_)) moved = true;
-        if (const auto* names = source->Names()) renamed.insert(renamed.end(), names->Renamed().begin(), names->Renamed().end());
+        renamed.insert(renamed.end(), source->Renamed().begin(), source->Renamed().end());
     }
     return moved;
 }
 
 ItemValue SharedWorkspace::Named(const ItemKey& key, const ItemValue& value) const {
-    auto* source = SourceOf(key.kind);
-    const auto* names = source ? source->Names() : nullptr;
-    if (!names) return value;
+    const auto* source = SourceOf(key.kind);
+    if (!source) return value;
     const auto found = state_.Items().find(key);
-    return names->Named(key, value, found == state_.Items().end() ? nullptr : found->second.doc);
+    return source->Named(key, value, found == state_.Items().end() ? nullptr : found->second.doc);
 }
 
 SharedWorkspace::Outcome SharedWorkspace::Integrate() {
@@ -160,8 +159,7 @@ SharedWorkspace::Outcome SharedWorkspace::Integrate() {
     for (std::size_t i = 0; i < incoming.size(); ++i) {
         const auto& key = incoming[i].key;
         merged[i].value = Named(key, merged[i].value);
-        auto* source = SourceOf(key.kind);
-        if (auto* names = source ? source->Names() : nullptr) names->Remember(key, incoming[i].doc, merged[i].value);
+        if (auto* source = SourceOf(key.kind)) source->Remember(key, incoming[i].doc, merged[i].value);
     }
 
     std::vector<std::pair<ItemKey, ItemValue>> items;
@@ -177,6 +175,7 @@ SharedWorkspace::Outcome SharedWorkspace::Integrate() {
         }
         refused_.erase(item.key);
         state_.CommitIncoming(item.key, item.server, merged[i].value);
+        std::ranges::move(merged[i].renamed, std::back_inserter(outcome.renamed));
         if (!merged[i].conflicts.empty())
             outcome.notices.push_back({item.key, std::move(merged[i].conflicts), merged[i].value, std::move(merged[i].mineWins)});
     }

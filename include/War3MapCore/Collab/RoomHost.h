@@ -27,8 +27,8 @@ public:
     RoomHost(std::string roomKey, std::string version);
     ~RoomHost();
 
-    // 开房：items 是房主现在的全部内容，base 是磁盘上的地图文件。chat 是以前留下的聊天记录。
-    void Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat = {});
+    // 开房：items 是房主现在的全部内容，base 是磁盘上的地图文件。chat、tasks 是以前留下的聊天记录和任务。
+    void Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat = {}, std::vector<RoomTask> tasks = {});
     // 房主存盘后换成新文件：之后加入的人要补的内容更少。signature 由调用方在后台算好。
     void SetBase(Base base, std::shared_ptr<const FileSignature> signature);
     void SetSignature(std::shared_ptr<const FileSignature> signature);
@@ -49,6 +49,7 @@ public:
     [[nodiscard]] std::vector<ChatEntry> TakeNewChat() { return std::exchange(newChat_, {}); }  // 供落盘
     [[nodiscard]] const RoomLedger& Ledger() const noexcept { return ledger_; }
     [[nodiscard]] const std::vector<ChatEntry>& Chat() const noexcept { return chat_; }
+    [[nodiscard]] const std::vector<RoomTask>& Tasks() const noexcept { return tasks_; }
     [[nodiscard]] std::vector<RoomMember> Members() const;
     [[nodiscard]] bool Admitted(Connection connection) const { const auto link = links_.find(connection); return link != links_.end() && link->second.member; }
     // 正在发文件的连接还想要更多数据：每次给出一小段，直到没有为止。调用方按发送缓冲的余量调用，不会一次塞满内存。
@@ -72,6 +73,7 @@ private:
     void Refuse(Connection connection, RefuseReason reason);
     void Drop(Connection connection);
     void Say(ChatEntry entry);
+    [[nodiscard]] bool EditTask(EditTaskMessage message, const RoomMember& member, std::int64_t nowMs); // 返回清单变了没有
     void SendMembers();
     void Welcome(Connection connection, const Member& member, bool resumed);
     [[nodiscard]] bool SendSnapshot(Connection connection, const std::string& sha256);
@@ -90,11 +92,12 @@ private:
     std::map<std::uint32_t, Member> members_;
     std::map<Connection, Link> links_;
     std::vector<ChatEntry> chat_, newChat_;
+    std::vector<RoomTask> tasks_;
     std::vector<Outgoing> outgoing_;
     std::vector<Request> requests_;
     std::vector<Connection> dropped_;
     std::uint32_t nextMember_ = 1;
-    std::uint64_t opening_ = 0;
+    std::uint64_t opening_ = 0, nextTask_ = 1;
     bool open_ = false;
 };
 

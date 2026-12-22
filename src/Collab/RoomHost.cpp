@@ -30,7 +30,7 @@ struct RoomHost::FileFeed {
 RoomHost::RoomHost(std::string roomKey, std::string version) : roomKey_(std::move(roomKey)), version_(std::move(version)) {}
 RoomHost::~RoomHost() = default;
 
-void RoomHost::Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat) {
+void RoomHost::Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat, std::vector<RoomTask> tasks) {
     ledger_.Reset(std::move(items));
     identities_.clear();
     FillRandom(&opening_, sizeof(opening_));
@@ -38,6 +38,12 @@ void RoomHost::Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<C
     chat_ = std::move(chat);
     std::uint64_t number = 0;
     for (auto& entry : chat_) entry.number = ++number;
+    tasks_ = std::move(tasks);
+    for (auto& task : tasks_) { // 成员编号只在一次开房里有效：上次没做完的重新放出来
+        nextTask_ = (std::max)(nextTask_, task.id + 1);
+        task.owner = 0;
+        if (task.state == RoomTask::State::Taken) { task.state = RoomTask::State::Open; task.ownerName.clear(); task.agent = false; }
+    }
     open_ = true;
 }
 
@@ -158,6 +164,7 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs) {
     const auto seen = known == members_.end() ? 0 : static_cast<std::size_t>((std::min<std::uint64_t>)(hello.chat, chat_.size()));
     const auto from = (std::max)(seen, chat_.size() - (std::min)(chat_.size(), kChatHistory));
     if (from < chat_.size()) Send(connection, ChatMessage{std::vector(chat_.begin() + static_cast<std::ptrdiff_t>(from), chat_.end())});
+    Send(connection, TasksMessage{tasks_});
     for (const auto& [other, info] : members_)
         for (const auto& [agent, presence] : info.presence) Send(connection, PresenceMessage{other, agent, presence});
     if (!link.own) Say({0, 0, false, hello.profile.name, std::string(kRoomChannels[0]), "joined", {}, nowMs});
@@ -174,6 +181,48 @@ void RoomHost::Say(ChatEntry entry) {
     chat_.push_back(entry);
     newChat_.push_back(entry);
     Broadcast(ChatMessage{{std::move(entry)}});
+}
+
+bool RoomHost::EditTask(EditTaskMessage message, const RoomMember& member, std::int64_t nowMs) {
+    using Action = EditTaskMessage::Action;
+    using State = RoomTask::State;
+    if (message.action == Action::Add) {
+        if (message.text.empty()) return false;
+        if (tasks_.size() >= RoomTask::kMaximumCount) {
+            const auto done = std::ranges::find(tasks_, State::Done, &RoomTask::state);
+            if (done == tasks_.end()) return false;
+            tasks_.erase(done);
+        }
+        tasks_.push_back({nextTask_++, std::move(message.text), member.profile.name, std::move(message.cards), State::Open, 0, false, {}, {}, nowMs});
+        return true;
+    }
+    const auto task = std::ranges::find(tasks_, message.id, &RoomTask::id);
+    if (task == tasks_.end()) return false;
+    if (message.action == Action::Remove) { tasks_.erase(task); return true; }
+    // 别人正在做的不能抢，也不能替他了结；他已经不在线时可以接过来。
+    const auto owner = members_.find(task->owner);
+    const bool free = task->state != State::Taken || task->owner == member.id || member.host || owner == members_.end() || !owner->second.info.online;
+    const auto before = *task;
+    switch (message.action) {
+    case Action::Take:
+        if (task->state == State::Taken && task->owner != member.id && owner != members_.end() && owner->second.info.online) return false;
+        if (task->state == State::Done) return false;
+        task->state = State::Taken; task->owner = member.id; task->agent = message.agent; task->ownerName = member.profile.name;
+        break;
+    case Action::Release:
+        if (!free) return false;
+        task->state = State::Open; task->owner = 0; task->agent = false; task->ownerName.clear(); task->result.clear();
+        break;
+    case Action::Finish:
+        if (!free || task->state == State::Done) return false;
+        if (task->state == State::Open) { task->owner = member.id; task->agent = message.agent; task->ownerName = member.profile.name; }
+        task->state = State::Done; task->result = std::move(message.text);
+        break;
+    default: return false;
+    }
+    if (*task == before) return false;
+    task->timeMs = nowMs;
+    return true;
 }
 
 void RoomHost::Remove(std::uint32_t id, std::int64_t nowMs) {
@@ -292,6 +341,13 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         auto message = UnpackMessage<SayMessage>(bytes);
         if (!message || !Acceptable(*message)) return false;
         Say({0, link.member, message->agent, member->info.profile.name, std::move(message->channel), std::move(message->text), std::move(message->cards), nowMs});
+        return true;
+    }
+    case RoomMessage::EditTask: {
+        auto message = UnpackMessage<EditTaskMessage>(bytes);
+        if (!message || !message->Reasonable()) return false;
+        if (EditTask(std::move(*message), member->info, nowMs)) Broadcast(TasksMessage{tasks_});
+        else Send(connection, TasksMessage{tasks_}); // 没轮到他：给他看现在是谁在做
         return true;
     }
     case RoomMessage::SetPresence: {

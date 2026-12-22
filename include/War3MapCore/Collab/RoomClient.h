@@ -36,6 +36,7 @@ public:
     // 把本机还没发出的修改发出去；先调用 SharedWorkspace::RecordLocal。没有可发的或还在等回执时不做事。
     bool Flush(std::string label, std::int64_t nowMs);
     void Say(SayMessage message) { Send(message); }
+    void EditTask(EditTaskMessage message) { Send(message); }
     void SetPresence(bool agent, const MemberPresence& presence);
     void SetProfile(MemberProfile profile);
 
@@ -47,11 +48,12 @@ public:
     [[nodiscard]] const WelcomeMessage& Room() const noexcept { return welcome_; }
     [[nodiscard]] const std::map<std::uint32_t, RoomMember>& Members() const noexcept { return members_; }
     [[nodiscard]] const std::vector<ChatEntry>& Chat() const noexcept { return chat_; }
+    [[nodiscard]] const std::vector<RoomTask>& Tasks() const noexcept { return tasks_; }
     struct PresenceKey { std::uint32_t member = 0; bool agent = false; auto operator<=>(const PresenceKey&) const = default; };
     [[nodiscard]] const std::map<PresenceKey, MemberPresence>& Presences() const noexcept { return presences_; }
 
     // 上次取走以来变过什么，界面据此刷新。
-    struct News { bool stage = false, members = false, presence = false, chat = false, items = false; };
+    struct News { bool stage = false, members = false, presence = false, chat = false, tasks = false, items = false; };
     [[nodiscard]] News TakeNews() noexcept { return std::exchange(news_, {}); }
 
 private:
@@ -89,6 +91,7 @@ private:
     std::map<std::uint32_t, RoomMember> members_;
     std::map<PresenceKey, MemberPresence> presences_;
     std::vector<ChatEntry> chat_;
+    std::vector<RoomTask> tasks_;
     std::map<bool, MemberPresence> ownPresence_;
     std::vector<std::string> outgoing_;
     News news_;

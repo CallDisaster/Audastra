@@ -130,8 +130,8 @@ private:
     std::vector<ItemKey> skipped_;
 };
 
-// 重名时换了名称的变量或触发器。
-struct RenamedItem { ItemKey key; std::string from, to; };
+// 条件、动作的参数整个等于某个名称，或代码里整个单词相同，都换成新的。返回换过没有。
+[[nodiscard]] bool RenameScriptWords(Trigger::TriggerDocument& document, const std::map<std::string, std::string, std::less<>>& words);
 
 // 变量和触发器在条件、动作和代码里按名称引用，名称相同或中途改名都会接错。写入一批内容之前先安排好：
 // 1. 这一批给某个变量或触发器改了名：本机文档里对旧名的引用跟着改。

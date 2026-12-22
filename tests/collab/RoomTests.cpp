@@ -225,6 +225,7 @@ struct RoomRun {
         own.peer = std::make_unique<Peer>(StartDocument(library.catalog, seed % 2 == 0), library.catalog, seed * 77);
         own.peer->document.idSeat = 1;
         own.peer->workspace.SetKeeper(true);
+        own.peer->ground.SetKeeper(true);
         OpenRoom();
     }
     void OpenRoom() {
@@ -449,6 +450,12 @@ struct RoomRun {
 };
 
 void TestRoomRules(const Library& library) {
+    { // 名称最长的镜头也传得过去
+        SubmitMessage sent;
+        sent.change.writes.push_back({MakeMapItemKey(ItemKind::Camera, {0, std::string(512, 'v'), 3}), 0, nullptr});
+        const auto received = UnpackMessage<SubmitMessage>(PackMessage(sent));
+        Require(received && received->change.writes.front().key == sent.change.writes.front().key, "long names travel");
+    }
     RoomRun run(library, 900, 1);
     auto& host = run.host;
     const auto send = [&](RoomHost::Connection connection, const auto& message) { return host.Received(connection, PackMessage(message), 1); };
@@ -513,10 +520,45 @@ void TestRoomRules(const Library& library) {
     Require(send(53, WantBlocksMessage{shared->sha256, {{0, 2}}}) && send(53, WantBlocksMessage{shared->sha256, {{1, 1}}}), "a later request replaces the earlier one");
     Require(host.NextFileData(53) && !host.NextFileData(53), "one block is left");
     (void)host.TakeOutgoing();
-    // 请出房间后旧凭证无效。
     const auto member = host.Members().back().id;
+    { // 任务：同一件只有先到的人领得到，别人不能替他了结；他不在线了才能接过来。
+        using Action = EditTaskMessage::Action;
+        using State = RoomTask::State;
+        auto other = hello;
+        other.profile.name = "Other";
+        host.Connected(54);
+        Require(send(54, other), "hello");
+        host.Decide(54, true, 1);
+        const auto task = [&] { return host.Tasks().front(); };
+        const auto edit = [&](RoomHost::Connection connection, Action action, std::uint64_t id, std::string text = {}) {
+            return send(connection, EditTaskMessage{action, connection == 54, id, std::move(text), {}});
+        };
+        Require(edit(53, Action::Add, 0, "Paint the river") && task().state == State::Open && task().author == "Guest", "add a task");
+        const auto id = task().id;
+        Require(edit(54, Action::Take, id) && task().state == State::Taken && task().ownerName == "Other" && task().agent, "take it");
+        (void)host.TakeOutgoing();
+        Require(edit(53, Action::Take, id) && task().ownerName == "Other" && first(53) == RoomMessage::Tasks, "the second one is told who has it");
+        Require(edit(53, Action::Finish, id) && edit(53, Action::Release, id) && task().state == State::Taken, "not theirs to finish or to give back");
+        Require(edit(54, Action::Release, id) && task().state == State::Open && !task().owner, "give it back");
+        Require(edit(54, Action::Take, id), "take it again");
+        host.Disconnected(54, 1);
+        Require(edit(53, Action::Take, id) && task().ownerName == "Guest" && !task().agent, "take over from somebody who left");
+        Require(edit(53, Action::Finish, id, "River done") && task().state == State::Done && task().result == "River done", "finish");
+        Require(edit(53, Action::Take, id) && task().state == State::Done && edit(53, Action::Take, id + 9), "finished and unknown tasks stay as they are");
+        Require(!edit(53, static_cast<Action>(9), id) && !edit(53, Action::Add, 0, std::string(100'000, 'x')), "tasks are checked");
+        for (std::size_t i = 0; i < RoomTask::kMaximumCount; ++i) Require(edit(53, Action::Add, 0, "more"), "add");
+        Require(host.Tasks().size() == RoomTask::kMaximumCount && task().id != id && edit(53, Action::Add, 0, "more") && host.Tasks().size() == RoomTask::kMaximumCount,
+            "a full list drops finished tasks only");
+        Require(edit(53, Action::Take, task().id) && edit(53, Action::Remove, host.Tasks().back().id) && host.Tasks().size() == RoomTask::kMaximumCount - 1, "remove");
+        RoomHost again("room", "test");
+        again.Open({}, {}, {}, host.Tasks());
+        Require(again.Tasks().size() == host.Tasks().size() && again.Tasks().front().state == State::Open && again.Tasks().front().ownerName.empty(),
+            "a reopened room keeps its tasks; nobody holds them");
+        (void)host.TakeOutgoing(); (void)host.TakeDropped();
+    }
+    // 请出房间后旧凭证无效。
     host.Remove(member, 2);
-    Require(host.TakeDropped().back() == 53 && !host.Members().back().online, "removed");
+    Require(host.TakeDropped().back() == 53 && std::ranges::none_of(host.Members(), [&](const auto& item) { return item.id == member && item.online; }), "removed");
 }
 
 // 有一台记的版本号和房间对不上（不该发生，发生了要能自己恢复，不能一直发不出去）。

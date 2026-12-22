@@ -17,9 +17,11 @@ public:
     [[nodiscard]] virtual std::vector<SharedState::LocalEdit> Collect() = 0;
     // 本机有、但写不成条目的内容：只留在本机，改好以后 Collect 照常报出。
     [[nodiscard]] virtual std::vector<ItemKey> Skipped() const = 0;
-    // 写入前把名称安排好，见 NamePlan。Arrange 返回 true 时改过文档；之后每条内容经 Named 再写。
+    // 写入前把名称安排好，见 NamePlan。返回 true 时改过文档；之后每条内容经 Named 再写，Renamed 是换过名称的。
     [[nodiscard]] virtual bool ArrangeNames(std::span<const NamePlan::Arriving>, const NamePlan::Lookup&, bool) { return false; }
-    [[nodiscard]] virtual NamePlan* Names() { return nullptr; }
+    [[nodiscard]] virtual ItemValue Named(const ItemKey&, const ItemValue& value, const ItemValue&) const { return value; }
+    [[nodiscard]] virtual std::span<const RenamedItem> Renamed() const noexcept { return {}; }
+    virtual void Remember(const ItemKey&, const ItemValue&, const ItemValue&) {}
     // 返回写不进本机文档的条目。
     [[nodiscard]] virtual std::vector<ItemKey> Apply(Items items) = 0;
 };
@@ -35,7 +37,9 @@ public:
     [[nodiscard]] bool ArrangeNames(std::span<const NamePlan::Arriving> items, const NamePlan::Lookup& entries, bool keeper) override {
         return names_.Arrange(document_, items, entries, keeper);
     }
-    [[nodiscard]] NamePlan* Names() override { return &names_; }
+    [[nodiscard]] ItemValue Named(const ItemKey& key, const ItemValue& value, const ItemValue& current) const override { return names_.Named(key, value, current); }
+    [[nodiscard]] std::span<const RenamedItem> Renamed() const noexcept override { return names_.Renamed(); }
+    void Remember(const ItemKey& key, const ItemValue& before, const ItemValue& after) override { names_.Remember(key, before, after); }
     [[nodiscard]] std::vector<ItemKey> Apply(Items items) override;
 
     // 本机新建的编号用哪一段；进房间时给出，之后换位子时再给。

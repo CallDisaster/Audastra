@@ -35,6 +35,7 @@ void Simulate(const Library& library, unsigned seed, std::size_t members, std::s
         peers.back()->workspace.Enter(*items.value, room, ledger.Sequence(), static_cast<std::uint32_t>(i + 1));
         Require(!peers.back()->workspace.State().HasIncoming(), "same file starts in sync");
         peers.back()->workspace.SetKeeper(i == 0);
+        peers.back()->ground.SetKeeper(i == 0);
     }
     std::uint64_t accepted = 0, stale = 0;
     const auto send = [&](std::size_t i) {
@@ -96,6 +97,8 @@ void Simulate(const Library& library, unsigned seed, std::size_t members, std::s
         const auto valid = WtgWctCodec{}.Validate(peer->document, library.catalog);
         Require(valid.Succeeded(), "final document is valid: " + Reason(valid.diagnostics));
         RequireNamesResolve(peer->document, "seed " + std::to_string(seed));
+        RequireMapNames(peer->map, "seed " + std::to_string(seed));
+        if (const auto different = MapDifference(peers.front()->map, peer->map); !different.empty()) Require(false, "all maps end identical, seed " + std::to_string(seed) + ":" + different);
         Require(peer->workspace.HeldItems().empty(), "nothing is held back");
         notices += peer->notices; renamed += peer->renamed; undone += peer->undone;
     }
@@ -104,12 +107,15 @@ void Simulate(const Library& library, unsigned seed, std::size_t members, std::s
     TriggerSource triggers(first.document, library.catalog);
     triggers.UseOrders(first.source.Binding().IdentityTable(first.document));
     ObjectSource objects([&](ObjectData::ObjectType type) { return type == ObjectData::ObjectType::Unit ? first.units.get() : nullptr; });
-    SharedWorkspace fresh({&triggers, &objects});
+    MapDataSource mapItems({[&] { return &first.map; }, {}, {}});
+    TerrainSource ground({[&] { return &first.map; }, {}});
+    SharedWorkspace fresh({&triggers, &objects, &mapItems, &ground});
     const auto again = fresh.Capture();
     Require(again.Succeeded(), "capture again");
     for (const auto& [key, entry] : ledger.Items()) {
         const auto found = again.value->find(key);
-        Require(entry.value ? found != again.value->end() && SameValue(found->second, entry.value) : found == again.value->end(), "document matches the room");
+        Require(entry.value ? found != again.value->end() && SameValue(found->second, entry.value) : found == again.value->end(),
+            "document matches the room: kind " + std::to_string(static_cast<int>(key.kind)));
     }
     std::cout << "seed " << seed << ": members " << members << " edits " << members * editsEach << " accepted " << accepted << " stale " << stale
               << " notices " << notices << " renamed " << renamed << " undone " << undone << " triggers " << peers.front()->document.triggers.size() << " nodes " << peers.front()->document.ecaNodes.size() << '\n';
@@ -374,6 +380,13 @@ int main(int argc, char** argv) {
         TestNames(library); lap("names");
         TestHardCases(library); lap("hard cases");
         TestManyObjects(library); lap("many objects");
+        TestMapItems(); lap("map items");
+        TestMapPairs(library); lap("map pairs");
+        TestLargeMap(); lap("large map");
+        TestAssetItems(); lap("imported files");
+        TestTerrainItems(); lap("terrain items");
+        TestTerrainPairs(library); lap("terrain pairs");
+        TestLargeTerrain(); lap("large terrain");
         TestJoin(library); lap("join");
         TestDamagedItems(library); lap("damaged items");
         for (unsigned seed = 1; seed <= 12; ++seed) Simulate(library, seed, 2 + seed % 4, 60, true);
