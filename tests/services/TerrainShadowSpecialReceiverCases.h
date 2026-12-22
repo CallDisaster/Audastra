@@ -210,8 +210,13 @@ void Guards() {
     Rejected(fixture.Capture(), "TERRAIN_SHADOW_RECEIVER_CONTROLLER");
     SetFlat(fixture); fixture.Erase(kFirstModel); fixture.Open();
     Rejected(fixture.Capture(), "TERRAIN_SHADOW_SPECIAL_MODEL_MISSING");
-    SetFlat(fixture); Writer native; native.U32(2); native.U32(1); native.Tag("S001"); native.U32(0); native.U32(0); native.U32(0);
-    fixture.Set("war3map.w3d", native.bytes); fixture.Open();
+    // 物编改过别的装饰物不影响接收面；改过摆放着的这种地形装饰物才拒绝。
+    const auto edited = [](const char* id) {
+        Writer native; native.U32(2); native.U32(1); native.Tag(id); native.U32(0); native.U32(0); native.U32(0); return native.bytes;
+    };
+    SetFlat(fixture); fixture.Set("war3map.w3d", edited("D001")); fixture.Open();
+    static_cast<void>(Take(fixture.Capture()));
+    SetFlat(fixture); fixture.Set("war3map.w3d", edited("S001")); fixture.Open();
     Rejected(fixture.Capture(), "TERRAIN_SHADOW_SPECIAL_NATIVE_UNSUPPORTED");
     SetFlat(fixture); fixture.Set("Doodads/Doodads.slk", Table(kFootprint, "Fixture/SpecialA", 1, true));
     fixture.Set("Fixture/Caster.mdx", Model(32));

@@ -5,6 +5,7 @@
 #include "War3MapCore/MapData/TerrainNativePathing.h"
 #include "War3MapCore/MapData/TerrainDoodadFootprint.h"
 #include "War3MapCore/MapData/TerrainSpecialDoodadPathing.h"
+#include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeTerrainDependencies.h"
 #include "War3MapCore/Render/AnimationSourceGuard.h"
 #include "War3MapCore/Render/MdxTerrainReceiver.h"
@@ -236,12 +237,8 @@ std::vector<SpecialGeometry> SpecialGeometries(Inputs& inputs, const MapData::Te
         "Doodads/Doodads.slk", "Units/DestructableMetaData.slk", "Doodads/DoodadMetaData.slk"};
     std::array<ArchiveExactMember, names.size()> sources;
     inputs.ReserveWorking(sources.size(), sizeof(ArchiveExactMember) + 260);
-    constexpr std::array<std::byte, 12> emptyNative{std::byte{2}};
     for (std::size_t i = 0; i < names.size(); ++i) {
         const auto& source = inputs.Read(names[i]);
-        if (i < 2 && source.present && (source.bytes.size() != emptyNative.size()
-            || !std::equal(source.bytes.begin(), source.bytes.end(), emptyNative.begin())))
-            Fail("TERRAIN_SHADOW_SPECIAL_NATIVE_UNSUPPORTED", "特殊阴影接收面尚不接受非空或未知格式的原生物编覆盖。");
         if ((i == 2 || i == 3) && !source.present)
             Fail("TERRAIN_SHADOW_SPECIAL_GEOMETRY", "特殊阴影接收面缺少实际对象表，未猜测模型或占地。");
         inputs.ReserveWorking(source.bytes.size()); tick(source.bytes.size()); sources[i] = source;
@@ -262,6 +259,18 @@ std::vector<SpecialGeometry> SpecialGeometries(Inputs& inputs, const MapData::Te
     rawcodes.erase(std::unique(rawcodes.begin(), rawcodes.end(), [&](std::string_view a, std::string_view b) {
         tick(std::min(a.size(), b.size()) + 1); return a == b;
     }), rawcodes.end());
+    // 接收面的模型只按标准表取；物编改过别的对象不影响，改过这几种地形装饰物自己就不能确定用哪个模型。
+    if (sources[1].present) {
+        inputs.ReserveWorking(sources[1].bytes.size(), 16); tick(sources[1].bytes.size());
+        auto parsed = ObjectData::NativeObjectCodec(ObjectData::ObjectType::Doodad).Parse(sources[1].bytes);
+        if (!parsed.Succeeded() || !parsed.document) throw Failure{std::move(parsed.diagnostics)};
+        const auto* document = dynamic_cast<const ObjectData::NativeObjectDocument*>(parsed.document.get());
+        if (!document || !document->IsStructurallySafe())
+            Fail("TERRAIN_SHADOW_SPECIAL_NATIVE_UNSUPPORTED", "装饰物编辑数据读不完整，不能确定地形装饰物有没有被改过。");
+        for (const auto& record : document->Objects())
+            if (std::binary_search(rawcodes.begin(), rawcodes.end(), std::string_view(record.key.rawcode), less))
+                Fail("TERRAIN_SHADOW_SPECIAL_NATIVE_UNSUPPORTED", "地图改过地形装饰物 " + record.key.rawcode + "，不能确定它接收阴影的模型，原阴影保留。");
+    }
     const auto described = Take(ObjectData::InspectNativeTerrainDependencies({}, rawcodes, sources,
         std::min<std::size_t>(inputs.AvailableWorkingBytes(), 64u * 1024u * 1024u)));
     inputs.ReserveWorking(described.workBytes);
