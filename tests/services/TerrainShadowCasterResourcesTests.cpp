@@ -167,7 +167,11 @@ void FinalViewAndPublicationIdentity() {
     output.pop_back(); const std::vector<std::string> removed{"fixture/caster1.mdx"};
     Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output, removed), "TERRAIN_SHADOW_CASTER_FINAL_CONFLICT");
     output.erase(output.begin() + 1);
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output, removed), "TERRAIN_SHADOW_CASTER_SOURCE_MISSING");
+    const auto missing = f.Capture(output, removed);
+    Require(missing->Casters().empty() && missing->Models().empty() && missing->Warnings().size() == 1
+        && f.Dependency(*missing, "FIXTURE\\CASTER1.MDX").source == TerrainShadowCasterSource::Missing,
+        "删掉的模型不能拿原图里的旧文件顶替，只少它自己的影子并给出警告");
+    Rejected(owner->VerifySources(*f.source, output, removed), "TERRAIN_SHADOW_CASTER_DEPENDENCY_STALE");
 }
 void GameWinnerAndKnownAbsence() {
     Fixture f; f.Erase("Fixture/Caster1.mdx"); f.Erase("war3map.w3b"); f.Erase("war3map.w3d"); f.Open();
@@ -219,19 +223,84 @@ void UnsupportedAndCorruptAreNotEmpty() {
     Fixture f;
     auto native = Take(NativeObjectDocument::CreateEmpty(ObjectType::Doodad)); Check(native.AddOriginalObject("C001"));
     std::vector<MemberReplacement> output{{"war3map.w3d", Take(NativeObjectCodec(ObjectType::Doodad).Serialize(native))}};
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_NATIVE_UNSUPPORTED");
+    // 有改动却没有字段定义表：不猜字段含义。
+    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_SOURCE_MISSING");
     output[0] = {"war3map.w3d", {}}; Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output));
     auto unknown = f.placements; unknown.doodads.back().rawcode = "Z999";
     output[0] = {"war3map.doo", Take(unknown.Serialize())};
     Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_OBJECT_UNKNOWN");
-    output[0] = {"Fixture/Caster1.mdx", {}};
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_SOURCE_MISSING");
     auto duplicate = Slk({"doodID", "shadow", "file", "numVar"},
         {{"N001", "0", "_", "0"}, {"C001", "1", "Fixture/Caster", "2"}, {"C001", "0", "_", "0"}});
     output[0] = {"Doodads/Doodads.slk", duplicate};
     Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_TABLE_ID");
     output[0] = {"Doodads/Doodads.slk", Slk({"doodID", "shadow", "file", "numVar"},
         {{"N001", "0", "_", "0"}, {"C001", "1tail", "Fixture/Caster", "2"}})};
+    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_FIELD");
+}
+void MissingModelsUseTheUnnumberedFileOrAreReported() {
+    Fixture f;
+    std::vector<MemberReplacement> output{{"Fixture/Caster1.mdx", {}}};
+    const auto missing = f.Capture(output);
+    Require(missing->Casters().empty() && missing->Models().empty() && missing->Warnings().size() == 1
+        && missing->Warnings()[0].code == "TERRAIN_SHADOW_CASTER_MODEL_MISSING"
+        && missing->Warnings()[0].message.find("2 个装饰物") != std::string::npos, "找不到模型时说明少了几个装饰物的影子");
+    output.push_back({"Fixture/Caster.mdx", Text("model without a number")});
+    const auto fallback = f.Capture(output);
+    Require(fallback->Casters().size() == 2 && fallback->Warnings().empty() && fallback->Models().size() == 1
+        && fallback->Models()[0].path == "Fixture/Caster.mdx" && fallback->Models()[0].bytes == output[1].data,
+        "带编号的文件不存在时用不带编号的文件，与世界页一致");
+    Check(fallback->VerifySources(*f.source, output));
+}
+// 一份原创字段定义；编号与原版不同，确认是按定义表找字段而不是写死编号。
+Bytes DoodadMetadata() {
+    return Slk({"ID", "field", "slk", "type", "index"}, {{"Zshd", "shadow", "DoodadData", "bool", "0"},
+        {"Zfil", "file", "DoodadData", "string", "0"}, {"Zvar", "numVar", "DoodadData", "int", "0"},
+        {"Zdef", "defScale", "DoodadData", "unreal", "0"}, {"Zrot", "fixedRot", "DoodadData", "unreal", "0"},
+        {"Zcat", "category", "DoodadData", "string", "0"}});
+}
+void MapObjectEditsDecideTheCasters() {
+    Fixture f;
+    auto placements = f.placements;
+    placements.doodads = {Placement("C001", 0, 128, 1), Placement("X001", 1, 256, 2), Placement("N001", 0, 384, 3),
+        Placement("X002", 1, 512, 4), Placement("Y001", 0, 640, 5)};
+    auto native = Take(NativeObjectDocument::CreateEmpty(ObjectType::Doodad));
+    const ObjectKey standard{ObjectType::Doodad, "C001"}, hidden{ObjectType::Doodad, "N001"}, off{ObjectType::Doodad, "X002"};
+    Check(native.AddOriginalObject("C001"));
+    Check(native.AddModification(standard, {"Zfil"}, NativeValueType::String, std::string("Fixture/Second")));
+    Check(native.AddModification(standard, {"Zvar"}, NativeValueType::Int32, std::int32_t{1}));
+    Check(native.AddModification(standard, {"Zdef"}, NativeValueType::Unreal, 3.0f));
+    Check(native.AddModification(standard, {"Zcat"}, NativeValueType::String, std::string("E")));
+    Check(native.AddOriginalObject("N001"));
+    Check(native.AddModification(hidden, {"Zshd"}, NativeValueType::Int32, std::int32_t{1}));
+    Check(native.AddModification(hidden, {"Zfil"}, NativeValueType::String, std::string("Fixture/Second")));
+    Check(native.AddModification(hidden, {"Zvar"}, NativeValueType::Int32, std::int32_t{1}));
+    Check(native.AddCustomObject("X001", "C001"));
+    Check(native.AddCustomObject("X002", "C001"));
+    Check(native.AddModification(off, {"Zshd"}, NativeValueType::Int32, std::int32_t{0}));
+    auto trees = Take(NativeObjectDocument::CreateEmpty(ObjectType::Destructable));
+    Check(trees.AddCustomObject("Y001", "D001"));
+    std::vector<MemberReplacement> output{{"war3map.doo", Take(placements.Serialize())},
+        {"war3map.w3d", Take(NativeObjectCodec(ObjectType::Doodad).Serialize(native))},
+        {"war3map.w3b", Take(NativeObjectCodec(ObjectType::Destructable).Serialize(trees))},
+        {"Doodads/DoodadMetaData.slk", DoodadMetadata()}, {"Fixture/Second.mdx", Text("second model")}};
+    const auto owner = f.Capture(output);
+    Require(owner->Casters().size() == 3 && owner->DestructableCount() == 1 && owner->NonShadowDoodadCount() == 1,
+        "地图里关掉投影的不算，打开投影的要算；地图新建的可破坏物不投影");
+    const auto& edited = owner->Casters()[0]; const auto& custom = owner->Casters()[1]; const auto& shown = owner->Casters()[2];
+    Require(edited.placement.rawcode == "C001" && edited.defaultScale == 3 && owner->Models()[edited.modelIndex].path == "Fixture/Second.mdx",
+        "改过的标准装饰物用地图里的模型和缩放");
+    Require(custom.placement.rawcode == "X001" && custom.defaultScale == 1.25f && owner->Models()[custom.modelIndex].path == "Fixture/Caster1.mdx",
+        "自定义装饰物从标准父的原始数据开始，不带上地图对标准父的改动");
+    Require(shown.placement.rawcode == "N001" && shown.modelIndex == edited.modelIndex, "同一个模型文件只保存一份");
+    Check(owner->VerifySources(*f.source, output));
+    // 认不出的字段、类型不对的值都不猜。
+    auto odd = Take(NativeObjectDocument::CreateEmpty(ObjectType::Doodad)); Check(odd.AddOriginalObject("C001"));
+    Check(odd.AddModification(standard, {"Qqqq"}, NativeValueType::Int32, std::int32_t{1}));
+    output[1].data = Take(NativeObjectCodec(ObjectType::Doodad).Serialize(odd));
+    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_NATIVE_UNSUPPORTED");
+    odd = Take(NativeObjectDocument::CreateEmpty(ObjectType::Doodad)); Check(odd.AddOriginalObject("C001"));
+    Check(odd.AddModification(standard, {"Zdef"}, NativeValueType::Int32, std::int32_t{2}));
+    output[1].data = Take(NativeObjectCodec(ObjectType::Doodad).Serialize(odd));
     Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_FIELD");
 }
 void ExplicitNonNumericAngleMarker() {
@@ -255,61 +324,64 @@ void ExplicitNonNumericAngleMarker() {
         output[0].data = table("-", invalid);
         Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_FIELD");
     }
-    // 带倾斜的投影物暂不计算阴影。
+    // 有倾斜时必须有坡面取样半径这一列。
     output[0].data = table("0.01", "-");
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_TRANSFORM_UNSUPPORTED");
+    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_FIELD");
     output[0].data = Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxRoll", "fixedRot", "floats"},
         {{"N001", "0", "_", "0", "1", "0", "-1", "0"},
          {"C001", "1", "Fixture/Caster", "2", "1.25", "-", "-1", "0"}});
     Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_FIELD");
 }
-void Fixed270PreservesActualPlacementPose() {
+void PlacementPoseIsUsedAsWritten() {
+    // 固定朝向、漂浮、占地只影响编辑器摆放时怎么改数值；游戏按摆放文件里写着的位置、角度和高度显示。
     Fixture f;
-    auto normalized = f.placements;
-    normalized.doodads[2].rotation = normalized.doodads[3].rotation = std::bit_cast<float>(0x4096cbe5u);
-    std::vector<MemberReplacement> output{{"war3map.doo", Take(normalized.Serialize())}};
+    auto placements = f.placements;
+    placements.doodads[2].position[2] = -37.5f; placements.doodads[3].position[2] = 640;
+    std::vector<MemberReplacement> output{{"war3map.doo", Take(placements.Serialize())}};
     const auto original = f.Capture(output);
-    const auto table = [](std::string rotation, std::string texture = "_", std::string category = "S") {
-        return Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxPitch", "maxRoll", "fixedRot", "floats", "pathTex", "category"},
-            {{"N001", "0", "_", "0", "1", "0", "0", "-1", "0", "_", "S"},
-             {"C001", "1", "Fixture/Caster", "2", "1.25", "0", "0", std::move(rotation), "0", std::move(texture), std::move(category)}});
-    };
-    output.push_back({"Doodads/Doodads.slk", table("270")});
+    Require(original->Casters()[0].nativeMatrix[11] == -37.5f && original->Casters()[1].nativeMatrix[11] == 640,
+        "高度取摆放文件里的值，不贴回地面");
+    output.push_back({});
+    for (const auto& rotation : {"0", "90", "180", "270", "360"}) for (const auto& floats : {"0", "1"}) {
+        output[1] = {"Doodads/Doodads.slk", Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxPitch", "maxRoll", "fixedRot", "floats", "pathTex"},
+            {{"N001", "0", "_", "0", "1", "0", "0", "-1", "0", "_"},
+             {"C001", "1", "Fixture/Caster", "2", "1.25", "0", "0", rotation, floats, "Fixture/Align.tga"}})};
+        const auto owner = f.Capture(output);
+        Require(owner->Casters().size() == 2 && owner->Casters()[0].floating == (floats[0] == '1'), "固定朝向和漂浮都不丢实例");
+        for (std::size_t index = 0; index < 2; ++index)
+            Require(owner->Casters()[index].nativeMatrix == original->Casters()[index].nativeMatrix, "朝向不再改写实际摆放角");
+    }
     const auto owner = f.Capture(output);
-    Require(owner->Casters().size() == 2, "270度标准角不应丢失模型实例");
-    for (std::size_t index = 0; index < owner->Casters().size(); ++index) {
-        const auto& caster = owner->Casters()[index];
-        Require(caster.fixedRotation == 270 && caster.placement.rotation == normalized.doodads[index + 2].rotation
-            && caster.nativeMatrix == original->Casters()[index].nativeMatrix,
-            "固定字段不能覆盖或叠加实际摆放角；零倾斜矩阵应与自由角同姿势");
-    }
     Check(owner->VerifySources(*f.source, output));
-    Rejected(original->VerifySources(*f.source, output), "TERRAIN_SHADOW_CASTER_DEPENDENCY_STALE");
-    const auto saved = Take(f.source->SaveCandidate(f.root / "fixed-270.w3x", output));
+    const auto saved = Take(f.source->SaveCandidate(f.root / "pose.w3x", output));
     Check(owner->VerifyReadback(Take(MapArchiveSession::Open(saved.path))));
-    for (const auto unsupportedAngle : {0.0f, 0.75f, std::bit_cast<float>(0x4096cbe4u), std::bit_cast<float>(0x4096cbe6u)}) {
-        auto changed = normalized; changed.doodads[2].rotation = unsupportedAngle;
-        output[0].data = Take(changed.Serialize());
-        Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_POSE_UNSUPPORTED");
-    }
-    output[0].data = Take(normalized.Serialize());
-    for (const auto& unsupported : {"0", "90", "180", "269.99997", "270.00003", "360"}) {
-        output[1].data = table(unsupported);
-        Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output),
-            "TERRAIN_SHADOW_CASTER_TRANSFORM_UNSUPPORTED");
-    }
-    Bytes footprint(18 + 4 * 4 * 3, std::byte{0xff});
-    std::fill_n(footprint.begin(), 18, std::byte{0});
-    footprint[2] = std::byte{2}; footprint[12] = footprint[14] = std::byte{4};
-    footprint[16] = std::byte{24}; footprint[17] = std::byte{0x20};
-    output[1].data = table("270", "Fixture/ALIGN.TGA");
-    output.push_back({"Fixture/align.tga", footprint});
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_POSE_UNSUPPORTED");
-    auto displaced = normalized; displaced.doodads[2].position[0] += 1;
-    output[0].data = Take(displaced.Serialize());
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_POSE_UNSUPPORTED");
-    output[0].data = Take(normalized.Serialize()); output[1].data = table("270", "Fixture/ALIGN.TGA", "C");
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_POSE_UNSUPPORTED");
+}
+void SlopesTiltTheCaster() {
+    Fixture f;
+    // 地面沿 +X 每格升 64，坡度 0.5。
+    auto grid = *Take(ParseMapTerrain(f.Member("war3map.w3e"))).Snapshot();
+    for (std::size_t y = 0; y < 9; ++y) for (std::size_t x = 0; x < 9; ++x)
+        grid.vertices[y * 9 + x].groundHeightRaw = static_cast<std::uint16_t>(8192 + 256 * x);
+    RefreshTerrainDerived(grid, 0, 0, 9, 9);
+    auto placements = f.placements; placements.doodads = {Placement("C001", 1, 512, 1)};
+    placements.doodads[0].rotation = 0; placements.doodads[0].scale = {1, 1, 1}; placements.doodads[0].position[2] = 256;
+    std::vector<MemberReplacement> output{{"war3map.w3e", Take(SerializeMapTerrain(grid))},
+        {"war3map.doo", Take(placements.Serialize())}, {}};
+    const auto forward = [&](std::string pitch) {
+        output[2] = {"Doodads/Doodads.slk", Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxPitch", "maxRoll", "visRadius", "fixedRot", "floats"},
+            {{"N001", "0", "_", "0", "1", "0", "0", "50", "-1", "0"},
+             {"C001", "1", "Fixture/Caster", "2", "1", std::move(pitch), "0", "50", "-1", "0"}})};
+        const auto matrix = f.Capture(output)->Casters().at(0).nativeMatrix;
+        return std::array<float, 3>{matrix[0], matrix[4], matrix[8]}; // 模型 +X 在世界里的方向
+    };
+    const auto close = [](std::array<float, 3> actual, std::array<double, 3> expected) {
+        for (std::size_t i = 0; i < 3; ++i) if (std::abs(actual[i] - expected[i]) > 1e-3) return false;
+        return true;
+    };
+    const auto up = std::atan(0.5);
+    Require(close(forward("0"), {1, 0, 0}), "没有倾斜上限时直立");
+    Require(close(forward("1.5"), {std::cos(up), 0, std::sin(up)}), "朝上坡的一头抬起来，与坡面平行");
+    Require(close(forward("0.2"), {std::cos(0.2), 0, std::sin(0.2)}), "倾斜不超过物编里的上限");
 }
 void EmptyAndSpecialListsRemainExplicit() {
     Fixture f; DoodadPlacements empty;
@@ -336,7 +408,7 @@ void StrictVariationAndUniqueModelLimit() {
     Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_VARIATION");
     output[0] = {"Doodads/Doodads.slk", Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxPitch", "maxRoll", "fixedRot", "floats"},
         {{"N001", "0", "_", "0", "1", "0", "0", "-1", "0"}, {"C001", "1", "Fixture/Caster.mdl", "2", "1", "0", "0", "-1", "0"}})};
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_MODEL_PATH_UNSUPPORTED");
+    Require(f.Capture(output)->Models().at(0).path == "Fixture/Caster1.mdx", "带扩展名的模型字段先去掉扩展名再加变体编号");
     changed = f.placements; changed.doodads[3].rawcode = "C002"; changed.doodads[3].variation = 0;
     output[0] = {"war3map.doo", Take(changed.Serialize())};
     output.push_back({"Doodads/Doodads.slk", Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxPitch", "maxRoll", "fixedRot", "floats"},
@@ -347,64 +419,27 @@ void StrictVariationAndUniqueModelLimit() {
     TerrainShadowCasterLimits limits; limits.maximumModels = 1;
     Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output, {}, limits), "TERRAIN_SHADOW_CASTER_BUDGET");
 }
-void NativeTransformAndSurfaceRefusals() {
+void AnyReadableTerrainIsAccepted() {
     Fixture f;
-    for (const auto& values : std::vector<std::array<std::string, 5>>{
-        {"0.001", "0", "0", "-1", "0"}, {"1", "1", "0", "-1", "0"}, {"1", "0", "1", "-1", "0"},
-        {"1", "-1.55", "0", "-1", "0"}, {"1", "0", "0", "0", "0"}, {"1", "0", "0", "-1", "1"}}) {
-        const std::vector<MemberReplacement> output{{"Doodads/Doodads.slk",
-            Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxPitch", "maxRoll", "fixedRot", "floats"},
-                {{"N001", "0", "_", "0", "1", "0", "0", "-1", "0"},
-                 {"C001", "1", "Fixture/Caster", "2", values[0], values[1], values[2], values[3], values[4]}})}};
-        Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_TRANSFORM_UNSUPPORTED");
-    }
-    auto placements = f.placements; placements.doodads[2].position[2] = 1;
-    std::vector<MemberReplacement> output{{"war3map.doo", Take(placements.Serialize())}};
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_HEIGHT_UNSUPPORTED");
+    std::vector<MemberReplacement> output{{"Doodads/Doodads.slk",
+        Slk({"doodID", "shadow", "file", "numVar", "defScale", "maxPitch", "maxRoll", "fixedRot", "floats"},
+            {{"N001", "0", "_", "0", "1", "0", "0", "-1", "0"}, {"C001", "1", "Fixture/Caster", "2", "0.001", "0", "0", "-1", "0"}})}};
+    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_TRANSFORM_UNSUPPORTED");
+    const auto expected = f.Capture();
+    const auto same = [&](const char* reason) {
+        const auto owner = f.Capture(output);
+        Require(owner->Casters().size() == 2 && owner->Casters()[0].nativeMatrix == expected->Casters()[0].nativeMatrix
+            && owner->Casters()[1].nativeMatrix == expected->Casters()[1].nativeMatrix, reason);
+        return owner;
+    };
     auto grid = *Take(ParseMapTerrain(f.Member("war3map.w3e"))).Snapshot();
     grid.vertices[1].textureAndFlagsRaw |= 0x40; output[0] = {"war3map.w3e", Take(SerializeMapTerrain(grid))};
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_WATER_UNSUPPORTED");
-    grid.vertices[1].textureAndFlagsRaw &= static_cast<std::uint8_t>(~0x40);
-    grid.vertices[1].textureAndFlagsRaw |= 0x10; output[0].data = Take(SerializeMapTerrain(grid));
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output));
-    placements = f.placements; placements.specialDoodads.push_back({"S001", 0, {1, 1}});
+    (void)same("有水的地图照常取投影物");
+    grid.vertices[60].cliffAndLayerRaw = 3; output[0].data = Take(SerializeMapTerrain(grid));
+    (void)same("有悬崖的地图照常取投影物");
+    auto placements = f.placements; placements.specialDoodads.push_back({"S001", 0, {1, 1}});
     output[0] = {"war3map.doo", Take(placements.Serialize())};
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output));
-}
-
-void DestructableDisplayOverridesUseActualMetadata() {
-    Fixture f;
-    auto native = Take(NativeObjectDocument::CreateEmpty(ObjectType::Destructable));
-    Check(native.AddOriginalObject("D001"));
-    Check(native.AddModification({ObjectType::Destructable, "D001"}, {"Ab9Z"}, NativeValueType::Unreal, 1.5f));
-    const auto bytes = Take(NativeObjectCodec(ObjectType::Destructable).Serialize(native));
-    const auto metadata = Slk({"ID", "field", "slk", "type", "index"},
-        {{"Ab9Z", "maxScale", "DestructableData", "unreal", "0"}});
-    std::vector<MemberReplacement> output{{"war3map.w3b", bytes}, {"Units/DestructableMetaData.slk", metadata}};
-    const auto original = f.Capture();
-    const auto display = f.Capture(output);
-    Require(display->Casters().size() == original->Casters().size(), "展示比例范围不覆盖实际DOO姿势或新增caster");
-    Check(display->VerifySources(*f.source, output));
-    const auto saved = Take(f.source->SaveCandidate(f.root / "display.w3x", output));
-    const auto readback = Take(MapArchiveSession::Open(saved.path));
-    Require(Take(readback.ReadMember("war3map.w3b")) == bytes, "展示覆盖wire字节原样保留");
-    Check(display->VerifyReadback(readback));
-    output[1].data = Slk({"ID", "field", "slk", "type", "index"},
-        {{"Ab9Z", "defScale", "DestructableData", "unreal", "0"}});
-    Rejected(display->VerifySources(*f.source, output), "TERRAIN_SHADOW_CASTER_DEPENDENCY_STALE");
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_NATIVE_UNSUPPORTED");
-    output[1].data = metadata;
-    Check(native.SetModification({ObjectType::Destructable, "D001"}, {"Ab9Z"}, 0.f));
-    output[0].data = Take(NativeObjectCodec(ObjectType::Destructable).Serialize(native));
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_NATIVE_UNSUPPORTED");
-    Check(native.SetModification({ObjectType::Destructable, "D001"}, {"Ab9Z"}, 1.5f));
-    Check(native.AddCustomObject("X001", "D001"));
-    output[0].data = Take(NativeObjectCodec(ObjectType::Destructable).Serialize(native));
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_NATIVE_UNSUPPORTED");
-    output[0].data = bytes;
-    output[1].data = Slk({"ID", "field", "slk", "type", "index"},
-        {{"Ab9Z", "maxScale", "DestructableData", "unreal", "1"}});
-    Rejected(TerrainShadowCasterResources::Capture(*f.source, f.game, output), "TERRAIN_SHADOW_CASTER_NATIVE_UNSUPPORTED");
+    Require(same("有地形装饰物的地图照常取投影物")->SpecialDoodads().size() == 1, "地形装饰物交给接收面处理");
 }
 void LimitsCancellationAndRealSourceDrift() {
     Fixture f;
@@ -585,9 +620,9 @@ void BatchedDependencyVerificationPreservesEveryFact() {
 int main() {
     try {
         ActualClassificationAndExactInstances(); FinalViewAndPublicationIdentity(); GameWinnerAndKnownAbsence();
-        ActualTilesetAndFinalTableOverrides(); UnsupportedAndCorruptAreNotEmpty(); ExplicitNonNumericAngleMarker();
-        Fixed270PreservesActualPlacementPose(); EmptyAndSpecialListsRemainExplicit();
-        StrictVariationAndUniqueModelLimit(); NativeTransformAndSurfaceRefusals(); DestructableDisplayOverridesUseActualMetadata();
+        ActualTilesetAndFinalTableOverrides(); UnsupportedAndCorruptAreNotEmpty(); ExplicitNonNumericAngleMarker(); MissingModelsUseTheUnnumberedFileOrAreReported(); MapObjectEditsDecideTheCasters();
+        PlacementPoseIsUsedAsWritten(); SlopesTiltTheCaster(); EmptyAndSpecialListsRemainExplicit();
+        StrictVariationAndUniqueModelLimit(); AnyReadableTerrainIsAccepted();
         LimitsCancellationAndRealSourceDrift();
         StoredAndDecodedSourceBudgets(); BoundedDependencyVerification(); BatchedDependencyVerificationPreservesEveryFact();
         std::cout << "TerrainShadowCasterResourcesTests passed\n"; return 0;

@@ -53,6 +53,8 @@ struct Writer {
 struct ModelOptions {
     std::vector<float> planes{4};
     bool reverse = false, animated = false, unknownChunk = false, nonfinitePivot = false;
+    float animatedX = 0;               // 骨骼在第 0 毫秒的平移；第 1000 毫秒回到原位
+    const char* firstSequence = nullptr; // 排在站立前面的动作，占 0..1000，站立随后移到 1000..2000
     std::uint32_t selectionFlags = 0;
     float alpha = 1;
     float radius = 256, sequenceRadius = 0;
@@ -66,7 +68,11 @@ std::vector<std::byte> Model(const ModelOptions& options = {}) {
     w.Tag("MODL"); { const auto chunk = w.Begin(); w.Fixed("OriginalShadowCaster", 80); w.Fixed("", 260);
         w.F32(options.radius); for (const auto v : options.minimum) w.F32(v); for (const auto v : options.maximum) w.F32(v);
         w.U32(0); w.End(chunk); }
-    w.Tag("SEQS"); { const auto chunk = w.Begin(); w.Fixed("Stand", 80); w.U32(0); w.U32(1000);
+    w.Tag("SEQS"); { const auto chunk = w.Begin(); if (options.firstSequence) {
+            w.Fixed(options.firstSequence, 80); w.U32(0); w.U32(999); w.F32(0); w.U32(0); w.F32(0); w.U32(0); for (int i = 0; i < 7; ++i) w.F32(0);
+        }
+        const std::uint32_t start = options.firstSequence ? 1000 : 0;
+        w.Fixed("Stand", 80); w.U32(start); w.U32(start + 1000);
         w.F32(0); w.U32(0); w.F32(0); w.U32(0); w.F32(options.sequenceRadius);
         for (const auto v : options.sequenceMinimum) w.F32(v); for (const auto v : options.sequenceMaximum) w.F32(v); w.End(chunk); }
     w.Tag("TEXS"); w.U32(268); w.U32(0); w.Fixed("Textures\\OriginalShadow.blp", 260); w.U32(0);
@@ -101,7 +107,8 @@ std::vector<std::byte> Model(const ModelOptions& options = {}) {
     w.Tag("BONE"); { const auto chunk = w.Begin(), node = w.Begin();
         w.Fixed("Caster", 80); w.U32(0); w.U32(UINT32_MAX); w.U32(0);
         if (options.animated) {
-            w.Tag("KGTR"); w.U32(1); w.U32(0); w.U32(UINT32_MAX); w.U32(0); w.F32(0); w.F32(0); w.F32(0);
+            w.Tag("KGTR"); w.U32(2); w.U32(1); w.U32(UINT32_MAX);
+            w.U32(0); w.F32(options.animatedX); w.F32(0); w.F32(0); w.U32(1000); w.F32(0); w.F32(0); w.F32(0);
         }
         w.End(node, true); w.U32(UINT32_MAX); w.U32(UINT32_MAX); w.End(chunk); }
     w.Tag("PIVT"); w.U32(12); w.U32(options.nonfinitePivot ? 0x7FC00031u : 0u); w.U32(0); w.U32(0x80000000u);
@@ -156,15 +163,49 @@ void MatrixLayoutAndIndependentModels() {
     Require(Take(ProjectStaticTerrainShadowCasters(fixture.Samples(), {0,0}, models, instances)).casterShadowBits == TriangleMask,
         "negative distance suppresses only its own model, not a different caster instance");
 }
-void QualificationAndVisibilityAreFailClosed() {
+void AnimatedModelsUseTheStandPose() {
+    const std::vector<std::uint8_t> shifted{0,1,1,1, 0,1,1,1, 0,1,1,0, 0,1,0,0}, none(16, 0);
     Fixture fixture;
-    fixture.bytes = Model({.animated = true}); Refused(fixture.Run(), "TERRAIN_SHADOW_CASTER_DYNAMIC");
-    fixture.bytes = Model({.unknownChunk = true}); Refused(fixture.Run(), "TERRAIN_SHADOW_CASTER_DYNAMIC");
-    fixture.bytes = Model({.selectionFlags = 4}); Refused(fixture.Run(), "TERRAIN_SHADOW_CASTER_VISIBILITY");
-    fixture.bytes = Model({.alpha = 0.5f}); Refused(fixture.Run(), "TERRAIN_SHADOW_CASTER_VISIBILITY");
+    fixture.bytes = Model({.animated = true});
+    Require(Take(fixture.Run()).casterShadowBits == TriangleMask, "a controller that moves nothing leaves the bind pose");
+    fixture.bytes = Model({.animated = true, .animatedX = 32});
+    Require(Take(fixture.Run()).casterShadowBits == shifted, "an animated model casts from its pose at the first frame of Stand");
+    // 站立不是第一个动作时，取的仍是站立的第一帧。
+    fixture.bytes = Model({.animated = true, .animatedX = 32, .firstSequence = "Death"});
+    Require(Take(fixture.Run()).casterShadowBits == TriangleMask, "the pose comes from Stand, not from the first sequence in the file");
+    fixture.bytes = Model({.unknownChunk = true});
+    Require(Take(fixture.Run()).casterShadowBits == TriangleMask, "content that does not deform the mesh does not stop the shadow");
+    // 带动画的模型用当前动作的包围球，不用整模型的。
+    const TerrainShadowCasterFilterInputs profile{2048,-512};
+    const auto filtered = [&] {
+        const TerrainShadowCasterModelInput model{"actual.mdx", fixture.bytes};
+        return ProjectFilteredStaticTerrainShadowCasters(fixture.Samples(), {0,0}, std::span(&model,1), std::span(&fixture.instance,1), profile);
+    };
+    fixture.bytes = Model({.animated = true, .radius = 1, .sequenceRadius = 256, .minimum = {1000,1000,0}, .maximum = {1000,1000,0},
+        .sequenceMinimum = {0,0,-8}, .sequenceMaximum = {128,128,8}});
+    Require(Take(filtered()).casterShadowBits == TriangleMask, "an animated model is culled with the extent of its sequence");
+    fixture.bytes = Model({.animated = true, .radius = 256, .sequenceRadius = 1, .sequenceMinimum = {1000,1000,0}, .sequenceMaximum = {1000,1000,0}});
+    Require(Take(filtered()).casterShadowBits == none, "the model extent does not replace a sequence extent that misses");
+}
+void VisibilityAndBrokenModels() {
+    const std::vector<std::uint8_t> none(16, 0);
+    Fixture fixture;
+    fixture.bytes = Model({.selectionFlags = 4});
+    Require(Take(fixture.Run()).casterShadowBits == none, "geosets marked as unselectable do not cast");
+    fixture.bytes = Model({.alpha = 0.5f});
+    Require(Take(fixture.Run()).casterShadowBits == TriangleMask, "a half transparent geoset casts a full shadow");
     fixture.bytes = Model({.alpha = 0});
-    Require(Take(fixture.Run()).casterShadowBits == std::vector<std::uint8_t>(16,0), "static zero-alpha GEOA is hidden without relying on UI Stand visibility");
-    fixture.bytes = Model(); fixture.bytes.pop_back(); Refused(fixture.Run());
+    Require(Take(fixture.Run()).casterShadowBits == none, "static zero-alpha GEOA is hidden without relying on UI Stand visibility");
+    // 读不出的模型只少它自己的影子，其余照算，并说明是哪个文件。
+    fixture.bytes = Model({.animated = true}); fixture.bytes.resize(fixture.bytes.size() - 40);
+    const auto good = Model();
+    const std::array<TerrainShadowCasterModelInput,2> models{{{"Broken.mdx", fixture.bytes}, {"Good.mdx", good}}};
+    const std::array<TerrainShadowCasterInstanceInput,2> instances{{{0,Identity}, {1,Identity}}};
+    auto partial = ProjectStaticTerrainShadowCasters(fixture.Samples(), {0,0}, models, instances);
+    Require(partial.diagnostics.size() == 1 && partial.diagnostics[0].code == "TERRAIN_SHADOW_CASTER_MODEL_SKIPPED"
+        && partial.diagnostics[0].severity == DiagnosticSeverity::Warning
+        && partial.diagnostics[0].message.find("Broken.mdx") != std::string::npos, "the skipped model is named in a warning");
+    Require(Take(std::move(partial)).casterShadowBits == TriangleMask, "other models still cast");
     fixture.bytes = Model(); fixture.instance.modelIndex = 1; Refused(fixture.Run(), "TERRAIN_SHADOW_CASTER_INSTANCE");
     fixture.instance.modelIndex = 0; fixture.instance.nativeMatrix[2] = std::numeric_limits<float>::infinity();
     Refused(fixture.Run(), "TERRAIN_SHADOW_CASTER_MATRIX");
@@ -274,7 +315,7 @@ void DistantCastersConsumeBlocksBeforePixels() {
 int main() {
     try {
         SignedMinimumAndDoubleSidedEdges(); MatrixLayoutAndIndependentModels();
-        QualificationAndVisibilityAreFailClosed(); BudgetsAndCancellationDiscardEntireCandidate();
+        AnimatedModelsUseTheStandPose(); VisibilityAndBrokenModels(); BudgetsAndCancellationDiscardEntireCandidate();
         NativeSphereAndBlockFiltersAreRequired(); NativeBlockYEndpointUsesReceiverBlockX(); DistantCastersConsumeBlocksBeforePixels();
         std::cout << "Static terrain shadow caster CPU tests passed\n";
         return 0;

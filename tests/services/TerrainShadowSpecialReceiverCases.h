@@ -220,12 +220,13 @@ void Guards() {
     DoodadPlacement caster; caster.rawcode = "D001"; caster.position = {128,256,0};
     caster.scale = {1,1,1}; caster.flags = 2; caster.lifePercent = 100; caster.creationId = 1;
     mixed.doodads.push_back(caster); fixture.Set("war3map.doo", Take(mixed.Serialize())); fixture.Open();
-    // 真实caster owner先拒绝special/复杂面，不能伪造一个已通过的owner再测试后一道门。
-    Rejected(TerrainShadowCasterResources::Capture(*fixture.source, fixture.game), "TERRAIN_SHADOW_SPECIAL_GEOMETRY");
+    // 投影物和地形装饰物可以同时存在：投影物按摆放文件里的位置，接收面照常带上地形装饰物。
+    const auto mixedCasters = Take(TerrainShadowCasterResources::Capture(*fixture.source, fixture.game));
+    Require(mixedCasters->Casters().size() == 1 && mixedCasters->SpecialDoodads().size() == 1, "投影物与地形装饰物都要取到");
     mixed.specialDoodads.clear(); fixture.terrain.vertices.back().cliffAndLayerRaw = 3;
     fixture.Set("war3map.w3e", Take(SerializeMapTerrain(fixture.terrain)));
     fixture.Set("war3map.doo", Take(mixed.Serialize())); fixture.Open();
-    Rejected(TerrainShadowCasterResources::Capture(*fixture.source, fixture.game), "TERRAIN_SHADOW_CLIFF_GEOMETRY");
+    Require(Take(TerrainShadowCasterResources::Capture(*fixture.source, fixture.game))->Casters().size() == 1, "有悬崖的地图也要取到投影物");
     SetFlat(fixture); const auto owner = Take(fixture.Capture());
     std::stop_source cancelled; cancelled.request_stop(); Rejected(owner->Sample({}, cancelled.get_token()), "TERRAIN_SHADOW_RECEIVER_CANCELLED");
     Require(Take(fixture.source->ReadMember("war3map.shd")) == Bytes(64 * 64, std::byte{0x7d}),

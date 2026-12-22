@@ -309,9 +309,10 @@ void OrdinarySaveRetainsOriginalShadowAndDoesNotNeedGameProfiles() {
     fixture.VerifySource();
 }
 
-void ActualStaticCasterWritesLiteralNonzeroShadow() {
-    for (const bool sequenceSphere : {false, true}) {
-        CasterFixture fixture(false, sequenceSphere);
+void ActualCastersWriteLiteralNonzeroShadow() {
+    // 静态模型（两种包围球来源）和带动画的模型，站立第一帧相同时影子也相同。
+    for (const auto& [dynamic, sequenceSphere] : std::array<std::pair<bool, bool>, 3>{{{false, false}, {false, true}, {true, false}}}) {
+        CasterFixture fixture(dynamic, sequenceSphere);
         const auto resources = Take(TerrainShadowCasterResources::Capture(*fixture.source, fixture.game));
         const std::array<float, 12> expectedMatrix{1,0,0,256, 0,1,0,256, 0,0,1,0};
         Require(resources->Casters().size() == 1 && resources->Models().size() == 1
@@ -345,17 +346,26 @@ void ActualStaticCasterWritesLiteralNonzeroShadow() {
     }
 }
 
-void MissingActualHeightBoundsAndDynamicCastersNeverPublish() {
-    for (const bool dynamic : {false, true}) {
-        CasterFixture fixture(dynamic);
-        if (!dynamic) fixture.Direction("[Light]\nDirection=3,0,-4\n");
-        const auto expectedCode = dynamic ? "TERRAIN_SHADOW_CASTER_DYNAMIC" : "TERRAIN_SHADOW_HEIGHT_BOUNDS_UNKNOWN";
-        Rejected(TerrainShadowBake::Capture(*fixture.source, fixture.game), expectedCode);
-        MapSaveTask task; fixture.Freeze(task); fixture.Prepare(task); MapSaveService::Run(task);
-        fixture.VerifyDenied(task); HasCode(task.diagnostics, expectedCode);
-        Require(!task.terrainShadow && Take(fixture.source->ReadMember("war3map.shd")) == fixture.Member("war3map.shd"),
-            "缺实际高度来源或静态资格失败不能返回部分owner，旧SHD和源图必须保留");
-    }
+void MissingActualHeightBoundsNeverPublish() {
+    CasterFixture fixture;
+    fixture.Direction("[Light]\nDirection=3,0,-4\n");
+    const auto expectedCode = "TERRAIN_SHADOW_HEIGHT_BOUNDS_UNKNOWN";
+    Rejected(TerrainShadowBake::Capture(*fixture.source, fixture.game), expectedCode);
+    MapSaveTask task; fixture.Freeze(task); fixture.Prepare(task); MapSaveService::Run(task);
+    fixture.VerifyDenied(task); HasCode(task.diagnostics, expectedCode);
+    Require(!task.terrainShadow && Take(fixture.source->ReadMember("war3map.shd")) == fixture.Member("war3map.shd"),
+        "缺实际高度来源不能返回部分owner，旧SHD和源图必须保留");
+}
+
+void SkippedModelsAreReportedWithTheSavedMap() {
+    CasterFixture fixture;
+    MapSaveTask task; fixture.Freeze(task);
+    task.replacements.push_back({"Fixture/Plane.mdx", Text("not a model")});
+    fixture.Prepare(task); MapSaveService::Run(task);
+    if (!task.succeeded) Check({task.diagnostics});
+    HasCode(task.diagnostics, "TERRAIN_SHADOW_CASTER_MODEL_SKIPPED");
+    Require(task.terrainShadow && task.terrainShadow->Bytes() == ExpectedShadow(false), "读不出的模型不投影，其余照常写出");
+    fixture.VerifySource();
 }
 
 enum class CasterTamper { Model, Table, Placement, HeightBounds };
@@ -513,8 +523,9 @@ int main(int argc, char** argv) {
         Require(argc == 1, "unexpected shadow fixture arguments");
         ExplicitBakeWritesCompleteLiteralShadowAndPreservesOtherMembers();
         OrdinarySaveRetainsOriginalShadowAndDoesNotNeedGameProfiles();
-        ActualStaticCasterWritesLiteralNonzeroShadow();
-        MissingActualHeightBoundsAndDynamicCastersNeverPublish();
+        ActualCastersWriteLiteralNonzeroShadow();
+        MissingActualHeightBoundsNeverPublish();
+        SkippedModelsAreReportedWithTheSavedMap();
         FinalCallbacksCannotDriftCasterGeometryTablesPlacementsOrHeightSources();
         FinalCallbackCannotChangeOutputOwnerTerrainOrActualDirection();
         PublicationProgressCannotTamperAfterEarlierChecks();

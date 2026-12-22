@@ -238,7 +238,6 @@ static Output ProjectCasters(const TerrainShadowHeightSamples& samples,
                 };
                 if (has("MDX_STATIC_PARSE_BUDGET"))
                     return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster解析有效存储超过预算。" + path);
-                if (!has("MDX_STATIC_PARSE_UNQUALIFIED")) return {std::nullopt, std::move(parsed.diagnostics)};
                 // 带动画、粒子等内容的模型：原版拿模型当前姿势求交，屏幕外的物体在计算时才新建，正处在动作起点。
                 if (input.bytes.size() > limits.maximumParsedBytes)
                     return Reject("TERRAIN_SHADOW_CASTER_BUDGET", "caster解析有效存储超过预算。" + path);

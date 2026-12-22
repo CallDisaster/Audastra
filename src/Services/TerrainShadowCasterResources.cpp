@@ -427,7 +427,7 @@ public:
                     + "，不能确定它是否影响投影，原阴影保留。");
             auto column = Text::LowerAscii(field->sourceField);
             if (std::find(kColumns.begin(), kColumns.end(), column) == kColumns.end()) continue;
-            if (modification.key.level || modification.key.variation || modification.key.dataIndex || modification.valueWasOpaque
+            if (modification.key.level.value_or(0) || modification.key.variation.value_or(0) || modification.key.dataIndex.value_or(0) || modification.valueWasOpaque
                 || !changed.emplace(std::move(column), &modification).second)
                 Fail("TERRAIN_SHADOW_CASTER_NATIVE_UNSUPPORTED", "装饰物 " + id + " 的字段 " + modification.key.fieldId
                     + " 重复或带有额外序号，不能确定取哪一个，原阴影保留。");
