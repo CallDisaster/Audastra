@@ -30,6 +30,8 @@
 #include "SpvPSParticle.h"
 #include "SpvVSTerrainGridUnlit.h"
 #include "SpvVSTerrainUnlit.h"
+#include "SpvVSTerrainGridWaterAnimated.h"
+#include "SpvPSTerrainWater.h"
 
 namespace War3Map::Render {
 namespace {
@@ -41,10 +43,11 @@ using Vk::ImageBarrier;
 constexpr VkDeviceSize kUniformRing = 4ull * 1024 * 1024;
 // 着色器模块顺序与 VulkanScene::Vs / Ps 枚举对应。
 enum ShaderIndex : std::size_t { kVSMain, kPSMain, kVSTerrain, kVSTerrainGrid, kVSTerrainGridWater, kPSTerrain, kVSModel, kPSModel,
-    kVSSkinnedModel, kVSParticle, kPSParticle, kVSTerrainGridUnlit, kVSTerrainUnlit };
+    kVSSkinnedModel, kVSParticle, kPSParticle, kVSTerrainGridUnlit, kVSTerrainUnlit, kVSTerrainWater, kPSTerrainWater };
 // 绑定号 = HLSL 寄存器号 + DXC 偏移（b+0、t+16、s+32），见 CMakeLists 的 SPIR-V 规则。
-constexpr std::uint32_t kCamera = 0, kTerrainTexture = 1, kEnvironment = 3, kGridParameters = 5;
-constexpr std::uint32_t kTerrainImage = 16, kShadowImage = 17, kGroundGrid = 24, kBaseQuads = 25, kWaterGrid = 26,
+constexpr std::uint32_t kCamera = 0, kTerrainTexture = 1, kEnvironment = 3, kGridParameters = 5,
+    kWaterParameters = 6;
+constexpr std::uint32_t kTerrainImage = 16, kShadowImage = 17, kWaterFrames = 23, kGroundGrid = 24, kBaseQuads = 25, kWaterGrid = 26,
     kWaterQuads = 27, kTerrainSampler = 32, kModelSampler = 33, kShadowSampler = 34;
 
 using Vk::FromVk;
@@ -295,7 +298,7 @@ HRESULT VulkanScene::CreateDevice(std::uint64_t adapterLuid) {
 }
 
 HRESULT VulkanScene::CreateSharedObjects() {
-    std::array<VkDescriptorSetLayoutBinding, 14> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 16> bindings{};
     const auto set = [&](std::size_t slot, std::uint32_t binding, VkDescriptorType type) {
         bindings[slot] = {binding, type, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     };
@@ -313,6 +316,8 @@ HRESULT VulkanScene::CreateSharedObjects() {
     set(11, kTerrainSampler, VK_DESCRIPTOR_TYPE_SAMPLER);
     set(12, kModelSampler, VK_DESCRIPTOR_TYPE_SAMPLER);
     set(13, kShadowSampler, VK_DESCRIPTOR_TYPE_SAMPLER);
+    set(14, kWaterParameters, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER); // 动态水面独用的两个
+    set(15, kWaterFrames, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
     VkDescriptorSetLayoutCreateInfo layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     layout.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     layout.bindingCount = static_cast<std::uint32_t>(bindings.size());
@@ -351,7 +356,7 @@ HRESULT VulkanScene::CreateSharedObjects() {
     pipelineLayout.pSetLayouts = &modelSetLayout_;
     WAR3_VK_TRY(vk_.vkCreatePipelineLayout(device_, &pipelineLayout, nullptr, &modelPipelineLayout_));
 
-    const std::array<std::pair<const unsigned char*, std::size_t>, 13> sources{{
+    const std::array<std::pair<const unsigned char*, std::size_t>, 15> sources{{
         {kSpvVSMain, sizeof(kSpvVSMain)}, {kSpvPSMain, sizeof(kSpvPSMain)}, {kSpvVSTerrain, sizeof(kSpvVSTerrain)},
         {kSpvVSTerrainGrid, sizeof(kSpvVSTerrainGrid)}, {kSpvVSTerrainGridWater, sizeof(kSpvVSTerrainGridWater)},
         {kSpvPSTerrain, sizeof(kSpvPSTerrain)},
@@ -361,7 +366,9 @@ HRESULT VulkanScene::CreateSharedObjects() {
         {kSpvVSParticle, sizeof(kSpvVSParticle)},
         {kSpvPSParticle, sizeof(kSpvPSParticle)},
         {kSpvVSTerrainGridUnlit, sizeof(kSpvVSTerrainGridUnlit)},
-        {kSpvVSTerrainUnlit, sizeof(kSpvVSTerrainUnlit)}}};
+        {kSpvVSTerrainUnlit, sizeof(kSpvVSTerrainUnlit)},
+        {kSpvVSTerrainGridWaterAnimated, sizeof(kSpvVSTerrainGridWaterAnimated)},
+        {kSpvPSTerrainWater, sizeof(kSpvPSTerrainWater)}}};
     for (std::size_t index = 0; index < sources.size(); ++index) {
         const auto words = Words(sources[index].first, sources[index].second);
         VkShaderModuleCreateInfo module{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -507,7 +514,7 @@ HRESULT VulkanScene::CreateDeviceBuffer(const void* data, VkDeviceSize size, VkB
 }
 
 HRESULT VulkanScene::CreateImage(std::uint32_t width, std::uint32_t height, std::uint32_t mips, VkFormat format,
-    VkImageUsageFlags usage, Image& output) {
+    VkImageUsageFlags usage, Image& output, std::uint32_t arrayLayers) {
     Image image;
     image.width = width; image.height = height; image.mips = mips; image.format = format;
     VkImageCreateInfo create{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -515,7 +522,7 @@ HRESULT VulkanScene::CreateImage(std::uint32_t width, std::uint32_t height, std:
     create.format = format;
     create.extent = {width, height, 1};
     create.mipLevels = mips;
-    create.arrayLayers = 1;
+    create.arrayLayers = std::max(1u, arrayLayers);
     create.samples = VK_SAMPLE_COUNT_1_BIT;
     create.tiling = VK_IMAGE_TILING_OPTIMAL;
     create.usage = usage;
@@ -534,10 +541,10 @@ HRESULT VulkanScene::CreateImage(std::uint32_t width, std::uint32_t height, std:
     if (result == VK_SUCCESS) {
         VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view.image = image.image;
-        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.viewType = arrayLayers ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
         view.format = format;
         const auto aspect = format == kDepthFormat ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-        view.subresourceRange = {static_cast<VkImageAspectFlags>(aspect), 0, mips, 0, 1};
+        view.subresourceRange = {static_cast<VkImageAspectFlags>(aspect), 0, mips, 0, create.arrayLayers};
         result = vk_.vkCreateImageView(device_, &view, nullptr, &image.view);
     }
     if (result != VK_SUCCESS) { Destroy(image); return FromVk(result); }
@@ -638,6 +645,46 @@ HRESULT VulkanScene::CreateTexture(const TextureRgba& source, bool exactMips, Im
         dependency.pImageMemoryBarriers = &toShader;
         vk_.vkCmdPipelineBarrier2(uploadCommands_, &dependency);
     }
+    output = image;
+    return S_OK;
+}
+
+// 每帧一层，各级原样上传。
+HRESULT VulkanScene::CreateTerrainWaterTexture(const TerrainWaterData& water, Image& output) {
+    std::vector<VkBufferImageCopy> regions;
+    regions.reserve(std::size_t(water.frameCount) * water.levels.size());
+    for (std::uint32_t frame = 0; frame < water.frameCount; ++frame)
+        for (std::uint32_t level = 0; level < water.levels.size(); ++level) {
+            VkBufferImageCopy region{};
+            region.bufferOffset = frame * water.frameBytes + water.levels[level].offset;
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, frame, 1};
+            region.imageExtent = {water.levels[level].width, water.levels[level].height, 1};
+            regions.push_back(region);
+        }
+    Buffer staging;
+    auto hr = CreateBuffer(water.rgba.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging);
+    if (FAILED(hr)) return hr;
+    std::memcpy(staging.mapped, water.rgba.data(), water.rgba.size());
+    Image image;
+    hr = CreateImage(water.levels.front().width, water.levels.front().height, static_cast<std::uint32_t>(water.levels.size()),
+        kColorFormat, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, image, water.frameCount);
+    if (FAILED(hr)) { Destroy(staging); return hr; }
+    try { uploadStaging_.push_back(staging); } catch (...) { Destroy(staging); Destroy(image); return E_OUTOFMEMORY; }
+    auto barrier = ImageBarrier(image.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT, 0, VK_REMAINING_MIP_LEVELS, water.frameCount);
+    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &barrier;
+    vk_.vkCmdPipelineBarrier2(uploadCommands_, &dependency);
+    vk_.vkCmdCopyBufferToImage(uploadCommands_, staging.buffer, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        static_cast<std::uint32_t>(regions.size()), regions.data());
+    barrier = ImageBarrier(image.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, 0, VK_REMAINING_MIP_LEVELS,
+        water.frameCount);
+    vk_.vkCmdPipelineBarrier2(uploadCommands_, &dependency);
     output = image;
     return S_OK;
 }
@@ -841,12 +888,12 @@ VkPipeline VulkanScene::Pipeline(const PipelineKey& key) {
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dynamic.dynamicStateCount = 2;
     dynamic.pDynamicStates = dynamics;
-    const std::array<std::size_t, 9> vertexShaders{kVSMain, kVSTerrain, kVSTerrainGrid, kVSTerrainGridWater, kVSModel, kVSSkinnedModel,
-        kVSParticle, kVSTerrainGridUnlit, kVSTerrainUnlit};
-    const std::array<const char*, 9> vertexNames{"VSMain", "VSTerrain", "VSTerrainGrid", "VSTerrainGridWater", "VSModel",
-        "VSSkinnedModel", "VSParticle", "VSTerrainGridUnlit", "VSTerrainUnlit"};
-    const std::array<std::size_t, 4> pixelShaders{kPSMain, kPSTerrain, kPSModel, kPSParticle};
-    const std::array<const char*, 4> pixelNames{"PSMain", "PSTerrain", "PSModel", "PSParticle"};
+    const std::array<std::size_t, 10> vertexShaders{kVSMain, kVSTerrain, kVSTerrainGrid, kVSTerrainGridWater, kVSModel, kVSSkinnedModel,
+        kVSParticle, kVSTerrainGridUnlit, kVSTerrainUnlit, kVSTerrainWater};
+    const std::array<const char*, 10> vertexNames{"VSMain", "VSTerrain", "VSTerrainGrid", "VSTerrainGridWater", "VSModel",
+        "VSSkinnedModel", "VSParticle", "VSTerrainGridUnlit", "VSTerrainUnlit", "VSTerrainGridWaterAnimated"};
+    const std::array<std::size_t, 5> pixelShaders{kPSMain, kPSTerrain, kPSModel, kPSParticle, kPSTerrainWater};
+    const std::array<const char*, 5> pixelNames{"PSMain", "PSTerrain", "PSModel", "PSParticle", "PSTerrainWater"};
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
         shaders_[vertexShaders[std::size_t(key.vs)]], vertexNames[std::size_t(key.vs)], nullptr};
@@ -916,7 +963,7 @@ void VulkanScene::PushBindings(Frame& frame, VkCommandBuffer commands, const Bin
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     const VkDescriptorImageInfo samplers[]{{terrainSampler_, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED},
         {modelSamplers_[3], VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}, {shadowSampler_, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}};
-    std::array<VkWriteDescriptorSet, 13> writes{};
+    std::array<VkWriteDescriptorSet, 15> writes{};
     std::size_t count = 0;
     const auto buffer = [&](std::uint32_t binding, VkDescriptorType type, const VkDescriptorBufferInfo* info) {
         auto& write = writes[count++];
@@ -941,6 +988,14 @@ void VulkanScene::PushBindings(Frame& frame, VkCommandBuffer commands, const Bin
     image(kTerrainSampler, VK_DESCRIPTOR_TYPE_SAMPLER, &samplers[0]);
     image(kModelSampler, VK_DESCRIPTOR_TYPE_SAMPLER, &samplers[1]);
     image(kShadowSampler, VK_DESCRIPTOR_TYPE_SAMPLER, &samplers[2]);
+    VkDescriptorBufferInfo waterInfo{};
+    VkDescriptorImageInfo waterImage{};
+    if (bindings.waterConstants && bindings.waterFrames) {
+        waterInfo = Uniform(frame, bindings.waterConstants, sizeof(TerrainWaterConstants));
+        waterImage = {VK_NULL_HANDLE, bindings.waterFrames->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        buffer(kWaterParameters, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &waterInfo);
+        image(kWaterFrames, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &waterImage);
+    }
     vk_.vkCmdPushDescriptorSetKHR(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0,
         static_cast<std::uint32_t>(count), writes.data());
 }
@@ -1001,6 +1056,27 @@ HRESULT VulkanScene::SetEnvironment(const Environment& environment) try {
     return E_OUTOFMEMORY;
 }
 
+HRESULT VulkanScene::SetTerrainWater(const TerrainWaterData* water) try {
+    TerrainWaterGpu next;
+    if (water) {
+        VkCommandBuffer commands = VK_NULL_HANDLE;
+        auto hr = BeginUpload(commands);
+        if (FAILED(hr)) return hr;
+        hr = CreateTerrainWaterTexture(*water, next.frames);
+        const auto uploaded = FinishUpload();
+        if (FAILED(hr) || FAILED(uploaded)) { Destroy(next.frames); return FAILED(hr) ? hr : uploaded; }
+        next.values = MakeTerrainWaterConstants(*water);
+        next.frameCount = water->frameCount;
+    }
+    const auto hr = WaitFrames();
+    if (FAILED(hr)) { Destroy(next.frames); return hr; }
+    Destroy(terrainWater_.frames);
+    terrainWater_ = next;
+    return S_OK;
+} catch (const std::bad_alloc&) {
+    return E_OUTOFMEMORY;
+}
+
 HRESULT VulkanScene::SetOverlay(const std::vector<War3RenderVertexV2>& vertices) {
     auto hr = WaitFrames();
     if (FAILED(hr)) return hr;
@@ -1026,7 +1102,7 @@ VulkanScene::~VulkanScene() {
         for (auto& [key, pipeline] : pipelines_) vk_.vkDestroyPipeline(device_, pipeline, nullptr);
         pipelines_.clear();
         layers_ = {}; models_.reset();
-        Destroy(vertices_); Destroy(indices_); Destroy(terrainGridGpu_);
+        Destroy(vertices_); Destroy(indices_); Destroy(terrainGridGpu_); Destroy(terrainWater_.frames);
         for (auto& texture : textures_) Destroy(texture);
         Destroy(shadow_); Destroy(overlay_); Destroy(grid_);
         DestroySwapchain(); // 交换链是设备的子对象，随设备先毁；窗口表面在下面不论有没有设备都毁

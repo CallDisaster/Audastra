@@ -10,6 +10,7 @@
 #include "War3MapCore/RenderPluginSunShadows.h"
 #include "War3MapCore/RenderPluginTerrainLight.h"
 #include "War3MapCore/RenderPluginPointLights.h"
+#include "War3MapCore/RenderPluginTerrainWater.h"
 #include "War3MapCore/Render/ModelSceneLayerRenderer.h"
 #include "War3MapCore/Render/BuildingSplatPreview.h"
 #include "War3MapCore/Render/WorldModelScene.h"
@@ -2346,6 +2347,7 @@ void TestEditorVisibility(const War3RenderPluginApiV2* api, const War3RenderCrea
 #include "RenderViewportLightingChecks.h"
 #include "RenderSunShadowChecks.h"
 #include "RenderTerrainLightChecks.h"
+#include "RenderTerrainWaterChecks.h"
 #include "RenderPointLightChecks.h"
 #include "RenderD3D11TerrainTransitionTests.h"
 
@@ -2560,6 +2562,7 @@ int wmain(int argc, wchar_t** argv) {
             TestViewportLighting(renderer);
             TestSunShadows(renderer);
             TestTerrainLight(renderer);
+            TestTerrainWater(renderer);
             TestPointLights(renderer);
         }
         // 真正的 HWND 路径：创建后立即关闭及 resize/detach 请求竞争。

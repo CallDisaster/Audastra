@@ -150,6 +150,38 @@ TerrainOutput VSTerrainGridWater(uint vertexId : SV_VertexID) {
     input.uv = TerrainGridCornerUv(terrainWaterCellUv[quad.alphaLevel], corner);
     return VSTerrain(input, vertexId);
 }
+
+// 动态水面（RenderPluginTerrainWater.h）：贴图逐帧、跨格连续平铺，颜色与不透明度逐角点按水深取色（1.27a 的画法）。
+cbuffer TerrainWater : register(b6) {
+    uint4 terrainWaterRamp[64]; // 256 级 RGBA8，R 在低 8 位
+    float terrainWaterMinDepth;
+    float terrainWaterInverseDepth; // 1 / (最深 - 最浅)
+    float terrainWaterInverseCells; // 1 / 一张贴图铺的格数
+    float terrainWaterFrame;
+    float terrainWaterLit;
+    float3 terrainWaterPadding;
+};
+Texture2DArray<float4> terrainWaterFrames : register(t7);
+struct TerrainWaterOutput {
+    float4 position : SV_POSITION; float4 color : COLOR; float2 uv : TEXCOORD0; float depth : TEXCOORD1;
+};
+TerrainWaterOutput VSTerrainGridWaterAnimated(uint vertexId : SV_VertexID) {
+    uint index = TerrainGridCornerIndex(terrainWaterQuads[vertexId / 4].sourceTile, vertexId % 4);
+    TerrainGridGround ground = terrainGroundGrid[index];
+    float waterZ = terrainWaterGrid[index].waterZ;
+    uint level = (uint)(saturate((waterZ - ground.groundZ - terrainWaterMinDepth) * terrainWaterInverseDepth) * 255.0);
+    uint packed = terrainWaterRamp[level / 4][level % 4];
+    float4 color = float4(packed & 255, (packed >> 8) & 255, (packed >> 16) & 255, packed >> 24) / 255.0;
+    // 水面法线恒朝上；与固定管线相同，先把材质色乘上全部光再截断。
+    if (terrainWaterLit > 0.5)
+        color.rgb = saturate(color.rgb * (terrainAmbient + terrainDiffuse * max(terrainTowardLight.z, 0.0)));
+    TerrainWaterOutput output;
+    output.position = mul(float4(ground.x, ground.y, waterZ, 1.0), viewProjection);
+    output.color = color;
+    output.uv = float2(index % terrainGridWidth, index / terrainGridWidth) * terrainWaterInverseCells;
+    output.depth = output.position.w;
+    return output;
+}
 float4 SampleTerrainCell(float2 uv, float2 cell, float level) {
     uint width, height, mipCount;
     terrainTexture.GetDimensions((uint)level, width, height, mipCount);
@@ -313,6 +345,12 @@ ModelOutput VSModel(ModelInput input) {
 }
 Texture2D<float4> modelTexture : register(t0);
 SamplerState modelSampler : register(s1);
+// 动态水面：重复寻址取当前帧，贴图与角点颜色相乘后按 alpha 混合；雾同地表，静态阴影图不作用于水面。
+float4 PSTerrainWater(TerrainWaterOutput input) : SV_TARGET {
+    float4 color = terrainWaterFrames.Sample(modelSampler, float3(input.uv, terrainWaterFrame)) * input.color;
+    if (color.a <= 0.0) discard;
+    return float4(lerp(fogColor, color.rgb, FogKeep(input.depth)), color.a);
+}
 Texture2D<float4> surfaceNormalTexture : register(t12);       // 切线空间法线（xy，z 由 xy 重建）
 Texture2D<float4> surfaceOrmTexture : register(t13);          // R 遮蔽、G 粗糙度、B 金属度（glTF）
 Texture2D<float4> surfaceDetailNormalTexture : register(t14); // 世界平铺细节法线（OpenGL 约定）

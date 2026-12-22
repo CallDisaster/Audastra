@@ -526,12 +526,16 @@ void WorldModule::ShowSceneFacts(const WorldTerrainLoaded& loaded, const Render:
         QString water = ground->waterFlaggedTiles == 0 ? tr("无") : tr("%1 格").arg(Count(ground->budget.water.displayed));
         if (ground->budget.water.omitted != 0) water += tr(" · 省略 %1 格").arg(Count(ground->budget.water.omitted));
         if (ground->budget.water.noContribution != 0) water += tr(" · 零贡献 %1 格").arg(Count(ground->budget.water.noContribution));
+        const auto* animation = viewport_->AnimatesTerrainWater() && !ground->waterQuads.empty() ? loaded.waterAnimation.get() : nullptr;
+        if (animation && animation->frameCount > 1) water += tr(" · 动画 %1 帧").arg(animation->frameCount);
         sceneWater_->setText(water);
         QString waterDetails = tr("水面：请求 %1、显示 %2、质量省略 %3、零贡献 %4")
             .arg(Count(ground->budget.water.requested), Count(ground->budget.water.displayed),
                 Count(ground->budget.water.omitted), Count(ground->budget.water.noContribution));
         if (const auto reason = GroundOmissionDetails(ground->budget.water); !reason.isEmpty())
             waterDetails += tr("\n原因：%1").arg(reason);
+        if (animation) waterDetails += tr("\n按 Water.slk 播放：%1 帧，每秒 %2 帧，一张贴图铺 %3×%3 格")
+            .arg(animation->frameCount).arg(animation->framesPerSecond).arg(animation->cells);
         if (!ground->waterFrameSourcePath.empty()) waterDetails += QLatin1Char('\n')
             + SourceLine(ground->waterFrameSourcePath, ground->waterFrameSourceSha256);
         sceneWater_->setToolTip(waterDetails);
@@ -837,6 +841,7 @@ void WorldModule::Refresh() {
         }
         const auto& ground = result->value->ground;
         const bool textured = ground && viewport_->SetGroundMesh(ground);
+        (void)viewport_->SetTerrainWater(textured ? result->value->waterAnimation : nullptr);
         groundUnlitForWarVK_ = textured && result->value->unlitGround;
         waterFrameVisible_ = textured && !ground->waterOmitted && !ground->waterTiles.empty();
         UpdateWaterFrameControl();
@@ -1505,7 +1510,7 @@ bool WorldModule::RefreshEnvironment() {
     const auto current = document ? CaptureWorldEnvironment(document->Settings() ? &*document->Settings() : nullptr)
                                   : std::nullopt;
     if (!current) return false;
-    if (!SameWorldLighting(*current, *environmentInputs_)) { Refresh(); return true; }
+    if (!SameWorldLighting(*current, *environmentInputs_) || !SameWorldWaterColor(*current, *environmentInputs_)) { Refresh(); return true; }
     if (SameWorldFog(*current, *environmentInputs_)) return false;
     // 缓存同时被后台地形构建读取；构建中改为完整重新读取。
     if (worker_ || !terrainCache_ || !terrainCache_->environment) { Refresh(); return true; }
@@ -1539,7 +1544,7 @@ void WorldModule::UpdateWaterFrameControl() {
     // 后台构建会按需刷新 cache 中的材质；运行期间只关控件，不读取其可变成员。
     if (worker_ || pendingTerrainRender_) { waterFrame_->setEnabled(false); return; }
     const bool available = terrainCache_ && terrainCache_->water && terrainCache_->waterDefinition
-        && terrainCache_->water->texture && waterFrameVisible_;
+        && terrainCache_->water->texture && waterFrameVisible_ && !viewport_->AnimatesTerrainWater(); // 水面自己在动时不选静止帧
     const QSignalBlocker blocker(waterFrame_);
     const auto count = available ? terrainCache_->waterDefinition->frameCount : 0u;
     waterFrame_->setRange(0, count ? static_cast<int>(count - 1) : 0);
@@ -1558,7 +1563,7 @@ void WorldModule::UpdateWaterFrameControl() {
 void WorldModule::QueueWaterFrame(std::uint32_t frame) {
     if (worker_ || pendingTerrainRender_ || !terrainCache_ || !terrainCache_->water
         || !terrainCache_->waterDefinition || !rawTerrain_ || !waterFrameVisible_
-        || !terrainCache_->water->texture
+        || !terrainCache_->water->texture || viewport_->AnimatesTerrainWater()
         || strokeBase_ || (terrainToggle_ && terrainToggle_->isChecked())) {
         UpdateWaterFrameControl();
         return;
@@ -1717,6 +1722,7 @@ bool WorldModule::PresentTerrainRender(WorldTerrainLoaded& loaded, bool preview,
         if (!preview) resumeBrushAfterRender_ = false;
         return false;
     }
+    (void)viewport_->SetTerrainWater(ground ? loaded.waterAnimation : nullptr); // 光照方式随地表，须在新地表之后
     terrain_ = loaded.terrain;
     groundUnlitForWarVK_ = ground && loaded.unlitGround;
     waterSurfaceOffset_ = loaded.waterSurfaceOffset; deepWaterLevel_ = loaded.deepWaterLevel;

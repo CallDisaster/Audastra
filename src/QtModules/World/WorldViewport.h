@@ -5,10 +5,12 @@
 #include "War3MapCore/RenderPluginPointLights.h"
 #include "War3MapCore/RenderPluginSkyLight.h"
 #include "War3MapCore/RenderPluginTerrainLight.h"
+#include "War3MapCore/RenderPluginTerrainWater.h"
 #include "War3MapCore/Render/ViewRay.h"
 #include "War3MapCore/Render/FrameCapture.h"
 #include "War3MapCore/Render/SceneEnvironment.h"
 #include "War3MapCore/Render/TerrainGroundMesh.h"
+#include "War3MapCore/Render/TerrainWaterAnimation.h"
 #include "War3MapCore/Render/ModelPicking.h"
 #include "War3MapCore/Render/WorldModelScene.h"
 #include "War3MapCore/Render/AnimationRenderer.h"
@@ -230,6 +232,13 @@ public:
     [[nodiscard]] bool HasSkyLightSupport() const;
     // 插件最后接受的天空光，空 = 插件里没设。
     [[nodiscard]] const std::optional<War3RenderSkyLightV2>& AppliedSkyLight() const noexcept { return appliedSkyLight_; }
+    // 动态水面（RenderPluginTerrainWater.h）：空 = 水面用地表帧里的静态图集。同一份不重发，渲染器重建时自动重交；帧按
+    // Water.slk 的 texRate 随补画推进。插件不支持时返回 false，水面照旧静止（清空总是成功）。
+    // 须在地表网格之后设置：地表颜色已烘焙光照时水面的光同样烘焙进颜色，否则由插件按地表光打。
+    bool SetTerrainWater(std::shared_ptr<const Render::TerrainWaterAnimation> water);
+    [[nodiscard]] bool HasTerrainWaterSupport() const;
+    // 水面在动（渲染器还没建好时按设了就算）。
+    [[nodiscard]] bool AnimatesTerrainWater() const noexcept { return terrainWater_ && (!renderer_ || appliedTerrainWater_); }
     // WarVK 点光（RenderPluginPointLights.h）：空 = 没有点光。值没变不重发，渲染器重建时自动重交。
     // 插件不支持时返回 false（清空总是成功）。
     bool SetPointLights(std::optional<War3RenderPointLightsV2> lights);
@@ -472,6 +481,8 @@ private:
     bool SubmitSunShadows(); // 插件里的设置就是要的（或都关着）时为 true；被拒绝或不支持时为 false
     bool SubmitTerrainLight(); // 同上
     bool SubmitSkyLight(); // 同上
+    bool SubmitTerrainWater(); // 同上
+    bool AdvanceTerrainWater(); // 到了下一帧并已交给插件（插件随即重画）时为 true
     bool SubmitPointLights(); // 同上
     void ResizeRenderer();
     void SetStatus(QString text);
@@ -693,6 +704,11 @@ private:
     std::optional<War3RenderTerrainLightV2> appliedTerrainLight_; // 插件最后接受的
     std::optional<War3RenderSkyLightV2> skyLight_;        // 天空模型自己的光
     std::optional<War3RenderSkyLightV2> appliedSkyLight_; // 插件最后接受的
+    std::shared_ptr<const Render::TerrainWaterAnimation> terrainWater_;        // 宿主要的水面动画
+    std::shared_ptr<const Render::TerrainWaterAnimation> appliedTerrainWater_; // 插件最后接受的
+    bool terrainWaterLit_ = false;          // 插件里的水面由插件打光
+    std::uint32_t terrainWaterFrame_ = 0;   // 插件里的当前帧
+    QElapsedTimer terrainWaterClock_;
     std::optional<War3RenderPointLightsV2> pointLights_;        // 宿主要的点光灯表
     std::optional<War3RenderPointLightsV2> appliedPointLights_; // 插件最后接受的
     std::uint64_t pointLightsRevision_ = 0;                     // 本渲染器上被接受的 setPointLights 次数

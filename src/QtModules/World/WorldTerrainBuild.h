@@ -68,6 +68,7 @@ struct WorldTerrainLoaded {
     std::optional<Render::TerrainWaterStyle> selectedWater; // worker 产物；UI 成功提交完成帧后才写入缓存
     // 单位浮水用：当前地形集水面高度偏移（Water.slk height × 128）与深水阈值；资源不可用时为空。
     std::optional<float> waterSurfaceOffset, deepWaterLevel;
+    std::shared_ptr<const Render::TerrainWaterAnimation> waterAnimation; // 水面的全部帧；没有水面或资源不全时为空
     std::shared_ptr<const MapData::FlyerHeightMap> flyers; // 飞行单位脚下的高度，按本次地形和水面算出
     std::optional<WorldCliffLayerFrame> cliffLayer; // 请求时为新烘焙的悬崖准备的独立层
     std::vector<Diagnostic> cliffLayerDiagnostics;
@@ -89,6 +90,10 @@ struct WorldTerrainCache {
     std::optional<Render::TerrainWaterStyle> water;
     std::optional<Render::WaterMaterialDefinition> waterDefinition;
     std::optional<float> deepWaterLevel; // UI/MiscData.txt [Water] DeepLevelPathing，完整读取时读一次
+    // 水面动画：地图第一次有水面时读取，之后复用；读不到时不反复重试，水面仍按第 0 帧显示。
+    std::shared_ptr<const Render::TerrainWaterAnimation> waterAnimation;
+    bool waterAnimationRead = false;
+    std::array<std::uint8_t, 4> waterTint{255, 255, 255, 255}; // 地图设置的水面颜色
     std::optional<MapData::FlyerMapRules> flyerRules; // 同一文件的 [FlyerMap]
     QStringList atlasNotes;
     Render::TerrainLighting lighting;

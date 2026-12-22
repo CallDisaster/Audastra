@@ -5,6 +5,7 @@
 #include "../../SkinPoseChanges.h"
 #include "../ModelSurfaceShading.h"
 #include "../SceneEnvironmentConstants.h"
+#include "../TerrainWaterData.h"
 #include "War3MapCore/RenderPluginEditorVisibility.h"
 #include "War3MapCore/RenderPluginTerrainBlight.h"
 #include "War3MapCore/RenderPluginTerrainGrid.h"
@@ -153,6 +154,9 @@ public:
     HRESULT SetOverlay(const std::vector<War3RenderVertexV2>& vertices);
     // setCameraProjection 的投影（见 RenderPluginViewportLighting.h），渲染线程在每次 Draw 前设置。
     void SetProjection(const War3RenderCameraProjectionV2& projection) noexcept { projection_ = projection; }
+    // 动态水面（RenderPluginTerrainWater.h）：空 = 回到地表帧里的静态图集。建不出资源时返回错误并保留上一份。
+    HRESULT SetTerrainWater(const TerrainWaterData* water);
+    void SetTerrainWaterFrame(std::uint32_t frame) noexcept { terrainWater_.frame = frame; } // 每帧画前由插件交来
     // 天空层的光（RenderPluginSkyLight.h）：空 = 用 setEnvironment 的模型光。每帧画前由插件交来。
     void SetSkyLight(const War3RenderSkyLightV2* light) noexcept {
         if (light) skyLight_ = *light; else skyLight_.reset();
@@ -320,6 +324,16 @@ private:
     };
     static_assert(sizeof(TerrainGridParameters) == 272);
     TerrainGridGpu terrainGridGpu_;
+    // 动态水面：独立于地表帧，重交地表不重传贴图。
+    struct TerrainWaterGpu {
+        Ptr<ID3D11ShaderResourceView> frames;
+        Ptr<ID3D11Buffer> constants;
+        TerrainWaterConstants values;
+        std::uint32_t frameCount = 0, frame = 0;
+    } terrainWater_;
+    Ptr<ID3D11VertexShader> terrainWaterVertexShader_;
+    Ptr<ID3D11PixelShader> terrainWaterPixelShader_;
+    void DrawTerrainWater();
     War3RenderTerrainGridCaptureFactsV2 terrainGridFacts_{};
     Ptr<ID3D11RasterizerState> rasterizer_;
     Ptr<ID3D11RasterizerState> groundDecalRasterizer_; // 显式GroundDecalPreview层独用，不改地形/模型。

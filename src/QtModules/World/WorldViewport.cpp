@@ -230,6 +230,7 @@ void WorldViewport::EnsureRenderer() {
             (void)SubmitEnvironment();
             (void)SubmitTerrainLight();
             (void)SubmitSkyLight();
+            (void)SubmitTerrainWater();
             (void)SubmitPointLights();
             (void)SubmitOverlay();
             SubmitCamera();
@@ -399,6 +400,7 @@ void WorldViewport::DestroyRenderer() {
     appliedSunShadows_.reset(); sunShadowsRevision_ = 0; // 新渲染器里阴影是关的，随镜头重交
     appliedTerrainLight_.reset(); // 新渲染器里没有地表光，建好后重交
     appliedSkyLight_.reset(); // 天空光同上
+    appliedTerrainWater_.reset(); // 水面动画同上
     appliedPointLights_.reset(); pointLightsRevision_ = 0; // 新渲染器里没有点光，建好后重交
     if (renderer_) {
         api_->destroyRenderer(renderer_);
@@ -480,7 +482,7 @@ void WorldViewport::Tick() {
         if (pacedRequestPending_ && status.frameCount == pacedFrameCount_ && pacedRequestClock_.elapsed() < 100) return;
         pacedFrameCount_ = status.frameCount; pacedRequestPending_ = true; pacedRequestClock_.restart();
     } else pacedRequestPending_ = false;
-    api_->requestFrame(renderer_);
+    if (!AdvanceTerrainWater()) api_->requestFrame(renderer_); // 换水面帧时插件已经会重画，不再多要一帧
     if (refresh) ScheduleHover();
 }
 

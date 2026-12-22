@@ -157,6 +157,64 @@ bool WorldViewport::SubmitSkyLight() {
     return true;
 }
 
+bool WorldViewport::HasTerrainWaterSupport() const {
+    return renderer_ && api_
+        && api_->structSize >= offsetof(War3RenderPluginApiV2, setTerrainWaterFrame) + sizeof(api_->setTerrainWaterFrame)
+        && api_->setTerrainWater && api_->setTerrainWaterFrame
+        && (ViewportLightingCapabilities() & WAR3_RENDER_VIEWPORT_CAP_TERRAIN_WATER) != 0;
+}
+
+bool WorldViewport::SetTerrainWater(std::shared_ptr<const Render::TerrainWaterAnimation> water) {
+    terrainWater_ = std::move(water);
+    if (!renderer_) return true; // 渲染器建好后提交
+    return SubmitTerrainWater();
+}
+
+bool WorldViewport::SubmitTerrainWater() {
+    if (!renderer_ || (!terrainWater_ && !appliedTerrainWater_)) return true;
+    if (!HasTerrainWaterSupport()) { appliedTerrainWater_.reset(); return !terrainWater_; }
+    const bool lit = terrainWater_ && terrainWater_->lighting && ground_ && !ground_->lit;
+    if (terrainWater_ == appliedTerrainWater_ && lit == terrainWaterLit_) return true;
+    War3RenderTerrainWaterV2 input{};
+    std::vector<War3RenderMipRgbaV2> levels;
+    if (terrainWater_) {
+        const auto& water = *terrainWater_;
+        levels.reserve(water.levels.size());
+        for (const auto& level : water.levels)
+            levels.push_back({sizeof(War3RenderMipRgbaV2), level.width, level.height, level.rgba.size(), level.rgba.data()});
+        input.structSize = sizeof(input);
+        input.flags = lit ? WAR3_RENDER_TERRAIN_WATER_LIT : 0u;
+        input.cells = water.cells; input.frameCount = water.frameCount; input.mipCount = water.mipCount;
+        input.minDepth = water.depths.minimum; input.maxDepth = water.depths.maximum;
+        for (std::size_t index = 0; index < water.ramp.size(); ++index) {
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                const float light = water.lighting && !lit ? water.light[channel] : 1.0f;
+                input.ramp[index][channel] = static_cast<std::uint8_t>(std::clamp(water.ramp[index][channel] * light, 0.0f, 255.0f) + 0.5f);
+            }
+            input.ramp[index][3] = water.ramp[index][3];
+        }
+        input.frames = levels.data();
+    }
+    const auto result = api_->setTerrainWater(renderer_, terrainWater_ ? &input : nullptr);
+    if (result != 0) { ReportPluginFailure("setTerrainWater", result); return false; } // 插件保留上次接受的
+    appliedTerrainWater_ = terrainWater_; terrainWaterLit_ = lit; terrainWaterFrame_ = 0;
+    if (!terrainWaterClock_.isValid()) terrainWaterClock_.start();
+    return true;
+}
+
+bool WorldViewport::AdvanceTerrainWater() {
+    if (!appliedTerrainWater_ || !ground_ || ground_->waterQuads.empty()) return false;
+    const auto frame = Render::TerrainWaterFrameAt(*appliedTerrainWater_, static_cast<double>(terrainWaterClock_.elapsed()) / 1000.0);
+    if (frame == terrainWaterFrame_) return false;
+    if (const auto result = api_->setTerrainWaterFrame(renderer_, frame); result != 0) {
+        appliedTerrainWater_.reset(); // 不再每次补画都重试；下次提交地表时重交
+        ReportPluginFailure("setTerrainWaterFrame", result);
+        return false;
+    }
+    terrainWaterFrame_ = frame;
+    return true;
+}
+
 bool WorldViewport::SetSunShadows(std::optional<War3RenderSunShadowsV2> settings) {
     if (settings && !settings->enabled) settings.reset();
     sunShadows_ = std::move(settings);

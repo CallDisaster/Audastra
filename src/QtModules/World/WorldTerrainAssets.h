@@ -7,6 +7,7 @@
 #include "War3MapCore/Render/TerrainCliffs.h"
 #include "War3MapCore/Render/TerrainGroundMesh.h"
 #include "War3MapCore/Render/TerrainTextureAtlas.h"
+#include "War3MapCore/Render/TerrainWaterAnimation.h"
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/TerrainPathingResources.h"
 #include "War3MapCore/Resources/ResourceResolver.h"
@@ -132,6 +133,8 @@ private:
 // 游戏判断“深水”的水深（UI/MiscData.txt [Water] DeepLevelPathing，世界单位）：两栖单位只在深水里浮上水面。
 // 取文件里的第一个值（与游戏读取相同）；读不到或不是有限非负数时为空，调用方不判断深水。
 [[nodiscard]] std::optional<float> LoadWorldDeepWaterLevel(Resources::ResourceResolver& resolver);
+// 水面按水深取色的区间（同一文件 [Water] 的 MinDepth、DeepLevel、MaxDepth）；缺哪项哪项用 1.27a 的值。
+[[nodiscard]] Render::TerrainWaterDepths LoadWorldWaterDepths(Resources::ResourceResolver& resolver);
 // 飞行高度图的参数（UI/MiscData.txt [FlyerMap]）；两项缺一或不是合理的整数时为空，飞行单位按普通地面显示。
 [[nodiscard]] std::optional<MapData::FlyerMapRules> LoadWorldFlyerMapRules(Resources::ResourceResolver& resolver);
 // 悬崖类型：与 header.cliffTilesets 同序，CliffTypes.slk 未定义的留空（由烘焙计数说明）。

@@ -18,7 +18,7 @@ foreach(stage IN ITEMS VS PS)
             "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/Scene.hlsl"
         DEPENDS Shaders/Scene.hlsl VERBATIM)
 endforeach()
-foreach(_grid_variant IN ITEMS Grid GridWater)
+foreach(_grid_variant IN ITEMS Grid GridWater GridWaterAnimated)
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/Terrain${_grid_variant}VS.h"
         COMMAND "${WAR3MAPEDITOR_FXC}" /nologo /WX /O3 /T vs_5_0 /E "VSTerrain${_grid_variant}"
             /Fh "${CMAKE_CURRENT_BINARY_DIR}/Terrain${_grid_variant}VS.h" /Vn "kTerrain${_grid_variant}VS"
@@ -41,6 +41,11 @@ foreach(stage IN ITEMS VS PS)
             "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/Scene.hlsl"
         DEPENDS Shaders/Scene.hlsl VERBATIM)
 endforeach()
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/TerrainWaterPS.h"
+    COMMAND "${WAR3MAPEDITOR_FXC}" /nologo /WX /O3 /T ps_5_0 /E PSTerrainWater
+        /Fh "${CMAKE_CURRENT_BINARY_DIR}/TerrainWaterPS.h" /Vn kTerrainWaterPS
+        "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/Scene.hlsl"
+    DEPENDS Shaders/Scene.hlsl VERBATIM)
 add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/SkinVS.h"
     COMMAND "${WAR3MAPEDITOR_FXC}" /nologo /WX /O3 /T vs_5_0 /E VSSkinnedModel
         /Fh "${CMAKE_CURRENT_BINARY_DIR}/SkinVS.h" /Vn kSkinVS
@@ -63,7 +68,8 @@ add_library(war3-render-d3d11 SHARED RenderPlugin.cpp Backend/D3D11/D3D11Scene.c
     "${CMAKE_CURRENT_BINARY_DIR}/SceneVS.h" "${CMAKE_CURRENT_BINARY_DIR}/ScenePS.h"
     "${CMAKE_CURRENT_BINARY_DIR}/TerrainVS.h" "${CMAKE_CURRENT_BINARY_DIR}/TerrainPS.h")
 target_sources(war3-render-d3d11 PRIVATE
-    "${CMAKE_CURRENT_BINARY_DIR}/TerrainGridVS.h" "${CMAKE_CURRENT_BINARY_DIR}/TerrainGridWaterVS.h")
+    "${CMAKE_CURRENT_BINARY_DIR}/TerrainGridVS.h" "${CMAKE_CURRENT_BINARY_DIR}/TerrainGridWaterVS.h"
+    "${CMAKE_CURRENT_BINARY_DIR}/TerrainGridWaterAnimatedVS.h" "${CMAKE_CURRENT_BINARY_DIR}/TerrainWaterPS.h")
 target_include_directories(war3-render-d3d11 PRIVATE "${PROJECT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(war3-render-d3d11 PRIVATE WAR3_RENDER_PLUGIN_BUILD NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(war3-render-d3d11 PRIVATE /W4 /permissive- /utf-8)
@@ -112,6 +118,7 @@ add_library(War3MapRenderSupport STATIC
     Animation/AnimationSourceGuard.cpp
     Assets/TerrainMaterials.cpp
     Assets/TerrainTextureAtlas.cpp
+    Assets/TerrainWaterAnimation.cpp
     Scene/TerrainPicking.cpp
     Scene/TerrainInspection.cpp
     Scene/TerrainPreviewMesh.cpp
@@ -210,7 +217,8 @@ if(AUDASTRA_VULKAN_RENDER_BACKEND)
         -fvk-b-shift 0 0 -fvk-t-shift 16 0 -fvk-s-shift 32 0 -fvk-u-shift 48 0 -O3 -WX)
     set(_spv_headers)
     foreach(_spv_entry IN ITEMS VSMain PSMain VSTerrain VSTerrainGrid VSTerrainGridWater PSTerrain
-            VSModel PSModel VSSkinnedModel VSParticle PSParticle VSTerrainGridUnlit VSTerrainUnlit)
+            VSModel PSModel VSSkinnedModel VSParticle PSParticle VSTerrainGridUnlit VSTerrainUnlit
+            VSTerrainGridWaterAnimated PSTerrainWater)
         set(_spv_source Shaders/Scene.hlsl)
         if(_spv_entry STREQUAL "VSSkinnedModel")
             set(_spv_source Shaders/SkinModel.hlsl)

@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "0.1.31",
+  "version": "0.1.32",
   "repository": "https://github.com/CallDisaster/Audastra-RenderCore.git",
-  "commit": "5b7639c34a407aa3dcdc45b7918263948e88b6b3",
+  "commit": "f1bbec5644301032d0c66b34546199f337cdaa5d",
   "files": [
     {
       "path": ".gitattributes",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CMakeLists.txt",
-      "sha256": "b2319c42cec42c6d323cf88c0c9287e4f66f6ab8cb14ec2976013cc1715bf53f"
+      "sha256": "101d8ae274dca48d20b277f826e6de69217d7873a5a6728cc8452c5e51ae462b"
     },
     {
       "path": "COPYRIGHT.md",
@@ -26,7 +26,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "caeb44020522eb814a40ab95d861620b59094b624649d72550146f816e558076"
+      "sha256": "b9203724945c2a10c20583159c2a75c98b179a11b3594c33f3fbf253de22d3c0"
     },
     {
       "path": "docs/DRAW_ASSET_VIEW.md",
@@ -161,8 +161,12 @@
       "sha256": "a793434b2d24b9cfd46ac4eb020df8d8d2e6d940dbdb3b37294cb89e3764b96b"
     },
     {
+      "path": "include/War3MapCore/RenderPluginTerrainWater.h",
+      "sha256": "e8bc487a95cbb83145a05be897bb0541f143296c2f55087be8a26d415301be23"
+    },
+    {
       "path": "include/War3MapCore/RenderPluginV2.h",
-      "sha256": "77fa30a2cb33a26205e059799bb38c5c46254cd8e69a47f2836b21a9f263e5d9"
+      "sha256": "8948d320ac82c4cd33ba3f4464cdf4ecc1afe1d04432b7c5e7e84a3a5766f256"
     },
     {
       "path": "include/War3MapCore/RenderPluginViewportLighting.h",
@@ -267,6 +271,10 @@
     {
       "path": "include/War3RenderCore/Legacy/RenderPluginTerrainLight.h",
       "sha256": "3918d61e9101e6187976d529ad9a8fa16b4c28b2a8e925bfe565301db634680d"
+    },
+    {
+      "path": "include/War3RenderCore/Legacy/RenderPluginTerrainWater.h",
+      "sha256": "9ce43ae7c400bbc333016c31a6e52a8d546a0952b652738a75b3ffc3d92b09b7"
     },
     {
       "path": "include/War3RenderCore/Legacy/RenderPluginV2.h",
@@ -494,7 +502,7 @@
     },
     {
       "path": "src/RenderCore/TestTargets.cmake",
-      "sha256": "aab75b004efb0bc3e6f0ceada52829c765fffe261e1a1ab124d178a3c02f21f1"
+      "sha256": "4f78548bec52017d77c9fbafec72b92e7081d71d4d9057647dc36b8dcf8d42c6"
     },
     {
       "path": "tests/ExternalFrameTests.cpp",
@@ -630,7 +638,7 @@
     },
     {
       "path": "tests/SkyLightContractTests.cpp",
-      "sha256": "73938813b59315cd9f628eae0c3a342c0f1a85438c3e2e4e0a8a2f8a3284c2c5"
+      "sha256": "26f450647eabada7c0fe3583a6e97f96236503e8737653b404d9b8c805a87c5c"
     },
     {
       "path": "tests/SourceOrderPreviewFixture.h",
@@ -667,6 +675,10 @@
     {
       "path": "tests/TerrainLightContractTests.cpp",
       "sha256": "4084207dbf12b75caf611afcb564d070dc705a5055d3100540059db8c3482f7e"
+    },
+    {
+      "path": "tests/TerrainWaterContractTests.cpp",
+      "sha256": "4b05375451303ec663a6fc7e6835473df4943aad7a1215301b7d567bbb19b6d2"
     },
     {
       "path": "tests/ViewportLightingContractTests.cpp",

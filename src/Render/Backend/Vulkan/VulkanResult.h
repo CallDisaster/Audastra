@@ -33,14 +33,15 @@ inline constexpr auto kFenceWait = std::chrono::seconds(5);
 
 [[nodiscard]] inline VkImageMemoryBarrier2 ImageBarrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from,
     VkImageLayout to, VkPipelineStageFlags2 sourceStage, VkAccessFlags2 sourceAccess, VkPipelineStageFlags2 targetStage,
-    VkAccessFlags2 targetAccess, std::uint32_t firstMip = 0, std::uint32_t mipCount = VK_REMAINING_MIP_LEVELS) noexcept {
+    VkAccessFlags2 targetAccess, std::uint32_t firstMip = 0, std::uint32_t mipCount = VK_REMAINING_MIP_LEVELS,
+    std::uint32_t layerCount = 1) noexcept {
     VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     barrier.srcStageMask = sourceStage; barrier.srcAccessMask = sourceAccess;
     barrier.dstStageMask = targetStage; barrier.dstAccessMask = targetAccess;
     barrier.oldLayout = from; barrier.newLayout = to;
     barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
-    barrier.subresourceRange = {aspect, firstMip, mipCount, 0, 1};
+    barrier.subresourceRange = {aspect, firstMip, mipCount, 0, layerCount};
     return barrier;
 }
 

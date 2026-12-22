@@ -93,6 +93,10 @@ struct BackendState {
     bool rejectTerrainLight = false;
     std::vector<std::optional<War3RenderTerrainLightV2>> terrainLights; // 空 = 清除
     std::vector<std::optional<War3RenderSkyLightV2>> skyLights;         // 空 = 清除
+    struct TerrainWater { War3RenderTerrainWaterV2 values; std::vector<std::vector<std::uint8_t>> levels; };
+    bool rejectTerrainWaterFrame = false;
+    std::vector<std::optional<TerrainWater>> terrainWaters; // 空 = 清除
+    std::vector<std::uint32_t> terrainWaterFrames;
 };
 BackendState* active = nullptr;
 
@@ -202,6 +206,23 @@ std::int32_t WAR3_RENDER_CALL SunShadowStatus(War3RendererHandle handle, War3Ren
 }
 std::int32_t WAR3_RENDER_CALL SkyLight(War3RendererHandle handle, const War3RenderSkyLightV2* light) {
     static_cast<BackendState*>(handle)->skyLights.push_back(light ? std::optional<War3RenderSkyLightV2>(*light) : std::nullopt);
+    return 0;
+}
+std::int32_t WAR3_RENDER_CALL TerrainWater(War3RendererHandle handle, const War3RenderTerrainWaterV2* water) {
+    auto& state = *static_cast<BackendState*>(handle);
+    if (!water) { state.terrainWaters.push_back(std::nullopt); return 0; }
+    BackendState::TerrainWater copy{*water, {}};
+    for (std::uint32_t i = 0; i < water->frameCount * water->mipCount; ++i) {
+        const auto* bytes = static_cast<const std::uint8_t*>(water->frames[i].rgba);
+        copy.levels.emplace_back(bytes, bytes + water->frames[i].rgbaByteCount);
+    }
+    state.terrainWaters.push_back(std::move(copy));
+    return 0;
+}
+std::int32_t WAR3_RENDER_CALL TerrainWaterFrame(War3RendererHandle handle, std::uint32_t frame) {
+    auto& state = *static_cast<BackendState*>(handle);
+    if (state.rejectTerrainWaterFrame) return 1;
+    state.terrainWaterFrames.push_back(frame);
     return 0;
 }
 std::int32_t WAR3_RENDER_CALL TerrainLight(War3RendererHandle handle, const War3RenderTerrainLightV2* light) {
@@ -388,7 +409,7 @@ struct GridFixture {
     std::shared_ptr<const Render::TerrainGroundMesh> ground;
 };
 const std::vector<std::uint32_t> kGridFixtureIndices{0, 1, 3, 1, 4, 3, 1, 2, 4, 2, 5, 4};
-GridFixture MakeGridFixture() {
+GridFixture MakeGridFixture(bool lit = false) {
     GridFixture fixture;
     auto terrain = std::make_shared<MapData::TerrainGridSnapshot>();
     terrain->header.width = 3; terrain->header.height = 2; terrain->header.offset = {-64, -64};
@@ -409,7 +430,7 @@ GridFixture MakeGridFixture() {
     const std::vector<std::shared_ptr<const Render::TerrainAtlasSnapshot>> atlases{atlas(4)};
     const std::vector<std::uint8_t> hidden{1, 0};
     Render::TerrainWaterStyle water{0, {30, 60, 90, 100}, {80, 110, 150, 200}, {20, 40, 70, 180}, {10, 30, 60, 240}};
-    const auto built = Render::BuildTerrainGroundMesh(*terrain, atlases, {}, Render::TerrainLighting{false}, &water, hidden, atlas(8), {},
+    const auto built = Render::BuildTerrainGroundMesh(*terrain, atlases, {}, Render::TerrainLighting{lit}, &water, hidden, atlas(8), {},
         Render::TerrainGroundBudgetPolicy::PreserveBasePreview, Render::TerrainGroundBlightPolicy::SharedBase,
         Render::TerrainGroundRepresentation::SharedGrid);
     fixture.terrain = std::move(terrain);
@@ -480,6 +501,7 @@ private slots:
     void SunShadowsCarryGroundHintAndFollowCapability();
     void TerrainLightFollowsCapabilityAndSkipsRepeats();
     void SkyLightYieldsToTheLightingOverride();
+    void TerrainWaterPlaysAndFollowsTheGroundLighting();
     void ViewportServiceFreezesCompletedFrameAndRejectsReplacedContext();
     void CaptureRejectsUnsupportedStaleAndBudget();
     void GridCaptureBindsActualCountsAndRejectsStaleFacts();
@@ -1142,6 +1164,67 @@ void WorldViewportTests::TerrainLightFollowsCapabilityAndSkipsRepeats() {
     QCOMPARE(state.terrainLights.size(), std::size_t{3}); QVERIFY(!state.terrainLights.back());
     QVERIFY(!viewport.AppliedTerrainLight());
     QVERIFY(viewport.SetTerrainLight(std::nullopt)); QCOMPARE(state.terrainLights.size(), std::size_t{3});
+}
+
+// 水面动画：插件声明 TERRAIN_WATER 时才提交，帧随补画推进；地表已烘焙光照时光乘进色带，否则由插件打光；
+// 渲染器重建后重交；换帧被拒绝后不再每次补画都重试。
+void WorldViewportTests::TerrainWaterPlaysAndFollowsTheGroundLighting() {
+    BackendState state; active = &state; auto api = backend;
+    api.submitTerrainScene = TerrainScene; api.submitTerrainMipScene = TerrainMips;
+    api.getTerrainGridCapabilities = GridCapabilities; api.submitTerrainGridFrame = GridSubmit;
+    api.getViewportLightingCapabilities = ViewportCaps; api.setCameraProjection = Projection;
+    api.getTerrainGridCaptureFacts = GridCaptureFacts; api.setTerrainWater = TerrainWater; api.setTerrainWaterFrame = TerrainWaterFrame;
+    WorldViewport viewport(nullptr, &api); viewport.resize(320, 240);
+    auto fixture = MakeGridFixture(); QVERIFY(fixture.ground); QVERIFY(!fixture.ground->lit);
+    const auto litGround = MakeGridFixture(true).ground; QVERIFY(litGround && litGround->lit);
+    QVERIFY(viewport.SetMesh(std::move(fixture.heights), kGridFixtureIndices, 17));
+    QVERIFY(viewport.SetPickingTerrain(fixture.terrain, 1, 17)); viewport.show(); QApplication::processEvents();
+    QVERIFY(viewport.RendererReady()); QVERIFY(viewport.SetGroundMesh(fixture.ground));
+
+    auto water = std::make_shared<Render::TerrainWaterAnimation>();
+    water->cells = 2; water->frameCount = 3; water->mipCount = 1; water->framesPerSecond = 50; water->lighting = true;
+    water->light = {0.5f, 1, 2}; water->ramp.fill({200, 100, 150, 180});
+    for (std::uint8_t frame = 0; frame < 3; ++frame) water->levels.push_back({1, 1, std::vector<std::byte>(4, std::byte{frame})});
+    QVERIFY(!viewport.HasTerrainWaterSupport());
+    QVERIFY(!viewport.SetTerrainWater(water)); QVERIFY(!viewport.AnimatesTerrainWater()); // 不支持：水面照旧静止
+    QVERIFY(viewport.SetTerrainWater(nullptr)); QVERIFY(state.terrainWaters.empty());
+    state.viewportCaps = WAR3_RENDER_VIEWPORT_CAP_TERRAIN_WATER; QVERIFY(viewport.HasTerrainWaterSupport());
+
+    // 未烘焙的地表：由插件打光，色带原样。
+    QVERIFY(viewport.SetTerrainWater(water)); QVERIFY(viewport.SetTerrainWater(water)); QVERIFY(viewport.AnimatesTerrainWater());
+    QCOMPARE(state.terrainWaters.size(), std::size_t{1}); QVERIFY(state.terrainWaters.back());
+    const auto& first = *state.terrainWaters.back();
+    QCOMPARE(first.values.flags, WAR3_RENDER_TERRAIN_WATER_LIT); QCOMPARE(first.values.cells, 2u);
+    QCOMPARE(first.values.minDepth, 10.0f); QCOMPARE(first.values.maxDepth, 72.0f);
+    QCOMPARE(first.levels.size(), std::size_t{3}); QCOMPARE(int(first.levels[2][0]), 2);
+    QCOMPARE(int(first.values.ramp[7][0]), 200); QCOMPARE(int(first.values.ramp[7][3]), 180);
+    // 帧随补画推进，三帧都会出现。
+    QTRY_VERIFY(std::set<std::uint32_t>(state.terrainWaterFrames.begin(), state.terrainWaterFrames.end()).size() == 3);
+    for (std::size_t i = 1; i < state.terrainWaterFrames.size(); ++i)
+        QVERIFY(state.terrainWaterFrames[i] != state.terrainWaterFrames[i - 1]); // 没换帧不提交
+
+    // 烘焙了光照的地表：光乘进色带（到 255 为止），不透明度不变。
+    QVERIFY(viewport.SetGroundMesh(litGround)); QVERIFY(viewport.SetTerrainWater(water));
+    QCOMPARE(state.terrainWaters.size(), std::size_t{2}); QVERIFY(state.terrainWaters.back());
+    const auto& baked = *state.terrainWaters.back();
+    QCOMPARE(baked.values.flags, 0u);
+    QCOMPARE(int(baked.values.ramp[7][0]), 100); QCOMPARE(int(baked.values.ramp[7][1]), 100);
+    QCOMPARE(int(baked.values.ramp[7][2]), 255); QCOMPARE(int(baked.values.ramp[7][3]), 180);
+
+    // 渲染器重建后自动重交。
+    const auto creates = state.creates;
+    QVERIFY(viewport.RestartRenderer()); QTRY_VERIFY(viewport.RendererReady()); QVERIFY(state.creates > creates);
+    QTRY_COMPARE(state.terrainWaters.size(), std::size_t{3}); QVERIFY(viewport.AnimatesTerrainWater());
+
+    // 换帧被拒绝：报告一次后停在当前帧，不反复重试。
+    QSignalSpy failures(&viewport, &WorldViewport::PluginFailed);
+    state.rejectTerrainWaterFrame = true;
+    QTRY_COMPARE(failures.size(), 1);
+    QTest::qWait(150); QCOMPARE(failures.size(), 1); QVERIFY(!viewport.AnimatesTerrainWater());
+    state.rejectTerrainWaterFrame = false;
+    QVERIFY(viewport.SetTerrainWater(water)); QCOMPARE(state.terrainWaters.size(), std::size_t{4});
+    QVERIFY(viewport.SetTerrainWater(nullptr)); QCOMPARE(state.terrainWaters.size(), std::size_t{5}); QVERIFY(!state.terrainWaters.back());
+    QVERIFY(!viewport.AnimatesTerrainWater());
 }
 
 // 天空光：声明 SKY_LIGHT 才提交；有光照覆盖（WarVK 光照）时撤下，覆盖撤掉后自动恢复；值没变不重交。

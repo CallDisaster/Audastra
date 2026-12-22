@@ -1,11 +1,14 @@
 #include "War3MapCore/Render/TerrainMaterials.h"
 #include "War3MapCore/Render/TerrainMaterialPreview.h"
+#include "War3MapCore/Render/TerrainWaterAnimation.h"
 #include "War3MapCore/MapData/TerrainEditing.h"
 
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/Game/GameDataSource.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -270,6 +273,72 @@ void TestExplicitWaterFrame() {
     Rejected(LoadTerrainWaterFrame(definition, 1, fixture.resolver), "TERRAIN_MATERIAL_WATER_DIMENSIONS");
     fixture.backing->files.erase("WATER\\FLOW01.BLP");
     Rejected(LoadTerrainWaterFrame(definition, 1, fixture.resolver), "RESOURCE_NOT_FOUND");
+}
+
+// 水面动画：全部帧按帧、再按级排列；色带与 1.27a 逐级相同；帧号随时间推进并带 texOffset。
+void TestWaterAnimation() {
+    Fixture fixture;
+    auto definition = fixture.Catalog().water.at("TSha");
+    // 两级的原创贴图：第 1 级接在后面，第 0 色的 R 区分两帧。
+    const auto twoLevels = [](std::uint8_t red) {
+        auto bytes = Blp(8, 8);
+        Put32(bytes, 32, static_cast<std::uint32_t>(bytes.size())); Put32(bytes, 96, 16);
+        bytes.resize(bytes.size() + 16);
+        bytes[158] = static_cast<std::byte>(red);
+        return bytes;
+    };
+    fixture.backing->files["WATER\\FLOW00.BLP"] = twoLevels(40);
+    fixture.backing->files["WATER\\FLOW01.BLP"] = twoLevels(200);
+    const auto loaded = LoadTerrainWaterAnimation(definition, fixture.resolver);
+    Require(loaded.Succeeded(), "合法的水面动画应读取成功");
+    const auto& water = *loaded.value;
+    Require(water.frameCount == 2 && water.mipCount == 2 && water.levels.size() == 4 && water.cells == 3 && water.lighting
+        && water.framesPerSecond == 7.5 && water.frameOffset == 1 && water.firstFramePath == "WATER\\FLOW00.BLP", "水面动画的描述与 Water.slk 不符");
+    Require(water.levels[0].width == 8 && water.levels[1].width == 4 && water.levels[2].width == 8 && water.levels[3].width == 4
+        && water.levels[0].rgba[0] == std::byte{40} && water.levels[1].rgba[0] == std::byte{40}
+        && water.levels[2].rgba[0] == std::byte{200} && water.levels[3].rgba[0] == std::byte{200}, "帧或级的排列不对");
+
+    // 色带：(64-10)/(72-10)*255 截断为 222；222 级起是深水，插值后截断。
+    const auto ramp = TerrainWaterRamp(definition);
+    using Entry = std::array<std::uint8_t, 4>;
+    Require(ramp[0] == Entry{21, 22, 23, 24} && ramp[111] == Entry{26, 27, 28, 29} && ramp[221] == Entry{30, 31, 32, 33}
+        && ramp[222] == Entry{41, 42, 43, 44} && ramp[255] == Entry{51, 52, 53, 54}, "水深色带与 1.27a 不符");
+    Require(water.ramp == ramp && TerrainWaterRamp(definition, {72, 64, 10}) == ramp, "默认颜色或无效深度应得到原色带");
+    const auto tinted = LoadTerrainWaterAnimation(definition, fixture.resolver, {}, {255, 0, 127, 51});
+    Require(tinted.Succeeded() && tinted.value->ramp[255] == Entry{51, 0, 26, 10}, "地图的水面颜色没有乘进色带");
+    const auto shallow = LoadTerrainWaterAnimation(definition, fixture.resolver, {0, 100, 200});
+    Require(shallow.Succeeded() && shallow.value->depths.maximum == 200 && shallow.value->ramp[127] == Entry{41, 42, 43, 44}, "没有使用 MiscData 的深度");
+
+    // 每秒 7.5 帧、两帧一轮；texOffset 1.25 取整为 1，所以从第 1 帧开始。
+    Require(TerrainWaterFrameAt(water, 0) == 1 && TerrainWaterFrameAt(water, 0.13) == 1 && TerrainWaterFrameAt(water, 0.14) == 0
+        && TerrainWaterFrameAt(water, 0.27) == 1 && TerrainWaterFrameAt(water, 26667.0) < 2, "水面帧号随时间推进不对");
+    auto still = water;
+    still.framesPerSecond = 0; still.frameOffset = -3;
+    Require(TerrainWaterFrameAt(still, 5) == 1, "没有帧率时应停在偏移的那一帧");
+
+    TerrainLighting lighting;
+    lighting.towardLight = {0, 3, 4}; lighting.ambient = {0.1f, 0.2f, 0.3f}; lighting.diffuse = {1, 0.5f, 0};
+    const auto light = TerrainWaterLight(lighting);
+    Require(std::abs(light[0] - 0.9f) < 1e-6f && std::abs(light[1] - 0.6f) < 1e-6f && std::abs(light[2] - 0.3f) < 1e-6f, "朝上的水面受光不对");
+    lighting.enabled = false;
+    Require(TerrainWaterLight(lighting) == std::array<float, 3>{1, 1, 1}, "关闭光照时水面不应变色");
+
+    // 一帧只有一级：各帧只用都有的部分。
+    fixture.backing->files["WATER\\FLOW01.BLP"] = Blp(8, 8);
+    const auto common = LoadTerrainWaterAnimation(definition, fixture.resolver);
+    Require(common.Succeeded() && common.value->mipCount == 1 && common.value->levels.size() == 2, "各帧级数不同时应只用共有的级");
+    fixture.backing->files["WATER\\FLOW01.BLP"] = Blp(4, 8);
+    Rejected(LoadTerrainWaterAnimation(definition, fixture.resolver), "TERRAIN_WATER_ANIMATION_DIMENSIONS");
+    fixture.backing->files.erase("WATER\\FLOW01.BLP");
+    Rejected(LoadTerrainWaterAnimation(definition, fixture.resolver), "RESOURCE_NOT_FOUND");
+    // 单级 2048 的贴图超过插件的上限，又没有更小的级。
+    definition.frameCount = 1;
+    fixture.backing->files["WATER\\FLOW00.BLP"] = Blp(2048, 4);
+    Rejected(LoadTerrainWaterAnimation(definition, fixture.resolver), "TERRAIN_WATER_ANIMATION_BUDGET");
+    definition.cells = 0;
+    Rejected(LoadTerrainWaterAnimation(definition, fixture.resolver), "TERRAIN_WATER_ANIMATION_NUMBER");
+    definition.frameCount = 257;
+    Rejected(LoadTerrainWaterAnimation(definition, fixture.resolver), "TERRAIN_WATER_ANIMATION_FRAMES");
 }
 
 void TestWaterFrameIgnoresUnusedMips() {
@@ -552,6 +621,7 @@ int main(int argc, char** argv) {
         TestTablesAndLimits();
         TestMetadataAndFailures();
         TestExplicitWaterFrame();
+        TestWaterAnimation();
         TestWaterFrameIgnoresUnusedMips();
         TestZeroContributionMaterialPreview();
         TestResolverLayers();

@@ -15,6 +15,8 @@
 #include "TerrainPS.h"
 #include "TerrainGridVS.h"
 #include "TerrainGridWaterVS.h"
+#include "TerrainGridWaterAnimatedVS.h"
+#include "TerrainWaterPS.h"
 #include "ModelVS.h"
 #include "ModelPS.h"
 
@@ -141,6 +143,11 @@ HRESULT D3D11Scene::Initialize(bool warp, std::uint64_t adapterLuid) {
     hr = device_->CreateVertexShader(kTerrainGridWaterVS, sizeof(kTerrainGridWaterVS), nullptr, &terrainGridWaterVertexShader_);
     if (FAILED(hr)) return hr;
     hr = device_->CreatePixelShader(kTerrainPS, sizeof(kTerrainPS), nullptr, &terrainPixelShader_);
+    if (FAILED(hr)) return hr;
+    hr = device_->CreateVertexShader(kTerrainGridWaterAnimatedVS, sizeof(kTerrainGridWaterAnimatedVS), nullptr,
+        &terrainWaterVertexShader_);
+    if (FAILED(hr)) return hr;
+    hr = device_->CreatePixelShader(kTerrainWaterPS, sizeof(kTerrainWaterPS), nullptr, &terrainWaterPixelShader_);
     if (FAILED(hr)) return hr;
     constexpr D3D11_INPUT_ELEMENT_DESC terrainElements[]{
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
@@ -423,6 +430,58 @@ HRESULT D3D11Scene::SetEnvironment(const Environment& environment) try {
 } catch (const std::bad_alloc&) {
     return E_OUTOFMEMORY;
 }
+HRESULT D3D11Scene::SetTerrainWater(const TerrainWaterData* water) try {
+    if (!water) { terrainWater_ = {}; return S_OK; }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = water->levels.front().width; desc.Height = water->levels.front().height;
+    desc.MipLevels = static_cast<UINT>(water->levels.size()); desc.ArraySize = water->frameCount;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    std::vector<D3D11_SUBRESOURCE_DATA> initial;
+    initial.reserve(std::size_t(desc.ArraySize) * desc.MipLevels);
+    for (std::uint32_t frame = 0; frame < water->frameCount; ++frame)
+        for (std::size_t level = 0; level < water->levels.size(); ++level)
+            initial.push_back({water->Pixels(frame, level), water->levels[level].width * 4, 0});
+    TerrainWaterGpu next;
+    Ptr<ID3D11Texture2D> texture;
+    auto hr = device_->CreateTexture2D(&desc, initial.data(), &texture);
+    if (FAILED(hr)) return hr;
+    // 只有一帧时默认视图是普通 2D 贴图，着色器按数组取样，视图类型必须写明。
+    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+    view.Format = desc.Format;
+    view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    view.Texture2DArray.MipLevels = desc.MipLevels; view.Texture2DArray.ArraySize = desc.ArraySize;
+    hr = device_->CreateShaderResourceView(texture.Get(), &view, &next.frames);
+    if (SUCCEEDED(hr)) hr = Buffer(nullptr, sizeof(TerrainWaterConstants), D3D11_BIND_CONSTANT_BUFFER, &next.constants);
+    if (FAILED(hr)) return hr;
+    next.values = MakeTerrainWaterConstants(*water);
+    next.frameCount = water->frameCount;
+    terrainWater_ = std::move(next);
+    return S_OK;
+} catch (const std::bad_alloc&) {
+    return E_OUTOFMEMORY;
+}
+// 接在 DrawTerrainGrid 绑好水面几何之后：换成按水深取色、跨格平铺的着色器。
+void D3D11Scene::DrawTerrainWater() {
+    auto constants = terrainWater_.values;
+    constants.frame = static_cast<float>(terrainWater_.frame % terrainWater_.frameCount);
+    context_->UpdateSubresource(terrainWater_.constants.Get(), 0, nullptr, &constants, 0, 0);
+    auto* buffer = terrainWater_.constants.Get();
+    context_->VSSetConstantBuffers(6, 1, &buffer); context_->PSSetConstantBuffers(6, 1, &buffer);
+    auto* environment = environmentConstants_.Get();
+    context_->VSSetConstantBuffers(3, 1, &environment); context_->PSSetConstantBuffers(3, 1, &environment);
+    auto* frames = terrainWater_.frames.Get(); context_->PSSetShaderResources(7, 1, &frames);
+    auto* sampler = modelSampler_.Get(); context_->PSSetSamplers(1, 1, &sampler);
+    context_->VSSetShader(terrainWaterVertexShader_.Get(), nullptr, 0);
+    context_->PSSetShader(terrainWaterPixelShader_.Get(), nullptr, 0);
+    context_->OMSetBlendState(overlayBlend_.Get(), nullptr, 0xffffffff);
+    context_->DrawIndexed(terrainGridGpu_.waterIndexCount, 0, 0);
+    buffer = nullptr; frames = nullptr;
+    context_->VSSetConstantBuffers(6, 1, &buffer); context_->PSSetConstantBuffers(6, 1, &buffer);
+    context_->PSSetShaderResources(7, 1, &frames);
+}
 void D3D11Scene::ClearTerrainFetchState() {
     ID3D11ShaderResourceView* emptyViews[]{nullptr, nullptr, nullptr, nullptr};
     context_->VSSetShaderResources(8, 4, emptyViews);
@@ -535,11 +594,14 @@ void D3D11Scene::DrawTerrainGrid(bool translucent) {
     if (translucent) {
         if (terrainGridGpu_.waterIndexCount != 0) {
             bind(true);
-            const auto texture = terrainGridGpu_.groundTextureCount + (blightBatches_.empty() ? 0u : 1u);
-            material(texture, true, true, nullptr);
             context_->IASetIndexBuffer(terrainGridGpu_.waterIndices.Get(), DXGI_FORMAT_R32_UINT, 0);
-            // 保留原sourceTile顺序，一次draw；禁止按alphaLevel重排水面。
-            context_->DrawIndexed(terrainGridGpu_.waterIndexCount, 0, 0);
+            if (terrainWater_.frames) DrawTerrainWater();
+            else {
+                const auto texture = terrainGridGpu_.groundTextureCount + (blightBatches_.empty() ? 0u : 1u);
+                material(texture, true, true, nullptr);
+                // 保留原sourceTile顺序，一次draw；禁止按alphaLevel重排水面。
+                context_->DrawIndexed(terrainGridGpu_.waterIndexCount, 0, 0);
+            }
         }
     } else {
         bind(false);

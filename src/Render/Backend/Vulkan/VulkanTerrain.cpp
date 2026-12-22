@@ -250,6 +250,21 @@ void VulkanScene::DrawTerrainBatches(Frame& frame, VkCommandBuffer commands, boo
     }
 }
 
+// 动态水面：同一份水面几何，换成按水深取色、跨格平铺的着色器。
+void VulkanScene::DrawTerrainWater(Frame& frame, VkCommandBuffer commands) {
+    const auto pipeline = Pipeline({Vs::TerrainWater, Ps::TerrainWater, false, true, Depth::LessEqualRead});
+    if (!pipeline) return;
+    vk_.vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    auto constants = terrainWater_.values;
+    constants.frame = static_cast<float>(terrainWater_.frame % terrainWater_.frameCount);
+    const auto& grid = terrainGridGpu_;
+    Bindings bindings;
+    bindings.ground = &grid.ground; bindings.water = &grid.water; bindings.waterQuads = &grid.waterQuads;
+    bindings.gridConstants = &grid.constants;
+    bindings.waterConstants = &constants; bindings.waterFrames = &terrainWater_.frames;
+    PushBindings(frame, commands, bindings);
+    vk_.vkCmdDrawIndexed(commands, grid.waterIndexCount, 1, 0, 0, 0);
+}
 void VulkanScene::DrawTerrainGrid(Frame& frame, VkCommandBuffer commands, bool translucent) {
     auto& grid = terrainGridGpu_;
     const auto draw = [&](bool water, UINT texture, const War3RenderTerrainBlightBatchV2* uv,
@@ -284,6 +299,7 @@ void VulkanScene::DrawTerrainGrid(Frame& frame, VkCommandBuffer commands, bool t
     if (translucent) {
         if (grid.waterIndexCount != 0 && grid.waterIndices.buffer) {
             vk_.vkCmdBindIndexBuffer(commands, grid.waterIndices.buffer, 0, VK_INDEX_TYPE_UINT32);
+            if (terrainWater_.frames.view) { DrawTerrainWater(frame, commands); return; }
             const auto texture = grid.groundTextureCount + (blightBatches_.empty() ? 0u : 1u);
             // 保留原 sourceTile 顺序一次画完，不按 alphaLevel 重排。
             draw(true, texture, nullptr, grid.waterIndexCount, 0);

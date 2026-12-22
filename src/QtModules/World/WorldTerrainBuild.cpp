@@ -116,6 +116,7 @@ void Surface(WorldTerrainLoaded& loaded, WorldTerrainCache& cache, std::shared_p
     }
     if (groundChanged) {
         cache.atlases.clear(); cache.blightAtlas.reset(); cache.atlasNotes.clear();
+        cache.waterAnimation.reset(); cache.waterAnimationRead = false;
         auto atlases = LoadWorldTerrainAtlases(cache.reader->Resolver(), header, &cache.water, &cache.blightAtlas,
             &cache.waterDefinition);
         if (!atlases.Succeeded()) cache.atlasNotes << WorldDiagnosticText(atlases.diagnostics);
@@ -174,6 +175,21 @@ void Surface(WorldTerrainLoaded& loaded, WorldTerrainCache& cache, std::shared_p
                 .arg(static_cast<qulonglong>(ground.value->blightApproximationTiles));
         loaded.ground = std::make_shared<const Render::TerrainGroundMesh>(std::move(*ground.value));
         loaded.cliffs = std::move(cliffs);
+        // 渲染插件只在共享 grid 上画动态水面。
+        if (representation == Render::TerrainGroundRepresentation::SharedGrid && !cache.waterAnimationRead && cache.waterDefinition
+            && !loaded.ground->waterQuads.empty()) {
+            cache.waterAnimationRead = true;
+            auto& resolver = cache.reader->Resolver();
+            auto water = Render::LoadTerrainWaterAnimation(*cache.waterDefinition, resolver, LoadWorldWaterDepths(resolver), cache.waterTint);
+            if (water.Succeeded()) {
+                water.value->light = Render::TerrainWaterLight(cache.lighting);
+                cache.waterAnimation = std::make_shared<const Render::TerrainWaterAnimation>(std::move(*water.value));
+            } else {
+                const auto note = QObject::tr("水面动画不可用，按静止的水面显示：%1").arg(WorldDiagnosticText(water.diagnostics));
+                cache.atlasNotes << note; notes << note;
+            }
+        }
+        loaded.waterAnimation = cache.waterAnimation;
     }
     loaded.materialNote = notes.join(QLatin1Char('\n'));
 }
@@ -182,7 +198,18 @@ void Surface(WorldTerrainLoaded& loaded, WorldTerrainCache& cache, std::shared_p
 
 std::optional<WorldEnvironmentInputs> CaptureWorldEnvironment(const MapData::MapSettings* settings) {
     if (!settings) return std::nullopt;
-    return WorldEnvironmentInputs{settings->environment, (settings->flags & MapData::kMapFlagTerrainFog) != 0};
+    return WorldEnvironmentInputs{settings->environment, (settings->flags & MapData::kMapFlagTerrainFog) != 0,
+        (settings->flags & 0x10000u) != 0}; // 0x10000：使用自定义水面颜色
+}
+
+std::array<std::uint8_t, 4> WorldWaterTint(const WorldEnvironmentInputs& inputs) {
+    if (!inputs.customWaterColor) return {255, 255, 255, 255};
+    const auto& color = inputs.settings.waterColor;
+    return {color.red, color.green, color.blue, color.alpha};
+}
+
+bool SameWorldWaterColor(const WorldEnvironmentInputs& left, const WorldEnvironmentInputs& right) {
+    return WorldWaterTint(left) == WorldWaterTint(right);
 }
 
 bool SameWorldLighting(const WorldEnvironmentInputs& left, const WorldEnvironmentInputs& right) {
@@ -313,6 +340,7 @@ Result<WorldTerrainLoaded> LoadWorldTerrain(std::span<const std::byte> bytes, co
         if (auto names = LoadWorldTerrainNames(resolver, loaded.terrain->header); names.Succeeded())
             created->names = std::move(*names.value);
         created->deepWaterLevel = LoadWorldDeepWaterLevel(resolver);
+        if (environmentInputs) created->waterTint = WorldWaterTint(*environmentInputs);
         created->flyerRules = LoadWorldFlyerMapRules(resolver);
         Surface(loaded, *created, nullptr, nullptr, blightPolicy, representation, unlitGround);
         if (const auto current = created->reader->VerifyCurrentSource(); !current.Succeeded())

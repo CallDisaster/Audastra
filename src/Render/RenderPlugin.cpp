@@ -26,6 +26,7 @@
 #include "War3MapCore/RenderPluginSkyLight.h"
 #include "War3MapCore/RenderPluginTerrainLight.h"
 #include "War3MapCore/RenderPluginPointLights.h"
+#include "War3MapCore/RenderPluginTerrainWater.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -75,6 +76,12 @@ template<class Scene> concept SkyLightScene = requires(Scene& scene, const War3R
     scene.SetSkyLight(light);
 };
 constexpr bool kSkyLight = SkyLightScene<RenderScene>;
+// 动态水面（RenderPluginTerrainWater.h）：实现了 SetTerrainWater 的后端报能力。
+template<class Scene> concept TerrainWaterScene = requires(Scene& scene, const War3Map::Render::TerrainWaterData* water) {
+    { scene.SetTerrainWater(water) } -> std::same_as<HRESULT>;
+    scene.SetTerrainWaterFrame(std::uint32_t{});
+};
+constexpr bool kTerrainWater = TerrainWaterScene<RenderScene>;
 // 点光（RenderPluginPointLights.h）只有实现了 SetPointLights 的后端（Vulkan）报能力并画。
 template<class Scene> concept PointLightScene = requires(Scene& scene, const War3RenderPointLightsV2* lights) {
     scene.SetPointLights(lights, std::uint64_t{});
@@ -174,6 +181,8 @@ struct FrameState {
     std::uint64_t sunShadowsRevision = 0;
     std::optional<War3RenderTerrainLightV2> terrainLight; // 空 = 格式 2 地表用 setEnvironment 的光
     std::optional<War3RenderSkyLightV2> skyLight;         // 空 = 天空层用 setEnvironment 的光
+    std::shared_ptr<const War3Map::Render::TerrainWaterData> terrainWater; // 空 = 水面用地表帧里的静态图集
+    std::uint32_t terrainWaterFrame = 0;
     // 点光灯表（空 = 没有点光）与其序号（每次接受加一，含清空；0 = 从未设置）。
     std::optional<War3RenderPointLightsV2> pointLights;
     std::uint64_t pointLightsRevision = 0;
@@ -210,6 +219,13 @@ template<class Scene> void ApplyTerrainLight(Scene& scene, const FrameState& sta
 }
 template<class Scene> void ApplySkyLight(Scene& scene, const FrameState& state) {
     if constexpr (SkyLightScene<Scene>) scene.SetSkyLight(state.skyLight ? &*state.skyLight : nullptr);
+}
+template<class Scene> void ApplyTerrainWaterFrame(Scene& scene, const FrameState& state) {
+    if constexpr (TerrainWaterScene<Scene>) scene.SetTerrainWaterFrame(state.terrainWaterFrame);
+}
+template<class Scene> HRESULT UploadTerrainWater(Scene& scene, const FrameState& state) {
+    if constexpr (TerrainWaterScene<Scene>) return scene.SetTerrainWater(state.terrainWater.get());
+    else return S_OK;
 }
 template<class Scene> void ApplyPointLights(Scene& scene, const FrameState& state) {
     if constexpr (PointLightScene<Scene>)
@@ -460,6 +476,8 @@ struct Renderer {
             std::shared_ptr<const ParticleFrameData> attemptedParticleFrame;
             std::shared_ptr<const Environment> environment; // 设备初始化已写入默认环境
             HRESULT environmentError = S_OK;
+            std::shared_ptr<const War3Map::Render::TerrainWaterData> terrainWater;
+            HRESULT terrainWaterError = S_OK;
             HRESULT overlayError = S_OK;
             std::shared_ptr<const std::vector<War3RenderModelInstanceV2>> instances;
             std::shared_ptr<const std::vector<War3RenderVertexV2>> overlay = std::make_shared<std::vector<War3RenderVertexV2>>();
@@ -578,6 +596,10 @@ struct Renderer {
                     environmentError = scene.SetEnvironment(*next.environment);
                     environment = next.environment;
                 }
+                if (SUCCEEDED(hr) && terrainWater != next.terrainWater) {
+                    terrainWaterError = UploadTerrainWater(scene, next); // 失败时保留上一份水面，状态行给出原因
+                    terrainWater = next.terrainWater;
+                }
                 std::shared_ptr<const RosterCandidate> installedRoster;
                 if (SUCCEEDED(hr) && next.roster) {
                     const auto roster = next.roster;
@@ -651,6 +673,7 @@ struct Renderer {
                     ApplySunShadows(scene, next);
                     ApplyTerrainLight(scene, next);
                     ApplySkyLight(scene, next);
+                    ApplyTerrainWaterFrame(scene, next);
                     ApplyPointLights(scene, next);
                     hr = DrawScene(scene, next.camera, capture ? &captured : nullptr, closing, viewProjection, &drawTimings, deferCapture);
                 }
@@ -705,6 +728,7 @@ struct Renderer {
                         : FAILED(modelError) ? static_cast<std::int32_t>(modelError)
                         : FAILED(visibilityError) ? static_cast<std::int32_t>(visibilityError)
                         : FAILED(environmentError) ? static_cast<std::int32_t>(environmentError)
+                        : FAILED(terrainWaterError) ? static_cast<std::int32_t>(terrainWaterError)
                         : static_cast<std::int32_t>(overlayError);
                     for (const auto& layer : layerStatuses)
                         if (!metrics.result && layer.result < 0) metrics.result = layer.result;
@@ -750,6 +774,9 @@ struct Renderer {
                     else if (FAILED(environmentError)) std::snprintf(status.message, sizeof(status.message),
                         "Environment upload failed: 0x%08lX; previous environment retained",
                         static_cast<unsigned long>(environmentError));
+                    else if (FAILED(terrainWaterError)) std::snprintf(status.message, sizeof(status.message),
+                        "Terrain water upload failed: 0x%08lX; previous water retained",
+                        static_cast<unsigned long>(terrainWaterError));
                     else std::snprintf(status.message, sizeof(status.message), "%s / %s%s",
                         warp ? War3Map::Render::kRenderStatusD3D11Warp : kHardwareStatus,
                         next.mesh->terrain ? "terrain base layer" : "height colors",
@@ -846,7 +873,8 @@ std::int32_t WAR3_RENDER_CALL GetViewportLightingCapabilities(War3RendererHandle
         | (kSunShadows ? WAR3_RENDER_VIEWPORT_CAP_SUN_SHADOWS : 0u)
         | (kTerrainLight ? WAR3_RENDER_VIEWPORT_CAP_TERRAIN_LIGHT : 0u)
         | (kPointLights ? WAR3_RENDER_VIEWPORT_CAP_POINT_LIGHTS : 0u)
-        | (kSkyLight ? WAR3_RENDER_VIEWPORT_CAP_SKY_LIGHT : 0u);
+        | (kSkyLight ? WAR3_RENDER_VIEWPORT_CAP_SKY_LIGHT : 0u)
+        | (kTerrainWater ? WAR3_RENDER_VIEWPORT_CAP_TERRAIN_WATER : 0u);
     return 0;
 }
 // 太阳阴影设置的范围见 RenderPluginSunShadows.h；enabled=0 时其余字段不读。
@@ -2277,6 +2305,70 @@ std::int32_t WAR3_RENDER_CALL SetSkyLight(War3RendererHandle renderer, const War
     if (!ValidLight(*light)) return kInvalid;
     return Update(renderer, [value = *light](auto& state) { state.skyLight = value; });
 }
+// 动态水面的范围与贴图布局见 RenderPluginTerrainWater.h；通过后一次深拷贝。
+bool ValidTerrainWater(const War3RenderTerrainWaterV2& w, std::size_t& frameBytes) noexcept {
+    if (w.structSize != sizeof(w) || (w.flags & ~WAR3_RENDER_TERRAIN_WATER_LIT) || w.reserved || !w.frames
+        || w.cells == 0 || w.cells > WAR3_RENDER_TERRAIN_WATER_MAX_CELLS
+        || w.frameCount == 0 || w.frameCount > WAR3_RENDER_TERRAIN_WATER_MAX_FRAMES
+        || w.mipCount == 0 || w.mipCount > WAR3_RENDER_TERRAIN_WATER_MAX_MIPS
+        || !Finite(&w.minDepth, 1, -1.0e6f, 1.0e6f) || !Finite(&w.maxDepth, 1, -1.0e6f, 1.0e6f)
+        || !(w.minDepth < w.maxDepth)) return false;
+    std::uint64_t total = 0;
+    for (std::uint32_t frame = 0; frame < w.frameCount; ++frame) {
+        std::uint32_t width = w.frames[0].width, height = w.frames[0].height;
+        if (!width || !height || width > WAR3_RENDER_TERRAIN_WATER_MAX_DIMENSION
+            || height > WAR3_RENDER_TERRAIN_WATER_MAX_DIMENSION) return false;
+        for (std::uint32_t level = 0; level < w.mipCount; ++level) {
+            const auto& mip = w.frames[std::size_t(frame) * w.mipCount + level];
+            const auto bytes = std::uint64_t(width) * height * 4;
+            if (mip.structSize != sizeof(mip) || mip.width != width || mip.height != height || mip.rgbaByteCount != bytes
+                || !mip.rgba || (level + 1 < w.mipCount && width == 1 && height == 1)) return false;
+            total += bytes;
+            width = std::max(1u, width / 2); height = std::max(1u, height / 2);
+        }
+        if (total > WAR3_RENDER_TERRAIN_WATER_MAX_RGBA_BYTES) return false;
+    }
+    frameBytes = static_cast<std::size_t>(total / w.frameCount);
+    return true;
+}
+std::int32_t WAR3_RENDER_CALL SetTerrainWater(War3RendererHandle renderer, const War3RenderTerrainWaterV2* input) noexcept {
+    if (!kTerrainWater || !renderer) return kInvalid;
+    if (!input) return Update(renderer, [](auto& state) { state.terrainWater.reset(); state.terrainWaterFrame = 0; });
+    std::size_t frameBytes = 0;
+    if (!ValidTerrainWater(*input, frameBytes)) return kInvalid;
+    try {
+        auto water = std::make_shared<War3Map::Render::TerrainWaterData>();
+        water->flags = input->flags; water->cells = input->cells; water->frameCount = input->frameCount;
+        water->minDepth = input->minDepth; water->maxDepth = input->maxDepth;
+        static_assert(sizeof(water->ramp) == sizeof(input->ramp));
+        std::memcpy(water->ramp.data(), input->ramp, sizeof(input->ramp));
+        water->frameBytes = frameBytes;
+        water->rgba.reserve(frameBytes * input->frameCount);
+        for (std::uint32_t index = 0; index < input->frameCount * input->mipCount; ++index) {
+            const auto& mip = input->frames[index];
+            if (index < input->mipCount) water->levels.push_back({mip.width, mip.height, water->rgba.size()});
+            const auto* bytes = static_cast<const std::uint8_t*>(mip.rgba);
+            water->rgba.insert(water->rgba.end(), bytes, bytes + static_cast<std::size_t>(mip.rgbaByteCount));
+        }
+        std::shared_ptr<const War3Map::Render::TerrainWaterData> published = std::move(water);
+        return Update(renderer, [&published](auto& state) { state.terrainWater = std::move(published); state.terrainWaterFrame = 0; });
+    } catch (...) { return static_cast<std::int32_t>(E_OUTOFMEMORY); }
+}
+std::int32_t WAR3_RENDER_CALL SetTerrainWaterFrame(War3RendererHandle handle, std::uint32_t frame) noexcept {
+    if (!kTerrainWater || !handle) return kInvalid;
+    try {
+        auto& renderer = *static_cast<Renderer*>(handle);
+        {
+            std::lock_guard lock(renderer.mutex);
+            auto& state = renderer.state;
+            if (!state.terrainWater || frame >= state.terrainWater->frameCount) return kInvalid;
+            if (state.terrainWaterFrame == frame) return 0;
+            state.terrainWaterFrame = frame; ++state.request;
+        }
+        renderer.changed.notify_all();
+        return 0;
+    } catch (...) { return static_cast<std::int32_t>(E_FAIL); }
+}
 std::int32_t WAR3_RENDER_CALL UpdateModelInstances(War3RendererHandle handle, const War3RenderModelInstanceV2* input,
     std::uint32_t count) noexcept {
     if (!handle || (count && !input)
@@ -2621,7 +2713,7 @@ const War3RenderPluginApiV2 api{sizeof(War3RenderPluginApiV2), WAR3_RENDER_PLUGI
     &GetTerrainBlightCapabilities, &SubmitTerrainBlightFrame,
     &GetTerrainGridCapabilities, &SubmitTerrainGridFrame, &GetTerrainGridCaptureFacts,
     &GetViewportLightingCapabilities, &SetCameraProjection, &SetSunShadows, &GetSunShadowStatus, &SetTerrainLight,
-    &SetPointLights, &GetPointLightStatus, &SetSkyLight};
+    &SetPointLights, &GetPointLightStatus, &SetSkyLight, &SetTerrainWater, &SetTerrainWaterFrame};
 }
 extern "C" WAR3_RENDER_EXPORT const War3RenderPluginApiV2* WAR3_RENDER_CALL
 War3MapEditor_GetRenderPluginApiV2(std::uint32_t version) { return version == WAR3_RENDER_PLUGIN_API_V2 ? &api : nullptr; }

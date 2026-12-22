@@ -259,6 +259,14 @@ std::optional<float> LoadWorldDeepWaterLevel(Resources::ResourceResolver& resolv
     return MiscDataNumber(resolver, "water", "deeplevelpathing");
 }
 
+Render::TerrainWaterDepths LoadWorldWaterDepths(Resources::ResourceResolver& resolver) {
+    Render::TerrainWaterDepths depths;
+    if (const auto value = MiscDataNumber(resolver, "water", "mindepth")) depths.minimum = *value;
+    if (const auto value = MiscDataNumber(resolver, "water", "deeplevel")) depths.deep = *value;
+    if (const auto value = MiscDataNumber(resolver, "water", "maxdepth")) depths.maximum = *value;
+    return depths;
+}
+
 std::optional<MapData::FlyerMapRules> LoadWorldFlyerMapRules(Resources::ResourceResolver& resolver) {
     const auto radius = MiscDataNumber(resolver, "flyermap", "maximizeradius"), levels = MiscDataNumber(resolver, "flyermap", "smoothlevels");
     if (!radius || !levels || *radius > 256 || *levels > 8) return std::nullopt;

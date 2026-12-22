@@ -99,6 +99,9 @@ public:
         if (light) terrainLight_ = *light; else terrainLight_.reset();
         SetTerrainLightConstants(environment_, light);
     }
+    // 动态水面（RenderPluginTerrainWater.h）：空 = 回到地表帧里的静态图集。建不出资源时返回错误并保留上一份。
+    HRESULT SetTerrainWater(const TerrainWaterData* water);
+    void SetTerrainWaterFrame(std::uint32_t frame) noexcept { terrainWater_.frame = frame; } // 每帧画前由插件交来
     // 天空层的光（RenderPluginSkyLight.h）：空 = 用 setEnvironment 的模型光。每帧画前由插件交来。
     void SetSkyLight(const War3RenderSkyLightV2* light) noexcept {
         if (light) skyLight_ = *light; else skyLight_.reset();
@@ -152,8 +155,8 @@ private:
     };
     // 一组固定管线状态；对应 D3D11 的着色器、输入布局、混合与深度状态组合。
     enum class Vs : std::uint8_t { Main, Terrain, TerrainGrid, TerrainGridWater, Model, Skin, Particle,
-        TerrainGridUnlit, TerrainUnlit };
-    enum class Ps : std::uint8_t { Main, Terrain, Model, Particle };
+        TerrainGridUnlit, TerrainUnlit, TerrainWater };
+    enum class Ps : std::uint8_t { Main, Terrain, Model, Particle, TerrainWater };
     enum class Depth : std::uint8_t { DefaultLess, LessEqualWrite, LessEqualRead, Off };
     struct PipelineKey {
         Vs vs; Ps ps; bool lines; bool blend; Depth depth;
@@ -171,6 +174,8 @@ private:
         const Image* terrainTexture = nullptr;
         const Buffer* ground = nullptr, *baseQuads = nullptr, *water = nullptr, *waterQuads = nullptr;
         const Buffer* gridConstants = nullptr;
+        const TerrainWaterConstants* waterConstants = nullptr; // 动态水面才写 b6 与 t7；别的着色器不引用这两个绑定
+        const Image* waterFrames = nullptr;
     };
     struct Frame {
         VkCommandPool pool = VK_NULL_HANDLE;
@@ -225,8 +230,9 @@ private:
     HRESULT CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, Buffer& output);
     HRESULT CreateDeviceBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage, Buffer& output);
     HRESULT CreateImage(std::uint32_t width, std::uint32_t height, std::uint32_t mips, VkFormat format,
-        VkImageUsageFlags usage, Image& output);
+        VkImageUsageFlags usage, Image& output, std::uint32_t arrayLayers = 0); // 0 = 普通 2D；其余建 2D 数组视图
     HRESULT CreateTexture(const TextureRgba& source, bool exactMips, Image& output);
+    HRESULT CreateTerrainWaterTexture(const TerrainWaterData& water, Image& output); // 须在上传批次内调用
     HRESULT CreateR8Texture(const std::uint8_t* pixels, std::uint32_t width, std::uint32_t height, Image& output);
     void Destroy(Buffer& buffer) noexcept;
     void Destroy(Image& image) noexcept;
@@ -282,7 +288,7 @@ private:
     VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout modelSetLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout modelPipelineLayout_ = VK_NULL_HANDLE;
-    std::array<VkShaderModule, 13> shaders_{};
+    std::array<VkShaderModule, 15> shaders_{};
     std::map<std::uint32_t, VkPipeline> pipelines_;
     VkSampler terrainSampler_ = VK_NULL_HANDLE, shadowSampler_ = VK_NULL_HANDLE, particleSampler_ = VK_NULL_HANDLE;
     std::array<VkSampler, 4> modelSamplers_{};
@@ -323,6 +329,13 @@ private:
     std::vector<War3RenderTerrainBlightBatchV2> blightBatches_;
     std::uint32_t blightFirstBatch_ = 0;
     TerrainGridGpu terrainGridGpu_;
+    // 动态水面：独立于地表帧，重交地表不重传贴图。
+    struct TerrainWaterGpu {
+        Image frames;
+        TerrainWaterConstants values;
+        std::uint32_t frameCount = 0, frame = 0;
+    } terrainWater_;
+    void DrawTerrainWater(Frame& frame, VkCommandBuffer commands);
     War3RenderTerrainGridCaptureFactsV2 terrainGridFacts_{};
     UINT indexCount_ = 0;
     bool terrain_ = false;
