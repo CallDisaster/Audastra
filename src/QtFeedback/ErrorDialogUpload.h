@@ -38,6 +38,8 @@ struct ErrorDialogContent {
 // 从弹窗内容和本次运行日志尾部起草一份用户报告；路径、地图名等在 Core 起草时统一脱敏。
 [[nodiscard]] Feedback::DraftInput ErrorDialogDraft(const ErrorDialogContent& content,
     const Feedback::ApplicationInfo& application, const QString& recentLogs);
+// 同一次运行内去重键：先用 Core 脱敏剥离临时目录等本机路径，并归一括号内波动耗时，避免反复重试同一保存/测试错误重复上报。
+[[nodiscard]] QByteArray ErrorDialogDedupeKey(const ErrorDialogContent& content);
 // 文本里出现的错误码（如 MAP_RANDOM_PLACEMENT_UNSUPPORTED），按出现顺序去重，最多 4 个。
 [[nodiscard]] QStringList ErrorCodesIn(const QString& text);
 // 本次运行日志的尾部：最多 maxBytes 字节，从完整的一行开始。日志未开启时为空。

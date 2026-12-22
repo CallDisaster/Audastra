@@ -65,6 +65,7 @@ private slots:
     void ErrorCodesAreOrderedUniqueAndBounded();
     void DraftIsPlainBoundedAndPassesCoreCleaning();
     void CheckedDialogUploadsOnceOnConfirm();
+    void DuplicateSaveErrorsWithDifferentTempPathsAndDurationsUploadOnce();
     void UncheckingTurnsConsentOffWithoutUploading();
     void CheckingAgainTurnsConsentOnAndUploads();
     void UnavailableOrOptedOutDialogsStayUntouched();
@@ -160,6 +161,53 @@ void ErrorDialogUploadTests::CheckedDialogUploadsOnceOnConfirm() {
     QCOMPARE(host.uploads.front().errorCode, std::string("REPACK_SCRIPT_REJECTED"));
     QCOMPARE(host.uploads.front().application.graphicsAdapter, std::string("Original GPU"));
     QVERIFY(host.consentWrites.isEmpty());
+    qApp->removeEventFilter(&filter);
+}
+
+void ErrorDialogUploadTests::DuplicateSaveErrorsWithDifferentTempPathsAndDurationsUploadOnce() {
+    const ErrorDialogContent first{
+        QStringLiteral("地图测试未启动"),
+        QStringLiteral("测试副本保存失败：\n"
+                       "PP_INCLUDE_NOT_FOUND · war3map.j:19: 找不到包含文件：Sample/Header.h\n"
+                       "REPACK_SCRIPT_REJECTED · 游戏脚本重建失败（0.1 秒）：PP_INCLUDE_NOT_FOUND：war3map.j:19: "
+                       "找不到包含文件：Sample/Header.h；已中止保存，各阶段文件在 C:\\Temp\\audastra-stage-001"),
+        QStringLiteral("位置：D:\\Tools\\SampleA")};
+    const ErrorDialogContent retry{
+        QStringLiteral("地图测试未启动"),
+        QStringLiteral("测试副本保存失败：\n"
+                       "PP_INCLUDE_NOT_FOUND · war3map.j:19: 找不到包含文件：Sample/Header.h\n"
+                       "REPACK_SCRIPT_REJECTED · 游戏脚本重建失败（0.0 秒）：PP_INCLUDE_NOT_FOUND：war3map.j:19: "
+                       "找不到包含文件：Sample/Header.h；已中止保存，各阶段文件在 C:\\Temp\\audastra-stage-002"),
+        QStringLiteral("位置：D:\\Tools\\SampleB")};
+    const ErrorDialogContent differentLine{
+        QStringLiteral("地图测试未启动"),
+        QStringLiteral("测试副本保存失败：\n"
+                       "PP_INCLUDE_NOT_FOUND · war3map.j:24: 找不到包含文件：Sample/Header.h\n"
+                       "REPACK_SCRIPT_REJECTED · 游戏脚本重建失败（0.0 秒）：PP_INCLUDE_NOT_FOUND：war3map.j:24: "
+                       "找不到包含文件：Sample/Header.h；已中止保存，各阶段文件在 C:\\Temp\\audastra-stage-003"),
+        QStringLiteral("位置：D:\\Tools\\SampleB")};
+    const ErrorDialogContent exitOne{
+        QStringLiteral("地图测试已退出"), QStringLiteral("游戏测试进程已退出（代码=1）。"), {}};
+    const ErrorDialogContent exitNegOne{
+        QStringLiteral("地图测试已退出"), QStringLiteral("游戏测试进程已退出（代码=4294967295）。"), {}};
+
+    QCOMPARE(ErrorDialogDedupeKey(first), ErrorDialogDedupeKey(retry));
+    QVERIFY(ErrorDialogDedupeKey(first) != ErrorDialogDedupeKey(differentLine));
+    QVERIFY(ErrorDialogDedupeKey(exitOne) != ErrorDialogDedupeKey(exitNegOne));
+
+    Host host;
+    ErrorDialogUploadFilter filter(host.Make());
+    qApp->installEventFilter(&filter);
+    for (const auto& entry : {first, retry, differentLine}) {
+        QMessageBox box(QMessageBox::Warning, entry.title, entry.text, QMessageBox::Ok);
+        box.setDetailedText(entry.details);
+        auto* check = Shown(box);
+        QVERIFY(check && check->isChecked());
+        box.button(QMessageBox::Ok)->click();
+        QCoreApplication::processEvents();
+    }
+    // 仅临时路径和波动耗时不同的重试不重复上传；行号变化后的新报错照常上传。
+    QCOMPARE(host.uploads.size(), 2);
     qApp->removeEventFilter(&filter);
 }
 

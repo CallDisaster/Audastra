@@ -1,5 +1,6 @@
 #include "ErrorDialogUpload.h"
 
+#include "War3MapCore/Feedback/Privacy.h"
 #include "War3MapCore/Feedback/RunLog.h"
 
 #include <QAbstractButton>
@@ -48,6 +49,21 @@ QString PlainText(const QString& text) {
     return Qt::mightBeRichText(text) ? QTextDocumentFragment::fromHtml(text).toPlainText() : text;
 }
 
+// 规范化单段弹窗文本供同运行去重：先走 Core 脱敏去除每次新建的临时阶段目录、备份路径等，
+// 再把括号里的波动耗时（如“（0.1 秒）”“(120 ms)”）折成固定占位，保留行号、错误码和退出码。
+QString NormalizeForDedupe(const QString& text, qsizetype maxBytes) {
+    auto bounded = Bounded(PlainText(text), maxBytes);
+    if (const auto cleaned = Feedback::CleanPrivateText(bounded); cleaned.Succeeded() && cleaned.value)
+        bounded = std::move(cleaned.value->text);
+    auto normalized = QString::fromStdString(bounded);
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    static const QRegularExpression elapsed(
+        QStringLiteral(R"(([（(]\s*(?:耗时\s*)?)\d+(?:\.\d+)?\s*(?:毫秒|秒|ms|s)(\s*[）)]))"));
+    normalized.replace(elapsed, QStringLiteral("\\1<耗时>\\2"));
+    return normalized;
+}
+
 } // namespace
 
 bool QualifiesForErrorUpload(const QMessageBox& box) {
@@ -87,6 +103,13 @@ Feedback::DraftInput ErrorDialogDraft(const ErrorDialogContent& content, const F
     input.recentLogs = Bounded(recentLogs, 192 * 1024, true);
     input.includeLogs = !input.recentLogs.empty();
     return input;
+}
+
+QByteArray ErrorDialogDedupeKey(const ErrorDialogContent& content) {
+    const auto normalized = NormalizeForDedupe(content.title, 512) + QChar(0)
+        + NormalizeForDedupe(content.text, 24 * 1024) + QChar(0)
+        + NormalizeForDedupe(content.details, 24 * 1024);
+    return QCryptographicHash::hash(normalized.toUtf8(), QCryptographicHash::Sha256);
 }
 
 QString EvidenceRoleName(const QString& role) {
@@ -161,8 +184,7 @@ void ErrorDialogUploadFilter::Attach(QMessageBox* box) {
         if (wanted != current && (!host_.setConsent || !host_.setConsent(wanted))) return;
         if (!wanted || !host_.upload || uploaded_.size() >= kMaxUploadsPerRun) return;
         const ErrorDialogContent content{box->windowTitle(), box->text(), box->detailedText()};
-        const auto key = QCryptographicHash::hash((content.title + QChar(0) + content.text + QChar(0) + content.details).toUtf8(),
-            QCryptographicHash::Sha256);
+        const auto key = ErrorDialogDedupeKey(content);
         if (uploaded_.contains(key)) return;
         uploaded_.insert(key);
         const auto application = host_.application ? host_.application() : Feedback::ApplicationInfo{};
