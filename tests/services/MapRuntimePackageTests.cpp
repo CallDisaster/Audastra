@@ -7,6 +7,7 @@
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/Services/MapSaveService.h"
 #include "War3MapCore/Script/MapRuntimeBoot.h"
+#include "War3MapCore/Script/ScriptToolchainLayout.h"
 #include "../../src/Services/MapRuntimeSave.h"
 #include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/Resources/ImportTable.h"
@@ -203,6 +204,8 @@ void LegacyCompatibility() {
     write(tool / "compiler/include/WaveForce.i", Bytes("// original forced input\n"));
     for (const auto* file : {"common.j", "blizzard.j"})
         write(tool / "compiler/jass/24" / file, Bytes("// original base script\n"));
+    for (const auto header : Script::kGeneratedScriptHeaders)
+        write(tool / "compiler/include" / header, Bytes("// original generated header\n"));
     const auto catalog = Trigger::UiCatalog::Load(ui);
     Require(catalog.Succeeded(), "load original modern catalog");
     const MapRuntimeSettings lockedOld{MapRuntimeMode::Enabled, old->Identity()};

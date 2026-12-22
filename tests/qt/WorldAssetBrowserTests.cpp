@@ -31,6 +31,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <stdexcept>
 
 using namespace War3Map;
 using namespace War3Map::Modules;
@@ -617,6 +618,24 @@ void WorldAssetBrowserTests::DestructablesLandOnTheGameGrid() {
     QCOMPARE(NearestPlacementPoint(requests[3], {13, 57}, ground), (std::array<float, 2>{13, 57}));
     QCOMPARE(NearestPlacementPoint(requests[4], {13, 57}, ground), (std::array<float, 2>{13, 57}));
     objects.Load(requests, resolver); QCOMPARE(reads, 3); QVERIFY(!objects.Update(requests)); QVERIFY(!objects.Incomplete());
+
+    // 来源打不开（被别的程序占用或改动）或读到一半出错：缺的仍然缺，但只读一次。
+    for (const bool throws : {false, true}) {
+        WorldGroundObjects blocked; int opened = 0; bool loaded = true;
+        (void)blocked.Update(requests); QVERIFY(blocked.Incomplete());
+        for (int round = 0; round == 0 || blocked.ReadAgain(loaded); ++round) {
+            QVERIFY(round < 3);
+            loaded = blocked.TryLoad(requests, [&]() -> const Resources::ResourceResolver* {
+                ++opened;
+                if (throws) throw std::runtime_error("source changed");
+                return nullptr;
+            });
+            (void)blocked.Update(requests);
+        }
+        QCOMPARE(opened, 1); QVERIFY(!loaded); QVERIFY(blocked.Incomplete());
+        // 之后来源恢复，下一次补读照常完成。
+        QVERIFY(blocked.TryLoad(requests, [&] { return &resolver; })); (void)blocked.Update(requests); QVERIFY(!blocked.Incomplete());
+    }
 }
 void WorldAssetBrowserTests::DoodadsKeepStoredHeightAndScaleWithoutSurfaceMaterials() {
     // 装饰物与可破坏物按摆放文件里的 z 与缩放画（游戏同样如此），不像单位那样贴地；地图没有 WarVK 材质表时也一样。

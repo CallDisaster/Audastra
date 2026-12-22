@@ -228,6 +228,25 @@ Result<Script::ScriptProfileIncludeAccess> ParseScriptIncludeAccessDeclaration(
     return Output::Success(std::move(normalized.value->front()));
 }
 
+// 生成的脚本一定要用、而工具目录里没有的包含文件。包含目录之外，也认各函数库的 jass 目录（保存时同样会找）。
+static std::vector<std::string_view> MissingGeneratedHeaders(const Script::ScriptToolchainLayout& layout, const std::filesystem::path& uiRoot) {
+    auto directories = layout.systemIncludes;
+    std::error_code error;
+    for (const auto& ui : {layout.root / L"ui", uiRoot.empty() ? std::filesystem::path{} : Trigger::UiCatalog::ResolveUiRoot(uiRoot)}) {
+        if (ui.empty()) continue;
+        for (std::filesystem::directory_iterator at(ui, std::filesystem::directory_options::skip_permission_denied, error), end;
+             !error && at != end; at.increment(error))
+            directories.push_back(at->path() / L"jass");
+    }
+    std::vector<std::string_view> missing;
+    for (const auto header : Script::kGeneratedScriptHeaders)
+        if (std::none_of(directories.begin(), directories.end(), [&](const auto& directory) {
+                std::error_code unreadable;
+                return std::filesystem::is_regular_file(directory / std::filesystem::path(header), unreadable);
+            })) missing.push_back(header);
+    return missing;
+}
+
 ScriptRebuildCapability QueryScriptRebuildCapability(
     const std::filesystem::path& toolRoot, const std::filesystem::path& uiRoot) {
     ScriptRebuildCapability capability;
@@ -271,6 +290,18 @@ ScriptRebuildCapability QueryScriptRebuildCapability(
             unsupported ? "旧版 YDWE 工具链尚未支持，无法重建脚本。" : missingMessage,
             OriginSpan{unsupportedUi ? uiRoot : toolRoot, 0, 0, {}}});
         return capability;
+    }
+    if (resolved.value->kind == Script::ScriptToolchainLayoutKind::Modern) {
+        if (const auto headers = MissingGeneratedHeaders(*resolved.value, uiRoot); !headers.empty()) {
+            std::string names;
+            for (const auto header : headers) names += (names.empty() ? "" : "、") + std::string(header);
+            capability.state = ScriptRebuildCapabilityState::Missing;
+            capability.diagnostics.insert(capability.diagnostics.begin(), {DiagnosticSeverity::Error, "ScriptSave.Prepare", "SCRIPT_TOOLCHAIN_MISSING",
+                "YDWE / KKWE 工具目录不完整，compiler\\include 里缺少每张地图的脚本都要用到的文件：" + names
+                    + "。请在“设置 → YDWE / 触发器定义目录…”中选择完整的 YDWE / KKWE 安装目录。",
+                OriginSpan{resolved.value->systemIncludes.front(), 0, 0, {}}});
+            return capability;
+        }
     }
     capability.state = ScriptRebuildCapabilityState::Ready;
     capability.layout = std::move(resolved.value);

@@ -1,6 +1,7 @@
 #include "MapSections.h"
 
 #include "ScriptNames.h"
+#include "War3MapCore/Script/ScriptToolchainLayout.h"
 #include "War3MapCore/Trigger/TriggerTypes.h"
 
 #include <cstdio>
@@ -97,6 +98,8 @@ bool MentionsStorage(const Trigger::TriggerDocument& document) {
     return false;
 }
 
+static std::string IncludeLine(std::string_view header) { return "#include <" + std::string(header) + ">"; }
+
 std::size_t WriteGlobals(MapContext& context, const std::vector<std::string>& triggerVariables) {
     auto& out = context.out;
     const auto& catalog = *context.in.catalog;
@@ -105,7 +108,7 @@ std::size_t WriteGlobals(MapContext& context, const std::vector<std::string>& tr
     out.Line("#define USE_BJ_ANTI_LEAK");
     // YDWE 每次保存改写 YDTrigger/Import.h：没有用到存储时定义 DISABLE_SAVE_LOAD_SYSTEM。这里由生成器直接决定。
     const std::size_t storageSwitch = out.Size();
-    out.Line("#include <YDTrigger/YDTrigger.h>");
+    out.Line(IncludeLine(kGeneratedScriptHeaders[0]));
     out.Line("globals");
     out.Begin();
     out.Line("// User-defined");
@@ -148,9 +151,9 @@ std::size_t WriteGlobals(MapContext& context, const std::vector<std::string>& tr
         }
     }
     out.End();
-    out.Line("#include <YDTrigger/Globals.h>");
+    out.Line(IncludeLine(kGeneratedScriptHeaders[1]));
     out.Line("endglobals");
-    out.Line("#include <YDTrigger/Function.h>");
+    out.Line(IncludeLine(kGeneratedScriptHeaders[2]));
     out.Line("");
     return storageSwitch;
 }

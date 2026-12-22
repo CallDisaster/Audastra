@@ -1423,21 +1423,25 @@ void WorldModule::LoadGroundObjects(std::span<const Render::ModelInstanceRequest
     auto objects = std::make_shared<WorldGroundObjects>(groundObjects_);
     std::vector<Render::ModelInstanceRequest> pending;
     std::copy_if(requests.begin(), requests.end(), std::back_inserter(pending), [](const auto& request) { return request.groundObject != nullptr; });
-    auto* worker = QThread::create([objects, pending = std::move(pending), sources = std::move(*sources.value), verified = VerifiedTerrainReader()] {
-        try {
-            const auto reader = OpenWorldResourceReader(sources, verified.get());
-            if (reader.Succeeded()) objects->Load(pending, (*reader.value)->Resolver());
-        } catch (const std::exception&) {} // 读不到就保持按地面显示
+    auto loaded = std::make_shared<bool>(false);
+    auto* worker = QThread::create([objects, loaded, pending = std::move(pending), sources = std::move(*sources.value), verified = VerifiedTerrainReader()] {
+        std::unique_ptr<WorldResourceReader> reader;
+        *loaded = objects->TryLoad(pending, [&]() -> const Resources::ResourceResolver* {
+            auto opened = OpenWorldResourceReader(sources, verified.get());
+            if (!opened.Succeeded()) return nullptr;
+            reader = std::move(*opened.value);
+            return &reader->Resolver();
+        });
     });
     groundObjectsWorker_ = worker;
-    connect(worker, &QThread::finished, this, [this, objects, serial = groundObjectsSerial_] {
+    connect(worker, &QThread::finished, this, [this, objects, loaded, serial = groundObjectsSerial_] {
         groundObjectsWorker_ = nullptr;
         if (!page_ || serial != groundObjectsSerial_ || modelWorker_) return;
         // 增量编辑先登记、后换画面：以登记的最新一份为准。
         const auto& current = stagedInstanceRegistry_ ? stagedRequests_ : requests_;
         groundObjects_ = std::move(*objects);
         (void)groundObjects_.Update(current);
-        if (groundObjects_.Incomplete()) LoadGroundObjects(current);
+        if (groundObjects_.ReadAgain(*loaded)) LoadGroundObjects(current);
         UpdatePlacementPreview(); // 正要放的桥或树也可能刚读到占地大小
         if (scene_ && PlacementsNeedReground(current)) StartModels(generation_);
     });

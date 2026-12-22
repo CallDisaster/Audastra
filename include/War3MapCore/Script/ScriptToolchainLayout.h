@@ -2,13 +2,18 @@
 
 #include "War3MapCore/Types.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace War3Map::Script {
+
+// 生成器给每张地图的脚本都写进去的包含文件，来自 YDWE / KKWE 的 compiler/include；缺任何一个，脚本必定编译不了。
+inline constexpr std::array<std::string_view, 3> kGeneratedScriptHeaders{"YDTrigger/YDTrigger.h", "YDTrigger/Globals.h", "YDTrigger/Function.h"};
 
 enum class ScriptToolchainLayoutKind { Modern, LegacyShareMpq, LegacyXueyue = LegacyShareMpq };
 enum class ScriptToolchainBindingKind { Missing, RegularFile, Directory, Other };

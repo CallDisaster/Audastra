@@ -13,7 +13,8 @@ using NewPlacementRecord = std::variant<MapData::UnitPlacement, MapData::DoodadP
 [[nodiscard]] NewPlacementRecord MakeDefaultPlacement(ObjectData::ObjectType type, const std::string& rawcode,
     std::int32_t owner, const std::array<float, 3>& position);
 
-// 物编给新摆放定的姿势。写了固定朝向的装饰物和可破坏物（多数桥、门）只有那一个朝向，游戏不理会地图里存的值；
+// 物编给新摆放定的姿势。写了固定朝向的可破坏物（多数桥、门）只有那一个朝向，游戏不理会地图里存的值；
+// 装饰物的固定朝向只用来定新摆放的角度，游戏是否理会地图里存的值还没有核实。
 // 允许的缩放范围不含 1 时取离 1 最近的边界。
 struct PlacementTypePose {
     float facingRadians = 4.71238898f;

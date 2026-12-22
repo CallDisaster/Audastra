@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <span>
@@ -23,6 +24,11 @@ public:
     // 按 requests 重建表面与抬高范围（位置须已由 SnapDestructables 对齐）；与之前相同时返回 false。还没读过资源的物体先不算，Incomplete 为 true。
     bool Update(std::span<const Render::ModelInstanceRequest> requests);
     [[nodiscard]] bool Incomplete() const noexcept { return incomplete_; }
+    // 后台补读一次：open 打开来源并交出解析器，打不开时返回空。打不开或中途出错返回 false。
+    [[nodiscard]] bool TryLoad(std::span<const Render::ModelInstanceRequest> requests,
+        const std::function<const Resources::ResourceResolver*()>& open) noexcept;
+    // 补读结束后是否马上再读一次。来源打不开时再读多少次都一样：按地面显示，等下次编辑或整图加载。
+    [[nodiscard]] bool ReadAgain(bool loaded) const noexcept { return loaded && incomplete_; }
 
     [[nodiscard]] const std::shared_ptr<const Render::WalkableSurfaces>& Surfaces() const noexcept { return surfaces_; }
     // terrain 是只按地形算出的飞行高度图；没有抬高范围时原样返回。

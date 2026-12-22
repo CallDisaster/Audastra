@@ -549,6 +549,19 @@ void TestIndependentUiPreparationGate() {
     const auto tool = directory.Path() / "modern";
     write(tool / "compiler" / "include" / "fixture.j", "// include\n");
     for (const auto* name : {"common.j", "blizzard.j"}) write(tool / "compiler" / "jass" / "24" / name, "// base\n");
+    // 包含目录在、但没有生成器一定会用到的头文件：说清缺哪些，不留到预处理时才报找不到文件。
+    const auto bare = QueryScriptRebuildCapability(tool);
+    Require(bare.state == ScriptRebuildCapabilityState::Missing && !bare.layout && bare.diagnostics.front().code == "SCRIPT_TOOLCHAIN_MISSING"
+        && bare.diagnostics.front().message.find("YDTrigger/YDTrigger.h、YDTrigger/Globals.h、YDTrigger/Function.h") != std::string::npos,
+        "an include directory without the headers every script needs is an incomplete toolchain");
+    for (const auto* header : {"YDTrigger.h", "Globals.h"}) write(tool / "compiler" / "include" / "YDTrigger" / header, "// header\n");
+    const auto partial = QueryScriptRebuildCapability(tool);
+    Require(partial.state == ScriptRebuildCapabilityState::Missing
+        && partial.diagnostics.front().message.find("：YDTrigger/Function.h。") != std::string::npos, "only the missing header is listed");
+    write(tool / "ui" / "library" / "jass" / "YDTrigger" / "Function.h", "// header\n");
+    Require(QueryScriptRebuildCapability(tool).state == ScriptRebuildCapabilityState::Ready, "a function library may provide the header");
+    Require(std::filesystem::remove_all(tool / "ui") > 0, "remove library fixture");
+    write(tool / "compiler" / "include" / "YDTrigger" / "Function.h", "// header\n");
     Require(QueryScriptRebuildCapability(tool).state == ScriptRebuildCapabilityState::Ready, "modern entry readiness query");
     const auto emptyCapability = QueryScriptRebuildCapability({});
     Require(emptyCapability.state == ScriptRebuildCapabilityState::Missing
@@ -703,6 +716,7 @@ void TestSharedPerFileEncodingDeclarations() {
         "invalid declaration batch publishes no partial task");
     const auto modern = directory.Path() / "modern";
     write(modern / "compiler" / "include" / "empty.j", "// modern\n");
+    for (const auto* header : {"YDTrigger.h", "Globals.h", "Function.h"}) write(modern / "compiler" / "include" / "YDTrigger" / header, "// header\n");
     for (const auto* file : {"common.j", "blizzard.j"}) write(modern / "compiler" / "jass" / "24" / file, "// base\n");
     MapSaveTask modernTask; Require(modernTask.FreezeArchive(*opened.value).Succeeded(), "freeze modern declaration task");
     ScriptSaveInputSources modernInputs; modernInputs.toolRoot = modern; modernInputs.sourceEncodings = {*declared.value}; modernInputs.allowMissingToolchain = true;

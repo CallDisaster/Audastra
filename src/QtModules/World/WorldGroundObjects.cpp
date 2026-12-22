@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <utility>
 
 namespace War3Map::Modules {
@@ -60,6 +61,18 @@ void WorldGroundObjects::Load(std::span<const Render::ModelInstanceRequest> requ
         }
     }
     if (sizes) pathTextures_ = std::move(sizes);
+}
+
+bool WorldGroundObjects::TryLoad(std::span<const Render::ModelInstanceRequest> requests,
+    const std::function<const Resources::ResourceResolver*()>& open) noexcept {
+    try {
+        const auto* resolver = open();
+        if (!resolver) return false;
+        Load(requests, *resolver);
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 bool WorldGroundObjects::Update(std::span<const Render::ModelInstanceRequest> requests) {

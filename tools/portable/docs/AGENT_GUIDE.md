@@ -23,7 +23,7 @@ GUI 可直接运行，游戏/YDWE 来源由界面配置。可用 `Audastra.exe -
 通用地图修改保存需要：
 
 - 现存 MPQ 地图副本，及一个**不存在**的新候选路径。
-- YDWE 根或可解析到其根的 UI 目录，含启用函数库 config、UI 定义、jass 包、`compiler/include`、`compiler/jass/24/common.j` 和 `blizzard.j`。
+- YDWE 根或可解析到其根的 UI 目录，含启用函数库 config、UI 定义、jass 包、`compiler/include`、`compiler/jass/24/common.j` 和 `blizzard.j`。`compiler/include` 里必须有 `YDTrigger/YDTrigger.h`、`YDTrigger/Globals.h`、`YDTrigger/Function.h` 以及它们引用的文件：每张地图的脚本都会包含这三个文件，与地图是否用到 YDWE 功能无关；缺少时返回 `SCRIPT_TOOLCHAIN_MISSING` 并列出缺的文件。
 - 经典 Warcraft 数据根，能按实际来源层读取标准物编、声音等数据。
 - 若地图用到内置编译链未支持的 vJass 特性，需可用的 YDWE jasshelper/pjass 回退；复杂模板/SLK 还需要现有 YDWE Lua/w3x2lni 数据链。不要通过带一个 `lua.exe` 或保留旧脚本绕过检查。
 - 可写系统临时目录和候选输出目录。脚本编译使用独立临时工作目录。

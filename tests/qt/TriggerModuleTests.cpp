@@ -2110,7 +2110,8 @@ void TriggerModuleTests::DirectoryEditsUndoAndReferences() {
     // 框架自身现在可进入冻结输入准备；入口就绪不等于此夹具能够完成保存。
     QVERIFY(rebuildWarning().isEmpty());
     const auto independentCompiler = std::filesystem::path(root.filePath("modern-compiler").toStdWString());
-    for (const auto* path : {"compiler/include/fixture.j", "compiler/jass/24/common.j", "compiler/jass/24/blizzard.j"})
+    for (const auto* path : {"compiler/include/fixture.j", "compiler/include/YDTrigger/YDTrigger.h", "compiler/include/YDTrigger/Globals.h",
+             "compiler/include/YDTrigger/Function.h", "compiler/jass/24/common.j", "compiler/jass/24/blizzard.j"})
         WriteUtf8(independentCompiler / path, "// fixture\n");
     // 旧UI搭配独立现代编译器仍不支持；保留提示和正常编辑不被锁住的断言。
     project.compilerDataRoot_ = independentCompiler;
