@@ -37,6 +37,8 @@ public:
     [[nodiscard]] std::string TakeOutput();
     // 收到的原始字节，完整的消息按顺序追加到 messages。返回 false 时连接必须断开，之后不能再用。
     [[nodiscard]] bool Receive(std::string_view bytes, std::vector<std::string>& messages);
+    // 对方发来的一条消息最多这么大，超过就断开。还没同意加入的人只能发很短的消息。
+    void Limit(std::size_t bytes) noexcept;
     // 握手完成前调用会先排队。message 超过上限时返回 false。第一条消息要小于 kMaximumFirstFrame。
     [[nodiscard]] bool Send(std::string_view message, bool compress = true);
     [[nodiscard]] bool Agreed() const noexcept;   // 对方是同一个房间，密钥已经算好；还不能说明对方知道口令

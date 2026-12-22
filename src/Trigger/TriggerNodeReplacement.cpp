@@ -217,4 +217,8 @@ std::uint64_t ReserveGeneratedIds(TriggerDocument& document) {
     return document.idFloor = detail::NextGeneratedCounter(document) - 1;
 }
 
+bool PlausibleId(StableId id) noexcept {
+    return id && ((id & ~detail::kGeneratedMask) != detail::kGeneratedDomain || (id & detail::kSeatCounterMask) <= detail::kSeatCounterMask / 2);
+}
+
 } // namespace War3Map::Trigger

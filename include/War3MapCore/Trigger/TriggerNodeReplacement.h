@@ -22,4 +22,7 @@ void ReplaceTriggerNodes(TriggerDocument& document, std::vector<TriggerNodes> re
 // 现有的本段编号都算用过，返回新的 idFloor。
 std::uint64_t ReserveGeneratedIds(TriggerDocument& document);
 
+// 编号能不能收下：不为零，也没有把某个编号段推到快用完（那样这一段的人就再也建不了东西）。
+[[nodiscard]] bool PlausibleId(StableId id) noexcept;
+
 } // namespace War3Map::Trigger

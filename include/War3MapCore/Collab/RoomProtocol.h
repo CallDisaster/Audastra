@@ -4,6 +4,7 @@
 #include "War3MapCore/Collab/SecureChannel.h"
 #include "War3MapCore/Collab/SharedItems.h"
 
+#include <algorithm>
 #include <concepts>
 #include <optional>
 #include <string>
@@ -20,7 +21,7 @@ enum class RoomMessage : std::uint8_t {
     Hello = 1, Submit = 2, Say = 3, SetPresence = 4, WantFile = 5, WantBlocks = 6, WantSnapshot = 7, WantItems = 8, SetProfile = 9, Leave = 10,
     // 房主 → 来宾
     Waiting = 32, Refused = 33, Welcome = 34, Change = 35, Accepted = 36, Stale = 37, Members = 38, Chat = 39, Presence = 40,
-    FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45,
+    FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45, NoFile = 46,
     // 双向：保持连接、测延迟
     Ping = 64, Pong = 65,
 };
@@ -108,6 +109,7 @@ struct RoomTarget {
     std::string id;
     static void Fields(auto& self, auto& archive) { archive(self.page, self.kind, self.container, self.id); }
     bool operator==(const RoomTarget&) const = default;
+    [[nodiscard]] bool Reasonable() const noexcept { return (std::max)({page.size(), kind.size(), container.size(), id.size()}) <= 256; }
 };
 
 // 一个人（或他的 AI）正在看哪里。只在内存里，后到的覆盖先到的。
@@ -118,6 +120,7 @@ struct MemberPresence {
     std::string activity;      // AI 正在做的事，一句话
     static void Fields(auto& self, auto& archive) { archive(self.at, self.count, self.editing, self.activity); }
     bool operator==(const MemberPresence&) const = default;
+    [[nodiscard]] bool Reasonable() const noexcept { return at.Reasonable() && activity.size() <= 2048; }
 };
 struct PresenceMessage {
     static constexpr auto kType = RoomMessage::Presence;
@@ -138,6 +141,7 @@ struct ChatCard { // 拖进聊天的触发器、条件/动作或物体；点开�
     RoomTarget at;
     std::string title, detail;
     static void Fields(auto& self, auto& archive) { archive(self.at, self.title, self.detail); }
+    [[nodiscard]] bool Reasonable() const noexcept { return at.Reasonable() && title.size() <= 2048 && detail.size() <= 8192; }
 };
 struct ChatEntry {
     std::uint64_t number = 0; // 房主编号，从 1 起
@@ -202,8 +206,9 @@ struct WelcomeMessage {
     MapFile map;
     bool resumed = false;       // 接着断线前继续，后面直接补发缺的修改
     std::uint64_t sequence = 0; // 房间此刻的修改序号；补发到这里就算接上了
+    std::uint64_t opening = 0;  // 每次开房都不同：关掉再开以后版本号从头算起，不能和上次的比
     static void Fields(auto& self, auto& archive) {
-        archive(self.member, self.token, self.roomKey, self.map, self.resumed, self.sequence);
+        archive(self.member, self.token, self.roomKey, self.map, self.resumed, self.sequence, self.opening);
     }
 };
 struct MembersMessage {
@@ -228,6 +233,7 @@ struct FileInfoMessage { // 分块的指纹：本机旧文件里有的块不用�
     std::string signature;
     static void Fields(auto& self, auto& archive) { archive(self.map, self.blockSize, self.signature); }
 };
+struct NoFileMessage { static constexpr auto kType = RoomMessage::NoFile; static void Fields(auto&, auto&) {} }; // 房主那边读不出这份文件
 struct BlockRange {
     std::uint32_t first = 0, count = 0;
     static void Fields(auto& self, auto& archive) { archive(self.first, self.count); }

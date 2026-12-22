@@ -2,7 +2,9 @@
 
 #include "TriggerItemText.h"
 #include "War3MapCore/Collab/ItemBytes.h"
+#include "War3MapCore/Trigger/TriggerNodeReplacement.h"
 
+#include <algorithm>
 #include <unordered_set>
 
 namespace War3Map::Collab {
@@ -47,10 +49,10 @@ void Put(ItemWriter& out, const NodeItem& node) {
     for (const auto& child : node.children) Put(out, child);
 }
 
-// 解码时一起核对：层数、节点总数、编号不为零且不重复。
+// 解码时一起核对：层数、节点总数、编号不重复。
 struct NodeReader {
     ItemReader& in;
-    std::unordered_set<StableId> ecas, arguments;
+    std::unordered_set<StableId> ids{0};
     std::size_t nodes = 0;
 
     bool Enter(std::size_t depth) {
@@ -61,7 +63,7 @@ struct NodeReader {
         ArgumentItem result;
         if (!Enter(depth)) return result;
         result.id = in.Id(); result.type = in.Int32(); result.insertCall = in.Int32(); result.insertIndex = in.Int32();
-        if (!result.id || !arguments.insert(result.id).second) in.Fail();
+        if (!ids.insert(result.id).second) in.Fail();
         result.value = GetText(in);
         if (in.Flag()) result.call.push_back(Node(depth + 1));
         if (in.Flag()) result.index.push_back(Argument(depth + 1));
@@ -73,7 +75,7 @@ struct NodeReader {
         NodeItem result;
         if (!Enter(depth)) return result;
         result.id = in.Id(); result.type = in.Int32(); result.enabled = in.Int32();
-        if (!result.id || !ecas.insert(result.id).second) in.Fail();
+        if (!ids.insert(result.id).second) in.Fail();
         if (in.Flag()) result.branch = in.Int32();
         result.name = GetText(in);
         for (std::size_t i = in.Count(kSmallestNode); i && in.Ok(); --i) result.arguments.push_back(Argument(depth + 1));
@@ -86,8 +88,8 @@ struct NodeReader {
 };
 
 std::string GetOrder(ItemReader& in) {
-    auto order = std::string(in.Text(4096));
-    if (order.empty()) in.Fail();
+    auto order = std::string(in.Text());
+    if (!ValidOrder(order)) in.Fail();
     return order;
 }
 bool Header(ItemReader& in, ItemKind kind) { return in.U8() == kFormat && in.U8() == static_cast<std::uint8_t>(kind) && in.Ok(); }
@@ -152,7 +154,7 @@ std::optional<TriggerItem> DecodeTriggerItem(std::string_view bytes) {
     item.order = GetOrder(in); item.category = in.Id(); item.rawCategory = in.Int32();
     item.name = GetText(in); item.description = GetText(in); item.customText = GetText(in);
     for (auto* value : {&item.type, &item.enabled, &item.customTextFlag, &item.initiallyClosed, &item.runOnInit}) *value = in.Int32();
-    NodeReader nodes{in, {}, {}, 0};
+    NodeReader nodes{in};
     for (std::size_t i = in.Count(kSmallestNode); i && in.Ok(); --i) {
         item.ecas.push_back(nodes.Node(1));
         if (item.ecas.back().branch) in.Fail(); // 根节点没有分支号
@@ -222,7 +224,48 @@ std::optional<TriggerIdentityTable> TriggerIdentityTable::Decode(std::string_vie
     return table;
 }
 
+namespace {
+// ---- 保存时会检查的规则：收下以前就查，免得谁都存不了盘。 ----
+bool Bit(std::int32_t value) { return value == 0 || value == 1; }
+bool Sound(const TextItem& text) {
+    return std::ranges::all_of(text.bytes, [](unsigned char byte) { return byte < 0x80; }) || Detail::RawOf(text);
+}
+bool Sound(const NodeItem& node);
+bool Sound(const ArgumentItem& argument) {
+    return Trigger::PlausibleId(argument.id) && argument.type >= -1 && argument.type <= 3 && Bit(argument.insertCall) && Bit(argument.insertIndex)
+        && Sound(argument.value) && std::ranges::all_of(argument.call, [](const auto& item) { return Sound(item); })
+        && std::ranges::all_of(argument.index, [](const auto& item) { return Sound(item); });
+}
+bool Sound(const NodeItem& node) {
+    return Trigger::PlausibleId(node.id) && Bit(node.enabled) && Sound(node.name)
+        && std::ranges::all_of(node.arguments, [](const auto& item) { return Sound(item); })
+        && std::ranges::all_of(node.children, [](const auto& item) { return Sound(item); });
+}
+} // namespace
+
+bool Sound(const TriggerItem& item) {
+    return Bit(item.enabled) && Bit(item.customTextFlag) && Bit(item.initiallyClosed) && Bit(item.runOnInit)
+        && (!item.category || Trigger::PlausibleId(item.category)) && Sound(item.name) && Sound(item.description) && Sound(item.customText)
+        && std::ranges::all_of(item.ecas, [](const auto& node) { return Sound(node); });
+}
+bool Sound(const CategoryItem& item) { return Bit(item.comment) && Sound(item.name); }
+bool Sound(const VariableItem& item) { return Bit(item.isArray) && Bit(item.hasDefault) && Sound(item.name) && Sound(item.typeName) && Sound(item.value); }
+bool Sound(const TriggerGlobalsItem& item) { return Sound(item.comment) && Sound(item.code); }
+
 namespace Detail {
+std::optional<ItemName> NameOf(const ItemKey& key, std::string_view bytes) {
+    ItemReader in(bytes);
+    ItemName result;
+    if (!Header(in, key.kind)) return std::nullopt;
+    (void)in.Text();
+    if (key.kind == ItemKind::Trigger) { (void)in.Id(); (void)in.Signed(); }
+    result.name = GetText(in);
+    if (key.kind == ItemKind::Trigger) {
+        for (int i = 0; i < 2; ++i) { (void)in.U8(); (void)in.Text(); } // 注释与自定义代码
+        result.type = in.Int32();
+    }
+    return in.Ok() ? std::optional(std::move(result)) : std::nullopt;
+}
 std::optional<TextItem> TextOf(const Trigger::RawText& text) {
     const auto bytes = text.ToBytes();
     if (!bytes.Succeeded() || !bytes.value) return std::nullopt;

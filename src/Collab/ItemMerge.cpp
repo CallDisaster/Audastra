@@ -1,6 +1,7 @@
 #include "War3MapCore/Collab/ObjectItems.h"
 #include "War3MapCore/Collab/SharedItems.h"
 #include "War3MapCore/Collab/TriggerItems.h"
+#include "War3MapCore/Trigger/TriggerNodeReplacement.h"
 
 namespace War3Map::Collab {
 namespace {
@@ -22,12 +23,20 @@ MergedItem MergeSide(const ItemKey& key, const ItemValue& base, const ItemValue&
 } // namespace
 
 bool ReadableItem(const ItemKey& key, const ItemValue& value) {
+    if (value && value->size() > kMaximumItemBytes) return false;
+    const auto sound = [&](auto decode) {
+        if (!value) return key.kind != ItemKind::TriggerGlobals;
+        const auto item = decode(*value);
+        return item && Sound(*item);
+    };
+    const auto id = ItemStableId(key);
+    if (key.kind == ItemKind::Object) return ItemObjectKey(key) && (!value || DecodeObjectItem(*value));
+    if (key.kind == ItemKind::TriggerGlobals ? key != MakeItemKey(key.kind, 0) : key.id.size() != 8 || !Trigger::PlausibleId(id)) return false;
     switch (key.kind) {
-    case ItemKind::TriggerGlobals: return key.id.size() == 8 && value && DecodeTriggerGlobalsItem(*value);
-    case ItemKind::Category: return key.id.size() == 8 && (!value || DecodeCategoryItem(*value));
-    case ItemKind::Variable: return key.id.size() == 8 && (!value || DecodeVariableItem(*value));
-    case ItemKind::Trigger: return key.id.size() == 8 && (!value || DecodeTriggerItem(*value));
-    case ItemKind::Object: return ItemObjectKey(key) && (!value || DecodeObjectItem(*value));
+    case ItemKind::TriggerGlobals: return sound(&DecodeTriggerGlobalsItem);
+    case ItemKind::Category: return sound(&DecodeCategoryItem);
+    case ItemKind::Variable: return sound(&DecodeVariableItem);
+    case ItemKind::Trigger: return sound(&DecodeTriggerItem);
     default: return false;
     }
 }

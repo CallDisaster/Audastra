@@ -206,10 +206,11 @@ struct RoomRun {
         std::vector<std::string> fromOwn;
     };
     std::vector<Seat> seats;
+    std::vector<ChatEntry> history;
     const RoomId room = NewRoom();
     const RoomSecret secret = NewSecret();
     RoomHost::Connection nextConnection = 1;
-    std::size_t saves = 0, disconnects = 0, resumed = 0, compared = 0, notices = 0, reused = 0, downloaded = 0;
+    std::size_t saves = 0, disconnects = 0, resumed = 0, compared = 0, healed = 0, notices = 0, reused = 0, downloaded = 0;
 
     RoomRun(const Library& source, unsigned seed, std::size_t members) : library(source), random(seed), root(source.root / ("room" + std::to_string(seed))) {
         resources.resize(400'000);
@@ -221,12 +222,17 @@ struct RoomRun {
             seat.client = std::make_unique<RoomClient>(MemberProfile{seat.name, "picture"}, "test");
         }
         auto& own = seats.front();
-        own.peer = std::make_unique<Peer>(StartDocument(library.catalog), library.catalog, seed * 77);
+        own.peer = std::make_unique<Peer>(StartDocument(library.catalog, seed % 2 == 0), library.catalog, seed * 77);
         own.peer->document.idSeat = 1;
+        own.peer->workspace.SetKeeper(true);
+        OpenRoom();
+    }
+    void OpenRoom() {
+        auto& own = seats.front();
         const auto items = own.peer->workspace.Capture();
-        Require(items.Succeeded(), "host capture");
+        Require(items.Succeeded(), "host capture: " + Reason(items.diagnostics));
         own.file = Save(own);
-        host.Open(*items.value, Base(own));
+        host.Open(*items.value, Base(own), std::move(history));
         own.connection = nextConnection++;
         host.Connected(own.connection, true);
         own.client->Connected();
@@ -237,6 +243,16 @@ struct RoomRun {
                 own.client->MapReady(own.peer->workspace, host.Members().empty() ? "" : Sha(own.file), [items](const std::string&) { return items; });
         }
         Require(own.client->CurrentStage() == RoomClient::Stage::Live && !own.peer->workspace.State().HasIncoming(), "the host is in its own room");
+    }
+    // 房主的编辑器关掉又重开：账本、成员、版本号都从头来。来宾那边没有退出，只是断了线。
+    void Reopen() {
+        for (auto& seat : seats) if (seat.wire) Cut(seat, false, 0);
+        history = host.Chat();
+        host = RoomHost("room-key", "test");
+        auto& own = seats.front();
+        own.client = std::make_unique<RoomClient>(MemberProfile{own.name, "picture"}, "test");
+        own.peer->steps.clear();
+        OpenRoom();
     }
     static std::string Sha(const std::filesystem::path& file) { const auto hash = Sha256File(file); Require(hash.Succeeded(), "hash"); return *hash.value; }
     std::filesystem::path Save(Seat& seat) {
@@ -302,6 +318,7 @@ struct RoomRun {
             Require(seat.wire->guest.Send(MapDownload::Request()), "want file");
         }
         if (type == RoomMessage::Welcome) ++(seat.client->Room().resumed ? resumed : compared);
+        if (type == RoomMessage::Stale && seat.client->CurrentStage() == RoomClient::Stage::Comparing) ++healed;
     }
     void Step(Seat& seat, std::size_t editsEach, std::size_t step, bool calm) {
         const auto now = static_cast<std::int64_t>(step);
@@ -316,13 +333,13 @@ struct RoomRun {
         const bool entered = live || seat.client->CurrentStage() == RoomClient::Stage::Lost;
         switch (random() % 8) {
         case 0: case 1:
-            if (entered && seat.edits < editsEach && !calm) { ++seat.edits; seat.peer->Edit(library.catalog); seat.peer->workspace.RecordLocal(); }
+            if (entered && seat.edits < editsEach && !calm) { ++seat.edits; seat.peer->EditOrUndo(library.catalog); }
             break;
         case 2: case 3:
             if (live) (void)seat.client->Flush("edit", now);
             break;
         case 4:
-            if (live && seat.peer->workspace.State().HasIncoming()) {
+            if (live && seat.peer->workspace.HasIncoming()) {
                 const auto outcome = seat.peer->workspace.Integrate();
                 RequireWritten(*seat.peer, outcome);
                 notices += outcome.notices.size();
@@ -413,7 +430,9 @@ struct RoomRun {
                 Require(false, seat.name + " ends identical:" + Difference(first.peer->document, first.peer->workspace.State().Items(),
                     seat.peer->document, seat.peer->workspace.State().Items()));
             Require(seat.client->Members().size() >= seats.size() && seat.client->Chat().size() == host.Chat().size(), "members and chat agree");
-            Require(WtgWctCodec{}.Validate(seat.peer->document, library.catalog).Succeeded(), "final document is valid");
+            const auto valid = WtgWctCodec{}.Validate(seat.peer->document, library.catalog);
+            Require(valid.Succeeded(), seat.name + " final document is valid: " + Reason(valid.diagnostics));
+            RequireNamesResolve(seat.peer->document, seat.name);
             std::size_t present = 0;
             for (const auto& [key, entry] : host.Ledger().Items()) {
                 const auto found = seat.peer->workspace.State().Items().find(key);
@@ -468,10 +487,61 @@ void TestRoomRules(const Library& library) {
     Require(!send(53, SubmitMessage{change}) && host.Ledger().Sequence() == sequence, "unreadable content never enters the room");
     Require(!send(53, SayMessage{false, "nowhere", "hi", {}}) && !send(53, SayMessage{false, "all", "", {}}), "chat is checked");
     Require(!host.Received(53, "", 1) && !host.Received(53, std::string("\x7f\x01", 2), 1), "junk is refused");
+    change.label = std::string(100'000, 'x');
+    change.writes.clear();
+    Require(!send(53, SubmitMessage{change}), "an endless label is refused");
+    Require(!send(53, SetPresenceMessage{false, {{std::string(5000, 'x'), {}, {}, {}}, 1, false, {}}}), "presence is checked");
+    Require(!send(53, SayMessage{false, "all", {}, {{{}, std::string(100'000, 'x'), {}}}}), "cards are checked");
+    // 地图副本读不出来：告诉想下载的人，房间照常；换了新文件就能下载。
+    const auto good = run.Base(run.seats.front());
+    (void)host.TakeOutgoing();
+    host.SetBase(good, nullptr);
+    Require(send(53, WantFileMessage{}) && !first(53), "the signature is not ready yet");
+    host.FileUnreadable();
+    Require(first(53) == RoomMessage::NoFile && send(53, WantFileMessage{}) && first(53) == RoomMessage::NoFile, "nothing to download");
+    auto signature = SignFile(good.file);
+    Require(signature.Succeeded() && signature.value->blocks.size() > 3, "sign");
+    const auto shared = std::make_shared<const FileSignature>(std::move(*signature.value));
+    auto lost = good;
+    lost.file += ".gone";
+    host.SetBase(lost, shared);
+    Require(send(53, WantFileMessage{}) && first(53) == RoomMessage::FileInfo && send(53, WantBlocksMessage{shared->sha256, {{0, 1}}}), "ask for blocks");
+    Require(!host.NextFileData(53) && first(53) == RoomMessage::NoFile && host.Members().back().online, "a lost copy is reported and nobody is thrown out");
+    host.SetBase(good, shared);
+    Require(send(53, WantFileMessage{}) && first(53) == RoomMessage::FileInfo, "a new file works again");
+    Require(!send(53, WantBlocksMessage{shared->sha256, {{1, 1}, {0, 1}}}) && !send(53, WantBlocksMessage{shared->sha256, {{0, 2}, {1, 1}}}), "blocks are asked in order, once");
+    Require(send(53, WantBlocksMessage{shared->sha256, {{0, 2}}}) && send(53, WantBlocksMessage{shared->sha256, {{1, 1}}}), "a later request replaces the earlier one");
+    Require(host.NextFileData(53) && !host.NextFileData(53), "one block is left");
+    (void)host.TakeOutgoing();
     // 请出房间后旧凭证无效。
     const auto member = host.Members().back().id;
     host.Remove(member, 2);
     Require(host.TakeDropped().back() == 53 && !host.Members().back().online, "removed");
+}
+
+// 有一台记的版本号和房间对不上（不该发生，发生了要能自己恢复，不能一直发不出去）。
+void TestDivergedVersions(const Library& library) {
+    for (unsigned seed = 931; seed < 934; ++seed) {
+        RoomRun run(library, seed, 3);
+        run.Run(20);
+        auto& state = run.seats[1].peer->workspace.State();
+        std::vector<std::tuple<ItemKey, ItemValue, std::uint64_t>> wrong;
+        for (const auto& [key, entry] : state.Items()) if (entry.server) wrong.emplace_back(key, entry.server, entry.version + 7);
+        for (auto& [key, server, version] : wrong) state.CatchUp(key, std::move(server), version);
+        state.CatchUp({ItemKind::Object, std::string(1, char(ObjectData::ObjectType::Unit)) + "zzzz"}, nullptr, 9);
+        run.Run(50);
+        Require(run.healed > 0, "the wrong versions were noticed");
+    }
+}
+
+void TestReopenedRoom(const Library& library) {
+    for (unsigned seed = 911; seed < 915; ++seed) {
+        RoomRun run(library, seed, 3);
+        run.Run(30);
+        for (auto& seat : run.seats) for (int i = 0; i < 6; ++i) seat.peer->EditOrUndo(library.catalog); // 断线期间两边都接着改
+        run.Reopen();
+        run.Run(60);
+    }
 }
 } // namespace
 
@@ -493,6 +563,8 @@ int main(int argc, char** argv) {
         TestRoomRules(library); lap("room rules");
         for (unsigned seed = 1; seed <= 8; ++seed) RoomRun(library, seed, 2 + seed % 4).Run(80);
         lap("rooms");
+        TestDivergedVersions(library); lap("wrong versions");
+        TestReopenedRoom(library); lap("reopened rooms");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAILED: " << error.what() << '\n';

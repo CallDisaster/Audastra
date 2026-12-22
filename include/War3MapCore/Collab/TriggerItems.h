@@ -4,6 +4,7 @@
 #include "War3MapCore/Trigger/TriggerDocument.h"
 
 #include <functional>
+#include <span>
 #include <unordered_map>
 
 // 触发器文档与联机条目的互换：一个触发器（连同全部条件、动作和参数）是一条，类别、变量各一条，地图头代码一条。
@@ -68,6 +69,11 @@ struct TriggerGlobalsItem {
 [[nodiscard]] std::optional<CategoryItem> DecodeCategoryItem(std::string_view bytes);
 [[nodiscard]] std::optional<VariableItem> DecodeVariableItem(std::string_view bytes);
 [[nodiscard]] std::optional<TriggerGlobalsItem> DecodeTriggerGlobalsItem(std::string_view bytes);
+// 写进地图后能正常保存：标志、参数种类和编号都在范围内，文字符合注明的编码。
+[[nodiscard]] bool Sound(const TriggerItem& item);
+[[nodiscard]] bool Sound(const CategoryItem& item);
+[[nodiscard]] bool Sound(const VariableItem& item);
+[[nodiscard]] bool Sound(const TriggerGlobalsItem& item);
 
 // 供 MergeItems 调用：三份都存在而且互不相同。theirs 在冲突处优先。
 [[nodiscard]] MergedItem MergeTriggerSide(const ItemKey& key, const std::string& base, const std::string& theirs, const std::string& mine);
@@ -89,14 +95,11 @@ public:
     // 有触发器写不成条目（文字超出原编码、结构损坏）时失败，诊断里写出是哪一个。
     [[nodiscard]] Result<std::map<ItemKey, ItemValue>> Reset(const Trigger::TriggerDocument& document,
         const TriggerIdentityTable* orders = nullptr);
-    // 从上次对照以来改了哪些条目；没有改动时为空。写不成条目的触发器留到能写为止，编号列在 Skipped()。
+    // 从上次对照以来改了哪些条目；没有改动时为空。写不成条目的内容（文字超出原编码、结构损坏、太大）留在本机，列在 Skipped()，改好以后照常报出。
     [[nodiscard]] std::vector<SharedState::LocalEdit> Collect(const Trigger::TriggerDocument& document);
-    [[nodiscard]] const std::vector<StableId>& Skipped() const noexcept { return skipped_; }
+    [[nodiscard]] const std::vector<ItemKey>& Skipped() const noexcept { return skipped_; }
 
     using Items = std::span<const std::pair<ItemKey, ItemValue>>;
-    // 写入别人的条目之前先让本机还没发出的内容让路：对方给变量或触发器改了名，本机的引用跟着改；
-    // 对方先占用了某个名称，本机还没确认的同名项换一个名称。改了文档时返回 true，调用方要再 Collect 一次。
-    [[nodiscard]] bool MakeRoom(Trigger::TriggerDocument& document, Items items, const std::function<bool(const ItemKey&)>& pending);
 
     struct ApplyReport {
         std::vector<StableId> changedTriggers; // 内容变过的触发器（含新增）
@@ -114,12 +117,46 @@ public:
     [[nodiscard]] TriggerIdentityTable IdentityTable(const Trigger::TriggerDocument& document) const;
 
 private:
-    struct Known { std::uint64_t hash = 0; std::string order; ItemValue value; };
+    struct Known {
+        std::uint64_t hash = 0;
+        std::string order;
+        ItemValue value;
+        std::uint64_t unwritable = 0; // 这个样子写不成条目，内容没变就不用再试
+    };
     using KnownMap = std::unordered_map<StableId, Known>;
     KnownMap categories_, variables_, triggers_;
     Known globals_;
     std::unordered_map<StableId, CategoryItem> retired_; // 已删除的类别：之后又有触发器放进来时原样找回
-    std::vector<StableId> skipped_;
+    std::vector<ItemKey> skipped_;
+};
+
+// 重名时换了名称的变量或触发器。
+struct RenamedItem { ItemKey key; std::string from, to; };
+
+// 变量和触发器在条件、动作和代码里按名称引用，名称相同或中途改名都会接错。写入一批内容之前先安排好：
+// 1. 这一批给某个变量或触发器改了名：本机文档里对旧名的引用跟着改。
+// 2. 两个变量（或两个触发器）要用同一个名称：晚到的那个换一个，连同它自己的引用。由造成重名的那台电脑来改；
+//    它已经不在时由房主的电脑代改（keeper），那时分不清引用属于谁，只改名称。
+class NamePlan final {
+public:
+    struct Arriving { ItemKey key; ItemValue value; bool restored = false; }; // 将要写成的内容；restored：撤销找回来的，名称被占时自己换
+    using Lookup = std::function<const SharedState::Entry*(const ItemKey&)>;
+    // 会改文档里已有的名称和引用。返回 true 时改过，调用方要重新收集、合并，再经 Named 得到最后要写的内容。
+    [[nodiscard]] bool Arrange(Trigger::TriggerDocument& document, std::span<const Arriving> items, const Lookup& entries, bool keeper);
+    // current 是文档里现在的内容：撤销找回的引用要跟着换名称，别人后来写的同名引用不动。
+    [[nodiscard]] ItemValue Named(const ItemKey& key, const ItemValue& value, const ItemValue& current) const;
+    [[nodiscard]] const std::vector<RenamedItem>& Renamed() const noexcept { return renamed_; }
+    // 每次有变量或触发器改名时记下原来的写法：之后找回来的、别人断线前写的旧引用，据此换成现在的名称。
+    void Remember(const ItemKey& key, const ItemValue& before, const ItemValue& after);
+
+private:
+    using Names = std::map<std::string, std::string, std::less<>>;
+    using Former = std::map<std::string, StableId, std::less<>>;
+    [[nodiscard]] bool ArrangeKind(Trigger::TriggerDocument& document, ItemKind kind, std::span<const Arriving> items, const Lookup& entries, bool keeper);
+    std::map<ItemKey, std::string> names_;
+    Names variableUses_, triggerUses_; // 将要写的内容里，引用从哪个写法换成哪个
+    Former formerVariables_, formerTriggers_; // 以前的写法 → 最后一个用过它的
+    std::vector<RenamedItem> renamed_;
 };
 
 } // namespace War3Map::Collab

@@ -32,6 +32,7 @@ public:
     // 房主存盘后换成新文件：之后加入的人要补的内容更少。signature 由调用方在后台算好。
     void SetBase(Base base, std::shared_ptr<const FileSignature> signature);
     void SetSignature(std::shared_ptr<const FileSignature> signature);
+    void FileUnreadable(); // 算指纹时读不了文件：告诉正在等的人，换了新文件再重新开始
 
     void Connected(Connection connection, bool own = false);
     // 返回 false：这个连接发来了不合规则的内容，应当断开。
@@ -49,6 +50,7 @@ public:
     [[nodiscard]] const RoomLedger& Ledger() const noexcept { return ledger_; }
     [[nodiscard]] const std::vector<ChatEntry>& Chat() const noexcept { return chat_; }
     [[nodiscard]] std::vector<RoomMember> Members() const;
+    [[nodiscard]] bool Admitted(Connection connection) const { const auto link = links_.find(connection); return link != links_.end() && link->second.member; }
     // 正在发文件的连接还想要更多数据：每次给出一小段，直到没有为止。调用方按发送缓冲的余量调用，不会一次塞满内存。
     [[nodiscard]] std::optional<Outgoing> NextFileData(Connection connection);
 
@@ -76,12 +78,14 @@ private:
     void SendFileInfo(Connection connection);
     [[nodiscard]] Member* MemberOf(Connection connection);
     [[nodiscard]] static bool Acceptable(const MemberProfile& profile);
+    [[nodiscard]] static bool Acceptable(const SayMessage& message);
 
     std::string roomKey_, version_;
     RoomLedger ledger_;
     Base base_;
     std::deque<std::pair<std::string, std::string>> identities_; // 最近几份文件的编号表：有人下载期间房主可能又存了盘
     std::shared_ptr<const FileSignature> signature_;
+    bool unreadable_ = false;
     std::vector<Connection> waitingForFile_;
     std::map<std::uint32_t, Member> members_;
     std::map<Connection, Link> links_;
@@ -90,6 +94,7 @@ private:
     std::vector<Request> requests_;
     std::vector<Connection> dropped_;
     std::uint32_t nextMember_ = 1;
+    std::uint64_t opening_ = 0;
     bool open_ = false;
 };
 

@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <functional>
 
 namespace War3Map::Collab {
 namespace {
@@ -14,6 +13,7 @@ std::size_t ChangeBytes(const SharedChange& change) {
 
 // 开始的键按 4 字节一格排开，中间留足空位；末尾追加时每次前进这么多，键长不会越加越长。
 constexpr std::uint32_t kAppendStep = 1u << 12;
+constexpr std::size_t kLongestOrder = 1024; // 正常的键只有几个字节；同一处连续插入时每 8 次长一个字节
 
 std::uint32_t LeadingWord(std::string_view key) {
     std::uint32_t value = 0;
@@ -101,22 +101,33 @@ void SharedState::RecordLocal(std::span<const LocalEdit> edits) {
     }
 }
 
-std::optional<SharedChange> SharedState::TakeOutgoing(std::string label, std::int64_t timeMs) {
+std::optional<SharedChange> SharedState::TakeOutgoing(std::string label, std::int64_t timeMs, const Held& held) {
     if (inflight_ || dirty_.empty()) return std::nullopt;
-    // 整份修改一起生效：有一条还没并入别人的新内容，就等并完再发，不拆开发一半。
-    for (const auto& key : dirty_) if (incoming_.contains(key)) return std::nullopt;
+    // 有内容的在前，删除的倒着放在后：分几份发时，类别先于里面的触发器出现，后于它们消失。
+    std::vector<const ItemKey*> keys, removed;
+    for (const auto& key : dirty_) {
+        if (held && held(key)) continue;
+        // 整份修改一起生效：有一条还没并入别人的新内容，就等并完再发，不拆开发一半。
+        if (incoming_.contains(key)) return std::nullopt;
+        (items_.at(key).doc ? keys : removed).push_back(&key);
+    }
+    keys.insert(keys.end(), removed.rbegin(), removed.rend());
+    if (keys.empty()) return std::nullopt;
     SharedChange change;
     change.member = member_; change.clientNumber = nextClientNumber_++; change.timeMs = timeMs; change.label = std::move(label);
-    for (const auto& key : dirty_) {
-        const auto& entry = items_.at(key);
-        change.writes.push_back({key, entry.version, entry.doc});
+    std::size_t bytes = 0;
+    for (const auto* key : keys) {
+        const auto& entry = items_.at(*key);
+        bytes += entry.doc ? entry.doc->size() : 0;
+        if (bytes > kMaximumChangeBytes && !change.writes.empty()) break; // 剩下的等这一份收下后再发
+        change.writes.push_back({*key, entry.version, entry.doc});
     }
     inflight_ = change;
     return change;
 }
 
-void SharedState::OnAccepted(std::uint64_t clientNumber, std::uint64_t sequence) {
-    if (!inflight_ || inflight_->clientNumber != clientNumber) return;
+bool SharedState::OnAccepted(std::uint64_t clientNumber, std::uint64_t sequence) {
+    if (!inflight_ || inflight_->clientNumber != clientNumber || sequence != sequence_ + 1) return false;
     for (const auto& write : inflight_->writes) {
         auto& entry = items_[write.key];
         entry.server = entry.base = write.value;
@@ -125,6 +136,7 @@ void SharedState::OnAccepted(std::uint64_t clientNumber, std::uint64_t sequence)
     }
     sequence_ = sequence;
     inflight_.reset();
+    return true;
 }
 
 void SharedState::OnStale(std::uint64_t clientNumber) {
@@ -173,6 +185,8 @@ void SharedState::CatchUp(const ItemKey& key, ItemValue server, std::uint64_t ve
     if (mine || SameValue(entry.doc, entry.server)) entry.base = entry.server;
     UpdateDirty(key, entry);
 }
+
+bool ValidOrder(std::string_view key) noexcept { return !key.empty() && key.size() <= kLongestOrder && key.back() != '\0'; }
 
 std::string OrderBetween(std::string_view low, std::string_view high) {
     if (high.empty()) {
@@ -230,6 +244,8 @@ void AssignOrder(std::vector<OrderedItem>& items) {
         low = items[end - 1].key;
         i = end;
     }
+    // 长到快装不下时整份重新配一遍。
+    if (std::ranges::any_of(items, [](const auto& item) { return item.key.size() > kLongestOrder / 2; })) fill(0, items.size(), {}, {});
 }
 
 } // namespace War3Map::Collab

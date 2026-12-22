@@ -20,6 +20,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -753,6 +754,22 @@ std::string_view TriggerDocument::SourceWctSha256() const noexcept {
 
 std::string_view TriggerDocument::UiCatalogSha256() const noexcept {
     return sourceSeal_ ? std::string_view(sourceSeal_->uiCatalogSha256) : std::string_view{};
+}
+
+void TriggerDocument::AssignTriggerIds(std::span<const StableId> ids) {
+    std::unordered_map<StableId, StableId> moved;
+    for (std::size_t i = 0; i < triggers.size() && i < ids.size(); ++i) {
+        moved.emplace(triggers[i].id, ids[i]);
+        triggers[i].id = ids[i];
+    }
+    if (!sourceSeal_ || sourceSeal_->emptyTerminatedTriggers.empty()) return;
+    auto seal = std::make_shared<SourceSeal>(*sourceSeal_);
+    seal->emptyTerminatedTriggers.clear();
+    for (const auto id : sourceSeal_->emptyTerminatedTriggers) {
+        const auto found = moved.find(id);
+        seal->emptyTerminatedTriggers.insert(found == moved.end() ? id : found->second);
+    }
+    sourceSeal_ = std::move(seal);
 }
 
 Result<TriggerDocument> WtgWctCodec::Parse(

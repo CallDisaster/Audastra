@@ -36,6 +36,7 @@ public:
     [[nodiscard]] bool Owns(ItemKind kind) const noexcept override { return kind == ItemKind::Object; }
     [[nodiscard]] Result<std::map<ItemKey, ItemValue>> Reset() override;
     [[nodiscard]] std::vector<SharedState::LocalEdit> Collect() override;
+    [[nodiscard]] std::vector<ItemKey> Skipped() const override;
     [[nodiscard]] std::vector<ItemKey> Apply(Items items) override;
 
     // 这一类刚被本机改过；没有标记的类别 Collect 时不重新比较。
@@ -44,7 +45,7 @@ public:
     [[nodiscard]] std::array<bool, kTypes> TakeWritten() noexcept { return std::exchange(written_, {}); }
 
 private:
-    struct Known { std::uint64_t hash = 0; ItemValue value; };
+    struct Known { std::uint64_t hash = 0; ItemValue value; bool unwritable = false; };
     Document document_;
     std::array<std::unordered_map<std::string, Known>, kTypes> known_;
     std::array<bool, kTypes> touched_{}, written_{};

@@ -3,11 +3,11 @@
 #include "ItemHash.h"
 #include "TriggerItemText.h"
 #include "War3MapCore/Parallel.h"
-#include "War3MapCore/Trigger/TriggerDirectory.h"
 #include "War3MapCore/Trigger/TriggerNodeReplacement.h"
 
 #include <algorithm>
 #include <unordered_set>
+#include <utility>
 
 namespace War3Map::Collab {
 namespace {
@@ -179,53 +179,36 @@ void SortRows(Rows& rows, const Known& known) {
     if (!std::is_sorted(rows.begin(), rows.end(), before)) std::stable_sort(rows.begin(), rows.end(), before);
 }
 
-void SetText(RawText& text, std::string value) {
-    text.text = std::move(value);
-    text.originalBytes.clear();
-}
-// 触发器的条件动作参数按名称引用变量（原名或 udg_ 前缀）。
-void RenameVariableUses(TriggerDocument& document, const std::string& from, const std::string& to) {
-    const auto alias = "udg_" + from;
-    for (auto& argument : document.argumentNodes)
-        if (argument.type == 1 && !argument.callEca && (argument.value.text == from || argument.value.text == alias)) SetText(argument.value, to);
-}
-void RenameTriggerUses(TriggerDocument& document, const RawText& from, const RawText& to) {
-    const auto symbol = TriggerDirectoryEditor::TriggerSymbol(to);
-    for (auto& argument : document.argumentNodes)
-        if (argument.type == 1 && !argument.callEca && TriggerDirectoryEditor::IsTriggerSymbolOf(argument.value.text, from))
-            SetText(argument.value, symbol);
-}
-template <class Taken>
-std::string FreeName(const std::string& name, Taken&& taken) {
-    for (int number = 2;; ++number)
-        if (auto candidate = name + "_" + std::to_string(number); !taken(candidate)) return candidate;
-}
-
-// 按同一顺序走遍文档的全部节点编号；两份同源文档走出来的位置一一对应。
+// 按同一顺序走遍一个触发器（或整份文档）的节点；两份同源文档走出来的位置一一对应。下标损坏或太深时返回 false。
+template <class Document, class Eca, class Argument>
+struct NodeWalk {
+    Document& document;
+    Eca eca;
+    Argument argument;
+    bool Node(std::uint32_t index, StableId trigger, std::size_t depth) {
+        if (index >= document.ecaNodes.size() || depth > kMaximumDepth) return false;
+        auto& node = document.ecaNodes[index];
+        if (!eca(node, trigger)) return false;
+        for (const auto child : node.arguments) if (!Value(child, trigger, depth + 1)) return false;
+        for (const auto child : node.children) if (!Node(child, trigger, depth + 1)) return false;
+        return true;
+    }
+    bool Value(std::uint32_t index, StableId trigger, std::size_t depth) {
+        if (index >= document.argumentNodes.size() || depth > kMaximumDepth) return false;
+        auto& node = document.argumentNodes[index];
+        if (!argument(node)) return false;
+        if (node.callEca && !Node(*node.callEca, trigger, depth + 1)) return false;
+        return !node.indexArgument || Value(*node.indexArgument, trigger, depth + 1);
+    }
+    bool Trigger(const TriggerRecord& trigger) {
+        for (const auto root : trigger.ecas) if (!Node(root, trigger.id, 1)) return false;
+        return true;
+    }
+};
 template <class Document, class Eca, class Argument>
 bool VisitNodeIds(Document& document, Eca&& eca, Argument&& argument) {
-    struct Walk {
-        Document& document;
-        Eca& eca;
-        Argument& argument;
-        bool Node(std::uint32_t index, StableId trigger, std::size_t depth) {
-            if (index >= document.ecaNodes.size() || depth > kMaximumDepth) return false;
-            auto& node = document.ecaNodes[index];
-            if (!eca(node, trigger)) return false;
-            for (const auto child : node.arguments) if (!Value(child, trigger, depth + 1)) return false;
-            for (const auto child : node.children) if (!Node(child, trigger, depth + 1)) return false;
-            return true;
-        }
-        bool Value(std::uint32_t index, StableId trigger, std::size_t depth) {
-            if (index >= document.argumentNodes.size() || depth > kMaximumDepth) return false;
-            auto& node = document.argumentNodes[index];
-            if (!argument(node)) return false;
-            if (node.callEca && !Node(*node.callEca, trigger, depth + 1)) return false;
-            return !node.indexArgument || Value(*node.indexArgument, trigger, depth + 1);
-        }
-    } walk{document, eca, argument};
-    for (auto& trigger : document.triggers)
-        for (const auto root : trigger.ecas) if (!walk.Node(root, trigger.id, 1)) return false;
+    NodeWalk<Document, Eca&, Argument&> walk{document, eca, argument};
+    for (const auto& trigger : document.triggers) if (!walk.Trigger(trigger)) return false;
     return true;
 }
 } // namespace
@@ -245,7 +228,9 @@ Status ApplyIdentityTable(TriggerDocument& document, const TriggerIdentityTable&
         || ecas != table.ecas.size() || arguments != table.arguments.size()) return mismatch();
     for (std::size_t i = 0; i < table.categories.size(); ++i) document.categories[i].id = table.categories[i].id;
     for (std::size_t i = 0; i < table.variables.size(); ++i) document.variables[i].id = table.variables[i].id;
-    for (std::size_t i = 0; i < table.triggers.size(); ++i) document.triggers[i].id = table.triggers[i].id;
+    std::vector<StableId> triggers;
+    for (const auto& item : table.triggers) triggers.push_back(item.id);
+    document.AssignTriggerIds(triggers);
     ecas = arguments = 0;
     (void)VisitNodeIds(document,
         [&](EcaNode& node, StableId trigger) { node.id = table.ecas[ecas++]; node.sourceTriggerId = trigger; return true; },
@@ -280,9 +265,12 @@ Result<std::map<ItemKey, ItemValue>> TriggerBinding::Reset(const TriggerDocument
     }
     auto edits = Collect(document);
     if (!skipped_.empty()) {
-        const auto* trigger = FindRow(document.triggers, skipped_.front());
+        const auto& key = skipped_.front();
+        const auto* trigger = key.kind == ItemKind::Trigger ? FindRow(document.triggers, ItemStableId(key)) : nullptr;
+        const auto* variable = key.kind == ItemKind::Variable ? FindRow(document.variables, ItemStableId(key)) : nullptr;
         return Output::Failure("Collab", "COLLAB_TRIGGER_UNREADABLE",
-            trigger ? "触发器“" + trigger->name.text + "”里有写不出的内容，不能联机。" : std::string("触发器资料里有写不出的内容，不能联机。"));
+            trigger ? "触发器“" + trigger->name.text + "”里有写不出的内容，不能联机。"
+            : variable ? "变量“" + variable->name.text + "”里有写不出的内容，不能联机。" : std::string("触发器资料里有写不出的内容，不能联机。"));
     }
     std::map<ItemKey, ItemValue> items;
     for (auto& edit : edits) if (edit.after) items.emplace(std::move(edit.key), std::move(edit.after));
@@ -293,11 +281,11 @@ std::vector<SharedState::LocalEdit> TriggerBinding::Collect(const TriggerDocumen
     std::vector<SharedState::LocalEdit> edits;
     skipped_.clear();
     // 编号重复或为零的记录没法对应到条目，跳过（正常的文档不会有）。
-    const auto ordered = [&](const auto& rows, KnownMap& known) {
+    const auto ordered = [&](ItemKind kind, const auto& rows, KnownMap& known) {
         std::vector<OrderedItem> items;
         std::unordered_set<StableId> seen;
         for (const auto& row : rows) {
-            if (!row.id || !seen.insert(row.id).second) { skipped_.push_back(row.id); continue; }
+            if (!row.id || !seen.insert(row.id).second) { skipped_.push_back(MakeItemKey(kind, row.id)); continue; }
             const auto found = known.find(row.id);
             items.push_back({row.id, found == known.end() ? std::string{} : found->second.order});
         }
@@ -311,12 +299,18 @@ std::vector<SharedState::LocalEdit> TriggerBinding::Collect(const TriggerDocumen
         for (const auto& [id, item] : known)
             if (!present.contains(id) && item.value) edits.push_back({MakeItemKey(kind, id), item.value, nullptr});
     };
-    const auto update = [&](ItemKind kind, StableId id, Known& known, std::string order, std::uint64_t hash, ItemValue value) {
-        if (!value) { skipped_.push_back(id); return; }
+    // readable：已经核对过，房间收得下。
+    const auto update = [&](ItemKind kind, StableId id, Known& known, std::string order, std::uint64_t hash, ItemValue value, bool readable) {
+        known.unwritable = value && readable ? 0 : hash;
+        if (known.unwritable) { skipped_.push_back(MakeItemKey(kind, id)); return; }
         known.hash = hash; known.order = std::move(order);
         if (SameValue(known.value, value)) return;
         edits.push_back({MakeItemKey(kind, id), known.value, value});
         known.value = std::move(value);
+    };
+    const auto unchanged = [&](ItemKind kind, StableId id, const Known& known, std::uint64_t hash) {
+        if (known.unwritable == hash) { skipped_.push_back(MakeItemKey(kind, id)); return true; }
+        return known.value && known.hash == hash;
     };
     const auto simple = [&](ItemKind kind, const auto& rows, KnownMap& known) {
         removed(kind, rows, known);
@@ -324,26 +318,35 @@ std::vector<SharedState::LocalEdit> TriggerBinding::Collect(const TriggerDocumen
             for (const auto& [id, item] : known)
                 if (item.value && !FindRow(rows, id))
                     if (auto old = DecodeCategoryItem(*item.value)) retired_[id] = std::move(*old);
-        auto items = ordered(rows, known);
+        auto items = ordered(kind, rows, known);
         std::size_t next = 0;
         for (const auto& row : rows) {
             if (next >= items.size() || items[next].id != row.id) continue;
             auto& item = items[next++];
             auto& entry = known[row.id];
             const auto hash = HashOf(row, item.key);
-            if (entry.value && entry.hash == hash) continue;
+            if (unchanged(kind, row.id, entry, hash)) continue;
             Capture capture{document};
             auto value = capture.Value(row, item.key);
-            update(kind, row.id, entry, std::move(item.key), hash, std::move(value));
+            const bool readable = value && ReadableItem(MakeItemKey(kind, row.id), value);
+            update(kind, row.id, entry, std::move(item.key), hash, std::move(value), readable);
         }
     };
     simple(ItemKind::Category, document.categories, categories_);
     simple(ItemKind::Variable, document.variables, variables_);
 
     removed(ItemKind::Trigger, document.triggers, triggers_);
-    auto items = ordered(document.triggers, triggers_);
+    auto items = ordered(ItemKind::Trigger, document.triggers, triggers_);
     const auto folders = FoldersByNumber(document);
-    struct Row { const TriggerRecord* record = nullptr; OrderedItem* item = nullptr; Known* known = nullptr; StableId folder = 0; std::uint64_t hash = 0; ItemValue value; bool changed = false; };
+    struct Row {
+        const TriggerRecord* record = nullptr;
+        OrderedItem* item = nullptr;
+        Known* known = nullptr;
+        StableId folder = 0;
+        std::uint64_t hash = 0;
+        ItemValue value;
+        bool changed = false, readable = false;
+    };
     std::vector<Row> rows;
     rows.reserve(items.size());
     for (const auto& record : document.triggers) {
@@ -354,72 +357,69 @@ std::vector<SharedState::LocalEdit> TriggerBinding::Collect(const TriggerDocumen
     ParallelForIndex(rows.size(), [&](std::size_t index) {
         auto& row = rows[index];
         row.hash = HashOf(document, *row.record, row.item->key, row.folder);
-        if (row.known->value && row.known->hash == row.hash) return;
+        if (row.known->unwritable == row.hash || (row.known->value && row.known->hash == row.hash)) return;
         Capture capture{document};
         row.value = capture.Value(*row.record, row.item->key, row.folder);
+        row.readable = row.value && ReadableItem(MakeItemKey(ItemKind::Trigger, row.record->id), row.value);
         row.changed = true;
     }, document.ecaNodes.size() < kParallelNodes ? 1 : 0);
-    for (auto& row : rows)
-        if (row.changed) update(ItemKind::Trigger, row.record->id, *row.known, std::move(row.item->key), row.hash, std::move(row.value));
+    for (auto& row : rows) {
+        if (row.changed) update(ItemKind::Trigger, row.record->id, *row.known, std::move(row.item->key), row.hash, std::move(row.value), row.readable);
+        else (void)unchanged(ItemKind::Trigger, row.record->id, *row.known, row.hash);
+    }
 
-    if (const auto hash = HashOf(document.wct); !globals_.value || globals_.hash != hash) {
+    if (const auto hash = HashOf(document.wct); !unchanged(ItemKind::TriggerGlobals, 0, globals_, hash)) {
         Capture capture{document};
-        if (auto value = capture.Value(document.wct)) {
-            globals_.hash = hash;
-            if (!SameValue(globals_.value, value)) edits.push_back({MakeItemKey(ItemKind::TriggerGlobals, 0), globals_.value, value});
-            globals_.value = std::move(value);
-        } else skipped_.push_back(0);
+        auto value = capture.Value(document.wct);
+        const bool readable = value && ReadableItem(MakeItemKey(ItemKind::TriggerGlobals, 0), value);
+        update(ItemKind::TriggerGlobals, 0, globals_, {}, hash, std::move(value), readable);
     }
     return edits;
 }
 
-bool TriggerBinding::MakeRoom(TriggerDocument& document, Items items, const std::function<bool(const ItemKey&)>& pending) {
-    bool changed = false;
-    for (const auto& [key, value] : items) {
-        if (!value) continue;
-        const auto id = ItemStableId(key);
-        if (key.kind == ItemKind::Variable) {
-            const auto item = DecodeVariableItem(*value);
-            const auto name = item ? RawOf(item->name) : std::nullopt;
-            if (!name) continue;
-            for (auto& other : document.variables) {
-                if (other.id == id || other.name.text != name->text || !pending(MakeItemKey(ItemKind::Variable, other.id))) continue;
-                const auto free = FreeName(name->text, [&](const std::string& candidate) {
-                    return std::any_of(document.variables.begin(), document.variables.end(), [&](const auto& row) { return row.name.text == candidate; });
-                });
-                RenameVariableUses(document, other.name.text, free);
-                SetText(other.name, free);
-                changed = true;
+namespace {
+// 收到的一条，已经解开、转成文档里的样子，还没写。
+struct Arrival {
+    const ItemKey* key = nullptr;
+    const ItemValue* value = nullptr;
+    StableId id = 0;
+    bool ok = true, fresh = false; // fresh：文档里还没有
+    CategoryItem category;
+    VariableItem variable;
+    TriggerItem trigger;
+    RawText name, second, third; // 变量：类型、初始值；触发器：注释、自定义代码
+    TriggerNodes nodes;
+};
+
+// 新来的编号要是已经被别处用着，写进去以后整张地图都存不了，拒收那一条。正常的编辑器发不出这样的内容。
+void RejectReusedIds(const TriggerDocument& document, std::vector<Arrival>& arrivals, const std::unordered_set<StableId>& dropped) {
+    std::unordered_map<StableId, std::size_t> brought; // 编号 → 第几条带来的
+    std::unordered_set<StableId> replaced = dropped;
+    for (std::size_t i = 0; i < arrivals.size(); ++i) {
+        auto& arrival = arrivals[i];
+        if (!arrival.ok) continue;
+        std::unordered_set<StableId> before;
+        if (arrival.key->kind == ItemKind::Trigger) {
+            replaced.insert(arrival.id);
+            if (const auto* row = FindRow(document.triggers, arrival.id)) {
+                const auto note = [&](const auto& node, auto...) { before.insert(node.id); return true; };
+                (void)NodeWalk<const TriggerDocument, decltype(note), decltype(note)>{document, note, note}.Trigger(*row);
             }
-            const auto* row = FindRow(document.variables, id);
-            const auto known = variables_.find(id);
-            if (!row || known == variables_.end() || !known->second.value || row->name.text == name->text) continue;
-            RenameVariableUses(document, row->name.text, name->text); // 名称本身随条目写入
-            changed = true;
-        } else if (key.kind == ItemKind::Trigger) {
-            const auto item = DecodeTriggerItem(*value);
-            const auto name = item && item->type == 0 ? RawOf(item->name) : std::nullopt;
-            if (!name) continue;
-            const auto symbol = TriggerDirectoryEditor::TriggerSymbol(*name);
-            for (auto& other : document.triggers) {
-                if (other.id == id || other.type != 0 || TriggerDirectoryEditor::TriggerSymbol(other.name) != symbol
-                    || !pending(MakeItemKey(ItemKind::Trigger, other.id))) continue;
-                RawText renamed = other.name;
-                SetText(renamed, FreeName(other.name.text, [&](const std::string& candidate) {
-                    return TriggerDirectoryEditor::FindScriptNameConflict(document, candidate, other.id) != nullptr;
-                }));
-                RenameTriggerUses(document, other.name, renamed);
-                other.name = std::move(renamed);
-                changed = true;
-            }
-            const auto* row = FindRow(document.triggers, id);
-            if (!row || row->name.text == name->text) continue;
-            RenameTriggerUses(document, row->name, *name);
-            changed = true;
         }
+        const auto bring = [&](StableId id) { if (!before.contains(id) && !brought.emplace(id, i).second) arrival.ok = false; };
+        if (arrival.fresh) bring(arrival.id);
+        for (const auto& node : arrival.nodes.ecas) bring(node.id);
+        for (const auto& node : arrival.nodes.arguments) bring(node.id);
     }
-    return changed;
+    if (brought.empty()) return;
+    const auto taken = [&](StableId id) { if (const auto found = brought.find(id); found != brought.end()) arrivals[found->second].ok = false; };
+    const auto note = [&](const auto& node, auto...) { taken(node.id); return true; };
+    NodeWalk<const TriggerDocument, decltype(note), decltype(note)> walk{document, note, note};
+    for (const auto& row : document.triggers) { taken(row.id); if (!replaced.contains(row.id)) (void)walk.Trigger(row); }
+    for (const auto& row : document.categories) taken(row.id);
+    for (const auto& row : document.variables) taken(row.id);
 }
+} // namespace
 
 TriggerBinding::ApplyReport TriggerBinding::Apply(TriggerDocument& document, const UiCatalog& catalog, Items items) {
     ApplyReport report;
@@ -430,79 +430,102 @@ TriggerBinding::ApplyReport TriggerBinding::Apply(TriggerDocument& document, con
             if (const auto found = folders.find(row.categoryId); found != folders.end()) folderOf.emplace(row.id, found->second);
     }
     std::unordered_set<StableId> droppedCategories, droppedVariables, droppedTriggers;
-    std::vector<StableId> placedCategories;
-    std::vector<TriggerNodes> nodes;
-    const auto reject = [&](const ItemKey& key) { report.rejected.push_back(key); };
-
+    std::vector<Arrival> arrivals;
     for (const auto& [key, value] : items) {
         const auto id = ItemStableId(key);
         if (key.kind == ItemKind::TriggerGlobals) {
             const auto item = value ? DecodeTriggerGlobalsItem(*value) : std::nullopt;
             auto comment = item ? RawOf(item->comment) : std::nullopt, code = item ? RawOf(item->code) : std::nullopt;
-            if (!comment || !code) { reject(key); continue; }
+            if (!comment || !code) { report.rejected.push_back(key); continue; }
             document.wct.customComment = std::move(*comment);
             document.wct.customCode = std::move(*code);
             globals_ = {0, {}, value};
             report.globalsChanged = true;
-        } else if (!id) {
-            reject(key);
-        } else if (key.kind == ItemKind::Category) {
-            if (!value) { droppedCategories.insert(id); continue; }
-            const auto item = DecodeCategoryItem(*value);
-            auto name = item ? RawOf(item->name) : std::nullopt;
-            if (!name) { reject(key); continue; }
-            auto* row = FindRow(document.categories, id);
-            if (!row) { document.categories.emplace_back().id = id; row = &document.categories.back(); }
-            row->categoryId = item->number; row->comment = item->comment; row->name = std::move(*name);
-            categories_[id] = {0, item->order, value};
+            continue;
+        }
+        if (!id || key.kind > ItemKind::Trigger) { report.rejected.push_back(key); continue; }
+        if (!value) {
+            (key.kind == ItemKind::Category ? droppedCategories : key.kind == ItemKind::Variable ? droppedVariables : droppedTriggers).insert(id);
+            continue;
+        }
+        auto& arrival = arrivals.emplace_back(Arrival{&key, &value, id});
+        const auto text = [&](RawText& into, const TextItem& from) {
+            auto raw = RawOf(from);
+            if (raw) into = std::move(*raw); else arrival.ok = false;
+        };
+        const auto decoded = [&](auto& into, auto item) {
+            if (item) into = std::move(*item); else arrival.ok = false;
+            return arrival.ok;
+        };
+        if (key.kind == ItemKind::Category) {
+            if (decoded(arrival.category, DecodeCategoryItem(*value))) text(arrival.name, arrival.category.name);
+            arrival.fresh = !FindRow(document.categories, id);
+        } else if (key.kind == ItemKind::Variable) {
+            if (decoded(arrival.variable, DecodeVariableItem(*value))) {
+                text(arrival.name, arrival.variable.name); text(arrival.second, arrival.variable.typeName); text(arrival.third, arrival.variable.value);
+            }
+            arrival.fresh = !FindRow(document.variables, id);
+        } else {
+            arrival.nodes.triggerId = id;
+            if (decoded(arrival.trigger, DecodeTriggerItem(*value))) {
+                const auto& item = arrival.trigger;
+                text(arrival.name, item.name); text(arrival.second, item.description); text(arrival.third, item.customText);
+                Import import{catalog, arrival.nodes, report.missingFunctions};
+                for (const auto& root : item.ecas) arrival.nodes.roots.push_back(import.Node(root));
+                arrival.ok &= import.ok;
+            }
+            arrival.fresh = !FindRow(document.triggers, id);
+        }
+    }
+    RejectReusedIds(document, arrivals, droppedTriggers);
+
+    std::vector<StableId> placedCategories;
+    std::vector<TriggerNodes> nodes;
+    for (auto& arrival : arrivals) {
+        if (!arrival.ok) { report.rejected.push_back(*arrival.key); continue; }
+        const auto id = arrival.id;
+        if (arrival.key->kind == ItemKind::Category) {
+            const auto& item = arrival.category;
+            if (arrival.fresh) document.categories.emplace_back().id = id;
+            auto& row = *FindRow(document.categories, id);
+            row.categoryId = item.number; row.comment = item.comment; row.name = std::move(arrival.name);
+            categories_[id] = {0, item.order, *arrival.value};
             placedCategories.push_back(id);
             report.directoryChanged = true;
-        } else if (key.kind == ItemKind::Variable) {
+        } else if (arrival.key->kind == ItemKind::Variable) {
+            const auto& item = arrival.variable;
+            if (arrival.fresh) document.variables.emplace_back().id = id;
+            auto& row = *FindRow(document.variables, id);
+            row.name = std::move(arrival.name); row.typeName = std::move(arrival.second); row.value = std::move(arrival.third);
+            row.unknown = item.unknown; row.isArray = item.isArray; row.size = item.size; row.hasDefault = item.hasDefault;
+            variables_[id] = {0, item.order, *arrival.value};
             report.variablesChanged = true;
-            if (!value) { droppedVariables.insert(id); variables_.erase(id); continue; }
-            const auto item = DecodeVariableItem(*value);
-            auto name = item ? RawOf(item->name) : std::nullopt, type = item ? RawOf(item->typeName) : std::nullopt,
-                initial = item ? RawOf(item->value) : std::nullopt;
-            if (!name || !type || !initial) { reject(key); continue; }
-            auto* row = FindRow(document.variables, id);
-            if (!row) { document.variables.emplace_back().id = id; row = &document.variables.back(); }
-            row->name = std::move(*name); row->typeName = std::move(*type); row->value = std::move(*initial);
-            row->unknown = item->unknown; row->isArray = item->isArray; row->size = item->size; row->hasDefault = item->hasDefault;
-            variables_[id] = {0, item->order, value};
-        } else if (key.kind == ItemKind::Trigger) {
-            if (!value) {
-                droppedTriggers.insert(id);
-                triggers_.erase(id);
-                nodes.push_back({id, {}, {}, {}});
-                report.removedTriggers.push_back(id);
-                report.directoryChanged = true;
-                continue;
-            }
-            const auto item = DecodeTriggerItem(*value);
-            auto name = item ? RawOf(item->name) : std::nullopt, description = item ? RawOf(item->description) : std::nullopt,
-                custom = item ? RawOf(item->customText) : std::nullopt;
-            if (!name || !description || !custom) { reject(key); continue; }
-            TriggerNodes imported{id, {}, {}, {}};
-            Import import{catalog, imported, report.missingFunctions};
-            for (const auto& root : item->ecas) imported.roots.push_back(import.Node(root));
-            if (!import.ok) { reject(key); continue; }
-            auto* row = FindRow(document.triggers, id);
+        } else {
+            const auto& item = arrival.trigger;
             const auto known = triggers_.find(id);
             const auto folder = folderOf.find(id);
-            if (!row || known == triggers_.end() || known->second.order != item->order || row->name.text != name->text || row->type != item->type
-                || row->enabled != item->enabled || row->customTextFlag != item->customTextFlag || row->initiallyClosed != item->initiallyClosed
-                || row->runOnInit != item->runOnInit || (folder == folderOf.end() ? 0 : folder->second) != item->category) report.directoryChanged = true;
-            if (!row) { document.triggers.emplace_back().id = id; row = &document.triggers.back(); }
-            row->name = std::move(*name); row->description = std::move(*description); row->customText = std::move(*custom);
-            row->type = item->type; row->enabled = item->enabled; row->customTextFlag = item->customTextFlag;
-            row->initiallyClosed = item->initiallyClosed; row->runOnInit = item->runOnInit;
-            if (item->category) folderOf[id] = item->category;
-            else { folderOf.erase(id); row->categoryId = item->rawCategory; }
-            triggers_[id] = {0, item->order, value};
-            nodes.push_back(std::move(imported));
+            if (arrival.fresh) document.triggers.emplace_back().id = id;
+            auto& row = *FindRow(document.triggers, id);
+            if (arrival.fresh || known == triggers_.end() || known->second.order != item.order || row.name.text != arrival.name.text || row.type != item.type
+                || row.enabled != item.enabled || row.customTextFlag != item.customTextFlag || row.initiallyClosed != item.initiallyClosed
+                || row.runOnInit != item.runOnInit || (folder == folderOf.end() ? 0 : folder->second) != item.category) report.directoryChanged = true;
+            row.name = std::move(arrival.name); row.description = std::move(arrival.second); row.customText = std::move(arrival.third);
+            row.type = item.type; row.enabled = item.enabled; row.customTextFlag = item.customTextFlag;
+            row.initiallyClosed = item.initiallyClosed; row.runOnInit = item.runOnInit;
+            if (item.category) folderOf[id] = item.category;
+            else { folderOf.erase(id); row.categoryId = item.rawCategory; }
+            triggers_[id] = {0, item.order, *arrival.value};
+            nodes.push_back(std::move(arrival.nodes));
             report.changedTriggers.push_back(id);
-        } else reject(key);
+        }
     }
+    for (const auto id : droppedTriggers) {
+        triggers_.erase(id);
+        nodes.push_back({id, {}, {}, {}});
+        report.removedTriggers.push_back(id);
+        report.directoryChanged = true;
+    }
+    for (const auto id : droppedVariables) { variables_.erase(id); report.variablesChanged = true; }
 
     if (!nodes.empty()) ReplaceTriggerNodes(document, std::move(nodes));
     if (!droppedTriggers.empty()) std::erase_if(document.triggers, [&](const auto& row) { return droppedTriggers.contains(row.id); });
@@ -523,34 +546,40 @@ TriggerBinding::ApplyReport TriggerBinding::Apply(TriggerDocument& document, con
         categories_.erase(id);
         report.directoryChanged = true;
     }
-    const auto freeNumber = [&] {
-        std::int32_t highest = 0;
-        for (const auto& row : document.categories) highest = (std::max)(highest, row.categoryId);
-        return highest + 1;
-    };
-    for (const auto id : used) {
-        if (FindRow(document.categories, id)) continue;
-        CategoryRecord row;
-        row.id = id;
-        const auto old = retired_.find(id);
-        auto name = old == retired_.end() ? std::nullopt : RawOf(old->second.name);
-        row.name = name ? std::move(*name) : RawText{"找回的类别", document.categories.empty() ? TextEncoding::Gb18030 : document.categories.front().name.encoding, {}};
-        row.comment = old == retired_.end() ? 0 : old->second.comment;
-        row.categoryId = old == retired_.end() ? freeNumber() : old->second.number;
-        document.categories.push_back(std::move(row));
-        categories_[id] = {0, old == retired_.end() ? std::string{} : old->second.order, nullptr};
-        placedCategories.push_back(id);
-        report.directoryChanged = true;
-    }
-    for (const auto id : placedCategories) { // 类别号只在文件里用；两边各建一个撞号时编号大的那个换号
-        while (true) {
-            auto* row = FindRow(document.categories, id);
-            const auto clash = std::find_if(document.categories.begin(), document.categories.end(),
-                [&](const auto& other) { return other.id != id && other.categoryId == row->categoryId; });
-            if (clash == document.categories.end()) break;
-            auto& later = clash->id > id ? *clash : *row;
-            later.categoryId = freeNumber();
-            categories_[later.id].hash = 0;
+    std::vector<StableId> restored;
+    for (const auto id : used) if (!FindRow(document.categories, id)) restored.push_back(id);
+    std::ranges::sort(restored);
+    if (!restored.empty() || !placedCategories.empty()) {
+        // 类别号只在文件里用。撞号、找回来的类别从没用过的最小号里取；写着旧号、类别却已经不在的触发器也算用过，免得被收进去。
+        std::unordered_map<std::int32_t, std::size_t> owner;
+        std::unordered_set<std::int32_t> taken;
+        for (const auto& row : document.categories) taken.insert(row.categoryId);
+        for (const auto& row : document.triggers) if (!folderOf.contains(row.id)) taken.insert(row.categoryId);
+        std::int32_t next = 1;
+        const auto freeNumber = [&] {
+            while (!taken.insert(next).second) ++next;
+            return next;
+        };
+        for (const auto id : restored) {
+            CategoryRecord row;
+            row.id = id;
+            const auto old = retired_.find(id);
+            auto name = old == retired_.end() ? std::nullopt : RawOf(old->second.name);
+            row.name = name ? std::move(*name) : RawText{"找回的类别", document.categories.empty() ? TextEncoding::Gb18030 : document.categories.front().name.encoding, {}};
+            row.comment = old == retired_.end() ? 0 : old->second.comment;
+            row.categoryId = old == retired_.end() ? freeNumber() : old->second.number;
+            document.categories.push_back(std::move(row));
+            categories_[id] = {0, old == retired_.end() ? std::string{} : old->second.order, nullptr};
+            report.directoryChanged = true;
+        }
+        for (std::size_t i = 0; i < document.categories.size(); ++i) { // 两边各建一个撞号时，编号大的那个换号
+            const auto [found, first] = owner.emplace(document.categories[i].categoryId, i);
+            if (first) continue;
+            const auto later = document.categories[found->second].id > document.categories[i].id ? std::exchange(found->second, i) : i;
+            auto& row = document.categories[later];
+            row.categoryId = freeNumber();
+            owner.emplace(row.categoryId, later);
+            categories_[row.id].hash = 0;
         }
     }
     if (report.directoryChanged) {

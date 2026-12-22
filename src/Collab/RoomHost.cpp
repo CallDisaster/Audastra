@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <fstream>
+#include <set>
+#include <utility>
 
 namespace War3Map::Collab {
 namespace {
@@ -9,6 +11,7 @@ constexpr std::size_t kSnapshotItems = 16000; // 一条清单消息最多放这�
 constexpr std::size_t kChatHistory = 2000;    // 给新来的人补发的聊天条数
 constexpr std::size_t kItemsBytes = 1024 * 1024;
 constexpr std::size_t kKeptIdentities = 8;
+constexpr std::size_t kLongestLabel = 4096;
 
 std::string NewToken() {
     std::string token(24, '\0');
@@ -30,6 +33,7 @@ RoomHost::~RoomHost() = default;
 void RoomHost::Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat) {
     ledger_.Reset(std::move(items));
     identities_.clear();
+    FillRandom(&opening_, sizeof(opening_));
     SetBase(std::move(base), nullptr);
     chat_ = std::move(chat);
     std::uint64_t number = 0;
@@ -42,8 +46,14 @@ void RoomHost::SetBase(Base base, std::shared_ptr<const FileSignature> signature
     std::erase_if(identities_, [&](const auto& item) { return item.first == base_.map.sha256; });
     identities_.emplace_back(base_.map.sha256, base_.identities);
     if (identities_.size() > kKeptIdentities) identities_.pop_front();
+    unreadable_ = false;
     signature_ = std::move(signature);
     if (signature_) SetSignature(signature_);
+}
+
+void RoomHost::FileUnreadable() {
+    unreadable_ = true;
+    for (const auto connection : std::exchange(waitingForFile_, {})) Send(connection, NoFileMessage{});
 }
 
 void RoomHost::SetSignature(std::shared_ptr<const FileSignature> signature) {
@@ -66,6 +76,11 @@ RoomHost::Member* RoomHost::MemberOf(Connection connection) {
 
 bool RoomHost::Acceptable(const MemberProfile& profile) {
     return !profile.name.empty() && profile.name.size() <= MemberProfile::kMaximumName && profile.picture.size() <= MemberProfile::kMaximumPicture;
+}
+
+bool RoomHost::Acceptable(const SayMessage& message) {
+    return KnownChannel(message.channel) && message.text.size() <= ChatEntry::kMaximumText && message.cards.size() <= ChatEntry::kMaximumCards
+        && !(message.text.empty() && message.cards.empty()) && std::ranges::all_of(message.cards, [](const auto& card) { return card.Reasonable(); });
 }
 
 std::vector<RoomMember> RoomHost::Members() const {
@@ -140,15 +155,16 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs) {
         for (const auto& change : *missed) Send(connection, ChangeMessage{*change});
     }
     SendMembers();
-    const auto from = (std::max)(static_cast<std::size_t>((std::min<std::uint64_t>)(hello.chat, chat_.size())), chat_.size() - (std::min)(chat_.size(), kChatHistory));
+    const auto seen = known == members_.end() ? 0 : static_cast<std::size_t>((std::min<std::uint64_t>)(hello.chat, chat_.size()));
+    const auto from = (std::max)(seen, chat_.size() - (std::min)(chat_.size(), kChatHistory));
     if (from < chat_.size()) Send(connection, ChatMessage{std::vector(chat_.begin() + static_cast<std::ptrdiff_t>(from), chat_.end())});
     for (const auto& [other, info] : members_)
         for (const auto& [agent, presence] : info.presence) Send(connection, PresenceMessage{other, agent, presence});
-    Say({0, 0, false, hello.profile.name, std::string(kRoomChannels[0]), "joined", {}, nowMs});
+    if (!link.own) Say({0, 0, false, hello.profile.name, std::string(kRoomChannels[0]), "joined", {}, nowMs});
 }
 
 void RoomHost::Welcome(Connection connection, const Member& member, bool resumed) {
-    Send(connection, WelcomeMessage{member.info.id, member.token, roomKey_, base_.map, resumed, ledger_.Sequence()});
+    Send(connection, WelcomeMessage{member.info.id, member.token, roomKey_, base_.map, resumed, ledger_.Sequence(), opening_});
 }
 
 void RoomHost::SendMembers() { Broadcast(MembersMessage{Members()}); }
@@ -201,6 +217,7 @@ bool RoomHost::SendSnapshot(Connection connection, const std::string& sha256) {
 void RoomHost::SendFileInfo(Connection connection) {
     const auto link = links_.find(connection);
     if (link == links_.end()) return;
+    if (!signature_ && unreadable_) { Send(connection, NoFileMessage{}); return; }
     if (!signature_) { waitingForFile_.push_back(connection); return; }
     auto feed = std::make_shared<FileFeed>();
     feed->signature = signature_;
@@ -221,8 +238,7 @@ std::optional<RoomHost::Outgoing> RoomHost::NextFileData(Connection connection) 
     feed.input.seekg(static_cast<std::streamoff>(static_cast<std::uint64_t>(range.first) * feed.signature->blockSize));
     if (!feed.input.read(message.bytes.data(), static_cast<std::streamsize>(message.bytes.size()))) { // 副本被人动过
         link->second.feed.reset();
-        Send(connection, ClosedMessage{});
-        Drop(connection);
+        Send(connection, NoFileMessage{});
         return std::nullopt;
     }
     ++range.first;
@@ -245,7 +261,7 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         head(protocol);
         if (link.member || link.hello || !head.in.Ok()) return false;
         if (protocol != kRoomProtocol) { Refuse(connection, RefuseReason::Protocol); return true; }
-        if (!hello || !Acceptable(hello->profile)) return false;
+        if (!hello || !Acceptable(hello->profile) || hello->version.size() > 64 || hello->token.size() > 64) return false;
         if (!open_) { Refuse(connection, RefuseReason::NotReady); return true; }
         link.hello = std::move(hello);
         const bool known = !link.hello->token.empty()
@@ -261,7 +277,7 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
     switch (*type) {
     case RoomMessage::Submit: {
         auto message = UnpackMessage<SubmitMessage>(bytes);
-        if (!message || !link.live) return false;
+        if (!message || !link.live || message->change.label.size() > kLongestLabel) return false;
         auto& change = message->change;
         for (const auto& write : change.writes) if (!ReadableItem(write.key, write.value)) return false;
         change.member = link.member;
@@ -274,14 +290,13 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
     }
     case RoomMessage::Say: {
         auto message = UnpackMessage<SayMessage>(bytes);
-        if (!message || !KnownChannel(message->channel) || message->text.size() > ChatEntry::kMaximumText
-            || message->cards.size() > ChatEntry::kMaximumCards || (message->text.empty() && message->cards.empty())) return false;
+        if (!message || !Acceptable(*message)) return false;
         Say({0, link.member, message->agent, member->info.profile.name, std::move(message->channel), std::move(message->text), std::move(message->cards), nowMs});
         return true;
     }
     case RoomMessage::SetPresence: {
         auto message = UnpackMessage<SetPresenceMessage>(bytes);
-        if (!message) return false;
+        if (!message || !message->presence.Reasonable()) return false;
         member->presence[message->agent] = message->presence;
         Broadcast(PresenceMessage{link.member, message->agent, std::move(message->presence)}, connection);
         return true;
@@ -301,11 +316,14 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         auto message = UnpackMessage<WantBlocksMessage>(bytes);
         if (!message || !link.feed) return false;
         if (message->sha256 != link.feed->signature->sha256) { SendFileInfo(connection); return true; }
+        // 每次都是还缺的全部，从前往后不重叠；新的请求代替旧的。
         const auto blocks = link.feed->signature->blocks.size();
+        std::size_t next = 0;
         for (const auto& range : message->ranges) {
-            if (!range.count || range.first >= blocks || range.count > blocks - range.first) return false;
-            link.feed->ranges.push_back(range);
+            if (!range.count || range.first < next || range.first >= blocks || range.count > blocks - range.first) return false;
+            next = std::size_t{range.first} + range.count;
         }
+        link.feed->ranges.assign(message->ranges.begin(), message->ranges.end());
         return true;
     }
     case RoomMessage::WantSnapshot: {
@@ -320,7 +338,9 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         if (!message) return false;
         ItemsMessage part;
         std::size_t size = 0;
+        std::set<ItemKey> asked;
         for (auto& key : message->keys) {
+            if (!asked.insert(key).second) return false;
             const auto item = ledger_.Items().find(key);
             if (item == ledger_.Items().end()) return false; // 清单里没有的编号
             size += 64 + (item->second.value ? item->second.value->size() : 0);

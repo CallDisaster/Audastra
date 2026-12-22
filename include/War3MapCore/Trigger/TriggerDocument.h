@@ -114,6 +114,8 @@ public:
     [[nodiscard]] std::string_view UiCatalogSha256() const noexcept;
     // 只有受限代码身份服务经Core重核后可建立；普通IR/客户端不能构造。
     [[nodiscard]] Status VerifyCodeIdentityAuthorization(const TriggerDocument& original) const;
+    // 只换触发器的稳定编号，顺序与 triggers 一致；来源记录里按编号记的原字节信息跟着换。
+    void AssignTriggerIds(std::span<const StableId> ids);
 
     std::vector<CategoryRecord> categories;
     std::int32_t wtgVersion = kWtgVersion; // 读入的格式版本，原样写回（kWtgVersion 或 kWtgLegacyVersion）

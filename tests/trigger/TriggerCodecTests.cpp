@@ -1285,6 +1285,11 @@ void TestAtomicRename(const std::filesystem::path& fixture) {
         && document.argumentNodes[*document.argumentNodes[array].indexArgument].value.text == "计数器", "identity and physical array links retained");
     Expect(TriggerDocumentEditor::RenameVariableAtomic(document, *catalog.value, scoresId, "Values").Succeeded()
         && document.argumentNodes[array].value.text == "Values", "array declaration and reference renamed");
+    // 改过名的变量，原来的名字可以再用：新变量必须拿到另一个编号，不然整张图写不出去。
+    auto reused = document;
+    Expect(TriggerDocumentEditor::AddVariable(reused, "Counter", "integer").Succeeded()
+        && reused.variables.back().id != counterId && codec.Serialize(reused, *catalog.value).Succeeded(),
+        "the former name of a renamed variable is usable again and the document still saves");
     const auto renamedTrigger = TriggerDocumentEditor::RenameTriggerAtomic(document, *catalog.value, *trigger.value, "战斗入口");
     Expect(renamedTrigger.Succeeded() && renamedTrigger.value->changedArgumentIds.size() == 2
         && document.argumentNodes[rawTrigger].value.text == "gg_trg_" + TriggerDirectoryEditor::ScriptName("战斗入口")

@@ -49,6 +49,7 @@ struct SecureChannel::State {
     std::vector<std::pair<std::string, bool>> waiting; // 握手完成前要发的消息
     enum class Stage { Opening, Header, Open, Broken } stage = Stage::Opening;
     bool verified = false, first = true;
+    std::size_t limit = kMaximumMessage;
 
     ~State() {
         sodium_memzero(privateKey.data(), privateKey.size());
@@ -125,7 +126,7 @@ struct SecureChannel::State {
         verified = true;
         const auto flags = static_cast<std::uint8_t>(body[0]);
         if (flags > (kPacked | kMore) || (continuing && (flags & kPacked) != (partialFlags & kPacked))) return false;
-        if (partial.size() + body.size() - 1 > kMaximumMessage) return false;
+        if (partial.size() + body.size() - 1 > limit) return false;
         partial.append(body, 1);
         partialFlags = flags;
         continuing = (flags & kMore) != 0;
@@ -134,7 +135,7 @@ struct SecureChannel::State {
         if (!(flags & kPacked)) { messages.push_back(std::move(body)); return true; }
         ItemReader in(body);
         const auto size = in.Number();
-        if (!in.Ok() || size > kMaximumMessage) return false;
+        if (!in.Ok() || size > limit) return false;
         const auto packed = in.Rest();
         std::string message(static_cast<std::size_t>(size), '\0');
         auto written = static_cast<mz_ulong>(size);
@@ -192,6 +193,7 @@ SecureChannel::SecureChannel(Role role, const RoomId& room, const RoomSecret& se
 SecureChannel::~SecureChannel() = default;
 
 std::string SecureChannel::TakeOutput() { return std::exchange(state_->output, {}); }
+void SecureChannel::Limit(std::size_t bytes) noexcept { state_->limit = (std::min)(bytes, kMaximumMessage); }
 bool SecureChannel::Agreed() const noexcept { return state_->stage == State::Stage::Header || state_->stage == State::Stage::Open; }
 bool SecureChannel::Verified() const noexcept { return state_->verified; }
 

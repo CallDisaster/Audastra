@@ -5,6 +5,7 @@
 #include <compare>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -38,6 +39,10 @@ struct ItemKey {
 using ItemValue = std::shared_ptr<const std::string>;
 [[nodiscard]] ItemValue MakeItemValue(std::string bytes);
 [[nodiscard]] bool SameValue(const ItemValue& left, const ItemValue& right) noexcept;
+
+// 一条内容最多这么大；更大的不联机，也不接受。一次修改大约到 kMaximumChangeBytes 就分成几份发。
+inline constexpr std::size_t kMaximumItemBytes = 32u * 1024u * 1024u;
+inline constexpr std::size_t kMaximumChangeBytes = 16u * 1024u * 1024u;
 
 struct ItemWrite {
     ItemKey key;
@@ -91,7 +96,8 @@ struct MergedItem {
 };
 // base 是两边共同的起点，theirs 是房主认可的内容，mine 是本机内容。只有一边改过时直接取那一边。
 [[nodiscard]] MergedItem MergeItems(const ItemKey& key, const ItemValue& base, const ItemValue& theirs, const ItemValue& mine);
-// 编号与内容都合规、本版本读得懂。房主收下修改前逐条检查，坏内容进不了账本。
+// 编号与内容都合规、本版本读得懂，写进地图后能正常保存。房主收下修改前逐条检查，坏内容进不了账本；
+// 本机的内容发出去之前也用它检查，不合规的留在本机。
 [[nodiscard]] bool ReadableItem(const ItemKey& key, const ItemValue& value);
 
 // 一台电脑上的共享状态。每条记三份内容：server 是房主认可的，base 是本机文档已经并入的，doc 是本机文档现在的。
@@ -109,26 +115,31 @@ public:
     [[nodiscard]] const std::map<ItemKey, Entry>& Items() const noexcept { return items_; }
 
     void RecordLocal(std::span<const LocalEdit> edits);
+    using Held = std::function<bool(const ItemKey&)>;
     // 上一份没有回执前不发下一份，期间的修改自然并成一份；有别人的修改还没并进文档时也先不发。
-    [[nodiscard]] std::optional<SharedChange> TakeOutgoing(std::string label, std::int64_t timeMs);
-    void OnAccepted(std::uint64_t clientNumber, std::uint64_t sequence);
+    // held 为真的条目本机写不进去：对它们的修改留着，不挡住别的。
+    [[nodiscard]] std::optional<SharedChange> TakeOutgoing(std::string label, std::int64_t timeMs, const Held& held = {});
+    // 编号对不上或中间缺了别人的修改时返回 false，由会话重新对照。
+    [[nodiscard]] bool OnAccepted(std::uint64_t clientNumber, std::uint64_t sequence);
     void OnStale(std::uint64_t clientNumber);
     // 只接受紧接着的下一份；顺序断了返回 false，由会话重新对照。
     [[nodiscard]] bool OnRemote(const SharedChange& change);
 
+    [[nodiscard]] const std::set<ItemKey>& Unmerged() const noexcept { return incoming_; }
     [[nodiscard]] bool HasIncoming() const noexcept { return !incoming_.empty(); }
     [[nodiscard]] std::vector<Incoming> IncomingItems() const;
     // 这一条已经按 server 合并并写进文档，文档里现在是 doc。
     void CommitIncoming(const ItemKey& key, const ItemValue& server, ItemValue doc);
 
+    [[nodiscard]] const std::set<ItemKey>& Unsent() const noexcept { return dirty_; }
     [[nodiscard]] bool HasUnsent() const noexcept { return !dirty_.empty() || inflight_.has_value(); }
     [[nodiscard]] bool Waiting() const noexcept { return inflight_.has_value(); }
     [[nodiscard]] std::uint64_t WaitingNumber() const noexcept { return inflight_ ? inflight_->clientNumber : 0; }
     // 断线后回到“没有在等回执”；没有确认的内容仍算本机修改，重新连上后再发。
     void DropInflight();
-    // 断线太久、修改记录补不齐时，直接告知这一条在房间里的现状；全部告知后用 SetSequence 接上顺序。
+    // 断线太久、修改记录补不齐时，直接告知这一条在房间里的现状；全部告知后用 Rejoin 接上顺序。
     void CatchUp(const ItemKey& key, ItemValue server, std::uint64_t version);
-    void SetSequence(std::uint64_t sequence) noexcept { sequence_ = sequence; }
+    void Rejoin(std::uint32_t member, std::uint64_t sequence) noexcept { member_ = member; sequence_ = sequence; inflight_.reset(); }
 
 private:
     void UpdateDirty(const ItemKey& key, const Entry& entry);
@@ -140,7 +151,10 @@ private:
 };
 
 // 先后顺序用可以无限插入的文本键表示：两台电脑各自插入时不需要重排别的条目。空的 low/high 表示最前/最后。
+// low 必须小于 high，两边都是合规的键。
 [[nodiscard]] std::string OrderBetween(std::string_view low, std::string_view high);
+// 不为空、不太长、不以零结尾：以零结尾的键前面插不进东西。
+[[nodiscard]] bool ValidOrder(std::string_view key) noexcept;
 // 按当前顺序给每一项配键：已有键而且顺序没变的保持不动，新来的和挪动过的配新键。
 struct OrderedItem { StableId id = 0; std::string key; };
 void AssignOrder(std::vector<OrderedItem>& items);

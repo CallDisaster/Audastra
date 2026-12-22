@@ -173,11 +173,7 @@ public:
         KeepChanged(theirs_, mine_, "removedByMe");
         KeepChanged(mine_, theirs_, "removedByOther");
         for (const auto id : kept_) places_.emplace(id, Place(id));
-        for (auto& [id, place] : places_)
-            if (place.parent && !places_.contains(place.parent)) place = {}; // 理论上不会出现，出现时放到最外层也不丢
-        if (HasCycle()) // 两边把两个块互相拖进对方：以对方的位置为准，他那棵树本身没有环
-            for (auto& [id, place] : places_)
-                if (const auto* row = theirs_.Find(id)) place = {row->parent, row->node->branch};
+        Untangle();
         for (const auto id : kept_) members_[places_.at(id).parent].push_back(id);
         return Children(0);
     }
@@ -216,22 +212,39 @@ private:
         merger_.Conflict(id, "position", Described(*mine->node), Described(*theirs->node));
         return at(theirs);
     }
-    [[nodiscard]] bool HasCycle() const {
+    // 两边把两个块互相拖进对方时会围成一圈：圈里由我挪过的那些回到对方的位置，别的挪动照样保留。
+    void Untangle() {
+        while (true) {
+            for (auto& [id, place] : places_)
+                if (place.parent && !places_.contains(place.parent)) place = {}; // 上级已经不在，放到最外层也不丢
+            const auto circle = Circle();
+            if (circle.empty()) return;
+            bool moved = false;
+            for (const auto id : circle) {
+                const auto* row = theirs_.Find(id);
+                auto& place = places_.at(id);
+                if (!row || At{row->parent, row->node->branch} == place) continue;
+                merger_.Conflict(id, "position", Described(*mine_.Find(id)->node), Described(*row->node));
+                place = {row->parent, row->node->branch};
+                moved = true;
+            }
+            if (!moved) for (const auto id : circle) places_.at(id) = {}; // 对方的树本身没有圈，走不到这里
+        }
+    }
+    [[nodiscard]] std::vector<StableId> Circle() const {
         std::unordered_map<StableId, int> state; // 1 正在走，2 已确认通到最外层
-        for (const auto& [start, unused] : places_) {
-            (void)unused;
+        for (const auto start : kept_) {
             std::vector<StableId> path;
-            for (StableId id = start; id;) {
+            for (StableId id = start; id; id = places_.at(id).parent) {
                 auto& mark = state[id];
                 if (mark == 2) break;
-                if (mark == 1) return true;
+                if (mark == 1) return {std::ranges::find(path, id), path.end()};
                 mark = 1;
                 path.push_back(id);
-                id = places_.at(id).parent;
             }
             for (const auto id : path) state[id] = 2;
         }
-        return false;
+        return {};
     }
     // 同一父级下的先后。对方没有动过共有条目的先后时以我的顺序为主，否则以对方为主，另一边新来的插在它原来的前一条后面。
     std::vector<StableId> Order(StableId parent) {

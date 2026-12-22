@@ -4,7 +4,6 @@
 #include <chrono>
 #include <deque>
 #include <iostream>
-#include <source_location>
 
 namespace {
 using namespace CollabTest;
@@ -17,7 +16,8 @@ struct Message {
 
 // 若干人连着同一个房主，每条连接各自有先后、互相之间快慢随机。
 void Simulate(const Library& library, unsigned seed, std::size_t members, std::size_t editsEach, bool checkEveryStep) {
-    const auto start = StartDocument(library.catalog);
+    const bool renames = seed % 2 != 0; // 有自定义代码时改名要先由作者确认，随机修改就不会改名
+    const auto start = StartDocument(library.catalog, !renames);
     std::vector<std::unique_ptr<Peer>> peers;
     std::vector<std::deque<Message>> toPeer(members);
     std::vector<std::deque<SharedChange>> toHost(members);
@@ -34,11 +34,12 @@ void Simulate(const Library& library, unsigned seed, std::size_t members, std::s
         for (const auto& [key, entry] : ledger.Items()) room[key] = {entry.value, entry.version};
         peers.back()->workspace.Enter(*items.value, room, ledger.Sequence(), static_cast<std::uint32_t>(i + 1));
         Require(!peers.back()->workspace.State().HasIncoming(), "same file starts in sync");
+        peers.back()->workspace.SetKeeper(i == 0);
     }
     std::uint64_t accepted = 0, stale = 0;
     const auto send = [&](std::size_t i) {
         auto& peer = *peers[i];
-        if (auto change = peer.workspace.State().TakeOutgoing("edit", 0)) toHost[i].push_back(std::move(*change));
+        if (auto change = peer.workspace.TakeOutgoing("edit", 0)) toHost[i].push_back(std::move(*change));
     };
     std::size_t quiet = 0;
     for (std::size_t step = 0; quiet < members * 40; ++step) {
@@ -48,8 +49,7 @@ void Simulate(const Library& library, unsigned seed, std::size_t members, std::s
         const auto action = random() % 10;
         bool moved = false;
         if (action < 3 && peer.edits < editsEach) {
-            peer.Edit(library.catalog);
-            peer.workspace.RecordLocal();
+            peer.EditOrUndo(library.catalog);
             if (checkEveryStep) peer.RequireValid(library.catalog, "after a local edit");
             moved = true;
         } else if (action < 6 && !toHost[i].empty()) {
@@ -70,7 +70,7 @@ void Simulate(const Library& library, unsigned seed, std::size_t members, std::s
             const auto message = std::move(toPeer[i].front());
             toPeer[i].pop_front();
             auto& state = peer.workspace.State();
-            if (message.kind == Message::Kind::Accepted) state.OnAccepted(message.clientNumber, message.sequence);
+            if (message.kind == Message::Kind::Accepted) Require(state.OnAccepted(message.clientNumber, message.sequence), "receipts arrive in order");
             else if (message.kind == Message::Kind::Stale) state.OnStale(message.clientNumber);
             else Require(state.OnRemote(*message.change), "changes arrive in order");
             moved = true;
@@ -79,6 +79,7 @@ void Simulate(const Library& library, unsigned seed, std::size_t members, std::s
             const auto outcome = peer.workspace.Integrate();
             RequireWritten(peer, outcome);
             peer.notices += outcome.notices.size();
+            peer.renamed += outcome.renamed.size();
             if (checkEveryStep) peer.RequireValid(library.catalog, "after a remote change");
             moved = true;
         }
@@ -87,14 +88,16 @@ void Simulate(const Library& library, unsigned seed, std::size_t members, std::s
         else ++quiet;
     }
     const auto expected = Fingerprint(peers.front()->document, peers.front()->workspace.State().Items());
-    std::size_t notices = 0;
+    std::size_t notices = 0, renamed = 0, undone = 0;
     for (auto& peer : peers) {
         if (Fingerprint(peer->document, peer->workspace.State().Items()) != expected)
             Require(false, "all documents end identical, seed " + std::to_string(seed) + ":" + Difference(peers.front()->document,
                 peers.front()->workspace.State().Items(), peer->document, peer->workspace.State().Items()));
         const auto valid = WtgWctCodec{}.Validate(peer->document, library.catalog);
         Require(valid.Succeeded(), "final document is valid: " + Reason(valid.diagnostics));
-        notices += peer->notices;
+        RequireNamesResolve(peer->document, "seed " + std::to_string(seed));
+        Require(peer->workspace.HeldItems().empty(), "nothing is held back");
+        notices += peer->notices; renamed += peer->renamed; undone += peer->undone;
     }
     // 本机内容、房间内容、文档重新取出的内容三者一致。
     auto& first = *peers.front();
@@ -109,7 +112,7 @@ void Simulate(const Library& library, unsigned seed, std::size_t members, std::s
         Require(entry.value ? found != again.value->end() && SameValue(found->second, entry.value) : found == again.value->end(), "document matches the room");
     }
     std::cout << "seed " << seed << ": members " << members << " edits " << members * editsEach << " accepted " << accepted << " stale " << stale
-              << " notices " << notices << " triggers " << peers.front()->document.triggers.size() << " nodes " << peers.front()->document.ecaNodes.size() << '\n';
+              << " notices " << notices << " renamed " << renamed << " undone " << undone << " triggers " << peers.front()->document.triggers.size() << " nodes " << peers.front()->document.ecaNodes.size() << '\n';
 }
 
 void TestOrderKeys() {
@@ -167,54 +170,6 @@ void TestLineMerge() {
         Require(merged.text == join(both) && !merged.conflict, "disjoint edits are both kept");
     }
 }
-
-// 两个人各改一处，再互相收到：检查具体结果，而不只是“一样”。
-struct Pair {
-    const Library& library;
-    TriggerDocument base;
-    std::unique_ptr<Peer> a, b;
-    RoomLedger ledger;
-    explicit Pair(const Library& source, bool withCode = true) : library(source), base(StartDocument(source.catalog, withCode)) {
-        for (auto* slot : {&a, &b}) {
-            auto document = base;
-            document.idSeat = slot == &a ? 1 : 2;
-            *slot = std::make_unique<Peer>(std::move(document), library.catalog, 1);
-            const auto items = (*slot)->workspace.Capture();
-            Require(items.Succeeded(), "capture pair");
-            if (slot == &a) ledger.Reset(*items.value);
-            std::map<ItemKey, SharedWorkspace::RoomItem> room;
-            for (const auto& [key, entry] : ledger.Items()) room[key] = {entry.value, entry.version};
-            (*slot)->workspace.Enter(*items.value, room, ledger.Sequence(), slot == &a ? 1 : 2);
-        }
-    }
-    // a 先到，b 后到并合并；返回 b 收到的冲突提示。
-    std::vector<SharedWorkspace::Notice> Meet(std::source_location where = std::source_location::current()) {
-        std::vector<SharedWorkspace::Notice> notices;
-        a->workspace.RecordLocal();
-        b->workspace.RecordLocal();
-        for (int round = 0; round < 6; ++round) {
-            for (auto* from : {a.get(), b.get()}) {
-                auto* to = from == a.get() ? b.get() : a.get();
-                auto change = from->workspace.State().TakeOutgoing("edit", 0);
-                if (!change) continue;
-                const auto client = change->clientNumber;
-                const auto outcome = ledger.Submit(std::move(*change));
-                if (!outcome.accepted) { from->workspace.State().OnStale(client); continue; }
-                from->workspace.State().OnAccepted(client, outcome.sequence);
-                Require(to->workspace.State().OnRemote(*ledger.Latest()), "ordered");
-                auto integrated = to->workspace.Integrate();
-                notices.insert(notices.end(), integrated.notices.begin(), integrated.notices.end());
-            }
-        }
-        if (Fingerprint(a->document, a->workspace.State().Items()) != Fingerprint(b->document, b->workspace.State().Items()))
-            Require(false, "both ends agree, line " + std::to_string(where.line()) + ":" + Difference(a->document, a->workspace.State().Items(), b->document, b->workspace.State().Items()));
-        const auto valid = WtgWctCodec{}.Validate(b->document, library.catalog);
-        Require(valid.Succeeded(), "pair result valid: " + Reason(valid.diagnostics));
-        return notices;
-    }
-};
-
-const EcaNode& Root(const TriggerDocument& document, std::size_t trigger, std::size_t row) { return document.ecaNodes[document.triggers[trigger].ecas[row]]; }
 
 void TestPairs(const Library& library) {
     { // 同一个触发器的不同动作
@@ -328,18 +283,22 @@ void TestJoin(const Library& library) {
     for (int i = 0; i < 60; ++i) { // 存盘之后房主又改了一些
         host.Edit(library.catalog);
         host.workspace.RecordLocal();
-        if (auto change = host.workspace.State().TakeOutgoing("edit", 0)) {
+        if (auto change = host.workspace.TakeOutgoing("edit", 0)) {
             const auto client = change->clientNumber;
             const auto outcome = ledger.Submit(std::move(*change));
             Require(outcome.accepted, "host edits are never stale");
-            host.workspace.State().OnAccepted(client, outcome.sequence);
+            Require(host.workspace.State().OnAccepted(client, outcome.sequence), "receipt");
         }
     }
     auto parsed = WtgWctCodec{}.Parse(file.value->wtg, file.value->wct, library.catalog);
     Require(parsed.Succeeded(), "joiner reads the file");
     Peer joiner(std::move(*parsed.value), library.catalog, 4);
     joiner.document.idSeat = 2;
+    const auto plain = WtgWctCodec{}.EncodeForIdentity(joiner.document);
     Require(ApplyIdentityTable(joiner.document, *table).Succeeded(), "identities line up");
+    const auto renamed = WtgWctCodec{}.EncodeForIdentity(joiner.document);
+    Require(plain.Succeeded() && renamed.Succeeded() && plain.value->wtg == renamed.value->wtg && plain.value->wct == renamed.value->wct,
+        "new identities do not change the file");
     joiner.source.UseOrders(*table);
     const auto local = joiner.workspace.Capture();
     Require(local.Succeeded(), "joiner capture");
@@ -412,6 +371,9 @@ int main(int argc, char** argv) {
         TestOrderKeys(); lap("order keys");
         TestLineMerge(); lap("line merge");
         TestPairs(library); lap("pairs");
+        TestNames(library); lap("names");
+        TestHardCases(library); lap("hard cases");
+        TestManyObjects(library); lap("many objects");
         TestJoin(library); lap("join");
         TestDamagedItems(library); lap("damaged items");
         for (unsigned seed = 1; seed <= 12; ++seed) Simulate(library, seed, 2 + seed % 4, 60, true);

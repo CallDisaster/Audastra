@@ -11,6 +11,7 @@
 #include <fstream>
 #include <memory>
 #include <random>
+#include <source_location>
 #include <stdexcept>
 
 // 联机测试共用：一小套原创函数库、一份起始触发器文档，以及会随机修改自己那份文档的成员。
@@ -146,7 +147,8 @@ struct Peer {
     ObjectSource objects{[this](ObjectData::ObjectType type) { return type == ObjectData::ObjectType::Unit ? units.get() : nullptr; }};
     SharedWorkspace workspace{{&source, &objects}};
     std::mt19937 random;
-    std::size_t edits = 0, notices = 0;
+    std::size_t edits = 0, notices = 0, renamed = 0, undone = 0;
+    std::vector<std::vector<SharedState::LocalEdit>> steps; // 自己做过、还能撤销的
 
     Peer(TriggerDocument start, const UiCatalog& catalog, unsigned seed) : document(std::move(start)), source(document, catalog), random(seed) {}
     int Pick(int count) { return static_cast<int>(random() % static_cast<unsigned>(count)); }
@@ -257,6 +259,24 @@ struct Peer {
         }
         ++edits;
     }
+    // 改一次并记下来；偶尔改为撤销自己的一步。
+    void EditOrUndo(const UiCatalog& catalog) {
+        if (!steps.empty() && Pick(8) == 0) {
+            const auto step = std::move(steps.back());
+            steps.pop_back();
+            std::vector<SharedWorkspace::Revision> back;
+            for (const auto& edit : step) {
+                if (edit.key.kind == ItemKind::Variable && (!edit.before || !edit.after)) return; // 别人可能正在用它
+                back.push_back({edit.key, edit.after, edit.before});
+            }
+            const auto result = workspace.Revise(back);
+            renamed += result.renamed.size();
+            ++undone; ++edits;
+            return;
+        }
+        Edit(catalog);
+        if (auto step = workspace.RecordLocal(); !step.empty()) steps.push_back(std::move(step));
+    }
     void RequireValid(const UiCatalog& catalog, const char* where) {
         const auto valid = WtgWctCodec{}.Validate(document, catalog);
         for (const auto& item : valid.diagnostics)
@@ -275,5 +295,93 @@ inline void RequireWritten(const Peer& peer, const SharedWorkspace::Outcome& out
     }
     Require(false, text);
 }
+
+// 两个人各改一处，再互相收到：检查具体结果，而不只是“一样”。
+struct Pair {
+    const Library& library;
+    TriggerDocument base;
+    std::unique_ptr<Peer> a, b;
+    RoomLedger ledger;
+    explicit Pair(const Library& source, bool withCode = true) : Pair(source, StartDocument(source.catalog, withCode)) {}
+    Pair(const Library& source, TriggerDocument start) : library(source), base(std::move(start)) {
+        for (auto* slot : {&a, &b}) {
+            auto document = base;
+            document.idSeat = slot == &a ? 1 : 2;
+            *slot = std::make_unique<Peer>(std::move(document), library.catalog, 1);
+            const auto items = (*slot)->workspace.Capture();
+            Require(items.Succeeded(), "capture pair");
+            if (slot == &a) ledger.Reset(*items.value);
+            std::map<ItemKey, SharedWorkspace::RoomItem> room;
+            for (const auto& [key, entry] : ledger.Items()) room[key] = {entry.value, entry.version};
+            (*slot)->workspace.Enter(*items.value, room, ledger.Sequence(), slot == &a ? 1 : 2);
+        }
+        a->workspace.SetKeeper(true);
+    }
+    // 送到房间，再送到对方，对方先不并入。
+    bool Post(Peer& from, SharedChange change) {
+        auto& to = &from == a.get() ? *b : *a;
+        const auto client = change.clientNumber;
+        const auto outcome = ledger.Submit(std::move(change));
+        if (!outcome.accepted) { from.workspace.State().OnStale(client); return false; }
+        Require(from.workspace.State().OnAccepted(client, outcome.sequence), "receipt in order");
+        Require(to.workspace.State().OnRemote(*ledger.Latest()), "ordered");
+        return true;
+    }
+    // 没有可发的返回 false。
+    bool Send(Peer& from) {
+        auto change = from.workspace.TakeOutgoing("edit", 0);
+        if (change) (void)Post(from, std::move(*change));
+        return change.has_value();
+    }
+    // 别的来源（第三个人、新版本）写进房间的一条，两边都收到，还没并入。
+    void Outside(const ItemKey& key, ItemValue value) {
+        const auto found = ledger.Items().find(key);
+        SharedChange change;
+        change.member = 9; change.clientNumber = ++outside; change.writes.push_back({key, found == ledger.Items().end() ? 0 : found->second.version, std::move(value)});
+        Require(ledger.Submit(std::move(change)).accepted, "outside write");
+        for (auto* peer : {a.get(), b.get()}) Require(peer->workspace.State().OnRemote(*ledger.Latest()), "outside write arrives");
+    }
+    std::uint64_t outside = 0;
+    void Take(Peer& peer) {
+        auto outcome = peer.workspace.Integrate();
+        RequireWritten(peer, outcome);
+        std::ranges::move(outcome.notices, std::back_inserter(notices));
+        std::ranges::move(outcome.renamed, std::back_inserter(renamed));
+    }
+    std::vector<SharedWorkspace::Notice> notices;
+    std::vector<RenamedItem> renamed;
+    // a 先到，b 后到并合并，直到两边都没有可发的；返回收到的冲突提示。
+    std::vector<SharedWorkspace::Notice> Meet(std::source_location where = std::source_location::current()) {
+        notices.clear(); renamed.clear();
+        a->workspace.RecordLocal();
+        b->workspace.RecordLocal();
+        for (int round = 0, quiet = 0; quiet < 2; ++round) {
+            Require(round < 50, "the pair settles, line " + std::to_string(where.line()));
+            quiet = Send(*a) || Send(*b) ? 0 : quiet + 1;
+            Take(*b);
+            Take(*a);
+        }
+        Require(!a->workspace.HasUnsent() && !b->workspace.HasUnsent(), "nothing is left to send, line " + std::to_string(where.line()));
+        if (Fingerprint(a->document, a->workspace.State().Items()) != Fingerprint(b->document, b->workspace.State().Items()))
+            Require(false, "both ends agree, line " + std::to_string(where.line()) + ":" + Difference(a->document, a->workspace.State().Items(), b->document, b->workspace.State().Items()));
+        const auto valid = WtgWctCodec{}.Validate(b->document, library.catalog);
+        Require(valid.Succeeded(), "pair result valid: " + Reason(valid.diagnostics));
+        return notices;
+    }
+};
+
+inline const EcaNode& Root(const TriggerDocument& document, std::size_t trigger, std::size_t row) { return document.ecaNodes[document.triggers[trigger].ecas[row]]; }
+
+// 变量和触发器的引用都要指向真的存在的东西，名称不重复。只用在没有删除过变量的文档上。
+inline void RequireNamesResolve(const TriggerDocument& document, const std::string& where) {
+    std::set<std::string> names;
+    for (const auto& row : document.variables) Require(names.insert(row.name.text).second, where + ": two variables are called " + row.name.text);
+    for (const auto& row : document.argumentNodes)
+        if (row.type == 1 && !row.callEca && !row.value.text.starts_with("gg_trg_")) Require(names.contains(row.value.text), where + ": a value refers to the missing variable " + row.value.text);
+}
+
+void TestNames(const Library& library);
+void TestHardCases(const Library& library);
+void TestManyObjects(const Library& library);
 
 } // namespace CollabTest

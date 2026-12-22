@@ -13,7 +13,7 @@ void RoomClient::Connected() {
     hello.version = version_;
     hello.profile = profile_;
     hello.token = welcome_.token;
-    hello.sequence = entered_ ? workspace_->State().Sequence() : 0;
+    hello.sequence = entered_ && opening_ == welcome_.opening ? workspace_->State().Sequence() : 0; // 上一次开房的序号在这一次里没有意义
     hello.chat = chat_.size();
     Send(hello);
 }
@@ -56,8 +56,9 @@ void RoomClient::MapReady(SharedWorkspace& workspace, std::string openedSha256, 
 
 bool RoomClient::Flush(std::string label, std::int64_t nowMs) {
     if (stage_ != Stage::Live || resumeUntil_) return false;
-    auto change = workspace_->State().TakeOutgoing(std::move(label), nowMs);
+    auto change = workspace_->TakeOutgoing(std::move(label), nowMs);
     if (!change) return false;
+    sentAt_ = workspace_->State().Sequence();
     Send(SubmitMessage{std::move(*change)});
     return true;
 }
@@ -75,9 +76,8 @@ bool RoomClient::OnChange(const SharedChange& change) {
     auto& state = workspace_->State();
     news_.items = true;
     // 断线前发出、没等到回执的那一份，房间里其实已经收下了。
-    if (change.member == state.Member() && change.clientNumber == state.WaitingNumber() && change.sequence == state.Sequence() + 1)
-        state.OnAccepted(change.clientNumber, change.sequence);
-    else if (!state.OnRemote(change)) return false;
+    const bool own = change.member == state.Member() && state.Waiting() && change.clientNumber == state.WaitingNumber();
+    if (!(own ? state.OnAccepted(change.clientNumber, change.sequence) : state.OnRemote(change))) return false;
     AfterResume();
     return true;
 }
@@ -110,13 +110,19 @@ void RoomClient::Compare() {
         if (entered_) {
             const auto found = workspace_->State().Items().find(header.key);
             if (found != workspace_->State().Items().end()) {
-                if (found->second.version == header.version) continue;
+                if (found->second.version == header.version && trustVersions_ && opening_ == welcome_.opening) continue;
                 known = found->second.server;
             }
         } else if (const auto found = local_.find(header.key); found != local_.end()) known = found->second;
         if (!header.present) room_[header.key] = {nullptr, header.version};
         else if (known && DigestOf(*known) == header.digest) room_[header.key] = {std::move(known), header.version};
         else wanted_.insert(header.key);
+    }
+    if (entered_) { // 房间里从没有过的条目：重开过的房间只认得房主手里还有的
+        std::set<ItemKey> listed;
+        for (const auto& header : snapshot_->items) listed.insert(header.key);
+        for (const auto& [key, entry] : workspace_->State().Items())
+            if ((entry.version || entry.server) && !listed.contains(key)) room_[key] = {nullptr, 0};
     }
     WantItemsMessage want;
     for (const auto& key : wanted_) {
@@ -141,16 +147,17 @@ bool RoomClient::FinishCompare() {
     if (entered_) {
         auto& state = workspace_->State();
         for (auto& [key, item] : room_) state.CatchUp(key, std::move(item.value), item.version);
-        state.SetSequence(sequence);
-        state.DropInflight();
+        state.Rejoin(welcome_.member, sequence);
     } else {
         workspace_->Enter(local_, room_, sequence, welcome_.member);
         entered_ = true;
     }
+    opening_ = welcome_.opening;
+    trustVersions_ = true;
     snapshot_.reset(); local_.clear(); room_.clear();
     news_.items = true;
     SetStage(Stage::Live);
-    for (const auto& change : std::exchange(queued_, {})) if (!OnChange(change)) return false;
+    for (const auto& change : std::exchange(queued_, {})) if (change.sequence > sequence && !OnChange(change)) return false;
     for (const auto& [agent, presence] : ownPresence_) Send(SetPresenceMessage{agent, presence});
     return true;
 }
@@ -161,7 +168,7 @@ bool RoomClient::Received(std::string_view bytes) {
     if (stage_ == Stage::Ended) return true;
     switch (*type) {
     case RoomMessage::Waiting:
-        if (stage_ != Stage::Greeting) return false;
+        if (stage_ != Stage::Greeting && stage_ != Stage::Lost) return false; // 房间重开过，要重新等房主同意
         SetStage(Stage::Waiting);
         return true;
     case RoomMessage::Refused: {
@@ -175,6 +182,7 @@ bool RoomClient::Received(std::string_view bytes) {
     case RoomMessage::Welcome: {
         auto message = UnpackMessage<WelcomeMessage>(bytes);
         if (!message || !message->member || (message->resumed && !entered_)) return false;
+        if (welcome_.member && welcome_.opening != message->opening) chat_.clear(); // 房间重开过，聊天从头给
         welcome_ = std::move(*message);
         if (welcome_.resumed) {
             resumeUntil_ = welcome_.sequence;
@@ -203,16 +211,24 @@ bool RoomClient::Received(std::string_view bytes) {
     }
     case RoomMessage::Accepted: {
         const auto message = UnpackMessage<AcceptedMessage>(bytes);
-        if (!message || stage_ != Stage::Live) return false;
-        workspace_->State().OnAccepted(message->clientNumber, message->sequence);
+        if (!message || stage_ != Stage::Live || !workspace_->State().OnAccepted(message->clientNumber, message->sequence)) return false;
+        diverged_ = 0;
         news_.items = true;
         return true;
     }
     case RoomMessage::Stale: {
         const auto message = UnpackMessage<StaleMessage>(bytes);
         if (!message || stage_ != Stage::Live) return false;
-        workspace_->State().OnStale(message->clientNumber);
+        auto& state = workspace_->State();
+        if (!state.Waiting() || state.WaitingNumber() != message->clientNumber) return false;
+        state.OnStale(message->clientNumber);
         news_.items = true;
+        // 让它过期的那份修改总是先到。没有新修改却过期，说明记的版本号不对：再发多少次都一样，重新逐条对照。
+        if (state.Sequence() != sentAt_) { diverged_ = 0; return true; }
+        if (++diverged_ > 3) return false;
+        trustVersions_ = false;
+        SetStage(Stage::Comparing);
+        Send(WantSnapshotMessage{});
         return true;
     }
     case RoomMessage::Members: {
@@ -267,6 +283,7 @@ MapDownload::Step MapDownload::Received(std::string_view bytes, const KeepGoing&
         step.failed = Status::Failure("Collab", std::move(code), std::move(message)).diagnostics;
         return step;
     };
+    if (MessageType(bytes) == RoomMessage::NoFile) return fail("COLLAB_FILE_UNREADABLE", "房主那边读不出这份地图，请他保存一次地图后再加入。");
     if (MessageType(bytes) == RoomMessage::FileInfo) {
         auto message = UnpackMessage<FileInfoMessage>(bytes);
         auto blocks = message ? FileSignature::DecodeBlocks(message->signature, message->map.size, message->blockSize) : std::nullopt;

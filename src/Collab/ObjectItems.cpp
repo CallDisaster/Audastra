@@ -75,12 +75,17 @@ Value Plain(const Value& value) {
         else return part;
     }, value);
 }
-ItemValue Capture(const ObjectRecord& record) {
+// 小数按存储内容比较：0 和 -0、不是数字的值用 == 比不出来，会让两台电脑来回发同一处。
+bool SameContent(const Value& left, const Value& right) {
+    const auto *a = std::get_if<float>(&left), *b = std::get_if<float>(&right);
+    return a && b ? std::bit_cast<std::uint32_t>(*a) == std::bit_cast<std::uint32_t>(*b) : left == right;
+}
+ObjectItem ItemOf(const ObjectRecord& record) {
     ObjectItem item;
     item.parent = record.parentRawcode;
     for (const auto& field : record.modifications) item.fields.push_back({field.key, Plain(field.value), field.valueWasOpaque});
     std::stable_sort(item.fields.begin(), item.fields.end(), [](const auto& a, const auto& b) { return Address(a.key) < Address(b.key); });
-    return MakeItemValue(EncodeItem(item));
+    return item;
 }
 std::uint64_t HashOf(const ObjectRecord& record) {
     Detail::ItemHash hash;
@@ -107,15 +112,13 @@ const ObjectFieldItem* Find(const ObjectItem& item, const ModificationKey& key) 
     return found == item.fields.end() ? nullptr : &*found;
 }
 
-// 把一个物体改成条目的内容；只动不同的字段。
+// 把一个物体改成条目的内容；只动不同的字段。中途失败时物体可能只改了一半，由调用方丢掉。
 bool Write(LniObjectDocument& document, const ObjectKey& key, const ObjectItem& item) {
     const auto* record = document.FindObject(key);
-    if (record && record->parentRawcode != item.parent) { // 删掉后用同一编号重建过，底子不同
-        if (!document.RemoveSharedObject(key).Succeeded()) return false;
-        record = nullptr;
-    }
-    if (!record) {
-        if (std::any_of(item.fields.begin(), item.fields.end(), [](const auto& field) { return field.opaque; })) return false;
+    const bool rebuilt = !record || record->parentRawcode != item.parent; // 删掉后用同一编号重建过，底子不同
+    if (rebuilt && std::any_of(item.fields.begin(), item.fields.end(), [](const auto& field) { return field.opaque; })) return false;
+    if (rebuilt && record && !document.RemoveSharedObject(key).Succeeded()) return false;
+    if (rebuilt) {
         const auto added = item.parent ? document.AddObject(key.rawcode, *item.parent) : document.AddOriginalObject(key.rawcode);
         if (!added.Succeeded()) return false;
         if (item.parent) document.MarkCreated(key.rawcode);
@@ -134,10 +137,10 @@ bool Write(LniObjectDocument& document, const ObjectKey& key, const ObjectItem& 
         const auto existing = std::find_if(record->modifications.begin(), record->modifications.end(), [&](const auto& row) { return row.key == field.key; });
         const bool present = existing != record->modifications.end();
         if (field.opaque || (present && existing->valueWasOpaque)) {
-            if (!present || existing->valueWasOpaque != field.opaque || !(Plain(existing->value) == field.value)) return false;
+            if (!present || existing->valueWasOpaque != field.opaque || !SameContent(Plain(existing->value), field.value)) return false;
             continue;
         }
-        if (!present || !(Plain(existing->value) == field.value)) changed.push_back(&field);
+        if (!present || !SameContent(Plain(existing->value), field.value)) changed.push_back(&field);
     }
     for (const auto& field : removed) {
         if (!document.RemoveModification(key, field).Succeeded()) return false;
@@ -195,7 +198,7 @@ MergedItem MergeObjectSide(const ItemKey& key, const std::string& baseBytes, con
     for (const auto* side : {&*theirs, &*mine}) for (const auto& field : side->fields) keys.push_back(field.key);
     std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return Address(a) < Address(b); });
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-    const auto same = [](const ObjectFieldItem* a, const ObjectFieldItem* b) { return a == b || (a && b && a->value == b->value); };
+    const auto same = [](const ObjectFieldItem* a, const ObjectFieldItem* b) { return a == b || (a && b && SameContent(a->value, b->value)); };
     for (const auto& field : keys) {
         const auto *old = Find(*base, field), *their = Find(*theirs, field), *own = Find(*mine, field);
         const auto* chosen = same(their, old) ? own : their;
@@ -214,7 +217,17 @@ Result<std::map<ItemKey, ItemValue>> ObjectSource::Reset() {
     written_ = {};
     std::map<ItemKey, ItemValue> items;
     for (auto& edit : Collect()) if (edit.after) items.emplace(std::move(edit.key), std::move(edit.after));
+    if (const auto skipped = Skipped(); !skipped.empty())
+        return Result<std::map<ItemKey, ItemValue>>::Failure("Collab", "COLLAB_OBJECT_UNREADABLE", "物体 " + skipped.front().id.substr(1) + " 的内容太大或读不懂，不能联机。");
     return Result<std::map<ItemKey, ItemValue>>::Success(std::move(items));
+}
+
+std::vector<ItemKey> ObjectSource::Skipped() const {
+    std::vector<ItemKey> keys;
+    for (std::size_t index = 0; index < kTypes; ++index)
+        for (const auto& [code, known] : known_[index]) if (known.unwritable) keys.push_back(MakeObjectItemKey({static_cast<ObjectType>(index), code}));
+    std::ranges::sort(keys);
+    return keys;
 }
 
 std::vector<SharedState::LocalEdit> ObjectSource::Collect() {
@@ -225,7 +238,7 @@ std::vector<SharedState::LocalEdit> ObjectSource::Collect() {
         if (!document) continue;
         auto& known = known_[index];
         const auto objects = document->Objects();
-        struct Row { std::uint64_t hash = 0; ItemValue value; Known* known = nullptr; };
+        struct Row { std::uint64_t hash = 0; ItemValue value; Known* known = nullptr; bool readable = false; };
         std::vector<Row> rows(objects.size());
         std::set<std::string_view> present;
         for (std::size_t i = 0; i < objects.size(); ++i) {
@@ -234,12 +247,16 @@ std::vector<SharedState::LocalEdit> ObjectSource::Collect() {
         }
         ParallelForIndex(objects.size(), [&](std::size_t i) {
             rows[i].hash = HashOf(objects[i]);
-            if (!rows[i].known->value || rows[i].known->hash != rows[i].hash) rows[i].value = Capture(objects[i]);
+            if ((rows[i].known->value || rows[i].known->unwritable) && rows[i].known->hash == rows[i].hash) return;
+            rows[i].value = MakeItemValue(EncodeItem(ItemOf(objects[i])));
+            rows[i].readable = ReadableItem(MakeObjectItemKey(objects[i].key), rows[i].value);
         }, objects.size() < 500 ? 1 : 0);
         for (std::size_t i = 0; i < objects.size(); ++i) {
             if (!rows[i].value) continue;
             auto& entry = *rows[i].known;
             entry.hash = rows[i].hash;
+            entry.unwritable = !rows[i].readable;
+            if (entry.unwritable) continue;
             if (!SameValue(entry.value, rows[i].value)) edits.push_back({MakeObjectItemKey(objects[i].key), entry.value, rows[i].value});
             entry.value = std::move(rows[i].value);
         }
@@ -263,29 +280,22 @@ std::vector<ItemKey> ObjectSource::Apply(Items items) {
     for (std::size_t index = 0; index < kTypes; ++index) {
         auto& writes = perType[index];
         if (writes.empty()) continue;
-        auto& document = *document_(static_cast<ObjectType>(index));
-        const auto before = document;
-        const auto write = [&](const ObjectKey& key, const ItemValue& value) {
-            if (!value) return !document.FindObject(key) || document.RemoveSharedObject(key).Succeeded();
+        std::vector<ObjectKey> keys;
+        for (const auto& [key, value] : writes) keys.push_back(key);
+        const auto refused = document_(static_cast<ObjectType>(index))->EditObjects(keys, [&](LniObjectDocument& single, const ObjectKey& key, std::size_t at) {
+            const auto& value = *writes[at].second;
+            if (!value) return !single.FindObject(key) || single.RemoveSharedObject(key).Succeeded();
             const auto item = DecodeObjectItem(*value);
-            return item && Write(document, key, *item);
-        };
-        // 有一个物体写到一半失败时，从头重来并跳过它：别的照常生效，它保持原样。
-        for (bool again = true; again;) {
-            again = false;
-            for (auto entry = writes.begin(); entry != writes.end(); ++entry) {
-                if (write(entry->first, *entry->second)) continue;
-                rejected.push_back(MakeObjectItemKey(entry->first));
-                writes.erase(entry);
-                document = before;
-                again = !writes.empty();
-                break;
-            }
-        }
+            return item && Write(single, key, *item);
+        });
+        touched_[index] = true;
+        std::set<std::string_view> failed;
+        for (const auto& key : refused) failed.insert(key.rawcode);
         for (const auto& [key, value] : writes) {
+            if (failed.contains(key.rawcode)) { rejected.push_back(MakeObjectItemKey(key)); continue; }
+            written_[index] = true;
             if (*value) known_[index][key.rawcode] = {0, *value}; else known_[index].erase(key.rawcode);
         }
-        if (!writes.empty()) touched_[index] = written_[index] = true;
     }
     return rejected;
 }

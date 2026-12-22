@@ -74,7 +74,11 @@ private:
     Prepare prepare_;
     std::string opened_;
     bool entered_ = false; // 内容对照过，SharedState 有效
+    std::uint64_t opening_ = 0; // 对照的是哪一次开房；换过以后本机记的版本号不能再用
     std::optional<std::uint64_t> resumeUntil_;
+    std::uint64_t sentAt_ = 0;    // 在途那份发出时本机到了第几号
+    unsigned diverged_ = 0;       // 连续几次发现版本号和房间对不上
+    bool trustVersions_ = true;   // 对照时版本号相同就当内容相同；对不上过以后这一次逐条比内容
 
     std::optional<SnapshotMessage> snapshot_;
     std::map<ItemKey, ItemValue> local_;
@@ -97,7 +101,7 @@ public:
     // 开始时、每次重连后都发一次；房主回 FileInfo，之后只要还缺的块。
     [[nodiscard]] static std::string Request() { return PackMessage(WantFileMessage{}); }
     struct Step { std::vector<std::string> send; bool done = false; std::vector<Diagnostic> failed; };
-    // 只处理 FileInfo 和 FileData。
+    // 只处理 FileInfo、FileData 和 NoFile。
     [[nodiscard]] Step Received(std::string_view message, const KeepGoing& keepGoing = {});
     [[nodiscard]] const MapFile& Map() const noexcept { return map_; }
     [[nodiscard]] std::uint64_t MissingBytes() const noexcept { return missing_; }

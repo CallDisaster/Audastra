@@ -3,6 +3,7 @@ add_library(War3MapCollab STATIC
     FileBlocks.cpp
     ItemMerge.cpp
     LineMerge.cpp
+    NamePlan.cpp
     ObjectItems.cpp
     RoomClient.cpp
     RoomHost.cpp

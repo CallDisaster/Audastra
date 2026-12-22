@@ -66,12 +66,40 @@ void SharedWorkspace::Enter(const std::map<ItemKey, ItemValue>& local, const std
 
 std::vector<SharedState::LocalEdit> SharedWorkspace::RecordLocal() {
     std::vector<SharedState::LocalEdit> all;
+    skipped_.clear();
     for (auto* source : sources_) {
         auto edits = source->Collect();
+        if (auto* names = source->Names()) for (const auto& edit : edits) names->Remember(edit.key, edit.before, edit.after);
         state_.RecordLocal(edits);
         std::move(edits.begin(), edits.end(), std::back_inserter(all));
+        for (auto& key : source->Skipped()) skipped_.insert(std::move(key));
     }
     return all;
+}
+
+bool SharedWorkspace::Held(const ItemKey& key) const {
+    if (skipped_.contains(key)) return true;
+    const auto found = refused_.find(key);
+    if (found == refused_.end()) return false;
+    const auto entry = state_.Items().find(key);
+    return entry != state_.Items().end() && entry->second.version == found->second;
+}
+
+std::vector<ItemKey> SharedWorkspace::HeldItems() const {
+    std::vector<ItemKey> keys(skipped_.begin(), skipped_.end());
+    for (const auto& [key, version] : refused_) if (!skipped_.contains(key) && Held(key)) keys.push_back(key);
+    return keys;
+}
+
+bool SharedWorkspace::HasUnsent() const {
+    return state_.Waiting() || std::ranges::any_of(state_.Unsent(), [&](const auto& key) { return !Held(key); });
+}
+bool SharedWorkspace::HasIncoming() const {
+    return std::ranges::any_of(state_.Unmerged(), [&](const auto& key) { return !Held(key); });
+}
+
+std::optional<SharedChange> SharedWorkspace::TakeOutgoing(std::string label, std::int64_t timeMs) {
+    return state_.TakeOutgoing(std::move(label), timeMs, [this](const ItemKey& key) { return Held(key); });
 }
 
 std::set<ItemKey> SharedWorkspace::Write(const std::vector<std::pair<ItemKey, ItemValue>>& items) {
@@ -86,44 +114,59 @@ std::set<ItemKey> SharedWorkspace::Write(const std::vector<std::pair<ItemKey, It
     return refused;
 }
 
-SharedWorkspace::Outcome SharedWorkspace::Integrate() {
-    Outcome outcome;
-    if (!state_.HasIncoming()) return outcome;
-    RecordLocal();
-    const auto waiting = [&] {
-        auto incoming = state_.IncomingItems();
-        std::erase_if(incoming, [&](const auto& item) {
-            const auto found = refused_.find(item.key);
-            return found != refused_.end() && found->second == state_.Items().at(item.key).version;
-        });
-        return incoming;
-    };
-    auto incoming = waiting();
-    if (incoming.empty()) return outcome;
-
-    std::vector<std::pair<ItemKey, ItemValue>> items;
-    for (const auto& item : incoming) items.emplace_back(item.key, item.server);
-    const auto pending = [&](const ItemKey& key) {
+bool SharedWorkspace::ArrangeNames(const std::vector<NamePlan::Arriving>& items, std::vector<RenamedItem>& renamed) {
+    const auto entries = [this](const ItemKey& key) -> const SharedState::Entry* {
         const auto found = state_.Items().find(key);
-        return found == state_.Items().end() || !SameValue(found->second.doc, found->second.base);
+        return found == state_.Items().end() ? nullptr : &found->second;
     };
     bool moved = false;
     for (auto* source : sources_) {
-        std::vector<std::pair<ItemKey, ItemValue>> own;
-        std::copy_if(items.begin(), items.end(), std::back_inserter(own), [&](const auto& item) { return source->Owns(item.first.kind); });
-        if (!own.empty() && source->MakeRoom(own, pending)) moved = true;
+        if (source->ArrangeNames(items, entries, keeper_)) moved = true;
+        if (const auto* names = source->Names()) renamed.insert(renamed.end(), names->Renamed().begin(), names->Renamed().end());
     }
-    if (moved) {
+    return moved;
+}
+
+ItemValue SharedWorkspace::Named(const ItemKey& key, const ItemValue& value) const {
+    auto* source = SourceOf(key.kind);
+    const auto* names = source ? source->Names() : nullptr;
+    if (!names) return value;
+    const auto found = state_.Items().find(key);
+    return names->Named(key, value, found == state_.Items().end() ? nullptr : found->second.doc);
+}
+
+SharedWorkspace::Outcome SharedWorkspace::Integrate() {
+    Outcome outcome;
+    if (!HasIncoming()) return outcome;
+    RecordLocal();
+    std::vector<SharedState::Incoming> incoming;
+    std::vector<MergedItem> merged;
+    const auto merge = [&] {
+        incoming = state_.IncomingItems();
+        std::erase_if(incoming, [&](const auto& item) { return Held(item.key); });
+        merged.clear();
+        for (const auto& item : incoming) merged.push_back(MergeItems(item.key, item.base, item.server, item.doc));
+    };
+    merge();
+    if (incoming.empty()) return outcome;
+
+    std::vector<NamePlan::Arriving> arriving;
+    for (std::size_t i = 0; i < incoming.size(); ++i) arriving.push_back({incoming[i].key, merged[i].value});
+    if (ArrangeNames(arriving, outcome.renamed)) {
+        outcome.changed = true;
         RecordLocal();
-        incoming = waiting();
+        merge();
+    }
+    for (std::size_t i = 0; i < incoming.size(); ++i) {
+        const auto& key = incoming[i].key;
+        merged[i].value = Named(key, merged[i].value);
+        auto* source = SourceOf(key.kind);
+        if (auto* names = source ? source->Names() : nullptr) names->Remember(key, incoming[i].doc, merged[i].value);
     }
 
-    items.clear();
-    std::vector<MergedItem> merged;
-    for (const auto& item : incoming) {
-        merged.push_back(MergeItems(item.key, item.base, item.server, item.doc));
-        if (!SameValue(merged.back().value, item.doc)) items.emplace_back(item.key, merged.back().value);
-    }
+    std::vector<std::pair<ItemKey, ItemValue>> items;
+    for (std::size_t i = 0; i < incoming.size(); ++i)
+        if (!SameValue(merged[i].value, incoming[i].doc)) items.emplace_back(incoming[i].key, merged[i].value);
     const auto refused = Write(items);
     for (std::size_t i = 0; i < incoming.size(); ++i) {
         const auto& item = incoming[i];
@@ -137,7 +180,7 @@ SharedWorkspace::Outcome SharedWorkspace::Integrate() {
         if (!merged[i].conflicts.empty())
             outcome.notices.push_back({item.key, std::move(merged[i].conflicts), merged[i].value, std::move(merged[i].mineWins)});
     }
-    outcome.changed = moved || items.size() > refused.size();
+    outcome.changed |= items.size() > refused.size();
     RecordLocal(); // 写入时为了让文档成立而做的调整，当作本机修改发出去
     return outcome;
 }
@@ -145,22 +188,43 @@ SharedWorkspace::Outcome SharedWorkspace::Integrate() {
 SharedWorkspace::RevisionResult SharedWorkspace::Revise(std::span<const Revision> revisions) {
     RecordLocal();
     RevisionResult result;
+    std::vector<MergedItem> merged;
+    const auto current = [&](const ItemKey& key) {
+        const auto found = state_.Items().find(key);
+        return found == state_.Items().end() ? nullptr : found->second.doc;
+    };
+    const auto merge = [&](bool named) {
+        merged.clear();
+        for (const auto& revision : revisions)
+            merged.push_back(MergeItems(revision.key, revision.before, current(revision.key), named ? Named(revision.key, revision.after) : revision.after));
+    };
+    merge(false);
+    std::vector<NamePlan::Arriving> arriving;
+    for (std::size_t i = 0; i < revisions.size(); ++i)
+        if (!SameValue(merged[i].value, current(revisions[i].key))) arriving.push_back({revisions[i].key, merged[i].value, true});
+    if (arriving.empty()) {
+        for (auto& item : merged) std::ranges::move(item.conflicts, std::back_inserter(result.blocked));
+        return result;
+    }
+    const bool moved = ArrangeNames(arriving, result.renamed);
+    if (moved) RecordLocal();
+    merge(true);
+
     std::vector<std::pair<ItemKey, ItemValue>> items;
     std::vector<SharedState::LocalEdit> edits;
-    for (const auto& revision : revisions) {
-        const auto found = state_.Items().find(revision.key);
-        const auto current = found == state_.Items().end() ? nullptr : found->second.doc;
-        auto merged = MergeItems(revision.key, revision.before, current, revision.after);
-        result.blocked.insert(result.blocked.end(), std::make_move_iterator(merged.conflicts.begin()), std::make_move_iterator(merged.conflicts.end()));
-        if (SameValue(merged.value, current)) continue;
-        items.emplace_back(revision.key, merged.value);
-        edits.push_back({revision.key, current, std::move(merged.value)});
+    for (std::size_t i = 0; i < revisions.size(); ++i) {
+        std::ranges::move(merged[i].conflicts, std::back_inserter(result.blocked));
+        const auto& key = revisions[i].key;
+        const auto now = current(key);
+        if (SameValue(merged[i].value, now)) continue;
+        items.emplace_back(key, merged[i].value);
+        edits.push_back({key, now, std::move(merged[i].value)});
     }
     // 写进文档的内容自己记成本机修改：资料那边刚按条目写过，Collect 不会再把它们报出来。
     const auto refused = Write(items);
     std::erase_if(edits, [&](const auto& edit) { return refused.contains(edit.key); });
     state_.RecordLocal(edits);
-    result.changed = !edits.empty();
+    result.changed = moved || !edits.empty();
     RecordLocal();
     return result;
 }
