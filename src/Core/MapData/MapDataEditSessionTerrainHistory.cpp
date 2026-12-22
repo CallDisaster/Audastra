@@ -193,7 +193,7 @@ Result<MapDataEditSession::TerrainHistorySaveLease> MapDataEditSession::PrepareT
     std::size_t maximumBytes, bool restoringAtOrigin) const {
     using Output = Result<TerrainHistorySaveLease>;
     const auto fail = [](const char* code, const char* message) { return HistoryFailure<TerrainHistorySaveLease>(code, message); };
-    if (!terrainOriginal_ || !pathingOriginal_ || (history_.empty() && !restoringAtOrigin))
+    if (!terrainOriginal_ || !pathingOriginal_ || forgotEdits_ || (history_.empty() && !restoringAtOrigin))
         return fail("TERRAIN_HISTORY_NOT_AVAILABLE", "没有需要冻结的地形typed历史。");
     if (!maximumBytes || maximumBytes > TerrainJournalMaximumBytes)
         return fail("TERRAIN_HISTORY_BUDGET", "历史冻结预算只能在64MiB内收紧且不能为零。");

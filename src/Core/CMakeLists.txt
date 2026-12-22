@@ -43,6 +43,7 @@ add_library(War3MapCore STATIC
     MapData/MapFields.cpp
     MapData/MapDataEditSessionTerrain.cpp
     MapData/MapDataEditSessionBounds.cpp
+    MapData/MapDataEditSessionContent.cpp
     MapData/MapDataEditSessionResize.cpp
     MapData/MapDataEditSessionResizeDraft.cpp
     MapData/MapDataEditSessionStartLocations.cpp

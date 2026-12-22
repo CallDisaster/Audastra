@@ -211,6 +211,8 @@ Status MapDataEditSession::Commit(std::vector<MemberChange> changes) {
 
 Status MapDataEditSession::CommitCommand(Command value, const std::function<Status(const EditReceipt&)>& prepublish) {
     if (value.changes.empty() && value.terrain.empty() && !value.headerAfter && !value.fullTerrainAfter && !value.pathingAfter && !value.restrictionAfter && !value.boundsAfter) return Status::Ok();
+    if (shapeLocked_ && ChangesShape(value))
+        return Status::Failure("MapData.Edit", "TERRAIN_SHAPE_SHARED", "几个人一起编辑时不能改地图大小和可玩范围，请先离开房间。");
     if (revision_ == std::numeric_limits<std::uint64_t>::max() ||
         (!value.logicalIdentity && nextCommandIdentity_ == std::numeric_limits<std::uint64_t>::max()))
         return Status::Failure("MapData.Edit", "MAP_EDIT_ID_EXHAUSTED", "编辑修订或命令身份已用尽。");
@@ -673,7 +675,6 @@ bool MapDataEditSession::EditReceipt::ChangesPlacements() const noexcept {
         return change.kind == MapDataKind::Units || change.kind == MapDataKind::Doodads;
     });
 }
-bool MapDataEditSession::EditReceipt::ChangesTerrain() const noexcept { return command_ && !OrdinaryMembersOnly(*command_); }
 bool MapDataEditSession::EditReceipt::HasPlacementLineage() const noexcept {
     if (!command_ || !command_->placements) return false;
     return std::all_of(command_->changes.begin(), command_->changes.end(), [this](const auto& change) {
@@ -693,7 +694,7 @@ std::optional<std::span<const std::byte>> MapDataEditSession::EditReceipt::Place
     return std::nullopt;
 }
 
-Status MapDataEditSession::Replay(const EditReceipt& receipt, bool forward, bool placements) {
+Status MapDataEditSession::Replay(const EditReceipt& receipt, bool forward) {
     if (receipt.session_ != this || !receipt.command_ || receipt.SessionIdentity() != sessionIdentity_)
         return Status::Failure("MapData.Edit", "MAP_EDIT_RECEIPT_INVALID", "编辑回执不属于当前地图会话");
     const auto& source = *receipt.command_;
@@ -705,12 +706,8 @@ Status MapDataEditSession::Replay(const EditReceipt& receipt, bool forward, bool
     command.specialAfter = forward ? source.specialAfter : source.specialBefore;
     command.boundsBefore = forward ? source.boundsBefore : source.boundsAfter;
     command.boundsAfter = forward ? source.boundsAfter : source.boundsBefore;
-    // 改地图大小和边界时摆放跟着整体换算，只能整步重放。
-    const bool whole = placements || source.fullTerrainAfter || source.resizeAfter || source.resizeDraftAfter || source.boundsAfter;
-    if (whole) {
-        command.startsBefore = forward ? source.startsBefore : source.startsAfter;
-        command.startsAfter = forward ? source.startsAfter : source.startsBefore;
-    }
+    command.startsBefore = forward ? source.startsBefore : source.startsAfter;
+    command.startsAfter = forward ? source.startsAfter : source.startsBefore;
     command.fullTerrainBefore = forward ? source.fullTerrainBefore : source.fullTerrainAfter;
     command.fullTerrainAfter = forward ? source.fullTerrainAfter : source.fullTerrainBefore;
     command.resizeBefore = forward ? source.resizeBefore : source.resizeAfter;
@@ -718,10 +715,8 @@ Status MapDataEditSession::Replay(const EditReceipt& receipt, bool forward, bool
     command.resizeDraftBefore = forward ? source.resizeDraftBefore : source.resizeDraftAfter;
     command.resizeDraftAfter = forward ? source.resizeDraftAfter : source.resizeDraftBefore;
     command.boundsIntent = source.boundsIntent; command.boundsRulesSha256 = source.boundsRulesSha256;
-    command.logicalForward = source.logicalForward == forward;
-    if (whole) command.placements = source.placements;
+    command.logicalForward = source.logicalForward == forward; command.placements = source.placements;
     for (const auto& change : source.changes) {
-        if (!whole && (change.kind == MapDataKind::Units || change.kind == MapDataKind::Doodads)) continue;
         const auto& expected = forward ? change.before : change.after;
         const auto& target = forward ? change.after : change.before;
         const auto& current = current_[Index(change.kind)];
@@ -817,6 +812,10 @@ bool MapDataEditSession::OrdinaryMembersOnly(const Command& command) noexcept {
         && !command.specialAfter && !command.terrainStroke;
 }
 
+bool MapDataEditSession::ChangesShape(const Command& command) noexcept {
+    return command.fullTerrainAfter || command.boundsAfter || command.resizeAfter || command.resizeDraftAfter;
+}
+
 std::uint32_t MapDataEditSession::CommandLane(const Command& command) const noexcept {
     const auto found = editLanes_.find(command.logicalIdentity);
     return found != editLanes_.end() ? found->second : static_cast<std::uint32_t>(InferEditLane(command));
@@ -846,7 +845,7 @@ Status MapDataEditSession::DetachEditLane(const EditReceipt& receipt) {
 }
 
 void MapDataEditSession::ForgetEdit(const EditReceipt& receipt) {
-    if (receipt.session_ != this || !receipt.command_ || !OrdinaryMembersOnly(*receipt.command_) || cursor_ != history_.size()) return;
+    if (receipt.session_ != this || !receipt.command_ || ChangesShape(*receipt.command_) || cursor_ != history_.size()) return;
     // 撤销、重做会留下同一身份的几条记录，一起去掉。
     const auto identity = receipt.command_->logicalIdentity;
     std::size_t kept = 0, saved = 0;

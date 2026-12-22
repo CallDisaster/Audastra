@@ -46,6 +46,18 @@ struct PlacementRowLineage {
     std::vector<std::optional<std::uint32_t>> beforeToAfter;
 };
 
+// 几处地形改完以后的样子，几个人一起编辑时用。只给结果，不是笔刷：不记笔划，单位和装饰物也不跟着升降。
+struct TerrainContentPatch {
+    struct Vertices { std::uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0; std::vector<std::uint8_t> raw; }; // [x0,x1)×[y0,y1)，每顶点 7 字节原始字段
+    // 通行格的限制，位的含义见 kPathingRestrictionBits。own 是作者自己画的；source 是地图文件里原来就有、不能撤回的，
+    // 只在刚打开别人的文件时给：文件里分不出两者。为空时不动。
+    struct Limits { std::uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0; std::vector<std::uint8_t> own, source; };
+    std::optional<TerrainHeader> textures; // 只用其中的主地形集、自定义标记和两张贴图表；vertices 里的贴图编号按新表算
+    std::vector<Vertices> vertices;
+    std::vector<Limits> limits;
+    std::optional<std::vector<SpecialDoodadPlacement>> specialDoodads;
+};
+
 // 七类公共地图成员的编辑覆盖。仅提交经过各类型序列化器检查的完整字节；
 // 不触碰源归档，撤销/重做恢复覆盖状态，MapArchiveSession 负责候选发布。
 class MapDataEditSession {
@@ -92,8 +104,6 @@ public:
         [[nodiscard]] bool Restoring() const noexcept { return restoring_; } // Replay/Undo/Redo，不能当首次新增。
         [[nodiscard]] bool HasPlacementLineage() const noexcept;
         [[nodiscard]] bool ChangesPlacements() const noexcept;
-        // 动了地形、通行、边界这些不能按条目拆开的内容（可能同时带着单位和装饰物）。
-        [[nodiscard]] bool ChangesTerrain() const noexcept;
         [[nodiscard]] std::span<const PlacementRowLineage> PlacementLineage() const noexcept;
         // 本次应用方向的原生成员字节；未变化成员返回空，span由回执持有的命令保活。
         [[nodiscard]] std::optional<std::span<const std::byte>> PlacementMemberBytes(MapDataKind kind, bool after) const noexcept;
@@ -370,6 +380,13 @@ public:
     // 正式地图保存门：干地高度按原版六模式查询不变条件保留WPM；荒芜位与
     // WPM bit5逐格同步。涉水高度、材质通行属性与其它派生数据未知时仍拒绝。
     [[nodiscard]] Status VerifyTerrainPathingForSave() const;
+    // 一次写入，要么全部生效要么都不变；荒芜照常联动通行。内容本来就是这样时不产生修改。
+    [[nodiscard]] Status ApplyTerrainContent(const TerrainContentPatch& patch);
+    // 几个人一起编辑时地图大小和可玩范围不能改：每个人的单位、地形都按同一张网格对应。
+    void LockTerrainShape(bool locked) noexcept { shapeLocked_ = locked; }
+    // 通行限制按格的两层：作者自己画的，和地图里原来就有的。没有通行数据时为空。
+    [[nodiscard]] std::shared_ptr<const std::vector<std::byte>> PathingLimits() const noexcept { return pathingRestrictions_; }
+    [[nodiscard]] std::shared_ptr<const std::vector<std::byte>> SourcePathingLimits() const { return TerrainHistoryProtected(); }
     // 仅供实际资源服务构造当前结构视图；typed扩裁核完整私有几何/分层，
     // 不授予保存资格，也不替代服务对原物理成员的独立复核。
     [[nodiscard]] Status VerifyTerrainCurrentStructureInput() const;
@@ -384,15 +401,14 @@ public:
     [[nodiscard]] std::uint64_t SessionIdentity() const noexcept { return sessionIdentity_; }
     // 按回执重放（撤销/重做）。只核对本事务触及的成员；W3I被另一分区改过时，
     // 若本事务只改世界字段或只改设置字段且本侧仍等于预期，则只搬运本侧字段，否则拒绝。
-    // placements=false 时单位和装饰物不动：它们跟着地面升降的那部分由调用方按现在的内容另外处理。
-    [[nodiscard]] Status Replay(const EditReceipt& receipt, bool forward, bool placements = true);
+    [[nodiscard]] Status Replay(const EditReceipt& receipt, bool forward);
     // 发起模块登记命令所属撤销分区；未登记的命令按触及成员推断，恢复的历史同样推断。
     // 含地形、通行、范围、尺寸或特殊模型状态的命令只能属于世界分区。
     [[nodiscard]] Status AssignEditLane(const EditReceipt& receipt, MapDataEditLane lane);
     // 外层拒绝重放并把该步移出撤销栈后调用：命令保持当前应用状态，改为独占私有分区，
     // 不再参与任何外层栈的后进先出核对；未应用的被拒命令不再导出为可重做历史。
     [[nodiscard]] Status DetachEditLane(const EditReceipt& receipt);
-    // 这一步以后不再按回执撤销（几个人一起编辑时按条目撤销）：释放它留着的整份前后内容。含地形的步骤不受影响。
+    // 这一步以后不再按回执撤销（几个人一起编辑时按条目撤销）：释放它留着的整份前后内容。改地图大小和范围的步骤不受影响。
     // 之后的历史接不上，工程里附带的地形笔划记录不再导出，草稿照常保存。
     void ForgetEdit(const EditReceipt& receipt);
     [[nodiscard]] MapDataEditLane EditLane(const EditReceipt& receipt) const noexcept;
@@ -521,6 +537,7 @@ private:
     [[nodiscard]] std::uint32_t CommandLane(const Command& command) const noexcept;
     [[nodiscard]] static MapDataEditLane InferEditLane(const Command& command) noexcept;
     [[nodiscard]] static bool OrdinaryMembersOnly(const Command& command) noexcept;
+    [[nodiscard]] static bool ChangesShape(const Command& command) noexcept; // 改地图大小或可玩范围
     [[nodiscard]] std::string TerrainHistoryStateFingerprint() const;
     [[nodiscard]] Result<TerrainStrokeJournal> ExportTerrainJournalCommands(
         std::span<const std::shared_ptr<const Command>> commands, bool baselineLayers, bool retainOrdinary = false) const;
@@ -640,6 +657,7 @@ private:
     std::unordered_map<std::uint64_t, std::uint32_t> editLanes_;
     std::uint32_t nextDetachedLane_ = 64;
     bool forgotEdits_ = false; // 见 ForgetEdit
+    bool shapeLocked_ = false; // 见 LockTerrainShape
     // 只由真实来源构造、可信水刷更新；与Command一起撤销，保存只移动基线，不丢历史身份。
     std::shared_ptr<const std::vector<SpecialDoodadPlacement>> specialDoodads_, savedSpecialDoodads_;
     std::shared_ptr<const TerrainBoundsState> boundsState_, savedBoundsState_;
