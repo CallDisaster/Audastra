@@ -225,6 +225,15 @@ Result<PluginContributions> ParseContributions(const Json& contributes, std::str
             if (auto bad = addMember(member, "mapSettings")) return Fail(bad->message);
         output.mapSettings.push_back({*schema, member, *title, legacyMember});
     }
+    // 编辑器替插件登记地图设置和脚本段缓存时用这两个 id；清单也用的话后登记的会失败，插件的脚本段就不生效了。
+    const auto reserved = [&](std::string_view id, const char* key) -> std::optional<Failure> {
+        const bool taken = get(key) && std::any_of(output.ownedMembers.begin(), output.ownedMembers.end(),
+            [&](const OwnedMemberDecl& decl) { return decl.id == id; });
+        if (!taken) return std::nullopt;
+        return Failure{"ownedMembers 的 id“" + std::string(id) + "”是编辑器给 " + key + " 用的，请换一个。"};
+    };
+    if (auto bad = reserved(kMapSettingsOwnedId, "mapSettings")) return Fail(bad->message);
+    if (auto bad = reserved(kScriptSectionCacheOwnedId, "scriptSections")) return Fail(bad->message);
 
     const auto handler = [&](const Fields& fields, std::string& out) -> std::optional<Failure> {
         const auto name = fields.Text("handler", 64);

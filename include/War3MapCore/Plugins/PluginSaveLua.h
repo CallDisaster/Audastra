@@ -2,7 +2,7 @@
 // 第三方插件保存时运行的 Lua：清单 contributes 里的 saveValidators（保存检查）和 scriptSections（脚本段）。
 // 编辑器启动加载插件时把核对过的清单和文件登记在这里；保存在后台线程跑，每次调用都用新建的 Lua 状态，用完就扔：
 // 不和界面上常驻的那个状态共用全局变量，前一次保存也影响不了后一次。这里的状态没有编辑器工具、设置、通知和选择，
-// 只能读插件自己的文件；保存检查另外能读待保存的地图成员（audastra.save.read）。不依赖 Qt。
+// 状态区（audastra.state）是空的、只在这次调用里有效；只能读插件自己的文件；保存检查另外能读待保存的地图成员（audastra.save.read）。不依赖 Qt。
 
 #include "War3MapCore/Plugins/PluginLuaHost.h"
 #include "War3MapCore/Types.h"

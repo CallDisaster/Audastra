@@ -9,6 +9,7 @@
 // Lua 表转 JSON 时键排序，1..n 连续的整数键是数组，空表是对象；JSON 的 null 在 Lua 里是 audastra.null。
 
 #include "War3MapCore/Plugins/PluginManifest.h"
+#include "War3MapCore/Plugins/PluginState.h"
 #include "War3MapCore/Types.h"
 
 #include <chrono>
@@ -58,6 +59,8 @@ struct PluginLuaServices {
     std::function<Result<std::optional<std::string>>(std::string_view member)> saveRead;
     // 换掉这个插件画在世界页里的全部标记；参数是标记列表的 JSON（见 WorldMarkers.h）。
     std::function<Status(std::string_view markersJson)> worldMarkersSet;
+    // audastra.state 用的表；不给时是编辑器里这个插件的那张（PluginState.h）。
+    std::shared_ptr<PluginStateTable> state;
 };
 
 // 操作出现在哪：菜单、右键菜单或按钮条的插槽 id（SlotRegistry），分组和组内顺序。宿主再核对插槽存在、对第三方开放。

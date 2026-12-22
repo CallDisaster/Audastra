@@ -505,7 +505,7 @@ int HostStateGet(lua_State* L) {
     auto& state = StateOf(L);
     const std::string_view key = luaL_checkstring(L, 1);
     if (!IsPluginStateKey(key)) return luaL_error(L, "状态区的键不合法：%s", std::string(key).c_str());
-    const auto value = PluginStateGet(state.manifest.id, key);
+    const auto value = state.services.state ? state.services.state->Get(key) : PluginStateGet(state.manifest.id, key);
     if (!value) { lua_pushnil(L); return 1; }
     PushJsonText(L, *value);
     return 1;
@@ -515,7 +515,7 @@ int HostStateSet(lua_State* L) {
     auto& state = StateOf(L);
     const std::string_view key = luaL_checkstring(L, 1);
     const auto value = lua_isnoneornil(L, 2) ? std::string("null") : DumpJson(L, ToJson(L, 2, 0));
-    const auto status = PluginStateSet(state.manifest.id, key, value);
+    const auto status = state.services.state ? state.services.state->Set(key, value) : PluginStateSet(state.manifest.id, key, value);
     if (!status.Succeeded()) {
         const auto message = FirstMessage(status.diagnostics, "写状态区失败。");
         lua_pushnil(L);

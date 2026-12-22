@@ -1,6 +1,7 @@
 #include "War3MapCore/Plugins/PluginSaveLua.h"
 
 #include "War3MapCore/Feedback/RunLog.h"
+#include "War3MapCore/Plugins/PluginState.h"
 
 #include <atomic>
 #include <chrono>
@@ -29,6 +30,8 @@ Result<std::unique_ptr<PluginLuaHost>> NewState(const PluginSavePackage& package
     load.files = package.files;
     load.limits = SaveLimits();
     load.services = std::move(services);
+    // 状态区每次都是新的空表：保存在后台跑，不能改到界面上那张；结果也不能随编辑器这次打开以来做过什么而变。
+    load.services.state = std::make_shared<PluginStateTable>();
     load.services.log = [id = package.manifest.id](PluginLogLevel level, std::string_view text) {
         const auto line = id + "（保存）：" + std::string(text);
         if (level == PluginLogLevel::Info) RunLog::Info("插件", line);

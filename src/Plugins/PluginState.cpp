@@ -10,7 +10,7 @@ namespace {
 
 struct Store {
     std::mutex mutex;
-    std::map<std::string, std::map<std::string, std::string, std::less<>>, std::less<>> values;
+    std::map<std::string, PluginStateTable, std::less<>> values;
     std::map<std::string, std::uint64_t, std::less<>> revisions;
     PluginStateListener listener;
 };
@@ -47,37 +47,47 @@ bool IsPluginStateKey(std::string_view key) noexcept {
     return true;
 }
 
-std::optional<std::string> PluginStateGet(std::string_view pluginId, std::string_view key) {
-    auto& store = TheStore();
-    const std::lock_guard lock(store.mutex);
-    const auto plugin = store.values.find(pluginId);
-    if (plugin == store.values.end()) return std::nullopt;
-    const auto found = plugin->second.find(key);
-    if (found == plugin->second.end()) return std::nullopt;
+std::optional<std::string> PluginStateTable::Get(std::string_view key) const {
+    const auto found = values_.find(key);
+    if (found == values_.end()) return std::nullopt;
     return found->second;
 }
 
-Status PluginStateSet(std::string_view pluginId, std::string_view key, std::string_view valueJson) {
+Status PluginStateTable::Set(std::string_view key, std::string_view valueJson, bool* changed) {
+    if (changed) *changed = false;
     if (!IsPluginStateKey(key)) return Fail("PLUGIN_STATE_KEY", "状态区的键“" + std::string(key) + "”不合法。");
     if (valueJson.size() > kPluginStateMaxValueBytes)
         return Fail("PLUGIN_STATE_TOO_LARGE", "状态区的一个值最多 16 KiB（键“" + std::string(key) + "”）。");
     const auto parsed = nlohmann::json::parse(valueJson, nullptr, false);
     if (parsed.is_discarded()) return Fail("PLUGIN_STATE_VALUE", "状态区的值要是 JSON（键“" + std::string(key) + "”）。");
+    const auto found = values_.find(key);
+    if (parsed.is_null()) {
+        if (found == values_.end()) return Status::Ok();
+        values_.erase(found);
+    } else {
+        if (found == values_.end() && values_.size() >= kPluginStateMaxKeys)
+            return Fail("PLUGIN_STATE_TOO_MANY", "状态区最多 256 个键。");
+        if (found != values_.end() && found->second == valueJson) return Status::Ok();
+        values_[std::string(key)] = std::string(valueJson);
+    }
+    if (changed) *changed = true;
+    return Status::Ok();
+}
+
+std::optional<std::string> PluginStateGet(std::string_view pluginId, std::string_view key) {
+    auto& store = TheStore();
+    const std::lock_guard lock(store.mutex);
+    const auto plugin = store.values.find(pluginId);
+    return plugin == store.values.end() ? std::nullopt : plugin->second.Get(key);
+}
+
+Status PluginStateSet(std::string_view pluginId, std::string_view key, std::string_view valueJson) {
     {
         auto& store = TheStore();
         const std::lock_guard lock(store.mutex);
-        auto& values = store.values[std::string(pluginId)];
-        if (parsed.is_null()) {
-            const auto found = values.find(key);
-            if (found == values.end()) return Status::Ok();
-            values.erase(found);
-        } else {
-            const auto found = values.find(key);
-            if (found == values.end() && values.size() >= kPluginStateMaxKeys)
-                return Fail("PLUGIN_STATE_TOO_MANY", "状态区最多 256 个键。");
-            if (found != values.end() && found->second == valueJson) return Status::Ok();  // 没变，修订号不动
-            values[std::string(key)] = std::string(valueJson);
-        }
+        bool changed = false;
+        const auto status = store.values[std::string(pluginId)].Set(key, valueJson, &changed);
+        if (!status.Succeeded() || !changed) return status;  // 没变，修订号不动
         ++store.revisions[std::string(pluginId)];
     }
     Notify(pluginId, key);

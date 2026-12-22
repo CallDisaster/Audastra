@@ -471,7 +471,7 @@ return { { severity = "error", code = "WELCOMETEXT_TOO_LONG", message = "开场�
 - `error` 挡住保存，原图不变；`warning`、`info` 列在问题里。`code` 以大写的插件 id 加下划线开头，最多 256 条。
 - 检查自己出错（报错、超时、返回的内容读不懂）只记一条警告，不挡保存。
 
-脚本段和保存检查都在后台、用新建的 Lua 状态运行：没有编辑器工具、插件设置、通知和当前选择，全局变量也不会留到下一次。`main.lua` 顶层的 `register`、`events.on` 会照常执行，但不起作用。
+脚本段和保存检查都在后台、用新建的 Lua 状态运行：没有编辑器工具、插件设置、通知和当前选择，全局变量也不会留到下一次；`audastra.state` 每次都从空的开始，写进去的值用完就丢。`main.lua` 顶层的 `register`、`events.on` 会照常执行，但不起作用。
 
 ## 10. 值的转换
 

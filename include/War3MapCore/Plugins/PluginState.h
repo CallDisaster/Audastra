@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -21,8 +22,20 @@ inline constexpr std::size_t kPluginStateMaxKeyBytes = 128;
 
 // 键：1–128 字节，字母、数字和 . _ -，不以点开头或结尾、没有连续的点。
 [[nodiscard]] bool IsPluginStateKey(std::string_view key) noexcept;
+
+// 一张键值表，上限和校验都在这里。编辑器给每个插件留一张（下面的函数）；保存时运行的 Lua 用自己的新表。
+class PluginStateTable final {
+public:
+    [[nodiscard]] std::optional<std::string> Get(std::string_view key) const;
+    // valueJson 要是合法的 JSON；"null" 删除这个键。超过键数或单值上限、键不合法时失败，状态不变。
+    // changed 写明内容有没有变（可以为空）。
+    Status Set(std::string_view key, std::string_view valueJson, bool* changed = nullptr);
+
+private:
+    std::map<std::string, std::string, std::less<>> values_;
+};
+
 [[nodiscard]] std::optional<std::string> PluginStateGet(std::string_view pluginId, std::string_view key);
-// valueJson 要是合法的 JSON；"null" 删除这个键。超过键数或单值上限、键不合法时失败，状态不变。
 Status PluginStateSet(std::string_view pluginId, std::string_view key, std::string_view valueJson);
 [[nodiscard]] std::uint64_t PluginRevision(std::string_view pluginId);
 // 插件的编辑器设置被写时由宿主调用（Lua 的 audastra.settings.set、设置页）。

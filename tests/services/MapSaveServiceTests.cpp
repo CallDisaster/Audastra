@@ -1096,6 +1096,15 @@ void TestPluginSaveValidators() {
         "return { { severity = 'info', code = 'DEMO_BLIND', message = tostring(text) .. why } }", "\"map.save\""));
     Require(blind->succeeded && find(*blind, "DEMO_BLIND") && find(*blind, "DEMO_BLIND")->message.find("map.read") != std::string::npos,
         "reading members needs map.read");
+    // 状态区：保存用自己的空表，写进去的不会到界面上那张里，也读不到界面上的值。
+    Require(Plugins::PluginStateSet("demo", "mode", "\"live\"").Succeeded(), "state set while editing");
+    const auto revision = Plugins::PluginRevision("demo");
+    const auto isolated = save(package("local before = audastra.state.get('mode') local ok = audastra.state.set('mode', 'saving') "
+        "return { { severity = 'info', code = 'DEMO_STATE', message = tostring(before) .. '/' .. tostring(ok) .. '/' .. tostring(audastra.state.get('mode')) } }"));
+    Require(isolated->succeeded && find(*isolated, "DEMO_STATE") && find(*isolated, "DEMO_STATE")->message == "nil/true/saving"
+        && Plugins::PluginStateGet("demo", "mode") == "\"live\"" && Plugins::PluginRevision("demo") == revision,
+        "a save neither sees nor changes the state of the running plugin");
+    Plugins::ClearPluginStateForTesting();
     const auto copy = save(package("return { { severity = 'error', code = 'DEMO_BAD', message = 'x' } }"), true);
     Require(!find(*copy, "DEMO_BAD"), "test copies are not checked");
 }

@@ -1150,6 +1150,9 @@ void TestContributions() {
         {"{\"ownedMembers\":[{\"id\":\"a\",\"path\":\"data.json\"},{\"id\":\"b\",\"path\":\"Data.JSON\"}]}", true},
         {"{\"ownedMembers\":[{\"id\":\"a\",\"path\":\"settings.json\"}],\"mapSettings\":{\"schema\":\"m.json\",\"title\":\"t\"}}", true},
         {"{\"ownedMembers\":[{\"id\":\"data\",\"path\":\"data.json\",\"maxBytes\":0}]}", true},
+        {"{\"ownedMembers\":[{\"id\":\"script-sections\",\"path\":\"data.json\"}],"
+         "\"scriptSections\":[{\"id\":\"init\",\"inputs\":[\"data.json\"],\"handler\":\"h\"}]}", true},
+        {"{\"ownedMembers\":[{\"id\":\"map-settings\",\"path\":\"data.json\"}],\"mapSettings\":{\"schema\":\"m.json\",\"title\":\"t\"}}", true},
         {"{\"renderBackends\":[{\"id\":\"vk\",\"dll\":\"bin/vk.dll\",\"abi\":\"Other\"}]}", true},
         {"{\"commands\":[{\"id\":\"Count\",\"title\":\"统计\",\"handler\":\"count\"}]}", true},
         {"{\"skills\":[{\"path\":\"C:/skill.md\"}]}", true},
