@@ -40,14 +40,19 @@ void Controller() {
     controller.SetQuality(AnimationPreviewQuality::PowerSaving);
     Check(controller.Status().instanceLimit == 256 && controller.Status().minimumIntervalMs == 66,
         "power-saving did not use its own bounded work/cadence");
-    for (std::uint64_t i = 1; i <= 3; ++i) (void)controller.Observe(Sample(i, 100000000));
-    Check(controller.Status().instanceLimit == 192, "sustained slow completed frames did not reduce admission");
+    controller.SetOmissions(100, 100);
+    for (std::uint64_t i = 1; i <= 12; ++i) (void)controller.Observe(Sample(i, 8000000));
+    Check(controller.Status().instanceLimit == 320, "power-saving did not expand a visibly omitted budget");
     controller.SetTemporaryFull(true);
     Check(controller.ParticleBudget().maxInstances == UINT32_MAX && controller.ParticleBudget().maxAnchorSamples ==
         kMaximumPreviewAnchorSamples, "temporary full removed structural safety limits or retained a time cap");
-    for (std::uint64_t i = 4; i <= 20; ++i) (void)controller.Observe(Sample(i, 100000000));
+    for (std::uint64_t i = 13; i <= 30; ++i) (void)controller.Observe(Sample(i, 100000000));
     controller.SetTemporaryFull(false);
-    Check(controller.Status().instanceLimit == 192, "temporary full secretly changed the selected adaptive limit");
+    Check(controller.Status().instanceLimit == 320, "temporary full secretly changed the selected adaptive limit");
+    for (std::uint64_t i = 31; i <= 40; ++i) (void)controller.Observe(Sample(i, 100000000));
+    Check(controller.Status().instanceLimit == 256, "sustained slow completed frames did not reduce admission");
+    for (std::uint64_t i = 41; i <= 400; ++i) (void)controller.Observe(Sample(i, 100000000));
+    Check(controller.Status().instanceLimit == 256, "power-saving fell below its starting limit");
     controller.ResetMeasurements();
     Check(controller.Status().quality == AnimationPreviewQuality::PowerSaving && !controller.Status().temporaryFull &&
         !controller.Status().hasCompletedFrameSample && controller.Status().instanceLimit == 256,
@@ -57,16 +62,26 @@ void Controller() {
     AnimationPreviewBudgetController idle;
     for (std::uint64_t i = 1; i <= 120; ++i) (void)idle.Observe(Sample(i, 1000000));
     Check(idle.Status().instanceLimit == 2048, "budget expanded despite no omitted effects");
-    AnimationPreviewBudgetController gpu;
-    for (std::uint64_t i = 1; i <= 3; ++i) {
-        auto actual = Sample(i, 1000000); actual.gpuDrawNs = 100000000;
-        (void)gpu.Observe(actual);
-    }
-    Check(gpu.Status().instanceLimit == 1536 && gpu.Status().gpuDrawNs == 100000000,
+    // 慢的原因不是特效时（例如显卡画地形），一直很慢也停在起始值，不会白白少播。
+    AnimationPreviewBudgetController stuck;
+    for (std::uint64_t i = 1; i <= 1000; ++i) (void)stuck.Observe(Sample(i, 45000000));
+    Check(stuck.Status().hasCompletedFrameSample && stuck.Status().instanceLimit == 2048,
+        "a cost that fewer effects cannot lower still removed effects");
+    AnimationPreviewBudgetController gpu; gpu.SetOmissions(997, 1100);
+    for (std::uint64_t i = 1; i <= 24; ++i) (void)gpu.Observe(Sample(i, 1000000));
+    Check(gpu.Status().instanceLimit == 3200, "sustained fast frames did not keep expanding the budget");
+    const auto busy = [&](std::uint64_t number) {
+        auto actual = Sample(number, 1000000); actual.gpuDrawNs = 100000000; (void)gpu.Observe(actual);
+    };
+    for (std::uint64_t i = 25; i <= 31; ++i) busy(i);
+    Check(gpu.Status().instanceLimit == 3200, "budget oscillated within the 250ms hold period");
+    busy(32);
+    Check(gpu.Status().instanceLimit == 2400 && gpu.Status().gpuDrawNs == 100000000,
         "actual GPU timestamp was ignored or confused with CPU time");
-    const auto cool = gpu.Status().instanceLimit;
-    for (std::uint64_t i = 4; i <= 8; ++i) (void)gpu.Observe(Sample(i, 100000000));
-    Check(gpu.Status().instanceLimit == cool, "budget oscillated within the 250ms hold period");
+    for (std::uint64_t i = 33; i <= 300; ++i) busy(i);
+    Check(gpu.Status().instanceLimit == 2048, "a raised budget did not return to exactly its starting limit");
+    for (std::uint64_t i = 301; i <= 400; ++i) (void)gpu.Observe(Sample(i, 1000000));
+    Check(gpu.Status().instanceLimit > 2048, "budget did not expand again after the load went away");
     std::cout << "controller: measured feedback, hysteresis, modes, unknown/duplicate frames and scene reset\n";
 }
 void Admission() {

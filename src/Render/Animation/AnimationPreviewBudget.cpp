@@ -81,7 +81,8 @@ bool AnimationPreviewBudgetController::Observe(const AnimationPreviewBudgetSampl
     else slow_ = fast_ = 0;
     if (lastDecisionNs_ && sample.completedSteadyNs - lastDecisionNs_ < 250000000ull) return false;
     const auto previous = limit_;
-    if (slow_ >= 3) limit_ = std::max(32u, limit_ - std::max(1u, limit_ / 4));
+    // 只减回本档起始值：总耗时高也可能是地形或模型造成的，那时少播特效并不会变快。
+    if (slow_ >= 3) limit_ = std::max(InitialLimit(), limit_ - std::max(1u, limit_ / 4));
     else if (fast_ >= 12) limit_ = std::min(MaximumLimit(), limit_ + std::max(1u, limit_ / 4));
     if (limit_ == previous) return false;
     lastDecisionNs_ = sample.completedSteadyNs; slow_ = fast_ = 0;
