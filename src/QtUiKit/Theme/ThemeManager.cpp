@@ -151,12 +151,19 @@ const Tokens::ThemeTokens& ThemeManager::ThemeForPalette(const QPalette& palette
 }
 
 const Tokens::ThemeTokens& ThemeManager::ThemeForWidget(const QWidget* widget) {
-    // 样式表把 transparent 写进调色板时，沿父控件找第一个不透明的窗口底色。
+    // 样式表把 transparent 或半透明色写进调色板时，沿父控件继续找。底色认不出是哪套主题的也继续找，
+    // 都认不出才按最近的不透明底色判断深浅；否则回复正文会用默认主题的颜色。
+    QColor nearest;
     for (const QWidget* current = widget; current != nullptr; current = current->parentWidget()) {
         const QColor candidate = current->palette().color(QPalette::Window);
-        if (candidate.alpha() == 255) return ThemeForColor(candidate);
+        if (candidate.alpha() != 255) continue;
+        for (const auto& theme : Tokens::kThemes) {
+            const auto& colors = theme.colors;
+            if (candidate == ToQColor(colors.bg) || candidate == ToQColor(colors.panel) || candidate == ToQColor(colors.raised)) return ThemeForColor(candidate);
+        }
+        if (!nearest.isValid()) nearest = candidate;
     }
-    return ThemeForColor(QApplication::palette().color(QPalette::Window));
+    return ThemeForColor(nearest.isValid() ? nearest : QApplication::palette().color(QPalette::Window));
 }
 
 QString ThemeManager::CurrentThemeId() const {

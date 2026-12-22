@@ -261,11 +261,17 @@ QString Highlight(const QString& code, const QString& info, bool dark) {
 
 // ---------------------------------------------------------------- 行内
 
+// 等宽字体没有中文字形，后面接界面字体。
+QString CodeFamilies(const MarkdownTheme& theme) {
+    return theme.textFamily.isEmpty() ? QStringLiteral("'%1'").arg(theme.codeFamily)
+        : QStringLiteral("'%1','%2'").arg(theme.codeFamily, theme.textFamily);
+}
+
 QString InlineCode(const QString& code, const Context& ctx) {
     const auto& theme = ctx.theme;
     const int size = ctx.inlinePixelSize > 0 ? ctx.inlinePixelSize : std::max(11, theme.pixelSize - 1);
-    return QStringLiteral("<code style=\"font-family:'%1'; font-size:%2px; color:%3;\">%4</code>")
-        .arg(theme.codeFamily).arg(size).arg(Css(theme.inlineCodeAccent), Esc(code));
+    return QStringLiteral("<code style=\"font-family:%1; font-size:%2px; color:%3;\">%4</code>")
+        .arg(CodeFamilies(theme)).arg(size).arg(Css(theme.inlineCodeAccent), Esc(code));
 }
 
 QString MathHtml(const QString& tex, bool display, Context& ctx) {
@@ -616,8 +622,8 @@ QString CodeBlock(const QString& code, const QString& info, Context& ctx) {
     ctx.tables.push_back({TableKind::Code, code});
     return QStringLiteral("<table width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\"><tr><td>"
                           "<p style=\"margin-top:0px; margin-bottom:6px; color:%1; font-size:%2px;\">%3</p>"
-                          "<pre style=\"margin:0px; font-family:'%4'; font-size:%5px; color:%6; white-space:pre-wrap;\">%7</pre></td></tr></table>")
-        .arg(Css(theme.muted)).arg(std::max(11, theme.pixelSize - 3)).arg(Esc(LanguageLabel(info)), theme.codeFamily)
+                          "<pre style=\"margin:0px; font-family:%4; font-size:%5px; color:%6; white-space:pre-wrap;\">%7</pre></td></tr></table>")
+        .arg(Css(theme.muted)).arg(std::max(11, theme.pixelSize - 3)).arg(Esc(LanguageLabel(info)), CodeFamilies(theme))
         .arg(std::max(11, theme.pixelSize - 2)).arg(Css(theme.codeText), Highlight(code, info, theme.dark));
 }
 
@@ -707,7 +713,7 @@ int RenderList(const QStringList& lines, int i, Context& ctx, QString& html) {
         items.push_back(std::move(item));
     }
     // 列表用“标记列 + 内容列”的两列布局，不用 Qt 原生列表：原生标记按段落标记字体单独绘制，
-    // 与 1.65 倍行距的正文基线对不齐（圆点下沉、序号被裁）。两列同字体同行距、顶端对齐即可对齐首行。
+    // 与加了行距的正文基线对不齐（圆点下沉、序号被裁）。两列同字体同行距、顶端对齐即可对齐首行。
     const bool taskList = !ordered && std::all_of(items.begin(), items.end(), [](const Item& item) { return item.task >= 0; });
     const int depth = ++ctx.listDepth;
     const int lastNumber = start + static_cast<int>(items.size()) - 1;
@@ -882,7 +888,7 @@ QImage CheckboxImage(bool done, const MarkdownTheme& theme) {
     return image;
 }
 
-// 一段用自己行距的正文：代码和数据表比普通段落紧。
+// 代码块的文字范围，行距比正文紧。
 struct CompactRange { int first = 0, last = 0; };
 
 void StyleTable(QTextTable& table, TableKind kind, const MarkdownTheme& theme) {
@@ -920,8 +926,8 @@ void StyleTable(QTextTable& table, TableKind kind, const MarkdownTheme& theme) {
         for (int column = 0; column < columns; ++column) {
             QTextTableCell cell = table.cellAt(row, column);
             QTextTableCellFormat cellFormat = cell.format().toTableCellFormat();
-            cellFormat.setTopPadding(row == 0 ? 4 : 9);
-            cellFormat.setBottomPadding(row == 0 ? 7 : 9);
+            cellFormat.setTopPadding(row == 0 ? 3 : 8);
+            cellFormat.setBottomPadding(row == 0 ? 6 : 8);
             cellFormat.setLeftPadding(0);
             cellFormat.setRightPadding(column + 1 == columns ? 4 : 22);
             if (row == 0 || row + 1 < rows) {
@@ -934,13 +940,26 @@ void StyleTable(QTextTable& table, TableKind kind, const MarkdownTheme& theme) {
     }
 }
 
+// 一个段落里最大的字号和图片（公式、复选框）高度，用来定行高。
+struct LineContent { int pixelSize = 0; qreal image = 0; };
+LineContent MeasureLine(const QTextBlock& block, int fallback) {
+    LineContent content;
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const QTextCharFormat format = it.fragment().charFormat();
+        if (format.isImageFormat()) content.image = std::max(content.image, format.toImageFormat().height());
+        else if (format.hasProperty(QTextFormat::FontPixelSize)) content.pixelSize = std::max(content.pixelSize, format.intProperty(QTextFormat::FontPixelSize));
+    }
+    if (content.pixelSize == 0) content.pixelSize = fallback;
+    return content;
+}
+
 // 先外后内按出现顺序走一遍，与生成 HTML 时登记的顺序一一对应。
 void StyleTables(QTextFrame* frame, const std::vector<RenderedTable>& tables, std::size_t& next, const MarkdownTheme& theme,
     std::vector<CompactRange>& compact, std::vector<MarkdownCodeBlock>& codeBlocks) {
     if (auto* table = qobject_cast<QTextTable*>(frame); table != nullptr && next < tables.size()) {
         const RenderedTable& info = tables[next++];
         StyleTable(*table, info.kind, theme);
-        if (info.kind == TableKind::Code || info.kind == TableKind::Data) compact.push_back({table->firstPosition(), table->lastPosition()});
+        if (info.kind == TableKind::Code) compact.push_back({table->firstPosition(), table->lastPosition()});
         if (info.kind == TableKind::Code) codeBlocks.push_back({table->firstPosition(), table->lastPosition(), info.code});
     }
     for (QTextFrame* child : frame->childFrames()) StyleTables(child, tables, next, theme, compact, codeBlocks);
@@ -1045,17 +1064,19 @@ std::vector<MarkdownCodeBlock> RenderMarkdown(QTextDocument& document, const QSt
     std::vector<MarkdownCodeBlock> codeBlocks;
     std::size_t nextTable = 0, nextCompact = 0;
     StyleTables(document.rootFrame(), ctx.tables, nextTable, theme, compact, codeBlocks);
-    // 正文与引用 1.65 倍行距；代码块与数据表用 1.5 倍，多行内容才聚得拢。
+    // 行高按字号算并让文字在行内居中：正文 1.7 倍，代码 1.65 倍，标题 1.45 倍。公式比一行高时改用“至少这么高”。
     const qreal paragraphGap = theme.pixelSize * 0.75;
     const int truncatedGap = static_cast<int>(paragraphGap);
     for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
         QTextBlockFormat format = block.blockFormat();
         while (nextCompact < compact.size() && compact[nextCompact].last < block.position()) ++nextCompact;
         const bool tight = nextCompact < compact.size() && compact[nextCompact].first <= block.position();
-        const qreal targetLineHeight = tight ? 150.0 : 165.0;
-        bool changed = format.lineHeightType() != QTextBlockFormat::ProportionalHeight
-            || format.lineHeight() != targetLineHeight;
-        if (changed) format.setLineHeight(targetLineHeight, QTextBlockFormat::ProportionalHeight);
+        const LineContent line = MeasureLine(block, theme.pixelSize);
+        const qreal targetLineHeight = tight ? qRound(line.pixelSize * 1.65) : format.headingLevel() > 0 ? qRound(line.pixelSize * 1.45)
+            : BodyLineHeight(line.pixelSize);
+        const auto type = line.image > targetLineHeight - 4 ? QTextBlockFormat::MinimumHeight : QTextBlockFormat::FixedHeight;
+        bool changed = format.lineHeightType() != type || format.lineHeight() != targetLineHeight;
+        if (changed) format.setLineHeight(targetLineHeight, type);
         // Qt 的 HTML reader 把 px margin 读成整数；保留 0.75em 的真实段距。
         if (!tight && !block.textList() && format.headingLevel() == 0
             && format.bottomMargin() == truncatedGap && format.bottomMargin() != paragraphGap) {

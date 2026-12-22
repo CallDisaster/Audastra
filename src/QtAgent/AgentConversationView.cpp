@@ -293,7 +293,7 @@ protected:
 private:
     static void SetLeading(QTextCursor& cursor) {
         QTextBlockFormat format;
-        format.setLineHeight(25, QTextBlockFormat::FixedHeight);
+        format.setLineHeight(UiKit::BodyLineHeight(kBodyPixelSize), QTextBlockFormat::FixedHeight);
         format.setTopMargin(0);
         format.setBottomMargin(0);
         cursor.mergeBlockFormat(format);

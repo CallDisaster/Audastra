@@ -94,8 +94,9 @@ QFont UiFont(const FontSetup& setup, int pixelSize, int weight) {
     return font;
 }
 
+// 等宽字体没有中文字形，中文用界面字体；不写明时 Qt 会挑宋体。
 QFont CodeFont(const FontSetup& setup, int pixelSize) {
-    QFont font = BaseFont(setup.codeFamilies, pixelSize);
+    QFont font = BaseFont(setup.codeFamilies + setup.uiFamilies, pixelSize);
     font.setStyleHint(QFont::Monospace);
     font.setFixedPitch(true);
     return font;
@@ -103,8 +104,12 @@ QFont CodeFont(const FontSetup& setup, int pixelSize) {
 
 QFont MonoFont(int pixelSize) {
     QStringList families;
-    for (const auto family : Tokens::kCodeFontFamilies)
-        families << QString::fromUtf8(family.data(), static_cast<qsizetype>(family.size()));
+    const auto add = [&families](const auto& candidates) {
+        for (const std::string_view family : candidates)
+            if (family != "monospace" && family != "sans-serif") families << QString::fromUtf8(family.data(), static_cast<qsizetype>(family.size()));
+    };
+    add(Tokens::kCodeFontFamilies);
+    add(Tokens::kUiFontFamilies);
     QFont font;
     font.setFamilies(families);
     font.setPixelSize(pixelSize);
@@ -112,6 +117,12 @@ QFont MonoFont(int pixelSize) {
     font.setFixedPitch(true);
     UseSmoothText(font);
     return font;
+}
+
+QString CssFamilies(const QFont& font) {
+    QStringList quoted;
+    for (QString family : font.families()) quoted << QStringLiteral("'%1'").arg(family.remove(QLatin1Char('\'')).remove(QLatin1Char('"')));
+    return quoted.join(QLatin1Char(','));
 }
 
 QFont DisplayFont(QFont base) {

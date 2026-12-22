@@ -441,6 +441,10 @@ void UiKitTests::fontsFallBackWithoutBundledFiles() {
     const QFont code = CodeFont(setup, 12);
     QCOMPARE(code.pixelSize(), 12);
     QVERIFY(code.fixedPitch());
+    // 等宽字体没有中文字形，后面必须接界面字体，否则代码里的中文会变成宋体。
+    if (!setup.uiFamilies.isEmpty()) QVERIFY(code.families().contains(setup.uiFamilies.front()));
+    QVERIFY(MonoFont().families().contains(QStringLiteral("Microsoft YaHei UI")));
+    QVERIFY(CssFamilies(MonoFont()).startsWith(QStringLiteral("'JetBrains Mono',")));
 }
 
 void UiKitTests::bundledFontsTakePriority() {
@@ -1152,7 +1156,7 @@ void UiKitTests::markdownTypographyUsesQuietCodeAndEvenRhythm() {
     for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
         if (block.text().startsWith(QStringLiteral("正文"))) {
             paragraph = true;
-            QCOMPARE(block.blockFormat().lineHeight(), 165.0);
+            QCOMPARE(block.blockFormat().lineHeight(), 26.0);
             QCOMPARE(block.blockFormat().bottomMargin(), 11.25);
             for (auto iterator = block.begin(); !iterator.atEnd(); ++iterator) {
                 const auto fragment = iterator.fragment();
@@ -1168,20 +1172,20 @@ void UiKitTests::markdownTypographyUsesQuietCodeAndEvenRhythm() {
             QTextTable* inner = at.currentTable();
             QVERIFY(inner);
             QVERIFY(qobject_cast<QTextTable*>(inner->parentFrame()));
-            QCOMPARE(block.blockFormat().lineHeight(), 165.0);
+            QCOMPARE(block.blockFormat().lineHeight(), 26.0);
             const QTextBlock marker = inner->cellAt(at).row() >= 0
                 ? inner->cellAt(inner->cellAt(at).row(), 0).firstCursorPosition().block() : QTextBlock();
             QCOMPARE(marker.text(), QStringLiteral("◦"));
-            QCOMPARE(marker.blockFormat().lineHeight(), 165.0);
+            QCOMPARE(marker.blockFormat().lineHeight(), 26.0);
         }
         QVERIFY(!block.textList());
         if (block.text() == QStringLiteral("12")) {
             table = true;
-            QCOMPARE(block.blockFormat().lineHeight(), 150.0);
+            QCOMPARE(block.blockFormat().lineHeight(), 26.0);
         }
         if (block.text() == QStringLiteral("引用正文")) {
             quote = true;
-            QCOMPARE(block.blockFormat().lineHeight(), 165.0);
+            QCOMPARE(block.blockFormat().lineHeight(), 26.0);
         }
     }
     QVERIFY(paragraph && nested && table && quote);
@@ -1282,8 +1286,8 @@ void UiKitTests::markdownLargeDocumentBatchesLayoutUpdates() {
     for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
         if (block.text().contains(QStringLiteral("local integer count_39"))) {
             sawCodeLine = true;
-            QCOMPARE(block.blockFormat().lineHeightType(), static_cast<int>(QTextBlockFormat::ProportionalHeight));
-            QCOMPARE(block.blockFormat().lineHeight(), 150.0);
+            QCOMPARE(block.blockFormat().lineHeightType(), static_cast<int>(QTextBlockFormat::FixedHeight));
+            QCOMPARE(block.blockFormat().lineHeight(), 21.0);
             for (auto it = block.begin(); !it.atEnd(); ++it) {
                 const QTextFragment frag = it.fragment();
                 if (frag.text() == QStringLiteral("local")
@@ -1293,7 +1297,7 @@ void UiKitTests::markdownLargeDocumentBatchesLayoutUpdates() {
             }
         } else if (block.text().startsWith(QStringLiteral("第 19 节说明"))) {
             sawBodyLine = true;
-            QCOMPARE(block.blockFormat().lineHeight(), 165.0);
+            QCOMPARE(block.blockFormat().lineHeight(), 26.0);
             QCOMPARE(block.blockFormat().bottomMargin(), 11.25);
         }
     }

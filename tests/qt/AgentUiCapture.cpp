@@ -26,6 +26,7 @@
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPixmap>
+#include <QPainter>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
@@ -307,7 +308,9 @@ public:
             window_.AppendEvent({{QStringLiteral("type"), QStringLiteral("usage")}, {QStringLiteral("fixture"), true},
                 {QStringLiteral("available"), true}, {QStringLiteral("context_tokens"), 192000},
                 {QStringLiteral("input_tokens"), 180000}, {QStringLiteral("output_tokens"), 12000},
-                {QStringLiteral("cache_read_tokens"), 120000}});
+                {QStringLiteral("cache_read_tokens"), 120000},
+                {QStringLiteral("session_usage"), QJsonObject{{QStringLiteral("requests"), 21},
+                    {QStringLiteral("input_tokens"), 2942817}, {QStringLiteral("cache_read_tokens"), 2730935}}}});
             auto* ring = window_.findChild<ContextRing*>();
             if (!ring) { Fail(QStringLiteral("缺少上下文圆环")); return; }
             emit ring->Activated();
@@ -681,30 +684,22 @@ int CaptureNativeText(QApplication& application, const QString& output) {
     window.resize(420, 2300);
     settle(500);
     save(window.grab(), "native-reply-420.png");
-    window.AppendEvent({{QStringLiteral("type"), QStringLiteral("usage")}, {QStringLiteral("available"), true},
-        {QStringLiteral("context_tokens"), 179522}, {QStringLiteral("input_tokens"), 179389}, {QStringLiteral("output_tokens"), 133},
-        {QStringLiteral("cache_read_tokens"), 168900}, {QStringLiteral("cache_write_tokens"), 10489},
-        {QStringLiteral("session_usage"), QJsonObject{{QStringLiteral("requests"), 21},
-            {QStringLiteral("input_tokens"), 2942817}, {QStringLiteral("cache_read_tokens"), 2730935}}}});
-    if (auto* popup = window.findChild<War3Map::UiKit::PopoverSurface*>(QStringLiteral("agentContextPopover"))) {
-        popup->ContentWidget()->ensurePolished();
-        settle(100);
-        save(popup->ContentWidget()->grab(), "native-context.png");
-    }
     // 同一段文字：上面是 Qt 默认的对齐方式，下面是现在用的平滑方式。
-    QWidget sample;
-    sample.setStyleSheet(QStringLiteral("background:#1f1f1c; color:#cfccc4;"));
-    auto* rows = new QVBoxLayout(&sample);
+    QImage sample(820, 300, QImage::Format_RGB32);
+    sample.fill(QColor(0x1f, 0x1f, 0x1c));
+    QPainter painter(&sample);
+    painter.setPen(QColor(0xcf, 0xcc, 0xc4));
+    int y = 24;
     for (const bool smooth : {false, true}) for (const int size : {12, 13, 15, 20}) {
-        auto* label = new QLabel(QStringLiteral("初始化只登记一次，触发时再按单位类型分发 EventDispatch 1,280 次"), &sample);
         QFont font = QGuiApplication::font();
         font.setPixelSize(size);
         if (!smooth) { font.setHintingPreference(QFont::PreferDefaultHinting); font.setStyleStrategy(QFont::PreferAntialias); }
-        label->setFont(font);
-        rows->addWidget(label);
+        painter.setFont(font);
+        painter.drawText(12, y, QStringLiteral("初始化只登记一次，触发时再按单位类型分发 EventDispatch 1,280 次"));
+        y += size + 18;
     }
-    sample.adjustSize();
-    save(sample.grab(), "native-smoothing.png");
+    painter.end();
+    save(QPixmap::fromImage(sample), "native-smoothing.png");
     return 0;
 }
 

@@ -301,8 +301,8 @@ void CodeCompletionPopup::UpdateDetails() {
         return;
     }
     const auto muted = palette().color(QPalette::PlaceholderText).name();
-    QString html = QStringLiteral("<div style=\"font-family:'%1'\">%2</div>")
-        .arg(MonoFont().family(), Html(item->detail.isEmpty() ? item->label : item->detail));
+    QString html = QStringLiteral("<div style=\"font-family:%1\">%2</div>")
+        .arg(CssFamilies(MonoFont()), Html(item->detail.isEmpty() ? item->label : item->detail));
     if (const auto kind = CodeCompletionKindText(item->kind); !kind.isEmpty())
         html += QStringLiteral("<div style='color:%1; margin-top:2px'>%2</div>").arg(muted, kind.toHtmlEscaped());
     if (!item->documentation.isEmpty()) html += QStringLiteral("<p style='margin-top:6px'>%1</p>").arg(Html(item->documentation));
@@ -348,7 +348,7 @@ void CodeSignatureTip::ShowHelp(const CodeSignatureHelp& help, const QRect& glob
         at = end;
     }
     signature += help.label.mid(at).toHtmlEscaped();
-    QString html = QStringLiteral("<div style=\"font-family:'%1'\">%2</div>").arg(MonoFont().family(), signature);
+    QString html = QStringLiteral("<div style=\"font-family:%1\">%2</div>").arg(CssFamilies(MonoFont()), signature);
     if (!help.documentation.isEmpty())
         html += QStringLiteral("<div style='color:%1; margin-top:3px'>%2</div>").arg(muted, Html(help.documentation));
     label_->setText(html);

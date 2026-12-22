@@ -1535,6 +1535,9 @@ void AgentWindowTests::sharedThemeAndLabelsWithoutHintText() {
     clear.setColor(QPalette::Window, QColor(Qt::transparent));
     transparent->setPalette(clear);
     QVERIFY(War3Map::UiKit::ThemeManager::ThemeForWidget(transparent).id == paper.id);
+    // 中间隔着认不出的底色时继续往上找，不退回默认主题。
+    QWidget tinted(&host); QPalette odd = tinted.palette(); odd.setColor(QPalette::Window, QColor(1, 2, 3)); tinted.setPalette(odd);
+    QVERIFY(War3Map::UiKit::ThemeManager::ThemeForWidget(&tinted).id == paper.id);
     auto* card = new QWidget(&host);
     QPalette raised = card->palette();
     raised.setColor(QPalette::Window, War3Map::UiKit::ToQColor(midnight.colors.raised));

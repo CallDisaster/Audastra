@@ -271,6 +271,7 @@ struct AgentWindow::Private {
         QFrame* swatch = nullptr;
         QLabel* tokens = nullptr;
         QLabel* percent = nullptr;
+        QLabel* name = nullptr;
     };
     explicit Private(AgentWindow* owner) : q(owner) {}
     AgentWindow* q;
@@ -1506,7 +1507,7 @@ void AgentWindow::Private::BuildContextPopover() {
             percent->setAccessibleName(accessiblePrefix + QStringLiteral(" 占比"));
         }
         rows->addLayout(row);
-        return ContextLegendRow{swatch, tokens, percent};
+        return ContextLegendRow{swatch, tokens, percent, label};
     };
 
     constexpr std::array<const char*, 4> kLegendLabels{"新输入", "缓存命中", "模型输出", "剩余空间"};
@@ -1660,6 +1661,9 @@ void AgentWindow::Private::UpdateContext() {
     const qint64 sessionInput = Count(sessionUsage.value(QStringLiteral("input_tokens")));
     const qint64 sessionRead = Count(sessionUsage.value(QStringLiteral("cache_read_tokens")));
     const bool requestKnown = usage.hasCache && usage.input > 0;
+    // 旧会话没有累计数字，下一次请求之后才有；在那之前不占一行。
+    for (QWidget* cell : std::initializer_list<QWidget*>{cacheSessionRow.swatch, cacheSessionRow.name, cacheSessionRow.tokens, cacheSessionRow.percent})
+        cell->setVisible(sessionInput > 0);
     showRate(cacheSessionRow, sessionInput > 0, sessionRead, sessionInput);
     showRate(cacheRequestRow, requestKnown, usage.cacheRead, usage.input);
     contextCacheBox->setVisible(sessionInput > 0 || requestKnown);

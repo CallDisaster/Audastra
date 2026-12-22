@@ -22,7 +22,7 @@ struct MarkdownTheme {
     QColor quoteBar{0x4c, 0x57, 0x54};
     QColor mathError{0xe0, 0x6c, 0x6c};
     QString textFamily;
-    QString codeFamily;
+    QString codeFamily;     // 代码里的中文用 textFamily
     int pixelSize = 15;
     bool dark = true;        // 代码高亮配色
     qreal devicePixelRatio = 1;
@@ -48,6 +48,9 @@ struct MarkdownCodeBlock {
 inline constexpr int kCodeBlockPaddingX = 16;
 inline constexpr int kCodeBlockPaddingTop = 10;
 inline constexpr int kCodeBlockPaddingBottom = 12;
+
+// 正文一行的高度：1.7 倍字号，与网页排版一致。按字体自然行高的倍数算会过松（雅黑自然行高已是字号的 1.32 倍）。
+[[nodiscard]] constexpr int BodyLineHeight(int pixelSize) { return (pixelSize * 17 + 5) / 10; }
 
 // 渲染到文档并替换原内容；公式排版成图片资源登记在该文档内。返回按出现顺序排列的代码块。
 std::vector<MarkdownCodeBlock> RenderMarkdown(QTextDocument& document, const QString& markdown, const MarkdownTheme& theme, bool math);

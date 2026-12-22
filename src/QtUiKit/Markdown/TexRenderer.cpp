@@ -629,6 +629,9 @@ private:
         std::vector<NodePtr> current;
         while (true) {
             current.push_back(ParseRow(Stop::Cell));
+            // 对齐环境的偶数列开头相当于有一个空的普通项：“&= x”的等号两侧才有间距。
+            if (auto& cell = current.back(); node->alternateAlign && current.size() % 2 == 0 && cell->kind == Node::Row && !cell->children.empty())
+                cell->children.insert(cell->children.begin(), MakeAtom(QString(), Cls::Ord, Face::Upright));
             if (AtEnd()) { complete = false; break; }
             const QChar ch = s_.at(pos_);
             if (ch == u'&') { ++pos_; continue; }

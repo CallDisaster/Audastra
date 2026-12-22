@@ -36,6 +36,8 @@ void UseSmoothText(QFont& font);
     int pixelSize = Tokens::Size::kFontBody,
     int weight = Tokens::Weight::kWeightRegular);
 [[nodiscard]] QFont CodeFont(const FontSetup& setup, int pixelSize = Tokens::Size::kFontBody);
+// 富文本样式里 font-family 的值：按顺序写出字体的全部族名。只写第一个时，等宽字体缺的中文会落到宋体。
+[[nodiscard]] QString CssFamilies(const QFont& font);
 // 数值与坐标用等宽字体：按令牌候选族名顺序回退，不需要 FontSetup（样式表不写族名，控件用它 setFont）。
 [[nodiscard]] QFont MonoFont(int pixelSize = Tokens::Size::kFontSmall);
 // 品牌名、产品名这类展示文字用衬线字体（设计稿的 display 字体）：在 base 的族名前面加衬线候选，
