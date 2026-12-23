@@ -850,6 +850,7 @@ private slots:
     void TerrainModelReloadKeepsCommittedEdits_data();
     void TerrainModelReloadKeepsCommittedEdits();
     void PlacementEditsBeforeTheFirstShowAreDrawnOnOpen();
+    void UndoOfAnEditOlderThanTheSceneIsQuiet();
     void PlacementEditsSurviveARebuiltRenderer_data();
     void PlacementEditsSurviveARebuiltRenderer();
     void TerrainOnlySceneRequiresKnownEmptyPlacements_data();

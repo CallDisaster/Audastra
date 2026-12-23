@@ -205,7 +205,10 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
     stagedInstanceTiming_.registryPrepareNs = WorldInstanceNowNs() - registryStarted;
     pendingPlacements_.RecordCaptureTiming(stagedInstanceTiming_);
     if (!change.Succeeded()) {
-        project_.AddDiagnostics(change.diagnostics); return false;
+        // 场景是在那次修改之后才备好（或重建过）的，撤销、重做它时没有当时的编号可对：整页重建就对了，不报错。
+        if (std::ranges::none_of(change.diagnostics, [](const auto& entry) { return entry.code == "WORLD_INSTANCE_RESTORE_UNSUPPORTED"; }))
+            project_.AddDiagnostics(change.diagnostics);
+        return false;
     }
     stagedInstanceRegistry_ = std::move(change.value->registry);
     stagedRequests_ = std::move(capture.requests); stagedPlacementIds_ = std::move(capture.ids);

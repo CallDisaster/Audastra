@@ -190,6 +190,23 @@ void WorldModuleTests::PlacementEditsBeforeTheFirstShowAreDrawnOnOpen() {
     QCOMPARE(scene.Complaints(), QStringList{});
 }
 
+// 修改在前、场景在后（开图后马上就改，或者改完又整页重建过）：撤销和重做它时整页重建，画面对，不报错。
+void WorldModuleTests::UndoOfAnEditOlderThanTheSceneIsQuiet() {
+    PlacementEditScene scene; QVERIFY(scene.Open(QStringLiteral("edit-older-than-the-scene.w3x")));
+    QVERIFY(scene.Push(MapData::DeletePlacements(*scene.project.mapEdits_, std::span(&*scene.other, 1)).Succeeded()));
+    scene.page->show();
+    QTRY_VERIFY_WITH_TIMEOUT(scene.player->Ready() && scene.module->Viewport()->HasAnimationScene(), 10000);
+    scene.player->SetPlaying(false);
+    QTRY_COMPARE_WITH_TIMEOUT(scene.ShownX(), (std::vector{-32.0f}), 10000);
+    scene.project.mapDataUndoStack_->undo();
+    QTRY_COMPARE_WITH_TIMEOUT(scene.ShownX(), (std::vector{-32.0f, 96.0f}), 10000);
+    QTRY_VERIFY(scene.UpToDate());
+    scene.project.mapDataUndoStack_->redo();
+    QTRY_COMPARE_WITH_TIMEOUT(scene.ShownX(), (std::vector{-32.0f}), 10000);
+    QTRY_VERIFY(scene.UpToDate());
+    QCOMPARE(scene.Complaints(), QStringList{});
+}
+
 // 修改交给了渲染器、还没画完，渲染器就重建了（换渲染方式、重启渲染器、窗口重建）：重新交给新的渲染器，
 // 重建中间来的修改和后面的修改也都画得出来。世界页藏着时，交上去的修改要等它再显示才画得完，最容易碰上。
 void WorldModuleTests::PlacementEditsSurviveARebuiltRenderer_data() {
