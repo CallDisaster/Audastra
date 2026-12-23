@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "ProbeCamera.h"
 
 #include "WorldModule.h"
 #include "WorldSelectionPresenter.h"
@@ -25,7 +26,6 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
-#include <numbers>
 
 // 无界面世界交互探针：窗口放在桌面可见范围之外、不抢焦点，只向本进程控件发送 Qt 合成事件，
 // 不产生系统级鼠标键盘输入。用于在真实大地图副本上复现播放、点选、框选与镜头旋转。
@@ -295,12 +295,7 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
     }
     if (cameraTarget.size() >= 4) {
         // 显示问题常与镜头位置有关：按给定目标点和距离取景，再等新视野的那一帧被接受。
-        auto camera = viewport->SaveCamera();
-        camera["x"] = cameraTarget[0]; camera["y"] = cameraTarget[1];
-        camera["z"] = cameraTarget[2]; camera["distance"] = cameraTarget[3];
-        if (cameraTarget.size() > 4) camera["pitch"] = cameraTarget[4] * std::numbers::pi / 180.0;
-        if (cameraTarget.size() > 5) camera["yaw"] = cameraTarget[5] * std::numbers::pi / 180.0;
-        if (!viewport->RestoreCamera(camera)) { log << QStringLiteral("world-camera=refused"); return false; }
+        if (!War3Map::QtApp::PlaceProbeCamera(*viewport, cameraTarget)) { log << QStringLiteral("world-camera=refused"); return false; }
         Pump(1500);
         const auto* player = worldModule_->AnimationPlayer();
         QElapsedTimer settle; settle.start();

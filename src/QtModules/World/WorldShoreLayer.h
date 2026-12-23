@@ -68,6 +68,7 @@ public:
         std::size_t waves = 0, particleVertices = 0; // 要显示的段数；当前帧镜头里的粒子
         bool submitted = false, failed = false;
         double workMs = 0; // 最近一次在后台求值用的时间
+        double showMs = 0; // 最近一次在界面线程交给渲染器用的时间
     };
     [[nodiscard]] State Current() const;
 signals:
@@ -94,7 +95,7 @@ private:
     std::uint64_t serial_ = 0, parentEpoch_ = 0, failedEpoch_ = 0, presented_ = 0; // presented_：已交给渲染器的那一帧
     bool playing_ = true, viewChanged_ = false, submitted_ = false, needsSubmit_ = false;
     bool deferred_ = false, removalPending_ = false, blank_ = false;
-    double workMs_ = 0;
+    double workMs_ = 0, showMs_ = 0;
     QString lastMessage_;
     std::vector<Diagnostic> lastDiagnostics_;
     const std::uint64_t layerId_;

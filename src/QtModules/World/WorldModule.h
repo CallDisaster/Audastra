@@ -178,6 +178,7 @@ public:
     [[nodiscard]] QJsonObject PlaybackDiagnosticSnapshot() const;
     // 岸边浪花：要显示几段、交给渲染器没有、当前帧有多少粒子；没有浪花时 waves 是 0。
     [[nodiscard]] QJsonObject ShoreWaveState() const;
+    void RemoveShoreWaves(); // 测量对照用：这个窗口里不再显示浪花
     // GUI线程只读captured字段/当前接受场景；不触发资源读取或GPU操作。
     [[nodiscard]] QJsonObject ModelDiagnosticSnapshot() const;
     // 常规进度查询只遍历有界页，复用已接受场景的公共诊断，不重捕整张地图。

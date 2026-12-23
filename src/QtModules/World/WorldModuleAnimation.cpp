@@ -1346,8 +1346,9 @@ void WorldModule::ShowShoreWaves(const WorldTerrainSources& sources) {
 QJsonObject WorldModule::ShoreWaveState() const {
     const auto state = shoreLayer_ ? shoreLayer_->Current() : WorldShoreLayer::State{};
     return {{"waves", static_cast<double>(state.waves)}, {"submitted", state.submitted}, {"failed", state.failed},
-        {"particle_vertices", static_cast<double>(state.particleVertices)}, {"work_ms", state.workMs}};
+        {"particle_vertices", static_cast<double>(state.particleVertices)}, {"work_ms", state.workMs}, {"show_ms", state.showMs}};
 }
+void WorldModule::RemoveShoreWaves() { delete shoreLayer_; shoreLayer_ = nullptr; }
 Result<WorldModelDiagnosticsCapture> WorldModule::CaptureModelDiagnosticsView() {
     if (!ModelDiagnosticsReady()) return Result<WorldModelDiagnosticsCapture>::Failure(
         "World.Diagnostics", "WORLD_DIAGNOSTIC_CAPTURE_NOT_READY", "模型诊断来源/修订或建筑准备尚未完成；没有发布截图。");

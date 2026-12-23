@@ -224,9 +224,14 @@ public:
     bool EnableRendererRestartProbe(const QString& directory, int roundTrips, int floats, const QString& sameBackend = {});
     // 界面巡检（--measure-ui）：逐页切换并记录界面线程停顿，跑完以 0 退出。
     void RunUiMeasurement();
-    // saveAfter：测量结束后停在世界页原地保存一次打开的地图（写回该文件，只用于副本），再退出。
-    bool EnableWorldMeasurement(const QString& newOutputDirectory, int backgroundSeconds = 0, bool cameraTour = false,
-        bool periodicEdits = false, bool saveAfter = false);
+    struct WorldMeasurement {
+        int backgroundSeconds = 0;
+        bool cameraTour = false, periodicEdits = false;
+        bool saveAfter = false; // 测量结束后停在世界页原地保存一次打开的地图（写回该文件，只用于副本），再退出
+        bool withoutWaves = false; // 不显示岸边浪花
+        std::vector<double> camera; // 空的就用打开地图时的镜头，见 ProbeCamera.h
+    };
+    bool EnableWorldMeasurement(const QString& newOutputDirectory, const WorldMeasurement& options);
 
 private:
     void SetupCampaignActions();

@@ -4,6 +4,7 @@
 #include "WorldAnimationPlayer.h"
 #include "WorldFrameRecorder.h"
 #include "ProjectSaveJob.h"
+#include "ProbeCamera.h"
 #include "../QtCommon/DiagnosticTimings.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include <QApplication>
@@ -28,11 +29,13 @@
 #include <windows.h>
 #include <psapi.h>
 
-bool MainWindow::EnableWorldMeasurement(const QString& directory, int backgroundSeconds, bool cameraTour, bool periodicEdits, bool saveAfter) {
+bool MainWindow::EnableWorldMeasurement(const QString& directory, const WorldMeasurement& options) {
+    const int backgroundSeconds = options.backgroundSeconds;
     if (!worldModule_ || directory.isEmpty() || worldFrameRecorder_) return false;
     ActivateModule("world");
     // 测量对照不跟作者设置走：WarVK 光照默认关，要测光照时由 --measure-world-warvk-lighting 另外打开（PreviewWarVKLighting）。
     worldModule_->SetWarVKLighting(false, false);
+    if (options.withoutWaves) worldModule_->RemoveShoreWaves();
     auto* viewport = worldModule_->Viewport();
     if (!viewport) return false;
     worldFrameRecorder_ = new War3Map::Modules::WorldFrameRecorder(*worldModule_, this);
@@ -94,8 +97,7 @@ bool MainWindow::EnableWorldMeasurement(const QString& directory, int background
             QTextStream(stderr) << "WORLD_MEASUREMENT_NOT_STARTED: " << why << '\n';
             QCoreApplication::exit(4);
         };
-        connect(readyTimer, &QTimer::timeout, this, [this, readyTimer, deadline, recorder, start, status, notStarted, backgroundSeconds,
-                                                     cameraTour, periodicEdits, directory, saveAfter] {
+        connect(readyTimer, &QTimer::timeout, this, [this, readyTimer, deadline, recorder, start, status, notStarted, options, directory] {
             if (worldModule_->Viewport()->RendererFailed()) {
                 readyTimer->stop(); notStarted(tr("世界渲染失败：%1").arg(worldModule_->Viewport()->StatusText())); return;
             }
@@ -104,9 +106,13 @@ bool MainWindow::EnableWorldMeasurement(const QString& directory, int background
             }
             auto* player = worldModule_->AnimationPlayer();
             if (worldModule_->Viewport()->RendererReady() && player && player->Ready()) {
-                readyTimer->stop(); start->click();
+                readyTimer->stop();
+                if (!options.camera.empty() && !War3Map::QtApp::PlaceProbeCamera(*worldModule_->Viewport(), options.camera)) {
+                    notStarted(tr("镜头摆不到指定的位置")); return;
+                }
+                start->click();
                 if (!recorder->Running()) { notStarted(status->text()); return; }
-                if (cameraTour) {
+                if (options.cameraTour) {
                     // 只改变本进程自有诊断视口；不发送键鼠，不读取或操作作者窗口。
                     // 完成帧记录器照常绑定真实相机/姿势，并明确标为后台证据。
                     auto* view = worldModule_->Viewport();
@@ -127,7 +133,7 @@ bool MainWindow::EnableWorldMeasurement(const QString& directory, int background
                     });
                     tour->start();
                 }
-                if (periodicEdits) {
+                if (options.periodicEdits) {
                     // 测编辑到首帧时延：每 700 ms 把一个实例的播放速度在 1.25 与 1 之间切换（轮换实例），只改本进程预览状态，
                     // 不改地图、不保存；尝试日志的 edit_latency_ns 记下含这笔编辑的首帧接收时距排队的时长。
                     auto* edits = new QTimer(recorder);
@@ -155,7 +161,7 @@ bool MainWindow::EnableWorldMeasurement(const QString& directory, int background
                     if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
                         file.write("seconds,private_mib,working_set_mib,frames_alive,service_live,service_spare,pick_frames,pick_bytes,"
                                    "pick_extra_frames,pick_extra_bytes,bug_bytes,frame_bytes,particle_vertex_capacity,"
-                                   "readback_bytes,readback_holds_frame,encoder_busy,recording\n");
+                                   "readback_bytes,readback_holds_frame,encoder_busy,recording,waves,wave_vertices,wave_work_ms,wave_show_ms\n");
                 }
                 auto* holders = new QTimer(recorder);
                 auto holderClock = std::make_shared<QElapsedTimer>(); holderClock->start();
@@ -171,7 +177,8 @@ bool MainWindow::EnableWorldMeasurement(const QString& directory, int background
                     const auto history = view->AnimationHistoryMemoryUse();
                     const auto frame = animation->Frame();
                     const auto capture = recorder->InFlightCaptureUse();
-                    const auto line = QStringLiteral("%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17\n")
+                    const auto waves = worldModule_->ShoreWaveState();
+                    const auto line = QStringLiteral("%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18\n")
                         .arg(holderClock->elapsed() / 1000)
                         .arg(static_cast<qulonglong>(process.PrivateUsage >> 20)).arg(static_cast<qulonglong>(process.WorkingSetSize >> 20))
                         .arg(static_cast<qulonglong>(War3Map::Render::AnimationFramesAlive()))
@@ -182,12 +189,14 @@ bool MainWindow::EnableWorldMeasurement(const QString& directory, int background
                         .arg(static_cast<qulonglong>(frame ? War3Map::Render::AnimationFrameRetainedBytes(*frame) : 0))
                         .arg(static_cast<qulonglong>(frame ? frame->particleVertices.capacity() : 0))
                         .arg(static_cast<qulonglong>(capture.readbackBytes)).arg(capture.readbackHoldsFrame ? 1 : 0)
-                        .arg(capture.encoderBusy ? 1 : 0).arg(recorder->Running() ? 1 : 0);
+                        .arg(capture.encoderBusy ? 1 : 0).arg(recorder->Running() ? 1 : 0)
+                        .arg(QStringLiteral("%1,%2,%3,%4").arg(waves["waves"].toDouble()).arg(waves["particle_vertices"].toDouble())
+                            .arg(waves["work_ms"].toDouble(), 0, 'f', 2).arg(waves["show_ms"].toDouble(), 0, 'f', 2));
                     QFile file(holderPath);
                     if (file.open(QIODevice::Append)) file.write(line.toLatin1());
                 });
                 holders->start();
-                QTimer::singleShot(std::clamp(backgroundSeconds, 1, 3600) * 1000, recorder, [this, recorder, saveAfter] {
+                QTimer::singleShot(std::clamp(options.backgroundSeconds, 1, 3600) * 1000, recorder, [this, recorder, saveAfter = options.saveAfter] {
                     recorder->Stop(QStringLiteral("后台隔离测量结束，非可见验收"));
                     if (!saveAfter) { QCoreApplication::quit(); return; }
                     // 停在世界页走一次与 Ctrl+S 相同的原地保存（没有修改也重建），再留 8 秒让保存后的刷新发生完。

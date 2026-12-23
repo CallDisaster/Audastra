@@ -39,6 +39,7 @@
 #include "War3MapCore/Feedback/RunLog.h"
 #include "GuiStallWatch.h"
 #include "MeasurementSaveGuard.h"
+#include "ProbeCamera.h"
 #include "AppHelpers.h"
 #include "StartupGameData.h"
 #include "ErrorReportEnvironment.h"
@@ -326,19 +327,12 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         worldFocusHostKey = arguments[worldFocusOption + 1];
         if (worldFocusHostKey.isEmpty() || worldFocusHostKey.size() > 512 || worldFocusHostKey.startsWith(QStringLiteral("--"))) return 1;
     }
-    // 指定镜头：目标点 x,y,z 与距离（世界单位），后面可再给俯角和朝向（度），用于在已知位置核对显示结果；不写入用户设置。
+    // 指定镜头，用于在已知位置核对显示结果，见 ProbeCamera.h。
     std::vector<double> worldCamera;
-    if (const auto at = arguments.indexOf(QStringLiteral("--probe-world-camera")); at >= 0) {
-        if (arguments.count(QStringLiteral("--probe-world-camera")) != 1 || !headlessProbe || !frameOnlyWorldProbe
-            || worldOption < 0 || worldFocusOption >= 0 || modelListOnlyWorldProbe || at + 1 >= arguments.size()) return 1;
-        const auto parts = arguments[at + 1].split(QLatin1Char(','));
-        if (parts.size() < 4 || parts.size() > 6) return 1;
-        for (const auto& part : parts) {
-            bool valid = false;
-            worldCamera.push_back(part.toDouble(&valid));
-            if (!valid || !(std::abs(worldCamera.back()) <= 1000000.0)) return 1;
-        }
-        if (!(worldCamera[3] >= 100.0)) return 1;
+    if (const auto option = QStringLiteral("--probe-world-camera"); arguments.contains(option)) {
+        const auto camera = War3Map::QtApp::ReadProbeCamera(arguments, option);
+        if (!camera || !headlessProbe || !frameOnlyWorldProbe || worldOption < 0 || worldFocusOption >= 0 || modelListOnlyWorldProbe) return 1;
+        worldCamera = *camera;
     }
     // WarVK 光照预览：本进程打开并定在给定时刻（0..24 时），用于逐时刻截图核对；不写入用户设置。
     std::optional<float> worldWarVKLightingHours;
@@ -624,6 +618,15 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
     if (!backgroundValid || (backgroundOption >= 0 && (backgroundSeconds < 1 || backgroundSeconds > 3600))) return 1;
     if ((cameraTour || periodicEdits || onscreen || saveAfterMeasurement || delayOption >= 0) && backgroundOption < 0) return 1;
     if (!delayValid || delaySeconds < 0 || delaySeconds > 60) return 1;
+    // 测量对照用：在给定的镜头下测；不显示岸边浪花。
+    std::vector<double> measurementCamera;
+    if (const auto option = QStringLiteral("--measure-world-camera"); arguments.contains(option)) {
+        const auto camera = War3Map::QtApp::ReadProbeCamera(arguments, option);
+        if (!camera || backgroundOption < 0) return 1;
+        measurementCamera = *camera;
+    }
+    const bool withoutWaves = arguments.contains(QStringLiteral("--measure-world-no-waves"));
+    if (withoutWaves && backgroundOption < 0) return 1;
     if (saveAfterMeasurement) {
         const qsizetype map = arguments.indexOf(QStringLiteral("--open-map"));
         const auto refusal = War3Map::QtApp::MeasurementSaveRefusal(
@@ -783,9 +786,10 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         const QString restartDirectory = restartProbeOption >= 0 ? arguments[restartProbeOption + 1] : QString{};
         const bool userOpen = measurementDirectory.isEmpty() && selectionDirectory.isEmpty() && boxDirectory.isEmpty()
             && restartDirectory.isEmpty() && backgroundSeconds == 0 && !healthRequested && !measureUi;
-        QTimer::singleShot(0, &window, [&window, archive, measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, userOpen,
+        const MainWindow::WorldMeasurement measurement{backgroundSeconds, cameraTour, periodicEdits, saveAfterMeasurement, withoutWaves, measurementCamera};
+        QTimer::singleShot(0, &window, [&window, archive, measurementDirectory, measurement, userOpen,
             measureWarVKLightingHours, selectionDirectory, boxDirectory, restartDirectory, restartProbeRoundTrips, restartProbeFloats,
-            restartProbeBackend, delaySeconds, saveAfterMeasurement, measureUi]() {
+            restartProbeBackend, delaySeconds, measureUi]() {
             if (!(userOpen ? window.OpenUserMapArchivePath(archive) : window.OpenMapArchivePath(archive))) {
                 if (!measurementDirectory.isEmpty() || !selectionDirectory.isEmpty() || !boxDirectory.isEmpty()
                     || !restartDirectory.isEmpty() || measureUi) QCoreApplication::exit(4);
@@ -806,9 +810,8 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
                 return;
             }
             if (measurementDirectory.isEmpty()) return;
-            const auto measure = [&window, measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, measureWarVKLightingHours,
-                                     saveAfterMeasurement] {
-                if (!window.EnableWorldMeasurement(measurementDirectory, backgroundSeconds, cameraTour, periodicEdits, saveAfterMeasurement))
+            const auto measure = [&window, measurementDirectory, measurement, measureWarVKLightingHours] {
+                if (!window.EnableWorldMeasurement(measurementDirectory, measurement))
                     QCoreApplication::exit(4);
                 else if (measureWarVKLightingHours) window.PreviewWarVKLighting(*measureWarVKLightingHours);
             };

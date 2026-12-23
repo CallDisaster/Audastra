@@ -334,7 +334,9 @@ void WorldShoreLayer::Present() {
     const bool blank = frame_->particleVertices.empty();
     if (blank && blank_) return;
     presented_ = frame_->contentVersion; blank_ = blank;
+    QElapsedTimer spent; spent.start();
     if (!viewport_->UpdateModelLayer(layerId_, frame_).Succeeded()) submitted_ = false; // 下次重交
+    showMs_ = static_cast<double>(spent.nsecsElapsed()) / 1e6;
 }
 bool WorldShoreLayer::eventFilter(QObject* watched, QEvent* event) {
     if (watched == viewport_) {
@@ -346,7 +348,7 @@ bool WorldShoreLayer::eventFilter(QObject* watched, QEvent* event) {
 }
 WorldShoreLayer::State WorldShoreLayer::Current() const {
     return {wanted_ ? wanted_->waves.size() : 0, frame_ ? frame_->particleVertices.size() : 0,
-        submitted_, wanted_ && wanted_ == failed_, workMs_};
+        submitted_, wanted_ && wanted_ == failed_, workMs_, showMs_};
 }
 void WorldShoreLayer::Report(QString text, std::vector<Diagnostic> diagnostics) {
     if (text == lastMessage_) return;
