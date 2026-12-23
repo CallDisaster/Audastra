@@ -627,7 +627,8 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
     ApplySettings(*state);
     if (!loadError.isEmpty()) AddDiagnostic(tr("错误"), tr("助手"), QStringLiteral("AGENT_SETTINGS_LOAD_FAILED"), loadError);
     if (!loadWarning.isEmpty()) AddDiagnostic(tr("警告"), tr("助手"), QStringLiteral("AGENT_EXTERNAL_MCP_SKIPPED"), loadWarning);
-    if (!state->serviceError.isEmpty()) AddDiagnostic(tr("错误"), tr("MCP"), QStringLiteral("MCP_LISTEN_FAILED"), state->serviceError);
+    // 只影响外部助手，编辑器照常能用。
+    if (!state->serviceError.isEmpty()) AddDiagnostic(tr("警告"), tr("MCP"), QStringLiteral("MCP_LISTEN_FAILED"), state->serviceError);
     RefreshAgentMapContext();
 }
 

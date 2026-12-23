@@ -117,7 +117,10 @@ public:
             options.maxConnections < 1 || options.maxConnections > 64)
             return fail(QStringLiteral("MCP 网络预算不在支持范围内。"));
         if (!listener_.listen(QHostAddress::LocalHost, options.port))
-            return fail(QStringLiteral("无法开启本机 MCP 端口：%1").arg(listener_.errorString()));
+            return fail(listener_.serverError() == QAbstractSocket::AddressInUseError
+                ? QStringLiteral("MCP 端口 %1 已经被占用，多半是另一个 Audastra 开着；外部助手连到的是先开的那个。要让它们连到这一个，请在设置里换一个端口。")
+                      .arg(options.port)
+                : QStringLiteral("无法开启本机 MCP 端口：%1").arg(listener_.errorString()));
         options_ = std::move(options);
         // 本传输没有真实服务器通知通道，不能对客户端承诺 listChanged。
         dispatcher_.SetNotificationSink({});

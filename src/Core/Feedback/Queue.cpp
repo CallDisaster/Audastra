@@ -104,6 +104,19 @@ Result<std::shared_ptr<FeedbackQueue>> FeedbackQueue::Open(const std::filesystem
     }
 }
 
+Result<std::shared_ptr<FeedbackQueue>> FeedbackQueue::OpenAvailable(const std::filesystem::path& directory, const PrivacyContext& context,
+    QueueLimits limits) {
+    constexpr int kDirectories = 8;
+    auto opened = Open(directory, context, limits);
+    for (int index = 2; index <= kDirectories && !opened.Succeeded() && !opened.diagnostics.empty()
+            && opened.diagnostics.front().code == "FEEDBACK_QUEUE_BUSY"; ++index) {
+        auto beside = directory;
+        beside += "-" + std::to_string(index);
+        opened = Open(beside, context, limits);
+    }
+    return opened;
+}
+
 Result<DraftResult> FeedbackQueue::Draft(const DraftInput& input, std::int64_t nowUnixSeconds) {
     std::scoped_lock lock(impl_->mutex);
     if (!TimeValid(nowUnixSeconds)) return Failure<DraftResult>("FEEDBACK_TIME_INVALID", "反馈起草时间无效。");

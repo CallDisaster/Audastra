@@ -196,7 +196,19 @@ void ConsentAndDedup() {
     Require(!Take(queue->Draft(newVersion, 1000 + 86401), "version fingerprint changes").deduplicated, "version differentiates problem");
     const auto busy = FeedbackQueue::Open(temp.Path() / L"queue", Context());
     Require(!busy.Succeeded(), "second writer cannot open same queue");
+    {
+        // 同一台电脑上后开的编辑器用旁边那一份；第一份空出来以后仍然先用第一份。
+        const auto beside = Take(FeedbackQueue::OpenAvailable(temp.Path() / L"queue", Context()), "second editor opens its own queue");
+        Require(Take(beside->List(), "second queue list").empty() && std::filesystem::is_directory(temp.Path() / L"queue-2"),
+            "second editor starts with an empty queue of its own");
+        Require(Take(beside->Draft(AgentDraft(), 1020), "second editor drafts").entry.state == QueueState::Pending
+            && Take(queue->List(), "first queue untouched").size() == 3, "both queues work at the same time");
+        const auto third = Take(FeedbackQueue::OpenAvailable(temp.Path() / L"queue", Context()), "third editor opens its own queue");
+        Require(std::filesystem::is_directory(temp.Path() / L"queue-3"), "third editor uses the next directory");
+    }
     queue.reset();
+    Require(Take(Take(FeedbackQueue::OpenAvailable(temp.Path() / L"queue", Context()), "first queue is free again")->List(),
+        "reopened first queue").size() == 3, "the first queue is used as soon as it is free");
     queue = Take(FeedbackQueue::Open(temp.Path() / L"queue", Context()), "reopen persisted sanitized queue");
     Require(!queue->Consent() && queue->LastSentUnixSeconds() == 1012, "queue does not persist or migrate consent");
     Require(Take(queue->List(), "reopened queue list").size() == 3, "queue states persisted across restart");

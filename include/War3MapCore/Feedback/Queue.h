@@ -70,6 +70,10 @@ class FeedbackQueue final {
 public:
     [[nodiscard]] static Result<std::shared_ptr<FeedbackQueue>> Open(
         const std::filesystem::path& directory, PrivacyContext context = {}, QueueLimits limits = {});
+    // 队列一次只给一个进程用。directory 被别的进程占着时改用旁边的 directory-2、directory-3……：
+    // 同一台电脑开着几个编辑器时，每个都能记下并上传自己的报错。
+    [[nodiscard]] static Result<std::shared_ptr<FeedbackQueue>> OpenAvailable(
+        const std::filesystem::path& directory, const PrivacyContext& context = {}, QueueLimits limits = {});
     ~FeedbackQueue();
     FeedbackQueue(const FeedbackQueue&) = delete;
     FeedbackQueue& operator=(const FeedbackQueue&) = delete;
