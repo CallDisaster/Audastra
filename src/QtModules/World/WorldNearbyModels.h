@@ -32,7 +32,7 @@ struct NearbyModelsRequest {
     WorldGroundWork ground; // 名单里的单位站在名单里的桥上
     std::shared_ptr<const Render::TerrainCliffs> cliffs;
     Render::AnimationSession session;
-    War3RenderCore::LocalCamera camera;
+    Render::AnimationCamera camera;
 };
 // 工作线程调用。失败时只留诊断：整图加载照常进行，不影响结果。
 [[nodiscard]] NearbyModels PrepareNearbyModels(NearbyModelsRequest request, const WorldTerrainSources& sources,

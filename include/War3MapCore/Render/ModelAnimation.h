@@ -138,6 +138,17 @@ struct AnimationView {
     // 渲染器实际接受的投影（setCameraProjection）；DEFAULT 为旧的竖直 45°、按绘制尺寸宽高比、近 1 远 1e6。
     War3RenderCameraProjectionV2 projection{sizeof(War3RenderCameraProjectionV2), WAR3_RENDER_PROJECTION_DEFAULT, 0, 0, 0, 0};
 };
+// 摆放模型用的镜头：eye 用来算远近；朝镜头的面片和粒子按 facing 摆，游戏里它们都和画面平行，不逐个转向 eye。
+struct AnimationCamera : War3RenderCore::LocalCamera {
+    std::array<float, 3> facing{}; // 从画面指向镜头的单位方向；全 0 = 没给，逐个转向 eye
+    AnimationCamera() = default;
+    AnimationCamera(const War3RenderCore::LocalCamera& camera, const std::array<float, 3>& facing = {})
+        : LocalCamera(camera), facing(facing) {}
+    [[nodiscard]] bool HasFacing() const noexcept { return facing != std::array<float, 3>{}; }
+    [[nodiscard]] friend bool operator==(const AnimationCamera& a, const AnimationCamera& b) noexcept {
+        return a.eye == b.eye && a.up == b.up && a.facing == b.facing;
+    }
+};
 struct AnimationAdvance {
     std::uint64_t deltaMs = 0; // 显式时间；单次至多 1000 ms，落后时间不偷偷补成巨步
     bool stepPaused = false;
@@ -146,7 +157,7 @@ struct AnimationAdvance {
     bool restartFinished = false;
     std::vector<AnimationEdit> edits;
     // 世界空间相机，由服务按每实例变换求模型局部视点/上向量。
-    std::optional<War3RenderCore::LocalCamera> worldCamera;
+    std::optional<AnimationCamera> worldCamera;
     std::optional<AnimationView> worldView; // 未提供时维持无视锥过滤的旧调用语义。
     std::optional<AnimationParticleFrameBudget> previewParticleBudget; // 仅InteractivePreview；每帧owned软预算。
 };
@@ -324,7 +335,7 @@ struct AnimationFrameLiveCount {
 struct AnimationFrameCounts { std::size_t live = 0, spares = 0; };
 struct AnimationFrame {
     std::uint64_t sceneVersion = 0, contentVersion = 0, documentRevision = 0;
-    std::optional<War3RenderCore::LocalCamera> worldCamera;
+    std::optional<AnimationCamera> worldCamera;
     std::optional<AnimationView> worldView;
     std::vector<std::uint8_t> requestVisibility; // 原始 specs 序；空=旧调用未过滤，0=视野外，1=保守放行。
     // 与 requestVisibility 同一次视锥索引的全动作世界包络（min xyz, max xyz），原始 specs 序。
@@ -639,8 +650,7 @@ private:
 // 纯粒子模型重新读取原模型，按 FitParticleOnlyModelCamera 取景；什么都不能画则返回 ANIMATION_EMPTY_MODEL。
 [[nodiscard]] Result<War3RenderCameraV2> SingleModelPreviewCamera(const AnimatedModelScene& scene,
     const AnimationResourceReader& read, std::string_view modelPath);
-[[nodiscard]] War3RenderCore::LocalCamera AnimationWorldCamera(const War3RenderCameraV2& camera);
-[[nodiscard]] std::array<float, 3> AnimationCameraFacing(const War3RenderCameraV2& camera); // 从画面指向镜头的单位方向
+[[nodiscard]] AnimationCamera AnimationWorldCamera(const War3RenderCameraV2& camera);
 // 测量对照用：本进程动画求值的并行数（含调用线程，1–8）；须在第一次求值之前设置，0 = 按硬件线程数决定。
 void SetAnimationTaskParallelismOverride(std::uint32_t threads) noexcept;
 // 测量对照用：本进程动画帧回收处至多留几帧（1–4，默认 4）。

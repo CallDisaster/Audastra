@@ -22,7 +22,7 @@ struct AnimationParticleBinding {
 struct AnimationParticleState {
     Particles::State state;
     Particles::Timeline timeline;
-    std::optional<War3RenderCore::LocalCamera> camera;
+    std::optional<AnimationCamera> camera;
     std::uint64_t storageBytes = 0, stateHash = 0;
     Particles::Counts counts;
     // 交互预览：上次模拟结束时刻的发射器节点。下一帧的固定步在它与当前节点之间插值，不逐步重求骨架。

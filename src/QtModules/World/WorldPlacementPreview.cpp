@@ -144,8 +144,7 @@ bool WorldPlacementPreview::PresentCachedTransforms() {
         if (frame_->states.size() != transforms_.size() || !frame_->worldCamera) return false;
         for (std::size_t i = 0; i < transforms_.size(); ++i)
             if (frame_->states[i].transform != transforms_[i]) return false;
-        const auto camera = Render::AnimationWorldCamera(viewport_->Camera());
-        if (frame_->worldCamera->eye != camera.eye || frame_->worldCamera->up != camera.up) return false;
+        if (frame_->worldCamera != Render::AnimationWorldCamera(viewport_->Camera())) return false;
         if (needsSubmit_ || !submitted_) {
             if (!source_) return false;
             const auto valid = source_->VerifyCurrentSource();
@@ -202,8 +201,7 @@ void WorldPlacementPreview::BeginNext() {
     if (!current_()) { Clear(); return; }
     const bool build = pending_.has_value();
     const auto camera = Render::AnimationWorldCamera(viewport_->Camera());
-    const bool updateCamera = cameraDependent_ && (preparedTransformSerial_ != transformSerial_ || !preparedCamera_
-        || preparedCamera_->eye != camera.eye || preparedCamera_->up != camera.up);
+    const bool updateCamera = cameraDependent_ && (preparedTransformSerial_ != transformSerial_ || preparedCamera_ != camera);
     const auto clockMs = PlaybackTimeMs();
     const bool updateTime = frame_ && clockMs > preparedClockMs_;
     if (!build && (!service_ || !frame_ || (!needsSubmit_ && transformSerial_ == acceptedTransformSerial_ && !updateCamera && !updateTime))) return;

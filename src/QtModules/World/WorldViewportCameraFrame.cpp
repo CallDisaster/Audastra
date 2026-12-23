@@ -45,11 +45,10 @@ bool SameProjection(const War3RenderCameraProjectionV2& first, const War3RenderC
 }
 bool SameParticleFrame(const War3RenderParticleStatusV2& particles, const Render::AnimationFrame& frame,
     const War3RenderCameraV2& camera) {
-    const auto actualCamera = Render::AnimationWorldCamera(camera);
     return particles.structSize >= sizeof(particles) && !particles.reserved && particles.dynamicUploadCount
         && particles.sceneVersion == frame.sceneVersion && particles.contentVersion == frame.contentVersion
         && particles.vertexCount == frame.particleVertices.size() && particles.drawCount == frame.particleDraws.size()
-        && frame.worldCamera && frame.worldCamera->eye == actualCamera.eye && frame.worldCamera->up == actualCamera.up;
+        && frame.worldCamera == Render::AnimationWorldCamera(camera);
 }
 } // namespace
 

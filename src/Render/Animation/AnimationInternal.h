@@ -242,10 +242,11 @@ inline constexpr std::uint64_t kAnimationPoseHelperBytes = 128ull * 1024 * 1024;
 [[nodiscard]] Status AdvanceAnimationStates(std::vector<AnimationInstanceState>& states,
     const AnimatedModelScene& scene, const AnimationAdvance& advance, std::uint32_t workers = 0,
     std::span<const AnimationInstanceState> source = {}, std::vector<std::uint32_t>* edited = nullptr);
+// 镜头给了 facing 时，局部视点放到这个方向的远处：核心让每个节点朝向视点，这样一个模型里的节点都朝同一个方向。
 // boundedPreview：交互预览把有限但超出核心有界范围的局部相机收回到范围内（方向不变）；
 // 严格回放保持原值，由核心如实拒绝。
 [[nodiscard]] Result<War3RenderCore::LocalCamera> ToAnimationLocalCamera(
-    const War3RenderCore::LocalCamera& camera, const std::array<float, 12>& transform, bool boundedPreview = false);
+    const AnimationCamera& camera, const std::array<float, 12>& transform, bool boundedPreview = false);
 // 单个实例自身的局部相机问题：变换不可逆、数值无效，或核心拒绝的越界与退化方向。
 // 交互预览里只影响这一个实例，不能让整个场景失败。
 [[nodiscard]] bool AnimationInstanceCameraFailure(std::string_view code) noexcept;

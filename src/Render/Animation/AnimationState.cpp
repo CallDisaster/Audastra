@@ -315,20 +315,18 @@ Result<War3RenderCameraV2> SingleModelPreviewCamera(const AnimatedModelScene& sc
     if (bytes.Succeeded()) if (auto model=ParseMdx(bytes.value->bytes); model.Succeeded()) parsed=std::move(*model.value);
     return Out::Success(FitParticleOnlyModelCamera(parsed));
 }
-War3RenderCore::LocalCamera AnimationWorldCamera(const War3RenderCameraV2& c) {
+AnimationCamera AnimationWorldCamera(const War3RenderCameraV2& c) {
     const auto horizontal = c.distance * std::cos(c.pitchRadians);
-    return {{c.targetX + horizontal * std::cos(c.yawRadians), c.targetY + horizontal * std::sin(c.yawRadians),
-        c.targetZ + c.distance * std::sin(c.pitchRadians)}, {0, 0, 1}};
-}
-std::array<float, 3> AnimationCameraFacing(const War3RenderCameraV2& c) {
-    const auto horizontal = std::cos(c.pitchRadians);
-    return {horizontal * std::cos(c.yawRadians), horizontal * std::sin(c.yawRadians), std::sin(c.pitchRadians)};
+    const auto flat = std::cos(c.pitchRadians);
+    return {War3RenderCore::LocalCamera{{c.targetX + horizontal * std::cos(c.yawRadians), c.targetY + horizontal * std::sin(c.yawRadians),
+        c.targetZ + c.distance * std::sin(c.pitchRadians)}, {0, 0, 1}},
+        {flat * std::cos(c.yawRadians), flat * std::sin(c.yawRadians), std::sin(c.pitchRadians)}};
 }
 bool AnimationInstanceCameraFailure(std::string_view code) noexcept {
     return code == "ANIMATION_CAMERA_SINGULAR" || code == "ANIMATION_CAMERA_INVALID" ||
         code == War3RenderCore::CodeName(Code::PoseCameraInvalid);
 }
-Result<War3RenderCore::LocalCamera> ToAnimationLocalCamera(const War3RenderCore::LocalCamera& c,
+Result<War3RenderCore::LocalCamera> ToAnimationLocalCamera(const AnimationCamera& c,
     const std::array<float, 12>& m, bool boundedPreview) {
     // 通用 3x3 逆；非均匀缩放的相机方向由同一逆变换处理，不拿世界视点共用给所有实例。
     const double a=m[0], b=m[1], d=m[2], e=m[4], f=m[5], g=m[6], h=m[8], i=m[9], j=m[10];
@@ -339,12 +337,19 @@ Result<War3RenderCore::LocalCamera> ToAnimationLocalCamera(const War3RenderCore:
     const double inv[9]{(f*j-g*i)/determinant,(d*i-b*j)/determinant,(b*g-d*f)/determinant,
         (g*h-e*j)/determinant,(a*j-d*h)/determinant,(d*e-a*g)/determinant,
         (e*i-f*h)/determinant,(b*h-a*i)/determinant,(a*f-b*e)/determinant};
+    const bool parallel = c.HasFacing();
     double eye[3]{}, up[3]{};
     for (std::size_t r=0;r<3;++r)
         for (std::size_t k=0;k<3;++k) {
-            eye[r] += inv[r*3+k]*(static_cast<double>(c.eye[k])-m[k*4+3]);
+            eye[r] += inv[r*3+k]*(parallel ? static_cast<double>(c.facing[k]) : static_cast<double>(c.eye[k])-m[k*4+3]);
             up[r] += inv[r*3+k]*c.up[k];
         }
+    if (parallel) {
+        // 离原点一千的节点看过去也只差 0.2 度；坐标仍在核心接受的范围内。
+        constexpr double kFarEye = 300000.0;
+        const double length = std::hypot(eye[0], eye[1], eye[2]);
+        for (auto& value : eye) value *= kFarEye / length;
+    }
     if (boundedPreview) {
         // 核心只接受局部视点坐标不超过 400000、向上分量不超过 10000。缩放很小的摆放（常见的“缩到看不见”）
         // 会把世界视点放大到范围之外。朝向相机的节点只用到方向：向上向量单位化、视点沿原方向收回，结果不变。

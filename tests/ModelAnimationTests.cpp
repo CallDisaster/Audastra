@@ -779,6 +779,32 @@ void Patch(std::vector<std::byte>& bytes,std::string_view tag,std::size_t offset
     Require(at!=std::string_view::npos && at+offset+4<=bytes.size(),"patch target");
     std::memcpy(bytes.data()+at+offset,&value,4);
 }
+void Billboards() {
+    // 朝镜头的节点：游戏里只有一个镜头方向，画面边上的实例和中间的摆法相同；只给视点、没给朝向时才逐个转向视点。
+    Input in; Patch(in.bytes,"BONE",100,0x8);
+    for (auto& spec:in.specs) { spec.sequenceIndex=0; spec.elapsedMs=100; }
+    in.specs[1].model.position={900,-300,0};
+    auto service=in.Build();
+    AnimationAdvance advance; advance.worldCamera=AnimationWorldCamera({sizeof(War3RenderCameraV2),0,0,0,1500,-1.2f,0.9f});
+    const auto axis=[](const AnimationFrame& frame,std::size_t i) {
+        const auto& v=frame.groups[frame.poses[i].firstGroup].values; return std::array<float,3>{v[0],v[1],v[2]};
+    };
+    const auto apart=[](const std::array<float,3>& a,const std::array<float,3>& b) {
+        return std::max({std::abs(a[0]-b[0]),std::abs(a[1]-b[1]),std::abs(a[2]-b[2])});
+    };
+    const auto facing=advance.worldCamera->facing;
+    auto frame=Good(service->Prepare(nullptr,advance));
+    Require(apart(axis(*frame,0),facing)<1e-3f && apart(axis(*frame,1),facing)<1e-3f,"billboards were not parallel to the picture");
+    // 摆放转了 90 度、放大两倍：换回世界方向仍然朝着镜头。
+    AnimationEdit turn; turn.identity=in.specs[1].identity; turn.transform=std::array<float,12>{0,-2,0,900, 2,0,0,-300, 0,0,2,0};
+    advance.edits={turn};
+    auto turned=Good(service->Prepare(frame.get(),advance));
+    const auto local=axis(*turned,1);
+    Require(apart({-local[1],local[0],local[2]},facing)<1e-3f,"a turned instance changed the direction of its billboard");
+    advance.worldCamera=War3RenderCore::LocalCamera(*advance.worldCamera); advance.edits.clear();
+    auto single=Good(service->Prepare(frame.get(),advance));
+    Require(apart(axis(*single,0),axis(*single,1))>0.1f,"an eye without a direction no longer turned each billboard");
+}
 std::vector<std::byte> MaterialModel() {
     auto bytes=AnimationTest::Bytes(); MdxTest::Writer material;
     const auto start=material.Begin(); material.U32(0); material.U32(0); material.Tag("LAYS"); material.U32(2);
@@ -1525,7 +1551,7 @@ void Submission() {
 }
 int main(int argc,char** argv) try {
     const std::string which=argc==2?argv[1]:"";
-    if(which=="instances") { Instances(); WorldIsolation(); ParticleService(); LargeScene(); ParallelPoses(); ParallelPoses(2600); ParallelPoses(2600,true); WorkerSharing(false); WorkerSharing(true); ResidentFrames(); VariantActions(); ViewAdmission(); MaterialLayers(); AnimationMaterialTextureTest::Run(); } else if(which=="geometry") { Geometry(); AssetIsolation(); RequestGeometryBudget(); ModelPreviewReplacementTest::Run(); }
+    if(which=="instances") { Instances(); Billboards(); WorldIsolation(); ParticleService(); LargeScene(); ParallelPoses(); ParallelPoses(2600); ParallelPoses(2600,true); WorkerSharing(false); WorkerSharing(true); ResidentFrames(); VariantActions(); ViewAdmission(); MaterialLayers(); AnimationMaterialTextureTest::Run(); } else if(which=="geometry") { Geometry(); AssetIsolation(); RequestGeometryBudget(); ModelPreviewReplacementTest::Run(); }
     else if(which=="submission") { Submission(); ShadowCastSubmission(); }
     else if(which=="skinned-cap") SkinnedSceneVertexCap();
     else if(which=="particle-continuity") AnimationParticleContinuityTest::Run();

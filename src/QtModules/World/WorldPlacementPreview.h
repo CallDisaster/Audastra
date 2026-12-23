@@ -80,7 +80,7 @@ private:
     QTimer playbackTimer_;
     QElapsedTimer playbackClock_;
     std::uint64_t clockElapsedMs_ = 0, preparedClockMs_ = 0, requestedClockMs_ = 0;
-    std::optional<War3RenderCore::LocalCamera> preparedCamera_;
+    std::optional<Render::AnimationCamera> preparedCamera_;
     std::uint64_t preparedTransformSerial_ = 0;
     std::uint64_t serial_ = 0, transformSerial_ = 0, acceptedTransformSerial_ = 0;
     const std::uint64_t layerId_;

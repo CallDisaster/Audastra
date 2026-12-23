@@ -93,9 +93,6 @@ template<class T> void ExactCapacity(std::vector<T>& values, std::size_t capacit
     exact.assign(std::make_move_iterator(values.begin()), std::make_move_iterator(values.end()));
     values.swap(exact);
 }
-bool SameCamera(const std::optional<LocalCamera>& a, const std::optional<LocalCamera>& b) {
-    return a.has_value() == b.has_value() && (!a || (a->eye == b->eye && a->up == b->up));
-}
 std::uint64_t StateBytes(const AnimationParticleState& state) {
     std::uint64_t bytes=sizeof(state)+state.state.emitters.capacity()*sizeof(Particles::EmitterState)
         +state.anchors.capacity()*sizeof(Particles::Anchor);
@@ -461,7 +458,7 @@ Status PrepareAnimationParticles(AnimationParticleHost& host, const AnimatedMode
         else if (old->timeline.world != current.transform) link.resetReason = "transform";
         // 镜头改变只更新本帧锚点与billboard几何，不删除已发出的世界粒子或重置随机流。
         // 严格历史预览仍显式回放camera依赖；世界模式为连续当前锚点的预览近似。
-        else if (!world && asset.cameraDependent && !SameCamera(old->camera, frame.worldCamera)) link.resetReason = "camera";
+        else if (!world && asset.cameraDependent && old->camera != frame.worldCamera) link.resetReason = "camera";
         candidate.timeline = timeline; candidate.camera = frame.worldCamera;
         if (link.resetReason.empty()) {
             // 回收的同绑定旧状态若只剩本服务持有，先借它的数组容量再整份复制，免去每帧按配额新分配。
@@ -608,9 +605,9 @@ Status PrepareAnimationParticles(AnimationParticleHost& host, const AnimatedMode
         const auto& binding=host.bindings[w.binding];const auto& asset=assets[binding.assetIndex];
         w.built=true;w.budget=budget;w.mappingFailed=false;
         w.geometry.clear();w.draws.clear();w.geometryDiagnostics.clear();
-        const auto facing = frame.worldView ? std::optional(AnimationCameraFacing(frame.worldView->camera)) : std::nullopt;
-        auto geometry = Particles::Build(*asset.particles, w.candidate.state, w.timeline, frame.worldCamera->eye,
-            frame.worldCamera->up, budget, w.currentAnchors, facing);
+        const auto& camera = *frame.worldCamera;
+        auto geometry = Particles::Build(*asset.particles, w.candidate.state, w.timeline, camera.eye,
+            camera.up, budget, w.currentAnchors, camera.HasFacing() ? std::optional(camera.facing) : std::nullopt);
         w.geometryOk=geometry.Succeeded();
         if (!w.geometryOk) { w.geometryDiagnostics=std::move(geometry.diagnostics);return; }
         w.vertexCount = static_cast<std::uint32_t>(geometry.value->vertices.size());
