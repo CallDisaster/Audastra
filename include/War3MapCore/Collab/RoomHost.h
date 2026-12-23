@@ -83,6 +83,7 @@ private:
         std::uint64_t heard = 0; // 他说的话收到第几号，见 HeardMessage
         std::int64_t leftMs = 0;
         bool expected = false;   // 换房主之前他在，正在连过来：不算新加入
+        bool trusted = false;    // 拿到过 WillMessage
         [[nodiscard]] bool MayFollow() const noexcept { return info.online && !info.host && info.rights == kEveryArea && places.port; }
     };
     struct Link {
@@ -98,6 +99,7 @@ private:
     void Admit(Connection connection, std::int64_t nowMs, RoomRights rights = kEveryArea);
     [[nodiscard]] std::uint32_t FreeSeat(); // 都有主了就收回离开最久的那个；全都在线时为 0
     void Refuse(Connection connection, RefuseReason reason);
+    void Distrust(Member& member) { leaked_ = std::exchange(member.trusted, false) || leaked_; } // 见 WillMessage::leaked
     void Drop(Connection connection);
     void Say(ChatEntry entry);
     [[nodiscard]] bool EditTask(EditTaskMessage message, const RoomMember& member, std::int64_t nowMs); // 返回清单变了没有
@@ -141,6 +143,7 @@ private:
     WillMessage will_;
     std::array<std::uint8_t, 16> owner_{};
     std::uint64_t rank_ = 1;
+    bool leaked_ = false;
     std::map<std::uint64_t, int> declined_; // 问过来的别的房主，该我们过去却几次都没过去
     bool open_ = false, taken_ = false; // taken_：刚接手，自己还没进来
 };

@@ -57,6 +57,7 @@ public:
     enum class Turn { Took, Given, Merged }; // 本机：接过了断开的房主的房间；房主把房间交给了本机；并到了另一个房主那边
     struct Patience { int lost = 12'000, step = 10'000, look = 5'000, lookAgain = 30'000, meet = 8'000; }; // 毫秒
     static inline Patience patience; // 测试里改短
+    void GiveWay(); // 房主：GiveWayAsked 问的那个人，让给他，自己并过去
     void CutForTest(bool cut); // 测试用：像拔了网线一样
     // 离开、关图、存盘之前把两边补齐，返回还差几处。
     // TakeIn：已经收到的别人的修改现在就写进文档；作者有内容写到一半时写不进来。
@@ -131,6 +132,9 @@ signals:
     void Left(const QString& reason);   // 房间结束：自己离开时 reason 为空
     void Unreachable(const QString& reason); // 还连不上，会一直再试
     void HostChanged(War3Map::QtCollab::RoomSession::Turn turn, quint32 host); // host：现在的房主
+    // 另一台编辑器也开着这个房间，按规矩该并过去。可是请出去的人里有能接手的，他也能这样说，所以由作者定；一个人只问一次。
+    void GiveWayAsked(quint32 host);
+    void MemberRemoved(const QString& name);
     void OpenMap(const QString& file);  // 地图已经在本机，请编辑器打开它，之后会经 MapOpened 告诉会话
     void Integrated(const War3Map::QtCollab::RoomDocument::Integrated& result);
     void UndoBlocked(int places);
@@ -221,6 +225,8 @@ private:
     QTimer takeOver_, look_, meet_;
     std::vector<std::uint32_t> missing_; // 上次出去找的是谁
     int looks_ = 0; // 为他们找过几次
+    std::vector<quint32> rivals_; // 问过作者要不要让给谁
+    quint32 yieldTo_ = 0;          // 作者同意让给他
     quint32 successor_ = 0;
     bool opening_ = false, cut_ = false; // opening_：正在准备开门用的地图副本
     bool standbyRelay_ = false; // 开着的门在中转服务器登记上了

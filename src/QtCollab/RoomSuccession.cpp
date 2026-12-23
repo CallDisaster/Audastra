@@ -15,6 +15,7 @@ namespace War3Map::QtCollab {
 using namespace Collab;
 namespace {
 constexpr int kMostLooks = 240; // 断了的人找这么多次还没找到，就等他自己回来
+constexpr std::size_t kMostRivals = 4; // 问作者要不要让位，最多问这么多个人
 
 // 接手时要开的端口。真的开一下再关：防火墙要问的话，现在作者在场，好过半夜接手时才问。
 std::unique_ptr<QTcpSocket> KeepPort() {
@@ -141,7 +142,8 @@ void RoomSession::StepDown(const MemberPlaces& to) {
     Stop(host_);
     role_ = Role::Guest;
     port_ = 0;
-    successor_ = 0;
+    successor_ = yieldTo_ = 0;
+    rivals_.clear();
     relayState_ = RelayState::None;
     missing_.clear();
     document_->SetKeeper(false);
@@ -195,7 +197,16 @@ void RoomSession::EndLook() {
 void RoomSession::OnScout(const QByteArray& message) {
     const auto answer = UnpackMessage<MeetAnswerMessage>({message.constData(), static_cast<std::size_t>(message.size())});
     if (!answer) return;
-    if (!answer->come || !answer->host.member) { EndLook(); return; }
+    const auto other = answer->host.member;
+    if (!answer->come || !other) { EndLook(); return; }
+    if (client_->Leaked() && yieldTo_ != other) {
+        EndLook();
+        if (rivals_.size() >= kMostRivals || std::ranges::find(rivals_, other) != rivals_.end()) return;
+        rivals_.push_back(other);
+        Log(QStringLiteral("另一个房主要接这个房间，先问作者"));
+        emit GiveWayAsked(other);
+        return;
+    }
     meet_.stop();
     const auto run = run_;
     auto there = std::exchange(scout_, {}); // 已经连着他了，接着用
@@ -206,7 +217,13 @@ void RoomSession::OnScout(const QByteArray& message) {
     client_->Disconnected();
     client_->Connected();
     AfterClient();
-    if (run == run_) emit HostChanged(Turn::Merged, answer->host.member);
+    if (run == run_) emit HostChanged(Turn::Merged, other);
+}
+
+void RoomSession::GiveWay() {
+    if (role_ != Role::Host || rivals_.empty()) return;
+    yieldTo_ = rivals_.back();
+    Look(true);
 }
 
 void RoomSession::CutForTest(bool cut) {

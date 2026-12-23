@@ -74,12 +74,14 @@ void RoomHost::TakeOver(RoomInheritance from, Base base, std::uint32_t firstMemb
         member.info = std::move(info);
         member.expected = std::exchange(member.info.online, false);
         member.info.host = member.info.id == from.self;
+        member.trusted = member.info.rights == kEveryArea;
     }
     for (auto& row : from.places) if (const auto member = members_.find(row.member); member != members_.end()) member->second.places = std::move(row.places);
     for (const auto& seat : from.will.keys) if (const auto member = members_.find(seat.member); member != members_.end()) { member->second.seat = seat.seat; member->second.key = seat.key; }
     for (const auto& entry : from.chat) if (const auto member = members_.find(entry.member); member != members_.end()) member->second.heard = (std::max)(member->second.heard, entry.word);
     owner_ = from.will.owner;
     rank_ = from.will.rank + 1;
+    leaked_ = from.will.leaked;
     chat_ = std::move(from.chat);
     tasks_ = std::move(from.tasks);
     channels_ = std::move(from.channels);
@@ -190,6 +192,7 @@ void RoomHost::SetRights(std::uint32_t id, RoomRights rights) {
     const auto member = members_.find(id);
     if (member == members_.end() || member->second.info.host || member->second.info.rights == rights) return;
     member->second.info.rights = rights;
+    if (rights != kEveryArea) Distrust(member->second);
     SendMembers();
 }
 
@@ -286,7 +289,7 @@ void RoomHost::SendMembers(Connection fresh) {
 
 void RoomHost::SendSuccession(Connection fresh) {
     SuccessionMessage list;
-    WillMessage will{{}, owner_, rank_};
+    WillMessage will{{}, owner_, rank_, leaked_};
     std::uint32_t host = 0;
     for (const auto& [id, member] : members_) {
         if (member.places.port) list.rows.push_back({id, member.places});
@@ -301,7 +304,9 @@ void RoomHost::SendSuccession(Connection fresh) {
     for (const auto& [connection, link] : links_) {
         if (!link.member) continue;
         if (changed || connection == fresh) Send(connection, succession_);
-        if ((renewed || connection == fresh) && std::ranges::find(succession_.heirs, link.member) != succession_.heirs.end()) Send(connection, will_);
+        if ((!renewed && connection != fresh) || std::ranges::find(succession_.heirs, link.member) == succession_.heirs.end()) continue;
+        Send(connection, will_);
+        members_.at(link.member).trusted = true;
     }
 }
 
@@ -436,11 +441,12 @@ void RoomHost::Remove(std::uint32_t id, std::int64_t nowMs) {
     if (member == members_.end() || member->second.info.host) return;
     member->second.key = DigestOf(NewToken()); // 旧凭证作废，再来要重新等批准
     member->second.places = {};
+    Distrust(member->second);
     if (const auto connection = member->second.connection) {
         Send(connection, ClosedMessage{});
         Disconnected(connection, nowMs);
         dropped_.push_back(connection);
-    }
+    } else SendSuccession(); // 能接手的人也要知道他的凭证作废了
 }
 
 void RoomHost::Close() {

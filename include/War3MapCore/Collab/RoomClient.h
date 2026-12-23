@@ -54,6 +54,7 @@ public:
     [[nodiscard]] const SuccessionMessage& Succession() const noexcept { return succession_; }
     [[nodiscard]] std::uint32_t HandedTo() const noexcept { return handedTo_; } // 房主让位给了谁；接上新房主以后为 0
     [[nodiscard]] bool MayTakeOver() const { return entered_ && !lineage_.empty() && will_ && std::ranges::find(succession_.heirs, welcome_.member) != succession_.heirs.end(); }
+    [[nodiscard]] bool Leaked() const noexcept { return will_ && will_->leaked; } // 见 WillMessage
     [[nodiscard]] RoomInheritance Inherit() const; // MayTakeOver 时，交给本机新开的 RoomHost::TakeOver；之后把本机也接到它上面
     [[nodiscard]] MeetMessage Greeting() const; // 本机是房主：找到另一个房主时问他的话
 

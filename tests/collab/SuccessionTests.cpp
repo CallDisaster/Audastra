@@ -367,6 +367,58 @@ void TestRewind() {
     state.Rejoin(7, 30, false);
     Require(!state.Rewind(29) && state.Rewind(30) == 30, "no way back past a new beginning");
 }
+
+// 能接手的人都有一份凭证。其中有人被请出去，或者不让他接手了，留下的人要知道，接手的人也接着知道。
+struct SmallRoom {
+    struct Seat { RoomClient client; RoomHost::Connection connection; };
+    RoomHost host{"room-key", "test"};
+    std::vector<std::unique_ptr<Seat>> seats;
+
+    void Pass() {
+        for (bool busy = true; busy;) {
+            busy = false;
+            for (auto& seat : seats) for (auto& message : seat->client.TakeOutgoing()) { busy = true; Require(host.Received(seat->connection, message, 1), "leak: accepted"); }
+            for (const auto& request : host.TakeRequests()) { busy = true; host.Decide(request.connection, true, 1); }
+            for (const auto& out : host.TakeOutgoing()) for (auto& seat : seats) if (seat->connection == out.to) { busy = true; Require(seat->client.Received(*out.message), "leak: understood"); }
+            (void)host.TakeDropped();
+        }
+    }
+    void Enter(std::uint16_t count) { // 第一个是房主
+        for (std::uint16_t i = 0; i < count; ++i) {
+            auto& seat = *seats.emplace_back(new Seat{RoomClient({"Seat " + std::to_string(i), {}}, "test"), i + 1u});
+            seat.client.SetPlaces({static_cast<std::uint16_t>(47800 + i), {"seat"}});
+            host.Connected(seat.connection, i == 0);
+            seat.client.Connected();
+            Pass();
+        }
+    }
+    [[nodiscard]] std::uint32_t Id(std::size_t index) const { return seats[index]->client.Room().member; }
+    [[nodiscard]] bool Leaked(std::size_t index) const { return seats[index]->client.Leaked(); }
+};
+void TestLeak() {
+    const RoomHost::Base base{{"map.w3x", "00", 1}, "nowhere", {}};
+    for (const int way : {0, 1, 2}) {
+        SmallRoom room;
+        room.host.Open({}, base);
+        room.Enter(4);
+        Require(room.seats[1]->client.Succession().heirs.size() == 4 && !room.Leaked(0) && !room.Leaked(1), "leak: everybody is trusted at first");
+        const auto id = room.Id(3);
+        if (way == 0) room.host.SetRights(id, 0);
+        if (way == 2) { room.host.Disconnected(room.seats[3]->connection, 2); room.Pass(); } // 已经断线的也一样
+        if (way != 0) { room.seats.pop_back(); room.host.Remove(id, 3); }
+        room.Pass();
+        Require(room.Leaked(0) && room.Leaked(1) && room.Leaked(2), "leak: nobody hears of it, way " + std::to_string(way));
+        const auto& heirs = room.seats[1]->client.Succession().heirs;
+        Require(std::ranges::find(heirs, id) == heirs.end(), "leak: he may still take over, way " + std::to_string(way));
+    }
+    RoomInheritance from;
+    from.lineage = {{1, 1, 0}};
+    from.will.leaked = true;
+    SmallRoom next;
+    next.host.TakeOver(std::move(from), base, 1);
+    next.Enter(2);
+    Require(next.Leaked(0) && next.Leaked(1), "leak: forgotten when somebody took over");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -386,6 +438,7 @@ int main(int argc, char** argv) {
         }
         TestLineage(); lap("lineage");
         TestRewind(); lap("rewind");
+        TestLeak(); lap("leak");
         for (unsigned seed = 1; seed <= 10; ++seed) std::cout << "seed " << seed << std::endl, SplitRun(library, seed, 3 + seed % 3, true).Run(20'000);
         lap("nothing is lost");
         for (unsigned seed = 21; seed <= 26; ++seed) SplitRun(library, seed, 3 + seed % 3, true).Run(20'000, 1 + seed % 2);

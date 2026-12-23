@@ -268,8 +268,18 @@ void RoomController::Connect() {
     connect(&session_, &QtCollab::RoomSession::MapUnreadable, this, [this] {
         Notify("map-copy", static_cast<int>(NotificationLevel::Warning), tr("别人现在下载不了这张地图"), tr("保存一次地图就好"));
     });
+    connect(&session_, &QtCollab::RoomSession::MemberRemoved, this, [this](const QString& name) {
+        Notify("removed", static_cast<int>(NotificationLevel::Info), tr("已经请出 %1").arg(name), tr("对方手里还有邀请，再来要你同意。要彻底断开，请关掉房间重新开，发新的邀请"));
+    });
+    connect(&session_, &QtCollab::RoomSession::GiveWayAsked, this, [this](quint32 host) {
+        const auto member = session_.Members().find(host);
+        rival_ = true;
+        Notify("rival", static_cast<int>(NotificationLevel::Decision), tr("%1 也开着这个房间，要让给对方吗？").arg(member == session_.Members().end() ? tr("有人") : Text(member->second.profile.name)),
+            tr("你请出过能接手的人，所以先问你。拿不准就选“不让”，再关掉房间重新开，发新的邀请"), {{"room.give-way", tr("让给对方")}, {"room.keep", tr("不让")}});
+    });
     connect(&session_, &QtCollab::RoomSession::HostChanged, this, [this](QtCollab::RoomSession::Turn turn, quint32 host) {
         using Turn = QtCollab::RoomSession::Turn;
+        ForgetRival();
         emit ButtonChanged();
         const auto member = session_.Members().find(host);
         if (turn == Turn::Merged)
@@ -278,6 +288,7 @@ void RoomController::Connect() {
         Notify("host", static_cast<int>(NotificationLevel::Info), turn == Turn::Given ? tr("现在你是房主") : tr("原来的房主断开了，房间由你接着开"), {}, {{"room.copy-invite", tr("复制邀请")}});
     });
     const auto ended = [this](const QString& reason) {
+        ForgetRival();
         if (!reason.isEmpty() && dock_ && !dock_->isVisible())
             Notify("ended", static_cast<int>(NotificationLevel::Warning), tr("联机结束"), reason, {{"room.show", tr("打开联机")}});
     };
@@ -595,6 +606,8 @@ void RoomController::RegisterCommands() {
     const auto waiting = [this] { return asked_ && std::ranges::find(session_.Requests(), *asked_, &QtCollab::RoomSession::Request::connection) != session_.Requests().end(); };
     add("room.accept", tr("同意加入"), waiting, [this] { session_.Decide(*asked_, true); });
     add("room.decline", tr("拒绝加入"), waiting, [this] { session_.Decide(*asked_, false); });
+    add("room.give-way", tr("把房间让给另一个房主"), [this] { return rival_; }, [this] { ForgetRival(); session_.GiveWay(); });
+    add("room.keep", tr("不让出房间"), [this] { return rival_; }, [this] { ForgetRival(); });
     const auto answer = [&](const char* id, const QString& title, QtCollab::RoomAssignments::Answer reply) {
         add(id, title, [this, reply] { return assignments_.Asked(reply); }, [this, reply] { assignments_.Reply(reply); });
     };
@@ -667,6 +680,8 @@ void RoomController::Notify(const char* key, int level, const QString& title, co
     post.lifetimeMs = lifetimeMs;
     parts_.notify(post);
 }
+
+void RoomController::ForgetRival() { if (std::exchange(rival_, false)) parts_.withdraw("rival"); }
 
 void RoomController::NotifyRequest() {
     const auto& requests = session_.Requests();

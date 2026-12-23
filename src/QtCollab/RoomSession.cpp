@@ -242,7 +242,13 @@ void RoomSession::Decide(quint64 connection, bool accept, RoomRights rights) {
 }
 
 void RoomSession::SetRights(quint32 member, RoomRights rights) { Ask(host_, [=](HostWorker& host) { host.SetRights(member, rights); }); }
-void RoomSession::RemoveMember(quint32 member) { Ask(host_, [=](HostWorker& host) { host.Remove(member); }); }
+void RoomSession::RemoveMember(quint32 member) {
+    const auto found = Members().find(member);
+    if (!host_ || found == Members().end()) return;
+    const auto name = Text(found->second.profile.name);
+    Ask(host_, [=](HostWorker& host) { host.Remove(member); });
+    emit MemberRemoved(name);
+}
 
 RoomPlaces RoomSession::OwnPlaces() const {
     RoomPlaces places{role_ == Role::Host ? port_ : kept_ ? kept_->localPort() : quint16{0}, {}};
@@ -703,7 +709,8 @@ void RoomSession::End(const QString& reason, bool failure) {
     port_ = standbyPort_ = 0;
     kept_.reset();
     missing_.clear();
-    successor_ = 0;
+    successor_ = yieldTo_ = 0;
+    rivals_.clear();
     opening_ = standbyRelay_ = false;
     relayState_ = RelayState::None;
     fetch_ = Fetch::None;

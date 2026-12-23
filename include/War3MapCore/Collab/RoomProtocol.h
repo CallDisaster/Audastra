@@ -374,7 +374,8 @@ struct WillMessage { // 只给能接手的人
     std::vector<RoomSeatKey> keys;
     std::array<std::uint8_t, 16> owner{}; // 在中转服务器登记房间用的随机数
     std::uint64_t rank = 0;               // 接手的人登记时比它大，服务器认大的那个
-    static void Fields(auto& self, auto& archive) { archive(self.keys, self.owner, self.rank); }
+    bool leaked = false;                  // 拿过这一份的人里，有的已经请出去了，或者不让他接手了：再有人说自己是房主，要作者点头才让
+    static void Fields(auto& self, auto& archive) { archive(self.keys, self.owner, self.rank, self.leaked); }
     bool operator==(const WillMessage&) const = default;
 };
 struct HandOverMessage { // 房主让位：现在就换成这个人，之后断开

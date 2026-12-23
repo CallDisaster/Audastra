@@ -1055,8 +1055,29 @@ void RunSuccession(const Library& library) {
     second.failure.clear();
     join(second, *fresh, host);
     meet({&host, &first, &late, &second}, host, "everybody again");
-    for (auto* desk : {&first, &late, &second}) desk->session.Leave();
-    host.session.Leave();
+
+    // 请出去的人手里也有接手的凭证：以后再有人说自己是房主，先问作者，作者点头才并过去。
+    std::vector<quint32> asked;
+    QStringList removed;
+    QObject::connect(&host.session, &RoomSession::GiveWayAsked, &host.project, [&](quint32 member) { asked.push_back(member); });
+    QObject::connect(&host.session, &RoomSession::MemberRemoved, &host.project, [&](const QString& name) { removed << name; });
+    const auto merged = host.turns.size();
+    host.session.RemoveMember(late.session.Self());
+    Wait([&] { return !late.session.Active(); }, "succession: he is removed");
+    Require(removed == QStringList{QStringLiteral("Late")}, "succession: the author reads whom he removed");
+    meet({&host, &first, &second}, host, "one is removed");
+    auto& next = host.session.Heirs().front() == first.session.Self() ? first : second; // 换过房主以后，先进来的编号不一定小
+    auto& other = &next == &first ? second : first;
+    host.session.CutForTest(true);
+    meet({&first, &second}, next, "the host is gone again");
+    host.session.CutForTest(false);
+    Wait([&] { return !asked.empty(); }, "succession: the author is asked before he gives way");
+    QTest::qWait(1000); // 之后再找到他，不再问，也不自己让
+    Require(asked == std::vector<quint32>{next.session.Self()} && host.session.CurrentRole() == Role::Host && host.turns.size() == merged, "succession: he gives way without a word");
+    host.session.GiveWay();
+    meet({&host, &first, &second}, next, "the author agrees");
+    Require(host.turns.size() == merged + 1 && host.turns.back() == Turn::Merged, "succession: he is a guest again");
+    for (auto* desk : {&host, &other, &next}) desk->session.Leave();
     RoomSession::patience = usual;
     std::cout << "succession ok, taken " << relay.Taken() << " times\n";
 }
