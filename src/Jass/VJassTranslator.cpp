@@ -36,6 +36,7 @@ namespace detail {
 
 void Translation::Fail(std::uint32_t line, std::string reason) {
     if (!result_.unsupported.empty()) return;
+    result_.unsupportedLine = line;
     result_.unsupported = line == 0 ? std::move(reason) : "第 " + std::to_string(line) + " 行：" + std::move(reason);
 }
 
@@ -229,6 +230,7 @@ VJassResult TranslateVJass(std::string_view text, const std::string& name, const
     auto program = detail::ScanVJass(text, &budget);
     if (!program.unsupported.empty()) {
         result.unsupported = program.unsupported;
+        result.unsupportedLine = program.unsupportedLine;
         return result;
     }
     detail::Translation translation(program, options, result, name, budget);

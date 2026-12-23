@@ -100,6 +100,7 @@ void PrintUsage() {
         << "war3-map-cli minimap-audit <map> <game-root> (read-only generation; no map output)\n"
         << "war3-map-cli map-ui-import <source> <source-sha> <new-map> <tool-root> <ui-root> <game-root> <plan.json> --runtime-package <sha> --approve-native-runtime\n"
         << "  map-edit-save backend: --in-process-only (explicitly disable external compilers and fallback)\n"
+        << "  map-edit-save without YDWE: --accept-stock-functions (the author agrees to go back from YDWE's versions to Blizzard's own functions)\n"
         << "  map-edit-save / map-test Lua source: --lua-folder <directory> --confirm-lua-deletions <reviewed-sha256>\n"
         << "war3-map-cli lua-folder inspect <map> [folder] | read <map> <member.lua>\n"
         << "war3-map-cli hlua-inspect|hlua-ids|hlua-build|hlua-test <project> --framework <root> [--base <map>] --game <root> --workspace <new-dir> [--output <new-map>] [--target test|build|dist]\n"

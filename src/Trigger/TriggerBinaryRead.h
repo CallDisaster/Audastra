@@ -26,12 +26,11 @@ public:
         std::size_t offset,
         std::size_t endOffset,
         std::int32_t type,
-        std::string rawName)
+        std::string rawName,
+        const std::string& triggerName)
         : std::runtime_error(
-            "UI Catalog 中不存在 " +
-            std::string(ToString(UiDefinitionKindFromEcaType(type))) +
-            " 原始函数 [" + rawName +
-            "]；WTG 不记录参数数量，无法在缺少对应库时安全推断节点边界。"),
+            "触发器“" + triggerName + "”用到了当前函数库里没有的" + KindName(type) + " " + rawName +
+            "。触发器文件不记录参数个数，缺少这个函数的定义就不能继续往下读。"),
           offset_(offset),
           endOffset_(endOffset),
           rawName_(std::move(rawName)) {
@@ -42,6 +41,15 @@ public:
     [[nodiscard]] const std::string& RawName() const noexcept { return rawName_; }
 
 private:
+    static std::string KindName(std::int32_t type) {
+        switch (UiDefinitionKindFromEcaType(type)) {
+        case UiDefinitionKind::Event: return "事件";
+        case UiDefinitionKind::Condition: return "条件";
+        case UiDefinitionKind::Action: return "动作";
+        default: return "函数";
+        }
+    }
+
     std::size_t offset_ = 0;
     std::size_t endOffset_ = 0;
     std::string rawName_;

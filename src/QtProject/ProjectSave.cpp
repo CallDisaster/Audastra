@@ -234,7 +234,12 @@ Result<std::unique_ptr<ProjectSaveJob>> EditorProject::PrepareProjectSave(
             }
         }
         job->manifest_["mapDataRemovals"] = mapDataRemovals;
-        if (uiCatalog_) {
+        if (uiCatalog_ && uiCatalog_->FromGame()) {
+            // 游戏自带的函数表不放进工程文件；打开时从本机的游戏目录读，用它的函数表摘要确认是同一版。
+            const auto table = Sha256(uiCatalog_->Documents().front().OriginalBytes());
+            if (!table.Succeeded() || !table.value) return fail(tr("无法核对游戏自带的函数表"));
+            job->manifest_["uiGameTableSha256"] = Text(*table.value);
+        } else if (uiCatalog_) {
             // 只嵌入已解析目录的原字节，不复制整个 YDWE/游戏安装目录。
             if (!append("definitions/ui/config", uiCatalog_->ConfigDocument().SerializeLossless())) return fail(tr("工程超过容量限制"));
             for (const auto& document : uiCatalog_->Documents()) {

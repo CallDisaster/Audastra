@@ -145,6 +145,8 @@ struct MapEditSaveRequest {
     std::optional<ParsedTriggerCodeIdentityEdit> triggerCodeIdentity;
     // 本次调用显式限制编译后端；普通保存沿用工具链配置和外部回退。
     bool inProcessOnly = false;
+    // 作者同意把原脚本里 YDWE 换上的写法换回暴雪原版（没有 YDWE 时才会用到）。
+    bool acceptStockFunctions = false;
     std::string minimapMarkerRevision;
     std::vector<MinimapMarkerEdit> minimapMarkerEdits;
     // 外部摆放清单（已装入文件字节）：导入文件、新建装饰物/单位类型和摆放一次写出，须单独保存。

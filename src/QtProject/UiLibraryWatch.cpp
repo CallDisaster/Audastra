@@ -84,8 +84,8 @@ void EditorProject::WatchUiLibraries() {
     }
     const QStringList watched = uiLibraryWatcher_->files() + uiLibraryWatcher_->directories();
     if (!watched.isEmpty()) uiLibraryWatcher_->removePaths(watched);
-    if (activeUiDataRoot_.empty()) {
-        return;
+    if (activeUiDataRoot_.empty() || Trigger::UiCatalog::IsGameRoot(activeUiDataRoot_)) {
+        return; // 游戏自带的函数表在归档里，不监视游戏目录
     }
     const std::filesystem::path uiRoot = Trigger::UiCatalog::ResolveUiRoot(activeUiDataRoot_);
     std::error_code error;

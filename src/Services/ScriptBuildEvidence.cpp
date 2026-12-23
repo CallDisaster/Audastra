@@ -76,6 +76,8 @@ std::vector<EvidenceSource> ScriptBuildEvidenceSources(const Script::ToolchainOp
     Builder builder(installRoot);
     if (!toolchain.workDir.empty())
         builder.Add({EvidenceKind::Tree, "script-stage", "script", toolchain.workDir, {}, {}, 2, 32ull * 1024 * 1024});
+    // 只用游戏目录保存时没有工具文件可收；游戏目录里是作者自己的东西（地图、录像、配置），一样都不碰。
+    if (Trigger::UiCatalog::IsGameRoot(installRoot)) return builder.Take();
     if (!installRoot.empty())
         builder.Add({EvidenceKind::Listing, "toolchain-listing", "toolchain-files.txt", installRoot, {}, {}, 8});
 

@@ -351,6 +351,11 @@ struct ScopedSaveRoots {
         qputenv("FORGE_MCP_YDWE_ROOT", encoded);
         qputenv("FORGE_MCP_WAR3_ROOT", encoded);
     }
+    // 没装 YDWE：只告诉它游戏目录。
+    void SetGameOnly(const std::filesystem::path& root) {
+        qunsetenv("FORGE_MCP_YDWE_ROOT");
+        qputenv("FORGE_MCP_WAR3_ROOT", QString::fromStdWString(root.wstring()).toUtf8());
+    }
 };
 
 void TestBlightSaveTransportRejectsInvalidAndOccupiedCandidates() {
@@ -384,6 +389,8 @@ void TestBlightSaveForwardsServiceDiagnosticsAndRejectsActiveOverlay() {
     const auto args = BlightSaveArgs(fixture);
     ScopedSaveRoots roots;
     Code(Call(server, "save_terrain_blight_candidate", args), "MCP_SAVE_HOST_CONFIG_MISSING");
+    roots.SetGameOnly(fixture.ui);
+    Code(Call(server, "save_terrain_blight_candidate", args), "SOURCE_LEASE_FAILED");
     roots.Set(fixture.ui);
     Code(Call(server, "save_terrain_blight_candidate", args), "SOURCE_LEASE_FAILED");
     Expect(!std::filesystem::exists(fixture.root / "candidate.w3x"),
@@ -412,6 +419,8 @@ void TestShadowSaveTransport() {
     InvalidParams(server, "save_terrain_shadow_candidate", invalid);
     ScopedSaveRoots roots;
     Code(Call(server, "save_terrain_shadow_candidate", args), "MCP_SAVE_HOST_CONFIG_MISSING");
+    roots.SetGameOnly(fixture.ui);
+    Code(Call(server, "save_terrain_shadow_candidate", args), "SOURCE_LEASE_FAILED");
     roots.Set(fixture.ui);
     Code(Call(server, "save_terrain_shadow_candidate", args), "SOURCE_LEASE_FAILED");
     Expect(!std::filesystem::exists(fixture.root / "candidate.w3x"), "shadow preparation failure wrote a candidate");

@@ -15,7 +15,8 @@ namespace War3Map::Script {
 // 生成器给每张地图的脚本都写进去的包含文件，来自 YDWE / KKWE 的 compiler/include；缺任何一个，脚本必定编译不了。
 inline constexpr std::array<std::string_view, 3> kGeneratedScriptHeaders{"YDTrigger/YDTrigger.h", "YDTrigger/Globals.h", "YDTrigger/Function.h"};
 
-enum class ScriptToolchainLayoutKind { Modern, LegacyShareMpq, LegacyXueyue = LegacyShareMpq };
+// GameOnly：没有 YDWE，工具根就是游戏目录。没有包含目录和外部程序，基础脚本在保存时从游戏归档取。
+enum class ScriptToolchainLayoutKind { Modern, LegacyShareMpq, LegacyXueyue = LegacyShareMpq, GameOnly };
 enum class ScriptToolchainBindingKind { Missing, RegularFile, Directory, Other };
 // 框架入口可用不等于全部旧扩展可执行；必须携带逐项捕获的输入进入实际阶段。
 enum class ScriptToolchainExecutionPolicy { Unsupported, Modern, FrameworkInputsRequired };
@@ -39,7 +40,7 @@ struct ScriptToolchainLayout {
     std::filesystem::path root;
     std::vector<std::filesystem::path> systemIncludes;
     std::vector<std::filesystem::path> forceIncludes;
-    std::filesystem::path commonScript;
+    std::filesystem::path commonScript; // GameOnly 时两个都是空的
     std::filesystem::path blizzardScript;
     // 缺失、空或非普通文件的外部工具保持空路径；不影响现代内置阶段可用。
     std::filesystem::path waveExecutable;

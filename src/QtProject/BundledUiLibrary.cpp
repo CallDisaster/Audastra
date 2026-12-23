@@ -39,7 +39,9 @@ BundledUiLibraryCheck Locate(const std::filesystem::path& uiDataRoot) {
     std::error_code error;
     const auto uiRoot = Trigger::UiCatalog::ResolveUiRoot(uiDataRoot);
     if (uiDataRoot.empty() || !std::filesystem::is_regular_file(uiRoot / "config", error)) {
-        check.error = QObject::tr("没有设置有效的触发器数据根（找不到 ui\\config）。");
+        check.error = Trigger::UiCatalog::IsGameRoot(uiDataRoot)
+            ? QObject::tr("函数库要装进 YDWE / KKWE 目录，请先在“设置 → YDWE / 触发器定义目录…”中选择。")
+            : QObject::tr("没有设置有效的触发器数据根（找不到 ui\\config）。");
         return check;
     }
     check.target = uiRoot / std::string(kBundledUiLibrary);  // ASCII 包名

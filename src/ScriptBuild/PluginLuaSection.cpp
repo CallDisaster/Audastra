@@ -64,11 +64,16 @@ std::optional<std::string> CheckLines(const LuaSectionOutput& output, std::strin
     std::size_t bytes = 0;
     for (std::size_t index = 0; index < kScriptAnchorCount; ++index) {
         const auto anchor = static_cast<ScriptAnchor>(index);
+        std::string joined;
         for (const auto& line : output.lines[index]) {
             bytes += line.size() + 1;
             if (!Text::IsUtf8(line)) return "有一行不是 UTF-8。";
+            joined += line + '\n';
+        }
+        // 合起来看：注释可以跨行，命令前面也可以有注释。
+        if (const auto command = PreprocessorCommandIn(joined)) return "不能写预处理命令：" + *command + "。";
+        for (const auto& line : output.lines[index]) {
             auto rest = Trimmed(line);
-            if (rest.starts_with("//!")) return "不能写预处理命令：" + std::string(rest) + "。";
             if (rest.empty() || rest.starts_with("//")) continue;
             auto word = TakeWord(rest);
             if (word == "globals" || word == "endglobals") return "不能自己写 globals 或 endglobals。";

@@ -27,6 +27,15 @@ target_compile_options(audastra-lua-test-mailbox-tests PRIVATE /W4 /permissive- 
 add_test(NAME services-lua-test-mailbox COMMAND audastra-lua-test-mailbox-tests)
 set_tests_properties(services-lua-test-mailbox PROPERTIES TIMEOUT 30)
 
+add_executable(audastra-save-without-ydwe-tests SaveWithoutYdweTests.cpp ../support/OwnGameFolder.h ../AuxiliarySaveFixtures.h)
+target_link_libraries(audastra-save-without-ydwe-tests PRIVATE War3MapEditor::Services)
+target_compile_definitions(audastra-save-without-ydwe-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(audastra-save-without-ydwe-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME services-save-without-ydwe COMMAND audastra-save-without-ydwe-tests)
+add_test(NAME services-save-without-ydwe-real COMMAND audastra-save-without-ydwe-tests --real)
+set_tests_properties(services-save-without-ydwe PROPERTIES TIMEOUT 120)
+set_tests_properties(services-save-without-ydwe-real PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
 add_executable(audastra-placement-creation-tests PlacementCreationTests.cpp)
 target_link_libraries(audastra-placement-creation-tests PRIVATE War3MapEditor::Services)
 target_compile_definitions(audastra-placement-creation-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)

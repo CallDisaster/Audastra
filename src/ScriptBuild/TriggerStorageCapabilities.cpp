@@ -31,6 +31,8 @@ Result<std::shared_ptr<const Trigger::TriggerStorageCapabilities>> CaptureMapTri
     };
     const auto layout = ResolveScriptToolchainLayout({toolRoot});
     if (!layout.Succeeded()) return incomplete(layout.diagnostics);
+    if (layout.value->kind == ScriptToolchainLayoutKind::GameOnly) return Output::Failure("Trigger.Value",
+        "TRIGGER_VALUE_STORAGE_NEEDS_YDWE", "YDWE 的局部变量和自定义值要用它自己的存取库，请设置 YDWE / KKWE 目录。");
     auto capturedInputs = CaptureMapScriptFrameworkInputs(*layout.value, catalog, uiRoot, mapDirectory);
     if (!capturedInputs.Succeeded()) return incomplete(capturedInputs.diagnostics);
     auto result = CaptureTriggerStorageCapabilities(*capturedInputs.value, storageTypes);

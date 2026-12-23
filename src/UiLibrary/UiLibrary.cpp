@@ -88,6 +88,20 @@ const PackageInfo* FindPackage(std::span<const PackageInfo> packages, std::strin
 
 Result<std::vector<PackageInfo>> DiscoverPackages(const std::filesystem::path& toolRoot) {
     Result<std::vector<PackageInfo>> result;
+    if (Trigger::UiCatalog::IsGameRoot(toolRoot)) {
+        // 游戏自带的函数表当成唯一一个启用的包：取层序、载入、统计用量都和 YDWE 走同一条路，不去翻游戏目录里的文件夹。
+        auto catalog = Trigger::UiCatalog::Load(toolRoot);
+        if (!catalog.Succeeded() || !catalog.value) return {std::nullopt, std::move(catalog.diagnostics)};
+        PackageInfo info;
+        info.id = Trigger::kGameUiLayer;
+        info.listedInConfig = true;
+        info.fingerprint = catalog.value->Sha256();
+        for (const auto& document : catalog.value->Documents()) {
+            ++info.fileCount;
+            info.byteCount += document.OriginalBytes().size();
+        }
+        return Result<std::vector<PackageInfo>>::Success({std::move(info)});
+    }
     std::vector<PackageInfo> packages;
     const std::filesystem::path uiRoot = Trigger::UiCatalog::ResolveUiRoot(toolRoot);
     std::error_code error;

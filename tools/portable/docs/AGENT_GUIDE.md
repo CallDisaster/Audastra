@@ -23,9 +23,11 @@ GUI 可直接运行，游戏/YDWE 来源由界面配置。可用 `Audastra.exe -
 通用地图修改保存需要：
 
 - 现存 MPQ 地图副本，及一个**不存在**的新候选路径。
-- YDWE 根或可解析到其根的 UI 目录，含启用函数库 config、UI 定义、jass 包、`compiler/include`、`compiler/jass/24/common.j` 和 `blizzard.j`。`compiler/include` 里必须有 `YDTrigger/YDTrigger.h`、`YDTrigger/Globals.h`、`YDTrigger/Function.h` 以及它们引用的文件：每张地图的脚本都会包含这三个文件，与地图是否用到 YDWE 功能无关；缺少时返回 `SCRIPT_TOOLCHAIN_MISSING` 并列出缺的文件。
+- 工具根，二选一：
+  - 游戏目录：只用游戏自带函数的地图用它就能保存，函数表和 `common.j`、`blizzard.j` 都取自游戏归档，层名为 `game`。命令行里写 `<ydwe-root>` 的位置直接给游戏目录即可。
+  - YDWE 根或可解析到其根的 UI 目录：地图用到 YDWE / KKWE 的函数时需要。含启用函数库 config、UI 定义、jass 包、`compiler/include`、`compiler/jass/24/common.j` 和 `blizzard.j`。`compiler/include` 里必须有 `YDTrigger/YDTrigger.h`、`YDTrigger/Globals.h`、`YDTrigger/Function.h` 以及它们引用的文件：选了 YDWE 时每张地图的脚本都会包含这三个文件，与地图是否用到 YDWE 功能无关；缺少时返回 `SCRIPT_TOOLCHAIN_MISSING` 并列出缺的文件。
 - 经典 Warcraft 数据根，能按实际来源层读取标准物编、声音等数据。
-- 若地图用到内置编译链未支持的 vJass 特性，需可用的 YDWE jasshelper/pjass 回退；复杂模板/SLK 还需要现有 YDWE Lua/w3x2lni 数据链。不要通过带一个 `lua.exe` 或保留旧脚本绕过检查。
+- 若地图用到内置编译链未支持的 vJass 特性（如 `//! import`、textmacro、module），需可用的 YDWE jasshelper/pjass 回退，只有游戏目录时返回 `VJASS_UNSUPPORTED` 并引用那一行；复杂模板/SLK 还需要现有 YDWE Lua/w3x2lni 数据链。不要通过带一个 `lua.exe` 或保留旧脚本绕过检查。
 - 可写系统临时目录和候选输出目录。脚本编译使用独立临时工作目录。
 
 包自身的位置与旧外部工具的位置是两个问题。旧 YDWE Lua 模板桥尝试 ASCII/8.3 短路径，无法表示时明确报错；不承诺所有 Unicode 外部工具路径可用。
@@ -221,7 +223,7 @@ stdio 是 UTF-8 **newline JSON-RPC**：每行一条完整 JSON，响应以换行
 
 最多32字段；MCP当前字段 kind schema 为 settings/units/regions/cameras/sounds，字段是否可写继续由 Catalog 和来源布局决定。`value` 是字符串或有限数字；`expected` 必须是 raw 字符串。归档查询 SHA 与展开目录 aggregate SHA 不是同一种身份，不能互换；用于另存的来源/成员/row key 应来自该归档副本，例如上面的 CLI 查询。
 
-可信宿主必须提供 `FORGE_MCP_YDWE_ROOT`、`FORGE_MCP_WAR3_ROOT` 两个绝对根；工具请求不能覆盖工具路径。可选 `ui_root` 指定实际存在的绝对 UI 目录，与 CLI 的 `--ui-root` 共用同一保存请求；省略时沿用工具根的既有 UI 来源。UI 目录和编译工具根应对应实际配套安装，不会按目录名猜测或回退另一安装。字段与地形请求互斥。MCP地形 schema 的具体预算/坐标系见工具描述，不能直接套 CLI strength 上限。现有 MCP schema 不提供 CLI 的摆放复制/旋转。
+可信宿主必须提供 `FORGE_MCP_WAR3_ROOT`（游戏目录），地图用到 YDWE / KKWE 的函数时还要提供 `FORGE_MCP_YDWE_ROOT`；两个都是绝对路径，没有设置后者时用游戏自带的函数表。工具请求不能覆盖工具路径。可选 `ui_root` 指定实际存在的绝对 UI 目录，与 CLI 的 `--ui-root` 共用同一保存请求；省略时沿用工具根的既有 UI 来源。UI 目录和编译工具根应对应实际配套安装，不会按目录名猜测或回退另一安装。字段与地形请求互斥。MCP地形 schema 的具体预算/坐标系见工具描述，不能直接套 CLI strength 上限。现有 MCP schema 不提供 CLI 的摆放复制/旋转。
 
 保存会经过共用脚本构建、成员校验与候选重开，失败返回诊断。它不带入活动 WTG overlay；活动 WTG 事务尚未结束时明确拒绝。成功仍需检查新候选 SHA、回读目标值并确认源 SHA 未变。
 

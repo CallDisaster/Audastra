@@ -295,6 +295,9 @@ void TestToolSurface() {
             const auto operation = properties.value("trigger_edits").toObject().value("properties").toObject()
                 .value("operations").toObject().value("items").toObject().value("oneOf").toArray();
             Expect(operation.size() == 7, "generic paired trigger batch must publish all seven exact operation schemas");
+            const auto stock = properties.value("accept_stock_functions").toObject();
+            Expect(stock.value("type") == "boolean" && stock.value("default").isBool() && !stock.value("default").toBool(),
+                "going back to the game's own functions must be asked for, never assumed");
         }
         if (tool.value("name") == "query_map_trigger_text") {
             const auto properties = tool.value("inputSchema").toObject().value("properties").toObject();

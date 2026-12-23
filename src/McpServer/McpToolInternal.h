@@ -32,6 +32,8 @@ Result<ProjectRevision> ParseRevision(const QJsonObject& parameters);
 Result<std::int32_t> ParseInt32(const QJsonObject& object, const char* field);
 Result<std::filesystem::path> ParseAbsolutePath(const QJsonObject& object, const char* field);
 Result<std::filesystem::path> HostConfiguredSaveRoot(const char* name);
+// 保存用的工具目录：设了 YDWE 就用 YDWE，没设就用游戏目录。
+Result<std::filesystem::path> HostSaveToolRoot();
 Result<Trigger::UiDefinitionKind> ParseRootKind(const QJsonObject& object);
 QString KindName(Trigger::UiDefinitionKind kind);
 McpWorkspace* RequireWorkspace(McpServer& server, QJsonObject& error);

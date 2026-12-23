@@ -362,7 +362,7 @@ struct CodeCheckProjectCache::Impl {
             }
             templateEdits.push_back({member.memberName, member.sources.front().data});
         }
-        auto capturedBases = Script::CaptureScriptBaseInputs({&*layout, Script::ScriptBasePolicy::BoundLayout,
+        auto capturedBases = Script::CaptureScriptBaseInputs({&*layout, Script::DefaultScriptBasePolicy(*layout),
             &*archive, next->baseReplacements, next->baseRemovals, game ? &*game : nullptr, {}, next->revision});
         if (!capturedBases.Succeeded() || !capturedBases.value) { fail(Reason(capturedBases.diagnostics, "实际common/blizzard来源无法捕获。")); return; }
         bases.emplace(std::move(*capturedBases.value));
@@ -425,7 +425,7 @@ std::optional<std::string> PrepareContext(CodeCheckProjectCache::Impl& owned,
         // 框架/整图来源不完整时仍可展示已独立复核的实际基础库签名；不授予语义资格。
         if (owned.layout && owned.bases
             && Script::VerifyScriptToolchainLayout(*owned.layout).Succeeded()
-            && Script::VerifyScriptBaseInputs(*owned.bases, *owned.layout, Script::ScriptBasePolicy::BoundLayout).Succeeded()) {
+            && Script::VerifyScriptBaseInputs(*owned.bases, *owned.layout, Script::DefaultScriptBasePolicy(*owned.layout)).Succeeded()) {
             request.context.declarations = {{"Save/common.j", BytesText(owned.bases->common.bytes)},
                 {"Save/blizzard.j", BytesText(owned.bases->blizzard.bytes)}};
             request.jass.returnBug = owned.bases->allowReturnBug;
@@ -434,7 +434,7 @@ std::optional<std::string> PrepareContext(CodeCheckProjectCache::Impl& owned,
     }
     Poll(cancel, deadline);
     auto currentLayout = Script::VerifyScriptToolchainLayout(*owned.layout);
-    auto currentBases = Script::VerifyScriptBaseInputs(*owned.bases, *owned.layout, Script::ScriptBasePolicy::BoundLayout);
+    auto currentBases = Script::VerifyScriptBaseInputs(*owned.bases, *owned.layout, Script::DefaultScriptBasePolicy(*owned.layout));
     if (!currentLayout.Succeeded() || !currentBases.Succeeded()) {
         owned.captureFinished = false;
         return "基础库或工具链实际来源已改变，下次检查将重新捕获。";

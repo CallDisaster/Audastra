@@ -1759,6 +1759,9 @@ void TestOptionalUiLibrariesAndRawMissingName(
         "missing third-party function did not produce a structured diagnostic");
     Expect(diagnostic->message.find("UnavailableThirdPartyAction") != std::string::npos,
         "missing function diagnostic did not preserve the raw WTG function name");
+    const auto triggerName = diagnostic->message.find("触发器“");
+    Expect(triggerName != std::string::npos && diagnostic->message.find("”用到了当前函数库里没有的动作 ") != std::string::npos,
+        "missing function diagnostic does not say which trigger uses it");
 }
 
 void TestLegacyTriggerDataCatalog(const std::filesystem::path& fixture) {
@@ -1769,6 +1772,8 @@ void TestLegacyTriggerDataCatalog(const std::filesystem::path& fixture) {
     WriteText(root / "config", "legacy\r\n");
     WriteText(
         root / "legacy" / "ui" / "TriggerData.txt",
+        "[TriggerTypeDefaults]\r\n"
+        "legacygroup=CreateGroup()\r\n"
         "[TriggerActions]\r\n"
         "LegacyAction=0,player,string\r\n"
         "_LegacyAction_Defaults=Player00,key\r\n"
@@ -1832,6 +1837,10 @@ void TestLegacyTriggerDataCatalog(const std::filesystem::path& fixture) {
     Expect(action->Active().arguments[0].defaultValue == "Player00" &&
         action->Active().arguments[1].defaultValue == "key",
         "legacy TriggerData defaults were not imported");
+    Expect(field(*action, "hint") == "旧版帮助", "legacy TriggerStrings hint was not attached to its function");
+    const UiDefinition* typeDefault = catalog.Find(UiDefinitionKind::Define, "legacygroup", "TriggerTypeDefaults");
+    Expect(typeDefault != nullptr && field(*typeDefault, "value") == "CreateGroup()",
+        "legacy TriggerTypeDefaults were not imported");
     Expect(field(*call, "returns") == "string",
         "legacy TriggerData call return type was not imported");
     Expect(field(*condition, "returns") == "boolean" && field(*noArgumentCondition, "returns") == "boolean",

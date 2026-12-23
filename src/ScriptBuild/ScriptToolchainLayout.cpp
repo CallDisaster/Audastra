@@ -3,6 +3,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/VerifiedFile.h"
 #include "War3MapCore/ScriptLimits.h"
+#include "War3MapCore/Trigger/UiCatalog.h"
 
 #include <Windows.h>
 
@@ -144,6 +145,17 @@ bool ExternalTool(ScriptToolchainLayout& layout, const std::filesystem::path& pa
     return true;
 }
 
+// 只有游戏目录时没有要绑定的工具文件；登记“这里没有 YDWE”，准备之后才放进来的 YDWE 不会被悄悄换上。
+bool BindGameOnly(ScriptToolchainLayout& layout, std::uint64_t& total, std::vector<Diagnostic>& diagnostics) {
+    layout.kind = ScriptToolchainLayoutKind::GameOnly;
+    layout.semanticsSupported = true;
+    layout.executionPolicy = ScriptToolchainExecutionPolicy::Modern;
+    if (!RequiredDirectory(layout, layout.root, total, diagnostics)) return false;
+    for (const auto* absent : {"compiler", "plugin/wave", "jass/system", "ui/config", "share/mpq/config"})
+        if (!BindFile(layout, layout.root / absent, kConfigBytes, total, diagnostics)) return false;
+    return true;
+}
+
 bool SameBindings(const ScriptToolchainLayout& a, const ScriptToolchainLayout& b) {
     if (a.bindingFiles.size() != b.bindingFiles.size()) return false;
     for (std::size_t index = 0; index < a.bindingFiles.size(); ++index) {
@@ -189,16 +201,23 @@ Result<ScriptToolchainLayout> ResolveScriptToolchainLayout(const ToolchainLayout
         const bool modern = ModernMarker(root);
         const bool legacy = LegacyMarker(root);
         if (modern && legacy) return LayoutResult::Failure("Script.Layout", "SCRIPT_LAYOUT_AMBIGUOUS", "同一工具根同时具有现代和旧雪月布局；不能任意择一。");
-        if (!modern && !legacy) return LayoutResult::Failure("Script.Layout", "SCRIPT_LAYOUT_UNRECOGNIZED", "工具根不符合完整现代或旧雪月布局标记。");
+        const bool gameOnly = !modern && !legacy && Trigger::UiCatalog::IsGameRoot(root);
+        if (!modern && !legacy && !gameOnly) return LayoutResult::Failure("Script.Layout", "SCRIPT_LAYOUT_UNRECOGNIZED", "工具根不符合完整现代或旧雪月布局标记。");
 
         ScriptToolchainLayout layout;
         layout.root = root;
+        layout.versionMacro = request.actualVersionMacro.value_or(100 + request.warcraftVersion);
+        layout.allowReturnBug = request.warcraftVersion == 20;
+        LayoutResult result;
+        std::uint64_t total = 0;
+        if (gameOnly) {
+            if (BindGameOnly(layout, total, result.diagnostics)) result.value.emplace(std::move(layout));
+            return result;
+        }
         layout.kind = modern ? ScriptToolchainLayoutKind::Modern : ScriptToolchainLayoutKind::LegacyXueyue;
         layout.semanticsSupported = modern;
         layout.executionPolicy = modern ? ScriptToolchainExecutionPolicy::Modern
             : ScriptToolchainExecutionPolicy::FrameworkInputsRequired;
-        layout.versionMacro = request.actualVersionMacro.value_or(100 + request.warcraftVersion);
-        layout.allowReturnBug = request.warcraftVersion == 20;
         const auto compiler = root / (modern ? "compiler" : "plugin");
         const auto include = modern ? compiler / "include" : compiler / "wave" / "include";
         const auto jass = modern ? compiler / "jass" / std::to_string(request.warcraftVersion)
@@ -207,8 +226,6 @@ Result<ScriptToolchainLayout> ResolveScriptToolchainLayout(const ToolchainLayout
         if (legacy) layout.systemIncludes.push_back(root / "plugin");
         layout.commonScript = jass / "common.j";
         layout.blizzardScript = jass / "blizzard.j";
-        LayoutResult result;
-        std::uint64_t total = 0;
         if (!RequiredDirectory(layout, root, total, result.diagnostics) ||
             !RequiredDirectory(layout, include, total, result.diagnostics) ||
             !RequiredFile(layout, layout.commonScript, total, result.diagnostics) ||

@@ -64,7 +64,9 @@ private:
     Parser& P() { return *parser_; }
 
     void Unsupported(std::uint32_t line, std::string what) {
-        if (program_.unsupported.empty()) program_.unsupported = "第 " + std::to_string(line) + " 行：" + DiagnosticText(what);
+        if (!program_.unsupported.empty()) return;
+        program_.unsupported = "第 " + std::to_string(line) + " 行：" + DiagnosticText(what);
+        program_.unsupportedLine = line;
     }
 
     // //! 指令写在注释里，词法阶段看不到，按行预扫描。

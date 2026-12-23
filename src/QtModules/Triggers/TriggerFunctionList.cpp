@@ -33,6 +33,16 @@ QString TriggerFunctionList::CategoryName(const QString& categoryId) const {
     return Utf8(categories_.DisplayName(categoryId.toStdString()));
 }
 
+QString TriggerFunctionList::SourceName(const War3Map::Trigger::UiDefinition& definition) const {
+    return catalog_.FromGame() ? QCoreApplication::translate("TriggerFunctionList", "游戏自带") : Utf8(definition.Active().layer);
+}
+
+QString TriggerFunctionList::SourceFile(const War3Map::Trigger::UiDefinition& definition) const {
+    // 游戏自带的函数表在游戏归档里，没有磁盘路径。
+    const auto& source = definition.Active().source;
+    return QString::fromStdWString(catalog_.FromGame() ? source.filename().wstring() : source.wstring());
+}
+
 QIcon TriggerFunctionList::Icon(const QString& categoryId) const {
     if (!icon_ || categoryId.isEmpty()) return {};
     if (const auto found = icons_.constFind(categoryId); found != icons_.constEnd()) return found.value();
@@ -52,7 +62,7 @@ bool TriggerFunctionList::Matches(const War3Map::Trigger::UiDefinition& definiti
     const auto description = Field(definition.Active(), "description");
     if (description.has_value() && contains(Utf8(*description))) return true;
     const QString category = CategoryId(definition);
-    return contains(category) || contains(CategoryName(category)) || contains(Utf8(definition.Active().layer));
+    return contains(category) || contains(CategoryName(category)) || contains(SourceName(definition));
 }
 
 bool TriggerFunctionList::Fits(const War3Map::Trigger::TriggerTypeSystem& types, std::string_view expected,

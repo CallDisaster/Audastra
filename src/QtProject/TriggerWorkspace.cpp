@@ -31,7 +31,7 @@ bool EditorProject::HasUiCatalogConfig(const std::filesystem::path& candidate) {
 
 std::filesystem::path EditorProject::ResolveUiDataRoot() const {
     // 本次显式选择的根必须立即生效，不被项目层覆盖。
-    if (HasUiCatalogConfig(activeUiDataRoot_)) {
+    if (HasUiCatalogConfig(activeUiDataRoot_) || Trigger::UiCatalog::IsGameRoot(activeUiDataRoot_)) {
         return activeUiDataRoot_;
     }
     // 展开地图可自带 ui/config，作为项目级 Catalog 层优先于全局后备。
@@ -41,7 +41,12 @@ std::filesystem::path EditorProject::ResolveUiDataRoot() const {
     if (HasUiCatalogConfig(uiDataRoot_)) {
         return uiDataRoot_;
     }
-    return {};
+    return GameUiRoot();
+}
+
+std::filesystem::path EditorProject::GameUiRoot() const {
+    return uiDataRoot_.empty() && unavailableUiDataRoot_.empty() && Trigger::UiCatalog::IsGameRoot(war3GameRoot_)
+        ? war3GameRoot_ : std::filesystem::path{};
 }
 
 // 分类与函数分类取自 Catalog（各层 define.txt 已在其中按层序合并），不再另读文件。
@@ -149,9 +154,13 @@ bool EditorProject::LoadTriggers(PreparedTriggerLoad* prepared) {
     }
 
     if (uiRoot.empty()) {
-        AddDiagnostic(tr("警告"), tr("触发器"), tr("UI_CATALOG_NOT_FOUND"),
-            tr("第三方 UI 层本身是可选的，但 WTG 不保存参数数量；解析引用这些函数的节点时必须提供对应库。"));
-        return fail(tr("未找到 UI 数据根"));
+        const auto unavailable = QString::fromStdWString(unavailableUiDataRoot_.wstring());
+        const QString reason = unavailable.isEmpty()
+            ? tr("还没有触发器的函数表。请设置游戏目录；地图用到 YDWE / KKWE 的函数时，再设置 YDWE / KKWE 目录。")
+            : tr("设置里的 YDWE / KKWE 目录现在读不到函数表：%1。请在“设置 → YDWE / 触发器定义目录…”中重新选择；"
+                 "没用到 YDWE / KKWE 的地图，也可以在那里选游戏目录，改用游戏自带的函数表。").arg(unavailable);
+        AddDiagnostic(tr("警告"), tr("触发器"), tr("UI_CATALOG_NOT_FOUND"), reason);
+        return fail(reason);
     }
     activeUiDataRoot_ = uiRoot;
 
@@ -219,8 +228,9 @@ bool EditorProject::LoadTriggers(PreparedTriggerLoad* prepared) {
     if (!parsed.Succeeded()) {
         const bool missingFunction = std::any_of(parsed.diagnostics.begin(), parsed.diagnostics.end(),
             [](const Diagnostic& diagnostic) { return diagnostic.code == "wtg.missing-ui-definition"; });
-        return fail(missingFunction
-            ? tr("WTG 引用了未安装的 UI 函数；诊断保留原函数名，请删除对应节点或补回库。")
+        return fail(missingFunction && uiCatalog_ && uiCatalog_->FromGame()
+            ? tr("这张地图用到了游戏没有自带的函数（名称见错误列表），多半来自 YDWE / KKWE。请在“设置 → YDWE / 触发器定义目录…”中选择 YDWE / KKWE 目录。")
+            : missingFunction ? tr("WTG 引用了未安装的 UI 函数；诊断保留原函数名，请删除对应节点或补回库。")
             : tr("WTG/WCT 解析失败；当前会话保持只读且不会生成触发器候选。"));
     }
     triggerStatus_.clear();

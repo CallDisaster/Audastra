@@ -1231,6 +1231,23 @@ void LiveEditorToolsTests::HostSaveMustProduceActualOutput() {
     });
     const auto consent = QJsonDocument(f.tools->Invoke("editor_save_map", request)).toJson();
     QVERIFY(consent.contains("RUNTIME_CONSENT_NEXT_STEP") && consent.contains("map_runtime_set"));
+    // 换回暴雪原版函数要作者同意：没同意时说清下一步；助手转达的同意只对那一次保存有效。
+    QList<bool> agreed;
+    f.tools->SetSaveHandler([&](const std::filesystem::path&, bool, bool, bool) {
+        agreed << f.project.StockFunctionsAccepted();
+        if (!agreed.back()) f.project.AddDiagnostic(QStringLiteral("错误"), QStringLiteral("构建"),
+            QStringLiteral("SCRIPT_STOCK_FUNCTIONS_CONFIRM_REQUIRED"), QStringLiteral("示例变化"));
+        return false;
+    });
+    const auto asked = QJsonDocument(f.tools->Invoke("editor_save_map", request)).toJson();
+    QVERIFY(asked.contains("SCRIPT_STOCK_FUNCTIONS_NEXT_STEP") && asked.contains("accept_stock_functions=true"));
+    auto accepted = request; accepted.insert("accept_stock_functions", true);
+    QVERIFY(!QJsonDocument(f.tools->Invoke("editor_save_map", accepted)).toJson().contains("SCRIPT_STOCK_FUNCTIONS_NEXT_STEP"));
+    QCOMPARE(agreed, (QList<bool>{false, true}));
+    QVERIFY(!f.project.StockFunctionsAccepted());
+    accepted["accept_stock_functions"] = QStringLiteral("yes");
+    QVERIFY(!f.tools->Invoke("editor_save_map", accepted).value("ok").toBool());
+    QCOMPARE(agreed.size(), qsizetype{2});
     const auto reasons = explained.value("diagnostics").toArray();
     QVERIFY2(reasons.size() == 2 && reasons[1].toObject().value("code").toString() == QStringLiteral("SAVE_SAMPLE_REASON")
             && reasons[1].toObject().value("message").toString() == QStringLiteral("示例原因"), qPrintable(Explain(explained)));

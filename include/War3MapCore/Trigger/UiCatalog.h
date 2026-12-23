@@ -115,8 +115,16 @@ struct UiSourceManifestEntry {
     std::size_t definitionCount = 0;
 };
 
+// 没有 YDWE 时，数据根可以直接给游戏目录：函数表取自游戏归档里的 TriggerData.txt 和 TriggerStrings.txt，
+// 当成一层，层名就是它。
+inline constexpr std::string_view kGameUiLayer = "game";
+
 class UiCatalog {
 public:
+    // 是不是可以拿来当数据根的游戏目录：有 war3.mpq 和 war3x.mpq，自己又没有带 ui/config。
+    [[nodiscard]] static bool IsGameRoot(const std::filesystem::path& root) noexcept;
+    // 函数表是不是取自游戏自己（没有任何 YDWE 的函数）。
+    [[nodiscard]] bool FromGame() const noexcept;
     // UI 层来自用户数据根；缺失的可选层只记录诊断，不会在 Core 中硬编码或伪造函数定义。
     [[nodiscard]] static Result<UiCatalog> Load(
         const std::filesystem::path& toolRoot);
@@ -183,15 +191,19 @@ public:
     [[nodiscard]] std::string Localize(std::string_view text) const;
 
 private:
+    struct LayerFile;
     [[nodiscard]] static Result<UiCatalog> LoadFromConfig(
         const std::filesystem::path& uiRoot,
-        const std::vector<std::byte>& configBytes);
+        const std::vector<std::byte>& configBytes,
+        const std::vector<LayerFile>* gameFiles = nullptr);
+    [[nodiscard]] static Result<UiCatalog> LoadGame(const std::filesystem::path& gameRoot);
     static std::string DefinitionKey(
         UiDefinitionKind kind,
         std::string_view group,
         std::string_view name);
 
     std::filesystem::path root_;
+    bool fromGame_ = false;
     UiTextDocument configDocument_;
     std::vector<std::string> layers_;
     std::vector<UiSourceManifestEntry> manifest_;

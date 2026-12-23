@@ -283,7 +283,8 @@ ScriptRebuildCapability QueryScriptRebuildCapability(
         const bool unsupported = hasLayout || unsupportedUi;
         capability.state = unsupported ? ScriptRebuildCapabilityState::Unsupported : ScriptRebuildCapabilityState::Missing;
         const std::string missingMessage = toolRoot.empty()
-            ? "尚未设置 YDWE / KKWE 工具目录，无法重建脚本。请在“设置 → YDWE / 触发器定义目录…”（或“应用设置”）中选择完整的 YDWE / KKWE 安装目录。"
+            ? "没有可以用来编译地图脚本的目录。只用暴雪函数的地图，设置好游戏目录就能保存；用到 YDWE / KKWE 函数的地图，"
+              "请在“设置 → YDWE / 触发器定义目录…”（或“应用设置”）中选择完整的 YDWE / KKWE 安装目录。"
             : "缺少可绑定的基础脚本或包含目录，无法重建脚本。请确认“设置 → YDWE / 触发器定义目录…”指向完整的 YDWE / KKWE 安装目录。";
         capability.diagnostics.insert(capability.diagnostics.begin(), {DiagnosticSeverity::Error, "ScriptSave.Prepare",
             unsupported ? "SCRIPT_TOOLCHAIN_UNSUPPORTED" : "SCRIPT_TOOLCHAIN_MISSING",
@@ -355,6 +356,20 @@ Result<ScriptSavePreparationState> PrepareScriptSaveInputs(
 
         if (!sources.triggers || !sources.catalog || sources.scriptMember.empty()) {
             return Fail("SCRIPT_INPUT_MISSING", "缺少已解析的触发器、函数目录或游戏脚本成员。");
+        }
+        if (sources.luaTarget && sources.catalog->FromGame())
+            return Fail("LUA_MAP_TARGET_NEEDS_YDWE", "把地图脚本输出成 Lua 要先选择 YDWE / KKWE：这样的地图靠它们的 Lua 引擎运行，"
+                "只有游戏目录时还不支持。请在“设置 → YDWE / 触发器定义目录…”中选择安装目录，或者改回普通的 JASS 输出。");
+        if (capability.layout && capability.layout->kind == Script::ScriptToolchainLayoutKind::GameOnly) {
+            // 只有游戏目录：函数表、基础脚本、物编都要出自这一个游戏目录，不能混。
+            if (!sources.catalog->FromGame())
+                return Fail("SCRIPT_TOOLCHAIN_MISSING", "这张地图的触发器是按 YDWE / KKWE 的函数库读取的，只有游戏目录编译不了它的脚本。"
+                    "请在“设置 → YDWE / 触发器定义目录…”中选择 YDWE / KKWE 安装目录。", sources.toolRoot);
+            std::error_code error;
+            if (sources.gameRoot.empty()) sources.gameRoot = capability.layout->root;
+            else if (!std::filesystem::equivalent(sources.gameRoot, capability.layout->root, error) || error)
+                return Fail("SCRIPT_GAME_ROOT_MISMATCH", "没有使用 YDWE 时，函数表和基础脚本要来自同一个游戏目录；"
+                    "现在函数表来自另一个目录，请重新选择游戏目录。", sources.gameRoot);
         }
         if (sources.scriptMember != Script::MapScriptMemberName(*task.archive)
             && !(sources.luaTarget && sources.scriptMember ==

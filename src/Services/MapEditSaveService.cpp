@@ -689,6 +689,7 @@ Status PrepareScript(MapSaveTask& task, const MapArchiveSession& source,
         task.nextBaselines[index].reset(static_cast<ObjectData::NativeObjectDocument*>(parsed.document.release()));
     }
     task.preserveUnaffectedScript = true;
+    task.acceptStockFunctions = request.acceptStockFunctions;
     auto prepared = PrepareScriptSaveInputs(task, std::move(sources));
     if (!prepared.Succeeded() || !prepared.value || *prepared.value != ScriptSavePreparationState::Ready) {
         return ForwardStatus(std::move(prepared.diagnostics));

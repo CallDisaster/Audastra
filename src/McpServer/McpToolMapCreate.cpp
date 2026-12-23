@@ -28,7 +28,7 @@ void RegisterMapCreateTool(McpServer& server) {
                 return Failure("MCP_CREATE_TEXT_INVALID", "profile/name/author 必须是字符串。");
         const auto target = ParseAbsolutePath(parameters, "output_path");
         const auto workspace = ParseAbsolutePath(parameters, "workspace_path");
-        const auto toolRoot = HostConfiguredSaveRoot("FORGE_MCP_YDWE_ROOT");
+        const auto toolRoot = HostSaveToolRoot();
         const auto gameRoot = HostConfiguredSaveRoot("FORGE_MCP_WAR3_ROOT");
         if (!target.Succeeded()) return Failure(target);
         if (!workspace.Succeeded()) return Failure(workspace);

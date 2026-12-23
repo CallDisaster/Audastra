@@ -96,8 +96,20 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
         workspace = std::make_unique<DirectoryWorkspace>(std::move(*openedWorkspace.value));
     }
     std::unique_ptr<Trigger::UiCatalog> catalog;
-    const QString uiRoot = manifest["uiEmbedded"].toBool() ? Path(root / "definitions") : manifest["uiRoot"].toString();
-    if (!manifest["uiSha256"].toString().isEmpty()) {
+    QString uiRoot = manifest["uiEmbedded"].toBool() ? Path(root / "definitions") : manifest["uiRoot"].toString();
+    if (const auto table = manifest["uiGameTableSha256"].toString(); !table.isEmpty()) {
+        // 工程用的是游戏自带的函数表：先看本机设置的游戏目录，再看保存时的那个。函数表一致就行，界面文字是哪种语言不管。
+        for (const auto& candidateRoot : {gameRoot, std::filesystem::path(uiRoot.toStdWString())}) {
+            if (catalog || !Trigger::UiCatalog::IsGameRoot(candidateRoot)) continue;
+            auto loaded = Trigger::UiCatalog::Load(candidateRoot);
+            if (!loaded.Succeeded() || !loaded.value) continue;
+            const auto sha = Sha256(loaded.value->Documents().front().OriginalBytes());
+            if (!sha.Succeeded() || !sha.value || Text(*sha.value) != table) continue;
+            catalog = std::make_unique<Trigger::UiCatalog>(std::move(*loaded.value));
+            uiRoot = Path(candidateRoot);
+        }
+        if (!catalog) return fail(QObject::tr("这个工程用的是游戏自带的函数表，本机设置的游戏目录里没有同一版。请把游戏目录设成同一版本的 Warcraft III 再打开。"));
+    } else if (!manifest["uiSha256"].toString().isEmpty()) {
         auto loaded = Trigger::UiCatalog::Load(std::filesystem::path(uiRoot.toStdWString()));
         if (!loaded.Succeeded() || Text(loaded.value->Sha256()) != manifest["uiSha256"].toString()) return fail(QObject::tr("触发器定义已变化或缺失，请恢复工程使用的定义版本"));
         catalog = std::make_unique<Trigger::UiCatalog>(std::move(*loaded.value));
@@ -547,7 +559,8 @@ Result<std::unique_ptr<PreparedProjectOpen>> PrepareProjectOpen(const std::files
         }
     }
     candidate->uiRoot = std::filesystem::path(uiRoot.toStdWString());
-    candidate->compilerRoot = std::filesystem::path(manifest["uiRoot"].toString().toStdWString());
+    candidate->compilerRoot = catalog && catalog->FromGame() ? candidate->uiRoot
+        : std::filesystem::path(manifest["uiRoot"].toString().toStdWString());
     candidate->journalJson = QJsonDocument(manifest["journal"].toArray()).toJson(QJsonDocument::Compact).toStdString();
     candidate->objects = std::move(objects);
     candidate->triggers = std::move(triggers);

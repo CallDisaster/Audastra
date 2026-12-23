@@ -136,6 +136,7 @@ struct VProgram {
     std::vector<SyntaxError> errors;
     std::vector<SyntaxError> warnings; // 与 jasshelper 一样容忍、但值得提示的写法
     std::string unsupported; // 首个不支持的特性（原因与行号）
+    std::uint32_t unsupportedLine = 0;
 };
 
 // 由源文本建立模型（只做结构解析；函数体在翻译阶段解析）。

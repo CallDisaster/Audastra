@@ -94,6 +94,7 @@ add_library(War3MapScriptBuild STATIC
     ScriptToolchainProfile.cpp
     ScriptFrameworkInputs.cpp
     ScriptBaseInputs.cpp
+    StockScriptNotes.cpp
     ScriptUserSourcePlan.cpp
     ScriptSourceBinding.cpp
     ScriptInjectionSources.cpp

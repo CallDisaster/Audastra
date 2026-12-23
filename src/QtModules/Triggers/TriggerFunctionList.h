@@ -31,6 +31,9 @@ public:
     [[nodiscard]] QString CategoryId(const War3Map::Trigger::UiDefinition& definition) const;
     // 分类显示名；空 id 为“未分类”。
     [[nodiscard]] QString CategoryName(const QString& categoryId) const;
+    // 函数出自哪里：启用的层名；取自游戏自己的函数表时为“游戏自带”。
+    [[nodiscard]] QString SourceName(const War3Map::Trigger::UiDefinition& definition) const;
+    [[nodiscard]] QString SourceFile(const War3Map::Trigger::UiDefinition& definition) const;
     [[nodiscard]] QIcon Icon(const QString& categoryId) const;
     [[nodiscard]] QIcon Icon(const War3Map::Trigger::UiDefinition& definition) const;
     // 搜索匹配带前缀的标题、原始函数名、自然语言模板、分类 id / 名称与来源层（不区分大小写）。

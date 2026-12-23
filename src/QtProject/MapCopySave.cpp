@@ -386,6 +386,7 @@ std::unique_ptr<MapSaveJob> EditorProject::PrepareMapSaveImpl(
     QtCommon::DiagnosticTimingScope archiveTiming("save-prepare-freeze-archive");
     const auto frozenArchive = job->FreezeArchive(*archiveSession_);
     job->luaFolderDeletionApproval = LuaSaveConsent().deletionSha256;
+    job->acceptStockFunctions = stockFunctionsAccepted_;
     archiveTiming.Finish();
     if (!frozenArchive.Succeeded()) {
         AddDiagnostics(frozenArchive.diagnostics);

@@ -41,6 +41,7 @@
 #include "TerrainWaterEditFixture.h"
 #include "../TerrainCornerRampFixtures.h"
 #include "../support/TerrainBoundsFixture.h"
+#include "../support/OwnGameFolder.h"
 
 #include <QCoreApplication>
 #include <QTimer>
@@ -980,6 +981,7 @@ private slots:
     void MapOnlyLibraryKeepsGlobalSettings();
     void TriggerReloadReadsCurrentMapSource();
     void DataRootCheckUsesInstalledLibraries();
+    void GameTableIsReadFromTheGameFolder();
     void MissingImportCannotProduceSavedFingerprint();
     void RevisionLifecycleTracksSeparateSaveTargets();
     void MapDataObservationPreservesOtherScopesAndRejectsFailedTracking();
@@ -2022,7 +2024,7 @@ void EditorProjectTests::TerrainSavePrepareStillRequiresToolchain() {
     QVERIFY(ModelHasCode(*project.diagnosticsModel_, QStringLiteral("REPACK_SCRIPT_REJECTED")));
     // 保存结果只显示最后这一条，原因要写在里面。
     const auto shown = project.diagnosticsModel_->index(project.diagnosticsModel_->rowCount() - 1, 3).data().toString();
-    QVERIFY2(shown.contains(QStringLiteral("尚未设置 YDWE / KKWE 工具目录")) && !shown.contains(QLatin1Char('\n')), qPrintable(shown));
+    QVERIFY2(shown.contains(QStringLiteral("没有可以用来编译地图脚本的目录")) && !shown.contains(QLatin1Char('\n')), qPrintable(shown));
     QVERIFY(!std::filesystem::exists(target) && project.HasUnsavedMapChanges());
     QCOMPARE(project.editRevision_.Current(), scopes);
     QCOMPARE(project.editRevision_.Baseline(EditSaveTarget::Map)->scopes, baseline->scopes);
@@ -5677,6 +5679,69 @@ void EditorProjectTests::DataRootCheckUsesInstalledLibraries() {
 
     QSettings{}.remove(QStringLiteral("uiLibraries"));
     QCoreApplication::setOrganizationName(organization);
+}
+
+// 没有 YDWE 时用游戏自带的函数表：工程文件里不放它，打开时从本机的游戏目录读同一版。
+void EditorProjectTests::GameTableIsReadFromTheGameFolder() {
+    QTemporaryDir root; QVERIFY(root.isValid());
+    const auto path = [&root](const char* name) { return std::filesystem::path(root.filePath(QString::fromLatin1(name)).toStdWString()); };
+    const auto game = OwnGameFolder::WriteGame(path("game"));
+    const auto catalog = Trigger::UiCatalog::Load(game); QVERIFY(catalog.Succeeded() && catalog.value);
+    auto triggers = Trigger::WtgWctCodec{}.CreateEmpty(*catalog.value); QVERIFY(triggers.Succeeded() && triggers.value);
+    QVERIFY(Trigger::TriggerDocumentEditor::AddVariable(*triggers.value, "ProbeCount", "integer").Succeeded());
+    const auto pair = Trigger::WtgWctCodec{}.Serialize(*triggers.value, *catalog.value); QVERIFY(pair.Succeeded() && pair.value);
+    AuxiliarySaveFixtures::Write(path("source") / "map/war3map.wtg", pair.value->wtg);
+    AuxiliarySaveFixtures::Write(path("source") / "map/war3map.wct", pair.value->wct);
+
+    const auto target = path("project.forge");
+    {
+        EditorProject project; QVERIFY(LoadFixture(project, root.filePath("source")));
+        QVERIFY(project.ResolveUiDataRoot().empty());
+        project.war3GameRoot_ = game; // 只设了游戏目录
+        QCOMPARE(project.ResolveUiDataRoot(), game);
+        QVERIFY(project.LoadTriggers());
+        QVERIFY(project.triggerDocument_ && project.uiCatalog_ && project.uiCatalog_->FromGame());
+        QCOMPARE(project.triggerDocument_->variables.size(), std::size_t{1});
+        QVERIFY(project.UiToolRoot().empty()); // 要 YDWE 文件的功能不会去翻游戏目录
+        QCOMPARE(project.ScriptToolRoot(), game);
+        project.ResetEditTracking();
+        const auto saved = project.SaveProjectToPath(target); QVERIFY2(saved.Succeeded(), ReadDiagnosticText(saved).c_str());
+
+        // 设置里的 YDWE 目录读不到时，不悄悄换成游戏的函数表。
+        project.activeUiDataRoot_.clear();
+        project.unavailableUiDataRoot_ = path("gone-ydwe");
+        QVERIFY(project.ResolveUiDataRoot().empty());
+        QVERIFY(!project.LoadTriggers());
+        QVERIFY(ModelHasCode(*project.diagnosticsModel_, "UI_CATALOG_NOT_FOUND"));
+        project.unavailableUiDataRoot_.clear();
+        project.uiDataRoot_ = path("gone-ydwe");
+        QVERIFY(project.ResolveUiDataRoot().empty());
+    }
+    const auto written = MapArchiveSession::Open(target); QVERIFY(written.Succeeded());
+    for (const auto& member : written.value->Members()) {
+        const std::string_view text(reinterpret_cast<const char*>(member.data.data()), member.data.size());
+        QVERIFY2(text.find("[TriggerActions]") == std::string_view::npos, member.name.c_str());
+    }
+
+    // 游戏装在别处、函数表是同一版：用本机设置的那个。
+    const auto moved = OwnGameFolder::WriteGame(path("moved"));
+    {
+        const auto opened = PrepareProjectOpen(target, moved); QVERIFY2(opened.Succeeded(), ReadDiagnosticText(opened).c_str());
+        const auto& candidate = **opened.value;
+        QVERIFY(candidate.catalog && candidate.catalog->FromGame() && candidate.triggers);
+        QCOMPARE(candidate.triggers->variables.size(), std::size_t{1});
+        QCOMPARE(candidate.uiRoot, moved); QCOMPARE(candidate.compilerRoot, moved);
+    }
+    // 本机设的是另一个版本：保存时的那个目录还在就用它；也不在了就说明原因，不拿别的版本硬读。
+    const auto other = OwnGameFolder::WriteGame(path("other"), true, "ProbeOtherVersion=0,string\r\n");
+    {
+        const auto opened = PrepareProjectOpen(target, other); QVERIFY2(opened.Succeeded(), ReadDiagnosticText(opened).c_str());
+        QCOMPARE((*opened.value)->uiRoot, game);
+    }
+    std::error_code error; std::filesystem::remove_all(game, error); QVERIFY(!std::filesystem::exists(game));
+    const auto refused = PrepareProjectOpen(target, other);
+    QVERIFY(!refused.Succeeded() && !refused.diagnostics.empty());
+    QVERIFY(QString::fromStdString(refused.diagnostics.front().message).contains(QStringLiteral("同一版")));
 }
 
 void EditorProjectTests::OwnedLuaProjectRecoveryPreservesPayloadRoleAndMapGate() {

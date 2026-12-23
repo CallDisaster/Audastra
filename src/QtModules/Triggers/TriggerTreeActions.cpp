@@ -465,6 +465,10 @@ void TriggerModule::UpdateMetaBar(const Trigger::TriggerRecord* trigger) {
 
 void TriggerModule::OpenUiLibraries() {
     if (!CommitPendingEdits()) return;
+    if (project_.uiCatalog_ && project_.uiCatalog_->FromGame()) {
+        ShowStatus(tr("现在用的是游戏自带的函数表。要用函数库，请先在“设置 → YDWE / 触发器定义目录…”中选择 YDWE / KKWE 目录。"), 8000);
+        return;
+    }
     if (project_.uiLibraryPackages_.empty()) {
         ShowStatus(tr("当前数据根没有可管理的函数库包；请先选择 UI 数据根并打开地图。"), 6000);
         return;

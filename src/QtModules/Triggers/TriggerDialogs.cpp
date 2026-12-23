@@ -280,7 +280,7 @@ QStandardItem* UiDefinitionPickerDialog::MakeDefinitionItem(
     item->setToolTip(
         functions_.Title(*definition) + QLatin1Char('\n') +
         Utf8(definition->name) + QStringLiteral("  ·  ") +
-        Utf8(definition->Active().layer));
+        functions_.SourceName(*definition));
     return item;
 }
 
@@ -305,8 +305,8 @@ void UiDefinitionPickerDialog::ShowCurrentDefinition() {
             : QStringLiteral("%1（%2）").arg(functions_.CategoryName(categoryId), categoryId)).toHtmlEscaped())
         .arg(Utf8(definition->name).toHtmlEscaped())
         .arg(Utf8(definition->Signature()).toHtmlEscaped())
-        .arg(Utf8(definition->Active().layer).toHtmlEscaped())
-        .arg(QString::fromStdWString(definition->Active().source.wstring()).toHtmlEscaped())
+        .arg(functions_.SourceName(*definition).toHtmlEscaped())
+        .arg(functions_.SourceFile(*definition).toHtmlEscaped())
         .arg(comment.has_value() ? Utf8(*comment).toHtmlEscaped() : QString{}));
 }
 

@@ -34,8 +34,8 @@ void MainWindow::RefreshRuntimeCompatibility() {
         || read.value->mode == War3Map::Services::MapRuntimeMode::Disabled) return;
     const auto settings = *read.value;
     const auto sources = project_->runtimePackageSources_;
-    const auto tool = project_->compilerDataRoot_.empty() ? project_->UiToolRoot() : project_->compilerDataRoot_;
     const auto ui = project_->compilerDataRoot_.empty() ? project_->ResolveUiDataRoot() : project_->compilerDataRoot_;
+    const auto tool = ui.empty() ? project_->UiToolRoot() : ui;
     const auto directory = project_->sourceArchivePath_.empty() ? project_->projectRoot_ : project_->sourceArchivePath_.parent_path();
     // 后台直接持有同一份目录（大图上整份复制要一秒多）；读完之前工程不在原处改它的字符串表。
     const std::shared_ptr<const War3Map::Trigger::UiCatalog> catalog = project_->uiCatalog_;

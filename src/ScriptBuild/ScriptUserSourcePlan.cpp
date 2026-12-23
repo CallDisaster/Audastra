@@ -153,7 +153,7 @@ Result<ScriptUserSourcePlan> CaptureScriptUserSourcePlan(const ScriptUserSourceR
             })) return PlanResult::Failure("Script.UserSources", "SCRIPT_USER_SOURCE_REQUEST_INVALID",
                 "必须提供当前有效布局、实际 catalog 身份和有界层顺序。");
         const bool legacy = request.layout->kind == ScriptToolchainLayoutKind::LegacyXueyue;
-        if ((!legacy && request.layout->kind != ScriptToolchainLayoutKind::Modern) ||
+        if ((!legacy && request.layout->kind != ScriptToolchainLayoutKind::Modern && request.layout->kind != ScriptToolchainLayoutKind::GameOnly) ||
             (!request.profile && ((legacy && (request.legacyUserLibraryRoot.empty() || !request.explicitInjectionRoots.empty() ||
                 !request.explicitUserIncludes.empty())) || (!legacy && !request.legacyUserLibraryRoot.empty())))) {
             return PlanResult::Failure("Script.UserSources", "SCRIPT_USER_SOURCE_REQUEST_INVALID",

@@ -177,6 +177,15 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
         box.exec();
         return box.clickedButton() == proceed;
     };
+    const auto confirmStockFunctions = [&](const std::string& changes) {
+        QMessageBox box(QMessageBox::Question, tr("换回暴雪原版函数"),
+            tr("%1\n\n想保留 YDWE 的写法，请先在“设置 → YDWE / 触发器定义目录…”中选择它的安装目录，再保存。")
+                .arg(QString::fromStdString(changes)), QMessageBox::NoButton, this);
+        auto* proceed = box.addButton(tr("换回并保存"), QMessageBox::AcceptRole);
+        box.setDefaultButton(box.addButton(tr("取消"), QMessageBox::RejectRole));
+        box.exec();
+        return box.clickedButton() == proceed;
+    };
     if (minimapChoice != War3Map::Services::TerrainMinimapSaveChoice::Preserve
         && minimapChoice != War3Map::Services::TerrainMinimapSaveChoice::Automatic) {
         if ((minimapChoice != War3Map::Services::TerrainMinimapSaveChoice::GenerateMissingGroundOnly
@@ -380,6 +389,24 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
         savedNotice.dismiss();
         NoteMapSaved(eventTarget, eventKind, true);
         return true;
+    }
+    if (!job->succeeded && job->written.empty() && !job->stockFunctionsQuestion.empty() && background
+        && project_->LuaSaveConsent().allowPrompt) {
+        // 脚本要从 YDWE 的写法换回暴雪原版，还什么都没写。作者同意就再存一次，这次打开期间不再问。
+        const auto changes = std::move(job->stockFunctionsQuestion);
+        job.reset();
+        if (!confirmStockFunctions(changes)) {
+            saveCancelledByUser_ = true;
+            UpdateEditDirtyFlags();
+            runLog.Failed("作者取消：没有同意换回暴雪原版函数");
+            return false;
+        }
+        project_->StockFunctionsAccepted() = true;
+        project_->savingMap_ = false;
+        savingGuard.dismiss();
+        savedNotice.dismiss();
+        NoteMapSaved(eventTarget, eventKind, false);
+        return RunMapSave(target, inPlace, background, false, false, minimapChoice, rebuildTerrainShadow, runtimePurpose, minimapRisk);
     }
     War3Map::QtCommon::DiagnosticTimingScope commitTiming("save-commit");
     War3Map::QtProject::StagePreparedProjectObjectCatalog(*project_, std::move(preparedCatalog));

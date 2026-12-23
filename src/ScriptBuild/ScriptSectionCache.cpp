@@ -2,6 +2,7 @@
 #include "War3MapCore/Script/ScriptSectionCache.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Jass/ByteLexical.h"
 #include "War3MapCore/Plugins/PluginManifest.h"
 
 #include <nlohmann/json.hpp>
@@ -157,6 +158,24 @@ std::size_t ScriptAnchorLineCount(const ScriptAnchorTexts& anchors) noexcept {
 std::string ScriptInputDigest(std::span<const std::byte> bytes) {
     const auto digest = Sha256(bytes);
     return digest.Succeeded() && digest.value ? *digest.value : std::string();
+}
+
+std::optional<std::string> PreprocessorCommandIn(std::string_view text) {
+    bool lineStart = true; // 这一行到这里只有空白和注释
+    for (std::size_t at = 0; at < text.size();) {
+        const char c = text[at];
+        if ((c == '#' && lineStart) || text.substr(at).starts_with("//!"))
+            return std::string(text.substr(at, text.find_first_of("\r\n", at) - at));
+        if (const auto opaque = Jass::ScanByteOpaque(text, at)) {
+            if (c != '/') lineStart = false;
+            at = std::max(opaque->end, at + 1);
+            continue;
+        }
+        if (c == '\r' || c == '\n') lineStart = true;
+        else if (c != ' ' && c != '\t' && c != '\f' && c != '\v') lineStart = false;
+        ++at;
+    }
+    return std::nullopt;
 }
 
 } // namespace War3Map::Script

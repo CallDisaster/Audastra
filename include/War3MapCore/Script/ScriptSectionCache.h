@@ -53,5 +53,8 @@ struct ScriptSectionCache {
 [[nodiscard]] std::size_t ScriptAnchorLineCount(const ScriptAnchorTexts& anchors) noexcept;
 // 成员字节的输入哈希（SHA-256 小写十六进制）。
 [[nodiscard]] std::string ScriptInputDigest(std::span<const std::byte> bytes);
+// 段里第一条预处理命令（行首的 # 或任何位置的 //!），给出从它开始到行尾的文字；没有时返回空。
+// 这种命令会影响整份地图脚本，还能读本机文件，插件写的和按缓存插回的都不允许。
+[[nodiscard]] std::optional<std::string> PreprocessorCommandIn(std::string_view text);
 
 } // namespace War3Map::Script

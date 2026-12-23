@@ -1378,7 +1378,7 @@ void RegisterTriggerGraphTools(McpServer& server) {
             if (!batch.Succeeded()) return Failure(batch);
             TriggerGraphEditLimits limits;
             limits.storageCapabilityProvider = [&](std::span<const std::string> names) {
-                const auto root = HostConfiguredSaveRoot("FORGE_MCP_YDWE_ROOT");
+                const auto root = HostSaveToolRoot();
                 if (!root.Succeeded()) return Result<std::shared_ptr<const TriggerStorageCapabilities>>::Failure(
                     "Trigger.Value", "TRIGGER_VALUE_CHECK_CONTEXT_INCOMPLETE", "宿主未配置实际工具链根，不能确认扩展存取支持。");
                 return Script::CaptureMapTriggerStorageCapabilities(workspace->Catalog(), *root.value, workspace->UiDataRoot(), workspace->SourceRoot(), names);

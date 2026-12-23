@@ -144,6 +144,9 @@ void TestThirdPartyScriptSections() {
     broken("return { anchors = { globals = { 'integer counter = 0' } } }", kFailed, "welcometext_ 开头");
     broken("return { anchors = { functions = { 'function Show takes nothing returns nothing', 'endfunction' } } }", kFailed, "welcometext_ 开头");
     broken("return { anchors = { main_end = { '//! import x.j' } } }", kFailed, "预处理命令");
+    broken("return { anchors = { functions = { '  #include \"x.j\"' } } }", kFailed, "#include \"x.j\"");
+    broken("return { anchors = { main_begin = { '/* 说明', '*/ #define DoNothing Other' } } }", kFailed, "#define DoNothing Other");
+    broken("return { anchors = { main_end = { 'call DoNothing() //! external x' } } }", kFailed, "//! external x");
     broken("return { anchors = { globals = { 'endglobals' } } }", kFailed, "globals");
     broken("return { anchors = { middle = { 'call x()' } } }", kFailed, "middle");
     broken("return { anchors = { main_end = { ('x'):rep(300000) } } }", kFailed, {});
@@ -159,6 +162,14 @@ void TestThirdPartyScriptSections() {
         const auto result = build({{std::string(kSettings), settings}});
         Require(result.Succeeded() && result.generated.text.find("    constant integer WelcomeText_COUNT = 3") != std::string::npos
             && has(result, "WELCOMETEXT_NOTE"), "prefixed globals are accepted and warnings do not block");
+    }
+    // 注释和字符串里的 # 与 //! 只是文字。
+    {
+        LoadedPlugin loaded(SamplePackage("welcometext", "return { checkText = function() end, showSection = function(input) return { anchors = { main_end = {"
+            "'// # 说明', '/*', '# 还在注释里', '*/', 'call DisplayTextToForce(GetPlayersAll(), \"#1 //! ok\")' } } } end }"));
+        const auto result = build({{std::string(kSettings), settings}});
+        Require(result.Succeeded() && result.generated.text.find("\"#1 //! ok\"") != std::string::npos,
+            "comments and texts may contain the same characters");
     }
     // 要地形的段：写出时拿到地面。
     {

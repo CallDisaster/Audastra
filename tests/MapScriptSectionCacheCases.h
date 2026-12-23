@@ -528,6 +528,9 @@ void TestScriptSectionCache() {
             auto self = *parsedA.value;
             self.sections.front().inputs[cacheMember("demoa")] = std::string(64, 'a');
             refusedA(self, "a section that depends on its own cache");
+            auto command = *parsedA.value;
+            command.sections.front().anchors[static_cast<std::size_t>(Script::ScriptAnchor::MainEnd)] += "    #include \"own.j\"\n";
+            refusedA(command, "a cached section with a preprocessor command");
         }
     }
 }

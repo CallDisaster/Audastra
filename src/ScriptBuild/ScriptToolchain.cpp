@@ -374,6 +374,22 @@ std::optional<GameScripts> ReadGameScripts(PipelineResult& result, const Toolcha
     return GameScripts{text(options.baseInputs->common), text(options.baseInputs->blizzard)};
 }
 
+// 脚本第 line 行（从 1 开始）去掉两端空白的原文，太长时截短；行号不在脚本里时为空。
+std::string ScriptLineText(std::string_view script, std::size_t line) {
+    std::size_t at = 0;
+    for (std::size_t current = 1; line != 0 && at <= script.size(); ++current) {
+        const auto end = std::min(script.find_first_of("\r\n", at), script.size());
+        if (current == line) {
+            const auto text = script.substr(at, end - at);
+            const auto first = text.find_first_not_of(" \t");
+            return first == std::string_view::npos ? std::string{}
+                : Jass::detail::DiagnosticText(text.substr(first, text.find_last_not_of(" \t") - first + 1), 160);
+        }
+        at = end + (script.substr(end).starts_with("\r\n") ? 2 : 1);
+    }
+    return {};
+}
+
 bool JassHelperAvailable(const ToolchainOptions& options) {
     return !options.layout->jassHelperExecutable.empty() && !options.layout->pjassExecutable.empty();
 }
@@ -428,7 +444,15 @@ bool RunBuiltinVJass(PipelineResult& result, const ToolchainOptions& options, co
         return false;
     }
     for (auto& diagnostic : translated.diagnostics) result.diagnostics.push_back(std::move(diagnostic));
-    if (!translated.unsupported.empty()) Fail(result, "VJASS_UNSUPPORTED", "内置 vJass 翻译" + reason + "，且没有 compiler/jasshelper 可以改用");
+    if (!translated.unsupported.empty()) {
+        // 行号是合并后整份脚本的，作者看不到；连那一行的原文一起写出，可以直接拿去搜。
+        const auto line = ScriptLineText(input, translated.unsupportedLine);
+        const auto quoted = line.empty() ? std::string{} : "这一行是：" + line;
+        if (options.layout->kind == ScriptToolchainLayoutKind::GameOnly)
+            Fail(result, "VJASS_UNSUPPORTED", "地图代码里有要由 JassHelper 处理的写法（" + translated.unsupported + "）。"
+                "请在“设置 → YDWE / 触发器定义目录…”中选择 YDWE / KKWE 安装目录后再保存。" + quoted);
+        else Fail(result, "VJASS_UNSUPPORTED", "内置 vJass 翻译" + reason + "，且没有 compiler/jasshelper 可以改用。" + quoted);
+    }
     return false;
 }
 
@@ -671,7 +695,10 @@ PipelineResult CompileMapScript(std::string_view generated, const ToolchainOptio
                 const auto text = root.u8string();
                 list += (list.empty() ? "" : "、") + std::string(text.begin(), text.end());
             }
-            Fail(result, "RUNTIME_CLIENT_NOT_INJECTABLE", "地图启用了界面运行库，但脚本注入目录（" + (list.empty() ? std::string("无") : list)
+            if (options.layout->kind == ScriptToolchainLayoutKind::GameOnly)
+                Fail(result, "RUNTIME_CLIENT_NOT_INJECTABLE", "地图启用了界面运行库，它的函数要从 YDWE / KKWE 的函数库目录写进脚本；"
+                    "请先在“设置 → YDWE / 触发器定义目录…”中选择 YDWE / KKWE 安装目录，再在触发器的“函数库…”里安装自带的 AudastraUI。");
+            else Fail(result, "RUNTIME_CLIENT_NOT_INJECTABLE", "地图启用了界面运行库，但脚本注入目录（" + (list.empty() ? std::string("无") : list)
                 + "）里没有 AudastraUI 函数库（找不到 " + clientName + "）。请在触发器的“函数库…”里安装或更新自带的 AudastraUI，"
                 "它会同时写进注入目录。");
             stage.exitCode = 1;

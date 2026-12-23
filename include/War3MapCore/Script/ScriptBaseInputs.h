@@ -12,6 +12,10 @@ namespace War3Map::Script {
 
 // 默认保持现代工具链的既有来源。地图/游戏优先级必须由兼容 profile 显式选择。
 enum class ScriptBasePolicy { BoundLayout, MapGameThenLayout, MapGameOnly };
+// 有 YDWE 时用它绑定的两份；只有游戏目录（GameOnly）时和游戏一样：先看地图自带的，没有再取游戏归档里的。
+[[nodiscard]] constexpr ScriptBasePolicy DefaultScriptBasePolicy(const ScriptToolchainLayout& layout) noexcept {
+    return layout.kind == ScriptToolchainLayoutKind::GameOnly ? ScriptBasePolicy::MapGameOnly : ScriptBasePolicy::BoundLayout;
+}
 enum class ScriptBaseOrigin { Layout, MapArchive, MapReplacement, GameArchive };
 
 struct ScriptBaseInput {
@@ -42,7 +46,7 @@ struct ScriptBaseInputsRequest {
     const Game::GameDataSource* game = nullptr;
     // 由调用者验证的游戏基础库策略：20=return bug，24=Post124；不从版本宏猜测。
     // 未提供时不读取游戏层，仍允许地图→绑定工具链。策略不同也跳过游戏层。
-    // MapGameOnly 必须显式提供，不读取或回退到 layout；可只从地图最终保存视图取源。
+    // MapGameOnly 必须显式提供，不读取或回退到 layout；可只从地图最终保存视图取源。layout 是 GameOnly 时按它的校验策略。
     std::optional<int> gameLibraryVersion;
     std::uint64_t documentRevision = 0;
 };

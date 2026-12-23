@@ -424,10 +424,17 @@ QJsonObject BuildChangesPayload(const TriggerDocument& before, const TriggerDocu
         {"examples_complete", changes.added + changes.removed + changes.changed == changes.examples.size()}};
 }
 
+// 函数表的启用清单有没有变：YDWE 看 config 文件的摘要；游戏自带的函数表没有 config，固定写层名。读不到时返回空。
+std::string UiConfigIdentity(const std::filesystem::path& uiRoot) {
+    if (uiRoot.empty()) return {};
+    if (Trigger::UiCatalog::IsGameRoot(uiRoot)) return std::string(Trigger::kGameUiLayer);
+    const auto sha = Sha256File(Trigger::UiCatalog::ResolveUiRoot(uiRoot) / "config");
+    return sha.Succeeded() && sha.value ? *sha.value : std::string{};
+}
+
 QJsonObject VerifyUiSourcesOnDisk(const std::filesystem::path& uiRoot, const std::string& configSha,
     const std::string& catalogSha, const std::vector<std::string>& catalogLayers) {
-    const auto config = Sha256File(Trigger::UiCatalog::ResolveUiRoot(uiRoot) / "config");
-    if (!config.Succeeded() || configSha.empty() || *config.value != configSha)
+    if (configSha.empty() || UiConfigIdentity(uiRoot) != configSha)
         return Mcp::Failure("LIVE_EDITOR_UI_SOURCE_CHANGED", "UI config 来源已变化；重新加载定义后再编辑。");
     // Load 和 LoadLayers 的 config 字节不同：只比较真实对应的 Catalog，
     // 不把用户选定的有效层强行改成磁盘默认层。
@@ -655,11 +662,7 @@ private:
             roomChanges_.clear(); givenTokens_.clear();
             InvalidateReadSnapshot();
             if (batchRemovalCache_) batchRemovalCache_->Clear();
-            configSha_.clear();
-            if (!uiRoot_.empty()) {
-                const auto sha = Sha256File(Trigger::UiCatalog::ResolveUiRoot(uiRoot_) / "config");
-                if (sha.Succeeded()) configSha_ = *sha.value;
-            }
+            configSha_ = UiConfigIdentity(uiRoot_);
         }
     }
 
@@ -2554,6 +2557,11 @@ private:
             const auto shadow = arguments.value("rebuild_terrain_shadow");
             if ((!shadow.isUndefined() && !shadow.isBool()) || (validation && shadow.toBool(false)))
                 return Mcp::Failure("LIVE_EDITOR_SAVE_ARGUMENT", "rebuild_terrain_shadow 须为布尔值，且仅支持正常地图保存。");
+            const auto stock = arguments.value("accept_stock_functions");
+            if (!stock.isUndefined() && !stock.isBool())
+                return Mcp::Failure("LIVE_EDITOR_SAVE_ARGUMENT", "accept_stock_functions 须为布尔值。");
+            // 只对这一次保存有效；作者自己在界面上同意过的照旧有效。
+            QScopedValueRollback stockFunctions(project_.StockFunctionsAccepted(), project_.StockFunctionsAccepted() || stock.toBool(false));
             const bool succeeded = validation ? validationSave_(path)
                 : save_(path, inPlace, keepMinimap.toBool(false), shadow.toBool(false));
             if (!succeeded) {
@@ -2566,8 +2574,14 @@ private:
                         model->index(row, 2).data().toString().toStdString(), model->index(row, 3).data().toString().left(4096).toStdString(), std::nullopt});
                 }
                 // 只差作者同意：说清下一步，免得助手原样重试。
-                if (std::any_of(rejected.diagnostics.begin(), rejected.diagnostics.end(), [](const auto& diagnostic) {
-                        return (diagnostic.code + diagnostic.message).find("RUNTIME_CONSENT_REQUIRED") != std::string::npos; }))
+                const auto refusedFor = [&](std::string_view code) {
+                    return std::any_of(rejected.diagnostics.begin(), rejected.diagnostics.end(), [&](const auto& diagnostic) {
+                        return (diagnostic.code + diagnostic.message).find(code) != std::string::npos; });
+                };
+                if (refusedFor("SCRIPT_STOCK_FUNCTIONS_CONFIRM_REQUIRED"))
+                    rejected.diagnostics.push_back({DiagnosticSeverity::Error, "MCP", "SCRIPT_STOCK_FUNCTIONS_NEXT_STEP",
+                        "先把上面说的变化告诉作者。作者同意换回暴雪原版，就在保存时传 accept_stock_functions=true；想保留 YDWE 的写法，请作者先在设置里选择 YDWE 目录。", std::nullopt});
+                if (refusedFor("RUNTIME_CONSENT_REQUIRED"))
                     rejected.diagnostics.push_back({DiagnosticSeverity::Error, "MCP", "RUNTIME_CONSENT_NEXT_STEP",
                         "先问作者是否同意把运行库放进这张地图。同意后用 map_runtime_query 读出当前修订和可用的包，用 map_runtime_set 批准，再保存；没有批准之前重试保存不会成功。", std::nullopt});
                 return Mcp::Failure(rejected);
@@ -3679,9 +3693,11 @@ private:
         save.insert("runtime_purpose", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"normal", "internal_validation"}}, {"default", "normal"}});
         save.insert("keep_original_minimap", QJsonObject{{"type", "boolean"}, {"default", false}});
         save.insert("rebuild_terrain_shadow", QJsonObject{{"type", "boolean"}, {"default", false}});
+        save.insert("accept_stock_functions", QJsonObject{{"type", "boolean"}, {"default", false}});
         save.insert("lua_delete_sha256", QJsonObject{{"type", "string"}, {"pattern", "^[0-9a-f]{64}$"}});
         AddTool("editor_save_map", "通过原编辑器地图保存服务写回或另存；只因小地图无法生成而失败（MINIMAP_RISK_SAVE_AVAILABLE）时，"
             "作者同意后可传 keep_original_minimap=true 保留原小地图继续保存；rebuild_terrain_shadow=true 通过同一保存链重算阴影。"
+            "没有 YDWE 时要把脚本里 YDWE 的写法换回暴雪原版（SCRIPT_STOCK_FUNCTIONS_CONFIRM_REQUIRED），作者同意后传 accept_stock_functions=true。"
             "源图是带官方签名的原版地图时，保存结果不带签名，warnings 里有 MAP_SAVE_STRONG_SIGNATURE_DROPPED", Mcp::ToolPermission::Save,
             Schema(save, {"project_identity", "expected_revision"}), [this](const QJsonObject& arguments) { return Save(arguments); });
         auto catalog = IdentityProperties();

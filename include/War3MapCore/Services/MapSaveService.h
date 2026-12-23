@@ -125,6 +125,10 @@ struct MapSaveTask {
     bool preserveUnaffectedScript = false;
     // 判定“改动不影响脚本”的对照构建与本次构建同时进行；关掉时先后进行，结果相同（对照测试用）。
     bool concurrentSourceCheck = true;
+    // 没有 YDWE、原脚本里却有 YDWE 换上的写法时，要作者同意才写新脚本（Script/StockScriptNotes.h）；测试副本不问。
+    bool acceptStockFunctions = false;
+    // 这次因为还没有得到同意而没有保存时，是要问作者的那段话。
+    std::string stockFunctionsQuestion;
     std::vector<MapRuntimePackageSource> runtimePackageSources;
     std::vector<Diagnostic> runtimeCatalogDiagnostics;
     // 可信宿主从本工程的明确批准事务冻结；地图自带设置不能为自己授予启用资格。

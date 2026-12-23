@@ -29,6 +29,7 @@
 #include "War3MapCore/Trigger/TriggerGraphEditing.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 #include "War3MapCore/Workspace.h"
+#include "../support/OwnGameFolder.h"
 
 #include <QApplication>
 #include <QAction>
@@ -65,6 +66,7 @@
 #include <QTabBar>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextBrowser>
 #include <QTextCursor>
 #include <QTimer>
 #include <QTreeView>
@@ -401,6 +403,7 @@ private slots:
     void CommentEntriesAndConditionNode();
     void UneditedTriggerCommentPreservesOriginalNewlines();
     void FunctionPickerShowsCategoryPrefixes();
+    void FunctionPickerNamesTheGameAsSource();
     void DynamicReferencesAndCurrentStringOverlayPreserveRawValues();
     void ReferenceTokensMeasureExactlyWhatTheyPaint();
     void SharedMapStringsUseOneUndoAndPreserveOriginalBody();
@@ -2977,6 +2980,27 @@ void TriggerModuleTests::FunctionPickerShowsCategoryPrefixes() {
     }
     QSettings().remove(QStringLiteral("triggers/functionPicker"));
     QCoreApplication::setOrganizationName(organization);
+}
+
+// 函数表取自游戏目录时，来源写“游戏自带”，不写一个磁盘上并不存在的路径。
+void TriggerModuleTests::FunctionPickerNamesTheGameAsSource() {
+    QTemporaryDir root; QVERIFY(root.isValid());
+    const auto game = OwnGameFolder::WriteGame(std::filesystem::path(root.filePath("game").toStdWString()));
+    const auto catalog = Trigger::UiCatalog::Load(game); QVERIFY(catalog.Succeeded() && catalog.value);
+    UiDefinitionPickerDialog picker(*catalog.value, Trigger::UiDefinitionKind::Action, {});
+    auto* list = picker.findChild<QTreeView*>("definitionList");
+    auto* search = picker.findChild<QLineEdit*>("dialogSearch");
+    QVERIFY(list && search);
+    search->setText(QStringLiteral("SetMapName"));
+    QCOMPARE(list->model()->rowCount(), 1);
+    QVERIFY(list->model()->index(0, 0).data(Qt::ToolTipRole).toString().contains(QStringLiteral("游戏自带")));
+    QVERIFY(picker.SelectedDefinition());
+    QString details;
+    for (const auto* text : picker.findChildren<QTextBrowser*>()) details += text->toPlainText();
+    QVERIFY2(details.contains(QStringLiteral("游戏自带 · TriggerData.txt")), qPrintable(details));
+    QVERIFY2(!details.contains(QString::fromStdWString(game.wstring())), qPrintable(details));
+    search->setText(QStringLiteral("游戏自带"));
+    QVERIFY(list->model()->rowCount() >= 2);
 }
 
 int main(int argc, char** argv) {

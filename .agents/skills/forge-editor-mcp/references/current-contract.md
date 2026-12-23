@@ -22,7 +22,7 @@
 
 这些是示例位置，不是本机已存在路径；使用客户端对应的配置语法。`--workspace` 指向受支持的展开工程，不能仅把 .w3x 当成这个目录；独立归档工具另有明确的路径/来源 SHA 参数。`--ui-data` 必须绑定真实有效 UI 来源，不能凭安装名推断。
 
-工具根/游戏根由可信宿主的 `FORGE_MCP_YDWE_ROOT`、`FORGE_MCP_WAR3_ROOT` 配置提供；并非每个请求可任意选择编译器。完整 Lua 使用宿主绑定的 `--lua-map-target` 档案，实际存在时按当前 schema 选择 `configured_lua`，不是给任意经典/MemHack 地图强制改输出语言。
+工具根/游戏根由可信宿主的 `FORGE_MCP_YDWE_ROOT`、`FORGE_MCP_WAR3_ROOT` 配置提供；没有设置前者时用游戏目录自带的函数表，只能保存没有用到 YDWE / KKWE 函数的地图；并非每个请求可任意选择编译器。完整 Lua 使用宿主绑定的 `--lua-map-target` 档案，实际存在时按当前 schema 选择 `configured_lua`，不是给任意经典/MemHack 地图强制改输出语言。
 
 初始化按当前实现协商协议版本；工具的 `listChanged` 取决于宿主是否安装通知通道，资源列表不推送变化。GUI 的 JSON-only HTTP 没有通知流，修改权限后重新查询工具目录。没有开放 prompts；Skill 通过 resources 或随包文件发现。工具失败或空工作区不能因为 initialize 成功而当作已加载地图。
 
@@ -76,7 +76,7 @@ C2使用相同查询定位；旋转传数值 `facing_radians`，复制传同类1
 
 - `editor_state` 返回当前 GUI 地图会话身份、文档 generation 和编辑 revision，各编号空间分开。GUI 结果另带 `binding_token`，可代替 `project_identity`、`expected_revision` 和触发器批次的 `expected`；修改成功后返回新令牌，过期令牌按修订冲突拒绝。
 - `editor_query_trigger_graph` 和 `editor_edit_trigger_graph` 复用 Core 图 DTO/类型/guard；写操作核验实际 schema 的身份字段，整批事务进入 GUI 的一个撤销命令。它们不操作独立 stdio 的另一份地图状态。
-- `editor_save_map` 经 GUI 原保存服务写回或另存；写回仍自动备份。能力、路径和身份以当次 schema 为准。只因小地图无法按当前内容生成而失败时返回 `MINIMAP_RISK_SAVE_AVAILABLE`；先告诉作者，作者同意后再传 `keep_original_minimap: true` 保留原小地图继续保存，不要自行默认打开。成功回执的 `warnings` 带回编辑器的不拦截提醒和插件报的警告（后者带 `plugin`，诊断来源为 `plugin:<id>/…`）；两类各最多 32 条、编辑器的在前，超出的条数在 `warnings_omitted`。
+- `editor_save_map` 经 GUI 原保存服务写回或另存；写回仍自动备份。能力、路径和身份以当次 schema 为准。只因小地图无法按当前内容生成而失败时返回 `MINIMAP_RISK_SAVE_AVAILABLE`；先告诉作者，作者同意后再传 `keep_original_minimap: true` 保留原小地图继续保存，不要自行默认打开。没有设置 YDWE、地图脚本里却有 YDWE 换上的写法时返回 `SCRIPT_STOCK_FUNCTIONS_CONFIRM_REQUIRED` 并写明换回暴雪原版后的变化；先告诉作者，作者同意后再传 `accept_stock_functions: true`（独立的 `save_map_edit_candidate` 也有同名参数）。成功回执的 `warnings` 带回编辑器的不拦截提醒和插件报的警告（后者带 `plugin`，诊断来源为 `plugin:<id>/…`）；两类各最多 32 条、编辑器的在前，超出的条数在 `warnings_omitted`。
 - 主窗口设置控制查询/编辑/保存/外部操作及逐工具开关。列工具和执行均检查权限；旧客户端缓存的工具名不能绕过关闭。JSON-only HTTP 不提供 listChanged 通知流，修改设置后重新拉列表。
 - 没有开放的文件/命令执行能力不得用额外 shell 或直接改归档绕开。自然语言 T 仍是默认逻辑形式。
 

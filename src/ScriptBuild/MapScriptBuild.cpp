@@ -16,6 +16,7 @@
 #include "War3MapCore/Script/LuaTemplateSandbox.h"
 #include "War3MapCore/Script/ScriptQueries.h"
 #include "War3MapCore/Script/ScriptFrameworkInputs.h"
+#include "War3MapCore/Script/StockScriptNotes.h"
 #include "War3MapCore/Script/TriggerStorageCapabilities.h"
 #include "War3MapCore/Script/ClassicLuaEntryPipeline.h"
 
@@ -29,6 +30,53 @@
 
 namespace War3Map::Script {
 namespace {
+
+// 检查没通过、出错的那一行是插件写进脚本的：写明是哪个插件，不让作者到自己的触发器里找。
+// 同样的一行别处也有时分不清是谁的，不标。
+void NamePluginOfFailedLines(std::vector<Diagnostic>& diagnostics, const MapScriptResult& generated,
+    std::span<const ScriptSectionUse> sections) {
+    constexpr std::string_view kQuoted = "\n原文：";
+    struct Line { std::size_t everywhere = 0, inSections = 0; std::string pluginId; bool shared = false; };
+    std::map<std::string, Line, std::less<>> lines;
+    const auto trimmed = [](std::string_view text) {
+        const auto first = text.find_first_not_of(" \t\r");
+        return first == std::string_view::npos ? std::string_view{} : text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
+    };
+    const auto quoted = [&](const Diagnostic& diagnostic) {
+        const auto at = diagnostic.severity == DiagnosticSeverity::Error ? diagnostic.message.rfind(kQuoted) : std::string::npos;
+        return at == std::string::npos ? std::string_view{} : trimmed(std::string_view(diagnostic.message).substr(at + kQuoted.size()));
+    };
+    for (const auto& diagnostic : diagnostics)
+        if (const auto line = quoted(diagnostic); !line.empty()) lines.try_emplace(std::string(line));
+    if (lines.empty()) return;
+    const auto count = [&](std::string_view text, const auto& found) {
+        for (std::size_t at = 0; at < text.size();) {
+            const auto end = std::min(text.find('\n', at), text.size());
+            if (const auto line = lines.find(trimmed(text.substr(at, end - at))); line != lines.end()) found(line->second);
+            at = end + 1;
+        }
+    };
+    const auto countSection = [&](const std::string& pluginId, const ScriptAnchorTexts& anchors) {
+        for (const auto& text : anchors)
+            count(text, [&](Line& line) {
+                ++line.inSections;
+                line.shared = line.shared || (!line.pluginId.empty() && line.pluginId != pluginId);
+                line.pluginId = pluginId;
+            });
+    };
+    count(generated.text, [](Line& line) { ++line.everywhere; });
+    for (const auto& section : generated.sections) countSection(section.pluginId, section.anchors);
+    for (const auto& section : sections)
+        if (section.cachedAnchors) countSection(section.pluginId, *section.cachedAnchors);
+    for (auto& diagnostic : diagnostics) {
+        const auto found = lines.find(quoted(diagnostic));
+        if (found == lines.end()) continue;
+        const auto& line = found->second;
+        if (line.inSections == 0 || line.shared || line.inSections != line.everywhere) continue;
+        diagnostic.message.insert(diagnostic.message.rfind(kQuoted), "（这一行是" + Plugins::PluginMention(line.pluginId) + "写进脚本的）");
+        Plugins::AttributeToPlugin(diagnostic, line.pluginId);
+    }
+}
 
 // 可选成员：缺失按“地图没有这类对象”处理；存在但解析失败时报错（生成的脚本会缺内容）。
 bool SameMember(std::string_view left, std::string_view right) {
@@ -208,6 +256,8 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
             return result;
         }
     }
+    if (request.compile && !luaMode && options.layout->kind == ScriptToolchainLayoutKind::GameOnly)
+        options.basePolicy = DefaultScriptBasePolicy(*options.layout);
     const auto& archive = *request.archive;
     if (request.finalSaveMembers && (!request.editedMapMembers.empty() || !request.removedMapMembers.empty())) {
         diagnostics.push_back({DiagnosticSeverity::Error, "Script.Build", "MAP_EDIT_CONFLICT",
@@ -400,6 +450,10 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
                 usable = false;
             }
             lines += ScriptAnchorLineCount(section.anchors);
+            for (const auto& text : section.anchors)
+                if (const auto command = PreprocessorCommandIn(text))
+                    invalid(Plugins::PluginMention(pluginId) + "的脚本段缓存里，段“" + section.id + "”有预处理命令“" + *command
+                        + "”，不能插回，已拒绝。");
             for (const auto& [name, digest] : section.inputs) {
                 if (name == kTerrainGroundInput) {
                     needsTerrainGround = true;
@@ -699,7 +753,7 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
         options.toolRoot, options.uiRoot.empty() ? options.toolRoot : options.uiRoot, archive.SourcePath().parent_path());
     if (!request.compile || !result.generated.Succeeded()) return result;
 
-    if (options.jassDirs.empty() && !options.frameworkInputs) {
+    if (options.jassDirs.empty() && !options.frameworkInputs && !request.catalog->FromGame()) {
         const auto uiRoot = Trigger::UiCatalog::ResolveUiRoot(options.uiRoot.empty() ? options.toolRoot : options.uiRoot);
         for (const auto& layer : request.layers) {
             const auto directory = uiRoot / std::filesystem::path(std::u8string(layer.begin(), layer.end())) / "jass";
@@ -712,6 +766,10 @@ MapScriptBuildResult BuildMapScript(const MapScriptBuildRequest& request) {
     templates.wholeChunk = MakeLuaWholeChunk(templates, {options.toolRoot, &archive, edits, removals, request.documentRevision,
         options.onStage ? std::function<void()>([&] { options.onStage("lua-template"); }) : std::function<void()>{}}, result.slkSources);
     result.pipeline = CompileMapScript(result.generated.text, options, templates);
+    if (!result.pipeline->Succeeded() && !inputs.sections.empty())
+        NamePluginOfFailedLines(result.pipeline->diagnostics, result.generated, inputs.sections);
+    if (request.catalog->FromGame() && result.pipeline->Succeeded())
+        if (auto note = StockLeakNote(result.pipeline->script)) diagnostics.push_back(std::move(*note));
     if (std::any_of(result.pipeline->diagnostics.begin(), result.pipeline->diagnostics.end(), [](const Diagnostic& diagnostic) {
             return diagnostic.code == "TEMPLATE_SLK_SKIPPED";
         })) {

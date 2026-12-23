@@ -430,7 +430,7 @@ MapScriptResult GenerateMapScript(const MapScriptInputs& inputs) {
             runOnInit.push_back(trigger);
         }
     }
-    if (!emitter.UsesStorage() && !detail::MentionsStorage(document)) {
+    if (!inputs.catalog->FromGame() && !emitter.UsesStorage() && !detail::MentionsStorage(document)) {
         constexpr std::string_view switchText = "#define DISABLE_SAVE_LOAD_SYSTEM\n";
         out.Insert(storageSwitch, switchText);
         for (auto& span : result.authorCode) {

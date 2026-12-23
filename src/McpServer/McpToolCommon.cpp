@@ -179,6 +179,16 @@ Result<std::filesystem::path> HostConfiguredSaveRoot(const char* name) {
     return Result<std::filesystem::path>::Success(path);
 }
 
+Result<std::filesystem::path> HostSaveToolRoot() {
+    constexpr const char* kYdwe = "FORGE_MCP_YDWE_ROOT";
+    constexpr const char* kGame = "FORGE_MCP_WAR3_ROOT";
+    if (!qEnvironmentVariableIsEmpty(kYdwe)) return HostConfiguredSaveRoot(kYdwe);
+    // 没有 YDWE 时用游戏目录：函数表和基础脚本都取自游戏自己。
+    if (!qEnvironmentVariableIsEmpty(kGame)) return HostConfiguredSaveRoot(kGame);
+    return Result<std::filesystem::path>::Failure("MCP", "MCP_SAVE_HOST_CONFIG_MISSING",
+        std::string("可信宿主必须设置绝对目录环境变量 ") + kGame + "（游戏目录）；地图用到 YDWE 的函数时还要设置 " + kYdwe + "。");
+}
+
 Result<Trigger::UiDefinitionKind> ParseRootKind(const QJsonObject& object) {
     const QString kind = object.value("kind").toString().toLower();
     if (kind == "event") {

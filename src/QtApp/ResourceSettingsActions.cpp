@@ -104,16 +104,24 @@ void MainWindow::LoadUiDataRootFromSettings() {
     }
     const std::filesystem::path root = NormalizeUiDataRoot(
         std::filesystem::path(saved.toStdWString()));
+    if (War3Map::Trigger::UiCatalog::IsGameRoot(root)) {
+        // 填的是游戏目录：等于没有 YDWE，函数表用游戏自带的。设置清掉，F9 测试等直接读它的地方也就不会去游戏目录里找 YDWE。
+        settings.setValue(QStringLiteral("ui/dataRoot"), QString());
+        return;
+    }
     if (!HasUiCatalogConfig(root)) {
+        project_->unavailableUiDataRoot_ = root;
         AddDiagnostic(
             tr("警告"),
             tr("UI"),
             tr("UI_ROOT_SETTING_INVALID"),
-            tr("已保存的 UI 数据根当前不可用；项目层仍可正常载入：%1")
+            tr("设置里的 YDWE / KKWE 目录现在读不到函数表（找不到 ui\\config 或 share\\mpq\\config）：%1。"
+               "请在“设置 → YDWE / 触发器定义目录…”中重新选择；没用到 YDWE / KKWE 的地图，也可以在那里选游戏目录，改用游戏自带的函数表。")
                 .arg(QString::fromStdWString(root.wstring())));
         return;
     }
     project_->uiDataRoot_ = root;
+    project_->unavailableUiDataRoot_.clear();
 }
 
 bool MainWindow::UseUiDataRoot(const std::filesystem::path& path) {
@@ -121,6 +129,7 @@ bool MainWindow::UseUiDataRoot(const std::filesystem::path& path) {
     const std::filesystem::path root = NormalizeUiDataRoot(path);
     if (!HasUiCatalogConfig(root)) return false;
     project_->uiDataRoot_ = root;
+    project_->unavailableUiDataRoot_.clear();
     return true;
 }
 
@@ -170,6 +179,12 @@ bool MainWindow::ApplyGameRoot(const std::filesystem::path& war3Root, bool annou
         }
         return false;
     }
+    // 函数表取自旧游戏目录时要跟着换：函数表和基础脚本不能来自两个游戏目录。重新载入会放弃没保存的触发器修改，先问。
+    const bool followsGame = War3Map::Trigger::UiCatalog::IsGameRoot(project_->activeUiDataRoot_)
+        && project_->activeUiDataRoot_ != war3Root;
+    if (announce && followsGame && !project_->projectRoot_.empty() && !MayCloseMap(tr("更换游戏目录"))) {
+        return false;
+    }
     if (project_->iconProvider_ == nullptr) {
         project_->iconProvider_ = std::make_unique<War3Map::QtApp::IconProvider>();
     }
@@ -181,6 +196,9 @@ bool MainWindow::ApplyGameRoot(const std::filesystem::path& war3Root, bool annou
         return false;
     }
     project_->war3GameRoot_ = war3Root;
+    if (followsGame) {
+        project_->activeUiDataRoot_ = project_->GameUiRoot();
+    }
     {
         War3Map::QtCommon::DiagnosticTimingScope timing("game-root-strings-and-catalog");
         RefreshWorldEditStringsAfterGameRoot();
@@ -212,8 +230,12 @@ bool MainWindow::ApplyGameRoot(const std::filesystem::path& war3Root, bool annou
         statusBar()->showMessage(
             tr("已启用真实图标资源：%1")
                 .arg(QString::fromStdWString(war3Root.wstring())), 8000);
-        // 重载触发器以刷新图标。
-        if (!project_->projectRoot_.empty() && project_->triggerDocument_ != nullptr) {
+        // 重载触发器以刷新图标；函数表要跟着游戏目录换、或者刚才还没有函数表时，整个重新载入。
+        const bool waitingForTable = project_->triggerDocument_ == nullptr && !project_->GameUiRoot().empty();
+        if (!project_->projectRoot_.empty() && (followsGame || waitingForTable)) {
+            project_->LoadTriggers();
+            UpdateExportAvailability();
+        } else if (!project_->projectRoot_.empty() && project_->triggerDocument_ != nullptr) {
             triggersModule_->RefreshEditor();
         }
     }
@@ -245,6 +267,7 @@ bool MainWindow::ApplyExtraIconDir(const std::filesystem::path& selected,
         const std::filesystem::path candidate = NormalizeUiDataRoot(selected);
         if (HasUiCatalogConfig(candidate) && War3Map::Trigger::UiCatalog::Load(candidate).Succeeded()) {
             project_->uiDataRoot_ = candidate;
+            project_->unavailableUiDataRoot_.clear();
             adoptedUiRoot = true;
             if (persistSettings) {
                 QSettings settings;
@@ -326,7 +349,17 @@ void MainWindow::SelectUiDataRoot() {
     }
     const std::filesystem::path externalRoot = NormalizeUiDataRoot(
         std::filesystem::path(selected.toStdWString()));
-    if (!HasUiCatalogConfig(externalRoot)) {
+    // 选游戏目录就是不用 YDWE：函数表改用游戏自带的，设置里不留 YDWE 目录。
+    const bool useGame = War3Map::Trigger::UiCatalog::IsGameRoot(externalRoot);
+    if (useGame) {
+        std::error_code error;
+        if (project_->war3GameRoot_.empty()
+            || !std::filesystem::equivalent(externalRoot, project_->war3GameRoot_, error) || error) {
+            QMessageBox::information(this, tr("YDWE / 触发器定义目录"),
+                tr("所选的是游戏目录。要用游戏自带的函数表，请先在“设置 → Warcraft III 安装目录…”中把游戏目录设成它，再在这里选一次。"));
+            return;
+        }
+    } else if (!HasUiCatalogConfig(externalRoot)) {
         AddDiagnostic(
             tr("错误"), tr("UI"), tr("UI_NO_CONFIG"),
             tr("所选目录不包含 ui/config、share/mpq/config 或 config，已拒绝切换：%1")
@@ -388,21 +421,23 @@ void MainWindow::SelectUiDataRoot() {
     }
 
     // 只记录并直接使用用户选定的外部根；绝不复制或覆盖其中文件。
-    project_->uiDataRoot_ = externalRoot;
+    project_->uiDataRoot_ = useGame ? std::filesystem::path{} : externalRoot;
+    project_->unavailableUiDataRoot_.clear();
     project_->activeUiDataRoot_ = externalRoot;
     QSettings settings;
     settings.setValue(
         QStringLiteral("ui/dataRoot"),
-        QString::fromStdWString(externalRoot.wstring()));
+        QString::fromStdWString(project_->uiDataRoot_.wstring()));
     AddDiagnostic(
         tr("信息"), tr("UI"), tr("UI_ROOT_SET"),
-        tr("已切换到外部 UI 数据根（仅读）：%1")
-            .arg(QString::fromStdWString(externalRoot.wstring())));
+        useGame ? tr("已改用游戏自带的函数表：%1").arg(QString::fromStdWString(externalRoot.wstring()))
+                : tr("已切换到外部 UI 数据根（仅读）：%1")
+                      .arg(QString::fromStdWString(externalRoot.wstring())));
     if (!project_->projectRoot_.empty()) {
         project_->LoadTriggers();
         UpdateExportAvailability();
         ActivateModule("triggers");
     } else {
-        statusBar()->showMessage(tr("已保存外部 UI 数据根。"), 8000);
+        statusBar()->showMessage(useGame ? tr("已改用游戏自带的函数表。") : tr("已保存外部 UI 数据根。"), 8000);
     }
 }

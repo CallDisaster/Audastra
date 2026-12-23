@@ -446,7 +446,7 @@ return {
 }
 ```
 
-- 声明的全局变量和函数名以 `<插件 id>_` 开头（不分大小写）；不能写 `globals`、`endglobals`、`native`、`type` 和 `//!` 开头的命令。
+- 声明的全局变量和函数名以 `<插件 id>_` 开头（不分大小写）；不能写 `globals`、`endglobals`、`native`、`type`，也不能写预处理命令（`#` 开头的行和 `//!`）。
 - 每行不带换行，最长 4096 字节；一段合计不超过 256 KiB。文字用 `audastra.format.jassString` 写成 JASS 字符串，数用 `audastra.format.fixed`。
 - 只能写 JASS。Lua 地图里这一段有内容时保存会被拒绝。
 - 同样的输入必须写出同样的内容：编辑器每次在两个新建的 Lua 状态里各跑一遍，结果不同就拒绝保存。不要按 `pairs` 的顺序写，也不要写时间。

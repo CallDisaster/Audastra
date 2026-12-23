@@ -13,7 +13,7 @@ namespace War3Map::QtProject {
 
 std::filesystem::path EditorProject::UiToolRoot() const {
     // 触发器实际使用的数据根优先；尚未载入触发器时用持久化的 UI 根，最后用额外图标目录（通常就是 YDWE 根）。
-    if (auto root = ResolveUiDataRoot(); !root.empty()) return root;
+    if (auto root = ResolveUiDataRoot(); !root.empty() && !Trigger::UiCatalog::IsGameRoot(root)) return root;
     if (!uiDataRoot_.empty()) return uiDataRoot_;
     return extraIconDir_;
 }

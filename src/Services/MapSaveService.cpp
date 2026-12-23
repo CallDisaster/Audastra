@@ -12,6 +12,7 @@
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/ObjectImport.h"
 #include "War3MapCore/Script/ScriptSaveBundle.h"
+#include "War3MapCore/Script/StockScriptNotes.h"
 #include "War3MapCore/Services/ScriptSectionCacheSave.h"
 #include "War3MapCore/Services/ScriptBuildEvidence.h"
 #include "LuaMapSaveTarget.h"
@@ -373,9 +374,19 @@ void RebuildScript(MapSaveTask& task, const MapSaveService::Progress& progress) 
             task.script.reset();
             return;
         }
-        if (const auto source = task.archive->ReadMember(frozen.scriptMember); source.Succeeded() && source.value)
+        if (const auto source = task.archive->ReadMember(frozen.scriptMember); source.Succeeded() && source.value) {
             ScriptPreservation::ReportSignatureChanges(*source.value, prepared.value->members.front().data, false,
                 task.diagnostics);
+            // 以前用 YDWE 存过的地图，这次要把那些写法换回暴雪原版：游戏里会有变化，先问过作者。
+            if (request.catalog->FromGame() && !task.testCopyOnly && !task.acceptStockFunctions) {
+                const std::string_view text(reinterpret_cast<const char*>(source.value->data()), source.value->size());
+                if (auto question = Script::StockReplacementQuestion(text)) {
+                    Error(task, "SCRIPT_STOCK_FUNCTIONS_CONFIRM_REQUIRED", *question + "这要先得到作者同意，所以这次没有保存。", "构建");
+                    task.stockFunctionsQuestion = std::move(*question);
+                    return;
+                }
+            }
+        }
     }
     sourceBuild.Discard(); // 下面要改待写成员，对照构建不能还在读
     // 要写新脚本了：不在的插件又没有缓存，新脚本会丢掉它的段，拒绝保存。

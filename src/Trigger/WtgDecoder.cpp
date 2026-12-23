@@ -187,6 +187,7 @@ private:
         result.id = MakeSourceId(0x13, start);
         currentTriggerId_ = result.id;
         result.name = reader_.ReadCString("trigger name");
+        currentTriggerName_ = result.name.text;
         result.description = reader_.ReadCString("trigger description");
         if (version_ >= 7) result.type = reader_.ReadI32("trigger type");
         if (Extended()) currentItem_->storedId = reader_.ReadI32("trigger id");
@@ -232,7 +233,7 @@ private:
         const UiDefinition* definition = catalog_.Find(node.type, node.name.text);
         if (definition == nullptr) {
             throw MissingUiDefinitionError(
-                start, reader_.Offset(), node.type, node.name.text);
+                start, reader_.Offset(), node.type, node.name.text, currentTriggerName_);
         }
         node.uiSource = definition->Active().source;
         node.uiLayer = definition->Active().layer;
@@ -293,6 +294,7 @@ private:
     const std::vector<RawText>* slots_ = nullptr;
     TriggerDocument document_;
     StableId currentTriggerId_ = 0;
+    std::string currentTriggerName_;
     const WtgSourceLimits* limits_ = nullptr;
     WtgSourceSnapshot source_;
     WtgSourceItem* currentItem_ = nullptr;

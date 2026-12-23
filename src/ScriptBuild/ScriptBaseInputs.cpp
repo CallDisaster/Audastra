@@ -70,7 +70,7 @@ bool ReadMap(const ScriptBaseInputsRequest& request, std::string_view name, Scri
     }
     absent = !replacement && !source;
     if (absent) {
-        if (request.archive && request.archive->HasOpaqueMembers()) {
+        if (request.archive && request.archive->HasOpaqueMembers() && !request.archive->OpenedDirectoryLacks(name)) {
             Reject(diagnostics, "SCRIPT_BASE_MAP_UNRESOLVED", std::string(name) + " 可能位于匿名成员，不能据命名清单回退基础库");
             return false;
         }
@@ -128,9 +128,12 @@ bool Pick(const ScriptBaseInputsRequest& request, std::string_view name, const s
 
 } // namespace
 
-Result<ScriptBaseInputs> CaptureScriptBaseInputs(const ScriptBaseInputsRequest& request) {
+Result<ScriptBaseInputs> CaptureScriptBaseInputs(const ScriptBaseInputsRequest& requested) {
     Result<ScriptBaseInputs> result;
+    auto request = requested;
     const bool mapGameOnly = request.policy == ScriptBasePolicy::MapGameOnly;
+    if (mapGameOnly && !request.gameLibraryVersion && request.layout && request.layout->kind == ScriptToolchainLayoutKind::GameOnly)
+        request.gameLibraryVersion = request.layout->allowReturnBug ? 20 : 24;
     if ((!mapGameOnly && !request.layout) || (request.policy != ScriptBasePolicy::BoundLayout &&
         request.policy != ScriptBasePolicy::MapGameThenLayout && !mapGameOnly)) {
         Reject(result.diagnostics, "SCRIPT_BASE_REQUEST_INVALID", "基础库捕获需要绑定的工具链与有效来源策略");
@@ -177,6 +180,8 @@ Result<ScriptBaseInputs> CaptureScriptBaseInputs(const ScriptBaseInputsRequest& 
 }
 
 Status VerifyScriptBaseInputs(const ScriptBaseInputs& inputs, const ScriptToolchainLayout& layout, ScriptBasePolicy policy) {
+    if (policy == ScriptBasePolicy::MapGameOnly && layout.kind == ScriptToolchainLayoutKind::GameOnly
+        && inputs.allowReturnBug == layout.allowReturnBug) return VerifyScriptBaseInputs(inputs, policy);
     Status result;
     bool valid = (policy == ScriptBasePolicy::BoundLayout || policy == ScriptBasePolicy::MapGameThenLayout) &&
         inputs.policy == policy && inputs.allowReturnBug == layout.allowReturnBug;

@@ -422,6 +422,9 @@ int RunMapEditSave(int argc, wchar_t** argv) {
         } else if (flag == L"--in-process-only") {
             if (request.inProcessOnly) return Invalid("--in-process-only cannot be repeated");
             request.inProcessOnly = true; ++index;
+        } else if (flag == L"--accept-stock-functions") {
+            if (request.acceptStockFunctions) return Invalid("--accept-stock-functions cannot be repeated");
+            request.acceptStockFunctions = true; ++index;
         } else if (flag == L"--trigger-code-edit-file") {
             if (index + 1 >= argc || request.triggerCodeIdentity) return Invalid("代码身份编辑需要唯一JSON文件参数。");
             const auto bytes = IO::ReadFileBytes(argv[index + 1], 65536);

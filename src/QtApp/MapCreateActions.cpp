@@ -21,11 +21,20 @@
 
 using namespace AppDetail;
 
+namespace {
+
+// 新地图的函数表和脚本用哪个目录：有 YDWE 用 YDWE，没有就用游戏自带的。
+std::filesystem::path CreationToolRoot(const War3Map::QtProject::EditorProject& project) {
+    const auto root = project.ResolveUiDataRoot();
+    return root.empty() ? project.UiToolRoot() : root;
+}
+
+} // namespace
+
 void MainWindow::CreateNewMap() {
     if (project_->savingMap_) return;
-    const auto toolRoot = project_->UiToolRoot();
-    if (toolRoot.empty() || project_->war3GameRoot_.empty()) {
-        QMessageBox::information(this, tr("新建地图"), tr("请先在资源设置中选择 YDWE 与 Warcraft III 目录。"));
+    if (CreationToolRoot(*project_).empty() || project_->war3GameRoot_.empty()) {
+        QMessageBox::information(this, tr("新建地图"), tr("请先在“设置 → Warcraft III 安装目录…”中选择游戏目录。"));
         return;
     }
     QDialog dialog(this);
@@ -79,8 +88,8 @@ void MainWindow::CreateNewMap() {
 // 与普通新建地图走同一服务与保存检查。
 void MainWindow::CreateLuaTutorialMap() {
     if (project_->savingMap_) return;
-    if (project_->UiToolRoot().empty() || project_->war3GameRoot_.empty()) {
-        QMessageBox::information(this, tr("新建 Lua 教程地图"), tr("请先在资源设置中选择 YDWE 与 Warcraft III 目录。"));
+    if (CreationToolRoot(*project_).empty() || project_->war3GameRoot_.empty()) {
+        QMessageBox::information(this, tr("新建 Lua 教程地图"), tr("请先在“设置 → Warcraft III 安装目录…”中选择游戏目录。"));
         return;
     }
     War3Map::Services::MapCreateOptions options;
@@ -116,7 +125,7 @@ void MainWindow::RunMapCreate(War3Map::Services::MapCreateOptions options, const
     request.target = std::filesystem::path(output.toStdWString());
     request.workspace = std::filesystem::temp_directory_path() /
         (L"War3MapEditor-create-" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdWString());
-    request.toolRoot = project_->UiToolRoot();
+    request.toolRoot = CreationToolRoot(*project_);
     request.gameRoot = project_->war3GameRoot_;
     War3Map::Result<War3Map::Services::MapCreateReceipt> result;
     QProgressDialog progress(tr("正在生成地图并检查脚本…"), {}, 0, 0, this);

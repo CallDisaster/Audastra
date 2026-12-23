@@ -46,6 +46,7 @@
 #include "War3MapCore/Plugins/PluginDescription.h"
 #include "EditorPluginReliability.h"
 #include "../support/PluginPackageFixture.h"
+#include "../support/OwnGameFolder.h"
 #include "War3MapCore/Plugins/UiContributions.h"
 #include "AgentWindow.h"
 #include "AgentConversationView.h"
@@ -765,6 +766,8 @@ private slots:
     void NativeWorldAnimationProducesCompletedFrames();
     void NativeWorldPlacementBackgroundEvidence();
     void SelectingYdweAsExtraIconDirAdoptsUiRoot();
+    void GameFolderAloneOpensAndSavesTriggers();
+    void YdweScriptIsAskedAboutOnce();
 
 private:
     enum class AgentHttpProbeKind { Objects, Variables, Entities, PlacementCopy, EntityFilters, EntityPosition, Sounds, Imports };
@@ -10550,6 +10553,130 @@ void NativeWorkbenchTests::SelectingYdweAsExtraIconDirAdoptsUiRoot() {
     QVERIFY(!window.ApplyExtraIconDir(NativePath(ydweB), /*persistSettings=*/false, /*announce=*/false));
     QCOMPARE(window.project_->extraIconDir_, NativePath(ydweB));
     QCOMPARE(window.project_->uiDataRoot_, NativePath(ydweA));
+}
+
+// 只有游戏目录、没有 YDWE：函数表用游戏自带的，打开、改触发器、另存都能做。
+void NativeWorkbenchTests::GameFolderAloneOpensAndSavesTriggers() {
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const auto game = OwnGameFolder::WriteGame(NativePath(fixture.filePath("game")));
+    const auto catalog = War3Map::Trigger::UiCatalog::Load(game);
+    QVERIFY(catalog.Succeeded() && catalog.value);
+    const auto triggers = War3Map::Trigger::WtgWctCodec{}.CreateEmpty(*catalog.value);
+    QVERIFY(triggers.Succeeded() && triggers.value);
+    const auto pair = War3Map::Trigger::WtgWctCodec{}.Serialize(*triggers.value, *catalog.value);
+    QVERIFY(pair.Succeeded() && pair.value);
+    const auto source = NativePath(fixture.filePath("source.w3x"));
+    const auto target = NativePath(fixture.filePath("saved.w3x"));
+    QVERIFY(War3Map::WriteVerifiedArchive(source, AuxiliarySaveFixtures::SourceMembers(*pair.value)).Succeeded());
+    const auto cleanSettings = qScopeGuard([] {
+        QSettings().remove(QStringLiteral("ui/dataRoot"));
+        QSettings().remove(QStringLiteral("war3/gameRoot"));
+    });
+
+    // 设置里把游戏目录填成了 YDWE 目录：当作没有 YDWE，那一项清掉。
+    QSettings().setValue(QStringLiteral("ui/dataRoot"), QString::fromStdWString(game.wstring()));
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    window.LoadUiDataRootFromSettings();
+    QVERIFY(window.project_->uiDataRoot_.empty() && window.project_->unavailableUiDataRoot_.empty());
+    QVERIFY(QSettings().value(QStringLiteral("ui/dataRoot")).toString().isEmpty());
+    QVERIFY(window.ApplyGameRoot(game, /*announce=*/false));
+    QVERIFY(window.OpenMapArchivePath(source));
+    QVERIFY(window.project_->triggerDocument_ && window.project_->uiCatalog_ && window.project_->uiCatalog_->FromGame());
+    QVERIFY(War3Map::Trigger::TriggerDocumentEditor::AddVariable(*window.project_->triggerDocument_, "ProbeCount", "integer").Succeeded());
+    window.project_->triggerDirty_ = true;
+    const bool saved = window.SaveMapArchiveToPath(target);
+    QString problems;
+    for (int row = 0; row < window.project_->diagnosticsModel_->rowCount(); ++row)
+        problems += window.project_->diagnosticsModel_->item(row, 2)->text() + QStringLiteral(" ")
+            + window.project_->diagnosticsModel_->item(row, 3)->text() + QChar(u'\n');
+    QVERIFY2(saved, qPrintable(problems));
+    const auto written = War3Map::MapArchiveSession::Open(target);
+    QVERIFY(written.Succeeded() && written.value);
+    const auto script = written.value->ReadMember("war3map.j");
+    QVERIFY(script.Succeeded() && script.value);
+    const QByteArray text(reinterpret_cast<const char*>(script.value->data()), static_cast<qsizetype>(script.value->size()));
+    QVERIFY(text.contains("udg_ProbeCount") && !text.contains("YDTrigger") && !text.contains("#include"));
+
+    // 设置里的 YDWE 目录这次读不到：不悄悄换成游戏自带的函数表。
+    QSettings().setValue(QStringLiteral("ui/dataRoot"), fixture.filePath("gone"));
+    MainWindow other(MainWindow::StartupMode::HeadlessProbe);
+    other.LoadUiDataRootFromSettings();
+    QVERIFY(other.project_->uiDataRoot_.empty() && !other.project_->unavailableUiDataRoot_.empty());
+    QVERIFY(other.ApplyGameRoot(game, /*announce=*/false));
+    QVERIFY(other.project_->ResolveUiDataRoot().empty());
+}
+
+// 以前用 YDWE 存过的地图，没有 YDWE 时第一次保存要问：取消就什么都不写，同意后这次打开期间不再问。
+void NativeWorkbenchTests::YdweScriptIsAskedAboutOnce() {
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const auto game = OwnGameFolder::WriteGame(NativePath(fixture.filePath("game")));
+    const auto catalog = War3Map::Trigger::UiCatalog::Load(game);
+    QVERIFY(catalog.Succeeded() && catalog.value);
+    const auto triggers = War3Map::Trigger::WtgWctCodec{}.CreateEmpty(*catalog.value);
+    QVERIFY(triggers.Succeeded() && triggers.value);
+    const auto pair = War3Map::Trigger::WtgWctCodec{}.Serialize(*triggers.value, *catalog.value);
+    QVERIFY(pair.Succeeded() && pair.value);
+    auto members = AuxiliarySaveFixtures::SourceMembers(*pair.value);
+    for (auto& member : members)
+        if (member.name == "war3map.j") member.data = AuxiliarySaveFixtures::Bytes(
+            "function YDWEPolledWaitNull takes real duration returns nothing\nendfunction\n"
+            "function config takes nothing returns nothing\nendfunction\n"
+            "function main takes nothing returns nothing\n    call YDWEPolledWaitNull(2.)\nendfunction\n");
+    const auto source = NativePath(fixture.filePath("source.w3x"));
+    QVERIFY(War3Map::WriteVerifiedArchive(source, members).Succeeded());
+    const auto cleanSettings = qScopeGuard([] { QSettings().remove(QStringLiteral("war3/gameRoot")); });
+
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.ApplyGameRoot(game, /*announce=*/false));
+    QVERIFY(window.OpenMapArchivePath(source));
+    QVERIFY(window.project_->triggerDocument_ && window.project_->uiCatalog_ && window.project_->uiCatalog_->FromGame());
+    QVERIFY(War3Map::Trigger::TriggerDocumentEditor::AddVariable(*window.project_->triggerDocument_, "ProbeCount", "integer").Succeeded());
+    window.project_->triggerDirty_ = true;
+
+    // 对话框一出现就按指定的按钮。
+    QStringList asked;
+    QString answer;
+    QTimer clicker;
+    clicker.setInterval(5);
+    connect(&clicker, &QTimer::timeout, &clicker, [&] {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (!box || box->windowTitle() != QStringLiteral("换回暴雪原版函数")) return;
+        for (auto* button : box->buttons())
+            if (button->text() == answer) {
+                asked << box->text();
+                button->click();
+                return;
+            }
+    });
+    clicker.start();
+    const auto refused = NativePath(fixture.filePath("refused.w3x")), saved = NativePath(fixture.filePath("saved.w3x"));
+    answer = QStringLiteral("取消");
+    QVERIFY(!window.RunMapSave(refused, false, /*background=*/true));
+    QCOMPARE(asked.size(), qsizetype{1});
+    QVERIFY2(asked.front().contains(QStringLiteral("PolledWait")) && asked.front().contains(QStringLiteral("YDWE / 触发器定义目录")), qPrintable(asked.front()));
+    QVERIFY(window.saveCancelledByUser_ && !window.project_->savingMap_ && !std::filesystem::exists(refused));
+    QVERIFY(!window.project_->StockFunctionsAccepted());
+
+    answer = QStringLiteral("换回并保存");
+    QVERIFY2(window.RunMapSave(saved, false, true), qPrintable(LastMapSaveDiagnostics(*window.project_->diagnosticsModel_)));
+    QCOMPARE(asked.size(), qsizetype{2});
+    const auto written = War3Map::MapArchiveSession::Open(saved);
+    QVERIFY(written.Succeeded() && written.value);
+    const auto script = written.value->ReadMember("war3map.j");
+    QVERIFY(script.Succeeded() && script.value);
+    const QByteArray text(reinterpret_cast<const char*>(script.value->data()), static_cast<qsizetype>(script.value->size()));
+    QVERIFY(text.contains("udg_ProbeCount") && !text.contains("YDWE"));
+
+    // 不弹窗的保存（助手）没有得到同意就停下；重新打开地图后要重新问。
+    QVERIFY(window.OpenMapArchivePath(source));
+    QVERIFY(!window.project_->StockFunctionsAccepted());
+    QVERIFY(War3Map::Trigger::TriggerDocumentEditor::AddVariable(*window.project_->triggerDocument_, "ProbeCount", "integer").Succeeded());
+    window.project_->triggerDirty_ = true;
+    QVERIFY(!window.SaveMapArchiveToPath(refused));
+    QVERIFY(LastMapSaveDiagnostics(*window.project_->diagnosticsModel_).contains(QStringLiteral("SCRIPT_STOCK_FUNCTIONS_CONFIRM_REQUIRED")));
+    QCOMPARE(asked.size(), qsizetype{2});
 }
 int main(int argc, char** argv) {
     const bool mainHostRequested = [&] {

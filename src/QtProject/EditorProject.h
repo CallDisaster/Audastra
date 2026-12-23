@@ -252,13 +252,17 @@ public:
     // 触发器工作区（TriggerWorkspace.cpp）。
     [[nodiscard]] static bool HasUiCatalogConfig(const std::filesystem::path& candidate);
     [[nodiscard]] std::filesystem::path ResolveUiDataRoot() const;
+    // 没设 YDWE 目录时，函数表和基础脚本都用游戏自己的，这里返回游戏目录。YDWE 目录设了但读不到时返回空：
+    // 不悄悄换成游戏自带，否则函数会突然变少，用了 YDWE 的地图就读不懂了。
+    [[nodiscard]] std::filesystem::path GameUiRoot() const;
+    // YDWE 的覆盖层、图标和文字从哪里取；用游戏自带的函数表时不返回游戏目录（那些本来就从游戏归档取）。
     [[nodiscard]] std::filesystem::path UiToolRoot() const;
     // 地图脚本构建与代码检查用的数据根：恢复的工程用内嵌定义编辑，注入目录、include 和编译器仍在本机实际数据根；
     // 尚未载入触发器或源图不含 WTG 时，退回用户已配置的 UI/YDWE 数据根。
     [[nodiscard]] std::filesystem::path ScriptToolRoot() const {
         if (!compilerDataRoot_.empty()) return compilerDataRoot_;
         if (!activeUiDataRoot_.empty()) return activeUiDataRoot_;
-        return uiDataRoot_;
+        return uiDataRoot_.empty() ? GameUiRoot() : uiDataRoot_;
     }
     // 按当前 UI Catalog 合并图标映射（分类→纹理、函数→分类）并设置函数库图标的磁盘来源；
     // 不预设任何第三方库。游戏目录、UI 数据根或目录变化后调用。
@@ -305,6 +309,8 @@ public:
     // 单次宿主调用的临时确认，不进入地图设置、工程持久化或撤销历史。
     [[nodiscard]] LuaFolderSaveConsent& LuaSaveConsent() noexcept { return luaFolderSaveConsent_; }
     [[nodiscard]] const LuaFolderSaveConsent& LuaSaveConsent() const noexcept { return luaFolderSaveConsent_; }
+    // 作者同意过把这张地图脚本里 YDWE 换上的写法换回暴雪原版；只在这次打开期间有效。
+    [[nodiscard]] bool& StockFunctionsAccepted() noexcept { return stockFunctionsAccepted_; }
     [[nodiscard]] bool IsCodeCheckBindingCurrent(std::string_view binding) const;
     void AdoptCodeCheckIndex(std::shared_ptr<const Services::CodeCheckResult> index);
     [[nodiscard]] std::shared_ptr<const Services::CodeCheckResult> CurrentCodeCheckIndex() const;
@@ -635,6 +641,8 @@ public:
     // ── 触发器 ──
     // 用户持久化配置的外部 UI 数据根；切换项目时不清空。
     std::filesystem::path uiDataRoot_;
+    // 设置里填了 YDWE 目录、但这次读不到时记下它：此时 uiDataRoot_ 是空的，也不改用游戏自带的函数表。
+    std::filesystem::path unavailableUiDataRoot_;
     // 当前项目实际使用的 UI 根；可以是项目内 ui/config 层或本次显式选择。
     std::filesystem::path activeUiDataRoot_;
     // 工程内嵌定义用于编辑；地图脚本依赖本机实际编译器头文件。
@@ -801,6 +809,7 @@ private:
     std::unique_ptr<ProjectLuaFolder> luaFolderSource_;
     // 单次宿主请求的删除确认，不写入地图或工程，不授予未来保存资格。
     LuaFolderSaveConsent luaFolderSaveConsent_;
+    bool stockFunctionsAccepted_ = false;
     mutable std::uint64_t contentCacheEpoch_ = 0;
     mutable std::uint64_t contentCacheEditGeneration_ = (std::numeric_limits<std::uint64_t>::max)();
     mutable std::uint64_t contentCacheEditRevision_ = (std::numeric_limits<std::uint64_t>::max)();

@@ -230,7 +230,7 @@ bool MainWindow::OpenMapArchivePath(const std::filesystem::path& archivePath) {
     // 触发器目录只依赖数据根：在界面线程读好启用设置，工作线程一开始就和读地图同时载入。
     // 展开目录自带 ui/config 时数据根不同，界面线程会当场重读（见 LoadTriggers）。
     const auto triggerUiRoot = War3Map::QtProject::EditorProject::HasUiCatalogConfig(project_->uiDataRoot_)
-        ? project_->uiDataRoot_ : std::filesystem::path{};
+        ? project_->uiDataRoot_ : project_->GameUiRoot();
     auto triggerSettings = triggerUiRoot.empty() ? War3Map::UiLibrary::GlobalSettings{}
         : War3Map::QtProject::EditorProject::ReadUiLibrarySettings(triggerUiRoot);
     struct Intake {

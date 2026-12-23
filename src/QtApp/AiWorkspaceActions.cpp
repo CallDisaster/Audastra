@@ -37,6 +37,7 @@
 #include "TriggerModule.h"
 #include "Dock/DockHost.h"
 #include "Fonts/FontLoader.h"
+#include "War3MapCore/Trigger/UiCatalog.h"
 
 #include <QApplication>
 #include <QAction>
@@ -1058,8 +1059,11 @@ void MainWindow::ShowApplicationSettings() {
         }
         // 每次尝试创建新QSettings，先前IO错误不能通过sticky status污染重试。
         QSettings preferences;
+        auto application = dialog.ApplicationSettings();
+        if (War3Map::Trigger::UiCatalog::IsGameRoot(std::filesystem::path(application.uiDataRoot.trimmed().toStdWString())))
+            application.uiDataRoot.clear(); // 填游戏目录就是不用 YDWE
         return War3Map::Agent::ApplicationSettingsCommit::Commit(preferences, state->store,
-            settings, dialog.ApplicationSettings(), error, {}, services);
+            settings, application, error, {}, services);
     });
     if (dialog.exec() != QDialog::Accepted) return;
     triggersModule_->LuaScripts()->RefreshHLuaToolbar();

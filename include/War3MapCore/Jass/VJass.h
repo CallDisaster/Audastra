@@ -48,6 +48,7 @@ struct VJassResult {
     std::string text;
     std::vector<Diagnostic> diagnostics;
     std::string unsupported; // 非空：含有尚未支持的特性（原因与位置），应改用 jasshelper
+    std::uint32_t unsupportedLine = 0; // 上面那处在输入里的行号（从 1 开始）；0 表示不在某一行
     std::size_t libraries = 0;
     std::size_t structs = 0;
     std::size_t functions = 0;

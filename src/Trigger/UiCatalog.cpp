@@ -1,6 +1,7 @@
 #include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 
+#include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/Game/WorldEditStrings.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Text/TextUtil.h"
@@ -351,6 +352,7 @@ std::string LegacyStringFormat(std::string_view value) {
 std::optional<UiDefinitionKind> LegacyDataKind(std::string_view section) {
     const std::string normalized = Text::LowerCType(std::string(section));
     if (normalized == "triggertypes") return UiDefinitionKind::Define;
+    if (normalized == "triggertypedefaults") return UiDefinitionKind::Define;
     if (normalized == "triggerparams") return UiDefinitionKind::Define;
     if (normalized == "triggercategories") return UiDefinitionKind::Define;
     if (normalized == "triggerevents") return UiDefinitionKind::Event;
@@ -542,8 +544,9 @@ std::vector<LegacyStringUpdate> ParseLegacyTriggerStrings(
         }
         std::string name = line.key;
         std::string field = "title";
-        if (name.size() > 5 && name.ends_with("Hint")) {
-            name.resize(name.size() - 5);
+        constexpr std::string_view hintSuffix = "Hint";
+        if (name.size() > hintSuffix.size() && name.ends_with(hintSuffix)) {
+            name.resize(name.size() - hintSuffix.size());
             field = "hint";
         } else {
             std::string countKey = std::to_string(static_cast<int>(*kind));
@@ -733,8 +736,48 @@ std::filesystem::path UiCatalog::ResolveUiRoot(const std::filesystem::path& tool
     return uiRoot;
 }
 
+struct UiCatalog::LayerFile {
+    std::string name;
+    std::vector<std::byte> bytes;
+};
+
+bool UiCatalog::IsGameRoot(const std::filesystem::path& root) noexcept {
+    try {
+        if (root.empty()) return false;
+        std::error_code error;
+        return std::filesystem::is_regular_file(root / "war3.mpq", error)
+            && std::filesystem::is_regular_file(root / "war3x.mpq", error)
+            && !std::filesystem::is_regular_file(ResolveUiRoot(root) / "config", error);
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+bool UiCatalog::FromGame() const noexcept { return fromGame_; }
+
+Result<UiCatalog> UiCatalog::LoadGame(const std::filesystem::path& gameRoot) {
+    constexpr std::size_t kTableBytes = 16U * 1024U * 1024U;
+    auto mounted = Game::GameDataSource::MountStrict(gameRoot);
+    if (!mounted.Succeeded() || !mounted.value) return {std::nullopt, std::move(mounted.diagnostics)};
+    std::vector<LayerFile> files;
+    for (const char* name : {"TriggerData.txt", "TriggerStrings.txt"}) {
+        auto bytes = mounted.value->ReadFileBounded(std::string("UI\\") + name, kTableBytes);
+        if (!bytes.Succeeded() || !bytes.value) {
+            auto failed = Result<UiCatalog>::Failure("Trigger.UiCatalog", "ui.game.table-unreadable",
+                "读不出游戏自带的函数表 UI\\" + std::string(name) + "，请检查游戏目录是否完整：" + PathUtf8(gameRoot));
+            failed.diagnostics.insert(failed.diagnostics.end(), bytes.diagnostics.begin(), bytes.diagnostics.end());
+            return failed;
+        }
+        files.push_back({name, std::move(*bytes.value)});
+    }
+    const std::string config = std::string(kGameUiLayer) + "\r\n";
+    const auto* begin = reinterpret_cast<const std::byte*>(config.data());
+    return LoadFromConfig(std::filesystem::absolute(gameRoot).lexically_normal(), ByteVector(begin, begin + config.size()), &files);
+}
+
 Result<UiCatalog> UiCatalog::Load(const std::filesystem::path& toolRoot) {
     try {
+        if (IsGameRoot(toolRoot)) return LoadGame(toolRoot);
         const std::filesystem::path uiRoot = ResolveUiRoot(toolRoot);
         const std::filesystem::path configPath = uiRoot / "config";
         if (!std::filesystem::is_regular_file(configPath)) {
@@ -751,6 +794,7 @@ Result<UiCatalog> UiCatalog::Load(const std::filesystem::path& toolRoot) {
 
 Result<std::vector<std::string>> UiCatalog::ReadConfigLayers(const std::filesystem::path& toolRoot) {
     try {
+        if (IsGameRoot(toolRoot)) return Result<std::vector<std::string>>::Success({std::string(kGameUiLayer)});
         const std::filesystem::path configPath = ResolveUiRoot(toolRoot) / "config";
         if (!std::filesystem::is_regular_file(configPath)) {
             return Result<std::vector<std::string>>::Failure(
@@ -770,6 +814,11 @@ Result<std::vector<std::string>> UiCatalog::ReadConfigLayers(const std::filesyst
 
 Result<UiCatalog> UiCatalog::LoadLayers(
     const std::filesystem::path& toolRoot, std::span<const std::string> layers) {
+    if (IsGameRoot(toolRoot)) {
+        if (layers.size() == 1 && layers.front() == kGameUiLayer) return Load(toolRoot);
+        return Result<UiCatalog>::Failure("Trigger.UiCatalog", "ui.layer.not-in-game",
+            "游戏自带的函数表只有一层，不能启用其他函数库；要用函数库请设置 YDWE 目录。");
+    }
     // 按调用方给出的层序合成一份 config 字节，只在内存中使用，不写回任何 config。
     std::string config;
     for (const std::string& layer : layers) {
@@ -794,11 +843,12 @@ Result<UiCatalog> UiCatalog::LoadLayers(
 }
 
 Result<UiCatalog> UiCatalog::LoadFromConfig(
-    const std::filesystem::path& uiRoot, const std::vector<std::byte>& configBytes) {
+    const std::filesystem::path& uiRoot, const std::vector<std::byte>& configBytes, const std::vector<LayerFile>* gameFiles) {
     Result<UiCatalog> result;
     UiCatalog catalog;
     try {
         catalog.root_ = uiRoot;
+        catalog.fromGame_ = gameFiles != nullptr;
 
         ByteVector digestInput;
         auto configParsed = UiTextDocument::Parse("ui/config", configBytes);
@@ -850,7 +900,7 @@ Result<UiCatalog> UiCatalog::LoadFromConfig(
             }
 
             std::unordered_map<std::string, std::size_t> manifestByRelativePath;
-            for (const std::string_view expectedName : kExpectedNames) {
+            if (!gameFiles) for (const std::string_view expectedName : kExpectedNames) {
                 const std::filesystem::path relative = layerPath / expectedName;
                 const std::size_t index = catalog.manifest_.size();
                 manifestByRelativePath.emplace(Text::LowerCType(PathUtf8(relative.generic_wstring())), index);
@@ -868,7 +918,7 @@ Result<UiCatalog> UiCatalog::LoadFromConfig(
             }
 
             const std::filesystem::path absoluteLayer = uiRoot / layerPath;
-            if (!std::filesystem::is_directory(absoluteLayer)) {
+            if (!gameFiles && !std::filesystem::is_directory(absoluteLayer)) {
                 result.diagnostics.push_back(MakeDiagnostic(
                     DiagnosticSeverity::Warning,
                     "ui.layer.missing",
@@ -878,7 +928,8 @@ Result<UiCatalog> UiCatalog::LoadFromConfig(
             }
 
             std::vector<std::filesystem::path> files;
-            for (const auto& entry : std::filesystem::recursive_directory_iterator(absoluteLayer)) {
+            if (gameFiles) for (const auto& file : *gameFiles) files.push_back(absoluteLayer / file.name);
+            else for (const auto& entry : std::filesystem::recursive_directory_iterator(absoluteLayer)) {
                 if (!entry.is_regular_file()) {
                     continue;
                 }
@@ -895,9 +946,10 @@ Result<UiCatalog> UiCatalog::LoadFromConfig(
             std::vector<std::pair<std::size_t, std::size_t>> legacyDataDocuments;
             std::vector<std::pair<std::size_t, std::size_t>> legacyStringDocuments;
 
-            for (const std::filesystem::path& file : files) {
-                const std::filesystem::path relativeToUi =
-                    std::filesystem::relative(file, uiRoot).lexically_normal();
+            for (std::size_t fileIndex = 0; fileIndex < files.size(); ++fileIndex) {
+                const std::filesystem::path& file = files[fileIndex];
+                const std::filesystem::path relativeToUi = gameFiles ? layerPath / file.filename()
+                    : std::filesystem::relative(file, uiRoot).lexically_normal();
                 if (!IsSafeRelativePath(relativeToUi)) {
                     result.diagnostics.push_back(MakeDiagnostic(
                         DiagnosticSeverity::Error,
@@ -928,7 +980,7 @@ Result<UiCatalog> UiCatalog::LoadFromConfig(
 
                 UiSourceManifestEntry& manifest = catalog.manifest_[manifestIndex];
                 manifest.present = true;
-                const ByteVector bytes = ReadFile(file);
+                const ByteVector bytes = gameFiles ? (*gameFiles)[fileIndex].bytes : ReadFile(file);
                 manifest.size = bytes.size();
                 const auto fileHash = War3Map::Sha256(bytes);
                 if (!fileHash.Succeeded()) {
@@ -1058,7 +1110,8 @@ const UiCallbackActionIndex& UiCatalog::CallbackActions() const {
     if (!callbackActions_) return empty;
     // 回调块识别只依赖已启用层的函数库 J；扫描失败只使结果不完整，不影响目录本身。
     std::call_once(callbackActions_->once, [this] {
-        auto scan = ScanUiJassRoots(UiCallbackScanRoots(root_, layers_));
+        // 游戏自带的函数没有函数库 J；游戏目录也不能当成函数库目录去翻。
+        auto scan = fromGame_ ? UiJassDeclarationScan{} : ScanUiJassRoots(UiCallbackScanRoots(root_, layers_));
         auto& index = callbackActions_->index;
         index = BuildUiCallbackActionIndex(*this, scan.declarations);
         index.complete = scan.complete;

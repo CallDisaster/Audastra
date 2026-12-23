@@ -875,7 +875,7 @@ void RegisterTriggerTextQueryTool(McpServer& server) {
         if (!path.Succeeded()) return Failure(path);
         const auto sha = RequiredSha(parameters, "expected_source_sha256", error);
         if (!sha) return error;
-        const auto toolRoot = HostConfiguredSaveRoot("FORGE_MCP_YDWE_ROOT");
+        const auto toolRoot = HostSaveToolRoot();
         if (!toolRoot.Succeeded()) return Failure(toolRoot);
         Services::MapTriggerTextQueryRequest request;
         request.sourceMap = *path.value; request.toolRoot = *toolRoot.value; request.expectedSourceSha256 = *sha;
@@ -1002,6 +1002,9 @@ void RegisterMapEditSaveTool(McpServer& server) {
     for (auto it = runtimeProperties.begin(); it != runtimeProperties.end(); ++it) saveProperties.insert(it.key(), it.value());
     saveProperties.insert("transaction_id", envelopeProperties.value("transaction_id"));
     saveProperties.insert("expected_revision", envelopeProperties.value("expected_revision"));
+    saveProperties.insert("accept_stock_functions", QJsonObject{{"type", "boolean"}, {"default", false},
+        {"description", "没有 YDWE 时，把脚本里 YDWE 换上的写法换回暴雪原版要作者同意（SCRIPT_STOCK_FUNCTIONS_CONFIRM_REQUIRED）；"
+            "作者看过变化并同意后传 true。"}});
     tool.inputSchema["properties"] = saveProperties;
     tool.inputSchema["anyOf"] = QJsonArray{
         QJsonObject{{"required", QJsonArray{"field_edits"}}},
@@ -1013,7 +1016,8 @@ void RegisterMapEditSaveTool(McpServer& server) {
     tool.handler = [&server](const QJsonObject& parameters) -> QJsonValue {
         QJsonObject error;
         if (!OnlyFields(parameters, {"source_map_path", "output_path", "expected_source_sha256",
-            "ui_root", "source_encodings", "include_access", "script_target", "effective_layers", "field_edits", "trigger_edits", "expected_terrain_sha256", "terrain_strokes", "transaction_id", "expected_revision", "runtime", "runtime_purpose", "expected_settings_sha256", "settings_custom_edits"}, error)) return error;
+            "ui_root", "source_encodings", "include_access", "script_target", "effective_layers", "field_edits", "trigger_edits", "expected_terrain_sha256", "terrain_strokes", "transaction_id", "expected_revision", "runtime", "runtime_purpose", "expected_settings_sha256", "settings_custom_edits",
+            "accept_stock_functions"}, error)) return error;
         const bool workspaceRequest = parameters.contains("transaction_id") || parameters.contains("expected_revision");
         std::optional<std::pair<TransactionId, ProjectRevision>> envelope;
         McpWorkspace* workspace = nullptr;
@@ -1049,7 +1053,7 @@ void RegisterMapEditSaveTool(McpServer& server) {
             return Failure("MCP_OUTPUT_EXISTS", "候选输出路径已存在；必须使用新文件。");
         if (pathError && pathError != std::errc::no_such_file_or_directory)
             return Failure("MCP_OUTPUT_PATH_INVALID", "无法确认候选输出路径是否已存在。");
-        auto toolRoot = HostConfiguredSaveRoot("FORGE_MCP_YDWE_ROOT");
+        auto toolRoot = HostSaveToolRoot();
         auto gameRoot = HostConfiguredSaveRoot("FORGE_MCP_WAR3_ROOT");
         if (!toolRoot.Succeeded()) return Failure(toolRoot);
         if (!gameRoot.Succeeded()) return Failure(gameRoot);
@@ -1065,6 +1069,11 @@ void RegisterMapEditSaveTool(McpServer& server) {
         const auto runtimeSources = Services::LoadInstalledMapRuntimeSources(CurrentInstallationRoot());
         if (runtimeSources.Succeeded()) request.runtimePackageSources = *runtimeSources.value;
         else request.runtimeCatalogDiagnostics = runtimeSources.diagnostics;
+        if (parameters.contains("accept_stock_functions")) {
+            const auto accept = parameters.value("accept_stock_functions");
+            if (!accept.isBool()) return Failure("MCP_MAP_EDIT_ARGUMENT_INVALID", "accept_stock_functions 须为布尔值。");
+            request.acceptStockFunctions = accept.toBool();
+        }
         if (parameters.contains("script_target")) {
             const auto target = parameters.value("script_target");
             if (!target.isString() || (target.toString() != "source" && target.toString() != "configured_lua"))

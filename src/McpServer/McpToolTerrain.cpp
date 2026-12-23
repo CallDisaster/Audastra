@@ -166,7 +166,7 @@ void RegisterTerrainTools(McpServer& server) {
         if (pathError && pathError != std::errc::no_such_file_or_directory) {
             return Failure("MCP_OUTPUT_PATH_INVALID", "无法确认候选输出路径是否已存在。");
         }
-        auto toolRoot = HostConfiguredSaveRoot("FORGE_MCP_YDWE_ROOT");
+        auto toolRoot = HostSaveToolRoot();
         auto gameRoot = HostConfiguredSaveRoot("FORGE_MCP_WAR3_ROOT");
         if (!toolRoot.Succeeded()) return Failure(toolRoot);
         if (!gameRoot.Succeeded()) return Failure(gameRoot);
@@ -251,7 +251,7 @@ void RegisterTerrainTools(McpServer& server) {
             return Failure("MCP_OUTPUT_EXISTS", "候选路径已存在，请使用新文件。");
         if (pathError && pathError != std::errc::no_such_file_or_directory)
             return Failure("MCP_OUTPUT_PATH_INVALID", "无法确认候选路径状态。");
-        auto toolRoot = HostConfiguredSaveRoot("FORGE_MCP_YDWE_ROOT");
+        auto toolRoot = HostSaveToolRoot();
         auto gameRoot = HostConfiguredSaveRoot("FORGE_MCP_WAR3_ROOT");
         if (!toolRoot.Succeeded()) return Failure(toolRoot);
         if (!gameRoot.Succeeded()) return Failure(gameRoot);

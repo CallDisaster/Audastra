@@ -37,6 +37,7 @@ void CampaignModule::ReloadShared() {
     if (!workspace_) workspace_ = std::make_unique<QTemporaryDir>(QDir::tempPath() + "/Audastra-CampaignObjects-XXXXXX");
     shared_->projectRoot_ = workspace_->isValid() && session_ ? std::filesystem::path(workspace_->path().toStdWString()) : std::filesystem::path{};
     shared_->war3GameRoot_ = mainProject_.war3GameRoot_; shared_->uiDataRoot_ = mainProject_.uiDataRoot_;
+    shared_->unavailableUiDataRoot_ = mainProject_.unavailableUiDataRoot_;
     shared_->worldEditStrings_ = mainProject_.worldEditStrings_;
     // 物编目录由下面的刷新按本战役建立；来源没变时继续用已有的一份，不能换成主地图的。
     shared_->objectFieldSchema_ = mainProject_.objectFieldSchema_ ? std::make_unique<ObjectData::ObjectFieldSchema>(*mainProject_.objectFieldSchema_) : nullptr;
