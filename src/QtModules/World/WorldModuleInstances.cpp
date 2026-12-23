@@ -223,6 +223,8 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
 void WorldModule::QueuePlacementInstances() {
     if (!animation_ || animation_->InstancesBusy() || !instanceRegistry_ || !stagedInstanceRegistry_
         || instanceRegistry_->Binding() == stagedInstanceRegistry_->Binding()) return;
+    // 开图后还没打开过世界页：场景在后台备好了，渲染器要到页面显示才建。差额先留着，渲染器一建好就补上。
+    if (!viewport_->RendererReady()) return;
     const auto baseScene = animation_->Scene();
     if (!baseScene || !animation_->Frame()) {
         // 完成通知排队后也可能失去服务；仍由统一刷新协调在途地形/模型与完整重建。

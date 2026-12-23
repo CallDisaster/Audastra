@@ -78,3 +78,114 @@ void WorldModuleTests::TerrainModelReloadKeepsCommittedEdits() {
     QVERIFY(project.archiveSession_->VerifySourceUnchanged().Succeeded());
     QCOMPARE(project.archiveSession_->SourceSha256(), sourceSha);
 }
+
+namespace {
+// 一张有两个单位的原创地图，和它的世界页；世界页显不显示由各个测试决定。
+struct PlacementEditScene {
+    QTemporaryDir directory;
+    QtProject::EditorProject project;
+    BackendState state;
+    War3RenderPluginApiV2 api = particleLayerBackend;
+    std::unique_ptr<WorldModule> module;
+    std::optional<MapData::PlacementId> unit, other;
+    QWidget* page = nullptr;
+    WorldAnimationPlayer* player = nullptr;
+
+    bool Open(const QString& name) {
+        auto members = PlacementPreviewMembers();
+        for (auto& member : members) if (member.name == "Synthetic\\Arcane.mdx")
+            member.data = AnimationTest::WithoutSyntheticConstantKmtf(MdxTest::BuildTestMdx());
+        const auto path = directory.filePath(name).toStdWString();
+        if (!directory.isValid() || !WriteVerifiedArchive(path, members).Succeeded()) return false;
+        auto archive = MapArchiveSession::Open(path);
+        if (!archive.Succeeded() || !InstallPlacementCatalog(project)) return false;
+        project.sourceArchivePath_ = path;
+        project.archiveSession_ = std::make_unique<MapArchiveSession>(std::move(*archive.value));
+        unit = AttachTrackedResourcePlacement(project);
+        if (!unit) return false;
+        MapData::UnitPlacement second; second.rawcode = "hsan"; second.flags = 2;
+        second.scale = {1, 1, 1}; second.position = {96, 0, 0};
+        const auto added = MapData::AddUnitPlacement(*project.mapEdits_, second);
+        if (!added.Succeeded()) return false;
+        other = *added.value;
+        project.ResetEditTracking();
+        activeBackend = &state;
+        EditorPresentationFixture<BackendState>::Enable(api, state.editor);
+        api.submitEditorInstanceRoster = SubmitRoster;
+        api.getEditorInstanceRosterResult = RosterResult;
+        api.getEditorRosterCapabilities = [](War3RendererHandle, std::uint32_t* flags) -> std::int32_t {
+            if (!flags) return 1;
+            *flags = WAR3_RENDER_ROSTER_APPEND_ASSETS; return 0;
+        };
+        module = std::make_unique<WorldModule>(project, &api);
+        page = module->Widget(); page->resize(900, 650);
+        state.viewport = module->Viewport(); player = module->AnimationPlayer();
+        return player != nullptr;
+    }
+    bool Push(bool changed) {
+        if (changed) QtProject::PushMapDataEdit(project, QStringLiteral("别人改了摆放"), "原创摆放修改");
+        return changed;
+    }
+    bool Move(float x) {
+        const MapData::PlacementMove move{*unit, {x, 0, 0}, std::nullopt, std::nullopt};
+        return Push(MapData::MovePlacements(*project.mapEdits_, std::span(&move, 1)).Succeeded());
+    }
+    // 画出来的那一帧里各个单位的横坐标，从小到大；点选用的那一份要和它一样。
+    std::vector<float> ShownX() const {
+        std::vector<float> shown, picked;
+        for (const auto& instance : player->Frame()->instances) shown.push_back(instance.instance.transform[3]);
+        for (const auto& instance : player->Picking()->instances) picked.push_back(instance.transform[3]);
+        std::ranges::sort(shown); std::ranges::sort(picked);
+        return shown == picked ? shown : std::vector<float>{};
+    }
+    bool UpToDate() const {
+        return player->Scene() && player->Scene()->documentRevision == project.mapEdits_->Revision() && !player->InstancesBusy();
+    }
+    // 诊断列表里和实例增量有关的行：这里都该是空的。
+    QStringList Complaints() const {
+        QStringList codes;
+        for (int row = 0; row < project.diagnosticsModel_->rowCount(); ++row) {
+            const auto code = project.diagnosticsModel_->index(row, 2).data().toString();
+            if (code.startsWith(QStringLiteral("WORLD_INSTANCE"))) codes << code;
+        }
+        return codes;
+    }
+};
+} // namespace
+
+// 开图后没打开过世界页就先来了摆放修改（自己在别处改的、AI 改的、一起编辑的人改的）：
+// 不报错；第一次打开世界页，移动、新放、删除和撤销都已经画对。
+void WorldModuleTests::PlacementEditsBeforeTheFirstShowAreDrawnOnOpen() {
+    PlacementEditScene scene; QVERIFY(scene.Open(QStringLiteral("edits-before-first-show.w3x")));
+    emit scene.project.MapDocumentChanged(); // 刚开图：场景在后台备好，渲染器还没建
+    QTRY_VERIFY_WITH_TIMEOUT(scene.player->Scene() && scene.module->Viewport()->HasAnimationScene(), 20000);
+    QVERIFY(!scene.page->isVisible() && !scene.module->Viewport()->RendererReady());
+    QCOMPARE(scene.state.creates, 0);
+    QCOMPARE(scene.ShownX(), (std::vector{-32.0f, 96.0f}));
+    std::optional<MapData::PlacementId> copy;
+    const std::function<bool()> edits[]{
+        [&] { return scene.Move(16.0f); },
+        [&] { return scene.Move(48.0f); },
+        [&] {
+            const auto copied = MapData::CopyPlacements(*scene.project.mapEdits_, std::span(&*scene.unit, 1), {-64, 0, 0});
+            if (copied.Succeeded()) copy = copied.value->front();
+            return scene.Push(copied.Succeeded());
+        },
+        [&] { return scene.Push(copy && MapData::DeletePlacements(*scene.project.mapEdits_, std::span(&*copy, 1)).Succeeded()); },
+        [&] { scene.project.mapDataUndoStack_->undo(); return true; }, // 复制出来的那个又回来了
+        [&] { return scene.Push(MapData::DeletePlacements(*scene.project.mapEdits_, std::span(&*scene.other, 1)).Succeeded()); },
+    };
+    for (const auto& edit : edits) {
+        QVERIFY(edit());
+        QTest::qWait(200); // 够后台把这次增量准备完
+        QCOMPARE(scene.Complaints(), QStringList{});
+    }
+    QCOMPARE(scene.state.rosterSubmits, std::uint64_t{0});
+
+    scene.page->show();
+    QTRY_COMPARE_WITH_TIMEOUT(scene.ShownX(), (std::vector{-16.0f, 48.0f}), 10000);
+    QVERIFY(scene.UpToDate());
+    QCOMPARE(scene.state.creates, 1);
+    QCOMPARE(scene.state.rosterSubmits, std::uint64_t{1}); // 前面几次修改合成一次补上
+    QCOMPARE(scene.Complaints(), QStringList{});
+}

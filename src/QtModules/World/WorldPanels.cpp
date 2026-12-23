@@ -56,6 +56,7 @@
 #include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTimeEdit>
+#include <QTimer>
 #include <QTreeView>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
@@ -793,7 +794,10 @@ void WorldModule::ConnectEditing() {
         terrainToggle_->setChecked(false);
         UpdateToolState();
     });
-    connect(viewport_, &WorldViewport::RendererCreated, this, [this] { ApplyWarVKLighting(); });
+    connect(viewport_, &WorldViewport::RendererCreated, this, [this] {
+        ApplyWarVKLighting();
+        QTimer::singleShot(0, this, &WorldModule::QueuePlacementInstances);
+    });
     // 选的是 Vulkan 却改用了 D3D11：发一张警告卡，淡出后在状态栏的通知里找得回来。
     connect(viewport_, &WorldViewport::BackendFellBack, this, [this](const QString& reason) {
         if (!host_) return;
