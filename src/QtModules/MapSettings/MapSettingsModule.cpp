@@ -11,6 +11,7 @@
 #include "Widgets/WarcraftTextPreview.h"
 #include "Modules/ModuleHost.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Collab/MapItems.h"
 #include "Commands/MapDataCommands.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapData/MapFields.h"
@@ -112,6 +113,12 @@ bool Encode(const QString& value, bool local, std::string& output) {
 QString DiagnosticText(const Status& status) {
     if (status.diagnostics.empty()) return QObject::tr("地图设置写入失败");
     return QString::fromUtf8(status.diagnostics.front().message.c_str());
+}
+
+// 控件里显示过的，是不是这个引用现在的正文。
+bool ShowsCurrentText(const MapDocument& map, const std::string& reference, const QString& shown) {
+    const auto text = map.ResolveString(reference);
+    return text.Succeeded() && text.value && QString::fromUtf8(text.value->c_str()) == shown;
 }
 
 QTableWidgetItem* Cell(QTableWidget* table, int row, int column, const QString& value, bool editable = true) {
@@ -789,13 +796,18 @@ void MapSettingsModule::Refresh() {
 }
 
 void MapSettingsModule::CheckDraftSource() {
-    // 草稿基线与当前 W3I 逐字节比较；字符串表变化仍由 ApplyDraft 按被编辑字段核对。
+    // 别处改过设置：和草稿各改各的项，应用时合在一起；同一项两边都改了才要重新编辑。草稿里有还没填完的数值时先不判断。
+    // 字符串表变化仍由 ApplyDraft 按被编辑字段核对。
     const auto current = project_.MapEdits()->Snapshot(MapDataKind::Settings);
-    const auto currentBytes = current.Succeeded() && current.value && current.value->Settings()
-        ? current.value->Settings()->Serialize() : Result<std::vector<std::byte>>{};
-    const auto draftBytes = draft_ ? draft_->Serialize() : Result<std::vector<std::byte>>{};
-    const bool stale = !currentBytes.Succeeded() || !currentBytes.value || !draftBytes.Succeeded()
-        || !draftBytes.value || *currentBytes.value != *draftBytes.value;
+    const bool readable = current.Succeeded() && current.value && current.value->Settings() && draft_;
+    const auto currentBytes = readable ? current.value->Settings()->Serialize() : Result<std::vector<std::byte>>{};
+    const auto draftBytes = readable ? draft_->Serialize() : Result<std::vector<std::byte>>{};
+    bool stale = !currentBytes.Succeeded() || !currentBytes.value || !draftBytes.Succeeded() || !draftBytes.value;
+    if (!stale && *currentBytes.value != *draftBytes.value) {
+        MapData::MapSettings candidate;
+        QString error;
+        stale = ReadDraft(candidate, error) && !Collab::RebaseSettings(*draft_, *current.value->Settings(), candidate);
+    }
     if (stale == stale_) return;
     stale_ = stale;
     SetMessage(stale ? tr("地图设置已被其他操作修改，请放弃后重新编辑")
@@ -953,28 +965,37 @@ bool MapSettingsModule::ApplyDraft() {
     }
     const auto previousBytes = draft_->Serialize();
     const auto currentBytes = snapshot.Settings()->Serialize();
-    if (!previousBytes.Succeeded() || !currentBytes.Succeeded() || !previousBytes.value || !currentBytes.value
-        || *previousBytes.value != *currentBytes.value) {
+    if (!previousBytes.Succeeded() || !currentBytes.Succeeded() || !previousBytes.value || !currentBytes.value) {
         SetMessage(tr("地图设置已变化，请重新载入后编辑"), true);
         return false;
     }
-    MapData::MapSettings candidate;
+    MapData::MapSettings drafted;
     QString error;
-    if (!ReadDraft(candidate, error)) {
+    if (!ReadDraft(drafted, error)) {
         SetMessage(error, true);
         return false;
     }
-    // W3I 引用字节没变也可能有外部 WTS 修改；绑定控件所展示的完整 WTS 来源，防止覆盖新正文。
+    auto candidate = drafted;
+    if (*previousBytes.value != *currentBytes.value) {
+        auto rebased = Collab::RebaseSettings(*draft_, *snapshot.Settings(), drafted);
+        if (!rebased) {
+            SetMessage(tr("地图设置已变化，请重新载入后编辑"), true);
+            return false;
+        }
+        candidate = std::move(*rebased);
+    }
+    // W3I 引用字节没变也可能有外部 WTS 修改；绑定控件所展示的完整 WTS 来源，防止覆盖新正文。别的编号变了没关系，
+    // 这个编号现在的正文还是控件里显示过的那一份就行。
     for (const auto& field : textFields_) {
-        const std::string* requested = field.target == &draft_->author ? &candidate.author
-            : field.target == &draft_->description ? &candidate.description
-            : field.target == &draft_->recommendedPlayers ? &candidate.recommendedPlayers : nullptr;
+        const std::string* requested = field.target == &draft_->author ? &drafted.author
+            : field.target == &draft_->description ? &drafted.description
+            : field.target == &draft_->recommendedPlayers ? &drafted.recommendedPlayers : nullptr;
         if (!requested || !field.original.starts_with("TRIGSTR_") || *requested == field.original) continue;
         const auto& strings = snapshot.Member(MapDataKind::Strings);
         const auto hash = strings.sources.size() == 1 ? Sha256(strings.sources.front().data) : Result<std::string>{};
         const auto expected = field.editor->property("mapSettingsStringSourceSha").toString();
-        if (expected.isEmpty() || strings.state != MapDataState::Ready || !hash.Succeeded() || !hash.value
-            || expected != QString::fromStdString(*hash.value)) {
+        const bool bound = !expected.isEmpty() && strings.state == MapDataState::Ready && hash.Succeeded() && hash.value;
+        if (!bound || (expected != QString::fromStdString(*hash.value) && !ShowsCurrentText(snapshot, field.original, field.initial))) {
             SetMessage(tr("字符串表已变化，请重新载入"), true);
             return false;
         }

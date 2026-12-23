@@ -106,6 +106,7 @@ private slots:
     void RuntimeLineNavigationRejectsDisplayLineChanges();
     void RuntimeLineNavigationPreservesPropertyDrafts();
     void CodeBlockCompletionSeesOtherBlocks();
+    void DraftOutlivesRenamesButNotOtherText();
 };
 
 void NativeLuaCodeTests::SourceArchiveAndDirectorySelectLuaAndUndo() {
@@ -303,6 +304,25 @@ void NativeLuaCodeTests::CodeBlockCompletionSeesOtherBlocks() {
     QTemporaryDir jassRoot; QtProject::EditorProject jassProject; Install(jassProject, jassRoot.path().toStdWString(), true, 0);
     Modules::TriggerModule jassModule(jassProject); QVERIFY(jassModule.ShowGlobalCustomCode());
     QVERIFY(Code(jassModule)->Language() != UiKit::CodeLanguage::Lua);
+}
+
+// 写到一半时别人改了这个触发器的名称或开关：草稿照常能应用。正文也被改过才停下，草稿留着。
+void NativeLuaCodeTests::DraftOutlivesRenamesButNotOtherText() {
+    QTemporaryDir root; QtProject::EditorProject project; Install(project, root.path().toStdWString(), true, 0);
+    Modules::TriggerModule module(project); (void)module.Widget();
+    QVERIFY(module.CreateCustomTrigger(QStringLiteral("Shared")));
+    auto* code = Code(module);
+    QTRY_VERIFY(!code->IsLoading() && !code->isReadOnly());
+    const auto trigger = [&]() -> Trigger::TriggerRecord& { return project.triggerDocument_->triggers.back(); };
+    code->appendPlainText(QStringLiteral("// mine")); QVERIFY(module.HasPendingCodeDraft());
+    trigger().name.text = "Renamed"; trigger().enabled = 0;
+    QVERIFY(module.CommitPendingEdits()); QVERIFY(!module.HasPendingCodeDraft());
+    QVERIFY(trigger().customText.text.find("// mine") != std::string::npos); QCOMPARE(trigger().name.text, std::string("Renamed"));
+    code->appendPlainText(QStringLiteral("// more")); QVERIFY(module.HasPendingCodeDraft());
+    trigger().customText.text += "// theirs\r\n";
+    const auto theirs = trigger().customText.text;
+    QVERIFY(!module.CommitPendingEdits()); QVERIFY(module.HasPendingCodeDraft());
+    QCOMPARE(trigger().customText.text, theirs); QVERIFY(code->toPlainText().contains(QStringLiteral("// more")));
 }
 
 #include "NativeLuaCodeTests.moc"

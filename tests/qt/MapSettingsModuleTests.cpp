@@ -623,9 +623,24 @@ void MapSettingsModuleTests::DraftSurvivesUnrelatedEditsAndBlocksAfterSettingsCh
     QCOMPARE(applied.Settings()->author, std::string("Draft author"));
     QVERIFY(applied.Regions().has_value());
 
+    // 别处改了另一项：应用时两边都留下。
+    author()->setText(QStringLiteral("Own author"));
+    auto other = *applied.Settings();
+    other.mapName = "Named elsewhere"; other.flags ^= 1u; other.players[0].name = "Player elsewhere";
+    QVERIFY(project.MapEdits()->EditSettings(other).Succeeded());
+    emit project.MapDocumentChanged();
+    QVERIFY(module.HasPendingDraft() && !module.DraftIsStale());
+    QVERIFY(module.ApplyDraft());
+    const auto both = *project.MapEdits()->Snapshot().Settings();
+    QCOMPARE(both.author, std::string("Own author")); QCOMPARE(both.mapName, std::string("Named elsewhere"));
+    QCOMPARE(both.flags, other.flags); QCOMPARE(both.players[0].name, std::string("Player elsewhere"));
+    module.UndoStack()->undo();
+    QCOMPARE(project.MapEdits()->Snapshot().Settings()->author, std::string("Draft author"));
+    QCOMPARE(project.MapEdits()->Snapshot().Settings()->mapName, std::string("Named elsewhere"));
+    // 同一项两边都改了：留着草稿，不写进去。
     author()->setText(QStringLiteral("Second draft"));
-    auto external = *applied.Settings();
-    external.mapName = "Changed elsewhere";
+    auto external = *project.MapEdits()->Snapshot().Settings();
+    external.mapName = "Changed elsewhere"; external.author = "Author elsewhere";
     QVERIFY(project.MapEdits()->EditSettings(external).Succeeded());
     emit project.MapDocumentChanged();
     QVERIFY(module.HasPendingDraft() && module.DraftIsStale());
@@ -635,13 +650,13 @@ void MapSettingsModuleTests::DraftSurvivesUnrelatedEditsAndBlocksAfterSettingsCh
     QVERIFY(!module.ApplyDraft());
     QCOMPARE(project.MapEdits()->Revision(), revision);
     QCOMPARE(project.mapSettingsUndoStack_->count(), undoCount);
-    QCOMPARE(project.MapEdits()->Snapshot().Settings()->author, std::string("Draft author"));
+    QCOMPARE(project.MapEdits()->Snapshot().Settings()->author, std::string("Author elsewhere"));
     QVERIFY(module.HasPendingDraft());
 
     module.DiscardDraft();
     QVERIFY(!module.HasPendingDraft() && !module.DraftIsStale());
     QCOMPARE(page->findChild<QLineEdit*>("mapSettings_mapName")->text(), QStringLiteral("Changed elsewhere"));
-    QCOMPARE(author()->text(), QStringLiteral("Draft author"));
+    QCOMPARE(author()->text(), QStringLiteral("Author elsewhere"));
 }
 
 // 控制类型/种族显示中文名称、用下拉框写回整数；手工写入未知值不能应用。
@@ -931,12 +946,18 @@ void MapSettingsModuleTests::ReferencedTextRejectsConflictsUnsafeAndChangedSourc
     QVERIFY(project.MapEdits()->Replacements().empty());
     module.DiscardDraft();
     page->findChild<QLineEdit*>("mapSettings_author")->setText(QStringLiteral("待提交正文"));
-    auto strings = *project.MapEdits()->Snapshot().Strings(); strings.entries[1].value = "外部建议玩家";
+    auto strings = *project.MapEdits()->Snapshot().Strings(); strings.entries[0].value = "外部作者与描述";
     QVERIFY(project.MapEdits()->EditStrings(strings).Succeeded());
     QVERIFY(!module.ApplyDraft()); QCOMPARE(project.MapEdits()->Revision(), std::uint64_t{1}); QCOMPARE(module.UndoStack()->count(), 0);
-    QCOMPARE(project.MapEdits()->Snapshot().Strings()->entries[0].value, std::string("原作者与描述"));
-    QCOMPARE(project.MapEdits()->Snapshot().Strings()->entries[1].value, std::string("外部建议玩家"));
+    QCOMPARE(project.MapEdits()->Snapshot().Strings()->entries[0].value, std::string("外部作者与描述"));
     QVERIFY(project.MapEdits()->Undo()); QVERIFY(!project.MapEdits()->IsDirty());
+    // 变的是别的编号：照常写进去，那一条保持别处改过的样子。
+    strings = *project.MapEdits()->Snapshot().Strings(); strings.entries[1].value = "外部建议玩家";
+    QVERIFY(project.MapEdits()->EditStrings(strings).Succeeded());
+    QVERIFY(module.ApplyDraft()); QCOMPARE(module.UndoStack()->count(), 1);
+    QCOMPARE(project.MapEdits()->Snapshot().Strings()->entries[0].value, std::string("待提交正文"));
+    QCOMPARE(project.MapEdits()->Snapshot().Strings()->entries[1].value, std::string("外部建议玩家"));
+    module.UndoStack()->undo(); QCOMPARE(project.MapEdits()->Snapshot().Strings()->entries[0].value, std::string("原作者与描述"));
     for (bool duplicate : {false, true}) {
         auto unsafe = members;
         if (duplicate) {

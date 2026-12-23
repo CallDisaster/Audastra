@@ -35,6 +35,9 @@ struct MapRowId {
 // 这一条现在是所在文件里的第几行；没有时返回空。
 [[nodiscard]] std::optional<std::size_t> FindMapRow(const MapDocument& map, const ItemKey& key);
 
+// 设置页里还没应用的草稿，遇上别处刚改过的设置：各改各的项就合在一起；同一项两边都改了，或者草稿动了条目里没有的内容时为空。
+[[nodiscard]] std::optional<MapData::MapSettings> RebaseSettings(const MapData::MapSettings& base, const MapData::MapSettings& theirs, const MapData::MapSettings& mine);
+
 // 供 MergeItems 与 ReadableItem 调用。
 [[nodiscard]] MergedItem MergeMapSide(const ItemKey& key, const std::string& base, const std::string& theirs, const std::string& mine);
 [[nodiscard]] bool ReadableMapItem(const ItemKey& key, const ItemValue& value);

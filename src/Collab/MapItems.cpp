@@ -161,6 +161,18 @@ MergedItem MergeMapSide(const ItemKey& key, const std::string& baseBytes, const 
     return result;
 }
 
+std::optional<MapSettings> RebaseSettings(const MapSettings& base, const MapSettings& theirs, const MapSettings& mine) {
+    const auto own = Detail::EncodeOptions(mine);
+    auto reached = base;
+    if (own.empty() || !Detail::ReadOptions(own, reached)) return std::nullopt;
+    const auto wanted = mine.Serialize(), covered = reached.Serialize();
+    if (!wanted.Succeeded() || !covered.Succeeded() || *wanted.value != *covered.value) return std::nullopt;
+    const auto merged = MergeItems({ItemKind::MapOptions, {}}, MakeItemValue(Detail::EncodeOptions(base)), MakeItemValue(Detail::EncodeOptions(theirs)), MakeItemValue(own));
+    auto result = theirs;
+    if (!merged.value || !merged.conflicts.empty() || !Detail::ReadOptions(*merged.value, result)) return std::nullopt;
+    return result;
+}
+
 bool ReadableMapItem(const ItemKey& key, const ItemValue& value) {
     if (!ItemMapRow(key)) return false;
     if (!value) return key.kind != ItemKind::MapOptions;

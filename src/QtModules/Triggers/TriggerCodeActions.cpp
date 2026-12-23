@@ -35,6 +35,11 @@ namespace {
 QString CodeMessage(const std::vector<Diagnostic>& diagnostics) {
     return diagnostics.empty() ? QObject::tr("代码修改未应用。") : QString::fromUtf8(diagnostics.front().message);
 }
+const Trigger::RawText* CodeTextOf(Trigger::TriggerDocument& document, const Trigger::CodeBlockTarget& target) {
+    if (target.kind == Trigger::CodeBlockKind::GlobalHeader) return &document.wct.customCode;
+    const auto* trigger = Trigger::TriggerDocumentEditor::FindTrigger(document, target.triggerId);
+    return trigger && trigger->customTextFlag != 0 ? &trigger->customText : nullptr;
+}
 QString CodeUnicodeReadonlyNotice() {
     return QObject::tr("只读：含特殊空白字符");
 }
@@ -102,10 +107,7 @@ void TriggerModule::UpdateCodeDraftState() {
 
 void TriggerModule::LoadCodeTarget(Trigger::CodeBlockTarget target) {
     if (!project_.triggerDocument_ || !project_.uiCatalog_) return;
-    const Trigger::RawText* text = nullptr;
-    if (target.kind == Trigger::CodeBlockKind::GlobalHeader) text = &project_.triggerDocument_->wct.customCode;
-    else if (const auto* trigger = Trigger::TriggerDocumentEditor::FindTrigger(*project_.triggerDocument_, target.triggerId);
-        trigger && trigger->customTextFlag != 0) text = &trigger->customText;
+    const auto* text = CodeTextOf(*project_.triggerDocument_, target);
     if (!text) return;
     const QScopedValueRollback suppress(suppressCodeSignals_, true);
     codeTarget_ = target;
@@ -247,9 +249,14 @@ bool TriggerModule::CommitCodeDraft() {
         ShowStatus(codeDraftNote_->text(), 10000);
         return false;
     }
-    // 未改基线计划只核对身份，不发布正文；旧草稿不能绑定到新文档或新元数据。
-    auto checked = Trigger::TriggerCodeEditor::Apply(*project_.triggerDocument_, *project_.uiCatalog_, *codeBaselinePlan_);
-    if (!checked.Succeeded()) {
+    // 未改基线计划只核对身份，不发布正文；旧草稿不能绑定到新文档。这段时间里只是名称、类别或开关变过
+    // （联机时别人改的），正文还是开始写时的那一份，就照常写进去。
+    const auto checked = Trigger::TriggerCodeEditor::Apply(*project_.triggerDocument_, *project_.uiCatalog_, *codeBaselinePlan_);
+    const auto sameText = [&] {
+        const auto* live = CodeTextOf(*project_.triggerDocument_, *codeTarget_);
+        return live && QString::fromUtf8(Trigger::TriggerCodeEditor::NormalizedText(*live)) == codeBaselineText_;
+    };
+    if (!checked.Succeeded() && !(checked.diagnostics.front().code == "CODE_EDIT_STALE_BLOCK" && sameText())) {
         project_.AddDiagnostics(checked.diagnostics);
         codeDraftNote_->setText(CodeMessage(checked.diagnostics));
         ShowStatus(codeDraftNote_->text(), 10000);

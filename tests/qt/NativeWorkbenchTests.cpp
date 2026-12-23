@@ -8213,12 +8213,20 @@ void NativeWorkbenchTests::CodeDraftFailureKeepsSourceAndExplicitDiscardWorks() 
     QCOMPARE(ReadFile(projectPath), originalProject);
     QVERIFY(window.triggersModule_->ShowGlobalCustomCode());
     window.triggersModule_->CodeEditor()->setPlainText(QStringLiteral("// valid draft on old baseline\n"));
-    window.project_->triggerDocument_->wct.customComment.text = "external header metadata";
+    // 同一段代码在别处改过：草稿留着，不盖掉别处改的。
+    window.project_->triggerDocument_->wct.customCode.text = "// changed elsewhere\n";
     QVERIFY(!window.SaveEditorProjectToPath(rejectedProject));
     QVERIFY(!window.SaveMapArchiveToPath(rejectedMap));
     QVERIFY(window.triggersModule_->HasPendingCodeDraft());
-    QCOMPARE(window.project_->triggerDocument_->wct.customCode.text, originalBody);
+    QCOMPARE(window.project_->triggerDocument_->wct.customCode.text, std::string("// changed elsewhere\n"));
     QVERIFY(!std::filesystem::exists(rejectedProject) && !std::filesystem::exists(rejectedMap));
+    // 正文没动过，只是别处改了注释：照常写进去，两样都留下。
+    window.project_->triggerDocument_->wct.customCode.text = originalBody;
+    window.project_->triggerDocument_->wct.customComment.text = "external header metadata";
+    QVERIFY(window.SaveEditorProjectToPath(NativePath(fixture.filePath("accepted.forge"))));
+    QVERIFY(!window.triggersModule_->HasPendingCodeDraft());
+    QCOMPARE(window.project_->triggerDocument_->wct.customCode.text, std::string("// valid draft on old baseline\r\n")); // 按原文的换行写回
+    QCOMPARE(window.project_->triggerDocument_->wct.customComment.text, std::string("external header metadata"));
 }
 
 void NativeWorkbenchTests::CorruptImportTableRejectsWithoutOutput() {
