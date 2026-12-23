@@ -91,6 +91,7 @@ class WorldPremPresenter;
 class WorldCliffLayerPresenter;
 class WorldPathingSlabLayer;
 class WorldSkyLayer;
+class WorldShoreLayer;
 class WorldOutlinerModel;
 class WorldAssetBrowser;
 class WorldScatterBrush;
@@ -175,6 +176,8 @@ public:
     [[nodiscard]] bool ModelLoadFailed() const noexcept { return modelLoadFailed_ && modelLoadGeneration_ == generation_; }
     // 读取真实控件/播放器状态；保留的旧画面不能替代服务就绪或完成帧证据。
     [[nodiscard]] QJsonObject PlaybackDiagnosticSnapshot() const;
+    // 岸边浪花：要显示几段、交给渲染器没有、当前帧有多少粒子；没有浪花时 waves 是 0。
+    [[nodiscard]] QJsonObject ShoreWaveState() const;
     // GUI线程只读captured字段/当前接受场景；不触发资源读取或GPU操作。
     [[nodiscard]] QJsonObject ModelDiagnosticSnapshot() const;
     // 常规进度查询只遍历有界页，复用已接受场景的公共诊断，不重捕整张地图。
@@ -274,6 +277,8 @@ private:
     };
     [[nodiscard]] TerrainOnlyFacts QualifyTerrainOnlyScene() const;
     void FinishEmptyModelCapture();
+    // 主模型场景装好或清空之后调用。浪花自己读模型，地图里没有模型、或者模型只能静态显示时也有。
+    void ShowShoreWaves(const WorldTerrainSources& sources);
     [[nodiscard]] QString InstanceDiagnosticText(const Services::WorldSelectionVersion& expected,
         const MapData::PlacementId& id) const;
     // 当前地图文档：有编辑会话时取其快照（含未保存的摆放/区域/镜头修改）。
@@ -730,6 +735,7 @@ private:
     WorldCliffLayerPresenter* cliffLayer_ = nullptr;
     WorldPathingSlabLayer* pathingSlabs_ = nullptr; // 阻断器占地格子（地面贴花层）
     WorldSkyLayer* skyLayer_ = nullptr;
+    WorldShoreLayer* shoreLayer_ = nullptr;
     bool cliffsInLayer_ = false; // 当前动画主场景不含悬崖，悬崖由独立层显示
     std::shared_ptr<const WorldPathingHelperCache> pathingHelperCache_;
     ModelVariantFallbacks modelVariants_; // 后台按实际来源判定；主线程增量捕获复用，换图/重读时清空。

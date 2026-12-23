@@ -115,6 +115,8 @@ public:
     bool RecordInstanceOutlinerTiming(const WorldInstanceTiming& identity, std::uint64_t elapsedNs);
     [[nodiscard]] bool InstancesBusy() const noexcept;
     [[nodiscard]] bool Playing() const noexcept { return playing_; }
+    // 用户要不要播放；主场景只有静态模型、暂时隐藏时 Playing() 为假，这里仍为真。
+    [[nodiscard]] bool PlayRequested() const noexcept { return playRequested_; }
     // 预览卡用：全部实例的不循环动作自然播完时从头再来，而不是停在结尾。用户暂停、单步不受影响。
     void SetLoopFinishedActions(bool value) noexcept { loopFinished_ = value; }
     [[nodiscard]] bool Ready() const noexcept { return service_ != nullptr; }

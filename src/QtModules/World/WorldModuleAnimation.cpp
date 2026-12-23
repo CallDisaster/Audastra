@@ -15,6 +15,7 @@
 #include "WorldCliffLayer.h"
 #include "WorldPathingSlabLayer.h"
 #include "WorldSkyLayer.h"
+#include "WorldShoreLayer.h"
 #include "WorldPathingHelperPresenter.h"
 #include "EditorProject.h"
 #include "ObjectNames.h"
@@ -624,6 +625,12 @@ void WorldModule::SetupAnimationControls() {
         War3Map::RunLog::Info("世界加载", text.toStdString());
         if (skyLayer_ && !skyLayer_->LastDiagnostics().empty()) project_.AddDiagnostics(skyLayer_->LastDiagnostics());
     });
+    shoreLayer_ = new WorldShoreLayer(*viewport_, this);
+    connect(shoreLayer_, &WorldShoreLayer::Message, this, [this](const QString& text) {
+        War3Map::RunLog::Info("世界加载", text.toStdString());
+        // 地图把浪花模型换掉或去掉是作者的选择，只记日志；读取失败才进问题列表。
+        if (shoreLayer_ && !Status{shoreLayer_->LastDiagnostics()}.Succeeded()) project_.AddDiagnostics(shoreLayer_->LastDiagnostics());
+    });
     connect(animation_, &WorldAnimationPlayer::InstanceWorkWaitingChanged,
         selectionPresenter_, [this](bool waiting) {
             if (!waiting && !animation_->Ready()) selectionPresenter_->Clear();
@@ -637,6 +644,7 @@ void WorldModule::SetupAnimationControls() {
         if (bugPlaceholderPresenter_ && (!animation_->Ready() || waiting)) bugPlaceholderPresenter_->Clear();
         if (premPresenter_ && (!animation_->Ready() || waiting)) premPresenter_->Clear();
         if (skyLayer_) skyLayer_->SetSubmissionDeferred(waiting);
+        if (shoreLayer_) shoreLayer_->SetSubmissionDeferred(waiting);
         if (!waiting && animation_->Ready() && InstanceDiagnosticsCurrent()) BindInstanceDiagnostics();
         if (!placementPreview_) return;
         if (!waiting && !animation_->Ready()) placementPreview_->Clear();
@@ -658,6 +666,7 @@ void WorldModule::SetupAnimationControls() {
     connect(animation_,&WorldAnimationPlayer::Changed,this,[this,diagnostics,lastFrame=std::uint64_t{0},lastScene=std::uint64_t{0},
         lastStatusMs=std::uint64_t{0},overlayTargets=std::vector<SelectionOverlayTarget>{}]() mutable {
         RefreshEffectBudgetStatus();
+        if (shoreLayer_) shoreLayer_->SetPlaying(animation_->PlayRequested());
         if (bugPlaceholderPresenter_) bugPlaceholderPresenter_->Refresh();
         if (premPresenter_) {
             premPresenter_->Refresh();
@@ -1330,6 +1339,15 @@ void WorldModule::FinishEmptyModelCapture() {
     else RecordModelLoad("empty-capture-rejected", Status::Failure("World", facts.reason,
         "模型捕获已结束，但摆放来源不完整或存在未表示的摆放；不能把空请求当作纯地形成功。").diagnostics, true);
 }
+void WorldModule::ShowShoreWaves(const WorldTerrainSources& sources) {
+    if (shoreLayer_) shoreLayer_->SetSources(sources, [this, generation = generation_, mapKey = MapKey()] {
+        return page_ && generation_ == generation && MapKey() == mapKey; });
+}
+QJsonObject WorldModule::ShoreWaveState() const {
+    const auto state = shoreLayer_ ? shoreLayer_->Current() : WorldShoreLayer::State{};
+    return {{"waves", static_cast<double>(state.waves)}, {"submitted", state.submitted}, {"failed", state.failed},
+        {"particle_vertices", static_cast<double>(state.particleVertices)}, {"work_ms", state.workMs}};
+}
 Result<WorldModelDiagnosticsCapture> WorldModule::CaptureModelDiagnosticsView() {
     if (!ModelDiagnosticsReady()) return Result<WorldModelDiagnosticsCapture>::Failure(
         "World.Diagnostics", "WORLD_DIAGNOSTIC_CAPTURE_NOT_READY", "模型诊断来源/修订或建筑准备尚未完成；没有发布截图。");
@@ -1488,6 +1506,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
         requests_=placed->requests; placementIds_=placed->ids; unresolvedPlacements_=placed->unresolvedRows;
         SyncScatterScene();
         FinishEmptyModelCapture();
+        if (const auto sources = CaptureWorldTerrainSources(project_); sources.Succeeded()) ShowShoreWaves(*sources.value);
         modelStatus_->setText(tr("无模型")); UpdateOverlay(); return;
     }
     auto sources=CaptureWorldTerrainSources(project_);
@@ -1676,6 +1695,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
             else skyLayer_->Show(skyModelPath_, selectionSources, {work->service->Scene()->generation, revision, selectionSources.archiveSha},
                 [this, generation, mapKey] { return page_ && generation_ == generation && MapKey() == mapKey; });
         }
+        ShowShoreWaves(selectionSources);
         pathingHelperRequests_.assign(requests_.size(), 0);
         pathingHelperPresentation_.reset();
         if (work->helpers) {

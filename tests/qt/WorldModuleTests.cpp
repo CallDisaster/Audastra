@@ -16,6 +16,7 @@
 #include "WorldCliffSourceFailureChecks.h"
 #include "WorldShadowRelationMemo.h"
 #include "WorldSkyLayer.h"
+#include "WorldShoreLayer.h"
 #include "WorldDiagnosticJson.h"
 #include "WorldSelectionPresenter.h"
 #include "WorldPlacementPreview.h"
@@ -96,7 +97,10 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <memory>
+#include <numbers>
+#include <set>
 
 using namespace War3Map;
 using namespace War3Map::Modules;
@@ -767,6 +771,21 @@ std::vector<MapArchiveMember> PlacementPreviewMembers(bool pureParticle = false)
         {"Textures\\Crate.blp", AnimationParticleContinuityTest::Texture()},
         {"ReplaceableTextures\\TeamColor\\TeamColor00.blp", AnimationParticleContinuityTest::Texture()}};
 }
+// 岸边浪花的替身：只有粒子的原创模型，第二个动作写稀有度，发射器改成每秒发 rate 个。
+std::vector<std::byte> ShoreModel(float secondRarity, float rate) {
+    std::vector<std::byte> model;
+    for (auto& member : PlacementPreviewMembers(true)) if (member.name == "Synthetic\\Arcane.mdx") model = std::move(member.data);
+    const auto find = [&](std::string_view text) {
+        const auto bytes = std::as_bytes(std::span(text.data(), text.size()));
+        return static_cast<std::size_t>(std::search(model.begin(), model.end(), bytes.begin(), bytes.end()) - model.begin());
+    };
+    const auto put = [&](std::size_t at, float value) { std::memcpy(model.data() + at, &value, sizeof(value)); };
+    const auto actions = find("SEQS"), emitter = find("Continuity emitter");
+    if (actions + 8 + 2 * 132 > model.size() || emitter + 116 > model.size()) return {};
+    put(actions + 8 + 132 + 96, secondRarity);
+    put(emitter + 80 + 12 + 5 * 4, rate); // 节点余下 12 字节，再是速度、变化、纬度、重力、寿命，然后是发射率
+    return model;
+}
 bool InstallPlacementCatalog(QtProject::EditorProject& project) {
     Tests::ObjectCommandsFixture fields;
     project.objectFieldSchema_ = std::make_unique<ObjectData::ObjectFieldSchema>(std::move(fields.schema));
@@ -821,6 +840,9 @@ private slots:
     void NearbyModelsPrepareFromTheMapAndStayReadOnly();
     void PlaybackSnapshotKeepsServiceAndRetainedPictureDistinct();
     void WarVKSkyModelIsPreparedForTheMainSceneGeneration();
+    void ShoreWavesPickOneActionByRarity();
+    void ShoreWavesKeepRunningWhenTheTerrainChanges();
+    void ShoreWaveLayerFollowsTheMainScene();
     void TerrainLoadSnapshotPreservesFailureAndClearsOnRefresh_data();
     void TerrainLoadSnapshotPreservesFailureAndClearsOnRefresh();
     void ObjectEditsKeepLoadedTerrain();
@@ -2430,6 +2452,175 @@ void WorldModuleTests::WarVKSkyModelIsPreparedForTheMainSceneGeneration() {
         return Result<Render::AnimationResource>::Failure("Test", "RESOURCE_NOT_FOUND", "没有这个模型。");
     });
     QVERIFY(!missing.Succeeded() && !missing.diagnostics.empty());
+}
+
+void WorldModuleTests::ShoreWavesPickOneActionByRarity() {
+    // 稀有度 0 和 3：权重 100 与 100/8 取整，也就是大约九次里有一次是第二个动作。
+    auto model = ShoreModel(3, 100); QVERIFY(!model.empty());
+    const auto weights = ShoreActionWeights(model);
+    QCOMPARE(weights, (std::vector<std::uint32_t>{100, 12}));
+    QCOMPARE(PickShoreAction(weights, 0), 0u); QCOMPARE(PickShoreAction(weights, 99), 0u);
+    QCOMPARE(PickShoreAction(weights, 100), 1u); QCOMPARE(PickShoreAction(weights, 111), 1u);
+    QCOMPARE(PickShoreAction(weights, 112), 0u); // 又从头数起
+    QCOMPARE(PickShoreAction({}, 5), 0u);
+    const std::vector<std::uint32_t> never{0, 0}; QCOMPARE(PickShoreAction(never, 5), 0u);
+    QCOMPARE(ShoreActionWeights(ShoreModel(20, 100)), (std::vector<std::uint32_t>{100, 0})); // 稀有到轮不上
+    QVERIFY(ShoreActionWeights(std::vector<std::byte>(3)).empty());
+    model.resize(40); QVERIFY(ShoreActionWeights(model).empty()); // 截断的文件
+}
+
+void WorldModuleTests::ShoreWavesKeepRunningWhenTheTerrainChanges() {
+    const auto model = ShoreModel(3, 1), texture = AnimationParticleContinuityTest::Texture(); QVERIFY(!model.empty());
+    int reads = 0;
+    const auto read = [&](std::string_view path, std::uint64_t) {
+        ++reads;
+        if (path.starts_with("Missing")) return Result<Render::AnimationResource>::Failure("Test", "RESOURCE_NOT_FOUND", "没有这个模型。");
+        return Result<Render::AnimationResource>::Success({path.ends_with(".mdx") ? model : texture, "synthetic", std::string(64, 'a')});
+    };
+    const auto code = [](const auto& result) { return result.diagnostics.empty() ? std::string("no diagnostics") : result.diagnostics.front().code; };
+    auto shore = std::make_shared<WorldShore>();
+    shore->models = {"Shore\\Straight0.mdx", "Shore\\Outside0.mdx", "Shore\\Inside0.mdx"};
+    for (int i = 0; i < 40; ++i)
+        shore->waves.push_back({static_cast<MapData::ShoreWaveShape>(i % 3), static_cast<std::uint16_t>(90 * (i % 4)),
+            {static_cast<float>(i % 8) * 128, static_cast<float>(i / 8) * 128, 16}});
+    const auto view = *AnimationParticleContinuityTest::View(512).worldView;
+
+    const auto first = PrepareWorldShore(shore, "map-a", read, view);
+    QVERIFY2(first.Succeeded(), code(first).c_str());
+    const auto scene = first.value->service->Scene();
+    QCOMPARE(scene->particleInstanceCount, decltype(scene->particleInstanceCount){40});
+    QVERIFY(scene->unavailableInstances.empty()); // 没有网格的模型也算能用
+    QCOMPARE(first.value->kept, std::size_t{0}); QCOMPARE(first.value->placed.size(), shore->waves.size());
+    std::set<std::uint32_t> actions;
+    for (std::size_t i = 0; i < shore->waves.size(); ++i) {
+        const auto& wave = shore->waves[i]; const auto& state = first.value->frame->states[i];
+        QVERIFY(first.value->placed[i].wave == wave && state.identity == first.value->placed[i].identity);
+        for (std::size_t axis = 0; axis < 3; ++axis) QCOMPARE(state.transform[axis * 4 + 3], wave.position[axis]);
+        const auto angle = static_cast<double>(wave.degrees) * std::numbers::pi / 180;
+        QVERIFY(std::abs(state.transform[0] - std::cos(angle)) < 1e-5 && std::abs(state.transform[4] - std::sin(angle)) < 1e-5);
+        actions.insert(state.sequenceIndex);
+    }
+    QVERIFY(actions.contains(0) && *actions.rbegin() <= 1);
+
+    // 每秒只发一个：各段从自己的节拍开始，半秒后应当有的发过、有的还没有。
+    const auto spawned = [](const Render::AnimationFrame& value) {
+        std::map<std::uint64_t, std::uint64_t> counts;
+        for (const auto& link : value.particleLinks) if (link.simulated || link.frozen) counts[link.identity.value] = link.spawned;
+        return counts;
+    };
+    auto frame = first.value->frame;
+    for (int i = 0; i < 10; ++i) {
+        const auto next = AdvanceWorldShore(*first.value, *frame, view, 50);
+        QVERIFY2(next.Succeeded(), code(next).c_str()); frame = *next.value;
+    }
+    const auto before = spawned(*frame);
+    QCOMPARE(before.size(), std::size_t{40});
+    const auto started = std::count_if(before.begin(), before.end(), [](const auto& item) { return item.second != 0; });
+    QVERIFY2(started >= 8 && started <= 32, qPrintable(QString::number(started)));
+    QVERIFY(!frame->particleVertices.empty());
+
+    // 改地形：一段的水面抬高、一段没了、多出一段。其余的身份不变、粒子接着走，也不再读文件。
+    auto edited = std::make_shared<WorldShore>(*shore);
+    edited->waves[3].position[2] += 32;
+    edited->waves.erase(edited->waves.begin() + 7);
+    edited->waves.push_back({MapData::ShoreWaveShape::Straight, 0, {1024, 640, 16}});
+    reads = 0;
+    const auto second = PrepareWorldShore(edited, "map-a", read, view, &*first.value, frame.get());
+    QVERIFY2(second.Succeeded(), code(second).c_str());
+    QCOMPARE(reads, 0); QCOMPARE(second.value->kept, std::size_t{38});
+    QCOMPARE(second.value->placed.size(), edited->waves.size());
+    const auto after = spawned(*second.value->frame);
+    std::size_t same = 0;
+    for (std::size_t i = 0; i < edited->waves.size(); ++i) {
+        QVERIFY(second.value->placed[i].wave == edited->waves[i]);
+        const auto id = second.value->placed[i].identity.value;
+        if (const auto old = before.find(id); old != before.end()) { QCOMPARE(after.at(id), old->second); ++same; }
+    }
+    QCOMPARE(same, std::size_t{38});
+    QVERIFY(AdvanceWorldShore(*second.value, *second.value->frame, view, 50).Succeeded());
+
+    // 内容一样：原样沿用。
+    const auto unchanged = PrepareWorldShore(std::make_shared<WorldShore>(*edited), "map-a", read, view, &*second.value, second.value->frame.get());
+    QVERIFY(unchanged.Succeeded() && unchanged.value->service == second.value->service && reads == 0);
+    // 一段不剩、换了地图、换了模型：全部新建。
+    auto moved = std::make_shared<WorldShore>(*edited);
+    for (auto& wave : moved->waves) wave.position[1] += 4096;
+    const auto replaced = PrepareWorldShore(moved, "map-a", read, view, &*second.value, second.value->frame.get());
+    QVERIFY(replaced.Succeeded() && replaced.value->kept == 0 && replaced.value->service != second.value->service);
+    const auto other = PrepareWorldShore(edited, "map-b", read, view, &*second.value, second.value->frame.get());
+    QVERIFY(other.Succeeded() && other.value->kept == 0 && other.value->service->Scene()->sourceIdentity == "map-b");
+    // 一种模型缺了：其余的照常；全都缺了才算不能显示。
+    auto partial = std::make_shared<WorldShore>(*shore); partial->models[1] = "Missing\\Outside0.mdx";
+    const auto some = PrepareWorldShore(partial, "map-a", read, view);
+    QVERIFY2(some.Succeeded(), code(some).c_str());
+    QCOMPARE(some.value->service->Scene()->unavailableInstances.size(), std::size_t{13});
+    partial->models = {"Missing\\Straight0.mdx", "Missing\\Outside0.mdx", "Missing\\Inside0.mdx"};
+    const auto none = PrepareWorldShore(partial, "map-a", read, view);
+    QVERIFY(!none.Succeeded()); QCOMPARE(code(none), std::string("WORLD_SHORE_MODEL_UNAVAILABLE"));
+}
+
+void WorldModuleTests::ShoreWaveLayerFollowsTheMainScene() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const auto mapPath = directory.filePath(QStringLiteral("shore.w3x"));
+    QVERIFY(WriteVerifiedArchive(mapPath.toStdWString(), PlacementPreviewMembers(true)).Succeeded());
+    auto archive = MapArchiveSession::Open(mapPath.toStdWString()); QVERIFY(archive.Succeeded());
+    QtProject::EditorProject project; project.sourceArchivePath_ = mapPath.toStdWString();
+    project.archiveSession_ = std::make_unique<MapArchiveSession>(std::move(*archive.value));
+    const auto sources = CaptureWorldTerrainSources(project); QVERIFY(sources.Succeeded());
+    BackendState state; activeBackend = &state;
+    auto api = particleLayerBackend; EditorPresentationFixture<BackendState>::Enable(api, state.editor);
+    WorldViewport viewport(nullptr, &api); state.viewport = &viewport;
+    viewport.resize(320, 240); QVERIFY(BindTerrain(viewport, TestTerrain())); viewport.show();
+    QTRY_VERIFY(viewport.RendererReady() && state.frames > 0);
+
+    WorldShoreLayer layer(viewport);
+    QSignalSpy messages(&layer, &WorldShoreLayer::Message);
+    auto shore = std::make_shared<WorldShore>();
+    shore->models.fill("Synthetic\\Arcane.mdx");
+    shore->waves = {{MapData::ShoreWaveShape::Straight, 0, {0, 0, 0}}, {MapData::ShoreWaveShape::InsideCorner, 90, {64, 0, 0}}};
+    layer.SetShore(shore);
+    layer.SetSources(*sources.value, [] { return true; });
+    QTRY_VERIFY(layer.Submitted()); QCOMPARE(state.layerSubmits, 1); // 一个模型都没有的地图也显示
+    QCOMPARE(messages.size(), 1); QVERIFY(messages.front().front().toString().contains(QStringLiteral("2")));
+
+    // 主场景用一个原创模型充当。
+    const auto showMain = [&](std::uint64_t generation) {
+        const auto main = PrepareWorldSky("main.mdx", {generation, 12, "shore-main"}, [](std::string_view path, std::uint64_t) {
+            if (path != "main.mdx") return Result<Render::AnimationResource>::Failure("Test", "RESOURCE_NOT_FOUND", "原创模型没有游戏贴图。");
+            return Result<Render::AnimationResource>::Success({
+                AnimationTest::WithoutSyntheticConstantKmtf(MdxTest::BuildTestMdx()), "synthetic", std::string(64, 'a')});
+        });
+        return main.Succeeded() && viewport.SetAnimationScene(main.value->service->Scene(), main.value->frame,
+            Render::AnimationPickingScene(*main.value->service->Scene(), *main.value->frame));
+    };
+    QTRY_VERIFY(state.layerUpdates > 2 && state.layerParticleVertices > 0); // 自己往前播
+
+    // 暂停：停在当前画面；再播放接着走。
+    layer.SetPlaying(false); QTest::qWait(200);
+    const auto paused = state.layerUpdates; QTest::qWait(200); QCOMPARE(state.layerUpdates, paused);
+    layer.SetPlaying(true); QTRY_VERIFY(state.layerUpdates > paused);
+
+    // 主名单事务进行中不碰附加层；结束后补交移除。
+    layer.SetSubmissionDeferred(true);
+    const auto frozen = state.layersRevision;
+    layer.SetShore(nullptr); QTest::qWait(150);
+    QCOMPARE(state.layersRevision, frozen); QVERIFY(state.layerId != 0);
+    layer.SetSubmissionDeferred(false);
+    QVERIFY(!layer.Submitted()); QCOMPARE(state.layerId, std::uint64_t{0}); QCOMPARE(state.layerRemoves, 1);
+
+    // 主场景整个换掉：旧层已随它消失，按新的主场景重新挂上。
+    layer.SetShore(shore); QTRY_COMPARE(state.layerSubmits, 2); QVERIFY(layer.Submitted());
+    ++state.layerParent; state.layerId = state.layerRevision = 0; ++state.layersRevision;
+    QVERIFY(showMain(92));
+    QTRY_COMPARE(state.layerSubmits, 3); QVERIFY(layer.Submitted());
+
+    // 模型在地图里找不到：说明原因，不反复重试，画面上不留旧的。
+    auto missing = std::make_shared<WorldShore>(*shore); missing->models.fill("Synthetic\\Missing.mdx");
+    layer.SetShore(missing);
+    QTRY_VERIFY(!layer.LastDiagnostics().empty() && !layer.Submitted());
+    QCOMPARE(state.layerId, std::uint64_t{0});
+    const auto told = messages.size(); QTest::qWait(200); QCOMPARE(messages.size(), told);
+    layer.Clear(); QVERIFY(!layer.CurrentFrame() && layer.LastDiagnostics().empty());
 }
 
 void WorldModuleTests::NearbyModelsPrepareFromTheMapAndStayReadOnly() {

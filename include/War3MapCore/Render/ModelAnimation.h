@@ -49,6 +49,8 @@ struct AnimationParticleLimits {
     std::uint32_t maxVertices = 1048576, maxDraws = 65536;
     // 世界预览每个获准实例固定预留的10ms步数；慢帧先老化已有状态，不补历史发射。
     std::uint32_t maxWorldFrameSteps = 8;
+    // 世界预览里各实例从自己的发射节拍开始。每秒发射不到一个的特效（岸边浪花）成片进入画面时，不错开就会一起冒、一起消失。
+    bool staggerEmission = false;
 };
 // 时间求值策略与视锥、坏部件保留策略独立。严格回放默认不变；
 // 交互预览直接进入当前时刻，冻结恢复不补历史发射，不能作为原版回放证明。

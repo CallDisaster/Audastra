@@ -7,6 +7,7 @@
 #include "WorldCliffLayer.h"
 #include "WorldPathingSlabLayer.h"
 #include "WorldSkyLayer.h"
+#include "WorldShoreLayer.h"
 #include "EditorProject.h"
 #include "Widgets/ElidedLabel.h"
 #include <QLabel>
@@ -362,6 +363,7 @@ void WorldModule::QueuePlacementInstances() {
         if (cliffLayer_ && cliffsInLayer_) cliffLayer_->RebindParent();
         if (pathingSlabs_) pathingSlabs_->RebindParent();
         if (skyLayer_) skyLayer_->RebindParent();
+        if (shoreLayer_) shoreLayer_->RebindParent();
         RefreshBuildingSplats(true);
         if (placing_ || pasting_) StartPlacementPreview();
         UpdateOverlay(); UpdateSelectionText();

@@ -485,6 +485,9 @@ Status PrepareAnimationParticles(AnimationParticleHost& host, const AnimatedMode
                     std::span<const std::uint32_t>(binding.quotas), host.simulation);
             if (!created.Succeeded()) { w.fatal=Status{std::move(created.diagnostics)};return; }
             candidate.state = std::move(*created.value);
+            // random 此时是由实例身份混合出的种子，取它的高位当作 [0,1) 的发射余数。
+            if (world && host.limits.staggerEmission)
+                for (auto& e : candidate.state.emitters) e.accumulator = static_cast<double>(e.random >> 11) * 0x1.0p-53;
         }
         if (world) {
             const auto stop=current.elapsedMs-current.elapsedMs%Particles::FixedStepMs;

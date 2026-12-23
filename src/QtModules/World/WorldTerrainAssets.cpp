@@ -267,6 +267,22 @@ Render::TerrainWaterDepths LoadWorldWaterDepths(Resources::ResourceResolver& res
     return depths;
 }
 
+std::optional<WorldShoreRules> LoadWorldShoreRules(Resources::ResourceResolver& resolver, const Render::WaterMaterialDefinition& water) {
+    const auto& fields = water.source.fields;
+    const auto directory = fields.find("shoredir");
+    if (directory == fields.end() || directory->second.empty()) return std::nullopt;
+    WorldShoreRules rules;
+    constexpr std::array<const char*, 3> columns{"shoresfile", "shoreocfile", "shoreicfile"};
+    for (std::size_t i = 0; i < columns.size(); ++i) {
+        const auto file = fields.find(columns[i]);
+        if (file == fields.end() || file->second.empty()) return std::nullopt;
+        // 每组可以有几个样子，文件名末尾是从 0 起的序号；1.27a 的表都只有一个。
+        rules.models[i] = directory->second + "\\" + file->second + "\\" + file->second + "0.mdx";
+    }
+    if (const auto depth = MiscDataNumber(resolver, "water", "wavesdepth")) rules.minimumDepth = *depth;
+    return rules;
+}
+
 std::optional<MapData::FlyerMapRules> LoadWorldFlyerMapRules(Resources::ResourceResolver& resolver) {
     const auto radius = MiscDataNumber(resolver, "flyermap", "maximizeradius"), levels = MiscDataNumber(resolver, "flyermap", "smoothlevels");
     if (!radius || !levels || *radius > 256 || *levels > 8) return std::nullopt;

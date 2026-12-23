@@ -346,6 +346,15 @@ bool MainWindow::ProbeWorldInteraction(int seconds, QStringList& log, bool passi
 
     if (frameOnly) {
         // 独立GPU读回证据；不执行点击、不授予选择圈或前台可见签收。
+        // 岸边浪花在后台另外准备：等它挂上、播一会儿铺开了再拍；没有浪花或读不出来时不等。
+        if (worldModule_->ShoreWaveState()["waves"].toInt() > 0) {
+            const auto shore = [&](const char* key) { return worldModule_->ShoreWaveState()[QLatin1String(key)].toBool(); };
+            QElapsedTimer shoreWait; shoreWait.start();
+            while (shoreWait.elapsed() < 10000 && !shore("failed") && !shore("submitted")) Pump(50);
+            if (shore("submitted")) Pump(4000);
+            log << QStringLiteral("world-shore-waves=%1")
+                .arg(QString::fromUtf8(QJsonDocument(worldModule_->ShoreWaveState()).toJson(QJsonDocument::Compact)));
+        }
         auto* player = worldModule_->AnimationPlayer();
         player->SetPlaying(false);
         QElapsedTimer pauseWait; pauseWait.start();

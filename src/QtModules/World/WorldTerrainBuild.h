@@ -5,6 +5,7 @@
 #include "WorldTerrainAssets.h"
 #include "WorldCliffLayer.h"
 #include "War3MapCore/MapData/MapSettings.h"
+#include "War3MapCore/MapData/ShoreWaves.h"
 #include "War3MapCore/Render/SceneEnvironment.h"
 
 #include <QString>
@@ -55,6 +56,12 @@ struct WorldCliffFailureFacts {
     std::optional<Resources::ResourceLocation> location; // 仅成功读取/缓存命中有证明；读取失败不猜来源。
 };
 
+// 岸边浪花：三种样子的模型和每一段的位置。
+struct WorldShore {
+    std::array<std::string, 3> models;
+    std::vector<MapData::ShoreWave> waves;
+};
+
 struct WorldTerrainLoaded {
     WorldTerrainMesh mesh;
     std::shared_ptr<const MapData::TerrainGridSnapshot> rawTerrain; // 解析后的原始 W3E，显式水帧重建不二次抬高坡道
@@ -69,6 +76,7 @@ struct WorldTerrainLoaded {
     // 单位浮水用：当前地形集水面高度偏移（Water.slk height × 128）与深水阈值；资源不可用时为空。
     std::optional<float> waterSurfaceOffset, deepWaterLevel;
     std::shared_ptr<const Render::TerrainWaterAnimation> waterAnimation; // 水面的全部帧；没有水面或资源不全时为空
+    std::shared_ptr<const WorldShore> shore; // 没有画出水面、没有水岸或资源不全时为空
     std::shared_ptr<const MapData::FlyerHeightMap> flyers; // 飞行单位脚下的高度，按本次地形和水面算出
     std::optional<WorldCliffLayerFrame> cliffLayer; // 请求时为新烘焙的悬崖准备的独立层
     std::vector<Diagnostic> cliffLayerDiagnostics;
@@ -93,6 +101,7 @@ struct WorldTerrainCache {
     // 水面动画：地图第一次有水面时读取，之后复用；读不到时不反复重试，水面仍按第 0 帧显示。
     std::shared_ptr<const Render::TerrainWaterAnimation> waterAnimation;
     bool waterAnimationRead = false;
+    std::optional<WorldShoreRules> shoreRules; // 随水面样式一起换
     std::array<std::uint8_t, 4> waterTint{255, 255, 255, 255}; // 地图设置的水面颜色
     std::optional<MapData::FlyerMapRules> flyerRules; // 同一文件的 [FlyerMap]
     QStringList atlasNotes;

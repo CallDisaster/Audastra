@@ -16,6 +16,7 @@
 #include "WorldCliffLayer.h"
 #include "WorldPathingSlabLayer.h"
 #include "WorldSkyLayer.h"
+#include "WorldShoreLayer.h"
 #include "WorldPlacementModels.h"
 #include "WorldAssetBrowser.h"
 #include "EditorProject.h"
@@ -338,6 +339,7 @@ WorldModule::~WorldModule() {
     delete premPresenter_; premPresenter_ = nullptr;
     delete cliffLayer_; cliffLayer_ = nullptr;
     delete skyLayer_; skyLayer_ = nullptr;
+    delete shoreLayer_; shoreLayer_ = nullptr;
     delete animation_;
     animation_ = nullptr;
     // CPU 解码线程只持有自有字节及结果；QObject 断开回调，绝不借用地图/视口指针。
@@ -536,6 +538,7 @@ void WorldModule::ShowSceneFacts(const WorldTerrainLoaded& loaded, const Render:
             waterDetails += tr("\n原因：%1").arg(reason);
         if (animation) waterDetails += tr("\n按 Water.slk 播放：%1 帧，每秒 %2 帧，一张贴图铺 %3×%3 格")
             .arg(animation->frameCount).arg(animation->framesPerSecond).arg(animation->cells);
+        if (loaded.shore) waterDetails += tr("\n岸边浪花：%1 处").arg(Count(loaded.shore->waves.size()));
         if (!ground->waterFrameSourcePath.empty()) waterDetails += QLatin1Char('\n')
             + SourceLine(ground->waterFrameSourcePath, ground->waterFrameSourceSha256);
         sceneWater_->setToolTip(waterDetails);
@@ -692,6 +695,7 @@ void WorldModule::Refresh() {
     shownMap_.clear();
     terrain_.reset(); waterSurfaceOffset_.reset(); deepWaterLevel_.reset(); flyers_.reset(); surfaceMaterials_.reset(); skyModelPath_.clear();
     if (skyLayer_) skyLayer_->Clear();
+    if (shoreLayer_) shoreLayer_->Clear();
     terrainHeightRules_.reset();
     rawTerrain_.reset();
     // 旧缓存的读取器若仍持有同一地图的租约，新的地形读取凭它免去整图散列（换图或文件被替换时照常校验）。
@@ -842,6 +846,7 @@ void WorldModule::Refresh() {
         const auto& ground = result->value->ground;
         const bool textured = ground && viewport_->SetGroundMesh(ground);
         (void)viewport_->SetTerrainWater(textured ? result->value->waterAnimation : nullptr);
+        if (shoreLayer_) shoreLayer_->SetShore(textured ? result->value->shore : nullptr);
         groundUnlitForWarVK_ = textured && result->value->unlitGround;
         waterFrameVisible_ = textured && !ground->waterOmitted && !ground->waterTiles.empty();
         UpdateWaterFrameControl();
@@ -1004,6 +1009,7 @@ QJsonObject WorldModule::PlaybackDiagnosticSnapshot() const {
     }
     if (sceneNotes_ && !sceneNotes_->isHidden()) WorldDiagnosticJson::Text(terrain, "notes", sceneNotes_->toolTip());
     result.insert("scene_facts", terrain);
+    result.insert("shore_waves", ShoreWaveState());
     return result;
 }
 
@@ -1043,6 +1049,7 @@ void WorldModule::StartStaticModels(std::uint64_t generation, QString animationR
         unresolvedPlacements_ = std::move(capture.unresolvedRows);
         SyncScatterScene();
         FinishEmptyModelCapture();
+        if (const auto sources = CaptureWorldTerrainSources(project_); sources.Succeeded()) ShowShoreWaves(*sources.value);
         UpdateOverlay();
         return;
     }
@@ -1131,6 +1138,7 @@ void WorldModule::StartStaticModels(std::uint64_t generation, QString animationR
         SyncScatterScene();
         unresolvedPlacements_ = std::move(placed->unresolvedRows);
         RecordModelLoad("prepared-static");
+        if (const auto sources = CaptureWorldTerrainSources(project_); sources.Succeeded()) ShowShoreWaves(*sources.value);
         // 用量和未显示原因写进运行日志：作者反馈“某些模型不显示”时可以直接从日志判断是哪一项上限或哪些模型。
         War3Map::RunLog::Info("世界加载", "静态模型：实例 " + std::to_string(scene->instances.size()) + "，未显示 "
             + std::to_string(scene->skippedInstances) + "，模型 " + std::to_string(scene->models.size()) + "，顶点 "
@@ -1732,6 +1740,7 @@ bool WorldModule::PresentTerrainRender(WorldTerrainLoaded& loaded, bool preview,
     if (layered) cliffLayer_->Show(*loaded.cliffLayer);
     else if (!loaded.cliffLayerDiagnostics.empty()) project_.AddDiagnostics(loaded.cliffLayerDiagnostics);
     if (!preview && !waterFrameOnly) RefreshBuildingSplats();
+    if (!preview && !waterFrameOnly && shoreLayer_) shoreLayer_->SetShore(ground ? loaded.shore : nullptr);
     if (!preview && !waterFrameOnly) {
         rawTerrain_ = std::move(source); // 渲染器接收并显示该快照后，才允许下一笔从它拾取。
         cliffs_ = ground ? loaded.cliffs : nullptr;

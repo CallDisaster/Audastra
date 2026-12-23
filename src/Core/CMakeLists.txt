@@ -67,6 +67,7 @@ add_library(War3MapCore STATIC
     MapData/MapShadow.cpp
     MapData/TerrainEditing.cpp
     MapData/UnitGroundHeight.cpp
+    MapData/ShoreWaves.cpp
     MapData/DestructableGrid.cpp
     MapData/TerrainBoundsEditing.cpp
     MapData/TerrainResizeEditing.cpp

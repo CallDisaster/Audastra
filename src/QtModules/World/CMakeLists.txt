@@ -17,6 +17,7 @@ qt_add_library(War3MapQtModuleWorld STATIC WorldModule.cpp WorldModule.h WorldMo
     WorldGeosetLimitMarks.cpp WorldGeosetLimitMarks.h
     WorldCliffLayer.cpp WorldCliffLayer.h
     WorldSkyLayer.cpp WorldSkyLayer.h
+    WorldShoreLayer.cpp WorldShoreLayer.h
     WorldPremPresenter.cpp WorldPremPresenter.h
     WorldPathingHelperPresenter.cpp WorldPathingHelperPresenter.h
     WorldEditorHelperArt.cpp WorldEditorHelperArt.h

@@ -121,6 +121,7 @@ void Surface(WorldTerrainLoaded& loaded, WorldTerrainCache& cache, std::shared_p
             &cache.waterDefinition);
         if (!atlases.Succeeded()) cache.atlasNotes << WorldDiagnosticText(atlases.diagnostics);
         else { cache.atlases = std::move(*atlases.value); cache.atlasNotes << Messages(atlases.diagnostics); }
+        cache.shoreRules = cache.waterDefinition ? LoadWorldShoreRules(cache.reader->Resolver(), *cache.waterDefinition) : std::nullopt;
     }
     loaded.waterSurfaceOffset = cache.water ? std::optional<float>(cache.water->heightOffset) : std::nullopt;
     loaded.deepWaterLevel = cache.deepWaterLevel;
@@ -190,6 +191,10 @@ void Surface(WorldTerrainLoaded& loaded, WorldTerrainCache& cache, std::shared_p
             }
         }
         loaded.waterAnimation = cache.waterAnimation;
+        if (cache.shoreRules && loaded.waterSurfaceOffset && !loaded.ground->waterOmitted && loaded.ground->waterFlaggedTiles != 0) {
+            auto waves = MapData::ShoreWaves(*loaded.terrain, *loaded.waterSurfaceOffset, cache.shoreRules->minimumDepth);
+            if (!waves.empty()) loaded.shore = std::make_shared<const WorldShore>(WorldShore{cache.shoreRules->models, std::move(waves)});
+        }
     }
     loaded.materialNote = notes.join(QLatin1Char('\n'));
 }
