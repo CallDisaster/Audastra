@@ -597,7 +597,7 @@ Result<AnimationCaptureReceipt> AnimationRenderer::Capture(std::span<std::byte> 
             || p.vertexCount != frame_->particleVertices.size() || p.drawCount != frame_->particleDraws.size() || !p.dynamicUploadCount)
             return Output::Failure("Render.Animation", "ANIMATION_CAPTURE_STALE", "粒子数量、内容版本与组合完成帧不一致。");
         const auto actualCamera=AnimationWorldCamera(camera);
-        if (!frame_->worldCamera || frame_->worldCamera->eye!=actualCamera.eye || frame_->worldCamera->up!=actualCamera.up)
+        if (!frame_->worldCamera || *frame_->worldCamera != actualCamera)
             return Output::Failure("Render.Animation","ANIMATION_CAPTURE_STALE","粒子帧的求值相机与实际绘制相机不同，等待同相机重放后再捕获。");
     }
     AnimationCaptureReceipt receipt(captured); receipt.particles=particles; receipt.presentation=presentation;
