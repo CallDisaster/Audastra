@@ -362,7 +362,7 @@ void TestHardCases(const Library& library) {
         pair.Outside(key, MakeItemValue(EncodeItem(item)));
         auto& workspace = pair.a->workspace;
         Require(workspace.Integrate().rejected == std::vector{key}, "it does not fit at first");
-        workspace.State().CatchUp(key, good, workspace.State().Items().at(key).version);
+        workspace.State().CatchUp(key, good, workspace.State().Items().at(key).version, workspace.State().Sequence());
         Require(!workspace.HasIncoming(), "the same number looks like the same content");
         workspace.RetryRefused();
         Require(workspace.HasIncoming() && workspace.Integrate().changed && SameValue(Doc(*pair.a, key), good) && workspace.HeldItems().empty(), "after a reopening it is tried again");

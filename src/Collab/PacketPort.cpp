@@ -116,6 +116,8 @@ struct PacketPort::State {
     std::vector<Socket> sockets; // 以下只在网络线程里用
     std::uint32_t nextSocket = 1;
     Time scanAt = 0, infoAt = 0;
+    std::optional<NetAddress> relay;
+    bool relayed = true;
 
     mutable std::mutex mutex; // 以下两边都用
     std::vector<std::function<void(PacketHub&, Time)>> commands;
@@ -123,7 +125,7 @@ struct PacketPort::State {
     std::map<Peer, PacketHub::Info> infos;
     std::size_t backlog = 0; // events 里的消息一共多少字节
     bool relayReady = false, told = false;
-    std::atomic_bool stop{false};
+    std::atomic_bool stop{false}, cut{false};
     std::thread thread;
     // 查域名的线程可能比本对象活得久，经过它交回结果。
     struct Mailbox { std::mutex mutex; State* owner = nullptr; };
@@ -132,7 +134,7 @@ struct PacketPort::State {
     explicit State(Setup given) : setup(std::move(given)), hub(setup.hub) {
         if (!timer.value) timer.value = CreateWaitableTimerW(nullptr, FALSE, nullptr);
         if (setup.relay.empty()) return;
-        if (const auto relay = NetAddress::Parse(setup.relay, setup.relayPort)) { hub.SetRelay(relay, Now()); return; }
+        if (relay = NetAddress::Parse(setup.relay, setup.relayPort); relay) { hub.SetRelay(relay, Now()); return; }
         mailbox->owner = this;
         std::thread(&State::Resolve, mailbox, setup.relay, setup.relayPort).detach();
     }
@@ -161,7 +163,7 @@ struct PacketPort::State {
             freeaddrinfo(list);
         }
         const std::lock_guard lock(box->mutex);
-        if (best && box->owner) box->owner->Do([best](PacketHub& hub, Time now) { hub.SetRelay(best, now); });
+        if (best && box->owner) box->owner->Do([best, owner = box->owner](PacketHub& hub, Time now) { owner->relay = best; if (owner->relayed) hub.SetRelay(best, now); });
     }
 
     // ---- 网络线程 ----
@@ -223,14 +225,14 @@ struct PacketPort::State {
                 const auto size = recvfrom(one.handle, bytes, sizeof bytes, 0, reinterpret_cast<sockaddr*>(&from), &length);
                 if (size < 0 && WSAGetLastError() == WSAEWOULDBLOCK) break;
                 const auto address = size > 0 ? FromSystem(reinterpret_cast<const sockaddr*>(&from)) : std::nullopt;
-                if (address && !cutForTest) hub.Receive(one.about.id, *address, {bytes, static_cast<std::size_t>(size)}, Now());
+                if (address && !cutForTest && !cut) hub.Receive(one.about.id, *address, {bytes, static_cast<std::size_t>(size)}, Now());
             }
         }
         return more;
     }
     void Write(const PacketHub::Datagram& out) {
         const auto one = std::ranges::find_if(sockets, [&](const auto& other) { return other.about.id == out.socket; });
-        if (one == sockets.end() || cutForTest) return;
+        if (one == sockets.end() || cutForTest || cut) return;
         sockaddr_storage to{};
         const auto size = ToSystem(out.to, to);
         (void)sendto(one->handle, out.bytes.data(), static_cast<int>(out.bytes.size()), 0, reinterpret_cast<const sockaddr*>(&to), size); // 发不出去就当丢了，会再补
@@ -309,6 +311,11 @@ void PacketPort::Limit(Peer peer, std::size_t bytes) { state_->Do([=](PacketHub&
 void PacketPort::WhenDrained(Peer peer, std::size_t bytes) { state_->Do([=](PacketHub& hub, Time) { hub.WhenDrained(peer, bytes); }); }
 void PacketPort::Close(Peer peer) { state_->Do([=](PacketHub& hub, Time now) { hub.Close(peer, now); }); }
 void PacketPort::Drop(Peer peer) { state_->Do([=](PacketHub& hub, Time) { hub.Drop(peer); }); }
+void PacketPort::SetRank(std::uint64_t rank) { state_->Do([=](PacketHub& hub, Time now) { hub.SetRank(rank, now); }); }
+void PacketPort::UseRelay(bool use) {
+    state_->Do([state = state_.get(), use](PacketHub& hub, Time now) { state->relayed = use; hub.SetRelay(use ? state->relay : std::nullopt, now); });
+}
+void PacketPort::CutForTest(bool cut) { state_->cut = cut; }
 
 std::vector<PacketHub::Event> PacketPort::Take() {
     const std::lock_guard lock(state_->mutex);

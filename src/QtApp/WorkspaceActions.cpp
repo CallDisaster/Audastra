@@ -506,7 +506,7 @@ bool MainWindow::OpenWorkspacePathImpl(const std::filesystem::path& path, Archiv
     }
     const bool savedHLua=archive && archive->session && HLuaOutputAdoptionCurrent(archive->sourcePath,archive->session->SourceSha256());
     if (openProgress_) openProgress_->Suspend();
-    const bool discardConfirmed = savedHLua || ConfirmDiscardPendingEdits(tr("打开其他项目"));
+    const bool discardConfirmed = savedHLua || MayCloseMap(tr("打开其他项目"));
     if (!liveWindow) return false;
     if (openProgress_) openProgress_->Resume();
     if (!discardConfirmed) {

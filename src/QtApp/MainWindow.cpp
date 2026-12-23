@@ -236,8 +236,12 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
         const QPointer<MainWindow> window(this);
         if (project_->savingMap_ || changesChecking_) return false;
         if (!WaitForRecoveryExit() || !window) return false;
-        if (!window->ConfirmDiscardPendingEdits(window->productUpdateExit_ ? tr("更新") : tr("关闭"), !window->productUpdateExit_)) return false;
-        if (!window || !window->campaignModule_->ConfirmClose(window->productUpdateExit_ ? tr("更新") : tr("关闭"), !window->productUpdateExit_)) return false;
+        const bool discard = !window->productUpdateExit_;
+        const auto action = discard ? tr("关闭") : tr("更新");
+        if (window->room_ && !window->room_->AskSuccessor()) return false;
+        if (!window || !window->ConfirmDiscardPendingEdits(action, discard)) return false;
+        if (!window || !window->campaignModule_->ConfirmClose(action, discard)) return false;
+        if (!window || !window->LeaveRoom(action, discard)) return false;
         return window && (!window->productUpdateExit_ || window->CommitProductUpdateExit());
     });
 }
@@ -541,6 +545,15 @@ bool MainWindow::ConfirmDiscardPendingEdits(const QString& action, bool allowDis
         return true;
     }
     return false;
+}
+
+bool MainWindow::LeaveRoom(const QString& action, bool allowDiscard) {
+    return !room_ || !room_->Session().MapClosing() || ConfirmDiscardPendingEdits(action, allowDiscard);
+}
+
+bool MainWindow::MayCloseMap(const QString& action) {
+    const QPointer<MainWindow> window(this);
+    return (!room_ || room_->AskSuccessor()) && window && ConfirmDiscardPendingEdits(action) && window && LeaveRoom(action) && window;
 }
 
 // 按 ui/config 中的层序合并 define.txt（分类→纹理、函数→分类）。

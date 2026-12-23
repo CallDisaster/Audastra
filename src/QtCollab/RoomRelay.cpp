@@ -52,16 +52,17 @@ std::optional<RelayAddress> ParseRelayAddress(const QString& text) {
 
 RelayKey RelayTag(const Collab::RoomId& room) { return Collab::PacketHub::RelayTag(room); }
 
-QByteArray RelayHello(RelayKind kind, const RelayKey& key, const RelayKey& owner) {
+QByteArray RelayHello(RelayKind kind, const RelayKey& key, const RelayKey& owner, quint64 rank) {
     QByteArray hello("AUDR\x01", 5);
     hello.append(static_cast<char>(kind));
     hello.append(reinterpret_cast<const char*>(key.data()), kKeyBytes);
     hello.append(reinterpret_cast<const char*>(owner.data()), kKeyBytes);
+    for (int i = 0; i < 8; ++i) hello.append(static_cast<char>(rank >> (8 * i)));
     return hello;
 }
 
-RelayDoor::RelayDoor(RelayAddress address, const Collab::RoomId& room, const RelayKey& owner, QObject* parent)
-    : QObject(parent), address_(std::move(address)), tag_(RelayTag(room)), owner_(owner), retry_(new QTimer(this)), watch_(new QTimer(this)) {
+RelayDoor::RelayDoor(RelayAddress address, const Collab::RoomId& room, const RelayKey& owner, quint64 rank, QObject* parent)
+    : QObject(parent), address_(std::move(address)), tag_(RelayTag(room)), owner_(owner), rank_(rank), retry_(new QTimer(this)), watch_(new QTimer(this)) {
     retry_->setSingleShot(true);
     connect(retry_, &QTimer::timeout, this, &RelayDoor::Open);
     connect(watch_, &QTimer::timeout, this, [this] { if (socket_ && heard_.elapsed() > (ready_ ? kQuietMs : kConnectMs)) Lose(); });
@@ -75,7 +76,7 @@ void RelayDoor::Open() {
     socket_ = Connect(address_, this);
     connect(socket_, &QTcpSocket::connected, this, [this] {
         socket_->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
-        socket_->write(RelayHello(RelayKind::Host, tag_, owner_));
+        socket_->write(RelayHello(RelayKind::Host, tag_, owner_, rank_));
     });
     connect(socket_, &QTcpSocket::readyRead, this, &RelayDoor::Read);
     connect(socket_, &QTcpSocket::disconnected, this, &RelayDoor::Lose);
@@ -100,7 +101,11 @@ void RelayDoor::Read() {
         else if (word == kRelayReady) {
             attempts_ = 0;
             if (!std::exchange(ready_, true)) emit ReadyChanged(true);
-        } else { Lose(); return; } // 登记不上，或者不是中转服务器
+        } else { // 登记不上，或者不是中转服务器
+            Lose();
+            if (word == kRelayTaken) emit Taken();
+            return;
+        }
     }
 }
 
@@ -127,6 +132,20 @@ void RelayDoor::Lose() {
     Drop(std::exchange(socket_, nullptr));
     if (std::exchange(ready_, false) || attempts_ == 0) emit ReadyChanged(false);
     if (!shut_) retry_->start((std::min)(30000, 1000 << (std::min)(attempts_++, 5)));
+}
+
+void RelayDoor::SetRank(quint64 rank) {
+    if (std::exchange(rank_, rank) == rank) return;
+    if (socket_) Drop(std::exchange(socket_, nullptr));
+    ready_ = false;
+    Again();
+}
+
+void RelayDoor::Again() {
+    if (shut_ || ready_ || socket_) return;
+    attempts_ = 0;
+    retry_->stop();
+    Open();
 }
 
 void RelayDoor::Shut() {

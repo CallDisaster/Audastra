@@ -29,8 +29,7 @@ void RoomClient::Connected() {
     hello.version = version_;
     hello.profile = profile_;
     hello.token = welcome_.token;
-    hello.sequence = entered_ && opening_ == welcome_.opening ? workspace_->State().Sequence() : 0; // 上一次开房的序号在这一次里没有意义
-    hello.chat = chat_.size();
+    hello.lineage = Position();
     Send(hello);
 }
 
@@ -42,7 +41,10 @@ void RoomClient::Disconnected() {
     resumeUntil_.reset();
     early_.clear();
     if (!presences_.empty()) { presences_.clear(); news_.presence = true; }
-    for (auto& [id, member] : members_) member.online = false;
+    if (std::ranges::any_of(members_, [](const auto& item) { return item.second.online; })) {
+        present_.clear();
+        for (auto& [id, member] : members_) if (std::exchange(member.online, false)) present_.insert(id);
+    }
     news_.members = true;
     SetStage(entered_ ? Stage::Lost : Stage::Greeting);
 }
@@ -61,6 +63,33 @@ void RoomClient::SetPresence(bool agent, const MemberPresence& presence) {
 void RoomClient::SetProfile(MemberProfile profile) {
     profile_ = std::move(profile);
     if (welcome_.member && stage_ != Stage::Lost && stage_ != Stage::Ended) Send(SetProfileMessage{profile_});
+}
+
+void RoomClient::SetPlaces(RoomPlaces places) {
+    if (ownPlaces_ == places) return;
+    ownPlaces_ = std::move(places);
+    if (welcomed_) Send(SetPlacesMessage{ownPlaces_});
+}
+
+RoomInheritance RoomClient::Inherit() const {
+    RoomInheritance all;
+    for (const auto& [key, entry] : workspace_->State().Items())
+        if (entry.version || entry.server) all.items.emplace(key, RoomLedger::Entry{entry.server, entry.version, 0});
+    all.lineage = Position();
+    all.chat = chat_;
+    all.tasks = tasks_;
+    all.channels = channels_;
+    for (const auto& [id, member] : members_) { all.members.push_back(member); all.members.back().online = present_.contains(id) && (!member.host || (handedTo_ && follows_)); }
+    all.places = succession_.rows;
+    std::erase_if(all.places, [&](const auto& row) { return row.member == welcome_.member; });
+    all.places.push_back({welcome_.member, ownPlaces_});
+    all.will = *will_;
+    all.self = welcome_.member;
+    return all;
+}
+
+MeetMessage RoomClient::Greeting() const {
+    return {Position(), static_cast<std::uint32_t>(std::ranges::count_if(members_, [](const auto& item) { return item.second.online; })), will_ ? will_->rank : 0};
 }
 
 void RoomClient::MapReady(SharedWorkspace& workspace, std::string openedSha256, Prepare prepare) {
@@ -183,7 +212,7 @@ void RoomClient::Compare() {
         if (entered_) {
             const auto found = workspace_->State().Items().find(header.key);
             if (found != workspace_->State().Items().end()) {
-                if (found->second.version == header.version && trustVersions_ && opening_ == welcome_.opening) continue;
+                if (found->second.version == header.version && trustVersions_) continue;
                 known = found->second.server;
             }
         } else if (const auto found = local_.find(header.key); found != local_.end()) known = found->second;
@@ -218,15 +247,14 @@ bool RoomClient::OnItems(ItemsMessage message) {
 bool RoomClient::FinishCompare() {
     const auto sequence = snapshot_->sequence;
     if (entered_) {
-        if (opening_ != welcome_.opening) workspace_->RetryRefused();
         auto& state = workspace_->State();
-        for (auto& [key, item] : room_) state.CatchUp(key, std::move(item.value), item.version);
-        state.Rejoin(welcome_.member, sequence);
+        for (auto& [key, item] : room_) state.CatchUp(key, std::move(item.value), item.version, sequence);
+        state.Rejoin(welcome_.member, sequence, related_);
     } else {
         workspace_->Enter(local_, room_, sequence, welcome_.member);
         entered_ = true;
     }
-    opening_ = welcome_.opening;
+    lineage_ = welcome_.lineage;
     trustVersions_ = true;
     snapshot_.reset(); local_.clear(); room_.clear();
     news_.items = true;
@@ -249,33 +277,55 @@ bool RoomClient::Received(std::string_view bytes) {
         const auto message = UnpackMessage<RefusedMessage>(bytes);
         if (!message) return false;
         hostVersion_ = message->version;
-        End(message->reason == RefuseReason::Protocol ? EndReason::Version : message->reason == RefuseReason::Full ? EndReason::Full
-            : message->reason == RefuseReason::NotReady ? EndReason::NotReady : EndReason::Declined);
+        End(message->reason == RefuseReason::Protocol ? EndReason::Version : message->reason == RefuseReason::Full ? EndReason::Full : EndReason::Declined);
         return true;
     }
     case RoomMessage::Welcome: {
         auto message = UnpackMessage<WelcomeMessage>(bytes);
-        if (!message || !message->member || message->member > UINT16_MAX || !message->seat || message->seat > kMaximumRoomMembers || (message->resumed && !entered_)) return false;
-        if (welcome_.member && welcome_.opening != message->opening) { // 房间重开过，聊天从头给
-            chat_.clear();
-            edits_.clear();
-            editBytes_ = 0;
-        }
+        if (!message || !message->member || message->member > UINT16_MAX || !message->seat || message->seat > kMaximumRoomMembers || (message->resumed && !entered_)
+            || message->lineage.empty() || message->lineage.size() > kLongestLineage) return false;
+        const bool related = WhereTheyPart(lineage_, message->lineage).has_value();
         welcome_ = std::move(*message);
         welcomed_ = true;
-        Heard(welcome_.heard);
-        for (const auto& [number, words] : unheard_) outgoing_.push_back(words);
+        handedTo_ = 0;
+        // 换过房主、或者重新开过房：两边不一样的那一段聊天重新收，那一段里的改动记录也不算了。
+        const auto& common = welcome_.common;
+        if (!chat_.empty() && chat_.back().number > common.chat) {
+            std::erase_if(chat_, [&](const auto& entry) { return entry.number > common.chat; });
+            news_.chat = true;
+            news_.chatCut = common.chat;
+        }
+        while (!edits_.empty() && edits_.back().sequence > common.sequence) {
+            editBytes_ -= BytesOf(edits_.back());
+            edits_.pop_back();
+            news_.edits = true;
+        }
+        // 新房主没听到的再说一遍。重新开的房间留着以前的聊天，只补当时没送到的。
+        heard_ = related ? welcome_.heard : (std::max)(heard_, welcome_.heard);
+        for (const auto& [number, words] : words_) if (number > heard_) outgoing_.push_back(words);
+        if (ownPlaces_ != RoomPlaces{}) Send(SetPlacesMessage{ownPlaces_});
         resumeUntil_.reset();
-        if (welcome_.resumed) {
-            resumeUntil_ = welcome_.sequence;
-            SetStage(Stage::Live);
-            AfterResume();
-        } else if (entered_) { // 缺的修改太多，逐条对照
-            SetStage(Stage::Comparing);
-            Send(WantSnapshotMessage{});
-        } else {
+        if (!entered_) {
+            lineage_ = welcome_.lineage;
             stage_ = Stage::Opening; // 也可能是让本机重新取一次地图，所以总要通知
             news_.stage = true;
+            return true;
+        }
+        auto& state = workspace_->State();
+        const auto reached = state.Sequence();
+        const auto at = common.sequence ? state.Rewind(common.sequence) : std::nullopt;
+        related_ = at.has_value();
+        lineage_ = related_ ? welcome_.lineage : RoomLineage{};
+        trustVersions_ = trustVersions_ && related_; // 号数对不上：逐条比内容，比完才算走到了这个房间里
+        if (reached != at) workspace_->RetryRefused();
+        news_.items = true;
+        if (at == common.sequence && welcome_.resumed) {
+            resumeUntil_ = welcome_.lineage.back().sequence;
+            SetStage(Stage::Live);
+            AfterResume();
+        } else { // 缺的修改太多，逐条对照
+            SetStage(Stage::Comparing);
+            Send(WantSnapshotMessage{});
         }
         return true;
     }
@@ -361,7 +411,7 @@ bool RoomClient::Received(std::string_view bytes) {
         auto message = UnpackMessage<TasksMessage>(bytes);
         if (!message || message->tasks.size() > RoomTask::kMaximumCount) return false;
         tasks_ = std::move(message->tasks);
-        news_.tasks = true;
+        (AllHeard() ? news_.tasks : tasksHidden_) = true;
         return true;
     }
     case RoomMessage::Channels: {
@@ -371,10 +421,37 @@ bool RoomClient::Received(std::string_view bytes) {
         news_.channels = true;
         return true;
     }
+    case RoomMessage::Succession: {
+        auto message = UnpackMessage<SuccessionMessage>(bytes);
+        if (!message || message->rows.size() > 4 * kMaximumRoomMembers || !std::ranges::all_of(message->rows, [](const auto& row) { return row.places.Reasonable(); })) return false;
+        succession_ = std::move(*message);
+        news_.succession = true;
+        return true;
+    }
+    case RoomMessage::Will: {
+        auto message = UnpackMessage<WillMessage>(bytes);
+        if (!message) return false;
+        will_ = std::move(*message);
+        return true;
+    }
+    case RoomMessage::HandOver: {
+        auto message = UnpackMessage<HandOverMessage>(bytes);
+        if (!message || !message->to.member || !message->to.places.Reasonable()) return false;
+        handedTo_ = message->to.member;
+        follows_ = !message->leaves;
+        const auto gone = [&](std::uint32_t id) { const auto member = members_.find(id); return message->leaves && member != members_.end() && member->second.host; };
+        std::erase_if(succession_.rows, [&](const auto& row) { return row.member == handedTo_ || gone(row.member); });
+        std::erase_if(succession_.heirs, gone);
+        succession_.rows.push_back(std::move(message->to));
+        news_.succession = true;
+        return true;
+    }
     case RoomMessage::Heard: {
         const auto message = UnpackMessage<HeardMessage>(bytes);
-        if (message) Heard(message->number);
-        return message.has_value();
+        if (!message) return false;
+        heard_ = (std::max)(heard_, message->number);
+        if (AllHeard() && std::exchange(tasksHidden_, false)) news_.tasks = true;
+        return true;
     }
     case RoomMessage::Closed:
         End(EndReason::Closed);

@@ -26,20 +26,23 @@ struct RelayAddress { QString host; quint16 port = kDefaultRelayPort; };
 enum class RelayKind : char { Host = 1, Guest = 2, Accept = 3 };
 using RelayKey = std::array<std::uint8_t, 16>;
 [[nodiscard]] RelayKey RelayTag(const Collab::RoomId& room);
-// 连上以后先说的一句：key 是房间摘要或凭据，owner 是房主自己留着的一串随机数，重新登记时用。
-[[nodiscard]] QByteArray RelayHello(RelayKind kind, const RelayKey& key, const RelayKey& owner = {});
-inline constexpr char kRelayReady = 'R', kRelayKnock = 'G', kRelayPing = 'P', kRelayOpen = 'O'; // 服务器说的话
+// 连上以后先说的一句：key 是房间摘要或凭据，owner 是这个房间的房主才知道的一串随机数，rank 是第几个接手的。
+[[nodiscard]] QByteArray RelayHello(RelayKind kind, const RelayKey& key, const RelayKey& owner = {}, quint64 rank = 0);
+inline constexpr char kRelayReady = 'R', kRelayKnock = 'G', kRelayPing = 'P', kRelayOpen = 'O', kRelayTaken = 'T'; // 服务器说的话
 
 // 房主那边常驻的一条连接：登记房间，有人来时再单独连一条去接他；断了自己重连。
 class RelayDoor final : public QObject {
     Q_OBJECT
 public:
-    RelayDoor(RelayAddress address, const Collab::RoomId& room, const RelayKey& owner, QObject* parent);
+    RelayDoor(RelayAddress address, const Collab::RoomId& room, const RelayKey& owner, quint64 rank, QObject* parent);
     void Open();
+    void SetRank(quint64 rank);
+    void Again(); // 没登记上的话，不等了，现在就再试
     void Shut();
 
 signals:
     void ReadyChanged(bool ready);
+    void Taken(); // 登记不上：有后接手的房主在
     void Knocked(QTcpSocket* socket); // 已经和来的人接通，之后和直接连进来的一样；接手的一方负责收尾
 
 private:
@@ -49,6 +52,7 @@ private:
 
     RelayAddress address_;
     RelayKey tag_{}, owner_{};
+    quint64 rank_ = 0;
     QTcpSocket* socket_ = nullptr;
     QTimer *retry_ = nullptr, *watch_ = nullptr;
     QElapsedTimer heard_;

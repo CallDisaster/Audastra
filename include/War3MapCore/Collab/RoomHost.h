@@ -35,6 +35,13 @@ public:
     };
     // 开房：items 是房主现在的全部内容，base 是磁盘上的地图文件。
     void Open(std::map<ItemKey, ItemValue> items, Base base, Past past = {});
+    // 原来的房主断了，接着开。成员的编号、凭证、权限和修改的号数都接着用；firstMember 是之后新来的人从几号编起。
+    void TakeOver(RoomInheritance from, Base base, std::uint32_t firstMember);
+    void UseOwner(const std::array<std::uint8_t, 16>& owner) { owner_ = owner; } // 见 WillMessage
+    [[nodiscard]] const std::array<std::uint8_t, 16>& Owner() const noexcept { return owner_; }
+    [[nodiscard]] std::uint64_t Rank() const noexcept { return rank_; }
+    // 让位：告诉大家去找他，之后和 Close 一样不再收任何东西。没给地址时用他自己报过的。leaves：房主自己离开，不跟过去。
+    void HandOver(MemberPlaces to, bool leaves, std::int64_t nowMs);
     // 房主存盘后换成新文件：之后加入的人要补的内容更少。signature 由调用方在后台算好。
     void SetBase(Base base, std::shared_ptr<const FileSignature> signature);
     void SetSignature(std::shared_ptr<const FileSignature> signature);
@@ -67,12 +74,16 @@ private:
     struct FileFeed;
     struct Member {
         RoomMember info;
-        std::string token;
+        std::string token; // 本人出示过才有
+        ItemDigest key{};  // 它的指纹
+        RoomPlaces places;
         Connection connection = 0;
         std::map<bool, MemberPresence> presence;
         std::uint32_t seat = 0; // 离开以后先给他留着；被收回时为 0
         std::uint64_t heard = 0; // 他说的话收到第几号，见 HeardMessage
         std::int64_t leftMs = 0;
+        bool expected = false;   // 换房主之前他在，正在连过来：不算新加入
+        [[nodiscard]] bool MayFollow() const noexcept { return info.online && !info.host && info.rights == kEveryArea && places.port; }
     };
     struct Link {
         bool own = false;
@@ -92,12 +103,20 @@ private:
     [[nodiscard]] bool EditTask(EditTaskMessage message, const RoomMember& member, std::int64_t nowMs); // 返回清单变了没有
     [[nodiscard]] bool EditChannel(EditChannelMessage message);
     void Ask(RoomTask& task, const EditTaskMessage& message, const RoomMember& member) const; // 请不到的人就不请
-    void SendMembers();
-    void Welcome(Connection connection, const Member& member, bool resumed);
+    void SendMembers(Connection fresh = 0);
+    void SendSuccession(Connection fresh = 0); // 变了才发；fresh 是刚进来的，总要给他
+    [[nodiscard]] std::map<std::uint32_t, Member>::iterator Known(const std::string& token);
+    [[nodiscard]] std::uint64_t LastChat() const noexcept { return chat_.empty() ? 0 : chat_.back().number; }
+    [[nodiscard]] RoomLineage Now() const { return LineageAt(lineage_, ledger_.Sequence(), LastChat()); }
+    [[nodiscard]] MeetMessage Greeting() const;
+    [[nodiscard]] MeetAnswerMessage Meet(const MeetMessage& other); // 另一个房主找来了：谁让谁
+    void Welcome(Connection connection, const Member& member, const CommonPoint& common, bool resumed);
     [[nodiscard]] bool SendSnapshot(Connection connection, const std::string& sha256);
     void SendFileInfo(Connection connection);
     [[nodiscard]] Member* MemberOf(Connection connection);
-    [[nodiscard]] bool Fresh(Connection connection, Member& member, std::uint64_t number); // 没收过的话：记下并告诉他
+    // 他说的第 number 句办过没有；办完了告诉他。
+    [[nodiscard]] static bool Heard(const Member& member, std::uint64_t number) noexcept { return number && number <= member.heard; }
+    void Hear(Connection connection, Member& member, std::uint64_t number);
     [[nodiscard]] static bool Acceptable(const MemberProfile& profile);
     [[nodiscard]] static bool Acceptable(const SayMessage& message);
 
@@ -117,8 +136,13 @@ private:
     std::vector<Request> requests_;
     std::vector<Connection> dropped_;
     std::uint32_t nextMember_ = 1;
-    std::uint64_t opening_ = 0, nextTask_ = 1, nextChannel_ = 1;
-    bool open_ = false;
+    RoomLineage lineage_;
+    SuccessionMessage succession_; // 上次发出去的
+    WillMessage will_;
+    std::array<std::uint8_t, 16> owner_{};
+    std::uint64_t rank_ = 1;
+    std::map<std::uint64_t, int> declined_; // 问过来的别的房主，该我们过去却几次都没过去
+    bool open_ = false, taken_ = false; // taken_：刚接手，自己还没进来
 };
 
 } // namespace War3Map::Collab

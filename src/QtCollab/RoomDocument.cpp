@@ -10,6 +10,7 @@
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QUndoStack>
+#include <QWidget>
 
 #include <algorithm>
 #include <map>
@@ -138,6 +139,11 @@ void RoomDocument::NumberFrom(MapData::CreationNumbers numbers) {
 
 void RoomDocument::Left() { NumberFrom({}); }
 
+void RoomDocument::SetKeeper(bool keeper) {
+    workspace_.SetKeeper(keeper);
+    terrainSource_.SetKeeper(keeper);
+}
+
 RoomDocument::Track& RoomDocument::TrackOf(const ItemKey& key) {
     if (const auto object = key.kind == ItemKind::Object ? ItemObjectKey(key) : std::nullopt) return tracks_[1 + static_cast<std::size_t>(object->type)];
     if (key.kind == ItemKind::Asset) return tracks_[kAssetTrack];
@@ -184,8 +190,7 @@ Result<RoomDocument::Items> RoomDocument::Start(Place place) {
     for (auto& track : tracks_)
         for (auto& step : track.steps) if (const auto* old = dynamic_cast<const RoomStep*>(step.command)) step.revisions = old->Content();
     Use(place);
-    workspace_.SetKeeper(true);
-    terrainSource_.SetKeeper(true);
+    SetKeeper(true);
     return workspace_.Capture();
 }
 
@@ -228,10 +233,19 @@ void RoomDocument::Entered(Place place) {
     NoteHeld();
 }
 
-bool RoomDocument::Idle(Moment moment) const {
-    return project_ && !busy_ && !(hold_ && hold_()) && !project_->savingMap_ && !project_->HasPendingTerrainCommit()
-        && (moment != Moment::Any || !project_->mapOpening_) && (moment == Moment::Updating || !QApplication::activeModalWidget())
-        && !QApplication::activePopupWidget() && QGuiApplication::mouseButtons() == Qt::NoButton && !UiKit::CellEditorOpen() && !UiKit::DraftInputOpen();
+QString RoomDocument::Busy(Moment moment) const {
+    const auto window = [](const char* kind, const QWidget& widget) { return QStringLiteral("%1 %2 %3").arg(QLatin1String(kind), QLatin1String(widget.metaObject()->className()), widget.objectName()).trimmed(); };
+    if (!project_) return QStringLiteral("closed");
+    if (busy_) return QStringLiteral("writing");
+    if (hold_ && hold_()) return QStringLiteral("a tool is writing");
+    if (project_->savingMap_) return QStringLiteral("saving");
+    if (project_->HasPendingTerrainCommit()) return QStringLiteral("terrain stroke");
+    if (moment == Moment::Any && project_->mapOpening_) return QStringLiteral("opening a map");
+    if (const auto* dialog = QApplication::activeModalWidget(); dialog && moment != Moment::Updating) return window("dialog", *dialog);
+    if (const auto* popup = QApplication::activePopupWidget()) return window("popup", *popup);
+    if (QGuiApplication::mouseButtons() != Qt::NoButton) return QStringLiteral("mouse button");
+    if (UiKit::CellEditorOpen()) return QStringLiteral("cell editor");
+    return UiKit::DraftInputOpen() ? QStringLiteral("draft") : QString();
 }
 
 void RoomDocument::OnStack(Track& track) {

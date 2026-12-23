@@ -10,6 +10,7 @@ qt_add_library(War3MapQtCollab STATIC
     RoomPrograms.cpp RoomPrograms.h
     RoomRelay.cpp RoomRelay.h
     RoomSession.cpp RoomSession.h
+    RoomSuccession.cpp
     RoomTransport.cpp RoomTransport.h)
 target_include_directories(War3MapQtCollab PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(War3MapQtCollab PUBLIC War3MapCollab War3MapEditor::QtProject War3MapEditor::QtUiKit Qt6::Core Qt6::Widgets Qt6::Network)

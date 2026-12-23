@@ -152,9 +152,9 @@ struct World {
         const auto kind = static_cast<std::uint8_t>(bytes[0]);
         const auto tag = PacketHub::RelayTag(room);
         const std::string ours(reinterpret_cast<const char*>(tag.data()), 16);
-        if (kind == 0xB0 && bytes.size() == 41 && bytes.substr(1, 16) == ours) {
+        if (kind == 0xB0 && bytes.size() == 49 && bytes.substr(1, 16) == ours) {
             const auto receipt = Place(from).substr(10, 8);
-            const bool right = bytes.substr(33) == receipt;
+            const bool right = bytes.substr(41) == receipt;
             if (right) relayHost = from;
             Fly(relay, from, nullptr, "\xB1" + std::string(1, right ? '\1' : '\0') + receipt + Place(from), delay);
         } else if (kind == 0xB2 && bytes.size() > 33 && bytes.substr(1, 16) == ours && relayHost) {

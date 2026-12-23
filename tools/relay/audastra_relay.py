@@ -6,16 +6,17 @@
 只用 Python 3.8 以上的标准库：python3 audastra_relay.py --port 47900
 
 TCP 的约定（见 src/QtCollab/RoomRelay.h）：
-  连上以后先发 38 字节：b"AUDR"、版本 1、种类、16 字节 key、16 字节 owner。
-  种类 1（房主登记）：key 是房间摘要，owner 是他自己留的随机数。答 b"R"；有人来时发 b"G" + 16 字节凭据；
-      每 20 秒发 b"P"，对方答 b"P"。断开后给同一个 owner 留两分钟。
+  连上以后先发 46 字节：b"AUDR"、版本 1、种类、16 字节 key、16 字节 owner、8 字节次序（低位在前）。
+  种类 1（房主登记）：key 是房间摘要，owner 是这个房间的房主才知道的随机数，次序是第几个接手的。答 b"R"；
+      有人来时发 b"G" + 16 字节凭据；每 20 秒发 b"P"，对方答 b"P"。断开后给同一个 owner 留两分钟。
+      房主换了人，后接手的次序大，来了就把原来那个顶掉；原来的再来登记，答 b"T"。
   种类 2（来宾）：key 是房间摘要。房主来接以后答 b"O"，从这里开始是两边的数据；没有这个房间答 b"N"。
   种类 3（房主来接）：key 是凭据。接通后同样答 b"O"。
   人满或太频繁答 b"F"。
 
 UDP 用同一个端口（见 src/Collab/PacketHub.cpp），每个包的第一个字节是种类：
-  B0 房主登记：16 字节房间摘要、16 字节 owner、8 字节回执。答 B1：1 字节结果、8 字节回执、房主的地址。
-     结果 1 是登记上了；0 是回执不对，带上答回来的这个再来一次；2 是满了。这样登记的人必须真的在那个地址上。
+  B0 房主登记：16 字节房间摘要、16 字节 owner、8 字节次序、8 字节回执。答 B1：1 字节结果、8 字节回执、房主的地址。
+     结果 1 是登记上了；0 是回执不对，带上答回来的这个再来一次；2 是满了；3 是已经有后接手的。这样登记的人必须真的在那个地址上。
      每 15 秒来一次，45 秒没来就当作他走了。
   B2 来宾敲门：房间摘要、他自己取的 16 字节编号、招呼。转给房主：B3、编号、来宾的地址、招呼。
   B4 传话：编号、内容。来宾发的原样给房主，房主发的原样给来宾，别人发的不理。
@@ -33,9 +34,9 @@ import socket
 import struct
 import time
 
-HELLO = 38
+HELLO = 46
 MAGIC = b"AUDR\x01"
-READY, KNOCK, PING, OPEN, NONE, FULL = b"R", b"G", b"P", b"O", b"N", b"F"
+READY, KNOCK, PING, OPEN, NONE, FULL, TAKEN = b"R", b"G", b"P", b"O", b"N", b"F", b"T"
 HELLO_SECONDS, WAIT_SECONDS, PING_SECONDS, QUIET_SECONDS, KEEP_SECONDS = 5, 10, 20, 60, 120
 CHUNK = 64 * 1024
 REGISTER, SEEN, KNOCK_AT, VISITOR, CARRY = 0xB0, 0xB1, 0xB2, 0xB3, 0xB4
@@ -78,6 +79,7 @@ class Rate:
 class Room:
     def __init__(self, owner, per_second):
         self.owner = owner
+        self.rank = 0
         self.writer = None
         self.gone_at = None
         self.pairs = 0
@@ -118,12 +120,13 @@ class Relay:
             if self.addresses[address] > self.limits[2]:
                 await self._say(writer, FULL)
                 return
-            hello = await asyncio.wait_for(reader.readexactly(HELLO), HELLO_SECONDS)
-            if not hello.startswith(MAGIC):
+            hello = await asyncio.wait_for(reader.readexactly(len(MAGIC)), HELLO_SECONDS)
+            if hello != MAGIC:
                 return
+            hello += await asyncio.wait_for(reader.readexactly(HELLO - len(MAGIC)), HELLO_SECONDS)
             kind, key, owner = hello[5], hello[6:22], hello[22:38]
             if kind == 1:
-                await self._host(reader, writer, key, owner)
+                await self._host(reader, writer, key, owner, int.from_bytes(hello[38:], "little"))
             elif kind == 2:
                 await self._guest(reader, writer, key)
             elif kind == 3:
@@ -151,20 +154,30 @@ class Relay:
             elif now - room.gone_at > KEEP_SECONDS:
                 del self.rooms[key]
 
-    def _room(self, key, owner):
-        """登记房间；满了或不是原来的房主时为 None。"""
+    def _room(self, key, owner, rank):
+        """登记房间，返回房间和答话。登记不上时房间为 None。"""
         self._forget_old_rooms()
         room = self.rooms.get(key)
         if room is None:
             if len(self.rooms) >= self.limits[0]:
-                return None
+                return None, FULL
             room = self.rooms[key] = Room(owner, self.room_rate)
-        return room if secrets.compare_digest(room.owner, owner) else None
+        elif not secrets.compare_digest(room.owner, owner):
+            return None, FULL
+        if rank < room.rank and (room.writer or room.here(time.monotonic())):
+            return None, TAKEN
+        if rank != room.rank:  # 换了房主
+            room.rank = rank
+            room.hosts.clear()
+            if room.writer:
+                room.writer.close()
+                room.writer = None
+        return room, READY
 
-    async def _host(self, reader, writer, key, owner):
-        room = self._room(key, owner)
+    async def _host(self, reader, writer, key, owner, rank):
+        room, word = self._room(key, owner, rank)
         if room is None:
-            await self._say(writer, FULL)
+            await self._say(writer, word)
             return
         if room.writer:
             room.writer.close()  # 房主换了网络重新登记，旧的那条还没断
@@ -277,7 +290,7 @@ class Packets(asyncio.DatagramProtocol):
             self._carry(data, spot)
         elif data[0] == KNOCK_AT and 33 < len(data) <= LARGEST_KNOCK:
             self._knock(data, spot)
-        elif data[0] == REGISTER and len(data) == 41:
+        elif data[0] == REGISTER and len(data) == 49:
             self._register(data, spot)
 
     @staticmethod
@@ -287,13 +300,13 @@ class Packets(asyncio.DatagramProtocol):
         return bytes(byte ^ 0xFF for byte in packed + struct.pack("<H", address[1]))
 
     def _register(self, data, spot):
-        key, owner, cookie = data[1:17], data[17:33], data[33:41]
+        key, owner, rank, cookie = data[1:17], data[17:33], int.from_bytes(data[33:41], "little"), data[41:49]
         place = self._place(spot[1])
         right = hmac.new(self.secret, place, hashlib.sha256).digest()[:8]
         result = 0
         if hmac.compare_digest(cookie, right):
-            room = self.relay._room(key, owner)
-            result = 1 if room else 2
+            room, word = self.relay._room(key, owner, rank)
+            result = {READY: 1, FULL: 2, TAKEN: 3}[word]
             if room:
                 room.hosts.pop(spot, None)
                 room.hosts[spot] = time.monotonic()  # 最近登记的排在最后

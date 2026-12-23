@@ -130,6 +130,16 @@ void RoomFolder::Remember(const std::string& roomKey, const QString& mapFile, co
     if (output.open(QIODevice::WriteOnly)) { output.write(QJsonDocument(json).toJson()); (void)output.commit(); }
 }
 
+namespace {
+void WriteChat(const QString& file, std::vector<Collab::ChatEntry> entries) {
+    QSaveFile output(file);
+    Collab::ItemWriter out;
+    out.Text(Collab::PackMessage(Collab::ChatMessage{std::move(entries)}));
+    const auto bytes = out.Take();
+    if (output.open(QIODevice::WriteOnly)) { output.write(bytes.data(), static_cast<qint64>(bytes.size())); (void)output.commit(); }
+}
+} // namespace
+
 std::vector<Collab::ChatEntry> RoomFolder::LoadChat() const {
     std::vector<Collab::ChatEntry> entries;
     QFile input(Team(QStringLiteral("chat.bin")));
@@ -142,14 +152,15 @@ std::vector<Collab::ChatEntry> RoomFolder::LoadChat() const {
         entries.insert(entries.end(), message->entries.begin(), message->entries.end());
     }
     DropOldPictures(entries);
-    if (bytes.size() > kTidyChatBytes) { // 旧图片已经不留，趁这时把文件写小
-        QSaveFile output(Team(QStringLiteral("chat.bin")));
-        Collab::ItemWriter out;
-        out.Text(Collab::PackMessage(Collab::ChatMessage{entries}));
-        const auto tidy = out.Take();
-        if (output.open(QIODevice::WriteOnly)) { output.write(tidy.data(), static_cast<qint64>(tidy.size())); (void)output.commit(); }
-    }
+    if (bytes.size() > kTidyChatBytes) { input.close(); WriteChat(input.fileName(), entries); } // 旧图片已经不留，趁这时把文件写小
     return entries;
+}
+
+void RoomFolder::DropChat(std::size_t count) const {
+    if (!Valid() || !count) return;
+    auto entries = LoadChat();
+    entries.resize(entries.size() - (std::min)(entries.size(), count));
+    WriteChat(Team(QStringLiteral("chat.bin")), std::move(entries));
 }
 
 void RoomFolder::AppendChat(const std::vector<Collab::ChatEntry>& entries) const {

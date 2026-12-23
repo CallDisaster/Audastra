@@ -71,9 +71,11 @@ public:
     [[nodiscard]] std::vector<Collab::ChatCard> SelectionCards() const;
     [[nodiscard]] Collab::ChatCard CardFor(const Collab::RoomTarget& target) const;
     void GoTo(const Collab::ChatCard& card);
-    // 地图要关掉之前：别人的修改先写进来，写不进来时问作者。返回 false 时作者要回去处理。
+    // 地图要关掉之前，按这个次序：房主走了房间怎么办；别人的修改先写进来，写不进来时问作者。返回 false 时作者不关了。
+    [[nodiscard]] bool AskSuccessor();
     [[nodiscard]] bool ReadyToClose(const QString& action, bool updating);
-    void TakeInBeforeSave(); // 存出的图里要有别人已经改完的；写不进来时告诉作者这次没有存进去
+    // 存盘和测试地图之前：图里要有别人已经改完的。写不进来时告诉作者这次还差几处。
+    void TakeInBefore(bool testing);
     // 给 AI 的工具（RoomAgentTools.cpp），以及 AI 每次调用别的工具时顺手更新“正在做什么”。
     void RegisterTools(LiveEditorTools& tools);
     void NoteAgentTool(const QString& tool, const QString& title);

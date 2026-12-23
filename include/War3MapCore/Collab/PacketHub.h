@@ -48,6 +48,7 @@ public:
         RoomId room{};
         RoomSecret secret{};
         Token owner{}; // 房主在中转服务器登记房间用的随机数，和 TCP 那边用同一个
+        std::uint64_t rank = 0; // 第几个接手的，服务器认大的
     };
     struct Event {
         // Opened：对方确实知道口令。Lost：来宾用着的路没了回音，正在重新找。Moved：换了一条路，或者原来那条又通了。
@@ -68,6 +69,7 @@ public:
 
     void SetSockets(std::vector<Socket> sockets, Time now); // 网卡变了再调用一次
     void SetRelay(std::optional<NetAddress> relay, Time now);
+    void SetRank(std::uint64_t rank, Time now);
     // 来宾：到这些地方找房主，一直找到 Opened 为止。上一次的连接就此作废。
     [[nodiscard]] Peer Dial(std::vector<NetAddress> places, Time now);
     void AddPlaces(const std::vector<NetAddress>& places, Time now); // 域名查出来得晚

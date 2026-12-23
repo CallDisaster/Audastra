@@ -18,6 +18,7 @@ add_library(War3MapCollab STATIC
     RoomClient.cpp
     RoomHost.cpp
     RoomInvite.cpp
+    RoomLineage.cpp
     SecureChannel.cpp
     SharedItems.cpp
     SharedWorkspace.cpp

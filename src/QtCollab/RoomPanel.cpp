@@ -121,6 +121,22 @@ private:
 };
 } // namespace
 
+bool AskSuccessor(RoomSession& session, QWidget* parent) {
+    session.SetSuccessor(0);
+    const auto& members = session.Members();
+    const auto others = std::ranges::count_if(members, [](const auto& item) { return item.second.online && !item.second.host; });
+    if (session.CurrentRole() != RoomSession::Role::Host || !session.Live() || !others) return true;
+    const auto heirs = session.Heirs();
+    QMessageBox box(QMessageBox::Question, QObject::tr("关闭房间"), QObject::tr("房间里还有 %1 人。").arg(others), QMessageBox::NoButton, parent);
+    const auto* next = heirs.empty() ? nullptr : box.addButton(QObject::tr("交给 %1 接着开").arg(Text(members.at(heirs.front()).profile.name)), QMessageBox::AcceptRole);
+    const auto* close = box.addButton(QObject::tr("关闭房间"), QMessageBox::DestructiveRole);
+    auto* cancel = box.addButton(QObject::tr("取消"), QMessageBox::RejectRole);
+    box.setDefaultButton(cancel);
+    box.exec();
+    if (next && box.clickedButton() == next) { session.SetSuccessor(heirs.front()); return true; }
+    return box.clickedButton() == close;
+}
+
 bool ReadyToLeave(RoomSession& session, QWidget* parent, const QString& action, RoomDocument::Moment moment) {
     const int received = session.TakeIn(moment), unsent = session.SendOut(moment);
     if (!received && !unsent) return true;
@@ -174,6 +190,8 @@ RoomPanel::RoomPanel(RoomSession& session, QWidget* parent) : QWidget(parent), s
     connect(&session_, &RoomSession::HeldChanged, this, membersLater);
     connect(&session_, &RoomSession::RelayChanged, this, membersLater);
     connect(&session_, &RoomSession::ChatArrived, this, &RoomPanel::AppendChat);
+    connect(&session_, &RoomSession::ChatCut, this, &RoomPanel::RebuildChat);
+    connect(&session_, &RoomSession::HostChanged, this, &RoomPanel::RefreshPhase);
     connect(&session_, &RoomSession::TasksChanged, this, [this] { if (CurrentView() == View::Tasks) RebuildChat(); else RefreshChannels(); });
     connect(&session_, &RoomSession::ChannelsChanged, this, &RoomPanel::RebuildChannels);
     connect(&session_, &RoomSession::EditsChanged, this, [this] {
@@ -371,16 +389,20 @@ QWidget* RoomPanel::BuildRoom() {
     leave_->setObjectName(QStringLiteral("roomLeave"));
     connect(leave_, &QToolButton::clicked, this, [this] {
         leave_->setFocus(); // 写到一半的输入框交出内容，和点别处一样
-        const bool host = session_.CurrentRole() == RoomSession::Role::Host;
-        const auto others = std::ranges::count_if(session_.Members(), [](const auto& item) { return item.second.online && !item.second.host; });
-        if (host && others
-            && QMessageBox::question(this, tr("关闭房间"), tr("房间里还有 %1 人，关闭后他们会断开。").arg(others), QMessageBox::Close | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Close)
-            return;
-        if (ReadyToLeave(session_, this, host ? tr("关闭房间") : tr("离开"))) session_.Leave();
+        if (!AskSuccessor(session_, this)) return;
+        const bool closes = session_.CurrentRole() == RoomSession::Role::Host && !session_.Successor();
+        if (ReadyToLeave(session_, this, closes ? tr("关闭房间") : tr("离开"))) session_.Leave();
     });
     head->addWidget(copyInvite_, 0, Qt::AlignTop);
     head->addWidget(leave_, 0, Qt::AlignTop);
     layout->addLayout(head);
+    takeOver_ = new QPushButton(tr("由我接着开房间"), page);
+    takeOver_->setObjectName(QStringLiteral("roomTakeOver"));
+    connect(takeOver_, &QPushButton::clicked, this, [this] { session_.TakeOver(); });
+    auto* next = new QHBoxLayout;
+    next->setContentsMargins(14, 0, 14, 8);
+    next->addWidget(takeOver_, 0, Qt::AlignLeft);
+    layout->addLayout(next);
 
     auto* requests = new QWidget(page);
     requestRows_ = new QVBoxLayout(requests);
@@ -547,10 +569,13 @@ void RoomPanel::RefreshMembers() {
                 menu.addSection(tr("能改"));
                 for (const auto& [area, name] : Areas()) add(name, static_cast<RoomRights>(rights ^ area), (rights & area) != 0);
                 menu.addSeparator();
+                const auto heirs = session_.Heirs();
+                if (std::ranges::find(heirs, id) != heirs.end()) menu.addAction(tr("让他当房主"), this, [this, id] { session_.GiveRoomTo(id); });
                 menu.addAction(tr("请出房间"), this, [this, id] { session_.RemoveMember(id); });
                 menu.exec(at);
             };
             auto* more = IconButton("lucide/sliders-horizontal", tr("权限"), row);
+            more->setObjectName(QStringLiteral("roomMemberMore"));
             connect(more, &QToolButton::clicked, this, [more, show] { show(more->mapToGlobal(more->rect().bottomLeft())); });
             layout->addWidget(more);
             row->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -564,6 +589,7 @@ void RoomPanel::RefreshMembers() {
         if (member.online) addRow(member, true);
     }
     QStringList state;
+    takeOver_->setVisible(session_.MayTakeOver());
     if (session_.CurrentPhase() == Phase::Lost) state << tr("连接断开，正在重连");
     else {
         state << tr("%1 人在线").arg(online);
@@ -645,10 +671,10 @@ QWidget* RoomPanel::CardButton(const ChatCard& card) {
 QWidget* RoomPanel::ChatRow(const ChatEntry& entry, const ChatEntry* previous) {
     auto* row = new QWidget(this);
     const auto time = QDateTime::fromMSecsSinceEpoch(entry.timeMs);
-    if (!entry.member) { // 加入、离开
+    if (!entry.member) { // 加入、离开、换房主
         auto* layout = new QVBoxLayout(row);
         layout->setContentsMargins(0, 6, 0, 6);
-        auto* text = Label((entry.text == "joined" ? tr("%1 加入了房间") : tr("%1 离开了房间")).arg(Text(entry.author)), "subtitle", row);
+        auto* text = Label((entry.text == "joined" ? tr("%1 加入了房间") : entry.text == "host" ? tr("%1 成了房主") : tr("%1 离开了房间")).arg(Text(entry.author)), "subtitle", row);
         text->setAlignment(Qt::AlignCenter);
         layout->addWidget(text);
         return row;

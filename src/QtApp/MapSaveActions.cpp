@@ -200,7 +200,7 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
         return false;
     }
     // 测试副本不在这里收：别人写的代码要先问过作者才能运行，见 StartMapTest。
-    if (room_ && !testSnapshot) room_->TakeInBeforeSave();
+    if (room_ && !testSnapshot) room_->TakeInBefore(false);
     const auto sourceBeforeSave = project_->sourceArchivePath_;
     if (testHotReload && !testSnapshot) {
         project_->AddDiagnostic(tr("错误"), tr("测试"), tr("LUA_TEST_SAVE_REQUIRED"),

@@ -24,6 +24,8 @@ class QVBoxLayout;
 
 namespace War3Map::QtCollab {
 
+// 房主要走，房间里还有别人：交给谁接着开，还是关掉房间。选好的记在会话里，离开时照办。返回 false 时作者不走了。
+[[nodiscard]] bool AskSuccessor(RoomSession& session, QWidget* parent);
 // 离开房间之前把两边补齐；补不齐时告诉作者还差几处，由作者决定。返回 false 时作者要回去处理。
 [[nodiscard]] bool ReadyToLeave(RoomSession& session, QWidget* parent, const QString& action, RoomDocument::Moment moment = RoomDocument::Moment::Any);
 
@@ -122,6 +124,7 @@ private:
     // 房间
     QLabel *roomName_ = nullptr, *roomState_ = nullptr;
     QToolButton *copyInvite_ = nullptr, *leave_ = nullptr;
+    QPushButton* takeOver_ = nullptr; // 房主断了，本机的门已经开着
     QVBoxLayout *requestRows_ = nullptr, *memberRows_ = nullptr, *chatRows_ = nullptr;
     QTabBar* views_ = nullptr; // 次序与 View 相同
     QWidget *channelBar_ = nullptr, *compose_ = nullptr;

@@ -129,7 +129,7 @@ bool MainWindow::SaveHLuaMap(bool choosePath) {
         if(file.isEmpty())return false;
         target=Path(file);
     }
-    if(room_)room_->TakeInBeforeSave();
+    if(room_)room_->TakeInBefore(false);
     const auto generation=project_->editRevision_.Generation(),revision=project_->editRevision_.Revision();
     if(!BuildHLuaMap(target,HLua::BuildTarget::Build,true))return false;
     if(room_)(void)room_->Session().TakeIn(); // 构建期间别人又改了：修订变了，下面按平常打开地图那样先问要不要保存

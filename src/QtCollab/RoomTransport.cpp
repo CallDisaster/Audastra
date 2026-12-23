@@ -26,7 +26,13 @@ std::int64_t HostWorker::Now() { return QDateTime::currentMSecsSinceEpoch(); }
 
 void HostWorker::Start() {
     host_ = std::make_unique<RoomHost>(setup_.roomKey, setup_.version);
-    host_->Open(std::move(setup_.items), setup_.base, std::move(setup_.past));
+    if (setup_.from) host_->TakeOver(std::move(*setup_.from), setup_.base, setup_.past.firstMember);
+    else {
+        RelayKey owner{};
+        FillRandom(owner.data(), owner.size());
+        host_->UseOwner(owner);
+        host_->Open(std::move(setup_.items), setup_.base, std::move(setup_.past));
+    }
     host_->Connected(kOwn, true);
     server_ = new QTcpServer(this);
     server_->setProxy(QNetworkProxy::NoProxy); // 作者开着代理软件时也直接听、直接连，不绕进代理
@@ -40,17 +46,18 @@ void HostWorker::Start() {
     Sign();
     emit Started(listening ? server_->serverPort() : 0, listening ? QString() : server_->errorString());
     if (!listening) return;
-    RelayKey owner{};
-    FillRandom(owner.data(), owner.size());
+    FillRandom(&salt_, sizeof salt_);
+    Rank();
     PacketPort::Setup packets;
-    packets.hub = {SecureChannel::Role::Host, setup_.room, setup_.secret, owner};
+    packets.hub = {SecureChannel::Role::Host, setup_.room, setup_.secret, host_->Owner(), rank_};
     packets.port = server_->serverPort();
     if (setup_.relay) { packets.relay = setup_.relay->host.toStdString(); packets.relayPort = setup_.relay->port; }
     packets.wake = [this] { QMetaObject::invokeMethod(this, &HostWorker::TakePackets, Qt::QueuedConnection); };
     port_ = std::make_unique<PacketPort>(std::move(packets));
     if (!setup_.relay) return;
-    door_ = new RelayDoor(*setup_.relay, setup_.room, owner, this);
+    door_ = new RelayDoor(*setup_.relay, setup_.room, host_->Owner(), rank_, this);
     connect(door_, &RelayDoor::ReadyChanged, this, [this](bool ready) { doorReady_ = ready; RelayNews(); });
+    connect(door_, &RelayDoor::Taken, this, &HostWorker::RelayTaken);
     connect(door_, &RelayDoor::Knocked, this, [this](QTcpSocket* socket) { Adopt(socket, true); });
     door_->Open();
 }
@@ -60,6 +67,15 @@ void HostWorker::RelayNews() {
     relayReady_ = doorReady_ || (port_ && port_->RelayReady());
     emit RelayChanged(relayReady_);
 }
+
+void HostWorker::Rank() {
+    const auto rank = host_->Rank() << 32 | salt_;
+    if (std::exchange(rank_, rank) == rank) return;
+    if (door_) door_->SetRank(rank);
+    if (port_) port_->SetRank(rank);
+}
+
+void HostWorker::FindRelay() { if (door_ && !cut_) door_->Again(); }
 
 void HostWorker::Sign() {
     // 几百 MB 的地图要算一两秒，放到线程池，不挡住别人的修改。
@@ -89,7 +105,7 @@ void HostWorker::Accept() {
 }
 
 void HostWorker::Adopt(QTcpSocket* socket, bool relayed) {
-    if (!host_ || stopping_ || links_.size() >= kMaximumLinks) { socket->abort(); socket->deleteLater(); return; }
+    if (!host_ || stopping_ || cut_ || links_.size() >= kMaximumLinks) { socket->abort(); socket->deleteLater(); return; }
     socket->setParent(this);
     socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
     socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
@@ -115,6 +131,7 @@ void HostWorker::Adopt(QTcpSocket* socket, bool relayed) {
 bool HostWorker::Hear(quint64 connection, const std::string& message) {
     auto& link = *links_.at(connection);
     link.goodbye = link.goodbye || MessageType(message) == RoomMessage::Leave;
+    if (MessageType(message) == RoomMessage::Meet && Alone()) emit Met();
     return host_->Received(connection, message, Now());
 }
 
@@ -169,9 +186,12 @@ void HostWorker::Close(quint64 connection) {
 
 void HostWorker::Pump() {
     if (!host_) return;
+    Rank();
+    const auto greet = [&] { if (Alone()) emit Returned(); };
     for (auto& [id, link] : links_)
-        if (!link->admitted && host_->Admitted(id)) { link->admitted = true; link->Limit(SecureChannel::kMaximumMessage); }
+        if (!link->admitted && host_->Admitted(id)) { link->admitted = true; link->Limit(SecureChannel::kMaximumMessage); greet(); }
     for (const auto& request : host_->TakeRequests()) {
+        greet();
         requests_.insert(request.connection);
         emit JoinRequested(request.connection, Text(request.profile.name), Bytes(request.profile.picture), Text(request.version));
     }
@@ -233,6 +253,21 @@ void HostWorker::Remove(quint32 member) {
     if (!host_) return;
     host_->Remove(member, Now());
     Pump();
+}
+
+void HostWorker::HandOver(const MemberPlaces& to, bool leaves) {
+    if (!host_) return;
+    host_->HandOver(to, leaves, Now());
+    Pump();
+}
+
+void HostWorker::CutForTest(bool cut) {
+    cut_ = cut;
+    if (port_) port_->CutForTest(cut);
+    if (!cut) return;
+    std::vector<RoomLink*> all;
+    for (const auto& [id, link] : links_) if (dynamic_cast<TcpRoomLink*>(link.get())) all.push_back(link.get());
+    for (auto* link : all) link->Break();
 }
 
 void HostWorker::Shut() {

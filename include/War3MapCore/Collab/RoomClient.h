@@ -5,6 +5,7 @@
 #include "War3MapCore/Collab/SharedWorkspace.h"
 
 #include <deque>
+#include <set>
 
 namespace War3Map::Collab {
 
@@ -21,7 +22,7 @@ public:
         Lost,      // 进来过又断线，等重连
         Ended,     // 被拒绝、房间关闭、自己离开或对照失败
     };
-    enum class EndReason : std::uint8_t { None, Declined, Full, NotReady, Version, Closed, Left, Mismatch };
+    enum class EndReason : std::uint8_t { None, Declined, Full, Version, Closed, Left, Mismatch };
     // 把编号表用在刚打开的文档上，并给出本机全部内容。失败说明两边的文件或函数库不同。
     using Prepare = std::function<Result<std::map<ItemKey, ItemValue>>(const std::string& identities)>;
 
@@ -41,11 +42,20 @@ public:
     bool Flush(std::string label, std::int64_t nowMs);
     bool TakeBack(); // 不让改的那些修改作废，见 SharedWorkspace::Withdraw。返回 false：还在等回执，或断线后还没补齐，之后再来
     // 断线时说的、还没送到的，接上以后会再发；离开房间就算了。
+    // 新的任务和频道由本机编号：换了房主要再说一遍时，新房主认得是不是同一件。
     void Say(SayMessage message) { Keep(std::move(message)); }
-    void EditTask(EditTaskMessage message) { Keep(std::move(message)); }
-    void EditChannel(EditChannelMessage message) { Keep(std::move(message)); }
+    void EditTask(EditTaskMessage message) { if (message.action == EditTaskMessage::Action::Add) message.id = NextWord(); Keep(std::move(message)); }
+    void EditChannel(EditChannelMessage message) { if (message.action == EditChannelMessage::Action::Add) message.id = "c" + std::to_string(NextWord()); Keep(std::move(message)); }
     void SetPresence(bool agent, const MemberPresence& presence);
     void SetProfile(MemberProfile profile);
+    void SetPlaces(RoomPlaces places); // 本机当房主的话，别人到哪里找
+
+    // 房主断了：谁接着开、到哪里找他。名单由房主给，断线以后就用最后收到的那一份。
+    [[nodiscard]] const SuccessionMessage& Succession() const noexcept { return succession_; }
+    [[nodiscard]] std::uint32_t HandedTo() const noexcept { return handedTo_; } // 房主让位给了谁；接上新房主以后为 0
+    [[nodiscard]] bool MayTakeOver() const { return entered_ && !lineage_.empty() && will_ && std::ranges::find(succession_.heirs, welcome_.member) != succession_.heirs.end(); }
+    [[nodiscard]] RoomInheritance Inherit() const; // MayTakeOver 时，交给本机新开的 RoomHost::TakeOver；之后把本机也接到它上面
+    [[nodiscard]] MeetMessage Greeting() const; // 本机是房主：找到另一个房主时问他的话
 
     [[nodiscard]] std::vector<std::string> TakeOutgoing() { return std::exchange(outgoing_, {}); }
     [[nodiscard]] Stage CurrentStage() const noexcept { return stage_; }
@@ -73,18 +83,24 @@ public:
     [[nodiscard]] const std::map<PresenceKey, MemberPresence>& Presences() const noexcept { return presences_; }
 
     // 上次取走以来变过什么，界面据此刷新。
-    struct News { bool stage = false, members = false, presence = false, chat = false, tasks = false, channels = false, items = false, edits = false; RoomRights withdrawn = 0; }; // withdrawn：这几块里有修改作废了
+    struct News { bool stage = false, members = false, presence = false, chat = false, tasks = false, channels = false, items = false, edits = false, succession = false; RoomRights withdrawn = 0; std::optional<std::uint64_t> chatCut; };
+    // withdrawn：这几块里有修改作废了。chatCut：换了房主，第几条以后的聊天要重新收
     [[nodiscard]] News TakeNews() noexcept { return std::exchange(news_, {}); }
 
 private:
     template <class T> void Send(const T& message) { outgoing_.push_back(PackMessage(message)); }
     template <class T> void Keep(T message) {
         message.number = ++spoken_;
-        unheard_.emplace_back(message.number, PackMessage(message));
-        if (welcomed_) outgoing_.push_back(unheard_.back().second);
-        if (unheard_.size() > kKeptWords) unheard_.pop_front();
+        words_.emplace_back(message.number, PackMessage(message));
+        wordBytes_ += words_.back().second.size();
+        if (welcomed_) outgoing_.push_back(words_.back().second);
+        while (words_.size() > kKeptWords || (wordBytes_ > kKeptWordBytes && words_.front().first <= heard_)) {
+            wordBytes_ -= words_.front().second.size();
+            words_.pop_front();
+        }
     }
-    void Heard(std::uint64_t number) { std::erase_if(unheard_, [&](const auto& item) { return item.first <= number; }); }
+    [[nodiscard]] std::uint64_t NextWord() const noexcept { return std::uint64_t{welcome_.member} << 32 | (spoken_ + 1); }
+    [[nodiscard]] bool AllHeard() const noexcept { return words_.empty() || words_.back().first <= heard_; }
     void SetStage(Stage stage) { if (stage_ != stage) { stage_ = stage; news_.stage = true; } }
     void End(EndReason reason) { reason_ = reason; SetStage(Stage::Ended); }
     [[nodiscard]] bool OnSnapshot(SnapshotMessage message);
@@ -95,6 +111,7 @@ private:
     void Compare();
     [[nodiscard]] bool FinishCompare();
     void AfterResume();
+    [[nodiscard]] RoomLineage Position() const { return LineageAt(lineage_, entered_ ? workspace_->State().Sequence() : 0, chat_.empty() ? 0 : chat_.back().number); }
 
     MemberProfile profile_;
     std::string version_, hostVersion_, failure_;
@@ -105,15 +122,18 @@ private:
     Prepare prepare_;
     std::string opened_;
     bool entered_ = false; // 内容对照过，SharedState 有效
-    std::uint64_t opening_ = 0; // 对照的是哪一次开房；换过以后本机记的版本号不能再用
+    RoomLineage lineage_;  // 本机的内容是照哪里走过来的；走到了哪一步见 Position
     std::optional<std::uint64_t> resumeUntil_;
     bool welcomed_ = false;        // 这一条连接上房主已经让进来了
-    static constexpr std::size_t kKeptWords = 200;
-    std::uint64_t spoken_ = 0;     // 说到第几号
-    std::deque<std::pair<std::uint64_t, std::string>> unheard_; // 房主还没说收到的
+    static constexpr std::size_t kKeptWords = 200, kKeptWordBytes = 8 * 1024 * 1024;
+    std::uint64_t spoken_ = 0, heard_ = 0; // 说到第几号、房主听到第几号
+    std::deque<std::pair<std::uint64_t, std::string>> words_; // 最近说的。听到了的也留一阵：换了房主，新房主不一定听到过
+    std::size_t wordBytes_ = 0;
+    bool tasksHidden_ = false; // 清单到了，可是本机刚动的还没算进去
     std::uint64_t sentAt_ = 0;    // 在途那份发出时本机到了第几号
     unsigned diverged_ = 0;       // 连续几次发现版本号和房间对不上
     bool trustVersions_ = true;   // 对照时版本号相同就当内容相同；对不上过以后这一次逐条比内容
+    bool related_ = true;         // 房间的号数和本机记的是同一套
 
     std::optional<SnapshotMessage> snapshot_;
     std::map<ItemKey, ItemValue> local_;
@@ -122,6 +142,7 @@ private:
     std::vector<SharedChange> queued_;
 
     std::map<std::uint32_t, RoomMember> members_;
+    std::set<std::uint32_t> present_; // 断开的那一刻谁在
     std::map<PresenceKey, MemberPresence> presences_, early_; // early_：名单里还没有他，或者说他不在线；名单到了再算
     std::vector<ChatEntry> chat_;
     std::vector<RoomTask> tasks_;
@@ -129,6 +150,11 @@ private:
     std::deque<Edit> edits_;
     std::size_t editBytes_ = 0;
     std::map<bool, MemberPresence> ownPresence_;
+    RoomPlaces ownPlaces_;
+    SuccessionMessage succession_;
+    std::optional<WillMessage> will_;
+    std::uint32_t handedTo_ = 0;
+    bool follows_ = false; // 让位的房主自己也跟过来
     std::vector<std::string> outgoing_;
     News news_;
 };

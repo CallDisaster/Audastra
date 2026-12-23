@@ -84,7 +84,7 @@ bool MainWindow::SaveEditorProjectToPath(const std::filesystem::path& target, bo
     if (settingsModule_->HasPendingDraft() && !settingsModule_->ApplyDraft()) return false;
     if (soundsModule_->HasPendingDraft() && !soundsModule_->ApplyPendingDraft()) return false;
     if (!triggersModule_->CommitPendingEdits()) return false;
-    if (room_ && !recovery) room_->TakeInBeforeSave();
+    if (room_ && !recovery) room_->TakeInBefore(false);
     const auto written = project_->SaveProjectToPath(target, recovery);
     for (const auto& diagnostic : written.diagnostics) {
         const auto level = diagnostic.severity == DiagnosticSeverity::Error ? tr("错误")

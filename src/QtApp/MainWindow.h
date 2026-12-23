@@ -499,6 +499,9 @@ private:
     void ResetProjectState();
     [[nodiscard]] bool CheckPendingTerrainCommit(const QString& action);
     [[nodiscard]] bool ConfirmDiscardPendingEdits(const QString& action, bool allowDiscard = true);
+    // 确定要关掉这张地图了：离开房间。离开时还会写进来最后几处别人的修改，有的话再问一遍要不要保存。
+    [[nodiscard]] bool LeaveRoom(const QString& action, bool allowDiscard = true);
+    [[nodiscard]] bool MayCloseMap(const QString& action); // 从问房间怎么办到离开房间，整套
 
     QLineEdit* globalSearch_ = nullptr;
     QAction* saveProjectAction_ = nullptr;

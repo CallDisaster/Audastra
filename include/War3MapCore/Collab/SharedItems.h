@@ -94,6 +94,7 @@ public:
     struct Outcome { bool accepted = false; std::uint64_t sequence = 0; };
 
     void Reset(std::map<ItemKey, ItemValue> items, std::uint64_t sequence = 1);
+    void Continue(std::map<ItemKey, Entry> items, std::uint64_t sequence); // 接着别人的账往下记；以前的逐条记录没有
     [[nodiscard]] Outcome Submit(SharedChange change);
     [[nodiscard]] const std::map<ItemKey, Entry>& Items() const noexcept { return items_; }
     [[nodiscard]] std::uint64_t Sequence() const noexcept { return sequence_; }
@@ -177,14 +178,26 @@ public:
     // 断线后回到“没有在等回执”；没有确认的内容仍算本机修改，重新连上后再发。
     void DropInflight();
     // 断线太久、修改记录补不齐时，直接告知这一条在房间里的现状；全部告知后用 Rejoin 接上顺序。
-    void CatchUp(const ItemKey& key, ItemValue server, std::uint64_t version);
-    void Rejoin(std::uint32_t member, std::uint64_t sequence) noexcept { member_ = member; sequence_ = sequence; inflight_.reset(); }
+    // sequence 是房间走到了第几次修改；related 为 false 时房间的号数和以前的没有关系，以后退不回这之前。
+    void CatchUp(const ItemKey& key, ItemValue server, std::uint64_t version, std::uint64_t sequence);
+    void Rejoin(std::uint32_t member, std::uint64_t sequence, bool related);
+    // 房间换过房主，从第 sequence 次修改起两边各走各的：那以后收下的都不作数，文档里已经有的重新算作本机的修改，
+    // 之后照常并入、发送。返回实际退到了哪里：当中有一段是整份对照补齐的，就只能退到那一段之前。
+    // 早先的内容已经不留着、退不回去时为空，什么也不变。
+    [[nodiscard]] std::optional<std::uint64_t> Rewind(std::uint64_t sequence);
+    static constexpr std::size_t kMaximumTrailBytes = 64u * 1024u * 1024u;
 
 private:
     void UpdateDirty(const ItemKey& key, const Entry& entry);
+    void Trace(const ItemKey& key, const Entry& entry, std::uint64_t sequence); // 走到第 sequence 次修改时要换掉它了，记下原来的
+    struct Past { std::uint64_t from = 0, sequence = 0; ItemKey key; ItemValue server, origin; std::uint64_t version = 0; }; // 从第几次一步走到第几次
+    [[nodiscard]] static std::size_t BytesOf(const Past& past) noexcept { return 160 + past.key.id.size() + (past.server ? past.server->size() : 0); }
     std::map<ItemKey, Entry> items_;
     std::set<ItemKey> dirty_, incoming_;
     std::optional<SharedChange> inflight_;
+    std::deque<Past> trail_; // 旧的在前
+    std::size_t trailBytes_ = 0;
+    std::uint64_t trailFrom_ = 0; // 最多退到这里
     std::uint64_t sequence_ = 0, nextClientNumber_ = 1;
     std::uint32_t member_ = 0;
 };

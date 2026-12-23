@@ -56,6 +56,7 @@ public:
     void Flush(); // 把通道里待发的字节交给套接字
     [[nodiscard]] bool Agreed() const { return channel_.Agreed(); }
     [[nodiscard]] QTcpSocket* Socket() const { return socket_; }
+    [[nodiscard]] int AgeMs() const { return static_cast<int>(opened_.elapsed()); }
     bool waiting = false; // 还没和房主接通
 
 private:

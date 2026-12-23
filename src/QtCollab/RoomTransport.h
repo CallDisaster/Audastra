@@ -21,6 +21,7 @@ class QTcpServer;
 class QTimer;
 
 // 联机的网络收发，全部在后台线程运行；界面线程只通过排队的信号和槽与它们来往。UDP 的收发另有自己的线程，见 PacketPort。
+// CutForTest：测试用，为 true 时这一台像拔了网线一样。
 namespace War3Map::QtCollab {
 
 inline constexpr quint16 kDefaultRoomPort = 47800;
@@ -37,6 +38,7 @@ public:
         std::map<Collab::ItemKey, Collab::ItemValue> items;
         Collab::RoomHost::Base base;
         Collab::RoomHost::Past past;
+        std::optional<Collab::RoomInheritance> from; // 接手别人的房间：items 和 past 里的记录不用
     };
     explicit HostWorker(Setup setup);
     ~HostWorker() override;
@@ -48,12 +50,18 @@ public slots:
     void SetRights(quint32 member, Collab::RoomRights rights);
     void Remove(quint32 member);
     void ReplaceBase(const War3Map::Collab::RoomHost::Base& base);
+    void HandOver(const War3Map::Collab::MemberPlaces& to, bool leaves); // 让位：告诉大家去找谁。从这时起不再收任何人的修改
+    void FindRelay(); // 登记不上中转服务器的话，现在就再试一次
     void Shut(); // 从这时起不再收任何人的修改，并告诉大家房间关了
     void Stop();
+    void CutForTest(bool cut);
 
 signals:
     void Started(quint16 port, const QString& error); // port 为 0 时开不了
     void RelayChanged(bool ready);
+    void RelayTaken(); // 中转服务器上已经有后接手的房主
+    void Returned();   // 自己还没进来，已经有人来了：原来就在房间里的，或者拿着邀请码的
+    void Met();        // 自己还没进来，另一个房主找来了
     void ToOwn(const QByteArray& message);
     void JoinRequested(quint64 connection, const QString& name, const QByteArray& picture, const QString& version);
     void JoinRequestGone(quint64 connection);
@@ -73,6 +81,8 @@ private:
     void Feed(quint64 connection);
     void Beat();
     void Sign();
+    void Rank(); // 接手的次序变了，重新登记
+    [[nodiscard]] bool Alone() const { return !host_->Admitted(kOwn); }
     void RelayNews();
     [[nodiscard]] static std::int64_t Now();
 
@@ -88,33 +98,40 @@ private:
     std::set<quint64> requests_;
     quint64 next_ = kOwn + 1;
     std::uint64_t signing_ = 0; // 正在算指纹的是第几份文件
-    bool doorReady_ = false, relayReady_ = false;
+    quint64 rank_ = 0;
+    quint32 salt_ = 0; // 两个人同时接手、次序一样时，由它分先后
+    bool doorReady_ = false, relayReady_ = false, cut_ = false;
     bool stopping_ = false, finished_ = false;
     // 线程池里算指纹的那一份也拿着它。交回结果和本对象销毁用同一把锁，不会交给已经销毁的对象。
     struct Life { std::mutex mutex; std::atomic_bool alive{true}; void End() { const std::lock_guard lock(mutex); alive = false; } };
     std::shared_ptr<Life> life_ = std::make_shared<Life>();
 };
 
-// 来宾：TCP 和 UDP 同时试邀请码里的全部地址，用最好的一条；断线后自动重连；下载地图。
+// 来宾：TCP 和 UDP 同时试邀请码里的全部地址，用最好的一条；断线后自动重连，房主让位以后去找新的；下载地图。
 // 从好到差：UDP 直连、TCP 直连、UDP 中转、TCP 中转。用着的 UDP 没了回音就让 TCP 顶上，过几分钟再看 UDP 通了没有。
 class GuestWorker final : public QObject {
     Q_OBJECT
 public:
-    explicit GuestWorker(Collab::RoomInvite invite);
+    // places 见 SetPlaces。
+    explicit GuestWorker(Collab::RoomInvite invite, const std::vector<Collab::MemberPlaces>& places = {});
     ~GuestWorker() override;
 
 public slots:
     void Start();
+    // 邀请码以外还可能在哪里找到房主：房间里别的人，他们可能接着开。先找的在前。
+    void SetPlaces(const std::vector<War3Map::Collab::MemberPlaces>& places);
+    void UseRelay(bool use);
     void Send(const QByteArray& message);
     // 开始或继续下载地图；target 是临时文件，oldFile 可以为空。
     void FetchMap(const QString& target, const QString& oldFile);
     void Reconnect(); // 收到读不懂的内容：断开重来
     void Stop();
+    void CutForTest(bool cut);
 
 signals:
     void Connected();
     void Moved();                              // 换了一条更好的路，没有断过
-    void Disconnected();                       // 之后自动重连
+    void Disconnected(int silentMs);           // 之后自动重连。silentMs：断开之前已经有这么久没有回音
     void Unreachable(const QStringList& tried); // 一轮全部连不上；之后继续重试
     void Received(const QByteArray& message);
     void MapProgress(qulonglong missing, qulonglong total, qulonglong reused);
@@ -124,12 +141,15 @@ signals:
     void Stopped();
 
 private:
+    struct Place { std::string address; quint16 port = 0; bool operator==(const Place&) const = default; };
+    [[nodiscard]] std::vector<Place> Places() const;
     void Dial();
     void DialRelay();
     void DialPackets();
     void EndPackets();
     void TakePackets();
-    [[nodiscard]] QTcpSocket* Prepare(bool relayed);
+    [[nodiscard]] QTcpSocket* Prepare(bool relayed, Place place);
+    [[nodiscard]] bool Dialing(const Place& place) const { return std::ranges::any_of(sockets_, [&](const auto& row) { return row.second.place == place; }); }
     void Read(QTcpSocket* socket);
     void Settle(); // 有更好的就换过去，更差的不再试
     void Choose(RoomLink& link);
@@ -137,24 +157,27 @@ private:
     [[nodiscard]] int Rank(const RoomLink& link) const;
     void LoseSocket(QTcpSocket* socket);
     void LosePackets();
-    void AfterLoss(bool chosen);
+    void AfterLoss(bool chosen, int silentMs = 0);
     void Retry();
     void Beat();
     void Measure();
     void Deliver(const std::string& message);
     void Finish();
 
+    struct Socket { std::unique_ptr<TcpRoomLink> link; Place place; }; // place 为空：中转
     Collab::RoomInvite invite_;
+    std::vector<Place> others_;
     std::unique_ptr<Collab::PacketPort> port_; // 比 packets_ 后销毁
     Collab::PacketHub::Peer peer_ = 0;         // 正在找的或者已经通了的；0：现在不试 UDP
     std::unique_ptr<PacketRoomLink> packets_;  // 通了才有
-    std::map<QTcpSocket*, std::unique_ptr<TcpRoomLink>> sockets_; // 正在试的和通了的
+    std::map<QTcpSocket*, Socket> sockets_;                       // 正在试的和通了的
     std::vector<std::unique_ptr<TcpRoomLink>> retired_;           // 换下来的，房主认得新的那条以后才断开
     RoomLink* chosen_ = nullptr;
-    QTimer *retry_ = nullptr, *beat_ = nullptr, *dialLimit_ = nullptr, *settle_ = nullptr;
+    QTimer *retry_ = nullptr, *beat_ = nullptr, *late_ = nullptr, *settle_ = nullptr; // late_：太久连不上的不再等
     QTimer* relayDelay_ = nullptr; // 先让直连试一会儿，再走中转
     int attempts_ = 0;
-    bool stopping_ = false, finished_ = false;
+    bool relayed_ = true; // 能不能走中转
+    bool stopping_ = false, finished_ = false, cut_ = false;
     std::unique_ptr<Collab::MapDownload> download_;
     QString downloadTarget_;
     QElapsedTimer packetsDialed_, progress_; // packetsDialed_：最近一次开始或停止试 UDP 的时间

@@ -23,17 +23,17 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.server.close()
         await asyncio.sleep(0.05)
 
-    async def dial(self, kind, key, owner=b"\0" * 16):
+    async def dial(self, kind, key, owner=b"\0" * 16, rank=0):
         reader, writer = await asyncio.open_connection("127.0.0.1", self.port)
         self.open.append(writer)
-        writer.write(relay.MAGIC + bytes([kind]) + key + owner)
+        writer.write(relay.MAGIC + bytes([kind]) + key + owner + rank.to_bytes(8, "little"))
         return reader, writer
 
     async def word(self, reader, count=1):
         return await asyncio.wait_for(reader.readexactly(count), 3)
 
-    async def host(self, room=ROOM, owner=OWNER):
-        reader, writer = await self.dial(1, room, owner)
+    async def host(self, room=ROOM, owner=OWNER, rank=5):
+        reader, writer = await self.dial(1, room, owner, rank)
         self.assertEqual(await self.word(reader), relay.READY)
         return reader, writer
 
@@ -79,6 +79,17 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         control = await self.host()
         self.assertEqual(await asyncio.wait_for(old[0].read(), 3), b"")
         await self.meet(control)
+
+    async def test_whoever_took_over_last_keeps_the_room(self):
+        old = await self.host()
+        heir = await self.host(rank=1 << 40)
+        self.assertEqual(await asyncio.wait_for(old[0].read(), 3), b"")
+        reader, _ = await self.dial(1, ROOM, OWNER, 5)
+        self.assertEqual(await self.word(reader), relay.TAKEN)
+        await self.meet(heir)
+        heir[1].close()
+        await asyncio.sleep(0.1)
+        await self.meet(await self.host())  # 接手的人走了，原来的又可以登记
 
     async def test_limits(self):
         control = await self.host()
@@ -185,18 +196,18 @@ class PacketTests(unittest.IsolatedAsyncioTestCase):
         address = one.transport.get_extra_info("sockname")
         return bytes(byte ^ 0xFF for byte in b"\0" * 10 + b"\xff\xff\x7f\0\0\x01" + address[1].to_bytes(2, "little"))
 
-    async def register(self, one, room=ROOM, owner=OWNER, cookie=b"\0" * 8):
-        one.say(b"\xb0" + room + owner + cookie)
+    async def register(self, one, room=ROOM, owner=OWNER, cookie=b"\0" * 8, rank=5):
+        one.say(b"\xb0" + room + owner + rank.to_bytes(8, "little") + cookie)
         answer = await one.hear()
         self.assertEqual((len(answer), answer[0], answer[10:]), (28, 0xB1, self.place(one)))
         return answer[1], answer[2:10]
 
-    async def host(self, room=ROOM, owner=OWNER):
+    async def host(self, room=ROOM, owner=OWNER, rank=5):
         one = await self.speaker()
         known = {key: len(value.hosts) for key, value in self.relay.rooms.items()}
-        result, cookie = await self.register(one, room, owner)
+        result, cookie = await self.register(one, room, owner, rank=rank)
         self.assertEqual((result, {key: len(value.hosts) for key, value in self.relay.rooms.items()}), (0, known))  # 还没证明自己在那里
-        self.assertEqual((await self.register(one, room, owner, cookie))[0], 1)
+        self.assertEqual((await self.register(one, room, owner, cookie, rank))[0], 1)
         return one
 
     async def test_a_guest_and_the_host_talk(self):
@@ -254,10 +265,29 @@ class PacketTests(unittest.IsolatedAsyncioTestCase):
         server = await asyncio.start_server(self.relay.serve, "127.0.0.1", 0)
         for owner, word in ((OWNER, relay.READY), (b"z" * 16, relay.FULL)):
             reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
-            writer.write(relay.MAGIC + b"\x01" + ROOM + owner)
+            writer.write(relay.MAGIC + b"\x01" + ROOM + owner + (5).to_bytes(8, "little"))
             self.assertEqual(await asyncio.wait_for(reader.readexactly(1), 3), word)
             writer.close()
         server.close()
+
+    async def test_guests_find_whoever_took_over_last(self):
+        old, guest, token = await self.host(), await self.speaker(), b"t" * 16
+        guest.say(b"\xb2" + ROOM + token + b"hello")
+        self.assertIsNotNone(await old.hear())
+        heir = await self.host(rank=6)
+        cookie = (await self.register(old))[1]
+        self.assertEqual((await self.register(old, cookie=cookie))[0], 3)
+        guest.say(b"\xb2" + ROOM + token + b"hello")
+        self.assertIsNotNone(await heir.hear())
+        self.assertIsNone(await old.hear(0.1))
+        heir.say(b"\xb4" + token + b"welcome")
+        self.assertEqual(await guest.hear(), b"\xb4" + token + b"welcome")
+        relay.HERE_SECONDS, saved = 0.05, relay.HERE_SECONDS
+        try:
+            await asyncio.sleep(0.1)
+            self.assertEqual((await self.register(old, cookie=cookie))[0], 1)  # 接手的人不见了
+        finally:
+            relay.HERE_SECONDS = saved
 
     async def test_limits_and_old_things_go_away(self):
         host = await self.host()

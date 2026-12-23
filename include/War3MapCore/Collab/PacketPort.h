@@ -40,12 +40,15 @@ public:
     void WhenDrained(PacketHub::Peer peer, std::size_t bytes);
     void Close(PacketHub::Peer peer);
     void Drop(PacketHub::Peer peer);
+    void SetRank(std::uint64_t rank);
+    void UseRelay(bool use);
 
     [[nodiscard]] std::vector<PacketHub::Event> Take();
     [[nodiscard]] std::optional<PacketHub::Info> GetInfo(PacketHub::Peer peer) const; // 最多晚半秒
     [[nodiscard]] bool RelayReady() const; // 房主：在中转服务器登记上了；变了会叫 wake
 
     static inline std::atomic_bool cutForTest{false}; // 测试用：为 true 时整个进程一个包也收发不了
+    void CutForTest(bool cut); // 只断这一个
 
 private:
     struct State;

@@ -346,7 +346,7 @@ struct PacketHub::State {
                 const auto receipt = GetNumber(bytes.substr(2));
                 if (bytes[1] == 1) { one.seen = GetPlace(bytes.substr(10), 0xFF); one.seenAt = now; }
                 else if (bytes[1] == 0 && receipt != one.receipt) one.nextAt = now; // 回执不对：换上新的，马上再来一次
-                else if (bytes[1] == 2) one.seen.reset(); // 满了
+                else if (bytes[1] >= 2) one.seen.reset(); // 满了，或者已经有后接手的房主
                 one.receipt = receipt;
                 return;
             }
@@ -414,7 +414,7 @@ struct PacketHub::State {
             std::string bytes(1, static_cast<char>(kRegister));
             bytes += View(tag);
             bytes += View(setup.owner);
-            for (int i = 0; i < 8; ++i) bytes.push_back(static_cast<char>(one.receipt >> (8 * i)));
+            for (const auto number : {setup.rank, one.receipt}) for (int i = 0; i < 8; ++i) bytes.push_back(static_cast<char>(number >> (8 * i)));
             ready.push_back({socket, *relay, std::move(bytes)});
             const bool known = one.seen && now - one.seenAt < 3 * kRegisterEvery;
             if (!known) one.seen.reset();
@@ -482,6 +482,11 @@ void PacketHub::SetRelay(std::optional<NetAddress> relay, Time now) {
     state_->registrations.clear();
     std::erase_if(state_->tries, [](const auto& one) { return one.first.Relayed(); });
     state_->Refresh(now);
+}
+
+void PacketHub::SetRank(std::uint64_t rank, Time now) {
+    state_->setup.rank = rank;
+    for (auto& [socket, one] : state_->registrations) one.nextAt = now;
 }
 
 PacketHub::Peer PacketHub::Dial(std::vector<NetAddress> places, Time now) {

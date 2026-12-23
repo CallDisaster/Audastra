@@ -43,13 +43,16 @@ public:
     [[nodiscard]] Result<std::string> FileIdentities() const;
     // 与房间对照完：对照期间的修改从这里开始算，之后每一步都随时收集。
     void Entered(Place place);
+    // 本机当了房主，或者不当了：整理顺序这类只该有一个人做的事，归房主做。
+    void SetKeeper(bool keeper);
     // 离开房间：之后新建的内容照平时编号。
     void Left();
 
     // 现在能不能动文档。保存中、开着对话框或菜单、鼠标按着、有内容写了一半时都要等一等。
     // 马上要关掉这张地图时，正在打开另一张不算忙；从更新窗口里关编辑器时，那个窗口也不算。
     enum class Moment { Any, Closing, Updating };
-    [[nodiscard]] bool Idle(Moment moment = Moment::Any) const;
+    [[nodiscard]] bool Idle(Moment moment = Moment::Any) const { return Busy(moment).isEmpty(); }
+    [[nodiscard]] QString Busy(Moment moment = Moment::Any) const; // 在等什么，写进运行日志；可以动时为空
     // 返回 true 时先不写别人的修改，例如 AI 的修改正在后台计算。
     void HoldWhile(std::function<bool()> busy) { hold_ = std::move(busy); }
     // 并入已经收到的修改；没有可并的内容时返回空。

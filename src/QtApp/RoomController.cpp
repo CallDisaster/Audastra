@@ -264,6 +264,15 @@ void RoomController::Connect() {
     connect(&session_, &QtCollab::RoomSession::MapUnreadable, this, [this] {
         Notify("map-copy", static_cast<int>(NotificationLevel::Warning), tr("别人现在下载不了这张地图"), tr("保存一次地图就好"));
     });
+    connect(&session_, &QtCollab::RoomSession::HostChanged, this, [this](QtCollab::RoomSession::Turn turn, quint32 host) {
+        using Turn = QtCollab::RoomSession::Turn;
+        emit ButtonChanged();
+        const auto member = session_.Members().find(host);
+        if (turn == Turn::Merged)
+            return Notify("host", static_cast<int>(NotificationLevel::Info), tr("已经和其他人重新连上"),
+                member == session_.Members().end() ? QString{} : tr("断开期间房间由 %1 接着开，两边的修改已经合到一起").arg(Text(member->second.profile.name)));
+        Notify("host", static_cast<int>(NotificationLevel::Info), turn == Turn::Given ? tr("现在你是房主") : tr("原来的房主断开了，房间由你接着开"), {}, {{"room.copy-invite", tr("复制邀请")}});
+    });
     const auto ended = [this](const QString& reason) {
         if (!reason.isEmpty() && dock_ && !dock_->isVisible())
             Notify("ended", static_cast<int>(NotificationLevel::Warning), tr("联机结束"), reason, {{"room.show", tr("打开联机")}});
@@ -285,7 +294,7 @@ void RoomController::SubscribeEvents() {
         MapChanged();
         session_.MapOpened();
     });
-    on(Plugins::EventId::kMapClosed, [this](const Plugins::Event&) { session_.MapClosing(); });
+    on(Plugins::EventId::kMapClosed, [this](const Plugins::Event&) { (void)session_.MapClosing(); });
     on(Plugins::EventId::kMapSaved, [this](const Plugins::Event& event) {
         if (event.Flag("ok") && event.Text("kind") != "test") session_.MapSaved();
         MapChanged();
@@ -577,6 +586,7 @@ void RoomController::RegisterCommands() {
     };
     add("room.show", tr("打开联机"), [] { return true; }, [this] { ShowPanel(); });
     add("room.tasks", tr("打开任务清单"), [this] { return session_.Live(); }, [this] { ShowTasks(); });
+    add("room.copy-invite", tr("复制联机邀请"), [this] { return session_.CurrentRole() == Role::Host && session_.Port(); }, [this] { QGuiApplication::clipboard()->setText(session_.InviteText()); });
     // 通知上写着谁，按钮就只对谁有效：那个人已经走了、换成别人排在前面时，不能算同意了别人。
     const auto waiting = [this] { return asked_ && std::ranges::find(session_.Requests(), *asked_, &QtCollab::RoomSession::Request::connection) != session_.Requests().end(); };
     add("room.accept", tr("同意加入"), waiting, [this] { session_.Decide(*asked_, true); });
@@ -669,14 +679,18 @@ void RoomController::NoteRenamed(const std::vector<RenamedItem>& renamed) {
     Notify("renamed", static_cast<int>(NotificationLevel::Info), tr("和别人的重名，已经改了名称"), names.mid(0, 4).join(QStringLiteral("、")) + (names.size() > 4 ? QStringLiteral("…") : QString{}));
 }
 
+bool RoomController::AskSuccessor() { return QtCollab::AskSuccessor(session_, dock_ ? dock_->parentWidget() : nullptr); }
+
 bool RoomController::ReadyToClose(const QString& action, bool updating) {
     using Moment = QtCollab::RoomDocument::Moment;
     return QtCollab::ReadyToLeave(session_, dock_ ? dock_->parentWidget() : nullptr, action, updating ? Moment::Updating : Moment::Closing);
 }
 
-void RoomController::TakeInBeforeSave() {
-    if (const int left = session_.TakeIn(QtCollab::RoomDocument::Moment::Closing))
-        Notify("not-saved", static_cast<int>(NotificationLevel::Warning), tr("别人的 %1 处修改还没写进来，这次没有存进去").arg(left));
+void RoomController::TakeInBefore(bool testing) {
+    using Moment = QtCollab::RoomDocument::Moment;
+    if (const int left = session_.TakeIn(testing ? Moment::Any : Moment::Closing))
+        Notify("not-saved", static_cast<int>(NotificationLevel::Warning),
+            (testing ? tr("别人的 %1 处修改还没写进来，这次测试里没有") : tr("别人的 %1 处修改还没写进来，这次没有存进去")).arg(left));
     else parts_.withdraw("not-saved");
 }
 

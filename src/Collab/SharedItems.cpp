@@ -54,6 +54,11 @@ void RoomLedger::Reset(std::map<ItemKey, ItemValue> items, std::uint64_t sequenc
         if (value) items_.emplace(key, Entry{std::move(value), sequence, 0});
 }
 
+void RoomLedger::Continue(std::map<ItemKey, Entry> items, std::uint64_t sequence) {
+    items_ = std::move(items); journal_.clear(); journalBytes_ = 0;
+    sequence_ = firstSequence_ = sequence;
+}
+
 RoomLedger::Outcome RoomLedger::Submit(SharedChange change) {
     if (change.writes.empty()) return {};
     std::set<ItemKey> seen;
@@ -83,8 +88,8 @@ std::optional<std::vector<std::shared_ptr<const SharedChange>>> RoomLedger::Sinc
 }
 
 void SharedState::Reset(std::map<ItemKey, Entry> items, std::uint64_t sequence, std::uint32_t member) {
-    items_ = std::move(items); dirty_.clear(); incoming_.clear(); inflight_.reset();
-    sequence_ = sequence; member_ = member;
+    items_ = std::move(items); dirty_.clear(); incoming_.clear();
+    Rejoin(member, sequence, false);
     for (const auto& [key, entry] : items_) UpdateDirty(key, entry);
 }
 
@@ -131,6 +136,7 @@ bool SharedState::OnAccepted(std::uint64_t clientNumber, std::uint64_t sequence)
     if (!inflight_ || inflight_->clientNumber != clientNumber || sequence != sequence_ + 1) return false;
     for (const auto& write : inflight_->writes) {
         auto& entry = items_[write.key];
+        Trace(write.key, entry, sequence);
         entry.server = entry.base = write.value;
         entry.origin = nullptr;
         entry.version = sequence;
@@ -160,16 +166,17 @@ std::vector<ItemKey> SharedState::Withdraw(const Held& kept) {
 
 bool SharedState::OnRemote(const SharedChange& change) {
     if (change.sequence != sequence_ + 1) return false;
-    sequence_ = change.sequence;
     for (const auto& write : change.writes) {
         auto& entry = items_[write.key];
         const bool settled = SameValue(entry.doc, entry.base) && SameValue(entry.base, entry.server);
+        Trace(write.key, entry, change.sequence);
         entry.server = write.value;
         entry.version = change.sequence;
         // 内容没变（例如两边同时做了同样的修改）时没有东西要并。
         if (settled && SameValue(entry.doc, entry.server)) entry.base = entry.doc = entry.server;
         UpdateDirty(write.key, entry);
     }
+    sequence_ = change.sequence;
     return true;
 }
 
@@ -192,8 +199,47 @@ void SharedState::CommitIncoming(const ItemKey& key, const ItemValue& server, It
 
 void SharedState::DropInflight() { inflight_.reset(); }
 
-void SharedState::CatchUp(const ItemKey& key, ItemValue server, std::uint64_t version) {
+void SharedState::Rejoin(std::uint32_t member, std::uint64_t sequence, bool related) {
+    member_ = member;
+    sequence_ = sequence;
+    inflight_.reset();
+    if (related) return;
+    trail_.clear(); trailBytes_ = 0;
+    trailFrom_ = sequence;
+}
+
+void SharedState::Trace(const ItemKey& key, const Entry& entry, std::uint64_t sequence) {
+    trail_.push_back({sequence_, sequence, key, entry.server, entry.origin, entry.version});
+    trailBytes_ += BytesOf(trail_.back());
+    for (; trailBytes_ > kMaximumTrailBytes; trail_.pop_front()) {
+        trailFrom_ = trail_.front().sequence;
+        trailBytes_ -= BytesOf(trail_.front());
+    }
+}
+
+std::optional<std::uint64_t> SharedState::Rewind(std::uint64_t sequence) {
+    if (sequence > sequence_) return std::nullopt;
+    auto to = sequence;
+    for (auto past = trail_.rbegin(); past != trail_.rend() && past->sequence > to; ++past) to = (std::min)(to, past->from);
+    if (to < trailFrom_) return std::nullopt;
+    inflight_.reset();
+    sequence_ = sequence = to;
+    for (; !trail_.empty() && trail_.back().sequence > sequence; trail_.pop_back()) {
+        auto& past = trail_.back();
+        auto& entry = items_.at(past.key);
+        trailBytes_ -= BytesOf(past);
+        if (SameValue(entry.base, entry.server)) entry.base = past.server; // 已经并进文档的跟着退；还没并的本来就停在更早
+        entry.server = std::move(past.server);
+        entry.origin = std::move(past.origin);
+        entry.version = past.version;
+        UpdateDirty(past.key, entry);
+    }
+    return to;
+}
+
+void SharedState::CatchUp(const ItemKey& key, ItemValue server, std::uint64_t version, std::uint64_t sequence) {
     auto& entry = items_[key];
+    Trace(key, entry, sequence);
     entry.server = std::move(server);
     entry.version = version;
     // 断线前发出的那份其实已经生效，只是没等到回执：房间里的内容就是本机当时发的，不算别人的修改。

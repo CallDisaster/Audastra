@@ -1,6 +1,7 @@
 #include "RoomSession.h"
 
 #include "EditorProject.h"
+#include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapArchiveSession.h"
 
@@ -42,12 +43,16 @@ RoomSession::RoomSession(QtProject::EditorProject& project, QObject* parent) : Q
         for (const auto& [agent, presence] : ownPresence_) client_->SetPresence(agent, presence);
         Pump();
     });
+    for (auto* timer : {&takeOver_, &look_, &meet_}) timer->setSingleShot(true);
+    connect(&takeOver_, &QTimer::timeout, this, &RoomSession::OpenStandby);
+    connect(&look_, &QTimer::timeout, this, [this] { Look(relayState_ == RelayState::Failed); });
+    connect(&meet_, &QTimer::timeout, this, &RoomSession::EndLook);
 }
 
 RoomSession::~RoomSession() {
     if (client_ && role_ == Role::Guest) { client_->Leave(); Pump(); }
-    StopWorker();
-    for (const auto& thread : closing_) if (thread) (void)thread->wait(3000);
+    StopWorkers();
+    for (const auto& thread : threads_) if (thread) (void)thread->wait(3000);
 }
 
 const std::map<std::uint32_t, RoomMember>& RoomSession::Members() const {
@@ -78,8 +83,14 @@ QString RoomSession::MapName() const {
     return client_ && !client_->Room().map.name.empty() ? Text(client_->Room().map.name) : QFileInfo(PathText(project_.sourceArchivePath_)).fileName();
 }
 
+void RoomSession::Log(const QString& line) { RunLog::Info("联机", line.toStdString()); }
+
 void RoomSession::SetPhase(Phase phase) {
-    if (std::exchange(phase_, phase) != phase) emit PhaseChanged();
+    if (std::exchange(phase_, phase) == phase) return;
+    static constexpr const char* names[]{"结束", "正在开房间", "正在连接", "等房主同意", "正在取地图", "正在打开地图", "正在对照内容", "连上了", "断开"};
+    Log(QString::fromUtf8(names[static_cast<int>(phase)]) + (phase == Phase::Live ? QStringLiteral("，%1，%2 人在线").arg(role_ == Role::Host ? QStringLiteral("房主") : QStringLiteral("来宾"))
+        .arg(std::ranges::count_if(Members(), [](const auto& item) { return item.second.online; })) : QString{}));
+    emit PhaseChanged();
 }
 
 void RoomSession::SetProfile(MemberProfile profile) {
@@ -162,55 +173,91 @@ void RoomSession::OpenDoors(quint16 port, RoomHost::Base base) {
     setup.base = std::move(base);
     setup.past = {folder_.LoadChat(), folder_.LoadTasks(), folder_.LoadChannels(), firstMember_};
     storedChat_ = setup.past.chat.size(); // 开房时从 1 重新编号
-    host_ = new HostWorker(std::move(setup));
-    thread_ = new QThread;
-    host_->moveToThread(thread_);
-    connect(thread_, &QThread::started, host_, &HostWorker::Start);
-    connect(host_, &HostWorker::Started, this, WhileHere([this](quint16 opened, const QString& error) {
+    host_ = NewHost(std::move(setup));
+}
+
+// ---- 网络线程 ----
+template <class Worker> RoomSession::Running<Worker> RoomSession::Launch(Worker* worker, quint64 id) {
+    auto* thread = new QThread;
+    worker->moveToThread(thread);
+    connect(thread, &QThread::started, worker, &Worker::Start);
+    connect(worker, &Worker::Stopped, thread, &QThread::quit, Qt::DirectConnection);
+    connect(thread, &QThread::finished, worker, &QObject::deleteLater);
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    std::erase_if(threads_, [](const auto& old) { return !old; });
+    threads_.push_back(thread);
+    if (cut_) worker->CutForTest(true);
+    thread->setObjectName(QStringLiteral("audastra-room"));
+    thread->start();
+    return {worker, id};
+}
+
+template <class Worker> void RoomSession::Stop(Running<Worker>& run) {
+    Ask(run, [](Worker& worker) { worker.Stop(); });
+    run = {};
+}
+
+void RoomSession::StopWorkers() {
+    Stop(host_); Stop(standby_); Stop(guest_); Stop(scout_);
+}
+
+RoomSession::Running<HostWorker> RoomSession::NewHost(HostWorker::Setup setup) {
+    auto* worker = new HostWorker(std::move(setup));
+    const auto id = ++workers_;
+    const auto on = [&](auto signal, auto function) { connect(worker, signal, this, From(id, std::move(function))); };
+    on(&HostWorker::Started, [this, id](quint16 opened, const QString& error) {
+        if (id == standby_.id) { OnStandby(opened); return; }
         if (!opened) { End(tr("开不了端口：%1").arg(error), true); return; }
         port_ = opened;
         client_ = NewClient();
         client_->Connected();
         AfterClient();
-    }));
-    connect(host_, &HostWorker::ToOwn, this, WhileHere([this](const QByteArray& message) { OnMessage(message); }));
-    connect(host_, &HostWorker::JoinRequested, this, WhileHere([this](quint64 connection, const QString& name, const QByteArray& picture, const QString& version) {
+    });
+    on(&HostWorker::ToOwn, [this](const QByteArray& message) { OnMessage(message); });
+    on(&HostWorker::JoinRequested, [this](quint64 connection, const QString& name, const QByteArray& picture, const QString& version) {
         requests_.push_back({connection, name, picture, version});
         emit RequestsChanged();
-    }));
-    connect(host_, &HostWorker::MapUnreadable, this, WhileHere([this] { emit MapUnreadable(); }));
-    connect(host_, &HostWorker::RelayChanged, this, WhileHere([this](bool ready) {
-        relayState_ = ready ? RelayState::Ready : RelayState::Failed;
-        emit RelayChanged();
-    }));
-    connect(host_, &HostWorker::JoinRequestGone, this, WhileHere([this](quint64 connection) {
+    });
+    on(&HostWorker::JoinRequestGone, [this](quint64 connection) {
         if (std::erase_if(requests_, [&](const Request& request) { return request.connection == connection; })) emit RequestsChanged();
-    }));
-    thread_->setObjectName(QStringLiteral("audastra-room"));
-    thread_->start();
+    });
+    on(&HostWorker::MapUnreadable, [this] { emit MapUnreadable(); });
+    on(&HostWorker::RelayChanged, [this, id](bool ready) {
+        if (id != host_.id) { standbyRelay_ = ready; return; }
+        relayState_ = ready ? RelayState::Ready : RelayState::Failed;
+        Log(ready ? QStringLiteral("中转登记好了") : QStringLiteral("中转登记不上"));
+        emit RelayChanged();
+    });
+    on(&HostWorker::RelayTaken, [this, id] { if (id == host_.id) Look(true); });
+    on(&HostWorker::Returned, [this, id] { if (id == standby_.id) TakeOver(); });
+    on(&HostWorker::Met, [this, id] { if (id == standby_.id) { CloseStandby(); PlanTakeOver(0); } });
+    return Launch(worker, id);
 }
 
 void RoomSession::Decide(quint64 connection, bool accept, RoomRights rights) {
     if (!host_) return;
     std::erase_if(requests_, [&](const Request& request) { return request.connection == connection; });
-    QMetaObject::invokeMethod(host_, [host = host_, connection, accept, rights] { host->Decide(connection, accept, rights); }, Qt::QueuedConnection);
+    Ask(host_, [=](HostWorker& host) { host.Decide(connection, accept, rights); });
     emit RequestsChanged();
 }
 
-void RoomSession::SetRights(quint32 member, RoomRights rights) {
-    if (host_) QMetaObject::invokeMethod(host_, [host = host_, member, rights] { host->SetRights(member, rights); }, Qt::QueuedConnection);
+void RoomSession::SetRights(quint32 member, RoomRights rights) { Ask(host_, [=](HostWorker& host) { host.SetRights(member, rights); }); }
+void RoomSession::RemoveMember(quint32 member) { Ask(host_, [=](HostWorker& host) { host.Remove(member); }); }
+
+RoomPlaces RoomSession::OwnPlaces() const {
+    RoomPlaces places{role_ == Role::Host ? port_ : kept_ ? kept_->localPort() : quint16{0}, {}};
+    for (const auto& address : extraAddresses_ + LocalRoomAddresses())
+        if (const auto text = address.trimmed().toStdString(); !text.empty() && places.addresses.size() < RoomPlaces::kMaximumCount
+            && std::ranges::find(places.addresses, text) == places.addresses.end()) places.addresses.push_back(text);
+    return places;
 }
 
-void RoomSession::RemoveMember(quint32 member) {
-    if (host_) QMetaObject::invokeMethod(host_, [host = host_, member] { host->Remove(member); }, Qt::QueuedConnection);
-}
-
-QString RoomSession::InviteText(const QStringList& extra) const {
+QString RoomSession::InviteText() const {
     if (role_ != Role::Host || !port_) return {};
     auto invite = invite_;
-    invite.port = port_;
-    for (const auto& address : extra + LocalRoomAddresses())
-        if (const auto text = address.trimmed().toStdString(); !text.empty() && std::ranges::find(invite.addresses, text) == invite.addresses.end()) invite.addresses.push_back(text);
+    auto own = OwnPlaces();
+    invite.port = own.port;
+    invite.addresses = std::move(own.addresses);
     return Text(invite.ToText());
 }
 
@@ -223,26 +270,41 @@ void RoomSession::StartGuest(const RoomInvite& invite, const QStringList& recent
     fetch_ = Fetch::None;
     openedSha_.clear(); triedSha_.clear(); wantedFile_.clear();
     violations_ = 0;
+    invite_ = invite;
     client_ = NewClient();
-    guest_ = new GuestWorker(invite);
-    thread_ = new QThread;
-    guest_->moveToThread(thread_);
-    connect(thread_, &QThread::started, guest_, &GuestWorker::Start);
-    connect(guest_, &GuestWorker::Connected, this, WhileHere([this] { client_->Connected(); AfterClient(); }));
-    connect(guest_, &GuestWorker::Moved, this, WhileHere([this] { client_->Moved(); AfterClient(); }));
-    connect(guest_, &GuestWorker::Disconnected, this, WhileHere([this] { client_->Disconnected(); AfterClient(); }));
-    connect(guest_, &GuestWorker::Unreachable, this, WhileHere([this](const QStringList& tried) { emit Unreachable(tried); }));
-    connect(guest_, &GuestWorker::Received, this, WhileHere([this](const QByteArray& message) { OnMessage(message); }));
-    connect(guest_, &GuestWorker::MapProgress, this, WhileHere([this](qulonglong missing, qulonglong total, qulonglong reused) {
+    guest_ = NewGuest();
+    SetPhase(Phase::Connecting);
+}
+
+RoomSession::Running<GuestWorker> RoomSession::NewGuest(const std::vector<MemberPlaces>& places) {
+    auto* worker = new GuestWorker(invite_, places);
+    const auto id = ++workers_;
+    const auto on = [&](auto signal, auto function) { connect(worker, signal, this, From(id, std::move(function))); };
+    on(&GuestWorker::Connected, [this, id] {
+        if (id == scout_.id) { Ask(scout_, [hello = Bytes(PackMessage(client_->Greeting()))](GuestWorker& scout) { scout.Send(hello); }); return; }
+        CloseStandby();
+        client_->Connected();
+        AfterClient();
+    });
+    on(&GuestWorker::Received, [this, id](const QByteArray& message) { if (id == scout_.id) OnScout(message); else OnMessage(message); });
+    // 下面这些，出去找人的那一个不会有，或者不用管。
+    const auto own = [&](auto signal, auto function) { on(signal, [this, id, function = std::move(function)](auto&&... values) { if (id == guest_.id) function(std::forward<decltype(values)>(values)...); }); };
+    own(&GuestWorker::Moved, [this] { Log(QStringLiteral("换了一条路")); client_->Moved(); AfterClient(); });
+    own(&GuestWorker::Disconnected, [this](int silentMs) {
+        Log(QStringLiteral("和房主断开，之前 %1 毫秒没有声音").arg(silentMs));
+        client_->Disconnected();
+        AfterClient();
+        PlanTakeOver(silentMs);
+    });
+    own(&GuestWorker::Unreachable, [this](const QStringList& tried) { emit Unreachable(tried); });
+    own(&GuestWorker::MapProgress, [this](qulonglong missing, qulonglong total, qulonglong reused) {
         download_ = {missing, total, reused};
         emit ProgressChanged();
-    }));
-    connect(guest_, &GuestWorker::MapReady, this, WhileHere([this](const QString& file, const QString&) { PlaceGuestMap(file, true); }));
-    connect(guest_, &GuestWorker::MapFailed, this, WhileHere([this](const QString& reason) { End(tr("地图没有收下来：%1").arg(reason), true); }));
-    connect(guest_, &GuestWorker::Measured, this, WhileHere([this](int ms, bool relayed, bool packets) { latency_ = ms; relayed_ = relayed; packets_ = packets; emit MembersChanged(); }));
-    SetPhase(Phase::Connecting);
-    thread_->setObjectName(QStringLiteral("audastra-room"));
-    thread_->start();
+    });
+    own(&GuestWorker::MapReady, [this](const QString& file, const QString&) { PlaceGuestMap(file, true); });
+    own(&GuestWorker::MapFailed, [this](const QString& reason) { End(tr("地图没有收下来：%1").arg(reason), true); });
+    own(&GuestWorker::Measured, [this](int ms, bool relayed, bool packets) { latency_ = ms; relayed_ = relayed; packets_ = packets; emit MembersChanged(); });
+    return Launch(worker, id);
 }
 
 void RoomSession::PrepareGuestMap() {
@@ -256,7 +318,7 @@ void RoomSession::PrepareGuestMap() {
     }
     if (fetch_ == Fetch::Searching || fetch_ == Fetch::Opening) return; // 已经在办，做完会接着往下走
     if (fetch_ == Fetch::Downloading) { // 断线重连，接着下载
-        QMetaObject::invokeMethod(guest_, [guest = guest_, target = folder_.Team(QStringLiteral("download.part"))] { guest->FetchMap(target, {}); }, Qt::QueuedConnection);
+        Ask(guest_, [target = folder_.Team(QStringLiteral("download.part"))](GuestWorker& guest) { guest.FetchMap(target, {}); });
         return;
     }
     fetch_ = Fetch::Searching;
@@ -272,8 +334,7 @@ void RoomSession::PrepareGuestMap() {
             storedChat_ = chat.empty() ? 0 : chat.back().number;
             if (!match.same.isEmpty()) { PlaceGuestMap(match.same, false); return; }
             fetch_ = Fetch::Downloading;
-            QMetaObject::invokeMethod(guest_, [guest = guest_, target = folder_.Team(QStringLiteral("download.part")), old = match.similar] { guest->FetchMap(target, old); },
-                Qt::QueuedConnection);
+            Ask(guest_, [target = folder_.Team(QStringLiteral("download.part")), old = match.similar](GuestWorker& guest) { guest.FetchMap(target, old); });
         }, Qt::QueuedConnection);
     });
 }
@@ -318,15 +379,19 @@ void RoomSession::MapOpenFailed() {
     if (Active() && fetch_ == Fetch::Opening) End(tr("没有打开房间里的地图，联机结束。"), false);
 }
 
-void RoomSession::MapClosing() {
-    if (Active() && fetch_ != Fetch::Opening) End(tr("地图已经关闭，联机结束。"), false);
+bool RoomSession::MapClosing() {
+    if (!Active() || fetch_ == Fetch::Opening) return false;
+    wrote_ = false;
+    End(tr("地图已经关闭，联机结束。"), false);
+    return wrote_;
 }
 
 void RoomSession::MapSaved() {
-    if (role_ != Role::Host || !host_ || !document_ || !document_->Current()) return;
+    if ((!host_ && !standby_) || !document_ || !document_->Current()) return;
     MakeBase([this](std::optional<RoomHost::Base> base) {
-        // 换不了就继续用上一份：后来的人多补几条修改，结果相同。
-        if (base && host_) QMetaObject::invokeMethod(host_, [host = host_, base = std::move(*base)] { host->ReplaceBase(base); }, Qt::QueuedConnection);
+        if (!base) return; // 换不了就继续用上一份：后来的人多补几条修改，结果相同
+        const auto replace = [base = std::move(*base)](HostWorker& host) { host.ReplaceBase(base); };
+        Ask(host_, replace); Ask(standby_, replace);
     });
 }
 
@@ -358,8 +423,8 @@ void RoomSession::ReadyToCompare() {
 void RoomSession::OnMessage(const QByteArray& message) {
     if (!client_) return;
     if (!client_->Received({message.constData(), static_cast<std::size_t>(message.size())})) {
-        if (role_ == Role::Guest && ++violations_ <= 3) QMetaObject::invokeMethod(guest_, &GuestWorker::Reconnect, Qt::QueuedConnection);
-        else End(tr("房间发来的内容读不懂，联机结束。"), true);
+        if (role_ == Role::Guest && ++violations_ <= 3) Ask(guest_, [](GuestWorker& guest) { guest.Reconnect(); });
+        else { Log(QStringLiteral("内容读不懂")); End(tr("房间发来的内容读不懂，联机结束。"), true); }
         return;
     }
     AfterClient();
@@ -368,8 +433,8 @@ void RoomSession::OnMessage(const QByteArray& message) {
 void RoomSession::Pump() {
     if (!client_) return;
     for (const auto& message : client_->TakeOutgoing()) {
-        if (host_) QMetaObject::invokeMethod(host_, [host = host_, bytes = Bytes(message)] { host->FromOwn(bytes); }, Qt::QueuedConnection);
-        else if (guest_) QMetaObject::invokeMethod(guest_, [guest = guest_, bytes = Bytes(message)] { guest->Send(bytes); }, Qt::QueuedConnection);
+        Ask(host_, [bytes = Bytes(message)](HostWorker& host) { host.FromOwn(bytes); });
+        Ask(guest_, [bytes = Bytes(message)](GuestWorker& guest) { guest.Send(bytes); });
     }
 }
 
@@ -379,6 +444,12 @@ void RoomSession::AfterClient() {
     const auto run = run_;
     if (news.members) emit MembersChanged();
     if (news.presence && run == run_) emit PresenceChanged();
+    if (news.chatCut && run == run_) { // 换了房主，那以后的聊天重新收
+        if (storedChat_ > *news.chatCut) folder_.DropChat(static_cast<std::size_t>(storedChat_ - *news.chatCut));
+        storedChat_ = (std::min)(storedChat_, *news.chatCut);
+        shownChat_ = (std::min)(shownChat_, *news.chatCut);
+        emit ChatCut();
+    }
     if (news.chat && run == run_) {
         std::vector<ChatEntry> unsaved;
         const auto& chat = client_->Chat();
@@ -389,15 +460,17 @@ void RoomSession::AfterClient() {
         if (fresh) emit ChatArrived(static_cast<int>(fresh));
     }
     if (news.tasks && run == run_) {
-        if (role_ == Role::Host) folder_.SaveTasks(client_->Tasks());
+        folder_.SaveTasks(client_->Tasks()); // 谁都存一份：以后由谁再开这个房间都接得上
         emit TasksChanged();
     }
     if (news.channels && run == run_) {
-        if (role_ == Role::Host) folder_.SaveChannels(client_->Channels());
+        folder_.SaveChannels(client_->Channels());
         emit ChannelsChanged();
     }
     if (news.edits && run == run_) emit EditsChanged();
     if (run != run_) return; // 界面在上面的信号里离开了房间
+    if (news.succession) Ask(guest_, [others = Others()](GuestWorker& guest) { guest.SetPlaces(others); });
+    if (news.succession || news.members) PlanLook();
     withdrawn_ |= news.withdrawn;
     if (!document_ || !document_->Workspace().HasIncoming()) withdrawn_ = 0;
     if (news.items && document_) {
@@ -422,15 +495,16 @@ void RoomSession::EnterStage() {
         SetPhase(Phase::Live);
         if (!Live()) return;
         document_->Entered({Self(), client_->Room().seat});
+        ReportPlaces();
         presence_.start();
         integrate_.start();
+        PlanLook();
         break;
     case Stage::Lost: SetPhase(Phase::Lost); break;
     case Stage::Ended:
         switch (client_->Reason()) {
         case Reason::Declined: End(tr("房主没有同意加入。"), true); break;
         case Reason::Full: End(tr("房间已经满了。"), true); break;
-        case Reason::NotReady: End(tr("房主的地图还没有准备好，请稍后再试。"), true); break;
         case Reason::Version: End(tr("两边的 Audastra 版本不能联机。房主的版本是 %1。").arg(Text(client_->HostVersion())), true); break;
         case Reason::Mismatch: End(Text(client_->Failure()), true); break;
         case Reason::Closed: End(tr("房主关闭了房间。") + Stranded(), false); break;
@@ -456,17 +530,22 @@ void RoomSession::Integrate() {
     if (!document_->Workspace().HasIncoming() || document_->Idle()) { WriteIn(); return; }
     integrate_.start();
     if (!blocked_.isValid()) blocked_.start();
-    else if (!waiting_ && blocked_.elapsed() > kWaitingMs) { waiting_ = true; emit MembersChanged(); }
+    else if (!waiting_ && blocked_.elapsed() > kWaitingMs) {
+        waiting_ = true;
+        Log(QStringLiteral("别人的修改先等着：%1").arg(document_->Busy()));
+        emit MembersChanged();
+    }
 }
 
 void RoomSession::WriteIn() {
     const auto run = run_;
+    if (std::exchange(waiting_, false)) { Log(QStringLiteral("等了 %1 毫秒，写进来了").arg(blocked_.elapsed())); emit MembersChanged(); }
     blocked_.invalidate();
-    if (std::exchange(waiting_, false)) emit MembersChanged();
     if (run != run_) return;
     if (document_->Workspace().HasIncoming()) {
         const auto withdrawn = std::exchange(withdrawn_, RoomRights{});
         const auto result = document_->Integrate(withdrawn != 0);
+        wrote_ = wrote_ || (result && result->after != result->before);
         if (result) emit Integrated(*result);
         if (run != run_) return;
         if (withdrawn) emit Withdrawn(withdrawn);
@@ -484,9 +563,9 @@ int RoomSession::Unsent() const {
 }
 
 void RoomSession::Hear() {
-    QObject* worker = host_ ? static_cast<QObject*>(host_) : guest_;
-    if (!worker) return;
-    QMetaObject::invokeMethod(worker, [] {}, Qt::BlockingQueuedConnection);
+    if (!host_ && !guest_) return;
+    Ask(host_, [](HostWorker&) {}, Qt::BlockingQueuedConnection);
+    Ask(guest_, [](GuestWorker&) {}, Qt::BlockingQueuedConnection);
     QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
 }
 
@@ -582,15 +661,17 @@ void RoomSession::End(const QString& reason, bool failure) {
         // 房间答应收下的修改，房主这份里就要有；来宾这份也尽量补齐。房主先停止收，再把收到的写进来。
         const QScopedValueRollback ending(ending_, true);
         if (host_) {
-            if (HasUnsent()) Flush();
-            QMetaObject::invokeMethod(host_, &HostWorker::Shut, Qt::BlockingQueuedConnection);
+            const auto heirs = Heirs();
+            const bool handing = Live() && std::ranges::find(heirs, successor_) != heirs.end();
+            for (int i = 0; i < (handing ? 3 : 1) && HasUnsent(); ++i) { Flush(); if (handing) (void)TakeIn(); }
+            Ask(host_, [to = handing ? successor_ : 0](HostWorker& host) { if (to) host.HandOver({to, {}}, true); else host.Shut(); }, Qt::BlockingQueuedConnection);
         }
         (void)TakeIn();
     }
     if (client_ && role_ == Role::Guest) { client_->Leave(); Pump(); } // 房主先说了结束时不会再发
     ++run_;
-    flush_.stop(); integrate_.stop(); presence_.stop();
-    StopWorker();
+    for (auto* timer : {&flush_, &integrate_, &presence_, &takeOver_, &look_, &meet_}) timer->stop();
+    StopWorkers();
     client_.reset();
     if (document_) {
         document_->disconnect(this);
@@ -606,7 +687,11 @@ void RoomSession::End(const QString& reason, bool failure) {
     labels_.clear();
     shownChat_ = 0;
     role_ = Role::None;
-    port_ = 0;
+    port_ = standbyPort_ = 0;
+    kept_.reset();
+    missing_.clear();
+    successor_ = 0;
+    opening_ = standbyRelay_ = false;
     relayState_ = RelayState::None;
     fetch_ = Fetch::None;
     openedSha_.clear(); triedSha_.clear(); wantedFile_.clear();
@@ -618,22 +703,6 @@ void RoomSession::End(const QString& reason, bool failure) {
     folder_ = {};
     SetPhase(Phase::Off);
     if (failure) emit Failed(reason); else emit Left(reason);
-}
-
-void RoomSession::StopWorker() {
-    if (!thread_) return;
-    auto* thread = std::exchange(thread_, nullptr);
-    const auto finish = [&](auto* worker) {
-        worker->disconnect(this);
-        connect(worker, &std::remove_pointer_t<decltype(worker)>::Stopped, thread, &QThread::quit, Qt::DirectConnection);
-        connect(thread, &QThread::finished, worker, &QObject::deleteLater);
-        QMetaObject::invokeMethod(worker, &std::remove_pointer_t<decltype(worker)>::Stop, Qt::QueuedConnection);
-    };
-    if (host_) finish(std::exchange(host_, nullptr));
-    else if (guest_) finish(std::exchange(guest_, nullptr));
-    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    std::erase_if(closing_, [](const auto& old) { return !old; });
-    closing_.push_back(thread);
 }
 
 } // namespace War3Map::QtCollab

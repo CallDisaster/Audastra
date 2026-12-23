@@ -383,7 +383,7 @@ void MainWindow::SelectUiDataRoot() {
             }
         }
     }
-    if (!ConfirmDiscardPendingEdits(tr("重载 UI 数据"))) {
+    if (!MayCloseMap(tr("重载 UI 数据"))) {
         return;
     }
 

@@ -11,7 +11,7 @@
 //   Map/<地图名>/<地图名>.w3x
 //   Map/<地图名>/team/room.json  房间编号、上次对齐的那份文件
 //   Map/<地图名>/team/chat.bin   聊天记录
-//   Map/<地图名>/team/tasks.bin、channels.bin  任务清单、大家加的频道（只有房主存）
+//   Map/<地图名>/team/tasks.bin、channels.bin  任务清单、大家加的频道
 //   Map/<地图名>/team/base-*.w3x 房主发给别人的那份文件（硬链接或副本）
 namespace War3Map::QtCollab {
 
@@ -41,6 +41,7 @@ public:
 
     [[nodiscard]] std::vector<Collab::ChatEntry> LoadChat() const;
     void AppendChat(const std::vector<Collab::ChatEntry>& entries) const;
+    void DropChat(std::size_t count) const; // 去掉最后这么多条：换了房主，那一段以新房主的为准
     [[nodiscard]] std::vector<Collab::RoomTask> LoadTasks() const;
     void SaveTasks(const std::vector<Collab::RoomTask>& tasks) const;
     [[nodiscard]] std::vector<Collab::RoomChannel> LoadChannels() const;

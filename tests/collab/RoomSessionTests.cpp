@@ -95,6 +95,7 @@ public:
     }
     [[nodiscard]] QString Address() const { return QStringLiteral("127.0.0.1:%1").arg(server_.serverPort()); }
     [[nodiscard]] int Pairs() const { return pairs_; }
+    [[nodiscard]] int Taken() const { return taken_; }
     void Restart() { for (auto* socket : std::set(sockets_)) socket->abort(); }
 
 private:
@@ -103,14 +104,22 @@ private:
         connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
             if (const auto peer = peers_.find(socket); peer != peers_.end()) { peer->second->write(socket->readAll()); return; }
             if (greeted_.contains(socket)) { (void)socket->readAll(); return; } // 房主答的 P
-            if (socket->bytesAvailable() < 38) return;
-            const auto hello = socket->read(38), key = hello.mid(6, 16);
+            if (socket->bytesAvailable() < 46) return;
+            const auto hello = socket->read(46), key = hello.mid(6, 16);
             Require(hello.startsWith("AUDR\x01"), "the relay is greeted");
             greeted_.insert(socket);
-            if (hello[5] == 1) { hosts_[key] = socket; socket->write("RP"); }
+            if (hello[5] == 1) {
+                quint64 rank = 0;
+                for (int i = 0; i < 8; ++i) rank |= static_cast<quint64>(static_cast<quint8>(hello[38 + i])) << (8 * i);
+                auto* old = std::exchange(hosts_[key], socket);
+                if (old && rank < ranks_[key]) { hosts_[key] = old; ++taken_; socket->write("T"); socket->disconnectFromHost(); return; }
+                ranks_[key] = rank;
+                if (old) old->abort();
+                socket->write("RP");
+            }
             else if (hello[5] == 2) {
                 const auto host = hosts_.find(key);
-                if (host == hosts_.end()) { socket->write("N"); socket->disconnectFromHost(); return; }
+                if (host == hosts_.end() || !host->second) { socket->write("N"); socket->disconnectFromHost(); return; }
                 const auto token = QByteArray::number(++tokens_).rightJustified(16, '0');
                 waiting_[token] = socket;
                 host->second->write("G" + token);
@@ -127,7 +136,7 @@ private:
         connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
             sockets_.erase(socket);
             greeted_.erase(socket);
-            std::erase_if(hosts_, [&](const auto& row) { return row.second == socket; });
+            for (auto& [key, host] : hosts_) if (host == socket) host = nullptr;
             for (auto& [token, guest] : waiting_) if (guest == socket) guest = nullptr;
             if (const auto peer = peers_.find(socket); peer != peers_.end()) {
                 auto* other = peer->second;
@@ -141,7 +150,8 @@ private:
     std::set<QTcpSocket*> sockets_, greeted_;
     std::map<QByteArray, QTcpSocket*> hosts_, waiting_;
     std::map<QTcpSocket*, QTcpSocket*> peers_;
-    int tokens_ = 0, pairs_ = 0;
+    std::map<QByteArray, quint64> ranks_;
+    int tokens_ = 0, pairs_ = 0, taken_ = 0;
     QTcpServer server_; // 最先销毁：它的套接字断开时还要用上面这些
 };
 
@@ -157,6 +167,7 @@ struct Desk {
     std::size_t notices = 0, blocked = 0, integrated = 0, reverted = 0;
     bool code = false; // 收到过别人改的触发器、脚本或导入文件
     QString opened;
+    std::vector<RoomSession::Turn> turns;
     QStringList started, stopped, told; // 本机的 AI 开始做的、被叫停的；作者看到的通知
     RoomAssignments assignments{session,
         {[this](const QString&, const QString& text, QString& error) {
@@ -178,6 +189,8 @@ struct Desk {
         for (auto* stack : project.MapDataUndoStacks()) QObject::connect(stack, &QUndoStack::indexChanged, &project, [this] { (void)project.ObserveMapDataEdit("test"); });
         session.SetProfile({name, {}});
         session.SetVersion("test");
+        session.SetExtraAddresses({QStringLiteral("127.0.0.1")});
+        QObject::connect(&session, &RoomSession::HostChanged, &project, [this](RoomSession::Turn turn, quint32) { turns.push_back(turn); });
         QObject::connect(&session, &RoomSession::OpenMap, &project, [this](const QString& file) { Open(file); }, Qt::QueuedConnection);
         QObject::connect(&session, &RoomSession::Failed, &project, [this](const QString& reason) { failure = reason; });
         QObject::connect(&session, &RoomSession::Left, &project, [this](const QString& reason) { lost = reason; });
@@ -481,7 +494,7 @@ void Run(const Library& library, unsigned seed) {
     Wait([&] { return host.session.Live() || !host.failure.isEmpty(); }, "room opens");
     Require(host.failure.isEmpty(), "room opens: " + host.failure.toStdString());
 
-    const auto code = host.session.InviteText({QStringLiteral("127.0.0.1")});
+    const auto code = host.session.InviteText();
     const auto invite = RoomInvite::FromText(code.toStdString());
     Require(invite.has_value() && invite->addresses.front() == "127.0.0.1", "invite text");
     guest.Join(*invite);
@@ -659,7 +672,7 @@ void Run(const Library& library, unsigned seed) {
 
     // 对方正在不停地发东西时关房间或离开：最后一句也要送到，不能被当成断线。
     for (int round = 0; round < 8; ++round) {
-        const auto again = RoomInvite::FromText(host.session.InviteText({QStringLiteral("127.0.0.1")}).toStdString());
+        const auto again = RoomInvite::FromText(host.session.InviteText().toStdString());
         Require(again.has_value(), "invite again");
         if (round % 3 == 1) { // 房主又存过盘：来宾要重新下载，而上一份还开着
             const auto saved = host.project.archiveSession_->SourceSha256();
@@ -742,7 +755,8 @@ void Run(const Library& library, unsigned seed) {
     const auto pairs = relay.Pairs();
     relay.Restart();
     for (int i = 0; i < 10; ++i) { host.Work(); late.Work(); QTest::qWait(5); }
-    Wait([&] { return relay.Pairs() > pairs && late.session.Live(); }, "both find the relay again", 30000);
+    // 进来以后知道了房主在哪，这一次也可能直接就连上了。
+    Wait([&] { return late.session.Live() && (relay.Pairs() > pairs || !late.session.Relayed()); }, "both find each other again", 30000);
     Settle({&host, &late}, "after the relay was gone");
     late.session.Leave();
     host.session.Leave();
@@ -768,7 +782,7 @@ void RunInterrupted(const Library& library) {
         const auto started = host.Host();
         Require(started.Succeeded(), "host starts: " + where + Reason(started.diagnostics));
         Wait([&] { return host.session.Live() || !host.failure.isEmpty(); }, "room opens: " + where);
-        const auto invite = RoomInvite::FromText(host.session.InviteText({QStringLiteral("127.0.0.1")}).toStdString());
+        const auto invite = RoomInvite::FromText(host.session.InviteText().toStdString());
         Require(invite.has_value(), "invite: " + where);
         guest.lost.clear();
         guest.Join(*invite);
@@ -841,7 +855,7 @@ void RunRoutes(const Library& library) {
     const auto started = host.Host();
     Require(started.Succeeded(), "routes: host starts: " + Reason(started.diagnostics));
     Wait([&] { return host.session.Live() || !host.failure.isEmpty(); }, "routes: room opens");
-    const auto invite = RoomInvite::FromText(host.session.InviteText({QStringLiteral("127.0.0.1")}).toStdString());
+    const auto invite = RoomInvite::FromText(host.session.InviteText().toStdString());
     Require(invite.has_value(), "routes: invite");
 
     auto& cut = PacketPort::cutForTest;
@@ -878,6 +892,133 @@ void RunRoutes(const Library& library) {
     Wait([&] { return !guest.session.Active() && !host.session.Active(); }, "routes: the end");
     std::cout << "routes ok\n";
 }
+// 房主断了由别人接着开，他回来以后两边并到一起；让位给别人、离开时交给别人。谁改的、谁说的都不丢。
+void RunSuccession(const Library& library) {
+    using Role = RoomSession::Role;
+    using Turn = RoomSession::Turn;
+    const auto usual = std::exchange(RoomSession::patience, {400, 2500, 300, 1500, 3000});
+    QTemporaryDir home;
+    Require(home.isValid(), "temporary folder");
+    const auto source = std::filesystem::path(home.filePath(QStringLiteral("Meadow Defense.w3x")).toStdWString());
+    WriteMap(source, StartDocument(library.catalog), library.catalog, StartFiles(), StartMap(), StartGround());
+    TestRelay relay;
+    Desk host(library, 21, "Host", home), first(library, 22, "First", home), second(library, 23, "Second", home), late(library, 24, "Late", home);
+    host.Open(QString::fromStdWString(source.wstring()));
+    host.session.SetRelay(relay.Address());
+    const auto started = host.Host();
+    Require(started.Succeeded(), "succession: host starts: " + Reason(started.diagnostics));
+    Wait([&] { return host.session.Live() && host.session.Relay() == RoomSession::RelayState::Ready; }, "succession: room opens");
+    const auto join = [&](Desk& desk, const RoomInvite& invite, Desk& door) {
+        const auto where = "succession: " + desk.maps.section(QLatin1Char('/'), -2, -2).toStdString() + " enters";
+        desk.Join(invite);
+        Wait([&] { return !door.session.Requests().empty(); }, where + ", request");
+        door.session.Decide(door.session.Requests().front().connection, true);
+        Wait([&] { return desk.session.Live() || !desk.failure.isEmpty(); }, where);
+        Require(desk.failure.isEmpty(), where + desk.failure.toStdString());
+    };
+    const auto invite = RoomInvite::FromText(host.session.InviteText().toStdString());
+    Require(invite.has_value(), "succession: invite");
+    join(first, *invite, host);
+    join(second, *invite, host);
+    int said = 0;
+    std::map<std::string, int> spoken, apart; // apart：断了网的人自己说的，接通以后别人才听得到
+    const Desk* away = nullptr;
+    const auto work = [&](std::initializer_list<Desk*> desks, int rounds) {
+        for (int i = 0; i < rounds; ++i) for (auto* desk : desks) {
+            desk->Work();
+            QTest::qWait(3);
+            if (i % 5) continue;
+            const auto line = "line " + std::to_string(++said);
+            (desk == away ? apart : spoken)[line] = 1;
+            desk->session.Say({false, "all", line, {}});
+        }
+    };
+    const auto meet = [&](std::initializer_list<Desk*> desks, Desk& keeper, const std::string& where, int limit = 40'000) {
+        QElapsedTimer clock;
+        clock.start();
+        while (!std::ranges::all_of(desks, [&](Desk* desk) { return desk->session.Live() && desk->session.CurrentRole() == (desk == &keeper ? Role::Host : Role::Guest)
+            && std::ranges::count_if(desk->session.Members(), [](const auto& row) { return row.second.online; }) == static_cast<std::ptrdiff_t>(desks.size()); })) {
+            std::string state;
+            for (auto* desk : desks) state += " " + std::to_string(static_cast<int>(desk->session.CurrentRole())) + "/" + std::to_string(static_cast<int>(desk->session.CurrentPhase())) + desk->failure.toStdString() + desk->lost.toStdString();
+            Require(clock.elapsed() < limit, "succession: " + where + state);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(1);
+        }
+        std::cout << where << " after " << clock.elapsed() << " ms\n";
+        work(desks, 10);
+        Settle(desks, "succession: " + where);
+        const auto count = [](const auto& chat) { std::map<std::string, int> lines; for (const auto& entry : chat) if (entry.word) ++lines[entry.text]; return lines; };
+        const auto different = [&](const std::map<std::string, int>& lines) {
+            std::string text;
+            for (const auto& [line, times] : lines) if (times != 1 || !spoken.contains(line)) text += " " + line + " x" + std::to_string(times);
+            for (const auto& [line, times] : spoken) if (!lines.contains(line)) text += " no " + line;
+            return text;
+        };
+        for (auto* desk : desks) {
+            QTest::qWait(30);
+            const auto name = desk->maps.section(QLatin1Char('/'), -2, -2).toStdString() + ", " + where + ":";
+            Wait([&] { return count(desk->session.Chat()).size() >= spoken.size(); }, "every line is heard by " + name + different(count(desk->session.Chat())), 5000);
+            const auto heard = different(count(desk->session.Chat())), kept = different(count(desk->session.Folder().LoadChat()));
+            Require(heard.empty(), "every line is heard once by " + name + heard);
+            Require(kept.empty(), "every line is on disk once for " + name + kept);
+        }
+    };
+    meet({&host, &first, &second}, host, "three inside");
+    Require(first.session.Heirs().size() == 2 && first.session.Heirs().front() == first.session.Self(), "succession: whoever came first is next");
+
+    host.session.CutForTest(true);
+    away = &host;
+    work({&host, &first, &second}, 20);
+    meet({&first, &second}, first, "the host is gone");
+    Require(first.turns == std::vector{Turn::Took} && second.turns.empty(), "succession: the author is told that the room is in his hands now");
+    auto distant = *invite;
+    distant.addresses = {"127.0.0.1"};
+    distant.port = 1; // 邀请码里的房主已经不在了，经中转找到接着开的人
+    join(late, distant, first);
+    work({&host, &first, &second, &late}, 20);
+    meet({&first, &second, &late}, first, "somebody new with the old invite");
+    host.session.CutForTest(false);
+    away = nullptr;
+    spoken.merge(apart);
+    meet({&host, &first, &second, &late}, first, "the old host is back");
+    Require(host.turns == std::vector{Turn::Merged}, "succession: the old host is told that he is a guest now");
+
+    first.session.GiveRoomTo(second.session.Self());
+    work({&host, &first, &second, &late}, 5);
+    meet({&host, &first, &second, &late}, second, "the room is given away");
+    Require(second.turns == std::vector{Turn::Given} && first.turns.size() == 1, "succession: he is told who gave it to him");
+    for (auto* desk : {&host, &first, &second, &late}) {
+        const auto& chat = desk->session.Chat();
+        const auto note = std::find_if(chat.rbegin(), chat.rend(), [](const auto& entry) { return !entry.member; });
+        Require(note != chat.rend() && note->author == "Second" && note->text == "host", "succession: nobody is said to come or go when the room is given away");
+    }
+
+    second.Work();
+    spoken["line " + std::to_string(++said)] = 1; // 临走说的、改的，别人也要有
+    second.session.Say({false, "all", "line " + std::to_string(said), {}});
+    second.session.SetSuccessor(host.session.Self());
+    second.session.Leave();
+    Require(!second.session.Active(), "succession: he is gone at once");
+    work({&host, &first, &late}, 5);
+    meet({&host, &first, &late}, host, "the host leaves");
+    for (auto* desk : {&host, &first, &late}) {
+        std::vector<std::string> notes; // 离开的人先走，接着开的人后当上房主
+        for (const auto& entry : desk->session.Chat()) if (!entry.member) notes.push_back(entry.author + " " + entry.text);
+        std::string all;
+        for (const auto& note : notes) all += note + "; ";
+        Require(notes.size() >= 2 && notes[notes.size() - 2] == "Second left" && notes.back() == "Host host", "succession: who left and who goes on: " + all);
+    }
+    second.Open(QString::fromStdWString(second.project.sourceArchivePath_.wstring()));
+    const auto fresh = RoomInvite::FromText(host.session.InviteText().toStdString());
+    Require(fresh.has_value(), "succession: a new invite");
+    second.failure.clear();
+    join(second, *fresh, host);
+    meet({&host, &first, &late, &second}, host, "everybody again");
+    for (auto* desk : {&first, &late, &second}) desk->session.Leave();
+    host.session.Leave();
+    RoomSession::patience = usual;
+    std::cout << "succession ok, taken " << relay.Taken() << " times\n";
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -888,13 +1029,14 @@ int main(int argc, char** argv) {
         const Library library;
         QElapsedTimer clock;
         clock.start();
-        // 参数按顺序做：routes、interrupted、随机种子；tcp 之后的不走 UDP。不写参数时各做一遍。
+        // 参数按顺序做：routes、interrupted、succession、随机种子；tcp 之后的不走 UDP。不写参数时做前两样和一个种子。
         std::vector<std::string> todo(argv + 1, argv + argc);
         if (todo.empty()) todo = {"routes", "interrupted", "11"};
         for (const auto& what : todo) {
             if (what == "tcp") { PacketPort::cutForTest = true; continue; }
             if (what == "routes") RunRoutes(library);
             else if (what == "interrupted") RunInterrupted(library);
+            else if (what == "succession") RunSuccession(library);
             else Run(library, static_cast<unsigned>(std::stoul(what)));
             std::cout << what << " took " << clock.restart() / 1000.0 << " s\n";
         }

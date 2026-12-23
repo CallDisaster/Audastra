@@ -1,6 +1,7 @@
 #pragma once
 
 #include "War3MapCore/Collab/ItemBytes.h"
+#include "War3MapCore/Collab/RoomLineage.h"
 #include "War3MapCore/Collab/SecureChannel.h"
 #include "War3MapCore/Collab/SharedItems.h"
 
@@ -19,10 +20,11 @@ inline constexpr std::uint32_t kRoomProtocol = 1; // 消息格式变了就加一
 enum class RoomMessage : std::uint8_t {
     // 来宾 → 房主
     Hello = 1, Submit = 2, Say = 3, SetPresence = 4, WantFile = 5, WantBlocks = 6, WantSnapshot = 7, WantItems = 8, SetProfile = 9, Leave = 10,
-    EditTask = 11, EditChannel = 12,
+    EditTask = 11, EditChannel = 12, SetPlaces = 13, Meet = 14,
     // 房主 → 来宾
     Waiting = 32, Refused = 33, Welcome = 34, Change = 35, Accepted = 36, Stale = 37, Members = 38, Chat = 39, Presence = 40,
     FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45, NoFile = 46, Tasks = 47, Heard = 48, Channels = 49,
+    Succession = 50, Will = 51, HandOver = 52, MeetAnswer = 53,
     // 双向：保持连接、测延迟
     Ping = 64, Pong = 65,
 };
@@ -44,7 +46,7 @@ struct MessageWay {
     case RoomMessage::Members: case RoomMessage::Chat: case RoomMessage::Tasks: return SecureChannel::kMaximumMessage;
     case RoomMessage::WantItems: case RoomMessage::WantBlocks: return 16u * 1024 * 1024;
     case RoomMessage::Say: case RoomMessage::EditTask: return 1024u * 1024;
-    case RoomMessage::Hello: case RoomMessage::SetProfile: case RoomMessage::FileData: return 128u * 1024;
+    case RoomMessage::Hello: case RoomMessage::SetProfile: case RoomMessage::FileData: case RoomMessage::Succession: return 128u * 1024;
     default: return 16u * 1024;
     }
 }
@@ -181,8 +183,9 @@ struct ChatEntry {
     std::vector<ChatCard> cards;
     std::int64_t timeMs = 0;
     std::string picture;      // PNG 或 JPEG；只有最近几张还留着，见 DropOldPictures
+    std::uint64_t word = 0;   // 他说的第几句，即 SayMessage::number；接手的房主据此知道他的话听到了哪里
     static void Fields(auto& self, auto& archive) {
-        archive(self.number, self.member, self.agent, self.author, self.channel, self.text, self.cards, self.timeMs, self.picture);
+        archive(self.number, self.member, self.agent, self.author, self.channel, self.text, self.cards, self.timeMs, self.picture, self.word);
     }
     static constexpr std::size_t kMaximumText = 16 * 1024, kMaximumCards = 16, kMaximumPicture = 256 * 1024, kKeptPictures = 20;
 };
@@ -200,11 +203,12 @@ struct EditChannelMessage {
     static constexpr auto kType = RoomMessage::EditChannel;
     enum class Action : std::uint8_t { Add, Rename, Remove };
     Action action = Action::Add;
-    std::string id, name;     // 新加的没有 id
+    std::string id, name;     // 新加的由提出的人编号，见 RoomClient::EditChannel
     std::uint64_t number = 0; // 和 SayMessage 的一起数
     static void Fields(auto& self, auto& archive) { archive(self.action, self.id, self.name, self.number); }
     [[nodiscard]] bool Reasonable() const noexcept {
-        return action <= Action::Remove && id.size() <= 32 && name.size() <= RoomChannel::kMaximumName && (action == Action::Remove || !name.empty());
+        return action <= Action::Remove && id.size() > 1 && id.size() <= 32 && id[0] == 'c' && std::ranges::all_of(id.substr(1), [](char one) { return one >= '0' && one <= '9'; })
+            && name.size() <= RoomChannel::kMaximumName && (action == Action::Remove || !name.empty());
     }
 };
 struct ChannelsMessage {
@@ -221,7 +225,7 @@ struct SayMessage {
     std::uint64_t number = 0; // 这个人说的第几句、动的第几次任务，见 HeardMessage；0 表示不用管重没重
     static void Fields(auto& self, auto& archive) { archive(self.agent, self.channel, self.text, self.cards, self.picture, self.number); }
 };
-struct HeardMessage { // 他说的话、动的任务，到第几号为止都收下了。断线时没收到这个的，接上以后再发一遍，房主认得重复的
+struct HeardMessage { // 他说的话、动的任务，到第几号为止都办了。断线时没收到这个的，接上以后再发一遍，房主认得重复的
     static constexpr auto kType = RoomMessage::Heard;
     std::uint64_t number = 0;
     static void Fields(auto& self, auto& archive) { archive(self.number); }
@@ -236,7 +240,7 @@ struct ChatMessage {
 // 要做的事：谁都能提，一件事同时只有一个人（或他的 AI）在做。清单由房主保管，两边同时领时先到的得到。
 struct RoomTask {
     enum class State : std::uint8_t { Open, Taken, Done };
-    std::uint64_t id = 0;        // 房主编号，从 1 起
+    std::uint64_t id = 0;        // 提出的人编的号，见 RoomClient::EditTask
     std::string text, author;    // 做什么、谁提的
     std::vector<ChatCard> cards; // 牵涉到的触发器、物体
     State state = State::Open;
@@ -261,7 +265,7 @@ struct EditTaskMessage {
     enum class Action : std::uint8_t { Add, Take, Release, Finish, Remove, Ask, Decline };
     Action action = Action::Add;
     bool agent = false;
-    std::uint64_t id = 0;        // 新加的为 0
+    std::uint64_t id = 0;
     std::string text;            // Add：做什么；Finish：结果
     std::vector<ChatCard> cards; // Add
     std::uint64_t number = 0;    // 和 SayMessage 的一起数
@@ -269,7 +273,7 @@ struct EditTaskMessage {
     bool toAgent = false;
     static void Fields(auto& self, auto& archive) { archive(self.action, self.agent, self.id, self.text, self.cards, self.number, self.to, self.toAgent); }
     [[nodiscard]] bool Reasonable() const noexcept {
-        return action <= Action::Decline && text.size() <= RoomTask::kMaximumText && cards.size() <= ChatEntry::kMaximumCards
+        return action <= Action::Decline && id && text.size() <= RoomTask::kMaximumText && cards.size() <= ChatEntry::kMaximumCards
             && std::ranges::all_of(cards, [](const auto& card) { return card.Reasonable(); });
     }
 };
@@ -285,15 +289,12 @@ struct HelloMessage {
     std::uint32_t protocol = kRoomProtocol;
     std::string version;
     MemberProfile profile;
-    std::string token;          // 断线重连时出示，不用房主再点一次
-    std::uint64_t sequence = 0; // 重连时已经收到第几次修改；0 表示从头加入
-    std::uint64_t chat = 0;     // 已经有第几条聊天
-    static void Fields(auto& self, auto& archive) {
-        archive(self.protocol, self.version, self.profile, self.token, self.sequence, self.chat);
-    }
+    std::string token;   // 断线重连时出示，不用房主再点一次
+    RoomLineage lineage; // 重连时已经走到哪里；第一次加入时为空
+    static void Fields(auto& self, auto& archive) { archive(self.protocol, self.version, self.profile, self.token, self.lineage); }
 };
 struct WaitingMessage { static constexpr auto kType = RoomMessage::Waiting; static void Fields(auto&, auto&) {} };
-enum class RefuseReason : std::uint8_t { Protocol = 1, Declined = 2, Full = 3, NotReady = 4 };
+enum class RefuseReason : std::uint8_t { Protocol = 1, Declined = 2, Full = 3 };
 struct RefusedMessage {
     static constexpr auto kType = RoomMessage::Refused;
     RefuseReason reason = RefuseReason::Declined;
@@ -312,13 +313,13 @@ struct WelcomeMessage {
     std::string token;
     std::string roomKey; // 这个房间的长期编号：本机据此找到以前同步过的地图
     MapFile map;
-    bool resumed = false;       // 接着断线前继续，后面直接补发缺的修改
-    std::uint64_t sequence = 0; // 房间此刻的修改序号；补发到这里就算接上了
-    std::uint64_t opening = 0;  // 每次开房都不同：关掉再开以后版本号从头算起，不能和上次的比
-    std::uint32_t seat = 0;     // 1 到 kMaximumRoomMembers：新建的单位、区域、物体等按它分段编号，同时在房间里的人不会重
-    std::uint64_t heard = 0;    // 见 HeardMessage
+    CommonPoint common;     // 他走过的路和房间的走到哪里为止是一样的；全是 0 表示没有关系，要从头对照
+    bool resumed = false;   // 从 common 往后缺的修改接着就补发
+    RoomLineage lineage;    // 房间走到了哪里；补发到这里就算接上了
+    std::uint32_t seat = 0; // 1 到 kMaximumRoomMembers：新建的单位、区域、物体等按它分段编号，同时在房间里的人不会重
+    std::uint64_t heard = 0; // 见 HeardMessage
     static void Fields(auto& self, auto& archive) {
-        archive(self.member, self.token, self.roomKey, self.map, self.resumed, self.sequence, self.opening, self.seat, self.heard);
+        archive(self.member, self.token, self.roomKey, self.map, self.common, self.resumed, self.lineage, self.seat, self.heard);
     }
 };
 struct MembersMessage {
@@ -333,6 +334,81 @@ struct SetProfileMessage {
 };
 struct ClosedMessage { static constexpr auto kType = RoomMessage::Closed; static void Fields(auto&, auto&) {} };
 struct LeaveMessage { static constexpr auto kType = RoomMessage::Leave; static void Fields(auto&, auto&) {} };
+
+// ---- 换房主 ----
+// 房主断了，由名单上最前面、连得上的那个人接着开：房间号和口令不变，大家照名单上的地址去找他。
+struct RoomPlaces { // 这个人当房主的话，到哪里找他
+    std::uint16_t port = 0; // 0：他当不了
+    std::vector<std::string> addresses;
+    static void Fields(auto& self, auto& archive) { archive(self.port, self.addresses); }
+    bool operator==(const RoomPlaces&) const = default;
+    static constexpr std::size_t kMaximumCount = 16;
+    [[nodiscard]] bool Reasonable() const noexcept { return addresses.size() <= kMaximumCount && std::ranges::all_of(addresses, [](const auto& one) { return !one.empty() && one.size() <= 256; }); }
+};
+struct SetPlacesMessage {
+    static constexpr auto kType = RoomMessage::SetPlaces;
+    RoomPlaces places;
+    static void Fields(auto& self, auto& archive) { archive(self.places); }
+};
+struct MemberPlaces {
+    std::uint32_t member = 0;
+    RoomPlaces places;
+    static void Fields(auto& self, auto& archive) { archive(self.member, self.places); }
+    bool operator==(const MemberPlaces&) const = default;
+};
+struct SuccessionMessage {
+    static constexpr auto kType = RoomMessage::Succession;
+    std::vector<MemberPlaces> rows;   // 知道地址的人，不在线的也留着；自己离开的不留
+    std::vector<std::uint32_t> heirs; // 按先后；现在的房主排在最后
+    static void Fields(auto& self, auto& archive) { archive(self.rows, self.heirs); }
+    bool operator==(const SuccessionMessage&) const = default;
+};
+struct RoomSeatKey { // 凭证只有本人有，这里是它的指纹：接手的人认得出原来的成员
+    std::uint32_t member = 0, seat = 0;
+    ItemDigest key{};
+    static void Fields(auto& self, auto& archive) { archive(self.member, self.seat, self.key); }
+    bool operator==(const RoomSeatKey&) const = default;
+};
+struct WillMessage { // 只给能接手的人
+    static constexpr auto kType = RoomMessage::Will;
+    std::vector<RoomSeatKey> keys;
+    std::array<std::uint8_t, 16> owner{}; // 在中转服务器登记房间用的随机数
+    std::uint64_t rank = 0;               // 接手的人登记时比它大，服务器认大的那个
+    static void Fields(auto& self, auto& archive) { archive(self.keys, self.owner, self.rank); }
+    bool operator==(const WillMessage&) const = default;
+};
+struct HandOverMessage { // 房主让位：现在就换成这个人，之后断开
+    static constexpr auto kType = RoomMessage::HandOver;
+    MemberPlaces to;
+    bool leaves = false; // 让位的人自己也走了，不用再去找他
+    static void Fields(auto& self, auto& archive) { archive(self.to, self.leaves); }
+};
+// 网络断开期间两边各有一个房主。一边找到另一边时先问一句谁让谁，不算加入。
+struct MeetMessage {
+    static constexpr auto kType = RoomMessage::Meet;
+    RoomLineage lineage;
+    std::uint32_t online = 0; // 他那边有几个人
+    std::uint64_t rank = 0;
+    static void Fields(auto& self, auto& archive) { archive(self.lineage, self.online, self.rank); }
+};
+struct MeetAnswerMessage {
+    static constexpr auto kType = RoomMessage::MeetAnswer;
+    bool come = false; // true：你们过来；false：没有关系，或者该我们过去
+    MemberPlaces host; // 答话的这个房主
+    static void Fields(auto& self, auto& archive) { archive(self.come, self.host); }
+};
+// 接手时带过去的，都是房主断开前最后知道的样子。
+struct RoomInheritance {
+    std::map<ItemKey, RoomLedger::Entry> items;
+    RoomLineage lineage; // 走到了哪里；items 就是那时的
+    std::vector<ChatEntry> chat;
+    std::vector<RoomTask> tasks;
+    std::vector<RoomChannel> channels;
+    std::vector<RoomMember> members; // online：应该马上就会连过来
+    std::vector<MemberPlaces> places;
+    WillMessage will;
+    std::uint32_t self = 0;
+};
 
 // ---- 地图文件 ----
 struct WantFileMessage { static constexpr auto kType = RoomMessage::WantFile; static void Fields(auto&, auto&) {} };

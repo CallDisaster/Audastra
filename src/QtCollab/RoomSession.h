@@ -38,12 +38,26 @@ public:
     void Decide(quint64 connection, bool accept, Collab::RoomRights rights = Collab::kEveryArea);
     void SetRights(quint32 member, Collab::RoomRights rights);
     void RemoveMember(quint32 member);
-    // 房间开好以后才有。extra 是作者自己加的地址（例如路由器的公网地址）。
-    [[nodiscard]] QString InviteText(const QStringList& extra = {}) const;
+    [[nodiscard]] QString InviteText() const; // 房间开好以后才有
+    // 除了网卡上的，别人还能到哪些地址找本机，例如路由器的公网地址。
+    void SetExtraAddresses(const QStringList& addresses) { extraAddresses_ = addresses; }
     [[nodiscard]] quint16 Port() const noexcept { return port_; }
     // 来宾
     void StartGuest(const Collab::RoomInvite& invite, const QStringList& recentMaps);
     void Leave();
+    // 换房主（RoomSuccession.cpp）。房主断了，过一会儿由名单上的下一个人接着开；他的门开着，大家自己会找过去。
+    // 网络断开期间两边各有一个房主的，接通以后人少的并到人多的那边，各自的修改都合进来。
+    [[nodiscard]] std::vector<std::uint32_t> Heirs() const; // 除了房主，谁能接着开，按先后
+    void GiveRoomTo(quint32 member); // 房主：换他当房主，自己留下来
+    void SetSuccessor(quint32 member) { successor_ = member; } // 房主：之后离开时由他接着开；0：关掉房间
+    [[nodiscard]] quint32 Successor() const noexcept { return successor_; }
+    // 来宾：房主断了，本机的门已经开着，还没有人来。作者可以不等，现在就由自己接着开。
+    [[nodiscard]] bool MayTakeOver() const noexcept { return standby_ && standbyPort_; }
+    void TakeOver();
+    enum class Turn { Took, Given, Merged }; // 本机：接过了断开的房主的房间；房主把房间交给了本机；并到了另一个房主那边
+    struct Patience { int lost = 12'000, step = 10'000, look = 5'000, lookAgain = 30'000, meet = 8'000; }; // 毫秒
+    static inline Patience patience; // 测试里改短
+    void CutForTest(bool cut); // 测试用：像拔了网线一样
     // 离开、关图、存盘之前把两边补齐，返回还差几处。
     // TakeIn：已经收到的别人的修改现在就写进文档；作者有内容写到一半时写不进来。
     // SendOut：来宾自己的修改发给房主，最多等两秒回执。房主自己的地图就是正本，没有要送的。
@@ -53,7 +67,7 @@ public:
     // 编辑器发生的事
     void MapOpened();
     void MapOpenFailed(); // 没能打开房间里的地图，或者作者不想关掉现在这张
-    void MapClosing();
+    bool MapClosing();    // 离开房间。返回 true：离开时又写进来了几处别人的修改
     void MapSaved();
 
     [[nodiscard]] Phase CurrentPhase() const noexcept { return phase_; }
@@ -92,6 +106,7 @@ public:
     [[nodiscard]] bool Settled() const { return document_ && !HasUnsent() && !document_->Workspace().HasIncoming(); }
     // 别人的修改已经到了，本机开着对话框或有内容写了一半，等了一会儿还没写进来。
     [[nodiscard]] bool Waiting() const noexcept { return waiting_; }
+    [[nodiscard]] QString WaitingFor() const { return waiting_ && document_ ? document_->Busy() : QString{}; }
 
     void Say(Collab::SayMessage message);
     void EditTask(Collab::EditTaskMessage message); // 能不能领到由房主说了算，结果看 TasksChanged
@@ -106,6 +121,7 @@ signals:
     void MembersChanged();
     void PresenceChanged();
     void ChatArrived(int count); // 最后 count 条是新的
+    void ChatCut();              // 换了房主，后面几条没有了；重新收到的随后就来
     void TasksChanged();
     void ChannelsChanged();
     void EditsChanged();
@@ -114,6 +130,7 @@ signals:
     void Failed(const QString& reason); // 房间开不了、进不去或中断；随后回到 Off
     void Left(const QString& reason);   // 房间结束：自己离开时 reason 为空
     void Unreachable(const QStringList& tried);
+    void HostChanged(War3Map::QtCollab::RoomSession::Turn turn, quint32 host); // host：现在的房主
     void OpenMap(const QString& file);  // 地图已经在本机，请编辑器打开它，之后会经 MapOpened 告诉会话
     void Integrated(const War3Map::QtCollab::RoomDocument::Integrated& result);
     void UndoBlocked(int places);
@@ -125,16 +142,32 @@ signals:
     void Withdrawn(War3Map::Collab::RoomRights areas); // 改了不让改的，已经换回去；是哪几块
 
 private:
+    // 一个网络线程。它的信号是排着队送来的：已经不用了的那个留下的，按编号认出来，不再处理。
+    template <class Worker> struct Running {
+        Worker* worker = nullptr;
+        quint64 id = 0;
+        explicit operator bool() const noexcept { return worker != nullptr; }
+    };
+    [[nodiscard]] Running<HostWorker> NewHost(HostWorker::Setup setup);
+    [[nodiscard]] Running<GuestWorker> NewGuest(const std::vector<Collab::MemberPlaces>& places = {});
+    template <class Worker> [[nodiscard]] Running<Worker> Launch(Worker* worker, quint64 id);
+    template <class Worker> void Stop(Running<Worker>& run);
+    template <class Function> [[nodiscard]] auto From(quint64 id, Function function) {
+        return [this, id, function = std::move(function)](auto&&... values) {
+            if (id == host_.id || id == guest_.id || id == standby_.id || id == scout_.id) function(std::forward<decltype(values)>(values)...);
+        };
+    }
+    template <class Worker, class Function> static void Ask(const Running<Worker>& run, Function function, Qt::ConnectionType type = Qt::QueuedConnection) {
+        if (run) QMetaObject::invokeMethod(run.worker, [worker = run.worker, function = std::move(function)] { function(*worker); }, type);
+    }
+
+    static void Log(const QString& line); // 运行日志。会随错误报告发出去：不写人名、地址和地图里的名字
     void SetPhase(Phase phase);
     void End(const QString& reason, bool failure);
-    void StopWorker();
+    void StopWorkers();
     [[nodiscard]] std::unique_ptr<Collab::RoomClient> NewClient();
     void OnMessage(const QByteArray& message);
     void AfterClient(); // 发出 RoomClient 攒下的消息，按它的消息更新状态
-    // 工作线程的信号是排着队送来的：离开房间以后才轮到的、或者属于上一个房间的，不再处理。
-    template<class Function> [[nodiscard]] auto WhileHere(Function function) {
-        return [this, run = run_, function = std::move(function)](auto&&... values) { if (run == run_) function(std::forward<decltype(values)>(values)...); };
-    }
     void Pump();
     void EnterStage();
     void AttachDocument(std::shared_ptr<RoomDocument> document);
@@ -151,6 +184,20 @@ private:
     [[nodiscard]] QString Stranded();    // 房主先结束时两边还差着的内容
     void MakeBase(std::function<void(std::optional<Collab::RoomHost::Base>)> done);
     void OpenDoors(quint16 port, Collab::RoomHost::Base base);
+    // 换房主
+    [[nodiscard]] Collab::RoomPlaces OwnPlaces() const;
+    void ReportPlaces();                 // 告诉房主：以后到哪里找本机
+    void PlanTakeOver(int silentMs);     // 刚断开：轮到本机时把门打开
+    void OpenStandby();
+    void OnStandby(quint16 port);        // 门开了；0：开不了
+    void CloseStandby();
+    [[nodiscard]] std::vector<Collab::MemberPlaces> Others() const;
+    [[nodiscard]] std::vector<Collab::MemberPlaces> Missing() const; // 断了的人，没有说过再见
+    void PlanLook();                     // 当着房主有人断了：他那边可能也有个房主，过一会儿出去找
+    void Look(bool relay);
+    void OnScout(const QByteArray& message);
+    void EndLook();
+    void StepDown(const Collab::MemberPlaces& to); // 让位给他，从这时起本机是来宾，由调用的一方接上他
 
     QtProject::EditorProject& project_;
     Collab::MemberProfile profile_;
@@ -159,15 +206,23 @@ private:
     Phase phase_ = Phase::Off;
     Role role_ = Role::None;
     quint64 run_ = 0; // 每次开始加一；后台任务回来时对不上就作废
-    QThread* thread_ = nullptr;
-    HostWorker* host_ = nullptr;
-    GuestWorker* guest_ = nullptr;
+    quint64 workers_ = 0;
+    Running<HostWorker> host_, standby_; // standby_：来宾这边门已经开了，还没有人来
+    Running<GuestWorker> guest_, scout_; // scout_：当着房主，出去找另一个房主
     std::unique_ptr<Collab::RoomClient> client_;
     std::shared_ptr<RoomDocument> document_;
     RoomDocument::Items started_; // 房主开房时的内容，对照时原样交回
     std::uint32_t firstMember_ = 1; // 房主自己这次的编号
     Collab::RoomInvite invite_;
-    quint16 port_ = 0;
+    quint16 port_ = 0, standbyPort_ = 0;
+    std::unique_ptr<QTcpSocket> kept_; // 来宾：接手时要开的端口，先占着
+    QStringList extraAddresses_;
+    QTimer takeOver_, look_, meet_;
+    std::vector<std::uint32_t> missing_; // 上次出去找的是谁
+    int looks_ = 0; // 为他们找过几次
+    quint32 successor_ = 0;
+    bool opening_ = false, cut_ = false; // opening_：正在准备开门用的地图副本
+    bool standbyRelay_ = false; // 开着的门在中转服务器登记上了
     QString relay_;
     RelayState relayState_ = RelayState::None;
     RoomFolder folder_;
@@ -188,7 +243,8 @@ private:
     Collab::RoomRights withdrawn_ = 0; // 这几块里有作废的修改还没换回去
     QElapsedTimer blocked_; // 别人的修改从什么时候开始写不进来
     bool waiting_ = false, ending_ = false;
-    std::vector<QPointer<QThread>> closing_; // 正在收尾的网络线程，退出前等它们结束
+    bool wrote_ = false; // 写进来过别人的修改，见 MapClosing
+    std::vector<QPointer<QThread>> threads_; // 开过的网络线程，退出前等它们结束
 };
 
 } // namespace War3Map::QtCollab

@@ -35,7 +35,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMenu>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QScopedValueRollback>
 #include <QTimer>
 #include <QToolButton>
@@ -44,6 +46,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -315,6 +318,13 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         return false;
     };
     auto& steps = probe->steps;
+    const auto press = [](auto wanted) { // 在开着的询问框里点一下，返回它问的话
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        const auto text = box ? box->text() : QString{};
+        if (box) for (auto* button : box->buttons()) if (wanted(*box, button)) { button->click(); break; }
+        return text;
+    };
+    const auto asked = [] { return QApplication::activeModalWidget() != nullptr; };
     const auto finish = [this, probe, project, session, put] {
         // 两台最后的触发器内容要逐字节相同。
         QJsonObject result{{"role", probe->role}, {"steps", probe->record}, {"sequence", static_cast<double>(session->Sequence())}};
@@ -423,6 +433,50 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
             finish();
         }, 60000, 6000});
         if (host) steps.push_back({"leave", [has] { return has("guest-result.json"); }, [session] { session->Leave(); }});
+    } else if (QFile hosts(probe->directory.filePath("hosts.txt")); hosts.open(QIODevice::ReadOnly)) {
+        // 换房主。crash：房主的程序直接没了，来宾按“由我接着开房间”；否则房主从成员菜单里让位，接手的人关窗口时再交回来。
+        const bool crash = hosts.readAll().trimmed() == "crash";
+        const auto hosting = [session] { return session->Live() && session->CurrentRole() == RoomSession::Role::Host; };
+        const auto takeOver = [this] { return room_->Panel().findChild<QPushButton*>(QStringLiteral("roomTakeOver")); };
+        if (crash && host) {
+            steps.push_back({"last-edit", [has] { return has("guest-in"); }, [rename, sample] { rename(sample(1), QStringLiteral("断开前改名 E")); }});
+            steps.push_back({"crash", [has] { return has("guest-heard"); }, [finish] { finish(); std::_Exit(0); }});
+        } else if (crash) {
+            steps.push_back({"in", [session] { return session->Settled(); }, [put] { put("guest-in", "1"); }});
+            steps.push_back({"heard", [named, session] { return named(QStringLiteral("断开前改名 E")) && session->Settled(); }, [put] { put("guest-heard", "1"); }});
+            steps.push_back({"alone", [session] { return session->CurrentPhase() == Phase::Lost; }, [rename, sample, shot] { shot("2-alone"); rename(sample(2), QStringLiteral("断开后改名 F")); }, 60000, 500});
+            steps.push_back({"offered", [takeOver] { return takeOver() && takeOver()->isVisible(); }, [shot, takeOver] { shot("3-offered"); takeOver()->click(); }, 60000, 500});
+            steps.push_back({"host-now", hosting, [shot, save] { shot("4-host-now"); save(); }, 30000, 1500});
+            steps.push_back({"saved", saved, [finish] { finish(); }, 120000, 1000});
+        } else if (host) {
+            steps.push_back({"give", [session, has] { return session->Settled() && has("guest-in"); }, [this, probe] {
+                QTimer::singleShot(400, this, [probe] {
+                    auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                    if (!menu) return;
+                    menu->grab().save(probe->directory.filePath("host-2-menu.png"));
+                    for (auto* action : menu->actions()) if (action->text() == War3Map::QtCollab::RoomPanel::tr("让他当房主")) { menu->close(); action->trigger(); return; }
+                    menu->close();
+                });
+                if (auto* more = room_->Panel().findChild<QToolButton*>(QStringLiteral("roomMemberMore"))) more->click();
+            }});
+            steps.push_back({"guest-now", [session, hosting] { return session->Live() && !hosting(); }, [rename, sample, shot] { shot("3-guest-now"); rename(sample(1), QStringLiteral("让位后改名 E")); }, 30000, 800});
+            steps.push_back({"heard", [named, session] { return named(QStringLiteral("接手后改名 F")) && session->Settled(); }, [put] { put("host-heard", "1"); }});
+            steps.push_back({"back", hosting, [shot, save] { shot("4-back"); save(); }, 60000, 1500});
+            steps.push_back({"saved", saved, [finish, session] { finish(); session->Leave(); }, 120000, 1000});
+        } else {
+            steps.push_back({"in", [session] { return session->Settled(); }, [put] { put("guest-in", "1"); }});
+            steps.push_back({"host-now", hosting, [shot, rename, sample] { shot("2-host-now"); rename(sample(2), QStringLiteral("接手后改名 F")); }, 60000, 1200});
+            steps.push_back({"heard", [named, session, has] { return named(QStringLiteral("让位后改名 E")) && session->Settled() && has("host-heard"); }, [this, finish] {
+                finish();
+                QTimer::singleShot(0, this, [this] { close(); });
+            }, 60000, 500});
+            steps.push_back({"asked-room", asked, [probe, press] {
+                QApplication::activeModalWidget()->grab().save(probe->directory.filePath("guest-3-asked.png"));
+                press([](const QMessageBox& box, QAbstractButton* button) { return box.buttonRole(button) == QMessageBox::AcceptRole; });
+            }, 60000, 300});
+            steps.push_back({"asked-save", asked, [press] { press([](const QMessageBox& box, QAbstractButton* button) { return box.buttonRole(button) == QMessageBox::DestructiveRole; }); }, 60000, 300});
+            steps.push_back({"closed", [this, session] { return !session->Active() && !isVisible(); }, [] {}});
+        }
     } else if (probe->shake) { // 乱点结束后等两边都没有要发要收的，再比较
         const auto own = probe->role + QStringLiteral("-shaken"), others = (host ? QStringLiteral("guest") : QStringLiteral("host")) + QStringLiteral("-shaken");
         steps.push_back({"shake", shaking, [probe, put, own] {
@@ -480,15 +534,9 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         steps.push_back({"finish", [this, session, has] { return !project_->savingMap_ && session->Settled() && has("host-saved") && has("guest-finish"); }, [shot, finish] { shot("7-end"); finish(); }, 240000, 1500});
         // 收尾时对方还在改。先是刚收到、还没写进地图就关窗口：要写进来，并问要不要保存。
         const auto ending = std::make_shared<QJsonObject>();
-        const auto press = [](auto wanted) { // 在开着的询问框里点一下，返回它问的话
-            auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-            const auto text = box ? box->text() : QString{};
-            if (box) for (auto* button : box->buttons()) if (wanted(*box, button)) { button->click(); break; }
-            return text;
-        };
-        const auto asked = [] { return QApplication::activeModalWidget() != nullptr; };
         steps.push_back({"close-window", [session, has] { return has("guest-result.json") && !session->Settled(); }, [this] { QTimer::singleShot(0, this, [this] { close(); }); }, 60000, 0}); // 收到到写入只隔几十毫秒
-        steps.push_back({"close-window-asked", asked, [ending, named, press] {
+        steps.push_back({"close-window-asked", asked, [ending, press] { ending->insert("window_room", press([](const QMessageBox& box, QAbstractButton* button) { return box.buttonRole(button) == QMessageBox::DestructiveRole; })); }, 60000, 300});
+        steps.push_back({"close-window-save", asked, [ending, named, press] {
             const bool written = named(QStringLiteral("临走改名 C"));
             ending->insert("close_window", QJsonObject{{"written", written}, {"asked", press([](const QMessageBox& box, QAbstractButton* button) { return box.buttonRole(button) == QMessageBox::RejectRole; })}});
         }, 60000, 300});
@@ -499,7 +547,7 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         steps.push_back({"close-room-asked", asked, [put] { put("host-asked", "1"); }, 60000, 300});
         steps.push_back({"close-room-now", [has] { return has("guest-last"); }, [ending, named, press] {
             const bool early = named(QStringLiteral("最后改名 D"));
-            ending->insert("close_room", QJsonObject{{"written_while_asking", early}, {"asked", press([](const QMessageBox& box, QAbstractButton* button) { return box.standardButton(button) == QMessageBox::Close; })}});
+            ending->insert("close_room", QJsonObject{{"written_while_asking", early}, {"asked", press([](const QMessageBox& box, QAbstractButton* button) { return box.buttonRole(button) == QMessageBox::DestructiveRole; })}});
         }, 60000, 300});
         steps.push_back({"left", [session] { return !session->Active(); }, [shot, ending, named, put] {
             ending->insert("written_after_closing", named(QStringLiteral("最后改名 D")));
@@ -558,7 +606,14 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         if (!step.ready()) {
             probe->settling = false;
             if (probe->step.elapsed() < step.timeoutMs) return;
-            probe->record.append(QJsonObject{{"step", step.name}, {"timed_out", true}, {"phase", static_cast<int>(session->CurrentPhase())}});
+            // 开着的窗口不在主窗口的截图里：记下是哪个，别人的修改可能正是在等它。
+            const auto open = [](const QWidget* widget) {
+                if (!widget) return QString{};
+                const auto* box = qobject_cast<const QMessageBox*>(widget);
+                return QStringLiteral("%1 %2 %3").arg(QLatin1String(widget->metaObject()->className()), widget->windowTitle(), box ? box->text() : QString{});
+            };
+            probe->record.append(QJsonObject{{"step", step.name}, {"timed_out", true}, {"phase", static_cast<int>(session->CurrentPhase())}, {"waiting_for", session->WaitingFor()},
+                {"modal", open(QApplication::activeModalWidget())}, {"popup", open(QApplication::activePopupWidget())}});
             end(false);
             return;
         }
