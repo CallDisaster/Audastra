@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <exception>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -30,7 +31,9 @@ constexpr Time kScanEvery = 5'000'000, kInfoEvery = 500'000;
 constexpr int kBufferBytes = 4 * 1024 * 1024; // 电脑一时忙不过来，先由系统存着
 constexpr int kReadAtOnce = 256;              // 一次最多收这么多包，中间要让出来发
 constexpr Time kShortestWait = 500;           // 不为一个包醒一次，攒半毫秒的一起发
-constexpr DWORD kUsualHops = 128;             // 系统平时让包最多经过的路由器数
+constexpr int kErrorsAtOnce = 8;              // 一个套接字一次读出这么多错误就先放过它
+constexpr DWORD kPauseMs = 200;               // 出了意外以后停一下再来，免得一直出意外时空转
+constexpr Peer kPeersPerStart = 1'000'000'000;
 constexpr std::size_t kLongestBacklog = 64u * 1024 * 1024; // 上层来不及取走这么多时先不收，对方自然会慢下来
 
 Time Now() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -110,11 +113,11 @@ std::vector<PacketHub::Socket> LocalAddresses() {
 } // namespace
 
 struct PacketPort::State {
-    struct Socket { SOCKET handle = INVALID_SOCKET; PacketHub::Socket about; };
+    struct Socket { SOCKET handle = INVALID_SOCKET; PacketHub::Socket about; DWORD hops = 0; }; // hops：系统平时让包最多经过几台路由器
 
     Winsock winsock;
     Setup setup;
-    PacketHub hub;
+    std::unique_ptr<PacketHub> hub;
     Handle command{CreateEventW(nullptr, FALSE, FALSE, nullptr)}, readable{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
     Handle timer{CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)};
     std::vector<Socket> sockets; // 以下只在网络线程里用
@@ -122,6 +125,7 @@ struct PacketPort::State {
     Time scanAt = 0, infoAt = 0;
     std::optional<NetAddress> relay;
     bool relayed = true;
+    Peer dialed = 0;
 
     mutable std::mutex mutex; // 以下两边都用
     std::vector<std::function<void(PacketHub&, Time)>> commands;
@@ -136,10 +140,10 @@ struct PacketPort::State {
     struct Mailbox { std::mutex mutex; State* owner = nullptr; };
     std::shared_ptr<Mailbox> mailbox = std::make_shared<Mailbox>();
 
-    explicit State(Setup given) : setup(std::move(given)), hub(setup.hub) {
+    explicit State(Setup given) : setup(std::move(given)), hub(std::make_unique<PacketHub>(setup.hub)) {
         if (!timer.value) timer.value = CreateWaitableTimerW(nullptr, FALSE, nullptr);
         if (setup.relay.empty()) return;
-        if (relay = NetAddress::Parse(setup.relay, setup.relayPort); relay) { hub.SetRelay(relay, Now()); return; }
+        if (relay = NetAddress::Parse(setup.relay, setup.relayPort); relay) { hub->SetRelay(relay, Now()); return; }
         mailbox->owner = this;
         std::thread(&State::Resolve, mailbox, setup.relay, setup.relayPort).detach();
     }
@@ -156,7 +160,7 @@ struct PacketPort::State {
         SetEvent(command.value);
     }
     // 查域名可能要好几秒，单开一个线程。代理软件会给域名编一个假地址，那种连不上，不用。
-    static void Resolve(std::shared_ptr<Mailbox> box, std::string name, std::uint16_t port) {
+    static void Resolve(std::shared_ptr<Mailbox> box, std::string name, std::uint16_t port) try {
         const Winsock network;
         addrinfo hint{}, *list = nullptr;
         hint.ai_family = AF_UNSPEC;
@@ -169,7 +173,7 @@ struct PacketPort::State {
         }
         const std::lock_guard lock(box->mutex);
         if (best && box->owner) box->owner->Do([best, owner = box->owner](PacketHub& hub, Time now) { owner->relay = best; if (owner->relayed) hub.SetRelay(best, now); });
-    }
+    } catch (...) {} // 查不出来，和没有这个名字一样
 
     // ---- 网络线程 ----
     void Scan(Time now) {
@@ -189,13 +193,18 @@ struct PacketPort::State {
             const auto handle = Open(about);
             if (handle == INVALID_SOCKET) continue;
             about.id = nextSocket++;
-            sockets.push_back({handle, about});
+            sockets.push_back({handle, about, HopsOf(handle)});
             changed = true;
         }
         if (!changed) return;
         std::vector<PacketHub::Socket> list;
         for (const auto& one : sockets) list.push_back(one.about);
-        hub.SetSockets(std::move(list), now);
+        hub->SetSockets(std::move(list), now);
+    }
+    [[nodiscard]] static DWORD HopsOf(SOCKET handle) {
+        DWORD hops = 0;
+        int size = sizeof hops;
+        return getsockopt(handle, IPPROTO_IP, IP_TTL, reinterpret_cast<char*>(&hops), &size) == 0 && hops > 0 && hops < 256 ? hops : 128;
     }
     [[nodiscard]] SOCKET Open(PacketHub::Socket& about) const {
         const auto handle = socket(about.address.IsV4() ? AF_INET : AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
@@ -224,14 +233,18 @@ struct PacketPort::State {
         bool more = false;
         char bytes[2048];
         for (const auto& one : sockets) {
-            for (int i = 0;; ++i) {
+            for (int i = 0, errors = 0;; ++i) {
                 if (i == kReadAtOnce) { more = true; break; }
                 sockaddr_storage from{};
                 int length = sizeof from;
                 const auto size = recvfrom(one.handle, bytes, sizeof bytes, 0, reinterpret_cast<sockaddr*>(&from), &length);
-                if (size < 0 && WSAGetLastError() == WSAEWOULDBLOCK) break;
+                if (size < 0) {
+                    const auto error = WSAGetLastError();
+                    if (error == WSAEWOULDBLOCK || (error != WSAEMSGSIZE && ++errors == kErrorsAtOnce)) break; // 太长的包已经取走了，不算出错
+                    continue;
+                }
                 const auto address = size > 0 ? FromSystem(reinterpret_cast<const sockaddr*>(&from)) : std::nullopt;
-                if (address && !cutForTest && !cut) hub.Receive(one.about.id, *address, {bytes, static_cast<std::size_t>(size)}, Now());
+                if (address && !cutForTest && !cut) hub->Receive(one.about.id, *address, {bytes, static_cast<std::size_t>(size)}, Now());
             }
         }
         return more;
@@ -245,10 +258,10 @@ struct PacketPort::State {
         const bool brief = out.hops > 0 && out.to.IsV4();
         if (brief) reach(static_cast<DWORD>(out.hops));
         (void)sendto(one->handle, out.bytes.data(), static_cast<int>(out.bytes.size()), 0, reinterpret_cast<const sockaddr*>(&to), size); // 发不出去就当丢了，会再补
-        if (brief) reach(kUsualHops);
+        if (brief) reach(one->hops);
     }
     void Report(Time now) {
-        auto fresh = hub.TakeEvents();
+        auto fresh = hub->TakeEvents();
         const bool info = now >= infoAt || std::ranges::any_of(fresh, [](const auto& event) { return event.kind != PacketHub::Event::Kind::Message; });
         if (fresh.empty() && !info) return;
         bool wake = false, changed = false;
@@ -256,46 +269,81 @@ struct PacketPort::State {
             const std::lock_guard lock(mutex);
             for (auto& event : fresh) {
                 if (event.kind == PacketHub::Event::Kind::Gone) infos.erase(event.peer);
-                else if (event.kind == PacketHub::Event::Kind::Opened) if (const auto about = hub.GetInfo(event.peer)) infos.insert_or_assign(event.peer, *about);
+                else if (event.kind == PacketHub::Event::Kind::Opened) if (const auto about = hub->GetInfo(event.peer)) infos.insert_or_assign(event.peer, *about);
                 backlog += event.message.size();
                 events.push_back(std::move(event));
             }
             if (info) {
                 infoAt = now + kInfoEvery;
-                for (auto& [peer, about] : infos) if (const auto latest = hub.GetInfo(peer)) about = *latest;
-                const auto latest = hub.GetServer();
+                for (auto& [peer, about] : infos) if (const auto latest = hub->GetInfo(peer)) about = *latest;
+                const auto latest = hub->GetServer();
                 changed = std::exchange(server, latest) != latest;
             }
             if (!events.empty() || changed) wake = !std::exchange(told, true);
         }
         if (wake && setup.wake) setup.wake();
     }
+    void NewSockets(Time now) {
+        for (const auto& one : sockets) closesocket(one.handle);
+        sockets.clear();
+        Scan(now);
+    }
+    void Step() {
+        auto now = Now();
+        if (now >= scanAt) Scan(now);
+        std::vector<std::function<void(PacketHub&, Time)>> todo;
+        bool full = false;
+        { const std::lock_guard lock(mutex); todo.swap(commands); full = backlog > kLongestBacklog; }
+        std::exception_ptr failed;
+        for (const auto& one : todo) try { one(*hub, now); } catch (...) { failed = std::current_exception(); } // 后面的照样做：Dial 在等回话
+        if (failed) std::rethrow_exception(failed);
+        const bool more = !full && Read();
+        now = Now();
+        if (hub->WantsNewPorts(now)) NewSockets(now);
+        while (const auto out = hub->Next(now)) Write(*out);
+        Report(now);
+        if (more) return;
+        const auto next = (std::min)({hub->NextTime(now), scanAt, infoAt});
+        if (next <= now) return;
+        LARGE_INTEGER due{};
+        due.QuadPart = -(std::max)(next - now, kShortestWait) * 10; // 单位是 100 纳秒，负数表示从现在起
+        SetWaitableTimer(timer.value, &due, 0, nullptr, nullptr, FALSE);
+        const HANDLE all[] = {command.value, readable.value, timer.value};
+        WaitForMultipleObjects(3, all, FALSE, INFINITE);
+    }
+    void Restart(const char* why) {
+        setup.hub.firstPeer += kPeersPerStart; // 上层手里还有以前的编号
+        hub = std::make_unique<PacketHub>(setup.hub);
+        if (relayed) hub->SetRelay(relay, Now());
+        {
+            const std::lock_guard lock(mutex);
+            if (dialed) infos.try_emplace(dialed);
+            for (const auto& [peer, about] : infos) events.push_back({PacketHub::Event::Kind::Gone, peer, {}});
+            infos.clear();
+            server = {};
+            told = true;
+        }
+        dialed = 0;
+        NewSockets(Now());
+        if (setup.trouble) setup.trouble(why);
+        if (setup.wake) setup.wake();
+    }
+    // 这个线程里出了意外（多半是内存不够），编辑器不能跟着没：当作全都断开，从头再来，作者还能存盘。
     void Run() {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL); // 发得匀不匀，就看醒得准不准
+        bool broken = false;
+        char why[160]{};
         while (!stop) {
-            auto now = Now();
-            if (now >= scanAt) Scan(now);
-            std::vector<std::function<void(PacketHub&, Time)>> todo;
-            bool full = false;
-            { const std::lock_guard lock(mutex); todo.swap(commands); full = backlog > kLongestBacklog; }
-            for (const auto& one : todo) one(hub, now);
-            const bool more = !full && Read();
-            now = Now();
-            if (hub.WantsNewPorts(now)) {
-                for (const auto& one : sockets) closesocket(one.handle);
-                sockets.clear();
-                Scan(now);
-            }
-            while (const auto out = hub.Next(now)) Write(*out);
-            Report(now);
-            if (more) continue;
-            const auto next = (std::min)({hub.NextTime(now), scanAt, infoAt});
-            if (next <= now) continue;
-            LARGE_INTEGER due{};
-            due.QuadPart = -(std::max)(next - now, kShortestWait) * 10; // 单位是 100 纳秒，负数表示从现在起
-            SetWaitableTimer(timer.value, &due, 0, nullptr, nullptr, FALSE);
-            const HANDLE all[] = {command.value, readable.value, timer.value};
-            WaitForMultipleObjects(3, all, FALSE, INFINITE);
+            try {
+                if (broken) Restart(why);
+                broken = false;
+                Step();
+                continue;
+            } catch (const std::exception& error) {
+                strncpy_s(why, error.what(), _TRUNCATE);
+            } catch (...) {}
+            broken = true;
+            Sleep(kPauseMs);
         }
     }
 };
@@ -310,11 +358,14 @@ PacketHub::Peer PacketPort::Dial(std::vector<NetAddress> places) {
     std::mutex mutex;
     std::condition_variable done;
     std::optional<Peer> peer;
-    state_->Do([&](PacketHub& hub, Time now) {
-        const auto given = hub.Dial(std::move(places), now);
-        const std::lock_guard lock(mutex);
-        peer = given;
-        done.notify_one();
+    state_->Do([&, state = state_.get()](PacketHub& hub, Time now) {
+        const auto tell = [&](Peer given) {
+            const std::lock_guard lock(mutex);
+            peer = given;
+            done.notify_one();
+        };
+        try { state->dialed = hub.Dial(std::move(places), now); } catch (...) { tell(0); throw; }
+        tell(state->dialed);
     });
     std::unique_lock lock(mutex);
     done.wait(lock, [&] { return peer.has_value(); });
@@ -327,7 +378,7 @@ void PacketPort::Limit(Peer peer, std::size_t bytes) { state_->Do([=](PacketHub&
 void PacketPort::WhenDrained(Peer peer, std::size_t bytes) { state_->Do([=](PacketHub& hub, Time) { hub.WhenDrained(peer, bytes); }); }
 void PacketPort::Close(Peer peer) { state_->Do([=](PacketHub& hub, Time now) { hub.Close(peer, now); }); }
 void PacketPort::Drop(Peer peer) { state_->Do([=](PacketHub& hub, Time) { hub.Drop(peer); }); }
-void PacketPort::SetRank(std::uint64_t rank) { state_->Do([=](PacketHub& hub, Time now) { hub.SetRank(rank, now); }); }
+void PacketPort::SetRank(std::uint64_t rank) { state_->Do([state = state_.get(), rank](PacketHub& hub, Time now) { state->setup.hub.rank = rank; hub.SetRank(rank, now); }); }
 void PacketPort::UseRelay(bool use) {
     state_->Do([state = state_.get(), use](PacketHub& hub, Time now) { state->relayed = use; hub.SetRelay(use ? state->relay : std::nullopt, now); });
 }

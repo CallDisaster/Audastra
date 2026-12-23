@@ -26,13 +26,21 @@ struct Side {
     bool ready = false;
     std::unique_ptr<PacketPort> port;
     std::vector<PacketHub::Event> events;
+    bool fail = false; // 下次叫醒时出一次意外
+    std::string trouble;
 
     Side(SecureChannel::Role role, std::uint16_t number) {
         PacketPort::Setup setup;
         setup.hub = {role, RoomId{1, 2}, RoomSecret{3, 4}, {}};
         setup.port = number;
         setup.only = {NetAddress::V4(127, 0, 0, 1, 0)};
-        setup.wake = [this] { const std::lock_guard lock(mutex); ready = true; changed.notify_all(); };
+        setup.wake = [this] {
+            const std::lock_guard lock(mutex);
+            if (std::exchange(fail, false)) throw std::runtime_error("made up");
+            ready = true;
+            changed.notify_all();
+        };
+        setup.trouble = [this](const char* why) { const std::lock_guard lock(mutex); trouble += why; };
         port = std::make_unique<PacketPort>(std::move(setup));
     }
     // 收到新的事为止，最多等 limit。
@@ -132,6 +140,37 @@ void TestStopping() {
 }
 
 // 域名查不到、查得慢，都不能挡住停止。
+// 网络线程里出了意外：线程还在，编辑器照常；连接断开，再连就好。
+void TestAccident() {
+    const auto number = NewPort();
+    Side host(SecureChannel::Role::Host, number), guest(SecureChannel::Role::Guest, 0);
+    const auto connect = [&](const std::string& what) {
+        host.events.clear();
+        guest.events.clear();
+        const auto peer = guest.port->Dial({NetAddress::V4(127, 0, 0, 1, number)});
+        guest.Until([&] { return guest.Opened() == peer; }, "accident: not connected " + what);
+        guest.port->Send(peer, Lane::Talk, PackedMessage::Of("hello"));
+        host.Until([&] { return host.Opened() && host.Count(Kind::Message) == 1; }, "accident: not heard " + what);
+        return peer;
+    };
+    const auto first = connect("at first");
+    const auto fail = [](Side& side) { const std::lock_guard lock(side.mutex); side.fail = true; };
+    fail(guest);
+    host.port->Send(host.Opened(), Lane::Talk, PackedMessage::Of("wake up"));
+    guest.Until([&] { return guest.Count(Kind::Gone) == 1; }, "accident: the guest is not told");
+    const auto second = connect("after the guest's accident");
+    Require(second != first, "accident: a number is used twice");
+    const auto before = host.Opened();
+    fail(host);
+    guest.port->Send(second, Lane::Talk, PackedMessage::Of("wake up"));
+    host.Until([&] { return host.Count(Kind::Gone) > 0; }, "accident: the host is not told");
+    guest.Until([&] { return guest.Count(Kind::Gone) == 1; }, "accident: the guest does not notice");
+    (void)connect("after the host's accident");
+    Require(host.Opened() != before, "accident: the host uses a number twice");
+    Require(host.trouble == "made up" && guest.trouble == "made up", "accident: nobody says what it was");
+    std::cout << "accidents ok\n";
+}
+
 void TestName() {
     PacketPort::Setup setup;
     setup.hub = {SecureChannel::Role::Host, RoomId{1}, RoomSecret{2}, {}};
@@ -147,6 +186,7 @@ int main() {
     try {
         TestTraffic();
         TestStopping();
+        TestAccident();
         TestName();
         std::cout << "packet port ok\n";
         return 0;

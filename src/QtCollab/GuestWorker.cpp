@@ -58,6 +58,7 @@ void GuestWorker::Start() {
     packets.hub = {SecureChannel::Role::Guest, invite_.room, invite_.secret, {}};
     if (const auto relay = ParseRelayAddress(Text(invite_.relay))) { packets.relay = relay->host.toStdString(); packets.relayPort = relay->port; }
     packets.wake = [this] { QMetaObject::invokeMethod(this, &GuestWorker::TakePackets, Qt::QueuedConnection); };
+    packets.trouble = LogNetworkTrouble;
     port_ = std::make_unique<PacketPort>(std::move(packets));
     port_->UseRelay(relayed_);
     port_->CutForTest(cut_);

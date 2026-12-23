@@ -1,13 +1,29 @@
 """中转服务器的自测：python -m unittest tools/relay/test_audastra_relay.py"""
 import asyncio
+import contextlib
 import os
+import socket
+import subprocess
 import sys
+import time
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import audastra_relay as relay  # noqa: E402
 
 ROOM, OTHER, OWNER = b"r" * 16, b"x" * 16, b"o" * 16
+
+
+@contextlib.contextmanager
+def stopped_clock():
+    """服务器的钟停住：只放行已经攒下的，和这台电脑忙不忙没有关系。"""
+    real, now = relay.time, relay.time.monotonic()
+    relay.time = types.SimpleNamespace(monotonic=lambda: now)
+    try:
+        yield
+    finally:
+        relay.time = real
 
 
 class RelayTests(unittest.IsolatedAsyncioTestCase):
@@ -158,6 +174,7 @@ class Speaker(asyncio.DatagramProtocol):
 
     def connection_made(self, transport):
         self.transport = transport
+        transport.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
 
     def datagram_received(self, data, address):
         self.heard.put_nowait(data)
@@ -170,6 +187,13 @@ class Speaker(asyncio.DatagramProtocol):
             return await asyncio.wait_for(self.heard.get(), seconds)
         except asyncio.TimeoutError:
             return None
+
+    async def count(self):
+        """把陆续到的都收下，数一数。"""
+        got = 0
+        while await self.hear(0.5):
+            got += 1
+        return got
 
 
 class PacketTests(unittest.IsolatedAsyncioTestCase):
@@ -319,14 +343,11 @@ class PacketTests(unittest.IsolatedAsyncioTestCase):
         host, guest, token = await self.host(), await self.speaker(), b"t" * 16
         guest.say(b"\xb2" + ROOM + token + b"hello")
         self.assertIsNotNone(await host.hear())
-        for _ in range(200):
-            guest.say(b"\xb4" + token + b"x" * 1000)
-            await asyncio.sleep(0)
-        got = 0
-        while await host.hear(0.2):
-            got += 1
-        self.assertGreater(got, 90)  # 攒下的 100 KB 放行，其余丢掉
-        self.assertLess(got, 125)
+        with stopped_clock():
+            for _ in range(200):
+                guest.say(b"\xb4" + token + b"x" * 1000)
+                await asyncio.sleep(0)
+            self.assertIn(await host.count(), range(95, 101))  # 攒下的 100 KB 放行，其余丢掉
 
     async def test_an_address_gets_only_so_many_rooms(self):
         self.relay.limits, self.relay.rooms_per_address = (50, 2, 48), 3
@@ -389,13 +410,21 @@ class IntroductionTests(PacketTests):
 
     async def test_knocking_has_a_limit(self):
         host, guest, token = await self.host(), await self.speaker(), b"t" * 16
-        for _ in range(60):
-            guest.say(b"\xb2" + ROOM + token + self.KNOCK)
-            await asyncio.sleep(0)
-        got = 0
-        while await host.hear(0.1):
-            got += 1
-        self.assertIn(got, range(14, 21))
+        with stopped_clock():
+            for _ in range(60):
+                guest.say(b"\xb2" + ROOM + token + self.KNOCK)
+                await asyncio.sleep(0)
+            self.assertEqual(await host.count(), 16)
+
+    async def test_new_names_do_not_help(self):
+        self.relay.room_rate = relay.read_options(["--handshake-only"]).room_kbps * 1024
+        with stopped_clock():
+            host, guest = await self.host(), await self.speaker()
+            for number in range(1000):
+                guest.say(b"\xb2" + ROOM + number.to_bytes(16, "little") + self.KNOCK)
+                if number % 20 == 0:
+                    await asyncio.sleep(0.001)
+            self.assertIn(await host.count(), range(380, 395))  # 两秒的量 128 KB
 
     async def test_no_such_room(self):
         guest = await self.speaker()
@@ -410,6 +439,75 @@ class IntroductionTests(PacketTests):
         self.assertIsNone(await old.hear(0.1))
         old.say(b"\xb4" + token + self.REPLY)
         self.assertIsNone(await guest.hear(0.1))
+
+
+class ProgramTests(unittest.TestCase):
+    """真的把程序开起来：用的是它自己选的事件循环。"""
+
+    def start(self, *options):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as free:
+            free.bind(("127.0.0.1", 0))
+            self.address = free.getsockname()
+        program = subprocess.Popen([sys.executable, "-B", relay.__file__, "--host", "127.0.0.1", "--port", str(self.address[1]), *options],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(program.wait)
+        self.addCleanup(program.kill)
+
+    def register(self, room, seconds=1.0):
+        """登记一个房间，返回套接字和结果；没有回音时结果为 None。"""
+        one = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(one.close)
+        one.settimeout(0.2)
+        cookie, end = b"\0" * 8, time.monotonic() + seconds
+        while time.monotonic() < end:
+            one.sendto(b"\xb0" + room + OWNER + (1).to_bytes(8, "little") + cookie, self.address)
+            try:
+                answer = one.recvfrom(2000)[0]
+            except OSError:  # 还没开始听，或者没有回音
+                time.sleep(0.05)
+                continue
+            if answer[1]:
+                return one, answer[1]
+            cookie = answer[2:10]
+        return one, None
+
+    def knock_at_a_closed_door(self):
+        for number in range(20):
+            host, result = self.register(bytes([number]) * 16, 60.0 if number == 0 else 3.0)  # 第一个要等程序开起来
+            self.assertIn(result, (1, 4), number)  # 前面那些房主都关了，新的照样登记得上
+            host.close()
+            guest = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.addCleanup(guest.close)
+            for _ in range(3):
+                guest.sendto(b"\xb2" + bytes([number]) * 16 + b"t" * 16 + b"\xa1" + b"k" * 296, self.address)
+            time.sleep(0.02)
+
+    def test_a_host_who_is_gone_does_not_stop_the_introductions(self):
+        self.start("--handshake-only")
+        self.knock_at_a_closed_door()
+
+    def test_nor_the_relay_and_many_connections_do_not_either(self):
+        self.start("--per-address", "5000")
+        self.knock_at_a_closed_door()
+        crowd = []
+        for _ in range(700):
+            one = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.addCleanup(one.close)
+            one.settimeout(5)
+            try:
+                one.connect(self.address)
+            except OSError:
+                pass  # 来得太快，没排上
+            crowd.append(one)
+        self.assertIn(self.register(b"z" * 16, 5.0)[1], (1, 4))
+
+    def test_the_usual_limits(self):
+        def usual(*options):
+            given = relay.read_options(list(options))
+            return given.rooms, given.room_kbps, given.total_kbps
+        self.assertEqual(usual("--handshake-only"), (5000, 64, 512))
+        self.assertEqual(usual("--handshake-only", "--room-kbps", "0", "--total-kbps", "9", "--rooms", "7"), (7, 0, 9))
+        self.assertEqual(usual(), (200, 0, 0))
 
 
 if __name__ == "__main__":

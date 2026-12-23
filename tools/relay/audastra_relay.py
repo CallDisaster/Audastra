@@ -7,7 +7,7 @@
   握手加中转  python3 audastra_relay.py --room-kbps 512 --total-kbps 4096
               直连不了的，内容也由它转发。要占带宽，UDP 和 TCP 都用。
 
-端口默认是 47900。放到公网上时用普通账号运行。只用 Python 3.8 以上的标准库。
+端口默认是 47900。放到公网上时用普通账号运行。只用 Python 自带的库，试过的最低版本：Linux 3.10，Windows 3.11.4。
 内容从头到尾由编辑器自己加密，这里看不到。看得到的是房间号的摘要、两边的网络地址和流量大小，只在内存里用来
 带话和限制数量，不写磁盘也不写进日志。
 
@@ -39,6 +39,7 @@ import logging
 import secrets
 import socket
 import struct
+import sys
 import time
 
 HELLO = 46
@@ -51,6 +52,8 @@ LARGEST_PACKET, LARGEST_KNOCK = 1500, 512
 HELLO_AT, ANSWER, GREETING = 0xA1, 0xA2, 297  # 编辑器的招呼和回答：第一个字节，一共多长
 KNOCKS_PER_SECOND, ANSWERS_PER_KNOCK = 8, 4
 HERE_SECONDS, SETTLED_SECONDS = 45, 2  # 房主多久没登记就当作走了；他换一块网卡说话，多久以后才跟着换
+WINDOWS = sys.platform == "win32"
+MOST_CONNECTIONS = 400 if WINDOWS else 0  # TCP 连接一共多少条，0 为不限；见 run：Windows 上一次最多看 512 个套接字
 log = logging.getLogger("audastra-relay")
 
 
@@ -134,7 +137,7 @@ class Relay:
         address = (writer.get_extra_info("peername") or ("?",))[0]
         self.addresses[address] += 1
         try:
-            if self.addresses[address] > self.limits[2]:
+            if self.addresses[address] > self.limits[2] or 0 < MOST_CONNECTIONS < sum(self.addresses.values()):
                 await self._say(writer, FULL)
                 return
             hello = await asyncio.wait_for(reader.readexactly(len(MAGIC)), HELLO_SECONDS)
@@ -428,7 +431,7 @@ async def open_packets(relay, host, port):
     return opened
 
 
-async def main():
+def read_options(arguments=None):
     parser = argparse.ArgumentParser(description="Audastra 联机服务器")
     parser.add_argument("--handshake-only", action="store_true", help="只帮两边找到对方，不转发内容；只用 UDP")
     parser.add_argument("--host", default=None, help="监听的地址，默认全部")
@@ -437,29 +440,57 @@ async def main():
     parser.add_argument("--rooms-per-address", type=int, default=32, help="一个地址最多登记多少个房间")
     parser.add_argument("--guests", type=int, default=32, help="一个房间最多带多少人")
     parser.add_argument("--per-address", type=int, default=48, help="一个地址最多多少条 TCP 连接")
-    parser.add_argument("--room-kbps", type=int, default=0, help="一个房间每秒最多多少 KB，0 为不限")
-    parser.add_argument("--total-kbps", type=int, default=0, help="全部加起来每秒最多多少 KB，0 为不限")
-    options = parser.parse_args()
+    parser.add_argument("--room-kbps", type=int, default=None, help="一个房间每秒最多多少 KB，0 为不限；默认不限，只握手时 64")
+    parser.add_argument("--total-kbps", type=int, default=None, help="全部加起来每秒最多多少 KB，0 为不限；默认不限，只握手时 512")
+    options = parser.parse_args(arguments)
+    # 知道房间号的人可以一直换编号来敲门，每个房间总共能带多少话也要有个数。
+    usual = (5000, 64, 512) if options.handshake_only else (200, 0, 0)
+    options.rooms = options.rooms or usual[0]
+    options.room_kbps = usual[1] if options.room_kbps is None else options.room_kbps
+    options.total_kbps = usual[2] if options.total_kbps is None else options.total_kbps
+    return options
+
+
+async def main(options):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     carries = not options.handshake_only
-    relay = Relay(options.rooms or (200 if carries else 5000), options.guests, options.per_address, options.room_kbps * 1024, options.total_kbps * 1024,
+    relay = Relay(options.rooms, options.guests, options.per_address, options.room_kbps * 1024, options.total_kbps * 1024,
                   carries, options.rooms_per_address)
-    server = await asyncio.start_server(relay.serve, options.host, options.port, limit=CHUNK * 2) if carries else None
+    server = await asyncio.start_server(relay.serve, options.host, options.port, limit=CHUNK * 2, backlog=16 if WINDOWS else 100) if carries else None
     packets = await open_packets(relay, options.host, options.port)
     if not packets and not server:
         raise SystemExit("no address to listen on")
     log.info("%s on %d, UDP %s", "handshake and relay" if carries else "handshake only", options.port, "on" if packets else "off")
     said = None
     while True:  # 每小时记一次数量，没有变化就不记
-        await asyncio.sleep(3600)
+        for _ in range(3600):
+            await asyncio.sleep(1)  # Windows 上要醒来才听得见 Ctrl+C
         now = (len(relay.rooms), relay.knocks, relay.bytes)
         if now != said:
             log.info("rooms %d, handshakes so far %d, bytes so far %d", *now)
         said = now
 
 
+def run(arguments=None):
+    options = read_options(arguments)
+    if not WINDOWS:
+        asyncio.run(main(options))
+        return
+    # Windows 默认的那种事件循环在有的版本（例如 3.11.4）里，只要有一个房主的端口没人听了，就再也收不到 UDP。
+    loop = asyncio.SelectorEventLoop()
+    try:
+        loop.run_until_complete(main(options))
+    finally:
+        tasks = asyncio.all_tasks(loop)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
+        loop.close()
+
+
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        run()
     except KeyboardInterrupt:
         pass

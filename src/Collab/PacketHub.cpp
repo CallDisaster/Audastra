@@ -172,7 +172,7 @@ struct PacketHub::State {
     std::vector<Socket> sockets;
     std::optional<NetAddress> relay;
     std::map<Peer, Link> links;
-    Peer next = 1, turn = 0;
+    Peer next, turn = 0;
     std::deque<Datagram> ready;
     std::vector<Event> events;
     Server server;
@@ -186,7 +186,7 @@ struct PacketHub::State {
     // 房主
     std::map<std::uint32_t, Registration> registrations;
 
-    explicit State(const Setup& given) : setup(given), tag(RelayTag(given.room)) {
+    explicit State(const Setup& given) : setup(given), tag(RelayTag(given.room)), next(given.firstPeer) {
         for (auto* key : {&helloKey, &answerKey}) {
             std::string text(kPurpose);
             text += key == &helloKey ? "hello" : "answer";
@@ -401,6 +401,7 @@ struct PacketHub::State {
                 auto& one = found->second;
                 const auto receipt = GetNumber(bytes.substr(2));
                 const auto result = static_cast<Registered>(bytes[1]);
+                if (result != Registered::WrongReceipt && receipt != one.receipt) return; // 不是答我们的：别人冒充服务器，或者是很久以前的
                 if (result == Registered::Yes || result == Registered::YesOnlyIntroduces) {
                     one.seen = GetPlace(bytes.substr(10), 0xFF);
                     one.seenAt = now;
@@ -420,8 +421,12 @@ struct PacketHub::State {
             if ((kind != kVisitor && kind != kCarry && kind != kReply) || bytes.size() <= head) return;
             route.token = Take<16>(bytes.substr(1));
             if (kind == kVisitor) seen = GetPlace(bytes.substr(17), 0xFF);
-            if (kind == kReply) server.onlyIntroduces = true;
             carried = kind != kReply;
+            if (!Hosting()) {
+                const auto token = tokens.find(socket);
+                if (token == tokens.end() || token->second != *route.token) return; // 编号只有我们、房主和服务器知道
+                server.onlyIntroduces = !carried;
+            }
             bytes.remove_prefix(head);
             kind = static_cast<std::uint8_t>(bytes[0]);
         }
@@ -524,7 +529,7 @@ struct PacketHub::State {
         for (const auto& [peer, link] : links) {
             by(link.closeAt);
             if (Hosting() && !link.open) by(link.since + kStranger);
-            for (const auto& door : link.doors) if (door.nextAt < link.knockUntil) by(door.nextAt);
+            if (now < link.knockUntil) for (const auto& door : link.doors) if (door.nextAt < link.knockUntil) by(door.nextAt); // 过了时候 Tick 就不再管它们
             if (!link.link) continue;
             by(link.link->NextTime(now));
             if (!link.gone) by(link.link->Heard() + kSilence);

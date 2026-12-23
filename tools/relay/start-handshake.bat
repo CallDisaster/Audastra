@@ -7,5 +7,5 @@ set "PYTHON=py -3"
 if exist "python\python.exe" set "PYTHON=python\python.exe"
 %PYTHON% audastra_relay.py --handshake-only
 echo.
-echo 服务器停了。上面说找不到 py 的话，请先安装 Python 3.8 以上。按任意键关闭窗口。
+echo 服务器停了。上面说找不到 py 的话，请先安装 Python 3.11 以上。按任意键关闭窗口。
 pause >nul

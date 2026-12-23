@@ -1,5 +1,5 @@
 # 把联机服务器打成单独的压缩包。
-#   Audastra-room-server-<版本>.zip              Linux 和 Windows 通用，要自己有 Python 3.8 以上
+#   Audastra-room-server-<版本>.zip              Linux 和 Windows 通用，要自己有 Python（试过的最低版本：Linux 3.10，Windows 3.11.4）
 #   Audastra-room-server-<版本>-windows-x64.zip  给了 -WindowsPython 才有：里面带着 Python，双击就能用
 # WindowsPython 是解开的官方“embeddable package”目录。只生成文件，不下载、不上传。
 [CmdletBinding()]

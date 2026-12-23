@@ -58,6 +58,7 @@ public:
         RoomSecret secret{};
         Token owner{}; // 房主在中转服务器登记房间用的随机数，和 TCP 那边用同一个
         std::uint64_t rank = 0; // 第几个接手的，服务器认大的
+        Peer firstPeer = 1;     // 连接从几号编起
     };
     struct Event {
         // Opened：对方确实知道口令。Lost：来宾用着的路没了回音，正在重新找。Moved：换了一条路，或者原来那条又通了。

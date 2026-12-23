@@ -1,5 +1,7 @@
 #include "RoomTransport.h"
 
+#include "War3MapCore/Feedback/RunLog.h"
+
 #include <QDateTime>
 #include <QNetworkInterface>
 #include <QNetworkProxy>
@@ -20,6 +22,8 @@ QByteArray Bytes(std::string_view text) { return {text.data(), static_cast<qsize
 std::string_view View(const QByteArray& bytes) { return {bytes.constData(), static_cast<std::size_t>(bytes.size())}; }
 QString Text(std::string_view text) { return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())); }
 } // namespace
+
+void LogNetworkTrouble(const char* why) { RunLog::Error("联机", std::string("网络线程出了意外，连接全部断开重来：") + why); }
 
 HostWorker::HostWorker(Setup setup) : setup_(std::move(setup)) {}
 HostWorker::~HostWorker() { life_->End(); }
@@ -54,6 +58,7 @@ void HostWorker::Start() {
     packets.port = listener_->serverPort();
     if (setup_.relay) { packets.relay = setup_.relay->host.toStdString(); packets.relayPort = setup_.relay->port; }
     packets.wake = [this] { QMetaObject::invokeMethod(this, &HostWorker::TakePackets, Qt::QueuedConnection); };
+    packets.trouble = LogNetworkTrouble;
     port_ = std::make_unique<PacketPort>(std::move(packets));
     if (!setup_.relay) return;
     door_ = new RelayDoor(*setup_.relay, setup_.room, host_->Owner(), rank_, this);

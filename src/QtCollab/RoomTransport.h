@@ -198,5 +198,6 @@ private:
 
 // 邀请码里写哪些地址：本机所有在用的网卡（局域网、虚拟局域网）和公网 IPv6。
 [[nodiscard]] QStringList LocalRoomAddresses();
+void LogNetworkTrouble(const char* why); // 见 PacketPort::Setup::trouble，写进运行日志
 
 } // namespace War3Map::QtCollab

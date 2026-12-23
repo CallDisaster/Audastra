@@ -90,6 +90,7 @@ struct World {
     std::function<bool(const NetAddress&, const NetAddress&)> blocked; // 路上不通
     std::function<Time(const NetAddress&, const NetAddress&)> lag;     // 这条路格外慢多少
     std::uint64_t sent = 0;
+    Time late = 0; // 网络线程睡醒得晚，最多晚这么久
 
     Router& NewRouter(Router::Ports ports, Router::Doors doors) {
         auto& one = *routers.emplace_back(std::make_unique<Router>());
@@ -220,7 +221,7 @@ struct World {
             for (const auto& computer : computers) next = (std::min)(next, computer->hub->NextTime(now));
             stuck = next <= now ? stuck + 1 : 0;
             Require(stuck < 2000, "the clock does not move");
-            now = (std::max)(now, next);
+            now = (std::max)(now, next) + (late ? static_cast<Time>(random() % static_cast<std::uint64_t>(late)) : 0);
         }
     }
     void Run(Time time) { (void)RunUntil([] { return false; }, time); }
@@ -416,6 +417,52 @@ void TestIntroductions() {
     std::cout << "a server that only introduces ok\n";
 }
 
+// 冒充服务器说的话：回执和编号对不上，都不听。真的服务器从只握手改成带中转，两边要跟着改。
+void TestFalseServer() {
+    World world;
+    auto pair = TwoHomes(world, Ports::Same, Doors::Port, Ports::Same, Doors::Port);
+    const auto tell = [&](World::Computer& one, const std::string& bytes) { one.hub->Receive(one.sockets.front().first.id, world.relay, bytes, world.now); };
+    const auto place = World::Place(NetAddress::V4(6, 6, 6, 6, 666));
+    for (const char result : {'\1', '\2', '\3', '\4'}) tell(*pair.host, std::string("\xB1") + result + std::string(8, 'x') + place);
+    const auto server = pair.host->hub->GetServer();
+    Require(server.ready && !server.onlyIntroduces && !server.taken, "false server: the host believes it");
+    tell(*pair.guest, "\xB5" + std::string(16, 'x') + std::string(297, 'x'));
+    Require(!pair.guest->hub->GetServer().onlyIntroduces, "false server: the guest believes it");
+    Require(world.RunUntil([&] { return Direct(*pair.guest); }, 5 * kSecond), "false server: not connected");
+
+    World second;
+    second.relayCarries = false;
+    pair = TwoHomes(second, Ports::Same, Doors::Port, Ports::Same, Doors::Port);
+    Require(second.RunUntil([&] { return Direct(*pair.guest); }, 5 * kSecond) && pair.guest->hub->GetServer().onlyIntroduces, "changed server: not introduced");
+    pair.guest->hub->Send(pair.guest->peer, Lane::Talk, Text("hi"));
+    second.relayCarries = true;
+    second.blocked = [&](const NetAddress& from, const NetAddress& to) { return from != second.relay && to != second.relay; };
+    Require(second.RunUntil([&] { return Relayed(*pair.guest) && pair.host->heard.size() == 1; }, 19 * kSecond), "changed server: it carries now, and nobody notices");
+    std::cout << "a false server and a changed one ok\n";
+}
+
+// 电脑忙，网络线程醒得晚：照样要连上；接通以后没有事做，就要睡得着，不能一直以为有事。
+void TestLateThread() {
+    int all = 0;
+    for (const Time late : {5 * kMs, 16 * kMs, 60 * kMs, 250 * kMs}) for (int i = 0; i < 60; ++i) {
+        World world;
+        world.random.seed(static_cast<unsigned>(++all));
+        world.late = late;
+        world.relayCarries = i % 2 != 0;
+        const auto name = "late thread: up to " + std::to_string(late / kMs) + " ms, number " + std::to_string(all);
+        auto pair = TwoHomes(world, Ports::Same, Doors::Port, Ports::Same, Doors::Port);
+        Require(world.RunUntil([&] { return Direct(*pair.guest); }, 20 * kSecond), name + ": not connected");
+        pair.guest->hub->Send(pair.guest->peer, Lane::Talk, Text("hi"));
+        Require(world.RunUntil([&] { return Direct(*pair.host) && pair.host->heard.size() == 1; }, 5 * kSecond), name + ": the first message is missing");
+        world.Run(10 * kSecond);
+        for (const auto* one : {pair.host, pair.guest}) {
+            while (one->hub->Next(world.now)) {}
+            Require(one->hub->NextTime(world.now) > world.now, name + ": " + one->name + " never sleeps");
+        }
+    }
+    std::cout << "late threads: " << all << " pairs connected and slept\n";
+}
+
 // 对方的包先到，路由器就把端口占住：光猫后面还有路由器、两家离得很近、丢包、延迟大小不一，都不能让它发生；
 // 已经被占住的，换一批端口以后也要通。
 void TestGrabbedPorts() {
@@ -584,6 +631,8 @@ int main() {
         TestNoWay();
         TestFallBack();
         TestIntroductions();
+        TestFalseServer();
+        TestLateThread();
         TestGrabbedPorts();
         TestFastest();
         TestMoving();

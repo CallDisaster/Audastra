@@ -23,6 +23,7 @@ public:
         std::string relay;            // 服务器的地址或域名；为空就只能直连
         std::uint16_t relayPort = 0;
         std::function<void()> wake;   // 有事了，来调用 Take。在网络线程里调用，不要在里面等别的
+        std::function<void(const char*)> trouble; // 网络线程里出了意外，写着是什么；连接都已经作废（有 Gone），从头再来。也在网络线程里调用
         std::vector<NetAddress> only; // 测试用：只用这些本机地址，不看网卡
     };
 
