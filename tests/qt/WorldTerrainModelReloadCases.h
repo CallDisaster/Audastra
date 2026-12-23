@@ -189,3 +189,38 @@ void WorldModuleTests::PlacementEditsBeforeTheFirstShowAreDrawnOnOpen() {
     QCOMPARE(scene.state.rosterSubmits, std::uint64_t{1}); // 前面几次修改合成一次补上
     QCOMPARE(scene.Complaints(), QStringList{});
 }
+
+// 修改交给了渲染器、还没画完，渲染器就重建了（换渲染方式、重启渲染器、窗口重建）：重新交给新的渲染器，
+// 重建中间来的修改和后面的修改也都画得出来。世界页藏着时，交上去的修改要等它再显示才画得完，最容易碰上。
+void WorldModuleTests::PlacementEditsSurviveARebuiltRenderer_data() {
+    QTest::addColumn<bool>("gapEdit");
+    QTest::newRow("change-before-the-rebuild") << false;
+    QTest::newRow("another-change-in-the-gap") << true;
+}
+
+void WorldModuleTests::PlacementEditsSurviveARebuiltRenderer() {
+    QFETCH(bool, gapEdit);
+    PlacementEditScene scene; QVERIFY(scene.Open(QStringLiteral("edits-while-rebuilding.w3x")));
+    scene.page->show();
+    QTRY_VERIFY_WITH_TIMEOUT(scene.player->Ready() && scene.module->Viewport()->HasAnimationScene(), 10000);
+    scene.player->SetPlaying(false);
+    WORLD_TRY_VERIFY(*scene.player, !scene.player->Busy() && !scene.player->InstancesBusy());
+    scene.page->hide();
+    QVERIFY(scene.Move(16.0f));
+    QTRY_COMPARE(scene.state.rosterSubmits, std::uint64_t{1});
+    QVERIFY(scene.player->InstancesBusy());
+
+    QVERIFY(scene.module->Viewport()->RestartRenderer());
+    if (gapEdit) QVERIFY(scene.Move(24.0f)); // 旧的已经没了，新的还没建好
+    scene.page->show();
+    QTRY_VERIFY(scene.module->Viewport()->RendererReady());
+    QTRY_COMPARE_WITH_TIMEOUT(scene.ShownX(), (std::vector{gapEdit ? 24.0f : 16.0f, 96.0f}), 10000);
+    QVERIFY(scene.UpToDate());
+    // 显示着的时候重启也一样
+    QVERIFY(scene.Move(32.0f));
+    QVERIFY(scene.module->Viewport()->RestartRenderer());
+    QVERIFY(scene.Move(48.0f));
+    QTRY_COMPARE_WITH_TIMEOUT(scene.ShownX(), (std::vector{48.0f, 96.0f}), 10000);
+    QTRY_VERIFY(scene.UpToDate());
+    QCOMPARE(scene.Complaints(), QStringList{});
+}

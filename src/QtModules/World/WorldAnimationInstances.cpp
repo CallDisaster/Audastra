@@ -199,6 +199,9 @@ bool WorldAnimationPlayer::StartInstanceWork() {
             const auto current = instanceChange_->validateOwnedAssets();
             if (!current.Succeeded()) { FinishInstanceWork(false, current); return; }
         }
+        if (!viewport_.RendererReady()) { // 准备期间渲染器销毁了，新的还没建好
+            FinishInstanceWork(false, Status::Failure("World.Instance", "WORLD_INSTANCE_CANCELLED", "渲染器正在重建，实例改动建好后重新提交。")); return;
+        }
         auto& timing = instanceChange_->timing;
         const auto pickingStarted = WorldInstanceNowNs();
         instancePicking_ = Render::AnimationPickingScene(*work->result.value->service->Scene(), *work->result.value->frame);
@@ -250,6 +253,13 @@ void WorldAnimationPlayer::PollInstanceWork() {
     instanceChange_->timing.completed = receipt.value->completed;
     if (instanceActivatesPlayback_) resumePending_ = false;
     FinishInstanceWork(true, {});
+    if (clearAfter) Clear();
+}
+// 渲染器销毁了，它手里的这次改动不会再有结果：按取消收尾，不算出错；新的渲染器建好后，世界页把还没显示的差额重新提交。
+void WorldAnimationPlayer::DropInstanceTicket() {
+    if (!instanceTicket_) return;
+    const bool clearAfter = clearPending_;
+    FinishInstanceWork(false, Status::Failure("World.Instance", "WORLD_INSTANCE_CANCELLED", "渲染器正在重建，实例改动建好后重新提交。"));
     if (clearAfter) Clear();
 }
 void WorldAnimationPlayer::FinishInstanceWork(bool accepted, Status status) {

@@ -173,6 +173,7 @@ private:
     bool StartInstanceWork();
     void PollInstanceWork();
     void FinishInstanceWork(bool accepted, Status status);
+    void DropInstanceTicket();
     bool Current() const;
     [[nodiscard]] std::shared_ptr<const Render::AnimationPreparedAssets> PreparedPlacementAssets(WorldInstanceTiming& timing,
         const WorldTerrainSources& sources, std::shared_ptr<WorldResourceReader>& reader) const;

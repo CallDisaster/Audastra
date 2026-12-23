@@ -339,6 +339,7 @@ WorldAnimationPlayer::WorldAnimationPlayer(WorldViewport& viewport, QObject* par
         if (!installing_ && service_ && (viewport_.RendererFailed() || text.startsWith(tr("模型上传失败："))))
             Fail(text);
     });
+    connect(&viewport_, &WorldViewport::RendererDestroyed, this, &WorldAnimationPlayer::DropInstanceTicket);
     connect(this, &WorldAnimationPlayer::Message, this, [this](const QString& text) {
         lastDiagnostic_ = text.left(4096);
         PublishChanged(); // Clear后的控件也须保留原因，不能只剩无解释的禁用。

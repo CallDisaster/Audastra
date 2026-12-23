@@ -405,6 +405,7 @@ void WorldViewport::DestroyRenderer() {
     if (renderer_) {
         api_->destroyRenderer(renderer_);
         renderer_ = nullptr;
+        pendingInstanceRoster_.reset(); // 票据属于刚销毁的渲染器，不会再有结果
         if (!destroying_) emit RendererDestroyed();
     }
 }
