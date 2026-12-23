@@ -186,6 +186,9 @@ private slots:
     void droppedSteerOfStoppedRunIsReportedToSender();
     void spawnWithFailedSessionCreationLeavesOtherSessionsUntouched();
     void refusedPromptDuringRunKeepsRelayHop();
+    void taskRunsInTheBackgroundAndReportsItsAnswer();
+    void taskThatCannotStartSaysWhy();
+    void readyNeedsEditsAndAnEnabledModel();
 
 private:
     void Configure(AgentHub& hub, const QString& directory, const QString& url);
@@ -856,6 +859,93 @@ void AgentHubTests::refusedPromptDuringRunKeepsRelayHop() {
 
     hub.StopAll();
     QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+}
+
+// 编辑器替作者发起的一轮：不换作者正在看的会话，结束时报告做成没有和最后说的话。
+void AgentHubTests::taskRunsInTheBackgroundAndReportsItsAnswer() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    server.respond = [](const QJsonObject& body, qsizetype) {
+        return HasToolResult(body) ? TextResponse(QStringLiteral("第二波已经往北挪了")) : ToolResponse(QStringLiteral("editor_edit"), QStringLiteral("move"));
+    };
+    AgentHub hub; Configure(hub, directory.path(), server.Url());
+    hub.SetToolsProvider([] { return QJsonArray{Tool(QStringLiteral("editor_edit"))}; });
+    QString asking;
+    hub.SetAsyncToolDispatcher([&](QString, QJsonObject, AgentHub::ToolResultCallback done) { asking = hub.DispatchingSessionId(); done({{QStringLiteral("ok"), true}}); });
+    QSignalSpy finished(&hub, &AgentHub::RunFinished);
+    hub.NewConversation();
+    const auto reading = hub.ForegroundSessionId();
+
+    QString error;
+    const auto task = hub.StartTask(QStringLiteral("  出怪点\n往北挪  "), QStringLiteral("把第二波的出怪点往北挪一点"), error);
+    QVERIFY2(!task.isEmpty(), qPrintable(error));
+    QVERIFY(error.isEmpty() && task != reading);
+    QCOMPARE(hub.ForegroundSessionId(), reading);
+    QVERIFY(hub.IsSessionRunning(task) && !hub.IsForegroundBusy());
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), qsizetype(1), 15000);
+    QCOMPARE(finished.front().at(0).toString(), task);
+    QCOMPARE(finished.front().at(1).toBool(), true);
+    QCOMPARE(finished.front().at(2).toString(), QStringLiteral("第二波已经往北挪了"));
+    QCOMPARE(asking, task);
+    QVERIFY(server.Received(QStringLiteral("把第二波的出怪点往北挪一点")));
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+    const auto saved = AgentSessionStore(directory.filePath(QStringLiteral("history"))).Read(QStringLiteral("map-A"), task);
+    QVERIFY(saved && saved->title == QStringLiteral("出怪点 往北挪"));
+}
+
+void AgentHubTests::taskThatCannotStartSaysWhy() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    SseFixture server; QVERIFY(server.Start());
+    server.holdOpen = true;
+    server.respond = [](const auto&, qsizetype) { return PartialTextResponse(QStringLiteral("仍在输出")); };
+    AgentHub hub; Configure(hub, directory.path(), server.Url());
+    QSignalSpy finished(&hub, &AgentHub::RunFinished);
+    QStringList running;
+    for (int i = 0; i < AgentHub::kMaxConcurrentRuns; ++i) {
+        QString error;
+        running << hub.StartTask(QStringLiteral("任务 %1").arg(i), QStringLiteral("一直做"), error);
+        QVERIFY2(!running.back().isEmpty(), qPrintable(error));
+    }
+    QString error;
+    QVERIFY(hub.StartTask(QStringLiteral("多出来的"), QStringLiteral("排不上"), error).isEmpty());
+    QVERIFY2(error.contains(QStringLiteral("上限")), qPrintable(error));
+    hub.StopSession(running.front()); // 停掉一个：它报告没做成，别的照常
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), qsizetype(1), 15000);
+    QCOMPARE(finished.front().at(0).toString(), running.front());
+    QCOMPARE(finished.front().at(1).toBool(), false);
+    QCOMPARE(hub.RunningCount(), AgentHub::kMaxConcurrentRuns - 1);
+    hub.StopAll();
+    QTRY_COMPARE_WITH_TIMEOUT(hub.RunningCount(), 0, 15000);
+
+    auto off = Settings(server.Url());
+    off.aiEnabled = false;
+    hub.SetSettings(off);
+    error.clear();
+    QVERIFY(hub.StartTask(QStringLiteral("关着的"), QStringLiteral("不会开始"), error).isEmpty());
+    QVERIFY2(error.contains(QStringLiteral("已关闭")), qPrintable(error));
+}
+
+void AgentHubTests::readyNeedsEditsAndAnEnabledModel() {
+    AgentHub hub;
+    QSignalSpy changes(&hub, &AgentHub::ReadyChanged);
+    QVERIFY(!hub.Ready());
+    auto settings = Settings(QStringLiteral("http://127.0.0.1:1/v1"));
+    hub.SetSettings(settings);
+    hub.SetSettings(settings); // 没有变化时不再通知
+    QVERIFY(hub.Ready());
+    const std::vector<std::function<void(AgentSettings&)>> lacking{
+        [](AgentSettings& one) { one.allowEdits = false; }, [](AgentSettings& one) { one.aiEnabled = false; }, [](AgentSettings& one) { one.providers.front().enabled = false; },
+        [](AgentSettings& one) { one.providers.front().models.front().enabled = false; }, [](AgentSettings& one) { one.providers.clear(); }};
+    for (const auto& remove : lacking) {
+        auto less = settings;
+        remove(less);
+        hub.SetSettings(less);
+        QVERIFY(!hub.Ready());
+        hub.SetSettings(settings);
+        QVERIFY(hub.Ready());
+    }
+    QCOMPARE(changes.size(), static_cast<qsizetype>(1 + 2 * lacking.size()));
+    for (qsizetype i = 0; i < changes.size(); ++i) QCOMPARE(changes.at(i).front().toBool(), i % 2 == 0);
 }
 
 QTEST_GUILESS_MAIN(AgentHubTests)
