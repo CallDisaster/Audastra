@@ -2,6 +2,7 @@
 #   Audastra-<版本>-windows-x64.zip         给用户下载的整包（顶层 Audastra\，含旁置签名清单，解压即可启动并作为以后自动更新的可信基线）
 #   Audastra-<版本>-windows-x64-update.zip  自动更新下载的载荷包（由签名清单描述）
 #   update-manifest.json / update-manifest.json.sig  签名清单及 64 字节 Ed25519 签名
+#   Audastra-room-server-<版本>.zip         给自己架联机服务器的人用；给了 -RoomServerPython 再多一份带 Python 的 Windows 版
 #   SHA256SUMS.txt
 # 私钥只从发布者本机文件读取，不进入输出、日志或仓库。只生成文件，不上传、不推送。
 [CmdletBinding()]
@@ -11,7 +12,8 @@ param(
     [Parameter(Mandatory)][string]$KeyFile,
     [Parameter(Mandatory)][string]$SignTool,
     [Parameter(Mandatory)][string]$MinimumDirectUpgrade,
-    [string]$ReleaseNotes = ''
+    [string]$ReleaseNotes = '',
+    [string]$RoomServerPython = ''
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -58,6 +60,7 @@ New-Item -ItemType Directory -Path $assets | Out-Null
 $full = Join-Path $assets "Audastra-$version-windows-x64.zip"
 [IO.Compression.ZipFile]::CreateFromDirectory($stageRoot, $full, [IO.Compression.CompressionLevel]::Optimal, $true, [Text.Encoding]::UTF8)
 Copy-Item -LiteralPath $payload, $manifest, $signature -Destination $assets
+& "$PSScriptRoot/package-room-server.ps1" -OutputDirectory $assets -Version $version -WindowsPython $RoomServerPython | Out-Null
 
 # 5. 回读用户整包：旁置清单和签名必须与发布资产逐字节相同，程序文件与便携清单一致。
 $archive = [IO.Compression.ZipFile]::OpenRead($full)

@@ -21,6 +21,7 @@ tools/portable/**/*.cmd text eol=crlf
 tools/portable/**/*.ps1 text eol=crlf
 # 联机服务器多半装在 Linux 上，systemd 的单元文件里不能有回车。
 tools/relay/** text eol=lf
+tools/relay/*.bat text eol=crlf
 # 本原创 oracle 的字节 SHA 是验收身份，禁止 checkout 自动改换行。
 tests/fixtures/slk_lni_oracle_cases.lua -text
 tests/fixtures/slk_creation_oracle_cases.lua -text

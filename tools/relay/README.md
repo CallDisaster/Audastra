@@ -2,7 +2,7 @@
 
 几台电脑一起改一张地图时，数据在编辑器之间直接传。两边都在路由器后面时，要有一台有公网地址的电脑帮他们找到对方，这个程序就是做这件事的。
 
-只有一个文件 `audastra_relay.py`，只用 Python 3.8 以上自带的库，Linux 和 Windows 都能跑。
+程序只有一个文件 `audastra_relay.py`，只用 Python 3.8 以上自带的库，Linux 和 Windows 都能跑。
 
 ## 两种用法
 
@@ -34,13 +34,9 @@ systemctl status audastra-room
 
 ## 在 Windows 上运行
 
-装好 Python 后，在这个文件夹里打开命令行：
+双击 `start-handshake.bat`（只握手）或 `start-relay.bat`（握手加中转）。文件夹里带着 `python` 的直接能用，没带的要先装 Python 3.8 以上。
 
-```text
-py audastra_relay.py --handshake-only
-```
-
-第一次运行时 Windows 会问是否允许访问网络，选允许。窗口关掉就停了。
+第一次运行时 Windows 会问是否允许访问网络，选允许。窗口关掉就停了。要换端口或限速，用记事本打开那个文件，改 `audastra_relay.py` 后面的选项。
 
 ## 在编辑器里用自己的服务器
 
