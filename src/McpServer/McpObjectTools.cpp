@@ -1,6 +1,8 @@
 #include "McpObjectTools.h"
 #include "McpToolInternal.h"
+#include "War3MapCore/ObjectData/ObjectFieldLimits.h"
 #include "War3MapCore/Services/ObjectFieldText.h"
+#include "War3MapCore/Text/WarcraftText.h"
 
 #include <algorithm>
 #include <cmath>
@@ -92,8 +94,48 @@ QJsonObject FieldJson(const ObjectFieldRow& row) {
         result.insert("minimum", QString::fromStdString(field->minimum));
         result.insert("maximum", QString::fromStdString(field->maximum));
         result.insert("ordered_list", field->isList);
+        if (const auto tip = NegativeValueTip(*field); !tip.empty())
+            result.insert("negative_value", QString::fromUtf8(tip.data(), static_cast<qsizetype>(tip.size())));
     }
     return result;
+}
+// 字符串表引用换成原文，颜色代码和换行都照原样：改写说明的人要看得到原来是怎么上色的。
+NameResolutionContext FormattedStrings(const ObjectCommandContext& context) {
+    NameResolutionContext names;
+    names.mapDocument = context.nameMap;
+    names.standardObjects = context.standard;
+    names.preserveStringFormatting = true;
+    return names;
+}
+// 改完后要提醒的事：原来上了颜色的文字现在没有颜色了；数值填成负数，而游戏里试过会出问题。
+QJsonArray EditNotes(const ObjectCommandPlan& plan, const ObjectCommandContext& context) {
+    auto beforeContext = context; beforeContext.document = &plan.before;
+    auto afterContext = context; afterContext.document = &plan.after;
+    const auto beforeRows = ReadObjectFields(beforeContext, plan.subject.rawcode);
+    const auto afterRows = ReadObjectFields(afterContext, plan.subject.rawcode);
+    QJsonArray notes;
+    if (!beforeRows.Succeeded() || !afterRows.Succeeded()) return notes;
+    const auto names = FormattedStrings(context);
+    for (const auto& row : *afterRows.value) {
+        const auto old = std::find_if(beforeRows.value->begin(), beforeRows.value->end(),
+            [&](const ObjectFieldRow& candidate) { return candidate.key == row.key; });
+        if (!row.definition || !row.value || (old != beforeRows.value->end() && old->value == row.value)) continue;
+        auto label = QString::fromStdString(row.definition->displayName);
+        if (row.key.level && *row.key.level > 0) label += QStringLiteral("（等级 %1）").arg(*row.key.level);
+        if (const auto* number = std::get_if<std::int32_t>(&*row.value)) {
+            const auto tip = NegativeValueTip(*row.definition);
+            if (*number < 0 && !tip.empty())
+                notes.append(QStringLiteral("%1 = %2：%3").arg(label).arg(*number).arg(QString::fromUtf8(tip.data(), static_cast<qsizetype>(tip.size()))));
+        } else if (old != beforeRows.value->end() && old->value && row.definition->referenceTypes.empty()) {
+            const auto colour = Text::LostColourCode(ResolveName(names, ValueToDisplayString(*old->value)).displayName,
+                ResolveName(names, ValueToDisplayString(*row.value)).displayName);
+            if (!colour.empty())
+                notes.append(QStringLiteral("%1：原文用了颜色代码（%2…|r），新文字里一个都没有。作者没有要求去掉颜色时，照原文的上色方式补上，再写一次。")
+                    .arg(label, QString::fromStdString(colour)));
+        }
+        if (notes.size() == 32) break;
+    }
+    return notes;
 }
 std::optional<QJsonObject> FieldFilterError(const QJsonArray& filter) {
     if (filter.size() > 128) return Failure("OBJECT_FIELDS_BUDGET", "fields最多128项。");
@@ -257,14 +299,19 @@ std::vector<ToolDefinition> ObjectToolDefinitions() {
         list, {"kind"}, ToolPermission::Query);
     auto get = properties; get.insert("id", Id());
     get.insert("fields", QJsonObject{{"type", "array"}, {"maxItems", 128}, {"items", String()}});
-    add("objects_get", "读取对象当前值、继承默认值、中文字段名、原始键、类型和覆盖状态。fields可筛选原生四字节键或LNI键，字段结果有界分页。",
+    add("objects_get", "读取对象当前值、继承默认值、中文字段名、原始键、类型和覆盖状态。fields可筛选原生四字节键或LNI键，字段结果有界分页。"
+        "值是字符串表引用（TRIGSTR_）时，display_value 是原文，颜色代码和换行都照原样。",
         get, {"kind", "id"}, ToolPermission::Query);
     auto set = properties; set.remove("page"); set.insert("id", Id());
     set.insert("changes", QJsonObject{{"type", "array"}, {"minItems", 1}, {"maxItems", 128},
         {"items", BasicSchema({{"field", String()}, {"level", QJsonObject{{"type", "integer"}, {"minimum", 1}, {"maximum", 1024}}},
             {"variation", QJsonObject{{"type", "integer"}, {"minimum", 1}, {"maximum", 1024}}}, {"value", QJsonObject{}}},
             {"field", "value"})}});
-    add("objects_set_fields", "原子修改1..128个字段并进入共用事务/撤销栈。数值按类型/范围校验，布尔用true/false，列表用有序字符串数组，引用必须实际存在。返回前后值和新修订，不保存。",
+    const auto beyond = QJsonObject{{"type", "boolean"}, {"default", false},
+        {"description", "作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value"}};
+    set.insert("allow_out_of_range", beyond);
+    add("objects_set_fields", "原子修改1..128个字段并进入共用事务/撤销栈。数值按类型/范围校验，布尔用true/false，列表用有序字符串数组，引用必须实际存在。返回前后值和新修订，不保存。"
+        "只改作者要的字段；改写文字前先读原文，沿用它的颜色代码（|cffRRGGBB…|r）和换行（|n）。返回里有 notes 时照着处理。",
         set, {"kind", "id", "changes", "project_identity", "expected_revision"}, ToolPermission::Edit);
     auto create = properties; create.remove("page"); create.insert("base_id", Id()); create.insert("new_id", Id()); create.insert("name", String());
     add("objects_create", "复制已有标准或自定义对象；new_id省略时分配不冲突的四字节id，name按真实名称字段元数据修改。创建也必须绑定修订，进入原事务/撤销栈，不保存。",
@@ -279,7 +326,9 @@ std::vector<ToolDefinition> ObjectToolDefinitions() {
         text, {"kind", "id"}, ToolPermission::Query);
     auto applyText = properties; applyText.remove("page"); applyText.insert("id", Id());
     applyText.insert("text", QJsonObject{{"type", "string"}, {"minLength", 1}, {"maxLength", 262144}});
-    add("objects_apply_text", "按 objects_text 的写法修改字段：只写要改的行，括号里的字段键决定改哪一项，显示名和 // 注释忽略。值写数字、\"文本\"、'A000'、true/false 或 ['A000','A001']。1..128 行整批校验、整批生效，错误带行号；进入撤销栈，不保存。",
+    applyText.insert("allow_out_of_range", beyond);
+    add("objects_apply_text", "按 objects_text 的写法修改字段：只写要改的行，括号里的字段键决定改哪一项，显示名和 // 注释忽略。值写数字、\"文本\"、'A000'、true/false 或 ['A000','A001']。1..128 行整批校验、整批生效，错误带行号；进入撤销栈，不保存。"
+        "只写作者要改的字段；改写文字时沿用原文的颜色代码（|cffRRGGBB…|r）和换行（|n）。返回里有 notes 时照着处理。",
         applyText, {"kind", "id", "text", "project_identity", "expected_revision"}, ToolPermission::Edit);
     auto options = properties; options.insert("field", String()); options.insert("id", Id());
     add("objects_field_options", "分页查询字段真实枚举或可选引用对象。受对象/技能限制的字段可提供id；不会要求猜rawcode。布尔返回真/假，列表选项仅为条目。",
@@ -360,11 +409,8 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
             if (total >= page.value->offset && items.size() < page.value->limit) {
                 auto item = FieldJson(row);
                 if (row.value) {
-                    NameResolutionContext names;
-                    names.mapDocument = context.value->nameMap;
-                    names.standardObjects = context.value->standard;
                     const auto raw = ValueToDisplayString(*row.value);
-                    const auto resolved = ResolveName(names, raw);
+                    const auto resolved = ResolveName(FormattedStrings(*context.value), raw);
                     item.insert("raw_value", QString::fromStdString(raw));
                     item.insert("display_value", QString::fromStdString(resolved.displayName));
                     item.insert("value_name_state", QString::fromStdString(std::string(NameResolutionStateName(resolved.state))));
@@ -374,8 +420,11 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
             }
             ++total;
         }
-        return finish({{"ok", true}, {"id", arguments.value("id")}, {"fields", items}, {"total", total},
-            {"offset", page.value->offset}, {"limit", page.value->limit}, {"truncated", total > page.value->offset + items.size()}});
+        QJsonObject read{{"ok", true}, {"id", arguments.value("id")}, {"fields", items}, {"total", total},
+            {"offset", page.value->offset}, {"limit", page.value->limit}, {"truncated", total > page.value->offset + items.size()}};
+        if (const auto tip = host.tip ? host.tip({*type, arguments.value("id").toString().toStdString()}) : std::string{}; !tip.empty())
+            read.insert("ydwe_tip", QString::fromStdString(tip));
+        return finish(std::move(read));
     }
     if (name == "objects_text") {
         const auto id = arguments.value("id").toString().toStdString();
@@ -385,11 +434,9 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
         if (const auto invalid = FieldFilterError(filter)) return *invalid;
         std::vector<ObjectFieldRow> rows;
         for (const auto& row : *fields.value) if (FieldSelected(filter, row)) rows.push_back(row);
-        // 行尾注释：引用字段写出对象名，其余字段只在名称解析得到不同的可读文本（如 TRIGSTR）时注释。
+        // 行尾注释：引用字段写出对象名；字符串表引用写出原文（带颜色代码和换行，可以直接拿来改）。
         std::map<ObjectType, std::map<std::string, std::string>> objectNames;
-        NameResolutionContext names;
-        names.mapDocument = context.value->nameMap;
-        names.standardObjects = context.value->standard;
+        const auto names = FormattedStrings(*context.value);
         const auto namer = [&](const ObjectFieldRow& row, const std::string& raw) -> std::string {
             if (row.definition && !row.definition->referenceTypes.empty()) {
                 std::string out;
@@ -411,7 +458,7 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
                 return out;
             }
             const auto resolved = ResolveName(names, raw);
-            return resolved.state == NameResolutionState::Resolved && resolved.displayName != raw ? resolved.displayName : std::string{};
+            return resolved.state == NameResolutionState::Resolved && resolved.displayName != raw ? QuotedFieldText(resolved.displayName) : std::string{};
         };
         ObjectFieldTextOptions options; options.all = arguments.value("all").toBool(false);
         auto rendered = RenderObjectFieldText(rows, options, namer);
@@ -468,6 +515,7 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
     if (!write || !host.commit) return Failure("OBJECT_OPERATION_UNSUPPORTED", "当前宿主没有此物编编辑操作。");
     Result<ObjectCommandPlan> plan;
     QJsonObject audit;
+    const bool beyondLimits = arguments.value("allow_out_of_range").toBool(false);
     if (name == "objects_set_fields") {
         const auto requested = arguments.value("changes").toArray();
         if (requested.isEmpty() || requested.size() > 128) return Failure("OBJECT_CHANGE_BUDGET", "一批需要1..128项。");
@@ -490,6 +538,7 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
                 if (std::string_view(key) == "level") row.level = static_cast<std::uint32_t>(*index.value);
                 else row.variation = static_cast<std::uint32_t>(*index.value);
             }
+            row.beyondLimits = beyondLimits;
             changes.push_back(std::move(row));
         }
         plan = PlanObjectFieldChanges(*context.value, arguments.value("id").toString().toStdString(), changes);
@@ -498,7 +547,10 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
         auto parsed = ParseObjectFieldText(arguments.value("text").toString().toStdString());
         if (!parsed.Succeeded()) return Failure(parsed);
         std::vector<ObjectFieldChange> changes;
-        for (const auto& row : *parsed.value) changes.push_back(row.change);
+        for (auto& row : *parsed.value) {
+            row.change.beyondLimits = beyondLimits;
+            changes.push_back(row.change);
+        }
         plan = PlanObjectFieldChanges(*context.value, id, changes);
         // 整批失败时逐行复核，把问题落到行号上；仍整批拒绝。
         if (!plan.Succeeded() && changes.size() > 1) {
@@ -536,9 +588,11 @@ QJsonObject InvokeObjectTool(const QString& name, const QJsonObject& arguments, 
         const auto committed = host.commit(*plan.value);
         if (!committed.Succeeded()) return Failure(committed);
     }
-    return finish({{"ok", true}, {"id", QString::fromStdString(plan.value->subject.rawcode)},
+    QJsonObject written{{"ok", true}, {"id", QString::fromStdString(plan.value->subject.rawcode)},
         {"stable_id", QString::number(MakeObjectStableId(plan.value->subject))}, {"changed", plan.value->HasChanges()},
-        {"saved", false}, {"changes", changes}});
+        {"saved", false}, {"changes", changes}};
+    if (const auto notes = EditNotes(*plan.value, *context.value); !notes.isEmpty()) written.insert("notes", notes);
+    return finish(std::move(written));
 }
 
 } // namespace War3Map::Mcp

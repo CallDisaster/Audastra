@@ -5,6 +5,7 @@
 #include "SlotMenus.h"
 #include "Widgets/ObjectCatalogWidgets.h"
 #include "Widgets/ObjectResourcePicker.h"
+#include "War3MapCore/ObjectData/ObjectFieldLimits.h"
 #include "War3MapCore/ObjectData/ObjectTypes.h"
 
 #include <QHash>
@@ -123,6 +124,11 @@ private:
     void DeleteSelectedObject();
     // 字段展示（ObjectFieldsView.cpp）
     void ShowStandardObject(const QtApp::ObjectViewEntry& entry);
+    void ShowObjectTip(const QString& rawcode); // 空编号时收起
+    // 当前类别的标准对象里，一个源字段对应的字段定义与地址。
+    [[nodiscard]] ObjectData::ObjectFieldMatch MatchStandardField(const QString& rawcode, const QString& sourceField) const;
+    // 标准对象的数值字段就地编辑；forced 为真时不受字段表上下限限制（按住 Shift 打开）。
+    void EditStandardField(const QModelIndex& proxyIndex, bool forced);
     void OnStandardFieldChanged(QStandardItem* item);
     void BeginStandardReferenceEdit(const QModelIndex& proxyIndex);
     void RefreshObjectFieldPresentation();
@@ -169,12 +175,15 @@ private:
     [[nodiscard]] QStringList SelectedCustomObjects() const;
     void DuplicateSelectedCustomObject();
     void EditSelectedStandardObject();
-    bool CommitStandardFieldValue(const QString& rawcode, const QString& sourceField, const QString& value);
+    // 没有提交时 problem（若给出）写明原因；没有特别原因时留空。
+    bool CommitStandardFieldValue(const QString& rawcode, const QString& sourceField, const QString& value,
+        ObjectData::FieldRange range = ObjectData::FieldRange::Listed, QString* problem = nullptr);
     void CreateNewCustomObject();
     // 多个地图对象的同一可编辑字段以单条撤销命令提交。
     void BatchEditObjects();
     bool CommitBatchFieldValue(const std::vector<ObjectData::ObjectKey>& targets,
-        const ObjectData::ModificationKey& field, const QString& value);
+        const ObjectData::ModificationKey& field, const QString& value,
+        ObjectData::FieldRange range = ObjectData::FieldRange::Listed, QString* problem = nullptr);
 
     // 字段沿用旧主窗口命名，便于既有回归按原语义检查。
     QtProject::EditorProject* project_ = nullptr;
@@ -222,6 +231,8 @@ private:
     QLabel* objectPreviewIcon_ = nullptr;
     QLabel* objectPreviewName_ = nullptr;
     QLabel* objectPreviewSource_ = nullptr;
+    QLabel* objectTip_ = nullptr;
+    ObjectData::FieldRange standardEditRange_ = ObjectData::FieldRange::Listed; // 标准对象正编辑的字段是怎么打开的
     QVector<QtApp::ObjectViewEntry> objectViewEntries_;
     // 类别:rawcode → objectViewEntries_ 下标（同键取第一个，与原来的顺序查找一致）。表格每次绘制都要按行查名称和图标，
     // 原来每行都顺序扫描全部对象，大图上排序、筛选、滚动都会卡。

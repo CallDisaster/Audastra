@@ -179,6 +179,25 @@ inline std::optional<Value> SchemaValue(const ObjectFieldDefinition* field, cons
     return std::nullopt;
 } // namespace ObjectModelsDetail
 
+// 按住 Shift 打开数值字段时贴在格子旁边的说明：平时的范围，以及填负数会怎样。没有要说的时为空。
+inline QString ForcedEditNote(const ObjectFieldDefinition& field) {
+    QStringList lines;
+    if (const auto limits = LimitsOf(field); limits && !limits->Empty())
+        lines.append(QObject::tr("不限范围，平时是 %1。").arg(ToQString(LimitsText(*limits))));
+    if (const auto tip = NegativeValueTip(field); !tip.empty()) lines.append(ToQString(std::string(tip)));
+    return lines.join(QChar('\n'));
+}
+
+// 数值超出范围、没有写入的原因。
+inline QString OutOfRangeNote(const ObjectFieldDefinition& field, FieldRange range, double value) {
+    if (range == FieldRange::Forced) return QObject::tr("最多填到正负 10 亿，没有写入。");
+    const auto limits = LimitsOf(field);
+    QString note = QObject::tr("范围是 %1，没有写入。按住 Shift 再打开这一项，可以填范围以外的值。")
+        .arg(limits ? ToQString(LimitsText(*limits)) : QString{});
+    if (const auto tip = NegativeValueTip(field); value < 0 && !tip.empty()) note += QChar('\n') + ToQString(std::string(tip));
+    return note;
+}
+
 inline QString ReferenceKind(ObjectType type) {
     switch (type) {
     case ObjectType::Unit: return QStringLiteral("unit");

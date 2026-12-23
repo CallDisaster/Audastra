@@ -21,6 +21,8 @@ struct ObjectFieldTextOptions {
 // 给值找可读名（如引用对象的名称），用于行尾注释；返回空串表示不注释。
 using ObjectFieldValueNamer = std::function<std::string(const ObjectFieldRow& row, const std::string& rawValue)>;
 
+// 文本值的写法：双引号加转义，永远只有一行；写回时照样能读。
+[[nodiscard]] std::string QuotedFieldText(std::string_view text);
 [[nodiscard]] Result<std::string> RenderObjectFieldText(std::span<const ObjectFieldRow> rows,
     const ObjectFieldTextOptions& options = {}, const ObjectFieldValueNamer& namer = {});
 

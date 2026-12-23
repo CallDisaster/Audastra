@@ -1,3 +1,4 @@
+#include "War3MapCore/Game/ObjectTips.h"
 #include "War3MapCore/Game/SoundChannels.h"
 #include "War3MapCore/Game/WorldEditStringLoader.h"
 #include "War3MapCore/Game/WorldEditStrings.h"
@@ -125,6 +126,33 @@ void TestLegacyOverlay() {
     Require(strings.Resolve("WESTRING_PERIODICOPTION_ONETIME") == "一次", "legacy Chinese overlay used before game strings");
 }
 
+// 工具目录里的技能说明：新旧两种布局都读，编号区分大小写，同一编号先读到的优先，空说明不算。
+void TestObjectTips() {
+    TempDirectory root;
+    const auto ydwe = root.Path() / "YDWE", legacy = root.Path() / "Legacy";
+    WriteText(ydwe / "ui" / "config", "ydwe\n");
+    WriteText(ydwe / "share" / "zh-CN" / "mpq" / "ui" / "WorldEditStrings.txt", "[WorldEditStrings]\nWESTRING_A=甲\n");
+    WriteText(ydwe / "share" / "zh-CN" / "ydwe" / "ydwetip.txt",
+        "\xEF\xBB\xBF// 说明\r\n[A001]\r\nYDWEtip=\"第一条说明\"\r\n[a001]\r\nydwetip = 小写编号\r\n[A002]\r\nYDWEtip=\"\"\r\n"
+        "[A001]\r\nYDWEtip=\"重复的\"\r\n[A003]\r\nOther=\"别的键\"\r\n");
+    const auto tips = War3Map::Game::LoadObjectTips(ydwe);
+    Require(tips.Size() == 2 && tips.Find("A001") && *tips.Find("A001") == "第一条说明", "first text of an ability wins");
+    Require(tips.Find("a001") && *tips.Find("a001") == "小写编号", "ability ids are case-sensitive");
+    Require(!tips.Find("A002") && !tips.Find("A003") && !tips.Find("A004"), "empty and foreign entries are no tips");
+    WriteText(legacy / "share" / "mpq" / "config", "ydwe\n");
+    WriteText(legacy / "share" / "mpq" / "units" / "ui" / "ydwetip.txt", "[A005]\nYDWEtip=\"旧布局\"\n");
+    const auto old = War3Map::Game::LoadObjectTips(legacy);
+    Require(old.Size() == 1 && old.Find("A005") && *old.Find("A005") == "旧布局", "the old layout is read as well");
+    Require(War3Map::Game::LoadObjectTips(root.Path() / "missing").Size() == 0, "no tool folder, no tips");
+    // 有真实的 YDWE 目录时只看读不读得到；内容不写进测试。
+    wchar_t real[1024];
+    if (const DWORD length = GetEnvironmentVariableW(L"FORGE_YDWE_ROOT", real, 1024); length > 0 && length < 1024) {
+        const auto shipped = War3Map::Game::LoadObjectTips(real);
+        std::cout << "ydwe tips read: " << shipped.Size() << '\n';
+        Require(shipped.Size() > 100 && shipped.Find("AHwe"), "the tips of an installed tool folder are read");
+    }
+}
+
 void TestDecoding() {
     const std::string utf8 = "\xEF\xBB\xBF" "单位";
     const auto* bytes = reinterpret_cast<const std::byte*>(utf8.data());
@@ -169,9 +197,10 @@ int main() {
         TestParsingAndPriority();
         TestOverlayDiscoveryAndFallback();
         TestLegacyOverlay();
+        TestObjectTips();
         TestDecoding();
         TestSoundChannels();
-        std::cout << "WorldEditStrings: 5 scenarios passed\n";
+        std::cout << "WorldEditStrings: 6 scenarios passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

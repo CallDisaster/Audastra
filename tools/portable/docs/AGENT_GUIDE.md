@@ -197,6 +197,8 @@ stdio 是 UTF-8 **newline JSON-RPC**：每行一条完整 JSON，响应以换行
 - `objects_apply_text`（kind、id、text，加 `project_identity`、`expected_revision`）只写要改的行。括号里的字段键决定改哪一项；显示名、`//` 注释、空行和 `#` 行都会忽略，也可以只写 `uhpm = 300`。
 - 一次 1..128 行，整批校验、整批生效，进入撤销栈，不保存。写法错误返回 `OBJECT_TEXT_INVALID`，字段值不合法时诊断也带行号；任何一行失败，整批都不改。
 - 行尾写“只读”或“不透明的原始字节”的字段不能用文本写回。
+- 值是字符串表引用（`TRIGSTR_`）时，行尾注释写出原文，颜色代码（`|cffRRGGBB…|r`）和换行都照原样；改写文字时沿用它们。新文字把原来的颜色代码全弄丢时，写入结果的 `notes` 会指出来。
+- 数值超出字段范围会被拒绝；作者明确要范围以外的值时带上 `allow_out_of_range=true`（`objects_set_fields` 同样有这个参数）。填负数会出问题的字段，`objects_get` 的 `negative_value` 写着游戏里的实际后果。
 
 ### 字段候选保存
 

@@ -3,6 +3,7 @@
 #include "ObjectColourPreviewSource.h"
 #include "Theme/ThemeManager.h"
 #include "EditorProject.h"
+#include "Widgets/CellNote.h"
 #include "Widgets/WarcraftTextPreview.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapDocument.h"
@@ -66,6 +67,7 @@ struct Fixture {
             {"ability-meta.slk", Table(fields, {
                 {"alev", "levels", "AbilityData", "int", "等级", "stats", "0", "0", "-1", "", "1", "1", "1", "1", "100"},
                 {"Hbz1", "Data", "AbilityData", "unreal", "暴风雪伤害", "stats", "1", "1", "-1", "AHbz", "1", "1", "1"},
+                {"Hwe2", "Data", "AbilityData", "int", "召唤数量", "stats", "1", "2", "-1", "AHbz", "1", "1", "1", "1", "24"},
                 {"acdn", "Cool", "AbilityData", "real", "冷却时间", "stats", "1", "0", "-1", "", "1", "1", "1"},
                 {"atp1", "Tip", "Profile", "string", "提示", "text", "1", "0", "0", "", "1", "1", "1"},
                 {"abpx", "Buttonpos", "Profile", "int", "按钮位置 - 普通 (X)", "art", "0", "0", "0", "", "1", "1", "1", "0", "3"},
@@ -73,8 +75,8 @@ struct Fixture {
             })},
             {"unit.slk", Table({"ID", "HP", "spd", "isbldg", "abilList", "code"}, {
                 {"hfoo", "420", "270.125", "0", "A001,A002", "hfoo"}})},
-            {"ability.slk", Table({"ID", "code", "levels", "DataA1", "DataA2", "Cool1", "Cool2"}, {
-                {"AHbz", "AHbz", "2", "75.5", "100.25", "8", "6"}})},
+            {"ability.slk", Table({"ID", "code", "levels", "DataA1", "DataA2", "Cool1", "Cool2", "DataB1", "DataB2"}, {
+                {"AHbz", "AHbz", "2", "75.5", "100.25", "8", "6", "1", "2"}})},
             {"unit.txt", "[hfoo]\nName=\"步兵\"\nUbertip=\"原版说明\"\n"},
             {"ability.txt", "[AHbz]\nTip=\"第一等级,含逗号\",\"第二等级\"\n"},
             {"world.txt", "[ObjectEditorCategories]\nstats=属性\nmovement=移动\ntext=文本\nabilities=技能\n"}
@@ -125,6 +127,8 @@ class ObjectFieldModelTests final : public QObject {
 private slots:
     void EffectiveInheritedFieldsCreateOverlaysAndUndo();
     void TypedValidationPreservesUnknownFieldsAndText();
+    void ShiftOpensNumbersWithoutTheListedRange();
+    void NegativeCountsCarryTheirConsequence();
     void MultilineDescriptionCancelApplyAndUndo();
     void WarcraftPreviewDraftApplyCancelAndUnresolvedReference();
     void ColourPreviewUsesOwnedUtf8AndGbkWtsWithoutRawWrites();
@@ -277,6 +281,123 @@ void ObjectFieldModelTests::TypedValidationPreservesUnknownFieldsAndText() {
     QVERIFY(model.setData(model.index(FindRow(model, "unam"), 3), QStringLiteral("  保留空格  "), Qt::EditRole));
     QVERIFY(Serialize(*document).find("ZZZZ=\"untouched\"") != std::string::npos);
     QCOMPARE(model.index(FindRow(model, "unam"), 3).data().toString(), QStringLiteral("  保留空格  "));
+    undo.clear();
+}
+
+// 用户反馈：原版编辑器按住 Shift 打开，能填 -10 的生命回复这类范围以外的值。双击、F2、回车三种打开方式都认；
+// 平时照常检查范围，没写入时在格子旁边写明原因和办法。
+void ObjectFieldModelTests::ShiftOpensNumbersWithoutTheListedRange() {
+    using War3Map::UiKit::CellNote;
+    Fixture fixture; QVERIFY(fixture.valid);
+    auto document = Parse(ObjectType::Unit, "[u000]\n_parent=\"hfoo\"\n"); QVERIFY(document);
+    const ObjectKey object{ObjectType::Unit, "u000"};
+    QUndoStack undo; ObjectFieldModel model;
+    model.SetUndoStack(&undo); model.SetContext(&fixture.catalog, &fixture.schema); model.SetDocument(document.get(), &object);
+    QTableView view; view.setModel(&model); ObjectFieldDelegate delegate(&view); view.setItemDelegate(&delegate);
+    view.resize(900, 600); view.show(); view.setFocus();
+    const auto cell = [&](const char* field) { return model.index(FindRow(model, field), 3); };
+    const auto health = [&] { return std::get<std::int32_t>(*model.EditorValueAt(FindRow(model, "uhpm"))); };
+    const auto speed = [&] { return std::get<float>(*model.EditorValueAt(FindRow(model, "umvs"))); };
+    // 等编辑框提交、关掉并销毁，免得下一步拿到旧的。
+    const auto settle = [] {
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    };
+
+    view.setCurrentIndex(cell("uhpm"));
+    QTest::keyClick(&view, Qt::Key_Return);
+    auto* spin = view.findChild<QSpinBox*>(); QVERIFY(spin);
+    QVERIFY(CellNote::TextOf(view).isEmpty());
+    spin->setValue(-5); QTest::keyClick(spin, Qt::Key_Return);
+    QTRY_VERIFY(CellNote::TextOf(view).contains(QStringLiteral("0 到 100000")));
+    QVERIFY(CellNote::TextOf(view).contains(QStringLiteral("Shift")));
+    QCOMPARE(health(), 420);
+    QCOMPARE(undo.count(), 0);
+    settle();
+
+    QTest::keyClick(&view, Qt::Key_Return, Qt::ShiftModifier);
+    spin = view.findChild<QSpinBox*>(); QVERIFY(spin);
+    QVERIFY(CellNote::TextOf(view).contains(QStringLiteral("平时是 0 到 100000")));
+    spin->setValue(-5); QTest::keyClick(spin, Qt::Key_Return);
+    QTRY_COMPARE(health(), -5);
+    QVERIFY(CellNote::TextOf(view).isEmpty());
+    QCOMPARE(undo.count(), 1);
+    settle();
+
+    // 小数字段用双击打开；一次放开只管这一次。
+    const auto point = [&] { view.scrollTo(cell("umvs")); return view.visualRect(cell("umvs")).center(); };
+    QVERIFY(view.viewport()->rect().contains(point()));
+    const auto doubleClick = [&](Qt::KeyboardModifiers modifiers) {
+        const QPoint at = point();
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, modifiers, at);
+        QTest::mouseDClick(view.viewport(), Qt::LeftButton, modifiers, at);
+        QTest::mouseRelease(view.viewport(), Qt::LeftButton, modifiers, at);
+    };
+    doubleClick(Qt::ShiftModifier);
+    auto* line = view.findChild<QLineEdit*>(); QVERIFY(line);
+    line->setText(QStringLiteral("-10.5")); QTest::keyClick(line, Qt::Key_Return);
+    QTRY_COMPARE(speed(), -10.5f);
+    settle();
+    // 本来就在范围以外的值，不按 Shift 打开、原样回车，不提示也不改动。
+    doubleClick(Qt::NoModifier);
+    line = view.findChild<QLineEdit*>(); QVERIFY(line);
+    QTest::keyClick(line, Qt::Key_Return);
+    settle();
+    QVERIFY(CellNote::TextOf(view).isEmpty());
+    QCOMPARE(speed(), -10.5f);
+    QCOMPARE(undo.count(), 2);
+    doubleClick(Qt::NoModifier);
+    line = view.findChild<QLineEdit*>(); QVERIFY(line);
+    line->setText(QStringLiteral("-20")); QTest::keyClick(line, Qt::Key_Return);
+    QTRY_VERIFY(!CellNote::TextOf(view).isEmpty());
+    QCOMPARE(speed(), -10.5f);
+    settle();
+    view.setCurrentIndex(cell("umvs"));
+    QTest::keyClick(&view, Qt::Key_F2, Qt::ShiftModifier);
+    line = view.findChild<QLineEdit*>(); QVERIFY(line);
+    line->setText(QStringLiteral("-3000000000")); QTest::keyClick(line, Qt::Key_Return);
+    QTRY_VERIFY(CellNote::TextOf(view).contains(QStringLiteral("10 亿")));
+    QCOMPARE(speed(), -10.5f);
+
+    // 表格重建后说明收起；写入的值原样保存、可以撤销。
+    model.SetDocument(document.get(), &object);
+    QVERIFY(CellNote::TextOf(view).isEmpty());
+    QVERIFY(Serialize(*document).find("uhpm=-5") != std::string::npos || Serialize(*document).find("uhpm = -5") != std::string::npos);
+    QCOMPARE(undo.count(), 2);
+    undo.undo(); undo.undo();
+    QCOMPARE(health(), 420);
+    // 从一个物体复制来的同一字段可以粘到别的物体，不再查范围；别处的文字照常查。
+    QVERIFY(model.WriteText(FindRow(model, "uhpm"), -7, FieldRange::Forced).isEmpty());
+    const auto copied = model.CopyValueAt(FindRow(model, "uhpm")); QVERIFY(copied);
+    undo.undo();
+    QVERIFY(model.PasteValueAt(FindRow(model, "uhpm"), *copied).isEmpty());
+    QCOMPARE(health(), -7);
+    undo.undo();
+    QVERIFY(model.PasteValueAt(FindRow(model, "uhpm"), {QStringLiteral("-7"), {}, {}}).contains(QStringLiteral("0 到 100000")));
+    undo.clear();
+}
+
+// 召唤数量一类的字段：打开前后都写着填负数的后果，已经填了负数的行带警告图标。
+void ObjectFieldModelTests::NegativeCountsCarryTheirConsequence() {
+    Fixture fixture; QVERIFY(fixture.valid);
+    auto document = Parse(ObjectType::Ability, "[A000]\n_parent=\"AHbz\"\n"); QVERIFY(document);
+    const ObjectKey object{ObjectType::Ability, "A000"};
+    QUndoStack undo; ObjectFieldModel model;
+    model.SetUndoStack(&undo); model.SetContext(&fixture.catalog, &fixture.schema); model.SetDocument(document.get(), &object);
+    const auto count = [&] { return model.index(FindRow(model, "Hwe2", 1), 3); };
+    const auto tip = [&] { return count().data(Qt::ToolTipRole).toString(); };
+    QVERIFY(tip().contains(QStringLiteral("范围: 1 到 24")) && !tip().contains(QStringLiteral("崩溃")));
+    QVERIFY(count().data(Qt::DecorationRole).value<QIcon>().isNull());
+    const QString refused = model.WriteText(count().row(), -1);
+    QVERIFY(refused.contains(QStringLiteral("1 到 24")) && refused.contains(QStringLiteral("崩溃")));
+    QVERIFY(model.WriteText(count().row(), -1, FieldRange::Forced).isEmpty());
+    QVERIFY(tip().contains(QStringLiteral("崩溃")));
+    QVERIFY(!count().data(Qt::DecorationRole).value<QIcon>().isNull());
+    // 自动填充等级同样只在作者放开时接受范围以外的值。
+    QVERIFY(model.SetLevelValues(count().row(), {{1, QStringLiteral("2")}, {2, QStringLiteral("-1")}}, QStringLiteral("x")).contains(QStringLiteral("第 2 级")));
+    QVERIFY(model.SetLevelValues(count().row(), {{1, QStringLiteral("2")}, {2, QStringLiteral("-1")}}, QStringLiteral("x"), FieldRange::Forced).isEmpty());
+    QVERIFY(count().data(Qt::DecorationRole).value<QIcon>().isNull());
+    QCOMPARE(undo.count(), 2);
     undo.clear();
 }
 

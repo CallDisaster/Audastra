@@ -1,5 +1,6 @@
 #include "ObjectModels.h"
 #include "ObjectModelsDetail.h"
+#include "Widgets/CellNote.h"
 #include "Widgets/RoundedPopups.h"
 #include "Widgets/WarcraftTextPreview.h"
 #include "Widgets/TablePopupAnchor.h"
@@ -15,6 +16,9 @@ using namespace War3Map::ObjectData;
 using namespace ObjectModelsDetail;
 
 // 字段编辑委托：按字段类型提供编辑器与引用选择。
+namespace {
+constexpr char kForcedProperty[] = "beyondLimits"; // 编辑框上的标记：按住 Shift 打开的
+}
 
 ObjectFieldDelegate::ObjectFieldDelegate(QObject* parent) : QStyledItemDelegate(parent) {
     if (auto* view = qobject_cast<QAbstractItemView*>(parent)) {
@@ -27,15 +31,16 @@ bool ObjectFieldDelegate::eventFilter(QObject* object, QEvent* event) {
         auto* view = qobject_cast<QAbstractItemView*>(object);
         if (view && event->type() == QEvent::KeyPress) {
             const auto* key = static_cast<QKeyEvent*>(event);
-            if (resourcePickerFactory_ && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
-                const auto current = view->currentIndex().siblingAtColumn(3);
-                const auto* fields = qobject_cast<const ObjectFieldModel*>(current.model());
-                const auto* definition = fields ? fields->DefinitionAt(current.row()) : nullptr;
-                if (definition && War3Map::Services::DescribeObjectResourceField(*definition)) {
-                    view->setCurrentIndex(current);
-                    QStyleOptionViewItem option; option.widget = view->viewport(); option.rect = view->visualRect(current);
-                    return editorEvent(event, view->model(), option, current);
-                }
+            // 回车打开当前字段。编辑框里的回车处理完会再传到表格，那时编辑框还开着，不能当成又一次打开。
+            const auto current = view->currentIndex().siblingAtColumn(3);
+            if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)
+                && !(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+                && qobject_cast<const ObjectFieldModel*>(current.model()) && current.flags().testFlag(Qt::ItemIsEditable)
+                && !view->isPersistentEditorOpen(current)) {
+                view->setCurrentIndex(current);
+                QStyleOptionViewItem option; option.widget = view->viewport(); option.rect = view->visualRect(current);
+                if (!editorEvent(event, view->model(), option, current)) view->edit(current);
+                return true;
             }
             const auto text = key->text();
             const bool numeric = !text.isEmpty() && (text.front().isDigit() || text.front() == '-' || text.front() == '+' || text.front() == '.');
@@ -60,7 +65,15 @@ QWidget* ObjectFieldDelegate::createEditor(QWidget* parent, const QStyleOptionVi
     if (index.column() != 3 || !model) return QStyledItemDelegate::createEditor(parent, option, index);
     const auto* definition = model->DefinitionAt(index.row());
     const auto value = model->EditorValueAt(index.row());
+    const bool forced = std::exchange(openForced_, false);
     if (!value) return nullptr;
+    // 数值框带上“按住 Shift 打开”的标记；格子旁边写明平时的范围和填负数会怎样。
+    const auto opened = [&](QWidget* editor) {
+        editor->setProperty(kForcedProperty, forced);
+        if (auto* view = qobject_cast<QAbstractItemView*>(this->parent()); view && forced && definition)
+            War3Map::UiKit::CellNote::Show(*view, index, ForcedEditNote(*definition), War3Map::UiKit::CellNote::Kind::Editing);
+        return editor;
+    };
     if (definition && resourcePickerFactory_ && War3Map::Services::DescribeObjectResourceField(*definition)) return nullptr;
     if (definition && (!definition->referenceTypes.empty() || IsMultilineTextField(definition, value))) return nullptr;
     if (definition && !definition->choices.empty()) {
@@ -72,13 +85,13 @@ QWidget* ObjectFieldDelegate::createEditor(QWidget* parent, const QStyleOptionVi
         auto* spin = new QSpinBox(parent);
         spin->setRange((std::numeric_limits<std::int32_t>::min)(), (std::numeric_limits<std::int32_t>::max)());
         spin->setFrame(false);
-        return spin;
+        return opened(spin);
     }
     if (std::holds_alternative<bool>(*value)) return new QCheckBox(parent);
     // 实数用完整精度文本输入，避免QDoubleSpinBox打开即四舍五入/截断。
     auto* edit = new QLineEdit(parent);
     edit->setFrame(false);
-    return edit;
+    return std::holds_alternative<float>(*value) ? opened(edit) : edit;
 }
 void ObjectFieldDelegate::setEditorData(QWidget* editor, const QModelIndex& index) const {
     const auto* model = qobject_cast<const ObjectFieldModel*>(index.model());
@@ -101,16 +114,32 @@ void ObjectFieldDelegate::setEditorData(QWidget* editor, const QModelIndex& inde
     }
 }
 void ObjectFieldDelegate::setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const {
-    if (auto* spin = qobject_cast<QSpinBox*>(editor)) { model->setData(index, spin->value(), Qt::EditRole); return; }
-    if (auto* check = qobject_cast<QCheckBox*>(editor)) { model->setData(index, check->isChecked() ? "true" : "false", Qt::EditRole); return; }
-    if (auto* choices = qobject_cast<QComboBox*>(editor)) { model->setData(index, choices->currentData(), Qt::EditRole); return; }
-    if (auto* edit = qobject_cast<QLineEdit*>(editor)) model->setData(index, edit->text(), Qt::EditRole);
+    const auto write = [&](const QVariant& value) {
+        auto* fields = qobject_cast<ObjectFieldModel*>(model);
+        if (!fields) { model->setData(index, value, Qt::EditRole); return; }
+        const QString problem = fields->WriteText(index.row(), value,
+            editor->property(kForcedProperty).toBool() ? FieldRange::Forced : FieldRange::Listed);
+        if (auto* view = qobject_cast<QAbstractItemView*>(parent()); view && !problem.isEmpty())
+            War3Map::UiKit::CellNote::Show(*view, index, problem, War3Map::UiKit::CellNote::Kind::Problem, 9000);
+    };
+    if (const auto* spin = qobject_cast<QSpinBox*>(editor)) write(spin->value());
+    else if (const auto* check = qobject_cast<QCheckBox*>(editor)) write(check->isChecked() ? QStringLiteral("true") : QStringLiteral("false"));
+    else if (const auto* choices = qobject_cast<QComboBox*>(editor)) write(choices->currentData());
+    else if (const auto* edit = qobject_cast<QLineEdit*>(editor)) write(edit->text());
 }
 
 bool ObjectFieldDelegate::editorEvent(QEvent* event, QAbstractItemModel* abstractModel,
     const QStyleOptionViewItem& option, const QModelIndex& index) {
     auto* model = qobject_cast<ObjectFieldModel*>(abstractModel);
     const auto* definition = model ? model->DefinitionAt(index.row()) : nullptr;
+    // 双击、F2 或回车打开时按着 Shift：这次不受上下限限制。打字直接改的不算，免得打“+”也触发。
+    openForced_ = false;
+    if (event->type() == QEvent::MouseButtonDblClick) openForced_ = static_cast<QMouseEvent*>(event)->modifiers().testFlag(Qt::ShiftModifier);
+    else if (event->type() == QEvent::KeyPress) {
+        const auto* pressed = static_cast<QKeyEvent*>(event);
+        openForced_ = pressed->modifiers().testFlag(Qt::ShiftModifier)
+            && (pressed->key() == Qt::Key_F2 || pressed->key() == Qt::Key_Return || pressed->key() == Qt::Key_Enter);
+    }
     if (!model || index.column() != 3 || !definition ||
         !(model->flags(index) & Qt::ItemIsEditable)) return QStyledItemDelegate::editorEvent(event, abstractModel, option, index);
     const auto value = model->EditorValueAt(index.row());

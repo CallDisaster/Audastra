@@ -36,7 +36,8 @@ public:
             [this](const ObjectKey& key) {
                 const auto scripts = project_.CaptureDeletionScripts();
                 return project_.AssessDeletion(key, &scripts);
-            }
+            },
+            [this](const ObjectKey& key) { return project_.ObjectTip(key.type, key.rawcode); }
         };
     }
     Result<Services::ObjectCommandContext> Context(ObjectType type) {

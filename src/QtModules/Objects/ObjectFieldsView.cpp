@@ -3,6 +3,7 @@
 #include "War3MapCore/Feedback/RunLog.h"
 #include "ObjectModuleShared.h"
 #include "Widgets/RoundedPopups.h"
+#include "Widgets/CellNote.h"
 #include "Widgets/TablePopupAnchor.h"
 
 #include "EditorProject.h"
@@ -212,6 +213,7 @@ void ObjectModule::ShowStandardObject(const ObjectViewEntry& entry) {
     const QIcon icon = project_->iconProvider_->IconForTexture(entry.iconPath);
     objectPreviewIcon_->setPixmap(icon.pixmap(64, 64));
     if (icon.isNull()) objectPreviewIcon_->setText(tr("无图标"));
+    ShowObjectTip(entry.id);
     standardFieldModel_->removeRows(0, standardFieldModel_->rowCount());
     const bool raw = showRawFields_->isChecked();
     standardFieldModel_->setHorizontalHeaderLabels({raw ? tr("原始字段") : tr("字段"), tr("默认值")});
@@ -310,6 +312,40 @@ void ObjectModule::ShowStandardObject(const ObjectViewEntry& entry) {
     SyncObjectTreeSelection();
 }
 
+void ObjectModule::ShowObjectTip(const QString& rawcode) {
+    const auto text = rawcode.isEmpty() ? std::string{} : project_->ObjectTip(static_cast<ObjectType>(currentObjectType_), rawcode.toStdString());
+    objectTip_->setText(text.empty() ? QString{} : tr("YDWE 提示：%1").arg(U8(text)));
+    objectTip_->setVisible(!text.empty());
+}
+
+ObjectFieldMatch ObjectModule::MatchStandardField(const QString& rawcode, const QString& sourceField) const {
+    const auto type = static_cast<ObjectType>(currentObjectType_);
+    const auto* base = project_->standardCatalog_ ? project_->standardCatalog_->Find(type, rawcode.toStdString()) : nullptr;
+    if (!base || !project_->objectFieldSchema_) return {};
+    ObjectFieldContext context;
+    context.rawcode = base->key.rawcode;
+    context.baseCode = std::string(base->Field("code"));
+    if (context.baseCode.empty()) context.baseCode = base->key.rawcode;
+    context.hero = base->category == "hero";
+    context.building = base->category == "building";
+    context.item = type == ObjectType::Item;
+    return project_->objectFieldSchema_->MatchSourceField(type, sourceField.toStdString(), context);
+}
+
+void ObjectModule::EditStandardField(const QModelIndex& proxyIndex, bool forced) {
+    auto* view = qobject_cast<QTableView*>(objectDetailPages_->widget(0));
+    if (!view || !proxyIndex.isValid()) return;
+    standardEditRange_ = forced ? FieldRange::Forced : FieldRange::Listed;
+    view->edit(proxyIndex);
+    if (!forced) return;
+    // 说明贴在正编辑的格子旁边：平时的范围，以及填负数会怎样。
+    const auto* keyItem = standardFieldModel_->item(standardFieldFilter_->mapToSource(proxyIndex).row(), 0);
+    const auto* definition = keyItem ? MatchStandardField(proxyIndex.data(kStandardObjectRole).toString(),
+        keyItem->data(Qt::UserRole).toString()).definition : nullptr;
+    if (definition && definition->nativeValueType && *definition->nativeValueType != NativeValueType::String)
+        UiKit::CellNote::Show(*view, proxyIndex, ::ObjectModelsDetail::ForcedEditNote(*definition), UiKit::CellNote::Kind::Editing);
+}
+
 void ObjectModule::OnStandardFieldChanged(QStandardItem* item) {
     if (!item || item->column() != 1 || !item->data(kStandardEditableRole).toBool()) return;
     const QString previous = item->data(kStandardDisplayRole).toString();
@@ -319,16 +355,22 @@ void ObjectModule::OnStandardFieldChanged(QStandardItem* item) {
     const auto* keyItem = standardFieldModel_->item(item->row(), 0);
     const QString sourceField = keyItem ? keyItem->data(Qt::UserRole).toString() : QString{};
     const int type = currentObjectType_;
+    const auto range = standardEditRange_;
     const QPersistentModelIndex pending(standardFieldModel_->indexFromItem(item));
     // 提交后会重建对象目录和属性模型，不能在 itemChanged 调用栈中销毁当前 item。
-    QTimer::singleShot(0, this, [this, pending, previous, submitted, rawcode, sourceField, type] {
+    QTimer::singleShot(0, this, [this, pending, previous, submitted, rawcode, sourceField, type, range] {
         const auto selected = standardObjectBrowser_->CurrentEntry();
+        QString problem;
         if (type == currentObjectType_ && selected && selected->id == rawcode &&
             objectSourceTabs_->currentIndex() == 0 &&
-            CommitStandardFieldValue(rawcode, sourceField, submitted)) return;
+            CommitStandardFieldValue(rawcode, sourceField, submitted, range, &problem)) return;
         if (pending.isValid() && pending.data(kStandardObjectRole).toString() == rawcode) {
-            const QSignalBlocker restoring(standardFieldModel_);
-            standardFieldModel_->setData(pending, previous, Qt::EditRole);
+            {
+                const QSignalBlocker restoring(standardFieldModel_);
+                standardFieldModel_->setData(pending, previous, Qt::EditRole);
+            }
+            if (auto* view = qobject_cast<QTableView*>(objectDetailPages_->widget(0)); view && !problem.isEmpty())
+                UiKit::CellNote::Show(*view, standardFieldFilter_->mapFromSource(pending), problem, UiKit::CellNote::Kind::Problem, 9000);
         }
         ShowStatus(tr("字段未修改"), 7000);
     });
@@ -345,17 +387,7 @@ void ObjectModule::BeginStandardReferenceEdit(const QModelIndex& proxyIndex) {
     const QString rawcode = valueItem->data(kStandardObjectRole).toString();
     if (selected->id != rawcode) return;
     const QString sourceField = keyItem->data(Qt::UserRole).toString();
-    const auto type = static_cast<ObjectType>(currentObjectType_);
-    const auto* base = project_->standardCatalog_->Find(type, rawcode.toStdString());
-    if (!base) return;
-    ObjectFieldContext context;
-    context.rawcode = base->key.rawcode;
-    context.baseCode = std::string(base->Field("code"));
-    if (context.baseCode.empty()) context.baseCode = base->key.rawcode;
-    context.hero = base->category == "hero";
-    context.building = base->category == "building";
-    context.item = type == ObjectType::Item;
-    const auto match = project_->objectFieldSchema_->MatchSourceField(type, sourceField.toStdString(), context);
+    const auto match = MatchStandardField(rawcode, sourceField);
     if (!match.definition || !match.safeToEdit) return;
 
     QVector<ObjectViewEntry> candidates;
@@ -522,7 +554,8 @@ void ObjectModule::CopyObjectFieldValue() {
     auto* mime = new QMimeData;
     mime->setText(value->text);
     mime->setData(QString::fromLatin1(kObjectFieldMime), QJsonDocument(QJsonObject{
-        {QStringLiteral("type"), value->valueType}, {QStringLiteral("text"), value->text}}).toJson(QJsonDocument::Compact));
+        {QStringLiteral("type"), value->valueType}, {QStringLiteral("text"), value->text},
+        {QStringLiteral("field"), value->field}}).toJson(QJsonDocument::Compact));
     QGuiApplication::clipboard()->setMimeData(mime);
 }
 
@@ -533,7 +566,8 @@ void ObjectModule::PasteObjectFieldValue() {
     ObjectFieldModel::FieldClipboard value;
     if (mime->hasFormat(QString::fromLatin1(kObjectFieldMime))) {
         const auto json = QJsonDocument::fromJson(mime->data(QString::fromLatin1(kObjectFieldMime))).object();
-        value = {json.value(QStringLiteral("text")).toString(), json.value(QStringLiteral("type")).toString()};
+        value = {json.value(QStringLiteral("text")).toString(), json.value(QStringLiteral("type")).toString(),
+            json.value(QStringLiteral("field")).toString()};
     } else if (mime->hasText()) {
         value.text = mime->text();
     } else {
@@ -549,16 +583,17 @@ void ObjectModule::PasteObjectFieldValue() {
 }
 
 void ObjectModule::AutofillObjectFieldLevels(int row) {
+    const auto range = QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier) ? FieldRange::Forced : FieldRange::Listed;
     const auto kind = objectFieldModel_->LevelAutofillKindAt(row);
     const auto levels = objectFieldModel_->LevelValuesOf(row);
     const auto* definition = objectFieldModel_->DefinitionAt(row);
     if (!kind || levels.empty() || !definition) return;
     const QString name = ObjectFieldLabel(definition, showRawFields_->isChecked());
     LevelAutofillDialog dialog(name, *kind, ::ObjectModelsDetail::IsMultilineTextField(definition, objectFieldModel_->EditorValueAt(row)),
-        levels, [this, row, definition, name](const LevelAutofillDialog::Values& values) {
+        levels, [this, row, definition, name, range](const LevelAutofillDialog::Values& values) {
             // 表单打开期间字段表可能因来源变化重建；行号不再指向同一字段时不写。
             if (objectFieldModel_->DefinitionAt(row) != definition) return tr("字段列表已变化，请重新打开自动填充。");
-            return objectFieldModel_->SetLevelValues(row, values, tr("自动填充 %1").arg(name));
+            return objectFieldModel_->SetLevelValues(row, values, tr("自动填充 %1").arg(name), range);
         }, objectFieldView_->window());
     dialog.exec();
 }

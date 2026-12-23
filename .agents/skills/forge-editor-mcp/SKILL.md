@@ -39,6 +39,14 @@ description: 通过 Audastra/War3MapEditor64 的 MCP 查询、编辑并保存 Wa
 
 典型顺序：`objects_list(kind=unit,query=名称)` → `objects_get(kind=unit,id=…,fields=[…])` → `objects_field_options(kind=unit,id=…,field=…)` → `objects_set_fields` → 原入口的预览/保存 → 重新打开并读回。每次修改都从最新查询返回复制 `project_identity` 和 `revision`，把后者作为 `expected_revision`。这些值在 GUI 与独立工作区格式不同，只能在原宿主使用，不能互换。
 
+文字和数值的写法：
+
+- 只改作者要的字段，没提到的名字、提示和说明保持原样。物品带的技能在游戏里不显示自己的名字和说明，玩家看到的是物品的文字；做物品时只写物品的说明，不改技能的名字和描述。确实要让作者区分几个相同的技能时，只写“编辑器后缀”。
+- 改写名字、提示、说明前先用 `objects_text` 或 `objects_get` 读出原文，沿用它的颜色代码（`|cffRRGGBB…|r`）、换行（`|n`）和排版。值是 `TRIGSTR_` 引用时，原文在行尾注释或 `display_value` 里，颜色代码照原样给出。新建的物体参照同一张地图里同类物体的写法。
+- 写入结果带 `notes` 时照着处理，例如新文字丢了原来的颜色代码。
+- 数值超出字段范围会被拒绝。作者明确要范围以外的值（如 -10 的生命回复）时带上 `allow_out_of_range=true`；召唤数量一类的字段填负数可能让游戏崩溃，`objects_get` 的 `negative_value` 写着实际后果，先告诉作者再写。
+- `objects_get` 的 `ydwe_tip` 是作者 YDWE / KKWE 目录里带的技能说明，仅供参考。
+
 编辑器入口的物编变更和原有界面编辑共享撤销/重做与修订；保存继续使用 `editor_save_map`。独立入口返回 `transaction_id`、`transaction_revision`，后续按实际 `preview_edit`、`validate_edit`、`save_map_edit_candidate` schema 使用同一事务，物编冻结快照和 WTG/WCT 在同一保存服务中发布。字段操作成功只表示已编辑，`saved=false` 不表示已写到地图。
 
 ## 变量

@@ -2,6 +2,7 @@
 #include "McpMapDataJson.h"
 #include "McpToolInternal.h"
 #include "War3MapCore/Services/NameResolution.h"
+#include "War3MapCore/Text/WarcraftText.h"
 
 #include <QJsonDocument>
 
@@ -756,11 +757,17 @@ QJsonObject InvokeMapDataTool(const QString& name, const QJsonObject& arguments,
                 prepared.insert("write_mode", writeMode);
                 prepared.insert("changes_shared_references", stringsChanged);
                 if (stringsChanged) {
-                    QJsonArray ids;
+                    QJsonArray ids, notes;
                     const auto& oldEntries = before.Strings()->entries;
                     const auto& newEntries = after.Strings()->entries;
-                    for (std::size_t row = 0; row < oldEntries.size(); ++row)
-                        if (oldEntries[row].value != newEntries[row].value) ids.append(QString::number(oldEntries[row].id));
+                    for (std::size_t row = 0; row < oldEntries.size(); ++row) {
+                        if (oldEntries[row].value == newEntries[row].value) continue;
+                        ids.append(QString::number(oldEntries[row].id));
+                        if (const auto colour = War3Map::Text::LostColourCode(oldEntries[row].value, newEntries[row].value); !colour.empty())
+                            notes.append(QStringLiteral("字符串 %1：原文用了颜色代码（%2…|r），新文字里一个都没有。作者没有要求去掉颜色时，照原文的上色方式补上，再写一次。")
+                                .arg(oldEntries[row].id).arg(QString::fromStdString(colour)));
+                    }
+                    if (!notes.isEmpty()) prepared.insert("notes", notes);
                     prepared.insert("shared_string_ids", ids);
                     prepared.insert("shared_reference_notice", "保留原 W3I 引用；同一 WTS 编号的其它地图字段也会读取新文字。");
                 }

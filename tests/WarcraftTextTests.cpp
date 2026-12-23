@@ -118,12 +118,23 @@ void SourceCompatibility() {
     Require(gbk.Succeeded() && gbk.value && gbk.value->codepoint == 0x4e2d && gbk.value->bytes == 2, "unchanged CP936 path changed");
 }
 
+// 改写后的文字有没有把原来的颜色代码全弄丢。
+void LostColours() {
+    Require(LostColourCode("|cffffcc00红剑|r", "红剑") == "|cffffcc00", "lost colours name the first code");
+    Require(LostColourCode("前 |CFF00FF00绿|r |cff0000ff蓝|r", "绿蓝") == "|CFF00FF00", "codes are found in either case");
+    Require(LostColourCode("|cffffcc00红剑|r", "|cff00ff00绿剑|r").empty(), "another colour is a decision, not a loss");
+    Require(LostColourCode("红剑", "绿剑").empty(), "plain text has nothing to lose");
+    Require(LostColourCode("|cffffcc00红剑|r", "").empty(), "clearing a text is no rewrite");
+    Require(LostColourCode("||cffffcc00 是竖线", "竖线").empty(), "an escaped bar starts no code");
+    Require(LostColourCode("|cffffcc0", "x").empty() && LostColourCode("|cggffcc00", "x").empty(), "broken codes do not count");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     try {
         const std::string group = argc > 1 ? argv[1] : "all";
-        if (group == "format" || group == "all") Formatting();
+        if (group == "format" || group == "all") { Formatting(); LostColours(); }
         if (group == "budgets" || group == "all") BudgetsAndUtf8();
         if (group == "source" || group == "all") SourceCompatibility();
         if (group != "format" && group != "budgets" && group != "source" && group != "all") throw std::runtime_error("unknown test group");

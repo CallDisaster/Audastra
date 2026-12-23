@@ -1,5 +1,6 @@
 #include "ObjectModels.h"
 #include "ObjectModelsDetail.h"
+#include "Icons/SvgIcons.h"
 #include "War3MapCore/ObjectData/LevelCount.h"
 
 #include <exception>
@@ -349,6 +350,16 @@ QVariant ObjectFieldModel::data(const QModelIndex& index, int role) const {
         if (field->overridden) return QBrush(QColor(0xd8, 0x6c, 0xd8)); // 与原版一致：修改过的字段为品红色
         return {};
     }
+    // 填了负数、而且游戏里试过会出问题的数值，前面放一个警告图标；说明在悬停提示里。
+    const auto risk = [field]() -> QString {
+        const auto tip = field->definition ? NegativeValueTip(*field->definition) : std::string_view{};
+        const auto* number = std::get_if<std::int32_t>(&field->effective.value);
+        return !tip.empty() && number && *number < 0 ? ToQString(std::string(tip)) : QString{};
+    };
+    if (role == Qt::DecorationRole && index.column() == 3 && !risk().isEmpty()) {
+        static const QIcon warning = War3Map::UiKit::SvgIcon(QStringLiteral("lucide/triangle-alert"), QColor(0xe3, 0xb3, 0x41));
+        return warning;
+    }
     if (role == Qt::ToolTipRole) {
         QString tooltip = tr("%1\n字段: %2\n索引: %3\n继承值: %4\n当前来源: %5\n继承来源: %6\n%7%8")
             .arg(label, raw, IndexText(field->canonicalKey),
@@ -357,6 +368,10 @@ QVariant ObjectFieldModel::data(const QModelIndex& index, int role) const {
                 field->baselineSource.isEmpty() ? tr("未解析") : field->baselineSource,
                 field->overridden ? tr("已修改") : tr("默认"),
                 field->editable ? QString{} : QChar('\n') + (field->reason.isEmpty() ? tr("只读") : field->reason));
+        if (field->definition)
+            if (const auto limits = LimitsOf(*field->definition); limits && !limits->Empty())
+                tooltip += tr("\n范围: %1").arg(ToQString(LimitsText(*limits)));
+        if (const auto text = risk(); !text.isEmpty()) tooltip += tr("\n\n注意: %1").arg(text);
         if (IsMultilineTextField(field->definition, EditorValueAt(index.row()))) {
             const auto referenced = ReferencedTextAt(index.row());
             tooltip += tr("\n\n完整内容:\n%1").arg(ToQString(referenced ? *referenced : ValueToDisplayString(field->effective.value)));
@@ -416,16 +431,23 @@ void ObjectFieldModel::CommitSnapshot(LniObjectDocument next, const QString& lab
     else apply(next);
 }
 
-std::optional<Value> ObjectFieldModel::ConvertedValue(const FieldRow& field, const QVariant& input) const {
+std::optional<Value> ObjectFieldModel::ConvertedValue(const FieldRow& field, const QVariant& input,
+    FieldRange range, QString& problem) const {
     auto converted = field.definition ? SchemaValue(field.definition, input) : ConvertEditedValue(field.effective.value, input);
-    if (!converted) return std::nullopt;
+    if (!converted) {
+        const QString type = ValueTypeOf(field);
+        problem = type == QStringLiteral("int") ? tr("这一项要填整数，没有写入。")
+            : type == QStringLiteral("real") ? tr("这一项要填数字，没有写入。") : tr("值不符合这一项的类型，没有写入。");
+        return std::nullopt;
+    }
     if (field.definition && (std::holds_alternative<std::int32_t>(*converted) || std::holds_alternative<float>(*converted))) {
         const double numeric = std::holds_alternative<float>(*converted) ? std::get<float>(*converted) : std::get<std::int32_t>(*converted);
-        bool valid = false;
-        const double minimum = ToQString(field.definition->minimum).toDouble(&valid);
-        if (valid && numeric < minimum) return std::nullopt;
-        const double maximum = ToQString(field.definition->maximum).toDouble(&valid);
-        if (valid && numeric > maximum) return std::nullopt;
+        // 本来就在范围以外的值，打开后原样确认不算超出范围。
+        const bool unchanged = ValueToDisplayString(*converted) == ValueToDisplayString(field.effective.value);
+        if (const auto limits = LimitsOf(*field.definition, range); limits && !unchanged && !limits->Contains(numeric)) {
+            problem = OutOfRangeNote(*field.definition, range, numeric);
+            return std::nullopt;
+        }
     }
     // 既有bool文档保留值类型；native bool是整数。
     if (std::holds_alternative<bool>(field.effective.value) && IsBoolean(field.definition))
@@ -473,7 +495,8 @@ std::vector<std::pair<std::uint32_t, QString>> ObjectFieldModel::LevelValuesOf(i
     return values;
 }
 
-QString ObjectFieldModel::SetLevelValues(int row, const std::vector<std::pair<std::uint32_t, QString>>& values, const QString& label) {
+QString ObjectFieldModel::SetLevelValues(int row, const std::vector<std::pair<std::uint32_t, QString>>& values, const QString& label,
+    FieldRange range) {
     if (writeGate_ && !writeGate_()) return tr("物编目录校验未通过，未写入；原因见问题列表。");
     const auto* field = RowAt(row);
     if (!field || !document_ || !object_) return tr("没有选中字段。");
@@ -487,8 +510,9 @@ QString ObjectFieldModel::SetLevelValues(int row, const std::vector<std::pair<st
         if (member == family.end()) return tr("当前对象没有第 %1 级。").arg(level);
         const FieldRow& target = rows_[*member];
         if (!target.editable) return tr("第 %1 级只读：%2").arg(level).arg(target.reason.isEmpty() ? tr("不可编辑") : target.reason);
-        const auto converted = ConvertedValue(target, text);
-        if (!converted) return tr("第 %1 级的值 %2 不符合字段类型或取值范围。").arg(level).arg(text);
+        QString problem;
+        const auto converted = ConvertedValue(target, text, range, problem);
+        if (!converted) return tr("第 %1 级是 %2：%3").arg(level).arg(text, problem);
         if (ValueToDisplayString(*converted) == ValueToDisplayString(target.effective.value)) continue;
         if (!StoreValue(next, target, *converted)) return tr("第 %1 级写入失败。").arg(level);
         changed = true;
@@ -498,9 +522,12 @@ QString ObjectFieldModel::SetLevelValues(int row, const std::vector<std::pair<st
 }
 
 bool ObjectFieldModel::setData(const QModelIndex& index, const QVariant& input, int role) {
-    if (role != Qt::EditRole || index.column() != 3) return false;
-    if (writeGate_ && !writeGate_()) return false;
-    return WriteValue(index.row(), input);
+    return role == Qt::EditRole && index.column() == 3 && WriteText(index.row(), input).isEmpty();
+}
+
+QString ObjectFieldModel::WriteText(int row, const QVariant& input, FieldRange range) {
+    if (writeGate_ && !writeGate_()) return tr("物编目录校验未通过，未写入；原因见问题列表。");
+    return WriteValue(row, input, range);
 }
 
 QString ObjectFieldModel::ValueTypeOf(const FieldRow& field) {
@@ -519,7 +546,8 @@ std::optional<ObjectFieldModel::FieldClipboard> ObjectFieldModel::CopyValueAt(in
     const auto* field = RowAt(row);
     if (!field) return std::nullopt;
     const auto referenced = ReferencedTextAt(row);
-    return FieldClipboard{ToQString(referenced ? *referenced : ValueToDisplayString(field->effective.value)), ValueTypeOf(*field)};
+    return FieldClipboard{ToQString(referenced ? *referenced : ValueToDisplayString(field->effective.value)), ValueTypeOf(*field),
+        ToQString(field->canonicalKey.fieldId)};
 }
 
 QString ObjectFieldModel::PasteValueAt(int row, const FieldClipboard& value) {
@@ -538,8 +566,8 @@ QString ObjectFieldModel::PasteValueAt(int row, const FieldClipboard& value) {
         return tr("类型不同（%1 → %2），未粘贴。").arg(name(value.valueType), name(target));
     }
     if (writeGate_ && !writeGate_()) return tr("物编目录校验未通过，未写入；原因见问题列表。");
-    if (!WriteValue(row, value.text)) return tr("值不符合该字段的类型或取值范围，未粘贴。");
-    return {};
+    const bool same = !value.field.isEmpty() && value.field == ToQString(field->canonicalKey.fieldId);
+    return WriteValue(row, value.text, same ? FieldRange::Forced : FieldRange::Listed);
 }
 
 bool ObjectFieldModel::StoreValue(LniObjectDocument& next, const FieldRow& field, Value value) const {
@@ -548,29 +576,33 @@ bool ObjectFieldModel::StoreValue(LniObjectDocument& next, const FieldRow& field
     return true;
 }
 
-bool ObjectFieldModel::WriteValue(int row, const QVariant& input) {
+QString ObjectFieldModel::WriteValue(int row, const QVariant& input, FieldRange range) {
     const auto* field = RowAt(row);
-    if (!field || !field->editable || !document_ || !object_) return false;
+    if (!field || !document_ || !object_) return tr("没有选中字段。");
+    if (!field->editable) return field->reason.isEmpty() ? tr("该字段只读。") : field->reason;
     const QModelIndex index = this->index(row, 3);
     // 编辑框里是引用的正文；原样提交表示没有修改，保留 TRIGSTR 引用。
     if (const auto referenced = ReferencedTextAt(index.row());
-        referenced && input.metaType().id() == QMetaType::QString && input.toString().toStdString() == *referenced) return true;
+        referenced && input.metaType().id() == QMetaType::QString && input.toString().toStdString() == *referenced) return {};
     QVariant value = input;
     if (field->definition && !field->definition->referenceTypes.empty()) {
         const QStringList ids = input.metaType().id() == QMetaType::QStringList ? input.toStringList()
             : input.toString().isEmpty() ? QStringList{} : input.toString().split(QChar(','), Qt::KeepEmptyParts);
         // 既有未知ID保留；新增只能是四字节ASCII标识，不去重、不改变次序。
         const QStringList oldIds = ReferenceIds(field->effective.value);
-        if (ids == oldIds) return true;
-        for (const auto& id : ids) if (!ValidRawcode(id) && !oldIds.contains(id)) return false;
-        if (!field->definition->isList && ids.size() > 1) return false;
+        if (ids == oldIds) return {};
+        for (const auto& id : ids)
+            if (!ValidRawcode(id) && !oldIds.contains(id)) return tr("“%1”不是四位编号，没有写入。").arg(id);
+        if (!field->definition->isList && ids.size() > 1) return tr("这一项只能填一个编号，没有写入。");
         value = ids.join(QChar(','));
     }
-    const auto converted = ConvertedValue(*field, value);
-    if (!converted) return false;
-    if (ValueToDisplayString(*converted) == ValueToDisplayString(field->effective.value)) return true;
+    QString problem;
+    const auto converted = ConvertedValue(*field, value, range, problem);
+    if (!converted) return problem;
+    if (ValueToDisplayString(*converted) == ValueToDisplayString(field->effective.value)) return {};
+    const QString failed = tr("字段未写入；当前值或字段结构无法安全编辑。");
     LniObjectDocument next = *document_;
-    if (!StoreValue(next, *field, *converted)) return false;
+    if (!StoreValue(next, *field, *converted)) return failed;
     // 提高技能等级数：新等级沿用上一级的值一起写入，同一步撤销（游戏不会替缺数据的等级补值）。
     if (field->definition && IsLevelCountField(*field->definition)) {
         const auto before = LevelCountValue(field->effective.value);
@@ -581,11 +613,11 @@ bool ObjectFieldModel::WriteValue(int row, const QVariant& input) {
                 if (row.definition && IsPerLevelField(*row.definition, row.canonicalKey))
                     known.push_back({row.canonicalKey, row.definition, row.effective.value});
             for (const auto& fill : FillAddedLevels(known, *before, *after))
-                if (!next.SetModification(*object_, fill.key, fill.value).Succeeded()) return false;
+                if (!next.SetModification(*object_, fill.key, fill.value).Succeeded()) return failed;
         }
     }
     CommitSnapshot(std::move(next), tr("修改 %1").arg(field->definition ? ObjectFieldLabel(field->definition) : ToQString(field->effective.key.fieldId)));
-    return true;
+    return {};
 }
 
 bool ObjectFieldModel::CanReset(int row) const {

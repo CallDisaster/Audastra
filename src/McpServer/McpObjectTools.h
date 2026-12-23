@@ -14,6 +14,8 @@ struct ObjectToolHost {
     std::function<Result<Services::ObjectCommandContext>(ObjectData::ObjectType)> context;
     std::function<Status(const Services::ObjectCommandPlan&)> commit;
     std::function<Services::ObjectDeletionAssessment(const ObjectData::ObjectKey&)> audit;
+    // YDWE / KKWE 目录里带的技能说明；没有时返回空，不接也行。
+    std::function<std::string(const ObjectData::ObjectKey&)> tip;
 };
 
 [[nodiscard]] std::vector<ToolDefinition> ObjectToolDefinitions();

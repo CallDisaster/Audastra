@@ -1,4 +1,5 @@
 #include "ObjectCommandsFixture.h"
+#include "War3MapCore/ObjectData/ObjectFieldLimits.h"
 #include "War3MapCore/Services/ObjectFieldText.h"
 
 #include <cmath>
@@ -156,6 +157,41 @@ void AtomicFieldTypesAndReferences() {
     Require(!ResolveObjectField(ability, "A001", "adat", 0).Succeeded(), "level zero never silently becomes first level");
     Require(!ResolveObjectField(ability, "A001", "dataa1", 2).Succeeded(), "source key level mismatch rejects");
 }
+// 字段表的上下限平时照常检查；作者明确要范围以外的值时放开到正负 10 亿，填负数会出问题的字段说明后果。
+void ValuesBeyondTheListedRange() {
+    ObjectCommandsFixture fixture;
+    const auto unit = fixture.Context(ObjectType::Unit), ability = fixture.Context(ObjectType::Ability);
+    const auto message = [](const auto& result) { return result.diagnostics.empty() ? std::string{} : result.diagnostics.front().message; };
+    const auto refused = PlanObjectFieldChanges(unit, "u001", std::array{ObjectFieldChange{"uhpm", {}, {}, std::int32_t{-5}}});
+    Require(!refused.Succeeded() && refused.diagnostics.front().code == "OBJECT_VALUE_OUT_OF_RANGE"
+        && message(refused).find("1 到 1000") != std::string::npos && message(refused).find("allow_out_of_range") != std::string::npos,
+        "a refused number names the range and the way past it");
+    const auto forced = PlanObjectFieldChanges(unit, "u001", std::array{ObjectFieldChange{"uhpm", {}, {}, std::int32_t{-5}, true},
+        ObjectFieldChange{"ussc", {}, {}, -1.5f, true}});
+    Require(forced.Succeeded(), "values beyond the listed range are written on request");
+    const auto* record = forced.value->after.FindObject({ObjectType::Unit, "u001"});
+    Require(record && record->modifications.size() == 2 && record->modifications[0].value == Value{std::int32_t{-5}}
+        && record->modifications[1].value == Value{-1.5f}, "the exact values are kept");
+    Require(!PlanObjectFieldChanges(unit, "u001", std::array{ObjectFieldChange{"uhpm", {}, {}, std::int32_t{-2000000000}, true}}).Succeeded(),
+        "one thousand million is the limit even then");
+    auto written = unit; written.document = &forced.value->after;
+    const auto returned = PlanObjectFieldChanges(written, "u001", std::array{ObjectFieldChange{"uhpm", {}, {}, std::int32_t{-5}},
+        ObjectFieldChange{"ussc", {}, {}, 1.5f}});
+    Require(returned.Succeeded() && returned.value->HasChanges(), "a value that already lies outside may be handed back unchanged");
+    Require(!PlanObjectFieldChanges(written, "u001", std::array{ObjectFieldChange{"uhpm", {}, {}, std::int32_t{-6}}}).Succeeded(),
+        "another value outside the range still needs the request");
+    const auto count = PlanObjectFieldChanges(ability, "A001", std::array{ObjectFieldChange{"Hwe2", 1, {}, std::int32_t{-1}}});
+    Require(!count.Succeeded() && message(count).find("1 到 24") != std::string::npos && message(count).find("崩溃") != std::string::npos,
+        "a negative number of summoned units says what the game does");
+    Require(PlanObjectFieldChanges(ability, "A001", std::array{ObjectFieldChange{"Hwe2", 1, {}, std::int32_t{-1}, true}}).Succeeded(),
+        "and can still be written on request");
+    const auto* field = fixture.schema.FindNative(ObjectType::Unit, "uhpm");
+    Require(field && LimitsOf(*field) && LimitsText(*LimitsOf(*field)) == "1 到 1000" && LimitsOf(*field)->Contains(1) && !LimitsOf(*field)->Contains(0),
+        "limits come from the field table");
+    Require(LimitsText({0.5, {}}) == "不小于 0.5" && LimitsText({{}, 100.0}) == "不大于 100" && LimitsText({}).empty(), "one-sided limits read naturally");
+    auto unreadable = *field; unreadable.maximum = "很多";
+    Require(!LimitsOf(unreadable) && LimitsOf(unreadable, FieldRange::Forced), "a bound that is no number is reported, not guessed");
+}
 void CompactTextRoundtrip() {
     ObjectCommandsFixture fixture;
     auto context = fixture.Context(ObjectType::Unit);
@@ -209,7 +245,7 @@ void DeletionRemainsFailClosed() {
 }
 }
 int main() {
-    try { AllKindsReadCreateAndRoundtrip(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); CompactTextRoundtrip(); DeletionRemainsFailClosed();
+    try { AllKindsReadCreateAndRoundtrip(); BatchCreationMatchesSequentialCreation(); AtomicFieldTypesAndReferences(); ValuesBeyondTheListedRange(); CompactTextRoundtrip(); DeletionRemainsFailClosed();
         std::cout << "ObjectCommands tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "ObjectCommands test failure: " << error.what() << '\n'; return 1; }
 }

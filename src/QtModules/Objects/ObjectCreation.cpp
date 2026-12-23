@@ -302,7 +302,7 @@ void ObjectModule::EditSelectedStandardObject() {
 }
 
 bool ObjectModule::CommitStandardFieldValue(const QString& rawcode, const QString& sourceField,
-    const QString& value) {
+    const QString& value, FieldRange range, QString* problem) {
     const int index = currentObjectType_;
     if (index < 0 || index >= static_cast<int>(project_->objectDocuments_.size()) ||
         !project_->standardCatalog_ || !project_->objectFieldSchema_ || project_->projectRoot_.empty()) return false;
@@ -328,14 +328,7 @@ bool ObjectModule::CommitStandardFieldValue(const QString& rawcode, const QStrin
     }
     if (!candidate->FindObject(key) && !candidate->AddOriginalObject(key.rawcode).Succeeded()) return false;
 
-    ObjectFieldContext context;
-    context.rawcode = base->key.rawcode;
-    context.baseCode = std::string(base->Field("code"));
-    if (context.baseCode.empty()) context.baseCode = base->key.rawcode;
-    context.hero = base->category == "hero";
-    context.building = base->category == "building";
-    context.item = type == ObjectType::Item;
-    const auto match = project_->objectFieldSchema_->MatchSourceField(type, sourceField.toStdString(), context);
+    const auto match = MatchStandardField(rawcode, sourceField);
     if (!match.definition || !match.safeToEdit) return false;
 
     ObjectFieldModel trial;
@@ -359,8 +352,11 @@ bool ObjectModule::CommitStandardFieldValue(const QString& rawcode, const QStrin
             break;
         }
     }
-    if (!trial.setData(trial.index(fieldRow, 3), editedValue, Qt::EditRole) ||
-        candidate->EditFingerprint() == before) return false;
+    if (const QString refused = trial.WriteText(fieldRow, editedValue, range); !refused.isEmpty()) {
+        if (problem) *problem = refused;
+        return false;
+    }
+    if (candidate->EditFingerprint() == before) return false;
     if (!EnsureObjectDocument(index)) return false;
     // 确认真实文档在校验期间没有被换掉；最终只产生当前分类的一条撤销记录。
     if (current && current != project_->objectDocuments_[index].get()) return false;

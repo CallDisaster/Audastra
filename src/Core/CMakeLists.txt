@@ -115,6 +115,7 @@ add_library(War3MapCore STATIC
     Game/NativeDoodadCategoryDirectory.cpp
     Game/SoundChannels.cpp
     Game/WorldEditStringLoader.cpp
+    Game/ObjectTips.cpp
     Game/WorldEditStrings.cpp
     Hash.cpp
     Image/BlpImage.cpp

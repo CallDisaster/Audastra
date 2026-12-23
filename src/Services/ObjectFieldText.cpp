@@ -197,6 +197,8 @@ bool Address(std::string_view left, ObjectFieldChange& change, std::string& erro
 }
 }
 
+std::string QuotedFieldText(std::string_view text) { return Quoted(text); }
+
 Result<std::string> RenderObjectFieldText(std::span<const ObjectFieldRow> rows, const ObjectFieldTextOptions& options,
     const ObjectFieldValueNamer& namer) {
     std::string out;

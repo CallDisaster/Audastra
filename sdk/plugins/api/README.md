@@ -928,10 +928,11 @@
 
 #### `objects_apply_text`（map.edit）
 
-按 objects_text 的写法修改字段：只写要改的行，括号里的字段键决定改哪一项，显示名和 // 注释忽略。值写数字、"文本"、'A000'、true/false 或 ['A000','A001']。1..128 行整批校验、整批生效，错误带行号；进入撤销栈，不保存。
+按 objects_text 的写法修改字段：只写要改的行，括号里的字段键决定改哪一项，显示名和 // 注释忽略。值写数字、"文本"、'A000'、true/false 或 ['A000','A001']。1..128 行整批校验、整批生效，错误带行号；进入撤销栈，不保存。只写作者要改的字段；改写文字时沿用原文的颜色代码（\|cffRRGGBB…\|r）和换行（\|n）。返回里有 notes 时照着处理。
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `allow_out_of_range` | boolean | 否 | 作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value |
 | `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
 | `expected_revision` | string | 否 |  |
 | `id` | string | 是 |  |
@@ -983,7 +984,7 @@
 
 #### `objects_get`（map.read）
 
-读取对象当前值、继承默认值、中文字段名、原始键、类型和覆盖状态。fields可筛选原生四字节键或LNI键，字段结果有界分页。
+读取对象当前值、继承默认值、中文字段名、原始键、类型和覆盖状态。fields可筛选原生四字节键或LNI键，字段结果有界分页。值是字符串表引用（TRIGSTR_）时，display_value 是原文，颜色代码和换行都照原样。
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
@@ -1015,10 +1016,11 @@
 
 #### `objects_set_fields`（map.edit）
 
-原子修改1..128个字段并进入共用事务/撤销栈。数值按类型/范围校验，布尔用true/false，列表用有序字符串数组，引用必须实际存在。返回前后值和新修订，不保存。
+原子修改1..128个字段并进入共用事务/撤销栈。数值按类型/范围校验，布尔用true/false，列表用有序字符串数组，引用必须实际存在。返回前后值和新修订，不保存。只改作者要的字段；改写文字前先读原文，沿用它的颜色代码（\|cffRRGGBB…\|r）和换行（\|n）。返回里有 notes 时照着处理。
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `allow_out_of_range` | boolean | 否 | 作者明确要范围以外的数值（如 -10 的生命回复）时为 true；数量一类的字段填负数可能让游戏崩溃，看 objects_get 的 negative_value |
 | `binding_token` | string | 否 | editor_state 等结果里的 binding_token；可代替 project_identity、expected_revision 和 expected |
 | `changes` | array（object） | 是 |  |
 | `expected_revision` | string | 否 |  |
@@ -1233,6 +1235,7 @@
 | `document_generation` | string |
 | `external_dependencies_verified` | boolean |
 | `id` | string |
+| `indexed_references` | string |
 | `ok` | boolean |
 | `project_identity` | string |
 | `renames` | array |
@@ -1412,7 +1415,7 @@
 
 #### `variables_update`（map.edit）
 
-原子修改实际提供的类型、数组、长度、初始化flag或初值；changes不能为空，未提供值保留，不自动清空初值或修正长度。改名使用variables_rename。
+原子修改实际提供的类型、数组、长度、初始化flag或初值；changes不能为空，未提供值保留，不自动清空初值或修正长度。普通变量改成数组时，用着它的参数自动带上下标0，个数在indexed_references；带着下标在用的数组不能改回普通变量。改名使用variables_rename。
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|

@@ -66,7 +66,7 @@ struct ObjectCommandsFixture {
             const std::string prefix(ToString(kind.type));
             std::vector<ObjectRow> data{{{"ID", kind.base}, {"Name", "原始对象"}, {"HP", "100"},
                 {"scale", "1"}, {"race", "human"}, {"special", "0"}, {"abilList", "A001"},
-                {"code", kind.base}, {"DataA1", "10"}, {"DataA2", "20"}}};
+                {"code", kind.base}, {"DataA1", "10"}, {"DataA2", "20"}, {"DataB1", "1"}, {"DataB2", "2"}}};
             std::vector<ObjectRow> metadata{{{"ID", kind.nameField}, {"field", "Name"}, {"slk", "Profile"},
                 {"index", "0"}, {"type", "string"}, {"displayName", "名称"}}};
             if (kind.type == ObjectType::Unit) {
@@ -77,8 +77,13 @@ struct ObjectCommandsFixture {
                 metadata.push_back({{"ID", "uspe"}, {"field", "special"}, {"slk", "UnitData"}, {"type", "bool"}});
                 metadata.push_back({{"ID", "uabi"}, {"field", "abilList"}, {"slk", "UnitAbilities"}, {"type", "abilityList"}, {"canBeEmpty", "1"}});
             }
-            if (kind.type == ObjectType::Ability) metadata.push_back({{"ID", "adat"}, {"field", "Data"},
-                {"slk", "AbilityData"}, {"type", "int"}, {"repeat", "4"}, {"data", "1"}, {"useSpecific", "A001"}});
+            if (kind.type == ObjectType::Ability) {
+                metadata.push_back({{"ID", "adat"}, {"field", "Data"},
+                    {"slk", "AbilityData"}, {"type", "int"}, {"repeat", "4"}, {"data", "1"}, {"useSpecific", "A001"}});
+                // 召唤数量：编号与游戏的相同，填负数有专门的提示。
+                metadata.push_back({{"ID", "Hwe2"}, {"field", "Data"}, {"slk", "AbilityData"}, {"type", "int"}, {"repeat", "4"},
+                    {"data", "2"}, {"useSpecific", "A001"}, {"displayName", "召唤数量"}, {"minVal", "1"}, {"maxVal", "24"}});
+            }
             const bool modeled = modelFields && (kind.type == ObjectType::Doodad || kind.type == ObjectType::Unit);
             if (modeled) {
                 data.front()["file"] = "Base\\Model.mdl";

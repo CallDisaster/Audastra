@@ -163,6 +163,15 @@ void DWireLiteralSharedStringsAndOriginalUndo() {
             && description.value("value") == QStringLiteral("|cffff0000红色|r") && description.value("name_state") == "resolved"
             && oldBytes.session->Revision() == 0 && oldBytes.publishes == 0, "legacy WTS is decoded for MCP without losing formatting or changing source");
     }
+    for (const bool coloured : {false, true}) {
+        // 原文上了颜色、新文字一个颜色代码都没有时提醒一次；照样上色的不提醒。
+        Fixture f(false, DMembers("STRING 42\r\n{\r\n|cffff0000Red|r sword\r\n}\r\n"));
+        const auto changed = InvokeMapDataTool("strings_set",
+            DRequest(f, true, {DChange(f, true, 0, "value", coloured ? "|cff0000ffBlue|r sword" : "Blue sword")}), f.host);
+        const auto notes = changed.value("notes").toArray();
+        Require(changed.value("ok").toBool() && notes.size() == (coloured ? 0 : 1)
+            && (coloured || notes.first().toString().contains("|cffff0000")), "losing every colour code of a shared text is pointed out");
+    }
     for (const bool independent : {false, true}) {
         Fixture reference(independent, DMembers());
         const auto read = InvokeMapDataTool("map_settings_get", reference.IdentityArguments(), reference.host);

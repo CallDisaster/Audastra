@@ -77,6 +77,7 @@ if(TARGET Qt6::Core)
         PUBLIC
             War3MapEditor::McpWorkspace
             War3MapEditor::ObjectData
+            War3MapEditor::WarcraftText
             War3MapEditor::RenderSupport
             War3MapEditor::Services
             War3MapEditor::HLua

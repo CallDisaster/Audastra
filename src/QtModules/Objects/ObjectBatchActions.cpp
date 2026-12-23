@@ -15,6 +15,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -86,7 +87,7 @@ const ObjectModification* FindModification(const ObjectRecord* record, const Mod
 } // namespace
 
 bool ObjectModule::CommitBatchFieldValue(const std::vector<ObjectKey>& targets,
-    const ModificationKey& field, const QString& value) {
+    const ModificationKey& field, const QString& value, FieldRange range, QString* problem) {
     const auto source = QtProject::VerifyProjectObjectCatalog(*project_);
     if (!source.Succeeded()) { project_->AddDiagnostics(source.diagnostics); return false; }
     const int index = currentObjectType_;
@@ -114,7 +115,10 @@ bool ObjectModule::CommitBatchFieldValue(const std::vector<ObjectKey>& targets,
         }
         if (matchingRow < 0 || !(trial.flags(trial.index(matchingRow, 3)) & Qt::ItemIsEditable)) return false;
         const auto before = validated.EditFingerprint();
-        if (!trial.setData(trial.index(matchingRow, 3), value, Qt::EditRole)) return false;
+        if (const QString refused = trial.WriteText(matchingRow, value, range); !refused.isEmpty()) {
+            if (problem) *problem = refused;
+            return false;
+        }
         if (validated.EditFingerprint() == before) continue;
         const auto* modified = FindModification(validated.FindObject(target), field);
         if (!modified) return false;
@@ -150,6 +154,8 @@ bool ObjectModule::CommitBatchFieldValue(const std::vector<ObjectKey>& targets,
 }
 
 void ObjectModule::BatchEditObjects() {
+    // 按住 Shift 打开时，数值不受字段表上下限限制，与单个字段相同。
+    const auto range = QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier) ? FieldRange::Forced : FieldRange::Listed;
     const int index = currentObjectType_;
     auto* document = project_->objectDocuments_[index].get();
     if (!document || !document->IsStructurallySafe() || !project_->objectFieldSchema_ ||
@@ -254,9 +260,10 @@ void ObjectModule::BatchEditObjects() {
         const int choice = fields->currentIndex();
         if (choice < 0 || static_cast<std::size_t>(choice) >= common.size()) return;
         const QString value = choices->isVisible() ? choices->currentData().toString() : entry->text();
-        if (CommitBatchFieldValue(selected(), common[static_cast<std::size_t>(choice)].key, value))
+        QString problem;
+        if (CommitBatchFieldValue(selected(), common[static_cast<std::size_t>(choice)].key, value, range, &problem))
             dialog.accept();
-        else issue->setText(tr("修改未提交：有目标字段、取值或原生基线未通过校验"));
+        else issue->setText(problem.isEmpty() ? tr("修改未提交：有目标字段、取值或原生基线未通过校验") : problem);
     });
     updateFields();
     dialog.exec();

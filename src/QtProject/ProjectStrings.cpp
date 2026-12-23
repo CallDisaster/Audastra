@@ -1,6 +1,7 @@
 #include "EditorProject.h"
 
 #include "War3MapCore/Game/GameDataSource.h"
+#include "War3MapCore/Game/ObjectTips.h"
 #include "War3MapCore/Game/SoundChannels.h"
 #include "War3MapCore/Game/WorldEditStringLoader.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
@@ -44,6 +45,7 @@ EditorProject::PreparedWorldEditStrings EditorProject::PrepareWorldEditStrings(
         if (const auto data = text("UI\\SoundInfo\\EAXDefs.slk")) tables.eaxSettings = Game::ParseSoundEaxSettings(*data, prepared.strings.get());
     }
     prepared.soundTables = std::make_shared<const Game::SoundTables>(std::move(tables));
+    prepared.objectTips = std::make_shared<const Game::ObjectTips>(Game::LoadObjectTips(toolRoot));
     return prepared;
 }
 
@@ -55,6 +57,7 @@ std::shared_ptr<const Game::WorldEditStrings> EditorProject::CurrentWorldEditStr
     auto prepared = PrepareWorldEditStrings(toolRoot, war3GameRoot_);
     worldEditStrings_ = std::move(prepared.strings);
     soundTables_ = std::move(prepared.soundTables);
+    objectTips_ = std::move(prepared.objectTips);
     worldEditStringsToolRoot_ = toolRoot;
     worldEditStringsGameRoot_ = war3GameRoot_;
     return worldEditStrings_;
@@ -63,6 +66,20 @@ std::shared_ptr<const Game::WorldEditStrings> EditorProject::CurrentWorldEditStr
 std::shared_ptr<const Game::SoundTables> EditorProject::CurrentSoundTables() {
     CurrentWorldEditStrings();
     return soundTables_;
+}
+
+std::string EditorProject::ObjectTip(ObjectData::ObjectType type, const std::string& rawcode) {
+    if (type != ObjectData::ObjectType::Ability && type != ObjectData::ObjectType::Buff) return {};
+    CurrentWorldEditStrings();
+    const auto& document = objectDocuments_[static_cast<std::size_t>(type)];
+    std::string id = rawcode;
+    for (int depth = 0; objectTips_ && depth < 8; ++depth) {
+        if (const auto* text = objectTips_->Find(id)) return *text;
+        const auto* record = document ? document->FindObject({type, id}) : nullptr;
+        if (!record || !record->parentRawcode) break;
+        id = *record->parentRawcode;
+    }
+    return {};
 }
 
 void EditorProject::ApplyWorldEditStrings(Trigger::UiCatalog& catalog) {
@@ -80,6 +97,7 @@ void EditorProject::RefreshWorldEditStringsUsing(PreparedWorldEditStrings prepar
         && prepared.toolRoot == UiToolRoot() && prepared.gameRoot == war3GameRoot_) {
         worldEditStrings_ = std::move(prepared.strings);
         soundTables_ = std::move(prepared.soundTables);
+        objectTips_ = std::move(prepared.objectTips);
         worldEditStringsToolRoot_ = std::move(prepared.toolRoot);
         worldEditStringsGameRoot_ = std::move(prepared.gameRoot);
     }

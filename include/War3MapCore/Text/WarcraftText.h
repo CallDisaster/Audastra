@@ -61,4 +61,8 @@ struct WarcraftTextResult {
 // 取色插入固定不透明标记；只返回字符串，不更改任何文档或现有标记。
 [[nodiscard]] std::string WarcraftColourCode(std::uint32_t rgb);
 
+// 改写时把颜色全弄丢了：before 里有颜色代码、after 不为空却一个都没有。
+// 返回 before 的第一个颜色代码（如 |cffffcc00），没有这回事时为空。
+[[nodiscard]] std::string LostColourCode(std::string_view before, std::string_view after);
+
 } // namespace War3Map::Text

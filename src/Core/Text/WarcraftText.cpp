@@ -126,6 +126,17 @@ private:
     std::optional<std::uint32_t> colour_;
 };
 
+std::string_view FirstColourCode(std::string_view text) {
+    for (std::size_t at = 0; at + 1 < text.size(); ++at) {
+        if (text[at] != '|') continue;
+        if ((text[at + 1] == 'c' || text[at + 1] == 'C') && text.size() - at >= 10
+            && std::all_of(text.begin() + at + 2, text.begin() + at + 10, [](char c) { return Hex(c) >= 0; }))
+            return text.substr(at, 10);
+        ++at; // 标记的第二个字符不会是另一个标记的开头；“||”是一个普通竖线
+    }
+    return {};
+}
+
 } // namespace
 
 WarcraftTextResult ParseWarcraftText(std::string_view source, const WarcraftTextLimits& limits) {
@@ -138,6 +149,10 @@ std::string WarcraftColourCode(std::uint32_t rgb) {
     for (std::uint32_t index = 0; index < 6; ++index)
         result[9 - index] = hex[(rgb >> (4u * index)) & 0xFu];
     return result;
+}
+
+std::string LostColourCode(std::string_view before, std::string_view after) {
+    return after.empty() || !FirstColourCode(after).empty() ? std::string{} : std::string(FirstColourCode(before));
 }
 
 } // namespace War3Map::Text

@@ -55,6 +55,7 @@ struct ObjectFieldChange {
     std::optional<std::uint32_t> level;
     std::optional<std::uint32_t> variation;
     ObjectData::Value value;
+    bool beyondLimits = false; // 作者明确要范围以外的数值（界面里按住 Shift 打开）
 };
 
 // 只有全部字段校验、LNI 序列化与复解析完成，才返回拥有前后状态的计划。

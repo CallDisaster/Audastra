@@ -1,5 +1,6 @@
 #include "War3MapCore/Services/ObjectCommands.h"
 #include "War3MapCore/ObjectData/LevelCount.h"
+#include "War3MapCore/ObjectData/ObjectFieldLimits.h"
 #include "War3MapCore/ObjectData/SkinFieldOverlay.h"
 
 #include <algorithm>
@@ -169,7 +170,7 @@ std::string FormatEnumChoicesHint(const ObjectFieldDefinition& field) {
     }
     return out;
 }
-Result<Value> Normalize(const ObjectCommandContext& context, const ObjectFieldDefinition& field, const Value& input) {
+Result<Value> Normalize(const ObjectCommandContext& context, const ObjectFieldDefinition& field, const Value& input, FieldRange range) {
     if (!field.nativeValueType) return Fail<Value>("OBJECT_FIELD_TYPE_UNSUPPORTED", field.fieldId + " 的存储类型未确认。");
     const bool boolean = field.valueType == "bool" || field.valueType == "boolean";
     if (boolean && !std::holds_alternative<bool>(input))
@@ -238,12 +239,15 @@ Result<Value> Normalize(const ObjectCommandContext& context, const ObjectFieldDe
         break;
     }
     if (numeric) {
-        for (const auto& [bound, minimum] : {std::pair{field.minimum, true}, std::pair{field.maximum, false}}) {
-            if (bound.empty() || bound == "_") continue;
-            const auto parsed = Number<double>(bound);
-            if (!parsed) return Fail<Value>("OBJECT_RANGE_UNSUPPORTED", field.fieldId + " 的范围元数据无法确认：" + bound);
-            if ((minimum && *numeric < *parsed) || (!minimum && *numeric > *parsed))
-                return Fail<Value>("OBJECT_VALUE_OUT_OF_RANGE", field.fieldId + " 超出字段范围 [" + field.minimum + ", " + field.maximum + "]。");
+        const auto limits = LimitsOf(field, range);
+        if (!limits) return Fail<Value>("OBJECT_RANGE_UNSUPPORTED", field.fieldId + " 的范围元数据无法确认：" + field.minimum + " / " + field.maximum);
+        if (!limits->Contains(*numeric)) {
+            std::string message = field.fieldId + " 的范围是 " + LimitsText(*limits) + "。";
+            if (range == FieldRange::Listed) {
+                message += "作者确实要范围以外的值时，带上 allow_out_of_range=true。";
+                if (const auto tip = NegativeValueTip(field); *numeric < 0 && !tip.empty()) message += "注意：" + std::string(tip);
+            }
+            return Fail<Value>("OBJECT_VALUE_OUT_OF_RANGE", std::move(message));
         }
     }
     return Result<Value>::Success(std::move(value));
@@ -475,9 +479,12 @@ Status ApplyFieldChanges(const ObjectCommandContext& context, LniObjectDocument&
         if (std::find(seen.begin(), seen.end(), canonical) != seen.end())
             return FailStatus("OBJECT_DUPLICATE_FIELD", "同一批重复修改精确字段地址：" + change.field);
         seen.push_back(canonical);
-        auto normalized = Normalize(context, *match.value->definition, change.value);
-        if (!normalized.Succeeded()) return CopyStatus(normalized);
         const auto old = std::find_if(fields.begin(), fields.end(), [&](const ObjectFieldRow& row) { return row.key == canonical; });
+        auto normalized = Normalize(context, *match.value->definition, change.value, FieldRange::Forced);
+        // 地图里本来就在范围以外的值，原样交回来（整段文字改了其中一行）不算超出范围。
+        const bool unchanged = normalized.Succeeded() && old != fields.end() && old->value == normalized.value;
+        if (!change.beyondLimits && !unchanged) normalized = Normalize(context, *match.value->definition, change.value, FieldRange::Listed);
+        if (!normalized.Succeeded()) return CopyStatus(normalized);
         if (old != fields.end() && !old->editable)
             return FailStatus("OBJECT_FIELD_READ_ONLY", change.field + "：" + old->reason);
         ModificationKey target = canonical;

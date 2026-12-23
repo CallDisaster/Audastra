@@ -4,6 +4,7 @@
 #include "Widgets/WarcraftTextPreview.h"
 #include "War3MapCore/ObjectData/LevelAutofill.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
+#include "War3MapCore/ObjectData/ObjectFieldLimits.h"
 #include "War3MapCore/ObjectData/ObjectFieldSchema.h"
 #include "War3MapCore/ObjectData/SkinFieldOverlay.h"
 #include "War3MapCore/ObjectData/StandardObjectCatalog.h"
@@ -98,12 +99,18 @@ public:
     [[nodiscard]] std::optional<War3Map::ObjectData::LevelAutofillKind> LevelAutofillKindAt(int row) const;
     [[nodiscard]] std::vector<std::pair<std::uint32_t, QString>> LevelValuesOf(int row) const;
     // 一次撤销写入多个等级；任一等级只读、缺失或值不符合字段类型与范围时整批不写，返回原因（成功为空）。
-    QString SetLevelValues(int row, const std::vector<std::pair<std::uint32_t, QString>>& values, const QString& label);
+    // range 为 Forced 时不受字段表上下限限制（作者按住 Shift 打开）。
+    QString SetLevelValues(int row, const std::vector<std::pair<std::uint32_t, QString>>& values, const QString& label,
+        War3Map::ObjectData::FieldRange range = War3Map::ObjectData::FieldRange::Listed);
+    // 写入编辑框里的值；没写入时返回给作者看的原因，成功为空。setData 是它的 Listed 版本。
+    QString WriteText(int row, const QVariant& input,
+        War3Map::ObjectData::FieldRange range = War3Map::ObjectData::FieldRange::Listed);
 
     // 字段值复制粘贴：复制当前值（字符串表引用取正文）和字段值类型；粘贴走与手动修改相同的类型、范围与撤销路径。
     struct FieldClipboard {
         QString text;
         QString valueType;  // 空表示外部纯文本，只按目标字段校验
+        QString field;      // 从哪个字段复制来的；粘到同一个字段（别的等级、别的物体）时不再查范围
     };
     [[nodiscard]] std::optional<FieldClipboard> CopyValueAt(int row) const;
     // 成功返回空；只读、类型不同或值不合法时返回原因，不写入。
@@ -144,10 +151,11 @@ private:
     void CommitSnapshot(War3Map::ObjectData::LniObjectDocument next, const QString& label);
     [[nodiscard]] const FieldRow* RowAt(int row) const;
     [[nodiscard]] std::vector<std::size_t> LevelFamily(const FieldRow& field) const;
-    // 编辑文本按字段元数据转换并检查最小/最大值；setData 与多等级写入共用。
-    [[nodiscard]] std::optional<War3Map::ObjectData::Value> ConvertedValue(const FieldRow& field, const QVariant& input) const;
-    // setData 与粘贴共用的写入；调用前已过写入门。
-    bool WriteValue(int row, const QVariant& input);
+    // 编辑文本按字段元数据转换并检查范围；单格与多等级写入共用。不合适时 problem 写明原因。
+    [[nodiscard]] std::optional<War3Map::ObjectData::Value> ConvertedValue(const FieldRow& field, const QVariant& input,
+        War3Map::ObjectData::FieldRange range, QString& problem) const;
+    // WriteText 与粘贴共用的写入；调用前已过写入门。返回没写入的原因，成功为空。
+    QString WriteValue(int row, const QVariant& input, War3Map::ObjectData::FieldRange range);
     // 复制粘贴比较用的值类型：元数据类型（unreal 与 real 视为同类），无元数据时按值的存储类型。
     [[nodiscard]] static QString ValueTypeOf(const FieldRow& field);
 
@@ -197,4 +205,6 @@ private:
     QVector<War3Map::QtApp::ObjectViewEntry> entries_;
     QPointer<QWidget> referenceEditor_;
     War3Map::Modules::ObjectResourcePickerFactory resourcePickerFactory_;
+    // 这次是按住 Shift 打开的（双击、F2、回车）：数值不受字段表上下限限制，与原版编辑器相同。
+    mutable bool openForced_ = false;
 };

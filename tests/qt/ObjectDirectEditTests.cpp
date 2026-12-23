@@ -5,6 +5,7 @@
 #include "SyntheticObjectCatalogFixture.h"
 #include "Fonts/FontLoader.h"
 #include "Theme/ThemeManager.h"
+#include "Widgets/CellNote.h"
 #include "Widgets/ObjectTreeBrowser.h"
 
 #include "War3MapCore/PluginEntries.h"
@@ -19,6 +20,8 @@
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/Game/GameDataSource.h"
+#include "War3MapCore/Game/ObjectTips.h"
+#include "War3MapCore/Game/WorldEditStrings.h"
 #include "War3MapCore/Trigger/TriggerDocument.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 
@@ -36,6 +39,7 @@
 #include <QCheckBox>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSortFilterProxyModel>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -115,6 +119,22 @@ std::optional<std::int32_t> HealthOverride(const LniObjectDocument* document) {
     }
     return {};
 }
+
+// 设了 WAR3_TEST_SCREENSHOT_DIR 时换上正式主题、把页面存成图，供人看版面；平时什么都不做。
+void PreparePictures() {
+    using namespace War3Map::UiKit;
+    static ThemeManager* theme = nullptr;
+    if (theme || qEnvironmentVariableIsEmpty("WAR3_TEST_SCREENSHOT_DIR")) return;
+    ApplyApplicationFont(LoadFonts(DefaultFontDirectory()));
+    theme = new ThemeManager(qApp);
+    theme->ApplyTheme(QStringLiteral("graphite"));
+}
+void SavePicture(QWidget& page, const QString& name) {
+    const auto directory = qEnvironmentVariable("WAR3_TEST_SCREENSHOT_DIR");
+    if (directory.isEmpty()) return;
+    QCoreApplication::processEvents();
+    QVERIFY(page.grab().save(QDir(directory).filePath(name)));
+}
 } // namespace
 
 class ObjectDirectEditTests final : public QObject {
@@ -123,6 +143,8 @@ private slots:
     void FirstStandardFieldEditIsOneUndoableMapOverride();
     void InvalidAndUnavailableEditsLeaveDocumentUntouched();
     void BatchEditUsesOneUndoAndRejectsInvalidTarget();
+    void ShiftWritesNumbersBeyondTheRange();
+    void ToolFolderTipIsShownWithTheAbility();
     void GeneratedDocumentReplacementPreservesSelectionAndRebindsUndo();
     void MapFieldNamesUseSharedStringResolutionWithoutWritingRawValues();
     void RealAudastraBatchNamesReadOnlyProjection();
@@ -417,6 +439,103 @@ void ObjectDirectEditTests::InvalidAndUnavailableEditsLeaveDocumentUntouched() {
     QCOMPARE(project.objectDocuments_[0]->DocumentFingerprint(), original);
 }
 
+// 标准对象的表格：平时超出范围不写并说明原因；Shift+回车打开后可以写，存进地图的就是那个数。批量修改同理。
+void ObjectDirectEditTests::ShiftWritesNumbersBeyondTheRange() {
+    PreparePictures();
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    War3Map::QtProject::EditorProject project;
+    project.projectRoot_ = std::filesystem::path(workspace.path().toStdWString());
+    project.sourceArchivePath_ = project.projectRoot_ / "synthetic.w3x";
+    project.objectDocuments_[0] = EmptyUnitDocument();
+    QVERIFY(project.objectDocuments_[0]);
+    auto native = NativeObjectDocument::CreateEmpty(ObjectType::Unit, 2);
+    QVERIFY(native.Succeeded());
+    project.nativeObjectDocuments_[0] = std::make_unique<NativeObjectDocument>(std::move(*native.value));
+    project.objectUndoStacks_[0] = new QUndoStack(&project);
+    QVERIFY(InstallSyntheticDefinitions(project));
+    War3Map::Modules::ObjectModule module(project);
+    auto* page = module.Widget();
+    page->resize(1200, 780);
+    page->show();
+    module.UpdateObjectReferenceEntries();
+    module.standardObjectBrowser_->SetCurrentId(QStringLiteral("hfoo"));
+    auto* view = page->findChild<QTableView*>(QStringLiteral("standardObjectFields"));
+    QVERIFY(view);
+    const auto open = [&](Qt::KeyboardModifiers modifiers) -> QLineEdit* {
+        auto* health = HealthItem(module.standardFieldModel_);
+        if (!health) return nullptr;
+        view->setCurrentIndex(module.standardFieldFilter_->mapFromSource(health->index()));
+        page->activateWindow();
+        view->setFocus();
+        if (!QTest::qWaitFor([view] { return view->hasFocus(); })) return nullptr;
+        QTest::keyClick(view, Qt::Key_Return, modifiers);
+        return view->viewport()->findChild<QLineEdit*>();
+    };
+    auto* editor = open(Qt::NoModifier);
+    QVERIFY(editor);
+    editor->setText(QStringLiteral("-10"));
+    QTest::keyClick(editor, Qt::Key_Return);
+    QTRY_VERIFY(War3Map::UiKit::CellNote::TextOf(*view).contains(QStringLiteral("0 到 1000")));
+    SavePicture(*page, QStringLiteral("object-out-of-range.png"));
+    QCOMPARE(HealthItem(module.standardFieldModel_)->text(), QStringLiteral("200"));
+    QCOMPARE(project.objectUndoStacks_[0]->count(), 0);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    editor = open(Qt::ShiftModifier);
+    QVERIFY(editor);
+    QVERIFY(War3Map::UiKit::CellNote::TextOf(*view).contains(QStringLiteral("平时是 0 到 1000")));
+    SavePicture(*page, QStringLiteral("object-shift.png"));
+    editor->setText(QStringLiteral("-10"));
+    QTest::keyClick(editor, Qt::Key_Return);
+    QTRY_COMPARE(HealthOverride(project.objectDocuments_[0].get()).value_or(0), -10);
+    QCOMPARE(project.objectUndoStacks_[0]->count(), 1);
+
+    // 地图里存的就是这个数。
+    const auto encoded = LniObjectCodec(ObjectType::Unit).Serialize(*project.objectDocuments_[0]);
+    QVERIFY(encoded.Succeeded());
+    auto readback = LniObjectCodec(ObjectType::Unit).Parse(*encoded.value);
+    QVERIFY(readback.Succeeded());
+    QCOMPARE(HealthOverride(dynamic_cast<const LniObjectDocument*>(readback.document.get())).value_or(0), -10);
+}
+
+// 工具目录里带的技能说明写在属性区头部；自定义技能沿用原型的，没有说明的不占地方。
+void ObjectDirectEditTests::ToolFolderTipIsShownWithTheAbility() {
+    PreparePictures();
+    War3Map::QtProject::EditorProject project;
+    War3Map::Game::ObjectTips tips;
+    std::string longest;
+    for (int i = 0; i < 41; ++i) longest += "一条很长的话";
+    tips.AddText("[A001]\nYDWEtip=\"合成的说明\"\n[A003]\nYDWEtip=\"" + longest + "\"\n");
+    project.objectTips_ = std::make_shared<const War3Map::Game::ObjectTips>(std::move(tips));
+    project.worldEditStrings_ = std::make_shared<const War3Map::Game::WorldEditStrings>();
+    project.worldEditStringsToolRoot_ = project.UiToolRoot();
+    project.worldEditStringsGameRoot_ = project.war3GameRoot_;
+    auto parsed = LniObjectCodec(ObjectType::Ability).Parse(Bytes("[A100]\n_parent=\"A001\"\n[A200]\n_parent=\"A100\"\n[A300]\n_parent=\"A002\"\n[A400]\n_parent=\"A003\"\n"));
+    QVERIFY(parsed.Succeeded());
+    project.objectDocuments_[static_cast<std::size_t>(ObjectType::Ability)].reset(dynamic_cast<LniObjectDocument*>(parsed.document.release()));
+    QCOMPARE(project.ObjectTip(ObjectType::Ability, "A001"), std::string("合成的说明"));
+    QCOMPARE(project.ObjectTip(ObjectType::Ability, "A200"), std::string("合成的说明"));
+    QVERIFY(project.ObjectTip(ObjectType::Ability, "A300").empty());
+    QVERIFY(project.ObjectTip(ObjectType::Unit, "A001").empty());
+
+    War3Map::Modules::ObjectModule module(project);
+    module.Widget();
+    module.currentObjectType_ = static_cast<int>(ObjectType::Ability);
+    module.ShowObjectTip(QStringLiteral("A100"));
+    QVERIFY(!module.objectTip_->isHidden() && module.objectTip_->text().contains(QStringLiteral("合成的说明")));
+    module.ShowObjectTip(QStringLiteral("A300"));
+    QVERIFY(module.objectTip_->isHidden());
+    // 两百多个字的说明：头部跟着长高，不截断。
+    module.Widget()->resize(1100, 720);
+    module.Widget()->show();
+    module.ShowObjectTip(QStringLiteral("A400"));
+    QTRY_VERIFY(module.objectTip_->isVisible()
+        && module.objectTip_->height() >= module.objectTip_->heightForWidth(module.objectTip_->width()));
+    QVERIFY(module.objectTip_->height() > 2 * module.objectTip_->fontMetrics().height());
+    SavePicture(*module.Widget(), QStringLiteral("object-tip.png"));
+}
+
 void ObjectDirectEditTests::BatchEditUsesOneUndoAndRejectsInvalidTarget() {
     QTemporaryDir workspace;
     QVERIFY(workspace.isValid());
@@ -447,13 +566,20 @@ void ObjectDirectEditTests::BatchEditUsesOneUndoAndRejectsInvalidTarget() {
     QCOMPARE(project.objectDocuments_[0]->DocumentFingerprint(), before);
     project.objectUndoStacks_[0]->redo();
     const auto edited = project.objectDocuments_[0]->DocumentFingerprint();
-    QVERIFY(!module.CommitBatchFieldValue(targets, health, QStringLiteral("1001")));
+    QString problem;
+    QVERIFY(!module.CommitBatchFieldValue(targets, health, QStringLiteral("1001"), FieldRange::Listed, &problem));
+    QVERIFY(problem.contains(QStringLiteral("0 到 1000")));
     QCOMPARE(project.objectDocuments_[0]->DocumentFingerprint(), edited);
     auto invalid = targets;
     invalid[1].rawcode = "miss";
     QVERIFY(!module.CommitBatchFieldValue(invalid, health, QStringLiteral("450")));
     QCOMPARE(project.objectDocuments_[0]->DocumentFingerprint(), edited);
     QCOMPARE(project.objectUndoStacks_[0]->count(), 1);
+    // 按住 Shift 打开批量修改时可以超出范围，撤销一步退回。
+    QVERIFY(module.CommitBatchFieldValue(targets, health, QStringLiteral("-20"), FieldRange::Forced, &problem));
+    QCOMPARE(HealthOverride(project.objectDocuments_[0].get()).value_or(0), -20);
+    project.objectUndoStacks_[0]->undo();
+    QCOMPARE(project.objectDocuments_[0]->DocumentFingerprint(), edited);
 
     bool dialogOpened = false;
     QTimer::singleShot(0, &module, [&] {

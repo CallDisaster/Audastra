@@ -14,6 +14,7 @@ add_library(War3MapObjectData STATIC
     ObjectTypes.cpp
     ObjectCategoryArt.cpp
     ObjectFieldSchema.cpp
+    ObjectFieldLimits.cpp
     ObjectReferenceIndex.cpp
     StandardObjectCatalog.cpp
     EffectiveObjectCatalog.cpp

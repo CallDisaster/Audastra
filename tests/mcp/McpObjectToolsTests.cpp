@@ -1,6 +1,7 @@
 #include "McpObjectTools.h"
 #include "McpServer.h"
 #include "../services/ObjectCommandsFixture.h"
+#include "War3MapCore/MapDocument.h"
 
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -146,6 +147,59 @@ void CompactTextTools() {
     Require(Code(f.Invoke("objects_apply_text", request)) == "OBJECT_TEXT_INVALID", "syntax error code");
     Require(f.commits == 1 && f.objects.documents[0]->DocumentFingerprint() == fingerprint, "rejected text changes nothing");
 }
+// 范围以外的数值要明确说明才写；填负数会出问题的字段事先写着后果，写完再提醒一次。
+void NumbersBeyondTheRange() {
+    Fixture f;
+    auto request = f.Request(ObjectType::Ability); request.insert("id", "A001"); request.insert("fields", QJsonArray{"Hwe2"});
+    const auto read = f.Invoke("objects_get", request);
+    const auto field = read.value("fields").toArray().first().toObject();
+    Require(field.value("negative_value").toString().contains(QStringLiteral("崩溃")) && !read.contains("ydwe_tip"), "a dangerous field says so beforehand");
+    f.host.tip = [](const ObjectKey& key) { return key.rawcode == "A001" ? std::string("工具目录里的说明") : std::string{}; };
+    Require(f.Invoke("objects_get", request).value("ydwe_tip") == QStringLiteral("工具目录里的说明"), "the tip of the author's tool folder is passed on");
+    request = f.Request(ObjectType::Ability, true); request.insert("id", "A001");
+    request.insert("changes", QJsonArray{QJsonObject{{"field", "Hwe2"}, {"level", 1}, {"value", -1}}});
+    const auto refused = f.Invoke("objects_set_fields", request);
+    Require(Code(refused) == "OBJECT_VALUE_OUT_OF_RANGE" && f.commits == 0
+        && refused.value("diagnostics").toArray().first().toObject().value("message").toString().contains("allow_out_of_range"), "outside the range nothing is written by itself");
+    request.insert("allow_out_of_range", true);
+    const auto written = f.Invoke("objects_set_fields", request);
+    Require(written.value("ok").toBool() && f.commits == 1 && written.value("notes").toArray().size() == 1
+        && written.value("notes").toArray().first().toString().contains(QStringLiteral("召唤数量（等级 1） = -1")), "a requested value is written with a reminder");
+    request = f.Request(ObjectType::Unit, true); request.insert("id", "u001"); request.insert("allow_out_of_range", true);
+    request.insert("text", QStringLiteral("(uhpm) = -10"));
+    const auto text = f.Invoke("objects_apply_text", request);
+    Require(text.value("ok").toBool() && f.commits == 2 && !text.contains("notes"), "the text form takes the same switch");
+    request.insert("allow_out_of_range", "yes");
+    Require(!f.Invoke("objects_apply_text", request).value("ok").toBool(), "the switch is a boolean");
+}
+// 说明存成字符串表引用时，原文连颜色代码和换行一起给出；改写后颜色全没了会提醒。
+void TextKeepsItsColourCodes() {
+    const MapArchiveMember table{"war3map.wts", Tests::ObjectBytes("STRING 7\r\n{\r\n|cffffcc00红剑|r\r\n第二行 \"引号\"\r\n}\r\n")};
+    const auto map = MapDocument::FromMembers(std::span(&table, 1));
+    Fixture f;
+    f.host.context = [&](ObjectType type) {
+        auto context = f.objects.Context(type); context.nameMap = &map;
+        return Result<ObjectCommandContext>::Success(context);
+    };
+    const auto write = [&](const QString& value) {
+        auto request = f.Request(ObjectType::Unit, true); request.insert("id", "u001");
+        request.insert("changes", QJsonArray{QJsonObject{{"field", "unam"}, {"value", value}}});
+        return f.Invoke("objects_set_fields", request);
+    };
+    Require(write("TRIGSTR_007").value("ok").toBool(), "reference stored as is");
+    auto request = f.Request(ObjectType::Unit); request.insert("id", "u001"); request.insert("fields", QJsonArray{"unam"});
+    const auto row = f.Invoke("objects_get", request).value("fields").toArray().first().toObject();
+    Require(row.value("value") == "TRIGSTR_007" && row.value("display_value").toString().startsWith(QStringLiteral("|cffffcc00红剑|r"))
+        && row.value("display_value").toString().contains(QStringLiteral("\n第二行")), "the original text keeps colour codes and line breaks");
+    const auto text = f.Invoke("objects_text", request).value("text").toString();
+    Require(text.contains(QStringLiteral("(unam) = \"TRIGSTR_007\"  // \"|cffffcc00红剑|r")) && text.contains(QStringLiteral("第二行 \\\"引号\\\"\""))
+        && text.count(QLatin1Char('\n')) == 1, "the compact text quotes the original on the same line");
+    const auto plain = write(QStringLiteral("蓝剑"));
+    Require(plain.value("ok").toBool() && plain.value("notes").toArray().size() == 1
+        && plain.value("notes").toArray().first().toString().contains("|cffffcc00"), "losing every colour code is pointed out");
+    Require(!write(QStringLiteral("|cff00ccff蓝剑|r")).contains("notes"), "a coloured text needs no reminder");
+    Require(!write(QStringLiteral("|cff00ccff绿剑|r")).contains("notes"), "nor does another wording");
+}
 void PolicyAndDeletionCoverage() {
     Fixture f;
     auto request = f.Request(ObjectType::Unit, true); request.insert("base_id", "u001"); request.insert("new_id", "U001");
@@ -192,7 +246,7 @@ void QueriedScalarAddressesRemainWritable() {
 }
 }
 int main() {
-    try { SevenKindsAndSharedSchemas(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); PolicyAndDeletionCoverage(); QueriedScalarAddressesRemainWritable();
+    try { SevenKindsAndSharedSchemas(); SetOptionsRevisionAndAtomicity(); CompactTextTools(); NumbersBeyondTheRange(); TextKeepsItsColourCodes(); PolicyAndDeletionCoverage(); QueriedScalarAddressesRemainWritable();
         std::cout << "McpObjectTools tests passed\n"; return 0;
     } catch (const std::exception& error) { std::cerr << "McpObjectTools test failure: " << error.what() << '\n'; return 1; }
 }

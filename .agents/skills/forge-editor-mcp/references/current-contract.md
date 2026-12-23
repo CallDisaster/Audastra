@@ -32,7 +32,7 @@
 |---|---|---|
 | 工作区身份/事务 | get_revision、begin_edit、preview_edit、validate_edit、rollback_edit | 阅读实际 revision、来源复核、transaction 和 edit generation 合同 |
 | 地图只读/归档 | describe_map_data、query_map_data_page、query_map_archive_member_identities | 分页、覆盖和真实成员身份；成员哈希不授权读不透明正文。前两者可用 source_map_path 直接只读查询 .w3x（与 expected_revision 二选一），结果直接用于 save_map_edit_candidate 的 field_edits |
-| 七类物编 | objects_list、objects_get、objects_text、objects_field_options、objects_set_fields、objects_apply_text、objects_create、objects_delete | GUI/独立入口共用 schema；rawcode区分大小写，未知引用覆盖禁止删除。独立服务的四个查询工具可用 source_map_path + expected_source_sha256 直接只读查 .w3x |
+| 七类物编 | objects_list、objects_get、objects_text、objects_field_options、objects_set_fields、objects_apply_text、objects_create、objects_delete | GUI/独立入口共用 schema；rawcode区分大小写，未知引用覆盖禁止删除。超出字段范围的数值要带 allow_out_of_range=true；写入结果的 notes 列出丢掉的颜色代码和填负数的后果。独立服务的四个查询工具可用 source_map_path + expected_source_sha256 直接只读查 .w3x |
 | 变量 | variables_list、variables_get、variables_create、variables_update、variables_rename、variables_delete | 当前StableId与opaque修订；改名需要实际代码块SHA审计，未知引用删除拒绝 |
 | 实体字段 C1 | entities_query、entities_set_fields | 当前typed覆盖查询；source_index、row_key、完整成员SHA、精确raw与CAS成组绑定；doodads只读 |
 | 预放命令 C2 | entities_create、entities_delete、entities_copy、entities_rotate、entities_transform | 单位/物品写 `units`，装饰物/可破坏物写 `doodads`，单批 1–32。create 按物编 ID 新建，`height_offset` 相对当前地面；transform 改一个实例的绝对位置、朝向或缩放（各自可选、至少一项；position 给 x/y 加 z 或 height_offset 之一，须在地图内；scale 只用于地物，三轴 (0,1000]）；sloc 只能改朝向，特殊地物拒绝。dry_run 只预览；GUI 走原 Undo，独立事务只接受一批同类新建/删除/复制，或同一原行连续变换（后一次没给的分量沿用前一次）。用 MCP 摆的地物真实保存后进游戏尚未核对 |

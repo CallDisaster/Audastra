@@ -84,6 +84,11 @@ QFrame#triggerCommandBar QPushButton#primaryButton:hover:enabled,
 QFrame#triggerCommandBar QPushButton#accentButton:hover:enabled { background: @accentText; border-color: @accentText; }
 QLabel#emptyState { color: @muted; font-size: @fontBody; }
 QLabel#formProblem, QLabel#assetPathProblem, QLabel#worldAuxError { color: @red; }
+/* 贴在表格一格旁边的说明（CellNote）；problem 是没写入的原因。 */
+QLabel#cellNote { background: @raised; color: @text; border: 1px solid @line; border-radius: @radiusMd; padding: 6px 10px; font-size: @fontSmall; }
+QLabel#cellNote[problem="true"] { color: @red; border-color: @red; }
+/* 物编属性区头部：YDWE 目录里带的技能说明。 */
+QLabel#objectTip { color: @text; font-size: @fontSmall; padding-top: 2px; }
 QFrame#valuePanelCurrentCard { background: @raised; border: 1px solid @line; border-radius: @radiusMd; }
 QLabel#valuePanelCurrentName { color: @text; font-weight: @weightMedium; }
 QLabel#valuePanelCurrentSummary { color: @muted; font-size: @fontSmall; }

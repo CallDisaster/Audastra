@@ -73,6 +73,7 @@ class StandardObjectCatalog;
 namespace Game {
 class WorldEditStrings;
 struct SoundTables;
+class ObjectTips;
 } // namespace Game
 
 namespace Trigger {
@@ -291,6 +292,8 @@ public:
     [[nodiscard]] std::shared_ptr<const Game::WorldEditStrings> CurrentWorldEditStrings();
     // 原版声音通道与 EAX 设置（原值与显示名），与字符串表同时载入、同时失效；声音编辑器与 Agent 共用。
     [[nodiscard]] std::shared_ptr<const Game::SoundTables> CurrentSoundTables();
+    // YDWE / KKWE 目录里带的技能说明；自定义技能沿用它的原型。没有这个目录或没有说明时为空。
+    [[nodiscard]] std::string ObjectTip(ObjectData::ObjectType type, const std::string& rawcode);
     // 缓存首次查询时订阅真实命令栈，覆盖Undo后新Push复用相同index/count的分支。
     [[nodiscard]] std::uint64_t ContentCacheEpoch() const;
     // 只冻结当前语义结构并按修订缓存；磁盘、基础库与预处理在后台检查入口读取。
@@ -324,6 +327,7 @@ public:
         std::filesystem::path gameRoot;
         std::shared_ptr<const Game::WorldEditStrings> strings;
         std::shared_ptr<const Game::SoundTables> soundTables;
+        std::shared_ptr<const Game::ObjectTips> objectTips;
     };
     [[nodiscard]] static PreparedWorldEditStrings PrepareWorldEditStrings(
         const std::filesystem::path& toolRoot, const std::filesystem::path& gameRoot);
@@ -737,6 +741,7 @@ public:
     std::filesystem::path worldEditStringsToolRoot_; // 载入字符串表时的数据根与游戏目录
     std::filesystem::path worldEditStringsGameRoot_;
     std::shared_ptr<const Game::SoundTables> soundTables_;
+    std::shared_ptr<const Game::ObjectTips> objectTips_;
 
     // 触发器未就绪时给界面显示的原因；成功载入后为空。
     QString triggerStatus_;

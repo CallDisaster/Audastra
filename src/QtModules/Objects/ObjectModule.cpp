@@ -22,6 +22,7 @@
 #include <QTimer>
 
 #include <QCheckBox>
+#include <QGuiApplication>
 #include <QComboBox>
 #include <QEvent>
 #include <QFrame>
@@ -428,6 +429,13 @@ void ObjectModule::BuildPage() {
     objectPreviewSource_->setObjectName("subtitle");
     objectPreviewSource_->setWordWrap(true);
     previewText->addWidget(objectPreviewSource_);
+    objectTip_ = new QLabel;
+    objectTip_->setTextFormat(Qt::PlainText);
+    objectTip_->setObjectName("objectTip");
+    objectTip_->setWordWrap(true);
+    objectTip_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    objectTip_->hide();
+    previewText->addWidget(objectTip_);
     previewText->addStretch();
     preview->addLayout(previewText, 1);
     editStandardObject_ = new QPushButton(tr("修改此对象"));
@@ -488,17 +496,17 @@ void ObjectModule::BuildPage() {
     // 只有值真正提交后才在当前地图建立覆盖，Esc 不生成对象或撤销项。
     connect(standardFields, &QTableView::doubleClicked, this, [this, standardFields](const QModelIndex& index) {
         if (index.column() != 1) return;
-        if (index.flags() & Qt::ItemIsEditable) standardFields->edit(index);
+        if (index.flags() & Qt::ItemIsEditable) EditStandardField(index, QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier));
         else BeginStandardReferenceEdit(index);
     });
-    for (const auto key : {Qt::Key_Return, Qt::Key_Enter}) {
-        auto* activate = new QShortcut(QKeySequence(key), standardFields);
+    for (const auto key : {Qt::Key_Return, Qt::Key_Enter}) for (const bool forced : {false, true}) {
+        auto* activate = new QShortcut(forced ? QKeySequence(QKeyCombination(Qt::ShiftModifier, key)) : QKeySequence(key), standardFields);
         activate->setContext(Qt::WidgetShortcut);
-        connect(activate, &QShortcut::activated, this, [this, standardFields] {
+        connect(activate, &QShortcut::activated, this, [this, standardFields, forced] {
             const auto index = standardFields->currentIndex().siblingAtColumn(1);
             if (!index.isValid()) return;
             standardFields->setCurrentIndex(index);
-            if (index.flags() & Qt::ItemIsEditable) standardFields->edit(index);
+            if (index.flags() & Qt::ItemIsEditable) EditStandardField(index, forced);
             else BeginStandardReferenceEdit(index);
         });
     }
@@ -653,6 +661,7 @@ void ObjectModule::ShowObjectType(int index) {
         objectPreviewName_->setText(tr("选择对象"));
         objectPreviewSource_->clear();
         objectPreviewIcon_->clear();
+        ShowObjectTip({});
     }
     browserTiming.Finish();
     QtCommon::DiagnosticTimingScope listTiming("object-type-list");
@@ -705,6 +714,7 @@ void ObjectModule::ShowSelectedObject() {
             objectPreviewName_->setText(tr("选择地图对象"));
             objectPreviewSource_->clear();
             objectPreviewIcon_->clear();
+            ShowObjectTip({});
         }
         UpdateObjectFieldControls();
         return;
@@ -721,6 +731,7 @@ void ObjectModule::ShowSelectedObject() {
             objectPreviewSource_->setText(tr("%1 · %2").arg(entry->id, entry->description));
             objectPreviewSource_->setToolTip(entry->details.join(QChar('\n')));
             objectPreviewIcon_->setPixmap(project_->iconProvider_->IconForTexture(entry->iconPath).pixmap(64, 64));
+            ShowObjectTip(entry->id);
         }
     }
     RebuildObjectFieldCategories();
