@@ -288,11 +288,16 @@ bool ListsName(const std::vector<std::uint64_t>& hashes, std::string_view canoni
 }
 
 // 只认会记录变更时间的文件系统（NTFS、ReFS）；其他的返回空，照旧整份核对。
+// 时间只精确到十几毫秒：刚写过的文件马上又被写，时间可能看不出变化，所以写完不到两秒的也返回空。
 std::optional<MapArchiveSession::SourceStamp> MapArchiveSession::StampOf(void* file) noexcept {
     FILE_BASIC_INFO times{};
     FILE_STANDARD_INFO size{};
     if (!GetFileInformationByHandleEx(file, FileBasicInfo, &times, sizeof(times))
         || !GetFileInformationByHandleEx(file, FileStandardInfo, &size, sizeof(size)) || times.ChangeTime.QuadPart == 0) return std::nullopt;
+    FILETIME clock{};
+    GetSystemTimeAsFileTime(&clock);
+    const auto now = static_cast<std::int64_t>((std::uint64_t{clock.dwHighDateTime} << 32) | clock.dwLowDateTime);
+    if (now - (std::max)(times.LastWriteTime.QuadPart, times.ChangeTime.QuadPart) < 2 * 10'000'000) return std::nullopt;
     return SourceStamp{size.EndOfFile.QuadPart, times.LastWriteTime.QuadPart, times.ChangeTime.QuadPart};
 }
 
@@ -572,7 +577,8 @@ Result<MapArchiveSession> MapArchiveSession::OpenImpl(const std::filesystem::pat
             const auto full = VerifyHandle(source.Get(), session.volumeSerial_, session.fileId_, session.sourceSha256_, control);
             if (!full.Succeeded()) return ForwardFailure<MapArchiveSession>(full.diagnostics);
         }
-        if (leaseHeld) session.remembered_->verified = StampOf(source.Get());
+        // 记下“从这时起没被写过”之前租约仍须稳定：有可写映射、或中途失效过的，时间不可靠。
+        if (leaseHeld) if (const auto stamp = StampOf(source.Get()); sourceLease->Stable()) session.remembered_->verified = stamp;
         if (keepSourceCaptureLease && sourceLease && sourceLease->Stable()) session.exactReadLease_ = std::move(sourceLease);
         return Result<MapArchiveSession>::Success(std::move(session));
     } catch (const std::exception&) {
@@ -653,7 +659,7 @@ Result<ArchiveExactMember> MapArchiveSession::ReadExactMember(
             return Result<Output>::Success(std::move(member));
         }
     }
-    auto captured = CaptureExactMembers(std::span<const std::string>(&name, 1), limits);
+    auto captured = CaptureMembers(std::span<const std::string>(&name, 1), limits, true);
     if (!captured.Succeeded() || !captured.value) return ForwardFailure<Output>(std::move(captured.diagnostics));
     if (captured.value->size() != 1) return Result<Output>::Failure(
         "MapArchiveSession", "EXACT_MEMBER_CAPTURE_FAILED", "明确来源捕获未完成，未返回部分结果。");
@@ -668,6 +674,11 @@ Result<ArchiveExactMember> MapArchiveSession::ReadExactMember(
 
 Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureExactMembers(
     std::span<const std::string> names, const ArchiveExactMemberLimits& limits) const {
+    return CaptureMembers(names, limits, false);
+}
+
+Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
+    std::span<const std::string> names, const ArchiveExactMemberLimits& limits, bool trustUnwritten) const {
     DiagnosticTrace::Scope timing("core-map-exact-capture");
     using Output = std::vector<ArchiveExactMember>;
     const auto fail = [](std::string code, std::string message) {
@@ -715,17 +726,18 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureExactMembers(
         if (DiagnosticTrace::observer.load() && !names.empty())
             DiagnosticTrace::Event("core-map-exact-names=" + std::to_string(names.size()) + ";first=" + names.front());
         // 平时一次次取用（不是保存）：上次整份核对以后文件没有被写过，就不再重读几百 MB。这个句柄开着期间别人写不进来；
-        // 有可写映射时时间不可靠，所以还要当场拿得到读缓存资格。保存用上面的固定租约，不走这里。
-        const auto stamp = exactReadLease_ ? std::nullopt : StampOf(source.Get());
-        const bool unwritten = stamp && remembered_ && [&] {
-            { std::lock_guard lock(remembered_->mutex); if (remembered_->verified != stamp) return false; }
-            return ArchiveExactReadLease(sourcePath_, sourceSha256_, volumeSerial_, fileId_).Stable();
+        // 有可写映射时时间不可靠，所以还要当场拿得到读缓存资格；拿不到就整份核对，也不记“没被写过”。
+        const auto stamp = exactReadLease_ || !trustUnwritten || !remembered_ ? std::nullopt : StampOf(source.Get());
+        const auto lease = stamp ? std::make_unique<ArchiveExactReadLease>(sourcePath_, sourceSha256_, volumeSerial_, fileId_) : nullptr;
+        const bool unwritten = lease && lease->Stable() && [&] {
+            std::lock_guard lock(remembered_->mutex);
+            return remembered_->verified == stamp;
         }();
         DiagnosticTrace::Event(reusedSourceProof ? "core-map-exact-proof-reused" : unwritten ? "core-map-exact-proof-unwritten" : "core-map-exact-proof-full-read");
         const auto verified = reusedSourceProof || unwritten ? VerifyIdentity(source.Get(), volumeSerial_, fileId_)
             : VerifyHandle(source.Get(), volumeSerial_, fileId_, sourceSha256_);
         if (!verified.Succeeded()) return ForwardFailure<Output>(verified.diagnostics);
-        if (stamp && remembered_ && !unwritten) { std::lock_guard lock(remembered_->mutex); remembered_->verified = stamp; }
+        if (lease && !unwritten && lease->Stable()) { std::lock_guard lock(remembered_->mutex); remembered_->verified = stamp; }
         auto sourcePath = FinalPath(source.Get());
         if (!sourcePath.Succeeded()) return ForwardFailure<Output>(std::move(sourcePath.diagnostics));
         if (!SamePath(*sourcePath.value, sourcePath_))
@@ -787,7 +799,7 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureExactMembers(
             result.push_back(std::move(member));
         }
         // 缓存资格若在本次读取间失效，返回前重新完整散列，不能带出失效的来源证明。
-        if (reusedSourceProof && !exactReadLease_->Stable()) {
+        if ((reusedSourceProof && !exactReadLease_->Stable()) || (unwritten && !lease->Stable())) {
             const auto current = VerifyHandle(source.Get(), volumeSerial_, fileId_, sourceSha256_);
             if (!current.Succeeded()) return ForwardFailure<Output>(current.diagnostics);
         }

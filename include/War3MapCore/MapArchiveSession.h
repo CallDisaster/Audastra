@@ -230,6 +230,9 @@ private:
     std::string sourceSha256_;
     std::shared_ptr<const ArchiveExactReadLease> exactReadLease_;
     std::shared_ptr<const MapArchiveSession> namedSnapshotOwner_;
+    // trustUnwritten：上次整份核对以后文件没有被写过就算数，不再重读。只给 ReadExactMember 用；公开的精确捕获每次都核对。
+    [[nodiscard]] Result<std::vector<ArchiveExactMember>> CaptureMembers(std::span<const std::string> names,
+        const ArchiveExactMemberLimits& limits, bool trustUnwritten) const;
     // 来源文件的大小和时间；上一次完整散列以后都没变过，说明没有人写过它。
     struct SourceStamp {
         std::int64_t size = 0, written = 0, changed = 0;

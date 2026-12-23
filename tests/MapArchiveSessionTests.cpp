@@ -12,6 +12,7 @@
 #include <array>
 #include <ranges>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -190,7 +191,7 @@ void TestReadProofOutlivesItsRequestingThread() {
     const auto captured = view.value->CaptureExactMembers(std::array{std::string("war3map.w3e")});
     RequireSuccess(captured, "capture on a different thread");
     Require(captured.value->at(0).bytes == body, "worker handoff preserves exact member verification");
-    Require(granted ? reused == 1 && full == 0 : full <= 1,
+    Require(granted ? reused == 1 && full == 0 : full == 1,
         "granted read proof must remain reusable after the requesting thread exits; unsupported leases rehash");
 }
 
@@ -409,13 +410,13 @@ void TestExactReadIsRememberedForItsBaseline() {
     const auto absent = session.value->ReadExactMember("absent.bin");
     RequireSuccess(absent, "first missing read");
     Require(first.value->present && first.value->bytes == Bytes("secret-raw-12345") && !absent.value->present
-        && absent.value->name == "absent.bin" && absent.value->bytes.empty() && full == 0,
-        "opening already read the whole source; nothing has written to it since");
+        && absent.value->name == "absent.bin" && absent.value->bytes.empty() && full == 2,
+        "a file written moments ago is proven in full for each name");
     const auto again = copy.ReadExactMember("opaque.bin");
     RequireSuccess(again, "a copy shares the remembered members");
     const auto stillAbsent = session.value->ReadExactMember("absent.bin");
     Require(again.value->name == "opaque.bin" && again.value->bytes == first.value->bytes
-        && stillAbsent.Succeeded() && stillAbsent.value && !stillAbsent.value->present && full == 0,
+        && stillAbsent.Succeeded() && stillAbsent.value && !stillAbsent.value->present && full == 2,
         "remembered members and absences need no second full read");
     TempDirectory savedDirectory; // 保存后换成新文件的会话同样按新文件的目录回答
     auto named = MapArchiveSession::Open(CreateSource(savedDirectory));
@@ -426,10 +427,10 @@ void TestExactReadIsRememberedForItsBaseline() {
     RequireSuccess(next, "rebase onto the written file");
     Require(session.value->OpenedDirectoryLacks("never.bin") && !session.value->OpenedDirectoryLacks("OPAQUE.BIN")
         && !session.value->OpenedDirectoryLacks("(listfile)") && !session.value->OpenedDirectoryLacks("(attributes)")
-        && next.value->OpenedDirectoryLacks("never.bin") && full == 0,
+        && next.value->OpenedDirectoryLacks("never.bin") && full == 2,
         "the opened directory, also after a save, tells which names are not there, unlisted members included");
     ArchiveExactMemberLimits tight; tight.memberBytes = 15;
-    Require(!session.value->ReadExactMember("opaque.bin", tight).value && full == 0, "a tighter budget still rejects the member");
+    Require(!session.value->ReadExactMember("opaque.bin", tight).value && full == 3, "a tighter budget still rejects the member");
     Require(!session.value->HasMember("opaque.bin") && !session.value->ReadMember("opaque.bin").Succeeded(),
         "remembering does not promote the member into the named inventory");
     Require(!session.value->ReadExactMember("(listfile)").value && !session.value->ReadExactMember("(attributes)").value,
@@ -440,6 +441,57 @@ void TestExactReadIsRememberedForItsBaseline() {
         "remembered bytes stay those of the opened baseline, like named members");
     Require(!session.value->ReadExactMember("known.bin").value && !session.value->ReadExactMember("known.bin").value
         && !session.value->VerifySourceUnchanged().Succeeded(), "a changed source rejects unread names and the failure is not remembered");
+}
+
+// 文件写完有一阵子了：整份核对过一次以后没人写过它，按名字读就不再重读整份。精确捕获照样每次核对；一被写过就看得出来。
+void TestUnwrittenSourceIsReadInFullOnce() {
+    TempDirectory directory;
+    const auto source = CreateOpaqueSource(directory);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+    auto session = MapArchiveSession::Open(source);
+    RequireSuccess(session, "open a settled source");
+    std::atomic<unsigned> full{0};
+    DiagnosticTrace::Configure([&](std::string_view event) { if (event == "core-map-exact-proof-full-read") ++full; });
+    struct ResetTrace { ~ResetTrace() { DiagnosticTrace::Configure({}); } } reset;
+    RequireSuccess(session.value->ReadExactMember("opaque.bin"), "read a member of the settled source");
+    RequireSuccess(session.value->ReadExactMember("absent.bin"), "read a missing name of the settled source");
+    const auto afterOpen = full.load();
+    RequireSuccess(session.value->CaptureExactMembers(std::array{std::string("opaque.bin")}), "capture proves the source");
+    Require(afterOpen <= 1 && full == afterOpen + 1, "named reads reuse the proof made while opening, captures never do");
+    { std::ofstream changed(source, std::ios::binary | std::ios::in | std::ios::out); changed.seekp(-1, std::ios::end); changed.put('\x7f'); Require(changed.good(), "change one byte in place"); }
+    Require(!session.value->ReadExactMember("known.bin").value && !session.value->CaptureExactMembers(std::array{std::string("opaque.bin")}).value,
+        "a write that keeps the size is noticed at once");
+}
+
+// 经内存映射写文件时，“最后写入时间”当时不变。有这样的映射就每次整份核对，不靠时间。
+void TestMappedWritesAreNotTrusted() {
+    for (const bool mappedBefore : {false, true}) {
+        TempDirectory directory;
+        const auto source = CreateOpaqueSource(directory);
+        const auto size = std::filesystem::file_size(source);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+        struct Mapping {
+            char* view = nullptr;
+            void Open(const std::filesystem::path& path) { // 句柄都关掉、只剩映射：别的程序照样能以独占写的方式打开它
+                const auto file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+                const auto section = file == INVALID_HANDLE_VALUE ? nullptr : CreateFileMappingW(file, nullptr, PAGE_READWRITE, 0, 0, nullptr);
+                view = section ? static_cast<char*>(MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, 0)) : nullptr;
+                if (section) CloseHandle(section);
+                if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+                Require(view != nullptr, "map the source for writing");
+            }
+            ~Mapping() { if (view) UnmapViewOfFile(view); }
+        } mapping;
+        if (mappedBefore) mapping.Open(source);
+        auto session = MapArchiveSession::Open(source);
+        RequireSuccess(session, "open a settled source");
+        RequireSuccess(session.value->ReadExactMember("opaque.bin"), "read a member before the change");
+        if (!mappedBefore) mapping.Open(source);
+        const auto written = std::filesystem::last_write_time(source);
+        mapping.view[size - 1] ^= 0x7f;
+        Require(std::filesystem::last_write_time(source) == written, "the file time says nothing about it");
+        Require(!session.value->ReadExactMember("known.bin").value && !session.value->VerifySourceUnchanged().Succeeded(), "a write through a mapping is noticed at once");
+    }
 }
 
 void TestExactMemberCaptureDistinguishesOpaqueMissingAndEmpty() {
@@ -1526,6 +1578,8 @@ int main() {
         TestReadProofOutlivesItsRequestingThread();
         TestCopiesShareMemberBytes();
         TestExactReadIsRememberedForItsBaseline();
+        TestUnwrittenSourceIsReadInFullOnce();
+        TestMappedWritesAreNotTrusted();
         TestExternalSourceChangeAndReplacement();
         TestIncompleteListAndTrailingData();
         TestStrongSignatureIsDroppedOnSave();
