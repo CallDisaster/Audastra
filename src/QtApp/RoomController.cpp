@@ -89,9 +89,10 @@ std::array<float, 3> GroundColor(const QColor& color) {
 }
 QString DefaultName() {
     const auto user = qEnvironmentVariable("USERNAME").trimmed();
-    for (const char* shared : {"administrator", "admin", "user", "owner"})
-        if (!user.compare(QLatin1String(shared), Qt::CaseInsensitive)) return QObject::tr("作者");
-    return user.isEmpty() ? QObject::tr("作者") : user.left(20);
+    // 系统自带的账号名大家都一样，不当名字用。
+    const bool shared = user.startsWith(QLatin1String("admin"), Qt::CaseInsensitive)
+        || !user.compare(QLatin1String("user"), Qt::CaseInsensitive) || !user.compare(QLatin1String("owner"), Qt::CaseInsensitive);
+    return user.isEmpty() || shared ? QObject::tr("作者") : user.left(20);
 }
 template <class Model> const Model* SourceModel(const QTreeView* view) {
     if (!view) return nullptr;
