@@ -1,4 +1,5 @@
 #include "UpdateInstallerInternal.h"
+#include "War3MapCore/IO/FileBytes.h"
 
 #include <algorithm>
 
@@ -50,6 +51,11 @@ R Restored(InstallJournal& journal, const VerifiedUpdateManifest* baseline, cons
     for (const auto& from : {journal.failed, journal.backup}) {
         const auto maps = MoveAuthorMapFolder(from, journal.install);
         if (!maps.Succeeded()) return Pending(journal, maps.diagnostics.front().code, maps.diagnostics.front().message);
+        if (!*maps.value) continue;
+        // 旧版本重新打开时显示的就是这段话。
+        if (journal.reasonCode.empty()) journal.reasonCode = "UPDATE_MAP_FOLDER_KEPT";
+        if (!journal.reason.empty()) journal.reason += ' ';
+        journal.reason += "现在的 Map 文件夹里已经有内容，原来那个没有合并，还在 " + IO::PathUtf8(**maps.value) + "。";
     }
     journal.phase = "rolled-back";
     const auto written = WriteJournal(journal);

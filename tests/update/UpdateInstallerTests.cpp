@@ -921,6 +921,30 @@ void MapFolderTests() {
         Check(fixture.FileIs(L"program.txt", "old program"), "old program is back");
         kept(fixture, owned, std::string("recovered from ") + phase);
     }
+    // 恢复完成以前旧版本被打开过一次：它建的空 Map 不能挡住原来那个；里面已经放了东西时两个都留着，并说明在哪。
+    for (const bool used : {false, true}) {
+        Fixture fixture;
+        const auto owned = prepare(fixture);
+        Check(Code(Detail::InstallUpdateWithHooks(fixture.request, fixture.signer.key, stopAt("after-activation")), "UPDATE_TEST_INTERRUPTED"), "update is interrupted");
+        const auto journal = Detail::ReadJournal(transaction(fixture));
+        Check(journal.Succeeded(), "interrupted journal readable");
+        if (!journal.Succeeded()) return;
+        std::filesystem::rename(fixture.request.installDirectory / L"Map", journal.value->backup / L"Map");
+        std::filesystem::create_directories(fixture.request.installDirectory / L"Map/backups");
+        if (used) Write(fixture.request.installDirectory / L"Map/backups/new.w3x", "written meanwhile");
+        const auto recovered = RecoverUpdate(transaction(fixture), fixture.signer.key);
+        Diagnostics(recovered, "second Map folder");
+        Check(recovered.Succeeded() && recovered.value->outcome == UpdateInstallOutcome::RolledBack, "recovery finishes with a second Map folder");
+        if (!recovered.Succeeded()) return;
+        if (!used) { kept(fixture, owned, "an empty Map folder in the way"); continue; }
+        std::size_t originals = 0, later = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(fixture.temp.path)) {
+            originals += std::filesystem::exists(entry.path() / L"Map/Meadow/Meadow.w3x");
+            later += std::filesystem::exists(entry.path() / L"Map/backups/new.w3x");
+        }
+        Check(originals == 1 && later == 1, "both Map folders are still there");
+        Check(recovered.value->reason.find("Map") != std::string::npos && recovered.value->reasonCode == "UPDATE_MAP_FOLDER_KEPT", "the author is told where the other one is");
+    }
     {
         // 地图正被别的程序打开：更新退回旧版本，Map 等占用结束后由恢复搬回来。
         Fixture fixture;

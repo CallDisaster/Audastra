@@ -17,6 +17,7 @@ bool SameObject(const BY_HANDLE_FILE_INFORMATION& a, const BY_HANDLE_FILE_INFORM
 struct Migration {
     const MapBackupMigrationOptions& options;
     Result<MapBackupMigration>& result;
+    bool full = false; // 目标盘快满了：剩下的都不搬
     bool Active() const { return !options.stop.stop_requested() && std::chrono::steady_clock::now() < options.deadline; }
     void Warn(std::string code, std::string message) {
         result.value->complete = false;
@@ -88,6 +89,12 @@ bool MoveOne(Migration& migration, const std::filesystem::path& from, const std:
     // 内容核对、复制、目标核对各预留一次；失败不退还，也不因重复尝试低估I/O。
     if (size > (migration.options.maxReadBytes - migration.result.value->bytesRead) / 3) {
         migration.Warn("BACKUP_MIGRATION_LIMIT", "备份内容超过剩余读取预算，旧备份保留。"); return false;
+    }
+    ULARGE_INTEGER free{};
+    if (GetDiskFreeSpaceExW(WindowsApiPath(to).c_str(), &free, nullptr, nullptr)
+        && (free.QuadPart < size || free.QuadPart - size < migration.options.keepFreeBytes)) {
+        migration.full = true;
+        migration.Warn("BACKUP_MIGRATION_SPACE", "新备份目录所在的盘快满了，旧备份先留在原处。"); return false;
     }
     if (!migration.Allow(size * 3)) return false;
     const auto hash = Sha256Handle(file.Get(), &control);
@@ -200,7 +207,7 @@ Result<MapBackupMigration> MigrateMapBackups(const std::filesystem::path& from,
         if (error) migration.Warn("BACKUP_MIGRATION_ENUMERATION_FAILED", "旧备份索引枚举未完成，其余文件保留。");
         std::set<std::string> keys;
         for (const auto& name : receipts) {
-            if (!migration.Allow()) break;
+            if (migration.full || !migration.Allow()) break;
             const auto key = InspectionReceiptKey(name);
             if (!key) { migration.Skip(name, "BACKUP_MIGRATION_OWNER_UNCONFIRMED", "归属记录名称无效"); continue; }
             if (MoveOne(migration, source, target, name, *key, control)) keys.insert(*key);

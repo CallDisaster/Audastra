@@ -209,7 +209,8 @@ Result<UpdateInstallReceipt> InstallUpdateWithHooks(const UpdateInstallRequest& 
         if (!renamed.Succeeded()) return abort(renamed);
         journal->phase = "activated"; persisted = WriteJournal(*journal); if (!persisted.Succeeded()) return abort(persisted);
         const auto maps = MoveAuthorMapFolder(journal->backup, install);
-        if (!maps.Succeeded()) return abort(maps);
+        if (!maps.Succeeded()) return abort({maps.diagnostics});
+        if (*maps.value) return abort(Failure("UPDATE_MAP_FOLDER_KEPT", "新版本目录里不该有 Map 文件夹，已退回旧版本。"));
         hook = checkpoint("after-activation"); if (!hook.Succeeded()) return abort(hook);
         const auto activated = InspectUpdateTree(install);
         if (!activated.Succeeded() || activated.value->sha256 != journal->stagedInventory)

@@ -156,6 +156,10 @@ void RetentionAndBudgets() {
     options = g.Options(); options.deadline = std::chrono::steady_clock::now();
     r = MigrateMapBackups(g.old, g.target, options); Good(r); Require(!r.value->complete, "expired deadline");
     Require(!MigrateMapBackups(L"relative", g.target).Succeeded(), "reject relative root");
+    g.Save(); options = g.Options(); options.keepFreeBytes = UINT64_MAX / 2;
+    r = MigrateMapBackups(g.old, g.target, options); Good(r);
+    Require(!r.value->complete && r.value->moved == 0 && r.diagnostics.size() == 1 && r.diagnostics.front().code == "BACKUP_MIGRATION_SPACE"
+        && std::filesystem::exists(g.backup) && !std::filesystem::exists(g.NewBackup()), "a nearly full drive keeps the old backups, said once");
 }
 }
 int main() {

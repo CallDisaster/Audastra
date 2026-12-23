@@ -100,8 +100,9 @@ struct TreeDeletionReceipt {
 // 整个文件夹跟着正在使用的安装目录走，任何时刻只在一个地方；清理旧版本时里面还有它就整个不删。
 inline constexpr std::wstring_view kAuthorMapFolder = L"Map";
 [[nodiscard]] bool InAuthorMapFolder(const std::wstring& relative);
-// 两边都有时都不动；没有时什么也不做。
-[[nodiscard]] Status MoveAuthorMapFolder(const std::filesystem::path& from, const std::filesystem::path& to);
+// 没有时什么也不做。目的地已经有一个空的（旧版本中途被打开过一次就会建），去掉它再搬；
+// 那边已经放了东西时两个都不动，返回留在原处的那个，由调用方告诉作者。
+[[nodiscard]] Result<std::optional<std::filesystem::path>> MoveAuthorMapFolder(const std::filesystem::path& from, const std::filesystem::path& to);
 
 [[nodiscard]] Result<TreeInventory> InspectUpdateTree(const std::filesystem::path& root);
 [[nodiscard]] Result<RootIdentity> ReadRootIdentity(const std::filesystem::path& root);

@@ -9,6 +9,7 @@ struct MapBackupMigrationOptions {
     std::size_t maxEntries = 4096;
     std::uint64_t maxReadBytes = 8ull * 1024 * 1024 * 1024;
     std::size_t keepBackups = 10; // 每个源身份；0不清理。
+    std::uint64_t keepFreeBytes = 1024ull * 1024 * 1024; // 复制完以后新目录所在的盘至少还要剩这么多，不够就停下，旧备份留在原处。
     std::chrono::steady_clock::time_point deadline =
         std::chrono::steady_clock::now() + std::chrono::minutes{2};
     std::stop_token stop;

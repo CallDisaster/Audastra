@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <string>
 
 namespace War3Map::Update::Detail {
@@ -412,22 +413,43 @@ bool InAuthorMapFolder(const std::wstring& relative) {
     return !WindowsPathLess{}(first, folder) && !WindowsPathLess{}(folder, first);
 }
 
-Status MoveAuthorMapFolder(const std::filesystem::path& from, const std::filesystem::path& to) {
+namespace {
+// 里面只有空文件夹时才整个去掉。先全部看过再动手；这期间又放进东西的，RemoveDirectoryW 自己会失败。
+bool RemoveEmptyFolders(const std::filesystem::path& root) {
+    std::vector<std::filesystem::path> folders;
+    const std::function<bool(const std::filesystem::path&)> collect = [&](const std::filesystem::path& folder) {
+        const auto attributes = GetFileAttributesW(folder.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+        folders.push_back(folder);
+        std::error_code error;
+        for (std::filesystem::directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error))
+            if (!collect(entry->path())) return false;
+        return !error;
+    };
+    return collect(root) && std::all_of(folders.rbegin(), folders.rend(), [](const auto& folder) { return RemoveDirectoryW(folder.c_str()) != 0; });
+}
+} // namespace
+
+Result<std::optional<std::filesystem::path>> MoveAuthorMapFolder(const std::filesystem::path& from, const std::filesystem::path& to) {
+    using R = Result<std::optional<std::filesystem::path>>;
     const auto source = from / kAuthorMapFolder, destination = to / kAuthorMapFolder;
     const auto attributes = GetFileAttributesW(source.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES) {
         const auto error = GetLastError();
-        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? Status::Ok()
-            : Failure("UPDATE_MAP_FOLDER_UNKNOWN", "暂时读不到 Map 文件夹（Windows 错误 " + std::to_string(error) + "）。");
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? R::Success(std::nullopt)
+            : R::Failure("Update", "UPDATE_MAP_FOLDER_UNKNOWN", "暂时读不到 Map 文件夹（Windows 错误 " + std::to_string(error) + "）。");
     }
-    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) return Status::Ok(); // 叫 Map 的文件按普通用户文件处理
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) return R::Success(std::nullopt); // 叫 Map 的文件按普通用户文件处理
     // 同一个磁盘上改名，不复制内容；刚被别的程序看过时等一小会儿再试（总计约 2 秒）。
     for (DWORD attempt = 1, wait = 25;; ++attempt, wait = std::min<DWORD>(wait * 2, 400)) {
-        if (MoveFileExW(source.c_str(), destination.c_str(), 0)) return Status::Ok();
+        if (MoveFileExW(source.c_str(), destination.c_str(), 0)) return R::Success(std::nullopt);
         const auto error = GetLastError();
-        if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) return Status::Ok();
+        if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) {
+            if (attempt >= 8 || !RemoveEmptyFolders(destination)) return R::Success(source);
+            continue;
+        }
         if (attempt >= 8 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION))
-            return Failure("UPDATE_MAP_FOLDER_BUSY", "Map 文件夹正被占用，无法跟随安装目录移动（Windows 错误 " + std::to_string(error) + "）。");
+            return R::Failure("Update", "UPDATE_MAP_FOLDER_BUSY", "Map 文件夹正被占用，无法跟随安装目录移动（Windows 错误 " + std::to_string(error) + "）。");
         Sleep(wait);
     }
 }
