@@ -74,6 +74,8 @@ struct World {
     std::uint64_t relayBytes = 0;
     bool relayUp = true;
     std::function<bool(const NetAddress&, const NetAddress&)> blocked; // 路上不通
+    std::function<Time(const NetAddress&, const NetAddress&)> lag;     // 这条路格外慢多少
+    std::uint64_t sent = 0;
 
     Router& NewRouter(Router::Ports ports, Router::Doors doors) {
         auto& one = *routers.emplace_back(std::make_unique<Router>());
@@ -102,7 +104,9 @@ struct World {
     }
 
     void Fly(const NetAddress& from, const NetAddress& to, Router* inside, std::string bytes, Time time) {
+        ++sent;
         if (blocked && blocked(from, to)) return;
+        if (lag) time += lag(from, to);
         if (loss > 0 && std::uniform_real_distribution<>(0, 1)(random) < loss) return;
         flying.emplace(now + time + static_cast<Time>(random() % 2000), Flight{from, to, inside, std::move(bytes)});
     }
@@ -148,9 +152,11 @@ struct World {
         const auto kind = static_cast<std::uint8_t>(bytes[0]);
         const auto tag = PacketHub::RelayTag(room);
         const std::string ours(reinterpret_cast<const char*>(tag.data()), 16);
-        if (kind == 0xB0 && bytes.size() == 33 && bytes.substr(1, 16) == ours) {
-            relayHost = from;
-            Fly(relay, from, nullptr, "\xB1" + Place(from), delay);
+        if (kind == 0xB0 && bytes.size() == 41 && bytes.substr(1, 16) == ours) {
+            const auto receipt = Place(from).substr(10, 8);
+            const bool right = bytes.substr(33) == receipt;
+            if (right) relayHost = from;
+            Fly(relay, from, nullptr, "\xB1" + std::string(1, right ? '\1' : '\0') + receipt + Place(from), delay);
         } else if (kind == 0xB2 && bytes.size() > 33 && bytes.substr(1, 16) == ours && relayHost) {
             relayPairs[bytes.substr(17, 16)] = from;
             Fly(relay, *relayHost, nullptr, "\xB3" + bytes.substr(17, 16) + Place(from) + bytes.substr(33), delay);
@@ -315,6 +321,30 @@ void TestFallBack() {
     std::cout << "cut: relayed after " << took / kMs << " ms, direct again " << (world.now - back) / kMs << " ms after it came back\n";
 }
 
+// 先通的是绕远的那条，真正直连的后通：换到快的那条，之后不再乱试。
+void TestFastest() {
+    World world;
+    auto& hostRouter = world.NewRouter(Ports::Same, Doors::Any);
+    auto& host = world.NewComputer("host", SecureChannel::Role::Host, false);
+    world.Plug(host, kHostLan, &hostRouter);
+    world.Plug(host, NetAddress::V4(26, 0, 0, 1, 47800), nullptr);
+    auto& guest = world.NewComputer("guest", SecureChannel::Role::Guest, false);
+    world.Plug(guest, NetAddress::V4(26, 0, 0, 2, 50001), nullptr);
+    world.lag = [](const NetAddress& from, const NetAddress& to) { return from.ip[12] == 26 && to.ip[12] == 26 ? 60 * kMs : 0; };
+    guest.peer = guest.hub->Dial({NetAddress::V4(26, 0, 0, 1, 47800)}, world.now);
+    Require(world.RunUntil([&] { return Direct(guest); }, kSecond), "fastest: not connected");
+    world.Plug(guest, NetAddress::V4(192, 168, 1, 77, 50001), &hostRouter); // 同一个局域网
+    guest.hub->Send(guest.peer, Lane::Talk, Text("hi"));
+    Require(world.RunUntil([&] { return guest.hub->GetInfo(guest.peer)->route.to == kHostLan && host.heard.size() == 1; }, 2 * kSecond), "fastest: stays on the slow way");
+    host.heard.clear();
+    Talk(world, host, guest, "fastest");
+    world.Run(3 * kSecond);
+    const auto before = world.sent;
+    world.Run(20 * kSecond);
+    Require(world.sent - before < 60, "fastest: still trying other ways, " + std::to_string(world.sent - before) + " packets");
+    std::cout << "the fastest way ok\n";
+}
+
 // 路由器换了端口、电脑换了网络、房主换了公网地址，连接都还在。
 void TestMoving() {
     World world;
@@ -406,6 +436,7 @@ int main() {
         TestRouters();
         TestNoWay();
         TestFallBack();
+        TestFastest();
         TestMoving();
         TestReplay();
         TestCrowd();

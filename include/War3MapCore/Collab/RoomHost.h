@@ -14,7 +14,7 @@ namespace War3Map::Collab {
 class RoomHost final {
 public:
     using Connection = std::uint64_t;
-    struct Outgoing { Connection to = 0; std::shared_ptr<const std::string> message; bool compress = true; };
+    struct Outgoing { Connection to = 0; std::shared_ptr<const std::string> message; bool compress = true; MessageWay way; };
     // 界面要处理的事。
     struct Request { Connection connection = 0; MemberProfile profile; std::string version; }; // 有人想加入
     struct Base { // 房间对齐用的地图文件
@@ -65,6 +65,7 @@ private:
         Connection connection = 0;
         std::map<bool, MemberPresence> presence;
         std::uint32_t seat = 0; // 离开以后先给他留着；被收回时为 0
+        std::uint64_t heard = 0; // 他说的话收到第几号，见 HeardMessage
         std::int64_t leftMs = 0;
     };
     struct Link {
@@ -74,9 +75,8 @@ private:
         bool live = false;              // 已经拿过清单，之后的修改要逐条送
         std::shared_ptr<FileFeed> feed; // 正在给他发的那份文件；房主换了新文件时这一份照样发完
     };
-    template <class T> void Send(Connection to, const T& message, bool compress = true) {
-        outgoing_.push_back({to, std::make_shared<const std::string>(PackMessage(message)), compress});
-    }
+    template <class T> void Send(Connection to, const T& message) { outgoing_.push_back({to, std::make_shared<const std::string>(PackMessage(message)), true, WayOf(message)}); }
+    template <class T> [[nodiscard]] MessageWay WayOf(const T& message) const;
     template <class T> void Broadcast(const T& message, Connection except = 0, bool liveOnly = false);
     void Admit(Connection connection, std::int64_t nowMs, bool viewOnly = false);
     [[nodiscard]] std::uint32_t FreeSeat(); // 都有主了就收回离开最久的那个；全都在线时为 0
@@ -89,6 +89,7 @@ private:
     [[nodiscard]] bool SendSnapshot(Connection connection, const std::string& sha256);
     void SendFileInfo(Connection connection);
     [[nodiscard]] Member* MemberOf(Connection connection);
+    [[nodiscard]] bool Fresh(Connection connection, Member& member, std::uint64_t number); // 没收过的话：记下并告诉他
     [[nodiscard]] static bool Acceptable(const MemberProfile& profile);
     [[nodiscard]] static bool Acceptable(const SayMessage& message);
 

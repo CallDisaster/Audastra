@@ -138,5 +138,162 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(reader.read(), 3), b"")
 
 
+class Speaker(asyncio.DatagramProtocol):
+    """一个 UDP 地址，收到的放进队列。"""
+
+    def __init__(self):
+        self.heard = asyncio.Queue()
+        self.transport = None
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data, address):
+        self.heard.put_nowait(data)
+
+    def say(self, data):
+        self.transport.sendto(data)
+
+    async def hear(self, seconds=2.0):
+        try:
+            return await asyncio.wait_for(self.heard.get(), seconds)
+        except asyncio.TimeoutError:
+            return None
+
+
+class PacketTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.relay = relay.Relay(rooms=2, guests=2)
+        self.doors = await relay.open_packets(self.relay, "127.0.0.1", 0)
+        self.port = self.doors[0].get_extra_info("sockname")[1]
+        self.speakers = []
+
+    async def asyncTearDown(self):
+        for one in self.speakers:
+            one.transport.close()
+        for door in self.doors:
+            door.close()
+        await asyncio.sleep(0.02)
+
+    async def speaker(self):
+        _, one = await asyncio.get_running_loop().create_datagram_endpoint(Speaker, remote_addr=("127.0.0.1", self.port))
+        self.speakers.append(one)
+        return one
+
+    @staticmethod
+    def place(one):
+        address = one.transport.get_extra_info("sockname")
+        return bytes(byte ^ 0xFF for byte in b"\0" * 10 + b"\xff\xff\x7f\0\0\x01" + address[1].to_bytes(2, "little"))
+
+    async def register(self, one, room=ROOM, owner=OWNER, cookie=b"\0" * 8):
+        one.say(b"\xb0" + room + owner + cookie)
+        answer = await one.hear()
+        self.assertEqual((len(answer), answer[0], answer[10:]), (28, 0xB1, self.place(one)))
+        return answer[1], answer[2:10]
+
+    async def host(self, room=ROOM, owner=OWNER):
+        one = await self.speaker()
+        known = {key: len(value.hosts) for key, value in self.relay.rooms.items()}
+        result, cookie = await self.register(one, room, owner)
+        self.assertEqual((result, {key: len(value.hosts) for key, value in self.relay.rooms.items()}), (0, known))  # 还没证明自己在那里
+        self.assertEqual((await self.register(one, room, owner, cookie))[0], 1)
+        return one
+
+    async def test_a_guest_and_the_host_talk(self):
+        host, guest, token = await self.host(), await self.speaker(), b"t" * 16
+        guest.say(b"\xb4" + token + b"too early")
+        guest.say(b"\xb2" + ROOM + token + b"hello")
+        self.assertEqual(await host.hear(), b"\xb3" + token + self.place(guest) + b"hello")
+        host.say(b"\xb4" + token + b"welcome")
+        self.assertEqual(await guest.hear(), b"\xb4" + token + b"welcome")
+        guest.say(b"\xb4" + token + b"x" * 1200)
+        self.assertEqual(await host.hear(), b"\xb4" + token + b"x" * 1200)
+        stranger = await self.speaker()
+        stranger.say(b"\xb4" + token + b"let me in")
+        self.assertIsNone(await guest.hear(0.1))
+        self.assertIsNone(await host.hear(0.1))
+
+    async def test_the_guest_and_the_host_move(self):
+        host, guest, token = await self.host(), await self.speaker(), b"t" * 16
+        guest.say(b"\xb2" + ROOM + token + b"hello")
+        self.assertIsNotNone(await host.hear())
+        moved = await self.speaker()
+        moved.say(b"\xb2" + ROOM + token + b"hello")
+        self.assertEqual((await host.hear())[17:35], self.place(moved))
+        host.say(b"\xb4" + token + b"there")
+        self.assertEqual(await moved.hear(), b"\xb4" + token + b"there")
+        second = await self.host()  # 房主有两块网卡，或者换了地址：敲门两边都给，话跟着正在说的那个
+        moved.say(b"\xb4" + token + b"one")
+        self.assertEqual(await host.hear(), b"\xb4" + token + b"one")
+        moved.say(b"\xb2" + ROOM + token + b"hello")
+        self.assertIsNotNone(await host.hear())
+        self.assertIsNotNone(await second.hear())
+        second.say(b"\xb4" + token + b"also here")
+        self.assertEqual(await moved.hear(), b"\xb4" + token + b"also here")
+        moved.say(b"\xb4" + token + b"two")
+        self.assertEqual(await host.hear(), b"\xb4" + token + b"two")
+        relay.SETTLED_SECONDS, saved = 0.1, relay.SETTLED_SECONDS
+        try:
+            await asyncio.sleep(0.15)
+            second.say(b"\xb4" + token + b"only me now")
+            self.assertIsNotNone(await moved.hear())
+            moved.say(b"\xb4" + token + b"three")
+            self.assertEqual(await second.hear(), b"\xb4" + token + b"three")
+        finally:
+            relay.SETTLED_SECONDS = saved
+
+    async def test_rooms_belong_to_their_owner_and_both_doors_share_them(self):
+        await self.host()
+        thief = await self.speaker()
+        cookie = (await self.register(thief, owner=b"z" * 16))[1]
+        self.assertEqual((await self.register(thief, owner=b"z" * 16, cookie=cookie))[0], 2)
+        self.assertEqual(len(self.relay.rooms[ROOM].hosts), 1)
+        await self.host(OTHER)
+        cookie = (await self.register(thief, b"n" * 16))[1]
+        self.assertEqual((await self.register(thief, b"n" * 16, cookie=cookie))[0], 2)  # 房间满了
+        server = await asyncio.start_server(self.relay.serve, "127.0.0.1", 0)
+        for owner, word in ((OWNER, relay.READY), (b"z" * 16, relay.FULL)):
+            reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+            writer.write(relay.MAGIC + b"\x01" + ROOM + owner)
+            self.assertEqual(await asyncio.wait_for(reader.readexactly(1), 3), word)
+            writer.close()
+        server.close()
+
+    async def test_limits_and_old_things_go_away(self):
+        host = await self.host()
+        guests = [await self.speaker() for _ in range(3)]
+        for number, guest in enumerate(guests):
+            guest.say(b"\xb2" + ROOM + bytes([number]) * 16 + b"hello")
+            self.assertIsNotNone(await host.hear())
+        self.assertEqual(sorted(self.relay.tokens), [bytes([1]) * 16, bytes([2]) * 16])  # 最久没说话的让出来
+        host.say(b"\xb4" + bytes([0]) * 16 + b"gone")
+        self.assertIsNone(await guests[0].hear(0.1))
+        for junk in (b"", b"\xb0", b"\xb2" + ROOM + b"t" * 16, b"\xb2" + b"u" * 16 + b"t" * 16 + b"hello", b"\xb4" + b"u" * 17, b"\xb2" + ROOM + b"t" * 16 + b"x" * 600, os.urandom(900)):
+            guests[0].say(junk)
+        self.assertIsNone(await guests[0].hear(0.1))
+        self.assertIsNone(await host.hear(0.1))
+        relay.HERE_SECONDS, saved = 0.05, relay.HERE_SECONDS
+        try:
+            await asyncio.sleep(0.1)
+            guests[1].say(b"\xb2" + ROOM + bytes([1]) * 16 + b"hello")
+            self.assertIsNone(await host.hear(0.1))
+        finally:
+            relay.HERE_SECONDS = saved
+
+    async def test_the_rate_is_kept(self):
+        self.relay.room_rate = 50 * 1024
+        host, guest, token = await self.host(), await self.speaker(), b"t" * 16
+        guest.say(b"\xb2" + ROOM + token + b"hello")
+        self.assertIsNotNone(await host.hear())
+        for _ in range(200):
+            guest.say(b"\xb4" + token + b"x" * 1000)
+            await asyncio.sleep(0)
+        got = 0
+        while await host.hear(0.2):
+            got += 1
+        self.assertGreater(got, 90)  # 攒下的 100 KB 放行，其余丢掉
+        self.assertLess(got, 125)
+
+
 if __name__ == "__main__":
     unittest.main()

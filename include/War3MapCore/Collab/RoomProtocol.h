@@ -22,9 +22,19 @@ enum class RoomMessage : std::uint8_t {
     EditTask = 11,
     // 房主 → 来宾
     Waiting = 32, Refused = 33, Welcome = 34, Change = 35, Accepted = 36, Stale = 37, Members = 38, Chat = 39, Presence = 40,
-    FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45, NoFile = 46, Tasks = 47,
+    FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45, NoFile = 46, Tasks = 47, Heard = 48,
     // 双向：保持连接、测延迟
     Ping = 64, Pong = 65,
+};
+
+// 一条消息走哪一路。同一路里先后不变，不同的路之间不保证先后。
+struct MessageWay {
+    enum class Kind : std::uint8_t {
+        Talk,   // 修改、聊天和一问一答
+        Bulk,   // 整张地图的数据，给 Talk 让路
+        Latest, // 同一格里只有最新的一份有用，旧的可以不送
+    } kind = Kind::Talk;
+    std::uint32_t slot = 0;
 };
 
 // 每种消息最多多大。只有带地图内容或整份清单的几种会很大，别的超过这个数就不是编辑器发出来的，不去读它。
@@ -183,7 +193,13 @@ struct SayMessage {
     std::string channel, text;
     std::vector<ChatCard> cards;
     std::string picture;
-    static void Fields(auto& self, auto& archive) { archive(self.agent, self.channel, self.text, self.cards, self.picture); }
+    std::uint64_t number = 0; // 这个人说的第几句、动的第几次任务，见 HeardMessage；0 表示不用管重没重
+    static void Fields(auto& self, auto& archive) { archive(self.agent, self.channel, self.text, self.cards, self.picture, self.number); }
+};
+struct HeardMessage { // 他说的话、动的任务，到第几号为止都收下了。断线时没收到这个的，接上以后再发一遍，房主认得重复的
+    static constexpr auto kType = RoomMessage::Heard;
+    std::uint64_t number = 0;
+    static void Fields(auto& self, auto& archive) { archive(self.number); }
 };
 struct ChatMessage {
     static constexpr auto kType = RoomMessage::Chat;
@@ -217,7 +233,8 @@ struct EditTaskMessage {
     std::uint64_t id = 0;        // 新加的为 0
     std::string text;            // Add：做什么；Finish：结果
     std::vector<ChatCard> cards; // Add
-    static void Fields(auto& self, auto& archive) { archive(self.action, self.agent, self.id, self.text, self.cards); }
+    std::uint64_t number = 0;    // 和 SayMessage 的一起数
+    static void Fields(auto& self, auto& archive) { archive(self.action, self.agent, self.id, self.text, self.cards, self.number); }
     [[nodiscard]] bool Reasonable() const noexcept {
         return action <= Action::Remove && text.size() <= RoomTask::kMaximumText && cards.size() <= ChatEntry::kMaximumCards
             && std::ranges::all_of(cards, [](const auto& card) { return card.Reasonable(); });
@@ -266,8 +283,9 @@ struct WelcomeMessage {
     std::uint64_t sequence = 0; // 房间此刻的修改序号；补发到这里就算接上了
     std::uint64_t opening = 0;  // 每次开房都不同：关掉再开以后版本号从头算起，不能和上次的比
     std::uint32_t seat = 0;     // 1 到 kMaximumRoomMembers：新建的单位、区域、物体等按它分段编号，同时在房间里的人不会重
+    std::uint64_t heard = 0;    // 见 HeardMessage
     static void Fields(auto& self, auto& archive) {
-        archive(self.member, self.token, self.roomKey, self.map, self.resumed, self.sequence, self.opening, self.seat);
+        archive(self.member, self.token, self.roomKey, self.map, self.resumed, self.sequence, self.opening, self.seat, self.heard);
     }
 };
 struct MembersMessage {

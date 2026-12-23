@@ -548,7 +548,7 @@ void RoomPanel::RefreshMembers() {
     if (session_.CurrentPhase() == Phase::Lost) state << tr("连接断开，正在重连");
     else {
         state << tr("%1 人在线").arg(online);
-        if (session_.CurrentRole() == RoomSession::Role::Guest && session_.LatencyMs() > 0) state << QStringLiteral("%1 ms").arg(session_.LatencyMs());
+        if (session_.CurrentRole() == RoomSession::Role::Guest && session_.LatencyMs() > 0) state << (session_.Relayed() ? tr("中转 %1 ms") : tr("直连 %1 ms")).arg(session_.LatencyMs());
     }
     if (session_.Waiting()) state << tr("别人的修改等你忙完再写进来");
     if (const auto held = session_.HeldItems().size()) state << tr("%1 处没有同步").arg(held);

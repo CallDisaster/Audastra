@@ -27,6 +27,7 @@ public:
     using Peer = std::uint64_t; // 本机给每条连接的编号，不重用
     using Token = std::array<std::uint8_t, 16>;
     static constexpr Time kSilence = 20'000'000; // 这么久没有任何回音就当作断了
+    static constexpr std::size_t kLongestQueue = 256u * 1024 * 1024; // 对方不收、Talk 里积压到这么多就断开，他重新连上后再补
 
     struct Socket {
         std::uint32_t id = 0;
@@ -49,12 +50,13 @@ public:
         Token owner{}; // 房主在中转服务器登记房间用的随机数，和 TCP 那边用同一个
     };
     struct Event {
-        // Opened：对方确实知道口令；Drained 见 WhenDrained；Gone 之后这个编号作废。
-        enum class Kind : std::uint8_t { Opened, Message, Moved, Drained, Gone } kind = Kind::Opened;
+        // Opened：对方确实知道口令。Lost：来宾用着的路没了回音，正在重新找。Moved：换了一条路，或者原来那条又通了。
+        // Drained 见 WhenDrained。Gone 之后这个编号作废。
+        enum class Kind : std::uint8_t { Opened, Message, Lost, Moved, Drained, Gone } kind = Kind::Opened;
         Peer peer = 0;
         std::string message;
     };
-    struct Info { Route route; PacketLink::Health health; };
+    struct Info { Route route; PacketLink::Health health; bool lost = false; }; // lost：来宾这边没了回音，正在重新找路
 
     explicit PacketHub(const Setup& setup);
     ~PacketHub();
@@ -68,6 +70,7 @@ public:
     void SetRelay(std::optional<NetAddress> relay, Time now);
     // 来宾：到这些地方找房主，一直找到 Opened 为止。上一次的连接就此作废。
     [[nodiscard]] Peer Dial(std::vector<NetAddress> places, Time now);
+    void AddPlaces(const std::vector<NetAddress>& places, Time now); // 域名查出来得晚
 
     void Receive(std::uint32_t socket, const NetAddress& from, std::string_view bytes, Time now);
     [[nodiscard]] std::optional<Datagram> Next(Time now); // 一直调用到为空

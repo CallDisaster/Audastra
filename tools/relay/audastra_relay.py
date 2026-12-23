@@ -5,19 +5,32 @@
 用来限制数量，不写磁盘也不写进日志。放到公网上时用普通账号运行，并设好 --room-kbps 和 --total-kbps。
 只用 Python 3.8 以上的标准库：python3 audastra_relay.py --port 47900
 
-约定（见 src/QtCollab/RoomRelay.h）：
+TCP 的约定（见 src/QtCollab/RoomRelay.h）：
   连上以后先发 38 字节：b"AUDR"、版本 1、种类、16 字节 key、16 字节 owner。
   种类 1（房主登记）：key 是房间摘要，owner 是他自己留的随机数。答 b"R"；有人来时发 b"G" + 16 字节凭据；
       每 20 秒发 b"P"，对方答 b"P"。断开后给同一个 owner 留两分钟。
   种类 2（来宾）：key 是房间摘要。房主来接以后答 b"O"，从这里开始是两边的数据；没有这个房间答 b"N"。
   种类 3（房主来接）：key 是凭据。接通后同样答 b"O"。
   人满或太频繁答 b"F"。
+
+UDP 用同一个端口（见 src/Collab/PacketHub.cpp），每个包的第一个字节是种类：
+  B0 房主登记：16 字节房间摘要、16 字节 owner、8 字节回执。答 B1：1 字节结果、8 字节回执、房主的地址。
+     结果 1 是登记上了；0 是回执不对，带上答回来的这个再来一次；2 是满了。这样登记的人必须真的在那个地址上。
+     每 15 秒来一次，45 秒没来就当作他走了。
+  B2 来宾敲门：房间摘要、他自己取的 16 字节编号、招呼。转给房主：B3、编号、来宾的地址、招呼。
+  B4 传话：编号、内容。来宾发的原样给房主，房主发的原样给来宾，别人发的不理。
+  地址是 16 字节 IP（IPv4 写成 ::ffff:a.b.c.d）和 2 字节端口（低位在前），全部和 FF 异或，免得路由器改掉它。
 """
 import argparse
 import asyncio
 import collections
+import hashlib
+import hmac
+import ipaddress
 import logging
 import secrets
+import socket
+import struct
 import time
 
 HELLO = 38
@@ -25,6 +38,9 @@ MAGIC = b"AUDR\x01"
 READY, KNOCK, PING, OPEN, NONE, FULL = b"R", b"G", b"P", b"O", b"N", b"F"
 HELLO_SECONDS, WAIT_SECONDS, PING_SECONDS, QUIET_SECONDS, KEEP_SECONDS = 5, 10, 20, 60, 120
 CHUNK = 64 * 1024
+REGISTER, SEEN, KNOCK_AT, VISITOR, CARRY = 0xB0, 0xB1, 0xB2, 0xB3, 0xB4
+LARGEST_PACKET, LARGEST_KNOCK = 1500, 512
+HERE_SECONDS, SETTLED_SECONDS = 45, 2  # 房主多久没登记就当作走了；他换一块网卡说话，多久以后才跟着换
 log = logging.getLogger("audastra-relay")
 
 
@@ -46,6 +62,18 @@ class Rate:
         if self.saved < 0:
             await asyncio.sleep(-self.saved / self.per_second)
 
+    def allow(self, count):
+        """UDP 用：不够就丢掉，两边自己会慢下来。"""
+        if not self.per_second:
+            return True
+        now = time.monotonic()
+        self.saved = min(self.per_second * 2.0, self.saved + (now - self.at) * self.per_second)
+        self.at = now
+        if self.saved < count:
+            return False
+        self.saved -= count
+        return True
+
 
 class Room:
     def __init__(self, owner, per_second):
@@ -54,6 +82,21 @@ class Room:
         self.gone_at = None
         self.pairs = 0
         self.rate = Rate(per_second)
+        self.hosts = {}  # UDP：房主登记过的地址 -> 最近一次的时间；他有几块网卡就可能有几个
+        self.guests = {}  # UDP：编号 -> Guest
+
+    def here(self, now):
+        for spot in [spot for spot, at in self.hosts.items() if now - at > HERE_SECONDS]:
+            del self.hosts[spot]
+        return self.hosts
+
+
+class Guest:
+    def __init__(self, spot):
+        self.spot = spot  # 来宾在哪；spot 是 (收发用的那一头, 地址)
+        self.host = None  # 房主正用哪个地址和他说话
+        self.host_at = 0.0
+        self.at = 0.0
 
 
 class Relay:
@@ -62,6 +105,8 @@ class Relay:
         self.room_rate = room_rate
         self.total = Rate(total_rate)
         self.rooms = {}
+        self.tokens = {}  # UDP：来宾的编号 -> 房间
+        self.secret = secrets.token_bytes(32)
         self.waiting = {}
         self.addresses = collections.Counter()
         self.bytes = 0
@@ -98,18 +143,27 @@ class Relay:
 
     def _forget_old_rooms(self):
         now = time.monotonic()
-        for key in [key for key, room in self.rooms.items() if room.gone_at and now - room.gone_at > KEEP_SECONDS]:
-            del self.rooms[key]
+        for key, room in list(self.rooms.items()):
+            if room.writer or room.here(now):
+                room.gone_at = None
+            elif room.gone_at is None:
+                room.gone_at = now
+            elif now - room.gone_at > KEEP_SECONDS:
+                del self.rooms[key]
 
-    async def _host(self, reader, writer, key, owner):
+    def _room(self, key, owner):
+        """登记房间；满了或不是原来的房主时为 None。"""
         self._forget_old_rooms()
         room = self.rooms.get(key)
         if room is None:
             if len(self.rooms) >= self.limits[0]:
-                await self._say(writer, FULL)
-                return
+                return None
             room = self.rooms[key] = Room(owner, self.room_rate)
-        elif not secrets.compare_digest(room.owner, owner):
+        return room if secrets.compare_digest(room.owner, owner) else None
+
+    async def _host(self, reader, writer, key, owner):
+        room = self._room(key, owner)
+        if room is None:
             await self._say(writer, FULL)
             return
         if room.writer:
@@ -198,6 +252,119 @@ class Relay:
             right[1].close()
 
 
+class Packets(asyncio.DatagramProtocol):
+    """UDP 的那一半。IPv4 和 IPv6 各开一个，共用同一个 Relay。"""
+
+    def __init__(self, relay):
+        self.relay = relay
+        self.transport = None
+        self.secret = relay.secret
+
+    def connection_made(self, transport):
+        self.transport = transport
+        sock = transport.get_extra_info("socket")
+        for option in (socket.SO_RCVBUF, socket.SO_SNDBUF):
+            sock.setsockopt(socket.SOL_SOCKET, option, 4 * 1024 * 1024)
+
+    def error_received(self, error):
+        pass  # 对方那边没有程序在听
+
+    def datagram_received(self, data, address):
+        if not 17 < len(data) <= LARGEST_PACKET:
+            return
+        spot = (self, address)
+        if data[0] == CARRY:
+            self._carry(data, spot)
+        elif data[0] == KNOCK_AT and 33 < len(data) <= LARGEST_KNOCK:
+            self._knock(data, spot)
+        elif data[0] == REGISTER and len(data) == 41:
+            self._register(data, spot)
+
+    @staticmethod
+    def _place(address):
+        ip = ipaddress.ip_address(address[0].split("%")[0])
+        packed = ip.packed if ip.version == 6 else b"\0" * 10 + b"\xff\xff" + ip.packed
+        return bytes(byte ^ 0xFF for byte in packed + struct.pack("<H", address[1]))
+
+    def _register(self, data, spot):
+        key, owner, cookie = data[1:17], data[17:33], data[33:41]
+        place = self._place(spot[1])
+        right = hmac.new(self.secret, place, hashlib.sha256).digest()[:8]
+        result = 0
+        if hmac.compare_digest(cookie, right):
+            room = self.relay._room(key, owner)
+            result = 1 if room else 2
+            if room:
+                room.hosts.pop(spot, None)
+                room.hosts[spot] = time.monotonic()  # 最近登记的排在最后
+                while len(room.hosts) > 4:
+                    del room.hosts[next(iter(room.hosts))]
+        self.transport.sendto(bytes((SEEN, result)) + right + place, spot[1])
+
+    def _knock(self, data, spot):
+        key, token = data[1:17], data[17:33]
+        room, now = self.relay.rooms.get(key), time.monotonic()
+        if room is None or not room.here(now) or self.relay.tokens.get(token, room) is not room:
+            return
+        guest = room.guests.get(token)
+        if guest is None:
+            for old in [old for old, one in room.guests.items() if now - one.at > QUIET_SECONDS]:
+                self._forget(room, old)
+            if len(room.guests) >= self.relay.limits[1]:
+                self._forget(room, min(room.guests, key=lambda old: room.guests[old].at))
+            guest = room.guests[token] = Guest(spot)
+            self.relay.tokens[token] = room
+        guest.spot, guest.at = spot, now
+        packet = bytes((VISITOR,)) + token + self._place(spot[1]) + data[33:]
+        for host in room.hosts:
+            self._pass(room, packet, host)
+
+    def _forget(self, room, token):
+        del room.guests[token]
+        self.relay.tokens.pop(token, None)
+
+    def _carry(self, data, spot):
+        token, now = data[1:17], time.monotonic()
+        room = self.relay.tokens.get(token)
+        if room is None:
+            return
+        guest = room.guests[token]
+        if spot == guest.spot:
+            guest.at = now
+            host = guest.host if guest.host in room.hosts else next(reversed(list(room.hosts)), None)
+            if host:
+                self._pass(room, data, host)
+        elif spot in room.hosts:
+            if guest.host not in room.hosts or guest.host == spot or now - guest.host_at > SETTLED_SECONDS:
+                guest.host, guest.host_at = spot, now
+            self._pass(room, data, guest.spot)
+
+    def _pass(self, room, packet, spot):
+        self.relay.bytes += len(packet)
+        if room.rate.allow(len(packet)) and self.relay.total.allow(len(packet)):
+            spot[0].transport.sendto(packet, spot[1])
+
+
+async def open_packets(relay, host, port):
+    """在给定的地址上听 UDP；host 为空时 IPv4 和 IPv6 都听。"""
+    places = [host] if host else ["0.0.0.0", "::"]
+    opened = []
+    for place in places:
+        family = socket.AF_INET6 if ":" in place else socket.AF_INET
+        try:
+            sock = socket.socket(family, socket.SOCK_DGRAM)
+            if family == socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock.setblocking(False)
+            sock.bind((place, port))
+        except OSError as error:
+            log.warning("no UDP on %s: %s", place, error.strerror)
+            continue
+        transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(lambda: Packets(relay), sock=sock)
+        opened.append(transport)
+    return opened
+
+
 async def main():
     parser = argparse.ArgumentParser(description="Audastra 联机中转")
     parser.add_argument("--host", default=None, help="监听的地址，默认全部")
@@ -211,7 +378,8 @@ async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     relay = Relay(options.rooms, options.guests, options.per_address, options.room_kbps * 1024, options.total_kbps * 1024)
     server = await asyncio.start_server(relay.serve, options.host, options.port, limit=CHUNK * 2)
-    log.info("listening on %d", options.port)
+    packets = await open_packets(relay, options.host, options.port)
+    log.info("listening on %d, UDP %s", options.port, "on" if packets else "off")
     async with server:
         await server.serve_forever()
 

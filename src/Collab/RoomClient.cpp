@@ -1,6 +1,7 @@
 #include "War3MapCore/Collab/RoomClient.h"
 
 #include <algorithm>
+#include <functional>
 
 namespace War3Map::Collab {
 namespace {
@@ -13,8 +14,17 @@ std::size_t BytesOf(const RoomClient::Edit& edit) {
 }
 }
 
+void RoomClient::Moved() {
+    if (stage_ == Stage::Live && !resumeUntil_) {
+        resumeUntil_ = UINT64_MAX; // 房主认出我们以前，先不发修改
+        outgoing_.clear();
+    } else Disconnected();
+    Connected();
+}
+
 void RoomClient::Connected() {
     if (stage_ == Stage::Ended) return;
+    welcomed_ = false;
     HelloMessage hello;
     hello.version = version_;
     hello.profile = profile_;
@@ -26,9 +36,11 @@ void RoomClient::Connected() {
 
 void RoomClient::Disconnected() {
     if (stage_ == Stage::Ended) return;
+    welcomed_ = false;
     outgoing_.clear();
     snapshot_.reset(); wanted_.clear(); queued_.clear(); room_.clear(); local_.clear();
     resumeUntil_.reset();
+    early_.clear();
     if (!presences_.empty()) { presences_.clear(); news_.presence = true; }
     for (auto& [id, member] : members_) member.online = false;
     news_.members = true;
@@ -43,7 +55,7 @@ void RoomClient::Leave() {
 
 void RoomClient::SetPresence(bool agent, const MemberPresence& presence) {
     ownPresence_[agent] = presence;
-    if (stage_ == Stage::Live) Send(SetPresenceMessage{agent, presence});
+    if (CanFlush()) Send(SetPresenceMessage{agent, presence}); // 接回来以后会补发
 }
 
 void RoomClient::SetProfile(MemberProfile profile) {
@@ -77,6 +89,7 @@ void RoomClient::AfterResume() {
     if (!resumeUntil_ || workspace_->State().Sequence() < *resumeUntil_) return;
     resumeUntil_.reset();
     workspace_->State().DropInflight(); // 补发完了仍没有回执，说明断线时没送到
+    news_.items = true;
     for (const auto& [agent, presence] : ownPresence_) Send(SetPresenceMessage{agent, presence});
 }
 
@@ -223,8 +236,8 @@ bool RoomClient::Received(std::string_view bytes) {
     if (stage_ == Stage::Ended) return true;
     switch (*type) {
     case RoomMessage::Waiting:
-        if (stage_ != Stage::Greeting && stage_ != Stage::Lost) return false; // 房间重开过，要重新等房主同意
-        SetStage(Stage::Waiting);
+        if (welcomed_ || stage_ == Stage::Waiting) return false;
+        SetStage(Stage::Waiting); // 进来过又要等：房间重开过，要重新等房主同意
         return true;
     case RoomMessage::Refused: {
         const auto message = UnpackMessage<RefusedMessage>(bytes);
@@ -243,6 +256,10 @@ bool RoomClient::Received(std::string_view bytes) {
             editBytes_ = 0;
         }
         welcome_ = std::move(*message);
+        welcomed_ = true;
+        Heard(welcome_.heard);
+        for (const auto& [number, words] : unheard_) outgoing_.push_back(words);
+        resumeUntil_.reset();
         if (welcome_.resumed) {
             resumeUntil_ = welcome_.sequence;
             SetStage(Stage::Live);
@@ -301,10 +318,14 @@ bool RoomClient::Received(std::string_view bytes) {
         if (!message) return false;
         members_.clear();
         for (auto& member : message->members) members_[member.id] = std::move(member);
-        if (std::erase_if(presences_, [&](const auto& item) {
-                const auto found = members_.find(item.first.member);
-                return found == members_.end() || !found->second.online;
-            })) news_.presence = true;
+        const auto here = [&](const auto& item) { const auto found = members_.find(item.first.member); return found != members_.end() && found->second.online; };
+        if (std::erase_if(presences_, std::not_fn(here))) news_.presence = true;
+        for (auto item = early_.begin(); item != early_.end();) {
+            if (!here(*item)) { ++item; continue; }
+            presences_.insert_or_assign(item->first, std::move(item->second));
+            item = early_.erase(item);
+            news_.presence = true;
+        }
         news_.members = true;
         return true;
     }
@@ -312,7 +333,14 @@ bool RoomClient::Received(std::string_view bytes) {
         auto message = UnpackMessage<PresenceMessage>(bytes);
         if (!message) return false;
         if (message->member == welcome_.member) return true;
-        presences_[{message->member, message->agent}] = std::move(message->presence);
+        // 走的不是同一路，可能比名单先到，也可能人走了才到。
+        const PresenceKey key{message->member, message->agent};
+        const auto member = members_.find(key.member);
+        if (member == members_.end() || !member->second.online) {
+            if (early_.size() < 2 * kMaximumRoomMembers) early_.insert_or_assign(key, std::move(message->presence));
+            return true;
+        }
+        presences_[key] = std::move(message->presence);
         news_.presence = true;
         return true;
     }
@@ -330,6 +358,11 @@ bool RoomClient::Received(std::string_view bytes) {
         tasks_ = std::move(message->tasks);
         news_.tasks = true;
         return true;
+    }
+    case RoomMessage::Heard: {
+        const auto message = UnpackMessage<HeardMessage>(bytes);
+        if (message) Heard(message->number);
+        return message.has_value();
     }
     case RoomMessage::Closed:
         End(EndReason::Closed);

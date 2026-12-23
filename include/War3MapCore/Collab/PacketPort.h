@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Collab/PacketHub.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -32,6 +33,7 @@ public:
 
     // 见 PacketHub 里同名的函数。
     [[nodiscard]] PacketHub::Peer Dial(std::vector<NetAddress> places);
+    void AddPlaces(std::vector<NetAddress> places);
     void Send(PacketHub::Peer peer, PacketLink::Lane lane, const PackedMessage& message);
     void SendLatest(PacketHub::Peer peer, std::uint32_t slot, const PackedMessage& message);
     void Limit(PacketHub::Peer peer, std::size_t bytes);
@@ -41,7 +43,9 @@ public:
 
     [[nodiscard]] std::vector<PacketHub::Event> Take();
     [[nodiscard]] std::optional<PacketHub::Info> GetInfo(PacketHub::Peer peer) const; // 最多晚半秒
-    [[nodiscard]] bool RelayReady() const; // 房主：在中转服务器登记上了
+    [[nodiscard]] bool RelayReady() const; // 房主：在中转服务器登记上了；变了会叫 wake
+
+    static inline std::atomic_bool cutForTest{false}; // 测试用：为 true 时整个进程一个包也收发不了
 
 private:
     struct State;

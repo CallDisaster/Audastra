@@ -214,7 +214,9 @@ struct RoomRun {
     const RoomId room = NewRoom();
     const RoomSecret secret = NewSecret();
     RoomHost::Connection nextConnection = 1;
-    std::size_t saves = 0, disconnects = 0, resumed = 0, compared = 0, healed = 0, notices = 0, reused = 0, downloaded = 0;
+    std::vector<std::string> spoken; // 大家说过的话，断着线说的也算
+    bool reopened = false;
+    std::size_t saves = 0, disconnects = 0, moves = 0, resumed = 0, compared = 0, healed = 0, notices = 0, reused = 0, downloaded = 0;
 
     RoomRun(const Library& source, unsigned seed, std::size_t members) : library(source), random(seed), root(source.root / ("room" + std::to_string(seed))) {
         resources.resize(400'000);
@@ -253,6 +255,7 @@ struct RoomRun {
     void Reopen() {
         for (auto& seat : seats) if (seat.wire) Cut(seat, false, 0);
         history = host.Chat();
+        reopened = true;
         host = RoomHost("room-key", "test");
         auto& own = seats.front();
         own.client = std::make_unique<RoomClient>(MemberProfile{own.name, "picture"}, "test");
@@ -284,6 +287,24 @@ struct RoomRun {
         seat.wire.reset();
         seat.client->Disconnected();
         ++disconnects;
+    }
+    // 换一条路连过来：房主那边旧的还在，过一会儿才发现断了。
+    void Move(Seat& seat, std::int64_t now) {
+        const auto old = seat.connection;
+        const auto said = host.Chat().size();
+        const bool inside = host.Admitted(old);
+        const auto stage = seat.client->CurrentStage();
+        seat.wire = std::make_unique<Wire>(room, secret);
+        seat.connection = nextConnection++;
+        host.Connected(seat.connection);
+        seat.client->Moved();
+        if (random() % 2) { // 那边先认出他来
+            for (auto& message : seat.client->TakeOutgoing()) Require(host.Received(seat.connection, message, now), "hello on the new way");
+            Require(!inside || host.Chat().size() == said, "nobody says that somebody left");
+        }
+        if (inside) host.Disconnected(old, now);
+        Require(stage != RoomClient::Stage::Live || seat.client->CurrentStage() == stage, "moving is not seen");
+        ++moves;
     }
     void OpenMap(Seat& seat, const std::string& sha) {
         const auto map = LoadMap(seat.file);
@@ -339,6 +360,7 @@ struct RoomRun {
         if (!own) {
             if (!seat.wire) { if (step >= seat.joinAt && (calm || random() % 30 == 0)) Connect(seat); return; }
             if (!calm && random() % 900 == 0) return Cut(seat, random() % 2 != 0, now);
+            if (!calm && random() % 900 == 0) return Move(seat, now);
             for (auto& message : seat.client->TakeOutgoing()) Require(seat.wire->guest.Send(message), "client message fits");
             seat.wire->toHost += seat.wire->guest.TakeOutput();
         } else for (auto& message : seat.client->TakeOutgoing()) Require(host.Received(seat.connection, message, now), "own " + Why(message));
@@ -359,7 +381,10 @@ struct RoomRun {
             }
             break;
         case 5:
-            if (live && random() % 40 == 0) seat.client->Say({false, std::string(kRoomChannels[random() % 5]), seat.name + " says " + std::to_string(step), {}});
+            if (!calm && random() % 40 == 0) {
+                spoken.push_back(seat.name + " says " + std::to_string(spoken.size()));
+                seat.client->Say({false, std::string(kRoomChannels[random() % 5]), spoken.back(), {}});
+            }
             if (live && random() % 20 == 0) seat.client->SetPresence(random() % 4 == 0, {{"triggers", "trigger", {}, std::to_string(random() % 50)}, 1, false, "work"});
             break;
         case 6:
@@ -436,6 +461,10 @@ struct RoomRun {
             });
             quiet = idle ? quiet + 1 : 0;
         }
+        for (const auto& text : spoken) {
+            const auto times = std::ranges::count(host.Chat(), text, &ChatEntry::text);
+            Require(times == 1 || (reopened && times == 2), "said once, heard once: " + text + ", " + std::to_string(times)); // 房主重开时忘了收到过哪些
+        }
         auto& first = seats.front();
         const auto expected = Fingerprint(first.peer->document, first.peer->workspace.State().Items());
         for (auto& seat : seats) {
@@ -455,7 +484,7 @@ struct RoomRun {
             const auto units = std::ranges::count_if(host.Ledger().Items(), [](const auto& item) { return item.first.kind == ItemKind::Object && item.second.value; });
             Require(static_cast<std::size_t>(units) == seat.peer->units->Objects().size(), "unit counts agree");
         }
-        std::cout << "room: members " << seats.size() << " edits " << editsEach * seats.size() << " changes " << host.Ledger().Sequence() - 1 << " disconnects " << disconnects
+        std::cout << "room: members " << seats.size() << " edits " << editsEach * seats.size() << " changes " << host.Ledger().Sequence() - 1 << " disconnects " << disconnects << " moves " << moves
                   << " resumed " << resumed << " compared " << compared << " saves " << saves << " notices " << notices << " chat " << host.Chat().size()
                   << " reused/downloaded " << reused / 1024 << '/' << downloaded / 1024 << " KB\n";
     }
@@ -723,6 +752,54 @@ void TestUnreliableHost(const Library& library) {
     });
 }
 
+// 光标位置不和别的消息排一队：比名单先到的等名单，人走了才到的不显示。换一条路连过来的人没有离开过。
+void TestWays() {
+    using Kind = MessageWay::Kind;
+    RoomClient client({"Guest", {}}, "test");
+    client.Connected();
+    const auto look = [&](const char* id, bool agent = false) { return client.Received(PackMessage(PresenceMessage{3, agent, {{"triggers", "trigger", {}, id}, 1, false, {}}})); };
+    const auto shown = [&] { const auto found = client.Presences().find({3, false}); return found == client.Presences().end() ? std::string{} : found->second.at.id; };
+    const auto list = [&](bool online) {
+        RoomMember own, other;
+        own.id = 7; own.profile.name = "Guest";
+        other.id = 3; other.profile.name = "Other"; other.online = online;
+        return client.Received(PackMessage(MembersMessage{{other, own}}));
+    };
+    Require(look("early") && shown().empty(), "a position without a person is not shown");
+    Require(client.Received(PackMessage(WelcomeMessage{7, "token", "room", {"map.w3x", "00", 1}, false, 1, 1, 2})) && shown().empty(), "welcome");
+    Require(list(true) && shown() == "early" && client.TakeNews().presence, "it is shown when the list arrives");
+    Require(look("now") && look("agent", true) && shown() == "now" && client.Presences().size() == 2, "and follows from then on");
+    Require(list(false) && client.Presences().empty() && look("late") && client.Presences().empty(), "a late position does not bring back a person who left");
+
+    RoomHost host("room", "test");
+    host.Open({}, {{"map.w3x", "00", 1}, "nowhere", {}});
+    HelloMessage hello;
+    hello.version = "test"; hello.profile.name = "Host";
+    const auto send = [&](RoomHost::Connection connection, const auto& message) { Require(host.Received(connection, PackMessage(message), 1), "accepted"); };
+    host.Connected(1, true);
+    send(1, hello);
+    hello.profile.name = "Guest";
+    host.Connected(2);
+    send(2, hello);
+    host.Decide(2, true, 1);
+    for (const auto& out : host.TakeOutgoing()) if (out.to == 2 && MessageType(*out.message) == RoomMessage::Welcome) hello.token = UnpackMessage<WelcomeMessage>(*out.message)->token;
+    const auto said = host.Chat().size();
+    host.Connected(3);
+    send(3, hello);
+    Require(host.TakeDropped() == std::vector<RoomHost::Connection>{2} && host.Chat().size() == said && host.Members().size() == 2, "a second way in replaces the first without a word");
+    host.Disconnected(2, 1);
+    Require(host.Chat().size() == said && host.Members().back().online, "the end of the first way changes nothing");
+    (void)host.TakeOutgoing();
+    send(3, SetPresenceMessage{true, {}});
+    send(3, SayMessage{false, "all", "hi", {}});
+    const auto sent = host.TakeOutgoing();
+    Require(sent.size() == 3 && sent[0].to == 1 && sent[0].way.kind == Kind::Latest && sent[0].way.slot == 5 && sent[1].way.kind == Kind::Talk, "positions have a slot for each place in the room");
+    host.Disconnected(3, 1);
+    host.Connected(4);
+    send(4, hello);
+    Require(host.Chat().size() == said + 3, "leaving and coming back is said");
+}
+
 // 有一台记的版本号和房间对不上（不该发生，发生了要能自己恢复，不能一直发不出去）。
 void TestDivergedVersions(const Library& library) {
     for (unsigned seed = 931; seed < 934; ++seed) {
@@ -787,6 +864,7 @@ int main(int argc, char** argv) {
         TestInvite(); lap("invite");
         TestFileBlocks(library); lap("file blocks");
         TestRoomRules(library); lap("room rules");
+        TestWays(); lap("ways");
         TestSeats(); lap("seats");
         TestUnreliableHost(library); lap("unreliable host");
         for (unsigned seed = 1; seed <= 8; ++seed) RoomRun(library, seed, 2 + seed % 4).Run(80);

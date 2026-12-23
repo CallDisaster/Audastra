@@ -747,6 +747,54 @@ void RunInterrupted(const Library& library) {
     Require(guest.lost.contains(QStringLiteral("没来得及写进你这份地图")), "the guest is told what is missing: " + guest.lost.toStdString());
     std::cout << "interrupted ok, " << taken << " written and " << told << " told\n";
 }
+// UDP 不通、忽然通了、又忽然断了：换着路走，一处修改不少，聊天里也不说谁离开过。
+void RunRoutes(const Library& library) {
+    QTemporaryDir home;
+    Require(home.isValid(), "temporary folder");
+    const auto source = std::filesystem::path(home.filePath(QStringLiteral("Meadow Defense.w3x")).toStdWString());
+    WriteMap(source, StartDocument(library.catalog), library.catalog, StartFiles(), StartMap(), StartGround());
+    Desk host(library, 8, "Host", home), guest(library, 9, "Guest", home);
+    host.Open(QString::fromStdWString(source.wstring()));
+    const auto started = host.Host();
+    Require(started.Succeeded(), "routes: host starts: " + Reason(started.diagnostics));
+    Wait([&] { return host.session.Live() || !host.failure.isEmpty(); }, "routes: room opens");
+    const auto invite = RoomInvite::FromText(host.session.InviteText({QStringLiteral("127.0.0.1")}).toStdString());
+    Require(invite.has_value(), "routes: invite");
+
+    auto& cut = PacketPort::cutForTest;
+    cut = true;
+    guest.Join(*invite);
+    Wait([&] { return !host.session.Requests().empty(); }, "routes: join request over TCP");
+    host.session.Decide(host.session.Requests().front().connection, true);
+    Wait([&] { return guest.session.Live() || !guest.failure.isEmpty(); }, "routes: guest enters over TCP");
+    Require(guest.failure.isEmpty() && !guest.session.OverPackets(), "routes: TCP is used while UDP is blocked");
+    const auto greetings = [&] { return std::ranges::count_if(host.session.Chat(), [](const auto& entry) { return entry.member == 0; }); };
+    const auto said = greetings();
+    const auto work = [&](const std::string& where, bool packets) {
+        QElapsedTimer clock;
+        clock.start();
+        while (guest.session.OverPackets() != packets || !guest.session.Live()) {
+            Require(clock.elapsed() < 20'000, "routes: " + where);
+            host.Work();
+            guest.Work();
+            QTest::qWait(5);
+        }
+        std::cout << where << " after " << clock.elapsed() << " ms\n";
+        for (int i = 0; i < 10; ++i) { host.Work(); guest.Work(); QTest::qWait(5); }
+        Settle({&host, &guest}, "routes: " + where);
+    };
+    work("TCP while UDP is blocked", false);
+    cut = false;
+    work("UDP opens", true);
+    cut = true;
+    work("UDP dies", false);
+    Require(greetings() == said, "routes: nobody is said to have left");
+    cut = false;
+    guest.session.Leave();
+    host.session.Leave();
+    Wait([&] { return !guest.session.Active() && !host.session.Active(); }, "routes: the end");
+    std::cout << "routes ok\n";
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -755,11 +803,17 @@ int main(int argc, char** argv) {
     std::cout.setf(std::ios::unitbuf);
     try {
         const Library library;
-        RunInterrupted(library);
-        Run(library, 11);
-        for (int i = 1; i < argc; ++i) { // 加跑几组：参数是随机种子
-            std::cout << "seed " << argv[i] << "\n";
-            Run(library, static_cast<unsigned>(std::stoul(argv[i])));
+        QElapsedTimer clock;
+        clock.start();
+        // 参数按顺序做：routes、interrupted、随机种子；tcp 之后的不走 UDP。不写参数时各做一遍。
+        std::vector<std::string> todo(argv + 1, argv + argc);
+        if (todo.empty()) todo = {"routes", "interrupted", "11"};
+        for (const auto& what : todo) {
+            if (what == "tcp") { PacketPort::cutForTest = true; continue; }
+            if (what == "routes") RunRoutes(library);
+            else if (what == "interrupted") RunInterrupted(library);
+            else Run(library, static_cast<unsigned>(std::stoul(what)));
+            std::cout << what << " took " << clock.restart() / 1000.0 << " s\n";
         }
     } catch (const std::exception& error) {
         std::cout << "FAILED: " << error.what() << "\n";

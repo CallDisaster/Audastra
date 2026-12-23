@@ -34,7 +34,7 @@ inline constexpr char kRelayReady = 'R', kRelayKnock = 'G', kRelayPing = 'P', kR
 class RelayDoor final : public QObject {
     Q_OBJECT
 public:
-    RelayDoor(RelayAddress address, const Collab::RoomId& room, QObject* parent);
+    RelayDoor(RelayAddress address, const Collab::RoomId& room, const RelayKey& owner, QObject* parent);
     void Open();
     void Shut();
 

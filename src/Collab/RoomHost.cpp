@@ -4,6 +4,7 @@
 #include <array>
 #include <fstream>
 #include <set>
+#include <type_traits>
 #include <utility>
 
 namespace War3Map::Collab {
@@ -71,10 +72,18 @@ void RoomHost::SetSignature(std::shared_ptr<const FileSignature> signature) {
     for (const auto connection : std::exchange(waitingForFile_, {})) SendFileInfo(connection);
 }
 
+template <class T> MessageWay RoomHost::WayOf(const T& message) const {
+    using Kind = MessageWay::Kind;
+    if constexpr (std::is_same_v<T, FileInfoMessage> || std::is_same_v<T, FileDataMessage> || std::is_same_v<T, NoFileMessage>) return {Kind::Bulk, 0};
+    else if constexpr (std::is_same_v<T, PresenceMessage>) return {Kind::Latest, members_.at(message.member).seat * 2 + (message.agent ? 1u : 0u)};
+    else return {};
+}
+
 template <class T> void RoomHost::Broadcast(const T& message, Connection except, bool liveOnly) {
     const auto packed = std::make_shared<const std::string>(PackMessage(message));
+    const auto way = WayOf(message);
     for (const auto& [connection, link] : links_)
-        if (link.member && connection != except && (link.live || !liveOnly)) outgoing_.push_back({connection, packed, true});
+        if (link.member && connection != except && (link.live || !liveOnly)) outgoing_.push_back({connection, packed, true, way});
 }
 
 RoomHost::Member* RoomHost::MemberOf(Connection connection) {
@@ -170,13 +179,14 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, bool viewOnly) {
     if (!seat && !(seat = FreeSeat())) return Refuse(connection, RefuseReason::Full);
     const auto id = known == members_.end() ? nextMember_++ : known->first;
     auto& member = members_[id];
+    const bool stayed = member.connection != 0; // 换了一条路连过来，或者旧连接还没察觉已经断了：人没有离开过
     if (known == members_.end()) {
         member.info.id = id;
         member.info.host = link.own;
         member.info.viewOnly = viewOnly;
         member.token = NewToken();
-    } else if (member.connection) {
-        Drop(member.connection); // 旧连接还没察觉已经断了
+    } else if (stayed) {
+        Drop(member.connection);
     }
     member.seat = seat;
     member.info.color = seat - 1;
@@ -210,11 +220,19 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, bool viewOnly) {
     Send(connection, TasksMessage{tasks_});
     for (const auto& [other, info] : members_)
         for (const auto& [agent, presence] : info.presence) Send(connection, PresenceMessage{other, agent, presence});
-    if (!link.own) Say({0, 0, false, hello.profile.name, std::string(kRoomChannels[0]), "joined", {}, nowMs});
+    if (!link.own && !stayed) Say({0, 0, false, hello.profile.name, std::string(kRoomChannels[0]), "joined", {}, nowMs});
 }
 
 void RoomHost::Welcome(Connection connection, const Member& member, bool resumed) {
-    Send(connection, WelcomeMessage{member.info.id, member.token, roomKey_, base_.map, resumed, ledger_.Sequence(), opening_, member.seat});
+    Send(connection, WelcomeMessage{member.info.id, member.token, roomKey_, base_.map, resumed, ledger_.Sequence(), opening_, member.seat, member.heard});
+}
+
+bool RoomHost::Fresh(Connection connection, Member& member, std::uint64_t number) {
+    if (!number) return true;
+    if (number <= member.heard) return false;
+    member.heard = number;
+    Send(connection, HeardMessage{number});
+    return true;
 }
 
 void RoomHost::SendMembers() { Broadcast(MembersMessage{Members()}); }
@@ -336,7 +354,7 @@ std::optional<RoomHost::Outgoing> RoomHost::NextFileData(Connection connection) 
     }
     ++range.first;
     if (!--range.count) feed.ranges.pop_front();
-    return Outgoing{connection, std::make_shared<const std::string>(PackMessage(message)), false}; // 地图本身已经压缩过
+    return Outgoing{connection, std::make_shared<const std::string>(PackMessage(message)), false, WayOf(message)}; // 地图本身已经压缩过
 }
 
 bool RoomHost::Received(Connection connection, std::string_view bytes, std::int64_t nowMs) {
@@ -366,7 +384,7 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         return true;
     }
     auto* member = MemberOf(connection);
-    if (!member) return *type == RoomMessage::Leave;
+    if (!member) return *type == RoomMessage::Leave || *type == RoomMessage::SetPresence; // 光标位置走另一路，可能比他进门先到
 
     switch (*type) {
     case RoomMessage::Submit: {
@@ -387,12 +405,14 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
     case RoomMessage::Say: {
         auto message = UnpackMessage<SayMessage>(bytes);
         if (!message || !Acceptable(*message)) return false;
+        if (!Fresh(connection, *member, message->number)) return true;
         Say({0, link.member, message->agent, member->info.profile.name, std::move(message->channel), std::move(message->text), std::move(message->cards), nowMs, std::move(message->picture)});
         return true;
     }
     case RoomMessage::EditTask: {
         auto message = UnpackMessage<EditTaskMessage>(bytes);
         if (!message || !message->Reasonable()) return false;
+        if (!Fresh(connection, *member, message->number)) return true;
         // 只能看的人可以提一件事，不能领、改或删别人的。
         const bool allowed = !member->info.viewOnly || message->action == EditTaskMessage::Action::Add;
         if (allowed && EditTask(std::move(*message), member->info, nowMs)) Broadcast(TasksMessage{tasks_});

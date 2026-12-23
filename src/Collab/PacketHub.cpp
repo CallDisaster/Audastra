@@ -30,6 +30,7 @@ constexpr std::size_t kMaximumLinks = 96, kMaximumStrangers = 64;
 constexpr Time kMs = 1000, kSecond = 1000 * kMs, kNever = PacketLink::kNever;
 constexpr Time kStranger = 10 * kSecond;                    // 回答过以后，这么久还没有下文就忘掉
 constexpr Time kTryEvery = 200 * kMs, kKnockFor = 1000 * kMs;
+constexpr Time kCompare = 3 * kSecond;                      // 接通以后再把别的路试这么久，挑最快的
 constexpr Time kGoodbye = 2 * kSecond, kLinger = 300 * kMs; // 说完再见最多等多久；听到再见以后再确认多久
 constexpr Time kRegisterEvery = 15 * kSecond;               // 路由器给 UDP 留的口子一般撑得过半分钟
 constexpr Time kLonely = 2 * kSecond;
@@ -75,6 +76,12 @@ NetAddress GetPlace(std::string_view bytes, std::uint8_t mask = 0) {
     return place;
 }
 
+std::uint64_t GetNumber(std::string_view bytes) {
+    std::uint64_t value = 0;
+    for (std::size_t i = 0; i < 8; ++i) value |= static_cast<std::uint64_t>(static_cast<unsigned char>(bytes[i])) << (8 * i);
+    return value;
+}
+
 // 招呼和回答的内容。招呼里 host 为 0，stamp 是来宾发出的时间；回答里 stamp 是把收到的那个时间还回去，
 // 为 0 说明房主是自己先发过来的（打洞），还不能证明来宾发的他收得到。
 struct Greeting {
@@ -97,17 +104,12 @@ struct Greeting {
     }
     [[nodiscard]] static std::optional<Greeting> Unpack(std::string_view body) {
         constexpr std::size_t kHead = 1 + 8 + 8 + 32 + 8 + 1;
-        const auto number = [&](std::size_t at) {
-            std::uint64_t value = 0;
-            for (std::size_t i = 0; i < 8; ++i) value |= static_cast<std::uint64_t>(static_cast<unsigned char>(body[at + i])) << (8 * i);
-            return value;
-        };
         if (body.size() < kHead || static_cast<std::uint8_t>(body[0]) != kVersion) return std::nullopt;
         Greeting result;
-        result.guest = number(1);
-        result.host = number(9);
+        result.guest = GetNumber(body.substr(1));
+        result.host = GetNumber(body.substr(9));
         result.key = Take<32>(body.substr(17));
-        result.stamp = number(49);
+        result.stamp = GetNumber(body.substr(49));
         const auto count = static_cast<std::size_t>(static_cast<std::uint8_t>(body[57]));
         if (result.guest == 0 || count > kMaximumPlaces || body.size() < kHead + count * kPlaceBytes) return std::nullopt;
         for (std::size_t i = 0; i < count; ++i) result.places.push_back(GetPlace(body.substr(kHead + i * kPlaceBytes)));
@@ -126,14 +128,19 @@ struct Link {
     bool open = false; // 已经告诉上层
     bool lost = false; // 来宾：用着的路没有动静，正在重新找
     bool gone = false; // 对方走了，只留着确认他的最后几个包
-    Time trustUntil = 0; // 来宾：这条路刚确认过，到这时还没有动静再重新找
+    Time trustUntil = 0, compareUntil = 0; // 来宾：这条路刚确认过，到这时还没有动静再重新找；比较别的路到什么时候
     Time closeAt = kNever;
     std::vector<NetAddress> places; // 房主：来宾可能在的地方
     Time knockUntil = 0, knockAt = 0;
     std::optional<std::size_t> drain;
 };
 struct Try { Time nextAt = 0; int times = 0; };
-struct Registration { Time nextAt = 0, sentAt = -kNever, seenAt = 0; int times = 0; std::optional<NetAddress> seen; };
+struct Registration {
+    Time nextAt = 0, sentAt = -kNever, seenAt = 0;
+    int times = 0;
+    std::uint64_t receipt = 0; // 服务器给的回执，带上它才算数
+    std::optional<NetAddress> seen;
+};
 } // namespace
 
 struct PacketHub::State {
@@ -185,19 +192,18 @@ struct PacketHub::State {
         std::vector<NetAddress> own;
         const auto add = [&](const NetAddress& place) { if (std::ranges::find(own, place) == own.end()) own.push_back(place); };
         for (const auto& [socket, one] : registrations) if (one.seen) add(*one.seen);
-        for (const auto& socket : sockets) if (!socket.address.IsUseless()) add(socket.address);
+        for (const bool outside : {true, false}) for (const auto& socket : sockets) if (socket.outside == outside && !socket.address.IsUseless() && !socket.address.IsLoopback()) add(socket.address);
         return own;
     }
     void AddTry(const Route& route, Time at) { if (tries.size() < kMaximumTries) tries.try_emplace(route, Try{at, 0}); }
     void AddTries(Time now) {
-        for (const auto& place : places) for (const auto& route : RoutesTo(place)) AddTry(route, now);
-        if (!relay) return;
-        for (const auto& socket : sockets) {
+        if (relay) for (const auto& socket : sockets) {
             if (!socket.outside || socket.address.IsV4() != relay->IsV4()) continue;
             auto [token, fresh] = tokens.try_emplace(socket.id);
             if (fresh) FillRandom(token->second.data(), token->second.size());
             AddTry({socket.id, *relay, token->second}, now);
         }
+        for (const auto& place : places) for (const auto& route : RoutesTo(place)) AddTry(route, now);
     }
     void Learn(const std::vector<NetAddress>& more, Time now) {
         for (const auto& place : more) if (places.size() < 2 * kMaximumPlaces && std::ranges::find(places, place) == places.end()) places.push_back(place);
@@ -257,6 +263,7 @@ struct PacketHub::State {
             link.route = route;
             link.since = now;
             link.link = std::make_unique<PacketLink>(link.keys, now);
+            link.link->Limit(SecureChannel::kMaximumFirstFrame); // 上层同意他进来以后再放宽
         }
         auto& link = found->second;
         if (link.gone || link.other != hello->key) return;
@@ -276,7 +283,7 @@ struct PacketHub::State {
             if (link->lost) Leave(dialed, *link, now);
             return;
         }
-        if (!link->open || link->lost || link->route.Relayed()) {
+        if (!link->open || link->lost || link->route.Relayed() || now < link->compareUntil) {
             // 他的包到得了这里，说明这条路朝这边是通的，马上回一个招呼。
             if (answer->stamp == 0) { AddTry(route, now); tries[route].nextAt = (std::min)(tries[route].nextAt, now); }
             Learn(answer->places, now);
@@ -289,10 +296,16 @@ struct PacketHub::State {
             link->route = route;
             link->trip = trip;
             link->open = true;
+            link->compareUntil = now + kCompare;
             Tell(Event::Kind::Opened, dialed);
             return;
         }
-        if (route == link->route) { link->trip = trip; Trust(*link, now); return; }
+        if (route == link->route) {
+            link->trip = trip;
+            if (link->lost) Tell(Event::Kind::Moved, dialed);
+            Trust(*link, now);
+            return;
+        }
         const bool better = link->lost || (link->route.Relayed() && !route.Relayed())
             || (link->route.Relayed() == route.Relayed() && trip < link->trip * 3 / 5 - 3 * kMs);
         if (!better) return;
@@ -326,8 +339,15 @@ struct PacketHub::State {
         std::optional<NetAddress> seen;
         auto kind = static_cast<std::uint8_t>(bytes[0]);
         if (relay && from == *relay) {
-            if (kind == kSeen && bytes.size() == 1 + kPlaceBytes) {
-                if (const auto found = registrations.find(socket); found != registrations.end()) { found->second.seen = GetPlace(bytes.substr(1), 0xFF); found->second.seenAt = now; }
+            if (kind == kSeen && bytes.size() == 2 + 8 + kPlaceBytes) {
+                const auto found = registrations.find(socket);
+                if (found == registrations.end()) return;
+                auto& one = found->second;
+                const auto receipt = GetNumber(bytes.substr(2));
+                if (bytes[1] == 1) { one.seen = GetPlace(bytes.substr(10), 0xFF); one.seenAt = now; }
+                else if (bytes[1] == 0 && receipt != one.receipt) one.nextAt = now; // 回执不对：换上新的，马上再来一次
+                else if (bytes[1] == 2) one.seen.reset(); // 满了
+                one.receipt = receipt;
                 return;
             }
             const std::size_t head = kind == kVisitor ? 1 + 16 + kPlaceBytes : 1 + 16;
@@ -349,15 +369,16 @@ struct PacketHub::State {
         Tell(Event::Kind::Gone, peer);
     }
     void Search(Link& link, Time now) {
-        link.lost = true;
+        if (!std::exchange(link.lost, true)) Tell(Event::Kind::Lost, dialed);
+        link.compareUntil = now + kCompare;
         for (auto& [route, one] : tries) one = {now, 0};
     }
     [[nodiscard]] static Time Patience(const Link& link) { return (std::max)(1500 * kMs, 5 * link.trip); }
     static void Trust(Link& link, Time now) { link.lost = false; link.trustUntil = now + Patience(link); }
-    // 这条路隔多久试一次；不用试时为 kNever。
-    [[nodiscard]] static Time Every(const Link& link, const Route& route, const Try& one) {
+    // 一条路隔多久试一次；不用试时为 kNever。
+    [[nodiscard]] static Time Every(const Link& link, const Try& one, Time now) {
         if (link.gone) return kNever;
-        if (link.link && !link.lost && (!link.route.Relayed() || route.Relayed())) return kNever; // 用着直连，或者这条也是中转
+        if (link.link && !link.lost && !link.route.Relayed() && now >= link.compareUntil) return kNever; // 直连用得好好的
         return one.times < 12 ? kTryEvery : one.times < 25 || !link.link || link.lost ? kSecond : 10 * kSecond;
     }
     void Tick(Time now) {
@@ -377,7 +398,7 @@ struct PacketHub::State {
         if (auto* link = Dialed()) {
             if (link->link && !link->lost && !link->gone && now >= link->trustUntil && link->link->Unanswered(now) >= Patience(*link)) Search(*link, now);
             for (auto& [route, one] : tries) {
-                const auto every = Every(*link, route, one);
+                const auto every = Every(*link, one, now);
                 if (every == kNever || one.nextAt > now) continue;
                 SendHello(route, *link, now);
                 one.nextAt = now + every;
@@ -393,10 +414,11 @@ struct PacketHub::State {
             std::string bytes(1, static_cast<char>(kRegister));
             bytes += View(tag);
             bytes += View(setup.owner);
+            for (int i = 0; i < 8; ++i) bytes.push_back(static_cast<char>(one.receipt >> (8 * i)));
             ready.push_back({socket, *relay, std::move(bytes)});
             const bool known = one.seen && now - one.seenAt < 3 * kRegisterEvery;
             if (!known) one.seen.reset();
-            one.nextAt = now + (known ? kRegisterEvery : one.times < 5 ? kSecond : 5 * kSecond);
+            one.nextAt = now + (known ? kRegisterEvery : one.times < 5 ? 300 * kMs : 5 * kSecond);
             ++one.times;
         }
     }
@@ -437,7 +459,7 @@ struct PacketHub::State {
         if (const auto found = links.find(dialed); found != links.end()) {
             const auto& link = found->second;
             if (link.link && !link.lost && !link.gone) if (const auto waited = link.link->Unanswered(now); waited > 0) by((std::max)(now + Patience(link) - waited, link.trustUntil));
-            for (const auto& [route, one] : tries) if (Every(link, route, one) != kNever) by(one.nextAt);
+            for (const auto& [route, one] : tries) if (Every(link, one, now) != kNever) by(one.nextAt);
         }
         if (relay) for (const auto& [socket, one] : registrations) by(one.nextAt);
         return (std::max)(at, now);
@@ -475,13 +497,18 @@ PacketHub::Peer PacketHub::Dial(std::vector<NetAddress> places, Time now) {
     return peer;
 }
 
+void PacketHub::AddPlaces(const std::vector<NetAddress>& places, Time now) { if (state_->Dialed()) state_->Learn(places, now); }
 void PacketHub::Receive(std::uint32_t socket, const NetAddress& from, std::string_view bytes, Time now) { state_->Receive(socket, from, bytes, now); }
 std::optional<PacketHub::Datagram> PacketHub::Next(Time now) { return state_->Next(now); }
 PacketHub::Time PacketHub::NextTime(Time now) const { return state_->NextTime(now); }
 std::vector<PacketHub::Event> PacketHub::TakeEvents() { return std::exchange(state_->events, {}); }
 
 void PacketHub::Send(Peer peer, PacketLink::Lane lane, const PackedMessage& message) {
-    if (const auto found = state_->links.find(peer); found != state_->links.end() && found->second.link) found->second.link->Send(lane, message);
+    const auto found = state_->links.find(peer);
+    if (found == state_->links.end() || !found->second.link || found->second.gone) return;
+    auto& link = found->second;
+    link.link->Send(lane, message);
+    if (lane == PacketLink::Lane::Talk && link.link->Waiting(lane) > kLongestQueue) state_->Leave(peer, link, 0);
 }
 void PacketHub::SendLatest(Peer peer, std::uint32_t slot, const PackedMessage& message) {
     if (const auto found = state_->links.find(peer); found != state_->links.end() && found->second.link) found->second.link->SendLatest(slot, message);
@@ -507,7 +534,7 @@ std::size_t PacketHub::Waiting(Peer peer, PacketLink::Lane lane) const {
 std::optional<PacketHub::Info> PacketHub::GetInfo(Peer peer) const {
     const auto found = state_->links.find(peer);
     if (found == state_->links.end() || !found->second.link) return std::nullopt;
-    return Info{found->second.route, found->second.link->GetHealth()};
+    return Info{found->second.route, found->second.link->GetHealth(), found->second.lost};
 }
 std::vector<NetAddress> PacketHub::Seen() const {
     std::vector<NetAddress> seen;

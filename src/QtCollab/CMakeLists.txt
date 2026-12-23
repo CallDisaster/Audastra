@@ -1,8 +1,10 @@
 # 联机编辑的 Qt 部分：网络线程、房间里的文档、会话。规则与合并在 War3MapCollab。
 qt_add_library(War3MapQtCollab STATIC
     AssetSource.cpp AssetSource.h
+    GuestWorker.cpp
     RoomDocument.cpp RoomDocument.h
     RoomFolder.cpp RoomFolder.h
+    RoomLink.cpp RoomLink.h
     RoomPanel.cpp RoomPanel.h
     RoomPrograms.cpp RoomPrograms.h
     RoomRelay.cpp RoomRelay.h

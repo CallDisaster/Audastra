@@ -60,9 +60,8 @@ QByteArray RelayHello(RelayKind kind, const RelayKey& key, const RelayKey& owner
     return hello;
 }
 
-RelayDoor::RelayDoor(RelayAddress address, const Collab::RoomId& room, QObject* parent)
-    : QObject(parent), address_(std::move(address)), tag_(RelayTag(room)), retry_(new QTimer(this)), watch_(new QTimer(this)) {
-    Collab::FillRandom(owner_.data(), owner_.size());
+RelayDoor::RelayDoor(RelayAddress address, const Collab::RoomId& room, const RelayKey& owner, QObject* parent)
+    : QObject(parent), address_(std::move(address)), tag_(RelayTag(room)), owner_(owner), retry_(new QTimer(this)), watch_(new QTimer(this)) {
     retry_->setSingleShot(true);
     connect(retry_, &QTimer::timeout, this, &RelayDoor::Open);
     connect(watch_, &QTimer::timeout, this, [this] { if (socket_ && heard_.elapsed() > (ready_ ? kQuietMs : kConnectMs)) Lose(); });

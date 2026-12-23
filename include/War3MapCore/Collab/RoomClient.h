@@ -29,6 +29,7 @@ public:
 
     void Connected();
     void Disconnected();
+    void Moved(); // 换了一条路连着同一个房间：接着原来的往下走，界面上没有断过
     // 返回 false：对方发来了不合规则的内容，应当断开后重连。
     [[nodiscard]] bool Received(std::string_view message);
     // Stage 为 Opening 时：地图已经在编辑器里打开。openedSha256 是打开的那份文件。
@@ -38,8 +39,9 @@ public:
     // 把本机还没发出的修改发出去；先调用 SharedWorkspace::RecordLocal。没有可发的或还在等回执时不做事。
     // 只能看的时候不发，改过的作废。
     bool Flush(std::string label, std::int64_t nowMs);
-    void Say(SayMessage message) { Send(message); }
-    void EditTask(EditTaskMessage message) { Send(message); }
+    // 断线时说的、还没送到的，接上以后会再发；离开房间就算了。
+    void Say(SayMessage message) { Keep(std::move(message)); }
+    void EditTask(EditTaskMessage message) { Keep(std::move(message)); }
     void SetPresence(bool agent, const MemberPresence& presence);
     void SetProfile(MemberProfile profile);
 
@@ -73,6 +75,13 @@ public:
 
 private:
     template <class T> void Send(const T& message) { outgoing_.push_back(PackMessage(message)); }
+    template <class T> void Keep(T message) {
+        message.number = ++spoken_;
+        unheard_.emplace_back(message.number, PackMessage(message));
+        if (welcomed_) outgoing_.push_back(unheard_.back().second);
+        if (unheard_.size() > kKeptWords) unheard_.pop_front();
+    }
+    void Heard(std::uint64_t number) { std::erase_if(unheard_, [&](const auto& item) { return item.first <= number; }); }
     void SetStage(Stage stage) { if (stage_ != stage) { stage_ = stage; news_.stage = true; } }
     void End(EndReason reason) { reason_ = reason; SetStage(Stage::Ended); }
     [[nodiscard]] bool OnSnapshot(SnapshotMessage message);
@@ -95,6 +104,10 @@ private:
     bool entered_ = false; // 内容对照过，SharedState 有效
     std::uint64_t opening_ = 0; // 对照的是哪一次开房；换过以后本机记的版本号不能再用
     std::optional<std::uint64_t> resumeUntil_;
+    bool welcomed_ = false;        // 这一条连接上房主已经让进来了
+    static constexpr std::size_t kKeptWords = 200;
+    std::uint64_t spoken_ = 0;     // 说到第几号
+    std::deque<std::pair<std::uint64_t, std::string>> unheard_; // 房主还没说收到的
     std::uint64_t sentAt_ = 0;    // 在途那份发出时本机到了第几号
     unsigned diverged_ = 0;       // 连续几次发现版本号和房间对不上
     bool trustVersions_ = true;   // 对照时版本号相同就当内容相同；对不上过以后这一次逐条比内容
@@ -106,7 +119,7 @@ private:
     std::vector<SharedChange> queued_;
 
     std::map<std::uint32_t, RoomMember> members_;
-    std::map<PresenceKey, MemberPresence> presences_;
+    std::map<PresenceKey, MemberPresence> presences_, early_; // early_：名单里还没有他，或者说他不在线；名单到了再算
     std::vector<ChatEntry> chat_;
     std::vector<RoomTask> tasks_;
     std::deque<Edit> edits_;

@@ -20,6 +20,7 @@ if(TARGET War3MapQtCollab)
     target_compile_definitions(war3-map-collab-session-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
     target_compile_options(war3-map-collab-session-tests PRIVATE /W4 /permissive- /utf-8)
     add_test(NAME collab-session COMMAND war3-map-collab-session-tests)
-    set_tests_properties(collab-session PROPERTIES TIMEOUT 180
+    add_test(NAME collab-session-tcp COMMAND war3-map-collab-session-tests tcp interrupted 12)
+    set_tests_properties(collab-session collab-session-tcp PROPERTIES TIMEOUT 180
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_PLUGIN_PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")
 endif()

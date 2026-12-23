@@ -1,0 +1,327 @@
+#include "RoomTransport.h"
+
+#include <QFile>
+#include <QHostInfo>
+#include <QNetworkProxy>
+#include <QPointer>
+#include <QTimer>
+
+#include <algorithm>
+
+namespace War3Map::QtCollab {
+namespace {
+using namespace Collab;
+constexpr int kDialMs = 8000, kRelayDelayMs = 1200;
+constexpr int kPacketsFirstMs = 600;   // TCP 先通时，再等 UDP 这么久
+constexpr int kCompareMs = 3000;       // UDP 只走得通中转时，再等它这么久找直连，然后才换到直连的 TCP
+constexpr int kShakyMs = 1000;         // UDP 没了回音以后，等这么久还没好就让 TCP 顶上
+constexpr int kPacketsTryMs = 30000;   // 已经有 TCP 用着时，UDP 找这么久就算了
+constexpr int kPacketsAgainMs = 300000; // 过这么久再试
+constexpr int kRetiredMs = 3000;       // 换下来的那条再留这么久：断早了，房主会以为人走了
+
+QByteArray Bytes(std::string_view text) { return {text.data(), static_cast<qsizetype>(text.size())}; }
+std::string_view View(const QByteArray& bytes) { return {bytes.constData(), static_cast<std::size_t>(bytes.size())}; }
+QString Text(std::string_view text) { return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())); }
+std::filesystem::path PathOf(const QString& file) { return file.isEmpty() ? std::filesystem::path{} : std::filesystem::path(file.toStdWString()); }
+// 光标位置只有最新的有用；别的都按顺序送。
+MessageWay WayOf(std::string_view message) {
+    if (MessageType(message) != RoomMessage::SetPresence || message.size() < 2) return {};
+    return {MessageWay::Kind::Latest, message[1] ? 1u : 0u}; // 第一个字段：是不是 AI
+}
+} // namespace
+
+GuestWorker::GuestWorker(RoomInvite invite) : invite_(std::move(invite)) {}
+GuestWorker::~GuestWorker() = default;
+
+void GuestWorker::Start() {
+    const auto once = [this](auto action) {
+        auto* timer = new QTimer(this);
+        timer->setSingleShot(true);
+        connect(timer, &QTimer::timeout, this, action);
+        return timer;
+    };
+    retry_ = once([this] { Dial(); });
+    settle_ = once([this] { Settle(); });
+    relayDelay_ = once([this] { DialRelay(); });
+    dialLimit_ = once([this] {
+        std::vector<QTcpSocket*> late;
+        for (const auto& [socket, link] : sockets_) if (!link->Agreed()) late.push_back(socket);
+        for (auto* socket : late) LoseSocket(socket);
+    });
+    beat_ = new QTimer(this);
+    connect(beat_, &QTimer::timeout, this, &GuestWorker::Beat);
+    beat_->start(kHeartbeatMs);
+    PacketPort::Setup packets;
+    packets.hub = {SecureChannel::Role::Guest, invite_.room, invite_.secret, {}};
+    if (const auto relay = ParseRelayAddress(Text(invite_.relay))) { packets.relay = relay->host.toStdString(); packets.relayPort = relay->port; }
+    packets.wake = [this] { QMetaObject::invokeMethod(this, &GuestWorker::TakePackets, Qt::QueuedConnection); };
+    port_ = std::make_unique<PacketPort>(std::move(packets));
+    DialPackets();
+    Dial();
+}
+
+// ---- UDP ----
+void GuestWorker::DialPackets() {
+    std::vector<NetAddress> places;
+    for (const auto& address : invite_.addresses) {
+        if (const auto place = NetAddress::Parse(address, invite_.port)) { places.push_back(*place); continue; }
+        QHostInfo::lookupHost(Text(address), this, [this](const QHostInfo& host) {
+            std::vector<NetAddress> found;
+            for (const auto& one : host.addresses()) if (const auto place = NetAddress::Parse(one.toString().toStdString(), invite_.port)) found.push_back(*place);
+            if (port_ && !found.empty()) port_->AddPlaces(std::move(found));
+        });
+    }
+    peer_ = port_->Dial(std::move(places));
+    packetsDialed_.start();
+}
+
+void GuestWorker::EndPackets() {
+    if (!peer_) return;
+    packets_.reset();
+    port_->Close(std::exchange(peer_, 0));
+    packetsDialed_.start();
+}
+
+void GuestWorker::TakePackets() {
+    using Kind = PacketHub::Event::Kind;
+    if (!port_) return;
+    for (const auto& event : port_->Take()) {
+        if (!event.peer || event.peer != peer_) continue; // 以前的
+        switch (event.kind) {
+        case Kind::Opened:
+            packets_ = std::make_unique<PacketRoomLink>(*port_, peer_, [this, peer = peer_] { QMetaObject::invokeMethod(this, [this, peer] { if (peer == peer_) LosePackets(); }, Qt::QueuedConnection); });
+            Settle();
+            break;
+        case Kind::Lost: case Kind::Moved: Settle(); break;
+        case Kind::Message: if (!stopping_ && packets_ && chosen_ == packets_.get()) Deliver(event.message); break;
+        case Kind::Gone: LosePackets(); break;
+        case Kind::Drained: break;
+        }
+    }
+}
+
+// ---- TCP ----
+void GuestWorker::Dial() {
+    if (stopping_ || !sockets_.empty() || (chosen_ && Rank(*chosen_) > 0)) return;
+    dialLimit_->start(kDialMs);
+    for (const auto& address : invite_.addresses) Prepare(false)->connectToHost(Text(address), invite_.port);
+    if (sockets_.empty()) DialRelay();
+    else if (!invite_.relay.empty()) relayDelay_->start(kRelayDelayMs);
+}
+
+void GuestWorker::DialRelay() {
+    if (stopping_ || (chosen_ && Rank(*chosen_) > 0)) return;
+    dialLimit_->start(kDialMs);
+    if (const auto relay = ParseRelayAddress(Text(invite_.relay))) Prepare(true)->connectToHost(relay->host, relay->port);
+    if (sockets_.empty()) Retry();
+}
+
+QTcpSocket* GuestWorker::Prepare(bool relayed) {
+    auto* socket = new QTcpSocket(this);
+    socket->setProxy(QNetworkProxy::NoProxy);
+    sockets_[socket] = std::make_unique<TcpRoomLink>(*socket, SecureChannel::Role::Guest, invite_.room, invite_.secret, relayed);
+    connect(socket, &QTcpSocket::connected, this, [this, socket] {
+        const auto found = sockets_.find(socket);
+        if (found == sockets_.end()) return;
+        socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+        socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
+        if (found->second->waiting) socket->write(RelayHello(RelayKind::Guest, RelayTag(invite_.room)));
+        else found->second->Flush();
+    });
+    connect(socket, &QTcpSocket::readyRead, this, [this, socket] { Read(socket); });
+    connect(socket, &QTcpSocket::disconnected, this, [this, socket] { LoseSocket(socket); });
+    connect(socket, &QTcpSocket::errorOccurred, this, [this, socket] { LoseSocket(socket); }, Qt::QueuedConnection);
+    return socket;
+}
+
+void GuestWorker::Read(QTcpSocket* socket) {
+    const auto found = sockets_.find(socket);
+    if (found == sockets_.end()) return;
+    auto& link = *found->second;
+    if (stopping_) { (void)socket->readAll(); return; }
+    if (link.waiting) {
+        char word = 0;
+        if (socket->read(&word, 1) != 1) return;
+        if (word != kRelayOpen) { LoseSocket(socket); return; } // 房主没有登记，或者他没来接
+        link.waiting = false;
+        link.Flush();
+    }
+    std::vector<std::string> messages;
+    if (!link.Read(messages)) { LoseSocket(socket); return; }
+    if (link.Agreed() && chosen_ != &link) Settle();
+    if (!sockets_.contains(socket)) return; // 有更好的，这条不要了
+    if (chosen_ == &link) for (const auto& message : messages) {
+        Deliver(message);
+        if (!sockets_.contains(socket)) return;
+    }
+    if (socket->bytesAvailable() > 0) QMetaObject::invokeMethod(this, [this, socket = QPointer(socket)] { if (socket) Read(socket); }, Qt::QueuedConnection);
+}
+
+// ---- 选哪一条 ----
+int GuestWorker::Rank(const RoomLink& link) const {
+    if (&link != packets_.get()) return link.Relayed() ? 1 : 3;
+    return packets_->Lost() ? 0 : link.Relayed() ? 2 : 4;
+}
+
+void GuestWorker::Settle() {
+    if (stopping_) return;
+    auto* best = chosen_;
+    const auto consider = [&](RoomLink* link) { if (link && link != best && (!best || Rank(*link) > Rank(*best))) best = link; };
+    consider(packets_.get());
+    for (const auto& [socket, link] : sockets_) if (link->Agreed()) consider(link.get());
+    if (!best) return;
+    if (best != chosen_) {
+        // UDP 一般先通；TCP 倒先通了，多半是 UDP 丢了包，再给它一点时间。
+        const int patience = best == packets_.get() || !peer_ ? 0 : !chosen_ ? kPacketsFirstMs : Rank(*chosen_) > 0 ? kCompareMs : 0;
+        if (const auto left = patience - packetsDialed_.elapsed(); left > 0) { settle_->start(static_cast<int>(left)); return; }
+        Choose(*best);
+    }
+    const auto rank = Rank(*chosen_);
+    std::vector<QTcpSocket*> worse;
+    for (const auto& [socket, link] : sockets_) if (link.get() != chosen_ && Rank(*link) <= rank) worse.push_back(socket);
+    for (auto* socket : worse) sockets_.erase(socket);
+    if (rank > 0) { retry_->stop(); relayDelay_->stop(); }
+    else if (sockets_.empty() && !retry_->isActive()) retry_->start(kShakyMs);
+}
+
+void GuestWorker::Choose(RoomLink& link) {
+    auto* old = std::exchange(chosen_, &link);
+    attempts_ = 0;
+    if (old) Retire(*old);
+    if (old) emit Moved(); else emit Connected();
+    Measure();
+}
+
+void GuestWorker::Retire(RoomLink& link) {
+    if (&link == packets_.get()) {
+        packets_.reset();
+        packetsDialed_.start();
+        QTimer::singleShot(kRetiredMs, this, [this, peer = std::exchange(peer_, 0)] { if (port_) port_->Close(peer); });
+        return;
+    }
+    const auto old = std::ranges::find_if(sockets_, [&](const auto& row) { return row.second.get() == &link; });
+    old->first->disconnect(this);
+    retired_.push_back(std::move(old->second));
+    sockets_.erase(old);
+    QTimer::singleShot(kRetiredMs, this, [this] { if (!retired_.empty()) retired_.erase(retired_.begin()); });
+}
+
+void GuestWorker::LoseSocket(QTcpSocket* socket) {
+    const auto found = sockets_.find(socket);
+    if (found == sockets_.end()) return;
+    const bool chosen = chosen_ && chosen_ == found->second.get();
+    sockets_.erase(found);
+    AfterLoss(chosen);
+}
+
+void GuestWorker::LosePackets() {
+    const bool chosen = chosen_ && chosen_ == packets_.get();
+    EndPackets();
+    AfterLoss(chosen);
+}
+
+void GuestWorker::AfterLoss(bool chosen) {
+    if (chosen) { chosen_ = nullptr; emit Disconnected(); }
+    if (stopping_) { if (chosen || !chosen_) Finish(); return; }
+    if (chosen_ && Rank(*chosen_) > 0) return;
+    if (!chosen_) {
+        if (!peer_) DialPackets();
+        Settle(); // 有备着的就用上
+        if (chosen_) return;
+    }
+    if (!sockets_.empty()) return;
+    if (relayDelay_->isActive()) { relayDelay_->stop(); DialRelay(); } // 直连全都不通，不用再等
+    else Retry();
+}
+
+void GuestWorker::Retry() {
+    if (retry_->isActive()) return;
+    if (attempts_ > 0 && !chosen_ && packetsDialed_.elapsed() > kCompareMs) {
+        QStringList tried;
+        for (const auto& address : invite_.addresses) tried << Text(address);
+        if (!invite_.relay.empty()) tried << Text(invite_.relay);
+        emit Unreachable(tried);
+    }
+    retry_->start((std::min)(5000, 300 << (std::min)(attempts_, 5)));
+    ++attempts_;
+}
+
+void GuestWorker::Beat() {
+    if (!chosen_) return;
+    const bool packets = chosen_ == packets_.get();
+    if (!chosen_->Beat()) { // 只有 TCP 会这样
+        const auto dead = std::ranges::find_if(sockets_, [&](const auto& row) { return row.second.get() == chosen_; });
+        LoseSocket(dead->first);
+        return;
+    }
+    Measure();
+    if (packets) return;
+    if (peer_ && packetsDialed_.elapsed() > kPacketsTryMs) EndPackets();
+    else if (!peer_ && packetsDialed_.elapsed() > kPacketsAgainMs) DialPackets();
+}
+
+void GuestWorker::Measure() { emit Measured(chosen_->LatencyMs(), chosen_->Relayed(), chosen_ == packets_.get()); }
+
+// ---- 房间的内容 ----
+void GuestWorker::Deliver(const std::string& message) {
+    const auto type = MessageType(message);
+    chosen_->goodbye = chosen_->goodbye || type == RoomMessage::Closed || type == RoomMessage::Refused;
+    if (type != RoomMessage::FileInfo && type != RoomMessage::FileData && type != RoomMessage::NoFile) { emit Received(Bytes(message)); return; }
+    if (!download_) return;
+    auto step = download_->Received(message, [this] { return !stopping_; });
+    if (!step.failed.empty()) {
+        const auto reason = Text(step.failed.front().message);
+        download_.reset();
+        QFile::remove(downloadTarget_);
+        emit MapFailed(reason);
+        return;
+    }
+    for (const auto& reply : step.send) chosen_->Write(PackedMessage::Of(reply));
+    if (step.done || type == RoomMessage::FileInfo || !progress_.isValid() || progress_.elapsed() > 100) {
+        progress_.start();
+        emit MapProgress(download_->MissingBytes(), download_->Map().size, download_->ReusedBytes());
+    }
+    if (step.done) {
+        const auto sha = Text(download_->Map().sha256);
+        download_.reset();
+        emit MapReady(downloadTarget_, sha);
+    }
+}
+
+void GuestWorker::FetchMap(const QString& target, const QString& oldFile) {
+    if (!chosen_) return;
+    if (!download_ || downloadTarget_ != target) {
+        downloadTarget_ = target;
+        download_ = std::make_unique<MapDownload>(PathOf(target), PathOf(oldFile));
+    }
+    chosen_->Write(PackedMessage::Of(MapDownload::Request()));
+}
+
+void GuestWorker::Send(const QByteArray& message) {
+    if (chosen_) chosen_->Write(PackedMessage::Of(View(message)), WayOf(View(message)));
+}
+
+void GuestWorker::Reconnect() {
+    if (chosen_) chosen_->Break();
+}
+
+void GuestWorker::Stop() {
+    stopping_ = true;
+    for (auto* timer : {retry_, beat_, dialLimit_, relayDelay_, settle_}) if (timer) timer->stop();
+    if (!chosen_) { Finish(); return; }
+    QTimer::singleShot(kGoodbyeMs, this, &GuestWorker::Finish);
+    chosen_->End(); // 房主说了最后一句就由我们断开；否则是我们说的，等他断开
+}
+
+void GuestWorker::Finish() {
+    if (std::exchange(finished_, true)) return;
+    chosen_ = nullptr;
+    sockets_.clear();
+    retired_.clear();
+    packets_.reset();
+    port_.reset();
+    if (download_) { download_.reset(); QFile::remove(downloadTarget_); }
+    emit Stopped();
+}
+
+} // namespace War3Map::QtCollab

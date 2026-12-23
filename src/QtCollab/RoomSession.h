@@ -78,6 +78,8 @@ public:
     struct Progress { quint64 missing = 0, total = 0, reused = 0; };
     [[nodiscard]] Progress Download() const noexcept { return download_; }
     [[nodiscard]] int LatencyMs() const noexcept { return latency_; }
+    [[nodiscard]] bool Relayed() const noexcept { return relayed_; } // 来宾：经过中转服务器连着房主
+    [[nodiscard]] bool OverPackets() const noexcept { return packets_; } // 来宾：走的是 UDP
     // 只能看的人除了刚改的、马上要退回的，没有要发的东西。
     [[nodiscard]] bool HasUnsent() const { return document_ && document_->Workspace().HasUnsent() && (edited_ || !ViewOnly()); }
     [[nodiscard]] std::vector<Collab::ItemKey> HeldItems() const { return document_ ? document_->Workspace().HeldItems() : std::vector<Collab::ItemKey>{}; } // 没有同步、只留在本机的内容
@@ -170,6 +172,7 @@ private:
     std::vector<Request> requests_;
     Progress download_;
     int latency_ = 0, violations_ = 0;
+    bool relayed_ = false, packets_ = false;
     QStringList labels_; // 上次发送以后做过的几样修改的名字
     QTimer flush_, integrate_, presence_;
     std::map<bool, Collab::MemberPresence> ownPresence_;

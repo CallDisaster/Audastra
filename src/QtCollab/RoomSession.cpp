@@ -226,7 +226,8 @@ void RoomSession::StartGuest(const RoomInvite& invite, const QStringList& recent
     thread_ = new QThread;
     guest_->moveToThread(thread_);
     connect(thread_, &QThread::started, guest_, &GuestWorker::Start);
-    connect(guest_, &GuestWorker::Connected, this, WhileHere([this](const QString&) { client_->Connected(); AfterClient(); }));
+    connect(guest_, &GuestWorker::Connected, this, WhileHere([this] { client_->Connected(); AfterClient(); }));
+    connect(guest_, &GuestWorker::Moved, this, WhileHere([this] { client_->Moved(); AfterClient(); }));
     connect(guest_, &GuestWorker::Disconnected, this, WhileHere([this] { client_->Disconnected(); AfterClient(); }));
     connect(guest_, &GuestWorker::Unreachable, this, WhileHere([this](const QStringList& tried) { emit Unreachable(tried); }));
     connect(guest_, &GuestWorker::Received, this, WhileHere([this](const QByteArray& message) { OnMessage(message); }));
@@ -236,7 +237,7 @@ void RoomSession::StartGuest(const RoomInvite& invite, const QStringList& recent
     }));
     connect(guest_, &GuestWorker::MapReady, this, WhileHere([this](const QString& file, const QString&) { PlaceGuestMap(file, true); }));
     connect(guest_, &GuestWorker::MapFailed, this, WhileHere([this](const QString& reason) { End(tr("地图没有收下来：%1").arg(reason), true); }));
-    connect(guest_, &GuestWorker::Latency, this, WhileHere([this](int ms) { latency_ = ms; emit MembersChanged(); }));
+    connect(guest_, &GuestWorker::Measured, this, WhileHere([this](int ms, bool relayed, bool packets) { latency_ = ms; relayed_ = relayed; packets_ = packets; emit MembersChanged(); }));
     SetPhase(Phase::Connecting);
     thread_->setObjectName(QStringLiteral("audastra-room"));
     thread_->start();
@@ -591,6 +592,7 @@ void RoomSession::End(const QString& reason, bool failure) {
     openedSha_.clear(); triedSha_.clear(); wantedFile_.clear();
     download_ = {};
     latency_ = 0;
+    relayed_ = packets_ = false;
     requests_.clear();
     ownPresence_.clear();
     folder_ = {};
