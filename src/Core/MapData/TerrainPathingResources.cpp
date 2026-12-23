@@ -1106,6 +1106,18 @@ Result<TerrainPathingResources> TerrainPathingResources::CaptureHeightRules(cons
     });
 }
 
+Result<TerrainPathingResources> TerrainPathingResources::CaptureHeightRules(const MapArchiveSession& source,
+    std::uint8_t tileset, const std::filesystem::path& gameRoot, std::size_t maximumBytes) {
+    return CaptureHeightRules([&](auto names, const auto& limits) { return source.CaptureExactMembers(names, limits); },
+        tileset, gameRoot, maximumBytes);
+}
+
+Result<TerrainPathingResources> TerrainPathingResources::CaptureHeightRules(const WorkspaceSnapshot& source,
+    std::uint8_t tileset, const std::filesystem::path& gameRoot, std::size_t maximumBytes) {
+    return CaptureHeightRules([&](auto names, const auto& limits) { return ReadDirectoryMembers(source, names, limits); },
+        tileset, gameRoot, maximumBytes);
+}
+
 Status TerrainPathingResources::VerifyHeightRuleSources(const HeightSourceReader& reader, std::size_t maximumBytes) const {
     if (!reader || !heightRulesOnly_ || !nativeMaximumCliffLevel_)
         return Status::Failure(kSubsystem, "TERRAIN_HEIGHT_RULE_UNAVAILABLE", "没有实际捕获的坡道高度规则owner。");

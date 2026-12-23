@@ -2,6 +2,7 @@
 #include "War3MapCore/MapData/NativeEditorProfileInputs.h"
 #include "War3MapCore/MapData/TerrainPathingResources.h"
 #include "War3MapCore/Render/TerrainCliffs.h"
+#include "War3MapCore/Services/PlacementCreation.h"
 #include "War3MapCore/Services/TerrainEditService.h"
 #include "War3MapCore/Text/TextUtil.h"
 
@@ -199,6 +200,32 @@ void HeightReaderRejectsIncompleteOrMislabelledSets() {
             "source verification checks complete, named and consistent exact-member result");
     }
 }
+
+void PlacementsOnRampsUseTheRealRules() {
+    Profiles source;
+    std::size_t asked = 0; bool readable = true;
+    const auto read = [&](std::uint8_t tileset) {
+        ++asked; Require(tileset == 'L', "rules are read for the map's own tileset");
+        return readable ? source.Capture() : Result<TerrainPathingResources>::Failure("Test", "NO_GAME_FOLDER", "no game folder");
+    };
+    Services::PlacementGround ground(read);
+    MapDataEditSession flat(MapDocument::FromMembers({})), session(MapDocument::FromMembers({}));
+    Require(flat.AttachTerrain(Take(SerializeMapTerrain(Flat()))).Succeeded(), "attach flat terrain");
+    Require(!Take(ground.Sample(flat, {0, 0})).groundHeightApproximate && asked == 0, "flat ground never reads the rules");
+    Require(session.AttachTerrain(Take(SerializeMapTerrain(Special(32)))).Succeeded(), "attach ramp terrain");
+    for (const auto& point : std::array{TerrainStrokePoint{0, 0}, TerrainStrokePoint{32, 16}}) {
+        const auto sample = Take(ground.Sample(session, point));
+        Require(!sample.groundHeightApproximate && sample.groundHeight == Take(session.InspectTerrainPoint(point, 12)).groundHeight,
+            "ramp points get the exact height");
+    }
+    Require(asked == 1, "one call reads the rules once");
+    readable = false;
+    Services::PlacementGround blind(read);
+    const auto unknown = blind.Sample(session, {0, 0});
+    Require(unknown.Succeeded() && unknown.value->groundHeightApproximate && HasCode(unknown.diagnostics, "NO_GAME_FOLDER"),
+        "without the rules the sample stays marked as approximate and says why");
+    Require(Take(blind.Sample(session, {32, 16})).groundHeightApproximate && asked == 2, "a failed read is not repeated in the same call");
+}
 }
 
 int main() {
@@ -207,6 +234,7 @@ int main() {
         DisplayFailuresAreAtomicAndFlatNeedsNoRules();
         HeightOwnerKeepsActualRulesAndHasNoSaveAuthority();
         HeightReaderRejectsIncompleteOrMislabelledSets();
+        PlacementsOnRampsUseTheRealRules();
         std::cout << "terrain-ramp-height-view: full ramp heights and source identity passed\n";
         return 0;
     } catch (const std::exception& error) {

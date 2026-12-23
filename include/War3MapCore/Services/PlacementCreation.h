@@ -1,8 +1,11 @@
 #pragma once
 
 #include "War3MapCore/MapData/PlacementEditing.h"
+#include "War3MapCore/MapData/TerrainPathingResources.h"
 #include "War3MapCore/MapData/TerrainPointQuery.h"
 #include "War3MapCore/Services/ObjectCommands.h"
+
+#include <functional>
 
 namespace War3Map::Services {
 
@@ -35,6 +38,20 @@ struct PlacementCreateRequest {
     std::optional<std::int32_t> owner, heroLevel, hitPointsPercent, mana;
     // 本步接受独立内联掉落组；不猜或创建 W3I 的随机掉落表。
     std::vector<MapData::PlacementItemSet> itemSets;
+};
+
+// 工具按“离地多高”放东西时取地高。平地直接算；坡道的地高还要看游戏规则里的最高悬崖层，落在坡道上才去读，
+// 读过就记住，一次调用里的多个点共用。规则读不到时样本照旧标成近似，由调用方拒绝，不拿近似值当地面。
+class PlacementGround {
+public:
+    using ReadRules = std::function<Result<MapData::TerrainPathingResources>(std::uint8_t tileset)>;
+    explicit PlacementGround(ReadRules read) : read_(std::move(read)) {}
+    [[nodiscard]] Result<MapData::TerrainPointSample> Sample(const MapData::MapDataEditSession& session,
+        const MapData::TerrainStrokePoint& point);
+private:
+    ReadRules read_;
+    bool tried_ = false;
+    std::optional<std::uint8_t> level_;
 };
 
 // 物编来源里是否有这个类型（同一父链/标准来源验证）；新建摆放与散布共用。

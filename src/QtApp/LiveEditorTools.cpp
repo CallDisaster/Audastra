@@ -2140,10 +2140,17 @@ private:
             host.identity = [this] { return State(); };
             host.context = [this] { return VisibleMapDataContext(); };
             host.objectContext = MakeLiveObjectContextProvider(project_, State());
-            host.terrainPoint = [this](const MapData::TerrainStrokePoint& point) -> Result<MapData::TerrainPointSample> {
+            const auto ground = std::make_shared<Services::PlacementGround>([this](std::uint8_t tileset) {
+                using Rules = MapData::TerrainPathingResources;
+                constexpr std::size_t budget = 64u * 1024u * 1024u;
+                if (project_.archiveSession_) return Rules::CaptureHeightRules(*project_.archiveSession_, tileset, project_.war3GameRoot_, budget);
+                if (project_.directorySnapshot_) return Rules::CaptureHeightRules(project_.directorySnapshot_->Snapshot(), tileset, project_.war3GameRoot_, budget);
+                return Result<Rules>::Failure("QtApp.Live", "TERRAIN_HEIGHT_RULE_UNAVAILABLE", "没有打开的地图来源。");
+            });
+            host.terrainPoint = [this, ground](const MapData::TerrainStrokePoint& point) -> Result<MapData::TerrainPointSample> {
                 if (!project_.mapEdits_) return Result<MapData::TerrainPointSample>::Failure("QtApp.Live",
                     "ENTITY_CREATE_HOST_UNAVAILABLE", "当前地图没有可用的地形会话。");
-                return project_.mapEdits_->InspectTerrainPoint(point);
+                return ground->Sample(*project_.mapEdits_, point);
             };
             host.apply = [this](const MapData::PreparedMapDataPlacement& plan,
                 const Mcp::PlacementPrepublishValidator& validate) -> Result<MapData::MapDataEditSession::EditReceipt> {

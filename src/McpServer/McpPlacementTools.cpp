@@ -337,7 +337,7 @@ QJsonObject InvokePlacementTool(const QString& name, const QJsonObject& argument
                 if (position.contains("z")) z = Number(position, "z", -1000000, 1000000, false, "PLACEMENT_COORDINATE_INVALID");
                 else {
                     if (terrain.value->groundHeightApproximate)
-                        return Failure("PLACEMENT_TERRAIN_APPROXIMATE", "该坡道点只有近似地高，缺少实际Terrain.MaxHeight来源，不能按地面放置。");
+                        return Failure("PLACEMENT_TERRAIN_APPROXIMATE", "这个点在坡道上，准确的地高要按游戏目录里的地形规则算，现在读不到。请先设好 Warcraft III 目录，或改用绝对高度 z。");
                     z = double(terrain.value->groundHeight) + Number(position, "height_offset", -1000000, 1000000, false, "PLACEMENT_COORDINATE_INVALID");
                     if (!std::isfinite(z) || std::abs(z) > 1e6) return Failure("PLACEMENT_COORDINATE_INVALID", "按地面换算后的高度超出有限世界坐标范围。");
                 }

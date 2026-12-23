@@ -126,6 +126,7 @@ public:
         std::uint64_t documentGeneration);
     [[nodiscard]] Result<MapData::TerrainPathingResources> CaptureTerrainWaterResources(bool enforceWaterLimits,
         const MapData::TerrainGridSnapshot* prospective = nullptr);
+    [[nodiscard]] Result<MapData::TerrainPathingResources> CaptureTerrainHeightRules(std::uint8_t tileset) const;
     [[nodiscard]] Result<MapData::TerrainPathingResources> CaptureTerrainBoundsResources();
     [[nodiscard]] Result<MapData::TerrainResizeResources> CaptureTerrainResizeResources();
     [[nodiscard]] Status VerifyTerrainResizeResources(const MapData::TerrainResizeResources& owner) const;

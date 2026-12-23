@@ -252,6 +252,12 @@ Result<MapData::TerrainPathingResources> McpWorkspace::CaptureTerrainWaterResour
         gameRoot_, enforceWaterLimits, MapData::TerrainParsePeakBytes(MapData::TerrainSavePlanLimits{}.maximumBytes));
 }
 
+Result<MapData::TerrainPathingResources> McpWorkspace::CaptureTerrainHeightRules(std::uint8_t tileset) const {
+    if (!mapDataSource_) return Result<MapData::TerrainPathingResources>::Failure("MCP", "TERRAIN_HEIGHT_RULE_UNAVAILABLE", "没有打开的地图目录。");
+    return MapData::TerrainPathingResources::CaptureHeightRules(mapDataSource_->Snapshot(), tileset, gameRoot_,
+        MapData::TerrainSavePlanLimits{}.maximumBytes);
+}
+
 Status McpWorkspace::VerifyTerrainWaterResources(const MapData::TerrainPathingResources& owner) const {
     const auto environment = CheckEnvironmentUnchanged();
     if (!environment.Succeeded()) return environment;

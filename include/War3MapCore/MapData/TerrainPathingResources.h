@@ -33,6 +33,11 @@ public:
         std::span<const std::string>, const ArchiveExactMemberLimits&)>;
     [[nodiscard]] static Result<TerrainPathingResources> CaptureHeightRules(const HeightSourceReader& reader,
         std::uint8_t tileset, const std::filesystem::path& gameRoot, std::size_t maximumBytes);
+    // 直接从打开的地图（归档或目录）读，缺失项同样回退gameRoot。
+    [[nodiscard]] static Result<TerrainPathingResources> CaptureHeightRules(const MapArchiveSession& source,
+        std::uint8_t tileset, const std::filesystem::path& gameRoot, std::size_t maximumBytes);
+    [[nodiscard]] static Result<TerrainPathingResources> CaptureHeightRules(const WorkspaceSnapshot& source,
+        std::uint8_t tileset, const std::filesystem::path& gameRoot, std::size_t maximumBytes);
     [[nodiscard]] std::optional<std::uint8_t> HeightMaximumCliffLevel() const noexcept {
         return heightRulesOnly_ ? nativeMaximumCliffLevel_ : std::nullopt;
     }

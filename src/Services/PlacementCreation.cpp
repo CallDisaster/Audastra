@@ -27,6 +27,22 @@ Result<std::vector<ObjectFieldRow>> TypeFields(const ObjectCommandContext& conte
 }
 }
 
+Result<MapData::TerrainPointSample> PlacementGround::Sample(const MapData::MapDataEditSession& session,
+    const MapData::TerrainStrokePoint& point) {
+    auto sample = session.InspectTerrainPoint(point, level_);
+    if (!sample.Succeeded() || !sample.value || !sample.value->groundHeightApproximate || tried_ || !read_ || !session.Terrain())
+        return sample;
+    tried_ = true;
+    auto rules = read_(session.Terrain()->header.mainTileset);
+    if (rules.Succeeded() && rules.value) level_ = rules.value->HeightMaximumCliffLevel();
+    if (level_) return session.InspectTerrainPoint(point, level_);
+    for (auto& reason : rules.diagnostics) { // 样本本身能用，只是高度不准：读不到的原因当提醒带上
+        reason.severity = DiagnosticSeverity::Warning;
+        sample.diagnostics.push_back(std::move(reason));
+    }
+    return sample;
+}
+
 Status PlacementTypeExists(const ObjectCommandContext& context, const std::string& rawcode) {
     return {TypeFields(context, rawcode).diagnostics};
 }
@@ -89,7 +105,7 @@ Result<NewPlacementRecord> PreparePlacementCreation(const PlacementCreateRequest
         || sample.point.x != request.point.x || sample.point.y != request.point.y || !std::isfinite(sample.groundHeight))
         return Failure("PLACEMENT_TERRAIN_BINDING", "新建坐标没有同一点的当前地形采样，不能猜测地高或边界。");
     if (sample.groundHeightApproximate)
-        return Failure("PLACEMENT_TERRAIN_APPROXIMATE", "该坡道点只有近似地高，缺少实际Terrain.MaxHeight来源，未新建任何对象。");
+        return Failure("PLACEMENT_TERRAIN_APPROXIMATE", "这个点在坡道上，准确的地高要按游戏目录里的地形规则算，现在读不到，没有新建任何对象。请先设好 Warcraft III 目录，或换一个不在坡道上的位置。");
     const double z = double(sample.groundHeight) + request.heightOffset;
     if (!std::isfinite(z) || std::abs(z) > 1e6 || std::abs(request.point.x) > 1e6 || std::abs(request.point.y) > 1e6)
         return Failure("PLACEMENT_COORDINATE_INVALID", "新建坐标超出有限世界坐标范围。");
