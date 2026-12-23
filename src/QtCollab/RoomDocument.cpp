@@ -5,7 +5,6 @@
 #include "War3MapCore/Collab/RoomProtocol.h"
 #include "Widgets/DraftInput.h"
 
-#include <QAbstractItemView>
 #include <QApplication>
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
@@ -41,14 +40,6 @@ private:
 };
 
 namespace {
-// 切到别的程序时 QApplication::focusWidget() 是空的，格子里的编辑框却还开着：按每个窗口自己记的光标位置看。
-bool EditingInCell() {
-    for (const auto* window : QApplication::topLevelWidgets())
-        for (const QWidget* widget = window->isVisible() ? window->focusWidget() : nullptr; widget && widget->parentWidget(); widget = widget->parentWidget())
-            if (const auto* view = qobject_cast<const QAbstractItemView*>(widget->parentWidget()->parentWidget());
-                view && view->viewport() == widget->parentWidget()) return true;
-    return false;
-}
 std::vector<SharedSource*> Sources(TriggerSource* triggers, ObjectSource& objects, MapDataSource& map, TerrainSource& terrain, AssetSource& assets) {
     std::vector<SharedSource*> sources{&objects, &map, &terrain, &assets};
     if (triggers) sources.insert(sources.begin(), triggers);
@@ -237,10 +228,10 @@ void RoomDocument::Entered(Place place) {
     NoteHeld();
 }
 
-bool RoomDocument::Idle() const {
-    return project_ && !busy_ && !(hold_ && hold_()) && !project_->savingMap_ && !project_->mapOpening_ && !project_->HasPendingTerrainCommit()
-        && !QApplication::activeModalWidget()
-        && !QApplication::activePopupWidget() && QGuiApplication::mouseButtons() == Qt::NoButton && !EditingInCell() && !UiKit::DraftInputOpen();
+bool RoomDocument::Idle(Moment moment) const {
+    return project_ && !busy_ && !(hold_ && hold_()) && !project_->savingMap_ && !project_->HasPendingTerrainCommit()
+        && (moment != Moment::Any || !project_->mapOpening_) && (moment == Moment::Updating || !QApplication::activeModalWidget())
+        && !QApplication::activePopupWidget() && QGuiApplication::mouseButtons() == Qt::NoButton && !UiKit::CellEditorOpen() && !UiKit::DraftInputOpen();
 }
 
 void RoomDocument::OnStack(Track& track) {

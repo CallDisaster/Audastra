@@ -665,6 +665,88 @@ void Run(const Library& library, unsigned seed) {
     host.session.Leave();
     std::cout << "relay ok\n";
 }
+
+// 收下的修改还没写进地图，就离开、关图或者存盘：房主那份里不能少；写不进来、送不到的要说得出有几处。
+void RunInterrupted(const Library& library) {
+    QTemporaryDir home;
+    Require(home.isValid(), "temporary folder");
+    const auto source = std::filesystem::path(home.filePath(QStringLiteral("Meadow Defense.w3x")).toStdWString());
+    WriteMap(source, StartDocument(library.catalog), library.catalog, StartFiles(), StartMap(), StartGround());
+    Desk host(library, 5, "Host", home), guest(library, 6, "Guest", home);
+    host.Open(QString::fromStdWString(source.wstring()));
+    bool hostBusy = false, guestBusy = false;
+    host.session.HoldWhile([&] { return hostBusy; });
+    guest.session.HoldWhile([&] { return guestBusy; });
+    const auto meet = [&](const std::string& where) {
+        hostBusy = guestBusy = false;
+        guest.lost.clear();
+        if (host.session.Active()) host.session.Leave();
+        Wait([&] { return !guest.session.Active(); }, "the last room is over: " + where);
+        const auto started = host.Host();
+        Require(started.Succeeded(), "host starts: " + where + Reason(started.diagnostics));
+        Wait([&] { return host.session.Live() || !host.failure.isEmpty(); }, "room opens: " + where);
+        const auto invite = RoomInvite::FromText(host.session.InviteText({QStringLiteral("127.0.0.1")}).toStdString());
+        Require(invite.has_value(), "invite: " + where);
+        guest.lost.clear();
+        guest.Join(*invite);
+        Wait([&] { return !host.session.Requests().empty(); }, "request: " + where);
+        host.session.Decide(host.session.Requests().front().connection, true);
+        Wait([&] { return guest.session.Live() || !guest.failure.isEmpty(); }, "guest enters: " + where);
+        Require(guest.failure.isEmpty(), "guest enters: " + where + guest.failure.toStdString());
+        Settle({&host, &guest}, where);
+    };
+    // 一边改一处，房间已经收下，另一边忙着还没写。
+    const auto arrive = [&](Desk& from, Desk& to, const std::string& where) {
+        from.RaiseGround();
+        Wait([&] { return from.session.Settled() && !to.session.Settled(); }, "the change is taken: " + where);
+        Require(to.session.TakeIn() > 0 && to.Ground() != from.Ground(), "a busy author is told what is still waiting: " + where);
+    };
+    for (const std::string way : {"leaving", "closing the map", "saving"}) {
+        meet(way);
+        hostBusy = true;
+        arrive(guest, host, way);
+        hostBusy = false;
+        if (way == "leaving") host.session.Leave();
+        else if (way == "closing the map") host.session.MapClosing();
+        else Require(host.session.TakeIn() == 0, "everything is written before saving");
+        Require(host.Ground() == guest.Ground(), "a change the room has taken is in the host's map after " + way);
+    }
+
+    int taken = 0, told = 0;
+    for (const int wait : {0, 120, 140, 146, 150, 152, 154, 156, 158, 162, 170, 190}) { // 对方刚改完就关房间：要么房主那份里有，要么对方知道没有送到
+        const auto where = "closing after " + std::to_string(wait) + " ms";
+        meet(where);
+        guest.RaiseGround();
+        QTest::qWait(wait);
+        QThread::msleep(30); // 网络线程照常收发，界面还没轮到处理
+        host.session.Leave();
+        Wait([&] { return !guest.session.Active(); }, "the guest hears it: " + where);
+        const bool written = host.Ground() == guest.Ground(), warned = guest.lost.contains(QStringLiteral("没来得及发给房主"));
+        Require(written != warned, where + (written ? ": the guest is told although the change arrived" : ": the change is lost without a word"));
+        ++(written ? taken : told);
+    }
+
+    meet("the guest leaves");
+    guest.RaiseGround();
+    Require(guest.session.SendOut() == 0, "the last change is handed over");
+    guest.session.Leave();
+    Wait([&] { return host.Ground() == guest.Ground(); }, "it reaches the host");
+
+    meet("the guest is busy");
+    guestBusy = true;
+    arrive(host, guest, "the guest is busy");
+    guest.Import(QStringLiteral("war3mapImported\\late.txt"), "late");
+    Require(guest.session.SendOut() > 0, "the guest is told what the host does not have yet");
+    guestBusy = false;
+    Require(guest.session.TakeIn() == 0 && guest.session.SendOut() == 0, "nothing is left once the author is done");
+    Settle({&host, &guest}, "after waiting");
+    guestBusy = true;
+    arrive(host, guest, "the host leaves first");
+    host.session.Leave();
+    Wait([&] { return !guest.session.Active(); }, "the room is over");
+    Require(guest.lost.contains(QStringLiteral("没来得及写进你这份地图")), "the guest is told what is missing: " + guest.lost.toStdString());
+    std::cout << "interrupted ok, " << taken << " written and " << told << " told\n";
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -673,6 +755,7 @@ int main(int argc, char** argv) {
     std::cout.setf(std::ios::unitbuf);
     try {
         const Library library;
+        RunInterrupted(library);
         Run(library, 11);
         for (int i = 1; i < argc; ++i) { // 加跑几组：参数是随机种子
             std::cout << "seed " << argv[i] << "\n";

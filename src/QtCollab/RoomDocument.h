@@ -47,7 +47,9 @@ public:
     void Left();
 
     // 现在能不能动文档。保存中、开着对话框或菜单、鼠标按着、有内容写了一半时都要等一等。
-    [[nodiscard]] bool Idle() const;
+    // 马上要关掉这张地图时，正在打开另一张不算忙；从更新窗口里关编辑器时，那个窗口也不算。
+    enum class Moment { Any, Closing, Updating };
+    [[nodiscard]] bool Idle(Moment moment = Moment::Any) const;
     // 返回 true 时先不写别人的修改，例如 AI 的修改正在后台计算。
     void HoldWhile(std::function<bool()> busy) { hold_ = std::move(busy); }
     // 并入已经收到的修改；没有可并的内容时返回空。

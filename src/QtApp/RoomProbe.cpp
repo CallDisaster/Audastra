@@ -35,8 +35,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMessageBox>
 #include <QScopedValueRollback>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeView>
 #include <QUndoStack>
 
@@ -476,8 +478,34 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         steps.push_back({"save", [session] { return session->Settled(); }, [shot, save, put] { shot("6-edits"); put("host-reverted", "1"); save(); }, 60000, 1500});
         steps.push_back({"saved", saved, [put] { put("host-saved", "1"); }, 120000});
         steps.push_back({"finish", [this, session, has] { return !project_->savingMap_ && session->Settled() && has("host-saved") && has("guest-finish"); }, [shot, finish] { shot("7-end"); finish(); }, 240000, 1500});
-        steps.push_back({"leave", [has] { return has("guest-result.json"); }, [session] { session->Leave(); }});
-        steps.push_back({"left", [session] { return !session->Active(); }, [shot] { shot("8-left"); }, 60000, 300});
+        // 收尾时对方还在改。先是刚收到、还没写进地图就关窗口：要写进来，并问要不要保存。
+        const auto ending = std::make_shared<QJsonObject>();
+        const auto press = [](auto wanted) { // 在开着的询问框里点一下，返回它问的话
+            auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            const auto text = box ? box->text() : QString{};
+            if (box) for (auto* button : box->buttons()) if (wanted(*box, button)) { button->click(); break; }
+            return text;
+        };
+        const auto asked = [] { return QApplication::activeModalWidget() != nullptr; };
+        steps.push_back({"close-window", [session, has] { return has("guest-result.json") && !session->Settled(); }, [this] { QTimer::singleShot(0, this, [this] { close(); }); }, 60000, 0}); // 收到到写入只隔几十毫秒
+        steps.push_back({"close-window-asked", asked, [ending, named, press] {
+            const bool written = named(QStringLiteral("临走改名 C"));
+            ending->insert("close_window", QJsonObject{{"written", written}, {"asked", press([](const QMessageBox& box, QAbstractButton* button) { return box.buttonRole(button) == QMessageBox::RejectRole; })}});
+        }, 60000, 300});
+        // 然后关房间：确认的框开着时对方又改一处，点“关闭”以后地图里要有。
+        steps.push_back({"close-room", [session, asked] { return session->Settled() && !asked(); }, [this] {
+            if (auto* leave = room_->Panel().findChild<QToolButton*>(QStringLiteral("roomLeave"))) QTimer::singleShot(0, leave, &QToolButton::click);
+        }, 60000, 500});
+        steps.push_back({"close-room-asked", asked, [put] { put("host-asked", "1"); }, 60000, 300});
+        steps.push_back({"close-room-now", [has] { return has("guest-last"); }, [ending, named, press] {
+            const bool early = named(QStringLiteral("最后改名 D"));
+            ending->insert("close_room", QJsonObject{{"written_while_asking", early}, {"asked", press([](const QMessageBox& box, QAbstractButton* button) { return box.standardButton(button) == QMessageBox::Close; })}});
+        }, 60000, 300});
+        steps.push_back({"left", [session] { return !session->Active(); }, [shot, ending, named, put] {
+            ending->insert("written_after_closing", named(QStringLiteral("最后改名 D")));
+            put("host-ending.json", QJsonDocument(*ending).toJson());
+            shot("8-left");
+        }, 60000, 300});
     } else {
         steps.push_back({"see-other", [other, statement] { const auto* at = other(); return at && at->at.kind == "statement" && at->at.id == std::to_string(statement(1)); }, [select] { select(2); }, 60000, 300});
         steps.push_back({"other-edited", [named, session] { return named(QStringLiteral("联机改名 A")) && !session->Chat().empty(); }, [shot, rename, sample, say, select] {
@@ -509,6 +537,9 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         steps.push_back({"saved", saved, [put] { put("guest-saved", "1"); }, 120000});
         steps.push_back({"finish", [this, session, has] { return !project_->savingMap_ && session->Settled() && has("guest-saved") && has("host-saved"); },
             [shot, put, finish] { put("guest-finish", "1"); shot("4-end"); finish(); }, 240000, 2500});
+        steps.push_back({"late-change", [has] { return has("host-result.json"); }, [rename, sample] { rename(sample(1), QStringLiteral("临走改名 C")); }, 60000, 1000});
+        steps.push_back({"last-change", [has] { return has("host-asked"); }, [rename, sample] { rename(sample(1), QStringLiteral("最后改名 D")); }, 60000, 300});
+        steps.push_back({"last-taken", [session] { return session->Settled(); }, [put] { put("guest-last", "1"); }, 60000, 500});
         steps.push_back({"closed", [session] { return !session->Active(); }, [shot] { shot("5-closed"); }, 60000, 300});
     }
 

@@ -234,11 +234,17 @@ void HostWorker::Remove(quint32 member) {
     Pump();
 }
 
+void HostWorker::Shut() {
+    if (!host_) return;
+    host_->Close();
+    Pump();
+}
+
 void HostWorker::Stop() {
     if (beat_) beat_->stop();
     if (server_) server_->close();
     if (door_) door_->Shut();
-    if (host_) { host_->Close(); Pump(); }
+    Shut();
     stopping_ = true;
     if (links_.empty()) Finish(); else QTimer::singleShot(kGoodbyeMs, this, &HostWorker::Finish);
 }

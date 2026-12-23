@@ -68,6 +68,7 @@ public slots:
     void SetViewOnly(quint32 member, bool viewOnly);
     void Remove(quint32 member);
     void ReplaceBase(const War3Map::Collab::RoomHost::Base& base);
+    void Shut(); // 从这时起不再收任何人的修改，并告诉大家房间关了
     void Stop();
 
 signals:

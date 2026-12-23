@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "RoomController.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "RecoveryPreferences.h"
@@ -83,6 +84,7 @@ bool MainWindow::SaveEditorProjectToPath(const std::filesystem::path& target, bo
     if (settingsModule_->HasPendingDraft() && !settingsModule_->ApplyDraft()) return false;
     if (soundsModule_->HasPendingDraft() && !soundsModule_->ApplyPendingDraft()) return false;
     if (!triggersModule_->CommitPendingEdits()) return false;
+    if (room_ && !recovery) room_->TakeInBeforeSave();
     const auto written = project_->SaveProjectToPath(target, recovery);
     for (const auto& diagnostic : written.diagnostics) {
         const auto level = diagnostic.severity == DiagnosticSeverity::Error ? tr("错误")

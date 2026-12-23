@@ -616,6 +616,17 @@ void RoomController::NoteRenamed(const std::vector<RenamedItem>& renamed) {
     Notify("renamed", static_cast<int>(NotificationLevel::Info), tr("和别人的重名，已经改了名称"), names.mid(0, 4).join(QStringLiteral("、")) + (names.size() > 4 ? QStringLiteral("…") : QString{}));
 }
 
+bool RoomController::ReadyToClose(const QString& action, bool updating) {
+    using Moment = QtCollab::RoomDocument::Moment;
+    return QtCollab::ReadyToLeave(session_, dock_ ? dock_->parentWidget() : nullptr, action, updating ? Moment::Updating : Moment::Closing);
+}
+
+void RoomController::TakeInBeforeSave() {
+    if (const int left = session_.TakeIn(QtCollab::RoomDocument::Moment::Closing))
+        Notify("not-saved", static_cast<int>(NotificationLevel::Warning), tr("别人的 %1 处修改还没写进来，这次没有存进去").arg(left));
+    else parts_.withdraw("not-saved");
+}
+
 void RoomController::NoteHeld() {
     auto held = session_.HeldItems();
     QStringList names;

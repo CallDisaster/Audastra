@@ -58,8 +58,10 @@ QString MainWindow::RefuseReceivedPrograms(bool interactive) {
     if (files.empty() && !programs.CodeWaiting()) return {};
     QStringList names;
     for (const auto& file : files) names << QStringLiteral("%1　%2").arg(file.path, locale().formattedDataSize(file.size));
+    const bool code = programs.CodeWaiting();
     if (interactive) {
         QMessageBox box(QMessageBox::Warning, tr("地图测试"), files.empty() ? tr("地图里有联机时别人写的触发器或脚本。测试时它们会在这台电脑上运行。")
+            : code ? tr("地图里有联机时别人写的触发器或脚本，还有别人放进来的程序文件。测试时它们会在这台电脑上运行。")
             : tr("地图里有联机时别人放进来的程序文件。测试时它们会在这台电脑上运行。"), QMessageBox::NoButton, this);
         box.setTextFormat(Qt::PlainText); // 文件名是别人起的
         box.setInformativeText(names.join(QLatin1Char('\n')));
@@ -70,7 +72,8 @@ QString MainWindow::RefuseReceivedPrograms(bool interactive) {
         return tr("已取消测试。");
     }
     if (files.empty()) return tr("地图里有联机时别人写的触发器或脚本，作者还没有同意运行。请作者自己点一次“测试地图”并确认。");
-    return tr("地图里有联机时别人放进来的程序文件（%1），作者还没有同意运行。请作者自己点一次“测试地图”并确认。").arg(names.join(QStringLiteral("、")));
+    return (code ? tr("地图里有联机时别人写的触发器或脚本，还有别人放进来的程序文件（%1），作者还没有同意运行。请作者自己点一次“测试地图”并确认。")
+        : tr("地图里有联机时别人放进来的程序文件（%1），作者还没有同意运行。请作者自己点一次“测试地图”并确认。")).arg(names.join(QStringLiteral("、")));
 }
 
 void MainWindow::ToggleRoomPanel() {

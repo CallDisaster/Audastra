@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "RoomController.h"
 #include "War3MapCore/HLua/Build.h"
 #include "ProjectLuaFolder.h"
 #include "AppHelpers.h"
@@ -198,6 +199,8 @@ bool MainWindow::RunMapSave(const std::filesystem::path& target, bool inPlace, b
         reportFailure(tr("代码草稿未能提交，保存已取消；当前代码仍然保留"));
         return false;
     }
+    // 测试副本不在这里收：别人写的代码要先问过作者才能运行，见 StartMapTest。
+    if (room_ && !testSnapshot) room_->TakeInBeforeSave();
     const auto sourceBeforeSave = project_->sourceArchivePath_;
     if (testHotReload && !testSnapshot) {
         project_->AddDiagnostic(tr("错误"), tr("测试"), tr("LUA_TEST_SAVE_REQUIRED"),

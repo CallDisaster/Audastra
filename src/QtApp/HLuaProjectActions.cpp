@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "RoomController.h"
 #include "TriggerModule.h"
 #include "TriggerLuaScripts.h"
 #include "ProjectLuaFolder.h"
@@ -128,8 +129,10 @@ bool MainWindow::SaveHLuaMap(bool choosePath) {
         if(file.isEmpty())return false;
         target=Path(file);
     }
+    if(room_)room_->TakeInBeforeSave();
     const auto generation=project_->editRevision_.Generation(),revision=project_->editRevision_.Revision();
     if(!BuildHLuaMap(target,HLua::BuildTarget::Build,true))return false;
+    if(room_)(void)room_->Session().TakeIn(); // 构建期间别人又改了：修订变了，下面按平常打开地图那样先问要不要保存
     const HLuaOutputAdoption adoption{std::filesystem::absolute(target).lexically_normal(),hluaLastOutputSha256_,generation,revision};
     QScopedValueRollback<std::optional<HLuaOutputAdoption>> reviewed(hluaOutputAdoption_,adoption);
     // 使用正常打开链建立新基线，包含外部源关联；不让旧底图继续充当已保存地图。

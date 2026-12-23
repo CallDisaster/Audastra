@@ -15,5 +15,7 @@ void WatchDraftInput(QWidget& editor, std::function<bool()> pending = {});
 [[nodiscard]] bool HoldsInput(const QWidget& editor);
 // 有写了一半的内容，或者开着贴在界面上的小面板（取值、长文本、对象列表等）。
 [[nodiscard]] bool DraftInputOpen();
+// 某个列表或表格正在编辑一格。切到别的程序时也算；一直嵌在格子里的控件不算，光标会长期停在那里。
+[[nodiscard]] bool CellEditorOpen();
 
 } // namespace War3Map::UiKit

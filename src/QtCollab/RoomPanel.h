@@ -24,6 +24,9 @@ class QVBoxLayout;
 
 namespace War3Map::QtCollab {
 
+// 离开房间之前把两边补齐；补不齐时告诉作者还差几处，由作者决定。返回 false 时作者要回去处理。
+[[nodiscard]] bool ReadyToLeave(RoomSession& session, QWidget* parent, const QString& action, RoomDocument::Moment moment = RoomDocument::Moment::Any);
+
 // 联机面板：没联机时开房或加入；联机后显示成员、各自在看哪里、加入请求和聊天。
 class RoomPanel final : public QWidget {
     Q_OBJECT

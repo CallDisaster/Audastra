@@ -7,9 +7,11 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QRandomGenerator>
+#include <QScopedValueRollback>
 #include <QThreadPool>
 #include <QUndoStack>
 
@@ -18,6 +20,7 @@ using namespace Collab;
 namespace {
 constexpr int kFlushMs = 150, kIntegrateMs = 90, kPresenceMs = 80; // 连续修改并成一份发；别人的修改稍攒一下再写进文档
 constexpr qint64 kWaitingMs = 2000; // 别人的修改等了这么久还写不进来，才在面板上说
+constexpr qint64 kReceiptMs = 2000; // 来宾离开前，最多等这么久房主的回执
 QByteArray Bytes(const std::string& text) { return {text.data(), static_cast<qsizetype>(text.size())}; }
 QString Text(const std::string& text) { return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())); }
 QString PathText(const std::filesystem::path& path) { return QString::fromStdWString(path.wstring()); }
@@ -421,7 +424,7 @@ void RoomSession::EnterStage() {
         case Reason::NotReady: End(tr("房主的地图还没有准备好，请稍后再试。"), true); break;
         case Reason::Version: End(tr("两边的 Audastra 版本不能联机。房主的版本是 %1。").arg(Text(client_->HostVersion())), true); break;
         case Reason::Mismatch: End(Text(client_->Failure()), true); break;
-        case Reason::Closed: End(tr("房主关闭了房间。"), false); break;
+        case Reason::Closed: End(tr("房主关闭了房间。") + Stranded(), false); break;
         default: End({}, false); break;
         }
         break;
@@ -441,18 +444,18 @@ void RoomSession::Flush() {
 
 void RoomSession::Integrate() {
     if (!Live() || !document_ || !document_->Current()) return;
+    if (!document_->Workspace().HasIncoming() || document_->Idle()) { WriteIn(); return; }
+    integrate_.start();
+    if (!blocked_.isValid()) blocked_.start();
+    else if (!waiting_ && blocked_.elapsed() > kWaitingMs) { waiting_ = true; emit MembersChanged(); }
+}
+
+void RoomSession::WriteIn() {
     const auto run = run_;
-    const bool incoming = document_->Workspace().HasIncoming();
-    if (incoming && !document_->Idle()) {
-        integrate_.start();
-        if (!blocked_.isValid()) blocked_.start();
-        else if (!waiting_ && blocked_.elapsed() > kWaitingMs) { waiting_ = true; emit MembersChanged(); }
-        return;
-    }
     blocked_.invalidate();
     if (std::exchange(waiting_, false)) emit MembersChanged();
     if (run != run_) return;
-    if (incoming) {
+    if (document_->Workspace().HasIncoming()) {
         const bool withdrawn = std::exchange(withdrawn_, false);
         const auto result = document_->Integrate(withdrawn);
         if (result) emit Integrated(*result);
@@ -461,6 +464,59 @@ void RoomSession::Integrate() {
         if (run != run_) return;
     }
     if (HasUnsent() && !flush_.isActive()) flush_.start();
+}
+
+bool RoomSession::Entered() const {
+    return entered_ && fetch_ == Fetch::None && document_ && document_->Current();
+}
+
+int RoomSession::Unsent() const {
+    return role_ == Role::Guest && Entered() && HasUnsent() ? static_cast<int>(document_->Workspace().UnsentCount()) : 0;
+}
+
+void RoomSession::Hear() {
+    QObject* worker = host_ ? static_cast<QObject*>(host_) : guest_;
+    if (!worker) return;
+    QMetaObject::invokeMethod(worker, [] {}, Qt::BlockingQueuedConnection);
+    QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+}
+
+int RoomSession::TakeIn(RoomDocument::Moment moment) {
+    // 重新连上以后正在对照的那一小会儿，账本还没有补齐，不写。
+    const auto writable = [this] { return Entered() && phase_ != Phase::Opening && phase_ != Phase::Comparing; };
+    const auto run = run_;
+    if (writable()) Hear();
+    if (run != run_ || !writable()) return 0;
+    if (document_->Workspace().HasIncoming() && document_->Idle(moment)) WriteIn();
+    return run == run_ && writable() ? static_cast<int>(document_->Workspace().IncomingCount()) : 0;
+}
+
+int RoomSession::SendOut(RoomDocument::Moment moment) {
+    const QPointer<RoomSession> alive(this);
+    const auto run = run_;
+    QElapsedTimer waited;
+    waited.start();
+    if (role_ == Role::Guest && Entered() && !document_->Workspace().RecordLocal().empty()) edited_ = true;
+    while (Live() && Unsent()) {
+        const int received = TakeIn(moment); // 有别人的修改没写进来时发不出去
+        if (run != run_) return 0;
+        if (received || waited.elapsed() > kReceiptMs) break;
+        Flush();
+        if (run != run_ || !Unsent()) break;
+        QEventLoop loop;
+        QTimer::singleShot(15, &loop, &QEventLoop::quit);
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
+        if (!alive || run != run_) return 0;
+    }
+    return run == run_ ? Unsent() : 0;
+}
+
+QString RoomSession::Stranded() {
+    const int received = TakeIn(), unsent = Unsent();
+    QString text;
+    if (unsent) text += tr("你有 %1 处修改没来得及发给房主，只在你这份地图里。").arg(unsent);
+    if (received) text += tr("别人的 %1 处修改没来得及写进你这份地图。").arg(received);
+    return text;
 }
 
 void RoomSession::Say(SayMessage message) {
@@ -501,7 +557,16 @@ void RoomSession::Leave() {
 }
 
 void RoomSession::End(const QString& reason, bool failure) {
-    if (!Active()) return;
+    if (!Active() || ending_) return;
+    {
+        // 房间答应收下的修改，房主这份里就要有；来宾这份也尽量补齐。房主先停止收，再把收到的写进来。
+        const QScopedValueRollback ending(ending_, true);
+        if (host_) {
+            if (HasUnsent()) Flush();
+            QMetaObject::invokeMethod(host_, &HostWorker::Shut, Qt::BlockingQueuedConnection);
+        }
+        (void)TakeIn();
+    }
     if (client_ && role_ == Role::Guest) { client_->Leave(); Pump(); } // 房主先说了结束时不会再发
     ++run_;
     flush_.stop(); integrate_.stop(); presence_.stop();

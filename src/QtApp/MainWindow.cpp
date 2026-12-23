@@ -494,6 +494,8 @@ bool MainWindow::ConfirmDiscardPendingEdits(const QString& action, bool allowDis
     if (!CheckPendingTerrainCommit(action)) return false;
     // 提交失败的代码仍参加保存 / 放弃提示，用户可明确放弃，无须被无效草稿困住。
     (void)triggersModule_->CommitPendingEdits();
+    // 联机时别人的修改先写进来，下面才知道有没有要保存的。
+    if (room_ && !room_->ReadyToClose(action, !allowDiscard)) return false;
     const bool settingsDraft = settingsModule_->HasPendingDraft();
     const bool soundDraft = soundsModule_->HasPendingDraft();
     const bool codeDraft = triggersModule_->HasPendingCodeDraft();
@@ -529,8 +531,10 @@ bool MainWindow::ConfirmDiscardPendingEdits(const QString& action, bool allowDis
     if (prompt.clickedButton() == save) {
         SaveEditorProject();
         if (triggersModule_->HasPendingCodeDraft() || settingsModule_->HasPendingDraft() || soundsModule_->HasPendingDraft()) return false;
-        if (project_->editTrackingReady_) return !project_->editTrackingFailed_ && !project_->editRevision_.IsDirty(War3Map::EditSaveTarget::Project);
-        return !project_->lastProjectFingerprint_.empty() && project_->lastProjectFingerprint_ == ProjectFingerprint();
+        const bool saved = project_->editTrackingReady_ ? !project_->editTrackingFailed_ && !project_->editRevision_.IsDirty(War3Map::EditSaveTarget::Project)
+            : !project_->lastProjectFingerprint_.empty() && project_->lastProjectFingerprint_ == ProjectFingerprint();
+        // 联机时，存的这段时间里别人可能又改了：写进来再看一遍，没有新的就直接过。
+        return saved && (!room_ || !room_->Session().Active() || ConfirmDiscardPendingEdits(action, allowDiscard));
     }
     if (discard && prompt.clickedButton() == discard) {
         triggersModule_->DiscardPendingCodeDraft();

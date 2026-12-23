@@ -126,6 +126,19 @@ private:
 };
 } // namespace
 
+bool ReadyToLeave(RoomSession& session, QWidget* parent, const QString& action, RoomDocument::Moment moment) {
+    const int received = session.TakeIn(moment), unsent = session.SendOut(moment);
+    if (!received && !unsent) return true;
+    QStringList lines;
+    if (received) lines << QObject::tr("别人的 %1 处修改还没有写进来：这里有内容正写到一半。").arg(received);
+    if (unsent) lines << QObject::tr("你有 %1 处修改还没有发给房主。").arg(unsent);
+    QMessageBox box(QMessageBox::Warning, QObject::tr("联机"), lines.join(QLatin1Char('\n')), QMessageBox::NoButton, parent);
+    box.setDefaultButton(box.addButton(QObject::tr("回去处理"), QMessageBox::RejectRole));
+    const auto* go = box.addButton(QObject::tr("仍然%1").arg(action), QMessageBox::DestructiveRole);
+    box.exec();
+    return box.clickedButton() == go;
+}
+
 QPixmap RoomPanel::Avatar(const MemberProfile& profile, std::uint32_t color, int size, qreal ratio, bool agent) {
     return UiKit::MemberAvatar(QByteArray(profile.picture.data(), static_cast<qsizetype>(profile.picture.size())), Text(profile.name), UiKit::MemberColor(color), size, ratio, agent);
 }
@@ -344,12 +357,15 @@ QWidget* RoomPanel::BuildRoom() {
         QTimer::singleShot(1500, copyInvite_, [this] { copyInvite_->setText(tr("复制邀请")); });
     });
     leave_ = IconButton("lucide/power", tr("离开房间"), page);
+    leave_->setObjectName(QStringLiteral("roomLeave"));
     connect(leave_, &QToolButton::clicked, this, [this] {
+        leave_->setFocus(); // 写到一半的输入框交出内容，和点别处一样
+        const bool host = session_.CurrentRole() == RoomSession::Role::Host;
         const auto others = std::ranges::count_if(session_.Members(), [](const auto& item) { return item.second.online && !item.second.host; });
-        if (session_.CurrentRole() == RoomSession::Role::Host && others
+        if (host && others
             && QMessageBox::question(this, tr("关闭房间"), tr("房间里还有 %1 人，关闭后他们会断开。").arg(others), QMessageBox::Close | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Close)
             return;
-        session_.Leave();
+        if (ReadyToLeave(session_, this, host ? tr("关闭房间") : tr("离开"))) session_.Leave();
     });
     head->addWidget(copyInvite_, 0, Qt::AlignTop);
     head->addWidget(leave_, 0, Qt::AlignTop);

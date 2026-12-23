@@ -23,6 +23,7 @@
 #include <QApplication>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <QTableWidget>
 #include <QWindow>
 #include <QFontDatabase>
 #include <QFontMetricsF>
@@ -31,6 +32,7 @@
 #include <QMenu>
 #include <QFrame>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QAbstractItemView>
 #include <QPainter>
 #include <QPointer>
@@ -158,6 +160,7 @@ private slots:
     void fieldPopupPlacesByScreenHalfAndFits();
     void fieldPopupFollowsMovedWindow();
     void halfTypedInputIsKnown();
+    void editingOneCellIsKnown();
     void outsideTextInToolTipsStaysPlain();
     void markdownTypographyUsesQuietCodeAndEvenRhythm();
     void markdownReportsCodeBlocksAndKeepsGapsAroundTables();
@@ -1424,6 +1427,30 @@ void UiKitTests::halfTypedInputIsKnown() {
     QVERIFY(!DraftInputOpen());
     panel.show();
     QVERIFY(DraftInputOpen());
+}
+
+void UiKitTests::editingOneCellIsKnown() {
+    QWidget page;
+    auto* layout = new QVBoxLayout(&page);
+    auto* table = new QTableWidget(2, 2, &page);
+    auto* line = new QLineEdit(&page);
+    layout->addWidget(table);
+    layout->addWidget(line);
+    table->setItem(0, 0, new QTableWidgetItem(QStringLiteral("name")));
+    auto* weight = new QDoubleSpinBox(table);
+    table->setCellWidget(1, 1, weight);
+    page.show();
+    page.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&page));
+    weight->setFocus();
+    QVERIFY(HoldsInput(*weight));
+    QVERIFY(!CellEditorOpen()); // 一直嵌在格子里的控件，光标停在里面不算
+    table->editItem(table->item(0, 0));
+    QVERIFY(CellEditorOpen());
+    line->setFocus();
+    QVERIFY(!CellEditorOpen());
+    weight->setFocus();
+    QVERIFY(!CellEditorOpen());
 }
 
 void UiKitTests::outsideTextInToolTipsStaysPlain() {

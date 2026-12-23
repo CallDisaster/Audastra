@@ -44,6 +44,11 @@ public:
     // 来宾
     void StartGuest(const Collab::RoomInvite& invite, const QStringList& recentMaps);
     void Leave();
+    // 离开、关图、存盘之前把两边补齐，返回还差几处。
+    // TakeIn：已经收到的别人的修改现在就写进文档；作者有内容写到一半时写不进来。
+    // SendOut：来宾自己的修改发给房主，最多等两秒回执。房主自己的地图就是正本，没有要送的。
+    int TakeIn(RoomDocument::Moment moment = RoomDocument::Moment::Any);
+    int SendOut(RoomDocument::Moment moment = RoomDocument::Moment::Any);
 
     // 编辑器发生的事
     void MapOpened();
@@ -131,6 +136,11 @@ private:
     void ReadyToCompare();
     void Flush();
     void Integrate();
+    void WriteIn();
+    void Hear(); // 网络线程已经收下、还没轮到界面处理的，现在就处理
+    [[nodiscard]] bool Entered() const;  // 进来以后，账本和打开着的地图一直对得上；断线期间也是
+    [[nodiscard]] int Unsent() const;
+    [[nodiscard]] QString Stranded();    // 房主先结束时两边还差着的内容
     void MakeBase(std::function<void(std::optional<Collab::RoomHost::Base>)> done);
     void OpenDoors(quint16 port, Collab::RoomHost::Base base);
 
@@ -167,7 +177,7 @@ private:
     bool entered_ = false; // 对照完过一次，断线重连时照样能编辑
     bool edited_ = false, withdrawn_ = false; // 上次发送以后本机改过；有作废的修改还没换回去
     QElapsedTimer blocked_; // 别人的修改从什么时候开始写不进来
-    bool waiting_ = false;
+    bool waiting_ = false, ending_ = false;
     std::vector<QPointer<QThread>> closing_; // 正在收尾的网络线程，退出前等它们结束
 };
 
