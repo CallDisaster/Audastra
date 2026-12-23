@@ -12,6 +12,7 @@ audastra_collab_test(war3-map-collab-tests collab-shared-triggers SharedTriggerT
 audastra_collab_test(war3-map-collab-room-tests collab-room RoomTests.cpp)
 audastra_collab_test(war3-map-collab-packet-tests collab-packets PacketLinkTests.cpp)
 target_link_libraries(war3-map-collab-packet-tests PRIVATE audastra-sodium)
+audastra_collab_test(war3-map-collab-hub-tests collab-hub PacketHubTests.cpp)
 if(TARGET War3MapQtCollab)
     qt_add_executable(war3-map-collab-session-tests RoomSessionTests.cpp SharedMapCheck.cpp)
     target_link_libraries(war3-map-collab-session-tests PRIVATE War3MapEditor::QtCollab Qt6::Test)

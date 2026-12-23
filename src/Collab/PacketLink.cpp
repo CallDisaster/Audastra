@@ -177,7 +177,7 @@ struct PacketLink::State {
     bool closing = false, byeWaiting = false;
     std::uint64_t told = 0; // 对方确认过的最大编号
     Time trip = 0, swing = 0, latest = 0;
-    Time lostAt = kNever, askedAt = kNever, spokeAt = 0;
+    Time lostAt = kNever, askedAt = kNever, spokeAt = 0, waitingSince = 0;
     int probes = 0, owedProbes = 0;
     std::uint64_t reorder = 3; // 比它晚发这么多个的都到了，就当它丢了
     double patience = 1.125;
@@ -204,7 +204,7 @@ struct PacketLink::State {
         while (got.size() > kGotRanges) { floor = got.back().second + 1; got.pop_back(); }
     }
     Got Receive(std::string_view packet, Time now, std::vector<std::string>& messages) {
-        if (broken || packet.size() <= kHeader + kTag || packet.size() > kPacketBytes || static_cast<std::uint8_t>(packet[0]) != kSealed || GetNumber(packet.substr(1), 8) != keys.own) return Got::Nothing;
+        if (broken || PacketLink::Target(packet) != keys.own) return Got::Nothing;
         const auto number = GetNumber(packet.substr(9), 6);
         if (number == 0 || Seen(number)) return Got::Nothing;
         std::string body(packet.size() - kHeader - kTag, '\0');
@@ -214,6 +214,7 @@ struct PacketLink::State {
         const bool inOrder = number == newest + 1;
         Note(number);
         heard = now;
+        waitingSince = 0;
         if (number > newest) newestAt = now;
         bool asks = false;
         ItemReader in(body);
@@ -509,6 +510,7 @@ struct PacketLink::State {
             record.stamp = pace.Sending(now, packet.size());
             record.pieces = std::move(pieces);
             askedAt = spokeAt = now;
+            if (waitingSince == 0) waitingSince = now;
             if (owedProbes > 0) --owedProbes;
         }
         sent.push_back(std::move(record));
@@ -526,6 +528,11 @@ struct PacketLink::State {
 
 PacketLink::PacketLink(const PacketKeys& keys, Time now, Time rtt) : state_(std::make_unique<State>(keys, now, rtt)) {}
 PacketLink::~PacketLink() = default;
+
+std::optional<std::uint64_t> PacketLink::Target(std::string_view packet) noexcept {
+    if (packet.size() <= kHeader + kTag || packet.size() > kPacketBytes || static_cast<std::uint8_t>(packet[0]) != kSealed) return std::nullopt;
+    return GetNumber(packet.substr(1), 8);
+}
 
 void PacketLink::Limit(std::size_t bytes) noexcept { state_->limit = (std::min)(bytes, SecureChannel::kMaximumMessage); }
 
@@ -572,7 +579,8 @@ void PacketLink::Moved(Time now) {
     }
     state.pace = PacketPace(now, 0);
     state.trip = state.swing = state.latest = 0;
-    state.probes = state.owedProbes = 0;
+    state.probes = 0;
+    state.owedProbes = 1; // 没话也马上说一句，对方才知道该往哪里回
     state.lostAt = kNever;
 }
 
@@ -588,6 +596,7 @@ bool PacketLink::Confirmed() const noexcept { return !state_->got.empty(); }
 bool PacketLink::Closed() const noexcept { return state_->closed; }
 bool PacketLink::Broken() const noexcept { return state_->broken; }
 PacketLink::Time PacketLink::Heard() const noexcept { return state_->heard; }
+PacketLink::Time PacketLink::Unanswered(Time now) const noexcept { return state_->waitingSince ? now - state_->waitingSince : 0; }
 PacketLink::Health PacketLink::GetHealth() const noexcept {
     return {state_->trip, state_->pace.Shortest(), state_->Loss(), state_->pace.Speed() * 1'000'000};
 }

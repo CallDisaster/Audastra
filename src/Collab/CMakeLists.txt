@@ -8,9 +8,12 @@ add_library(War3MapCollab STATIC
     TerrainItems.cpp
     MapItems.cpp
     NamePlan.cpp
+    NetAddress.cpp
     ObjectItems.cpp
     PackedMessage.cpp
+    PacketHub.cpp
     PacketLink.cpp
+    RoomKeys.cpp
     RoomClient.cpp
     RoomHost.cpp
     RoomInvite.cpp
@@ -21,7 +24,7 @@ add_library(War3MapCollab STATIC
     TriggerItems.cpp
     TriggerMerge.cpp)
 target_include_directories(War3MapCollab PUBLIC "${PROJECT_SOURCE_DIR}/include")
-target_link_libraries(War3MapCollab PUBLIC War3MapTrigger War3MapObjectData PRIVATE War3MapGameUi audastra-sodium audastra-miniz)
+target_link_libraries(War3MapCollab PUBLIC War3MapTrigger War3MapObjectData PRIVATE War3MapGameUi audastra-sodium audastra-miniz ws2_32)
 target_compile_definitions(War3MapCollab PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 if(MSVC)
     target_compile_options(War3MapCollab PRIVATE /W4 /permissive- /utf-8)

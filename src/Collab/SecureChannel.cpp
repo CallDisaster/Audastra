@@ -1,5 +1,6 @@
 #include "War3MapCore/Collab/SecureChannel.h"
 
+#include "RoomKeys.h"
 #include "War3MapCore/Collab/PackedMessage.h"
 
 #include <sodium.h>
@@ -36,8 +37,7 @@ struct SecureChannel::State {
     Role role;
     RoomId room;
     RoomSecret secret;
-    std::array<unsigned char, crypto_scalarmult_SCALARBYTES> privateKey{};
-    std::array<unsigned char, crypto_scalarmult_BYTES> publicKey{};
+    std::optional<RoomKeyExchange> exchange{std::in_place}; // 算出密钥以后就丢掉
     crypto_secretstream_xchacha20poly1305_state sending{}, receiving{};
     std::array<unsigned char, crypto_secretstream_xchacha20poly1305_KEYBYTES> receiveKey{};
     std::string input, output;
@@ -50,7 +50,6 @@ struct SecureChannel::State {
     std::size_t limit = kMaximumMessage;
 
     ~State() {
-        sodium_memzero(privateKey.data(), privateKey.size());
         sodium_memzero(secret.data(), secret.size());
         sodium_memzero(receiveKey.data(), receiveKey.size());
         sodium_memzero(&sending, sizeof sending);
@@ -81,28 +80,15 @@ struct SecureChannel::State {
         const auto other = role == Role::Host ? Role::Guest : Role::Host;
         if (opening.substr(0, 8) != kMagic || opening[8] != static_cast<char>(other)
             || std::memcmp(opening.data() + 9, room.data(), room.size()) != 0) return false;
-        const auto* peerKey = Bytes(opening) + 17;
-        std::array<unsigned char, crypto_scalarmult_BYTES> shared{};
-        if (crypto_scalarmult(shared.data(), privateKey.data(), peerKey) != 0) return false;
-        std::array<unsigned char, 64> keys{};
-        crypto_generichash_state hash;
-        crypto_generichash_init(&hash, secret.data(), secret.size(), keys.size());
-        const auto add = [&](const unsigned char* bytes, std::size_t size) { crypto_generichash_update(&hash, bytes, size); };
-        add(Bytes(kMagic), kMagic.size());
-        add(room.data(), room.size());
-        add(role == Role::Guest ? publicKey.data() : peerKey, publicKey.size());
-        add(role == Role::Host ? publicKey.data() : peerKey, publicKey.size());
-        add(shared.data(), shared.size());
-        crypto_generichash_final(&hash, keys.data(), keys.size());
-        const auto* guestToHost = keys.data();
-        const auto* hostToGuest = keys.data() + 32;
-        std::memcpy(receiveKey.data(), role == Role::Host ? guestToHost : hostToGuest, receiveKey.size());
+        RoomKeyExchange::Key peerKey{};
+        std::memcpy(peerKey.data(), opening.data() + 17, peerKey.size());
+        const auto keys = exchange->Agree(kMagic, role, room, secret, peerKey);
+        if (!keys) return false;
+        exchange.reset();
+        receiveKey = role == Role::Host ? keys->guestToHost : keys->hostToGuest;
         const auto at = output.size();
         output.resize(at + kHeaderBytes);
-        crypto_secretstream_xchacha20poly1305_init_push(&sending, Bytes(output) + at, role == Role::Host ? hostToGuest : guestToHost);
-        sodium_memzero(shared.data(), shared.size());
-        sodium_memzero(keys.data(), keys.size());
-        sodium_memzero(privateKey.data(), privateKey.size());
+        crypto_secretstream_xchacha20poly1305_init_push(&sending, Bytes(output) + at, (role == Role::Host ? keys->hostToGuest : keys->guestToHost).data());
         return true;
     }
     bool Open(std::string_view frame, std::vector<std::string>& messages) {
@@ -161,13 +147,11 @@ struct SecureChannel::State {
 SecureChannel::SecureChannel(Role role, const RoomId& room, const RoomSecret& secret) : state_(std::make_unique<State>()) {
     Collab::Ready();
     state_->role = role; state_->room = room; state_->secret = secret;
-    randombytes_buf(state_->privateKey.data(), state_->privateKey.size());
-    crypto_scalarmult_base(state_->publicKey.data(), state_->privateKey.data());
     auto& out = state_->output;
     out.append(kMagic);
     out.push_back(static_cast<char>(role));
     out.append(reinterpret_cast<const char*>(room.data()), room.size());
-    out.append(reinterpret_cast<const char*>(state_->publicKey.data()), state_->publicKey.size());
+    out.append(reinterpret_cast<const char*>(state_->exchange->Public().data()), state_->exchange->Public().size());
 }
 SecureChannel::~SecureChannel() = default;
 

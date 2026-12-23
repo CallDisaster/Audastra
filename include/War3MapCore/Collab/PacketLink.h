@@ -41,6 +41,9 @@ public:
         double speed = 0;           // 估计的送达速度，字节每秒
     };
 
+    // 收到的包是给哪条连接的；不是这种包时为空。
+    [[nodiscard]] static std::optional<std::uint64_t> Target(std::string_view packet) noexcept;
+
     // rtt 是握手时量到的往返时间，不知道就写 0。
     explicit PacketLink(const PacketKeys& keys, Time now, Time rtt = 0);
     ~PacketLink();
@@ -67,6 +70,7 @@ public:
     [[nodiscard]] bool Closed() const noexcept;    // 对方说了再见
     [[nodiscard]] bool Broken() const noexcept;    // 对方发来了不合规则的内容，不能再用
     [[nodiscard]] Time Heard() const noexcept;     // 最近一次收到对方的包
+    [[nodiscard]] Time Unanswered(Time now) const noexcept; // 问了话以后等了多久还没有回音；没在等时为 0
     [[nodiscard]] Health GetHealth() const noexcept;
 
 private:

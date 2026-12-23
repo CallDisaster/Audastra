@@ -1,5 +1,7 @@
 #include "RoomRelay.h"
 
+#include "War3MapCore/Collab/PacketHub.h"
+
 #include <QNetworkProxy>
 #include <QTcpSocket>
 #include <QTimer>
@@ -48,11 +50,7 @@ std::optional<RelayAddress> ParseRelayAddress(const QString& text) {
     return address;
 }
 
-RelayKey RelayTag(const Collab::RoomId& room) {
-    std::string text = "audastra relay ";
-    text.append(reinterpret_cast<const char*>(room.data()), room.size());
-    return Collab::DigestOf(text);
-}
+RelayKey RelayTag(const Collab::RoomId& room) { return Collab::PacketHub::RelayTag(room); }
 
 QByteArray RelayHello(RelayKind kind, const RelayKey& key, const RelayKey& owner) {
     QByteArray hello("AUDR\x01", 5);
