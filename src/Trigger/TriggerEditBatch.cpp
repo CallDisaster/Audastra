@@ -4,6 +4,7 @@
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerTypes.h"
 #include "War3MapCore/Trigger/TriggerDataText.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 #include <string_view>
@@ -62,7 +63,7 @@ Result<std::string> Fingerprint(const TriggerDocument& document, StableId id) {
     }
     if (root == kInvalidNodeIndex)
         return Forward<std::string>(Fail("TRIGGER_EDIT_TARGET_STALE", "目标 ECA 已不存在。"));
-    constexpr std::size_t maxBytes = 64 * 1024 * 1024;
+    constexpr std::size_t maxBytes = kScriptTotalBytes;
     std::string payload;
     bool bounded = true;
     const auto add = [&](std::string_view value) {
@@ -221,7 +222,7 @@ Status ValidateTriggerEditBatch(const TriggerEditBatch& batch) {
         return Fail("TRIGGER_EDIT_BATCH_INVALID", "批次须绑定 WTG/WCT/Catalog SHA 且包含 1..256 个操作。");
     std::size_t textBytes = 0;
     const auto textBounded = [&](std::string_view text) {
-        if (text.size() > 1024 * 1024 || text.size() > 4 * 1024 * 1024 - textBytes || text.find('\0') != std::string::npos)
+        if (text.size() > kScriptBytes || text.size() > kScriptTotalBytes - textBytes || text.find('\0') != std::string::npos)
             return false;
         textBytes += text.size(); return true;
     };
@@ -276,8 +277,8 @@ Result<TriggerEditBatchReceipt> ApplyTriggerEditBatch(TriggerDocument& document,
     const UiCatalog& catalog, std::span<const std::byte> originalWtg, const TriggerEditBatch& batch) {
     const auto request = ValidateTriggerEditBatch(batch);
     if (!request.Succeeded()) return Forward<TriggerEditBatchReceipt>(request);
-    if (originalWtg.size() > 64 * 1024 * 1024 || document.ecaNodes.size() > 250000
-        || document.argumentNodes.size() > 250000 - document.ecaNodes.size())
+    if (originalWtg.size() > kScriptTotalBytes || document.ecaNodes.size() > kScriptTokens
+        || document.argumentNodes.size() > kScriptTokens - document.ecaNodes.size())
         return Forward<TriggerEditBatchReceipt>(Fail("TRIGGER_EDIT_GRAPH_BUDGET", "触发器批次来源超出字节或节点预算。"));
     const auto identity = [&](std::string_view role, std::string_view expected, std::string_view actual) {
         return expected == actual ? Status::Ok() : Fail("TRIGGER_EDIT_SOURCE_STALE",

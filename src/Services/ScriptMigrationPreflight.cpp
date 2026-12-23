@@ -4,6 +4,7 @@
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 #include <array>
@@ -20,7 +21,7 @@ constexpr std::string_view kMembers[]{
 constexpr ObjectData::ObjectType kObjectTypes[]{ObjectData::ObjectType::Unit, ObjectData::ObjectType::Ability,
     ObjectData::ObjectType::Item, ObjectData::ObjectType::Buff, ObjectData::ObjectType::Upgrade,
     ObjectData::ObjectType::Doodad, ObjectData::ObjectType::Destructable};
-constexpr std::size_t kTotalBytes = 64 * 1024 * 1024;
+constexpr std::size_t kTotalBytes = kScriptTotalBytes;
 
 bool Sha(std::string_view text) {
     return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char c) {
@@ -86,11 +87,11 @@ Result<ScriptMigrationReport> InspectScriptMigration(const MapArchiveSession& ar
                             return canonical(a) == canonical(b);
                         }); });
                 if (entry != archive.Members().end() && entry->data.size() > kTotalBytes - retained)
-                    return fail("MIGRATION_SOURCE_BUDGET", "固定成员总量超过 64 MiB，未生成报告。");
+                    return fail("MIGRATION_SOURCE_BUDGET", "固定成员总量超过 512 MiB，未生成报告。");
                 auto read = archive.ReadMember(name);
                 if (!read.Succeeded()) { CopyFindings(report, read.diagnostics); report.members.push_back(std::move(member)); continue; }
                 if (read.value->size() > kTotalBytes - retained)
-                    return fail("MIGRATION_SOURCE_BUDGET", "固定成员总量超过 64 MiB，未生成报告。");
+                    return fail("MIGRATION_SOURCE_BUDGET", "固定成员总量超过 512 MiB，未生成报告。");
                 retained += read.value->size(); member.byteCount = read.value->size();
                 auto hash = Sha256(*read.value);
                 if (!hash.Succeeded()) return {std::nullopt, std::move(hash.diagnostics)};

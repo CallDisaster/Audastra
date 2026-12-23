@@ -4,6 +4,7 @@
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Text/TextUtil.h"
+#include "War3MapCore/ScriptLimits.h"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -63,7 +64,6 @@ Result<Jass::ExactIdentifierResult> Rewrite(const Block& block, std::span<const 
     else if (block.text.encoding == TextEncoding::Gb18030) request.encoding = Text::SourceEncoding::Gbk;
     else return Q::Failure("Trigger.CodeIdentity", "TRIGGER_CODE_ENCODING_UNSUPPORTED", block.label + "：代码编码尚不支持严格词法改写。");
     request.sourceName = block.label; request.expectedInputSha256 = *Sha256(*bytes.value).value;
-    request.limits.maxInputBytes = 2 * 1024 * 1024; request.limits.maxOutputBytes = 4 * 1024 * 1024;
     auto result = Jass::RewriteExactIdentifiers(request, mappings, block.kind == Block::Kind::Argument);
     for (auto& diagnostic : result.diagnostics) diagnostic.message = Position(block, diagnostic.origin ? diagnostic.origin->offset : 0) + "；" + diagnostic.message;
     return result;
@@ -146,7 +146,7 @@ Result<PreparedTriggerCodeIdentityEdit> TriggerCodeIdentityEditing::Prepare(
     }
     std::size_t totalBytes = 0;
     for (auto& block : blocks) {
-        if (block.text.text.size() > 8 * 1024 * 1024 - totalBytes) return fail(Bad("BUDGET_EXCEEDED", "全部代码扫描超过8MiB预算。"));
+        if (block.text.text.size() > kScriptTotalBytes - totalBytes) return fail(Bad("BUDGET_EXCEEDED", "全部代码合计超过 512 MiB。"));
         totalBytes += block.text.text.size();
         auto inspected = Rewrite(block, {}); if (!inspected.Succeeded()) return {{}, inspected.diagnostics};
         block.facts = std::move(*inspected.value);

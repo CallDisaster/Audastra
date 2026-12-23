@@ -14,6 +14,7 @@
 #include "War3MapCore/Runtime/LuaModuleNames.h"
 #include "War3MapCore/Runtime/LuaObjectSnapshot.h"
 #include "War3MapCore/Lua/LuaModuleScan.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "RuntimePeInspection.h"
 #include "MapTestPluginRuntime.h"
 
@@ -34,9 +35,6 @@
 
 namespace War3Map::Script {
 namespace {
-constexpr std::size_t kScriptBudget = 16u * 1024u * 1024u;
-// 与保存检查共用记号上限：16 MiB 内的实际大图主脚本可超过两百万个记号。
-const std::size_t kTokenBudget = Jass::JassCheckOptions{}.maxTokens;
 constexpr std::size_t kPeBudget = 32u * 1024u * 1024u;
 // 版本核对读的符号：C++ 修饰名可以很长；导出名、按名字导入的函数各自有总数上限。
 constexpr unsigned kSymbolBytes = 4096;
@@ -54,8 +52,8 @@ std::string_view View(const std::vector<std::byte>& bytes) {
 
 // 仅识别实际已编译的 JASS 结构；函数名来自声明/调用树，不按 JAPI 前缀猜测。
 Result<ProgramFile> ParseScript(std::string_view text, std::string_view name) {
-    if (text.size() > kScriptBudget || text.empty())
-        return Failure<ProgramFile>("MAP_TEST_SCRIPT_BUDGET", std::string(name) + " 为空或超过 16 MiB 读取预算。");
+    if (text.size() > kScriptBytes || text.empty())
+        return Failure<ProgramFile>("MAP_TEST_SCRIPT_BUDGET", std::string(name) + " 为空或超过 128 MiB。");
     const auto bomBytes = text.starts_with("\xEF\xBB\xBF") ? 3u : 0u;
     text.remove_prefix(bomBytes);
     const auto malformed = [&](std::size_t offset, std::string detail) {
@@ -71,7 +69,7 @@ Result<ProgramFile> ParseScript(std::string_view text, std::string_view name) {
     // 这里检查的是保存后最终JASS，复用保存CheckJass的字节词法规则。
     // 历史自定义脚本的UTF-8/GBK注释、字符串和fourCC可混合；不猜整篇编码或改写字节。
     // 实际代码仍只接受共享lexer识别的记号，文本中的假调用不参与运行时分类。
-    auto bounded = LexJassBounded(text, LexOptions{false, true}, kTokenBudget);
+    auto bounded = LexJassBounded(text, LexOptions{false, true}, kScriptTokens);
     if (!bounded.Succeeded()) {
         auto result = Failure<ProgramFile>("MAP_TEST_SCRIPT_BUDGET", std::string(name) + " 的词法记号超过有界检查预算，读取已停止。");
         for (auto& diagnostic : bounded.diagnostics) {
@@ -404,7 +402,6 @@ Result<RuntimeRequirement> InspectMapRuntime(const Services::MapTestArtifact& ar
     constexpr auto knownFlags = Mpq::kFileImplode | Mpq::kFileCompress | Mpq::kFileEncrypted |
         Mpq::kFileFixKey | Mpq::kFilePatch | Mpq::kFileSingleUnit | Mpq::kFileSectorCrc | Mpq::kFileExists;
     std::vector<RuntimeMember> members(names.size());
-    std::size_t remaining = kScriptBudget;
     std::size_t luaRemaining = 32u * 1024u * 1024u;
     for (std::size_t i = 0; i < names.size(); ++i) {
         const auto blockIndex = queriedBlocks[i];
@@ -424,13 +421,12 @@ Result<RuntimeRequirement> InspectMapRuntime(const Services::MapTestArtifact& ar
                 std::string("明确来源为未支持的增量补丁或扇区 CRC 块：") + names[i]);
         // 自有 Lua 与实际宿主保持单模块4MiB、总32MiB，W3I和清单独立有界。
         const auto maximum = i == 10 ? std::size_t{8192} : i >= 5 ? (std::min)(luaRemaining, std::size_t{4u * 1024u * 1024u})
-            : artifact.useOwnedLuaRuntime && i == 4 ? std::size_t{1024u * 1024u} : remaining;
+            : artifact.useOwnedLuaRuntime && i == 4 ? std::size_t{1024u * 1024u} : kScriptBytes;
         auto read = map.value->ReadFileBounded(names[i], maximum);
         if (!read.Succeeded()) return Failure<RuntimeRequirement>("MAP_TEST_SCRIPT_BUDGET",
             "地图脚本、信息或清单成员损坏、不可读或超过对应运行时读取预算，测试已停止。");
         members[i].present = true; members[i].bytes = std::move(*read.value);
         if (i >= 5 && i < 10) luaRemaining -= members[i].bytes.size();
-        else if (i < 4 || (!artifact.useOwnedLuaRuntime && i == 4)) remaining -= members[i].bytes.size();
     }
     if (artifact.useOwnedLuaRuntime) {
         const auto sources = InspectOwnedLuaSources(members);
@@ -461,21 +457,16 @@ Result<RuntimeRequirement> InspectMapRuntime(const Services::MapTestArtifact& ar
     }
     auto game = Game::GameDataSource::MountStrict(artifact.gameRoot);
     if (!game.Succeeded()) return {std::nullopt, std::move(game.diagnostics)};
-    const auto read = [&](const char* file, std::size_t remaining) {
+    const auto read = [&](const char* file) {
         const std::string scripts = std::string("scripts\\") + file;
-        return game.value->ReadFileBounded(game.value->HasFile(scripts) ? scripts : file, remaining);
+        return game.value->ReadFileBounded(game.value->HasFile(scripts) ? scripts : file, kScriptBytes);
     };
-    if (remaining == 0)
-        return Failure<RuntimeRequirement>("MAP_TEST_SCRIPT_BUDGET", "地图脚本和所选游戏基础脚本合计超过 16 MiB 预算。");
-    auto common = read("common.j", remaining);
+    auto common = read("common.j");
     if (!common.Succeeded())
-        return Failure<RuntimeRequirement>("MAP_TEST_GAME_SCRIPTS", "所选游戏无法在剩余读取预算内完整读取 common.j，不能确定原生接口。");
-    remaining -= common.value->size();
-    if (remaining == 0)
-        return Failure<RuntimeRequirement>("MAP_TEST_SCRIPT_BUDGET", "地图脚本和所选游戏基础脚本合计超过 16 MiB 预算。");
-    auto blizzard = read("blizzard.j", remaining);
+        return Failure<RuntimeRequirement>("MAP_TEST_GAME_SCRIPTS", "无法完整读取所选游戏的 common.j，不能确定原生接口。");
+    auto blizzard = read("blizzard.j");
     if (!blizzard.Succeeded())
-        return Failure<RuntimeRequirement>("MAP_TEST_GAME_SCRIPTS", "所选游戏无法在剩余读取预算内完整读取 blizzard.j，不能确定原生接口。");
+        return Failure<RuntimeRequirement>("MAP_TEST_GAME_SCRIPTS", "无法完整读取所选游戏的 blizzard.j，不能确定原生接口。");
     if (progress) progress("check-script");
     auto commonFile = ParseScript(View(*common.value), "game/common.j");
     auto blizzardFile = ParseScript(View(*blizzard.value), "game/blizzard.j");

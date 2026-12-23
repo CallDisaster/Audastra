@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Jass/JassSymbols.h"
 #include "War3MapCore/Jass/JassChecker.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "JassCheckBudget.h"
 
 #include <atomic>
@@ -16,9 +17,9 @@ class SymbolCollectionBudget {
 public:
     SymbolCollectionBudget(std::span<const JassSource> sources, std::size_t definitions,
         std::size_t references, std::size_t bytes)
-        : sources_(sources), maxDefinitions_((std::min)(definitions, std::size_t{65536})),
-          maxReferences_((std::min)(references, std::size_t{524288})),
-          maxBytes_((std::min)(bytes, std::size_t{32 * 1024 * 1024})) {}
+        : sources_(sources), maxDefinitions_((std::min)(definitions, kScriptNames)),
+          maxReferences_((std::min)(references, kScriptTokens)),
+          maxBytes_((std::min)(bytes, kScriptTotalBytes)) {}
     [[nodiscard]] bool ClaimDefinition(std::size_t bytes) {
         if (definitions_.fetch_add(1) >= maxDefinitions_) { partial_ = true; return false; }
         return ClaimBytes(bytes);

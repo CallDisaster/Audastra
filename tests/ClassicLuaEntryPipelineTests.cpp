@@ -2,6 +2,7 @@
 #include "War3MapCore/Script/ClassicLuaCompatibility.h"
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <Windows.h>
 #include <algorithm>
@@ -122,7 +123,7 @@ void Capture(const std::filesystem::path& root) {
     request.removals = {};
     auto duplicate = edits; duplicate.push_back({"common.j", Bytes("// conflicting common\n")}); request.replacements = duplicate;
     Require(HasCode(CaptureScriptBaseInputs(request), "SCRIPT_BASE_EDIT_CONFLICT"), "canonical replacement collisions reject");
-    const std::vector<MemberReplacement> oversized{{"common.j", std::vector<std::byte>(16 * 1024 * 1024 + 1)}};
+    const std::vector<MemberReplacement> oversized{{"common.j", std::vector<std::byte>(kScriptBytes + 1)}};
     request.replacements = oversized;
     Require(HasCode(CaptureScriptBaseInputs(request), "SCRIPT_BASE_LIMIT"), "base bytes are bounded before freezing");
 }

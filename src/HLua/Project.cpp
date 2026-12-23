@@ -1,4 +1,5 @@
 #include "War3MapCore/HLua/Project.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "War3MapCore/Jass/ByteLexical.h"
 #include "War3MapCore/Lua/LuaModuleScan.h"
 #include "War3MapCore/Runtime/LuaModuleNames.h"
@@ -41,8 +42,8 @@ Result<ProjectSnapshot> HLuaProjectScanner::Capture(const std::filesystem::path&
 Result<std::string> InsertLuaEntry(std::string_view source, std::string_view module) {
     if (Audastra::Runtime32::LuaModuleMember(module).empty() || module.find_first_of("\\\"") != module.npos)
         return Result<std::string>::Failure("HLua", "HLUA_ENTRY_INVALID", "入口模块名无效。");
-    if (source.size() > 64u * 1024u * 1024u)
-        return Result<std::string>::Failure("HLua", "HLUA_SCRIPT_BUDGET", "地图脚本超过64 MiB。");
+    if (source.size() > kScriptBytes)
+        return Result<std::string>::Failure("HLua", "HLUA_SCRIPT_BUDGET", "地图脚本超过 128 MiB。");
     struct Token { std::size_t begin, end; };
     std::vector<Token> tokens;
     for (std::size_t at = 0; at < source.size();) {
@@ -59,7 +60,7 @@ Result<std::string> InsertLuaEntry(std::string_view source, std::string_view mod
         const auto name = [](unsigned char v) { return (v >= 'A' && v <= 'Z') || (v >= 'a' && v <= 'z') || (v >= '0' && v <= '9') || v == '_'; };
         if (name(c)) while (at < source.size() && name(source[at])) ++at;
         tokens.push_back({start, at});
-        if (tokens.size() > 16u * 1024u * 1024u)
+        if (tokens.size() > kScriptTokens)
             return Result<std::string>::Failure("HLua", "HLUA_SCRIPT_BUDGET", "地图脚本词法记号超过预算。");
     }
     const auto text = [&](std::size_t at) { return source.substr(tokens[at].begin, tokens[at].end - tokens[at].begin); };

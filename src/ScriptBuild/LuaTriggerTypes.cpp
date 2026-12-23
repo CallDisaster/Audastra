@@ -1,4 +1,5 @@
 #include "LuaTriggerEmitter.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "ScriptNames.h"
 
 #include <algorithm>
@@ -116,12 +117,12 @@ std::string Emitter::Default(const std::string& type) const {
     return "nil";
 }
 std::string Emitter::CheckExpressionSize(std::string text) const {
-    if (text.size() > 256 * 1024) Fail("LUA_EXPRESSION_BUDGET", "单个表达式超过 256 KiB 预算。");
+    if (text.size() > kScriptBytes) Fail("LUA_EXPRESSION_BUDGET", "单个表达式超过 128 MiB。");
     return text;
 }
 
 Expression Emitter::Literal(std::string value, const std::string& expectedSlot, bool preset) {
-    if (value.size() > 65536) Fail("LUA_LITERAL_BUDGET", "字面量超过 64 KiB 预算。");
+    if (value.size() > kScriptBytes) Fail("LUA_LITERAL_BUDGET", "字面量超过 128 MiB。");
     const auto expected = Base(expectedSlot);
     const auto role = types_.LiteralKind(expectedSlot);
     if (preset) {

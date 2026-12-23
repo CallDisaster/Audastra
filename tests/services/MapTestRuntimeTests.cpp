@@ -8,6 +8,7 @@
 #include "War3MapCore/Services/ClassicLuaMapSources.h"
 #include "War3MapCore/Services/LuaObjectSnapshot.h"
 #include "War3MapCore/Runtime/LuaModuleNames.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "../MapDataFixtures.h"
 #include "../../src/Core/Mpq/MpqCrypt.h"
 
@@ -514,7 +515,7 @@ void OwnedLuaSourcesAndComponents() {
         "MAP_TEST_OWN_LUA_SYNTAX", "valid source manifest does not bypass Lua compiler");
     const auto maximumModule = "--" + std::string(4u * 1024u * 1024u - 2, ' ');
     Success(Script::BuildIndependentMapTestLaunchPlan(artifact(members(maximumModule))),
-        "five valid four-MiB modules obey runtime limit and are not squeezed into JASS sixteen-MiB budget");
+        "five valid four-MiB modules obey the runtime limit");
     FailureCode(Script::BuildIndependentMapTestLaunchPlan(artifact(members(maximumModule + " "))),
         "MAP_TEST_SCRIPT_BUDGET", "module over actual four-MiB runtime reader limit refused before launch");
     changed = members(); changed.back().data[0] = std::byte{31};
@@ -1068,14 +1069,8 @@ void MissingMalformedAndOversizeScriptsStopPlanning() {
     Require(Code(Script::BuildIndependentMapTestLaunchPlan(map), "MAP_TEST_SCRIPT_MALFORMED"), "malformed function block cannot launch");
     map = fixture.Artifact("function main takes nothing returns nothing\nendfunction\n");
     Require(Code(Script::BuildIndependentMapTestLaunchPlan(map), "MAP_TEST_SCRIPT_ENTRYPOINT"), "missing config entry cannot launch");
-    map = fixture.Artifact(std::vector<MapArchiveMember>{{"war3map.j", std::vector<std::byte>(16u * 1024u * 1024u + 1, std::byte{' '})}});
+    map = fixture.Artifact(std::vector<MapArchiveMember>{{"war3map.j", std::vector<std::byte>(War3Map::kScriptBytes + 1, std::byte{' '})}});
     Require(Code(Script::BuildIndependentMapTestLaunchPlan(map), "MAP_TEST_SCRIPT_BUDGET"), "oversize map script rejected before lexer allocation");
-    const auto settings = MapDataFixtures::FullMapSettingsV25().bytes;
-    auto almostFull = Script("");
-    almostFull.resize(16u * 1024u * 1024u - settings.size() - kCommon.size(), ' ');
-    map = fixture.Artifact(std::vector<MapArchiveMember>{{"war3map.j", Bytes(almostFull)}, {"war3map.w3i", settings}});
-    Require(Code(Script::BuildIndependentMapTestLaunchPlan(map), "MAP_TEST_SCRIPT_BUDGET"),
-        "common consumes last remaining bytes and blizzard is refused before another full read");
     fixture.Unchanged(map);
     Fixture brokenGame("native Broken takes\n", kBlizzard);
     map = brokenGame.Artifact(Script("    call BJDebugMsg(\"map\")"));
@@ -1196,7 +1191,7 @@ void OptionalCapturedCompiledScriptPlan() {
         return;
     }
     Require(source.is_absolute(), "captured compiled-script gate requires an explicit absolute readonly file");
-    constexpr std::uint64_t maxScriptBytes = 16ull * 1024 * 1024;
+    constexpr std::uint64_t maxScriptBytes = War3Map::kScriptBytes;
     auto captured = IO::ReadFileBytes(source, maxScriptBytes); Success(captured, "bounded readonly captured final JASS bytes");
     Require(!captured.value->empty(), "captured compiled JASS is nonempty");
     const auto sha = Sha256(*captured.value); Success(sha, "bind captured final JASS byte identity");

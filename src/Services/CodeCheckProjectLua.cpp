@@ -1,6 +1,7 @@
 #include "CodeCheckProjectLua.h"
 #include "War3MapCore/Runtime/RuntimeLuaApiInventory.h"
 #include "War3MapCore/Services/MapTestService.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 
@@ -73,7 +74,7 @@ CodeCheckResult CheckProjectLuaSource(const std::shared_ptr<const CodeCheckProje
     std::stop_callback configured(request.lua.cancel, [&] { combined.request_stop(); });
     request.lua.cancel = combined.get_token();
     request.lua.deadline = (std::min)(request.lua.deadline, std::chrono::steady_clock::now()
-        + std::clamp(request.lua.maxDuration, std::chrono::milliseconds::zero(), std::chrono::milliseconds(30000)));
+        + std::clamp(request.lua.maxDuration, std::chrono::milliseconds::zero(), kScriptCheckTime));
     try {
         Detail::CaptureLuaCheckContext(snapshot, {}, request, combined.get_token());
     } catch (...) {

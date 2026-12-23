@@ -3,6 +3,7 @@
 #include "War3MapCore/Script/ScriptPipeline.h"
 #include "War3MapCore/Script/SlkDataset.h"
 #include "War3MapCore/Script/SlkMapSourceSnapshot.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <chrono>
 #include <filesystem>
@@ -34,9 +35,9 @@ struct LuaTemplateSlkSources {
 
 struct LuaTemplateLimits {
     std::uint64_t instructions = 4'000'000'000ull;
-    std::size_t memoryBytes = 1024ull * 1024 * 1024;
-    std::chrono::milliseconds timeout{180000};
-    std::size_t outputBytes = 64ull * 1024 * 1024;
+    std::size_t memoryBytes = 8 * kScriptTotalBytes;
+    std::chrono::milliseconds timeout = kScriptCheckTime;
+    std::size_t outputBytes = kScriptBytes;
 };
 
 struct LuaTemplateRequest {

@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Text/SourceEncoding.h"
 #include "War3MapCore/Jass/Preprocessor.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -16,11 +17,11 @@ namespace War3Map::Jass {
 inline constexpr std::string_view kUdgIdentifierRule = "forge-udg-codepoints-v1";
 
 struct IdentifierRewriteLimits {
-    std::size_t maxInputBytes = 16 * 1024 * 1024;
-    std::size_t maxOutputBytes = 32 * 1024 * 1024;
-    std::size_t maxTokens = 1024 * 1024;
-    std::size_t maxMappings = 16384;
-    std::size_t maxReferences = 262144;
+    std::size_t maxInputBytes = kScriptBytes;
+    std::size_t maxOutputBytes = kScriptTotalBytes;
+    std::size_t maxTokens = kScriptTokens;
+    std::size_t maxMappings = kScriptNames;
+    std::size_t maxReferences = kScriptTokens;
     std::size_t maxSyntaxDepth = 128;
 };
 

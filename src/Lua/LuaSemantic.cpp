@@ -1,4 +1,5 @@
 #include "War3MapCore/Lua/LuaSemantic.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "LuaCompileInspection.h"
 
 extern "C" {
@@ -38,7 +39,7 @@ const std::set<std::string, std::less<>>& StandardGlobals() {
     return values;
 }
 bool ValidContext(const SemanticContext& context) {
-    constexpr std::size_t limit = 16 * 1024 * 1024;
+    constexpr std::size_t limit = kScriptBytes;
     std::size_t bytes = 0;
     const auto text = [&](std::string_view value) {
         if (value.empty() || value.size() > 1024 || value.find('\0') != std::string_view::npos
@@ -47,7 +48,7 @@ bool ValidContext(const SemanticContext& context) {
     };
     if (context.runtime.binding.size() > 128 || context.runtime.reason.size() > 4096
         || context.runtime.presentModules.size() > 256 || context.runtime.commonArguments.size() > 8192
-        || context.mapGlobals.size() > 262144) return false;
+        || context.mapGlobals.size() > kScriptNames) return false;
     for (const auto& module : context.runtime.presentModules) if (!text(module)) return false;
     for (const auto& [name, count] : context.runtime.commonArguments) if (!text(name) || count > 255) return false;
     for (const auto& name : context.mapGlobals) if (!text(name)) return false;
@@ -89,8 +90,8 @@ struct Analyzer {
     void Collect(const Proto& proto, bool inheritedEnvironment, unsigned depth = 0) {
         Poll();
         if (++prototypes > 65536 || depth > 200 || proto.sizecode < 0
-            || static_cast<std::size_t>(proto.sizecode) > (std::min)(context.maxInstructions, std::size_t{2 * 1024 * 1024})
-                - (std::min)(instructions, (std::min)(context.maxInstructions, std::size_t{2 * 1024 * 1024})))
+            || static_cast<std::size_t>(proto.sizecode) > (std::min)(context.maxInstructions, kScriptTokens)
+                - (std::min)(instructions, (std::min)(context.maxInstructions, kScriptTokens)))
             throw AnalysisStopped{};
         instructions += static_cast<std::size_t>(proto.sizecode);
         bool validEnvironment = inheritedEnvironment;

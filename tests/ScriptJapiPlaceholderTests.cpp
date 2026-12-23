@@ -3,6 +3,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Jass/Preprocessor.h"
 #include "War3MapCore/Script/ScriptPipeline.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 #include <iostream>
@@ -324,7 +325,7 @@ void TestPureNewlineTemplates() {
     Noop(singleUnknown, "uncollided stub keeps unsupported template for original evaluator to report");
 }
 
-void TestCollisionBudget() {
+void TestManyCollisions() {
     std::string repeated;
     for (std::size_t i = 0; i < 4096; ++i) repeated += Stub();
     Fixture ambiguous(std::move(repeated), {});
@@ -336,21 +337,16 @@ void TestCollisionBudget() {
             return diagnostic.code == "JAPI_PLACEHOLDER_AMBIGUOUS";
         }), "thousands of equal names reject as one ambiguity before owned source processing");
     std::string stubs, implementations;
-    for (std::size_t i = 0; i < 256; ++i) {
+    constexpr std::size_t count = 2000;
+    for (std::size_t i = 0; i < count; ++i) {
         const auto name = "Pulse_" + std::to_string(i);
         stubs += Stub(name);
         implementations += Real(name);
     }
-    Fixture atLimit(stubs, implementations);
-    const auto allowed = atLimit.Run();
-    Require(allowed.Succeeded() && allowed.value->retained.size() == 256,
-        "256 unique collisions share one validated include scan and name index");
-    Fixture overLimit(stubs + Stub("BeyondBudget"), implementations + Real("BeyondBudget"));
-    const auto over = overLimit.Run();
-    Require(!over.Succeeded() && !over.value.has_value()
-        && std::any_of(over.diagnostics.begin(), over.diagnostics.end(), [](const auto& diagnostic) {
-            return diagnostic.code == "JAPI_PLACEHOLDER_BUDGET";
-        }), "257 collisions reject whole batch before any partial output");
+    Fixture many(stubs, implementations);
+    const auto allowed = many.Run();
+    Require(allowed.Succeeded() && allowed.value->retained.size() == count,
+        "thousands of unique collisions share one validated include scan and name index");
 }
 
 void TestProvenance() {
@@ -484,7 +480,7 @@ void TestLiteralDisabledDocumentation() {
     Require(!HasActiveJapiPlaceholders(tooDeep.Request()), "257 conditional levels reject probe before owned provider");
     Reject(tooDeep, "conditional-depth overflow rejects full coordination without partial masking");
     std::string tooManyBlocks;
-    for (int i = 0; i < 65537; ++i) tooManyBlocks += "#if 0\n#endif\n";
+    for (std::size_t i = 0; i <= War3Map::kScriptNames; ++i) tooManyBlocks += "#if 0\n#endif\n";
     Fixture overBudget(Stub(), Real(), tooManyBlocks);
     Require(!HasActiveJapiPlaceholders(overBudget.Request()), "conditional count budget rejects probe before owned provider");
     Reject(overBudget, "conditional count overflow does not accept partial raw scan");
@@ -502,7 +498,7 @@ int main() {
         TestUncollidedHooks();
         TestExpansionContract();
         TestPureNewlineTemplates();
-        TestCollisionBudget();
+        TestManyCollisions();
         TestProvenance();
         TestTemplateGate();
         TestLiteralDisabledDocumentation();

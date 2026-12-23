@@ -1,5 +1,6 @@
 #include "War3MapCore/Script/LuaTestReload.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "LuaTriggerEmitter.h"
 #include "LuaCustomReloadAnalysis.h"
 #include "LuaDeclarationScan.h"
@@ -18,8 +19,8 @@ Diagnostic Error(std::string code, std::string message) {
     return {DiagnosticSeverity::Error, "Script.LuaReload", std::move(code), std::move(message), {}};
 }
 bool Identity(const LuaTriggerUnit& unit) {
-    if (!unit.Succeeded() || !unit.testHotReload || unit.text.size() > 8 * 1024 * 1024
-        || unit.testTriggers.size() != unit.symbols.size() || unit.testGlobals.size() > 8192) return false;
+    if (!unit.Succeeded() || !unit.testHotReload || unit.text.size() > kScriptBytes
+        || unit.testTriggers.size() != unit.symbols.size() || unit.testGlobals.size() > kScriptNames) return false;
     const auto hash = Sha256Text(unit.text);
     return hash.Succeeded() && hash.value && *hash.value == unit.scriptSha256;
 }
@@ -47,10 +48,10 @@ Result<bool> CapturesChangedGuiFunction(const LuaTriggerUnit& baseline,
     try {
         auto syntax = requested;
         syntax.deadline = (std::min)(syntax.deadline, std::chrono::steady_clock::now()
-            + (std::clamp)(syntax.maxDuration, std::chrono::milliseconds::zero(), std::chrono::milliseconds{30000}));
+            + (std::clamp)(syntax.maxDuration, std::chrono::milliseconds::zero(), kScriptCheckTime));
         std::size_t bytes = 0;
         const auto captures = [&](std::string_view text) {
-            if (text.size() > 8 * 1024 * 1024 - bytes) throw std::length_error("author reference scan budget");
+            if (text.size() > kScriptBytes - bytes) throw std::length_error("author reference scan budget");
             bytes += text.size();
             const auto tokens = lua::ScanDeclarationTokens(text, syntax);
             for (std::size_t i = 0; i < tokens.size(); ++i) {
@@ -71,7 +72,7 @@ Result<bool> CapturesChangedGuiFunction(const LuaTriggerUnit& baseline,
         return Result<bool>::Success(false);
     } catch (const Diagnostic& diagnostic) { return {std::nullopt, {diagnostic}}; }
     catch (const std::length_error&) {
-        return Result<bool>::Failure("Script.LuaReload", "LUA_RELOAD_AUTHOR_REFERENCE_BUDGET", "作者代码引用扫描超过 8 MiB 预算。");
+        return Result<bool>::Failure("Script.LuaReload", "LUA_RELOAD_AUTHOR_REFERENCE_BUDGET", "作者代码引用扫描超过 128 MiB。");
     }
 }
 }

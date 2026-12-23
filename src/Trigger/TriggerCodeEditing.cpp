@@ -404,11 +404,11 @@ std::string Normalize(std::string_view text) {
     return result;
 }
 Result<RawText> Edited(const RawText& before, std::string_view input, std::size_t maximum) {
-    // 未改的大块只做展示基线比较，不把 2 MiB 编辑预算误用到只读脚本。
+    // 未改的大块只做展示基线比较，不把编辑上限用到只读脚本。
     if (input == Normalize(before.text)) return Result<RawText>::Success(before);
     maximum = std::min(maximum, TriggerCodeEditor::kDefaultMaxEditedBytes);
     if (input.size() > maximum || input.size() > TriggerCodeEditor::kDefaultMaxEditedBytes)
-        return Result<RawText>::Failure("Trigger.Code", "CODE_EDIT_BUDGET", "编辑代码块超过 2 MiB 字节预算。");
+        return Result<RawText>::Failure("Trigger.Code", "CODE_EDIT_BUDGET", "编辑代码块超过 128 MiB。");
     if (input.find('\0') != std::string_view::npos)
         return Result<RawText>::Failure("Trigger.Code", "CODE_EDIT_NUL", "代码不能包含 NUL。");
     RawText utf8{std::string(input), TextEncoding::Utf8, {}};

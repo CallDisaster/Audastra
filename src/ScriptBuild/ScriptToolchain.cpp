@@ -13,6 +13,7 @@
 #include "War3MapCore/Script/MapRuntimeBoot.h"
 #include "War3MapCore/Script/ScriptFrameworkInputs.h"
 #include "War3MapCore/VerifiedFile.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "../Jass/JassLexer.h"
 #include "../Jass/JassCheckBudget.h"
 
@@ -100,7 +101,7 @@ bool VerifyStagedBases(PipelineResult& result, const ToolchainOptions& options) 
     bool valid = true;
     for (const bool common : {true, false}) {
         const auto& base = common ? options.baseInputs->common : options.baseInputs->blizzard;
-        auto read = ReadVerifiedFile(BasePath(options, common), base.sha256, 16ull * 1024 * 1024);
+        auto read = ReadVerifiedFile(BasePath(options, common), base.sha256, kScriptBytes);
         valid = valid && read.Succeeded();
         for (auto& diagnostic : read.diagnostics) result.diagnostics.push_back(std::move(diagnostic));
     }
@@ -244,12 +245,12 @@ bool RunPreprocessor(PipelineResult& result, const ToolchainOptions& options, st
             if (const auto found = includeCache.find(path); found != includeCache.end()) {
                 return Result<Jass::PreprocessIncludeContent>::Success(found->second);
             }
-            if (includeCache.size() >= 8192) {
+            if (includeCache.size() >= 65536) {
                 return Result<Jass::PreprocessIncludeContent>::Failure("Script.JapiPlaceholder",
-                    "SCRIPT_JAPI_INCLUDE_BUDGET", "占位协调的包含候选数超过8192，未使用部分来源。");
+                    "SCRIPT_JAPI_INCLUDE_BUDGET", "占位协调的包含候选数超过 65536，未使用部分来源。");
             }
             auto snapshot = Detail::CaptureSourceBinding(path, ScriptToolchainBindingKind::RegularFile, false,
-                16u * 1024u * 1024u);
+                kScriptBytes);
             if (!snapshot.Succeeded()) {
                 Result<Jass::PreprocessIncludeContent> failure;
                 failure.diagnostics = std::move(snapshot.diagnostics);
@@ -258,9 +259,9 @@ bool RunPreprocessor(PipelineResult& result, const ToolchainOptions& options, st
             Jass::PreprocessIncludeContent content;
             content.exists = snapshot.value->binding.kind == ScriptToolchainBindingKind::RegularFile;
             if (content.exists) {
-                if (snapshot.value->bytes.size() > 64u * 1024u * 1024u - capturedBytes) {
+                if (snapshot.value->bytes.size() > kScriptTotalBytes - capturedBytes) {
                     return Result<Jass::PreprocessIncludeContent>::Failure("Script.JapiPlaceholder",
-                        "SCRIPT_JAPI_INCLUDE_BUDGET", "占位协调的包含快照超过64MiB，未使用部分来源。");
+                        "SCRIPT_JAPI_INCLUDE_BUDGET", "占位协调的包含快照超过 512 MiB，未使用部分来源。");
                 }
                 capturedBytes += snapshot.value->bytes.size();
                 const auto& bytes = snapshot.value->bytes;
@@ -464,7 +465,7 @@ bool RunBuiltinCheck(PipelineResult& result, const ToolchainOptions& options, co
     auto& stage = BeginStage(result, options, "check", {});
     const auto started = Clock::now();
     Jass::JassCheckOptions check;
-    check.deadline = started + std::chrono::seconds(30);
+    check.deadline = started + kScriptCheckTime;
     check.returnBug = AllowReturnBug(options);
     Jass::SourceLexicalView finalView;
     if (options.frameworkInputs && result.frameworkIdentifierReport &&
@@ -970,7 +971,7 @@ std::vector<std::filesystem::path> IncludedFiles(const std::filesystem::path& fi
     if (Jass::IsAiScriptTextSource(file)) return result;
     std::error_code error;
     const auto size = std::filesystem::file_size(file, error);
-    if (error || size > 8 * 1024 * 1024) return result;
+    if (error || size > kScriptBytes) return result;
     std::ifstream stream(file, std::ios::binary);
     for (std::string line; std::getline(stream, line);) {
         auto at = line.find_first_not_of(" \t");

@@ -1,6 +1,7 @@
 #include "PpLexer.h"
 #include "JassLexer.h"
 #include "War3MapCore/Jass/ByteLexical.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "JassCheckBudget.h"
 
 #include <array>
@@ -244,7 +245,7 @@ private:
 Result<PpSplicedSource> SplicePpLines(std::string_view text, std::size_t maxStorageBytes,
     std::optional<Text::SourceEncoding> encoding, CheckBudget* budget) {
     if (budget) budget->Poll();
-    constexpr std::size_t hard=64u*1024u*1024u;
+    constexpr std::size_t hard=kScriptTotalBytes;
     const auto failure=[](std::size_t at) {
         auto result=Result<PpSplicedSource>::Failure("Jass.Preprocess", "PP_SOURCE_STORAGE_LIMIT",
             "行续接逻辑原文或稀疏位置表超过有界存储预算。");

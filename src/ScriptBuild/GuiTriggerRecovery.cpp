@@ -218,7 +218,7 @@ public:
 
     std::optional<Trigger::GuiTriggerFragment> Parse(std::string_view text) {
         if (text.size() > Trigger::TriggerCodeEditor::kDefaultMaxEditedBytes)
-            return Fail(1, "单个触发器超过 2 MiB 解析预算，请先拆分代码。");
+            return Fail(1, "单个触发器的代码超过 128 MiB，请先拆分。");
         std::vector<Line> lines; std::size_t bad = 0;
         if (!Lex(text, lines, bad)) return Fail(bad, "无法切分这一行（字符串或字符未闭合）。");
         // 函数划分：函数之外只允许注释。

@@ -1,6 +1,7 @@
 #include "ScriptJapiPlaceholder.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "../Jass/JassLexer.h"
 #include "../Jass/JassParser.h"
 #include "../Jass/PpLexer.h"
@@ -14,13 +15,13 @@
 namespace War3Map::Script::Detail {
 namespace {
 using namespace Jass::detail;
-constexpr std::size_t kMaxText = 16u * 1024u * 1024u;
-constexpr std::size_t kMaxFunctions = 65536;
-constexpr std::size_t kMaxIncludes = 4096;
-constexpr std::size_t kMaxCollisions = 256;
-constexpr std::size_t kMaxOwnedScanBytes = 64u * 1024u * 1024u;
+constexpr std::size_t kMaxText = kScriptBytes;
+constexpr std::size_t kMaxFunctions = kScriptNames;
+constexpr std::size_t kMaxIncludes = 65536;
+constexpr std::size_t kMaxCollisions = kScriptNames;
+constexpr std::size_t kMaxOwnedScanBytes = kScriptTotalBytes;
 constexpr std::size_t kMaxConditionalDepth = 256;
-constexpr std::size_t kMaxConditionalBlocks = 65536;
+constexpr std::size_t kMaxConditionalBlocks = kScriptNames;
 using Outcome = Result<JapiPlaceholderResult>;
 
 struct Range { std::size_t begin = 0, end = 0; };
@@ -189,7 +190,7 @@ void MaskRawDirectives(std::string_view source, std::string& view, Scan& scan) {
 // 模板与 C 指令保留字节跨度；模板结果由第二阶段重新核对，不能把 mask 当实际求值。
 Scan ScanDefinitions(std::string_view source, bool raw) {
     Scan scan;
-    if (source.size() > kMaxText) { scan.error = "文本超过16MiB预算"; return scan; }
+    if (source.size() > kMaxText) { scan.error = "文本超过 128 MiB"; return scan; }
     std::string view(source);
     // 与现有 EvaluateTemplates 相同的边界；包括出现在注释/字符串中的标记。
     for (std::size_t at = 0; at < view.size();) {
@@ -483,7 +484,7 @@ Result<JapiPlaceholderResult> ReconcileJapiPlaceholders(const JapiPlaceholderReq
     JapiPlaceholderResult output{std::string(request.preprocessed), {}};
     if (request.generated.find("JapiPlaceHolder") == std::string_view::npos) return Outcome::Success(std::move(output));
     if (request.generated.size() > kMaxText || request.preprocessorInput.size() > kMaxText || request.preprocessed.size() > kMaxText)
-        return Fail("JAPI_PLACEHOLDER_BUDGET", "占位协调文本超过16MiB预算。");
+        return Fail("JAPI_PLACEHOLDER_BUDGET", "占位协调文本超过 128 MiB。");
     const auto generated = ScanDefinitions(request.generated, true);
     const auto generatedIndex = Index(request.generated, generated);
     if (generatedIndex.markersByText.empty()) return Outcome::Success(std::move(output));
@@ -507,7 +508,7 @@ Result<JapiPlaceholderResult> ReconcileJapiPlaceholders(const JapiPlaceholderReq
             if (Named(inputIndex, name).size() != 1 || Named(generatedIndex, name).size() != 1 || definitions.size() != 2
                 || HasNative(inputIndex, name) || HasNative(generatedIndex, name) || HasNative(ppIndex, name))
                 return Fail("JAPI_PLACEHOLDER_AMBIGUOUS", "占位碰撞不是唯一的一对，或存在native冲突：" + name);
-            if (active.size() == kMaxCollisions) return Fail("JAPI_PLACEHOLDER_BUDGET", "占位碰撞名称超过256项预算。");
+            if (active.size() == kMaxCollisions) return Fail("JAPI_PLACEHOLDER_BUDGET", "占位碰撞的名称太多。");
             if (!active.emplace(name, *mapped).second)
                 return Fail("JAPI_PLACEHOLDER_AMBIGUOUS", "同名活跃占位输出不唯一：" + name);
         }
@@ -552,7 +553,7 @@ Result<JapiPlaceholderResult> ReconcileJapiPlaceholders(const JapiPlaceholderReq
         auto cached = ownedScans.find(files[origin->file]);
         if (cached == ownedScans.end()) {
             if (include.text.size() > kMaxOwnedScanBytes - ownedScanBytes)
-                return Fail("JAPI_PLACEHOLDER_BUDGET", "实际实现来源累计扫描超过64MiB预算。");
+                return Fail("JAPI_PLACEHOLDER_BUDGET", "实际实现来源累计扫描超过 512 MiB。");
             ownedScanBytes += include.text.size();
             const auto hash = Sha256Text(include.text);
             if (!hash.Succeeded() || *hash.value != include.sha256) return Fail("JAPI_PLACEHOLDER_SOURCE_CHANGED", "包含快照SHA不匹配：" + candidate->name);

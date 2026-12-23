@@ -4,6 +4,7 @@
 #include "War3MapCore/Script/ScriptFrameworkInputs.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Text/TextUtil.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "../Jass/PpLexer.h"
 #include "../Jass/JassCheckBudget.h"
 
@@ -20,10 +21,9 @@ namespace War3Map::Script {
 namespace {
 using Kind = ScriptToolchainBindingKind;
 using ContentResult = Result<Jass::PreprocessIncludeContent>;
-constexpr std::uint64_t kFileBytes = 4ull * 1024 * 1024;
-constexpr std::uint64_t kTotalBytes = 32ull * 1024 * 1024;
-constexpr std::size_t kCandidates = 4096, kFiles = 512;
-constexpr std::size_t kMainBytes = 8 * 1024 * 1024, kOutputBytes = 16 * 1024 * 1024;
+constexpr std::uint64_t kFileBytes = kScriptBytes, kTotalBytes = kScriptTotalBytes;
+constexpr std::size_t kCandidates = 65536, kFiles = 16384, kVisits = 1024 * 1024;
+constexpr std::size_t kMainBytes = kScriptBytes, kOutputBytes = kScriptBytes;
 struct PreparedMain {
     std::string text;
     MainTransformReport report;
@@ -90,7 +90,7 @@ Result<PreparedMain> PrepareMain(const ScriptPreprocessSourceRequest& request) {
     if (request.mainPolicy != ScriptPreprocessMainPolicy::None && request.mainPolicy != ScriptPreprocessMainPolicy::LegacyGlobalBytesSubset) {
         return fail("SCRIPT_MAIN_POLICY_INVALID", "未知主文件前置策略。");
     }
-    if (request.mainText.size() > kMainBytes) return fail("SCRIPT_MAIN_TRANSFORM_BUDGET", "原主文超过8MiB。");
+    if (request.mainText.size() > kMainBytes) return fail("SCRIPT_MAIN_TRANSFORM_BUDGET", "原主文超过 128 MiB。");
     auto hash = Sha256Text(request.mainText);
     if (!hash.Succeeded()) return {{}, std::move(hash.diagnostics)};
     PreparedMain prepared;
@@ -184,10 +184,10 @@ Result<PreparedMain> PrepareMain(const ScriptPreprocessSourceRequest& request) {
         std::size_t from = 0, found = 0;
         while ((found = matcher.Find(prepared.text, from)) != std::string::npos) {
             if (hits >= 65536) return fail("SCRIPT_MAIN_TRANSFORM_BUDGET", "整段替换命中超过65536。");
-            if (!append(std::string_view(prepared.text).substr(from, found - from)) || !append(name.replacement)) return fail("SCRIPT_MAIN_TRANSFORM_BUDGET", "转换输出超过16MiB。");
+            if (!append(std::string_view(prepared.text).substr(from, found - from)) || !append(name.replacement)) return fail("SCRIPT_MAIN_TRANSFORM_BUDGET", "转换输出超过 128 MiB。");
             ++hits; ++name.occurrences; from = found + name.original.size();
         }
-        if (!append(std::string_view(prepared.text).substr(from))) return fail("SCRIPT_MAIN_TRANSFORM_BUDGET", "转换输出超过16MiB。");
+        if (!append(std::string_view(prepared.text).substr(from))) return fail("SCRIPT_MAIN_TRANSFORM_BUDGET", "转换输出超过 128 MiB。");
         prepared.text = std::move(replaced);
     }
     auto outputHash = Sha256Text(prepared.text);
@@ -202,8 +202,7 @@ struct AccessBudget {
     std::size_t visits = 0;
     std::uint64_t bytes = 0;
     bool Consume(std::uint64_t amount) {
-        constexpr std::uint64_t limit = 64ull * 1024 * 1024;
-        if (++visits > 16384 || amount > limit - bytes) return false;
+        if (++visits > kVisits || amount > kTotalBytes - bytes) return false;
         bytes += amount;
         return true;
     }
@@ -306,7 +305,7 @@ private:
                 const auto ending = line.text.ends_with("\r\n") ? "\r\n" : line.text.ends_with('\r') ? "\r" : "\n";
                 output.text.append(ending); output.lexicalView.text.append(ending);
             }
-            if (output.text.size() > kOutputBytes) return Failed("SCRIPT_FRAMEWORK_DOLLAR_BUDGET", "框架输出超过16MiB。", line);
+            if (output.text.size() > kOutputBytes) return Failed("SCRIPT_FRAMEWORK_DOLLAR_BUDGET", "框架输出超过 128 MiB。", line);
         }
         if (!stack.empty()) return Failed("SCRIPT_FRAMEWORK_DOLLAR_CONDITION_INVALID", "存在未闭合$ifdef。", lines_.back());
         // 整段分词保留跨行字符串/注释；不能逐行重新分词而把注释正文当成代码。
@@ -456,7 +455,7 @@ private:
                 }
                 if (!included) return Stop("SCRIPT_FRAMEWORK_DOLLAR_INCLUDE_MISSING", "$include所有明确候选均不存在。", line);
             } else {
-                if (lines_.size() >= 262144) return Stop("SCRIPT_FRAMEWORK_DOLLAR_BUDGET", "框架文本超过262144行预算。", line);
+                if (lines_.size() >= kScriptTokens) return Stop("SCRIPT_FRAMEWORK_DOLLAR_BUDGET", "框架文本的行数超过上限。", line);
                 if (!line.text.ends_with('\n') && !line.text.ends_with('\r')) { line.text += '\n'; line.lexicalView.text += '\n'; }
                 lines_.push_back(std::move(line));
             }
@@ -738,7 +737,7 @@ struct CandidateTraceBuilder {
         using R = Result<ScriptIncludeCandidateTrace>;
         const auto cost = sizeof(ScriptIncludeCandidateTrace) + request.spelling.size() + 64 +
             (request.requester.native().size() + request.searchDirectory.native().size() + request.candidate.native().size()) * sizeof(wchar_t);
-        if (++visits > 16384 || cost > kMainBytes - bytes || request.requesterStageText.size() > kOutputBytes ||
+        if (++visits > kVisits || cost > kMainBytes - bytes || request.requesterStageText.size() > kOutputBytes ||
             request.requesterOffset > request.requesterStageText.size() ||
             request.requesterLength > request.requesterStageText.size() - request.requesterOffset)
             return R::Failure("Script.PreprocessSources", "SCRIPT_INCLUDE_TRACE_BUDGET", "包含候选访问、阶段位置或 owned trace 超过预算。");
@@ -937,7 +936,7 @@ Jass::PreprocessResult ReplayScriptPreprocessSources(const ScriptPreprocessSourc
     auto options = Options(sources);
     auto policy = MakeCandidatePolicy(sources);
     if (!policy.Succeeded()) { Jass::PreprocessResult result; result.diagnostics = std::move(policy.diagnostics); return result; }
-    if (policy.value->sha256 != sources.includeCandidatePolicySha256 || sources.includeCandidates.size() > 16384)
+    if (policy.value->sha256 != sources.includeCandidatePolicySha256 || sources.includeCandidates.size() > kVisits)
         return failed("SCRIPT_INCLUDE_POLICY_MISMATCH", "包含策略、冻结根或候选 trace 身份不匹配。");
     std::map<std::filesystem::path, std::size_t, PathLess> index;
     std::uint64_t ownedBytes = 0;

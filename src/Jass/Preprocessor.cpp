@@ -1,5 +1,6 @@
 #include "War3MapCore/Jass/Preprocessor.h"
 #include "War3MapCore/Jass/ScriptTextSource.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include "PpExpression.h"
 #include "PpLexer.h"
@@ -340,7 +341,7 @@ static Status ValidateSourceLexicalViewImpl(std::string_view original, const Sou
         if (span) result.diagnostics.back().origin = span->origin;
         return result;
     };
-    if (original.size() != view.text.size() || original.size() > 16u * 1024u * 1024u || view.opaque.size() > 262144)
+    if (original.size() != view.text.size() || original.size() > kScriptBytes || view.opaque.size() > kScriptTokens)
         return fail("原字节与词法视图长度或跨度预算不一致。");
     auto lex = budget ? detail::LexPpBounded(view.text, *budget, Text::SourceEncoding::Utf8)
         : detail::LexPp(view.text, Text::SourceEncoding::Utf8);
@@ -363,7 +364,7 @@ static Status ValidateSourceLexicalViewImpl(std::string_view original, const Sou
             span.sourceSha256.size() != 64 || !std::all_of(span.sourceSha256.begin(), span.sourceSha256.end(), [](char c) {
                 return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
             }) || span.origin.fingerprint != span.sourceSha256 || span.origin.source.empty() || span.origin.length != span.length ||
-            span.origin.offset > 16u * 1024u * 1024u)
+            span.origin.offset > kScriptBytes)
             return fail("不透明跨度未有界、未排序或缺少原来源身份。", &span);
         if (original.substr(cursor, span.offset - cursor) != std::string_view(view.text).substr(cursor, span.offset - cursor))
             return fail("词法视图改变了未获资格的原字节。", &span);
@@ -416,7 +417,8 @@ std::shared_ptr<const Lexed> Engine::Lex(std::string text, bool cacheable,
         }
     }
     const auto hash = ContentHash(text, budget_);
-    const auto storage=options_.maxOutputBytes ? (std::min)(options_.maxOutputBytes,std::size_t{64u*1024u*1024u}) : 64u*1024u*1024u;
+    // 除了原文还有等长的词法视图、续行后的文本和位置表，所以比输出上限宽几倍。
+    const auto storage = options_.maxOutputBytes ? (std::min)(options_.maxOutputBytes, kScriptBytes) * 4 : kScriptTotalBytes;
     if (cacheable && cache_ != nullptr) {
         for (const auto& entry : cache_->entries[hash]) {
             budget_.Poll();
@@ -1121,7 +1123,7 @@ void Engine::AuditMacro(const Macro& macro, std::string_view name, const FileCon
     record.expanded = expanded; record.tokenConstruction = construction;
     for (const auto& token : macro.body) { record.body += token.text; record.body += ' '; }
     const auto bytes = record.name.size() + record.body.size() + record.source.size();
-    if (result_.macroAudit.size() >= 262144 || bytes > 64 * 1024 * 1024 - macroAuditBytes_) {
+    if (result_.macroAudit.size() >= kScriptTokens || bytes > kScriptTotalBytes - macroAuditBytes_) {
         Report(DiagnosticSeverity::Error, "PP_MACRO_AUDIT_BUDGET", file, line, "宏覆盖证据超出预算，未提供部分结果");
         stopped_ = true; return;
     }

@@ -1,6 +1,7 @@
 #include "War3MapCore/Script/LuaMapPipeline.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Lua/LuaSyntax.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "ExternalProcess.h"
 #include "LuaMapScriptInternal.h"
 #include "ScriptSourceBinding.h"
@@ -16,7 +17,6 @@ struct LuaSyntaxChecker::State { LuaSyntaxCheckerIdentity identity; };
 namespace {
 using Kind = ScriptToolchainBindingKind;
 constexpr std::uint64_t kCheckerBytes = 128ull * 1024 * 1024;
-constexpr std::uint64_t kScriptBytes = 64ull * 1024 * 1024;
 constexpr std::string_view kMarker = "FORGE_LUA_SYNTAX_OK_V1 ";
 // 固定runner仅验证宿主前提、解析文本。chunk永远不调用；不读任何地图归档成员。
 constexpr std::string_view kRunner = R"lua(assert(_VERSION == "Lua 5.3", "LUA_CHECKER_VERSION: expected Lua 5.3")
@@ -260,9 +260,9 @@ LuaMapPipelineResult CheckLuaMapScript(const LuaMapScriptResult& generated, cons
         {
             Stage stage(result, "lua-shared-syntax-check", scriptPath, onStage);
             Lua::SyntaxOptions options;
-            options.maxSourceBytes = static_cast<std::size_t>(kScriptBytes);
+            options.maxSourceBytes = kScriptBytes;
             options.maxDuration = (std::min)(std::chrono::duration_cast<std::chrono::milliseconds>(timeout),
-                std::chrono::milliseconds(30000));
+                kScriptCheckTime);
             const auto checked = Lua::CheckSyntax(generated.text, "war3map.lua", options);
             for (const auto& diagnostic : checked.diagnostics)
                 result.diagnostics.push_back({DiagnosticSeverity::Error, "Script.LuaPipeline", diagnostic.code,

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "War3MapCore/Lua/LuaSyntax.h"
+#include "War3MapCore/ScriptLimits.h"
 #include <map>
 #include <set>
 
@@ -21,7 +22,7 @@ struct SemanticContext {
     SemanticRuntime runtime;
     std::set<std::string, std::less<>> mapGlobals;
     bool mapGlobalsComplete = false;
-    std::size_t maxInstructions = 2 * 1024 * 1024;
+    std::size_t maxInstructions = kScriptTokens;
     std::size_t maxDiagnostics = 4096;
 };
 struct SemanticWarning {

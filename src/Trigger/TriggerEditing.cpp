@@ -5,6 +5,7 @@
 #include "War3MapCore/Trigger/TriggerDataText.h"
 
 #include "War3MapCore/Trigger/TriggerTypes.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include "TriggerIdAllocation.h"
 #include "TriggerNodeStorage.h"
@@ -688,7 +689,7 @@ struct RenameAutoReview {
 // 普通字面量、rawcode 与 type=1 引用不进入此机制。
 Status CheckRenameCode(const TriggerDocument& document, const UiCatalog& catalog,
     AtomicRenameReceipt& receipt, std::span<const AtomicRenameCodeAudit> audits, const RenameAutoReview* review = nullptr) {
-    constexpr std::size_t maxCodeBytes = 64 * 1024 * 1024;
+    constexpr std::size_t maxCodeBytes = kScriptTotalBytes;
     std::size_t auditBytes = 0;
     std::unordered_map<std::string, const AtomicRenameCodeAudit*> byBlock;
     for (const auto& audit : audits) {
@@ -721,7 +722,7 @@ Status CheckRenameCode(const TriggerDocument& document, const UiCatalog& catalog
         const std::size_t bytes = std::max(text.text.size(), text.originalBytes.size());
         if (bytes > maxCodeBytes - codeBytes) {
             return Status::Failure("Trigger.Edit", "TRIGGER_RENAME_CODE_BUDGET",
-                "原子改名的代码审计原文超过 64 MiB 预算，未修改文档。");
+                "改名要检查的代码合计超过 512 MiB，未修改文档。");
         }
         codeBytes += bytes;
         anyCode = true;

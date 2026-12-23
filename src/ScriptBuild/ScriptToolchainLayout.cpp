@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/VerifiedFile.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <Windows.h>
 
@@ -14,10 +15,9 @@ namespace {
 
 using Kind = ScriptToolchainBindingKind;
 using LayoutResult = Result<ScriptToolchainLayout>;
-constexpr std::uint64_t kScriptBytes = 16ull * 1024 * 1024;
 constexpr std::uint64_t kConfigBytes = 4ull * 1024 * 1024;
 constexpr std::uint64_t kExecutableBytes = 32ull * 1024 * 1024;
-constexpr std::uint64_t kTotalBytes = 128ull * 1024 * 1024;
+constexpr std::uint64_t kTotalBytes = kScriptTotalBytes;
 constexpr std::size_t kMaxBindings = 32;
 
 void Diagnose(std::vector<Diagnostic>& diagnostics, DiagnosticSeverity severity,

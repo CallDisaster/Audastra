@@ -1,4 +1,5 @@
 #include "War3MapCore/Script/LuaTriggerUnit.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "../src/ScriptBuild/ExternalProcess.h"
 #include "TestLua.h"
 
@@ -350,8 +351,8 @@ int main(int argc, char** argv) {
         Require(!GenerateLuaTriggerUnit(fixture.doc, fixture.catalog, profile, fixture.callbacks).Succeeded(), "runtime global collision accepted");
         changed = fixture.doc;
         const auto largeAssignment = changed.triggers[22].ecas[0];
-        changed.argumentNodes[changed.ecaNodes[largeAssignment].arguments[1]].value.text.assign(65536, 'x');
-        changed.triggers[22].ecas.assign(140, largeAssignment);
+        changed.argumentNodes[changed.ecaNodes[largeAssignment].arguments[1]].value.text.assign(1024 * 1024, 'x');
+        changed.triggers[22].ecas.assign(War3Map::kScriptBytes / (1024 * 1024) + 1, largeAssignment);
         reject(changed, "LUA_OUTPUT_BUDGET");
         Script::detail::ProcessRequest request;
         request.executable = Tests::LuaTestExecutable();

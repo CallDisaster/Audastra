@@ -1,6 +1,7 @@
 #pragma once
 
 #include "War3MapCore/Text/SourceEncoding.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <cstdint>
 #include <optional>
@@ -46,7 +47,7 @@ struct PpSplicedSource {
     void MapOrigins(std::vector<PpToken>& tokens, CheckBudget* budget = nullptr) const;
 };
 [[nodiscard]] Result<PpSplicedSource> SplicePpLines(std::string_view text,
-    std::size_t maxStorageBytes=64u*1024u*1024u, std::optional<Text::SourceEncoding> encoding={}, CheckBudget* budget = nullptr);
+    std::size_t maxStorageBytes=kScriptTotalBytes, std::optional<Text::SourceEncoding> encoding={}, CheckBudget* budget = nullptr);
 
 // 对整段文本分词；结尾总有一个 End 记号。反斜杠续行按空白处理。
 [[nodiscard]] std::vector<PpToken> LexPp(std::string_view text);

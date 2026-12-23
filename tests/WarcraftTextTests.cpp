@@ -1,6 +1,7 @@
 #include "War3MapCore/Text/SourceEncoding.h"
 #include "War3MapCore/Text/Utf8Scalar.h"
 #include "War3MapCore/Text/WarcraftText.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <array>
 #include <iostream>
@@ -111,8 +112,8 @@ void SourceCompatibility() {
     }
     Require(ReadSourceScalar("", 0, SourceEncoding::Utf8).diagnostics.front().code == "SOURCE_ENCODING_OFFSET", "offset gate changed");
     Require(ReadSourceScalar("A", 0, static_cast<SourceEncoding>(999)).diagnostics.front().code == "SOURCE_ENCODING_INVALID", "enum gate changed");
-    const std::string huge(16u * 1024u * 1024u + 1u, 'A');
-    Require(ReadSourceScalar(huge, 0, SourceEncoding::Utf8).diagnostics.front().code == "SOURCE_ENCODING_BUDGET", "16MiB gate changed");
+    const std::string huge(War3Map::kScriptBytes + 1, 'A');
+    Require(ReadSourceScalar(huge, 0, SourceEncoding::Utf8).diagnostics.front().code == "SOURCE_ENCODING_BUDGET", "size gate changed");
     const auto gbk = ReadSourceScalar(std::string("\xd6\xd0", 2), 0, SourceEncoding::Gbk);
     Require(gbk.Succeeded() && gbk.value && gbk.value->codepoint == 0x4e2d && gbk.value->bytes == 2, "unchanged CP936 path changed");
 }

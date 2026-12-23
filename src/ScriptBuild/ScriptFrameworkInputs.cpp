@@ -5,6 +5,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Jass/ByteLexical.h"
 #include "War3MapCore/Text/SourceEncoding.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "../Jass/JassLexer.h"
 #include "../Jass/PpLexer.h"
 
@@ -156,8 +157,8 @@ Result<Jass::SourceLexicalView> MakeFrameworkLexicalView(std::string_view origin
         }
         return status;
     };
-    if (original.size() > 16u * 1024u * 1024u) return Failed<Jass::SourceLexicalView>(Fail(
-        "SCRIPT_FRAMEWORK_SOURCE_BUDGET", "参与来源超过16MiB。", source));
+    if (original.size() > kScriptBytes) return Failed<Jass::SourceLexicalView>(Fail(
+        "SCRIPT_FRAMEWORK_SOURCE_BUDGET", "参与来源超过 128 MiB。", source));
     if (declaration != ScriptProfileEncoding::Utf8 && declaration != ScriptProfileEncoding::Gbk
         && declaration != ScriptProfileEncoding::UniqueUtf8OrGbk) return Failed<Jass::SourceLexicalView>(Fail(
             "SCRIPT_FRAMEWORK_SOURCE_ENCODING_UNSUPPORTED", "未知来源编码资格。", source));
@@ -226,8 +227,8 @@ Result<Jass::SourceLexicalView> RebindFrameworkLexicalView(std::string_view outp
     using R = Result<Jass::SourceLexicalView>;
     auto valid = Jass::ValidateSourceLexicalView(ownedOriginal, ownedView);
     if (!valid.Succeeded()) return {{}, std::move(valid.diagnostics)};
-    if (output.size() > 16u * 1024u * 1024u) return R::Failure("Script.Framework",
-        "SCRIPT_FRAMEWORK_OUTPUT_ENCODING_BUDGET", "最终文本超过16MiB来源重绑定预算。");
+    if (output.size() > kScriptBytes) return R::Failure("Script.Framework",
+        "SCRIPT_FRAMEWORK_OUTPUT_ENCODING_BUDGET", "最终脚本超过 128 MiB。");
     struct OpaqueRegion { std::uint32_t begin, end; std::vector<Jass::SourceOpaqueSpan> spans; };
     std::vector<OpaqueRegion> regions;
     std::size_t opaque = 0;
@@ -487,8 +488,8 @@ Status VerifyScriptFrameworkInputs(const ScriptFrameworkInputs& inputs, const Sc
 
 Status ValidateFrameworkSourceEncoding(std::string_view text, const std::filesystem::path& source,
     ScriptProfileEncoding encoding, ScriptFrameworkDirectivePolicy directives) {
-    if (text.size() > 16u * 1024u * 1024u)
-        return Fail("SCRIPT_FRAMEWORK_SOURCE_BUDGET", "参与阶段文本超过16MiB。", source);
+    if (text.size() > kScriptBytes)
+        return Fail("SCRIPT_FRAMEWORK_SOURCE_BUDGET", "参与阶段文本超过 128 MiB。", source);
     auto view = MakeFrameworkLexicalView(text, source, encoding);
     if (!view.Succeeded()) return {std::move(view.diagnostics)};
     auto tokens = Jass::detail::LexPp(view.value->text, Text::SourceEncoding::Utf8);
@@ -570,14 +571,14 @@ Result<std::string> InjectScriptFramework(std::string_view script, const ScriptF
     std::vector<std::filesystem::path> paths;
     std::vector<std::string> hashes;
     std::vector<Diagnostic> diagnostics;
-    if (output.size() > 8u * 1024u * 1024u - 2)
-        return Result<std::string>::Failure("Script.Framework", "SCRIPT_FRAMEWORK_INJECTION_BUDGET", "主文超过8MiB捕获预算。");
+    if (output.size() > kScriptBytes - 2)
+        return Result<std::string>::Failure("Script.Framework", "SCRIPT_FRAMEWORK_INJECTION_BUDGET", "地图主脚本超过 128 MiB。");
     for (const auto* file : selected) {
         const std::string_view text(file->bytes.empty() ? "" : reinterpret_cast<const char*>(file->bytes.data()), file->bytes.size());
         valid = ValidateFrameworkSourceEncoding(text, file->binding.path, FrameworkEncodingFor(inputs, file->binding.path), FrameworkDirectivePolicy(inputs));
         if (!valid.Succeeded()) return Failed<std::string>(valid);
-        if (output.size() > 8u * 1024u * 1024u - 2 || text.size() > 8u * 1024u * 1024u - output.size() - 2)
-            return Result<std::string>::Failure("Script.Framework", "SCRIPT_FRAMEWORK_INJECTION_BUDGET", "注入后主文超过8MiB捕获预算。");
+        if (output.size() > kScriptBytes - 2 || text.size() > kScriptBytes - output.size() - 2)
+            return Result<std::string>::Failure("Script.Framework", "SCRIPT_FRAMEWORK_INJECTION_BUDGET", "加入函数库以后，地图主脚本超过 128 MiB。");
         auto selectedView = MakeFrameworkLexicalView(text, file->binding.path, FrameworkEncodingFor(inputs, file->binding.path));
         if (!selectedView.Succeeded()) return {{}, std::move(selectedView.diagnostics)};
         diagnostics.insert(diagnostics.end(), selectedView.diagnostics.begin(), selectedView.diagnostics.end());

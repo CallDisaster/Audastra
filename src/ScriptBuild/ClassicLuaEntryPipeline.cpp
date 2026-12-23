@@ -1,5 +1,6 @@
 #include "War3MapCore/Script/ClassicLuaEntryPipeline.h"
 #include "War3MapCore/Script/ClassicLuaCompatibility.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "LuaMapScriptInternal.h"
 
 #include "../Jass/JassCheckBudget.h"
@@ -15,7 +16,7 @@ namespace War3Map::Script {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-constexpr std::size_t kEntryBytes = 32 * 1024 * 1024;
+constexpr std::size_t kEntryBytes = kScriptBytes;
 
 void Fail(PipelineResult& result, const char* code, std::string message) {
     result.diagnostics.push_back({DiagnosticSeverity::Error, "Script.ClassicLuaEntry", code, std::move(message), {}});
@@ -159,8 +160,8 @@ Status ValidateClassicLuaDependencies(const MapInitializationPlan& plan,
         }
         if (target.apis.size() > 4096 || target.constants.size() > 4096 || target.handleTypes.size() > 512
             || generated.requiredApis.size() > 4096 || generated.requiredConstants.size() > 4096
-            || generated.requiredGlobals.size() > 65536 || plan.symbols.size() > 65536
-            || generated.objectSpans.size() > 262144) {
+            || generated.requiredGlobals.size() > kScriptNames || plan.symbols.size() > kScriptNames
+            || generated.objectSpans.size() > kScriptTokens) {
             fail("CLASSIC_LUA_DEPENDENCY_LIMIT", "经典 Lua 依赖目录超过核验预算");
             return result;
         }

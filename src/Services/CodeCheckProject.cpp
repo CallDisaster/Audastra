@@ -20,6 +20,7 @@
 #include "War3MapCore/Trigger/TriggerTextNotation.h"
 #include "War3MapCore/Script/TriggerStorageCapabilities.h"
 #include "War3MapCore/Script/ScriptUserSourceRequest.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 #include <chrono>
@@ -249,7 +250,7 @@ std::optional<CodeCheckResult> CheckAuthorSection(CodeCheckRequest request, std:
 void AddExternalSource(CodeCheckResult& result, std::string name, std::string text, std::size_t& bytes) {
     if (std::any_of(result.externalSources.begin(), result.externalSources.end(),
         [&](const auto& source) { return source.name == name; })) return;
-    if (result.externalSources.size() >= 1024 || text.size() > 32 * 1024 * 1024 - bytes) {
+    if (result.externalSources.size() >= 1024 || text.size() > kScriptTotalBytes - bytes) {
         result.externalSourcesComplete = false; return;
     }
     bytes += text.size(); result.externalSources.push_back({std::move(name), std::move(text)});
@@ -551,7 +552,7 @@ CodeCheckResult CheckGeneratedMap(CodeCheckProjectCache::Impl& owned, const std:
         options.defines = {{"WARCRAFT_VERSION", std::to_string(owned.layout->versionMacro)}, {"YDWE_VERSION_STRING", "\"1.32.13\""}, {"SCRIPT_INJECTION", "1"}};
         if (snapshot->debug) options.defines.emplace_back("DEBUG", "1");
         for (const auto& path : owned.layout->forceIncludes) options.forceIncludes.push_back(PathText(path));
-        options.maxOutputBytes = 16 * 1024 * 1024;
+        options.maxOutputBytes = kScriptBytes;
         std::map<std::filesystem::path, Jass::PreprocessIncludeContent> includes;
         std::size_t bytes = 0;
         options.includeCandidatePolicy = [&](const Jass::IncludeCandidateRequest& candidate) {
@@ -568,7 +569,7 @@ CodeCheckResult CheckGeneratedMap(CodeCheckProjectCache::Impl& owned, const std:
             if (includes.size() >= 512) return Result<Jass::PreprocessIncludeContent>::Failure("Code.Check", "CODE_CHECK_INCLUDE_BUDGET", "包含候选超过512项。");
             auto source = Script::CaptureReadOnlyScriptSource(name);
             if (!source.Succeeded() || !source.value) return {{}, std::move(source.diagnostics)};
-            if (source.value->bytes.size() > 32 * 1024 * 1024 - bytes) return Result<Jass::PreprocessIncludeContent>::Failure("Code.Check", "CODE_CHECK_INCLUDE_BUDGET", "包含文本超过32MiB。");
+            if (source.value->bytes.size() > kScriptTotalBytes - bytes) return Result<Jass::PreprocessIncludeContent>::Failure("Code.Check", "CODE_CHECK_INCLUDE_BUDGET", "包含文本超过 512 MiB。");
             bytes += source.value->bytes.size();
             Jass::PreprocessIncludeContent content{source.value->binding.kind == Script::ScriptToolchainBindingKind::RegularFile, BytesText(source.value->bytes)};
             includes.emplace(name, content); return Result<Jass::PreprocessIncludeContent>::Success(std::move(content));
@@ -628,7 +629,7 @@ CodeCheckResult CheckGeneratedMap(CodeCheckProjectCache::Impl& owned, const std:
     if (!templateNote.empty()) result.reason += (result.reason.empty() ? "" : " ") + templateNote;
     std::size_t externalBytes = 0;
     for (const auto& source : result.externalSources) externalBytes += source.text.size();
-    if (externalBytes > 32 * 1024 * 1024) {
+    if (externalBytes > kScriptTotalBytes) {
         result.externalSources.clear(); externalBytes = 0; result.externalSourcesComplete = false;
     }
     // GUI/初始化声明映射到这一份实际生成正文；导航使用同次冻结内容。
@@ -731,7 +732,7 @@ CodeCheckResult CheckProjectCode(const std::shared_ptr<const CodeCheckProjectSna
     request.generation = generation; request.context.binding = snapshot ? snapshot->binding : "unbound";
     request.debug = snapshot && snapshot->debug;
     request.jass.cancel = cancel; request.lua.cancel = cancel;
-    const auto deadline = Clock::now() + std::chrono::seconds(30);
+    const auto deadline = Clock::now() + kScriptCheckTime;
     request.jass.deadline = deadline; request.lua.deadline = deadline;
     const auto fallback = [&](std::string reason) {
         request.context.complete = false; request.context.reason = "仅检查正文语法：" + std::move(reason);
@@ -783,7 +784,7 @@ CodeCheckResult CheckProjectTriggers(const std::shared_ptr<const CodeCheckProjec
     request.generation = generation; request.context.binding = snapshot ? snapshot->binding : "unbound";
     request.debug = snapshot && snapshot->debug;
     request.jass.cancel = cancel; request.lua.cancel = cancel;
-    const auto deadline = Clock::now() + std::chrono::seconds(60);
+    const auto deadline = Clock::now() + kScriptCheckTime;
     request.jass.deadline = deadline; request.lua.deadline = deadline;
     // 没有完整整图上下文时不检查：GUI 生成代码脱离函数库与基础库只会得到无意义的未定义报错。
     const auto incomplete = [&](std::string reason) {
@@ -865,7 +866,7 @@ Result<ProjectJassScript> BuildProjectJassScript(const std::shared_ptr<const Cod
     request.context.binding = snapshot ? snapshot->binding : "unbound";
     request.debug = snapshot && snapshot->debug;
     request.jass.cancel = cancel; request.lua.cancel = cancel;
-    const auto deadline = Clock::now() + std::chrono::seconds(60);
+    const auto deadline = Clock::now() + kScriptCheckTime;
     request.jass.deadline = deadline; request.lua.deadline = deadline;
     const auto failed = [](std::string reason) {
         return Result<ProjectJassScript>::Failure("Code.Check", "SCRIPT_BUILD_CONTEXT_INCOMPLETE", "整图脚本生成不了：" + std::move(reason));
@@ -978,7 +979,7 @@ Trigger::RemovalPreprocessProvider MakeProjectRemovalPreprocessProvider(std::sha
             std::lock_guard lock(cache->impl_->mutex);
             auto& owned = *cache->impl_;
             CodeCheckRequest request;
-            if (auto reason = PrepareContext(owned, snapshot, request, {}, Clock::now() + std::chrono::seconds(60)))
+            if (auto reason = PrepareContext(owned, snapshot, request, {}, Clock::now() + kScriptCheckTime))
                 return Out::Failure("Trigger.RemoveAudit", "TRIGGER_REMOVE_PREPROCESS_CONTEXT", *reason);
             if (const auto status = owned.archive->VerifySourceUnchanged(); !status.Succeeded()) return {{}, status.diagnostics};
             const auto inputs = ProjectMapScriptInputs(owned, snapshot, document);
@@ -1072,7 +1073,7 @@ Trigger::BatchRemovalPreprocessProvider MakeProjectBatchRemovalPreprocessProvide
             std::lock_guard lock(cache->impl_->mutex);
             auto& owned = *cache->impl_;
             CodeCheckRequest request;
-            if (auto reason = PrepareContext(owned, snapshot, request, {}, Clock::now() + std::chrono::seconds(60)))
+            if (auto reason = PrepareContext(owned, snapshot, request, {}, Clock::now() + kScriptCheckTime))
                 return Out::Failure("Trigger.RemoveAudit", "TRIGGER_REMOVE_PREPROCESS_CONTEXT", *reason);
             if (const auto status = owned.archive->VerifySourceUnchanged(); !status.Succeeded()) return {{}, status.diagnostics};
 

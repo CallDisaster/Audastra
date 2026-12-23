@@ -1,4 +1,5 @@
 #include "LuaCustomReloadAnalysis.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "LuaDeclarationScan.h"
 #include <algorithm>
 #include <chrono>
@@ -7,7 +8,7 @@
 
 namespace War3Map::Script::lua {
 namespace {
-constexpr std::size_t kBytes = 8 * 1024 * 1024;
+constexpr std::size_t kBytes = kScriptBytes;
 [[noreturn]] void Reject(std::string code, std::string message, std::size_t offset = 0) {
     throw Diagnostic{DiagnosticSeverity::Error, "Script.LuaReload", std::move(code), std::move(message),
         OriginSpan{{}, offset, 0, {}}};
@@ -15,11 +16,11 @@ constexpr std::size_t kBytes = 8 * 1024 * 1024;
 Lua::SyntaxOptions Limited(Lua::SyntaxOptions options) {
     options.maxSourceBytes = (std::min)(options.maxSourceBytes, kBytes);
     options.deadline = (std::min)(options.deadline, std::chrono::steady_clock::now()
-        + (std::clamp)(options.maxDuration, std::chrono::milliseconds::zero(), std::chrono::milliseconds{30000}));
+        + (std::clamp)(options.maxDuration, std::chrono::milliseconds::zero(), kScriptCheckTime));
     return options;
 }
 void Compile(std::string_view text, const Lua::SyntaxOptions& options) {
-    if (text.size() > kBytes) Reject("LUA_RELOAD_CUSTOM_BUDGET", "作者代码超过 8 MiB 分析预算。");
+    if (text.size() > kBytes) Reject("LUA_RELOAD_CUSTOM_BUDGET", "作者代码超过 128 MiB。");
     const auto result = Lua::CheckSyntax(text, "@Audastra/custom-reload-analysis.lua", options);
     if (!result.Succeeded()) Reject("LUA_RELOAD_CUSTOM_SYNTAX", result.diagnostics.empty()
         ? "作者代码语法检查未完成。" : result.diagnostics.front().message);
@@ -63,7 +64,7 @@ std::vector<Function> Functions(std::string_view text, const std::vector<Declara
             }
         }
         if (!function.end || function.end > text.size()) Reject("LUA_RELOAD_CUSTOM_SHAPE", "无法确定作者函数正文边界。");
-        if (result.size() >= 8192) Reject("LUA_RELOAD_CUSTOM_FUNCTION_LIMIT", "作者函数数目超过 8192 项预算。");
+        if (result.size() >= kScriptNames) Reject("LUA_RELOAD_CUSTOM_FUNCTION_LIMIT", "作者函数太多。");
         result.push_back(std::move(function));
     }
     return result;
@@ -177,7 +178,7 @@ CustomReloadAnalysis Analyze(CustomReloadSource source, const CustomReloadContex
         result.text.append(source.text.substr(position, offset - position)); result.text += text;
         const auto token = std::lower_bound(tokens.begin(), tokens.end(), offset, [](const auto& value, auto at) { return value.offset < at; });
         position = offset + token->text.size();
-        if (result.text.size() > kBytes) Reject("LUA_RELOAD_CUSTOM_BUDGET", "转发后的作者代码超过 8 MiB 预算。");
+        if (result.text.size() > kBytes) Reject("LUA_RELOAD_CUSTOM_BUDGET", "转发后的作者代码超过 128 MiB。");
     }
     result.text.append(source.text.substr(position));
     position = 0;
@@ -188,7 +189,7 @@ CustomReloadAnalysis Analyze(CustomReloadSource source, const CustomReloadContex
         position = function.bodyEnd;
     }
     result.shape.append(source.text.substr(position));
-    if (result.text.size() > kBytes) Reject("LUA_RELOAD_CUSTOM_BUDGET", "转发后的作者代码超过 8 MiB 预算。");
+    if (result.text.size() > kBytes) Reject("LUA_RELOAD_CUSTOM_BUDGET", "转发后的作者代码超过 128 MiB。");
     return result;
 }
 }
@@ -202,10 +203,10 @@ Result<CustomReloadContext> CaptureCustomReloadContext(std::string_view header,
     std::span<const CustomReloadSource> sources, const Lua::SyntaxOptions& requested) {
     try {
         const auto options = Limited(requested);
-        if (sources.size() > 8192) Reject("LUA_RELOAD_CUSTOM_BUDGET", "作者块超过 8192 项预算。");
+        if (sources.size() > kScriptNames) Reject("LUA_RELOAD_CUSTOM_BUDGET", "作者代码块太多。");
         std::size_t bytes = header.size();
         for (const auto& source : sources) {
-            if (bytes > kBytes || source.text.size() > kBytes - bytes) Reject("LUA_RELOAD_CUSTOM_BUDGET", "作者上下文超过 8 MiB 预算。");
+            if (bytes > kBytes || source.text.size() > kBytes - bytes) Reject("LUA_RELOAD_CUSTOM_BUDGET", "作者上下文超过 128 MiB。");
             bytes += source.text.size();
         }
         Compile(header, options);
@@ -215,7 +216,7 @@ Result<CustomReloadContext> CaptureCustomReloadContext(std::string_view header,
         for (const auto& source : sources) {
             Compile(source.text, options);
             for (const auto& function : Functions(source.text, ScanDeclarationTokens(source.text, options)))
-                if (Registration(function.name) || !context.functions.insert(function.name).second || context.functions.size() > 8192)
+                if (Registration(function.name) || !context.functions.insert(function.name).second || context.functions.size() > kScriptNames)
                     Reject("LUA_RELOAD_CUSTOM_DECLARATIONS", "作者函数重名、覆盖回调接口或超过声明预算。");
         }
         HeaderBindings(ScanDeclarationTokens(header, options), context, headerDeclarations.functions);

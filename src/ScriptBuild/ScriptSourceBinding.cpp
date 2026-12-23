@@ -4,6 +4,7 @@
 
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/VerifiedFile.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <Windows.h>
 #include <algorithm>
@@ -122,7 +123,7 @@ namespace War3Map::Script {
 Result<ReadOnlyScriptSource> CaptureReadOnlyScriptSource(
     const std::filesystem::path& path, bool required, std::uint64_t maxBytes) {
     auto captured = Detail::CaptureSourceBinding(path, ScriptToolchainBindingKind::RegularFile,
-        required, (std::min)(maxBytes, std::uint64_t{16 * 1024 * 1024}));
+        required, (std::min)(maxBytes, std::uint64_t{kScriptBytes}));
     if (!captured.Succeeded() || !captured.value) return {{}, std::move(captured.diagnostics)};
     return Result<ReadOnlyScriptSource>::Success({std::move(captured.value->binding),
         std::move(captured.value->bytes), captured.value->lastWriteTicks});

@@ -3,6 +3,7 @@
 #include "War3MapCore/Resources/ImportTable.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Lua/LuaSyntax.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <map>
 #include <algorithm>
@@ -12,7 +13,7 @@
 
 namespace War3Map::Script {
 namespace {
-constexpr std::size_t kByteLimit = 64 * 1024 * 1024;
+constexpr std::size_t kByteLimit = kScriptTotalBytes;
 constexpr std::array<std::string_view, 7> kNative{
     "WAR3MAP.W3U", "WAR3MAP.W3A", "WAR3MAP.W3T", "WAR3MAP.W3H",
     "WAR3MAP.W3Q", "WAR3MAP.W3D", "WAR3MAP.W3B"};
@@ -130,7 +131,7 @@ Result<ScriptSaveBundle> PrepareScriptSaveBundle(const PipelineResult& pipeline,
                 Reject("CLASSIC_LUA_BUNDLE_CHANGED", "经典Lua模块名称、预算或字节在检查后变化。");
             total += module.text.size();
             Lua::SyntaxOptions options;
-            options.maxSourceBytes = kByteLimit; options.maxMemoryBytes = 256 * 1024 * 1024;
+            options.maxSourceBytes = kScriptBytes;
             if (!Lua::CheckSyntax(module.text, "@" + module.member, options).Succeeded())
                 Reject("CLASSIC_LUA_MODULE_SYNTAX", "经典Lua模块未通过内置Lua5.3编译检查。");
             const auto* first = reinterpret_cast<const std::byte*>(module.text.data());
@@ -199,7 +200,7 @@ Status PreflightScriptSaveBaselineReplacement(const ScriptSaveBundle& bundle,
             // 等于语义对象的规范渲染，才证明不存在整类重建会擦除的额外文本。
             const auto original = Take(ObjectData::LniObjectCodec(type).Serialize(*current));
             if (original.size() > kByteLimit - totalBytes) {
-                Reject("SCRIPT_BUNDLE_BASELINE_LIMIT", "待替换编辑快照超过 64 MiB 文本总预算。");
+                Reject("SCRIPT_BUNDLE_BASELINE_LIMIT", "待替换编辑快照合计超过 512 MiB。");
             }
             totalBytes += original.size();
             auto canonical = ObjectData::RenderObjectRecordsToLni(type, current->Objects());

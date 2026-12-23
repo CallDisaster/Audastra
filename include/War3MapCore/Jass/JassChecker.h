@@ -3,6 +3,7 @@
 #include "War3MapCore/Types.h"
 #include "War3MapCore/Jass/JassSymbols.h"
 #include "War3MapCore/Jass/SourceMap.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <chrono>
 #include <cstddef>
@@ -34,12 +35,12 @@ struct JassCheckOptions {
     std::size_t maxErrors = 200;
     // 每次调用共用预算。达到硬预算、取消或超时均拒绝，不受逐函数忽略错误开关影响。
     std::size_t maxSources = 64;
-    std::size_t maxSourceBytes = 32 * 1024 * 1024;
-    std::size_t maxTotalBytes = 64 * 1024 * 1024;
-    // 实际大图（约 6 MB、写法紧凑的主脚本）已超过 400 万个记号；上限只限制增长，不预先分配。
-    std::size_t maxTokens = 12 * 1024 * 1024; // 所有来源合计，含每个来源的 End
-    std::size_t maxAstNodes = 8 * 1024 * 1024; // 声明、表达式、语句及参数边合计
-    std::size_t maxPoolNodes = 262144; // 单个全局/函数池，包含参数边
+    std::size_t maxSourceBytes = kScriptBytes;
+    std::size_t maxTotalBytes = kScriptTotalBytes;
+    // 上限只限制增长，不预先分配。
+    std::size_t maxTokens = kScriptTokens; // 所有来源合计，含每个来源的 End
+    std::size_t maxAstNodes = kScriptTokens; // 声明、表达式、语句及参数边合计
+    std::size_t maxPoolNodes = kScriptTokens; // 单个全局/函数池，包含参数边
     std::size_t maxAstDepth = 128; // 真实子树深度；有效值最多 512，防止递归检查耗尽栈
     std::size_t maxNesting = 64;   // 解析递归结构；有效值最多 128
     std::size_t maxProducedDiagnostics = 4096; // 产生阶段预算，独立于显示条数
@@ -49,12 +50,12 @@ struct JassCheckOptions {
     unsigned maxBodyWorkers = 4;
     std::stop_token cancel;
     std::chrono::steady_clock::time_point deadline = (std::chrono::steady_clock::time_point::max)();
-    std::chrono::milliseconds maxDuration{30000};
+    std::chrono::milliseconds maxDuration = kScriptCheckTime;
     bool syntaxOnly = false; // 缺完整声明时仅检查语法；保存/F9 默认仍完整语义
     bool collectSymbols = false; // 编辑器可选：与本次语义检查共用实际作用域，保存默认不收集。
-    std::size_t maxSymbolDefinitions = 65536;
-    std::size_t maxSymbolReferences = 524288;
-    std::size_t maxSymbolBytes = 32 * 1024 * 1024;
+    std::size_t maxSymbolDefinitions = kScriptNames;
+    std::size_t maxSymbolReferences = kScriptTokens;
+    std::size_t maxSymbolBytes = kScriptTotalBytes;
     // 仅换算诊断文字中的位置；AST、符号和origin继续使用实际输入身份。
     // 用生成链已有的行映射，外部声明文件不会误套主正文的映射。
     std::string diagnosticSourceName;

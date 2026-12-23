@@ -2,6 +2,7 @@
 
 #include "ScriptText.h"
 #include "War3MapCore/Script/LuaTriggerUnit.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -62,7 +63,7 @@ public:
     }
 
 private:
-    static constexpr std::size_t kMaxSpans = 262144;
+    static constexpr std::size_t kMaxSpans = kScriptTokens;
     ScriptText text_;
     std::vector<LuaSourceSpan> spans_;
 };

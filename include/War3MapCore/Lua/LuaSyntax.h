@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/ScriptLimits.h"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -11,9 +12,9 @@
 namespace War3Map::Lua {
 
 struct SyntaxOptions {
-    std::size_t maxSourceBytes = 16 * 1024 * 1024;
-    std::size_t maxMemoryBytes = 64 * 1024 * 1024;
-    std::chrono::milliseconds maxDuration{30000};
+    std::size_t maxSourceBytes = kScriptBytes;
+    std::size_t maxMemoryBytes = 4 * kScriptTotalBytes;
+    std::chrono::milliseconds maxDuration = kScriptCheckTime;
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
     std::stop_token cancel;
 };

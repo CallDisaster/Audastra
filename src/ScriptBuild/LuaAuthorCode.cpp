@@ -5,6 +5,7 @@
 #include "War3MapCore/MapData/MapSettings.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerDirectory.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 #include <array>
@@ -21,9 +22,9 @@ struct PreparedLuaAuthorCode::State {
     std::vector<LuaAuthorTriggerCode> triggers;
 };
 namespace {
-constexpr std::size_t kDocumentBytes = 64u * 1024u * 1024u;
-constexpr std::size_t kAuthorBytes = 8u * 1024u * 1024u;
-constexpr std::size_t kTokens = 1024u * 1024u;
+constexpr std::size_t kDocumentBytes = kScriptTotalBytes;
+constexpr std::size_t kAuthorBytes = kScriptBytes;
+constexpr std::size_t kTokens = kScriptTokens;
 constexpr std::size_t kNameBytes = 4096;
 
 [[noreturn]] void Reject(std::string code, std::string message, OriginSpan origin = {}) {
@@ -47,13 +48,13 @@ void NativeSource(std::span<const std::byte> bytes) {
 void TrustedDocument(const Trigger::TriggerDocument& document, const Trigger::UiCatalog& catalog) {
     if (!document.HasTrustedSourceSeal() || document.UiCatalogSha256() != catalog.Sha256())
         Reject("LUA_AUTHOR_SOURCE_IDENTITY", "Lua 作者文档缺少可信 WTG/WCT 与函数目录身份。");
-    if (document.categories.size() > 8192 || document.variables.size() > 8192 || document.triggers.size() > 8192
+    if (document.categories.size() > kScriptNames || document.variables.size() > kScriptNames || document.triggers.size() > kScriptNames
         || document.ecaNodes.size() > 200000 || document.argumentNodes.size() > 200000)
         Reject("LUA_AUTHOR_DOCUMENT_BUDGET", "Lua 作者文档超过图规模预算。");
     // 序列化之前先核所有可分配字符串，避免先复制超预算 IR 再拒绝。
     std::size_t bytes = 0;
     const auto add = [&](std::size_t count) {
-        if (count > kDocumentBytes - bytes) Reject("LUA_AUTHOR_DOCUMENT_BUDGET", "Lua 作者文档超过 64 MiB 字节预算。");
+        if (count > kDocumentBytes - bytes) Reject("LUA_AUTHOR_DOCUMENT_BUDGET", "Lua 作者文档超过 512 MiB。");
         bytes += count;
     };
     const auto raw = [&](const Trigger::RawText& text) { add(text.text.size()); add(text.originalBytes.size()); };
@@ -97,7 +98,7 @@ public:
     std::string Finish() { return Hash(text_); }
 private:
     void Check(std::size_t count) {
-        if (count > kDocumentBytes - text_.size()) Reject("LUA_AUTHOR_BINDING_BUDGET", "Lua 作者图身份超过 64 MiB 预算。");
+        if (count > kDocumentBytes - text_.size()) Reject("LUA_AUTHOR_BINDING_BUDGET", "Lua 作者图身份超过 512 MiB。");
     }
     std::string text_;
 };
@@ -208,7 +209,7 @@ private:
     }
     void Step() { if ((ticks_++ & 255u) == 0) Poll(options_); }
     static void Push(std::vector<Token>& tokens, Token token) {
-        if (tokens.size() == kTokens) Reject("LUA_AUTHOR_TOKEN_BUDGET", "Lua 作者声明扫描超过 1048576 个记号预算。");
+        if (tokens.size() == kTokens) Reject("LUA_AUTHOR_TOKEN_BUDGET", "Lua 作者声明扫描的记号太多。");
         tokens.push_back(token);
     }
     std::string_view text_;
@@ -239,7 +240,7 @@ Declarations GlobalFunctions(std::string_view text, const Lua::SyntaxOptions& op
             if (tokens[name].text == "function") ++name;
             while (name < tokens.size() && !tokens[name].text.empty() && Identifier(tokens[name].text.front())) {
                 locals.emplace(tokens[name].text);
-                if (locals.size() > 8192) Reject("LUA_AUTHOR_DECLARATION_BUDGET", "Lua 作者块的局部名称超过 8192 项预算。");
+                if (locals.size() > kScriptNames) Reject("LUA_AUTHOR_DECLARATION_BUDGET", "Lua 作者块的局部名称太多。");
                 if (name + 1 >= tokens.size() || tokens[name + 1].text != ",") break;
                 name += 2;
             }
@@ -255,7 +256,7 @@ Declarations GlobalFunctions(std::string_view text, const Lua::SyntaxOptions& op
                     && tokens[i - 3].text != "," && tokens[i - 3].text != "]"))) name = tokens[i - 2].text;
             if (!name.empty() && !locals.contains(std::string(name)) && !functions.emplace(name).second)
                 Reject("LUA_AUTHOR_DECLARATION_CONFLICT", "Lua 作者块包含重复的顶层函数声明。");
-            if (functions.size() > 8192) Reject("LUA_AUTHOR_DECLARATION_BUDGET", "Lua 作者块的顶层函数超过 8192 项预算。");
+            if (functions.size() > kScriptNames) Reject("LUA_AUTHOR_DECLARATION_BUDGET", "Lua 作者块的顶层函数太多。");
             if (++depth > 128) Reject("LUA_AUTHOR_NESTING_BUDGET", "Lua 作者声明扫描超过 128 层块预算。");
         } else if (value == "if" || value == "do" || value == "repeat") {
             if (value == "do") pendingControl.erase(depth);
@@ -289,7 +290,7 @@ void AddDeclarations(const std::set<std::string>& declarations, std::set<std::st
     for (const auto& name : declarations)
         if (ReservedFunction(name) || guiNames.contains(name) || !all.insert(name).second)
             Reject("LUA_AUTHOR_DECLARATION_CONFLICT", "Lua 作者函数与生成函数或另一个活动作者块冲突。");
-    if (all.size() > 8192) Reject("LUA_AUTHOR_DECLARATION_BUDGET", "活动 Lua 作者块的顶层函数合计超过 8192 项预算。");
+    if (all.size() > kScriptNames) Reject("LUA_AUTHOR_DECLARATION_BUDGET", "活动 Lua 作者块的顶层函数合计太多。");
 }
 template<class T> Result<T> Failure(const Diagnostic& diagnostic) { return {std::nullopt, {diagnostic}}; }
 } // namespace
@@ -323,7 +324,7 @@ Result<PreparedLuaAuthorCode> CaptureNativeLuaAuthorCode(std::span<const std::by
     try {
         Lua::SyntaxOptions options = requested;
         const auto now = std::chrono::steady_clock::now();
-        const auto duration = (std::clamp)(options.maxDuration, std::chrono::milliseconds::zero(), std::chrono::milliseconds{30000});
+        const auto duration = (std::clamp)(options.maxDuration, std::chrono::milliseconds::zero(), kScriptCheckTime);
         options.deadline = (std::min)(options.deadline, now + duration);
         options.maxSourceBytes = (std::min)(options.maxSourceBytes, kAuthorBytes);
         Poll(options); NativeSource(sourceSettings);
@@ -337,13 +338,13 @@ Result<PreparedLuaAuthorCode> CaptureNativeLuaAuthorCode(std::span<const std::by
             guiNames.insert("gg_trg_" + suffix);
         }
         std::size_t bytes = document.wct.customCode.text.size();
-        if (bytes > kAuthorBytes) Reject("LUA_AUTHOR_SOURCE_BUDGET", "Lua 作者代码超过 8 MiB 总预算。");
+        if (bytes > kAuthorBytes) Reject("LUA_AUTHOR_SOURCE_BUDGET", "Lua 作者代码合计超过 128 MiB。");
         state->header = document.wct.customCode.text;
         const auto collect = [&](const Declarations& declarations) {
             AddDeclarations(declarations.functions, allNames, guiNames);
             topLevelLocals.insert(declarations.locals.begin(), declarations.locals.end());
-            if (topLevelLocals.size() > 8192)
-                Reject("LUA_AUTHOR_DECLARATION_BUDGET", "活动 Lua 作者块的顶层局部名称合计超过 8192 项预算。");
+            if (topLevelLocals.size() > kScriptNames)
+                Reject("LUA_AUTHOR_DECLARATION_BUDGET", "活动 Lua 作者块的顶层局部名称合计太多。");
         };
         collect(Compile(state->header, "WCT/global.lua", options));
         for (const auto& trigger : document.triggers) {
@@ -352,7 +353,7 @@ Result<PreparedLuaAuthorCode> CaptureNativeLuaAuthorCode(std::span<const std::by
             if (trigger.type != 0 || trigger.customTextFlag != 1 || !trigger.ecas.empty())
                 Reject("LUA_AUTHOR_TRIGGER_SHAPE", "Lua 自定义触发器不能含 GUI ECA 或未知标志。", trigger.origin);
             if (trigger.customText.text.size() > kAuthorBytes - bytes)
-                Reject("LUA_AUTHOR_SOURCE_BUDGET", "Lua 作者代码超过 8 MiB 总预算。", trigger.origin);
+                Reject("LUA_AUTHOR_SOURCE_BUDGET", "Lua 作者代码合计超过 128 MiB。", trigger.origin);
             bytes += trigger.customText.text.size();
             if (!trigger.enabled) continue;
             if (trigger.name.text.size() > kNameBytes)

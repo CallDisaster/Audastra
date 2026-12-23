@@ -1,5 +1,6 @@
 #include "War3MapCore/Text/SourceEncoding.h"
 #include "War3MapCore/Text/Utf8Scalar.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <Windows.h>
 
@@ -10,7 +11,6 @@
 namespace War3Map::Text {
 namespace {
 
-constexpr std::size_t MaxSourceBytes = 16 * 1024 * 1024;
 
 Result<SourceScalar> Error(std::string code, std::string message,
     std::uint32_t offset, std::uint64_t length = 0) {
@@ -73,7 +73,7 @@ Result<SourceScalar> ReadSourceScalar(std::string_view text, std::uint32_t offse
     if (encoding != SourceEncoding::Utf8 && encoding != SourceEncoding::Gbk) {
         return Error("SOURCE_ENCODING_INVALID", "来源编码枚举无效；不猜测编码。", offset);
     }
-    if (text.size() > MaxSourceBytes) return Error("SOURCE_ENCODING_BUDGET", "来源文本超过16MiB标量读取预算。", offset);
+    if (text.size() > kScriptBytes) return Error("SOURCE_ENCODING_BUDGET", "来源文本超过 128 MiB。", offset);
     if (offset >= text.size()) return Error("SOURCE_ENCODING_OFFSET", "标量起始偏移不在来源文本范围内。", offset);
     const auto first = static_cast<unsigned char>(text[offset]);
     if (first < 0x80) return Result<SourceScalar>::Success({first, offset, 1});

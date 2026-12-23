@@ -578,7 +578,7 @@ void TestPreprocessSources(const std::filesystem::path& root, ScriptUserSourceRe
     const auto bounded = Jass::Preprocess("#define LONG 12345678901234567890\nLONG\n", "main.j", main, options);
     Require(!bounded.Succeeded() && HasCode(bounded.diagnostics, "PP_OUTPUT_BUDGET")
         && bounded.text.size() <= options.maxOutputBytes, "small output budget rejects expansion without emitting oversized text");
-    WriteText(system / "budget.h", "#define BIG_PAYLOAD \"" + std::string(128 * 1024, 'X') + "\"\n");
+    WriteText(system / "budget.h", "#define BIG_PAYLOAD \"" + std::string(1024 * 1024, 'X') + "\"\n");
     auto repeated = input; repeated.mainText.clear();
     for (int index = 0; index < 600; ++index) repeated.mainText += "#include <budget.h>\n";
     const auto accessBounded = CaptureScriptPreprocessSources(*entry.value, request, repeated);

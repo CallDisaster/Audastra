@@ -1,5 +1,6 @@
 #include "War3MapCore/Script/MapRuntimeBoot.h"
 #include "War3MapCore/Jass/JassChecker.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "../Jass/JassLexer.h"
 #include "../Lua/LuaLexer.h"
 #include "RuntimeModuleBoot.h"
@@ -20,9 +21,8 @@ struct Layout {
     bool competingAi = false;
 };
 Result<Tokens> Lex(std::string_view script) {
-    if (script.size() > 16 * 1024 * 1024) return Result<Tokens>::Failure("MapRuntime", "RUNTIME_BOOT_INVALID", "主脚本超过16MiB运行库结构检查预算。");
-    // 与保存检查共用记号上限：16 MiB 内的实际大图主脚本可超过一百万个记号。
-    auto result = LexJassBounded(script, {}, Jass::JassCheckOptions{}.maxTokens);
+    if (script.size() > kScriptBytes) return Result<Tokens>::Failure("MapRuntime", "RUNTIME_BOOT_INVALID", "主脚本超过 128 MiB。");
+    auto result = LexJassBounded(script, {}, kScriptTokens);
     if (!result.Succeeded() || !result.value) return result;
     const auto invalid = std::find_if(result.value->begin(), result.value->end(), [](const auto& token) { return token.kind == TokenKind::Invalid; });
     if (invalid == result.value->end()) return result;
@@ -134,8 +134,8 @@ Result<Layout> Inspect(std::string_view script) {
 Result<MapRuntimeUsage> AnalyzeMapRuntimeUsage(std::string_view script, MapRuntimeScriptLanguage language) {
     if (language == MapRuntimeScriptLanguage::Lua) {
         try {
-            if (script.size() > 16 * 1024 * 1024) throw std::length_error("source budget");
-            auto tokens = Lua::Detail::Tokenize(script, true, 1024 * 1024);
+            if (script.size() > kScriptBytes) throw std::length_error("source budget");
+            auto tokens = Lua::Detail::Tokenize(script, true, kScriptTokens);
             for (const auto& token : tokens) if (token.unterminated) throw std::runtime_error("incomplete Lua token");
             std::erase_if(tokens, [](const auto& token) { return token.kind == Lua::Detail::TokenKind::Comment; });
             MapRuntimeUsage usage;

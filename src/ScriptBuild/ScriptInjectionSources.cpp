@@ -2,6 +2,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/Text/TextUtil.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "ScriptSourceBinding.h"
 
 #include <Windows.h>
@@ -16,9 +17,9 @@ namespace War3Map::Script {
 namespace {
 using Kind = ScriptToolchainBindingKind;
 using CaptureResult = Result<ScriptInjectionSources>;
-constexpr std::size_t kNodes = 8192, kFiles = 4096, kRegistrations = 16384;
-constexpr std::uint64_t kCfgBytes = 1024 * 1024, kJBytes = 8 * kCfgBytes;
-constexpr std::uint64_t kTotalBytes = 32 * kCfgBytes, kIndexBytes = 64 * kCfgBytes;
+constexpr std::size_t kNodes = 65536, kFiles = 65536, kRegistrations = 262144;
+constexpr std::uint64_t kCfgBytes = 16 * 1024 * 1024, kJBytes = kScriptBytes;
+constexpr std::uint64_t kTotalBytes = kScriptTotalBytes, kIndexBytes = kScriptTotalBytes;
 struct PathLess {
     bool operator()(const std::filesystem::path& a, const std::filesystem::path& b) const {
         return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_LESS_THAN;
@@ -117,7 +118,7 @@ public:
                 if (!Node(path, kind)) return false;
                 if (unseen && kind == Kind::Directory) pending.push_back(path);
                 if (unseen && kind == Kind::RegularFile && path.extension() == ".cfg") {
-                    if (configs.size() >= kFiles) return Error("INJECTION_SOURCE_BUDGET", "cfg数量超过4096。", path);
+                    if (configs.size() >= kFiles) return Error("INJECTION_SOURCE_BUDGET", "cfg 数量超过 65536。", path);
                     configs.push_back(path);
                 }
                 it.increment(error);
@@ -160,20 +161,20 @@ private:
         diagnostics.insert(diagnostics.end(), input.begin(), input.end()); return false;
     }
     bool Charge(std::uint64_t bytes, const std::filesystem::path& path) {
-        if (bytes > kIndexBytes - indexBytes_) return Error("INJECTION_SOURCE_BUDGET", "来源索引超过64MiB估算预算。", path);
+        if (bytes > kIndexBytes - indexBytes_) return Error("INJECTION_SOURCE_BUDGET", "来源索引超过 512 MiB。", path);
         indexBytes_ += bytes; return true;
     }
     bool Node(const std::filesystem::path& path, Kind kind) {
         const auto found = nodes_.find(path);
         if (found != nodes_.end()) return found->second == kind || Error("INJECTION_SOURCE_CHANGED", "枚举期间入口类型改变。", path);
-        if (nodes_.size() >= kNodes) return Error("INJECTION_SOURCE_BUDGET", "来源树节点超过8192。", path);
+        if (nodes_.size() >= kNodes) return Error("INJECTION_SOURCE_BUDGET", "来源树节点超过 65536。", path);
         if (!Charge(1024 + path.native().size() * 16, path)) return false;
         nodes_.emplace(path, kind); sources.tree.push_back({path, kind}); return true;
     }
     bool Own(const std::filesystem::path& path, std::uint64_t limit, std::size_t& index, bool library) {
         const auto found = owned_.find(path);
         if (found != owned_.end()) { index = found->second; return true; }
-        if (library && libraryCount_ >= kFiles) return Error("INJECTION_SOURCE_BUDGET", "不同J数量超过4096。", path);
+        if (library && libraryCount_ >= kFiles) return Error("INJECTION_SOURCE_BUDGET", "不同 J 数量超过 65536。", path);
         if (!Charge(1024 + path.native().size() * 8, path)) return false;
         auto snapshot = Detail::CaptureSourceBinding(path, Kind::RegularFile, true,
             std::min(limit, kTotalBytes - sources.totalFileBytes));
@@ -308,7 +309,7 @@ private:
         if (key == "[new]") { section = ScriptInjectionSection::New; return true; }
         if (key == "[old]") { section = ScriptInjectionSection::Old; return true; }
         if (key.size() > 4096 || sources.registrations.size() >= kRegistrations) {
-            return Error("INJECTION_SOURCE_BUDGET", "注册超过16384或原键超过4096字节。", path);
+            return Error("INJECTION_SOURCE_BUDGET", "注册超过 262144 或原键超过 4096 字节。", path);
         }
         if (!Charge(512 + key.size() * 4, path)) return false;
         const bool pattern = key.find_first_of("^$()%.[]*+-?") != std::string::npos;

@@ -25,7 +25,7 @@ using Member = Result<std::optional<std::vector<std::byte>>>;
 std::size_t MemberBudget(std::string_view name) {
     if (Key(name) == Key(kMapRuntimeSettingsMember)) return 4096;
     if (Key(name) == Key(kMapRuntimeInstallationMember)) return 32 * 1024;
-    return 64 * 1024 * 1024;
+    return kScriptBytes; // 这里最大的就是主脚本
 }
 Member SourceMember(const MapSaveTask& task, std::string_view name) {
     const auto budget = MemberBudget(name);

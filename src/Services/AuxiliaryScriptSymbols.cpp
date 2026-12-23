@@ -1,6 +1,7 @@
 #include "War3MapCore/Services/AuxiliaryEditing.h"
 #include "War3MapCore/Jass/ByteLexical.h"
 #include "War3MapCore/Text/TextUtil.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "../Jass/JassLexer.h"
 #include "../Lua/LuaLexer.h"
 
@@ -20,7 +21,7 @@ Status CheckAuxiliaryCreatedScriptSymbol(const AuxiliaryReferenceContext& contex
         return failure;
     };
     std::size_t total = 0;
-    if (context.opaqueScriptSources.size() > 4096) return unknown("脚本来源", "超过 4096 项预算");
+    if (context.opaqueScriptSources.size() > 65536) return unknown("脚本来源", "超过 65536 个");
     for (const auto& name : context.opaqueScriptSources) {
         auto lower = Text::LowerAscii(name);
         std::replace(lower.begin(), lower.end(), '\\', '/');
@@ -35,8 +36,8 @@ Status CheckAuxiliaryCreatedScriptSymbol(const AuxiliaryReferenceContext& contex
         auto read = context.readScript(name);
         if (!read.Succeeded() || !read.value) return unknown(name, "读取失败或来源已变化");
         const auto& bytes = *read.value;
-        if (bytes.size() > 2U * 1024U * 1024U || bytes.size() > 16U * 1024U * 1024U - total)
-            return unknown(name, "单来源 2 MiB 或总计 16 MiB 预算超限");
+        if (bytes.size() > kScriptBytes || bytes.size() > kScriptTotalBytes - total)
+            return unknown(name, "单个来源超过 128 MiB 或合计超过 512 MiB");
         total += bytes.size();
         const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         // 无编码声明的导入只接受严格 UTF-8（包含 ASCII），不猜旧代码页。

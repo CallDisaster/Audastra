@@ -3,6 +3,7 @@
 #include "War3MapCore/Trigger/TriggerDataText.h"
 #include "War3MapCore/Trigger/TriggerTypes.h"
 #include "War3MapCore/Trigger/TriggerRemovalAudit.h"
+#include "War3MapCore/ScriptLimits.h"
 #include <algorithm>
 #include <map>
 #include <tuple>
@@ -100,8 +101,8 @@ Result<OpaqueArgumentInventory> InspectOpaqueArgumentInventory(const TriggerDocu
             if (argument.type != 3) return Status::Ok();
             const auto encoded = argument.value.ToBytes(); if (!encoded.Succeeded()) return Status{encoded.diagnostics};
             const auto bytes = encoded.value->size();
-            if (bytes > 64 * 1024 * 1024 - inventory.totalBytes)
-                return Status::Failure("Trigger.CodeAudit", "TRIGGER_CODE_INVENTORY_BUDGET", "分类统计超过64MiB文本预算，未截断统计。");
+            if (bytes > kScriptTotalBytes - inventory.totalBytes)
+                return Status::Failure("Trigger.CodeAudit", "TRIGGER_CODE_INVENTORY_BUDGET", "代码合计超过 512 MiB，未截断统计。");
             inventory.totalBytes += bytes; ++inventory.arguments;
             const bool valid = types.IsValidLiteral(expected, argument.value.text);
             const auto key = std::tuple{std::string(expected), valid, opaque, dispatch};

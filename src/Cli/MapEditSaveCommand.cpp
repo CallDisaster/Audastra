@@ -10,6 +10,7 @@
 #include "War3MapCore/Services/MapScriptTargetSelection.h"
 #include "War3MapCore/Services/ScriptSavePreparation.h"
 #include "War3MapCore/ApplicationPaths.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 #include <charconv>
@@ -78,7 +79,7 @@ std::optional<std::string> ReadUtf8Text(const std::filesystem::path& path, std::
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     if (!input) { error = "cannot read UTF-8 text file"; return std::nullopt; }
     const auto length = input.tellg();
-    if (length < 0 || length > 1024 * 1024) { error = "text file exceeds 1 MiB budget"; return std::nullopt; }
+    if (length < 0 || static_cast<std::uintmax_t>(length) > kScriptBytes) { error = "text file exceeds 128 MiB"; return std::nullopt; }
     std::string text(static_cast<std::size_t>(length), '\0');
     input.seekg(0);
     if (!text.empty()) input.read(text.data(), static_cast<std::streamsize>(text.size()));
@@ -540,7 +541,7 @@ int RunMapEditSave(int argc, wchar_t** argv) {
             const auto expected = ParseTextExpectation(argv, expectationIndex, error);
             const auto text = ReadUtf8Text(argv[expectationIndex + 3], error);
             if (!expected || !text) return Invalid(error);
-            if (text->size() > 4 * 1024 * 1024 - retainedTriggerTextBytes) return Invalid("trigger text files exceed 4 MiB batch budget");
+            if (text->size() > kScriptTotalBytes - retainedTriggerTextBytes) return Invalid("trigger text files exceed 512 MiB in total");
             retainedTriggerTextBytes += text->size();
             if (!request.triggerEdits) request.triggerEdits.emplace();
             if (global) request.triggerEdits->operations.emplace_back(Trigger::TriggerSetGlobalCodeEdit{*expected, *text});

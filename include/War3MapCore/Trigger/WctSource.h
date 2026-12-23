@@ -1,15 +1,16 @@
 #pragma once
 
 #include "War3MapCore/Types.h"
+#include "War3MapCore/ScriptLimits.h"
 #include <memory>
 #include <span>
 
 namespace War3Map::Trigger {
 
 struct WctSourceLimits {
-    std::size_t maxBytes = 64 * 1024 * 1024;
+    std::size_t maxBytes = kScriptTotalBytes;
     std::size_t maxBlocks = 100000;
-    std::size_t maxBlockBytes = 16 * 1024 * 1024;
+    std::size_t maxBlockBytes = kScriptBytes;
     std::size_t maxCommentBytes = 1024 * 1024;
 };
 

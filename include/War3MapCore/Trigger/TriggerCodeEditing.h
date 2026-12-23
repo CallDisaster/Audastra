@@ -1,6 +1,7 @@
 #pragma once
 
 #include "War3MapCore/Trigger/TriggerDocument.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <cstddef>
 #include <memory>
@@ -75,7 +76,7 @@ private:
 
 class TriggerCodeEditor {
 public:
-    static constexpr std::size_t kDefaultMaxEditedBytes = 2 * 1024 * 1024;
+    static constexpr std::size_t kDefaultMaxEditedBytes = kScriptBytes;
     // 展示基线为 UTF-8 / LF；未编辑时保留原 encoding、originalBytes 和全部 EOL。
     [[nodiscard]] static std::string NormalizedText(const RawText& text);
     [[nodiscard]] static Result<TriggerCodeEditPlan> PrepareText(

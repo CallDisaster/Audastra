@@ -1,6 +1,7 @@
 #include "LuaTriggerEmitter.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Script/LuaAuthorCode.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 #include <new>
@@ -28,9 +29,9 @@ Emitter::Emitter(const Trigger::TriggerDocument& document, const Trigger::UiCata
 void Emitter::Prepare() {
     if (target_.identity.empty() || target_.identity.size() > 256 || target_.apis.size() > 4096 || target_.handleTypes.size() > 512
         || target_.constants.size() > 4096
-        || callbacks_.size() > 1024 || document_.variables.size() > 8192 || document_.triggers.size() > 8192
-        || document_.categories.size() > 8192
-        || document_.argumentNodes.size() > 200000 || document_.ecaNodes.size() > 200000)
+        || callbacks_.size() > kScriptNames || document_.variables.size() > kScriptNames || document_.triggers.size() > kScriptNames
+        || document_.categories.size() > kScriptNames
+        || document_.argumentNodes.size() > kScriptTokens || document_.ecaNodes.size() > kScriptTokens)
         Fail("LUA_INPUT_BUDGET", "输入缺少目标身份或超过编译预算。");
     if (document_.HasTrustedSourceSeal() && document_.UiCatalogSha256() != catalog_.Sha256())
         Fail("LUA_CATALOG_IDENTITY", "触发器来源绑定的 UI Catalog 已变化。");
@@ -77,7 +78,7 @@ void Emitter::Prepare() {
     std::size_t globalBytes = 0;
     for (const auto& global : globals_) {
         const auto bytes = sizeof(LuaGlobalBinding) + global.name.size() + global.type.size();
-        if (bytes > 16 * 1024 * 1024 - globalBytes) Fail("LUA_INPUT_BUDGET", "生成对象符号目录超过 16 MiB 预算。");
+        if (bytes > kScriptTotalBytes - globalBytes) Fail("LUA_INPUT_BUDGET", "生成对象符号目录超过 512 MiB。");
         globalBytes += bytes;
         if (!Identifier(global.name) || RuntimeGlobal(global.name) || MapFunction(global.name)
             || global.name.starts_with("__forge_") || global.name.starts_with("udg_") || global.name.starts_with("gg_trg_")
@@ -159,7 +160,7 @@ void Emitter::AuthorHeader() {
     const auto start = output_.Size();
     output_.Raw(target_.nativeAuthorCode->Header());
     output_.RecordAuthor(start, target_.nativeAuthorCode->Header().size(), 0, LuaSourceSpanKind::AuthorHeader);
-    if (output_.Size() > 8 * 1024 * 1024) Fail("LUA_OUTPUT_BUDGET", "生成文本超过 8 MiB 预算。");
+    if (output_.Size() > kScriptBytes) Fail("LUA_OUTPUT_BUDGET", "生成文本超过 128 MiB。");
 }
 void Emitter::AuthorTrigger(const Trigger::TriggerRecord& trigger, const LuaTriggerSymbol& symbol) {
     currentTrigger_ = trigger.id; currentNode_ = trigger.id; currentOrigin_ = trigger.origin;
@@ -227,8 +228,8 @@ void Emitter::Globals() {
                 type + ":" + std::to_string(variable.isArray) + ":" + std::to_string(variable.size) + ":" + value.code,
                 declarationStart, initializeStart});
         }
-        if (output_.Size() + initialize.Size() > 8 * 1024 * 1024)
-            Fail("LUA_OUTPUT_BUDGET", "变量初始化文本超过 8 MiB 预算。");
+        if (output_.Size() + initialize.Size() > kScriptBytes)
+            Fail("LUA_OUTPUT_BUDGET", "变量初始化文本超过 128 MiB。");
     }
     initialize.End(); initialize.Line("end");
     if (options_.testHotReload)
@@ -246,7 +247,7 @@ void Emitter::Children(const Trigger::EcaNode& node, std::int32_t block, MappedT
 
 void Emitter::Statement(std::uint32_t index, MappedText& output, bool gateEnabled) {
     Visit visit(*this, false, index);
-    if (output.Size() > 8 * 1024 * 1024) Fail("LUA_OUTPUT_BUDGET", "动作文本超过 8 MiB 预算。");
+    if (output.Size() > kScriptBytes) Fail("LUA_OUTPUT_BUDGET", "动作文本超过 128 MiB。");
     const auto& node = document_.ecaNodes[index];
     if (gateEnabled && !node.enabled) return;
     const auto start = output.Size();
@@ -323,8 +324,8 @@ void Emitter::TriggerBody(const Trigger::TriggerRecord& trigger, const LuaTrigge
     std::string conditions = "true";
     bool initialization = trigger.runOnInit != 0;
     for (const auto index : trigger.ecas) {
-        if (events.Size() + actions.Size() > 8 * 1024 * 1024)
-            Fail("LUA_OUTPUT_BUDGET", "触发器注册或动作文本超过 8 MiB 预算。");
+        if (events.Size() + actions.Size() > kScriptBytes)
+            Fail("LUA_OUTPUT_BUDGET", "触发器注册或动作文本超过 128 MiB。");
         if (index >= document_.ecaNodes.size()) Fail("LUA_ECA_INDEX", "根 ECA 索引越界。");
         const auto& node = document_.ecaNodes[index];
         if (!node.enabled) continue;
@@ -415,7 +416,7 @@ LuaTriggerUnit Emitter::Run() {
             if (trigger->customTextFlag) AuthorTrigger(*trigger, symbols_.at(trigger->id));
             else TriggerBody(*trigger, symbols_.at(trigger->id));
             result_.symbols.push_back(symbols_.at(trigger->id));
-            if (output_.Size() > 8 * 1024 * 1024) Fail("LUA_OUTPUT_BUDGET", "生成文本超过 8 MiB 预算。");
+            if (output_.Size() > kScriptBytes) Fail("LUA_OUTPUT_BUDGET", "生成文本超过 128 MiB。");
         }
         for (const auto& binding : callbacks_) {
             const auto start = output_.Size();
@@ -457,7 +458,7 @@ LuaTriggerUnit Emitter::Run() {
         result_.diagnostics.push_back(failure);
     } catch (const SourceMapLimit&) {
         result_.diagnostics.push_back({{DiagnosticSeverity::Error, "Script.Lua", "LUA_SOURCE_MAP_BUDGET",
-            "生成代码来源超过 262144 个范围，没有返回部分候选。", {}}, currentTrigger_, currentNode_});
+            "生成代码的来源范围太多，没有返回部分候选。", {}}, currentTrigger_, currentNode_});
     } catch (const std::bad_alloc&) {
         result_.diagnostics.push_back({{DiagnosticSeverity::Error, "Script.Lua", "LUA_ALLOCATION_FAILED", "编译内存不足。", {}}, currentTrigger_, currentNode_});
     }

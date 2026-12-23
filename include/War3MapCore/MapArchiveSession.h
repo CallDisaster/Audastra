@@ -1,5 +1,6 @@
 #pragma once
 
+#include "War3MapCore/ScriptLimits.h"
 #include "War3MapCore/Types.h"
 
 #include <chrono>
@@ -29,6 +30,8 @@ struct ArchiveExactMember {
     std::vector<std::byte> bytes;
 };
 
+// 平时按下面的默认值读；只有要读整份主脚本的地方才放宽，最多到 kArchiveExactMemberHardBytes。
+inline constexpr std::size_t kArchiveExactMemberHardBytes = kScriptBytes;
 struct ArchiveExactMemberLimits {
     std::size_t memberCount = 256;
     std::size_t pathBytes = 1024;

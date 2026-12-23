@@ -2,6 +2,7 @@
 #include "SoundSettings.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapData/PlacementInitializationRules.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 #include <charconv>
@@ -13,7 +14,7 @@
 
 namespace War3Map::Script::lua {
 namespace {
-constexpr std::size_t kOutputBudget = 64 * 1024 * 1024;
+constexpr std::size_t kOutputBudget = kScriptBytes;
 constexpr MapInitStage kStages[]{MapInitStage::Sounds, MapInitStage::Regions, MapInitStage::Cameras,
     MapInitStage::Upgrades, MapInitStage::TechTree, MapInitStage::Destructables, MapInitStage::Items,
     MapInitStage::Units, MapInitStage::Blizzard, MapInitStage::Globals, MapInitStage::CustomTriggers,
@@ -204,9 +205,9 @@ std::string MapWriter::Resolve(std::string_view text) const {
 }
 void MapWriter::Line(std::string_view value) {
     if (value.size() > kOutputBudget || out_.Size() > kOutputBudget - value.size())
-        Fail("LUA_MAP_OUTPUT_BUDGET", "完整地图Lua文本超过64 MiB字节预算。");
+        Fail("LUA_MAP_OUTPUT_BUDGET", "完整地图Lua文本超过 128 MiB。");
     out_.Line(value);
-    if (out_.Size() > kOutputBudget) Fail("LUA_MAP_OUTPUT_BUDGET", "完整地图Lua文本超过64 MiB字节预算。");
+    if (out_.Size() > kOutputBudget) Fail("LUA_MAP_OUTPUT_BUDGET", "完整地图Lua文本超过 128 MiB。");
 }
 void MapWriter::Call(std::string_view name, std::initializer_list<Expression> arguments) {
     Line(Api(name, "nothing", arguments).code);
@@ -634,7 +635,7 @@ Result<std::string> ComputeLuaMapSourceMapSha256(const LuaMapScriptResult& resul
         AppendString(identity, result.classicObjectsContinuation);
         AppendString(identity, result.classicMainContinuation);
         if (result.requiredApis.size() > 4096 || result.requiredConstants.size() > 4096
-            || result.requiredGlobals.size() > 65536)
+            || result.requiredGlobals.size() > kScriptNames)
             return failure("LUA_MAP_DEPENDENCY_LIMIT", "经典Lua依赖名单超过来源身份预算。");
         for (const auto* names : {&result.requiredApis, &result.requiredGlobals, &result.requiredConstants}) {
             AppendNumber(identity, names->size());

@@ -1,4 +1,5 @@
 #include "War3MapCore/Script/MapRuntimeBoot.h"
+#include "War3MapCore/ScriptLimits.h"
 #include <iostream>
 #include <string>
 #include <stdexcept>
@@ -128,11 +129,11 @@ void LuaUsage() {
     Require(analyze("ExecuteFunc(target)").value->unresolvedDynamicCalls, "dynamic Lua entry remains incomplete");
     Require(analyze("_G['\\065jInitialize']()").value->unresolvedDynamicCalls, "unsupported escape decoding is not absence proof");
     Require(!analyze("--[[unfinished").Succeeded() && !analyze("local x='unfinished").Succeeded(), "incomplete Lua tokens do not prove no dependencies");
-    Require(!analyze(std::string(16 * 1024 * 1024 + 1, ' ')).Succeeded(), "Lua source analysis is bounded");
+    Require(!analyze(std::string(War3Map::kScriptBytes + 1, ' ')).Succeeded(), "Lua source analysis is bounded");
 }
 }
 void LargeScript() {
-    // Real maps exceed one million tokens well inside the 16 MiB script limit (about two million here).
+    // Real maps exceed one million tokens well inside the script limit (about two million here).
     std::string body;
     body.reserve(12 * 1024 * 1024);
     for (int i = 0; i < 100000; ++i)

@@ -687,8 +687,8 @@ Result<std::vector<ArchiveExactMember>> MapArchiveSession::CaptureMembers(
     try {
         const ArchiveExactMemberLimits hard;
         if (limits.memberCount > hard.memberCount || limits.pathBytes > hard.pathBytes ||
-            limits.totalPathBytes > hard.totalPathBytes || limits.memberBytes > hard.memberBytes ||
-            limits.totalBytes > hard.totalBytes || names.size() > limits.memberCount) {
+            limits.totalPathBytes > hard.totalPathBytes || limits.memberBytes > kArchiveExactMemberHardBytes ||
+            limits.totalBytes > kArchiveExactMemberHardBytes || names.size() > limits.memberCount) {
             return fail("EXACT_MEMBER_LIMIT", "明确来源捕获只能收紧硬预算，且请求数量不能超限。");
         }
         std::size_t paths = 0;

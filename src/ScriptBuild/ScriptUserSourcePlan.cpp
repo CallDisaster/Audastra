@@ -4,6 +4,7 @@
 
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <Windows.h>
 #include <algorithm>
@@ -31,8 +32,7 @@ namespace {
 using Kind = ScriptToolchainBindingKind;
 using PlanResult = Result<ScriptUserSourcePlan>;
 constexpr std::size_t kMaxItems = 128;
-constexpr std::uint64_t kFileBytes = 4ull * 1024 * 1024;
-constexpr std::uint64_t kTotalBytes = 32ull * 1024 * 1024;
+constexpr std::uint64_t kFileBytes = kScriptBytes, kTotalBytes = kScriptTotalBytes;
 
 void Fail(std::vector<Diagnostic>& output, std::string code, std::string message,
     const std::filesystem::path& path = {}) {

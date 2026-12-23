@@ -5,6 +5,7 @@
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Jass/ByteLexical.h"
 #include "War3MapCore/Text/SourceEncoding.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "TriggerCodeAuditBlocks.h"
 #include <Windows.h>
 #include <algorithm>
@@ -17,7 +18,7 @@
 
 namespace War3Map::Trigger {
 namespace {
-constexpr std::size_t kBytes = 64 * 1024 * 1024, kBlocks = 262144, kIndividuals = 16384, kEvidence = 4096;
+constexpr std::size_t kBytes = kScriptTotalBytes, kBlocks = kScriptNames, kIndividuals = 16384, kEvidence = 4096;
 constexpr std::size_t kMaxBatchTargets = 512;
 Status Fail(const char* code, std::string message) { return Status::Failure("Trigger.RemoveAudit", code, std::move(message)); }
 std::string Key(AtomicRenameCodeKind kind, StableId id) { return std::to_string(static_cast<unsigned>(kind)) + ":" + std::to_string(id); }

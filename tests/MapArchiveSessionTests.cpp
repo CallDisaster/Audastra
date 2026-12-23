@@ -94,6 +94,27 @@ void RequireNoTemporary(const std::filesystem::path& directory) {
     }
 }
 
+// 主脚本可以有 128 MiB：平时的默认读取额度不变，明说要读这么大时读得出来，再大才拒绝。
+void TestWholeLargeScriptCanBeCaptured() {
+    TempDirectory directory;
+    const auto path = directory.Path() / "large-script.w3x";
+    auto members = Members();
+    const auto script = std::find_if(members.begin(), members.end(), [](const auto& member) { return member.name == "war3map.j"; });
+    Require(script != members.end(), "fixture has a main script");
+    script->data.assign(70u * 1024u * 1024u, std::byte{'/'});
+    RequireSuccess(WriteVerifiedArchive(path, members), "write large script fixture");
+    auto opened = MapArchiveSession::Open(path);
+    RequireSuccess(opened, "open map with a large script");
+    const std::array names{std::string("war3map.j")};
+    Require(!opened.value->CaptureExactMembers(names).Succeeded(), "default limits stay at 64 MiB");
+    ArchiveExactMemberLimits limits; limits.memberBytes = limits.totalBytes = kScriptBytes;
+    const auto captured = opened.value->CaptureExactMembers(names, limits);
+    RequireSuccess(captured, "a whole script can be captured on request");
+    Require(captured.value->front().bytes.size() == 70u * 1024u * 1024u, "captured script is complete");
+    limits.memberBytes = limits.totalBytes = kScriptBytes + 1;
+    Require(!opened.value->CaptureExactMembers(names, limits).Succeeded(), "nothing may ask for more than one script");
+}
+
 void TestTerrainReadSourceIsScopedAndCannotSave() {
     TempDirectory directory;
     const auto path = directory.Path() / "terrain-source.w3x";
@@ -1578,6 +1599,7 @@ int main() {
         TestMinimapSnapshotIsBoundedAndCancellable();
         TestOpenObserverCannotChangeQualification();
         TestRejectedChangesLeaveSessionAndFilesUntouched();
+        TestWholeLargeScriptCanBeCaptured();
         TestTerrainReadSourceIsScopedAndCannotSave();
         TestReadProofOutlivesItsRequestingThread();
         TestCopiesShareMemberBytes();

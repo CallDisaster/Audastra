@@ -3,6 +3,7 @@
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/VerifiedFile.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 #include <cctype>
@@ -10,7 +11,7 @@
 namespace War3Map::Script {
 namespace {
 
-constexpr std::size_t kBaseBytes = 16 * 1024 * 1024;
+constexpr std::size_t kBaseBytes = kScriptBytes;
 
 bool SameMember(std::string_view left, std::string_view right) {
     return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(),
@@ -25,7 +26,7 @@ void Reject(std::vector<Diagnostic>& diagnostics, std::string code, std::string 
 
 bool Freeze(ScriptBaseInput& output, std::span<const std::byte> bytes, std::vector<Diagnostic>& diagnostics) {
     if (bytes.size() > kBaseBytes) {
-        Reject(diagnostics, "SCRIPT_BASE_LIMIT", "基础脚本超过每项 16 MiB 的读取预算");
+        Reject(diagnostics, "SCRIPT_BASE_LIMIT", "基础脚本超过 128 MiB");
         return false;
     }
     auto hash = Sha256(bytes);

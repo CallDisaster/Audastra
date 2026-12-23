@@ -2,6 +2,7 @@
 #include "War3MapCore/Jass/VJass.h"
 #include "War3MapCore/Jass/Preprocessor.h"
 #include "War3MapCore/Lua/LuaCodeModel.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 #include <chrono>
@@ -14,8 +15,8 @@
 
 namespace War3Map::Services {
 namespace {
-constexpr std::size_t kSourceLimit = 32 * 1024 * 1024;
-constexpr std::size_t kTotalLimit = 64 * 1024 * 1024;
+constexpr std::size_t kSourceLimit = kScriptBytes;
+constexpr std::size_t kTotalLimit = kScriptTotalBytes;
 constexpr std::size_t kNameLimit = 1024;
 struct Stopped {};
 struct CallBudget {
@@ -232,7 +233,7 @@ CodeCheckResult CheckCode(const CodeCheckRequest& request, std::stop_token cance
     const auto configuredDeadline = request.language == CodeLanguage::Lua53 ? request.lua.deadline : request.jass.deadline;
     const auto configuredDuration = request.language == CodeLanguage::Lua53 ? request.lua.maxDuration : request.jass.maxDuration;
     const CallBudget budget{actualCancel, (std::min)(configuredDeadline, std::chrono::steady_clock::now()
-        + std::clamp(configuredDuration, std::chrono::milliseconds{0}, std::chrono::milliseconds{30000}))};
+        + std::clamp(configuredDuration, std::chrono::milliseconds{0}, kScriptCheckTime))};
     try {
         if (actualCancel.stop_requested()) {
             result.cancelled = true;

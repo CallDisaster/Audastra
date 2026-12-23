@@ -1,4 +1,5 @@
 #include "War3MapCore/Jass/JassDeclarationIndex.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "JassParser.h"
 #include "JassCheckBudget.h"
 
@@ -8,7 +9,7 @@
 namespace War3Map::Jass {
 DeclarationIndex IndexJassDeclarations(std::span<const JassSource> sources, const JassCheckOptions& options) {
     DeclarationIndex result;
-    constexpr std::size_t maxSymbols = 32768, maxBytes = 8 * 1024 * 1024, maxName = 1024, maxParams = 256;
+    constexpr std::size_t maxSymbols = kScriptNames, maxBytes = kScriptTotalBytes, maxName = 1024, maxParams = 256;
     std::size_t bytes = 0;
     try {
         detail::CheckBudget budget(options);

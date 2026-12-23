@@ -4,6 +4,7 @@
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <iostream>
 #include <charconv>
@@ -82,7 +83,7 @@ int RunLuaTriggerCandidate(const std::filesystem::path& wtgPath, const std::file
             return 2;
         }
     }
-    const auto wtg = Read(wtgPath, 32 * 1024 * 1024), wct = Read(wctPath, 32 * 1024 * 1024);
+    const auto wtg = Read(wtgPath, kScriptTotalBytes), wct = Read(wctPath, kScriptTotalBytes);
     const auto profileBytes = Read(profilePath, 1024 * 1024);
     if (!wtg || !wct || !profileBytes) return 1;
     const auto profile = ParseLuaCandidateProfile(std::string_view(

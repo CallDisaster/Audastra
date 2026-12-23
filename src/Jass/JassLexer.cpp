@@ -1,5 +1,6 @@
 #include "JassLexer.h"
 #include "War3MapCore/Jass/ByteLexical.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "JassCheckBudget.h"
 
 #include <algorithm>
@@ -12,8 +13,8 @@ LexerSource::LexerSource(std::string_view text, std::optional<Text::SourceEncodi
     : text_(text), encoding_(encoding) {
     if (encoding && *encoding != Text::SourceEncoding::Utf8 && *encoding != Text::SourceEncoding::Gbk) {
         Error("SOURCE_ENCODING_INVALID", "来源编码枚举无效；不猜测编码。", 0, 0);
-    } else if (encoding && text.size() > 16 * 1024 * 1024) {
-        Error("SOURCE_ENCODING_BUDGET", "来源文本超过16MiB词法读取预算。", 0, 0);
+    } else if (encoding && text.size() > kScriptBytes) {
+        Error("SOURCE_ENCODING_BUDGET", "来源文本超过 128 MiB。", 0, 0);
     }
 }
 

@@ -2,6 +2,7 @@
 #include "War3MapCore/Script/ClassicLuaCompatibility.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Lua/LuaSyntax.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "LuaMapScriptInternal.h"
 #include "MapSections.h"
 #include "ScriptNames.h"
@@ -11,7 +12,7 @@
 
 namespace War3Map::Script {
 namespace {
-constexpr std::size_t kBundleBytes = 64 * 1024 * 1024;
+constexpr std::size_t kBundleBytes = kScriptTotalBytes;
 bool Identifier(std::string_view value) {
     if (value.empty() || value.size() > 256) return false;
     const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };
@@ -86,13 +87,12 @@ ClassicLuaSaveBundle BuildClassicLuaSaveBundle(const MapInitializationPlan& plan
         std::size_t total = 0;
         for (auto& module : modules) {
             if (module.text.size() > kBundleBytes - total) {
-                fail("CLASSIC_LUA_BUNDLE_BUDGET", "经典Lua地图模块超出64MiB总预算。");
+                fail("CLASSIC_LUA_BUNDLE_BUDGET", "经典Lua地图模块合计超过 512 MiB。");
                 return result;
             }
             total += module.text.size();
             Lua::SyntaxOptions options;
-            options.maxSourceBytes = kBundleBytes;
-            options.maxMemoryBytes = 256 * 1024 * 1024;
+            options.maxSourceBytes = kScriptBytes;
             const auto syntax = Lua::CheckSyntax(module.text, "@" + module.member, options);
             if (!syntax.Succeeded()) {
                 for (const auto& d : syntax.diagnostics) fail("CLASSIC_LUA_MODULE_SYNTAX", module.member + ":" + std::to_string(d.line) + ": " + d.message);

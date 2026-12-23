@@ -1,6 +1,7 @@
 #include "War3MapCore/Services/LuaTriggerCandidate.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/ScriptLimits.h"
 
 #include <algorithm>
 #include <new>
@@ -14,8 +15,8 @@ struct PreparedLuaTriggerInput::State {
     LuaTriggerInputIdentity identity;
 };
 namespace {
-constexpr std::size_t kDocumentBytes = 32 * 1024 * 1024;
-constexpr std::size_t kIdentityBytes = 8 * 1024 * 1024;
+constexpr std::size_t kDocumentBytes = kScriptTotalBytes;
+constexpr std::size_t kIdentityBytes = kScriptBytes;
 template<class T> Result<T> Fail(const char* code, const char* text) {
     return Result<T>::Failure("Script.LuaCandidate", code, text);
 }
@@ -28,8 +29,8 @@ struct Budget {
     void Text(const Trigger::RawText& value) { Take(value.text.size()); Take(value.originalBytes.size()); }
 };
 void CheckDocument(const Trigger::TriggerDocument& document) {
-    if (document.categories.size() > 8192 || document.variables.size() > 8192 || document.triggers.size() > 8192
-        || document.ecaNodes.size() > 200000 || document.argumentNodes.size() > 200000)
+    if (document.categories.size() > kScriptNames || document.variables.size() > kScriptNames || document.triggers.size() > kScriptNames
+        || document.ecaNodes.size() > kScriptTokens || document.argumentNodes.size() > kScriptTokens)
         throw std::length_error("Lua node budget");
     Budget budget{kDocumentBytes};
     budget.Text(document.wct.customCode); budget.Text(document.wct.customComment);
@@ -37,13 +38,13 @@ void CheckDocument(const Trigger::TriggerDocument& document) {
     for (const auto& v : document.variables) { budget.Text(v.name); budget.Text(v.typeName); budget.Text(v.value); }
     for (const auto& v : document.triggers) {
         budget.Text(v.name); budget.Text(v.description); budget.Text(v.customText);
-        if (v.ecas.size() > 200000) throw std::length_error("Lua edge budget");
+        if (v.ecas.size() > kScriptTokens) throw std::length_error("Lua edge budget");
         budget.Take(v.ecas.size() * sizeof(std::uint32_t));
     }
     for (const auto& v : document.ecaNodes) {
         budget.Text(v.name); budget.Take(v.uiSignature.size()); budget.Take(v.uiLayer.size());
         budget.Take(v.uiSource.native().size() * sizeof(std::filesystem::path::value_type));
-        if (v.arguments.size() > 200000 || v.children.size() > 200000) throw std::length_error("Lua edge budget");
+        if (v.arguments.size() > kScriptTokens || v.children.size() > kScriptTokens) throw std::length_error("Lua edge budget");
         budget.Take((v.arguments.size() + v.children.size()) * sizeof(std::uint32_t));
     }
     for (const auto& v : document.argumentNodes) budget.Text(v.value);
@@ -146,8 +147,8 @@ LuaCandidateCompileResult CompileLuaTriggerCandidate(const PreparedLuaTriggerInp
             for (const auto& item : failure.sourceDiagnostics) failure.diagnostics.push_back(item.diagnostic);
             return failure;
         }
-        if (unit.text.size() > 8 * 1024 * 1024)
-            return Fail<LuaTriggerCandidate>("LUA_CANDIDATE_BUDGET", "完整候选超过 8 MiB，没有返回部分脚本。");
+        if (unit.text.size() > kScriptBytes)
+            return Fail<LuaTriggerCandidate>("LUA_CANDIDATE_BUDGET", "完整候选超过 128 MiB，没有返回部分脚本。");
         LuaTriggerCandidate result;
         result.identity_ = state.identity;
         result.unit_ = std::make_shared<const Script::LuaTriggerUnit>(std::move(unit));

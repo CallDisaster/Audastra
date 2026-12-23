@@ -1,5 +1,6 @@
 #include "RuntimeModuleBoot.h"
 #include "War3MapCore/Jass/JassChecker.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "../Jass/JassLexer.h"
 #include <algorithm>
 
@@ -12,8 +13,8 @@ Status Fail(std::string_view message) {
     return Status::Failure("MapRuntime", "RUNTIME_MODULE_BOOT_INVALID", std::string(message));
 }
 Result<Tokens> Lex(std::string_view script) {
-    if (script.size() > 16 * 1024 * 1024) return {{}, Fail("主脚本超过16MiB结构检查预算。").diagnostics};
-    auto tokens = LexJassBounded(script, {}, Jass::JassCheckOptions{}.maxTokens);
+    if (script.size() > kScriptBytes) return {{}, Fail("主脚本超过 128 MiB。").diagnostics};
+    auto tokens = LexJassBounded(script, {}, kScriptTokens);
     if (tokens.Succeeded() && std::any_of(tokens.value->begin(), tokens.value->end(), [](const auto& t) {
         return t.kind == TokenKind::Invalid;
     })) return {{}, Fail("主脚本词法不完整，未安装模块启动。").diagnostics};

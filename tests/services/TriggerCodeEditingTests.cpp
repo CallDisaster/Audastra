@@ -143,10 +143,10 @@ void Rejections(const UiCatalog& catalog) {
     Require(!TriggerCodeEditor::PrepareText(document, catalog, {}, std::string("a\0b", 3)).Succeeded(), "NUL 拒绝。");
     Require(!TriggerCodeEditor::PrepareText(document, catalog, {}, std::string("\xc0\xaf", 2)).Succeeded(), "非 UTF8 编辑拒绝。");
     Same(baseline, Wire(document, catalog));
-    document.wct.customCode = {std::string(3 * 1024 * 1024, ' '), TextEncoding::Utf8, {}};
+    document.wct.customCode = {std::string(kScriptBytes + 1024 * 1024, ' '), TextEncoding::Utf8, {}};
     auto noChange = Take(TriggerCodeEditor::PrepareText(document, catalog, {}, document.wct.customCode.text));
     Require(!noChange.Changed(), "超编辑预算旧块未改仍能查看 / 提交。");
-    Require(!TriggerCodeEditor::PrepareText(document, catalog, {}, document.wct.customCode.text + "x").Succeeded(), "真实修改执行 2 MiB 预算。");
+    Require(!TriggerCodeEditor::PrepareText(document, catalog, {}, document.wct.customCode.text + "x").Succeeded(), "超过一份脚本的上限后不能再改。");
     TriggerCodeEditPlan unsealed;
     Require(!TriggerCodeEditor::Apply(document, catalog, unsealed).Succeeded(), "空计划不能发布。");
     TriggerCodeEditReceipt emptyReceipt;
