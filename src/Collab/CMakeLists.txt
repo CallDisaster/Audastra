@@ -9,6 +9,8 @@ add_library(War3MapCollab STATIC
     MapItems.cpp
     NamePlan.cpp
     ObjectItems.cpp
+    PackedMessage.cpp
+    PacketLink.cpp
     RoomClient.cpp
     RoomHost.cpp
     RoomInvite.cpp

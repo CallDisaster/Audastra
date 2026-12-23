@@ -1,8 +1,7 @@
 #include "War3MapCore/Collab/SecureChannel.h"
 
-#include "War3MapCore/Collab/ItemBytes.h"
+#include "War3MapCore/Collab/PackedMessage.h"
 
-#include <miniz.h>
 #include <sodium.h>
 
 #include <cstring>
@@ -14,7 +13,6 @@ constexpr std::string_view kMagic = "AUDROOM1";
 constexpr std::size_t kOpeningBytes = 8 + 1 + 8 + crypto_scalarmult_BYTES;
 constexpr std::size_t kHeaderBytes = crypto_secretstream_xchacha20poly1305_HEADERBYTES;
 constexpr std::size_t kFrameOverhead = crypto_secretstream_xchacha20poly1305_ABYTES;
-constexpr std::size_t kCompressFrom = 256;
 constexpr std::uint8_t kPacked = 1, kMore = 2; // 帧首字节：整条消息压缩过；后面还有同一条消息的帧
 
 void Ready() {
@@ -46,7 +44,7 @@ struct SecureChannel::State {
     std::string partial; // 正在收的多帧消息
     std::uint8_t partialFlags = 0;
     bool continuing = false;
-    std::vector<std::pair<std::string, bool>> waiting; // 握手完成前要发的消息
+    std::vector<PackedMessage> waiting; // 握手完成前要发的消息
     enum class Stage { Opening, Header, Open, Broken } stage = Stage::Opening;
     bool verified = false, first = true;
     std::size_t limit = kMaximumMessage;
@@ -58,20 +56,9 @@ struct SecureChannel::State {
         sodium_memzero(&sending, sizeof sending);
         sodium_memzero(&receiving, sizeof receiving);
     }
-    void Write(std::string_view message, bool compress) {
-        std::string packedMessage;
-        std::uint8_t flags = 0;
-        if (compress && message.size() >= kCompressFrom) {
-            auto size = mz_compressBound(static_cast<mz_ulong>(message.size()));
-            std::string packed(size, '\0');
-            if (mz_compress2(Bytes(packed), &size, Bytes(message), static_cast<mz_ulong>(message.size()), 3) == MZ_OK && size + 16 < message.size()) {
-                ItemWriter out;
-                out.Number(message.size()); out.Raw(std::string_view(packed).substr(0, size));
-                packedMessage = out.Take();
-                message = packedMessage;
-                flags = kPacked;
-            }
-        }
+    void Write(const PackedMessage& packed) {
+        std::string_view message(*packed.bytes);
+        const std::uint8_t flags = packed.packed ? kPacked : 0;
         do {
             const auto part = message.substr(0, std::exchange(first, false) ? kMaximumFirstFrame : kFrameBytes); // 对方验明之前只收小帧
             message.remove_prefix(part.size());
@@ -131,17 +118,9 @@ struct SecureChannel::State {
         partialFlags = flags;
         continuing = (flags & kMore) != 0;
         if (continuing) return true;
-        body = std::exchange(partial, {});
-        if (!(flags & kPacked)) { messages.push_back(std::move(body)); return true; }
-        ItemReader in(body);
-        const auto size = in.Number();
-        if (!in.Ok() || size > limit) return false;
-        const auto packed = in.Rest();
-        std::string message(static_cast<std::size_t>(size), '\0');
-        auto written = static_cast<mz_ulong>(size);
-        if (mz_uncompress(Bytes(message), &written, Bytes(packed), static_cast<mz_ulong>(packed.size())) != MZ_OK || written != size) return false;
-        messages.push_back(std::move(message));
-        return true;
+        auto message = PackedMessage::Open(std::exchange(partial, {}), (flags & kPacked) != 0, limit);
+        if (message) messages.push_back(std::move(*message));
+        return message.has_value();
     }
     bool Step(std::vector<std::string>& messages) {
         std::size_t used = 0;
@@ -157,7 +136,7 @@ struct SecureChannel::State {
                 if (!Agree(left().substr(0, kOpeningBytes))) return false;
                 used += kOpeningBytes;
                 stage = Stage::Header;
-                for (const auto& [message, compress] : std::exchange(waiting, {})) Write(message, compress);
+                for (const auto& message : std::exchange(waiting, {})) Write(message);
             } else if (stage == Stage::Header) {
                 if (left().size() < kHeaderBytes) break;
                 if (crypto_secretstream_xchacha20poly1305_init_pull(&receiving, Bytes(left()), receiveKey.data()) != 0) return false;
@@ -207,9 +186,12 @@ bool SecureChannel::Receive(std::string_view bytes, std::vector<std::string>& me
 }
 
 bool SecureChannel::Send(std::string_view message, bool compress) {
-    if (message.size() > kMaximumMessage || state_->stage == State::Stage::Broken) return false;
-    if (state_->stage == State::Stage::Opening) state_->waiting.emplace_back(std::string(message), compress);
-    else state_->Write(message, compress);
+    return message.size() <= kMaximumMessage && Send(PackedMessage::Of(message, compress));
+}
+bool SecureChannel::Send(const PackedMessage& message) {
+    if (message.bytes->size() > kMaximumMessage || state_->stage == State::Stage::Broken) return false;
+    if (state_->stage == State::Stage::Opening) state_->waiting.push_back(message);
+    else state_->Write(message);
     return true;
 }
 
