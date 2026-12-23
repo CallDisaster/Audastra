@@ -13,6 +13,7 @@
 #include "War3MapCore/MapData/TerrainClassicDoodads.h"
 #include "War3MapCore/MapData/TerrainBoundsEditing.h"
 #include "War3MapCore/MapData/TerrainEditInspection.h"
+#include "War3MapCore/MapData/TerrainWorkBudget.h"
 #include "War3MapCore/Resources/TerrainTable.h"
 #include "War3MapCore/Text/TextUtil.h"
 #include "War3MapCore/VerifiedFile.h"
@@ -271,6 +272,7 @@ std::vector<ArchiveExactMember> DirectoryMembers(const WorkspaceSnapshot& expect
     if (!checked.Succeeded()) throw Failure{checked.diagnostics};
     return output;
 }
+static_assert(kTerrainExactReadMaximumBytes == ArchiveExactMemberLimits{}.totalBytes);
 std::vector<std::byte> TerrainWire(const TerrainGridSnapshot& grid, std::size_t maximumBytes) {
     const auto tables = grid.header.groundTilesets.size() + grid.header.cliffTilesets.size();
     if (tables > (std::numeric_limits<std::size_t>::max() - 37) / 4)
@@ -500,7 +502,7 @@ Result<TerrainPathingResources> TerrainPathingResources::CaptureNativePairImpl(
             if (!mapNames.empty()) {
                 // W3D等地图结构不能走game fallback；补捕也保留它原本的map-only身份。
                 ArchiveExactMemberLimits limits; limits.memberCount = mapNames.size();
-                limits.memberBytes = limits.totalBytes = target.capturedMaximumBytes_ - target.CaptureBudgetBytes();
+                limits.memberBytes = limits.totalBytes = TerrainExactReadBytes(target.capturedMaximumBytes_ - target.CaptureBudgetBytes());
                 auto members = Take(reader(mapNames, limits));
                 if (members.size() != mapNames.size())
                     Fail("TERRAIN_PATHING_RESOURCE_CHANGED", "双阶段地图结构补捕未返回完整成员集合。");
@@ -589,7 +591,7 @@ Status TerrainPathingResources::CaptureWaterSpecialInputs(const MemberReader& re
         std::vector<ArchiveExactMember> sources;
         const std::array<std::string, 3> mapNames{"war3map.w3b", "war3map.w3d", "war3map.doo"};
         ArchiveExactMemberLimits mapLimits; mapLimits.memberCount = mapNames.size();
-        mapLimits.memberBytes = mapLimits.totalBytes = capturedMaximumBytes_ - sourceBytes_ - objectWorkBytes_;
+        mapLimits.memberBytes = mapLimits.totalBytes = TerrainExactReadBytes(capturedMaximumBytes_ - sourceBytes_ - objectWorkBytes_);
         auto mapMembers = Take(reader(mapNames, mapLimits));
         if (mapMembers.size() != mapNames.size()) Fail("TERRAIN_WATER_SPECIAL_SOURCE", "特殊类型来源捕获不完整。");
         for (auto& member : mapMembers) {
@@ -660,7 +662,7 @@ Status TerrainPathingResources::CaptureResourceMembers(const MemberReader& reade
         ArchiveExactMemberLimits limits;
         limits.memberCount = names.size();
         limits.memberBytes = std::min(kTableBytes, remaining());
-        limits.totalBytes = std::min(names.size() * kTableBytes, remaining());
+        limits.totalBytes = TerrainExactReadBytes(std::min(names.size() * kTableBytes, remaining()));
         auto captured = Take(reader(names, limits));
         if (captured.size() != names.size())
             Fail("TERRAIN_PATHING_RESOURCE_MISSING", "精确资源捕获未返回完整成员集合。");
@@ -785,7 +787,7 @@ Result<TerrainPathingResources> TerrainPathingResources::CaptureInputs(const Mem
             captureCliffMaterials();
             const std::vector<std::string> metadata{"war3map.w3e", "war3map.w3i", "war3map.doo", "war3map.w3b"};
             ArchiveExactMemberLimits limits;
-            limits.memberCount = metadata.size(); limits.memberBytes = limits.totalBytes = maximumBytes;
+            limits.memberCount = metadata.size(); limits.memberBytes = limits.totalBytes = TerrainExactReadBytes(maximumBytes);
             auto captured = Take(reader(metadata, limits));
             for (std::size_t i = 0; i < captured.size(); ++i) {
                 auto& member = captured[i];
@@ -857,7 +859,7 @@ Result<TerrainPathingResources> TerrainPathingResources::CaptureInputs(const Mem
             // 有无W3B均核对实际对象类别；W3D缺失也固定身份，不能用新导入遮蔽分类。
             const std::array<std::string, 1> names{"war3map.w3d"};
             ArchiveExactMemberLimits limits;
-            limits.memberCount = 1; limits.memberBytes = limits.totalBytes = maximumBytes - result.sourceBytes_;
+            limits.memberCount = 1; limits.memberBytes = limits.totalBytes = TerrainExactReadBytes(maximumBytes - result.sourceBytes_);
             auto captured = Take(reader(names, limits));
             if (captured.size() != 1 || captured[0].bytes.size() > maximumBytes - result.sourceBytes_)
                 Fail("TERRAIN_PATHING_RESOURCE_BUDGET", "W3D分类来源不完整或超过累计预算。");
@@ -1069,7 +1071,7 @@ Result<TerrainPathingResources> TerrainPathingResources::CaptureWaterBrushInputs
             Fail("TERRAIN_WATER_RULE_SOURCE", "水刷规则需要经典W3E及有界的实际地面/悬崖palette。");
         const std::vector<std::string> metadata{"war3map.w3e"};
         ArchiveExactMemberLimits metadataLimits;
-        metadataLimits.memberCount = 1; metadataLimits.memberBytes = metadataLimits.totalBytes = maximumBytes;
+        metadataLimits.memberCount = 1; metadataLimits.memberBytes = metadataLimits.totalBytes = TerrainExactReadBytes(maximumBytes);
         auto actual = Take(reader(metadata, metadataLimits));
         if (actual.size() != 1 || !actual.front().present)
             Fail("TERRAIN_WATER_RULE_SOURCE", "水刷规则需要实际来源W3E。");
@@ -1403,7 +1405,7 @@ Status TerrainPathingResources::VerifyFrozenOutput(std::span<const MemberReplace
                 if (nativeDoodadsFrozen_) {
                     if (replacement->data != nativeAfterDoodads_) Fail("TERRAIN_PATHING_RESOURCE_CHANGED", "最终DOO不是冻结的新阶段集合。");
                 } else {
-                    const auto checked = VerifyDoodadPlacementElevationOnly(nativeDoodads_, replacement->data, capturedMaximumBytes_);
+                    const auto checked = VerifyDoodadPlacementElevationOnly(nativeDoodads_, replacement->data, TerrainExactReadBytes(capturedMaximumBytes_));
                     if (!checked.Succeeded()) throw Failure{checked.diagnostics};
                 }
             } else if (replacement && (!dependency.mapPresent || replacement->data.size() != dependency.bytes
@@ -1460,7 +1462,8 @@ Status TerrainPathingResources::VerifyReadbackMembers(const MemberReader& reader
         limits.memberCount = names.size();
         limits.memberBytes = nativeBounds_ || waterBrushRules_ ? maximumBytes : std::min(kTableBytes, maximumBytes);
         // 读取上限同时约束存储和解码大小；不能以解码长度代替调用者预算。
-        limits.totalBytes = maximumBytes;
+        limits.totalBytes = TerrainExactReadBytes(maximumBytes);
+        limits.memberBytes = TerrainExactReadBytes(limits.memberBytes);
         const auto actual = Take(reader(names, limits));
         if (actual.size() != dependencies_.size())
             Fail("TERRAIN_PATHING_RESOURCE_CHANGED", "来源复核没有返回完整依赖集合。");

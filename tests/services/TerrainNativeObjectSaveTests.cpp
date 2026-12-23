@@ -2,6 +2,7 @@
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapData/TerrainUniformDoodadFootprint.h"
+#include "War3MapCore/MapData/TerrainWorkBudget.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
 #include "War3MapCore/Services/MapSaveService.h"
 #include "War3MapCore/Services/TerrainEditService.h"
@@ -604,10 +605,25 @@ void NativeObjectsDoNotWeakenSourceCasOrOldPathingChecks() {
     const auto owner = Take(TerrainPathingSave::CaptureNative(*limited.archive, limited.original, *limited.edits->Terrain(), {}, kBudget));
     const auto budget = TerrainPathingSave::CaptureNative(*limited.archive, limited.original, *limited.edits->Terrain(), {}, owner.SourceBytes());
     Require(!budget.Succeeded(), "reading source bytes alone does not pay the parser working budget");
-    const TerrainSavePlanLimits limits{owner.SourceBytes() + 32768};
+    // 解析工作记在计划额度同比放大的解析峰值里：放不下这份工作的计划额度仍然整体拒绝。
+    const TerrainSavePlanLimits limits{owner.CaptureBudgetBytes() / kTerrainParsePeakScale - 1};
     const auto limitedPlan = TerrainPathingSave::PrepareForSave(*limited.archive, *limited.edits, {}, limits);
     Require(!limitedPlan.Succeeded() || !limitedPlan.value || !limitedPlan.value->SaveGate().Succeeded(),
-        "whole save plan includes typed parser working bytes in cumulative budget");
+        "a plan whose parse allowance cannot hold the typed parser work is refused as a whole");
+}
+
+void ManyDoodadsDoNotUseUpTheSavePlan() {
+    // 约 2.2 MB 的摆放表：按每字节 32 倍估算的解析工作超过 64 MiB 的计划额度，画完地形仍要能正常存盘。
+    Fixture fixture; auto placements = Take(ParseDoodadPlacements(fixture.Member("war3map.doo")));
+    const auto first = placements.doodads.front();
+    for (unsigned id = 2; id <= 45000; ++id) {
+        placements.doodads.push_back(first);
+        placements.doodads.back().creationId = static_cast<decltype(first.creationId)>(id);
+    }
+    fixture.Member("war3map.doo") = Take(placements.Serialize());
+    Require(fixture.Member("war3map.doo").size() * 32 > TerrainSavePlanLimits{}.maximumBytes,
+        "the placement table needs more parse work than the whole plan budget");
+    fixture.Open(); fixture.Paint(); fixture.Save("many-doodads.w3x", true);
 }
 
 void MapAndGameMetadataWinnersRemainBound() {
@@ -2462,10 +2478,10 @@ void WalkableBridgeSourceAndResourceDependenciesRemainBound() {
     unexplained.Open(); unexplained.Paint(); const auto refused=unexplained.Plan();
     Require(!refused.SaveGate().Succeeded() && HasCode(refused.SaveGate(),"TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
         "bridge support cannot hide unexplained old WPM bits under the suppressed terrain");
-    TerrainSavePlanLimits limits; limits.maximumBytes=owner.CaptureBudgetBytes();
+    TerrainSavePlanLimits limits; limits.maximumBytes=owner.SourceBytes();
     const auto bounded=TerrainPathingSave::PrepareForSave(*f.archive,*f.edits,f.gameRoot,limits);
     Require(!bounded.Succeeded() || (bounded.value && !bounded.value->SaveGate().Succeeded()),
-        "capture bytes alone do not waive the complete save-plan output budget");
+        "source bytes alone do not waive the complete save-plan output budget");
     const auto& diagnostics=bounded.Succeeded() && bounded.value ? bounded.value->SaveGate().diagnostics : bounded.diagnostics;
     Require(std::any_of(diagnostics.begin(),diagnostics.end(),[](const auto& diagnostic) {
         return diagnostic.code.find("BUDGET")!=std::string::npos;
@@ -2673,6 +2689,7 @@ int main(int argc, char** argv) {
         DoodadMetadataIsDemandLoadedAndWinnerBound();
         TypedOverrideUsesTheNormalSaveAndUndoChain();
         MissingW3bStillUsesStrictClassificationAndTheSaveChain();
+        ManyDoodadsDoNotUseUpTheSavePlan();
         DependencyReplacementRemovalAndReadbackStayBound();
         NativeObjectsDoNotWeakenSourceCasOrOldPathingChecks();
         MapAndGameMetadataWinnersRemainBound();

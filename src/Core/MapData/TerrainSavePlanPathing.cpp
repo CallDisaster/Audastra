@@ -110,13 +110,16 @@ Result<std::vector<std::byte>> TerrainSavePlan::RebuildPathing(const MapDataEdit
         unitsProof ? &*unitsProof : nullptr, doodadsProof ? &*doodadsProof : nullptr);
     if (!shape.Succeeded()) return {{}, shape.diagnostics};
     // 扩裁仍先消费同一套完整摆放证明；不能把typed形状证明当作任意DOO/Units授权。
-    if (edits.HasTerrainResizeChanges()) return RebuildResizePathing(edits, limits, total, nativeCapture);
+    if (edits.HasTerrainResizeChanges()) return RebuildResizePathing(edits, limits, total, parsePeakBudget - parsePeak, nativeCapture);
     if ((!source && !workspace && !nativeCapture) || total > limits.maximumBytes)
         return Output::Failure(kSubsystem, "TERRAIN_PATHING_REBUILD_SOURCE", "通行重建缺少唯一来源或剩余预算。");
+    // 占地资源的物编与摆放按每字节 32 到 64 倍估算解析工作，大图装不进计划额度：这份工作也记在解析峰值里，
+    // 真正读进来的来源字节仍占计划额度。
+    const auto captureBudget = parsePeakBudget - parsePeak;
     auto captured = nativeCapture ? (*nativeCapture)(*edits.terrainOriginal_, *edits.terrain_,
-        currentDoodads ? &*currentDoodads : nullptr, limits.maximumBytes - total) : source
-        ? TerrainPathingResources::CaptureNative(*source, *edits.terrainOriginal_, *edits.terrain_, gameRoot, limits.maximumBytes - total)
-        : TerrainPathingResources::CaptureNative(*workspace, *edits.terrainOriginal_, *edits.terrain_, gameRoot, limits.maximumBytes - total);
+        currentDoodads ? &*currentDoodads : nullptr, captureBudget) : source
+        ? TerrainPathingResources::CaptureNative(*source, *edits.terrainOriginal_, *edits.terrain_, gameRoot, captureBudget)
+        : TerrainPathingResources::CaptureNative(*workspace, *edits.terrainOriginal_, *edits.terrain_, gameRoot, captureBudget);
     if (!captured.Succeeded() || !captured.value) return {{}, std::move(captured.diagnostics)};
     // G0始终核会话真实旧W3I和窄域字段/范围事务。双阶段G1另外来自最终成员，
     // 两者最终全文和可玩区必须相同，不能因切换owner而跳过原始字段门。
@@ -140,7 +143,7 @@ Result<std::vector<std::byte>> TerrainSavePlan::RebuildPathing(const MapDataEdit
         total += bytes;
         return true;
     };
-    if (!reserve(captured.value->CaptureBudgetBytes()))
+    if (captured.value->CaptureBudgetBytes() > captureBudget || !reserve(captured.value->SourceBytes()))
         return Output::Failure(kSubsystem, "TERRAIN_SAVE_PLAN_BUDGET", "完整通行规则超过保存计划预算。");
     if (!edits.pathingOriginal_) {
         if (members_[1].sourceState != TerrainSaveSourceState::Missing || members_[1].sourceBytes
@@ -322,7 +325,7 @@ Result<std::vector<std::byte>> TerrainSavePlan::RebuildPathing(const MapDataEdit
 }
 
 Result<std::vector<std::byte>> TerrainSavePlan::RebuildResizePathing(const MapDataEditSession& edits,
-    const TerrainSavePlanLimits& limits, std::size_t& total, const NativeResourceCapture* nativeCapture) {
+    const TerrainSavePlanLimits& limits, std::size_t& total, std::size_t captureBudget, const NativeResourceCapture* nativeCapture) {
     using Output = Result<std::vector<std::byte>>;
     const auto proof = edits.VerifyTerrainResizeForSave();
     if (!proof.Succeeded()) return {{}, proof.diagnostics};
@@ -330,7 +333,7 @@ Result<std::vector<std::byte>> TerrainSavePlan::RebuildResizePathing(const MapDa
         return Output::Failure(kSubsystem, "TERRAIN_RESIZE_NATIVE_SOURCE", "扩裁保存需要可信Services分别捕获物理旧来源与完整最终成员。");
     const auto& doodads = edits.current_[MapDataEditSession::Index(MapDataKind::Doodads)];
     auto captured = (*nativeCapture)(*edits.terrainOriginal_, *edits.terrain_,
-        doodads ? &*doodads : nullptr, limits.maximumBytes - total);
+        doodads ? &*doodads : nullptr, captureBudget);
     if (!captured.Succeeded() || !captured.value) return {{}, std::move(captured.diagnostics)};
     auto& resources = *captured.value;
     if (!resources.nativeSourceResources_)
@@ -351,7 +354,7 @@ Result<std::vector<std::byte>> TerrainSavePlan::RebuildResizePathing(const MapDa
         if (total > limits.maximumBytes || count > limits.maximumBytes - total) return false;
         total += count; return true;
     };
-    if (!reserve(resources.CaptureBudgetBytes()))
+    if (resources.CaptureBudgetBytes() > captureBudget || !reserve(resources.SourceBytes()))
         return Output::Failure(kSubsystem, "TERRAIN_SAVE_PLAN_BUDGET", "扩裁G0/G1实际资源超过保存预算。");
     const auto& oldWpm = *edits.pathingOriginal_;
     const auto& savedIntent = *edits.originalPathingRestrictions_;

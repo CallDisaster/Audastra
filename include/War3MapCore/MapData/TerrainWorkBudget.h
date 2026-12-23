@@ -16,4 +16,12 @@ inline constexpr std::size_t kTerrainParsePeakMaximumBytes = 1024ull * 1024 * 10
         ? kTerrainParsePeakMaximumBytes : planBytes * kTerrainParsePeakScale;
 }
 
+// 一次精确读取地图成员的硬上限（ArchiveExactMemberLimits 的默认总量）。带解析工作的额度可以比它大，
+// 交给读取器之前先收回到这里。
+inline constexpr std::size_t kTerrainExactReadMaximumBytes = 64ull * 1024 * 1024;
+
+[[nodiscard]] constexpr std::size_t TerrainExactReadBytes(std::size_t budget) noexcept {
+    return budget < kTerrainExactReadMaximumBytes ? budget : kTerrainExactReadMaximumBytes;
+}
+
 } // namespace War3Map::MapData

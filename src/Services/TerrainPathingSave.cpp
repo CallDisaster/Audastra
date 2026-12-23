@@ -4,6 +4,7 @@
 
 #include "War3MapCore/ObjectData/NativeDestructablePathing.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/MapData/TerrainWorkBudget.h"
 #include "War3MapCore/Services/TerrainEditService.h"
 #include "War3MapCore/Services/TerrainBoundsEditService.h"
 #include "War3MapCore/Services/TerrainResizeEditService.h"
@@ -156,6 +157,7 @@ Result<MapData::MapDataEditSession::PreparedTerrainEdit> PrepareTextureSlot(cons
     const auto fail = [](const char* code, const char* message) { return Output::Failure("Terrain.Palette", code, message); };
     if (!maximumBytes || maximumBytes > 64u * 1024u * 1024u)
         return fail("TERRAIN_PALETTE_BUDGET", "贴图记录资源预算只能在64MiB内收紧且不能为零。");
+    const auto ruleBytes = MapData::TerrainParsePeakBytes(maximumBytes); // 规则捕获还要算上解析摆放和物编的工作
     const auto current = edits.Terrain(); const auto revision = edits.Revision();
     if (!current) return fail("MAP_TERRAIN_UNAVAILABLE", "地形不可编辑。");
     if (table != MapData::TerrainTextureTable::Ground && table != MapData::TerrainTextureTable::Cliff)
@@ -183,17 +185,17 @@ Result<MapData::MapDataEditSession::PreparedTerrainEdit> PrepareTextureSlot(cons
         // 一般捕获器仍坚持旧shape；可信扩裁仅经封闭当前视图捕获，
         // 保存站之后状态仍在，后续命令也须核当前全文而非只看扩裁净差。
         // 两次Verify都独立复核物理地图，不能让current输出替代原始来源。
-        auto view = TerrainReplayDetail::ResourceSource::CaptureCurrent(reader, edits, gameRoot, maximumBytes);
+        auto view = TerrainReplayDetail::ResourceSource::CaptureCurrent(reader, edits, gameRoot, ruleBytes);
         if (!view.Succeeded() || !view.value) return {{}, std::move(view.diagnostics)};
-        auto resources = view.value->CaptureWater(prospective, true, maximumBytes);
+        auto resources = view.value->CaptureWater(prospective, true, ruleBytes);
         if (!resources.Succeeded() || !resources.value) return {{}, std::move(resources.diagnostics)};
-        const auto checked = view.value->Verify(*resources.value, maximumBytes);
+        const auto checked = view.value->Verify(*resources.value, ruleBytes);
         if (!checked.Succeeded()) return {{}, checked.diagnostics};
         if (edits.Terrain() != current || edits.Revision() != revision)
             return fail("TERRAIN_EDIT_STALE", "当前尺寸资源捕获期间地形修订已变化，贴图未修改。");
         auto prepared = edits.PrepareTerrainTextureSlot(table, slot, rawcode, &*resources.value);
         if (!prepared.Succeeded() || !prepared.value) return prepared;
-        const auto finalSource = view.value->Verify(*resources.value, maximumBytes);
+        const auto finalSource = view.value->Verify(*resources.value, ruleBytes);
         if (!finalSource.Succeeded()) return {{}, finalSource.diagnostics};
         return prepared;
     }
@@ -213,7 +215,7 @@ Result<MapData::MapDataEditSession::PreparedTerrainEdit> PrepareTextureSlot(cons
         return fail("TERRAIN_PALETTE_DOODADS_UNAVAILABLE", "贴图表记录需要完整DOO或明确的缺失身份。");
     const MapData::DoodadPlacements empty;
     auto resources = TerrainPathingSave::CaptureWaterBrushRules(source, *original.value->Snapshot(), prospective,
-        doodads.value->Doodads() ? *doodads.value->Doodads() : empty, gameRoot, true, maximumBytes);
+        doodads.value->Doodads() ? *doodads.value->Doodads() : empty, gameRoot, true, ruleBytes);
     if (!resources.Succeeded() || !resources.value) return {{}, resources.diagnostics};
     const auto checked = resources.value->VerifySourceInputs(source, maximumBytes);
     if (!checked.Succeeded()) return {{}, checked.diagnostics};

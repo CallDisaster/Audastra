@@ -146,6 +146,37 @@ private slots:
         auto identityOnly = std::make_shared<TerrainWaterEditRequest>(std::move(*request.value));
         QVERIFY(!LoadTerrainWaterEditResources(identityOnly).Succeeded()); // 未捕获DOO不能被误用为水刷空对象。
     }
+    void ManyDoodadsDoNotBlockWaterEdits_data() {
+        QTest::addColumn<bool>("archive");
+        QTest::newRow("directory") << false;
+        QTest::newRow("archive") << true;
+    }
+    void ManyDoodadsDoNotBlockWaterEdits() {
+        QFETCH(bool, archive);
+        // 约 2.2 MB 的摆放表：按每字节 32 倍估算的解析工作超过 64 MiB 的来源额度，仍要能刷水和画悬崖。
+        MapData::DoodadPlacements placements;
+        MapData::DoodadPlacement placed; placed.rawcode = "Dst0"; placed.position = {960, 960, 0};
+        placed.scale = {1, 1, 1}; placed.flags = 2;
+        for (unsigned id = 1; id <= 45000; ++id) {
+            placed.creationId = static_cast<decltype(placed.creationId)>(id); placements.doodads.push_back(placed);
+        }
+        auto members = TerrainWaterMembers();
+        members.push_back({"war3map.doo", WaterTake(placements.Serialize())});
+        QVERIFY(members.back().data.size() * 32 > 64u * 1024u * 1024u);
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        EditorProject project;
+        InstallTerrainWaterProject(project, directory.path().toStdWString(), archive, members);
+        auto frozen = std::make_shared<TerrainWaterEditRequest>(WaterTake(CaptureTerrainWaterEditRequest(project, true)));
+        const auto captured = WaterTake(LoadTerrainWaterEditResources(frozen));
+        QVERIFY(VerifyTerrainWaterEditResources(captured).Succeeded());
+        const MapData::TerrainStrokePoint first{384, 384};
+        const auto anchor = WaterTake(MapData::CaptureTerrainWaterStrokeAnchor(*frozen->terrain, first));
+        const MapData::TerrainWaterBrush brush{MapData::TerrainWaterBrushKind::Shallow,
+            MapData::TerrainBrushShape::Square, 1, 0, 17, anchor};
+        const auto plan = WaterTake(project.mapEdits_->PrepareTerrainWaterEdit(captured.resources, brush, std::span(&first, 1)));
+        QVERIFY(project.mapEdits_->ApplyPreparedTerrainEdit(plan).Succeeded());
+        QVERIFY(project.mapEdits_->IsDirty());
+    }
     void ActualSourceAndFrozenPreview_data() {
         QTest::addColumn<bool>("archive");
         QTest::newRow("directory") << false;

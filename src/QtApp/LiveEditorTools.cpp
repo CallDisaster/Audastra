@@ -53,6 +53,7 @@
 #include "War3MapCore/Plugins/PluginDiagnostics.h"
 #include "War3MapCore/Render/ModelGameLimits.h"
 #include "War3MapCore/PluginEntries.h"
+#include "War3MapCore/MapData/TerrainWorkBudget.h"
 #include "War3MapCore/Services/TerrainBoundsEditService.h"
 #include "War3MapCore/Services/TerrainPathingSave.h"
 #include "War3MapCore/VerifiedFile.h"
@@ -149,18 +150,20 @@ Result<LiveBoundsPreparation> PrepareLiveBounds(
     using Output = Result<LiveBoundsPreparation>;
     auto verified = VerifyLiveBoundsResources(*request);
     if (!verified.Succeeded()) return {{}, verified.diagnostics};
+    // 解析工作的额度与界面改范围时相同（WorldTerrainBounds.cpp）。
+    const auto ruleBytes = MapData::TerrainParsePeakBytes(request->maximumBytes);
     if (frozen->HasTerrainTypedResizeState()) {
         auto view = request->archive
             ? Services::TerrainSessionResources::Capture(request->archive, frozen, request->gameRoot,
-                request->maximumBytes, request->structureRetainedBytes)
+                ruleBytes, request->structureRetainedBytes)
             : Services::TerrainSessionResources::Capture(*request->directory, frozen, request->gameRoot,
-                request->maximumBytes, request->structureRetainedBytes);
+                ruleBytes, request->structureRetainedBytes);
         if (!view.Succeeded() || !view.value) return {{}, std::move(view.diagnostics)};
-        auto resources = view.value->CaptureNative(*frozen->Terrain(), nullptr, request->maximumBytes);
+        auto resources = view.value->CaptureNative(*frozen->Terrain(), nullptr, ruleBytes);
         if (!resources.Succeeded() || !resources.value) return {{}, std::move(resources.diagnostics)};
         auto prepared = Services::PrepareTerrainBoundsEdit(*frozen, binding.document, binding, *resources.value, intent);
         if (!prepared.Succeeded() || !prepared.value) return {{}, std::move(prepared.diagnostics)};
-        verified = view.value->Verify(*resources.value, request->maximumBytes);
+        verified = view.value->Verify(*resources.value, ruleBytes);
         if (!verified.Succeeded()) return {{}, verified.diagnostics};
         return Output::Success({std::move(request), std::move(*resources.value), std::move(*prepared.value), std::move(*view.value)});
     }
@@ -200,9 +203,9 @@ Result<LiveBoundsPreparation> PrepareLiveBounds(
         return Output::Failure("QtApp.Live", "LIVE_BOUNDS_DOODADS_UNAVAILABLE", "范围编辑需要完整当前装饰物来源。");
     auto resources = request->archive
         ? Services::TerrainPathingSave::CaptureNative(*request->archive, *terrain.value->Snapshot(), *request->terrain,
-            request->gameRoot, request->maximumBytes, currentDoodads)
+            request->gameRoot, ruleBytes, currentDoodads)
         : Services::TerrainPathingSave::CaptureNative(*request->directory, *terrain.value->Snapshot(), *request->terrain,
-            request->gameRoot, request->maximumBytes, currentDoodads);
+            request->gameRoot, ruleBytes, currentDoodads);
     if (!resources.Succeeded()) return {{}, std::move(resources.diagnostics)};
     auto prepared = Services::PrepareTerrainBoundsEdit(*frozen, binding.document, binding, *resources.value, intent);
     if (!prepared.Succeeded()) return {{}, std::move(prepared.diagnostics)};
@@ -2423,7 +2426,7 @@ private:
                     if (capture->structureResources) {
                         const auto path = VerifyLiveBoundsResources(*capture->request);
                         return path.Succeeded() ? capture->structureResources->Verify(capture->resources,
-                            capture->request->maximumBytes) : path;
+                            MapData::TerrainParsePeakBytes(capture->request->maximumBytes)) : path;
                     }
                     return VerifyLiveBoundsResources(*capture->request, &capture->resources);
                 });

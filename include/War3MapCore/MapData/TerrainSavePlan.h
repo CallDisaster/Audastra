@@ -143,7 +143,7 @@ private:
         const std::filesystem::path& gameRoot, const TerrainSavePlanLimits& limits, std::size_t& bytes,
         const NativeResourceCapture* nativeCapture);
     [[nodiscard]] Result<std::vector<std::byte>> RebuildResizePathing(const MapDataEditSession& edits,
-        const TerrainSavePlanLimits& limits, std::size_t& bytes, const NativeResourceCapture* nativeCapture);
+        const TerrainSavePlanLimits& limits, std::size_t& bytes, std::size_t captureBudget, const NativeResourceCapture* nativeCapture);
     std::string sourceSha256_;
     std::uint64_t sessionIdentity_ = 0, revision_ = 0, terrainSourceRevision_ = 0;
     bool terrainChanged_ = false;

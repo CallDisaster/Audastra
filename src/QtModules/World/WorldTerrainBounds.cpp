@@ -2,6 +2,7 @@
 #include "WorldPanelWidgets.h"
 #include "EditorProject.h"
 #include "Commands/MapDataCommands.h"
+#include "War3MapCore/MapData/TerrainWorkBudget.h"
 #include "War3MapCore/Services/TerrainBoundsEditService.h"
 #include "War3MapCore/Services/TerrainPathingSave.h"
 #include "War3MapCore/VerifiedFile.h"
@@ -98,15 +99,17 @@ void PrepareBoundsTask(const Request& request, const MapData::MapDataEditSession
     const std::optional<Rectangle>& intent, const std::string& expectedRulesSha, BoundsResult& result) {
     const auto source = VerifyBoundsSource(request);
     if (!source.Succeeded()) { result.status = source; return; }
+    // 物编与摆放的解析工作另记一份大额度，大图不会因为装饰物多就改不了范围；原文件仍按来源额度读取。
+    const auto ruleBytes = MapData::TerrainParsePeakBytes(request.maximumBytes);
     Result<MapData::TerrainPathingResources> owner;
     if (frozen.HasTerrainTypedResizeState()) {
         auto view = request.archive
             ? Services::TerrainSessionResources::Capture(request.archive, request.structureSnapshot, request.gameRoot,
-                request.maximumBytes, request.structureRetainedBytes)
+                ruleBytes, request.structureRetainedBytes)
             : Services::TerrainSessionResources::Capture(*request.directory, request.structureSnapshot, request.gameRoot,
-                request.maximumBytes, request.structureRetainedBytes);
+                ruleBytes, request.structureRetainedBytes);
         if (!view.Succeeded() || !view.value) { result.status.diagnostics = std::move(view.diagnostics); return; }
-        owner = view.value->CaptureNative(*frozen.Terrain(), nullptr, request.maximumBytes);
+        owner = view.value->CaptureNative(*frozen.Terrain(), nullptr, ruleBytes);
         result.structureResources.emplace(std::move(*view.value));
     } else {
         auto bytes = ReadBoundsSourceTerrain(request);
@@ -123,9 +126,9 @@ void PrepareBoundsTask(const Request& request, const MapData::MapDataEditSession
         }
         owner = request.archive
             ? Services::TerrainPathingSave::CaptureNative(*request.archive, *terrain.value->Snapshot(), *request.terrain,
-                request.gameRoot, request.maximumBytes, currentDoodads)
+                request.gameRoot, ruleBytes, currentDoodads)
             : Services::TerrainPathingSave::CaptureNative(*request.directory, *terrain.value->Snapshot(), *request.terrain,
-                request.gameRoot, request.maximumBytes, currentDoodads);
+                request.gameRoot, ruleBytes, currentDoodads);
     }
     if (!owner.Succeeded()) { result.status.diagnostics = std::move(owner.diagnostics); return; }
     if (!owner.value->NativeCameraMargins()) {
@@ -167,7 +170,7 @@ void PrepareBoundsTask(const Request& request, const MapData::MapDataEditSession
         result.current = {static_cast<std::uint32_t>(values[0]), static_cast<std::uint32_t>(values[1]),
             static_cast<std::uint32_t>(values[2]), static_cast<std::uint32_t>(values[3])};
     }
-    result.status = result.structureResources ? result.structureResources->Verify(*owner.value, request.maximumBytes)
+    result.status = result.structureResources ? result.structureResources->Verify(*owner.value, ruleBytes)
         : VerifyBoundsSource(request, &*owner.value);
     if (result.status.Succeeded()) result.owner.emplace(std::move(*owner.value));
 }

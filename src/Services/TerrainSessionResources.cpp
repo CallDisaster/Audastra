@@ -1,4 +1,6 @@
 #include "War3MapCore/Services/TerrainSessionResources.h"
+#include "War3MapCore/MapData/TerrainResizeEditing.h"
+#include "War3MapCore/MapData/TerrainWorkBudget.h"
 #include "War3MapCore/ObjectData/NativeDestructablePathing.h"
 #include "TerrainPathingFinalOverlay.h"
 
@@ -8,7 +10,9 @@
 
 namespace War3Map::Services {
 namespace {
-constexpr std::size_t HardBytes = 64u * 1024u * 1024u;
+// 当前结构连同解析对象一起记账，上限取解析峰值；每次精确读取仍不超过 64 MiB。
+constexpr std::size_t HardBytes = MapData::kTerrainParsePeakMaximumBytes;
+using MapData::TerrainExactReadBytes;
 using Resources = MapData::TerrainPathingResources;
 using Reader = Resources::HeightSourceReader;
 Status Failure(const char* code, const char* message) {
@@ -36,7 +40,8 @@ struct TerrainSessionResources::State {
         std::vector<std::string> names;
         for (const auto name : MapData::TerrainJournalMemberNames) names.emplace_back(name);
         ArchiveExactMemberLimits limits;
-        limits.memberCount = names.size(); limits.memberBytes = limits.totalBytes = remaining - physicalTerrainBytes * 3;
+        limits.memberCount = names.size();
+        limits.memberBytes = limits.totalBytes = TerrainExactReadBytes(remaining - physicalTerrainBytes * 3);
         auto actual = physical(names, limits);
         if (!actual.Succeeded() || !actual.value) return {std::move(actual.diagnostics)};
         return session->VerifyTerrainJournalBaseline(*actual.value);
@@ -61,12 +66,13 @@ Result<TerrainSessionResources> TerrainSessionResources::CaptureInputs(const Mem
         + state->gameRoot.native().capacity() * sizeof(std::filesystem::path::value_type);
     if (state->ownedBytes >= maximumBytes)
         return Failed<TerrainSessionResources>(Failure("TERRAIN_SESSION_RESOURCE_BUDGET", "当前结构元数据超过捕获预算。"));
-    const auto gate = state->session->VerifyTerrainCurrentStructureInput(maximumBytes - state->ownedBytes);
+    const auto gate = state->session->VerifyTerrainCurrentStructureInput(
+        std::min(maximumBytes - state->ownedBytes, MapData::TerrainResizeLimits{}.maximumCandidateBytes));
     if (!gate.Succeeded()) return {{}, gate.diagnostics};
     {
         const std::array<std::string, 1> name{"war3map.w3e"};
         ArchiveExactMemberLimits limits;
-        limits.memberCount = 1; limits.memberBytes = limits.totalBytes = (maximumBytes - state->ownedBytes) / 4;
+        limits.memberCount = 1; limits.memberBytes = limits.totalBytes = TerrainExactReadBytes((maximumBytes - state->ownedBytes) / 4);
         auto terrain = reader(name, limits);
         if (!terrain.Succeeded() || !terrain.value) return {{}, std::move(terrain.diagnostics)};
         if (terrain.value->size() != 1 || !terrain.value->front().present || terrain.value->front().bytes.empty())
@@ -118,7 +124,8 @@ Result<TerrainSessionResources> TerrainSessionResources::CaptureInputs(const Mem
         state->ownedBytes += parseBytes;
         if (kind == MapDataKind::Doodads) state->doodads = *snapshot.value->Doodads();
     }
-    auto overlay = TerrainPathingFinalDetail::FinalMemberOverlay::Prepare(state->members, {}, maximumBytes - state->ownedBytes);
+    auto overlay = TerrainPathingFinalDetail::FinalMemberOverlay::Prepare(state->members, {},
+        TerrainExactReadBytes(maximumBytes - state->ownedBytes));
     if (!overlay.Succeeded() || !overlay.value) return {{}, std::move(overlay.diagnostics)};
     state->ownedBytes += overlay.value->MetadataBytes(); state->overlay.emplace(std::move(*overlay.value));
     return Output::Success(TerrainSessionResources(std::move(state)));
@@ -161,7 +168,7 @@ Result<TerrainSessionResources> TerrainSessionResources::Capture(const Workspace
 Result<TerrainSessionResources> TerrainSessionResources::Capture(const WorkspaceSnapshot& source,
     const MapData::MapDataEditSession& session, const std::filesystem::path& gameRoot, std::size_t maximumBytes) {
     if (!maximumBytes || maximumBytes > HardBytes)
-        return Failed<TerrainSessionResources>(Failure("TERRAIN_SESSION_RESOURCE_BUDGET", "当前结构捕获预算只能在64MiB内收紧。"));
+        return Failed<TerrainSessionResources>(Failure("TERRAIN_SESSION_RESOURCE_BUDGET", "当前结构捕获预算为零或超过上限。"));
     std::size_t copiedBytes = 0;
     auto frozen = session.FreezeForSave(maximumBytes, &copiedBytes);
     if (!frozen.Succeeded() || !frozen.value) return {{}, std::move(frozen.diagnostics)};
@@ -171,7 +178,7 @@ Result<TerrainSessionResources> TerrainSessionResources::Capture(const Workspace
 Result<TerrainSessionResources> TerrainSessionResources::Capture(std::shared_ptr<const MapArchiveSession> source,
     const MapData::MapDataEditSession& session, const std::filesystem::path& gameRoot, std::size_t maximumBytes) {
     if (!source || !maximumBytes || maximumBytes > HardBytes)
-        return Failed<TerrainSessionResources>(Failure("TERRAIN_SESSION_RESOURCE_BUDGET", "当前结构捕获需要真实归档和64MiB内的预算。"));
+        return Failed<TerrainSessionResources>(Failure("TERRAIN_SESSION_RESOURCE_BUDGET", "当前结构捕获需要真实归档和有效的预算。"));
     std::size_t copiedBytes = 0;
     auto frozen = session.FreezeForSave(maximumBytes, &copiedBytes);
     if (!frozen.Succeeded() || !frozen.value) return {{}, std::move(frozen.diagnostics)};

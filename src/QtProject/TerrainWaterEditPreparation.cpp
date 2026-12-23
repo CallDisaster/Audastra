@@ -2,6 +2,7 @@
 
 #include "EditorProject.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/MapData/TerrainWorkBudget.h"
 #include "War3MapCore/VerifiedFile.h"
 #include "War3MapCore/Services/TerrainPathingSave.h"
 
@@ -201,17 +202,19 @@ Result<TerrainWaterEditCapture> LoadTerrainWaterEditResources(std::shared_ptr<co
         if (retained >= request->maximumBytes)
             return Capture::Failure("Terrain.Water", "TERRAIN_WATER_CAPTURE_BUDGET", "只读来源没有留下地形规则读取预算。");
         const auto maximumBytes = request->maximumBytes - retained;
+        // 摆放按每字节 32 倍估算解析工作，装饰物多的大图装不进来源额度：解析另记一份，原文件仍按来源额度读取。
+        const auto ruleBytes = MapData::TerrainParsePeakBytes(maximumBytes);
         const auto archive = readSource ? std::move(readSource) : request->archive;
         if (request->structureSnapshot) {
             auto view = archive
                 ? Services::TerrainSessionResources::Capture(archive, request->structureSnapshot, request->gameRoot,
-                    maximumBytes, request->structureRetainedBytes)
+                    ruleBytes, request->structureRetainedBytes)
                 : Services::TerrainSessionResources::Capture(*request->directory, request->structureSnapshot, request->gameRoot,
-                    maximumBytes, request->structureRetainedBytes);
+                    ruleBytes, request->structureRetainedBytes);
             if (!view.Succeeded() || !view.value) return {{}, std::move(view.diagnostics)};
-            auto resources = view.value->CaptureWater(*target, request->enforceWaterLimits, maximumBytes);
+            auto resources = view.value->CaptureWater(*target, request->enforceWaterLimits, ruleBytes);
             if (!resources.Succeeded() || !resources.value) return {{}, std::move(resources.diagnostics)};
-            const auto verified = view.value->Verify(*resources.value, maximumBytes);
+            const auto verified = view.value->Verify(*resources.value, ruleBytes);
             if (!verified.Succeeded()) return {{}, verified.diagnostics};
             return Capture::Success({std::move(request), std::move(*resources.value), std::move(*view.value), maximumBytes});
         }
@@ -235,9 +238,9 @@ Result<TerrainWaterEditCapture> LoadTerrainWaterEditResources(std::shared_ptr<co
         if (!terrain.Succeeded()) return {std::nullopt, std::move(terrain.diagnostics)};
         auto resources = archive
             ? Services::TerrainPathingSave::CaptureWaterBrushRules(*archive, *terrain.value->Snapshot(),
-                *target, request->doodads, request->gameRoot, request->enforceWaterLimits, maximumBytes)
+                *target, request->doodads, request->gameRoot, request->enforceWaterLimits, ruleBytes)
             : Services::TerrainPathingSave::CaptureWaterBrushRules(*request->directory, *terrain.value->Snapshot(),
-                *target, request->doodads, request->gameRoot, request->enforceWaterLimits, maximumBytes);
+                *target, request->doodads, request->gameRoot, request->enforceWaterLimits, ruleBytes);
         if (!resources.Succeeded()) return {std::nullopt, std::move(resources.diagnostics)};
         const auto input = resources.value->VerifyWaterBrushInput(*terrain.value->Snapshot(), *target);
         if (!input.Succeeded()) return {std::nullopt, input.diagnostics};
@@ -263,7 +266,8 @@ Status VerifyTerrainWaterEditResources(const TerrainWaterEditCapture& capture, s
         const auto maximumBytes = capture.maximumBytes ? capture.maximumBytes : request.maximumBytes;
         if (maximumBytes > request.maximumBytes)
             return Status::Failure("Terrain.Water", "TERRAIN_WATER_CAPTURE_BUDGET", "复核不能放宽捕获时的规则预算。");
-        if (capture.structureResources) return capture.structureResources->Verify(capture.resources, maximumBytes);
+        if (capture.structureResources)
+            return capture.structureResources->Verify(capture.resources, MapData::TerrainParsePeakBytes(maximumBytes));
         if (readSource) return capture.resources.VerifySourceInputs(*readSource, maximumBytes);
         if (request.archive) return capture.resources.VerifySourceInputs(*request.archive, maximumBytes);
         if (request.directory) return capture.resources.VerifySourceInputs(*request.directory, maximumBytes);

@@ -5,6 +5,7 @@
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapData/TerrainPatchCodec.h"
 #include "War3MapCore/MapData/TerrainDoodadsJournal.h"
+#include "War3MapCore/MapData/TerrainWorkBudget.h"
 
 #include <algorithm>
 #include <cctype>
@@ -248,7 +249,7 @@ Result<MapData::TerrainPathingResources> McpWorkspace::CaptureTerrainWaterResour
     const MapData::DoodadPlacements empty;
     return Services::TerrainPathingSave::CaptureWaterBrushRules(mapDataSource_->Snapshot(),
         *original.value->Snapshot(), prospective ? *prospective : *overlay->edits.Terrain(), doodads ? *doodads : empty,
-        gameRoot_, enforceWaterLimits, MapData::TerrainSavePlanLimits{}.maximumBytes);
+        gameRoot_, enforceWaterLimits, MapData::TerrainParsePeakBytes(MapData::TerrainSavePlanLimits{}.maximumBytes));
 }
 
 Status McpWorkspace::VerifyTerrainWaterResources(const MapData::TerrainPathingResources& owner) const {
@@ -272,11 +273,12 @@ Result<MapData::TerrainPathingResources> McpWorkspace::CaptureTerrainBoundsResou
     const auto& member = current.value->Member(MapDataKind::Doodads);
     if (member.state == MapDataState::Missing)
         return Services::TerrainPathingSave::CaptureNative(mapDataSource_->Snapshot(), *original.value->Snapshot(),
-            *overlay->edits.Terrain(), gameRoot_, MapData::TerrainSavePlanLimits{}.maximumBytes);
+            *overlay->edits.Terrain(), gameRoot_, MapData::TerrainParsePeakBytes(MapData::TerrainSavePlanLimits{}.maximumBytes));
     if (member.state != MapDataState::Ready || member.sources.size() != 1)
         return Output::Failure("MCP", "TERRAIN_BOUNDS_DOODADS_UNAVAILABLE", "范围编辑需要唯一完整DOO来源。");
     return Services::TerrainPathingSave::CaptureNative(mapDataSource_->Snapshot(), *original.value->Snapshot(),
-        *overlay->edits.Terrain(), gameRoot_, MapData::TerrainSavePlanLimits{}.maximumBytes, &member.sources.front().data);
+        *overlay->edits.Terrain(), gameRoot_, MapData::TerrainParsePeakBytes(MapData::TerrainSavePlanLimits{}.maximumBytes),
+        &member.sources.front().data);
 }
 
 Result<MapData::TerrainResizeResources> McpWorkspace::CaptureTerrainResizeResources() {
