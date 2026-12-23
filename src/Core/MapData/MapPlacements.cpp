@@ -251,6 +251,14 @@ Result<UnitPlacements> ParseUnitsLayout(std::span<const std::byte> bytes,
     }
 }
 
+// 随机类型写着 -1、0、1、2 以外的数，只在少数地图里见过。两种布局都能读到结尾时，读出这种数的多半是错了位。
+bool HasOddRandomMode(const UnitPlacements& placements) {
+    return std::any_of(placements.units.begin(), placements.units.end(), [](const UnitPlacement& unit) {
+        const auto* unset = std::get_if<RandomUnset>(&unit.random);
+        return unset && unset->mode != -1;
+    });
+}
+
 Result<DoodadPlacements> ParseDoodadsLayout(std::span<const std::byte> bytes,
     const PlacementReadLimits& limits, PlacementRecordLayout layout) {
     try {
@@ -300,10 +308,11 @@ Result<DoodadPlacements> ParseDoodadsLayout(std::span<const std::byte> bytes,
 Result<UnitPlacements> ParseUnitPlacements(std::span<const std::byte> bytes, const PlacementReadLimits& limits) {
     auto classic = ParseUnitsLayout(bytes, limits, PlacementRecordLayout::Classic);
     if (!classic.Succeeded()) return classic;
-    if (!classic.value->units.empty()
-        && ParseUnitsLayout(bytes, limits, PlacementRecordLayout::SkinId).Succeeded()) {
-        return LayoutFailure<UnitPlacements>(bytes, "war3mapUnits.doo", "WIDGET_LAYOUT_AMBIGUOUS",
-            "单位实例 8/11 的旧布局和 SkinId 布局都能完整读取；不能选择可编辑布局");
+    if (!classic.value->units.empty()) {
+        const auto skin = ParseUnitsLayout(bytes, limits, PlacementRecordLayout::SkinId);
+        if (skin.Succeeded() && (HasOddRandomMode(*classic.value) || !HasOddRandomMode(*skin.value)))
+            return LayoutFailure<UnitPlacements>(bytes, "war3mapUnits.doo", "WIDGET_LAYOUT_AMBIGUOUS",
+                "单位实例 8/11 的旧布局和 SkinId 布局都能完整读取；不能选择可编辑布局");
     }
     classic.value->original_.assign(bytes.begin(), bytes.end());
     return classic;
@@ -330,6 +339,12 @@ Result<UnitPlacements> ReadUnitPlacementsVersioned(std::span<const std::byte> by
             classic.value->recordLayout = PlacementRecordLayout::Undetermined;
             classic.value->original_.assign(bytes.begin(), bytes.end());
             return classic;
+        }
+        const bool classicOdd = HasOddRandomMode(*classic.value), skinOdd = HasOddRandomMode(*skin.value);
+        if (classicOdd != skinOdd) {
+            auto& plain = classicOdd ? skin : classic;
+            plain.value->original_.assign(bytes.begin(), bytes.end());
+            return plain;
         }
         return LayoutFailure<UnitPlacements>(bytes, "war3mapUnits.doo", "WIDGET_LAYOUT_AMBIGUOUS",
             "单位实例 8/11 的旧布局和 SkinId 布局都能完整读取；原成员保持不变");

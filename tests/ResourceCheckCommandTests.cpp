@@ -197,14 +197,14 @@ void WriteMap(const std::filesystem::path& path) {
         units.units.push_back(std::move(unit));
     };
     for (const auto marker : {"uDNR", "bDNR", "iDNR"}) {
-        add(marker, std::monostate{});
+        add(marker, MapData::RandomUnset{});
         add(marker, MapData::RandomAnyUnit{1, 0});
     }
-    add("u001", std::monostate{});
+    add("u001", MapData::RandomUnset{});
     add("u001", MapData::RandomAnyUnit{1, 0}); // mode=0 默认配置仍是普通固定对象。
-    add("n999", std::monostate{});
-    add("sloc", std::monostate{});
-    for (const auto rawcode : {"u002", "u003", "u004", "u005", "u006"}) add(rawcode, std::monostate{});
+    add("n999", MapData::RandomUnset{});
+    add("sloc", MapData::RandomUnset{});
+    for (const auto rawcode : {"u002", "u003", "u004", "u005", "u006"}) add(rawcode, MapData::RandomUnset{});
 
     MapData::DoodadPlacements doodads;
     MapData::DoodadPlacement sameName;

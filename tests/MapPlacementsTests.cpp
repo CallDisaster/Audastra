@@ -195,6 +195,16 @@ void CheckCorruption() {
     Require(rewritten.Succeeded() && *rewritten.value == odd.bytes, "an unknown random mode is written back unchanged");
     auto wrong = *unset.value; wrong.units[0].random = RandomUnset{1};
     RequireWriteFailure(wrong.Serialize(), "PLACEMENT_RANDOM_MODE");
+    // 只有一个随机单位的表，按带皮肤编号的布局错开四个字节也能读到结尾，只是随机类型读成了怪编号：仍按旧布局读。
+    UnitPlacements single; UnitPlacement random;
+    random.rawcode = "hrif"; random.scale = {1, 1, 1}; random.creationId = 1; random.random = RandomAnyUnit{4, 0};
+    single.units.push_back(random);
+    const auto singleBytes = single.Serialize();
+    Require(singleBytes.Succeeded(), "a single random unit can be written");
+    const auto versioned = ReadUnitPlacementsVersioned(*singleBytes.value);
+    Require(versioned.Succeeded() && versioned.value->recordLayout == PlacementRecordLayout::Classic
+        && std::get<RandomAnyUnit>(versioned.value->units[0].random).level == 4,
+        "a shifted reading with an odd random mode does not make the layout ambiguous");
     broken = units; broken.Patch(broken.booleanOffset, 2);
     RequireFailure(ParseUnitPlacements(broken.bytes), "PLACEMENT_INVALID_BOOLEAN");
     broken = units; broken.bytes[52] = std::byte{'H'};
