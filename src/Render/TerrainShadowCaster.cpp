@@ -167,10 +167,10 @@ bool BlockContainsCaster(std::uint32_t x, std::uint32_t y, std::uint32_t width, 
 }
 
 // 原版重算阴影时，朝向镜头的面片按编辑器默认镜头（方位 90°、俯仰 304°）转好再投影。
-// 返回该镜头在实例局部坐标里的位置：距离取远，整张模型的朝向一致。
+// 返回该镜头在实例局部坐标里的位置（距离取远，整张模型的朝向一致）和世界的竖直方向（锁 Z 的面片沿它立着）。
 std::optional<Render::MdxPoseCamera> DefaultCameraInInstance(const TerrainShadowCasterInstanceInput& instance) {
     constexpr double pitch = 56.0 * 3.14159265358979323846 / 180.0;
-    const std::array<double, 3> toward{0, -std::cos(pitch), std::sin(pitch)}, up{0, std::sin(pitch), std::cos(pitch)};
+    const std::array<double, 3> toward{0, -std::cos(pitch), std::sin(pitch)}, up{0, 0, 1};
     Render::MdxPoseCamera camera;
     for (std::size_t column = 0; column < 3; ++column) {
         double eye = 0, above = 0;

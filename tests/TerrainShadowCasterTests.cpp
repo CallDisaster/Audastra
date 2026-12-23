@@ -206,6 +206,9 @@ void CameraFacingQuadsUseTheDefaultEditorCamera() {
         Require(run() == turned, "a Z-locked quad turns towards the default editor camera");
         fixture.instance.nativeMatrix = {0,-1,0,0, 1,0,0,128, 0,0,1,0};
         Require(run() == turned, "the facing of a quad does not depend on the angle of its object");
+        // 倾斜摆放（这里躺倒 90 度）的物体，锁 Z 的面片仍沿世界的竖直方向立着。
+        fixture.instance.nativeMatrix = {1,0,0,0, 0,0,-1,128, 0,1,0,0};
+        Require(run() == turned, "a Z-locked quad stands along the world vertical when its object is tilted");
     }
 }
 void VisibilityAndBrokenModels() {

@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "0.1.33",
+  "version": "0.1.34",
   "repository": "https://github.com/CallDisaster/Audastra-RenderCore.git",
-  "commit": "e6c641c67bf219d009472995fe50a320ac5c45f6",
+  "commit": "c5ee3ca40bc4a71de97cda2c0e9540dc7ba8b2a4",
   "files": [
     {
       "path": ".gitattributes",
@@ -14,7 +14,7 @@
     },
     {
       "path": "CMakeLists.txt",
-      "sha256": "5e389c658221867c7ee65d752e84c2ed8bf8c71ef298825acb313d68ece9b754"
+      "sha256": "1b85fa30a5f6c015ecc67c6d89e6bb468bb2d4b96011b9117df358b0933482d0"
     },
     {
       "path": "COPYRIGHT.md",
@@ -26,7 +26,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "61441309cf06d1fe40b4af041b0537c7bd20de2b6df1640142ffb86ab3e0286e"
+      "sha256": "d1382cf7de30a7f30ab69d10b12d4d2b20f3f69f83f69aac17f333375352c7cd"
     },
     {
       "path": "docs/DRAW_ASSET_VIEW.md",
@@ -318,7 +318,7 @@
     },
     {
       "path": "include/War3RenderCore/PoseTypes.h",
-      "sha256": "1ea647f8c0c5f660bca1a7da5b284f8e3fb2df3af79beee1d4d64fa475cd18d9"
+      "sha256": "03e975321d0e43285d0d8a9c73cbb0bb93c12a686ddd10dedd4eaea089228c86"
     },
     {
       "path": "include/War3RenderCore/Result.h",
@@ -358,7 +358,7 @@
     },
     {
       "path": "src/Render/Assets/MdxPose.cpp",
-      "sha256": "1eb92a9b5599fa4d0f2983d31f4ebf1e12aa0b70b2dbb32402174c8d001cff6d"
+      "sha256": "ad0f732c58de9db969de2e20596633c92b88f9efffb13e9816e9be5234743f36"
     },
     {
       "path": "src/Render/Assets/MdxPremRead.h",
@@ -434,7 +434,7 @@
     },
     {
       "path": "src/RenderCore/Inheritance.md",
-      "sha256": "2da872fac6b9e5e7f619397b1956f2804cce2cebc28e8337d7932ca73ed7290c"
+      "sha256": "a4d8a0043c28ce6da89ff0bdec9e4407fe00e0c994aec4579ede4d13eec8505b"
     },
     {
       "path": "src/RenderCore/MaterialChannels.cpp",
@@ -470,7 +470,7 @@
     },
     {
       "path": "src/RenderCore/PoseMath.cpp",
-      "sha256": "a92b246f5e35040997631cd3b4c9ef79e8d921a3ec51029a255db5a3746acf0c"
+      "sha256": "439abcb3296eff3233df868ec6d44c14d53425b76e56cabe34990a94f54d7e3a"
     },
     {
       "path": "src/RenderCore/PoseMath.h",
@@ -546,7 +546,7 @@
     },
     {
       "path": "tests/MdxCompatibilityTests.h",
-      "sha256": "a78fc0281931b98df14b7a6a345c2c3ebb2cd98e7b3f70ffb4481f6a95d27b63"
+      "sha256": "67dc42f5a446f5c87f06ffc5d786605b9aa233f6afe20008caeed80cbee012a1"
     },
     {
       "path": "tests/MdxModelTests.cpp",
@@ -558,7 +558,7 @@
     },
     {
       "path": "tests/MdxTerrainReceiverTests.cpp",
-      "sha256": "6d11dfaca7d61be959d67ff370fc8d3d94e317f976973e0bb4ad7c832d5a5af7"
+      "sha256": "7ab60d9592ea574473741031a38a475e09f423470cc3350378198d22ca49dd81"
     },
     {
       "path": "tests/MdxTestModel.h",
@@ -590,7 +590,7 @@
     },
     {
       "path": "tests/RenderCoreTests.cpp",
-      "sha256": "910b8611e5374f5e92e5625518e4f2c0c68cb807ea770fa1c44dddccbaa5c766"
+      "sha256": "f9ce5097c0e068bf303c57bfb661bda20a9bd898f0247a41fa0cd5bfc8f197a8"
     },
     {
       "path": "tests/RenderCoverageNodes.h",
