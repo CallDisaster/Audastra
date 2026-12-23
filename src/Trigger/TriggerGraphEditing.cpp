@@ -201,6 +201,7 @@ struct Editor {
     std::set<StableId> typedVariables;
     std::uint64_t nextId;
     std::set<StableId> changedVariableTypes;
+    std::set<StableId> newArrays; // 这一批里从普通变量改成数组的
     std::map<StableId, std::string> origins; // 紧凑写法节点的行列，诊断定位用
     // 整体替换时目标触发器原有的值，按所属触发器记录，只能留在原触发器里。
     std::set<std::pair<StableId, std::string>> preservedCode; // (触发器, 代码类参数值)
@@ -460,7 +461,13 @@ struct Editor {
             case GraphField::VariableType:
                 changedVariableTypes.insert(row->id);
                 return SetText(row->typeName, std::get<std::string>(op.value));
-            case GraphField::VariableArray: row->isArray = std::get<bool>(op.value) ? 1 : 0; break;
+            case GraphField::VariableArray: {
+                const bool array = std::get<bool>(op.value);
+                if (array && row->isArray == 0) newArrays.insert(row->id);
+                if (!array) newArrays.erase(row->id);
+                row->isArray = array ? 1 : 0;
+                break;
+            }
             case GraphField::VariableArraySize: row->size = std::get<std::int32_t>(op.value); break;
             case GraphField::VariableInitialized: row->hasDefault = std::get<bool>(op.value) ? 1 : 0; break;
             case GraphField::VariableInitialValue: return SetText(row->value, std::get<std::string>(op.value));
@@ -1165,11 +1172,15 @@ struct Editor {
         } else if (argument.type == 1) {
             const auto reference = ResolveVariableReference(doc, argument.value.text, mapObjects);
             if (!reference.Succeeded()) return {reference.diagnostics};
-            if (!types.AcceptsVariable(expected, reference.value->type, reference.value->isArray)
-                || reference.value->isArray != argument.indexArgument.has_value())
-                return Fail("TRIGGER_GRAPH_TYPE_MISMATCH", TriggerTypeSystem::NamedVariableType(expected).empty()
-                    ? "变量类型或数组下标资格不符：" + argument.value.text
-                    : "这个事件按名字找变量，只能用不是数组的实数变量：" + argument.value.text);
+            const bool indexed = argument.indexArgument.has_value();
+            if (!types.AcceptsVariable(expected, reference.value->type, reference.value->isArray) || reference.value->isArray != indexed) {
+                const std::string name = "“" + argument.value.text + "”";
+                return Fail("TRIGGER_GRAPH_TYPE_MISMATCH", !TriggerTypeSystem::NamedVariableType(expected).empty()
+                        ? "这个事件按名字找变量，只能用不是数组的实数变量：" + argument.value.text
+                    : reference.value->isArray && !indexed ? "数组变量" + name + "没有填下标。"
+                    : !reference.value->isArray && indexed ? "变量" + name + "不是数组，这里却带着下标；要取消“数组”，先把这些地方换成别的值。"
+                    : "变量" + name + "的类型是 " + reference.value->type + "，这里要用 " + expected + "。");
+            }
         } else if (argument.type == 2 && argument.callEca && *argument.callEca < doc.ecaNodes.size()) {
             const auto& call = doc.ecaNodes[*argument.callEca];
             if (call.type != 3) {
@@ -1208,6 +1219,30 @@ struct Editor {
         };
         for (const auto& trigger : doc.triggers) for (const auto root : trigger.ecas) mark(mark, root, false, 0);
         return inactive;
+    }
+    // 普通变量改成数组以后，还在直接用它的地方都带上下标 0，意思不变；同一批里已经换成带下标的不动。
+    // 按名字找变量的事件不能用数组，照样补上，由后面的类型核对说明原因。
+    Status IndexNewArrays() {
+        std::unordered_set<std::string> names;
+        for (const auto id : newArrays) if (const auto* row = Find(doc.variables, id)) {
+            names.insert(row->name.text);
+            names.insert("udg_" + row->name.text);
+        }
+        if (names.empty()) return Status::Ok();
+        for (std::size_t at = 0, count = doc.argumentNodes.size(); at < count; ++at) {
+            const auto& used = doc.argumentNodes[at];
+            if (used.type != 1 || used.callEca || used.indexArgument || used.insertIndex != 0 || !names.contains(used.value.text)) continue;
+            const auto id = NewId(); if (!id.Succeeded()) return {id.diagnostics};
+            ArgumentNode index;
+            index.id = *id.value;
+            index.type = 3;
+            index.value = RawText{"0", used.value.encoding, {}};
+            doc.argumentNodes.push_back(std::move(index));
+            doc.argumentNodes[at].insertIndex = 1;
+            doc.argumentNodes[at].indexArgument = static_cast<std::uint32_t>(doc.argumentNodes.size() - 1);
+            ++receipt.indexedReferences;
+        }
+        return Status::Ok();
     }
     Status ValidateTouched() {
         Status failures;
@@ -1424,6 +1459,7 @@ Result<TriggerGraphEditReceipt> ApplyPrivateGraphCandidate(const GraphCodeProtec
         }
         ++editor.receipt.appliedOperations;
     }
+    if (const auto indexed = editor.IndexNewArrays(); !indexed.Succeeded()) return Failed<TriggerGraphEditReceipt>(indexed);
     if (const auto valid = WtgWctCodec{}.Validate(candidate, catalog); !valid.Succeeded()) return Failed<TriggerGraphEditReceipt>(valid);
     auto valueSafety = editor.ValidateTouched();
     if (!valueSafety.Succeeded()) return Failed<TriggerGraphEditReceipt>(valueSafety);

@@ -1023,6 +1023,7 @@ QJsonObject GraphReceipt(const TriggerGraphEditReceipt& receipt, McpWorkspace& w
         {"revision", RevisionJson(workspace.Revision())}, {"transaction_active", workspace.HasActiveTransaction()},
         {"applied_operations", QString::number(receipt.appliedOperations)}, {"created", created}, {"renames", renames},
         {"argument_replacements", replacements}, {"removal_audits", removals},
+        {"indexed_references", QString::number(receipt.indexedReferences)},
         {"external_dependencies_verified", false}, {"saved", false}, {"runtime_verified", false}};
 }
 

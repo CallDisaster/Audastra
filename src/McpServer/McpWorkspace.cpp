@@ -585,7 +585,8 @@ Status McpWorkspace::ValidateScalarValue(
         if (variable->isArray != 0) {
             return Status::Failure(
                 "MCP", "MCP_VARIABLE_ARRAY_UNSUPPORTED",
-                "数组变量 " + std::string(declaredName) + " 不能作为普通标量参数；请用数组取值函数。");
+                "数组变量 " + std::string(declaredName) + " 要带下标，标量参数填不了；请用 edit_trigger_graph 写 udg_"
+                    + std::string(declaredName) + "[下标]。");
         }
         if (variable->typeName.text != expectedType) {
             return Status::Failure(

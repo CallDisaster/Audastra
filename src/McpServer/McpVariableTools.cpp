@@ -155,7 +155,7 @@ std::vector<ToolDefinition> VariableToolDefinitions() {
         {"project_identity", "expected_revision", "name", "type_name"}, ToolPermission::Edit);
     auto update = identity; update.insert("id", IdSchema());
     update.insert("changes", BasicSchema(fields));
-    add("variables_update", "原子修改实际提供的类型、数组、长度、初始化flag或初值；changes不能为空，未提供值保留，不自动清空初值或修正长度。改名使用variables_rename。", update,
+    add("variables_update", "原子修改实际提供的类型、数组、长度、初始化flag或初值；changes不能为空，未提供值保留，不自动清空初值或修正长度。普通变量改成数组时，用着它的参数自动带上下标0，个数在indexed_references；带着下标在用的数组不能改回普通变量。改名使用variables_rename。", update,
         {"project_identity", "expected_revision", "id", "changes"}, ToolPermission::Edit);
     auto rename = identity; rename.insert("id", IdSchema()); rename.insert("name", StringSchema());
     rename.insert("code_audits", QJsonObject{{"type", "array"}, {"maxItems", 16384}, {"items", GraphRenameCodeAuditSchema()}});
@@ -394,7 +394,7 @@ QJsonObject InvokeVariableTool(const QString& name, const QJsonObject& arguments
             prepared = {{"ok", true}, {"id", QString::number(subject)}, {"changed", changed}, {"before", oldRow}, {"after", newRow},
                 {"before_binding", GraphBindingJson(receipt.before)}, {"binding", GraphBindingJson(receipt.after)},
                 {"applied_operations", QString::number(receipt.appliedOperations)}, {"renames", RenameJson(receipt)},
-                {"external_dependencies_verified", false}, {"saved", false}, {"runtime_verified", false}, {"changes", panel}};
+                {"indexed_references", QString::number(receipt.indexedReferences)}, {"external_dependencies_verified", false}, {"saved", false}, {"runtime_verified", false}, {"changes", panel}};
             return BodyBudget(prepared);
         };
         const auto applied = host.apply(batch, validate);

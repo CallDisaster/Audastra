@@ -233,10 +233,16 @@ void TypedReferencesAndOpaqueCode() {
         && renamed.value("renames").toArray().first().toObject().value("changed_argument_ids").toArray() == QJsonArray{QString::number(argument)}, "rename updates exact typed reference and reports its stable identity");
     const auto before = f.Bytes(); const auto publications = f.publishes;
     Require(!InvokeVariableTool("variables_delete", f.For(id), f.host).value("ok").toBool(), "typed-reference deletion refuses");
-    auto arrayUpdate = f.For(id); arrayUpdate.insert("changes", QJsonObject{{"is_array", true}});
-    Require(!InvokeVariableTool("variables_update", arrayUpdate, f.host).value("ok").toBool(), "array change cannot invalidate an existing scalar reference"); SameBytes(f, before, publications);
     auto update = f.For(id); update.insert("changes", QJsonObject{{"type_name", "string"}});
     Require(!InvokeVariableTool("variables_update", update, f.host).value("ok").toBool(), "type change invalidating original T refuses atomically"); SameBytes(f, before, publications);
+    auto arrayUpdate = f.For(id); arrayUpdate.insert("changes", QJsonObject{{"is_array", true}});
+    const auto indexed = InvokeVariableTool("variables_update", arrayUpdate, f.host);
+    const auto& reference = f.document.argumentNodes.front();
+    Require(indexed.value("ok").toBool() && indexed.value("indexed_references").toString() == "1" && reference.indexArgument
+        && f.document.argumentNodes[*reference.indexArgument].value.text == "0", "a variable in use becomes an array and its reference gets index 0");
+    auto scalarUpdate = f.For(id); scalarUpdate.insert("changes", QJsonObject{{"is_array", false}});
+    const auto indexedBytes = f.Bytes(); const auto indexedPublications = f.publishes;
+    Require(!InvokeVariableTool("variables_update", scalarUpdate, f.host).value("ok").toBool(), "an array in use silently loses its index"); SameBytes(f, indexedBytes, indexedPublications);
     Fixture opaque; opaque.Create();
     opaque.document.wct.customCode.text = "call LegacyOpaque()\r\n"; opaque.Reparse();
     const auto opaqueId = opaque.document.variables.front().id;

@@ -239,6 +239,7 @@ struct TriggerGraphEditReceipt {
     std::vector<RemovalCodeConfirmation> removalAudits;
     std::vector<GraphArgumentReplacementReceipt> argumentReplacements;
     std::size_t codeIdentityChanges = 0;
+    std::size_t indexedReferences = 0; // 变量改成数组时，自动补上下标 0 的引用
     // 编辑收据不是撤销栈、外部引用证明、保存或运行证明。
     bool externalDependenciesVerified = false;
 };

@@ -118,6 +118,44 @@ void TestRecursiveBatchAndAtomicNames() {
     Require(f.doc.ecaNodes.empty() && f.doc.argumentNodes.empty() && f.doc.variables.empty() && f.doc.triggers.size() == 1
         && f.doc.categories.size() == 1, "no recursive orphan after remove");
 }
+// 变量已经在用，又勾成“数组”：用着它的地方都带上下标 0；带着下标用的不能改回普通变量。
+void TestVariableInUseBecomesArray() {
+    Fixture f;
+    auto batch = f.Batch();
+    batch.operations.emplace_back(GraphCreate{"count", GraphVariableValue{"Count", "integer", false, 1, false, ""}, Parent(GraphParentKind::Variables), {}});
+    auto block = Eca("block", "Block");
+    auto store = Eca("store", "StoreInteger"); store->childBranch = 0; store->arguments.push_back(Scalar(1, "Count"));
+    auto any = Eca("any", "DynamicStore"); any->childBranch = 0; any->arguments = {Scalar(1, "udg_Count"), Scalar(3, "3")};
+    auto nested = Eca("nested", "StoreInteger"); nested->childBranch = 1;
+    GraphArgumentValue sum; auto add = Eca("sum", "AddInteger", UiDefinitionKind::Call);
+    auto kept = Scalar(1, "Count"); kept.clientKey = "kept";
+    add->arguments = {kept, Scalar(3, "5")}; sum.call = add; nested->arguments.push_back(sum);
+    block->children = {store, any, nested};
+    batch.operations.emplace_back(GraphInsertSubtree{Parent(GraphParentKind::TriggerEcas, Id(GraphRecordKind::Trigger, f.doc.triggers[0].id)), {}, block});
+    const auto created = ApplyTriggerGraphEditBatch(f.doc, f.catalog, batch); Require(created.Succeeded(), "a plain variable in three places");
+    Require(created.value->indexedReferences == 0, "creating a variable reported added indexes");
+    const auto variable = Id(GraphRecordKind::Variable, created.value->created.at("count").id);
+    const auto toggle = [&](bool from, bool to) {
+        auto change = f.Batch();
+        change.operations.emplace_back(GraphSet{variable, GraphField::VariableArray, from, to});
+        return ApplyTriggerGraphEditBatch(f.doc, f.catalog, change);
+    };
+    const auto arrays = toggle(false, true);
+    Require(arrays.Succeeded() && arrays.value->indexedReferences == 3, "a variable in use cannot become an array");
+    std::size_t indexed = 0;
+    for (const auto& argument : f.doc.argumentNodes) if (argument.type == 1) {
+        Require(argument.insertIndex == 1 && argument.indexArgument && f.doc.argumentNodes[*argument.indexArgument].type == 3
+            && f.doc.argumentNodes[*argument.indexArgument].value.text == "0", "a reference to the new array has no index 0");
+        ++indexed;
+    }
+    Require(indexed == 3, "references to the new array were lost");
+    const auto encoded = WtgWctCodec{}.Serialize(f.doc, f.catalog); Require(encoded.Succeeded(), "serialize the new array");
+    Require(WtgWctCodec{}.Parse(encoded.value->wtg, encoded.value->wct, f.catalog).Succeeded(), "read the new array back");
+    const auto before = f.Batch().expected.currentWtgSha256;
+    const auto back = toggle(true, false);
+    Require(!back.Succeeded() && back.diagnostics.front().message.find("不是数组") != std::string::npos
+        && f.Batch().expected.currentWtgSha256 == before, "an array in use silently lost its indexes");
+}
 void TestFailurePublishesNothing() {
     Fixture f; const auto unchanged = f.Batch().expected; auto batch = f.Batch(); const auto category = Id(GraphRecordKind::Category, f.doc.categories[0].id);
     batch.operations.emplace_back(GraphCreate{"new", GraphTriggerValue{"NeverPublished"}, Parent(GraphParentKind::CategoryTriggers, category,
@@ -1034,7 +1072,7 @@ void TestLargeMapPatchAndSubtreePerformance() {
 }
 
 int main() {
-    try { TestPlacement(); TestTriggerNames(); TestPatchAndDiff(); TestFeatureText(); TestCodeArguments(); TestTextNotation(); TestFunctionSlotArguments(); TestRecursiveBatchAndAtomicNames(); TestFailurePublishesNothing(); TestWritableLoopTargets(); TestObjectCodeGraphAndAtomicRename();
+    try { TestPlacement(); TestTriggerNames(); TestPatchAndDiff(); TestFeatureText(); TestCodeArguments(); TestTextNotation(); TestFunctionSlotArguments(); TestRecursiveBatchAndAtomicNames(); TestVariableInUseBecomesArray(); TestFailurePublishesNothing(); TestWritableLoopTargets(); TestObjectCodeGraphAndAtomicRename();
         TestArgumentReplacementKeepsSiblingCode(); TestArgumentReplacementRejectsStaleAndRollsBack(); TestArgumentReplacementOpaqueAndDynamicTypes();
         TestInsertUnderArgumentCallRejected();
         TestLargeMapPatchAndSubtreePerformance();
