@@ -126,15 +126,20 @@ void ClippingOverlapAndFailureAtomicity() {
     };
     reject(Placement(), std::nullopt, "TERRAIN_DOODAD_FIXED_ROTATION");
     reject(Placement(), std::numeric_limits<float>::infinity(), "TERRAIN_DOODAD_FIXED_ROTATION");
-    reject(Placement(0.785398185f), -1.0f, "TERRAIN_DOODAD_ANGLE_AMBIGUOUS");
-    reject(Placement(), 45.0f, "TERRAIN_DOODAD_ANGLE_AMBIGUOUS");
-    reject(Placement(0,128,std::nextafter(128.0f,0.0f)), -1.0f, "TERRAIN_UNIFORM_SNAP_AMBIGUOUS");
     reject(Placement(std::numeric_limits<float>::quiet_NaN()), -1.0f, "TERRAIN_UNIFORM_PLACEMENT_DOMAIN");
     // 临界点两侧有明确间隔后按不同方向生成，不能把所有相邻角度都拒绝。
     std::vector<std::uint8_t> low(256,0x40), high(256,0x40);
     Check(AddDoodadFootprint(low, Header(), Placement(0.785f), image, 2, -1.0f));
     Check(AddDoodadFootprint(high, Header(), Placement(0.786f), image, 2, -1.0f));
     Require(low != high, "angles on opposite sides of the boundary select different matrices");
+    // 45度正好在两个方向中间，往上取；弧度差一点不到的往下取。坐标离格线只差一个最小的浮点数，仍算在前一格。
+    const auto draw = [&](DoodadPlacement p, float fixed) {
+        std::vector<std::uint8_t> cells(256,0x40); Check(AddDoodadFootprint(cells, Header(), p, image, 2, fixed)); return cells;
+    };
+    Require(draw(Placement(0.785398185f), -1.0f) == low && draw(Placement(), 45.0f) == draw(Placement(), 90.0f),
+        "an angle on the boundary has one answer");
+    Require(draw(Placement(0,128,std::nextafter(128.0f,0.0f)), -1.0f) == draw(Placement(0,128,127), -1.0f),
+        "a coordinate next to the grid line has one answer");
 }
 void WalkableSuppressionSharesProjectionWithoutRgbBits() {
     constexpr auto contribution = TerrainNativeFootprintContribution::WalkableTerrainSuppression;
@@ -191,10 +196,9 @@ void AlphaAffectsUniformityAndOldDomainRemainsValid() {
     Require(actual==old,"old uniform angle-independent domain and output remain intact");
     bytes[21]=std::byte{};
     image=Take(DecodeDoodadFootprintTga(bytes)); Require(!image.uniform,"alpha change triggers native angular snapping");
-    const auto before=actual;
-    Require(!AddDoodadFootprint(actual,Header(),Placement(0.785398185f),image,2,-1.0f).Succeeded(),
-        "equal RGB with unequal alpha cannot bypass angular ambiguity");
-    Require(actual==before,"alpha-sensitive rejection is atomic");
+    std::vector<std::uint8_t> turned(256,0x40);
+    Check(AddDoodadFootprint(turned,Header(),Placement(0.785398185f),image,2,-1.0f));
+    Require(turned==old,"equal RGB with unequal alpha draws the same square through the angular path");
     auto truncated=bytes; truncated.pop_back(); Require(!DecodeDoodadFootprintTga(truncated).Succeeded(),"truncated image refuses");
     auto right=bytes; right[17]|=std::byte{16}; Require(!DecodeDoodadFootprintTga(right).Succeeded(),"unproved right origin refuses");
     auto rle=RawRle(bytes); Require(!DecodeDoodadFootprintTga(rle).Succeeded(),"legacy borrowed entry still refuses RLE");

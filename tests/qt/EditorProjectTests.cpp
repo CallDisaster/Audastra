@@ -1085,8 +1085,8 @@ private slots:
     void WalkableDestructableNormalSaveAndUndoRedo();
     void WalkableDestructableOriginalSaveAndUndoRedo_data();
     void WalkableDestructableOriginalSaveAndUndoRedo();
-    void WalkableDestructableOriginalWorkerRejectsBeforeWrite_data();
-    void WalkableDestructableOriginalWorkerRejectsBeforeWrite();
+    void WalkableDestructableOriginalVariants_data();
+    void WalkableDestructableOriginalVariants();
     void WalkableDestructableCustomSaveAndUndoRedo_data();
     void WalkableDestructableCustomSaveAndUndoRedo();
     void WalkableDestructableCustomWorkerRejectsBeforeWrite_data();
@@ -1097,10 +1097,10 @@ private slots:
     void WalkableCategoryCUnavailableRejectsBeforeWrite();
     void WalkableCategoryCSourceDriftRejectsBeforeWrite_data();
     void WalkableCategoryCSourceDriftRejectsBeforeWrite();
-    void WalkableCategoryCOldGridRejectsBeforeWrite_data();
-    void WalkableCategoryCOldGridRejectsBeforeWrite();
-    void WalkableDestructableWorkerRejectsBeforeWrite_data();
-    void WalkableDestructableWorkerRejectsBeforeWrite();
+    void WalkableCategoryCOldGridIsKept_data();
+    void WalkableCategoryCOldGridIsKept();
+    void WalkableDestructableStatesAndDrift_data();
+    void WalkableDestructableStatesAndDrift();
     void NativeObjectCatalogReadLeaseBlocksSourceWrite();
     void PathingIntentLateEditStalesFrozenProject();
     void LegacyPathingIntentProjectKeepsStrictCompatibility();
@@ -2698,12 +2698,11 @@ void EditorProjectTests::EffectiveDoodadCategorySaveAndUndoRedo() {
 
 void EditorProjectTests::EffectiveDoodadCategoryWorkerRejectsBeforeWrite_data() {
     QTest::addColumn<QString>("scenario"); QTest::addColumn<bool>("inPlace"); QTest::addColumn<QString>("code");
-    for (const auto* scenario : {"wrong-wire", "selector", "duplicate-category-address", "old-wpm-other-grid"})
+    for (const auto* scenario : {"wrong-wire", "selector", "duplicate-category-address", "source-drawn-on-the-other-grid"})
         for (const bool inPlace : {false, true}) {
             const auto name = QString("effective-category-reject-%1-%2").arg(scenario, inPlace ? "in-place" : "save-as").toUtf8();
             const auto code = std::string_view(scenario) == "wrong-wire" ? "TERRAIN_NATIVE_OBJECT_DOODAD_TYPE"
-                : std::string_view(scenario) == "old-wpm-other-grid" ? "TERRAIN_PATHING_SOURCE_UNEXPLAINED"
-                : "TERRAIN_NATIVE_OBJECT_METADATA";
+                : std::string_view(scenario) == "source-drawn-on-the-other-grid" ? "" : "TERRAIN_NATIVE_OBJECT_METADATA"; // 空：照样能存
             QTest::newRow(name.constData()) << QString::fromUtf8(scenario) << inPlace << QString::fromUtf8(code);
         }
 }
@@ -2717,7 +2716,7 @@ void EditorProjectTests::EffectiveDoodadCategoryWorkerRejectsBeforeWrite() {
     const bool custom = scenario == "selector";
     const std::string rawcode = custom ? "ZE01" : "OE01";
     auto members = EffectiveCategoryQtMembers(custom, "E", std::string("C"), rawcode,
-        scenario == "old-wpm-other-grid" ? 14 : 12); QVERIFY(!members.empty());
+        scenario == "source-drawn-on-the-other-grid" ? 14 : 12); QVERIFY(!members.empty());
     if (scenario == "wrong-wire") {
         const auto w3d = std::find_if(members.begin(), members.end(), [](const auto& member) { return member.name == "war3map.w3d"; });
         QVERIFY(w3d != members.end());
@@ -2744,6 +2743,8 @@ void EditorProjectTests::EffectiveDoodadCategoryWorkerRejectsBeforeWrite() {
             rows.push_back({"dca2", "category", "DoodadData", "doodadCategory", "0", "0", "0", ""});
         metadata->data = NativeDoodadQtTable({"ID", "field", "slk", "type", "repeat", "data", "index", "useSpecific"}, rows);
     }
+    // 来源通行是按另一种格子画的：占地照来源留着，只加上深水。
+    if (code.isEmpty()) return CheckNativeDoodadNormalSaveAndUndoRedo(members, inPlace, false, nullptr, game);
     const auto expectedCode = code.toUtf8();
     CheckNativeDoodadWorkerRejectsBeforeWrite(members, inPlace, expectedCode.constData(), NativeDoodadQtMutation::None, game);
 }
@@ -2879,13 +2880,9 @@ void EditorProjectTests::CGridVariantSourceUsesActualDirectory() {
     if (occluded) {
         const auto sameAggregate = CGridInvariantQtMembers(-1, true); QVERIFY(!sameAggregate.empty());
         QCOMPARE(members[2].data, sameAggregate[2].data);
-        // 已从实际启动目录确定snap4，OR相同不再因另一未采用网格而拒绝。
-        CheckNativeDoodadNormalSaveAndUndoRedo(members, inPlace, false, nullptr, game);
-    } else {
-        // 来源WPM手写snap2；实际启动目录选snap4，必须按完整旧WPM解释门拒绝。
-        CheckNativeDoodadWorkerRejectsBeforeWrite(members, inPlace, "TERRAIN_PATHING_SOURCE_UNEXPLAINED",
-            NativeDoodadQtMutation::None, game);
     }
+    // 实际启动目录选snap4。来源手写的是snap2：合起来一样的算得出来，不一样的那几格照来源留着。
+    CheckNativeDoodadNormalSaveAndUndoRedo(members, inPlace, false, nullptr, game);
 }
 
 void EditorProjectTests::CGridStartupDirectoryDriftRejectsBeforeWrite_data() {
@@ -3077,7 +3074,8 @@ void EditorProjectTests::CheckNativeDoodadWorkerRejectsBeforeWrite(const std::ve
 
 void EditorProjectTests::FixedRotationNormalSaveAndUndoRedo_data() {
     QTest::addColumn<bool>("custom"); QTest::addColumn<float>("degrees"); QTest::addColumn<bool>("inPlace");
-    for (const bool custom : {false, true}) for (const int degrees : {0, 90}) for (const bool inPlace : {false, true}) {
+    // 45度正好在两个方向中间，和90度一样。
+    for (const bool custom : {false, true}) for (const int degrees : {0, 45, 90}) for (const bool inPlace : {false, true}) {
         const auto name = QString("fixed-rotation-%1-%2-%3")
             .arg(custom ? "custom" : "original").arg(degrees).arg(inPlace ? "in-place" : "save-as").toUtf8();
         QTest::newRow(name.constData()) << custom << static_cast<float>(degrees) << inPlace;
@@ -3104,10 +3102,6 @@ void EditorProjectTests::FixedRotationWorkerRejectsBeforeWrite_data() {
         << false << 90.0f << true << true << QStringLiteral("TERRAIN_NATIVE_OBJECT_DOODAD_TYPE");
     QTest::newRow("fixed-rotation-int32-custom-copy")
         << true << 90.0f << true << false << QStringLiteral("TERRAIN_NATIVE_OBJECT_DOODAD_TYPE");
-    QTest::newRow("fixed-rotation-ambiguous-original-copy")
-        << false << 45.0f << false << false << QStringLiteral("TERRAIN_DOODAD_ANGLE_AMBIGUOUS");
-    QTest::newRow("fixed-rotation-ambiguous-custom-in-place")
-        << true << 45.0f << false << true << QStringLiteral("TERRAIN_DOODAD_ANGLE_AMBIGUOUS");
 }
 
 void EditorProjectTests::FixedRotationWorkerRejectsBeforeWrite() {
@@ -3194,19 +3188,17 @@ void EditorProjectTests::WalkableDestructableOriginalSaveAndUndoRedo() {
     CheckNativeDoodadNormalSaveAndUndoRedo(fixture.members, inPlace, textureChange, &fixture.editedPathing);
 }
 
-void EditorProjectTests::WalkableDestructableOriginalWorkerRejectsBeforeWrite_data() {
+void EditorProjectTests::WalkableDestructableOriginalVariants_data() {
     QTest::addColumn<QString>("scenario"); QTest::addColumn<bool>("inPlace"); QTest::addColumn<QString>("code");
     for (const bool inPlace : {false, true}) {
         const auto add = [&](const char* scenario, const char* code) {
             const auto name = QString("walkable-original-%1-%2").arg(scenario).arg(inPlace ? "in-place" : "save-as").toUtf8();
             QTest::newRow(name.constData()) << QString::fromLatin1(scenario) << inPlace << QString::fromLatin1(code);
         };
-        add("other-field", "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED");
-        // 通行图清空的桥没有占地；这张样图的通行数据里还留着桥的占地，对不上，照样不写。
-        // 通行数据也没有占地时能保存，见 TerrainNativeObjectSaveTests。
-        for (const auto* scenario : {"path-empty", "path-underscore", "path-none"})
-            add(scenario, "TERRAIN_PATHING_SOURCE_UNEXPLAINED");
-        add("parent-with-fields", "TERRAIN_NATIVE_OBJECT_INHERITANCE");
+        // 能存（没有错误码）：占地清空的桥、父对象在地图里改成可走而自己没改的桥，都没有占地，
+        // 来源里留着的占地照来源；45度和90度一样；后缀这类字段和占地无关。
+        for (const auto* scenario : {"path-empty", "path-underscore", "path-none", "parent-with-fields", "rotation-between", "other-field"})
+            add(scenario, "");
         for (const auto* scenario : {"walkable-wire-real", "walkable-value-two"})
             add(scenario, "TERRAIN_NATIVE_OBJECT_WALKABLE_TYPE");
         for (const auto* scenario : {"path-wire-int", "rotation-wire-real"})
@@ -3215,14 +3207,13 @@ void EditorProjectTests::WalkableDestructableOriginalWorkerRejectsBeforeWrite_da
             add(scenario, "TERRAIN_NATIVE_OBJECT_METADATA");
         for (const auto* scenario : {"rotation-above-domain", "rotation-below-domain"})
             add(scenario, "TERRAIN_DOODAD_FIXED_ROTATION");
-        add("rotation-ambiguous", "TERRAIN_DOODAD_ANGLE_AMBIGUOUS");
         add("follow-z", "TERRAIN_WALKABLE_DESTRUCTABLE_DOODADS_CHANGED");
         add("pathing-resource-drift", "TERRAIN_NATIVE_PAIR_RULE_CHANGED");
         add("source-drift", "SOURCE_CHANGED");
     }
 }
 
-void EditorProjectTests::WalkableDestructableOriginalWorkerRejectsBeforeWrite() {
+void EditorProjectTests::WalkableDestructableOriginalVariants() {
     using namespace ObjectData;
     QFETCH(QString, scenario); QFETCH(bool, inPlace); QFETCH(QString, code);
     auto fixture = WalkableDestructableNativeQtMembers("combined"); auto& members = fixture.members; QVERIFY(!members.empty());
@@ -3239,7 +3230,7 @@ void EditorProjectTests::WalkableDestructableOriginalWorkerRejectsBeforeWrite() 
         auto custom = NativeObjectDocument::CreateEmpty(ObjectType::Destructable); QVERIFY(custom.Succeeded() && custom.value);
         QVERIFY(custom.value->AddCustomObject("Zb01", "Br01").Succeeded());
         const auto* original = native->FindObject(bridge); QVERIFY(original);
-        // 子对象不带 walkable：父的 walkable 覆盖没被遮住，才是“不能解释继承”的情形（被遮住时放行）。
+        // 子对象不带 walkable：地图对父对象的修改不传给它，它仍是标准的不可走。
         for (const auto& modification : original->modifications) {
             if (modification.key.fieldId == "bwal") continue;
             const auto type = native->ModificationValueType(bridge, modification.key); QVERIFY(type);
@@ -3261,7 +3252,7 @@ void EditorProjectTests::WalkableDestructableOriginalWorkerRejectsBeforeWrite() 
     else if (scenario == "rotation-wire-real") QVERIFY(replace("bfxr", NativeValueType::Real, 90.25f));
     else if (scenario == "path-empty" || scenario == "path-underscore" || scenario == "path-none")
         QVERIFY(replace("bptx", NativeValueType::String, std::string(scenario == "path-empty" ? "" : scenario == "path-underscore" ? "_" : "none")));
-    else if (scenario == "rotation-above-domain" || scenario == "rotation-below-domain" || scenario == "rotation-ambiguous")
+    else if (scenario == "rotation-above-domain" || scenario == "rotation-below-domain" || scenario == "rotation-between")
         QVERIFY(replace("bfxr", NativeValueType::Unreal, scenario == "rotation-above-domain" ? 361.0f : scenario == "rotation-below-domain" ? -361.0f : 45.0f));
     const auto wire = NativeObjectCodec(ObjectType::Destructable).Serialize(*native); QVERIFY(wire.Succeeded() && wire.value);
     w3b->data = *wire.value;
@@ -3283,6 +3274,8 @@ void EditorProjectTests::WalkableDestructableOriginalWorkerRejectsBeforeWrite() 
         auto metadata = std::find_if(members.begin(), members.end(), [](const auto& member) { return member.name == "Units/DestructableMetaData.slk"; });
         QVERIFY(metadata != members.end()); metadata->data = NativeDoodadQtTable(columns, rows);
     }
+    if (code.isEmpty()) return CheckNativeDoodadNormalSaveAndUndoRedo(members, inPlace, false,
+        scenario == "rotation-between" || scenario == "other-field" ? &fixture.editedPathing : nullptr);
     const auto mutation = scenario == "follow-z" ? NativeDoodadQtMutation::FollowHeight
         : scenario == "pathing-resource-drift" ? NativeDoodadQtMutation::ResourceReplacement
         : scenario == "source-drift" ? NativeDoodadQtMutation::SourceDrift : NativeDoodadQtMutation::None;
@@ -3491,7 +3484,7 @@ void EditorProjectTests::WalkableCategoryCSourceDriftRejectsBeforeWrite() {
     QCOMPARE(mutations, 1);
 }
 
-void EditorProjectTests::WalkableCategoryCOldGridRejectsBeforeWrite_data() {
+void EditorProjectTests::WalkableCategoryCOldGridIsKept_data() {
     QTest::addColumn<bool>("four"); QTest::addColumn<bool>("inPlace");
     for (const bool four : {false, true}) for (const bool inPlace : {false, true}) {
         const auto row = QString("walkable-c-wrong-old-grid-%1-%2").arg(four ? "c4" : "c2", inPlace ? "in-place" : "save-as").toUtf8();
@@ -3499,18 +3492,20 @@ void EditorProjectTests::WalkableCategoryCOldGridRejectsBeforeWrite_data() {
     }
 }
 
-void EditorProjectTests::WalkableCategoryCOldGridRejectsBeforeWrite() {
+void EditorProjectTests::WalkableCategoryCOldGridIsKept() {
     QFETCH(bool, four); QFETCH(bool, inPlace);
     QTemporaryDir root; QVERIFY(root.isValid());
     const auto game = std::filesystem::path(root.filePath("startup-game").toStdWString());
     QVERIFY(WriteStartupCategoryQtGame(game, four ? "[DoodadCategories]\nC=bridge\n" : "[DoodadCategories]\nE=known-no-C\n"));
     const auto fixture = WalkableCategoryCNativeQtMembers(!four, true, true, false); QVERIFY(!fixture.members.empty());
-    // wrong-grid有明确差异；不能把不匹配网格贡献当成作者保护位从旧WPM吞掉。
-    CheckNativeDoodadWorkerRejectsBeforeWrite(fixture.members, inPlace, "TERRAIN_PATHING_SOURCE_UNEXPLAINED",
-        NativeDoodadQtMutation::None, game);
+    const auto actual = WalkableCategoryCNativeQtMembers(four, true, true, false); QVERIFY(!actual.members.empty());
+    // 来源里桥占的是另一种格子的位置：来源怎么占的就怎么留，深水只加在现在没有桥盖着的地方。
+    auto expected = fixture.members[2].data;
+    for (std::size_t i = 16; i < expected.size(); ++i) expected[i] |= actual.editedPathing[i] & std::byte{2};
+    CheckNativeDoodadNormalSaveAndUndoRedo(fixture.members, inPlace, false, &expected, game);
 }
 
-void EditorProjectTests::WalkableDestructableWorkerRejectsBeforeWrite_data() {
+void EditorProjectTests::WalkableDestructableStatesAndDrift_data() {
     QTest::addColumn<QString>("scenario"); QTest::addColumn<bool>("inPlace"); QTest::addColumn<QString>("code");
     for (const bool inPlace : {false, true}) {
         const auto add = [&](const char* scenario, const char* code) {
@@ -3518,14 +3513,14 @@ void EditorProjectTests::WalkableDestructableWorkerRejectsBeforeWrite_data() {
             QTest::newRow(name.constData()) << QString::fromLatin1(scenario) << inPlace << QString::fromLatin1(code);
         };
         for (const auto* state : {"flags-one", "flags-three", "flags-five", "flags-eight", "flags-unknown", "dead", "damaged", "life-unknown"})
-            add(state, "TERRAIN_WALKABLE_DESTRUCTABLE_STATE");
+            add(state, ""); // 能存
         add("follow-z", "TERRAIN_WALKABLE_DESTRUCTABLE_DOODADS_CHANGED");
         add("pathing-resource-drift", "TERRAIN_NATIVE_PAIR_RULE_CHANGED");
         add("source-drift", "SOURCE_CHANGED");
     }
 }
 
-void EditorProjectTests::WalkableDestructableWorkerRejectsBeforeWrite() {
+void EditorProjectTests::WalkableDestructableStatesAndDrift() {
     QFETCH(QString, scenario); QFETCH(bool, inPlace); QFETCH(QString, code);
     auto members = WalkableDestructableQtMembers(false); QVERIFY(!members.empty());
     const auto doo = std::find_if(members.begin(), members.end(), [](const auto& member) { return member.name == "war3map.doo"; });
@@ -3536,12 +3531,19 @@ void EditorProjectTests::WalkableDestructableWorkerRejectsBeforeWrite() {
     else if (scenario == "flags-three") bridge.flags = 3;
     else if (scenario == "flags-five") bridge.flags = 5;
     else if (scenario == "flags-eight") bridge.flags = 8;
-    // >=0x20属于经典布局拒绝；0x1f可解析，才能检验未知桥状态的专用门。
+    // >=0x20的标志在读取时就拒绝；0x1f是能读的最大值。
     else if (scenario == "flags-unknown") bridge.flags = 0x1f;
     else if (scenario == "dead") bridge.lifePercent = 0;
     else if (scenario == "damaged") bridge.lifePercent = 99;
     else if (scenario == "life-unknown") bridge.lifePercent = 255;
     const auto wire = placements.value->Serialize(); QVERIFY(wire.Succeeded() && wire.value); doo->data = *wire.value;
+    if (code.isEmpty()) {
+        // 标志和非零的生命都不影响占地，深水只加在桥（x16起）以外；零生命又没有死亡占地的桥不登记，深水哪里都加，桥留在来源里的格子照旧。
+        auto expected = members[2].data;
+        for (std::size_t y = 14; y < 18; ++y) for (std::size_t x = 14; x < (scenario == "dead" ? 18u : 16u); ++x)
+            expected[16 + y * 32 + x] |= std::byte{2};
+        return CheckNativeDoodadNormalSaveAndUndoRedo(members, inPlace, false, &expected);
+    }
     const auto mutation = scenario == "follow-z" ? NativeDoodadQtMutation::FollowHeight
         : scenario == "pathing-resource-drift" ? NativeDoodadQtMutation::ResourceReplacement
         : scenario == "source-drift" ? NativeDoodadQtMutation::SourceDrift : NativeDoodadQtMutation::None;

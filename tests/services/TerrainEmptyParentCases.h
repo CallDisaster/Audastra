@@ -1,7 +1,7 @@
 #pragma once
 
 // 在NativeDestructablePathingTests.cpp的原创Fixture和CustomBridge之后包含。
-// 空Original父沿既有兼容域；有字段时仅允许同源元数据完整验证的装饰物展示字段。
+// 自定义对象从没改过的标准数据开始：标准父在地图里有没有修改都一样。
 
 void EmptyOriginalParentsKeepDoodadFields() {
     for (const bool nonempty : {false, true}) for (const unsigned childOverride : {0u, 1u, 2u}) {
@@ -97,7 +97,7 @@ void EmptyOriginalParentsKeepBridgeAndZeroContributionFields() {
     }
 }
 
-void EmptyOriginalParentsStillRejectAnyRealParentField() {
+void ParentChangesAreNotInherited() {
     for (const unsigned field : {0u, 1u, 2u}) {
         Fixture fixture;
         fixture.doodads[0]["pathTex"] = "_"; fixture.Tables(); fixture.AddDoodadMetadata();
@@ -114,13 +114,16 @@ void EmptyOriginalParentsStillRejectAnyRealParentField() {
     for (const unsigned field : {0u, 1u, 2u, 3u}) {
         auto fixture = BridgeOriginalFixture(); auto document = CustomBridge();
         Check(document.AddOriginalObject("S001"));
-        if (field == 0) Modification(document, "S001", "X001", NativeValueType::Int32, std::int32_t{1});
-        if (field == 1) Modification(document, "S001", "Pth0", NativeValueType::String, std::string("PathTextures\\SyntheticBridge.tga"));
-        if (field == 2) Modification(document, "S001", "Rot0", NativeValueType::Unreal, -1.f);
+        if (field == 0) Modification(document, "S001", "X001", NativeValueType::Int32, std::int32_t{0});
+        if (field == 1) Modification(document, "S001", "Pth0", NativeValueType::String, std::string("_"));
+        if (field == 2) Modification(document, "S001", "Rot0", NativeValueType::Unreal, 90.f);
         if (field == 3) Modification(document, "S001", "Name", NativeValueType::String, std::string("display"));
         fixture.SetNative(document);
-        Rejected(fixture.Inspect({"N001"}), "TERRAIN_NATIVE_OBJECT_INHERITANCE",
-            "桥父任一实际字段仍拒绝，即使值等于标准或看似仅用于显示");
+        const auto actual = Take(fixture.Inspect({"N001"})).footprints;
+        Require(actual.size() == 1 && actual.front().rawcode == "N001"
+            && actual.front().pathTexture == "PathTextures\\SyntheticBridge.tga" && actual.front().fixedRotationDegrees == -1.f
+            && actual.front().contribution == MapData::TerrainNativeFootprintContribution::WalkableTerrainSuppression,
+            "地图把标准父改成不可行走、没有占地或别的角度，自定义桥都仍用标准数据");
     }
     auto doodadChain = Fixture(); doodadChain.doodads[0]["pathTex"] = "_";
     doodadChain.Tables(); doodadChain.AddDoodadMetadata();
@@ -171,6 +174,6 @@ void EmptyOriginalParentsRequireUniqueCompleteDocuments() {
 void EmptyOriginalParentsKeepExactStandardInheritance() {
     EmptyOriginalParentsKeepDoodadFields();
     EmptyOriginalParentsKeepBridgeAndZeroContributionFields();
-    EmptyOriginalParentsStillRejectAnyRealParentField();
+    ParentChangesAreNotInherited();
     EmptyOriginalParentsRequireUniqueCompleteDocuments();
 }

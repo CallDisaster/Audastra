@@ -272,14 +272,12 @@ void CheckRealWalkableBridgeSave(const MapArchiveSession& original,
     const std::array<MemberReplacement, 1> dead{{{"war3map.doo", Take(placements.Serialize())}}};
     const auto deadSource = Take(MapArchiveSession::Open(Take(source.SaveCandidate(scenario / "dead-source.w3x", dead)).path));
     request.sourceMap = deadSource.SourcePath(); request.expectedSourceSha256 = deadSource.SourceSha256();
-    request.targetCandidate = scenario / "dead-must-not-exist.w3x";
-    const auto rejected = SaveMapEditCandidate(request);
-    Require(!rejected.Succeeded() && !rejected.value && !std::filesystem::exists(request.targetCandidate)
-        && std::any_of(rejected.diagnostics.begin(), rejected.diagnostics.end(), [](const auto& diagnostic) {
-            return diagnostic.code == "TERRAIN_WALKABLE_DESTRUCTABLE_STATE";
-        }),
-        "unsupported dead bridge state must not produce a saved candidate");
-    Require(Take(Sha256File(deadSource.SourcePath())) == deadSource.SourceSha256(), "refused bridge save preserves its source");
+    request.targetCandidate = scenario / "dead-saved.w3x";
+    // 桥没有生命、来源通行里还留着它的占地：桥那里照来源，远处新水面照写，和桥活着时存出来的一样。
+    const auto deadSave = Take(SaveMapEditCandidate(request));
+    Require(Take(Take(MapArchiveSession::Open(deadSave.candidate)).ReadMember("war3map.wpm")) == wpm,
+        "a dead bridge saves the distant water and keeps the source pathing around itself");
+    Require(Take(Sha256File(deadSource.SourcePath())) == deadSource.SourceSha256(), "dead bridge save preserves its source");
     std::cout << "walkable_bridge_public_save_passed source_sha256=" << source.SourceSha256()
         << " candidate_sha256=" << saved.candidateSha256 << " native_editor_verified=false game_verified=false\n";
 }

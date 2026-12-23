@@ -196,13 +196,15 @@ void FreezeReadbackAndCommitKeepWholeUnitsIdentity() {
     Require(!plan.VerifyForSave(*fixture.edits, fixture.source->SourceSha256(), output).Succeeded(), "old proof cannot survive undo revision");
 }
 
-void OldWpmAndOrdinaryDoodadGatesRemainStrict() {
-    Fixture unexplained;
-    unexplained.Member("war3map.wpm")[16] ^= std::byte{0x04}; unexplained.Open(); unexplained.Water();
-    auto units = *unexplained.edits->Snapshot().Units(); units.units[0].position[0] += 32;
-    Check(unexplained.edits->EditUnits(units)); const auto rejected = unexplained.Plan();
-    Require(!rejected.SaveGate().Succeeded() && HasCode(rejected.SaveGate().diagnostics, "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-        "unit proof does not bypass a single unexplained old WPM bit");
+void ForeignWpmBitsStayAndOrdinaryDoodadsNeedTheirAdapter() {
+    Fixture foreign;
+    foreign.Member("war3map.wpm")[16] ^= std::byte{0x04}; foreign.Open(); foreign.Water();
+    auto units = *foreign.edits->Snapshot().Units(); units.units[0].position[0] += 32;
+    Check(foreign.edits->EditUnits(units));
+    Require(HasCode(foreign.Plan().Diagnostics(), "TERRAIN_PATHING_SOURCE_KEPT"), "a foreign source bit is reported, not refused");
+    auto keptWpm = foreign.ExpectedDeepWpm(); keptWpm[16] ^= std::byte{0x04};
+    const auto movedUnits = Take(units.Serialize()), deepTerrain = Take(SerializeMapTerrain(*foreign.edits->Terrain()));
+    foreign.SaveAndCheck(movedUnits, keptWpm, deepTerrain);
     Fixture doodad;
     DoodadPlacements placed; DoodadPlacement object; object.rawcode = "D001"; object.creationId = 1;
     object.position = {256, 256, 0}; object.scale = {1, 1, 1}; placed.doodads.push_back(object);
@@ -276,7 +278,7 @@ int main() {
     try {
         NativeSaveSupportsUnitTransformsAndCounts();
         FreezeReadbackAndCommitKeepWholeUnitsIdentity();
-        OldWpmAndOrdinaryDoodadGatesRemainStrict();
+        ForeignWpmBitsStayAndOrdinaryDoodadsNeedTheirAdapter();
         BudgetFailureRetainsDraftAndOriginal();
         UnsupportedUnitWireNeverEntersNativeCombination();
         std::cout << "terrain native Units combination save passed\n";

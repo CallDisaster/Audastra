@@ -781,15 +781,22 @@ void RealResourcesUsePublicMapEditSave(const std::filesystem::path& tool, const 
                 const auto overridden = Take(MapArchiveSession::Open(Take(source.SaveCandidate(scenario / "related-override.w3x", related)).path));
                 auto blocked = request;
                 blocked.sourceMap = overridden.SourcePath(); blocked.expectedSourceSha256 = overridden.SourceSha256();
-                blocked.targetCandidate = scenario / "must-not-exist.w3x";
-                const auto rejected = SaveMapEditCandidate(blocked);
-                Require(!rejected.Succeeded() && !rejected.value && std::any_of(rejected.diagnostics.begin(), rejected.diagnostics.end(), [](const auto& diagnostic) {
-                    return diagnostic.code == "TERRAIN_PATHING_SOURCE_UNEXPLAINED";
-                }), "restoring actual nonempty pathTex without its old WPM footprint must reject the unexplained source");
-                Require(!std::filesystem::exists(blocked.targetCandidate), "refused public save must not produce a candidate");
+                blocked.targetCandidate = scenario / "kept.w3x";
+                // 物编恢复了占地，来源通行里却没有它：占地不补进去，水面的变化照写。
+                const auto footprintRules = Take(TerrainPathingSave::CaptureNative(overridden, before, after, game, kSaveBytes));
+                const auto was = Take(footprintRules.GenerateNative(before, kSaveBytes)), now = Take(footprintRules.GenerateNative(after, kSaveBytes));
+                Require(was != oldNative, "restoring the actual pathTex adds a footprint that the source pathing does not have");
+                auto keptWpm = Take(overridden.ReadMember("war3map.wpm"));
+                for (std::size_t i = 0; i < was.size(); ++i) {
+                    const auto same = ~(keptWpm[i + 16] ^ was[i]) & std::byte{0xee};
+                    keptWpm[i + 16] = (keptWpm[i + 16] & ~same) | (now[i] & same);
+                }
+                const auto kept = Take(SaveMapEditCandidate(blocked));
+                Require(Take(Take(MapArchiveSession::Open(kept.candidate)).ReadMember("war3map.wpm")) == keptWpm,
+                    "a footprint missing in the source stays missing and the water change is written");
                 Require(Take(Sha256File(overridden.SourcePath())) == overridden.SourceSha256()
-                    && Take(Sha256File(source.SourcePath())) == sourceSha, "refused public save preserves both source copies");
-                std::cout << "nonempty_doodad_wpm_mismatch_refused source_sha256=" << overridden.SourceSha256() << '\n';
+                    && Take(Sha256File(source.SourcePath())) == sourceSha, "public save preserves both source copies");
+                std::cout << "nonempty_doodad_wpm_mismatch_kept source_sha256=" << overridden.SourceSha256() << '\n';
             }
             if (withCategoryC) {
                 Require(placements.doodads.back().rawcode == categoryCRawcode, "actual C instance is the final ordinary placement");
@@ -826,6 +833,7 @@ void RealResourcesUsePublicMapEditSave(const std::filesystem::path& tool, const 
 #include "TerrainFixedShadowOracle.h"
 #include "TerrainNativeOverridesAudit.h"
 #include "TerrainCliffTableAudit.h"
+#include "TerrainSaveSurvey.h"
 
 int wmain(int argc, wchar_t** argv) {
     if (argc == 6 && std::wstring_view(argv[1]) == L"--terrain-cliff-table-audit") {
@@ -910,6 +918,10 @@ int wmain(int argc, wchar_t** argv) {
             return PrepareBridgeStateOracle(std::filesystem::path(argv[2]), std::string(wideExpected.begin(), wideExpected.end()),
                 std::filesystem::path(argv[4]), static_cast<std::uint8_t>(flags.front() - L'0'));
         } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+    }
+    if (argc == 6 && std::wstring_view(argv[1]) == L"--terrain-save-survey") {
+        try { return SurveyTerrainSaves(argv[2], argv[3], std::stoul(argv[4]), std::stoul(argv[5])); }
+        catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
     }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--terrain-save-probe-self-test") {
         try { TerrainSaveCorpus::TestSelection(); std::cout << "corpus_point_tests=true\n"; return 0; }

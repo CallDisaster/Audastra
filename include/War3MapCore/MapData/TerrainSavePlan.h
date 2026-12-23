@@ -35,7 +35,7 @@ struct TerrainSavePlanLimits {
 };
 
 // Prepare验证通行不变、荒芜及本工程限制；PrepareForSave还从实际资源
-// 判断等价替换，或在旧输入逐格重现源WPM六位后重建通行。不能解释的源位拒绝。
+// 判断等价替换，或按原版规则重算旧、新两份通行，只写进这次修改影响到的位；来源里规则解释不了的位照原样保留。
 // SHD、MMP默认保留；小地图由Services自动生成或准确保护作者原图。
 // 归档 Prepare 在同一已核来源的只读租约内按五个明确名字捕获，不依赖 listfile。
 // 目录 Prepare 只使用已冻结快照；实际保存仍须执行 MapSaveService 的源租约检查。

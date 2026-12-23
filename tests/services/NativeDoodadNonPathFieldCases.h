@@ -74,9 +74,15 @@ void DoodadRepeatedColorsDoNotChangeFootprints() {
 void DoodadRepeatedColorsKeepExactAddressAndWireTypes() {
     for (const std::uint32_t variation : {0u, 11u, 2147483647u}) {
         auto fixture = DoodadColorFixture();
+        const auto plain = Take(fixture.Inspect()).footprints;
         auto document = Empty(ObjectType::Doodad); Check(document.AddOriginalObject("D001"));
         DoodadColorModification(document, "D001", "ClrR", variation); fixture.SetNative(document);
-        Rejected(fixture.Inspect(), "TERRAIN_NATIVE_OBJECT_DOODAD_TYPE", "颜色只接受实际1..10变体域");
+        if (variation) { Rejected(fixture.Inspect(), "TERRAIN_NATIVE_OBJECT_DOODAD_TYPE", "颜色的变体号最多到10"); continue; }
+        // 不分变体的旧表把变体号记成0；颜色和占地无关。
+        const auto old = Take(fixture.Inspect()).footprints;
+        Require(old.size() == plain.size() && std::equal(old.begin(), old.end(), plain.begin(), [](const auto& a, const auto& b) {
+            return a.rawcode == b.rawcode && a.pathTexture == b.pathTexture && a.fixedRotationDegrees == b.fixedRotationDegrees;
+        }), "没有变体号的颜色不影响占地");
     }
     for (const auto type : {NativeValueType::Real, NativeValueType::Unreal, NativeValueType::String}) {
         auto fixture = DoodadColorFixture();

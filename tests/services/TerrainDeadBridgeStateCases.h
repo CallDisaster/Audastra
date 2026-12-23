@@ -28,12 +28,10 @@ void DeadBridgeRequiresItsActualDeathDeclaration() {
         Fixture fixture; PatternedBridgeOriginal(fixture, 90.f); declare(fixture, death);
         auto placements = Take(ParseDoodadPlacements(fixture.Member("war3map.doo")));
         placements.doodads.front().lifePercent = 0;
-        fixture.Member("war3map.doo") = Take(placements.Serialize()); fixture.Open(); fixture.Paint();
-        const auto source = Take(Sha256File(fixture.archive->SourcePath()));
-        const auto plan = fixture.Plan();
-        Require(!plan.SaveGate().Succeeded() && HasCode(plan.SaveGate(), "TERRAIN_WALKABLE_DESTRUCTABLE_STATE"),
-            "死亡路径明确禁用时不以存活占地代替，仍在状态门拒绝");
-        Require(Take(Sha256File(fixture.archive->SourcePath())) == source && fixture.edits->IsDirty(),
-            "死亡声明拒绝保留原图和地形草稿");
+        fixture.Member("war3map.doo") = Take(placements.Serialize());
+        fixture.Member("war3map.wpm") = BridgeOriginalExpectedPathing(fixture, false, false, false);
+        fixture.Open(); fixture.Paint();
+        fixture.SaveExpected("dead-bridge-unregistered.w3x", fixture.ExpectedTerrain(true),
+            BridgeOriginalExpectedPathing(fixture, true, false, false)); // 没有死亡占地的零生命桥不登记
     }
 }

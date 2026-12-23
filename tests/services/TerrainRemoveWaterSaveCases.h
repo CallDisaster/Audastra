@@ -98,7 +98,7 @@ void RemoveWaterReplayAndNativeSaveKeepOldContributionsBound() {
     }
 }
 
-void RemoveWaterStillRequiresOldWaterRulesAndExplainedPathing() {
+void RemoveWaterNeedsTheOldWaterRulesAndKeepsForeignBits() {
     for (const bool missingWaterRules : {true, false}) {
         Fixture fixture; InstallRemoveWaterWetSource(fixture, true);
         if (missingWaterRules) {
@@ -115,11 +115,24 @@ void RemoveWaterStillRequiresOldWaterRulesAndExplainedPathing() {
             "a raw remove-water draft remains editable before native-save qualification");
         const auto candidate = Take(SerializeMapTerrain(*fixture.edits->Terrain()));
         const auto revision = fixture.edits->Revision();
-        const auto plan = TerrainPathingSave::PrepareForSave(*fixture.source, *fixture.edits, fixture.game);
-        Require((!plan.Succeeded() || (plan.value && !plan.value->SaveGate().Succeeded() && !plan.value->RebuiltPathing()))
-            && fixture.edits->Revision() == revision
-            && Take(SerializeMapTerrain(*fixture.edits->Terrain())) == candidate,
-            "removing the final water does not waive original water-rule sources or unexplained old WPM bits");
+        auto prepared = TerrainPathingSave::PrepareForSave(*fixture.source, *fixture.edits, fixture.game);
+        Require(fixture.edits->Revision() == revision && Take(SerializeMapTerrain(*fixture.edits->Terrain())) == candidate,
+            "preparing a save leaves the draft as it is");
+        if (missingWaterRules) {
+            Require(!prepared.Succeeded() || (prepared.value && !prepared.value->SaveGate().Succeeded() && !prepared.value->RebuiltPathing()),
+                "removing the final water does not waive the original water-rule sources");
+            continue;
+        }
+        // 全图从深水0a变成干地40；来源里多出来的04没有规则能解释，留着。
+        auto expected = fixture.members[1].data;
+        for (std::size_t index = 16; index < expected.size(); ++index) expected[index] = (expected[index] & std::byte{0x11}) | std::byte{0x40};
+        expected[16 + 17 * 128 + 17] |= std::byte{0x04};
+        const auto plan = Take(std::move(prepared));
+        auto replacements = fixture.edits->Replacements();
+        Require(plan.SaveGate().Succeeded() && HasCode(Status{plan.Diagnostics()}, "TERRAIN_PATHING_SOURCE_KEPT")
+            && plan.InstallPathingOutput(*fixture.edits, replacements).Succeeded()
+            && std::any_of(replacements.begin(), replacements.end(), [&](const auto& item) { return item.name == "war3map.wpm" && item.data == expected; }),
+            "removing the final water keeps a source bit that no rule explains");
     }
 }
 

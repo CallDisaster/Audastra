@@ -198,16 +198,19 @@ void CheckRealCategoryDirectorySave(const MapArchiveSession& source,
     auto blocked = request;
     blocked.sourceMap = mismatched.SourcePath(); blocked.expectedSourceSha256 = mismatched.SourceSha256();
     blocked.expectedTerrainSha256 = Take(Sha256(dryBeforeBytes));
-    blocked.targetCandidate = directory / "grid-must-not-exist.w3x";
-    const auto rejected = SaveMapEditCandidate(blocked);
-    Require(!rejected.Succeeded() && !rejected.value
-        && std::any_of(rejected.diagnostics.begin(), rejected.diagnostics.end(), [](const auto& diagnostic) {
-            return diagnostic.code == "TERRAIN_PATHING_SOURCE_UNEXPLAINED";
-        }), "known C grid must still reject a source with unexplained old WPM");
-    Require(!std::filesystem::exists(blocked.targetCandidate)
-        && Take(Sha256File(mismatched.SourcePath())) == mismatched.SourceSha256()
-        && Take(Sha256File(source.SourcePath())) == source.SourceSha256(),
-        "refused C save preserves both sources and publishes nothing");
+    blocked.targetCandidate = directory / "grid-kept.w3x";
+    // 物体挪了、通行图还是挪之前的：来源和旧值一样的位写新值，不一样的位照来源留着。
+    const auto kept = Take(SaveMapEditCandidate(blocked));
+    auto keptWpm = originalWpm;
+    for (std::size_t i = 0; i < cells; ++i) {
+        const auto same = ~(originalWpm[i + 16] ^ oldNative[i]) & std::byte{0xee};
+        keptWpm[i + 16] = (originalWpm[i + 16] & ~same) | (newNative[i] & same);
+    }
+    Require(keptWpm != originalWpm && keptWpm != expectedWpm
+        && Take(Take(MapArchiveSession::Open(kept.candidate)).ReadMember("war3map.wpm")) == keptWpm,
+        "a C source whose pathing was drawn for another position keeps what the change does not touch");
+    Require(Take(Sha256File(mismatched.SourcePath())) == mismatched.SourceSha256()
+        && Take(Sha256File(source.SourcePath())) == source.SourceSha256(), "C save preserves both sources");
 
     // 与既有实际资源专项一致，完整WPM预期复用生成器；字面网格预期另在Core/Qt覆盖。
     const std::array<MemberReplacement, 1> repaired{{{"war3map.wpm", correctOldWpm}}};
@@ -235,7 +238,7 @@ void CheckRealCategoryDirectorySave(const MapArchiveSession& source,
         && Take(Sha256File(baseline.SourcePath())) == baseline.SourceSha256()
         && Take(Sha256File(drySeed.SourcePath())) == drySeed.SourceSha256()
         && Take(Sha256File(source.SourcePath())) == source.SourceSha256(), "all actual C sources remain untouched");
-    std::cout << "category_c_grid_source_mismatch_refused source_sha256=" << mismatched.SourceSha256() << '\n';
+    std::cout << "category_c_grid_source_mismatch_kept source_sha256=" << mismatched.SourceSha256() << '\n';
     std::cout << "category_c_grid_save_passed snap_cells=" << unsigned(snap)
         << " source_sha256=" << consistent.SourceSha256() << " candidate_sha256=" << saved.candidateSha256
         << " native_editor_verified=false game_verified=false\n";

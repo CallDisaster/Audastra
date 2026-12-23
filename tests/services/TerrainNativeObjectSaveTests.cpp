@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <iostream>
 #include <memory>
@@ -213,6 +214,29 @@ struct Fixture {
     }
 };
 
+// 来源通行里有几位和按原版规则算出来的不一样：照样能存，那几位原样留着，其余照新地形算，日志里写明有几格。
+void SaveKeepsSourceBits(Fixture& f, const char* name, const Bytes& expected) {
+    const auto plan = f.Plan();
+    Require(plan.SaveGate().Succeeded() && HasCode(Status{plan.Diagnostics()}, "TERRAIN_PATHING_SOURCE_KEPT"), "source bits that no rule explains are kept and reported, not refused");
+    f.SaveExpected(name, f.ExpectedTerrain(true), expected);
+}
+
+// 同一套准备和修改，来源多出一位的那份存出来，除了那一位，和来源干净的那份一模一样。
+void SameExceptForeignBit(const std::function<void(Fixture&)>& prepare, const std::function<void(Fixture&)>& change) {
+    std::array<Bytes, 2> written;
+    for (const std::size_t foreign : {std::size_t{0}, std::size_t{1}}) {
+        Fixture f; prepare(f);
+        if (foreign) f.Member("war3map.wpm")[16] |= std::byte{4};
+        f.Open(); change(f);
+        const auto plan = f.Plan();
+        Require(HasCode(Status{plan.Diagnostics()}, "TERRAIN_PATHING_SOURCE_KEPT") == (foreign != 0), "exactly the foreign source bit is reported");
+        for (auto& member : f.Output(plan)) if (member.name == "war3map.wpm") written[foreign] = std::move(member.data);
+    }
+    Require(!written[0].empty() && (written[0][16] & std::byte{4}) == std::byte{}, "the clean source has no such bit");
+    written[0][16] |= std::byte{4};
+    Require(written[0] == written[1], "a foreign source bit changes nothing else");
+}
+
 void StandardDoodad(Fixture& fixture, bool mixed = false) {
     auto placements = Take(ParseDoodadPlacements(fixture.Member("war3map.doo")));
     auto doodad = placements.doodads.front(); doodad.rawcode = "Doo0"; doodad.creationId = 2;
@@ -333,9 +357,8 @@ void StandardDoodadsUseTheNormalSaveAndUndoChain() {
 
     Fixture mixed; StandardDoodad(mixed, true); mixed.Open(); mixed.Paint(); mixed.Save("mixed-deep.w3x", true);
     Fixture old; StandardDoodad(old); old.Member("war3map.wpm")[16] |= std::byte{0x04}; old.Open(); old.Paint();
-    const auto unexplained = old.Plan();
-    Require(!unexplained.SaveGate().Succeeded() && HasCode(unexplained.SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-        "standard zero-footprint doodad must not hide unexplained source WPM bits");
+    auto kept = old.ExpectedPathing(true); kept[16] = std::byte{0x1f};
+    SaveKeepsSourceBits(old, "doodad-kept.w3x", kept);
     Fixture overridden; StandardDoodad(overridden); overridden.members.push_back({"war3map.w3d", DoodadOverride()});
     overridden.Open(); overridden.Paint();
     const auto refused = overridden.Plan();
@@ -421,9 +444,8 @@ void DoodadOriginalUsesTheNormalSaveAndUndoChain() {
     fallback.members.push_back({"Doodads/DoodadMetaData.slk", DoodadMetadata()}); fallback.Open(); fallback.Paint();
     fallback.Save("empty-original.w3x", true);
     Fixture old; StandardDoodad(old); AddDoodadOriginal(old); old.Member("war3map.wpm")[16] |= std::byte{0x04}; old.Open(); old.Paint();
-    const auto unexplained = old.Plan();
-    Require(!unexplained.SaveGate().Succeeded() && HasCode(unexplained.SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-        "Original metadata does not bypass old WPM provenance checks");
+    auto kept = old.ExpectedPathing(true); kept[16] = std::byte{0x1f};
+    SaveKeepsSourceBits(old, "original-kept.w3x", kept);
 }
 
 void DoodadMetadataIsDemandLoadedAndWinnerBound() {
@@ -591,9 +613,8 @@ void NativeObjectsDoNotWeakenSourceCasOrOldPathingChecks() {
     Require(!plan.VerifyForSave(*f.edits, f.archive->SourceSha256(), output).Succeeded(), "later edit invalidates frozen plan");
     Fixture old;
     old.Member("war3map.wpm")[16] |= std::byte{0x04}; old.Open(); old.Paint();
-    const auto unexplained = old.Plan();
-    Require(!unexplained.SaveGate().Succeeded() && HasCode(unexplained.SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-        "typed zero walkable cannot hide an unexplained source WPM bit");
+    auto kept = old.ExpectedPathing(true); kept[16] = std::byte{0x1f};
+    SaveKeepsSourceBits(old, "typed-kept.w3x", kept);
     Fixture special;
     auto placements = Take(ParseDoodadPlacements(special.Member("war3map.doo")));
     placements.specialDoodads.push_back({"Spc0", 0, {1, 1}});
@@ -861,7 +882,8 @@ void StartupCategoryCChoosesTheActualGridAndFreezesItsSources() {
     Require(!missing.Succeeded() && HasCode(missing, "TERRAIN_CATEGORY_SOURCE_REQUIRED"), "unknown startup input cannot fall back to two cells");
     Fixture unexplained; CGridDoodad(unexplained); unexplained.Member("war3map.wpm")[16] ^= std::byte{4};
     unexplained.Open(); unexplained.Paint();
-    Require(HasCode(unexplained.Plan().SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"), "source directory does not weaken original full WPM explanation");
+    auto kept = unexplained.ExpectedPathing(true); CGridExpectedFootprint(kept); kept[16] = std::byte{0x1f};
+    SaveKeepsSourceBits(unexplained, "startup-c-kept.w3x", kept);
 }
 
 Bytes CategoryOverride(std::string_view parent, std::string_view placed, const char* value) {
@@ -944,7 +966,8 @@ void EffectiveDoodadCategoriesUseTheNormalSaveAndUndoChain() {
     Require(HasCode(unknown.Plan().SaveGate(), "TERRAIN_CATEGORY_SOURCE_REQUIRED"), "native有效C不能借标准E绕过未知startup来源");
     unknown.gameRoot = unknown.root / "game";
     unknown.Member("war3map.wpm")[16] ^= std::byte{4}; unknown.Open(); unknown.Paint();
-    Require(HasCode(unknown.Plan().SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"), "category覆盖不放宽完整旧WPM解释门");
+    auto kept = unknown.ExpectedPathing(true); CGridExpectedFootprint(kept); kept[16] = std::byte{0x1f};
+    SaveKeepsSourceBits(unknown, "category-kept.w3x", kept);
 }
 
 void StartupCategoryCPatternedRectangleUsesTheNormalSaveChain() {
@@ -1020,12 +1043,8 @@ void NativeDoodadFootprintsUseTheNormalSaveAndUndoChain() {
     bad.members.push_back({"war3map.w3d", DoodadOverride(kUniformDoodadTexture.data())});
     bad.members.push_back({"Doodads/DoodadMetaData.slk", DoodadMetadata()});
     bad.Member("war3map.wpm")[16] ^= std::byte{0x04}; bad.Open(); bad.Paint();
-    const auto sha = bad.archive->SourceSha256();
-    const auto gate = bad.Plan().SaveGate();
-    Require(!gate.Succeeded() && HasCode(gate, "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-        "native nonempty path cannot bypass unexplained source WPM");
-    Require(Take(Sha256File(bad.archive->SourcePath())) == sha && bad.edits->IsDirty(),
-        "failed native terrain save preserves source and unsaved draft");
+    auto kept = bad.ExpectedPathing(true); UniformDoodadExpectedFootprint(kept); kept[16] = std::byte{0x1f};
+    SaveKeepsSourceBits(bad, "native-kept.w3x", kept);
 }
 
 void UniformDoodadTextureIsFrozenAndBudgeted() {
@@ -1132,24 +1151,17 @@ void UniformDoodadRejectionDoesNotWeakenOldSaves() {
         auto placements = Take(ParseDoodadPlacements(f.Member("war3map.doo")));
         placements.doodads.front().position[axis] = std::nextafter(544.0f, 512.0f);
         f.Member("war3map.doo") = Take(placements.Serialize());
+        // 离两格网格的边界只差一个最小的浮点数，仍然落在前一格：和中心在512时是同一块占地。
         f.Open(); f.Paint();
-        const auto sourceSha = Take(Sha256File(f.archive->SourcePath()));
-        const auto terrainDraft = Take(SerializeMapTerrain(*f.edits->Terrain()));
-        const auto capture = TerrainPathingSave::CaptureNative(*f.archive, f.original, *f.edits->Terrain(), {}, kBudget);
-        Require(!capture.Succeeded() && !capture.value && HasCode(capture, "TERRAIN_UNIFORM_SNAP_AMBIGUOUS"),
-            "ambiguous object coordinates cannot create a partial native footprint owner");
-        const auto plan = f.Plan();
-        Require(!plan.SaveGate().Succeeded() && HasCode(plan.SaveGate(), "TERRAIN_UNIFORM_SNAP_AMBIGUOUS"),
-            "the normal save gate preserves the precise coordinate failure");
-        Require(Take(Sha256File(f.archive->SourcePath())) == sourceSha && f.edits->IsDirty()
-            && Take(SerializeMapTerrain(*f.edits->Terrain())) == terrainDraft,
-            "coordinate rejection preserves the original archive and unsaved terrain draft");
+        auto expected = f.ExpectedPathing(true); UniformDoodadExpectedFootprint(expected);
+        f.SaveExpected("uniform-below-the-line.w3x", f.ExpectedTerrain(true), expected);
     }
-    for (const auto& [offset, mask] : std::array<std::pair<std::size_t, unsigned>, 3>{{{16, 0x06}, {16, 0x88}, {16 + 16 * 32 + 16, 0x60}}}) {
-        Fixture f; UniformDoodad(f); f.Member("war3map.wpm")[offset] ^= static_cast<std::byte>(mask); f.Open(); f.Paint();
-        const auto plan = f.Plan();
-        Require(!plan.SaveGate().Succeeded() && HasCode(plan.SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-            "multiple unexplained old WPM bits outside or inside the footprint still refuse saving");
+    // 来源比算出来的多06、多80少08、占地里多20少40：多的留着，少的也不补，只加上变深以后多出来的“不能走”。
+    struct Foreign { std::size_t offset; unsigned mask, kept; };
+    for (const auto& one : std::array<Foreign, 3>{{{16, 0x06, 0x1f}, {16, 0x88, 0x93}, {16 + 16 * 32 + 16, 0x60, 0xbb}}}) {
+        Fixture f; UniformDoodad(f); f.Member("war3map.wpm")[one.offset] ^= static_cast<std::byte>(one.mask); f.Open(); f.Paint();
+        auto kept = f.ExpectedPathing(true); UniformDoodadExpectedFootprint(kept); kept[one.offset] = static_cast<std::byte>(one.kept);
+        SaveKeepsSourceBits(f, "uniform-kept.w3x", kept);
     }
     Fixture old; StandardDoodad(old); old.Open(); old.Paint();
     const auto before = Take(TerrainPathingSave::CaptureNative(*old.archive, old.original, *old.edits->Terrain(), {}, kBudget));
@@ -1256,7 +1268,7 @@ void SpecialDoodad(Fixture& f, bool dry = false) {
         f.Member("war3map.wpm")[16+y*32+x] = static_cast<std::byte>((dry ? dryMask : shallow)[x-8]);
 }
 
-void LoadedSpecialCacheOnlyAllowsDisjointGroundPainting() {
+void LoadedSpecialTerrainIsRebuiltByBlocks() {
     const auto saveGate = [](Result<TerrainSavePlan> prepared) {
         return prepared.Succeeded() && prepared.value ? prepared.value->SaveGate() : Status{std::move(prepared.diagnostics)};
     };
@@ -1294,48 +1306,51 @@ void LoadedSpecialCacheOnlyAllowsDisjointGroundPainting() {
     f.SaveExpected("loaded-special-undo.w3x", f.Member("war3map.w3e"), f.Member("war3map.wpm"), nullptr, true);
     Require(f.edits->Redo(), "loaded-cache ground paint remains redoable after formal saving");
     f.SaveExpected("loaded-special-redo.w3x", changedTerrain, expected, nullptr, true);
-    for (const auto point : std::array<TerrainStrokePoint, 3>{{{128,128},{512,512},{512,384}}}) {
-        Fixture adjacent; prepare(adjacent); paint(adjacent, point.x, point.y);
-        Require(adjacent.edits->IsDirty(), "adjacent rejection fixture must contain an actual ground paint");
-        const auto refused = saveGate(TerrainPathingSave::PrepareForSave(*adjacent.archive, *adjacent.edits, adjacent.gameRoot));
-        Require(!refused.Succeeded() && HasCode(refused, "TERRAIN_PATHING_SPECIAL_CACHE_EDIT_UNSUPPORTED"),
-            "special chunk and boundary-sharing chunks cannot acquire loaded-cache qualification");
+    // 原版改一个顶点会把它碰到的整块（16×16格）重算一遍：和特殊地形同一块时，那里从载入时的样子变成带着特殊地形的样子。
+    constexpr std::array<unsigned, 4> special{0x11,0x19,0x15,0xd3};
+    const auto rebuiltSpecial = [&](Bytes& pathing) {
+        for (unsigned y = 8; y < 12; ++y) for (unsigned x = 8; x < 12; ++x) pathing[16 + y * 32 + x] = static_cast<std::byte>(special[x - 8]);
+    };
+    for (const auto& [vx, vy] : std::array<std::pair<unsigned, unsigned>, 4>{{{1,1},{4,4},{4,3},{2,2}}}) {
+        Fixture beside; prepare(beside); paint(beside, vx * 128.0, vy * 128.0);
+        auto besideTerrain = beside.original; besideTerrain.vertices[vy * 9 + vx].textureAndFlagsRaw = 1;
+        auto besidePathing = beside.Member("war3map.wpm");
+        for (unsigned y = vy * 4 - 2; y < vy * 4 + 2; ++y) for (unsigned x = vx * 4 - 2; x < vx * 4 + 2; ++x) besidePathing[16 + y * 32 + x] = std::byte{0x53};
+        rebuiltSpecial(besidePathing); // 特殊地形自己的占地盖过地面贴图
+        beside.SaveExpected("loaded-special-beside.w3x", Take(SerializeMapTerrain(besideTerrain)), besidePathing);
+        Require(beside.edits->Undo(), "a stroke beside special terrain remains undoable");
+        auto undone = beside.Member("war3map.wpm"); rebuiltSpecial(undone);
+        beside.SaveExpected("loaded-special-near-undo.w3x", beside.Member("war3map.w3e"), undone);
     }
-    Fixture corrupt; prepare(corrupt); corrupt.Member("war3map.wpm")[16] |= std::byte{4}; corrupt.Open();
-    paint(corrupt, 768, 768);
-    const auto invalid = saveGate(TerrainPathingSave::PrepareForSave(*corrupt.archive, *corrupt.edits, corrupt.gameRoot));
-    Require(!invalid.Succeeded() && HasCode(invalid, "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-        "even one unexplained source bit rejects the alternative full-grid cache");
-    Require(std::any_of(invalid.diagnostics.begin(), invalid.diagnostics.end(), [](const auto& diagnostic) {
-        return diagnostic.code == "TERRAIN_PATHING_SOURCE_UNEXPLAINED"
-            && diagnostic.message.find("源通行格(0,0)") != std::string::npos
-            && diagnostic.message.find("重建位=64") != std::string::npos;
-    }), "failed cache qualification reports the immediate generator byte at its first mismatch");
+    Fixture foreign; prepare(foreign); foreign.Member("war3map.wpm")[16] |= std::byte{4}; foreign.Open();
+    paint(foreign, 768, 768);
+    auto kept = expected; kept[16] = std::byte{0x55};
+    const auto plan = foreign.Plan();
+    Require(plan.SaveGate().Succeeded() && std::any_of(plan.Diagnostics().begin(), plan.Diagnostics().end(), [](const auto& diagnostic) {
+        return diagnostic.code == "TERRAIN_PATHING_SOURCE_KEPT" && diagnostic.message.find("有 1 格") != std::string::npos
+            && diagnostic.message.find("第一格(0,0)") != std::string::npos && diagnostic.message.find("重建=64") != std::string::npos;
+    }), "one source bit that no rule explains is kept and reported with its cell");
+    foreign.SaveExpected("loaded-special-kept.w3x", changedTerrain, kept);
+    // 存下来的图可能只有一部分带着特殊地形：按格子认，认得出的都不算对不上。
     Fixture mixed; prepare(mixed);
     mixed.Member("war3map.wpm")[16 + 8 * 32 + 8] = std::byte{0x11}; mixed.Open();
     paint(mixed, 768, 768);
-    const auto mixedFailure = saveGate(TerrainPathingSave::PrepareForSave(*mixed.archive, *mixed.edits, mixed.gameRoot));
-    Require(std::any_of(mixedFailure.diagnostics.begin(), mixedFailure.diagnostics.end(), [](const auto& diagnostic) {
-        return diagnostic.code == "TERRAIN_PATHING_SOURCE_UNEXPLAINED"
-            && diagnostic.message.find("源通行格(9,8)") != std::string::npos
-            && diagnostic.message.find("重建位=8") != std::string::npos;
-    }), "mixed source refuses at immediate mismatch 9,8 rather than cache mismatch 8,8");
+    kept = expected; kept[16 + 8 * 32 + 8] = std::byte{0x11};
+    Require(!HasCode(Status{mixed.Plan().Diagnostics()}, "TERRAIN_PATHING_SOURCE_KEPT"),
+        "a map that carries special terrain in some blocks only is fully explained");
+    mixed.SaveExpected("loaded-special-mixed.w3x", changedTerrain, kept);
+    // 整张图的水都变深：每一块都重算，特殊地形跟着出现。
     Fixture water; prepare(water, false); water.Paint();
-    Require(water.edits->IsDirty(), "water rejection fixture must contain a real existing-water height change");
-    Require(!saveGate(TerrainPathingSave::PrepareForSave(*water.archive, *water.edits, water.gameRoot)).Succeeded(),
-        "loaded-cache proof does not authorize water changes");
+    auto deep = water.ExpectedPathing(true);
+    constexpr std::array<unsigned, 4> deepSpecial{0x1b,0x1b,0x1f,0xdb};
+    for (unsigned y = 8; y < 12; ++y) for (unsigned x = 8; x < 12; ++x) deep[16 + y * 32 + x] = static_cast<std::byte>(deepSpecial[x - 8]);
+    water.SaveExpected("loaded-special-water.w3x", water.ExpectedTerrain(true), deep);
+    // 同一处既铺贴图又抬高：抬高不改变能不能走。
     Fixture geometry; prepare(geometry); paint(geometry, 768, 768);
     TerrainBrush raised; raised.kind = TerrainBrushKind::Raise; raised.radius = 0; raised.strength = 32;
     const TerrainStrokePoint high{768,768}; Take(geometry.edits->EditTerrain(raised, std::span(&high, 1), false));
-    Require(geometry.edits->IsDirty(), "geometry rejection fixture must contain an actual height change");
-    const auto geometryRefused = saveGate(TerrainPathingSave::PrepareForSave(*geometry.archive, *geometry.edits, geometry.gameRoot));
-    Require(!geometryRefused.Succeeded() && HasCode(geometryRefused, "TERRAIN_PATHING_SPECIAL_CACHE_EDIT_UNSUPPORTED"),
-        "loaded-cache proof does not authorize combined ground and geometry changes");
-    Require(std::any_of(geometryRefused.diagnostics.begin(), geometryRefused.diagnostics.end(), [](const auto& diagnostic) {
-        return diagnostic.code == "TERRAIN_PATHING_SPECIAL_CACHE_EDIT_UNSUPPORTED"
-            && diagnostic.message.find("载入缓存与即时重建差异格(") != std::string::npos
-            && diagnostic.message.find("外部通行修改") == std::string::npos;
-    }), "recognized native cache must not be diagnosed as unknown external modification");
+    terrain.vertices[6 * 9 + 6].groundHeightRaw = 8192 + 32 * 4;
+    geometry.SaveExpected("loaded-special-raised.w3x", Take(SerializeMapTerrain(terrain)), expected);
 }
 
 void NativeFixedRotationUsesTheNormalSaveAndUndoChain() {
@@ -1407,15 +1422,22 @@ void NativeFixedRotationUsesTheNormalSaveAndUndoChain() {
         Require(f.edits->Redo(), "redo saved terrain with a native F32 rotation");
         f.SaveExpected("rotation-redone.w3x", f.ExpectedTerrain(true), deep);
     }
-    for (const float rotation : {-361.0f, 361.0f, 45.0f, 90.0f}) {
+    for (const float rotation : {45.0f, 90.0f}) {
+        // 45度正好在两个方向中间，往上取，和90度一样。
         Fixture f; configure(f, false, rotation);
-        if (rotation == 90) f.Member("war3map.wpm")[16] ^= std::byte{4};
+        if (rotation == 45) { f.Member("war3map.wpm") = f.ExpectedPathing(false); addExpected(f.Member("war3map.wpm"), 90); }
+        else f.Member("war3map.wpm")[16] ^= std::byte{4};
+        f.Open(); f.Paint();
+        auto expected = f.ExpectedPathing(true); addExpected(expected, 90);
+        if (rotation == 45) f.SaveExpected("rotation-45.w3x", f.ExpectedTerrain(true), expected);
+        else { expected[16] = std::byte{0x1f}; SaveKeepsSourceBits(f, "rotation-kept.w3x", expected); }
+    }
+    for (const float rotation : {-361.0f, 361.0f}) {
+        Fixture f; configure(f, false, rotation);
         f.Open(); f.Paint(); const auto sourceSha = f.archive->SourceSha256();
         const auto draft = Take(SerializeMapTerrain(*f.edits->Terrain()));
         const auto gate = f.Plan().SaveGate();
-        const char* code = rotation == 90 ? "TERRAIN_PATHING_SOURCE_UNEXPLAINED"
-            : rotation == 45 ? "TERRAIN_DOODAD_ANGLE_AMBIGUOUS" : "TERRAIN_DOODAD_FIXED_ROTATION";
-        Require(!gate.Succeeded() && HasCode(gate, code), "unsupported native rotation or unexplained WPM must fail before save");
+        Require(!gate.Succeeded() && HasCode(gate, "TERRAIN_DOODAD_FIXED_ROTATION"), "unsupported native rotation must fail before save");
         Require(f.edits->IsDirty() && Take(Sha256File(f.archive->SourcePath())) == sourceSha
             && Take(SerializeMapTerrain(*f.edits->Terrain())) == draft, "rotation rejection preserves source and the complete unsaved draft");
     }
@@ -2003,14 +2025,16 @@ void BridgeOriginalRejectsUnsupportedValuesAndMetadata() {
             && Take(SerializeMapTerrain(*f.edits->Terrain())) == draft, "Original bridge refusal preserves source, complete draft and undo history");
     };
     {
-        // 清空占地、但另有死亡占地贴图的桥处于零生命：原版会改用死亡贴图，结果没有核实，不能当作没有占地。
+        // 清空占地、但另有死亡占地贴图的桥处于零生命：登记的仍是平时那块占地，它是空的；死亡贴图不写进通行。
         Fixture f; WalkableBridge(f); BridgeOriginal(f, {{"bptx", NativeValueType::String, std::string{}}});
         f.Member("Units/DestructableData.slk") = Slk({"destructableID", "code", "walkable", "pathTex", "fixedRot", "pathTexDeath"},
             {{"Br01", "Br01", "1", std::string(kBridgeTexture), "0", std::string(kBridgeBlockerTexture)}});
         auto placements = Take(ParseDoodadPlacements(f.Member("war3map.doo")));
         placements.doodads.front().lifePercent = 0;
         f.Member("war3map.doo") = Take(placements.Serialize());
-        refuse(f, "TERRAIN_WALKABLE_DESTRUCTABLE_STATE");
+        f.Member("war3map.wpm") = BridgeOriginalExpectedPathing(f, false, false, false);
+        f.Open(); f.Paint();
+        f.SaveExpected("bridge-original-emptied-dead.w3x", f.ExpectedTerrain(true), BridgeOriginalExpectedPathing(f, true, false, false));
     }
     for (const auto& modification : std::initializer_list<BridgeOriginalModification>{
         {"bptx", NativeValueType::Int32, std::int32_t{0}}, {"brot", NativeValueType::Int32, std::int32_t{90}},
@@ -2057,21 +2081,25 @@ void BridgeOriginalRejectsUnsupportedValuesAndMetadata() {
         refuse(f, "TERRAIN_NATIVE_OBJECT_METADATA");
     }
     {
+        // 名称后缀这类字段和占地无关。
         Fixture f; WalkableBridge(f); BridgeOriginal(f, {{"bsuf", NativeValueType::String, std::string("suffix")}});
         f.Member("Units/DestructableMetaData.slk") = Slk({"ID", "field", "slk", "type", "index"},
             {{"bwlk", "walkable", "DestructableData", "bool", "0"}, {"bptx", "pathTex", "DestructableData", "pathingTexture", "0"},
              {"brot", "fixedRot", "DestructableData", "unreal", "0"}, {"bsuf", "EditorSuffix", "DestructableData", "string", "0"}});
-        refuse(f, "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED");
+        f.Open(); f.Paint();
+        f.SaveExpected("bridge-original-suffix.w3x", f.ExpectedTerrain(true), BridgeExpectedPathing(f, true, false));
     }
     {
         Fixture f; WalkableBridge(f); BridgeOriginal(f, {}, true);
         const auto parsed = NativeObjectCodec(ObjectType::Destructable).Parse(f.Member("war3map.w3b"));
         const auto* document = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
-        Require(document != nullptr, "parent override refusal fixture has a native document");
+        Require(document != nullptr, "changed parent fixture has a native document");
+        // 地图把标准父改成不可行走：自定义桥从没改过的标准数据开始，不跟着变。
         auto changed = *document; Check(changed.AddOriginalObject("Br01"));
-        Check(changed.AddModification({ObjectType::Destructable, "Br01"}, {"bwlk"}, NativeValueType::Int32, std::int32_t{1}));
+        Check(changed.AddModification({ObjectType::Destructable, "Br01"}, {"bwlk"}, NativeValueType::Int32, std::int32_t{0}));
         f.Member("war3map.w3b") = Take(NativeObjectCodec(ObjectType::Destructable).Serialize(changed));
-        refuse(f, "TERRAIN_NATIVE_OBJECT_INHERITANCE");
+        f.Open(); f.Paint();
+        f.SaveExpected("bridge-custom-changed-parent.w3x", f.ExpectedTerrain(true), BridgeExpectedPathing(f, true, false));
     }
 }
 void BridgeCustomUsesTheNormalSaveAndUndoChain() {
@@ -2189,7 +2217,9 @@ void BridgeCustomRejectsUnsupportedValuesMetadataAndParents() {
         BridgeOriginal(f, {{unknown ? "zzzz" : "bsuf", NativeValueType::String, std::string("suffix")}}, true);
         if (!unknown) f.Member("Units/DestructableMetaData.slk") = Slk({"ID", "field", "slk", "type", "index"},
             {{"bwlk", "walkable", "DestructableData", "bool", "0"}, {"bsuf", "EditorSuffix", "DestructableData", "string", "0"}});
-        refuse(f, unknown ? "TERRAIN_NATIVE_OBJECT_METADATA" : "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED");
+        if (unknown) { refuse(f, "TERRAIN_NATIVE_OBJECT_METADATA"); continue; }
+        f.Open(); f.Paint();
+        f.SaveExpected("bridge-custom-suffix.w3x", f.ExpectedTerrain(true), BridgeExpectedPathing(f, true, false));
     }
     for (unsigned mode = 0; mode < 8; ++mode) {
         Fixture f; WalkableBridge(f); BridgeOriginal(f, {}, true, "NewB", mode == 2 ? "Gone" : "Br01");
@@ -2200,7 +2230,7 @@ void BridgeCustomRejectsUnsupportedValuesMetadataAndParents() {
             auto changed = *document;
             if (mode == 0) {
                 Check(changed.AddOriginalObject("Br01"));
-                Check(changed.AddModification({ObjectType::Destructable, "Br01"}, {"bwlk"}, NativeValueType::Int32, std::int32_t{1}));
+                Check(changed.AddModification({ObjectType::Destructable, "Br01"}, {"bptx"}, NativeValueType::String, std::string("_")));
             }
             else Check(changed.AddCustomObject("Br01", "Dst0"));
             f.Member("war3map.w3b") = Take(NativeObjectCodec(ObjectType::Destructable).Serialize(changed));
@@ -2217,6 +2247,11 @@ void BridgeCustomRejectsUnsupportedValuesMetadataAndParents() {
             Check(doodad.AddOriginalObject(mode == 5 ? "Br01" : "NewB"));
             f.members.push_back({"war3map.w3d", Take(NativeObjectCodec(ObjectType::Doodad).Serialize(doodad))});
         }
+        if (mode == 0) { // 地图清空了标准父的占地：自定义桥仍用标准数据里的
+            f.Open(); f.Paint();
+            f.SaveExpected("bridge-custom-emptied-parent.w3x", f.ExpectedTerrain(true), BridgeExpectedPathing(f, true, false));
+            continue;
+        }
         refuse(f, mode < 6 ? "TERRAIN_NATIVE_OBJECT_INHERITANCE" : "TERRAIN_NATIVE_OBJECT_CLASS_AMBIGUOUS");
     }
     {
@@ -2229,7 +2264,11 @@ void BridgeCustomRejectsUnsupportedValuesMetadataAndParents() {
         if (mode < 4) placements.doodads.front().flags = std::array<std::uint8_t, 4>{1, 3, 5, 7}[mode];
         else placements.doodads.front().lifePercent = std::array<std::uint8_t, 3>{0, 50, 99}[mode - 4];
         f.Member("war3map.doo") = Take(placements.Serialize());
-        refuse(f, "TERRAIN_WALKABLE_DESTRUCTABLE_STATE");
+        const bool dead = mode == 4;
+        if (dead) f.Member("war3map.wpm") = BridgeOriginalExpectedPathing(f, false, false, false);
+        f.Open(); f.Paint();
+        f.SaveExpected("bridge-custom-state.w3x", f.ExpectedTerrain(true),
+            dead ? BridgeOriginalExpectedPathing(f, true, false, false) : BridgeExpectedPathing(f, true, false));
     }
 }
 void BridgeOriginalDependenciesAndOldPathingRemainBound() {
@@ -2277,8 +2316,9 @@ void BridgeOriginalDependenciesAndOldPathingRemainBound() {
         }
         Fixture unexplained; PatternedBridgeOriginal(unexplained, 90, NativeValueType::Unreal, custom);
         unexplained.Member("war3map.wpm")[16 + 16 * 32 + 18] ^= std::byte{2};
-        unexplained.Open(); unexplained.Paint(); const auto gate = unexplained.Plan().SaveGate();
-        Require(!gate.Succeeded() && HasCode(gate, "TERRAIN_PATHING_SOURCE_UNEXPLAINED"), "Original bridge cannot hide an unexplained source WPM bit under terrain suppression");
+        unexplained.Open(); unexplained.Paint();
+        auto kept = BridgeOriginalExpectedPathing(unexplained, true, true); kept[16 + 16 * 32 + 18] = std::byte{0x13};
+        SaveKeepsSourceBits(unexplained, "bridge-original-kept.w3x", kept);
     }
 }
 Bytes CategoryCBridgeExpected(Fixture& f, bool deep, bool four, bool turned) {
@@ -2406,7 +2446,11 @@ void CategoryCBridgeSourcesAndOldPathingStayBound() {
         Fixture wrongGrid; CategoryCBridge(wrongGrid, four);
         wrongGrid.Member("war3map.wpm") = CategoryCBridgeExpected(wrongGrid, false, !four, false);
         wrongGrid.Open(); wrongGrid.Paint();
-        Require(HasCode(wrongGrid.Plan().SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"), "C桥不能把错误旧网格当成作者保护位");
+        // 来源里桥占的格子和算出来的不一样：来源怎么占的就怎么留，只在没有桥盖着的地方加上深水的“不能走”。
+        const auto file = CategoryCBridgeExpected(wrongGrid, false, !four, false), was = CategoryCBridgeExpected(wrongGrid, false, four, false);
+        auto kept = CategoryCBridgeExpected(wrongGrid, true, four, false);
+        for (std::size_t i = 16; i < kept.size(); ++i) if (file[i] != was[i]) kept[i] = (was[i] & std::byte{8}) != std::byte{} ? file[i] | std::byte{2} : file[i];
+        SaveKeepsSourceBits(wrongGrid, "c-bridge-kept.w3x", kept);
     }
 }
 
@@ -2442,13 +2486,13 @@ void WalkableBridgeStateAndWholeDoodadFreezeRejectBeforePublication() {
         auto placements=Take(ParseDoodadPlacements(f.Member("war3map.doo")));
         if (mode<4) placements.doodads[0].flags=std::array<std::uint8_t,4>{1,3,5,7}[mode];
         else placements.doodads[0].lifePercent=std::array<std::uint8_t,3>{0,50,99}[mode-4];
-        f.Member("war3map.doo")=Take(placements.Serialize()); f.Open(); f.Paint();
-        const auto sourceSha=Take(Sha256File(f.archive->SourcePath()));
-        const auto draft=Take(SerializeMapTerrain(*f.edits->Terrain())); const auto plan=f.Plan();
-        Require(!plan.SaveGate().Succeeded() && HasCode(plan.SaveGate(),"TERRAIN_WALKABLE_DESTRUCTABLE_STATE"),
-            "unsupported bridge flags or life cannot receive a save gate");
-        Require(Take(Sha256File(f.archive->SourcePath()))==sourceSha && f.edits->IsDirty()
-            && Take(SerializeMapTerrain(*f.edits->Terrain()))==draft,"bridge state refusal preserves original and unsaved draft");
+        f.Member("war3map.doo")=Take(placements.Serialize());
+        // 标志和非零的生命都不改变占地；零生命又没有死亡占地的桥不登记，和没有这座桥一样。
+        const bool dead=mode==4;
+        if (dead) f.Member("war3map.wpm")=BridgeOriginalExpectedPathing(f,false,false,false);
+        f.Open(); f.Paint();
+        f.SaveExpected("bridge-state.w3x",f.ExpectedTerrain(true),
+            dead ? BridgeOriginalExpectedPathing(f,true,false,false) : BridgeExpectedPathing(f,true,false));
     }
     for (const unsigned row : {0u,1u}) {
         Fixture f; WalkableBridge(f); f.Open(); f.Paint();
@@ -2475,9 +2519,9 @@ void WalkableBridgeSourceAndResourceDependenciesRemainBound() {
     auto changedPlan=f.Plan(); auto output=f.Output(changedPlan); output.push_back(replacement);
     Require(!changedPlan.VerifyForSave(*f.edits,f.archive->SourceSha256(),output).Succeeded(),"public plan rechecks bridge resource replacements");
     Fixture unexplained; WalkableBridge(unexplained); unexplained.Member("war3map.wpm")[16+16*32+18]^=std::byte{2};
-    unexplained.Open(); unexplained.Paint(); const auto refused=unexplained.Plan();
-    Require(!refused.SaveGate().Succeeded() && HasCode(refused.SaveGate(),"TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-        "bridge support cannot hide unexplained old WPM bits under the suppressed terrain");
+    unexplained.Open(); unexplained.Paint();
+    auto kept=BridgeExpectedPathing(unexplained,true,false); kept[16+16*32+18]=std::byte{0x13};
+    SaveKeepsSourceBits(unexplained,"bridge-kept.w3x",kept);
     TerrainSavePlanLimits limits; limits.maximumBytes=owner.SourceBytes();
     const auto bounded=TerrainPathingSave::PrepareForSave(*f.archive,*f.edits,f.gameRoot,limits);
     Require(!bounded.Succeeded() || (bounded.value && !bounded.value->SaveGate().Succeeded()),
@@ -2653,8 +2697,12 @@ void MixedObjectAndResourceSavesUseActualPathingDependencies() {
         Fixture f; f.Member("war3map.wpm")[16] |= std::byte{0x04}; f.Open(); f.Paint();
         auto output = f.edits->Replacements(); output.push_back({"war3map.w3u", unitBytes(1)});
         const auto plan = Take(TerrainPathingSave::PrepareForSave(*f.archive, *f.edits, f.gameRoot, {}, output));
-        Require(!plan.SaveGate().Succeeded() && HasCode(plan.SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-            "mixed save keeps the exact old-WPM rejection and its useful diagnostic");
+        Require(plan.SaveGate().Succeeded() && HasCode(Status{plan.Diagnostics()}, "TERRAIN_PATHING_SOURCE_KEPT"),
+            "mixed save keeps unexplained source bits and says so");
+        Check(plan.InstallPathingOutput(*f.edits, output));
+        const auto pathing = std::find_if(output.begin(), output.end(), [](const auto& member) { return member.name == "war3map.wpm"; });
+        auto kept = f.ExpectedPathing(true); kept[16] = std::byte{0x1f};
+        Require(pathing != output.end() && pathing->data == kept, "mixed save writes the new water around the kept bit");
     }
 }
 #include "TerrainOrdinaryDoodadSaveCases.h"
@@ -2709,7 +2757,7 @@ int main(int argc, char** argv) {
         UniformDoodadRejectionDoesNotWeakenOldSaves();
         PatternedDoodadsUseTheNormalSaveAndUndoChain();
         NativeFixedRotationUsesTheNormalSaveAndUndoChain();
-        LoadedSpecialCacheOnlyAllowsDisjointGroundPainting();
+        LoadedSpecialTerrainIsRebuiltByBlocks();
         SpecialDoodadsSaveWaterGroundAndCliffs();
         SharedSpecialAndOrdinaryResourcesRoundTripOnce();
         SpecialWaterDeletionUsesTheNormalSaveAndUndoChain();

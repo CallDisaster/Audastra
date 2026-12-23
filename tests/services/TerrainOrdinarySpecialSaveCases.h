@@ -164,12 +164,8 @@ void OrdinarySpecialProofKeepsPrivateSourcesAndFrozenOutput() {
             "rejected raw special changes leave exact trusted mixed endpoint available through Undo");
         Check(f.Plan().SaveGate());
     }
-    Fixture unexplained; OrdinarySpecialWaterFixture(unexplained);
-    unexplained.Member("war3map.wpm")[16] ^= std::byte{4}; unexplained.Open();
-    MoveOrdinarySpecialInstance(unexplained); PaintBridgeSpecialWater(unexplained);
-    const auto refused = unexplained.Plan().SaveGate();
-    Require(!refused.Succeeded() && HasCode(refused, "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-        "combined provenance never bypasses even one unexplained original WPM bit");
+    SameExceptForeignBit([](Fixture& fixture) { OrdinarySpecialWaterFixture(fixture); },
+        [](Fixture& fixture) { MoveOrdinarySpecialInstance(fixture); PaintBridgeSpecialWater(fixture); });
 }
 
 void OrdinarySpecialProofKeepsCompleteBridgeFreeze() {

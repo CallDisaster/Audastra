@@ -190,23 +190,28 @@ void CheckRealCliffTextureSave(const MapArchiveSession& original,
             "pure cliff material change with custom WPM preserves every unrelated member");
     }
 
-    // 同一来源若再修改远处的边界，必须回到完整G0/G1并解释旧WPM；
-    // 纯材质证明不能替该通行变化放行。独立构造Boundary的单点原始字段预期。
+    // 同一来源再修改远处的边界，通行就要重算：边界那里写新值，算不出来的那一格照来源留着。
+    // 独立构造Boundary的单点原始字段预期。
     auto boundaryAfter = after;
     auto& boundaryVertex = boundaryAfter.vertices[48 * 65 + 48];
     Require(!boundaryVertex.IsBoundary(), "boundary negative starts from an ordinary interior vertex");
     boundaryVertex.textureAndFlagsRaw |= std::uint8_t{0x80};
     const auto boundaryResources = Take(TerrainPathingSave::CaptureNative(mismatched, before, boundaryAfter, game, kBytes));
-    Require(Take(boundaryResources.GenerateNative(before, kBytes)) == oldNative
-        && Take(boundaryResources.GenerateNative(boundaryAfter, kBytes)) != oldNative,
+    const auto boundaryNative = Take(boundaryResources.GenerateNative(boundaryAfter, kBytes));
+    Require(Take(boundaryResources.GenerateNative(before, kBytes)) == oldNative && boundaryNative != oldNative,
         "actual native rules prove the added boundary changes pathing while the source geometry is unchanged");
     MapEditTerrainStroke boundary;
     boundary.pointSpace = MapEditPointSpace::TerrainVertex; boundary.points = {{48, 48}};
     boundary.brush.kind = TerrainBrushKind::Boundary; boundary.brush.shape = TerrainBrushShape::Square;
     boundary.brush.size = 1; boundary.brush.value = true;
-    invalid = preserved; invalid.terrainStrokes.push_back(boundary);
-    invalid.targetCandidate = scenario / "unexplained-wpm-boundary-must-not-exist.w3x";
-    reject(std::move(invalid), "TERRAIN_PATHING_SOURCE_UNEXPLAINED");
+    auto bounded = preserved; bounded.terrainStrokes.push_back(boundary);
+    bounded.targetCandidate = scenario / "kept-wpm-boundary.w3x";
+    const auto boundedSave = Take(SaveMapEditCandidate(bounded));
+    auto boundedPathing = wrongPathing;
+    for (std::size_t i = 0; i < oldNative.size(); ++i) if (boundaryNative[i] != oldNative[i])
+        boundedPathing[i + 16] = (boundedPathing[i + 16] & std::byte{0x11}) | boundaryNative[i];
+    Require(Take(Take(MapArchiveSession::Open(boundedSave.candidate)).ReadMember("war3map.wpm")) == boundedPathing,
+        "the boundary is written and the foreign source cell stays");
     Require(Take(Sha256File(source.SourcePath())) == source.SourceSha256()
         && Take(Sha256File(original.SourcePath())) == original.SourceSha256()
         && Take(Sha256File(mismatched.SourcePath())) == mismatched.SourceSha256(),

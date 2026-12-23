@@ -23,7 +23,8 @@ void NativeDependencyBridgeArtIsNotAPathingQualification() {
     const auto before = Take(DependencyDescription(fixture, {"S001"}));
     Require(before.objects.size() == 1 && before.objects[0].contribution == NativeTerrainDependencyContribution::WalkableBridge
         && before.objects[0].pathTexture == "PathTextures\\SyntheticBridge.tga", "probe读取桥实际占地，不校验外观保存资格");
-    Rejected(fixture.Inspect({"S001"}), "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED", "完整原生重建严格外观门保持");
+    const auto rebuilt = Take(fixture.Inspect({"S001"})).footprints;
+    Require(rebuilt.size() == 1 && rebuilt.front().pathTexture == "PathTextures\\SyntheticBridge.tga", "换了模型的桥占地不变");
     Check(document.SetModification({ObjectType::Destructable, "S001"}, {"Art0"}, std::string("Models\\Second.mdx")));
     fixture.SetNative(document);
     const auto afterArt = Take(DependencyDescription(fixture, {"S001"}));

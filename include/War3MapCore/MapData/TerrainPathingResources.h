@@ -91,7 +91,7 @@ public:
     [[nodiscard]] Result<std::vector<std::byte>> GenerateNativeRegion(const TerrainGridSnapshot& terrain,
         TerrainNativeStage stage, const TerrainCellRect& cells, std::size_t maximumBytes) const;
     [[nodiscard]] bool RequiresFullNativeRegion() const noexcept {
-        return nativeSpecialCount_[0] || nativeSpecialCount_[1] || nativeLoadedSpecialCache_
+        return nativeSpecialCount_[0] || nativeSpecialCount_[1]
             || (nativeSourceResources_ && nativeSourceResources_->RequiresFullNativeRegion());
     }
     [[nodiscard]] std::span<const TerrainWaterSpecialDoodadShape> WaterSpecialShapes() const noexcept { return waterSpecialShapes_; }
@@ -140,11 +140,10 @@ private:
     friend class Services::TerrainSessionResources;
     friend class Services::TerrainHistorySave;
     friend class TerrainSavePlan;
-    // 保存计划可只读辨识完整源WPM的载入缓存；仅证明远区纯贴图编辑后才绑定使用。
+    // withoutSpecials：原版刚打开地图时的那一份，特殊地形还没有算进去（保存计划按格子认来源属于哪一份）。
     [[nodiscard]] Result<std::vector<std::byte>> GenerateNativeForCache(const TerrainGridSnapshot& terrain,
-        TerrainNativeStage stage, std::size_t maximumBytes, bool loadedSpecialCache,
+        TerrainNativeStage stage, std::size_t maximumBytes, bool withoutSpecials,
         const TerrainCellRect* region = nullptr) const;
-    bool nativeLoadedSpecialCache_ = false;
     TerrainPathingResources() = default;
     // 仅内部保存计划可把会话完整W3I的窄域说明修改绑定到最终身份。
     // 原始依赖仍保留真实来源SHA；外部不能自报最终SHA或验证布尔。

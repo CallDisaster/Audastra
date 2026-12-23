@@ -259,22 +259,25 @@ void FractionalCoordinatesHaveIndependentRectangles() {
     Rectangle(cells, 8, 0, 0, 1, 2, 4);
 }
 
-void AmbiguousSnappingRefusesBeforeWriting() {
-    std::vector<std::uint8_t> cells(64, 0x40);
-    for (const auto side : {2u, 4u}) {
-        const float boundary = side == 2 ? 64.0f : 32.0f;
-        for (const float coordinate : {std::nextafter(boundary, 0.0f), std::nextafter(boundary, 128.0f)}) {
-            RefusedAdd(cells, Header(), Placement(coordinate, 1), {side, 4}, 2, "TERRAIN_UNIFORM_SNAP_AMBIGUOUS");
-            RefusedAdd(cells, Header(), Placement(1, coordinate), {side, 4}, 2, "TERRAIN_UNIFORM_SNAP_AMBIGUOUS");
-        }
-    }
-    for (const float coordinate : {std::nextafter(64.0f, 0.0f), std::nextafter(64.0f, 128.0f)})
-        RefusedAdd(cells, Header(), Placement(1, coordinate), {2, 0}, 4, "TERRAIN_UNIFORM_SNAP_AMBIGUOUS");
-    RefusedAdd(cells, Header(), Placement(-std::numeric_limits<float>::denorm_min(), 1), {2, 4}, 2, "TERRAIN_UNIFORM_SNAP_AMBIGUOUS");
+// 坐标离格线只差一个最小的浮点数也有唯一的结果：线下面的和再往里一个单位的一样，线上面的和正好在线上的一样。
+void CoordinatesNextToTheGridLinesHaveOneAnswer() {
+    const auto draw = [](const TerrainHeader& header, unsigned axis, float coordinate, std::uint32_t side) {
+        std::vector<std::uint8_t> cells(64, 0x40);
+        auto placement = Placement(1, 1); placement.position[axis] = coordinate;
+        Check(AddUniformDoodadFootprint(cells, header, placement, {side, 4}, 2));
+        return cells;
+    };
     for (const auto axis : {0u, 1u}) {
+        for (const auto side : {2u, 4u}) {
+            const float line = side == 2 ? 64.0f : 32.0f;
+            const auto below = draw(Header(), axis, line - 1, side), at = draw(Header(), axis, line, side);
+            Require(below != at && draw(Header(), axis, std::nextafter(line, 0.0f), side) == below
+                && draw(Header(), axis, std::nextafter(line, 128.0f), side) == at, "both sides of a grid line are decided");
+        }
+        Require(draw(Header(), axis, -std::numeric_limits<float>::denorm_min(), 2) == draw(Header(), axis, -1, 2),
+            "the smallest negative coordinate belongs to the cell before zero");
         auto header = Header(); header.offset[axis] = -32768;
-        auto placement = Placement(1, 1); placement.position[axis] = 16777215;
-        RefusedAdd(cells, header, placement, {2, 4}, 2, "TERRAIN_UNIFORM_SNAP_AMBIGUOUS");
+        Require(draw(header, axis, 16777215, 2) == std::vector<std::uint8_t>(64, 0x40), "a doodad far outside the map covers nothing");
     }
 }
 
@@ -371,9 +374,11 @@ void GridInvariantFailureCannotBeHiddenByExistingOrOrZeroColor() {
         auto placement = Placement(512, 512); placement.position[axis] += 32;
         refused(placement, {8, 4}, "TERRAIN_UNIFORM_GRID_VARIANT");
         placement = Placement(512, 512); placement.position[axis] = std::nextafter(544.0f, 512.0f);
-        refused(placement, {8, 0}, "TERRAIN_UNIFORM_SNAP_AMBIGUOUS"); // 2格不确定，零颜色也拒绝。
+        std::vector<std::uint8_t> cells(32 * 32);
+        Check(AddGridInvariantUniformDoodadFootprint(cells, header, placement, {8, 4}));
+        Rectangle(cells, 32, 12, 12, 20, 20, 4); // 两种格子都还算在512。
         placement.position[axis] = std::nextafter(576.0f, 512.0f);
-        refused(placement, {8, 0}, "TERRAIN_UNIFORM_SNAP_AMBIGUOUS"); // 4格不确定。
+        refused(placement, {8, 4}, "TERRAIN_UNIFORM_GRID_VARIANT"); // 2格的到了576，4格的还在512。
     }
     auto placement = Placement(-256, -256); placement.rotation = std::numeric_limits<float>::quiet_NaN();
     refused(placement, {8, 0}, "TERRAIN_UNIFORM_PLACEMENT_DOMAIN");
@@ -421,8 +426,6 @@ void InvalidInputsAreAtomic() {
         RefusedAdd(cells, goodHeader, goodPlacement, {2, mask}, 2, "TERRAIN_UNIFORM_FOOTPRINT");
     for (const auto snap : std::array<unsigned char, 5>{0, 1, 3, 5, 255})
         RefusedAdd(cells, goodHeader, goodPlacement, {2, 4}, snap, "TERRAIN_UNIFORM_SNAP_CELLS");
-    placement = goodPlacement; placement.position[1] = std::nextafter(64.0f, 0.0f);
-    RefusedAdd(cells, goodHeader, placement, {2, 0}, 2, "TERRAIN_UNIFORM_SNAP_AMBIGUOUS");
 }
 } // namespace
 
@@ -433,7 +436,7 @@ int main() {
         NativeSnappingHasIndependentLiteralRectangles();
         OriginsRotationScaleAndStride();
         FractionalCoordinatesHaveIndependentRectangles();
-        AmbiguousSnappingRefusesBeforeWriting();
+        CoordinatesNextToTheGridLinesHaveOneAnswer();
         NonDefaultFloatModesAreRejectedWithoutMutation();
         OrCompositionIsStableAcrossOrderAndOverlapCount();
         GridInvariantInstancesHaveIndependentLiteralContributions();

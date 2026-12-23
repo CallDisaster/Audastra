@@ -104,6 +104,20 @@ struct Fixture {
     }
 };
 
+// 来源通行的第一格多出一位：照样能存，那一位留着，其余和来源干净时写出来的一样；日志写明有几格、第一格在哪。
+void ForeignBitIsKept(const TerrainSavePlan& plan, const MapDataEditSession& edits, Bytes expected) {
+    Check(plan.SaveGate());
+    Require(plan.RebuiltPathing() && std::any_of(plan.Diagnostics().begin(), plan.Diagnostics().end(), [](const auto& diagnostic) {
+        const auto says = [&](const char* text) { return diagnostic.message.find(text) != std::string::npos; };
+        return diagnostic.code == "TERRAIN_PATHING_SOURCE_KEPT" && says("有 1 格") && says("第一格(0,0)")
+            && says("世界中心=(16.000000,16.000000)") && says("来源=") && says("重建=") && says("已保存的限制=");
+    }), "one source bit that no rule explains is kept and reported with its exact cell");
+    auto output = edits.Replacements(); Check(plan.InstallPathingOutput(edits, output));
+    const auto pathing = std::find_if(output.begin(), output.end(), [](const auto& member) { return member.name == "war3map.wpm"; });
+    expected[16] ^= std::byte{0x04};
+    Require(pathing != output.end() && pathing->data == expected, "everything around the kept bit is written as from a clean source");
+}
+
 void ExistingDryRampRemovalSavesAndRebasesUndoRedo() {
     Fixture f(false);
     auto terrain = *Take(ParseMapTerrain(f.members[0].data)).Snapshot();
@@ -149,20 +163,12 @@ void ExistingDryRampRemovalSavesAndRebasesUndoRedo() {
     Require(Take(f.archive->ReadMember("war3map.w3e")) == expectedTerrain
         && Take(f.archive->ReadMember("war3map.wpm")) == expectedWpm,
         "save after redo regenerates the same complete bytes against the second saved baseline");
-    auto badMembers = f.members; badMembers[1].data[16] ^= std::byte{0x04};
-    const auto badArchive = Take(MapArchiveSession::Open(Take(WriteVerifiedArchive(f.directory / "dry-ramp-unexplained.w3x", badMembers)).path));
-    MapDataEditSession badEdits(MapDocument::FromMembers(badMembers));
-    Check(badEdits.AttachTerrain(badMembers[0].data)); Check(badEdits.AttachPathing(badMembers[1].data));
-    Take(badEdits.EditTerrain(brush, std::span(&point, 1), false));
-    const auto badRevision = badEdits.Revision();
-    const auto rejected = Take(TerrainSavePlan::PrepareForSave(badArchive, badEdits, f.gameRoot));
-    Require(!rejected.SaveGate().Succeeded() && std::any_of(rejected.SaveGate().diagnostics.begin(),
-        rejected.SaveGate().diagnostics.end(), [](const auto& diagnostic) { return diagnostic.code == "TERRAIN_PATHING_SOURCE_UNEXPLAINED"; }),
-        "dry ramp support still rejects a single unexplained original WPM restriction");
-    Require(badEdits.Revision() == badRevision && badEdits.IsDirty()
-        && Take(badArchive.ReadMember("war3map.wpm")) == badMembers[1].data,
-        "source WPM refusal preserves the draft revision, undo history and complete source bytes");
-    Require(badEdits.Undo() && badEdits.Redo(), "rejected dry ramp save retains usable undo and redo");
+    auto foreignMembers = f.members; foreignMembers[1].data[16] ^= std::byte{0x04};
+    const auto foreignArchive = Take(MapArchiveSession::Open(Take(WriteVerifiedArchive(f.directory / "dry-ramp-foreign.w3x", foreignMembers)).path));
+    MapDataEditSession foreignEdits(MapDocument::FromMembers(foreignMembers));
+    Check(foreignEdits.AttachTerrain(foreignMembers[0].data)); Check(foreignEdits.AttachPathing(foreignMembers[1].data));
+    Take(foreignEdits.EditTerrain(brush, std::span(&point, 1), false));
+    ForeignBitIsKept(Take(TerrainSavePlan::PrepareForSave(foreignArchive, foreignEdits, f.gameRoot)), foreignEdits, expectedWpm);
 }
 
 void ExistingWetRampSavesAndRebasesExactUndoRedo() {
@@ -215,20 +221,12 @@ void ExistingWetRampSavesAndRebasesExactUndoRedo() {
         && Take(f.archive->ReadMember("war3map.wpm")) == expectedWpm,
         "saved redo regenerates every prior wet-ramp output byte from its rebased source");
     Require(Take(Sha256File(sourcePath)) == sourceSha, "wet-ramp save cycle preserves the original archive");
-    auto badMembers = f.members; badMembers[1].data[16] ^= std::byte{0x04};
-    const auto badArchive = Take(MapArchiveSession::Open(Take(WriteVerifiedArchive(f.directory / "wet-ramp-unexplained.w3x", badMembers)).path));
-    MapDataEditSession badEdits(MapDocument::FromMembers(badMembers));
-    Check(badEdits.AttachTerrain(badMembers[0].data)); Check(badEdits.AttachPathing(badMembers[1].data));
-    Take(badEdits.EditTerrain(brush, std::span(&f.point, 1), false));
-    const auto revision = badEdits.Revision();
-    const auto rejected = Take(TerrainSavePlan::PrepareForSave(badArchive, badEdits, f.gameRoot));
-    Require(!rejected.SaveGate().Succeeded() && std::any_of(rejected.SaveGate().diagnostics.begin(),
-        rejected.SaveGate().diagnostics.end(), [](const auto& d) { return d.code == "TERRAIN_PATHING_SOURCE_UNEXPLAINED"; }),
-        "wet-ramp support refuses one unexplained original WPM bit");
-    Require(badEdits.Revision() == revision && badEdits.IsDirty()
-        && Take(badArchive.ReadMember("war3map.wpm")) == badMembers[1].data
-        && badEdits.Undo() && badEdits.Redo(),
-        "wet-ramp refusal preserves source bytes, the current draft revision and usable history");
+    auto foreignMembers = f.members; foreignMembers[1].data[16] ^= std::byte{0x04};
+    const auto foreignArchive = Take(MapArchiveSession::Open(Take(WriteVerifiedArchive(f.directory / "wet-ramp-foreign.w3x", foreignMembers)).path));
+    MapDataEditSession foreignEdits(MapDocument::FromMembers(foreignMembers));
+    Check(foreignEdits.AttachTerrain(foreignMembers[0].data)); Check(foreignEdits.AttachPathing(foreignMembers[1].data));
+    Take(foreignEdits.EditTerrain(brush, std::span(&f.point, 1), false));
+    ForeignBitIsKept(Take(TerrainSavePlan::PrepareForSave(foreignArchive, foreignEdits, f.gameRoot)), foreignEdits, expectedWpm);
 }
 
 void SeedUnselectedCliffTerrain(Fixture& fixture) {
@@ -296,23 +294,12 @@ void UnselectedCliffWaterSavesAndRestoresExactSource() {
             "redo and save reproduce the exact prior water result without another random stroke");
         Require(Take(Sha256File(originalArchive)) == originalSha, "water save cycle does not modify the source archive");
     }
-    Fixture unexplained(false); SeedUnselectedCliffTerrain(unexplained);
-    unexplained.members[1].data[16] ^= std::byte{0x04}; unexplained.Open("unexplained-sentinel.w3x");
-    PaintWaterOnUnselectedCliffTerrain(unexplained, false);
-    const auto before = unexplained.edits->Revision();
-    const auto plan = unexplained.Plan();
-    Require(!plan.SaveGate().Succeeded() && !plan.RebuiltPathing()
-        && std::any_of(plan.SaveGate().diagnostics.begin(), plan.SaveGate().diagnostics.end(), [](const auto& diagnostic) {
-            return diagnostic.code == "TERRAIN_PATHING_SOURCE_UNEXPLAINED" && diagnostic.message.find("(0,0)") != std::string::npos
-                && diagnostic.message.find("世界中心=(16.000000,16.000000)") != std::string::npos
-                && diagnostic.message.find("源位=") != std::string::npos
-                && diagnostic.message.find("重建位=") != std::string::npos
-                && diagnostic.message.find("保存限制位=") != std::string::npos
-                && diagnostic.message.find("差异位=4") != std::string::npos;
-        }), "known sentinel conversion still requires exact independent old G0 versus source WPM agreement");
-    Require(unexplained.edits->Revision() == before && unexplained.edits->IsDirty()
-        && !std::filesystem::exists(unexplained.directory / "candidate.w3x"),
-        "failed source pathing proof does not publish output or consume the edit");
+    Fixture clean(false); SeedUnselectedCliffTerrain(clean); PaintWaterOnUnselectedCliffTerrain(clean, false);
+    clean.Save("clean-sentinel.w3x");
+    Fixture foreign(false); SeedUnselectedCliffTerrain(foreign);
+    foreign.members[1].data[16] ^= std::byte{0x04}; foreign.Open("foreign-sentinel.w3x");
+    PaintWaterOnUnselectedCliffTerrain(foreign, false);
+    ForeignBitIsKept(foreign.Plan(), *foreign.edits, Take(clean.archive->ReadMember("war3map.wpm")));
 }
 
 void UnsafeCliffSentinelChangesRemainDraftOnly() {
@@ -394,18 +381,16 @@ void NewHasWaterUsesIndependentG0G1AndPreservesSourceProtection() {
             "undoing HasWater regenerates dry G1 without retaining former water restrictions");
     }
 
-    Fixture unexplained(false);
-    unexplained.members[1].data[16] ^= std::byte{0x04}; unexplained.Open("unexplained-dry.w3x");
-    const auto parsed = Take(ParseMapTerrain(unexplained.members[0].data));
+    Fixture foreign(false);
+    auto shallowEverywhere = foreign.members[1].data;
+    std::fill(shallowEverywhere.begin() + 16, shallowEverywhere.end(), std::byte{0x19});
+    foreign.members[1].data[16] ^= std::byte{0x04}; foreign.Open("foreign-dry.w3x");
+    const auto parsed = Take(ParseMapTerrain(foreign.members[0].data));
     auto wet = *parsed.Snapshot();
     for (auto& vertex : wet.vertices) vertex.textureAndFlagsRaw |= 0x40;
     RefreshTerrainDerived(wet, 0, 0, 9, 9);
-    Check(unexplained.edits->SetTerrainAndPathing(Take(SerializeMapTerrain(wet)), unexplained.members[1].data));
-    const auto refused = unexplained.Plan();
-    Require(!refused.SaveGate().Succeeded() && !refused.RebuiltPathing()
-        && std::any_of(refused.SaveGate().diagnostics.begin(), refused.SaveGate().diagnostics.end(), [](const auto& diagnostic) {
-            return diagnostic.code == "TERRAIN_PATHING_SOURCE_UNEXPLAINED" && diagnostic.message.find("(0,0)") != std::string::npos;
-        }), "new HasWater cannot bypass old WPM matching against dry G0 and saved intent");
+    Check(foreign.edits->SetTerrainAndPathing(Take(SerializeMapTerrain(wet)), foreign.members[1].data));
+    ForeignBitIsKept(foreign.Plan(), *foreign.edits, shallowEverywhere);
 }
 
 void OverlappingSavedIntentIsNotRecoveredBySubtractingBits() {
@@ -508,14 +493,12 @@ void MaterialsAndCliffsRebuildThePathing() {
     }
 }
 
-void UnexplainedSourceAndOutputTamperingRefuse() {
+void ForeignSourceIsKeptAndOutputTamperingRefuses() {
     Fixture f;
+    auto deepened = f.members[1].data;
+    for (std::size_t y = 14; y < 18; ++y) for (std::size_t x = 14; x < 18; ++x) deepened[16 + y * 32 + x] = std::byte{0x1b};
     f.members[1].data[16] ^= std::byte{0x04}; f.Open("external.w3x"); f.Paint(f.Water());
-    const auto bad = f.Plan();
-    Require(!bad.SaveGate().Succeeded() && !bad.RebuiltPathing(), "unexplained original bit refuses whole regeneration");
-    Require(std::any_of(bad.SaveGate().diagnostics.begin(), bad.SaveGate().diagnostics.end(), [](const auto& d) {
-        return d.code == "TERRAIN_PATHING_SOURCE_UNEXPLAINED" && d.message.find("(0,0)") != std::string::npos;
-    }), "source mismatch reports exact cell");
+    ForeignBitIsKept(f.Plan(), *f.edits, deepened);
     Fixture good; good.Paint(good.Water()); const auto plan = good.Plan(); Check(plan.SaveGate());
     auto output = good.edits->Replacements(); output.push_back({"war3map.wpm", good.members[1].data});
     output.back().data[16] ^= std::byte{0x04};
@@ -685,7 +668,7 @@ int main() {
         OverlappingSavedIntentIsNotRecoveredBySubtractingBits();
         PathingOutputRecognizesNamesAndPreservesConflictChecks();
         MaterialsAndCliffsRebuildThePathing();
-        UnexplainedSourceAndOutputTamperingRefuse();
+        ForeignSourceIsKeptAndOutputTamperingRefuses();
         DirectoryRecipeUsesGeneratedWpm();
         DescriptiveSettingsSaveAlongsideTerrainWithoutChangingThePlayableArea();
         std::cout << "Native terrain save tests passed\n";

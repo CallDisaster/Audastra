@@ -24,7 +24,7 @@ enum class TerrainNativeFootprintContribution : std::uint8_t {
 // 复现实例注册、解释旧WPM并核对最终来源。只列有占地的唯一rawcode。
 struct TerrainNativeDoodadPathingType {
     std::string rawcode;
-    // 只有占地贴图被清空、却声明了死亡占地的可行走类型才是空的：存活时没有占地，零生命时不能证明。
+    // 只有占地贴图被清空、却声明了死亡占地的可行走类型才是空的：登记的是平时那块空占地，死亡贴图不写进通行。
     std::string pathTexture;
     // C请求Core从真实fresh-startup类别目录选择2/4；此枚举不提供目录资格。
     // SpecialTerrain仅供原特殊DOO链消费。

@@ -4,21 +4,13 @@
 namespace War3Map::ObjectData {
 using namespace NativeTerrainObjectDetail;
 namespace {
-// child 为要摆放的自定义子对象（核验标准对象自身时为空）。返回是否用到了“被子对象遮住”的放行：
-// 用到时结论只对这个子对象成立，调用方不能按父缓存。
-bool ValidateDisplayOnlyParent(const ObjectRecord& parent, const ObjectRecord* child, const NativeObjectDocument& document,
+// 地图对标准可破坏物的修改只涉及名称、比例、颜色这些不影响占地的字段。
+void ValidateDisplayOnly(const ObjectRecord& object, const NativeObjectDocument& document,
     const StandardObjectEntry& standard, const ObjectFieldSchema& schema, const Text::SlkCells& cells) {
     ObjectFieldContext context;
     context.rawcode = standard.key.rawcode; context.baseCode = standard.Field("code");
     std::set<std::string_view> addresses;
-    bool shadowedAny = false;
-    for (const auto& modification : parent.modifications) {
-        // 子对象自己在同一地址也有覆盖：不论父覆盖是否继承，取值都是子对象的，父覆盖不影响结论。
-        if (child && std::any_of(child->modifications.begin(), child->modifications.end(),
-                [&](const auto& own) { return own.key == modification.key; })) {
-            shadowedAny = true;
-            continue;
-        }
+    for (const auto& modification : object.modifications) {
         const auto match = schema.MatchNativeField(ObjectType::Destructable, modification.key, context);
         if (!match.definition)
             Fail("TERRAIN_NATIVE_OBJECT_INHERITANCE", "可破坏物标准父覆盖含未知字段，不能证明其只影响展示：" + modification.key.fieldId);
@@ -30,7 +22,7 @@ bool ValidateDisplayOnlyParent(const ObjectRecord& parent, const ObjectRecord* c
         ValidateCustomBridgeSelector(field);
         if (!match.safeToEdit || match.definition != &field || match.sourceKey != key || match.sourceIndex
             || !field.nativeValueType || modification.key.level || modification.key.variation || modification.key.dataIndex
-            || modification.valueWasOpaque || document.ModificationValueType(parent.key, modification.key) != field.nativeValueType
+            || modification.valueWasOpaque || document.ModificationValueType(object.key, modification.key) != field.nativeValueType
             || !addresses.emplace(field.fieldId).second)
             Fail("TERRAIN_NATIVE_OBJECT_PARENT_TYPE", "标准父展示覆盖必须是唯一、完整且wire类型与元数据一致的零索引标量。");
         if (key == "name" || key == "tilesets") {
@@ -47,7 +39,6 @@ bool ValidateDisplayOnlyParent(const ObjectRecord& parent, const ObjectRecord* c
                 Fail("TERRAIN_NATIVE_OBJECT_PARENT_TYPE", "标准父顶点颜色覆盖必须是0到255的Int32。");
         }
     }
-    return shadowedAny;
 }
 }
 
@@ -124,7 +115,6 @@ Result<MapData::TerrainNativeObjectPathing> InspectNativeTerrainObjects(std::spa
         std::map<std::string_view, ResolvedDoodadFootprint, std::less<>> footprintPaths;
         std::map<std::string_view, std::string_view, std::less<>> specialPaths;
         std::set<std::string_view, std::less<>> validatedDoodadParents;
-        std::set<std::string_view, std::less<>> validatedDestructableParents;
         for (std::size_t row = 0; row < placedRawcodes.size() + specialRawcodes.size(); ++row) {
             const bool special = row >= placedRawcodes.size();
             const auto rawcode = special ? specialRawcodes[row - placedRawcodes.size()] : placedRawcodes[row];
@@ -175,8 +165,8 @@ Result<MapData::TerrainNativeObjectPathing> InspectNativeTerrainObjects(std::spa
                         && !validatedDoodadParents.contains(standardDoodad->key.rawcode)) {
                         // 与游戏一致：自定义装饰物从未经地图修改的标准数据开始，地图对标准父的修改（含
                         // pathTex/category/fixedRot）不继承，本对象只取标准值加自己的覆盖。这里只核实父覆盖
-                        // 的地址与类型，返回值不用。规则若与某张图的实际烘焙不符，重建前逐格重现源通行这一步
-                        // 会对不上并拒绝保存（TERRAIN_PATHING_SOURCE_UNEXPLAINED），不会静默写错。
+                        // 的地址与类型，返回值不用。规则若与某张图的实际烘焙不符，那些格子照来源保留，
+                        // 只写进本次修改影响到的位（TerrainSavePlanPathing.cpp 的 MergeCell）。
                         const ObjectModification* parentCategory = nullptr;
                         const ObjectModification* parentRotation = nullptr;
                         EffectiveDoodadPath(*standardDoodad, *nativeDoodadParent, *doodads, *doodadSchema,
@@ -226,20 +216,8 @@ Result<MapData::TerrainNativeObjectPathing> InspectNativeTerrainObjects(std::spa
                 if (standard || (originalParent && originalParent->parentRawcode) || doodadIndex.contains(parent)
                     || catalog.Find(ObjectType::Doodad, parent))
                     Fail("TERRAIN_NATIVE_OBJECT_INHERITANCE", "可破坏物需要同类别的唯一一层标准父：" + std::string(rawcode));
+                // 与装饰物相同：自定义对象从未经地图修改的标准数据开始，地图对标准父的修改不继承。
                 standard = catalog.Find(ObjectType::Destructable, parent);
-                if (standard && originalParent && !originalParent->modifications.empty()
-                    && !validatedDestructableParents.contains(parent)) {
-                    // 按字段查询不会把标准父的展示覆盖当作walkable/pathTex/fixedRot覆盖；
-                    // 只验证保留其原字节，不向子对象合并未知继承或改写摆放比例。
-                    constexpr auto cacheBytes = sizeof(std::string_view) * 4;
-                    const auto count = originalParent->modifications.size();
-                    if (maximumWorkingBytes - work < cacheBytes
-                        || inputs[4]->bytes.size() > (maximumWorkingBytes - work - cacheBytes) / count / 8)
-                        Fail("TERRAIN_NATIVE_OBJECT_BUDGET", "标准父展示字段验证超过剩余工作预算。");
-                    work += cacheBytes + inputs[4]->bytes.size() * count * 8;
-                    if (!ValidateDisplayOnlyParent(*originalParent, native, *destructables, *standard, schema, metadataCells))
-                        validatedDestructableParents.emplace(parent);
-                }
             }
             if (!standard) Fail("TERRAIN_NATIVE_OBJECT_INHERITANCE", "原生对象没有唯一标准父对象：" + std::string(rawcode));
             ObjectFieldContext context;
@@ -283,8 +261,8 @@ Result<MapData::TerrainNativeObjectPathing> InspectNativeTerrainObjects(std::spa
                 std::optional<std::string_view> path;
                 if (standardPath != standard->fields.end()) path = standardPath->second;
                 auto rotation = FixedRotation(standard->Field("fixedrot"));
-                if (native) ApplyBridgeOverrides(*native, *destructables, *standard, schema, metadataCells, path, rotation);
-                const auto death = standard->Field("pathtexdeath");
+                std::string_view death = standard->Field("pathtexdeath");
+                if (native) ApplyBridgeOverrides(*native, *destructables, *standard, schema, metadataCells, path, rotation, death);
                 const bool hasDeath = death.size() < 260 && death.find('\0') == std::string_view::npos && !DisabledDestructablePath(death);
                 // 占地贴图被清空的桥：原版 5922A0 把占地宽高置 0，58DAC0 见宽为 0 就返回，既不挡路也不抑制地形通行，
                 // 与 walkable、fixedRot 无关。零生命时原版改取死亡贴图；有死亡声明的类型带空路径交给调用方按实例核对。
@@ -392,7 +370,7 @@ Result<std::size_t> ValidateNativeDestructableDisplayOverrides(
             const auto* standard = catalog.Find(ObjectType::Destructable, rawcode);
             if (object->parentRawcode || !standard)
                 Fail("TERRAIN_NATIVE_OBJECT_INHERITANCE", "展示覆盖仅接受唯一标准对象，不解释自定义继承：" + std::string(rawcode));
-            ValidateDisplayOnlyParent(*object, nullptr, *document, *standard, schema, cells);
+            ValidateDisplayOnly(*object, *document, *standard, schema, cells);
         }
         return Result<std::size_t>::Success(work);
     } catch (Failure& failure) { return {{}, std::move(failure.diagnostics)}; }

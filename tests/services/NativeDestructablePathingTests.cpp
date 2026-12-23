@@ -292,21 +292,17 @@ void StandardAndSingleParentContext() {
     explicitChild.SetNative(overridden);
     Accepted(explicitChild.Validate({"C001"}), "单层Custom可显式覆盖标准父true为typed0");
 
-    // 标准父在地图里改了非展示字段：Custom 自己在同一地址也有覆盖时，父覆盖不影响结论；
-    // 另一个 Custom 没有覆盖时仍拒绝，不能因前一个子对象通过就按父缓存放行。
-    for (const bool secondUnshadowed : {false, true}) {
-        Fixture shadowedParent;
-        auto parentDocument = Empty();
-        Check(parentDocument.AddOriginalObject("S001"));
-        Modification(parentDocument, "S001", "X001", NativeValueType::Int32, std::int32_t{0});
-        Check(parentDocument.AddCustomObject("C001", "S001"));
-        Modification(parentDocument, "C001", "X001", NativeValueType::Int32, std::int32_t{0});
-        if (secondUnshadowed) Check(parentDocument.AddCustomObject("C002", "S001"));
-        shadowedParent.SetNative(parentDocument);
-        if (!secondUnshadowed) Accepted(shadowedParent.Validate({"C001"}), "父的字段覆盖被Custom同一地址覆盖遮住时不影响结论");
-        else Rejected(shadowedParent.Validate({"C001", "C002"}), "TERRAIN_NATIVE_OBJECT_INHERITANCE",
-            "同一标准父的另一个Custom没有遮住父覆盖时仍拒绝");
-    }
+    // 地图把标准父S001改成不可走：只对S001自己生效。自定义对象从没改过的标准数据开始，仍是可走的（缺占地，所以拒绝）。
+    Fixture changedParent;
+    auto parentDocument = Empty();
+    Check(parentDocument.AddOriginalObject("S001"));
+    Modification(parentDocument, "S001", "X001", NativeValueType::Int32, std::int32_t{0});
+    Check(parentDocument.AddCustomObject("C001", "S001"));
+    Modification(parentDocument, "C001", "X001", NativeValueType::Int32, std::int32_t{0});
+    Check(parentDocument.AddCustomObject("C002", "S001"));
+    changedParent.SetNative(parentDocument);
+    Accepted(changedParent.Validate({"S001", "C001"}), "父对象和自定义对象各用自己的覆盖");
+    Rejected(changedParent.Validate({"C002"}), "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED", "地图对标准父的修改不传给自定义对象");
 }
 
 void WalkableValuesAndWireTypes() {
@@ -502,8 +498,8 @@ void NativeDamageAndDuplicates() {
         "未知尾标记边界确定，通行读取与没有该标记时相同");
     Fixture classicV1;
     classicV1.SetNative(Original("S002"));
-    Put32(classicV1.sources[kW3b].bytes, 0, 1); // W3B布局相同，但本单元明确限定v2。
-    Rejected(classicV1.Validate(), "TERRAIN_NATIVE_OBJECT_DOCUMENT", "v1即使codec能读也不扩张本单元范围");
+    Put32(classicV1.sources[kW3b].bytes, 0, 1); // 第1版W3B的布局和第2版相同。
+    Accepted(classicV1.Validate(), "第1版的表读出来和第2版一样");
 }
 
 void CrossClassAndUnsupportedInheritance() {
@@ -525,14 +521,10 @@ void CrossClassAndUnsupportedInheritance() {
     customDoodad.SetNative(doodad);
     Rejected(customDoodad.Validate({"C001"}), "TERRAIN_NATIVE_OBJECT_CLASS_AMBIGUOUS", "W3D Custom新ID不得冒充可破坏物");
 
-    for (const auto mode : {0, 1, 2, 3, 4, 5}) {
+    for (const auto mode : {1, 2, 3, 4, 5}) {
         Fixture fixture;
         auto document = Empty();
-        if (mode == 0) { // 父有实际字段，即使值与标准相同也不借等价值猜继承。
-            Check(document.AddOriginalObject("S002"));
-            Modification(document, "S002", "X001", NativeValueType::Int32, std::int32_t{0});
-            Check(document.AddCustomObject("C001", "S002"));
-        } else if (mode == 1) {
+        if (mode == 1) {
             Check(document.AddCustomObject("C002", "S002"));
             Check(document.AddCustomObject("C001", "C002"));
         } else if (mode == 2) {
@@ -547,7 +539,7 @@ void CrossClassAndUnsupportedInheritance() {
             fixture.SetNative(parentAlias);
         }
         fixture.SetNative(document);
-        Rejected(fixture.Validate({"C001"}), "TERRAIN_NATIVE_OBJECT_INHERITANCE", "有覆盖/多层/循环/跨类/缺失父均不在单层标准继承范围");
+        Rejected(fixture.Validate({"C001"}), "TERRAIN_NATIVE_OBJECT_INHERITANCE", "多层/循环/跨类/缺失父均不在单层标准继承范围");
     }
     Fixture shadowsStandard;
     auto shadow = Empty();
@@ -1394,12 +1386,12 @@ void WalkableBridgeOriginalRejectsUnknownOrInexactValues() {
         fixture.SetNative(Original("S001", "Rot0", wire, value));
         Rejected(fixture.Inspect({"S001"}), "TERRAIN_NATIVE_OBJECT_BRIDGE_TYPE", "fixedRot即使同为F32，wire1也不能冒充metadata Unreal wire2");
     }
-    auto unsupported = BridgeOriginalFixture();
-    unsupported.metadata.push_back({{"ID", "Suf0"}, {"field", "EditorSuffix"}, {"slk", "DestructableData"}, {"type", "string"}, {"index", "0"}});
-    unsupported.Tables(); unsupported.SetNative(Original("S001", "Suf0", NativeValueType::String, std::string("bridge")));
-    Rejected(unsupported.Inspect({"S001"}), "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED", "其它已知Original字段没有静态注册证据仍不放行");
-    unsupported.SetNative(Original("S001", "ZZZ9", NativeValueType::String, std::string("bridge")));
-    Rejected(unsupported.Inspect({"S001"}), "TERRAIN_NATIVE_OBJECT_METADATA", "未知Original字段不能由标准walkable授予资格");
+    auto suffix = BridgeOriginalFixture();
+    suffix.metadata.push_back({{"ID", "Suf0"}, {"field", "EditorSuffix"}, {"slk", "DestructableData"}, {"type", "string"}, {"index", "0"}});
+    suffix.Tables(); suffix.SetNative(Original("S001", "Suf0", NativeValueType::String, std::string("bridge")));
+    Require(Take(suffix.Inspect({"S001"})).footprints.size() == 1, "后缀这类和占地无关的字段改了也不影响桥的占地");
+    suffix.SetNative(Original("S001", "ZZZ9", NativeValueType::String, std::string("bridge")));
+    Rejected(suffix.Inspect({"S001"}), "TERRAIN_NATIVE_OBJECT_METADATA", "未知Original字段不能由标准walkable授予资格");
 }
 
 void WalkableBridgeOriginalRequiresUniqueScalarMetadata() {
@@ -1501,10 +1493,20 @@ void WalkableCustomBridgeKeepsInheritanceAndWireGridBoundaries() {
             auto parent = Empty(ObjectType::Doodad); Check(parent.AddOriginalObject("S001")); fixture.SetNative(parent);
         } else {
             Check(document.AddOriginalObject("S001"));
-            Modification(document, "S001", "X001", NativeValueType::Int32, std::int32_t{1});
+            Modification(document, "S001", "X001", NativeValueType::Int32, std::int32_t{0});
+            Modification(document, "S001", "Pth0", NativeValueType::String, std::string("PathTextures\\changed-parent.tga"));
         }
         fixture.SetNative(document);
-        Rejected(fixture.Inspect({"N001"}), "TERRAIN_NATIVE_OBJECT_INHERITANCE", "父对象有实际W3B覆盖或任何跨类W3D记录时不能继承桥");
+        if (w3d) Rejected(fixture.Inspect({"N001"}), "TERRAIN_NATIVE_OBJECT_INHERITANCE", "父对象有跨类W3D记录时不能继承桥");
+        else {
+            const auto actual = Take(fixture.Inspect({"N001"})), plain = [] {
+                auto untouched = BridgeOriginalFixture(); untouched.SetNative(CustomBridge()); return Take(untouched.Inspect({"N001"}));
+            }();
+            Require(actual.footprints.size() == 1 && plain.footprints.size() == 1
+                && actual.footprints[0].pathTexture == plain.footprints[0].pathTexture
+                && actual.footprints[0].contribution == MapData::TerrainNativeFootprintContribution::WalkableTerrainSuppression,
+                "地图把父桥改成不可走、换了占地，自定义的桥仍取标准值");
+        }
     }
     auto chain = BridgeOriginalFixture(); auto document = CustomBridge(); Check(document.AddCustomObject("N002", "N001")); chain.SetNative(document);
     Rejected(chain.Inspect({"N002"}), "TERRAIN_NATIVE_OBJECT_INHERITANCE", "Custom桥不接入多层继承");

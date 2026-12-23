@@ -122,17 +122,12 @@ Status TerrainPathingResources::CaptureNativeFootprints(const MemberReader& read
             for (const auto& placement : stage) {
                 const auto found = byRawcode.find(placement.rawcode);
                 if (found == byRawcode.end()) continue; // 已由同次严格分类器解释的零贡献类型。
-                if (found->second.value->contribution == TerrainNativeFootprintContribution::WalkableTerrainSuppression
-                    && ((placement.flags & ~std::uint8_t{6}) != 0
-                        || (placement.lifePercent != 100 && !(placement.lifePercent == 0
-                            && found->second.value->hasDeathPathDeclaration))))
-                    // 原版编辑态549CD0接受wire0/2；62BA10只用0x04决定保留Z。
-                    // 二维注册仍使用相同XY/旋转/占地，不把wire0改写成2。
-                    // 零生命还需实际死亡路径声明；567EC0仍向selector2注册同一正常占地。
-                    // 5E91C0只导出selector3(1|2)，不消费selector8的死亡位图；不改任何原字段。
-                    Fail("TERRAIN_WALKABLE_DESTRUCTABLE_STATE", "可行走对象需要flags=0/2/4/6及完整存活态，或有明确死亡占地声明的零生命态："
-                        + placement.rawcode + " #" + std::to_string(placement.creationId));
                 found->second.used = true;
+                // 标志不影响占地：5987C0在编辑器里一律接受，63E530只用0x04决定保不保留Z。生命只分零和非零（5495D0）。
+                // 零生命又没有死亡占地的不登记（54AC70）；有的仍向selector2登记同一正常占地（567EC0），
+                // 导出只取selector3(1|2)，死亡位图所在的selector8不写进WPM（5E91C0）。
+                if (found->second.value->contribution == TerrainNativeFootprintContribution::WalkableTerrainSuppression
+                    && placement.lifePercent == 0 && !found->second.value->hasDeathPathDeclaration) continue;
                 groups[found->second.path].push_back({&placement, found->second.value, after});
             }
         };

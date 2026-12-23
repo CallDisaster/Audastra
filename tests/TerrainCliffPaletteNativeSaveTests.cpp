@@ -316,16 +316,12 @@ void PaletteCountAndOriginalWpmRemainProtected() {
         Require(!IsNativeTerrainCliffSentinelTransition(diagonal, selected, index),
             "appended resources do not weaken the full nine-point flat-sentinel condition");
     }
-    fixture.members[1].data[16] ^= std::byte{0x04}; Reopen(fixture, "unexplained-wpm.w3x");
+    fixture.members[1].data[16] ^= std::byte{0x04}; Reopen(fixture, "foreign-wpm.w3x");
     Replace(fixture, 0, "Cl02");
-    const auto draft = Take(SerializeMapTerrain(*fixture.edits->Terrain()));
-    const auto revision = fixture.edits->Revision();
     const auto plan = Take(TerrainSavePlan::PrepareForSave(*fixture.archive, *fixture.edits, {}));
-    Require(HasCode(plan.SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-        "palette replacement cannot erase an unexplained original WPM bit");
-    Require(fixture.edits->Revision() == revision && fixture.edits->IsDirty()
-        && Take(SerializeMapTerrain(*fixture.edits->Terrain())) == draft,
-        "original-WPM refusal preserves revision and the full palette draft");
+    Require(plan.SaveGate().Succeeded() && HasCode({plan.Diagnostics()}, "TERRAIN_PATHING_SOURCE_KEPT"), "a foreign source bit is reported, not refused");
+    fixture.Save("foreign-wpm-kept.w3x");
+    Require(Take(fixture.archive->ReadMember("war3map.wpm")) == fixture.members[1].data, "a palette change writes the source pathing back unchanged");
 
     Fixture changedVariation; Prepare(changedVariation); Replace(changedVariation, 0, "Cl02");
     auto raw = Take(SerializeMapTerrain(*changedVariation.edits->Terrain()));

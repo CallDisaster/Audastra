@@ -38,33 +38,15 @@ bool ValidAttributes(std::uint8_t value) {
     return (value & ~0x37u) == 0 && (red == 0 || red == 0x31);
 }
 
-// x87的精度和舍入状态不由地图提供。用相邻binary32值包住一次运算的
-// PC24/53/64结果及F32落存；double结果刚好丢掉微小低位时也向外留一格。
-double OutwardFloat(double value, bool upper) {
-    const float direction = upper ? std::numeric_limits<float>::infinity()
-                                  : -std::numeric_limits<float>::infinity();
-    return static_cast<double>(std::nextafter(static_cast<float>(value), direction));
-}
-
-std::optional<std::int64_t> ProjectAxis(float position, float origin, std::uint32_t side,
+// 吸附和朝向取整都按双精度直接算。原版的 x87 精度不由地图决定，坐标或角度正好压在取整边界上时可能差一格；
+// 差了也只影响这个物体周围，那里来源和重建对不上的位照来源保留（TerrainSavePlanPathing.cpp 的 MergeCell）。
+std::int64_t ProjectAxis(float position, float origin, std::uint32_t side,
     std::uint8_t snapCells, bool secondAxis, std::uint32_t projectedSide) {
     const float grid = static_cast<float>(snapCells) * 32.0f;
     const bool half = (side / snapCells) % 2 != 0;
     const double bias = half ? 0.0 : 0.5;
-    const double delta = static_cast<double>(position) - origin;
-    double snappedIndex;
-    if (std::fmod(position, 32.0f) == 0.0f) {
-        // 已支持的格点域仍精确计算；差值、64/128的商及半格都可精确表示。
-        snappedIndex = std::floor(delta / grid + bias);
-    } else {
-        // 原版X差值留在x87、Y差值落F32；1/grid是精确的2的幂倒数。
-        // 两轴共用更宽的包络，包含差值落存、加bias和floor实参double落存。
-        const double lower = std::floor(OutwardFloat(OutwardFloat(delta, false) / grid + bias, false));
-        const double upper = std::floor(OutwardFloat(OutwardFloat(delta, true) / grid + bias, true));
-        if (lower != upper) return std::nullopt;
-        snappedIndex = lower;
-    }
-    // 唯一格点确定后，基点、半格和尺寸修正都是有界的16/32整数倍。
+    const double snappedIndex = std::floor((static_cast<double>(position) - origin) / grid + bias);
+    // 格点确定后，基点、半格和尺寸修正都是有界的16/32整数倍。
     const double snappedBase = snappedIndex * grid + origin;
     // 主轴的基点先落F32，次轴在加半格后才落F32，保留两条原始路径。
     const float primaryBase = static_cast<float>(snappedBase);
@@ -77,21 +59,9 @@ std::optional<std::int64_t> ProjectAxis(float position, float origin, std::uint3
 }
 // 原版初始化使用两个binary32常量相乘再落存；不能用double的pi/180替代。
 constexpr float kRadiansPerDegree = std::bit_cast<float>(std::uint32_t{0x3c8efa36});
-std::optional<unsigned> QuarterTurn(float radians) {
-    double lower = radians, upper = radians;
-    const double turnLow = OutwardFloat(static_cast<double>(kRadiansPerDegree) * 360, false);
-    const double turnHigh = OutwardFloat(static_cast<double>(kRadiansPerDegree) * 360, true);
-    for (unsigned iterations = 0; lower < 0; ++iterations) {
-        if (upper >= 0 || iterations >= 59) return std::nullopt;
-        lower = OutwardFloat(lower + turnLow, false);
-        upper = OutwardFloat(upper + turnHigh, true);
-    }
-    const double quarterLow = OutwardFloat(static_cast<double>(kRadiansPerDegree) * 90, false);
-    const double quarterHigh = OutwardFloat(static_cast<double>(kRadiansPerDegree) * 90, true);
-    const double lo = std::trunc(OutwardFloat(OutwardFloat(lower / quarterHigh, false) + 0.5, false));
-    const double hi = std::trunc(OutwardFloat(OutwardFloat(upper / quarterLow, true) + 0.5, true));
-    if (lo != hi) return std::nullopt;
-    return static_cast<unsigned>(lo) % 4;
+unsigned QuarterTurn(double radians) {
+    while (radians < 0) radians += static_cast<double>(kRadiansPerDegree) * 360; // 已核对在[-360,360]内
+    return static_cast<unsigned>(radians / (static_cast<double>(kRadiansPerDegree) * 90) + 0.5) % 4;
 }
 
 std::uint8_t PixelAttributes(std::span<const std::byte> pixel) {
@@ -302,26 +272,16 @@ Result<FootprintProjection> ProjectFootprint(const TerrainHeader& terrain, const
             || *fixedRotationDegrees < -360 || *fixedRotationDegrees > 360)
             return fail("TERRAIN_DOODAD_FIXED_ROTATION", "图案或矩形占地需要实际、有限且处于[-360,360]的fixedRot字段。");
         const auto snapTurn = QuarterTurn(placement.rotation);
-        if (!snapTurn) return fail("TERRAIN_DOODAD_ANGLE_AMBIGUOUS", "占地旋转靠近原版四方向取整边界，无法唯一确定。");
-        auto drawTurn = snapTurn;
-        if (*fixedRotationDegrees >= 0) {
-            const double angle = static_cast<double>(*fixedRotationDegrees) * kRadiansPerDegree;
-            const auto lower = QuarterTurn(static_cast<float>(OutwardFloat(angle, false)));
-            const auto upper = QuarterTurn(static_cast<float>(OutwardFloat(angle, true)));
-            if (!lower || lower != upper)
-                return fail("TERRAIN_DOODAD_ANGLE_AMBIGUOUS", "fixedRot旋转靠近原版四方向取整边界，无法唯一确定。");
-            drawTurn = lower;
-        }
-        snapWidth = *snapTurn % 2 ? footprint.width : footprint.height;
-        snapHeight = *snapTurn % 2 ? footprint.height : footprint.width;
-        output.width = *drawTurn % 2 ? footprint.width : footprint.height;
-        output.height = *drawTurn % 2 ? footprint.height : footprint.width;
-        output.drawTurn = *drawTurn;
+        const auto drawTurn = *fixedRotationDegrees >= 0
+            ? QuarterTurn(static_cast<double>(*fixedRotationDegrees) * kRadiansPerDegree) : snapTurn;
+        snapWidth = snapTurn % 2 ? footprint.width : footprint.height;
+        snapHeight = snapTurn % 2 ? footprint.height : footprint.width;
+        output.width = drawTurn % 2 ? footprint.width : footprint.height;
+        output.height = drawTurn % 2 ? footprint.height : footprint.width;
+        output.drawTurn = drawTurn;
     }
-    const auto x0 = ProjectAxis(placement.position[0], terrain.offset[0], snapWidth, snapCells, false, output.width);
-    const auto y0 = ProjectAxis(placement.position[1], terrain.offset[1], snapHeight, snapCells, true, output.height);
-    if (!x0 || !y0) return fail("TERRAIN_UNIFORM_SNAP_AMBIGUOUS", "占地坐标靠近原版吸附边界，无法唯一确定。");
-    output.x0 = *x0; output.y0 = *y0;
+    output.x0 = ProjectAxis(placement.position[0], terrain.offset[0], snapWidth, snapCells, false, output.width);
+    output.y0 = ProjectAxis(placement.position[1], terrain.offset[1], snapHeight, snapCells, true, output.height);
     return Output::Success(output);
 }
 
@@ -330,17 +290,15 @@ struct UniformRectangle {
     [[nodiscard]] bool Empty() const noexcept { return firstX >= lastX || firstY >= lastY; }
     bool operator==(const UniformRectangle&) const = default;
 };
-static_assert(2 * sizeof(std::optional<UniformRectangle>) <= TerrainUniformGridInvariantBudgetBytes);
+static_assert(2 * sizeof(UniformRectangle) <= TerrainUniformGridInvariantBudgetBytes);
 
-std::optional<UniformRectangle> ProjectUniformRectangle(const TerrainHeader& terrain,
+UniformRectangle ProjectUniformRectangle(const TerrainHeader& terrain,
     const DoodadPlacement& placement, std::uint32_t side, std::uint8_t snapCells) {
     const auto x0 = ProjectAxis(placement.position[0], terrain.offset[0], side, snapCells, false, side);
     const auto y0 = ProjectAxis(placement.position[1], terrain.offset[1], side, snapCells, true, side);
-    if (!x0 || !y0) return std::nullopt;
     const auto columns = static_cast<std::int64_t>(terrain.width - 1) * 4;
     const auto rows = static_cast<std::int64_t>(terrain.height - 1) * 4;
-    return UniformRectangle{std::max<std::int64_t>(0, *x0), std::max<std::int64_t>(0, *y0),
-        std::min(columns, *x0 + side), std::min(rows, *y0 + side)};
+    return {std::max<std::int64_t>(0, x0), std::max<std::int64_t>(0, y0), std::min(columns, x0 + side), std::min(rows, y0 + side)};
 }
 
 void AddUniformRectangle(std::span<std::uint8_t> attributes, const TerrainHeader& terrain,
@@ -362,12 +320,10 @@ Status AddUniformFootprint(std::span<std::uint8_t> staticAttributes, const Terra
     if (footprint.side == 0 || footprint.side > kMaximumSide || !ValidAttributes(footprint.attributes))
         return fail("TERRAIN_UNIFORM_FOOTPRINT", "同色占地尺寸或原版通道属性组合无效。");
     const auto rectangle = ProjectUniformRectangle(terrain, placement, footprint.side, snapCells);
-    if (!rectangle)
-        return fail("TERRAIN_UNIFORM_SNAP_AMBIGUOUS", "同色占地坐标靠近吸附边界，原版浮点舍入的结果不能唯一确定。");
     // 此后无失败分支。均匀像素使逐像素裁边可化为相同的矩形，不移动原起点。
     const auto attributes = contribution == TerrainNativeFootprintContribution::WalkableTerrainSuppression
         ? static_cast<std::uint8_t>(footprint.attributes ? 0x40 : 0) : footprint.attributes;
-    AddUniformRectangle(staticAttributes, terrain, *rectangle, attributes);
+    AddUniformRectangle(staticAttributes, terrain, rectangle, attributes);
     return Status::Ok();
 }
 } // namespace
@@ -381,19 +337,17 @@ Status AddUniformDoodadFootprint(std::span<std::uint8_t> staticAttributes, const
 Status AddGridInvariantUniformDoodadFootprint(std::span<std::uint8_t> staticAttributes, const TerrainHeader& terrain,
     const DoodadPlacement& placement, const TerrainUniformDoodadFootprint& footprint) {
     const auto fail = [](const char* code, const char* message) { return Status::Failure(kSubsystem, code, message); };
-    // 姿态验证与原2格入口完全共用；两个合法常量网格各自仍须取得唯一投影。
+    // 姿态验证与原2格入口完全共用。
     const auto valid = ValidatePlacement(staticAttributes, terrain, placement, 2);
     if (!valid.Succeeded()) return valid;
     if (footprint.side == 0 || footprint.side > kMaximumSide || !ValidAttributes(footprint.attributes))
         return fail("TERRAIN_UNIFORM_FOOTPRINT", "同色占地尺寸或原版通道属性组合无效。");
     const auto two = ProjectUniformRectangle(terrain, placement, footprint.side, 2);
     const auto four = ProjectUniformRectangle(terrain, placement, footprint.side, 4);
-    if (!two || !four)
-        return fail("TERRAIN_UNIFORM_SNAP_AMBIGUOUS", "同色占地的2格或4格投影不能唯一确定，未合并实例贡献。");
     // 相同非零属性的完整贡献由裁剪矩形唯一决定；必须在接触已有OR层之前比较。
-    if (footprint.attributes != 0 && !(two->Empty() && four->Empty()) && *two != *four)
+    if (footprint.attributes != 0 && !(two.Empty() && four.Empty()) && two != four)
         return fail("TERRAIN_UNIFORM_GRID_VARIANT", "该实例的2格与4格完整地图内占地贡献不同。");
-    AddUniformRectangle(staticAttributes, terrain, *two, footprint.attributes);
+    AddUniformRectangle(staticAttributes, terrain, two, footprint.attributes);
     return Status::Ok();
 }
 

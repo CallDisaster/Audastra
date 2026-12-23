@@ -277,13 +277,14 @@ void PairCaptureUsesAReusableExactBudgetWithBothDependencySets() {
     }
 }
 
-void NewResourcesCannotExplainAnInvalidOldSource() {
+void SourceDrawnWithTheNewResourceIsKept() {
     Fixture f;
-    // 仅新紫色8格资源才解释得通的旧WPM；旧绿色4格来源必须先被G0拒绝。
+    // 来源通行已经是新资源（紫色8格）的样子，地图里的旧资源（绿色4格）算不出它：照来源留着，再加上深水，正好是新资源的结果。
     f.Member("war3map.wpm") = Fixture::ExpectedPathing(false, 8, true); f.Open(); f.Paint();
-    const auto output = f.Final(); const auto plan = f.Plan(output);
-    Require(!plan.SaveGate().Succeeded() && HasCode(plan.SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-        "new final assets cannot contaminate the explanation of the actual old WPM");
+    const auto output = f.Final(); auto plan = f.Plan(output);
+    Require(plan.SaveGate().Succeeded() && HasCode(Status{plan.Diagnostics()}, "TERRAIN_PATHING_SOURCE_KEPT"),
+        "a source that the old resource does not explain is reported, not refused");
+    f.Save(plan, output, Fixture::ExpectedPathing(true, 8, true));
 }
 
 void NonWalkableDestructableOverridesRemainDynamic() {
@@ -418,7 +419,7 @@ int main() {
         PairCaptureUsesAReusableExactBudgetWithBothDependencySets();
         ActualStaticTextureAndNativeOverridesSaveTogether();
         MissingWpmUsesTheSameReplayAndFinalSave();
-        NewResourcesCannotExplainAnInvalidOldSource();
+        SourceDrawnWithTheNewResourceIsKept();
         NonWalkableDestructableOverridesRemainDynamic();
         FinalDuplicateAndRemovalConflictsAreRejected();
         FinalViewMustContainTheFrozenSessionAndRemainImmutable();

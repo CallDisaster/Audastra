@@ -28,12 +28,12 @@ void AbsoluteHeightBridgeKeepsNativePathingAndWireState() {
             Require(!serialized.Succeeded(), "布局不支持的高位标志在序列化边界拒绝");
             continue;
         }
-        fixture.Member("war3map.doo") = Take(serialized); fixture.Open(); fixture.Paint();
-        const auto source = Take(Sha256File(fixture.archive->SourcePath()));
-        const auto plan = fixture.Plan();
-        Require(!plan.SaveGate().Succeeded() && HasCode(plan.SaveGate(), "TERRAIN_WALKABLE_DESTRUCTABLE_STATE"),
-            "仅增加已证标志，未知标志和无死亡声明/受损/越范围生命值不放开");
-        Require(Take(Sha256File(fixture.archive->SourcePath())) == source && fixture.edits->IsDirty(),
-            "状态拒绝不写原图或抹掉未保存地形");
+        // 别的标志、受损或超出100的生命都不影响占地；零生命又没有死亡占地的桥不登记，和没有这座桥一样。
+        const bool dead = state == 256;
+        fixture.Member("war3map.doo") = Take(serialized);
+        if (dead) fixture.Member("war3map.wpm") = BridgeOriginalExpectedPathing(fixture, false, false, false);
+        fixture.Open(); fixture.Paint();
+        fixture.SaveExpected("bridge-any-state.w3x", fixture.ExpectedTerrain(true),
+            dead ? BridgeOriginalExpectedPathing(fixture, true, false, false) : BridgeExpectedPathing(fixture, true, false));
     }
 }

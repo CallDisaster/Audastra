@@ -110,25 +110,23 @@ void BoundaryColdRecoveryRetainsOrdinarySave() {
         "cold-recovered boundary draft reaches ordinary native archive save");
 }
 
-void BoundaryCannotHideUnknownSourcesOrRawFlags() {
-    Fixture unexplained;
-    unexplained.members[1].data[16] ^= std::byte{0x04};
-    unexplained.archive = std::make_unique<MapArchiveSession>(Take(MapArchiveSession::Open(
-        Take(WriteVerifiedArchive(unexplained.directory / "unexplained.w3x", unexplained.members)).path)));
-    unexplained.edits = std::make_unique<MapDataEditSession>(MapDocument::FromMembers(unexplained.members));
-    Check(unexplained.edits->AttachTerrain(unexplained.members[0].data));
-    Check(unexplained.edits->AttachPathing(unexplained.members[1].data));
-    PaintBoundary(unexplained, true);
-    const auto revision = unexplained.edits->Revision();
-    const auto draft = Take(SerializeMapTerrain(*unexplained.edits->Terrain()));
-    const auto plan = Take(TerrainSavePlan::PrepareForSave(*unexplained.archive, *unexplained.edits, {}));
-    Require(HasCode(plan.SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-        "boundary support cannot erase an unexplained original WPM bit outside the edited cell");
-    Require(unexplained.edits->Revision() == revision && unexplained.edits->IsDirty()
-        && Take(SerializeMapTerrain(*unexplained.edits->Terrain())) == draft
-        && Take(unexplained.archive->ReadMember("war3map.wpm")) == unexplained.members[1].data,
-        "source refusal preserves complete draft, revision and original archive bytes");
-    Require(unexplained.edits->Undo() && unexplained.edits->Redo(), "source refusal retains the real Undo and Redo commands");
+void BoundaryKeepsForeignSourceBitsAndRefusesUnknownRawFlags() {
+    Fixture foreign;
+    foreign.members[1].data[16] ^= std::byte{0x04};
+    foreign.archive = std::make_unique<MapArchiveSession>(Take(MapArchiveSession::Open(
+        Take(WriteVerifiedArchive(foreign.directory / "foreign.w3x", foreign.members)).path)));
+    foreign.edits = std::make_unique<MapDataEditSession>(MapDocument::FromMembers(foreign.members));
+    Check(foreign.edits->AttachTerrain(foreign.members[0].data));
+    Check(foreign.edits->AttachPathing(foreign.members[1].data));
+    PaintBoundary(foreign, true);
+    const auto plan = Take(TerrainSavePlan::PrepareForSave(*foreign.archive, *foreign.edits, {}));
+    Require(plan.SaveGate().Succeeded() && HasCode({plan.Diagnostics()}, "TERRAIN_PATHING_SOURCE_KEPT"),
+        "a source bit outside the edited cell is reported, not refused");
+    foreign.Save("boundary-foreign.w3x");
+    Require(Take(foreign.archive->ReadMember("war3map.wpm")) == BoundaryWpm(foreign, std::byte{0xdf}),
+        "the edited cell is blocked and the foreign source bit stays");
+    Require(foreign.edits->Undo(), "undo the saved boundary beside a foreign bit"); foreign.Save("boundary-foreign-undone.w3x");
+    Require(Take(foreign.archive->ReadMember("war3map.wpm")) == foreign.members[1].data, "undo returns to the exact source pathing");
 
     Fixture unknown;
     PaintBoundary(unknown, true);
@@ -146,7 +144,7 @@ int main() {
         BoundaryAddsRemovesAndRebasesSavedUndoRedo();
         BoundaryRemovalRetainsBlightAndOwnedRestrictions();
         BoundaryColdRecoveryRetainsOrdinarySave();
-        BoundaryCannotHideUnknownSourcesOrRawFlags();
+        BoundaryKeepsForeignSourceBitsAndRefusesUnknownRawFlags();
         std::cout << "terrain boundary native save tests passed\n"; return 0;
     } catch (const std::exception& exception) { std::cerr << exception.what() << '\n'; return 1; }
 }

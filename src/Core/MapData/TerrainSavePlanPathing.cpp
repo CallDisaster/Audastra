@@ -9,6 +9,7 @@
 #include "War3MapCore/Resources/ImportTable.h"
 
 #include <algorithm>
+#include <cmath>
 #include <new>
 
 namespace War3Map::MapData {
@@ -21,7 +22,57 @@ bool SameSha(std::span<const std::byte> bytes, const std::optional<std::string>&
     const auto actual = Sha256(bytes);
     return expected && actual.Succeeded() && actual.value && *actual.value == *expected;
 }
-enum class SourceCellContext { Unexplained, ResizeUnexplained, RecognizedCache };
+// 一格通行的新值，不含作者自己画的限制。was、now 是按原版规则算出的旧值和新值，limits 是已经存在来源里的作者限制。
+// 来源和旧值对得上时就是新值；对不上的那几位（老版本编辑器的规则、别的工具画的）不是这次改的，照来源留着。
+constexpr std::byte MergeCell(std::byte file, std::byte was, std::byte now, std::byte limits) noexcept {
+    const auto explained = ~(file ^ was) | (limits & ~was);
+    return (now & explained) | (file & ~explained);
+}
+// 原版改一个顶点，就把它碰到的几块（4×4 地格一块）整块重算：56F2F0 取顶点四周 ±1 世界单位所在的块，
+// 抬高、水面、悬崖、贴图和荒芜都走这一处。
+class RefreshedBlocks {
+public:
+    RefreshedBlocks(const TerrainGridSnapshot& before, const TerrainGridSnapshot& after)
+        : pathWidth_(std::size_t{after.header.width - 1} * 4), columns_((std::size_t{after.header.width} + 2) / 4),
+          rows_((std::size_t{after.header.height} + 2) / 4), refreshed_(columns_ * rows_) {
+        for (std::size_t i = 0; i < after.vertices.size(); ++i) {
+            const auto& a = before.vertices[i]; const auto& b = after.vertices[i];
+            if (a.groundHeightRaw == b.groundHeightRaw && a.waterHeightAndFlagsRaw == b.waterHeightAndFlagsRaw
+                && a.textureAndFlagsRaw == b.textureAndFlagsRaw && a.variationRaw == b.variationRaw
+                && a.cliffAndLayerRaw == b.cliffAndLayerRaw && a.textureFlagsExtensionRaw == b.textureFlagsExtensionRaw) continue;
+            const auto x = i % after.header.width, y = i / after.header.width;
+            for (auto row = y ? (y - 1) / 4 : 0; row <= std::min(y / 4, rows_ - 1); ++row)
+                for (auto column = x ? (x - 1) / 4 : 0; column <= std::min(x / 4, columns_ - 1); ++column)
+                    refreshed_[row * columns_ + column] = true;
+        }
+    }
+    [[nodiscard]] bool Contains(std::size_t cell) const {
+        return refreshed_[cell / pathWidth_ / 16 * columns_ + cell % pathWidth_ / 16];
+    }
+private:
+    std::size_t pathWidth_, columns_, rows_;
+    std::vector<bool> refreshed_;
+};
+// 来源里和重建对不上的格子：有几格，第一格在哪里。只写进日志，不拦着保存。
+struct ForeignCells {
+    std::size_t count = 0, first = 0;
+    std::byte file{}, was{}, limits{};
+    void Add(std::size_t cell, std::byte fileValue, std::byte wasValue, std::byte limitValue) {
+        if (count++) return;
+        first = cell; file = fileValue; was = wasValue; limits = limitValue;
+    }
+    void Report(const TerrainHeader& header, std::vector<Diagnostic>& notes) const {
+        if (!count) return;
+        const auto width = std::size_t{header.width - 1} * 4, x = first % width, y = first / width;
+        const auto value = [](std::byte bits) { return std::to_string(std::to_integer<unsigned>(bits)); };
+        notes.push_back({DiagnosticSeverity::Info, std::string(kSubsystem), "TERRAIN_PATHING_SOURCE_KEPT",
+            "来源里有 " + std::to_string(count) + " 格通行和按现在的规则算出来的不一样，这些格子只写进这次修改影响到的位，其余照来源保留。第一格("
+            + std::to_string(x) + "," + std::to_string(y) + ")，世界中心=("
+            + std::to_string(static_cast<double>(header.offset[0]) + (static_cast<double>(x) + .5) * 32) + ","
+            + std::to_string(static_cast<double>(header.offset[1]) + (static_cast<double>(y) + .5) * 32) + ")，来源="
+            + value(file) + "，重建=" + value(was) + "，已保存的限制=" + value(limits) + "。", {}});
+    }
+};
 std::optional<TerrainCellRect> NativeDirtyCells(const TerrainGridSnapshot& before, const TerrainGridSnapshot& after) {
     const auto& a = before.header; const auto& b = after.header;
     if (a.version != b.version || a.mainTileset != b.mainTileset || a.usesCustomTileset != b.usesCustomTileset
@@ -46,23 +97,6 @@ std::optional<TerrainCellRect> NativeDirtyCells(const TerrainGridSnapshot& befor
     // 无R/S时生成器只读每个地格四角；一个变化顶点影响其西南/东南/西北/东北四格。
     return TerrainCellRect{x0 ? x0 - 1 : 0, y0 ? y0 - 1 : 0,
         std::min(x1 + 1, a.width - 1), std::min(y1 + 1, a.height - 1)};
-}
-std::string UnexplainedCell(const TerrainHeader& header, std::size_t index, std::byte actual,
-    std::byte generated, std::byte saved, SourceCellContext context = SourceCellContext::Unexplained) {
-    const auto width = (header.width - 1) * 4;
-    const auto x = index % width, y = index / width;
-    const auto source = actual & std::byte{0xee};
-    const bool cache = context == SourceCellContext::RecognizedCache;
-    return std::string(cache ? "载入缓存与即时重建差异格(" : context == SourceCellContext::ResizeUnexplained ? "扩裁物理源通行格(" : "源通行格(")
-        + std::to_string(x) + "," + std::to_string(y)
-        + (cache ? ")，世界中心=(" : ")无法由当前原版规则及已保存限制解释，世界中心=(")
-        + std::to_string(static_cast<double>(header.offset[0]) + (x + .5) * 32) + ","
-        + std::to_string(static_cast<double>(header.offset[1]) + (y + .5) * 32)
-        + ")，源位=" + std::to_string(std::to_integer<unsigned>(source))
-        + "，重建位=" + std::to_string(std::to_integer<unsigned>(generated))
-        + "，保存限制位=" + std::to_string(std::to_integer<unsigned>(saved))
-        + "，差异位=" + std::to_string(std::to_integer<unsigned>(source ^ (generated | saved)))
-        + (cache ? "；已匹配载入缓存，本次修改保留原图。" : "；保留原图，请核对外部通行修改或尚未支持的对象规则。");
 }
 }
 
@@ -179,55 +213,15 @@ Result<std::vector<std::byte>> TerrainSavePlan::RebuildPathing(const MapDataEdit
     const auto& savedIntent = *edits.originalPathingRestrictions_;
     const auto& intent = *edits.pathingRestrictions_;
     const auto cells = oldWpm.size() - 16;
-    const auto loadedSpecialCacheEligible = [&] {
-        // 55C860先建地形缓存再载入special；5F34F0仅置模型脏位。
-        // 这里只解释原版载入态，禁止把special实时查询值无条件删除。
-        if (sourceDoodads != currentDoodads || sourceUnits != currentUnits || resource.nativeAfterBounds_
-            || sourceResource.nativeAfterBounds_ || !sourceResource.nativeSpecialCount_[0]
-            || sourceResource.nativeSpecialCount_[0] != resource.nativeSpecialCount_[1]
-            || sourceResource.nativeSpecialAttributes_[0] != resource.nativeSpecialAttributes_[1]) return false;
-        if (edits.original_[MapDataEditSession::Index(MapDataKind::Settings)]
-            != edits.current_[MapDataEditSession::Index(MapDataKind::Settings)]) return false;
-        if (resource.nativeSourceResources_) {
-            if (sourceResource.dependencies_.size() != resource.dependencies_.size()) return false;
-            if (!std::equal(sourceResource.dependencies_.begin(), sourceResource.dependencies_.end(),
-                resource.dependencies_.begin(), [](const auto& a, const auto& b) {
-                    // W3E仅允许下面逐字段证明的贴图变化；两阶段全文身份仍由生成器核验。
-                    return a.name == b.name && (a.name == "war3map.w3e" || a.sha256 == b.sha256)
-                        && a.bytes == b.bytes && a.mapPresent == b.mapPresent && a.mapOnly == b.mapOnly
-                        && a.gameArchive == b.gameArchive && a.gameAbsent == b.gameAbsent;
-                })) return false;
-        }
-        const auto& a = *edits.terrainOriginal_;
-        const auto& b = *edits.terrain_;
-        const auto& ah = a.header; const auto& bh = b.header;
-        if (ah.version != 11 || bh.version != 11 || ah.width != bh.width || ah.height != bh.height
-            || ah.offset != bh.offset || ah.mainTileset != bh.mainTileset
-            || ah.usesCustomTileset != bh.usesCustomTileset || ah.groundTilesets != bh.groundTilesets
-            || ah.cliffTilesets != bh.cliffTilesets || a.vertices.size() != b.vertices.size()) return false;
-        const auto& special = sourceResource.nativeSpecialAttributes_[0];
-        const auto pathWidth = (ah.width - 1) * 4, pathHeight = (ah.height - 1) * 4;
-        if (special.size() != cells || cells != std::size_t{pathWidth} * pathHeight) return false;
-        std::size_t changes = 0;
-        for (std::size_t i = 0; i < a.vertices.size(); ++i) {
-            const auto& x = a.vertices[i]; const auto& y = b.vertices[i];
-            if (x.groundHeightRaw != y.groundHeightRaw || x.waterHeightAndFlagsRaw != y.waterHeightAndFlagsRaw
-                || x.cliffAndLayerRaw != y.cliffAndLayerRaw || ((x.textureAndFlagsRaw ^ y.textureAndFlagsRaw) & 0xf0)
-                || ((x.variationRaw ^ y.variationRaw) & 0xe0) || x.extendedTextureLayout || y.extendedTextureLayout
-                || x.textureFlagsExtensionRaw || y.textureFlagsExtensionRaw) return false;
-            if (x.textureAndFlagsRaw == y.textureAndFlagsRaw && x.variationRaw == y.variationRaw) continue;
-            if (++changes > 4096) return false; // 最多4096*1024覆盖检查，不另分配整图工作区。
-            const auto vx = static_cast<std::uint32_t>(i % ah.width), vy = static_cast<std::uint32_t>(i / ah.width);
-            // 55EE30→572800(a4=0)取顶点±1世界单位的chunk；572480每chunk四地格。
-            const auto x0 = (vx ? (vx - 1) / 4 : 0) * 16;
-            const auto y0 = (vy ? (vy - 1) / 4 : 0) * 16;
-            const auto x1 = std::min(pathWidth, (vx / 4 + 1) * 16);
-            const auto y1 = std::min(pathHeight, (vy / 4 + 1) * 16);
-            for (auto py = y0; py < y1; ++py) for (auto px = x0; px < x1; ++px)
-                if (special[std::size_t{py} * pathWidth + px] & 1) return false;
-        }
-        return true;
+    const auto budget = [] { return Output::Failure(kSubsystem, "TERRAIN_SAVE_PLAN_BUDGET", "通行重算超过保存计划预算。"); };
+    const auto generate = [&](const TerrainGridSnapshot& terrain, TerrainNativeStage stage, bool withoutSpecials) {
+        auto grid = resource.GenerateNativeForCache(terrain, stage, limits.maximumBytes - total, withoutSpecials);
+        if (grid.Succeeded() && grid.value && grid.value->size() != cells)
+            return Output::Failure(kSubsystem, "TERRAIN_PATHING_REBUILD_SHAPE", "原版通行重算与来源WPM大小不一致。");
+        return grid.Succeeded() && grid.value && !reserve(cells) ? budget() : grid;
     };
+    if (savedIntent.size() != cells || intent.size() != cells)
+        return Output::Failure(kSubsystem, "TERRAIN_PATHING_REBUILD_SHAPE", "限制意图与来源WPM大小不一致。");
     std::optional<TerrainCellRect> dirty;
     if (!nativeDependenciesChanged_ && !resource.nativeSourceResources_ && !resource.RequiresFullNativeRegion()
         && sourceDoodads == currentDoodads && sourceUnits == currentUnits
@@ -238,81 +232,62 @@ Result<std::vector<std::byte>> TerrainSavePlan::RebuildPathing(const MapDataEdit
     if (dirty) {
         const auto cropBytes = std::size_t(dirty->x1 - dirty->x0) * (dirty->y1 - dirty->y0) * 16;
         const auto remaining = limits.maximumBytes - total;
-        if (remaining < 16 || cells > (remaining - 16) / 4 || cropBytes > remaining - 16 - cells * 4) dirty.reset();
+        if (remaining < 16 || cells > (remaining - 16) / 5 || cropBytes > remaining - 16 - cells * 5) dirty.reset();
         else total += cropBytes;
     }
-    std::vector<std::byte> unchangedNative;
-    // 先完整验证原图；不通过 source & ~S 反推原版贡献，S可以与地形贡献重叠。
-    {
-        auto original = captured.value->GenerateNative(*edits.terrainOriginal_, TerrainNativeStage::Before, limits.maximumBytes - total);
-        if (!original.Succeeded() || !original.value) return {{}, std::move(original.diagnostics)};
-        if (original.value->size() != cells || savedIntent.size() != cells || intent.size() != cells)
-            return Output::Failure(kSubsystem, "TERRAIN_PATHING_REBUILD_SHAPE", "原版通行重算与来源WPM或限制意图大小不一致。");
-        if (!reserve(original.value->size()))
-            return Output::Failure(kSubsystem, "TERRAIN_SAVE_PLAN_BUDGET", "旧通行重算超过保存计划预算。");
-        const auto explainsSource = [&](const std::vector<std::byte>& generated) {
-            for (std::size_t i = 0; i < cells; ++i)
-                if ((oldWpm[i + 16] & std::byte{0xee}) != (generated[i] | savedIntent[i])) return false;
-            return true;
-        };
-        if (!explainsSource(*original.value) && sourceResource.nativeSpecialCount_[0]) {
-            const bool cacheEditEligible = loadedSpecialCacheEligible();
-            std::size_t firstDifference = 0;
-            while (firstDifference < cells && (oldWpm[firstDifference + 16] & std::byte{0xee})
-                == ((*original.value)[firstDifference] | savedIntent[firstDifference])) ++firstDifference;
-            const auto immediate = (*original.value)[firstDifference];
-            original.value.reset(); // 重用已计费峰值，不能同时保留两份全图。
-            original = resource.GenerateNativeForCache(*edits.terrainOriginal_, TerrainNativeStage::Before,
-                limits.maximumBytes - total, true);
-            if (!original.Succeeded() || !original.value) return {{}, std::move(original.diagnostics)};
-            if (original.value->size() != cells)
-                return Output::Failure(kSubsystem, "TERRAIN_PATHING_REBUILD_SHAPE", "载入缓存与完整源WPM形状不一致。");
-            // 完整逐格验证同一来源和savedS；任意额外位继续走原拒绝。
-            if (explainsSource(*original.value)) {
-                if (!cacheEditEligible)
-                    return Output::Failure(kSubsystem, "TERRAIN_PATHING_SPECIAL_CACHE_EDIT_UNSUPPORTED",
-                        "整份源通行已匹配原版特殊地形初次载入缓存，但本次修改超出已支持的远区纯贴图更新范围，保留原图。"
-                        + UnexplainedCell(edits.terrainOriginal_->header, firstDifference,
-                            oldWpm[firstDifference + 16], immediate, savedIntent[firstDifference], SourceCellContext::RecognizedCache));
-                resource.nativeLoadedSpecialCache_ = true;
-            } else {
-                // 缓存资格失败时仍定位即时重建的首个差异，不把缓存缺少的特殊贡献当成根因。
-                return Output::Failure(kSubsystem, "TERRAIN_PATHING_SOURCE_UNEXPLAINED",
-                    UnexplainedCell(edits.terrainOriginal_->header, firstDifference,
-                        oldWpm[firstDifference + 16], immediate, savedIntent[firstDifference]));
+    const auto file = [&](std::size_t i) { return oldWpm[i + 16] & std::byte{0xee}; };
+    auto before = generate(*edits.terrainOriginal_, TerrainNativeStage::Before, false);
+    if (!before.Succeeded() || !before.value) return before;
+    const auto& was = *before.value;
+    // 原版打开地图时先算好通行再放特殊地形，之后只重算被改过的块：没改过的块里没有特殊地形的那一份。
+    // 存下来的图因此可能整张、也可能只有一部分带着它，按格子认。
+    std::vector<std::byte> cachedWas, cachedNow;
+    if (sourceResource.nativeSpecialCount_[0]) {
+        bool matches = true;
+        for (std::size_t i = 0; i < cells && matches; ++i) matches = file(i) == (was[i] | savedIntent[i]);
+        if (!matches) {
+            for (auto* grid : {&cachedWas, &cachedNow}) {
+                const bool first = grid == &cachedWas;
+                auto cached = generate(first ? *edits.terrainOriginal_ : *edits.terrain_, first ? TerrainNativeStage::Before : TerrainNativeStage::After, true);
+                if (!cached.Succeeded() || !cached.value) return cached;
+                *grid = std::move(*cached.value);
             }
         }
-        for (std::size_t i = 0; i < cells; ++i) {
-            const auto expected = (*original.value)[i] | savedIntent[i];
-            if ((oldWpm[i + 16] & std::byte{0xee}) != expected)
-                return Output::Failure(kSubsystem, "TERRAIN_PATHING_SOURCE_UNEXPLAINED",
-                    UnexplainedCell(edits.terrainOriginal_->header, i, oldWpm[i + 16], (*original.value)[i], savedIntent[i]));
-        }
-        if (dirty) unchangedNative = std::move(*original.value);
     }
-    auto generated = Output::Success(std::move(unchangedNative));
+    Output after;
     if (dirty) {
         auto crop = captured.value->GenerateNativeRegion(*edits.terrain_, TerrainNativeStage::After, *dirty, limits.maximumBytes - total);
         if (!crop.Succeeded() || !crop.value) return {{}, std::move(crop.diagnostics)};
         const auto fullWidth = std::size_t(edits.terrain_->header.width - 1) * 4;
         const auto rowBytes = std::size_t(dirty->x1 - dirty->x0) * 4, rows = std::size_t(dirty->y1 - dirty->y0) * 4;
-        if (crop.value->size() != rowBytes * rows || generated.value->size() != cells)
+        if (crop.value->size() != rowBytes * rows)
             return Output::Failure(kSubsystem, "TERRAIN_PATHING_REBUILD_SHAPE", "区域原生通行与完整网格不一致。");
+        if (!reserve(cells)) return budget();
+        after = Output::Success(std::vector<std::byte>(was));
         for (std::size_t row = 0; row < rows; ++row)
             std::copy_n(crop.value->begin() + row * rowBytes, rowBytes,
-                generated.value->begin() + (dirty->y0 * 4 + row) * fullWidth + dirty->x0 * 4);
-    } else generated = captured.value->GenerateNative(*edits.terrain_, TerrainNativeStage::After, limits.maximumBytes - total);
-    if (!generated.Succeeded() || !generated.value) return {{}, std::move(generated.diagnostics)};
-    if (generated.value->size() != cells)
-        return Output::Failure(kSubsystem, "TERRAIN_PATHING_REBUILD_SHAPE", "新通行重算与来源网格大小不一致。");
-    if (!reserve(generated.value->size()) || !reserve(cells) || !reserve(oldWpm.size()))
-        return Output::Failure(kSubsystem, "TERRAIN_SAVE_PLAN_BUDGET", "通行输出与保存后基线超过保存计划预算。");
+                after.value->begin() + (dirty->y0 * 4 + row) * fullWidth + dirty->x0 * 4);
+    } else after = generate(*edits.terrain_, TerrainNativeStage::After, false);
+    if (!after.Succeeded() || !after.value) return after;
+    const auto& now = *after.value;
+    if (!reserve(cells) || !reserve(oldWpm.size())) return budget();
+    std::optional<RefreshedBlocks> refreshed;
+    if (!cachedWas.empty()) refreshed.emplace(*edits.terrainOriginal_, *edits.terrain_);
+    ForeignCells foreign;
     std::vector<std::byte> output(oldWpm);
     std::vector<std::byte> protectedSource(cells);
     for (std::size_t i = 0; i < cells; ++i) {
-        output[i + 16] = (oldWpm[i + 16] & std::byte{0x11}) | (*generated.value)[i] | intent[i];
-        protectedSource[i] = (*generated.value)[i] & std::byte{kPathingRestrictionBits};
+        auto from = was[i], to = now[i];
+        if (!cachedWas.empty() && file(i) != (from | savedIntent[i]) && file(i) == (cachedWas[i] | savedIntent[i])) {
+            from = cachedWas[i];
+            if (!refreshed->Contains(i)) to = cachedNow[i];
+        }
+        if (file(i) != (from | savedIntent[i])) foreign.Add(i, file(i), from, savedIntent[i]);
+        const auto native = MergeCell(file(i), from, to, savedIntent[i]);
+        output[i + 16] = (oldWpm[i + 16] & std::byte{0x11}) | native | intent[i];
+        protectedSource[i] = native & std::byte{kPathingRestrictionBits};
     }
+    foreign.Report(edits.terrainOriginal_->header, diagnostics_);
     auto draftSha = Sha256(*edits.pathing_);
     auto intentSha = Sha256(intent);
     if (!draftSha.Succeeded() || !draftSha.value) return {{}, std::move(draftSha.diagnostics)};
@@ -361,32 +336,62 @@ Result<std::vector<std::byte>> TerrainSavePlan::RebuildResizePathing(const MapDa
     const auto& currentWpm = *edits.pathing_;
     const auto& intent = *edits.pathingRestrictions_;
     const auto oldCells = oldWpm.size() - 16, newCells = currentWpm.size() - 16;
-    {
-        auto generated = resources.GenerateNative(*edits.terrainOriginal_, TerrainNativeStage::Before, limits.maximumBytes - total);
-        if (!generated.Succeeded() || !generated.value) return {{}, std::move(generated.diagnostics)};
-        if (generated.value->size() != oldCells || savedIntent.size() != oldCells)
-            return Output::Failure(kSubsystem, "TERRAIN_PATHING_REBUILD_SHAPE", "扩裁G0与物理旧WPM或savedS不属于同一形状。");
-        if (!reserve(generated.value->size()))
-            return Output::Failure(kSubsystem, "TERRAIN_SAVE_PLAN_BUDGET", "扩裁旧通行核对超过保存预算。");
-        for (std::size_t i = 0; i < oldCells; ++i) {
-            if ((oldWpm[i + 16] & std::byte{0xee}) != ((*generated.value)[i] | savedIntent[i]))
-                return Output::Failure(kSubsystem, "TERRAIN_PATHING_SOURCE_UNEXPLAINED",
-                    UnexplainedCell(edits.terrainOriginal_->header, i, oldWpm[i + 16], (*generated.value)[i], savedIntent[i], SourceCellContext::ResizeUnexplained));
-        }
+    if (savedIntent.size() != oldCells || intent.size() != newCells)
+        return Output::Failure(kSubsystem, "TERRAIN_PATHING_REBUILD_SHAPE", "扩裁前后的限制意图与通行网格不属于同一形状。");
+    const auto generate = [&](bool old, bool withoutSpecials) {
+        auto grid = resources.GenerateNativeForCache(old ? *edits.terrainOriginal_ : *edits.terrain_,
+            old ? TerrainNativeStage::Before : TerrainNativeStage::After, limits.maximumBytes - total, withoutSpecials);
+        if (grid.Succeeded() && grid.value && grid.value->size() != (old ? oldCells : newCells))
+            return Output::Failure(kSubsystem, "TERRAIN_PATHING_REBUILD_SHAPE", "扩裁通行重算与对应网格不属于同一形状。");
+        if (grid.Succeeded() && grid.value && !reserve(grid.value->size()))
+            return Output::Failure(kSubsystem, "TERRAIN_SAVE_PLAN_BUDGET", "扩裁通行重算超过保存预算。");
+        return grid;
+    };
+    auto before = generate(true, false), after = generate(false, false);
+    if (!before.Succeeded() || !before.value) return before;
+    if (!after.Succeeded() || !after.value) return after;
+    // 没有特殊地形的那一份，含义见 RebuildPathing。
+    std::vector<std::byte> cachedWas, cachedNow;
+    if (originalResources.nativeSpecialCount_[0]) {
+        auto first = generate(true, true), second = generate(false, true);
+        if (!first.Succeeded() || !first.value) return first;
+        if (!second.Succeeded() || !second.value) return second;
+        cachedWas = std::move(*first.value); cachedNow = std::move(*second.value);
     }
-    auto generated = resources.GenerateNative(*edits.terrain_, TerrainNativeStage::After, limits.maximumBytes - total);
-    if (!generated.Succeeded() || !generated.value) return {{}, std::move(generated.diagnostics)};
-    if (generated.value->size() != newCells || intent.size() != newCells)
-        return Output::Failure(kSubsystem, "TERRAIN_PATHING_REBUILD_SHAPE", "扩裁G1与新WPM或当前意图不属于同一形状。");
-    if (!reserve(generated.value->size()) || !reserve(newCells) || !reserve(currentWpm.size()))
+    if (!reserve(newCells) || !reserve(currentWpm.size()))
         return Output::Failure(kSubsystem, "TERRAIN_SAVE_PLAN_BUDGET", "扩裁新通行输出及保存基线超过预算。");
+    // 扩裁不移动世界坐标：新格子按原点之差找到旧格子。裁掉又扩回来的地方在历史层里已经清空，算新地面。
+    const auto& oldHeader = edits.terrainOriginal_->header; const auto& newHeader = edits.terrain_->header;
+    const auto& kept = edits.TerrainHistoryPathing();
+    if (kept.size() != currentWpm.size())
+        return Output::Failure(kSubsystem, "TERRAIN_PATHING_REBUILD_SHAPE", "扩裁历史通行层与新形状不符。");
+    const auto oldWidth = std::int64_t(oldHeader.width - 1) * 4, oldHeight = std::int64_t(oldHeader.height - 1) * 4;
+    const auto newWidth = std::int64_t(newHeader.width - 1) * 4;
+    const auto west = std::llround((double(newHeader.offset[0]) - oldHeader.offset[0]) / 32);
+    const auto south = std::llround((double(newHeader.offset[1]) - oldHeader.offset[1]) / 32);
+    ForeignCells foreign;
     // typed命令已按世界格迁移header、0x11、P、savedS和S；先核完整分层后才消费。
-    // 禁止按当前数组索引读取不同shape的物理旧WPM。
     std::vector<std::byte> output(currentWpm), protectedSource(newCells);
     for (std::size_t i = 0; i < newCells; ++i) {
-        output[i + 16] = (currentWpm[i + 16] & std::byte{0x11}) | (*generated.value)[i] | intent[i];
-        protectedSource[i] = (*generated.value)[i] & std::byte{kPathingRestrictionBits};
+        const auto x = std::int64_t(i) % newWidth + west, y = std::int64_t(i) / newWidth + south;
+        auto native = (*after.value)[i];
+        if (x >= 0 && y >= 0 && x < oldWidth && y < oldHeight) {
+            const auto old = static_cast<std::size_t>(y * oldWidth + x);
+            if (kept[i + 16] == oldWpm[old + 16]) {
+                const auto file = oldWpm[old + 16] & std::byte{0xee}, limit = savedIntent[old];
+                auto from = (*before.value)[old];
+                if (!cachedWas.empty() && file != (from | limit) && file == (cachedWas[old] | limit)) {
+                    from = cachedWas[old];
+                    if (cachedNow[i] == from) native = from;
+                }
+                if (file != (from | limit)) foreign.Add(old, file, from, limit);
+                native = MergeCell(file, from, native, limit);
+            }
+        }
+        output[i + 16] = (currentWpm[i + 16] & std::byte{0x11}) | native | intent[i];
+        protectedSource[i] = native & std::byte{kPathingRestrictionBits};
     }
+    foreign.Report(oldHeader, diagnostics_);
     auto draftSha = Sha256(currentWpm), intentSha = Sha256(intent);
     if (!draftSha.Succeeded() || !draftSha.value) return {{}, std::move(draftSha.diagnostics)};
     if (!intentSha.Succeeded() || !intentSha.value) return {{}, std::move(intentSha.diagnostics)};

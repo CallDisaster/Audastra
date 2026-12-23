@@ -165,12 +165,11 @@ void OrdinaryDoodadSaveKeepsActualDependenciesAndBudgets() {
     moved.doodads.front().position[1] += 128; Check(f.edits->EditDoodads(moved));
     Require(!plan.VerifyForSave(*f.edits, f.archive->SourceSha256(), output).Succeeded(), "session revision drift rejects old native qualification");
 
-    Fixture unexplained; OrdinaryMixedFixture(unexplained);
-    unexplained.Member("war3map.wpm")[16] |= std::byte{0x04}; unexplained.Open(); unexplained.Paint();
-    auto changedPose = OrdinaryCurrent(unexplained); changedPose.doodads.front().position[0] = 640;
-    Check(unexplained.edits->EditDoodads(changedPose));
-    Require(HasCode(unexplained.Plan().SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-        "new ordinary mutation support keeps full old-WPM explanation mandatory");
+    SameExceptForeignBit([](Fixture& fixture) { OrdinaryMixedFixture(fixture); }, [](Fixture& fixture) {
+        fixture.Paint();
+        auto changedPose = OrdinaryCurrent(fixture); changedPose.doodads.front().position[0] = 640;
+        Check(fixture.edits->EditDoodads(changedPose));
+    });
     TerrainSavePlanLimits low; low.maximumBytes = 4096;
     const auto refused = TerrainPathingSave::PrepareForSave(*f.archive, *f.edits, f.gameRoot, low);
     Require(!refused.Succeeded() || !refused.value || !refused.value->SaveGate().Succeeded(),

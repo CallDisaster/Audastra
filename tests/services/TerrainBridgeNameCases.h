@@ -124,7 +124,9 @@ void BridgeNamesKeepNativeWireAndInheritanceGuards() {
             {"slk", "DestructableData"}, {"type", "string"}, {"index", "0"}}); other.Tables();
         auto modified = BridgeNameDocument(custom, "Nm90", "display");
         Modification(modified, placed, "Suf9", NativeValueType::String, std::string("suffix")); other.SetNative(modified);
-        Rejected(other.Inspect({placed}), "TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED", "不把Name特例扩大为任意String字段");
+        const auto suffixed = Take(other.Inspect({placed})).footprints;
+        Require(suffixed.size() == 1 && suffixed.front().pathTexture == "PathTextures\\SyntheticBridge.tga"
+            && suffixed.front().fixedRotationDegrees == -1.f, "名称后缀和占地无关");
     }
     auto duplicate = BridgeNameFixture(); duplicate.SetNative(BridgeNameDocument(false, "Nm90", "display"));
     auto& wire = duplicate.sources[kW3b].bytes;

@@ -703,17 +703,20 @@ void NativeCornerWaterRestoresSavesAndRejectsUnexplainedLiteralPathing() {
             "independent archive readback matches every literal G1 byte", true);
         Require(f.edits->Undo() && Take(SerializeMapTerrain(*f.edits->Terrain())) == f.members[0].data
             && f.edits->Redo() && Take(SerializeMapTerrain(*f.edits->Terrain())) == after, "ordinary save planning preserves the real Undo/Redo command");
-        // 来源中一个干地格故意丢失原生0x40；可解析WPM也不能获得保存资格。
-        f.members[1].data[16 + 10 * 128 + 10] = std::byte{0x11};
+        // 来源中一个干地格少了原生0x40：照样能存，少的那一位不补，其余和来源干净时一样。
+        f.members[1].data[16 + 10 * 128 + 10] = expected[16 + 10 * 128 + 10] = std::byte{0x11};
         f.source = std::make_unique<MapArchiveSession>(Take(MapArchiveSession::Open(
-            Take(WriteVerifiedArchive(f.root / "unexplained-water-corner.w3x", f.members)).path)));
-        f.edits = Session(f); const auto wrongRules = f.Rules();
-        const auto wrong = Take(PrepareTerrainWaterEdit(*f.edits, f.Document(), f.Binding(), wrongRules, options, std::span(&f.point, 1)));
-        Take(ApplyTerrainEdit(*f.edits, f.Document(), wrong));
-        const auto denied = Take(TerrainPathingSave::PrepareForSave(*f.source, *f.edits, f.game));
-        Require(!denied.SaveGate().Succeeded() && !denied.RebuiltPathing()
-            && HasCode(denied.SaveGate(), "TERRAIN_PATHING_SOURCE_UNEXPLAINED"),
-            "a single unexplained literal G0 cell rejects complete native saving without returning an output");
+            Take(WriteVerifiedArchive(f.root / "foreign-water-corner.w3x", f.members)).path)));
+        f.edits = Session(f); const auto foreignRules = f.Rules();
+        const auto again = Take(PrepareTerrainWaterEdit(*f.edits, f.Document(), f.Binding(), foreignRules, options, std::span(&f.point, 1)));
+        Take(ApplyTerrainEdit(*f.edits, f.Document(), again));
+        const auto kept = Take(TerrainPathingSave::PrepareForSave(*f.source, *f.edits, f.game));
+        auto keptOutput = f.edits->Replacements();
+        Require(kept.SaveGate().Succeeded() && kept.RebuiltPathing() && HasCode(Status{kept.Diagnostics()}, "TERRAIN_PATHING_SOURCE_KEPT")
+            && kept.InstallPathingOutput(*f.edits, keptOutput).Succeeded(), "one source cell that no rule explains is kept and reported");
+        const auto keptPathing = std::find_if(keptOutput.begin(), keptOutput.end(), [](const auto& member) { return member.name == "war3map.wpm"; });
+        Require(keptPathing != keptOutput.end(), "the kept source still gets a rebuilt pathing map");
+        requireExactBytes(keptPathing->data, expected, "war3map.wpm", "a missing source bit stays missing and nothing else differs", true);
     }
 }
 
@@ -1239,7 +1242,7 @@ int main() {
         ForwardJournalSeparatesBaselineReadFailureFromResourceFallback();
         ForwardJournalPreservesSavedRestrictionOverlapAndUndo();
         RemoveWaterReplayAndNativeSaveKeepOldContributionsBound();
-        RemoveWaterStillRequiresOldWaterRulesAndExplainedPathing();
+        RemoveWaterNeedsTheOldWaterRulesAndKeepsForeignBits();
         RemoveWaterDirectSaveKeepsTheExistingScriptGate();
         KnownSettingsComposeWithNativeWaterAndRampSaveAndForwardRestore();
         StructuralSettingsStillRejectNativeTerrainSaveAndForwardRestore();

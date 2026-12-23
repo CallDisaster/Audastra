@@ -176,9 +176,9 @@ inline std::unique_ptr<CodecDocument> Native(const ArchiveExactMember& source, O
     auto parsed = NativeObjectCodec(type).Parse(source.bytes);
     if (!parsed.Succeeded() || !parsed.document) throw Failure{std::move(parsed.diagnostics)};
     const auto* document = dynamic_cast<const NativeObjectDocument*>(parsed.document.get());
-    // 第 2 版，或每个物体只有一组字段的第 3 版：两者读出来的记录含义相同。
-    if (!document || !document->Supports(NativeObjectOperation::EditStructure))
-        Fail("TERRAIN_NATIVE_OBJECT_DOCUMENT", source.name + "不属于可唯一读取wire类型的完整v2或单组v3对象表。");
+    // 第 1、2 版，或每个物体只有一组字段的第 3 版：读出来的记录含义相同。
+    if (!document || !document->Supports(NativeObjectOperation::EditExistingValue))
+        Fail("TERRAIN_NATIVE_OBJECT_DOCUMENT", source.name + "不是能完整读出每条记录的对象表。");
     return std::move(parsed.document);
 }
 using ObjectIndex = std::map<std::string_view, const ObjectRecord*, std::less<>>;
@@ -191,13 +191,6 @@ inline ObjectIndex Index(const NativeObjectDocument* document) {
             Fail("TERRAIN_NATIVE_OBJECT_ID", "原生对象表没有唯一rawcode。");
     }
     return result;
-}
-inline bool HasUnsupportedParentRecord(const ObjectIndex& index, std::string_view rawcode) {
-    const auto parent = index.find(rawcode);
-    // Native()已要求完整、无歧义的v2或单组v3；codec只为Custom设置parentRawcode。
-    // 空Original没有modifier，不能改变标准父的字段；任一实际字段仍未解释。
-    return parent != index.end()
-        && (parent->second->parentRawcode.has_value() || !parent->second->modifications.empty());
 }
 inline void ValidateMetadataNumbers(const ObjectFieldDefinition& field) {
     for (const auto* name : {"repeat", "data", "index", "appendindex", "effectindex"}) {
@@ -278,6 +271,10 @@ inline std::string_view EffectiveDoodadPath(const StandardObjectEntry& standard,
     std::set<std::tuple<std::string_view, std::uint32_t, std::uint32_t>> addresses;
     for (const auto& modification : original.modifications) {
         const auto match = schema.MatchNativeField(ObjectType::Doodad, modification.key, context);
+        // 第 1 版表把十个变体的颜色各记成一个字段（dvr0…dvr9、dvg、dvb），现在的元数据只剩带变体号的那三个。颜色不影响占地。
+        const std::string_view id = modification.key.fieldId;
+        if (!match.definition && id.size() == 4 && (id.starts_with("dvr") || id.starts_with("dvg") || id.starts_with("dvb"))
+            && id[3] >= '0' && id[3] <= '9') continue;
         if (!match.definition || match.sourceIndex)
             Fail("TERRAIN_NATIVE_OBJECT_METADATA", "装饰物修改字段没有可靠的唯一地址：" + modification.key.fieldId);
         const auto variation = modification.key.variation.value_or(0);
@@ -288,12 +285,17 @@ inline std::string_view EffectiveDoodadPath(const StandardObjectEntry& standard,
                 Fail("TERRAIN_NATIVE_OBJECT_METADATA", "装饰物修改字段没有可靠的唯一地址：" + modification.key.fieldId);
             ValidateDoodadAddress(*match.definition);
         }
-        if (modification.key.level.value_or(0) != 0 || (color ? variation < 1 || variation > 10 : variation != 0)
+        // 第 1 版表里的颜色没有分变体，记的是 0。颜色不影响占地，这里只确认地址唯一。
+        if (modification.key.level.value_or(0) != 0 || (color ? variation > 10 : variation != 0)
             || modification.key.dataIndex.value_or(0) != 0 || modification.valueWasOpaque
             || document.ModificationValueType(original.key, modification.key) != match.definition->nativeValueType
             || !addresses.emplace(modification.key.fieldId, modification.key.variation.value_or(0),
                 modification.key.dataIndex.value_or(0)).second)
-            Fail("TERRAIN_NATIVE_OBJECT_DOODAD_TYPE", "装饰物覆盖必须是唯一、类型明确且属于已证索引域的字段：" + standard.key.rawcode);
+            Fail("TERRAIN_NATIVE_OBJECT_DOODAD_TYPE", "装饰物覆盖必须是唯一、类型明确且属于已证索引域的字段：" + standard.key.rawcode
+                + "." + modification.key.fieldId + "，变体=" + std::to_string(variation) + "，数据="
+                + std::to_string(modification.key.dataIndex.value_or(0)) + "，记录类型="
+                + std::to_string(static_cast<int>(document.ModificationValueType(original.key, modification.key).value_or(NativeValueType{})))
+                + "，应为=" + std::to_string(static_cast<int>(*match.definition->nativeValueType)));
         if (color && !std::holds_alternative<std::int32_t>(modification.value))
             Fail("TERRAIN_NATIVE_OBJECT_DOODAD_TYPE", "装饰物顶点颜色覆盖必须保持实际Int32值。");
         if (match.sourceKey == "category") {
@@ -392,6 +394,8 @@ inline const ObjectFieldDefinition& UniqueBridgeField(const Text::SlkCells& cell
         Fail("TERRAIN_NATIVE_OBJECT_METADATA", "标准桥pathTex必须是实际DestructableData中的String字段。");
     else if (key == "fixedrot" && field.nativeValueType != NativeValueType::Real && field.nativeValueType != NativeValueType::Unreal)
         Fail("TERRAIN_NATIVE_OBJECT_METADATA", "标准桥fixedRot必须是实际DestructableData中的Real或Unreal字段。");
+    else if (key == "pathtexdeath" && field.nativeValueType != NativeValueType::String)
+        Fail("TERRAIN_NATIVE_OBJECT_METADATA", "桥pathTexDeath必须是实际DestructableData中的String字段。");
     else if (key == "name" && (field.nativeValueType != NativeValueType::String
         || Text::LowerAscii(field.valueType) != "string"))
         Fail("TERRAIN_NATIVE_OBJECT_METADATA", "桥名称必须是实际DestructableData中的String字段。");
@@ -451,7 +455,7 @@ inline void ValidateCustomBridgeSelector(const ObjectFieldDefinition& field) {
 }
 inline void ApplyBridgeOverrides(const ObjectRecord& original, const NativeObjectDocument& document,
     const StandardObjectEntry& standard, const ObjectFieldSchema& schema, const Text::SlkCells& cells,
-    std::optional<std::string_view>& path, std::optional<float>& rotation) {
+    std::optional<std::string_view>& path, std::optional<float>& rotation, std::string_view& death) {
     ObjectFieldContext context;
     context.rawcode = standard.key.rawcode; context.baseCode = standard.Field("code");
     std::set<std::string_view> addresses;
@@ -461,8 +465,9 @@ inline void ApplyBridgeOverrides(const ObjectRecord& original, const NativeObjec
             Fail("TERRAIN_NATIVE_OBJECT_METADATA", "标准桥覆盖含未知元数据字段：" + modification.key.fieldId);
         // 先识别元数据声明的逻辑字段，再检查标量地址；data拼接后的sourceKey不能把坏地址伪装成其它字段。
         const auto sourceKey = Text::LowerAscii(match.definition->sourceField);
-        if (sourceKey != "walkable" && sourceKey != "pathtex" && sourceKey != "fixedrot" && sourceKey != "name")
-            Fail("TERRAIN_NATIVE_STATIC_OBJECT_UNSUPPORTED", "可行走桥仅支持walkable、pathTex、fixedRot和Name覆盖：" + modification.key.fieldId);
+        // 占地登记只取 pathTex（零生命取 pathTexDeath）、fixedRot 和 walkable（5038C0/503340/503440），别的字段改了也不影响。
+        if (sourceKey != "walkable" && sourceKey != "pathtex" && sourceKey != "fixedrot" && sourceKey != "name"
+            && sourceKey != "pathtexdeath") continue;
         const auto& field = UniqueBridgeField(cells, schema, context, sourceKey);
         // Name是新保留域，两类对象均限已证的无selector元数据；不收紧原三字段Original域。
         if (original.parentRawcode || sourceKey == "name") ValidateCustomBridgeSelector(field);
@@ -484,6 +489,10 @@ inline void ApplyBridgeOverrides(const ObjectRecord& original, const NativeObjec
             if (!value) Fail("TERRAIN_NATIVE_OBJECT_BRIDGE_TYPE", "标准桥pathTex覆盖不是实际String值。");
             // 516FE0命中Original后直接走5B8A00；明确空串也不能回退标准占地。
             path = *value;
+        } else if (sourceKey == "pathtexdeath") {
+            const auto* value = std::get_if<std::string>(&modification.value);
+            if (!value) Fail("TERRAIN_NATIVE_OBJECT_BRIDGE_TYPE", "桥pathTexDeath覆盖不是实际String值。");
+            death = *value;
         } else if (sourceKey == "name") {
             // 5038C0/503340/503440按实际字段地址只取pathTex/fixedRot/walkable；
             // 516FE0等三getter不会把Name当作这三项缺省或覆盖。保留原String，
