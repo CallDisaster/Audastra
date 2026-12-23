@@ -148,6 +148,9 @@ bool OptionalUtf8Literal(const MapFieldValue& value) {
     return !value.bytes.starts_with("TRIGSTR_") && Utf8Text(value);
 }
 
+// 地图字符串表里的文字：另要求游戏能读全。
+bool TableText(const MapFieldValue& value) { return Utf8Text(value) && GameReadsWholeString(value.bytes); }
+
 template<class Record>
 struct FieldImpl {
     MapFieldDescriptor descriptor;
@@ -407,9 +410,9 @@ const FieldImpl<SoundRecord> kSoundFields[] = {
 
 const FieldImpl<StringTableEntry> kStringFields[] = {
     {{K::Strings, "id", "字符串编号", T::UInt32}, [](const StringTableEntry& r) { return U32(r.id); }},
-    {{K::Strings, "value", "字符串内容", T::Bytes, true, "UTF-8 文字，最多4096字节；共享ID会影响其所有引用"},
+    {{K::Strings, "value", "字符串内容", T::Bytes, true, "UTF-8 文字，最多4096字节，不含右花括号 }（游戏读到它就停）；共享ID会影响其所有引用"},
         [](const StringTableEntry& r) { return Text(r.value); },
-        [](StringTableEntry& r, const V& v) { r.value = v.bytes; }, Utf8Text},
+        [](StringTableEntry& r, const V& v) { r.value = v.bytes; }, TableText},
 };
 
 const std::vector<MapFieldDescriptor>& Catalog() {

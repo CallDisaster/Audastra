@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_set>
@@ -11,8 +12,9 @@ namespace War3Map::MapData {
 namespace {
 
 constexpr std::size_t kMaxBytes = 64u * 1024u * 1024u;
-constexpr std::size_t kMaxRecords = 100000u;
+constexpr std::size_t kMaxRecords = 1000000u;
 constexpr std::size_t kMaxStringBytes = 1024u * 1024u;
+constexpr std::uint32_t kMaxId = 999'999'999; // 游戏只读编号的前九位
 
 Result<std::vector<std::byte>> Failure(std::string code, std::string message) {
     return Result<std::vector<std::byte>>::Failure("MapData.WtsWrite", std::move(code), std::move(message));
@@ -30,6 +32,15 @@ bool SameEntries(std::span<const StringTableEntry> left, std::span<const StringT
     return true;
 }
 
+// 能写进字符串表、游戏也读得全的文字；不能时返回原因。
+std::optional<Result<std::vector<std::byte>>> Unwritable(std::string_view value) {
+    if (value.size() > kMaxStringBytes || value.find('\0') != std::string_view::npos)
+        return Failure("WTS_VALUE_INVALID", "字符串超过 1 MiB 或含有 NUL");
+    if (!GameReadsWholeString(value))
+        return Failure("WTS_VALUE_BRACE", std::string(kStringBraceMessage));
+    return std::nullopt;
+}
+
 void Append(std::string& target, std::string_view value) {
     if (value.size() > kMaxBytes - target.size())
         throw std::length_error("WTS output budget");
@@ -38,10 +49,14 @@ void Append(std::string& target, std::string_view value) {
 
 } // namespace
 
+bool GameReadsWholeString(std::string_view value) noexcept {
+    for (auto at = value.find('}'); at != std::string_view::npos; at = value.find('}', at + 1))
+        if (at == 0 || value[at - 1] != '\\') return false;
+    return true;
+}
+
 Result<std::uint32_t> StringTableDocument::AddString(std::string value) {
-    if (value.size() > kMaxStringBytes || value.find('\0') != std::string::npos)
-        return Result<std::uint32_t>::Failure("MapData.WtsWrite", "WTS_VALUE_INVALID",
-            "字符串超过 1 MiB 或含有 NUL");
+    if (auto failure = Unwritable(value)) return {std::nullopt, std::move(failure->diagnostics)};
     if (entries.size() >= kMaxRecords)
         return Result<std::uint32_t>::Failure("MapData.WtsWrite", "WTS_COUNT_EXCEEDED", "字符串数量超过解析预算");
     std::uint32_t largest = 0;
@@ -53,7 +68,7 @@ Result<std::uint32_t> StringTableDocument::AddString(std::string value) {
         largest = (std::max)(largest, entry.id);
     }
     const auto shared = numbers.step == 1 ? std::nullopt : numbers.After(largest);
-    if (numbers.step == 1 ? largest == (std::numeric_limits<std::uint32_t>::max)() : !shared)
+    if (numbers.step == 1 ? largest >= kMaxId : !shared || *shared > static_cast<std::int32_t>(kMaxId))
         return Result<std::uint32_t>::Failure("MapData.WtsWrite", "WTS_ID_EXHAUSTED", "TRIGSTR 编号已经耗尽");
     const auto id = shared ? static_cast<std::uint32_t>(*shared) : largest + 1;
     entries.push_back({id, std::move(value), 0, 0, 0});
@@ -82,8 +97,8 @@ Result<std::vector<std::byte>> StringTableDocument::Serialize() const {
             return Failure("WTS_EDIT_UNSUPPORTED", "已有字符串 ID 的顺序或编号改变");
     }
     for (std::size_t i = originals.size(); i < entries.size(); ++i) {
-        if (!seen.insert(entries[i].id).second)
-            return Failure("WTS_ID_INVALID", "新增字符串的编号已经有人用了");
+        if (entries[i].id > kMaxId || !seen.insert(entries[i].id).second)
+            return Failure("WTS_ID_INVALID", "新增字符串的编号已经有人用了，或者超过了九位");
     }
     try {
         const auto source = Text(originalBytes);
@@ -93,8 +108,8 @@ Result<std::vector<std::byte>> StringTableDocument::Serialize() const {
         for (std::size_t i = 0; i < originals.size(); ++i) {
             const auto& base = originals[i];
             const auto& value = entries[i].value;
-            if (value.size() > kMaxStringBytes || value.find('\0') != std::string::npos)
-                return Failure("WTS_VALUE_INVALID", "字符串超过 1 MiB 或含有 NUL");
+            if (value != base.value)
+                if (auto failure = Unwritable(value)) return std::move(*failure);
             if (base.contentOffset < cursor || base.contentOffset > source.size()
                 || base.contentLength > source.size() - base.contentOffset)
                 return Failure("WTS_SOURCE_SPAN_INVALID", "原始字符串正文跨度不可信");
@@ -102,12 +117,16 @@ Result<std::vector<std::byte>> StringTableDocument::Serialize() const {
             Append(output, value);
             cursor = base.contentOffset + base.contentLength;
         }
-        Append(output, source.substr(cursor));
-        const auto newline = source.find("\r\n") != std::string_view::npos ? "\r\n" : "\n";
+        // 游戏只读到 NUL：新增的接在它前面。编号行只用 LF 换行时游戏会把下一行的左花括号跳过，所以新增的总用 CRLF。
+        const auto readable = (std::min)(source.find('\0'), source.size());
+        Append(output, source.substr(cursor, readable - cursor));
+        constexpr std::string_view newline = "\r\n";
+        if (entries.size() > originals.size() && std::any_of(old.diagnostics.begin(), old.diagnostics.end(),
+                [](const auto& diagnostic) { return diagnostic.code == "WTS_CLOSE_BRACE_MISSING"; }))
+            return Failure("WTS_CLOSE_BRACE_MISSING", "字符串表的最后一条没有右花括号，后面不能再新增字符串");
         for (std::size_t i = originals.size(); i < entries.size(); ++i) {
             const auto& entry = entries[i];
-            if (entry.value.size() > kMaxStringBytes || entry.value.find('\0') != std::string::npos)
-                return Failure("WTS_VALUE_INVALID", "新增字符串超过 1 MiB 或含有 NUL");
+            if (auto failure = Unwritable(entry.value)) return std::move(*failure);
             if (!output.empty() && output.back() != '\n') Append(output, newline);
             Append(output, "STRING " + std::to_string(entry.id));
             Append(output, newline);
@@ -118,6 +137,7 @@ Result<std::vector<std::byte>> StringTableDocument::Serialize() const {
             Append(output, "}");
             Append(output, newline);
         }
+        Append(output, source.substr(readable));
         const auto* first = reinterpret_cast<const std::byte*>(output.data());
         std::vector<std::byte> bytes(first, first + output.size());
         const auto reparsed = ParseStringTable(bytes);

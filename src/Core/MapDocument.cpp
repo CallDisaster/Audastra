@@ -219,6 +219,9 @@ void MapDocument::ParseMembers() {
             break;
         case MapDataKind::Strings:
             Parse(member, strings_, MapData::ParseStringTable, [](const auto& doc) { return doc.entries.size(); });
+            // 游戏也会跳过的内容只提醒，表已经读全；编号重复才分不清该用哪一条。
+            if (member.state == MapDataState::Partial && std::none_of(member.diagnostics.begin(), member.diagnostics.end(),
+                    [](const Diagnostic& diagnostic) { return diagnostic.code == "WTS_DUPLICATE_ID"; })) member.state = MapDataState::Ready;
             break;
         default: break;
         }

@@ -659,6 +659,27 @@ void SettingsReferencePatchBindsTheOriginalWtsSource() {
         "目录缺失引用 WTS 不得密封只含未变 W3I 的假成功 patch");
 }
 
+// 手工改过的字符串表：多余的内容只提醒，表算读全了，文字照样能改，多余的内容原样留着。
+void HandEditedStringTableStaysEditable() {
+    auto members = Members();
+    const std::string text = "STRING 42\r\n{\r\nfirst\r\n}\r\nnote left by a translator\r\nSTRING 43\r\n{\r\nsecond}\r\n";
+    members.back().data.assign(reinterpret_cast<const std::byte*>(text.data()), reinterpret_cast<const std::byte*>(text.data() + text.size()));
+    const auto document = MapDocument::FromMembers(members);
+    const auto& member = document.Member(MapDataKind::Strings);
+    Require(member.state == MapDataState::Ready && member.recordCount == 2 && member.diagnostics.size() == 1
+        && member.diagnostics.front().severity == DiagnosticSeverity::Warning, "a table the game reads completely is complete here too");
+    Require(document.InitializationSourceStatus().Succeeded(), "its text can be used for the map script");
+    const auto plan = Plan(document, document, {Edit(document, MapDataKind::Strings, 1, "value", "changed")});
+    const auto written = plan.After().Strings()->Serialize();
+    Require(written.Succeeded(), "the table can be written after an edit");
+    std::string expected = text;
+    expected.replace(expected.find("second"), 6, "changed");
+    Require(std::string_view(reinterpret_cast<const char*>(written.value->data()), written.value->size()) == expected, "everything else stays as it was");
+    const auto cut = Edit(document, MapDataKind::Strings, 0, "value", "a } b");
+    Require(HasCode(PrepareMapDataFields(document, document, Sha(document, MapDataKind::Strings), std::span(&cut, 1)), "MAP_FIELD_VALUE_INVALID"),
+        "a text the game would cut off is refused");
+}
+
 void MapTextFieldsRejectUnsafeSourcesAndLateValues() {
     const auto original = MapDocument::FromMembers(Members());
     const auto good = Edit(original, MapDataKind::Settings, 0, "author", "New author");
@@ -1046,6 +1067,7 @@ int main() {
         FreezeCoalescesOriginalBoundFieldsAndProvesNativeBytes(); CumulativeLimitRejectsBeforePublication(); ProjectPreservesUnsafeSourcesAndContext();
         UnitPositionChangesOnlyNativeWindowAndOriginalUndo(); UnitPositionInputAndAtomicRowGuards();
         UnitPositionReadonlyLayoutsAndReentrantPublication(); UnitPositionFreezePreservesAliasesLniAndPriorAuthorEdits(); HeroLevelIsWritableWithLowerBound();
+        HandEditedStringTableStaysEditable();
         MapTextFieldsPreserveWireAndOriginalUndo(); MapLiteralTextFieldsPreserveWireAndOriginalUndo(); MapTextFieldsRejectUnsafeSourcesAndLateValues();
         SettingsReferencesUseUniqueSharedWtsAndOriginalHistory(); SettingsReferencesRejectConflictsUnsafeAndDriftingSources();
         SettingsReferencePatchBindsTheOriginalWtsSource();

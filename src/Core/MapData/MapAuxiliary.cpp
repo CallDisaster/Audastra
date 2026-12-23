@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -19,7 +20,7 @@ namespace {
 // https://github.com/ChiefOfGxBxL/WC3MapSpecification/tree/master/Strings
 // W3S 字段语义交叉核对 War3Net 的 Audio/Sound 定义（MIT），没有引入其源码。
 constexpr std::size_t kMaxBytes = 64u * 1024u * 1024u;
-constexpr std::size_t kMaxRecords = 100000u;
+constexpr std::size_t kMaxRecords = 1000000u;
 constexpr std::size_t kMaxStringBytes = 1024u * 1024u;
 
 struct ReadFailure {
@@ -159,89 +160,101 @@ bool ParseId(std::string_view text, std::uint32_t& id) {
 }
 
 // 不转码旧地图的本地编码字符串；UTF-8 BOM 仅作为原文的一部分识别并保留。
+// 与 1.27a 游戏、World Editor 同一套读法：不属于任何一条的内容跳过（手工汉化的地图常有），正文读到前面没有反斜杠的 }
+// 就结束，不管它在不在行首。比游戏多认两处，读出来照样能改：编号行只用 LF 换行、正文开头的空行。
 class WtsReader {
 public:
-    explicit WtsReader(std::string_view text) : text_(text) {
-        if (text.starts_with("\xef\xbb\xbf")) position_ = 3;
+    explicit WtsReader(std::string_view text) : text_(text.substr(0, text.find('\0'))) {
+        if (text_.starts_with("\xef\xbb\xbf")) position_ = 3;
     }
 
     StringTableDocument Parse(std::vector<Diagnostic>& diagnostics) {
-        StringTableDocument document;
         std::unordered_set<std::uint32_t> identifiers;
-        while (SkipTrivia()) {
-            if (document.entries.size() >= kMaxRecords) {
-                Fail("WTS_COUNT_EXCEEDED", "字符串记录数量超过解析预算", position_);
-            }
-            const auto begin = position_;
-            if (!text_.substr(position_).starts_with("STRING")) {
-                Fail("WTS_DECLARATION_INVALID", "期望 STRING 声明", position_);
-            }
-            position_ += 6;
-            if (position_ == text_.size() || !HorizontalSpace(text_[position_])) {
-                Fail("WTS_DECLARATION_INVALID", "STRING 后必须有空格及十进制 ID", begin);
-            }
-            while (position_ < text_.size() && HorizontalSpace(text_[position_])) ++position_;
-            const auto idBegin = position_;
-            while (position_ < text_.size() && text_[position_] >= '0' && text_[position_] <= '9') ++position_;
-            std::uint32_t id;
-            if (!ParseId(text_.substr(idBegin, position_ - idBegin), id)) {
-                Fail("WTS_ID_INVALID", "字符串 ID 不是有效 uint32 十进制整数", idBegin);
-            }
-            if (!SkipTrivia() || text_[position_] != '{') {
-                Fail("WTS_OPEN_BRACE_MISSING", "字符串声明缺少左花括号", position_);
-            }
-            ++position_;
-            // 花括号必须独占内容行，避免把格式符和正文之间的空白误并入值。
-            while (position_ < text_.size() && HorizontalSpace(text_[position_])) ++position_;
-            if (position_ == text_.size() || (text_[position_] != '\r' && text_[position_] != '\n')) {
-                Fail("WTS_CONTENT_LINE_INVALID", "左花括号后应为换行", position_);
-            }
-            Newline();
-            const auto contentBegin = position_;
-            std::size_t contentEnd = contentBegin;
-            bool closed = false;
-            while (position_ < text_.size()) {
-                const auto lineBegin = position_;
-                while (position_ < text_.size() && text_[position_] != '\r' && text_[position_] != '\n') ++position_;
-                const auto line = text_.substr(lineBegin, position_ - lineBegin);
-                if (War3Map::Text::TrimHorizontal(line) == "}") {
-                    // 仅去掉正文最后一行与结构右花括号之间的换行；正文空行和缩进原样保留。
-                    contentEnd = lineBegin;
-                    if (contentEnd > contentBegin && text_[contentEnd - 1] == '\n') --contentEnd;
-                    if (contentEnd > contentBegin && text_[contentEnd - 1] == '\r') --contentEnd;
-                    closed = true;
-                    if (position_ < text_.size()) Newline();
-                    break;
-                }
-                if (position_ - contentBegin > kMaxStringBytes) {
-                    Fail("WTS_STRING_BUDGET", "单个字符串超过解析预算", contentBegin);
-                }
-                if (position_ < text_.size()) Newline();
-            }
-            if (!closed) Fail("WTS_CLOSE_BRACE_MISSING", "字符串声明缺少右花括号", contentBegin);
-            document.entries.push_back({id, std::string(text_.substr(contentBegin, contentEnd - contentBegin)),
-                begin, contentBegin, contentEnd - contentBegin});
-            if (!identifiers.insert(id).second) {
-                diagnostics.push_back(MakeDiagnostic("war3map.wts",
-                    {"WTS_DUPLICATE_ID", "重复字符串 ID " + std::to_string(id) + "，引用解析将拒绝猜测", begin},
-                    DiagnosticSeverity::Warning));
+        while (position_ < text_.size()) {
+            if (WhiteSpace(text_[position_])) ++position_;
+            else if (At("//")) SkipLine();
+            else if (At("STRING")) ReadDeclaration();
+            else if (text_[position_] == '{') ReadText(diagnostics, identifiers);
+            else {
+                NoteStray(position_);
+                position_ = (std::min)(text_.find_first_of("\r\n/S{", position_ + 1), text_.size());
             }
         }
-        return document;
+        if (declared_) NoteStray(*declared_);
+        if (strayCount_) Warn(diagnostics, "WTS_STRAY_TEXT", "第 " + Line(strayFirst_) + " 行起有 " + std::to_string(strayCount_)
+            + " 处内容不属于任何一条字符串。游戏和 World Editor 都会跳过它们；保存时原样保留。", strayFirst_);
+        return std::move(document_);
     }
 
 private:
-    bool SkipTrivia() {
-        while (position_ < text_.size()) {
-            if (WhiteSpace(text_[position_])) {
-                ++position_;
-            } else if (text_.substr(position_).starts_with("//")) {
-                while (position_ < text_.size() && text_[position_] != '\r' && text_[position_] != '\n') ++position_;
-            } else {
-                return true;
-            }
+    [[nodiscard]] bool At(std::string_view token) const { return text_.substr(position_).starts_with(token); }
+    [[nodiscard]] std::string Line(std::size_t offset) const {
+        return std::to_string(std::count(text_.begin(), text_.begin() + static_cast<std::ptrdiff_t>(offset), '\n') + 1);
+    }
+    static void Warn(std::vector<Diagnostic>& diagnostics, std::string code, std::string message, std::size_t offset) {
+        diagnostics.push_back(MakeDiagnostic("war3map.wts", {std::move(code), std::move(message), offset}, DiagnosticSeverity::Warning));
+    }
+    void SkipLine() { position_ = (std::min)(text_.find_first_of("\r\n", position_), text_.size()); }
+    // 同一行只算一处。
+    void NoteStray(std::size_t offset) {
+        const auto newline = offset ? text_.find_last_of("\r\n", offset - 1) : std::string_view::npos;
+        const auto line = newline == std::string_view::npos ? 0 : newline + 1;
+        if (strayCount_ && line == strayLine_) return;
+        if (!strayCount_++) strayFirst_ = offset;
+        strayLine_ = line;
+    }
+
+    // STRING 后的一个字符不看；编号取本行后面最多九位数字，剩下的部分跳过。
+    void ReadDeclaration() {
+        if (declared_) NoteStray(*declared_); // 上一个编号没有正文
+        declared_ = position_;
+        id_ = 0;
+        position_ = (std::min)(position_ + 7, text_.size());
+        int digits = 0;
+        for (; position_ < text_.size(); ++position_) {
+            const char c = text_[position_];
+            if (c >= '0' && c <= '9') {
+                if (digits < 9) { id_ = id_ * 10 + static_cast<std::uint32_t>(c - '0'); ++digits; }
+            } else if (digits || c == '\r' || c == '\n') break;
         }
-        return false;
+        if (!digits) { NoteStray(*declared_); declared_.reset(); }
+        SkipLine();
+    }
+
+    void ReadText(std::vector<Diagnostic>& diagnostics, std::unordered_set<std::uint32_t>& identifiers) {
+        const auto open = position_++;
+        // 左花括号后面只有空白时，正文从下一行开始。
+        const auto after = text_.find_first_not_of(" \t", position_);
+        if (after != std::string_view::npos && (text_[after] == '\r' || text_[after] == '\n')) { position_ = after; Newline(); }
+        const auto begin = position_;
+        auto close = text_.find('}', begin);
+        while (close != std::string_view::npos && close > begin && text_[close - 1] == '\\') close = text_.find('}', close + 1);
+        if (close == std::string_view::npos) {
+            Warn(diagnostics, "WTS_CLOSE_BRACE_MISSING", "第 " + Line(declared_.value_or(open))
+                + " 行的字符串没有右花括号，游戏读不到它。原样保留；在它后面新增字符串之前要先补上右花括号。", open);
+            declared_.reset();
+            position_ = text_.size();
+            return;
+        }
+        // 右花括号独占一行时，它前面的缩进和换行不算正文；正文自己的空行和缩进保留。
+        auto end = close;
+        auto line = close;
+        while (line > begin && HorizontalSpace(text_[line - 1])) --line;
+        if (line == begin) end = begin;
+        else if (text_[line - 1] == '\n' || text_[line - 1] == '\r') {
+            end = line - 1;
+            if (text_[end] == '\n' && end > begin && text_[end - 1] == '\r') --end;
+        }
+        position_ = close + 1;
+        const auto rest = text_.find_first_not_of(" \t", position_);
+        SkipLine();
+        if (rest < position_) NoteStray(rest);
+        if (!declared_) { NoteStray(open); return; }
+        if (document_.entries.size() >= kMaxRecords) Fail("WTS_COUNT_EXCEEDED", "字符串记录数量超过解析预算", *declared_);
+        document_.entries.push_back({id_, std::string(text_.substr(begin, end - begin)), *declared_, begin, end - begin});
+        if (!identifiers.insert(id_).second)
+            Warn(diagnostics, "WTS_DUPLICATE_ID", "重复字符串 ID " + std::to_string(id_) + "，引用解析将拒绝猜测", *declared_);
+        declared_.reset();
     }
 
     void Newline() {
@@ -255,6 +268,10 @@ private:
 
     std::string_view text_;
     std::size_t position_ = 0;
+    StringTableDocument document_;
+    std::optional<std::size_t> declared_; // 读到了编号、还没有正文的那一条
+    std::uint32_t id_ = 0;
+    std::size_t strayCount_ = 0, strayFirst_ = 0, strayLine_ = 0;
 };
 
 } // namespace
@@ -410,12 +427,13 @@ Result<StringTableDocument> ParseStringTable(std::span<const std::byte> bytes) {
     Result<StringTableDocument> result;
     try {
         if (bytes.size() > kMaxBytes) Fail("WTS_BUDGET_EXCEEDED", "字符串表超过 64 MiB 解析预算", 0);
-        const auto zero = std::find(bytes.begin(), bytes.end(), std::byte{0});
-        if (zero != bytes.end()) Fail("WTS_NUL_INVALID", "字符串表含 NUL 字节", static_cast<std::size_t>(zero - bytes.begin()));
         const std::string_view text = bytes.empty() ? std::string_view{} :
             std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         WtsReader reader(text);
         auto document = reader.Parse(result.diagnostics);
+        if (const auto zero = text.find('\0'); zero != std::string_view::npos)
+            result.diagnostics.push_back(MakeDiagnostic("war3map.wts", {"WTS_NUL_INVALID",
+                "字符串表中间有 NUL 字节，游戏只读到那里；后面的内容原样保留。", zero}, DiagnosticSeverity::Warning));
         document.originalBytes.assign(bytes.begin(), bytes.end());
         result.value.emplace(std::move(document));
     } catch (const ReadFailure& failure) {

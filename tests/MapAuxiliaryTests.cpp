@@ -1,5 +1,7 @@
 #include "War3MapCore/MapData/MapAuxiliary.h"
+#include "War3MapCore/MapData/MapFields.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -9,13 +11,15 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
 
+using namespace War3Map;
 using namespace War3Map::MapData;
 
-void Require(bool condition, const char* message) {
+void Require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
@@ -321,14 +325,14 @@ War3Map::Result<StringTableDocument> ParseWts(std::string_view text) {
 }
 
 void StringsPreserveTextAndResolveExplicitly() {
-    const std::string source = "\xef\xbb\xbf// Original fixture\r\nSTRING 12\r\n// comment\r\n{\r\n  第一行\r\n\r\nlast { brace }\r\n}\r\n"
+    const std::string source = "\xef\xbb\xbf// Original fixture\r\nSTRING 12\r\n// comment\r\n{\r\n  第一行\r\n\r\nlast { brace\r\n}\r\n"
         "STRING 20\n{\n}\nSTRING 21\n{\nTRIGSTR_12\n}\n";
     const auto parsed = ParseWts(source);
     Require(parsed.Succeeded() && parsed.value->entries.size() == 3, "BOM, comments and multiline WTS must parse");
     Bytes expected;
     expected.Raw(source);
     Require(parsed.value->originalBytes == expected.data, "WTS byte source must keep BOM and line endings");
-    Require(parsed.value->entries[0].value == "  第一行\r\n\r\nlast { brace }", "WTS internal whitespace must remain unchanged");
+    Require(parsed.value->entries[0].value == "  第一行\r\n\r\nlast { brace", "WTS internal whitespace must remain unchanged");
     const auto text = parsed.value->Resolve("TRIGSTR_00012");
     Require(text.Succeeded() && *text.value == parsed.value->entries[0].value, "TRIGSTR leading-zero id failed");
     const auto empty = parsed.value->Resolve("TRIGSTR_20");
@@ -348,15 +352,88 @@ void StringsRejectAmbiguityAndDamage() {
     Require(duplicate.Succeeded() && duplicate.value->entries.size() == 2 && !duplicate.diagnostics.empty(),
         "duplicate IDs must preserve both definitions and report ambiguity");
     Require(!duplicate.value->Resolve("TRIGSTR_4").Succeeded(), "duplicate lookup must not choose a record");
-    for (const auto source : {"STRING 1\n{\nmissing", "STRING -1\n{\na\n}\n", "STRING 4294967296\n{\na\n}\n",
-        "STRING 1\nvalue\n}\n", "STRING1\n{\na\n}\n", "STRING 1\n{\na\n}\nJUNK", "STRING 1\n{inline}\n"}) {
-        const auto result = ParseWts(source);
-        Require(!result.Succeeded() && !result.value, "malformed string table must fail without a partial table");
-    }
-    Require(!ParseWts(std::string_view("STRING 1\0", 9)).Succeeded(), "NUL must not truncate WTS silently");
     Require(ParseWts("").Succeeded() && ParseWts("\xef\xbb\xbf// empty\n").Succeeded(), "explicit empty WTS is valid");
     const auto twoBlanks = ParseWts("STRING 1\n{\n\n\n}\n");
     Require(twoBlanks.Succeeded() && twoBlanks.value->entries[0].value == "\n", "meaningful blank content line lost");
+}
+
+MapFieldValue TextValue(std::string text) {
+    MapFieldValue value;
+    value.type = MapFieldType::Bytes;
+    value.bytes = std::move(text);
+    return value;
+}
+
+// 手工改过的字符串表和游戏读成一样：多余的内容跳过并提醒，一张表不会因此整个读不出来。
+void StringsAreReadLikeTheGame() {
+    using Texts = std::vector<std::pair<std::uint32_t, std::string>>;
+    struct Case { std::string_view source; Texts texts; std::string_view note; };
+    using namespace std::string_view_literals;
+    const Case cases[] = {
+        {"STRING 1\r\n{\r\nfirst\r\n}\r\nleft over line\r\n\r\nSTRING 2\r\n{\r\nsecond\r\n}\r\n", {{1, "first"}, {2, "second"}}, "WTS_STRAY_TEXT"},
+        // 右花括号跟在正文后面：正文到此为止，后面的那一条照样读得到。
+        {"STRING 3\r\n{\r\nstuck to the end}\r\nSTRING 4\r\n{\r\nfourth\r\n}\r\n", {{3, "stuck to the end"}, {4, "fourth"}}, ""},
+        {"STRING 5\r\n{\r\nshown } not shown\r\n}\r\nSTRING 6\r\n{\r\nsixth\r\n}\r\n", {{5, "shown "}, {6, "sixth"}}, "WTS_STRAY_TEXT"},
+        {"STRING 7\r\n{\r\nkept \\} whole\r\n}\r\n", {{7, "kept \\} whole"}}, ""},
+        {"STRING 8\r\n{inline}\r\nSTRING9\r\n{\r\nno id\r\n}\r\n", {{8, "inline"}}, "WTS_STRAY_TEXT"},
+        {"STRING 10 // note 99\r\n{   \r\nspaces after the brace\r\n  }  \r\n", {{10, "spaces after the brace"}}, ""},
+        {"STRING 11\r\nforgotten brace\r\nSTRING 12\r\n{\r\ntwelfth\r\n}\r\n", {{12, "twelfth"}}, "WTS_STRAY_TEXT"},
+        {"STRING 13\r\n{\r\nthirteenth\r\n}\r\nSTRING 14\r\n{\r\nnever closed", {{13, "thirteenth"}}, "WTS_CLOSE_BRACE_MISSING"},
+        {"STRING 1234567890\r\n{\r\nnine digits count\r\n}\r\n", {{123456789, "nine digits count"}}, ""},
+        {"STRING 15\r\n{\r\nfifteenth\r\n}\r\n\0STRING 16\r\n{\r\nhidden\r\n}\r\n"sv, {{15, "fifteenth"}}, "WTS_NUL_INVALID"},
+    };
+    for (const auto& item : cases) {
+        const auto parsed = ParseWts(item.source);
+        const std::string about = "string table: " + std::string(item.source.substr(0, 40));
+        Require(parsed.Succeeded() && parsed.value->entries.size() == item.texts.size(), about);
+        for (std::size_t i = 0; i < item.texts.size(); ++i)
+            Require(parsed.value->entries[i].id == item.texts[i].first && parsed.value->entries[i].value == item.texts[i].second, about);
+        Require(item.note.empty() ? parsed.diagnostics.empty()
+            : parsed.diagnostics.size() == 1 && parsed.diagnostics.front().code == item.note
+                && parsed.diagnostics.front().severity == DiagnosticSeverity::Warning, about);
+        // 没认出来的内容一个字节都不少，改一条、加一条之后也一样。
+        const auto same = parsed.value->Serialize();
+        Require(same.Succeeded() && std::string_view(reinterpret_cast<const char*>(same.value->data()), same.value->size()) == item.source, about);
+        auto edited = *parsed.value;
+        edited.entries.front().value = "changed text";
+        const auto added = edited.AddString("added text");
+        Require(added.Succeeded(), about);
+        const auto written = edited.Serialize();
+        if (item.note == "WTS_CLOSE_BRACE_MISSING") {
+            Require(!written.Succeeded() && written.diagnostics.front().code == item.note, "nothing can follow an entry that never ends");
+            edited.entries.pop_back();
+            Require(edited.Serialize().Succeeded(), "existing texts before it stay editable");
+            continue;
+        }
+        Require(written.Succeeded(), about);
+        std::string expected(item.source);
+        expected.replace(parsed.value->entries.front().contentOffset, parsed.value->entries.front().contentLength, "changed text");
+        const auto visible = (std::min)(expected.find('\0'), expected.size());
+        expected.insert(visible, "STRING " + std::to_string(*added.value) + "\r\n{\r\nadded text\r\n}\r\n");
+        Require(std::string_view(reinterpret_cast<const char*>(written.value->data()), written.value->size()) == expected, about);
+    }
+}
+
+// 游戏把编号那一行的换行当成“这一行还没完”：只写 LF 时，下一行的左花括号会被它跳过，所以新建的条目总用 CRLF。
+void NewStringsUseTheLineEndingTheGameNeeds() {
+    for (const std::string_view source : {std::string_view{}, std::string_view("STRING 1\n{\nold\n}\n")}) {
+        auto table = ParseWts(source);
+        Require(table.Succeeded(), "table for the new entry");
+        const auto id = table.value->AddString("new");
+        const auto written = table.value->Serialize();
+        Require(id.Succeeded() && written.Succeeded(), "a new entry can be written");
+        const std::string_view text(reinterpret_cast<const char*>(written.value->data()), written.value->size());
+        Require(text == std::string(source) + "STRING " + std::to_string(*id.value) + "\r\n{\r\nnew\r\n}\r\n", "new entries end their lines with CRLF");
+    }
+    // 会被游戏截断的文字写不进去，并说明原因。
+    auto table = ParseWts("STRING 1\r\n{\r\nold\r\n}\r\n");
+    Require(!table.value->AddString("a } b").Succeeded(), "a text the game would cut off is refused");
+    table.value->entries.front().value = "a } b";
+    const auto refused = table.value->Serialize();
+    Require(!refused.Succeeded() && refused.diagnostics.front().code == "WTS_VALUE_BRACE", "editing cannot introduce such a text either");
+    Require(GameReadsWholeString("a \\} b") && GameReadsWholeString("｝") && !GameReadsWholeString("}"), "rule for closing braces");
+    Require(!ValidateMapFieldValue(MapDataKind::Strings, "value", TextValue("a } b")).Succeeded()
+        && ValidateMapFieldValue(MapDataKind::Strings, "value", TextValue("a ｝ b")).Succeeded(), "the field rule says the same");
 }
 
 void StringsEditPreservesTriviaAndAllocatesIds() {
@@ -403,6 +480,8 @@ int main() {
         InvalidNumbersAndEmptyDocuments();
         StringsPreserveTextAndResolveExplicitly();
         StringsRejectAmbiguityAndDamage();
+        StringsAreReadLikeTheGame();
+        NewStringsUseTheLineEndingTheGameNeeds();
         StringsEditPreservesTriviaAndAllocatesIds();
         std::cout << "Map auxiliary parser tests passed\n";
         return 0;

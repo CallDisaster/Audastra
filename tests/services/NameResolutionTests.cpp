@@ -242,6 +242,8 @@ void LegacyStringBytes() {
     Expect(ResolveName(context, "TRIGSTR_1").displayName == "旧中文\r\n第二行", "legacy body is UTF8 display without changing wire");
     Expect(map.Strings()->Serialize().value == std::optional(wire), "name lookup preserves legacy WTS bytes");
     Expect(!PrepareTriggerStringEdit(context, 1, body.text, TriggerStringEditScope::AllReferences).Succeeded(), "unchanged Unicode body does not create history");
+    const auto cut = PrepareTriggerStringEdit(context, 1, "前 } 后", TriggerStringEditScope::AllReferences);
+    Expect(!cut.Succeeded() && cut.diagnostics.front().code == "STRING_TEXT_BRACE", "a text the game would cut off is refused with the reason");
     auto plan = PrepareTriggerStringEdit(context, 1, "新中文\r\n第三行", TriggerStringEditScope::AllReferences);
     Expect(plan.Succeeded(), "legacy body plan supports same source encoding");
     MapData::MapDataEditSession edits(map);

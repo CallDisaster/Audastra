@@ -64,7 +64,7 @@ GUI 回到原 MapDataEditSession 与地图数据撤销栈，保留作者此前�
 - `map_settings_get` 的稳定 `setting_id` 是 `w3i`。文字字段的 `value` 是 WTS 解析后的展示值，`wire_value` 是 W3I 原文字，`raw` 是精确写入预条件。未知引用或编码返回 null/诊断；不能拿展示文字冒充原 wire 字节。玩家、队伍、科技、天气、加载画面等节仅只读，单节最多128项、整体 JSON 最多256KiB。
 - `map_settings_set` 必填当前 `project_identity/expected_revision/expected_member_sha256`、`setting_id=w3i`、`write_mode=literal` 和1–32个 `changes[{field,expected_raw,value}]`。仅完整经典 v25 已有的地图名、作者、描述、建议玩家、`game_data_set` 可写。文字作为 UTF-8 字面量写入 W3I，每项最多4096字节，拒绝 `TRIGSTR_` 开头，不修改 WTS。未知版本、Partial 和未知自定义结构拒绝。
 - `strings_query` 默认64、最多128行；`string_id` 是当前 WTS 中的规范十进制字符串。`value` 是正文，正文中的 `TRIGSTR` 不递归解析。保留精确 `raw`；下一页 `cursor` 绑定修订与成员 SHA，不与 `start_index` 同传。
-- `strings_set` 必须明确 `write_mode=shared_string`，传当前身份、修订、成员 SHA 及1–32个 `changes[{string_id,expected_raw,value}]`。修改既有唯一 ID 的正文会影响所有引用该 ID 的字段；不改 W3I wire 引用，不创建、删除或重编号。缺失、重复 ID、歧义、非法编码和超预算整批拒绝。
+- `strings_set` 必须明确 `write_mode=shared_string`，传当前身份、修订、成员 SHA 及1–32个 `changes[{string_id,expected_raw,value}]`。修改既有唯一 ID 的正文会影响所有引用该 ID 的字段；不改 W3I wire 引用，不创建、删除或重编号。缺失、重复 ID、歧义、非法编码和超预算整批拒绝。正文不能含右花括号 `}`：游戏读到它就停，后面的字不显示；要用就写全角 `｝`。
 
 上述写工具只编辑，不保存。GUI 使用原 `editor_save_map`；独立宿主先原 `preview_edit/validate_edit`，再 `save_map_edit_candidate`，沿已有字段冻结和原归档保存分支。累计净字段差异仍受32项预算，不把设置/字符串字段与触发器、物编或预放命令混合保存的拒绝绕过去。保存后重新打开并查询新身份。CTest、真实副本、内置助手、原版保存及游戏证据分别记录，工具成功不代表整组 D–H 已完成。
 

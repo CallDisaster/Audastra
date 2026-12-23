@@ -122,6 +122,8 @@ Result<TriggerStringEditPlan> PrepareTriggerStringEdit(const NameResolutionConte
     const auto resolution = ResolveName(context, argument->value.text, "string");
     if (resolution.state != NameResolutionState::Resolved) return Fail<TriggerStringEditPlan>("STRING_REFERENCE_UNRESOLVED", resolution.reason);
     if (newTextUtf8.size() > 4096) return Fail<TriggerStringEditPlan>("STRING_TEXT_BUDGET", "单条文字最多 4096 UTF-8 字节");
+    if (!MapData::GameReadsWholeString(newTextUtf8))
+        return Fail<TriggerStringEditPlan>("STRING_TEXT_BRACE", std::string(MapData::kStringBraceMessage));
     MapData::MapFieldValue text;
     text.type = MapData::MapFieldType::Bytes;
     text.bytes = newTextUtf8;

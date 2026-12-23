@@ -133,6 +133,11 @@ struct StringTableEntry {
     std::size_t contentLength = 0;
 };
 
+// 文字写进字符串表后游戏能不能读全：前面没有反斜杠的 } 会让它提前结束。
+[[nodiscard]] bool GameReadsWholeString(std::string_view value) noexcept;
+inline constexpr std::string_view kStringBraceMessage =
+    "这段文字里有右花括号 }。游戏读地图字符串时遇到它就停，后面的字不会显示；请换成全角的 ｝ 或别的符号。";
+
 struct StringTableDocument {
     std::vector<StringTableEntry> entries;
     std::vector<std::byte> originalBytes;
