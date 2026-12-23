@@ -133,6 +133,7 @@ struct PlacementEditScene {
     // 画出来的那一帧里各个单位的横坐标，从小到大；点选用的那一份要和它一样。
     std::vector<float> ShownX() const {
         std::vector<float> shown, picked;
+        if (!player->Frame() || !player->Picking()) return shown; // 正在整页重建
         for (const auto& instance : player->Frame()->instances) shown.push_back(instance.instance.transform[3]);
         for (const auto& instance : player->Picking()->instances) picked.push_back(instance.transform[3]);
         std::ranges::sort(shown); std::ranges::sort(picked);
