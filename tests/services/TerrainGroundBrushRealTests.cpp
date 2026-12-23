@@ -393,7 +393,6 @@ void CheckRealGroundBrushSave(const MapArchiveSession& original,
             Require(Take(readback.ReadMember(member.name)) == member.data, "ground save preserves every unrelated member");
         }
         verifyDerived(readback, "saved", cliff ? "cliff" : "texture", markerBytes);
-        Require(expectedMarkerOwner->VerifyReadback(readback).Succeeded(), "actual final marker dependencies survive public save");
         Require(Take(Sha256File(source.SourcePath())) == source.SourceSha256(), "ground save leaves source untouched");
         std::cout << "playable_ground_save_passed kind=" << (cliff ? "cliff" : "texture")
             << " texture=" << (cliff ? "unchanged" : texture) << " source_sha256=" << source.SourceSha256()

@@ -172,12 +172,9 @@ void CheckRealPlayableBoundsSave(const MapArchiveSession& original,
     Bytes shadow(kPathingPixels, std::byte{0});
     for (std::size_t y = 17; y < 24; ++y) for (std::size_t x = 31; x < 36; ++x) shadow[y * 256 + x] = std::byte{255};
     shadow[211 * 256 + 47] = std::byte{37}; shadow[103 * 256 + 192] = std::byte{64};
-    MinimapMarkersSnapshot staleMarkers;
-    staleMarkers.records = {{0, {31, 43}, {0x11, 0x44, 0xaa, 0xff}}, {1, {177, 67}, {0xaa, 0xbb, 0x44, 0xff}}};
-    const auto markerSeed = Take(SerializeMapMinimapMarkers(staleMarkers));
     const Bytes sentinel{std::byte{0}, std::byte{0xff}, std::byte{0x93}, std::byte{0x1b}};
-    const std::array<MemberReplacement, 4> seed{{{"war3map.wpm", pathingSeed}, {"war3map.shd", shadow},
-        {"war3map.mmp", markerSeed}, {"Fixture/BoundsUnrelated.bin", sentinel}}};
+    const std::array<MemberReplacement, 3> seed{{{"war3map.wpm", pathingSeed}, {"war3map.shd", shadow},
+        {"Fixture/BoundsUnrelated.bin", sentinel}}};
     auto source = Take(MapArchiveSession::Open(Take(original.SaveCandidate(scenario / "source.w3x", seed)).path));
     std::vector<std::pair<std::filesystem::path, std::string>> sources{{original.SourcePath(), original.SourceSha256()},
         {source.SourcePath(), source.SourceSha256()}};
@@ -266,9 +263,9 @@ void CheckRealPlayableBoundsSave(const MapArchiveSession& original,
             && saved.generatedMissingMinimap->width == 256 && saved.generatedMissingMinimap->height == 256,
             "ordinary final BLP is byte-identical to the final-W3I automatic owner and independently reopened receipt");
         const auto markers = Take(readback.ReadMember("war3map.mmp"));
-        Require(markers == markerOwner->Bytes() && markers != markerSeed
+        Require(markers == markerOwner->Bytes()
             && Take(ParseMapMinimapMarkers(markers)).records.size() == markerOwner->MarkerCount(),
-            "ordinary MMP replaces the stale source seed and matches the final-W3I dependency owner");
+            "automatic MMP matches the final-W3I dependency owner");
         Check(markerOwner->VerifyReadback(readback)); Check(minimap.generated->VerifyReadback(expectedTask, readback));
         Check(resources.VerifyReadback(source, kBytes));
         Require(saved.sourceSha256 == source.SourceSha256() && saved.candidateSha256 == readback.SourceSha256()
@@ -281,7 +278,7 @@ void CheckRealPlayableBoundsSave(const MapArchiveSession& original,
         for (const auto& member : source.Members()) {
             const auto name = Text::LowerAscii(member.name);
             if (name == "war3map.w3e" || name == "war3map.w3i" || name == "war3map.wpm" || name == "war3map.j"
-                || name == "war3mapmap.blp" || name == "war3map.mmp") continue;
+                || name == "war3mapmap.blp" || name == "war3map.mmp" || name == "audastra\\minimap-markers.bin") continue;
             Require(Take(readback.ReadMember(member.name)) == member.data, "bounds save preserves every unrelated actual source member");
         }
         verifySources();

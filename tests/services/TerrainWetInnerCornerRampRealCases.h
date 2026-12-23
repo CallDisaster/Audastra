@@ -219,9 +219,9 @@ inline void Check(const MapArchiveSession& original, const std::filesystem::path
         const auto journal = Take(TerrainPathingSave::CaptureJournal(current, warm));
         const auto wire = Take(EncodeTerrainStrokeJournal(journal));
         const auto decoded = Take(DecodeTerrainStrokeJournal(wire));
-        Require(!journal.history && wire.size() > 4 && wire[3] == std::byte{'J'}
-            && decoded.strokes.size() == 1 && decoded.strokes[0].intent.cornerRampAlgorithm == TerrainCornerRampAlgorithm::NativeWetCorners
-            && Take(EncodeTerrainStrokeJournal(decoded)) == wire, "actual wet inner cold wire canonically retains explicit algorithm4");
+        Require(!journal.history && wire.size() > 4 && wire[3] == std::byte{'K'}
+            && decoded.strokes.size() == 1 && decoded.strokes[0].intent.cornerRampAlgorithm == TerrainCornerRampAlgorithm::NativeJoinedRamps
+            && Take(EncodeTerrainStrokeJournal(decoded)) == wire, "actual wet inner cold wire canonically retains the current default algorithm");
         MapDataEditSession raw(MapDocument::FromArchive(current));
         Check(raw.AttachTerrain(beforeBytes)); Check(raw.AttachPathing(oldWpm)); Check(raw.SetTerrain(afterBytes));
         auto restored = Take(TerrainPathingSave::RestoreJournal(current, MapDocument::FromArchive(current),

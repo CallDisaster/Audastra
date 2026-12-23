@@ -170,8 +170,9 @@ inline void CheckRealTerrainPathingCliSave(const MapArchiveSession& original,
         Require(Take(output.ReadMember("war3map.wpm")) == expected,
             "every actual saved WPM byte matches independent named-bit/single-pixel expectation");
         const bool addsMarkers = !source.HasMember("war3map.mmp");
-        Require(output.Members().size() == source.Members().size() + (addsMarkers ? 1 : 0),
-            "actual pathing-only CLI save preserves original named-member coverage and only adds the generated MMP when absent");
+        Require(output.Members().size() == source.Members().size() + (addsMarkers ? 2 : 0)
+            && output.HasMember("audastra\\minimap-markers.bin") == addsMarkers,
+            "actual pathing-only CLI save preserves original named-member coverage and only adds the generated MMP with its origin record when absent");
         Require(Take(output.ReadMember("war3map.mmp")) == expectedMarkers,
             "actual default sloc produces the complete independent MMP type/position/startup-color expectation");
         for (const auto& member : source.Members()) {
