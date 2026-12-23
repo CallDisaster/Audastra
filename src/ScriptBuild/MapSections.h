@@ -57,7 +57,9 @@ void WriteRegions(MapContext& context);
 void WriteCameras(MapContext& context);
 [[nodiscard]] bool HasPlacedItems(const MapContext& context);
 [[nodiscard]] bool HasScriptedDestructables(const MapContext& context);
-[[nodiscard]] bool HasDoodadDropChoices(const MapData::DoodadPlacement& doodad);
+// 单位或可破坏物死亡时执行的掉落函数；没有可掉的物品时为空，不写掉落触发器。
+[[nodiscard]] std::string UnitDropFunction(const MapContext& context, std::size_t index);
+[[nodiscard]] std::string DoodadDropFunction(const MapContext& context, std::size_t index);
 // MapPlayers.cpp
 [[nodiscard]] bool WriteUpgrades(MapContext& context);
 [[nodiscard]] bool WriteTechRestrictions(MapContext& context);

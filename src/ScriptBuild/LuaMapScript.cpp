@@ -96,9 +96,8 @@ void MapWriter::Prepare() {
         if (doodad.scripted) symbol(doodad.symbol, "destructable", "war3map.doo", doodad.sourceIndex);
         if (doodad.placement.droppedItemTable != -1 || !doodad.placement.itemSets.empty())
             Fail("LUA_MAP_RANDOM_DROP_UNSUPPORTED", "可破坏物掉落回调尚无完整Lua合同。");
-        if (doodad.scripted && (doodad.placement.skinId || doodad.placement.lifePercent != 100
-                || (doodad.placement.flags != 0 && doodad.placement.flags != 4)))
-            Fail("LUA_MAP_DESTRUCTABLE_UNSUPPORTED", "脚本化可破坏物含未支持的皮肤、生命或创建标志。");
+        if (doodad.scripted && (doodad.placement.skinId || (doodad.placement.flags != 0 && doodad.placement.flags != 4)))
+            Fail("LUA_MAP_DESTRUCTABLE_UNSUPPORTED", "脚本化可破坏物含未支持的皮肤或创建标志。");
     }
     for (const auto& sound : plan_.sounds) symbol(sound.symbol, sound.sound.IsMusic() ? "string" : "sound", "war3map.w3s", sound.sourceIndex);
     for (const auto& region : plan_.regions) symbol(region.symbol, "rect", "war3map.w3r", region.sourceIndex);
@@ -325,13 +324,19 @@ void MapWriter::Destructables() {
         const auto& value = plan_.doodads[index];
         const auto start = ObjectBegin(value.symbol);
         const auto& entry = value.placement;
+        const bool dead = entry.lifePercent == 0;
         Expression creation;
-        if (entry.flags == 4) creation = Api("CreateDestructableZ", "destructable", {Rawcode(entry.rawcode),
+        if (entry.flags == 4) creation = Api(dead ? "CreateDeadDestructableZ" : "CreateDestructableZ", "destructable", {Rawcode(entry.rawcode),
             Real(entry.position[0]), Real(entry.position[1]), Real(entry.position[2]), Real(Facing(entry.rotation)),
             Real(entry.scale[0]), Integer(entry.variation)});
-        else creation = Api("CreateDestructable", "destructable", {Rawcode(entry.rawcode), Real(entry.position[0]),
+        else creation = Api(dead ? "CreateDeadDestructable" : "CreateDestructable", "destructable", {Rawcode(entry.rawcode), Real(entry.position[0]),
             Real(entry.position[1]), Real(Facing(entry.rotation)), Real(entry.scale[0]), Integer(entry.variation)});
         Line(value.symbol + " = " + creation.code);
+        if (!dead && entry.lifePercent < 100) {
+            const auto ref = Global(value.symbol, "destructable");
+            const auto current = Api("GetDestructableLife", "real", {ref});
+            Call("SetDestructableLife", {ref, {"real", "(" + Real(entry.lifePercent / 100.0).code + " * " + current.code + ")", {}}});
+        }
         ObjectEnd(value.symbol, start);
     }
     End();

@@ -122,6 +122,9 @@ private:
     void CheckReturn(const Stmt& stmt);
     void Require(TypeId from, TypeId to, std::uint32_t line, const std::string& context, const Expr* origin = nullptr);
     [[nodiscard]] bool Returns(const std::vector<std::int32_t>& statements) const;
+    // 一段语句合起来返回什么：没有带值的 return、只有 null、有确定的类型、if 的两边对不上。
+    enum class Returned : std::uint8_t { None, Null, Value, Mixed };
+    [[nodiscard]] Returned ReturnedBy(const std::vector<std::int32_t>& statements) const;
     [[nodiscard]] const FunctionSymbol* LookupFunction(std::string_view name, std::uint32_t line, bool reportMissing, const Expr* origin = nullptr);
     [[nodiscard]] const GlobalSymbol* LookupGlobal(std::string_view name) const;
     void Report(std::uint32_t line, std::string code, std::string message);
@@ -139,6 +142,7 @@ private:
     std::unordered_map<std::string_view, Local> locals_;
     const FunctionSymbol* function_ = nullptr;
     std::int32_t lastStatement_ = -1; // 函数体最后一条语句（returnbug 只检查它）
+    std::vector<std::uint32_t> nullReturns_; // 返回数字或布尔值的函数里，return null 所在的行
     int loopDepth_ = 0;
 };
 

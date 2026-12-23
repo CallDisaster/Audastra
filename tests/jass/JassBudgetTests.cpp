@@ -235,7 +235,7 @@ void TestWorkersAndControl() {
 void TestDiagnosticTextAmplificationAndLexicalClassification() {
     const std::string parameter(8192, 'p');
     std::string text = "native F takes integer " + parameter + " returns nothing\nfunction Probe takes nothing returns nothing\n";
-    for (int i = 0; i < 16; ++i) text += "call F(null)\n";
+    for (int i = 0; i < 16; ++i) text += "call F(true)\n"; // null 可以给任何类型的参数，这里要真的类型不符
     text += "endfunction\n";
     auto options = JassCheckOptions{};
     const auto result = Check(text, options);

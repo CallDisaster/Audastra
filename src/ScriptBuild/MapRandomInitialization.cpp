@@ -102,9 +102,11 @@ Result<MapRandomInitialization> CaptureMapRandomInitialization(const MapScriptIn
             }
             if (!total) return fail(Bad("MAP_RANDOM_WEIGHT_EMPTY", "随机单位表权重总和为0，不能随机选择空范围。"));
         }
+        std::set<std::int32_t> itemNumbers;
         for (const auto& table : custom->randomItems) {
             result.hasRandomInitialization = true;
-            if (table.number < 0 || !result.itemTables.insert(table.number).second) return fail(Bad("MAP_RANDOM_TABLE_NUMBER_INVALID", "随机物品表编号非法或重复。"));
+            if (std::any_of(table.sets.begin(), table.sets.end(), [](const auto& set) { return !set.empty(); })) result.itemTables.insert(table.number);
+            if (table.number < 0 || !itemNumbers.insert(table.number).second) return fail(Bad("MAP_RANDOM_TABLE_NUMBER_INVALID", "随机物品表编号非法或重复。"));
             if (table.sets.size() > 4096) return fail(Bad("MAP_RANDOM_TABLE_BUDGET", "随机物品组数超过初始化预算。"));
             for (const auto& set : table.sets) {
                 if (set.size() > 16384 - cells) return fail(Bad("MAP_RANDOM_CELL_BUDGET", "随机初始化总单元数超过16384。"));
@@ -117,15 +119,23 @@ Result<MapRandomInitialization> CaptureMapRandomInitialization(const MapScriptIn
             }
         }
     }
-    const auto drop = [&](std::int32_t number) { return number == -1 || result.itemTables.contains(number); };
+    // 指定的物品表不存在或是空的：什么也不掉，和 World Editor 写出来的一样；同一张表只提醒一次。
+    struct Missing { std::size_t first = 0, count = 0; };
+    std::map<std::pair<std::string_view, std::int32_t>, Missing> missing;
+    const auto drops = [&](std::int32_t number, std::string_view member, std::size_t index) {
+        if (number == -1) return false;
+        if (result.itemTables.contains(number)) return true;
+        ++missing.try_emplace({member, number}, Missing{index, 0}).first->second.count;
+        return false;
+    };
     std::size_t abilityWork = 0;
     if (inputs.units) for (std::size_t i = 0; i < inputs.units->units.size(); ++i) {
         const auto& unit = inputs.units->units[i];
-        if (!drop(unit.droppedItemTable)) return fail(Bad("MAP_RANDOM_DROP_TABLE_MISSING", "单位引用的全局物品表不存在。"));
+        const bool tableDrop = drops(unit.droppedItemTable, "war3mapUnits.doo", i);
         const bool marker = MapData::IsRandomPlacementMarker(unit.rawcode);
         const auto* global = std::get_if<MapData::RandomGlobalTable>(&unit.random);
         if (!marker) {
-            if (unit.droppedItemTable != -1) {
+            if (tableDrop) {
                 std::optional<ObjectQueries::PlacementInfo> facts;
                 try { if (inputs.queries.placement) facts = inputs.queries.placement(unit.rawcode); }
                 catch (...) { return fail(Bad("MAP_RANDOM_OBJECT_QUERY_FAILED", "全局掉落的单位类别查询失败。")); }
@@ -197,16 +207,21 @@ Result<MapRandomInitialization> CaptureMapRandomInitialization(const MapScriptIn
         if (result.placements.size() >= 4096) return fail(Bad("MAP_RANDOM_PLACEMENT_BUDGET", "随机放置数量超过初始化预算。"));
         result.placements.emplace(i, std::move(placed));
     }
-    if (inputs.doodads) for (const auto& doodad : inputs.doodads->doodads) {
-        if (!drop(doodad.droppedItemTable)) return fail(Bad("MAP_RANDOM_DROP_TABLE_MISSING", "可破坏物引用的全局物品表不存在。"));
-        if (doodad.droppedItemTable != -1) {
+    if (inputs.doodads) for (std::size_t i = 0; i < inputs.doodads->doodads.size(); ++i) {
+        const auto& doodad = inputs.doodads->doodads[i];
+        if (drops(doodad.droppedItemTable, "war3map.doo", i)) {
             result.hasRandomInitialization = true;
             bool known = false; try { known = inputs.queries.knownDestructable && inputs.queries.knownDestructable(doodad.rawcode); }
             catch (...) { return fail(Bad("MAP_RANDOM_DESTRUCTABLE_QUERY_FAILED", "全局掉落的可破坏物来源查询失败。")); }
             if (!known) return fail(Bad("MAP_RANDOM_DESTRUCTABLE_SOURCE_REQUIRED", "全局掉落须绑定实际可破坏物类型，不能猜测普通装饰物。"));
         }
     }
-    return R::Success(std::move(result));
+    std::vector<Diagnostic> notes;
+    for (const auto& [table, seen] : missing)
+        notes.push_back({DiagnosticSeverity::Warning, "Script.RandomInitialization", "MAP_RANDOM_DROP_TABLE_MISSING", std::string(table.first) + " 第 "
+            + std::to_string(seen.first) + " 条" + (seen.count > 1 ? "等 " + std::to_string(seen.count) + " 条" : std::string{}) + "指定的物品表 "
+            + std::to_string(table.second) + " 不存在或是空的，死亡时不会掉落物品。", {}});
+    return {std::move(result), std::move(notes)};
 }
 void WriteRandomGroupGlobals(MapContext& context) {
     for (const auto number : context.random.unitTables) context.out.Line("integer array " + RandomGroupSymbol(number));

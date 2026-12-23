@@ -276,7 +276,7 @@ static bool ValidateDestructables(MapContext& context) {
                 continue;
             }
             if ((entry.flags & 2u) != 0) {
-                if (entry.droppedItemTable != -1 || HasDoodadDropChoices(entry)) {
+                if (!DoodadDropFunction(context, index).empty()) {
                     reject("DOODAD_DROP_UNSUPPORTED", "war3map.doo 第 " + std::to_string(index) + " 条不在脚本创建组却含掉落表，未验证其初始化规则");
                 }
                 continue;
@@ -286,10 +286,6 @@ static bool ValidateDestructables(MapContext& context) {
             });
             if (!identifier || entry.creationId < 0) {
                 reject("DESTRUCTABLE_ID_INVALID", "war3map.doo 第 " + std::to_string(index) + " 条不能形成可靠的脚本对象名");
-                continue;
-            }
-            if (entry.lifePercent != 100 || (entry.droppedItemTable != -1 && !context.random.itemTables.contains(entry.droppedItemTable))) {
-                reject("DESTRUCTABLE_INIT_UNSUPPORTED", "war3map.doo 第 " + std::to_string(index) + " 条含未经原版对照的生命值或全局掉落表");
                 continue;
             }
             const std::string name = context.DoodadVariable(entry);

@@ -69,6 +69,9 @@ LuaTargetProfile Profile() {
     api("CreateItem", "item", {"integer", "real", "real"});
     api("CreateDestructable", "destructable", {"integer", "real", "real", "real", "real", "integer"});
     api("CreateDestructableZ", "destructable", {"integer", "real", "real", "real", "real", "real", "integer"});
+    api("CreateDeadDestructable", "destructable", {"integer", "real", "real", "real", "real", "integer"});
+    api("CreateDeadDestructableZ", "destructable", {"integer", "real", "real", "real", "real", "real", "integer"});
+    api("GetDestructableLife", "real", {"destructable"}); api("SetDestructableLife", "nothing", {"destructable", "real"});
     api("CreateSound", "sound", {"string", "boolean", "boolean", "boolean", "integer", "integer", "string"});
     api("SetSoundParamsFromLabel", "nothing", {"sound", "string"});
     for (const auto* name : {"SetSoundDuration", "SetSoundChannel", "SetSoundVolume"}) api(name, "nothing", {"sound", "integer"});
@@ -242,6 +245,26 @@ struct Fixture {
     }
 };
 
+// 摆放时设过生命值的可破坏物：建好后按比例扣掉，没有生命的直接建成倒下的。
+void DestructableLife(const Fixture& fixture) {
+    auto plan = fixture.plan;
+    const auto written = [&](std::uint8_t life, std::uint8_t flags) {
+        plan.doodads[0].placement.lifePercent = life;
+        plan.doodads[0].placement.flags = flags;
+        const auto generated = GenerateLuaMapScript(plan, fixture.document, fixture.catalog, fixture.target);
+        Require(generated.Succeeded(), Diagnostics(generated.diagnostics));
+        Require(Lua::CheckSyntax(generated.text, "@destructables").Succeeded(), "the created destructables are valid Lua");
+        return generated.text;
+    };
+    const auto& name = plan.doodads[0].symbol;
+    const auto reduced = written(25, 4), full = written(100, 4), dead = written(0, 4), deadOnGround = written(0, 0);
+    Require(reduced.find(name + " = CreateDestructableZ(") != std::string::npos
+        && reduced.find("SetDestructableLife(" + name + ", (0.25 * GetDestructableLife(" + name + ")))") != std::string::npos, "a reduced life is applied");
+    Require(full.find("SetDestructableLife(") == std::string::npos, "full life needs nothing");
+    Require(dead.find(name + " = CreateDeadDestructableZ(") != std::string::npos && dead.find("SetDestructableLife(") == std::string::npos
+        && deadOnGround.find(name + " = CreateDeadDestructable(") != std::string::npos, "no life means it is created dead");
+}
+
 // 合入LuaMapScriptTests.cpp的匿名命名空间，调用ClassicBundle(fixture)。
 // 追加头文件ClassicLuaSaveBundle.h、LuaAuthorCode.h、Lua/LuaSyntax.h。
 // 依赖最终7参数GenerateLuaMapScript合同，仅在root集成后编译。
@@ -373,6 +396,7 @@ int main(int argc, char** argv) {
             / ("forge-lua-map-" + std::to_string(GetCurrentProcessId()));
         Fixture fixture(root);
         ClassicBundle(fixture);
+        DestructableLife(fixture);
         const auto generated = GenerateLuaMapScript(fixture.plan, fixture.document, fixture.catalog, fixture.target);
         Require(generated.Succeeded(), Diagnostics(generated.diagnostics));
         Require(generated.text.find("gg_unit_sloc_") == std::string::npos

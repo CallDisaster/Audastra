@@ -1936,6 +1936,65 @@ void TestUnreferencedPlacementWithoutIdentifier(MapScriptInputs inputs) {
         "unreferenced object must not receive an invalid generated global identifier");
 }
 
+// 摆放时设过生命值、指定了全局物品表的可破坏物：与 World Editor 写出的一样。
+void TestDestructableLife(MapScriptInputs inputs) {
+    MapData::DoodadPlacements doodads;
+    const auto place = [&](const char* rawcode, std::uint8_t life, std::uint8_t flags = 0, std::int32_t table = -1) {
+        auto& placed = doodads.doodads.emplace_back();
+        placed.rawcode = rawcode;
+        placed.creationId = static_cast<std::int32_t>(doodads.doodads.size()) - 1;
+        placed.flags = flags;
+        placed.scale = {1, 1, 1};
+        placed.position = {64, -128, 32};
+        placed.lifePercent = life;
+        placed.droppedItemTable = table;
+    };
+    place("AAa1", 7);
+    place("AAa2", 0);
+    place("AAa3", 0, 4);
+    place("AAa4", 100);
+    place("AAa5", 60, 0, 3);
+    place("AAa6", 100, 0, 4);  // 空表
+    place("AAa7", 100, 0, 9);  // 没有这张表
+    place("AAa7", 100, 0, 9);
+    MapData::MapSettings settings;
+    if (inputs.settings) settings = *inputs.settings;
+    settings.formatVersion = 25;
+    if (!settings.custom) settings.custom.emplace();
+    MapData::MapRandomItemTable table, empty;
+    table.number = 3;
+    table.sets.push_back({{50, {std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'}}}});
+    empty.number = 4;
+    settings.custom->randomItems = {table, empty};
+    inputs.doodads = &doodads;
+    inputs.settings = &settings;
+    inputs.queries.placement = [](std::string_view) { return std::optional(ObjectQueries::PlacementInfo{2, -1}); };
+    inputs.queries.knownDestructable = [](std::string_view) { return true; };
+    Trigger::TriggerDocument triggers = *inputs.triggers;
+    triggers.wct.customCode.text = "function Ref takes nothing returns nothing\ncall KillDestructable(gg_dest_AAa5_0004)\nendfunction\n";
+    inputs.triggers = &triggers;
+    const auto result = GenerateMapScript(inputs);
+    const auto has = [&](std::string_view text) { return result.text.find(text) != std::string::npos; };
+    std::string codes;
+    for (const auto& row : result.diagnostics) codes += row.code + ": " + row.message + "\n";
+    Require(result.Succeeded(), "placed destructables with their own life are created\n" + codes);
+    Require(has("set d = CreateDestructable( 'AAa1', 64.0, -128.0, 0.000, 1.000, 0 )") && has("set life = GetDestructableLife( d )")
+        && has("call SetDestructableLife( d, 0.07 * life )"), "a reduced life is applied after the destructable exists");
+    Require(has("set d = CreateDeadDestructable( 'AAa2', 64.0, -128.0, 0.000, 1.000, 0 )")
+        && has("set d = CreateDeadDestructableZ( 'AAa3', 64.0, -128.0, 32.0, 0.000, 1.000, 0 )"), "no life left means it is created dead");
+    Require(has("set gg_dest_AAa5_0004 = CreateDestructable( 'AAa5'") && has("call SetDestructableLife( gg_dest_AAa5_0004, 0.60 * life )")
+        && has("call TriggerRegisterDeathEvent( t, gg_dest_AAa5_0004 )") && has("function ItemTable000003_DropItems takes nothing returns nothing")
+        && has("call TriggerAddAction( t, function ItemTable000003_DropItems )"), "life and drops use the referenced variable");
+    Require(!has("ItemTable000004") && !has("ItemTable000009"), "empty and unknown item tables drop nothing");
+    std::size_t calls = 0, notes = 0;
+    for (std::size_t at = 0; (at = result.text.find("SetDestructableLife(", at)) != std::string::npos; ++at) ++calls;
+    for (const auto& row : result.diagnostics) if (row.code == "MAP_RANDOM_DROP_TABLE_MISSING") {
+        ++notes;
+        Require(row.severity == DiagnosticSeverity::Warning, "a missing item table does not block saving");
+    }
+    Require(calls == 2 && notes == 2, "only reduced life is written, and every table is mentioned once");
+}
+
 void TestDestructableCreation(MapScriptInputs inputs) {
     MapData::DoodadPlacements doodads;
     MapData::DoodadPlacement automatic;
@@ -2019,10 +2078,6 @@ void TestDestructableCreation(MapScriptInputs inputs) {
     doodads.doodads[0].itemSets[0].items.push_back({"rman", 100});
     const auto unsupportedDrop = GenerateMapScript(inputs);
     Require(!unsupportedDrop.Succeeded() && HasCode(unsupportedDrop.diagnostics, "DOODAD_DROP_UNSUPPORTED"), "auto-loaded drop choices must fail");
-    doodads.doodads[0].itemSets[0].items.clear();
-    doodads.doodads[1].lifePercent = 75;
-    const auto unsupported = GenerateMapScript(inputs);
-    Require(!unsupported.Succeeded() && HasCode(unsupported.diagnostics, "DESTRUCTABLE_INIT_UNSUPPORTED"), "unverified life must fail");
 }
 
 void TestSoundDefaultOverride(MapScriptInputs inputs) {
@@ -2382,6 +2437,7 @@ void TestGenerate(const std::filesystem::path& root) {
     TestGoldMineInitialization(inputs);
     TestUnreferencedPlacementWithoutIdentifier(inputs);
     TestDestructableCreation(inputs);
+    TestDestructableLife(inputs);
     TestSoundDefaultOverride(inputs);
 }
 

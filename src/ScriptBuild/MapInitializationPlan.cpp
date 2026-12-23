@@ -306,8 +306,8 @@ private:
             MapInitDoodad record{doodad, i, {}, (doodad.flags & 2u) == 0};
             if (record.scripted) {
                 CheckRawcode(doodad.rawcode, "rawcode", kDoodads, i);
-                if (doodad.creationId < 0 || doodad.lifePercent != 100)
-                    Reject("MAP_INIT_DESTRUCTABLE_INIT_UNSUPPORTED", "脚本化可破坏物创建编号或生命值尚不能可靠初始化。", kDoodads, i);
+                if (doodad.creationId < 0)
+                    Reject("MAP_INIT_DESTRUCTABLE_INIT_UNSUPPORTED", "脚本创建的可破坏物没有可用的创建编号。", kDoodads, i);
                 record.symbol = NumberedSymbol("dest", doodad.rawcode, doodad.creationId, kDoodads, i);
                 AddSymbol(record.symbol, "destructable", kDoodads, i);
                 plan_.doodadCreationOrder.push_back(i);

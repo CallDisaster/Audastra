@@ -88,6 +88,10 @@ void TestDeclarations() {
     Expect("function A takes integer p returns nothing\n    local integer p = 2\nendfunction\n", 0, "", "局部变量可以遮蔽参数");
     Expect("function A takes nothing returns nothing\n    local integer i = 0\n    local integer i = 1\nendfunction\n", 3,
         "JASS_REDECLARED", "局部变量重复");
+    Expect("function A takes nothing returns nothing\n    local real r\n    local integer n\n    local real r\n    set r = 1\nendfunction\n", 0, "",
+        "没有给值的局部变量声明两次，游戏照收");
+    Expect("function A takes nothing returns nothing\n    local real r\n    local integer r\nendfunction\n", 3,
+        "JASS_REDECLARED", "同名局部变量类型不同");
     Expect("function A takes nothing returns nothing\n    call DoNothing()\n    local integer i = 0\nendfunction\n", 3, "JASS_SYNTAX",
         "local 位于语句之后");
 }
@@ -98,6 +102,19 @@ void TestTypes() {
         0, "", "合法的隐式转换");
     Expect("function A takes handle h returns nothing\n    local unit u = h\nendfunction\n", 2, "JASS_TYPE", "父类型不能转子类型");
     Expect("function A takes nothing returns nothing\n    local integer i = null\nendfunction\n", 2, "JASS_TYPE", "null 不能转 integer");
+    // 赋值时不行，作为返回值和参数时游戏的编译器收下，得到 0。
+    Expect("function A takes boolean c returns integer\n    if c then\n        return null\n    endif\n    return 1\nendfunction\n", 0, "",
+        "返回整数的函数，前后另有返回值时可以 return null");
+    Expect("function A takes boolean c returns integer\n    loop\n        exitwhen c\n        return 1\n    endloop\n    return null\nendfunction\n", 0, "",
+        "返回值在循环里也一样");
+    Expect("function A takes nothing returns integer\n    return null\nendfunction\n", 2, "JASS_TYPE", "只有 null 的函数游戏不收");
+    Expect("function A takes nothing returns real\n    return (null)\nendfunction\n", 2, "JASS_TYPE", "加了括号也一样");
+    Expect("function A takes boolean c returns boolean\n    if c then\n        return true\n    else\n        return null\n    endif\nendfunction\n", 5, "JASS_TYPE",
+        "if 的一边有值、另一边是 null，游戏不收");
+    Expect("function A takes boolean c returns unit\n    if c then\n        return null\n    endif\n    return null\nendfunction\n", 0, "", "返回句柄的函数随便写");
+    Expect("function P takes integer n, real r, boolean b, unit u returns nothing\nendfunction\n"
+           "function A takes nothing returns nothing\n    call P(null, null, null, null)\nendfunction\n", 0, "", "null 可以作为任何类型的参数");
+    Expect("function A takes nothing returns nothing\n    local integer i\n    set i = null\nendfunction\n", 3, "JASS_TYPE", "null 不能赋给 integer");
     Expect("function A takes unit u returns boolean\n    return u == Player(0) and u != null and 1 == 1.0\nendfunction\n", 0, "",
         "句柄之间、数字之间、与 null 比较");
     Expect("function A takes nothing returns boolean\n    return \"a\" == 1\nendfunction\n", 2, "JASS_TYPE", "字符串与整数比较");

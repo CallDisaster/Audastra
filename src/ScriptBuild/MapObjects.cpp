@@ -141,10 +141,24 @@ bool HasPlacedItems(const MapContext& context) {
 
 bool HasScriptedDestructables(const MapContext& context) { return !context.scriptedDoodadIndexes.empty(); }
 
-bool HasDoodadDropChoices(const MapData::DoodadPlacement& doodad) {
-    if (doodad.droppedItemTable != -1) return true;
-    // 原版对空 itemSet 不生成掉落函数或死亡事件；需至少一个真实选项。
-    return std::any_of(doodad.itemSets.begin(), doodad.itemSets.end(), [](const auto& set) { return !set.items.empty(); });
+namespace {
+
+// 指定了全局物品表就只看那张表，否则看自己的物品组；表不存在、空表、空组原版都不写掉落函数和死亡事件。
+template <class Placement> std::string DropFunction(const MapContext& context, const Placement& placed, std::string_view kind, std::size_t index) {
+    if (placed.droppedItemTable != -1)
+        return context.random.itemTables.contains(placed.droppedItemTable) ? Numbered6("ItemTable", placed.droppedItemTable, "_DropItems") : std::string{};
+    const bool any = std::any_of(placed.itemSets.begin(), placed.itemSets.end(), [](const auto& set) { return !set.items.empty(); });
+    return any ? Numbered6(kind, static_cast<std::int32_t>(index), "_DropItems") : std::string{};
+}
+
+} // namespace
+
+std::string UnitDropFunction(const MapContext& context, std::size_t index) {
+    return DropFunction(context, context.in.units->units[index], "Unit", index);
+}
+
+std::string DoodadDropFunction(const MapContext& context, std::size_t index) {
+    return DropFunction(context, context.in.doodads->doodads[index], "Doodad", index);
 }
 
 void WriteItemTables(MapContext& context) {
@@ -153,6 +167,7 @@ void WriteItemTables(MapContext& context) {
     if (settings != nullptr && settings->custom && !settings->custom->randomItems.empty()) {
         WriteSectionBanner(out, "Map Item Tables");
         for (const auto& table : settings->custom->randomItems) {
+            if (!context.random.itemTables.contains(table.number)) continue;
             std::vector<ItemChoices> sets;
             for (const auto& set : table.sets) {
                 auto& choices = sets.emplace_back();
@@ -169,7 +184,9 @@ void WriteItemTables(MapContext& context) {
     const auto& units = context.in.units->units;
     for (std::size_t index = 0; index < units.size(); ++index) {
         const auto& unit = units[index];
-        if (unit.itemSets.empty() || unit.droppedItemTable != -1) continue;
+        if (unit.droppedItemTable != -1) continue;
+        const auto function = UnitDropFunction(context, index);
+        if (function.empty()) continue;
         if (!banner) {
             WriteSectionBanner(out, "Unit Item Tables");
             banner = true;
@@ -179,7 +196,7 @@ void WriteItemTables(MapContext& context) {
             auto& choices = sets.emplace_back();
             for (const auto& item : set.items) choices.emplace_back(item.rawcode, item.chance);
         }
-        WriteDropFunction(out, Numbered6("Unit", static_cast<std::int32_t>(index), "_DropItems"), sets);
+        WriteDropFunction(out, function, sets);
     }
     if (banner) out.Line("");
 }
@@ -189,7 +206,9 @@ void WriteDoodadTables(MapContext& context) {
     bool banner = false;
     for (const auto index : context.scriptedDoodadIndexes) {
         const auto& doodad = context.in.doodads->doodads[index];
-        if (!HasDoodadDropChoices(doodad) || doodad.droppedItemTable != -1) continue;
+        if (doodad.droppedItemTable != -1) continue;
+        const auto function = DoodadDropFunction(context, index);
+        if (function.empty()) continue;
         if (!banner) {
             WriteSectionBanner(context.out, "Destructible Item Tables");
             banner = true;
@@ -199,7 +218,7 @@ void WriteDoodadTables(MapContext& context) {
             auto& choices = sets.emplace_back();
             for (const auto& item : set.items) choices.emplace_back(item.rawcode, item.chance);
         }
-        WriteDropFunction(context.out, Numbered6("Doodad", static_cast<std::int32_t>(index), "_DropItems"), sets);
+        WriteDropFunction(context.out, function, sets);
     }
     if (banner) context.out.Line("");
 }
@@ -274,19 +293,24 @@ void WriteDestructables(MapContext& context) {
         float facing = doodad.rotation * (180.0f / std::numbers::pi_v<float>);
         if (facing < 0) facing += 360.0f;
         const bool z = doodad.flags == 4;
-        std::string call = z ? "CreateDestructableZ( " : "CreateDestructable( ";
+        const bool dead = doodad.lifePercent == 0;
+        std::string call = std::string(dead ? "CreateDeadDestructable" : "CreateDestructable") + (z ? "Z( " : "( ");
         call += Rawcode(doodad.rawcode) + ", " + Real1(doodad.position[0]) + ", " + Real1(doodad.position[1]) + ", ";
         if (z) call += Real1(doodad.position[2]) + ", ";
         call += Real3(facing) + ", " + Real3(doodad.scale[0]) + ", " + std::to_string(doodad.variation) + " )";
         const std::string global = context.DoodadVariable(doodad);
         const std::string variable = context.referencedObjects.contains(global) ? global : "d";
         out.Line("set " + variable + " = " + call);
-        if (HasDoodadDropChoices(doodad)) {
+        if (!dead && doodad.lifePercent < 100) {
+            char percent[32];
+            std::snprintf(percent, sizeof(percent), "%.2f", doodad.lifePercent / 100.0);
+            out.Line("set life = GetDestructableLife( " + variable + " )");
+            out.Line("call SetDestructableLife( " + variable + ", " + percent + " * life )");
+        }
+        if (const auto drop = DoodadDropFunction(context, index); !drop.empty()) {
             out.Line("set t = CreateTrigger(  )");
             out.Line("call TriggerRegisterDeathEvent( t, " + variable + " )");
             out.Line("call TriggerAddAction( t, function SaveDyingWidget )");
-            const auto drop = doodad.droppedItemTable != -1 ? Numbered6("ItemTable", doodad.droppedItemTable, "_DropItems")
-                : Numbered6("Doodad", static_cast<std::int32_t>(index), "_DropItems");
             out.Line("call TriggerAddAction( t, function " + drop + " )");
         }
     }
@@ -420,10 +444,7 @@ void WriteUnit(MapContext& context, const MapData::UnitPlacement& unit, std::siz
             out.Line("call WaygateActivate( " + v + ", true )");
         }
     }
-    std::string drop;
-    if (unit.droppedItemTable != -1) drop = Numbered6("ItemTable", unit.droppedItemTable, "_DropItems");
-    else if (!unit.itemSets.empty()) drop = Numbered6("Unit", static_cast<std::int32_t>(index), "_DropItems");
-    if (!drop.empty()) {
+    if (const auto drop = UnitDropFunction(context, index); !drop.empty()) {
         out.Line("set t = CreateTrigger(  )");
         out.Line("call TriggerRegisterUnitEvent( t, " + v + ", EVENT_UNIT_DEATH )");
         out.Line("call TriggerRegisterUnitEvent( t, " + v + ", EVENT_UNIT_CHANGE_OWNER )");

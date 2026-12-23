@@ -408,6 +408,9 @@ void RefusesUnimplementedDataWithoutLosingRecords() {
     fixture.doodads.doodads.push_back(Doodad("LTlt", 1, 9));
     Rejected(BuildMapInitializationPlan(fixture.inputs), "MAP_INIT_DOODAD_FLAGS_UNSUPPORTED");
     fixture.doodads.doodads[0].flags = 0; fixture.doodads.doodads[0].lifePercent = 40;
+    const auto damaged = BuildMapInitializationPlan(fixture.inputs);
+    Require(damaged.Succeeded() && damaged.value->doodads.front().placement.lifePercent == 40, "a reduced life is part of the plan");
+    fixture.doodads.doodads[0].creationId = -1;
     Rejected(BuildMapInitializationPlan(fixture.inputs), "MAP_INIT_DESTRUCTABLE_INIT_UNSUPPORTED");
     fixture.doodads.doodads.clear();
     fixture.cameras.entries.push_back(Camera("Extended"));

@@ -210,6 +210,7 @@ TypeId CodeChecker::CheckCall(const Expr& expr) {
             " 个参数，实际传入 " + std::to_string(arguments.size()) + " 个");
     }
     for (std::size_t i = 0; i < arguments.size() && i < symbol->params.size(); ++i) {
+        if (arguments[i] == kNull) continue; // 游戏的编译器把参数里的 null 当成形参的类型，整数得到 0
         Require(arguments[i], symbol->params[i], expr.line,
             "调用 " + DiagnosticText(expr.text) + " 的参数 " + DiagnosticText(symbol->paramNames[i]) + " ",
             &pool_.At(pool_.Argument(expr, static_cast<std::uint32_t>(i))));
@@ -389,7 +390,38 @@ void CodeChecker::CheckReturn(const Stmt& stmt) {
     const auto type = Check(stmt.value);
     // returnbug：只有函数最后一条语句的 return 检查类型（1.20 的类型转换写法）。
     if (flags_.returnBug && pool_.statements.data() + lastStatement_ != &stmt) return;
+    // 返回数字的函数里写 return null 行不行，要看整个函数，见 CheckFunction 末尾。
+    if (!flags_.returnBug && type == kNull && (returns == kInteger || returns == kReal || returns == kBoolean)) {
+        nullReturns_.push_back(stmt.line);
+        return;
+    }
     Require(type, returns, stmt.line, "返回值");
+}
+
+CodeChecker::Returned CodeChecker::ReturnedBy(const std::vector<std::int32_t>& statements) const {
+    auto whole = Returned::None;
+    for (const auto index : statements) {
+        if (budget_) budget_->Poll();
+        const Stmt& stmt = pool_.StmtAt(index);
+        auto part = Returned::None;
+        if (stmt.kind == StmtKind::Return && stmt.value >= 0) {
+            auto value = stmt.value;
+            while (pool_.At(value).kind == ExprKind::Paren) value = pool_.At(value).left;
+            part = pool_.At(value).kind == ExprKind::Null ? Returned::Null : Returned::Value;
+        } else if (stmt.kind == StmtKind::Loop) {
+            part = ReturnedBy(stmt.body);
+        } else if (stmt.kind == StmtKind::If) {
+            for (const auto& branch : stmt.branches) {
+                const auto own = ReturnedBy(branch.body);
+                if (part == Returned::None) part = own;
+                else if (own != Returned::None && own != part) part = Returned::Mixed;
+            }
+        }
+        if (whole == Returned::Mixed || part == Returned::None) continue;
+        if (whole == Returned::None || part == Returned::Mixed) whole = part;
+        else if (whole != part) whole = Returned::Value; // 先后两处，一处是 null：跟着有类型的那一处
+    }
+    return whole;
 }
 
 bool CodeChecker::Returns(const std::vector<std::int32_t>& statements) const {
@@ -451,9 +483,13 @@ void CodeChecker::CheckFunction(const FunctionDecl& decl, const FunctionSymbol& 
         if (flags_.shadow && context_.globals.contains(local.name)) {
             Report(local.line, "JASS_SHADOW", "局部变量 " + Quote(local.name) + " 与全局变量同名");
         }
-        // 与参数同名允许（遮蔽参数），与之前的局部变量同名报错。
+        // 与参数同名允许（遮蔽参数）。同一个局部变量声明两次，游戏照收，后一次算数：
+        // 类型相同、前一次又没有给值时什么也不会丢，不拦（暴雪自己的地图里就有）；否则报错。
         if (const auto found = locals_.find(local.name); found != locals_.end() && !found->second.param) {
-            Report(local.line, "JASS_REDECLARED", "局部变量 " + Quote(local.name) + " 重复声明");
+            const auto& before = found->second;
+            if (before.type != type || before.array != local.array || (before.initialized && !before.array)) {
+                Report(local.line, "JASS_REDECLARED", "局部变量 " + Quote(local.name) + " 重复声明");
+            }
         }
         auto& info = locals_[local.name];
         info = Local{type, local.array, local.array || local.init >= 0, true, false, false};
@@ -462,6 +498,10 @@ void CodeChecker::CheckFunction(const FunctionDecl& decl, const FunctionSymbol& 
         info.declaring = false;
     }
     CheckStatements(body.statements);
+    // 游戏把各处的返回值合成一个类型：null 跟着前后别的返回值走；全是 null，或者 if 的一边有值、另一边是 null，它就不收。
+    if (!nullReturns_.empty() && ReturnedBy(body.statements) != Returned::Value) {
+        for (const auto line : nullReturns_) Require(kNull, symbol.returns, line, "返回值");
+    }
     if (symbol.returns != kNothing && !Returns(body.statements)) {
         Report(decl.endLine, "JASS_MISSING_RETURN", "函数 " + Quote(decl.name) + " 缺少 return（不是所有路径都返回 " + TypeName(symbol.returns) + "）");
     }

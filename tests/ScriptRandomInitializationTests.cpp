@@ -139,8 +139,11 @@ void RandomPlanKeepsCorrelatedColumnsAndReferences() {
     Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_PLACEMENT_REFERENCE_INVALID"), "dangling column refused");
     badUnits = units; badUnits.units.front().rawcode = "bDNR";
     Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_PLACEMENT_CLASS_MISMATCH"), "marker and column classes must agree");
+    // 指定的物品表不存在：原版不写掉落，这里也不写，并提醒一次。
     badUnits = units; badUnits.units.front().droppedItemTable = 12;
-    Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_DROP_TABLE_MISSING"), "unbound global drop refused");
+    const auto unknownTable = CaptureMapRandomInitialization(inputs);
+    Require(unknownTable.Succeeded() && unknownTable.diagnostics.size() == 1 && unknownTable.diagnostics.front().code == "MAP_RANDOM_DROP_TABLE_MISSING"
+        && unknownTable.diagnostics.front().severity == DiagnosticSeverity::Warning && !unknownTable.value->itemTables.contains(12), "an unknown item table drops nothing");
     badUnits = units; badUnits.units[2].itemSets.emplace_back();
     Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_ITEM_UNIT_FIELDS"), "random item cannot silently discard inline unit drop fields");
     inputs.units = &units; settings.custom->randomUnits.front().rows.front().chance = 0;

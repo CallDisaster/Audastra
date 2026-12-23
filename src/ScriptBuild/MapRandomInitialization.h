@@ -16,7 +16,7 @@ struct RandomPlacedObject {
 // 仅生成期间持有，来源表仍由同一MapScriptInputs的只读拥有者保活。
 struct MapRandomInitialization {
     std::map<std::size_t, RandomPlacedObject> placements;
-    std::set<std::int32_t> unitTables, itemTables;
+    std::set<std::int32_t> unitTables, itemTables; // 物品表只记里面真有物品的，其余的 World Editor 也不写掉落函数
     bool hasRandomInitialization = false;
 };
 [[nodiscard]] std::string RandomGroupSymbol(std::int32_t number);
