@@ -114,6 +114,51 @@ void TestNames(const Library& library) {
         (void)pair.Meet();
         Require(Shown(pair.b->document, id) == "Total", "the restored action uses the present name");
     }
+    enum class Way { Together, Apart, Redone };
+    for (const auto way : {Way::Together, Way::Apart, Way::Redone}) { // 改过名以后，旧名称又给了新建的：写着它的引用指的是新建的那一个
+        Pair pair(library, false);
+        const auto use = FirstArgument(pair.base, 1), runs = pair.base.argumentNodes[Root(pair.base, 1, 3).arguments[0]].id;
+        const auto count = pair.base.variables[0].id, start = pair.base.triggers[3].id;
+        const auto startName = pair.base.triggers[3].name.text;
+        const auto symbol = TriggerDirectoryEditor::TriggerSymbol(pair.base.triggers[3].name);
+        Rename(library, pair.a->document, count, "Total");
+        Require(Editor::RenameTriggerAtomic(pair.a->document, library.catalog, start, "Later").Succeeded(), "rename the trigger");
+        (void)pair.Meet();
+        const auto user = MakeItemKey(ItemKind::Trigger, pair.base.triggers[1].id);
+        const auto userBefore = Doc(*pair.b, user);
+        AddVariable(pair.b->document, "Count", "integer");
+        const auto added = AddTrigger(pair.b->document, startName);
+        Editor::FindTrigger(pair.b->document, added)->customText.text = "call Step(udg_Count, " + symbol + ")\n";
+        if (way == Way::Apart) { // 新建的先到，引用随后；对方一次收下两份
+            pair.b->workspace.RecordLocal();
+            Require(pair.Send(*pair.b), "the new rows go first");
+        }
+        Set(pair.b->document, use, 1, "Count");
+        Set(pair.b->document, runs, 1, symbol);
+        (void)pair.Meet();
+        const auto variable = MakeItemKey(ItemKind::Variable, Variable(pair.b->document, "Count")->id), trigger = MakeItemKey(ItemKind::Trigger, added);
+        if (way == Way::Redone) {
+            const auto variableNow = Doc(*pair.b, variable), triggerNow = Doc(*pair.b, trigger), userNow = Doc(*pair.b, user);
+            const std::vector<SharedWorkspace::Revision> undo{{variable, variableNow, nullptr}, {trigger, triggerNow, nullptr}, {user, userNow, userBefore}},
+                redo{{variable, nullptr, variableNow}, {trigger, nullptr, triggerNow}, {user, userBefore, userNow}};
+            for (const auto* step : {&undo, &redo}) {
+                Require(pair.b->workspace.Revise(*step).changed, "undo and redo");
+                (void)pair.Meet();
+            }
+        }
+        for (const auto* peer : {pair.a.get(), pair.b.get()}) {
+            const auto* fresh = Variable(peer->document, "Count");
+            const auto* old = Variable(peer->document, "Total");
+            Require(fresh && old && old->id == count && fresh->id == ItemStableId(variable), "both variables are there");
+            Require(Shown(peer->document, use) == "Count" && Shown(peer->document, runs) == symbol, "the new uses stay with the new rows: " + Shown(peer->document, use) + ", " + Shown(peer->document, runs));
+            Require(Editor::FindTrigger(const_cast<TriggerDocument&>(peer->document), added)->customText.text == "call Step(udg_Count, " + symbol + ")\n", "so does the code");
+        }
+        Require(Editor::RemoveVariable(pair.a->document, "Count").Succeeded(), "drop the new variable");
+        (void)pair.Meet();
+        Set(pair.b->document, FirstArgument(pair.base, 2), 1, "Count");
+        (void)pair.Meet();
+        Require(Shown(pair.a->document, FirstArgument(pair.base, 2)) == "Count", "a name whose last owner is gone is not handed back to an earlier one");
+    }
     { // 触发器在脚本里的名称相同也算重名，中文名称按原字节换算
         Pair pair(library);
         const auto runs = pair.base.argumentNodes[Root(pair.base, 1, 3).arguments[0]].id;
@@ -245,7 +290,7 @@ void TestHardCases(const Library& library) {
         using namespace ObjectData;
         Pair pair(library);
         const ObjectKey unit{ObjectType::Unit, "u001"};
-        const ModificationKey field{"moveFloor", std::nullopt, std::nullopt, std::nullopt};
+        const ModificationKey field{"umvf", std::nullopt, std::nullopt, std::nullopt};
         const auto set = [&](Peer& peer, float value) {
             peer.objects.Touch(ObjectType::Unit);
             const auto status = peer.units->SetModification(unit, field, Value(value));
@@ -265,6 +310,64 @@ void TestHardCases(const Library& library) {
         for (auto& row : item.fields) if (row.key == field) row.value = Value(std::bit_cast<float>(0x7fc00001u));
         pair.Outside(key, MakeItemValue(EncodeItem(item)));
         for (auto* peer : {pair.a.get(), pair.b.get()}) Require(peer->workspace.Integrate().rejected == std::vector{key} && !peer->workspace.HasUnsent(), "a value no file can hold stays out");
+    }
+    { // 存不进地图文件的物体内容不进房间
+        using namespace ObjectData;
+        Pair pair(library);
+        const auto key = MakeObjectItemKey({ObjectType::Unit, "u002"});
+        const auto good = *DecodeObjectItem(*Doc(*pair.a, key));
+        const auto readable = [&](const ItemKey& where, const ObjectItem& item) { return ReadableItem(where, MakeItemValue(EncodeItem(item))); };
+        Require(readable(key, good) && good.fields.size() == 3, "the original is fine");
+        const auto damaged = [&](const char* what, auto&& change) { auto item = good; change(item); Require(!readable(key, item), what); };
+        damaged("not a number", [](ObjectItem& item) { item.fields[0].value = Value(std::numeric_limits<float>::quiet_NaN()); });
+        damaged("a field id no map file can hold", [](ObjectItem& item) { item.fields[2].key.fieldId = "zzzzz"; });
+        damaged("the same field twice", [](ObjectItem& item) { item.fields[1] = item.fields[0]; });
+        damaged("fields out of order", [](ObjectItem& item) { std::swap(item.fields[0], item.fields[2]); });
+        damaged("a level that does not fit", [](ObjectItem& item) { item.fields[2].key.level = 0xffffffffu; });
+        damaged("a base that is no object code", [](ObjectItem& item) { item.parent = "toolong"; });
+        Require(!readable(MakeObjectItemKey({ObjectType::Unit, "u]2\n"}), good), "a code that would break the document");
+    }
+    { // 撤销写不回去：一处也不动，并说出是哪一条
+        Pair pair(library);
+        const auto key = MakeObjectItemKey({ObjectData::ObjectType::Unit, "u001"});
+        const auto now = Doc(*pair.a, key);
+        auto item = *DecodeObjectItem(*now);
+        item.fields.front().opaque = true;
+        const SharedWorkspace::Revision undo{key, now, MakeItemValue(EncodeItem(item))};
+        const auto result = pair.a->workspace.Revise({&undo, 1});
+        Require(result.refused == std::vector{key} && !result.changed && result.blocked.empty(), "the refused place is named");
+        Require(SameValue(Doc(*pair.a, key), now) && !pair.a->workspace.HasUnsent(), "nothing was written or sent");
+        (void)pair.Meet();
+    }
+    { // 房间重开以后版本号从头算：上次写不进来的那一条，号码碰巧相同也要再试
+        Pair pair(library);
+        const auto key = MakeObjectItemKey({ObjectData::ObjectType::Unit, "u001"});
+        auto item = *DecodeObjectItem(*Doc(*pair.a, key));
+        const auto good = [&] { auto better = item; better.fields.front().value = ObjectData::Value(std::int32_t{777}); return MakeItemValue(EncodeItem(better)); }();
+        item.fields.front().opaque = true;
+        pair.Outside(key, MakeItemValue(EncodeItem(item)));
+        auto& workspace = pair.a->workspace;
+        Require(workspace.Integrate().rejected == std::vector{key}, "it does not fit at first");
+        workspace.State().CatchUp(key, good, workspace.State().Items().at(key).version);
+        Require(!workspace.HasIncoming(), "the same number looks like the same content");
+        workspace.RetryRefused();
+        Require(workspace.HasIncoming() && workspace.Integrate().changed && SameValue(Doc(*pair.a, key), good) && workspace.HeldItems().empty(), "after a reopening it is tried again");
+    }
+    { // 开房时就读不懂的物体：不挡着开房，也不报成“只留在本机”；在房间里改过它才算
+        using namespace ObjectData;
+        const ObjectKey odd{ObjectType::Unit, "u002"};
+        const auto key = MakeObjectItemKey(odd);
+        auto units = ParseUnits("[u001]\n_parent = \"hpea\"\nunam = \"Worker One\"\n\n[u002]\n_parent = \"hfoo\"\nlongname = \"x\"\nunam = \"Guard Two\"\n");
+        ObjectSource source([&](ObjectType type) { return type == ObjectType::Unit ? units.get() : nullptr; });
+        const auto items = source.Reset();
+        Require(items.Succeeded() && items.value->size() == 1 && !items.value->contains(key) && source.Skipped().empty(), "the room opens without it");
+        Require(units->SetModification(odd, {"unam", std::nullopt, std::nullopt, std::nullopt}, Value(std::string("Guard Three"))).Succeeded(), "edit it");
+        source.Touch(ObjectType::Unit);
+        Require(source.Collect().empty() && source.Skipped() == std::vector{key}, "a change to it stays here, and that is said");
+        Require(units->RemoveModification(odd, {"longname", std::nullopt, std::nullopt, std::nullopt}).Succeeded(), "drop the odd field");
+        source.Touch(ObjectType::Unit);
+        const auto edits = source.Collect();
+        Require(edits.size() == 1 && edits.front().key == key && edits.front().after && source.Skipped().empty(), "once it can be read it is shared");
     }
     { // 一个物体写不进去：保持原样，同一批的别的物体照常
         using namespace ObjectData;
@@ -325,13 +428,33 @@ void TestHardCases(const Library& library) {
         changed.ecas[0].arguments[0].type = 9;
         Require(!ReadableItem(first, MakeItemValue(EncodeItem(changed))), "an unknown argument type");
         changed = item;
+        changed.category = 0;
+        Require(!ReadableItem(first, MakeItemValue(EncodeItem(changed))), "a trigger outside every folder");
+        changed = item;
         changed.name.bytes = "\xff\xff\xff";
         Require(!ReadableItem(first, MakeItemValue(EncodeItem(changed))), "text that is no text");
+        // 编号表里同一个编号给了两处，或者根本不像编号
+        const auto table = source.IdentityTable(document);
+        const auto accepted = [&](auto&& change) { auto damaged = table; change(damaged); return TriggerIdentityTable::Decode(damaged.Encode()).has_value(); };
+        Require(accepted([](auto&) {}), "the original table is fine");
+        Require(!accepted([](auto& rows) { rows.ecas[1] = rows.ecas[0]; }) && !accepted([](auto& rows) { rows.arguments[0] = rows.triggers[0].id; })
+            && !accepted([](auto& rows) { rows.variables[0].id = rows.categories[0].id; }) && !accepted([](auto& rows) { rows.ecas[0] = 0; }), "every id belongs to one row");
+    }
+    { // 特别大的行号会让之后谁都新建不了
+        Pair pair(library);
+        for (const auto& [key, entry] : pair.ledger.Items()) {
+            auto row = ItemMapRow(key);
+            if (!row || !entry.value || key.kind != ItemKind::Unit) continue;
+            row->number = 0x7fffffff;
+            Require(ReadableItem(key, entry.value) && !ReadableItem(MakeMapItemKey(ItemKind::Unit, *row), entry.value), "row numbers have a limit");
+            row->number = -1;
+            Require(!ReadableItem(MakeMapItemKey(ItemKind::Unit, *row), entry.value), "and are not negative");
+        }
     }
 }
 
 // 几千个物体的地图：别人一次新建几百个、改几百处时，本机界面线程要停多久。
-void TestManyObjects(const Library& library) {
+void TestManyObjects(const Library&) {
     using namespace ObjectData;
     constexpr int kObjects = 3000, kFields = 30;
     const auto code = [](char first, int number) {
@@ -342,7 +465,7 @@ void TestManyObjects(const Library& library) {
     std::string text;
     for (int i = 0; i < kObjects; ++i) {
         text += "[" + code('u', i) + "]\n_parent = \"hfoo\"\n";
-        for (int k = 0; k < kFields; ++k) text += "f" + std::to_string(k) + " = " + std::to_string(i + k) + "\n";
+        for (int k = 0; k < kFields; ++k) text += code('f', k) + " = " + std::to_string(i + k) + "\n";
         text += "\n";
     }
     auto document = ParseUnits(text);
@@ -360,8 +483,8 @@ void TestManyObjects(const Library& library) {
         for (int i = from; i < from + count; ++i) {
             ObjectItem item;
             item.parent = "hfoo";
-            for (int k = 0; k < kFields; ++k) item.fields.push_back({{"f" + std::to_string(k), std::nullopt, std::nullopt, std::nullopt}, Value(std::int32_t{i + k}), false});
-            if (!fresh) { item.fields[3].value = Value(std::int32_t{-1}); item.fields.push_back({{"g1", std::nullopt, std::nullopt, std::nullopt}, Value(std::string("added")), false}); }
+            for (int k = 0; k < kFields; ++k) item.fields.push_back({{code('f', k), std::nullopt, std::nullopt, std::nullopt}, Value(std::int32_t{i + k}), false});
+            if (!fresh) { item.fields[3].value = Value(std::int32_t{-1}); item.fields.push_back({{"g001", std::nullopt, std::nullopt, std::nullopt}, Value(std::string("added")), false}); }
             std::ranges::sort(item.fields, {}, [](const auto& row) { return row.key.fieldId; });
             items.emplace_back(MakeObjectItemKey({ObjectType::Unit, code(first, i)}), MakeItemValue(EncodeItem(item)));
         }

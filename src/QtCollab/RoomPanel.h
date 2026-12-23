@@ -88,8 +88,8 @@ private:
     void RefreshChannels();
     void RefreshAttached();
     void AttachPicture(const QImage& image);
-    [[nodiscard]] bool TakePicture(const QMimeData& data); // 粘贴或拖进来的图片；不是图片时返回 false
-    void ShowPicture(const QImage& image, const QString& title);
+    [[nodiscard]] bool TakePicture(const QMimeData& given); // 粘贴或拖进来的图片；不是图片时返回 false
+    void ShowPicture(const QByteArray& bytes, const QString& title);
     void Send();
     void SetUnread(int count);
     void ScrollToEnd();
@@ -125,6 +125,7 @@ private:
     QHash<QString, int> channelUnread_;
     int unread_ = 0;
     bool atEnd_ = true, membersQueued_ = false, editsQueued_ = false;
+    bool viewOnly_ = false; // 现在的任务和改动是按这个画的
     std::optional<Collab::RoomClient::PresenceKey> following_;
 };
 

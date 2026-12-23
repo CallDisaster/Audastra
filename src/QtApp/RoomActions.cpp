@@ -52,19 +52,24 @@ void MainWindow::SetupRoom() {
 }
 
 QString MainWindow::RefuseReceivedPrograms(bool interactive) {
-    const auto files = room_ ? room_->Programs().Waiting() : std::vector<War3Map::QtCollab::RoomPrograms::File>{};
-    if (files.empty()) return {};
+    if (!room_) return {};
+    auto& programs = room_->Programs();
+    const auto files = programs.Waiting();
+    if (files.empty() && !programs.CodeWaiting()) return {};
     QStringList names;
     for (const auto& file : files) names << QStringLiteral("%1　%2").arg(file.path, locale().formattedDataSize(file.size));
     if (interactive) {
-        QMessageBox box(QMessageBox::Warning, tr("地图测试"), tr("地图里有联机时别人放进来的程序文件。测试时它们会在这台电脑上运行。"), QMessageBox::NoButton, this);
+        QMessageBox box(QMessageBox::Warning, tr("地图测试"), files.empty() ? tr("地图里有联机时别人写的触发器或脚本。测试时它们会在这台电脑上运行。")
+            : tr("地图里有联机时别人放进来的程序文件。测试时它们会在这台电脑上运行。"), QMessageBox::NoButton, this);
+        box.setTextFormat(Qt::PlainText); // 文件名是别人起的
         box.setInformativeText(names.join(QLatin1Char('\n')));
         auto* go = box.addButton(tr("继续测试"), QMessageBox::AcceptRole);
         box.setDefaultButton(box.addButton(QMessageBox::Cancel));
         box.exec();
-        if (box.clickedButton() == go) { room_->Programs().Allow(files); return {}; }
+        if (box.clickedButton() == go) { programs.Allow(files); programs.AllowCode(); return {}; }
         return tr("已取消测试。");
     }
+    if (files.empty()) return tr("地图里有联机时别人写的触发器或脚本，作者还没有同意运行。请作者自己点一次“测试地图”并确认。");
     return tr("地图里有联机时别人放进来的程序文件（%1），作者还没有同意运行。请作者自己点一次“测试地图”并确认。").arg(names.join(QStringLiteral("、")));
 }
 

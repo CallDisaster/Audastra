@@ -116,6 +116,12 @@ void RoomClient::Remember(const SharedChange& change, std::uint64_t sequence) {
 }
 
 bool RoomClient::OnChange(const SharedChange& change) {
+    // 房主收下以前已经查过；这里再查一遍，房主那边出了问题也不会写坏本机的地图。
+    if (!std::ranges::all_of(change.writes, [](const auto& write) { return ReadableItem(write.key, write.value); })) return false;
+    return Take(change);
+}
+
+bool RoomClient::Take(const SharedChange& change) {
     if (stage_ == Stage::Comparing) { queued_.push_back(change); return true; }
     if (stage_ != Stage::Live) return false;
     auto& state = workspace_->State();
@@ -130,6 +136,8 @@ bool RoomClient::OnChange(const SharedChange& change) {
 
 bool RoomClient::OnSnapshot(SnapshotMessage message) {
     if (stage_ != Stage::Comparing) return false;
+    // 有内容的那些取来以后再查，见 OnItems。
+    if (!std::ranges::all_of(message.items, [](const auto& item) { return item.present || ReadableItem(item.key, nullptr); })) return false;
     if (!snapshot_) snapshot_ = std::move(message);
     else {
         if (message.sequence != snapshot_->sequence || snapshot_->last) return false;
@@ -182,7 +190,7 @@ void RoomClient::Compare() {
 bool RoomClient::OnItems(ItemsMessage message) {
     if (stage_ != Stage::Comparing || !snapshot_ || !snapshot_->last) return false;
     for (auto& item : message.items) {
-        if (!wanted_.erase(item.key) || (item.value && !ReadableItem(item.key, item.value))) return false;
+        if (!wanted_.erase(item.key) || !ReadableItem(item.key, item.value)) return false;
         room_[std::move(item.key)] = {std::move(item.value), item.version};
     }
     return !wanted_.empty() || FinishCompare();
@@ -191,6 +199,7 @@ bool RoomClient::OnItems(ItemsMessage message) {
 bool RoomClient::FinishCompare() {
     const auto sequence = snapshot_->sequence;
     if (entered_) {
+        if (opening_ != welcome_.opening) workspace_->RetryRefused();
         auto& state = workspace_->State();
         for (auto& [key, item] : room_) state.CatchUp(key, std::move(item.value), item.version);
         state.Rejoin(welcome_.member, sequence);
@@ -203,14 +212,14 @@ bool RoomClient::FinishCompare() {
     snapshot_.reset(); local_.clear(); room_.clear();
     news_.items = true;
     SetStage(Stage::Live);
-    for (const auto& change : std::exchange(queued_, {})) if (change.sequence > sequence && !OnChange(change)) return false;
+    for (const auto& change : std::exchange(queued_, {})) if (change.sequence > sequence && !Take(change)) return false;
     for (const auto& [agent, presence] : ownPresence_) Send(SetPresenceMessage{agent, presence});
     return true;
 }
 
 bool RoomClient::Received(std::string_view bytes) {
     const auto type = MessageType(bytes);
-    if (!type) return false;
+    if (!type || bytes.size() > LargestMessage(*type)) return false;
     if (stage_ == Stage::Ended) return true;
     switch (*type) {
     case RoomMessage::Waiting:
@@ -227,7 +236,7 @@ bool RoomClient::Received(std::string_view bytes) {
     }
     case RoomMessage::Welcome: {
         auto message = UnpackMessage<WelcomeMessage>(bytes);
-        if (!message || !message->member || (message->resumed && !entered_)) return false;
+        if (!message || !message->member || message->member > UINT16_MAX || !message->seat || message->seat > kMaximumRoomMembers || (message->resumed && !entered_)) return false;
         if (welcome_.member && welcome_.opening != message->opening) { // 房间重开过，聊天从头给
             chat_.clear();
             edits_.clear();

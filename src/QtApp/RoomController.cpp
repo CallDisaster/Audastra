@@ -147,6 +147,7 @@ RoomController::RoomController(Parts parts, QDockWidget& dock)
 }
 RoomController::~RoomController() {
     parts_.events.RemovePlugin("core.room");
+    parts_.world.SetVisitors({}); // 里面的回调要用本对象
     delete panel_.data(); // 面板引用着会话，不能比它活得久
 }
 
@@ -211,7 +212,7 @@ void RoomController::Connect() {
     connect(&session_, &QtCollab::RoomSession::PhaseChanged, this, [this] {
         HoldInput(session_.Joining());
         emit ButtonChanged();
-        if (session_.Live()) { SendPresence(); looking_.start(); }
+        if (session_.Live()) { programs_.UseRoom(QString::fromStdString(session_.Folder().RoomKey())); SendPresence(); looking_.start(); }
         ScheduleMarks();
     });
     connect(&session_, &QtCollab::RoomSession::MembersChanged, this, [this] {
@@ -228,6 +229,7 @@ void RoomController::Connect() {
     connect(&session_, &QtCollab::RoomSession::RequestsChanged, this, &RoomController::NotifyRequest);
     connect(&session_, &QtCollab::RoomSession::Integrated, this, [this](const QtCollab::RoomDocument::Integrated& result) {
         programs_.FilesReceived(result.assets);
+        if (result.code) programs_.CodeReceived();
         NoteConflicts(result);
         NoteRenamed(result.renamed);
         ScheduleMarks();
@@ -237,6 +239,9 @@ void RoomController::Connect() {
         Notify("undo", static_cast<int>(NotificationLevel::Info), tr("有 %1 处后来被别人改过，没有动").arg(places));
     });
     connect(&session_, &QtCollab::RoomSession::UndoRenamed, this, &RoomController::NoteRenamed);
+    connect(&session_, &QtCollab::RoomSession::UndoRefused, this, [this](const std::vector<ItemKey>& items) {
+        Notify("undo-refused", static_cast<int>(NotificationLevel::Warning), tr("有 %1 处写不进地图，没有动").arg(items.size()), ItemName(items.front()));
+    });
     connect(&session_, &QtCollab::RoomSession::HeldChanged, this, &RoomController::NoteHeld);
     connect(&session_, &QtCollab::RoomSession::MapUnreadable, this, [this] {
         Notify("map-copy", static_cast<int>(NotificationLevel::Warning), tr("别人现在下载不了这张地图"), tr("保存一次地图就好"));
@@ -255,7 +260,10 @@ void RoomController::SubscribeEvents() {
             qWarning("room: %s", status.diagnostics.empty() ? "event subscription failed" : status.diagnostics.front().message.c_str());
     };
     on(Plugins::EventId::kMapOpened, [this](const Plugins::Event&) {
-        if (session_.Active() && session_.CurrentRole() == QtCollab::RoomSession::Role::Guest) programs_.MapReceived();
+        const auto& source = parts_.project.sourceArchivePath_;
+        const auto folder = source.empty() ? QtCollab::RoomFolder{} : QtCollab::RoomFolder::Known(QString::fromStdWString(source.wstring()));
+        programs_.UseRoom(folder.Valid() ? QString::fromStdString(folder.RoomKey()) : QString());
+        if (session_.Active() && session_.CurrentRole() == QtCollab::RoomSession::Role::Guest) { programs_.MapReceived(); programs_.CodeReceived(); }
         MapChanged();
         session_.MapOpened();
     });
@@ -523,11 +531,15 @@ void RoomController::RegisterCommands() {
     };
     add("room.show", tr("打开联机"), [] { return true; }, [this] { ShowPanel(); });
     add("room.tasks", tr("打开任务清单"), [this] { return session_.Live(); }, [this] { ShowTasks(); });
-    add("room.accept", tr("同意加入"), [this] { return !session_.Requests().empty(); }, [this] { session_.Decide(session_.Requests().front().connection, true); });
-    add("room.decline", tr("拒绝加入"), [this] { return !session_.Requests().empty(); }, [this] { session_.Decide(session_.Requests().front().connection, false); });
+    // 通知上写着谁，按钮就只对谁有效：那个人已经走了、换成别人排在前面时，不能算同意了别人。
+    const auto waiting = [this] { return asked_ && std::ranges::find(session_.Requests(), *asked_, &QtCollab::RoomSession::Request::connection) != session_.Requests().end(); };
+    add("room.accept", tr("同意加入"), waiting, [this] { session_.Decide(*asked_, true); });
+    add("room.decline", tr("拒绝加入"), waiting, [this] { session_.Decide(*asked_, false); });
     add("room.take-mine", tr("冲突处改成我的"), [this] { return session_.Live() && !conflicts_.empty(); }, [this] {
-        for (const auto& notice : std::exchange(conflicts_, {}))
-            if (notice.mineWins) session_.TakeMine(notice, tr("改成我的"));
+        std::vector<Collab::SharedWorkspace::Notice> mine;
+        for (const auto& notice : conflicts_) if (notice.mineWins) mine.push_back(notice);
+        if (session_.TakeMine(mine, tr("改成我的"))) conflicts_.clear();
+        else Notify("mine", static_cast<int>(NotificationLevel::Info), tr("现在改不了，稍后再试"));
     });
     add("room.show-conflict", tr("查看冲突处"), [this] { return !conflicts_.empty(); }, [this] {
         const auto& notice = conflicts_.back();
@@ -591,7 +603,8 @@ void RoomController::Notify(const char* key, int level, const QString& title, co
 
 void RoomController::NotifyRequest() {
     const auto& requests = session_.Requests();
-    if (requests.empty() || (dock_ && dock_->isVisible())) { parts_.withdraw("request"); return; }
+    if (requests.empty() || (dock_ && dock_->isVisible())) { asked_.reset(); parts_.withdraw("request"); return; }
+    asked_ = requests.front().connection;
     Notify("request", static_cast<int>(NotificationLevel::Decision), tr("%1 想加入房间").arg(requests.front().name),
         requests.size() > 1 ? tr("还有 %1 人在等").arg(requests.size() - 1) : QString{}, {{"room.accept", tr("同意")}, {"room.decline", tr("拒绝")}});
 }

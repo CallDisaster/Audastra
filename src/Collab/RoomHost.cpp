@@ -1,6 +1,7 @@
 #include "War3MapCore/Collab/RoomHost.h"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <set>
 #include <utility>
@@ -12,6 +13,8 @@ constexpr std::size_t kChatHistory = 2000;    // 给新来的人补发的聊天�
 constexpr std::size_t kItemsBytes = 1024 * 1024;
 constexpr std::size_t kKeptIdentities = 8;
 constexpr std::size_t kLongestLabel = 4096;
+constexpr std::ptrdiff_t kMaximumWaiting = 8;       // 同时等房主答复的人
+constexpr std::uint32_t kLargestMember = 65535; // 触发器内容的编号里给成员留了 16 位
 
 std::string NewToken() {
     std::string token(24, '\0');
@@ -30,7 +33,8 @@ struct RoomHost::FileFeed {
 RoomHost::RoomHost(std::string roomKey, std::string version) : roomKey_(std::move(roomKey)), version_(std::move(version)) {}
 RoomHost::~RoomHost() = default;
 
-void RoomHost::Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat, std::vector<RoomTask> tasks) {
+void RoomHost::Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat, std::vector<RoomTask> tasks, std::uint32_t firstMember) {
+    nextMember_ = firstMember;
     ledger_.Reset(std::move(items));
     identities_.clear();
     FillRandom(&opening_, sizeof(opening_));
@@ -121,6 +125,7 @@ void RoomHost::Disconnected(Connection connection, std::int64_t nowMs) {
     if (!member) return;
     member->connection = 0;
     member->info.online = false;
+    member->leftMs = nowMs;
     member->presence.clear();
     SendMembers();
     Say({0, 0, false, member->info.profile.name, std::string(kRoomChannels[0]), "left", {}, nowMs});
@@ -144,25 +149,37 @@ void RoomHost::SetViewOnly(std::uint32_t id, bool viewOnly) {
     SendMembers();
 }
 
+std::uint32_t RoomHost::FreeSeat() {
+    std::array<Member*, kMaximumMembers + 1> holders{};
+    for (auto& [id, member] : members_) if (member.seat) holders[member.seat] = &member;
+    std::uint32_t oldest = 0;
+    for (std::uint32_t seat = 1; seat < holders.size(); ++seat) {
+        if (!holders[seat]) return seat;
+        if (!holders[seat]->info.online && (!oldest || holders[seat]->leftMs < holders[oldest]->leftMs)) oldest = seat;
+    }
+    if (oldest) holders[oldest]->seat = 0;
+    return oldest;
+}
+
 void RoomHost::Admit(Connection connection, std::int64_t nowMs, bool viewOnly) {
     auto& link = links_.at(connection);
     const auto hello = *link.hello;
     const auto known = std::ranges::find_if(members_, [&](const auto& item) { return !hello.token.empty() && item.second.token == hello.token; });
-    if (known == members_.end()) {
-        if (std::ranges::count_if(members_, [](const auto& item) { return item.second.info.online; }) >= static_cast<std::ptrdiff_t>(kMaximumMembers))
-            return Refuse(connection, RefuseReason::Full);
-    }
+    auto seat = known == members_.end() ? 0 : known->second.seat;
+    if (known == members_.end() && nextMember_ > kLargestMember) return Refuse(connection, RefuseReason::Full);
+    if (!seat && !(seat = FreeSeat())) return Refuse(connection, RefuseReason::Full);
     const auto id = known == members_.end() ? nextMember_++ : known->first;
     auto& member = members_[id];
     if (known == members_.end()) {
         member.info.id = id;
-        member.info.color = id - 1;
         member.info.host = link.own;
         member.info.viewOnly = viewOnly;
         member.token = NewToken();
     } else if (member.connection) {
         Drop(member.connection); // 旧连接还没察觉已经断了
     }
+    member.seat = seat;
+    member.info.color = seat - 1;
     member.info.profile = hello.profile;
     member.info.online = true;
     member.connection = connection;
@@ -179,7 +196,17 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, bool viewOnly) {
     SendMembers();
     const auto seen = known == members_.end() ? 0 : static_cast<std::size_t>((std::min<std::uint64_t>)(hello.chat, chat_.size()));
     const auto from = (std::max)(seen, chat_.size() - (std::min)(chat_.size(), kChatHistory));
-    if (from < chat_.size()) Send(connection, ChatMessage{std::vector(chat_.begin() + static_cast<std::ptrdiff_t>(from), chat_.end())});
+    ChatMessage part;
+    std::size_t bytes = 0;
+    for (auto at = from; at < chat_.size(); ++at) {
+        const auto& entry = chat_[at];
+        auto size = entry.text.size() + entry.picture.size();
+        for (const auto& card : entry.cards) size += card.title.size() + card.detail.size();
+        if (bytes && bytes + size > kItemsBytes) { Send(connection, std::exchange(part, {})); bytes = 0; }
+        part.entries.push_back(entry);
+        bytes += size;
+    }
+    if (!part.entries.empty()) Send(connection, part);
     Send(connection, TasksMessage{tasks_});
     for (const auto& [other, info] : members_)
         for (const auto& [agent, presence] : info.presence) Send(connection, PresenceMessage{other, agent, presence});
@@ -187,7 +214,7 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, bool viewOnly) {
 }
 
 void RoomHost::Welcome(Connection connection, const Member& member, bool resumed) {
-    Send(connection, WelcomeMessage{member.info.id, member.token, roomKey_, base_.map, resumed, ledger_.Sequence(), opening_});
+    Send(connection, WelcomeMessage{member.info.id, member.token, roomKey_, base_.map, resumed, ledger_.Sequence(), opening_, member.seat});
 }
 
 void RoomHost::SendMembers() { Broadcast(MembersMessage{Members()}); }
@@ -316,7 +343,7 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
     const auto found = links_.find(connection);
     const auto type = MessageType(bytes);
     if (found == links_.end()) return true; // 已经在断开的连接
-    if (!type) return false;
+    if (!type || bytes.size() > LargestMessage(*type)) return false;
     auto& link = found->second;
 
     if (*type == RoomMessage::Hello) {
@@ -333,6 +360,7 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         const bool known = !link.hello->token.empty()
             && std::ranges::any_of(members_, [&](const auto& item) { return item.second.token == link.hello->token; });
         if (link.own || known) { Admit(connection, nowMs); return true; }
+        if (std::ranges::count_if(links_, [](const auto& item) { return !item.second.member && item.second.hello; }) > kMaximumWaiting) { Refuse(connection, RefuseReason::Full); return true; }
         requests_.push_back({connection, link.hello->profile, link.hello->version});
         Send(connection, WaitingMessage{});
         return true;
@@ -365,7 +393,9 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
     case RoomMessage::EditTask: {
         auto message = UnpackMessage<EditTaskMessage>(bytes);
         if (!message || !message->Reasonable()) return false;
-        if (EditTask(std::move(*message), member->info, nowMs)) Broadcast(TasksMessage{tasks_});
+        // 只能看的人可以提一件事，不能领、改或删别人的。
+        const bool allowed = !member->info.viewOnly || message->action == EditTaskMessage::Action::Add;
+        if (allowed && EditTask(std::move(*message), member->info, nowMs)) Broadcast(TasksMessage{tasks_});
         else Send(connection, TasksMessage{tasks_}); // 没轮到他：给他看现在是谁在做
         return true;
     }

@@ -35,6 +35,10 @@ public:
     [[nodiscard]] bool IsStructurallySafe() const noexcept;
     [[nodiscard]] std::string DocumentFingerprint() const;
 
+    // 编辑时检查的规则。别处来的内容（例如联机收到的）先用它们核对，写得进才收下。
+    [[nodiscard]] static Status CheckObject(const std::string& rawcode, const std::optional<std::string>& parentRawcode);
+    [[nodiscard]] static Status CheckModification(ObjectType type, const ModificationKey& modification, const Value& value);
+
     [[nodiscard]] Status SetModification(
         const ObjectKey& object,
         const ModificationKey& modification,

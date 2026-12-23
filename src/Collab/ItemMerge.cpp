@@ -29,10 +29,20 @@ MergedItem MergeSide(const ItemKey& key, const ItemValue& base, const ItemValue&
         return {theirs, {{key, 0, "content", {}, {}}}, {}};
     }
 }
+// 只有触发器、代码和导入文件会很大。别的一行最多这么大：几个字节就能写出很多空项，太长的不去展开。
+constexpr std::size_t LargestItem(ItemKind kind) noexcept {
+    switch (kind) {
+    case ItemKind::Category: case ItemKind::Variable: case ItemKind::Unit: case ItemKind::Doodad: case ItemKind::Region: case ItemKind::Camera:
+    case ItemKind::Sound: return 1024u * 1024;
+    case ItemKind::Text: case ItemKind::MapOptions: return 2u * 1024 * 1024;
+    case ItemKind::Object: return 8u * 1024 * 1024;
+    default: return kMaximumItemBytes;
+    }
+}
 } // namespace
 
 bool ReadableItem(const ItemKey& key, const ItemValue& value) {
-    if (value && value->size() > kMaximumItemBytes) return false;
+    if (value && value->size() > LargestItem(key.kind)) return false;
     const auto sound = [&](auto decode) {
         if (!value) return key.kind != ItemKind::TriggerGlobals;
         const auto item = decode(*value);
@@ -42,7 +52,11 @@ bool ReadableItem(const ItemKey& key, const ItemValue& value) {
     if (key.kind == ItemKind::Asset) return ReadableAssetItem(key, value);
     if (IsTerrainItem(key.kind)) return ReadableTerrainItem(key, value);
     const auto id = ItemStableId(key);
-    if (key.kind == ItemKind::Object) return ItemObjectKey(key) && (!value || DecodeObjectItem(*value));
+    if (key.kind == ItemKind::Object) {
+        const auto object = ItemObjectKey(key);
+        const auto item = object && value ? DecodeObjectItem(*value) : std::nullopt;
+        return object && (!value || (item && Sound(*object, *item)));
+    }
     if (key.kind == ItemKind::TriggerGlobals ? key != MakeItemKey(key.kind, 0) : key.id.size() != 8 || !Trigger::PlausibleId(id)) return false;
     switch (key.kind) {
     case ItemKind::TriggerGlobals: return sound(&DecodeTriggerGlobalsItem);

@@ -23,6 +23,8 @@ struct ObjectItem {
 [[nodiscard]] std::optional<ObjectData::ObjectKey> ItemObjectKey(const ItemKey& key);
 [[nodiscard]] std::string EncodeItem(const ObjectItem& item);
 [[nodiscard]] std::optional<ObjectItem> DecodeObjectItem(std::string_view bytes);
+// 写得进物编文档、保存时也写得进地图。
+[[nodiscard]] bool Sound(const ObjectData::ObjectKey& key, const ObjectItem& item);
 // 供 MergeItems 调用：三份都存在而且互不相同。
 [[nodiscard]] MergedItem MergeObjectSide(const ItemKey& key, const std::string& base, const std::string& theirs, const std::string& mine);
 
@@ -45,10 +47,16 @@ public:
     [[nodiscard]] std::array<bool, kTypes> TakeWritten() noexcept { return std::exchange(written_, {}); }
 
 private:
-    struct Known { std::uint64_t hash = 0; ItemValue value; bool unwritable = false; };
+    struct Known {
+        std::uint64_t hash = 0;
+        ItemValue value;
+        bool unwritable = false; // 写不成条目
+        bool same = false;       // 打开地图时就是这样，两边的文件里都一样
+    };
     Document document_;
     std::array<std::unordered_map<std::string, Known>, kTypes> known_;
     std::array<bool, kTypes> touched_{}, written_{};
+    bool opening_ = false;
 };
 
 } // namespace War3Map::Collab

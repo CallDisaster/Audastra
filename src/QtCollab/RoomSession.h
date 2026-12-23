@@ -4,10 +4,12 @@
 #include "RoomFolder.h"
 #include "RoomTransport.h"
 
+#include <QElapsedTimer>
 #include <QThread>
 #include <QTimer>
 
 #include <set>
+#include <span>
 #include <utility>
 
 namespace War3Map::QtCollab {
@@ -77,12 +79,14 @@ public:
     [[nodiscard]] std::uint64_t Sequence() const { return document_ ? document_->Workspace().State().Sequence() : 0; } // 房间里第几次修改
     // 本机的修改都被房间收下，收到的修改也都写进了文档。
     [[nodiscard]] bool Settled() const { return document_ && !HasUnsent() && !document_->Workspace().HasIncoming(); }
+    // 别人的修改已经到了，本机开着对话框或有内容写了一半，等了一会儿还没写进来。
+    [[nodiscard]] bool Waiting() const noexcept { return waiting_; }
 
     void Say(Collab::SayMessage message);
     void EditTask(Collab::EditTaskMessage message); // 能不能领到由房主说了算，结果看 TasksChanged
     void SetPresence(bool agent, Collab::MemberPresence presence);
-    void TakeMine(const Collab::SharedWorkspace::Notice& notice, const QString& label);
-    // 退回一次修改。现在动不了文档时（正在保存、开着对话框）返回 false。
+    // 冲突处换成本机的内容、退回一次修改。现在动不了文档时（正在保存、开着对话框、只能看）返回 false。
+    [[nodiscard]] bool TakeMine(std::span<const Collab::SharedWorkspace::Notice> notices, const QString& label);
     [[nodiscard]] bool RevertEdit(std::uint64_t sequence, const QString& label);
 
 signals:
@@ -101,6 +105,7 @@ signals:
     void Integrated(const War3Map::QtCollab::RoomDocument::Integrated& result);
     void UndoBlocked(int places);
     void UndoRenamed(const std::vector<War3Map::Collab::RenamedItem>& renamed);
+    void UndoRefused(const std::vector<War3Map::Collab::ItemKey>& items);
     void HeldChanged();
     void MapUnreadable(); // 房主：给别人下载的地图副本读不出来
     void RelayChanged();
@@ -142,6 +147,7 @@ private:
     std::unique_ptr<Collab::RoomClient> client_;
     std::shared_ptr<RoomDocument> document_;
     RoomDocument::Items started_; // 房主开房时的内容，对照时原样交回
+    std::uint32_t firstMember_ = 1; // 房主自己这次的编号
     Collab::RoomInvite invite_;
     quint16 port_ = 0;
     QString relay_;
@@ -160,6 +166,8 @@ private:
     std::uint64_t storedChat_ = 0, shownChat_ = 0; // 已经落盘、已经告诉界面的聊天到第几条
     bool entered_ = false; // 对照完过一次，断线重连时照样能编辑
     bool edited_ = false, withdrawn_ = false; // 上次发送以后本机改过；有作废的修改还没换回去
+    QElapsedTimer blocked_; // 别人的修改从什么时候开始写不进来
+    bool waiting_ = false;
     std::vector<QPointer<QThread>> closing_; // 正在收尾的网络线程，退出前等它们结束
 };
 

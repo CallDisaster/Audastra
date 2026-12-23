@@ -22,13 +22,14 @@ public:
         std::filesystem::path file; // 房间期间不会变的副本
         std::string identities;     // 对应这份文件的编号表
     };
-    static constexpr std::size_t kMaximumMembers = 32;
+    static constexpr std::size_t kMaximumMembers = kMaximumRoomMembers;
 
     RoomHost(std::string roomKey, std::string version);
     ~RoomHost();
 
     // 开房：items 是房主现在的全部内容，base 是磁盘上的地图文件。chat、tasks 是以前留下的聊天记录和任务。
-    void Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat = {}, std::vector<RoomTask> tasks = {});
+    // 成员从 firstMember 起编号；每次开房换一个，这次新建的内容就不会用到上次删掉的编号。
+    void Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat = {}, std::vector<RoomTask> tasks = {}, std::uint32_t firstMember = 1);
     // 房主存盘后换成新文件：之后加入的人要补的内容更少。signature 由调用方在后台算好。
     void SetBase(Base base, std::shared_ptr<const FileSignature> signature);
     void SetSignature(std::shared_ptr<const FileSignature> signature);
@@ -58,7 +59,14 @@ public:
 
 private:
     struct FileFeed;
-    struct Member { RoomMember info; std::string token; Connection connection = 0; std::map<bool, MemberPresence> presence; };
+    struct Member {
+        RoomMember info;
+        std::string token;
+        Connection connection = 0;
+        std::map<bool, MemberPresence> presence;
+        std::uint32_t seat = 0; // 离开以后先给他留着；被收回时为 0
+        std::int64_t leftMs = 0;
+    };
     struct Link {
         bool own = false;
         std::uint32_t member = 0;       // 0：还没进来
@@ -71,6 +79,7 @@ private:
     }
     template <class T> void Broadcast(const T& message, Connection except = 0, bool liveOnly = false);
     void Admit(Connection connection, std::int64_t nowMs, bool viewOnly = false);
+    [[nodiscard]] std::uint32_t FreeSeat(); // 都有主了就收回离开最久的那个；全都在线时为 0
     void Refuse(Connection connection, RefuseReason reason);
     void Drop(Connection connection);
     void Say(ChatEntry entry);

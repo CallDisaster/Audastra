@@ -2,7 +2,8 @@
 
 #include "Commands/MapDataCommands.h"
 #include "EditorProject.h"
-#include "War3MapCore/Collab/RoomHost.h"
+#include "War3MapCore/Collab/RoomProtocol.h"
+#include "Widgets/DraftInput.h"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -40,10 +41,12 @@ private:
 };
 
 namespace {
+// 切到别的程序时 QApplication::focusWidget() 是空的，格子里的编辑框却还开着：按每个窗口自己记的光标位置看。
 bool EditingInCell() {
-    for (const QWidget* widget = QApplication::focusWidget(); widget && widget->parentWidget(); widget = widget->parentWidget())
-        if (const auto* view = qobject_cast<const QAbstractItemView*>(widget->parentWidget()->parentWidget());
-            view && view->viewport() == widget->parentWidget()) return true;
+    for (const auto* window : QApplication::topLevelWidgets())
+        for (const QWidget* widget = window->isVisible() ? window->focusWidget() : nullptr; widget && widget->parentWidget(); widget = widget->parentWidget())
+            if (const auto* view = qobject_cast<const QAbstractItemView*>(widget->parentWidget()->parentWidget());
+                view && view->viewport() == widget->parentWidget()) return true;
     return false;
 }
 std::vector<SharedSource*> Sources(TriggerSource* triggers, ObjectSource& objects, MapDataSource& map, TerrainSource& terrain, AssetSource& assets) {
@@ -129,12 +132,10 @@ Status NotCurrent() { return Status::Failure("Collab", "COLLAB_DOCUMENT_REPLACED
 Status FileUnknown() { return Status::Failure("Collab", "COLLAB_FILE_UNKNOWN", "请先保存地图，再开房间。"); }
 } // namespace
 
-void RoomDocument::UseSeat(std::uint32_t member) {
-    const auto seat = static_cast<std::uint16_t>(member);
-    if (triggerSource_) triggerSource_->UseSeat(seat);
-    if (project_) project_->SetRoomSeat(seat);
-    constexpr auto step = static_cast<std::int32_t>(RoomHost::kMaximumMembers);
-    NumberFrom({step, static_cast<std::int32_t>(member % RoomHost::kMaximumMembers)});
+void RoomDocument::Use(Place place) {
+    if (triggerSource_) triggerSource_->UseSeat(static_cast<std::uint16_t>(place.member)); // 位数够，每个来过的人各用一段
+    if (project_) project_->SetRoomSeat(static_cast<std::uint16_t>(place.seat));
+    NumberFrom({static_cast<std::int32_t>(kMaximumRoomMembers), static_cast<std::int32_t>(place.seat % kMaximumRoomMembers)});
 }
 
 void RoomDocument::NumberFrom(MapData::CreationNumbers numbers) {
@@ -175,7 +176,7 @@ void RoomDocument::NoteHeld() {
     emit HeldChanged();
 }
 
-Result<RoomDocument::Items> RoomDocument::Start(std::uint32_t member) {
+Result<RoomDocument::Items> RoomDocument::Start(Place place) {
     if (!Current()) return {std::nullopt, NotCurrent().diagnostics};
     // 来宾打开的是磁盘上那一份，大小不同时地形对不上。
     if (const auto* map = project_->mapEdits_.get(); map && (map->HasTerrainResizeChanges() || map->HasTerrainBoundsChanges()))
@@ -191,13 +192,13 @@ Result<RoomDocument::Items> RoomDocument::Start(std::uint32_t member) {
     // 上一次房间留下的步骤：还是同一份文档，编号没变，接过来照样能撤。
     for (auto& track : tracks_)
         for (auto& step : track.steps) if (const auto* old = dynamic_cast<const RoomStep*>(step.command)) step.revisions = old->Content();
-    UseSeat(member);
+    Use(place);
     workspace_.SetKeeper(true);
     terrainSource_.SetKeeper(true);
     return workspace_.Capture();
 }
 
-Result<RoomDocument::Items> RoomDocument::Join(const std::string& identities, std::uint32_t member) {
+Result<RoomDocument::Items> RoomDocument::Join(const std::string& identities, Place place) {
     if (!Current()) return {std::nullopt, NotCurrent().diagnostics};
     if (triggerSource_) {
         auto table = TriggerIdentityTable::Decode(identities);
@@ -210,7 +211,7 @@ Result<RoomDocument::Items> RoomDocument::Join(const std::string& identities, st
         triggerSource_->UseOrders(std::move(*table));
     } else if (!identities.empty())
         return Result<Items>::Failure("Collab", "COLLAB_IDENTITY_MISMATCH", "房间里的地图有触发器，本机没有读出来。");
-    UseSeat(member);
+    Use(place);
     return workspace_.Capture();
 }
 
@@ -221,9 +222,9 @@ Result<std::string> RoomDocument::FileIdentities() const {
     return saved ? Output::Success(triggerSource_->Binding().IdentityTable(*saved).Encode()) : Output{std::nullopt, FileUnknown().diagnostics};
 }
 
-void RoomDocument::Entered(std::uint32_t member) {
+void RoomDocument::Entered(Place place) {
     if (!Current()) return;
-    UseSeat(member); // 重新加入时可能换了位子，之后新建的编号用新的一段
+    Use(place); // 重新加入时可能换了位子，之后新建的编号用新的一段
     for (std::size_t type = 0; type < ObjectSource::kTypes; ++type) objectSource_.Touch(static_cast<ObjectData::ObjectType>(type));
     // 上一次房间的步骤绑在那时的对象上，两边各管各的会对不上：现在就换掉，那个对象随之释放。
     for (auto& track : tracks_) {
@@ -239,7 +240,7 @@ void RoomDocument::Entered(std::uint32_t member) {
 bool RoomDocument::Idle() const {
     return project_ && !busy_ && !(hold_ && hold_()) && !project_->savingMap_ && !project_->mapOpening_ && !project_->HasPendingTerrainCommit()
         && !QApplication::activeModalWidget()
-        && !QApplication::activePopupWidget() && QGuiApplication::mouseButtons() == Qt::NoButton && !EditingInCell();
+        && !QApplication::activePopupWidget() && QGuiApplication::mouseButtons() == Qt::NoButton && !EditingInCell() && !UiKit::DraftInputOpen();
 }
 
 void RoomDocument::OnStack(Track& track) {
@@ -349,6 +350,7 @@ std::optional<RoomDocument::Integrated> RoomDocument::Integrate(bool withdrawn) 
     if (objects) emit project_->ObjectDocumentsReplaced();
     Integrated result{std::move(outcome.notices), std::move(outcome.rejected), std::move(outcome.renamed), {}, revision, revision, {}, {}, {}, {}};
     for (const auto& row : result.renamed) if (std::ranges::find(keys, row.key) == keys.end()) keys.push_back(row.key);
+    result.code = std::ranges::any_of(keys, [](const auto& key) { return key.kind <= ItemKind::Trigger || key.kind == ItemKind::Asset; });
     for (const auto& key : keys) {
         if (const auto object = key.kind == ItemKind::Object ? ItemObjectKey(key) : std::nullopt) result.objects.push_back(*object);
         else if (IsMapItem(key.kind) || IsTerrainItem(key.kind)) result.mapItems.push_back(key);
@@ -390,11 +392,13 @@ bool RoomDocument::Replay(const Revisions& revisions, bool forward, const QStrin
     FinishMapWrites();
     if (!result.blocked.empty()) emit UndoBlocked(static_cast<int>(result.blocked.size()));
     if (!result.renamed.empty()) emit UndoRenamed(result.renamed);
+    if (!result.refused.empty()) emit UndoRefused(result.refused);
     // 撤销栈在命令返回后才移动位置并通知各页面，发送排在它后面。一步动了几类资料时，别的那几类也要刷新。
     std::set<QUndoStack*> involved;
     for (const auto& key : keys) if (auto* stack = TrackOf(key).stack.data()) involved.insert(stack);
     if (involved.size() < 2) involved.clear();
     QTimer::singleShot(0, this, [this, involved, label] {
+        const auto self = shared_from_this(); // 换掉撤销步骤时，最后一个持有本对象的步骤可能就在里面
         if (project_ && !busy_) {
             const QScopedValueRollback announcing(busy_, busy_ + 1);
             for (auto& track : tracks_) if (track.stack && involved.contains(track.stack.data())) Announce(*track.stack);
@@ -407,6 +411,7 @@ bool RoomDocument::Replay(const Revisions& revisions, bool forward, const QStrin
 
 void RoomDocument::AfterUndo() {
     if (!Current() || busy_) return;
+    const auto self = shared_from_this();
     const QScopedValueRollback busy(busy_, busy_ + 1);
     // 还没换过的步骤记着地图资料原来的字节，内容又变过以后就不能再用。
     for (auto& track : tracks_) if (track.stack && track.area == Area::Map) (void)Convert(track);

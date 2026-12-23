@@ -13,6 +13,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 
 class QTcpServer;
@@ -24,6 +25,7 @@ namespace War3Map::QtCollab {
 
 inline constexpr quint16 kDefaultRoomPort = 47800;
 inline constexpr int kHeartbeatMs = 4000, kSilenceMs = 20000; // 这么久没有任何数据就当作断线
+inline constexpr int kIntroduceMs = 10000; // 连上以后这么久还说不出口令的，断开
 inline constexpr int kGoodbyeMs = 1000; // 说完最后一句，最多等对方这么久来断开
 
 // 一条已经加密的连接。
@@ -32,7 +34,7 @@ inline constexpr int kGoodbyeMs = 1000; // 说完最后一句，最多等对方�
 struct RoomLink {
     QTcpSocket* socket = nullptr;
     std::unique_ptr<Collab::SecureChannel> channel;
-    QElapsedTimer heard;
+    QElapsedTimer opened, heard;
     bool closing = false, admitted = false;
     bool waiting = false; // 连上了中转服务器，还没和房主接通
     bool goodbye = false; // 对方已经说了最后一句
@@ -54,6 +56,7 @@ public:
         Collab::RoomHost::Base base;
         std::vector<Collab::ChatEntry> chat;
         std::vector<Collab::RoomTask> tasks;
+        std::uint32_t firstMember = 1; // 房主自己的编号，见 RoomHost::Open
     };
     explicit HostWorker(Setup setup);
     ~HostWorker() override;
@@ -100,7 +103,9 @@ private:
     quint64 next_ = kOwn + 1;
     std::uint64_t signing_ = 0; // 正在算指纹的是第几份文件
     bool stopping_ = false, finished_ = false;
-    std::shared_ptr<std::atomic_bool> alive_ = std::make_shared<std::atomic_bool>(true);
+    // 线程池里算指纹的那一份也拿着它。交回结果和本对象销毁用同一把锁，不会交给已经销毁的对象。
+    struct Life { std::mutex mutex; std::atomic_bool alive{true}; void End() { const std::lock_guard lock(mutex); alive = false; } };
+    std::shared_ptr<Life> life_ = std::make_shared<Life>();
 };
 
 // 来宾：同时试邀请码里的全部地址，用最先通的一条；断线后自动重连；下载地图。

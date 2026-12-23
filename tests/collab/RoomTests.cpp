@@ -154,6 +154,10 @@ void TestFileBlocks(const Library& library) {
     Require(same.Succeeded() && same.value->MissingBytes() <= kFileBlockBytes, "an identical file needs at most its short tail");
     auto none = FileAssembly::Start(root / "none", *signature.value, root / "missing");
     Require(none.Succeeded() && none.value->MissingBytes() == content.size() && none.value->ReusedBytes() == 0, "no old file");
+    auto huge = *signature.value;
+    huge.size = 2ull * 1024 * 1024 * 1024;
+    const auto refused = FileAssembly::Start(root / "huge", std::move(huge), {});
+    Require(!refused.Succeeded() && refused.diagnostics.front().code == "COLLAB_FILE_TOO_LARGE" && !std::filesystem::exists(root / "huge"), "a map the editor could not open is not downloaded");
 }
 
 // ---- 整个房间：房主、来宾、加密连接、断线、中途加入、中途存盘 ----
@@ -223,7 +227,6 @@ struct RoomRun {
         }
         auto& own = seats.front();
         own.peer = std::make_unique<Peer>(StartDocument(library.catalog, seed % 2 == 0), library.catalog, seed * 77);
-        own.peer->document.idSeat = 1;
         own.peer->workspace.SetKeeper(true);
         own.peer->ground.SetKeeper(true);
         OpenRoom();
@@ -233,7 +236,7 @@ struct RoomRun {
         const auto items = own.peer->workspace.Capture();
         Require(items.Succeeded(), "host capture: " + Reason(items.diagnostics));
         own.file = Save(own);
-        host.Open(*items.value, Base(own), std::move(history));
+        host.Open(*items.value, Base(own), std::move(history), {}, 1 + random() % 60'000);
         own.connection = nextConnection++;
         host.Connected(own.connection, true);
         own.client->Connected();
@@ -244,6 +247,7 @@ struct RoomRun {
                 own.client->MapReady(own.peer->workspace, host.Members().empty() ? "" : Sha(own.file), [items](const std::string&) { return items; });
         }
         Require(own.client->CurrentStage() == RoomClient::Stage::Live && !own.peer->workspace.State().HasIncoming(), "the host is in its own room");
+        UseSeat(own);
     }
     // 房主的编辑器关掉又重开：账本、成员、版本号都从头来。来宾那边没有退出，只是断了线。
     void Reopen() {
@@ -254,6 +258,11 @@ struct RoomRun {
         own.client = std::make_unique<RoomClient>(MemberProfile{own.name, "picture"}, "test");
         own.peer->steps.clear();
         OpenRoom();
+    }
+    static void UseSeat(Seat& seat) {
+        const auto& place = seat.client->Room();
+        seat.peer->source.UseSeat(static_cast<std::uint16_t>(place.member));
+        seat.peer->map.UseCreationNumbers({static_cast<std::int32_t>(kMaximumRoomMembers), static_cast<std::int32_t>(place.seat % kMaximumRoomMembers)});
     }
     static std::string Sha(const std::filesystem::path& file) { const auto hash = Sha256File(file); Require(hash.Succeeded(), "hash"); return *hash.value; }
     std::filesystem::path Save(Seat& seat) {
@@ -283,7 +292,7 @@ struct RoomRun {
         seat.peer = std::make_unique<Peer>(std::move(*parsed.value), library.catalog, random());
         seat.peer->units = ParseUnits(map.units);
         auto* peer = seat.peer.get();
-        peer->document.idSeat = static_cast<std::uint16_t>(seat.client->Room().member);
+        UseSeat(seat);
         seat.client->MapReady(peer->workspace, sha, [peer](const std::string& identities) -> Result<std::map<ItemKey, ItemValue>> {
             const auto table = TriggerIdentityTable::Decode(identities);
             if (!table) return Result<std::map<ItemKey, ItemValue>>::Failure("Collab", "TABLE", "table");
@@ -318,7 +327,10 @@ struct RoomRun {
             }
             Require(seat.wire->guest.Send(MapDownload::Request()), "want file");
         }
-        if (type == RoomMessage::Welcome) ++(seat.client->Room().resumed ? resumed : compared);
+        if (type == RoomMessage::Welcome) {
+            ++(seat.client->Room().resumed ? resumed : compared);
+            if (seat.peer) UseSeat(seat); // 房间重开过时成员号换了
+        }
         if (type == RoomMessage::Stale && seat.client->CurrentStage() == RoomClient::Stage::Comparing) ++healed;
     }
     void Step(Seat& seat, std::size_t editsEach, std::size_t step, bool calm) {
@@ -554,11 +566,161 @@ void TestRoomRules(const Library& library) {
         again.Open({}, {}, {}, host.Tasks());
         Require(again.Tasks().size() == host.Tasks().size() && again.Tasks().front().state == State::Open && again.Tasks().front().ownerName.empty(),
             "a reopened room keeps its tasks; nobody holds them");
+        host.SetViewOnly(member, true);
+        const auto last = host.Tasks().back().id;
+        Require(edit(53, Action::Remove, last) && edit(53, Action::Take, last) && host.Tasks().back().id == last && host.Tasks().back().state == State::Open, "a viewer does not touch the list");
+        Require(edit(53, Action::Add, 0, "An idea") && host.Tasks().back().text == "An idea", "but may suggest something");
+        host.SetViewOnly(member, false);
         (void)host.TakeOutgoing(); (void)host.TakeDropped();
+    }
+    { // 等答复的人太多时后来的直接回绝，不会把房主的面板占满
+        (void)host.TakeRequests();
+        for (RoomHost::Connection connection = 60; connection < 68; ++connection) {
+            host.Connected(connection);
+            Require(send(connection, hello) && first(connection) == RoomMessage::Waiting, "eight may wait");
+        }
+        host.Connected(68);
+        Require(send(68, hello) && first(68) == RoomMessage::Refused && host.TakeRequests().size() == 8, "the ninth is turned away");
+        for (RoomHost::Connection connection = 60; connection < 68; ++connection) host.Decide(connection, false, 1);
+        host.Connected(69);
+        Require(send(69, hello) && first(69) == RoomMessage::Waiting, "there is room again");
+        host.Disconnected(69, 1);
+        // 每种消息有自己的长度上限
+        Require(!host.Received(53, std::string(1, static_cast<char>(RoomMessage::SetPresence)) + std::string(20'000, '\0'), 1)
+            && !host.Received(53, std::string(1, static_cast<char>(RoomMessage::Ping)) + std::string(20'000, '\0'), 1), "small messages stay small");
+        (void)host.TakeOutgoing(); (void)host.TakeDropped();
+    }
+    { // 聊天记录很长时分几条补给新来的人，一条都不少
+        std::vector<ChatEntry> history;
+        for (std::uint64_t number = 1; number <= 300; ++number) history.push_back({number, 0, false, "Guest", "all", std::string(16'000, 'x') + std::to_string(number), {}, 1, {}});
+        RoomHost again("room", "test");
+        again.Open({}, {}, history);
+        again.Connected(1, true);
+        RoomClient client({"Guest", {}}, "test");
+        client.Connected();
+        for (const auto& message : client.TakeOutgoing()) Require(again.Received(1, message, 1), "hello");
+        std::size_t parts = 0;
+        for (const auto& out : again.TakeOutgoing()) { parts += MessageType(*out.message) == RoomMessage::Chat; Require(out.message->size() < 2'000'000 && client.Received(*out.message), "each part is small"); }
+        Require(parts > 3 && client.Chat().size() == history.size() && client.Chat().back().text == history.back().text, "the whole history arrives");
     }
     // 请出房间后旧凭证无效。
     host.Remove(member, 2);
     Require(host.TakeDropped().back() == 53 && std::ranges::none_of(host.Members(), [&](const auto& item) { return item.id == member && item.online; }), "removed");
+}
+
+// 来来回回的人再多，同时在房间里的人各有各的位子；走了的先给他留着，都有主了才收回离开最久的那个。
+void TestSeats() {
+    RoomHost host("room", "test");
+    host.Open({}, {}, {}, {}, 60'000);
+    std::map<RoomHost::Connection, WelcomeMessage> inside;
+    RoomHost::Connection next = 1;
+    std::int64_t now = 1;
+    const auto join = [&](std::string token = {}) -> std::optional<WelcomeMessage> {
+        const auto connection = next++;
+        HelloMessage hello;
+        hello.version = "test"; hello.profile.name = "Guest"; hello.token = std::move(token);
+        host.Connected(connection, connection == 1);
+        Require(host.Received(connection, PackMessage(hello), ++now), "hello");
+        for (const auto& request : host.TakeRequests()) host.Decide(request.connection, true, now);
+        std::optional<WelcomeMessage> welcome;
+        for (const auto& out : host.TakeOutgoing()) {
+            if (out.to != connection) continue;
+            if (MessageType(*out.message) == RoomMessage::Welcome) welcome = UnpackMessage<WelcomeMessage>(*out.message);
+            if (const auto refused = UnpackMessage<RefusedMessage>(*out.message)) Require(refused->reason == RefuseReason::Full, "the only reason is a full room");
+        }
+        (void)host.TakeDropped();
+        if (welcome) inside.emplace(connection, *welcome);
+        std::set<std::uint32_t> seats, colors;
+        for (const auto& [other, place] : inside) Require(place.seat >= 1 && place.seat <= kMaximumRoomMembers && seats.insert(place.seat).second, "everybody inside has a seat of their own");
+        for (const auto& member : host.Members()) if (member.online) Require(member.color < kMaximumRoomMembers && colors.insert(member.color).second, "and a colour");
+        return welcome;
+    };
+    const auto leave = [&](std::uint32_t member) {
+        const auto found = std::ranges::find_if(inside, [&](const auto& item) { return item.second.member == member; });
+        host.Disconnected(found->first, ++now);
+        auto place = std::move(found->second);
+        inside.erase(found);
+        return place;
+    };
+    for (std::uint32_t i = 0; i < kMaximumRoomMembers; ++i) {
+        const auto welcome = join();
+        Require(welcome && welcome->member == 60'000 + i && welcome->seat == i + 1, "seats are given in order");
+    }
+    Require(!join(), "the room is full");
+    const auto first = leave(60'009), second = leave(60'004), third = leave(60'020);
+    const auto back = join(second.token);
+    Require(back && back->member == second.member && back->seat == second.seat, "somebody who comes back finds the old seat");
+    const auto fresh = join(), last = join();
+    Require(fresh && fresh->seat == first.seat && fresh->member == 60'032 && last && last->seat == third.seat, "the seat that was empty longest is given away first");
+    Require(!join(first.token) && !join(), "no seat is left, not even for a former member");
+    const auto gone = leave(60'001);
+    const auto again = join(first.token);
+    Require(again && again->member == first.member && again->seat == gone.seat, "a former member keeps the number and gets another seat");
+    std::mt19937 random(5);
+    std::vector<std::string> tokens;
+    for (int round = 0; round < 400; ++round) {
+        if (inside.size() > 1 && random() % 2) {
+            auto at = std::next(inside.begin(), static_cast<std::ptrdiff_t>(random() % inside.size()));
+            tokens.push_back(leave(at->second.member).token);
+        } else if (!tokens.empty() && random() % 2) {
+            const auto at = random() % tokens.size();
+            if (join(tokens[at])) tokens.erase(tokens.begin() + static_cast<std::ptrdiff_t>(at));
+        } else (void)join();
+    }
+    RoomHost late("room", "test");
+    late.Open({}, {}, {}, {}, 65'534);
+    std::size_t welcomed = 0;
+    for (RoomHost::Connection connection = 1; connection <= 5; ++connection) {
+        HelloMessage hello;
+        hello.version = "test"; hello.profile.name = "Guest";
+        late.Connected(connection, true);
+        Require(late.Received(connection, PackMessage(hello), 1), "hello");
+        for (const auto& out : late.TakeOutgoing()) welcomed += out.to == connection && MessageType(*out.message) == RoomMessage::Welcome;
+    }
+    Require(welcomed == 2, "member numbers never go past what an id can hold");
+}
+
+// 房主那边出了问题、或者根本不是编辑器在说话：来宾不照单全收，本机的地图不动。
+void TestUnreliableHost(const Library& library) {
+    RoomRun run(library, 951, 2);
+    run.Run(10);
+    auto& seat = run.seats[1];
+    const auto before = Fingerprint(seat.peer->document, seat.peer->workspace.State().Items());
+    const auto sequence = seat.peer->workspace.State().Sequence();
+    ChangeMessage change;
+    change.change.sequence = sequence + 1; change.change.member = 9; change.change.clientNumber = 1;
+    change.change.writes.push_back({MakeItemKey(ItemKind::Trigger, 123456), 0, MakeItemValue("broken")});
+    Require(!seat.client->Received(PackMessage(change)), "unreadable content is refused");
+    change.change.writes = {{{ItemKind::Trigger, "short"}, 0, nullptr}};
+    Require(!seat.client->Received(PackMessage(change)), "so is a key that names nothing");
+    Require(seat.peer->workspace.State().Sequence() == sequence && !seat.peer->workspace.HasIncoming()
+        && Fingerprint(seat.peer->document, seat.peer->workspace.State().Items()) == before, "nothing was taken over");
+
+    const auto greeted = [&](std::uint32_t member, std::uint32_t place) {
+        RoomClient client({"Guest", {}}, "test");
+        client.Connected();
+        return client.Received(PackMessage(WelcomeMessage{member, "token", "room", {"map.w3x", "00", 1}, false, 1, 1, place}));
+    };
+    Require(greeted(7, 2) && !greeted(0, 2) && !greeted(70'000, 2) && !greeted(7, 0) && !greeted(7, kMaximumRoomMembers + 1), "the place in the room is checked");
+
+    const auto comparing = [&](auto&& tell) {
+        RoomClient client({"Guest", {}}, "test");
+        client.Connected();
+        Require(client.Received(PackMessage(WelcomeMessage{7, "token", "room", {"map.w3x", "00", 1}, false, 1, 1, 2})), "welcome");
+        Peer peer(StartDocument(library.catalog), library.catalog, 3);
+        client.MapReady(peer.workspace, "00", [&](const std::string&) { return peer.workspace.Capture(); });
+        Require(client.CurrentStage() == RoomClient::Stage::Comparing, "comparing");
+        tell(client);
+    };
+    const auto identities = [&] { const auto document = StartDocument(library.catalog); TriggerBinding binding; (void)binding.Reset(document); return binding.IdentityTable(document).Encode(); }();
+    comparing([&](RoomClient& client) {
+        Require(!client.Received(PackMessage(SnapshotMessage{1, identities, {{{ItemKind::Trigger, "short"}, 1, false, {}}}, true})), "a deleted row that names nothing is refused");
+    });
+    comparing([&](RoomClient& client) {
+        const auto key = MakeItemKey(ItemKind::Trigger, 123456);
+        Require(client.Received(PackMessage(SnapshotMessage{1, identities, {{key, 1, true, {}}}, true})), "a row to ask for");
+        Require(!client.Received(PackMessage(ItemsMessage{{{key, 1, MakeItemValue("broken")}}})), "its content is checked when it arrives");
+    });
 }
 
 // 有一台记的版本号和房间对不上（不该发生，发生了要能自己恢复，不能一直发不出去）。
@@ -625,6 +787,8 @@ int main(int argc, char** argv) {
         TestInvite(); lap("invite");
         TestFileBlocks(library); lap("file blocks");
         TestRoomRules(library); lap("room rules");
+        TestSeats(); lap("seats");
+        TestUnreliableHost(library); lap("unreliable host");
         for (unsigned seed = 1; seed <= 8; ++seed) RoomRun(library, seed, 2 + seed % 4).Run(80);
         lap("rooms");
         TestDivergedVersions(library); lap("wrong versions");

@@ -3,6 +3,7 @@
 #include "Icons/SvgIcons.h"
 #include "Theme/ThemeManager.h"
 #include "Widgets/ElidedLabel.h"
+#include "Widgets/PlainToolTip.h"
 #include "Widgets/RowMarks.h"
 
 #include <QBuffer>
@@ -100,7 +101,8 @@ QByteArray ChatPicture(const QImage& image) {
     }
     return {};
 }
-constexpr int kPictureSide = 4096;
+constexpr int kPictureSide = 2048;
+constexpr QSize kPictureRoom{220, 160};
 QPixmap Thumbnail(const QImage& image, const QSize& room, qreal ratio) {
     if (image.isNull()) return {};
     const auto target = QSizeF(image.size()) * (std::min)({1.0, room.width() * ratio / image.width(), room.height() * ratio / image.height()});
@@ -457,6 +459,7 @@ QWidget* RoomPanel::BuildRoom() {
 
 void RoomPanel::RefreshMembers() {
     if (pages_->currentIndex() != 2) return;
+    if (std::exchange(viewOnly_, session_.ViewOnly()) != session_.ViewOnly() && CurrentView() != View::Chat) RebuildChat();
     Clear(*memberRows_);
     const auto& theme = UiKit::ThemeManager::ThemeForWidget(this);
     int online = 0;
@@ -531,6 +534,7 @@ void RoomPanel::RefreshMembers() {
         state << tr("%1 人在线").arg(online);
         if (session_.CurrentRole() == RoomSession::Role::Guest && session_.LatencyMs() > 0) state << QStringLiteral("%1 ms").arg(session_.LatencyMs());
     }
+    if (session_.Waiting()) state << tr("别人的修改等你忙完再写进来");
     if (const auto held = session_.HeldItems().size()) state << tr("%1 处没有同步").arg(held);
     if (session_.Relay() == RoomSession::RelayState::Ready) state << tr("中转已连上");
     else if (session_.Relay() == RoomSession::RelayState::Failed) state << tr("中转连不上");
@@ -651,10 +655,12 @@ QWidget* RoomPanel::ChatRow(const ChatEntry& entry, const ChatEntry* previous) {
         body->addWidget(text);
     }
     for (const auto& card : entry.cards) body->addWidget(CardButton(card));
-    if (const auto image = UiKit::ReceivedPicture(QByteArray::fromStdString(entry.picture), kPictureSide); !image.isNull()) {
-        auto* area = new ClickArea([this, image, title = QStringLiteral("%1 %2").arg(Text(entry.author), time.toString(QStringLiteral("HH:mm")))] { ShowPicture(image, title); }, row);
+    // 只留压缩的原样和一张小图，点开时才整张解开。
+    const auto bytes = QByteArray::fromStdString(entry.picture);
+    if (const auto image = UiKit::ReceivedPicture(bytes, kPictureSide, kPictureRoom * devicePixelRatioF()); !image.isNull()) {
+        auto* area = new ClickArea([this, bytes, title = QStringLiteral("%1 %2").arg(Text(entry.author), time.toString(QStringLiteral("HH:mm")))] { ShowPicture(bytes, title); }, row);
         auto* picture = new QLabel(area);
-        picture->setPixmap(Thumbnail(image, {220, 160}, devicePixelRatioF()));
+        picture->setPixmap(Thumbnail(image, kPictureRoom, devicePixelRatioF()));
         auto* fit = new QHBoxLayout(area);
         fit->setContentsMargins(0, 0, 0, 0);
         fit->addWidget(picture, 0, Qt::AlignLeft);
@@ -664,7 +670,9 @@ QWidget* RoomPanel::ChatRow(const ChatEntry& entry, const ChatEntry* previous) {
     return row;
 }
 
-void RoomPanel::ShowPicture(const QImage& image, const QString& title) {
+void RoomPanel::ShowPicture(const QByteArray& bytes, const QString& title) {
+    const auto room = screen()->availableSize() * 0.85;
+    const auto image = UiKit::ReceivedPicture(bytes, kPictureSide, room * devicePixelRatioF());
     auto* viewer = new QDialog(window());
     viewer->setAttribute(Qt::WA_DeleteOnClose);
     viewer->setWindowTitle(title);
@@ -672,7 +680,7 @@ void RoomPanel::ShowPicture(const QImage& image, const QString& title) {
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSizeConstraint(QLayout::SetFixedSize);
     auto* picture = new QLabel(viewer);
-    picture->setPixmap(Thumbnail(image, screen()->availableSize() * 0.85, devicePixelRatioF()));
+    picture->setPixmap(Thumbnail(image, room, devicePixelRatioF()));
     layout->addWidget(picture);
     viewer->show();
 }
@@ -683,10 +691,10 @@ void RoomPanel::AttachPicture(const QImage& image) {
     input_->setFocus();
 }
 
-bool RoomPanel::TakePicture(const QMimeData& data) {
+bool RoomPanel::TakePicture(const QMimeData& given) {
     if (CurrentView() != View::Chat) return false;
-    if (data.hasImage()) { AttachPicture(qvariant_cast<QImage>(data.imageData())); return true; }
-    const auto urls = data.urls();
+    if (given.hasImage()) { AttachPicture(qvariant_cast<QImage>(given.imageData())); return true; }
+    const auto urls = given.urls();
     if (urls.size() != 1 || !urls.front().isLocalFile()) return false;
     QImageReader reader(urls.front().toLocalFile());
     reader.setAutoTransform(true);
@@ -720,7 +728,7 @@ QWidget* RoomPanel::EditRow(const RoomSession::Edit& edit) {
     row->setObjectName(QStringLiteral("roomEdit"));
     row->setStyleSheet(QStringLiteral("QFrame#roomEdit { border:0; border-radius:8px; background:transparent; } QFrame#roomEdit:hover { background:%1; }")
                            .arg(target ? UiKit::ToCss(theme.colors.hover) : QStringLiteral("transparent")));
-    if (all.size() > names.size()) row->setToolTip(all.join(QLatin1Char('\n')));
+    if (all.size() > names.size()) row->setToolTip(UiKit::PlainToolTip(all.join(QLatin1Char('\n'))));
     auto* layout = new QHBoxLayout(row);
     layout->setContentsMargins(6, 5, 4, 5);
     layout->setSpacing(9);
@@ -792,6 +800,7 @@ QWidget* RoomPanel::TaskRow(const RoomTask& task) {
         foot->addWidget(Label(task.agent ? tr("%1 的 AI").arg(Text(task.ownerName)) : Text(task.ownerName), "subtitle", row));
     } else foot->addWidget(Label(tr("%1 提出").arg(Text(task.author)), "subtitle", row));
     foot->addStretch(1);
+    if (session_.ViewOnly()) { layout->addLayout(foot); return row; } // 只能看：不领也不改
     const auto button = [&](const QString& label, Action action, bool main) {
         auto* push = new QPushButton(label, row);
         if (main) push->setObjectName(QStringLiteral("accentButton"));
@@ -970,7 +979,7 @@ bool RoomPanel::eventFilter(QObject* watched, QEvent* event) {
         if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) && !(key->modifiers() & Qt::ShiftModifier)) { Send(); return true; }
         if (key->matches(QKeySequence::Paste)) {
             if (auto cards = copied_ ? copied_() : std::vector<ChatCard>{}; !cards.empty()) { Attach(std::move(cards)); return true; }
-            if (const auto* data = QGuiApplication::clipboard()->mimeData(); data && !data->hasText() && TakePicture(*data)) return true;
+            if (const auto* pasted = QGuiApplication::clipboard()->mimeData(); pasted && !pasted->hasText() && TakePicture(*pasted)) return true;
         }
     }
     // 从触发器目录、逻辑区拖过来：拖的就是当前选中的内容。

@@ -154,6 +154,7 @@ struct Desk {
     Peer hand; // 只借它的随机修改
     QString lost, failure;
     std::size_t notices = 0, blocked = 0, integrated = 0, reverted = 0;
+    bool code = false; // 收到过别人改的触发器、脚本或导入文件
     QString opened;
 
     Desk(const Library& shared, unsigned seed, const char* name, const QTemporaryDir& home)
@@ -173,6 +174,7 @@ struct Desk {
             ++integrated;
             notices += result.notices.size();
             programs.FilesReceived(result.assets);
+            code |= result.code;
             Require(result.rejected.empty() && result.missingFunctions.empty(), "everything can be written" + (result.rejected.empty() ? std::string{} : ", refused kind " + std::to_string(static_cast<int>(result.rejected.front().kind))));
         });
         QObject::connect(&session, &RoomSession::UndoBlocked, &project, [this](int places) { blocked += static_cast<std::size_t>(places); });
@@ -250,8 +252,8 @@ struct Desk {
     void Work() {
         auto& stack = *project.triggerUndoStack_;
         auto& units = *project.objectUndoStacks_[0];
-        const auto maps = project.MapDataUndoStacks();
-        auto& any = hand.Pick(5) == 0 ? units : hand.Pick(4) == 0 ? *project.AssetUndoStack() : hand.Pick(2) ? stack : *maps[static_cast<std::size_t>(hand.Pick(3))];
+        const auto areas = project.MapDataUndoStacks();
+        auto& any = hand.Pick(5) == 0 ? units : hand.Pick(4) == 0 ? *project.AssetUndoStack() : hand.Pick(2) ? stack : *areas[static_cast<std::size_t>(hand.Pick(3))];
         switch (hand.Pick(19)) {
         case 11: case 12: EditFiles(); return;
         case 13: { // 从改动记录里挑一条退回去，谁的都行
@@ -335,7 +337,7 @@ struct Desk {
                 + std::to_string(field.value.index()) + (std::holds_alternative<std::int32_t>(field.value) ? std::to_string(std::get<std::int32_t>(field.value)) : ""));
             for (const auto& field : fields) out += "|" + field;
         }
-        for (const auto& [code, row] : rows) text += "\n" + code + row;
+        for (const auto& [id, row] : rows) text += "\n" + id + row;
         return text;
     }
     // 抬高一小块地。
@@ -490,6 +492,28 @@ void Run(const Library& library, unsigned seed) {
     guest.Import(QStringLiteral("plugins\\helper.DLL"), "second build");
     Settle({&host, &guest}, "after replacing the program");
     Require(host.programs.Waiting().size() == 1, "asked again about other content");
+    host.programs.Allow(host.programs.Waiting());
+    guest.Import(QStringLiteral("plugins\\helper.dat"), "MZ a program under another name");
+    guest.Import(QStringLiteral("plugins\\notes.dat"), "M Z only looks like one");
+    Settle({&host, &guest}, "after importing a disguised program");
+    Require(host.programs.Waiting().size() == 1 && host.programs.Waiting().front().path == QStringLiteral("plugins\\helper.dat"), "a program is known by its content too");
+    host.programs.Allow(host.programs.Waiting());
+    // 别人写的触发器、脚本和其他导入文件：每个房间问一次，没联过机的地图不问。
+    host.programs.CodeReceived();
+    Require(!host.programs.CodeWaiting(), "a map that was never shared is not asked about");
+    host.programs.UseRoom(QStringLiteral("meadow"));
+    Require(!host.programs.CodeWaiting(), "nothing has arrived in this room");
+    host.code = false;
+    for (int i = 0; i < 200 && !host.code; ++i) { guest.Work(); Settle({&host, &guest}, "until code arrives"); }
+    Require(host.code, "a changed trigger or script is recognised as code");
+    host.programs.CodeReceived();
+    Require(host.programs.CodeWaiting(), "asked before the first test");
+    host.programs.UseRoom(QStringLiteral("another"));
+    Require(!host.programs.CodeWaiting(), "other maps are not affected");
+    host.programs.UseRoom(QStringLiteral("meadow"));
+    host.programs.AllowCode();
+    host.programs.CodeReceived();
+    Require(!host.programs.CodeWaiting(), "asked only once per room");
     std::cout << "programs ok\n";
 
     guest.session.Say({false, "triggers", "看看这个", {{{"triggers", "trigger", {}, "5"}, "Start0", {}}}});
@@ -536,6 +560,17 @@ void Run(const Library& library, unsigned seed) {
     Require(!guest.session.Active() && guest.lost.isEmpty(), "guest leaves");
     while (guest.project.triggerUndoStack_->canUndo()) guest.project.triggerUndoStack_->undo(); // 离开后照样能撤销自己的步骤
     guest.Work();
+    { // 房间这时只剩撤销记录还记着。只留地图这一栏，再改一处、一路撤回去：换掉记录时它不能在半途被释放。
+        auto& steps = *guest.project.MapDataUndoStacks()[0];
+        guest.project.triggerUndoStack_->clear();
+        guest.project.AssetUndoStack()->clear();
+        for (auto* stack : guest.project.objectUndoStacks_) stack->clear();
+        for (auto* stack : guest.project.MapDataUndoStacks()) if (stack != &steps) stack->clear();
+        guest.RaiseGround();
+        while (steps.canUndo()) { steps.undo(); QTest::qWait(1); }
+        while (steps.canRedo()) { steps.redo(); QTest::qWait(1); }
+        Require(guest.project.editTrackingReady_ && !guest.project.editTrackingFailed_, "editing goes on after leaving");
+    }
     Settle({&host, &late}, "after one left");
     host.session.Leave();
     Wait([&] { return !late.session.Active(); }, "room closes");

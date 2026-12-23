@@ -105,6 +105,24 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         finally:
             relay.WAIT_SECONDS = saved
 
+    async def test_the_host_comes_at_the_last_moment(self):
+        control = await self.host()
+        real = asyncio.wait_for
+
+        async def late(waited, seconds):
+            if isinstance(waited, asyncio.Future) and not isinstance(waited, asyncio.Task):
+                await waited
+                raise asyncio.TimeoutError  # 时间到和有人来接是同一刻
+            return await real(waited, seconds)
+
+        relay.asyncio.wait_for = late
+        try:
+            guest, door = await self.meet(control)
+            guest[1].write(b"hello")
+            self.assertEqual(await self.word(door[0], 5), b"hello")
+        finally:
+            relay.asyncio.wait_for = real
+
     async def test_the_rate_is_kept(self):
         self.relay.room_rate = 200 * 1024
         guest, door = await self.meet(await self.host())

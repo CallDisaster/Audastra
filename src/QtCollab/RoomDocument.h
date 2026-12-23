@@ -35,17 +35,18 @@ public:
     [[nodiscard]] bool Current() const;
     using Items = std::map<Collab::ItemKey, Collab::ItemValue>;
     // 房主开房：现在的全部内容（包括没存盘的修改）。
-    [[nodiscard]] Result<Items> Start(std::uint32_t member);
+    struct Place { std::uint32_t member = 0, seat = 0; }; // 房间给本机的两个编号，见 WelcomeMessage
+    [[nodiscard]] Result<Items> Start(Place place);
     // 来宾：把刚打开的地图里触发器的稳定编号换成房间里的，并给出本机全部内容。
-    [[nodiscard]] Result<Items> Join(const std::string& identities, std::uint32_t member);
+    [[nodiscard]] Result<Items> Join(const std::string& identities, Place place);
     // 房主：磁盘上那份地图（上次打开或保存的内容）对应的编号表，和地图文件一起给来宾。
     [[nodiscard]] Result<std::string> FileIdentities() const;
     // 与房间对照完：对照期间的修改从这里开始算，之后每一步都随时收集。
-    void Entered(std::uint32_t member);
+    void Entered(Place place);
     // 离开房间：之后新建的内容照平时编号。
     void Left();
 
-    // 现在能不能动文档。保存中、开着对话框或菜单、鼠标按着、正在格子里输入时都要等一等。
+    // 现在能不能动文档。保存中、开着对话框或菜单、鼠标按着、有内容写了一半时都要等一等。
     [[nodiscard]] bool Idle() const;
     // 返回 true 时先不写别人的修改，例如 AI 的修改正在后台计算。
     void HoldWhile(std::function<bool()> busy) { hold_ = std::move(busy); }
@@ -60,6 +61,7 @@ public:
         std::vector<ObjectData::ObjectKey> objects;
         std::vector<Collab::ItemKey> mapItems;     // 动过的单位、装饰物、区域、镜头、声音、文字、地图设置和地形
         std::vector<Collab::ItemKey> assets;       // 动过的导入文件
+        bool code = false; // 动过触发器、变量、地图头代码或导入文件：测试地图时会运行
     };
     // withdrawn：本机的修改刚作废（SharedWorkspace::Withdraw），这几步也从撤销里去掉。
     [[nodiscard]] std::optional<Integrated> Integrate(bool withdrawn = false);
@@ -74,6 +76,7 @@ signals:
     void Edited(const QString& label); // 本机有新的修改要发出去
     void UndoBlocked(int places);      // 撤销或重做时，有几处后来被别人改过，没有动
     void UndoRenamed(const std::vector<War3Map::Collab::RenamedItem>& renamed); // 撤销找回来的内容，原来的名称已经被别人用了
+    void UndoRefused(const std::vector<War3Map::Collab::ItemKey>& items); // 这几条写不进地图，撤销或重做没有动它们
     void HeldChanged();                // 只留在本机的内容变了，见 SharedWorkspace::HeldItems
     void Detached();                   // Current() 变为 false
 
@@ -104,7 +107,7 @@ private:
     void AfterUndo(); // 撤销命令返回以后要接着做的
     void CheckCurrent();
     void NoteHeld();
-    void UseSeat(std::uint32_t member);
+    void Use(Place place);
     void NumberFrom(MapData::CreationNumbers numbers);
     static void Announce(QUndoStack& stack);
 

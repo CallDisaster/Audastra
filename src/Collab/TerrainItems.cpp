@@ -335,8 +335,12 @@ void TerrainSource::CollectPieces(const MapDocument& map, std::vector<SharedStat
     if (!map.Doodads()) return;
     const auto& now = map.Doodads()->specialDoodads;
     if (map_ && map_->Doodads() && std::ranges::equal(now, map_->Doodads()->specialDoodads, SamePiece)) return;
-    for (const auto& piece : now) if (std::ranges::none_of(pieces_, [&](const auto& seen) { return SamePiece(seen, piece); })) pieces_.push_back(piece);
     if (!map_) pieces_ = now;
+    else {
+        std::set<ItemKey> seen;
+        for (const auto& piece : pieces_) seen.insert(PieceKey(piece, 0));
+        for (const auto& piece : now) if (seen.insert(PieceKey(piece, 0)).second) pieces_.push_back(piece);
+    }
     std::set<ItemKey> present;
     for (auto& key : PieceKeys(now)) { present.insert(key); Note(edits, std::move(key), Present()); }
     for (auto& [key, value] : known_) {

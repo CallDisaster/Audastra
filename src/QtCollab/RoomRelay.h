@@ -14,7 +14,7 @@ class QTcpSocket;
 class QTimer;
 
 // 经过中转服务器的联机：两边都连到服务器，由它把字节原样转给对方。内容从头到尾由 SecureChannel 加密，
-// 服务器只看得到房间号的摘要。服务器程序在 tools/relay，约定写在它的开头。
+// 服务器看得到的只有房间号的摘要、两边的地址和流量大小。服务器程序在 tools/relay，约定写在它的开头。
 namespace War3Map::QtCollab {
 
 inline constexpr quint16 kDefaultRelayPort = 47900;

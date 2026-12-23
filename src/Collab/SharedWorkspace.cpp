@@ -1,5 +1,6 @@
 #include "War3MapCore/Collab/SharedWorkspace.h"
 
+#include "War3MapCore/DiagnosticTrace.h"
 #include "War3MapCore/Trigger/TriggerNodeReplacement.h"
 
 #include <algorithm>
@@ -65,6 +66,7 @@ void SharedWorkspace::Enter(const std::map<ItemKey, ItemValue>& local, const std
 }
 
 std::vector<SharedState::LocalEdit> SharedWorkspace::RecordLocal() {
+    DiagnosticTrace::Scope timing("collab-collect");
     std::vector<SharedState::LocalEdit> all;
     skipped_.clear();
     for (auto* source : sources_) {
@@ -103,6 +105,7 @@ std::optional<SharedChange> SharedWorkspace::TakeOutgoing(std::string label, std
 }
 
 std::set<ItemKey> SharedWorkspace::Write(const std::vector<std::pair<ItemKey, ItemValue>>& items) {
+    DiagnosticTrace::Scope timing("collab-write");
     std::set<ItemKey> refused;
     for (auto* source : sources_) {
         std::vector<std::pair<ItemKey, ItemValue>> own;
@@ -115,6 +118,7 @@ std::set<ItemKey> SharedWorkspace::Write(const std::vector<std::pair<ItemKey, It
 }
 
 bool SharedWorkspace::ArrangeNames(const std::vector<NamePlan::Arriving>& items, std::vector<RenamedItem>& renamed) {
+    DiagnosticTrace::Scope timing("collab-names");
     const auto entries = [this](const ItemKey& key) -> const SharedState::Entry* {
         const auto found = state_.Items().find(key);
         return found == state_.Items().end() ? nullptr : &found->second;
@@ -225,6 +229,7 @@ SharedWorkspace::RevisionResult SharedWorkspace::Revise(std::span<const Revision
     std::erase_if(edits, [&](const auto& edit) { return refused.contains(edit.key); });
     state_.RecordLocal(edits);
     result.changed = moved || !edits.empty();
+    result.refused.assign(refused.begin(), refused.end());
     RecordLocal();
     return result;
 }

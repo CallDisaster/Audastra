@@ -311,10 +311,12 @@ template <class T> bool MapDataSource::ArrangeTable(MapDataEditSession& session,
     for (std::size_t i = 0; i < rows.size(); ++i) { at.emplace(keys[i], named.size()); named.push_back({keys[i], Table<T>::Name(rows[i]), &rows[i]}); }
     for (const auto& item : items) {
         if (item.key.kind != kind) continue;
+        const auto id = ItemMapRow(item.key);
+        if (!id) continue;
         const auto found = at.find(item.key.id);
         auto row = item.value ? DecodeRow<T>(*item.value) : std::nullopt;
         if (!row) { if (found != at.end() && !item.value) named[found->second].gone = true; continue; }
-        if constexpr (byName) Table<T>::SetId(*row, *ItemMapRow(item.key));
+        if constexpr (byName) Table<T>::SetId(*row, *id);
         if (found != at.end()) {
             // 两边各自新建了同名的镜头或声音：是两个东西，本机那个换名称。
             const auto* entry = byName ? entries(item.key) : nullptr;

@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRandomGenerator>
 #include <QThreadPool>
 #include <QUndoStack>
 
@@ -16,6 +17,7 @@ namespace War3Map::QtCollab {
 using namespace Collab;
 namespace {
 constexpr int kFlushMs = 150, kIntegrateMs = 90, kPresenceMs = 80; // 连续修改并成一份发；别人的修改稍攒一下再写进文档
+constexpr qint64 kWaitingMs = 2000; // 别人的修改等了这么久还写不进来，才在面板上说
 QByteArray Bytes(const std::string& text) { return {text.data(), static_cast<qsizetype>(text.size())}; }
 QString Text(const std::string& text) { return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())); }
 QString PathText(const std::filesystem::path& path) { return QString::fromStdWString(path.wstring()); }
@@ -89,7 +91,8 @@ Status RoomSession::StartHost(quint16 port) {
         return Status::Failure("Collab", "COLLAB_NO_MAP_FILE", "请先打开一张 w3x 或 w3m 地图；展开目录请先另存为地图。");
     if (project_.savingMap_ || project_.mapOpening_) return Status::Failure("Collab", "COLLAB_MAP_BUSY", "地图正在打开或保存，请稍后再试。");
     auto document = std::make_shared<RoomDocument>(project_);
-    auto items = document->Start(1);
+    firstMember_ = QRandomGenerator::global()->bounded(1u, 60'000u);
+    auto items = document->Start({firstMember_, 1});
     if (!items.Succeeded()) { Status failed; failed.diagnostics = std::move(items.diagnostics); return failed; }
     ++run_;
     role_ = Role::Host;
@@ -152,7 +155,8 @@ void RoomSession::OpenDoors(quint16 port, RoomHost::Base base) {
     setup.base = std::move(base);
     setup.chat = folder_.LoadChat();
     setup.tasks = folder_.LoadTasks();
-    storedChat_ = setup.chat.empty() ? 0 : setup.chat.back().number;
+    storedChat_ = setup.chat.size(); // 开房时从 1 重新编号
+    setup.firstMember = firstMember_;
     host_ = new HostWorker(std::move(setup));
     thread_ = new QThread;
     host_->moveToThread(thread_);
@@ -298,6 +302,8 @@ void RoomSession::MapOpened() {
     fetch_ = Fetch::None;
     openedSha_ = Text(project_.archiveSession_->SourceSha256());
     AttachDocument(std::make_shared<RoomDocument>(project_));
+    emit PhaseChanged(); // 从这时起到对照完不收修改，见 Joining
+    if (!Active()) return;
     // 打开期间可能断过线；连着的时候才对照，否则等重新连上。
     if (client_->CurrentStage() == RoomClient::Stage::Opening) { triedSha_ = openedSha_; ReadyToCompare(); }
 }
@@ -330,13 +336,15 @@ void RoomSession::AttachDocument(std::shared_ptr<RoomDocument> document) {
     });
     connect(document_.get(), &RoomDocument::UndoBlocked, this, &RoomSession::UndoBlocked);
     connect(document_.get(), &RoomDocument::UndoRenamed, this, &RoomSession::UndoRenamed);
+    connect(document_.get(), &RoomDocument::UndoRefused, this, &RoomSession::UndoRefused);
     connect(document_.get(), &RoomDocument::HeldChanged, this, &RoomSession::HeldChanged);
     connect(document_.get(), &RoomDocument::Detached, this, [this] { End(tr("触发器或函数库已经整份换掉，联机结束。"), false); }, Qt::QueuedConnection);
 }
 
 void RoomSession::ReadyToCompare() {
     client_->MapReady(document_->Workspace(), openedSha_.toStdString(), [this](const std::string& identities) {
-        return role_ == Role::Host ? Result<RoomDocument::Items>::Success(std::exchange(started_, {})) : document_->Join(identities, client_->Room().member);
+        return role_ == Role::Host ? Result<RoomDocument::Items>::Success(std::exchange(started_, {}))
+                                   : document_->Join(identities, {client_->Room().member, client_->Room().seat});
     });
     AfterClient();
 }
@@ -401,7 +409,7 @@ void RoomSession::EnterStage() {
         entered_ = true;
         SetPhase(Phase::Live);
         if (!Live()) return;
-        document_->Entered(Self());
+        document_->Entered({Self(), client_->Room().seat});
         presence_.start();
         integrate_.start();
         break;
@@ -433,9 +441,18 @@ void RoomSession::Flush() {
 
 void RoomSession::Integrate() {
     if (!Live() || !document_ || !document_->Current()) return;
-    if (document_->Workspace().HasIncoming()) {
-        if (!document_->Idle()) { integrate_.start(); return; }
-        const auto run = run_;
+    const auto run = run_;
+    const bool incoming = document_->Workspace().HasIncoming();
+    if (incoming && !document_->Idle()) {
+        integrate_.start();
+        if (!blocked_.isValid()) blocked_.start();
+        else if (!waiting_ && blocked_.elapsed() > kWaitingMs) { waiting_ = true; emit MembersChanged(); }
+        return;
+    }
+    blocked_.invalidate();
+    if (std::exchange(waiting_, false)) emit MembersChanged();
+    if (run != run_) return;
+    if (incoming) {
         const bool withdrawn = std::exchange(withdrawn_, false);
         const auto result = document_->Integrate(withdrawn);
         if (result) emit Integrated(*result);
@@ -465,8 +482,10 @@ void RoomSession::SetPresence(bool agent, MemberPresence presence) {
     if (Active() && !presence_.isActive()) presence_.start();
 }
 
-void RoomSession::TakeMine(const SharedWorkspace::Notice& notice, const QString& label) {
-    if (document_) document_->TakeMine(notice, label);
+bool RoomSession::TakeMine(std::span<const SharedWorkspace::Notice> notices, const QString& label) {
+    if (!Live() || !document_ || ViewOnly() || !document_->Idle()) return false;
+    for (const auto& notice : notices) document_->TakeMine(notice, label);
+    return true;
 }
 
 bool RoomSession::RevertEdit(std::uint64_t sequence, const QString& label) {
@@ -496,7 +515,8 @@ void RoomSession::End(const QString& reason, bool failure) {
         project_.SetRoomSeat(0);
     }
     started_.clear();
-    entered_ = edited_ = withdrawn_ = false;
+    entered_ = edited_ = withdrawn_ = waiting_ = false;
+    blocked_.invalidate();
     labels_.clear();
     shownChat_ = 0;
     role_ = Role::None;

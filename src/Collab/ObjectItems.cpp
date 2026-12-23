@@ -187,6 +187,19 @@ std::optional<ObjectItem> DecodeObjectItem(std::string_view bytes) {
     return item;
 }
 
+bool Sound(const ObjectKey& key, const ObjectItem& item) {
+    if (!LniObjectDocument::CheckObject(key.rawcode, item.parent).Succeeded()) return false;
+    const ObjectFieldItem* previous = nullptr;
+    for (const auto& field : item.fields) {
+        if (previous && !(Address(previous->key) < Address(field.key))) return false;
+        previous = &field;
+        if (field.key.fieldId.size() != 4) return false; // 地图文件里字段只有四个字节的编号
+        for (const auto& index : {field.key.level, field.key.dataIndex, field.key.variation}) if (index.value_or(0) > INT32_MAX) return false;
+        if (!field.opaque && !LniObjectDocument::CheckModification(key.type, field.key, field.value).Succeeded()) return false;
+    }
+    return true;
+}
+
 MergedItem MergeObjectSide(const ItemKey& key, const std::string& baseBytes, const std::string& theirsBytes, const std::string& mineBytes) {
     const auto base = DecodeObjectItem(baseBytes), theirs = DecodeObjectItem(theirsBytes), mine = DecodeObjectItem(mineBytes);
     if (!base || !theirs || !mine || base->parent != theirs->parent || base->parent != mine->parent)
@@ -216,16 +229,16 @@ Result<std::map<ItemKey, ItemValue>> ObjectSource::Reset() {
     touched_.fill(true);
     written_ = {};
     std::map<ItemKey, ItemValue> items;
+    opening_ = true;
     for (auto& edit : Collect()) if (edit.after) items.emplace(std::move(edit.key), std::move(edit.after));
-    if (const auto skipped = Skipped(); !skipped.empty())
-        return Result<std::map<ItemKey, ItemValue>>::Failure("Collab", "COLLAB_OBJECT_UNREADABLE", "物体 " + skipped.front().id.substr(1) + " 的内容太大或读不懂，不能联机。");
+    opening_ = false;
     return Result<std::map<ItemKey, ItemValue>>::Success(std::move(items));
 }
 
 std::vector<ItemKey> ObjectSource::Skipped() const {
     std::vector<ItemKey> keys;
     for (std::size_t index = 0; index < kTypes; ++index)
-        for (const auto& [code, known] : known_[index]) if (known.unwritable) keys.push_back(MakeObjectItemKey({static_cast<ObjectType>(index), code}));
+        for (const auto& [code, known] : known_[index]) if (known.unwritable && !known.same) keys.push_back(MakeObjectItemKey({static_cast<ObjectType>(index), code}));
     std::ranges::sort(keys);
     return keys;
 }
@@ -256,6 +269,7 @@ std::vector<SharedState::LocalEdit> ObjectSource::Collect() {
             auto& entry = *rows[i].known;
             entry.hash = rows[i].hash;
             entry.unwritable = !rows[i].readable;
+            entry.same = opening_;
             if (entry.unwritable) continue;
             if (!SameValue(entry.value, rows[i].value)) edits.push_back({MakeObjectItemKey(objects[i].key), entry.value, rows[i].value});
             entry.value = std::move(rows[i].value);

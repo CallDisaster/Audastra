@@ -44,12 +44,12 @@ void RoomLink::Flush() {
 
 // ---- 房主 ----
 HostWorker::HostWorker(Setup setup) : setup_(std::move(setup)) {}
-HostWorker::~HostWorker() { *alive_ = false; }
+HostWorker::~HostWorker() { life_->End(); }
 std::int64_t HostWorker::Now() { return QDateTime::currentMSecsSinceEpoch(); }
 
 void HostWorker::Start() {
     host_ = std::make_unique<RoomHost>(setup_.roomKey, setup_.version);
-    host_->Open(std::move(setup_.items), setup_.base, std::move(setup_.chat), std::move(setup_.tasks));
+    host_->Open(std::move(setup_.items), setup_.base, std::move(setup_.chat), std::move(setup_.tasks), setup_.firstMember);
     host_->Connected(kOwn, true);
     server_ = new QTcpServer(this);
     server_->setProxy(QNetworkProxy::NoProxy); // 作者开着代理软件时也直接听、直接连，不绕进代理
@@ -72,9 +72,10 @@ void HostWorker::Start() {
 void HostWorker::Sign() {
     // 几百 MB 的地图要算一两秒，放到线程池，不挡住别人的修改。
     const auto number = ++signing_;
-    QThreadPool::globalInstance()->start([this, number, file = setup_.base.file, alive = alive_] {
-        auto signature = SignFile(file, [&] { return alive->load(); });
-        if (!alive->load()) return;
+    QThreadPool::globalInstance()->start([this, number, file = setup_.base.file, life = life_] {
+        auto signature = SignFile(file, [&] { return life->alive.load(); });
+        const std::lock_guard lock(life->mutex);
+        if (!life->alive) return;
         auto shared = signature.Succeeded() ? std::make_shared<const FileSignature>(std::move(*signature.value)) : nullptr;
         QMetaObject::invokeMethod(this, [this, number, shared] {
             if (number != signing_ || !host_) return;
@@ -104,6 +105,7 @@ void HostWorker::Adopt(QTcpSocket* socket) {
     link.socket = socket;
     link.channel = std::make_unique<SecureChannel>(SecureChannel::Role::Host, setup_.room, setup_.secret);
     link.channel->Limit(SecureChannel::kMaximumFirstFrame); // 同意加入以后才收大的
+    link.opened.start();
     link.heard.start();
     host_->Connected(id);
     connect(socket, &QTcpSocket::readyRead, this, [this, id] { Read(id); });
@@ -200,8 +202,9 @@ void HostWorker::Feed(quint64 connection) {
 void HostWorker::Beat() {
     std::vector<QTcpSocket*> silent;
     for (auto& [id, link] : links_) {
-        if (link.heard.elapsed() > kSilenceMs) silent.push_back(link.socket);
-        else if (link.channel->Verified()) link.Write(PackMessage(PingMessage{static_cast<std::uint64_t>(Now())}));
+        const bool verified = link.channel->Verified();
+        if (link.heard.elapsed() > kSilenceMs || (!verified && link.opened.elapsed() > kIntroduceMs)) silent.push_back(link.socket);
+        else if (verified) link.Write(PackMessage(PingMessage{static_cast<std::uint64_t>(Now())}));
     }
     for (auto* socket : silent) socket->abort();
 }
@@ -245,7 +248,7 @@ void HostWorker::Finish() {
     for (auto& [id, link] : links_) { link.socket->disconnect(this); link.socket->abort(); link.socket->deleteLater(); }
     links_.clear();
     host_.reset();
-    *alive_ = false;
+    life_->End();
     emit Stopped();
 }
 

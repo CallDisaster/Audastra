@@ -107,8 +107,8 @@ inline std::unique_ptr<ObjectData::LniObjectDocument> ParseUnits(std::string_vie
     return std::unique_ptr<ObjectData::LniObjectDocument>(document);
 }
 inline const std::string kStartUnits =
-    "[u001]\n_parent = \"hpea\"\nName = \"Worker One\"\nHP = 250\n\n[u002]\n_parent = \"hfoo\"\nName = \"Guard Two\"\nHP = 420\nabilList = \"A000,A001\"\n\n"
-    "[hfoo]\nName = \"Changed Original\"\n";
+    "[u001]\n_parent = \"hpea\"\nunam = \"Worker One\"\nuhpm = 250\n\n[u002]\n_parent = \"hfoo\"\nunam = \"Guard Two\"\nuhpm = 420\nuabi = \"A000,A001\"\n\n"
+    "[hfoo]\nunam = \"Changed Original\"\n";
 
 // 两份应当相同的内容差在哪里，写进失败信息。
 inline std::string Difference(const TriggerDocument& left, const std::map<ItemKey, SharedState::Entry>& leftItems,
@@ -166,7 +166,7 @@ struct Peer {
         using namespace ObjectData;
         const auto rows = units->Objects();
         const auto* row = rows.empty() ? nullptr : &rows[random() % rows.size()];
-        static const char* const fields[]{"Name", "HP", "Art", "abilList", "goldcost"};
+        static const char* const fields[]{"unam", "uhpm", "uico", "uabi", "ugol"};
         const ModificationKey field{fields[Pick(5)], Pick(4) ? std::nullopt : std::optional(1u + random() % 3), std::nullopt, std::nullopt};
         objects.Touch(ObjectType::Unit);
         switch (Pick(8)) {
@@ -191,7 +191,7 @@ struct Peer {
         default:
             if (row) {
                 const auto key = row->key;
-                (void)units->SetModification(key, field, field.fieldId == "HP" || field.fieldId == "goldcost" ? Value(std::int32_t(Pick(900))) : Value("text " + std::to_string(Pick(50))));
+                (void)units->SetModification(key, field, field.fieldId == "uhpm" || field.fieldId == "ugol" ? Value(std::int32_t(Pick(900))) : Value("text " + std::to_string(Pick(50))));
             }
         }
         ++edits;

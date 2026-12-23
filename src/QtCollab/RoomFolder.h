@@ -22,7 +22,9 @@ public:
     [[nodiscard]] static QString LibraryRoot(); // <安装目录>/Map；装在不能写的地方时改用本用户数据目录
     static void UseLibraryRoot(const QString& folder); // 作者自己选的位置；空字符串恢复默认
     // 房主：这张地图的房间记录放哪儿。地图已经在 Map 文件夹里时用它自己的文件夹，否则按名字新建一个。
-    [[nodiscard]] static RoomFolder ForMap(const QString& mapFile);
+    [[nodiscard]] static RoomFolder ForMap(const QString& mapFile) { return OfMap(mapFile, true); }
+    // 这张地图联过机时的文件夹；没有时无效，不新建。
+    [[nodiscard]] static RoomFolder Known(const QString& mapFile) { return OfMap(mapFile, false); }
     // 来宾：这个房间以前同步到哪儿；没有就按名字找一个还没人用的文件夹。
     [[nodiscard]] static RoomFolder ForRoom(const std::string& roomKey, const QString& mapName);
 
@@ -45,6 +47,7 @@ public:
     [[nodiscard]] QString Place(const QString& file, bool move, const Collab::MapFile& map, const std::string& roomKey, const QString& open) const;
 
 private:
+    [[nodiscard]] static RoomFolder OfMap(const QString& mapFile, bool create);
     QString folder_;
 };
 

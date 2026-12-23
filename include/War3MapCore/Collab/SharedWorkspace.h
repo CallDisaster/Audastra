@@ -95,8 +95,12 @@ public:
         bool changed = false;
         std::vector<MergeConflict> blocked; // 这几处后来又被改过，没有动
         std::vector<RenamedItem> renamed;   // 找回来的内容，原来的名称已经被占
+        std::vector<ItemKey> refused;       // 写不进文档，还是原来的样子
     };
     [[nodiscard]] RevisionResult Revise(std::span<const Revision> revisions);
+
+    // 换了一次开房，版本号从头算起：以前写不进来的条目按新内容再试。
+    void RetryRefused() { refused_.clear(); }
 
     // 下一份要发的修改；本机写不进去的条目不发，不挡住别的。
     [[nodiscard]] std::optional<SharedChange> TakeOutgoing(std::string label, std::int64_t timeMs);

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Audastra 联机中转：替没有公网地址的两台电脑转发数据。
 
-两边的内容从头到尾由编辑器自己加密，这里只看得到房间号的摘要和流量大小；不写磁盘，不记地址。
+两边的内容从头到尾由编辑器自己加密，这里看不到。看得到的是房间号的摘要、两边的网络地址和流量大小，只在内存里
+用来限制数量，不写磁盘也不写进日志。放到公网上时用普通账号运行，并设好 --room-kbps 和 --total-kbps。
 只用 Python 3.8 以上的标准库：python3 audastra_relay.py --port 47900
 
 约定（见 src/QtCollab/RoomRelay.h）：
@@ -146,7 +147,12 @@ class Relay:
         room.pairs += 1
         try:
             await self._say(room.writer, KNOCK + token)
-            other_reader, other_writer, done = await asyncio.wait_for(met, WAIT_SECONDS)
+            try:
+                other_reader, other_writer, done = await asyncio.wait_for(met, WAIT_SECONDS)
+            except asyncio.TimeoutError:
+                if met.cancelled() or not met.done():
+                    raise
+                other_reader, other_writer, done = met.result()  # 房主在最后一刻接了：已经交过来的那条不能丢下
             try:
                 await self._say(writer, OPEN)
                 await self._say(other_writer, OPEN)

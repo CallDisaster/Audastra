@@ -174,8 +174,12 @@ std::optional<MapSettings> RebaseSettings(const MapSettings& base, const MapSett
 }
 
 bool ReadableMapItem(const ItemKey& key, const ItemValue& value) {
-    if (!ItemMapRow(key)) return false;
+    // 新内容接着最大的编号往后排：收下一个特别大的，之后谁都新建不了。
+    constexpr std::int32_t kLargestNumber = 1 << 30;
+    const auto row = ItemMapRow(key);
+    if (!row) return false;
     if (!value) return key.kind != ItemKind::MapOptions;
+    if (row->number < 0 || row->number > kLargestNumber) return false;
     switch (key.kind) {
     case ItemKind::Unit: return Detail::SoundRow<UnitPlacement>(key, *value);
     case ItemKind::Doodad: return Detail::SoundRow<DoodadPlacement>(key, *value);

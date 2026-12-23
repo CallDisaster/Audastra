@@ -27,6 +27,18 @@ enum class RoomMessage : std::uint8_t {
     Ping = 64, Pong = 65,
 };
 
+// 每种消息最多多大。只有带地图内容或整份清单的几种会很大，别的超过这个数就不是编辑器发出来的，不去读它。
+[[nodiscard]] constexpr std::size_t LargestMessage(RoomMessage type) noexcept {
+    switch (type) {
+    case RoomMessage::Submit: case RoomMessage::Change: case RoomMessage::Snapshot: case RoomMessage::Items: case RoomMessage::FileInfo:
+    case RoomMessage::Members: case RoomMessage::Chat: case RoomMessage::Tasks: return SecureChannel::kMaximumMessage;
+    case RoomMessage::WantItems: case RoomMessage::WantBlocks: return 16u * 1024 * 1024;
+    case RoomMessage::Say: case RoomMessage::EditTask: return 1024u * 1024;
+    case RoomMessage::Hello: case RoomMessage::SetProfile: case RoomMessage::FileData: return 128u * 1024;
+    default: return 16u * 1024;
+    }
+}
+
 // ---- 读写同一份字段清单 ----
 struct MessageWriter {
     ItemWriter out;
@@ -94,10 +106,11 @@ struct MemberProfile {
     static void Fields(auto& self, auto& archive) { archive(self.name, self.picture); }
     static constexpr std::size_t kMaximumName = 64, kMaximumPicture = 48 * 1024;
 };
+inline constexpr std::uint32_t kMaximumRoomMembers = 32;
 struct RoomMember {
-    std::uint32_t id = 0; // 本次房间内不重复使用；新建内容的编号也按它分段
+    std::uint32_t id = 0; // 本次房间内不重复使用；新建的触发器内容按它分段编号
     MemberProfile profile;
-    std::uint32_t color = 0; // 房主按加入顺序分配的颜色序号
+    std::uint32_t color = 0; // 颜色序号，同时在房间里的人各不相同
     bool host = false, online = true;
     bool viewOnly = false; // 房主只让他看：他的修改不收
     static void Fields(auto& self, auto& archive) { archive(self.id, self.profile, self.color, self.host, self.online, self.viewOnly); }
@@ -252,8 +265,9 @@ struct WelcomeMessage {
     bool resumed = false;       // 接着断线前继续，后面直接补发缺的修改
     std::uint64_t sequence = 0; // 房间此刻的修改序号；补发到这里就算接上了
     std::uint64_t opening = 0;  // 每次开房都不同：关掉再开以后版本号从头算起，不能和上次的比
+    std::uint32_t seat = 0;     // 1 到 kMaximumRoomMembers：新建的单位、区域、物体等按它分段编号，同时在房间里的人不会重
     static void Fields(auto& self, auto& archive) {
-        archive(self.member, self.token, self.roomKey, self.map, self.resumed, self.sequence, self.opening);
+        archive(self.member, self.token, self.roomKey, self.map, self.resumed, self.sequence, self.opening, self.seat);
     }
 };
 struct MembersMessage {

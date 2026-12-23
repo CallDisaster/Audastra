@@ -13,6 +13,8 @@ namespace War3Map::Collab {
 namespace {
 constexpr const char* kSubsystem = "Collab";
 constexpr std::size_t kReadBytes = 4u * 1024u * 1024u;
+constexpr std::uint64_t kLargestMapBytes = 1024ull * 1024 * 1024; // 与 MapArchiveSession 能打开的一致
+constexpr std::uint64_t kSpareBytes = 256ull * 1024 * 1024;       // 放下地图以后还要能存盘
 
 // rsync 的滑动校验：移动一个字节只需加减一次。
 struct Rolling {
@@ -86,8 +88,11 @@ Result<FileSignature> SignFile(const std::filesystem::path& file, const KeepGoin
 Result<FileAssembly> FileAssembly::Start(const std::filesystem::path& target, FileSignature signature,
     const std::filesystem::path& oldFile, const KeepGoing& keepGoing) {
     std::error_code error;
+    if (signature.size > kLargestMapBytes) return Fail<FileAssembly>("COLLAB_FILE_TOO_LARGE", "房间里的地图超过 1 GB，编辑器打不开。");
     if (std::filesystem::exists(target, error)) return Fail<FileAssembly>("COLLAB_FILE_EXISTS", "下载用的临时文件已经存在。");
     std::filesystem::create_directories(target.parent_path(), error);
+    const auto space = std::filesystem::space(target.parent_path(), error);
+    if (!error && space.available < signature.size + kSpareBytes) return Fail<FileAssembly>("COLLAB_DISK_FULL", "磁盘空间不够放下这张地图。");
     {
         std::ofstream created(target, std::ios::binary);
         if (!created) return Fail<FileAssembly>("COLLAB_FILE_WRITE", "写不了下载用的临时文件。");

@@ -78,6 +78,7 @@ private:
     [[nodiscard]] bool OnSnapshot(SnapshotMessage message);
     [[nodiscard]] bool OnItems(ItemsMessage message);
     [[nodiscard]] bool OnChange(const SharedChange& change);
+    [[nodiscard]] bool Take(const SharedChange& change); // 内容已经查过
     void Remember(const SharedChange& change, std::uint64_t sequence); // 生效之前调用，那时还看得到改之前的内容
     void Compare();
     [[nodiscard]] bool FinishCompare();

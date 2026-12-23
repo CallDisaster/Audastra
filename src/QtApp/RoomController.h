@@ -114,6 +114,7 @@ private:
     bool marksQueued_ = false;
     std::unique_ptr<UiKit::LoadingCard> joining_; // 对照内容期间盖在窗口上，同时不收键盘鼠标
     std::vector<Collab::ItemKey> held_;
+    std::optional<quint64> asked_; // “想加入房间”的通知上写的是哪个连接
     QTimer agentIdle_;        // AI 一阵子没动静就当它做完了
     QTimer looking_;          // 在世界页里时隔一会儿报一次正在看的位置
     bool agentHeld_ = false;  // AI 自己报告过在做什么

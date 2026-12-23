@@ -47,7 +47,7 @@ QString RoomFolder::LibraryRoot() {
     return root;
 }
 
-RoomFolder RoomFolder::ForMap(const QString& mapFile) {
+RoomFolder RoomFolder::OfMap(const QString& mapFile, bool create) {
     const QFileInfo info(mapFile);
     const QDir root(LibraryRoot());
     const auto parent = info.absoluteDir();
@@ -60,7 +60,7 @@ RoomFolder RoomFolder::ForMap(const QString& mapFile) {
         const auto source = ReadJson(folder.Team(QStringLiteral("room.json"))).value(QLatin1String("source")).toString();
         if (source.compare(info.absoluteFilePath(), Qt::CaseInsensitive) == 0) return folder;
         if (QFileInfo::exists(folder.folder_)) continue;
-        if (!QDir().mkpath(folder.Team())) break;
+        if (!create || !QDir().mkpath(folder.Team())) break;
         QSaveFile record(folder.Team(QStringLiteral("room.json")));
         if (record.open(QIODevice::WriteOnly)) {
             record.write(QJsonDocument(QJsonObject{{QStringLiteral("source"), info.absoluteFilePath()}}).toJson());

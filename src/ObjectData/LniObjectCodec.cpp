@@ -477,6 +477,31 @@ template <typename Lines>
         value);
 }
 
+[[nodiscard]] Status CheckField(ObjectType type, const ModificationKey& modification) {
+    if (!ValidFieldId(modification.fieldId) || modification.fieldId == "_parent") {
+        return Status::Failure(
+            std::string(kSubsystem),
+            "lni-field-key-invalid",
+            "字段 ID 无效；_parent 必须通过专门的继承关系操作修改。");
+    }
+    const bool doodadIndex = type == ObjectType::Doodad && modification.dataIndex.has_value()
+        && modification.variation.has_value() && !modification.level.has_value();
+    if (modification.dataIndex.has_value() && !modification.level.has_value() && !doodadIndex) {
+        return Status::Failure(
+            std::string(kSubsystem),
+            "lni-field-index-invalid",
+            "dataIndex 必须与 level 一起提供。");
+    }
+    return Status::Ok();
+}
+
+[[nodiscard]] Status NotEncodable() {
+    return Status::Failure(
+        std::string(kSubsystem),
+        "lni-value-not-serializable",
+        "该值无法安全编码为 LNI；UnknownBytes 只能由原格式透传。");
+}
+
 [[nodiscard]] std::string ChangeSummary(const ObjectChange& change) {
     std::string summary;
     switch (change.kind) {
@@ -586,6 +611,25 @@ Status LniObjectDocument::RequireEditable(std::string_view operation) const {
     return Status::Ok();
 }
 
+Status LniObjectDocument::CheckObject(const std::string& rawcode, const std::optional<std::string>& parentRawcode) {
+    if (!ValidRawcode(rawcode)) {
+        return Status::Failure(
+            std::string(kSubsystem),
+            "lni-rawcode-invalid",
+            "新对象的 rawcode 必须是四字节可打印 ASCII。");
+    }
+    if (parentRawcode && (!ValidRawcode(*parentRawcode) || *parentRawcode == rawcode)) {
+        return Status::Failure(std::string(kSubsystem), "lni-parent-rawcode-invalid",
+            "自定义对象必须指定不同于自身的有效基础对象。");
+    }
+    return Status::Ok();
+}
+
+Status LniObjectDocument::CheckModification(ObjectType type, const ModificationKey& modification, const Value& value) {
+    if (auto field = CheckField(type, modification); !field.Succeeded()) return field;
+    return EncodeValue(value) ? Status::Ok() : NotEncodable();
+}
+
 Status LniObjectDocument::SetModification(
     const ObjectKey& object,
     const ModificationKey& modification,
@@ -606,27 +650,9 @@ Status LniObjectDocument::SetModification(
             "lni-object-key-invalid",
             "对象类型或 rawcode 与当前 LNI 文档不匹配。");
     }
-    if (!ValidFieldId(modification.fieldId) || modification.fieldId == "_parent") {
-        return Status::Failure(
-            std::string(kSubsystem),
-            "lni-field-key-invalid",
-            "字段 ID 无效；_parent 必须通过专门的继承关系操作修改。");
-    }
-    const bool doodadIndex = type_ == ObjectType::Doodad && modification.dataIndex.has_value()
-        && modification.variation.has_value() && !modification.level.has_value();
-    if (modification.dataIndex.has_value() && !modification.level.has_value() && !doodadIndex) {
-        return Status::Failure(
-            std::string(kSubsystem),
-            "lni-field-index-invalid",
-            "dataIndex 必须与 level 一起提供。");
-    }
+    if (auto field = CheckField(type_, modification); !field.Succeeded()) return field;
     const std::optional<std::string> encoded = EncodeValue(value);
-    if (!encoded.has_value()) {
-        return Status::Failure(
-            std::string(kSubsystem),
-            "lni-value-not-serializable",
-            "该值无法安全编码为 LNI；UnknownBytes 只能由原格式透传。");
-    }
+    if (!encoded.has_value()) return NotEncodable();
 
     const auto objectIterator = std::find_if(
         objects_.begin(),
@@ -751,10 +777,6 @@ Status LniObjectDocument::RemoveModification(const ObjectKey& object, const Modi
 Status LniObjectDocument::AddObject(
     const std::string& rawcode,
     const std::string& parentRawcode) {
-    if (!ValidRawcode(parentRawcode) || rawcode == parentRawcode) {
-        return Status::Failure(std::string(kSubsystem), "lni-parent-rawcode-invalid",
-            "自定义对象必须指定不同于自身的有效基础对象。");
-    }
     return AppendObject(rawcode, parentRawcode);
 }
 
@@ -979,18 +1001,7 @@ Status LniObjectDocument::AppendObject(
     if (!editable.Succeeded()) {
         return editable;
     }
-    if (!ValidRawcode(rawcode)) {
-        return Status::Failure(
-            std::string(kSubsystem),
-            "lni-rawcode-invalid",
-            "新对象的 rawcode 必须是四字节可打印 ASCII。");
-    }
-    if (parentRawcode && !ValidRawcode(*parentRawcode)) {
-        return Status::Failure(
-            std::string(kSubsystem),
-            "lni-parent-rawcode-invalid",
-            "父对象的 rawcode 必须是四字节可打印 ASCII。");
-    }
+    if (auto allowed = CheckObject(rawcode, parentRawcode); !allowed.Succeeded()) return allowed;
     const ObjectKey newKey{type_, rawcode};
     if (FindObject(newKey) != nullptr) {
         return Status::Failure(

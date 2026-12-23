@@ -137,15 +137,18 @@ void Detail::YieldNames(std::vector<NameRow>& rows, bool keeper, const std::func
 }
 
 void NamePlan::Remember(const ItemKey& key, const ItemValue& before, const ItemValue& after) {
-    if (!before || !after || (key.kind != ItemKind::Variable && key.kind != ItemKind::Trigger)) return;
+    if (key.kind != ItemKind::Variable && key.kind != ItemKind::Trigger) return;
     const auto handle = [&](const ItemValue& value) {
-        const auto peeked = NameOf(key, *value);
+        const auto peeked = value ? NameOf(key, *value) : std::nullopt;
         const auto name = peeked && peeked->type == 0 ? RawOf(peeked->name) : std::nullopt;
         return name ? HandleOf(key.kind, *name) : std::string{};
     };
     auto from = handle(before);
-    if (from.empty() || from == handle(after)) return;
-    (key.kind == ItemKind::Variable ? formerVariables_ : formerTriggers_).insert_or_assign(std::move(from), ItemStableId(key));
+    const auto to = handle(after);
+    if (from == to) return;
+    auto& former = key.kind == ItemKind::Variable ? formerVariables_ : formerTriggers_;
+    if (!to.empty()) former.erase(to); // 这个名称有了新主人，以后写着它的引用指的就是它
+    if (!from.empty() && !to.empty()) former.insert_or_assign(std::move(from), ItemStableId(key));
 }
 
 bool NamePlan::Arrange(TriggerDocument& document, std::span<const Arriving> items, const Lookup& entries, bool keeper) {
@@ -154,12 +157,26 @@ bool NamePlan::Arrange(TriggerDocument& document, std::span<const Arriving> item
     const bool triggers = ArrangeKind(document, ItemKind::Trigger, items, entries, keeper);
     // 撤销找回来的内容可能还写着旧名称；别人写完就断线、没来得及跟着改名的，由房主的电脑补上。
     if (keeper || std::ranges::any_of(items, &Arriving::restored)) {
-        const auto follow = [&](ItemKind kind, const auto& rows, const Former& former, Names& uses) {
+        const auto follow = [&](ItemKind kind, const auto& rows, Former& former, Names& uses) {
             if (former.empty()) return;
+            // 写完以后每一行的写法。这一批里正要写进来的也算：旧名称可能刚给了另一个新建的，写着它的引用指的是那一个。
             std::unordered_map<StableId, std::string> now;
-            std::unordered_set<std::string> taken;
-            for (const auto& row : rows) taken.insert(now.emplace(row.id, HandleOf(kind, row.name)).first->second);
-            for (const auto& [name, id] : former) if (const auto found = now.find(id); found != now.end() && !taken.contains(name)) uses.emplace(name, found->second);
+            for (const auto& row : rows) {
+                if constexpr (requires { row.type; }) if (kind == ItemKind::Trigger && row.type != 0) continue; // 注释条目在脚本里没有名称
+                now.emplace(row.id, HandleOf(kind, row.name));
+            }
+            for (const auto& item : items) {
+                if (item.key.kind != kind) continue;
+                const auto id = ItemStableId(item.key);
+                const auto peeked = item.value ? NameOf(item.key, *item.value) : std::nullopt;
+                if (!item.value || (peeked && peeked->type != 0)) { now.erase(id); continue; }
+                auto name = peeked ? RawOf(peeked->name) : std::nullopt;
+                if (!name) continue;
+                if (const auto renamed = names_.find(item.key); renamed != names_.end()) SetText(*name, renamed->second);
+                now.insert_or_assign(id, HandleOf(kind, *name));
+            }
+            for (const auto& [id, name] : now) former.erase(name);
+            for (const auto& [name, id] : former) if (const auto found = now.find(id); found != now.end()) uses.emplace(name, found->second);
         };
         follow(ItemKind::Variable, document.variables, formerVariables_, variableUses_);
         follow(ItemKind::Trigger, document.triggers, formerTriggers_, triggerUses_);

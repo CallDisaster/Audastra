@@ -221,6 +221,11 @@ std::optional<TriggerIdentityTable> TriggerIdentityTable::Decode(std::string_vie
     table.categories = GetOrdered(in); table.variables = GetOrdered(in); table.triggers = GetOrdered(in);
     table.ecas = GetIds(in); table.arguments = GetIds(in);
     if (!in.Finished()) return std::nullopt;
+    // 编号来自别人的电脑：重复或不像编号的写进文档以后，地图就存不了了。
+    std::unordered_set<StableId> seen;
+    const auto fresh = [&](StableId id) { return Trigger::PlausibleId(id) && seen.insert(id).second; };
+    for (const auto* rows : {&table.categories, &table.variables, &table.triggers}) if (!std::ranges::all_of(*rows, fresh, &OrderedItem::id)) return std::nullopt;
+    for (const auto* ids : {&table.ecas, &table.arguments}) if (!std::ranges::all_of(*ids, fresh)) return std::nullopt;
     return table;
 }
 
@@ -245,7 +250,7 @@ bool Sound(const NodeItem& node) {
 
 bool Sound(const TriggerItem& item) {
     return Bit(item.enabled) && Bit(item.customTextFlag) && Bit(item.initiallyClosed) && Bit(item.runOnInit)
-        && (!item.category || Trigger::PlausibleId(item.category)) && Sound(item.name) && Sound(item.description) && Sound(item.customText)
+        && Trigger::PlausibleId(item.category) && Sound(item.name) && Sound(item.description) && Sound(item.customText)
         && std::ranges::all_of(item.ecas, [](const auto& node) { return Sound(node); });
 }
 bool Sound(const CategoryItem& item) { return Bit(item.comment) && Sound(item.name); }
