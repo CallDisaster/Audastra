@@ -89,6 +89,9 @@ public:
     bool ResetField(int row);
     [[nodiscard]] const War3Map::ObjectData::ObjectFieldDefinition* DefinitionAt(int row) const;
     [[nodiscard]] std::optional<War3Map::ObjectData::Value> EditorValueAt(int row) const;
+    // 字段地址写成一串字（编号:等级:数据列:变体），联机时用它说停在哪一格。
+    [[nodiscard]] std::string FieldAt(int row) const;
+    [[nodiscard]] int RowOf(std::string_view field) const; // 没有或被筛掉时为 -1
 
     // 自动填充等级：同一字段（字段编号、数据列、变体相同）在当前对象上的各等级，不受搜索/分类过滤影响。
     // 不是多等级字段或字段不能按数值/文本填充时无类型。

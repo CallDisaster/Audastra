@@ -51,7 +51,8 @@ public:
     void SetFollowing(std::optional<Collab::RoomClient::PresenceKey> who); // 正在跟着谁走
     void RefreshPlaces() { RefreshMembers(); }         // 改名、换页之后重写成员所在位置
     [[nodiscard]] int Unread() const noexcept { return unread_; }
-    [[nodiscard]] static QPixmap Avatar(const Collab::MemberProfile& profile, std::uint32_t color, int size, qreal ratio, bool agent = false);
+    [[nodiscard]] static QString AreaNames(Collab::RoomRights rights); // “触发器、物体”
+    [[nodiscard]] static QPixmap Avatar(const Collab::MemberProfile& profile, std::uint32_t color, int size, qreal ratio, bool agent = false, bool editing = false);
 
 signals:
     void HostRequested();
@@ -60,6 +61,7 @@ signals:
     void GoToItem(const War3Map::Collab::ItemKey& key);
     void RevertRequested(quint64 sequence);
     void FollowRequested(quint32 member, bool agent); // 再点一次是不跟了
+    void TaskAccepted(quint64 task, bool agent);      // 别人请本机（或本机的 AI）做的事，作者答应了
     void ProfileEdited(const QString& name, const QByteArray& picture);
     void RelayEdited(const QString& address);
     void UnreadChanged(int count);
@@ -88,7 +90,12 @@ private:
     [[nodiscard]] QWidget* TaskRow(const Collab::RoomTask& task);
     [[nodiscard]] QWidget* EditRow(const RoomSession::Edit& edit);
     [[nodiscard]] bool Shown(const Collab::ChatEntry& entry) const;
-    void RefreshChannels();
+    struct Channel { QString id, name; bool own = false; }; // own：大家自己加的，可以改名和删除
+    [[nodiscard]] std::vector<Channel> AllChannels() const;
+    void RebuildChannels();  // 频道增减、改名之后
+    void RefreshChannels();  // 只更新未读数
+    void EditChannel(Collab::EditChannelMessage::Action action, const QString& id, const QString& name);
+    void ShowAskMenu(const Collab::RoomTask& task, const QPoint& at);
     void RefreshAttached();
     void AttachPicture(const QImage& image);
     [[nodiscard]] bool TakePicture(const QMimeData& given); // 粘贴或拖进来的图片；不是图片时返回 false
@@ -117,8 +124,9 @@ private:
     QToolButton *copyInvite_ = nullptr, *leave_ = nullptr;
     QVBoxLayout *requestRows_ = nullptr, *memberRows_ = nullptr, *chatRows_ = nullptr;
     QTabBar* views_ = nullptr; // 次序与 View 相同
-    QButtonGroup* channels_ = nullptr;
     QWidget *channelBar_ = nullptr, *compose_ = nullptr;
+    std::vector<std::pair<Channel, QToolButton*>> tabs_; // 频道栏上的几个
+    QString channel_ = QStringLiteral("all"); // 现在看的频道，"all" 是全部
     QScrollArea* chatArea_ = nullptr;
     QFrame* attachedArea_ = nullptr;
     QVBoxLayout* attachedRows_ = nullptr;
@@ -128,7 +136,7 @@ private:
     QHash<QString, int> channelUnread_;
     int unread_ = 0;
     bool atEnd_ = true, membersQueued_ = false, editsQueued_ = false;
-    bool viewOnly_ = false; // 现在的任务和改动是按这个画的
+    Collab::RoomRights rights_ = Collab::kEveryArea; // 现在的任务和改动是按这个画的
     std::optional<Collab::RoomClient::PresenceKey> following_;
 };
 

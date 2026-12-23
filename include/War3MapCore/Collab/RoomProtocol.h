@@ -19,10 +19,10 @@ inline constexpr std::uint32_t kRoomProtocol = 1; // 消息格式变了就加一
 enum class RoomMessage : std::uint8_t {
     // 来宾 → 房主
     Hello = 1, Submit = 2, Say = 3, SetPresence = 4, WantFile = 5, WantBlocks = 6, WantSnapshot = 7, WantItems = 8, SetProfile = 9, Leave = 10,
-    EditTask = 11,
+    EditTask = 11, EditChannel = 12,
     // 房主 → 来宾
     Waiting = 32, Refused = 33, Welcome = 34, Change = 35, Accepted = 36, Stale = 37, Members = 38, Chat = 39, Presence = 40,
-    FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45, NoFile = 46, Tasks = 47, Heard = 48,
+    FileInfo = 41, FileData = 42, Snapshot = 43, Items = 44, Closed = 45, NoFile = 46, Tasks = 47, Heard = 48, Channels = 49,
     // 双向：保持连接、测延迟
     Ping = 64, Pong = 65,
 };
@@ -113,7 +113,8 @@ template <class T> [[nodiscard]] std::optional<T> UnpackMessage(std::string_view
 struct MemberProfile {
     std::string name;    // 作者自己填的名字
     std::string picture; // 小头像（PNG，不超过 48 KB）；为空时界面用名字首字和颜色代替
-    static void Fields(auto& self, auto& archive) { archive(self.name, self.picture); }
+    bool assistant = false; // 这台编辑器的内置 AI 能用：别人可以把任务交给它，做不做由他决定
+    static void Fields(auto& self, auto& archive) { archive(self.name, self.picture, self.assistant); }
     static constexpr std::size_t kMaximumName = 64, kMaximumPicture = 48 * 1024;
 };
 inline constexpr std::uint32_t kMaximumRoomMembers = 32;
@@ -122,8 +123,8 @@ struct RoomMember {
     MemberProfile profile;
     std::uint32_t color = 0; // 颜色序号，同时在房间里的人各不相同
     bool host = false, online = true;
-    bool viewOnly = false; // 房主只让他看：他的修改不收
-    static void Fields(auto& self, auto& archive) { archive(self.id, self.profile, self.color, self.host, self.online, self.viewOnly); }
+    RoomRights rights = kEveryArea; // 房主让他改哪几块，别的块里他的修改不收
+    static void Fields(auto& self, auto& archive) { archive(self.id, self.profile, self.color, self.host, self.online, self.rights); }
 };
 
 // 编辑器里的一个位置，写法与选中广播（Plugins::SelectionRecord）相同：页面、种类、所属和稳定编号。
@@ -142,10 +143,11 @@ struct MemberPresence {
     RoomTarget at;
     std::uint32_t count = 0;   // 一共选中几个
     bool editing = false;      // 正在改（参数窗口开着、正在输入）
+    std::string field, label;  // 停在 at 里的哪一格、那一格叫什么，见 UiKit::FieldPlace
     std::string activity;      // AI 正在做的事，一句话
-    static void Fields(auto& self, auto& archive) { archive(self.at, self.count, self.editing, self.activity); }
+    static void Fields(auto& self, auto& archive) { archive(self.at, self.count, self.editing, self.field, self.label, self.activity); }
     bool operator==(const MemberPresence&) const = default;
-    [[nodiscard]] bool Reasonable() const noexcept { return at.Reasonable() && activity.size() <= 2048; }
+    [[nodiscard]] bool Reasonable() const noexcept { return at.Reasonable() && (std::max)(field.size(), label.size()) <= 512 && activity.size() <= 2048; }
 };
 struct PresenceMessage {
     static constexpr auto kType = RoomMessage::Presence;
@@ -186,7 +188,30 @@ struct ChatEntry {
 };
 [[nodiscard]] bool IsPicture(std::string_view bytes) noexcept; // 开头是不是 PNG 或 JPEG
 void DropOldPictures(std::vector<ChatEntry>& chat); // 新加入的人要整份下载聊天记录，不能越攒越大
+// 自带的频道，名字由各台编辑器自己显示。
 inline constexpr std::array<std::string_view, 5> kRoomChannels{"all", "triggers", "terrain", "objects", "ai"};
+struct RoomChannel { // 大家自己加的频道
+    std::string id, name;
+    static void Fields(auto& self, auto& archive) { archive(self.id, self.name); }
+    bool operator==(const RoomChannel&) const = default;
+    static constexpr std::size_t kMaximumName = 60, kMaximumCount = 20;
+};
+struct EditChannelMessage {
+    static constexpr auto kType = RoomMessage::EditChannel;
+    enum class Action : std::uint8_t { Add, Rename, Remove };
+    Action action = Action::Add;
+    std::string id, name;     // 新加的没有 id
+    std::uint64_t number = 0; // 和 SayMessage 的一起数
+    static void Fields(auto& self, auto& archive) { archive(self.action, self.id, self.name, self.number); }
+    [[nodiscard]] bool Reasonable() const noexcept {
+        return action <= Action::Remove && id.size() <= 32 && name.size() <= RoomChannel::kMaximumName && (action == Action::Remove || !name.empty());
+    }
+};
+struct ChannelsMessage {
+    static constexpr auto kType = RoomMessage::Channels;
+    std::vector<RoomChannel> channels;
+    static void Fields(auto& self, auto& archive) { archive(self.channels); }
+};
 struct SayMessage {
     static constexpr auto kType = RoomMessage::Say;
     bool agent = false;
@@ -219,24 +244,32 @@ struct RoomTask {
     bool agent = false;          // 是他的 AI 在做
     std::string ownerName, result; // 做完以后的结果
     std::int64_t timeMs = 0;     // 最后一次变动
+    // 请某个人（或他的 AI）来做。他接下之前还是 Open，别人也可以先领。
+    std::uint32_t asked = 0, asker = 0; // 请谁、谁请的；0 表示没有请人
+    bool askedAgent = false;
+    std::string askedName, askerName;
+    std::string declined;        // 上次请的这个人没接
     static void Fields(auto& self, auto& archive) {
-        archive(self.id, self.text, self.author, self.cards, self.state, self.owner, self.agent, self.ownerName, self.result, self.timeMs);
+        archive(self.id, self.text, self.author, self.cards, self.state, self.owner, self.agent, self.ownerName, self.result, self.timeMs,
+            self.asked, self.asker, self.askedAgent, self.askedName, self.askerName, self.declined);
     }
     bool operator==(const RoomTask&) const = default;
     static constexpr std::size_t kMaximumText = 2 * 1024, kMaximumCount = 200;
 };
 struct EditTaskMessage {
     static constexpr auto kType = RoomMessage::EditTask;
-    enum class Action : std::uint8_t { Add, Take, Release, Finish, Remove };
+    enum class Action : std::uint8_t { Add, Take, Release, Finish, Remove, Ask, Decline };
     Action action = Action::Add;
     bool agent = false;
     std::uint64_t id = 0;        // 新加的为 0
     std::string text;            // Add：做什么；Finish：结果
     std::vector<ChatCard> cards; // Add
     std::uint64_t number = 0;    // 和 SayMessage 的一起数
-    static void Fields(auto& self, auto& archive) { archive(self.action, self.agent, self.id, self.text, self.cards, self.number); }
+    std::uint32_t to = 0;        // Add、Ask：请谁做；0 表示不请人
+    bool toAgent = false;
+    static void Fields(auto& self, auto& archive) { archive(self.action, self.agent, self.id, self.text, self.cards, self.number, self.to, self.toAgent); }
     [[nodiscard]] bool Reasonable() const noexcept {
-        return action <= Action::Remove && text.size() <= RoomTask::kMaximumText && cards.size() <= ChatEntry::kMaximumCards
+        return action <= Action::Decline && text.size() <= RoomTask::kMaximumText && cards.size() <= ChatEntry::kMaximumCards
             && std::ranges::all_of(cards, [](const auto& card) { return card.Reasonable(); });
     }
 };

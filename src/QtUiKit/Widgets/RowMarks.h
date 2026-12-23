@@ -43,8 +43,9 @@ private:
 
 // 别人发来的图片：只认 PNG 和 JPEG，长或宽超过 maximumSide 的不解码，返回空图。给了 room 时直接解成放得下的大小。
 [[nodiscard]] QImage ReceivedPicture(const QByteArray& bytes, int maximumSide, const QSize& room = {});
-// 圆形头像：有图片用图片，没有就用名字首字；外圈是这个人的颜色。agent 为真时右下角加一个小标记，表示是他的 AI。
-[[nodiscard]] QPixmap MemberAvatar(const QByteArray& picture, const QString& name, const QColor& color, int size, qreal ratio, bool agent = false);
+// 圆形头像：有图片用图片，没有就用名字首字；外圈是这个人的颜色。右下角可以加一个小标记：是他的 AI，或者他正在改。
+enum class AvatarSign { None, Agent, Editing };
+[[nodiscard]] QPixmap MemberAvatar(const QByteArray& picture, const QString& name, const QColor& color, int size, qreal ratio, AvatarSign sign = AvatarSign::None);
 // 给人分配的颜色，按加入顺序取。
 [[nodiscard]] QColor MemberColor(unsigned index);
 

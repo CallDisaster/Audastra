@@ -35,6 +35,7 @@ namespace War3Map::Trigger {
 class UiCatalog;
 struct UiDefinition;
 }
+namespace War3Map::UiKit { class FieldPresence; struct FieldPlace; }
 
 // WE 式函数选择：分类筛选 + “分类 - 函数名”平铺列表（带分类图标）+ 详情。
 // 可调整大小，尺寸与分栏比例记在本机设置里。
@@ -104,6 +105,10 @@ public:
     // 模型、图像参数的“值”旁显示“选择…”，打开物编的资源选择器；未设置时只能手填路径。
     void SetResourcePickerFactory(War3Map::Modules::ObjectResourcePickerFactory factory);
     [[nodiscard]] std::optional<War3Map::StableId> RequestedNestedEca() const noexcept;
+    // 联机时：光标在哪一行就算停在哪一格；别人停在的那一行外面有他的颜色，名称下面是头像。
+    // place 指向这条语句，field 是到这里为止的路径（见 FieldOf）。
+    void ShowPeople(War3Map::UiKit::FieldPresence* presence, War3Map::UiKit::FieldPlace place);
+    [[nodiscard]] static std::string FieldOf(std::string path, std::size_t position);
 
     // “在地图中选择”（原版 WE 的选择单位）：exec() 以 kMapPickResult 返回，窗口与各参数的修改都保留；
     // 调用方切到世界页点选，再用 FinishMapPick 填回并再次 exec()。

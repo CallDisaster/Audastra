@@ -286,9 +286,23 @@ public:
     void OnControllerEvent(Entry* entry, const QJsonObject& event) {
         const QString type = event.value(QStringLiteral("type")).toString();
         if (type == QStringLiteral("error")) entry->lastError = event.value(QStringLiteral("text")).toString();
+        if (type == QStringLiteral("run_end")) ReportFinished(*entry, event.value(QStringLiteral("success")).toBool());
         if (entry != foreground) return;
         if (type == QStringLiteral("conversations")) { emit q->Event(AnnotateRunning(event)); return; }
         emit q->Event(event);
+    }
+
+    void ReportFinished(const Entry& entry, bool success) {
+        QString answer;
+        const auto transcript = entry.controller->TranscriptSnapshot();
+        for (auto it = transcript.constEnd(); answer.isEmpty() && it != transcript.constBegin();) {
+            const auto said = (--it)->toObject();
+            const auto type = said.value(QStringLiteral("type")).toString();
+            if (type == QStringLiteral("user_message")) break;
+            if (type == QStringLiteral("assistant_message")) answer = said.value(QStringLiteral("text")).toString().trimmed();
+        }
+        if (!success && answer.isEmpty()) answer = entry.lastError;
+        emit q->RunFinished(entry.controller->CurrentSessionId(), success, answer);
     }
 
     void OnControllerBusy(Entry* entry, bool busy) {
@@ -767,6 +781,45 @@ public:
         sender->controller->RecordNotice(text, senderSessionId);
     }
 
+    // 新建一个会话并在后台用这段话开始。返回会话编号；开始不了时为空，原因写进 error。
+    QString SpawnSession(const QString& title, const QString& text, int hop, const Entry* sender, QString& error) {
+        Entry* created = CreateEntry();
+        created->lastError.clear();
+        const QString before = created->controller->CurrentSessionId();
+        created->controller->NewConversation();
+        // 只有拿到一个无人持有的新会话才继续；否则绝不改名、启动或归档别人的会话。
+        if (!HasFreshSession(*created, before)) {
+            error = QStringLiteral("无法创建新会话：%1").arg(created->lastError.isEmpty() ? QStringLiteral("没有得到新的会话编号。") : created->lastError);
+            Retire(*created);
+            return {};
+        }
+        const QString id = created->controller->CurrentSessionId();
+        created->controller->RenameConversation(id, title);
+        QString reason;
+        const bool started = StartRelayed(*created, text, hop, sender, reason);
+        if (!started) {
+            // 没能开始的空会话移到归档，不留在列表里。
+            (void)AgentSessionStore(HistoryDirectory()).Archive(sessionMap, id);
+            Retire(*created);
+            error = QStringLiteral("新会话未能开始：%1").arg(reason);
+        }
+        ScheduleListRefresh();
+        return started ? id : QString();
+    }
+
+    QString StartTask(const QString& title, const QString& text, QString& error) {
+        if (!settings.aiEnabled) { error = QStringLiteral("内置 AI 已关闭。"); return {}; }
+        if (RunningCount() >= kMaxConcurrentRuns) { error = ConcurrencyMessage(); return {}; }
+        const Entry* sender = foreground; // 沿用作者现在用的模型
+        return SpawnSession(ClipText(title.simplified(), kTitleChars), text, 0, sender, error);
+    }
+
+    bool Ready() const {
+        return settings.aiEnabled && settings.allowEdits && std::ranges::any_of(settings.providers, [](const auto& provider) {
+            return provider.enabled && std::ranges::any_of(provider.models, [](const auto& model) { return model.enabled && !model.id.isEmpty(); });
+        });
+    }
+
     QJsonObject SpawnAgent(Entry& sender, const QJsonObject& arguments) {
         if (auto bad = UnknownArgument(arguments, {QStringLiteral("title"), QStringLiteral("task")})) return *bad;
         QString title, task;
@@ -779,28 +832,10 @@ public:
         if (auto refused = RelayRefusal(sender, hop)) return *refused;
         if (RunningCount() >= kMaxConcurrentRuns)
             return ToolError(QStringLiteral("AGENT_CONCURRENCY_LIMIT"), ConcurrencyMessage());
-        Entry* created = CreateEntry();
-        created->lastError.clear();
-        const QString before = created->controller->CurrentSessionId();
-        created->controller->NewConversation();
-        // 只有拿到一个无人持有的新会话才继续；否则绝不改名、启动或归档别人的会话。
-        if (!HasFreshSession(*created, before)) {
-            const QString reason = created->lastError.isEmpty() ? QStringLiteral("没有得到新的会话编号。") : created->lastError;
-            Retire(*created);
-            return ToolError(QStringLiteral("AGENT_SPAWN_FAILED"), QStringLiteral("无法创建新会话：%1").arg(reason));
-        }
-        const QString id = created->controller->CurrentSessionId();
-        created->controller->RenameConversation(id, title);
         QString error;
-        if (!StartRelayed(*created, RelayText(sender, task), hop, &sender, error)) {
-            // 没能开始的空会话移到归档，不留在列表里。
-            (void)AgentSessionStore(HistoryDirectory()).Archive(sessionMap, id);
-            Retire(*created);
-            ScheduleListRefresh();
-            return ToolError(QStringLiteral("AGENT_SPAWN_FAILED"), QStringLiteral("新会话未能开始：%1").arg(error));
-        }
+        const QString id = SpawnSession(title, RelayText(sender, task), hop, &sender, error);
+        if (id.isEmpty()) return ToolError(QStringLiteral("AGENT_SPAWN_FAILED"), error);
         ++sender.sends;
-        ScheduleListRefresh();
         return {{QStringLiteral("ok"), true}, {QStringLiteral("session_id"), id}, {QStringLiteral("title"), title},
             {QStringLiteral("state"), QStringLiteral("running")}, {QStringLiteral("hop"), hop}};
     }
@@ -988,9 +1023,11 @@ AgentHub::AgentHub(QObject* parent) : QObject(parent), impl_(std::make_unique<Im
 AgentHub::~AgentHub() = default;
 
 void AgentHub::SetSettings(const AgentSettings& settings) {
+    const bool ready = Ready();
     impl_->settings = settings;
     impl_->settingsConfigured = true;
     impl_->ForEachController([&settings](AgentController& controller) { controller.SetSettings(settings); });
+    if (Ready() != ready) emit ReadyChanged(!ready);
 }
 
 void AgentHub::SetActiveMap(QString title, QString identity, QString conversationIdentity) {
@@ -1078,6 +1115,14 @@ QString AgentHub::DispatchingSessionId() const { return impl_->dispatchingSessio
 
 QString AgentHub::CurrentFeedbackConversationSnippet(qsizetype maxUtf8Bytes) const {
     return impl_->foreground ? impl_->foreground->controller->CurrentFeedbackConversationSnippet(maxUtf8Bytes) : QString();
+}
+
+bool AgentHub::Ready() const { return impl_->Ready(); }
+
+QString AgentHub::StartTask(const QString& title, const QString& text, QString& error) { return impl_->StartTask(title, text, error); }
+
+void AgentHub::StopSession(const QString& sessionId) {
+    if (const auto* entry = impl_->EntryForSession(sessionId); entry && entry->controller->IsBusy()) entry->controller->Stop();
 }
 
 QJsonArray AgentHub::AgentToolDefinitions() {

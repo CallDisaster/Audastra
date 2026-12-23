@@ -39,6 +39,21 @@ enum class ItemKind : std::uint8_t {
     TerrainPiece = 17,    // 地形自带的模型（悬崖、坡道上的装饰），水和悬崖笔刷会去掉它们
 };
 
+// 地图内容分成几块，房主可以按人决定让谁改哪几块。权限写成几块合在一起的一个数，0 就是只能看。
+using RoomRights = std::uint8_t;
+inline constexpr RoomRights kTriggerArea = 1, kObjectArea = 2, kWorldArea = 4, kFileArea = 8, kSettingsArea = 16, kEveryArea = 31;
+// 改这类内容要有哪一块的权限，有其中一块就行：共用文字哪里都用得到。
+[[nodiscard]] constexpr RoomRights AreasOf(ItemKind kind) noexcept {
+    switch (kind) {
+    case ItemKind::TriggerGlobals: case ItemKind::Category: case ItemKind::Variable: case ItemKind::Trigger: return kTriggerArea;
+    case ItemKind::Object: return kObjectArea;
+    case ItemKind::Asset: case ItemKind::Sound: return kFileArea;
+    case ItemKind::MapOptions: return kSettingsArea;
+    case ItemKind::Text: return kEveryArea;
+    default: return kWorldArea;
+    }
+}
+
 struct ItemKey {
     ItemKind kind = ItemKind::Trigger;
     std::string id; // 触发器类按 8 字节稳定编号，物体按“类别 + 编号”，地图资料见 MapRowId，导入文件是大写的归档路径，地形见 TerrainItems.h
@@ -143,8 +158,8 @@ public:
     // 编号对不上或中间缺了别人的修改时返回 false，由会话重新对照。
     [[nodiscard]] bool OnAccepted(std::uint64_t clientNumber, std::uint64_t sequence);
     void OnStale(std::uint64_t clientNumber);
-    // 本机的修改全部作废：之后当作别人的内容写回来。held 为真的写不进去，不动。返回作废了没有。
-    bool Withdraw(const Held& held = {});
+    // 本机的修改作废：之后当作别人的内容写回来。kept 为真的不动。返回作废了哪些。
+    std::vector<ItemKey> Withdraw(const Held& kept = {});
     // 只接受紧接着的下一份；顺序断了返回 false，由会话重新对照。
     [[nodiscard]] bool OnRemote(const SharedChange& change);
 

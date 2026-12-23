@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RoomAssignments.h"
 #include "RoomPanel.h"
 #include "RoomPrograms.h"
 #include "RoomSession.h"
@@ -17,12 +18,12 @@
 
 class QDockWidget;
 class QTreeView;
-namespace War3Map::Modules { class ObjectModule; class TriggerModule; class WorldModule; }
+namespace War3Map::Modules { class ObjectModule; class TriggerModule; class VariablesModule; class WorldModule; }
 namespace War3Map::Plugins { class EventBus; class SelectionBroadcast; struct NotificationPost; }
 namespace War3Map::QtPlugins { class SlotMenus; }
 namespace War3Map::Services { class CommandRegistry; }
 namespace War3Map::Shell { struct NavigationTarget; }
-namespace War3Map::UiKit { class LoadingCard; class RowMarks; }
+namespace War3Map::UiKit { class FieldPresence; class LoadingCard; class RowMarks; }
 
 namespace War3Map::QtApp {
 class LiveEditorTools;
@@ -36,10 +37,12 @@ public:
         QtProject::EditorProject& project;
         Plugins::EventBus& events;
         const Plugins::SelectionBroadcast& selection;
+        UiKit::FieldPresence& fields;
         QtPlugins::SlotMenus& menus;
         Services::CommandRegistry& commands;
         Modules::TriggerModule& triggers;
         Modules::ObjectModule& objects;
+        Modules::VariablesModule& variables;
         Modules::WorldModule& world;
         std::function<bool(const QString& file)> openMap;
         std::function<void(const Shell::NavigationTarget&)> navigate;
@@ -49,6 +52,7 @@ public:
         std::function<void(const Plugins::NotificationPost&)> notify;
         std::function<void(const std::string& key)> withdraw;
         std::function<QStringList()> recentMaps;
+        QtCollab::RoomAssignments::Assistant assistant; // 内置 AI
         bool remember = true; // 读写本机保存的名字和头像
     };
     RoomController(Parts parts, QDockWidget& dock);
@@ -73,6 +77,8 @@ public:
     // 给 AI 的工具（RoomAgentTools.cpp），以及 AI 每次调用别的工具时顺手更新“正在做什么”。
     void RegisterTools(LiveEditorTools& tools);
     void NoteAgentTool(const QString& tool, const QString& title);
+    void SetAssistantReady(bool ready); // 内置 AI 能不能替别人做事；房间里的人据此决定能不能请它
+    [[nodiscard]] QtCollab::RoomAssignments& Assignments() noexcept { return assignments_; }
 
 signals:
     void ButtonChanged();
@@ -91,6 +97,7 @@ private:
     void SendPresence();
     [[nodiscard]] std::optional<Collab::RoomTarget> GroundTarget(bool brushing) const; // 世界页里正在看或正在刷的地面
     [[nodiscard]] QJsonObject AgentStatus(const QJsonObject& arguments) const;
+    [[nodiscard]] std::optional<std::string> ChannelId(const QString& given) const; // 名字或编号；没有这个频道时为空
     void ReportAgent(const QString& activity, const Collab::RoomTarget& target);
     void RefreshMarks();
     void ScheduleMarks();
@@ -109,8 +116,10 @@ private:
     QPointer<QDockWidget> dock_;
     QtCollab::RoomSession session_;
     QtCollab::RoomPrograms programs_;
+    QtCollab::RoomAssignments assignments_;
+    Collab::MemberProfile profile_;
     QPointer<QtCollab::RoomPanel> panel_;
-    QPointer<UiKit::RowMarks> explorerMarks_, logicMarks_, objectMarks_, worldMarks_;
+    QPointer<UiKit::RowMarks> explorerMarks_, logicMarks_, objectMarks_, fieldMarks_, variableMarks_, worldMarks_;
     std::vector<Collab::ChatCard> copied_; // 刚复制的触发器或条件动作；之后别处又复制了东西就作废
     std::vector<Collab::SharedWorkspace::Notice> conflicts_;
     qint64 conflictsAt_ = 0;
@@ -121,7 +130,7 @@ private:
     QTimer agentIdle_;        // AI 一阵子没动静就当它做完了
     QTimer looking_;          // 在世界页里时隔一会儿报一次正在看的位置
     bool agentHeld_ = false;  // AI 自己报告过在做什么
-    bool viewOnly_ = false;   // 已经告诉过作者他只能看
+    Collab::RoomRights rights_ = Collab::kEveryArea; // 已经告诉过作者他能改哪几块
     std::optional<Collab::RoomClient::PresenceKey> following_; // 画面跟着谁走；自己一动手就停
     Collab::RoomTarget followed_;
     bool watching_ = false;

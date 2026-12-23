@@ -66,18 +66,24 @@ void RoomClient::SetProfile(MemberProfile profile) {
 void RoomClient::MapReady(SharedWorkspace& workspace, std::string openedSha256, Prepare prepare) {
     if (stage_ != Stage::Opening) return;
     workspace_ = &workspace;
+    workspace_->UseRights(Rights());
     opened_ = std::move(openedSha256);
     prepare_ = std::move(prepare);
     SetStage(Stage::Comparing);
     Send(WantSnapshotMessage{opened_});
 }
 
+bool RoomClient::TakeBack() {
+    if (!CanFlush() || workspace_->State().Waiting()) return false; // 正在等回执的里面也有的话，等它退回来
+    for (const auto& key : workspace_->Withdraw()) {
+        news_.items = true;
+        news_.withdrawn |= key.kind == ItemKind::Text ? 0 : AreasOf(key.kind);
+    }
+    return true;
+}
+
 bool RoomClient::Flush(std::string label, std::int64_t nowMs) {
     if (!CanFlush()) return false;
-    if (ViewOnly()) {
-        if (workspace_->Withdraw()) news_.items = news_.withdrawn = true;
-        return false;
-    }
     auto change = workspace_->TakeOutgoing(std::move(label), nowMs);
     if (!change) return false;
     sentAt_ = workspace_->State().Sequence();
@@ -298,13 +304,11 @@ bool RoomClient::Received(std::string_view bytes) {
         const auto message = UnpackMessage<StaleMessage>(bytes);
         if (!message || stage_ != Stage::Live) return false;
         auto& state = workspace_->State();
-        if (ViewOnly()) { // 发出时还能改，到房主那里已经只能看
-            if (workspace_->Withdraw()) news_.items = news_.withdrawn = true;
-            return true;
-        }
         if (!state.Waiting() || state.WaitingNumber() != message->clientNumber) return false;
+        const bool forbidden = std::ranges::any_of(state.WaitingChange()->writes, [&](const auto& write) { return !workspace_->Allowed(write.key); });
         state.OnStale(message->clientNumber);
         news_.items = true;
+        if (forbidden) return true; // 发出时还能改，到房主那里已经不让改了
         // 让它过期的那份修改总是先到。没有新修改却过期，说明记的版本号不对：再发多少次都一样，重新逐条对照。
         if (state.Sequence() != sentAt_) { diverged_ = 0; return true; }
         if (++diverged_ > 3) return false;
@@ -318,6 +322,7 @@ bool RoomClient::Received(std::string_view bytes) {
         if (!message) return false;
         members_.clear();
         for (auto& member : message->members) members_[member.id] = std::move(member);
+        if (workspace_) workspace_->UseRights(Rights());
         const auto here = [&](const auto& item) { const auto found = members_.find(item.first.member); return found != members_.end() && found->second.online; };
         if (std::erase_if(presences_, std::not_fn(here))) news_.presence = true;
         for (auto item = early_.begin(); item != early_.end();) {
@@ -357,6 +362,13 @@ bool RoomClient::Received(std::string_view bytes) {
         if (!message || message->tasks.size() > RoomTask::kMaximumCount) return false;
         tasks_ = std::move(message->tasks);
         news_.tasks = true;
+        return true;
+    }
+    case RoomMessage::Channels: {
+        auto message = UnpackMessage<ChannelsMessage>(bytes);
+        if (!message || message->channels.size() > RoomChannel::kMaximumCount) return false;
+        channels_ = std::move(message->channels);
+        news_.channels = true;
         return true;
     }
     case RoomMessage::Heard: {

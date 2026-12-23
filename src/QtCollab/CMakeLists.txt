@@ -2,6 +2,7 @@
 qt_add_library(War3MapQtCollab STATIC
     AssetSource.cpp AssetSource.h
     GuestWorker.cpp
+    RoomAssignments.cpp RoomAssignments.h
     RoomDocument.cpp RoomDocument.h
     RoomFolder.cpp RoomFolder.h
     RoomLink.cpp RoomLink.h

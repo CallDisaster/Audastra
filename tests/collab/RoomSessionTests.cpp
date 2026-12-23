@@ -4,6 +4,7 @@
 #include "AssetOwnedPayload.h"
 #include "Commands/MapDataCommands.h"
 #include "EditorProject.h"
+#include "RoomAssignments.h"
 #include "RoomPrograms.h"
 #include "RoomSession.h"
 #include "War3MapCore/MapArchiveSession.h"
@@ -156,6 +157,16 @@ struct Desk {
     std::size_t notices = 0, blocked = 0, integrated = 0, reverted = 0;
     bool code = false; // 收到过别人改的触发器、脚本或导入文件
     QString opened;
+    QStringList started, stopped, told; // 本机的 AI 开始做的、被叫停的；作者看到的通知
+    RoomAssignments assignments{session,
+        {[this](const QString&, const QString& text, QString& error) {
+             if (text.contains(QStringLiteral("broken"))) { error = QStringLiteral("no model"); return QString(); }
+             started << text;
+             return QStringLiteral("run %1").arg(started.size());
+         },
+            [this](const QString& run) { stopped << run; }, [](const QString&) {}},
+        [this](const char* key, int, const QString& title, const QString& text, RoomAssignments::Actions) { told << QStringLiteral("%1|%2|%3").arg(QLatin1String(key), title, text); },
+        [](const std::string&) {}};
 
     Desk(const Library& shared, unsigned seed, const char* name, const QTemporaryDir& home)
         : library(shared), maps(home.filePath(QString::fromLatin1(name) + QStringLiteral("/Map"))), hand(StartDocument(shared.catalog), shared.catalog, seed) {
@@ -394,6 +405,68 @@ void Settle(std::initializer_list<Desk*> desks, const std::string& where, bool l
     }
 }
 
+// 自己加的频道；把事情交给别人和别人的 AI：对方同意了才开始，结果写回清单，请的人收到通知。
+void RunTogether(Desk& host, Desk& guest) {
+    using Action = EditTaskMessage::Action;
+    using State = RoomTask::State;
+    using Answer = RoomAssignments::Answer;
+    host.session.EditChannel({EditChannelMessage::Action::Add, {}, "Boss 战"});
+    Wait([&] { return guest.session.Channels().size() == 1; }, "a new channel");
+    const auto channel = guest.session.Channels().front();
+    guest.session.Say({false, channel.id, "这里说", {}});
+    Wait([&] { return host.session.Chat().back().channel == channel.id && channel.name == "Boss 战"; }, "words in the new channel");
+
+    const auto ask = [&](const std::string& text, bool agent) {
+        host.session.EditTask({Action::Add, false, 0, text, {{{"triggers", "trigger", {}, "5"}, "Start0", {}}}, 0, guest.session.Self(), agent});
+        Wait([&] { return !guest.session.Tasks().empty() && guest.session.Tasks().back().text == text; }, "the task arrives: " + text);
+        return guest.session.Tasks().back().id;
+    };
+    const auto at = [&](Desk& desk, std::uint64_t id) {
+        const auto task = std::ranges::find(desk.session.Tasks(), id, &RoomTask::id);
+        return task == desk.session.Tasks().end() ? RoomTask{} : *task;
+    };
+    const auto told = [&](Desk& desk, const QString& part) { return std::ranges::any_of(desk.told, [&](const QString& line) { return line.contains(part); }); };
+    auto id = ask("nobody can", true);
+    Require(!at(guest, id).asked && !guest.assignments.Asked(Answer::Take), "an assistant that is not there is not asked");
+    guest.session.SetProfile({"Guest", {}, true});
+    Wait([&] { return host.session.Members().at(guest.session.Self()).profile.assistant; }, "everybody sees the assistant");
+
+    id = ask("改出怪速度", true);
+    Require(guest.assignments.Asked(Answer::Take) && guest.assignments.Asked(Answer::Trust) && guest.started.empty() && told(guest, QStringLiteral("Host 请你的 AI 做一件事|改出怪速度")),
+        "the author is asked first");
+    guest.assignments.Reply(Answer::Take);
+    Wait([&] { return guest.started.size() == 1; }, "the assistant starts");
+    Require(guest.started.back().contains(QStringLiteral("改出怪速度")) && guest.started.back().contains(QStringLiteral("page=triggers kind=trigger id=5"))
+        && at(guest, id).state == State::Taken && at(guest, id).agent && !guest.assignments.Asked(Answer::Take), "it knows what to do");
+    guest.assignments.AssistantFinished(QStringLiteral("run 1"), true, QStringLiteral("已经改快"));
+    Wait([&] { return at(host, id).state == State::Done; }, "the result comes back");
+    Require(at(host, id).result == "已经改快" && told(host, QStringLiteral("Guest 的 AI 做完了|改出怪速度：已经改快")), "whoever asked is told");
+
+    id = ask("加一段对话", true);
+    guest.assignments.Reply(Answer::Trust);
+    Wait([&] { return guest.started.size() == 2; }, "starts again");
+    host.session.EditTask({Action::Remove, false, id, {}, {}});
+    Wait([&] { return guest.stopped == QStringList{QStringLiteral("run 2")}; }, "a task taken off the list stops the assistant");
+    id = ask("再来一件", true);
+    Wait([&] { return guest.started.size() == 3; }, "no more questions about this person");
+    guest.assignments.AssistantFinished(QStringLiteral("run 3"), false, QStringLiteral("没有额度"));
+    Wait([&] { return at(host, id).state == State::Open; }, "what failed goes back");
+    Require(told(host, QStringLiteral("Guest 的 AI 没有做，放回去了|再来一件")) && told(guest, QStringLiteral("你的 AI 没有做完")), "both are told");
+    id = ask("broken", true);
+    Wait([&] { return told(guest, QStringLiteral("没能开始|no model")) && at(host, id).state == State::Open; }, "an assistant that cannot start gives it back");
+
+    id = ask("你来画地形", false);
+    Wait([&] { return guest.assignments.Asked(Answer::Take); }, "a person is asked");
+    Require(!guest.assignments.Asked(Answer::Trust) && guest.started.size() == 3, "that is for the person");
+    guest.assignments.Reply(Answer::Decline);
+    Wait([&] { return at(host, id).declined == "Guest" && !at(host, id).asked; }, "declined");
+    Require(told(host, QStringLiteral("Guest 没接|你来画地形")), "whoever asked is told");
+    guest.session.EditTask({Action::Ask, false, id, {}, {}, 0, guest.session.Self(), true});
+    Wait([&] { return guest.started.size() == 4 && at(host, id).state == State::Taken; }, "the own assistant needs no question");
+    Require(host.started.empty() && host.stopped.empty(), "the other side does nothing");
+    std::cout << "working together ok\n";
+}
+
 void Run(const Library& library, unsigned seed) {
     QTemporaryDir home;
     Require(home.isValid(), "temporary folder");
@@ -532,7 +605,8 @@ void Run(const Library& library, unsigned seed) {
         Require(desk->session.Chat()[first].picture.empty() && desk->session.Chat()[first].text == "图 0" && !desk->session.Chat()[first + 1].picture.empty(), "only the newest pictures are kept");
     }
     std::cout << "chat ok\n";
-    guest.session.SetPresence(false, {{"triggers", "statement", "5", "9"}, 1, false, {}});
+    RunTogether(host, guest);
+    guest.session.SetPresence(false, {{"triggers", "statement", "5", "9"}, 1, true, "2/0", "unit type", {}});
     Wait([&] { return host.session.Presences().contains({guest.session.Self(), false}); }, "presence");
     std::cout << "presence ok\n";
 
@@ -641,8 +715,9 @@ void Run(const Library& library, unsigned seed) {
 
     // 只让看：来宾照样能动手，改的全部退回，撤销里也不留；允许修改以后恢复正常。
     int withdrawn = 0;
-    QObject::connect(&late.session, &RoomSession::Withdrawn, [&] { ++withdrawn; });
-    host.session.SetViewOnly(late.session.Self(), true);
+    RoomRights areas = 0;
+    QObject::connect(&late.session, &RoomSession::Withdrawn, [&](RoomRights gone) { ++withdrawn; areas |= gone; });
+    host.session.SetRights(late.session.Self(), 0);
     Wait([&] { return late.session.ViewOnly(); }, "the guest may only look");
     const auto sequence = host.session.Sequence();
     const int steps = late.project.triggerUndoStack_->count();
@@ -650,7 +725,15 @@ void Run(const Library& library, unsigned seed) {
     Settle({&host, &late}, "only looking", true);
     Require(withdrawn > 0 && host.session.Sequence() == sequence, "what a viewer changes goes back");
     Require(late.project.triggerUndoStack_->count() <= steps + 2, "nothing is left to undo");
-    host.session.SetViewOnly(late.session.Self(), false);
+    // 只让改触发器：触发器里改的照样到房主那里，别的退回去，撤销里也只留触发器的。
+    withdrawn = 0;
+    areas = 0;
+    host.session.SetRights(late.session.Self(), kTriggerArea);
+    Wait([&] { return late.session.Rights() == kTriggerArea; }, "the guest may change triggers");
+    for (int i = 0; i < 60; ++i) late.Work();
+    Settle({&host, &late}, "only triggers", true);
+    Require(withdrawn > 0 && areas && !(areas & kTriggerArea) && host.session.Sequence() > sequence, "triggers are taken, the rest goes back");
+    host.session.SetRights(late.session.Self(), kEveryArea);
     Wait([&] { return !late.session.ViewOnly(); }, "the guest may edit again");
     for (int i = 0; i < 30; ++i) late.Work();
     Settle({&host, &late}, "editing again");

@@ -340,6 +340,12 @@ public:
     // ECA 所属触发器：只沿 children 父链上溯到触发器根 ecas（与 MoveEca 的同触发器判定相同）。
     // 挂在参数调用（argument.callEca）里的节点不经 children 可达，返回 0。
     [[nodiscard]] static StableId EcaOwnerTrigger(const TriggerDocument& document, StableId ecaId);
+    // 从语句到参数里的某个函数：语句的编号，和一路经过的参数序号。ecaId 本身就是语句时序号为空；找不到时编号为 0。
+    struct CallPath {
+        StableId statement = 0;
+        std::vector<std::size_t> positions;
+    };
+    [[nodiscard]] static CallPath PathToCall(const TriggerDocument& document, StableId ecaId);
 
     // 全局变量管理。
     [[nodiscard]] static Status AddVariable(

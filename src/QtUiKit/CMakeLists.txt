@@ -45,6 +45,8 @@ qt_add_library(War3MapQtUiKit STATIC
     Widgets/ToolPopupDismissal.cpp Widgets/ToolPopupDismissal.h
     Widgets/PlainToolTip.cpp Widgets/PlainToolTip.h
     Widgets/RowMarks.cpp Widgets/RowMarks.h
+    Widgets/FieldPresence.cpp Widgets/FieldPresence.h
+    Widgets/FlowLayout.cpp Widgets/FlowLayout.h
     Widgets/RoundedPopups.cpp
     Widgets/RoundedPopups.h
     Widgets/SearchField.cpp

@@ -884,6 +884,10 @@ void TestInsertUnderArgumentCallRejected() {
     const auto callRef = seeded.value->created.at("sum"), ifRef = seeded.value->created.at("if");
     Require(TriggerDocumentEditor::EcaOwnerTrigger(f.doc, callRef.id) == 0
         && TriggerDocumentEditor::EcaOwnerTrigger(f.doc, ifRef.id) == f.doc.triggers[0].id, "argument call is not reachable through children");
+    const auto path = TriggerDocumentEditor::PathToCall(f.doc, callRef.id);
+    const auto own = TriggerDocumentEditor::PathToCall(f.doc, path.statement);
+    Require(path.statement && path.statement != callRef.id && path.positions == std::vector<std::size_t>{0}
+        && own.statement == path.statement && own.positions.empty() && !TriggerDocumentEditor::PathToCall(f.doc, 999'999).statement, "a call is found from its statement");
     const auto under = [](GraphRecordRef owner, std::int32_t branch) {
         auto parent = Parent(GraphParentKind::EcaChildren, std::move(owner)); parent.childBranch = branch; return parent;
     };

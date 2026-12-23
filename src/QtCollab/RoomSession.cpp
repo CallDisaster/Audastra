@@ -58,6 +58,10 @@ const std::map<RoomClient::PresenceKey, MemberPresence>& RoomSession::Presences(
     static const std::map<RoomClient::PresenceKey, MemberPresence> none;
     return client_ ? client_->Presences() : none;
 }
+const std::vector<RoomChannel>& RoomSession::Channels() const {
+    static const std::vector<RoomChannel> none;
+    return client_ ? client_->Channels() : none;
+}
 const std::vector<RoomTask>& RoomSession::Tasks() const {
     static const std::vector<RoomTask> none;
     return client_ ? client_->Tasks() : none;
@@ -156,10 +160,8 @@ void RoomSession::OpenDoors(quint16 port, RoomHost::Base base) {
     setup.version = version_;
     setup.items = started_;
     setup.base = std::move(base);
-    setup.chat = folder_.LoadChat();
-    setup.tasks = folder_.LoadTasks();
-    storedChat_ = setup.chat.size(); // 开房时从 1 重新编号
-    setup.firstMember = firstMember_;
+    setup.past = {folder_.LoadChat(), folder_.LoadTasks(), folder_.LoadChannels(), firstMember_};
+    storedChat_ = setup.past.chat.size(); // 开房时从 1 重新编号
     host_ = new HostWorker(std::move(setup));
     thread_ = new QThread;
     host_->moveToThread(thread_);
@@ -188,15 +190,15 @@ void RoomSession::OpenDoors(quint16 port, RoomHost::Base base) {
     thread_->start();
 }
 
-void RoomSession::Decide(quint64 connection, bool accept, bool viewOnly) {
+void RoomSession::Decide(quint64 connection, bool accept, RoomRights rights) {
     if (!host_) return;
     std::erase_if(requests_, [&](const Request& request) { return request.connection == connection; });
-    QMetaObject::invokeMethod(host_, [host = host_, connection, accept, viewOnly] { host->Decide(connection, accept, viewOnly); }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(host_, [host = host_, connection, accept, rights] { host->Decide(connection, accept, rights); }, Qt::QueuedConnection);
     emit RequestsChanged();
 }
 
-void RoomSession::SetViewOnly(quint32 member, bool viewOnly) {
-    if (host_) QMetaObject::invokeMethod(host_, [host = host_, member, viewOnly] { host->SetViewOnly(member, viewOnly); }, Qt::QueuedConnection);
+void RoomSession::SetRights(quint32 member, RoomRights rights) {
+    if (host_) QMetaObject::invokeMethod(host_, [host = host_, member, rights] { host->SetRights(member, rights); }, Qt::QueuedConnection);
 }
 
 void RoomSession::RemoveMember(quint32 member) {
@@ -390,12 +392,18 @@ void RoomSession::AfterClient() {
         if (role_ == Role::Host) folder_.SaveTasks(client_->Tasks());
         emit TasksChanged();
     }
+    if (news.channels && run == run_) {
+        if (role_ == Role::Host) folder_.SaveChannels(client_->Channels());
+        emit ChannelsChanged();
+    }
     if (news.edits && run == run_) emit EditsChanged();
     if (run != run_) return; // 界面在上面的信号里离开了房间
-    withdrawn_ = (withdrawn_ || news.withdrawn) && document_ && document_->Workspace().HasIncoming();
+    withdrawn_ |= news.withdrawn;
+    if (!document_ || !document_->Workspace().HasIncoming()) withdrawn_ = 0;
     if (news.items && document_) {
         if (document_->Workspace().HasIncoming()) { if (!integrate_.isActive()) integrate_.start(); }
-        else if (HasUnsent() && !flush_.isActive()) flush_.start();
+        else if (HasUnsent()) { if (!flush_.isActive()) flush_.start(); }
+        else edited_ = false;
     }
     if (news.stage) EnterStage();
 }
@@ -434,12 +442,12 @@ void RoomSession::EnterStage() {
 
 void RoomSession::Flush() {
     if (!Live() || !document_ || !document_->Current()) return;
-    // 只能看的时候只退回作者自己改的；写入别人的内容引起的小调整留在本机，不来回换。
-    if (ViewOnly() && !edited_) return;
+    // 不让改的只退回作者自己改的；写入别人的内容引起的小调整留在本机，不来回换。
+    const bool taken = !edited_ || client_->TakeBack();
     const auto label = labels_.size() > 3 ? tr("%1 等 %2 样").arg(labels_.mid(0, 3).join(QStringLiteral("、"))).arg(labels_.size()) : labels_.join(QStringLiteral("、"));
     const bool sent = client_->Flush(label.toStdString(), Now()); // 没发：还在等上一份的回执，或有别人的修改没并进来；之后会再来
     if (sent) { labels_.clear(); document_->Sent(); }
-    if (ViewOnly() ? client_->CanFlush() : !HasUnsent()) edited_ = false;
+    if (taken && !document_->Workspace().HasUnsent()) edited_ = false; // 退不掉的（新加的共用文字）留在本机，不再等
     AfterClient();
 }
 
@@ -457,11 +465,11 @@ void RoomSession::WriteIn() {
     if (std::exchange(waiting_, false)) emit MembersChanged();
     if (run != run_) return;
     if (document_->Workspace().HasIncoming()) {
-        const bool withdrawn = std::exchange(withdrawn_, false);
-        const auto result = document_->Integrate(withdrawn);
+        const auto withdrawn = std::exchange(withdrawn_, RoomRights{});
+        const auto result = document_->Integrate(withdrawn != 0);
         if (result) emit Integrated(*result);
         if (run != run_) return;
-        if (withdrawn) emit Withdrawn();
+        if (withdrawn) emit Withdrawn(withdrawn);
         if (run != run_) return;
     }
     if (HasUnsent() && !flush_.isActive()) flush_.start();
@@ -532,6 +540,12 @@ void RoomSession::EditTask(EditTaskMessage message) {
     Pump();
 }
 
+void RoomSession::EditChannel(EditChannelMessage message) {
+    if (!client_) return;
+    client_->EditChannel(std::move(message));
+    Pump();
+}
+
 void RoomSession::SetPresence(bool agent, MemberPresence presence) {
     auto& own = ownPresence_[agent];
     if (own == presence) return;
@@ -540,17 +554,22 @@ void RoomSession::SetPresence(bool agent, MemberPresence presence) {
 }
 
 bool RoomSession::TakeMine(std::span<const SharedWorkspace::Notice> notices, const QString& label) {
-    if (!Live() || !document_ || ViewOnly() || !document_->Idle()) return false;
+    if (!Live() || !document_ || !document_->Idle() || !std::ranges::all_of(notices, [this](const auto& notice) { return MayChange(notice.key); })) return false;
     for (const auto& notice : notices) document_->TakeMine(notice, label);
     return true;
 }
 
 bool RoomSession::RevertEdit(std::uint64_t sequence, const QString& label) {
-    if (!Live() || !document_ || ViewOnly() || !document_->Idle()) return false;
+    if (!Live() || !document_ || !document_->Idle()) return false;
     const auto& edits = client_->Edits();
     const auto edit = std::ranges::find(edits, sequence, &Edit::sequence);
-    if (edit != edits.end()) document_->Revert(edit->revisions, label);
-    return edit != edits.end();
+    if (edit == edits.end() || !MayRevert(*edit)) return false;
+    document_->Revert(edit->revisions, label);
+    return true;
+}
+
+bool RoomSession::MayRevert(const Edit& edit) const {
+    return std::ranges::all_of(edit.revisions, [this](const auto& revision) { return MayChange(revision.key); });
 }
 
 void RoomSession::Leave() {
@@ -581,7 +600,8 @@ void RoomSession::End(const QString& reason, bool failure) {
         project_.SetRoomSeat(0);
     }
     started_.clear();
-    entered_ = edited_ = withdrawn_ = waiting_ = false;
+    entered_ = edited_ = waiting_ = false;
+    withdrawn_ = 0;
     blocked_.invalidate();
     labels_.clear();
     shownChat_ = 0;

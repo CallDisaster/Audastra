@@ -154,6 +154,11 @@ void TriggerSentenceDelegate::paint(QPainter* painter, const QStyleOptionViewIte
             painter->setPen(Qt::NoPen);
             painter->setBrush(pillFill);
             painter->drawRoundedRect(pillRect, 4.0, 4.0);
+            if (const auto visitor = visitor_ ? visitor_(index, span.position) : std::nullopt) {
+                painter->setPen(QPen(*visitor, 1.5));
+                painter->setBrush(Qt::NoBrush);
+                painter->drawRoundedRect(pillRect, 4.0, 4.0);
+            }
             painter->restore();
         }
         if (!span.icon.isNull()) {

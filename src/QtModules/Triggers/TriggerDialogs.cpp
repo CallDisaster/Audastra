@@ -7,9 +7,11 @@
 #include "War3MapCore/Trigger/TriggerTypes.h"
 #include "War3MapCore/Trigger/TriggerVariableReference.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
+#include "Widgets/FieldPresence.h"
 #include "Widgets/TablePopupAnchor.h"
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QCollator>
@@ -391,6 +393,7 @@ struct TriggerParameterDialog::Row {
     std::optional<War3Map::StableId> nestedEcaId;
     QString label;
     QWidget* panel = nullptr;
+    QVBoxLayout* nameColumn = nullptr;
     QLabel* name = nullptr;
     QButtonGroup* sources = nullptr;
     std::array<QWidget*, 4> lines{};
@@ -527,6 +530,25 @@ TriggerParameterDialog::~TriggerParameterDialog() {
     }
 }
 
+std::string TriggerParameterDialog::FieldOf(std::string path, std::size_t position) {
+    return path.empty() ? std::to_string(position) : std::move(path) + "/" + std::to_string(position);
+}
+
+void TriggerParameterDialog::ShowPeople(War3Map::UiKit::FieldPresence* presence, War3Map::UiKit::FieldPlace place) {
+    if (!presence) return;
+    const std::string path = std::exchange(place.field, {});
+    for (std::size_t position = 0; position < rows_.size(); ++position) {
+        auto cell = place;
+        cell.field = FieldOf(path, position);
+        rows_[position]->nameColumn->insertWidget(1, new War3Map::UiKit::PeopleHere(presence, std::move(cell), rows_[position]->panel, rows_[position]->panel));
+    }
+    auto* stay = new War3Map::UiKit::FieldPresence::Stay(presence, std::move(place), this);
+    connect(qApp, &QApplication::focusChanged, stay, [this, stay, path](QWidget*, QWidget* now) {
+        for (std::size_t position = 0; now && position < rows_.size(); ++position)
+            if (rows_[position]->panel->isAncestorOf(now)) return stay->Move(FieldOf(path, position), rows_[position]->label.toStdString());
+    });
+}
+
 void TriggerParameterDialog::SetCategoryIcons(TriggerFunctionList::CategoryIcon icons) {
     categoryIcons_ = std::move(icons);
     functions_.reset();
@@ -568,7 +590,10 @@ void TriggerParameterDialog::AddArgumentRow(
     row->name->setMinimumWidth(180);
     row->name->setMaximumWidth(240);
     row->name->setWordWrap(true);
-    layout->addWidget(row->name, 0, Qt::AlignTop);
+    row->nameColumn = new QVBoxLayout;
+    row->nameColumn->addWidget(row->name);
+    row->nameColumn->addStretch(1);
+    layout->addLayout(row->nameColumn);
     auto* lines = new QVBoxLayout;
     lines->setSpacing(6);
     layout->addLayout(lines, 1);

@@ -322,6 +322,7 @@ void TriggerModule::EditEcaParameters(StableId ecaId) {
         dialog.SetCategoryIcons(CategoryIcons());
         dialog.SetResourcePickerFactory(resourcePickerFactory_);
         dialog.SetMapPick([this](const std::string& type, bool writable) { return MapPickAvailable(type, writable); });
+        dialog.ShowPeople(Fields(), CellOf(ecaId));
         std::optional<StableId> nested;
         int result = dialog.exec();
         // 在地图中选择：窗口先收起，点选结束后带着各参数尚未应用的修改回到同一窗口（与 WE 相同）。

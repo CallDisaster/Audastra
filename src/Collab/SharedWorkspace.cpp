@@ -94,7 +94,10 @@ std::vector<ItemKey> SharedWorkspace::HeldItems() const {
 }
 
 bool SharedWorkspace::HasUnsent() const {
-    return state_.Waiting() || std::ranges::any_of(state_.Unsent(), [&](const auto& key) { return !Held(key); });
+    return state_.Waiting() || std::ranges::any_of(state_.Unsent(), [&](const auto& key) { return Allowed(key) && !Held(key); });
+}
+bool SharedWorkspace::HasForbidden() const {
+    return std::ranges::any_of(state_.Unsent(), [&](const auto& key) { return !Allowed(key) && !Held(key); });
 }
 bool SharedWorkspace::HasIncoming() const {
     return std::ranges::any_of(state_.Unmerged(), [&](const auto& key) { return !Held(key); });
@@ -102,14 +105,14 @@ bool SharedWorkspace::HasIncoming() const {
 std::size_t SharedWorkspace::UnsentCount() const {
     auto keys = state_.Unsent();
     if (const auto* sent = state_.WaitingChange()) for (const auto& write : sent->writes) keys.insert(write.key);
-    return static_cast<std::size_t>(std::ranges::count_if(keys, [&](const auto& key) { return !Held(key); }));
+    return static_cast<std::size_t>(std::ranges::count_if(keys, [&](const auto& key) { return Allowed(key) && !Held(key); }));
 }
 std::size_t SharedWorkspace::IncomingCount() const {
     return static_cast<std::size_t>(std::ranges::count_if(state_.Unmerged(), [&](const auto& key) { return !Held(key); }));
 }
 
 std::optional<SharedChange> SharedWorkspace::TakeOutgoing(std::string label, std::int64_t timeMs) {
-    return state_.TakeOutgoing(std::move(label), timeMs, [this](const ItemKey& key) { return Held(key); });
+    return state_.TakeOutgoing(std::move(label), timeMs, [this](const ItemKey& key) { return !Allowed(key) || Held(key); });
 }
 
 std::set<ItemKey> SharedWorkspace::Write(const std::vector<std::pair<ItemKey, ItemValue>>& items) {

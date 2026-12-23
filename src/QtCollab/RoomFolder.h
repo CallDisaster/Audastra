@@ -4,13 +4,14 @@
 
 #include <QString>
 
+#include <optional>
 #include <vector>
 
 // Map 文件夹：一张地图一个文件夹，里面是地图本身；联机用的记录放在它的 team 子文件夹。
 //   Map/<地图名>/<地图名>.w3x
 //   Map/<地图名>/team/room.json  房间编号、上次对齐的那份文件
 //   Map/<地图名>/team/chat.bin   聊天记录
-//   Map/<地图名>/team/tasks.bin  任务清单（只有房主存）
+//   Map/<地图名>/team/tasks.bin、channels.bin  任务清单、大家加的频道（只有房主存）
 //   Map/<地图名>/team/base-*.w3x 房主发给别人的那份文件（硬链接或副本）
 namespace War3Map::QtCollab {
 
@@ -42,12 +43,16 @@ public:
     void AppendChat(const std::vector<Collab::ChatEntry>& entries) const;
     [[nodiscard]] std::vector<Collab::RoomTask> LoadTasks() const;
     void SaveTasks(const std::vector<Collab::RoomTask>& tasks) const;
+    [[nodiscard]] std::vector<Collab::RoomChannel> LoadChannels() const;
+    void SaveChannels(const std::vector<Collab::RoomChannel>& channels) const;
     // 把一份地图放进来并记住它对应的房间文件；原来那份若被单独改过，先移到 backups。返回新文件，失败时为空。
     // open 是编辑器正开着的地图：不动它，作者可能还要保存，新的这份另起名字。
     [[nodiscard]] QString Place(const QString& file, bool move, const Collab::MapFile& map, const std::string& roomKey, const QString& open) const;
 
 private:
     [[nodiscard]] static RoomFolder OfMap(const QString& mapFile, bool create);
+    template <class T> [[nodiscard]] std::optional<T> Load(const char* name) const;
+    template <class T> void Save(const char* name, const T& message) const;
     QString folder_;
 };
 

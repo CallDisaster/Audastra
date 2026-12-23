@@ -632,7 +632,7 @@ public:
     }
     [[nodiscard]] bool Writing() const noexcept { return busy_; }
     void SetRoomState(std::function<QJsonObject()> provider) { roomState_ = std::move(provider); }
-    void HoldWhile(std::function<bool()> joining, std::function<bool()> viewOnly) { joining_ = std::move(joining); viewOnly_ = std::move(viewOnly); }
+    void HoldWhile(std::function<bool()> joining, std::function<QString(const QString&)> forbidden) { joining_ = std::move(joining); forbidden_ = std::move(forbidden); }
 
 private:
     // tools/call 的 JSON-RPC 错误对象转成工具失败结构；同步调用与后台派发前的参数核对共用。
@@ -835,7 +835,8 @@ private:
         return found == givenTokens_.rend() ? std::nullopt : std::optional(found->second);
     }
     QJsonObject ExpandBindingToken(const QString& tool, QJsonObject& arguments, bool withBinding, const QStringList& requiredFields) {
-        if (viewOnly_ && viewOnly_() && editTools_.contains(tool)) return Mcp::Failure("ROOM_VIEW_ONLY", "房主只让这台电脑看，不能修改地图；要改什么可以在联机聊天里说。");
+        if (const auto why = forbidden_ && editTools_.contains(tool) ? forbidden_(tool) : QString{}; !why.isEmpty())
+            return Mcp::Failure("ROOM_NOT_ALLOWED", QStringLiteral("%1要改什么可以在联机聊天里说。").arg(why).toStdString());
         if (!roomChanges_.empty()) {
             SyncIdentity();
             const auto given = GivenRevision(arguments);
@@ -3702,7 +3703,8 @@ private:
     ProjectSearchPageQuery projectSearchQuery_;
     std::shared_ptr<const int> projectSearchToken_;
     std::function<QJsonObject()> roomState_;
-    std::function<bool()> joining_, viewOnly_;
+    std::function<bool()> joining_;
+    std::function<QString(const QString&)> forbidden_;
     QSet<QString> editTools_; // 会改地图的工具
     std::deque<LiveEditorTools::RoomChange> roomChanges_; // 联机时别人的修改，按先后；只留最近的
     std::deque<std::pair<QString, std::uint64_t>> givenTokens_; // 最近给出过的令牌各对应哪一版
@@ -3777,7 +3779,7 @@ QStringList LiveEditorTools::RegisteredToolNames() const { return impl_->Registe
 void LiveEditorTools::NoteRoomChange(RoomChange change) { impl_->NoteRoomChange(std::move(change)); }
 bool LiveEditorTools::Writing() const noexcept { return impl_->Writing(); }
 void LiveEditorTools::SetRoomState(std::function<QJsonObject()> provider) { impl_->SetRoomState(std::move(provider)); }
-void LiveEditorTools::HoldWhile(std::function<bool()> joining, std::function<bool()> viewOnly) { impl_->HoldWhile(std::move(joining), std::move(viewOnly)); }
+void LiveEditorTools::HoldWhile(std::function<bool()> joining, std::function<QString(const QString& tool)> forbidden) { impl_->HoldWhile(std::move(joining), std::move(forbidden)); }
 
 bool LiveEditorTools::RegisterPluginTool(const QString& pluginId, const QString& name, const QString& description,
     Mcp::ToolPermission permission, QJsonObject inputSchema, std::function<QJsonObject(const QJsonObject&)> handler) {

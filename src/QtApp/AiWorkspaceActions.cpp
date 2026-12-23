@@ -539,6 +539,11 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
     state->tools->SetLuaTestHandler([this](bool submit) { return LuaTestReload(submit); });
     if (room_) {
         room_->RegisterTools(*state->tools);
+        room_->SetAssistantReady(state->hub->Ready());
+        connect(state->hub.get(), &War3Map::Agent::AgentHub::ReadyChanged, room_, &War3Map::QtApp::RoomController::SetAssistantReady);
+        connect(state->hub.get(), &War3Map::Agent::AgentHub::RunFinished, room_, [room = room_](const QString& session, bool success, const QString& answer) {
+            room->Assignments().AssistantFinished(session, success, answer);
+        });
         connect(state->tools.get(), &War3Map::QtApp::LiveEditorTools::Activity, room_, [room = room_](const QJsonObject& event) {
             if (event.value(QStringLiteral("type")).toString() == QStringLiteral("tool_start"))
                 room->NoteAgentTool(event.value(QStringLiteral("tool_name")).toString(), event.value(QStringLiteral("title")).toString());
@@ -646,6 +651,24 @@ void MainWindow::RefreshAgentMapContext() {
 
 void MainWindow::ShowAgentWindow() {
     PresentAgentWorkspace(static_cast<int>(War3Map::Agent::AgentWindow::PresentationMode::Page));
+}
+
+void MainWindow::ShowAgentSession(const QString& session) {
+    SetupAgentWorkspace();
+    if (!aiWorkspace_) return;
+    if (!AgentWorkspaceVisible()) PresentAgentWorkspace(aiWorkspace_->preferred);
+    aiWorkspace_->hub->SwitchConversation(session);
+}
+
+QString MainWindow::StartAgentTask(const QString& title, const QString& text, QString& error) {
+    SetupAgentWorkspace();
+    if (aiWorkspace_) return aiWorkspace_->hub->StartTask(title, text, error);
+    error = tr("内置 AI 还没有准备好。");
+    return {};
+}
+
+void MainWindow::StopAgentTask(const QString& session) {
+    if (aiWorkspace_) aiWorkspace_->hub->StopSession(session);
 }
 
 bool MainWindow::AgentWorkspaceVisible() const {

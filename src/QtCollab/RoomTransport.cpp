@@ -26,7 +26,7 @@ std::int64_t HostWorker::Now() { return QDateTime::currentMSecsSinceEpoch(); }
 
 void HostWorker::Start() {
     host_ = std::make_unique<RoomHost>(setup_.roomKey, setup_.version);
-    host_->Open(std::move(setup_.items), setup_.base, std::move(setup_.chat), std::move(setup_.tasks), setup_.firstMember);
+    host_->Open(std::move(setup_.items), setup_.base, std::move(setup_.past));
     host_->Connected(kOwn, true);
     server_ = new QTcpServer(this);
     server_->setProxy(QNetworkProxy::NoProxy); // 作者开着代理软件时也直接听、直接连，不绕进代理
@@ -216,16 +216,16 @@ void HostWorker::FromOwn(const QByteArray& message) {
     Pump();
 }
 
-void HostWorker::Decide(quint64 connection, bool accept, bool viewOnly) {
+void HostWorker::Decide(quint64 connection, bool accept, RoomRights rights) {
     requests_.erase(connection);
     if (!host_) return;
-    host_->Decide(connection, accept, Now(), viewOnly);
+    host_->Decide(connection, accept, Now(), rights);
     Pump();
 }
 
-void HostWorker::SetViewOnly(quint32 member, bool viewOnly) {
+void HostWorker::SetRights(quint32 member, RoomRights rights) {
     if (!host_) return;
-    host_->SetViewOnly(member, viewOnly);
+    host_->SetRights(member, rights);
     Pump();
 }
 

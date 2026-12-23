@@ -36,9 +36,7 @@ public:
         std::string roomKey, version;
         std::map<Collab::ItemKey, Collab::ItemValue> items;
         Collab::RoomHost::Base base;
-        std::vector<Collab::ChatEntry> chat;
-        std::vector<Collab::RoomTask> tasks;
-        std::uint32_t firstMember = 1; // 房主自己的编号，见 RoomHost::Open
+        Collab::RoomHost::Past past;
     };
     explicit HostWorker(Setup setup);
     ~HostWorker() override;
@@ -46,8 +44,8 @@ public:
 public slots:
     void Start();
     void FromOwn(const QByteArray& message);
-    void Decide(quint64 connection, bool accept, bool viewOnly);
-    void SetViewOnly(quint32 member, bool viewOnly);
+    void Decide(quint64 connection, bool accept, Collab::RoomRights rights);
+    void SetRights(quint32 member, Collab::RoomRights rights);
     void Remove(quint32 member);
     void ReplaceBase(const War3Map::Collab::RoomHost::Base& base);
     void Shut(); // 从这时起不再收任何人的修改，并告诉大家房间关了

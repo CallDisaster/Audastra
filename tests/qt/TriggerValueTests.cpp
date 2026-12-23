@@ -23,6 +23,7 @@
 #include "War3MapCore/Services/MapObjectPick.h"
 #include "War3MapCore/Services/MapObjectReferenceCapture.h"
 
+#include "Widgets/FieldPresence.h"
 #include "Widgets/ObjectResourcePicker.h"
 
 #include <QApplication>
@@ -345,7 +346,59 @@ private slots:
     void MapPickResolvesOnlyAcceptedObjects();
     void ValuePanelMapPickFillsListValue();
     void ParameterDialogMapPickKeepsWindow();
+    void PeopleOnTheSameParameterShow();
 };
+
+// 联机时：窗口里光标在哪一行就报哪一格；别人停在的那一行外面有框、名称下面有头像，走了就没有了。
+void TriggerValueTests::PeopleOnTheSameParameterShow() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const std::filesystem::path ui = root.path().toStdWString();
+    WriteUtf8(ui / "ui" / "config", "base\n");
+    WriteUtf8(ui / "ui" / "base" / "define.txt", "[TriggerTypes]\nstring=0,1,1,字符串\n");
+    WriteUtf8(ui / "ui" / "base" / "action.txt", "[SayTo]\ndescription=\"对 ${对象} 说 ${内容}\"\n[[.args]]\ntype=string\n[[.args]]\ntype=string\n");
+    const auto catalog = Trigger::UiCatalog::Load(ui);
+    QVERIFY(catalog.Succeeded());
+    Trigger::TriggerDocument document;
+    Trigger::EcaNode action;
+    action.id = 21; action.sourceTriggerId = 3; action.type = 2; action.name.text = "SayTo"; action.arguments = {0, 1};
+    document.ecaNodes = {action};
+    Trigger::ArgumentNode first, second;
+    first.id = 10; first.type = 3; first.value.text = "a";
+    second.id = 11; second.type = 3; second.value.text = "b";
+    document.argumentNodes = {first, second};
+
+    UiKit::FieldPresence presence;
+    const UiKit::FieldPlace statement{"triggers", "statement", "3", "21", {}, {}, true};
+    const auto cell = [&](std::string field) { auto at = statement; at.field = std::move(field); return at; };
+    QPixmap badge(18, 18);
+    badge.fill(Qt::red);
+    {
+        TriggerParameterDialog dialog(document, *catalog.value, 21);
+        dialog.ShowPeople(&presence, cell("2"));
+        dialog.show();
+        dialog.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&dialog));
+        const auto rows = dialog.findChildren<QWidget*>(QStringLiteral("parameterRow"));
+        QCOMPARE(rows.size(), 2);
+        for (const int row : {1, 0}) {
+            rows[row]->findChild<QLineEdit*>(QStringLiteral("parameterScalarValue"))->setFocus();
+            QVERIFY(presence.Mine("triggers"));
+            QCOMPARE(presence.Mine("triggers")->field, "2/" + std::to_string(row));
+            QCOMPARE(presence.Mine("triggers")->label, std::string(row ? "内容" : "对象"));
+            QVERIFY(presence.Mine("triggers")->editing && !presence.Mine("objects"));
+        }
+        const auto here = [&](int row) { return rows[row]->findChildren<UiKit::PeopleHere*>().value(0); };
+        QVERIFY(here(0) && here(1) && !here(0)->isVisible() && !here(1)->isVisible());
+        presence.SetOthers({{cell("2/1"), badge, Qt::red, QStringLiteral("甲")}, {cell("2/1"), badge, Qt::blue, QStringLiteral("乙")}, {cell("1"), badge, Qt::green, QStringLiteral("丙")}});
+        QVERIFY(!here(0)->isVisible() && here(1)->isVisible());
+        QCOMPARE(here(1)->People().size(), std::size_t{2});
+        QVERIFY(here(1)->width() > 18 && rows[1]->rect().contains(here(1)->geometry()));
+        presence.SetOthers({});
+        QVERIFY(!here(1)->isVisible());
+    }
+    QVERIFY(!presence.Mine("triggers"));
+}
 
 // 模型文件参数与 WE 相同可以“选择模型”：打开物编同一个资源选择器，选中后填回“值”；没有选择器服务时只能手填。
 // 同时核对主题下输入框里的清空按钮垂直居中（通用按钮的最小高度曾把它撑到底边）。

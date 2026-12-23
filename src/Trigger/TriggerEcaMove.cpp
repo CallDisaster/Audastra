@@ -158,6 +158,31 @@ StableId TriggerDocumentEditor::EcaOwnerTrigger(const TriggerDocument& document,
     return node == kInvalidNodeIndex ? 0 : OwnerTrigger(document, node);
 }
 
+TriggerDocumentEditor::CallPath TriggerDocumentEditor::PathToCall(const TriggerDocument& document, StableId ecaId) {
+    CallPath path;
+    std::optional<std::uint32_t> node;
+    if (const auto found = NodeIndex(document, ecaId); found != kInvalidNodeIndex) node = found;
+    while (node) {
+        path.statement = document.ecaNodes[*node].id;
+        const auto call = std::ranges::find(document.argumentNodes, node, &ArgumentNode::callEca);
+        if (call == document.argumentNodes.end()) return path;
+        auto argument = std::optional(static_cast<std::uint32_t>(call - document.argumentNodes.begin()));
+        for (auto outer = document.argumentNodes.end(); // 数组下标里的函数：算在这个数组所在的参数上
+            (outer = std::ranges::find(document.argumentNodes, argument, &ArgumentNode::indexArgument)) != document.argumentNodes.end();)
+            argument = static_cast<std::uint32_t>(outer - document.argumentNodes.begin());
+        node.reset();
+        for (std::uint32_t i = 0; i < document.ecaNodes.size() && !node; ++i) {
+            const auto& arguments = document.ecaNodes[i].arguments;
+            const auto at = std::ranges::find(arguments, *argument);
+            if (at == arguments.end()) continue;
+            node = i;
+            path.positions.insert(path.positions.begin(), static_cast<std::size_t>(at - arguments.begin()));
+        }
+        if (path.positions.size() > document.argumentNodes.size()) break; // 坏掉的图里有环
+    }
+    return {};
+}
+
 Status TriggerDocumentEditor::UndoMoveEca(TriggerDocument& document, const EcaMoveReceipt& receipt) {
     const std::uint32_t node = NodeIndex(document, receipt.ecaId);
     if (node == kInvalidNodeIndex) {

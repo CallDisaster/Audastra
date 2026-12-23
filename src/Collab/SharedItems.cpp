@@ -145,18 +145,17 @@ void SharedState::OnStale(std::uint64_t clientNumber) {
     if (inflight_ && inflight_->clientNumber == clientNumber) inflight_.reset();
 }
 
-bool SharedState::Withdraw(const Held& held) {
-    inflight_.reset();
-    bool any = false;
+std::vector<ItemKey> SharedState::Withdraw(const Held& kept) {
+    std::vector<ItemKey> gone;
     for (const auto& key : std::set(dirty_)) {
-        if (held && held(key)) continue;
+        if (kept && kept(key)) continue;
         auto& entry = items_.at(key);
         if (key.kind == ItemKind::Text && !entry.server) continue; // 新加的共用文字从文件里删不掉，没人用也不碍事；允许修改以后跟着交出去
         entry.base = entry.doc;
         UpdateDirty(key, entry);
-        any = true;
+        gone.push_back(key);
     }
-    return any;
+    return gone;
 }
 
 bool SharedState::OnRemote(const SharedChange& change) {

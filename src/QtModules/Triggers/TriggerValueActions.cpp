@@ -10,6 +10,7 @@
 #include "TriggerDialogs.h"
 #include "TriggerModels.h"
 #include "TriggerSentenceDelegate.h"
+#include "TriggerUiText.h"
 #include "TriggerValuePanel.h"
 
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
@@ -473,6 +474,14 @@ bool TriggerModule::EditScalarArgument(StableId ecaId, std::size_t position, con
     editor->setGeometry(QRect(origin, QSize(160, 24)));
     editor->selectAll();
     editor->setFocus();
+    {
+        auto cell = CellOf(ecaId);
+        cell.field = TriggerParameterDialog::FieldOf(std::move(cell.field), position);
+        const auto* definition = project_.uiCatalog_->Find(eca->type, eca->name.text);
+        const auto labels = definition ? TriggerUiText::PlaceholderLabels(*definition) : std::vector<std::string>{};
+        if (position < labels.size()) cell.label = labels[position];
+        new UiKit::FieldPresence::Stay(Fields(), std::move(cell), editor);
+    }
     auto submitted = std::make_shared<bool>(false);
     auto submit = [this, editor, submitted, originalInput = editor->text(), ecaId, argumentId = argument.id, type, integer, real]() {
         if (*submitted) return;
@@ -552,8 +561,43 @@ void TriggerModule::OpenValuePanel(StableId ecaId, std::size_t position, const Q
             QTimer::singleShot(0, this, [this, ecaId, position, expected]() { StartValueMapPick(ecaId, position, expected); });
         });
     }
+    auto cell = CellOf(ecaId);
+    cell.field = TriggerParameterDialog::FieldOf(std::move(cell.field), position);
+    panel->ShowPeople(Fields(), std::move(cell));
     valuePanel_ = panel;
     panel->ShowAt(anchor);
+}
+
+UiKit::FieldPresence* TriggerModule::Fields() const { return host_ ? host_->Fields() : nullptr; }
+
+UiKit::FieldPlace TriggerModule::CellOf(StableId ecaId) const {
+    const auto path = Editor::PathToCall(*project_.triggerDocument_, ecaId);
+    UiKit::FieldPlace cell{"triggers", "statement", std::to_string(Editor::EcaOwnerTrigger(*project_.triggerDocument_, path.statement)),
+        std::to_string(path.statement), {}, {}, true};
+    for (const auto position : path.positions) cell.field = TriggerParameterDialog::FieldOf(std::move(cell.field), position);
+    return cell;
+}
+
+std::optional<QColor> TriggerModule::VisitorAt(const QModelIndex& index, std::size_t position) const {
+    const auto* fields = Fields();
+    const auto* eca = fields && !fields->Others().empty() ? ecaModel_->EcaAt(index) : nullptr;
+    if (!eca) return std::nullopt;
+    const auto id = std::to_string(eca->id), outer = std::to_string(position);
+    for (const auto& person : fields->Others()) {
+        const auto& at = person.at;
+        if (at.module == "triggers" && at.kind == "statement" && at.id == id && at.field.substr(0, at.field.find('/')) == outer) return person.color;
+    }
+    return std::nullopt;
+}
+
+void TriggerModule::NoteCodePlace() {
+    if (!codePeople_) return;
+    if (!codeTarget_) { codePeople_->SetPlace({}); codeStay_->Set(std::nullopt); return; }
+    const bool global = codeTarget_->kind == Trigger::CodeBlockKind::GlobalHeader;
+    UiKit::FieldPlace cell{"triggers", global ? "globals" : "trigger", {}, global ? std::string{} : std::to_string(codeTarget_->triggerId),
+        "code", tr("代码").toStdString(), true};
+    codePeople_->SetPlace(cell);
+    codeStay_->Set(codeDraftPending_ ? std::optional(std::move(cell)) : std::nullopt);
 }
 
 std::function<QIcon(const QString&)> TriggerModule::CategoryIcons() const {

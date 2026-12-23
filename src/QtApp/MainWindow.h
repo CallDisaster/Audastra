@@ -137,6 +137,7 @@ public:
     void ReportSelection(const War3Map::Plugins::SelectionRecord& selection) override;
     // 模块发通知（Shell::ModuleHost），进通知队列；正常启动时显示在右下角（ShellNotifications.cpp）。
     void PostNotification(const War3Map::Plugins::NotificationPost& post) override;
+    War3Map::UiKit::FieldPresence* Fields() override;
 
     // 无界面启动门禁：必须同时载入触发器模型、单位对象列表及其字段模型。
     [[nodiscard]] bool HasLoadedTriggerAndObjectModels() const noexcept;
@@ -237,6 +238,10 @@ private:
     void ShowAgentWindow();
     void ToggleAgentWorkspace();
     [[nodiscard]] bool AgentWorkspaceVisible() const;
+    void ShowAgentSession(const QString& session); // 打开助手，停在这个会话上
+    // 联机里别人交来的事：在后台新开一个会话做，见 AgentHub::StartTask。
+    [[nodiscard]] QString StartAgentTask(const QString& title, const QString& text, QString& error);
+    void StopAgentTask(const QString& session);
     // 助手占整页、盖住停靠区时为真；侧栏和独立窗口不算。
     [[nodiscard]] bool AgentPageShown() const;
     void SyncAssistantAction();
@@ -608,6 +613,7 @@ private:
     QDockWidget* roomDock_ = nullptr;
     QAction* roomAction_ = nullptr;
     War3Map::QtApp::RoomController* room_ = nullptr;
+    War3Map::UiKit::FieldPresence* fields_ = nullptr;
     bool changesRefreshQueued_ = false;
     bool changesChecking_ = false;
     bool mapDropQueued_ = false;

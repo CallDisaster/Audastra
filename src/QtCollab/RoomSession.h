@@ -35,8 +35,8 @@ public:
     void SetRelay(const QString& address) { relay_ = address.trimmed(); }
     enum class RelayState { None, Connecting, Ready, Failed };
     [[nodiscard]] RelayState Relay() const noexcept { return relayState_; }
-    void Decide(quint64 connection, bool accept, bool viewOnly = false);
-    void SetViewOnly(quint32 member, bool viewOnly);
+    void Decide(quint64 connection, bool accept, Collab::RoomRights rights = Collab::kEveryArea);
+    void SetRights(quint32 member, Collab::RoomRights rights);
     void RemoveMember(quint32 member);
     // 房间开好以后才有。extra 是作者自己加的地址（例如路由器的公网地址）。
     [[nodiscard]] QString InviteText(const QStringList& extra = {}) const;
@@ -63,15 +63,19 @@ public:
     // 来宾的地图已经打开、还没和房间对照完：编号还没换成房间里的，这时的修改对不上，编辑器先不收修改。
     [[nodiscard]] bool Joining() const noexcept { return role_ == Role::Guest && document_ && !entered_; }
     [[nodiscard]] std::uint32_t Self() const { return client_ ? client_->Room().member : 0; }
-    // 房主只让看：本机改了也会换回房间里的内容。
-    [[nodiscard]] bool ViewOnly() const { return client_ && client_->ViewOnly(); }
+    using Edit = Collab::RoomClient::Edit;
+    // 房主让本机改哪几块。别的块里改了也会换回房间里的内容。
+    [[nodiscard]] Collab::RoomRights Rights() const { return client_ ? client_->Rights() : Collab::kEveryArea; }
+    [[nodiscard]] bool ViewOnly() const { return !Rights(); }
+    [[nodiscard]] bool MayRevert(const Edit& edit) const;
+    [[nodiscard]] bool MayChange(const Collab::ItemKey& key) const { return (Collab::AreasOf(key.kind) & Rights()) != 0; }
     [[nodiscard]] QString MapName() const;
     [[nodiscard]] const RoomFolder& Folder() const noexcept { return folder_; }
     [[nodiscard]] const std::map<std::uint32_t, Collab::RoomMember>& Members() const;
     [[nodiscard]] const std::map<Collab::RoomClient::PresenceKey, Collab::MemberPresence>& Presences() const;
     [[nodiscard]] const std::vector<Collab::ChatEntry>& Chat() const;
     [[nodiscard]] const std::vector<Collab::RoomTask>& Tasks() const;
-    using Edit = Collab::RoomClient::Edit;
+    [[nodiscard]] const std::vector<Collab::RoomChannel>& Channels() const; // 大家自己加的，不含 kRoomChannels
     [[nodiscard]] const std::deque<Edit>& Edits() const; // 进来以后大家的修改，旧的在前
     struct Request { quint64 connection = 0; QString name; QByteArray picture; QString version; };
     [[nodiscard]] const std::vector<Request>& Requests() const noexcept { return requests_; }
@@ -80,8 +84,8 @@ public:
     [[nodiscard]] int LatencyMs() const noexcept { return latency_; }
     [[nodiscard]] bool Relayed() const noexcept { return relayed_; } // 来宾：经过中转服务器连着房主
     [[nodiscard]] bool OverPackets() const noexcept { return packets_; } // 来宾：走的是 UDP
-    // 只能看的人除了刚改的、马上要退回的，没有要发的东西。
-    [[nodiscard]] bool HasUnsent() const { return document_ && document_->Workspace().HasUnsent() && (edited_ || !ViewOnly()); }
+    // 不让改的只算刚改的、马上要退回的。
+    [[nodiscard]] bool HasUnsent() const { return document_ && (document_->Workspace().HasUnsent() || (edited_ && document_->Workspace().HasForbidden())); }
     [[nodiscard]] std::vector<Collab::ItemKey> HeldItems() const { return document_ ? document_->Workspace().HeldItems() : std::vector<Collab::ItemKey>{}; } // 没有同步、只留在本机的内容
     [[nodiscard]] std::uint64_t Sequence() const { return document_ ? document_->Workspace().State().Sequence() : 0; } // 房间里第几次修改
     // 本机的修改都被房间收下，收到的修改也都写进了文档。
@@ -91,6 +95,7 @@ public:
 
     void Say(Collab::SayMessage message);
     void EditTask(Collab::EditTaskMessage message); // 能不能领到由房主说了算，结果看 TasksChanged
+    void EditChannel(Collab::EditChannelMessage message);
     void SetPresence(bool agent, Collab::MemberPresence presence);
     // 冲突处换成本机的内容、退回一次修改。现在动不了文档时（正在保存、开着对话框、只能看）返回 false。
     [[nodiscard]] bool TakeMine(std::span<const Collab::SharedWorkspace::Notice> notices, const QString& label);
@@ -102,6 +107,7 @@ signals:
     void PresenceChanged();
     void ChatArrived(int count); // 最后 count 条是新的
     void TasksChanged();
+    void ChannelsChanged();
     void EditsChanged();
     void RequestsChanged();
     void ProgressChanged();
@@ -116,7 +122,7 @@ signals:
     void HeldChanged();
     void MapUnreadable(); // 房主：给别人下载的地图副本读不出来
     void RelayChanged();
-    void Withdrawn(); // 只能看的时候改了东西，已经换回去
+    void Withdrawn(War3Map::Collab::RoomRights areas); // 改了不让改的，已经换回去；是哪几块
 
 private:
     void SetPhase(Phase phase);
@@ -178,7 +184,8 @@ private:
     std::map<bool, Collab::MemberPresence> ownPresence_;
     std::uint64_t storedChat_ = 0, shownChat_ = 0; // 已经落盘、已经告诉界面的聊天到第几条
     bool entered_ = false; // 对照完过一次，断线重连时照样能编辑
-    bool edited_ = false, withdrawn_ = false; // 上次发送以后本机改过；有作废的修改还没换回去
+    bool edited_ = false;              // 上次发送以后本机改过
+    Collab::RoomRights withdrawn_ = 0; // 这几块里有作废的修改还没换回去
     QElapsedTimer blocked_; // 别人的修改从什么时候开始写不进来
     bool waiting_ = false, ending_ = false;
     std::vector<QPointer<QThread>> closing_; // 正在收尾的网络线程，退出前等它们结束

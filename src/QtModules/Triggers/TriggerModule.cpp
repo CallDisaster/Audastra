@@ -259,6 +259,7 @@ void TriggerModule::ReleaseDocument() {
     codeTarget_.reset(); codeBaselinePlan_.reset(); codeBaselineText_.clear();
     codeSourceSettingsSha256_.clear(); codeNativeLua_ = false;
     codeDraftPending_ = false; showingGlobalCode_ = false;
+    NoteCodePlace();
     scriptView_->SetPrepareCheck({});
     scriptView_->SetText({});
     scriptView_->hide();

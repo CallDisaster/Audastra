@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -24,7 +25,7 @@ class QPushButton;
 class QTabBar;
 class QIcon;
 
-namespace War3Map::UiKit { class ToolPopupDismissal; }
+namespace War3Map::UiKit { class FieldPresence; struct FieldPlace; class ToolPopupDismissal; }
 
 // 取值面板的选择结果。valueKind：0 预设，1 变量，2 函数，3 直接值。
 struct TriggerValueChoice {
@@ -72,6 +73,8 @@ public:
     // “在地图中选择”：显示按钮，点击后关闭面板并交给调用方切到世界页点选（原版 WE 的选择单位）。
     // 是否可点选由调用方按共用服务判定后才设置；数组下标参数不显示。
     void SetMapPick(std::function<void()> pick);
+    // 联机时：开着就算停在这一格；别人也停在这里时标题右边有他的头像。
+    void ShowPeople(War3Map::UiKit::FieldPresence* presence, War3Map::UiKit::FieldPlace place);
     // 贴在 anchor（全局坐标）下方；下方空间不足时翻到上方。
     void ShowAt(const QRect& anchor);
     // 解析后的期望类型（Null 解析不了时仍为 "Null"）。
@@ -122,6 +125,8 @@ private:
     std::optional<std::string> currentLocal_; // 当前值读取的局部变量名
     std::vector<Page> pages_;
     Page page_ = Page::Value;
+    QHBoxLayout* titleRow_ = nullptr;
+    QString label_; // 这个参数叫什么
     QTabBar* tabs_ = nullptr;
     QLineEdit* search_ = nullptr;
     QPlainTextEdit* literalText_ = nullptr;

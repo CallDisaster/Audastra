@@ -27,9 +27,14 @@ public:
     RoomHost(std::string roomKey, std::string version);
     ~RoomHost();
 
-    // 开房：items 是房主现在的全部内容，base 是磁盘上的地图文件。chat、tasks 是以前留下的聊天记录和任务。
-    // 成员从 firstMember 起编号；每次开房换一个，这次新建的内容就不会用到上次删掉的编号。
-    void Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat = {}, std::vector<RoomTask> tasks = {}, std::uint32_t firstMember = 1);
+    struct Past { // 以前留下的
+        std::vector<ChatEntry> chat;
+        std::vector<RoomTask> tasks;
+        std::vector<RoomChannel> channels;
+        std::uint32_t firstMember = 1; // 成员从几号编起；每次开房换一个，这次新建的内容就不会用到上次删掉的编号
+    };
+    // 开房：items 是房主现在的全部内容，base 是磁盘上的地图文件。
+    void Open(std::map<ItemKey, ItemValue> items, Base base, Past past = {});
     // 房主存盘后换成新文件：之后加入的人要补的内容更少。signature 由调用方在后台算好。
     void SetBase(Base base, std::shared_ptr<const FileSignature> signature);
     void SetSignature(std::shared_ptr<const FileSignature> signature);
@@ -40,8 +45,8 @@ public:
     [[nodiscard]] bool Received(Connection connection, std::string_view message, std::int64_t nowMs);
     void Disconnected(Connection connection, std::int64_t nowMs);
     // 房主对加入请求的答复。
-    void Decide(Connection connection, bool accept, std::int64_t nowMs, bool viewOnly = false);
-    void SetViewOnly(std::uint32_t member, bool viewOnly);
+    void Decide(Connection connection, bool accept, std::int64_t nowMs, RoomRights rights = kEveryArea);
+    void SetRights(std::uint32_t member, RoomRights rights);
     void Remove(std::uint32_t member, std::int64_t nowMs); // 请出房间，凭证作废
     void Close();
 
@@ -52,6 +57,7 @@ public:
     [[nodiscard]] const RoomLedger& Ledger() const noexcept { return ledger_; }
     [[nodiscard]] const std::vector<ChatEntry>& Chat() const noexcept { return chat_; }
     [[nodiscard]] const std::vector<RoomTask>& Tasks() const noexcept { return tasks_; }
+    [[nodiscard]] const std::vector<RoomChannel>& Channels() const noexcept { return channels_; }
     [[nodiscard]] std::vector<RoomMember> Members() const;
     [[nodiscard]] bool Admitted(Connection connection) const { const auto link = links_.find(connection); return link != links_.end() && link->second.member; }
     // 正在发文件的连接还想要更多数据：每次给出一小段，直到没有为止。调用方按发送缓冲的余量调用，不会一次塞满内存。
@@ -78,12 +84,14 @@ private:
     template <class T> void Send(Connection to, const T& message) { outgoing_.push_back({to, std::make_shared<const std::string>(PackMessage(message)), true, WayOf(message)}); }
     template <class T> [[nodiscard]] MessageWay WayOf(const T& message) const;
     template <class T> void Broadcast(const T& message, Connection except = 0, bool liveOnly = false);
-    void Admit(Connection connection, std::int64_t nowMs, bool viewOnly = false);
+    void Admit(Connection connection, std::int64_t nowMs, RoomRights rights = kEveryArea);
     [[nodiscard]] std::uint32_t FreeSeat(); // 都有主了就收回离开最久的那个；全都在线时为 0
     void Refuse(Connection connection, RefuseReason reason);
     void Drop(Connection connection);
     void Say(ChatEntry entry);
     [[nodiscard]] bool EditTask(EditTaskMessage message, const RoomMember& member, std::int64_t nowMs); // 返回清单变了没有
+    [[nodiscard]] bool EditChannel(EditChannelMessage message);
+    void Ask(RoomTask& task, const EditTaskMessage& message, const RoomMember& member) const; // 请不到的人就不请
     void SendMembers();
     void Welcome(Connection connection, const Member& member, bool resumed);
     [[nodiscard]] bool SendSnapshot(Connection connection, const std::string& sha256);
@@ -104,11 +112,12 @@ private:
     std::map<Connection, Link> links_;
     std::vector<ChatEntry> chat_, newChat_;
     std::vector<RoomTask> tasks_;
+    std::vector<RoomChannel> channels_;
     std::vector<Outgoing> outgoing_;
     std::vector<Request> requests_;
     std::vector<Connection> dropped_;
     std::uint32_t nextMember_ = 1;
-    std::uint64_t opening_ = 0, nextTask_ = 1;
+    std::uint64_t opening_ = 0, nextTask_ = 1, nextChannel_ = 1;
     bool open_ = false;
 };
 

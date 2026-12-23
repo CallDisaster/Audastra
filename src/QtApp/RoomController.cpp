@@ -12,6 +12,8 @@
 #include "Widgets/ObjectTreeBrowser.h"
 #include "Icons/SvgIcons.h"
 #include "Modules/EditorModule.h"
+#include "VariablesModule.h"
+#include "Widgets/FieldPresence.h"
 #include "Widgets/LoadingCard.h"
 #include "Widgets/RowMarks.h"
 #include "WorldModule.h"
@@ -39,6 +41,7 @@
 #include <QMenu>
 #include <QSettings>
 #include <QSortFilterProxyModel>
+#include <QTableWidget>
 #include <QTimer>
 #include <QTreeView>
 
@@ -101,7 +104,10 @@ QModelIndex Shown(const QTreeView* view, const QModelIndex& source) {
 } // namespace
 
 RoomController::RoomController(Parts parts, QDockWidget& dock)
-    : QObject(&dock), parts_(std::move(parts)), dock_(&dock), session_(parts_.project, this), programs_(parts_.project, parts_.remember) {
+    : QObject(&dock), parts_(std::move(parts)), dock_(&dock), session_(parts_.project, this), programs_(parts_.project, parts_.remember),
+      assignments_(session_, parts_.assistant, [this](const char* key, int level, const QString& title, const QString& text, QtCollab::RoomAssignments::Actions actions) {
+          Notify(key, level, title, text, std::move(actions));
+      }, [this](const std::string& key) { parts_.withdraw(key); }) {
     session_.SetVersion(QCoreApplication::applicationVersion().toStdString());
     panel_ = new QtCollab::RoomPanel(session_, &dock);
     panel_->SetPlaces([this](const RoomTarget& target) {
@@ -153,7 +159,13 @@ RoomController::~RoomController() {
 
 void RoomController::SetProfile(const QString& name, const QByteArray& picture) {
     panel_->SetProfile(name, picture);
-    session_.SetProfile({name.toStdString(), {picture.constData(), static_cast<std::size_t>(picture.size())}});
+    profile_.name = name.toStdString();
+    profile_.picture.assign(picture.constData(), static_cast<std::size_t>(picture.size()));
+    session_.SetProfile(profile_);
+}
+
+void RoomController::SetAssistantReady(bool ready) {
+    if (std::exchange(profile_.assistant, ready) != ready) session_.SetProfile(profile_);
 }
 
 void RoomController::SetRelay(const QString& address) {
@@ -189,8 +201,11 @@ void RoomController::Connect() {
             settings.setValue(kNameKey, name);
             settings.setValue(kPictureKey, picture);
         }
-        session_.SetProfile({name.toStdString(), {picture.constData(), static_cast<std::size_t>(picture.size())}});
+        profile_.name = name.toStdString();
+        profile_.picture.assign(picture.constData(), static_cast<std::size_t>(picture.size()));
+        session_.SetProfile(profile_);
     });
+    connect(panel_, &QtCollab::RoomPanel::TaskAccepted, this, [this](quint64 task, bool agent) { assignments_.Accept(task, agent); });
     connect(panel_, &QtCollab::RoomPanel::RelayEdited, this, [this](const QString& address) {
         if (parts_.remember) QSettings().setValue(kRelayKey, address);
         session_.SetRelay(address);
@@ -218,13 +233,16 @@ void RoomController::Connect() {
     connect(&session_, &QtCollab::RoomSession::MembersChanged, this, [this] {
         emit ButtonChanged();
         ScheduleMarks();
-        const bool viewOnly = session_.ViewOnly();
-        if (std::exchange(viewOnly_, viewOnly) != viewOnly && session_.Active())
-            Notify("view-only", static_cast<int>(NotificationLevel::Info), viewOnly ? tr("房主让你只看") : tr("你现在可以修改了"));
+        const auto rights = session_.Rights();
+        if (std::exchange(rights_, rights) != rights && session_.Active())
+            Notify("rights", static_cast<int>(NotificationLevel::Info), !rights ? tr("房主让你只看") : rights == kEveryArea ? tr("你现在都能改了")
+                : tr("房主让你只改%1").arg(QtCollab::RoomPanel::AreaNames(rights)));
     });
-    connect(&session_, &QtCollab::RoomSession::Withdrawn, this, [this] {
-        Notify("view-only", static_cast<int>(NotificationLevel::Info), tr("房主让你只看"), tr("刚才的修改已经退回"));
+    connect(&session_, &QtCollab::RoomSession::Withdrawn, this, [this](RoomRights areas) {
+        Notify("rights", static_cast<int>(NotificationLevel::Info), session_.ViewOnly() ? tr("房主让你只看") : tr("房主没让你改%1").arg(QtCollab::RoomPanel::AreaNames(areas)),
+            tr("刚才的修改已经退回"));
     });
+    connect(&parts_.fields, &UiKit::FieldPresence::MineChanged, this, &RoomController::SendPresence);
     connect(&session_, &QtCollab::RoomSession::PresenceChanged, this, [this] { ScheduleMarks(); FollowStep(); });
     connect(&session_, &QtCollab::RoomSession::RequestsChanged, this, &RoomController::NotifyRequest);
     connect(&session_, &QtCollab::RoomSession::Integrated, this, [this](const QtCollab::RoomDocument::Integrated& result) {
@@ -300,6 +318,8 @@ QString RoomController::NameOf(const RoomTarget& target) const {
         }
     } else if (target.page == "objects" && target.kind == "object") {
         if (const auto type = ParseObjectType(target.container)) return ResolveProjectObjectPresentation(parts_.project, {*type, target.id}).name;
+    } else if (target.page == "variables" && target.kind == "variable" && document) {
+        for (const auto& variable : document->variables) if (variable.id == ParseId(target.id)) return Text(variable.name.text);
     } else if (const auto at = GroundOf(target)) return tr("地面（%1，%2）").arg((*at)[0]).arg((*at)[1]);
     else if (const auto key = WorldTargetItem(target); key && MapRowTarget(parts_.project, *key, true)) return MapRowName(parts_.project, *key);
     return {};
@@ -380,6 +400,8 @@ void RoomController::GoTo(const ChatCard& card) {
         if (target.kind == "trigger") return Notify("gone", static_cast<int>(NotificationLevel::Info), tr("%1 已经删除").arg(Text(card.title)));
     } else if (target.page == "objects" && target.kind == "object") {
         return parts_.navigate({"objects", "object", Text(target.container + ":" + target.id), {}});
+    } else if (target.page == "variables" && target.kind == "variable") {
+        if (!NameOf(target).isEmpty()) return parts_.navigate({"variables", "variable", Text(target.id), {{"stableIdentity", true}}});
     } else if (GroundOf(target)) {
         return parts_.navigate({"world", "terrain", Text(target.id), {}});
     } else if (const auto key = WorldTargetItem(target)) {
@@ -400,6 +422,15 @@ void RoomController::SendPresence() {
         presence.at.id = selected->ids.front();
         presence.count = static_cast<std::uint32_t>((std::min<std::uint64_t>)(selected->count, 1'000'000));
     }
+    // 停在某一格上：说得更细，嵌套的参数窗口里选中的行可能不是正在改的这条。
+    if (const auto* mine = parts_.fields.Mine(presence.at.page)) {
+        RoomTarget at{mine->module, mine->kind, mine->container, mine->id};
+        if (!(presence.at == at)) presence.count = 1;
+        presence.at = std::move(at);
+        presence.editing = mine->editing;
+        presence.field = mine->field;
+        presence.label = Text(mine->label).simplified().left(60).toStdString();
+    }
     // 刷地形时报笔刷的位置；没选东西时报正在看的地方。
     if (auto ground = GroundTarget(!presence.at.kind.empty())) { presence.at = std::move(*ground); presence.count = 1; }
     session_.SetPresence(false, std::move(presence));
@@ -411,7 +442,7 @@ void RoomController::ScheduleMarks() {
 }
 
 void RoomController::RefreshMarks() {
-    const auto marksOn = [](QTreeView* view, QPointer<UiKit::RowMarks>& marks) {
+    const auto marksOn = [](auto* view, QPointer<UiKit::RowMarks>& marks) {
         if (view && !marks) marks = new UiKit::RowMarks(*view);
         return view;
     };
@@ -419,12 +450,15 @@ void RoomController::RefreshMarks() {
         return marksOn(page ? page->findChild<QTreeView*>(name) : nullptr, marks);
     };
     const bool room = session_.Live() || session_.CurrentPhase() == Phase::Lost;
-    if (!room && !explorerMarks_ && !logicMarks_ && !objectMarks_ && !worldMarks_) return;
+    if (!room && !explorerMarks_ && !logicMarks_ && !objectMarks_ && !fieldMarks_ && !variableMarks_ && !worldMarks_) return;
     auto* explorer = marksFor(parts_.triggers.Widget(), QStringLiteral("triggerExplorer"), explorerMarks_);
     auto* logic = marksFor(parts_.triggers.Widget(), QStringLiteral("triggerLogicTree"), logicMarks_);
     auto* objects = marksFor(parts_.objects.Widget(), QStringLiteral("objectTree"), objectMarks_);
     auto* outliner = marksOn(parts_.world.Outliner(), worldMarks_);
-    std::vector<UiKit::RowMarks::Mark> inExplorer, inLogic, inObjects, inWorld;
+    auto* fields = marksOn(parts_.objects.FieldTable(), fieldMarks_);
+    auto* variables = marksOn(parts_.variables.Table(), variableMarks_);
+    std::vector<UiKit::RowMarks::Mark> inExplorer, inLogic, inObjects, inObjectFields, inVariables, inWorld;
+    std::vector<UiKit::FieldPresence::Person> inFields;
     std::vector<::TriggerBlueprint::Visitor> inBlueprint;
     std::vector<Modules::WorldModule::Visitor> onGround;
     if (room)
@@ -434,10 +468,13 @@ void RoomController::RefreshMarks() {
             const auto ratio = explorer ? explorer->devicePixelRatioF() : 1.0;
             UiKit::RowMarks::Mark mark;
             mark.color = UiKit::MemberColor(member->second.color);
-            mark.badge = QtCollab::RoomPanel::Avatar(member->second.profile, member->second.color, kMarkSize, ratio, who.agent);
+            mark.badge = QtCollab::RoomPanel::Avatar(member->second.profile, member->second.color, kMarkSize, ratio, who.agent, presence.editing);
             mark.name = who.agent ? tr("%1 的 AI").arg(Text(member->second.profile.name)) : Text(member->second.profile.name);
+            if (presence.editing) mark.name = tr("%1 正在改 %2").arg(mark.name, Text(presence.label)).trimmed();
             const auto& at = presence.at;
             const auto id = ParseId(at.id);
+            if (!presence.field.empty())
+                inFields.push_back({{at.page, at.kind, at.container, at.id, presence.field, presence.label, presence.editing}, mark.badge, mark.color, mark.name});
             if (at.page == "triggers" && explorer && logic) {
                 const auto trigger = at.kind == "trigger" ? id : at.kind == "statement" ? ParseId(at.container) : 0;
                 if (trigger) {
@@ -466,7 +503,13 @@ void RoomController::RefreshMarks() {
                     const auto* browser = qobject_cast<const ObjectTreeBrowser*>(objects->parentWidget());
                     return browser ? browser->Find(kind, object) : QModelIndex{};
                 };
-                inObjects.push_back(std::move(mark));
+                inObjects.push_back(mark);
+                if (presence.field.empty()) continue;
+                mark.row = [this, at, field = presence.field] { return parts_.objects.FieldRow(at.container, at.id, field); };
+                inObjectFields.push_back(std::move(mark));
+            } else if (at.page == "variables" && at.kind == "variable" && variables) {
+                mark.row = [this, id] { return parts_.variables.RowOf(id); };
+                inVariables.push_back(std::move(mark));
             } else if (const auto ground = GroundOf(at)) {
                 onGround.push_back({{}, GroundColor(mark.color), std::array<double, 2>{static_cast<double>((*ground)[0]), static_cast<double>((*ground)[1])}});
             } else if (const auto key = WorldTargetItem(at)) {
@@ -484,6 +527,9 @@ void RoomController::RefreshMarks() {
     if (logicMarks_) logicMarks_->Set(std::move(inLogic));
     if (auto* blueprint = parts_.triggers.Blueprint()) blueprint->SetVisitors(std::move(inBlueprint));
     if (objectMarks_) objectMarks_->Set(std::move(inObjects));
+    if (fields) fieldMarks_->Set(std::move(inObjectFields));
+    if (variables) variableMarks_->Set(std::move(inVariables));
+    parts_.fields.SetOthers(std::move(inFields));
     if (worldMarks_) worldMarks_->Set(std::move(inWorld));
     parts_.world.SetVisitors(std::move(onGround));
 }
@@ -535,6 +581,13 @@ void RoomController::RegisterCommands() {
     const auto waiting = [this] { return asked_ && std::ranges::find(session_.Requests(), *asked_, &QtCollab::RoomSession::Request::connection) != session_.Requests().end(); };
     add("room.accept", tr("同意加入"), waiting, [this] { session_.Decide(*asked_, true); });
     add("room.decline", tr("拒绝加入"), waiting, [this] { session_.Decide(*asked_, false); });
+    const auto answer = [&](const char* id, const QString& title, QtCollab::RoomAssignments::Answer reply) {
+        add(id, title, [this, reply] { return assignments_.Asked(reply); }, [this, reply] { assignments_.Reply(reply); });
+    };
+    answer("room.task-take", tr("接下别人请的事"), QtCollab::RoomAssignments::Answer::Take);
+    answer("room.task-trust", tr("同意，这个人以后不再问"), QtCollab::RoomAssignments::Answer::Trust);
+    answer("room.task-decline", tr("不接别人请的事"), QtCollab::RoomAssignments::Answer::Decline);
+    add("room.task-session", tr("打开 AI 正在做的联机任务"), [this] { return assignments_.CanShowAssistant(); }, [this] { assignments_.ShowAssistant(); });
     add("room.take-mine", tr("冲突处改成我的"), [this] { return session_.Live() && !conflicts_.empty(); }, [this] {
         std::vector<Collab::SharedWorkspace::Notice> mine;
         for (const auto& notice : conflicts_) if (notice.mineWins) mine.push_back(notice);

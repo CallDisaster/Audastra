@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <fstream>
 #include <set>
 #include <type_traits>
@@ -22,7 +23,11 @@ std::string NewToken() {
     FillRandom(token.data(), token.size());
     return token;
 }
-bool KnownChannel(std::string_view channel) { return std::ranges::find(kRoomChannels, channel) != kRoomChannels.end(); }
+void Unask(RoomTask& task) {
+    task.asked = task.asker = 0;
+    task.askedAgent = false;
+    task.askedName.clear(); task.askerName.clear();
+}
 } // namespace
 
 struct RoomHost::FileFeed {
@@ -34,20 +39,27 @@ struct RoomHost::FileFeed {
 RoomHost::RoomHost(std::string roomKey, std::string version) : roomKey_(std::move(roomKey)), version_(std::move(version)) {}
 RoomHost::~RoomHost() = default;
 
-void RoomHost::Open(std::map<ItemKey, ItemValue> items, Base base, std::vector<ChatEntry> chat, std::vector<RoomTask> tasks, std::uint32_t firstMember) {
-    nextMember_ = firstMember;
+void RoomHost::Open(std::map<ItemKey, ItemValue> items, Base base, Past past) {
+    nextMember_ = past.firstMember;
     ledger_.Reset(std::move(items));
     identities_.clear();
     FillRandom(&opening_, sizeof(opening_));
     SetBase(std::move(base), nullptr);
-    chat_ = std::move(chat);
+    chat_ = std::move(past.chat);
     std::uint64_t number = 0;
     for (auto& entry : chat_) entry.number = ++number;
-    tasks_ = std::move(tasks);
+    tasks_ = std::move(past.tasks);
     for (auto& task : tasks_) { // 成员编号只在一次开房里有效：上次没做完的重新放出来
         nextTask_ = (std::max)(nextTask_, task.id + 1);
         task.owner = 0;
         if (task.state == RoomTask::State::Taken) { task.state = RoomTask::State::Open; task.ownerName.clear(); task.agent = false; }
+        Unask(task);
+    }
+    channels_ = std::move(past.channels);
+    for (const auto& channel : channels_) { // "c12"
+        std::uint64_t used = 0;
+        if (channel.id.size() > 1) std::from_chars(channel.id.data() + 1, channel.id.data() + channel.id.size(), used);
+        nextChannel_ = (std::max)(nextChannel_, used + 1);
     }
     open_ = true;
 }
@@ -98,7 +110,7 @@ bool RoomHost::Acceptable(const MemberProfile& profile) {
 }
 
 bool RoomHost::Acceptable(const SayMessage& message) {
-    return KnownChannel(message.channel) && message.text.size() <= ChatEntry::kMaximumText && message.cards.size() <= ChatEntry::kMaximumCards
+    return message.channel.size() <= 32 && message.text.size() <= ChatEntry::kMaximumText && message.cards.size() <= ChatEntry::kMaximumCards
         && !(message.text.empty() && message.cards.empty() && message.picture.empty()) && std::ranges::all_of(message.cards, [](const auto& card) { return card.Reasonable(); })
         && message.picture.size() <= ChatEntry::kMaximumPicture && (message.picture.empty() || IsPicture(message.picture));
 }
@@ -145,16 +157,16 @@ void RoomHost::Refuse(Connection connection, RefuseReason reason) {
     Drop(connection);
 }
 
-void RoomHost::Decide(Connection connection, bool accept, std::int64_t nowMs, bool viewOnly) {
+void RoomHost::Decide(Connection connection, bool accept, std::int64_t nowMs, RoomRights rights) {
     const auto link = links_.find(connection);
     if (link == links_.end() || link->second.member || !link->second.hello) return; // 等答复时已经走了
-    if (accept) Admit(connection, nowMs, viewOnly); else Refuse(connection, RefuseReason::Declined);
+    if (accept) Admit(connection, nowMs, rights); else Refuse(connection, RefuseReason::Declined);
 }
 
-void RoomHost::SetViewOnly(std::uint32_t id, bool viewOnly) {
+void RoomHost::SetRights(std::uint32_t id, RoomRights rights) {
     const auto member = members_.find(id);
-    if (member == members_.end() || member->second.info.host || member->second.info.viewOnly == viewOnly) return;
-    member->second.info.viewOnly = viewOnly;
+    if (member == members_.end() || member->second.info.host || member->second.info.rights == rights) return;
+    member->second.info.rights = rights;
     SendMembers();
 }
 
@@ -170,7 +182,7 @@ std::uint32_t RoomHost::FreeSeat() {
     return oldest;
 }
 
-void RoomHost::Admit(Connection connection, std::int64_t nowMs, bool viewOnly) {
+void RoomHost::Admit(Connection connection, std::int64_t nowMs, RoomRights rights) {
     auto& link = links_.at(connection);
     const auto hello = *link.hello;
     const auto known = std::ranges::find_if(members_, [&](const auto& item) { return !hello.token.empty() && item.second.token == hello.token; });
@@ -183,7 +195,7 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, bool viewOnly) {
     if (known == members_.end()) {
         member.info.id = id;
         member.info.host = link.own;
-        member.info.viewOnly = viewOnly;
+        member.info.rights = link.own ? kEveryArea : rights;
         member.token = NewToken();
     } else if (stayed) {
         Drop(member.connection);
@@ -218,6 +230,7 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, bool viewOnly) {
     }
     if (!part.entries.empty()) Send(connection, part);
     Send(connection, TasksMessage{tasks_});
+    Send(connection, ChannelsMessage{channels_});
     for (const auto& [other, info] : members_)
         for (const auto& [agent, presence] : info.presence) Send(connection, PresenceMessage{other, agent, presence});
     if (!link.own && !stayed) Say({0, 0, false, hello.profile.name, std::string(kRoomChannels[0]), "joined", {}, nowMs});
@@ -255,7 +268,13 @@ bool RoomHost::EditTask(EditTaskMessage message, const RoomMember& member, std::
             if (done == tasks_.end()) return false;
             tasks_.erase(done);
         }
-        tasks_.push_back({nextTask_++, std::move(message.text), member.profile.name, std::move(message.cards), State::Open, 0, false, {}, {}, nowMs});
+        auto& task = tasks_.emplace_back();
+        task.id = nextTask_++;
+        task.text = std::move(message.text);
+        task.author = member.profile.name;
+        task.cards = std::move(message.cards);
+        task.timeMs = nowMs;
+        Ask(task, message, member);
         return true;
     }
     const auto task = std::ranges::find(tasks_, message.id, &RoomTask::id);
@@ -270,10 +289,22 @@ bool RoomHost::EditTask(EditTaskMessage message, const RoomMember& member, std::
         if (task->state == State::Taken && task->owner != member.id && owner != members_.end() && owner->second.info.online) return false;
         if (task->state == State::Done) return false;
         task->state = State::Taken; task->owner = member.id; task->agent = message.agent; task->ownerName = member.profile.name;
+        task->declined.clear();
+        break;
+    case Action::Ask:
+        if (task->state != State::Open) return false;
+        task->declined.clear();
+        Ask(*task, message, member);
+        break;
+    case Action::Decline:
+        if (task->state != State::Open || task->asked != member.id) return false;
+        task->declined = member.profile.name;
+        Unask(*task);
         break;
     case Action::Release:
         if (!free) return false;
         task->state = State::Open; task->owner = 0; task->agent = false; task->ownerName.clear(); task->result.clear();
+        Unask(*task);
         break;
     case Action::Finish:
         if (!free || task->state == State::Done) return false;
@@ -284,6 +315,32 @@ bool RoomHost::EditTask(EditTaskMessage message, const RoomMember& member, std::
     }
     if (*task == before) return false;
     task->timeMs = nowMs;
+    return true;
+}
+
+void RoomHost::Ask(RoomTask& task, const EditTaskMessage& message, const RoomMember& member) const {
+    Unask(task);
+    const auto asked = members_.find(message.to);
+    if (asked == members_.end() || !asked->second.info.online || !asked->second.info.rights || (message.toAgent && !asked->second.info.profile.assistant)) return;
+    task.asked = message.to;
+    task.askedAgent = message.toAgent;
+    task.askedName = asked->second.info.profile.name;
+    task.asker = member.id;
+    task.askerName = member.profile.name;
+}
+
+bool RoomHost::EditChannel(EditChannelMessage message) {
+    using Action = EditChannelMessage::Action;
+    if (message.action != Action::Remove && std::ranges::find(channels_, message.name, &RoomChannel::name) != channels_.end()) return false;
+    if (message.action == Action::Add) {
+        if (channels_.size() >= RoomChannel::kMaximumCount) return false;
+        channels_.push_back({"c" + std::to_string(nextChannel_++), std::move(message.name)});
+        return true;
+    }
+    const auto channel = std::ranges::find(channels_, message.id, &RoomChannel::id);
+    if (channel == channels_.end()) return false;
+    if (message.action == Action::Remove) channels_.erase(channel);
+    else channel->name = std::move(message.name);
     return true;
 }
 
@@ -394,8 +451,9 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         for (const auto& write : change.writes) if (!ReadableItem(write.key, write.value)) return false;
         change.member = link.member;
         const auto number = change.clientNumber;
-        // 他发出时可能还不知道自己只能看；成员名单先到，他会自己退回去。
-        if (member->info.viewOnly) { Send(connection, StaleMessage{number}); return true; }
+        // 他发出时可能还不知道不让他改；成员名单先到，他会自己退回去。
+        const auto forbidden = [&](const ItemWrite& write) { return !(AreasOf(write.key.kind) & member->info.rights); };
+        if (std::ranges::any_of(change.writes, forbidden)) { Send(connection, StaleMessage{number}); return true; }
         const auto outcome = ledger_.Submit(std::move(change));
         if (!outcome.accepted) { Send(connection, StaleMessage{number}); return true; }
         Send(connection, AcceptedMessage{number, outcome.sequence});
@@ -406,6 +464,8 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         auto message = UnpackMessage<SayMessage>(bytes);
         if (!message || !Acceptable(*message)) return false;
         if (!Fresh(connection, *member, message->number)) return true;
+        const auto known = [&](std::string_view id) { return std::ranges::find(kRoomChannels, id) != kRoomChannels.end() || std::ranges::find(channels_, id, &RoomChannel::id) != channels_.end(); };
+        if (!known(message->channel)) message->channel = kRoomChannels[0]; // 刚被人删掉的频道
         Say({0, link.member, message->agent, member->info.profile.name, std::move(message->channel), std::move(message->text), std::move(message->cards), nowMs, std::move(message->picture)});
         return true;
     }
@@ -413,10 +473,18 @@ bool RoomHost::Received(Connection connection, std::string_view bytes, std::int6
         auto message = UnpackMessage<EditTaskMessage>(bytes);
         if (!message || !message->Reasonable()) return false;
         if (!Fresh(connection, *member, message->number)) return true;
-        // 只能看的人可以提一件事，不能领、改或删别人的。
-        const bool allowed = !member->info.viewOnly || message->action == EditTaskMessage::Action::Add;
+        // 只能看的人可以提一件事、请人做，不能领、改或删别人的。
+        using Action = EditTaskMessage::Action;
+        const bool allowed = member->info.rights || message->action == Action::Add || message->action == Action::Decline;
         if (allowed && EditTask(std::move(*message), member->info, nowMs)) Broadcast(TasksMessage{tasks_});
         else Send(connection, TasksMessage{tasks_}); // 没轮到他：给他看现在是谁在做
+        return true;
+    }
+    case RoomMessage::EditChannel: {
+        auto message = UnpackMessage<EditChannelMessage>(bytes);
+        if (!message || !message->Reasonable()) return false;
+        if (!Fresh(connection, *member, message->number)) return true;
+        if (member->info.rights && EditChannel(std::move(*message))) Broadcast(ChannelsMessage{channels_});
         return true;
     }
     case RoomMessage::SetPresence: {

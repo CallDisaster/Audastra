@@ -39,9 +39,11 @@ public:
     // 把本机还没发出的修改发出去；先调用 SharedWorkspace::RecordLocal。没有可发的或还在等回执时不做事。
     // 只能看的时候不发，改过的作废。
     bool Flush(std::string label, std::int64_t nowMs);
+    bool TakeBack(); // 不让改的那些修改作废，见 SharedWorkspace::Withdraw。返回 false：还在等回执，或断线后还没补齐，之后再来
     // 断线时说的、还没送到的，接上以后会再发；离开房间就算了。
     void Say(SayMessage message) { Keep(std::move(message)); }
     void EditTask(EditTaskMessage message) { Keep(std::move(message)); }
+    void EditChannel(EditChannelMessage message) { Keep(std::move(message)); }
     void SetPresence(bool agent, const MemberPresence& presence);
     void SetProfile(MemberProfile profile);
 
@@ -53,9 +55,10 @@ public:
     [[nodiscard]] const std::string& Failure() const noexcept { return failure_; } // Mismatch 的具体原因
     [[nodiscard]] const WelcomeMessage& Room() const noexcept { return welcome_; }
     [[nodiscard]] const std::map<std::uint32_t, RoomMember>& Members() const noexcept { return members_; }
-    [[nodiscard]] bool ViewOnly() const { const auto own = members_.find(welcome_.member); return own != members_.end() && own->second.viewOnly; }
+    [[nodiscard]] RoomRights Rights() const { const auto own = members_.find(welcome_.member); return own == members_.end() ? kEveryArea : own->second.rights; }
     [[nodiscard]] const std::vector<ChatEntry>& Chat() const noexcept { return chat_; }
     [[nodiscard]] const std::vector<RoomTask>& Tasks() const noexcept { return tasks_; }
+    [[nodiscard]] const std::vector<RoomChannel>& Channels() const noexcept { return channels_; } // 大家自己加的
     // 进来以后房间收下的修改，供“改动记录”显示和退回。接连改同一处的并成一条；只留最近的。
     struct Edit {
         std::uint64_t sequence = 0; // 最后并进来的那一份
@@ -70,7 +73,7 @@ public:
     [[nodiscard]] const std::map<PresenceKey, MemberPresence>& Presences() const noexcept { return presences_; }
 
     // 上次取走以来变过什么，界面据此刷新。
-    struct News { bool stage = false, members = false, presence = false, chat = false, tasks = false, items = false, withdrawn = false, edits = false; };
+    struct News { bool stage = false, members = false, presence = false, chat = false, tasks = false, channels = false, items = false, edits = false; RoomRights withdrawn = 0; }; // withdrawn：这几块里有修改作废了
     [[nodiscard]] News TakeNews() noexcept { return std::exchange(news_, {}); }
 
 private:
@@ -122,6 +125,7 @@ private:
     std::map<PresenceKey, MemberPresence> presences_, early_; // early_：名单里还没有他，或者说他不在线；名单到了再算
     std::vector<ChatEntry> chat_;
     std::vector<RoomTask> tasks_;
+    std::vector<RoomChannel> channels_;
     std::deque<Edit> edits_;
     std::size_t editBytes_ = 0;
     std::map<bool, MemberPresence> ownPresence_;

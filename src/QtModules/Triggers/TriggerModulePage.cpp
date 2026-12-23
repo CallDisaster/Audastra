@@ -318,6 +318,8 @@ void TriggerModule::BuildPage() {
         ecaView_->setCurrentIndex(index);
         OpenValuePanel(eca->id, position, anchor);
     });
+    sentenceDelegate_->SetVisitor([this](const QModelIndex& index, std::size_t position) { return VisitorAt(index, position); });
+    if (auto* fields = Fields()) connect(fields, &UiKit::FieldPresence::OthersChanged, ecaView_->viewport(), qOverload<>(&QWidget::update));
     ecaModel_->SetMoveHandler([this](const EcaMoveRequest& request) {
         QTimer::singleShot(0, this, [this, request]() { ApplyEcaMove(request); });
     });
@@ -376,6 +378,9 @@ void TriggerModule::BuildPage() {
     scriptView_->setToolTip(tr("自定义代码；原生 Lua 地图自动使用 Lua 5.3，应用后进入地图撤销栈，保存时走同一编译校验链。"));
     scriptView_->hide();
     logicLayout->addWidget(scriptView_, 1);
+    codePeople_ = new UiKit::PeopleHere(Fields(), {}, scriptView_, codeTools_);
+    tools->insertWidget(3, codePeople_);
+    codeStay_ = new UiKit::FieldPresence::Stay(Fields(), std::nullopt, scriptView_);
     codeProblems_ = new UiKit::CodeProblemsView(logicPane); codeProblems_->SetView(scriptView_); codeProblems_->hide();
     logicLayout->addWidget(codeProblems_);
     connect(scriptView_, &UiKit::CodeView::TextLoaded, this, [this] {

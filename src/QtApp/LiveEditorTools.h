@@ -72,8 +72,8 @@ public:
     [[nodiscard]] bool Writing() const noexcept;
     // 联机时 editor_state 里带的房间概况；没有联机时返回空对象。
     void SetRoomState(std::function<QJsonObject()> provider);
-    // joining 返回 true 时按“正忙”拒绝：刚进房间、内容还没对照完。viewOnly 返回 true 时不收修改：房主只让看。
-    void HoldWhile(std::function<bool()> joining, std::function<bool()> viewOnly);
+    // joining 返回 true 时按“正忙”拒绝：刚进房间、内容还没对照完。forbidden 返回房主没让改的理由，能改时为空；只问会改地图的工具。
+    void HoldWhile(std::function<bool()> joining, std::function<QString(const QString& tool)> forbidden);
 
 signals:
     void Activity(const QJsonObject& event);

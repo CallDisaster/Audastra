@@ -61,6 +61,12 @@ public:
 
     [[nodiscard]] static QJsonArray AgentToolDefinitions();
     [[nodiscard]] static bool IsAgentTool(const QString& name);
+    // 内置 AI 开着、允许修改地图，并且至少有一个启用的模型。
+    [[nodiscard]] bool Ready() const;
+    // 编辑器替作者发起的一轮（联机里别人交来的事）：新建会话在后台开始，不换前台。返回会话编号；开始不了时为空，原因写进 error。
+    [[nodiscard]] QString StartTask(const QString& title, const QString& text, QString& error);
+    void StopSession(const QString& sessionId);
+
     // 以某个会话的 Agent 身份调用协作工具；与模型调用走同一校验、预算与层数限制。
     [[nodiscard]] QJsonObject InvokeAgentTool(const QString& senderSessionId, const QString& name, const QJsonObject& arguments);
 
@@ -80,6 +86,9 @@ signals:
     // 发给助手窗口的事件：前台控制器的事件与 hub 自身的提示；会话列表带 running 标记。
     void Event(const QJsonObject& event);
     void ForegroundBusyChanged(bool busy);
+    void ReadyChanged(bool ready);
+    // 一个会话的一轮结束了，前台后台都报。answer 是它最后说的话。
+    void RunFinished(const QString& sessionId, bool success, const QString& answer);
     // 前台换成另一个控制器，随后重放该会话；busy 为新前台是否正在运行。
     void ForegroundChanged(bool busy);
 

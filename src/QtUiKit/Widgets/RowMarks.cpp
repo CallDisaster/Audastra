@@ -119,7 +119,7 @@ QImage ReceivedPicture(const QByteArray& bytes, int maximumSide, const QSize& ro
     return reader.read();
 }
 
-QPixmap MemberAvatar(const QByteArray& picture, const QString& name, const QColor& color, int size, qreal ratio, bool agent) {
+QPixmap MemberAvatar(const QByteArray& picture, const QString& name, const QColor& color, int size, qreal ratio, AvatarSign sign) {
     QPixmap result(QSize(size, size) * ratio);
     result.setDevicePixelRatio(ratio);
     result.fill(Qt::transparent);
@@ -149,13 +149,13 @@ QPixmap MemberAvatar(const QByteArray& picture, const QString& name, const QColo
         const auto first = name.trimmed().left(name.trimmed().size() > 1 && name.trimmed().at(0).isHighSurrogate() ? 2 : 1).toUpper();
         painter.drawText(outer, Qt::AlignCenter, first.isEmpty() ? QStringLiteral("?") : first);
     }
-    if (agent) {
+    if (sign != AvatarSign::None) {
         const qreal badge = size * 0.5;
         const QRectF corner(size - badge, size - badge, badge, badge);
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor(25, 24, 23));
         painter.drawEllipse(corner);
-        SvgIcon(QStringLiteral("lucide/sparkles"), color).paint(&painter, corner.adjusted(1, 1, -1, -1).toRect());
+        SvgIcon(sign == AvatarSign::Agent ? QStringLiteral("lucide/sparkles") : QStringLiteral("lucide/pencil"), color).paint(&painter, corner.adjusted(1, 1, -1, -1).toRect());
     }
     return result;
 }

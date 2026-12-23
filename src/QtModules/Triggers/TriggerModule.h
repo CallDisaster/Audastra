@@ -4,6 +4,7 @@
 #include "Modules/SelectionReporter.h"
 #include "SlotMenus.h"
 #include "TriggerDirectoryItem.h"
+#include "Widgets/FieldPresence.h"
 #include "Widgets/ObjectResourcePicker.h"
 
 #include "War3MapCore/Trigger/TriggerDirectory.h"
@@ -346,6 +347,11 @@ private:
     // 参数窗口：等待一次点选并填回窗口；返回 false 表示窗口不再打开（退出点选、被顶替，或点选期间触发器已修改），
     // 已在状态栏说明。
     bool WaitForDialogMapPick(StableId ecaId, TriggerParameterDialog& dialog);
+    // 联机时谁停在哪一格。嵌套函数的参数算在它所在的语句上，格子写成“2/0”：第 2 个参数里那个函数的第 0 个参数。
+    [[nodiscard]] UiKit::FieldPresence* Fields() const;
+    [[nodiscard]] UiKit::FieldPlace CellOf(StableId ecaId) const;
+    [[nodiscard]] std::optional<QColor> VisitorAt(const QModelIndex& index, std::size_t position) const;
+    void NoteCodePlace(); // 代码有没应用的草稿时算正在改
     // 结束本模块发起、尚未完成的点选（按被顶替处理，不切页面）。
     void CancelMapPick();
     void ReturnFromMapPick();
@@ -501,6 +507,8 @@ private:
     QCheckBox* mapScriptRawBytes_ = nullptr;
     QByteArray mapScriptBytes_;
     TriggerSentenceDelegate* sentenceDelegate_ = nullptr;
+    UiKit::PeopleHere* codePeople_ = nullptr;
+    UiKit::FieldPresence::Stay* codeStay_ = nullptr;
     TriggerBlueprint* blueprint_ = nullptr;
     QToolButton* traditionalButton_ = nullptr;
     QToolButton* blueprintButton_ = nullptr;

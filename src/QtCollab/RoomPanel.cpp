@@ -3,11 +3,11 @@
 #include "Icons/SvgIcons.h"
 #include "Theme/ThemeManager.h"
 #include "Widgets/ElidedLabel.h"
+#include "Widgets/FlowLayout.h"
 #include "Widgets/PlainToolTip.h"
 #include "Widgets/RowMarks.h"
 
 #include <QBuffer>
-#include <QButtonGroup>
 #include <QClipboard>
 #include <QDateTime>
 #include <QDialog>
@@ -17,6 +17,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QImageReader>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -57,17 +58,11 @@ QToolButton* IconButton(const char* icon, const QString& text, QWidget* parent) 
     button->setAutoRaise(true);
     return button;
 }
-void Clear(QVBoxLayout& layout) {
+void Clear(QLayout& layout) {
     while (auto* item = layout.takeAt(0)) {
         if (auto* widget = item->widget()) { widget->hide(); widget->deleteLater(); }
         delete item;
     }
-}
-struct Channel { const char* id; QString name; };
-const std::vector<Channel>& Channels() {
-    static const std::vector<Channel> channels{{"all", QObject::tr("全部")}, {"triggers", QObject::tr("触发")}, {"terrain", QObject::tr("地形")},
-        {"objects", QObject::tr("物编")}, {"ai", QObject::tr("AI")}};
-    return channels;
 }
 QString Size(quint64 bytes) {
     return bytes >= 1024 * 1024 ? QStringLiteral("%1 MB").arg(static_cast<double>(bytes) / (1024 * 1024), 0, 'f', 1) : QStringLiteral("%1 KB").arg(bytes / 1024);
@@ -139,8 +134,22 @@ bool ReadyToLeave(RoomSession& session, QWidget* parent, const QString& action, 
     return box.clickedButton() == go;
 }
 
-QPixmap RoomPanel::Avatar(const MemberProfile& profile, std::uint32_t color, int size, qreal ratio, bool agent) {
-    return UiKit::MemberAvatar(QByteArray(profile.picture.data(), static_cast<qsizetype>(profile.picture.size())), Text(profile.name), UiKit::MemberColor(color), size, ratio, agent);
+namespace {
+std::array<std::pair<RoomRights, QString>, 5> Areas() {
+    return {{{kTriggerArea, RoomPanel::tr("触发器和变量")}, {kObjectArea, RoomPanel::tr("物体")}, {kWorldArea, RoomPanel::tr("地形和摆放")},
+        {kFileArea, RoomPanel::tr("导入文件和声音")}, {kSettingsArea, RoomPanel::tr("地图设置")}}};
+}
+} // namespace
+
+QString RoomPanel::AreaNames(RoomRights rights) {
+    QStringList names;
+    for (const auto& [area, name] : Areas()) if (rights & area) names << name;
+    return names.join(QStringLiteral("、"));
+}
+
+QPixmap RoomPanel::Avatar(const MemberProfile& profile, std::uint32_t color, int size, qreal ratio, bool agent, bool editing) {
+    const auto sign = agent ? UiKit::AvatarSign::Agent : editing ? UiKit::AvatarSign::Editing : UiKit::AvatarSign::None;
+    return UiKit::MemberAvatar(QByteArray(profile.picture.data(), static_cast<qsizetype>(profile.picture.size())), Text(profile.name), UiKit::MemberColor(color), size, ratio, sign);
 }
 
 RoomPanel::RoomPanel(RoomSession& session, QWidget* parent) : QWidget(parent), session_(session) {
@@ -166,6 +175,7 @@ RoomPanel::RoomPanel(RoomSession& session, QWidget* parent) : QWidget(parent), s
     connect(&session_, &RoomSession::RelayChanged, this, membersLater);
     connect(&session_, &RoomSession::ChatArrived, this, &RoomPanel::AppendChat);
     connect(&session_, &RoomSession::TasksChanged, this, [this] { if (CurrentView() == View::Tasks) RebuildChat(); else RefreshChannels(); });
+    connect(&session_, &RoomSession::ChannelsChanged, this, &RoomPanel::RebuildChannels);
     connect(&session_, &RoomSession::EditsChanged, this, [this] {
         if (CurrentView() != View::Edits || std::exchange(editsQueued_, true)) return;
         QTimer::singleShot(150, this, [this] { editsQueued_ = false; if (CurrentView() == View::Edits) RebuildChat(); });
@@ -330,6 +340,7 @@ void RoomPanel::RefreshPhase() {
     leave_->setToolTip(session_.CurrentRole() == RoomSession::Role::Host ? tr("关闭房间") : tr("离开房间"));
     RefreshMembers();
     RefreshRequests();
+    RebuildChannels();
     RebuildChat();
 }
 
@@ -397,21 +408,9 @@ QWidget* RoomPanel::BuildRoom() {
     layout->addLayout(views);
 
     channelBar_ = new QWidget(page);
-    auto* tabs = new QHBoxLayout(channelBar_);
+    auto* tabs = new UiKit::FlowLayout(channelBar_);
     tabs->setContentsMargins(8, 0, 8, 4);
     tabs->setSpacing(2);
-    channels_ = new QButtonGroup(this);
-    for (std::size_t i = 0; i < Channels().size(); ++i) {
-        auto* tab = new QToolButton(page);
-        tab->setObjectName(QStringLiteral("roomChannel"));
-        tab->setText(Channels()[i].name);
-        tab->setCheckable(true);
-        tab->setChecked(i == 0);
-        channels_->addButton(tab, static_cast<int>(i));
-        tabs->addWidget(tab);
-    }
-    tabs->addStretch(1);
-    connect(channels_, &QButtonGroup::idClicked, this, [this] { RebuildChat(); });
     layout->addWidget(channelBar_);
 
     chatArea_ = new QScrollArea(page);
@@ -475,7 +474,10 @@ QWidget* RoomPanel::BuildRoom() {
 
 void RoomPanel::RefreshMembers() {
     if (pages_->currentIndex() != 2) return;
-    if (std::exchange(viewOnly_, session_.ViewOnly()) != session_.ViewOnly() && CurrentView() != View::Chat) RebuildChat();
+    if (std::exchange(rights_, session_.Rights()) != session_.Rights()) {
+        RebuildChannels();
+        if (CurrentView() != View::Chat) RebuildChat();
+    }
     Clear(*memberRows_);
     const auto& theme = UiKit::ThemeManager::ThemeForWidget(this);
     int online = 0;
@@ -505,14 +507,18 @@ void RoomPanel::RefreshMembers() {
             QStringList notes;
             if (self) notes << tr("我");
             if (member.host) notes << tr("房主");
-            if (member.viewOnly) notes << tr("只看");
+            if (!member.rights) notes << tr("只看");
+            else if (member.rights != kEveryArea) notes << tr("只改%1").arg(AreaNames(member.rights));
             if (!member.online) notes << tr("离线");
             if (!notes.isEmpty()) name += QStringLiteral("（%1）").arg(notes.join(QStringLiteral("，")));
         }
         auto* title = new QLabel(name, row);
         title->setTextFormat(Qt::PlainText);
         texts->addWidget(title);
-        QString where = agent && !presence->activity.empty() ? Text(presence->activity) : place.name.isEmpty() ? place.page : QStringLiteral("%1 · %2").arg(place.page, place.name);
+        QStringList at{place.page, place.name, presence ? Text(presence->label) : QString{}};
+        at.removeAll({});
+        QString where = agent && !presence->activity.empty() ? Text(presence->activity) : at.join(QStringLiteral(" · "));
+        if (presence && presence->editing && !where.isEmpty()) where = tr("正在改 %1").arg(where);
         if (!self && member.online && !where.isEmpty()) {
             auto* detail = new UiKit::ElidedLabel(row);
             detail->setObjectName(QStringLiteral("subtitle"));
@@ -529,13 +535,26 @@ void RoomPanel::RefreshMembers() {
             layout->addWidget(follow);
         }
         if (session_.CurrentRole() == RoomSession::Role::Host && !self && !agent) {
-            row->setContextMenuPolicy(Qt::CustomContextMenu);
-            connect(row, &QWidget::customContextMenuRequested, this, [this, row, id = member.id, viewOnly = member.viewOnly](const QPoint& at) {
+            const auto show = [this, id = member.id, rights = member.rights](const QPoint& at) {
                 QMenu menu(this);
-                menu.addAction(viewOnly ? tr("允许修改") : tr("只让看"), this, [this, id, viewOnly] { session_.SetViewOnly(id, !viewOnly); });
+                const auto add = [&](const QString& name, RoomRights wanted, bool checked) {
+                    auto* action = menu.addAction(name, this, [this, id, wanted] { session_.SetRights(id, wanted); });
+                    action->setCheckable(true);
+                    action->setChecked(checked);
+                };
+                add(tr("都能改"), kEveryArea, rights == kEveryArea);
+                add(tr("只让看"), 0, !rights);
+                menu.addSection(tr("能改"));
+                for (const auto& [area, name] : Areas()) add(name, static_cast<RoomRights>(rights ^ area), (rights & area) != 0);
+                menu.addSeparator();
                 menu.addAction(tr("请出房间"), this, [this, id] { session_.RemoveMember(id); });
-                menu.exec(row->mapToGlobal(at));
-            });
+                menu.exec(at);
+            };
+            auto* more = IconButton("lucide/sliders-horizontal", tr("权限"), row);
+            connect(more, &QToolButton::clicked, this, [more, show] { show(more->mapToGlobal(more->rect().bottomLeft())); });
+            layout->addWidget(more);
+            row->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(row, &QWidget::customContextMenuRequested, this, [row, show](const QPoint& at) { show(row->mapToGlobal(at)); });
         }
         memberRows_->addWidget(row);
     };
@@ -578,7 +597,7 @@ void RoomPanel::RefreshRequests() {
         auto* view = new QPushButton(tr("只让看"), card);
         auto* decline = new QPushButton(tr("拒绝"), card);
         connect(accept, &QPushButton::clicked, this, [this, id = request.connection] { session_.Decide(id, true); });
-        connect(view, &QPushButton::clicked, this, [this, id = request.connection] { session_.Decide(id, true, true); });
+        connect(view, &QPushButton::clicked, this, [this, id = request.connection] { session_.Decide(id, true, 0); });
         connect(decline, &QPushButton::clicked, this, [this, id = request.connection] { session_.Decide(id, false); });
         auto* buttons = new QHBoxLayout;
         rows->addLayout(buttons);
@@ -591,8 +610,7 @@ void RoomPanel::RefreshRequests() {
 
 // ---- 聊天 ----
 bool RoomPanel::Shown(const ChatEntry& entry) const {
-    const auto id = channels_->checkedId();
-    return id <= 0 || (entry.member && entry.channel == Channels()[static_cast<std::size_t>(id)].id);
+    return channel_ == QLatin1String("all") || (entry.member && Text(entry.channel) == channel_);
 }
 
 QWidget* RoomPanel::CardButton(const ChatCard& card) {
@@ -657,7 +675,7 @@ QWidget* RoomPanel::ChatRow(const ChatEntry& entry, const ChatEntry* previous) {
         author->setObjectName(QStringLiteral("paneTitle"));
         line->addWidget(author);
         QString when = time.date() == QDate::currentDate() ? time.toString(QStringLiteral("HH:mm")) : time.toString(QStringLiteral("M月d日 HH:mm"));
-        for (const auto& channel : Channels()) if (entry.channel == channel.id && entry.channel != Channels().front().id) when += QStringLiteral(" · ") + channel.name;
+        for (const auto& [channel, tab] : tabs_) if (Text(entry.channel) == channel.id && channel.id != QLatin1String("all")) when += QStringLiteral(" · ") + channel.name;
         line->addWidget(Label(when, "subtitle", row), 0, Qt::AlignBottom);
         line->addStretch(1);
         body->addLayout(line);
@@ -771,7 +789,7 @@ QWidget* RoomPanel::EditRow(const RoomSession::Edit& edit) {
     what->setText(label.isEmpty() ? where : where.isEmpty() ? label : QStringLiteral("%1 · %2").arg(label, where));
     texts->addWidget(what);
     layout->addLayout(texts, 1);
-    if (!session_.ViewOnly()) {
+    if (session_.MayRevert(edit)) {
         auto* revert = IconButton("lucide/undo-2", tr("退回这次改动"), row);
         connect(revert, &QToolButton::clicked, this, [this, sequence = edit.sequence] { emit RevertRequested(sequence); });
         layout->addWidget(revert, 0, Qt::AlignVCenter);
@@ -814,8 +832,17 @@ QWidget* RoomPanel::TaskRow(const RoomTask& task) {
                                                             : Avatar(owner->second.profile, owner->second.color, kSmallAvatar, devicePixelRatioF(), task.agent));
         foot->addWidget(avatar);
         foot->addWidget(Label(task.agent ? tr("%1 的 AI").arg(Text(task.ownerName)) : Text(task.ownerName), "subtitle", row));
-    } else foot->addWidget(Label(tr("%1 提出").arg(Text(task.author)), "subtitle", row));
-    foot->addStretch(1);
+    } else {
+        const bool me = task.asked && task.asked == session_.Self();
+        const auto asked = task.askedAgent ? tr("%1 的 AI").arg(Text(task.askedName)) : Text(task.askedName);
+        const auto who = me ? (task.askedAgent ? tr("%1 请你的 AI 做") : tr("%1 请你做")).arg(Text(task.askerName))
+            : task.asked ? tr("等 %1 答复").arg(asked) : !task.declined.empty() ? tr("%1 没接").arg(Text(task.declined)) : tr("%1 提出").arg(Text(task.author));
+        auto* label = new UiKit::ElidedLabel(row);
+        label->setObjectName(QStringLiteral("subtitle"));
+        label->setText(who);
+        foot->addWidget(label, 1);
+    }
+    if (!task.ownerName.empty()) foot->addStretch(1);
     if (session_.ViewOnly()) { layout->addLayout(foot); return row; } // 只能看：不领也不改
     const auto button = [&](const QString& label, Action action, bool main) {
         auto* push = new QPushButton(label, row);
@@ -824,7 +851,19 @@ QWidget* RoomPanel::TaskRow(const RoomTask& task) {
         foot->addWidget(push);
     };
     if (mine) { button(tr("放回"), Action::Release, false); button(tr("完成"), Action::Finish, true); }
-    else if (task.state == RoomTask::State::Open) button(tr("我来做"), Action::Take, true);
+    else if (task.state == RoomTask::State::Open && task.asked && task.asked == session_.Self()) {
+        button(tr("不接"), Action::Decline, false);
+        auto* agree = new QPushButton(task.askedAgent ? tr("同意") : tr("接下"), row);
+        agree->setObjectName(QStringLiteral("accentButton"));
+        connect(agree, &QPushButton::clicked, this, [this, id = task.id, agent = task.askedAgent] { emit TaskAccepted(id, agent); });
+        foot->addWidget(agree);
+    } else if (task.state == RoomTask::State::Open) {
+        auto* ask = new QPushButton(tr("交给…"), row);
+        ask->setObjectName(QStringLiteral("roomAsk"));
+        connect(ask, &QPushButton::clicked, this, [this, ask, task] { ShowAskMenu(task, ask->mapToGlobal(ask->rect().bottomLeft())); });
+        foot->addWidget(ask);
+        button(tr("我来做"), Action::Take, true);
+    }
     layout->addLayout(foot);
     row->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(row, &QWidget::customContextMenuRequested, this, [this, row, act, done, taken](const QPoint& at) {
@@ -834,6 +873,25 @@ QWidget* RoomPanel::TaskRow(const RoomTask& task) {
         menu.exec(row->mapToGlobal(at));
     });
     return row;
+}
+
+void RoomPanel::ShowAskMenu(const RoomTask& task, const QPoint& at) {
+    QMenu menu(this);
+    const auto add = [&](const QString& name, std::uint32_t to, bool agent) {
+        auto* action = menu.addAction(name, this, [this, id = task.id, to, agent] { session_.EditTask({EditTaskMessage::Action::Ask, false, id, {}, {}, 0, to, agent}); });
+        action->setCheckable(true);
+        action->setChecked(to && task.asked == to && task.askedAgent == agent);
+    };
+    const auto self = session_.Members().find(session_.Self());
+    if (self != session_.Members().end() && self->second.profile.assistant) add(tr("我的 AI"), session_.Self(), true);
+    for (const auto& [id, member] : session_.Members()) {
+        if (id == session_.Self() || !member.online || !member.rights) continue;
+        add(Text(member.profile.name), id, false);
+        if (member.profile.assistant) add(tr("%1 的 AI").arg(Text(member.profile.name)), id, true);
+    }
+    if (task.asked) { menu.addSeparator(); add(tr("不请了"), 0, false); }
+    if (menu.isEmpty()) menu.addAction(tr("房间里没有别人"))->setEnabled(false);
+    menu.exec(at);
 }
 
 void RoomPanel::RebuildChat() {
@@ -867,8 +925,8 @@ void RoomPanel::RebuildChat() {
         atEnd_ = false;
         return;
     }
-    if (const auto id = channels_->checkedId(); id <= 0) channelUnread_.clear();
-    else channelUnread_.remove(QLatin1String(Channels()[static_cast<std::size_t>(id)].id));
+    if (channel_ == QLatin1String("all")) channelUnread_.clear();
+    else channelUnread_.remove(channel_);
     RefreshChannels();
     std::vector<const ChatEntry*> shown;
     for (const auto& entry : session_.Chat()) if (Shown(entry)) shown.push_back(&entry);
@@ -904,10 +962,75 @@ void RoomPanel::AppendChat(int count) {
     if (atEnd_) ScrollToEnd();
 }
 
+std::vector<RoomPanel::Channel> RoomPanel::AllChannels() const {
+    std::vector<Channel> channels{{QStringLiteral("all"), tr("全部")}, {QStringLiteral("triggers"), tr("触发")}, {QStringLiteral("terrain"), tr("地形")},
+        {QStringLiteral("objects"), tr("物编")}, {QStringLiteral("ai"), tr("AI")}};
+    for (const auto& channel : session_.Channels()) channels.push_back({Text(channel.id), Text(channel.name), true});
+    return channels;
+}
+
+void RoomPanel::RebuildChannels() {
+    using Action = EditChannelMessage::Action;
+    auto* bar = channelBar_->layout();
+    Clear(*bar);
+    tabs_.clear();
+    const auto channels = AllChannels();
+    const auto here = [&](const QString& id) { return std::ranges::any_of(channels, [&](const auto& channel) { return channel.id == id; }); };
+    const bool left = !here(channel_);
+    if (left) channel_ = QStringLiteral("all"); // 正看着的频道被人删了
+    for (auto unread = channelUnread_.begin(); unread != channelUnread_.end();) unread = here(unread.key()) ? std::next(unread) : channelUnread_.erase(unread);
+    for (const auto& channel : channels) {
+        auto* tab = new QToolButton(channelBar_);
+        tab->setObjectName(QStringLiteral("roomChannel"));
+        tab->setCheckable(true);
+        tab->setAutoExclusive(true);
+        tab->setChecked(channel.id == channel_);
+        connect(tab, &QToolButton::clicked, this, [this, id = channel.id] { channel_ = id; RebuildChat(); });
+        if (channel.own && !session_.ViewOnly()) {
+            tab->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(tab, &QWidget::customContextMenuRequested, this, [this, tab, channel](const QPoint& at) {
+                QMenu menu(this);
+                menu.addAction(tr("改名"), this, [this, channel] { EditChannel(Action::Rename, channel.id, channel.name); });
+                menu.addAction(tr("删除"), this, [this, channel] { EditChannel(Action::Remove, channel.id, {}); });
+                menu.exec(tab->mapToGlobal(at));
+            });
+        }
+        bar->addWidget(tab);
+        tab->show();
+        tabs_.emplace_back(channel, tab);
+    }
+    if (!session_.ViewOnly() && session_.Channels().size() < RoomChannel::kMaximumCount) {
+        auto* add = IconButton("lucide/plus", tr("加一个频道"), channelBar_);
+        add->setObjectName(QStringLiteral("roomAddChannel"));
+        connect(add, &QToolButton::clicked, this, [this] { EditChannel(Action::Add, {}, {}); });
+        bar->addWidget(add);
+        add->show();
+    }
+    if (left && CurrentView() == View::Chat) RebuildChat(); else RefreshChannels();
+}
+
+void RoomPanel::EditChannel(EditChannelMessage::Action action, const QString& id, const QString& name) {
+    using Action = EditChannelMessage::Action;
+    auto wanted = name;
+    if (action != Action::Remove) {
+        bool chosen = false;
+        wanted = QInputDialog::getText(this, action == Action::Add ? tr("加一个频道") : tr("频道改名"), tr("名称"), QLineEdit::Normal, name, &chosen).simplified();
+        if (!chosen || wanted.isEmpty() || wanted == name) return;
+        while (wanted.toUtf8().size() > static_cast<qsizetype>(RoomChannel::kMaximumName)) wanted.chop(1);
+        for (const auto& channel : AllChannels()) if (channel.name == wanted) { // 已经有这个频道：转过去
+            channel_ = channel.id;
+            RebuildChannels();
+            RebuildChat();
+            return;
+        }
+    }
+    session_.EditChannel({action, id.toStdString(), wanted.toStdString()});
+}
+
 void RoomPanel::RefreshChannels() {
-    for (std::size_t i = 0; i < Channels().size(); ++i) {
-        const auto unread = channelUnread_.value(QLatin1String(Channels()[i].id));
-        channels_->button(static_cast<int>(i))->setText(unread ? QStringLiteral("%1 %2").arg(Channels()[i].name).arg(unread) : Channels()[i].name);
+    for (const auto& [channel, tab] : tabs_) {
+        const auto unread = channelUnread_.value(channel.id);
+        tab->setText(unread ? QStringLiteral("%1 %2").arg(channel.name).arg(unread) : channel.name);
     }
     int unread = 0;
     for (const auto count : channelUnread_) unread += count;
@@ -983,7 +1106,7 @@ void RoomPanel::Send() {
         return;
     }
     if (bytes.size() > static_cast<qsizetype>(ChatEntry::kMaximumText)) bytes = text.left(ChatEntry::kMaximumText / 4).toUtf8();
-    session_.Say({false, Channels()[static_cast<std::size_t>((std::max)(0, channels_->checkedId()))].id, bytes.toStdString(), std::exchange(attached_, {}),
+    session_.Say({false, channel_.toStdString(), bytes.toStdString(), std::exchange(attached_, {}),
         std::exchange(attachedPicture_, {}).toStdString()});
     input_->clear();
     RefreshAttached();

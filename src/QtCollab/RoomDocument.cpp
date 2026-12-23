@@ -276,11 +276,20 @@ bool RoomDocument::Own(const Step& step) const {
     return own && own->Of(*this);
 }
 
+bool RoomDocument::Forbidden(const Step& step) const {
+    return !step.revisions.empty() && std::ranges::none_of(step.revisions, [this](const auto& revision) { return workspace_.Allowed(revision.key); });
+}
+
+void RoomDocument::Sent() {
+    for (auto& track : tracks_) for (auto& step : track.steps) step.sent = step.sent || !Forbidden(step);
+}
+
 bool RoomDocument::Convert(Track& track, bool withdrawn) {
     auto& stack = *track.stack;
     const auto steps = track.steps.size();
-    const auto gone = [&](const Step& step) { return withdrawn && !step.sent; };
-    if (std::ranges::all_of(track.steps, [&](const Step& step) { return Own(step) && !gone(step); })) return false;
+    const auto taken = [&](const auto& revision) { return !workspace_.Allowed(revision.key); };
+    const auto cut = [&](const Step& step) { return withdrawn && !step.sent && std::ranges::any_of(step.revisions, taken); }; // 里面有作废的修改
+    if (std::ranges::all_of(track.steps, [&](const Step& step) { return Own(step) && !cut(step); })) return false;
     // 原来的命令记着文档的旧样子，别人的内容写进来以后就不能再用。换成按条目撤销的步骤；进房间以前的步骤没有这样的记录，去掉。
     std::vector<std::pair<QString, Step>> kept;
     int index = 0, clean = -1;
@@ -291,8 +300,11 @@ bool RoomDocument::Convert(Track& track, bool withdrawn) {
         auto& step = track.steps[static_cast<std::size_t>(i)];
         if (track.area == Area::Map && project_->mapEdits_)
             for (const auto& receipt : ReceiptsOf(stack.command(i))) project_->mapEdits_->ForgetEdit(receipt); // 之后不再用回执撤销
-        if (gone(step)) { if (i < stack.cleanIndex()) clean = -2; } // 存盘时的样子里有作废的修改，现在回不去了
-        else if (!step.revisions.empty()) kept.emplace_back(stack.text(i), std::move(step));
+        if (cut(step)) {
+            if (i < stack.cleanIndex()) clean = -2; // 存盘时的样子里有作废的修改，现在回不去了
+            std::erase_if(step.revisions, taken);
+        }
+        if (!step.revisions.empty()) kept.emplace_back(stack.text(i), std::move(step));
     }
     const QSignalBlocker blocked(stack);
     stack.clear();

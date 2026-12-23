@@ -7,6 +7,7 @@
 #include "Modules/ModuleHost.h"
 #include "ObjectModels.h"
 #include "SlotLayout.h"
+#include "Widgets/FieldPresence.h"
 #include "Widgets/ObjectTreeBrowser.h"
 #include "Widgets/ResponsiveToolBar.h"
 #include "Widgets/SearchField.h"
@@ -127,6 +128,13 @@ void ObjectModule::ShowStatus(const QString& text, int timeoutMs) {
 
 bool ObjectModule::EditingMapObjects() const {
     return objectSourceTabs_ != nullptr && objectSourceTabs_->currentIndex() == 1;
+}
+
+QModelIndex ObjectModule::FieldRow(const std::string& kind, const std::string& rawcode, const std::string& field) const {
+    if (!EditingMapObjects() || !objectFieldModel_ || CurrentObjectRawcode().toStdString() != rawcode
+        || Kind(static_cast<ObjectType>(currentObjectType_)).toStdString() != kind) return {};
+    const int row = objectFieldModel_->RowOf(field);
+    return row < 0 ? QModelIndex{} : objectFieldModel_->index(row, 0);
 }
 
 QString ObjectModule::BreadcrumbText() const {
@@ -554,6 +562,12 @@ void ObjectModule::BuildPage() {
     });
     connect(objectFieldView_->selectionModel(), &QItemSelectionModel::currentChanged,
         this, [this]() { UpdateObjectFieldControls(); });
+    UiKit::TrackTableCell(*objectFieldView_, *objectFieldView_, host_ ? host_->Fields() : nullptr, [this](const QModelIndex& index) -> std::optional<UiKit::FieldPlace> {
+        const auto shown = CurrentObjectRawcode();
+        if (shown.isEmpty() || !EditingMapObjects()) return std::nullopt;
+        return UiKit::FieldPlace{"objects", "object", Kind(static_cast<ObjectType>(currentObjectType_)).toStdString(), shown.toStdString(),
+            objectFieldModel_->FieldAt(index.row()), index.siblingAtColumn(0).data().toString().toStdString()};
+    });
     connect(objectFieldModel_, &QAbstractItemModel::modelReset,
         this, [this]() { UpdateObjectFieldControls(); });
     for (auto* stack : project_->objectUndoStacks_)

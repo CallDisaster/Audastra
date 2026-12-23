@@ -97,6 +97,9 @@ public:
     [[nodiscard]] int CurrentObjectType() const noexcept { return currentObjectType_; }
     [[nodiscard]] bool EditingMapObjects() const;
     [[nodiscard]] QString BreadcrumbText() const;
+    // 联机时标出别人停在哪个字段：字段表，和正显示着这个物体时那个字段的行（写法见 ObjectFieldModel::FieldAt）。
+    [[nodiscard]] QTableView* FieldTable() const noexcept { return objectFieldView_; }
+    [[nodiscard]] QModelIndex FieldRow(const std::string& kind, const std::string& rawcode, const std::string& field) const;
 
 signals:
     // 字段被编辑：组装处核对修订、调度恢复点并刷新导出按钮。

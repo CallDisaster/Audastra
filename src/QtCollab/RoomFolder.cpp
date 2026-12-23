@@ -162,22 +162,33 @@ void RoomFolder::AppendChat(const std::vector<Collab::ChatEntry>& entries) const
     output.write(bytes.data(), static_cast<qint64>(bytes.size()));
 }
 
-std::vector<Collab::RoomTask> RoomFolder::LoadTasks() const {
-    QFile input(Team(QStringLiteral("tasks.bin")));
-    if (!input.open(QIODevice::ReadOnly) || input.size() > kMaximumChatBytes) return {};
+template <class T> std::optional<T> RoomFolder::Load(const char* name) const {
+    QFile input(Team(QLatin1String(name)));
+    if (!input.open(QIODevice::ReadOnly) || input.size() > kMaximumChatBytes) return std::nullopt;
     const auto bytes = input.readAll();
-    auto message = Collab::UnpackMessage<Collab::TasksMessage>({bytes.constData(), static_cast<std::size_t>(bytes.size())});
-    return message && message->tasks.size() <= Collab::RoomTask::kMaximumCount ? std::move(message->tasks) : std::vector<Collab::RoomTask>{};
+    return Collab::UnpackMessage<T>({bytes.constData(), static_cast<std::size_t>(bytes.size())});
 }
 
-void RoomFolder::SaveTasks(const std::vector<Collab::RoomTask>& tasks) const {
+template <class T> void RoomFolder::Save(const char* name, const T& message) const {
     if (!Valid()) return;
-    QSaveFile output(Team(QStringLiteral("tasks.bin")));
+    QSaveFile output(Team(QLatin1String(name)));
     if (!output.open(QIODevice::WriteOnly)) return;
-    const auto bytes = Collab::PackMessage(Collab::TasksMessage{tasks});
+    const auto bytes = Collab::PackMessage(message);
     output.write(bytes.data(), static_cast<qint64>(bytes.size()));
     (void)output.commit();
 }
+
+std::vector<Collab::RoomTask> RoomFolder::LoadTasks() const {
+    auto message = Load<Collab::TasksMessage>("tasks.bin");
+    return message && message->tasks.size() <= Collab::RoomTask::kMaximumCount ? std::move(message->tasks) : std::vector<Collab::RoomTask>{};
+}
+void RoomFolder::SaveTasks(const std::vector<Collab::RoomTask>& tasks) const { Save("tasks.bin", Collab::TasksMessage{tasks}); }
+
+std::vector<Collab::RoomChannel> RoomFolder::LoadChannels() const {
+    auto message = Load<Collab::ChannelsMessage>("channels.bin");
+    return message && message->channels.size() <= Collab::RoomChannel::kMaximumCount ? std::move(message->channels) : std::vector<Collab::RoomChannel>{};
+}
+void RoomFolder::SaveChannels(const std::vector<Collab::RoomChannel>& channels) const { Save("channels.bin", Collab::ChannelsMessage{channels}); }
 
 QString RoomFolder::Place(const QString& file, bool move, const Collab::MapFile& map, const std::string& roomKey, const QString& open) const {
     const QDir folder(folder_);

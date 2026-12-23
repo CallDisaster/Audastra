@@ -6,6 +6,8 @@
 #include "RoomController.h"
 #include "RoomPanel.h"
 #include "TriggerModule.h"
+#include "VariablesModule.h"
+#include "Widgets/FieldPresence.h"
 #include "WorldModule.h"
 
 #include <QAction>
@@ -14,6 +16,11 @@
 #include <QMessageBox>
 #include <QPushButton>
 
+War3Map::UiKit::FieldPresence* MainWindow::Fields() {
+    if (!fields_) fields_ = new War3Map::UiKit::FieldPresence(this);
+    return fields_;
+}
+
 void MainWindow::SetupRoom() {
     roomDock_ = NewShellPanel("room");
     roomDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
@@ -21,10 +28,12 @@ void MainWindow::SetupRoom() {
         .project = *project_,
         .events = events_,
         .selection = selection_,
+        .fields = *Fields(),
         .menus = slotMenus_,
         .commands = commandRegistry_,
         .triggers = *triggersModule_,
         .objects = *objectsModule_,
+        .variables = *variablesModule_,
         .world = *worldModule_,
         .openMap = [this](const QString& file) { return OpenUserMapArchivePath(std::filesystem::path(file.toStdWString())); },
         .navigate = [this](const War3Map::Shell::NavigationTarget& target) { Navigate(target); },
@@ -40,6 +49,11 @@ void MainWindow::SetupRoom() {
             QStringList files;
             if (recentMapsStore_) for (const auto& entry : recentMapsStore_->Read().entries) files << entry.path;
             return files;
+        },
+        .assistant = {
+            .start = [this](const QString& title, const QString& text, QString& error) { return StartAgentTask(title, text, error); },
+            .stop = [this](const QString& session) { StopAgentTask(session); },
+            .show = [this](const QString& session) { ShowAgentSession(session); },
         },
         .remember = startupMode_ == StartupMode::Normal,
     };

@@ -297,6 +297,18 @@ QStringList ObjectFieldModel::Categories() const {
     return result;
 }
 int ObjectFieldModel::FieldCount() const { return static_cast<int>(rows_.size()); }
+std::string ObjectFieldModel::FieldAt(int row) const {
+    const auto* field = RowAt(row);
+    if (!field) return {};
+    const auto& key = field->effective.key;
+    return key.fieldId + ":" + std::to_string(key.level.value_or(0)) + ":" + std::to_string(key.dataIndex.value_or(0)) + ":" + std::to_string(key.variation.value_or(0));
+}
+
+int ObjectFieldModel::RowOf(std::string_view field) const {
+    for (int row = 0; row < rowCount(); ++row) if (FieldAt(row) == field) return row;
+    return -1;
+}
+
 int ObjectFieldModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : static_cast<int>(visible_.size()); }
 int ObjectFieldModel::columnCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : 5; }
 const ObjectModification* ObjectFieldModel::ModificationAt(int row) const {

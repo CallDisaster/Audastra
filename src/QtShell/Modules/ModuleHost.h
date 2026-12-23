@@ -5,6 +5,8 @@
 #include "War3MapCore/Plugins/SelectionBroadcast.h"
 #include <cstdint>
 
+namespace War3Map::UiKit { class FieldPresence; }
+
 namespace War3Map::Shell {
 
 // Shell 向模块提供的服务。模块之间不互相 include，跨模块交互都经由这里。
@@ -24,6 +26,8 @@ public:
     virtual void ReportSelection(const Plugins::SelectionRecord& /*selection*/) {}
     // 模块发一张通知到窗口右下角的通知浮窗（shell.notifications）。来源写模块 id。不显示浮窗的宿主不用管。
     virtual void PostNotification(const Plugins::NotificationPost& /*post*/) {}
+    // 自己停在哪一格、别人停在哪一格（联机时用）。不管这件事的宿主返回空，用的地方都认空。
+    [[nodiscard]] virtual UiKit::FieldPresence* Fields() { return nullptr; }
 };
 
 } // namespace War3Map::Shell

@@ -16,6 +16,7 @@
 
 #include "Widgets/BlockingTask.h"
 #include "Widgets/ColumnLayout.h"
+#include "Widgets/FieldPresence.h"
 #include <QMessageBox>
 #include <QUndoStack>
 #include <QVBoxLayout>
@@ -137,6 +138,11 @@ void VariablesModule::Refresh() {
             count_->setText(filtered ? tr("显示 %1 / %2 项").arg(shown).arg(total) : tr("共 %1 项").arg(total));
         });
         layout_->addWidget(editor_, 1);
+        UiKit::TrackTableCell(*Table(), *editor_, host_ ? host_->Fields() : nullptr, [this](const QModelIndex& index) -> std::optional<UiKit::FieldPlace> {
+            const auto* cell = Table() ? Table()->item(index.row(), 0) : nullptr;
+            if (!cell) return std::nullopt;
+            return UiKit::FieldPlace{"variables", "variable", {}, std::to_string(cell->data(Qt::UserRole).toULongLong()), {}, {}};
+        });
     } else {
         empty_ = new QLabel(tr("未加载触发器"), page_);
         empty_->setObjectName("emptyState");
@@ -148,6 +154,15 @@ void VariablesModule::Refresh() {
     boundUndoStack_ = project_.triggerUndoStack_;
     if (!restore.isEmpty()) RestoreViewState(restore);
     if (host_) host_->UndoStackChanged("variables");
+}
+
+QTableWidget* VariablesModule::Table() const { return editor_ ? editor_->findChild<QTableWidget*>("globalVariablesTable") : nullptr; }
+
+QModelIndex VariablesModule::RowOf(std::uint64_t variable) const {
+    const auto* table = Table();
+    for (int row = 0; table && row < table->rowCount(); ++row)
+        if (const auto* cell = table->item(row, 0); cell && cell->data(Qt::UserRole).toULongLong() == variable) return table->model()->index(row, 0);
+    return {};
 }
 
 void VariablesModule::ApplySearchFilter() {

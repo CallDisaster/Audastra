@@ -65,10 +65,10 @@ public:
         std::vector<Collab::ItemKey> assets;       // 动过的导入文件
         bool code = false; // 动过触发器、变量、地图头代码或导入文件：测试地图时会运行
     };
-    // withdrawn：本机的修改刚作废（SharedWorkspace::Withdraw），这几步也从撤销里去掉。
+    // withdrawn：不让改的那些刚作废（SharedWorkspace::Withdraw），也从撤销里去掉。
     [[nodiscard]] std::optional<Integrated> Integrate(bool withdrawn = false);
-    // 到现在为止的修改都交给房间了；没交出去的那些，作废时从撤销里去掉。
-    void Sent() { for (auto& track : tracks_) for (auto& step : track.steps) step.sent = true; }
+    // 到现在为止让改的修改都交给房间了；没交出去的那些，作废时从撤销里去掉。
+    void Sent();
     // “改成我的”：冲突处换成本机的内容。成功后可以撤销。
     void TakeMine(const Collab::SharedWorkspace::Notice& notice, const QString& label);
     // 把别人或自己的一次修改退回去；之后又改过的地方不动，走 UndoBlocked。成功后可以撤销。
@@ -101,6 +101,7 @@ private:
     void CollectLater(); // 不经过撤销栈的修改，等这一步做完再收
     bool Convert(Track& track, bool withdrawn = false); // 有步骤撤不了、去掉了时返回 true
     [[nodiscard]] bool Own(const Step& step) const; // 已经换成按条目撤销的步骤
+    [[nodiscard]] bool Forbidden(const Step& step) const; // 动的全是不让改的
     [[nodiscard]] bool Replay(const Revisions& revisions, bool forward, const QString& label);
     void ApplyAsStep(Revisions revisions, const QString& label);
     void EnsureObjects(const std::vector<Collab::ItemKey>& keys);

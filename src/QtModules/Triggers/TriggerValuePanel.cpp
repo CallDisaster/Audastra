@@ -2,6 +2,7 @@
 
 #include "TriggerUiText.h"
 #include "Widgets/ElidedLabel.h"
+#include "Widgets/FieldPresence.h"
 #include "Widgets/ToolPopupDismissal.h"
 #include "Icons/SvgIcons.h"
 
@@ -104,7 +105,11 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
     auto* title = new War3Map::UiKit::ElidedLabel(QStringLiteral("%1 · %2").arg(label.isEmpty() ? tr("参数") : label, typeText), this);
     title->setObjectName("valuePanelTitle");
     title->setToolTip(Utf8(type_));
-    layout->addWidget(title);
+    label_ = label.isEmpty() ? typeText : label;
+    titleRow_ = new QHBoxLayout;
+    titleRow_->setContentsMargins(0, 0, 0, 0);
+    titleRow_->addWidget(title, 1);
+    layout->addLayout(titleRow_);
     // 当前值不占用列表或提示区；标题与参数各一行，长文本只在悬停时展开。
     auto* current = new QFrame(this);
     current->setObjectName("valuePanelCurrentCard");
@@ -217,6 +222,13 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
 }
 
 TriggerValuePanel::~TriggerValuePanel() = default;
+
+void TriggerValuePanel::ShowPeople(War3Map::UiKit::FieldPresence* presence, War3Map::UiKit::FieldPlace place) {
+    if (!presence) return;
+    place.label = label_.toStdString();
+    titleRow_->addWidget(new War3Map::UiKit::PeopleHere(presence, place, this, this));
+    new War3Map::UiKit::FieldPresence::Stay(presence, std::move(place), this);
+}
 
 bool TriggerValuePanel::TargetChanged() const {
     if (!eca_ || !argument_) return false;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColor>
 #include <QStyledItemDelegate>
 
 #include <cstddef>
@@ -15,6 +16,9 @@ public:
 
     explicit TriggerSentenceDelegate(QObject* parent = nullptr);
     void SetActivate(Activate activate) { activate_ = std::move(activate); }
+    // 别人正停在这个参数上：返回他的颜色，参数外面画一圈。
+    using Visitor = std::function<std::optional<QColor>(const QModelIndex& index, std::size_t position)>;
+    void SetVisitor(Visitor visitor) { visitor_ = std::move(visitor); }
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
@@ -39,4 +43,5 @@ private:
     [[nodiscard]] Layout Measure(const QStyleOptionViewItem& option, const QModelIndex& index) const;
 
     Activate activate_;
+    Visitor visitor_;
 };

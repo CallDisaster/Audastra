@@ -238,7 +238,7 @@ struct RoomRun {
         const auto items = own.peer->workspace.Capture();
         Require(items.Succeeded(), "host capture: " + Reason(items.diagnostics));
         own.file = Save(own);
-        host.Open(*items.value, Base(own), std::move(history), {}, 1 + random() % 60'000);
+        host.Open(*items.value, Base(own), {std::move(history), {}, {}, 1 + random() % 60'000});
         own.connection = nextConnection++;
         host.Connected(own.connection, true);
         own.client->Connected();
@@ -371,7 +371,7 @@ struct RoomRun {
             if (entered && seat.edits < editsEach && !calm) { ++seat.edits; seat.peer->EditOrUndo(library.catalog); }
             break;
         case 2: case 3:
-            if (live) (void)seat.client->Flush("edit", now);
+            if (live) { (void)seat.client->TakeBack(); (void)seat.client->Flush("edit", now); }
             break;
         case 4:
             if (live && seat.peer->workspace.HasIncoming()) {
@@ -385,7 +385,7 @@ struct RoomRun {
                 spoken.push_back(seat.name + " says " + std::to_string(spoken.size()));
                 seat.client->Say({false, std::string(kRoomChannels[random() % 5]), spoken.back(), {}});
             }
-            if (live && random() % 20 == 0) seat.client->SetPresence(random() % 4 == 0, {{"triggers", "trigger", {}, std::to_string(random() % 50)}, 1, false, "work"});
+            if (live && random() % 20 == 0) seat.client->SetPresence(random() % 4 == 0, {{"triggers", "trigger", {}, std::to_string(random() % 50)}, 1, false, {}, {}, "work"});
             break;
         case 6:
             if (own && !calm && random() % 300 == 0) { // 房主存盘；有时指纹要过一会儿才算好
@@ -533,7 +533,7 @@ void TestRoomRules(const Library& library) {
     change.writes.push_back({MakeItemKey(ItemKind::Trigger, 123456), 0, MakeItemValue("broken")});
     const auto sequence = host.Ledger().Sequence();
     Require(!send(53, SubmitMessage{change}) && host.Ledger().Sequence() == sequence, "unreadable content never enters the room");
-    Require(!send(53, SayMessage{false, "nowhere", "hi", {}}) && !send(53, SayMessage{false, "all", "", {}}), "chat is checked");
+    Require(!send(53, SayMessage{false, std::string(100, 'x'), "hi", {}}) && !send(53, SayMessage{false, "all", "", {}}), "chat is checked");
     Require(!host.Received(53, "", 1) && !host.Received(53, std::string("\x7f\x01", 2), 1), "junk is refused");
     change.label = std::string(100'000, 'x');
     change.writes.clear();
@@ -567,6 +567,7 @@ void TestRoomRules(const Library& library) {
         using State = RoomTask::State;
         auto other = hello;
         other.profile.name = "Other";
+        other.profile.assistant = true;
         host.Connected(54);
         Require(send(54, other), "hello");
         host.Decide(54, true, 1);
@@ -581,7 +582,20 @@ void TestRoomRules(const Library& library) {
         Require(edit(53, Action::Take, id) && task().ownerName == "Other" && first(53) == RoomMessage::Tasks, "the second one is told who has it");
         Require(edit(53, Action::Finish, id) && edit(53, Action::Release, id) && task().state == State::Taken, "not theirs to finish or to give back");
         Require(edit(54, Action::Release, id) && task().state == State::Open && !task().owner, "give it back");
-        Require(edit(54, Action::Take, id), "take it again");
+        // 请人做：请不到的人不算请；答应之前别人也能先领；不接的留个名字。
+        const auto second = host.Members().back().id;
+        const auto ask = [&](RoomHost::Connection connection, std::uint32_t to, bool agent) { return send(connection, EditTaskMessage{Action::Ask, false, id, {}, {}, 0, to, agent}); };
+        Require(ask(53, second, true) && task().asked == second && task().askedAgent && task().asker == member && task().askedName == "Other" && task().askerName == "Guest"
+            && task().state == State::Open, "ask somebody's assistant");
+        Require(edit(53, Action::Decline, id) && task().asked == second, "only the one asked declines");
+        Require(edit(54, Action::Decline, id) && !task().asked && task().declined == "Other", "declined");
+        Require(ask(54, member, true) && !task().asked && ask(54, member, false) && task().asked == member && task().declined.empty(), "no assistant there, but a person");
+        Require(ask(54, 0, false) && !task().asked && ask(54, 9999, false) && !task().asked, "nobody is asked any more");
+        host.SetRights(second, 0);
+        Require(ask(53, second, false) && !task().asked, "a viewer is not asked");
+        host.SetRights(second, kEveryArea);
+        Require(ask(53, second, true) && edit(54, Action::Take, id) && task().state == State::Taken && task().agent && ask(53, member, false) && task().asked == second,
+            "take what was asked");
         host.Disconnected(54, 1);
         Require(edit(53, Action::Take, id) && task().ownerName == "Guest" && !task().agent, "take over from somebody who left");
         Require(edit(53, Action::Finish, id, "River done") && task().state == State::Done && task().result == "River done", "finish");
@@ -592,15 +606,35 @@ void TestRoomRules(const Library& library) {
             "a full list drops finished tasks only");
         Require(edit(53, Action::Take, task().id) && edit(53, Action::Remove, host.Tasks().back().id) && host.Tasks().size() == RoomTask::kMaximumCount - 1, "remove");
         RoomHost again("room", "test");
-        again.Open({}, {}, {}, host.Tasks());
-        Require(again.Tasks().size() == host.Tasks().size() && again.Tasks().front().state == State::Open && again.Tasks().front().ownerName.empty(),
-            "a reopened room keeps its tasks; nobody holds them");
-        host.SetViewOnly(member, true);
+        again.Open({}, {}, {{}, host.Tasks(), host.Channels()});
+        Require(again.Tasks().size() == host.Tasks().size() && again.Tasks().front().state == State::Open && again.Tasks().front().ownerName.empty()
+            && !again.Tasks().front().asked, "a reopened room keeps its tasks; nobody holds them");
+        host.SetRights(member, 0);
         const auto last = host.Tasks().back().id;
         Require(edit(53, Action::Remove, last) && edit(53, Action::Take, last) && host.Tasks().back().id == last && host.Tasks().back().state == State::Open, "a viewer does not touch the list");
         Require(edit(53, Action::Add, 0, "An idea") && host.Tasks().back().text == "An idea", "but may suggest something");
-        host.SetViewOnly(member, false);
+        host.SetRights(member, kEveryArea);
         (void)host.TakeOutgoing(); (void)host.TakeDropped();
+    }
+    { // 频道：重名的不加，删掉以后说的话进“全部”，重开房间接着编号。
+        using Action = EditChannelMessage::Action;
+        const auto edit = [&](Action action, std::string id, std::string name) { return send(53, EditChannelMessage{action, std::move(id), std::move(name)}); };
+        const auto names = [&] { std::string text; for (const auto& channel : host.Channels()) text += channel.id + "=" + channel.name + " "; return text; };
+        Require(edit(Action::Add, {}, "Music") && edit(Action::Add, {}, "Boss") && names() == "c1=Music c2=Boss ", "add channels");
+        (void)host.TakeOutgoing();
+        Require(edit(Action::Add, {}, "Boss") && edit(Action::Rename, "c1", "Boss") && edit(Action::Rename, "c9", "x") && names() == "c1=Music c2=Boss " && !first(53), "no two with one name");
+        Require(edit(Action::Rename, "c1", "Sound") && first(53) == RoomMessage::Channels && names() == "c1=Sound c2=Boss ", "rename");
+        Require(send(53, SayMessage{false, "c2", "hi", {}}) && host.Chat().back().channel == "c2", "talk there");
+        Require(edit(Action::Remove, "c2", {}) && names() == "c1=Sound " && send(53, SayMessage{false, "c2", "still here", {}}) && host.Chat().back().channel == "all", "words outlive a channel");
+        Require(!edit(Action::Add, {}, {}) && !edit(Action::Add, {}, std::string(100, 'x')) && !edit(static_cast<Action>(7), "c1", "x"), "channels are checked");
+        RoomHost again("room", "test");
+        again.Open({}, {}, {{}, {}, {{"c7", "Sound"}}});
+        host.SetRights(member, 0);
+        Require(edit(Action::Add, {}, "Mine") && host.Channels().size() == 1, "a viewer adds none");
+        host.SetRights(member, kEveryArea);
+        for (std::size_t i = 0; i < 30; ++i) Require(edit(Action::Add, {}, "n" + std::to_string(i)), "add");
+        Require(host.Channels().size() == RoomChannel::kMaximumCount && host.Channels()[1].id == "c3", "there is an end");
+        (void)host.TakeOutgoing();
     }
     { // 等答复的人太多时后来的直接回绝，不会把房主的面板占满
         (void)host.TakeRequests();
@@ -623,7 +657,7 @@ void TestRoomRules(const Library& library) {
         std::vector<ChatEntry> history;
         for (std::uint64_t number = 1; number <= 300; ++number) history.push_back({number, 0, false, "Guest", "all", std::string(16'000, 'x') + std::to_string(number), {}, 1, {}});
         RoomHost again("room", "test");
-        again.Open({}, {}, history);
+        again.Open({}, {}, {history});
         again.Connected(1, true);
         RoomClient client({"Guest", {}}, "test");
         client.Connected();
@@ -640,7 +674,7 @@ void TestRoomRules(const Library& library) {
 // 来来回回的人再多，同时在房间里的人各有各的位子；走了的先给他留着，都有主了才收回离开最久的那个。
 void TestSeats() {
     RoomHost host("room", "test");
-    host.Open({}, {}, {}, {}, 60'000);
+    host.Open({}, {}, {{}, {}, {}, 60'000});
     std::map<RoomHost::Connection, WelcomeMessage> inside;
     RoomHost::Connection next = 1;
     std::int64_t now = 1;
@@ -697,7 +731,7 @@ void TestSeats() {
         } else (void)join();
     }
     RoomHost late("room", "test");
-    late.Open({}, {}, {}, {}, 65'534);
+    late.Open({}, {}, {{}, {}, {}, 65'534});
     std::size_t welcomed = 0;
     for (RoomHost::Connection connection = 1; connection <= 5; ++connection) {
         HelloMessage hello;
@@ -827,13 +861,27 @@ void TestViewOnly(const Library& library) {
             return std::ranges::count_if(*changes, [&](const auto& change) { return change->member == watcher; });
         };
         auto sequence = run.host.Ledger().Sequence();
-        run.host.SetViewOnly(watcher, true);
+        run.host.SetRights(watcher, 0);
         run.Run(60);
-        Require(run.seats[2].client->ViewOnly() && run.host.Ledger().Sequence() > sequence && !from(sequence), "a viewer changes nothing");
+        Require(!run.seats[2].client->Rights() && run.host.Ledger().Sequence() > sequence && !from(sequence), "a viewer changes nothing");
         sequence = run.host.Ledger().Sequence();
-        run.host.SetViewOnly(watcher, false);
+        run.host.SetRights(watcher, kEveryArea);
         run.Run(100);
-        Require(!run.seats[2].client->ViewOnly() && from(sequence) > 0, "allowed to edit again");
+        Require(run.seats[2].client->Rights() == kEveryArea && from(sequence) > 0, "allowed to edit again");
+        // 只让改一块：那一块里的照收，别的块里的退回去。
+        for (const RoomRights area : {kTriggerArea, kObjectArea, kWorldArea}) {
+            sequence = run.host.Ledger().Sequence();
+            run.host.SetRights(watcher, area);
+            run.Run(static_cast<std::size_t>(100 + 60 * (area == kTriggerArea ? 1 : area == kObjectArea ? 2 : 3)));
+            const auto changes = run.host.Ledger().Since(sequence);
+            std::size_t own = 0;
+            for (const auto& change : *changes) {
+                if (change->member != watcher) continue;
+                ++own;
+                for (const auto& write : change->writes) Require((AreasOf(write.key.kind) & area) != 0, "only the allowed area is changed");
+            }
+            Require(own > 0, "the allowed area is still open");
+        }
     }
 }
 

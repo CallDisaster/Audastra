@@ -104,12 +104,16 @@ public:
 
     // 下一份要发的修改；本机写不进去的条目不发，不挡住别的。
     [[nodiscard]] std::optional<SharedChange> TakeOutgoing(std::string label, std::int64_t timeMs);
-    // 只能看的成员：本机的修改作废，之后由 Integrate 换回房间里的内容。返回作废了没有。
-    bool Withdraw() { return state_.Withdraw([this](const ItemKey& key) { return Held(key); }); }
+    // 房主让这台电脑改哪几块。别的块里改了的不发，等 Withdraw。
+    void UseRights(RoomRights rights) noexcept { rights_ = rights; }
+    [[nodiscard]] bool Allowed(const ItemKey& key) const noexcept { return (AreasOf(key.kind) & rights_) != 0; }
+    [[nodiscard]] bool HasForbidden() const; // 改了不让改的
+    // 不让改的那些修改作废，之后由 Integrate 换回房间里的内容。返回作废了哪些。
+    std::vector<ItemKey> Withdraw() { return state_.Withdraw([this](const ItemKey& key) { return Allowed(key) || Held(key); }); }
     // 这一条目前只留在本机：别人的内容写不进来，或者本机的内容发不出去。
     [[nodiscard]] bool Held(const ItemKey& key) const;
     [[nodiscard]] std::vector<ItemKey> HeldItems() const;
-    // 还有没发出去、没收到回执的修改；还有没写进文档的别人的修改。都不算只留在本机的那些。
+    // 还有没发出去、没收到回执的修改；还有没写进文档的别人的修改。都不算只留在本机的和不让改的那些。
     [[nodiscard]] bool HasUnsent() const;
     [[nodiscard]] bool HasIncoming() const;
     [[nodiscard]] std::size_t UnsentCount() const; // 各有几处，给作者看
@@ -130,6 +134,7 @@ private:
     std::map<ItemKey, std::uint64_t> refused_; // 写不进本机的条目与当时的版本；版本没变就不再试
     std::set<ItemKey> skipped_;                // 本机有、但写不成条目的内容
     bool keeper_ = false;
+    RoomRights rights_ = kEveryArea;
 };
 
 } // namespace War3Map::Collab

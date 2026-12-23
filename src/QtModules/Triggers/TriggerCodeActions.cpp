@@ -102,6 +102,7 @@ void TriggerModule::UpdateCodeDraftState() {
     discardCodeButton_->setEnabled(codeDraftPending_);
     codeDraftNote_->setText(!sourceDisplayLossless_ ? CodeUnicodeReadonlyNotice()
         : codeDraftPending_ ? tr("未应用") : tr("已应用"));
+    NoteCodePlace();
     emit DraftEdited();
 }
 
@@ -118,6 +119,7 @@ void TriggerModule::LoadCodeTarget(Trigger::CodeBlockTarget target) {
     scriptView_->SetText(codeBaselineText_);
     codeDisplayBaselineText_ = scriptView_->IsLoading() ? QString{} : scriptView_->toPlainText();
     codeDraftPending_ = false;
+    NoteCodePlace();
     codeBaselinePlan_.reset();
     codeSourceSettingsSha256_.clear();
     const auto native = NativeLuaSettings(project_);

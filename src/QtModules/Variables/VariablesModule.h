@@ -1,12 +1,16 @@
 #pragma once
 
 #include "Modules/EditorModule.h"
+#include <QModelIndex>
 #include <QObject>
 #include <QPointer>
+
+#include <cstdint>
 
 class VariablesDialog;
 class QLabel;
 class QLineEdit;
+class QTableWidget;
 class QVBoxLayout;
 namespace War3Map::QtProject { class EditorProject; }
 
@@ -27,6 +31,9 @@ public:
     Shell::NavigationRestoreResult RestoreNavigationBookmark(const QJsonObject& state) override;
     QUndoStack* UndoStack() override;
     void Refresh();
+    // 联机时标出别人停在哪个变量：现在的表格（换文档时会重建）和那个变量的行。
+    [[nodiscard]] QTableWidget* Table() const;
+    [[nodiscard]] QModelIndex RowOf(std::uint64_t variable) const;
 
 private:
     void ReleaseEditor();
