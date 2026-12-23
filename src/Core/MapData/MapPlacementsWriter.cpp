@@ -121,8 +121,10 @@ void Random(Sink& writer, const RandomUnitConfig& random,
     const PlacementReadLimits& limits) {
     std::visit([&](const auto& value) {
         using T = std::decay_t<decltype(value)>;
-        if constexpr (std::is_same_v<T, std::monostate>) {
-            writer.I32(-1);
+        if constexpr (std::is_same_v<T, RandomUnset>) {
+            if (value.mode >= 0 && value.mode <= 2)
+                throw Detail::WriteFailure{"PLACEMENT_RANDOM_MODE", "没有随机配置的单位不能写成带数据的类型"};
+            writer.I32(value.mode);
         } else if constexpr (std::is_same_v<T, RandomAnyUnit>) {
             if (value.level < -8388608 || value.level > 8388607)
                 throw Detail::WriteFailure{"PLACEMENT_RANDOM_LEVEL", "随机单位等级超出有符号 24 位格式范围"};

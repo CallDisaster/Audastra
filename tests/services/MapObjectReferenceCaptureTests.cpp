@@ -214,14 +214,14 @@ void FixedDefaultModeAndActualRandomObjects() {
     native.files["war3map.w3u"] = Native({"n00Q", "hfoo", "Iunt", "uDNR", "bDNR", "sloc"});
     native.files["war3map.w3t"] = Native({"I001", "hItm", "iDNR"});
     auto legacy = Placed("hfoo", 18);
-    legacy.random = std::monostate{};
+    legacy.random = MapData::RandomUnset{};
     std::vector<MapData::UnitPlacement> records{
         Placed("n00Q", 17), legacy, Placed("I001", 19), Placed("Iunt", 20), Placed("hItm", 21)};
     std::int32_t creation = 30;
     // 真实随机占位即使目录提供类别、甚至声称mode=-1，也不能生成固定引用。
     for (const auto rawcode : {"uDNR", "bDNR", "iDNR", "sloc"}) {
         for (const auto& mode : std::array<MapData::RandomUnitConfig, 4>{
-                 std::monostate{}, MapData::RandomAnyUnit{1, 0},
+                 MapData::RandomUnset{}, MapData::RandomAnyUnit{1, 0},
                  MapData::RandomGlobalTable{0, 0}, MapData::RandomCustomTable{}}) {
             auto value = Placed(rawcode, creation++);
             value.random = mode;

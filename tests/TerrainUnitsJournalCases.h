@@ -16,7 +16,7 @@ UnitPlacements JournalClassicUnits() {
     unit.rawcode = "hfoo"; unit.creationId = 908; unit.random = RandomGlobalTable{3, 1}; value.units.push_back(unit);
     unit.rawcode = "hrif"; unit.creationId = 909; unit.random = RandomCustomTable{{{"hfoo", 65}, {"hrif", 35}}};
     value.units.push_back(unit);
-    unit.rawcode = "hkni"; unit.creationId = 910; unit.random = std::monostate{}; value.units.push_back(unit);
+    unit.rawcode = "hkni"; unit.creationId = 910; unit.random = RandomUnset{}; value.units.push_back(unit);
     return value;
 }
 

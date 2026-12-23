@@ -145,7 +145,7 @@ void IndexPlacements(std::vector<IndexedObjectReference>& output,
     for (std::size_t i = 0; i < placements.units.size(); ++i) {
         const MapData::UnitPlacement& unit = placements.units[i];
         const std::string location = "placement[" + std::to_string(i) + "]";
-        if (std::holds_alternative<std::monostate>(unit.random)) {
+        if (std::holds_alternative<MapData::RandomUnset>(unit.random)) {
             // war3mapUnits.doo 同时包含单位和物品，无显式种类标志。
             Append(output, coverage, unit.rawcode, {ObjectType::Unit, ObjectType::Item}, false,
                 IndexedReferenceOrigin::PlacedUnitOrItem, coverage.memberName, location + ".type", {{}, {}, i});

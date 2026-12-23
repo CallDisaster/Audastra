@@ -260,7 +260,7 @@ void FixedModeZeroPreservesOwnedPlacementsAndSymbols() {
     fixture.units.units = {Unit("I_u_", 0, 10000), Unit("h_i_", 15, std::numeric_limits<std::int32_t>::max()),
         Unit("sloc", 0, 5), Unit("hfoo", 0, 8)};
     for (auto& value : fixture.units.units) value.random = MapData::RandomAnyUnit{1, 0};
-    fixture.units.units.back().random = std::monostate{};
+    fixture.units.units.back().random = MapData::RandomUnset{};
     // 原版编辑器在固定记录上也写level=0/class=0（自带地图里物品、单位和起始位置都有）。
     fixture.units.units[1].random = MapData::RandomAnyUnit{};
     fixture.units.units[2].random = MapData::RandomAnyUnit{};
@@ -300,7 +300,7 @@ void FixedModeZeroPreservesOwnedPlacementsAndSymbols() {
 
     for (const auto marker : {"uDNR", "bDNR", "iDNR"}) {
         for (const auto& mode : std::array<MapData::RandomUnitConfig, 3>{
-                 std::monostate{}, MapData::RandomAnyUnit{1, 0}, MapData::RandomAnyUnit{}}) {
+                 MapData::RandomUnset{}, MapData::RandomAnyUnit{1, 0}, MapData::RandomAnyUnit{}}) {
             fixture.units.units = {Unit(marker, 0, 1)};
             fixture.units.units.front().random = mode;
             Rejected(BuildMapInitializationPlan(fixture.inputs), "MAP_INIT_RANDOM_PLACEMENT_UNSUPPORTED");

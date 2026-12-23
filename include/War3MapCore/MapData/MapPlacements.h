@@ -64,8 +64,13 @@ struct RandomCustomTable {
     std::vector<PlacementItemChoice> choices;
 };
 
-// monostate 对应文件值 -1；其余三个分支分别对应 0、1、2。
-using RandomUnitConfig = std::variant<std::monostate, RandomAnyUnit, RandomGlobalTable, RandomCustomTable>;
+// 没有随机配置。文件里通常写 -1，原版自带的地图也有写别的数的（641）；0、1、2 以外的数后面都没有数据，照原样写回。
+struct RandomUnset {
+    std::int32_t mode = -1;
+};
+
+// 后三个分支分别对应文件值 0、1、2。
+using RandomUnitConfig = std::variant<RandomUnset, RandomAnyUnit, RandomGlobalTable, RandomCustomTable>;
 
 struct UnitPlacement : PlacementTransform {
     std::uint8_t flags = 0;

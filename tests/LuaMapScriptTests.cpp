@@ -461,7 +461,7 @@ int main(int argc, char** argv) {
             "the default half of a pair comes from the sound table " + Diagnostics(halfDefault.diagnostics));
         for (const auto marker : {"uDNR", "bDNR", "iDNR"}) {
             for (const auto& mode : std::array<MapData::RandomUnitConfig, 3>{
-                     std::monostate{}, MapData::RandomAnyUnit{1, 0}, MapData::RandomAnyUnit{}}) {
+                     MapData::RandomUnset{}, MapData::RandomAnyUnit{1, 0}, MapData::RandomAnyUnit{}}) {
                 plan = fixture.plan; plan.units[0].placement.rawcode = marker; plan.units[0].placement.random = mode;
                 Reject(fixture, plan, fixture.target, "LUA_MAP_RANDOM_DROP_UNSUPPORTED");
             }
@@ -477,7 +477,7 @@ int main(int argc, char** argv) {
             }
         }
         plan = fixture.plan;
-        for (auto& record : plan.units) record.placement.random = std::monostate{};
+        for (auto& record : plan.units) record.placement.random = MapData::RandomUnset{};
         const auto legacyModes = GenerateLuaMapScript(plan, fixture.document, fixture.catalog, fixture.target);
         Require(legacyModes.Succeeded() && legacyModes.text == generated.text,
             "fixed mode-1 and proven default mode0 must create the same Lua without source normalization");

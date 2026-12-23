@@ -136,7 +136,7 @@ void CheckUnits() {
     Require(unit.abilities.size() == 2 && unit.abilities[0].autocast && !unit.abilities[1].autocast &&
         unit.abilities[0].rawcode == "A001" && unit.abilities[0].level == 3, "ability initialization");
     Require(unit.teamColor == -1 && unit.waygateRegionId == 12, "unit trailing initialization fields");
-    Require(std::holds_alternative<std::monostate>(unit.random), "normal unit random mode -1");
+    Require(std::holds_alternative<RandomUnset>(unit.random), "normal unit random mode -1");
     const auto& any = std::get<RandomAnyUnit>(doc.units[1].random);
     Require(any.level == -1 && any.itemClass == 3, "signed 24-bit random level");
     const auto& global = std::get<RandomGlobalTable>(doc.units[2].random);
@@ -186,8 +186,15 @@ void CheckCorruption() {
     RequireFailure(ParseUnitPlacements(broken.bytes), "PLACEMENT_NEGATIVE_COUNT");
     broken = units; broken.Patch(12, 10000);
     RequireFailure(ParseUnitPlacements(broken.bytes), "PLACEMENT_TRUNCATED");
-    broken = units; broken.Patch(broken.randomOffset, 3);
-    RequireFailure(ParseUnitPlacements(broken.bytes), "PLACEMENT_RANDOM_MODE");
+    // 0、1、2 以外的随机类型没有数据：有的原版地图写了别的数，照样读，原样写回。
+    Fixture odd; odd.Header(2); odd.Unit(641, 5); odd.Unit(2, 6);
+    const auto unset = ParseUnitPlacements(odd.bytes);
+    Require(unset.Succeeded() && std::get<RandomUnset>(unset.value->units[0].random).mode == 641
+        && std::holds_alternative<RandomCustomTable>(unset.value->units[1].random), "an unknown random mode carries no data");
+    const auto rewritten = unset.value->Serialize();
+    Require(rewritten.Succeeded() && *rewritten.value == odd.bytes, "an unknown random mode is written back unchanged");
+    auto wrong = *unset.value; wrong.units[0].random = RandomUnset{1};
+    RequireWriteFailure(wrong.Serialize(), "PLACEMENT_RANDOM_MODE");
     broken = units; broken.Patch(broken.booleanOffset, 2);
     RequireFailure(ParseUnitPlacements(broken.bytes), "PLACEMENT_INVALID_BOOLEAN");
     broken = units; broken.bytes[52] = std::byte{'H'};

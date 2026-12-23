@@ -250,7 +250,7 @@ void RandomReferenceCoverage() {
     Require(MapCustomSettingsEditing::Prepare(referenced, request, validation).Succeeded(), "unreferenced trailing column can be removed with complete coverage");
     changed.columnTypes.front() = 1; changed.rows.front().ids.front() = Raw("b001"); request.operations.front().value = changed;
     Require(Code(MapCustomSettingsEditing::Prepare(referenced, request, validation), "SETTINGS_RANDOM_REFERENCED"), "referenced column cannot change class");
-    units.units.front().rawcode = "u001"; units.units.front().random = std::monostate{}; units.units.front().droppedItemTable = 11;
+    units.units.front().rawcode = "u001"; units.units.front().random = MapData::RandomUnset{}; units.units.front().droppedItemTable = 11;
     auto dropReference = std::make_shared<const MapDocument>(Take(MapData::ProjectMapData(*document,
         std::vector<MapArchiveMember>{{"war3mapUnits.doo", Take(units.Serialize())}})));
     command.section = MapCustomSettingsSection::RandomItems; command.number = 11;

@@ -30,6 +30,7 @@ template <class F, Is<PlacementItemChoice> T> void Members(F&& f, T& item) { f(C
 template <class F, Is<PlacementItemSet> T> void Members(F&& f, T& item) { f(item.items); }
 template <class F, Is<PlacementInventoryItem> T> void Members(F&& f, T& item) { f(item.slot); f(Code(item.rawcode)); }
 template <class F, Is<PlacementAbility> T> void Members(F&& f, T& item) { f(Code(item.rawcode)); f(item.autocast); f(item.level); }
+template <class F, Is<RandomUnset> T> void Members(F&& f, T& item) { f(item.mode); }
 template <class F, Is<RandomAnyUnit> T> void Members(F&& f, T& item) { f(item.level); f(item.itemClass); }
 template <class F, Is<RandomGlobalTable> T> void Members(F&& f, T& item) { f(item.tableId); f(item.column); }
 template <class F, Is<RandomCustomTable> T> void Members(F&& f, T& item) { f(item.choices); }
@@ -60,7 +61,7 @@ struct PartWriter {
     template <class... Parts> void operator()(const Group<Parts...>& group) const { std::apply([&](auto&... part) { ((*this)(part), ...); }, group.parts); }
     void operator()(const RandomUnitConfig& random) const {
         out.U8(static_cast<std::uint8_t>(random.index()));
-        std::visit([&](const auto& part) { if constexpr (!std::is_same_v<std::decay_t<decltype(part)>, std::monostate>) (*this)(part); }, random);
+        std::visit([&](const auto& part) { (*this)(part); }, random);
     }
     template <class T> requires requires(const PartWriter& self, const T& item) { Members(self, item); }
     void operator()(const T& item) const { Members(*this, item); }
@@ -102,7 +103,7 @@ struct PartReader {
     void operator()(RandomUnitConfig& random) const {
         const auto read = [&]<class T>(T) { T part; (*this)(part); random = std::move(part); };
         switch (in.U8()) {
-        case 0: random = std::monostate{}; break;
+        case 0: read(RandomUnset{}); break;
         case 1: read(RandomAnyUnit{}); break;
         case 2: read(RandomGlobalTable{}); break;
         case 3: read(RandomCustomTable{}); break;

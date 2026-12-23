@@ -133,7 +133,7 @@ void RandomPlanKeepsCorrelatedColumnsAndReferences() {
     fixedZero.units.back().rawcode = "uDNR"; fixedZero.units.back().random = MapData::RandomAnyUnit{};
     auto levelZero = CaptureMapRandomInitialization(fixedInputs);
     Require(levelZero.Succeeded() && levelZero.value->placements.at(3).typeExpression == "ChooseRandomCreep( 0 )", "random marker with mode0 draws by level");
-    fixedZero.units.back().random = std::monostate{};
+    fixedZero.units.back().random = MapData::RandomUnset{};
     Require(HasCode(CaptureMapRandomInitialization(fixedInputs), "MAP_RANDOM_PLACEMENT_UNSUPPORTED"), "random marker without any configuration is refused");
     auto badUnits = units; std::get<MapData::RandomGlobalTable>(badUnits.units.front().random).column = 3; inputs.units = &badUnits;
     Require(HasCode(CaptureMapRandomInitialization(inputs), "MAP_RANDOM_PLACEMENT_REFERENCE_INVALID"), "dangling column refused");

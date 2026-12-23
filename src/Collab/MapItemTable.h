@@ -20,7 +20,7 @@ struct PartHasher {
     template <class... Parts> void operator()(const Group<Parts...>& group) const { std::apply([&](auto&... part) { ((*this)(part), ...); }, group.parts); }
     void operator()(const RandomUnitConfig& random) const {
         hash.Word(random.index());
-        std::visit([&](const auto& part) { if constexpr (!std::is_same_v<std::decay_t<decltype(part)>, std::monostate>) (*this)(part); }, random);
+        std::visit([&](const auto& part) { (*this)(part); }, random);
     }
     template <class T> requires requires(const PartHasher& self, const T& item) { Members(self, item); }
     void operator()(const T& item) const { Members(*this, item); }

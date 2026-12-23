@@ -146,8 +146,6 @@ std::vector<PlacementItemSet> ReadItemSets(PlacementReader& reader) {
 RandomUnitConfig ReadRandom(PlacementReader& reader) {
     const auto mode = reader.Int();
     switch (mode) {
-    case -1:
-        return std::monostate{};
     case 0: {
         std::uint32_t level = 0;
         for (unsigned int shift = 0; shift < 24; shift += 8) {
@@ -165,7 +163,7 @@ RandomUnitConfig ReadRandom(PlacementReader& reader) {
     case 2:
         return RandomCustomTable{ReadChoices(reader)};
     default:
-        reader.Fail("PLACEMENT_RANDOM_MODE", "随机单位配置分支未被识别，不能确定后续字段边界");
+        return RandomUnset{mode};
     }
 }
 

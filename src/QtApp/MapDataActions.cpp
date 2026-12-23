@@ -209,7 +209,7 @@ private:
             auto* random = Row(g, tr("随机配置"));
             std::visit([this, random](const auto& value) {
                 using T = std::decay_t<decltype(value)>;
-                if constexpr (std::is_same_v<T, std::monostate>) Row(random, tr("类型"), tr("无"));
+                if constexpr (std::is_same_v<T, MapData::RandomUnset>) Row(random, tr("类型"), tr("无"));
                 else if constexpr (std::is_same_v<T, MapData::RandomAnyUnit>) { Row(random, tr("随机等级"), N(value.level)); Row(random, tr("物品分类"), N(value.itemClass)); }
                 else if constexpr (std::is_same_v<T, MapData::RandomGlobalTable>) { Row(random, tr("全局表 ID"), N(value.tableId)); Row(random, tr("列"), N(value.column)); }
                 else for (const auto& item : value.choices) Row(random, Text(item.rawcode), N(item.chance) + "%");
