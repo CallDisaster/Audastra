@@ -2,6 +2,7 @@
 #include "WorldMinimapMarkerDialog.h"
 #include "WorldViewport.h"
 #include "EditorProject.h"
+#include "War3MapCore/Render/ClassicMinimapObjectLayer.h"
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -13,7 +14,6 @@
 #include <QPainterPath>
 #include <QTimer>
 #include <QVBoxLayout>
-#include <vector>
 
 namespace War3Map::Modules {
 class MinimapCanvas final : public QLabel {
@@ -176,6 +176,8 @@ void WorldMinimapPreview::Refresh(bool force) {
     preview_.Request(options_, force);
 }
 void WorldMinimapPreview::Display() {
+    // 换了地图或关掉以后，上一张地图的说明不留在错误列表里。
+    if (!approximations_.isEmpty() && approximationsGeneration_ != project_.editRevision_.Generation()) ListApproximations({}, {});
     const bool keepPrevious =
         preview_.Pending() && options_.current && displayedCurrent_ && !image_->pixmap().isNull() &&
         project_.archiveSession_ && displayedGeneration_ == project_.editRevision_.Generation() &&
@@ -232,22 +234,21 @@ QString WorldMinimapPreview::Approximations() {
         if (diagnostic.code == "CLASSIC_MINIMAP_OBJECT_APPROXIMATED") found.push_back(diagnostic);
     QStringList lines;
     for (const auto& diagnostic : found) lines << QString::fromStdString(diagnostic.message);
-    const auto content = lines.join(QLatin1Char('\n'));
-    const auto generation = project_.editRevision_.Generation();
-    if (content != approximations_ || generation != approximationsGeneration_) {
-        if (!content.isEmpty() || generation == approximationsGeneration_)
-            project_.ReplaceDiagnostics(tr("小地图"), found);
-        approximations_ = content;
-        approximationsGeneration_ = generation;
-    }
+    if (auto content = lines.join(QLatin1Char('\n')); content != approximations_) ListApproximations(found, std::move(content));
     if (found.empty()) {
         state_->setToolTip({});
         return {};
     }
+    const auto count = found.size() < Render::kNamedMinimapApproximations ? tr("%1 种").arg(found.size()) : tr("%1 种以上").arg(found.size());
     auto shown = lines.mid(0, kListed);
-    if (found.size() > kListed) shown << tr("……共 %1 种，全部在错误列表里").arg(found.size());
+    if (found.size() > kListed) shown << tr("……共 %1，前 %2 种在错误列表里").arg(count).arg(found.size());
     state_->setToolTip(shown.join(QLatin1Char('\n')));
-    return tr("有 %1 种物体近似显示").arg(found.size());
+    return tr("有 %1物体近似显示").arg(count);
+}
+void WorldMinimapPreview::ListApproximations(std::vector<Diagnostic> found, QString content) {
+    project_.ReplaceDiagnostics(QStringLiteral("World.Minimap"), std::move(found));
+    approximations_ = std::move(content);
+    approximationsGeneration_ = project_.editRevision_.Generation();
 }
 void WorldMinimapPreview::Pan(QPointF normalized) {
     const auto &result = preview_.ResultValue();

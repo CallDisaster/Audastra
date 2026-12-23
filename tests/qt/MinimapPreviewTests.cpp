@@ -518,6 +518,13 @@ void MinimapPreviewTests::UnreadableObjectIsNamedOnce() try {
     QVERIFY2(output["ok"].toBool(), cli.readAllStandardError().constData());
     QCOMPARE(output["warnings"].toArray().size(), 1);
     QCOMPARE(output["warnings"].toArray()[0].toObject()["code"].toString(), QString("CLASSIC_MINIMAP_OBJECT_APPROXIMATED"));
+    // 换一张没有这种物体的地图：上一张的说明不留下，别人写的诊断不动。
+    project.AddDiagnostics({{DiagnosticSeverity::Warning, "小地图", "OTHER", "someone else's note", {}}});
+    const auto plain = F::Take(WriteVerifiedArchive(fixture.root / "plain.w3x", M::MapMembers())).path;
+    Install(project, plain, M::MapMembers());
+    refresh->click();
+    QTRY_COMPARE_WITH_TIMEOUT(listed(), 0, 15000);
+    QCOMPARE(project.diagnosticsModel_->rowCount(), 1);
 } catch (const std::exception& error) {
     QFAIL(error.what());
 }

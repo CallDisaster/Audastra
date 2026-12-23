@@ -21,6 +21,8 @@ Result<LniObjectDocument> ApplyBatchModification(const LniObjectDocument& docume
         return applied.Succeeded();
     });
     if (!refused.empty()) {
+        if (applied.Succeeded()) return Result<LniObjectDocument>::Failure("ObjectBatchEdit", "BATCH_DOCUMENT_READ_ONLY",
+            "这一类物编里有读不懂或有歧义的内容，不能批量修改；没有动任何物体");
         Result<LniObjectDocument> result;
         result.diagnostics = applied.diagnostics;
         return result;

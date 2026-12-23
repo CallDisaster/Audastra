@@ -4,6 +4,7 @@
 #include <QPointF>
 #include <QPointer>
 #include <QString>
+#include <vector>
 class QLabel;
 class QPushButton;
 class QThread;
@@ -28,6 +29,7 @@ private:
     void Outline();
     // 哪几种物体只能用固定颜色画；没有时返回空。内容变了才写进错误列表，刷新不会重复写。
     [[nodiscard]] QString Approximations();
+    void ListApproximations(std::vector<Diagnostic> found, QString content);
     QtProject::EditorProject& project_;
     QtProject::ProjectMinimapPreview preview_;
     QPointer<WorldViewport> viewport_;

@@ -140,6 +140,8 @@ private:
     std::string typeName_;
     bool isArray_ = false;
     bool firstRedo_ = true;
+    std::optional<War3Map::Trigger::VariableRecord> record_; // 撤销时收着，重做放回同一个：编号变了，用它的地方就对不上
+    std::size_t row_ = 0;
 };
 
 class RenameVariableUndoCommand final : public QUndoCommand {

@@ -54,6 +54,12 @@ void AtomicBatch() {
     Require(!ApplyBatchModification(*source, invalid, health, std::int32_t{120}).Succeeded(),
         "cross-type batch rejects instead of guessing a field mapping");
     Require(source->DocumentFingerprint() == fingerprint, "all failed batches leave source unchanged");
+    // 有歧义的文档整份不改，并且说得出原因。
+    const auto twice = LniObjectCodec(ObjectType::Unit).Parse(Bytes("[hfoo]\nuhpm=420\n\n[hrif]\nuhpm=360\n\n[hfoo]\nuhpm=1\n"));
+    const auto* ambiguous = dynamic_cast<const LniObjectDocument*>(twice.document.get());
+    Require(ambiguous && !ambiguous->IsStructurallySafe(), "the same object twice is ambiguous");
+    const auto refused = ApplyBatchModification(*ambiguous, targets, health, std::int32_t{975});
+    Require(!refused.Succeeded() && !refused.diagnostics.empty() && !refused.diagnostics.front().message.empty(), "a refused batch always says why");
 }
 
 // 每个物体的内容，不看行的先后。

@@ -42,6 +42,8 @@ struct ClassicMinimapObjectPixel {
     std::size_t placementIndex = 0;
 };
 
+// 近似显示的物体最多点名这么多种；到了这个数就可能还有没点到的。
+inline constexpr std::size_t kNamedMinimapApproximations = 64;
 struct ClassicMinimapObjectLayerLimits {
     std::size_t maxPlacements = 65536;
     std::size_t maxPixelsPerFootprint = 65536;

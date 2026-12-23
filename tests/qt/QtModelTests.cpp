@@ -504,10 +504,12 @@ void QtModelTests::TriggerModelsExposeNaturalLanguageTree() {
     undoStack.push(new AddVariableUndoCommand(
         &document, "测试变量", "integer", false, QStringLiteral("新建变量")));
     QCOMPARE(document.variables.size(), std::size_t{1});
+    const auto variableId = document.variables.front().id;
     undoStack.undo();
     QCOMPARE(document.variables.size(), std::size_t{0});
     undoStack.redo();
     QCOMPARE(document.variables.size(), std::size_t{1});
+    QCOMPARE(document.variables.front().id, variableId); // 别人已经在用它时，重做出来的要是同一个
 
     QVERIFY(War3Map::Trigger::TriggerDocumentEditor::RenameVariable(
         document, "测试变量", "改名变量").Succeeded());

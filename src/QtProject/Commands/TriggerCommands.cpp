@@ -382,9 +382,23 @@ AddVariableUndoCommand::AddVariableUndoCommand(
       isArray_(isArray) {
 }
 
+namespace {
+// 收着的变量原样放回原来的位置；同名的已经在时不动。
+bool PutVariableBack(War3Map::Trigger::TriggerDocument& document, const War3Map::Trigger::VariableRecord& record, std::size_t row) {
+    if (std::ranges::any_of(document.variables, [&](const auto& value) { return value.name.text == record.name.text; })) return false;
+    document.variables.insert(document.variables.begin() + static_cast<std::ptrdiff_t>(std::min(row, document.variables.size())), record);
+    return true;
+}
+} // namespace
+
 void AddVariableUndoCommand::undo() {
     if (document_ == nullptr) {
         return;
+    }
+    const auto kept = std::ranges::find_if(document_->variables, [this](const auto& value) { return value.name.text == name_; });
+    if (kept != document_->variables.end()) {
+        record_ = *kept;
+        row_ = static_cast<std::size_t>(kept - document_->variables.begin());
     }
     const War3Map::Status status =
         War3Map::Trigger::TriggerDocumentEditor::RemoveVariable(*document_, name_);
@@ -402,6 +416,10 @@ void AddVariableUndoCommand::redo() {
         return;
     }
     if (document_ == nullptr) {
+        return;
+    }
+    if (record_) {
+        if (!PutVariableBack(*document_, *record_, row_)) qCritical() << "新建变量重做失败：同名的变量已经存在";
         return;
     }
     const War3Map::Status status =
@@ -469,17 +487,7 @@ void RemoveVariableUndoCommand::undo() {
     if (document_ == nullptr) {
         return;
     }
-    const auto existing = std::find_if(
-        document_->variables.begin(), document_->variables.end(),
-        [this](const War3Map::Trigger::VariableRecord& value) {
-            return value.name.text == record_.name.text;
-        });
-    if (existing != document_->variables.end()) {
-        return; // 幂等：已存在则视为已撤销
-    }
-    const std::size_t row = std::min(row_, document_->variables.size());
-    document_->variables.insert(
-        document_->variables.begin() + static_cast<std::ptrdiff_t>(row), record_);
+    (void)PutVariableBack(*document_, record_, row_); // 幂等：已存在则视为已撤销
 }
 
 void RemoveVariableUndoCommand::redo() {

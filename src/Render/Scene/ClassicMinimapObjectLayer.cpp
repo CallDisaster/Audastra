@@ -22,7 +22,6 @@ namespace {
 
 constexpr char kSubsystem[] = "ClassicMinimapObjectLayer";
 constexpr std::array<std::uint8_t, 4> kFallback{0, 64, 0, 255};
-constexpr std::size_t kMaxApproximationNotes = 64;
 
 Result<ClassicMinimapObjectLayer> Fail(const char* code, const char* message) {
     return Result<ClassicMinimapObjectLayer>::Failure(kSubsystem, code, message);
@@ -247,7 +246,7 @@ Result<ClassicMinimapObjectLayer> BuildClassicMinimapObjectLayer(
     // 实时小地图里一种物体读不了只影响它自己，每种记一条警告；严格模式返回 false，由调用处按失败处理。
     const auto approximate = [&](const std::string& rawcode, const std::vector<Diagnostic>& reason) {
         if (!limits.approximateUnreadable) return false;
-        if (approximated.size() < kMaxApproximationNotes && approximated.insert(rawcode).second)
+        if (approximated.size() < kNamedMinimapApproximations && approximated.insert(rawcode).second)
             AddDiagnostic(output, "CLASSIC_MINIMAP_OBJECT_APPROXIMATED",
                 "物体 " + rawcode + " 在小地图上只能近似显示：" + FirstError(reason));
         return true;
