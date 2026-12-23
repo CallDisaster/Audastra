@@ -1,4 +1,4 @@
-// 联机的实机探针（--probe-room <host|guest> <共用目录>）：两台真的编辑器各跑一份，一台开房、一台加入，
+// 联机的实机探针（--probe-room <host|guest|solo> <共用目录>；solo 不联机，只量单人改完存盘）：两台真的编辑器各跑一份，一台开房、一台加入，
 // 按同一份脚本选中、修改、聊天、撞同一处、刷地形，再各自存盘、截图并写下最后的内容。两台靠共用目录里的小文件对步子。
 #include "MainWindow.h"
 
@@ -10,6 +10,10 @@
 #include "RoomProbeShake.h"
 #include "TriggerDirectoryItem.h"
 #include "TriggerModule.h"
+#include "WorldAnimationPlayer.h"
+#include "WorldModule.h"
+#include "WorldScreenshotEncoder.h"
+#include "WorldViewport.h"
 
 #include "War3MapCore/Collab/MapItems.h"
 #include "War3MapCore/Collab/TerrainItems.h"
@@ -17,6 +21,7 @@
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapData/PlacementEditing.h"
 #include "War3MapCore/MapData/TerrainEditing.h"
+#include "War3MapCore/Render/FrameCapture.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerDirectory.h"
 #include "War3MapCore/Trigger/TriggerEditing.h"
@@ -211,7 +216,8 @@ QJsonObject MapSummary(War3Map::QtProject::EditorProject& project) {
 
 bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) {
     const bool host = role == QLatin1String("host");
-    if (!room_ || (!host && role != QLatin1String("guest")) || !QDir().mkpath(directory)) return false;
+    const bool solo = role == QLatin1String("solo");
+    if (!room_ || (!host && !solo && role != QLatin1String("guest")) || !QDir().mkpath(directory)) return false;
     auto probe = std::make_shared<Probe>();
     probe->role = role;
     probe->directory = QDir(directory);
@@ -233,7 +239,10 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         QFile::rename(file.fileName(), probe->directory.filePath(name));
     };
     const auto has = [probe](const QString& name) { return QFile::exists(probe->directory.filePath(name)); };
-    const auto shot = [this, probe](const QString& name) { grab().save(probe->directory.filePath(probe->role + QLatin1Char('-') + name + QStringLiteral(".png"))); };
+    const auto shot = [this, probe](const QString& name) {
+        for (int i = 0; i < 3; ++i) QCoreApplication::sendPostedEvents(); // 先做完排着的排版，不截到改到一半的样子
+        grab().save(probe->directory.filePath(probe->role + QLatin1Char('-') + name + QStringLiteral(".png")));
+    };
     const auto online = [session] { return std::ranges::count_if(session->Members(), [](const auto& item) { return item.second.online; }); };
     const auto other = [session]() -> const War3Map::Collab::MemberPresence* {
         for (const auto& [who, presence] : session->Presences()) if (who.member != session->Self() && !who.agent) return &presence;
@@ -341,7 +350,14 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         room_->RegisterTools(probe->shake->tools);
         triggersModule_->SetConfirmHandler([](const QString&, const QString&, const QStringList&) { return true; });
     }
-    if (host) {
+    if (solo) {
+        steps.push_back({"entities", [this] { return !project_->sourceArchivePath_.empty() && project_->triggerDocument_; }, [this] { ActivateModule("entities"); }, 60000, 1500});
+        steps.push_back({"map", always, [this] { EditMap(*project_, true); }, 60000, 1500});
+        steps.push_back({"undo", always, [this] { project_->mapDataUndoStack_->undo(); }, 60000, 1500});
+        steps.push_back({"ground", always, [this] { EditGround(*project_, true); }, 60000, 1500});
+        steps.push_back({"save", always, save, 60000, 1500});
+        steps.push_back({"saved", saved, [shot, finish] { shot("end"); finish(); }, 240000});
+    } else if (host) {
         steps.push_back({"sample-content", [this] { return !project_->sourceArchivePath_.empty() && project_->triggerDocument_; }, [this, sample] {
             if (!sample(3)) AddSampleTriggers(*project_);
         }, 60000, 300});
@@ -368,7 +384,44 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         steps.push_back({"waiting", [session] { return session->CurrentPhase() == Phase::Waiting; }, [shot] { shot("1-waiting"); }, 60000, 200});
         steps.push_back({"joined", live, [select] { select(0); }, 240000, 500});
     }
-    if (probe->shake) { // 乱点结束后等两边都没有要发要收的，再比较
+    if (has("world.txt")) { // 两边都开着世界页（要在有显卡的桌面上跑）：各改一轮，存下对方改完以后渲染器真正画完的那一帧
+        const auto mine = probe->role, others = host ? QStringLiteral("guest") : QStringLiteral("host");
+        const auto drawn = [this] {
+            auto* view = worldModule_->Viewport();
+            const auto* player = view && view->RendererReady() && view->VertexCount() ? worldModule_->AnimationPlayer() : nullptr;
+            return player && (player->Ready() || worldModule_->TerrainOnlySceneReady());
+        };
+        const auto picture = [this, probe](const QString& name) {
+            auto* view = worldModule_->Viewport();
+            auto frame = view->CaptureCompletedFrame(view->DocumentRevision(), War3Map::Render::kMaximumFrameCaptureBytes);
+            QString problem = frame.Succeeded() ? QString{} : QString::fromStdString(frame.diagnostics.front().message);
+            if (frame.Succeeded()) {
+                War3Map::Modules::WorldScreenshotEncoder encoder;
+                const auto encoded = encoder.Submit(War3Map::Modules::MakeWorldScreenshotEncodeInput(std::move(*frame.value))) ? encoder.Finish() : std::nullopt;
+                QFile file(probe->directory.filePath(probe->role + QLatin1Char('-') + name + QStringLiteral(".png")));
+                if (!encoded || !encoded->Succeeded() || !file.open(QIODevice::WriteOnly) || file.write(encoded->png) != encoded->png.size()) problem = QStringLiteral("not written");
+            }
+            if (!problem.isEmpty()) probe->record.append(QJsonObject{{"picture", name}, {"problem", problem}});
+        };
+        const auto change = [this, host] { EditMap(*project_, host); EditGround(*project_, host); };
+        steps.push_back({"world", always, [this] { ActivateModule("world"); }, 60000, 1000});
+        steps.push_back({"world-drawn", drawn, [this, put, mine] {
+            auto camera = worldModule_->Viewport()->SaveCamera();
+            camera["x"] = 0; camera["y"] = 0; camera["distance"] = 7000;
+            (void)worldModule_->Viewport()->RestoreCamera(camera);
+            put(mine + QStringLiteral("-drawn"), "1");
+        }, 180000, 3000});
+        steps.push_back({"world-before", [has, others] { return has(others + QStringLiteral("-drawn")); }, [picture] { picture("world-1-before"); }, 180000, 3000});
+        if (host) steps.push_back({"world-change", always, [change, put] { change(); put("host-changed", "1"); }, 60000, 2000});
+        steps.push_back({"world-other", [session, has, others] { return session->Settled() && has(others + QStringLiteral("-changed")); }, [picture] { picture("world-2-other"); }, 60000, 5000});
+        if (!host) steps.push_back({"world-change", always, [change, put] { change(); put("guest-changed", "1"); }, 60000, 500});
+        steps.push_back({"world-end", [session, has] { return session->Settled() && has("guest-changed"); }, [this, picture, shot, finish] {
+            picture("world-3-end");
+            shot("world");
+            finish();
+        }, 60000, 6000});
+        if (host) steps.push_back({"leave", [has] { return has("guest-result.json"); }, [session] { session->Leave(); }});
+    } else if (probe->shake) { // 乱点结束后等两边都没有要发要收的，再比较
         const auto own = probe->role + QStringLiteral("-shaken"), others = (host ? QStringLiteral("guest") : QStringLiteral("host")) + QStringLiteral("-shaken");
         steps.push_back({"shake", shaking, [probe, put, own] {
             QJsonObject done, slowest;

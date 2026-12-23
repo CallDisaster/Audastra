@@ -762,9 +762,13 @@ int RunApplication(War3Map::QtFeedback::ProgramIssueApplication& application) {
         || boxProbeOption + 1 >= arguments.size()
         || arguments[boxProbeOption + 1].startsWith(QStringLiteral("--"))
         || !arguments.contains(QStringLiteral("--open-map")))) return 1;
-    // 联机探针：--probe-room <host|guest> <两台共用的目录>；房主另给 --open-map。
+    // 联机探针：--probe-room <host|guest|solo> <两台共用的目录>；host 和 solo 另给 --open-map。它会改地图并存盘，所以只认
+    // 放在这个目录里的副本。
     if (const qsizetype roomProbe = arguments.indexOf(QStringLiteral("--probe-room")); roomProbe >= 0) {
-        if (roomProbe + 2 >= arguments.size() || measurementOption >= 0 || selectionProbeOption >= 0) return 1;
+        if (roomProbe + 2 >= arguments.size() || measurementOption >= 0 || selectionProbeOption >= 0 || restartProbeOption >= 0
+            || boxProbeOption >= 0) return 1;
+        if (const qsizetype map = arguments.indexOf(QStringLiteral("--open-map")); map >= 0 && (map + 1 >= arguments.size()
+            || QFileInfo(arguments[map + 1]).canonicalPath() != QFileInfo(arguments[roomProbe + 2]).canonicalFilePath())) return 1;
         QTimer::singleShot(0, &window, [&window, role = arguments[roomProbe + 1], directory = arguments[roomProbe + 2]] {
             if (!window.EnableRoomProbe(role, directory)) QCoreApplication::exit(4);
         });
