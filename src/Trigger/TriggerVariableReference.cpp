@@ -48,7 +48,7 @@ GlobalReferenceCandidates CollectGlobalReferenceCandidates(const TriggerDocument
     const TriggerTypeSystem& types, std::string_view expectedType, bool anyGlobal, bool writableTarget) {
     GlobalReferenceCandidates result;
     for (const auto& variable : document.variables) {
-        if (!anyGlobal && !types.Accepts(expectedType, variable.typeName.text)) continue;
+        if (!anyGlobal && !types.AcceptsVariable(expectedType, variable.typeName.text, variable.isArray != 0)) continue;
         if (variable.isArray != 0) { ++result.arrays; continue; }
         result.items.push_back({VariableReferenceKind::Declared, variable.name.text, variable.name.text, variable.typeName.text});
     }

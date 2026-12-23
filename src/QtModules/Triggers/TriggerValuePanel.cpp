@@ -464,7 +464,9 @@ void TriggerValuePanel::RebuildVariables(const QString& query) {
     // YDWE 局部变量（本触发器）：选择后生成 loc_ / loop_ 读取函数。
     const bool hasGetter = catalog_.Find(Trigger::UiDefinitionKind::Call, Trigger::kLocalGet) != nullptr;
     const bool hasLoop = catalog_.Find(Trigger::UiDefinitionKind::Call, Trigger::kLoopLocalGet) != nullptr;
-    if (!anyGlobal) {
+    // 按名字记变量的参数（“实数变量的值”事件）只认全局变量；新建时建它要的那种。
+    const std::string named(Trigger::TriggerTypeSystem::NamedVariableType(type_));
+    if (!anyGlobal && named.empty()) {
         for (const auto& local : locals_) {
             if (local.isArray || (local.loop ? !hasLoop : !hasGetter) || !types_->Accepts(type_, local.type)) continue;
             const QString shown = (local.loop ? QStringLiteral("loop_") : QStringLiteral("loc_")) + Utf8(local.name);
@@ -487,9 +489,10 @@ void TriggerValuePanel::RebuildVariables(const QString& query) {
         [&query](const auto& variable) { return Utf8(variable.name.text) == query; });
     const bool concrete = !type_.empty() && type_ != "Null" && type_ != "scriptcode" && !types_->IsTypeSelector(type_);
     if (!query.isEmpty() && !exists && concrete && !anyGlobal) {
-        create_->setText(tr("新建“%1”全局变量“%2”并使用").arg(Utf8(types_->DisplayName(type_)), query));
+        const std::string created = named.empty() ? type_ : named;
+        create_->setText(tr("新建“%1”全局变量“%2”并使用").arg(Utf8(types_->DisplayName(created)), query));
         create_->show();
-        createAction_ = [this, name = query.toStdString()]() { Choose({1, name, std::nullopt, {}, type_}); };
+        createAction_ = [this, name = query.toStdString(), created]() { Choose({1, name, std::nullopt, {}, created}); };
     }
 }
 

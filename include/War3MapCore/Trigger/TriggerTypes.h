@@ -74,6 +74,11 @@ public:
     // expected 类型的参数能否接受 actual 类型的值。空的一方保留旧未知行为；
     // UI 标量别名互通，已知经典 native 的子类型只向实际祖先转换。
     [[nodiscard]] bool Accepts(std::string_view expected, std::string_view actual) const;
+    // 参数要的是变量的名字而不是它的值（“实数变量的值”事件，脚本里写成字符串）：返回变量应有的类型，别的参数返回空。
+    // 原版编辑器只认 VarAsString_Real 这一个类型名，函数表里没有别的标记。
+    [[nodiscard]] static std::string_view NamedVariableType(std::string_view type);
+    // 全局变量能不能放进 expected 类型的参数：同 Accepts；要变量名字的参数只收对应类型的变量，数组里的一项不行。
+    [[nodiscard]] bool AcceptsVariable(std::string_view expected, std::string_view type, bool isArray = false) const;
     // 预设（TriggerParams）的类型列。
     [[nodiscard]] std::optional<std::string> PresetType(std::string_view preset) const;
 

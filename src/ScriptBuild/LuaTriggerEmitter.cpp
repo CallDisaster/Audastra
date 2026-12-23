@@ -206,7 +206,9 @@ void Emitter::Globals() {
         output_.Record(declarationStart, 0, variable.id, LuaSourceSpanKind::Variable);
         std::string initial = variable.value.text;
         Expression value{type, Default(type), {}};
-        if (!initial.empty()) value = Literal(initial, variable.typeName.text, false);
+        // 初始值选的是这个类型的预设时按预设写，不能把预设的名字当成内容。
+        if (!initial.empty())
+            value = Literal(initial, variable.typeName.text, Define("TriggerParams", initial, 1) == variable.typeName.text);
         else if (!variable.hasDefault) {
             initial = Define("TriggerTypeDefaults", variable.typeName.text, 0);
             if (initial.ends_with("()") && Identifier(initial.substr(0, initial.size() - 2)))

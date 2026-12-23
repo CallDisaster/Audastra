@@ -51,6 +51,14 @@ std::string InitialValue(MapContext& context, const Trigger::TriggerTypeSystem& 
     const std::string& value = variable.value.text;
     if (!value.empty() || variable.hasDefault != 0) {
         if (value.empty()) return DeclaredDefault(jass);
+        // 初始值选的是这个类型的预设（TriggerParams）时写它的脚本文本：没有单位类型是 0，闪电效果是四个字母的编号。
+        if (DefineField(catalog, "TriggerParams", value, 1) == type) {
+            std::string preset = DefineField(catalog, "TriggerParams", value, 2);
+            for (auto& ch : preset) {
+                if (ch == '`') ch = '"';
+            }
+            if (!preset.empty()) return preset;
+        }
         const auto role = types.LiteralKind(type);
         if (role == Trigger::TriggerTypeSystem::Literal::ObjectCode
             || role == Trigger::TriggerTypeSystem::Literal::Other) {
@@ -65,15 +73,6 @@ std::string InitialValue(MapContext& context, const Trigger::TriggerTypeSystem& 
         }
         if (role == Trigger::TriggerTypeSystem::Literal::ObjectCode) return Rawcode(value);
         if (jass == "string") return QuoteJassString(value);
-        if (value.rfind("gg_", 0) == 0) return value;
-        // 预设值（TriggerParams 中同类型的条目）写其脚本文本；基础类型为 integer 的枚举（如属性类型）同样适用。
-        if (DefineField(catalog, "TriggerParams", value, 1) == type) {
-            std::string preset = DefineField(catalog, "TriggerParams", value, 2);
-            for (auto& ch : preset) {
-                if (ch == '`') ch = '"';
-            }
-            if (!preset.empty()) return preset;
-        }
         return value;
     }
     return DefineField(catalog, "TriggerTypeDefaults", type, 0);

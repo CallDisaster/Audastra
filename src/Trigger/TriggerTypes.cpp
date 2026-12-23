@@ -234,6 +234,7 @@ std::string LiteralProblem(const LiteralResolution& resolved, std::string_view t
     if (value.find('\0') != std::string_view::npos) return "参数文本不能包含 NUL 字符。";
     if (!resolved.valid)
         return "对象编号的类型未定义、别名成环，或没有有效的整数父链：" + std::string(type) + "。";
+    if (!TriggerTypeSystem::NamedVariableType(type).empty()) return "这里要选一个实数变量，不能写固定值。";
     if (kind == Literal::ObjectCode && !TriggerTypeSystem::IsObjectCodeLiteral(value))
         return "对象编号固定值必须是四个可打印 ASCII 字节；不加引号、不使用反斜杠、转义或 null。";
     // 数值前后的空格（WE 原样存下、原样写进脚本，JASS 也接受）不是表达式，核对时忽略。
@@ -313,6 +314,15 @@ bool TriggerTypeSystem::Accepts(std::string_view expected, std::string_view actu
     return false;
 }
 
+std::string_view TriggerTypeSystem::NamedVariableType(std::string_view type) {
+    return type == "VarAsString_Real" ? std::string_view("real") : std::string_view{};
+}
+
+bool TriggerTypeSystem::AcceptsVariable(std::string_view expected, std::string_view type, bool isArray) const {
+    const auto named = NamedVariableType(expected);
+    return named.empty() ? Accepts(expected, type) : !isArray && CanonicalUiType(type) == named;
+}
+
 TriggerTypeSystem::ValueKinds TriggerTypeSystem::AllowedValueKinds(std::string_view expected) const {
     ValueKinds kinds;
     const auto* info = Find(expected);
@@ -325,7 +335,7 @@ TriggerTypeSystem::ValueKinds TriggerTypeSystem::AllowedValueKinds(std::string_v
         kinds.preset = !PresetsOfType(catalog_, expected).empty();
         return kinds;
     }
-    kinds.variable = info != nullptr && info->canBeGlobal;
+    kinds.variable = info != nullptr && (info->canBeGlobal || !NamedVariableType(expected).empty());
     if (nativeHandle && !kinds.variable) {
         for (const auto& [name, candidate] : types_) {
             if (candidate.canBeGlobal && Accepts(expected, name)) { kinds.variable = true; break; }
@@ -567,7 +577,7 @@ ArgumentTypeAudit AuditArgumentTypes(const TriggerDocument& document, const UiCa
                 } else if (!special(expected) && types.Find(expected) == nullptr) {
                     ++audit.unknownTypes;
                     report(eca, position, declared, expected, actual, "unknown-type");
-                } else if (!types.Accepts(expected, actual)) {
+                } else if (argument->type == 1 ? !types.AcceptsVariable(expected, actual) : !types.Accepts(expected, actual)) {
                     // 局部变量读取的类型只按本触发器推断；YDWE 允许跨触发器传递局部变量，单独计为提示。
                     const bool local = argument->callEca.has_value() && *argument->callEca < document.ecaNodes.size() &&
                         IsLocalGetter(document.ecaNodes[*argument->callEca].name.text);

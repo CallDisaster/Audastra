@@ -90,6 +90,9 @@ Expression Emitter::Argument(std::uint32_t index, const std::string& expectedSlo
             }
         }
     } else if (argument.type == 1) {
+        if (!Trigger::TriggerTypeSystem::NamedVariableType(expectedSlot).empty())
+            Fail("LUA_VARIABLE_EVENT_UNSUPPORTED", "“实数变量的值”事件由游戏按名字找 JASS 的全局变量；脚本输出为 Lua 时变量在 Lua 里，"
+                "游戏看不到它，请换一种事件。");
         result = Variable(argument);
     } else if (argument.type == 0 || argument.type == 3) {
         if (argument.callEca || argument.insertCall || argument.indexArgument || argument.insertIndex)

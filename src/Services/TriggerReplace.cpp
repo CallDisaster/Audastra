@@ -1005,7 +1005,7 @@ public:
             row.replacementValue = scalar; row.replacementKind = scalarKind;
             if (!guard.guard) { row.reasonCode = ReasonCode(guard.diagnostics); row.reason = Reason(guard.diagnostics); all = false; continue; }
             row.expectedType = guard.guard->expectedType;
-            const bool compatible = scalarKind == 1 ? c.types->Accepts(row.expectedType, targetReference->type)
+            const bool compatible = scalarKind == 1 ? c.types->AcceptsVariable(row.expectedType, targetReference->type)
                 : ObjectType(*c.types, row.expectedType) == replacement.object->type && c.types->ValidateLiteral(row.expectedType, scalar).Succeeded();
             if (!compatible) { row.reasonCode = "TRIGGER_REPLACE_TYPE_MISMATCH"; row.reason = "真实参数类型与所选变量/对象类型不兼容；整批不发布。"; all = false; continue; }
             if (guard.guard->ownerEcaId != row.hit.ecaId || guard.guard->sourceTriggerId != row.hit.triggerId) {

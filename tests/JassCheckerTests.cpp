@@ -336,6 +336,13 @@ void TestIdentifierRewrite() {
         request.globalScopeIdentity = "other-script/root";
         Require(RewriteUdgIdentifiers(request).value->mappings[0].generatedName != scalar.generatedName, "语义域参与稳定名");
     }
+    // “实数变量的值”事件把变量名写在字符串里，要跟着变量改；别处同样的文字不动。
+    const std::string watching = "globals\nreal udg_变量\nendglobals\nfunction F takes trigger t returns nothing\n"
+        "call TriggerRegisterVariableEvent(t, \"udg_变量\", EQUAL, 1)\ncall BJDebugMsg(\"udg_变量\")\nendfunction\n";
+    const auto watched = RewriteUdgIdentifiers(requestFor(watching));
+    Require(watched.Succeeded() && watched.value->mappings[0].references.size() == 1
+        && watched.value->text.find("TriggerRegisterVariableEvent(t, \"" + watched.value->mappings[0].generatedName + "\", EQUAL") != std::string::npos
+        && watched.value->text.find("BJDebugMsg(\"udg_变量\")") != std::string::npos, "事件里的变量名跟着改，普通文字不改");
     const std::string gbk = "globals\ninteger udg_\xB1\xE4\xC1\xBF\nstring s=\"\x9C\x5C\x5C\"\nendglobals\n";
     const auto gbkResult = RewriteUdgIdentifiers(requestFor(gbk, SourceEncoding::Gbk));
     Require(gbkResult.Succeeded() && gbkResult.value->text.find("\"\x9C\x5C\x5C\"") != std::string::npos, "按字节闭合的GBK字面量未被改名或转码");

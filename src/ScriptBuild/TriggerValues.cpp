@@ -104,7 +104,9 @@ void TriggerEmitter::PutNativeValue(const Arg& arg, const std::string& slotType)
         return;
     }
     case 1:
-        out_.Put(VariableName(value));
+        // “实数变量的值”这类事件要的是变量的名字：原版编辑器认得这一个类型名，把脚本里的变量名写成字符串。
+        if (slotType == "VarAsString_Real") out_.Put(QuoteJassString(VariableName(value)));
+        else out_.Put(VariableName(value));
         return;
     case 3: {
         if (slotType == "scriptcode") {

@@ -1165,8 +1165,11 @@ struct Editor {
         } else if (argument.type == 1) {
             const auto reference = ResolveVariableReference(doc, argument.value.text, mapObjects);
             if (!reference.Succeeded()) return {reference.diagnostics};
-            if (!types.Accepts(expected, reference.value->type) || reference.value->isArray != argument.indexArgument.has_value())
-                return Fail("TRIGGER_GRAPH_TYPE_MISMATCH", "变量类型或数组下标资格不符：" + argument.value.text);
+            if (!types.AcceptsVariable(expected, reference.value->type, reference.value->isArray)
+                || reference.value->isArray != argument.indexArgument.has_value())
+                return Fail("TRIGGER_GRAPH_TYPE_MISMATCH", TriggerTypeSystem::NamedVariableType(expected).empty()
+                    ? "变量类型或数组下标资格不符：" + argument.value.text
+                    : "这个事件按名字找变量，只能用不是数组的实数变量：" + argument.value.text);
         } else if (argument.type == 2 && argument.callEca && *argument.callEca < doc.ecaNodes.size()) {
             const auto& call = doc.ecaNodes[*argument.callEca];
             if (call.type != 3) {

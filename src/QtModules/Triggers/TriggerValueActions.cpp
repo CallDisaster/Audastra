@@ -311,7 +311,7 @@ QString TriggerModule::CheckChangedReferences(StableId ecaId, const std::vector<
         if (!resolved.Succeeded() || !resolved.value) return tr("“%1”不是已有的变量、触发器或预放对象。").arg(name);
         if (resolved.value->isArray && !argument.indexArgument) return tr("数组变量“%1”需要下标，请在取值面板中选择。").arg(name);
         const auto expected = ResolvedArgumentType(*eca, position);
-        if (!types.Accepts(expected, resolved.value->type)) {
+        if (!types.AcceptsVariable(expected, resolved.value->type, resolved.value->isArray)) {
             return tr("“%1”的类型“%2”不能用于“%3”参数。").arg(name,
                 QString::fromStdString(types.DisplayName(resolved.value->type)), QString::fromStdString(types.DisplayName(expected)));
         }
@@ -396,7 +396,7 @@ bool TriggerModule::ApplyValueChoice(StableId ecaId, std::size_t position, const
         const auto* trigger = Editor::FindTrigger(*document, eca->sourceTriggerId);
         const auto locals = trigger ? types.CollectLocals(*document, *trigger) : std::vector<Trigger::LocalVariable>{};
         const auto expected = types.ExpectedType(*document, *eca, position, locals);
-        if (!types.Accepts(expected, reference.type)) {
+        if (!types.AcceptsVariable(expected, reference.type, reference.isArray)) {
             return rejectReference(QStringLiteral("TRIGGER_PARAMETER_REFERENCE_TYPE"),
                 tr("所选引用的类型“%1”不能用于“%2”参数。")
                     .arg(QString::fromStdString(reference.type), QString::fromStdString(expected)));

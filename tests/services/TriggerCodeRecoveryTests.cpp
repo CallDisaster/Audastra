@@ -172,6 +172,34 @@ void ParsedRoundTrip(const UiCatalog& catalog) {
     Require(redone.wtg == afterRecovery.wtg && redone.wct == afterRecovery.wct, "重做转回须逐字节一致。");
 }
 
+// “实数变量的值”事件：脚本里写的是变量的名字，转回来仍然是对这个变量的引用。
+void VariableEventsKeepTheirVariable(const UiCatalog& catalog) {
+    auto f = GuiFixture(catalog, false);
+    Check(TriggerDocumentEditor::AddVariable(f.document, "Score", "real", false));
+    Check(TriggerDocumentEditor::AddVariable(f.document, "Scores", "real", true));
+    const auto text = Replace(Convert(f, catalog), "TriggerRegisterTimerEventPeriodic(gg_trg_Hero_Revive, 2.00)",
+        "TriggerRegisterVariableEvent(gg_trg_Hero_Revive, \"udg_Score\", 1.00)");
+    SetText(f, catalog, text);
+    const auto recovered = Take(Recover(f, catalog));
+    const auto shape = Shape(recovered.fragment);
+    Require(shape.starts_with("<0:TriggerRegisterVariableEvent:-:1({1:Score}{3:1.00})"), "事件须换回对变量的引用：" + shape);
+    auto plan = Take(TriggerCodeEditor::PrepareRecovery(f.document, catalog, f.id, recovered.fragment));
+    Take(TriggerCodeEditor::Apply(f.document, catalog, plan));
+    Script::MapScriptInputs inputs; inputs.triggers = &f.document; inputs.catalog = &catalog;
+    Require(Take(Script::GenerateGuiTriggerSource(inputs, f.id)).text == text, "再生成须与原代码一致，变量名带引号。");
+    // 没有这个变量、是数组或不是实数：事件认不出来，不能换成别的东西。
+    for (const auto* name : {"udg_Missing", "udg_Scores", "udg_Count", "Score"}) {
+        auto other = GuiFixture(catalog, false);
+        Check(TriggerDocumentEditor::AddVariable(other.document, "Score", "real", false));
+        Check(TriggerDocumentEditor::AddVariable(other.document, "Scores", "real", true));
+        SetText(other, catalog, Replace(Convert(other, catalog), "TriggerRegisterTimerEventPeriodic(gg_trg_Hero_Revive, 2.00)",
+            "TriggerRegisterVariableEvent(gg_trg_Hero_Revive, \"" + std::string(name) + "\", 1.00)"));
+        const auto result = Recover(other, catalog);
+        Require(!result.Succeeded() || Shape(result.value->fragment).find("TriggerRegisterVariableEvent:-") == std::string::npos,
+            "不合适的名字不能当成变量：" + std::string(name));
+    }
+}
+
 void EditedValues(const UiCatalog& catalog) {
     auto f = GuiFixture(catalog, false);
     auto text = Convert(f, catalog);
@@ -722,10 +750,12 @@ int main() {
         Write(root / "ui/base/define.txt",
             "[TriggerTypes]\ninteger=0,1,1,Integer,integer\nreal=0,1,1,Real,real\nstring=0,1,1,String,string\n"
             "player=0,1,1,Player,player\nComparisonOperator=0,0,0,Comparison\nArithmeticOperator=0,0,0,Arithmetic\n"
+            "VarAsString_Real=0,0,0,RealVariable\n"
             "[TriggerParams]\nOperatorEqual=0,ComparisonOperator,==,Equal\nOperatorLess=0,ComparisonOperator,<,Less\n"
             "OperatorAdd=0,ArithmeticOperator,+,Add\nOperatorSubtract=0,ArithmeticOperator,-,Subtract\n");
         Write(root / "ui/base/event.txt", "[MapInitializationEvent]\ntitle=\"Map init\"\n"
-            "[TriggerRegisterTimerEventPeriodic]\ntitle=\"Periodic\"\n[[.args]]\ntype=real\n");
+            "[TriggerRegisterTimerEventPeriodic]\ntitle=\"Periodic\"\n[[.args]]\ntype=real\n"
+            "[TriggerRegisterVariableEvent]\ntitle=\"Variable\"\n[[.args]]\ntype=VarAsString_Real\n[[.args]]\ntype=real\n");
         Write(root / "ui/base/condition.txt", "[OperatorCompareInteger]\ntitle=\"Compare\"\n"
             "[[.args]]\ntype=integer\n[[.args]]\ntype=ComparisonOperator\n[[.args]]\ntype=integer\n");
         Write(root / "ui/base/action.txt", "[DoNothing]\ntitle=\"Nothing\"\n"
@@ -739,6 +769,7 @@ int main() {
             "[GetTriggerPlayer]\ntitle=\"Triggering player\"\nreturns=player\n");
         auto catalog = Take(UiCatalog::Load(root));
         ParsedRoundTrip(catalog);
+        VariableEventsKeepTheirVariable(catalog);
         EditedValues(catalog);
         Rejections(catalog);
         SnapshotRestoresDisabledLines(catalog);

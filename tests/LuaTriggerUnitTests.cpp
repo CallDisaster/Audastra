@@ -240,6 +240,9 @@ void TestLuaObjectCodeRoles(const std::filesystem::path& root) {
     f.doc.triggers.resize(1); f.doc.variables.clear();
     Trigger::VariableRecord variable; variable.id = f.next++; variable.name.text = "CodeValue";
     variable.typeName.text = "abilityalias2"; variable.hasDefault = 1; variable.value.text = "1234"; f.doc.variables.push_back(variable);
+    // 初始值选的是这个类型的预设：写预设的内容，不是把预设的名字当编号。
+    variable.id = f.next++; variable.name.text = "CodePreset"; variable.typeName.text = "abilcode"; variable.value.text = "NumericAbility";
+    f.doc.variables.push_back(variable);
     const auto raw = f.Value("A0E0"); f.Root(1, f.Eca("RecordAbility", {raw}));
     f.Root(1, f.Eca("RecordAbility", {f.Value("1234")}));
     f.Root(1, f.Eca("RecordAbility", {f.Value("AbilityPreset", 0)}));
@@ -284,7 +287,7 @@ function RecordDecimal(value)
 end
 assert(loadfile(arg[1], "t", _G))()
 InitGlobals()
-assert(udg_CodeValue == FourCC("1234"))
+assert(udg_CodeValue == FourCC("1234") and udg_CodePreset == 1234)
 Trig_F101_Actions()
 local expected = {FourCC("A0E0"), FourCC("1234"), FourCC("A0E0"), 1234, 0, FourCC("1234"), 7, 8}
 assert(#seen == #expected and decimal)
@@ -292,6 +295,22 @@ assert(#source == 3 and source[1] == 1234 and source[2] == -16777216 and source[
 for i, value in ipairs(expected) do assert(seen[i] == value, "object source role changed at " .. i) end
 print("object rawcode, multi-level alias, numeric preset, decimal and nil handle runtime passed")
 )lua");
+}
+
+// “实数变量的值”事件由游戏按名字找 JASS 的全局变量，变量在 Lua 里时它找不到：要拒绝，不能写出一个永远不触发的事件。
+void TestLuaVariableEvent(const std::filesystem::path& root) {
+    Fixture f(root);
+    f.Definition(0, "TriggerRegisterVariableEvent", "", {"VarAsString_Real", "real"});
+    f.profile.apis.push_back({"TriggerRegisterVariableEvent", "event", {"trigger", "string", "real"}});
+    Write(root / "ui/base/event.txt", f.event);
+    auto catalog = Trigger::UiCatalog::Load(root); Require(catalog.Succeeded(), "Lua variable event catalog"); f.catalog = std::move(*catalog.value);
+    f.doc.triggers.resize(1); f.doc.variables.clear();
+    Trigger::VariableRecord variable; variable.id = f.next++; variable.name.text = "Score"; variable.typeName.text = "real";
+    f.doc.variables.push_back(variable);
+    f.Root(1, f.Eca("TriggerRegisterVariableEvent", {f.Var("Score"), f.Value("10")}));
+    const auto generated = GenerateLuaTriggerUnit(f.doc, f.catalog, f.profile, {});
+    Require(!generated.Succeeded() && generated.text.empty() && std::any_of(generated.diagnostics.begin(), generated.diagnostics.end(),
+        [](const auto& item) { return item.diagnostic.code == "LUA_VARIABLE_EVENT_UNSUPPORTED"; }), "variable event in Lua: " + Diagnostics(generated));
 }
 }
 
@@ -302,6 +321,7 @@ int main(int argc, char** argv) {
         Fixture fixture(root); fixture.Samples();
         TestLuaObjectCodeRoles(root / "object-code");
         TestLuaBoundGlobals(root / "bound-globals");
+        TestLuaVariableEvent(root / "variable-event");
         TestLuaTriggerCandidate(fixture.catalog, fixture.profile);
         const auto generated = GenerateLuaTriggerUnit(fixture.doc, fixture.catalog, fixture.profile, fixture.callbacks);
         Require(generated.Succeeded(), Diagnostics(generated));

@@ -466,6 +466,15 @@ private:
         if (slot == "scriptcode") { PArg arg; arg.value = raw.empty() ? Text(t, b, e) : std::string(raw); return arg; }
         for (const auto& preset : Presets(slot))
             if (SameTokens(t, b, e, preset.script)) { score += 2; PArg arg; arg.type = 0; arg.value = preset.name; return arg; }
+        if (!Trigger::TriggerTypeSystem::NamedVariableType(slot).empty()) {
+            // “实数变量的值”事件：代码里是写着变量名的字符串，换回对这个变量的引用。
+            const std::string name = e - b == 1 && t[b].kind == Tok::String ? UnescapeJassString(t[b].text) : std::string{};
+            const auto found = name.starts_with("udg_") ? variables_.find(name.substr(4)) : variables_.end();
+            if (found == variables_.end() || !types_.AcceptsVariable(slot, found->second->typeName.text, found->second->isArray != 0))
+                return std::nullopt;
+            score += 2;
+            PArg arg; arg.type = 1; arg.value = name.substr(4); return arg;
+        }
         const auto kind = types_.LiteralKind(slot);
         using Literal = Trigger::TriggerTypeSystem::Literal;
         const auto literal = [&](std::string value) -> std::optional<PArg> {

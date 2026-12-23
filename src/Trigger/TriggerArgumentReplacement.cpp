@@ -327,7 +327,7 @@ Result<detail::ArgumentReplacementInspection> Inspect(const TriggerDocument& doc
         } else if (value.type == 1) {
             const auto reference = ResolveVariableReference(document, value.value.text, mapObjects);
             if (!reference.Succeeded()) return {reference.diagnostics};
-            if (!types.Accepts(expected, reference.value->type) || reference.value->isArray != value.indexArgument.has_value())
+            if (!types.AcceptsVariable(expected, reference.value->type) || reference.value->isArray != value.indexArgument.has_value())
                 return Fail("TRIGGER_GRAPH_TYPE_MISMATCH", "旧参数变量的类型或数组资格不符。");
             // 仅实际引用预放对象时扩展摘要；普通变量/触发器的既有闭包摘要保持原格式。
             if (reference.value->kind == VariableReferenceKind::PreplacedObject) {

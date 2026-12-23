@@ -289,19 +289,27 @@ private:
         BindExpressions(body.pool, std::move(roots), locals);
     }
 
+    void Refer(std::string_view name, std::uint32_t begin, std::uint32_t line) {
+        const auto found = mapping_.find(name);
+        if (found == mapping_.end()) return;
+        if (++references_ > request_.limits.maxReferences) Budget("真实引用总数超过预算。", begin);
+        output_.mappings[found->second].references.push_back(Occurrence(name, line));
+        replacements_.emplace(begin, found->second);
+    }
+
     void BindExpressions(const SyntaxPool& pool, std::vector<std::int32_t> pending,
         const std::set<std::string_view>& locals) {
         while (!pending.empty()) {
             const auto index = pending.back();
             pending.pop_back();
             const auto& expression = pool.At(index);
-            if (expression.kind == ExprKind::Name) {
-                const auto found = mapping_.find(expression.text);
-                if (found != mapping_.end() && !locals.contains(expression.text)) {
-                    if (++references_ > request_.limits.maxReferences) Budget("真实引用总数超过预算。", expression.begin);
-                    output_.mappings[found->second].references.push_back(Occurrence(expression.text, expression.line));
-                    replacements_.emplace(expression.begin, found->second);
-                }
+            if (expression.kind == ExprKind::Name && !locals.contains(expression.text))
+                Refer(expression.text, expression.begin, expression.line);
+            // “实数变量的值”事件按名字找变量，名字写在字符串里，要跟着变量一起改；别处的字符串都不动。
+            if (expression.kind == ExprKind::Call && expression.text == "TriggerRegisterVariableEvent" && expression.argumentCount > 1) {
+                const auto& named = pool.At(pool.Argument(expression, 1));
+                if (named.kind == ExprKind::String && named.text.size() > 2)
+                    Refer(named.text.substr(1, named.text.size() - 2), named.begin + 1, named.line);
             }
             if ((expression.kind == ExprKind::Name || expression.kind == ExprKind::Call || expression.kind == ExprKind::FunctionRef)
                 && expression.text.starts_with("xgdg_") && !locals.contains(expression.text) && !declarations_.contains(expression.text)) {

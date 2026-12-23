@@ -203,7 +203,7 @@ Status SetArgument(TriggerDocument& candidate, const UiCatalog& catalog, const T
         const auto variable = std::find_if(candidate.variables.begin(), candidate.variables.end(),
             [&](const VariableRecord& value) { return value.name.text == edit.value; });
         if (!types.AllowedValueKinds(expectedType).variable || variable == candidate.variables.end()
-            || variable->isArray != 0 || !types.Accepts(expectedType, variable->typeName.text))
+            || variable->isArray != 0 || !types.AcceptsVariable(expectedType, variable->typeName.text))
             return Fail("TRIGGER_EDIT_ARGUMENT_VARIABLE_INVALID", "全局变量不存在、需要下标或不匹配类型。");
     }
     RawText value{edit.value, argument->value.encoding, {}};

@@ -396,6 +396,7 @@ private slots:
     void CallbackActionShowsActionBranch();
     void ValuePanelEditsParameters();
     void ValuePanelTypesChineseAndKeepsLogicPosition();
+    void ValuePanelKeepsTheVariableEventToRealVariables();
     void BlueprintLaysOutAndSyncs();
     void CommentEntriesAndConditionNode();
     void UneditedTriggerCommentPreservesOriginalNewlines();
@@ -2362,6 +2363,63 @@ void TriggerModuleTests::ValuePanelTypesChineseAndKeepsLogicPosition() {
     QApplication::processEvents();
     QCOMPARE(currentRow(), last);
     QCOMPARE(view->verticalScrollBar()->value(), bottom);
+}
+
+void TriggerModuleTests::ValuePanelKeepsTheVariableEventToRealVariables() {
+    // “实数变量的值”按名字记变量：只列不是数组的实数全局变量，在这里新建的也是实数。
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    const std::filesystem::path ui = root.path().toStdWString();
+    WriteUtf8(ui / "ui" / "config", "base\n");
+    WriteUtf8(ui / "ui" / "base" / "define.txt",
+        "[TriggerTypes]\nreal=0,1,1,实数\nstring=0,1,1,字符串\nVarAsString_Real=0,0,0,实数变量,string\n"
+        "[TriggerParams]\nPresetTen=0,integer,10,十\n");
+    WriteUtf8(ui / "ui" / "base" / "action.txt",
+        "[SetValue]\ntitle=\"Set\"\ndescription=\"${单位} ${变量}\"\n[[.args]]\ntype=unit\n[[.args]]\ntype=VarAsString_Real\n");
+    auto catalog = Trigger::UiCatalog::Load(ui);
+    QVERIFY(catalog.Succeeded());
+    auto parsed = Trigger::WtgWctCodec{}.Parse(ValueWtg(), StructureWct(), *catalog.value);
+    QVERIFY2(parsed.Succeeded(), parsed.diagnostics.empty() ? "" : parsed.diagnostics.front().message.c_str());
+    for (const auto& [name, type] : {std::pair{"Score", "real"}, std::pair{"Label", "string"}, std::pair{"Table", "real"}})
+        QVERIFY(Trigger::TriggerDocumentEditor::AddVariable(*parsed.value, name, type).Succeeded());
+    parsed.value->variables.back().isArray = 1;
+
+    QtProject::EditorProject project;
+    project.triggerUndoStack_ = new QUndoStack(&project);
+    project.uiCatalog_ = std::make_unique<Trigger::UiCatalog>(std::move(*catalog.value));
+    project.triggerDocument_ = std::make_unique<Trigger::TriggerDocument>(std::move(*parsed.value));
+    const auto& document = *project.triggerDocument_;
+    const StableId eca = document.ecaNodes[document.triggers.front().ecas.front()].id;
+    const auto argument = [&] { return document.argumentNodes[document.ecaNodes[document.triggers.front().ecas.front()].arguments[1]]; };
+    Modules::TriggerModule module(project);
+    QWidget* page = module.Widget();
+    page->resize(1000, 600);
+    page->show();
+    QVERIFY(module.Reveal({"triggers", "trigger", "Values", {}}));
+    const auto open = [&] {
+        module.OpenValuePanel(eca, 1, QRect(page->mapToGlobal(QPoint(40, 40)), QSize(30, 16)));
+        auto* panel = module.ValuePanel();
+        auto* tabs = panel ? panel->findChild<QTabBar*>(QStringLiteral("valuePanelTabs")) : nullptr;
+        for (int tab = 0; tabs && tab < tabs->count(); ++tab)
+            if (tabs->tabText(tab) == QStringLiteral("变量")) tabs->setCurrentIndex(tab);
+        return panel;
+    };
+    QPointer<TriggerValuePanel> panel = open();
+    QVERIFY(panel);
+    auto* list = panel->findChild<QListWidget*>(QStringLiteral("valuePanelList"));
+    QCOMPARE(list->count(), 1);
+    panel->Apply();
+    QTRY_COMPARE(argument().value.text, std::string("Score"));
+    QCOMPARE(argument().type, 1);
+
+    panel = open();
+    QVERIFY(panel);
+    panel->findChild<QLineEdit*>(QStringLiteral("valuePanelSearch"))->setText(QStringLiteral("Fresh"));
+    auto* create = panel->findChild<QPushButton*>(QStringLiteral("valuePanelCreate"));
+    QVERIFY(create->isVisibleTo(panel) && create->text().contains(QStringLiteral("“实数”")));
+    create->click();
+    QTRY_COMPARE(argument().value.text, std::string("Fresh"));
+    QCOMPARE(document.variables.back().typeName.text, std::string("real"));
 }
 
 void TriggerModuleTests::ValuePanelEditsParameters() {

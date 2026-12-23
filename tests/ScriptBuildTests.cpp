@@ -18,6 +18,8 @@
 #include "War3MapCore/Trigger/TriggerCodec.h"
 #include "War3MapCore/Trigger/TriggerDirectory.h"
 #include "War3MapCore/Trigger/TriggerGraphEditing.h"
+#include "War3MapCore/Trigger/TriggerTypes.h"
+#include "War3MapCore/Trigger/TriggerVariableReference.h"
 #include "War3MapCore/Trigger/JassCompiler.h"
 #include "War3MapCore/Trigger/UiCatalog.h"
 
@@ -2208,6 +2210,71 @@ void TestObjectCodeEditAndCompilation(const std::filesystem::path& root) {
     Require(!invalid.Succeeded() && HasCode(invalid.diagnostics, "TRIGGER_LITERAL_INVALID"), "production emitter also rejects malformed bypassed rawcode text");
 }
 
+// “实数变量的值”事件按名字盯着变量：能选、只能选不是数组的实数变量，脚本里写成字符串。
+// 变量的初始值选了预设时写预设的内容，不是预设的名字。
+void TestVariableEventsAndPresetStartValues(const std::filesystem::path& root) {
+    using namespace Trigger;
+    WriteText(root / "ui/config", "base\n");
+    WriteText(root / "ui/base/define.txt", "[TriggerTypes]\ninteger=0,1,1,Integer,integer\nreal=0,1,1,Real,real\nstring=0,1,1,String,string\n"
+        "degree=0,1,1,Angle,real\nVarAsString_Real=0,0,0,RealVariable\nlimitop=0,0,0,Limit\nunitcode=0,1,1,UnitType,integer\n"
+        "bolttype=0,1,1,Bolt,string\n[TriggerParams]\nLimitEqual=0,limitop,EQUAL,Equal\nNoUnitType=0,unitcode,0,None\n"
+        "BoltChain=0,bolttype,`CHNN`,Chain\n");
+    WriteText(root / "ui/base/event.txt", "[TriggerRegisterVariableEvent]\n[[.args]]\ntype=VarAsString_Real\n"
+        "[[.args]]\ntype=limitop\n[[.args]]\ntype=real\n");
+    WriteText(root / "ui/base/action.txt", "[RecordLevel]\n[[.args]]\ntype=integer\n");
+    WriteText(root / "ui/base/call.txt", "[GetRandomReal]\nreturns=real\n");
+    auto loaded = UiCatalog::Load(root); Require(loaded.Succeeded(), "variable event catalog");
+    const auto& catalog = *loaded.value;
+    auto empty = WtgWctCodec{}.CreateEmpty(catalog); Require(empty.Succeeded(), "variable event empty pair");
+    auto document = std::move(*empty.value);
+    const auto category = TriggerDirectoryEditor::AddCategory(document, "Original"); Require(category.Succeeded(), "variable event category");
+    const auto trigger = TriggerDocumentEditor::AddTrigger(document, *category.value, "Watch"); Require(trigger.Succeeded(), "variable event trigger");
+    const auto start = CaptureTriggerGraphBinding(document, catalog); Require(start.Succeeded(), "start value binding");
+    const auto created = ApplyTriggerGraphEditBatch(document, catalog, {*start.value, {
+        GraphCreate{"kind", GraphVariableValue{"Kind", "unitcode", false, 1, true, "NoUnitType"}, {GraphParentKind::Variables, {}, {}, {}}, {}},
+        GraphCreate{"bolt", GraphVariableValue{"BoltName", "bolttype", false, 1, true, "BoltChain"},
+            {GraphParentKind::Variables, {}, {{GraphRecordKind::Variable, 0, "kind"}}, {}}, {}}}});
+    Require(created.Succeeded(), created.diagnostics.empty() ? "start values" : created.diagnostics.front().message);
+    struct Variable { const char* name; const char* type; bool array; };
+    for (const auto& variable : std::initializer_list<Variable>{{"Score", "real", false}, {"Turn", "degree", false}, {"Scores", "real", true}, {"Count", "integer", false}})
+        Require(TriggerDocumentEditor::AddVariable(document, variable.name, variable.type, variable.array).Succeeded(), std::string("variable ") + variable.name);
+
+    const TriggerTypeSystem types(catalog);
+    const auto kinds = types.AllowedValueKinds("VarAsString_Real");
+    Require(kinds.variable && !kinds.preset && !kinds.function, "the event offers variables only");
+    const auto offered = CollectGlobalReferenceCandidates(document, types, "VarAsString_Real", false, false);
+    Require(offered.items.size() == 2 && offered.items[0].value == "Score" && offered.items[1].value == "Turn" && offered.arrays == 0,
+        "only plain real variables are offered");
+
+    const auto insert = [&](GraphScalarValue variable, bool call = false) {
+        auto node = std::make_shared<GraphEcaValue>(); node->function = "TriggerRegisterVariableEvent"; node->kind = UiDefinitionKind::Event;
+        const auto scalar = [](GraphScalarValue value) { GraphArgumentValue result; result.scalar = std::move(value); return result; };
+        GraphArgumentValue first = scalar(std::move(variable));
+        if (call) {
+            auto inner = std::make_shared<GraphEcaValue>(); inner->function = "GetRandomReal"; inner->kind = UiDefinitionKind::Call;
+            first = {}; first.call = std::move(inner);
+        }
+        node->arguments = {std::move(first), scalar({0, "LimitEqual"}), scalar({3, "1.00"})};
+        auto binding = CaptureTriggerGraphBinding(document, catalog); Require(binding.Succeeded(), "variable event binding");
+        GraphParentExpectation parent{GraphParentKind::TriggerEcas, {GraphRecordKind::Trigger, *trigger.value, {}}, {}, {}};
+        for (const auto index : document.triggers.front().ecas) parent.orderedChildren.push_back({GraphRecordKind::Eca, document.ecaNodes[index].id, {}});
+        return ApplyTriggerGraphEditBatch(document, catalog, {*binding.value, {GraphInsertSubtree{parent, {}, std::move(node)}}});
+    };
+    for (const auto* refused : {"Count", "Scores", "Missing"})
+        Require(!insert({1, refused}).Succeeded(), std::string("not a plain real variable: ") + refused);
+    Require(!insert({3, "udg_Score"}).Succeeded(), "a typed name is not a choice of a variable");
+    Require(!insert({}, true).Succeeded(), "a function result has no variable name");
+    Require(insert({1, "Score"}).Succeeded() && insert({1, "Turn"}).Succeeded(), "real variables can be watched");
+
+    MapScriptInputs inputs; inputs.triggers = &document; inputs.catalog = &catalog;
+    const auto generated = GenerateMapScript(inputs);
+    Require(generated.Succeeded(), generated.diagnostics.empty() ? "variable event script" : generated.diagnostics.front().message);
+    std::string compact; for (const char byte : generated.text) if (std::string_view(" \t\r\n").find(byte) == std::string_view::npos) compact += byte;
+    for (const auto* expected : {"callTriggerRegisterVariableEvent(gg_trg_Watch,\"udg_Score\",EQUAL,1.00)",
+             "callTriggerRegisterVariableEvent(gg_trg_Watch,\"udg_Turn\",EQUAL,1.00)", "setudg_Kind=0", "setudg_BoltName=\"CHNN\""})
+        Require(compact.find(expected) != std::string::npos, std::string("the script lacks ") + expected);
+}
+
 void TestWritableLoopGeneration(const std::filesystem::path& root) {
     using namespace Trigger;
     WriteText(root / "ui/config", "base\n");
@@ -2483,6 +2550,7 @@ int main(int argc, char** argv) {
         TestFrameworkPlugins(root / "framework-plugins");
         TestNamesAndTerrain();
         TestObjectCodeEditAndCompilation(root / "object-code");
+        TestVariableEventsAndPresetStartValues(root / "variable-event");
         TestWritableLoopGeneration(root / "loop-targets");
         TestGenerate(root / "generate");
         std::filesystem::remove_all(root, error);
