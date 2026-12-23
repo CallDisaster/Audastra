@@ -410,6 +410,7 @@ private slots:
     void AsyncResultsKeepSnapshotBindingToken();
     void AsyncToolsValidateArgumentSchema();
     void AsyncPublishWithoutEditTrackingVerifiesWholeGraph();
+    void SourceAlarmWhilePreparingIsCheckedOnTheSpot();
 };
 
 // 只准备的联动测试（warvk 的工具）：核对工程身份与修订后原样交给宿主，宿主的 code/message 转成统一失败格式。
@@ -4594,6 +4595,57 @@ void LiveEditorToolsTests::AsyncPublishWithoutEditTrackingVerifiesWholeGraph() {
     QCOMPARE(QString::fromStdString(TriggerDocumentEditor::FindTrigger(*f.project.triggerDocument_, f.trigger)->description.text),
         QStringLiteral("跟踪失效期间的改动"));
     f.project.editTrackingFailed_ = false;
+}
+
+// 后台准备期间文件监视报了一次“可能变化”：当场核对来源，没变就继续这一笔，真变了照旧拒绝。地形和触发器两条后台路径都查。
+void LiveEditorToolsTests::SourceAlarmWhilePreparingIsCheckedOnTheSpot() {
+    namespace F = TerrainCornerRampFixtures;
+    F::Fixture native; Fixture f;
+    QVERIFY2(f.Initialize() && f.InstallBounds(native), qPrintable(f.error));
+    auto* terrainUndo = f.project.mapDataUndoStack_; auto* triggerUndo = f.project.triggerUndoStack_;
+    const auto terrainBytes = [&] { return F::Take(MapData::SerializeMapTerrain(*f.project.mapEdits_->Terrain())); };
+    const auto triggerFile = f.source.filePath("map/war3map.wtg");
+    QFile reader(triggerFile); QVERIFY(reader.open(QIODevice::ReadOnly));
+    const auto original = reader.readAll(); reader.close();
+    const auto suspect = [&] { f.project.sourceChangeSuspected_ = true; emit f.project.SourceStateChanged(); };
+    const auto bounds = [&](int west) {
+        auto request = f.Context();
+        request["terrain_binding"] = f.tools->Invoke("get_terrain_edit_state", {}).value("terrain_binding");
+        request["dry_run"] = false; request["west"] = west; request["south"] = 3; request["east"] = 30; request["north"] = 29;
+        return request;
+    };
+    const auto clean = [&] { return !f.project.sourceChangeSuspected_ && !f.project.sourceChangeConfirmed_; };
+
+    // 误报：两条路径都继续，提示一并清掉。
+    int alarms = 0;
+    const auto first = bounds(2);
+    QTimer::singleShot(0, &f.project, [&] { ++alarms; suspect(); });
+    const auto applied = f.tools->Invoke("edit_terrain_bounds", first);
+    QCOMPARE(alarms, 1);
+    QVERIFY2(applied.value("ok").toBool() && applied.value("applied").toBool(), qPrintable(Explain(applied)));
+    QVERIFY(clean()); QCOMPARE(terrainUndo->count(), 1);
+    const auto edit = StartAsync(*f.tools, "editor_edit_trigger_graph", f.DescriptionRequest(QStringLiteral("报过一次可能变化")));
+    QVERIFY2(!edit->finished, qPrintable(Explain(edit->result)));
+    suspect();
+    QTRY_VERIFY_WITH_TIMEOUT(edit->finished, 15000);
+    QVERIFY2(edit->result.value("ok").toBool(), qPrintable(Explain(edit->result)));
+    QVERIFY(clean()); QCOMPARE(triggerUndo->count(), 1);
+
+    // 真变了：不写入，地图和撤销栈都不动。
+    const auto terrain = terrainBytes(); const auto triggers = f.Fingerprint();
+    const auto second = bounds(4);
+    bool written = false;
+    QTimer::singleShot(0, &f.project, [&] { written = WriteFile(triggerFile, original + "x"); suspect(); });
+    const auto refused = f.tools->Invoke("edit_terrain_bounds", second);
+    QVERIFY(written); QVERIFY2(!refused.value("ok").toBool(), qPrintable(Explain(refused))); // 后台读取和当场核对都可能先发现
+    QCOMPARE(terrainBytes(), terrain); QCOMPARE(terrainUndo->count(), 1);
+    QVERIFY(WriteFile(triggerFile, original)); QVERIFY(f.project.CheckProjectSources().Succeeded()); QVERIFY(clean());
+    const auto late = StartAsync(*f.tools, "editor_edit_trigger_graph", f.DescriptionRequest(QStringLiteral("不得发布")));
+    QVERIFY2(!late->finished, qPrintable(Explain(late->result)));
+    QVERIFY(WriteFile(triggerFile, original + "x")); suspect();
+    QTRY_VERIFY_WITH_TIMEOUT(late->finished, 15000);
+    QCOMPARE(ErrorCode(late->result), QStringLiteral("TRIGGER_GRAPH_UNDO_SOURCE_STALE"));
+    QCOMPARE(f.Fingerprint(), triggers); QCOMPARE(triggerUndo->count(), 1);
 }
 
 QTEST_MAIN(LiveEditorToolsTests)

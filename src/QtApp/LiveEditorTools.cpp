@@ -774,6 +774,15 @@ private:
 
     // 正在保存、打开、执行写命令，或刚进联机房间还没对照完：这时不读也不写。
     [[nodiscard]] bool Busy() const { return busy_ || project_.savingMap_ || (joining_ && joining_()); }
+    // 后台准备时界面照常处理事件，文件监视可能正好在这期间报一次“可能变化”（比如杀毒软件碰了地图所在的文件夹）。
+    // 监视只给出怀疑：回到界面线程后当场核对一遍来源，没变就继续这一笔；真变了由后面的检查照旧拒绝。
+    void SettleSourceSuspicion() {
+        if (project_.sourceChangeSuspected_ && !project_.sourceChangeConfirmed_ && !project_.savingMap_) (void)project_.CheckProjectSources();
+    }
+    [[nodiscard]] bool TerrainRequestCurrent(const QtProject::TerrainWaterEditRequest& request, bool enforceWaterLimits = true) {
+        SettleSourceSuspicion();
+        return QtProject::TerrainWaterEditRequestCurrent(project_, request, enforceWaterLimits);
+    }
     // 见 LiveEditorTools::NoteRoomChange。
     bool StaleOnlyByRoom(const QString& tool, std::uint64_t revision, const QJsonObject& arguments) const {
         // 这几类工具不看单位、装饰物、区域、镜头、声音和地图设置；其余的按行号或整份内容认，别人动过就要重新读。
@@ -1331,6 +1340,7 @@ private:
                                                done = std::move(done)]() mutable {
                 (void)keepAlive;
                 if (!alive->load(std::memory_order_acquire) || shuttingDown_ || !ownerHandle_) { busy_ = false; return; }
+                SettleSourceSuspicion();
                 QJsonObject finalResult;
                 AsyncToken tokenSource = AsyncToken::Live;
                 if (!output->failure.isEmpty()) {
@@ -1520,6 +1530,7 @@ private:
                                                done = std::move(done)]() mutable {
                 (void)keepAlive;
                 if (!alive->load(std::memory_order_acquire) || shuttingDown_ || !ownerHandle_) { busy_ = false; return; }
+                SettleSourceSuspicion();
                 QJsonObject finalResult;
                 AsyncToken tokenSource = AsyncToken::Live;
                 if (!output->failure.isEmpty()) {
@@ -2253,6 +2264,7 @@ private:
                     return QtProject::PrepareTerrainTextureSlotEditCapture(owned, frozen, binding, command);
                 });
                 if (!captured.Succeeded()) return {{}, std::move(captured.diagnostics)};
+                if (boundsProject && ownerHandle_) SettleSourceSuspicion();
                 const auto mismatch = !boundsProject || !ownerHandle_ ? "owner" : QtProject::TerrainWaterEditRequestMismatch(project_, *owned, true);
                 if (*mismatch)
                     return Result<Services::PreparedTerrainEdit>::Failure("QtApp.Live", "TERRAIN_EDIT_STALE",
@@ -2268,13 +2280,13 @@ private:
                     std::make_shared<const QtProject::TerrainWaterEditRequest>(std::move(*request.value)));
                 if (!loaded.Succeeded() || !loaded.value) return {{}, loaded.diagnostics};
                 waterCapture = std::make_shared<const QtProject::TerrainWaterEditCapture>(std::move(*loaded.value));
-                if (!QtProject::TerrainWaterEditRequestCurrent(project_, *waterCapture->request, options.enforceWaterLimits))
+                if (!TerrainRequestCurrent(*waterCapture->request, options.enforceWaterLimits))
                     return Result<Services::PreparedTerrainEdit>::Failure("QtApp.Live", "TERRAIN_EDIT_STALE", "水刷准备期间来源或会话已经变化。");
                 return Services::PrepareTerrainWaterEdit(*current.session, current.document, binding,
                     waterCapture->resources, options, points, follow);
             };
             host.verifyWater = [this, &waterCapture, &realtimeReadSource, boundsProject] {
-                if (!waterCapture || !QtProject::TerrainWaterEditRequestCurrent(project_, *waterCapture->request,
+                if (!waterCapture || !TerrainRequestCurrent(*waterCapture->request,
                     waterCapture->request->enforceWaterLimits))
                     return Status::Failure("QtApp.Live", "TERRAIN_EDIT_STALE", "水刷实际来源或会话已变化。");
                 const auto verified = RunLiveBoundsWorker<Status>([capture = waterCapture, source = realtimeReadSource] {
@@ -2282,7 +2294,7 @@ private:
                     return QtProject::VerifyTerrainWaterEditResources(*capture, source);
                 });
                 if (!verified.Succeeded()) return verified;
-                if (!boundsProject || !ownerHandle_ || !QtProject::TerrainWaterEditRequestCurrent(project_, *waterCapture->request,
+                if (!boundsProject || !ownerHandle_ || !TerrainRequestCurrent(*waterCapture->request,
                     waterCapture->request->enforceWaterLimits))
                     return Status::Failure("QtApp.Live", "TERRAIN_EDIT_STALE", "地形来源后台复核期间会话已变化。");
                 return Status::Ok();
@@ -2295,7 +2307,7 @@ private:
                     std::make_shared<const QtProject::TerrainWaterEditRequest>(std::move(*request.value)));
                 if (!loaded.Succeeded() || !loaded.value) return {{}, loaded.diagnostics};
                 waterCapture = std::make_shared<const QtProject::TerrainWaterEditCapture>(std::move(*loaded.value));
-                if (!QtProject::TerrainWaterEditRequestCurrent(project_, *waterCapture->request, true))
+                if (!TerrainRequestCurrent(*waterCapture->request))
                     return Result<Services::PreparedTerrainEdit>::Failure("QtApp.Live", "TERRAIN_EDIT_STALE", "悬崖准备期间来源或会话已经变化。");
                 return Services::PrepareTerrainCliffEdit(*current.session, current.document, binding,
                     waterCapture->resources, brush, points, follow);
@@ -2308,7 +2320,7 @@ private:
                     std::make_shared<const QtProject::TerrainWaterEditRequest>(std::move(*request.value)));
                 if (!loaded.Succeeded() || !loaded.value) return {{}, loaded.diagnostics};
                 waterCapture = std::make_shared<const QtProject::TerrainWaterEditCapture>(std::move(*loaded.value));
-                if (!QtProject::TerrainWaterEditRequestCurrent(project_, *waterCapture->request, true))
+                if (!TerrainRequestCurrent(*waterCapture->request))
                     return Result<Services::PreparedTerrainEdit>::Failure("QtApp.Live", "TERRAIN_EDIT_STALE", "角坡准备期间来源或会话已经变化。");
                 return Services::PrepareTerrainCornerRampEdit(*current.session, current.document, binding,
                     waterCapture->resources, brush, points, follow);
@@ -2322,7 +2334,7 @@ private:
                     std::make_shared<const QtProject::TerrainWaterEditRequest>(std::move(*request.value)));
                 if (!loaded.Succeeded() || !loaded.value) return {{}, loaded.diagnostics};
                 waterCapture = std::make_shared<const QtProject::TerrainWaterEditCapture>(std::move(*loaded.value));
-                if (!QtProject::TerrainWaterEditRequestCurrent(project_, *waterCapture->request, true))
+                if (!TerrainRequestCurrent(*waterCapture->request))
                     return Result<Services::PreparedTerrainEdit>::Failure("QtApp.Live", "TERRAIN_EDIT_STALE", "直坡准备期间来源或会话已经变化。");
                 return Services::PrepareTerrainStraightRampEdit(*current.session, current.document, binding,
                     waterCapture->resources, brush, points, follow, {}, algorithm);
@@ -2335,7 +2347,7 @@ private:
                     std::make_shared<const QtProject::TerrainWaterEditRequest>(std::move(*request.value)));
                 if (!loaded.Succeeded() || !loaded.value) return {{}, loaded.diagnostics};
                 waterCapture = std::make_shared<const QtProject::TerrainWaterEditCapture>(std::move(*loaded.value));
-                if (!QtProject::TerrainWaterEditRequestCurrent(project_, *waterCapture->request, true))
+                if (!TerrainRequestCurrent(*waterCapture->request))
                     return Result<Services::PreparedTerrainEdit>::Failure("QtApp.Live", "TERRAIN_EDIT_STALE", "地形块准备期间来源或会话已经变化。");
                 return Services::PrepareTerrainBlockPasteEdit(*current.session, current.document, binding,
                     waterCapture->resources, intent, follow);
@@ -2356,7 +2368,7 @@ private:
                     return QtProject::PrepareTerrainResizeEditCapture(owned, frozen, binding.document, intent, {}, limits);
                 });
                 if (!captured.Succeeded() || !captured.value) return {{}, std::move(captured.diagnostics)};
-                if (!boundsProject || !ownerHandle_ || !QtProject::TerrainWaterEditRequestCurrent(project_, *owned, true))
+                if (!boundsProject || !ownerHandle_ || !TerrainRequestCurrent(*owned))
                     return Result<Services::PreparedTerrainResizeEdit>::Failure("QtApp.Live", "TERRAIN_EDIT_STALE", "尺寸后台准备期间来源或会话已经变化。");
                 resizeCapture = std::make_shared<const QtProject::TerrainResizeEditCapture>(std::move(*captured.value));
                 if (!resizeCapture->prepared)
@@ -2366,7 +2378,7 @@ private:
             host.verifyResize = [this, &resizeCapture, &resizePublishing, boundsProject] {
                 const auto capture = resizeCapture;
                 const auto current = [&] { return boundsProject && ownerHandle_ && capture && !project_.savingMap_
-                    && QtProject::TerrainWaterEditRequestCurrent(project_, *capture->request, true); };
+                    && TerrainRequestCurrent(*capture->request); };
                 if (!current()) return Status::Failure("QtApp.Live", "TERRAIN_EDIT_STALE", "尺寸实际来源或会话已经变化。");
                 if (resizePublishing) return Status::Ok();
                 const auto checked = RunLiveBoundsWorker<Status>([capture] { return QtProject::VerifyTerrainResizeEditCapture(*capture); });
@@ -2411,7 +2423,7 @@ private:
                 auto loaded = RunLiveBoundsWorker<Result<LiveBoundsPreparation>>([owned,
                     frozen = std::move(*frozen.value), binding, intent] { return PrepareLiveBounds(owned, frozen, binding, intent); });
                 if (!loaded.Succeeded()) return {{}, std::move(loaded.diagnostics)};
-                if (!boundsProject || !ownerHandle_ || !QtProject::TerrainWaterEditRequestCurrent(project_, *owned, true))
+                if (!boundsProject || !ownerHandle_ || !TerrainRequestCurrent(*owned))
                     return Result<Services::PreparedTerrainBoundsEdit>::Failure("QtApp.Live", "TERRAIN_EDIT_STALE", "范围后台准备期间来源或会话已经变化。");
                 boundsCapture = std::make_shared<const LiveBoundsPreparation>(std::move(*loaded.value));
                 return Result<Services::PreparedTerrainBoundsEdit>::Success(boundsCapture->prepared);
@@ -2420,7 +2432,7 @@ private:
                 const auto capture = boundsCapture;
                 const auto current = [&] {
                     return boundsProject && ownerHandle_ && capture && !project_.savingMap_
-                        && QtProject::TerrainWaterEditRequestCurrent(project_, *capture->request, true);
+                        && TerrainRequestCurrent(*capture->request);
                 };
                 if (!current()) return Status::Failure("QtApp.Live", "TERRAIN_EDIT_STALE", "范围实际来源或会话已经变化。");
                 // 最后一次实际回读已在进入Core Apply前完成；命令栈内只同步CAS，
