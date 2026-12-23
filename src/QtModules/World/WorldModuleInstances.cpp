@@ -120,6 +120,8 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
         }
         UpdateOverlay(); QueuePlacementInstances(); return true;
     }
+    // 整张表换过的修改没有逐行对应关系，只能整页重建；这是正常做法，不报错。
+    if (const auto receipt = project_.mapEdits_->LastAppliedEdit(); receipt.ChangesPlacements() && !receipt.HasPlacementLineage()) return false;
     stagedInstanceTiming_ = {};
     stagedInstanceTiming_.refresh = refresh;
     stagedInstanceTiming_.generation = generation_;
@@ -339,8 +341,11 @@ void WorldModule::QueuePlacementInstances() {
     change.completed = [this, candidate, renderIds, renderRequests, generation, mapKey, preparedHelpers](bool accepted, const Status& status) {
         if (!page_ || generation_ != generation || MapKey() != mapKey) return;
         if (!accepted) {
-            project_.AddDiagnostics(status.diagnostics);
-            if (selectionStatus_) selectionStatus_->setText(tr("摆放数据已提交，显示增量未接收；原世界保持，详见诊断"));
+            // 被接着开始的整页重建取代了：新内容由那一次画出来，不算出错。
+            if (std::ranges::none_of(status.diagnostics, [](const auto& entry) { return entry.code == "WORLD_INSTANCE_CANCELLED"; })) {
+                project_.AddDiagnostics(status.diagnostics);
+                if (selectionStatus_) selectionStatus_->setText(tr("摆放数据已提交，显示增量未接收；原世界保持，详见诊断"));
+            }
             UpdateOverlay(); // 保留正式新行的明确占位，不把失败当作模型已经显示。
             return; // 相同失败不无限重试，不以重建掩盖驻留事务的出口。
         }

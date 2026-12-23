@@ -247,6 +247,8 @@ MainWindow::MainWindow(StartupMode startupMode, QWidget* parent, const QString& 
 }
 
 MainWindow::~MainWindow() {
+    // 测量和联机试跑会在窗口还开着时退出：先收起来，拆页面时世界页就不会再显示一遍、又去建一次渲染器。
+    hide();
     if (productWorker_) {
         productWorker_->wait();
         delete productWorker_;

@@ -120,7 +120,7 @@ void MainWindow::SetupProductServices() {
         // WorldModule 转发其延迟创建视口的结构化失败；连接的 QObject context 随主窗销毁。
         connect(worldModule_, &War3Map::Modules::WorldModule::RenderPluginFailed, this,
             [this](const War3Map::Modules::RenderPluginFailure& failure) {
-                if (!programIssueReporter_) return;
+                if (!programIssueReporter_ || !feedbackClient_) return;
                 const auto message = failure.message.toUtf8();
                 const auto draft = programIssueReporter_->RenderFailure(failure.operation.toStdString(), failure.result,
                     failure.statusAvailable, failure.statusCallResult, failure.statusResult,

@@ -192,7 +192,9 @@ Result<std::shared_ptr<FeedbackQueue>> ApplicationFeedbackQueue() {
     const auto ydweRoot = preferences.value("ui/dataRoot").toString();
     if (!gameRoot.isEmpty()) context.paths.push_back({PathRole::Game, gameRoot.toUtf8().toStdString()});
     if (!ydweRoot.isEmpty()) context.paths.push_back({PathRole::Ydwe, ydweRoot.toUtf8().toStdString()});
-    auto opened = FeedbackQueue::OpenAvailable(std::filesystem::path(QDir(generic).filePath("CallDisaster/Audastra/feedback").toStdWString()), context);
+    // 每个设置档一个队列：用单独的档试东西时，不往作者平时用的队列里写。
+    const auto folder = QStringLiteral("CallDisaster/%1/feedback").arg(QString::fromStdString(EditorSettingsApplicationName()));
+    auto opened = FeedbackQueue::OpenAvailable(std::filesystem::path(QDir(generic).filePath(folder).toStdWString()), context);
     if (!opened.Succeeded()) return opened;
     if (QtCommon::ReadDefaultOnLocalConsent(preferences, QStringLiteral("feedback/errorUpload"))) {
         const auto restored = (*opened.value)->SetConsent(true);
