@@ -5,6 +5,7 @@
 #include "AppHelpers.h"
 #include "../QtCommon/DiagnosticTimings.h"
 #include "../QtCommon/OwnedWork.h"
+#include "../QtFeedback/ErrorDialogUpload.h"
 #include "CampaignModule.h"
 
 #include "MapSaveJob.h"
@@ -48,7 +49,11 @@ QMessageBox* SaveNotice(QMainWindow& window, bool interactive, bool success, con
     const QStringList& warnings = {}) {
     window.statusBar()->showMessage(summary); // 保留结果，不能一秒后悄然消失。
     if (!interactive) return nullptr;
-    if (auto* previous = window.findChild<QMessageBox*>(QStringLiteral("mapSaveResult"))) previous->close();
+    if (auto* previous = window.findChild<QMessageBox*>(QStringLiteral("mapSaveResult"))) {
+        // 换成新的结果，不等于作者确认了上一个报错。
+        previous->setProperty(War3Map::QtFeedback::ErrorDialogUploadFilter::kOptOutProperty, true);
+        previous->close();
+    }
     auto* result = new QMessageBox(success ? QMessageBox::Information : QMessageBox::Warning,
         QObject::tr("地图保存结果"), summary, QMessageBox::Ok, &window);
     result->setObjectName(QStringLiteral("mapSaveResult"));

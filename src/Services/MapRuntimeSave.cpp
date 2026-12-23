@@ -176,7 +176,7 @@ Status PrepareMapRuntimeSave(MapSaveTask& task) {
         boot.onlyIfUsed = approved && state->settings.mode == MapRuntimeMode::Automatic;
         boot.resolvePayloadIdentity = [state, sources = task.runtimePackageSources, purpose = task.runtimePurpose]() -> Result<std::string> {
             if (state->approvedPackageSha256 != state->settings.packageSha256)
-                return Result<std::string>::Failure("MapRuntime", "RUNTIME_CONSENT_REQUIRED", "地图记录了包身份，但本工程尚无对应的明确启用批准；未从陌生地图继承授权。");
+                return Result<std::string>::Failure("MapRuntime", "RUNTIME_CONSENT_REQUIRED", "地图里写着要用哪个运行库包，但在这个工程里还没有得到你的同意，所以没有保存。请打开“界面”页，点“运行库…”，同意为本图启用后再保存。");
             const MapRuntimePackageSource* selected = nullptr;
             for (const auto& source : sources) if (source.manifestSha256 == state->settings.packageSha256) {
                 if (selected) return Result<std::string>::Failure("MapRuntime", "RUNTIME_PACKAGE_CONFLICT", "可信目录中重复包身份。");
@@ -249,7 +249,7 @@ Status FinalizeMapRuntimeSave(MapSaveTask& task) {
             "运行库静态检测未发现确定依赖，但有动态执行入口；未自动加入运行库，需要时请明确启用。"});
     if (required && state.settings.mode == MapRuntimeMode::Disabled) return Fail("RUNTIME_DISABLED_WITH_DEPENDENCIES", "地图仍调用界面/JAPI函数；请调整依赖或重新启用运行库。");
     if (required && (state.settings.packageSha256.empty() || state.approvedPackageSha256 != state.settings.packageSha256))
-        return Fail("RUNTIME_CONSENT_REQUIRED", "本图需要原生运行库，请在生成触发器时明确启用并锁定可信包；地图内声明不作为本工程的批准，保存未弹重复确认。");
+        return Fail("RUNTIME_CONSENT_REQUIRED", "这张地图用到了界面库，要带上 Audastra 运行库（原生 DLL），还没有得到你的同意，所以没有保存。请打开“界面”页，点“运行库…”，同意为本图启用后再保存。");
     if (required && state.previousIdentity.empty() && !task.scriptRebuilt)
         return Fail("RUNTIME_SCRIPT_REBUILD_REQUIRED", "首次安装必须经过共用脚本构建和类型检查，不能接管已有手工启动。");
     state.active = required;

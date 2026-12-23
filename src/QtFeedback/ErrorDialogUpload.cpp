@@ -182,6 +182,7 @@ void ErrorDialogUploadFilter::Attach(QMessageBox* box) {
         const bool wanted = check->isChecked();
         const bool current = host_.consent && host_.consent();
         if (wanted != current && (!host_.setConsent || !host_.setConsent(wanted))) return;
+        if (box->property(kOptOutProperty).toBool()) return; // 是程序关掉的，不是人确认的
         if (!wanted || !host_.upload || uploaded_.size() >= kMaxUploadsPerRun) return;
         const ErrorDialogContent content{box->windowTitle(), box->text(), box->detailedText()};
         const auto key = ErrorDialogDedupeKey(content);

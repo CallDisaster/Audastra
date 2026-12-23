@@ -1223,6 +1223,14 @@ void LiveEditorToolsTests::HostSaveMustProduceActualOutput() {
         return false;
     });
     const auto explained = f.tools->Invoke("editor_save_map", request);
+    QVERIFY(!QJsonDocument(explained).toJson().contains("RUNTIME_CONSENT_NEXT_STEP"));
+    // 只差作者同意时，把下一步也告诉助手。
+    f.tools->SetSaveHandler([&f](const std::filesystem::path&, bool, bool, bool) {
+        f.project.AddDiagnostic(QStringLiteral("错误"), QStringLiteral("MapRuntime"), QStringLiteral("RUNTIME_CONSENT_REQUIRED"), QStringLiteral("示例原因"));
+        return false;
+    });
+    const auto consent = QJsonDocument(f.tools->Invoke("editor_save_map", request)).toJson();
+    QVERIFY(consent.contains("RUNTIME_CONSENT_NEXT_STEP") && consent.contains("map_runtime_set"));
     const auto reasons = explained.value("diagnostics").toArray();
     QVERIFY2(reasons.size() == 2 && reasons[1].toObject().value("code").toString() == QStringLiteral("SAVE_SAMPLE_REASON")
             && reasons[1].toObject().value("message").toString() == QStringLiteral("示例原因"), qPrintable(Explain(explained)));

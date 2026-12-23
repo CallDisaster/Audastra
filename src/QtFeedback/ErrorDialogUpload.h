@@ -49,7 +49,7 @@ struct ErrorDialogContent {
 
 class ErrorDialogUploadFilter final : public QObject {
 public:
-    // 不想上传的消息框设这个属性为 true。
+    // 不想上传的消息框设这个属性为 true。程序自己要关掉一个还没人确认的报错框时，也先设上：没人点确定就不上传。
     static constexpr const char* kOptOutProperty = "audastraNoErrorUpload";
     ErrorDialogUploadFilter(ErrorDialogUploadHost host, QObject* parent = nullptr);
     bool eventFilter(QObject* watched, QEvent* event) override;

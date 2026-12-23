@@ -67,6 +67,7 @@ private slots:
     void CheckedDialogUploadsOnceOnConfirm();
     void DuplicateSaveErrorsWithDifferentTempPathsAndDurationsUploadOnce();
     void UncheckingTurnsConsentOffWithoutUploading();
+    void BoxesClosedByTheProgramAreNotUploaded();
     void CheckingAgainTurnsConsentOnAndUploads();
     void UnavailableOrOptedOutDialogsStayUntouched();
     void RecordedEvidenceIsNamedAndHandedOver();
@@ -233,6 +234,37 @@ void ErrorDialogUploadTests::UncheckingTurnsConsentOffWithoutUploading() {
     QCoreApplication::processEvents();
     QVERIFY(host.uploads.isEmpty());
     QCOMPARE(host.consentWrites.size(), 1);
+    qApp->removeEventFilter(&filter);
+}
+
+void ErrorDialogUploadTests::BoxesClosedByTheProgramAreNotUploaded() {
+    Host host;
+    ErrorDialogUploadFilter filter(host.Make());
+    qApp->installEventFilter(&filter);
+    QMessageBox replaced(QMessageBox::Warning, QStringLiteral("原创"), QStringLiteral("原创错误七"), QMessageBox::Ok);
+    QVERIFY(Shown(replaced));
+    replaced.setProperty(ErrorDialogUploadFilter::kOptOutProperty, true);
+    replaced.close();
+    QCoreApplication::processEvents();
+    QVERIFY(host.uploads.isEmpty() && host.consentWrites.isEmpty());
+
+    // 人自己关掉的照常上传；被程序关掉过的同一个错误，这时也还没算传过。
+    QMessageBox same(QMessageBox::Warning, QStringLiteral("原创"), QStringLiteral("原创错误七"), QMessageBox::Ok);
+    QVERIFY(Shown(same));
+    same.close();
+    QCoreApplication::processEvents();
+    QCOMPARE(host.uploads.size(), 1);
+
+    // 关掉之前已经取消勾选：开关照样记下来。
+    QMessageBox unticked(QMessageBox::Warning, QStringLiteral("原创"), QStringLiteral("原创错误八"), QMessageBox::Ok);
+    auto* check = Shown(unticked);
+    QVERIFY(check);
+    check->setChecked(false);
+    unticked.setProperty(ErrorDialogUploadFilter::kOptOutProperty, true);
+    unticked.close();
+    QCoreApplication::processEvents();
+    QCOMPARE(host.consentWrites, QList<bool>{false});
+    QCOMPARE(host.uploads.size(), 1);
     qApp->removeEventFilter(&filter);
 }
 

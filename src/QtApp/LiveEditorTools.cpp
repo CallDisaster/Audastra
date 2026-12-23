@@ -2565,6 +2565,11 @@ private:
                     rejected.diagnostics.push_back({DiagnosticSeverity::Error, model->index(row, 1).data().toString().toStdString(),
                         model->index(row, 2).data().toString().toStdString(), model->index(row, 3).data().toString().left(4096).toStdString(), std::nullopt});
                 }
+                // 只差作者同意：说清下一步，免得助手原样重试。
+                if (std::any_of(rejected.diagnostics.begin(), rejected.diagnostics.end(), [](const auto& diagnostic) {
+                        return (diagnostic.code + diagnostic.message).find("RUNTIME_CONSENT_REQUIRED") != std::string::npos; }))
+                    rejected.diagnostics.push_back({DiagnosticSeverity::Error, "MCP", "RUNTIME_CONSENT_NEXT_STEP",
+                        "先问作者是否同意把运行库放进这张地图。同意后用 map_runtime_query 读出当前修订和可用的包，用 map_runtime_set 批准，再保存；没有批准之前重试保存不会成功。", std::nullopt});
                 return Mcp::Failure(rejected);
             }
             const auto sha = Sha256File(path);
