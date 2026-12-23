@@ -320,6 +320,10 @@ War3RenderCore::LocalCamera AnimationWorldCamera(const War3RenderCameraV2& c) {
     return {{c.targetX + horizontal * std::cos(c.yawRadians), c.targetY + horizontal * std::sin(c.yawRadians),
         c.targetZ + c.distance * std::sin(c.pitchRadians)}, {0, 0, 1}};
 }
+std::array<float, 3> AnimationCameraFacing(const War3RenderCameraV2& c) {
+    const auto horizontal = std::cos(c.pitchRadians);
+    return {horizontal * std::cos(c.yawRadians), horizontal * std::sin(c.yawRadians), std::sin(c.pitchRadians)};
+}
 bool AnimationInstanceCameraFailure(std::string_view code) noexcept {
     return code == "ANIMATION_CAMERA_SINGULAR" || code == "ANIMATION_CAMERA_INVALID" ||
         code == War3RenderCore::CodeName(Code::PoseCameraInvalid);

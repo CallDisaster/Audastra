@@ -17,7 +17,9 @@ QString Number(std::uint64_t value) { return QString::number(value); }
 bool SkinMatches(const War3RenderSkinStatusV2& skin, const Render::AnimationFrame& frame, std::uint64_t drawnFrame) {
     return skin.structSize >= sizeof(skin) && !skin.result && skin.active == 1 && !skin.reserved
         && skin.frameCount == drawnFrame && skin.sceneVersion == frame.sceneVersion
-        && skin.contentVersion == frame.contentVersion && skin.staticUploadCount && skin.matrixUploadCount;
+        && skin.contentVersion == frame.contentVersion
+        // 只有粒子、没有网格的画面没有网格可上传，渲染器不计次数。
+        && (frame.instances.empty() || (skin.staticUploadCount && skin.matrixUploadCount));
 }
 Status CheckParentPacket(const Render::AnimatedModelScene& scene, const Render::AnimationFrame& frame) {
     if (!frame.prem) return {};

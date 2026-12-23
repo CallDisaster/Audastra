@@ -29,8 +29,12 @@ void Quad(Geometry& g,const std::array<Vec3,4>& p,const std::array<std::array<fl
 }
 }
 Result<Geometry> Build(const Asset& a,const State& s,const Timeline& t,const Vec3& eye,const Vec3& up,std::uint32_t maxVertices,
-    std::span<const Anchor> currentAnchors) try {
-    Require(s.emitters.size()==a.emitters.size()&&maxVertices<=kMaxParticleFrameVertices&&Finite(eye)&&Finite(up),"PARTICLE_GEOMETRY_INPUT","粒子绘制输入无效。");
+    std::span<const Anchor> currentAnchors,const std::optional<Vec3>& facing) try {
+    Require(s.emitters.size()==a.emitters.size()&&maxVertices<=kMaxParticleFrameVertices&&Finite(eye)&&Finite(up)&&(!facing||Finite(*facing)),
+        "PARTICLE_GEOMETRY_INPUT","粒子绘制输入无效。");
+    // 贴图的右边、上边和朝向镜头的方向（1.27a 6F19D970 的四角坐标表，并用带字贴图进游戏核对过）。
+    const auto plane=[&](const Vec3& z){const auto x=Unit(Cross(up,z),{1,0,0});return std::array<Vec3,3>{x,Unit(Cross(z,x),{0,1,0}),z};};
+    const auto screen=facing?std::optional(plane(Unit(*facing,{0,0,1}))):std::nullopt;
     Geometry g;const float remainder=static_cast<float>(s.timeMs-s.tickMs)*0.001f;
     std::uint64_t capacity=0;
     for(std::size_t i=0;i<s.emitters.size();++i) capacity+=s.emitters[i].particles.size()*(a.emitters[i].headOrTail==2?12ull:6ull)
@@ -57,32 +61,34 @@ Result<Geometry> Build(const Asset& a,const State& s,const Timeline& t,const Vec
             const auto localVelocity=velocity;
             if(modelSpace){center=toWorld(center,true);velocity=toWorld(velocity,false);}
             float scale=1,phase=0;bool decay=false;const auto c=Tint(e,age/p.life,scale,phase,decay);
-            Vec3 z=Unit(Sub(eye,center),{0,0,1}),x=Unit(Cross(up,z),{1,0,0}),y=Unit(Cross(z,x),{0,1,0});
+            auto [x,y,z]=screen?*screen:plane(Unit(Sub(eye,center),{0,0,1}));
             if(e.flags&0x100000u){
-                // 1.27a 6F19E1D0：XYQuad 取速度的 XY 投影及其顺时针垂线，非固定 X/Y。
+                // 1.27a 6F19E1D0：XYQuad 的上边沿速度的 XY 投影，右边是它的顺时针垂线，非固定 X/Y。
                 // ModelSpace 状态已折入 +90°，这里不重复旋转；普通粒子直接取世界速度 XY。
                 const auto direction=modelSpace?localVelocity:velocity;
-                x={direction[0],direction[1],0};y={direction[1],-direction[0],0};
+                y={direction[0],direction[1],0};x={direction[1],-direction[0],0};
                 if(modelSpace){x=toWorld(x,false);y=toWorld(y,false);}
-                // 原版只按第一轴作此门限；接近零时两轴保留原值，零 XY 速度产生退化面。
-                const auto lengthSquared=Dot(x,x);
+                // 原版只按速度轴作此门限；接近零时两轴保留原值，零 XY 速度产生退化面。
+                const auto lengthSquared=Dot(y,y);
                 if(lengthSquared>=0x1p-22f){
-                    x=Mul(x,1.0f/std::sqrt(lengthSquared));y=Mul(y,1.0f/std::sqrt(Dot(y,y)));
+                    y=Mul(y,1.0f/std::sqrt(lengthSquared));x=Mul(x,1.0f/std::sqrt(Dot(x,x)));
                 }
             }
             x=Mul(x,scale);y=Mul(y,scale);
-            if(e.headOrTail!=1)Quad(g,{{Sub(Sub(center,x),y),Add(Sub(center,y),x),Add(Add(center,x),y),Add(Sub(center,x),y)}},
+            if(e.headOrTail!=1)Quad(g,{{Add(Sub(center,x),y),Add(Add(center,x),y),Sub(Add(center,x),y),Sub(Sub(center,x),y)}},
                 {{c,c,c,c}},Cell(e.intervals[decay?1:0],phase),e,maxVertices);
+            // 拖尾：贴图左边在粒子处、右边在尾端，上边在速度的右手侧。
             if(e.headOrTail!=0){const auto end=Sub(center,Mul(velocity,e.tailLength));
                 const auto side=Mul(Unit(Cross(Sub(center,end),z),Unit(x,{1,0,0})),scale);
-                Quad(g,{{Sub(center,side),Sub(end,side),Add(end,side),Add(center,side)}},{{c,c,c,c}},
+                Quad(g,{{Add(center,side),Add(end,side),Sub(end,side),Sub(center,side)}},{{c,c,c,c}},
                     Cell(e.intervals[decay?3:2],phase),e,maxVertices);}
         }
         if(q.segments.size()>1)for(std::size_t i=1;i<q.segments.size();++i){
             const auto& p=q.segments[i-1];const auto& n=q.segments[i];if(p.age+remainder>=e.life)continue;
             const float dp=0.5f*e.gravity*((p.age+remainder)*(p.age+remainder)-p.age*p.age);
             const float dn=0.5f*e.gravity*((n.age+remainder)*(n.age+remainder)-n.age*n.age);
-            Quad(g,{{Sub(p.above,{0,0,dp}),Sub(n.above,{0,0,dn}),Sub(n.below,{0,0,dn}),Sub(p.below,{0,0,dp})}},
+            // 贴图左边在最新的一段，上边在“下沿”。
+            Quad(g,{{Sub(p.below,{0,0,dp}),Sub(n.below,{0,0,dn}),Sub(n.above,{0,0,dn}),Sub(p.above,{0,0,dp})}},
                 {{p.color,n.color,n.color,p.color}},n.cell,e,maxVertices,
                 std::clamp((p.age+remainder)/e.life,0.0f,1.0f),std::clamp((n.age+remainder)/e.life,0.0f,1.0f));
         }

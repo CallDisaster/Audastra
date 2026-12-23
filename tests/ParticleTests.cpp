@@ -96,6 +96,18 @@ void Emission(){auto a=Fixture();auto s=Make(a);Timeline t;t.end=10000;
     a=Fixture();s=Make(a,3);Check(Advance(a,s,t,500,Anchors).Succeeded()&&Count(s).particles==3&&Count(s).suppressed==7,"budget");
     a.emitters[0].kind=Kind::Ribbon;s=Make(a);Check(Advance(a,s,t,500,Anchors).Succeeded()&&Count(s).ribbonSegments==10,"ribbon count");
     a.emitters[0].above=1;a.emitters[0].below=1;auto g=Build(a,s,t,{0,-100,100},{0,0,1});Check(g.Succeeded()&&g.value->vertices.size()==54,"ribbon connected");
+    {   // 和真游戏里带字贴图的样子一致：条带沿节点 Y 展开，贴图左边在最新一段，上边在“下沿”。
+        auto band=Fixture();auto& e=band.emitters[0];e.kind=Kind::Ribbon;e.above=150;e.below=10;auto strip=Make(band);
+        const auto moving=[](std::uint64_t at,std::span<Anchor> out){
+            for(auto& o:out){o=Anchor{};o.pivot={0,0,20};o.model[3]=static_cast<float>(at);}return Status{};};
+        Check(Advance(band,strip,t,500,moving).Succeeded(),"ribbon axes emit");
+        const auto shown=Build(band,strip,t,{0,-100,100},{0,0,1});
+        Check(shown.Succeeded()&&shown.value->vertices.size()>=6,"ribbon axes draw");
+        const auto& v=shown.value->vertices;
+        Check(v[0].position[1]==-10&&v[0].position[2]==20&&v[0].uv[1]==0&&v[1].position[1]==-10&&v[1].uv[1]==0,"the ribbon's texture top is not on its lower edge");
+        Check(v[2].position[1]==150&&v[2].position[2]==20&&v[2].uv[1]==1,"the ribbon does not spread along the node's Y axis");
+        Check(v[1].position[0]>v[0].position[0]&&v[1].uv[0]<v[0].uv[0],"the ribbon's texture does not start at the newest end");
+    }
     a=Fixture();a.emitters[0].squirt=1;a.emitters[0].rate=5;s=Make(a);Check(Advance(a,s,t,500,Anchors).Succeeded()&&Count(s).spawned==5,"squirt once");
     auto& burst=a.emitters[0].tracks[static_cast<std::size_t>(Parameter::Rate)];
     burst.keys={{0,{2000000,0,0},{},{}},{10,{0,0,0},{},{}}};s=Make(a);

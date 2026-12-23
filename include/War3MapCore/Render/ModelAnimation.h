@@ -640,6 +640,7 @@ private:
 [[nodiscard]] Result<War3RenderCameraV2> SingleModelPreviewCamera(const AnimatedModelScene& scene,
     const AnimationResourceReader& read, std::string_view modelPath);
 [[nodiscard]] War3RenderCore::LocalCamera AnimationWorldCamera(const War3RenderCameraV2& camera);
+[[nodiscard]] std::array<float, 3> AnimationCameraFacing(const War3RenderCameraV2& camera); // 从画面指向镜头的单位方向
 // 测量对照用：本进程动画求值的并行数（含调用线程，1–8）；须在第一次求值之前设置，0 = 按硬件线程数决定。
 void SetAnimationTaskParallelismOverride(std::uint32_t threads) noexcept;
 // 测量对照用：本进程动画帧回收处至多留几帧（1–4，默认 4）。

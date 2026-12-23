@@ -66,8 +66,9 @@ inline void Run(){
         axisX[i]=geometry.value->vertices[1].position[i]-geometry.value->vertices[0].position[i];
         axisY[i]=geometry.value->vertices[2].position[i]-geometry.value->vertices[1].position[i];
     }
-    Near(axisX,{1.2f,0,1.6f},"XYQuad velocity axis did not follow current bone");
-    Near(axisY,{1.6f,0,-1.2f},"XYQuad perpendicular axis has wrong rotation or normalization");
+    // 角序是贴图的左上、右上、右下：上边沿速度，右边是速度的顺时针垂线。
+    Near(axisX,{1.6f,0,-1.2f},"XYQuad perpendicular axis has wrong rotation or normalization");
+    Near(axisY,{-1.2f,0,-1.6f},"XYQuad velocity axis did not follow current bone");
     asset.emitters[0].flags=0x100000u;
     geometry=Build(asset,state,timeline,{0,-100,100},{0,0,1});
     Check(geometry.Succeeded(),"world XYQuad failed");
@@ -75,22 +76,46 @@ inline void Run(){
         axisX[i]=geometry.value->vertices[1].position[i]-geometry.value->vertices[0].position[i];
         axisY[i]=geometry.value->vertices[2].position[i]-geometry.value->vertices[1].position[i];
     }
-    Near(axisX,{1.2f,1.6f,0},"world XYQuad ignored world velocity XY");
-    Near(axisY,{1.6f,-1.2f,0},"world XYQuad perpendicular axis wrong");
-    // 第一轴小于 2^-22 时两轴都保留原值；不是各自独立套一个 epsilon。
+    Near(axisX,{1.6f,-1.2f,0},"world XYQuad perpendicular axis wrong");
+    Near(axisY,{-1.2f,-1.6f,0},"world XYQuad ignored world velocity XY");
+    // 速度轴小于 2^-22 时两轴都保留原值；不是各自独立套一个 epsilon。
     state.emitters[0].particles[0].velocity={0x1p-12f,0,0};
     geometry=Build(asset,state,timeline,{0,-100,100},{0,0,1});
     Check(geometry.Succeeded(),"small XY velocity rejected");
-    Check(std::abs(geometry.value->vertices[1].position[0]-geometry.value->vertices[0].position[0]-0x1p-11f)<1e-7f,
-        "small XY first axis incorrectly normalized");
-    Check(std::abs(geometry.value->vertices[2].position[1]-geometry.value->vertices[1].position[1]+0x1p-11f)<1e-7f,
-        "small XY second axis incorrectly normalized");
+    Check(std::abs(geometry.value->vertices[1].position[1]-geometry.value->vertices[0].position[1]+0x1p-11f)<1e-7f,
+        "small XY perpendicular axis incorrectly normalized");
+    Check(std::abs(geometry.value->vertices[2].position[0]-geometry.value->vertices[1].position[0]+0x1p-11f)<1e-7f,
+        "small XY velocity axis incorrectly normalized");
     // 非退化第一轴与退化第二轴没有原版 fallback；沿有限值门禁拒绝，不能塞单位轴。
     asset.emitters[0].flags=0x80000u|0x100000u;state.emitters[0].particles[0].velocity={1,0,0};
     current[0].model={1,0,0,0,0,0,0,0,0,0,1,0};
     const auto degenerate=Build(asset,state,timeline,{0,-100,100},{0,0,1},100,current);
     Check(!degenerate.Succeeded()&&degenerate.diagnostics.front().code=="PARTICLE_NUMBER_BUDGET",
         "degenerate second XYQuad axis silently replaced with a fallback");
+
+    // 贴图朝向，和真游戏里带字贴图的样子一致：从 -Y 往 +Y 看，粒子向右（+X）飞。
+    asset.emitters[0].flags=0;state.emitters[0].particles[0].velocity={10,0,0};
+    geometry=Build(asset,state,timeline,{0,-100,0},{0,0,1});
+    Check(geometry.Succeeded()&&geometry.value->vertices.size()==12,"oriented head and tail not built");
+    const auto corner=[&](std::size_t index,const Vec3& position,float u,float v,const char* text){
+        const auto& vertex=geometry.value->vertices[index];Near(vertex.position,position,text);
+        Check(vertex.uv[0]==u&&vertex.uv[1]==v,text);
+    };
+    corner(0,{-1,0,1},0,0,"the sprite's upper left corner is not the texture's");
+    corner(1,{1,0,1},1,0,"the sprite's upper right corner is not the texture's");
+    corner(2,{1,0,-1},1,1,"the sprite's lower right corner is not the texture's");
+    corner(6,{0,0,-1},0,0,"the tail does not start with the texture's left edge, top on the right hand side");
+    corner(7,{-10,0,-1},1,0,"the tail does not end with the texture's right edge");
+    corner(8,{-10,0,1},1,1,"the tail's lower texture edge is on the wrong side");
+    // 给了镜头方向时，不在画面中间的粒子也和画面平行；只有眼睛位置时才逐个朝向眼睛。
+    state.emitters[0].particles[0].position={50,0,0};
+    geometry=Build(asset,state,timeline,{0,-100,50},{0,0,1},100,{},Vec3{0,-1,0});
+    Check(geometry.Succeeded()&&geometry.value->vertices.size()==12,"particles beside the middle not built");
+    corner(0,{49,0,1},0,0,"a sprite beside the middle is not parallel to the picture");
+    corner(2,{51,0,-1},1,1,"a sprite beside the middle is not parallel to the picture");
+    corner(6,{50,0,-1},0,0,"a tail beside the middle is not parallel to the picture");
+    geometry=Build(asset,state,timeline,{0,-100,50},{0,0,1});
+    Check(geometry.Succeeded()&&std::abs(geometry.value->vertices[0].position[1])>0.1f,"a sprite no longer turns to the eye without a camera direction");
 
     // 普通粒子仍留在出生时的世界轨迹，后续骨骼旋转不移动它，也不旋转世界重力。
     asset.emitters[0].flags=0;

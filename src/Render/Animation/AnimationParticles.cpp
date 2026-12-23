@@ -608,8 +608,9 @@ Status PrepareAnimationParticles(AnimationParticleHost& host, const AnimatedMode
         const auto& binding=host.bindings[w.binding];const auto& asset=assets[binding.assetIndex];
         w.built=true;w.budget=budget;w.mappingFailed=false;
         w.geometry.clear();w.draws.clear();w.geometryDiagnostics.clear();
+        const auto facing = frame.worldView ? std::optional(AnimationCameraFacing(frame.worldView->camera)) : std::nullopt;
         auto geometry = Particles::Build(*asset.particles, w.candidate.state, w.timeline, frame.worldCamera->eye,
-            frame.worldCamera->up, budget, w.currentAnchors);
+            frame.worldCamera->up, budget, w.currentAnchors, facing);
         w.geometryOk=geometry.Succeeded();
         if (!w.geometryOk) { w.geometryDiagnostics=std::move(geometry.diagnostics);return; }
         w.vertexCount = static_cast<std::uint32_t>(geometry.value->vertices.size());

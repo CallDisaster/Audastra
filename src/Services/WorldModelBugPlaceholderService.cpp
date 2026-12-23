@@ -377,10 +377,12 @@ Result<WorldModelBugPlaceholderCapturedFacts> QualifyWorldModelBugPlaceholderCap
         if (!plan.markers.empty() || !absence.Succeeded() || absence.value->binding != plan.binding)
             return fail("缺少实例谱系时，须由同次完整 CPU 帧证明没有整模型占位需求；不能授权非空占位。");
     }
+    // 只有粒子、没有网格的层没有网格可上传，渲染器不计次数。
     const auto skinMatches = [&](const War3RenderSkinStatusV2& skin, const Render::AnimationFrame& frame) {
         return skin.structSize >= sizeof(skin) && !skin.result && skin.active == 1 && !skin.reserved
             && skin.frameCount == view.identity.frameCount && skin.sceneVersion == frame.sceneVersion
-            && skin.contentVersion == frame.contentVersion && skin.staticUploadCount && skin.matrixUploadCount;
+            && skin.contentVersion == frame.contentVersion
+            && (frame.instances.empty() || (skin.staticUploadCount && skin.matrixUploadCount));
     };
     const auto& presentation = *capture.presentation;
     if (!skinMatches(*capture.skin, *main) || presentation.structSize < sizeof(presentation) || presentation.reserved

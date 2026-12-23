@@ -133,6 +133,17 @@ void CaptureBindingContract() {
     reject([](auto& c) { c.modelLayers[0].skin.sceneVersion++; }, "different owned scene accepted");
     reject([](auto& c) { c.modelLayers[0].skin.contentVersion++; }, "different owned content accepted");
     reject([](auto& c) { c.modelLayers[0].skin.matrixUploadCount = 0; }, "no successful matrix upload accepted");
+    // 旁边另有一层只放粒子：没有网格实例，上传次数是 0，照样算完成；有网格实例而没上传过的仍然拒绝。
+    const auto beside = [](auto& c, bool meshes) {
+        auto frame = std::make_shared<Render::AnimationFrame>(*c.modelLayerFrames[0]);
+        if (!meshes) frame->instances.clear();
+        auto layer = c.modelLayers[0]; layer.layerId = WorldModelBugPlaceholderLayerId + 1;
+        layer.skin.staticUploadCount = layer.skin.matrixUploadCount = 0;
+        c.modelLayers.push_back(layer); c.modelLayerFrames.push_back(std::move(frame));
+    };
+    auto particles = capture; beside(particles, false);
+    Check(Good(QualifyWorldModelBugPlaceholderCapture(plan, particles)).markerCount == 2, "a finished layer without meshes was refused");
+    reject([&](auto& c) { beside(c, true); }, "a layer with meshes but no upload accepted");
     reject([](auto& c) { c.modelLayers[0].skin.staticUploadCount = 0; }, "no successful static upload accepted");
     reject([](auto& c) { c.skin->frameCount++; }, "old main completion accepted");
     reject([](auto& c) { c.presentation->modelEpoch++; }, "wrong main epoch accepted");

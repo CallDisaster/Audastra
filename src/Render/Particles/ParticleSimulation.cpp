@@ -139,7 +139,8 @@ Status Advance(const Asset& a,State& s,const Timeline& t,std::uint64_t target,co
                 const auto slot=Value(e,Parameter::TextureSlot,static_cast<float>(e.textureSlot),a,t,next);
                 Require(slot>=0&&slot<e.rows*e.columns,"PARTICLE_SLOT_INVALID","条带贴图槽越界。");
                 for(std::uint64_t n=0;n<allowed;++n){Segment p;
-                    p.above=worldPoint(Add(anchor.pivot,{0,0,above}));p.below=worldPoint(Add(anchor.pivot,{0,0,-below}));
+                    // 条带沿节点的 Y 展开（1.27a 进游戏用带字贴图核对：不转的条带是平躺的）。
+                    p.above=worldPoint(Add(anchor.pivot,{0,above,0}));p.below=worldPoint(Add(anchor.pivot,{0,-below,0}));
                     p.color={color[0],color[1],color[2],alpha};p.cell=static_cast<std::uint32_t>(slot);q.segments.push_back(p);++q.spawned;}
             }
         }
