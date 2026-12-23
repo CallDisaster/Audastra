@@ -61,9 +61,14 @@ void FrozenResume() {
     auto ribbon=Fixture();ribbon.emitters[0].kind=Kind::Ribbon;ribbon.emitters[0].gravity=2;
     auto strip=Make(ribbon);Check(Advance(ribbon,strip,clock,500,counted).Succeeded(),"freeze ribbon seed");
     const auto edge=strip.emitters[0].segments.front();anchors=0;
+    // 游戏里条带的重力是往上抬，高度 = 重力 × 年龄²（没有二分之一）；分步推进和一次跳过去结果相同。
+    const auto lifted=[&](const Segment& s){return edge.above[2]+2*(s.age*s.age-edge.age*edge.age);};
+    Check(edge.age>0.1f&&std::abs(edge.above[2]-strip.emitters[0].segments.back().above[2]-2*(edge.age*edge.age
+        -strip.emitters[0].segments.back().age*strip.emitters[0].segments.back().age))<0.0001f,"ribbon gravity does not lift by age squared");
     Check(FastForwardFrozen(ribbon,strip,clock,1000).Succeeded()&&anchors==0&&
         std::abs(strip.emitters[0].segments.front().age-edge.age-0.5f)<0.00001f&&
-        strip.emitters[0].segments.front().above[2]<edge.above[2],"frozen ribbon gravity/age lost");
+        strip.emitters[0].segments.front().above[2]>edge.above[2]&&
+        std::abs(strip.emitters[0].segments.front().above[2]-lifted(strip.emitters[0].segments.front()))<0.0001f,"frozen ribbon gravity/age lost");
     Check(FastForwardFrozen(ribbon,strip,clock,65003).Succeeded()&&Count(strip).ribbonSegments==0&&anchors==0,
         "expired frozen ribbon retained");
     auto bounded=Fixture();bounded.emitters[0].squirt=1;bounded.globalSequences={100};

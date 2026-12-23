@@ -193,7 +193,8 @@ AnimationVisibilityBounds CompleteBounds(const AnimationAsset& asset, bool parti
             const bool localGravity=emitter.kind==Particles::Kind::Particle2 && (emitter.flags&0x80000u);
             const double travel=emitter.kind==Particles::Kind::Particle2 ? *speed*(1+*variation)*(life+tail) : 0;
             const double spawn=emitter.kind==Particles::Kind::Particle2 ? std::hypot(*width,*length)*0.5 : std::max(*above,*below);
-            const double fall=*gravity*(0.5*life*life+life*tail);
+            // 粒子按抛物线落下；条带升降的是 重力×年龄²（RibbonLift）。
+            const double fall=*gravity*(emitter.kind==Particles::Kind::Ribbon ? life*life : 0.5*life*life+life*tail);
             const double radius=node->second.offset+node->second.scale*(Length({pivot[0],pivot[1],pivot[2]})+spawn+travel)+
                 (localGravity ? fall : 0);
             double sprite=0;

@@ -85,10 +85,9 @@ Result<Geometry> Build(const Asset& a,const State& s,const Timeline& t,const Vec
         }
         if(q.segments.size()>1)for(std::size_t i=1;i<q.segments.size();++i){
             const auto& p=q.segments[i-1];const auto& n=q.segments[i];if(p.age+remainder>=e.life)continue;
-            const float dp=0.5f*e.gravity*((p.age+remainder)*(p.age+remainder)-p.age*p.age);
-            const float dn=0.5f*e.gravity*((n.age+remainder)*(n.age+remainder)-n.age*n.age);
+            const float dp=RibbonLift(e,p.age,p.age+remainder),dn=RibbonLift(e,n.age,n.age+remainder);
             // 贴图左边在最新的一段，上边在“下沿”。
-            Quad(g,{{Sub(p.below,{0,0,dp}),Sub(n.below,{0,0,dn}),Sub(n.above,{0,0,dn}),Sub(p.above,{0,0,dp})}},
+            Quad(g,{{Add(p.below,{0,0,dp}),Add(n.below,{0,0,dn}),Add(n.above,{0,0,dn}),Add(p.above,{0,0,dp})}},
                 {{p.color,n.color,n.color,p.color}},n.cell,e,maxVertices,
                 std::clamp((p.age+remainder)/e.life,0.0f,1.0f),std::clamp((n.age+remainder)/e.life,0.0f,1.0f));
         }

@@ -93,7 +93,7 @@ Status Advance(const Asset& a,State& s,const Timeline& t,std::uint64_t target,co
             for(const auto f:anchor.model)Require(std::isfinite(f)&&std::abs(f)<=1e7f,"PARTICLE_ANCHOR_INVALID","粒子节点矩阵无效。");
             for(auto& p:q.particles){p.position=Add(p.position,Mul(p.velocity,dt));p.position[2]-=0.5f*p.gravity*dt*dt;p.velocity[2]-=p.gravity*dt;p.age+=dt;}
             std::erase_if(q.particles,[](const Particle& p){return p.age+1e-6f>=p.life;});
-            for(auto& p:q.segments){const float old=p.age;p.age+=dt;const auto dz=0.5f*e.gravity*(p.age*p.age-old*old);p.above[2]-=dz;p.below[2]-=dz;}
+            for(auto& p:q.segments){const float old=p.age;p.age+=dt;const auto dz=RibbonLift(e,old,p.age);p.above[2]+=dz;p.below[2]+=dz;}
             std::erase_if(q.segments,[&](const Segment& p){return p.age+1e-6f>=e.life;});
             const float visible=Value(e,Parameter::Visibility,1,a,t,next);
             if(visible<=0||e.life<=0){q.accumulator=0;continue;}
@@ -171,8 +171,8 @@ Status FastForwardFrozen(const Asset& a,State& s,const Timeline& t,std::uint64_t
         }
         std::erase_if(q.segments,[&](const Segment& p){return p.age+dt+1e-6f>=e.life;});
         for(auto& p:q.segments) {
-            const float old=p.age;p.age+=dt;const auto dz=0.5f*e.gravity*(p.age*p.age-old*old);
-            p.above[2]-=dz;p.below[2]-=dz;
+            const float old=p.age;p.age+=dt;const auto dz=RibbonLift(e,old,p.age);
+            p.above[2]+=dz;p.below[2]+=dz;
             Require(Finite(p.above)&&Finite(p.below),"PARTICLE_NUMBER_BUDGET","冻结条带快进后的数值超限。");
         }
         // 保留小数发射累计及随机身份；跳过区间不构造历史发射。
