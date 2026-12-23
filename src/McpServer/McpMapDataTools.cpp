@@ -128,8 +128,8 @@ bool SameDocumentBytes(const MapDocument& first, const MapDocument& second) {
 QJsonObject SettingsText(const MapDocument& document, std::string_view wire);
 QJsonObject EntityRowJson(MapDataQueryRow row, const MapDocument& document, MapDataKind kind, bool soundWritable = false) {
     // 共用只读目录较宽；C1 的实际 native 布局没有写入证明时不能显示为可写。
-    const bool writable = kind == MapDataKind::Units ? (document.Units() && document.Units()->version == 8
-        && document.Units()->subversion == 11 && document.Units()->recordLayout == PlacementRecordLayout::Classic)
+    const bool writable = kind == MapDataKind::Units ? (document.Units() && document.Units()->recordLayout == PlacementRecordLayout::Classic
+        && IsClassicPlacementVersion(document.Units()->version, document.Units()->subversion))
         : kind == MapDataKind::Settings ? (document.Member(kind).state == MapDataState::Ready
             && document.Member(kind).sources.size() == 1 && document.Settings()
             && document.Settings()->HasClassicLayout() && document.Settings()->FullyParsed())

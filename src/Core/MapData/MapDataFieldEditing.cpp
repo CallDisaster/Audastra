@@ -42,8 +42,8 @@ Status Editable(const MapDocument& document, MapDataKind kind) {
     const bool classic = kind == MapDataKind::Settings ? (document.Settings() && document.Settings()->HasClassicLayout()
         && document.Settings()->FullyParsed())
         : kind == MapDataKind::Strings ? document.Strings().has_value()
-        : kind == MapDataKind::Units ? (document.Units() && document.Units()->version == 8
-        && document.Units()->subversion == 11 && document.Units()->recordLayout == PlacementRecordLayout::Classic)
+        : kind == MapDataKind::Units ? (document.Units() && document.Units()->recordLayout == PlacementRecordLayout::Classic
+        && IsClassicPlacementVersion(document.Units()->version, document.Units()->subversion))
         : kind == MapDataKind::Regions ? (document.Regions() && document.Regions()->version == 5)
         : (document.Cameras() && document.Cameras()->version == 0 && document.Cameras()->layout == CameraLayout::Classic);
     if (!classic) return Status::Failure("MapData.Fields", "MAP_FIELD_LAYOUT_READ_ONLY",

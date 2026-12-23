@@ -5,10 +5,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -590,6 +592,65 @@ void GuiPriorAuthorChangesAndNewRowsDoNotRequireWholeOriginalFreeze() {
         "相同行号但不同 rawcode/creation 身份不得绑定错误原行");
 }
 
+// 混乱之治格式（v7/subversion 9）：没有掉落物品表编号和英雄三围，装饰物没有掉落物品。
+std::vector<MapArchiveMember> ReignOfChaosMembers() {
+    auto members = Members();
+    auto units = *ParseUnitPlacements(members[1].data).value;
+    units.version = 7; units.subversion = 9;
+    for (auto& unit : units.units) { unit.droppedItemTable = -1; unit.heroStrength = unit.heroAgility = unit.heroIntelligence = 0; }
+    auto doodads = *ParseDoodadPlacements(members[2].data).value;
+    doodads.version = 7; doodads.subversion = 9;
+    for (auto& doodad : doodads.doodads) { doodad.droppedItemTable = -1; doodad.itemSets.clear(); }
+    const auto unitBytes = units.Serialize(), doodadBytes = doodads.Serialize();
+    Require(unitBytes.Succeeded() && doodadBytes.Succeeded(), "混乱之治格式的夹具须能写出");
+    members[1].data = *unitBytes.value; members[2].data = *doodadBytes.value;
+    return members;
+}
+
+void ReignOfChaosLayoutsEditLikeTheNewerOnes() {
+    const auto original = MapDocument::FromMembers(ReignOfChaosMembers());
+    Require(original.Units() && original.Units()->version == 7 && original.Doodads() && original.Doodads()->version == 7
+        && original.Member(MapDataKind::Units).state == MapDataState::Ready
+        && original.Member(MapDataKind::Doodads).state == MapDataState::Ready, "混乱之治格式的单位和装饰物都完整可读");
+    // 每种改动都用类型化表直接写出预期，再和命令写出的整个成员比较；撤销回到原字节。
+    const auto check = [&](const MapDataPlacementIntent& intent, PlacementFile file, const auto& change, const char* message) {
+        const auto plan = Plan(original, original, intent);
+        std::vector<std::byte> expected;
+        if (file == PlacementFile::Units) { auto table = *original.Units(); change(table.units); expected = *table.Serialize().value; }
+        else { auto table = *original.Doodads(); change(table.doodads); expected = *table.Serialize().value; }
+        const std::string what = std::string(message) + (file == PlacementFile::Units ? "（单位）" : "（装饰物）");
+        Require(expected[4] == std::byte{7} && expected[8] == std::byte{9}, (what + "：预期的字节不是这种格式").c_str());
+        const auto& written = Bytes(plan.After(), Kind(file));
+        const auto differs = std::ranges::mismatch(written, expected).in1 - written.begin();
+        Require(written == expected, (what + "：写出的内容从第 " + std::to_string(differs) + " 个字节起不对").c_str());
+        MapDataEditSession session(original);
+        Require(session.ApplyPreparedPlacement(plan).Succeeded() && Bytes(View(original, session), Kind(file)) == expected, (what + "：执行以后不对").c_str());
+        Require(session.Undo() && Bytes(View(original, session), Kind(file)) == Bytes(original, Kind(file)), (what + "：撤销以后不对").c_str());
+    };
+    constexpr float kTurn = 2 * std::numbers::pi_v<float>;
+    const float facing = std::fmod(2 + kTurn, kTurn); // 写出的朝向归到一圈以内，末位和 2 差一点
+    for (const auto file : {PlacementFile::Units, PlacementFile::Doodads}) {
+        check(Rotation(original, file, 1, 2), file, [facing](auto& rows) { rows[1].rotation = facing; }, "旋转只改一行，格式不变");
+        auto moved = MapDataPlacementTransform{Source(original, file, 1), {}, std::array<float, 3>{640, -320, 12}, {}};
+        check(moved, file, [](auto& rows) { rows[1].position = {640, -320, 12}; }, "移动只改一行，格式不变");
+        check(MapDataPlacementDelete{{Source(original, file, 1)}}, file, [](auto& rows) { rows.erase(rows.begin() + 1); }, "删除一行，格式不变");
+        const auto copied = Plan(original, original, Copy(original, file, {1}));
+        const auto& bytes = Bytes(copied.After(), Kind(file));
+        Require(bytes[4] == std::byte{7} && bytes[8] == std::byte{9} && bytes.size() > Bytes(original, Kind(file)).size(), "复制一行，格式不变");
+    }
+    MapDataPlacementTransform scaled{Source(original, PlacementFile::Doodads, 0), {}, {}, std::array<float, 3>{2, 3, 4}};
+    check(scaled, PlacementFile::Doodads, [](auto& rows) { rows[0].scale = {2, 3, 4}; }, "缩放只改一行，格式不变");
+    // 新放一棵树；带掉落物品的写不进这种格式，要明确拒绝。
+    DoodadPlacement tree; tree.rawcode = "LTlt"; tree.scale = {1, 1, 1}; tree.flags = 2; tree.creationId = 40;
+    MapDataPlacementCreate created{Sha(original, MapDataKind::Doodads), std::vector<DoodadPlacement>{tree}};
+    const auto placed = Plan(original, original, created);
+    Require(placed.After().Doodads()->version == 7 && placed.After().Doodads()->doodads.size() == 3
+        && placed.After().Doodads()->doodads.back().rawcode == "LTlt", "新放的树写进混乱之治格式");
+    tree.itemSets = {{{{"I002", 100}}}};
+    created.records = std::vector<DoodadPlacement>{tree};
+    Require(!PrepareMapDataPlacement(original, original, created).Succeeded(), "这种格式写不下掉落物品，不能悄悄丢掉");
+}
+
 void SkinLayoutsRemainReadonlyAndUnsafeSourcesStayPresent() {
     // MapDocument 按真实 W3I 来源选择版本化 widget 读取，SkinId 字节自身不授予新版来源。
     auto settings = MapSettings::Parse(MapDataFixtures::FullMapSettingsV25().bytes);
@@ -708,6 +769,7 @@ int main() {
         TightenedWireAndGlobalRecordBudgetsRejectProjection();
         OriginalReplayProvesWholeNativeAndCoalescesAbsoluteFacing();
         GuiPriorAuthorChangesAndNewRowsDoNotRequireWholeOriginalFreeze();
+        ReignOfChaosLayoutsEditLikeTheNewerOnes();
         SkinLayoutsRemainReadonlyAndUnsafeSourcesStayPresent();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -39,10 +39,11 @@ Status SourceStatus(const MapDocument& document, MapDataKind kind) {
     const auto expected = kind == MapDataKind::Units ? "war3mapUnits.doo" : "war3map.doo";
     if (member.state != MapDataState::Ready || member.sources.size() != 1 || member.memberName != expected)
         return Status::Failure("MapData.Placement", "MAP_PLACEMENT_SOURCE_UNSAFE", "摆放成员须为唯一、已有且完整可解析来源。");
-    const bool classic = kind == MapDataKind::Units ? (document.Units() && document.Units()->version == 8
-        && document.Units()->subversion == 11 && document.Units()->recordLayout == PlacementRecordLayout::Classic)
-        : (document.Doodads() && document.Doodads()->version == 8 && document.Doodads()->subversion == 11
-            && document.Doodads()->recordLayout == PlacementRecordLayout::Classic && document.Doodads()->specialVersion == 0);
+    const auto known = [](const auto& table) {
+        return table && IsClassicPlacementVersion(table->version, table->subversion) && table->recordLayout == PlacementRecordLayout::Classic;
+    };
+    const bool classic = kind == MapDataKind::Units ? known(document.Units())
+        : known(document.Doodads()) && document.Doodads()->specialVersion == 0;
     return classic ? Status::Ok() : Status::Failure("MapData.Placement", "MAP_PLACEMENT_LAYOUT_READ_ONLY", "该摆放布局没有经典原生写入证明。");
 }
 Status Roundtrip(const MapDocument& document, MapDataKind kind) {

@@ -961,7 +961,7 @@ bool MapFieldLayoutAllowsWrite(const MapDocument& document, const MapFieldDescri
     if (IsUnitPositionField(*known)) {
         const auto& units = document.Units();
         return document.Member(K::Units).state == MapDataState::Ready && units
-            && units->version == 8 && units->subversion == 11
+            && IsClassicPlacementVersion(units->version, units->subversion)
             && units->recordLayout == PlacementRecordLayout::Classic;
     }
     return field.kind != K::Settings || (document.Settings() && document.Settings()->HasClassicLayout());

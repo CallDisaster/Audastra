@@ -210,6 +210,22 @@ void HeroLevelIsWritableWithLowerBound() {
     Require(*planned.value->units->Serialize().value == *expected.Serialize().value, "只改英雄等级，其余字节不变");
 }
 
+void ReignOfChaosUnitsAcceptFieldsAndPositions() {
+    auto members = PositionMembers();
+    auto units = *ParseUnitPlacements(members[1].data).value;
+    units.version = 7; units.subversion = 9;
+    for (auto& unit : units.units) { unit.droppedItemTable = -1; unit.heroStrength = unit.heroAgility = unit.heroIntelligence = 0; }
+    members[1].data = *units.Serialize().value;
+    const auto original = MapDocument::FromMembers(members);
+    Require(original.Units() && original.Units()->version == 7 && original.Member(MapDataKind::Units).state == MapDataState::Ready,
+        "混乱之治格式的单位表完整可读");
+    const auto plan = Plan(original, original, {Edit(original, MapDataKind::Units, 0, "x", "96.5"),
+        Edit(original, MapDataKind::Units, 0, "owner", "3"), Edit(original, MapDataKind::Units, 1, "hit_points", "42")});
+    units.units[0].position[0] = 96.5f; units.units[0].owner = 3; units.units[1].hitPoints = 42;
+    Require(plan.After().Member(MapDataKind::Units).sources.front().data == *units.Serialize().value,
+        "坐标、归属和生命写回原来的格式，其余字节不变");
+}
+
 void UnitPositionReadonlyLayoutsAndReentrantPublication() {
     auto members = PositionMembers();
     const auto parsed = ParseUnitPlacements(members[1].data); auto duplicated = *parsed.value;
@@ -1066,7 +1082,7 @@ int main() {
         AtomicFieldsUseOriginalReceiptsAndIdentityLineage(); RegionBatchChecksFinalBoundsAndPreservesRedoOnDenial();
         FreezeCoalescesOriginalBoundFieldsAndProvesNativeBytes(); CumulativeLimitRejectsBeforePublication(); ProjectPreservesUnsafeSourcesAndContext();
         UnitPositionChangesOnlyNativeWindowAndOriginalUndo(); UnitPositionInputAndAtomicRowGuards();
-        UnitPositionReadonlyLayoutsAndReentrantPublication(); UnitPositionFreezePreservesAliasesLniAndPriorAuthorEdits(); HeroLevelIsWritableWithLowerBound();
+        ReignOfChaosUnitsAcceptFieldsAndPositions(); UnitPositionReadonlyLayoutsAndReentrantPublication(); UnitPositionFreezePreservesAliasesLniAndPriorAuthorEdits(); HeroLevelIsWritableWithLowerBound();
         HandEditedStringTableStaysEditable();
         MapTextFieldsPreserveWireAndOriginalUndo(); MapLiteralTextFieldsPreserveWireAndOriginalUndo(); MapTextFieldsRejectUnsafeSourcesAndLateValues();
         SettingsReferencesUseUniqueSharedWtsAndOriginalHistory(); SettingsReferencesRejectConflictsUnsafeAndDriftingSources();
