@@ -1,6 +1,7 @@
 #include "Widgets/RowMarks.h"
 
 #include "Icons/SvgIcons.h"
+#include "Widgets/PlainToolTip.h"
 
 #include <QAbstractItemView>
 #include <QBuffer>
@@ -10,7 +11,6 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollBar>
-#include <QToolTip>
 #include <QTreeView>
 
 #include <algorithm>
@@ -93,7 +93,7 @@ bool RowMarks::eventFilter(QObject* watched, QEvent* event) {
         for (const auto& row : Rows())
             for (std::size_t i = row.marks.size(); i-- > 0;)
                 if (BadgeRect(row, i).contains(help->pos())) {
-                    QToolTip::showText(help->globalPos(), row.marks[i]->name, view_.viewport());
+                    ShowPlainToolTip(help->globalPos(), row.marks[i]->name, view_.viewport());
                     return true;
                 }
     }
@@ -105,7 +105,7 @@ QColor MemberColor(unsigned index) {
     return QColor::fromRgb(colors[index % colors.size()]);
 }
 
-QImage ReceivedPicture(const QByteArray& bytes, int maximumSide) {
+QImage ReceivedPicture(const QByteArray& bytes, int maximumSide, const QSize& room) {
     QBuffer buffer;
     buffer.setData(bytes);
     if (bytes.isEmpty() || !buffer.open(QIODevice::ReadOnly)) return {};
@@ -114,6 +114,8 @@ QImage ReceivedPicture(const QByteArray& bytes, int maximumSide) {
     const auto format = reader.format();
     const auto size = reader.size();
     if ((format != "png" && format != "jpeg") || !size.isValid() || size.width() > maximumSide || size.height() > maximumSide) return {};
+    if (!room.isEmpty() && (size.width() > room.width() || size.height() > room.height()))
+        reader.setScaledSize(size.scaled(room, Qt::KeepAspectRatio).expandedTo({1, 1}));
     return reader.read();
 }
 

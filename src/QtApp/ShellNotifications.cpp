@@ -7,6 +7,7 @@
 #include "../QtCommon/DiagnosticArea.h"
 #include "Icons/SvgIcons.h"
 #include "Widgets/NotificationStack.h"
+#include "Widgets/PlainToolTip.h"
 #include "WorldModule.h"
 #include "WorldRenderAdapter.h"
 #include "War3MapCore/Feedback/RunLog.h"
@@ -266,7 +267,7 @@ void MainWindow::ShowNotificationMenu() {
         if (!item.post.text.empty()) {
             const auto text = Utf8(item.post.text);
             auto* body = entry->addAction(metrics.elidedText(text.simplified(), Qt::ElideRight, 420));
-            body->setToolTip(text);
+            body->setToolTip(War3Map::UiKit::PlainToolTip(text));
             body->setEnabled(false);
         }
         if (acted) {

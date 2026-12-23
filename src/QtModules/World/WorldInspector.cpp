@@ -14,6 +14,7 @@
 #include "Icons/SvgIcons.h"
 #include "WorldSurfaceMaterialPanel.h"
 #include "Modules/ModuleHost.h"
+#include "Widgets/DraftInput.h"
 #include "Widgets/ElidedLabel.h"
 #include "Widgets/Motion.h"
 #include "War3MapCore/MapData/MapFields.h"
@@ -43,6 +44,7 @@
 #include <bit>
 #include <cmath>
 #include <string_view>
+#include <vector>
 
 namespace War3Map::Modules {
 namespace {
@@ -110,7 +112,7 @@ bool ChangedField(const QDoubleSpinBox* field, double original) {
 
 void SetPlacementField(QDoubleSpinBox* spin, double value, bool mixed, bool changed,
     std::uint64_t selectionRevision, std::uint64_t mapRevision, const QString& mapKey, std::uint64_t generation) {
-    if (spin->hasFocus() && !changed) return; // 保留输入及其旧修订，提交时拒绝过期草稿。
+    if (spin->hasFocus() && !changed && spin->property("worldEdited").toBool()) return; // 保留输入及其旧修订，提交时拒绝过期草稿。
     const QSignalBlocker blocker(spin);
     if (changed) spin->clearFocus();
     spin->setValue(value);
@@ -123,6 +125,11 @@ void SetPlacementField(QDoubleSpinBox* spin, double value, bool mixed, bool chan
     auto* editor = spin->findChild<QLineEdit*>();
     editor->setPlaceholderText(mixed ? QObject::tr("多个值") : QString());
     if (mixed) spin->clear();
+}
+
+// 输入了还没提交时，别人的修改要等一等：地图修订一变，这次输入就作废了。
+void WatchField(QWidget& field) {
+    UiKit::WatchDraftInput(field, [&field] { return field.property("worldEdited").toBool() && UiKit::HoldsInput(field); });
 }
 
 bool MatchesInspectorRevision(const QWidget* field, std::uint64_t selectionRevision, std::uint64_t mapRevision,
@@ -190,7 +197,7 @@ std::optional<double> ObjectMaximum(const QtProject::EditorProject& project, con
 void SetUnitField(QWidget* field, const QString& text, bool mixed, bool changed,
     std::uint64_t selectionRevision, std::uint64_t mapRevision, const QString& mapKey,
     std::uint64_t generation, std::uint64_t projectRevision) {
-    if (field->hasFocus() && !changed) return;
+    if (field->hasFocus() && !changed && field->property("worldEdited").toBool()) return;
     const QSignalBlocker blocker(field);
     if (changed) field->clearFocus();
     field->setProperty("worldEdited", false);
@@ -200,7 +207,7 @@ void SetUnitField(QWidget* field, const QString& text, bool mixed, bool changed,
     field->setProperty("r08MapGeneration", QVariant::fromValue<qulonglong>(generation));
     field->setProperty("r08ProjectRevision", QVariant::fromValue<qulonglong>(projectRevision));
     if (auto* edit = qobject_cast<QLineEdit*>(field)) {
-        edit->setText(mixed ? QString() : text);
+        if (const auto shown = mixed ? QString() : text; shown != edit->text()) edit->setText(shown); // 光标停在里面时不动它
         edit->setPlaceholderText(mixed ? QObject::tr("多个值") : QString());
     } else if (auto* combo = qobject_cast<QComboBox*>(field)) {
         combo->setCurrentIndex(mixed ? -1 : combo->findText(text));
@@ -289,6 +296,7 @@ QWidget* WorldModule::BuildInspector() {
         edit->setMinimumWidth(0); edit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         edit->setToolTip(tr("输入绝对值、0–100% 或默认；分别按各单位物编上限截断。\n生命按地图格式量化到整数百分比，魔法按整数绝对值保存。"));
         connect(edit, &QLineEdit::textEdited, this, [edit] { edit->setProperty("worldEdited", true); });
+        WatchField(*edit);
         connect(edit, &QLineEdit::editingFinished, this, [this, edit] { CommitUnitAttributeField(edit); });
         return edit;
     };
@@ -299,6 +307,7 @@ QWidget* WorldModule::BuildInspector() {
     level->setMinimumWidth(0); level->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     level->setToolTip(tr("英雄的初始等级（不小于 1 的整数）；只能在全部选中的单位都是英雄时修改"));
     connect(level, &QLineEdit::textEdited, this, [level] { level->setProperty("worldEdited", true); });
+    WatchField(*level);
     connect(level, &QLineEdit::editingFinished, this, [this, level] { CommitUnitAttributeField(level); });
     auto* owner = new QComboBox(placementFields_);
     owner->setObjectName(QStringLiteral("worldSelectionOwner")); owner->setProperty("mapField", "owner");
@@ -436,11 +445,14 @@ QWidget* WorldModule::BuildInspector() {
     column->addStretch(1);
     scroll->setWidget(inspectorBody_);
 
-    for (auto* spin : {fieldX_, fieldY_, fieldFacing_, fieldScale_}) {
+    std::vector<QDoubleSpinBox*> numbers{fieldX_, fieldY_, fieldFacing_, fieldScale_, cameraX_, cameraY_};
+    numbers.insert(numbers.end(), regionBounds_.begin(), regionBounds_.end());
+    for (auto* spin : numbers) {
         connect(spin->findChild<QLineEdit*>(), &QLineEdit::textEdited, spin, [spin] { spin->setProperty("worldEdited", true); });
         connect(spin, &QDoubleSpinBox::valueChanged, spin, [spin] { spin->setProperty("worldEdited", true); });
-        connect(spin, &QDoubleSpinBox::editingFinished, this, &WorldModule::CommitPlacementFields);
+        WatchField(*spin);
     }
+    for (auto* spin : {fieldX_, fieldY_, fieldFacing_, fieldScale_}) connect(spin, &QDoubleSpinBox::editingFinished, this, &WorldModule::CommitPlacementFields);
     for (auto* spin : regionBounds_) connect(spin, &QDoubleSpinBox::editingFinished, this, &WorldModule::CommitRegionFields);
     for (auto* spin : {cameraX_, cameraY_}) connect(spin, &QDoubleSpinBox::editingFinished, this, &WorldModule::CommitCameraFields);
     connect(openDefinition_, &QPushButton::clicked, this, &WorldModule::OpenSelectedDefinition);
@@ -863,6 +875,7 @@ void WorldModule::CommitPlacementFields() {
         const QSignalBlocker blocker(field); field->clearFocus(); inspectorKey_.clear(); UpdateInspector();
         return;
     }
+    field->setProperty("worldEdited", false);
     const auto document = CurrentDocument();
     if (!document) return;
     auto captured = CaptureWorldPlacementProperties(*document, selectedPlacements_);
@@ -924,6 +937,7 @@ void WorldModule::CommitRegionFields() {
         selectionStatus_->setText(tr("选择或地图已变化，请重新编辑属性"));
         const QSignalBlocker blocker(field); field->clearFocus(); inspectorKey_.clear(); UpdateInspector(); return;
     }
+    field->setProperty("worldEdited", false);
     std::array<float, 4> bounds{region->left, region->bottom, region->right, region->top};
     const auto index = static_cast<std::size_t>(std::distance(regionBounds_.begin(), found));
     if (!ChangedField(field, bounds[index])) return;
@@ -963,6 +977,7 @@ void WorldModule::CommitCameraFields() {
         selectionStatus_->setText(tr("选择或地图已变化，请重新编辑属性"));
         const QSignalBlocker blocker(field); field->clearFocus(); inspectorKey_.clear(); UpdateInspector(); return;
     }
+    field->setProperty("worldEdited", false);
     const double sourceValue = field == cameraX_ ? camera->targetX : camera->targetY;
     if (!ChangedField(field, sourceValue)) return;
     const auto x = field == cameraX_ ? static_cast<float>(field->value()) : camera->targetX;

@@ -58,7 +58,8 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
       mapObjectFailure_(std::move(mapObjectFailure)),
       types_(std::make_unique<Trigger::TriggerTypeSystem>(catalog, mapObjects_.get())),
       functions_(catalog, std::move(categoryIcon)),
-      objects_(std::move(objects)) {
+      objects_(std::move(objects)),
+      position_(position) {
     setObjectName("triggerValuePanel");
     setFrameShape(QFrame::StyledPanel);
     setAttribute(Qt::WA_DeleteOnClose);
@@ -70,10 +71,10 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
     // 参数、声明类型与解析后的期望类型；局部变量按所在触发器收集。
     QString label;
     for (const auto& node : document_.ecaNodes) {
-        if (node.id == ecaId) eca_ = &node;
+        if (node.id == ecaId) eca_ = std::make_unique<Trigger::EcaNode>(node);
     }
     if (eca_ != nullptr && position < eca_->arguments.size() && eca_->arguments[position] < document_.argumentNodes.size()) {
-        argument_ = &document_.argumentNodes[eca_->arguments[position]];
+        argument_ = std::make_unique<Trigger::ArgumentNode>(document_.argumentNodes[eca_->arguments[position]]);
         if (const auto* definition = catalog_.Find(eca_->type, eca_->name.text)) {
             declared_ = Trigger::TriggerTypeSystem::DeclaredType(*definition, position);
             const auto labels = PlaceholderLabels(*definition);
@@ -85,7 +86,10 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
         type_ = types_->ExpectedType(document_, *eca_, position, locals_);
         writableTarget_ = declared_ == "AnyGlobal" || (eca_->name.text == "SetVariable" && position == 0);
         if (argument_->callEca.has_value() && *argument_->callEca < document_.ecaNodes.size()) {
-            currentCall_ = &document_.ecaNodes[*argument_->callEca];
+            currentCall_ = std::make_unique<Trigger::EcaNode>(document_.ecaNodes[*argument_->callEca]);
+            const bool local = currentCall_->name.text == Trigger::kLocalGet || currentCall_->name.text == Trigger::kLoopLocalGet;
+            if (local && !currentCall_->arguments.empty() && currentCall_->arguments[0] < document_.argumentNodes.size())
+                currentLocal_ = document_.argumentNodes[currentCall_->arguments[0]].value.text;
         }
     }
     if (objects_ && !type_.empty()) objectItems_ = objects_(type_);
@@ -213,6 +217,13 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
 }
 
 TriggerValuePanel::~TriggerValuePanel() = default;
+
+bool TriggerValuePanel::TargetChanged() const {
+    if (!eca_ || !argument_) return false;
+    const auto now = std::ranges::find(document_.ecaNodes, eca_->id, &Trigger::EcaNode::id);
+    return now == document_.ecaNodes.end() || now->name.text != eca_->name.text || position_ >= now->arguments.size()
+        || now->arguments[position_] >= document_.argumentNodes.size() || document_.argumentNodes[now->arguments[position_]].id != argument_->id;
+}
 
 void TriggerValuePanel::SetMapPick(std::function<void()> pick) {
     mapPick_ = std::move(pick);
@@ -540,13 +551,8 @@ void TriggerValuePanel::SelectCurrent() {
     int kind = argument_->type;
     QString value = Utf8(argument_->value.text);
     if (currentCall_ != nullptr) {
-        kind = 2;
-        value = Utf8(currentCall_->name.text);
-        const bool local = currentCall_->name.text == Trigger::kLocalGet || currentCall_->name.text == Trigger::kLoopLocalGet;
-        if (local && !currentCall_->arguments.empty() && currentCall_->arguments[0] < document_.argumentNodes.size()) {
-            kind = 4;
-            value = Utf8(document_.argumentNodes[currentCall_->arguments[0]].value.text);
-        }
+        kind = currentLocal_ ? 4 : 2;
+        value = Utf8(currentLocal_ ? *currentLocal_ : currentCall_->name.text);
     }
     for (int row = 0; row < list_->count(); ++row) {
         const auto* item = list_->item(row);

@@ -6,6 +6,7 @@
 #include "MapSettingsTable.h"
 #include "ObjectNames.h"
 #include "ProjectObjectCatalog.h"
+#include "Widgets/DraftInput.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
 #include "War3MapCore/MapData/MapTerrain.h"
 #include "War3MapCore/MapData/TerrainEditing.h"
@@ -263,8 +264,8 @@ void MapPluginSettingsPage::AddField(QFormLayout* form, const MapSettingField& f
             Commit(std::move(next), label);
         };
         if (enable) connect(enable, &QCheckBox::toggled, this, commit);
-        if (number) connect(number, &QDoubleSpinBox::editingFinished, this, commit);
-        if (integer) connect(integer, &QSpinBox::editingFinished, this, commit);
+        if (number) { UiKit::WatchDraftInput(*number); connect(number, &QDoubleSpinBox::editingFinished, this, commit); }
+        if (integer) { UiKit::WatchDraftInput(*integer); connect(integer, &QSpinBox::editingFinished, this, commit); }
         break;
     }
     case MapSettingType::Switch: {
@@ -340,6 +341,7 @@ void MapPluginSettingsPage::AddField(QFormLayout* form, const MapSettingField& f
             Commit(std::move(next), label);
         };
         if (models) connect(models, qOverload<int>(&QComboBox::activated), this, commit);
+        UiKit::WatchDraftInput(*line);
         connect(line, &QLineEdit::editingFinished, this, commit);
         break;
     }
@@ -543,8 +545,8 @@ void MapPluginSettingsPage::AddTuple(QFormLayout* form, const MapSettingField& f
     if (enable) connect(enable, &QCheckBox::toggled, this, [this, edited, f] { Commit(edited(), tr("修改%1").arg(Text(f->text))); });
     for (const auto& control : *controls) {
         const auto label = tr("修改%1").arg(Text(control.item->text));
-        if (control.number) connect(control.number, &QDoubleSpinBox::editingFinished, this, [this, edited, label] { Commit(edited(), label); });
-        if (control.integer) connect(control.integer, &QSpinBox::editingFinished, this, [this, edited, label] { Commit(edited(), label); });
+        if (control.number) { UiKit::WatchDraftInput(*control.number); connect(control.number, &QDoubleSpinBox::editingFinished, this, [this, edited, label] { Commit(edited(), label); }); }
+        if (control.integer) { UiKit::WatchDraftInput(*control.integer); connect(control.integer, &QSpinBox::editingFinished, this, [this, edited, label] { Commit(edited(), label); }); }
         if (control.choice)
             connect(control.choice, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, edited, label](int) { Commit(edited(), label); });
         if (control.flag) connect(control.flag, &QCheckBox::toggled, this, [this, edited, label](bool) { Commit(edited(), label); });

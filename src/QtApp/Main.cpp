@@ -17,6 +17,7 @@
 #include "War3MapCore/Plugins/InstalledPluginPackages.h"
 
 #include "Fonts/FontLoader.h"
+#include "Widgets/PlainToolTip.h"
 
 #include <QApplication>
 #include <QJsonDocument>
@@ -829,6 +830,7 @@ int main(int argc, char* argv[]) {
         std::optional<War3Map::UiKit::SmoothTextEngine> smoothText(std::in_place);
         War3Map::QtFeedback::ProgramIssueApplication application(argc, argv);
         smoothText.reset();
+        War3Map::UiKit::GuardToolTips(application);
         try {
             const auto result = RunApplication(application);
             // 未处理异常退出时保留运行标记，下次启动按“上次没有正常退出”提示导出报告。

@@ -1,10 +1,11 @@
 #include "Widgets/ElidedLabel.h"
 
+#include "Widgets/PlainToolTip.h"
+
 #include <QHelpEvent>
 #include <QPainter>
 #include <QStyle>
 #include <QStyleOption>
-#include <QToolTip>
 
 namespace War3Map::UiKit {
 
@@ -28,7 +29,7 @@ bool ElidedLabel::IsElided() const {
 
 bool ElidedLabel::event(QEvent* event) {
     if (event->type() == QEvent::ToolTip && toolTip().isEmpty() && IsElided()) {
-        QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), text(), this);
+        ShowPlainToolTip(static_cast<QHelpEvent*>(event)->globalPos(), text(), this);
         return true;
     }
     return QLabel::event(event);

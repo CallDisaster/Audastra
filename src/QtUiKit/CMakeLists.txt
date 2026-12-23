@@ -33,6 +33,7 @@ qt_add_library(War3MapQtUiKit STATIC
     Widgets/LoadingCard.cpp Widgets/LoadingCard.h
     Widgets/ChangesPanel.cpp
     Widgets/ChangesPanel.h
+    Widgets/DraftInput.cpp Widgets/DraftInput.h
     Widgets/ElidedLabel.cpp
     Widgets/ElidedLabel.h
     Widgets/Motion.cpp
@@ -42,6 +43,7 @@ qt_add_library(War3MapQtUiKit STATIC
     Widgets/PopoverSurface.cpp
     Widgets/PopoverSurface.h
     Widgets/ToolPopupDismissal.cpp Widgets/ToolPopupDismissal.h
+    Widgets/PlainToolTip.cpp Widgets/PlainToolTip.h
     Widgets/RowMarks.cpp Widgets/RowMarks.h
     Widgets/RoundedPopups.cpp
     Widgets/RoundedPopups.h

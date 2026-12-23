@@ -15,6 +15,7 @@
 #include "Widgets/CodeView.h"
 #include "Widgets/CodeProblemsView.h"
 #include "Widgets/ColumnLayout.h"
+#include "Widgets/DraftInput.h"
 
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/Trigger/TriggerCodec.h"
@@ -39,6 +40,7 @@
 #include <QScopedValueRollback>
 #include <QSortFilterProxyModel>
 #include <QSplitter>
+#include <QTextCursor>
 #include <QTreeView>
 #include <QUndoStack>
 #include <QTabWidget>
@@ -529,10 +531,15 @@ void TriggerModule::PopulateProperties(const Trigger::TriggerRecord* trigger) {
     enabledCheck_->setChecked(has && trigger->enabled != 0);
     initiallyOnCheck_->setChecked(has && trigger->initiallyClosed == 0);
     runOnInitCheck_->setChecked(has && trigger->runOnInit != 0);
-    if (has) {
-        commentEdit_->setPlainText(QString::fromUtf8(trigger->description.text));
-    } else {
-        commentEdit_->clear();
+    // 内容没变就不动，光标正停在里面时不会跳回开头。
+    if (const auto comment = has ? QString::fromUtf8(trigger->description.text) : QString(); comment != commentEdit_->toPlainText()) {
+        const int caret = commentEdit_->textCursor().position();
+        commentEdit_->setPlainText(comment);
+        if (UiKit::HoldsInput(*commentEdit_)) {
+            auto cursor = commentEdit_->textCursor();
+            cursor.setPosition(std::min<int>(caret, static_cast<int>(commentEdit_->toPlainText().size())));
+            commentEdit_->setTextCursor(cursor);
+        }
     }
     // 文本控件会规范化 CRLF 等字符；以装载后的显示文本判断用户是否编辑过。
     propertyCommentBaseline_ = commentEdit_->toPlainText();
@@ -605,6 +612,7 @@ void TriggerModule::RefreshAfterUndo() {
     const auto pending = std::exchange(pendingScalarUiNotice_, {});
     const QPointer<QUndoStack> actualStack(scalarUiStack_);
     const auto modelEpoch = pendingScalarUiModelEpoch_;
+    if (valuePanel_ && valuePanel_->TargetChanged()) valuePanel_->close();
     if (!page_ || publishingCode_) {
         return;
     }

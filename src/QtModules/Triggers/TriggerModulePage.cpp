@@ -3,6 +3,7 @@
 #include "EditorProject.h"
 #include "Icons/SvgIcons.h"
 #include "Widgets/ColumnLayout.h"
+#include "Widgets/DraftInput.h"
 #include "Widgets/ResponsiveToolBar.h"
 #include "Modules/ModuleHost.h"
 #include "ObjectNames.h"
@@ -289,6 +290,7 @@ void TriggerModule::BuildPage() {
     commentEdit_->setTabChangesFocus(true);
     commentEdit_->setFixedHeight(56);
     commentEdit_->installEventFilter(this);
+    UiKit::WatchDraftInput(*commentEdit_, [this] { return propertyTriggerId_ && commentEdit_->toPlainText() != propertyCommentBaseline_; });
     commentEdit_->hide();
     propertiesLayout->addWidget(commentEdit_);
     propertiesBox_->setEnabled(false);

@@ -76,6 +76,8 @@ public:
     void ShowAt(const QRect& anchor);
     // 解析后的期望类型（Null 解析不了时仍为 "Null"）。
     [[nodiscard]] const std::string& ExpectedType() const noexcept { return type_; }
+    // 要改的那个参数已经不在，或者语句换成了别的函数：面板该收起来了。
+    [[nodiscard]] bool TargetChanged() const;
     // 应用当前选中项（Enter / 双击）；供测试直接调用。
     void Apply();
 
@@ -110,11 +112,14 @@ private:
     ObjectLister objects_;
     std::vector<TriggerValueObject> objectItems_;
     std::vector<War3Map::Trigger::LocalVariable> locals_;
-    const War3Map::Trigger::EcaNode* eca_ = nullptr;
+    // 打开面板时的样子，自己留一份：面板开着时 AI 或别人会增删语句，文档里的节点随之搬家。
+    std::unique_ptr<const War3Map::Trigger::EcaNode> eca_;
+    std::size_t position_ = 0;
     std::string declared_; // 定义中的声明类型（scriptcode、AnyGlobal 等决定页签）
     std::string type_;     // 解析后的期望类型
-    const War3Map::Trigger::ArgumentNode* argument_ = nullptr;
-    const War3Map::Trigger::EcaNode* currentCall_ = nullptr;
+    std::unique_ptr<const War3Map::Trigger::ArgumentNode> argument_;
+    std::unique_ptr<const War3Map::Trigger::EcaNode> currentCall_;
+    std::optional<std::string> currentLocal_; // 当前值读取的局部变量名
     std::vector<Page> pages_;
     Page page_ = Page::Value;
     QTabBar* tabs_ = nullptr;

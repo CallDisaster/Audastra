@@ -5,6 +5,8 @@
 #include "Theme/ThemeManager.h"
 #include "Widgets/BackgroundTasks.h"
 #include "Widgets/CodeView.h"
+#include "Widgets/DraftInput.h"
+#include "Widgets/PlainToolTip.h"
 #include "Widgets/LoadingCard.h"
 #include "Widgets/CommandPalette.h"
 #include "Widgets/NotificationStack.h"
@@ -35,7 +37,10 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QVBoxLayout>
+#include <QHelpEvent>
 #include <QInputMethodEvent>
+#include <QPlainTextEdit>
+#include <QToolTip>
 #include <QLabel>
 #include <QLineEdit>
 #include <QToolButton>
@@ -152,6 +157,8 @@ private slots:
     void popoverTogglesAndDismissesFromChildKeyboard();
     void fieldPopupPlacesByScreenHalfAndFits();
     void fieldPopupFollowsMovedWindow();
+    void halfTypedInputIsKnown();
+    void outsideTextInToolTipsStaysPlain();
     void markdownTypographyUsesQuietCodeAndEvenRhythm();
     void markdownReportsCodeBlocksAndKeepsGapsAroundTables();
     void fontsUseBrowserLikeSmoothing();
@@ -1389,6 +1396,60 @@ void UiKitTests::texMarksUnknownCommands() {
     QVERIFY(!image.image.isNull());
     QVERIFY(!image.complete);
     QVERIFY(!War3Map::UiKit::RenderTex(QStringLiteral("\\frac{a}{"), War3Map::UiKit::TexStyle{}).complete);
+}
+
+void UiKitTests::halfTypedInputIsKnown() {
+    QWidget page;
+    auto* layout = new QVBoxLayout(&page);
+    auto* line = new QLineEdit(&page);
+    auto* text = new QPlainTextEdit(QStringLiteral("saved"), &page);
+    layout->addWidget(line);
+    layout->addWidget(text);
+    WatchDraftInput(*line);
+    WatchDraftInput(*text, [text] { return text->toPlainText() != QStringLiteral("saved"); });
+    page.show();
+    line->setFocus();
+    QVERIFY(HoldsInput(*line) && !HoldsInput(*text));
+    QVERIFY(!DraftInputOpen());
+    QTest::keyClicks(line, QStringLiteral("a"));
+    QVERIFY(DraftInputOpen());
+    text->setFocus(); // 离开输入框时内容已经写进文档
+    QVERIFY(!DraftInputOpen());
+    text->setPlainText(QStringLiteral("other"));
+    QVERIFY(DraftInputOpen());
+    page.hide();
+    QVERIFY(!DraftInputOpen());
+    QWidget panel(nullptr, Qt::Tool | Qt::FramelessWindowHint), notice(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+    notice.show();
+    QVERIFY(!DraftInputOpen());
+    panel.show();
+    QVERIFY(DraftInputOpen());
+}
+
+void UiKitTests::outsideTextInToolTipsStaysPlain() {
+    const auto picture = QStringLiteral("<img src=\"//server/share/a.png\">Hero"), link = QStringLiteral("<b style=\"background:url(//server/a.png)\">Hero</b>");
+    const auto plain = QStringLiteral("a < b\nand more"), styled = QStringLiteral("<b>Hero</b><br/><span style=\"color:#ffcc00\">Gold</span>");
+    QCOMPARE(PlainToolTip(plain), plain);
+    for (const auto& text : {picture, link}) {
+        QVERIFY(Qt::mightBeRichText(text));
+        QVERIFY(PlainToolTip(text).contains(QStringLiteral("&lt;")) && !PlainToolTip(text).contains(QStringLiteral("<img")) && !PlainToolTip(text).contains(QStringLiteral("<b ")));
+    }
+    GuardToolTips(*qApp);
+    QLabel label(QStringLiteral("Hero"));
+    label.resize(200, 40);
+    label.show();
+    const auto shown = [&](const QString& text) {
+        QToolTip::hideText();
+        label.setToolTip(text);
+        QHelpEvent event(QEvent::ToolTip, QPoint(5, 5), label.mapToGlobal(QPoint(5, 5)));
+        QApplication::sendEvent(&label, &event);
+        return QToolTip::text();
+    };
+    QCOMPARE(shown(plain), plain);
+    QCOMPARE(shown(styled), styled); // 编辑器自己的排版照常
+    QCOMPARE(shown(picture), PlainToolTip(picture));
+    QCOMPARE(shown(link), PlainToolTip(link));
+    QToolTip::hideText();
 }
 
 int main(int argc, char** argv) {
