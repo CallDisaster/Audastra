@@ -112,40 +112,6 @@ Result<std::vector<std::byte>> CurrentBytes(const MapDocument& document, MapData
     }
 }
 
-QString Value(float number) { return QString::number(number, 'g', 8); }
-
-QString DefaultOrValue(std::int32_t number) {
-    return number == -1 ? QObject::tr("默认") : QString::number(number);
-}
-
-QString Degrees(float radians) {
-    // 表格只格式化显示；未提交编辑时保留来源中的原始 float 位。
-    const double degrees = static_cast<double>(radians) * (180.0 / std::numbers::pi);
-    QString text = QString::number(std::abs(degrees) < 0.0005 ? 0.0 : degrees, 'f', 3);
-    while (text.endsWith(QLatin1Char('0'))) text.chop(1);
-    if (text.endsWith(QLatin1Char('.'))) text.chop(1);
-    return text;
-}
-
-QString PlayerName(const MapDocument& snapshot, std::int32_t owner) {
-    QString label;
-    if (snapshot.Settings()) {
-        const auto& players = snapshot.Settings()->players;
-        const auto player = std::find_if(players.begin(), players.end(),
-            [owner](const auto& value) { return value.number == owner; });
-        if (player != players.end() && !player->name.empty()) {
-            const auto resolved = snapshot.ResolveString(player->name);
-            label = QString::fromUtf8(resolved.Succeeded() && resolved.value ? *resolved.value : player->name);
-        }
-    }
-    if (!label.isEmpty()) return QObject::tr("%1（玩家 %2）").arg(label).arg(static_cast<qint64>(owner) + 1);
-    if (owner >= 0 && owner < 12) return QObject::tr("玩家 %1").arg(owner + 1);
-    // 当前放置格式对应经典 12 玩家；中立编号与脚本生成器保持一致。
-    if (owner == 12) return QObject::tr("中立敌对");
-    if (owner == 15) return QObject::tr("中立被动");
-    return QObject::tr("玩家 ID %1").arg(owner);
-}
-
 Status SetDefaultOrInt(std::int32_t& output, std::string_view value) {
     if (value == "默认" || value == "default") { output = -1; return Status::Ok(); }
     return SetInt(output, value);
@@ -281,93 +247,9 @@ QUndoStack* MapEntitiesModule::UndoStack() { return project_.mapDataUndoStack_; 
 
 void MapEntitiesModule::Refresh() {
     if (!page_ || !project_.mapEdits_) return;
-    const auto snapshotShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
-    const auto& snapshot = *snapshotShared;
-    for (int kind = 0; kind < 4; ++kind) {
-        auto* table = tables_[kind];
-        const int selected = table->currentRow();
-        // 刷新后按对象身份恢复多选和当前行；身份已变化时退回原行号。
-        QList<QJsonObject> selectedIds;
-        QJsonObject currentId;
-        for (const auto& index : table->selectionModel()->selectedRows())
-            if (const auto* item = table->item(index.row(), 0)) selectedIds.push_back(item->data(Qt::UserRole + 20).toJsonObject());
-        if (const auto* item = selected >= 0 ? table->item(selected, 0) : nullptr)
-            currentId = item->data(Qt::UserRole + 20).toJsonObject();
-        table->setRowCount(0);
-        const auto append = [table](const QStringList& cells, const QString& rawcode = {},
-            const QString& iconPath = {}, const QString& issue = {}, const QString& nameReference = {}) {
-            const int row = table->rowCount();
-            table->insertRow(row);
-            for (int column = 0; column < cells.size(); ++column) {
-                auto* item = new QTableWidgetItem(cells[column]);
-                if (column == 0 && !rawcode.isEmpty()) {
-                    item->setData(Qt::UserRole, rawcode);
-                    item->setData(Qt::UserRole + 1, iconPath);
-                    item->setToolTip(issue.isEmpty() ? QObject::tr("对象 ID：%1").arg(rawcode)
-                        : QObject::tr("对象 ID：%1\n%2").arg(rawcode, issue));
-                    if (!nameReference.isEmpty())
-                        item->setToolTip(item->toolTip() + QObject::tr("\n名称引用：%1").arg(nameReference));
-                }
-                table->setItem(row, column, item);
-            }
-        };
-        if (kind == 0 && snapshot.Units()) for (const auto& unit : snapshot.Units()->units) {
-            const auto presentation = PlacementPresentation(project_, snapshot, unit.rawcode,
-                ObjectData::ObjectType::Unit, ObjectData::ObjectType::Item);
-            const QString id = QString::fromUtf8(unit.rawcode);
-            const QString title = rawFields_->isChecked() || presentation.name == id
-                ? id : tr("%1  ·  %2").arg(presentation.name, id);
-            append({title, rawFields_->isChecked() ? QString::number(unit.owner) : PlayerName(snapshot, unit.owner), Value(unit.position[0]),
-                Value(unit.position[1]), Value(unit.position[2]), Degrees(unit.rotation),
-                DefaultOrValue(unit.hitPoints), DefaultOrValue(unit.mana), QString::number(unit.gold)},
-                id, presentation.iconPath, presentation.issue, presentation.nameReference);
-            auto* owner = table->item(table->rowCount() - 1, 1);
-            owner->setData(Qt::UserRole, QString::number(unit.owner));
-            owner->setToolTip(tr("玩家 ID（从 0 开始）：%1").arg(unit.owner));
-        }
-        if (kind == 1 && snapshot.Doodads()) for (const auto& doodad : snapshot.Doodads()->doodads) {
-            const auto presentation = PlacementPresentation(project_, snapshot, doodad.rawcode,
-                ObjectData::ObjectType::Doodad, ObjectData::ObjectType::Destructable);
-            const QString id = QString::fromUtf8(doodad.rawcode);
-            const QString title = rawFields_->isChecked() || presentation.name == id
-                ? id : tr("%1  ·  %2").arg(presentation.name, id);
-            append({title, QString::number(doodad.variation),
-                Value(doodad.position[0]), Value(doodad.position[1]), Value(doodad.position[2]),
-                Degrees(doodad.rotation), QString::number(doodad.lifePercent)},
-                id, presentation.iconPath, presentation.issue, presentation.nameReference);
-        }
-        if (kind == 2 && snapshot.Regions()) for (const auto& region : snapshot.Regions()->entries)
-            append({QString::fromUtf8(region.name), Value(region.left), Value(region.bottom),
-                Value(region.right), Value(region.top), QString::fromUtf8(region.ambientSound),
-                std::all_of(region.weatherId.begin(), region.weatherId.end(), [](auto b) { return b == std::byte{}; })
-                    ? QString{} : QString::fromLatin1(reinterpret_cast<const char*>(region.weatherId.data()), 4),
-                QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(region.colorBgra.data()), 3).toHex())});
-        if (kind == 3 && snapshot.Cameras()) for (const auto& camera : snapshot.Cameras()->entries)
-            append({QString::fromUtf8(camera.name), Value(camera.targetX), Value(camera.targetY), Value(camera.zOffset),
-                Value(camera.rotation), Value(camera.angleOfAttack), Value(camera.targetDistance), Value(camera.roll),
-                Value(camera.fieldOfView), Value(camera.farClippingPlane), Value(camera.nearClippingPlane)});
-        for (int row = 0; row < table->rowCount(); ++row) {
-            const auto id = WorldNavigation::At(snapshot, kind, static_cast<std::uint32_t>(row));
-            if (id) table->item(row, 0)->setData(Qt::UserRole + 20, WorldNavigation::Encode(*id));
-        }
-        int restoredCurrent = -1;
-        bool restored = false;
-        for (int row = 0; row < table->rowCount(); ++row) {
-            const auto encoded = table->item(row, 0)->data(Qt::UserRole + 20).toJsonObject();
-            if (encoded.isEmpty()) continue;
-            if (selectedIds.contains(encoded)) {
-                table->selectionModel()->select(table->model()->index(row, 0),
-                    QItemSelectionModel::Select | QItemSelectionModel::Rows);
-                restored = true;
-            }
-            if (!currentId.isEmpty() && encoded == currentId) restoredCurrent = row;
-        }
-        if (restored) {
-            if (restoredCurrent < 0) restoredCurrent = table->selectionModel()->selectedRows().front().row();
-            table->selectionModel()->setCurrentIndex(table->model()->index(restoredCurrent, 0), QItemSelectionModel::NoUpdate);
-        } else if (selected >= 0 && selected < table->rowCount()) table->selectRow(selected);
-    }
-    // 四个表全部填完后再按筛选词各遍历一次；隐藏行同时取消选中，再给可见行补图标。
+    const auto snapshot = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
+    for (int kind = 0; kind < 4; ++kind) rows_.Show(*tables_[kind], kind, snapshot, rawFields_->isChecked());
+    // 四个表都更新完再按筛选词各遍历一次；隐藏行同时取消选中，再给可见行补图标。
     ApplyFilter();
 }
 
@@ -753,13 +635,14 @@ std::optional<QJsonObject> MapEntitiesModule::CaptureNavigationBookmark() const 
     const auto documentShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
     const auto& document = *documentShared;
     QJsonArray tables;
-    for (const auto* table : tables_) {
+    for (int kind = 0; kind < 4; ++kind) {
+        const auto* table = tables_[kind];
         QJsonValue selection(QJsonValue::Null);
-        if (const auto* item = table->item(table->currentRow(), 0)) {
-            const auto encoded = item->data(Qt::UserRole + 20).toJsonObject();
-            const auto id = WorldNavigation::Decode(encoded);
-            if (!id || !WorldNavigation::Contains(document, *id)) return std::nullopt;
-            selection = encoded;
+        if (table->currentRow() >= 0) {
+            const auto id = rows_.Shows(kind, documentShared)
+                ? WorldNavigation::At(document, kind, static_cast<std::uint32_t>(table->currentRow())) : std::nullopt;
+            if (!id) return std::nullopt;
+            selection = WorldNavigation::Encode(*id);
         }
         tables.push_back(QJsonObject{{"selection", selection}, {"column", std::max(0, table->currentColumn())},
             {"horizontal", table->horizontalScrollBar()->value()}, {"vertical", table->verticalScrollBar()->value()}});

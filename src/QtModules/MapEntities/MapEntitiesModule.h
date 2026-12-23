@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../QtCommon/HiddenPageRefresh.h"
+#include "MapEntityRows.h"
 #include "Modules/EditorModule.h"
 #include "SlotMenus.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
@@ -62,6 +63,7 @@ private:
     QCheckBox* rawFields_ = nullptr;
     QLineEdit* filter_ = nullptr;
     std::array<QTableWidget*, 4> tables_{};
+    MapEntityRows rows_{project_};
     bool editingCell_ = false;
 };
 

@@ -327,8 +327,7 @@ void NavigationRealTests::OwnedMapCpuRoundTrips() {
             const auto id = WorldNavigation::Decode(saved.value("selection")); QVERIFY(id);
             QCOMPARE(tables[kind]->currentRow(), static_cast<int>(WorldNavigation::Index(*id)));
             QCOMPARE(tables[kind]->currentColumn(), saved.value("column").toInt());
-            const auto* item = tables[kind]->item(tables[kind]->currentRow(), 0); QVERIFY(item);
-            QCOMPARE(item->data(Qt::UserRole + 20).toJsonObject(), WorldNavigation::Encode(*id));
+            QVERIFY(WorldNavigation::Contains(*project.mapEdits_->SharedSnapshot(), *id));
             QCOMPARE(tables[kind]->verticalScrollBar()->value(), saved.value("vertical").toInt());
             QCOMPARE(tables[kind]->horizontalScrollBar()->value(), saved.value("horizontal").toInt());
         }

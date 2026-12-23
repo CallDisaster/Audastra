@@ -19,6 +19,7 @@
 #include <QPushButton>
 #include <QJsonArray>
 #include <QScrollBar>
+#include <QSignalSpy>
 #include <QTabWidget>
 #include <QTimer>
 #include <QTest>
@@ -46,6 +47,7 @@ private slots:
     void AuxiliaryMultiDeleteIsOneUndo();
     void FilterAppliesAfterRefreshAndDeleteSkipsHiddenRows();
     void AuxiliaryDialogsKeepCapturedProjectBinding();
+    void LargeTablesOnlyRefillChangedRows();
 };
 
 void MapEntitiesModuleTests::IndexedRevealDistinguishesDuplicateRegionNames() {
@@ -115,6 +117,64 @@ void MapEntitiesModuleTests::EditsUseOneOverlayAndUndoAcrossCategories() {
     QVERIFY(!module.EditCell(MapDataKind::Units, 4, "owner", "1").Succeeded());
     QCOMPARE(module.UndoStack()->count(), count);
     QCOMPARE(project.mapDocument_->Units()->units[0].owner, 0); // 源文档仍只读。
+}
+
+void MapEntitiesModuleTests::LargeTablesOnlyRefillChangedRows() {
+    constexpr int kRows = 20000;
+    auto doodads = MapData::ParseDoodadPlacements(MapDataFixtures::EmptyDoodadsV8Sub11());
+    QVERIFY(doodads.Succeeded());
+    for (int i = 0; i < kRows; ++i) {
+        MapData::DoodadPlacement doodad{};
+        doodad.rawcode = "LTlt";
+        doodad.scale = {1.0f, 1.0f, 1.0f};
+        doodad.creationId = i + 1;
+        doodad.position = {static_cast<float>(i % 100) * 32, static_cast<float>(i / 100) * 32, 0};
+        doodads.value->doodads.push_back(doodad);
+    }
+    const auto bytes = doodads.value->Serialize();
+    QVERIFY(bytes.Succeeded());
+    const std::vector<MapArchiveMember> members{{"war3map.doo", *bytes.value}, {"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes}};
+    QtProject::EditorProject project;
+    project.mapDocument_ = std::make_unique<MapDocument>(MapDocument::FromMembers(members));
+    project.mapEdits_ = std::make_unique<MapData::MapDataEditSession>(*project.mapDocument_);
+    Modules::MapEntitiesModule module(project);
+    auto* table = module.Widget()->findChild<QTableWidget*>("mapEntitiesTable1");
+    QVERIFY(table);
+    QCOMPARE(table->rowCount(), kRows);
+    QCOMPARE(table->item(kRows - 1, 2)->text(), QStringLiteral("3168"));
+    QSignalSpy changed(table->model(), &QAbstractItemModel::dataChanged), inserted(table->model(), &QAbstractItemModel::rowsInserted),
+        removed(table->model(), &QAbstractItemModel::rowsRemoved);
+
+    // 改一个：只重填那一行，选中的行不动。
+    table->selectRow(15000);
+    QVERIFY(module.EditCell(MapDataKind::Doodads, 12000, "x", "5").Succeeded());
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(changed.front().at(0).toModelIndex().row(), 12000);
+    QCOMPARE(changed.front().at(1).toModelIndex().row(), 12000);
+    QCOMPARE(inserted.count() + removed.count(), 0);
+    QCOMPARE(table->item(12000, 2)->text(), QStringLiteral("5"));
+    QCOMPARE(table->currentRow(), 15000);
+
+    // 删掉前面一个：后面的行跟着上移，选中的还是原来那个物体。
+    auto fewer = *doodads.value;
+    fewer.doodads[12000].position[0] = 5;
+    fewer.doodads.erase(fewer.doodads.begin() + 100);
+    const auto fewerBytes = fewer.Serialize();
+    QVERIFY(fewerBytes.Succeeded());
+    changed.clear();
+    QVERIFY(module.ApplySerialized(MapDataKind::Doodads, *fewerBytes.value).Succeeded());
+    QCOMPARE(table->rowCount(), kRows - 1);
+    QCOMPARE(removed.count(), 1);
+    QCOMPARE(removed.front().at(1).toInt(), 100);
+    QCOMPARE(removed.front().at(2).toInt(), 100);
+    QCOMPARE(changed.count() + inserted.count(), 0);
+    QCOMPARE(table->currentRow(), 14999);
+    QVERIFY(table->selectionModel()->isRowSelected(14999, {}));
+
+    // 换成原始字段：每一行都变，也只通知一次。
+    module.Widget()->findChild<QCheckBox*>("mapEntitiesRawFields")->setChecked(true);
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(table->item(0, 0)->text(), QStringLiteral("LTlt"));
 }
 
 void MapEntitiesModuleTests::DoodadRegionCameraFieldsRoundTripThroughCommands() {

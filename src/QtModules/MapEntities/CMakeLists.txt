@@ -1,5 +1,5 @@
 qt_add_library(War3MapQtModuleMapEntities STATIC
-    MapEntitiesModule.cpp MapEntitiesModule.h)
+    MapEntitiesModule.cpp MapEntitiesModule.h MapEntityRows.cpp MapEntityRows.h)
 add_library(War3MapEditor::QtModuleMapEntities ALIAS War3MapQtModuleMapEntities)
 target_include_directories(War3MapQtModuleMapEntities PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(War3MapQtModuleMapEntities PUBLIC
