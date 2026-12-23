@@ -71,7 +71,7 @@ std::vector<SharedState::LocalEdit> SharedWorkspace::RecordLocal() {
     skipped_.clear();
     for (auto* source : sources_) {
         auto edits = source->Collect();
-        for (const auto& edit : edits) source->Remember(edit.key, edit.before, edit.after);
+        source->Remember(edits);
         state_.RecordLocal(edits);
         std::move(edits.begin(), edits.end(), std::back_inserter(all));
         for (auto& key : source->Skipped()) skipped_.insert(std::move(key));
@@ -98,6 +98,14 @@ bool SharedWorkspace::HasUnsent() const {
 }
 bool SharedWorkspace::HasIncoming() const {
     return std::ranges::any_of(state_.Unmerged(), [&](const auto& key) { return !Held(key); });
+}
+std::size_t SharedWorkspace::UnsentCount() const {
+    auto keys = state_.Unsent();
+    if (const auto* sent = state_.WaitingChange()) for (const auto& write : sent->writes) keys.insert(write.key);
+    return static_cast<std::size_t>(std::ranges::count_if(keys, [&](const auto& key) { return !Held(key); }));
+}
+std::size_t SharedWorkspace::IncomingCount() const {
+    return static_cast<std::size_t>(std::ranges::count_if(state_.Unmerged(), [&](const auto& key) { return !Held(key); }));
 }
 
 std::optional<SharedChange> SharedWorkspace::TakeOutgoing(std::string label, std::int64_t timeMs) {
@@ -160,11 +168,12 @@ SharedWorkspace::Outcome SharedWorkspace::Integrate() {
         RecordLocal();
         merge();
     }
+    std::vector<SharedState::LocalEdit> renames;
     for (std::size_t i = 0; i < incoming.size(); ++i) {
-        const auto& key = incoming[i].key;
-        merged[i].value = Named(key, merged[i].value);
-        if (auto* source = SourceOf(key.kind)) source->Remember(key, incoming[i].doc, merged[i].value);
+        merged[i].value = Named(incoming[i].key, merged[i].value);
+        renames.push_back({incoming[i].key, incoming[i].doc, merged[i].value});
     }
+    for (auto* source : sources_) source->Remember(renames);
 
     std::vector<std::pair<ItemKey, ItemValue>> items;
     for (std::size_t i = 0; i < incoming.size(); ++i)

@@ -159,6 +159,20 @@ void TestNames(const Library& library) {
         (void)pair.Meet();
         Require(Shown(pair.a->document, FirstArgument(pair.base, 2)) == "Count", "a name whose last owner is gone is not handed back to an earlier one");
     }
+    for (const bool swapped : {false, true}) { // 让出来的名称在同一份修改里就给了另一行，谁先处理都一样；那一行删掉以后，也不再算回原来那一行
+        Pair pair(library, false);
+        const auto &giver = pair.base.variables[swapped ? 1 : 0], &taker = pair.base.variables[swapped ? 0 : 1];
+        const auto name = giver.name.text;
+        const auto use = FirstArgument(pair.base, 2);
+        Rename(library, pair.b->document, giver.id, "Given");
+        Rename(library, pair.b->document, taker.id, name);
+        (void)pair.Meet();
+        Require(Editor::RemoveVariable(pair.b->document, name).Succeeded(), "drop the new owner");
+        (void)pair.Meet();
+        Set(pair.b->document, use, 1, name);
+        (void)pair.Meet();
+        Require(Shown(pair.a->document, use) == name && Shown(pair.b->document, use) == name, "a use of " + name + " is left alone: " + Shown(pair.a->document, use));
+    }
     { // 触发器在脚本里的名称相同也算重名，中文名称按原字节换算
         Pair pair(library);
         const auto runs = pair.base.argumentNodes[Root(pair.base, 1, 3).arguments[0]].id;

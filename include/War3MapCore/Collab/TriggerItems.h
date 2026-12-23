@@ -147,8 +147,8 @@ public:
     [[nodiscard]] ItemValue Named(const ItemKey& key, const ItemValue& value, const ItemValue& current) const;
     [[nodiscard]] const std::vector<RenamedItem>& Renamed() const noexcept { return renamed_; }
     // 每次有变量或触发器改名时记下原来的写法：之后找回来的、别人断线前写的旧引用，据此换成现在的名称。
-    // 名称后来给了别的一行就不再记：写着它的引用指的是新的那一行。
-    void Remember(const ItemKey& key, const ItemValue& before, const ItemValue& after);
+    // 名称后来给了别的一行就不再记：写着它的引用指的是新的那一行。同一批里的先后不影响结果。
+    void Remember(std::span<const SharedState::LocalEdit> edits);
 
 private:
     using Names = std::map<std::string, std::string, std::less<>>;

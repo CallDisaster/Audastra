@@ -21,7 +21,7 @@ public:
     [[nodiscard]] virtual bool ArrangeNames(std::span<const NamePlan::Arriving>, const NamePlan::Lookup&, bool) { return false; }
     [[nodiscard]] virtual ItemValue Named(const ItemKey&, const ItemValue& value, const ItemValue&) const { return value; }
     [[nodiscard]] virtual std::span<const RenamedItem> Renamed() const noexcept { return {}; }
-    virtual void Remember(const ItemKey&, const ItemValue&, const ItemValue&) {}
+    virtual void Remember(std::span<const SharedState::LocalEdit>) {} // 同时生效的一批
     // 返回写不进本机文档的条目。
     [[nodiscard]] virtual std::vector<ItemKey> Apply(Items items) = 0;
 };
@@ -39,7 +39,7 @@ public:
     }
     [[nodiscard]] ItemValue Named(const ItemKey& key, const ItemValue& value, const ItemValue& current) const override { return names_.Named(key, value, current); }
     [[nodiscard]] std::span<const RenamedItem> Renamed() const noexcept override { return names_.Renamed(); }
-    void Remember(const ItemKey& key, const ItemValue& before, const ItemValue& after) override { names_.Remember(key, before, after); }
+    void Remember(std::span<const SharedState::LocalEdit> edits) override { names_.Remember(edits); }
     [[nodiscard]] std::vector<ItemKey> Apply(Items items) override;
 
     // 本机新建的编号用哪一段；进房间时给出，之后换位子时再给。
@@ -112,6 +112,8 @@ public:
     // 还有没发出去、没收到回执的修改；还有没写进文档的别人的修改。都不算只留在本机的那些。
     [[nodiscard]] bool HasUnsent() const;
     [[nodiscard]] bool HasIncoming() const;
+    [[nodiscard]] std::size_t UnsentCount() const; // 各有几处，给作者看
+    [[nodiscard]] std::size_t IncomingCount() const;
 
     [[nodiscard]] SharedState& State() noexcept { return state_; }
     [[nodiscard]] const SharedState& State() const noexcept { return state_; }

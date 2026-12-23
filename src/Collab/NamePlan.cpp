@@ -136,19 +136,23 @@ void Detail::YieldNames(std::vector<NameRow>& rows, bool keeper, const std::func
     }
 }
 
-void NamePlan::Remember(const ItemKey& key, const ItemValue& before, const ItemValue& after) {
-    if (key.kind != ItemKind::Variable && key.kind != ItemKind::Trigger) return;
-    const auto handle = [&](const ItemValue& value) {
-        const auto peeked = value ? NameOf(key, *value) : std::nullopt;
-        const auto name = peeked && peeked->type == 0 ? RawOf(peeked->name) : std::nullopt;
-        return name ? HandleOf(key.kind, *name) : std::string{};
-    };
-    auto from = handle(before);
-    const auto to = handle(after);
-    if (from == to) return;
-    auto& former = key.kind == ItemKind::Variable ? formerVariables_ : formerTriggers_;
-    if (!to.empty()) former.erase(to); // 这个名称有了新主人，以后写着它的引用指的就是它
-    if (!from.empty() && !to.empty()) former.insert_or_assign(std::move(from), ItemStableId(key));
+void NamePlan::Remember(std::span<const SharedState::LocalEdit> edits) {
+    std::vector<std::pair<Former*, std::string>> owned;
+    for (const auto& edit : edits) {
+        if (edit.key.kind != ItemKind::Variable && edit.key.kind != ItemKind::Trigger) continue;
+        const auto handle = [&](const ItemValue& value) {
+            const auto peeked = value ? NameOf(edit.key, *value) : std::nullopt;
+            const auto name = peeked && peeked->type == 0 ? RawOf(peeked->name) : std::nullopt;
+            return name ? HandleOf(edit.key.kind, *name) : std::string{};
+        };
+        auto from = handle(edit.before), to = handle(edit.after);
+        if (from == to || to.empty()) continue;
+        auto& former = edit.key.kind == ItemKind::Variable ? formerVariables_ : formerTriggers_;
+        if (!from.empty()) former.insert_or_assign(std::move(from), ItemStableId(edit.key));
+        owned.emplace_back(&former, std::move(to));
+    }
+    // 旧名称都记完再擦：让出来的名称可能在同一批里就有了新主人，以后写着它的引用指的是新主人。
+    for (const auto& [former, name] : owned) former->erase(name);
 }
 
 bool NamePlan::Arrange(TriggerDocument& document, std::span<const Arriving> items, const Lookup& entries, bool keeper) {
