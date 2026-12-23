@@ -484,6 +484,10 @@ void TestMappedWritesAreNotTrusted() {
         } mapping;
         if (mappedBefore) mapping.Open(source);
         auto session = MapArchiveSession::Open(source);
+        if (mappedBefore && !session.Succeeded()) { // 这样的文件系统不让带着可写映射打开，也就没有要防的
+            Require(session.diagnostics.front().code == "SOURCE_LEASE_FAILED", "a mapped writer can only prevent the opening");
+            continue;
+        }
         RequireSuccess(session, "open a settled source");
         RequireSuccess(session.value->ReadExactMember("opaque.bin"), "read a member before the change");
         if (!mappedBefore) mapping.Open(source);
