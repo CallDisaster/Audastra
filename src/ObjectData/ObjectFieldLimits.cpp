@@ -25,25 +25,26 @@ struct FieldTip {
     std::string_view text;
 };
 
-// 填负数时游戏（1.27a）里实际发生的事：每个字段都填 -1 施放过，按游戏进程的线程和 CPU 分清是崩溃还是卡死。
+// 填负数时游戏（1.27a）里实际发生的事：每个字段都填 -1 施放过，同一个字段的不同技能也试过。
+// 召唤类施放后脚本计时器立刻停住，一个核心占满、内存一直涨，多数在几十秒内崩溃，有的一分半以后还卡着。
 // 没有列出的数量字段（操纵死尸、复活、蝗虫群、暴风雪、闪电链、群体传送等）填 -1 没有看到问题，不写。
 // 技能名按中文客户端的叫法。
-constexpr std::string_view kCrashOnCast = "填负数，施放时游戏会直接崩溃。";
-constexpr std::string_view kCrashOnUse = "填负数，使用这个物品时游戏会直接崩溃。";
+constexpr std::string_view kHangOnCast = "填负数，施放时游戏会卡死或崩溃。";
+constexpr std::string_view kHangOnUse = "填负数，使用这个物品时游戏会卡死或崩溃。";
 constexpr FieldTip kNegativeValues[]{
-    {"Hwe2", kCrashOnCast},  // 召唤水元素、召唤熊、毒蛇守卫等
-    {"Osf2", kCrashOnCast},  // 野兽幽魂
-    {"mec1", kCrashOnCast},  // 机械类的小玩艺
-    {"Rai1", kCrashOnCast},  // 复活死尸、腐尸甲虫：第一种单位
-    {"Rai2", kCrashOnCast},  // 第二种单位
-    {"Esv1", kCrashOnCast},  // 复仇之魂
-    {"Nst1", "填负数，施放后几秒内游戏会崩溃。"},                    // 惊吓
-    {"Isn1", kCrashOnUse},   // 召唤类物品：第一种单位
-    {"Isn2", kCrashOnUse},   // 第二种单位
-    {"Npa5", "填负数，中了寄生虫的单位一死，游戏就会崩溃。"},
-    {"Sod1", "填负数，带这个技能的单位一死，游戏就会崩溃。"},        // 死亡时产出单位
-    {"Ndo2", "填负数，中了魔鬼缠身的单位一死，游戏就会卡死。"},
-    {"Nba2", "填负数，中了黑暗之箭的单位一死，游戏就会卡死。"},
+    {"Hwe2", kHangOnCast},  // 召唤水元素、召唤熊、毒蛇守卫等
+    {"Osf2", kHangOnCast},  // 野兽幽魂
+    {"mec1", kHangOnCast},  // 机械类的小玩艺
+    {"Rai1", kHangOnCast},  // 复活死尸、腐尸甲虫：第一种单位
+    {"Rai2", kHangOnCast},  // 第二种单位
+    {"Esv1", kHangOnCast},  // 复仇之魂
+    {"Nst1", "填负数，施放后几秒内游戏会卡死或崩溃。"},              // 惊吓
+    {"Isn1", kHangOnUse},   // 召唤类物品：第一种单位
+    {"Isn2", kHangOnUse},   // 第二种单位
+    {"Npa5", "填负数，中了寄生虫的单位一死，游戏会卡死或崩溃。"},
+    {"Sod1", "填负数，带这个技能的单位一死，游戏会卡死或崩溃。"},    // 死亡时产出单位
+    {"Ndo2", "填负数，中了魔鬼缠身的单位一死，游戏会卡死或崩溃。"},
+    {"Nba2", "填负数，中了黑暗之箭的单位一死，游戏会卡死或崩溃。"},
     {"Omi1", "填负数，施放后英雄会消失，不再回来。"},                // 镜像
     {"Efn1", "填负数不会崩溃，但范围里的树会全部变成树人。"},        // 自然之力
 };
