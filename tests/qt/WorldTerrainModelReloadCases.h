@@ -190,6 +190,17 @@ void WorldModuleTests::PlacementEditsBeforeTheFirstShowAreDrawnOnOpen() {
     QCOMPARE(scene.Complaints(), QStringList{});
 }
 
+// 世界页藏着的时候重启渲染器：新后端当场载入，这中间来的修改才知道后端会什么。
+// 用编辑器自带的 D3D11 后端文件，不注入，也不建设备。
+void WorldModuleTests::HiddenRestartKeepsTheBackendLoaded() {
+    WorldViewport viewport;
+    if (!viewport.LoadRenderPlugin()) QSKIP("测试目录里没有渲染后端文件");
+    QVERIFY(viewport.HasModelSupport() && viewport.HasAnimationSupport() && viewport.HasInstanceRosterSupport());
+    QVERIFY(viewport.RestartRenderer());
+    QVERIFY(!viewport.RendererReady());
+    QVERIFY(viewport.HasModelSupport() && viewport.HasAnimationSupport() && viewport.HasInstanceRosterSupport());
+}
+
 // 修改在前、场景在后（开图后马上就改，或者改完又整页重建过）：撤销和重做它时整页重建，画面对，不报错。
 void WorldModuleTests::UndoOfAnEditOlderThanTheSceneIsQuiet() {
     PlacementEditScene scene; QVERIFY(scene.Open(QStringLiteral("edit-older-than-the-scene.w3x")));

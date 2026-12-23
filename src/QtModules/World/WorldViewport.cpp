@@ -303,6 +303,7 @@ void WorldViewport::FallBackToD3D11(const QString& reason) {
     if (library_.isLoaded()) library_.unload();
     backendFallback_ = true;
     failed_ = false;
+    (void)LoadPluginApi(); // 理由同 RestartRenderer
     // 可能正处在 EnsureRenderer 末尾的 Tick 里（initializing_ 仍为真，直接重进会被挡回、视口空白），
     // 所以排到事件循环下一轮再建 D3D11 渲染器。
     QTimer::singleShot(0, this, [this] { EnsureRenderer(); });
@@ -321,6 +322,9 @@ bool WorldViewport::RestartRenderer() {
         backendNotice_.clear();
         adapterNotice_.clear();
         backendLoadError_.clear();
+        // 新后端当场载入：世界页藏着时要等它再显示才建渲染器，这中间来的摆放改动和重新载入都要先知道后端会什么，
+        // 问不到就会当成“不支持模型”，报错并停在旧画面。
+        (void)LoadPluginApi();
     }
     failed_ = false;
     SetStatus(tr("渲染器正在重启"));
