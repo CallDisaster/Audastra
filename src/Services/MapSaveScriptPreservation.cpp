@@ -28,7 +28,7 @@ struct SourceMember { bool present = false; std::vector<std::byte> bytes; };
 
 std::optional<SourceMember> ReadSource(const MapArchiveSession& archive, std::string_view name) {
     const std::vector<std::string> names{std::string(name)};
-    auto captured = archive.CaptureExactMembers(names);
+    auto captured = archive.CaptureExactMembers(names, ScriptMemberLimits());
     if (!captured.Succeeded() || !captured.value || captured.value->size() != 1) return std::nullopt;
     auto& member = captured.value->front();
     return SourceMember{member.present, std::move(member.bytes)};

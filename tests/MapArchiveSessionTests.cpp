@@ -102,17 +102,21 @@ void TestWholeLargeScriptCanBeCaptured() {
     const auto script = std::find_if(members.begin(), members.end(), [](const auto& member) { return member.name == "war3map.j"; });
     Require(script != members.end(), "fixture has a main script");
     script->data.assign(70u * 1024u * 1024u, std::byte{'/'});
+    members.push_back({"large-custom-code.bin", script->data}); // 自定义代码另存一份，和主脚本差不多大
     RequireSuccess(WriteVerifiedArchive(path, members), "write large script fixture");
     auto opened = MapArchiveSession::Open(path);
     RequireSuccess(opened, "open map with a large script");
-    const std::array names{std::string("war3map.j")};
-    Require(!opened.value->CaptureExactMembers(names).Succeeded(), "default limits stay at 64 MiB");
-    ArchiveExactMemberLimits limits; limits.memberBytes = limits.totalBytes = kScriptBytes;
+    const std::array names{std::string("war3map.j"), std::string("large-custom-code.bin")};
+    Require(!opened.value->CaptureExactMembers(std::span(names).first(1)).Succeeded(), "default limits stay at 64 MiB");
+    auto limits = ScriptMemberLimits();
     const auto captured = opened.value->CaptureExactMembers(names, limits);
-    RequireSuccess(captured, "a whole script can be captured on request");
-    Require(captured.value->front().bytes.size() == 70u * 1024u * 1024u, "captured script is complete");
-    limits.memberBytes = limits.totalBytes = kScriptBytes + 1;
-    Require(!opened.value->CaptureExactMembers(names, limits).Succeeded(), "nothing may ask for more than one script");
+    RequireSuccess(captured, "the script and the custom code can be captured together on request");
+    Require(captured.value->size() == 2 && captured.value->front().bytes.size() == 70u * 1024u * 1024u
+        && captured.value->back().bytes == captured.value->front().bytes, "captured members are complete");
+    ++limits.memberBytes;
+    Require(!opened.value->CaptureExactMembers(names, limits).Succeeded(), "no member may be larger than one script");
+    limits = ScriptMemberLimits(); ++limits.totalBytes;
+    Require(!opened.value->CaptureExactMembers(names, limits).Succeeded(), "nor may several members together exceed the total");
 }
 
 void TestTerrainReadSourceIsScopedAndCannotSave() {

@@ -29,7 +29,7 @@ Services::AuxiliaryReferenceContext CaptureAuxiliaryReferences(EditorProject& pr
     } else if (project.readOnlyArchive_) result.opaqueScriptSources.push_back("只读归档未建立完整成员清单");
     for (const auto& pending : project.pendingImports_) inspect(pending.archivePath.toStdString());
     result.readScript = [&project](const std::string& name) -> Result<std::vector<std::byte>> {
-        const auto owned = ReadOwnedAsset(project, QString::fromStdString(name), 2U * 1024U * 1024U);
+        const auto owned = ReadOwnedAsset(project, QString::fromStdString(name), kOwnedAssetReadMaxBytes);
         if (!owned.Succeeded()) return {{}, owned.diagnostics};
         return Result<std::vector<std::byte>>::Success(*owned.value->bytes);
     };

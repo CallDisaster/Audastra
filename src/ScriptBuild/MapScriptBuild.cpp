@@ -63,7 +63,7 @@ Result<std::optional<std::vector<std::byte>>> ReadEffectiveMember(const MapArchi
         if (!input.present) return R::Success(std::nullopt);
         return R::Success(std::optional(std::move(input.bytes)));
     }
-    auto captured = archive.CaptureExactMembers(std::array<std::string, 1>{std::string(name)});
+    auto captured = archive.CaptureExactMembers(std::array<std::string, 1>{std::string(name)}, ScriptMemberLimits());
     if (!captured.Succeeded()) return {{}, captured.diagnostics};
     if (!captured.value->front().present) return R::Success(std::nullopt);
     return R::Success(std::optional(std::move(captured.value->front().bytes)));

@@ -529,9 +529,8 @@ Status PrepareScript(MapSaveTask& task, const MapArchiveSession& source,
         for (const auto& member : source.Members()) ObserveAuxiliaryScriptSource(refs, member.name);
         if (source.HasOpaqueMembers()) refs.opaqueScriptSources.push_back("未命名归档成员");
         refs.readScript = [&source](const std::string& name) -> Result<std::vector<std::byte>> {
-            ArchiveExactMemberLimits limits; limits.memberBytes = limits.totalBytes = 2U * 1024U * 1024U;
             const std::array<std::string, 1> names{name};
-            auto captured = source.CaptureExactMembers(names, limits);
+            auto captured = source.CaptureExactMembers(names, ScriptMemberLimits());
             if (!captured.Succeeded()) return {{}, captured.diagnostics};
             if (captured.value->front().present) return Result<std::vector<std::byte>>::Success(std::move(captured.value->front().bytes));
             return Result<std::vector<std::byte>>::Failure("MapData.Auxiliary", "AUX_SCRIPT_REFERENCES_UNKNOWN", "脚本来源缺失或超过预算。");
@@ -896,7 +895,7 @@ static Result<MapEditSaveReceipt> SaveMapEditCandidateImpl(const MapEditSaveRequ
             auto catalog = ResolveEditCatalog(request.uiRoot.empty() ? request.toolRoot : request.uiRoot, request.effectiveLayers);
             if (!catalog.Succeeded()) return Forward(catalog.diagnostics);
             const std::array<std::string, 2> triggerNames{"war3map.wtg", "war3map.wct"};
-            auto pair = source.CaptureExactMembers(triggerNames);
+            auto pair = source.CaptureExactMembers(triggerNames, ScriptMemberLimits());
             if (!pair.Succeeded()) return Forward(pair.diagnostics);
             if (!(*pair.value)[0].present || !(*pair.value)[1].present)
                 return Fail("SETTINGS_RANDOM_REFERENCE_COVERAGE_REQUIRED", "自定义设置正常保存需要完整 WTG/WCT，不能把缺失当成无引用。");
@@ -1498,7 +1497,7 @@ Result<MapTriggerQuerySources> CaptureMapTriggerQuerySources(const MapTriggerTex
     if (request.expectedCatalogSha256 && catalog.value->Sha256() != *request.expectedCatalogSha256)
         return Out::Failure("MapEdit.Query", "TRIGGER_EDIT_SOURCE_STALE", "查询Catalog已变化；expected=" + *request.expectedCatalogSha256 + "; actual=" + catalog.value->Sha256());
     const std::array<std::string, 2> names{"war3map.wtg", "war3map.wct"};
-    auto pair = opened.value->CaptureExactMembers(names);
+    auto pair = opened.value->CaptureExactMembers(names, ScriptMemberLimits());
     if (!pair.Succeeded()) return {std::nullopt, pair.diagnostics};
     if (!(*pair.value)[0].present || !(*pair.value)[1].present)
         return Out::Failure("MapEdit.Query", "SAVE_TRIGGER_PAIR_MISSING", "源地图缺少完整WTG/WCT配对成员。");

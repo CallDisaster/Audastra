@@ -30,8 +30,9 @@ struct ArchiveExactMember {
     std::vector<std::byte> bytes;
 };
 
-// 平时按下面的默认值读；只有要读整份主脚本的地方才放宽，最多到 kArchiveExactMemberHardBytes。
+// 平时按下面的默认值读；只有要读主脚本和触发器原文件的地方才放宽（ScriptMemberLimits），再大就拒绝。
 inline constexpr std::size_t kArchiveExactMemberHardBytes = kScriptBytes;
+inline constexpr std::size_t kArchiveExactTotalHardBytes = kScriptTotalBytes;
 struct ArchiveExactMemberLimits {
     std::size_t memberCount = 256;
     std::size_t pathBytes = 1024;
@@ -39,6 +40,13 @@ struct ArchiveExactMemberLimits {
     std::size_t memberBytes = 64u * 1024u * 1024u;
     std::size_t totalBytes = 64u * 1024u * 1024u;
 };
+// 主脚本、war3map.wtg 和 war3map.wct 用这一份：自定义代码有多大，这几份文件就有多大。
+[[nodiscard]] constexpr ArchiveExactMemberLimits ScriptMemberLimits() noexcept {
+    ArchiveExactMemberLimits limits;
+    limits.memberBytes = kArchiveExactMemberHardBytes;
+    limits.totalBytes = kArchiveExactTotalHardBytes;
+    return limits;
+}
 
 struct ArchiveExactMemberIdentity {
     std::string name;

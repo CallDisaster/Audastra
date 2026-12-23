@@ -45,7 +45,7 @@ Services::AuxiliaryReferenceContext McpWorkspace::AuxiliaryReferences() const {
         if (!mapDataSource_) return Result<std::vector<std::byte>>::Failure("MapData.Auxiliary", "AUX_SCRIPT_REFERENCES_UNKNOWN", "目录来源未捕获。");
         const auto& snapshot = mapDataSource_->Snapshot();
         for (const auto& file : snapshot.files) if (file.relativePath.generic_string() == name) {
-            auto read = Script::CaptureReadOnlyScriptSource(snapshot.root / file.relativePath, true, 2U * 1024U * 1024U);
+            auto read = Script::CaptureReadOnlyScriptSource(snapshot.root / file.relativePath, true, kScriptBytes);
             if (!read.Succeeded()) return {{}, read.diagnostics};
             if (read.value->binding.sha256 != file.sha256 || read.value->binding.bytes != file.size) break;
             return Result<std::vector<std::byte>>::Success(std::move(read.value->bytes));

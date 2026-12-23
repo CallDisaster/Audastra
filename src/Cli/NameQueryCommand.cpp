@@ -2,6 +2,7 @@
 #include "War3MapCore/Services/NameResolution.h"
 #include "War3MapCore/MapDocument.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/ScriptLimits.h"
 #include "War3MapCore/Game/GameDataSource.h"
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
@@ -64,8 +65,8 @@ int RunNameQueryCommand(int argc, wchar_t** argv) {
     std::unique_ptr<Trigger::TriggerTypeSystem> types;
     if (std::wstring_view(argv[4]) != L"-" && archive.value->HasFile("war3map.wtg")) {
         auto ui = Trigger::UiCatalog::Load(argv[4]);
-        auto wtg = archive.value->ReadFileBounded("war3map.wtg", 64 * 1024 * 1024);
-        auto wct = archive.value->HasFile("war3map.wct") ? archive.value->ReadFileBounded("war3map.wct", 64 * 1024 * 1024)
+        auto wtg = archive.value->ReadFileBounded("war3map.wtg", kScriptBytes);
+        auto wct = archive.value->HasFile("war3map.wct") ? archive.value->ReadFileBounded("war3map.wct", kScriptBytes)
             : Result<std::vector<std::byte>>::Success({});
         if (ui.Succeeded() && wtg.Succeeded() && wct.Succeeded()) {
             nameCatalog = std::move(*ui.value);

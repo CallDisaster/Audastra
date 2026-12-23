@@ -22,7 +22,7 @@ Result<MapEditSaveReceipt> SaveTriggerCodeIdentityCandidate(const MapEditSaveReq
     auto catalog = ResolveMapEditCatalog(request.uiRoot.empty() ? request.toolRoot : request.uiRoot, request.effectiveLayers);
     if (!catalog.Succeeded()) return {{}, catalog.diagnostics};
     const std::array<std::string, 3> names{"war3map.wtg", "war3map.wct", "war3map.w3i"};
-    auto pair = source.CaptureExactMembers(names); if (!pair.Succeeded()) return {{}, pair.diagnostics};
+    auto pair = source.CaptureExactMembers(names, ScriptMemberLimits()); if (!pair.Succeeded()) return {{}, pair.diagnostics};
     for (const auto& member : *pair.value) if (!member.present) return fail("SOURCE_STALE", "代码身份保存需要完整WTG/WCT/W3I。");
     auto settings = MapData::MapSettings::Parse((*pair.value)[2].bytes); if (!settings.Succeeded()) return {{}, settings.diagnostics};
     if (settings.value->scriptLanguage != 0) return fail("LUA_UNSUPPORTED", "实际地图语言不是已知JASS目标。");
