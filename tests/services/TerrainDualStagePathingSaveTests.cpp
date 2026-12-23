@@ -374,24 +374,69 @@ void LastOrdinaryObjectAndNativeTableDeletionStayMapOnly() {
     Require(Take(saved.ReadMember(std::string(kOldPath))) == Texture(4, false), "unconsumed original footprint asset stays byte exact");
 }
 
-void SharedBridgeTextureCannotChangeThroughStaticObject() {
-    Fixture f;
+// 桥压掉的格子只剩作者保护位 11；手写字面值，不调用占地算法。
+Bytes WithBridge(Bytes pathing, unsigned x0, unsigned y0, unsigned side) {
+    for (unsigned y = y0; y < y0 + side; ++y) for (unsigned x = x0; x < x0 + side; ++x)
+        pathing[16 + y * 32 + x] = std::byte{0x11};
+    return pathing;
+}
+constexpr std::string_view kBridgePath = "PathTextures/dual-stage-bridge.tga";
+// 桥在（256,256），用自己的 4 格占地图，占 x6..9、y6..9；普通绿色物体仍在（512,512）。
+void AddBridge(Fixture& f) {
     auto placed = Take(ParseDoodadPlacements(f.Member("war3map.doo")));
-    auto bridge = placed.doodads.front(); bridge.rawcode = "Br01"; bridge.creationId = 2; placed.doodads.push_back(bridge);
-    f.Member("war3map.doo") = Take(placed.Serialize());
+    auto bridge = placed.doodads.front(); bridge.rawcode = "Br01"; bridge.creationId = 2; bridge.position = {256, 256, 0};
+    placed.doodads.push_back(std::move(bridge)); f.Member("war3map.doo") = Take(placed.Serialize());
     f.Member("Units/DestructableData.slk") = Slk({"destructableID", "code", "walkable", "pathTex", "fixedRot"},
+        {{"Br01", "Br01", "1", std::string(kBridgePath), "0"}, {"Br02", "Br02", "1", std::string(kBridgePath), "0"}});
+    f.members.push_back({std::string(kBridgePath), Texture(4, false)});
+    f.Member("war3map.wpm") = WithBridge(Fixture::ExpectedPathing(false, 4, false), 6, 6, 4);
+    f.Open();
+}
+
+void BridgesChangeTogetherWithResourcesAndObjectData() {
+    const auto bridgeField = [](const char* field, NativeValueType type, Value value) {
+        auto document = Take(NativeObjectDocument::CreateEmpty(ObjectType::Destructable));
+        Check(document.AddOriginalObject("Br01"));
+        Check(document.AddModification({ObjectType::Destructable, "Br01"}, {field}, type, std::move(value)));
+        return Take(NativeObjectCodec(ObjectType::Destructable).Serialize(document));
+    };
+    for (unsigned mode = 0; mode < 8; ++mode) {
+        Fixture f; AddBridge(f); f.Paint();
+        auto placed = Take(ParseDoodadPlacements(f.Member("war3map.doo")));
+        // 1..4 同时移动、删除、加一种原来没有的桥、改桥的类型；其余只改资源或物编。
+        if (mode == 1) placed.doodads[1].position = {768, 256, 32};
+        if (mode == 2) placed.doodads.pop_back();
+        if (mode == 3) { auto other = placed.doodads[1]; other.rawcode = "Br02"; other.creationId = 3; other.position = {768, 768, 0}; placed.doodads.push_back(std::move(other)); }
+        if (mode == 4) placed.doodads[1].rawcode = "Br02";
+        if (mode >= 1 && mode <= 4) Check(f.edits->EditDoodads(placed));
+        auto output = f.edits->Replacements();
+        auto expected = Fixture::ExpectedPathing(true, 4, false);
+        if (mode == 0) { // 桥自己的占地图换成 8 格
+            output.push_back({std::string(kBridgePath), Texture(8, false)});
+            expected = WithBridge(std::move(expected), 4, 4, 8);
+        } else if (mode <= 4) { // 普通物体的占地图换成 8 格紫色
+            output.push_back({std::string(kOldPath), Texture(8, true)});
+            expected = Fixture::ExpectedPathing(true, 8, true);
+            if (mode != 2) expected = WithBridge(std::move(expected), mode == 1 ? 22 : 6, 6, 4);
+            if (mode == 3) expected = WithBridge(std::move(expected), 22, 22, 4);
+        } else if (mode == 5) { // 物编改成不可走：不再压地形，静态通行里什么都不留
+            output.push_back({"war3map.w3b", bridgeField("bwal", NativeValueType::Int32, std::int32_t{0})});
+        } else if (mode == 6) { // 物编换一张占地图
+            output.push_back({"war3map.w3b", bridgeField("bptx", NativeValueType::String, std::string(kNewPath))});
+            output.push_back({std::string(kNewPath), Texture(8, false)});
+            expected = WithBridge(std::move(expected), 4, 4, 8);
+        } else { // 占地图清空
+            output.push_back({"war3map.w3b", bridgeField("bptx", NativeValueType::String, std::string("_"))});
+        }
+        auto plan = f.Plan(output); f.Save(plan, output, expected);
+    }
+    // 桥和普通物体用同一张占地图，一起换。
+    Fixture shared; AddBridge(shared);
+    shared.Member("Units/DestructableData.slk") = Slk({"destructableID", "code", "walkable", "pathTex", "fixedRot"},
         {{"Br01", "Br01", "1", std::string(kOldPath), "0"}});
-    auto& wpm = f.Member("war3map.wpm");
-    for (unsigned y = 14; y < 18; ++y) for (unsigned x = 14; x < 18; ++x) wpm[16 + y * 32 + x] = std::byte{0x15};
-    f.Open(); f.Paint(); const auto unchangedOutput = f.edits->Replacements();
-    auto unchanged = f.Plan(unchangedOutput); Check(unchanged.SaveGate());
-    auto expected = Fixture::ExpectedPathing(true, 4, false);
-    for (unsigned y = 14; y < 18; ++y) for (unsigned x = 14; x < 18; ++x) expected[16 + y * 32 + x] = std::byte{0x15};
-    f.Save(unchanged, unchangedOutput, expected);
-    auto output = f.Final();
-    const auto changed = TerrainPathingSave::PrepareForSave(*f.archive, *f.edits, f.gameRoot, {}, output);
-    Require(!changed.Succeeded() || !changed.value || !changed.value->SaveGate().Succeeded(),
-        "a static object import cannot change a pathing resource also consumed by a frozen walkable bridge");
+    shared.Open(); shared.Paint();
+    const auto output = shared.Final(); auto plan = shared.Plan(output);
+    shared.Save(plan, output, WithBridge(Fixture::ExpectedPathing(true, 8, true), 4, 4, 8));
 }
 
 void DirectorySourcesUseTheSameFinalView() {
@@ -425,7 +470,7 @@ int main() {
         FinalViewMustContainTheFrozenSessionAndRemainImmutable();
         DeletionFallsBackToActualGameAndNeverOldMapBytes();
         LastOrdinaryObjectAndNativeTableDeletionStayMapOnly();
-        SharedBridgeTextureCannotChangeThroughStaticObject();
+        BridgesChangeTogetherWithResourcesAndObjectData();
         DirectorySourcesUseTheSameFinalView();
         FinalDependencyCases();
         std::cout << "Terrain dual-stage pathing save cases passed\n";

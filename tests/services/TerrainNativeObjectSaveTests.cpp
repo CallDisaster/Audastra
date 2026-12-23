@@ -1842,7 +1842,7 @@ void WalkableBridgeSpecialDeletionKeepsOrdinaryAndProvenanceGates() {
     const auto snapshot = Take(f.edits->Snapshot(MapDataKind::Doodads, kBudget));
     const auto deleted = *snapshot.Doodads(); const auto deletedDoodads = Take(deleted.Serialize());
     const auto plan = f.Plan(); const auto output = f.Output(plan);
-    for (unsigned mode = 0; mode < 10; ++mode) {
+    for (unsigned mode = 0; mode < 11; ++mode) {
         auto changed = deleted;
         if (mode == 0) changed.doodads[1].position[2] += 1;
         if (mode == 1) changed.doodads[0].position[2] += 1;
@@ -1854,27 +1854,28 @@ void WalkableBridgeSpecialDeletionKeepsOrdinaryAndProvenanceGates() {
         if (mode == 7) changed.doodads[0].itemSets[0].items[0].chance += 1;
         if (mode == 8) changed.doodads[0].itemSets[0].items[0].rawcode = "drop";
         if (mode == 9) changed.doodads[2].rotation = -0.0f;
-        if (mode == 0) {
-            const auto wire = Take(changed.Serialize());
-            const auto refused = TerrainPathingSave::CaptureNative(*f.archive, f.original, *f.edits->Terrain(), f.gameRoot, kBudget, &wire);
-            Require(!refused.Succeeded() && HasCode(refused, "TERRAIN_WALKABLE_DESTRUCTABLE_DOODADS_CHANGED"),
-                "special deletion cannot authorize a bridge record change");
-        } else {
-            Fixture ordinary; BridgeSpecialWaterFixture(ordinary); PaintBridgeSpecialWater(ordinary);
-            Check(ordinary.edits->EditDoodads(changed));
-            auto expected = ordinary.Member("war3map.wpm");
-            for (unsigned y = 4; y < 12; ++y) for (unsigned x = 4; x < 12; ++x)
-                expected[16 + y * 32 + x] = std::byte{0xdb};
+        if (mode == 10) changed.doodads[1].position = {640, 640, 19};
+        Fixture ordinary; BridgeSpecialWaterFixture(ordinary); PaintBridgeSpecialWater(ordinary);
+        Check(ordinary.edits->EditDoodads(changed));
+        auto expected = ordinary.Member("war3map.wpm");
+        for (unsigned y = 4; y < 12; ++y) for (unsigned x = 4; x < 12; ++x)
+            expected[16 + y * 32 + x] = std::byte{0xdb};
+        for (unsigned y = 6; y < 10; ++y) for (unsigned x = 6; x < 10; ++x)
+            expected[16 + y * 32 + x] = std::byte{0x1b};
+        BridgeSpecialExpectedLayers(expected);
+        if (mode == 10) {
+            // 桥搬到（640,640）：原处恢复水面，只剩绿色阻挡；新处压掉地形。
             for (unsigned y = 6; y < 10; ++y) for (unsigned x = 6; x < 10; ++x)
-                expected[16 + y * 32 + x] = std::byte{0x1b};
-            BridgeSpecialExpectedLayers(expected);
-            if (mode == 6) for (unsigned y = 6; y < 10; ++y) for (unsigned x = 8; x < 12; ++x)
-                expected[16 + y * 32 + x] &= std::byte{0xfb};
-            const auto wire = Take(changed.Serialize());
-            const auto name = "bridge-special-ordinary-" + std::to_string(mode) + ".w3x";
-            ordinary.SaveExpected(name.c_str(),
-                Take(SerializeMapTerrain(*ordinary.edits->Terrain())), expected, &wire, true);
+                expected[16 + y * 32 + x] = x < 8 ? std::byte{0x1b} : std::byte{0x1f};
+            for (unsigned y = 18; y < 22; ++y) for (unsigned x = 18; x < 22; ++x)
+                expected[16 + y * 32 + x] = std::byte{0x11};
         }
+        if (mode == 6) for (unsigned y = 6; y < 10; ++y) for (unsigned x = 8; x < 12; ++x)
+            expected[16 + y * 32 + x] &= std::byte{0xfb};
+        const auto wire = Take(changed.Serialize());
+        const auto name = "bridge-special-ordinary-" + std::to_string(mode) + ".w3x";
+        ordinary.SaveExpected(name.c_str(),
+            Take(SerializeMapTerrain(*ordinary.edits->Terrain())), expected, &wire, true);
     }
     for (const bool reorder : {false, true}) {
         auto changed = deleted;
@@ -2304,15 +2305,9 @@ void BridgeOriginalDependenciesAndOldPathingRemainBound() {
             Fixture changed; PatternedBridgeOriginal(changed, 90, NativeValueType::Unreal, custom); changed.Open(); changed.Paint();
             auto placements = Take(ParseDoodadPlacements(changed.Member("war3map.doo"))); placements.doodads[row].position[2] = 16;
             Check(changed.edits->EditDoodads(placements));
-            if (row == 0) {
-                const auto gate = changed.Plan().SaveGate();
-                Require(!gate.Succeeded() && HasCode(gate, "TERRAIN_WALKABLE_DESTRUCTABLE_DOODADS_CHANGED"),
-                    "Original bridge record remains frozen");
-            } else {
-                const auto wire = Take(placements.Serialize());
-                changed.SaveExpected("bridge-original-unrelated-z.w3x", changed.ExpectedTerrain(true),
-                    BridgeOriginalExpectedPathing(changed, true, true), &wire, true);
-            }
+            const auto wire = Take(placements.Serialize());
+            changed.SaveExpected(row ? "bridge-original-unrelated-z.w3x" : "bridge-original-own-z.w3x", changed.ExpectedTerrain(true),
+                BridgeOriginalExpectedPathing(changed, true, true), &wire, true);
         }
         Fixture unexplained; PatternedBridgeOriginal(unexplained, 90, NativeValueType::Unreal, custom);
         unexplained.Member("war3map.wpm")[16 + 16 * 32 + 18] ^= std::byte{2};
@@ -2480,7 +2475,7 @@ void WalkableBridgesPreserveOverlappingSavedRestrictionIntent() {
     Require(removed[16+16*32+17]==std::byte{0x15},"U11 G04 savedS06 currentS00 yields literal15, not11");
     f.SaveExpected("bridge-removed-restriction.w3x",f.ExpectedTerrain(false),removed);
 }
-void WalkableBridgeStateAndWholeDoodadFreezeRejectBeforePublication() {
+void WalkableBridgeStatesAndHeightsSave() {
     for (const unsigned mode : {0u,1u,2u,3u,4u,5u,6u}) {
         Fixture f; WalkableBridge(f);
         auto placements=Take(ParseDoodadPlacements(f.Member("war3map.doo")));
@@ -2498,14 +2493,8 @@ void WalkableBridgeStateAndWholeDoodadFreezeRejectBeforePublication() {
         Fixture f; WalkableBridge(f); f.Open(); f.Paint();
         auto placements=Take(ParseDoodadPlacements(f.Member("war3map.doo"))); placements.doodads[row].position[2]=16;
         Check(f.edits->EditDoodads(placements));
-        if (row == 0) {
-            const auto plan=f.Plan();
-            Require(!plan.SaveGate().Succeeded() && HasCode(plan.SaveGate(),"TERRAIN_WALKABLE_DESTRUCTABLE_DOODADS_CHANGED"),
-                "bridge Z remains frozen");
-        } else {
-            const auto wire=Take(placements.Serialize());
-            f.SaveExpected("bridge-unrelated-z.w3x", f.ExpectedTerrain(true), BridgeExpectedPathing(f,true,false), &wire, true);
-        }
+        const auto wire=Take(placements.Serialize());
+        f.SaveExpected(row ? "bridge-unrelated-z.w3x" : "bridge-own-z.w3x", f.ExpectedTerrain(true), BridgeExpectedPathing(f,true,false), &wire, true);
     }
 }
 void WalkableBridgeSourceAndResourceDependenciesRemainBound() {
@@ -2777,7 +2766,7 @@ int main(int argc, char** argv) {
         BridgeCustomRejectsUnsupportedValuesMetadataAndParents();
         BridgeOriginalDependenciesAndOldPathingRemainBound();
         WalkableBridgesPreserveOverlappingSavedRestrictionIntent();
-        WalkableBridgeStateAndWholeDoodadFreezeRejectBeforePublication();
+        WalkableBridgeStatesAndHeightsSave();
         WalkableBridgeSourceAndResourceDependenciesRemainBound();
         WalkableBridgesUseTheDirectoryRecipe();
         MixedObjectAndResourceSavesUseActualPathingDependencies();
@@ -2798,7 +2787,9 @@ int main(int argc, char** argv) {
         StartLocationsJournalRequiresCompletePrivateReplayAndFinalRaw();
         SpecialRuntimeMixedRowsUseFormalSavingAndHistory();
         BridgeAllowsOnlyUnrelatedOrdinaryMutationsThroughFormalHistory();
-        BridgeRecordBytesOrderAndClassificationRemainMandatory();
+        BridgesMoveCopyAndDisappearWithTheirPathing();
+        BridgeWithoutFixedRotationTurnsItsFootprint();
+        UnknownObjectNextToABridgeIsStillRefused();
         BridgeOrdinaryFrozenOutputSourcesAndBudgetRemainBound();
         GroundAppendJournalRestoresBothWaterOrdersAndFormalSave();
         GroundAppendCapturesTheFullResourceAndBeforeTable();

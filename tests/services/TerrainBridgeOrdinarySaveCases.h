@@ -65,7 +65,7 @@ void BridgeAllowsOnlyUnrelatedOrdinaryMutationsThroughFormalHistory() {
             Require(g0[i - 16] == (expectedBefore[i] & std::byte{0xee}),
                 "complete G0 retains original bridge suppression and old ordinary contribution");
             Require(g1[i - 16] == (expectedAfter[i] & std::byte{0xee}),
-                "complete G1 independently reflects final ordinary records around frozen bridge records");
+                "complete G1 independently reflects final ordinary records around the unchanged bridges");
         }
         f.SaveExpected("bridge-ordinary-final.w3x", f.ExpectedTerrain(true), expectedAfter, &finalWire, true);
         Require(f.edits->Undo(), "unrelated ordinary mutation remains undoable after bridge native save");
@@ -87,45 +87,100 @@ void BridgeAllowsOnlyUnrelatedOrdinaryMutationsThroughFormalHistory() {
         BridgeOrdinaryExpectedPathing(roc, true, 0), &movedWire, true);
 }
 
-void BridgeRecordBytesOrderAndClassificationRemainMandatory() {
-    for (unsigned mutation = 0; mutation < 21; ++mutation) {
-        Fixture f; BridgeOrdinaryFixture(f); f.Paint();
-        const auto sourceSha = f.archive->SourceSha256();
-        auto changed = OrdinaryCurrent(f); auto& bridge = changed.doodads.front();
-        switch (mutation) {
-        case 0: bridge.position[0] += 1; break;
-        case 1: bridge.position[1] += 1; break;
-        case 2: bridge.position[2] = 16; break;
-        case 3: bridge.rotation = -0.0f; break;
-        case 4: bridge.scale[0] = 2; break;
-        case 5: bridge.variation += 1; break;
-        case 6: bridge.droppedItemTable += 1; break;
-        case 7: bridge.itemSets.front().items.front().chance += 1; break;
-        case 8: bridge.itemSets.front().items.front().rawcode = "drop"; break;
-        case 9: bridge.creationId += 100; break;
-        case 10: std::swap(changed.doodads[0], changed.doodads[2]); break;
-        case 11: changed.doodads.erase(changed.doodads.begin()); break;
-        case 12: {
-            auto created = bridge; created.creationId = 102; changed.doodads.push_back(std::move(created)); break;
-        }
-        case 13: bridge.rawcode = "Bl01"; break;
-        case 14: changed.doodads[1].rawcode = "Br01"; break;
-        case 15: changed.doodads[1].rawcode = "Gone"; break;
-        case 16: bridge.itemSets.emplace_back(); break;
-        case 17: bridge.itemSets.front().items.pop_back(); break;
-        case 18: std::reverse(bridge.itemSets.front().items.begin(), bridge.itemSets.front().items.end()); break;
-        case 19: bridge.flags ^= 1; break;
-        case 20: bridge.lifePercent = 99; break;
-        }
+// 每座桥压掉的 4x4 格（给左下角），再叠上普通绿色阻挡的 04。只写字面值，不调用占地算法。
+using BridgeCells = std::vector<std::array<unsigned, 2>>;
+Bytes MovedBridgeExpectedPathing(Fixture& f, bool deep, const BridgeCells& bridges, const BridgeCells& blockers) {
+    auto expected = f.ExpectedPathing(deep);
+    const auto each = [&](const BridgeCells& corners, auto change) {
+        for (const auto& [x0, y0] : corners) for (unsigned y = y0; y < y0 + 4; ++y) for (unsigned x = x0; x < x0 + 4; ++x)
+            change(expected[16 + y * 32 + x]);
+    };
+    each(bridges, [](std::byte& cell) { cell = std::byte{0x11}; });
+    each(blockers, [](std::byte& cell) { cell |= std::byte{4}; });
+    return expected;
+}
+
+void BridgesMoveCopyAndDisappearWithTheirPathing() {
+    struct Step {
+        const char* name;
+        std::function<void(DoodadPlacements&)> change;
+        BridgeCells bridges, blockers;
+        bool onlyHeight = false;
+    };
+    const auto first = [](auto change) {
+        return [change](DoodadPlacements& placed) { change(placed.doodads.front()); };
+    };
+    const BridgeCells here{{16, 14}}, green{{14, 14}};
+    // 原来一座桥在（544,512），占 x16..19、y14..17；一个绿色阻挡在（512,512），占 x14..17、y14..17。
+    const std::vector<Step> steps{
+        {"east", first([](auto& bridge) { bridge.position[0] = 640; }), {{18, 14}}, green},
+        {"south", first([](auto& bridge) { bridge.position[1] = 256; }), {{16, 6}}, green},
+        {"away-and-up", first([](auto& bridge) { bridge.position = {640, 256, 48}; }), {{18, 6}}, green},
+        {"up", first([](auto& bridge) { bridge.position[2] = 16; }), here, green, true},
+        {"other-fields", first([](auto& bridge) {
+            bridge.scale = {2, 1, 1}; bridge.variation += 1; bridge.flags ^= 1; bridge.lifePercent = 99;
+            bridge.creationId += 100; bridge.droppedItemTable = 17;
+            PlacementItemSet drops; drops.items = {{"gold", 70}, {"lmbr", 30}}; bridge.itemSets.push_back(std::move(drops));
+        }), here, green},
+        {"order", [](DoodadPlacements& placed) { std::swap(placed.doodads[0], placed.doodads[1]); }, here, green},
+        {"copy", [](DoodadPlacements& placed) {
+            auto copied = placed.doodads.front(); copied.position = {256, 256, 0}; copied.creationId = 77;
+            placed.doodads.push_back(std::move(copied));
+        }, {{16, 14}, {6, 6}}, green},
+        // 撤销这一步再保存，就是往一张没有桥的图里放第一座桥。
+        {"remove", [](DoodadPlacements& placed) { placed.doodads.erase(placed.doodads.begin()); }, {}, green},
+        {"dead", first([](auto& bridge) { bridge.lifePercent = 0; }), {}, green}, // 没有死亡占地
+        {"bridge-to-blocker", first([](auto& bridge) { bridge.rawcode = "Bl01"; }), {}, {{14, 14}, {16, 14}}},
+        {"blocker-to-bridge", [](DoodadPlacements& placed) { placed.doodads[1].rawcode = "Br01"; }, {{16, 14}, {14, 14}}, {}}};
+    for (const auto& step : steps) for (const bool water : {false, true}) {
+        Fixture f; WalkableBridge(f); f.Open();
+        if (water) f.Paint();
+        const auto before = f.Member("war3map.doo");
+        auto changed = OrdinaryCurrent(f); step.change(changed);
         Check(f.edits->EditDoodads(changed));
-        const auto wire = Take(changed.Serialize()); const auto gate = f.Plan().SaveGate();
-        Require(!gate.Succeeded(), "bridge record mutation or unknown ordinary classification cannot acquire a save gate");
-        if (mutation != 15) Require(HasCode(gate, "TERRAIN_WALKABLE_DESTRUCTABLE_DOODADS_CHANGED"),
-            "bridge complete fields, insert/delete/type changes and relative order stay frozen");
-        Require(f.edits->IsDirty() && f.edits->CanUndo() && Take(OrdinaryCurrent(f).Serialize()) == wire
-            && Take(Sha256File(f.archive->SourcePath())) == sourceSha,
-            "refusal preserves pending DOO, history and the actual original archive");
+        const auto after = Take(changed.Serialize());
+        const auto terrain = f.ExpectedTerrain(water);
+        const auto moved = MovedBridgeExpectedPathing(f, water, step.bridges, step.blockers);
+        const auto still = MovedBridgeExpectedPathing(f, water, here, green);
+        const auto name = std::string("bridge-") + step.name + (water ? "-deep" : "-dry");
+        // 只改高度时占地没有变，已经核对过的通行原样保留。
+        f.SaveExpected((name + ".w3x").c_str(), terrain, moved, &after, true, water || !step.onlyHeight);
+        Require(f.edits->Undo(), "a saved bridge change remains undoable");
+        f.SaveExpected((name + "-undone.w3x").c_str(), terrain, still, &before, true, !step.onlyHeight);
+        Require(f.edits->Redo(), "an undone bridge change can be repeated after another save");
+        f.SaveExpected((name + "-redone.w3x").c_str(), terrain, moved, &after, true, !step.onlyHeight);
     }
+}
+
+void BridgeWithoutFixedRotationTurnsItsFootprint() {
+    // 桥的占地图左上角一格是黑的，不压地形；fixedRot 为负时按摆放的角度转。黑角原来在(16,14)，转 90 度后在(19,14)。
+    Fixture f; WalkableBridge(f, true);
+    f.Member("Units/DestructableData.slk") = Slk({"destructableID", "code", "walkable", "pathTex", "fixedRot"},
+        {{"Br01", "Br01", "1", std::string(kBridgeTexture), "-1"}});
+    f.Open(); f.Paint();
+    const auto expected = [&](unsigned black) {
+        auto pathing = MovedBridgeExpectedPathing(f, true, {{16, 14}}, {{14, 14}});
+        pathing[16 + 14 * 32 + black] = black < 18 ? std::byte{0x1f} : std::byte{0x1b};
+        return pathing;
+    };
+    const auto before = f.Member("war3map.doo");
+    auto turned = OrdinaryCurrent(f); turned.doodads.front().rotation = 1.57079637f;
+    Check(f.edits->EditDoodads(turned)); const auto after = Take(turned.Serialize());
+    f.SaveExpected("bridge-turned.w3x", f.ExpectedTerrain(true), expected(19), &after, true);
+    Require(f.edits->Undo(), "a saved turn remains undoable");
+    f.SaveExpected("bridge-turned-back.w3x", f.ExpectedTerrain(true), expected(16), &before, true);
+}
+
+void UnknownObjectNextToABridgeIsStillRefused() {
+    Fixture f; BridgeOrdinaryFixture(f); f.Paint();
+    const auto sourceSha = f.archive->SourceSha256();
+    auto changed = OrdinaryCurrent(f); changed.doodads[1].rawcode = "Gone";
+    Check(f.edits->EditDoodads(changed));
+    const auto wire = Take(changed.Serialize());
+    Require(!f.Plan().SaveGate().Succeeded(), "an object without a known type cannot acquire a save gate");
+    Require(f.edits->IsDirty() && f.edits->CanUndo() && Take(OrdinaryCurrent(f).Serialize()) == wire
+        && Take(Sha256File(f.archive->SourcePath())) == sourceSha,
+        "refusal preserves pending DOO, history and the actual original archive");
 }
 
 void BridgeOrdinaryFrozenOutputSourcesAndBudgetRemainBound() {
@@ -150,7 +205,7 @@ void BridgeOrdinaryFrozenOutputSourcesAndBudgetRemainBound() {
     auto drift = output; auto texture = f.Member(kBridgeTexture); texture[21] ^= std::byte{1};
     drift.push_back({std::string(kBridgeTexture), std::move(texture)});
     Require(!plan.VerifyForSave(*f.edits, f.archive->SourceSha256(), drift).Succeeded(),
-        "unrelated ordinary support never releases bridge resource identity");
+        "a qualified save never releases the resources its bridges were computed from");
     const auto saved = Take(MapArchiveSession::Open(Take(f.archive->SaveCandidate(f.root / "bridge-ordinary-frozen.w3x", output)).path));
     Check(plan.VerifyReadback(saved));
     const std::array<MemberReplacement, 1> replacement{{{"war3map.doo", f.Member("war3map.doo")}}};

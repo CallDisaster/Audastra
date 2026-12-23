@@ -122,55 +122,6 @@ bool SameOrdinaryDoodadWire(std::span<const std::byte> before, const DoodadPlace
     const auto oldPrefix = prefix(before, original), newPrefix = prefix(after, current);
     return !oldPrefix.empty() && std::equal(oldPrefix.begin(), oldPrefix.end(), newPrefix.begin(), newPrefix.end());
 }
-bool SameWalkableDoodadWire(std::span<const std::byte> before, const DoodadPlacements& original,
-    std::span<const std::byte> after, const DoodadPlacements& current,
-    std::span<const TerrainNativeDoodadPathingType> sortedTypes,
-    std::span<const TerrainNativeDoodadPathingType> changedTypes = {}) {
-    if (original.recordLayout != PlacementRecordLayout::Classic || current.recordLayout != PlacementRecordLayout::Classic
-        || !IsClassicPlacementVersion(original.version, original.subversion)
-        || original.version != current.version || original.subversion != current.subversion
-        || original.specialVersion != 0 || current.specialVersion != 0)
-        return false;
-    struct Cursor {
-        std::span<const std::byte> bytes;
-        const DoodadPlacements* parsed;
-        std::size_t row = 0, offset = 16, end = 0;
-    };
-    const auto cursor = [](std::span<const std::byte> bytes, const DoodadPlacements& parsed) {
-        if (bytes.size() < 24 || parsed.specialDoodads.size() > (bytes.size() - 24) / 16)
-            Fail("TERRAIN_NATIVE_FOOTPRINT_LAYOUT", "完整经典DOO不足以定位普通记录原字。");
-        return Cursor{bytes, &parsed, 0, 16, bytes.size() - 8 - parsed.specialDoodads.size() * 16};
-    };
-    auto old = cursor(before, original), changed = cursor(after, current);
-    const auto next = [&](Cursor& stage) -> std::optional<std::span<const std::byte>> {
-        while (stage.row < stage.parsed->doodads.size()) {
-            const auto& row = stage.parsed->doodads[stage.row++];
-            if (stage.offset > stage.end)
-                Fail("TERRAIN_NATIVE_FOOTPRINT_LAYOUT", "普通DOO记录超出已解析原字段。");
-            PlacementReadLimits limits; limits.maxBytes = stage.end - stage.offset;
-            // 不复制、重写或再次解析成员；长度来自同一个经典writer字段流。
-            const auto projected = Take(MeasureClassicDoodadRecordWire(row,
-                stage.parsed->version, stage.parsed->subversion, limits));
-            const auto wire = stage.bytes.subspan(stage.offset, projected.byteLength);
-            stage.offset += projected.byteLength;
-            const auto walkable = [&](auto types) {
-                const auto type = std::lower_bound(types.begin(), types.end(), row.rawcode,
-                    [](const auto& value, const auto& rawcode) { return value.rawcode < rawcode; });
-                return type != types.end() && type->rawcode == row.rawcode
-                    && type->contribution == TerrainNativeFootprintContribution::WalkableTerrainSuppression;
-            };
-            if (walkable(sortedTypes) || walkable(changedTypes)) return wire;
-        }
-        if (stage.offset != stage.end)
-            Fail("TERRAIN_NATIVE_FOOTPRINT_LAYOUT", "普通DOO原字边界与完整经典解析不一致。");
-        return std::nullopt;
-    };
-    for (;;) {
-        const auto a = next(old), b = next(changed);
-        if (!a || !b) return !a && !b;
-        if (!std::equal(a->begin(), a->end(), b->begin(), b->end())) return false;
-    }
-}
 std::string_view Ground(const TerrainHeader& header, const TerrainVertex& vertex) {
     const auto index = vertex.GroundTextureIndex();
     return index < header.groundTilesets.size() ? std::string_view(header.groundTilesets[index]) : std::string_view{};
@@ -409,14 +360,6 @@ Result<TerrainPathingResources> TerrainPathingResources::CaptureNativePairImpl(
                 [](const auto& type, auto id) { return type.rawcode < id; });
             return found != types.end() && found->rawcode == rawcode ? &*found : nullptr;
         };
-        bool walkable = false;
-        for (const auto* stage : {&original, &result}) for (const auto& type : stage->nativeObjectTypes_) {
-            if (type.contribution != TerrainNativeFootprintContribution::WalkableTerrainSuppression) continue;
-            walkable = true;
-            const auto* counterpart = findType(stage == &original ? result.nativeObjectTypes_ : original.nativeObjectTypes_, type.rawcode);
-            if (!counterpart || !equalType(type, *counterpart))
-                Fail("TERRAIN_NATIVE_PAIR_BRIDGE_CHANGED", "同次静态资源保存不开放桥类别、占地或姿态修改：" + type.rawcode);
-        }
         for (const auto& type : original.nativeSpecialTypes_) {
             const auto* counterpart = findType(result.nativeSpecialTypes_, type.rawcode);
             if (counterpart && !equalType(type, *counterpart))
@@ -425,19 +368,8 @@ Result<TerrainPathingResources> TerrainPathingResources::CaptureNativePairImpl(
         const bool sameSpecialSet = original.nativeSpecialTypes_.size() == result.nativeSpecialTypes_.size()
             && std::equal(original.nativeSpecialTypes_.begin(), original.nativeSpecialTypes_.end(), result.nativeSpecialTypes_.begin(),
                 [](const auto& a, const auto& b) { return a.rawcode == b.rawcode; });
-        if (walkable && original.nativeDoodads_ != result.nativeDoodads_) {
-            const auto working = Take(TerrainClassicDoodadsWorkingBytes(original.nativeDoodads_.size(),
-                result.nativeDoodads_.size(), maximumBytes - original.RetainedBudgetBytes()
-                    - result.RetainedBudgetBytes() - comparisonWork));
-            reserve(working);
-            const auto oldDoodads = Take(ReadTerrainClassicDoodadsRoundtrip(original.nativeDoodads_));
-            const auto newDoodads = Take(ReadTerrainClassicDoodadsRoundtrip(result.nativeDoodads_));
-            if (!SameWalkableDoodadWire(original.nativeDoodads_, oldDoodads, result.nativeDoodads_, newDoodads,
-                original.nativeObjectTypes_, result.nativeObjectTypes_))
-                Fail("TERRAIN_WALKABLE_DESTRUCTABLE_DOODADS_CHANGED", "双阶段桥的完整DOO原字及相对顺序必须保持不变。");
-        }
 
-        // 只放行普通静态RGB的实际贴图依赖；桥/special共享同路径时仍冻结该依赖。
+        // 普通占地和桥的贴图可以变：两个阶段各按自己的贴图算。特殊地形共用同一路径时仍冻结该依赖。
         // path已由两阶段占地捕获器严格验证，这里只构造原版TGA优先/BLP回退的身份键。
         const auto typeCount = original.nativeObjectTypes_.size() + result.nativeObjectTypes_.size()
             + original.nativeSpecialTypes_.size() + result.nativeSpecialTypes_.size();
@@ -452,8 +384,7 @@ Result<TerrainPathingResources> TerrainPathingResources::CaptureNativePairImpl(
             target.push_back(path); path.replace(path.size() - 4, 4, ".blp"); target.push_back(std::move(path));
         };
         for (const auto* stage : {&original, &result}) {
-            for (const auto& type : stage->nativeObjectTypes_)
-                paths(type, type.contribution != TerrainNativeFootprintContribution::StaticRgbAttributes);
+            for (const auto& type : stage->nativeObjectTypes_) paths(type, false);
             for (const auto& type : stage->nativeSpecialTypes_) paths(type, true);
         }
         std::sort(mutablePaths.begin(), mutablePaths.end()); std::sort(fixedPaths.begin(), fixedPaths.end());
@@ -532,7 +463,7 @@ Result<TerrainPathingResources> TerrainPathingResources::CaptureNativePairImpl(
             if (!other || dependency.sha256 != other->sha256 || dependency.bytes != other->bytes
                 || dependency.mapPresent != other->mapPresent || dependency.mapOnly != other->mapOnly
                 || dependency.gameArchive != other->gameArchive || dependency.gameAbsent != other->gameAbsent)
-                Fail("TERRAIN_NATIVE_PAIR_RULE_CHANGED", "双阶段固定规则、桥或特殊占地来源已改变：" + dependency.name);
+                Fail("TERRAIN_NATIVE_PAIR_RULE_CHANGED", "双阶段固定规则或特殊占地来源已改变：" + dependency.name);
         }
         reserve(0);
         result.capturedMaximumBytes_ = maximumBytes;
@@ -980,17 +911,6 @@ Result<TerrainPathingResources> TerrainPathingResources::CaptureInputs(const Mem
             // 占地贴图清空、但声明了死亡占地的桥：没有正常占地，死亡占地又不写进WPM，不参与重建。
             std::erase_if(objectPathing.footprints, [](const auto& type) { return type.pathTexture.empty(); });
             if (!objectPathing.footprints.empty()) {
-                // 复用已预收的类型输出原地排序，供桥记录原字核对二分查询；不另建分类表。
-                std::sort(objectPathing.footprints.begin(), objectPathing.footprints.end(),
-                    [](const auto& a, const auto& b) { return a.rawcode < b.rawcode; });
-                const bool walkable = std::any_of(objectPathing.footprints.begin(), objectPathing.footprints.end(),
-                    [](const auto& type) { return type.contribution == TerrainNativeFootprintContribution::WalkableTerrainSuppression; });
-                // 只冻结同次严格分类的可行走对象完整原字及相对顺序，包括Z/嵌套掉落；
-                // 其它普通实例仍走完整G0/G1重建。special资格另由私有水刷谱系核验。
-                if (walkable && !sameOrdinary
-                    && !SameWalkableDoodadWire(result.nativeDoodads_, *doodads,
-                        result.nativeAfterDoodads_, *afterDoodads, objectPathing.footprints))
-                    Fail("TERRAIN_WALKABLE_DESTRUCTABLE_DOODADS_CHANGED", "可行走对象的完整普通DOO记录与相对顺序须保持原字不变；特殊尾段仅允许会话可信水刷事务。");
                 const auto captured = result.CaptureNativeFootprints(reader, before.header,
                     doodads->doodads, sameOrdinary ? std::nullopt
                         : std::optional{std::span<const DoodadPlacement>(afterDoodads->doodads)}, objectPathing.footprints);

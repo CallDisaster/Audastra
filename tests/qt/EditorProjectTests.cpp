@@ -892,7 +892,7 @@ bool SetCustomBridgeQtSelectorMetadata(std::vector<MapArchiveMember>& members, s
     return true;
 }
 
-enum class NativeDoodadQtMutation { None, FollowHeight, ResourceReplacement, SourceDrift };
+enum class NativeDoodadQtMutation { None, SourceDrift };
 
 std::vector<MapArchiveMember> TerrainJournalWaterMembers() {
     auto members = NativePathingQtMembers();
@@ -1103,6 +1103,8 @@ private slots:
     void WalkableCategoryCOldGridIsKept();
     void WalkableDestructableStatesAndDrift_data();
     void WalkableDestructableStatesAndDrift();
+    void BridgeFollowsTerrainAndChangesTextureInOneSave_data();
+    void BridgeFollowsTerrainAndChangesTextureInOneSave();
     void NativeObjectCatalogReadLeaseBlocksSourceWrite();
     void PathingIntentLateEditStalesFrozenProject();
     void LegacyPathingIntentProjectKeepsStrictCompatibility();
@@ -2997,23 +2999,7 @@ void EditorProjectTests::CheckNativeDoodadWorkerRejectsBeforeWrite(const std::ve
         QVERIFY(expectedSourceSha != sourceSha.value);
         QVERIFY(HasReadDiagnostic(project.archiveSession_->VerifySourceUnchanged(), "SOURCE_CHANGED"));
     }
-    if (mutation == NativeDoodadQtMutation::FollowHeight) {
-        MapData::TerrainBrush brush; brush.kind = MapData::TerrainBrushKind::Raise;
-        brush.radius = 0; brush.strength = 32;
-        const MapData::TerrainStrokePoint point{512, 512};
-        const auto edited = project.mapEdits_->EditTerrain(brush, std::span(&point, 1), true);
-        QVERIFY2(edited.Succeeded(), ReadDiagnosticText(edited).c_str());
-        QVERIFY(project.ObserveMapDataEdit("桥Z随地形改变"));
-        QVERIFY(project.mapEdits_->Snapshot().Doodads()->doodads[0].position[2] != 0);
-        PushMapDataEdit(project, "Bridge followed terrain height", "桥摆放高度随地形改变");
-        // 纯高度通行不变仍属既有快路径；再改成深水，明确进入本单元的Native重建门。
-        brush.kind = MapData::TerrainBrushKind::WaterHeight; brush.waterHeight = 160;
-        const auto deepened = project.mapEdits_->EditTerrain(brush, std::span(&point, 1), false);
-        QVERIFY2(deepened.Succeeded(), ReadDiagnosticText(deepened).c_str());
-        QVERIFY(project.ObserveMapDataEdit("已有桥Z变化与实际深水重建组合"));
-        QCOMPARE(project.mapEdits_->Terrain()->vertices[4 * 9 + 4].groundHeightRaw, std::uint16_t{8320});
-        QCOMPARE(project.mapEdits_->Terrain()->vertices[4 * 9 + 4].waterHeightAndFlagsRaw, std::uint16_t{8832});
-    } else QVERIFY(DeepenNativePathingQtProject(project));
+    QVERIFY(DeepenNativePathingQtProject(project));
     PushMapDataEdit(project, "Rejected native doodad water depth", "非法装饰物来源必须在写出前拒绝");
     const auto* archive = project.archiveSession_.get(); const auto* edits = project.mapEdits_.get();
     const auto session = project.mapEdits_->SessionIdentity();
@@ -3034,13 +3020,6 @@ void EditorProjectTests::CheckNativeDoodadWorkerRejectsBeforeWrite(const std::ve
         job->inPlace = true;
         job->inPlaceOptions.backupDirectory = std::filesystem::path(root.filePath("backups").toStdWString());
         QVERIFY(std::filesystem::create_directory(job->inPlaceOptions.backupDirectory));
-    }
-    if (mutation == NativeDoodadQtMutation::ResourceReplacement) {
-        const auto texture = std::find_if(members.begin(), members.end(),
-            [](const auto& member) { return member.name == "PathTextures/bridge.tga"; });
-        QVERIFY(texture != members.end());
-        auto changed = texture->data; changed[18] ^= std::byte{1};
-        job->replacements.push_back({texture->name, std::move(changed)});
     }
     if (beforePublish) {
         const auto* task = job.get();
@@ -3068,8 +3047,7 @@ void EditorProjectTests::CheckNativeDoodadWorkerRejectsBeforeWrite(const std::ve
     QCOMPARE(project.editRevision_.Baseline(EditSaveTarget::Map)->revision, baseline->revision);
     QCOMPARE(project.editRevision_.Baseline(EditSaveTarget::Map)->scopes, baseline->scopes);
     QVERIFY(project.HasUnsavedMapChanges() && project.mapEdits_->CanUndo());
-    const int expectedUndoCount = mutation == NativeDoodadQtMutation::FollowHeight ? 2 : 1;
-    QCOMPARE(undo.count(), expectedUndoCount); QCOMPARE(undo.index(), expectedUndoCount);
+    QCOMPARE(undo.count(), 1); QCOMPARE(undo.index(), 1);
     QVERIFY(undo.canUndo() && !undo.canRedo());
     QCOMPARE(Sha256File(source).value, expectedSourceSha);
 }
@@ -3209,8 +3187,6 @@ void EditorProjectTests::WalkableDestructableOriginalVariants_data() {
             add(scenario, "TERRAIN_NATIVE_OBJECT_METADATA");
         for (const auto* scenario : {"rotation-above-domain", "rotation-below-domain"})
             add(scenario, "TERRAIN_DOODAD_FIXED_ROTATION");
-        add("follow-z", "TERRAIN_WALKABLE_DESTRUCTABLE_DOODADS_CHANGED");
-        add("pathing-resource-drift", "TERRAIN_NATIVE_PAIR_RULE_CHANGED");
         add("source-drift", "SOURCE_CHANGED");
     }
 }
@@ -3278,9 +3254,7 @@ void EditorProjectTests::WalkableDestructableOriginalVariants() {
     }
     if (code.isEmpty()) return CheckNativeDoodadNormalSaveAndUndoRedo(members, inPlace, false,
         scenario == "rotation-between" || scenario == "other-field" ? &fixture.editedPathing : nullptr);
-    const auto mutation = scenario == "follow-z" ? NativeDoodadQtMutation::FollowHeight
-        : scenario == "pathing-resource-drift" ? NativeDoodadQtMutation::ResourceReplacement
-        : scenario == "source-drift" ? NativeDoodadQtMutation::SourceDrift : NativeDoodadQtMutation::None;
+    const auto mutation = scenario == "source-drift" ? NativeDoodadQtMutation::SourceDrift : NativeDoodadQtMutation::None;
     const auto expectedCode = code.toUtf8();
     CheckNativeDoodadWorkerRejectsBeforeWrite(members, inPlace, expectedCode.constData(), mutation);
 }
@@ -3337,8 +3311,6 @@ void EditorProjectTests::WalkableDestructableCustomWorkerRejectsBeforeWrite_data
         add("child-doodad-collision", "TERRAIN_NATIVE_OBJECT_CLASS_AMBIGUOUS");
         add("rotation-wire-real", "TERRAIN_NATIVE_OBJECT_BRIDGE_TYPE");
         add("rotation-above-domain", "TERRAIN_DOODAD_FIXED_ROTATION");
-        add("follow-z", "TERRAIN_WALKABLE_DESTRUCTABLE_DOODADS_CHANGED");
-        add("pathing-resource-drift", "TERRAIN_NATIVE_PAIR_RULE_CHANGED");
         add("source-drift", "SOURCE_CHANGED");
     }
 }
@@ -3376,9 +3348,7 @@ void EditorProjectTests::WalkableDestructableCustomWorkerRejectsBeforeWrite() {
     const auto wire = NativeObjectCodec(ObjectType::Destructable).Serialize(*native); QVERIFY(wire.Succeeded() && wire.value);
     const auto output = std::find_if(members.begin(), members.end(), [](const auto& member) { return member.name == "war3map.w3b"; });
     QVERIFY(output != members.end()); output->data = *wire.value;
-    const auto mutation = scenario == "follow-z" ? NativeDoodadQtMutation::FollowHeight
-        : scenario == "pathing-resource-drift" ? NativeDoodadQtMutation::ResourceReplacement
-        : scenario == "source-drift" ? NativeDoodadQtMutation::SourceDrift : NativeDoodadQtMutation::None;
+    const auto mutation = scenario == "source-drift" ? NativeDoodadQtMutation::SourceDrift : NativeDoodadQtMutation::None;
     const auto expectedCode = code.toUtf8();
     CheckNativeDoodadWorkerRejectsBeforeWrite(members, inPlace, expectedCode.constData(), mutation);
 }
@@ -3516,8 +3486,6 @@ void EditorProjectTests::WalkableDestructableStatesAndDrift_data() {
         };
         for (const auto* state : {"flags-one", "flags-three", "flags-five", "flags-eight", "flags-unknown", "dead", "damaged", "life-unknown"})
             add(state, ""); // 能存
-        add("follow-z", "TERRAIN_WALKABLE_DESTRUCTABLE_DOODADS_CHANGED");
-        add("pathing-resource-drift", "TERRAIN_NATIVE_PAIR_RULE_CHANGED");
         add("source-drift", "SOURCE_CHANGED");
     }
 }
@@ -3546,11 +3514,75 @@ void EditorProjectTests::WalkableDestructableStatesAndDrift() {
             expected[16 + y * 32 + x] |= std::byte{2};
         return CheckNativeDoodadNormalSaveAndUndoRedo(members, inPlace, false, &expected);
     }
-    const auto mutation = scenario == "follow-z" ? NativeDoodadQtMutation::FollowHeight
-        : scenario == "pathing-resource-drift" ? NativeDoodadQtMutation::ResourceReplacement
-        : scenario == "source-drift" ? NativeDoodadQtMutation::SourceDrift : NativeDoodadQtMutation::None;
+    const auto mutation = scenario == "source-drift" ? NativeDoodadQtMutation::SourceDrift : NativeDoodadQtMutation::None;
     const auto expectedCode = code.toUtf8();
     CheckNativeDoodadWorkerRejectsBeforeWrite(members, inPlace, expectedCode.constData(), mutation);
+}
+
+void EditorProjectTests::BridgeFollowsTerrainAndChangesTextureInOneSave_data() {
+    QTest::addColumn<QString>("bridge"); QTest::addColumn<bool>("newTexture"); QTest::addColumn<bool>("inPlace");
+    for (const auto* bridge : {"standard", "original", "custom"}) for (const bool newTexture : {false, true}) for (const bool inPlace : {false, true}) {
+        const auto name = QString("%1-%2-%3").arg(bridge).arg(newTexture ? "height-and-texture" : "height").arg(inPlace ? "in-place" : "save-as").toUtf8();
+        QTest::newRow(name.constData()) << QString::fromLatin1(bridge) << newTexture << inPlace;
+    }
+}
+
+void EditorProjectTests::BridgeFollowsTerrainAndChangesTextureInOneSave() {
+    QFETCH(QString, bridge); QFETCH(bool, newTexture); QFETCH(bool, inPlace);
+    // 桥的占地图是 4x4 全白，占 x16..19、y14..17；三种桥（标准、改过的标准、自定义）占的格子一样。
+    const auto members = bridge == "standard" ? WalkableDestructableQtMembers(false)
+        : WalkableDestructableNativeQtMembers("path", bridge == "custom" ? "Nb01" : "").members;
+    QVERIFY(!members.empty());
+    QTemporaryDir root; QVERIFY(root.isValid());
+    const auto source = std::filesystem::path(root.filePath("bridge-source.w3x").toStdWString());
+    QVERIFY(WriteVerifiedArchive(source, members).Succeeded());
+    const auto sourceSha = Sha256File(source); QVERIFY(sourceSha.Succeeded());
+    EditorProject project; QUndoStack undo; project.mapDataUndoStack_ = &undo;
+    QVERIFY(BindTerrainSaveProject(project, source));
+    // 桥东边的顶点（640,512）抬高 8，桥跟着升高；再把（512,512）的水加深。
+    MapData::TerrainBrush brush; brush.kind = MapData::TerrainBrushKind::Raise; brush.radius = 0; brush.strength = 8;
+    const MapData::TerrainStrokePoint point{640, 512};
+    const auto raised = project.mapEdits_->EditTerrain(brush, std::span(&point, 1), true);
+    QVERIFY2(raised.Succeeded(), ReadDiagnosticText(raised).c_str());
+    QVERIFY(project.ObserveMapDataEdit("桥随地形升高"));
+    PushMapDataEdit(project, "Bridge followed terrain height", "桥摆放高度随地形改变");
+    const auto placed = project.mapEdits_->Snapshot(); QVERIFY(placed.Doodads());
+    QVERIFY(placed.Doodads()->doodads[0].position[2] > 0);
+    const auto doodads = placed.Doodads()->Serialize(); QVERIFY(doodads.Succeeded() && doodads.value);
+    QVERIFY(DeepenNativePathingQtProject(project));
+    PushMapDataEdit(project, "Deeper water at the bridge", "桥下水面加深");
+
+    const auto target = inPlace ? source : std::filesystem::path(root.filePath("bridge-saved.w3x").toStdWString());
+    auto job = FreezeNativePathingQtJob(project, target); QVERIFY(job && job->terrainDerivationRequired);
+    job->terrainSessionSnapshot = project.mapEdits_->FreezeForSave();
+    if (inPlace) {
+        job->inPlace = true;
+        job->inPlaceOptions.backupDirectory = std::filesystem::path(root.filePath("backups").toStdWString());
+        QVERIFY(std::filesystem::create_directory(job->inPlaceOptions.backupDirectory));
+    }
+    // 深水只加在桥外（x14、15）。新占地图的后两行是黑的，对应世界里的 x18、19：那两列露出浅水。
+    auto pathing = members[2].data;
+    for (std::size_t y = 14; y < 18; ++y) for (std::size_t x = 14; x < 16; ++x) pathing[16 + y * 32 + x] |= std::byte{2};
+    std::vector<std::byte> texture;
+    if (newTexture) {
+        const auto old = std::find_if(members.begin(), members.end(), [](const auto& member) { return member.name == "PathTextures/bridge.tga"; });
+        QVERIFY(old != members.end()); texture = old->data;
+        for (std::size_t y = 2; y < 4; ++y) for (std::size_t x = 0; x < 4; ++x) for (std::size_t channel = 0; channel < 3; ++channel)
+            texture[18 + (y * 4 + x) * 4 + channel] = std::byte{};
+        job->replacements.push_back({"PathTextures/bridge.tga", texture});
+        const auto outside = members[2].data[16 + 2 * 32 + 2]; // 远处没有物体的浅水格
+        for (std::size_t y = 14; y < 18; ++y) for (std::size_t x = 18; x < 20; ++x) pathing[16 + y * 32 + x] = outside;
+    }
+    InstallMapSaveDerivedPreparation(*job); EditorProject::RunMapSave(*job);
+    QVERIFY2(job->succeeded, ReadDiagnosticText(*job).c_str());
+    QVERIFY(job->nextSession && job->terrainSavePlan && job->terrainSavePlan->RebuiltPathing());
+    const auto readback = MapArchiveSession::Open(target); QVERIFY(readback.Succeeded());
+    QCOMPARE(readback.value->ReadMember("war3map.doo").value, doodads.value);
+    QCOMPARE(readback.value->ReadMember("war3map.wpm").value, std::optional(pathing));
+    if (newTexture) QCOMPARE(readback.value->ReadMember("PathTextures/bridge.tga").value, std::optional(texture));
+    if (inPlace) QCOMPARE(Sha256File(job->backup).value, sourceSha.value);
+    else QCOMPARE(Sha256File(source).value, sourceSha.value);
+    if (!newTexture) QVERIFY(project.CommitMapSave(*job) && !project.HasUnsavedMapChanges());
 }
 
 void EditorProjectTests::NativeObjectCatalogReadLeaseBlocksSourceWrite() {
