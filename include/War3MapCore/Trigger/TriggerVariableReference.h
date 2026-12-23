@@ -26,10 +26,10 @@ struct GlobalReferenceCandidate {
     std::string value; // 参数里实际存的引用：变量原名或 gg_trg_ 生成名
     std::string name;  // 显示名：变量名或触发器名
     std::string type;
+    bool isArray = false; // 选中后还要填下标
 };
 struct GlobalReferenceCandidates {
     std::vector<GlobalReferenceCandidate> items; // 先变量（声明顺序），后触发器（目录顺序）
-    std::size_t arrays = 0;           // 需要下标、未列出的数组变量
     std::size_t clashingTriggers = 0; // 生成名重复、不能引用的触发器
 };
 // 参数“变量”来源可直接选的全局引用；取值面板、参数对话框共用，资格与 ResolveVariableReference 一致。

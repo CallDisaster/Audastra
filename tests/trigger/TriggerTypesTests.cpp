@@ -328,6 +328,51 @@ void TestTriggerTypes() {
     const EncodedTriggerDocument again = Encode(document, *catalog.value);
     Check(again.wtg == pristine.wtg, "redo/undo cycle not byte-identical");
 
+    // 数组变量：挂上下标、下标里放函数、换成另一个数组（下标留着）、整个摘掉；撤销重做都逐字节还原。
+    {
+        auto arrays = document;
+        for (const auto& [name, array] : {std::pair{"Slots", true}, std::pair{"Others", true}, std::pair{"Plain", false}})
+            Check(Editor::AddVariable(arrays, name, "real", array).Succeeded(), "add array probe");
+        const StableId target = Arg(arrays, Root(arrays, 3), 0).id;
+        const auto at = [&](std::size_t index) { return Editor::ArgumentAt(arrays, Root(arrays, 3), 0, index); };
+        const auto original = Encode(arrays, *catalog.value);
+        Check(!Editor::AppendArgumentIndex(arrays, target, "Slots").Succeeded(), "an index was put on top of a function");
+        const auto freed = Editor::DetachArgumentCall(arrays, target);
+        Check(freed.Succeeded() && !Editor::AppendArgumentIndex(arrays, target, "Plain").Succeeded(), "a plain variable took an index");
+        const auto indexed = Editor::AppendArgumentIndex(arrays, target, "Slots");
+        Check(indexed.Succeeded() && at(0)->type == 1 && at(0)->value.text == "Slots" && at(0)->insertIndex == 1
+            && at(1) && at(1)->type == 3 && at(1)->value.text == "0" && !at(2), "an array did not get an index of 0");
+        Check(codec.Validate(arrays, *catalog.value).Succeeded(), "indexed document invalid");
+        const auto zero = Encode(arrays, *catalog.value);
+        Check(!Editor::AppendArgumentIndex(arrays, target, "Others").Succeeded(), "a second index was added");
+        Check(!Editor::SetScalarArgument(arrays, target, 3, "1").Succeeded() && !Editor::SetScalarArgument(arrays, target, 1, "Plain").Succeeded(),
+            "an index was left behind under a plain value");
+        Check(Editor::SetScalarArgument(arrays, target, 1, "Others").Succeeded() && at(0)->value.text == "Others" && at(1),
+            "the index did not stay with another array");
+        Check(Editor::SetScalarArgument(arrays, target, 1, "Slots").Succeeded(), "back to the first array");
+        const auto call = Editor::AppendArgumentCall(arrays, *catalog.value, at(1)->id, "integer", "GetHandleId");
+        Check(call.Succeeded() && at(1)->callEca && codec.Validate(arrays, *catalog.value).Succeeded(), "a function in the index was refused");
+        const auto full = Encode(arrays, *catalog.value);
+        const std::size_t ecas = arrays.ecaNodes.size(), arguments = arrays.argumentNodes.size();
+        const auto dropped = Editor::DetachArgumentCall(arrays, target);
+        Check(dropped.Succeeded() && at(0)->type == 3 && at(0)->insertIndex == 0 && !at(1) && arrays.ecaNodes.size() < ecas
+            && arrays.argumentNodes.size() < arguments && codec.Validate(arrays, *catalog.value).Succeeded(), "the index was not removed as a whole");
+        Check(Editor::UndoDetachArgumentCall(arrays, *dropped.value).Succeeded() && Encode(arrays, *catalog.value).wtg == full.wtg, "undo of the removal");
+        Check(Editor::RedoDetachArgumentCall(arrays, *dropped.value).Succeeded() && !at(1), "redo of the removal");
+        Check(Editor::UndoDetachArgumentCall(arrays, *dropped.value).Succeeded() && Encode(arrays, *catalog.value).wtg == full.wtg, "undo after redo");
+        Check(Editor::UndoAppend(arrays, *call.value).Succeeded() && Encode(arrays, *catalog.value).wtg == zero.wtg, "undo of the function");
+        Check(Editor::UndoAppend(arrays, *indexed.value).Succeeded() && !at(1), "undo of the index");
+        Check(Editor::RedoAppend(arrays, *indexed.value).Succeeded() && Encode(arrays, *catalog.value).wtg == zero.wtg, "redo of the index");
+        Check(Editor::UndoAppend(arrays, *indexed.value).Succeeded() && Editor::UndoDetachArgumentCall(arrays, *freed.value).Succeeded()
+            && Encode(arrays, *catalog.value).wtg == original.wtg, "undo back to the start");
+        // 坏数据：下标同时是另一个参数，拒绝而不是把那个参数也删掉。
+        Check(Editor::DetachArgumentCall(arrays, target).Succeeded() && Editor::SetScalarArgument(arrays, target, 1, "Slots").Succeeded(), "shared setup");
+        auto* shared = Editor::FindArgument(arrays, target);
+        shared->insertIndex = 1; shared->indexArgument = Root(arrays, 1).arguments[1];
+        const std::size_t kept = arrays.argumentNodes.size();
+        Check(!Editor::DetachArgumentCall(arrays, target).Succeeded() && arrays.argumentNodes.size() == kept, "a shared index took another argument with it");
+    }
+
     // 删除中间的语句子树再撤销：节点回到原索引（与删除前逐项相同），此前的尾部回执仍然有效。
     auto tail = Editor::AppendRootEca(document, *catalog.value, document.triggers.front().id, UiDefinitionKind::Action, "UseReal");
     Check(tail.Succeeded(), "AppendRootEca");

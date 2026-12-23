@@ -62,7 +62,9 @@ public:
         TriggerFunctionList::CategoryIcon categoryIcon = {},
         QWidget* parent = nullptr,
         std::shared_ptr<const War3Map::Trigger::MapObjectReferenceSnapshot> mapObjects = {},
-        QString mapObjectFailure = {});
+        QString mapObjectFailure = {},
+        // 大于 0：改的不是参数本身，而是它的第几层数组下标。
+        std::size_t index = 0);
     ~TriggerValuePanel() override;
 
     void SetChosen(std::function<void(const TriggerValueChoice&)> chosen) { chosen_ = std::move(chosen); }
@@ -70,8 +72,10 @@ public:
         std::optional<QString> stringBody = std::nullopt);
     // 参数由函数提供时：打开该函数调用自身的参数。
     void SetEditCall(std::function<void(War3Map::StableId callEcaId)> editCall) { editCall_ = std::move(editCall); }
+    // 当前值是数组变量时：打开它的下标。
+    void SetEditIndex(std::function<void()> editIndex) { editIndex_ = std::move(editIndex); }
     // “在地图中选择”：显示按钮，点击后关闭面板并交给调用方切到世界页点选（原版 WE 的选择单位）。
-    // 是否可点选由调用方按共用服务判定后才设置；数组下标参数不显示。
+    // 是否可点选由调用方按共用服务判定后才设置。
     void SetMapPick(std::function<void()> pick);
     // 联机时：开着就算停在这一格；别人也停在这里时标题右边有他的头像。
     void ShowPeople(War3Map::UiKit::FieldPresence* presence, War3Map::UiKit::FieldPlace place);
@@ -118,6 +122,8 @@ private:
     // 打开面板时的样子，自己留一份：面板开着时 AI 或别人会增删语句，文档里的节点随之搬家。
     std::unique_ptr<const War3Map::Trigger::EcaNode> eca_;
     std::size_t position_ = 0;
+    std::size_t index_ = 0;
+    QString indexText_; // 当前值是数组变量时，写在变量名后面的“[下标]”
     std::string declared_; // 定义中的声明类型（scriptcode、AnyGlobal 等决定页签）
     std::string type_;     // 解析后的期望类型
     std::unique_ptr<const War3Map::Trigger::ArgumentNode> argument_;
@@ -140,6 +146,7 @@ private:
     War3Map::UiKit::ToolPopupDismissal* dismissal_ = nullptr;
     std::function<void(const TriggerValueChoice&)> chosen_;
     std::function<void(War3Map::StableId)> editCall_;
+    std::function<void()> editIndex_;
     std::function<void()> mapPick_;
     // 面板底部“新建变量并使用”按钮当前的动作。
     std::function<void()> createAction_;

@@ -221,7 +221,8 @@ Status MakePreplacedProject(QtProject::EditorProject& project, const std::filesy
         "[SetVariable]\ndescription=\"设置 ${变量} 为 ${值}\"\n[[.args]]\ntype=AnyGlobal\n[[.args]]\ntype=Null\n")
         + (auxiliary ? "[ReadPlaces]\ndescription=\"${矩形区域} ${镜头}\"\n[[.args]]\ntype=rect\n[[.args]]\ntype=camerasetup\n" : ""));
     if (auxiliary)
-        WriteUtf8(root / "ui/base/call.txt", "[GetTriggerUnit]\ntitle=\"触发单位\"\ndescription=\"触发单位\"\nreturns=unit\n");
+        WriteUtf8(root / "ui/base/call.txt", "[GetTriggerUnit]\ntitle=\"触发单位\"\ndescription=\"触发单位\"\nreturns=unit\n"
+            "[CountSlots]\ntitle=\"空位数\"\ndescription=\"空位数\"\nreturns=integer\n");
     auto catalog = Trigger::UiCatalog::Load(root);
     if (!catalog.Succeeded()) return {catalog.diagnostics};
     project.uiCatalog_ = std::make_unique<Trigger::UiCatalog>(std::move(*catalog.value));
@@ -346,6 +347,7 @@ private slots:
     void MapPickResolvesOnlyAcceptedObjects();
     void ValuePanelMapPickFillsListValue();
     void ParameterDialogMapPickKeepsWindow();
+    void ArrayVariablesTakeAnIndex();
     void PeopleOnTheSameParameterShow();
 };
 
@@ -1817,6 +1819,184 @@ void TriggerValueTests::ValuePanelMapPickFillsListValue() {
 
 // 参数窗口“在地图中选择”：窗口收起后点选，回到同一窗口；确定后与列表选择同一值、同一份快照核对。
 // 取消回到窗口保持原值；点选期间触发器被改则窗口作废；点选后地图再改，确定时拒绝。
+// 数组变量：列表里直接能选，选中后接着填下标；下标可以是数字、变量、数组、函数；换成普通变量时下标一起去掉。
+// 参数窗口同样能选、能填。每一步都能撤销，全部撤销后逐字节还原。
+void TriggerValueTests::ArrayVariablesTakeAnIndex() {
+    using Editor = Trigger::TriggerDocumentEditor;
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    QtProject::EditorProject project;
+    const auto initialized = MakePreplacedProject(project, temporary.path().toStdWString(), true);
+    QVERIFY2(initialized.Succeeded(), initialized.diagnostics.empty() ? "" : initialized.diagnostics.front().message.c_str());
+    auto& document = *project.triggerDocument_;
+    struct Variable { const char* name; const char* type; bool array; };
+    for (const auto& variable : {Variable{"Squad", "unit", true}, Variable{"Guards", "unit", true}, Variable{"Slot", "integer", false}, Variable{"Slots", "integer", true}})
+        QVERIFY(Editor::AddVariable(document, variable.name, variable.type, variable.array).Succeeded());
+    Modules::TriggerModule module(project);
+    QWidget* page = module.Widget();
+    page->resize(1000, 650);
+    page->show();
+    QVERIFY(module.Reveal({"triggers", "trigger", "ReadPlaced", {}}));
+    auto* stack = project.triggerUndoStack_;
+    const auto bytes = [&] {
+        const auto encoded = Trigger::WtgWctCodec{}.Serialize(document, *project.uiCatalog_);
+        return encoded.Succeeded() ? encoded.value->wtg : std::vector<std::byte>{};
+    };
+    const auto pristine = bytes();
+    QVERIFY(!pristine.empty());
+    const StableId target = RootEca(project, 1).id; // 设置 PickedUnit 为 PickedUnit
+    const auto sentence = [&] { return QString::fromStdString(Trigger::PresentEca(document, RootEca(project, 1), *project.uiCatalog_).text); };
+    const auto open = [&](std::size_t position) {
+        module.OpenValuePanel(target, position, QRect(page->mapToGlobal(QPoint(30, 30)), QSize(40, 20)));
+        return module.ValuePanel() != nullptr;
+    };
+    const auto pick = [&](const char* value) {
+        auto* list = Variables(module.ValuePanel());
+        const int row = FindValue(list, QString::fromLatin1(value));
+        if (row < 0) return false;
+        list->setCurrentRow(row);
+        module.ValuePanel()->Apply();
+        return true;
+    };
+    const auto onIndex = [&] { return module.ValuePanel() && module.ValuePanel()->ExpectedType() == "integer"; };
+    const auto type = [&](const QString& text) {
+        auto* tabs = module.ValuePanel()->findChild<QTabBar*>(QStringLiteral("valuePanelTabs"));
+        for (int i = 0; i < tabs->count(); ++i) if (tabs->tabText(i) == QStringLiteral("值")) tabs->setCurrentIndex(i);
+        module.ValuePanel()->findChild<QLineEdit*>(QStringLiteral("valuePanelSearch"))->setText(text);
+        module.ValuePanel()->Apply();
+    };
+
+    // 赋值目标：数组和普通变量都在；选中数组后接着出现下标的面板。
+    QVERIFY(open(0));
+    auto* list = Variables(module.ValuePanel());
+    QVERIFY(list->item(FindValue(list, QStringLiteral("Squad")))->text().startsWith(QStringLiteral("Squad[ ]")));
+    QVERIFY(pick("Squad"));
+    QTRY_VERIFY(onIndex());
+    QVERIFY(module.ValuePanel()->findChild<QLabel*>(QStringLiteral("valuePanelTitle"))->text().startsWith(QStringLiteral("Squad 的下标")));
+    QCOMPARE(sentence(), QStringLiteral("设置 Squad[0] 为 PickedUnit"));
+    // 不是整数的写不进去，面板留着让作者改。
+    type(QStringLiteral("abc"));
+    QVERIFY(onIndex());
+    QCOMPARE(sentence(), QStringLiteral("设置 Squad[0] 为 PickedUnit"));
+    type(QStringLiteral("3"));
+    QTRY_COMPARE(sentence(), QStringLiteral("设置 Squad[3] 为 PickedUnit"));
+    QVERIFY(!module.ValuePanel());
+
+    // 换成另一个数组：下标留着，不再追问。
+    QVERIFY(open(0));
+    QCOMPARE(module.ValuePanel()->findChild<QLabel*>(QStringLiteral("valuePanelCurrentName"))->toolTip().isEmpty(), false);
+    QVERIFY(pick("Guards"));
+    QTRY_COMPARE(sentence(), QStringLiteral("设置 Guards[3] 为 PickedUnit"));
+    QVERIFY(!module.ValuePanel());
+
+    // “修改下标”：可以放整数变量、整数数组（再填它的下标）和返回整数的函数，单位变量不在里面。
+    const auto editIndex = [&] {
+        if (!open(0)) return false;
+        auto* button = module.ValuePanel()->findChild<QPushButton*>(QStringLiteral("valuePanelEditCall"));
+        if (!button || !button->isVisibleTo(module.ValuePanel()) || button->text() != QStringLiteral("修改下标")) return false;
+        button->click();
+        return QTest::qWaitFor(onIndex, 2000);
+    };
+    QVERIFY(editIndex());
+    list = Variables(module.ValuePanel());
+    QVERIFY(FindValue(list, QStringLiteral("Slot")) >= 0 && FindValue(list, QStringLiteral("Slots")) >= 0);
+    QVERIFY(FindValue(list, QStringLiteral("Squad")) < 0 && FindValue(list, QStringLiteral("PickedUnit")) < 0);
+    QVERIFY(pick("Slot"));
+    QTRY_COMPARE(sentence(), QStringLiteral("设置 Guards[Slot] 为 PickedUnit"));
+    QVERIFY(editIndex());
+    QVERIFY(pick("Slots"));
+    QTRY_COMPARE(sentence(), QStringLiteral("设置 Guards[Slots[0]] 为 PickedUnit"));
+    QTRY_VERIFY(onIndex());
+    type(QStringLiteral("7"));
+    QTRY_COMPARE(sentence(), QStringLiteral("设置 Guards[Slots[7]] 为 PickedUnit"));
+    TriggerValueChoice count;
+    count.valueKind = 2;
+    count.callFunction = "CountSlots";
+    QVERIFY(module.ApplyValueChoice(target, 0, count, 1));
+    QCOMPARE(sentence(), QStringLiteral("设置 Guards[空位数] 为 PickedUnit"));
+
+    // 读取的参数一样；换成普通变量时下标连同里面的函数一起去掉，参数池不留多余的节点。
+    QVERIFY(open(1));
+    QVERIFY(pick("Squad"));
+    QTRY_VERIFY(onIndex());
+    module.ValuePanel()->close();
+    QTRY_VERIFY(!module.ValuePanel());
+    QCOMPARE(sentence(), QStringLiteral("设置 Guards[空位数] 为 Squad[0]"));
+    QVERIFY(open(1));
+    QVERIFY(pick("PickedUnit"));
+    QTRY_COMPARE(sentence(), QStringLiteral("设置 Guards[空位数] 为 PickedUnit"));
+    QVERIFY(open(0));
+    QVERIFY(pick("PickedUnit"));
+    QTRY_COMPARE(sentence(), QStringLiteral("设置 PickedUnit 为 PickedUnit"));
+    QVERIFY(bytes() == pristine);
+
+    // 撤销、重做整串：两头都逐字节相同，中间每一步都是有效的文档。
+    const int steps = stack->index();
+    while (stack->canUndo()) { stack->undo(); QVERIFY(!bytes().empty()); }
+    QVERIFY(bytes() == pristine);
+    while (stack->canRedo()) { stack->redo(); QVERIFY(!bytes().empty()); }
+    QCOMPARE(stack->index(), steps);
+    QVERIFY(bytes() == pristine);
+
+    // 参数窗口：选数组后按“应用参数”，接着出现下标的窗口；填好回到原来的窗口，按钮上写着下标。
+    QtProject::WorldPickBroker broker;
+    auto* logic = page->findChild<QTreeView*>(QStringLiteral("triggerLogicTree"));
+    QVERIFY(logic);
+    const auto statement = [&] {
+        auto* model = dynamic_cast<TriggerEcaModel*>(logic->model());
+        return model ? model->index(1, 0, model->index(2, 0)) : QModelIndex{};
+    };
+    const auto save = [](TriggerParameterDialog* dialog) {
+        dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+    };
+    const auto indexButton = [](TriggerParameterDialog* dialog) {
+        const auto rows = dialog->findChildren<QWidget*>(QStringLiteral("parameterRow"));
+        return rows.isEmpty() ? nullptr : rows.front()->findChild<QPushButton*>(QStringLiteral("parameterIndexEdit"));
+    };
+    QString offered, shown;
+    bool hidden = false, invalid = false;
+    const auto chooseSquad = [&](TriggerParameterDialog* dialog) {
+        if (dialog == nullptr) return false;
+        auto* references = dialog->findChild<QComboBox*>(QStringLiteral("parameterVariableValue"));
+        hidden = !indexButton(dialog)->isVisible();
+        references->setCurrentIndex(references->findData(QStringLiteral("Squad")));
+        offered = indexButton(dialog)->isVisible() ? indexButton(dialog)->text() : QString{};
+        save(dialog);
+        return true;
+    };
+    const auto fillIndex = [&](const QString& text) {
+        return [&, text](TriggerParameterDialog* dialog) {
+            if (dialog == nullptr || dialog->findChildren<QWidget*>(QStringLiteral("parameterRow")).size() != 1) return false;
+            auto* value = dialog->findChild<QLineEdit*>(QStringLiteral("parameterScalarValue"));
+            invalid = value->text() != QStringLiteral("0");
+            value->setText(text);
+            save(dialog);
+            return true;
+        };
+    };
+    QVERIFY(DriveParameterDialog(logic, statement(), broker, {chooseSquad, fillIndex(QStringLiteral("2")),
+        [&](TriggerParameterDialog* dialog) {
+            if (dialog == nullptr || dialog->findChildren<QWidget*>(QStringLiteral("parameterRow")).size() != 2) return false;
+            shown = indexButton(dialog)->text();
+            static_cast<QDialog*>(dialog)->reject();
+            return true;
+        }}));
+    QVERIFY(hidden && !invalid);
+    QCOMPARE(offered, QStringLiteral("下标 [0]"));
+    QCOMPARE(shown, QStringLiteral("下标 [2]"));
+    QCOMPARE(sentence(), QStringLiteral("设置 Squad[2] 为 PickedUnit"));
+    // 下标写成文字：不写进去，下标保持原样，并说明原因。
+    QVERIFY(DriveParameterDialog(logic, statement(), broker, {
+        [&](TriggerParameterDialog* dialog) {
+            if (dialog == nullptr) return false;
+            indexButton(dialog)->click();
+            return true;
+        }, fillIndex(QStringLiteral("two"))}));
+    QCOMPARE(sentence(), QStringLiteral("设置 Squad[2] 为 PickedUnit"));
+    while (stack->canUndo()) stack->undo();
+    QVERIFY(bytes() == pristine);
+}
+
 void TriggerValueTests::ParameterDialogMapPickKeepsWindow() {
     using Broker = QtProject::WorldPickBroker;
     using MapData::PlacementFile;

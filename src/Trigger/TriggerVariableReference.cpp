@@ -49,8 +49,8 @@ GlobalReferenceCandidates CollectGlobalReferenceCandidates(const TriggerDocument
     GlobalReferenceCandidates result;
     for (const auto& variable : document.variables) {
         if (!anyGlobal && !types.AcceptsVariable(expectedType, variable.typeName.text, variable.isArray != 0)) continue;
-        if (variable.isArray != 0) { ++result.arrays; continue; }
-        result.items.push_back({VariableReferenceKind::Declared, variable.name.text, variable.name.text, variable.typeName.text});
+        result.items.push_back({VariableReferenceKind::Declared, variable.name.text, variable.name.text, variable.typeName.text,
+            variable.isArray != 0});
     }
     // 与脚本生成同一资格：注释、禁用的不生成全局；生成名冲突的提交时也会被拒绝，这里不列出。
     if (writableTarget || anyGlobal || !types.Accepts(expectedType, "trigger")) return result;

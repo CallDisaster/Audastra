@@ -57,7 +57,8 @@ std::optional<QString> CurrentStringBody(const QtProject::EditorProject& project
 } // namespace
 
 bool TriggerModule::ApplyArgumentEdits(StableId ecaId, const std::vector<TriggerArgumentEditRequest>& requests,
-    const QString& label, std::unique_ptr<QUndoCommand> prefix, std::optional<StableId>* newNestedEcaId) {
+    const QString& label, std::unique_ptr<QUndoCommand> prefix, std::optional<StableId>* newNestedEcaId,
+    std::optional<StableId>* newIndexOwner) {
     auto& document = *project_.triggerDocument_;
     // 参数窗口里在地图中选的预放对象：与取值面板同一核对（CheckReferenceChoice），来源变了就拒绝，不填过期编号。
     for (const auto& request : requests) {
@@ -161,6 +162,13 @@ bool TriggerModule::ApplyArgumentEdits(StableId ecaId, const std::vector<Trigger
         return call != nullptr && request.valueKind == 2 && request.callArguments.empty() &&
             (!request.callFunction.has_value() || *request.callFunction == call->name.text);
     };
+    // 数组变量要带下标，别的来源不带。
+    const auto takesIndex = [&document](const TriggerArgumentEditRequest& request) {
+        if (request.valueKind != 1) return false;
+        const auto reference = Trigger::ResolveVariableReference(document, request.value);
+        return reference.Succeeded() && reference.value->isArray;
+    };
+    std::vector<StableId> changed;
     const auto setScalar = [&](StableId argumentId, std::int32_t kind, const std::string& value) {
         const auto* argument = Editor::FindArgument(document, argumentId);
         // 标着函数却没挂函数的旧参数即使值相同也要改写，清掉标记。
@@ -179,11 +187,12 @@ bool TriggerModule::ApplyArgumentEdits(StableId ecaId, const std::vector<Trigger
         return true;
     };
 
-    // 1. 换来源的函数参数先摘除原函数（压实节点表）；2. 挂接新函数（扩展尾部）；3. 标量。
+    // 1. 换来源的参数先摘除原函数或原下标（压实节点表）；2. 挂接新函数、新下标（扩展尾部）；3. 标量。
     //    失败时按相反顺序回滚，撤销栈也按同一顺序推入。
     for (const TriggerArgumentEditRequest& request : requests) {
         const auto* argument = Editor::FindArgument(document, request.argumentId);
-        if (argument == nullptr || currentCall(*argument) == nullptr || keepsCall(request, *argument)) continue;
+        if (argument == nullptr || (currentCall(*argument) ? keepsCall(request, *argument)
+                : !argument->indexArgument || takesIndex(request))) continue;
         auto detached = Editor::DetachArgumentCall(document, request.argumentId);
         if (!detached.Succeeded()) {
             failed = true;
@@ -195,6 +204,18 @@ bool TriggerModule::ApplyArgumentEdits(StableId ecaId, const std::vector<Trigger
     for (const TriggerArgumentEditRequest& request : requests) {
         if (failed) break;
         const auto* argument = Editor::FindArgument(document, request.argumentId);
+        if (argument != nullptr && !argument->indexArgument && takesIndex(request)) {
+            auto indexed = Editor::AppendArgumentIndex(document, request.argumentId, request.value);
+            if (!indexed.Succeeded()) {
+                failed = true;
+                failureMessage = FirstMessage(indexed.diagnostics, tr("无法使用所选数组变量。"));
+                break;
+            }
+            callReceipts.push_back(std::move(*indexed.value));
+            changed.push_back(request.argumentId);
+            if (newIndexOwner != nullptr && !newIndexOwner->has_value()) *newIndexOwner = request.argumentId;
+            continue;
+        }
         if (argument == nullptr || request.valueKind != 2 || currentCall(*argument) != nullptr ||
             !request.callFunction.has_value()) {
             continue;
@@ -228,7 +249,6 @@ bool TriggerModule::ApplyArgumentEdits(StableId ecaId, const std::vector<Trigger
         if (!setScalar(request.argumentId, request.valueKind, request.value)) failed = true;
     }
     if (!failed) {
-        std::vector<StableId> changed;
         for (const auto& change : scalarChanges) changed.push_back(change.argumentId);
         if (const QString message = CheckChangedReferences(ecaId, changed); !message.isEmpty()) {
             failed = true;
@@ -254,6 +274,7 @@ bool TriggerModule::ApplyArgumentEdits(StableId ecaId, const std::vector<Trigger
         }
         ShowStatus(failed ? failureMessage : tr("修改没有通过 WTG/WCT 图验证，已经回滚。"), 8000);
         if (newNestedEcaId != nullptr) newNestedEcaId->reset();
+        if (newIndexOwner != nullptr) newIndexOwner->reset();
         return false;
     }
 
@@ -262,10 +283,12 @@ bool TriggerModule::ApplyArgumentEdits(StableId ecaId, const std::vector<Trigger
         stack->beginMacro(label);
         if (prefix) stack->push(prefix.release());
         for (auto& receipt : detachReceipts) {
-            stack->push(new DetachArgumentCallUndoCommand(&document, std::move(receipt), tr("替换函数")));
+            const QString text = receipt.rootIndexId ? tr("去掉数组下标") : tr("替换函数");
+            stack->push(new DetachArgumentCallUndoCommand(&document, std::move(receipt), text));
         }
         for (auto& receipt : callReceipts) {
-            stack->push(new AppendEcaUndoCommand(&document, std::move(receipt), tr("选择函数")));
+            const QString text = receipt.rootEcaId ? tr("选择函数") : tr("选择数组变量");
+            stack->push(new AppendEcaUndoCommand(&document, std::move(receipt), text));
         }
         if (!scalarChanges.empty()) {
             stack->push(new EditTriggerArgumentsUndoCommand(&document, std::move(scalarChanges), tr("修改参数值")));
@@ -286,18 +309,19 @@ QString TriggerModule::CheckChangedReferences(StableId ecaId, const std::vector<
     const Trigger::TriggerTypeSystem types(*project_.uiCatalog_);
     std::shared_ptr<const Trigger::MapObjectReferenceSnapshot> mapObjects;
     bool captured = false;
-    for (std::size_t position = 0; position < eca->arguments.size(); ++position) {
-        if (eca->arguments[position] >= document.argumentNodes.size()) continue;
-        const auto& argument = document.argumentNodes[eca->arguments[position]];
-        if (std::find(changed.begin(), changed.end(), argument.id) == changed.end()) continue;
-        const bool writable = (eca->name.text == "SetVariable" && position == 0) ||
-            (definition && Trigger::TriggerTypeSystem::DeclaredType(*definition, position) == "AnyGlobal");
+    // index 大于 0 是数组下标：只收整数。
+    const auto check = [&](const Trigger::ArgumentNode& argument, std::size_t position, std::size_t index) -> QString {
+        const bool writable = index == 0 && ((eca->name.text == "SetVariable" && position == 0) ||
+            (definition && Trigger::TriggerTypeSystem::DeclaredType(*definition, position) == "AnyGlobal"));
         if (writable) {
             const auto checked = types.ValidateWritableVariable(document, argument, types.ValueType(document, argument));
-            if (!checked.Succeeded()) return FirstMessage(checked.diagnostics, tr("赋值目标必须是变量。"));
-            continue;
+            return checked.Succeeded() ? QString{} : FirstMessage(checked.diagnostics, tr("赋值目标必须是变量。"));
         }
-        if (argument.type != 1) continue;
+        if (index > 0 && argument.type == 3) {
+            const auto checked = types.ValidateLiteral("integer", argument.value.text);
+            return checked.Succeeded() ? QString{} : tr("数组下标：%1").arg(FirstMessage(checked.diagnostics, tr("要填整数。")));
+        }
+        if (argument.type != 1) return {};
         auto resolved = Trigger::ResolveVariableReference(document, argument.value.text);
         if (!resolved.Succeeded()) {
             if (!captured) {
@@ -310,10 +334,19 @@ QString TriggerModule::CheckChangedReferences(StableId ecaId, const std::vector<
         const QString name = QString::fromStdString(argument.value.text);
         if (!resolved.Succeeded() || !resolved.value) return tr("“%1”不是已有的变量、触发器或预放对象。").arg(name);
         if (resolved.value->isArray && !argument.indexArgument) return tr("数组变量“%1”需要下标，请在取值面板中选择。").arg(name);
-        const auto expected = ResolvedArgumentType(*eca, position);
+        const auto expected = index > 0 ? std::string("integer") : ResolvedArgumentType(*eca, position);
         if (!types.AcceptsVariable(expected, resolved.value->type, resolved.value->isArray)) {
             return tr("“%1”的类型“%2”不能用于“%3”参数。").arg(name,
                 QString::fromStdString(types.DisplayName(resolved.value->type)), QString::fromStdString(types.DisplayName(expected)));
+        }
+        return {};
+    };
+    for (std::size_t position = 0; position < eca->arguments.size(); ++position) {
+        std::size_t index = 0;
+        for (const auto* argument = Editor::ArgumentAt(document, *eca, position); argument;
+            argument = Editor::ArgumentAt(document, *eca, position, ++index)) {
+            if (std::find(changed.begin(), changed.end(), argument->id) == changed.end()) continue;
+            if (QString message = check(*argument, position, index); !message.isEmpty()) return message;
         }
     }
     return {};
@@ -358,7 +391,8 @@ bool TriggerModule::CheckReferenceChoice(const Trigger::ArgumentNode& argument, 
             tr("预放对象引用必须使用当前选择器捕获的来源身份。"));
         return false;
     }
-    if (preplaced && (argument.insertIndex != 0 || argument.indexArgument || resolved.value->isArray)) {
+    // 原来是带下标的数组变量时可以换成预放对象，下标随后一起去掉；只有标志却没有下标的坏数据照旧拒绝。
+    if (preplaced && ((argument.insertIndex != 0) != argument.indexArgument.has_value() || resolved.value->isArray)) {
         RejectReferenceChoice(QStringLiteral("TRIGGER_MAP_OBJECT_ARRAY_FORBIDDEN"),
             tr("预放对象是只读标量，不能带数组下标。"));
         return false;
@@ -367,13 +401,14 @@ bool TriggerModule::CheckReferenceChoice(const Trigger::ArgumentNode& argument, 
     return true;
 }
 
-bool TriggerModule::ApplyValueChoice(StableId ecaId, std::size_t position, const TriggerValueChoice& choice) {
+bool TriggerModule::ApplyValueChoice(StableId ecaId, std::size_t position, const TriggerValueChoice& choice, std::size_t index) {
     auto* document = project_.triggerDocument_.get();
     if (document == nullptr || project_.uiCatalog_ == nullptr || project_.triggerUndoStack_ == nullptr) {
         return false;
     }
     const auto* eca = Editor::FindEca(*document, ecaId);
-    if (eca == nullptr || position >= eca->arguments.size() || eca->arguments[position] >= document->argumentNodes.size()) {
+    const auto* argument = eca ? Editor::ArgumentAt(*document, *eca, position, index) : nullptr;
+    if (argument == nullptr) {
         return false;
     }
     const auto rejectReference = [this](const QString& code, const QString& message) {
@@ -387,7 +422,7 @@ bool TriggerModule::ApplyValueChoice(StableId ecaId, std::size_t position, const
     const bool composite = choice.callFunction.has_value() || !choice.callArguments.empty() || choice.newVariableType.has_value();
     const bool reads = choice.valueKind == 1 && !choice.newVariableType;
     if ((reads || !choice.mapObjectSnapshotIdentity.empty()) && !CheckReferenceChoice(
-            document->argumentNodes[eca->arguments[position]], choice.valueKind, choice.value,
+            *argument, choice.valueKind, choice.value,
             choice.mapObjectSnapshotIdentity, composite, mapObjects, reference)) {
         return false;
     }
@@ -395,33 +430,36 @@ bool TriggerModule::ApplyValueChoice(StableId ecaId, std::size_t position, const
         const Trigger::TriggerTypeSystem types(*project_.uiCatalog_, mapObjects.get());
         const auto* trigger = Editor::FindTrigger(*document, eca->sourceTriggerId);
         const auto locals = trigger ? types.CollectLocals(*document, *trigger) : std::vector<Trigger::LocalVariable>{};
-        const auto expected = types.ExpectedType(*document, *eca, position, locals);
+        const auto expected = index > 0 ? std::string("integer") : types.ExpectedType(*document, *eca, position, locals);
         if (!types.AcceptsVariable(expected, reference.type, reference.isArray)) {
             return rejectReference(QStringLiteral("TRIGGER_PARAMETER_REFERENCE_TYPE"),
                 tr("所选引用的类型“%1”不能用于“%2”参数。")
                     .arg(QString::fromStdString(reference.type), QString::fromStdString(expected)));
         }
         const auto* definition = project_.uiCatalog_->Find(eca->type, eca->name.text);
-        const bool writable = (eca->name.text == "SetVariable" && position == 0) ||
-            (definition && Trigger::TriggerTypeSystem::DeclaredType(*definition, position) == "AnyGlobal");
-        auto replacement = document->argumentNodes[eca->arguments[position]];
-        replacement.type = 1;
-        replacement.value.text = choice.value;
-        replacement.callEca.reset();
-        replacement.insertCall = 0;
-        if (writable) {
+        const bool writable = index == 0 && ((eca->name.text == "SetVariable" && position == 0) ||
+            (definition && Trigger::TriggerTypeSystem::DeclaredType(*definition, position) == "AnyGlobal"));
+        // 数组变量挂上下标以后再核对（ApplyArgumentEdits 里同一规则）。
+        if (writable && !reference.isArray) {
+            auto replacement = *argument;
+            replacement.type = 1;
+            replacement.value.text = choice.value;
+            replacement.callEca.reset();
+            replacement.insertCall = 0;
+            replacement.indexArgument.reset();
+            replacement.insertIndex = 0;
             const auto checked = types.ValidateWritableVariable(*document, replacement, reference.type);
             if (!checked.Succeeded()) return rejectReference(QStringLiteral("TRIGGER_PARAMETER_NOT_WRITABLE"),
                 FirstMessage(checked.diagnostics, tr("所选引用不能作为赋值目标。")));
         }
     }
     TriggerArgumentEditRequest request;
-    request.argumentId = document->argumentNodes[eca->arguments[position]].id;
+    request.argumentId = argument->id;
     request.valueKind = choice.valueKind;
     request.value = choice.value;
     request.callFunction = choice.callFunction;
     request.callArguments = choice.callArguments;
-    request.expectedType = ResolvedArgumentType(*eca, position);
+    request.expectedType = index > 0 ? std::string("integer") : ResolvedArgumentType(*eca, position);
     // “新建并使用”：变量与参数绑定作为同一次修改、一次撤销（原型 R04）。
     std::unique_ptr<QUndoCommand> prefix;
     if (choice.newVariableType) {
@@ -512,7 +550,7 @@ bool TriggerModule::EditScalarArgument(StableId ecaId, std::size_t position, con
     return true;
 }
 
-void TriggerModule::OpenValuePanel(StableId ecaId, std::size_t position, const QRect& anchor) {
+void TriggerModule::OpenValuePanel(StableId ecaId, std::size_t position, const QRect& anchor, std::size_t index) {
     if (project_.triggerDocument_ == nullptr || project_.uiCatalog_ == nullptr) {
         return;
     }
@@ -523,10 +561,10 @@ void TriggerModule::OpenValuePanel(StableId ecaId, std::size_t position, const Q
     bool writable = false;
     if (const auto* eca = Editor::FindEca(*project_.triggerDocument_, ecaId)) {
         const auto* definition = project_.uiCatalog_->Find(eca->type, eca->name.text);
-        writable = (eca->name.text == "SetVariable" && position == 0) ||
-            (definition && Trigger::TriggerTypeSystem::DeclaredType(*definition, position) == "AnyGlobal");
+        writable = index == 0 && ((eca->name.text == "SetVariable" && position == 0) ||
+            (definition && Trigger::TriggerTypeSystem::DeclaredType(*definition, position) == "AnyGlobal"));
         const Trigger::TriggerTypeSystem types(*project_.uiCatalog_);
-        const auto expected = ResolvedArgumentType(*eca, position);
+        const auto expected = index > 0 ? std::string("integer") : ResolvedArgumentType(*eca, position);
         // 普通数字、文本及赋值目标不枚举全图实例；预放来源只在相应只读参数中捕获
         // （单位、物品，以及可在地图中选的可破坏物、区域、镜头）。
         if (!writable && (types.Accepts(expected, "unit") || types.Accepts(expected, "item")
@@ -537,20 +575,30 @@ void TriggerModule::OpenValuePanel(StableId ecaId, std::size_t position, const Q
         }
     }
     auto* panel = new TriggerValuePanel(*project_.triggerDocument_, *project_.uiCatalog_, ecaId, position,
-        [this](const std::string& type) { return ObjectsFor(type); }, CategoryIcons(), page_, mapObjects, captureFailure);
-    if (const auto* eca = Editor::FindEca(*project_.triggerDocument_, ecaId);
-        eca && position < eca->arguments.size() && eca->arguments[position] < project_.triggerDocument_->argumentNodes.size()) {
-        const auto& argument = project_.triggerDocument_->argumentNodes[eca->arguments[position]];
-        if (!argument.callEca) {
-            auto shown = ResolveProjectReferencePresentation(project_, argument.value.text, panel->ExpectedType());
+        [this](const std::string& type) { return ObjectsFor(type); }, CategoryIcons(), page_, mapObjects, captureFailure, index);
+    if (const auto* eca = Editor::FindEca(*project_.triggerDocument_, ecaId)) {
+        const auto* argument = Editor::ArgumentAt(*project_.triggerDocument_, *eca, position, index);
+        if (argument && !argument->callEca) {
+            auto shown = ResolveProjectReferencePresentation(project_, argument->value.text, panel->ExpectedType());
             if (showRawValues_ && showRawValues_->isChecked()) { shown.displayName = shown.rawValue; shown.iconPath.clear(); }
             panel->SetReferencePresentation(shown,
                 project_.iconProvider_->IconForTexture(QString::fromStdString(shown.iconPath)),
-                CurrentStringBody(project_, argument.value.text));
+                CurrentStringBody(project_, argument->value.text));
         }
     }
-    panel->SetChosen([this, ecaId, position](const TriggerValueChoice& choice) {
-        QTimer::singleShot(0, this, [this, ecaId, position, choice]() { ApplyValueChoice(ecaId, position, choice); });
+    panel->SetChosen([this, ecaId, position, index, anchor](const TriggerValueChoice& choice) {
+        QTimer::singleShot(0, this, [this, ecaId, position, index, anchor, choice]() {
+            const auto indexed = [&] {
+                const auto* eca = project_.triggerDocument_ ? Editor::FindEca(*project_.triggerDocument_, ecaId) : nullptr;
+                return eca && Editor::ArgumentAt(*project_.triggerDocument_, *eca, position, index + 1);
+            };
+            const bool before = indexed();
+            // 刚换成数组变量：接着填下标（与 WE 相同）。
+            if (ApplyValueChoice(ecaId, position, choice, index) && !before && indexed()) OpenValuePanel(ecaId, position, anchor, index + 1);
+        });
+    });
+    panel->SetEditIndex([this, ecaId, position, index, anchor]() {
+        QTimer::singleShot(0, this, [this, ecaId, position, index, anchor]() { OpenValuePanel(ecaId, position, anchor, index + 1); });
     });
     panel->SetEditCall([this](StableId callId) {
         QTimer::singleShot(0, this, [this, callId]() { EditEcaParameters(callId); });

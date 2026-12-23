@@ -6,6 +6,7 @@
 #include "Widgets/ToolPopupDismissal.h"
 #include "Icons/SvgIcons.h"
 
+#include "War3MapCore/Trigger/TriggerEditing.h"
 #include "War3MapCore/Trigger/TriggerPresentation.h"
 #include "War3MapCore/Trigger/MapObjectReferences.h"
 #include "War3MapCore/Trigger/TriggerVariableReference.h"
@@ -51,7 +52,7 @@ QListWidgetItem* Item(QListWidget* list, const QString& text, const QString& det
 TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, const Trigger::UiCatalog& catalog,
     War3Map::StableId ecaId, std::size_t position, ObjectLister objects,
     TriggerFunctionList::CategoryIcon categoryIcon, QWidget* parent,
-    std::shared_ptr<const Trigger::MapObjectReferenceSnapshot> mapObjects, QString mapObjectFailure)
+    std::shared_ptr<const Trigger::MapObjectReferenceSnapshot> mapObjects, QString mapObjectFailure, std::size_t index)
     : QFrame(parent, War3Map::UiKit::kToolPopupWindowFlags),
       document_(document),
       catalog_(catalog),
@@ -60,7 +61,8 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
       types_(std::make_unique<Trigger::TriggerTypeSystem>(catalog, mapObjects_.get())),
       functions_(catalog, std::move(categoryIcon)),
       objects_(std::move(objects)),
-      position_(position) {
+      position_(position),
+      index_(index) {
     setObjectName("triggerValuePanel");
     setFrameShape(QFrame::StyledPanel);
     setAttribute(Qt::WA_DeleteOnClose);
@@ -74,9 +76,12 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
     for (const auto& node : document_.ecaNodes) {
         if (node.id == ecaId) eca_ = std::make_unique<Trigger::EcaNode>(node);
     }
-    if (eca_ != nullptr && position < eca_->arguments.size() && eca_->arguments[position] < document_.argumentNodes.size()) {
-        argument_ = std::make_unique<Trigger::ArgumentNode>(document_.argumentNodes[eca_->arguments[position]]);
-        if (const auto* definition = catalog_.Find(eca_->type, eca_->name.text)) {
+    if (const auto* argument = eca_ ? Trigger::TriggerDocumentEditor::ArgumentAt(document_, *eca_, position, index_) : nullptr) {
+        argument_ = std::make_unique<Trigger::ArgumentNode>(*argument);
+        if (index_ > 0) {
+            declared_ = "integer";
+            label = tr("%1 的下标").arg(Utf8(Trigger::TriggerDocumentEditor::ArgumentAt(document_, *eca_, position, index_ - 1)->value.text));
+        } else if (const auto* definition = catalog_.Find(eca_->type, eca_->name.text)) {
             declared_ = Trigger::TriggerTypeSystem::DeclaredType(*definition, position);
             const auto labels = PlaceholderLabels(*definition);
             if (position < labels.size()) label = Utf8(labels[position]);
@@ -84,8 +89,10 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
         for (const auto& trigger : document_.triggers) {
             if (trigger.id == eca_->sourceTriggerId) locals_ = types_->CollectLocals(document_, trigger);
         }
-        type_ = types_->ExpectedType(document_, *eca_, position, locals_);
-        writableTarget_ = declared_ == "AnyGlobal" || (eca_->name.text == "SetVariable" && position == 0);
+        type_ = index_ > 0 ? declared_ : types_->ExpectedType(document_, *eca_, position, locals_);
+        writableTarget_ = index_ == 0 && (declared_ == "AnyGlobal" || (eca_->name.text == "SetVariable" && position == 0));
+        if (argument_->indexArgument)
+            indexText_ = QStringLiteral("[%1]").arg(Utf8(Trigger::PresentArgument(document_, *argument_->indexArgument, catalog_)));
         if (argument_->callEca.has_value() && *argument_->callEca < document_.ecaNodes.size()) {
             currentCall_ = std::make_unique<Trigger::EcaNode>(document_.ecaNodes[*argument_->callEca]);
             const bool local = currentCall_->name.text == Trigger::kLocalGet || currentCall_->name.text == Trigger::kLoopLocalGet;
@@ -133,7 +140,7 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
             : currentCategoryIcon).pixmap(16, 16));
         summary = Utf8(Trigger::PresentEca(document_, *currentCall_, catalog_).text);
     } else {
-        name->setText(argument_ && !argument_->value.text.empty() ? Utf8(argument_->value.text) : tr("未设置"));
+        name->setText(argument_ && !argument_->value.text.empty() ? Utf8(argument_->value.text) + indexText_ : tr("未设置"));
         summary = argument_ && argument_->type == 1 ? tr("全局变量 · %1").arg(typeText)
             : argument_ && argument_->type == 0 ? tr("预设 · %1").arg(typeText) : typeText;
         icon->setPixmap(War3Map::UiKit::SvgIcon(argument_ && argument_->type == 1
@@ -141,9 +148,9 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
     }
     currentRow->addWidget(icon);
     currentRow->addWidget(name, 1);
-    editCallButton_ = new QPushButton(tr("编辑参数"), current);
+    editCallButton_ = new QPushButton(indexText_.isEmpty() ? tr("编辑参数") : tr("修改下标"), current);
     editCallButton_->setObjectName("valuePanelEditCall");
-    editCallButton_->setVisible(currentCall_ != nullptr && !currentCall_->arguments.empty());
+    editCallButton_->setVisible(!indexText_.isEmpty() || (currentCall_ != nullptr && !currentCall_->arguments.empty()));
     currentRow->addWidget(editCallButton_);
     mapPickButton_ = new QPushButton(tr("在地图中选择"), current);
     mapPickButton_->setObjectName("valuePanelMapPick");
@@ -186,8 +193,8 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
     footer->addWidget(new QSizeGrip(this), 0, Qt::AlignBottom | Qt::AlignRight);
     layout->addLayout(footer);
 
-    if (argument_ == nullptr || argument_->insertIndex != 0) {
-        note_->setText(argument_ == nullptr ? tr("找不到参数") : tr("数组下标 · F2"));
+    if (argument_ == nullptr) {
+        note_->setText(tr("找不到参数"));
         tabs_->hide();
         search_->hide();
         list_->hide();
@@ -209,8 +216,10 @@ TriggerValuePanel::TriggerValuePanel(const Trigger::TriggerDocument& document, c
     });
     connect(editCallButton_, &QPushButton::clicked, this, [this]() {
         const auto editCall = editCall_;
+        const auto editIndex = editIndex_;
         const War3Map::StableId id = currentCall_ == nullptr ? 0 : currentCall_->id;
         close();
+        if (id == 0 && editIndex) editIndex();
         if (editCall && id != 0) editCall(id);
     });
     connect(mapPickButton_, &QPushButton::clicked, this, [this]() {
@@ -233,13 +242,14 @@ void TriggerValuePanel::ShowPeople(War3Map::UiKit::FieldPresence* presence, War3
 bool TriggerValuePanel::TargetChanged() const {
     if (!eca_ || !argument_) return false;
     const auto now = std::ranges::find(document_.ecaNodes, eca_->id, &Trigger::EcaNode::id);
-    return now == document_.ecaNodes.end() || now->name.text != eca_->name.text || position_ >= now->arguments.size()
-        || now->arguments[position_] >= document_.argumentNodes.size() || document_.argumentNodes[now->arguments[position_]].id != argument_->id;
+    if (now == document_.ecaNodes.end() || now->name.text != eca_->name.text) return true;
+    const auto* argument = Trigger::TriggerDocumentEditor::ArgumentAt(document_, *now, position_, index_);
+    return argument == nullptr || argument->id != argument_->id;
 }
 
 void TriggerValuePanel::SetMapPick(std::function<void()> pick) {
     mapPick_ = std::move(pick);
-    mapPickButton_->setVisible(mapPick_ != nullptr && argument_ != nullptr && argument_->insertIndex == 0);
+    mapPickButton_->setVisible(mapPick_ != nullptr && argument_ != nullptr);
 }
 
 bool TriggerValuePanel::AcceptsMapObjects() const {
@@ -254,7 +264,7 @@ void TriggerValuePanel::SetReferencePresentation(const Trigger::ReferencePresent
     if (!shown.issue.empty()) tooltip += QLatin1Char('\n') + Utf8(shown.issue);
     for (const auto& candidate : shown.candidates) tooltip += QStringLiteral("\n• ") + Utf8(candidate);
     if (auto* name = findChild<War3Map::UiKit::ElidedLabel*>("valuePanelCurrentName")) {
-        name->setText(Utf8(shown.displayName));
+        name->setText(Utf8(shown.displayName) + indexText_);
         name->setToolTip(tooltip);
     }
     if (auto* image = findChild<QLabel*>("valuePanelCurrentIcon"); image && !icon.isNull()) image->setPixmap(icon.pixmap(16, 16));
@@ -423,11 +433,13 @@ void TriggerValuePanel::RebuildVariables(const QString& query) {
     const auto matches = [&query](const QString& text) { return query.isEmpty() || text.contains(query, Qt::CaseInsensitive); };
     const bool anyGlobal = declared_ == "AnyGlobal";
     const auto globals = Trigger::CollectGlobalReferenceCandidates(document_, *types_, type_, anyGlobal, writableTarget_);
-    const std::size_t arrays = globals.arrays;
     for (const auto& variable : globals.items) {
         if (variable.kind != Trigger::VariableReferenceKind::Declared) continue;
         const QString name = Utf8(variable.name);
-        if (matches(name)) Item(list_, name, variable.type == type_ ? QString{} : Utf8(types_->DisplayName(variable.type)), 1, name);
+        if (!matches(name)) continue;
+        const QString type = variable.type == type_ ? QString{} : Utf8(types_->DisplayName(variable.type));
+        if (!variable.isArray) Item(list_, name, type, 1, name);
+        else Item(list_, name + QStringLiteral("[ ]"), type.isEmpty() ? tr("数组") : tr("%1 · 数组").arg(type), 1, name);
     }
     // 预放单位/物品/可破坏物与区域、镜头是读取来源，不是用户可赋值的全局变量或数组。
     if (!writableTarget_ && mapObjects_) {
@@ -476,9 +488,6 @@ void TriggerValuePanel::RebuildVariables(const QString& query) {
         }
     }
     if (list_->count() == 0) note_->setText(query.isEmpty() ? tr("没有该类型的变量") : tr("没有匹配的变量"));
-    if (arrays != 0) {
-        note_->setText(note_->text() + tr(" 另有 %1 个数组变量 · F2").arg(arrays));
-    }
     if (clashingTriggers != 0) {
         note_->setText(note_->text() + tr(" %1 个触发器的脚本名重复，不能引用").arg(clashingTriggers));
     }

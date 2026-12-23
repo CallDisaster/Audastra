@@ -93,7 +93,9 @@ public:
         const War3Map::Trigger::TriggerDocument& document,
         const War3Map::Trigger::UiCatalog& catalog,
         War3Map::StableId ecaId,
-        QWidget* parent = nullptr);
+        QWidget* parent = nullptr,
+        // 非零：只填这个参数（数组变量）的下标。
+        War3Map::StableId indexOf = 0);
     ~TriggerParameterDialog() override;
 
     // 来源编号与 ArgumentNode::type 相同。
@@ -105,6 +107,8 @@ public:
     // 模型、图像参数的“值”旁显示“选择…”，打开物编的资源选择器；未设置时只能手填路径。
     void SetResourcePickerFactory(War3Map::Modules::ObjectResourcePickerFactory factory);
     [[nodiscard]] std::optional<War3Map::StableId> RequestedNestedEca() const noexcept;
+    // 点了“下标”按钮：应用后接着填哪个参数的数组下标。
+    [[nodiscard]] std::optional<War3Map::StableId> RequestedIndex() const noexcept { return requestedIndex_; }
     // 联机时：光标在哪一行就算停在哪一格；别人停在的那一行外面有他的颜色，名称下面是头像。
     // place 指向这条语句，field 是到这里为止的路径（见 FieldOf）。
     void ShowPeople(War3Map::UiKit::FieldPresence* presence, War3Map::UiKit::FieldPlace place);
@@ -135,6 +139,7 @@ private:
     struct Row;
     void UpdateMapPick(Row* row);
     void UpdateNaturalPreview();
+    [[nodiscard]] QString RowText(const Row* row) const; // 这一行当前的取值，写进实时预览
     void FlashRow(Row* row);
     void AddArgumentRow(
         const War3Map::Trigger::UiArgumentDefinition* definition,
@@ -152,6 +157,9 @@ private:
     void BrowseFunction(Row* row);
     void BrowseResource(Row* row);
     void UpdateFunctionLine(Row* row);
+    void UpdateIndexLine(Row* row);
+    // 所选变量是数组时的“[下标]”，不是数组时为空。
+    [[nodiscard]] QString IndexText(const Row* row) const;
     [[nodiscard]] TriggerFunctionList& Functions();
     [[nodiscard]] static int CurrentSource(const Row* row);
     static void SelectSource(Row* row, int source);
@@ -163,12 +171,14 @@ private:
     const War3Map::Trigger::TriggerDocument& document_;
     const War3Map::Trigger::UiCatalog& catalog_;
     War3Map::StableId ecaId_ = 0;
+    War3Map::StableId indexOf_ = 0;
     War3Map::Trigger::TriggerTypeSystem types_;
     std::vector<War3Map::Trigger::LocalVariable> locals_;
     QLabel* naturalPreview_ = nullptr;
     QScrollArea* scroll_ = nullptr;
     std::vector<Row*> rows_;
     std::optional<War3Map::StableId> requestedNestedEca_;
+    std::optional<War3Map::StableId> requestedIndex_;
     TriggerFunctionList::CategoryIcon categoryIcons_;
     std::optional<TriggerFunctionList> functions_;
     War3Map::Modules::ObjectResourcePickerFactory resourcePickerFactory_;

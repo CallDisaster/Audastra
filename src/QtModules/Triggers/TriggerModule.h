@@ -175,9 +175,10 @@ public:
     StableId InsertEca(const EcaSlot& slot, StableId beforeEcaId, const std::string& functionName);
 
     // 取值面板（TriggerValueActions.cpp）：点击语句中的参数或按 Enter 打开，选择后作为一次修改入栈。
-    void OpenValuePanel(StableId ecaId, std::size_t position, const QRect& anchor);
+    // index 大于 0 时改的是这个参数的第几层数组下标。
+    void OpenValuePanel(StableId ecaId, std::size_t position, const QRect& anchor, std::size_t index = 0);
     bool EditScalarArgument(StableId ecaId, std::size_t position, const QRect& anchor);
-    bool ApplyValueChoice(StableId ecaId, std::size_t position, const TriggerValueChoice& choice);
+    bool ApplyValueChoice(StableId ecaId, std::size_t position, const TriggerValueChoice& choice, std::size_t index = 0);
     // 参数的期望类型（Null 按类型系统解析：类型选择器 / 前一个参数；局部变量按所在触发器）。
     [[nodiscard]] std::string ResolvedArgumentType(const Trigger::EcaNode& eca, std::size_t position) const;
     [[nodiscard]] TriggerValuePanel* ValuePanel() const;
@@ -306,9 +307,10 @@ private:
     void AddEca(int ecaType);
     void EditSelectedEca();
     void EditEcaParameters(StableId ecaId);
-    // 应用一组参数修改（先挂接函数、再改标量），整图验证不过全部回滚；prefix 为同一撤销宏中先压入的命令。
+    // 应用一组参数修改（先挂接函数和数组下标、再改标量），整图验证不过全部回滚；prefix 为同一撤销宏中先压入的命令。
+    // newNestedEcaId / newIndexOwner 收到新挂上的函数、刚换成数组变量的参数（各取第一个），供调用方接着填写。
     bool ApplyArgumentEdits(StableId ecaId, const std::vector<TriggerArgumentEditRequest>& requests, const QString& label,
-        std::unique_ptr<QUndoCommand> prefix, std::optional<StableId>* newNestedEcaId);
+        std::unique_ptr<QUndoCommand> prefix, std::optional<StableId>* newNestedEcaId, std::optional<StableId>* newIndexOwner = nullptr);
     void EditFirstArgument();
     [[nodiscard]] std::vector<TriggerValueObject> ObjectsFor(const std::string& uiType) const;
     // 函数列表的分类图标来源（工程的游戏 / YDWE / 地图图标服务）。

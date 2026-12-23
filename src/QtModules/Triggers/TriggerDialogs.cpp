@@ -3,6 +3,7 @@
 #include "TriggerCommands.h"
 #include "TriggerUiText.h"
 
+#include "War3MapCore/Trigger/TriggerEditing.h"
 #include "War3MapCore/Trigger/TriggerPresentation.h"
 #include "War3MapCore/Trigger/TriggerTypes.h"
 #include "War3MapCore/Trigger/TriggerVariableReference.h"
@@ -391,6 +392,8 @@ struct TriggerParameterDialog::Row {
     bool functionsLoaded = false;
     std::optional<std::string> originalCall;
     std::optional<War3Map::StableId> nestedEcaId;
+    std::size_t position = 0;  // 在语句参数里的序号；填数组下标时是数组变量所在的那个
+    QString originalIndex;     // 原来的数组下标，没有时为空
     QString label;
     QWidget* panel = nullptr;
     QVBoxLayout* nameColumn = nullptr;
@@ -407,6 +410,7 @@ struct TriggerParameterDialog::Row {
     QComboBox* booleanValue = nullptr;
     QPushButton* resourceBrowse = nullptr;
     QPushButton* mapPick = nullptr;
+    QPushButton* indexEdit = nullptr;
     // 在地图中选中的符号与当时的快照身份；变量来源仍是它时随修改一起提交核对。
     std::string pickedSymbol;
     std::string pickedIdentity;
@@ -416,8 +420,9 @@ TriggerParameterDialog::TriggerParameterDialog(
     const War3Map::Trigger::TriggerDocument& document,
     const War3Map::Trigger::UiCatalog& catalog,
     War3Map::StableId ecaId,
-    QWidget* parent)
-    : QDialog(parent), document_(document), catalog_(catalog), ecaId_(ecaId), types_(catalog) {
+    QWidget* parent,
+    War3Map::StableId indexOf)
+    : QDialog(parent), document_(document), catalog_(catalog), ecaId_(ecaId), indexOf_(indexOf), types_(catalog) {
     const auto* eca = FindEca(document_, ecaId_);
     if (eca == nullptr) {
         return;
@@ -484,7 +489,21 @@ TriggerParameterDialog::TriggerParameterDialog(
     for (const auto& trigger : document_.triggers) {
         if (trigger.id == eca->sourceTriggerId) locals_ = types_.CollectLocals(document_, trigger);
     }
-    for (std::size_t position = 0; position < eca->arguments.size(); ++position) {
+    using Editor = War3Map::Trigger::TriggerDocumentEditor;
+    for (std::size_t position = 0; indexOf_ && position < eca->arguments.size(); ++position) {
+        const War3Map::Trigger::ArgumentNode* owner = Editor::ArgumentAt(document_, *eca, position);
+        for (std::size_t index = 1; owner && owner->id != indexOf_; ++index) owner = Editor::ArgumentAt(document_, *eca, position, index);
+        if (!owner || !owner->indexArgument || *owner->indexArgument >= document_.argumentNodes.size()) continue;
+        const QString label = tr("%1 的下标").arg(Utf8(owner->value.text));
+        setWindowTitle(tr("编辑参数 · %1").arg(label));
+        AddArgumentRow(nullptr, label.toStdString(), document_.argumentNodes[*owner->indexArgument]);
+        Row* row = rows_.back();
+        row->position = position;
+        row->declaredType = row->expectedType = "integer";
+        ConfigureRow(row, true);
+        form->addWidget(row->panel);
+    }
+    for (std::size_t position = 0; !indexOf_ && position < eca->arguments.size(); ++position) {
         const std::uint32_t argumentIndex = eca->arguments[position];
         if (argumentIndex >= document_.argumentNodes.size()) {
             continue;
@@ -495,6 +514,7 @@ TriggerParameterDialog::TriggerParameterDialog(
             : "参数 " + std::to_string(position + 1);
         AddArgumentRow(definition, label, document_.argumentNodes[argumentIndex]);
         Row* row = rows_.back();
+        row->position = position;
         row->declaredType = uiDefinition == nullptr
             ? std::string{} : War3Map::Trigger::TriggerTypeSystem::DeclaredType(*uiDefinition, position);
         row->selector = types_.IsTypeSelector(row->declaredType);
@@ -537,15 +557,15 @@ std::string TriggerParameterDialog::FieldOf(std::string path, std::size_t positi
 void TriggerParameterDialog::ShowPeople(War3Map::UiKit::FieldPresence* presence, War3Map::UiKit::FieldPlace place) {
     if (!presence) return;
     const std::string path = std::exchange(place.field, {});
-    for (std::size_t position = 0; position < rows_.size(); ++position) {
+    for (const Row* row : rows_) {
         auto cell = place;
-        cell.field = FieldOf(path, position);
-        rows_[position]->nameColumn->insertWidget(1, new War3Map::UiKit::PeopleHere(presence, std::move(cell), rows_[position]->panel, rows_[position]->panel));
+        cell.field = FieldOf(path, row->position);
+        row->nameColumn->insertWidget(1, new War3Map::UiKit::PeopleHere(presence, std::move(cell), row->panel, row->panel));
     }
     auto* stay = new War3Map::UiKit::FieldPresence::Stay(presence, std::move(place), this);
     connect(qApp, &QApplication::focusChanged, stay, [this, stay, path](QWidget*, QWidget* now) {
-        for (std::size_t position = 0; now && position < rows_.size(); ++position)
-            if (rows_[position]->panel->isAncestorOf(now)) return stay->Move(FieldOf(path, position), rows_[position]->label.toStdString());
+        for (const Row* row : rows_)
+            if (now && row->panel->isAncestorOf(now)) return stay->Move(FieldOf(path, row->position), row->label.toStdString());
     });
 }
 
@@ -570,7 +590,8 @@ void TriggerParameterDialog::AddArgumentRow(
     row->originalKind = argument.type;
     row->originalValue = argument.value.text;
     row->label = Utf8(label);
-    row->readOnly = argument.insertIndex != 0;
+    row->readOnly = (argument.insertIndex != 0) != argument.indexArgument.has_value();
+    if (argument.indexArgument) row->originalIndex = Utf8(War3Map::Trigger::PresentArgument(document_, *argument.indexArgument, catalog_));
     row->fresh = !argument.callEca.has_value() &&
         ((argument.type == Value && argument.value.text.empty()) || argument.type == Function);
     if (argument.callEca.has_value() && *argument.callEca < document_.ecaNodes.size()) {
@@ -629,6 +650,10 @@ void TriggerParameterDialog::AddArgumentRow(
     row->variable->setObjectName("parameterVariableValue");
     MakeSearchable(row->variable);
     variableLine.second->addWidget(row->variable, 1);
+    row->indexEdit = new QPushButton;
+    row->indexEdit->setObjectName("parameterIndexEdit");
+    row->indexEdit->hide();
+    variableLine.second->addWidget(row->indexEdit);
     row->mapPick = new QPushButton(tr("在地图中选择"));
     row->mapPick->setObjectName("parameterMapPick");
     row->mapPick->hide();
@@ -671,7 +696,7 @@ void TriggerParameterDialog::AddArgumentRow(
     if (argument.type == Value) row->scalar->setText(Utf8(argument.value.text));
 
     if (row->readOnly) {
-        row->scalar->setText(tr("数组索引"));
+        row->scalar->setText(tr("数组下标"));
         for (QWidget* line : row->lines) line->setEnabled(false);
     }
 
@@ -689,7 +714,15 @@ void TriggerParameterDialog::AddArgumentRow(
     connect(row->preset, &QComboBox::currentTextChanged, panel, changed);
     connect(row->variable, &QComboBox::activated, panel, pick(Variable));
     connect(row->variable->lineEdit(), &QLineEdit::textEdited, panel, pick(Variable));
-    connect(row->variable, &QComboBox::currentTextChanged, panel, changed);
+    connect(row->variable, &QComboBox::currentTextChanged, panel, [this, row, changed]() {
+        UpdateIndexLine(row);
+        changed();
+    });
+    connect(row->indexEdit, &QPushButton::clicked, panel, [this, row]() {
+        SelectSource(row, Variable);
+        requestedIndex_ = row->argumentId;
+        accept();
+    });
     connect(row->function, &QComboBox::activated, panel, pick(Function));
     connect(row->function->lineEdit(), &QLineEdit::textEdited, panel, pick(Function));
     connect(row->function, &QComboBox::currentTextChanged, panel, [this, row, changed]() {
@@ -817,6 +850,7 @@ void TriggerParameterDialog::ConfigureRow(Row* row, bool initial) {
         row->preset->setCurrentIndex(0);
     }
     if (current == Variable) PopulateVariables(row);
+    UpdateIndexLine(row);
     UpdateFunctionLine(row);
     UpdateMapPick(row);
 }
@@ -902,7 +936,8 @@ void TriggerParameterDialog::PopulateVariables(Row* row) {
         const bool trigger = candidate.kind == War3Map::Trigger::VariableReferenceKind::GeneratedTrigger;
         const QString detail = trigger ? tr("触发器")
             : candidate.type == row->expectedType ? QString{} : Utf8(types_.DisplayName(candidate.type));
-        row->variable->addItem(detail.isEmpty() ? name : name + QStringLiteral("　") + detail, value);
+        const QString shown = candidate.isArray ? name + QStringLiteral("[ ]") : name;
+        row->variable->addItem(detail.isEmpty() ? shown : shown + QStringLiteral("　") + detail, value);
         row->variable->setItemData(row->variable->count() - 1, name, kVariableNameRole);
         if (trigger) row->variable->setItemData(row->variable->count() - 1, value, Qt::ToolTipRole);
         if (!current.isEmpty() && (value == current || (current.startsWith(QStringLiteral("udg_")) && value == current.mid(4))))
@@ -1056,6 +1091,18 @@ void TriggerParameterDialog::UpdateFunctionLine(Row* row) {
     row->callText->setVisible(!sentence.isEmpty());
 }
 
+QString TriggerParameterDialog::IndexText(const Row* row) const {
+    const auto reference = War3Map::Trigger::ResolveVariableReference(document_, VariableValue(row).toUtf8().toStdString());
+    if (!reference.Succeeded() || !reference.value->isArray) return {};
+    return QStringLiteral("[%1]").arg(row->originalIndex.isEmpty() ? QStringLiteral("0") : row->originalIndex);
+}
+
+void TriggerParameterDialog::UpdateIndexLine(Row* row) {
+    const QString index = row->readOnly ? QString{} : IndexText(row);
+    row->indexEdit->setText(tr("下标 %1").arg(index));
+    row->indexEdit->setVisible(!index.isEmpty());
+}
+
 int TriggerParameterDialog::CurrentSource(const Row* row) {
     return row->sources->checkedId();
 }
@@ -1110,6 +1157,15 @@ std::optional<std::string> TriggerParameterDialog::FunctionName(const Row* row) 
     return std::nullopt;
 }
 
+QString TriggerParameterDialog::RowText(const Row* row) const {
+    switch (CurrentSource(row)) {
+    case Preset: return row->preset->currentText();
+    case Variable: return VariableName(row) + IndexText(row);
+    case Function: return row->callText->text().isEmpty() ? row->function->currentText() : row->callText->text();
+    default: return row->booleanLiteral ? row->booleanValue->currentText() : row->scalar->text();
+    }
+}
+
 void TriggerParameterDialog::UpdateNaturalPreview() {
     if (naturalPreview_ == nullptr) {
         return;
@@ -1121,6 +1177,13 @@ void TriggerParameterDialog::UpdateNaturalPreview() {
     const auto description = definition == nullptr
         ? std::optional<std::string_view>{}
         : Field(definition->Active(), "description");
+    if (indexOf_) {
+        const auto owner = std::ranges::find(document_.argumentNodes, indexOf_, &War3Map::Trigger::ArgumentNode::id);
+        const QString name = owner == document_.argumentNodes.end() ? QString{} : Utf8(owner->value.text);
+        naturalPreview_->setText(tr("实时预览<br>%1").arg((rows_.empty() ? name
+            : QStringLiteral("%1[%2]").arg(name, RowText(rows_.front()))).toHtmlEscaped()));
+        return;
+    }
     if (!description.has_value() || description->empty()) {
         naturalPreview_->setText(
             tr("实时预览<br>%1").arg(eca == nullptr
@@ -1147,19 +1210,7 @@ void TriggerParameterDialog::UpdateNaturalPreview() {
         }
         html += raw.mid(cursor, start - cursor).toHtmlEscaped();
         QString value;
-        if (rowIdx < static_cast<int>(rows_.size())) {
-            const Row* row = rows_[static_cast<std::size_t>(rowIdx)];
-            switch (CurrentSource(row)) {
-            case Preset: value = row->preset->currentText(); break;
-            case Variable: value = VariableName(row); break;
-            case Function:
-                value = row->callText->text().isEmpty() ? row->function->currentText() : row->callText->text();
-                break;
-            default:
-                value = row->booleanLiteral ? row->booleanValue->currentText() : row->scalar->text();
-                break;
-            }
-        }
+        if (rowIdx < static_cast<int>(rows_.size())) value = RowText(rows_[static_cast<std::size_t>(rowIdx)]);
         if (value.isEmpty()) {
             value = tr("〈未填写〉");
         }
@@ -1225,6 +1276,7 @@ void TriggerParameterDialog::accept() {
         if (!row->readOnly && CurrentSource(row) == Function && !FunctionName(row).has_value()) {
             FlashRow(row);
             requestedNestedEca_.reset();
+            requestedIndex_.reset();
             QMessageBox::warning(
                 this,
                 tr("尚未选择函数"),

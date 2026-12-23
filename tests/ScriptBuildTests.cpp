@@ -2243,7 +2243,7 @@ void TestVariableEventsAndPresetStartValues(const std::filesystem::path& root) {
     const auto kinds = types.AllowedValueKinds("VarAsString_Real");
     Require(kinds.variable && !kinds.preset && !kinds.function, "the event offers variables only");
     const auto offered = CollectGlobalReferenceCandidates(document, types, "VarAsString_Real", false, false);
-    Require(offered.items.size() == 2 && offered.items[0].value == "Score" && offered.items[1].value == "Turn" && offered.arrays == 0,
+    Require(offered.items.size() == 2 && offered.items[0].value == "Score" && offered.items[1].value == "Turn",
         "only plain real variables are offered");
 
     const auto insert = [&](GraphScalarValue variable, bool call = false) {

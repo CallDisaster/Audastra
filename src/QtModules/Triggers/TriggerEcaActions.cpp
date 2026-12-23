@@ -20,6 +20,7 @@
 #include <QUndoStack>
 
 #include <algorithm>
+#include <tuple>
 
 // ECA 节点编辑：新增、参数、删除、复制 / 剪切 / 粘贴与右键菜单。
 // 每次改动先在文档上执行，再做整图验证；验证不过立即回滚，只有通过的修改才入撤销栈。
@@ -311,19 +312,24 @@ void TriggerModule::PasteEca() {
 void TriggerModule::EditEcaParameters(StableId ecaId) {
     // 参数对话框（F2 / 双击）：接受后按与取值面板相同的管线应用。编辑嵌套函数（原有的，或新选的带参数函数）
     // 时打开它的对话框，关掉后回到外层对话框（与 WE 相同），外层已应用的修改保留。
+    // 数组变量的下标也一样，在自己的窗口里填（indexOf 是那个数组变量所在的参数）。
     CancelMapPick();
-    std::vector<StableId> parents;
+    std::vector<std::pair<StableId, StableId>> parents;
+    StableId indexOf = 0;
     while (ecaId != 0 && project_.triggerDocument_ != nullptr && project_.uiCatalog_ != nullptr) {
         auto& document = *project_.triggerDocument_;
         if (Editor::FindEca(document, ecaId) == nullptr) {
             return;
         }
-        TriggerParameterDialog dialog(document, *project_.uiCatalog_, ecaId, page_);
+        if (const auto* owner = indexOf ? Editor::FindArgument(document, indexOf) : nullptr; indexOf && (!owner || !owner->indexArgument)) {
+            return;
+        }
+        TriggerParameterDialog dialog(document, *project_.uiCatalog_, ecaId, page_, indexOf);
         dialog.SetCategoryIcons(CategoryIcons());
         dialog.SetResourcePickerFactory(resourcePickerFactory_);
         dialog.SetMapPick([this](const std::string& type, bool writable) { return MapPickAvailable(type, writable); });
         dialog.ShowPeople(Fields(), CellOf(ecaId));
-        std::optional<StableId> nested;
+        std::optional<StableId> nested, index;
         int result = dialog.exec();
         // 在地图中选择：窗口先收起，点选结束后带着各参数尚未应用的修改回到同一窗口（与 WE 相同）。
         while (result == TriggerParameterDialog::kMapPickResult) {
@@ -331,28 +337,31 @@ void TriggerModule::EditEcaParameters(StableId ecaId) {
             result = dialog.exec();
         }
         if (result == QDialog::Accepted) {
-            std::optional<StableId> newNestedEcaId;
-            if (!ApplyArgumentEdits(ecaId, dialog.PendingEdits(), tr("编辑参数"), nullptr, &newNestedEcaId)) {
+            std::optional<StableId> newNestedEcaId, newIndexOwner;
+            if (!ApplyArgumentEdits(ecaId, dialog.PendingEdits(), tr("编辑参数"), nullptr, &newNestedEcaId, &newIndexOwner)) {
                 return;
             }
             nested = dialog.RequestedNestedEca();
-            if (!nested.has_value()) {
+            index = dialog.RequestedIndex();
+            if (!nested.has_value() && !index.has_value()) {
                 nested = newNestedEcaId;
+                index = newIndexOwner;
             }
             if (nested.has_value()) {
                 const auto* call = Editor::FindEca(document, *nested);
                 if (call == nullptr || call->arguments.empty()) nested.reset();
             }
         }
-        if (nested.has_value()) {
-            parents.push_back(ecaId);
-            ecaId = *nested;
+        if (nested.has_value() || index.has_value()) {
+            parents.emplace_back(ecaId, indexOf);
+            if (nested.has_value()) ecaId = *nested;
+            indexOf = nested.has_value() ? 0 : *index;
             continue;
         }
         if (parents.empty()) {
             return;
         }
-        ecaId = parents.back();
+        std::tie(ecaId, indexOf) = parents.back();
         parents.pop_back();
     }
 }

@@ -15,9 +15,10 @@ void MarkSubtreeNodes(
     const TriggerDocument& document,
     std::span<const std::uint32_t> roots,
     std::vector<char>& removedEca,
-    std::vector<char>& removedArg) {
+    std::vector<char>& removedArg,
+    std::span<const std::uint32_t> argumentRoots) {
     std::vector<std::uint32_t> pendingEcas(roots.begin(), roots.end());
-    std::vector<std::uint32_t> pendingArgs;
+    std::vector<std::uint32_t> pendingArgs(argumentRoots.begin(), argumentRoots.end());
     while (!pendingEcas.empty() || !pendingArgs.empty()) {
         while (!pendingEcas.empty()) {
             const std::uint32_t index = pendingEcas.back();

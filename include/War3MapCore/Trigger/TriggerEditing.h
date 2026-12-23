@@ -102,6 +102,7 @@ public:
         TriggerDocument& document,
         const EcaAppendReceipt& receipt);
 
+    // 带下标的数组变量只能换成另一个数组变量，下标留着；换成别的来源要先摘除下标。
     [[nodiscard]] static Status SetScalarArgument(
         TriggerDocument& document,
         StableId argumentId,
@@ -168,11 +169,25 @@ public:
         TriggerDocument& document,
         StableId ecaId);
 
-    // 参数当前由函数提供：摘除该函数子树（压实节点表），参数成为空的直接值，
+    // 给参数填上数组变量，并挂一个从 0 开始的下标；下标自己也是参数，调用方随后可以改成别的值、变量或函数。
+    // 参数里还有函数或下标时先摘除。撤销重做与挂接函数相同（UndoAppend / RedoAppend）。
+    [[nodiscard]] static Result<EcaAppendReceipt> AppendArgumentIndex(
+        TriggerDocument& document,
+        StableId argumentId,
+        std::string variable);
+    // 语句的第 position 个参数；index 大于 0 时是它的第 index 层数组下标。没有时返回空。
+    [[nodiscard]] static const ArgumentNode* ArgumentAt(
+        const TriggerDocument& document,
+        const EcaNode& eca,
+        std::size_t position,
+        std::size_t index = 0) noexcept;
+
+    // 参数当前由函数提供，或者是带下标的数组变量：摘除函数子树或下标（压实节点表），参数成为空的直接值，
     // 调用方随后写入新的来源（预设 / 变量 / 值 / 另一个函数）。撤销按原索引精确补回。
     struct ArgumentCallDetachReceipt {
         StableId argumentId = 0;
         StableId rootEcaId = 0;
+        StableId rootIndexId = 0; // 摘的是数组下标时：下标参数的编号
         ArgumentNode argumentBefore;
         std::uint32_t rootOldIndex = 0;
         std::vector<EcaNode> removedEcas;

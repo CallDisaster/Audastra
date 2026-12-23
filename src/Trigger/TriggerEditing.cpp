@@ -5,6 +5,7 @@
 #include "War3MapCore/Trigger/TriggerDataText.h"
 
 #include "War3MapCore/Trigger/TriggerTypes.h"
+#include "War3MapCore/Trigger/TriggerVariableReference.h"
 #include "War3MapCore/ScriptLimits.h"
 
 #include "TriggerIdAllocation.h"
@@ -30,6 +31,11 @@ using detail::NewTextEncoding;
 using detail::NextGeneratedCounter;
 
 constexpr std::size_t kMaximumDefaultDepth = 32;
+
+bool DeclaredArray(const TriggerDocument& document, std::string_view variable) {
+    const auto reference = ResolveVariableReference(document, variable);
+    return reference.Succeeded() && reference.value->isArray;
+}
 
 std::optional<std::string_view> Field(
     const UiDefinitionRevision& revision,
@@ -341,6 +347,64 @@ Result<EcaAppendReceipt> TriggerDocumentEditor::AppendArgumentCall(
     return Result<EcaAppendReceipt>::Success(std::move(receipt));
 }
 
+Result<EcaAppendReceipt> TriggerDocumentEditor::AppendArgumentIndex(
+    TriggerDocument& document,
+    StableId argumentId,
+    std::string variable) {
+    using ResultT = Result<EcaAppendReceipt>;
+    const ArgumentNode* target = FindArgument(document, argumentId);
+    if (target == nullptr) {
+        return ResultT::Failure("Trigger.Edit", "TRIGGER_ARGUMENT_MISSING", "找不到目标参数。");
+    }
+    if (target->callEca.has_value() || target->insertIndex != 0 || target->indexArgument.has_value()) {
+        return ResultT::Failure("Trigger.Edit", "TRIGGER_COMPLEX_ARGUMENT_READ_ONLY", "参数里还有函数或数组下标，要先摘除。");
+    }
+    if (!DeclaredArray(document, variable)) {
+        return ResultT::Failure("Trigger.Edit", "TRIGGER_ARRAY_VARIABLE_REQUIRED", "“" + variable + "”不是数组变量，不能带下标。");
+    }
+    std::uint64_t counter = NextGeneratedCounter(document);
+    ArgumentNode index;
+    index.id = AllocateId(counter);
+    if (index.id == 0 || document.argumentNodes.size() >= kInvalidNodeIndex) {
+        return ResultT::Failure("Trigger.Edit", "TRIGGER_ID_EXHAUSTED", "生成参数 ID 空间已耗尽。");
+    }
+    index.type = 3;
+    index.value = RawText{"0", target->value.encoding, {}};
+
+    EcaAppendReceipt receipt;
+    receipt.placement = EcaAppendPlacement::ArgumentCall;
+    receipt.argumentId = argumentId;
+    receipt.previousEcaCount = document.ecaNodes.size();
+    receipt.previousArgumentCount = document.argumentNodes.size();
+    receipt.argumentBefore = *target;
+    receipt.appendedArguments.push_back(index);
+    ArgumentNode after = *target;
+    after.type = 1;
+    after.value.text = std::move(variable);
+    after.value.originalBytes.clear();
+    after.insertCall = 0;
+    after.insertIndex = 1;
+    after.indexArgument = static_cast<std::uint32_t>(document.argumentNodes.size());
+    receipt.argumentAfter = after;
+    document.argumentNodes.push_back(std::move(index));
+    *FindArgument(document, argumentId) = std::move(after);
+    return ResultT::Success(std::move(receipt));
+}
+
+const ArgumentNode* TriggerDocumentEditor::ArgumentAt(
+    const TriggerDocument& document,
+    const EcaNode& eca,
+    std::size_t position,
+    std::size_t index) noexcept {
+    if (position >= eca.arguments.size() || eca.arguments[position] >= document.argumentNodes.size()) return nullptr;
+    const ArgumentNode* argument = &document.argumentNodes[eca.arguments[position]];
+    for (; index > 0; --index) {
+        if (!argument->indexArgument || *argument->indexArgument >= document.argumentNodes.size()) return nullptr;
+        argument = &document.argumentNodes[*argument->indexArgument];
+    }
+    return argument;
+}
+
 Status TriggerDocumentEditor::UndoAppend(
     TriggerDocument& document,
     const EcaAppendReceipt& receipt) {
@@ -428,7 +492,9 @@ Status TriggerDocumentEditor::SetScalarArgument(
         return Status::Failure(
             "Trigger.Edit", "TRIGGER_ARGUMENT_MISSING", "找不到目标参数。");
     }
-    if (argument->callEca.has_value() || argument->insertIndex != 0 || argument->indexArgument.has_value()) {
+    const bool indexed = argument->insertIndex != 0 || argument->indexArgument.has_value();
+    const bool keepsIndex = valueKind == 1 && argument->indexArgument.has_value() && DeclaredArray(document, value);
+    if (argument->callEca.has_value() || (indexed && !keepsIndex)) {
         return Status::Failure(
             "Trigger.Edit", "TRIGGER_COMPLEX_ARGUMENT_READ_ONLY",
             "嵌套函数或数组索引参数需要进入对应节点编辑，不能改写为标量。");
@@ -1113,13 +1179,22 @@ TriggerDocumentEditor::DetachArgumentCall(
     if (argument == nullptr) {
         return ResultT::Failure("Trigger.Edit", "TRIGGER_ARGUMENT_MISSING", "找不到目标参数。");
     }
-    if (!argument->callEca.has_value() || *argument->callEca >= document.ecaNodes.size()) {
-        return ResultT::Failure("Trigger.Edit", "TRIGGER_ARGUMENT_NOT_CALL", "该参数当前不是函数。");
+    const bool call = argument->callEca.has_value() && *argument->callEca < document.ecaNodes.size();
+    const bool index = !argument->callEca.has_value() && argument->indexArgument.has_value() &&
+        *argument->indexArgument < document.argumentNodes.size();
+    if (!call && !index) {
+        return ResultT::Failure("Trigger.Edit", "TRIGGER_ARGUMENT_NOT_CALL", "该参数当前不是函数，也不是带下标的数组变量。");
     }
-    const std::uint32_t root = *argument->callEca;
+    const std::uint32_t root = call ? *argument->callEca : *argument->indexArgument;
+    if (index && std::ranges::any_of(document.ecaNodes, [root](const EcaNode& node) {
+            return std::ranges::find(node.arguments, root) != node.arguments.end(); })) {
+        return ResultT::Failure("Trigger.Edit", "TRIGGER_ARGUMENT_CYCLE", "这个数组下标同时是别的参数，不能单独摘除。");
+    }
     std::vector<char> removedEca(document.ecaNodes.size(), 0);
     std::vector<char> removedArg(document.argumentNodes.size(), 0);
-    MarkSubtreeNodes(document, {&root, 1}, removedEca, removedArg);
+    const std::span<const std::uint32_t> roots(&root, 1);
+    if (call) MarkSubtreeNodes(document, roots, removedEca, removedArg);
+    else MarkSubtreeNodes(document, {}, removedEca, removedArg, roots);
     if (removedArg[static_cast<std::size_t>(argument - document.argumentNodes.data())]) {
         return ResultT::Failure("Trigger.Edit", "TRIGGER_ARGUMENT_CYCLE", "函数子树引用了自身所在的参数。");
     }
@@ -1128,13 +1203,18 @@ TriggerDocumentEditor::DetachArgumentCall(
     receipt.argumentId = argumentId;
     receipt.argumentBefore = *argument;
     receipt.rootOldIndex = root;
-    receipt.rootEcaId = document.ecaNodes[root].id;
+    if (call) receipt.rootEcaId = document.ecaNodes[root].id;
+    else receipt.rootIndexId = document.argumentNodes[root].id;
     // 摘除后参数成为空的直接值，由调用方随后写入新的来源。
     argument->type = 3;
     argument->value.text.clear();
     argument->value.originalBytes.clear();
     argument->insertCall = 0;
     argument->callEca.reset();
+    if (index) {
+        argument->insertIndex = 0;
+        argument->indexArgument.reset();
+    }
     SnapshotRemovedNodes(document, removedEca, removedArg, receipt.removedEcas, receipt.removedEcaOldIndices,
         receipt.removedArguments, receipt.removedArgumentOldIndices);
     CompactNodes(document, removedEca, removedArg);
@@ -1149,8 +1229,20 @@ Status TriggerDocumentEditor::UndoDetachArgumentCall(
     }
     const auto ecaOldToNew = RestoreRemovedNodes(document, receipt.removedEcas, receipt.removedEcaOldIndices,
         receipt.removedArguments, receipt.removedArgumentOldIndices);
-    const auto rootIt = ecaOldToNew.find(receipt.rootOldIndex);
     ArgumentNode* argument = FindArgument(document, receipt.argumentId);
+    if (receipt.rootIndexId != 0) {
+        const ArgumentNode* root = FindArgument(document, receipt.rootIndexId);
+        if (root == nullptr || argument == nullptr) {
+            return Status::Failure("Trigger.Edit", "TRIGGER_UNDO_DETACH_INCONSISTENT", "数组下标撤销回执与文档不一致。");
+        }
+        argument->type = receipt.argumentBefore.type;
+        argument->value = receipt.argumentBefore.value;
+        argument->insertCall = receipt.argumentBefore.insertCall;
+        argument->insertIndex = receipt.argumentBefore.insertIndex;
+        argument->indexArgument = static_cast<std::uint32_t>(root - document.argumentNodes.data());
+        return Status::Ok();
+    }
+    const auto rootIt = ecaOldToNew.find(receipt.rootOldIndex);
     if (rootIt == ecaOldToNew.end() || argument == nullptr) {
         return Status::Failure("Trigger.Edit", "TRIGGER_UNDO_DETACH_INCONSISTENT", "函数参数撤销回执与文档不一致。");
     }
@@ -1166,8 +1258,12 @@ Status TriggerDocumentEditor::RedoDetachArgumentCall(
     TriggerDocument& document,
     const ArgumentCallDetachReceipt& receipt) {
     const ArgumentNode* argument = FindArgument(document, receipt.argumentId);
-    if (argument == nullptr || !argument->callEca.has_value() || *argument->callEca >= document.ecaNodes.size() ||
-        document.ecaNodes[*argument->callEca].id != receipt.rootEcaId) {
+    const bool same = argument != nullptr && (receipt.rootIndexId != 0
+        ? argument->indexArgument.has_value() && *argument->indexArgument < document.argumentNodes.size() &&
+            document.argumentNodes[*argument->indexArgument].id == receipt.rootIndexId
+        : argument->callEca.has_value() && *argument->callEca < document.ecaNodes.size() &&
+            document.ecaNodes[*argument->callEca].id == receipt.rootEcaId);
+    if (!same) {
         return Status::Failure("Trigger.Edit", "TRIGGER_REDO_DETACH_INCONSISTENT", "待重做的函数参数已经改变。");
     }
     auto detached = DetachArgumentCall(document, receipt.argumentId);
