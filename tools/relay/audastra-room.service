@@ -1,0 +1,40 @@
+# Linux 上开机自动运行联机服务器（systemd）：
+#   sudo mkdir -p /opt/audastra-room && sudo cp audastra_relay.py /opt/audastra-room/
+#   sudo cp audastra-room.service /etc/systemd/system/ && sudo systemctl enable --now audastra-room
+# 只握手：防火墙和云服务器的安全组放行 UDP 47900。
+# 要连中转一起做：去掉 --handshake-only，换成 --room-kbps 512 --total-kbps 4096 这样的上限，UDP 和 TCP 47900 都放行。
+[Unit]
+Description=Audastra room server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I -u /opt/audastra-room/audastra_relay.py --handshake-only
+DynamicUser=yes
+Restart=on-failure
+RestartSec=5
+MemoryMax=128M
+TasksMax=16
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

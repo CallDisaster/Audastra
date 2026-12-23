@@ -225,7 +225,7 @@ RoomSession::Running<HostWorker> RoomSession::NewHost(HostWorker::Setup setup) {
     on(&HostWorker::RelayChanged, [this, id](bool ready) {
         if (id != host_.id) { standbyRelay_ = ready; return; }
         relayState_ = ready ? RelayState::Ready : RelayState::Failed;
-        Log(ready ? QStringLiteral("中转登记好了") : QStringLiteral("中转登记不上"));
+        Log(ready ? QStringLiteral("在服务器上登记好了") : QStringLiteral("在服务器上登记不上"));
         emit RelayChanged();
     });
     on(&HostWorker::RelayTaken, [this, id] { if (id == host_.id) Look(true); });
@@ -296,7 +296,7 @@ RoomSession::Running<GuestWorker> RoomSession::NewGuest(const std::vector<Member
         AfterClient();
         PlanTakeOver(silentMs);
     });
-    own(&GuestWorker::Unreachable, [this](const QStringList& tried) { emit Unreachable(tried); });
+    own(&GuestWorker::Unreachable, [this](RoomTrouble trouble, const QStringList& tried) { emit Unreachable(TroubleText(trouble, tried)); });
     own(&GuestWorker::MapProgress, [this](qulonglong missing, qulonglong total, qulonglong reused) {
         download_ = {missing, total, reused};
         emit ProgressChanged();
@@ -305,6 +305,19 @@ RoomSession::Running<GuestWorker> RoomSession::NewGuest(const std::vector<Member
     own(&GuestWorker::MapFailed, [this](const QString& reason) { End(tr("地图没有收下来：%1").arg(reason), true); });
     own(&GuestWorker::Measured, [this](int ms, bool relayed, bool packets) { latency_ = ms; relayed_ = relayed; packets_ = packets; emit MembersChanged(); });
     return Launch(worker, id);
+}
+
+QString RoomSession::TroubleText(RoomTrouble trouble, const QStringList& tried) const {
+    const auto server = QString::fromStdString(invite_.relay);
+    const auto places = tried.join(QStringLiteral("、"));
+    switch (trouble) {
+    case RoomTrouble::NoServer: return places.isEmpty() ? tr("连不上服务器 %1").arg(server) : tr("连不上服务器 %1，也连不上 %2").arg(server, places);
+    case RoomTrouble::NoRoom: return tr("服务器上没有这个房间：房主没开着，或者他连不上服务器");
+    case RoomTrouble::NoWay:
+        return tr("找到房主了，但两边的路由器不让直接连接。请房主在路由器上把 %1 端口（TCP 和 UDP）转到自己的电脑，或者换一台带中转的服务器重新开房间").arg(invite_.port);
+    case RoomTrouble::NoAnswer: break;
+    }
+    return tr("连不上：%1").arg(places);
 }
 
 void RoomSession::PrepareGuestMap() {

@@ -47,6 +47,8 @@ bool NetAddress::IsUseless() const noexcept {
     return (ip[0] == 0xFE && (ip[1] & 0xC0) == 0x80) || std::ranges::all_of(ip, [](std::uint8_t byte) { return byte == 0; });
 }
 
+bool NetAddress::IsBorrowed() const noexcept { return IsV4() && (ip[12] == 25 || ip[12] == 26); }
+
 bool NetAddress::SameNet(const NetAddress& other, int bits) const noexcept {
     if (IsV4() != other.IsV4()) return false;
     if (IsV4()) bits += 96;

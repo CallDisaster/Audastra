@@ -14,6 +14,7 @@ namespace War3Map::QtCollab {
 namespace {
 using namespace Collab;
 constexpr std::size_t kMaximumLinks = 96;
+constexpr int kTakenEveryMs = 20000; // 服务器每次登记都会说房间已经有人接手，隔这么久才再出去找他一次
 
 QByteArray Bytes(std::string_view text) { return {text.data(), static_cast<qsizetype>(text.size())}; }
 std::string_view View(const QByteArray& bytes) { return {bytes.constData(), static_cast<std::size_t>(bytes.size())}; }
@@ -34,23 +35,23 @@ void HostWorker::Start() {
         host_->Open(std::move(setup_.items), setup_.base, std::move(setup_.past));
     }
     host_->Connected(kOwn, true);
-    server_ = new QTcpServer(this);
-    server_->setProxy(QNetworkProxy::NoProxy); // 作者开着代理软件时也直接听、直接连，不绕进代理
-    connect(server_, &QTcpServer::newConnection, this, &HostWorker::Accept);
+    listener_ = new QTcpServer(this);
+    listener_->setProxy(QNetworkProxy::NoProxy); // 作者开着代理软件时也直接听、直接连，不绕进代理
+    connect(listener_, &QTcpServer::newConnection, this, &HostWorker::Accept);
     bool listening = false;
-    for (quint16 offset = 0; offset < 20 && !listening; ++offset) listening = server_->listen(QHostAddress::Any, static_cast<quint16>(setup_.port + offset));
-    if (!listening) listening = server_->listen(QHostAddress::Any, 0);
+    for (quint16 offset = 0; offset < 20 && !listening; ++offset) listening = listener_->listen(QHostAddress::Any, static_cast<quint16>(setup_.port + offset));
+    if (!listening) listening = listener_->listen(QHostAddress::Any, 0);
     beat_ = new QTimer(this);
     connect(beat_, &QTimer::timeout, this, &HostWorker::Beat);
     beat_->start(kHeartbeatMs);
     Sign();
-    emit Started(listening ? server_->serverPort() : 0, listening ? QString() : server_->errorString());
+    emit Started(listening ? listener_->serverPort() : 0, listening ? QString() : listener_->errorString());
     if (!listening) return;
     FillRandom(&salt_, sizeof salt_);
     Rank();
     PacketPort::Setup packets;
     packets.hub = {SecureChannel::Role::Host, setup_.room, setup_.secret, host_->Owner(), rank_};
-    packets.port = server_->serverPort();
+    packets.port = listener_->serverPort();
     if (setup_.relay) { packets.relay = setup_.relay->host.toStdString(); packets.relayPort = setup_.relay->port; }
     packets.wake = [this] { QMetaObject::invokeMethod(this, &HostWorker::TakePackets, Qt::QueuedConnection); };
     port_ = std::make_unique<PacketPort>(std::move(packets));
@@ -64,8 +65,16 @@ void HostWorker::Start() {
 
 // TCP 和 UDP 有一样登记上了就算连上。
 void HostWorker::RelayNews() {
-    relayReady_ = doorReady_ || (port_ && port_->RelayReady());
+    relayReady_ = doorReady_ || server_.ready;
     emit RelayChanged(relayReady_);
+}
+
+void HostWorker::TakeServerNews() {
+    const auto was = std::exchange(server_, port_->GetServer());
+    if (server_ == was) return;
+    if (server_.onlyIntroduces && door_) { door_->Shut(); doorReady_ = false; } // 只握手的不收 TCP
+    if (server_.taken != was.taken && (!taken_.isValid() || taken_.elapsed() > kTakenEveryMs)) { taken_.start(); emit RelayTaken(); }
+    if ((doorReady_ || server_.ready) != relayReady_) RelayNews();
 }
 
 void HostWorker::Rank() {
@@ -101,7 +110,7 @@ void HostWorker::ReplaceBase(const RoomHost::Base& base) {
 }
 
 void HostWorker::Accept() {
-    while (auto* socket = server_->nextPendingConnection()) Adopt(socket, false);
+    while (auto* socket = listener_->nextPendingConnection()) Adopt(socket, false);
 }
 
 void HostWorker::Adopt(QTcpSocket* socket, bool relayed) {
@@ -154,7 +163,7 @@ void HostWorker::Read(quint64 connection) {
 void HostWorker::TakePackets() {
     using Kind = PacketHub::Event::Kind;
     if (!port_) return;
-    if (setup_.relay && (doorReady_ || port_->RelayReady()) != relayReady_) RelayNews();
+    if (setup_.relay) TakeServerNews();
     for (const auto& event : port_->Take()) {
         const auto peer = event.peer;
         if (event.kind == Kind::Opened) {
@@ -278,7 +287,7 @@ void HostWorker::Shut() {
 
 void HostWorker::Stop() {
     if (beat_) beat_->stop();
-    if (server_) server_->close();
+    if (listener_) listener_->close();
     if (door_) door_->Shut();
     Shut();
     stopping_ = true;
@@ -312,6 +321,7 @@ QStringList LocalRoomAddresses() {
     }
     auto result = lan + other + ipv6;
     result.removeDuplicates();
+    if (!PacketPort::avoidForTest.empty()) result.removeIf([](const QString& address) { return address.startsWith(Text(PacketPort::avoidForTest)); });
     return result.mid(0, 12);
 }
 

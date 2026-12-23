@@ -16,6 +16,7 @@
 #include "WorldViewport.h"
 
 #include "War3MapCore/Collab/MapItems.h"
+#include "War3MapCore/Collab/PacketPort.h"
 #include "War3MapCore/Collab/TerrainItems.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/MapArchiveSession.h"
@@ -352,9 +353,12 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         for (std::size_t type = 0; type < project->objectDirty_.size(); ++type) if (project->objectDirty_[type]) unsaved << QStringLiteral("objects %1").arg(type);
         result.insert("unsaved_changes", unsaved.join(", "));
         result.insert("held", static_cast<int>(session->HeldItems().size()));
+        result.insert("way", QJsonObject{{"udp", session->OverPackets()}, {"relayed", session->Relayed()}, {"latency_ms", session->LatencyMs()}});
         put(probe->role + QStringLiteral("-result.json"), QJsonDocument(result).toJson());
     };
 
+    if (QFile file(probe->directory.filePath("avoid.txt")); file.open(QIODevice::ReadOnly)) // 两台电脑的外网试验：不走虚拟局域网
+        War3Map::Collab::PacketPort::avoidForTest = file.readAll().trimmed().toStdString();
     if (QFile file(probe->directory.filePath("shake.txt")); file.open(QIODevice::ReadOnly)) {
         const auto words = QString::fromUtf8(file.readAll()).simplified().split(QLatin1Char(' '));
         probe->shake = std::make_unique<War3Map::QtApp::RoomShake>(*project, words.value(1).toUInt() * 2 + (host ? 0 : 1));
@@ -375,7 +379,7 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
         }, 60000, 300});
         steps.push_back({"open-room", [sample] { return sample(3) != nullptr; }, [this, probe, session] {
             room_->SetProfile(tr("小林"), {});
-            if (QFile relay(probe->directory.filePath("relay.txt")); relay.open(QIODevice::ReadOnly)) room_->SetRelay(QString::fromUtf8(relay.readAll()));
+            if (QFile relay(probe->directory.filePath("relay.txt")); relay.open(QIODevice::ReadOnly)) room_->SetServer(QString::fromUtf8(relay.readAll()).trimmed());
             room_->ShowPanel();
             const auto status = session->StartHost(47811);
             if (!status.Succeeded()) probe->record.append(QJsonObject{{"start_error", QString::fromStdString(status.diagnostics.front().message)}});

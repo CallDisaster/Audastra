@@ -9,6 +9,7 @@
 
 #include <QBuffer>
 #include <QClipboard>
+#include <QComboBox>
 #include <QDateTime>
 #include <QDialog>
 #include <QDragEnterEvent>
@@ -43,6 +44,7 @@ using Phase = RoomSession::Phase;
 namespace {
 constexpr int kAvatar = 28, kSmallAvatar = 16, kRecentRows = 200;
 constexpr std::int64_t kSameSpeakerMs = 5 * 60 * 1000;
+const QString kOwnServer = QStringLiteral("own"); // “服务器”那一栏里，自己填地址的那一项
 QString Text(const std::string& text) { return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())); }
 
 QLabel* Label(const QString& text, const char* style, QWidget* parent) {
@@ -200,7 +202,7 @@ RoomPanel::RoomPanel(RoomSession& session, QWidget* parent) : QWidget(parent), s
     });
     connect(&session_, &RoomSession::Failed, this, &RoomPanel::ShowProblem);
     connect(&session_, &RoomSession::Left, this, &RoomPanel::ShowProblem);
-    connect(&session_, &RoomSession::Unreachable, this, [this](const QStringList& tried) { progressDetail_->setText(tr("连不上：%1").arg(tried.join(QStringLiteral("、")))); });
+    connect(&session_, &RoomSession::Unreachable, this, [this](const QString& reason) { progressDetail_->setText(reason); });
     RefreshPhase();
 }
 
@@ -247,15 +249,21 @@ QWidget* RoomPanel::BuildLobby() {
     host_->setObjectName(QStringLiteral("primaryButton"));
     connect(host_, &QPushButton::clicked, this, [this] { problem_->hide(); emit HostRequested(); });
     layout->addWidget(host_);
-    auto* relay = new QHBoxLayout;
-    relay_ = new QLineEdit(page);
-    relay_->setObjectName(QStringLiteral("roomRelay"));
-    relay_->setPlaceholderText(tr("不用中转"));
-    relay->addWidget(Label(tr("中转服务器"), "subtitle", page));
-    relay->addWidget(relay_, 1);
-    layout->addLayout(relay);
-    connect(relay_, &QLineEdit::textChanged, this, &RoomPanel::RefreshLobby);
-    connect(relay_, &QLineEdit::editingFinished, this, [this] { emit RelayEdited(relay_->text().trimmed()); });
+    auto* server = new QHBoxLayout;
+    server_ = new QComboBox(page);
+    server_->setObjectName(QStringLiteral("roomServer"));
+    server->addWidget(Label(tr("服务器"), "subtitle", page));
+    server->addWidget(server_, 1);
+    layout->addLayout(server);
+    serverAddress_ = new QLineEdit(page);
+    serverAddress_->setObjectName(QStringLiteral("roomServerAddress"));
+    serverAddress_->setPlaceholderText(tr("地址:端口"));
+    layout->addWidget(serverAddress_);
+    const auto edited = [this] { if (const auto choice = ServerChoice()) emit ServerEdited(*choice); };
+    connect(server_, &QComboBox::currentIndexChanged, this, &RoomPanel::RefreshLobby);
+    connect(server_, &QComboBox::activated, this, [this, edited] { edited(); if (serverAddress_->isVisibleTo(this)) serverAddress_->setFocus(); });
+    connect(serverAddress_, &QLineEdit::textChanged, this, &RoomPanel::RefreshLobby);
+    connect(serverAddress_, &QLineEdit::editingFinished, this, edited);
 
     layout->addSpacing(12);
     layout->addWidget(Label(tr("加入房间"), "sectionTitle", page));
@@ -277,8 +285,8 @@ QWidget* RoomPanel::BuildLobby() {
 void RoomPanel::RefreshLobby() {
     const auto name = name_->text().trimmed();
     picture_->setIcon(QIcon(UiKit::MemberAvatar(pictureBytes_, name, UiKit::MemberColor(0), kAvatar, devicePixelRatioF())));
-    const bool relay = relay_->text().trimmed().isEmpty() || ParseRelayAddress(relay_->text());
-    host_->setEnabled(!mapName_->text().isEmpty() && !name.isEmpty() && relay);
+    serverAddress_->setVisible(server_->currentData().toString() == kOwnServer);
+    host_->setEnabled(!mapName_->text().isEmpty() && !name.isEmpty() && ServerChoice());
     join_->setEnabled(!name.isEmpty() && RoomInvite::FromText(invite_->toPlainText().toStdString()).has_value());
 }
 
@@ -295,10 +303,22 @@ void RoomPanel::SetProfile(const QString& name, const QByteArray& picture) {
     RefreshLobby();
 }
 
-void RoomPanel::SetRelay(const QString& address) {
-    const QSignalBlocker quiet(relay_);
-    relay_->setText(address);
+void RoomPanel::SetServer(const QString& builtin, const QString& choice) {
+    const QSignalBlocker quiet(server_), quietAddress(serverAddress_);
+    server_->clear();
+    if (!builtin.isEmpty()) server_->addItem(tr("Audastra 的服务器"), QString());
+    server_->addItem(tr("自己的服务器"), kOwnServer);
+    server_->addItem(tr("不用服务器"), QString(kNoServer));
+    const bool own = !choice.isEmpty() && choice != kNoServer;
+    server_->setCurrentIndex(server_->findData(own ? kOwnServer : choice.isEmpty() && !builtin.isEmpty() ? QString() : QString(kNoServer)));
+    if (own) serverAddress_->setText(choice);
     RefreshLobby();
+}
+
+std::optional<QString> RoomPanel::ServerChoice() const {
+    if (const auto choice = server_->currentData().toString(); choice != kOwnServer) return choice;
+    const auto address = serverAddress_->text().trimmed();
+    return ParseRelayAddress(address) ? std::optional(address) : std::nullopt;
 }
 
 void RoomPanel::ShowProblem(const QString& reason) {
@@ -597,8 +617,8 @@ void RoomPanel::RefreshMembers() {
     }
     if (session_.Waiting()) state << tr("别人的修改等你忙完再写进来");
     if (const auto held = session_.HeldItems().size()) state << tr("%1 处没有同步").arg(held);
-    if (session_.Relay() == RoomSession::RelayState::Ready) state << tr("中转已连上");
-    else if (session_.Relay() == RoomSession::RelayState::Failed) state << tr("中转连不上");
+    if (session_.Relay() == RoomSession::RelayState::Ready) state << tr("服务器已连上");
+    else if (session_.Relay() == RoomSession::RelayState::Failed) state << tr("服务器连不上");
     roomState_->setText(state.join(QStringLiteral(" · ")));
 }
 

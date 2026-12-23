@@ -138,7 +138,7 @@ void TestName() {
     setup.relay = "no-such-host.invalid";
     setup.relayPort = 47900;
     const auto start = Clock::now();
-    { const PacketPort port(std::move(setup)); Require(!port.RelayReady(), "a relay that does not exist is ready"); }
+    { const PacketPort port(std::move(setup)); Require(!port.GetServer().ready, "a relay that does not exist is ready"); }
     Require(Clock::now() - start < std::chrono::seconds(2), "stopping waited for the name");
 }
 } // namespace

@@ -173,6 +173,8 @@ class Speaker(asyncio.DatagramProtocol):
 
 
 class PacketTests(unittest.IsolatedAsyncioTestCase):
+    READY = 1
+
     async def asyncSetUp(self):
         self.relay = relay.Relay(rooms=2, guests=2)
         self.doors = await relay.open_packets(self.relay, "127.0.0.1", 0)
@@ -207,7 +209,7 @@ class PacketTests(unittest.IsolatedAsyncioTestCase):
         known = {key: len(value.hosts) for key, value in self.relay.rooms.items()}
         result, cookie = await self.register(one, room, owner, rank=rank)
         self.assertEqual((result, {key: len(value.hosts) for key, value in self.relay.rooms.items()}), (0, known))  # 还没证明自己在那里
-        self.assertEqual((await self.register(one, room, owner, cookie, rank))[0], 1)
+        self.assertEqual((await self.register(one, room, owner, cookie, rank))[0], self.READY)
         return one
 
     async def test_a_guest_and_the_host_talk(self):
@@ -298,9 +300,11 @@ class PacketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(self.relay.tokens), [bytes([1]) * 16, bytes([2]) * 16])  # 最久没说话的让出来
         host.say(b"\xb4" + bytes([0]) * 16 + b"gone")
         self.assertIsNone(await guests[0].hear(0.1))
-        for junk in (b"", b"\xb0", b"\xb2" + ROOM + b"t" * 16, b"\xb2" + b"u" * 16 + b"t" * 16 + b"hello", b"\xb4" + b"u" * 17, b"\xb2" + ROOM + b"t" * 16 + b"x" * 600, os.urandom(900)):
+        for junk in (b"", b"\xb0", b"\xb2" + ROOM + b"t" * 16, b"\xb4" + b"u" * 17, b"\xb2" + ROOM + b"t" * 16 + b"x" * 600, b"\x01" + os.urandom(900)):
             guests[0].say(junk)
         self.assertIsNone(await guests[0].hear(0.1))
+        guests[0].say(b"\xb2" + b"u" * 16 + b"t" * 16 + b"hello")
+        self.assertEqual(await guests[0].hear(), b"\xb6" + b"t" * 16)  # 没有这个房间
         self.assertIsNone(await host.hear(0.1))
         relay.HERE_SECONDS, saved = 0.05, relay.HERE_SECONDS
         try:
@@ -323,6 +327,89 @@ class PacketTests(unittest.IsolatedAsyncioTestCase):
             got += 1
         self.assertGreater(got, 90)  # 攒下的 100 KB 放行，其余丢掉
         self.assertLess(got, 125)
+
+    async def test_an_address_gets_only_so_many_rooms(self):
+        self.relay.limits, self.relay.rooms_per_address = (50, 2, 48), 3
+        for number in range(3):
+            await self.host(bytes([number]) * 16)
+        one = await self.speaker()
+        cookie = (await self.register(one, b"n" * 16))[1]
+        self.assertEqual((await self.register(one, b"n" * 16, cookie=cookie))[0], 2)
+        self.assertEqual((await self.register(one, bytes([1]) * 16, cookie=cookie))[0], self.READY)  # 已经有的不受影响
+        relay.HERE_SECONDS, relay.KEEP_SECONDS, saved = 0.0, 0.0, (relay.HERE_SECONDS, relay.KEEP_SECONDS)
+        try:
+            for _ in range(2):
+                await asyncio.sleep(0.02)
+                self.relay.swept = 0.0
+                self.relay._forget_old_rooms()
+            self.assertEqual((self.relay.rooms, self.relay.homes, self.relay.tokens), ({}, {}, {}))
+        finally:
+            relay.HERE_SECONDS, relay.KEEP_SECONDS = saved
+        self.assertEqual((await self.register(one, b"n" * 16, cookie=cookie))[0], self.READY)
+
+    def test_neighbours_in_one_ipv6_network_count_as_one(self):
+        home = relay.Relay.home
+        self.assertEqual(home("2001:db8::1"), home("2001:db8::ffff:1%3"))
+        self.assertNotEqual(home("2001:db8::1"), home("2001:db8:0:1::1"))
+        self.assertNotEqual(home("192.0.2.1"), home("192.0.2.2"))
+
+
+class IntroductionTests(PacketTests):
+    """只握手：带招呼和回答，别的一概不传。继承来的登记和换人的测试在这里同样要过。"""
+
+    READY = 4
+    KNOCK, REPLY = b"\xa1" + b"k" * 296, b"\xa2" + b"a" * 296
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.relay.carries = False
+
+    # 这几项测的是传内容，只握手的服务器不做。
+    test_a_guest_and_the_host_talk = test_the_guest_and_the_host_move = test_guests_find_whoever_took_over_last = None
+    test_limits_and_old_things_go_away = test_the_rate_is_kept = None
+
+    async def test_only_greetings_pass(self):
+        host, guest, token = await self.host(), await self.speaker(), b"t" * 16
+        for wrong in (b"hello", b"\xa3" + self.KNOCK[1:], self.KNOCK + b"x", self.KNOCK[:-1]):
+            guest.say(b"\xb2" + ROOM + token + wrong)
+        self.assertIsNone(await host.hear(0.1))
+        guest.say(b"\xb2" + ROOM + token + self.KNOCK)
+        self.assertEqual(await host.hear(), b"\xb3" + token + self.place(guest) + self.KNOCK)
+        for wrong in (b"welcome", b"\xa3" + self.REPLY[1:], self.REPLY + b"x", b"x" * 1200):
+            host.say(b"\xb4" + token + wrong)
+        self.assertIsNone(await guest.hear(0.1))
+        for _ in range(9):
+            host.say(b"\xb4" + token + self.REPLY)
+        for _ in range(4):
+            self.assertEqual(await guest.hear(), b"\xb5" + token + self.REPLY)
+        self.assertIsNone(await guest.hear(0.1))  # 敲一次门，最多四个回答
+        for text in (self.KNOCK, self.REPLY, b"x" * 1200):
+            guest.say(b"\xb4" + token + text)
+        self.assertIsNone(await host.hear(0.1))
+
+    async def test_knocking_has_a_limit(self):
+        host, guest, token = await self.host(), await self.speaker(), b"t" * 16
+        for _ in range(60):
+            guest.say(b"\xb2" + ROOM + token + self.KNOCK)
+            await asyncio.sleep(0)
+        got = 0
+        while await host.hear(0.1):
+            got += 1
+        self.assertIn(got, range(14, 21))
+
+    async def test_no_such_room(self):
+        guest = await self.speaker()
+        guest.say(b"\xb2" + ROOM + b"t" * 16 + self.KNOCK)
+        self.assertEqual(await guest.hear(), b"\xb6" + b"t" * 16)
+
+    async def test_the_newest_host_is_asked(self):
+        old, guest, token = await self.host(), await self.speaker(), b"t" * 16
+        heir = await self.host(rank=6)
+        guest.say(b"\xb2" + ROOM + token + self.KNOCK)
+        self.assertIsNotNone(await heir.hear())
+        self.assertIsNone(await old.hear(0.1))
+        old.say(b"\xb4" + token + self.REPLY)
+        self.assertIsNone(await guest.hear(0.1))
 
 
 if __name__ == "__main__":

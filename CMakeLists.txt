@@ -13,6 +13,8 @@ set(RELEASE_REPOSITORY "Audastra" CACHE STRING "Public GitHub release repository
 # 正式发布的更新签名公钥（公开信息）；私钥只在发布者本机，不入库。置空则禁用安装更新。
 set(UPDATE_PUBLIC_KEY_HEX "a8748e4de3cd9b13d603ef2c18dda8aa0ad83be9301b7196c3f0fd1ec6ae1e5b" CACHE STRING "Trusted Ed25519 public key; empty disables installation")
 set(FEEDBACK_ENDPOINT "" CACHE STRING "Public HTTPS feedback endpoint; empty disables reporting")
+# 联机默认用哪台服务器帮两边找到对方（见 tools/relay）；用户可以换成自己的。置空则没有默认的。
+set(ROOM_SERVER "" CACHE STRING "Default host[:port] that introduces room members to each other; empty means none")
 set(SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 set(OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 include(cmake/GenerateAudastraVersion.cmake)
@@ -20,6 +22,7 @@ add_custom_target(audastra-version-info ALL
     COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${SOURCE_ROOT}" "-DOUTPUT_DIR=${OUTPUT_DIR}"
         "-DRELEASE_OWNER=${RELEASE_OWNER}" "-DRELEASE_REPOSITORY=${RELEASE_REPOSITORY}"
         "-DUPDATE_PUBLIC_KEY_HEX=${UPDATE_PUBLIC_KEY_HEX}" "-DFEEDBACK_ENDPOINT=${FEEDBACK_ENDPOINT}"
+        "-DROOM_SERVER=${ROOM_SERVER}"
         -P "${SOURCE_ROOT}/cmake/GenerateAudastraVersion.cmake"
     BYPRODUCTS "${OUTPUT_DIR}/AudastraVersion.generated.h" "${OUTPUT_DIR}/audastra-build-version.json"
     VERBATIM)

@@ -28,25 +28,37 @@ struct Router {
     enum class Doors { Any, Address, Port } doors = Doors::Port;     // 外面来的要不要求以前往那个地址（和端口）发过
     std::uint8_t number = 1; // 公网地址 1.0.0.number
     bool udp = true;
+    // 家用路由器多半是这样：没往那边发过，那边的包却先来了，这一对端口就被它占住；自己再往那边发时只好换一个端口，
+    // 对方不认识。那边的包停了半分钟才放开。
+    bool grabs = true;
+    bool keeps = false; // 公网端口尽量和电脑上的一样
+    int depth = 1;      // 从电脑数起第几台才是它：光猫自己也拨号时，家里的路由器是第一台，它是第二台
     std::uint16_t next = 20000;
     std::map<std::pair<NetAddress, NetAddress>, std::uint16_t> outward;
     std::map<std::uint16_t, std::pair<NetAddress, std::set<NetAddress>>> inward;
+    std::map<std::pair<std::uint16_t, NetAddress>, Time> taken;
 
-    [[nodiscard]] NetAddress Out(const NetAddress& from, const NetAddress& to) {
-        const auto key = std::pair(from, ports == Ports::Same ? NetAddress{} : to);
-        auto [found, fresh] = outward.try_emplace(key, next);
-        if (fresh) { next += 7; inward[found->second].first = from; }
+    [[nodiscard]] NetAddress Out(const NetAddress& from, const NetAddress& to, Time now) {
+        auto key = std::pair(from, ports == Ports::Same ? NetAddress{} : to);
+        const auto usual = outward.find(key);
+        auto port = usual != outward.end() ? usual->second : keeps && !inward.contains(from.port) ? from.port : next;
+        const auto busy = taken.find({port, to});
+        if (outward.contains({from, to}) || (busy != taken.end() && now - busy->second < 30 * kSecond)) { key.second = to; port = next; }
+        auto [found, fresh] = outward.try_emplace(key, port);
+        if (fresh) { if (port == next) next += 7; inward[found->second].first = from; }
         inward[found->second].second.insert(to);
         return NetAddress::V4(1, 0, 0, number, found->second);
     }
-    [[nodiscard]] std::optional<NetAddress> In(const NetAddress& from, std::uint16_t port) const {
+    [[nodiscard]] std::optional<NetAddress> In(const NetAddress& from, std::uint16_t port, Time now) {
         const auto found = inward.find(port);
-        if (found == inward.end()) return std::nullopt;
-        const auto& [inside, known] = found->second;
-        const bool pass = doors == Doors::Any || (doors == Doors::Port ? known.contains(from) : std::ranges::any_of(known, [&](const auto& one) { return one.ip == from.ip; }));
-        return pass ? std::optional(inside) : std::nullopt;
+        if (found != inward.end()) {
+            const auto& [inside, known] = found->second;
+            if (doors == Doors::Any || (doors == Doors::Port ? known.contains(from) : std::ranges::any_of(known, [&](const auto& one) { return one.ip == from.ip; }))) return inside;
+        }
+        if (grabs) taken[{port, from}] = now;
+        return std::nullopt;
     }
-    void Forget() { outward.clear(); inward.clear(); }
+    void Forget() { outward.clear(); inward.clear(); taken.clear(); }
 };
 
 struct World {
@@ -57,11 +69,13 @@ struct World {
         std::vector<std::pair<PacketHub::Peer, std::string>> heard;
         std::map<PacketHub::Peer, std::vector<Kind>> events;
         PacketHub::Peer peer = 0; // 最近接通的一条
+        int renewed = 0;          // 换过几次本机端口
     };
     struct Flight { NetAddress from, to; Router* router; std::string bytes; };
     std::mt19937_64 random{7};
     Time now = 0, delay = 20 * kMs;
     double loss = 0;
+    int between = 7; // 两家的路由器中间还隔着几台运营商的
     std::multimap<Time, Flight> flying;
     std::vector<std::unique_ptr<Router>> routers;
     std::vector<std::unique_ptr<Computer>> computers;
@@ -72,7 +86,7 @@ struct World {
     std::optional<NetAddress> relayHost;
     std::map<std::string, NetAddress> relayPairs;
     std::uint64_t relayBytes = 0;
-    bool relayUp = true;
+    bool relayUp = true, relayCarries = true; // relayCarries 为 false：只握手
     std::function<bool(const NetAddress&, const NetAddress&)> blocked; // 路上不通
     std::function<Time(const NetAddress&, const NetAddress&)> lag;     // 这条路格外慢多少
     std::uint64_t sent = 0;
@@ -97,6 +111,11 @@ struct World {
         Tell(computer);
     }
     void Unplug(Computer& computer) { computer.sockets.clear(); Tell(computer); }
+    void NewPorts(Computer& computer) { // PacketPort 会这样做
+        ++computer.renewed;
+        for (auto& [socket, router] : computer.sockets) { socket.id += 10'000; ++socket.address.port; }
+        Tell(computer);
+    }
     void Tell(Computer& computer) {
         std::vector<PacketHub::Socket> list;
         for (const auto& [socket, router] : computer.sockets) list.push_back(socket);
@@ -116,8 +135,9 @@ struct World {
             // 同一个局域网里的电脑直接收到
             for (const auto& other : computers) for (const auto& [theirs, theirRouter] : other->sockets)
                 if (theirs.address == out.to && theirRouter == router && theirs.address.SameNet(socket.address, 24)) { Fly(socket.address, out.to, router, std::move(out.bytes), kMs); return; }
-            if (!socket.outside || (router && !router->udp)) return;
-            const auto from = router ? router->Out(socket.address, out.to) : socket.address;
+            if (!socket.outside || (router && !router->udp) || (out.hops && router && out.hops <= router->depth)) return;
+            const auto from = router ? router->Out(socket.address, out.to, now) : socket.address;
+            if (out.hops && out.hops <= (router ? router->depth : 0) + between) return;
             Fly(from, out.to, nullptr, std::move(out.bytes), delay);
             return;
         }
@@ -129,7 +149,7 @@ struct World {
             if (to == relay) { Relay(flight.from, flight.bytes); return; }
             for (const auto& router : routers) {
                 if (NetAddress::V4(1, 0, 0, router->number, to.port) != to) continue;
-                const auto in = router->udp ? router->In(flight.from, to.port) : std::nullopt;
+                const auto in = router->udp ? router->In(flight.from, to.port, now) : std::nullopt;
                 if (!in) return;
                 to = *in;
                 inside = router.get();
@@ -156,13 +176,21 @@ struct World {
             const auto receipt = Place(from).substr(10, 8);
             const bool right = bytes.substr(41) == receipt;
             if (right) relayHost = from;
-            Fly(relay, from, nullptr, "\xB1" + std::string(1, right ? '\1' : '\0') + receipt + Place(from), delay);
-        } else if (kind == 0xB2 && bytes.size() > 33 && bytes.substr(1, 16) == ours && relayHost) {
+            Fly(relay, from, nullptr, "\xB1" + std::string(1, !right ? '\0' : relayCarries ? '\1' : '\4') + receipt + Place(from), delay);
+        } else if (kind == 0xB2 && bytes.size() > 33 && !relayHost) {
+            Fly(relay, from, nullptr, "\xB6" + bytes.substr(17, 16), delay);
+        } else if (kind == 0xB2 && bytes.size() > 33 && bytes.substr(1, 16) == ours) {
             relayPairs[bytes.substr(17, 16)] = from;
             Fly(relay, *relayHost, nullptr, "\xB3" + bytes.substr(17, 16) + Place(from) + bytes.substr(33), delay);
         } else if (kind == 0xB4 && bytes.size() > 17) {
             const auto pair = relayPairs.find(bytes.substr(1, 16));
             if (pair == relayPairs.end() || !relayHost) return;
+            if (!relayCarries) {
+                const bool answer = from == *relayHost && bytes.size() == 17 + 297 && bytes[17] == '\xA2';
+                Require(answer || !computers.front()->hub->GetServer().onlyIntroduces, "content was sent to a server that only introduces"); // 还没听说时难免
+                if (answer) Fly(relay, pair->second, nullptr, "\xB5" + bytes.substr(1), delay);
+                return;
+            }
             if (from == pair->second) Fly(relay, *relayHost, nullptr, bytes, delay);
             else if (from == *relayHost) Fly(relay, pair->second, nullptr, bytes, delay);
         }
@@ -178,6 +206,7 @@ struct World {
                 Arrive(std::move(flight));
             }
             for (const auto& computer : computers) {
+                if (computer->hub->WantsNewPorts(now)) NewPorts(*computer);
                 while (auto out = computer->hub->Next(now)) Sent(*computer, std::move(*out));
                 for (auto& event : computer->hub->TakeEvents()) {
                     if (event.kind == Kind::Opened) computer->peer = event.peer;
@@ -217,6 +246,7 @@ const auto kHostLan = NetAddress::V4(192, 168, 1, 5, 47800), kGuestLan = NetAddr
 using Ports = Router::Ports;
 using Doors = Router::Doors;
 
+using Search = PacketHub::Server::Search;
 struct Pair { World::Computer *host, *guest; Router *hostRouter, *guestRouter; };
 Pair TwoHomes(World& world, Ports hostPorts, Doors hostDoors, Ports guestPorts, Doors guestDoors, bool relay = true) {
     Pair pair{};
@@ -319,6 +349,123 @@ void TestFallBack() {
     Talk(world, *pair.host, *pair.guest, "direct again");
     for (const auto* one : {pair.host, pair.guest}) for (const auto& [peer, kinds] : one->events) Require(std::ranges::find(kinds, Kind::Gone) == kinds.end(), "fall back: the connection ended");
     std::cout << "cut: relayed after " << took / kMs << " ms, direct again " << (world.now - back) / kMs << " ms after it came back\n";
+}
+
+// 服务器只帮忙握手：能直连的照样连上，内容一点也不经过它；连不上时说得出原因。
+void TestIntroductions() {
+    struct Case { const char* name; Ports hostPorts; Doors hostDoors; Ports guestPorts; Doors guestDoors; bool direct; };
+    const Case cases[] = {
+        {"both ordinary", Ports::Same, Doors::Port, Ports::Same, Doors::Port, true},
+        {"guest picks new ports, host checks addresses", Ports::Same, Doors::Address, Ports::PerTarget, Doors::Port, true},
+        {"host picks new ports, guest checks addresses", Ports::PerTarget, Doors::Port, Ports::Same, Doors::Address, true},
+        {"both pick new ports", Ports::PerTarget, Doors::Port, Ports::PerTarget, Doors::Port, false},
+    };
+    for (const auto& one : cases) for (const double loss : {0.0, 0.25}) {
+        World world;
+        world.relayCarries = false;
+        world.loss = loss;
+        const std::string name = std::string("introduced: ") + one.name + (loss > 0 ? ", losing a quarter" : "");
+        auto pair = TwoHomes(world, one.hostPorts, one.hostDoors, one.guestPorts, one.guestDoors);
+        const auto start = world.now;
+        const bool connected = world.RunUntil([&] { return Direct(*pair.guest); }, 10 * kSecond);
+        Require(connected == one.direct, name + (connected ? ": connected, which cannot be" : ": not connected"));
+        const auto about = pair.guest->hub->GetServer();
+        Require(about.onlyIntroduces && about.search == Search::Found && pair.host->hub->GetServer().ready && pair.host->hub->GetServer().onlyIntroduces, name + ": what the server is remains unknown");
+        std::printf("%-64s %s\n", name.c_str(), connected ? ("direct " + std::to_string((world.now - start) / kMs) + " ms").c_str() : "cannot connect");
+        if (!connected) { Require(!pair.host->peer && pair.guest->events[pair.guest->peer].empty(), name + ": half connected"); continue; }
+        pair.guest->hub->Send(pair.guest->peer, Lane::Talk, Text("hi"));
+        Require(world.RunUntil([&] { return pair.host->heard.size() == 1; }, 5 * kSecond), name + ": the first message is missing");
+        pair.host->heard.clear();
+        Talk(world, *pair.host, *pair.guest, name, 10 * kSecond);
+        const auto before = world.relayBytes;
+        for (int i = 0; i < 40; ++i) pair.host->hub->Send(pair.host->peer, Lane::Bulk, PackedMessage::Of(std::string(50'000, 'm'), false));
+        pair.guest->heard.clear();
+        Require(world.RunUntil([&] { return pair.guest->heard.size() == 40; }, 60 * kSecond), name + ": the download never finished");
+        Require(world.relayBytes - before < 2000, name + ": the server was used for more than introductions, " + std::to_string(world.relayBytes - before) + " bytes");
+    }
+
+    World world;
+    world.relayCarries = false;
+    auto pair = TwoHomes(world, Ports::Same, Doors::Port, Ports::Same, Doors::Port);
+    Require(world.RunUntil([&] { return Direct(*pair.guest); }, 5 * kSecond), "introduced: not connected");
+    pair.guest->hub->Send(pair.guest->peer, Lane::Talk, Text("hi")); // 来宾先开口，房主才有这条连接
+    Require(world.RunUntil([&] { return Direct(*pair.host) && pair.host->heard.size() == 1; }, kSecond), "introduced: the first message is missing");
+    Talk(world, *pair.host, *pair.guest, "introduced: before the cut");
+    world.blocked = [&](const NetAddress& from, const NetAddress& to) { return from != world.relay && to != world.relay; };
+    world.Run(8 * kSecond);
+    Require(pair.guest->hub->GetInfo(pair.guest->peer)->lost, "introduced: a cut line looks fine");
+    world.blocked = nullptr;
+    pair.host->heard.clear();
+    pair.guest->heard.clear();
+    Talk(world, *pair.host, *pair.guest, "introduced: after the cut", 10 * kSecond);
+    pair.hostRouter->Forget();
+    pair.hostRouter->number = 200;
+    Talk(world, *pair.host, *pair.guest, "introduced: the host has a new address", 15 * kSecond);
+    for (const auto* one : {pair.host, pair.guest}) for (const auto& [peer, kinds] : one->events) Require(std::ranges::find(kinds, Kind::Gone) == kinds.end(), "introduced: the connection ended");
+
+    World empty;
+    auto& alone = empty.NewComputer("guest", SecureChannel::Role::Guest);
+    empty.Plug(alone, kGuestLan, &empty.NewRouter(Ports::Same, Doors::Port));
+    alone.peer = alone.hub->Dial({kHostLan}, empty.now);
+    empty.Run(2 * kSecond);
+    Require(alone.hub->GetServer().search == Search::NoRoom, "nobody opened this room, and the guest is not told");
+    empty.relayUp = false;
+    alone.peer = alone.hub->Dial({kHostLan}, empty.now);
+    empty.Run(2 * kSecond);
+    Require(alone.hub->GetServer().search == Search::Silent, "a dead server looks alive");
+    std::cout << "a server that only introduces ok\n";
+}
+
+// 对方的包先到，路由器就把端口占住：光猫后面还有路由器、两家离得很近、丢包、延迟大小不一，都不能让它发生；
+// 已经被占住的，换一批端口以后也要通。
+void TestGrabbedPorts() {
+    int all = 0, late = 0;
+    Time slowest[2]{};
+    for (const int hostDepth : {1, 2, 3}) for (const int guestDepth : {1, 2, 3}) for (const int between : {1, 2, 7}) for (const double loss : {0.0, 0.1}) for (const Time delay : {5 * kMs, 20 * kMs, 150 * kMs}) {
+        World world;
+        world.random.seed(static_cast<unsigned>(++all));
+        world.relayCarries = false;
+        world.loss = loss;
+        world.delay = delay;
+        world.between = between;
+        world.lag = [&](const NetAddress& from, const NetAddress& to) { return between < 7 && from != world.relay && to != world.relay ? 5 * kMs - delay : 0; }; // 两家离得近，服务器却可能很远
+        const auto name = "grabbed ports: routers " + std::to_string(hostDepth) + " and " + std::to_string(guestDepth) + " steps away, " + std::to_string(between) + " between them, delay "
+            + std::to_string(delay / kMs) + ", loss " + std::to_string(loss);
+        auto pair = TwoHomes(world, Ports::Same, Doors::Port, Ports::Same, Doors::Port);
+        pair.hostRouter->depth = hostDepth;
+        pair.guestRouter->depth = guestDepth;
+        const auto start = world.now;
+        Require(world.RunUntil([&] { return Direct(*pair.guest); }, 30 * kSecond), name + ": not connected");
+        const bool apart = between > 2;
+        slowest[apart] = (std::max)(slowest[apart], world.now - start);
+        late += pair.guest->renewed > 0;
+        Require(!apart || !pair.guest->renewed, name + ": only with new ports"); // 只有同一个小区的才难免
+    }
+    std::cout << "grabbed ports: " << all << " pairs connected, slowest " << slowest[1] / kMs << " ms; neighbours: " << late << " needed new ports, slowest " << slowest[0] / kMs << " ms\n";
+
+    World world;
+    world.relayCarries = false;
+    auto pair = TwoHomes(world, Ports::Same, Doors::Port, Ports::Same, Doors::Port);
+    pair.hostRouter->keeps = pair.guestRouter->keeps = true;
+    for (auto* router : {pair.hostRouter, pair.guestRouter}) router->Forget();
+    pair.guest->hub->Drop(pair.guest->peer);
+    world.Run(20 * kSecond); // 房主重新登记
+    (void)pair.hostRouter->In(NetAddress::V4(1, 0, 0, pair.guestRouter->number, kGuestLan.port), kHostLan.port, world.now); // 不知怎么已经被占住了
+    pair.guest->peer = pair.guest->hub->Dial({kHostLan}, world.now);
+    const auto start = world.now;
+    Require(world.RunUntil([&] { return Direct(*pair.guest); }, 8 * kSecond) && pair.guest->renewed == 1, "grabbed before: not connected with the second set of ports");
+    std::cout << "a port that was taken before: connected after " << (world.now - start) / kMs << " ms, new ports " << pair.guest->renewed << " times\n";
+    pair.guest->hub->Send(pair.guest->peer, Lane::Talk, Text("hi"));
+    Require(world.RunUntil([&] { return Direct(*pair.host) && pair.host->heard.size() == 1; }, kSecond), "grabbed before: the first message is missing");
+    pair.host->heard.clear();
+    for (auto* router : {pair.guestRouter, pair.hostRouter}) { // 重启以后什么都不记得，公网地址和端口却没变
+        Talk(world, *pair.host, *pair.guest, "before the restart");
+        router->Forget();
+        const auto cut = world.now;
+        Talk(world, *pair.host, *pair.guest, "after the restart", 19 * kSecond);
+        std::cout << "a router that restarted: " << (world.now - cut) / kMs << " ms\n";
+    }
+    for (const auto* one : {pair.host, pair.guest}) for (const auto& [peer, kinds] : one->events) Require(std::ranges::find(kinds, Kind::Gone) == kinds.end(), "restarted routers: the connection ended");
 }
 
 // 先通的是绕远的那条，真正直连的后通：换到快的那条，之后不再乱试。
@@ -436,6 +583,8 @@ int main() {
         TestRouters();
         TestNoWay();
         TestFallBack();
+        TestIntroductions();
+        TestGrabbedPorts();
         TestFastest();
         TestMoving();
         TestReplay();

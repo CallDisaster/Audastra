@@ -31,7 +31,7 @@ public:
 
     // 房主：把打开着的地图开成房间。失败时说明原因，什么也没发生。
     [[nodiscard]] Status StartHost(quint16 port = kDefaultRoomPort);
-    // 直连连不上的人改走这台服务器；写进邀请里，来宾不用再设。为空时只直连，开房以后再改要重新开。
+    // 帮大家找到房主的服务器，写进邀请里，来宾不用再设；它要是带中转，直连不了的人也由它传。为空时只能直连。开房以后再改要重新开。
     void SetRelay(const QString& address) { relay_ = address.trimmed(); }
     enum class RelayState { None, Connecting, Ready, Failed };
     [[nodiscard]] RelayState Relay() const noexcept { return relayState_; }
@@ -96,7 +96,7 @@ public:
     struct Progress { quint64 missing = 0, total = 0, reused = 0; };
     [[nodiscard]] Progress Download() const noexcept { return download_; }
     [[nodiscard]] int LatencyMs() const noexcept { return latency_; }
-    [[nodiscard]] bool Relayed() const noexcept { return relayed_; } // 来宾：经过中转服务器连着房主
+    [[nodiscard]] bool Relayed() const noexcept { return relayed_; } // 来宾：经服务器中转连着房主
     [[nodiscard]] bool OverPackets() const noexcept { return packets_; } // 来宾：走的是 UDP
     // 不让改的只算刚改的、马上要退回的。
     [[nodiscard]] bool HasUnsent() const { return document_ && (document_->Workspace().HasUnsent() || (edited_ && document_->Workspace().HasForbidden())); }
@@ -129,7 +129,7 @@ signals:
     void ProgressChanged();
     void Failed(const QString& reason); // 房间开不了、进不去或中断；随后回到 Off
     void Left(const QString& reason);   // 房间结束：自己离开时 reason 为空
-    void Unreachable(const QStringList& tried);
+    void Unreachable(const QString& reason); // 还连不上，会一直再试
     void HostChanged(War3Map::QtCollab::RoomSession::Turn turn, quint32 host); // host：现在的房主
     void OpenMap(const QString& file);  // 地图已经在本机，请编辑器打开它，之后会经 MapOpened 告诉会话
     void Integrated(const War3Map::QtCollab::RoomDocument::Integrated& result);
@@ -150,6 +150,7 @@ private:
     };
     [[nodiscard]] Running<HostWorker> NewHost(HostWorker::Setup setup);
     [[nodiscard]] Running<GuestWorker> NewGuest(const std::vector<Collab::MemberPlaces>& places = {});
+    [[nodiscard]] QString TroubleText(RoomTrouble trouble, const QStringList& tried) const;
     template <class Worker> [[nodiscard]] Running<Worker> Launch(Worker* worker, quint64 id);
     template <class Worker> void Stop(Running<Worker>& run);
     template <class Function> [[nodiscard]] auto From(quint64 id, Function function) {

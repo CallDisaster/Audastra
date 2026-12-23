@@ -18,6 +18,9 @@
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
 #endif
+#ifndef SIO_UDP_NETRESET
+#define SIO_UDP_NETRESET _WSAIOW(IOC_VENDOR, 15)
+#endif
 
 namespace War3Map::Collab {
 namespace {
@@ -27,6 +30,7 @@ constexpr Time kScanEvery = 5'000'000, kInfoEvery = 500'000;
 constexpr int kBufferBytes = 4 * 1024 * 1024; // 电脑一时忙不过来，先由系统存着
 constexpr int kReadAtOnce = 256;              // 一次最多收这么多包，中间要让出来发
 constexpr Time kShortestWait = 500;           // 不为一个包醒一次，攒半毫秒的一起发
+constexpr DWORD kUsualHops = 128;             // 系统平时让包最多经过的路由器数
 constexpr std::size_t kLongestBacklog = 64u * 1024 * 1024; // 上层来不及取走这么多时先不收，对方自然会慢下来
 
 Time Now() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -124,7 +128,8 @@ struct PacketPort::State {
     std::vector<PacketHub::Event> events;
     std::map<Peer, PacketHub::Info> infos;
     std::size_t backlog = 0; // events 里的消息一共多少字节
-    bool relayReady = false, told = false;
+    PacketHub::Server server;
+    bool told = false;
     std::atomic_bool stop{false}, cut{false};
     std::thread thread;
     // 查域名的线程可能比本对象活得久，经过它交回结果。
@@ -171,6 +176,7 @@ struct PacketPort::State {
         scanAt = now + kScanEvery;
         auto wanted = setup.only.empty() ? LocalAddresses() : std::vector<PacketHub::Socket>{};
         for (const auto& address : setup.only) wanted.push_back({0, address, address.IsV4() ? 8 : 64, true});
+        if (!avoidForTest.empty()) std::erase_if(wanted, [](const auto& one) { return one.address.Text().starts_with(avoidForTest); });
         const auto same = [](const NetAddress& left, const NetAddress& right) { return left.ip == right.ip; };
         bool changed = std::erase_if(sockets, [&](const Socket& one) {
             const auto still = std::ranges::find_if(wanted, [&](const auto& other) { return same(other.address, one.about.address); });
@@ -207,10 +213,10 @@ struct PacketPort::State {
         size = sizeof system;
         if (getsockname(handle, reinterpret_cast<sockaddr*>(&system), &size) == 0) if (const auto own = FromSystem(reinterpret_cast<const sockaddr*>(&system))) about.address.port = own->port;
         for (const int option : {SO_RCVBUF, SO_SNDBUF}) setsockopt(handle, SOL_SOCKET, option, reinterpret_cast<const char*>(&kBufferBytes), sizeof kBufferBytes);
-        // 对方没开着时系统会把“端口不可达”当成接收错误报上来，关掉。
+        // 对方没开着、包走不到时，系统会把路由器的回话当成接收错误报上来，关掉。
         BOOL report = FALSE;
         DWORD bytes = 0;
-        WSAIoctl(handle, SIO_UDP_CONNRESET, &report, sizeof report, nullptr, 0, &bytes, nullptr, nullptr);
+        for (const DWORD kind : {static_cast<DWORD>(SIO_UDP_CONNRESET), static_cast<DWORD>(SIO_UDP_NETRESET)}) WSAIoctl(handle, kind, &report, sizeof report, nullptr, 0, &bytes, nullptr, nullptr);
         if (WSAEventSelect(handle, readable.value, FD_READ) != 0) { closesocket(handle); return INVALID_SOCKET; }
         return handle;
     }
@@ -235,7 +241,11 @@ struct PacketPort::State {
         if (one == sockets.end() || cutForTest || cut) return;
         sockaddr_storage to{};
         const auto size = ToSystem(out.to, to);
+        const auto reach = [&](DWORD hops) { setsockopt(one->handle, IPPROTO_IP, IP_TTL, reinterpret_cast<const char*>(&hops), sizeof hops); };
+        const bool brief = out.hops > 0 && out.to.IsV4();
+        if (brief) reach(static_cast<DWORD>(out.hops));
         (void)sendto(one->handle, out.bytes.data(), static_cast<int>(out.bytes.size()), 0, reinterpret_cast<const sockaddr*>(&to), size); // 发不出去就当丢了，会再补
+        if (brief) reach(kUsualHops);
     }
     void Report(Time now) {
         auto fresh = hub.TakeEvents();
@@ -253,7 +263,8 @@ struct PacketPort::State {
             if (info) {
                 infoAt = now + kInfoEvery;
                 for (auto& [peer, about] : infos) if (const auto latest = hub.GetInfo(peer)) about = *latest;
-                changed = std::exchange(relayReady, !hub.Seen().empty()) != relayReady;
+                const auto latest = hub.GetServer();
+                changed = std::exchange(server, latest) != latest;
             }
             if (!events.empty() || changed) wake = !std::exchange(told, true);
         }
@@ -270,6 +281,11 @@ struct PacketPort::State {
             for (const auto& one : todo) one(hub, now);
             const bool more = !full && Read();
             now = Now();
+            if (hub.WantsNewPorts(now)) {
+                for (const auto& one : sockets) closesocket(one.handle);
+                sockets.clear();
+                Scan(now);
+            }
             while (const auto out = hub.Next(now)) Write(*out);
             Report(now);
             if (more) continue;
@@ -328,9 +344,9 @@ std::optional<PacketHub::Info> PacketPort::GetInfo(Peer peer) const {
     const auto found = state_->infos.find(peer);
     return found == state_->infos.end() ? std::nullopt : std::optional(found->second);
 }
-bool PacketPort::RelayReady() const {
+PacketHub::Server PacketPort::GetServer() const {
     const std::lock_guard lock(state_->mutex);
-    return state_->relayReady;
+    return state_->server;
 }
 
 } // namespace War3Map::Collab

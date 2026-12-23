@@ -20,7 +20,7 @@ public:
     struct Setup {
         PacketHub::Setup hub;
         std::uint16_t port = 0;       // 房主：和 TCP 用同一个，邀请码里只写一个端口；0 由系统挑
-        std::string relay;            // 中转服务器的地址或域名；为空就只能直连
+        std::string relay;            // 服务器的地址或域名；为空就只能直连
         std::uint16_t relayPort = 0;
         std::function<void()> wake;   // 有事了，来调用 Take。在网络线程里调用，不要在里面等别的
         std::vector<NetAddress> only; // 测试用：只用这些本机地址，不看网卡
@@ -45,10 +45,11 @@ public:
 
     [[nodiscard]] std::vector<PacketHub::Event> Take();
     [[nodiscard]] std::optional<PacketHub::Info> GetInfo(PacketHub::Peer peer) const; // 最多晚半秒
-    [[nodiscard]] bool RelayReady() const; // 房主：在中转服务器登记上了；变了会叫 wake
+    [[nodiscard]] PacketHub::Server GetServer() const; // 变了会叫 wake
 
     static inline std::atomic_bool cutForTest{false}; // 测试用：为 true 时整个进程一个包也收发不了
     void CutForTest(bool cut); // 只断这一个
+    static inline std::string avoidForTest; // 测试用，开始前设好：不用这样开头的本机地址，例如虚拟局域网的，好确认走的是别的路
 
 private:
     struct State;

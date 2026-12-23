@@ -22,7 +22,8 @@ constexpr std::string_view kPurpose = "AUDROOM-UDP1";
 constexpr std::uint8_t kVersion = 1;
 constexpr std::uint8_t kHello = 0xA1, kAnswer = 0xA2; // 0xA3 是 PacketLink 的包
 // 和中转服务器说的话，约定写在 tools/relay/audastra_relay.py 的开头。
-constexpr std::uint8_t kRegister = 0xB0, kSeen = 0xB1, kKnock = 0xB2, kVisitor = 0xB3, kCarry = 0xB4;
+constexpr std::uint8_t kRegister = 0xB0, kSeen = 0xB1, kKnock = 0xB2, kVisitor = 0xB3, kCarry = 0xB4, kReply = 0xB5, kNoRoom = 0xB6;
+enum class Registered : std::uint8_t { WrongReceipt, Yes, Full, Taken, YesOnlyIntroduces };
 constexpr std::size_t kNonce = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES, kTag = crypto_aead_xchacha20poly1305_ietf_ABYTES;
 constexpr std::size_t kGreeting = 256; // 招呼和回答的正文都补到这么长
 constexpr std::size_t kPlaceBytes = 18, kMaximumPlaces = 10, kMaximumTries = 64;
@@ -30,6 +31,16 @@ constexpr std::size_t kMaximumLinks = 96, kMaximumStrangers = 64;
 constexpr Time kMs = 1000, kSecond = 1000 * kMs, kNever = PacketLink::kNever;
 constexpr Time kStranger = 10 * kSecond;                    // 回答过以后，这么久还没有下文就忘掉
 constexpr Time kTryEvery = 200 * kMs, kKnockFor = 1000 * kMs;
+// 开口子又不惊动对方，见头文件里的说明。房主先往来宾那边发几个走不远的包，依次只准走过自己的路由器、自己拨号的光猫、
+// 再一台；来宾听到他经服务器的回答，知道他的口子开了，才真的往他那里发；房主听来宾说听到了，也才真的往来宾那里发。
+// 房主自己家有几台路由器就该走几步：少了口子没开，多了会走到同一个小区的来宾那里。不知道有几台，就一轮一轮换着来，
+// 离得远的头一轮就通。每一轮来宾换一批本机端口。
+constexpr std::array kDoorsteps{3, 1, 2};
+constexpr int kFirstStep = 2; // 只准走过两台：第一台放行，第二台丢掉
+constexpr Time kDoorstepEvery = 100 * kMs;
+constexpr Time kAnswerWait = 1500 * kMs;                    // 来宾等不到服务器带来的回答，就不管先后了
+constexpr Time kDoorShuts = 20 * kSecond;                   // 这么久没往那边发，路由器可能已经把口子关上了
+constexpr Time kPortsFor = 5 * kSecond, kPortsLongest = 60 * kSecond; // 一轮试多久
 constexpr Time kCompare = 3 * kSecond;                      // 接通以后再把别的路试这么久，挑最快的
 constexpr Time kGoodbye = 2 * kSecond, kLinger = 300 * kMs; // 说完再见最多等多久；听到再见以后再确认多久
 constexpr Time kRegisterEvery = 15 * kSecond;               // 路由器给 UDP 留的口子一般撑得过半分钟
@@ -82,8 +93,8 @@ std::uint64_t GetNumber(std::string_view bytes) {
     return value;
 }
 
-// 招呼和回答的内容。招呼里 host 为 0，stamp 是来宾发出的时间；回答里 stamp 是把收到的那个时间还回去，
-// 为 0 说明房主是自己先发过来的（打洞），还不能证明来宾发的他收得到。
+// 招呼和回答的内容。招呼里 stamp 是发出的时间，host 是来宾换过几次本机端口，乘二，听到过房主的回答再加一；
+// 回答里 stamp 是把收到的那个时间还回去，为 0 说明房主是自己先发过来的（打洞），还不能证明来宾发的他收得到。
 struct Greeting {
     std::uint64_t guest = 0, host = 0;
     Key key{};
@@ -117,6 +128,17 @@ struct Greeting {
     }
 };
 
+// 往一个地方发过几次，下次什么时候。
+struct Try {
+    Time nextAt = 0, since = 0;
+    int times = 0;
+};
+struct Door { // 房主：来宾可能在的一个地方
+    NetAddress place;
+    Time nextAt = 0, loudAt = kNever; // 从 loudAt 起真的往那边发
+    int step = 0;
+};
+
 struct Link {
     std::uint64_t guest = 0; // 来宾给这次连接取的编号
     RoomKeyExchange exchange;
@@ -130,11 +152,11 @@ struct Link {
     bool gone = false; // 对方走了，只留着确认他的最后几个包
     Time trustUntil = 0, compareUntil = 0; // 来宾：这条路刚确认过，到这时还没有动静再重新找；比较别的路到什么时候
     Time closeAt = kNever;
-    std::vector<NetAddress> places; // 房主：来宾可能在的地方
-    Time knockUntil = 0, knockAt = 0;
+    std::uint64_t round = 0; // 来宾换过几次本机端口
+    std::vector<Door> doors; // 房主：来宾可能在的地方
+    Time knockUntil = 0;
     std::optional<std::size_t> drain;
 };
-struct Try { Time nextAt = 0; int times = 0; };
 struct Registration {
     Time nextAt = 0, sentAt = -kNever, seenAt = 0;
     int times = 0;
@@ -153,11 +175,14 @@ struct PacketHub::State {
     Peer next = 1, turn = 0;
     std::deque<Datagram> ready;
     std::vector<Event> events;
+    Server server;
     // 来宾
     Peer dialed = 0;
     std::vector<NetAddress> places;
     std::map<Route, Try> tries;
     std::map<std::uint32_t, Token> tokens;
+    std::map<std::uint32_t, Time> answered; // 每个套接字第一次听到房主经服务器的回答是什么时候
+    Time portsUntil = 0;
     // 房主
     std::map<std::uint32_t, Registration> registrations;
 
@@ -181,10 +206,11 @@ struct PacketHub::State {
     [[nodiscard]] std::vector<Route> RoutesTo(const NetAddress& place) const {
         std::vector<Route> near, far;
         if (place.port == 0 || place.IsUseless()) return near;
+        const bool borrowed = place.IsBorrowed();
         for (const auto& socket : sockets) {
             if (socket.address.IsV4() != place.IsV4()) continue;
             if (socket.address.SameNet(place, socket.prefix)) near.push_back({socket.id, place, {}});
-            else if (socket.outside) far.push_back({socket.id, place, {}});
+            else if (socket.outside && !borrowed) far.push_back({socket.id, place, {}});
         }
         return near.empty() ? far : near;
     }
@@ -195,7 +221,7 @@ struct PacketHub::State {
         for (const bool outside : {true, false}) for (const auto& socket : sockets) if (socket.outside == outside && !socket.address.IsUseless() && !socket.address.IsLoopback()) add(socket.address);
         return own;
     }
-    void AddTry(const Route& route, Time at) { if (tries.size() < kMaximumTries) tries.try_emplace(route, Try{at, 0}); }
+    void AddTry(const Route& route, Time at) { if (tries.size() < kMaximumTries) tries.try_emplace(route, Try{at, at}); }
     void AddTries(Time now) {
         if (relay) for (const auto& socket : sockets) {
             if (!socket.outside || socket.address.IsV4() != relay->IsV4()) continue;
@@ -213,6 +239,8 @@ struct PacketHub::State {
         sockets = std::move(now_);
         std::erase_if(tries, [&](const auto& one) { return !Has(one.first.socket); });
         std::erase_if(registrations, [&](const auto& one) { return !Has(one.first); });
+        std::erase_if(tokens, [&](const auto& one) { return !Has(one.first); });
+        std::erase_if(answered, [&](const auto& one) { return !Has(one.first); });
         Refresh(now);
         if (auto* link = Dialed(); link && link->link && !Has(link->route.socket)) Search(*link, now);
     }
@@ -223,20 +251,27 @@ struct PacketHub::State {
     }
 
     // ---- 握手 ----
-    void Post(const Route& route, std::string bytes, bool hello = false) {
+    [[nodiscard]] static int Steps(const Link& link) { return kDoorsteps[static_cast<std::size_t>(link.round % kDoorsteps.size())]; }
+    // 来宾这时能不能真的往这条路上发了：没有服务器就没人替他告诉房主，只有本来就连得到的才行；用过的那条，口子多半还开着。
+    [[nodiscard]] bool Ready(const Link& link, const Route& route, const Try& one, Time now) const {
+        if (route.Relayed() || !route.to.IsV4() || !relay || (link.link && route == link.route) || now - one.since >= kAnswerWait) return true;
+        const auto heard = answered.find(route.socket);
+        return heard != answered.end() && now - heard->second >= Steps(link) * kDoorstepEvery;
+    }
+    void Post(const Route& route, std::string bytes, bool hello = false, int hops = 0) {
         if (route.token) {
             std::string head(1, static_cast<char>(hello ? kKnock : kCarry));
             if (hello) head += View(tag);
             head += View(*route.token);
             bytes.insert(0, head);
         }
-        ready.push_back({route.socket, route.to, std::move(bytes)});
+        ready.push_back({route.socket, route.to, std::move(bytes), hops});
     }
-    void SendHello(const Route& route, const Link& link, Time now) {
-        Post(route, Seal(kHello, helloKey, Greeting{link.guest, 0, link.exchange.Public(), static_cast<std::uint64_t>(now), OwnPlaces()}.Pack()), true);
+    void SendHello(const Route& route, const Link& link, Time now, int hops) {
+        Post(route, Seal(kHello, helloKey, Greeting{link.guest, 2 * link.round + answered.contains(route.socket), link.exchange.Public(), static_cast<std::uint64_t>(now), OwnPlaces()}.Pack()), true, hops);
     }
-    void SendAnswer(const Route& route, const Link& link, std::uint64_t stamp) {
-        Post(route, Seal(kAnswer, answerKey, Greeting{link.guest, link.keys.own, link.exchange.Public(), stamp, OwnPlaces()}.Pack()));
+    void SendAnswer(const Route& route, const Link& link, std::uint64_t stamp, int hops = 0) {
+        Post(route, Seal(kAnswer, answerKey, Greeting{link.guest, link.keys.own, link.exchange.Public(), stamp, OwnPlaces()}.Pack()), false, hops);
     }
     [[nodiscard]] bool Agree(Link& link, const Key& other, std::uint64_t own, std::uint64_t theirs) {
         const auto keys = link.exchange.Agree(kPurpose, setup.role, setup.room, setup.secret, other);
@@ -267,17 +302,31 @@ struct PacketHub::State {
         }
         auto& link = found->second;
         if (link.gone || link.other != hello->key) return;
-        link.places = hello->places;
-        if (seen) link.places.insert(link.places.begin(), *seen);
+        auto spots = hello->places;
+        if (seen) spots.insert(spots.begin(), *seen);
+        if (now >= link.knockUntil + kDoorShuts || link.doors.size() > 4 * kMaximumPlaces) link.doors.clear();
+        link.round = hello->host / 2;
+        for (const auto& place : spots) {
+            auto door = std::ranges::find(link.doors, place, &Door::place);
+            if (door == link.doors.end()) door = link.doors.insert(door, {place, now});
+            const bool heard = place != seen || hello->host % 2 != 0; // 他自己网卡的地址前面没有路由器
+            if (heard && door->loudAt == kNever) door->loudAt = now + 3 * kDoorstepEvery;
+        }
         SendAnswer(route, link, hello->stamp);
-        // 他是托中转带话来的，说明还没有直连：往他可能在的地方都发一份，把自己路由器的口子打开。
-        if (route.Relayed()) { link.knockUntil = now + kKnockFor; link.knockAt = (std::max)(link.knockAt, now); }
+        // 他是托服务器带话来的，说明还没有直连：往他可能在的地方都发一份，把自己路由器的口子打开。
+        if (route.Relayed()) link.knockUntil = now + kKnockFor;
     }
-    void OnAnswer(const Route& route, std::string_view bytes, Time now) {
+    // carried 为 false：这是只握手的服务器带来的，只用里面的地址，路不能走。
+    void OnAnswer(const Route& route, std::string_view bytes, bool carried, Time now) {
         auto* link = Dialed();
         const auto body = link && !link->gone ? Unseal(answerKey, bytes) : std::nullopt;
         const auto answer = body ? Greeting::Unpack(*body) : std::nullopt;
         if (!answer || answer->guest != link->guest || answer->host == 0) return;
+        if (route.Relayed()) {
+            server.search = Server::Search::Found;
+            // 告诉房主听到了，不等到点。
+            if (answered.try_emplace(route.socket, now).second) for (auto& [other, one] : tries) if (other.Relayed() && other.socket == route.socket) one.nextAt = now;
+        }
         const bool same = !link->link || answer->host == link->keys.other;
         if (!same) { // 房主那边重新开过了，原来的连接接不上
             if (link->lost) Leave(dialed, *link, now);
@@ -285,9 +334,15 @@ struct PacketHub::State {
         }
         if (!link->open || link->lost || link->route.Relayed() || now < link->compareUntil) {
             // 他的包到得了这里，说明这条路朝这边是通的，马上回一个招呼。
-            if (answer->stamp == 0) { AddTry(route, now); tries[route].nextAt = (std::min)(tries[route].nextAt, now); }
+            if (answer->stamp == 0) {
+                AddTry(route, now);
+                auto& one = tries[route];
+                one.nextAt = (std::min)(one.nextAt, now);
+                one.since = now - kAnswerWait;
+            }
             Learn(answer->places, now);
         }
+        if (!carried) return;
         const auto trip = now - static_cast<Time>(answer->stamp);
         if (answer->stamp == 0 || trip < 0 || trip > kStranger) return;
         if (!link->link) {
@@ -337,6 +392,7 @@ struct PacketHub::State {
         if (bytes.empty()) return;
         Route route{socket, from, {}};
         std::optional<NetAddress> seen;
+        bool carried = true;
         auto kind = static_cast<std::uint8_t>(bytes[0]);
         if (relay && from == *relay) {
             if (kind == kSeen && bytes.size() == 2 + 8 + kPlaceBytes) {
@@ -344,22 +400,34 @@ struct PacketHub::State {
                 if (found == registrations.end()) return;
                 auto& one = found->second;
                 const auto receipt = GetNumber(bytes.substr(2));
-                if (bytes[1] == 1) { one.seen = GetPlace(bytes.substr(10), 0xFF); one.seenAt = now; }
-                else if (bytes[1] == 0 && receipt != one.receipt) one.nextAt = now; // 回执不对：换上新的，马上再来一次
-                else if (bytes[1] >= 2) one.seen.reset(); // 满了，或者已经有后接手的房主
+                const auto result = static_cast<Registered>(bytes[1]);
+                if (result == Registered::Yes || result == Registered::YesOnlyIntroduces) {
+                    one.seen = GetPlace(bytes.substr(10), 0xFF);
+                    one.seenAt = now;
+                    server.onlyIntroduces = result == Registered::YesOnlyIntroduces;
+                } else if (result != Registered::WrongReceipt) one.seen.reset();
+                else if (receipt != one.receipt) one.nextAt = now; // 换上新的，马上再来一次
+                if (result == Registered::Taken) ++server.taken;
                 one.receipt = receipt;
                 return;
             }
+            if (kind == kNoRoom && bytes.size() == 1 + 16) {
+                const auto token = tokens.find(socket);
+                if (token != tokens.end() && token->second == Take<16>(bytes.substr(1))) server.search = Server::Search::NoRoom;
+                return;
+            }
             const std::size_t head = kind == kVisitor ? 1 + 16 + kPlaceBytes : 1 + 16;
-            if ((kind != kVisitor && kind != kCarry) || bytes.size() <= head) return;
+            if ((kind != kVisitor && kind != kCarry && kind != kReply) || bytes.size() <= head) return;
             route.token = Take<16>(bytes.substr(1));
             if (kind == kVisitor) seen = GetPlace(bytes.substr(17), 0xFF);
+            if (kind == kReply) server.onlyIntroduces = true;
+            carried = kind != kReply;
             bytes.remove_prefix(head);
             kind = static_cast<std::uint8_t>(bytes[0]);
         }
         if (kind == kHello && Hosting()) OnHello(route, seen, bytes, now);
-        else if (kind == kAnswer && !Hosting()) OnAnswer(route, bytes, now);
-        else OnSealed(route, bytes, now);
+        else if (kind == kAnswer && !Hosting()) OnAnswer(route, bytes, carried, now);
+        else if (carried) OnSealed(route, bytes, now);
     }
 
     // ---- 时间 ----
@@ -371,13 +439,13 @@ struct PacketHub::State {
     void Search(Link& link, Time now) {
         if (!std::exchange(link.lost, true)) Tell(Event::Kind::Lost, dialed);
         link.compareUntil = now + kCompare;
-        for (auto& [route, one] : tries) one = {now, 0};
+        for (auto& [route, one] : tries) one = {now, now};
     }
     [[nodiscard]] static Time Patience(const Link& link) { return (std::max)(1500 * kMs, 5 * link.trip); }
     static void Trust(Link& link, Time now) { link.lost = false; link.trustUntil = now + Patience(link); }
     // 一条路隔多久试一次；不用试时为 kNever。
-    [[nodiscard]] static Time Every(const Link& link, const Try& one, Time now) {
-        if (link.gone) return kNever;
+    [[nodiscard]] Time Every(const Link& link, const Route& route, const Try& one, Time now) const {
+        if (link.gone || (link.link && !link.lost && route.Relayed() && server.onlyIntroduces)) return kNever;
         if (link.link && !link.lost && !link.route.Relayed() && now >= link.compareUntil) return kNever; // 直连用得好好的
         return one.times < 12 ? kTryEvery : one.times < 25 || !link.link || link.lost ? kSecond : 10 * kSecond;
     }
@@ -389,20 +457,24 @@ struct PacketHub::State {
             if (closing && !link.gone && (now >= link.closeAt || !link.link || link.link->Quiet())) { link.closeAt = now; Tell(Event::Kind::Gone, peer); link.gone = true; }
             if ((link.gone && now >= link.closeAt) || (Hosting() && !link.open && now - link.since >= kStranger)) { it = links.erase(it); continue; }
             if (link.drain && link.link->Waiting(PacketLink::Lane::Bulk) <= *link.drain) { link.drain.reset(); Tell(Event::Kind::Drained, peer); }
-            if (link.knockUntil > now && link.knockAt <= now) {
-                for (const auto& place : link.places) for (const auto& route : RoutesTo(place)) SendAnswer(route, link, 0);
-                link.knockAt = now + kTryEvery;
+            if (link.knockUntil > now) for (auto& door : link.doors) {
+                if (door.nextAt > now) continue;
+                const bool loud = now >= door.loudAt || !door.place.IsV4(), stepping = !loud && door.step < Steps(link);
+                for (const auto& route : RoutesTo(door.place)) SendAnswer(route, link, 0, loud ? 0 : kFirstStep + (stepping ? door.step : 0));
+                door.nextAt = now + (stepping ? kDoorstepEvery : kTryEvery);
+                ++door.step;
             }
             ++it;
         }
         if (auto* link = Dialed()) {
             if (link->link && !link->lost && !link->gone && now >= link->trustUntil && link->link->Unanswered(now) >= Patience(*link)) Search(*link, now);
             for (auto& [route, one] : tries) {
-                const auto every = Every(*link, one, now);
+                const auto every = Every(*link, route, one, now);
                 if (every == kNever || one.nextAt > now) continue;
-                SendHello(route, *link, now);
-                one.nextAt = now + every;
-                ++one.times;
+                const bool loud = Ready(*link, route, one, now);
+                SendHello(route, *link, now, loud ? 0 : kFirstStep);
+                one.nextAt = now + (loud ? every : kDoorstepEvery);
+                if (loud) ++one.times;
             }
         }
         // 有人忽然没了回音，可能是自己的公网地址变了：早点重新登记，他才能经中转找过来。
@@ -415,7 +487,7 @@ struct PacketHub::State {
             bytes += View(tag);
             bytes += View(setup.owner);
             for (const auto number : {setup.rank, one.receipt}) for (int i = 0; i < 8; ++i) bytes.push_back(static_cast<char>(number >> (8 * i)));
-            ready.push_back({socket, *relay, std::move(bytes)});
+            ready.push_back({socket, *relay, std::move(bytes), 0});
             const bool known = one.seen && now - one.seenAt < 3 * kRegisterEvery;
             if (!known) one.seen.reset();
             one.nextAt = now + (known ? kRegisterEvery : one.times < 5 ? 300 * kMs : 5 * kSecond);
@@ -438,6 +510,7 @@ struct PacketHub::State {
             if (!it->second.link) continue;
             if (auto packet = it->second.link->NextPacket(now)) {
                 turn = it->first;
+                if (it->second.route.Relayed() && server.onlyIntroduces) continue; // 还没有直连，内容不给它
                 Post(it->second.route, std::move(*packet));
                 return pop();
             }
@@ -451,7 +524,7 @@ struct PacketHub::State {
         for (const auto& [peer, link] : links) {
             by(link.closeAt);
             if (Hosting() && !link.open) by(link.since + kStranger);
-            if (link.knockUntil > now) by(link.knockAt);
+            for (const auto& door : link.doors) if (door.nextAt < link.knockUntil) by(door.nextAt);
             if (!link.link) continue;
             by(link.link->NextTime(now));
             if (!link.gone) by(link.link->Heard() + kSilence);
@@ -459,7 +532,7 @@ struct PacketHub::State {
         if (const auto found = links.find(dialed); found != links.end()) {
             const auto& link = found->second;
             if (link.link && !link.lost && !link.gone) if (const auto waited = link.link->Unanswered(now); waited > 0) by((std::max)(now + Patience(link) - waited, link.trustUntil));
-            for (const auto& [route, one] : tries) if (Every(link, one, now) != kNever) by(one.nextAt);
+            for (const auto& [route, one] : tries) if (Every(link, route, one, now) != kNever) by(one.nextAt);
         }
         if (relay) for (const auto& [socket, one] : registrations) by(one.nextAt);
         return (std::max)(at, now);
@@ -479,6 +552,7 @@ void PacketHub::SetSockets(std::vector<Socket> sockets, Time now) { state_->SetS
 void PacketHub::SetRelay(std::optional<NetAddress> relay, Time now) {
     if (state_->relay == relay) return;
     state_->relay = relay;
+    state_->server = {};
     state_->registrations.clear();
     std::erase_if(state_->tries, [](const auto& one) { return one.first.Relayed(); });
     state_->Refresh(now);
@@ -493,16 +567,28 @@ PacketHub::Peer PacketHub::Dial(std::vector<NetAddress> places, Time now) {
     state_->links.clear();
     state_->tries.clear();
     state_->tokens.clear();
+    state_->answered.clear();
     state_->places = std::move(places);
+    state_->server.search = Server::Search::Silent;
     const auto peer = state_->dialed = state_->next++;
     auto& link = state_->links[peer];
     link.guest = NewId();
     link.since = now;
+    state_->portsUntil = now + kPortsFor;
     state_->AddTries(now);
     return peer;
 }
 
 void PacketHub::AddPlaces(const std::vector<NetAddress>& places, Time now) { if (state_->Dialed()) state_->Learn(places, now); }
+bool PacketHub::WantsNewPorts(Time now) {
+    auto* link = state_->Dialed();
+    if (!link || link->gone || (link->link && !link->lost) || state_->server.search != Server::Search::Found) { state_->portsUntil = now + kPortsFor; return false; }
+    if (now < state_->portsUntil) return false;
+    ++link->round;
+    const auto more = link->round < kDoorsteps.size() ? 0 : (std::min)(link->round - kDoorsteps.size() + 1, std::uint64_t{4});
+    state_->portsUntil = now + (std::min)(kPortsFor << more, kPortsLongest); // 每种都试过了就别换得那么勤
+    return true;
+}
 void PacketHub::Receive(std::uint32_t socket, const NetAddress& from, std::string_view bytes, Time now) { state_->Receive(socket, from, bytes, now); }
 std::optional<PacketHub::Datagram> PacketHub::Next(Time now) { return state_->Next(now); }
 PacketHub::Time PacketHub::NextTime(Time now) const { return state_->NextTime(now); }
@@ -541,10 +627,10 @@ std::optional<PacketHub::Info> PacketHub::GetInfo(Peer peer) const {
     if (found == state_->links.end() || !found->second.link) return std::nullopt;
     return Info{found->second.route, found->second.link->GetHealth(), found->second.lost};
 }
-std::vector<NetAddress> PacketHub::Seen() const {
-    std::vector<NetAddress> seen;
-    for (const auto& [socket, one] : state_->registrations) if (one.seen) seen.push_back(*one.seen);
-    return seen;
+PacketHub::Server PacketHub::GetServer() const {
+    auto server = state_->server;
+    server.ready = std::ranges::any_of(state_->registrations, [](const auto& one) { return one.second.seen.has_value(); });
+    return server;
 }
 
 } // namespace War3Map::Collab

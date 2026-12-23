@@ -51,7 +51,7 @@ public slots:
     void Remove(quint32 member);
     void ReplaceBase(const War3Map::Collab::RoomHost::Base& base);
     void HandOver(const War3Map::Collab::MemberPlaces& to, bool leaves); // 让位：告诉大家去找谁。从这时起不再收任何人的修改
-    void FindRelay(); // 登记不上中转服务器的话，现在就再试一次
+    void FindRelay(); // 登记不上服务器的话，现在就再试一次
     void Shut(); // 从这时起不再收任何人的修改，并告诉大家房间关了
     void Stop();
     void CutForTest(bool cut);
@@ -59,7 +59,7 @@ public slots:
 signals:
     void Started(quint16 port, const QString& error); // port 为 0 时开不了
     void RelayChanged(bool ready);
-    void RelayTaken(); // 中转服务器上已经有后接手的房主
+    void RelayTaken(); // 服务器上已经有后接手的房主
     void Returned();   // 自己还没进来，已经有人来了：原来就在房间里的，或者拿着邀请码的
     void Met();        // 自己还没进来，另一个房主找来了
     void ToOwn(const QByteArray& message);
@@ -84,12 +84,13 @@ private:
     void Rank(); // 接手的次序变了，重新登记
     [[nodiscard]] bool Alone() const { return !host_->Admitted(kOwn); }
     void RelayNews();
+    void TakeServerNews();
     [[nodiscard]] static std::int64_t Now();
 
     static constexpr quint64 kOwn = 1;
     Setup setup_;
     std::unique_ptr<Collab::RoomHost> host_;
-    QTcpServer* server_ = nullptr;
+    QTcpServer* listener_ = nullptr;
     RelayDoor* door_ = nullptr;
     QTimer* beat_ = nullptr;
     std::unique_ptr<Collab::PacketPort> port_; // 比 links_ 后销毁
@@ -100,11 +101,21 @@ private:
     std::uint64_t signing_ = 0; // 正在算指纹的是第几份文件
     quint64 rank_ = 0;
     quint32 salt_ = 0; // 两个人同时接手、次序一样时，由它分先后
+    Collab::PacketHub::Server server_; // UDP 那边的服务器怎么样了
+    QElapsedTimer taken_;              // 上次说有后接手的房主是什么时候
     bool doorReady_ = false, relayReady_ = false, cut_ = false;
     bool stopping_ = false, finished_ = false;
     // 线程池里算指纹的那一份也拿着它。交回结果和本对象销毁用同一把锁，不会交给已经销毁的对象。
     struct Life { std::mutex mutex; std::atomic_bool alive{true}; void End() { const std::lock_guard lock(mutex); alive = false; } };
     std::shared_ptr<Life> life_ = std::make_shared<Life>();
+};
+
+// 来宾一轮下来全部连不上，是到了哪一步。
+enum class RoomTrouble {
+    NoAnswer, // 邀请里没有服务器，写着的地址都没有回音
+    NoServer, // 服务器也没有回音
+    NoRoom,   // 服务器上没有这个房间
+    NoWay,    // 服务器找到了房主，但两边直连不了，它又不传内容
 };
 
 // 来宾：TCP 和 UDP 同时试邀请码里的全部地址，用最好的一条；断线后自动重连，房主让位以后去找新的；下载地图。
@@ -132,7 +143,7 @@ signals:
     void Connected();
     void Moved();                              // 换了一条更好的路，没有断过
     void Disconnected(int silentMs);           // 之后自动重连。silentMs：断开之前已经有这么久没有回音
-    void Unreachable(const QStringList& tried); // 一轮全部连不上；之后继续重试
+    void Unreachable(War3Map::QtCollab::RoomTrouble trouble, const QStringList& tried); // 一轮全部连不上；之后继续重试
     void Received(const QByteArray& message);
     void MapProgress(qulonglong missing, qulonglong total, qulonglong reused);
     void MapReady(const QString& file, const QString& sha256);
@@ -159,6 +170,8 @@ private:
     void LosePackets();
     void AfterLoss(bool chosen, int silentMs = 0);
     void Retry();
+    [[nodiscard]] RoomTrouble Trouble() const;
+    [[nodiscard]] bool RelayCarries() const { return relayed_ && !invite_.relay.empty() && !(port_ && port_->GetServer().onlyIntroduces); }
     void Beat();
     void Measure();
     void Deliver(const std::string& message);

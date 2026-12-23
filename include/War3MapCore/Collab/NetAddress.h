@@ -22,6 +22,8 @@ struct NetAddress {
     [[nodiscard]] bool IsLoopback() const noexcept;
     // 别人连不到的：没分到地址时自己编的，代理软件虚拟网卡的（198.18.0.0/15）。
     [[nodiscard]] bool IsUseless() const noexcept;
+    // Hamachi 和 Radmin VPN 借用的网段（25.0.0.0/8、26.0.0.0/8）：同在一个虚拟网里才连得到，从网关发出去的话找的是别人。
+    [[nodiscard]] bool IsBorrowed() const noexcept;
     // 前 bits 位相同。IPv4 的位数也从 IPv4 地址自己的第一位数起。
     [[nodiscard]] bool SameNet(const NetAddress& other, int bits) const noexcept;
     [[nodiscard]] std::string Text() const; // 不带端口

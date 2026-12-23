@@ -13,12 +13,14 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QNetworkDatagram>
 #include <QStandardItemModel>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QUdpSocket>
 #include <QUndoStack>
 
 #include <bit>
@@ -892,6 +894,45 @@ void RunRoutes(const Library& library) {
     Wait([&] { return !guest.session.Active() && !host.session.Active(); }, "routes: the end");
     std::cout << "routes ok\n";
 }
+// 连不上的人要知道是到了哪一步：服务器没有回音，还是服务器上没有这个房间。
+void RunTroubles(const Library& library) {
+    QTemporaryDir home;
+    Require(home.isValid(), "temporary folder");
+    const auto source = std::filesystem::path(home.filePath(QStringLiteral("Meadow Defense.w3x")).toStdWString());
+    WriteMap(source, StartDocument(library.catalog), library.catalog, StartFiles(), StartMap(), StartGround());
+    Desk host(library, 31, "Host", home), guest(library, 32, "Guest", home);
+    host.Open(QString::fromStdWString(source.wstring()));
+    Require(host.Host().Succeeded(), "troubles: host starts");
+    Wait([&] { return host.session.Live(); }, "troubles: room opens");
+    auto invite = RoomInvite::FromText(host.session.InviteText().toStdString());
+    Require(invite.has_value(), "troubles: invite");
+    host.session.Leave();
+    Wait([&] { return !host.session.Active(); }, "troubles: host leaves");
+
+    QUdpSocket server;
+    // 来宾每块网卡各用各的套接字，127.0.0.1 到不了。
+    const auto own = std::ranges::find_if(invite->addresses, [](const auto& address) { return address.find(':') == std::string::npos && !address.starts_with("127."); });
+    Require(own != invite->addresses.end() && server.bind(QHostAddress::AnyIPv4), "troubles: server socket");
+    bool answers = false;
+    QObject::connect(&server, &QUdpSocket::readyRead, &server, [&] {
+        while (server.hasPendingDatagrams()) {
+            const auto packet = server.receiveDatagram();
+            const auto knock = packet.data(); // B2、房间摘要、来宾的编号、招呼。答 B6、编号：没有这个房间
+            if (answers && knock.size() > 33 && knock[0] == '\xb2') server.writeDatagram(packet.makeReply(QByteArray(1, '\xb6') + knock.mid(17, 16)));
+        }
+    });
+    invite->relay = *own + ":" + std::to_string(server.localPort());
+    QString reason;
+    QObject::connect(&guest.session, &RoomSession::Unreachable, &server, [&](const QString& text) { reason = text; });
+    guest.Join(*invite);
+    Wait([&] { return !reason.isEmpty(); }, "troubles: a silent server");
+    Require(reason.contains(QStringLiteral("连不上服务器 ") + QString::fromStdString(invite->relay)), "troubles: a silent server is named: " + reason.toStdString());
+    answers = true;
+    Wait([&] { return reason.contains(QStringLiteral("服务器上没有这个房间")); }, "troubles: no such room");
+    guest.session.Leave();
+    Wait([&] { return !guest.session.Active(); }, "troubles: the end");
+    std::cout << "troubles ok\n";
+}
 // 房主断了由别人接着开，他回来以后两边并到一起；让位给别人、离开时交给别人。谁改的、谁说的都不丢。
 void RunSuccession(const Library& library) {
     using Role = RoomSession::Role;
@@ -1029,13 +1070,14 @@ int main(int argc, char** argv) {
         const Library library;
         QElapsedTimer clock;
         clock.start();
-        // 参数按顺序做：routes、interrupted、succession、随机种子；tcp 之后的不走 UDP。不写参数时做前两样和一个种子。
+        // 参数按顺序做：routes、interrupted、troubles、succession、随机种子；tcp 之后的不走 UDP。不写参数时做前三样和一个种子。
         std::vector<std::string> todo(argv + 1, argv + argc);
-        if (todo.empty()) todo = {"routes", "interrupted", "11"};
+        if (todo.empty()) todo = {"routes", "interrupted", "troubles", "11"};
         for (const auto& what : todo) {
             if (what == "tcp") { PacketPort::cutForTest = true; continue; }
             if (what == "routes") RunRoutes(library);
             else if (what == "interrupted") RunInterrupted(library);
+            else if (what == "troubles") RunTroubles(library);
             else if (what == "succession") RunSuccession(library);
             else Run(library, static_cast<unsigned>(std::stoul(what)));
             std::cout << what << " took " << clock.restart() / 1000.0 << " s\n";

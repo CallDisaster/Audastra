@@ -133,12 +133,12 @@ void GuestWorker::Dial() {
     if (cut_) { Retry(); return; }
     for (const auto& place : Places()) if (!Dialing(place)) Prepare(false, place)->connectToHost(Text(place.address), place.port);
     if (sockets_.empty()) DialRelay();
-    else if (relayed_ && !invite_.relay.empty() && !Dialing({}) && !relayDelay_->isActive()) relayDelay_->start(kRelayDelayMs);
+    else if (RelayCarries() && !Dialing({}) && !relayDelay_->isActive()) relayDelay_->start(kRelayDelayMs);
 }
 
 void GuestWorker::DialRelay() {
     if (stopping_ || (chosen_ && Rank(*chosen_) > 0)) return;
-    if (const auto relay = ParseRelayAddress(Text(invite_.relay)); relay && relayed_ && !Dialing({})) Prepare(true, {})->connectToHost(relay->host, relay->port);
+    if (const auto relay = ParseRelayAddress(Text(invite_.relay)); relay && RelayCarries() && !Dialing({})) Prepare(true, {})->connectToHost(relay->host, relay->port);
     if (sockets_.empty()) Retry();
 }
 
@@ -265,11 +265,21 @@ void GuestWorker::Retry() {
     if (attempts_ > 0 && !chosen_ && packetsDialed_.elapsed() > (sockets_.empty() ? kCompareMs : kDialMs)) {
         QStringList tried;
         for (const auto& address : invite_.addresses) tried << Text(address);
-        if (!invite_.relay.empty()) tried << Text(invite_.relay);
-        emit Unreachable(tried);
+        emit Unreachable(Trouble(), tried);
     }
     retry_->start((std::min)(5000, 300 << (std::min)(attempts_, 5)));
     ++attempts_;
+}
+
+RoomTrouble GuestWorker::Trouble() const {
+    if (invite_.relay.empty() || !relayed_ || !port_) return RoomTrouble::NoAnswer;
+    const auto server = port_->GetServer();
+    switch (server.search) {
+    case PacketHub::Server::Search::Silent: return RoomTrouble::NoServer;
+    case PacketHub::Server::Search::NoRoom: return RoomTrouble::NoRoom;
+    case PacketHub::Server::Search::Found: break;
+    }
+    return server.onlyIntroduces ? RoomTrouble::NoWay : RoomTrouble::NoAnswer;
 }
 
 void GuestWorker::Beat() {

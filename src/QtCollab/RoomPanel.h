@@ -9,6 +9,7 @@
 #include <optional>
 
 class QButtonGroup;
+class QComboBox;
 class QMimeData;
 class QTabBar;
 class QFrame;
@@ -46,7 +47,9 @@ public:
     void Attach(std::vector<Collab::ChatCard> cards); // 放进输入框上方，等作者发送
     void SetMapName(const QString& name);             // 为空：没有可以开房的地图
     void SetProfile(const QString& name, const QByteArray& picture);
-    void SetRelay(const QString& address);
+    // 开房间用哪台服务器。builtin 是随程序带的那台的地址，为空就没有。
+    void SetServer(const QString& builtin, const QString& choice);
+    static constexpr QLatin1StringView kNoServer{"-"}; // choice：为空用 builtin，kNoServer 不用服务器，其余是自己的服务器的地址
     void ShowProblem(const QString& reason); // 空串收起
     void ShowTasks() { ShowView(View::Tasks); }
     void ShowEdits() { ShowView(View::Edits); }
@@ -65,7 +68,7 @@ signals:
     void FollowRequested(quint32 member, bool agent); // 再点一次是不跟了
     void TaskAccepted(quint64 task, bool agent);      // 别人请本机（或本机的 AI）做的事，作者答应了
     void ProfileEdited(const QString& name, const QByteArray& picture);
-    void RelayEdited(const QString& address);
+    void ServerEdited(const QString& choice);
     void UnreadChanged(int count);
 
 protected:
@@ -79,6 +82,7 @@ private:
     void ShowView(View view);
     [[nodiscard]] QWidget* BuildLobby();
     void RefreshLobby();
+    [[nodiscard]] std::optional<QString> ServerChoice() const; // 自己的服务器地址没写对时为空
     [[nodiscard]] QWidget* BuildProgress();
     [[nodiscard]] QWidget* BuildRoom();
     void RefreshPhase();
@@ -112,7 +116,8 @@ private:
     std::function<std::vector<Collab::ChatCard>()> selection_, copied_;
     QStackedWidget* pages_ = nullptr;
     // 没联机
-    QLineEdit *name_ = nullptr, *relay_ = nullptr;
+    QLineEdit *name_ = nullptr, *serverAddress_ = nullptr;
+    QComboBox* server_ = nullptr;
     QToolButton* picture_ = nullptr;
     QByteArray pictureBytes_;
     QLabel *mapName_ = nullptr, *problem_ = nullptr;

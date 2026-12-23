@@ -1,5 +1,6 @@
 #include "RoomController.h"
 
+#include "AudastraVersion.generated.h"
 #include "EditorProject.h"
 #include "ObjectModule.h"
 #include "ObjectNames.h"
@@ -56,7 +57,7 @@ using Phase = QtCollab::RoomSession::Phase;
 using Role = QtCollab::RoomSession::Role;
 using Plugins::NotificationLevel;
 namespace {
-constexpr auto kNameKey = "room/name", kPictureKey = "room/picture", kRelayKey = "room/relay";
+constexpr auto kNameKey = "room/name", kPictureKey = "room/picture", kServerKey = "room/server";
 constexpr auto kSource = "room";
 constexpr qint64 kConflictMs = 30000;
 constexpr int kLookingMs = 400;
@@ -131,13 +132,15 @@ RoomController::RoomController(Parts parts, QDockWidget& dock)
     dock.setWidget(panel_);
     QString name = DefaultName();
     QByteArray picture;
+    QString server;
     if (parts_.remember) {
         const QSettings settings;
         name = settings.value(kNameKey, name).toString();
         picture = settings.value(kPictureKey).toByteArray();
-        SetRelay(settings.value(kRelayKey).toString());
+        server = settings.value(kServerKey).toString();
     }
     SetProfile(name, picture);
+    SetServer(server);
     agentIdle_.setSingleShot(true);
     connect(&agentIdle_, &QTimer::timeout, this, [this] { agentHeld_ = false; ReportAgent({}, {}); });
     looking_.setInterval(kLookingMs);
@@ -168,9 +171,10 @@ void RoomController::SetAssistantReady(bool ready) {
     if (std::exchange(profile_.assistant, ready) != ready) session_.SetProfile(profile_);
 }
 
-void RoomController::SetRelay(const QString& address) {
-    panel_->SetRelay(address);
-    session_.SetRelay(address);
+void RoomController::SetServer(const QString& choice) {
+    const auto builtin = Text(BuildInfo::RoomServer);
+    panel_->SetServer(builtin, choice);
+    session_.SetRelay(choice.isEmpty() ? builtin : choice == QtCollab::RoomPanel::kNoServer ? QString() : choice);
 }
 
 void RoomController::ShowPanel() {
@@ -206,9 +210,9 @@ void RoomController::Connect() {
         session_.SetProfile(profile_);
     });
     connect(panel_, &QtCollab::RoomPanel::TaskAccepted, this, [this](quint64 task, bool agent) { assignments_.Accept(task, agent); });
-    connect(panel_, &QtCollab::RoomPanel::RelayEdited, this, [this](const QString& address) {
-        if (parts_.remember) QSettings().setValue(kRelayKey, address);
-        session_.SetRelay(address);
+    connect(panel_, &QtCollab::RoomPanel::ServerEdited, this, [this](const QString& choice) {
+        if (parts_.remember) QSettings().setValue(kServerKey, choice);
+        SetServer(choice);
     });
     connect(panel_, &QtCollab::RoomPanel::GoTo, this, &RoomController::GoTo);
     connect(panel_, &QtCollab::RoomPanel::GoToItem, this, [this](const ItemKey& key) { GoToItem(key); });

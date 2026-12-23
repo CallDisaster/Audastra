@@ -62,7 +62,7 @@ public:
     [[nodiscard]] QtCollab::RoomPanel& Panel() noexcept { return *panel_; }
     [[nodiscard]] QtCollab::RoomPrograms& Programs() noexcept { return programs_; }
     void SetProfile(const QString& name, const QByteArray& picture);
-    void SetRelay(const QString& address);
+    void SetServer(const QString& choice); // 见 RoomPanel::SetServer
     void ShowPanel();
     void ShowTasks();
     // 顶栏按钮上的文字：联机、在线人数和未读。

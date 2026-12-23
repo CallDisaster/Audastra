@@ -16,8 +16,12 @@
 namespace War3Map::Collab {
 
 // 一个房间的全部 UDP 连接：握手、打洞、选路、换路。只处理字节和时间，不碰套接字，测试里接的是模拟的路由器。
-//   · 来宾往房主可能在的每个地址发招呼，同时托中转服务器带一份。房主收到以后，也往来宾可能在的每个地址发回答。
+//   · 来宾往房主可能在的每个地址发招呼，同时托服务器带一份。房主收到以后，也往来宾可能在的每个地址发回答。
 //     两边都在往外发，各自的路由器就都把口子打开了，这就是打洞。
+//   · 很多家用路由器有个毛病：自己还没往那边发过，那边的包却先来了，这一对端口就被它占住，自己再往那边发时换了
+//     端口，两边从此对不上。所以往一个新地方发的头几个包只准走过自家的几台路由器：口子打开了，对方那台还不知道。
+//     万一还是被占住了，来宾换一批本机端口从头来。
+//   · 服务器有两种：只握手的，带完招呼和回答就没它的事了，打不通就连不上；带中转的，打不通时内容也由它传。
 //   · 先走通的先用。经中转通了就先用着，直连一通就换过去；用着的路没了动静，就把所有的路重新试一遍。
 //     换路只是换个地址发，连接还是那条，上层不用重新加入房间。
 //   · 招呼和回答用邀请码里的口令加密并认证，两种一样长：不知道口令的人问不出任何东西，也没法借房主的回答去淹别人。
@@ -35,7 +39,12 @@ public:
         int prefix = 0;       // 这块网卡的网段有几位
         bool outside = false; // 有网关，能到外面
     };
-    struct Datagram { std::uint32_t socket = 0; NetAddress to; std::string bytes; };
+    struct Datagram {
+        std::uint32_t socket = 0;
+        NetAddress to;
+        std::string bytes;
+        int hops = 0; // 不为 0：只准经过这么几台路由器，走不到对方那里
+    };
     struct Route {
         std::uint32_t socket = 0;
         NetAddress to;
@@ -58,6 +67,14 @@ public:
         std::string message;
     };
     struct Info { Route route; PacketLink::Health health; bool lost = false; }; // lost：来宾这边没了回音，正在重新找路
+    struct Server {
+        enum class Search : std::uint8_t { Silent, NoRoom, Found };
+        bool ready = false;            // 房主：登记上了
+        bool onlyIntroduces = false;   // 它说了自己只帮忙握手，不传内容
+        Search search = Search::Silent; // 来宾：它没有回音；它那里没有这个房间；房主托它带来了回答
+        std::uint32_t taken = 0;       // 房主：第几次被告知，已经有后接手的房主登记在那里
+        bool operator==(const Server&) const = default;
+    };
 
     explicit PacketHub(const Setup& setup);
     ~PacketHub();
@@ -73,6 +90,8 @@ public:
     // 来宾：到这些地方找房主，一直找到 Opened 为止。上一次的连接就此作废。
     [[nodiscard]] Peer Dial(std::vector<NetAddress> places, Time now);
     void AddPlaces(const std::vector<NetAddress>& places, Time now); // 域名查出来得晚
+    // 来宾：找到了房主，却这么久都没走通，该换一批本机端口了。说过一次以后过一阵再说。
+    [[nodiscard]] bool WantsNewPorts(Time now);
 
     void Receive(std::uint32_t socket, const NetAddress& from, std::string_view bytes, Time now);
     [[nodiscard]] std::optional<Datagram> Next(Time now); // 一直调用到为空
@@ -88,7 +107,7 @@ public:
 
     [[nodiscard]] std::size_t Waiting(Peer peer, PacketLink::Lane lane) const;
     [[nodiscard]] std::optional<Info> GetInfo(Peer peer) const;
-    [[nodiscard]] std::vector<NetAddress> Seen() const; // 房主：中转服务器看到的本机地址；为空说明登记不上
+    [[nodiscard]] Server GetServer() const;
 
 private:
     struct State;
