@@ -11,11 +11,13 @@
 
 #include <QApplication>
 #include <QItemSelectionModel>
+#include <QMenu>
 #include <QMimeData>
 #include <QSettings>
 #include <QSortFilterProxyModel>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QTreeView>
 #include <QUndoStack>
 
@@ -289,6 +291,7 @@ private slots:
     void DirectoryFlagsBatchAndSelectionSurvivesRefresh();
     void StatementDeleteAcrossParentsIsOneUndo();
     void StatementCutPasteKeepsDocumentOrderAndRefusesWrongKinds();
+    void StatementPasteOntoGroupAndBranchHeaders();
     void StatementAncestorCoversChildAndHeadersIgnored();
     void StatementDuplicateEnableAndSelectionSurvivesRefresh();
     void StatementBlockMoveAndDrag();
@@ -536,6 +539,77 @@ void TriggerMultiSelectTests::StatementCutPasteKeepsDocumentOrderAndRefusesWrong
     f.module->PasteEca();
     QCOMPARE(Tree(f.project), original);
     QCOMPARE(stack->count(), count);
+}
+
+// 用户反馈（12-23）：复制以后点“条件”“动作”标题不能直接粘贴，非要点中一条语句。
+void TriggerMultiSelectTests::StatementPasteOntoGroupAndBranchHeaders() {
+    LogicFixture f;
+    QVERIFY(f.OpenLogic());
+    auto* stack = f.project.triggerUndoStack_;
+    const QString original = Tree(f.project);
+    const auto copy = [&f](std::string_view name) {
+        f.SelectEca({name});
+        f.module->CopySelectedEca(false);
+    };
+    // 选中一行再粘贴；核对结果、选中项，再撤销、重做、撤销。
+    const auto paste = [&](const QModelIndex& row, const QString& expected, const QString& pasted) {
+        SelectRows(f.logic, {row});
+        f.module->PasteEca();
+        if (Tree(f.project) != expected) return QStringLiteral("粘贴后：") + Tree(f.project);
+        if (f.SelectedEcaNames() != QStringList{pasted}) return QStringLiteral("选中：") + f.SelectedEcaNames().join(QLatin1Char(' '));
+        stack->undo();
+        if (Tree(f.project) != original) return QStringLiteral("撤销后：") + Tree(f.project);
+        stack->redo();
+        if (Tree(f.project) != expected) return QStringLiteral("重做后：") + Tree(f.project);
+        stack->undo();
+        return QString{};
+    };
+    const auto branch = [&f](int row) { return f.ecaModel->index(row, 0, f.EcaRow("IfThenElseMultiple")); };
+    QVERIFY(QTest::qWaitForWindowExposed(f.page));
+    copy("Alpha");
+    // “动作”标题：放到最后。“条件”标题：动作仍归动作，不会丢。
+    QCOMPARE(paste(f.ecaModel->index(2, 0), original + QStringLiteral(" Alpha"), "Alpha"), QString{});
+    QCOMPARE(paste(f.ecaModel->index(1, 0), original + QStringLiteral(" Alpha"), "Alpha"), QString{});
+    // “则”放到这一支末尾，空的“否则”也能贴。
+    QCOMPARE(paste(branch(1), QStringLiteral(
+        "RawEvent Alpha Beta IfThenElseMultiple(0:RawCond 1:Inner1 1:Inner2 1:Alpha) Gamma Delta"), "Alpha"), QString{});
+    QCOMPARE(paste(branch(2), QStringLiteral(
+        "RawEvent Alpha Beta IfThenElseMultiple(0:RawCond 1:Inner1 1:Inner2 2:Alpha) Gamma Delta"), "Alpha"), QString{});
+    // “如果”只放条件：动作整体拒绝，文档与撤销栈不变。
+    const int index = stack->index();
+    SelectRows(f.logic, {branch(0)});
+    f.module->PasteEca();
+    QCOMPARE(Tree(f.project), original);
+    QCOMPARE(stack->index(), index);
+    copy("RawCond");
+    QCOMPARE(paste(branch(0), QStringLiteral(
+        "RawEvent Alpha Beta IfThenElseMultiple(0:RawCond 0:RawCond 1:Inner1 1:Inner2) Gamma Delta"), "RawCond"), QString{});
+    // 好几条一起贴到标题上：保持次序，一步撤销。
+    f.SelectEca({"Gamma", "Alpha"});
+    f.module->CopySelectedEca(false);
+    SelectRows(f.logic, {branch(1)});
+    f.module->PasteEca();
+    QCOMPARE(Tree(f.project), QStringLiteral(
+        "RawEvent Alpha Beta IfThenElseMultiple(0:RawCond 1:Inner1 1:Inner2 1:Alpha 1:Gamma) Gamma Delta"));
+    QCOMPARE(stack->index(), index + 1);
+    stack->undo();
+    QCOMPARE(Tree(f.project), original);
+    // 标题上按 Ctrl+D：没有可复制的语句，不能把剪贴板里的旧内容贴进来。
+    SelectRows(f.logic, {branch(1)});
+    f.module->DuplicateSelectedEca();
+    QCOMPARE(Tree(f.project), original);
+    QCOMPARE(stack->index(), index);
+    // 标题的右键菜单里有“粘贴”，没有复制、剪切和创建副本。
+    QStringList texts;
+    QTimer::singleShot(0, f.page, [&texts] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (menu == nullptr) return;
+        for (const auto* action : menu->actions()) if (!action->isSeparator()) texts << action->text();
+        menu->close();
+    });
+    emit f.logic->customContextMenuRequested(f.logic->visualRect(branch(1)).center());
+    QVERIFY2(texts.contains(QStringLiteral("粘贴")), qPrintable(texts.join(QLatin1Char('|'))));
+    for (const auto* absent : {"复制", "剪切", "创建副本"}) QVERIFY2(!texts.contains(QString::fromUtf8(absent)), absent);
 }
 
 void TriggerMultiSelectTests::StatementAncestorCoversChildAndHeadersIgnored() {

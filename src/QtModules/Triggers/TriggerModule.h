@@ -397,8 +397,10 @@ private:
     struct EcaPastePlan {
         StableId anchorEcaId = 0; // 粘贴到它之后、同一分支
         std::vector<const Trigger::TriggerDocumentEditor::EcaSubtreeSnapshot*> snapshots;
+        const EcaSlot* slot = nullptr; // 选中的是分组头 / 分支头，没有参照语句：放到这一处末尾
     };
     void DeleteEcas(const std::vector<StableId>& ecaIds);
+    [[nodiscard]] Trigger::TriggerDocumentEditor::EcaPlacement EndOfSlot(const EcaSlot& slot, std::int32_t type) const;
     bool PasteEcaPlans(const std::vector<EcaPastePlan>& plans, const QString& label);
     void MoveSelectedEcaBlock(int delta);
     void ApplyEcaMoves(const EcaMoveRequest& request);

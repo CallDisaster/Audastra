@@ -120,12 +120,20 @@ QAction* AddShortcutItem(QMenu& menu, const QString& text, const QKeySequence& k
 
 void TriggerModule::AddEcaClipboardCommands(QMenu& menu, StableId ecaId) {
     auto* document = project_.triggerDocument_.get();
-    if (document == nullptr || Editor::FindEca(*document, ecaId) == nullptr || project_.triggerUndoStack_ == nullptr) {
+    if (document == nullptr || project_.triggerUndoStack_ == nullptr) {
         return;
     }
-    menuRuns_.Bind(AddShortcutItem(menu, tr("复制"), QKeySequence::Copy), [this]() { CopySelectedEca(false); });
-    menuRuns_.Bind(AddShortcutItem(menu, tr("剪切"), QKeySequence::Cut), [this]() { CopySelectedEca(true); });
+    const bool statement = Editor::FindEca(*document, ecaId) != nullptr;
+    if (!statement && !ecaModel_->SlotAt(ecaMenu_.index)) {
+        return;
+    }
+    // 分组头 / 分支头上没有可复制的语句，只有粘贴。
+    if (statement) {
+        menuRuns_.Bind(AddShortcutItem(menu, tr("复制"), QKeySequence::Copy), [this]() { CopySelectedEca(false); });
+        menuRuns_.Bind(AddShortcutItem(menu, tr("剪切"), QKeySequence::Cut), [this]() { CopySelectedEca(true); });
+    }
     menuRuns_.Bind(AddShortcutItem(menu, tr("粘贴"), QKeySequence::Paste), [this]() { PasteEca(); })->setEnabled(!clipboard_.empty());
+    if (!statement) return;
     menuRuns_.Bind(AddShortcutItem(menu, tr("创建副本"), QKeySequence(Qt::CTRL | Qt::Key_D)), [this]() { DuplicateSelectedEca(); });
 }
 
@@ -276,14 +284,17 @@ void TriggerModule::PasteEca() {
     }
     const QModelIndex selected = ecaView_->currentIndex();
     const auto* eca = ecaModel_->EcaAt(selected);
-    if (eca == nullptr) {
+    // 选中的是分组头 / 分支头：放到那一处末尾。什么都没选中时放到触发器根，各归各组（与新增语句相同）。
+    const auto* trigger = CurrentTrigger();
+    if (eca == nullptr && (trigger == nullptr || trigger->customTextFlag != 0)) {
         ShowStatus(tr("请先选中粘贴位置"), 6000);
         return;
     }
-    if (clipboard_.size() > 1) {
-        EcaPastePlan plan{eca->id, {}};
+    if (eca == nullptr || clipboard_.size() > 1) {
+        const EcaSlot slot = eca == nullptr ? ecaModel_->SlotAt(selected).value_or(EcaSlot{}) : EcaSlot{};
+        EcaPastePlan plan{eca == nullptr ? 0 : eca->id, {}, eca == nullptr ? &slot : nullptr};
         for (const auto& snapshot : clipboard_) plan.snapshots.push_back(&snapshot);
-        (void)PasteEcaPlans({plan}, tr("粘贴 %1 条语句").arg(clipboard_.size()));
+        (void)PasteEcaPlans({plan}, clipboard_.size() > 1 ? tr("粘贴 %1 条语句").arg(clipboard_.size()) : tr("粘贴节点"));
         return;
     }
     // 兄弟语义：粘贴到当前节点之后，分支号（childId）与当前节点一致。

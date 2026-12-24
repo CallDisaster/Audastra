@@ -90,6 +90,22 @@ void TriggerModule::DeleteEcas(const std::vector<StableId>& ecaIds) {
         tr("已删除 %1 条语句（含其子树）；修改仅存在于内存事务，源 WTG/WCT 未被覆盖。").arg(selection.ids.size()));
 }
 
+// 一处的末尾：分支里是这一支最后一条之后，触发器根里是同类语句最后一条之后；还没有语句时放到父级最后。
+Editor::EcaPlacement TriggerModule::EndOfSlot(const EcaSlot& slot, std::int32_t type) const {
+    auto& document = *project_.triggerDocument_;
+    const auto* trigger = CurrentTrigger();
+    const auto* parent = Editor::FindEca(document, slot.parentEcaId);
+    if (trigger == nullptr || (slot.parentEcaId != 0 && parent == nullptr)) return {};
+    const auto key = parent != nullptr ? SlotKeyOf(slot) : Trigger::EcaSlotKey{0, TriggerModelsDetail::TypeToGroup(type)};
+    if (const auto siblings = Trigger::EcaSlotSiblings(document, trigger->id, key); !siblings.empty()) {
+        auto last = Editor::LocateEcaPlacement(document, siblings.back());
+        ++last.row;
+        return last;
+    }
+    if (parent != nullptr) return {0, parent->id, parent->children.size(), true};
+    return {trigger->id, 0, trigger->ecas.size(), true};
+}
+
 bool TriggerModule::PasteEcaPlans(const std::vector<EcaPastePlan>& plans, const QString& label) {
     auto* document = project_.triggerDocument_.get();
     const auto* catalog = project_.uiCatalog_.get();
@@ -98,7 +114,7 @@ bool TriggerModule::PasteEcaPlans(const std::vector<EcaPastePlan>& plans, const 
     }
     // 块语句的分支只接受该分支的语句类型：有不合适的就整体不粘贴（触发器根按类型自动归组，都可以）。
     for (const auto& plan : plans) {
-        const auto slot = ecaModel_->SlotOf(plan.anchorEcaId);
+        const auto slot = plan.slot != nullptr ? std::optional<EcaSlot>(*plan.slot) : ecaModel_->SlotOf(plan.anchorEcaId);
         if (!slot) {
             ShowStatus(tr("请先选中粘贴位置"), 6000);
             return false;
@@ -120,17 +136,24 @@ bool TriggerModule::PasteEcaPlans(const std::vector<EcaPastePlan>& plans, const 
     std::vector<Pasted> pasted;
     bool failed = false;
     for (const auto& plan : plans) {
-        // 兄弟语义：依次放在参照语句之后，分支号（childId）与参照语句一致。
-        const auto* anchor = Editor::FindEca(*document, plan.anchorEcaId);
-        const auto placement = Editor::LocateEcaPlacement(*document, plan.anchorEcaId);
-        if (anchor == nullptr || !placement.found) {
-            failed = true;
-            break;
-        }
-        const auto childId = anchor->childId;
         for (std::size_t offset = 0; offset < plan.snapshots.size(); ++offset) {
+            Editor::EcaPlacement at;
+            std::optional<std::int32_t> childId;
+            if (plan.slot != nullptr) {
+                at = EndOfSlot(*plan.slot, TriggerActions::SnapshotRootType(*plan.snapshots[offset]));
+                childId = plan.slot->childId;
+            } else if (const auto* anchor = Editor::FindEca(*document, plan.anchorEcaId)) {
+                // 兄弟语义：依次放在参照语句之后，分支号（childId）与参照语句一致。
+                at = Editor::LocateEcaPlacement(*document, plan.anchorEcaId);
+                at.row += 1 + offset;
+                childId = anchor->childId;
+            }
+            if (!at.found) {
+                failed = true;
+                break;
+            }
             auto paste = Editor::PasteEcaSubtree(*document, *catalog, *plan.snapshots[offset],
-                placement.parentTriggerId, placement.parentEcaId, placement.row + 1 + offset, childId);
+                at.parentTriggerId, at.parentEcaId, at.row, childId);
             if (!paste.Succeeded()) {
                 project_.AddDiagnostics(paste.diagnostics);
                 failed = true;
@@ -168,7 +191,11 @@ void TriggerModule::DuplicateSelectedEca() {
         return;
     }
     const auto selected = SelectedEcaIds();
-    if (selected.size() <= 1) {
+    if (selected.empty()) {
+        ShowStatus(tr("请先选中一个节点再复制。"), 5000); // 分组头 / 分支头：不能把剪贴板里的旧内容当成副本贴进来
+        return;
+    }
+    if (selected.size() == 1) {
         CopySelectedEca(false);
         PasteEca();
         return;
