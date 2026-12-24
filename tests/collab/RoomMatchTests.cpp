@@ -562,7 +562,7 @@ void TestRules() {
 void TestReasons() {
     const auto same = [](std::string_view text, std::string_view want) { Require(WithoutFolders(text) == want, std::string(text) + " -> " + WithoutFolders(text)); };
     same("磁盘空间不够放下这张地图。", "磁盘空间不够放下这张地图。");
-    same("打不开 C:\\Users\\某人\\Desktop\\test.w3x", "打不开 test.w3x");
+    same("打不开 E:\\某人的 地图\\新建文件夹\\test.w3x", "打不开 test.w3x");
     same("打不开 C:/Program Files (x86)/游戏/Game.dll\n再试一次", "打不开 Game.dll\n再试一次");
     same("放不进 \\\\server\\share\\map.w3x：D:\\x\\y", "放不进 map.w3x：y");
     same("见 https://example.com/a，1/2，a:b", "见 https://example.com/a，1/2，a:b");
