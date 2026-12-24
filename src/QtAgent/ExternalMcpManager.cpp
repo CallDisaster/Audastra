@@ -693,6 +693,8 @@ public:
         QNetworkRequest request{QUrl(rt.config.url)};
         // 携带鉴权头时不自动跟随重定向；地址变化需作者在设置中明确修改。
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        // 经系统代理时连接偶尔会停住；HTTP/1.1 的请求超时就断开，下一次调用用新连接，HTTP/2 会一直落回停住的那条。
+        request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
         request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         request.setRawHeader("Accept", "application/json, text/event-stream");
         if (!rt.secret.isEmpty()) {

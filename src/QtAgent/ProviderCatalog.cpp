@@ -160,9 +160,11 @@ void ProviderCatalog::RequestPage(const QString& cursor) {
     } else if (!secret_.isEmpty()) {
         request.setRawHeader("Authorization", QByteArray("Bearer ") + secret_.toUtf8());
     }
+    // 经系统代理时连接偶尔会停住。HTTP/1.1 的请求取消就断开，再点一次刷新会用新连接；HTTP/2 会落回停住的那条。
+    // 大小预算在 Consume 里核对，不给应答设缓冲上限，设了更容易停住。
+    request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
     response_.clear();
     reply_ = network_->get(request);
-    reply_->setReadBufferSize(kPageBudget);
     auto* reply = reply_;
     connect(reply, &QNetworkReply::readyRead, this, [this, reply] { Consume(reply); });
     connect(reply, &QNetworkReply::finished, this, [this, reply] { FinishPage(reply); });
