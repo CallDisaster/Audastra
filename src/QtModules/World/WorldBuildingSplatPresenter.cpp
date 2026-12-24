@@ -380,7 +380,7 @@ void WorldBuildingSplatPresenter::SubmitPrepared(const Signature& signature) {
     setProperty("buildingSplatContentVersion", QVariant::fromValue(static_cast<qulonglong>(prepared_->frame->contentVersion)));
     setProperty("buildingSplatPrepared", QVariant::fromValue(static_cast<qulonglong>(prepared_->displayed)));
     setProperty("buildingSplatHidden", QVariant::fromValue(static_cast<qulonglong>(hiddenPrepared_)));
-    text += tr("；共面深度偏移为编辑器近似；GE4、原版bias、悬崖/水面投影及pass顺序待验证");
+    text += tr("；共面深度偏移为编辑器近似；GE4、原版bias、悬崖投影及pass顺序待验证");
     text += tr("；显隐隐藏 %1（动态片段，静态资产未改）").arg(static_cast<qulonglong>(hiddenPrepared_));
     for (std::size_t i = 0; i < std::min<std::size_t>(4, prepared_->issues.size()); ++i)
         text += QStringLiteral("\n") + QString::fromUtf8(prepared_->issues[i].code + "：" + prepared_->issues[i].reason);

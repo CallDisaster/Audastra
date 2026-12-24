@@ -90,7 +90,8 @@ bool GridValid(const MapData::TerrainGridSnapshot& terrain) {
     }
     return true;
 }
-// 检查覆盖的全部tile，而不是仅网格采样点；不以四角无水证明内部也无水/悬崖。
+// 检查覆盖的全部tile，而不是仅网格采样点；不以四角平坦证明内部也没有悬崖。
+// 有水的格子照画：贴图铺在水底的地面上，水面随后画，盖在它上面。
 std::optional<std::pair<std::string, std::string>> SurfaceIssue(
     const MapData::TerrainGridSnapshot& terrain, const Services::BuildingSplatFootprint& footprint) {
     for (std::size_t axis = 0; axis < 2; ++axis) {
@@ -128,8 +129,6 @@ std::optional<std::pair<std::string, std::string>> SurfaceIssue(
                 return {{"BUILDING_SPLAT_TERRAIN_INVALID", "访问地形含无效高度或未知标志；未猜表面。"}};
             if (vertex.IsBoundary() || vertex.IsMapEdge())
                 return {{"BUILDING_SPLAT_BOUNDARY_UNSUPPORTED", "footprint覆盖边界标记；首版未实现原版边界裁剪。"}};
-            if (vertex.HasWater())
-                return {{"BUILDING_SPLAT_WATER_UNSUPPORTED", "footprint覆盖水面标记；首版未选择或混合水面高度。"}};
             low = std::min(low, vertex.CliffLevel()); high = std::max(high, vertex.CliffLevel());
             ramp = ramp || vertex.IsRamp();
         }
@@ -256,7 +255,7 @@ Result<BuildingSplatPreviewFrame> BuildBuildingSplatPreviewFrame(
     BuildingSplatPreviewFrame output; output.binding = binding; output.terrain = std::move(displayedTerrain); output.requested = instances.size();
     std::size_t issueBytes = 0;
     Issue(output, {{}, 0, {}, "BUILDING_SPLAT_PREVIEW_APPROXIMATE",
-        "贴画已按显示地形三角面裁切；源alpha混合仍为PreviewApproximate，原版水/悬崖投影、GE4、depth bias与跨pass排序尚未全部证明。", false}, limits, issueBytes);
+        "贴画已按显示地形三角面裁切；源alpha混合仍为PreviewApproximate，原版悬崖投影、GE4、depth bias与跨pass排序尚未全部证明。", false}, limits, issueBytes);
     std::map<std::string, const BuildingSplatPreviewAssets::Grid*> grids;
     for (const auto& grid : assets.grids) {
         if (!grid.vertexCount || !grid.indexCount || grid.firstVertex > assets.scene->vertices.size()

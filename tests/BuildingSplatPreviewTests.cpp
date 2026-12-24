@@ -197,11 +197,14 @@ int main() try {
     auto duplicated=inputs; duplicated[1]=duplicated[0];
     Require(!BuildBuildingSplatPreviewFrame(assets,duplicated,binding,terrain,52).Succeeded(),"duplicate owner accepted");
     const auto one=std::span<const BuildingSplatPreviewInstance>(inputs.data(),1);
-    auto bad=std::make_shared<MapData::TerrainGridSnapshot>(*terrain); bad->vertices[20].textureAndFlagsRaw=0x40;
+    // 整片都有水、水面高过地面：照样铺在水底的地面上。
+    auto flooded=std::make_shared<MapData::TerrainGridSnapshot>(*terrain);
+    for (auto& point:flooded->vertices) { point.textureAndFlagsRaw|=0x40; point.waterHeightAndFlagsRaw=0x3fff; }
+    const auto wet=BuildBuildingSplatPreviewFrame(assets,one,binding,flooded,52);
+    Require(wet.Succeeded() && wet.value->displayed==1 && !Has(*wet.value,"BUILDING_SPLAT_WATER_UNSUPPORTED"),"ground texture on water cells missing");
+    CheckProjection(*wet.value,one);
+    auto bad=std::make_shared<MapData::TerrainGridSnapshot>(*terrain); bad->vertices[20].cliffAndLayerRaw=3;
     auto omitted=BuildBuildingSplatPreviewFrame(assets,one,binding,bad,52);
-    Require(omitted.Succeeded() && omitted.value->displayed==0 && Has(*omitted.value,"BUILDING_SPLAT_WATER_UNSUPPORTED"),"water silently flattened");
-    bad=std::make_shared<MapData::TerrainGridSnapshot>(*terrain); bad->vertices[20].cliffAndLayerRaw=3;
-    omitted=BuildBuildingSplatPreviewFrame(assets,one,binding,bad,52);
     Require(omitted.Succeeded() && Has(*omitted.value,"BUILDING_SPLAT_CLIFF_UNSUPPORTED"),"cliff silently flattened");
     bad=std::make_shared<MapData::TerrainGridSnapshot>(*terrain); bad->vertices[20].textureAndFlagsRaw=0x80;
     omitted=BuildBuildingSplatPreviewFrame(assets,one,binding,bad,52);
