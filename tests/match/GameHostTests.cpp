@@ -246,24 +246,49 @@ void TestAbsent() { // 说好不来的、走了不再回来的，别人不用等
     table.Connect(1);
     table.Run(5'000);
     Require(table.host.CurrentStage() == Stage::Gathering, "started without him");
-    table.host.Skip(2);
+    table.host.Skip(2, table.now);
     table.Run(1'100);
     Require(table.host.CurrentStage() == Stage::Loading && table.host.Present() == 2, "still waiting for him");
     // 还能进来的时候走了一个，他自己的游戏可能再进来；说过不来了才不等。
     Table lobby(SetupOf(2), 2);
     lobby.Connect(0);
     lobby.Run(100);
-    lobby.host.Skip(1);
+    lobby.host.Skip(1, lobby.now);
     lobby.Cut(0);
     lobby.Run(5'000);
     Require(lobby.host.CurrentStage() == Stage::Gathering && lobby.Count(News::Kind::Over) == 0, "he may come again");
-    lobby.host.Skip(0);
+    lobby.host.Skip(0, lobby.now);
     lobby.Run(1);
     Require(lobby.host.CurrentStage() == Stage::Over && lobby.Count(News::Kind::Over) == 1 && lobby.Count(News::Kind::Started) == 0 && lobby.host.Next() == GameHost::kNever, "nobody will come");
-    lobby.host.Skip(0);
-    lobby.host.Skip(7);
+    lobby.host.Skip(0, lobby.now);
+    lobby.host.Skip(7, lobby.now);
     lobby.Run(1);
     Require(lobby.Count(News::Kind::Over) == 1, "said once");
+}
+
+void TestWrongMapForAll() { // 只请了他自己，偏偏地图不对：说了不来就算完，不留一个空的主机等到时限
+    Table table(SetupOf(2), 2);
+    for (const std::size_t one : {0, 1}) {
+        table.games[one].wrongMap = true;
+        table.Connect(one);
+    }
+    table.Run(100);
+    Require(table.Count(News::Kind::WrongMap) == 2 && table.host.CurrentStage() == Stage::Gathering && table.host.Present() == 0, "both have another map");
+    table.host.Skip(0, table.now);
+    table.Run(100);
+    Require(table.host.CurrentStage() == Stage::Gathering, "the other one may still come");
+    table.host.Skip(1, table.now);
+    table.Run(100);
+    Require(table.host.CurrentStage() == Stage::Over && table.Count(News::Kind::Over) == 1 && table.Count(News::Kind::Started) == 0 && table.host.Next() == GameHost::kNever, "nobody is left to wait for");
+    // 地图对的那个还在，别人的不对：他接着打。
+    Table other(SetupOf(2), 2);
+    other.games[1].wrongMap = true;
+    other.Connect(0);
+    other.Connect(1);
+    other.Run(100);
+    other.host.Skip(1, other.now);
+    other.Run(1'100);
+    Require(other.host.CurrentStage() == Stage::Loading && other.host.Present() == 1, "he plays alone");
 }
 
 void TestLimitsOfWaiting() { // 每一段等待都有头
@@ -537,7 +562,7 @@ void TestAnnouncement() {
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"a whole game", [] { TestGame(false); }}, {"a whole game in crumbs", [] { TestGame(true); }}, {"who may come in", TestDoor},
-        {"start without the missing", TestStartWithout}, {"leaving while loading", TestLeaveWhileLoading}, {"those who will not come", TestAbsent}, {"no endless waiting", TestLimitsOfWaiting}, {"slow players", TestSlow},
+        {"start without the missing", TestStartWithout}, {"leaving while loading", TestLeaveWhileLoading}, {"those who will not come", TestAbsent}, {"the wrong map for everybody", TestWrongMapForAll}, {"no endless waiting", TestLimitsOfWaiting}, {"slow players", TestSlow},
         {"out of step", TestOutOfStep}, {"many actions", TestManyActions}, {"chat", TestChat}, {"limits", TestLimits}, {"garbage", TestGarbage}, {"announcement", TestAnnouncement}};
     int failed = 0;
     for (const auto& [name, run] : tests) {

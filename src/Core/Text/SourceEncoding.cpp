@@ -86,4 +86,20 @@ bool IsUtf8(std::string_view text) noexcept {
     return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0) > 0;
 }
 
+std::string ReadableUtf8(std::string_view text) {
+    if (IsUtf8(text)) return std::string(text);
+    std::string readable;
+    for (std::uint32_t at = 0; at < text.size();) {
+        const auto one = ReadSourceScalar(text, at, SourceEncoding::Gbk);
+        if (!one.Succeeded()) { readable += '?'; ++at; continue; }
+        at += one.value->bytes;
+        const auto code = one.value->codepoint; // GBK 里没有 0xFFFF 以上的
+        const auto tail = [&](int shift) { readable += static_cast<char>(0x80 | (code >> shift & 0x3F)); };
+        if (code < 0x80) readable += static_cast<char>(code);
+        else if (code < 0x800) { readable += static_cast<char>(0xC0 | code >> 6); tail(0); }
+        else { readable += static_cast<char>(0xE0 | code >> 12); tail(6); tail(0); }
+    }
+    return readable;
+}
+
 } // namespace War3Map::Text

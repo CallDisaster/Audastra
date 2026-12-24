@@ -44,7 +44,7 @@ struct MatchTerms { // 打的是哪张图、谁坐哪里
     std::vector<MatchPlayer> players; // 按座位的先后
     Lua lua = Lua::Owned;
     Services::MapTestExtras extras; // 发起的人那边实际会装进游戏的。各人要一样，不然各算各的
-    std::string programs;           // 图里带着的程序文件，给人看的；没有时为空
+    std::vector<std::string> programs; // 图里带着的程序文件，见 MatchMap::programs。收到图的人自己再看一遍，有没说到的就不开
     static void Fields(auto& self, auto& archive) {
         archive(self.map, self.game.version, self.game.library, self.game.patch, self.game.tables, self.check.size, self.check.crc, self.check.hash, self.check.sha1);
         archive(self.table.layout, self.table.width, self.table.height);

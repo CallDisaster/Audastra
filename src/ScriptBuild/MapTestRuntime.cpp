@@ -993,6 +993,7 @@ Result<Services::MapTestLaunchPlan> BuildIndependentMapTestLaunchPlan(const Serv
             selected.runtimeRoot.clear(); selected.runtimeYdweRoot.clear();
         }
         const bool extension = (remainingRequired && !covered) || handwrittenYdwe;
+        if (selected.onlyNeededRuntime && !extension) { selected.runtimeRoot.clear(); selected.runtimeYdweRoot.clear(); }
         if (extension && selected.runtimeRoot.empty()) {
             if (legacyLayout) {
                 selected.runtimeRoot = legacyLayout->first;

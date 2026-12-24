@@ -85,7 +85,7 @@ void RoomMatches::Start(Offer offer) {
         message.terms.players = offer.players;
         message.terms.lua = offer.lua;
         message.terms.extras = offer.extras;
-        message.terms.programs = MatchNote(offer.programs.toStdString());
+        message.terms.programs = offer.programs;
         // 房主不收的话会断开连接，所以先自己看一遍。
         if (!Able()) { emit StartFailed(tr("和房主断开了，连上以后再试一次。")); return; }
         if (Client()->Busy()) { emit StartFailed(tr("房间里已经有人先发起了一局，那一局完了再试。")); return; }

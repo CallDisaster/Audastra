@@ -42,11 +42,18 @@ void SourceCompatibility() {
     Require(gbk.Succeeded() && gbk.value && gbk.value->codepoint == 0x4e2d && gbk.value->bytes == 2, "unchanged CP936 path changed");
 }
 
+void Readable() { // 给人看的名字，哪台电脑上都一样
+    Require(ReadableUtf8("tools\\Loader.DLL") == "tools\\Loader.DLL" && ReadableUtf8("中文.dll") == "中文.dll" && ReadableUtf8("").empty(), "readable names stay");
+    Require(ReadableUtf8("\xd6\xd0\xce\xc4.dll") == "中文.dll" && ReadableUtf8("a\x80\xa3\xac") == "a€，", "GBK names become readable");
+    Require(ReadableUtf8("a\xff.dll") == "a?.dll" && ReadableUtf8("\xd6") == "?" && ReadableUtf8("\xd6\xd0\xffx") == "中?x", "bytes nobody understands");
+}
+
 } // namespace
 
 int main() {
     try {
         SourceCompatibility();
+        Readable();
         std::cout << "PASS shared UTF8 source compatibility\n";
         return 0;
     } catch (const std::exception& error) {

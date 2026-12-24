@@ -1,6 +1,7 @@
-// 多开测试的两个窗口：选座位的，和打的时候显示进度的。
+// 多开测试的两个窗口：选座位的，和打的时候显示进度的；还有在房间里一起测试时，来不了的原因。
 #include "MatchTestDialog.h"
 #include "MatchTestWindow.h"
+#include "RoomMatchGame.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -9,7 +10,10 @@
 #include <QRadioButton>
 #include <QSignalSpy>
 #include <QTableWidget>
+#include <QTemporaryDir>
 #include <QtTest>
+
+#include <algorithm>
 
 namespace Match = War3Map::Match;
 using War3Map::QtApp::MatchTestChoice;
@@ -195,6 +199,38 @@ private slots:
     void showsItselfWithoutTakingTheFocus() {
         MatchTestWindow window(QStringLiteral("多开测试"), {{QStringLiteral("玩家 1（红）"), {}}}, true);
         QVERIFY(window.testAttribute(Qt::WA_ShowWithoutActivating) && window.windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus));
+    }
+
+    void whoCannotComeSaysWhy() { // 房间里的人要看得到是哪里不行，不能只剩“原因不明”
+        const QTemporaryDir game; // 不是游戏目录
+        War3Map::Services::MapTestRequest request;
+        request.gameRoot = game.path().toStdWString();
+        request.inputMap = request.gameRoot / L"none.w3x";
+        const auto made = War3Map::QtApp::RoomMatchGame::Prepare(request, {});
+        const auto error = std::ranges::find(made.diagnostics, War3Map::DiagnosticSeverity::Error, &War3Map::Diagnostic::severity);
+        QVERIFY(!made.copy && error != made.diagnostics.end() && !error->message.empty());
+        QCOMPARE(QString::fromStdString(made.why), QStringLiteral("读不出游戏文件：") + QString::fromStdString(error->message));
+    }
+    void saysWhyTheGameWaits() { // 和房主断开的时候说断开了，接上以后接着说同步
+        MatchTestWindow window(QStringLiteral("一起测试"), {{QStringLiteral("玩家 1（红）"), QStringLiteral("甲")}, {QStringLiteral("玩家 2（蓝）"), QStringLiteral("乙")}}, true);
+        const auto* sync = window.findChild<QLabel*>(QStringLiteral("matchSync"));
+        const auto hear = [&](News::Kind kind, std::size_t player = Match::GameHost::kNobody) { window.Hear({kind, player, 0, 0, {}}); };
+        const auto look = [&](const QString& trouble, std::uint32_t steps) { window.SeeTrouble(trouble); window.SeeCount({steps, steps, 0, steps}); };
+        const auto away = QStringLiteral("和房主断开了，正在重连…");
+        look(away, 0);
+        QCOMPARE(sync->text(), away); // 还没开打也看得到
+        look({}, 0);
+        QVERIFY(sync->text() != away);
+        for (const std::size_t player : {0, 1}) { hear(News::Kind::Arrived, player); hear(News::Kind::Loaded, player); }
+        hear(News::Kind::Playing);
+        look({}, 60);
+        QCOMPARE(sync->text(), QStringLiteral("同步，已经玩了 3 秒"));
+        look(away, 60);
+        QCOMPARE(sync->text(), away);
+        look(away, 60);
+        QCOMPARE(sync->text(), away);
+        look({}, 100);
+        QCOMPARE(sync->text(), QStringLiteral("同步，已经玩了 5 秒"));
     }
 
     void aloneThereIsNothingToCompare() { // 只剩一个人：不再说同步

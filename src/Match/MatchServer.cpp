@@ -40,7 +40,7 @@ struct MatchServer::State final : LoopbackPort::Handler {
         host.Close(link, now);
         if (!(link & kMembers)) return;
         done.insert(link);
-        host.Skip(PlayerOf(link));
+        host.Skip(PlayerOf(link), now);
     }
     [[nodiscard]] std::size_t PlayerOf(Link link) const {
         const auto at = std::ranges::find(setup.members, link & ~kMembers);

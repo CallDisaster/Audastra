@@ -1,6 +1,7 @@
 #include "War3MapCore/Match/MatchPlan.h"
 
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <windows.h>
 #include <dxgi1_4.h>
@@ -16,12 +17,6 @@
 namespace War3Map::Match {
 namespace {
 
-// 一段 UTF-8 的头 limit 个字节，不切断一个字。
-std::string_view Head(std::string_view text, std::size_t limit) {
-    if (text.size() <= limit) return text;
-    while (limit && (static_cast<unsigned char>(text[limit]) & 0xC0) == 0x80) --limit;
-    return text.substr(0, limit);
-}
 bool UsableName(std::string_view text) {
     if (text.empty() || std::any_of(text.begin(), text.end(), [](char one) { return static_cast<unsigned char>(one) < 0x20; })) return false;
     return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0) > 0;
@@ -97,11 +92,11 @@ std::string SeatTitle(std::uint8_t colour) {
     return "玩家 " + std::to_string(colour + 1) + (colour < names.size() ? "（" + std::string(names[colour]) + "）" : std::string());
 }
 std::vector<std::string> PlayerNames(std::string_view author, const std::vector<std::uint8_t>& colours, std::size_t main) {
-    const std::string own(UsableName(author) ? Head(author, kMaximumName) : std::string_view());
+    const std::string own(UsableName(author) ? Text::HeadUtf8(author, kMaximumName) : std::string_view());
     std::vector<std::string> names;
     for (std::size_t i = 0; i < colours.size(); ++i) {
         const auto number = std::to_string(colours[i] + 1), plain = "玩家" + number;
-        auto numbered = own.empty() ? plain : std::string(Head(own, kMaximumName - number.size())) + number;
+        auto numbered = own.empty() ? plain : std::string(Text::HeadUtf8(own, kMaximumName - number.size())) + number;
         // 作者自己的名字恰好就是“名字2”这样的，别和二号窗口撞上。
         names.push_back(i == main && !own.empty() ? own : numbered == own ? plain : std::move(numbered));
     }
@@ -111,10 +106,10 @@ std::vector<std::string> MemberNames(const std::vector<std::string>& names) {
     std::vector<std::string> result;
     for (std::size_t i = 0; i < names.size(); ++i) {
         const auto wanted = UsableName(names[i]) ? names[i] : "玩家" + std::to_string(i + 1);
-        std::string name(Head(wanted, kMaximumName));
+        std::string name(Text::HeadUtf8(wanted, kMaximumName));
         for (std::size_t number = 2; std::ranges::find(result, name) != result.end(); ++number) {
             const auto text = std::to_string(number);
-            name = std::string(Head(wanted, kMaximumName - text.size())) + text;
+            name = std::string(Text::HeadUtf8(wanted, kMaximumName - text.size())) + text;
         }
         result.push_back(std::move(name));
     }

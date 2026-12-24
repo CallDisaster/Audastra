@@ -882,6 +882,28 @@ void MixedRuntimeVersionsAreRejectedBeforeLaunch() {
         "six-module tree with a newer yd_loader is refused before launch");
     fixture.Unchanged(map); fixture.Unchanged(legacy);
 }
+// 和别人一起打的时候：设置里填了运行库目录，图用不上就不装，两边才装得一样；用得上的照装。
+void MatchesLoadOnlyWhatTheMapNeeds() {
+    using Engine = Services::MapTestExtras::Engine;
+    Fixture fixture;
+    auto plain = fixture.Artifact(Script("    call DebugMessage(\"native\")"));
+    fixture.Runtime(plain);
+    const auto usual = Script::BuildIndependentMapTestLaunchPlan(plain);
+    Success(usual, "the configured runtime goes into an ordinary test");
+    Require(usual.value->runtimeRoot == fixture.runtime && usual.value->extras.engine == Engine::Ydwe, "an ordinary test loads what was chosen");
+    plain.onlyNeededRuntime = true;
+    const auto together = Script::BuildIndependentMapTestLaunchPlan(plain);
+    Success(together, "a plain map needs no runtime");
+    Require(together.value->runtimeRoot.empty(), "the runtime stays out");
+    Fixture::Loads(*together.value, Engine::None, {});
+    auto extended = fixture.Artifact(Script("    call EXNative()", "native EXNative takes nothing returns nothing\n"));
+    fixture.Runtime(extended);
+    extended.onlyNeededRuntime = true;
+    const auto needed = Script::BuildIndependentMapTestLaunchPlan(extended);
+    Success(needed, "a map which needs it still gets it");
+    Require(needed.value->runtimeRoot == fixture.runtime && needed.value->extras.engine == Engine::Ydwe, "what the map needs is loaded");
+    fixture.Unchanged(plain); fixture.Unchanged(extended);
+}
 void UnusedUiPreferencesCannotBlockNativeMaps() {
     Fixture fixture;
     const auto nativeScript = Script("    call DebugMessage(\"native\")");
@@ -1516,7 +1538,7 @@ int wmain(int argc, wchar_t** argv) {
         YdweTreeFallbackIsReadonlyAndOnlyNeededForExtensions();
         PluginConfigRuntimeFollowsConfigAndImports();
         MixedRuntimeVersionsAreRejectedBeforeLaunch();
-        UnusedUiPreferencesCannotBlockNativeMaps();
+        UnusedUiPreferencesCannotBlockNativeMaps(); MatchesLoadOnlyWhatTheMapNeeds();
         LuaMapsAreExplicitRuntimeInputs(); HandwrittenLuaEntriesSelectRuntime(); TestCopyTranslatesYdweRawcodes();
         MissingMalformedAndOversizeScriptsStopPlanning();
         AnonymousScriptFlagsAreCheckedBeforeDecoding();

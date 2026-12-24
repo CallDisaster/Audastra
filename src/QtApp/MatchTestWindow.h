@@ -32,6 +32,7 @@ public:
     void Hear(const News& news);
     void SeeStage(std::size_t player, Runtime::MatchStage stage); // 这台电脑上的游戏窗口走到了哪一步
     void SeeWindowGone(std::size_t player);                       // 这个玩家的窗口没了，或者一直没开起来
+    void SeeTrouble(const QString& why);                          // 眼下为什么停着；空的：没有这回事了
     void SeeCount(const Match::GameHost::Tally& tally);           // 开打以后不停地送进来
     void SeeEnd();                                                // 游戏都关掉了
 
@@ -53,7 +54,7 @@ private:
     std::vector<Step> steps_;
     const bool leads_;
     bool started_ = false, ended_ = false;
-    QString since_, split_;
+    QString since_, split_, trouble_;
     QTableWidget* table_ = nullptr;
     QLabel* sync_ = nullptr;
     QPushButton* start_ = nullptr;

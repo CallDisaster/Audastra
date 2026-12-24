@@ -8,8 +8,6 @@
 #include "WarVKLiveLinkController.h"
 
 #include "War3MapCore/Script/MapTestToolchain.h"
-#include "War3MapCore/Text/SourceEncoding.h"
-#include "War3MapCore/Text/TextUtil.h"
 
 #include <QMessageBox>
 #include <QSettings>
@@ -52,8 +50,7 @@ void MainWindow::OfferRoomMatch(const War3Map::QtApp::MatchTestChoice& choice, W
     offer.game = std::move(facts.game);
     offer.extras = std::move(facts.extras);
     auto& map = facts.map;
-    for (auto& program : map.programs) if (!War3Map::Text::IsUtf8(program)) program = QString::fromLocal8Bit(program).toStdString();
-    offer.programs = QString::fromStdString(War3Map::Text::ListNames(map.programs));
+    offer.programs = std::move(map.programs);
     offer.check = map.check;
     offer.table = std::move(map.table);
     for (std::size_t seat = 0; seat < choice.seats.size(); ++seat)

@@ -38,7 +38,7 @@ public:
         std::vector<Collab::MatchPlayer> players; // 只看 member 和 seat，本机也在里面
         Collab::MatchTerms::Lua lua = Collab::MatchTerms::Lua::Owned;
         Services::MapTestExtras extras;
-        QString programs;
+        std::vector<std::string> programs; // 见 MatchTerms
     };
     void Start(Offer offer);
     void Answer(bool agree);

@@ -35,6 +35,7 @@ public:
         std::function<void()> start;   // 不等没来的。空的：轮不到这台电脑说了算，下面一个也是
         std::function<void()> goOn;    // 开局以后：不等图还没读完的
         std::function<void()> stop;    // 结束大家的这一局。空的：只能关掉自己的游戏
+        std::function<QString()> trouble; // 眼下为什么停着，没有就是空的，例如和房主断开了。整个可以不给
     };
     MatchTestRun(Match match, std::vector<Player> players, std::shared_ptr<Script::MapTestLaunchLease> lease, QWidget* parent);
     ~MatchTestRun() override;

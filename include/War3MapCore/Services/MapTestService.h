@@ -102,6 +102,7 @@ struct MapTestArtifact {
     std::filesystem::path runtimeBridge;
     std::filesystem::path runtimeBootstrap;
     std::filesystem::path runtimeYdweRoot;
+    bool onlyNeededRuntime = false; // 地图用不上时，上面选好的运行库也不装
     MapTestRuntimeLayout runtimeLayout = MapTestRuntimeLayout::Flat;
     std::vector<MapTestRuntimeModule> runtimeModules; // 仅 PluginConfig
     bool useOwnedLuaRuntime = false;

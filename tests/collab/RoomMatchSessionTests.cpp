@@ -7,6 +7,7 @@
 #include <QDirIterator>
 #include <QHostAddress>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QNetworkProxy>
 #include <QPushButton>
 
@@ -64,7 +65,7 @@ struct Player {
     [[nodiscard]] std::string Where() const {
         const auto number = [](auto value) { return std::to_string(static_cast<int>(value)); };
         const auto& match = matches.Current();
-        std::string text = "stage " + number(match.stage) + ", players";
+        std::string text = "role " + number(desk.session.CurrentRole()) + " phase " + number(desk.session.CurrentPhase()) + " able " + number(matches.Able()) + ", stage " + number(match.stage) + ", players";
         for (const auto& player : match.players) text += " " + number(player.state) + (player.note.empty() ? "" : "(" + player.note + ")");
         text += ", placed " + number(placed.size()) + ", game open " + number(open) + " started " + number(game.started) + " loaded " + number(loaded)
             + " steps " + number(game.steps) + " refused " + number(game.refused) + ", heard";
@@ -92,6 +93,20 @@ struct Card {
         Require(!button->isHidden() && button->isEnabled(), std::string("the button is there: ") + name);
         button->click();
     }
+    // 连按两下：第二下落在同一个地方，那里可能已经换成了别的按钮。
+    void PressTwice(const char* name) {
+        const auto* button = card.findChild<QPushButton*>(QLatin1String(name));
+        QCoreApplication::processEvents();
+        const auto at = button->mapTo(&card, button->rect().center());
+        Press(name);
+        QCoreApplication::processEvents();
+        auto* now = card.childAt(at);
+        if (!now) return;
+        for (const auto type : {QEvent::MouseButtonDblClick, QEvent::MouseButtonRelease}) {
+            QMouseEvent event(type, now->mapFrom(&card, at), card.mapToGlobal(at), Qt::LeftButton, type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(now, &event);
+        }
+    }
     void Shows(const QString& title, const std::string& buttons, const std::string& what) const {
         const auto now = Text("paneTitle").toStdString() + " [" + Buttons() + "]", wanted = title.toStdString() + " [" + buttons + "]";
         Require(Shown() && now == wanted, what + ": " + now);
@@ -103,7 +118,7 @@ struct Room {
     Desk host, anna, ben;
     std::unique_ptr<Player> players[3]; // 房主、安娜、本
     std::filesystem::path made;         // 做好的测试地图
-    QString programs;                   // 说图里带着这些程序文件
+    std::vector<std::string> programs;  // 说图里带着这些程序文件
 
     explicit Room(const Library& library) : host(library, 5, "Host", home), anna(library, 6, "Anna", home), ben(library, 7, "Ben", home) {
         const auto source = Path("Meadow Defense.w3x");
@@ -191,7 +206,7 @@ void RunWhole(const Library& library, Room& room) {
     Wait([&] { return anna.placed.size() == 1; }, "the starter puts her map in place");
     Pass(300);
     Require(host.placed.empty() && ben.placed.empty() && host.matches.Current().stage == Stage::Asking, "nothing happens before they agree");
-    benCard.Press("roomMatchAgree");
+    benCard.PressTwice("roomMatchAgree");
     benCard.Shows(QStringLiteral("Anna 发起的测试"), "不参加了", "he may still change his mind");
     Wait([&] { return ben.placed.size() == 1; }, "the map arrives");
     benCard.Press("roomMatchDecline");
@@ -329,7 +344,7 @@ void RunTroubles(const Library& library, Room& room) {
     };
 
     // 房主自己的编辑器说来不了，说明里又是换行又是路径：房间照常。一个说完再轮到下一个，都准备好的话马上就开打了。
-    room.programs = QStringLiteral("loader.dll");
+    room.programs = {"loader.dll"};
     room.Offer(anna, {&anna, &host, &ben});
     Require(benCard.Text("roomMatchCaution").startsWith(QStringLiteral("图里带着程序文件：loader.dll。")), "he reads that there is a program in it");
     for (const auto& [who, why] : {std::pair{&host, QStringLiteral("打不开 D:\\someone\\x.log\r\n\t再试一次")}, {&ben, QStringLiteral("第一行\n第二行")}}) {
@@ -454,6 +469,29 @@ void RunTroubles(const Library& library, Room& room) {
     std::cout << "troubles ok\n";
 }
 
+// 还在等人回答，房主就把房间交给别人、自己走了：接着开房间的人不知道有这一局。两边一直看得到为什么停下来，走了的人不留下替别人收的那份地图。
+void RunHostLeaves(const Library&, Room& room) {
+    auto &host = *room.players[0], &anna = *room.players[1], &ben = *room.players[2];
+    Card annaCard(anna), benCard(ben);
+    room.Offer(anna, {&anna, &host, &ben});
+    ben.matches.Answer(true);
+    Wait([&] { return anna.placed.size() == 1 && ben.placed.size() == 1; }, "the map arrives");
+    Require(room.Leftovers() == 2 && host.placed.empty(), "the host keeps one to pass on");
+    room.host.session.SetSuccessor(room.anna.session.Self());
+    room.host.session.Leave();
+    using Role = RoomSession::Role;
+    Wait([&] { return room.anna.session.CurrentRole() == Role::Host && room.anna.session.Live() && room.ben.session.Live()
+        && anna.matches.Invitable().size() == 1 && ben.matches.Invitable().size() == 1; }, "she goes on with the room", 60'000);
+    Pass(300);
+    for (const auto* card : {&annaCard, &benCard}) card->Shows(QStringLiteral("没测成：房间换了房主，这一局到此为止"), "收起", "why it is over");
+    Require(anna.ended.size() == 1 && ben.ended.size() == 1, "nothing of it stays open");
+    Wait([&] { return room.Leftovers() == 1; }, "the one who left keeps no map");
+    room.ben.session.Leave();
+    room.anna.session.Leave();
+    Wait([&] { return !room.Leftovers(); }, "and nobody else does");
+    std::cout << "host leaves ok\n";
+}
+
 template <class Test> void Run(const Library& library, Test test) {
     Room room(library);
     try { test(library, room); }
@@ -471,6 +509,7 @@ int main(int argc, char** argv) {
         Run(library, RunWhole);
         Run(library, RunHostStarts);
         Run(library, RunTroubles);
+        Run(library, RunHostLeaves);
     } catch (const std::exception& error) {
         std::cout << "FAILED: " << error.what() << "\n";
         return 1;

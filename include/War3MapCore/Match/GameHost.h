@@ -78,7 +78,7 @@ public:
     [[nodiscard]] std::string Take(Link link); // 要发给他的
     [[nodiscard]] std::vector<Link> Unwanted(Time now); // 连上来半天没报上名字的，应当断开
 
-    void Skip(std::size_t player); // 他不会来了，或者走了不再回来：不等他。人都不会来时就算完了
+    void Skip(std::size_t player, Time now); // 他不会来了，或者走了不再回来：不等他。人都不会来时就算完了
     void Start(Time now);          // 不等没来的，已经进来的先开始
     void GoOn(Time now);           // 开局以后，不等还没读完图的。要有人读完了才行
     void Advance(Time now); // 每次收到东西以后叫一次，到了 Next 说的时间也叫

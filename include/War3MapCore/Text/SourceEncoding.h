@@ -2,6 +2,7 @@
 
 #include "War3MapCore/Types.h"
 
+#include <string>
 #include <string_view>
 
 namespace War3Map::Text {
@@ -23,5 +24,7 @@ struct SourceScalar {
 
 // 整段是不是合法的 UTF-8（空串算；拒绝过长编码和代理区）。
 [[nodiscard]] bool IsUtf8(std::string_view text) noexcept;
+// 给人看的名字：是 UTF-8 就照原样；不是的当 GBK 读，读不懂的字节写成问号。不看系统的语言，在哪台电脑上结果都一样。
+[[nodiscard]] std::string ReadableUtf8(std::string_view text);
 
 } // namespace War3Map::Text

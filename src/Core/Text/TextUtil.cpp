@@ -80,6 +80,18 @@ std::string ListNames(const std::vector<std::string>& names, std::size_t most) {
     return names.size() > most ? text + " 等 " + std::to_string(names.size()) + " 个" : text;
 }
 
+std::string_view HeadUtf8(std::string_view text, std::size_t limit) noexcept {
+    if (text.size() <= limit) return text;
+    while (limit && (static_cast<unsigned char>(text[limit]) & 0xC0) == 0x80) --limit;
+    return text.substr(0, limit);
+}
+
+std::string OneLine(std::string_view text, std::size_t limit) {
+    std::string line(HeadUtf8(text, limit));
+    for (auto& one : line) if (static_cast<unsigned char>(one) < 0x20) one = ' ';
+    return line;
+}
+
 std::vector<std::string_view> SplitPlain(std::string_view text, char separator) {
     std::vector<std::string_view> parts;
     for (;;) {

@@ -119,7 +119,7 @@ struct Room {
         terms.map = {"arena.w3x", signature.sha256, signature.size};
         terms.game.version = "1.27.1.7085";
         terms.extras = {Services::MapTestExtras::Engine::Ydwe, {{"lua53.dll", 3}, {"yd_jass_api.dll", 4}}};
-        terms.programs = "loader.dll";
+        terms.programs = {"loader.dll"};
         terms.check.size = static_cast<std::uint32_t>(signature.size);
         terms.table.layout = 3;
         terms.table.width = terms.table.height = 64;
@@ -473,12 +473,22 @@ void TestConnections() {
     away.Connect(2);
     away.Talk();
     Require(away.StateOf(2) == State::Asked && away.StateOf(2, 2) == State::Asked, "asked when he comes");
-    // 换了房主：新房主不知道有这一局。
+    // 换了房主：新房主不知道有这一局。他让人进来时说一次，名单变了再说一次，后面还会说：为什么停下来一直看得到。
     room.Begin(2, {2, 0});
-    MatchMessage fresh;
-    fresh.able = {room.seats[2]->Id()};
-    Require(room.seats[2]->client.Received(PackMessage(fresh)) && room.seats[2]->Match().stage == Stage::Over && room.seats[2]->Match().ending == Ending::Failed
-        && !room.seats[2]->Match().note.empty() && room.seats[2]->client.Matches().Invitable().size() == 1, "another host");
+    const auto before = room.seats[2]->Match().id;
+    for (std::uint32_t people = 1; people <= 3; ++people) {
+        MatchMessage fresh;
+        fresh.able.assign(people, room.seats[2]->Id());
+        Require(room.seats[2]->client.Received(PackMessage(fresh)) && room.seats[2]->client.Matches().Invitable().size() == people, "another host speaks");
+        const auto& ended = room.seats[2]->Match();
+        Require(ended.id == before && ended.stage == Stage::Over && ended.ending == Ending::Failed && ended.note == "房间换了房主，这一局到此为止", "why it is over");
+    }
+    // 打完了的那一局也一样，结果还在。
+    Room done(2, "done");
+    const auto last = done.Play(0, {0, 1}).id;
+    done.host.Matches().Told(last, {{News::Kind::Over, Match::GameHost::kNobody, 0, 0, {}}}, {30, 29, 0});
+    done.Talk();
+    Require(done.seats[1]->client.Received(PackMessage(MatchMessage{})) && done.seats[1]->Match().id == last && done.seats[1]->Match().ending == Ending::Played, "the result stays");
 }
 
 // 每个阶段都有时限和出路：谁不见了，都不会让别人一直等，也不会挡着别人发起新的。
@@ -579,9 +589,17 @@ void TestWaiting() {
     room.Cut(1);
     room.Pass(70'000);
     Require(room.StateOf(2) == State::Playing && room.Heard(2).empty() == false && !matches.Playing(room.seats[1]->Id()) && room.StateOf(1) == State::Playing, "they were in it");
-    matches.Told(opening.id, {{News::Kind::Over, Match::GameHost::kNobody, 0, 0, {}}}, {});
+    matches.Told(opening.id, {{News::Kind::Over, Match::GameHost::kNobody, 0, 0, {}}}, {20, 19, 0});
     room.Talk();
     Require(room.seats[2]->Match().ending == Ending::Played, "played");
+    // 开局了，可是谁都没读完图：不能说打完了。
+    room.Connect(1);
+    room.Talk();
+    opening = room.Play(1, {1, 2});
+    matches.Opened(opening.id, 1);
+    matches.Told(opening.id, {{News::Kind::Started, Match::GameHost::kNobody, 0, 0, {}}, {News::Kind::Over, Match::GameHost::kNobody, 0, 0, {}}}, {});
+    room.Talk();
+    Require(room.seats[2]->Match().ending == Ending::Failed && room.seats[2]->Match().note == "图还没读完，大家的游戏就都断开了", "nobody has played");
 }
 
 // 同意只对这一局有效：旧的送回来不算，反悔的、没送到的都会对上。
@@ -838,7 +856,8 @@ void TestRules() {
         && refused([](auto& offer) { offer.terms.players[1].seat = 9; }) && refused([](auto& offer) { offer.signature.pop_back(); }) && refused([](auto& offer) { offer.blockSize = 0; }), "the people");
     Require(refused([](auto& offer) { offer.terms.extras.engine = static_cast<Services::MapTestExtras::Engine>(9); }) && refused([](auto& offer) { offer.terms.extras.files[0].name.clear(); })
         && refused([](auto& offer) { offer.terms.extras.files[0].name = "a\nb"; }) && refused([](auto& offer) { offer.terms.extras.files.resize(200, {"a.dll", 1}); })
-        && refused([](auto& offer) { offer.terms.programs = "a\nb"; }) && refused([](auto& offer) { offer.terms.programs.assign(2'000, 'x'); }), "what goes into the game besides");
+        && refused([](auto& offer) { offer.terms.programs = {"a\nb"}; }) && refused([](auto& offer) { offer.terms.programs = {std::string(2'000, 'x')}; })
+        && refused([](auto& offer) { offer.terms.programs.assign(65, "x.dll"); }) && refused([](auto& offer) { offer.terms.programs = {""}; }), "what goes into the game besides");
     Require(refused([](auto& offer) { offer.blockSize *= 2; offer.signature.resize(offer.signature.size() / 2); }), "blocks which no message can carry");
     Require(refused([](auto& offer) { offer.blockSize = 1'024; offer.signature.assign((offer.terms.map.size + 1'023) / 1'024 * 12, 'x'); }), "blocks so small that looking for them takes for ever");
     room.Talk();

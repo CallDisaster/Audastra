@@ -4,6 +4,8 @@
 #include "War3MapCore/Mpq/MpqArchive.h"
 #include "War3MapCore/ScriptLimits.h"
 #include "War3MapCore/Services/ProgramFiles.h"
+#include "War3MapCore/Text/SourceEncoding.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -205,6 +207,8 @@ Result<MatchMap> ReadMatchMap(const std::filesystem::path& map, const std::files
     if (!check.Succeeded()) return {std::nullopt, std::move(check.diagnostics)};
     auto programs = archive.value->ListFiles();
     std::erase_if(programs, [](const std::string& name) { return !Services::IsProgramFile(name); });
+    if (programs.size() > kMaximumPrograms) programs.resize(kMaximumPrograms);
+    for (auto& name : programs) name = Text::OneLine(Text::ReadableUtf8(name), kMaximumProgramName); // 几台电脑上的人都要看，还要拿来比
     return Result<MatchMap>::Success({*check.value, SeatsOf(*settings.value), std::move(programs)});
 }
 

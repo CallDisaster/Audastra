@@ -58,6 +58,7 @@ void MatchTestRun::Look() {
     LookAtWindows();
     for (const auto& news : match_.news()) Hear(news);
     const auto tally = match_.count();
+    window_->SeeTrouble(match_.trouble ? match_.trouble() : QString());
     window_->SeeCount(tally);
     if (!active && !std::exchange(closed_, true)) emit GamesClosed();
     if (active || (match_.going && match_.going())) return;

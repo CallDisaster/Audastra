@@ -87,11 +87,14 @@ bool RoomMatchClient::OnState(std::uint32_t self, MatchMessage message) {
         next.note = "这一局在这边已经结束了";
     }
     const bool first = !std::exchange(able_, true);
-    if (next.stage == Stage::None && Current().Going()) { // 接着开房间的人不知道有这一局
+    if (next.stage == Stage::None && Current().id) { // 接着开房间的人不知道有这一局。他会说不止一次，结束的原因要留得住
+        const bool going = Current().Going();
         next = Current();
-        next.stage = Stage::Over;
-        next.ending = RoomMatch::Ending::Failed;
-        next.note = "房间换了房主，这一局到此为止";
+        if (going) {
+            next.stage = Stage::Over;
+            next.ending = RoomMatch::Ending::Failed;
+            next.note = "房间换了房主，这一局到此为止";
+        }
     }
     if (next.id != Current().id) {
         Finish();

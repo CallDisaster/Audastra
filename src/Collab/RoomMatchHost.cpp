@@ -423,7 +423,7 @@ void RoomMatchHost::Told(std::uint64_t id, const std::vector<News>& news, const 
         tally_ = tally;
         for (const auto& person : people_) if (Hears(person.id)) SendNews(person.id, first);
     }
-    if (over) begun_ ? End(Ending::Played) : End(Ending::Failed, 0, "没有一个人的魔兽进得来");
+    if (over) tally.steps ? End(Ending::Played) : End(Ending::Failed, 0, begun_ ? "图还没读完，大家的游戏就都断开了" : "没有一个人的魔兽进得来");
 }
 void RoomMatchHost::SendNews(Member member, std::size_t first) {
     Tell(member, MatchNewsMessage{match_.id, static_cast<std::uint32_t>(first), {news_.begin() + static_cast<std::ptrdiff_t>(first), news_.end()}, tally_});

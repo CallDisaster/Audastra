@@ -35,11 +35,12 @@ struct MapCheck { // 游戏核对地图用的
     std::array<std::uint8_t, 20> sha1{};       // 同样那几个成员的 SHA-1
     [[nodiscard]] bool operator==(const MapCheck&) const = default;
 };
+inline constexpr std::size_t kMaximumPrograms = 64, kMaximumProgramName = 256;
 [[nodiscard]] bool ReadsLocalFiles(); // 游戏是不是也看自己目录里散着的文件（注册表 Allow Local Files）
 struct MatchMap {
     MapCheck check;
     Table table;
-    std::vector<std::string> programs; // 图里带着的程序文件（dll、exe……），只认得出图里写了名字的
+    std::vector<std::string> programs; // 图里带着的程序文件（dll、exe……），只认得出图里写了名字的，最多列 kMaximumPrograms 个
 };
 // 脚本函数库先用地图自带的，没有就从游戏目录读，和游戏自己算的一样。
 [[nodiscard]] Result<MatchMap> ReadMatchMap(const std::filesystem::path& map, const std::filesystem::path& gameRoot, bool localFiles = ReadsLocalFiles());

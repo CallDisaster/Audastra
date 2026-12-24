@@ -1,6 +1,7 @@
 #include "RoomMatchCard.h"
 
 #include "RoomSession.h"
+#include "War3MapCore/Text/TextUtil.h"
 
 #include <QApplication>
 #include <QHBoxLayout>
@@ -67,8 +68,8 @@ QString RoomMatchCard::Map(const RoomSession& room) {
     return parts.join(QStringLiteral(" · "));
 }
 QString RoomMatchCard::Caution(const RoomSession& room) {
-    const auto programs = Text(room.Matches().Current().programs);
-    return (programs.isEmpty() ? QString() : tr("图里带着程序文件：%1。").arg(programs)) + tr("1.27a 的地图脚本有办法跑到游戏外面去，只和信得过的人一起测。");
+    const auto& programs = room.Matches().Current().programs;
+    return (programs.empty() ? QString() : tr("图里带着程序文件：%1。").arg(Text(War3Map::Text::ListNames(programs)))) + tr("1.27a 的地图脚本有办法跑到游戏外面去，只和信得过的人一起测。");
 }
 
 RoomMatchCard::RoomMatchCard(RoomSession& room, QWidget* parent) : QFrame(parent), room_(room) {
@@ -94,7 +95,6 @@ RoomMatchCard::RoomMatchCard(RoomSession& room, QWidget* parent) : QFrame(parent
     layout->addWidget(progress_);
     auto* buttons = new QHBoxLayout;
     buttons->setSpacing(6);
-    buttons->addStretch();
     const auto button = [&](const char* name, const QString& text) {
         auto* made = new QPushButton(text, this);
         made->setObjectName(QLatin1String(name));
@@ -103,6 +103,7 @@ RoomMatchCard::RoomMatchCard(RoomSession& room, QWidget* parent) : QFrame(parent
         return made;
     };
     decline_ = button("roomMatchDecline", tr("不参加"));
+    buttons->addStretch(); // 答应和反悔不放在同一个地方：按得快的人第二下会按到刚换上来的那个
     agree_ = button("roomMatchAgree", tr("同意"));
     begin_ = button("roomMatchBegin", tr("不等没来的，先开始"));
     show_ = button("roomMatchShow", tr("查看"));

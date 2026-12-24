@@ -430,10 +430,12 @@ std::vector<GameHost::Link> GameHost::Unwanted(Time now) {
     for (const auto& [link, peer] : state_->peers) if (peer.player == kNobody && now - peer.since > kNameWithin) links.push_back(link);
     return links;
 }
-void GameHost::Skip(std::size_t player) {
+void GameHost::Skip(std::size_t player, Time now) {
     if (player >= state_->players.size()) return;
     state_->dues[player].absent = true;
-    state_->CloseIfEmpty();
+    // 地图不对、停在门口的，等下去也进不来。
+    if (state_->stage == Stage::Gathering && state_->players[player].link && !state_->players[player].right) state_->Dismiss(player, now);
+    else state_->CloseIfEmpty();
 }
 void GameHost::Start(Time now) { state_->Begin(now); }
 void GameHost::GoOn(Time now) {

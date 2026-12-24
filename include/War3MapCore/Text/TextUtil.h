@@ -28,6 +28,10 @@ namespace War3Map::Text {
 
 // 把几个名字连起来给人看；多的只写前几个，再写一共多少个。
 [[nodiscard]] std::string ListNames(const std::vector<std::string>& names, std::size_t most = 4);
+// 一段 UTF-8 的头 limit 个字节，不切断一个字。返回 view 保留输入的生命周期约束。
+[[nodiscard]] std::string_view HeadUtf8(std::string_view text, std::size_t limit) noexcept;
+// 别人写的名字、原因放进一行里给人看：换行之类的控制字符写成空格，最多留 limit 个字节。
+[[nodiscard]] std::string OneLine(std::string_view text, std::size_t limit);
 
 // 不识别引号；保留空字段（包括末尾字段）。
 [[nodiscard]] std::vector<std::string_view> SplitPlain(std::string_view text, char separator);

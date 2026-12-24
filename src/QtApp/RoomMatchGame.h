@@ -40,18 +40,19 @@ public:
     RoomMatchGame(QtCollab::RoomSession& room, Editor editor);
     ~RoomMatchGame() override;
 
-    // 发起的人先看自己这边开不开得了，再去请别人。要读完整张地图，放在后台做。
+    // 发起的人先看自己这边开不开得了，再去请别人。要读完整张地图，放在后台做；下面那个也是。
     [[nodiscard]] static Result<RoomMatchFacts> Study(const Services::MapTestArtifact& artifact, const std::vector<Match::SeatChoice>& seats, const std::vector<Match::Seat>& offered);
-    void Keep(Copy made); // 本机发起的：测试地图已经做好、看过开得了，房主会来要
-    void Discard();       // 没发起成
-
-private:
     struct Prepared {
         std::optional<Copy> copy; // 空的：来不了
         std::vector<Diagnostic> diagnostics;
         std::string why, note; // 来不了的原因；来得了，可是要大家知道的。房间里的人都看得到
     };
-    static Prepared Prepare(Services::MapTestRequest request, const Collab::MatchTerms& terms);
+    // 收来的那份地图放进这台电脑自己的测试文件夹，看看和发起的人能不能打到一起、游戏开不开得了。
+    [[nodiscard]] static Prepared Prepare(Services::MapTestRequest request, const Collab::MatchTerms& terms);
+    void Keep(Copy made); // 本机发起的：测试地图已经做好、看过开得了，房主会来要
+    void Discard();       // 没发起成
+
+private:
     void Place(quint64 match, const QString& file);
     void Enter(quint64 match, const QString& name, quint32 key, quint16 port);
     void Launched(quint64 match, quint64 attempt, const Copy& copy, Result<Script::MapTestLaunchReceipt> launched);

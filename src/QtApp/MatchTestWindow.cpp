@@ -131,8 +131,11 @@ void MatchTestWindow::SeeWindowGone(std::size_t player) {
     Set(player, Step::Gone);
     Refresh();
 }
+void MatchTestWindow::SeeTrouble(const QString& why) {
+    if (std::exchange(trouble_, why) != why && split_.isEmpty()) sync_->setText(why);
+}
 void MatchTestWindow::SeeCount(const Match::GameHost::Tally& tally) {
-    if (!split_.isEmpty() || !tally.steps) return;
+    if (!split_.isEmpty() || !trouble_.isEmpty() || !tally.steps) return;
     // 只剩一个人就没有别人可比了，不能再说同步。
     const auto playing = std::ranges::count_if(steps_, [](Step step) { return step == Step::Playing || step == Step::Slow; });
     sync_->setText(playing > 1 || tally.ToTheEnd() ? tr("同步，已经玩了 %1").arg(Played(tally.last))

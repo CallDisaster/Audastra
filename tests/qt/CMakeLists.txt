@@ -1155,12 +1155,16 @@ add_test(NAME qt-map-size-dialog COMMAND war3-map-map-size-dialog-tests)
 set_tests_properties(qt-map-size-dialog PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
-# 多开测试的两个窗口：选座位的，和打的时候显示进度的。
+# 多开测试的两个窗口：选座位的，和打的时候显示进度的；还有在房间里一起测试时，这台电脑来不来得了。
 qt_add_executable(war3-map-match-test-tests MatchTestTests.cpp
+    "${PROJECT_SOURCE_DIR}/src/QtApp/MapTestFolder.cpp" "${PROJECT_SOURCE_DIR}/src/QtApp/MapTestFolder.h"
     "${PROJECT_SOURCE_DIR}/src/QtApp/MatchTestDialog.cpp" "${PROJECT_SOURCE_DIR}/src/QtApp/MatchTestDialog.h"
-    "${PROJECT_SOURCE_DIR}/src/QtApp/MatchTestWindow.cpp" "${PROJECT_SOURCE_DIR}/src/QtApp/MatchTestWindow.h")
+    "${PROJECT_SOURCE_DIR}/src/QtApp/MatchTestRun.cpp" "${PROJECT_SOURCE_DIR}/src/QtApp/MatchTestRun.h"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/MatchTestWindow.cpp" "${PROJECT_SOURCE_DIR}/src/QtApp/MatchTestWindow.h"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/RoomMatchGame.cpp" "${PROJECT_SOURCE_DIR}/src/QtApp/RoomMatchGame.h")
 target_include_directories(war3-map-match-test-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp")
-target_link_libraries(war3-map-match-test-tests PRIVATE War3MapEditor::Match War3MapEditor::QtUiKit Qt6::Widgets Qt6::Test)
+target_link_libraries(war3-map-match-test-tests PRIVATE War3MapEditor::Match War3MapEditor::QtCollab War3MapEditor::ScriptBuild War3MapEditor::Services
+    War3MapEditor::QtUiKit Qt6::Widgets Qt6::Test)
 target_compile_definitions(war3-map-match-test-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_options(war3-map-match-test-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME qt-match-test COMMAND war3-map-match-test-tests)

@@ -24,10 +24,16 @@ namespace {
     const auto error = std::ranges::find(diagnostics, DiagnosticSeverity::Error, &Diagnostic::severity);
     return error != diagnostics.end() ? error->message : diagnostics.empty() ? std::string("原因不明") : diagnostics.front().message;
 }
+// 打一局要大家装得一样，所以只装图用得上的：有人在设置里多填了一个运行库目录，不该连普通的图都打不到一起。
+[[nodiscard]] Services::MapTestArtifact Together(Services::MapTestArtifact artifact, Services::MapTestMatchOpener open) {
+    artifact.openMatch = std::move(open);
+    artifact.onlyNeededRuntime = true;
+    return artifact;
+}
 // 看看这台电脑开不开得了、会装进去些什么，不真的开。
-[[nodiscard]] Result<Services::MapTestLaunchPlan> Look(Services::MapTestArtifact artifact) {
-    artifact.openMatch = [](const Services::MapTestLaunchPlan&) { return Result<std::vector<Runtime::MatchWindow>>::Failure("Map.Match", "MATCH_NOT_YET", "还没到开始的时候。"); };
-    return Script::BuildIndependentMapTestLaunchPlan(artifact);
+[[nodiscard]] Result<Services::MapTestLaunchPlan> Look(const Services::MapTestArtifact& artifact) {
+    return Script::BuildIndependentMapTestLaunchPlan(Together(artifact,
+        [](const Services::MapTestLaunchPlan&) { return Result<std::vector<Runtime::MatchWindow>>::Failure("Map.Match", "MATCH_NOT_YET", "还没到开始的时候。"); }));
 }
 } // namespace
 
@@ -36,7 +42,7 @@ RoomMatchGame::RoomMatchGame(QtCollab::RoomSession& room, Editor editor)
     connect(&matches_, &QtCollab::RoomMatches::MapHere, this, &RoomMatchGame::Place);
     connect(&matches_, &QtCollab::RoomMatches::MayEnter, this, &RoomMatchGame::Enter);
     connect(&matches_, &QtCollab::RoomMatches::Ended, this, &RoomMatchGame::End);
-    connect(&matches_, &QtCollab::RoomMatches::Changed, this, [this] { if (own_ && !room_.Active()) Discard(); }); // 还没发起成就离开了房间
+    connect(&matches_, &QtCollab::RoomMatches::Changed, this, [this] { if (own_ && room_.CurrentRole() == QtCollab::RoomSession::Role::None) Discard(); }); // 还没发起成就离开了房间
 }
 
 RoomMatchGame::~RoomMatchGame() {
@@ -70,35 +76,40 @@ void RoomMatchGame::Refuse(quint64 match, const QString& why) {
     matches_.Cannot(match, why);
 }
 
-// 收来的那份地图放进这台电脑自己的测试文件夹，看看和发起的人能不能打到一起、游戏开不开得了。要好几秒，放在后台做。
 RoomMatchGame::Prepared RoomMatchGame::Prepare(Services::MapTestRequest request, const MatchTerms& terms) {
     Prepared made;
-    const auto refuse = [&made](std::string why, std::vector<Diagnostic> diagnostics = {}) {
+    const auto refuse = [&made](std::string why) {
         made.why = std::move(why);
-        made.diagnostics.insert(made.diagnostics.begin(), std::make_move_iterator(diagnostics.begin()), std::make_move_iterator(diagnostics.end()));
         return std::move(made);
     };
+    const auto failed = [&](const char* before, std::vector<Diagnostic> diagnostics) {
+        auto why = before + Reason(diagnostics);
+        made.diagnostics.insert(made.diagnostics.begin(), std::make_move_iterator(diagnostics.begin()), std::make_move_iterator(diagnostics.end()));
+        return refuse(std::move(why));
+    };
     auto here = Match::ReadGameIdentity(request.gameRoot, request.inputMap);
-    if (!here.Succeeded()) return refuse("读不出游戏文件：" + Reason(here.diagnostics), std::move(here.diagnostics));
+    if (!here.Succeeded()) return failed("读不出游戏文件：", std::move(here.diagnostics));
     if (here.value->library != terms.game.library) return refuse("游戏版本不一样：这边的 Game.dll 是 " + here.value->version + "，发起的人的是 " + terms.game.version);
     if (const auto table = Match::DifferentTable(*here.value, terms.game); !table.empty()) return refuse("游戏资料和发起的人的不一样，打起来会不同步：" + table);
     auto map = Match::ReadMatchMap(request.inputMap, request.gameRoot);
-    if (!map.Succeeded()) return refuse(Reason(map.diagnostics), std::move(map.diagnostics));
+    if (!map.Succeeded()) return failed("", std::move(map.diagnostics));
     if (map.value->check != terms.check) return refuse("游戏里的 common.j 或者 blizzard.j 和发起的人的不一样，进不了同一局");
-    if (terms.programs.empty() && !map.value->programs.empty()) return refuse("图里带着程序文件，请人的时候没有说：" + Text::ListNames(map.value->programs));
+    auto untold = std::move(map.value->programs);
+    std::erase_if(untold, [&](const auto& name) { return std::ranges::find(terms.programs, name) != terms.programs.end(); });
+    if (!untold.empty()) return refuse("图里带着程序文件，请人的时候没有说：" + Text::ListNames(untold));
     auto folder = OpenMapTestFolder(request);
-    if (!folder.Succeeded()) return refuse(Reason(folder.diagnostics), std::move(folder.diagnostics));
+    if (!folder.Succeeded()) return failed("", std::move(folder.diagnostics));
     // 收来的已经是做好的测试图，只抄一份，内容一个字节也不动。
     request.workspace = folder.value->Path() / L"prepared";
     auto artifact = Services::PrepareMapTest(request);
     made.diagnostics = std::move(artifact.diagnostics);
     auto frozen = folder.value->files->Refresh();
     folder.value->Register(Services::MapTestCopyKind::Test); // 编辑器中途被关掉时，下次启动会收走
-    if (!frozen.Succeeded()) return refuse(Reason(frozen.diagnostics), std::move(frozen.diagnostics));
+    if (!frozen.Succeeded()) return failed("", std::move(frozen.diagnostics));
     if (!artifact.Succeeded()) { folder.value->Clean(); return refuse(Reason(made.diagnostics)); }
     // 差运行库、缺插件的现在就说，不要等大家都到齐了才发现。
     auto plan = Look(*artifact.value);
-    if (!plan.Succeeded()) { folder.value->Clean(); return refuse(Reason(plan.diagnostics), std::move(plan.diagnostics)); }
+    if (!plan.Succeeded()) { folder.value->Clean(); return failed("", std::move(plan.diagnostics)); }
     made.diagnostics.insert(made.diagnostics.end(), plan.diagnostics.begin(), plan.diagnostics.end());
     if (const auto other = Match::DifferentExtras(plan.value->extras, terms.extras); !other.empty()) {
         folder.value->Clean();
@@ -162,8 +173,7 @@ void RoomMatchGame::Enter(quint64 match, const QString& name, quint32 key, quint
     area_ = editor_.area(now.players.size());
     if (!area_.empty()) { window.left = area_[0].left; window.top = area_[0].top; window.width = area_[0].width; window.height = area_[0].height; }
     const auto copy = *std::exchange(ready_, {});
-    auto artifact = copy.artifact;
-    artifact.openMatch = [window](const Services::MapTestLaunchPlan&) { return Result<std::vector<Runtime::MatchWindow>>::Success({window}); };
+    auto artifact = Together(copy.artifact, [window](const Services::MapTestLaunchPlan&) { return Result<std::vector<Runtime::MatchWindow>>::Success({window}); });
     RunLog::Info("测试", "一起测试：开始，" + window.title + "，叫 " + window.name);
     life_.Run(this, [artifact = std::move(artifact), folder = copy.folder](const KeepGoing&) {
         auto launched = Script::LaunchMapTest(artifact);
@@ -218,6 +228,7 @@ MatchTestRun* RoomMatchGame::Follow(std::shared_ptr<Script::MapTestLaunchLease> 
         return fresh;
     };
     source.count = [this, match = match_] { return matches_.Current().id == match ? matches_.Count() : Match::GameHost::Tally{}; };
+    source.trouble = [this, match = match_] { return matches_.Current().id != match || matches_.Able() ? QString() : tr("和房主断开了，正在重连…"); };
     if (matches_.MayEnd()) {
         source.going = [this, match = match_] { return matches_.Current().id == match && matches_.Current().Going(); };
         source.start = source.goOn = [this] { matches_.Begin(); };

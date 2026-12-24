@@ -52,6 +52,10 @@ void TestText() {
     Require(fields.size() == 4 && fields[0].empty() && fields[1] == "a"
         && fields[2].empty() && fields[3].empty(), "plain split keeps empty fields");
     Require(SplitPlain("", ',').size() == 1, "empty text has one empty field");
+    Require(ListNames({"a", "b"}) == "a、b" && ListNames({"a", "b", "c"}, 2) == "a、b 等 3 个" && ListNames({}).empty(), "names in one line");
+    Require(HeadUtf8("ab", 2) == "ab" && HeadUtf8("地图", 6) == "地图" && HeadUtf8("地图", 5) == "地" && HeadUtf8("地图", 2).empty() && HeadUtf8("abc", 0).empty(),
+        "no character is cut in two");
+    Require(OneLine("第一行\r\n\t第二行", 64) == "第一行   第二行" && OneLine("地图\n", 4) == "地", "one line for people to read");
 }
 
 void TestFileBytes() {
