@@ -902,6 +902,11 @@ void WorldAssetBrowserTests::CompactGroupedCatalogKeepsRowIdentity() {
     QVERIFY(rows->visualItemRect(rows->item(1)).top() >= rows->visualItemRect(rows->item(0)).bottom());
     browser.SetVerticalDock(false); QVERIFY(!browser.Compact());
     QVERIFY(!rows->item(1)->text().isEmpty());
+    // 在底部收成一条以后挪回侧边：自动展开，侧边不给收起，免得剩一块空面板。
+    auto* collapse = browser.findChild<QToolButton*>("worldAssetCollapse"); QVERIFY(collapse && collapse->isVisible());
+    collapse->click(); QVERIFY(browser.Collapsed() && !rows->isVisible());
+    browser.SetVerticalDock(true);
+    QVERIFY(!browser.Collapsed() && rows->isVisible() && !collapse->isVisible());
     browser.SetCompact(true); browser.SetVerticalDock(false); QVERIFY(browser.Compact()); // 用户选择优先。
 }
 void WorldAssetBrowserTests::ObservedPlacementsRebindWithoutReloadButCatalogChangesReload() {

@@ -206,8 +206,9 @@ QPushButton* ToolButton(QWidget* parent, const char* name, const char* icon, con
     return button;
 }
 
-QPushButton* ToggleButton(QWidget* parent, const char* name, const QString& text, const QString& tip) {
-    auto* button = new QPushButton(UiKit::SvgIcon(QStringLiteral("lucide/eye")), text, parent);
+// icon 为空时用睁眼、闭眼表示开关。
+QPushButton* ToggleButton(QWidget* parent, const char* name, const QString& text, const QString& tip, const char* icon = nullptr) {
+    auto* button = new QPushButton(UiKit::SvgIcon(icon ? QString::fromLatin1(icon) : QStringLiteral("lucide/eye")), text, parent);
     button->setObjectName(QLatin1String(name));
     button->setProperty("worldToggle", true);
     button->setCheckable(true);
@@ -215,13 +216,40 @@ QPushButton* ToggleButton(QWidget* parent, const char* name, const QString& text
     button->setIconSize(QSize(14, 14));
     button->setCursor(Qt::PointingHandCursor);
     button->setToolTip(tip);
-    QObject::connect(button, &QPushButton::toggled, button, [button](bool on) {
+    if (!icon) QObject::connect(button, &QPushButton::toggled, button, [button](bool on) {
         button->setIcon(UiKit::SvgIcon(on ? QStringLiteral("lucide/eye") : QStringLiteral("lucide/eye-off")));
     });
     return button;
 }
 
 QString Integer(double value) { return QString::number(static_cast<long long>(std::llround(value))); }
+
+// 左侧工具面板：上面是当前工具的一页，下面是小地图。停靠面板不会比内容的最小高度更矮，超出的部分直接被窗口裁掉；
+// 所以最小高度只算上面那一页，地方不够高时小地图让出来，矮窗口里页底的按钮仍然看得见。
+class ToolPanel final : public QFrame {
+public:
+    using QFrame::QFrame;
+    void SetParts(QWidget* page, QWidget* minimap) { page_ = page; minimap_ = minimap; }
+    [[nodiscard]] QSize minimumSizeHint() const override {
+        const auto hint = QFrame::minimumSizeHint();
+        return page_ ? QSize(hint.width(), page_->minimumSizeHint().height()) : hint;
+    }
+protected:
+    void resizeEvent(QResizeEvent* event) override { QFrame::resizeEvent(event); Fit(); }
+    bool event(QEvent* event) override {
+        const bool handled = QFrame::event(event);
+        if (event->type() == QEvent::LayoutRequest) Fit();
+        return handled;
+    }
+private:
+    static constexpr int kListRoom = 96; // 显示小地图时，目录至少比最小高度多出这么多（约四行）
+    void Fit() {
+        if (page_ && minimap_)
+            minimap_->setVisible(height() >= page_->minimumSizeHint().height() + kListRoom + minimap_->minimumSizeHint().height());
+    }
+    QWidget* page_ = nullptr;
+    QWidget* minimap_ = nullptr;
+};
 
 } // namespace
 
@@ -257,12 +285,14 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
     divider->setObjectName(QStringLiteral("worldToolbarDivider"));
     divider->setFixedSize(1, 18);
     bar.Group(Plugins::SlotGroup::kBarWorldView);
-    showRegions_ = ToggleButton(toolbar, "worldShowRegions", tr("区域"), tr("在视口中显示区域轮廓"));
-    showCameras_ = ToggleButton(toolbar, "worldShowCameras", tr("镜头"), tr("在视口中显示镜头位置与视锥"));
+    showRegions_ = ToggleButton(toolbar, "worldShowRegions", tr("区域"), tr("在视口中显示区域轮廓"), "lucide/square-dashed");
+    showCameras_ = ToggleButton(toolbar, "worldShowCameras", tr("镜头"), tr("在视口中显示镜头位置与视锥"), "lucide/video");
     bar.Add("showRegions", showRegions_); bar.Add("showCameras", showCameras_);
     showPathingHelpers_ = ToggleButton(toolbar, "worldShowPathingHelpers", tr("路径阻断器"),
-        tr("显示物编明确标记的路径阻断器辅助方块；未知占地用小标记表示，不代表原版占地"));
+        tr("显示物编明确标记的路径阻断器辅助方块；未知占地用小标记表示，不代表原版占地"), "lucide/ban");
     bar.Add("showPathingHelpers", showPathingHelpers_);
+    // 条变窄时先收播放、重置视角这些一看图标就懂的，再收面板开关，然后才是这三个。
+    for (auto* button : {showRegions_, showCameras_, showPathingHelpers_}) button->setProperty("toolbarPriority", 60);
     connect(showPathingHelpers_, &QPushButton::toggled, this, [this] {
         if (viewport_) (void)viewport_->RefreshEditorVisibility();
         RefreshPathingSlabs();
@@ -327,18 +357,24 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
         viewport_->ResetCamera();
     });
     bar.Add("resetCamera", reset);
-    for (const auto side : {0, 2}) {
-        auto* collapse = new QPushButton(UiKit::SvgIcon(QStringLiteral("lucide/panel-right")),
-            side == 0 ? tr("大纲") : tr("属性"), toolbar);
-        collapse->setObjectName(side == 0 ? QStringLiteral("worldToggleOutliner") : QStringLiteral("worldToggleInspector"));
-        collapse->setProperty("worldToggle", true);
-        collapse->setCheckable(true); collapse->setChecked(true);
-        connect(collapse, &QPushButton::toggled, this, [this, side](bool shown) {
-            auto* dock = side == 0 ? toolDock_ : inspectorDock_;
-            if (dock) { dock->setVisible(shown); if (shown) dock->raise(); }
-        });
-        bar.Add(side == 0 ? "toggleOutliner" : "toggleInspector", collapse);
-    }
+    // 面板开关跟着面板走（WorldDocks.cpp）：面板自己关掉、切到后面，按钮跟着灭。
+    const auto panelToggle = [toolbar](const char* name, const char* icon, const QString& text) {
+        auto* button = new QPushButton(UiKit::SvgIcon(QLatin1String(icon)), text, toolbar);
+        button->setObjectName(QLatin1String(name));
+        button->setProperty("worldToggle", true);
+        button->setIconSize(QSize(14, 14));
+        button->setCursor(Qt::PointingHandCursor);
+        button->setCheckable(true); button->setChecked(true);
+        return button;
+    };
+    outlinerToggle_ = panelToggle("worldToggleOutliner", "lucide/list-tree", tr("场景目录"));
+    inspectorToggle_ = panelToggle("worldToggleInspector", "lucide/panel-right", tr("属性"));
+    connect(outlinerToggle_, &QPushButton::clicked, this, [this] { ToggleDock(toolDock_); });
+    connect(inspectorToggle_, &QPushButton::clicked, this, [this] { ToggleDock(inspectorDock_); });
+    auto* panelMenu = BuildPanelMenu(toolbar);
+    for (auto* button : {outlinerToggle_, inspectorToggle_, panelMenu}) button->setProperty("toolbarPriority", 40);
+    bar.Add("toggleOutliner", outlinerToggle_); bar.Add("toggleInspector", inspectorToggle_);
+    bar.Add("panels", panelMenu);
     (void)bar.Fill([row](QWidget* widget) { row->addWidget(widget); }, [row, divider](std::string_view group) {
         if (group == Plugins::SlotGroup::kBarWorldView) row->addWidget(divider);
         else if (group == Plugins::SlotGroup::kBarWorldPanels) row->addStretch(1);
@@ -359,7 +395,7 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
 // ── 左侧工具面板 ──
 
 QWidget* WorldModule::BuildToolPanel() {
-    auto* panel = new QFrame;
+    auto* panel = new ToolPanel;
     panel->setObjectName(QStringLiteral("worldToolPanel"));
     panel->setMinimumWidth(220);
     auto* column = new QVBoxLayout(panel);
@@ -384,9 +420,11 @@ QWidget* WorldModule::BuildToolPanel() {
     scatter_ = new WorldScatterBrush(project_, this);
     scatter_->SetActivator([this] { if (scatterToggle_ && !scatterToggle_->isChecked()) scatterToggle_->setChecked(true); });
     scatter_->SetTypeValidator([this](ObjectData::ObjectType type, const std::string& rawcode) { return ScatterTypeStatus(type, rawcode); });
-    toolStack_->addWidget(scatter_->BuildPage(panel));
+    toolStack_->addWidget(ScrollPage(scatter_->BuildPage(panel), "worldScatterScroll")); // 这一页很长，不滚动会把整个面板撑出窗口
     column->addWidget(toolStack_, 1);
-    column->addWidget(new WorldMinimapPreview(project_, panel, viewport_));
+    auto* minimap = new WorldMinimapPreview(project_, panel, viewport_);
+    column->addWidget(minimap);
+    panel->SetParts(toolStack_, minimap);
     return panel;
 }
 

@@ -951,6 +951,8 @@ private slots:
     void PlacementParticleClock();
     void NativePlacementFrames();
     void DockWorkspaceUsesLeftTabsAndRestoresBottomAssets();
+    void PanelButtonsBringClosedPanelsBack();
+    void LowWindowKeepsTheRegionCommands();
     void ShadowRelationMemoRejectsForeignSourcesAndReusesRevision();
     void ShadowRelationMemoTracksHeightUndoRedoAndSavedBaseline();
     void ShadowRelationMemoTracksAttachGenerationsAndSessionIdentity();
@@ -6548,6 +6550,7 @@ void WorldModuleTests::ShadowRelationMemoTracksAttachGenerationsAndSessionIdenti
 #include "WorldSurfaceMaterialPanelCases.h"
 #include "WorldPointLightCases.h"
 #include "WorldWarVKLightingCases.h"
+#include "WorldDockCases.h"
 
 int main(int argc, char** argv) {
     if (qEnvironmentVariable("FORGE_H1_CAPTURE_DIR").isEmpty()) qputenv("QT_QPA_PLATFORM", "offscreen");

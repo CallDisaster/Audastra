@@ -371,6 +371,15 @@ private:
     void UpdateToolHint();
     // 场景目录停靠栏的紧凑标题：随当前工具状态与是否和其他面板成组变化。
     void SyncToolDockTitle();
+    // 停靠面板的开关（WorldDocks.cpp）。登记过的面板列在“面板”菜单里，“恢复默认布局”按登记的位置摆回去。
+    struct DefaultDock { QPointer<QDockWidget> dock; Qt::DockWidgetArea area; bool tabbed; }; // tabbed：和这一侧的第一个叠成标签页
+    void AddDefaultDock(QDockWidget* dock, Qt::DockWidgetArea area, bool tabbed);
+    void ShowDock(QDockWidget* dock);
+    void ToggleDock(QDockWidget* dock); // 看得见就关掉，关着或挡在后面就显示出来
+    void SyncDockButtons();
+    void SizeDefaultDocks();
+    void ResetDocks();
+    [[nodiscard]] QPushButton* BuildPanelMenu(QWidget* parent);
     void UpdateStatusIndicators();
     void RefreshOutliner(std::shared_ptr<const MapDocument> owned = {});
     void SyncOutlinerSelection();
@@ -565,6 +574,9 @@ private:
     QPushButton* warvkShadowToggle_ = nullptr;
     QComboBox* warvkShadowResolutionBox_ = nullptr;
     QMainWindow* worldDockHost_ = nullptr;
+    std::vector<DefaultDock> defaultDocks_;
+    QPushButton* outlinerToggle_ = nullptr;
+    QPushButton* inspectorToggle_ = nullptr;
     std::vector<std::pair<QPointer<QDockWidget>, Qt::DockWidgetArea>> pendingPluginDocks_;
     QtPlugins::SlotMenusHandle slotMenus_;
     QDockWidget* toolDock_ = nullptr;

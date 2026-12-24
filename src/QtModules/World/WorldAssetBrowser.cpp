@@ -238,6 +238,9 @@ void WorldAssetBrowser::SetCollapsed(bool value) {
 }
 void WorldAssetBrowser::SetVerticalDock(bool vertical) {
     verticalDock_ = vertical;
+    // 停在底部时可以收成一条；停在两侧收起来只剩空面板，那里用面板自己的开关。
+    collapse_->setVisible(!vertical);
+    if (vertical && Collapsed()) SetCollapsed(false);
     if (!compactChosen_) compact_ = vertical;
     ApplyLayout();
 }

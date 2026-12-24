@@ -1,0 +1,90 @@
+#pragma once
+
+// 世界页的面板开关，以及矮窗口。在 WorldModuleTests.cpp 末尾包含。
+#include <QMenu>
+#include <QPushButton>
+
+// 面板按钮跟着面板走：浮动以后点 ✗，按钮就灭；再点一下，面板回到停靠的位置。
+void WorldModuleTests::PanelButtonsBringClosedPanelsBack() {
+    QtProject::EditorProject project; BackendState state; activeBackend = &state;
+    WorldModule module(project, &backend); auto* page = module.Widget(); state.viewport = module.Viewport();
+    page->resize(1200, 760); page->show();
+    auto* host = page->findChild<QMainWindow*>("worldDockHost");
+    auto* tool = page->findChild<QDockWidget*>("worldToolDock");
+    auto* assets = page->findChild<QDockWidget*>("worldAssetDock");
+    auto* inspector = page->findChild<QDockWidget*>("worldInspectorDock");
+    auto* directory = page->findChild<QPushButton*>("worldToggleOutliner");
+    auto* properties = page->findChild<QPushButton*>("worldToggleInspector");
+    QVERIFY(host && tool && assets && inspector && directory && properties);
+    QTRY_VERIFY(directory->isChecked() && properties->isChecked());
+
+    tool->setFloating(true); QVERIFY(tool->isFloating());
+    tool->close();
+    QTRY_VERIFY(!directory->isChecked() && !tool->isFloating());
+    QVERIFY(tool->isHidden() && properties->isChecked());
+    directory->click();
+    QTRY_VERIFY(directory->isChecked() && !tool->isHidden());
+    QVERIFY(!tool->isFloating());
+    QCOMPARE(host->dockWidgetArea(tool), Qt::LeftDockWidgetArea);
+    QVERIFY(host->tabifiedDockWidgets(tool).contains(assets));
+
+    // 挡在资源浏览器后面时按钮也是灭的：点一下翻到前面，再点一下才关。
+    assets->raise(); QTRY_VERIFY(!directory->isChecked());
+    directory->click(); QTRY_VERIFY(directory->isChecked()); QVERIFY(!tool->isHidden());
+    directory->click(); QTRY_VERIFY(tool->isHidden() && !directory->isChecked());
+
+    // 上次关着的面板，这次打开编辑器也一点就回来。
+    const auto saved = module.SaveViewState();
+    module.RestoreViewState(saved);
+    QVERIFY(tool->isHidden() && !directory->isChecked());
+
+    auto* panels = page->findChild<QPushButton*>("worldPanelMenu"); QVERIFY(panels && panels->menu());
+    emit panels->menu()->aboutToShow();
+    QStringList names, shown;
+    for (const auto* action : panels->menu()->actions()) {
+        if (action->isSeparator()) continue;
+        names << action->text();
+        if (action->isChecked()) shown << action->text();
+    }
+    QCOMPARE(names, QStringList({"场景目录", "资源浏览器", "属性", "恢复默认布局"}));
+    QCOMPARE(shown, QStringList({"资源浏览器", "属性"}));
+    host->addDockWidget(Qt::BottomDockWidgetArea, assets); inspector->close();
+    panels->menu()->actions().last()->trigger();
+    QTRY_VERIFY(directory->isChecked() && properties->isChecked());
+    QCOMPARE(host->dockWidgetArea(assets), Qt::LeftDockWidgetArea);
+    QVERIFY(host->tabifiedDockWidgets(tool).contains(assets));
+}
+
+// 窗口矮的时候，场景目录底下“新建、属性、副本、删除”那一排仍然整个看得见，小地图让出来。
+void WorldModuleTests::LowWindowKeepsTheRegionCommands() {
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const MapData::RegionRecord region{0, 0, 128, 128, "First", 17, {}, "", {0, 0, 0, 255}};
+    const MapData::CameraRecord camera{256, 256, 0, 0, 0, 1650, 0, 70, 5000, 100, "CameraOne"};
+    QtProject::EditorProject project; QVERIFY(InstallAuxiliaryEditFixture(project, directory.path(), region, camera));
+    BackendState state; activeBackend = &state; WorldModule module(project, &modelBackend);
+    QWidget window; // 外面的窗口不管内容最少要多高，和编辑器里一样
+    auto* page = module.Widget(); page->setParent(&window); state.viewport = module.Viewport();
+    window.resize(1368, 1000); page->setGeometry(window.rect()); window.show(); page->show();
+    auto* tool = page->findChild<QDockWidget*>("worldToolDock");
+    auto* commands = page->findChild<QWidget*>("worldAuxiliaryCommands");
+    auto* create = page->findChild<QPushButton*>("worldNewAuxiliary");
+    auto* minimap = page->findChild<QWidget*>("worldMinimapPreview");
+    auto* scatter = page->findChild<QPushButton*>("worldScatterToggle");
+    QVERIFY(tool && commands && create && minimap && scatter);
+    QTRY_VERIFY(minimap->isVisible());
+    const auto inside = [&](const QWidget* widget) {
+        return widget->isVisible() && page->rect().contains(QRect(widget->mapTo(page, QPoint{}), widget->size()));
+    };
+    for (const int height : {700, 480}) {
+        page->resize(1368, height);
+        QTRY_VERIFY2(inside(tool) && inside(commands) && inside(create), qPrintable(QStringLiteral("height %1: panel to %2, commands to %3")
+            .arg(height).arg(tool->mapTo(page, tool->rect().bottomLeft()).y()).arg(commands->mapTo(page, commands->rect().bottomLeft()).y())));
+    }
+    QVERIFY(!minimap->isVisible());
+    scatter->click(); // 散布那一页很长：自己滚动，不把面板撑出窗口。这时资源浏览器翻到了前面，再翻回来看
+    tool->raise();
+    QTRY_VERIFY2(inside(tool), qPrintable(QStringLiteral("scatter: panel to %1").arg(tool->mapTo(page, tool->rect().bottomLeft()).y())));
+    scatter->click();
+    page->resize(1368, 1000); QTRY_VERIFY(minimap->isVisible() && inside(commands));
+    page->setParent(nullptr);
+}

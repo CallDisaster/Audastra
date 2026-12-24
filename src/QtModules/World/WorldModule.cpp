@@ -432,7 +432,8 @@ QWidget* WorldModule::Widget() {
     QtPlugins::SlotLayout panels(slotMenus_.Get().Slots(), Plugins::UiSlotName(UiSlot::WorldDock));
     Qt::DockWidgetArea side = Qt::LeftDockWidgetArea;
     QDockWidget* anchor = nullptr; // 当前这一侧的第一个面板
-    const auto join = [this, &anchor](QDockWidget* panel) {
+    const auto join = [this, &anchor, &side](QDockWidget* panel) {
+        AddDefaultDock(panel, side, true);
         if (!anchor) { anchor = panel; return; }
         worldDockHost_->tabifyDockWidget(anchor, panel); anchor->raise();
     };
@@ -486,7 +487,7 @@ QWidget* WorldModule::Widget() {
     // 不只跟随场景目录自己的信号（另一面板移出分组时它收不到信号）。
     worldDockHost_->installEventFilter(this);
     UpdateToolHint();
-    worldDockHost_->resizeDocks({toolDock_, inspectorDock_}, {264, 292}, Qt::Horizontal);
+    SizeDefaultDocks();
     assetBrowser_->SetVerticalDock(true);
     connect(assetDock_, &QDockWidget::dockLocationChanged, assetBrowser_, [this](Qt::DockWidgetArea area) {
         assetBrowser_->SetVerticalDock(area == Qt::LeftDockWidgetArea || area == Qt::RightDockWidgetArea);
@@ -496,8 +497,8 @@ QWidget* WorldModule::Widget() {
     ConnectEditing();
     UpdateToolbarLayout();
     SetupAnimationControls();
-    for (auto& [dock, area] : std::exchange(pendingPluginDocks_, {}))
-        if (dock) { worldDockHost_->addDockWidget(area, dock); dock->show(); }
+    for (auto& [pending, area] : std::exchange(pendingPluginDocks_, {}))
+        if (pending) { worldDockHost_->addDockWidget(area, pending); pending->show(); AddDefaultDock(pending, area, false); }
     if (!retainedViewState_.isEmpty()) RestoreViewState(retainedViewState_);
     buildingPage_ = true;
     Refresh();
@@ -1828,8 +1829,10 @@ bool WorldModule::eventFilter(QObject* watched, QEvent* event) {
         event->accept(); return true;
     }
     // 布局请求由宿主布局先处理（停靠分组已更新），再经过这里同步紧凑标题。
-    if (watched == worldDockHost_ && (event->type() == QEvent::LayoutRequest || event->type() == QEvent::Show))
+    if (watched == worldDockHost_ && (event->type() == QEvent::LayoutRequest || event->type() == QEvent::Show)) {
         SyncToolDockTitle();
+        SyncDockButtons();
+    }
     if (watched->objectName() == QStringLiteral("worldToolbar") &&
         (event->type() == QEvent::Resize || event->type() == QEvent::FontChange))
         QTimer::singleShot(0, this, &WorldModule::UpdateToolbarLayout);
@@ -1861,6 +1864,7 @@ constexpr int kViewStateVersion = 2;
 void WorldModule::AddPluginDock(QDockWidget* dock, Qt::DockWidgetArea area) {
     if (!dock) return;
     if (!worldDockHost_) { pendingPluginDocks_.emplace_back(dock, area); return; }
+    AddDefaultDock(dock, area, false);
     if (worldDockHost_->restoreDockWidget(dock)) return;
     worldDockHost_->addDockWidget(area, dock);
     dock->show();
@@ -1881,6 +1885,10 @@ void WorldModule::RestoreViewState(const QJsonObject& state) {
     bool restored = false;
     if (worldDockHost_ && state["docks"].isString() && state["docks"].toString().size() <= 65536)
         restored = worldDockHost_->restoreState(QByteArray::fromBase64(state["docks"].toString().toLatin1()), 1);
+    // 关掉时还飘在外面的面板先放回停靠的位置，仍然关着。
+    for (const auto& entry : defaultDocks_)
+        if (entry.dock && entry.dock->isHidden() && entry.dock->isFloating()) entry.dock->setFloating(false);
+    SyncDockButtons();
     // 只读迁移旧三列宽度；原 panels 键原样保留，新的拖拽位置写入独立 docks 键。
     if (const auto panels = state["panels"].toArray(); !restored && worldDockHost_ && panels.size() == 3
         && panels[0].toInt() > 0 && panels[2].toInt() > 0)

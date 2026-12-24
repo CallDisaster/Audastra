@@ -6,9 +6,34 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QStyle>
 
+#include <algorithm>
+
 namespace War3Map::Modules::WorldUi {
+namespace {
+class PageScroll final : public QScrollArea {
+public:
+    [[nodiscard]] QSize minimumSizeHint() const override {
+        const auto hint = QScrollArea::minimumSizeHint();
+        const int content = widget() ? widget()->minimumSizeHint().width() + verticalScrollBar()->sizeHint().width() : 0;
+        return {std::max(hint.width(), content), hint.height()};
+    }
+};
+} // namespace
+
+QWidget* ScrollPage(QWidget* page, const char* name) {
+    auto* scroll = new PageScroll;
+    scroll->setObjectName(QLatin1String(name));
+    scroll->setProperty("worldPanel", true);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidget(page);
+    return scroll;
+}
 
 // 面板内的容器用面板底色（全局样式表把普通 QWidget 画成页面底色）。
 QWidget* Surface(QWidget* parent) {

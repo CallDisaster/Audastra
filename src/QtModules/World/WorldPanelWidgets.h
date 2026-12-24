@@ -15,6 +15,8 @@ namespace War3Map::Modules::WorldUi {
 
 // 面板内的容器：用面板底色（全局样式表把普通 QWidget 画成页面底色）。
 [[nodiscard]] QWidget* Surface(QWidget* parent = nullptr);
+// 内容可能比面板高的一页：装进上下滚动的区域。宽度仍跟着内容，高度不再撑大面板。
+[[nodiscard]] QWidget* ScrollPage(QWidget* page, const char* name);
 // 小号大写分组标题。
 [[nodiscard]] QLabel* SectionLabel(const QString& text, QWidget* parent);
 // 动态属性变化后重新套用样式。
