@@ -399,14 +399,29 @@ std::string McpServer::ToolLogDetail(const QJsonObject& result) {
 
 JsonRpcResponse McpServer::HandleToolsCall(const JsonRpcRequest& req) {
     const QJsonValue reqId = req.id.value_or(QJsonValue());
-    if (req.params.size() != 2 || !req.params.value("name").isString() ||
-        !req.params.value("arguments").isObject()) {
+    // 按 MCP 规范：name 为必填字符串，arguments 和 _meta 为可选对象，其余顶层字段仍拒绝。
+    bool validParams = req.params.value("name").isString() &&
+        (!req.params.contains("arguments") || req.params.value("arguments").isObject()) &&
+        (!req.params.contains("_meta") || req.params.value("_meta").isObject());
+    if (validParams) {
+        for (auto it = req.params.constBegin(); it != req.params.constEnd(); ++it) {
+            if (it.key() != QLatin1String("name") &&
+                it.key() != QLatin1String("arguments") &&
+                it.key() != QLatin1String("_meta")) {
+                validParams = false;
+                break;
+            }
+        }
+    }
+    if (!validParams) {
         return JsonRpcResponse::Error(
             reqId, JsonRpcResponse::kInvalidParams,
-            "tools/call params must contain only string name and object arguments");
+            "tools/call params must contain string name and optional object arguments and _meta");
     }
     const QString toolName = req.params.value("name").toString();
-    const QJsonObject arguments = req.params.value("arguments").toObject();
+    const QJsonObject arguments = req.params.contains("arguments")
+        ? req.params.value("arguments").toObject()
+        : QJsonObject{};
 
     if (const auto unavailable = ToolAvailabilityError(toolName)) {
         JsonRpcResponse response;

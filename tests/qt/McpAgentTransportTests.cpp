@@ -353,11 +353,43 @@ void McpAgentTransportTests::HttpValidatesTokenOriginAndProtocol() {
     response = RawExchange(transport.Port(), HttpRequest(transport.Port(), body, origin));
     QVERIFY(response.startsWith("HTTP/1.1 200"));
     QCOMPARE(calls, 1);
+    const auto withMeta = Rpc("tools/call", {
+        {"name", "query"},
+        {"arguments", QJsonObject{}},
+        {"_meta", QJsonObject{{"progressToken", "p1"}}}
+    });
+    response = RawExchange(transport.Port(), HttpRequest(transport.Port(), withMeta, origin));
+    QVERIFY(response.startsWith("HTTP/1.1 200"));
+    QVERIFY(!QJsonDocument::fromJson(ResponseBody(response)).object().contains("error"));
+    QCOMPARE(calls, 2);
+    const auto withoutArgs = Rpc("tools/call", {{"name", "query"}});
+    response = RawExchange(transport.Port(), HttpRequest(transport.Port(), withoutArgs, origin));
+    QVERIFY(response.startsWith("HTTP/1.1 200"));
+    QVERIFY(!QJsonDocument::fromJson(ResponseBody(response)).object().contains("error"));
+    QCOMPARE(calls, 3);
+    const auto withoutArgsWithMeta = Rpc("tools/call", {
+        {"name", "query"},
+        {"_meta", QJsonObject{{"progressToken", 2}}}
+    });
+    response = RawExchange(transport.Port(), HttpRequest(transport.Port(), withoutArgsWithMeta, origin));
+    QVERIFY(response.startsWith("HTTP/1.1 200"));
+    QVERIFY(!QJsonDocument::fromJson(ResponseBody(response)).object().contains("error"));
+    QCOMPARE(calls, 4);
+    for (const auto& invalid : {
+        Rpc("tools/call", {{"name", "query"}, {"arguments", QJsonObject{}}, {"_meta", "bad"}}),
+        Rpc("tools/call", {{"name", "query"}, {"arguments", QJsonObject{}}, {"extra", 1}})
+    }) {
+        response = RawExchange(transport.Port(), HttpRequest(transport.Port(), invalid, origin));
+        QVERIFY(response.startsWith("HTTP/1.1 200"));
+        const auto errObj = QJsonDocument::fromJson(ResponseBody(response)).object().value("error").toObject();
+        QCOMPARE(errObj.value("code").toInt(), JsonRpcResponse::kInvalidParams);
+    }
+    QCOMPARE(calls, 4);
     auto request = HttpRequest(transport.Port(), body);
     request.replace("application/json, text/event-stream", "application/json");
     response = RawExchange(transport.Port(), request);
     QVERIFY(response.startsWith("HTTP/1.1 406"));
-    QCOMPARE(calls, 1);
+    QCOMPARE(calls, 4);
     const auto malformed = RawExchange(transport.Port(), HttpRequest(transport.Port(), R"({"jsonrpc":"2.0","method":"ping","params":[]})"));
     QVERIFY(malformed.startsWith("HTTP/1.1 400"));
 }
