@@ -279,7 +279,11 @@ void WorldModule::BuildToolbar(QVBoxLayout* layout) {
         tr("地形笔刷：贴图、荒芜、升降、高原、平滑、悬崖；再次点击回到选择"));
     scatterToggle_ = ToolButton(segment, "worldScatterToggle", "lucide/trees", tr("散布"),
         tr("散布笔刷：按调色板在地形或模型表面上成片摆放、擦除装饰物；再次点击回到选择"));
-    for (auto* button : {selectTool_, placeToggle_, terrainToggle_, scatterToggle_}) tools->addWidget(button);
+    regionTool_ = ToolButton(segment, "worldRegionTool", "lucide/square-dashed-mouse-pointer", tr("新建区域"),
+        tr("按住左键在地图上拖出新区域；再次点击回到选择"));
+    regionTool_->setEnabled(false); // 地形显示后可用
+    regionTool_->setProperty("toolbarKeepText", true); // 只看图标认不出来，条变窄时也留着字
+    for (auto* button : {selectTool_, placeToggle_, terrainToggle_, scatterToggle_, regionTool_}) tools->addWidget(button);
     bar.Add("tools", segment);
     auto* divider = new QFrame(toolbar);
     divider->setObjectName(QStringLiteral("worldToolbarDivider"));
@@ -492,8 +496,10 @@ QWidget* WorldModule::BuildSelectPage() {
     create->setObjectName(QStringLiteral("worldNewAuxiliary"));
     create->setProperty("menuButton", true);
     auto* menu = new QMenu(create); create->setMenu(menu);
-    auto* newRegion = menu->addAction(tr("新建区域")); newRegion->setObjectName(QStringLiteral("worldNewRegion"));
+    auto* drawRegion = menu->addAction(tr("新建区域")); drawRegion->setObjectName(QStringLiteral("worldDrawRegion"));
+    auto* newRegion = menu->addAction(tr("按坐标新建区域…")); newRegion->setObjectName(QStringLiteral("worldNewRegion"));
     auto* newCamera = menu->addAction(tr("新建镜头")); newCamera->setObjectName(QStringLiteral("worldNewCamera"));
+    connect(drawRegion, &QAction::triggered, this, &WorldModule::StartNewRegion);
     connect(newRegion, &QAction::triggered, this, [this] { CreateAuxiliary(MapDataKind::Regions); });
     connect(newCamera, &QAction::triggered, this, [this] { CreateAuxiliary(MapDataKind::Cameras); });
     menu->addSeparator();
@@ -659,8 +665,7 @@ void WorldModule::ConnectEditing() {
     connect(selectTool_, &QPushButton::clicked, this, [this] {
         StopTerrainBlockTool();
         StopPlacing();
-        terrainToggle_->setChecked(false);
-        scatterToggle_->setChecked(false);
+        ReleaseBrushTools();
         // 松手核验期间按钮已暂时取消勾选，不能只依赖toggled(false)取消事务。
         CancelTerrainStroke();
         resumeBrushAfterRender_ = false;
@@ -669,8 +674,7 @@ void WorldModule::ConnectEditing() {
     connect(placeToggle_, &QPushButton::toggled, this, [this](bool shown) {
         if (shown) {
             StopTerrainBlockTool();
-            if (terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
-            if (scatterToggle_->isChecked()) scatterToggle_->setChecked(false);
+            ReleaseBrushTools();
             CancelTerrainStroke();
             resumeBrushAfterRender_ = false;
         } else StopPlacing();
@@ -681,6 +685,7 @@ void WorldModule::ConnectEditing() {
         if (shown && (terrainBlockSelecting_ || terrainBlockPasting_)) StopTerrainBlockTool();
         if (shown && placeToggle_->isChecked()) placeToggle_->setChecked(false);
         if (shown && scatterToggle_->isChecked()) scatterToggle_->setChecked(false);
+        if (shown && regionTool_->isChecked()) regionTool_->setChecked(false);
         viewport_->SetBrushMode(shown && (!NeedsStructuralBrushRules() || WaterBrushCaptureCurrent()));
         if (shown) { StopPlacing(); ClearSelection(); RefreshTerrainPalette(); UpdateOverlay(); }
         else CancelTerrainStroke();
@@ -694,6 +699,7 @@ void WorldModule::ConnectEditing() {
             StopTerrainBlockTool();
             if (placeToggle_->isChecked()) placeToggle_->setChecked(false);
             if (terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
+            if (regionTool_->isChecked()) regionTool_->setChecked(false);
             CancelTerrainStroke();
             resumeBrushAfterRender_ = false;
             StopPlacing(); ClearSelection();
@@ -703,6 +709,28 @@ void WorldModule::ConnectEditing() {
         UpdateSelectionText();
         UpdateOverlay();
         if (shown) { RefreshAssetBrowser(); if (assetDock_) { assetDock_->show(); assetDock_->raise(); } }
+    });
+    connect(regionTool_, &QPushButton::toggled, this, [this](bool shown) {
+        if (shown && !RegionToolAllowed()) {
+            const QSignalBlocker blocker(regionTool_);
+            regionTool_->setChecked(false);
+            return;
+        }
+        if (shown) {
+            StopTerrainBlockTool();
+            if (placeToggle_->isChecked()) placeToggle_->setChecked(false);
+            if (terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
+            if (scatterToggle_->isChecked()) scatterToggle_->setChecked(false);
+            CancelTerrainStroke();
+            resumeBrushAfterRender_ = false;
+            StopPlacing();
+        }
+        UpdateToolState(); // 先结束可能还在等的点选：它会恢复原来的选择和区域显示
+        SetRegionToolActive(shown);
+        UpdateSelectionText();
+        UpdateOverlay();
+        // 场景目录里能看到画出来的区域；关掉的不强行打开。
+        if (shown && toolDock_ && !toolDock_->isHidden()) toolDock_->raise();
     });
     connect(scatter_, &WorldScatterBrush::OverlayChanged, this, &WorldModule::UpdateOverlay);
     connect(scatter_, &WorldScatterBrush::StatusText, this, [this](const QString& text) { if (selectionStatus_) selectionStatus_->setText(text); });
@@ -803,21 +831,25 @@ void WorldModule::ConnectEditing() {
     });
     connect(viewport_, &WorldViewport::TerrainStrokeStarted, this, [this](double x, double y) {
         if (CurrentTool() == Tool::Scatter) { scatter_->Begin(x, y); return; }
+        if (CurrentTool() == Tool::Region) { StartRegionStroke(x, y); return; }
         brushCursor_ = std::array{x, y};
         StartTerrainStroke(x, y);
     });
     connect(viewport_, &WorldViewport::TerrainStrokeMoved, this, [this](double x, double y) {
         if (CurrentTool() == Tool::Scatter) { scatter_->Extend(x, y); return; }
+        if (CurrentTool() == Tool::Region) { ExtendRegionStroke(x, y); return; }
         brushCursor_ = std::array{x, y};
         ExtendTerrainStroke(x, y);
         UpdateOverlay();
     });
     connect(viewport_, &WorldViewport::TerrainStrokeFinished, this, [this] {
         if (CurrentTool() == Tool::Scatter) scatter_->Finish();
+        else if (CurrentTool() == Tool::Region) FinishRegionStroke();
         else FinishTerrainStroke();
     });
     connect(viewport_, &WorldViewport::TerrainStrokeCancelled, this, [this] {
         if (scatter_->StrokeActive()) scatter_->Cancel();
+        else if (regionStroke_) CancelRegionStroke();
         else CancelTerrainStroke();
     });
     connect(viewport_, &WorldViewport::SurfaceHovered, this, [this](double x, double y, double z) {
@@ -828,6 +860,7 @@ void WorldModule::ConnectEditing() {
     });
     connect(viewport_, &WorldViewport::TerrainBrushExitRequested, this, [this] {
         if (CurrentTool() == Tool::Scatter) { scatterToggle_->setChecked(false); return; }
+        if (CurrentTool() == Tool::Region) { regionTool_->setChecked(false); return; }
         resumeBrushAfterRender_ = false;
         terrainToggle_->setChecked(false);
         UpdateToolState();
@@ -857,8 +890,9 @@ void WorldModule::ConnectEditing() {
         hoverStatus_->setText(hit ? QStringLiteral("X %1  Y %2  Z %3  ·  %4,%5").arg(Integer(hit->position[0]),
             Integer(hit->position[1]), Integer(hit->position[2])).arg(hit->tileX).arg(hit->tileY) : QStringLiteral("—"));
         hoverStatus_->setToolTip(hover);
-        if (CurrentTool() == Tool::Terrain && !strokeBase_) UpdateBrushCursor(hit
-            ? std::optional(std::array<double, 2>{hit->position[0], hit->position[1]}) : std::nullopt);
+        const auto ground = hit ? std::optional(std::array<double, 2>{hit->position[0], hit->position[1]}) : std::nullopt;
+        if (CurrentTool() == Tool::Terrain && !strokeBase_) UpdateBrushCursor(ground);
+        if (CurrentTool() == Tool::Region) HoverRegionTool(ground);
     });
     viewport_->SetHandleTest([this](double x, double y) { return HandleAt(x, y); });
     viewport_->installEventFilter(this);
@@ -881,8 +915,7 @@ void WorldModule::ConnectEditing() {
 void WorldModule::ActivatePlacementTool() {
     StopTerrainBlockTool();
     resumeBrushAfterRender_ = false;
-    if (terrainToggle_ && terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
-    if (scatterToggle_ && scatterToggle_->isChecked()) scatterToggle_->setChecked(false);
+    ReleaseBrushTools();
     if (viewport_) {
         viewport_->SetBrushMode(false);
         viewport_->SetPlacing(true);
@@ -896,6 +929,7 @@ void WorldModule::ActivatePlacementTool() {
 }
 
 WorldModule::Tool WorldModule::CurrentTool() const {
+    if (regionTool_ && regionTool_->isChecked()) return Tool::Region;
     if (scatterToggle_ && scatterToggle_->isChecked()) return Tool::Scatter;
     if (placeToggle_ && placeToggle_->isChecked()) return Tool::Place;
     if (terrainBlockSelecting_ || terrainBlockPasting_ || (terrainToggle_ && (terrainToggle_->isChecked() || resumeBrushAfterRender_))) return Tool::Terrain;
@@ -917,7 +951,7 @@ void WorldModule::UpdateToolState() {
         selectTool_->setChecked(tool == Tool::Select);
     }
     const std::array buttons{std::pair{selectTool_, Tool::Select}, std::pair{placeToggle_, Tool::Place},
-        std::pair{terrainToggle_, Tool::Terrain}, std::pair{scatterToggle_, Tool::Scatter}};
+        std::pair{terrainToggle_, Tool::Terrain}, std::pair{scatterToggle_, Tool::Scatter}, std::pair{regionTool_, Tool::Region}};
     QPushButton* current = selectTool_;
     for (const auto& [button, which] : buttons) {
         const bool on = which == tool;
@@ -925,13 +959,13 @@ void WorldModule::UpdateToolState() {
         if (button->property("current").toBool() != on) { button->setProperty("current", on); Repolish(button); }
     }
     toolIndicator_->Track(current);
-    const int page = static_cast<int>(tool);
+    const int page = tool == Tool::Region ? 0 : static_cast<int>(tool); // 新建区域时留在场景目录
     if (toolStack_->currentIndex() != page) {
         toolStack_->setCurrentIndex(page);
         UiKit::FadeIn(toolStack_->currentWidget(), 170, 0.15);
     }
     toolTitle_->setText(tool == Tool::Terrain ? tr("地形笔刷") : tool == Tool::Place ? tr("摆放")
-        : tool == Tool::Scatter ? tr("散布") : tr("场景目录"));
+        : tool == Tool::Scatter ? tr("散布") : tool == Tool::Region ? tr("新建区域") : tr("场景目录"));
     if (tool != Tool::Terrain && brushCursor_) { brushCursor_.reset(); UpdateOverlay(); }
     shownTool_ = tool;
     UpdateToolHint();
@@ -979,7 +1013,8 @@ void WorldModule::UpdateToolHint() {
         selectionStatus_->clear();
         return;
     }
-    toolSubtitle_->setText(tr("区域 %1 · 镜头 %2").arg(regions_.size()).arg(cameras_.size()));
+    toolSubtitle_->setText(tool == Tool::Region ? tr("拖出范围，Esc 结束")
+        : tr("区域 %1 · 镜头 %2").arg(regions_.size()).arg(cameras_.size()));
     if (selectionMapData_ && worldSelection_.Version()) {
         const auto snapshot = worldSelection_.Snapshot(SelectionContext(), *worldSelection_.Version());
         if (snapshot.Succeeded() && snapshot.value->selected.size() > 1 &&

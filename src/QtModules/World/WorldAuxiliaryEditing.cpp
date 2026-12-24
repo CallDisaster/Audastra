@@ -53,6 +53,33 @@ Result<Services::AuxiliaryEditRequest> ExistingRequest(const MapDocument& source
     request.expectedMemberSha256 = *member.value; request.expectedRowKey = *key.value;
     return Output::Success(std::move(request));
 }
+// 新建区域、镜头共用的准备：绑定当前地图，取好不重复的名称和编号。位置由调用者填。准备不了时在状态栏说明原因。
+struct NewAuxiliary {
+    Services::AuxiliaryEditRequest request;
+    QtProject::AuxiliaryEditBinding binding;
+    std::shared_ptr<const MapDocument> source; // 复用会话缓存的快照，不整份复制
+};
+std::optional<NewAuxiliary> PrepareNew(QtProject::EditorProject& project, QLabel* status, MapDataKind kind) {
+    auto binding = QtProject::CaptureAuxiliaryEditBinding(project);
+    if (!binding.Succeeded()) { Report(project, status, binding.diagnostics); return std::nullopt; }
+    NewAuxiliary prepared{{}, std::move(*binding.value), project.mapEdits_->SharedSnapshot()};
+    const auto& source = *prepared.source;
+    const auto member = Services::AuxiliaryEditing::MemberIdentity(source, kind);
+    if (!member.Succeeded()) { Report(project, status, member.diagnostics); return std::nullopt; }
+    auto& request = prepared.request;
+    request.kind = kind; request.action = Services::AuxiliaryEditAction::Create; request.expectedMemberSha256 = *member.value;
+    if (kind == MapDataKind::Regions) {
+        const auto number = MapData::NextRegionNumber(source);
+        if (!number) { if (status) status->setText(QObject::tr("区域创建编号已用尽")); return std::nullopt; }
+        request.record = MapData::RegionRecord{0, 0, 0, 0, UniqueName("Region", source, kind, false), *number, {}, {}, {255, 128, 0, 255}};
+    } else {
+        MapData::CameraRecord camera{0, 0, 0, 90, 304, 1650, 0, 70, 5000, 100, UniqueName("Camera", source, kind, false), std::nullopt};
+        if (source.Cameras() && !source.Cameras()->entries.empty())
+            camera.nearClippingPlane = source.Cameras()->entries.front().nearClippingPlane;
+        request.record = std::move(camera);
+    }
+    return prepared;
+}
 }
 
 void WorldModule::SubmitAuxiliary(Services::AuxiliaryEditRequest request,
@@ -102,32 +129,27 @@ void WorldModule::ShowAuxiliaryDialog(Services::AuxiliaryEditRequest request,
 
 void WorldModule::CreateAuxiliary(MapDataKind kind) {
     if (kind != MapDataKind::Regions && kind != MapDataKind::Cameras) return;
-    const auto binding = QtProject::CaptureAuxiliaryEditBinding(project_);
-    if (!binding.Succeeded()) { Report(project_, selectionStatus_, binding.diagnostics); return; }
-    const auto sourceShared = project_.mapEdits_->SharedSnapshot(); // 复用会话缓存的快照，不整份复制。
-    const auto& source = *sourceShared;
-    const auto member = Services::AuxiliaryEditing::MemberIdentity(source, kind);
-    if (!member.Succeeded()) { Report(project_, selectionStatus_, member.diagnostics); return; }
-    Services::AuxiliaryEditRequest request;
-    request.kind = kind; request.action = Services::AuxiliaryEditAction::Create; request.expectedMemberSha256 = *member.value;
+    auto prepared = PrepareNew(project_, selectionStatus_, kind);
+    if (!prepared) return;
     float x = 0, y = 0;
     if (viewport_ && viewport_->SelectedCoordinate()) {
         x = viewport_->SelectedCoordinate()->position[0]; y = viewport_->SelectedCoordinate()->position[1];
     }
-    if (kind == MapDataKind::Regions) {
-        const auto number = MapData::NextRegionNumber(source);
-        if (!number) { if (selectionStatus_) selectionStatus_->setText(tr("区域创建编号已用尽")); return; }
-        MapData::RegionRecord region{x - 128, y - 128, x + 128, y + 128,
-            UniqueName("Region", source, kind, false), *number, {}, {}, {255, 128, 0, 255}};
-        request.record = std::move(region);
-    } else {
-        MapData::CameraRecord camera{x, y, 0, 90, 304, 1650, 0, 70, 5000, 100,
-            UniqueName("Camera", source, kind, false), std::nullopt};
-        if (source.Cameras() && !source.Cameras()->entries.empty())
-            camera.nearClippingPlane = source.Cameras()->entries.front().nearClippingPlane;
-        request.record = std::move(camera);
+    if (auto* region = std::get_if<MapData::RegionRecord>(&prepared->request.record)) {
+        region->left = x - 128; region->bottom = y - 128; region->right = x + 128; region->top = y + 128;
+    } else if (auto* camera = std::get_if<MapData::CameraRecord>(&prepared->request.record)) {
+        camera->targetX = x; camera->targetY = y;
     }
-    ShowAuxiliaryDialog(std::move(request), *binding.value, source);
+    ShowAuxiliaryDialog(std::move(prepared->request), prepared->binding, *prepared->source);
+}
+
+void WorldModule::CreateRegion(const std::array<float, 4>& bounds) {
+    auto prepared = PrepareNew(project_, selectionStatus_, MapDataKind::Regions);
+    if (!prepared) return;
+    auto& region = std::get<MapData::RegionRecord>(prepared->request.record);
+    region.left = bounds[0]; region.bottom = bounds[1]; region.right = bounds[2]; region.top = bounds[3];
+    const auto label = tr("新建区域 %1").arg(QString::fromStdString(region.name));
+    SubmitAuxiliary(std::move(prepared->request), prepared->binding, label);
 }
 
 void WorldModule::EditSelectedAuxiliary() {

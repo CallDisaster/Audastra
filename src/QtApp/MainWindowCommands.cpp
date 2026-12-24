@@ -5,6 +5,7 @@
 
 #include "ObjectModule.h"
 #include "TriggerModule.h"
+#include "WorldModule.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/MapArchiveSession.h"
@@ -151,6 +152,21 @@ void MainWindow::SetupCommandPalette() {
         return Services::CommandExecution{};
     };
     (void)commandRegistry_.Register(std::move(replace));
+    Services::CommandDefinition newRegion;
+    newRegion.id = "world.region.new";
+    newRegion.title = tr("新建区域").toStdString();
+    newRegion.group = tr("世界").toStdString();
+    newRegion.keywords = "region rect area draw create";
+    newRegion.availability = [this]() {
+        const bool open = worldModule_ && project_->mapEdits_;
+        return Services::CommandAvailability{open, open ? std::string{} : std::string("没有打开地图")};
+    };
+    newRegion.execute = [this]() {
+        ActivateModule("world");
+        worldModule_->StartNewRegion(); // 地形还在载入时，载入完再切过去
+        return Services::CommandExecution{};
+    };
+    (void)commandRegistry_.Register(std::move(newRegion));
     Services::CommandDefinition removePluginData;
     removePluginData.id = "plugins.remove-data";
     removePluginData.title = tr("移除插件数据…").toStdString();

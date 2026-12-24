@@ -180,6 +180,8 @@ public:
     // 岸边浪花：要显示几段、交给渲染器没有、当前帧有多少粒子；没有浪花时 waves 是 0。
     [[nodiscard]] QJsonObject ShoreWaveState() const;
     void RemoveShoreWaves(); // 测量对照用：这个窗口里不再显示浪花
+    // 命令面板的“新建区域”：切到拖出新区域的工具；地形还没显示出来时等它显示后再切。
+    void StartNewRegion();
     // GUI线程只读captured字段/当前接受场景；不触发资源读取或GPU操作。
     [[nodiscard]] QJsonObject ModelDiagnosticSnapshot() const;
     // 常规进度查询只遍历有界页，复用已接受场景的公共诊断，不重捕整张地图。
@@ -356,7 +358,7 @@ private:
     [[nodiscard]] bool RefreshEnvironment(); // 已改为完整重新读取时返回 true
     void CaptureAuxiliary(const MapDocument& document);
     // 界面框架（WorldPanels.cpp）：顶栏工具、左侧工具面板（场景目录 / 摆放 / 地形笔刷）、状态栏。
-    enum class Tool { Select, Place, Terrain, Scatter }; // 序号即工具页序号
+    enum class Tool { Select, Place, Terrain, Scatter, Region }; // 前四个的序号即工具页序号；新建区域时仍显示场景目录
     void BuildToolbar(QVBoxLayout* layout);
     void UpdateToolbarLayout();
     [[nodiscard]] QWidget* BuildToolPanel();
@@ -508,6 +510,23 @@ private:
     void AddScatterType(const QtApp::ObjectViewEntry& entry);
     void SetScatterActive(bool active);
     void SyncScatterScene();
+    // “新建区域”工具（WorldRegionTool.cpp）：按住左键拖出一块，松手就新建；落笔在已选区域的手柄上时改这个区域。
+    struct RegionStroke { std::array<double, 2> from{}, to{}; bool editing = false; };
+    [[nodiscard]] bool RegionToolAllowed(); // 不能修改地图时在状态栏说明原因
+    void SetRegionToolActive(bool active);
+    void UpdateRegionTool(); // 地形显示、清空后调用
+    void StartRegionStroke(double x, double y);
+    void ExtendRegionStroke(double x, double y);
+    void FinishRegionStroke();
+    void CancelRegionStroke();
+    void HoverRegionTool(std::optional<std::array<double, 2>> point);
+    [[nodiscard]] bool OnRegionHandle(double x, double y) const; // 已选区域的角、边、中心
+    void AppendRegionToolOverlay(Render::OverlayLines& lines) const;
+    void CreateRegion(const std::array<float, 4>& bounds); // 左、下、右、上
+    // 地形、散布、新建区域这三个按住左键拖的工具一起收掉。
+    void ReleaseBrushTools();
+    // 散布和新建区域自己管视口的笔画：地形规则重读、地形重建时不打断它们。
+    [[nodiscard]] bool OwnBrush() const { return CurrentTool() == Tool::Scatter || CurrentTool() == Tool::Region; }
     void ActivatePlacementTool();
     void PlaceAt(double x, double y, bool snap);
     // 实际落点：snap 对齐到 32 的格；有路径贴图的可破坏物总是取游戏允许的最近位置。
@@ -536,6 +555,9 @@ private:
     [[nodiscard]] const MapData::CameraRecord* SelectedCamera() const;
     // 单击处的区域 / 镜头：编辑时只命中镜头目标与区域边框（内部留给框选）；点选时区域内部也算，锁定的也能选。
     [[nodiscard]] std::optional<Services::WorldObjectId> AuxiliaryAt(double x, double y, bool picking) const;
+    // 点到的区域：inside 为 false 时只碰边框；叠在一起时取面积最小的一个。
+    [[nodiscard]] std::optional<Services::WorldObjectId> RegionAt(double x, double y, bool inside,
+        const std::function<bool(const Services::WorldObjectId&)>& usable) const;
     // 点选模式（WorldMapPick.cpp）：随请求进入 / 退出；有请求时把点到的对象交给请求方，返回 true 表示已处理。
     void SyncMapPick();
     bool OfferMapPick(const std::optional<Services::WorldObjectId>& picked);
@@ -564,6 +586,10 @@ private:
     QPushButton* placeToggle_ = nullptr;
     QPushButton* terrainToggle_ = nullptr;
     QPushButton* scatterToggle_ = nullptr;
+    QPushButton* regionTool_ = nullptr;
+    std::optional<RegionStroke> regionStroke_;
+    std::optional<std::array<double, 2>> regionCursor_; // 鼠标下的地面点，画出这一笔会从哪个格点开始
+    QString regionToolWanted_; // 等这张地图的地形显示后切到新建区域
     WorldScatterBrush* scatter_ = nullptr;
     UiKit::SlidingHighlight* toolIndicator_ = nullptr;
     QPushButton* showRegions_ = nullptr;

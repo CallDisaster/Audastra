@@ -15,8 +15,7 @@ void WorldModule::StartPointLightPlacing(WorldPointLightPanel::Placement placeme
     pointLightPlacing_.reset();
     StopTerrainBlockTool();
     StopPlacing();
-    if (terrainToggle_ && terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
-    if (scatterToggle_ && scatterToggle_->isChecked()) scatterToggle_->setChecked(false);
+    ReleaseBrushTools();
     CancelTerrainStroke();
     resumeBrushAfterRender_ = false;
     viewport_->SetBrushMode(false);

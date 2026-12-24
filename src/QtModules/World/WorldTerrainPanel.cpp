@@ -549,6 +549,7 @@ void WorldModule::RefreshTerrainPalette() {
     terrainToggle_->setEnabled(source && source == rawTerrain_ && terrain_ &&
         viewport_->VertexCount() == source->vertices.size());
     if (!terrainToggle_->isEnabled() && terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
+    UpdateRegionTool();
     UpdateTerrainBrushControls();
     UpdateTerrainBoundsControls();
     UpdateTerrainResizeControls();

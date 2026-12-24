@@ -142,7 +142,7 @@ void WorldModule::StartTerrainHeightfieldCommit(MapData::TerrainHeightfieldInten
     auto frozen = project_.mapEdits_->FreezeForSave(64u * 1024u * 1024u, &frozenBytes);
     if (!frozen.Succeeded() || !frozen.value) { fail(frozen.diagnostics); return; }
     StopPlacing(); CancelTerrainStroke(); StopTerrainBlockTool(); resumeBrushAfterRender_ = false;
-    if (terrainToggle_ && terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
+    ReleaseBrushTools();
 
     const auto request = std::make_shared<const QtProject::TerrainWaterEditRequest>(std::move(*captured.value));
     const std::shared_ptr<const MapData::MapDataEditSession> session = std::move(*frozen.value);

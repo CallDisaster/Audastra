@@ -687,9 +687,8 @@ void WorldModule::Refresh() {
     StopTerrainBlockTool(true);
     InvalidateWaterBrushCapture();
     resumeBrushAfterRender_ = false;
-    if (terrainToggle_ && terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
-    // 散布的地形、模型表面与缓存都属于旧地图：换图或重读时关掉。
-    if (scatterToggle_ && scatterToggle_->isChecked()) scatterToggle_->setChecked(false);
+    // 散布的地形、模型表面与缓存、拖到一半的区域都属于旧地图：换图或重读时关掉。
+    ReleaseBrushTools();
     // 同一张地图重新读取时保留当前视角；换图时下面的比较不成立，回到默认游戏视角。
     if (viewport_ && viewport_->VertexCount() != 0 && !shownMap_.isEmpty()) {
         pendingCamera_ = viewport_->SaveCamera(); pendingCameraMap_ = shownMap_;
@@ -1422,7 +1421,7 @@ void WorldModule::RefreshMapEdits() {
         strokeBase_.reset(); strokePoints_.clear(); strokeWaterBrush_.reset(); strokeWaterCapture_.reset();
         resumeBrushAfterRender_ = terrainToggle_ && terrainToggle_->isChecked();
         if (resumeBrushAfterRender_) terrainToggle_->setChecked(false);
-        else if (viewport_->StrokeActive() && CurrentTool() != Tool::Scatter) viewport_->SetBrushMode(false);
+        else if (viewport_->StrokeActive() && !OwnBrush()) viewport_->SetBrushMode(false);
         if (terrainToggle_) terrainToggle_->setEnabled(false);
         if (page_->isVisible()) QueueTerrainRender(source, false);
         else needsRefresh_ = true;
@@ -1451,7 +1450,7 @@ void WorldModule::InvalidateWaterBrushCapture() {
     waterCapturePending_ = false;
     waterCapture_.reset(); waterCaptureRequest_.reset();
     if (terrainWaterBrushStatus_) terrainWaterBrushStatus_->setProperty("ready", false);
-    if (viewport_ && NeedsStructuralBrushRules() && CurrentTool() != Tool::Scatter) viewport_->SetBrushMode(false);
+    if (viewport_ && NeedsStructuralBrushRules() && !OwnBrush()) viewport_->SetBrushMode(false);
 }
 
 void WorldModule::QueueWaterBrushCapture() {
@@ -1828,6 +1827,11 @@ bool WorldModule::eventFilter(QObject* watched, QEvent* event) {
         CancelTerrainStroke(); resumeBrushAfterRender_ = false;
         event->accept(); return true;
     }
+    // 笔刷模式下视口不处理删除键；新建区域时用它删掉画错的那一个。
+    if (watched == viewport_ && event->type() == QEvent::KeyPress && CurrentTool() == Tool::Region && !regionStroke_)
+        if (const auto key = static_cast<QKeyEvent*>(event)->key(); key == Qt::Key_Delete || key == Qt::Key_Backspace) {
+            DeleteSelection(); event->accept(); return true;
+        }
     // 布局请求由宿主布局先处理（停靠分组已更新），再经过这里同步紧凑标题。
     if (watched == worldDockHost_ && (event->type() == QEvent::LayoutRequest || event->type() == QEvent::Show)) {
         SyncToolDockTitle();

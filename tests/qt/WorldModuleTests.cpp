@@ -951,6 +951,7 @@ private slots:
     void PlacementParticleClock();
     void NativePlacementFrames();
     void DockWorkspaceUsesLeftTabsAndRestoresBottomAssets();
+    void RegionToolDrawsEditsAndSelectsRegions();
     void PanelButtonsBringClosedPanelsBack();
     void LowWindowKeepsTheRegionCommands();
     void ShadowRelationMemoRejectsForeignSourcesAndReusesRevision();
@@ -6551,6 +6552,7 @@ void WorldModuleTests::ShadowRelationMemoTracksAttachGenerationsAndSessionIdenti
 #include "WorldPointLightCases.h"
 #include "WorldWarVKLightingCases.h"
 #include "WorldDockCases.h"
+#include "WorldRegionToolCases.h"
 
 int main(int argc, char** argv) {
     if (qEnvironmentVariable("FORGE_H1_CAPTURE_DIR").isEmpty()) qputenv("QT_QPA_PLATFORM", "offscreen");

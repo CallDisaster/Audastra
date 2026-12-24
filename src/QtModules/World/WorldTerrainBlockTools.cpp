@@ -70,7 +70,7 @@ void WorldModule::StartTerrainBlockSelection() {
     }
     StopPlacing(); CancelTerrainStroke();
     resumeBrushAfterRender_ = false;
-    if (terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
+    ReleaseBrushTools();
     terrainBlockPasting_ = false; terrainBlockSelecting_ = true;
     terrainBlockDestination_.reset();
     viewport_->SetTerrainBlockSelection(true);
@@ -114,7 +114,7 @@ void WorldModule::StartTerrainBlockPaste() {
         terrainBlockStatus_->setText(tr("请等待当前地形显示完成后再粘贴")); return;
     }
     StopPlacing(); CancelTerrainStroke(); resumeBrushAfterRender_ = false;
-    if (terrainToggle_->isChecked()) terrainToggle_->setChecked(false);
+    ReleaseBrushTools();
     terrainBlockSelecting_ = false; terrainBlockPasting_ = true;
     viewport_->SetTerrainBlockSelection(false); viewport_->SetBrushMode(false); viewport_->SetPlacing(true);
     ClearSelection(); UpdateToolState(); QueueWaterBrushCapture(); viewport_->setFocus();

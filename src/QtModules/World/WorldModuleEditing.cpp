@@ -1,6 +1,7 @@
 // 世界视图的编辑交互：摆放/区域/镜头的选择与拖动、删除、摆放面板、编辑叠加线与状态文本。
 // 数据修改全部经 MapData::PlacementEditing 提交到共用地图数据撤销栈，本文件只做交互与显示。
 #include "WorldModule.h"
+#include "WorldEditShapes.h"
 #include "WorldTerrainAssets.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "WorldAnimationPlayer.h"
@@ -53,41 +54,13 @@
 namespace War3Map::Modules {
 namespace {
 
-constexpr float kRegionGrid = 32.0f;     // 原版区域按 32 单位对齐
+using namespace WorldShapes;
+
 constexpr double kCameraPickRadius = 64; // 镜头目标点选半径
-constexpr double kCornerRadius = 32;     // 区域角手柄半径
-constexpr Render::OverlayColor kSelected{0.36f, 0.92f, 0.68f}; // R03 薄荷绿
 constexpr Render::OverlayColor kCameraColor{0.95f, 0.78f, 0.32f};
 
-float Snap(double value) { return static_cast<float>(std::round(value / kRegionGrid) * kRegionGrid); }
-
-std::array<std::array<double, 2>, 4> Corners(float left, float bottom, float right, float top) {
-    return {{{left, bottom}, {right, bottom}, {right, top}, {left, top}}};
-}
-
-struct RegionDragHandle {
-    int corner = -1;
-    int edge = -1;
-};
-
-RegionDragHandle PickRegionDragHandle(const MapData::RegionRecord& region, double x, double y) {
-    RegionDragHandle handle;
-    const auto corners = Corners(region.left, region.bottom, region.right, region.top);
-    double best = kCornerRadius;
-    for (int i = 0; i < 4; ++i) {
-        const double distance = std::hypot(corners[i][0] - x, corners[i][1] - y);
-        if (distance <= best) { best = distance; handle.corner = i; }
-    }
-    if (handle.corner >= 0) return handle;
-    const std::array<double, 4> distances{
-        std::abs(x - region.left), std::abs(y - region.bottom),
-        std::abs(x - region.right), std::abs(y - region.top)};
-    for (int i = 0; i < 4; ++i) {
-        const bool within = i % 2 == 0 ? y >= region.bottom && y <= region.top
-            : x >= region.left && x <= region.right;
-        if (within && distances[i] <= best) { best = distances[i]; handle.edge = i; }
-    }
-    return handle;
+RegionHandle HandleOf(const MapData::RegionRecord& region, double x, double y) {
+    return PickRegionHandle({region.left, region.bottom, region.right, region.top}, x, y);
 }
 
 std::optional<ObjectData::ObjectType> PlaceableType(const QString& kind) {
@@ -268,30 +241,15 @@ std::optional<Services::WorldObjectId> WorldModule::AuxiliaryAt(double x, double
             if (distance <= best) { best = distance; candidate = id; }
         }
     }
-    if (!candidate && showRegions_->isChecked() && wants(Services::WorldCategory::Region)) {
-        double smallest = 0;
-        for (std::uint32_t i = 0; i < regions_.size(); ++i) {
-            const auto& region = regions_[i];
-            const Services::WorldObjectId id = MapData::MakeRegionId(i, region);
-            if (!usable(id) || x < region.left - kCornerRadius || x > region.right + kCornerRadius
-                || y < region.bottom - kCornerRadius || y > region.top + kCornerRadius) continue;
-            const bool border = std::abs(x - region.left) <= kCornerRadius || std::abs(x - region.right) <= kCornerRadius
-                || std::abs(y - region.bottom) <= kCornerRadius || std::abs(y - region.top) <= kCornerRadius;
-            if (!border && !picking) continue;
-            const double area = double(region.right - region.left) * double(region.top - region.bottom);
-            if (!candidate || area < smallest) { smallest = area; candidate = id; }
-        }
-    }
+    if (!candidate && showRegions_->isChecked() && wants(Services::WorldCategory::Region))
+        candidate = RegionAt(x, y, picking, usable);
     return candidate;
 }
 
 bool WorldModule::HandleAt(double x, double y) const {
     if (!SelectionEditable()) return false;
     if (PickStartLocation(x, y, true)) return true;
-    if (const auto* region = SelectedRegion()) {
-        const auto handle = PickRegionDragHandle(*region, x, y);
-        return handle.corner >= 0 || handle.edge >= 0;
-    }
+    if (const auto* region = SelectedRegion()) return HandleOf(*region, x, y).Hit();
     if (const auto* camera = SelectedCamera()) return std::hypot(camera->targetX - x, camera->targetY - y) <= kCameraPickRadius;
     return false;
 }
@@ -312,7 +270,7 @@ void WorldModule::StartDrag(double x, double y) {
     if (const auto* region = SelectedRegion()) {
         // 与视口按下门禁共用命中规则，避免外角方形余区被误判为整区域平移。
         // 按下时确定手柄，拖过其他边也不切换；四角优先。
-        const auto handle = PickRegionDragHandle(*region, x, y);
+        const auto handle = HandleOf(*region, x, y);
         regionCorner_ = handle.corner;
         regionEdge_ = handle.edge;
     }
@@ -333,10 +291,10 @@ void WorldModule::DragSelection(double x, double y) {
         } else {
             // 只吸附被拖动的边。对边即使来自表格的小数坐标也逐字保留；钳制点仍在网格上。
             const auto lower = [](double value, float opposite) {
-                return std::min(Snap(value), static_cast<float>(std::floor((opposite - kRegionGrid) / kRegionGrid) * kRegionGrid));
+                return std::min(Snap(value), static_cast<float>(std::floor((opposite - kGrid) / kGrid) * kGrid));
             };
             const auto upper = [](double value, float opposite) {
-                return std::max(Snap(value), static_cast<float>(std::ceil((opposite + kRegionGrid) / kRegionGrid) * kRegionGrid));
+                return std::max(Snap(value), static_cast<float>(std::ceil((opposite + kGrid) / kGrid) * kGrid));
             };
             if (regionEdge_ == 0 || regionCorner_ == 0 || regionCorner_ == 3) bounds[0] = lower(region->left + dx, region->right);
             if (regionEdge_ == 1 || regionCorner_ == 0 || regionCorner_ == 1) bounds[1] = lower(region->bottom + dy, region->top);
@@ -1564,10 +1522,8 @@ void WorldModule::UpdateOverlay() {
     }
     if (region) {
         const auto b = regionDraft_ ? *regionDraft_ : std::array<float, 4>{region->left, region->bottom, region->right, region->top};
-        Render::AppendGroundRectangle(lines, terrain, b[0], b[1], b[2], b[3], kSelected, 6.0f);
-        for (const auto& corner : Corners(b[0], b[1], b[2], b[3])) // 角手柄
-            Render::AppendGroundRectangle(lines, terrain, static_cast<float>(corner[0] - 12), static_cast<float>(corner[1] - 12),
-                static_cast<float>(corner[0] + 12), static_cast<float>(corner[1] + 12), kSelected, 8.0f);
+        AppendRegionFrame(lines, terrain, b);
+        AppendRegionCentre(lines, terrain, b);
     }
     if (showCameras_ && showCameras_->isChecked()) {
         for (std::size_t index = 0; index < cameras_.size(); ++index) {
@@ -1651,6 +1607,7 @@ void WorldModule::UpdateOverlay() {
         pendingPlacements_.AppendLines(lines, *binding, placementCompletedScene_.get(), placementCompletedFrame_.get(),
             [this](const auto& row) { return worldSelection_.Flags(row).visible; });
     if (scatter_ && CurrentTool() == Tool::Scatter) scatter_->AppendOverlay(lines);
+    AppendRegionToolOverlay(lines);
     if (pointLightPanel_ && pointLightDock_ && pointLightDock_->toggleViewAction()->isChecked())
         pointLightPanel_->AppendOverlay(lines, kSelected);
     startLocationOverlaySubmitted_ = viewport_->SetOverlayLines(std::move(lines)) && StartLocationsCurrent();

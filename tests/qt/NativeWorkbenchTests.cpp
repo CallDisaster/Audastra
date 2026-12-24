@@ -667,6 +667,7 @@ private slots:
     void MapSizeHostMenuAndActivationUseCurrentOwnedArchive();
     void ChangesPanelUsesBaselineAndSharedUndoWithoutWritingSource();
     void WorkspaceActionsToggleAndStatusBarsFollowPresentation();
+    void NewRegionCommandOpensTheWorldPage();
     void ChangesPanelObjectsAndTriggerUseSharedInverse();
     void MapDataPanelReadsSearchesAndPaginates();
     void MapDataSurvivesProjectRestoreAndSourceSwitch();
@@ -8756,6 +8757,19 @@ void NativeWorkbenchTests::LockedImportRejectsProjectAndMapWithoutClearingEdits(
     QVERIFY(window.SaveEditorProjectToPath(project));
     QVERIFY(window.SaveMapArchiveToPath(copy));
     QVERIFY(window.project_->pendingImports_.empty());
+}
+
+void NativeWorkbenchTests::NewRegionCommandOpensTheWorldPage() {
+    QTemporaryDir fixture;
+    const auto source = NativePath(fixture.filePath("source.w3x"));
+    QVERIFY(MakeArchive(source, 420).Succeeded());
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QCOMPARE(window.commandRegistry_.Execute("world.region.new").status, War3Map::Services::CommandExecutionStatus::Disabled);
+    QVERIFY(window.OpenMapArchivePath(source));
+    window.ActivateModule("triggers");
+    QVERIFY(window.commandRegistry_.Execute("world.region.new").Succeeded());
+    QVERIFY(window.CurrentModule() && *window.CurrentModule() == "world");
+    QVERIFY(window.findChild<QPushButton*>(QStringLiteral("worldRegionTool")) != nullptr);
 }
 
 void NativeWorkbenchTests::WorkspaceActionsToggleAndStatusBarsFollowPresentation() {
