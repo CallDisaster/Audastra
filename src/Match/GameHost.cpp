@@ -95,6 +95,7 @@ struct GameHost::State {
     struct Dues { // 一个人用掉的份额，走了再来也接着算
         std::size_t joins = 0, waiting = 0;  // 进来过几次；还没轮到发的操作有多少字节
         Time talked = INT64_MIN / 2;         // 聊天的份额用到了哪个时刻
+        bool absent = false;                 // 不会来了
     };
     struct Peer {
         std::string in, out;
@@ -117,6 +118,7 @@ struct GameHost::State {
     std::uint64_t steps = 0; // 发出了几步
     std::uint64_t compared = 0, apart = 0, last = 0; // 见 Tally
     Time next = kNever, begin = kNever, pinged = -kPingEvery;
+    Time since = kNever; // 从什么时候起在等人进来；开局以后是等人读图
 
     [[nodiscard]] bool In(std::size_t index) const { return players[index].link && players[index].right; }
     [[nodiscard]] Time Played() const { return static_cast<Time>(steps) * setup.interval; }
@@ -172,7 +174,7 @@ struct GameHost::State {
             peer.out += Pack(Packet::Refused, Writer{}.U32(player.link ? kFull : kStarted).bytes);
             return true;
         }
-        player = Player{link, std::string(name)};
+        player = Player{link, setup.names.empty() ? std::string(name) : setup.names.at(index)};
         peer.player = index;
         const auto seats = SeatBytes();
         peer.out += Pack(Packet::Seated, Writer{}.U16(static_cast<std::uint32_t>(seats.size())).Raw(seats).U8(player.Id(index)).Address().bytes);
@@ -199,7 +201,7 @@ struct GameHost::State {
         SendSeats();
         return true;
     }
-    void Begin() {
+    void Begin(Time now) {
         if (stage != Stage::Gathering) return;
         // 地图不对的进不了这一局。
         for (auto& [link, peer] : peers) if (peer.player != kNobody && !players[peer.player].right) {
@@ -212,6 +214,7 @@ struct GameHost::State {
         SendSeats();
         ToAll(Pack(Packet::CountdownStart) + Pack(Packet::CountdownEnd));
         stage = Stage::Loading;
+        since = now;
         Tell(News::Kind::Started);
     }
     void Ready(Time now) {
@@ -269,11 +272,20 @@ struct GameHost::State {
         for (auto& [step, row] : checks) row.erase(index);
         Compare();
         Ready(now);
-        if (stage != Stage::Gathering && std::ranges::none_of(players, [](const auto& one) { return one.link.has_value(); })) {
-            stage = Stage::Over;
-            next = kNever;
-            Tell(News::Kind::Over);
-        }
+        CloseIfEmpty();
+    }
+    void CloseIfEmpty(bool late = false) { // 没有人在里面，也不会再有人来。late：等的时间到了
+        for (std::size_t i = 0; i < players.size(); ++i) if (players[i].link || (stage == Stage::Gathering && !late && !dues[i].absent)) return;
+        if (std::exchange(stage, Stage::Over) == Stage::Over) return;
+        next = kNever;
+        Tell(News::Kind::Over);
+    }
+    void Dismiss(std::size_t index, Time now) { // 不要他了；他的连接由外面断开，见 Unwanted
+        if (const auto peer = peers.find(*players[index].link); peer != peers.end()) peer->second.player = kNobody;
+        Depart(index, kLost, now);
+    }
+    void DismissUnloaded(Time now) {
+        for (std::size_t i = 0; i < players.size(); ++i) if (players[i].link && !players[i].loaded) Dismiss(i, now);
     }
     [[nodiscard]] bool Hear(Link link, Peer& peer, Packet kind, Reader in, Time now) {
         if (peer.left) return true;
@@ -418,20 +430,35 @@ std::vector<GameHost::Link> GameHost::Unwanted(Time now) {
     for (const auto& [link, peer] : state_->peers) if (peer.player == kNobody && now - peer.since > kNameWithin) links.push_back(link);
     return links;
 }
-void GameHost::Start(Time) { state_->Begin(); }
+void GameHost::Skip(std::size_t player) {
+    if (player >= state_->players.size()) return;
+    state_->dues[player].absent = true;
+    state_->CloseIfEmpty();
+}
+void GameHost::Start(Time now) { state_->Begin(now); }
+void GameHost::GoOn(Time now) {
+    if (state_->stage == Stage::Loading && std::ranges::any_of(state_->players, [](const auto& player) { return player.link && player.loaded; })) state_->DismissUnloaded(now);
+}
 void GameHost::Advance(Time now) {
     auto& state = *state_;
+    if (state.since == kNever) state.since = now;
     if ((state.stage == Stage::Gathering || state.stage == Stage::Loading) && now - state.pinged >= kPingEvery) {
         state.pinged = now;
         state.ToAll(Pack(Packet::Ping, Writer{}.U32(static_cast<std::uint32_t>(now)).bytes));
     }
     if (state.stage == Stage::Gathering && !state.players.empty()) {
-        bool everyone = true;
-        for (std::size_t i = 0; i < state.players.size(); ++i) everyone = everyone && state.In(i);
+        bool everyone = Present() > 0;
+        for (std::size_t i = 0; i < state.players.size(); ++i) everyone = everyone && (state.In(i) || state.dues[i].absent);
         if (!everyone) state.begin = kNever;
         else if (state.begin == kNever) state.begin = now + kSettle;
-        if (now >= state.begin) state.Begin();
+        const bool late = now - state.since >= state.setup.gather;
+        if (now >= state.begin || (late && Present())) state.Begin(now);
+        else if (late) {
+            state.DismissUnloaded(now); // 地图不对、一直停在门口的
+            state.CloseIfEmpty(true);
+        }
     }
+    if (state.stage == Stage::Loading && now - state.since >= state.setup.load) state.DismissUnloaded(now);
     if (state.stage != Stage::Playing || now < state.next) return;
     state.Watch(now);
     if (state.Waiting()) {
@@ -440,9 +467,7 @@ void GameHost::Advance(Time now) {
         for (const auto& player : state.players) if (player.link && player.slowSince == kNever) { ++here; votes += player.drop; }
         for (std::size_t i = 0; i < state.players.size(); ++i) {
             const auto& player = state.players[i];
-            if (!player.link || player.slowSince == kNever || (now - player.slowSince < state.setup.patience && !(here && votes * 2 > here))) continue;
-            if (const auto peer = state.peers.find(*player.link); peer != state.peers.end()) peer->second.player = kNobody;
-            state.Depart(i, kLost, now);
+            if (player.link && player.slowSince != kNever && (now - player.slowSince >= state.setup.patience || (here && votes * 2 > here))) state.Dismiss(i, now);
         }
     }
     if (state.stage != Stage::Playing) return;
@@ -454,8 +479,9 @@ GameHost::Time GameHost::Next() const {
     const auto& state = *state_;
     if (state.stage == Stage::Playing) return state.next;
     if (state.stage == Stage::Over) return kNever;
-    const auto ping = state.pinged + kPingEvery;
-    return state.stage == Stage::Gathering ? (std::min)(state.begin, ping) : ping;
+    const bool gathering = state.stage == Stage::Gathering;
+    const auto limit = gathering ? state.setup.gather : state.setup.load;
+    return (std::min)({state.pinged + kPingEvery, gathering ? state.begin : kNever, limit == kNever || state.since == kNever ? kNever : state.since + limit});
 }
 GameHost::Stage GameHost::CurrentStage() const noexcept { return state_->stage; }
 std::size_t GameHost::Present() const noexcept {

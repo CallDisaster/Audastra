@@ -29,7 +29,9 @@ public:
     [[nodiscard]] std::uint16_t Port() const noexcept;
     [[nodiscard]] std::string Announcement(std::size_t player) const; // 这台电脑上第 player 个魔兽要的公告
     void Start();                                                     // 不等没来的，已经进来的先开始
-    void FromMember(Member member, std::string bytes);                // 房间转来的；空的表示他那边断了。不在 members 里的人不理
+    void GoOn();                                                      // 开局以后，不等还没读完图的
+    // 房间转来的。空的表示他那边断了，或者不会来了：不再等他，后面再说什么也不听；0 是这台电脑上的那一个不会来了。不在 members 里的人不理。
+    void FromMember(Member member, std::string bytes);
     [[nodiscard]] std::vector<GameHost::News> TakeNews();
     [[nodiscard]] GameHost::Tally Count() const;
 

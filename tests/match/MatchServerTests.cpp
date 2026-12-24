@@ -137,6 +137,45 @@ void TestRoom() {
     Require(Wait({&lines[1]}, [&] { return !lines[1].open; }), "still open after the end");
 }
 
+void TestGoneMembers() { // 房间里的人断开以后：不等他，路上还有的话也不会让他又冒出来
+    std::mutex mutex;
+    std::map<MatchServer::Member, std::vector<std::string>> said; // 主机对房间里的人说的，空的一句是让他断开
+    std::vector<News> news;
+    MatchServer::Setup setup;
+    setup.game = SetupOf(4);
+    setup.members = {5, 6, 0, 7};
+    setup.toMember = [&](MatchServer::Member member, std::string bytes) { const std::lock_guard lock(mutex); said[member].push_back(std::move(bytes)); };
+    auto opened = MatchServer::Open(std::move(setup));
+    Require(opened.Succeeded(), "open the server");
+    auto& server = **opened.value;
+    FakeGame five{.name = "five", .key = 0x7000};
+    five.Join();
+    const auto join = five.out;
+    const auto talk = [&] { // 5 号的游戏照常答话
+        std::string answer;
+        {
+            const std::lock_guard lock(mutex);
+            for (const auto& bytes : std::exchange(said[5], {})) five.Hear(bytes);
+            answer = std::exchange(five.out, {});
+        }
+        if (!answer.empty()) server.FromMember(5, answer);
+        for (auto& one : server.TakeNews()) news.push_back(std::move(one));
+        return true;
+    };
+    const auto heard = [&](News::Kind kind) { return std::ranges::count(news, kind, &News::kind); };
+    server.FromMember(6, "GET / HTTP/1.1\r\n\r\n"); // 说的不是游戏的话：断开他
+    server.FromMember(6, join);                       // 已经在路上的
+    Require(Wait({}, [&] { const std::lock_guard lock(mutex); return said[6].size() == 1 && said[6].front().empty(); }), "he is cut");
+    server.FromMember(0, {}); // 这台电脑上的那个不会来了
+    Require(Wait({}, [&] { return talk() && heard(News::Kind::Arrived) == 1; }), "the first one is in");
+    Require(!Wait({}, [&] { return talk() && heard(News::Kind::Started) > 0; }, 1500ms), "one of them may still come");
+    server.FromMember(7, {}); // 他还没说过话，编辑器说他不来了
+    Require(Wait({}, [&] { return talk() && heard(News::Kind::Started) == 1; }), "nobody else is waited for");
+    { const std::lock_guard lock(mutex); Require(said[6].size() == 1 && said[7].empty(), "those who are gone hear nothing"); }
+    server.FromMember(5, {});
+    Require(Wait({}, [&] { return talk() && heard(News::Kind::Over) == 1; }), "the end");
+}
+
 void TestTiming() { // 每一步发得匀不匀
     auto setup = SetupOf(1);
     setup.interval = 50;
@@ -191,7 +230,7 @@ void TestDoorFilter() { // 主机那边送来不该有的包：断开，不交�
 
 int main() {
     const Network network;
-    const std::pair<const char*, void (*)()> tests[] = {{"a match over sockets", TestRoom}, {"pace", TestTiming}, {"the door", TestDoorFilter}};
+    const std::pair<const char*, void (*)()> tests[] = {{"a match over sockets", TestRoom}, {"members who are gone", TestGoneMembers}, {"pace", TestTiming}, {"the door", TestDoorFilter}};
     int failed = 0;
     for (const auto& [name, run] : tests) {
         try { run(); std::cout << "ok " << name << '\n'; }

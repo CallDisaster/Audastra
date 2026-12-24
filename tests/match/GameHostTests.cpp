@@ -240,6 +240,91 @@ void TestLeaveWhileLoading() { // 读图时走了一个，别人不用等他
     Require(table.host.CurrentStage() == Stage::Playing, "waiting for somebody who left");
 }
 
+void TestAbsent() { // 说好不来的、走了不再回来的，别人不用等
+    Table table(SetupOf(3), 3);
+    table.Connect(0);
+    table.Connect(1);
+    table.Run(5'000);
+    Require(table.host.CurrentStage() == Stage::Gathering, "started without him");
+    table.host.Skip(2);
+    table.Run(1'100);
+    Require(table.host.CurrentStage() == Stage::Loading && table.host.Present() == 2, "still waiting for him");
+    // 还能进来的时候走了一个，他自己的游戏可能再进来；说过不来了才不等。
+    Table lobby(SetupOf(2), 2);
+    lobby.Connect(0);
+    lobby.Run(100);
+    lobby.host.Skip(1);
+    lobby.Cut(0);
+    lobby.Run(5'000);
+    Require(lobby.host.CurrentStage() == Stage::Gathering && lobby.Count(News::Kind::Over) == 0, "he may come again");
+    lobby.host.Skip(0);
+    lobby.Run(1);
+    Require(lobby.host.CurrentStage() == Stage::Over && lobby.Count(News::Kind::Over) == 1 && lobby.Count(News::Kind::Started) == 0 && lobby.host.Next() == GameHost::kNever, "nobody will come");
+    lobby.host.Skip(0);
+    lobby.host.Skip(7);
+    lobby.Run(1);
+    Require(lobby.Count(News::Kind::Over) == 1, "said once");
+}
+
+void TestLimitsOfWaiting() { // 每一段等待都有头
+    auto setup = SetupOf(3);
+    setup.gather = 60'000;
+    setup.load = 90'000;
+    setup.names = {"One", "Two", "Three"};
+    { // 到了时候，进来了的先开始
+        Table table(setup, 3);
+        table.Connect(1);
+        table.Run(59'000);
+        Require(table.host.CurrentStage() == Stage::Gathering, "too impatient in the lobby");
+        table.Run(2'000);
+        Require(table.host.CurrentStage() == Stage::Loading && table.games[1].started, "too patient in the lobby");
+    }
+    { // 一个也没进来，或者来的人地图都不对：算完了
+        Table table(setup, 3);
+        table.games[0].wrongMap = true;
+        table.Connect(0);
+        table.Run(61'000);
+        Require(table.host.CurrentStage() == Stage::Over && table.Count(News::Kind::Over) == 1 && table.Count(News::Kind::Started) == 0 && table.Count(News::Kind::Left) == 1 && !table.open[0], "nobody came");
+    }
+    { // 读图：先是等，有人读完了就可以不等别的，不说也有个时限
+        Table table(setup, 3);
+        for (std::size_t i = 0; i < 3; ++i) table.Connect(i);
+        table.Run(1'100);
+        Require(table.games[0].others == std::map<int, std::string>{{2, "Two"}, {3, "Three"}}, "the names agreed on");
+        table.host.GoOn(table.now);
+        table.Run(1'000);
+        Require(table.host.CurrentStage() == Stage::Loading && table.host.Present() == 3, "nobody has loaded yet");
+        table.games[0].Loaded();
+        table.Run(1'000);
+        table.host.GoOn(table.now);
+        table.Run(100);
+        Require(table.host.CurrentStage() == Stage::Playing && table.host.Present() == 1 && table.games[0].left.size() == 2 && table.games[0].steps, "go on without the others");
+        table.Run(10'000);
+        Require(table.host.Unwanted(table.now) == std::vector<GameHost::Link>{2, 3}, "their connections stay");
+        table.host.GoOn(table.now);
+        table.host.Start(table.now);
+        table.Run(100);
+        Require(table.host.CurrentStage() == Stage::Playing && table.host.Present() == 1, "nothing to wait for any more");
+    }
+    {
+        Table table(setup, 3);
+        for (std::size_t i = 0; i < 3; ++i) table.Connect(i);
+        table.Run(1'100);
+        table.games[2].Loaded();
+        table.Run(88'000);
+        Require(table.host.CurrentStage() == Stage::Loading, "too impatient while loading");
+        table.Run(3'000);
+        Require(table.host.CurrentStage() == Stage::Playing && table.host.Present() == 1 && table.games[2].steps, "too patient while loading");
+    }
+    {
+        Table table(setup, 3);
+        for (std::size_t i = 0; i < 3; ++i) table.Connect(i);
+        table.Run(1'100);
+        table.Run(92'000);
+        Require(table.host.CurrentStage() == Stage::Over && table.Count(News::Kind::Started) == 1 && table.Count(News::Kind::Over) == 1, "nobody has loaded");
+    }
+}
+
 void TestSlow() {
     Table table(SetupOf(3), 3);
     table.Begin(3);
@@ -452,7 +537,7 @@ void TestAnnouncement() {
 int main() {
     const std::pair<const char*, std::function<void()>> tests[] = {
         {"a whole game", [] { TestGame(false); }}, {"a whole game in crumbs", [] { TestGame(true); }}, {"who may come in", TestDoor},
-        {"start without the missing", TestStartWithout}, {"leaving while loading", TestLeaveWhileLoading}, {"slow players", TestSlow},
+        {"start without the missing", TestStartWithout}, {"leaving while loading", TestLeaveWhileLoading}, {"those who will not come", TestAbsent}, {"no endless waiting", TestLimitsOfWaiting}, {"slow players", TestSlow},
         {"out of step", TestOutOfStep}, {"many actions", TestManyActions}, {"chat", TestChat}, {"limits", TestLimits}, {"garbage", TestGarbage}, {"announcement", TestAnnouncement}};
     int failed = 0;
     for (const auto& [name, run] : tests) {

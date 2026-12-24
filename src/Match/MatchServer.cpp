@@ -22,6 +22,7 @@ struct MatchServer::State final : LoopbackPort::Handler {
     Setup setup;
     GameHost host;
     std::set<Link> links; // 连着的，本机的和房间里的都在
+    std::set<Link> done;  // 房间里已经断开的：他的话说完了就不会再接上，路上还有的不听，也不等他
     std::mutex mutex; // 管下面两个
     std::vector<GameHost::News> news;
     GameHost::Tally tally;
@@ -29,20 +30,28 @@ struct MatchServer::State final : LoopbackPort::Handler {
 
     explicit State(Setup given) : setup(std::move(given)), host(setup.game) {}
 
-    void Cut(Link link) { // 这边要他断开
+    void Cut(Link link, Time now) { // 这边要他断开
+        if (!(link & kMembers)) port->Close(link);
+        else if (setup.toMember) setup.toMember(link & ~kMembers, {});
+        Leave(link, now);
+    }
+    void Leave(Link link, Time now) {
         links.erase(link);
-        if (link & kMembers) { if (setup.toMember) setup.toMember(link & ~kMembers, {}); }
-        else port->Close(link);
+        host.Close(link, now);
+        if (!(link & kMembers)) return;
+        done.insert(link);
+        host.Skip(PlayerOf(link));
+    }
+    [[nodiscard]] std::size_t PlayerOf(Link link) const {
+        const auto at = std::ranges::find(setup.members, link & ~kMembers);
+        return at == setup.members.end() ? GameHost::kNobody : static_cast<std::size_t>(at - setup.members.begin());
     }
     void Opened(Link link, Time now) override {
         links.insert(link);
         host.Open(link, now);
     }
     bool Received(Link link, std::string_view bytes, Time now) override { return host.Receive(link, bytes, now); }
-    void Closed(Link link, Time now) override {
-        links.erase(link);
-        host.Close(link, now);
-    }
+    void Closed(Link link, Time now) override { Leave(link, now); }
     Time Tick(Time now) override {
         host.Advance(now);
         for (const auto link : links) {
@@ -51,10 +60,7 @@ struct MatchServer::State final : LoopbackPort::Handler {
             if (!(link & kMembers)) port->Send(link, bytes);
             else if (setup.toMember) setup.toMember(link & ~kMembers, std::move(bytes));
         }
-        for (const auto link : host.Unwanted(now)) {
-            Cut(link);
-            host.Close(link, now);
-        }
+        for (const auto link : host.Unwanted(now)) Cut(link, now);
         auto fresh = host.TakeNews();
         {
             const std::lock_guard lock(mutex);
@@ -80,19 +86,14 @@ Result<std::unique_ptr<MatchServer>> MatchServer::Open(Setup setup) {
 std::uint16_t MatchServer::Port() const noexcept { return state_->port->Port(); }
 std::string MatchServer::Announcement(std::size_t player) const { return state_->host.Announcement(player, Port()); }
 void MatchServer::Start() { state_->port->Post([state = state_.get()](Time now) { state->host.Start(now); }); }
+void MatchServer::GoOn() { state_->port->Post([state = state_.get()](Time now) { state->host.GoOn(now); }); }
 void MatchServer::FromMember(Member member, std::string bytes) {
     state_->port->Post([state = state_.get(), link = kMembers | member, bytes = std::move(bytes)](Time now) {
-        if (bytes.empty()) { if (state->links.contains(link)) state->Closed(link, now); return; }
-        if (!state->links.contains(link)) {
-            const auto& members = state->setup.members;
-            const auto at = std::ranges::find(members, link & ~kMembers);
-            if (at == members.end()) return;
-            state->links.insert(link);
-            state->host.Open(link, now, static_cast<std::size_t>(at - members.begin()));
-        }
-        if (state->Received(link, bytes, now)) return;
-        state->Cut(link);
-        state->host.Close(link, now);
+        const auto player = state->PlayerOf(link);
+        if (player == GameHost::kNobody || state->done.contains(link)) return;
+        if (bytes.empty()) { state->Leave(link, now); return; }
+        if (state->links.insert(link).second) state->host.Open(link, now, player);
+        if (!state->Received(link, bytes, now)) state->Cut(link, now);
     });
 }
 std::vector<GameHost::News> MatchServer::TakeNews() {

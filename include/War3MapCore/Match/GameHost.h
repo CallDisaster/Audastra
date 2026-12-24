@@ -29,10 +29,13 @@ public:
         MapCheck check;
         Table table;
         std::vector<std::size_t> seats; // 等几个人，各坐 table 的哪一格
+        std::vector<std::string> names; // 各人叫什么已经说好时：以它为准，不听他的游戏自己报的
         std::uint32_t key = 0;          // 这一局的暗号，随机：第 n 个人的是 key + n，别处的游戏连过来时认得出
         std::uint32_t seed = 0;         // 游戏里的随机数从它开始
         Time interval = 50;             // 每隔多久发一次操作
         Time patience = 60'000;         // 一个人卡住这么久就不再等他
+        // 等人进来、等大家读图，各最多等多久；到时候进来了的、读完了的先开始，一个也没有就算完了。
+        Time gather = kNever, load = kNever;
         [[nodiscard]] const std::string& PathOf(std::size_t player) const { return ownPaths.empty() ? mapPath : ownPaths.at(player); }
     };
     enum class Stage { Gathering, Loading, Playing, Over };
@@ -47,7 +50,7 @@ public:
             Slow,      // 他跟不上了，大家停下来等他
             CaughtUp,  // 跟上了
             OutOfStep, // 不同步：sides 里每一组内部一致，组与组不一致
-            Over,      // 人都走了
+            Over,      // 人都走了，或者都没来
         } kind = Kind::Arrived;
         std::size_t player = kNobody;
         std::uint32_t reason = 0;
@@ -75,7 +78,9 @@ public:
     [[nodiscard]] std::string Take(Link link); // 要发给他的
     [[nodiscard]] std::vector<Link> Unwanted(Time now); // 连上来半天没报上名字的，应当断开
 
-    void Start(Time now); // 不等没来的，已经进来的先开始
+    void Skip(std::size_t player); // 他不会来了，或者走了不再回来：不等他。人都不会来时就算完了
+    void Start(Time now);          // 不等没来的，已经进来的先开始
+    void GoOn(Time now);           // 开局以后，不等还没读完图的。要有人读完了才行
     void Advance(Time now); // 每次收到东西以后叫一次，到了 Next 说的时间也叫
     [[nodiscard]] Time Next() const;
 
