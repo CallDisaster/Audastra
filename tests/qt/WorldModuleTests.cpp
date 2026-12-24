@@ -6311,6 +6311,10 @@ void WorldModuleTests::RepeatedNumbersAreEditableAfterRenumbering() {
     QTRY_VERIFY(FindWorldObject(*model, secondId).isValid()); outliner->expandAll();
     QTest::mouseClick(outliner->viewport(), Qt::LeftButton, {}, outliner->visualRect(model->Find(secondId)).center());
     QTRY_VERIFY(renumber->isVisible()); QVERIFY(!x->isEnabled());
+    // 进了房间按钮变灰并写明怎么办，离开以后又能点。
+    QVERIFY(renumber->isEnabled()); project.SetRoomSeat(1);
+    QVERIFY(renumber->isVisible() && !renumber->isEnabled()); QVERIFY(note->text().contains(QStringLiteral("离开房间")));
+    project.SetRoomSeat(0); QVERIFY(renumber->isEnabled()); QVERIFY(!note->text().contains(QStringLiteral("离开房间")));
 }
 
 void WorldModuleTests::NavigationTypedBookmarkCodecKeepsAllIdentityBytes() {

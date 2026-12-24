@@ -281,6 +281,7 @@ WorldModule::WorldModule(QtProject::EditorProject& project, const War3RenderPlug
     : project_(project), backend_(backend) {
     selectionReporter_.Bind(this, [this] { return CurrentSelection(); });
     connect(&project_, &QtProject::EditorProject::MapDocumentChanged, this, &WorldModule::OnMapDocumentChanged);
+    connect(&project_, &QtProject::EditorProject::RoomSeatChanged, this, [this] { UpdateInspector(false); });
     connect(&project_, &QtProject::EditorProject::ImportsChanged, this, [this] {
         // 只动了界面描述、脚本或声音时场景不变，不整体重读（重读会清掉全部地形与模型）。
         using Use = QtProject::EditorProject::ImportUse;

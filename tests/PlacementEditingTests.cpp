@@ -350,10 +350,41 @@ void DraftsAndSavesKeepRepeatedTables() {
     Require(*RenumberRepeatedPlacements(reopened).value == 3 && *RenumberRepeatedPlacements(edits).value == 3, "both can be renumbered again");
 }
 
+// 几个人一起编辑时编号不能换，换过的也不能撤回，别的修改照常；换过以后有没有保存分得出来。
+void TheRoomKeepsTheNumbers() {
+    const auto members = RepeatedMembers();
+    MapDataEditSession edits(MapDocument::FromMembers(members));
+    edits.LockForRoom(true);
+    const auto refused = RenumberRepeatedPlacements(edits);
+    Require(!refused.Succeeded() && refused.diagnostics.front().code == "MAP_PLACEMENT_NUMBERS_SHARED" && edits.Revision() == 0
+        && !edits.HasUnsavedPlacementNumbers(), "the numbers stay while others are there");
+    edits.LockForRoom(false);
+    Require(*RenumberRepeatedPlacements(edits).value == 3 && edits.HasUnsavedPlacementNumbers(), "new numbers are not in the file yet");
+    const auto step = edits.LastEdit();
+    edits.LockForRoom(true);
+    Require(HasCode(edits.AllowedInRoom(step), "MAP_PLACEMENT_NUMBERS_SHARED") && HasCode(edits.Replay(step, false), "MAP_PLACEMENT_NUMBERS_SHARED")
+        && UnitNumbers(edits.Snapshot()) == std::vector<std::int32_t>{10, 20, 21, 22}, "the step cannot be taken back in a room");
+    const auto units = edits.Snapshot();
+    const auto peasant = MakePlacementId(PlacementFile::Units, 3, units.Units()->units[3]);
+    Require(MovePlacements(edits, std::vector<PlacementMove>{{peasant, {9, 8, 7}, std::nullopt}}).Succeeded(), "moving goes on in a room");
+    const auto move = edits.LastEdit();
+    Require(edits.AllowedInRoom(move).Succeeded() && edits.Replay(move, false).Succeeded() && edits.Replay(move, true).Succeeded(), "and so do its undo and redo");
+    Require(edits.Replay(move, false).Succeeded(), "back to the new numbers alone");
+    edits.LockForRoom(false);
+    auto savedMembers = members;
+    for (const auto& member : edits.Replacements()) for (auto& target : savedMembers) if (target.name == member.name) target.data = member.data;
+    edits.CommitSaved(MapDocument::FromMembers(savedMembers));
+    Require(!edits.HasUnsavedPlacementNumbers(), "saving puts the new numbers into the file");
+    Require(edits.Replay(step, false).Succeeded() && edits.HasUnsavedPlacementNumbers(), "taking them back is a change against that file again");
+    edits.LockForRoom(true);
+    Require(HasCode(edits.Replay(step, true), "MAP_PLACEMENT_NUMBERS_SHARED"), "a room refuses the redo as well");
+}
+
 } // namespace
 
 int main() {
     try {
+        TheRoomKeepsTheNumbers();
         RepeatedNumbersAreReplacedInOneStep();
         TheNumberInUseStays();
         DraftsAndSavesKeepRepeatedTables();

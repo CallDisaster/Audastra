@@ -382,8 +382,12 @@ public:
     [[nodiscard]] Status VerifyTerrainPathingForSave() const;
     // 一次写入，要么全部生效要么都不变；荒芜照常联动通行。内容本来就是这样时不产生修改。
     [[nodiscard]] Status ApplyTerrainContent(const TerrainContentPatch& patch);
-    // 几个人一起编辑时地图大小和可玩范围不能改：每个人的单位、地形都按同一张网格对应。
-    void LockTerrainShape(bool locked) noexcept { shapeLocked_ = locked; }
+    // 几个人一起编辑时，每个人的内容都按同一张网格、同一套编号对应：地图大小、可玩范围和共用的摆放编号不能改，撤销和重做也一样。
+    void LockForRoom(bool locked) noexcept { roomLocked_ = locked; }
+    // 这一步现在能不能做、能不能撤回；不能时说明原因。
+    [[nodiscard]] Status AllowedInRoom(const EditReceipt& receipt) const;
+    // 共用编号的摆放换过（或撤回了），还没有保存：打开着的这份和磁盘上那份的编号对不上。
+    [[nodiscard]] bool HasUnsavedPlacementNumbers() const;
     // 通行限制按格的两层：作者自己画的，和地图里原来就有的。没有通行数据时为空。
     [[nodiscard]] std::shared_ptr<const std::vector<std::byte>> PathingLimits() const noexcept { return pathingRestrictions_; }
     [[nodiscard]] std::shared_ptr<const std::vector<std::byte>> SourcePathingLimits() const { return TerrainHistoryProtected(); }
@@ -518,6 +522,7 @@ private:
         bool nativePathingTouched = false;
         std::shared_ptr<const std::vector<std::byte>> nativePathingBefore, nativePathingAfter;
         bool nativePathingUnavailableBefore = false, nativePathingUnavailableAfter = false;
+        bool renumbers = false; // 共用编号的摆放换成新编号
     };
     struct TerrainHistoryState {
         std::shared_ptr<const MapDataEditSession> baseline;
@@ -538,6 +543,7 @@ private:
     [[nodiscard]] static MapDataEditLane InferEditLane(const Command& command) noexcept;
     [[nodiscard]] static bool OrdinaryMembersOnly(const Command& command) noexcept;
     [[nodiscard]] static bool ChangesShape(const Command& command) noexcept; // 改地图大小或可玩范围
+    [[nodiscard]] Status AllowedInRoom(const Command& command) const;
     [[nodiscard]] std::string TerrainHistoryStateFingerprint() const;
     [[nodiscard]] Result<TerrainStrokeJournal> ExportTerrainJournalCommands(
         std::span<const std::shared_ptr<const Command>> commands, bool baselineLayers, bool retainOrdinary = false) const;
@@ -671,7 +677,7 @@ private:
     std::unordered_map<std::uint64_t, std::uint32_t> editLanes_;
     std::uint32_t nextDetachedLane_ = 64;
     bool forgotEdits_ = false; // 见 ForgetEdit
-    bool shapeLocked_ = false; // 见 LockTerrainShape
+    bool roomLocked_ = false; // 见 LockForRoom
     // 只由真实来源构造、可信水刷更新；与Command一起撤销，保存只移动基线，不丢历史身份。
     std::shared_ptr<const std::vector<SpecialDoodadPlacement>> specialDoodads_, savedSpecialDoodads_;
     std::shared_ptr<const TerrainBoundsState> boundsState_, savedBoundsState_;

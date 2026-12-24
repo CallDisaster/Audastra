@@ -16,7 +16,7 @@ inline constexpr std::uint32_t kTerrainBlock = 16; // 一块多少个顶点见�
 // 这一条在哪里：以顶点计的西南角；贴图表没有位置。
 [[nodiscard]] std::optional<std::array<std::uint32_t, 2>> TerrainItemCorner(const ItemKey& key);
 
-// 打开着的地图的地形。地图大小在联机期间不变，见 MapDataEditSession::LockTerrainShape。
+// 打开着的地图的地形。地图大小在联机期间不变，见 MapDataEditSession::LockForRoom。
 class TerrainSource final : public SharedSource {
 public:
     struct Hooks {

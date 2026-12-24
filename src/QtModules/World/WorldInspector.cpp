@@ -483,10 +483,13 @@ void WorldModule::UpdateInspector(bool animate) {
     const auto document = CurrentDocument();
     const auto editStatus = worldSelection_.Version()
         ? worldSelection_.EditStatus(SelectionContext(), *worldSelection_.Version()) : Status{};
+    const bool repeated = std::ranges::any_of(editStatus.diagnostics, [](const auto& entry) { return entry.code == "MAP_PLACEMENT_NUMBERS_REPEATED"; });
+    const bool inRoom = project_.RoomSeat() != 0;
     const auto readOnlyNote = editStatus.Succeeded() ? tr("不能一起编辑")
+        : repeated && inRoom ? tr("只读：有几件摆放共用一个编号。请先离开房间，换成新编号并保存，再开房间。")
         : tr("只读：%1").arg(WorldDiagnosticText(editStatus.diagnostics));
-    renumberPlacements_->setVisible(std::ranges::any_of(editStatus.diagnostics, [](const auto& entry) { return entry.code == "MAP_PLACEMENT_NUMBERS_REPEATED"; }));
-    renumberPlacements_->setEnabled(SelectionBoundToCurrentMap());
+    renumberPlacements_->setVisible(repeated);
+    renumberPlacements_->setEnabled(SelectionBoundToCurrentMap() && !inRoom);
     const auto snapshot = worldSelection_.Version()
         ? worldSelection_.Snapshot(SelectionContext(), *worldSelection_.Version()) : Result<Services::WorldSelectionSnapshot>{};
     if (worldSelection_.Version() && !snapshot.Succeeded()) {

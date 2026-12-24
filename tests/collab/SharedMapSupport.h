@@ -96,6 +96,26 @@ inline const MapDocument& StartMap() {
     return map;
 }
 
+// 同一张图，有两个单位共用一个编号，两件装饰物也是。
+inline const MapDocument& RepeatedMap() {
+    static const auto map = [] {
+        std::vector<MapArchiveMember> members;
+        for (std::size_t kind = 0; kind < 7; ++kind) for (const auto& source : StartMap().Member(static_cast<MapDataKind>(kind)).sources) members.push_back(source);
+        auto units = *StartMap().Units();
+        auto doodads = *StartMap().Doodads();
+        units.units[9].creationId = units.units[8].creationId;
+        doodads.doodads[5].creationId = doodads.doodads[4].creationId;
+        for (auto& member : members) {
+            if (member.name == "war3mapUnits.doo") member.data = *units.Serialize().value;
+            if (member.name == "war3map.doo") member.data = *doodads.Serialize().value;
+        }
+        auto made = MapDocument::FromMembers(members);
+        if (!OnlyRepeatedPlacements(made.Member(MapDataKind::Units)) || !OnlyRepeatedPlacements(made.Member(MapDataKind::Doodads))) throw std::runtime_error("shared numbers");
+        return made;
+    }();
+    return map;
+}
+
 // 一块有高台、有水、两种贴图的地；通行数据里已经有几格限制。
 struct GroundFiles { std::vector<std::byte> terrain, pathing; };
 inline GroundFiles MakeGround(std::uint32_t columns, std::uint32_t rows) {

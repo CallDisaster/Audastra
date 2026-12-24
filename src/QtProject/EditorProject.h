@@ -602,6 +602,7 @@ signals:
     void EditTrackingBaselineChanged(quint64 generation, quint64 revision);
     void ImportsChanged();
     void MapDocumentChanged();
+    void RoomSeatChanged(); // 进了房间、换了座位或离开了房间
     void ImportsEdited();
     // 函数库文件在磁盘上变化；reloaded 表示已按新定义重新载入触发器。
     void UiLibrariesChanged(const QStringList& packages, bool reloaded);

@@ -353,8 +353,9 @@ Status EditorProject::UpdateTriggerIdentities(const std::function<Status(Trigger
 }
 
 void EditorProject::SetRoomSeat(std::uint16_t seat) {
-    roomSeat_ = seat;
+    const bool changed = std::exchange(roomSeat_, seat) != seat;
     documentUndoHistory_->Suspend(seat != 0);
+    if (changed) emit RoomSeatChanged();
 }
 
 void EditorProject::OfferKnownTriggerFingerprint(int stackIndex, std::string fingerprint) {

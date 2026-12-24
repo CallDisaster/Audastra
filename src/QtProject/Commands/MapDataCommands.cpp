@@ -82,10 +82,13 @@ void RefuseMapDataReplay(EditorProject& project, QUndoCommand& command,
     // 会话改用私有分区记录它，不让其他命令的后进先出核对受它牵连。
     if (project.mapEdits_)
         for (const auto& receipt : receipts) (void)project.mapEdits_->DetachEditLane(receipt);
+    std::string reason = "其他页面之后修改了同一份地图数据。";
+    if (project.mapEdits_)
+        for (const auto& receipt : receipts)
+            if (const auto allowed = project.mapEdits_->AllowedInRoom(receipt); !allowed.Succeeded()) reason = allowed.diagnostics.front().message;
     const auto text = command.text().toStdString();
     project.AddDiagnostics(Status::Failure("MapData.Undo", forward ? "MAP_REDO_REFUSED" : "MAP_UNDO_REFUSED",
-        std::string(forward ? "无法重做“" : "无法撤销“") + text
-            + "”：其他页面之后修改了同一份地图数据。地图保持不变，该步已从撤销列表移除。").diagnostics);
+        std::string(forward ? "无法重做“" : "无法撤销“") + text + "”：" + reason + "地图保持不变，该步已从撤销列表移除。").diagnostics);
     command.setObsolete(true);
 }
 

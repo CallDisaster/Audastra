@@ -134,7 +134,7 @@ void RoomDocument::NumberFrom(MapData::CreationNumbers numbers) {
     numbers_ = numbers;
     if (!project_ || !project_->mapEdits_) return;
     project_->mapEdits_->UseCreationNumbers(numbers_);
-    project_->mapEdits_->LockTerrainShape(numbers_ != MapData::CreationNumbers{});
+    project_->mapEdits_->LockForRoom(numbers_ != MapData::CreationNumbers{});
 }
 
 void RoomDocument::Left() { NumberFrom({}); }
@@ -178,6 +178,8 @@ Result<RoomDocument::Items> RoomDocument::Start(Place place) {
     // 来宾打开的是磁盘上那一份，大小不同时地形对不上。
     if (const auto* map = project_->mapEdits_.get(); map && (map->HasTerrainResizeChanges() || map->HasTerrainBoundsChanges()))
         return Result<Items>::Failure("Collab", "COLLAB_SHAPE_UNSAVED", "改过的地图大小或可玩范围还没有保存。请先保存地图，再开房间。");
+    if (const auto* map = project_->mapEdits_.get(); map && map->HasUnsavedPlacementNumbers())
+        return Result<Items>::Failure("Collab", "COLLAB_NUMBERS_UNSAVED", "摆放的新编号还没有保存。请先保存地图，再开房间。");
     if (triggerSource_) {
         // 先后键从磁盘上的那一份排起，没存盘的修改接在后面：来宾打开那份文件时两边的键一致。
         const auto* saved = project_->SavedTriggerDocument();

@@ -221,8 +221,7 @@ Status MapDataEditSession::Commit(std::vector<MemberChange> changes) {
 
 Status MapDataEditSession::CommitCommand(Command value, const std::function<Status(const EditReceipt&)>& prepublish) {
     if (value.changes.empty() && value.terrain.empty() && !value.headerAfter && !value.fullTerrainAfter && !value.pathingAfter && !value.restrictionAfter && !value.boundsAfter) return Status::Ok();
-    if (shapeLocked_ && ChangesShape(value))
-        return Status::Failure("MapData.Edit", "TERRAIN_SHAPE_SHARED", "几个人一起编辑时不能改地图大小和可玩范围，请先离开房间。");
+    if (auto allowed = AllowedInRoom(value); !allowed.Succeeded()) return allowed;
     if (revision_ == std::numeric_limits<std::uint64_t>::max() ||
         (!value.logicalIdentity && nextCommandIdentity_ == std::numeric_limits<std::uint64_t>::max()))
         return Status::Failure("MapData.Edit", "MAP_EDIT_ID_EXHAUSTED", "编辑修订或命令身份已用尽。");
@@ -499,6 +498,7 @@ Status MapDataEditSession::EditPlacementRows(const MapDocument& source, const Un
 Status MapDataEditSession::EditPlacementNumbers(const MapDocument& source, const UnitPlacements* units, const DoodadPlacements* doodads,
     std::vector<PlacementRowLineage> lineage) {
     Command command;
+    command.renumbers = true;
     auto& changes = command.changes;
     if (doodads) if (const auto status = Prepare(MapDataKind::Doodads, doodads->Serialize(), changes); !status.Succeeded()) return status;
     if (units) {
@@ -747,6 +747,7 @@ Status MapDataEditSession::Replay(const EditReceipt& receipt, bool forward) {
     command.resizeDraftAfter = forward ? source.resizeDraftAfter : source.resizeDraftBefore;
     command.boundsIntent = source.boundsIntent; command.boundsRulesSha256 = source.boundsRulesSha256;
     command.logicalForward = source.logicalForward == forward; command.placements = source.placements;
+    command.renumbers = source.renumbers;
     for (const auto& change : source.changes) {
         const auto& expected = forward ? change.before : change.after;
         const auto& target = forward ? change.after : change.before;
@@ -845,6 +846,25 @@ bool MapDataEditSession::OrdinaryMembersOnly(const Command& command) noexcept {
 
 bool MapDataEditSession::ChangesShape(const Command& command) noexcept {
     return command.fullTerrainAfter || command.boundsAfter || command.resizeAfter || command.resizeDraftAfter;
+}
+
+Status MapDataEditSession::AllowedInRoom(const Command& command) const {
+    if (!roomLocked_) return Status::Ok();
+    if (ChangesShape(command))
+        return Status::Failure("MapData.Edit", "TERRAIN_SHAPE_SHARED", "几个人一起编辑时不能改地图大小和可玩范围，请先离开房间。");
+    if (command.renumbers)
+        return Status::Failure("MapData.Edit", "MAP_PLACEMENT_NUMBERS_SHARED", "几个人一起编辑时不能换摆放的编号，也不能换回去。请先离开房间改好、保存，再开房间。");
+    return Status::Ok();
+}
+
+Status MapDataEditSession::AllowedInRoom(const EditReceipt& receipt) const {
+    return receipt.command_ ? AllowedInRoom(*receipt.command_) : Status::Ok();
+}
+
+bool MapDataEditSession::HasUnsavedPlacementNumbers() const {
+    const auto now = SharedSnapshot();
+    const auto differs = [&](MapDataKind kind) { return repeatedNumbers_[Index(kind)] != OnlyRepeatedPlacements(now->Member(kind)); };
+    return differs(MapDataKind::Units) || differs(MapDataKind::Doodads);
 }
 
 std::uint32_t MapDataEditSession::CommandLane(const Command& command) const noexcept {

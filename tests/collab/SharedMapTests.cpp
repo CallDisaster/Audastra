@@ -188,6 +188,17 @@ void TestMapPairs(const Library& library) {
         RequireMapNames(pair.a->map, "players");
         RequireMapNames(pair.b->map, "players");
     }
+    { // 有几件共用编号的旧地图：谁都不能在这时换编号，别的修改照常送到
+        Pair pair(library, StartDocument(library.catalog), RepeatedMap());
+        for (auto* peer : {pair.a.get(), pair.b.get()}) {
+            const auto changed = RenumberRepeatedPlacements(peer->map);
+            Require(!changed.Succeeded() && changed.diagnostics.front().code == "MAP_PLACEMENT_NUMBERS_SHARED", "nobody replaces numbers in a room");
+        }
+        auto settings = *pair.b->map.SharedSnapshot()->Settings();
+        settings.description = "Old map";
+        Require(pair.b->map.EditSettings(settings).Succeeded() && pair.Meet().empty(), "other edits go on");
+        Require(pair.a->map.SharedSnapshot()->Settings()->description == "Old map" && MapContent(pair.a->map) == MapContent(pair.b->map), "both maps stay the same");
+    }
     { // 撤销只撤自己的：我挪了单位，别人改了它的生命，撤销后生命还在
         Pair pair(library);
         Units(*pair.a, [](auto& units) { At(units, 9).position = {1, 2, 0}; });

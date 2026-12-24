@@ -155,10 +155,11 @@ struct Peer {
     std::size_t edits = 0, notices = 0, renamed = 0, undone = 0;
     std::vector<std::vector<SharedState::LocalEdit>> steps; // 自己做过、还能撤销的
 
-    Peer(TriggerDocument start, const UiCatalog& catalog, unsigned seed) : document(std::move(start)), source(document, catalog), random(seed) {
+    Peer(TriggerDocument start, const UiCatalog& catalog, unsigned seed, const MapDocument& startMap = StartMap())
+        : document(std::move(start)), source(document, catalog), map(startMap), random(seed) {
         AttachGround(map, StartGround());
         map.UseCreationNumbers({32, document.idSeat % 32});
-        map.LockTerrainShape(true);
+        map.LockForRoom(true);
     }
     int Pick(int count) { return static_cast<int>(random() % static_cast<unsigned>(count)); }
     template <class Rows> auto* Any(Rows& rows) { return rows.empty() ? nullptr : &rows[random() % rows.size()]; }
@@ -314,11 +315,11 @@ struct Pair {
     std::unique_ptr<Peer> a, b;
     RoomLedger ledger;
     explicit Pair(const Library& source, bool withCode = true) : Pair(source, StartDocument(source.catalog, withCode)) {}
-    Pair(const Library& source, TriggerDocument start) : library(source), base(std::move(start)) {
+    Pair(const Library& source, TriggerDocument start, const MapDocument& startMap = StartMap()) : library(source), base(std::move(start)) {
         for (auto* slot : {&a, &b}) {
             auto document = base;
             document.idSeat = slot == &a ? 1 : 2;
-            *slot = std::make_unique<Peer>(std::move(document), library.catalog, 1);
+            *slot = std::make_unique<Peer>(std::move(document), library.catalog, 1, startMap);
             const auto items = (*slot)->workspace.Capture();
             Require(items.Succeeded(), "capture pair");
             if (slot == &a) ledger.Reset(*items.value);

@@ -933,6 +933,81 @@ void RunTroubles(const Library& library) {
     Wait([&] { return !guest.session.Active(); }, "troubles: the end");
     std::cout << "troubles ok\n";
 }
+// 旧地图里几件摆放共用一个编号，换成新编号只能在房间外面做：换过没保存的开不了房间；房间里不给换，以前换的也撤不回去。
+// 每试一次，两边都要相同，之后的普通修改照常送到。
+void RunSharedNumbers(const Library& library) {
+    QTemporaryDir home;
+    Require(home.isValid(), "temporary folder");
+    const auto source = std::filesystem::path(home.filePath(QStringLiteral("Old Orchard.w3x")).toStdWString());
+    WriteMap(source, StartDocument(library.catalog), library.catalog, StartFiles(), RepeatedMap(), StartGround());
+    Desk host(library, 41, "Host", home), guest(library, 42, "Guest", home);
+    host.Open(QString::fromStdWString(source.wstring()));
+    const auto renumber = [](Desk& desk) {
+        const auto changed = RenumberRepeatedPlacements(*desk.project.mapEdits_);
+        if (!changed.Succeeded()) return changed.diagnostics.front().code;
+        if (*changed.value) QtProject::PushMapDataEdit(desk.project, QStringLiteral("numbers"), "numbers");
+        return std::to_string(*changed.value);
+    };
+    const auto meet = [&](const std::string& where) {
+        const auto started = host.Host();
+        Require(started.Succeeded(), where + ": host starts: " + Reason(started.diagnostics));
+        Wait([&] { return host.session.Live() || !host.failure.isEmpty(); }, where + ": room opens");
+        const auto invite = RoomInvite::FromText(host.session.InviteText().toStdString());
+        Require(invite.has_value(), where + ": invite");
+        guest.Join(*invite);
+        Wait([&] { return !host.session.Requests().empty(); }, where + ": join request");
+        host.session.Decide(host.session.Requests().front().connection, true);
+        Wait([&] { return guest.session.Live() || !guest.failure.isEmpty(); }, where + ": guest enters");
+        Require(guest.failure.isEmpty(), where + ": guest enters: " + guest.failure.toStdString());
+    };
+    const auto same = [&](const std::string& where) {
+        Wait([&] { return host.session.Settled() && guest.session.Settled() && host.session.Sequence() == guest.session.Sequence(); }, where);
+        const auto different = MapDifference(*host.project.mapEdits_, *guest.project.mapEdits_);
+        Require(different.empty(), "both show the same map: " + where + different);
+    };
+    auto& steps = *host.project.MapDataUndoStacks()[0];
+
+    meet("shared numbers");
+    for (auto* desk : {&host, &guest}) Require(renumber(*desk) == "MAP_PLACEMENT_NUMBERS_SHARED", "nobody replaces numbers in a room");
+    same("nothing was replaced");
+    guest.session.Leave();
+    host.session.Leave();
+    Wait([&] { return !guest.session.Active() && !host.session.Active(); }, "both left");
+
+    Require(renumber(host) == "2" && steps.count() == 1, "one unit and one doodad get new numbers outside a room");
+    const auto early = host.Host();
+    Require(!early.Succeeded() && early.diagnostics.front().code == "COLLAB_NUMBERS_UNSAVED" && !host.session.Active(), "the new numbers have to be saved first");
+    host.Save();
+    meet("new numbers");
+    Settle({&host, &guest}, "new numbers");
+    const auto numbers = MapContent(*host.project.mapEdits_);
+    steps.undo();
+    Settle({&host, &guest}, "after trying to take the new numbers back");
+    Require(MapContent(*host.project.mapEdits_) == numbers && !steps.canUndo() && !steps.canRedo(), "the numbers stay and the step is gone" + host.Problems());
+    Require(host.Problems().find("MAP_UNDO_REFUSED") != std::string::npos, "the author is told why" + host.Problems());
+    steps.redo();
+    Settle({&host, &guest}, "after redo");
+    Require(MapContent(*host.project.mapEdits_) == numbers, "redo changes nothing");
+
+    // 以前共用编号的那一件现在能改，来宾改的房主看得到，撤销也送得到。
+    const auto unit = [](Desk& desk) { return desk.project.mapEdits_->SharedSnapshot()->Units()->units[9]; };
+    const auto before = unit(guest);
+    auto moved = *guest.project.mapEdits_->SharedSnapshot()->Units();
+    moved.units[9].position[0] += 64;
+    Require(guest.project.mapEdits_->EditUnits(moved).Succeeded(), "the unit can be moved now");
+    QtProject::PushMapDataEdit(guest.project, QStringLiteral("move"), "move");
+    Settle({&host, &guest}, "after moving");
+    Require(unit(host).position[0] == before.position[0] + 64, "the host sees it move");
+    guest.project.MapDataUndoStacks()[0]->undo();
+    Settle({&host, &guest}, "after undoing the move");
+    Require(unit(host).position == before.position, "the host sees it go back");
+    for (int i = 0; i < 30; ++i) { host.Work(); guest.Work(); QTest::qWait(2); }
+    Settle({&host, &guest}, "after more edits");
+    guest.session.Leave();
+    host.session.Leave();
+    Wait([&] { return !guest.session.Active() && !host.session.Active(); }, "numbers: the end");
+    std::cout << "shared numbers ok\n";
+}
 // 房主断了由别人接着开，他回来以后两边并到一起；让位给别人、离开时交给别人。谁改的、谁说的都不丢。
 void RunSuccession(const Library& library) {
     using Role = RoomSession::Role;
@@ -1091,14 +1166,15 @@ int main(int argc, char** argv) {
         const Library library;
         QElapsedTimer clock;
         clock.start();
-        // 参数按顺序做：routes、interrupted、troubles、succession、随机种子；tcp 之后的不走 UDP。不写参数时做前三样和一个种子。
+        // 参数按顺序做：routes、interrupted、troubles、numbers、succession、随机种子；tcp 之后的不走 UDP。不写参数时做前四样和一个种子。
         std::vector<std::string> todo(argv + 1, argv + argc);
-        if (todo.empty()) todo = {"routes", "interrupted", "troubles", "11"};
+        if (todo.empty()) todo = {"routes", "interrupted", "troubles", "numbers", "11"};
         for (const auto& what : todo) {
             if (what == "tcp") { PacketPort::cutForTest = true; continue; }
             if (what == "routes") RunRoutes(library);
             else if (what == "interrupted") RunInterrupted(library);
             else if (what == "troubles") RunTroubles(library);
+            else if (what == "numbers") RunSharedNumbers(library);
             else if (what == "succession") RunSuccession(library);
             else Run(library, static_cast<unsigned>(std::stoul(what)));
             std::cout << what << " took " << clock.restart() / 1000.0 << " s\n";
