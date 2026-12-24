@@ -148,7 +148,7 @@ void TestGame(bool crumbs) {
     }
     Require(table.Count(News::Kind::OutOfStep) == 0 && table.Count(News::Kind::Slow) == 0 && table.Count(News::Kind::Arrived) == 3 && table.Count(News::Kind::Loaded) == 3, "unexpected news");
     const auto tally = table.host.Count();
-    Require(tally.steps >= 200 && tally.steps - tally.compared <= 1 && !tally.apart, "every step is compared");
+    Require(tally.steps >= 200 && tally.steps - tally.compared <= 1 && !tally.apart && tally.last == tally.compared && tally.ToTheEnd(), "every step is compared");
 
     table.games[0].Leave(9);
     table.Run(1);
@@ -287,6 +287,12 @@ void TestOutOfStep() {
     table.Cut(2);
     table.Run(1'000);
     Require(table.Count(News::Kind::OutOfStep) == 2 && table.host.Present() == 2, "after they left");
+    // 只剩一个人：接着走，但没有什么可比的了。
+    const auto before = table.host.Count();
+    table.Cut(1);
+    table.Run(10'000);
+    const auto after = table.host.Count();
+    Require(after.steps >= before.steps + 190 && after.compared <= before.compared + 1 && after.last <= before.last + 1 && before.ToTheEnd() && !after.ToTheEnd(), "alone");
 }
 
 void TestManyActions() { // 一步里的操作太多，分成几个包，先后不变

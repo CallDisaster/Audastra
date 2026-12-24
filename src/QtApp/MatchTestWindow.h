@@ -1,7 +1,6 @@
 #pragma once
 
-#include "War3MapCore/Match/GameHost.h"
-#include "War3MapCore/Runtime/MatchWindow.h"
+#include "War3MapCore/Match/MatchPlan.h"
 
 #include <QDialog>
 #include <QString>
@@ -25,13 +24,17 @@ public:
         QString name;
     };
     explicit MatchTestWindow(std::vector<Player> players, QWidget* parent = nullptr);
+    [[nodiscard]] static QSize SizeFor(std::size_t players);
+    // 挪到这几个游戏窗口（屏幕上的实际像素）挡不住的地方；它们排在别的屏幕上时不动。
+    void SitBeside(const std::vector<Match::Area>& games);
 
     void Hear(const News& news);
     void SeeStage(std::size_t player, Runtime::MatchStage stage); // 这台电脑上的游戏窗口走到了哪一步
     void SeeWindowGone(std::size_t player);                       // 这个玩家的窗口没了，或者一直没开起来
-    void SeeCount(const Match::GameHost::Tally& tally);
+    void SeeCount(const Match::GameHost::Tally& tally);           // 开打以后不停地送进来
     void SeeEnd();                                                // 游戏都关掉了
 
+    [[nodiscard]] static QString Played(std::uint64_t steps); // 几分几秒
     // 从什么时候起不同步，以及谁和谁不一样；一直同步时为空。
     [[nodiscard]] QString Since() const { return since_; }
     [[nodiscard]] QString Split() const { return split_; }

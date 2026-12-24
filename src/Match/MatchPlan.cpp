@@ -132,17 +132,46 @@ std::vector<Area> ArrangeWindows(const Area& screen, std::size_t count, double a
     return areas;
 }
 
-std::vector<Area> ArrangeWindowsOn(void* monitor, std::size_t count) {
+bool Overlap(const Area& a, const Area& b) {
+    return a.left < b.left + b.width && b.left < a.left + a.width && a.top < b.top + b.height && b.top < a.top + a.height;
+}
+std::optional<Area> FreeSpot(const Area& screen, const std::vector<Area>& taken, std::int32_t width, std::int32_t height) {
+    // 空地总有一个角贴着屏幕的边，或者贴着哪个窗口的边。
+    std::vector<std::int32_t> lefts{screen.left + screen.width - width, screen.left}, tops{screen.top + screen.height - height, screen.top};
+    for (const auto& area : taken) {
+        lefts.insert(lefts.end(), {area.left + area.width, area.left - width});
+        tops.insert(tops.end(), {area.top + area.height, area.top - height});
+    }
+    std::ranges::sort(lefts, std::greater{});
+    std::ranges::sort(tops, std::greater{});
+    for (const auto left : lefts) for (const auto top : tops) {
+        const Area spot{left, top, width, height};
+        if (left < screen.left || top < screen.top || left + width > screen.left + screen.width || top + height > screen.top + screen.height) continue;
+        if (std::ranges::none_of(taken, [&](const auto& area) { return Overlap(area, spot); })) return spot;
+    }
+    return std::nullopt;
+}
+std::vector<Area> ArrangeWindowsBeside(const Area& screen, std::size_t count, double aspect, const Frame& frame, std::int32_t width, std::int32_t height) {
+    auto areas = ArrangeWindows(screen, count, aspect, frame);
+    if (!width || FreeSpot(screen, areas, width, height)) return areas;
+    const auto spare = frame.hidden + 8; // 窗口的宽取整以后，一排可能多出几个像素
+    auto narrow = ArrangeWindows({screen.left, screen.top, screen.width - width - spare, screen.height}, count, aspect, frame);
+    auto low = ArrangeWindows({screen.left, screen.top, screen.width, screen.height - height - spare}, count, aspect, frame);
+    auto& larger = low.empty() || (!narrow.empty() && narrow.front().height >= low.front().height) ? narrow : low;
+    return larger.empty() ? areas : larger;
+}
+
+std::vector<Area> ArrangeWindowsOn(void* monitor, std::size_t count, std::int32_t width, std::int32_t height) {
     const auto screen = monitor ? static_cast<HMONITOR>(monitor) : MonitorFromPoint({}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO info{sizeof(info), {}, {}, 0};
     if (!GetMonitorInfoW(screen, &info)) return {};
     UINT dpi = USER_DEFAULT_SCREEN_DPI, vertical = 0;
     (void)GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &dpi, &vertical);
     const auto metric = [dpi](int index) { return GetSystemMetricsForDpi(index, dpi); };
-    const auto border = metric(SM_CXSIZEFRAME) + metric(SM_CXPADDEDBORDER);
-    const auto width = GameVideoSetting(L"reswidth"), height = GameVideoSetting(L"resheight");
-    return ArrangeWindows({info.rcWork.left, info.rcWork.top, info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top}, count,
-        width && height ? static_cast<double>(width) / height : 4.0 / 3, {metric(SM_CYCAPTION) + border, border - 1});
+    const auto border = metric(SM_CXSIZEFRAME) + metric(SM_CXPADDEDBORDER), caption = metric(SM_CYCAPTION) + border;
+    const auto across = GameVideoSetting(L"reswidth"), down = GameVideoSetting(L"resheight");
+    return ArrangeWindowsBeside({info.rcWork.left, info.rcWork.top, info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top}, count,
+        across && down ? static_cast<double>(across) / down : 4.0 / 3, {caption, border - 1}, width ? width + 2 * border : 0, height + caption + border);
 }
 
 MemoryAmount MemoryFor(std::size_t windows, std::size_t withWarVK, std::uint64_t mapBytes) {

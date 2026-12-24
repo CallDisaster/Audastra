@@ -11,6 +11,17 @@
 namespace War3Map::QtApp {
 namespace {
 void Log(const QString& text) { RunLog::Info("测试", "多开：" + text.toStdString()); }
+
+// 编辑器挡在这个游戏窗口前面时，退到它后面。反过来把游戏抬到前面不行：那是别的进程的窗口，Windows 只让它排到前台窗口的下一个。
+void StandBehind(HWND editor, HWND game) {
+    struct Order { HWND editor, game, first; } order{editor, game, nullptr};
+    EnumWindows([](HWND window, LPARAM data) -> BOOL { // 从最前面往后数
+        auto& order = *reinterpret_cast<Order*>(data);
+        if (window == order.editor || window == order.game) order.first = window;
+        return !order.first;
+    }, reinterpret_cast<LPARAM>(&order));
+    if (order.first == editor) SetWindowPos(editor, game, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
 } // namespace
 
 MatchTestRun::MatchTestRun(Match::LocalMatch match, std::shared_ptr<Script::MapTestLaunchLease> lease, QWidget* parent)
@@ -21,7 +32,7 @@ MatchTestRun::MatchTestRun(Match::LocalMatch match, std::shared_ptr<Script::MapT
         players.push_back({titles_.back(), QString::fromStdString(match_.names[player])});
     }
     window_ = new MatchTestWindow(std::move(players), parent);
-    connect(window_, &MatchTestWindow::StartRequested, this, [this] { Log(tr("不等没来的，先开始")); match_.server->Start(); });
+    connect(window_, &MatchTestWindow::StartRequested, this, [this] { Log(tr("不等没来的，先开始")); if (match_.server) match_.server->Start(); });
     connect(window_, &MatchTestWindow::StopRequested, this, [this] { Log(tr("结束测试")); (void)lease_->Stop(); });
     connect(&timer_, &QTimer::timeout, this, &MatchTestRun::Look);
     timer_.start(250);
@@ -34,6 +45,7 @@ void MatchTestRun::ShowWindow() {
     window_->raise();
     window_->activateWindow();
 }
+void MatchTestRun::SitBeside(const std::vector<Match::Area>& games) { window_->SitBeside(games); }
 
 void MatchTestRun::Look() {
     const bool active = lease_->IsActive();
@@ -44,8 +56,11 @@ void MatchTestRun::Look() {
     if (active) return;
     timer_.stop();
     window_->SeeEnd();
+    match_.server.reset(); // 这一局完了，端口和线程不留着
+    const auto until = MatchTestWindow::Played(tally.last);
     Log(tr("游戏都关掉了。一共 %1 步，比对了 %2 步，%3").arg(tally.steps).arg(tally.compared)
-        .arg(tally.apart ? tr("%1 步不一致").arg(tally.apart) : tr("步步一致")));
+        .arg(tally.apart ? tr("%1 步不一致").arg(tally.apart) : !tally.last ? tr("只有一个人，没有可比对的")
+            : tally.ToTheEnd() ? tr("步步一致") : tr("前 %1步步一致，后来只剩一个人，没有再比对").arg(until)));
     // 一直同步就不用再看什么了；不同步时留着给作者看。
     if (window_->Split().isEmpty()) window_->hide();
 }
@@ -59,7 +74,13 @@ void MatchTestRun::LookAtWindows() {
             return game.window ? window.window == game.window : QString::fromStdString(window.title) == titles_[player];
         });
         if (found != open.end()) {
-            game = {found->window, true};
+            game.window = found->window;
+            game.open = true;
+            const auto handle = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(found->window));
+            if (!game.seen && IsWindowVisible(handle)) { // 只在它刚露出来时让一次，以后哪个在前面由作者定
+                game.seen = true;
+                if (const auto* editor = window_->parentWidget()) StandBehind(reinterpret_cast<HWND>(editor->window()->winId()), handle);
+            }
             window_->SeeStage(player, found->stage);
         } else if (game.window) {
             if (std::exchange(game.open, false)) Log(tr("%1的窗口关掉了").arg(titles_[player]));

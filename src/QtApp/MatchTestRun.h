@@ -22,6 +22,7 @@ public:
     MatchTestRun(Match::LocalMatch match, std::shared_ptr<Script::MapTestLaunchLease> lease, QWidget* parent);
     ~MatchTestRun() override;
     void ShowWindow();
+    void SitBeside(const std::vector<Match::Area>& games); // 见 MatchTestWindow
     [[nodiscard]] bool Playing() const { return lease_->IsActive(); }
 
 signals:
@@ -30,7 +31,7 @@ signals:
 private:
     struct Game { // 一个玩家的游戏窗口
         std::uint64_t window = 0;
-        bool open = false;
+        bool open = false, seen = false; // 还开着；露出来过
     };
     void Look();
     void LookAtWindows();

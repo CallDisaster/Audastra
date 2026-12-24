@@ -47,8 +47,14 @@ struct Frame { // 窗口比画面多出来的，实际像素
 };
 // 在 screen 里排成整齐的几行几列，画面保持 aspect（宽比高），尽量大。
 [[nodiscard]] std::vector<Area> ArrangeWindows(const Area& screen, std::size_t count, double aspect, const Frame& frame);
-// 同上，排在这个显示器（HMONITOR，空的用主显示器）除任务栏以外的地方，宽高比照游戏自己的分辨率设置。
-[[nodiscard]] std::vector<Area> ArrangeWindowsOn(void* monitor, std::size_t count);
+[[nodiscard]] bool Overlap(const Area& a, const Area& b);
+// screen 里还有没有一块 width×height 的空地，和 taken 都不重叠；先找右边，再找下边。
+[[nodiscard]] std::optional<Area> FreeSpot(const Area& screen, const std::vector<Area>& taken, std::int32_t width, std::int32_t height);
+// 同 ArrangeWindows，另外留得下一块 width×height 的空地；占满了就让出右边或下边一条，看哪样窗口更大。
+[[nodiscard]] std::vector<Area> ArrangeWindowsBeside(const Area& screen, std::size_t count, double aspect, const Frame& frame, std::int32_t width, std::int32_t height);
+// 排在这个显示器（HMONITOR，空的用主显示器）除任务栏以外的地方，宽高比照游戏自己的分辨率设置；
+// width、height 是旁边要留的那个窗口的画面大小，0 是不用留。
+[[nodiscard]] std::vector<Area> ArrangeWindowsOn(void* monitor, std::size_t count, std::int32_t width = 0, std::int32_t height = 0);
 
 struct MemoryAmount { std::uint64_t system = 0, video = 0; }; // 内存、显存，字节
 [[nodiscard]] MemoryAmount ReadSpareMemory();                 // 现在大约还能用多少；读不出来的为 0

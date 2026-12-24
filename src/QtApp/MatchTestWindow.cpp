@@ -1,5 +1,6 @@
 #include "MatchTestWindow.h"
 
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -8,22 +9,30 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include <windows.h>
+
 #include <algorithm>
 #include <utility>
 
 namespace War3Map::QtApp {
 namespace {
-QString Played(Match::GameHost::Time milliseconds) {
+QString Clock(Match::GameHost::Time milliseconds) {
     const auto seconds = milliseconds / 1000;
     return seconds < 60 ? QObject::tr("%1 秒").arg(seconds) : QObject::tr("%1 分 %2 秒").arg(seconds / 60).arg(seconds % 60);
 }
 } // namespace
+
+QString MatchTestWindow::Played(std::uint64_t steps) { return Clock(static_cast<Match::GameHost::Time>(steps) * Match::GameHost::Setup{}.interval); }
+QSize MatchTestWindow::SizeFor(std::size_t players) { return {420, 130 + 30 * static_cast<int>(players)}; }
 
 MatchTestWindow::MatchTestWindow(std::vector<Player> players, QWidget* parent)
     : QDialog(parent), players_(std::move(players)), steps_(players_.size(), Step::Starting) {
     setObjectName(QStringLiteral("matchTestWindow"));
     setWindowTitle(tr("多开测试"));
     setModal(false);
+    // 出现时、点它的按钮时都不抢焦点：它一到前面，编辑器也跟着到前面，会把几个游戏盖住。
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    setWindowFlag(Qt::WindowDoesNotAcceptFocus);
     auto* layout = new QVBoxLayout(this);
     table_ = new QTableWidget(static_cast<int>(players_.size()), 3, this);
     table_->setObjectName(QStringLiteral("matchPlayers"));
@@ -57,9 +66,23 @@ MatchTestWindow::MatchTestWindow(std::vector<Player> players, QWidget* parent)
     connect(start_, &QPushButton::clicked, this, &MatchTestWindow::StartRequested);
     connect(stop_, &QPushButton::clicked, this, [this] { if (ended_) close(); else emit StopRequested(); });
     layout->addLayout(buttons);
-    resize(420, 130 + 30 * table_->rowCount());
+    resize(SizeFor(players_.size()));
     sync_->setFocus(); // 焦点别落在“结束测试”上：窗口弹出来时作者可能正按着键
     Refresh();
+}
+
+void MatchTestWindow::SitBeside(const std::vector<Match::Area>& games) {
+    if (QGuiApplication::platformName() != QLatin1String("windows")) return;
+    const auto self = reinterpret_cast<HWND>(winId());
+    MONITORINFO info{sizeof(info), {}, {}, 0};
+    RECT own{};
+    if (!GetWindowRect(self, &own) || !GetMonitorInfoW(MonitorFromWindow(self, MONITOR_DEFAULTTONEAREST), &info)) return;
+    const auto& work = info.rcWork;
+    const Match::Area screen{work.left, work.top, work.right - work.left, work.bottom - work.top};
+    if (std::ranges::none_of(games, [&](const auto& game) { return Match::Overlap(screen, game); })) return;
+    const auto width = own.right - own.left, height = own.bottom - own.top;
+    const auto spot = Match::FreeSpot(screen, games, width, height).value_or(Match::Area{work.right - width, work.bottom - height});
+    SetWindowPos(self, nullptr, spot.left, spot.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 void MatchTestWindow::Set(std::size_t player, Step step) {
@@ -86,7 +109,7 @@ void MatchTestWindow::Hear(const News& news) {
                 for (const auto player : side) if (player < players_.size()) together << players_[player].title;
                 sides << together.join(QStringLiteral("、"));
             }
-            since_ = tr("第 %1起不同步").arg(Played(news.at));
+            since_ = tr("第 %1起不同步").arg(Clock(news.at));
             split_ = since_ + QStringLiteral("：") + sides.join(QStringLiteral(" ｜ "));
         }
         break;
@@ -110,7 +133,11 @@ void MatchTestWindow::SeeWindowGone(std::size_t player) {
 }
 void MatchTestWindow::SeeCount(const Match::GameHost::Tally& tally) {
     if (!split_.isEmpty() || !tally.steps) return;
-    sync_->setText(tr("同步，已经玩了 %1").arg(Played(static_cast<Match::GameHost::Time>(tally.steps) * Match::GameHost::Setup{}.interval)));
+    // 只剩一个人就没有别人可比了，不能再说同步。
+    const auto playing = std::ranges::count_if(steps_, [](Step step) { return step == Step::Playing || step == Step::Slow; });
+    sync_->setText(playing > 1 || tally.ToTheEnd() ? tr("同步，已经玩了 %1").arg(Played(tally.last))
+        : tally.last ? tr("前 %1一直同步。后来只剩一个人，没有再比对；一共玩了 %2").arg(Played(tally.last), Played(tally.steps))
+        : tr("只有一个人，没有可比对的；已经玩了 %1").arg(Played(tally.steps)));
 }
 void MatchTestWindow::SeeEnd() {
     ended_ = true;

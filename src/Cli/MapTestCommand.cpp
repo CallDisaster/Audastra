@@ -569,7 +569,7 @@ int RunMatchTest(int argc, wchar_t** argv) {
     constexpr std::array kinds{"arrived", "wrong_map", "started", "loaded", "playing", "left", "slow", "caught_up", "out_of_step", "over"};
     std::map<std::uint32_t, War3Map::Runtime::MatchStage> stages;
     double playing = -1, told = 0, over = -1;
-    const auto count = [&] { const auto tally = match->server->Count(); return nlohmann::json{{"steps", tally.steps}, {"compared", tally.compared}, {"apart", tally.apart}}; };
+    const auto count = [&] { const auto tally = match->server->Count(); return nlohmann::json{{"steps", tally.steps}, {"compared", tally.compared}, {"apart", tally.apart}, {"last", tally.last}}; };
     while (lease.IsActive() && (over < 0 ? (playing < 0 ? elapsed() < 600 : elapsed() - playing < seconds) : elapsed() - over < afterEnd)) {
         const auto open = lease.MatchWindows();
         for (const auto& window : open) if (const auto [at, fresh] = stages.try_emplace(window.processId, window.stage); fresh || at->second != window.stage) {
@@ -606,8 +606,12 @@ int RunMatchTest(int argc, wchar_t** argv) {
     PrintProcessExits(lease);
     const auto cleaned = lease.Cleanup();
     Print(cleaned.diagnostics);
-    std::cout << "played=" << (playing >= 0 ? "true" : "false") << "\nin_step=" << (tally.compared && !tally.apart ? "true" : "false") << std::endl;
-    return finish(playing >= 0 && !tally.apart && cleaned.Succeeded() ? 0 : 1);
+    // partly：打到一半只剩一个窗口，后面没有再比对；unknown：从头就只有一个窗口。
+    const auto* step = tally.apart ? "false" : !tally.last ? "unknown" : tally.ToTheEnd() ? "true" : "partly";
+    std::cout << "played=" << (playing >= 0 ? "true" : "false") << "\nin_step=" << step
+        << "\ncompared_until_ms=" << tally.last * static_cast<std::uint64_t>(Match::GameHost::Setup{}.interval) << std::endl;
+    const bool compared = tally.ToTheEnd() || !closes.empty() || match->colours.size() == 1;
+    return finish(playing >= 0 && compared && !tally.apart && cleaned.Succeeded() ? 0 : 1);
 }
 
 int RunExternalDependenciesStatus(int argc, wchar_t** argv) {

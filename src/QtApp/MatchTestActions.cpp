@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 #include "MatchTestDialog.h"
 #include "MatchTestRun.h"
+#include "MatchTestWindow.h"
 #include "ErrorReportEnvironment.h"
 #include "MapSettingsModule.h"
 #include "ObjectNames.h"
@@ -19,6 +20,7 @@
 namespace Match = War3Map::Match;
 using War3Map::QtApp::MatchTestChoice;
 using War3Map::QtApp::MatchTestSeats;
+using War3Map::QtApp::MatchTestWindow;
 
 namespace {
 constexpr auto kSeats = "mapTest/match/seats", kFixed = "mapTest/match/fixed", kMain = "mapTest/match/main", kGraphicsOnlyMain = "mapTest/match/graphicsOnlyMain", kScreen = "mapTest/match/screen";
@@ -97,14 +99,21 @@ Match::LocalMatchRequest MainWindow::MatchRequest(const MatchTestChoice& choice,
     request.graphicsOnlyMain = choice.GraphicsOnlyMain() && Match::HasWarVK(gameRoot);
     const auto screens = QGuiApplication::screens();
     const auto found = std::ranges::find(screens, choice.screen, &QScreen::name);
-    const auto* handle = (found == screens.end() ? screen() : *found)->nativeInterface<QNativeInterface::QWindowsScreen>();
-    request.areas = Match::ArrangeWindowsOn(handle ? handle->handle() : nullptr, Match::WindowsIn(choice.seats));
+    const auto* chosen = found == screens.end() ? screen() : *found;
+    const auto* handle = chosen->nativeInterface<QNativeInterface::QWindowsScreen>();
+    const auto windows = Match::WindowsIn(choice.seats);
+    // 和编辑器在同一个屏幕上时，给显示进度的小窗口留个地方：“结束测试”在它上面。
+    const auto beside = chosen == screen() ? MatchTestWindow::SizeFor(windows) * chosen->devicePixelRatio() : QSize(0, 0);
+    request.areas = Match::ArrangeWindowsOn(handle ? handle->handle() : nullptr, windows, beside.width(), beside.height());
     return request;
 }
 
 void MainWindow::FollowMatch(Match::LocalMatch match) {
+    std::vector<Match::Area> games;
+    for (const auto& window : match.windows) games.push_back({window.left, window.top, window.width, window.height});
     delete matchTest_;
     matchTest_ = new War3Map::QtApp::MatchTestRun(std::move(match), mapTestLease_, this);
+    matchTest_->SitBeside(games);
     connect(matchTest_, &War3Map::QtApp::MatchTestRun::OutOfStep, this, [this](const QString& what) {
         project_->AddDiagnostic(tr("警告"), tr("地图测试"), QStringLiteral("MATCH_OUT_OF_STEP"), what + tr("。真实对局到这里会掉线。"));
         QApplication::alert(this);

@@ -54,6 +54,9 @@ public:
     };
     struct Tally { // 走了几步，其中几步比对过校验值，几步不一致
         std::uint64_t steps = 0, compared = 0, apart = 0;
+        std::uint64_t last = 0; // 最后比对的是第几步：只剩一个人以后就没得比了
+        // 一直比对到了最后。各家报上来有先有后，差几秒不算。
+        [[nodiscard]] bool ToTheEnd() const { return last && steps - last <= 60; }
     };
 
     explicit GameHost(Setup setup);

@@ -74,6 +74,28 @@ void WindowsAreArranged() {
     Require(ArrangeWindows({0, 0, 1000, 20}, 2, 1, frame).empty(), "放不下时不硬放");
 }
 
+// 显示进度的小窗口要有地方放：有空的就放那里，占满了窗口就让一让。
+void RoomIsLeftBeside() {
+    const Frame frame{31, 7};
+    for (const Area screen : {Area{0, 0, 2560, 1400}, Area{-1920, 40, 1920, 1032}, Area{0, 0, 1366, 728}})
+        for (const double aspect : {4.0 / 3, 16.0 / 10, 16.0 / 9})
+            for (std::size_t count = 1; count <= 12; ++count) {
+                const std::int32_t width = 436, height = static_cast<std::int32_t>(169 + 30 * count);
+                const auto areas = ArrangeWindowsBeside(screen, count, aspect, frame, width, height);
+                Require(areas.size() == count, "少了窗口");
+                const auto spot = FreeSpot(screen, areas, width, height);
+                Require(spot && spot->left >= screen.left && spot->top >= screen.top && spot->left + width <= screen.left + screen.width
+                    && spot->top + height <= screen.top + screen.height, "没有留出地方");
+                for (const auto& area : areas) Require(!Overlap(area, *spot), "挡住了");
+            }
+    const Area screen{0, 0, 2560, 1400};
+    const auto full = ArrangeWindows(screen, 3, 16.0 / 9, frame);
+    const auto kept = ArrangeWindowsBeside(screen, 3, 16.0 / 9, frame, 436, 259);
+    Require(kept.front().width == full.front().width && FreeSpot(screen, kept, 436, 259)->top > full[2].top, "三个窗口空着一格，不用让");
+    Require(ArrangeWindowsBeside(screen, 4, 16.0 / 9, frame, 0, 0).front().width == ArrangeWindows(screen, 4, 16.0 / 9, frame).front().width, "不用留的时候占满");
+    Require(!FreeSpot(screen, {screen}, 1, 1) && FreeSpot(screen, {}, 2560, 1400) && !FreeSpot(screen, {}, 2561, 10), "占满的、空的、放不下的");
+}
+
 // 估得不比实测少，也不多出一半；实测的是小图、7 MB 和 345 MB 的图。
 void MemoryIsEstimated() {
     constexpr std::uint64_t megabyte = 1024 * 1024;
@@ -93,8 +115,9 @@ int main() {
         ChoicesAreWritten();
         WindowsAreNamed();
         WindowsAreArranged();
+        RoomIsLeftBeside();
         MemoryIsEstimated();
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "match plan: 5 groups passed\n";
+    std::cout << "match plan: 6 groups passed\n";
     return 0;
 }

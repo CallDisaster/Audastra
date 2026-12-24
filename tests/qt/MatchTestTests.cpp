@@ -125,7 +125,7 @@ private slots:
         QCOMPARE(now(1), QStringLiteral("读好了，等其他人"));
         hear(News::Kind::Loaded, 0);
         hear(News::Kind::Playing);
-        window.SeeCount({1500, 1499, 0});
+        window.SeeCount({1502, 1500, 0, 1500});
         QVERIFY(now(1) == QStringLiteral("在玩") && sync->text() == QStringLiteral("同步，已经玩了 1 分 15 秒"));
         hear(News::Kind::Slow, 1);
         QCOMPARE(now(1), QStringLiteral("跟不上，大家在等它"));
@@ -134,7 +134,7 @@ private slots:
         QCOMPARE(window.Since(), QStringLiteral("第 1 分 15 秒起不同步"));
         QCOMPARE(sync->text(), QStringLiteral("第 1 分 15 秒起不同步：玩家 1（红）、玩家 3（青） ｜ 玩家 2（蓝）。真实对局到这里会掉线。"));
         window.Hear({News::Kind::OutOfStep, Match::GameHost::kNobody, 0, 90'000, {{0}, {1}, {2}}}); // 只记第一处
-        window.SeeCount({3000, 2999, 9});
+        window.SeeCount({3000, 2999, 9, 2999});
         QVERIFY(sync->text().startsWith(QStringLiteral("第 1 分 15 秒起不同步")));
         stop->click();
         QCOMPARE(stops.count(), 1);
@@ -142,6 +142,28 @@ private slots:
         QCOMPARE(stop->text(), QStringLiteral("关闭"));
         stop->click();
         QCOMPARE(stops.count(), 1);
+    }
+    void showsItselfWithoutTakingTheFocus() {
+        MatchTestWindow window({{QStringLiteral("玩家 1（红）"), {}}});
+        QVERIFY(window.testAttribute(Qt::WA_ShowWithoutActivating) && window.windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus));
+    }
+
+    void aloneThereIsNothingToCompare() { // 只剩一个人：不再说同步
+        MatchTestWindow window({{QStringLiteral("玩家 1（红）"), {}}, {QStringLiteral("玩家 2（蓝）"), {}}});
+        const auto* sync = window.findChild<QLabel*>(QStringLiteral("matchSync"));
+        const auto hear = [&](News::Kind kind, std::size_t player = Match::GameHost::kNobody) { window.Hear({kind, player, 0, 0, {}}); };
+        for (const std::size_t player : {0, 1}) { hear(News::Kind::Arrived, player); hear(News::Kind::Loaded, player); }
+        hear(News::Kind::Playing);
+        window.SeeCount({61, 60, 0, 60});
+        QCOMPARE(sync->text(), QStringLiteral("同步，已经玩了 3 秒"));
+        hear(News::Kind::Left, 0);
+        window.SeeCount({11200, 60, 0, 60});
+        QCOMPARE(sync->text(), QStringLiteral("前 3 秒一直同步。后来只剩一个人，没有再比对；一共玩了 9 分 20 秒"));
+        MatchTestWindow single({{QStringLiteral("玩家 1（红）"), {}}});
+        single.Hear({News::Kind::Loaded, 0, 0, 0, {}});
+        single.Hear({News::Kind::Playing, Match::GameHost::kNobody, 0, 0, {}});
+        single.SeeCount({200, 0, 0, 0});
+        QCOMPARE(single.findChild<QLabel*>(QStringLiteral("matchSync"))->text(), QStringLiteral("只有一个人，没有可比对的；已经玩了 10 秒"));
     }
 };
 
