@@ -1,5 +1,6 @@
 #include "RuntimeProtocol.h"
 #include "RuntimeFiles.h"
+#include "WindowTemporary.h"
 #include "War3MapCore/Runtime/LuaTestMailboxValidation.h"
 #include "War3MapCore/Runtime/MatchWindow.h"
 #include <detours.h>
@@ -109,20 +110,20 @@ std::string ImportPath(const std::filesystem::path& path) {
     if (length && length < shortPath.size()) result = convert(std::wstring_view(shortPath.data(), length));
     return result;
 }
-std::vector<wchar_t> ChildEnvironment(HANDLE channel, const std::filesystem::path& probeTemporaryRoot = {}) {
+std::vector<wchar_t> ChildEnvironment(HANDLE channel, const std::filesystem::path& temporary = {}) {
     auto* strings = GetEnvironmentStringsW();
     if (!strings) throw std::runtime_error("environment read failed");
     std::vector<std::wstring> entries;
     for (auto* entry = strings; *entry; entry += wcslen(entry) + 1) {
         std::wstring value(entry);
         if (_wcsnicmp(value.c_str(), L"AUDASTRA_TEST_", 14) != 0 && _wcsnicmp(value.c_str(), L"ydwe-process-name=", 18) != 0
-            && (probeTemporaryRoot.empty() || (_wcsnicmp(value.c_str(), L"TEMP=", 5) != 0 && _wcsnicmp(value.c_str(), L"TMP=", 4) != 0))) entries.push_back(std::move(value));
+            && (temporary.empty() || (_wcsnicmp(value.c_str(), L"TEMP=", 5) != 0 && _wcsnicmp(value.c_str(), L"TMP=", 4) != 0))) entries.push_back(std::move(value));
     }
     FreeEnvironmentStringsW(strings);
     entries.push_back(L"AUDASTRA_TEST_CHANNEL=" + std::to_wstring(reinterpret_cast<ULONG_PTR>(channel)));
-    if (!probeTemporaryRoot.empty()) {
-        entries.push_back(L"TEMP=" + probeTemporaryRoot.wstring());
-        entries.push_back(L"TMP=" + probeTemporaryRoot.wstring());
+    if (!temporary.empty()) {
+        entries.push_back(L"TEMP=" + temporary.wstring());
+        entries.push_back(L"TMP=" + temporary.wstring());
     }
     std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
     std::vector<wchar_t> block;
@@ -433,7 +434,7 @@ struct RunReceipt {
     SharedEvidence* evidence = nullptr;
     LuaTestMailbox* luaMailbox = nullptr;
     HANDLE file = INVALID_HANDLE_VALUE;
-    bool created = false, witnessCleanupFailed = false;
+    bool created = false, witnessCleanupFailed = false, ownTemporary = false;
     DWORD gameProcessId = 0, gameExit = STILL_ACTIVE, bridgeExit = kRuntimeFailure, error = 0;
     std::string stage;
     std::string gameSha, bootstrapSha, probeMapSha, probeScriptSha;
@@ -481,7 +482,8 @@ struct RunReceipt {
         json += ",\"cursorClips\":" + std::to_string(evidence ? evidence->cursorClips : 0);
         if (evidence && evidence->matchWindow) {
             json += ",\"matchWindow\":{\"installed\":" + std::string(flag(evidence->matchWindowInstalled)) + ",\"stage\":" + std::to_string(evidence->matchStage);
-            json += ",\"name\":" + Json(evidence->matchName) + ",\"systemGraphics\":" + flag(evidence->matchSystemGraphics) + '}';
+            json += ",\"name\":" + Json(evidence->matchName) + ",\"systemGraphics\":" + flag(evidence->matchSystemGraphics);
+            json += ",\"ownTemporary\":" + std::string(flag(ownTemporary)) + '}';
         }
         if (evidence && evidence->runtimeMode == RuntimeMode::OwnedLua) {
             const auto& owned = evidence->ownedLua;
@@ -1063,7 +1065,10 @@ int Run(int argc, wchar_t** argv) {
     if (importPath.empty()) return fail("bootstrap-path-encoding", ERROR_NO_UNICODE_TRANSLATION);
     AttributeList attributes;
     if (!attributes.Initialize(mapping.value, owned ? luaMapping.value : nullptr)) return fail("channel-handle-whitelist");
-    auto environment = ChildEnvironment(mapping.value, (probe || owned) ? (game.parent_path() / map).parent_path() : std::filesystem::path{});
+    WindowTemporary temporary;
+    result.ownTemporary = match && temporary.Create();
+    auto environment = ChildEnvironment(mapping.value, result.ownTemporary ? temporary.Folder()
+        : (probe || owned) ? (game.parent_path() / map).parent_path() : std::filesystem::path{});
     result.gameArgv = {game.wstring()};
     if (gameWindow != L"fullscreen") result.gameArgv.push_back(L"-window");
     if (!probeRenderer.empty() || openGl) result.gameArgv.push_back(L"-opengl");

@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <tlhelp32.h>
 
@@ -321,6 +322,61 @@ std::wstring MatchWindowArgument(std::string name) {
     window.announcement = std::string("\xF7\x30\x14\x00", 4) + std::string(16, '\x01');
     return L" --match-window " + War3Map::Runtime::WriteMatchWindow(window);
 }
+// 测试期间启动器看到的临时文件夹：里面先放好上一次没来得及删的两份（一份连 .lock 也留下了），和一份别的测试正在用的。
+class TemporaryFolders {
+public:
+    explicit TemporaryFolders(const std::filesystem::path& work) : root_(work / L"temporary") {
+        for (const auto* name : {L"left-over", L"power-cut", L"in-use"}) {
+            std::filesystem::create_directories(Match() / name / L"War3Map");
+            std::ofstream(Match() / name / L"War3Map" / L"library.dll", std::ios::binary) << "original-fixture-library";
+        }
+        std::ofstream(Match() / L"power-cut.lock") << "";
+        lock_ = CreateFileW((Match() / L"in-use.lock").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        Require(lock_ != INVALID_HANDLE_VALUE, "another window holds its lock");
+        for (std::size_t index = 0; index < kNames.size(); ++index) {
+            std::array<wchar_t, 4096> value{};
+            const auto length = GetEnvironmentVariableW(kNames[index], value.data(), static_cast<DWORD>(value.size()));
+            Require(length && length < value.size(), "temporary environment variable");
+            was_[index] = value.data();
+            Require(SetEnvironmentVariableW(kNames[index], root_.c_str()) != FALSE, "temporary folder of this case");
+        }
+    }
+    ~TemporaryFolders() {
+        for (std::size_t index = 0; index < kNames.size(); ++index) (void)SetEnvironmentVariableW(kNames[index], was_[index].c_str());
+        if (lock_ != INVALID_HANDLE_VALUE) CloseHandle(lock_);
+    }
+    // 每个窗口占的固定名字都成功，说明各在各的文件夹里；窗口关了以后只剩别的测试正在用的那一份。
+    void Check(const std::filesystem::path& work, std::size_t windows) {
+        std::vector<std::filesystem::path> notes;
+        for (const auto& item : std::filesystem::directory_iterator(work))
+            if (item.path().filename().wstring().starts_with(L"temporary-")) notes.push_back(item.path());
+        Require(notes.size() == windows, "every match window took the fixed name in its temporary folder");
+        std::vector<std::wstring> folders;
+        for (const auto& note : notes) {
+            const auto bytes = Read(note);
+            std::wstring folder(bytes.size() / sizeof(wchar_t), L'\0');
+            std::memcpy(folder.data(), bytes.data(), folder.size() * sizeof(wchar_t));
+            Require(std::filesystem::path(folder).parent_path().parent_path() == Match(), "the folder lies in the author's temporary folder");
+            Require(std::find(folders.begin(), folders.end(), folder) == folders.end(), "no two windows share a folder");
+            folders.push_back(std::move(folder));
+            Require(std::filesystem::remove(note), "remove the fixture's note");
+        }
+        std::vector<std::wstring> left;
+        for (const auto& item : std::filesystem::directory_iterator(Match())) left.push_back(item.path().filename().wstring());
+        std::sort(left.begin(), left.end());
+        Require(left == std::vector<std::wstring>{L"in-use", L"in-use.lock"}, "closed windows and abandoned folders are gone, a folder in use stays");
+        CloseHandle(lock_); lock_ = INVALID_HANDLE_VALUE;
+        for (const auto& path : {Match() / L"in-use" / L"War3Map" / L"library.dll", Match() / L"in-use" / L"War3Map", Match() / L"in-use", Match(),
+            root_ / L"Audastra", root_}) Require(std::filesystem::remove(path), "nothing else is left in the temporary folder");
+    }
+
+private:
+    static constexpr std::array<const wchar_t*, 2> kNames{L"TEMP", L"TMP"};
+    [[nodiscard]] std::filesystem::path Match() const { return root_ / L"Audastra" / L"match"; }
+    std::filesystem::path root_;
+    HANDLE lock_ = INVALID_HANDLE_VALUE;
+    std::array<std::wstring, 2> was_;
+};
 void BareCase(const std::filesystem::path& base, const std::filesystem::path& launcher,
     const std::filesystem::path& bootstrap, const std::filesystem::path& fakeWar3,
     const std::filesystem::path& fakeGame, const char* name, BareHook hook) {
@@ -379,7 +435,9 @@ void BareCase(const std::filesystem::path& base, const std::filesystem::path& la
     Require(run(prefix + L" --match-window 1;0;0;0;0;0;61;;f730", 5000) == 64 && !std::filesystem::exists(receipt), "a match window must be complete");
     Require(run(prefix + MatchWindowArgument("a") + L" --background-play enabled", 5000) == 64 && !std::filesystem::exists(receipt),
         "a match window decides about foreground, sound and place itself");
+    std::optional<TemporaryFolders> temporary;
     if (hook == BareHook::MatchWindows) { // 用自带 Lua 环境的图也能多开：邮箱由每个窗口的启动器自己建
+        temporary.emplace(work);
         const auto sha = FileHash(work / relative);
         const auto luaReceipt = work / L"receipt-lua.json";
         const auto lua = Quote(launcher.wstring()) + L" --game " + Quote((work / L"war3.exe").wstring()) + L" --map " + Quote(relative)
@@ -407,7 +465,9 @@ void BareCase(const std::filesystem::path& base, const std::filesystem::path& la
                 && one.find("\"matchWindow\":{\"installed\":false,\"stage\":0,\"name\":\"" + std::string(player) + "\"") != std::string::npos,
                 "every window has its own launcher, receipt and player");
             Require(one.find("\"-window\"]") != std::string::npos && one.find("-loadfile") == std::string::npos, "a match window starts at the main menu");
+            Require(one.find("\"ownTemporary\":true") != std::string::npos, "every window has its own temporary folder");
         }
+        temporary->Check(work, 4); // 上面三个，和前面带自带 Lua 环境的那一个
         CleanupOwned(base, work, ownedFiles, RuntimeLayout::Flat);
         std::cout << "PASS " << name << " (receipts in owned task directory)\n";
         return;

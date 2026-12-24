@@ -38,10 +38,28 @@ int ConcurrentGameLoad() {
     UnmapViewOfFile(shared);
     return completed && firstExit == 0 && secondExit == 0 && passed == 2 ? 0 : 57;
 }
+// 多开的窗口：像地图自带的 DLL 那样在临时文件夹里占住一个固定的名字，再把用的是哪个文件夹记在游戏目录里。
+int TakeFixedTemporaryName() {
+    wchar_t folder[4096]{}, path[4096]{}, exe[4096]{};
+    if (!GetTempPathW(4096, folder) || !GetModuleFileNameW(nullptr, exe, 4096)) return 76;
+    if (swprintf_s(path, L"%lslibrary.dll", folder) <= 0) return 76;
+    // 不关：游戏开着的时候这个文件一直在用。
+    if (CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr) == INVALID_HANDLE_VALUE) return 77;
+    auto* basename = wcsrchr(exe, L'\\');
+    if (!basename || swprintf_s(path, L"%.*lstemporary-%lu.txt", static_cast<int>(basename + 1 - exe), exe, GetCurrentProcessId()) <= 0) return 76;
+    const auto note = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD written = 0;
+    const auto bytes = static_cast<DWORD>(wcslen(folder) * sizeof(wchar_t));
+    const bool noted = note != INVALID_HANDLE_VALUE && WriteFile(note, folder, bytes, &written, nullptr) && written == bytes;
+    if (note != INVALID_HANDLE_VALUE) CloseHandle(note);
+    return noted ? 0 : 78;
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    if (argc == 2 && !wcscmp(argv[1], L"-window")) // 多开的窗口从主菜单开始，命令行里没有地图
+        if (const auto result = TakeFixedTemporaryName()) return result;
     if (argc > 1 && wcsstr(argv[argc - 1], L"minimized.w3x")) {
         STARTUPINFOW startup{}; startup.cb = sizeof(startup); GetStartupInfoW(&startup);
         if (!(startup.dwFlags & STARTF_USESHOWWINDOW) || startup.wShowWindow != SW_SHOWMINNOACTIVE) return 58;
