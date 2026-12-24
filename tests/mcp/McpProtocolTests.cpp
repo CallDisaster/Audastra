@@ -1354,6 +1354,65 @@ void TestProjectSearchImportInputBudgets() {
     std::cout << "PROJECT_SEARCH_IMPORT_INPUT native_limit=2048 utf8_total=1048576 row_limit=4097 no_files_created=true\n";
 }
 
+void TestToolsCallParamsCompatibility() {
+    using namespace War3Map::Mcp;
+    McpServer server;
+    QJsonObject lastArgs;
+    int calls = 0;
+    ToolDefinition echo;
+    echo.name = QStringLiteral("echo");
+    echo.permission = ToolPermission::Query;
+    echo.inputSchema = QJsonObject{{"type", "object"}};
+    echo.handler = [&](const QJsonObject& args) -> QJsonValue {
+        ++calls;
+        lastArgs = args;
+        return QJsonObject{{"ok", true}, {"received", args}};
+    };
+    Expect(server.RegisterTool(std::move(echo)), "echo tool registration failed");
+
+    const auto callWithParams = [&](const QJsonObject& params) {
+        return server.HandleMessage(QJsonDocument(QJsonObject{
+            {"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/call"}, {"params", params}
+        }).toJson(QJsonDocument::Compact));
+    };
+
+    auto response = callWithParams({
+        {"name", "echo"},
+        {"arguments", QJsonObject{{"x", 1}}},
+        {"_meta", QJsonObject{{"progressToken", "p1"}}}
+    });
+    Expect(response && !response->error && calls == 1 && lastArgs == QJsonObject{{"x", 1}},
+        "tools/call with _meta should succeed and pass arguments");
+
+    response = callWithParams({{"name", "echo"}});
+    Expect(response && !response->error && calls == 2 && lastArgs.isEmpty(),
+        "tools/call omitting arguments should succeed with empty object");
+
+    response = callWithParams({
+        {"name", "echo"},
+        {"_meta", QJsonObject{{"progressToken", 2}}}
+    });
+    Expect(response && !response->error && calls == 3 && lastArgs.isEmpty(),
+        "tools/call omitting arguments with _meta should succeed with empty object");
+
+    const std::vector<QJsonObject> invalidParams{
+        {{"name", "echo"}, {"arguments", QJsonObject{}}, {"_meta", "bad"}},
+        {{"name", "echo"}, {"arguments", QJsonObject{}}, {"_meta", QJsonArray{}}},
+        {{"name", "echo"}, {"arguments", QJsonArray{}}},
+        {{"name", "echo"}, {"arguments", QJsonValue::Null}},
+        {{"name", "echo"}, {"arguments", QJsonObject{}}, {"extra", 1}},
+        {{"arguments", QJsonObject{}}},
+        {{"name", 123}, {"arguments", QJsonObject{}}}
+    };
+    for (const auto& bad : invalidParams) {
+        const auto raw = QJsonDocument(QJsonObject{
+            {"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/call"}, {"params", bad}
+        }).toJson(QJsonDocument::Compact);
+        ExpectInvalidParams(server, raw, "malformed tools/call params must be rejected");
+    }
+    Expect(calls == 3, "rejected tools/call params must not invoke handler");
+}
+
 } // namespace
 
 int main() {
@@ -1399,6 +1458,7 @@ int main() {
         Expect(!Mcp::DecodeMapRuntimeSaveOptions(injectedRuntime).Succeeded(), "unknown purpose cannot grant distribution approval");
         TestDuplicateToolRejected();
         TestProductToolHostRebind();
+        TestToolsCallParamsCompatibility();
         TestToolSurface(); TestHLuaArgumentTypes(); TestExternalDependencyStatus(); TestSettingsProfile();
         TestLuaListPagingProtocol();
         TestArchiveMemberIdentities();
