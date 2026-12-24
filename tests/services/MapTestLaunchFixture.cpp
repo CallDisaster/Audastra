@@ -131,6 +131,12 @@ int OwnedFixture(int argc, wchar_t** argv) {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    // 多开时启动器拿到的 Lua 参数：要有编号，不能有邮箱。
+    if (argc >= 2 && std::wstring_view(argv[1]) == L"--match-lua") {
+        std::ofstream file(std::filesystem::path(Value(argc, argv, L"--marker")), std::ios::binary);
+        file << HexText(Value(argc, argv, L"--lua-session-nonce")) << (Value(argc, argv, L"--lua-mailbox-handle").empty() ? "" : " mailbox");
+        return file ? 0 : 75;
+    }
     if (argc >= 2 && (std::wstring_view(argv[1]) == L"--owned-parent" || std::wstring_view(argv[1]) == L"--owned-child"))
         return OwnedFixture(argc, argv);
     if (argc != 4) return 2;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "War3MapCore/Types.h"
+#include "War3MapCore/Runtime/MatchWindow.h"
 #include "War3MapCore/Services/ExternalDependencies.h"
 
 #include <cstdint>
@@ -83,6 +84,10 @@ struct MapTestRequest {
     std::filesystem::path externalDependenciesDirectory;
 };
 
+// 几个窗口打一局：副本要放到游戏目录的哪里已经定下来、别的检查都过了以后调用，返回每个窗口的参数。失败时不启动。
+struct MapTestLaunchPlan;
+using MapTestMatchOpener = std::function<Result<std::vector<Runtime::MatchWindow>>(const MapTestLaunchPlan&)>;
+
 struct MapTestArtifact {
     std::filesystem::path testMap;
     std::filesystem::path workspace;
@@ -110,6 +115,8 @@ struct MapTestArtifact {
     // 自动要求后台运行能力（1.27a）；身份不符则拒绝，不能静默切换到不可见桌面。
     bool cloakedWindow = false;
     MapTestDisplay display;
+    // 有值时不直接载入地图：游戏自己走进编辑器开的那一局。只在 1.27a 上提供，一律窗口化，没有热重载和运行库证据会话。
+    MapTestMatchOpener openMatch;
     // 宿主额外交给游戏进程树的环境变量（如 WarVK 联动的配对）。键不能为空、不能含 =，不能是 AUDASTRA_TEST_*；
     // 与继承环境同名的键以这里为准。不改编辑器自己的环境。
     std::vector<std::pair<std::wstring, std::wstring>> gameEnvironment;
@@ -171,6 +178,9 @@ struct MapTestLaunchPlan {
     bool backgroundPlay = false;
     // 启动器在游戏建窗口前挂上窗口隐身；这时不再建不可见桌面。
     bool cloakedWindow = false;
+    // 几个窗口打一局；窗口的参数由 AddMapTestMatchWindows 补进 arguments，之后 matchWindows 是窗口个数。
+    bool match = false;
+    std::size_t matchWindows = 0;
     // 实际采用的显示设置（看不见的测试已退回默认）。无边框与限制鼠标由启动组件在游戏进程里处理，只在 1.27a 上提供。
     MapTestDisplay display;
     // 见 MapTestArtifact::gameEnvironment，启动时并入子进程环境。
@@ -179,6 +189,9 @@ struct MapTestLaunchPlan {
 
 // 核验所选游戏和本轮短路径复制目标；不启动进程、不写安装配置或注册表。
 [[nodiscard]] Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact);
+
+// 开局，把每个窗口的参数补进计划。不是几个窗口打一局时什么也不做。
+[[nodiscard]] Status AddMapTestMatchWindows(const MapTestArtifact& artifact, MapTestLaunchPlan& plan);
 
 // 仅生成已选提供者的启动参数；不核验游戏身份，也不发起进程。
 [[nodiscard]] Result<std::vector<std::wstring>> BuildMapTestProviderArguments(

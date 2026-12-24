@@ -30,6 +30,7 @@ public:
     void Start();                                                     // 不等没来的，已经进来的先开始
     void FromMember(Member member, std::string bytes);                // 房间转来的；空的表示他那边断了
     [[nodiscard]] std::vector<GameHost::News> TakeNews();
+    [[nodiscard]] GameHost::Tally Count() const;
 
 private:
     struct State;

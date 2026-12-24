@@ -35,8 +35,15 @@ struct MapTestRetainedSnapshot {
     std::vector<std::uint32_t> activeProcessIds;
     std::vector<MapTestProcessExit> processes;
     std::vector<MapTestWindowSnapshot> windows;
-    std::filesystem::path preparedMap, gameMapCopy, launcherReceipt;
+    std::filesystem::path preparedMap, gameMapCopy;
+    std::vector<std::filesystem::path> launcherReceipts; // 几个窗口打一局时每个窗口一份
     bool windowEnumerationComplete = false;
+};
+struct MapTestMatchWindow { // 几个窗口打一局时的一个窗口
+    std::uint64_t window = 0;
+    std::uint32_t processId = 0;
+    Runtime::MatchStage stage = Runtime::MatchStage::Starting; // 走到了哪一步
+    std::string title;
 };
 namespace detail { struct MapTestLaunchAccess; }
 class MapTestLaunchLease final {
@@ -49,8 +56,10 @@ public:
     // 宿主存活时观察Job新进程；宿主退出后仅已捕获进程持有Job，不继续观察新后代。
     [[nodiscard]] bool IsActive() const noexcept;
     // 结束本次 Job 里的全部进程（只作用于本次启动的进程树，不枚举其他游戏）。已结束时直接成功；
-    // 返回只代表已发出终止，终态仍由 IsActive/Cleanup 确认。
+    // 返回只代表已发出终止，终态仍由 IsActive/Cleanup 确认。这样结束的不算出错退出。
     [[nodiscard]] Status Stop();
+    // 几个窗口打一局时，现在开着的那几个。
+    [[nodiscard]] std::vector<MapTestMatchWindow> MatchWindows() const;
     // 本次 Job 里仍在运行的进程编号（找本次游戏窗口用）；已结束或无法查询时为空。
     [[nodiscard]] std::vector<std::uint32_t> ProcessIds() const;
     // 游戏所在的不可见桌面句柄（HDESK，找窗口用）；游戏开在用户桌面上时为空。
@@ -98,6 +107,7 @@ struct MapTestLaunchReceipt {
 
 // 只发起已验证的独立计划；返回不代表游戏进图。挂起主线程在Job归属成立后才恢复。
 // Job不设置KILL_ON_JOB_CLOSE，编辑器退出不结束用户游戏；宿主只在IsActive=false后清理地图。
+// 几个窗口打一局时主机就在编辑器里，编辑器不在了这一局也没了：租约释放或编辑器被结束时，那几个窗口一起结束。
 [[nodiscard]] Result<MapTestLaunchReceipt> LaunchMapTest(const Services::MapTestArtifact& artifact,
     const Services::MapTestProgress& progress = {});
 

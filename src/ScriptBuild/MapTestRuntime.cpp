@@ -818,6 +818,8 @@ Result<Services::MapTestLaunchPlan> BuildIndependentMapTestLaunchPlan(const Serv
                 + requirements.value->missing.begin()->substr(0, 80) + "。");
         auto selected = artifact;
         selected.externalDependencyFiles.clear();
+        // 几个窗口打一局时不热重载：只改到其中一个，这一局就不同步了。
+        if (selected.openMatch) selected.handwrittenLuaHotReload = false;
         std::vector<Diagnostic> notes;
         auto needed = requirements.value->signatures;
         for (const auto& name : requirements.value->missing) needed.try_emplace(name, "");

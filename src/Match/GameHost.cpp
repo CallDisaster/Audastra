@@ -102,6 +102,7 @@ struct GameHost::State {
     std::vector<std::vector<std::size_t>> sides;                              // 上次说过的分组
     std::vector<News> news;
     std::uint64_t steps = 0; // 发出了几步
+    std::uint64_t compared = 0, apart = 0; // 比对过几步，几步不一致
     Time next = kNever, begin = kNever, pinged = -kPingEvery;
 
     [[nodiscard]] bool In(std::size_t index) const { return players[index].link && players[index].right; }
@@ -224,6 +225,8 @@ struct GameHost::State {
             for (const auto& [index, value] : row) if (players[index].link) groups[value].push_back(index);
             std::vector<std::vector<std::size_t>> now;
             for (auto& [value, group] : groups) now.push_back(std::move(group));
+            compared += row.size() > 1;
+            apart += now.size() > 1;
             std::ranges::sort(now);
             if (now.size() > 1 && now != sides) {
                 sides = now;
@@ -430,6 +433,7 @@ std::size_t GameHost::Present() const noexcept {
     return count;
 }
 bool GameHost::Here(std::size_t player) const noexcept { return player < state_->players.size() && state_->In(player); }
+GameHost::Tally GameHost::Count() const noexcept { return {state_->steps, state_->compared, state_->apart}; }
 std::vector<GameHost::News> GameHost::TakeNews() { return std::exchange(state_->news, {}); }
 
 } // namespace War3Map::Match

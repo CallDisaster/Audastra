@@ -173,6 +173,36 @@ int wmain(int argc, wchar_t** argv) {
         const auto crashCleanup = crashed.value->lease->Cleanup();
         Require(Code(crashCleanup, "MAP_TEST_PROCESS_EXIT") && crashCleanup.diagnostics.back().message.find("0xC0000005 (ACCESS_VIOLATION)") != std::string::npos
             && !std::filesystem::exists(plan.gameMapCopy.parent_path()), "a crash is reported with its reason and the copy is still removed");
+        // 几个窗口打一局：主机在编辑器里，所以编辑器不在了（租约没了）它们一起结束；每个窗口一份回执。
+        auto matchPlan = plan;
+        const auto matchMarker = temp.root / "match-child-ended";
+        matchPlan.match = true; matchPlan.matchWindows = 3; matchPlan.gameMapCopy = task("match");
+        matchPlan.runtimeReceipt = temp.root / "match-receipts/one.json";
+        matchPlan.arguments = {L"--parent", matchMarker.wstring(), L"1200"};
+        auto match = Script::detail::LaunchVerifiedMapTestPlan(matchPlan); Success(match, "match fixture launch");
+        Require(match.value->lease->MatchWindows().empty() && !match.value->lease->QueryRuntimeEvidence().Succeeded(), "no game window yet, and no evidence session for several games");
+        const auto matchState = match.value->lease->InspectRetainedState(); Success(matchState, "match state");
+        Require(matchState.value->launcherReceipts.size() == 3 && matchState.value->launcherReceipts[0] == matchPlan.runtimeReceipt
+            && matchState.value->launcherReceipts[2].filename() == "one-3.json", "one receipt per window");
+        Sleep(450);
+        const auto matchProcesses = match.value->lease->ProcessIds();
+        Require(!matchProcesses.empty(), "the child is still running");
+        std::vector<HANDLE> matchHandles;
+        for (const auto id : matchProcesses) if (const auto handle = OpenProcess(SYNCHRONIZE, FALSE, id)) matchHandles.push_back(handle);
+        Require(matchHandles.size() == matchProcesses.size(), "hold every process of the match");
+        match.value->lease.reset();
+        for (const auto handle : matchHandles) { Require(WaitForSingleObject(handle, 1000) == WAIT_OBJECT_0, "the match ends together with its lease"); CloseHandle(handle); }
+        Sleep(1000);
+        Require(!std::filesystem::exists(matchMarker), "the child did not live on");
+        // 自己点“结束测试”不算出错退出。
+        matchPlan.gameMapCopy = task("match-stopped");
+        matchPlan.arguments = {L"--parent", (temp.root / "match-stopped-ended").wstring(), L"60000"};
+        auto stopped = Script::detail::LaunchVerifiedMapTestPlan(matchPlan); Success(stopped, "a match which gets stopped");
+        Sleep(300);
+        Success(stopped.value->lease->Stop(), "stop the match");
+        WaitTerminal(stopped.value->lease);
+        Success(stopped.value->lease->Cleanup(), "a stopped match is not a failure");
+        Require(!std::filesystem::exists(matchPlan.gameMapCopy.parent_path()), "its copy is removed");
         plan.gameMapCopy = task("fast");
         plan.arguments = {L"--parent", (temp.root / "fast-ended").wstring(), L"0"};
         auto fast = Script::detail::LaunchVerifiedMapTestPlan(plan); Success(fast, "very fast child fixture launch");
@@ -194,6 +224,22 @@ int wmain(int argc, wchar_t** argv) {
         WriteNew(plan.runtimeBootstrap, "original placeholder bootstrap identity");
         plan.runtimeBootstrapSha256 = Hash(plan.runtimeBootstrap);
         plan.gameExecutableSha256 = Hash(game); plan.gameModuleSha256 = Hash(plan.workingDirectory / "Game.dll");
+        if (!windowOnly) {
+            // 地图里有 Lua 时，几个游戏各用各的邮箱，编辑器只给一个编号。
+            auto matchPlan = plan;
+            matchPlan.match = true; matchPlan.matchWindows = 2; matchPlan.useOwnedLuaRuntime = true;
+            matchPlan.gameMapCopy = task("match-lua");
+            matchPlan.runtimeReceipt = temp.root / "match-lua-receipts/one.json";
+            const auto marker = temp.root / "match-lua-arguments";
+            matchPlan.arguments = {L"--match-lua", L"--marker", marker.wstring()};
+            auto match = Script::detail::LaunchVerifiedMapTestPlan(matchPlan); Success(match, "a match on a map with Lua");
+            Require(!match.value->luaMailbox, "one mailbox cannot serve several games");
+            WaitTerminal(match.value->lease);
+            Success(match.value->lease->Cleanup(), "the match on a map with Lua is cleaned up");
+            std::ifstream arguments(marker, std::ios::binary);
+            const std::string nonce{std::istreambuf_iterator<char>(arguments), {}};
+            Require(nonce.size() == 32, "the launchers get a session number and no mailbox");
+        }
         if (windowOnly) {
             WNDCLASSW spy{}; spy.lpfnWndProc = UnrelatedWindow; spy.hInstance = GetModuleHandleW(nullptr); spy.lpszClassName = L"AudastraUnrelatedInputFixture";
             Require(RegisterClassW(&spy) != 0, "register own unrelated hidden window");

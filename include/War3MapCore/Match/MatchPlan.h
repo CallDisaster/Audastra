@@ -1,0 +1,73 @@
+#pragma once
+
+#include "War3MapCore/Match/MatchServer.h"
+#include "War3MapCore/Runtime/MatchWindow.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// 多开测试怎么坐：每一格开一个游戏窗口、给电脑，还是空着；几个窗口各叫什么、放在屏幕哪里。
+namespace War3Map::Match {
+
+enum class SeatUse : std::uint8_t { Window, Computer, Empty };
+struct SeatChoice {
+    SeatUse use = SeatUse::Empty;
+    std::uint8_t skill = 1; // 电脑的水平，见 Seat::skill
+    std::uint8_t race = 0;  // 见 Seat::race；0 照地图。地图让玩家自己选种族时才能改
+    [[nodiscard]] bool operator==(const SeatChoice&) const = default;
+};
+// 头几个能坐人的位子开窗口，其余空着；地图定成电脑的位子照地图。
+[[nodiscard]] std::vector<SeatChoice> UsualChoices(const Table& table, std::size_t windows);
+[[nodiscard]] bool ChoosesRace(const Seat& seat);
+// 至少开一个窗口；地图定死的（电脑的位子、种族）没有被改掉。
+[[nodiscard]] bool Fits(const Table& table, const std::vector<SeatChoice>& choices);
+[[nodiscard]] std::size_t WindowsIn(const std::vector<SeatChoice>& choices);
+
+// 玩家 2（蓝）
+[[nodiscard]] std::string SeatTitle(std::uint8_t colour);
+// 每个窗口的玩家名：主窗口（colours 里的第 main 个）是作者自己的，其余在后面加上玩家编号；都不超过游戏允许的长度。
+[[nodiscard]] std::vector<std::string> PlayerNames(std::string_view author, const std::vector<std::uint8_t>& colours, std::size_t main);
+// 作者平时在局域网里用的名字；没有或者读不出来时为空。只读游戏的设置，不改。
+[[nodiscard]] std::string LanPlayerName();
+
+struct Area { std::int32_t left = 0, top = 0, width = 0, height = 0; };
+struct Frame { // 窗口比画面多出来的，实际像素
+    std::int32_t caption = 0; // 标题栏
+    std::int32_t hidden = 0;  // 左、右、下看不见的那一圈，算在窗口里，挨着放时可以重叠
+};
+// 在 screen 里排成整齐的几行几列，画面保持 aspect（宽比高），尽量大。
+[[nodiscard]] std::vector<Area> ArrangeWindows(const Area& screen, std::size_t count, double aspect, const Frame& frame);
+// 同上，排在这个显示器（HMONITOR，空的用主显示器）除任务栏以外的地方，宽高比照游戏自己的分辨率设置。
+[[nodiscard]] std::vector<Area> ArrangeWindowsOn(void* monitor, std::size_t count);
+
+struct SpareMemory { std::uint64_t system = 0, video = 0; }; // 现在大约还能用多少；读不出来时为 0
+[[nodiscard]] SpareMemory ReadSpareMemory();
+// 游戏目录里的 d3d9.dll 是不是 WarVK。
+[[nodiscard]] bool HasWarVK(const std::filesystem::path& gameRoot);
+
+struct LocalMatchRequest {
+    std::filesystem::path map;       // 测试副本
+    std::string gamePath;            // 它在游戏目录里的位置，例如 Maps\Audastra\1234\test.w3x
+    std::filesystem::path gameRoot;
+    std::vector<SeatChoice> choices; // 与 Table::seats 同序
+    std::size_t main = 0;            // 哪一格是主窗口：有声音，一直在最前，用作者自己的名字。不是窗口时用第一个窗口
+    std::string author;              // 作者的名字
+    std::vector<Area> areas;         // 每个窗口放在哪里，按座位的先后；少了的由游戏自己定
+    bool graphicsOnlyMain = false;   // 只有主窗口装载游戏目录里的 d3d9.dll
+};
+struct LocalMatch {
+    std::unique_ptr<MatchServer> server;
+    std::vector<std::uint8_t> colours;          // 每个窗口是几号玩家（从 0 起），按座位的先后；主机消息里的 player 就是这里的下标
+    std::vector<std::string> names;             // 同上，各叫什么
+    std::vector<Runtime::MatchWindow> windows;  // 交给启动器的，主窗口在最前面
+};
+// 开一局，全由这台电脑上的几个窗口来打。
+[[nodiscard]] Result<LocalMatch> OpenLocalMatch(const LocalMatchRequest& request);
+
+} // namespace War3Map::Match

@@ -21,8 +21,9 @@ struct MatchServer::State final : LoopbackPort::Handler {
     Setup setup;
     GameHost host;
     std::set<Link> links; // 连着的，本机的和房间里的都在
-    std::mutex mutex;
+    std::mutex mutex; // 管下面两个
     std::vector<GameHost::News> news;
+    GameHost::Tally tally;
     std::unique_ptr<LoopbackPort> port; // 最后一个声明：先停线程，别的才能没
 
     explicit State(Setup given) : setup(std::move(given)), host(setup.game) {}
@@ -53,10 +54,13 @@ struct MatchServer::State final : LoopbackPort::Handler {
             Cut(link);
             host.Close(link, now);
         }
-        if (auto fresh = host.TakeNews(); !fresh.empty()) {
-            { const std::lock_guard lock(mutex); news.insert(news.end(), std::make_move_iterator(fresh.begin()), std::make_move_iterator(fresh.end())); }
-            if (setup.changed) setup.changed();
+        auto fresh = host.TakeNews();
+        {
+            const std::lock_guard lock(mutex);
+            tally = host.Count();
+            news.insert(news.end(), std::make_move_iterator(fresh.begin()), std::make_move_iterator(fresh.end()));
         }
+        if (!fresh.empty() && setup.changed) setup.changed();
         return host.Next();
     }
 };
@@ -87,6 +91,10 @@ void MatchServer::FromMember(Member member, std::string bytes) {
 std::vector<GameHost::News> MatchServer::TakeNews() {
     const std::lock_guard lock(state_->mutex);
     return std::exchange(state_->news, {});
+}
+GameHost::Tally MatchServer::Count() const {
+    const std::lock_guard lock(state_->mutex);
+    return state_->tally;
 }
 
 struct MatchDoor::State final : LoopbackPort::Handler {

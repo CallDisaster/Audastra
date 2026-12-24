@@ -147,6 +147,8 @@ void TestGame(bool crumbs) {
         Require(game.steps >= 200 && game.steps <= 202 && game.state == table.games[0].state, "steps");
     }
     Require(table.Count(News::Kind::OutOfStep) == 0 && table.Count(News::Kind::Slow) == 0 && table.Count(News::Kind::Arrived) == 3 && table.Count(News::Kind::Loaded) == 3, "unexpected news");
+    const auto tally = table.host.Count();
+    Require(tally.steps >= 200 && tally.steps - tally.compared <= 1 && !tally.apart, "every step is compared");
 
     table.games[0].Leave(9);
     table.Run(1);

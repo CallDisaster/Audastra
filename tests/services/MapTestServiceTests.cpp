@@ -145,6 +145,28 @@ void DisplaySettingsShapeLaunch() {
         && MapTestRendererName(MapTestRenderer::Direct3D) == "direct3d" && !ParseMapTestWindowMode("Borderless") && !ParseMapTestRenderer(""),
         "stable names round trip and reject unknown spellings");
 }
+// 几个窗口打一局：只认核对过的 1.27a；开了局，每个窗口的参数进命令行；开不了就不启动。
+void MatchWindowsJoinThePlan() {
+    Fixture f;
+    const auto artifact = PrepareMapTest(f.Request("match"));
+    Require(artifact.Succeeded(), "prepare match task");
+    Runtime::MatchWindow window;
+    window.name = "甲"; window.announcement = std::string("\xF7\x30\x10\x00", 4) + std::string(12, 'x');
+    auto match = *artifact.value;
+    match.openMatch = [&window](const MapTestLaunchPlan&) { return Result<std::vector<Runtime::MatchWindow>>::Success({window, window}); };
+    Require(Code(BuildMapTestLaunchPlan(match), "MAP_TEST_MATCH_GAME"), "a match needs the verified 1.27a game");
+    MapTestLaunchPlan plan;
+    plan.arguments = {L"--runtime-mode", L"bare"};
+    Require(AddMapTestMatchWindows(match, plan).Succeeded() && plan.arguments.size() == 2, "an ordinary plan stays as it is");
+    plan.match = true;
+    Require(AddMapTestMatchWindows(match, plan).Succeeded() && plan.matchWindows == 2 && plan.arguments.size() == 6
+        && plan.arguments[2] == L"--match-window" && plan.arguments[4] == L"--match-window" && Runtime::ReadMatchWindow(plan.arguments[5]) == window,
+        "every window gets its own argument");
+    window.name.clear();
+    Require(Code(AddMapTestMatchWindows(match, plan), "MAP_TEST_MATCH_WINDOW"), "a window without a name");
+    match.openMatch = [](const MapTestLaunchPlan&) { return Result<std::vector<Runtime::MatchWindow>>::Failure("Map.Match", "MATCH_MAP_READ", "x"); };
+    Require(Code(AddMapTestMatchWindows(match, plan), "MATCH_MAP_READ"), "the reason why there is no match is kept");
+}
 void SlkFailureNeverFallsBack() {
     Fixture f; auto request = f.Request("missing"); request.optimizeSlk = true;
     Require(Code(PrepareMapTest(request), "MAP_TEST_SLK_UNAVAILABLE"), "SLK requires explicit adapter");
@@ -547,7 +569,7 @@ void OwnedLuaOptionsDoNotFallBack() {
 }
 }
 int main() {
-    try { OwnedLuaOptionsDoNotFallBack(); CopyAndPlanKeepSource(); DisplaySettingsShapeLaunch(); SlkFailureNeverFallsBack(); ProgressStagesAndFinalCopyIdentity(); LaunchProtectionFailsClosed(); NativeW3mAndLegacyConfigurationIgnored(); RuntimePlanRequiresIndependentHelpers(); YdweFallbackFreezesWithoutBecomingAnExplicitRuntime(); StaleSourceAndInstallationWorkspaceRejected(); WorkspaceLeaseCleansOnlyFrozenIdentity(); EmptyWorkspaceRefreshKeepsRootDuringPreparation(); FailedWorkspaceRefreshRetainsRootAndDisablesCleanup(); WorkspaceFreezeRejectsPreexistingHardlinks(); LockedRunDirectoryUsesOutsideCandidate();
+    try { OwnedLuaOptionsDoNotFallBack(); CopyAndPlanKeepSource(); DisplaySettingsShapeLaunch(); MatchWindowsJoinThePlan(); SlkFailureNeverFallsBack(); ProgressStagesAndFinalCopyIdentity(); LaunchProtectionFailsClosed(); NativeW3mAndLegacyConfigurationIgnored(); RuntimePlanRequiresIndependentHelpers(); YdweFallbackFreezesWithoutBecomingAnExplicitRuntime(); StaleSourceAndInstallationWorkspaceRejected(); WorkspaceLeaseCleansOnlyFrozenIdentity(); EmptyWorkspaceRefreshKeepsRootDuringPreparation(); FailedWorkspaceRefreshRetainsRootAndDisablesCleanup(); WorkspaceFreezeRejectsPreexistingHardlinks(); LockedRunDirectoryUsesOutsideCandidate();
         std::cout << "Map test service tests passed (no YDWE or game process launched)\n"; return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

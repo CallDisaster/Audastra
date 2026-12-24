@@ -2,6 +2,7 @@
 #include "War3MapCore/ApplicationPaths.h"
 #include "War3MapCore/Hash.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Match/MatchPlan.h"
 #include "War3MapCore/Script/MapTestToolchain.h"
 #include "War3MapCore/Services/LuaTestMailboxSession.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
@@ -14,9 +15,12 @@
 #include <Windows.h>
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -47,19 +51,107 @@ std::string Utf8(std::wstring_view value) {
 void Print(const std::vector<War3Map::Diagnostic>& diagnostics) {
     for (const auto& d : diagnostics) std::cerr << d.subsystem << '\t' << d.code << '\t' << d.message << '\n';
 }
+
+struct Source { // 拿哪张图、用哪个游戏来测
+    std::filesystem::path map, game, helpers, ydwe, dependencies, luaFolder;
+    std::string luaDeletionApproval;
+    Services::MapTestLuaEngine engine = Services::MapTestLuaEngine::Owned;
+    bool hotReload = true;
+    // 认得这个选项时读进来（index 跟着往后走）；写得不对时抛出异常。
+    bool Read(const std::wstring& option, int argc, wchar_t** argv, int& index) {
+        if (option == L"--no-hot-reload") { hotReload = false; return true; }
+        if (index + 1 >= argc) return false;
+        const std::wstring value = argv[index + 1];
+        if (option == L"--ydwe") ydwe = value;
+        else if (option == L"--external-dependencies" && dependencies.empty() && !value.empty()) dependencies = value;
+        else if (option == L"--lua-folder" && luaFolder.empty()) luaFolder = value;
+        else if (option == L"--confirm-lua-deletions" && luaDeletionApproval.empty()) luaDeletionApproval = Utf8(value);
+        else if (option == L"--lua-engine" && (value == L"owned" || value == L"ydwe"))
+            engine = value == L"ydwe" ? Services::MapTestLuaEngine::Ydwe : Services::MapTestLuaEngine::Owned;
+        else return false;
+        ++index;
+        return true;
+    }
+};
+struct Prepared { // 本次运行的独占目录和里面冻结好的副本
+    std::filesystem::path run;
+    std::string sourceSha256;
+    std::shared_ptr<Services::MapTestWorkspaceLease> files, input;
+    Services::MapTestArtifact artifact;
+    War3Map::Status Cleanup() const {
+        auto status = files->Cleanup(true);
+        if (input) {
+            auto more = input->Cleanup(true);
+            status.diagnostics.insert(status.diagnostics.end(), more.diagnostics.begin(), more.diagnostics.end());
+        }
+        return status;
+    }
+};
+// 原因已经打印过时返回空。
+std::optional<Prepared> Prepare(const Source& source, const Services::MapTestProgress& progress) {
+    const auto sha = War3Map::Sha256File(source.map);
+    if (!sha.Succeeded()) { Print(sha.diagnostics); return std::nullopt; }
+    wchar_t temp[MAX_PATH + 1]{};
+    if (!GetTempPathW(MAX_PATH, temp)) return std::nullopt;
+    Prepared prepared;
+    prepared.sourceSha256 = *sha.value;
+    prepared.run = std::filesystem::path(temp) / (L"audastra-cli-test-" + std::to_wstring(GetCurrentProcessId())
+        + L"-" + std::to_wstring(GetTickCount64()));
+    const auto& run = prepared.run;
+    std::error_code error;
+    if (!std::filesystem::create_directory(run, error) || error) { std::cerr << "cannot create test directory\n"; return std::nullopt; }
+    auto workspace = Services::FreezeMapTestWorkspace(run);
+    if (!workspace.Succeeded() || !workspace.value) { Print(workspace.diagnostics); return std::nullopt; }
+    prepared.files = std::move(*workspace.value);
+
+    Services::MapTestRequest request;
+    request.inputMap = std::filesystem::absolute(source.map); request.sourceMap = request.inputMap;
+    request.expectedInputSha256 = *sha.value;
+    request.gameRoot = std::filesystem::absolute(source.game); request.workspace = run / "prepared";
+    request.runtimeYdweRoot = source.ydwe;
+    request.externalDependenciesDirectory = Services::ResolveCliExternalDependenciesDirectory(source.dependencies);
+    request.runtimeBridge = std::filesystem::absolute(source.helpers) / "audastra-warcraft-launcher.exe";
+    request.runtimeBootstrap = std::filesystem::absolute(source.helpers) / "audastra-warcraft-bootstrap.dll";
+    request.handwrittenLuaEngine = source.engine; request.handwrittenLuaHotReload = source.hotReload;
+    // Lua 文件夹输入与界面一样写进独立的输入目录再冻结：本次运行目录须在初次冻结时为空，
+    // 冻结后的目录句柄也不允许候选保存再锁父目录。
+    {
+        const auto inputRun = std::filesystem::path(run.native() + L".input");
+        if (!std::filesystem::create_directory(inputRun, error) || error) { std::cerr << "cannot create test input directory\n"; return std::nullopt; }
+        auto staged = request;
+        staged.workspace = inputRun / "prepared";
+        const auto luaInput = Services::PrepareLuaFolderTestInput(staged, source.luaFolder, source.luaDeletionApproval);
+        if (!luaInput.Succeeded()) { Print(luaInput.diagnostics); return std::nullopt; }
+        if (staged.inputMap == request.inputMap) std::filesystem::remove(inputRun, error);
+        else {
+            auto frozen = Services::FreezeMapTestWorkspace(inputRun);
+            if (!frozen.Succeeded() || !frozen.value) { Print(frozen.diagnostics); return std::nullopt; }
+            prepared.input = std::move(*frozen.value);
+            request.inputMap = staged.inputMap;
+            request.expectedInputSha256 = staged.expectedInputSha256;
+        }
+    }
+    auto artifact = Services::PrepareLuaAwareMapTest(request, {}, progress);
+    Print(artifact.diagnostics);
+    if (!artifact.Succeeded() || !artifact.value) return std::nullopt;
+    const auto refreshed = prepared.files->Refresh();
+    if (!refreshed.Succeeded()) { Print(refreshed.diagnostics); return std::nullopt; }
+    prepared.artifact = std::move(*artifact.value);
+    return prepared;
+}
+void PrintProcessExits(const Script::MapTestLaunchLease& lease) {
+    for (const auto& process : lease.ProcessExits())
+        std::cout << "process_exit=" << nlohmann::json{{"pid",process.processId},{"launcher",process.launcher},{"game",process.game},
+            {"known",process.known},{"exit_code",process.exitCode},{"program",process.program}}.dump() << std::endl;
+}
 }
 
 int RunMapTest(int argc, wchar_t** argv) {
     if (argc < 5) return 2;
-    const std::filesystem::path map = argv[2], game = argv[3], helpers = argv[4];
-    std::filesystem::path ydwe;
-    std::filesystem::path dependencies;
-    std::filesystem::path luaFolderOverride;
-    std::string luaDeletionApproval;
+    Source source{argv[2], argv[3], argv[4]};
     double seconds = 60;
     double exitTimeout = 120;
-    auto engine = Services::MapTestLuaEngine::Owned;
-    bool hotReload = true, stopAfter = false, hidden = false, backgroundPlay = false, pressSpace = false, cloaked = false;
+    bool stopAfter = false, hidden = false, backgroundPlay = false, pressSpace = false, cloaked = false;
     std::vector<Reload> reloads;
     std::vector<Event> events;
     bool closeRequested = false;
@@ -68,18 +160,9 @@ int RunMapTest(int argc, wchar_t** argv) {
     try {
     for (int index = 5; index < argc; ++index) {
         const std::wstring option = argv[index];
-        if (option == L"--ydwe" && index + 1 < argc) ydwe = argv[++index];
-        else if (option == L"--external-dependencies" && index + 1 < argc && dependencies.empty() && *argv[index + 1])
-            dependencies = argv[++index];
-        else if (option == L"--lua-folder" && index + 1 < argc && luaFolderOverride.empty()) luaFolderOverride = argv[++index];
-        else if (option == L"--confirm-lua-deletions" && index + 1 < argc && luaDeletionApproval.empty()) luaDeletionApproval = Utf8(argv[++index]);
-        else if (option == L"--seconds" && index + 1 < argc) seconds = Number(argv[++index]);
+        if (source.Read(option, argc, argv, index)) continue;
+        if (option == L"--seconds" && index + 1 < argc) seconds = Number(argv[++index]);
         else if (option == L"--exit-timeout" && index + 1 < argc) exitTimeout = Number(argv[++index]);
-        else if (option == L"--lua-engine" && index + 1 < argc) {
-            const std::wstring value = argv[++index];
-            if (value != L"owned" && value != L"ydwe") return 2;
-            engine = value == L"ydwe" ? Services::MapTestLuaEngine::Ydwe : Services::MapTestLuaEngine::Owned;
-        } else if (option == L"--no-hot-reload") hotReload = false;
         else if (option == L"--stop") stopAfter = true;
         else if (option == L"--hidden") hidden = true;
         else if (option == L"--background-play") backgroundPlay = true;
@@ -137,60 +220,19 @@ int RunMapTest(int argc, wchar_t** argv) {
         }
     }
     std::stable_sort(events.begin(), events.end(), [](const auto& a, const auto& b) { return a.after < b.after; });
-    const auto sha = War3Map::Sha256File(map);
-    if (!sha.Succeeded()) { Print(sha.diagnostics); return 1; }
-    wchar_t temp[MAX_PATH + 1]{};
-    if (!GetTempPathW(MAX_PATH, temp)) return 1;
-    const auto run = std::filesystem::path(temp) / (L"audastra-cli-test-" + std::to_wstring(GetCurrentProcessId())
-        + L"-" + std::to_wstring(GetTickCount64()));
-    std::error_code error;
-    if (!std::filesystem::create_directory(run, error) || error) { std::cerr << "cannot create test directory\n"; return 1; }
-    auto workspace = Services::FreezeMapTestWorkspace(run);
-    if (!workspace.Succeeded() || !workspace.value) { Print(workspace.diagnostics); return 1; }
-
-    Services::MapTestRequest request;
-    request.inputMap = std::filesystem::absolute(map); request.sourceMap = request.inputMap;
-    request.expectedInputSha256 = *sha.value;
-    request.gameRoot = std::filesystem::absolute(game); request.workspace = run / "prepared";
-    request.runtimeYdweRoot = ydwe;
-    request.externalDependenciesDirectory = Services::ResolveCliExternalDependenciesDirectory(dependencies);
-    request.runtimeBridge = std::filesystem::absolute(helpers) / "audastra-warcraft-launcher.exe";
-    request.runtimeBootstrap = std::filesystem::absolute(helpers) / "audastra-warcraft-bootstrap.dll";
-    request.handwrittenLuaEngine = engine; request.handwrittenLuaHotReload = hotReload;
-    // Lua 文件夹输入与界面一样写进独立的输入目录再冻结：本次运行目录须在初次冻结时为空，
-    // 冻结后的目录句柄也不允许候选保存再锁父目录。
-    std::shared_ptr<Services::MapTestWorkspaceLease> inputFiles;
-    {
-        const auto inputRun = std::filesystem::path(run.native() + L".input");
-        if (!std::filesystem::create_directory(inputRun, error) || error) { std::cerr << "cannot create test input directory\n"; return 1; }
-        auto staged = request;
-        staged.workspace = inputRun / "prepared";
-        const auto luaInput = Services::PrepareLuaFolderTestInput(staged, luaFolderOverride, luaDeletionApproval);
-        if (!luaInput.Succeeded()) { Print(luaInput.diagnostics); return 1; }
-        if (staged.inputMap == request.inputMap) std::filesystem::remove(inputRun, error);
-        else {
-            auto frozen = Services::FreezeMapTestWorkspace(inputRun);
-            if (!frozen.Succeeded() || !frozen.value) { Print(frozen.diagnostics); return 1; }
-            inputFiles = std::move(*frozen.value);
-            request.inputMap = staged.inputMap;
-            request.expectedInputSha256 = staged.expectedInputSha256;
-        }
-    }
     const auto progress = [](std::string_view stage) { std::cout << "stage=" << stage << '\n'; };
-    auto artifact = Services::PrepareLuaAwareMapTest(request, {}, progress);
-    Print(artifact.diagnostics);
-    if (!artifact.Succeeded() || !artifact.value) return 1;
-    const auto refreshed = (*workspace.value)->Refresh();
-    if (!refreshed.Succeeded()) { Print(refreshed.diagnostics); return 1; }
-    artifact.value->hiddenDesktop = hidden;
-    artifact.value->backgroundPlay = backgroundPlay;
-    artifact.value->cloakedWindow = cloaked;
-    artifact.value->display = display;
-    auto launched = Script::LaunchMapTest(*artifact.value, progress);
+    auto prepared = Prepare(source, progress);
+    if (!prepared) return 1;
+    auto& artifact = prepared->artifact;
+    const auto& run = prepared->run;
+    artifact.hiddenDesktop = hidden;
+    artifact.backgroundPlay = backgroundPlay;
+    artifact.cloakedWindow = cloaked;
+    artifact.display = display;
+    auto launched = Script::LaunchMapTest(artifact, progress);
     Print(launched.diagnostics);
     if (!launched.Succeeded() || !launched.value) {
-        (void)(*workspace.value)->Cleanup(true);
-        if (inputFiles) (void)inputFiles->Cleanup(true);
+        (void)prepared->Cleanup();
         return 1;
     }
     const auto& receipt = *launched.value;
@@ -259,7 +301,7 @@ int RunMapTest(int argc, wchar_t** argv) {
     };
     const auto recordRetained = [&] {
         nlohmann::json state{{"elapsed_seconds",elapsed()},{"normal_exit_started",exitStarted},
-            {"exit_stage",exitStage},{"workspace",Utf8(run.wstring())},{"map_sha256",*sha.value},
+            {"exit_stage",exitStage},{"workspace",Utf8(run.wstring())},{"map_sha256",prepared->sourceSha256},
             {"scene","unknown; inspect captured frame"}};
         const auto runtime = receipt.lease->QueryRuntimeEvidence();
         if (runtime.Succeeded() && runtime.value) state["runtime_session"] = {{"nonce",runtime.value->sessionNonce},
@@ -270,7 +312,7 @@ int RunMapTest(int argc, wchar_t** argv) {
             const auto& value = *snapshot.value;
             state["active_process_ids"] = value.activeProcessIds;
             state["prepared_map"] = Utf8(value.preparedMap.wstring()); state["game_map_copy"] = Utf8(value.gameMapCopy.wstring());
-            state["launcher_receipt"] = Utf8(value.launcherReceipt.wstring());
+            state["launcher_receipt"] = value.launcherReceipts.empty() ? std::string() : Utf8(value.launcherReceipts.front().wstring());
             state["window_enumeration_complete"] = value.windowEnumerationComplete;
             state["windows"] = nlohmann::json::array();
             for (const auto& window : value.windows) state["windows"].push_back({{"hwnd",window.window},
@@ -366,9 +408,9 @@ int RunMapTest(int argc, wchar_t** argv) {
                             if (extension == L".ai") return War3Map::Result<std::vector<std::byte>>::Failure("LuaFolder", "SCRIPT_SOURCE_EXTENSION_DENIED", "引导成员不能作为Lua文本来源。");
                             return War3Map::IO::ReadFileBytes(reload.file, 1024 * 1024);
                         }
-                        auto link = Services::ReadLuaFolderLinkFile(map);
+                        auto link = Services::ReadLuaFolderLinkFile(source.map);
                         if (!link.Succeeded()) return {std::nullopt, link.diagnostics};
-                        const auto folder = luaFolderOverride.empty() ? *link.value : std::optional(luaFolderOverride);
+                        const auto folder = source.luaFolder.empty() ? *link.value : std::optional(source.luaFolder);
                           auto files = War3Map::Result<std::vector<Services::LuaFolderFile>>::Success({});
                           bool fromFolder = false;
                         if (folder) {
@@ -376,7 +418,7 @@ int RunMapTest(int argc, wchar_t** argv) {
                             if (!captured.Succeeded()) return {std::nullopt, captured.diagnostics};
                               if (!captured.value->missing) { files.value = captured.value->files; fromFolder = true; }
                         }
-                          if (!fromFolder) files = Services::CaptureMapLuaFiles(map);
+                          if (!fromFolder) files = Services::CaptureMapLuaFiles(source.map);
                         if (!files.Succeeded()) return {std::nullopt, files.diagnostics};
                         auto wanted = Audastra::Runtime32::LuaModuleMember(reload.module);
                           const auto wantedKey = War3Map::Resources::CanonicalImportPath(wanted);
@@ -388,9 +430,9 @@ int RunMapTest(int argc, wchar_t** argv) {
                         return War3Map::Result<std::vector<std::byte>>::Success(*found->bytes);
                     }();
                     if (!bytes.Succeeded()) { Print(bytes.diagnostics); reload.sent = true; continue; }
-                    const std::string source(reinterpret_cast<const char*>(bytes.value->data()), bytes.value->size());
+                    const std::string code(reinterpret_cast<const char*>(bytes.value->data()), bytes.value->size());
                     const auto sent = Services::SubmitLuaTestReload(*receipt.luaMailbox,
-                        {"module:" + reload.module, source, snapshot.generation});
+                        {"module:" + reload.module, code, snapshot.generation});
                     reload.sent = true;
                     if (!sent.Succeeded() || !sent.value) { Print(sent.diagnostics); continue; }
                     reload.sequence = *sent.value;
@@ -421,21 +463,17 @@ int RunMapTest(int argc, wchar_t** argv) {
     }
     pollRuntime();
     bool exitKnown = false, gameExitZero = true;
-    if (receipt.lease) for (const auto& process : receipt.lease->ProcessExits()) {
-        std::cout << "process_exit=" << nlohmann::json{{"pid",process.processId},{"launcher",process.launcher},{"game",process.game},
-            {"known",process.known},{"exit_code",process.exitCode},{"program",process.program}}.dump() << std::endl;
-        if (process.game) { exitKnown = true; gameExitZero &= process.known && process.exitCode == 0; }
+    if (receipt.lease) {
+        PrintProcessExits(*receipt.lease);
+        for (const auto& process : receipt.lease->ProcessExits())
+            if (process.game) { exitKnown = true; gameExitZero &= process.known && process.exitCode == 0; }
     }
     if (const auto crash = receipt.lease ? receipt.lease->CrashReport() : std::nullopt)
         std::cout << "game_crash=" << nlohmann::json{{"report",War3Map::IO::GenericPathUtf8(crash->file)},{"reasons",crash->reasons},
             {"stack",crash->stack}}.dump() << std::endl;
     const auto cleaned = receipt.lease ? receipt.lease->Cleanup() : War3Map::Status::Ok();
     Print(cleaned.diagnostics);
-    auto files = (*workspace.value)->Cleanup(true);
-    if (inputFiles) {
-        const auto input = inputFiles->Cleanup(true);
-        files.diagnostics.insert(files.diagnostics.end(), input.diagnostics.begin(), input.diagnostics.end());
-    }
+    const auto files = prepared->Cleanup();
     Print(files.diagnostics);
     // 游戏被强制结束时退出码非零，租约照常清理副本；两者分别报告。
     std::cout << "game_exited=true\ngame_exit_clean=" << (cleaned.Succeeded() ? "true" : "false")
@@ -451,6 +489,130 @@ int RunMapTest(int argc, wchar_t** argv) {
             ? (exitKnown && gameExitZero && !stopped ? "unacknowledged_but_original_game_exited_zero" : "unacknowledged_exit_not_proven")
             : "transport_completed_or_game_already_exited"}}.dump() << std::endl;
     return !inputFailed && !shotFailed && !missed && cleaned.Succeeded() && files.Succeeded() && exitKnown && gameExitZero ? 0 : 1;
+}
+
+int RunMatchTest(int argc, wchar_t** argv) {
+    namespace Match = War3Map::Match;
+    using News = Match::GameHost::News;
+    if (argc < 5) return 2;
+    Source source{argv[2], argv[3], argv[4]};
+    source.hotReload = false;
+    std::vector<Match::SeatChoice> choices;
+    std::size_t windows = 2, main = Match::GameHost::kNobody;
+    double seconds = 60, afterEnd = 0;
+    bool graphicsOnlyMain = false, startWithout = false;
+    Services::MapTestDisplay display;
+    struct Close { double after = 0; std::size_t window = 0; };
+    std::vector<Close> closes;
+    try {
+        for (int index = 5; index < argc; ++index) {
+            const std::wstring option = argv[index];
+            if (source.Read(option, argc, argv, index)) continue;
+            if (option == L"--first-graphics-only") graphicsOnlyMain = true;
+            else if (option == L"--start-without-missing") startWithout = true;
+            else if (index + 1 >= argc) return 2;
+            else if (option == L"--windows") windows = static_cast<std::size_t>(Number(argv[++index]));
+            else if (option == L"--main") main = static_cast<std::size_t>(Number(argv[++index]));
+            else if (option == L"--seconds") seconds = Number(argv[++index]);
+            else if (option == L"--after-end") afterEnd = Number(argv[++index]); // 游戏自己结束以后，窗口再留多久
+            else if (option == L"--renderer") {
+                const auto renderer = Services::ParseMapTestRenderer(Utf8(argv[++index]));
+                if (!renderer) return 2;
+                display.renderer = *renderer;
+            }
+            // 按座位的先后：w 窗口，c0 c1 c2 简单、中等、疯狂的电脑，- 空着，用逗号隔开。
+            else if (option == L"--seats") for (const wchar_t* at = argv[++index]; *at; at += *at == L',') {
+                const wchar_t kind = *at++;
+                Match::SeatChoice choice;
+                if (kind == L'w') choice.use = Match::SeatUse::Window;
+                else if (kind == L'c' && *at >= L'0' && *at <= L'2') { choice.use = Match::SeatUse::Computer; choice.skill = static_cast<std::uint8_t>(*at++ - L'0'); }
+                else if (kind != L'-') return 2;
+                if (*at && *at != L',') return 2;
+                choices.push_back(choice);
+            }
+            // 第几秒关掉第几个窗口，和点窗口右上角的叉一样。
+            else if (option == L"--close-window" && index + 2 < argc) { closes.push_back({Number(argv[index + 1]), static_cast<std::size_t>(Number(argv[index + 2]))}); index += 2; }
+            else return 2;
+        }
+    } catch (const std::exception&) { std::cerr << "MAP_TEST_INPUT_ARGUMENT: invalid numeric argument\n"; return 2; }
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); // 窗口按实际像素摆
+    const auto progress = [](std::string_view stage) { std::cout << "stage=" << stage << std::endl; };
+    auto prepared = Prepare(source, progress);
+    if (!prepared) return 1;
+    const auto finish = [&](int code) { Print(prepared->Cleanup().diagnostics); return code; };
+    std::optional<Match::LocalMatch> match;
+    prepared->artifact.display = display;
+    prepared->artifact.openMatch = [&](const Services::MapTestLaunchPlan& plan) {
+        using Windows = War3Map::Result<std::vector<War3Map::Runtime::MatchWindow>>;
+        Match::LocalMatchRequest request;
+        request.map = plan.testMap;
+        request.gamePath = Utf8(plan.gameMapCopy.lexically_relative(plan.workingDirectory).wstring());
+        request.gameRoot = plan.workingDirectory;
+        request.main = main;
+        request.author = Match::LanPlayerName();
+        request.graphicsOnlyMain = graphicsOnlyMain;
+        if (choices.empty()) {
+            const auto read = Match::ReadMatchMap(plan.testMap, plan.workingDirectory);
+            if (!read.Succeeded()) return Windows{std::nullopt, read.diagnostics};
+            choices = Match::UsualChoices(read.value->table, windows);
+        }
+        request.choices = choices;
+        request.areas = Match::ArrangeWindowsOn(nullptr, Match::WindowsIn(choices));
+        auto opened = Match::OpenLocalMatch(request);
+        if (!opened.Succeeded()) return Windows{std::nullopt, opened.diagnostics};
+        match = std::move(*opened.value);
+        return Windows::Success(match->windows);
+    };
+    const auto launched = Script::LaunchMapTest(prepared->artifact, progress);
+    Print(launched.diagnostics);
+    if (!launched.Succeeded() || !launched.value || !match) return finish(1);
+    auto& lease = *launched.value->lease;
+    std::cout << "launched=true\nlauncher_pid=" << launched.value->launcherProcessId << "\nport=" << match->server->Port() << std::endl;
+    const auto start = std::chrono::steady_clock::now();
+    const auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
+    const auto print = [&](const char* what, nlohmann::json line) { line["elapsed_seconds"] = elapsed(); std::cout << what << '=' << line.dump() << std::endl; };
+    constexpr std::array kinds{"arrived", "wrong_map", "started", "loaded", "playing", "left", "slow", "caught_up", "out_of_step", "over"};
+    std::map<std::uint32_t, War3Map::Runtime::MatchStage> stages;
+    double playing = -1, told = 0, over = -1;
+    const auto count = [&] { const auto tally = match->server->Count(); return nlohmann::json{{"steps", tally.steps}, {"compared", tally.compared}, {"apart", tally.apart}}; };
+    while (lease.IsActive() && (over < 0 ? (playing < 0 ? elapsed() < 600 : elapsed() - playing < seconds) : elapsed() - over < afterEnd)) {
+        const auto open = lease.MatchWindows();
+        for (const auto& window : open) if (const auto [at, fresh] = stages.try_emplace(window.processId, window.stage); fresh || at->second != window.stage) {
+            at->second = window.stage;
+            RECT place{};
+            GetWindowRect(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(window.window)), &place);
+            print("window", {{"pid", window.processId}, {"title", window.title}, {"stage", static_cast<unsigned>(window.stage)}, {"rect", {place.left, place.top, place.right, place.bottom}}});
+        }
+        for (const auto& news : match->server->TakeNews()) {
+            nlohmann::json line{{"kind", kinds.at(static_cast<std::size_t>(news.kind))}, {"game_ms", news.at}};
+            if (news.player != Match::GameHost::kNobody) line["player"] = match->names.at(news.player);
+            if (news.reason) line["reason"] = news.reason;
+            if (!news.sides.empty()) line["sides"] = news.sides;
+            print("news", std::move(line));
+            if (news.kind == News::Kind::Playing) playing = elapsed();
+            if (news.kind == News::Kind::Over) over = elapsed();
+        }
+        if (startWithout && elapsed() > 60) { startWithout = false; match->server->Start(); }
+        if (playing >= 0 && elapsed() - told >= 10) { told = elapsed(); print("match", count()); }
+        for (auto close = closes.begin(); close != closes.end();) {
+            if (playing < 0 || elapsed() - playing < close->after) { ++close; continue; }
+            const auto title = close->window < match->colours.size() ? Match::SeatTitle(match->colours[close->window]) : std::string();
+            const auto found = std::ranges::find(open, title, &Script::MapTestMatchWindow::title);
+            const bool asked = found != open.end() && PostMessageW(reinterpret_cast<HWND>(static_cast<std::uintptr_t>(found->window)), WM_CLOSE, 0, 0);
+            print("close", {{"title", title}, {"asked", asked}});
+            close = closes.erase(close);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    const auto tally = match->server->Count();
+    print("match", count());
+    if (lease.IsActive()) Print(lease.Stop().diagnostics);
+    while (lease.IsActive()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    PrintProcessExits(lease);
+    const auto cleaned = lease.Cleanup();
+    Print(cleaned.diagnostics);
+    std::cout << "played=" << (playing >= 0 ? "true" : "false") << "\nin_step=" << (tally.compared && !tally.apart ? "true" : "false") << std::endl;
+    return finish(playing >= 0 && !tally.apart && cleaned.Succeeded() ? 0 : 1);
 }
 
 int RunExternalDependenciesStatus(int argc, wchar_t** argv) {

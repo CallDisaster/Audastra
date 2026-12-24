@@ -8,6 +8,7 @@ target_link_libraries(
         War3MapEditor::ObjectData
         War3MapEditor::UiLibrary
         War3MapEditor::GameUi
+        War3MapEditor::Match
         War3MapEditor::ScriptBuild
         War3MapEditor::Services
         War3MapEditor::RenderSupport)

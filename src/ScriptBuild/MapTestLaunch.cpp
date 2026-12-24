@@ -32,6 +32,7 @@ namespace War3Map::Script {
 struct MapTestLaunchLease::Impl {
 #ifdef _WIN32
     HANDLE job = nullptr;
+    HANDLE together = nullptr; // 套在里面的 Job，只有这里拿着：几个窗口打一局时，编辑器不在了它们一起结束
     HANDLE launcher = nullptr;
     HANDLE completion = nullptr;
     std::atomic<DWORD> launcherId{0};
@@ -42,7 +43,8 @@ struct MapTestLaunchLease::Impl {
     bool coverageConfirmed = false;
     DWORD exitCode = STILL_ACTIVE;
     bool cleaned = false;
-    std::filesystem::path receipt;
+    bool stopped = false; // 是 Stop 结束的
+    std::vector<std::filesystem::path> receipts;
     std::filesystem::path preparedMap, gameMapCopy;
     std::shared_ptr<Services::MapTestWorkspaceLease> mapFiles;
     std::vector<HANDLE> protectedDirectories;
@@ -124,6 +126,7 @@ struct MapTestLaunchLease::Impl {
         }
         if (launcher) { CloseHandle(launcher); launcher = nullptr; }
         if (completion) { CloseHandle(completion); completion = nullptr; }
+        if (together) { CloseHandle(together); together = nullptr; }
         if (job) { CloseHandle(job); job = nullptr; }
     }
     void Observe() noexcept {
@@ -200,6 +203,7 @@ Status MapTestLaunchLease::Stop() {
     if (impl_->finished || !impl_->job) return Status::Ok();
     if (!TerminateJobObject(impl_->job, 1))
         return Status::Failure("Map.Test", "MAP_TEST_STOP_FAILED", "无法结束本次测试的游戏进程（Win32=" + std::to_string(GetLastError()) + "）。");
+    impl_->stopped = true;
     return Status::Ok();
 #else
     return Status::Failure("Map.Test", "MAP_TEST_STOP_FAILED", "当前平台不支持结束测试。");
@@ -258,6 +262,28 @@ void* MapTestLaunchLease::GameWindow() const {
 #else
     return nullptr;
 #endif
+}
+
+std::vector<MapTestMatchWindow> MapTestLaunchLease::MatchWindows() const {
+    std::vector<MapTestMatchWindow> windows;
+#ifdef _WIN32
+    const auto processes = ProcessIds();
+    struct Search { const std::vector<std::uint32_t>& processes; std::vector<MapTestMatchWindow>& windows; } search{processes, windows};
+    if (!processes.empty()) EnumWindows([](HWND window, LPARAM parameter) -> BOOL {
+        auto& found = *reinterpret_cast<Search*>(parameter);
+        const auto stage = reinterpret_cast<ULONG_PTR>(GetPropW(window, Runtime::kMatchStageProperty));
+        DWORD process = 0;
+        GetWindowThreadProcessId(window, &process);
+        if (!stage || std::find(found.processes.begin(), found.processes.end(), process) == found.processes.end()) return TRUE;
+        std::array<wchar_t, 256> title{};
+        std::array<char, 1024> utf8{};
+        const auto length = GetWindowTextW(window, title.data(), static_cast<int>(title.size()));
+        const auto bytes = length > 0 ? WideCharToMultiByte(CP_UTF8, 0, title.data(), length, utf8.data(), static_cast<int>(utf8.size()), nullptr, nullptr) : 0;
+        found.windows.push_back({reinterpret_cast<std::uintptr_t>(window), process, static_cast<Runtime::MatchStage>(stage - 1), std::string(utf8.data(), static_cast<std::size_t>(bytes))});
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&search));
+#endif
+    return windows;
 }
 
 bool MapTestLaunchLease::PressSpace() const {
@@ -452,7 +478,7 @@ Result<MapTestRetainedSnapshot> MapTestLaunchLease::InspectRetainedState() const
     MapTestRetainedSnapshot snapshot;
     snapshot.activeProcessIds = ProcessIds(); snapshot.processes = ProcessExits();
     std::lock_guard lock(impl_->lifecycle);
-    snapshot.preparedMap = impl_->preparedMap; snapshot.gameMapCopy = impl_->gameMapCopy; snapshot.launcherReceipt = impl_->receipt;
+    snapshot.preparedMap = impl_->preparedMap; snapshot.gameMapCopy = impl_->gameMapCopy; snapshot.launcherReceipts = impl_->receipts;
     struct Context { MapTestRetainedSnapshot& value; bool truncated = false; } context{snapshot};
     const auto visit = [](HWND window, LPARAM parameter) -> BOOL {
         auto& context = *reinterpret_cast<Context*>(parameter); auto& value = context.value;
@@ -546,6 +572,33 @@ Result<Services::RuntimeTestSnapshot> MapTestLaunchLease::QueryRuntimeEvidence()
     return Result<Services::RuntimeTestSnapshot>::Failure("Map.Test", "RUNTIME_TEST_UNAVAILABLE", "本次测试没有运行库证据会话。");
 }
 
+#ifdef _WIN32
+namespace {
+// 启动器的回执里写着的出错原因；没写、读不出来时为空。
+std::string ReceiptProblem(const std::filesystem::path& receipt) {
+    std::string problem;
+    const auto sha = Sha256File(receipt);
+    const auto bytes = sha.Succeeded() ? ReadVerifiedFile(receipt, *sha.value, 256 * 1024) : Result<std::vector<std::byte>>{};
+    if (!bytes.Succeeded()) return problem;
+    const auto report = nlohmann::json::parse(reinterpret_cast<const char*>(bytes.value->data()),
+        reinterpret_cast<const char*>(bytes.value->data()) + bytes.value->size(), nullptr, false);
+    const auto schema = report.is_object() ? report.find("schema") : report.end();
+    if (schema == report.end() || !schema->is_string() || *schema != "audastra-warcraft-launch-v1") return problem;
+    const auto stage = report.find("errorStage"), error = report.find("errorWin32");
+    if (stage != report.end() && stage->is_string() && error != report.end() && error->is_number_unsigned())
+        problem += " 独立运行时阶段=" + stage->get<std::string>() + "，Win32=" + std::to_string(error->get<unsigned>()) + "。";
+    const auto add = [&problem](const nlohmann::json& object, const char* name, std::size_t limit) {
+        const auto text = object.find(name);
+        if (text != object.end() && text->is_string() && !text->get_ref<const std::string&>().empty()) problem += " " + text->get<std::string>().substr(0, limit);
+    };
+    add(report, "providerFailureText", 4096);
+    add(report, "nativeObserverFailureText", 4096);
+    if (const auto owned = report.find("ownedLua"); owned != report.end() && owned->is_object()) add(*owned, "failureText", 8192);
+    return problem;
+}
+} // namespace
+#endif
+
 Status MapTestLaunchLease::Cleanup() {
 #ifdef _WIN32
     if (IsActive()) return Status::Failure("Map.Test", "MAP_TEST_STILL_ACTIVE", "游戏进程树仍在运行或终态未确认，测试副本已保留。");
@@ -560,36 +613,13 @@ Status MapTestLaunchLease::Cleanup() {
     impl_->protectedFiles.clear();
     impl_->cleaned = true;
     const auto crash = impl_->Crash();
-    if (impl_->exitCode != 0 || crash) {
+    if ((impl_->exitCode != 0 && !impl_->stopped) || crash) {
         std::string detail = "游戏测试进程已退出（代码=" + std::to_string(impl_->exitCode) + "）。";
         if (crash) detail = "游戏出错退出了：" + crash->Summary() + "（代码=" + std::to_string(impl_->exitCode) + "）。游戏自己的出错报告：" + IO::GenericPathUtf8(crash->file);
-        if (!impl_->receipt.empty()) {
-            const auto sha = Sha256File(impl_->receipt);
-            const auto bytes = sha.Succeeded() ? ReadVerifiedFile(impl_->receipt, *sha.value, 256 * 1024)
-                : Result<std::vector<std::byte>>{};
-            if (bytes.Succeeded()) {
-                const auto report = nlohmann::json::parse(reinterpret_cast<const char*>(bytes.value->data()),
-                    reinterpret_cast<const char*>(bytes.value->data()) + bytes.value->size(), nullptr, false);
-                const auto schema = report.is_object() ? report.find("schema") : report.end();
-                if (schema != report.end() && schema->is_string() && *schema == "audastra-warcraft-launch-v1") {
-                    const auto stage = report.find("errorStage"), error = report.find("errorWin32");
-                    if (stage != report.end() && stage->is_string() && error != report.end() && error->is_number_unsigned())
-                        detail += " 独立运行时阶段=" + stage->get<std::string>() + "，Win32=" + std::to_string(error->get<unsigned>()) + "。";
-                    const auto providerFailure = report.find("providerFailureText");
-                    if (providerFailure != report.end() && providerFailure->is_string() && !providerFailure->get_ref<const std::string&>().empty())
-                        detail += " " + providerFailure->get<std::string>().substr(0, 4096);
-                    const auto observerFailure = report.find("nativeObserverFailureText");
-                    if (observerFailure != report.end() && observerFailure->is_string() && !observerFailure->get_ref<const std::string&>().empty())
-                        detail += " " + observerFailure->get<std::string>().substr(0, 4096);
-                    const auto owned = report.find("ownedLua");
-                    if (owned != report.end() && owned->is_object()) {
-                        const auto failure = owned->find("failureText");
-                        if (failure != owned->end() && failure->is_string())
-                            detail += " " + failure->get<std::string>().substr(0, 8192);
-                    }
-                }
-            }
-            detail += " 报告：" + IO::GenericPathUtf8(impl_->receipt);
+        for (const auto& receipt : impl_->receipts) {
+            const auto problem = ReceiptProblem(receipt);
+            if (problem.empty() && impl_->receipts.size() > 1) continue; // 几个窗口时只说出了错的
+            detail += problem + " 报告：" + IO::GenericPathUtf8(receipt);
         }
         result.diagnostics.push_back({DiagnosticSeverity::Error, "Map.Test", "MAP_TEST_PROCESS_EXIT", std::move(detail), std::nullopt});
     }
@@ -622,7 +652,11 @@ void RecordLaunchFailureEvidence(const Services::MapTestArtifact& artifact, cons
 Result<MapTestLaunchReceipt> LaunchMapTest(const Services::MapTestArtifact& artifact,
     const Services::MapTestProgress& progress) {
     // 每次真正发起都核对所选游戏、实际脚本依赖与冻结副本。
-    const auto plan = BuildIndependentMapTestLaunchPlan(artifact, progress);
+    auto plan = BuildIndependentMapTestLaunchPlan(artifact, progress);
+    if (plan.Succeeded()) {
+        auto matched = Services::AddMapTestMatchWindows(artifact, *plan.value);
+        if (!matched.Succeeded()) plan = {std::nullopt, std::move(matched.diagnostics)};
+    }
     if (!plan.Succeeded()) {
         RecordLaunchFailureEvidence(artifact, plan.diagnostics);
         Result<MapTestLaunchReceipt> result; result.diagnostics = plan.diagnostics; return result;
@@ -740,11 +774,20 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
         const auto parent = plan.runtimeReceipt.parent_path();
         if ((!CreateDirectoryW(parent.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) || !holdDirectory(parent))
             return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_RUNTIME_RECEIPT", "无法保护独立运行时的回执目录。");
-        state->receipt = plan.runtimeReceipt;
+        // 第二个窗口起，启动器把回执写在同名加 -2、-3 的文件里。
+        state->receipts.push_back(plan.runtimeReceipt);
+        for (std::size_t window = 2; window <= plan.matchWindows; ++window)
+            state->receipts.push_back(parent / (plan.runtimeReceipt.stem().wstring() + L"-" + std::to_wstring(window) + plan.runtimeReceipt.extension().wstring()));
     }
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{}; // 明确没有KILL_ON_JOB_CLOSE或breakaway。
     if (!SetInformationJobObject(state->job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
         return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_LAUNCH_JOB", "无法配置可继续运行的游戏测试Job，测试尚未启动。");
+    if (plan.match) {
+        state->together = CreateJobObjectW(nullptr, nullptr);
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!state->together || !SetInformationJobObject(state->together, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+            return Result<MapTestLaunchReceipt>::Failure("Map.Test", "MAP_TEST_LAUNCH_JOB", "无法让几个游戏窗口跟着编辑器一起结束，测试尚未启动。");
+    }
     state->completion = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
     JOBOBJECT_ASSOCIATE_COMPLETION_PORT association{state.get(), state->completion};
     if (!state->completion || !SetInformationJobObject(state->job, JobObjectAssociateCompletionPortInformation, &association, sizeof(association)))
@@ -769,7 +812,7 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
         return found && found->gameIdentity && sameTime(found->created);
     });
     if (!evidence.Succeeded()) return {std::nullopt, evidence.diagnostics};
-    rawState->runtimeEvidence = *evidence.value;
+    if (!plan.match) rawState->runtimeEvidence = *evidence.value; // 这份会话只记得下一个游戏
     // 环境只交给本次创建的进程树，不修改编辑器/作者进程环境；清除上游残留会话。
     std::vector<wchar_t> environment;
     std::vector<std::wstring> environmentRows;
@@ -785,16 +828,17 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
         }
         FreeEnvironmentStringsW(inherited);
     } else return Result<MapTestLaunchReceipt>::Failure("Map.Test", "RUNTIME_TEST_ENVIRONMENT", "无法冻结本次测试的子进程环境。");
-    const auto& nonce = rawState->runtimeEvidence->Nonce();
-    const auto entry = std::wstring(Audastra::Runtime32::kRuntimeTestEnvironment) + L"=" + std::wstring(nonce.begin(), nonce.end());
-    environmentRows.push_back(entry);
+    if (rawState->runtimeEvidence) {
+        const auto& nonce = rawState->runtimeEvidence->Nonce();
+        environmentRows.push_back(std::wstring(Audastra::Runtime32::kRuntimeTestEnvironment) + L"=" + std::wstring(nonce.begin(), nonce.end()));
+    }
     for (const auto& [key, value] : plan.gameEnvironment) environmentRows.push_back(key + L"=" + value);
     std::sort(environmentRows.begin(), environmentRows.end(), [](const auto& a, const auto& b) { return _wcsicmp(a.c_str(), b.c_str()) < 0; });
     for (const auto& row : environmentRows) { environment.insert(environment.end(), row.begin(), row.end()); environment.push_back(0); }
     environment.push_back(0);
     std::shared_ptr<Services::LuaTestMailboxSession> mailbox;
     std::unique_ptr<Services::detail::LuaTestMailboxLaunchHandle> inheritedMailbox;
-    if (plan.useOwnedLuaRuntime) {
+    if (plan.useOwnedLuaRuntime && !plan.match) { // 一个邮箱只管一个游戏；几个窗口时由各自的启动器建自己的
         auto createdMailbox = Services::CreateLuaTestMailboxSession(plan.testMapSha256);
         if (!createdMailbox.Succeeded()) return {std::nullopt, createdMailbox.diagnostics};
         mailbox = *createdMailbox.value;
@@ -808,6 +852,9 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
     if (inheritedMailbox) {
         command += L" --lua-mailbox-handle " + std::to_wstring(inheritedMailbox->Value());
         const auto luaNonce = inheritedMailbox->Nonce();
+        command += L" --lua-session-nonce " + std::wstring(luaNonce.begin(), luaNonce.end());
+    } else if (plan.useOwnedLuaRuntime) {
+        const auto& luaNonce = (*evidence.value)->Nonce();
         command += L" --lua-session-nonce " + std::wstring(luaNonce.begin(), luaNonce.end());
     }
     struct Attributes {
@@ -908,6 +955,8 @@ static Result<MapTestLaunchReceipt> Run(const Services::MapTestLaunchPlan& plan)
     BOOL inJob = FALSE;
     if (!IsProcessInJob(process.hProcess, rawState->job, &inJob) || !inJob)
         return abort("MAP_TEST_LAUNCH_JOB_ASSIGN", "独立启动器的Job归属复核失败，已停止尚未恢复的启动器");
+    if (rawState->together && !AssignProcessToJobObject(rawState->together, process.hProcess))
+        return abort("MAP_TEST_LAUNCH_JOB_ASSIGN", "无法让几个游戏窗口跟着编辑器一起结束，已停止尚未恢复的启动器");
     rawState->launcherGameIdentity = MapTestLaunchLease::Impl::ImageMatches(process.hProcess, rawState->gameImage);
     rawState->launcherProgram = MapTestLaunchLease::Impl::ProgramName(process.hProcess);
     // 使用CreateProcess的原launcher句柄，绝不按PID重开过去身份。

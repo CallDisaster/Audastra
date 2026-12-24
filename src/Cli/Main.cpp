@@ -114,6 +114,7 @@ void PrintUsage() {
         << "  map-edit-save runtime options: --runtime-mode automatic|enabled|disabled --runtime-package <sha256> --approve-native-runtime --runtime-purpose normal|internal_validation|test_run\n"
         << "war3-map-cli map-create <profile> <new-map.w3x> <new-work-directory> <ydwe-root> <war3-root> <name> [author] [--ui-root <ui-root>] [--init-trigger <name> --init-code <jass-line> ...] [--header-code <jass-line> ...] [--add-file <member> <file> ...]\n"
         << "war3-map-cli map-test <map.w3x> <war3-root> <helper-dir> [--ydwe <root>] [--lua-engine owned|ydwe] [--no-hot-reload] [--stop] [--seconds N] [--reload-after <seconds> <module> <file> ...] [--hidden] [--cloaked] [--background-play] [--window-mode windowed|borderless|fullscreen] [--renderer direct3d|opengl] [--cursor-lock] [--press-space] [--screenshot-after <seconds> <out.tga> ...] [--click-after <seconds> <ui-x> <ui-y> ...] [--key-after <seconds> <key[+key]> ...] [--close-after <seconds>] [--exit-timeout <seconds>]\n"
+        << "war3-map-cli map-match <map.w3x> <war3-root> <helper-dir> [--windows N | --seats w,c1,- ...] [--main <seat>] [--seconds N] [--after-end N] [--renderer direct3d|opengl] [--first-graphics-only] [--start-without-missing] [--close-window <seconds> <n> ...] [--ydwe <root>] [--lua-engine owned|ydwe] [--external-dependencies <dir>] (several game windows play one match on this computer)\n"
         << "war3-map-cli map-data-inspect <map-archive-or-directory>\n"
         << "war3-map-cli resource-check <map-archive> <war3-root>\n"
         << "war3-map-cli name-query <map-archive> <source-sha256> <ui-root-or-dash> <game-root-or-dash> <raw-value> <ui-type>\n"
@@ -540,6 +541,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (command == L"map-create") return RunMapCreate(argc, argv);
     if (command == L"map-test") return RunMapTest(argc, argv);
+    if (command == L"map-match") return RunMatchTest(argc, argv);
     if (command == L"external-dependencies-status") return RunExternalDependenciesStatus(argc, argv);
     if (command == L"lua-folder") return RunLuaFolder(argc, argv);
     if (command == L"hlua-inspect" || command == L"hlua-build" || command == L"hlua-ids"

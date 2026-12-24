@@ -379,6 +379,16 @@ void BareCase(const std::filesystem::path& base, const std::filesystem::path& la
     Require(run(prefix + L" --match-window 1;0;0;0;0;0;61;;f730", 5000) == 64 && !std::filesystem::exists(receipt), "a match window must be complete");
     Require(run(prefix + MatchWindowArgument("a") + L" --background-play enabled", 5000) == 64 && !std::filesystem::exists(receipt),
         "a match window decides about foreground, sound and place itself");
+    if (hook == BareHook::MatchWindows) { // 用自带 Lua 环境的图也能多开：邮箱由每个窗口的启动器自己建
+        const auto sha = FileHash(work / relative);
+        const auto luaReceipt = work / L"receipt-lua.json";
+        const auto lua = Quote(launcher.wstring()) + L" --game " + Quote((work / L"war3.exe").wstring()) + L" --map " + Quote(relative)
+            + L" --bootstrap " + Quote(bootstrap.wstring()) + L" --receipt " + Quote(luaReceipt.wstring())
+            + L" --runtime-mode owned-lua --lua-map-sha256 " + std::wstring(sha.begin(), sha.end()) + MatchWindowArgument("lua");
+        Require(run(lua, 5000) == 64 && !std::filesystem::exists(luaReceipt), "the session number is still required");
+        Require(run(lua + L" --lua-session-nonce " + std::wstring(32, L'a'), 22000) == kRuntimeFailure && std::filesystem::exists(luaReceipt),
+            "a match window takes the owned Lua mode without a mailbox handle");
+    }
     // 静音不走游戏命令行（1.27a 不认 -nosound，会连带丢掉 -loadfile），由 bootstrap 让 Miles 替身打不开声卡。
     const bool muted = hook == BareHook::BackgroundPlay || hook == BareHook::WindowCloak;
     auto command = prefix;

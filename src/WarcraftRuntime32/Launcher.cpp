@@ -1115,7 +1115,8 @@ int Run(int argc, wchar_t** argv) {
         const auto terminal = WaitForSingleObject(target.value, 50);
         if (terminal == WAIT_OBJECT_0) break;
         if (terminal != WAIT_TIMEOUT) return abort("game-initialization-wait");
-        if (GetTickCount64() - handshakeStart >= 15000) return abort("runtime-initialization-timeout", WAIT_TIMEOUT);
+        // 几个窗口一起启动时抢磁盘和处理器，慢的机器上多等一会儿。
+        if (GetTickCount64() - handshakeStart >= (match ? 60000u : 15000u)) return abort("runtime-initialization-timeout", WAIT_TIMEOUT);
     }
     result.stage = "runtime-initialized-game-running";
     if (!result.Write(false)) return 65;

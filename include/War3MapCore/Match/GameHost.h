@@ -52,6 +52,9 @@ public:
         Time at = 0; // 开打以后过了多久（游戏里的时间）
         std::vector<std::vector<std::size_t>> sides;
     };
+    struct Tally { // 走了几步，其中几步比对过校验值，几步不一致
+        std::uint64_t steps = 0, compared = 0, apart = 0;
+    };
 
     explicit GameHost(Setup setup);
     ~GameHost();
@@ -75,6 +78,7 @@ public:
     [[nodiscard]] Stage CurrentStage() const noexcept;
     [[nodiscard]] std::size_t Present() const noexcept; // 现在有几个人在里面
     [[nodiscard]] bool Here(std::size_t player) const noexcept;
+    [[nodiscard]] Tally Count() const noexcept;
     [[nodiscard]] std::vector<News> TakeNews();
 
 private:

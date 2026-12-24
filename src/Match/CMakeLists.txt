@@ -2,10 +2,11 @@
 add_library(War3MapMatch STATIC
     GameHost.cpp
     LoopbackPort.cpp
+    MatchPlan.cpp
     MatchServer.cpp
     MatchTable.cpp)
 target_include_directories(War3MapMatch PUBLIC "${PROJECT_SOURCE_DIR}/include")
-target_link_libraries(War3MapMatch PUBLIC War3MapCore PRIVATE ws2_32 bcrypt)
+target_link_libraries(War3MapMatch PUBLIC War3MapCore PRIVATE ws2_32 bcrypt dxgi shcore version)
 target_compile_definitions(War3MapMatch PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_options(War3MapMatch PRIVATE /W4 /permissive- /utf-8)
 add_library(War3MapEditor::Match ALIAS War3MapMatch)

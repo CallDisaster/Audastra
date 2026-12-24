@@ -286,9 +286,16 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
     // 隐身测试必须同时安装后台运行与输入接收器，不能静默切换桌面策略。
     plan.cloakedWindow = artifact.cloakedWindow && plan.backgroundPlay;
     if (plan.cloakedWindow) plan.hiddenDesktop = false;
+    plan.match = static_cast<bool>(artifact.openMatch);
+    if (plan.match && plan.gameModuleSha256 != kMapTestGame127ModuleSha256)
+        return Fail<MapTestLaunchPlan>("MAP_TEST_MATCH_GAME", "多开测试只支持经典 1.27a；所选游戏不是已核验的 1.27a。");
+    if (plan.match && (artifact.hiddenDesktop || artifact.backgroundPlay || artifact.cloakedWindow || artifact.enableLuaHotReload))
+        return Fail<MapTestLaunchPlan>("MAP_TEST_MATCH_OPTIONS", "多开测试不能和后台测试、热重载一起用。");
     const bool silent = artifact.hiddenDesktop || plan.cloakedWindow;
     // 窗口方式只用于作者看着的测试；看不见的测试一律普通窗口、不限制鼠标、默认渲染。
     plan.display = silent ? MapTestDisplay{} : artifact.display;
+    // 几个窗口要一起看：不铺满屏幕，也不把鼠标关在其中一个里。
+    if (plan.match) { plan.display.windowMode = MapTestWindowMode::Windowed; plan.display.cursorLock = false; }
     // 无边框窗口化与限制鼠标由启动组件在游戏进程里接管窗口，只在已核验的 1.27a 上提供。
     const bool windowInProcess = plan.display.windowMode == MapTestWindowMode::Borderless || plan.display.cursorLock;
     if (windowInProcess && plan.gameModuleSha256 != kMapTestGame127ModuleSha256)
@@ -304,8 +311,8 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
     const bool legacyPlugins = !artifact.legacyPluginFiles.empty();
     if (legacyPlugins && plan.gameModuleSha256 != kMapTestGame127ModuleSha256)
         return Fail<MapTestLaunchPlan>("EXTERNAL_DEPENDENCY_DZ_GAME", "KKWE Dz 插件只在已核验的 1.27a 上装入。");
-    if (artifact.useOwnedLuaRuntime || !artifact.runtimeRoot.empty() || described || legacyPlugins || plan.backgroundPlay || windowInProcess) {
-        // 裸模式：地图不需要扩展运行库，只为后台运行、无边框或限制鼠标经过启动器。
+    if (artifact.useOwnedLuaRuntime || !artifact.runtimeRoot.empty() || described || legacyPlugins || plan.backgroundPlay || windowInProcess || plan.match) {
+        // 裸模式：地图不需要扩展运行库，只为后台运行、无边框、限制鼠标或多开经过启动器。
         const bool bare = !artifact.useOwnedLuaRuntime && artifact.runtimeRoot.empty();
         if (!artifact.useOwnedLuaRuntime && artifact.runtimeLayout != MapTestRuntimeLayout::Flat
             && artifact.runtimeLayout != MapTestRuntimeLayout::YdweTree && artifact.runtimeLayout != MapTestRuntimeLayout::PluginConfig)
@@ -388,5 +395,17 @@ Result<MapTestLaunchPlan> BuildMapTestLaunchPlan(const MapTestArtifact& artifact
     if (!executableSha.Succeeded()) { Result<MapTestLaunchPlan> result; result.diagnostics = executableSha.diagnostics; return result; }
     plan.executableSha256 = *executableSha.value;
     return Result<MapTestLaunchPlan>::Success(std::move(plan));
+}
+
+Status AddMapTestMatchWindows(const MapTestArtifact& artifact, MapTestLaunchPlan& plan) {
+    if (!plan.match) return Status::Ok();
+    auto windows = artifact.openMatch(plan);
+    if (!windows.Succeeded()) return {std::move(windows.diagnostics)};
+    for (const auto& window : *windows.value) {
+        if (!Runtime::ValidMatchWindow(window)) return Status::Failure("Map.Test", "MAP_TEST_MATCH_WINDOW", "多开窗口的参数无效，没有启动。");
+        plan.arguments.insert(plan.arguments.end(), {L"--match-window", Runtime::WriteMatchWindow(window)});
+    }
+    plan.matchWindows = windows.value->size();
+    return plan.matchWindows ? Status::Ok() : Status::Failure("Map.Test", "MAP_TEST_MATCH_WINDOW", "多开测试一个窗口都没有，没有启动。");
 }
 } // namespace War3Map::Services
