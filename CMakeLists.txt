@@ -94,6 +94,7 @@ add_subdirectory(src/Plugins)
 add_subdirectory(src/Trigger)
 add_subdirectory(src/ObjectData)
 add_subdirectory(src/Collab)
+add_subdirectory(src/Match)
 add_subdirectory(src/Jass)
 # Shared, standalone JAPI SDK. No game hooks or module authorization are enabled by this build.
 set(AJ_BUILD_TESTS ${WAR3MAPEDITOR_BUILD_TESTS})
