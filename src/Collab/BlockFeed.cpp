@@ -16,9 +16,7 @@ bool BlockFeed::Want(const std::vector<BlockRange>& ranges) {
 std::optional<BlockFeed::Block> BlockFeed::Next() {
     auto& range = ranges_.front();
     Block block{range.first, std::string(signature_->BlockBytes(range.first), '\0')};
-    input_.clear();
-    input_.seekg(static_cast<std::streamoff>(static_cast<std::uint64_t>(range.first) * signature_->blockSize));
-    if (!input_.read(block.bytes.data(), static_cast<std::streamsize>(block.bytes.size()))) return std::nullopt;
+    if (file_.Read(static_cast<std::uint64_t>(range.first) * signature_->blockSize, block.bytes) != block.bytes.size()) return std::nullopt;
     ++range.first;
     if (!--range.count) ranges_.pop_front();
     return block;

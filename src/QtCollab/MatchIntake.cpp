@@ -5,6 +5,7 @@
 #include <Windows.h>
 
 #include <array>
+#include <chrono>
 #include <cstdio>
 
 namespace War3Map::QtCollab {
@@ -151,9 +152,11 @@ void SweepMatchFiles(const std::filesystem::path& library) {
     };
     std::vector<std::filesystem::path> maps;
     each(library, [&](const auto& path) { maps.push_back(path); });
-    for (const auto& map : maps) each(map / L"team", [](const auto& path) {
+    // 刚写过的可能是另一个编辑器正要收的，还没来得及占住。
+    const auto recent = std::filesystem::file_time_type::clock::now() - std::chrono::seconds(10);
+    for (const auto& map : maps) each(map / L"team", [&](const auto& path) {
         std::error_code failed;
-        if (path.filename().wstring().starts_with(kPrefix)) std::filesystem::remove(path, failed);
+        if (path.filename().wstring().starts_with(kPrefix) && std::filesystem::last_write_time(path, failed) < recent && !failed) std::filesystem::remove(path, failed);
     });
 }
 

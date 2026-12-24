@@ -1,5 +1,7 @@
 #include "RoomTestSupport.h"
 
+#include <windows.h>
+
 namespace {
 using namespace CollabTest;
 
@@ -130,6 +132,24 @@ void TestFileBlocks(const Library& library) {
     Require(same.Succeeded() && same.value->MissingBytes() <= kFileBlockBytes, "an identical file needs at most its short tail");
     auto none = FileAssembly::Start(root / "none", *signature.value, root / "missing");
     Require(none.Succeeded() && none.value->MissingBytes() == content.size() && none.value->ReusedBytes() == 0, "no old file");
+    // 找相同的块的时候，作者照样能存盘：换上新的一份。正往外传的那份，它的主人照样能删。
+    CollabTest::Write(root / "open", old);
+    CollabTest::Write(root / "saving", "the map as it is now");
+    bool saved = false;
+    auto during = FileAssembly::Start(root / "during", *signature.value, root / "open", [&] {
+        if (!saved) saved = ReplaceFileW((root / "open").c_str(), (root / "saving").c_str(), (root / "backup").c_str(), REPLACEFILE_WRITE_THROUGH, nullptr, nullptr) != 0;
+        Require(saved, "the author saves meanwhile: " + std::to_string(GetLastError()));
+        return true;
+    });
+    Require(during.Succeeded() && saved && during.value->MissingBytes() + during.value->ReusedBytes() == content.size() && during.value->ReusedBytes() > content.size() * 9 / 10
+        && ReadAll(root / "open") == "the map as it is now", "the old one is read to its end");
+    BlockFeed feed(std::make_shared<const FileSignature>(*signature.value), root / "new");
+    Require(feed.Want({{0, 2}}) && feed.Next()->bytes == content.substr(0, kFileBlockBytes), "the first block");
+    Require(std::filesystem::remove(root / "new") && !std::filesystem::exists(root / "new"), "its owner deletes it");
+    Require(feed.Next()->bytes == content.substr(kFileBlockBytes, kFileBlockBytes) && !feed.Waiting(), "what was begun goes on");
+    Require(BlockFeed(std::make_shared<const FileSignature>(*signature.value), root / "new").Want({{0, 1}}), "asking is harmless");
+    BlockFeed gone(std::make_shared<const FileSignature>(*signature.value), root / "new");
+    Require(gone.Want({{0, 1}}) && !gone.Next(), "a file which is not there");
     auto huge = *signature.value;
     huge.size = 2ull * 1024 * 1024 * 1024;
     const auto refused = FileAssembly::Start(root / "huge", std::move(huge), {});

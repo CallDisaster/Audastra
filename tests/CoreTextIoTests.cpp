@@ -1,12 +1,15 @@
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/IO/SharedFile.h"
 #include "War3MapCore/Text/TextUtil.h"
 
 #include <array>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace {
 
@@ -74,12 +77,39 @@ void TestFileBytes() {
         "path UTF-8 encoding");
 }
 
+void TestSharedFile() { // 开着的时候，别人照样能删、能换；这里读到的还是打开时的那一份
+    using namespace War3Map::IO;
+    ScratchDirectory scratch;
+    const auto write = [&](const char* name, const char* text) {
+        const auto path = scratch.Path() / name;
+        Require(WriteFileBytes(path, std::as_bytes(std::span(std::string_view(text)))).Succeeded(), "write a small file");
+        return path;
+    };
+    const auto read = [](const SharedFile& file, std::uint64_t from, std::size_t most) {
+        std::string text(most, '?');
+        text.resize(file.Read(from, text));
+        return text;
+    };
+    const auto path = write("map", "0123456789");
+    const SharedFile first(path);
+    Require(first.IsOpen() && first.Size() == 10 && read(first, 0, 4) == "0123" && read(first, 7, 10) == "789" && read(first, 10, 5).empty() && read(first, 99, 5).empty(), "read from anywhere");
+    Require(std::filesystem::remove(path) && !std::filesystem::exists(path), "somebody deletes it");
+    (void)write("map", "another");
+    Require(read(first, 0, 10) == "0123456789" && read(SharedFile(path), 0, 10) == "another", "the old one is still read");
+    auto moved = SharedFile(path);
+    const auto held = std::move(moved);
+    Require(!moved.IsOpen() && read(moved, 0, 1).empty() && !moved.Size() && read(held, 0, 7) == "another", "handed on");
+    const SharedFile none(scratch.Path() / "none"), folder(scratch.Path());
+    Require(!none.IsOpen() && !none.Size() && read(none, 0, 1).empty() && !folder.IsOpen(), "nothing to read");
+}
+
 } // namespace
 
 int main() {
     try {
         TestText();
         TestFileBytes();
+        TestSharedFile();
         std::cout << "Core text and file byte tests passed\n";
         return 0;
     } catch (const std::exception& error) {

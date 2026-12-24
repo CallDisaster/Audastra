@@ -4,8 +4,10 @@
 #include "AppHelpers.h"
 #include "MapSettingsModule.h"
 #include "MapTestFolder.h"
+#include "MatchIntake.h"
 #include "MatchTestDialog.h"
 #include "MatchTestRun.h"
+#include "RoomFolder.h"
 #include "RoomMatchGame.h"
 #include "SoundsModule.h"
 #include "TriggerModule.h"
@@ -67,11 +69,13 @@ void MainWindow::TestMap() { (void)StartMapTest(true); }
 
 void MainWindow::SweepLeftoverMapTestCopies() {
     // 上次编辑器先于游戏关掉时留下的测试副本。只删登记过、没人用、内容没变的；在后台做，不碰没有登记的旧副本。
+    // 一起测试时从房间里收来、没来得及删的也在这时收走。
     const std::vector<std::filesystem::path> directories{
         std::filesystem::path(QDir(QtCommon::InstallationRoot()).filePath(QStringLiteral("test-maps")).toStdWString()),
         std::filesystem::path(QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
             .filePath(QStringLiteral("test-maps")).toStdWString())};
-    auto* worker = QThread::create([directories] {
+    auto* worker = QThread::create([directories, library = std::filesystem::path(War3Map::QtCollab::RoomFolder::LibraryRoot().toStdWString())] {
+        War3Map::QtCollab::SweepMatchFiles(library);
         Services::MapTestCopySweep total;
         for (const auto& directory : directories) {
             const auto swept = Services::SweepMapTestCopies(directory);

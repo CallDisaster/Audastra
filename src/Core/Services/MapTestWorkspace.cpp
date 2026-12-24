@@ -10,7 +10,7 @@
 #include <utility>
 
 #ifdef _WIN32
-#include <windows.h>
+#include "../IO/PosixDelete.h"
 #endif
 
 namespace War3Map::Services {
@@ -222,8 +222,9 @@ Status MapTestWorkspaceLease::Cleanup(bool gameTerminalConfirmed) {
         const auto sha = Sha256Handle(file.handle);
         if (!sha.Succeeded() || *sha.value != file.sha)
             return fail("MAP_TEST_CLEANUP_PARTIAL", "取得删除句柄时文件内容变化或无法核对；当前及剩余项保留。");
+        // 房间里还有人在收这份地图时，联机那边开着它；名字要马上没有，下面的目录才删得掉。
         FILE_DISPOSITION_INFO disposition{TRUE};
-        if (!SetFileInformationByHandle(file.handle, FileDispositionInfo, &disposition, sizeof(disposition)))
+        if (!IO::PosixDelete(file.handle) && !SetFileInformationByHandle(file.handle, FileDispositionInfo, &disposition, sizeof(disposition)))
             return fail("MAP_TEST_CLEANUP_PARTIAL", "已清理部分冻结文件，仍有原句柄删除失败；剩余项保留，不能称全部清理成功。");
         CloseHandle(file.handle); file.handle = INVALID_HANDLE_VALUE;
     }

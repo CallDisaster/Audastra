@@ -1,5 +1,6 @@
 #include "War3MapCore/Services/MapTestService.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/SharedFile.h"
 #include "War3MapCore/Services/MapTestWorkspace.h"
 #include "War3MapCore/VerifiedFile.h"
 
@@ -440,7 +441,10 @@ void WorkspaceLeaseCleansOnlyFrozenIdentity() {
     Write(owned / "unknown-new-file", "external new member");
     Require(!(*lease.value)->Cleanup(true).Succeeded() && std::filesystem::exists(owned / "input.w3x"), "unknown newly added file preserves all frozen input files");
     std::filesystem::remove(owned / "unknown-new-file");
+    const IO::SharedFile sending(owned / "prepared/test.w3x"); // 房间里还有人在收这一份
     Require((*lease.value)->Cleanup(true).Succeeded() && !std::filesystem::exists(owned), "terminal cleanup deletes only bound known handles and empty owned dirs");
+    std::string rest(13, '?');
+    Require(sending.Read(0, rest) == rest.size() && rest == "frozen-output", "whoever still reads it may finish");
     Require(*Sha256File(f.source).value == f.sha, "workspace cleanup never touches author source");
 }
 void EmptyWorkspaceRefreshKeepsRootDuringPreparation() {

@@ -106,6 +106,7 @@ add_library(War3MapCore STATIC
     Text/SourceEncoding.cpp
     Text/SlkCells.cpp
     IO/FileBytes.cpp
+    IO/SharedFile.cpp
     Resources/ClassicObjectTexture.cpp
     Resources/ImportTable.cpp
     Resources/ResourceResolver.cpp

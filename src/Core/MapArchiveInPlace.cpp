@@ -1,3 +1,4 @@
+#include "IO/PosixDelete.h"
 #include "MapBackupStorage.h"
 
 #include <exception>
@@ -422,11 +423,7 @@ Result<InPlaceSaveResult> MapArchiveSession::SaveInPlace(std::span<const MemberR
     if (originalOwned) {
         // 仅源卷恢复临时文件：身份已核实且备份已落盘。POSIX unlink在本删除句柄
         // 关闭时移除目录项，既有图标/其它reader仍可读取原对象，不依赖它们先关闭。
-        // FileDispositionInfoEx的ABI类值为21；避免为旧目标宏扩大公共头/平台定义。
-        struct RecoveryDispositionInfo { DWORD flags; } disposition{0x00000001u | 0x00000002u}; // DELETE | POSIX_SEMANTICS
-        constexpr auto dispositionClass = static_cast<FILE_INFO_BY_HANDLE_CLASS>(21);
-        recoveryDispositionAccepted = SetFileInformationByHandle(recoveryFile.Get(), dispositionClass,
-            &disposition, sizeof(disposition)) != 0;
+        recoveryDispositionAccepted = IO::PosixDelete(recoveryFile.Get());
         if (!recoveryDispositionAccepted) {
             cleanupError = GetLastError();
             if (cleanupError == ERROR_INVALID_FUNCTION || cleanupError == ERROR_INVALID_PARAMETER

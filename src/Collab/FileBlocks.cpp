@@ -3,6 +3,7 @@
 #include "War3MapCore/Collab/ItemBytes.h"
 #include "War3MapCore/Collab/SecureChannel.h"
 #include "War3MapCore/Hash.h"
+#include "War3MapCore/IO/SharedFile.h"
 
 #include <algorithm>
 #include <cstring>
@@ -62,18 +63,18 @@ std::optional<std::vector<FileSignature::Block>> FileSignature::DecodeBlocks(std
 }
 
 Result<FileSignature> SignFile(const std::filesystem::path& file, const KeepGoing& keepGoing) {
-    std::error_code error;
-    const auto size = std::filesystem::file_size(file, error);
-    std::ifstream input(file, std::ios::binary);
-    if (error || !input) return Fail<FileSignature>("COLLAB_FILE_READ", "读不了要共享的地图文件。");
+    const IO::SharedFile input(file);
+    const auto size = input.Size();
+    if (!size) return Fail<FileSignature>("COLLAB_FILE_READ", "读不了要共享的地图文件。");
     FileSignature result;
-    result.size = size;
-    Sha256Stream sha(static_cast<std::size_t>(size));
+    result.size = *size;
+    Sha256Stream sha(static_cast<std::size_t>(*size));
     std::string buffer(kFileBlockBytes, '\0');
-    for (std::uint32_t index = 0; static_cast<std::uint64_t>(index) * kFileBlockBytes < size; ++index) {
+    for (std::uint32_t index = 0; static_cast<std::uint64_t>(index) * kFileBlockBytes < *size; ++index) {
         if (keepGoing && !keepGoing()) return Fail<FileSignature>("COLLAB_CANCELLED", "已取消。");
         const auto count = result.BlockBytes(index);
-        if (!input.read(buffer.data(), count)) return Fail<FileSignature>("COLLAB_FILE_CHANGED", "读取期间地图文件变了。");
+        if (input.Read(static_cast<std::uint64_t>(index) * kFileBlockBytes, std::span(buffer).first(count)) != count)
+            return Fail<FileSignature>("COLLAB_FILE_CHANGED", "读取期间地图文件变了。");
         const std::string_view block(buffer.data(), count);
         Rolling rolling;
         rolling.Reset(reinterpret_cast<const unsigned char*>(block.data()), block.size());
@@ -115,26 +116,26 @@ Result<FileAssembly> FileAssembly::Start(const std::filesystem::path& target, Fi
     const auto slot = [](std::uint32_t weak) { return (weak ^ (weak >> 13)) & ((1u << 20) - 1); };
     for (const auto& [weak, index] : wanted) likely[slot(weak)] = true;
 
+    const IO::SharedFile old(oldFile); // 多半就是正开着的地图：找的时候作者照样能存盘
     // 指纹是别人给的，存心写成处处都像的话，每挪一个字节都要细算一遍：算够了就不找了，剩下的照常传。
-    const auto most = kSearchTimes * std::filesystem::file_size(oldFile, error) + 16 * kReadBytes;
-    std::uint64_t work = 0, asked = 0;
-    std::ifstream input(oldFile, std::ios::binary);
+    const auto most = kSearchTimes * old.Size().value_or(0) + 16 * kReadBytes;
+    std::uint64_t work = 0, asked = 0, from = 0;
     std::fstream output(target, std::ios::binary | std::ios::in | std::ios::out);
     std::string buffer;
     std::size_t at = 0;
     bool end = false;
     Rolling rolling;
     bool fresh = true;
-    while (input && output && work < most) {
+    while (output && work < most) {
         if (buffer.size() - at < size + 1 && !end) { // 保证窗口后面还有一个字节可以滑入
             buffer.erase(0, at);
             at = 0;
             const auto kept = buffer.size();
             buffer.resize(kept + kReadBytes);
-            input.read(buffer.data() + kept, static_cast<std::streamsize>(kReadBytes));
-            buffer.resize(kept + static_cast<std::size_t>(input.gcount()));
-            end = input.gcount() < static_cast<std::streamsize>(kReadBytes);
-            if (end) input.clear();
+            const auto count = old.Read(from, std::span(buffer).subspan(kept));
+            from += count;
+            buffer.resize(kept + count);
+            end = count < kReadBytes;
             asked = 0;
         }
         if (!asked || work >= asked + kReadBytes) {
