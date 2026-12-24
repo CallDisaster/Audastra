@@ -55,6 +55,41 @@ std::size_t WindowsIn(const std::vector<SeatChoice>& choices) {
     return static_cast<std::size_t>(std::count_if(choices.begin(), choices.end(), [](const auto& choice) { return choice.use == SeatUse::Window; }));
 }
 
+namespace {
+struct RaceLetter { char letter; std::uint8_t race; };
+constexpr std::array<RaceLetter, 5> kRaces{{{'h', 1}, {'o', 2}, {'n', 4}, {'u', 8}, {'r', 0x20}}};
+}
+std::string WriteChoices(const std::vector<SeatChoice>& choices) {
+    std::string text;
+    for (const auto& choice : choices) {
+        if (!text.empty()) text += ',';
+        text += choice.use == SeatUse::Window ? "w" : choice.use == SeatUse::Computer ? "c" + std::to_string(choice.skill) : "-";
+        for (const auto& [letter, race] : kRaces) if (race == choice.race) (text += ':') += letter;
+    }
+    return text;
+}
+std::optional<std::vector<SeatChoice>> ReadChoices(std::string_view text) {
+    std::vector<SeatChoice> choices;
+    for (bool more = !text.empty(); more;) {
+        const auto end = text.find(',');
+        auto one = text.substr(0, end);
+        more = end != text.npos;
+        text.remove_prefix(more ? end + 1 : text.size());
+        SeatChoice choice;
+        if (one.size() >= 2 && one[one.size() - 2] == ':') {
+            const auto race = std::ranges::find(kRaces, one.back(), &RaceLetter::letter);
+            if (race == kRaces.end()) return std::nullopt;
+            choice.race = race->race;
+            one.remove_suffix(2);
+        }
+        if (one == "w") choice.use = SeatUse::Window;
+        else if (one.size() == 2 && one[0] == 'c' && one[1] >= '0' && one[1] <= '2') { choice.use = SeatUse::Computer; choice.skill = static_cast<std::uint8_t>(one[1] - '0'); }
+        else if (one != "-") return std::nullopt;
+        choices.push_back(choice);
+    }
+    return choices;
+}
+
 std::string SeatTitle(std::uint8_t colour) {
     constexpr std::array names{"红", "蓝", "青", "紫", "黄", "橙", "绿", "粉", "灰", "淡蓝", "暗绿", "棕"};
     return "玩家 " + std::to_string(colour + 1) + (colour < names.size() ? "（" + std::string(names[colour]) + "）" : std::string());
@@ -110,8 +145,15 @@ std::vector<Area> ArrangeWindowsOn(void* monitor, std::size_t count) {
         width && height ? static_cast<double>(width) / height : 4.0 / 3, {metric(SM_CYCAPTION) + border, border - 1});
 }
 
-SpareMemory ReadSpareMemory() {
-    SpareMemory spare;
+MemoryAmount MemoryFor(std::size_t windows, std::size_t withWarVK, std::uint64_t mapBytes) {
+    constexpr std::uint64_t mebibyte = 1024 * 1024;
+    // 实测，每个窗口：小图 200 MB 内存，7 MB 的图 350 MB，345 MB 的图 860 MB。带光影的另有一个画面进程：
+    // 小图 0.9 GB 内存、0.5 GB 显存，345 MB 的图 1.45 GB 内存、0.9 GB 显存。
+    const auto more = mapBytes + mapBytes / 2;
+    return {windows * (350 * mebibyte + more) + withWarVK * (950 * mebibyte + more), windows * 60 * mebibyte + withWarVK * (560 * mebibyte + mapBytes)};
+}
+MemoryAmount ReadSpareMemory() {
+    MemoryAmount spare;
     MEMORYSTATUSEX memory{};
     memory.dwLength = sizeof(memory);
     if (GlobalMemoryStatusEx(&memory)) spare.system = memory.ullAvailPhys;

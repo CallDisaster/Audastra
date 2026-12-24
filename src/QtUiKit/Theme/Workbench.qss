@@ -489,6 +489,18 @@ QCheckBox::indicator:checked:disabled,
 QTreeView::indicator:checked:disabled, QTableView::indicator:checked:disabled, QListView::indicator:checked:disabled {
     border-color: @disabled; background: @disabled;
 }
+/* 单选：同样描边，圆的；选中时中间一个点。 */
+QRadioButton::indicator:unchecked { width: 12px; height: 12px; border: 1px solid @muted; border-radius: 7px; background: @bg; }
+QRadioButton::indicator:unchecked:hover { border-color: @accent; }
+QRadioButton::indicator:unchecked:disabled { border-color: @disabled; background: @panel; }
+QRadioButton::indicator:checked {
+    width: 12px; height: 12px; border: 1px solid @accent; border-radius: 7px;
+    background: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5, stop: 0 @accent, stop: 0.5 @accent, stop: 0.6 @bg, stop: 1 @bg);
+}
+QRadioButton::indicator:checked:disabled {
+    border-color: @disabled;
+    background: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5, stop: 0 @disabled, stop: 0.5 @disabled, stop: 0.6 @panel, stop: 1 @panel);
+}
 
 /* AI 设置窗口：左侧导航无焦点框，圆角选中；分隔线用细线令牌。 */
 QDialog#AgentSettingsDialog { background: @panel; }

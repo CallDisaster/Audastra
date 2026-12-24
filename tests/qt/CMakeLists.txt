@@ -742,9 +742,9 @@ target_link_libraries(war3-map-qt-model-tests PRIVATE War3MapEditor::QtModuleTri
 
 target_link_libraries(war3-map-variable-dialog-tests PRIVATE War3MapEditor::QtModuleTriggers)
 
-target_link_libraries(war3-map-native-workbench-tests PRIVATE War3MapEditor::QtModuleVariables War3MapEditor::QtModuleAssets War3MapEditor::QtModuleTriggers War3MapEditor::QtModuleObjects War3MapEditor::QtModuleManager War3MapEditor::QtCollab)
+target_link_libraries(war3-map-native-workbench-tests PRIVATE War3MapEditor::QtModuleVariables War3MapEditor::QtModuleAssets War3MapEditor::QtModuleTriggers War3MapEditor::QtModuleObjects War3MapEditor::QtModuleManager War3MapEditor::QtCollab War3MapEditor::Match)
 
-target_link_libraries(war3-map-project-watch-tests PRIVATE War3MapEditor::QtModuleVariables War3MapEditor::QtModuleAssets War3MapEditor::QtModuleTriggers War3MapEditor::QtModuleObjects War3MapEditor::QtModuleManager War3MapEditor::QtCollab)
+target_link_libraries(war3-map-project-watch-tests PRIVATE War3MapEditor::QtModuleVariables War3MapEditor::QtModuleAssets War3MapEditor::QtModuleTriggers War3MapEditor::QtModuleObjects War3MapEditor::QtModuleManager War3MapEditor::QtCollab War3MapEditor::Match)
 
 qt_add_executable(war3-map-variables-module-tests VariablesModuleTests.cpp)
 target_link_libraries(war3-map-variables-module-tests PRIVATE War3MapEditor::QtModuleVariables Qt6::Test)
@@ -1153,6 +1153,18 @@ target_compile_definitions(war3-map-map-size-dialog-tests PRIVATE NOMINMAX UNICO
 target_compile_options(war3-map-map-size-dialog-tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME qt-map-size-dialog COMMAND war3-map-map-size-dialog-tests)
 set_tests_properties(qt-map-size-dialog PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+# 多开测试的两个窗口：选座位的，和打的时候显示进度的。
+qt_add_executable(war3-map-match-test-tests MatchTestTests.cpp
+    "${PROJECT_SOURCE_DIR}/src/QtApp/MatchTestDialog.cpp" "${PROJECT_SOURCE_DIR}/src/QtApp/MatchTestDialog.h"
+    "${PROJECT_SOURCE_DIR}/src/QtApp/MatchTestWindow.cpp" "${PROJECT_SOURCE_DIR}/src/QtApp/MatchTestWindow.h")
+target_include_directories(war3-map-match-test-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp")
+target_link_libraries(war3-map-match-test-tests PRIVATE War3MapEditor::Match War3MapEditor::QtUiKit Qt6::Widgets Qt6::Test)
+target_compile_definitions(war3-map-match-test-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-map-match-test-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME qt-match-test COMMAND war3-map-match-test-tests)
+set_tests_properties(qt-match-test PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
 qt_add_executable(war3-map-project-search-capture-real-tests ProjectSearchCaptureRealTests.cpp

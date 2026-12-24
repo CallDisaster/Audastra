@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,6 +29,9 @@ struct SeatChoice {
 // 至少开一个窗口；地图定死的（电脑的位子、种族）没有被改掉。
 [[nodiscard]] bool Fits(const Table& table, const std::vector<SeatChoice>& choices);
 [[nodiscard]] std::size_t WindowsIn(const std::vector<SeatChoice>& choices);
+// 写成一行：w 窗口，c0 c1 c2 简单、中等、疯狂的电脑，- 空着；后面可以跟 :h :o :n :u :r 指定种族；用逗号隔开。
+[[nodiscard]] std::string WriteChoices(const std::vector<SeatChoice>& choices);
+[[nodiscard]] std::optional<std::vector<SeatChoice>> ReadChoices(std::string_view text);
 
 // 玩家 2（蓝）
 [[nodiscard]] std::string SeatTitle(std::uint8_t colour);
@@ -46,8 +50,10 @@ struct Frame { // 窗口比画面多出来的，实际像素
 // 同上，排在这个显示器（HMONITOR，空的用主显示器）除任务栏以外的地方，宽高比照游戏自己的分辨率设置。
 [[nodiscard]] std::vector<Area> ArrangeWindowsOn(void* monitor, std::size_t count);
 
-struct SpareMemory { std::uint64_t system = 0, video = 0; }; // 现在大约还能用多少；读不出来时为 0
-[[nodiscard]] SpareMemory ReadSpareMemory();
+struct MemoryAmount { std::uint64_t system = 0, video = 0; }; // 内存、显存，字节
+[[nodiscard]] MemoryAmount ReadSpareMemory();                 // 现在大约还能用多少；读不出来的为 0
+// 开这么多个窗口大约要多少，其中 withWarVK 个带光影；地图越大要得越多。
+[[nodiscard]] MemoryAmount MemoryFor(std::size_t windows, std::size_t withWarVK, std::uint64_t mapBytes);
 // 游戏目录里的 d3d9.dll 是不是 WarVK。
 [[nodiscard]] bool HasWarVK(const std::filesystem::path& gameRoot);
 

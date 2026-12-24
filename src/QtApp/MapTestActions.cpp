@@ -3,6 +3,8 @@
 #include "War3MapCore/Services/LuaObjectSnapshot.h"
 #include "AppHelpers.h"
 #include "MapSettingsModule.h"
+#include "MatchTestDialog.h"
+#include "MatchTestRun.h"
 #include "SoundsModule.h"
 #include "TriggerModule.h"
 #include "ProgramIssueReporter.h"
@@ -83,7 +85,23 @@ void MainWindow::SweepLeftoverMapTestCopies() {
     worker->start(QThread::LowestPriority);
 }
 
-QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLiveLinkPreparedTest* prepareOnly) {
+QString MainWindow::RunningMapTest(bool interactive) {
+    if (!mapTestLease_ || !mapTestLease_->IsActive()) return {};
+    if (matchTest_ && matchTest_->Playing()) {
+        if (interactive) matchTest_->ShowWindow();
+        return tr("多开测试还在进行，请先结束它。");
+    }
+    if (!mapTestLease_->Unseen()) return tr("上一轮测试游戏仍在运行，请先退出游戏再测试。");
+    // 后台测试看不见，用户没法自己退出：点“测试”时问一下是否结束它。
+    if (!interactive) return tr("上一轮后台测试仍在运行，请先用 map_test_stop 结束。");
+    if (QMessageBox::question(this, tr("地图测试"), tr("Agent 的后台测试还在运行（不显示在屏幕上）。结束它，再开始本次测试？"))
+        != QMessageBox::Yes) return tr("后台测试仍在运行。");
+    if (const auto stopped = mapTestLease_->Stop(); !stopped.Succeeded()) return tr("后台测试没能结束，请稍后再试。");
+    return tr("已结束后台测试，请再点一次“测试”。");
+}
+
+QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLiveLinkPreparedTest* prepareOnly,
+    const War3Map::QtApp::MatchTestChoice* match) {
     // 界面启动时弹出说明；助手调用时只返回原因，不出现需要点击的窗口。
     const auto fail = [this, interactive](const QString& title, const QString& text, bool warning = true) {
         if (interactive) {
@@ -94,15 +112,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     };
     const auto busy = [this](const QString& text) { ShowStatusMessage(text); return text; };
     if (project_->savingMap_) return tr("保存或测试准备正在进行，请稍后再试。");
-    if (mapTestLease_ && mapTestLease_->IsActive()) {
-        if (!mapTestLease_->Unseen()) return busy(tr("上一轮测试游戏仍在运行，请先退出游戏再测试。"));
-        // 后台测试看不见，用户没法自己退出：点“测试”时问一下是否结束它。
-        if (!interactive) return busy(tr("上一轮后台测试仍在运行，请先用 map_test_stop 结束。"));
-        if (QMessageBox::question(this, tr("地图测试"), tr("Agent 的后台测试还在运行（不显示在屏幕上）。结束它，再开始本次测试？"))
-            != QMessageBox::Yes) return tr("后台测试仍在运行。");
-        if (const auto stopped = mapTestLease_->Stop(); !stopped.Succeeded()) return busy(tr("后台测试没能结束，请稍后再试。"));
-        return busy(tr("已结束后台测试，请再点一次“测试”。"));
-    }
+    if (const auto running = RunningMapTest(interactive); !running.isEmpty()) return busy(running);
     if (!project_->archiveSession_ || project_->sourceArchivePath_.empty()) return busy(tr("请先打开一张地图，再运行测试。"));
     if (const auto linked = LiveLinkPreparedBusy(); !linked.isEmpty()) return busy(linked);
     if (room_) room_->TakeInBefore(true); // 先收进来再问：测试的就是问过的这些
@@ -114,7 +124,8 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     // 只准备的联动测试由别处启动游戏，用不上编辑器的 Lua 邮箱与热重载；Lua 地图也写不出 WarVK 初始化。
     if (prepareOnly && (hlua || project_->luaMapTarget_))
         return tr("WarVK 联动测试的准备只支持 JASS 地图。");
-    const bool testHotReload = ownedLua && settings.value("mapTest/hotReloadEnabled", true).toBool();
+    // 几个窗口打一局时不热重载：只改到其中一个，这一局就不同步了。
+    const bool testHotReload = ownedLua && !match && settings.value("mapTest/hotReloadEnabled", true).toBool();
     luaTestGenerated_.reset(); luaTestMapBinding_.clear(); luaReloadController_.reset();
     luaTestInstalledBindings_.reset();
     luaRuntimeMailbox_.reset();
@@ -128,6 +139,9 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     const auto runtimeRoot = settings.value(QStringLiteral("mapTest/runtimeRoot")).toString().trimmed();
     const auto runtimeYdweRoot = settings.value(QStringLiteral("ui/dataRoot")).toString().trimmed();
     if (gameRoot.isEmpty()) return fail(tr("地图测试"), tr("请在应用设置中选择 Warcraft III 安装目录。"), false);
+    if (match) // 存副本要一阵子，先看看游戏对不对；启动前还会核对整个文件
+        if (const auto version = QtFeedback::FileVersion(std::filesystem::path(gameRoot.toStdWString()) / L"Game.dll"); !version.startsWith(QStringLiteral("1.27.")))
+            return fail(tr("多开测试"), tr("多开测试只支持经典 1.27a，设置里选的游戏是 %1。").arg(version.isEmpty() ? tr("不认识的版本") : version), false);
     // 测试独占目录默认在安装目录的 test-maps。编辑器装在游戏或 YDWE 目录里时，测试服务不许独占目录落在那些
     // 安装内，改用本用户应用数据目录下的 test-maps；判定与准备测试共用同一条规则。
     const QDir testRoot = [&] {
@@ -191,7 +205,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     }
     // mapTest.prepare 的 hook 链（MapTestPrepare.h）：hook 往上下文里写自己前缀下的环境变量和状态行备注。
     // WarVK 的联动配对就挂在这里（RegisterFirstPartyMapTestHooks）。hook 报错时不启动测试。
-    War3Map::QtApp::MapTestPrepareContext prepareContext{interactive, prepareOnly != nullptr, hlua, {}, {}};
+    War3Map::QtApp::MapTestPrepareContext prepareContext{interactive, prepareOnly != nullptr, hlua, match != nullptr, {}, {}};
     warvkPrepared_.reset();
     if (const auto hooked = mapTestPrepare_.Call(prepareContext, [](War3Map::QtApp::MapTestPrepareContext&) { return War3Map::Status::Ok(); });
         !hooked.Succeeded()) {
@@ -294,9 +308,10 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     // 作者手写 Lua（exec-lua 入口）由预检识别；这里只传设置中的运行环境偏好。
     request.handwrittenLuaEngine = settings.value("mapTest/luaEngine").toString() == QLatin1String("ydwe")
         ? Services::MapTestLuaEngine::Ydwe : Services::MapTestLuaEngine::Owned;
-    request.handwrittenLuaHotReload = settings.value("mapTest/hotReloadEnabled", true).toBool();
+    request.handwrittenLuaHotReload = !match && settings.value("mapTest/hotReloadEnabled", true).toBool();
     // 窗口方式、限制鼠标与渲染方式只用于作者自己按的测试；助手的后台测试一律普通窗口、不抢鼠标。
-    const auto display = interactive ? QtCommon::ReadMapTestDisplay(settings) : Services::MapTestDisplay{};
+    auto display = interactive ? QtCommon::ReadMapTestDisplay(settings) : Services::MapTestDisplay{};
+    if (match) display = {.renderer = display.renderer}; // 几个窗口排在一起，只能是普通窗口
     if (!snapshot) request.expectedInputSha256 = project_->archiveSession_->SourceSha256();
     {
         std::string statusNotes;
@@ -313,6 +328,8 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                 ? "手写 Lua 用 YDWE 引擎" : "手写 Lua 用自带环境") + (testHotReload ? "，热重载" : "")
             + "；SLK 优化 " + (request.optimizeSlk ? "开" : "关") + (interactive ? "" : "；助手后台测试")
             + (hiddenDesktop ? "；不可见" : "")
+            + (match ? "；多开 " + War3Map::Match::WriteChoices(match->seats) + "，主窗口是第 " + std::to_string(match->main + 1) + " 个位子"
+                + (match->GraphicsOnlyMain() ? "，只有它带光影" : "") : "")
             + "\n窗口 " + std::string(Services::MapTestWindowModeName(display.windowMode))
             + "，渲染 " + std::string(Services::MapTestRendererName(display.renderer))
             + (display.cursorLock ? "，鼠标限制在窗口内" : "") + statusNotes);
@@ -329,6 +346,8 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     QScopedValueRollback<bool> saving(project_->savingMap_, true);
     Result<Services::MapTestArtifact> artifact;
     Result<Script::MapTestLaunchReceipt> launched;
+    std::optional<War3Map::Match::LocalMatch> opened;
+    auto matchRequest = match ? MatchRequest(*match, request.gameRoot) : War3Map::Match::LocalMatchRequest{};
     auto workspaceReady = War3Map::Status::Failure("Map.Test", "MAP_TEST_WORKSPACE_UNFROZEN", "测试目录内容尚未冻结，目录保留。");
     auto* progress = &dialog;
     const auto update = [progress](std::string_view stage) {
@@ -358,6 +377,14 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                 artifact.value->cloakedWindow = hiddenDesktop;
                 artifact.value->display = display;
                 artifact.value->gameEnvironment = prepareContext.environment;
+                if (match) artifact.value->openMatch = [&](const Services::MapTestLaunchPlan& plan) -> Result<std::vector<War3Map::Runtime::MatchWindow>> {
+                    matchRequest.map = plan.testMap;
+                    matchRequest.gamePath = War3Map::IO::PathUtf8(plan.gameMapCopy.lexically_relative(plan.workingDirectory));
+                    auto local = War3Map::Match::OpenLocalMatch(matchRequest);
+                    if (!local.Succeeded()) return {std::nullopt, std::move(local.diagnostics)};
+                    opened = std::move(*local.value);
+                    return Result<std::vector<War3Map::Runtime::MatchWindow>>::Success(opened->windows);
+                };
                 // 启动前先登记准备好的副本：还没等到游戏起来编辑器就被结束时，下次也能清掉。起来后再补记游戏目录里的那份和进程。
                 if (!prepareOnly) {
                     registerCopies(Services::MapTestCopyKind::Test, {}, {});
@@ -438,6 +465,7 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     }
     // 仅用户点击测试时发起游戏；预检、SHA与复制均在低优先级worker完成。
     mapTestLease_ = launched.value->lease;
+    if (opened) FollowMatch(std::move(*opened));
     if (liveLink) StartWarVKLiveLink(std::move(liveLink->pipeName), omittedObjects);
     else {
         warvkLiveLink_.reset();
@@ -485,7 +513,8 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
     UpdateExportAvailability();
     const auto luaNote = handwrittenLua ? (luaFileReload_ ? tr(" · 自带 Lua 环境，可热重载") : tr(" · 自带 Lua 环境"))
         : !launched.value->luaEntryModules.empty() ? tr(" · YDWE Lua 引擎") : QString{};
-    ShowStatusMessage((request.optimizeSlk ? tr("已启动地图测试 · SLK 测试副本 · 原图与当前编辑保留")
+    if (match) ShowStatusMessage(tr("已启动多开测试 · 独立副本 · 原图与当前编辑保留"));
+    else ShowStatusMessage((request.optimizeSlk ? tr("已启动地图测试 · SLK 测试副本 · 原图与当前编辑保留")
         : tr("已启动地图测试 · 独立副本 · 原图与当前编辑保留")) + luaNote);
     auto* cleanup = new QTimer(this);
     cleanup->setInterval(2000);
@@ -518,10 +547,10 @@ QString MainWindow::StartMapTest(bool interactive, bool hiddenDesktop, WarVKLive
                             + (process.known ? "，退出码 " + std::to_string(process.exitCode) : std::string("，退出码未知"));
                     War3Map::RunLog::Info("测试", "游戏已结束" + (exits.empty() ? std::string("（没有进程退出记录）") : exits));
                     if (const auto crash = lease->CrashReport()) War3Map::RunLog::Warning("测试", "游戏自己的出错报告：" + crash->Lines());
-                    if (const auto state = lease->InspectRetainedState(); state.Succeeded() && !state.value->launcherReceipt.empty()) {
-                        if (const auto receipt = War3Map::IO::ReadFileBytes(state.value->launcherReceipt, 256 * 1024); receipt.Succeeded())
-                            War3Map::RunLog::Info("测试", "启动器回执：" + std::string(reinterpret_cast<const char*>(receipt.value->data()), receipt.value->size()));
-                    }
+                    if (const auto state = lease->InspectRetainedState(); state.Succeeded())
+                        for (const auto& file : state.value->launcherReceipts)
+                            if (const auto receipt = War3Map::IO::ReadFileBytes(file, 256 * 1024); receipt.Succeeded())
+                                War3Map::RunLog::Info("测试", "启动器回执：" + std::string(reinterpret_cast<const char*>(receipt.value->data()), receipt.value->size()));
                 }
                 *result = lease ? lease->Cleanup() : War3Map::Status::Ok();
                 const bool unknownTree = std::any_of(result->diagnostics.begin(), result->diagnostics.end(), [](const auto& diagnostic) {

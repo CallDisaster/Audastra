@@ -39,6 +39,13 @@ void SeatsAreChosen() {
     Require(!Fits(table, UsualChoices(table, 0)) && !Fits(table, {}), "一个窗口都没有不行，格数不对也不行");
 }
 
+void ChoicesAreWritten() {
+    const std::vector<SeatChoice> choices{{SeatUse::Window}, {SeatUse::Computer, 0, 8}, {SeatUse::Empty}, {SeatUse::Window, 1, 0x20}, {SeatUse::Computer, 2}};
+    Require(WriteChoices(choices) == "w,c0:u,-,w:r,c2" && ReadChoices(WriteChoices(choices)) == choices, "写出来再读回来不一样");
+    Require(ReadChoices("") == std::vector<SeatChoice>{} && ReadChoices("w") == std::vector<SeatChoice>{{SeatUse::Window}}, "空的和只有一个的");
+    for (const auto* bad : {"x", "w,", ",w", "c3", "c", "w:x", "w:", "w w", "ww", ":h"}) Require(!ReadChoices(bad), "写错的不能认");
+}
+
 void WindowsAreNamed() {
     Require(SeatTitle(0) == "玩家 1（红）" && SeatTitle(9) == "玩家 10（淡蓝）" && SeatTitle(12) == "玩家 13", "标题不对");
     using Names = std::vector<std::string>;
@@ -67,14 +74,27 @@ void WindowsAreArranged() {
     Require(ArrangeWindows({0, 0, 1000, 20}, 2, 1, frame).empty(), "放不下时不硬放");
 }
 
+// 估得不比实测少，也不多出一半；实测的是小图、7 MB 和 345 MB 的图。
+void MemoryIsEstimated() {
+    constexpr std::uint64_t megabyte = 1024 * 1024;
+    const auto enough = [](std::uint64_t estimate, std::uint64_t measured) { return estimate >= measured * megabyte && estimate <= measured * megabyte * 3 / 2; };
+    Require(enough(MemoryFor(1, 0, 7 * megabyte).system, 351) && enough(MemoryFor(4, 0, 345 * megabyte).system, 4 * 861), "只开窗口");
+    const auto small = MemoryFor(2, 2, megabyte / 16), large = MemoryFor(2, 2, 345 * megabyte);
+    Require(enough(small.video, 2 * 523) && enough(large.video, 2 * 905) && enough(large.system, 2 * (531 + 1445)) && small.system >= 2 * (143 + 909) * megabyte, "都带光影");
+    const auto mixed = MemoryFor(3, 1, 0);
+    Require(mixed.system < MemoryFor(3, 3, 0).system && mixed.video < MemoryFor(3, 3, 0).video && MemoryFor(0, 0, 345 * megabyte).system == 0, "只有主窗口带时少得多");
+}
+
 } // namespace
 
 int main() {
     try {
         SeatsAreChosen();
+        ChoicesAreWritten();
         WindowsAreNamed();
         WindowsAreArranged();
+        MemoryIsEstimated();
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
-    std::cout << "match plan: 3 groups passed\n";
+    std::cout << "match plan: 5 groups passed\n";
     return 0;
 }

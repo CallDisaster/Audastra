@@ -245,6 +245,12 @@ void MainWindow::BuildHeader() {
     connect(testMapAction_, &QAction::triggered, this, &MainWindow::TestMap);
     fileItems.Command("map.test", testMapAction_);
     RegisterCommandAction("map.test", testMapAction_, tr("地图"));
+    matchTestAction_ = fileItems.New(tr("多开测试…"), this, &MainWindow::TestMatch);
+    matchTestAction_->setObjectName(QStringLiteral("matchTestAction"));
+    matchTestAction_->setToolTip(tr("在这台电脑上开几个游戏窗口，一起打一局"));
+    matchTestAction_->setEnabled(false);
+    fileItems.Command("map.test.match", matchTestAction_);
+    RegisterCommandAction("map.test.match", matchTestAction_, tr("地图"));
     luaReloadAction_ = MenuAction(this, "lucide/rotate-ccw", tr("热重载"), tr("热重载当前 Lua 测试"));
     luaReloadAction_->setObjectName("luaTestReloadAction"); luaReloadAction_->setEnabled(false);
     connect(luaReloadAction_, &QAction::triggered, this, [this] { (void)LuaTestReload(true); });

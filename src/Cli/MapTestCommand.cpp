@@ -520,15 +520,10 @@ int RunMatchTest(int argc, wchar_t** argv) {
                 if (!renderer) return 2;
                 display.renderer = *renderer;
             }
-            // 按座位的先后：w 窗口，c0 c1 c2 简单、中等、疯狂的电脑，- 空着，用逗号隔开。
-            else if (option == L"--seats") for (const wchar_t* at = argv[++index]; *at; at += *at == L',') {
-                const wchar_t kind = *at++;
-                Match::SeatChoice choice;
-                if (kind == L'w') choice.use = Match::SeatUse::Window;
-                else if (kind == L'c' && *at >= L'0' && *at <= L'2') { choice.use = Match::SeatUse::Computer; choice.skill = static_cast<std::uint8_t>(*at++ - L'0'); }
-                else if (kind != L'-') return 2;
-                if (*at && *at != L',') return 2;
-                choices.push_back(choice);
+            else if (option == L"--seats") {
+                const auto read = Match::ReadChoices(Utf8(argv[++index]));
+                if (!read || read->empty()) return 2;
+                choices = *read;
             }
             // 第几秒关掉第几个窗口，和点窗口右上角的叉一样。
             else if (option == L"--close-window" && index + 2 < argc) { closes.push_back({Number(argv[index + 1]), static_cast<std::size_t>(Number(argv[index + 2]))}); index += 2; }

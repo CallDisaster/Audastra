@@ -24,6 +24,7 @@ struct MapTestPrepareContext {
     bool interactive = false;  // 作者自己按的测试
     bool prepareOnly = false;  // 只准备联动测试副本、不启动游戏（map_test_prepare_warvk_link）
     bool luaMap = false;       // h-lua 工程打包的 Lua 地图
+    bool match = false;        // 几个游戏窗口打一局（多开测试）；写的环境变量每个窗口都有
     // hook 写的。
     std::vector<std::pair<std::wstring, std::wstring>> environment;
     std::vector<std::string> statusNotes;
@@ -48,11 +49,12 @@ template <class Problem>
     return [pluginId = std::move(pluginId), allowEnvironment, step = std::move(step), problem = std::move(problem)](
                MapTestPrepareContext& context) -> War3Map::Status {
         const auto before = context.environment;
-        const bool interactive = context.interactive, prepareOnly = context.prepareOnly, luaMap = context.luaMap;
+        const bool interactive = context.interactive, prepareOnly = context.prepareOnly, luaMap = context.luaMap, match = context.match;
         auto status = step(context);
         context.interactive = interactive;
         context.prepareOnly = prepareOnly;
         context.luaMap = luaMap;
+        context.match = match;
         if (context.environment.size() < before.size()
             || !std::equal(before.begin(), before.end(), context.environment.begin())) {
             auto added = std::vector<std::pair<std::wstring, std::wstring>>(

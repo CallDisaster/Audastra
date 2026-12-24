@@ -45,6 +45,7 @@ qt_add_executable(war3-map-editor WIN32
     MapSaveActions.cpp
     MapRuntimeActions.cpp
     MapTestActions.cpp
+    MatchTestActions.cpp MatchTestDialog.cpp MatchTestDialog.h MatchTestRun.cpp MatchTestRun.h MatchTestWindow.cpp MatchTestWindow.h
     ErrorReportActions.cpp
     MapTestAgentActions.cpp
     WarVKLiveLinkActions.cpp
@@ -140,6 +141,7 @@ target_link_libraries(war3-map-editor
         War3MapEditor::Core
         War3MapEditor::ObjectData
         War3MapEditor::MapSizeAnalysis
+        War3MapEditor::Match
         War3MapEditor::Trigger
         War3MapEditor::QtModuleVariables
         War3MapEditor::QtModuleAssets

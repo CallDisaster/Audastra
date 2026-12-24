@@ -35,6 +35,8 @@ namespace War3Map::UiKit { class NotificationStack; class LoadingCard; }
 namespace War3Map::QtFeedback { class FeedbackClient; class ProgramIssueReporter; class ErrorDialogUploadFilter; }
 namespace War3Map::QtUpdate { class UpdateClient; struct PreparedUpdate; }
 namespace War3Map::Script { class MapTestLaunchLease; }
+namespace War3Map::Match { struct LocalMatch; struct LocalMatchRequest; }
+namespace War3Map::QtApp { class MatchTestRun; struct MatchTestChoice; }
 namespace War3Map::Services { struct MapCreateOptions; class MapTestWorkspaceLease; }
 namespace War3Map::Agent { struct RecoveryPreferences; }
 namespace War3Map::QtProject { class LegacyMapBackupCheck; }
@@ -371,7 +373,14 @@ private:
     };
     // 启动单人测试；成功返回空串，否则返回原因。interactive 为 false 时不弹窗（供助手调用）。
     // prepareOnly 非空时只准备联动测试副本、开始等游戏连接，不启动游戏；结果写进 prepareOnly。
-    QString StartMapTest(bool interactive, bool hiddenDesktop = false, WarVKLiveLinkPreparedTest* prepareOnly = nullptr);
+    // 还有一局测试在跑：为什么现在不能再开；没有时为空。看不见的后台测试，作者可以在这里结束它。
+    QString RunningMapTest(bool interactive);
+    // match：几个窗口打一局，见 MatchTestActions.cpp。
+    QString StartMapTest(bool interactive, bool hiddenDesktop = false, WarVKLiveLinkPreparedTest* prepareOnly = nullptr,
+        const War3Map::QtApp::MatchTestChoice* match = nullptr);
+    void TestMatch(); // 多开测试
+    [[nodiscard]] War3Map::Match::LocalMatchRequest MatchRequest(const War3Map::QtApp::MatchTestChoice& choice, const std::filesystem::path& gameRoot);
+    void FollowMatch(War3Map::Match::LocalMatch match);
     // WarVK 联动（WarVKLiveLinkActions.cpp）：作者按的测试勾了联动时，游戏启动后连上游戏里的 WarVK。
     void StartWarVKLiveLink(std::wstring pipeName, std::size_t omittedObjects);
     // 官方插件在 mapTest.prepare 上的 hook（WarVK 的联动配对，平台设计 §11.4 第 1 处）。启动时挂一次，挂完冻结链。
@@ -518,7 +527,9 @@ private:
     QAction* saveMapInPlaceAction_ = nullptr;
     QAction* buildMapAction_ = nullptr;
     QAction* testMapAction_ = nullptr;
+    QAction* matchTestAction_ = nullptr;
     std::shared_ptr<War3Map::Script::MapTestLaunchLease> mapTestLease_;
+    QPointer<War3Map::QtApp::MatchTestRun> matchTest_;
     std::unique_ptr<War3Map::QtApp::WarVKLiveLinkController> warvkLiveLink_;
     std::shared_ptr<War3Map::Services::MapTestWorkspaceLease> liveLinkPreparedFiles_;
     // 助手启动测试时带的场景：启动前交给工程编进测试副本；启动后记下结果文件，供 map_test_result 读回。

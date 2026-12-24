@@ -422,7 +422,7 @@ int PluginRuntime::RegisterHooks(Plugin& plugin) {
             refuse(tr("这一版编辑器还没有接上这个挂点。"));
             continue;
         }
-        // 调用前的 hook：拿到 {interactive, prepare_only, lua_map}，返回 {environment: {键: 值}, note: 文字}（都可省）。
+        // 调用前的 hook：拿到 {interactive, prepare_only, lua_map, match}，返回 {environment: {键: 值}, note: 文字}（都可省）。
         // 环境变量由宿主按前缀和 game.env 权限核对（GuardMapTestPrepareStep）。
         Plugin* raw = &plugin;
         const auto handler = hook.handler;
@@ -432,7 +432,7 @@ int PluginRuntime::RegisterHooks(Plugin& plugin) {
                 return Status::Failure("plugin:" + pluginId, "PLUGIN_HOOK_FAILED", "插件“" + raw->name.toStdString() + "”在测试准备时出错：" + why);
             };
             if (raw->host->Busy()) return failed("插件正在执行别的调用。");
-            const QJsonObject request{{"interactive", context.interactive}, {"prepare_only", context.prepareOnly}, {"lua_map", context.luaMap}};
+            const QJsonObject request{{"interactive", context.interactive}, {"prepare_only", context.prepareOnly}, {"lua_map", context.luaMap}, {"match", context.match}};
             auto called = raw->host->CallHandler(handler, Compact(request));
             if (!called.Succeeded() || !called.value)
                 return failed(called.diagnostics.empty() ? std::string("没有返回结果。") : called.diagnostics.front().message);

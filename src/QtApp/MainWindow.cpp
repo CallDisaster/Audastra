@@ -579,6 +579,7 @@ void MainWindow::UpdateExportAvailability() {
         ? tr("保存当前战役；备份目录和保留数量可在应用设置中调整")
         : tr("重建并检查游戏脚本，重新打包后写回打开的地图；备份目录和保留数量可在应用设置中调整"));
     testMapAction_->setEnabled(!campaign && project_->archiveSession_ != nullptr && !project_->savingMap_);
+    matchTestAction_->setEnabled(testMapAction_->isEnabled());
     if (luaReloadAction_) luaReloadAction_->setEnabled(!campaign && (luaReloadController_ || (luaFileReload_ && !luaFileReloadStopped_ && luaRuntimeMailbox_))
         && LuaTestSessionCurrent() && !project_->savingMap_);
     UpdateLuaReloadPending();

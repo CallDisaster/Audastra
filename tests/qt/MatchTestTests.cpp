@@ -1,0 +1,142 @@
+// 多开测试的两个窗口：选座位的，和打的时候显示进度的。
+#include "MatchTestDialog.h"
+#include "MatchTestWindow.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QSignalSpy>
+#include <QTableWidget>
+#include <QtTest>
+
+namespace Match = War3Map::Match;
+using War3Map::QtApp::MatchTestChoice;
+using War3Map::QtApp::MatchTestDialog;
+using War3Map::QtApp::MatchTestWindow;
+using News = Match::GameHost::News;
+
+class MatchTestTests final : public QObject {
+    Q_OBJECT
+
+private:
+    static Match::Table Example() { // 玩家 1、2、3、4 能坐人，玩家 5 是电脑；玩家 2 可以自己选种族
+        Match::Table table;
+        for (int colour = 0; colour < 5; ++colour) table.seats.push_back({static_cast<std::uint8_t>(colour)});
+        table.seats[1].race = 0x60;
+        table.seats[4].computer = true;
+        table.seats[4].skill = 2;
+        return table;
+    }
+    static QComboBox* Seat(MatchTestDialog& dialog, int player) { return dialog.findChild<QComboBox*>(QStringLiteral("matchSeat%1").arg(player)); }
+    static QRadioButton* Main(MatchTestDialog& dialog, int player) { return dialog.findChild<QRadioButton*>(QStringLiteral("matchMain%1").arg(player)); }
+    static void Pick(QComboBox* box, const QString& text) {
+        const int index = box->findText(text);
+        QVERIFY2(index >= 0, qPrintable(text));
+        box->setCurrentIndex(index);
+    }
+
+private slots:
+    void firstTwoSeatsOpenWindows() {
+        MatchTestDialog dialog(Example(), {QStringLiteral("守护者")}, {}, false);
+        QCOMPARE(Match::WriteChoices(dialog.Choice().seats), std::string("w,w,-,-,c2"));
+        QCOMPARE(dialog.Choice().main, std::size_t{0});
+        QVERIFY(Main(dialog, 1)->isChecked() && !Main(dialog, 3)->isEnabled());
+        QCOMPARE(Seat(dialog, 5)->findText(QStringLiteral("开一个窗口")), -1); // 地图定成电脑的
+        QVERIFY(!dialog.findChild<QComboBox*>(QStringLiteral("matchRace1")) && dialog.findChild<QComboBox*>(QStringLiteral("matchRace2")));
+        QVERIFY(!dialog.findChild<QCheckBox*>(QStringLiteral("matchGraphicsOnlyMain")));
+        bool named = false;
+        for (const auto* label : dialog.findChildren<QLabel*>()) named = named || (label->text().contains(QStringLiteral("玩家 1（红）")) && label->text().contains(QStringLiteral("守护者")));
+        QVERIFY(named);
+    }
+    void mainWindowFollowsTheWindows() {
+        MatchTestDialog dialog(Example(), {}, {}, false);
+        Pick(Seat(dialog, 1), QStringLiteral("电脑（简单）"));
+        QCOMPARE(dialog.Choice().main, std::size_t{1}); // 一号不开窗口了，换成二号
+        Pick(Seat(dialog, 4), QStringLiteral("开一个窗口"));
+        Main(dialog, 4)->setChecked(true);
+        Pick(dialog.findChild<QComboBox*>(QStringLiteral("matchRace2")), QStringLiteral("不死族"));
+        QCOMPARE(Match::WriteChoices(dialog.Choice().seats), std::string("c0,w:u,-,w,c2"));
+        QCOMPARE(dialog.Choice().main, std::size_t{3});
+        QVERIFY(Match::Fits(Example(), dialog.Choice().seats));
+        auto* start = dialog.findChild<QPushButton*>(QStringLiteral("primaryButton"));
+        QVERIFY(start->isEnabled());
+        Pick(Seat(dialog, 2), QStringLiteral("空着"));
+        Pick(Seat(dialog, 4), QStringLiteral("空着"));
+        QVERIFY(!start->isEnabled());
+    }
+    void lastChoiceComesBackWhenItFits() {
+        MatchTestChoice last;
+        last.seats = *Match::ReadChoices("-,w:o,c1,w,c0");
+        last.main = 3;
+        MatchTestDialog same(Example(), {}, last, false);
+        QCOMPARE(Match::WriteChoices(same.Choice().seats), std::string("-,w:o,c1,w,c0"));
+        QCOMPARE(same.Choice().main, std::size_t{3});
+        auto other = Example();
+        other.seats[1].computer = true; // 这张图的二号是电脑，上次的对不上
+        MatchTestDialog different(other, {}, last, false);
+        QCOMPARE(Match::WriteChoices(different.Choice().seats), std::string("w,c1,w,-,c2"));
+    }
+    void lightingFollowsTheNumberOfWindows() {
+        MatchTestDialog dialog(Example(), {}, {}, true);
+        auto* only = dialog.findChild<QCheckBox*>(QStringLiteral("matchGraphicsOnlyMain"));
+        QVERIFY(only && !only->isChecked() && !dialog.Choice().GraphicsOnlyMain());
+        Pick(Seat(dialog, 3), QStringLiteral("开一个窗口"));
+        QVERIFY(only->isChecked() && dialog.Choice().GraphicsOnlyMain() && !dialog.Choice().graphicsOnlyMain);
+        only->click(); // 自己选过以后不再跟着变
+        QVERIFY(!only->isChecked() && !dialog.Choice().GraphicsOnlyMain());
+        Pick(Seat(dialog, 4), QStringLiteral("开一个窗口"));
+        QVERIFY(!only->isChecked());
+    }
+
+    void progressFollowsTheMatch() {
+        MatchTestWindow window({{QStringLiteral("玩家 1（红）"), QStringLiteral("甲")}, {QStringLiteral("玩家 2（蓝）"), QStringLiteral("甲2")}, {QStringLiteral("玩家 3（青）"), QStringLiteral("甲3")}});
+        const auto* table = window.findChild<QTableWidget*>(QStringLiteral("matchPlayers"));
+        const auto* sync = window.findChild<QLabel*>(QStringLiteral("matchSync"));
+        auto* start = window.findChild<QPushButton*>(QStringLiteral("matchStart"));
+        auto* stop = window.findChild<QPushButton*>(QStringLiteral("matchStop"));
+        const auto now = [&](int row) { return table->item(row, 2)->text(); };
+        const auto hear = [&](News::Kind kind, std::size_t player = Match::GameHost::kNobody) { window.Hear({kind, player, 0, 0, {}}); };
+        QCOMPARE(now(0), QStringLiteral("正在启动"));
+        QVERIFY(start->isHidden());
+        window.SeeStage(0, War3Map::Runtime::MatchStage::Looking);
+        QCOMPARE(now(0), QStringLiteral("到主菜单了"));
+        hear(News::Kind::Arrived, 0);
+        window.SeeStage(0, War3Map::Runtime::MatchStage::Joining); // 主机已经说他进来了
+        QCOMPARE(now(0), QStringLiteral("进来了，等其他人"));
+        QVERIFY(!start->isHidden());
+        QSignalSpy starts(&window, &MatchTestWindow::StartRequested), stops(&window, &MatchTestWindow::StopRequested);
+        start->click();
+        QCOMPARE(starts.count(), 1);
+        hear(News::Kind::Arrived, 1);
+        window.SeeWindowGone(2);
+        QCOMPARE(now(2), QStringLiteral("窗口关掉了"));
+        hear(News::Kind::Started);
+        QVERIFY(start->isHidden() && now(0) == QStringLiteral("正在读图") && now(2) == QStringLiteral("窗口关掉了"));
+        hear(News::Kind::Loaded, 1);
+        QCOMPARE(now(1), QStringLiteral("读好了，等其他人"));
+        hear(News::Kind::Loaded, 0);
+        hear(News::Kind::Playing);
+        window.SeeCount({1500, 1499, 0});
+        QVERIFY(now(1) == QStringLiteral("在玩") && sync->text() == QStringLiteral("同步，已经玩了 1 分 15 秒"));
+        hear(News::Kind::Slow, 1);
+        QCOMPARE(now(1), QStringLiteral("跟不上，大家在等它"));
+        hear(News::Kind::CaughtUp, 1);
+        window.Hear({News::Kind::OutOfStep, Match::GameHost::kNobody, 0, 75'000, {{0, 2}, {1}}});
+        QCOMPARE(window.Since(), QStringLiteral("第 1 分 15 秒起不同步"));
+        QCOMPARE(sync->text(), QStringLiteral("第 1 分 15 秒起不同步：玩家 1（红）、玩家 3（青） ｜ 玩家 2（蓝）。真实对局到这里会掉线。"));
+        window.Hear({News::Kind::OutOfStep, Match::GameHost::kNobody, 0, 90'000, {{0}, {1}, {2}}}); // 只记第一处
+        window.SeeCount({3000, 2999, 9});
+        QVERIFY(sync->text().startsWith(QStringLiteral("第 1 分 15 秒起不同步")));
+        stop->click();
+        QCOMPARE(stops.count(), 1);
+        window.SeeEnd();
+        QCOMPARE(stop->text(), QStringLiteral("关闭"));
+        stop->click();
+        QCOMPARE(stops.count(), 1);
+    }
+};
+
+QTEST_MAIN(MatchTestTests)
+#include "MatchTestTests.moc"

@@ -1482,6 +1482,10 @@ void NativeWorkbenchTests::MapTestPrepareHooksFollowWarVKPackage() {
         MapTestPrepareContext plain{true, false, false, {}, {}};
         QVERIFY(window.mapTestPrepare_.Call(plain, [](MapTestPrepareContext&) { return War3Map::Status::Ok(); }).Succeeded());
         QVERIFY(plain.environment.empty() && plain.statusNotes.empty() && !window.warvkPrepared_);
+        // 几个窗口打一局：联动只连得上一个游戏，也什么都不写。
+        MapTestPrepareContext match{false, true, false, true, {}, {}};
+        QVERIFY(window.mapTestPrepare_.Call(match, [](MapTestPrepareContext&) { return War3Map::Status::Ok(); }).Succeeded());
+        QVERIFY(match.environment.empty() && match.statusNotes.empty() && !window.warvkPrepared_);
     }
     {
         const War3Map::Testing::PluginPackageFixture warvk(War3Map::Testing::WarVKPackage::Present, War3Map::Testing::WarVKEntries::DisabledByUser);
@@ -4654,7 +4658,7 @@ void NativeWorkbenchTests::TestMapSnapshotPreservesSourceDirtyRevisionAndUndo() 
     const auto originalBytes = ReadFile(source);
     MainWindow window(MainWindow::StartupMode::HeadlessProbe);
     QVERIFY(window.OpenMapArchivePath(source));
-    QVERIFY(window.testMapAction_->isEnabled());
+    QVERIFY(window.testMapAction_->isEnabled() && window.matchTestAction_->isEnabled());
     QCOMPARE(window.testMapAction_->shortcut(), QKeySequence(Qt::Key_F9));
     QVERIFY(InstallSyntheticEditorContext(window));
     window.objectsModule_->objectSourceTabs_->setCurrentIndex(1);

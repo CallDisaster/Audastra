@@ -35,6 +35,7 @@ void MainWindow::RegisterFirstPartyMapTestHooks() {
             // 管道名经启动器（或调用方）的环境变量交给游戏。作者的测试配对失败不挡测试，只记一条警告。
             auto step = [this](War3Map::QtApp::MapTestPrepareContext& context) -> War3Map::Status {
                 QSettings settings;
+                if (context.match) return War3Map::Status::Ok(); // 联动只连得上一个游戏
                 if (!context.prepareOnly && !(context.interactive && War3Map::QtCommon::PluginSettingBool(settings,
                         War3Map::QtCommon::PluginSettingsFullKey(Plugins::kWarVKPluginId, Plugins::WarVKSettings::kLiveLink), false)))
                     return War3Map::Status::Ok();
