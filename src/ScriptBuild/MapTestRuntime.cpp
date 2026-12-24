@@ -375,7 +375,8 @@ Result<RuntimeRequirement> InspectMapRuntime(const Services::MapTestArtifact& ar
             return item.code == "ANONYMOUS_BLOCK_REJECTED";
         })) structure = map.value->ListFilesPreservingOpaque();
     if (!structure.Succeeded()) return {std::nullopt, structure.diagnostics};
-    if (lease.Size() != map.value->ArchivePrefixSize() + map.value->DeclaredArchiveSize())
+    // 暴雪自带图的文件尾有一块官方签名。测试副本逐字节相同，签名照样有效，和存盘时一样认它。
+    if (lease.Size() != map.value->ArchivePrefixSize() + map.value->DeclaredArchiveSize() + map.value->StrongSignatureSize())
         return Failure<RuntimeRequirement>("ARCHIVE_TRAILING_DATA", "地图归档声明范围外存在未识别数据，测试预检已停止。");
     if (progress) progress("read-scripts");
     std::vector<std::string> names{"war3map.j", "scripts\\war3map.j", "war3map.lua", "scripts\\war3map.lua", "war3map.w3i"};

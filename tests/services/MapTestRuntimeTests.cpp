@@ -1079,10 +1079,12 @@ void MissingMalformedAndOversizeScriptsStopPlanning() {
 
 void AnonymousScriptFlagsAreCheckedBeforeDecoding() {
     Fixture fixture;
-    const auto artifact = [&](std::uint32_t flags, bool withListfile = true) {
+    const auto artifact = [&](std::uint32_t flags, bool withListfile = true, std::string_view trailer = {}) {
         const auto name = std::to_string(++fixture.serial);
         const auto source = fixture.root / ("anonymous-source-" + name + ".w3x");
-        Write(source, AnonymousScriptArchive(flags, withListfile));
+        auto bytes = AnonymousScriptArchive(flags, withListfile);
+        for (const char c : trailer) bytes.push_back(static_cast<std::byte>(c));
+        Write(source, bytes);
         const auto sha = Sha256File(source); Success(sha, "bind own anonymous-script fixture bytes");
         Services::MapTestRequest request;
         request.inputMap = source; request.sourceMap = source; request.expectedInputSha256 = *sha.value;
@@ -1105,6 +1107,12 @@ void AnonymousScriptFlagsAreCheckedBeforeDecoding() {
         && native.value->arguments.size() == 3 && native.value->arguments[1] == L"-loadfile",
         "anonymous storage itself must not classify ordinary JASS as requiring plugins");
     fixture.Unchanged(control);
+    // 暴雪自带图不改也能测试：文件尾恰好一块官方签名时放行，多一个字节就拒绝。
+    const auto officiallySigned = artifact(ordinary, true, "NGIS" + std::string(256, 'Z'));
+    Success(Script::BuildIndependentMapTestLaunchPlan(officiallySigned), "a map with the official signature block is testable as it is");
+    fixture.Unchanged(officiallySigned);
+    FailureCode(Script::BuildIndependentMapTestLaunchPlan(artifact(ordinary, true, "NGIS" + std::string(257, 'Z'))), "ARCHIVE_TRAILING_BYTES_REJECTED",
+        "anything else behind the archive is still refused");
     for (const auto flags : {ordinary | 0x00000001u, ordinary | Mpq::kFileFixKey,
             ordinary | Mpq::kFileImplode | Mpq::kFileCompress}) {
         const auto map = artifact(flags);
