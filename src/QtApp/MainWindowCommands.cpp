@@ -253,6 +253,7 @@ std::string MainWindow::CommandContextRevision() const {
 }
 
 void MainWindow::InvalidateCommandContext() {
+    projectSearchIndex_.reset();
     if (globalSearchDialog_) globalSearchDialog_->ContextChanged();
     if (mapSizeDialog_) mapSizeDialog_->ContextChanged();
     if (commandContextGeneration_ == std::numeric_limits<std::uint64_t>::max()) {

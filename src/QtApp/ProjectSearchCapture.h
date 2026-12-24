@@ -13,12 +13,13 @@
 namespace War3Map::QtApp {
 
 struct ProjectSearchCaptureOptions {
-    std::size_t maxAssetInputRows = 8192; // 源成员+全部edit+pending；硬帽32768，不接受前缀准入。
-    std::size_t maxAssetPathBytes = 1024 * 1024; // 总UTF8路径；硬帽1MiB，单路径2048B。
-    std::size_t maxCatalogSourceRows = 256; // 完整manifest/document数；硬帽1024。
-    std::size_t maxCatalogDefinitions = 32768; // manifest保守定义账；硬帽65536。
-    std::size_t maxCatalogBytes = 8 * 1024 * 1024; // 原始文档+manifest元数据；硬帽8MiB。
-    std::size_t maxMapBytes = 16 * 1024 * 1024; // 当前七成员Snapshot原始输入字节账；硬帽64MiB，不是RSS帽。
+    // 只挡坏数据：超过时那一类整个搜不到，所以要比真实的大地图宽得多。
+    std::size_t maxAssetInputRows = 262144; // 源成员+全部edit+pending；不接受前缀准入。
+    std::size_t maxAssetPathBytes = 64 * 1024 * 1024; // 总UTF8路径；单路径2048B。
+    std::size_t maxCatalogSourceRows = 4096; // 完整manifest/document数。
+    std::size_t maxCatalogDefinitions = 262144; // manifest保守定义账。
+    std::size_t maxCatalogBytes = 64 * 1024 * 1024; // 原始文档+manifest元数据。
+    std::size_t maxMapBytes = 512 * 1024 * 1024; // 当前七成员Snapshot原始输入字节账，不是RSS帽。
     [[nodiscard]] bool operator==(const ProjectSearchCaptureOptions&) const = default;
 };
 

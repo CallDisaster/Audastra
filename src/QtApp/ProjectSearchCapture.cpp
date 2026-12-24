@@ -35,9 +35,10 @@ bool Charge(std::size_t& total, std::size_t count, std::size_t limit) {
 }
 void Tick(std::uint64_t& value) { if (value != (std::numeric_limits<std::uint64_t>::max)()) ++value; }
 bool Valid(const ProjectSearchCaptureOptions& o) {
-    return o.maxAssetInputRows && o.maxAssetInputRows <= 32768 && o.maxAssetPathBytes && o.maxAssetPathBytes <= 1024 * 1024
-        && o.maxCatalogSourceRows && o.maxCatalogSourceRows <= 1024 && o.maxCatalogDefinitions && o.maxCatalogDefinitions <= 65536
-        && o.maxCatalogBytes && o.maxCatalogBytes <= 8 * 1024 * 1024 && o.maxMapBytes && o.maxMapBytes <= 64 * 1024 * 1024;
+    const ProjectSearchCaptureOptions most;
+    return o.maxAssetInputRows && o.maxAssetInputRows <= most.maxAssetInputRows && o.maxAssetPathBytes && o.maxAssetPathBytes <= most.maxAssetPathBytes
+        && o.maxCatalogSourceRows && o.maxCatalogSourceRows <= most.maxCatalogSourceRows && o.maxCatalogDefinitions && o.maxCatalogDefinitions <= most.maxCatalogDefinitions
+        && o.maxCatalogBytes && o.maxCatalogBytes <= most.maxCatalogBytes && o.maxMapBytes && o.maxMapBytes <= most.maxMapBytes;
 }
 std::string SourceSha(const QtProject::EditorProject& p) {
     if (p.archiveSession_) return p.archiveSession_->SourceSha256();

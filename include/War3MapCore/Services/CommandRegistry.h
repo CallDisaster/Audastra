@@ -57,6 +57,9 @@ struct CommandQueryResult {
 // 例如 U+0130 展开、希腊 Final_Sigma 以及新增 Unicode 字符可能与浏览器不同。
 // 输入须为合法 UTF8；query <=1024 字节，text <=16384 字节，超限/未命中返回 nullopt。
 [[nodiscard]] std::optional<std::int64_t> FuzzyCommandScore(std::string_view query, std::string_view text);
+// 同一份文字要比对许多次时，先折成小写存起来；FuzzyFoldedScore 的两个参数都要折过。
+[[nodiscard]] std::optional<std::wstring> FoldCommandText(std::string_view text);
+[[nodiscard]] std::optional<std::int64_t> FuzzyFoldedScore(std::wstring_view query, std::wstring_view text);
 
 // 宿主须串行调用；允许处理器中增删命令。ID 稳定、重复注册拒绝，不覆盖已有行为。
 class CommandRegistry {

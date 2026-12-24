@@ -110,6 +110,9 @@ std::optional<std::int64_t> FuzzyCommandScore(std::string_view query, std::strin
     return Score(*loweredQuery, *loweredText);
 }
 
+std::optional<std::wstring> FoldCommandText(std::string_view text) { return Lower(text); }
+std::optional<std::int64_t> FuzzyFoldedScore(std::wstring_view query, std::wstring_view text) { return Score(query, text); }
+
 bool CommandRegistry::Register(CommandDefinition definition, std::string* error) {
     if (error) error->clear();
     const auto fail = [&](const char* reason) { if (error) *error = reason; return false; };

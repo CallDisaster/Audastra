@@ -610,6 +610,7 @@ private:
     QPointer<War3Map::QtApp::GlobalSearchDialog> globalSearchDialog_;
     QPointer<War3Map::QtApp::MapSizeDialog> mapSizeDialog_;
     std::unique_ptr<War3Map::QtApp::ProjectSearchCapture> projectSearchCapture_;
+    std::shared_ptr<const War3Map::Services::ProjectSearchIndex> projectSearchIndex_; // 内容一变就放掉，下次搜索再整理
     std::string commandWindowId_;
     std::uint64_t commandContextGeneration_ = 1;
     std::string commandMapRevision_;

@@ -34,6 +34,27 @@ ObjectData::StandardObjectCatalog Catalog() {
     }, options);
     Require(catalog.Succeeded(), "original synthetic catalog parse"); return std::move(*catalog.value);
 }
+// 用索引查和逐条扫描查，结果要一样：同样的行、顺序、分数和文字。
+std::shared_ptr<const ProjectSearchIndex> SameWithIndex(ProjectSearchContext context, std::initializer_list<std::string_view> queries) {
+    auto index = BuildProjectSearchIndex(context); Require(index.Succeeded(), "index builds");
+    for (const auto query : queries) {
+        const auto scanned = SearchProject(context, context.revision, query);
+        context.index = index.value->get();
+        const auto indexed = SearchProject(context, context.revision, query);
+        context.index = nullptr;
+        Require(scanned.Succeeded() && indexed.Succeeded() && scanned.value->rows.size() == indexed.value->rows.size()
+            && scanned.value->hasMore == indexed.value->hasMore, "index finds the same number of rows");
+        for (std::size_t i = 0; i < scanned.value->rows.size(); ++i) {
+            const auto& a = scanned.value->rows[i]; const auto& b = indexed.value->rows[i];
+            Require(a.stableId == b.stableId && a.title == b.title && a.detail == b.detail && a.score == b.score && a.rawValue == b.rawValue
+                && a.contextRevision == b.contextRevision && a.argumentId == b.argumentId, "index returns the same rows in the same order");
+        }
+        for (std::size_t i = 0; i < scanned.value->coverage.size(); ++i)
+            Require(scanned.value->coverage[i].matches == indexed.value->coverage[i].matches
+                && scanned.value->coverage[i].examined == indexed.value->coverage[i].examined, "index counts the same matches");
+    }
+    return *index.value;
+}
 void OverlayAndIdentity() {
     Trigger::TriggerDocument triggers;
     Trigger::TriggerRecord first, second; first.id = 41; second.id = 42;
@@ -52,6 +73,10 @@ void OverlayAndIdentity() {
     context.standardObjects = &catalog; context.standardState = ProjectSearchState::Ready; context.strings = &*strings.value;
     auto searched = SearchProject(context, context.revision, "冰冠");
     Require(searched.Succeeded() && searched.value->rows.size() == 7, "all actual categories search");
+    const auto index = SameWithIndex(context, {"冰冠", "冰", "", "变量 77", "没有这个"});
+    auto edited = context; edited.revision = "project-a/4/edited-10"; edited.index = index.get();
+    const auto stale = SearchProject(edited, edited.revision, "冰冠");
+    Require(!stale.Succeeded() && stale.diagnostics.front().code == "PROJECT_SEARCH_STALE", "an index of older content is refused");
     Require(std::count_if(searched.value->rows.begin(), searched.value->rows.end(), [](const auto& row) {
         return row.title == "冰冠触发器" && row.sourceId && (*row.sourceId == 41 || *row.sourceId == 42);
     }) == 2, "same names retain separate source identities");
@@ -185,8 +210,34 @@ ProjectSearchContext ParameterContext(Trigger::TriggerDocument& document) {
     ProjectSearchContext context; context.revision = "parameter-project/1/5";
     context.triggers = &document; context.triggerState = ProjectSearchState::Ready; return context;
 }
+// 触发器再多也全查得到：逐条扫描有上限，索引没有；名称解析不出来的参数按原值也能搜到。
+void WholeProjectIndex() {
+    Trigger::TriggerDocument document;
+    for (StableId i = 0; i < 6000; ++i) {
+        Trigger::TriggerRecord trigger; trigger.id = 1 + i; trigger.name.text = "第" + std::to_string(i) + "个"; trigger.ecas = {static_cast<std::uint32_t>(i)};
+        Trigger::EcaNode action; action.id = 100000 + i; action.sourceTriggerId = trigger.id; action.name.text = "DisplayText";
+        action.arguments = {static_cast<std::uint32_t>(i)};
+        Trigger::ArgumentNode argument; argument.id = 200000 + i; argument.value.text = i == 5999 ? "最后一个参数" : "TRIGSTR_7";
+        document.triggers.push_back(trigger); document.ecaNodes.push_back(action); document.argumentNodes.push_back(argument);
+    }
+    ProjectSearchContext context; context.revision = "many-triggers/1/1"; context.triggers = &document; context.triggerState = ProjectSearchState::Ready;
+    const auto scanned = SearchProject(context, context.revision, "最后一个参数");
+    Require(scanned.Succeeded() && scanned.value->rows.empty() && Coverage(*scanned.value, ProjectSearchCategory::Trigger).scanTruncated,
+        "the plain scan stops at its budget");
+    const auto index = BuildProjectSearchIndex(context); Require(index.Succeeded() && (*index.value)->rows.size() == 12000, "every trigger and parameter is indexed");
+    context.index = index.value->get();
+    const auto found = SearchProject(context, context.revision, "最后一个参数");
+    const auto& coverage = Coverage(*found.value, ProjectSearchCategory::Trigger);
+    Require(found.Succeeded() && found.value->rows.size() == 1 && found.value->rows[0].argumentId == 205999
+        && coverage.state == ProjectSearchState::Ready && !coverage.scanTruncated && coverage.totalRows == 12000 && coverage.examined == 12000,
+        "the index reaches the last trigger and reports whole coverage");
+    const auto raw = SearchProject(context, context.revision, "TRIGSTR_7");
+    Require(raw.Succeeded() && Coverage(*raw.value, ProjectSearchCategory::Trigger).matches == 5999 && raw.value->rows.size() == 40 && raw.value->hasMore
+        && Coverage(*raw.value, ProjectSearchCategory::Trigger).resultsTruncated, "unresolved names are still found by their raw value");
+}
 void ParameterIdentityAndBounds() {
     Trigger::TriggerDocument document; auto context = ParameterContext(document);
+    (void)SameWithIndex(context, {"中文参数唯一命中", "嵌套", "参数", ""});
     const auto result = SearchProject(context, context.revision, "中文参数唯一命中");
     Require(result.Succeeded() && result.value->rows.size() == 1, "Chinese parameter actual IR is searchable");
     const auto& row = result.value->rows.front();
@@ -449,7 +500,7 @@ void PlacementAndTypedWtsNameBudgets() {
 }
 } // namespace
 int main() {
-    try { OverlayAndIdentity(); MapRowsAndLimits(); CodeIndexAndAliasBoundaries(); ParameterIdentityAndBounds(); StableWindowPages();
+    try { OverlayAndIdentity(); MapRowsAndLimits(); CodeIndexAndAliasBoundaries(); ParameterIdentityAndBounds(); WholeProjectIndex(); StableWindowPages();
         CompleteNameDomainsAndSuffixes(); InheritanceAndSharedNameBudget(); PlacementAndTypedWtsNameBudgets();
         std::cout << "project search bounded identity tests passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

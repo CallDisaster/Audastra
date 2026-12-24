@@ -34,6 +34,13 @@ War3Map::Result<War3Map::Services::ProjectSearchPage> MainWindow::QueryProjectSe
     }
     context.standardObjects = project_->standardCatalog_.get();
     if (context.standardObjects) context.standardState = Services::ProjectSearchState::Ready;
+    // 内容没变就一直用同一份索引：接着打字只比对文字，触发器再多也不用重新扫描。
+    if (!projectSearchIndex_ || !projectSearchIndex_->Covers(context)) {
+        auto built = Services::BuildProjectSearchIndex(context);
+        if (!built.Succeeded()) return {std::nullopt, std::move(built.diagnostics)};
+        projectSearchIndex_ = std::move(*built.value);
+    }
+    context.index = projectSearchIndex_.get();
     // 所有借用数据仅在本次同步调用内有效，返回页拥有字符串和稳定身份。
     const auto result = Services::SearchProjectPage(context, revision, query, options, pageLimit, cursor);
     if (CommandContextRevision() != revision)

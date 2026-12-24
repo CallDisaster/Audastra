@@ -8,6 +8,7 @@
 #include "War3MapCore/Hash.h"
 
 #include <algorithm>
+#include <limits>
 #include <new>
 #include <type_traits>
 #include <unordered_map>
@@ -74,6 +75,31 @@ std::size_t Bytes(const ProjectSearchRow& row) {
         + row.codeBinding.size() + (row.codeSource ? row.codeSource->size() : 0)
         + (row.rawValue ? row.rawValue->size() : 0);
 }
+std::string SearchText(const ProjectSearchRow& row) {
+    return row.title + " " + row.detail + (row.rawValue ? " " + *row.rawValue : "");
+}
+bool TooShortForStandards(std::string_view query) {
+    return std::count_if(query.begin(), query.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; }) < 2;
+}
+// 索引由哪些来源整理出来。目录和代码索引在后台载入，换了一份不一定换修订，所以把对象地址也算进去。
+std::string SourceIdentity(const ProjectSearchContext& context) {
+    std::string identity = context.revision;
+    const auto add = [&](std::uint64_t value) { identity += '/'; identity += std::to_string(value); };
+    for (const void* source : {static_cast<const void*>(context.triggers), static_cast<const void*>(context.types),
+            static_cast<const void*>(context.standardObjects), static_cast<const void*>(context.mapData),
+            static_cast<const void*>(context.codeDeclarations)}) add(reinterpret_cast<std::uintptr_t>(source));
+    for (const auto state : {context.triggerState, context.standardState, context.importState, context.codeState})
+        add(static_cast<std::uint64_t>(state));
+    for (const auto& source : context.objects) { add(static_cast<std::uint64_t>(source.state)); add(source.records.size()); }
+    add(context.currentFiles.size());
+    return identity.append("/").append(context.codeBinding);
+}
+// 整理索引时不设扫描预算：整份读一遍，名称逐个只解析一次。
+constexpr ProjectSearchOptions kWholeProject = [] {
+    ProjectSearchOptions options;
+    options.maxExaminedPerCategory = options.maxTriggerNodes = options.maxTriggerTextBytes = (std::numeric_limits<std::size_t>::max)() / 2;
+    return options;
+}();
 
 class Search {
 public:
@@ -83,10 +109,19 @@ public:
         for (std::size_t i = 0; i < result_.coverage.size(); ++i)
             result_.coverage[i].category = static_cast<ProjectSearchCategory>(i);
     }
+    // 整理索引：走同样的读法，只是不比对文字，每一行都留下。
+    Search(const ProjectSearchContext& context, ProjectSearchIndex& index) : Search(context, {}, kWholeProject) { building_ = &index; }
+    Status Build() {
+        if (const auto scanned = Scan(); !scanned.Succeeded()) return scanned;
+        building_->coverage = result_.coverage;
+        building_->diagnostics = std::move(diagnostics_);
+        return Status::Ok();
+    }
     Result<ProjectSearchResult> Run() {
-        Triggers(); Objects(); Standards(); Imports(); CodeSymbols();
-        const auto map = MapRows();
-        if (!map.Succeeded()) { Result<ProjectSearchResult> failure; failure.diagnostics = map.diagnostics; return failure; }
+        if (context_.index) FromIndex();
+        else if (const auto scanned = Scan(); !scanned.Succeeded()) {
+            Result<ProjectSearchResult> failure; failure.diagnostics = scanned.diagnostics; return failure;
+        }
         result_.complete = std::all_of(result_.coverage.begin(), result_.coverage.end(), [](const auto& coverage) {
             return coverage.state == ProjectSearchState::Ready || coverage.state == ProjectSearchState::Missing
                 || coverage.state == ProjectSearchState::QueryTooShort;
@@ -96,7 +131,24 @@ public:
         return result;
     }
 private:
+    Status Scan() {
+        Triggers(); Objects(); Standards(); Imports(); CodeSymbols();
+        return MapRows();
+    }
+    void FromIndex() {
+        result_.coverage = context_.index->coverage; diagnostics_ = context_.index->diagnostics;
+        const auto query = FoldCommandText(query_);
+        const bool brief = TooShortForStandards(query_);
+        if (brief) Coverage(ProjectSearchCategory::StandardObject)
+            = {.category = ProjectSearchCategory::StandardObject, .state = ProjectSearchState::QueryTooShort};
+        if (query) for (const auto& [row, text] : context_.index->rows) {
+            if (brief && row.category == ProjectSearchCategory::StandardObject) continue;
+            if (const auto score = FuzzyFoldedScore(*query, text)) Place(row, *score);
+        }
+    }
     ProjectSearchCoverage& Coverage(ProjectSearchCategory category) { return result_.coverage[Index(category)]; }
+    // 名称解析不出来：逐条扫描时算覆盖不全；索引里这一行照样能按原值搜到。
+    void Unresolved(ProjectSearchCoverage& coverage) const { if (!building_) coverage.state = ProjectSearchState::Partial; }
     void Warn(const char* code, const char* message) {
         if (diagnostics_.size() < 16 && std::none_of(diagnostics_.begin(), diagnostics_.end(),
             [&](const auto& diagnostic) { return diagnostic.code == code; }))
@@ -112,7 +164,6 @@ private:
     }
     void Add(ProjectSearchRow row) {
         auto& coverage = Coverage(row.category);
-        row.contextRevision = context_.revision;
         row.title = Text(row.title, row.textTruncated); row.detail = Text(row.detail, row.textTruncated);
         if (row.rawValue) *row.rawValue = Text(*row.rawValue, row.textTruncated);
         if (!ValidUtf8(row.title) || !ValidUtf8(row.detail) || (row.rawValue && !ValidUtf8(*row.rawValue))) {
@@ -120,11 +171,21 @@ private:
             return; // 无法展示的旧编码不是“没有此条数据”。
         }
         if (row.textTruncated) coverage.state = ProjectSearchState::Partial;
-        const auto score = FuzzyCommandScore(query_, row.title + " " + row.detail
-            + (row.rawValue ? " " + *row.rawValue : ""));
-        if (!score) return;
-        row.score = *score; ++coverage.matches;
+        if (building_) {
+            auto text = FoldCommandText(SearchText(row));
+            if (text) building_->rows.push_back({std::move(row), std::move(*text)});
+            else coverage.state = ProjectSearchState::Partial;
+            return;
+        }
+        if (const auto score = FuzzyCommandScore(query_, SearchText(row))) Place(std::move(row), *score);
+    }
+    template<class Row> void Place(Row&& found, std::int64_t score) {
+        auto& coverage = Coverage(found.category);
+        ++coverage.matches;
         auto& rows = result_.rows;
+        if (rows.size() >= options_.limit && rows.back().score >= score) { coverage.resultsTruncated = result_.hasMore = true; return; }
+        ProjectSearchRow row(std::forward<Row>(found));
+        row.score = score; row.contextRevision = context_.revision;
         const auto position = std::find_if(rows.begin(), rows.end(), [&](const auto& existing) { return existing.score < row.score; });
         rows.insert(position, std::move(row));
         while (rows.size() > options_.limit) {
@@ -306,7 +367,13 @@ private:
         return true;
     }
     std::optional<NameResolution> SafeName(std::string_view raw, std::string_view type, ProjectSearchCoverage& coverage) {
-        if (!NamePreflight(raw, type, coverage)) return {};
+        if (!building_) return NamePreflight(raw, type, coverage) ? std::optional(Resolve(raw, type)) : std::nullopt;
+        // 同一个值在触发器里会出现几百次；坏编码、循环继承由解析器自己拒绝。
+        const auto [known, fresh] = names_.try_emplace(std::string(type).append("\n").append(raw));
+        if (fresh) known->second = Resolve(raw, type);
+        return known->second;
+    }
+    NameResolution Resolve(std::string_view raw, std::string_view type) const {
         NameResolutionContext names;
         names.objects = context_.objects; names.standardObjects = Searchable(context_.standardState) ? context_.standardObjects : nullptr;
         names.types = context_.types; names.strings = context_.strings; names.triggers = context_.triggers;
@@ -314,13 +381,13 @@ private:
         return ResolveName(names, raw, type);
     }
     std::string ObjectName(const ObjectData::ObjectRecord& record, ProjectSearchCoverage& coverage) {
-        if (!NameObjectDomain(record.key, coverage)) return record.key.rawcode;
+        if (!building_ && !NameObjectDomain(record.key, coverage)) return record.key.rawcode;
         NameResolutionContext names;
         names.objects = context_.objects;
         names.standardObjects = Searchable(context_.standardState) ? context_.standardObjects : nullptr;
         names.strings = context_.strings;
         const auto resolved = ResolveObjectName(names, record.key);
-        if (resolved.state != NameResolutionState::Resolved || !resolved.reason.empty()) coverage.state = ProjectSearchState::Partial;
+        if (resolved.state != NameResolutionState::Resolved || !resolved.reason.empty()) Unresolved(coverage);
         return ValidUtf8(resolved.displayName) ? resolved.displayName : "0x" + Hex(record.key.rawcode);
     }
     bool TriggerText(std::string_view text, ProjectSearchCoverage& coverage) {
@@ -456,7 +523,7 @@ private:
                 if (display && display->displayName.size() <= kTextBytes && ValidUtf8(display->displayName)) row.title = display->displayName;
                 else if (!display) coverage.state = ProjectSearchState::Partial;
                 else row.textTruncated = true;
-                if (display && !display->reason.empty()) coverage.state = ProjectSearchState::Partial;
+                if (display && !display->reason.empty()) Unresolved(coverage);
             } else coverage.state = ProjectSearchState::Partial;
             row.detail = Text(group.trigger->name.text, row.textTruncated) + " · 参数 · "
                 + Text(eca.name.text, row.textTruncated) + (parameter.arrayIndex ? " · 数组下标" : "");
@@ -502,7 +569,7 @@ private:
             if (variable.hasDefault) {
                 const auto initial = SafeName(variable.value.text, variable.typeName.text, variables);
                 row.detail += " · " + Text(initial ? std::string_view(initial->displayName) : std::string_view(variable.value.text), row.textTruncated);
-                if (initial && !initial->reason.empty()) variables.state = ProjectSearchState::Partial;
+                if (initial && !initial->reason.empty()) Unresolved(variables);
             }
             Add(std::move(row));
         }
@@ -576,8 +643,7 @@ private:
     }
     void Standards() {
         auto& coverage = Coverage(ProjectSearchCategory::StandardObject);
-        const auto characters = std::count_if(query_.begin(), query_.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; });
-        if (characters < 2) { coverage.state = ProjectSearchState::QueryTooShort; return; }
+        if (!building_ && TooShortForStandards(query_)) { coverage.state = ProjectSearchState::QueryTooShort; return; }
         coverage.state = context_.standardState;
         if (!Searchable(coverage.state)) return;
         if (!context_.standardObjects) { coverage.state = ProjectSearchState::Invalid; return; }
@@ -590,7 +656,7 @@ private:
             row.title = NameCharge(1, 0, coverage) && NameText(entry.displayName, coverage, 2)
                 ? Text(entry.displayName, row.textTruncated) : entry.key.rawcode;
             row.detail = "原版物体 · " + std::string(ObjectData::ToString(entry.key.type)) + " · " + entry.key.rawcode;
-            if (!entry.nameResolved) { coverage.state = ProjectSearchState::Partial; row.detail += " · 名称未解析"; }
+            if (!entry.nameResolved) { Unresolved(coverage); row.detail += " · 名称未解析"; }
             Add(std::move(row));
         }
     }
@@ -631,14 +697,14 @@ private:
             if (found != objectIndex_.end()) { name = ObjectName(*found->second, coverage); ++matches; }
             else if (context_.standardObjects && Searchable(context_.standardState)) {
                 if (const auto* entry = context_.standardObjects->Find(type, record.rawcodeBytes)) {
-                    if (!entry->nameResolved) coverage.state = ProjectSearchState::Partial;
+                    if (!entry->nameResolved) Unresolved(coverage);
                     if (!NameCharge(1, 0, coverage) || !NameText(entry->displayName, coverage, 2)) return record.rawcodeBytes;
                     name = entry->displayName; ++matches;
                 }
             }
         }
         if (matches == 1) return name;
-        if (matches > 1) { coverage.state = ProjectSearchState::Partial; return record.rawcodeBytes + "（类型歧义）"; }
+        if (matches > 1) { Unresolved(coverage); return record.rawcodeBytes + "（类型歧义）"; }
         return record.rawcodeBytes.empty() ? std::string(ProjectSearchCategoryName(coverage.category)) : record.rawcodeBytes;
     }
     std::optional<std::string_view> MapRawName(MapDataKind kind, std::size_t index) const {
@@ -740,7 +806,7 @@ private:
                     row.detail = std::string(ProjectSearchCategoryName(row.category)) + " · " + std::to_string(record.sourceIndex);
                     if (!record.rawcodeBytes.empty()) row.detail += " · " + record.rawcodeBytes;
                     if (record.resourcePathBytes) row.detail += " · " + Text(*record.resourcePathBytes, row.textTruncated);
-                    if (!record.name.displayBytes && !record.name.rawBytes.empty()) coverage.state = ProjectSearchState::Partial;
+                    if (!record.name.displayBytes && !record.name.rawBytes.empty()) Unresolved(coverage);
                     Add(std::move(row));
                 }
                 cursor = page.value->next;
@@ -754,6 +820,8 @@ private:
     ProjectSearchResult result_;
     std::vector<Diagnostic> diagnostics_;
     std::unordered_map<std::string, const ObjectData::ObjectRecord*> objectIndex_;
+    ProjectSearchIndex* building_ = nullptr;
+    std::unordered_map<std::string, NameResolution> names_;
 };
 } // namespace
 
@@ -773,10 +841,26 @@ Result<ProjectSearchResult> SearchProject(const ProjectSearchContext& context,
         || !options.maxTriggerNodes || options.maxTriggerNodes > 65536
         || !options.maxTriggerTextBytes || options.maxTriggerTextBytes > 8 * 1024 * 1024)
         return Result<ProjectSearchResult>::Failure("Project.Search", "PROJECT_SEARCH_BUDGET", "结果数、扫描数、字节预算或物编来源数超出有界查询限制。");
+    if (context.index && !context.index->Covers(context))
+        return Result<ProjectSearchResult>::Failure("Project.Search", "PROJECT_SEARCH_STALE", "搜索索引是另一份内容整理出来的；请重新搜索。");
     while (!queryUtf8.empty() && (queryUtf8.front() == ' ' || queryUtf8.front() == '\t')) queryUtf8.remove_prefix(1);
     while (!queryUtf8.empty() && (queryUtf8.back() == ' ' || queryUtf8.back() == '\t')) queryUtf8.remove_suffix(1);
     try { return Search(context, queryUtf8, options).Run(); }
     catch (const std::bad_alloc&) { return Result<ProjectSearchResult>::Failure("Project.Search", "PROJECT_SEARCH_ALLOCATION", "工程搜索内存分配失败。"); }
+}
+
+bool ProjectSearchIndex::Covers(const ProjectSearchContext& context) const { return sources == SourceIdentity(context); }
+
+Result<std::shared_ptr<const ProjectSearchIndex>> BuildProjectSearchIndex(const ProjectSearchContext& context) {
+    using Output = Result<std::shared_ptr<const ProjectSearchIndex>>;
+    if (context.revision.empty() || context.objects.size() > 7)
+        return Output::Failure("Project.Search", "PROJECT_SEARCH_STALE", "工程或当前编辑修订无效；没有整理搜索索引。");
+    try {
+        auto index = std::make_shared<ProjectSearchIndex>();
+        index->sources = SourceIdentity(context);
+        if (const auto built = Search(context, *index).Build(); !built.Succeeded()) return {std::nullopt, built.diagnostics};
+        return Output::Success(std::move(index));
+    } catch (const std::bad_alloc&) { return Output::Failure("Project.Search", "PROJECT_SEARCH_ALLOCATION", "整理搜索索引时内存不足。"); }
 }
 
 Result<ProjectSearchPage> SearchProjectPage(const ProjectSearchContext& context,
