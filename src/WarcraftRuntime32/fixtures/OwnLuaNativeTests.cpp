@@ -233,9 +233,17 @@ void RegistrationPhases() {
     NativeRegistry nested;
     Check(nested.CompleteStock() && nested.BeginSupplement() && !nested.BeginSupplement() && !nested.Valid(),
         "nested supplement fails rather than reusing the collecting batch");
+    // 1.27a 从主菜单进局域网时，补充批次会在没有新 stock 批次的情况下再来一遍。
     NativeRegistry repeated;
-    Check(repeated.CompleteStock() && repeated.BeginSupplement() && repeated.CompleteSupplement()
-        && !repeated.BeginSupplement() && !repeated.Valid(), "completed supplement cannot begin again");
+    Check(repeated.CompleteStock() && repeated.BeginSupplement() && repeated.Observe("Extra", "(S)V", 2) && repeated.CompleteSupplement()
+        && repeated.BeginSupplement() && repeated.Collecting() && !repeated.Ready(), "the supplement can come again before Lua is bound");
+    Check(repeated.Observe("Extra", "(S)V", 2) && repeated.CompleteSupplement() && repeated.Ready() && repeated.Size() == 1 && repeated.Seal(),
+        "an identical repeat leaves the registry as it was");
+    Check(!repeated.BeginSupplement() && !repeated.Valid(), "nothing is registered again once Lua is bound");
+    NativeRegistry differs;
+    Check(differs.CompleteStock() && differs.BeginSupplement() && differs.Observe("Extra", "(S)V", 2) && differs.CompleteSupplement()
+        && differs.BeginSupplement() && !differs.Observe("Extra", "(S)V", 3) && !differs.Valid()
+        && differs.Error().find("gate=changed-registration") != std::string_view::npos, "a repeat with another function fails");
     NativeRegistry bound;
     Check(bound.CompleteStock() && bound.Seal() && !bound.BeginSupplement() && !bound.Valid(),
         "stock-only Lua binding also forbids later supplemental mutation");

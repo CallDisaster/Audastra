@@ -67,7 +67,10 @@ bool NativeRegistry::Advance(Phase expected, Phase next) {
     return true;
 }
 bool NativeRegistry::CompleteStock() { return Advance(Phase::Stock, Phase::StockReady); }
-bool NativeRegistry::BeginSupplement() { return Advance(Phase::StockReady, Phase::Supplement); }
+bool NativeRegistry::BeginSupplement() {
+    // 主菜单进局域网时不重登 stock，只把补充批次原样再登记一遍；内容仍逐条核对，交给 Lua 之后不再接受。
+    return Advance(phase_ == Phase::SupplementReady ? Phase::SupplementReady : Phase::StockReady, Phase::Supplement);
+}
 bool NativeRegistry::CompleteSupplement() { return Advance(Phase::Supplement, Phase::SupplementReady); }
 bool NativeRegistry::Seal() {
     if (failed_) return false;
