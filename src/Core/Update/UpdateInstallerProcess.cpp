@@ -53,6 +53,29 @@ std::wstring Command(const std::filesystem::path& executable, const std::vector<
     for (const auto& argument : arguments) { command += L' '; command += Quote(Wide(argument)); }
     return command;
 }
+// 新进程只继承名单里的句柄。对象要活到 CreateProcessW 返回。
+class InheritedHandles {
+public:
+    explicit InheritedHandles(std::vector<HANDLE> handles) : handles_(std::move(handles)) {
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+        bytes_.resize(size);
+        auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(bytes_.data());
+        if (!InitializeProcThreadAttributeList(list, 1, 0, &size)) return;
+        list_ = list;
+        limited_ = UpdateProcThreadAttribute(list_, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            handles_.data(), handles_.size() * sizeof(HANDLE), nullptr, nullptr) != FALSE;
+    }
+    ~InheritedHandles() { if (list_) DeleteProcThreadAttributeList(list_); }
+    InheritedHandles(const InheritedHandles&) = delete;
+    InheritedHandles& operator=(const InheritedHandles&) = delete;
+    [[nodiscard]] LPPROC_THREAD_ATTRIBUTE_LIST List() const { return limited_ ? list_ : nullptr; } // 空：没能限制，不要启动
+private:
+    std::vector<HANDLE> handles_;
+    std::vector<std::byte> bytes_;
+    LPPROC_THREAD_ATTRIBUTE_LIST list_ = nullptr;
+    bool limited_ = false;
+};
 Result<std::filesystem::path> VerifyNativeExecutable(const Detail::FileReadLease& file) {
     using R = Result<std::filesystem::path>;
     const auto checked = Detail::CheckOpenedPath(file.file.Get(), file.path, false);
@@ -88,6 +111,34 @@ Result<UpdateProcessIdentity> ReadUpdateProcessIdentity(std::uint32_t processId)
         processId ? processId : GetCurrentProcessId()));
     if (!process.Valid()) return Result<UpdateProcessIdentity>::Failure("Update", "UPDATE_PROCESS_OPEN_FAILED", "无法只读打开进程身份。");
     return Identity(process.Get());
+}
+
+Result<UpdateProcessIdentity> StartUpdateHelper(const UpdateHelperLaunch& launch) {
+    using R = Result<UpdateProcessIdentity>;
+    try {
+        SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+        const auto open = [&](const std::filesystem::path& file, DWORD access, DWORD share, DWORD disposition) {
+            return Detail::NativeHandle(CreateFileW(file.c_str(), access, share, &security, disposition, FILE_ATTRIBUTE_NORMAL, nullptr));
+        };
+        const auto input = open(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING);
+        const auto output = open(launch.resultFile, GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS);
+        const auto errors = open(launch.errorFile, GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS);
+        if (!input.Valid() || !output.Valid() || !errors.Valid())
+            return R::Failure("Update", "UPDATE_HELPER_OUTPUT_FAILED", "无法新建更新程序的回执文件，没有开始安装。");
+        const InheritedHandles inherited({input.Get(), output.Get(), errors.Get()});
+        if (!inherited.List()) return R::Failure("Update", "UPDATE_HANDLE_LIST_FAILED", "无法限制更新程序继承的句柄，没有开始安装。");
+        auto command = Command(launch.executable, launch.arguments);
+        STARTUPINFOEXW startup{};
+        startup.StartupInfo.cb = sizeof(startup); startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = input.Get(); startup.StartupInfo.hStdOutput = output.Get(); startup.StartupInfo.hStdError = errors.Get();
+        startup.lpAttributeList = inherited.List();
+        PROCESS_INFORMATION process{};
+        if (!CreateProcessW(launch.executable.c_str(), command.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+            nullptr, launch.directory.c_str(), &startup.StartupInfo, &process))
+            return R::Failure("Update", "UPDATE_HELPER_START_FAILED", "更新程序未能启动（Windows 错误 " + std::to_string(GetLastError()) + "）。");
+        const Detail::NativeHandle child(process.hProcess), thread(process.hThread);
+        return Identity(child.Get());
+    } catch (const std::exception&) { return R::Failure("Update", "UPDATE_HELPER_START_FAILED", "更新程序未能启动。"); }
 }
 
 Status ReplyUpdateHealth(std::uintptr_t pipeWriteHandle, std::string_view transactionId, std::string_view challengeHex,
@@ -192,17 +243,10 @@ Result<HealthChild> LaunchHealthChild(const InstallJournal& journal, const Verif
         arguments.insert(arguments.end(), {"--update-health-transaction", journal.transactionId,
             "--update-health-challenge", challenge.data(), "--update-health-pipe", std::to_string(reinterpret_cast<std::uintptr_t>(write))});
         auto command = Command(*nativeExecutable.value, arguments);
-        SIZE_T attributeBytes = 0;
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeBytes);
-        std::vector<std::byte> attributes(attributeBytes);
-        auto* attributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
-        if (!InitializeProcThreadAttributeList(attributeList, 1, 0, &attributeBytes))
-            return R::Failure("Update", "UPDATE_HANDLE_LIST_FAILED", "无法初始化受限继承句柄列表。");
-        struct AttributeGuard { LPPROC_THREAD_ATTRIBUTE_LIST value; ~AttributeGuard() { DeleteProcThreadAttributeList(value); } } guard{attributeList};
-        if (!UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &write, sizeof(write), nullptr, nullptr))
-            return R::Failure("Update", "UPDATE_HANDLE_LIST_FAILED", "无法限制新版本继承句柄。");
+        const InheritedHandles inherited({write});
+        if (!inherited.List()) return R::Failure("Update", "UPDATE_HANDLE_LIST_FAILED", "无法限制新版本继承句柄。");
         STARTUPINFOEXW startup{};
-        startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attributeList;
+        startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = inherited.List();
         PROCESS_INFORMATION process{};
         if (!CreateProcessW(nativeExecutable.value->c_str(), command.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
             nullptr, journal.install.c_str(), &startup.StartupInfo, &process))

@@ -27,7 +27,6 @@
 #include <QJsonObject>
 #include <QMessageBox>
 #include <QPointer>
-#include <QProcess>
 #include <QSettings>
 #include <QStandardItemModel>
 #include <QStandardPaths>
@@ -343,15 +342,14 @@ void MainWindow::BeginProductUpdate(const War3Map::QtUpdate::PreparedUpdate& pre
             // 此时关闭门禁已再次检查所有未保存编辑；启动失败则保持窗口打开。
             if (!updateClient_->Prepared() || *updateClient_->Prepared() != prepared
                 || updateClient_->Status().state != War3Map::QtUpdate::UpdateState::Ready) return false;
-            QProcess updater;
-            updater.setProgram(launchData->updater);
-            updater.setArguments(launchData->arguments);
-            updater.setWorkingDirectory(launchData->directory->path());
-            updater.setStandardOutputFile(launchData->directory->filePath(QStringLiteral("updater-result.json")));
-            updater.setStandardErrorFile(launchData->directory->filePath(QStringLiteral("updater-error.log")));
-            qint64 pid = 0;
-            if (!updater.startDetached(&pid)) {
-                QMessageBox::warning(this, tr("无法启动更新程序"), updater.errorString()); return false;
+            const auto native = [](const QString& path) { return std::filesystem::path(QDir::toNativeSeparators(path).toStdWString()); };
+            std::vector<std::string> arguments;
+            for (const auto& argument : launchData->arguments) arguments.push_back(argument.toStdString());
+            const auto started = War3Map::Update::StartUpdateHelper({native(launchData->updater), std::move(arguments), native(launchData->directory->path()),
+                native(launchData->directory->filePath(QStringLiteral("updater-result.json"))),
+                native(launchData->directory->filePath(QStringLiteral("updater-error.log")))});
+            if (!started.Succeeded()) {
+                QMessageBox::warning(this, tr("无法启动更新程序"), DiagnosticText(started.diagnostics)); return false;
             }
             launchData->directory->setAutoRemove(false);
             if (!updateClient_->RetainPreparedForInstaller(prepared, &error)) {

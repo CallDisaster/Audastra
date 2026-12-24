@@ -44,6 +44,18 @@ struct UpdateInstallReceipt {
     std::string reason;
 };
 
+// 暂存在安装目录外的更新程序，由编辑器在退出前启动。
+struct UpdateHelperLaunch {
+    std::filesystem::path executable;
+    std::vector<std::string> arguments; // UTF-8
+    std::filesystem::path directory;    // 它的工作目录
+    std::filesystem::path resultFile;   // 标准输出写到这里
+    std::filesystem::path errorFile;    // 标准错误写到这里
+};
+// 只把输入和这两个文件交给它，别的句柄一个都不继承：编辑器打开的字体文件是可继承的，
+// 带过去以后，更新程序自己就占住了要改名的安装目录，永远装不上。
+[[nodiscard]] Result<UpdateProcessIdentity> StartUpdateHelper(const UpdateHelperLaunch& launch);
+
 // PID与creation time共同绑定；0表示读取当前进程。仅查询，不结束任何进程。
 [[nodiscard]] Result<UpdateProcessIdentity> ReadUpdateProcessIdentity(std::uint32_t processId = 0);
 // installer重新锁定原始签名输入/ZIP和当前树，不接受外部已验证DTO或过期计划。

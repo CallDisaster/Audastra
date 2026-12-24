@@ -9,16 +9,19 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUuid>
 #include <QtTest>
 #include <Windows.h>
+#include <share.h>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -169,6 +172,19 @@ public:
         if (!GetProcessTimes(process_, &creation, &exit, &kernel, &user)) return false;
         identity_.creationTime100ns = (static_cast<std::uint64_t>(creation.dwHighDateTime) << 32) | creation.dwLowDateTime;
         return true;
+    }
+    // 编辑器启动更新程序用的就是这个函数。
+    bool StartUpdater(const QString& executable, const QStringList& arguments, const QString& directory, const QString& prefix) {
+        if (process_) return false;
+        output_ = prefix + QStringLiteral(".stdout.json"); errors_ = prefix + QStringLiteral(".stderr.log");
+        const auto native = [](const QString& path) { return std::filesystem::path(QDir::toNativeSeparators(path).toStdWString()); };
+        std::vector<std::string> values;
+        for (const auto& argument : arguments) values.push_back(argument.toStdString());
+        const auto started = War3Map::Update::StartUpdateHelper({native(executable), std::move(values), native(directory), native(output_), native(errors_)});
+        if (!started.Succeeded()) return false;
+        identity_ = *started.value;
+        process_ = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, identity_.processId);
+        return process_ != nullptr;
     }
     bool Finished() const { return process_ && WaitForSingleObject(process_, 0) == WAIT_OBJECT_0; }
     bool Wait(int timeoutMs = 30000) const { return WaitFor([this] { return Finished(); }, timeoutMs); }
@@ -321,7 +337,13 @@ UpgradeResult Upgrade(OwnedTemp& owner, const QString& current, const QString& t
     if (failHealth) arguments << QStringLiteral("--startup-argument") << QStringLiteral("--fixture-fail");
     if (withBaseline) arguments << QStringLiteral("--baseline-manifest") << rawPath << QStringLiteral("--baseline-signature") << signaturePath;
     NaturalProcess helper;
-    if (!helper.Start(executables.updater, arguments, owner.Path(), owner.Path(tag + "-helper"))) return fail(QStringLiteral("同源树外test helper无法启动。"));
+    {
+        // 界面打开的字体文件可以被子进程继承，编辑器退出前一直开着。更新程序要是把它带走，安装目录就改不了名。
+        std::FILE* font = _wfsopen(QDir(install).filePath("program/version.txt").toStdWString().c_str(), L"rb", _SH_DENYNO);
+        if (font == nullptr) return fail(QStringLiteral("安装目录里的文件打不开。"));
+        const auto closed = qScopeGuard([font] { std::fclose(font); });
+        if (!helper.StartUpdater(executables.updater, arguments, owner.Path(), owner.Path(tag + "-helper"))) return fail(QStringLiteral("同源树外test helper无法启动。"));
+    }
     QString error;
     if (!client->RetainPreparedForInstaller(result.prepared, &error)) return fail(error);
     client.reset(); // 真实Qt服务释放后，独立helper仍读取已保留的原输入。
