@@ -191,6 +191,64 @@ void WorldModuleTests::PlacementEditsBeforeTheFirstShowAreDrawnOnOpen() {
     QCOMPARE(scene.Complaints(), QStringList{});
 }
 
+// 错误列表里“物体没有定义”的那一行跟着摆放走：新放、复制、删除、撤销以后，处数和重新读整张图数出来的一样；
+// 只挪了别的物体时，这一行原样留着，不删掉重写。
+void WorldModuleTests::ResourceProblemsFollowPlacementEdits() {
+    PlacementEditScene scene; QVERIFY(scene.Open(QStringLiteral("resource-problems.w3x")));
+    auto& session = *scene.project.mapEdits_;
+    MapData::UnitPlacement unknown; unknown.rawcode = "zz01"; unknown.flags = 2;
+    unknown.scale = {1, 1, 1}; unknown.position = {-64, 64, 0};
+    const auto first = MapData::AddUnitPlacement(session, unknown); QVERIFY(first.Succeeded());
+    scene.project.ResetEditTracking();
+    scene.page->show();
+    QTRY_VERIFY_WITH_TIMEOUT(scene.player->Ready() && scene.module->Viewport()->HasAnimationScene(), 10000);
+    scene.player->SetPlaying(false);
+
+    const auto* list = scene.project.diagnosticsModel_;
+    const auto places = [&] { // 这一类问题写着的处数；没有这一行是 0，行数不对是 -1
+        int count = 0, rows = 0;
+        for (int row = 0; row < list->rowCount(); ++row) {
+            if (list->index(row, 2).data().toString() != QStringLiteral("WORLD_OBJECT_DEFINITION_MISSING")) continue;
+            const auto text = list->index(row, 3).data().toString();
+            const auto at = text.indexOf(QStringLiteral(" 处）"));
+            count = text.mid(text.lastIndexOf(QStringLiteral("（"), at) + 1).section(QLatin1Char(' '), 0, 0).toInt(); ++rows;
+        }
+        return rows > 1 ? -1 : count;
+    };
+    const auto whole = [&] {
+        return static_cast<int>(CaptureWorldPlacements(scene.project, session.Snapshot()).unresolvedRows.size());
+    };
+    QTRY_COMPARE(places(), 1);
+    QCOMPARE(whole(), 1);
+
+    int removed = 0;
+    QObject watcher;
+    connect(list, &QAbstractItemModel::rowsAboutToBeRemoved, &watcher, [&] { ++removed; });
+    QVERIFY(scene.Move(16.0f));
+    QTRY_VERIFY(scene.UpToDate());
+    QCOMPARE(places(), 1);
+    QCOMPARE(removed, 0);
+
+    std::optional<MapData::PlacementId> copy;
+    const auto copied = MapData::CopyPlacements(session, std::span(&*first.value, 1), {-32, 0, 0});
+    QVERIFY(scene.Push(copied.Succeeded())); copy = copied.value->front();
+    QTRY_VERIFY(scene.UpToDate());
+    QTRY_COMPARE(places(), 2);
+    MapData::DoodadPlacement tree; tree.rawcode = "zz02"; tree.scale = {1, 1, 1}; tree.position = {64, 64, 0};
+    QVERIFY(scene.Push(MapData::AddDoodadPlacement(session, tree).Succeeded())); // 另一个文件里的，前面两个还得在
+    QTRY_VERIFY(scene.UpToDate());
+    QTRY_COMPARE(places(), 3);
+    QCOMPARE(whole(), 3);
+    QVERIFY(scene.Push(MapData::DeletePlacements(session, std::span(&*first.value, 1)).Succeeded())); // 删中间的，后面的换了行号
+    QTRY_VERIFY(scene.UpToDate());
+    QTRY_COMPARE(places(), 2);
+    QCOMPARE(whole(), 2);
+    scene.project.mapDataUndoStack_->undo();
+    QTRY_VERIFY(scene.UpToDate());
+    QTRY_COMPARE(places(), 3);
+    QCOMPARE(scene.Complaints(), QStringList{});
+}
+
 // 世界页藏着的时候重启渲染器：新后端当场载入，这中间来的修改才知道后端会什么。
 // 用编辑器自带的 D3D11 后端文件，不注入，也不建设备。
 void WorldModuleTests::HiddenRestartKeepsTheBackendLoaded() {

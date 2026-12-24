@@ -43,6 +43,7 @@
 #include <QJsonObject>
 #include <QImage>
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
 
@@ -431,8 +432,11 @@ private:
     void CommitCameraFields();
     void OpenSelectedDefinition();
     void ResetSceneFacts();
-    // 地形与模型资源问题写进错误列表（来源“World.Resources”，每次读取整体替换）。
+    // 地形与模型资源问题写进错误列表（来源“World.Resources”，内容变了才整体替换）。
     void PublishResourceProblems();
+    struct ResourceProblem { std::size_t count = 0; QString reason; };
+    using ResourceProblems = std::map<std::pair<QString, QString>, ResourceProblem>; // （模型路径，原因代码）
+    void LogResourceProblems(const ResourceProblems& models);
     void ShowSceneFacts(const WorldTerrainLoaded& loaded, const Render::TerrainGroundMesh* ground, const QString& missingGround);
     // 编辑交互（WorldModuleEditing.cpp）：选择、拖动、删除、摆放、叠加线与状态文本。
     void StartTerrainStroke(double x, double y);
@@ -685,6 +689,7 @@ private:
     QLabel* modelStatus_ = nullptr;
     QLabel* sceneNotes_ = nullptr;
     std::vector<Diagnostic> terrainProblems_;
+    std::set<QString> loggedProblems_; // 这张图已经写进运行日志的资源问题
     QLabel* groundPoint_ = nullptr;
     // 状态栏
     QLabel* rendererDot_ = nullptr;
@@ -759,6 +764,7 @@ private:
     std::shared_ptr<const Render::AnimationFrame> placementCompletedFrame_;
     std::vector<Render::ModelInstanceRequest> stagedRequests_;
     std::vector<MapData::PlacementId> stagedPlacementIds_;
+    std::vector<WorldUnresolvedPlacement> stagedUnresolved_;
     std::uint64_t allowedInstanceEditRevision_ = 0;
     std::shared_ptr<std::uint64_t> instanceRevisionGate_;
     std::uint64_t modelGeneration_ = 0; // 模型线程运行期间又换代时，结束后按此补一次加载
@@ -794,7 +800,7 @@ private:
     std::vector<Render::ModelInstanceRequest> requests_;
     std::vector<MapData::PlacementId> placementIds_;
     std::vector<Visitor> visitors_;
-    std::vector<WorldUnresolvedPlacement> unresolvedPlacements_;
+    std::vector<WorldUnresolvedPlacement> unresolvedPlacements_; // 与 requests_、placementIds_ 同一次捕获，一起换
     // 超出游戏几何体上限的摆放：随场景警告与请求表重算，模型诊断与警示框共用。
     mutable WorldGeosetLimitMarks geosetLimitMarks_;
     mutable std::weak_ptr<const void> geosetLimitSource_;

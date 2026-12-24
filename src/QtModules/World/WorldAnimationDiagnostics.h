@@ -24,6 +24,7 @@ namespace War3Map::Modules {
 
 struct WorldAnimationDiagnosticGroup {
     QString modelPath, stage, code, reason, sourceLayer, sourceSha256;
+    QString brief; // 同一说明去掉采样时刻；错误列表用它，画面走到哪一帧都是同一句。
     bool sourceKnown = false;
     std::size_t records = 0;
     std::vector<std::uint32_t> requests; // distinct请求；不因摘要24行上限丢弃。
@@ -35,6 +36,7 @@ struct WorldModelDiagnosticRow {
     std::size_t records = 0;
     bool canMerge = false; // 仅实际来源身份相同的行允许合并；未知来源仍逐实例。
     QString placeholderState; // 请求/已准备状态，不是GPU显示或地图故障签收。
+    QString brief; // 不带采样时刻的说明；空=和 reason 相同。
 };
 
 // 纯文本导出不读取地图/资源；用户指定目标经QSaveFile发布，不直接写fallback。

@@ -168,7 +168,11 @@ void SuccessfulWarningsKeepSampledOwnerAndClock() {
             && found->reason.contains("节点 19") && found->reason.contains("TRS/Translation")
             && found->reason.contains("原帧 600 → 400") && found->reason.contains("兼容近似预览")
             && found->reason.contains("未确认原版等价"), "warning list exposes node/TRS/source frames and actual sample clock");
+        Require(!found->brief.contains(" ms") && !found->brief.contains("动作索引") && found->brief.contains("节点 19")
+            && found->brief.contains("原帧 600 → 400"), "brief note keeps the finding but drops the sample clock");
     }
+    Require(summary.modelGroups[0].brief == summary.modelGroups[1].brief,
+        "brief notes of the same finding are identical at different sample clocks");
     Require(!summary.rows.join('\n').contains("节点 99") && !summary.rows.join('\n').contains("本帧隐藏"),
         "unbound global warning is ignored and successful preview is not displayed as a hidden failure");
     Require(SameWarning(fixture.frame->poses[0].warnings, original0)

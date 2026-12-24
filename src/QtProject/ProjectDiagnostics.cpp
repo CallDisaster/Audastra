@@ -44,12 +44,12 @@ void EditorProject::ClearDiagnostics() {
 }
 
 void EditorProject::AddDiagnostic(const QString& level, const QString& subsystem,
-    const QString& code, const QString& message) {
+    const QString& code, const QString& message, bool log) {
     if (code == QLatin1String("LUA_FOLDER_MISSING")) {
         for (int row = 0; row < diagnosticsModel_->rowCount(); ++row)
             if (diagnosticsModel_->index(row, 2).data().toString() == code) return;
     }
-    LogDiagnostic(level, tr("错误"), tr("警告"), subsystem, code, message);
+    if (log) LogDiagnostic(level, tr("错误"), tr("警告"), subsystem, code, message);
     QList<QStandardItem*> row;
     row << new QStandardItem(level) << new QStandardItem(subsystem)
         << new QStandardItem(code) << new QStandardItem(message);
@@ -66,7 +66,7 @@ void EditorProject::AddDiagnostic(const QString& level, const QString& subsystem
     diagnosticsModel_->appendRow(row);
 }
 
-void EditorProject::AddDiagnostics(const std::vector<Diagnostic>& diagnostics) {
+void EditorProject::AddDiagnostics(const std::vector<Diagnostic>& diagnostics, bool log) {
     for (const auto& diagnostic : diagnostics) {
         auto message = QString::fromUtf8(diagnostic.message);
         if (diagnostic.origin && !diagnostic.origin->source.empty()) {
@@ -74,15 +74,15 @@ void EditorProject::AddDiagnostics(const std::vector<Diagnostic>& diagnostics) {
             if (diagnostic.origin->offset != 0) message += tr(" · 字节 %1").arg(diagnostic.origin->offset);
         }
         AddDiagnostic(DiagnosticLevel(diagnostic.severity), QString::fromUtf8(diagnostic.subsystem),
-            QString::fromUtf8(diagnostic.code), message);
+            QString::fromUtf8(diagnostic.code), message, log);
     }
 }
 
-void EditorProject::ReplaceDiagnostics(const QString& subsystem, std::vector<Diagnostic> diagnostics) {
+void EditorProject::ReplaceDiagnostics(const QString& subsystem, std::vector<Diagnostic> diagnostics, bool log) {
     for (int row = diagnosticsModel_->rowCount() - 1; row >= 0; --row)
         if (const auto* item = diagnosticsModel_->item(row, 1); item && item->text() == subsystem) diagnosticsModel_->removeRow(row);
     for (auto& diagnostic : diagnostics) diagnostic.subsystem = subsystem.toStdString();
-    AddDiagnostics(diagnostics);
+    AddDiagnostics(diagnostics, log);
 }
 
 } // namespace War3Map::QtProject

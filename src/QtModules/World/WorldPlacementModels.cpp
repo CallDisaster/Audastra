@@ -53,8 +53,30 @@ class ObjectFields {
 public:
     explicit ObjectFields(const QtProject::EditorProject& project) : project_(project) {}
 
+    // 一次捕获要读整张图几千个摆放，同一种物体的父链和字段只查一遍；捕获期间物编不会变。
     bool Find(ObjectType type, const std::string& rawcode) {
         type_ = type; rawcode_ = rawcode;
+        const auto [entry, added] = objects_.try_emplace(std::pair{type, rawcode});
+        object_ = &entry->second;
+        if (added) { object_->found = Resolve(type, rawcode); object_->chain = chain_; }
+        else chain_ = object_->chain;
+        return object_->found;
+    }
+    std::optional<std::string> Text(std::initializer_list<std::string_view> ids) const {
+        std::string key;
+        for (const auto id : ids) { key += id; key += ','; }
+        const auto [entry, added] = object_->texts.try_emplace(std::move(key));
+        if (added) entry->second = ObjectFieldValue(chain_, ids);
+        return entry->second;
+    }
+private:
+    struct Object {
+        bool found = false;
+        ObjectInheritanceChain chain;
+        std::map<std::string, std::optional<std::string>> texts;
+        std::map<std::uint32_t, std::array<float, 3>> tints; // 装饰物每种样式的颜色
+    };
+    bool Resolve(ObjectType type, const std::string& rawcode) {
         const auto* document = project_.objectDocuments_[static_cast<std::size_t>(type)].get();
         const auto* catalog = project_.standardCatalog_.get();
         const ObjectData::ObjectKey key{type, rawcode};
@@ -71,7 +93,7 @@ public:
         chain_.standardBase = catalog ? catalog->Find(type, rawcode) : nullptr;
         return chain_.standardBase != nullptr;
     }
-    std::optional<std::string> Text(std::initializer_list<std::string_view> ids) const { return ObjectFieldValue(chain_, ids); }
+public:
     Services::PlacementTextFact FieldFact(std::string_view canonical, std::initializer_list<std::string_view> aliases,
         std::vector<Services::PlacementFieldOrigin>& origins) const {
         Services::PlacementTextFact fact;
@@ -251,6 +273,8 @@ public:
     // 装饰物每种样式各有一组颜色：原版表是 vertR01..vertR10 这样的列，地图里的 dvr1 等字段带着从 1 起的样式编号。
     // 没带编号的不生效，和游戏一致。
     std::array<float, 3> DoodadTint(std::uint32_t variation) const {
+        const auto [entry, added] = object_->tints.try_emplace(variation);
+        if (!added) return entry->second;
         const auto channel = [&](std::string_view field, std::string_view column) {
             std::optional<std::string> text;
             for (const auto* record : chain_.records) {
@@ -265,7 +289,7 @@ public:
             }
             return static_cast<float>(std::clamp(Number(text).value_or(255), 0.0, 255.0) / 255.0);
         };
-        return {channel("dvr1", "vertr"), channel("dvg1", "vertg"), channel("dvb1", "vertb")};
+        return entry->second = {channel("dvr1", "vertr"), channel("dvg1", "vertg"), channel("dvb1", "vertb")};
     }
     Services::BuildingSplatEffectiveFields BuildingSplat() const {
         Services::BuildingSplatEffectiveFields result;
@@ -398,6 +422,8 @@ private:
     ObjectInheritanceChain chain_;
     ObjectType type_ = ObjectType::Unit;
     std::string rawcode_;
+    std::map<std::pair<ObjectType, std::string>, Object> objects_;
+    Object* object_ = nullptr; // Find 找到的这一种；Find 之前不能查字段
     mutable std::map<std::pair<ObjectType, std::string>, std::shared_ptr<const Services::PlacementPresentationFields>> presentations_;
     mutable std::map<std::pair<ObjectType, std::string>, PlacedShape> shapes_;
     mutable std::map<std::string, std::shared_ptr<const Render::ModelGroundObject>> groundObjects_; // 可破坏物 rawcode

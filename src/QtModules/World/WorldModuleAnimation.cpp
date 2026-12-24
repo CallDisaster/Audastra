@@ -44,6 +44,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QStandardItemModel>
 #include <QJsonArray>
 #include <QApplication>
 #include <QEventLoop>
@@ -438,13 +439,16 @@ void WorldModule::BindInstanceDiagnostics() {
 
 void WorldModule::PublishResourceProblems() {
     constexpr std::size_t kMaxModelRows = 200;
+    RunLog::SlowScope slow("世界：统计模型问题");
     auto problems = terrainProblems_;
     // 同一模型、同一原因只列一条并写明涉及几处，详情仍在“模型诊断”窗口。
-    std::map<std::pair<QString, QString>, std::pair<std::size_t, QString>> models;
+    ResourceProblems models;
     for (const auto& row : ModelDiagnosticRows()) {
         auto& entry = models[{row.modelPath, row.reasonCode}];
-        entry.first += std::max<std::size_t>(1, row.owners.size()); entry.second = row.reason;
+        entry.count += std::max<std::size_t>(1, row.owners.size());
+        if (entry.reason.isEmpty()) entry.reason = row.brief.isEmpty() ? row.reason : row.brief;
     }
+    LogResourceProblems(models);
     std::size_t shown = 0;
     for (const auto& [key, entry] : models) {
         if (shown++ == kMaxModelRows) {
@@ -453,10 +457,42 @@ void WorldModule::PublishResourceProblems() {
             break;
         }
         problems.push_back({DiagnosticSeverity::Warning, {}, key.second.toStdString(),
-            tr("模型 %1（%2 处）：%3").arg(key.first.isEmpty() ? tr("（无路径）") : key.first).arg(entry.first).arg(entry.second).toStdString(),
+            tr("模型 %1（%2 处）：%3").arg(key.first.isEmpty() ? tr("（无路径）") : key.first).arg(entry.count).arg(entry.reason).toStdString(),
             std::nullopt});
     }
-    project_.ReplaceDiagnostics(QStringLiteral("World.Resources"), std::move(problems));
+    // 和列表里的一样就不动它：摆放每改一次都会走到这里，几百行删掉再加回要让列表和筛选全部重算。
+    const auto subsystem = QStringLiteral("World.Resources");
+    std::size_t same = 0, listed = 0;
+    if (const auto* list = project_.diagnosticsModel_) for (int row = 0; row < list->rowCount(); ++row) {
+        const auto text = [&](int column) { return list->index(row, column).data().toString(); };
+        if (text(1) != subsystem) continue;
+        if (listed < problems.size() && text(0) == QtProject::EditorProject::DiagnosticLevel(problems[listed].severity)
+            && text(2) == QString::fromStdString(problems[listed].code)
+            && text(3) == QString::fromStdString(problems[listed].message)) ++same;
+        ++listed;
+    }
+    if (same == problems.size() && listed == problems.size()) return;
+    project_.ReplaceDiagnostics(subsystem, std::move(problems), false);
+}
+
+// 运行日志里，同一张图的同一个问题只写一次，同一种原因的模型合成一行。
+void WorldModule::LogResourceProblems(const ResourceProblems& models) {
+    constexpr qsizetype kNamedModels = 30;
+    for (const auto& problem : terrainProblems_)
+        if (loggedProblems_.insert(QString::fromStdString(problem.message)).second)
+            RunLog::Write(RunLog::Level::Warning, "诊断", "World.Resources " + problem.code + " " + problem.message);
+    struct Fresh { QStringList names; std::size_t models = 0; QString reason; };
+    std::map<QString, Fresh> fresh;
+    for (const auto& [key, entry] : models) {
+        if (!loggedProblems_.insert(key.second + QChar(0x1f) + key.first).second) continue;
+        auto& group = fresh[key.second];
+        if (group.models++ == 0) group.reason = entry.reason;
+        if (group.names.size() < kNamedModels) group.names << (key.first.isEmpty() ? tr("（无路径）") : key.first);
+    }
+    for (const auto& [code, group] : fresh)
+        RunLog::Write(RunLog::Level::Warning, "诊断", (QStringLiteral("World.Resources ") + code + tr(" %1 个模型：").arg(group.models)
+            + group.names.join(QStringLiteral("、")) + (group.models > static_cast<std::size_t>(group.names.size()) ? QStringLiteral("……") : QString())
+            + tr("；第一个的说明：") + group.reason).toStdString());
 }
 
 QString WorldModule::InstanceDiagnosticText(const Services::WorldSelectionVersion& expected,
@@ -778,6 +814,7 @@ std::vector<WorldModelDiagnosticRow> WorldModule::ModelDiagnosticRows() const {
             if (group.code == limitCode && group.requests.empty() && limits.Detail(group.modelPath.toStdString())) continue;
             WorldModelDiagnosticRow row;
             row.modelPath = group.modelPath; row.reasonCode = group.code; row.reason = group.stage + QStringLiteral(" · ") + group.reason;
+            row.brief = group.stage + QStringLiteral(" · ") + group.brief;
             row.records = group.records;
             row.canMerge = group.sourceKnown;
             row.sourceText = group.sourceKnown ? group.sourceLayer + QStringLiteral(" · SHA ") + group.sourceSha256
@@ -815,9 +852,12 @@ std::vector<WorldModelDiagnosticRow> WorldModule::ModelDiagnosticRows() const {
         row.sourceText = tr("模型几何体顶点数/索引数");
         describeOwners(row); rows.push_back(std::move(row));
     }
-    // 缺模型的行从未进入scene；单独复用同一个只读捕获，不伪造requestIndex。
-    const auto unresolved = CaptureWorldPlacements(project_, *document, std::nullopt, PlacementGround());
-    for (const auto& missing : unresolved.unresolvedRows) {
+    // 缺模型的行从未进入scene，不伪造requestIndex。画面和地图同一修订时，用随画面一起发布的那一份；
+    // 整张图重读一遍要零点几秒，而这里每改一次摆放就要走一趟。
+    const bool published = InstanceDiagnosticsCurrent();
+    const auto captured = published ? std::vector<WorldUnresolvedPlacement>{}
+        : CaptureWorldPlacements(project_, *document, std::nullopt, PlacementGround()).unresolvedRows;
+    for (const auto& missing : published ? unresolvedPlacements_ : captured) {
         WorldModelDiagnosticRow row;
         row.modelPath = QString::fromStdString(missing.modelPath); row.owners = {missing.owner}; row.records = 1;
         row.reasonCode = QString::fromStdString(missing.reasonCode); row.reason = QString::fromStdString(missing.reason);
@@ -1710,7 +1750,7 @@ void WorldModule::StartAnimatedModels(std::uint64_t generation) {
         }
         stagedPresentations_ = placed->presentations;
         instanceRegistry_ = work->registry; stagedInstanceRegistry_ = work->registry;
-        stagedRequests_ = requests_; stagedPlacementIds_ = placementIds_;
+        stagedRequests_ = requests_; stagedPlacementIds_ = placementIds_; stagedUnresolved_ = unresolvedPlacements_;
         instanceRevisionGate_ = revisionGate; allowedInstanceEditRevision_ = revision;
         if (selectionPresenter_) {
             selectionPresenter_->SetSource(selectionSources, {work->service->Scene()->generation, revision, selectionSources.archiveSha},

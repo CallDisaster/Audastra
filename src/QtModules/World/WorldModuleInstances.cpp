@@ -24,7 +24,7 @@ std::optional<WorldPlacementCapture> CaptureUnitTail(const QtProject::EditorProj
     const MapDocument& document, const MapData::MapDataEditSession::EditReceipt& receipt,
     const Services::WorldInstanceRegistry& previous, std::span<const Render::ModelInstanceRequest> requests,
     std::span<const MapData::PlacementId> ids, std::span<const WorldPlacementPresentationCandidate> presentations,
-    const WorldPlacementGround& ground) {
+    std::span<const WorldUnresolvedPlacement> unresolved, const WorldPlacementGround& ground) {
     const auto& units = document.Units();
     const auto lineage = receipt.PlacementLineage();
     if (!units || units->version != 8 || units->subversion != 11
@@ -79,6 +79,9 @@ std::optional<WorldPlacementCapture> CaptureUnitTail(const QtProject::EditorProj
     for (auto& presentation : captured.value->presentations) {
         presentation.requestIndex += base; merged.presentations.push_back(std::move(presentation));
     }
+    for (const auto& row : unresolved)
+        if (row.owner.file != MapData::PlacementFile::Units || row.owner.index < newCount) merged.unresolvedRows.push_back(row);
+    for (auto& row : captured.value->unresolvedRows) merged.unresolvedRows.push_back(std::move(row));
     return merged;
 }
 }
@@ -163,7 +166,8 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
         }
     }
     auto tail = changedFile == MapData::PlacementFile::Units
-        ? CaptureUnitTail(project_, document, receipt, *stagedInstanceRegistry_, stagedRequests_, stagedPlacementIds_, stagedPresentations_, PlacementGround())
+        ? CaptureUnitTail(project_, document, receipt, *stagedInstanceRegistry_, stagedRequests_, stagedPlacementIds_, stagedPresentations_,
+            stagedUnresolved_, PlacementGround())
         : std::nullopt;
     auto capture = tail ? std::move(*tail) : CaptureWorldPlacements(project_, document, changedFile, PlacementGround());
     (void)ApplyModelVariantFallbacks(capture, modelVariants_);
@@ -181,10 +185,14 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
                 for (auto& presentation : capture.presentations) {
                     presentation.requestIndex += base; merged.presentations.push_back(std::move(presentation));
                 }
-            } else for (std::size_t index = 0; index < stagedPlacementIds_.size(); ++index) {
-                if (stagedPlacementIds_[index].file != file) continue;
-                retainedRemap[index] = static_cast<std::uint32_t>(merged.requests.size());
-                merged.requests.push_back(stagedRequests_[index]); merged.ids.push_back(stagedPlacementIds_[index]);
+                for (auto& row : capture.unresolvedRows) merged.unresolvedRows.push_back(std::move(row));
+            } else {
+                for (std::size_t index = 0; index < stagedPlacementIds_.size(); ++index) {
+                    if (stagedPlacementIds_[index].file != file) continue;
+                    retainedRemap[index] = static_cast<std::uint32_t>(merged.requests.size());
+                    merged.requests.push_back(stagedRequests_[index]); merged.ids.push_back(stagedPlacementIds_[index]);
+                }
+                for (const auto& row : stagedUnresolved_) if (row.owner.file == file) merged.unresolvedRows.push_back(row);
             }
         }
         for (auto presentation : stagedPresentations_)
@@ -192,7 +200,7 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
                 presentation.requestIndex = retainedRemap[presentation.requestIndex]; merged.presentations.push_back(std::move(presentation));
             }
         capture.requests = std::move(merged.requests); capture.ids = std::move(merged.ids);
-        capture.presentations = std::move(merged.presentations);
+        capture.presentations = std::move(merged.presentations); capture.unresolvedRows = std::move(merged.unresolvedRows);
         // 这里只生成候选数组，不将receipt的“未修改”声明当作SHA证明。下方原Prepare
         // 必须完整核验两个成员的前后SHA和真实谱系，失败时不会发布复用的请求。
     }
@@ -212,7 +220,7 @@ bool WorldModule::StagePlacementInstances(const MapDocument& document, const Wor
     }
     stagedInstanceRegistry_ = std::move(change.value->registry);
     stagedRequests_ = std::move(capture.requests); stagedPlacementIds_ = std::move(capture.ids);
-    stagedPresentations_ = std::move(capture.presentations);
+    stagedPresentations_ = std::move(capture.presentations); stagedUnresolved_ = std::move(capture.unresolvedRows);
     allowedInstanceEditRevision_ = revision; *instanceRevisionGate_ = revision;
     placementsDirty_ = false;
     if (!pendingPlacements_.Entries().empty()) {
@@ -343,7 +351,8 @@ void WorldModule::QueuePlacementInstances() {
         return request < renderIds->size() && worldSelection_.Flags((*renderIds)[request]).visible
             && (!helper || !showPathingHelpers_ || showPathingHelpers_->isChecked());
     };
-    change.completed = [this, candidate, renderIds, renderRequests, generation, mapKey, preparedHelpers](bool accepted, const Status& status) {
+    change.completed = [this, candidate, renderIds, renderRequests, unresolved = stagedUnresolved_, generation, mapKey, preparedHelpers]
+        (bool accepted, const Status& status) {
         if (!page_ || generation_ != generation || MapKey() != mapKey) return;
         if (!accepted) {
             // 被接着开始的整页重建取代了：新内容由那一次画出来，不算出错。
@@ -357,7 +366,7 @@ void WorldModule::QueuePlacementInstances() {
         instanceRegistry_ = candidate; scene_ = animation_->Picking();
         // completed回调只在同次Draw/Present票据通过后到达，不能以CPU目标移除占位。
         placementCompletedScene_ = animation_->Scene(); placementCompletedFrame_ = animation_->Frame();
-        requests_ = *renderRequests; placementIds_ = *renderIds;
+        requests_ = *renderRequests; placementIds_ = *renderIds; unresolvedPlacements_ = unresolved;
         SyncScatterScene();
         pathingHelperRequests_.assign(requests_.size(), 0);
         pathingHelperPresentation_.reset();

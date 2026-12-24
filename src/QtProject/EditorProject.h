@@ -244,10 +244,11 @@ public:
 
     // 诊断（ProjectDiagnostics.cpp）：所有环节写入同一模型，界面只显示。
     [[nodiscard]] static QString DiagnosticLevel(DiagnosticSeverity severity);
-    void AddDiagnostic(const QString& level, const QString& subsystem, const QString& code, const QString& message);
-    void AddDiagnostics(const std::vector<Diagnostic>& diagnostics);
+    // log=false：只进错误列表，运行日志由调用方自己写（同一批内容反复重算的来源用）。
+    void AddDiagnostic(const QString& level, const QString& subsystem, const QString& code, const QString& message, bool log = true);
+    void AddDiagnostics(const std::vector<Diagnostic>& diagnostics, bool log = true);
     // 用同一来源的新结果整体替换错误列表里该来源的旧条目（例如世界页每次重新读取资源）。
-    void ReplaceDiagnostics(const QString& subsystem, std::vector<Diagnostic> diagnostics);
+    void ReplaceDiagnostics(const QString& subsystem, std::vector<Diagnostic> diagnostics, bool log = true);
     void ClearDiagnostics();
 
     // 触发器工作区（TriggerWorkspace.cpp）。

@@ -566,7 +566,7 @@ void WorldModule::ShowSceneFacts(const WorldTerrainLoaded& loaded, const Render:
 
 // 属性栏“地图”概况回到未读取状态（换图、重新读取时）。
 void WorldModule::ResetSceneFacts() {
-    terrainProblems_.clear(); modelVariants_.clear();
+    terrainProblems_.clear(); loggedProblems_.clear(); modelVariants_.clear();
     groundObjects_ = {}; ++groundObjectsSerial_;
     project_.ReplaceDiagnostics(QStringLiteral("World.Resources"), {});
     for (auto* label : {sceneTerrain_, sceneGround_, sceneWater_, sceneCliffs_, sceneLighting_}) {

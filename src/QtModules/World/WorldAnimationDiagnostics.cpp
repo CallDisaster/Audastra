@@ -78,16 +78,17 @@ struct Key {
     bool operator<(const Key& other) const { return Fields() < other.Fields(); }
 };
 struct Group {
-    std::string message;
+    std::string message, brief;
     bool multipleMessages = false;
     std::size_t records = 0;
     std::vector<std::uint32_t> requests;
 };
 using Groups = std::map<Key, Group>;
-void Add(Groups& groups, Key key, std::uint32_t request, std::string_view message, std::size_t recordCount = 1) {
+void Add(Groups& groups, Key key, std::uint32_t request, std::string_view message, std::size_t recordCount = 1,
+    std::string_view brief = {}) {
     auto [found, inserted] = groups.try_emplace(std::move(key));
     auto& group = found->second;
-    if (inserted) group.message = message;
+    if (inserted) { group.message = message; group.brief = brief; }
     else if (group.message != message) group.multipleMessages = true;
     group.records += recordCount;
     if (request != kNoRequest) group.requests.push_back(request);
@@ -124,19 +125,21 @@ QString WarningClock(const Render::AnimationPoseWarningView& view) {
         .arg(view.cachedStand ? QObject::tr("缓存 Stand 采样") : QObject::tr("当前动态采样"))
         .arg(view.sequenceIndex).arg(view.elapsedMs).arg(view.globalMs);
 }
+// view 为空时不写采样时刻。
 std::string WarningReason(const War3RenderCore::PoseDiagnostic& diagnostic,
-    const Render::AnimationPoseWarningView& view, const War3RenderCore::MaterialAlphaPreviewWarning& material) {
+    const Render::AnimationPoseWarningView* view, const War3RenderCore::MaterialAlphaPreviewWarning& material) {
+    const auto clock = view ? QStringLiteral(" · ") + WarningClock(*view) : QString();
     if (material.materialIndex != War3RenderCore::NoIndex)
-        return QObject::tr("相同透明键重复帧的兼容预览，未确认原版等价 · 材质 %1/层 %2 · KMTA 原帧 %3 · 原键字节 %4/%5 · 值位 %6 · %7")
+        return QObject::tr("相同透明键重复帧的兼容预览，未确认原版等价 · 材质 %1/层 %2 · KMTA 原帧 %3 · 原键字节 %4/%5 · 值位 %6%7")
             .arg(material.materialIndex).arg(material.layerIndex).arg(material.sourceFrame)
             .arg(material.leftSourceByteOffset).arg(material.rightSourceByteOffset)
-            .arg(material.sourceValueBits, 8, 16, QLatin1Char('0')).arg(WarningClock(view)).toStdString();
+            .arg(material.sourceValueBits, 8, 16, QLatin1Char('0')).arg(clock).toStdString();
     const auto node = diagnostic.objectId == War3RenderCore::NoIndex ? QObject::tr("节点未知")
         : QObject::tr("节点 %1").arg(diagnostic.objectId);
-    return QObject::tr("兼容近似预览，未确认原版等价 · %1 · %2 · 原帧 %3 → %4 · %5 · %6")
+    return QObject::tr("兼容近似预览，未确认原版等价 · %1 · %2 · 原帧 %3 → %4%5 · %6")
         .arg(node, WarningTrackName(diagnostic.track))
         .arg(diagnostic.leftFrame).arg(diagnostic.rightFrame)
-        .arg(WarningClock(view), Text(War3RenderCore::DescribeDiagnostic(diagnostic), 1024)).toStdString();
+        .arg(clock, Text(War3RenderCore::DescribeDiagnostic(diagnostic), 1024)).toStdString();
 }
 
 QString Row(const Key& key, const Group& group, const Render::AnimatedModelScene& scene) {
@@ -295,7 +298,8 @@ WorldAnimationDiagnosticSummary WorldAnimationDiagnostics::Summarize(
                     key.component = material.materialIndex; key.layerIndex = material.layerIndex;
                     key.byteOffset = material.leftSourceByteOffset;
                 }
-                Add(dynamic, std::move(key), pose.requestIndex, WarningReason(warning, view, material));
+                Add(dynamic, std::move(key), pose.requestIndex, WarningReason(warning, &view, material), 1,
+                    WarningReason(warning, nullptr, material));
             }
             if (view.omitted) {
                 auto key = state_->Instance(Stage::PoseWarning, pose.requestIndex, "pose-preview",
@@ -303,10 +307,10 @@ WorldAnimationDiagnosticSummary WorldAnimationDiagnostics::Summarize(
                 MarkWarningClock(key, view);
                 // 每个实例独立保留精确省略数，不聚合算术溢出或猜未保留记录的节点/轨道。
                 key.unknownRequest = pose.requestIndex;
-                const auto reason = QObject::tr("%1 · 此次实际采样保留 %2 条警告，另有 %3 条因每实例 %4 条上限未保留；未保留警告的具体节点、轨道和原帧未知。")
-                    .arg(WarningClock(view)).arg(view.records.size()).arg(view.omitted)
-                    .arg(Render::AnimationPoseWarnings::Capacity).toStdString();
-                Add(dynamic, std::move(key), pose.requestIndex, reason, 0);
+                const auto omitted = QObject::tr("此次实际采样保留 %1 条警告，另有 %2 条因每实例 %3 条上限未保留；未保留警告的具体节点、轨道和原帧未知。")
+                    .arg(view.records.size()).arg(view.omitted).arg(Render::AnimationPoseWarnings::Capacity);
+                Add(dynamic, std::move(key), pose.requestIndex, (WarningClock(view) + QStringLiteral(" · ") + omitted).toStdString(), 0,
+                    omitted.toStdString());
             }
         }
         if (pose.hidden) {
@@ -344,7 +348,7 @@ WorldAnimationDiagnosticSummary WorldAnimationDiagnostics::Summarize(
         auto message = particle.rejectionMessage;
         if (particle.hidden) message += " (local/global ms=" + std::to_string(particle.rejectedElapsedMs)
             + "/" + std::to_string(particle.rejectedGlobalMs) + ")";
-        Add(dynamic, std::move(key), particle.requestIndex, message);
+        Add(dynamic, std::move(key), particle.requestIndex, message, 1, particle.rejectionMessage);
     }
     UniqueRequests(dynamic);
     result.rows.append(state_->failures);
@@ -361,6 +365,7 @@ WorldAnimationDiagnosticSummary WorldAnimationDiagnostics::Summarize(
             details.modelPath = Text(current.specs[group.requests.front()].model.modelPath, 4096);
         details.stage = StageName(key.stage); details.code = Text(key.code);
         details.reason = group.message.empty() ? details.stage : Text(group.message, 2048);
+        details.brief = group.brief.empty() ? details.reason : Text(group.brief, 2048);
         if (group.multipleMessages) details.reason += QObject::tr("（同一原因含不同原始说明，逐实例诊断保留）");
         details.sourceLayer = Text(key.layer, 4096); details.sourceSha256 = Text(key.digest);
         details.sourceKnown = key.sourceKnown; details.records = group.records; details.requests = group.requests;
