@@ -43,6 +43,13 @@ constexpr char kAttemptKey[] = "update/lastAutomaticCheckDate";
 // GitHub 资源 CDN 经代理时常见十几秒停顿或断线；包下载只要有进展就重新计数。
 constexpr int kMetadataRetries = 3;
 constexpr int kPackageRetries = 8;
+// 经系统代理收大文件时，Qt 的代理套接字会偶尔停读，之后这条连接再也不来数据；换一条连接就能接着下。
+// 所以收到过数据以后，3 秒没有新字节就算停住。换了连接也没多收到多少，说明是网络本身慢，
+// 下一次多等一倍，最多等到完整的超时。
+constexpr int kFirstStallMs = 3000;
+constexpr qint64 kGoodProgressBytes = 1024 * 1024;
+// 一直有进展就让它下完，慢网络下一个整包可能要几个小时；这里只防没完没了。
+constexpr int kPackageDeadlineMs = 6 * 60 * 60 * 1000;
 
 bool RetryableNetworkError(QNetworkReply::NetworkError error) {
     switch (error) {
@@ -140,8 +147,18 @@ void UpdateClient::Initialize() {
     automaticTimer_ = new QTimer(this); automaticTimer_->setSingleShot(true);
     deadlineTimer_ = new QTimer(this); deadlineTimer_->setSingleShot(true);
     retryTimer_ = new QTimer(this); retryTimer_->setSingleShot(true);
-    connect(requestTimer_, &QTimer::timeout, this, [this] { RetryOrFail(QStringLiteral("UPDATE_NETWORK_TIMEOUT"), tr("检查或下载更新超时，请稍后重试。")); });
-    connect(retryTimer_, &QTimer::timeout, this, [this] { Request(stageUrl_, stage_); });
+    connect(requestTimer_, &QTimer::timeout, this, [this] {
+        // 界面忙了几秒（例如保存大地图）时，数据可能已经到了，只是还排在队里。先让排队的数据进来，
+        // 收到了就会重新计时；还是没有才算停住。
+        QMetaObject::invokeMethod(this, [this, reply = reply_] {
+            if (reply && reply == reply_ && !requestTimer_->isActive())
+                RetryOrFail(QStringLiteral("UPDATE_NETWORK_TIMEOUT"), tr("检查或下载更新超时，请稍后重试。"));
+        }, Qt::QueuedConnection);
+    });
+    connect(retryTimer_, &QTimer::timeout, this, [this] {
+        network_->clearConnectionCache(); // 重试必须换一条新连接，停住的那条不会再来数据。
+        Request(stageUrl_, stage_);
+    });
     connect(deadlineTimer_, &QTimer::timeout, this, [this] { Fail(QStringLiteral("UPDATE_OPERATION_TIMEOUT"), tr("更新操作超过允许的总时间，已停止请求。")); });
     connect(automaticTimer_, &QTimer::timeout, this, [this] { (void)Check(false); });
 }
@@ -407,7 +424,7 @@ void UpdateClient::Request(const QUrl& url, RequestStage stage, int redirects) {
     ClearReply();
     if (redirects == 0) {
         // 新阶段从零计数；重试回到阶段起点（GitHub 下载地址），重新取得短期 CDN 签名。
-        if (stage != stage_ || url != stageUrl_) attempts_ = 0;
+        if (stage != stage_ || url != stageUrl_) { attempts_ = 0; stallMs_ = kFirstStallMs; }
         stageUrl_ = url; attemptStart_ = received_;
     }
     stage_ = stage; redirects_ = redirects; response_.clear(); responseStarted_ = false;
@@ -416,13 +433,16 @@ void UpdateClient::Request(const QUrl& url, RequestStage stage, int redirects) {
         request.setRawHeader("Range", QByteArray("bytes=") + QByteArray::number(received_) + '-');
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    // HTTP/2 的请求取消以后连接还留着，别的请求会落回同一条停住的连接；HTTP/1.1 取消就断开。
+    request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
     request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
     request.setRawHeader("Accept", stage == RequestStage::Releases ? "application/vnd.github+json" : "application/octet-stream");
     request.setRawHeader("User-Agent", "Audastra-Update");
     if (!loopback_ && stage == RequestStage::Releases) request.setRawHeader("X-GitHub-Api-Version", "2022-11-28");
-    request.setTransferTimeout(timeoutMs_);
-    reply_ = network_->get(request); reply_->setReadBufferSize(128 * 1024);
+    // 超时只由 requestTimer_ 判断；不给应答设缓冲上限，设了以后套接字更容易停读。
+    // 数据一到就写盘，各阶段另有大小预算。
+    reply_ = network_->get(request);
     auto* reply = reply_;
     connect(reply, &QNetworkReply::readyRead, this, [this, reply] { Consume(reply); });
     connect(reply, &QNetworkReply::finished, this, [this, reply] { FinishRequest(reply); });
@@ -452,7 +472,8 @@ void UpdateClient::Consume(QNetworkReply* reply) {
         }
         if (received_ > expected - bytes.size()) { Fail(QStringLiteral("UPDATE_PACKAGE_SIZE"), tr("下载包超过签名清单声明的大小，已停止下载。")); return; }
         if (!packageFile_ || packageFile_->write(bytes) != bytes.size()) { Fail(QStringLiteral("UPDATE_DOWNLOAD_WRITE"), tr("无法写入更新临时目录，请检查磁盘空间与权限。")); return; }
-        received_ += bytes.size(); emit DownloadProgress(received_, expected);
+        received_ += bytes.size(); requestTimer_->start(std::min(stallMs_, timeoutMs_));
+        emit DownloadProgress(received_, expected);
     } else {
         const qsizetype budget = stage_ == RequestStage::Releases ? kReleaseBudget : stage_ == RequestStage::Signature ? 64 : Update::kMaxUpdateManifestBytes;
         if (response_.size() > budget - bytes.size()) { Fail(QStringLiteral("UPDATE_RESPONSE_LIMIT"), tr("更新响应超过允许的大小，已停止读取。")); return; }
@@ -663,7 +684,9 @@ void UpdateClient::FinishSignature() {
     Publish(UpdateState::Downloading, tr("正在下载版本 %1…").arg(status_.availableVersion));
     if (status_.state != UpdateState::Downloading) return;
     emit DownloadProgress(0, static_cast<qint64>(packageBytes));
-    if (status_.state == UpdateState::Downloading) Request(assets_[filename].url, RequestStage::Package);
+    if (status_.state != UpdateState::Downloading) return;
+    if (!loopback_) deadlineTimer_->start(kPackageDeadlineMs);
+    Request(assets_[filename].url, RequestStage::Package);
 }
 
 bool UpdateClient::OpenPackageFile() {
@@ -677,14 +700,17 @@ bool UpdateClient::OpenPackageFile() {
 
 void UpdateClient::RetryOrFail(const QString& code, const QString& message) {
     const bool package = stage_ == RequestStage::Package;
-    if (package && received_ > attemptStart_) attempts_ = 0; // 本次有进展，只累计连续无进展的失败。
+    const qint64 progress = package ? received_ - attemptStart_ : 0;
+    if (progress > 0) attempts_ = 0; // 本次有进展，只累计连续无进展的失败。
+    if (package && responseStarted_) stallMs_ = progress >= kGoodProgressBytes ? kFirstStallMs : std::min(stallMs_ * 2, timeoutMs_);
     if (attempts_ >= (package ? kPackageRetries : kMetadataRetries)) { Fail(code, message); return; }
     ++attempts_;
     ClearReply(); response_.clear();
     if (status_.state == UpdateState::Downloading)
-        Publish(UpdateState::Downloading, tr("网络中断，正在重试（第 %1 次）…").arg(attempts_));
+        Publish(UpdateState::Downloading, progress > 0 ? tr("下载停了一下，正在换一条连接接着下…")
+            : tr("网络中断，正在重试（第 %1 次）…").arg(attempts_));
     if (status_.state != UpdateState::Downloading && status_.state != UpdateState::Checking) return;
-    retryTimer_->start(loopback_ ? 10 : std::min(1000 << (attempts_ - 1), 8000));
+    retryTimer_->start(loopback_ ? 10 : progress > 0 ? 200 : std::min(1000 << (attempts_ - 1), 8000));
 }
 
 void UpdateClient::StartPackageVerification() {

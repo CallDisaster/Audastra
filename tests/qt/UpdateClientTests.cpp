@@ -7,10 +7,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
+#include <QtEndian>
 #include <QtTest>
 
 using namespace War3Map::QtUpdate;
@@ -29,6 +32,8 @@ private slots:
     void CancellingARealPartialDownloadRemovesItsOwnedTemporaryFiles();
     void InterruptedPackageDownloadResumesFromReceivedBytes_data();
     void InterruptedPackageDownloadResumesFromReceivedBytes();
+    void AStalledHttp2ConnectionIsNotUsedForTheRetry();
+    void DataThatArrivedWhileTheWindowWasBusyIsNotAStall();
     void RedirectsStayOnExplicitLoopbackAndNeverCarryCredentials();
     void ConfigurationWithoutTrustedKeyCanReadVersionButCannotDownload();
     void ResponseBudgetTimeoutAndRedirectLoopAreBounded();
@@ -301,6 +306,105 @@ void UpdateClientTests::InterruptedPackageDownloadResumesFromReceivedBytes() {
     QCOMPARE(client.Status().errorCode, QString()); QCOMPARE(client.Status().state, UpdateState::Ready);
     // Qt 6.7 起请求头名按小写发送。
     QCOMPARE(packageRequests, 2); QVERIFY2(resumedRequest.toLower().contains("\r\nrange: bytes=32-\r\n"), resumedRequest.constData());
+    QVERIFY(client.Prepared()); QCOMPARE(Read(client.Prepared()->packagePath), bundle.package);
+}
+
+void UpdateClientTests::AStalledHttp2ConnectionIsNotUsedForTheRetry() {
+    // GitHub 的下载服务器会用 HTTP/2。请求取消以后停住的连接还留着，旧写法每次重试都落回它上面，更新永远下不完。
+    // 这里的服务器接受明文 HTTP/2 升级，更新包只给开头 32 字节，之后这条连接上再来什么请求都不回答；
+    // 走 HTTP/1.1 的请求也是第一次只给 32 字节。
+    qputenv("QT_NETWORK_H2C_ALLOWED", "1"); const auto restore = qScopeGuard([] { qunsetenv("QT_NETWORK_H2C_ALLOWED"); });
+    QTemporaryDir directory; QVERIFY(directory.isValid()); Bundle bundle; Server server; QVERIFY(server.Start()); server.Publish(bundle);
+    const auto frame = [](char type, char flags, quint32 stream, const QByteArray& payload) {
+        QByteArray head(9, '\0'); const auto length = static_cast<quint32>(payload.size());
+        head[0] = static_cast<char>(length >> 16); head[1] = static_cast<char>(length >> 8); head[2] = static_cast<char>(length);
+        head[3] = type; head[4] = flags; qToBigEndian(stream, head.data() + 5);
+        return head + payload;
+    };
+    const auto headers = [&frame](quint32 stream, qsizetype length) {
+        // :status 200 是压缩表自带的第 8 项；content-length 是第 28 项，值照原样写。
+        const auto digits = QByteArray::number(length);
+        return frame(1, 4, stream, QByteArray("\x88\x0f\x0d", 3) + static_cast<char>(digits.size()) + digits);
+    };
+    QHash<QTcpSocket*, bool> http2; // 值：客户端的开场白收完没有。
+    const QList<QByteArray> order{"/assets/update-manifest.json", "/assets/update-manifest.json.sig", "/assets/fixture.zip"};
+    int answered = 0;
+    server.intercept = [&](QTcpSocket* socket, QByteArray& input) {
+        if (!http2.contains(socket)) {
+            const auto end = input.indexOf("\r\n\r\n");
+            if (end < 0 || !input.left(end).toLower().contains("\r\nupgrade: h2c")) return false;
+            const auto body = server.routes.value(input.split(' ').value(1));
+            input.remove(0, end + 4); http2.insert(socket, false);
+            socket->write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n");
+            socket->write(frame(4, 0, 0, {}) + headers(1, body.size()) + frame(0, 1, 1, body));
+        }
+        if (!http2[socket]) {
+            if (input.size() < 24) return true;
+            input.remove(0, 24); http2[socket] = true;
+        }
+        while (input.size() >= 9) {
+            const auto length = (static_cast<quint8>(input[0]) << 16) | (static_cast<quint8>(input[1]) << 8) | static_cast<quint8>(input[2]);
+            if (input.size() < 9 + length) break;
+            const char type = input[3]; const auto stream = qFromBigEndian<quint32>(input.constData() + 5) & 0x7fffffffu;
+            input.remove(0, 9 + length);
+            if (type != 1 || answered >= order.size()) continue; // 只回答请求，而且停住以后不再回答。
+            const auto path = order[answered++]; const auto body = server.routes.value(path); const bool stall = path.endsWith(".zip");
+            socket->write(headers(stream, body.size()) + frame(0, stall ? 0 : 1, stream, stall ? body.left(32) : body));
+        }
+        return true;
+    };
+    int packageRequests = 0;
+    server.responder = [&](QTcpSocket* socket, const QByteArray& path) {
+        if (path != "/assets/fixture.zip") { socket->write(Http(server.routes.value(path))); socket->disconnectFromHost(); return; }
+        const auto total = QByteArray::number(bundle.package.size());
+        if (++packageRequests == 1) { socket->write(QByteArray("HTTP/1.1 200 OK\r\nContent-Length: ") + total + "\r\n\r\n" + bundle.package.left(32)); return; }
+        const auto rest = bundle.package.mid(32);
+        socket->write(QByteArray("HTTP/1.1 206 Partial Content\r\nContent-Length: ") + QByteArray::number(rest.size()) + "\r\nContent-Range: bytes 32-"
+            + QByteArray::number(bundle.package.size() - 1) + '/' + total + "\r\nConnection: close\r\n\r\n" + rest);
+        socket->disconnectFromHost();
+    };
+    QSettings settings(directory.filePath("preferences.ini"), QSettings::IniFormat);
+    auto source = server.Source(bundle, directory.filePath("downloads"), CreateSignedInstallation(directory.filePath("install"))); source.requestTimeoutMs = 300;
+    UpdateClient client(source, settings);
+    QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 3000);
+    QVERIFY(client.Download());
+    QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Ready || client.Status().state == UpdateState::Failed, 8000);
+    QCOMPARE(client.Status().errorCode, QString()); QCOMPARE(client.Status().state, UpdateState::Ready);
+    QCOMPARE(packageRequests, 2); QVERIFY2(http2.isEmpty(), "更新不该再用 HTTP/2");
+    QVERIFY(client.Prepared()); QCOMPARE(Read(client.Prepared()->packagePath), bundle.package);
+}
+
+void UpdateClientTests::DataThatArrivedWhileTheWindowWasBusyIsNotAStall() {
+    // 界面忙着的几秒里数据照样在收，只是还排着队。不能当成停住，把已经到手的扔掉重下。
+    QTemporaryDir directory; QVERIFY(directory.isValid()); Bundle bundle; Server server; QThread network; int packageRequests = 0;
+    server.responder = [&](QTcpSocket* socket, const QByteArray& path) {
+        if (path != "/assets/fixture.zip") { socket->write(Http(server.routes.value(path))); socket->disconnectFromHost(); return; }
+        ++packageRequests;
+        socket->write(QByteArray("HTTP/1.1 200 OK\r\nContent-Length: ") + QByteArray::number(bundle.package.size()) + "\r\n\r\n" + bundle.package.left(32));
+        QTimer::singleShot(100, socket, [socket, rest = bundle.package.mid(32)] { socket->write(rest); socket->disconnectFromHost(); });
+    };
+    auto* here = QThread::currentThread(); bool started = false;
+    server.listener.moveToThread(&network); server.moveToThread(&network); network.start();
+    const auto stop = qScopeGuard([&] {
+        QMetaObject::invokeMethod(&server, [&] {
+            server.listener.close(); qDeleteAll(server.listener.findChildren<QTcpSocket*>());
+            server.listener.moveToThread(here); server.moveToThread(here);
+        }, Qt::BlockingQueuedConnection);
+        network.quit(); network.wait();
+    });
+    QMetaObject::invokeMethod(&server, [&] { started = server.Start(); if (started) server.Publish(bundle); }, Qt::BlockingQueuedConnection);
+    QVERIFY(started);
+    QSettings settings(directory.filePath("preferences.ini"), QSettings::IniFormat);
+    auto source = server.Source(bundle, directory.filePath("downloads"), CreateSignedInstallation(directory.filePath("install"))); source.requestTimeoutMs = 300;
+    UpdateClient client(source, settings); bool busy = false;
+    connect(&client, &UpdateClient::DownloadProgress, &client, [&busy](qint64 received, qint64) {
+        if (received == 32 && !busy) { busy = true; QThread::msleep(900); }
+    });
+    QVERIFY(client.Check()); QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 3000);
+    QVERIFY(client.Download());
+    QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Ready || client.Status().state == UpdateState::Failed, 8000);
+    QCOMPARE(client.Status().errorCode, QString()); QCOMPARE(client.Status().state, UpdateState::Ready);
+    QVERIFY(busy); QCOMPARE(packageRequests, 1);
     QVERIFY(client.Prepared()); QCOMPARE(Read(client.Prepared()->packagePath), bundle.package);
 }
 

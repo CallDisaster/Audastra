@@ -153,6 +153,7 @@ private:
     bool cancellingVerification_ = false;
     bool resetChannelAfterVerification_ = false;
     int timeoutMs_ = 15000;
+    int stallMs_ = 0; // 收整包时，多久没有新字节算停住；见 RetryOrFail。
     RequestStage stage_ = RequestStage::Releases;
     int redirects_ = 0;
     QUrl stageUrl_;

@@ -131,7 +131,8 @@ public:
                 auto* socket = listener.nextPendingConnection(); auto input = std::make_shared<QByteArray>(); auto done = std::make_shared<bool>(false);
                 connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
                 connect(socket, &QTcpSocket::readyRead, socket, [this, socket, input, done] {
-                    input->append(socket->readAll()); if (*done || !input->contains("\r\n\r\n")) return;
+                    input->append(socket->readAll()); if (intercept && intercept(socket, *input)) return;
+                    if (*done || !input->contains("\r\n\r\n")) return;
                     *done = true; requests.push_back(*input); const auto parts = input->split(' ');
                     const QByteArray target = parts.size() >= 2 ? parts[1] : QByteArray{};
                     if (responder) responder(socket, target);
@@ -162,6 +163,8 @@ public:
     QMap<QByteArray, QByteArray> routes;
     QList<QByteArray> requests;
     std::function<void(QTcpSocket*, const QByteArray&)> responder;
+    // 先看到收到的原始字节；返回 true 表示已经处理，不再按普通 HTTP/1.1 请求回答。
+    std::function<bool(QTcpSocket*, QByteArray&)> intercept;
 };
 
 } // namespace UpdateFixtures
