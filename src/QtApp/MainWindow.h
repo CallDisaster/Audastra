@@ -7,7 +7,7 @@
 #include "War3MapCore/Services/ProjectSearch.h"
 #include "War3MapCore/Services/MapSizeAnalysis.h"
 #include "War3MapCore/Services/LuaTestReloadController.h"
-#include "ProjectSearchCapture.h"
+#include "ProjectSearchIndexer.h"
 #include "War3MapCore/Services/ProjectChanges.h"
 #include "Theme/ThemeManager.h"
 #include "Widgets/CommandPalette.h"
@@ -51,6 +51,7 @@ class QComboBox;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
+class QTextStream;
 class QListWidget;
 class QMenu;
 class QPlainTextEdit;
@@ -224,6 +225,7 @@ public:
     bool EnableRendererRestartProbe(const QString& directory, int roundTrips, int floats, const QString& sameBackend = {});
     // 界面巡检（--measure-ui）：逐页切换并记录界面线程停顿，跑完以 0 退出。
     void RunUiMeasurement();
+    void MeasureSearch(QTextStream& out);
     struct WorldMeasurement {
         int backgroundSeconds = 0;
         bool cameraTour = false, periodicEdits = false;
@@ -473,8 +475,9 @@ private:
     [[nodiscard]] War3Map::Result<War3Map::Services::MapSizeReport> QueryMapSizeAnalysis(std::string_view expectedRevision);
     void ActivateMapSizeRow(const War3Map::Services::MapSizeRow& row, std::string_view expectedRevision);
     void ActivateSearchImportedFile(const War3Map::Services::ProjectSearchRow& row);
-    [[nodiscard]] War3Map::Result<War3Map::Services::ProjectSearchPage> QueryProjectSearchPage(
-        std::string_view expectedRevision, std::string_view query,
+    [[nodiscard]] War3Map::QtApp::ProjectSearchIndexer& SearchIndexer();
+    // 查手上最新的一份内容，不是最新时顺便去整理；还没有时返回 PROJECT_SEARCH_PREPARING。
+    [[nodiscard]] War3Map::Result<War3Map::Services::ProjectSearchPage> QueryProjectSearchPage(std::string_view query,
         const War3Map::Services::ProjectSearchOptions& options, std::size_t pageLimit,
         const War3Map::Services::ProjectSearchCursor* cursor = nullptr);
     void RegisterCommandAction(const std::string& id, QAction* action, const QString& group);
@@ -491,6 +494,7 @@ private:
     void RevertProjectChange(const War3Map::Services::ProjectChangeRow& row);
     void RevealProjectChange(const War3Map::Services::ProjectChangeRow& row);
     void CheckChangesSave();
+    [[nodiscard]] std::string CommandDocumentIdentity() const; // 换了一份打开的内容才变；是下面这个修订的开头
     [[nodiscard]] std::string CommandContextRevision() const;
     [[nodiscard]] std::vector<CommandPalette::Entry> QueryCommandPalette(const QString& query, bool commandsOnly);
     void ActivateSearchResult(const War3Map::Services::ProjectSearchRow& row);
@@ -609,9 +613,9 @@ private:
     CommandPalette* commandPalette_ = nullptr;
     QPointer<War3Map::QtApp::GlobalSearchDialog> globalSearchDialog_;
     QPointer<War3Map::QtApp::MapSizeDialog> mapSizeDialog_;
-    std::unique_ptr<War3Map::QtApp::ProjectSearchCapture> projectSearchCapture_;
-    std::shared_ptr<const War3Map::Services::ProjectSearchIndex> projectSearchIndex_; // 内容一变就放掉，下次搜索再整理
+    std::unique_ptr<War3Map::QtApp::ProjectSearchIndexer> searchIndexer_;
     std::string commandWindowId_;
+    std::string commandDocument_; // 上次内容变化时的 CommandDocumentIdentity
     std::uint64_t commandContextGeneration_ = 1;
     std::string commandMapRevision_;
     std::unique_ptr<War3Map::MapDocument> commandMapDocument_;

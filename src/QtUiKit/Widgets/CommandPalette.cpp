@@ -19,6 +19,7 @@
 #include <QLabel>
 #include <QPainter>
 #include <QScreen>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QStyledItemDelegate>
 #include <QTimer>
@@ -224,6 +225,23 @@ void CommandPalette::Show() { Show(QString()); }
 void CommandPalette::DismissForContextChange(int source, int signal) {
     TraceInput("context-invalidated", source, signal);
     hide();
+}
+
+bool CommandPalette::ShowsContent() const { return isVisible() && !searchBox_->text().startsWith(QLatin1Char('>')); }
+
+void CommandPalette::Refresh() {
+    if (!isVisible()) return;
+    const auto selected = listView_->currentIndex().data(Qt::UserRole).toString();
+    const int scrolled = listView_->verticalScrollBar()->value();
+    FilterEntries(searchBox_->text());
+    if (selected.isEmpty()) return;
+    for (int row = 0; row < listModel_->rowCount(); ++row) {
+        const auto index = listModel_->index(row, 0);
+        if (index.data(Qt::UserRole).toString() != selected || !index.flags().testFlag(Qt::ItemIsEnabled)) continue;
+        listView_->setCurrentIndex(index);
+        listView_->verticalScrollBar()->setValue(scrolled);
+        return;
+    }
 }
 
 void CommandPalette::TraceSourceStateNotice() { TraceInput("notice-source-state"); }

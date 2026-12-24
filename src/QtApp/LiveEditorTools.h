@@ -33,6 +33,7 @@ public:
         std::string_view expectedContextRevision, std::string_view query,
         const Services::ProjectSearchOptions& options, std::size_t pageLimit,
         const Services::ProjectSearchCursor* cursor)>;
+    using ProjectSearchPrepare = std::function<void(std::function<void(const Status&)> ready)>;
     explicit LiveEditorTools(QtProject::EditorProject& project, QObject* parent = nullptr);
     ~LiveEditorTools() override;
     [[nodiscard]] Mcp::McpServer& Server() noexcept;
@@ -44,8 +45,11 @@ public:
     void SetMapTestHandler(std::function<QJsonObject(const QString&, const QJsonObject&)> handler);
     void SetWorldViewportHandler(std::function<QJsonObject(const QString&, const QJsonObject&)> handler);
     void SetGameUiHandler(std::function<QJsonObject(const QString&, const QJsonObject&)> handler);
-    // 可信窗口注入与 UI 相同的同步 owned-page 查询；不存借用 context 或跨调用 span。
-    void SetProjectSearchQuery(ProjectSearchRevisionQuery revision, ProjectSearchPageQuery query);
+    // 可信窗口注入与 UI 相同的同步 owned-page 查询；不存借用 context 或跨调用 span。revision 是拿来回答的那份内容的修订。
+    // prepare 把那份内容整理到不早于这一刻，好了（或整理不了）在编辑器线程上叫一次，可能当场就叫；不给时直接查询。
+    // current 说明那份内容就是现在的内容；别人在整理期间又改过时是 false，结果照样给出，但不附带新的绑定令牌。
+    void SetProjectSearchQuery(ProjectSearchRevisionQuery revision, ProjectSearchPageQuery query,
+        ProjectSearchPrepare prepare = {}, std::function<bool()> current = {});
     void SetPolicy(Mcp::ToolPolicy policy);
     void SetSkillRoot(const std::filesystem::path& root);
     [[nodiscard]] QJsonObject Invoke(const QString& name, const QJsonObject& arguments);

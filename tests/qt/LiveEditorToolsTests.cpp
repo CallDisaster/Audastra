@@ -395,6 +395,7 @@ private slots:
     void LuaFilesListPagesCapturedDirectoryAndRejectsStaleContinuation();
     void ResourceToolsUseActualAsyncSourceAndRejectStaleResults();
     void ProjectSearchUsesInjectedOwnedPagesAndStrictRevision();
+    void ProjectSearchWaitsForPreparedContent();
     void ProjectSearchCallbackReplacementStopsOldRequest();
     void ProjectSearchOwnerDeletionKeepsInvocationAlive();
     void ViewportToolsUseActualHostAndRejectStaleIdentity();
@@ -3330,6 +3331,58 @@ void LiveEditorToolsTests::ProjectSearchUsesInjectedOwnedPagesAndStrictRevision(
     QVERIFY(!changed.value("ok").toBool()); QCOMPARE(ErrorCode(changed), QStringLiteral("PROJECT_SEARCH_SOURCE_CHANGED"));
     QVERIFY(f.project.sourceChangeConfirmed_);
     f.tools->SetProjectSearchQuery({}, {});
+}
+
+void LiveEditorToolsTests::ProjectSearchWaitsForPreparedContent() {
+    Fixture f; QVERIFY2(f.Initialize(), qPrintable(f.error));
+    Trigger::VariableRecord variable; variable.id = 77; variable.name.text = "原始变量"; variable.typeName.text = "integer";
+    f.project.triggerDocument_->variables.push_back(std::move(variable)); // 两行才翻得了页
+    std::string revision = "prepared/1"; bool current = true; int prepares = 0;
+    std::vector<std::function<void(const Status&)>> waiting;
+    const auto query = [&](std::string_view expected, std::string_view text, const Services::ProjectSearchOptions& options,
+        std::size_t limit, const Services::ProjectSearchCursor* cursor) {
+        Services::ProjectSearchContext context; context.revision = revision;
+        context.triggers = f.project.triggerDocument_.get(); context.triggerState = Services::ProjectSearchState::Ready;
+        return Services::SearchProjectPage(context, expected, text, options, limit, cursor);
+    };
+    f.tools->SetProjectSearchQuery([&] { return revision; }, query,
+        [&](auto ready) { ++prepares; waiting.push_back(std::move(ready)); }, [&] { return current; });
+    // 内置助手：整理好以前不占界面，好了再答。
+    QJsonObject answer; int answers = 0;
+    const auto ask = [&](const QJsonObject& arguments) {
+        answer = {}; f.tools->InvokeAsync("project_search", arguments, [&](QJsonObject result) { answer = std::move(result); ++answers; });
+    };
+    ask({{"page", QJsonObject{{"limit", 1}}}});
+    QCOMPARE(prepares, 1); QCOMPARE(answers, 0);
+    revision = "prepared/2"; std::exchange(waiting, {}).front()(Status::Ok());
+    QCOMPARE(answers, 1); QVERIFY2(answer.value("ok").toBool(), qPrintable(Explain(answer)));
+    QCOMPARE(answer.value("context_revision").toString(), QStringLiteral("prepared/2")); // 整理好的那一份
+    QVERIFY(answer.value("content_current").toBool()); QVERIFY(answer.contains("binding_token"));
+    // 接着翻页用同一份内容，不再整理；别人在整理期间又改过时照样回答，但不给新的绑定令牌。
+    const auto next = answer.value("next_cursor").toObject(); QVERIFY(!next.isEmpty());
+    current = false;
+    ask({{"page", QJsonObject{{"limit", 1}, {"cursor", next}}}});
+    QCOMPARE(prepares, 1); QCOMPARE(answers, 2); QVERIFY2(answer.value("ok").toBool(), qPrintable(Explain(answer)));
+    QVERIFY(!answer.value("content_current").toBool(true)); QVERIFY(!answer.contains("binding_token"));
+    // 外部客户端的同步调用：在编辑器线程上等，期间事件照常处理。
+    QTimer::singleShot(20, f.tools.get(), [&] { std::exchange(waiting, {}).front()(Status::Ok()); });
+    const auto waited = f.tools->Invoke("project_search", {{"query", "原始"}});
+    QVERIFY2(waited.value("ok").toBool(), qPrintable(Explain(waited))); QCOMPARE(prepares, 2);
+    // 等的时候又来一次搜索：不能嵌套着等，说明原因。
+    QJsonObject nested;
+    QTimer::singleShot(20, f.tools.get(), [&] { nested = f.tools->Invoke("project_search", {}); std::exchange(waiting, {}).front()(Status::Ok()); });
+    QVERIFY(f.tools->Invoke("project_search", {}).value("ok").toBool());
+    QCOMPARE(ErrorCode(nested), QStringLiteral("LIVE_EDITOR_BUSY")); QCOMPARE(prepares, 3);
+    // 整理不了时把原因告诉调用者，不拿旧内容冒充。
+    ask({}); std::exchange(waiting, {}).front()(Status::Failure("Test", "SEARCH_CAPTURE_ALLOCATION", "内存不足。"));
+    QCOMPARE(ErrorCode(answer), QStringLiteral("SEARCH_CAPTURE_ALLOCATION"));
+    // 等着的时候工具没有了：两种调用都不再碰已经释放的内容。
+    ask({}); const auto left = answers;
+    auto* invoked = f.tools.get();
+    QTimer::singleShot(20, qApp, [&] { f.tools.reset(); });
+    QCOMPARE(ErrorCode(invoked->Invoke("project_search", {})), QStringLiteral("PROJECT_SEARCH_HOST_CHANGED"));
+    for (const auto& ready : std::exchange(waiting, {})) ready(Status::Ok());
+    QCOMPARE(answers, left);
 }
 
 void LiveEditorToolsTests::ProjectSearchCallbackReplacementStopsOldRequest() {

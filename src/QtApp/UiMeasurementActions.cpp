@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "GameUiModule.h"
+#include "GlobalSearchDialog.h"
 #include "ObjectModule.h"
 #include "../QtCommon/DiagnosticTimings.h"
 
@@ -7,6 +8,7 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QTextStream>
 #include <QThread>
@@ -52,6 +54,49 @@ Blocks Settle(qint64 quietMs, qint64 maxMs) {
 }
 
 } // namespace
+
+// 全局搜索。大图第一次要先在后台整理：result_ms 是从提出到拿到结果，longest_ms 是这期间界面线程一下被占住最久的时长。
+// 最后开着搜索窗口、一边不停地改内容一边打字，量联机时别人一直在改的情形；不真的改地图，只通知内容变了。
+void MainWindow::MeasureSearch(QTextStream& out) {
+    QElapsedTimer clock, slice;
+    for (const auto* query : {"英雄", "damage", "英雄"}) {
+        Blocks blocks;
+        clock.start(); slice.start();
+        auto page = QueryProjectSearchPage(query, {}, 40);
+        blocks.Add(slice.elapsed());
+        while (!page.Succeeded() && clock.elapsed() < 60000) {
+            slice.start();
+            QApplication::processEvents(QEventLoop::AllEvents, 1);
+            page = QueryProjectSearchPage(query, {}, 40);
+            blocks.Add(slice.elapsed());
+            QThread::msleep(2);
+        }
+        out << "ui_search=" << QString::fromUtf8(query) << "|result_ms=" << clock.elapsed() << "|longest_ms=" << blocks.longest
+            << "|rows=" << (page.Succeeded() ? page.value->rows.size() : 0) << '\n';
+        out.flush();
+    }
+    ShowGlobalSearch();
+    auto* text = globalSearchDialog_->findChild<QLineEdit*>(QStringLiteral("globalSearchQuery"));
+    Blocks blocks;
+    std::string revision;
+    int changes = 0, typed = 0, indexes = 0;
+    clock.start();
+    while (clock.elapsed() < 10000) {
+        slice.start();
+        if (clock.elapsed() >= changes * 100) { ++changes; InvalidateCommandContext(); }
+        if (clock.elapsed() >= typed * 200) text->setText(QStringLiteral("damage").left(++typed % 6 + 1));
+        QApplication::processEvents(QEventLoop::AllEvents, 1);
+        blocks.Add(slice.elapsed());
+        if (const auto index = SearchIndexer().Latest(); index.Succeeded() && (*index.value)->revision != revision) {
+            revision = (*index.value)->revision; ++indexes;
+        }
+        QThread::msleep(1);
+    }
+    out << "ui_search_while_changing|changes=" << changes << "|typed=" << typed << "|indexes=" << indexes << "|longest_ms=" << blocks.longest
+        << "|blocks=" << blocks.count << "|blocked_ms=" << blocks.total << '\n';
+    out.flush();
+    globalSearchDialog_->hide();
+}
 
 void MainWindow::RunUiMeasurement() {
     QTextStream out(stderr);
@@ -108,10 +153,7 @@ void MainWindow::RunUiMeasurement() {
                 (void)Navigate(War3Map::Shell::NavigationTarget{"triggers", "trigger", QString::number(id), {}});
             });
     }
-    for (const auto* query : {"英雄", "damage", "英雄"})
-        step(QStringLiteral("search:%1").arg(QString::fromUtf8(query)), [this, query] {
-            (void)QueryProjectSearchPage(CommandContextRevision(), query, {}, 40);
-        });
+    MeasureSearch(out);
     ActivateModule("game-ui");
     (void)Settle(700, 20000);
     const QString uiId = gameUiModule_->SuggestDescriptionId();

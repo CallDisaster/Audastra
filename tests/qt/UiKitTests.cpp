@@ -137,6 +137,7 @@ private slots:
     void bundledFontsTakePriority();
     void commandPaletteKeyboardAndDisabledRows();
     void commandPaletteProviderBoundsAndFailures();
+    void commandPaletteRefreshKeepsTheSelection();
     void toolPopupAcceptsInputMethodAndDismissesLikePopup();
     void changesPanelGroupsAndCallbacks();
     void changesPanelBoundsAndHostActions();
@@ -642,6 +643,29 @@ void UiKitTests::toolPopupAcceptsInputMethodAndDismissesLikePopup() {
     QTest::keyClick(edit, Qt::Key_Escape);
     QVERIFY(!popup.isVisible());
     QCOMPARE(reasons.back(), ToolPopupDismissal::Reason::Escape);
+}
+
+void UiKitTests::commandPaletteRefreshKeepsTheSelection() {
+    CommandPalette palette;
+    QStringList ids{QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c")};
+    int queries = 0;
+    palette.SetQueryProvider([&](const QString&, bool) {
+        ++queries;
+        std::vector<CommandPalette::Entry> rows;
+        for (const auto& id : ids) rows.push_back({id, {}, [] {}, id, {}, QStringLiteral("工程内容")});
+        return rows;
+    });
+    auto* list = palette.findChild<QListView*>(QStringLiteral("commandPaletteResults")); QVERIFY(list);
+    const auto selected = [list] { return list->currentIndex().data(Qt::UserRole).toString(); };
+    auto before = queries; palette.Refresh(); QCOMPARE(queries, before); QVERIFY(!palette.ShowsContent()); // 没有打开时不查
+    palette.Show(QStringLiteral("x")); QVERIFY(palette.ShowsContent()); QCOMPARE(selected(), QStringLiteral("a"));
+    list->setCurrentIndex(list->model()->index(2, 0)); QCOMPARE(selected(), QStringLiteral("b"));
+    ids.prepend(QStringLiteral("new")); before = queries;
+    palette.Refresh();
+    QVERIFY(palette.isVisible()); QCOMPARE(queries, before + 1); QCOMPARE(selected(), QStringLiteral("b")); QCOMPARE(list->currentIndex().row(), 3);
+    ids.removeAll(QStringLiteral("b")); palette.Refresh();
+    QCOMPARE(selected(), QStringLiteral("new")); // 选中的那一条没有了，选第一条
+    palette.Show(QStringLiteral(">x")); QVERIFY(!palette.ShowsContent());
 }
 
 void UiKitTests::commandPaletteProviderBoundsAndFailures() {

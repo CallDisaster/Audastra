@@ -35,6 +35,9 @@ public:
     void Show();
     void Show(const QString& initial);
     void DismissForContextChange(int source, int signal);
+    // 内容变了：按现在的文字重查，选中的那一条还在就仍选它。没有打开时不做。
+    void Refresh();
+    [[nodiscard]] bool ShowsContent() const; // 开着，而且不是只查命令
     void TraceSourceStateNotice();
     void done(int result) override;
 

@@ -7,6 +7,7 @@
 #include <array>
 #include <memory>
 #include <span>
+#include <stop_token>
 
 namespace War3Map::Trigger { class TriggerDocument; class TriggerTypeSystem; }
 namespace War3Map::ObjectData { class LniObjectDocument; class SkinFieldOverlay; class StandardObjectCatalog; }
@@ -43,10 +44,8 @@ struct ProjectSearchImportedFile {
 // 宿主在文档所属线程组装并串行查询；调用期间不许修改借用数据。
 // revision 必须覆盖工程身份、文档世代与各当前 overlay/目录修订。切图和编辑后更新，
 // 激活结果前再次比较，不以名字相同或 sourceIndex 相同代替身份验证。
-struct ProjectSearchIndex;
 struct ProjectSearchContext {
     std::string revision;
-    const ProjectSearchIndex* index = nullptr; // 同一份来源整理好的索引；有它就只比对文字，不再扫描，扫描预算不起作用
     const Trigger::TriggerDocument* triggers = nullptr;
     const Trigger::TriggerTypeSystem* types = nullptr;
     ProjectSearchState triggerState = ProjectSearchState::Unavailable;
@@ -122,21 +121,22 @@ struct ProjectSearchPage {
     std::size_t nameNodesCharged = 0, nameTextBytesCharged = 0;
 };
 
-// 一次整理、多次查询：当前修订的全部行，名称已经解析，连同比对用的小写文字一起存着。
+// 一次整理、多次查询：一次修订的全部行，名称已经解析，连同比对用的小写文字一起存着。
 // 整理时没有扫描预算，漏掉的只有编码坏了或结构坏了的行；名称解析不出来的行照样能按原值搜到，不算漏掉。
-// 拥有全部文字，不借用文档；修订、原版目录、界面库或代码索引换了就要重新整理（见 Covers）。
+// 拥有全部文字，不借用文档：可以在后台线程上整理，内容变了以后旧的一份也还能查。
 struct ProjectSearchIndex {
     struct Row {
         ProjectSearchRow row; // contextRevision 留空，取用时再填
         std::wstring text;
     };
+    std::string revision; // 由哪一次修订整理出来
     std::vector<Row> rows; // 来源顺序
     std::array<ProjectSearchCoverage, static_cast<std::size_t>(ProjectSearchCategory::Count)> coverage;
     std::vector<Diagnostic> diagnostics;
-    std::string sources;
-    [[nodiscard]] bool Covers(const ProjectSearchContext& context) const;
 };
-[[nodiscard]] Result<std::shared_ptr<const ProjectSearchIndex>> BuildProjectSearchIndex(const ProjectSearchContext& context);
+// 整理期间 context 借用的内容不能有人改；在后台线程上整理时由宿主先抄一份自己的。stop 有请求时尽快停下，返回失败。
+[[nodiscard]] Result<std::shared_ptr<const ProjectSearchIndex>> BuildProjectSearchIndex(const ProjectSearchContext& context,
+    std::stop_token stop = {});
 
 [[nodiscard]] std::string_view ProjectSearchCategoryName(ProjectSearchCategory category) noexcept;
 [[nodiscard]] Result<ProjectSearchResult> SearchProject(const ProjectSearchContext& context,
@@ -148,5 +148,15 @@ struct ProjectSearchIndex {
     std::string_view expectedContextRevision, std::string_view queryUtf8,
     const ProjectSearchOptions& options = {128, 4096, 128 * 1024},
     std::size_t pageLimit = 40, const ProjectSearchCursor* cursor = nullptr);
+// 在整理好的索引里查一页：只比对文字，不读任何文档，扫描预算不起作用。行、页和游标的修订都是索引的修订。
+[[nodiscard]] Result<ProjectSearchPage> SearchProjectPage(const ProjectSearchIndex& index, std::string_view queryUtf8,
+    const ProjectSearchOptions& options = {128, 4096, 128 * 1024},
+    std::size_t pageLimit = 40, const ProjectSearchCursor* cursor = nullptr);
+
+// 索引可能比现在的内容旧（别人正在改，或者刚改过）。打开一条结果以前先在现在的内容里找到同一条：
+// 触发器、参数和变量按编号加文字核对，摆放、区域、镜头和声音按行身份找到现在的位置。
+// 返回位置已经更新的同一行；已经不在、变成别的内容或分不清是哪一条时返回空。物体、资源和代码由打开它们的页面核对。
+[[nodiscard]] std::optional<ProjectSearchRow> CurrentProjectSearchRow(ProjectSearchRow row,
+    const Trigger::TriggerDocument* triggers, const MapDocument* map);
 
 } // namespace War3Map::Services

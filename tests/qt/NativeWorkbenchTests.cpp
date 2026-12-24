@@ -651,7 +651,8 @@ private slots:
     void ShellFitsCommonWindowSizes();
     void StartupPageSharesEditorAndAssistantHost();
     void AgentPresentationKeepsConversationAndOriginalEditorHost();
-    void CommandPaletteQueriesCurrentProjectAndRejectsStaleResults();
+    void CommandPaletteQueriesCurrentProject();
+    void SearchResultsAreFoundAgainAfterChanges();
     void CommandExecutionMayDeleteWindowOwner();
     void BaselineNotificationDeletionStopsWorkspaceOpen_data();
     void BaselineNotificationDeletionStopsWorkspaceOpen();
@@ -9037,7 +9038,67 @@ void NativeWorkbenchTests::CommandExecutionMayDeleteWindowOwner() {
     QVERIFY(window.isNull());
 }
 
-void NativeWorkbenchTests::CommandPaletteQueriesCurrentProjectAndRejectsStaleResults() {
+void NativeWorkbenchTests::SearchResultsAreFoundAgainAfterChanges() {
+    QTemporaryDir fixture; QVERIFY(fixture.isValid());
+    const auto source = NativePath(fixture.filePath("search-again.w3x"));
+    const auto sound = [](const char* name) {
+        War3Map::MapData::SoundRecord made{};
+        made.name = name; made.filePath = "Sounds\\sample.wav"; made.eaxSetting = "DefaultEAXON"; made.volume = 80; made.pitch = 1;
+        made.channel = 5; made.minDistance = 100; made.maxDistance = 4000; made.distanceCutoff = 2000;
+        made.coneAngleInside = 360; made.coneAngleOutside = 360; made.coneOutsideVolume = 127;
+        return made;
+    };
+    const auto first = sound("R08鼓声"), second = sound("R08号声"), added = sound("R08风声");
+    const auto sounds = War3Map::MapData::SoundsDocument{1, {first, second}, {}}.Serialize(); QVERIFY(sounds.Succeeded());
+    const std::vector<War3Map::MapArchiveMember> members{{"war3map.w3i", MapDataFixtures::FullMapSettingsV25().bytes}, {"war3map.w3s", *sounds.value}};
+    QVERIFY(War3Map::WriteVerifiedArchive(source, members).Succeeded());
+    MainWindow window(MainWindow::StartupMode::HeadlessProbe);
+    QVERIFY(window.OpenMapArchivePath(source));
+    // 联机的别人和 AI 就是这样改的：改完再发通知，窗口不一定在前面。
+    const auto change = [&](const War3Map::MapData::SoundsDocument& value) {
+        const auto edited = window.project_->mapEdits_->EditSounds(value);
+        if (!edited.Succeeded()) return false;
+        emit window.project_->MapDocumentChanged();
+        return true;
+    };
+    std::vector<CommandPalette::Entry> hits;
+    for (const auto& entry : window.QueryCommandPalette(QStringLiteral("R08"), false)) if (entry.label == QStringLiteral("R08鼓声")) hits.push_back(entry);
+    QCOMPARE(hits.size(), std::size_t{1});
+    window.ExecuteCommand("module.assets"); const auto elsewhere = window.CurrentModule();
+    QVERIFY(change({1, {added, first, second}, {}}));
+    hits[0].action(); // 前面多了一条：打开的还是搜到的那个声音，不是占了原位置的另一个。
+    QCOMPARE(window.CurrentModule(), std::optional<std::string>{"sounds"});
+    auto* definitions = window.soundsModule_->Widget()->findChild<QTableView*>("soundDefinitionsTable"); QVERIFY(definitions);
+    QCOMPARE(definitions->currentIndex().row(), 1);
+    window.ExecuteCommand("module.assets"); QCOMPARE(window.CurrentModule(), elsewhere);
+    QVERIFY(change({1, {added, second}, {}}));
+    hits[0].action(); // 已经删掉：不打开别的，说明原因。
+    QCOMPARE(window.CurrentModule(), elsewhere);
+    QCOMPARE(window.statusBar()->currentMessage(), QStringLiteral("这一条已经改过或删掉了，请重新搜索"));
+
+    window.resize(1920, 1080); window.show(); window.activateWindow();
+    auto* globalSearch = window.findChild<QLineEdit*>("globalSearch"); QVERIFY(globalSearch);
+    globalSearch->setFocus(); QTest::qWait(20);
+    QTest::keyClick(globalSearch, Qt::Key_P, Qt::ControlModifier);
+    QTRY_VERIFY(window.commandPalette_->isVisible());
+    auto* search = window.commandPalette_->findChild<QLineEdit*>("commandPaletteSearch");
+    auto* results = window.commandPalette_->findChild<QListView*>("commandPaletteResults");
+    QVERIFY(search && results);
+    search->setText(QStringLiteral("R08"));
+    const auto shown = [&](const QString& name) {
+        int found = 0;
+        for (int row = 0; row < results->model()->rowCount(); ++row) found += results->model()->index(row, 0).data().toString().contains(name);
+        return found;
+    };
+    QCOMPARE(shown(QStringLiteral("R08鼓声")), 0); QCOMPARE(shown(QStringLiteral("R08号声")), 1);
+    QVERIFY(change({1, {added, first, second}, {}})); // 开着面板时别处改了内容：面板不关，结果跟着更新。
+    QTRY_COMPARE_WITH_TIMEOUT(shown(QStringLiteral("R08鼓声")), 1, 10000);
+    QVERIFY(window.commandPalette_->isVisible()); QCOMPARE(search->text(), QStringLiteral("R08"));
+    QTest::keyClick(search, Qt::Key_Escape);
+    QTRY_VERIFY(!window.commandPalette_->isVisible());
+}
+
+void NativeWorkbenchTests::CommandPaletteQueriesCurrentProject() {
     QTemporaryDir fixture;
     QVERIFY(fixture.isValid());
     const auto source = NativePath(fixture.filePath("r08-search.w3x"));
@@ -9077,10 +9138,10 @@ void NativeWorkbenchTests::CommandPaletteQueriesCurrentProjectAndRejectsStaleRes
     QCOMPARE(definitions->currentIndex().row(), 1);
     window.ExecuteCommand("module.assets");
     QVERIFY(ChangeHealth(window, 64));
-    const auto afterEdit = window.CurrentModule();
-    soundHits[0].action(); // 编辑后保留的旧结果必须失效，不能重新打开另一个同名声音。
-    QCOMPARE(window.CurrentModule(), afterEdit);
-    QCOMPARE(window.statusBar()->currentMessage(), QStringLiteral("工程已变化，请重新搜索"));
+    soundHits[0].action(); // 改过别的内容，原来搜到的声音还在，照样打开它。
+    QCOMPARE(window.CurrentModule(), std::optional<std::string>{"sounds"});
+    QCOMPARE(definitions->currentIndex().row(), 0);
+    window.ExecuteCommand("module.assets");
     const auto refreshed = window.QueryCommandPalette(QStringLiteral("R08"), false);
     QVERIFY(std::any_of(refreshed.begin(), refreshed.end(), [](const auto& entry) { return entry.label == QStringLiteral("R08声音"); }));
     const auto onlyCommands = window.QueryCommandPalette(QStringLiteral("R08"), true);

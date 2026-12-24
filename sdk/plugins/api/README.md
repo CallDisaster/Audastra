@@ -1041,7 +1041,7 @@
 
 #### `project_search`（map.read）
 
-只读当前工程全局搜索，与界面共用SearchProjectPage：物体名称/ID、触发器名称/参数文本、变量、声音、资源、摆放、区域/镜头及已生成的代码声明。UTF8模糊匹配；11类coverage分别报告unknown/partial及预算截断。分页只访问最多128条排序窗口，window_has_more提示缩小查询；不冒称无限全图索引。cursor绑定当前复合修订、原查询、所有预算、页长与实际窗口SHA。参数返回所属触发器/ECA/Argument稳定ID及有界原值；不导航、不读资源正文、不执行脚本、不编辑或保存。
+只读当前工程全局搜索，与界面共用SearchProjectPage：物体名称/ID、触发器名称/参数文本、变量、声音、资源、摆放、区域/镜头及已生成的代码声明。UTF8模糊匹配；11类coverage分别报告unknown/partial及预算截断。分页只访问最多128条排序窗口，window_has_more提示缩小查询；不冒称无限全图索引。cursor绑定当时那份内容的复合修订、原查询、所有预算、页长与实际窗口SHA，翻页沿用同一份。结果对应提出时或之后的内容；content_current=false表示整理期间又改过，这时不附binding_token。参数返回所属触发器/ECA/Argument稳定ID及有界原值；不导航、不读资源正文、不执行脚本、不编辑或保存。
 
 | 参数 | 类型 | 必填 | 说明 |
 |---|---|---|---|

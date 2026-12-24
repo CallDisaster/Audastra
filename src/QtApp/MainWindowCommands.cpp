@@ -248,23 +248,33 @@ void MainWindow::ExecuteCommand(const std::string& id) {
 
 void MainWindow::ShowCommandPalette(const QString& initial) { commandPalette_->Show(initial); }
 
+std::string MainWindow::CommandDocumentIdentity() const {
+    return commandWindowId_ + "/" + std::to_string(project_->editRevision_.Generation()) + "/";
+}
+
 std::string MainWindow::CommandContextRevision() const {
-    return commandWindowId_ + "/" + std::to_string(commandContextGeneration_);
+    return CommandDocumentIdentity() + std::to_string(commandContextGeneration_);
 }
 
 void MainWindow::InvalidateCommandContext() {
-    projectSearchIndex_.reset();
-    if (globalSearchDialog_) globalSearchDialog_->ContextChanged();
     if (mapSizeDialog_) mapSizeDialog_->ContextChanged();
     if (commandContextGeneration_ == std::numeric_limits<std::uint64_t>::max()) {
         commandWindowId_ = "qt-" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
         commandContextGeneration_ = 1;
     } else ++commandContextGeneration_;
+    // 只是内容变了：搜索结果留着，整理好新的再换。打开了另一份内容才清掉。
+    const bool replaced = commandDocument_ != CommandDocumentIdentity();
+    if (replaced) {
+        commandDocument_ = CommandDocumentIdentity();
+        if (searchIndexer_) searchIndexer_->Drop();
+        if (globalSearchDialog_) globalSearchDialog_->Clear();
+    }
+    if (searchIndexer_) searchIndexer_->ContentChanged();
     commandMapRevision_.clear();
     commandMapSnapshot_.reset();
     commandMapDocument_.reset();
-    if (commandPalette_) {
-        // 仅记录固定来源/信号编号；真实修订失效策略保持不变。
+    if (commandPalette_ && replaced) {
+        // 仅记录固定来源/信号编号。
         int source = 0, signal = 0;
         if (qEnvironmentVariableIntValue("FORGE_INPUT_TRACE") != 0) {
             const auto* origin = sender();
@@ -311,16 +321,15 @@ std::vector<CommandPalette::Entry> MainWindow::QueryCommandPalette(const QString
             Text("command/" + command.id), Text(command.shortcut), tr("命令"), match.availability.available});
     }
     if (commandsOnly) return entries;
-    const auto revision = CommandContextRevision();
     Services::ProjectSearchOptions options; options.limit = 128;
-    const auto found = QueryProjectSearchPage(revision, utf8, options, 40);
-    if (!found.Succeeded()) { entries.push_back(Notice(tr("工程查询失败"))); return entries; }
-    const auto captured = projectSearchCapture_ ? projectSearchCapture_->Borrow(*project_, revision)
-        : War3Map::Result<Services::ProjectSearchContext>{};
-    const auto ownedMap = captured.Succeeded() && captured.value->mapData ? captured.value->mapData->OwnedDocument() : nullptr;
+    const auto found = QueryProjectSearchPage(utf8, options, 40);
+    if (!found.Succeeded()) {
+        const bool preparing = !found.diagnostics.empty() && found.diagnostics.front().code == "PROJECT_SEARCH_PREPARING";
+        entries.push_back(Notice(preparing ? Text(found.diagnostics.front().message) : tr("工程查询失败")));
+        return entries;
+    }
     for (const auto& row : found.value->rows) {
-        const bool specialDoodad = row.category == Services::ProjectSearchCategory::DoodadPlacement && row.sourceIndex &&
-            ownedMap && ownedMap->Doodads() && *row.sourceIndex >= ownedMap->Doodads()->doodads.size();
+        const bool specialDoodad = row.category == Services::ProjectSearchCategory::DoodadPlacement && row.rowKey.starts_with("special:");
         entries.push_back({Text(row.title), specialDoodad ? tr("特殊地物 · 尚未接入界面定位") : CategoryLabel(row.category),
             specialDoodad ? std::function<void()>{} : std::function<void()>{[this, row]() { ActivateSearchResult(row); }},
             Text(row.stableId), {}, tr("工程内容"), !specialDoodad});
@@ -336,13 +345,18 @@ std::vector<CommandPalette::Entry> MainWindow::QueryCommandPalette(const QString
     return entries;
 }
 
-void MainWindow::ActivateSearchResult(const Services::ProjectSearchRow& row) {
-    if (row.contextRevision != CommandContextRevision()) {
-        ShowStatusMessage(tr("工程已变化，请重新搜索")); return;
+void MainWindow::ActivateSearchResult(const Services::ProjectSearchRow& found) {
+    if (!found.contextRevision.starts_with(CommandDocumentIdentity())) {
+        ShowStatusMessage(tr("已经打开了另一份内容，请重新搜索")); return;
     }
-    if (projectSearchCapture_ && !projectSearchCapture_->Borrow(*project_, row.contextRevision).Succeeded()) {
-        ShowStatusMessage(tr("搜索来源已变化，请重新搜索")); return;
+    // 结果可能比现在的内容旧（刚改过，或者别人正在改）：在现在的内容里找到同一条再打开。
+    const auto map = !found.mapKind ? nullptr : project_->mapEdits_ ? project_->mapEdits_->SharedSnapshot()
+        : std::shared_ptr<const War3Map::MapDocument>(std::shared_ptr<void>{}, project_->mapDocument_.get());
+    const auto located = Services::CurrentProjectSearchRow(found, project_->triggerDocument_.get(), map.get());
+    if (!located) {
+        ShowStatusMessage(tr("这一条已经改过或删掉了，请重新搜索")); return;
     }
+    const auto& row = *located;
     using Category = Services::ProjectSearchCategory;
     if (row.category == Category::CodeSymbol) {
         const auto current = project_->CurrentCodeCheckIndex();

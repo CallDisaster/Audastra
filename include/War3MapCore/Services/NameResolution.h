@@ -2,6 +2,8 @@
 
 #include "War3MapCore/Services/ProjectSearch.h"
 
+#include <unordered_map>
+
 namespace War3Map { class MapDocument; }
 namespace War3Map::Trigger { class MapObjectReferenceSnapshot; class TriggerTypeSystem; }
 
@@ -19,6 +21,19 @@ struct NameResolution {
     std::vector<std::string> candidates;
 };
 
+// 一次要解析上万个名称（整理搜索索引）时先按编号整理一遍，逐个查找不再从头数。只借用来源，来源换了要重新整理。
+class NameLookup {
+public:
+    NameLookup(std::span<const ProjectSearchObjectSource> objects, const MapData::StringTableDocument* strings);
+    struct Object { const ObjectData::ObjectRecord* record = nullptr; bool repeated = false; };
+    struct String { const MapData::StringTableEntry* entry = nullptr; bool repeated = false; };
+    [[nodiscard]] Object FindObject(const ObjectData::ObjectKey& key) const;
+    [[nodiscard]] String FindString(std::uint32_t id) const;
+private:
+    std::unordered_map<std::string, Object> objects_;
+    std::unordered_map<std::uint32_t, String> strings_;
+};
+
 // 调用期间借用当前有效 IR。显式 strings 包含待保存 WTS overlay，并优先于旧地图。
 // 服务不持有静态缓存；宿主缓存时须覆盖文档身份、目录和各编辑修订。
 struct NameResolutionContext {
@@ -29,6 +44,7 @@ struct NameResolutionContext {
     const Trigger::TriggerDocument* triggers = nullptr;
     const Trigger::MapObjectReferenceSnapshot* mapObjects = nullptr;
     const Trigger::TriggerTypeSystem* types = nullptr;
+    const NameLookup* lookup = nullptr; // 由 objects 和当前生效的字符串表整理出来；没有时逐条查找，结果相同
     bool preserveStringFormatting = false; // 基础地图正文查询保留颜色码、换行；名称展示默认清理。
 };
 

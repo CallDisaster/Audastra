@@ -81,19 +81,6 @@ std::string SearchText(const ProjectSearchRow& row) {
 bool TooShortForStandards(std::string_view query) {
     return std::count_if(query.begin(), query.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; }) < 2;
 }
-// 索引由哪些来源整理出来。目录和代码索引在后台载入，换了一份不一定换修订，所以把对象地址也算进去。
-std::string SourceIdentity(const ProjectSearchContext& context) {
-    std::string identity = context.revision;
-    const auto add = [&](std::uint64_t value) { identity += '/'; identity += std::to_string(value); };
-    for (const void* source : {static_cast<const void*>(context.triggers), static_cast<const void*>(context.types),
-            static_cast<const void*>(context.standardObjects), static_cast<const void*>(context.mapData),
-            static_cast<const void*>(context.codeDeclarations)}) add(reinterpret_cast<std::uintptr_t>(source));
-    for (const auto state : {context.triggerState, context.standardState, context.importState, context.codeState})
-        add(static_cast<std::uint64_t>(state));
-    for (const auto& source : context.objects) { add(static_cast<std::uint64_t>(source.state)); add(source.records.size()); }
-    add(context.currentFiles.size());
-    return identity.append("/").append(context.codeBinding);
-}
 // 整理索引时不设扫描预算：整份读一遍，名称逐个只解析一次。
 constexpr ProjectSearchOptions kWholeProject = [] {
     ProjectSearchOptions options;
@@ -103,22 +90,28 @@ constexpr ProjectSearchOptions kWholeProject = [] {
 
 class Search {
 public:
-    Search(const ProjectSearchContext& context, std::string_view query, const ProjectSearchOptions& options)
-        : context_(context), query_(query), options_(options) {
+    // 给了 index 就只在里面比对文字，context 只用到修订。
+    Search(const ProjectSearchContext& context, std::string_view query, const ProjectSearchOptions& options, const ProjectSearchIndex* index = nullptr)
+        : context_(context), query_(query), options_(options), index_(index) {
         result_.contextRevision = context.revision;
         for (std::size_t i = 0; i < result_.coverage.size(); ++i)
             result_.coverage[i].category = static_cast<ProjectSearchCategory>(i);
     }
     // 整理索引：走同样的读法，只是不比对文字，每一行都留下。
-    Search(const ProjectSearchContext& context, ProjectSearchIndex& index) : Search(context, {}, kWholeProject) { building_ = &index; }
+    Search(const ProjectSearchContext& context, ProjectSearchIndex& index, std::stop_token stop) : Search(context, {}, kWholeProject) {
+        building_ = &index; stop_ = std::move(stop);
+        const auto* map = context.mapData ? context.mapData->OwnedDocument().get() : nullptr;
+        lookup_.emplace(context.objects, context.strings ? context.strings : map && map->Strings() ? &*map->Strings() : nullptr);
+    }
     Status Build() {
         if (const auto scanned = Scan(); !scanned.Succeeded()) return scanned;
+        if (stop_.stop_requested()) return Status::Failure("Project.Search", "PROJECT_SEARCH_STOPPED", "搜索索引没有整理完。");
         building_->coverage = result_.coverage;
         building_->diagnostics = std::move(diagnostics_);
         return Status::Ok();
     }
     Result<ProjectSearchResult> Run() {
-        if (context_.index) FromIndex();
+        if (index_) FromIndex();
         else if (const auto scanned = Scan(); !scanned.Succeeded()) {
             Result<ProjectSearchResult> failure; failure.diagnostics = scanned.diagnostics; return failure;
         }
@@ -136,12 +129,12 @@ private:
         return MapRows();
     }
     void FromIndex() {
-        result_.coverage = context_.index->coverage; diagnostics_ = context_.index->diagnostics;
+        result_.coverage = index_->coverage; diagnostics_ = index_->diagnostics;
         const auto query = FoldCommandText(query_);
         const bool brief = TooShortForStandards(query_);
         if (brief) Coverage(ProjectSearchCategory::StandardObject)
             = {.category = ProjectSearchCategory::StandardObject, .state = ProjectSearchState::QueryTooShort};
-        if (query) for (const auto& [row, text] : context_.index->rows) {
+        if (query) for (const auto& [row, text] : index_->rows) {
             if (brief && row.category == ProjectSearchCategory::StandardObject) continue;
             if (const auto score = FuzzyFoldedScore(*query, text)) Place(row, *score);
         }
@@ -155,7 +148,7 @@ private:
             diagnostics_.push_back({DiagnosticSeverity::Warning, "Project.Search", code, message, std::nullopt});
     }
     bool Visit(ProjectSearchCoverage& coverage) {
-        if (coverage.examined >= options_.maxExaminedPerCategory) {
+        if (coverage.examined >= options_.maxExaminedPerCategory || stop_.stop_requested()) {
             coverage.scanTruncated = true; coverage.state = ProjectSearchState::Partial;
             return false;
         }
@@ -378,6 +371,7 @@ private:
         names.objects = context_.objects; names.standardObjects = Searchable(context_.standardState) ? context_.standardObjects : nullptr;
         names.types = context_.types; names.strings = context_.strings; names.triggers = context_.triggers;
         names.mapDocument = context_.mapData ? context_.mapData->OwnedDocument().get() : nullptr;
+        names.lookup = lookup_ ? &*lookup_ : nullptr;
         return ResolveName(names, raw, type);
     }
     std::string ObjectName(const ObjectData::ObjectRecord& record, ProjectSearchCoverage& coverage) {
@@ -386,6 +380,7 @@ private:
         names.objects = context_.objects;
         names.standardObjects = Searchable(context_.standardState) ? context_.standardObjects : nullptr;
         names.strings = context_.strings;
+        names.lookup = lookup_ ? &*lookup_ : nullptr;
         const auto resolved = ResolveObjectName(names, record.key);
         if (resolved.state != NameResolutionState::Resolved || !resolved.reason.empty()) Unresolved(coverage);
         return ValidUtf8(resolved.displayName) ? resolved.displayName : "0x" + Hex(record.key.rawcode);
@@ -817,6 +812,9 @@ private:
     const ProjectSearchContext& context_;
     std::string_view query_;
     const ProjectSearchOptions& options_;
+    const ProjectSearchIndex* index_ = nullptr;
+    std::stop_token stop_;
+    std::optional<NameLookup> lookup_; // 只在整理索引时有
     ProjectSearchResult result_;
     std::vector<Diagnostic> diagnostics_;
     std::unordered_map<std::string, const ObjectData::ObjectRecord*> objectIndex_;
@@ -829,7 +827,8 @@ std::string_view ProjectSearchCategoryName(ProjectSearchCategory category) noexc
     constexpr std::array<std::string_view, 11> names{"触发器", "变量", "地图物体", "原版物体", "声音", "输入文件", "单位实例", "地物实例", "区域", "镜头", "代码声明"};
     const auto index = Index(category); return index < names.size() ? names[index] : std::string_view{};
 }
-Result<ProjectSearchResult> SearchProject(const ProjectSearchContext& context,
+namespace {
+Result<ProjectSearchResult> SearchIn(const ProjectSearchContext& context, const ProjectSearchIndex* index,
     std::string_view expectedContextRevision, std::string_view queryUtf8, const ProjectSearchOptions& options) {
     if (context.revision.empty() || context.revision.size() > 512 || context.revision != expectedContextRevision
         || context.revision.find('\0') != std::string::npos || !ValidUtf8(context.revision))
@@ -841,29 +840,32 @@ Result<ProjectSearchResult> SearchProject(const ProjectSearchContext& context,
         || !options.maxTriggerNodes || options.maxTriggerNodes > 65536
         || !options.maxTriggerTextBytes || options.maxTriggerTextBytes > 8 * 1024 * 1024)
         return Result<ProjectSearchResult>::Failure("Project.Search", "PROJECT_SEARCH_BUDGET", "结果数、扫描数、字节预算或物编来源数超出有界查询限制。");
-    if (context.index && !context.index->Covers(context))
-        return Result<ProjectSearchResult>::Failure("Project.Search", "PROJECT_SEARCH_STALE", "搜索索引是另一份内容整理出来的；请重新搜索。");
     while (!queryUtf8.empty() && (queryUtf8.front() == ' ' || queryUtf8.front() == '\t')) queryUtf8.remove_prefix(1);
     while (!queryUtf8.empty() && (queryUtf8.back() == ' ' || queryUtf8.back() == '\t')) queryUtf8.remove_suffix(1);
-    try { return Search(context, queryUtf8, options).Run(); }
+    try { return Search(context, queryUtf8, options, index).Run(); }
     catch (const std::bad_alloc&) { return Result<ProjectSearchResult>::Failure("Project.Search", "PROJECT_SEARCH_ALLOCATION", "工程搜索内存分配失败。"); }
 }
+} // namespace
 
-bool ProjectSearchIndex::Covers(const ProjectSearchContext& context) const { return sources == SourceIdentity(context); }
+Result<ProjectSearchResult> SearchProject(const ProjectSearchContext& context,
+    std::string_view expectedContextRevision, std::string_view queryUtf8, const ProjectSearchOptions& options) {
+    return SearchIn(context, nullptr, expectedContextRevision, queryUtf8, options);
+}
 
-Result<std::shared_ptr<const ProjectSearchIndex>> BuildProjectSearchIndex(const ProjectSearchContext& context) {
+Result<std::shared_ptr<const ProjectSearchIndex>> BuildProjectSearchIndex(const ProjectSearchContext& context, std::stop_token stop) {
     using Output = Result<std::shared_ptr<const ProjectSearchIndex>>;
     if (context.revision.empty() || context.objects.size() > 7)
         return Output::Failure("Project.Search", "PROJECT_SEARCH_STALE", "工程或当前编辑修订无效；没有整理搜索索引。");
     try {
         auto index = std::make_shared<ProjectSearchIndex>();
-        index->sources = SourceIdentity(context);
-        if (const auto built = Search(context, *index).Build(); !built.Succeeded()) return {std::nullopt, built.diagnostics};
+        index->revision = context.revision;
+        if (const auto built = Search(context, *index, std::move(stop)).Build(); !built.Succeeded()) return {std::nullopt, built.diagnostics};
         return Output::Success(std::move(index));
     } catch (const std::bad_alloc&) { return Output::Failure("Project.Search", "PROJECT_SEARCH_ALLOCATION", "整理搜索索引时内存不足。"); }
 }
 
-Result<ProjectSearchPage> SearchProjectPage(const ProjectSearchContext& context,
+namespace {
+Result<ProjectSearchPage> PageIn(const ProjectSearchContext& context, const ProjectSearchIndex* prepared,
     std::string_view expectedContextRevision, std::string_view queryUtf8, const ProjectSearchOptions& options,
     std::size_t pageLimit, const ProjectSearchCursor* cursor) {
     const auto fail = [](const char* code, const char* message) {
@@ -874,7 +876,7 @@ Result<ProjectSearchPage> SearchProjectPage(const ProjectSearchContext& context,
     if (cursor && (cursor->contextRevision != expectedContextRevision || cursor->queryUtf8 != queryUtf8
         || cursor->windowSha256.size() != 64 || !cursor->nextIndex || cursor->nextIndex % pageLimit))
         return fail("PROJECT_SEARCH_CURSOR_STALE", "游标的查询、修订或分页范围不符；请重新搜索。");
-    auto searched = SearchProject(context, expectedContextRevision, queryUtf8, options);
+    auto searched = SearchIn(context, prepared, expectedContextRevision, queryUtf8, options);
     if (!searched.Succeeded()) { Result<ProjectSearchPage> failure; failure.diagnostics = std::move(searched.diagnostics); return failure; }
     try {
         auto& window = *searched.value;
@@ -923,5 +925,71 @@ Result<ProjectSearchPage> SearchProjectPage(const ProjectSearchContext& context,
     } catch (const std::bad_alloc&) {
         return fail("PROJECT_SEARCH_ALLOCATION", "工程搜索分页内存分配失败。");
     }
+}
+} // namespace
+
+Result<ProjectSearchPage> SearchProjectPage(const ProjectSearchContext& context,
+    std::string_view expectedContextRevision, std::string_view queryUtf8, const ProjectSearchOptions& options,
+    std::size_t pageLimit, const ProjectSearchCursor* cursor) {
+    return PageIn(context, nullptr, expectedContextRevision, queryUtf8, options, pageLimit, cursor);
+}
+
+Result<ProjectSearchPage> SearchProjectPage(const ProjectSearchIndex& index, std::string_view queryUtf8,
+    const ProjectSearchOptions& options, std::size_t pageLimit, const ProjectSearchCursor* cursor) {
+    ProjectSearchContext context;
+    context.revision = index.revision;
+    return PageIn(context, &index, index.revision, queryUtf8, options, pageLimit, cursor);
+}
+
+std::optional<ProjectSearchRow> CurrentProjectSearchRow(ProjectSearchRow row,
+    const Trigger::TriggerDocument* triggers, const MapDocument* map) {
+    const auto same = [](std::string_view now, std::string_view shown) { bool truncated = false; return Text(now, truncated) == shown; };
+    if (row.category == ProjectSearchCategory::Trigger || row.category == ProjectSearchCategory::Variable) {
+        if (!triggers || !row.sourceId) return std::nullopt;
+        if (row.category == ProjectSearchCategory::Variable)
+            return std::ranges::any_of(triggers->variables, [&](const auto& variable) {
+                return variable.id == *row.sourceId && same(variable.name.text, row.title); }) ? std::optional(std::move(row)) : std::nullopt;
+        const auto trigger = std::ranges::find(triggers->triggers, *row.sourceId, &Trigger::TriggerRecord::id);
+        if (trigger == triggers->triggers.end()) return std::nullopt;
+        if (!row.ecaId || !row.argumentId) return same(trigger->name.text, row.title) ? std::optional(std::move(row)) : std::nullopt;
+        // 参数从这个触发器现在的节点往下找：删掉的节点可能还留在数组里。
+        std::vector<std::uint32_t> ecas(trigger->ecas.begin(), trigger->ecas.end()), arguments;
+        std::unordered_set<std::uint64_t> seen;
+        bool found = false;
+        while (!found && (!ecas.empty() || !arguments.empty())) {
+            const bool argument = !arguments.empty();
+            auto& waiting = argument ? arguments : ecas;
+            const auto index = waiting.back();
+            waiting.pop_back();
+            if (!seen.insert((static_cast<std::uint64_t>(argument) << 32) | index).second) continue;
+            if (argument) {
+                if (index >= triggers->argumentNodes.size()) continue;
+                const auto& node = triggers->argumentNodes[index];
+                found = node.id == *row.argumentId && row.rawValue && same(node.value.text, *row.rawValue);
+                if (node.callEca) ecas.push_back(*node.callEca);
+                if (node.indexArgument) arguments.push_back(*node.indexArgument);
+            } else {
+                if (index >= triggers->ecaNodes.size()) continue;
+                const auto& node = triggers->ecaNodes[index];
+                arguments.insert(arguments.end(), node.arguments.begin(), node.arguments.end());
+                ecas.insert(ecas.end(), node.children.begin(), node.children.end());
+            }
+        }
+        return found ? std::optional(std::move(row)) : std::nullopt;
+    }
+    if (!row.mapKind || !row.sourceIndex) return row;
+    if (!map) return std::nullopt;
+    const auto key = [&](std::size_t index) { return MapData::MapFieldRowKey(*map, *row.mapKind, index).value.value_or(std::string{}); };
+    const auto rows = MapData::MapFieldRowCount(*map, *row.mapKind).value.value_or(0);
+    if (*row.sourceIndex < rows && key(*row.sourceIndex) == row.rowKey) return row;
+    std::optional<std::size_t> found;
+    for (std::size_t index = 0; index < rows; ++index) {
+        if (key(index) != row.rowKey) continue;
+        if (found) return std::nullopt; // 同名或共用编号的有几个，认不出原来是哪一个
+        found = index;
+    }
+    if (!found) return std::nullopt;
+    row.sourceIndex = *found;
+    return row;
 }
 } // namespace War3Map::Services

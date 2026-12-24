@@ -483,15 +483,33 @@ void MainWindow::SetupAgentWorkspace(bool readUserConfiguration) {
         state->tools->Server().SetCampaign(campaignModule_->Session());
     });
     const QPointer<MainWindow> searchWindow(this);
+    // AI 查的是提出那一刻（或之后）的内容。和搜索窗口不同，不拿更旧的一份先答。
     state->tools->SetProjectSearchQuery(
-        [searchWindow]() { return searchWindow ? searchWindow->CommandContextRevision() : std::string{}; },
+        [searchWindow]() {
+            if (!searchWindow) return std::string{};
+            const auto index = searchWindow->SearchIndexer().Latest();
+            return index.Succeeded() ? (*index.value)->revision : searchWindow->CommandContextRevision();
+        },
         [searchWindow](std::string_view revision, std::string_view query,
             const War3Map::Services::ProjectSearchOptions& options, std::size_t pageLimit,
             const War3Map::Services::ProjectSearchCursor* cursor) {
-            if (searchWindow) return searchWindow->QueryProjectSearchPage(revision, query, options, pageLimit, cursor);
-            return War3Map::Result<War3Map::Services::ProjectSearchPage>::Failure(
-                "Qt.Search", "PROJECT_SEARCH_WINDOW_CLOSED", "工程窗口已关闭。");
-        });
+            using Page = War3Map::Result<War3Map::Services::ProjectSearchPage>;
+            if (!searchWindow) return Page::Failure("Qt.Search", "PROJECT_SEARCH_WINDOW_CLOSED", "工程窗口已关闭。");
+            const auto index = searchWindow->SearchIndexer().Latest();
+            if (!index.Succeeded()) return Page{std::nullopt, index.diagnostics};
+            if ((*index.value)->revision != revision)
+                return Page::Failure("Qt.Search", "PROJECT_SEARCH_STALE_CONTEXT", "工程内容已变化，请重新搜索。");
+            return War3Map::Services::SearchProjectPage(**index.value, query, options, pageLimit, cursor);
+        },
+        [searchWindow](std::function<void(const War3Map::Status&)> ready) {
+            if (!searchWindow) { ready(War3Map::Status::Failure("Qt.Search", "PROJECT_SEARCH_WINDOW_CLOSED", "工程窗口已关闭。")); return; }
+            searchWindow->SearchIndexer().Request([ready = std::move(ready)](const auto& index) {
+                War3Map::Status status;
+                if (!index.Succeeded()) status.diagnostics = index.diagnostics;
+                ready(status);
+            });
+        },
+        [searchWindow]() { return searchWindow && searchWindow->SearchIndexer().Current(); });
     state->tools->SetSkillRoot(SkillsDirectory());
     RegisterPluginAgentTools();
     state->http = std::make_unique<War3Map::Mcp::McpHttpTransport>(state->tools->Server());

@@ -35,15 +35,15 @@ ObjectData::StandardObjectCatalog Catalog() {
     Require(catalog.Succeeded(), "original synthetic catalog parse"); return std::move(*catalog.value);
 }
 // 用索引查和逐条扫描查，结果要一样：同样的行、顺序、分数和文字。
-std::shared_ptr<const ProjectSearchIndex> SameWithIndex(ProjectSearchContext context, std::initializer_list<std::string_view> queries) {
-    auto index = BuildProjectSearchIndex(context); Require(index.Succeeded(), "index builds");
+std::shared_ptr<const ProjectSearchIndex> SameWithIndex(const ProjectSearchContext& context, std::initializer_list<std::string_view> queries) {
+    auto index = BuildProjectSearchIndex(context); Require(index.Succeeded() && (*index.value)->revision == context.revision, "index builds");
     for (const auto query : queries) {
-        const auto scanned = SearchProject(context, context.revision, query);
-        context.index = index.value->get();
-        const auto indexed = SearchProject(context, context.revision, query);
-        context.index = nullptr;
+        const ProjectSearchOptions options;
+        const auto scanned = SearchProjectPage(context, context.revision, query, options, 128);
+        const auto indexed = SearchProjectPage(**index.value, query, options, 128);
         Require(scanned.Succeeded() && indexed.Succeeded() && scanned.value->rows.size() == indexed.value->rows.size()
-            && scanned.value->hasMore == indexed.value->hasMore, "index finds the same number of rows");
+            && scanned.value->windowHasMore == indexed.value->windowHasMore && indexed.value->contextRevision == context.revision,
+            "index finds the same number of rows");
         for (std::size_t i = 0; i < scanned.value->rows.size(); ++i) {
             const auto& a = scanned.value->rows[i]; const auto& b = indexed.value->rows[i];
             Require(a.stableId == b.stableId && a.title == b.title && a.detail == b.detail && a.score == b.score && a.rawValue == b.rawValue
@@ -73,10 +73,7 @@ void OverlayAndIdentity() {
     context.standardObjects = &catalog; context.standardState = ProjectSearchState::Ready; context.strings = &*strings.value;
     auto searched = SearchProject(context, context.revision, "冰冠");
     Require(searched.Succeeded() && searched.value->rows.size() == 7, "all actual categories search");
-    const auto index = SameWithIndex(context, {"冰冠", "冰", "", "变量 77", "没有这个"});
-    auto edited = context; edited.revision = "project-a/4/edited-10"; edited.index = index.get();
-    const auto stale = SearchProject(edited, edited.revision, "冰冠");
-    Require(!stale.Succeeded() && stale.diagnostics.front().code == "PROJECT_SEARCH_STALE", "an index of older content is refused");
+    const auto index = SameWithIndex(context, {"冰冠", "冰", "", "冰冠变量", "没有这个"});
     Require(std::count_if(searched.value->rows.begin(), searched.value->rows.end(), [](const auto& row) {
         return row.title == "冰冠触发器" && row.sourceId && (*row.sourceId == 41 || *row.sourceId == 42);
     }) == 2, "same names retain separate source identities");
@@ -93,6 +90,21 @@ void OverlayAndIdentity() {
     auto current = SearchProject(context, context.revision, "当前修改");
     Require(current.Succeeded() && current.value->rows.size() == 1 && current.value->rows[0].sourceId == 41,
         "search visible mutation rather than old disk or cache");
+    // 内容改过以后，旧索引照样答它自己那一次的内容；打开结果以前再在现在的内容里核对。
+    const auto before = SearchProjectPage(*index, "冰冠触发器");
+    Require(before.Succeeded() && before.value->rows.size() == 2 && before.value->contextRevision == oldRevision
+        && before.value->rows[0].contextRevision == oldRevision, "an older index still answers for its own revision");
+    Require(!CurrentProjectSearchRow(before.value->rows[0], &triggers, nullptr) && CurrentProjectSearchRow(before.value->rows[1], &triggers, nullptr),
+        "a renamed trigger is no longer the row that was found, its namesake still is");
+    const auto variables = SearchProjectPage(*index, "冰冠变量");
+    Require(variables.Succeeded() && variables.value->rows.size() == 1 && CurrentProjectSearchRow(variables.value->rows[0], &triggers, nullptr),
+        "an untouched variable is found again");
+    triggers.variables[0].name.text = "改名";
+    Require(!CurrentProjectSearchRow(variables.value->rows[0], &triggers, nullptr), "a renamed variable is not");
+    triggers.variables[0].name.text = "冰冠变量";
+    std::stop_source stop; stop.request_stop();
+    const auto stopped = BuildProjectSearchIndex(context, stop.get_token());
+    Require(!stopped.Succeeded() && stopped.diagnostics.front().code == "PROJECT_SEARCH_STOPPED", "a stopped build gives no half index");
     context.revision = "project-b/1/edited-0";
     Require(!SearchProject(context, oldRevision, "冰冠").Succeeded(), "same titles in new project cannot reactivate old result");
     auto bounded = SearchProject(context, context.revision, "冰冠", {1, 2, 65536});
@@ -134,6 +146,20 @@ void MapRowsAndLimits() {
     auto current = SearchProject(context, context.revision, "CurrentSound");
     Require(current.Succeeded() && current.value->rows.size() == 1 && current.value->rows[0].mapKind == MapDataKind::Sounds
         && current.value->rows[0].sourceIndex == 0 && !current.value->rows[0].rowKey.empty(), "current overlay sound with same service row key");
+    // 前面插进一条以后，同一条声音换了位置；同名的有两条时认不出是哪一条。
+    const auto soundRow = current.value->rows[0];
+    const auto withSounds = [](std::vector<MapData::SoundRecord> entries) {
+        MapData::SoundsDocument document; document.entries = std::move(entries);
+        const MapArchiveMember member[]{{"war3map.w3s", *document.Serialize().value}};
+        return MapDocument::FromMembers(member);
+    };
+    auto other = sounds.entries[0]; other.name = "OtherSound";
+    const auto here = CurrentProjectSearchRow(soundRow, nullptr, &*session.SharedSnapshot());
+    const auto moved = CurrentProjectSearchRow(soundRow, nullptr, &static_cast<const MapDocument&>(withSounds({other, sounds.entries[0]})));
+    Require(here && here->sourceIndex == 0 && moved && moved->sourceIndex == 1, "a map row is found at its new place");
+    Require(!CurrentProjectSearchRow(soundRow, nullptr, &static_cast<const MapDocument&>(withSounds({other, sounds.entries[0], sounds.entries[0]})))
+        && !CurrentProjectSearchRow(soundRow, nullptr, &static_cast<const MapDocument&>(withSounds({other})))
+        && !CurrentProjectSearchRow(soundRow, nullptr, nullptr), "an ambiguous or missing map row is not guessed");
     auto old = SearchProject(context, context.revision, "OldSound"); Require(old.Succeeded() && old.value->rows.empty(), "old baseline not searched");
     ProjectSearchImportedFile pending[]{ {"pending-1", "Icons\\Pending.blp"} };
     context.currentFiles = pending; context.usesImportedFiles = true;
@@ -225,15 +251,22 @@ void WholeProjectIndex() {
     Require(scanned.Succeeded() && scanned.value->rows.empty() && Coverage(*scanned.value, ProjectSearchCategory::Trigger).scanTruncated,
         "the plain scan stops at its budget");
     const auto index = BuildProjectSearchIndex(context); Require(index.Succeeded() && (*index.value)->rows.size() == 12000, "every trigger and parameter is indexed");
-    context.index = index.value->get();
-    const auto found = SearchProject(context, context.revision, "最后一个参数");
-    const auto& coverage = Coverage(*found.value, ProjectSearchCategory::Trigger);
+    const auto found = SearchProjectPage(**index.value, "最后一个参数");
+    const auto& coverage = found.value->coverage[static_cast<std::size_t>(ProjectSearchCategory::Trigger)];
     Require(found.Succeeded() && found.value->rows.size() == 1 && found.value->rows[0].argumentId == 205999
         && coverage.state == ProjectSearchState::Ready && !coverage.scanTruncated && coverage.totalRows == 12000 && coverage.examined == 12000,
         "the index reaches the last trigger and reports whole coverage");
-    const auto raw = SearchProject(context, context.revision, "TRIGSTR_7");
-    Require(raw.Succeeded() && Coverage(*raw.value, ProjectSearchCategory::Trigger).matches == 5999 && raw.value->rows.size() == 40 && raw.value->hasMore
-        && Coverage(*raw.value, ProjectSearchCategory::Trigger).resultsTruncated, "unresolved names are still found by their raw value");
+    const auto raw = SearchProjectPage(**index.value, "TRIGSTR_7");
+    const auto& found7 = raw.value->coverage[static_cast<std::size_t>(ProjectSearchCategory::Trigger)];
+    Require(raw.Succeeded() && found7.matches == 5999 && raw.value->rows.size() == 40 && raw.value->next && raw.value->windowHasMore
+        && found7.resultsTruncated, "unresolved names are still found by their raw value");
+    // 翻页跟着索引走：内容又改过也不影响，换了一份索引旧游标就不能用了。
+    const auto more = SearchProjectPage(**index.value, "TRIGSTR_7", {128, 4096, 128 * 1024}, 40, &*raw.value->next);
+    Require(more.Succeeded() && more.value->rows.size() == 40 && more.value->rows[0].stableId != raw.value->rows[0].stableId, "the next page of the same index");
+    context.revision = "many-triggers/1/2";
+    const auto newer = BuildProjectSearchIndex(context);
+    const auto stale = SearchProjectPage(**newer.value, "TRIGSTR_7", {128, 4096, 128 * 1024}, 40, &*raw.value->next);
+    Require(!stale.Succeeded() && stale.diagnostics.front().code == "PROJECT_SEARCH_CURSOR_STALE", "a cursor belongs to one index");
 }
 void ParameterIdentityAndBounds() {
     Trigger::TriggerDocument document; auto context = ParameterContext(document);
@@ -244,6 +277,12 @@ void ParameterIdentityAndBounds() {
     Require(row.sourceId == 100 && row.ecaId == 200 && row.argumentId == 300
         && row.stableId == "trigger/100/eca/200/argument/300" && row.rawValue == "中文参数唯一命中",
         "parameter navigation binds real trigger ECA and argument IDs");
+    Require(CurrentProjectSearchRow(row, &document, nullptr).has_value(), "an unchanged parameter is found again");
+    document.argumentNodes[0].value.text = "换了参数";
+    Require(!CurrentProjectSearchRow(row, &document, nullptr), "a parameter with another value is not the row that was found");
+    document.argumentNodes[0].value.text = "中文参数唯一命中"; document.triggers[0].ecas.clear();
+    Require(!CurrentProjectSearchRow(row, &document, nullptr), "a deleted action is gone although its nodes are still in the arrays");
+    document.triggers[0].ecas = {0};
     const auto nested = SearchProject(context, context.revision, "嵌套参数唯一命中");
     Require(nested.Succeeded() && nested.value->rows.size() == 1 && nested.value->rows[0].ecaId == 201
         && nested.value->rows[0].argumentId == 301, "nested call belongs to actual nested ECA");

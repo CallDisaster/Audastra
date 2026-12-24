@@ -546,10 +546,12 @@ public:
         gameUi_ = std::move(handler);
     }
     void SetBeforeWrite(std::function<bool()> handler) { beforeWrite_ = std::move(handler); }
-    void SetProjectSearchQuery(ProjectSearchRevisionQuery revision, ProjectSearchPageQuery query) {
+    void SetProjectSearchQuery(ProjectSearchRevisionQuery revision, ProjectSearchPageQuery query,
+        ProjectSearchPrepare prepare, std::function<bool()> current) {
         // 每次重绑定切换不可复用的 token；执行中的 callback 有自己的拥有副本。
         auto token = std::make_shared<const int>(0);
         projectSearchRevision_ = std::move(revision); projectSearchQuery_ = std::move(query);
+        projectSearchPrepare_ = std::move(prepare); projectSearchCurrent_ = std::move(current);
         projectSearchToken_ = std::move(token);
     }
     void SetPolicy(Mcp::ToolPolicy policy) { server_.SetToolPolicy(std::move(policy)); }
@@ -623,6 +625,9 @@ public:
                 InvokeCheckTriggersAsync(name, arguments, std::move(done));
                 return;
             }
+        } else if (name == QStringLiteral("project_search") && projectSearchPrepare_) {
+            InvokeSearchAsync(name, arguments, std::move(done));
+            return;
         }
         done(Invoke(name, arguments));
     }
@@ -1041,7 +1046,7 @@ private:
         const auto owner = ownerHandle_;
         if (!owner || shuttingDown_) return;
         try {
-            if (result.value("ok").toBool() && result.contains("project_identity")) {
+            if (result.value("ok").toBool() && result.contains("project_identity") && result.value("content_current").toBool(true)) {
                 // 后台计算期间事件循环仍在运行，作者可能已改图：基于快照的结果只配快照时的令牌，
                 // 写入口会按过期拒绝它，不能用完成时的实时状态代填新修订去覆盖作者的改动。
                 const auto token = tokenSource == AsyncToken::Snapshot ? call.snapshotToken : BindingToken();
@@ -2003,11 +2008,11 @@ private:
         return Result<Mcp::MapDataToolContext>::Success(std::move(context));
     }
 
-    QJsonObject ProjectSearchTool(const QString& name, const QJsonObject& arguments) {
+    // 现在不能搜索的原因；可以搜索时为空。
+    QJsonObject ProjectSearchRefusal(bool& sourceChecked) {
         if (!projectSearchRevision_ || !projectSearchQuery_)
             return Mcp::Failure("PROJECT_SEARCH_HOST_UNAVAILABLE", "没有绑定活动窗口的共用全局搜索查询。");
         if (Busy()) return Mcp::Failure("LIVE_EDITOR_BUSY", "地图写任务正在执行。");
-        bool sourceChecked = false;
         if (project_.sourceChangeSuspected_ || project_.sourceChangeConfirmed_) {
             // 文件监视只给出“可能变化”；与界面“检查来源”共用同一只读核对，通过即清除提示继续搜索。
             const auto sources = project_.CheckProjectSources();
@@ -2020,8 +2025,68 @@ private:
             }
             sourceChecked = true;
         }
+        return {};
+    }
+
+    // 翻页接着上一次那份内容查，不用重新整理：别人一直在改时也翻得下去。
+    bool ContinuesProjectSearch(const QJsonObject& arguments) const {
+        const auto cursor = arguments.value("page").toObject().value("cursor").toObject().value("context_revision").toString();
+        return !cursor.isEmpty() && cursor.toStdString() == projectSearchRevision_();
+    }
+
+    QJsonObject ProjectSearchTool(const QString& name, const QJsonObject& arguments) {
+        bool sourceChecked = false;
+        if (auto refused = ProjectSearchRefusal(sourceChecked); !refused.isEmpty()) return refused;
+        if (!projectSearchPrepare_ || ContinuesProjectSearch(arguments)) return ProjectSearchResult(name, arguments, sourceChecked);
+        if (waitingForSearch_) return Mcp::Failure("LIVE_EDITOR_BUSY", "上一次搜索还在整理内容；稍后重新搜索。");
+        const auto keepAlive = owner_.impl_;
+        const auto token = projectSearchToken_;
+        const auto prepare = projectSearchPrepare_;
+        auto prepared = std::make_shared<std::optional<Status>>();
+        {
+            // 在编辑器线程上等内容整理好（最多 60 秒）；不处理用户输入，别人的联机修改照常进来。
+            QScopedValueRollback<bool> waiting(waitingForSearch_, true);
+            QEventLoop loop;
+            const QPointer<QEventLoop> running(&loop);
+            prepare([prepared, running](const Status& status) { *prepared = status; if (running) running->quit(); });
+            if (!*prepared) {
+                QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+                QObject::connect(&owner_, &QObject::destroyed, &loop, &QEventLoop::quit);
+                loop.exec(QEventLoop::ExcludeUserInputEvents);
+            }
+        }
+        if (!ownerHandle_ || projectSearchToken_ != token) return Mcp::Failure("PROJECT_SEARCH_HOST_CHANGED", "搜索期间宿主或接口已变化。");
+        if (!*prepared) return Mcp::Failure("PROJECT_SEARCH_PREPARING", "搜索内容 60 秒还没有整理好；稍后重新搜索。");
+        if (!(*prepared)->Succeeded()) return Mcp::Failure(**prepared);
+        return ProjectSearchResult(name, arguments, sourceChecked);
+    }
+
+    void InvokeSearchAsync(const QString& name, const QJsonObject& arguments, std::function<void(QJsonObject)> done) {
+        const auto meta = toolMeta_.value(name);
+        AsyncCallContext call{QUuid::createUuid().toString(QUuid::WithoutBraces), name, meta.title, meta.maxResponseBytes, {}};
+        call.timer.start();
+        call.argumentNames = arguments.keys();
+        const auto owner = ownerHandle_;
+        emit owner->Activity(QJsonObject{{"type", "tool_start"}, {"id", call.id}, {"tool_name", call.name}, {"title", call.title}});
+        if (!owner || shuttingDown_) return;
+        bool sourceChecked = false;
+        if (auto refused = ProjectSearchRefusal(sourceChecked); !refused.isEmpty()) { FinishAsyncTool(call, std::move(refused), std::move(done)); return; }
+        if (ContinuesProjectSearch(arguments)) { FinishAsyncTool(call, ProjectSearchResult(name, arguments, sourceChecked), std::move(done)); return; }
+        const auto prepare = projectSearchPrepare_;
+        prepare([this, keepAlive = owner_.impl_, alive = alive_, call, name, arguments, sourceChecked, token = projectSearchToken_,
+                    done = std::move(done)](const Status& status) {
+            (void)keepAlive;
+            if (!alive->load(std::memory_order_acquire) || shuttingDown_ || !ownerHandle_) return;
+            FinishAsyncTool(call, !status.Succeeded() ? Mcp::Failure(status)
+                : projectSearchToken_ != token ? Mcp::Failure("PROJECT_SEARCH_HOST_CHANGED", "搜索期间宿主或接口已变化。")
+                : ProjectSearchResult(name, arguments, sourceChecked), done);
+        });
+    }
+
+    QJsonObject ProjectSearchResult(const QString& name, const QJsonObject& arguments, bool sourceChecked) {
         const auto owner = ownerHandle_;
         const auto token = projectSearchToken_;
+        const auto currentCallback = projectSearchCurrent_;
         const auto revisionCallback = projectSearchRevision_;
         const auto queryCallback = projectSearchQuery_;
         const auto valid = [this, owner, token] { return owner && projectSearchToken_ == token; };
@@ -2046,6 +2111,7 @@ private:
         auto result = Mcp::InvokeProjectSearchTool(name, arguments, host);
         if (!valid()) return Mcp::Failure("PROJECT_SEARCH_HOST_CHANGED", "搜索期间宿主或接口已变化。");
         result.insert("scope", "gui-live-document"); result.insert("source_checked", sourceChecked);
+        result.insert("content_current", !currentCallback || currentCallback());
         return result;
     }
 
@@ -3156,7 +3222,7 @@ private:
                 auto expanded = arguments;
                 const auto rejected = tokenable ? ExpandBindingToken(toolName, expanded, withBinding, tokenFields) : QJsonObject{};
                 result = rejected.isEmpty() ? invoke(expanded) : rejected;
-                if (owner && result.value("ok").toBool() && result.contains("project_identity")) {
+                if (owner && result.value("ok").toBool() && result.contains("project_identity") && result.value("content_current").toBool(true)) {
                     RunLog::SlowScope slowToken("Agent 工具：生成新的绑定令牌");
                     const auto token = BindingToken();
                     if (!token.isEmpty()) result.insert("binding_token", token);
@@ -3741,6 +3807,9 @@ private:
     std::function<QJsonObject(const QString&, const QJsonObject&)> gameUi_;
     ProjectSearchRevisionQuery projectSearchRevision_;
     ProjectSearchPageQuery projectSearchQuery_;
+    ProjectSearchPrepare projectSearchPrepare_;
+    std::function<bool()> projectSearchCurrent_;
+    bool waitingForSearch_ = false;
     std::shared_ptr<const int> projectSearchToken_;
     std::function<QJsonObject()> roomState_;
     std::function<bool()> joining_;
@@ -3801,8 +3870,9 @@ void LiveEditorTools::SetGameUiHandler(std::function<QJsonObject(const QString&,
     impl_->SetGameUiHandler(std::move(handler));
 }
 void LiveEditorTools::SetBeforeWrite(std::function<bool()> handler) { impl_->SetBeforeWrite(std::move(handler)); }
-void LiveEditorTools::SetProjectSearchQuery(ProjectSearchRevisionQuery revision, ProjectSearchPageQuery query) {
-    impl_->SetProjectSearchQuery(std::move(revision), std::move(query));
+void LiveEditorTools::SetProjectSearchQuery(ProjectSearchRevisionQuery revision, ProjectSearchPageQuery query,
+    ProjectSearchPrepare prepare, std::function<bool()> current) {
+    impl_->SetProjectSearchQuery(std::move(revision), std::move(query), std::move(prepare), std::move(current));
 }
 void LiveEditorTools::SetPolicy(Mcp::ToolPolicy policy) { impl_->SetPolicy(std::move(policy)); }
 void LiveEditorTools::SetSkillRoot(const std::filesystem::path& root) { Mcp::RegisterAllResources(impl_->Server(), root); }

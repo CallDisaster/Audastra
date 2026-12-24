@@ -1135,6 +1135,16 @@ add_test(NAME qt-project-search-capture COMMAND war3-map-project-search-capture-
 set_tests_properties(qt-project-search-capture PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
+qt_add_executable(war3-map-project-search-indexer-tests ProjectSearchIndexerTests.cpp
+    "${PROJECT_SOURCE_DIR}/src/QtApp/ProjectSearchCapture.cpp" "${PROJECT_SOURCE_DIR}/src/QtApp/ProjectSearchIndexer.cpp")
+target_include_directories(war3-map-project-search-indexer-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp")
+target_link_libraries(war3-map-project-search-indexer-tests PRIVATE War3MapEditor::QtProject War3MapEditor::Services Qt6::Test)
+target_compile_definitions(war3-map-project-search-indexer-tests PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(war3-map-project-search-indexer-tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME qt-project-search-indexer COMMAND war3-map-project-search-indexer-tests)
+set_tests_properties(qt-project-search-indexer PROPERTIES TIMEOUT 300 ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 qt_add_executable(war3-map-map-size-dialog-tests MapSizeDialogTests.cpp
     "${PROJECT_SOURCE_DIR}/src/QtApp/MapSizeDialog.cpp")
 target_include_directories(war3-map-map-size-dialog-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/QtApp")

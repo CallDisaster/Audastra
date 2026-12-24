@@ -36,7 +36,7 @@ qt_add_executable(war3-map-editor WIN32
     MainWindowChrome.cpp
     MainWindowCommands.cpp
     ProjectSearchActions.cpp GlobalSearchDialog.cpp GlobalSearchDialog.h
-    ProjectSearchCapture.cpp ProjectSearchCapture.h
+    ProjectSearchCapture.cpp ProjectSearchCapture.h ProjectSearchIndexer.cpp ProjectSearchIndexer.h
     MapSizeActions.cpp MapSizeDialog.cpp MapSizeDialog.h
     MainWindowChanges.cpp
     MapLibraryActions.cpp

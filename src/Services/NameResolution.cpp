@@ -72,11 +72,15 @@ NameResolution StringName(const NameResolutionContext& context, std::string_view
         return Failure(raw, NameResolutionState::Invalid, "地图字符串引用格式不支持：" + std::string(value));
     const auto* strings = Strings(context);
     if (!strings) return Failure(raw, NameResolutionState::MissingString, "地图字符串表未加载");
-    const MapData::StringTableEntry* entry = nullptr;
-    for (const auto& candidate : strings->entries) if (candidate.id == *id) {
-        if (entry) return Failure(raw, NameResolutionState::Ambiguous, "地图字符串表有重复条目：" + std::string(value));
-        entry = &candidate;
+    NameLookup::String found;
+    if (context.lookup) found = context.lookup->FindString(*id);
+    else for (const auto& candidate : strings->entries) if (candidate.id == *id) {
+        found.repeated = found.entry != nullptr;
+        found.entry = &candidate;
+        if (found.repeated) break;
     }
+    const auto* entry = found.entry;
+    if (found.repeated) return Failure(raw, NameResolutionState::Ambiguous, "地图字符串表有重复条目：" + std::string(value));
     if (!entry) return Failure(raw, NameResolutionState::MissingString, "地图字符串表缺少条目：" + std::string(value));
     auto result = Failure(raw, NameResolutionState::Resolved, {});
     result.displayName = entry->value.empty() && !context.preserveStringFormatting ? std::string(raw) : display(entry->value);
@@ -99,10 +103,16 @@ const ObjectData::ObjectRecord* FindObject(const NameResolutionContext& context,
             continue;
         }
         if (source.state != ProjectSearchState::Ready && source.state != ProjectSearchState::Partial) continue;
+        if (context.lookup) continue;
         for (const auto& record : source.records) if (record.key == key) {
             if (found) ambiguous = true;
             found = &record;
         }
+    }
+    if (context.lookup) {
+        const auto object = context.lookup->FindObject(key);
+        ambiguous |= object.repeated;
+        found = object.record;
     }
     return found;
 }
@@ -175,7 +185,10 @@ NameResolution PlacedName(const NameResolutionContext& context, std::string_view
         return first != second ? std::optional(first ? a : b) : std::nullopt;
     };
     std::vector<ObjectData::ObjectKey> found;
+    // 三种前缀一样长，后面紧跟四字码：先比四字码，对得上才拼整个标识。大地图有上万件摆放。
+    const auto body = raw.substr((std::min)(raw.size(), std::string_view("gg_unit_").size()));
     if (map && map->Units()) for (const auto& object : map->Units()->units) {
+        if (!body.starts_with(object.rawcode)) continue;
         if (raw != PlacementSymbol("gg_unit_", object.rawcode, object.creationId)
             && raw != PlacementSymbol("gg_item_", object.rawcode, object.creationId)) continue;
         const auto type = classify(object.rawcode, Unit, Item);
@@ -184,6 +197,7 @@ NameResolution PlacedName(const NameResolutionContext& context, std::string_view
             found.push_back({*type, object.rawcode});
     }
     if (map && map->Doodads()) for (const auto& object : map->Doodads()->doodads) {
+        if (!body.starts_with(object.rawcode)) continue;
         if (raw != PlacementSymbol("gg_dest_", object.rawcode, object.creationId)) continue;
         const auto type = classify(object.rawcode, Destructable, Doodad);
         if (classificationFailure) return *classificationFailure;
@@ -195,7 +209,36 @@ NameResolution PlacedName(const NameResolutionContext& context, std::string_view
     return ResolveObjectName(context, found.front());
 }
 
+// 类别加四字码；四字码里可以有任何字节。
+std::string LookupKey(const ObjectData::ObjectKey& key) { return static_cast<char>(key.type) + key.rawcode; }
+
 } // namespace
+
+NameLookup::NameLookup(std::span<const ProjectSearchObjectSource> objects, const MapData::StringTableDocument* strings) {
+    for (const auto& source : objects) {
+        if (source.state != ProjectSearchState::Ready && source.state != ProjectSearchState::Partial) continue;
+        for (const auto& record : source.records) if (record.key.type == source.type) {
+            auto& known = objects_[LookupKey(record.key)];
+            known.repeated = known.record != nullptr;
+            known.record = &record;
+        }
+    }
+    if (strings) for (const auto& entry : strings->entries) {
+        auto& known = strings_[entry.id];
+        known.repeated = known.entry != nullptr;
+        known.entry = &entry;
+    }
+}
+
+NameLookup::Object NameLookup::FindObject(const ObjectData::ObjectKey& key) const {
+    const auto found = objects_.find(LookupKey(key));
+    return found != objects_.end() ? found->second : Object{};
+}
+
+NameLookup::String NameLookup::FindString(std::uint32_t id) const {
+    const auto found = strings_.find(id);
+    return found != strings_.end() ? found->second : String{};
+}
 
 std::optional<std::uint32_t> StringReferenceId(std::string_view rawValue) noexcept {
     const auto value = Unquote(rawValue);
@@ -305,7 +348,7 @@ NameResolution ResolveName(const NameResolutionContext& context, std::string_vie
     }
     if (value.starts_with("udg_") || uiType == "variable") {
         if (context.triggers) for (const auto& variable : context.triggers->variables)
-            if (value == variable.name.text || value == "udg_" + variable.name.text) matches.push_back(variable.name.text);
+            if (value == variable.name.text || (value.starts_with("udg_") && value.substr(4) == variable.name.text)) matches.push_back(variable.name.text);
         return MatchedNames(rawValue, std::move(matches), "全局变量没有对应声明");
     }
     const auto* map = context.mapDocument;

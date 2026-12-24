@@ -4,8 +4,11 @@
 #include "War3MapCore/IO/FileBytes.h"
 #include "War3MapCore/MapArchiveSession.h"
 #include "War3MapCore/MapData/MapDataEditSession.h"
+#include "War3MapCore/MapData/MapFields.h"
 #include "War3MapCore/ObjectData/LniObjectCodec.h"
 #include "War3MapCore/ObjectData/NativeObjectCodec.h"
+#include "War3MapCore/Parallel.h"
+#include "War3MapCore/Services/CodeCheck.h"
 #include "War3MapCore/Trigger/TriggerTypes.h"
 #include "War3MapCore/Workspace.h"
 
@@ -15,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -72,7 +76,7 @@ struct ProjectSearchCapture::State {
     const Trigger::UiCatalog* catalog = nullptr;
     std::string catalogSha;
     std::vector<Trigger::UiSourceManifestEntry> manifest; // 完整有限清单的拥有值，不是前缀证明。
-    std::unique_ptr<Trigger::TriggerTypeSystem> types;
+    std::unique_ptr<Trigger::TriggerTypeSystem> types; // 借用时才建；抄给后台时由后台自己建
     const MapArchiveSession* assetArchive = nullptr;
     const DirectoryWorkspace* assetDirectory = nullptr;
     std::string assetSourceSha;
@@ -90,7 +94,10 @@ struct ProjectSearchCapture::State {
     std::uint64_t mapSessionId = 0, mapRevision = 0;
     std::string mapSourceSha;
     bool mapUnsafe = false;
-    std::unique_ptr<Services::MapDataQuerySnapshot> map;
+    std::shared_ptr<const MapDocument> mapDocument; // 现在的地图数据，和世界页等共用的只读快照
+    Services::MapDataQueryBinding mapBinding;
+    bool mapOpaque = false;
+    std::unique_ptr<Services::MapDataQuerySnapshot> map; // 要给七个成员算摘要，借用时才做，见 MapData
     std::array<Services::ProjectSearchObjectSource, 7> objects{};
     std::array<const void*, 14> objectOwners{};
     const MapArchiveSession* missingArchive = nullptr;
@@ -180,7 +187,6 @@ struct ProjectSearchCapture::State {
         auto hashed = Sha256Text(digest);
         if (!hashed.Succeeded()) { stats.typeReason = "SEARCH_TYPES_MANIFEST_HASH"; return; }
         manifest = next->Manifest(); stats.catalogManifestSha256 = std::move(*hashed.value);
-        types = std::make_unique<Trigger::TriggerTypeSystem>(*next);
         stats.typesReady = true; stats.typeReason.clear();
     }
 
@@ -272,52 +278,66 @@ struct ProjectSearchCapture::State {
             && mapSourceSha == sha && mapUnsafe == Unsafe(p)) { Tick(stats.mapCacheHits); return; }
         Tick(stats.mapPreparations); mapOwner = p.mapDocument_.get(); mapEdits = p.mapEdits_.get(); mapSessionId = session; mapRevision = rev;
         mapArchive = p.archiveSession_.get(); mapDirectory = p.directorySnapshot_.get(); mapSourceSha = sha; mapUnsafe = Unsafe(p);
-        map.reset(); stats.mapState = SearchState::Unavailable; stats.mapReason = "SEARCH_MAP_UNAVAILABLE";
+        map.reset(); mapDocument.reset(); stats.mapState = SearchState::Unavailable; stats.mapReason = "SEARCH_MAP_UNAVAILABLE";
         stats.mapSnapshotBytesCharged = stats.mapUniqueBytes = 0;
         if (!p.mapDocument_ || Unsafe(p)) return;
-        std::vector<MapArchiveMember> merged;
+        // 先只数字节，超过预算就不取内容。
         for (std::size_t i = 0; i < 7; ++i) {
             const auto kind = static_cast<MapDataKind>(i);
             if (p.mapEdits_) {
-                Tick(stats.mapSnapshotCalls);
-                auto captured = p.mapEdits_->Snapshot(kind, options.maxMapBytes - stats.mapSnapshotBytesCharged);
-                if (!captured.Succeeded() || !captured.value) { stats.mapReason = captured.diagnostics.empty() ? "SEARCH_MAP_UNSAFE" : captured.diagnostics.front().code; return; }
-                for (const auto& member : captured.value->Members()) for (const auto& source : member.sources)
-                    if (!Charge(stats.mapSnapshotBytesCharged, source.data.size(), options.maxMapBytes)) { stats.mapReason = "SEARCH_MAP_BUDGET"; return; }
-                const auto& selected = captured.value->Member(kind);
-                if (selected.sources.size() > 1) { stats.mapReason = "SEARCH_MAP_UNSAFE"; return; }
-                if (!selected.sources.empty()) { stats.mapUniqueBytes += selected.sources.front().data.size(); merged.push_back(selected.sources.front()); }
-            } else {
-                const auto& selected = p.mapDocument_->Member(kind);
-                if (selected.sources.size() > 1 || (selected.sources.empty() && selected.state != MapDataState::Missing)) { stats.mapReason = "SEARCH_MAP_UNSAFE"; return; }
-                if (!selected.sources.empty()) {
-                    const auto& source = selected.sources.front();
-                    if (!Charge(stats.mapSnapshotBytesCharged, source.data.size(), options.maxMapBytes)) { stats.mapReason = "SEARCH_MAP_BUDGET"; return; }
-                    stats.mapUniqueBytes += source.data.size(); merged.push_back(source);
-                }
-            }
+                const auto size = p.mapEdits_->SnapshotByteSize(kind);
+                if (!size.Succeeded() || !size.value) { stats.mapReason = size.diagnostics.empty() ? "SEARCH_MAP_UNSAFE" : size.diagnostics.front().code; return; }
+                if (!Charge(stats.mapSnapshotBytesCharged, *size.value, options.maxMapBytes)) { stats.mapReason = "MAP_SNAPSHOT_BUDGET"; return; }
+            } else for (const auto& source : p.mapDocument_->Member(kind).sources)
+                if (!Charge(stats.mapSnapshotBytesCharged, source.data.size(), options.maxMapBytes)) { stats.mapReason = "SEARCH_MAP_BUDGET"; return; }
         }
-        auto owned = std::make_shared<const MapDocument>(MapDocument::FromMembers(merged));
+        Tick(stats.mapSnapshotCalls);
+        auto owned = p.mapEdits_ ? p.mapEdits_->SharedSnapshot() : std::make_shared<const MapDocument>(*p.mapDocument_);
+        std::string digest;
+        for (std::size_t i = 0; i < 7; ++i) {
+            const auto& selected = owned->Member(static_cast<MapDataKind>(i));
+            if (selected.sources.size() > 1 || (selected.sources.empty() && selected.state != MapDataState::Missing)) { stats.mapReason = "SEARCH_MAP_UNSAFE"; return; }
+            if (selected.sources.empty()) continue;
+            const auto& source = selected.sources.front();
+            stats.mapUniqueBytes += source.data.size();
+            if (Sha(sha)) continue;
+            // 原创内存IR没有归档/目录身份时，仅绑定这份有界拥有文档；不冒地图磁盘身份。
+            auto hashed = Sha256(source.data);
+            if (!hashed.Succeeded()) { stats.mapReason = "SEARCH_MAP_HASH"; return; }
+            digest += std::to_string(source.name.size()) + ":" + source.name + ":" + *hashed.value;
+        }
         std::string sourceSha = sha;
         if (!Sha(sourceSha)) {
-            // 原创内存IR没有归档/目录身份时，仅绑定这份有界拥有文档；不冒地图磁盘身份。
-            std::string digest;
-            for (const auto& source : merged) {
-                auto hashed = Sha256(source.data);
-                if (!hashed.Succeeded()) { stats.mapReason = "SEARCH_MAP_HASH"; return; }
-                digest += std::to_string(source.name.size()) + ":" + source.name + ":" + *hashed.value;
-            }
             auto hashed = Sha256Text(digest);
             if (!hashed.Succeeded()) { stats.mapReason = "SEARCH_MAP_HASH"; return; }
             sourceSha = std::move(*hashed.value);
         }
-        auto captured = Services::CaptureMapDataSnapshot(std::move(owned), {identity, generation, rev, std::move(sourceSha)},
-            p.archiveSession_ && p.archiveSession_->HasOpaqueMembers());
-        if (!captured.Succeeded() || !captured.value) { stats.mapReason = captured.diagnostics.empty() ? "SEARCH_MAP_CAPTURE" : captured.diagnostics.front().code; return; }
-        map = std::make_unique<Services::MapDataQuerySnapshot>(std::move(*captured.value));
+        mapDocument = std::move(owned); mapBinding = {identity, generation, rev, std::move(sourceSha)};
+        mapOpaque = p.archiveSession_ && p.archiveSession_->HasOpaqueMembers();
         stats.mapState = SearchState::Ready; stats.mapReason.clear();
     }
+
+    const Services::MapDataQuerySnapshot* MapData() {
+        if (map || !mapDocument) return map.get();
+        auto captured = Services::CaptureMapDataSnapshot(mapDocument, mapBinding, mapOpaque);
+        if (captured.Succeeded() && captured.value) map = std::make_unique<Services::MapDataQuerySnapshot>(std::move(*captured.value));
+        else {
+            mapDocument.reset(); stats.mapState = SearchState::Unavailable;
+            stats.mapReason = captured.diagnostics.empty() ? "SEARCH_MAP_CAPTURE" : captured.diagnostics.front().code;
+        }
+        return map.get();
+    }
 };
+
+void AddSearchCatalogs(Services::ProjectSearchContext& context, const ObjectData::StandardObjectCatalog* standard,
+    const Services::CodeCheckResult* code) {
+    context.standardObjects = standard;
+    context.standardState = standard ? SearchState::Ready : SearchState::Unavailable;
+    if (!code) return;
+    context.codeDeclarations = &code->declarations; context.codeBinding = code->contextBinding;
+    context.codeState = code->contextComplete && code->declarations.completed && code->externalSourcesComplete
+        ? SearchState::Ready : SearchState::Partial;
+}
 
 ProjectSearchCapture::ProjectSearchCapture() : state_(std::make_unique<State>()) {}
 ProjectSearchCapture::~ProjectSearchCapture() = default;
@@ -361,14 +381,103 @@ Result<Services::ProjectSearchContext> ProjectSearchCapture::Borrow(const QtProj
     if (project.thread() != QThread::currentThread() || expectedRevision != state_->revision || !state_->Current(project))
         return Result<Services::ProjectSearchContext>::Failure("Qt.Search.Capture", "SEARCH_CAPTURE_STALE", "搜索准备已过期或尚未准备，未借用旧域数据。");
     Services::ProjectSearchContext context; context.revision = state_->revision;
+    if (state_->stats.typesReady && !state_->types) state_->types = std::make_unique<Trigger::TriggerTypeSystem>(*state_->catalog);
     context.types = state_->types.get(); context.objects = state_->objects;
     context.currentFiles = state_->files; context.usesImportedFiles = true; context.importState = state_->stats.assetState;
-    context.mapData = state_->map.get();
+    context.mapData = state_->MapData();
     if (context.mapData) {
         context.mapDataBinding = context.mapData->Binding();
         const auto document = context.mapData->OwnedDocument();
         if (document && document->Strings()) context.strings = &*document->Strings();
     }
     return Result<Services::ProjectSearchContext>::Success(std::move(context));
+}
+
+std::size_t ProjectSearchCapture::Rows(const QtProject::EditorProject& project) const {
+    std::size_t rows = state_->files.size();
+    if (const auto* triggers = project.triggerDocument_.get())
+        rows += triggers->triggers.size() + triggers->variables.size() + triggers->ecaNodes.size() + triggers->argumentNodes.size();
+    for (const auto& source : state_->objects) rows += source.records.size();
+    if (state_->mapDocument) for (const auto kind : {MapDataKind::Units, MapDataKind::Doodads, MapDataKind::Regions, MapDataKind::Cameras, MapDataKind::Sounds})
+        rows += MapData::MapFieldRowCount(*state_->mapDocument, kind).value.value_or(0);
+    return rows;
+}
+
+Result<std::shared_ptr<ProjectSearchCopy>> ProjectSearchCapture::Copy(const QtProject::EditorProject& project,
+    std::string_view expectedRevision) const {
+    using Output = Result<std::shared_ptr<ProjectSearchCopy>>;
+    if (project.thread() != QThread::currentThread() || expectedRevision != state_->revision || !state_->Current(project))
+        return Output::Failure("Qt.Search.Capture", "SEARCH_CAPTURE_STALE", "搜索准备已过期或尚未准备，没有抄写内容。");
+    try {
+        auto copy = std::make_shared<ProjectSearchCopy>();
+        copy->context.revision = state_->revision;
+        copy->context.importState = state_->stats.assetState;
+        if (state_->stats.typesReady) copy->catalog = project.uiCatalog_;
+        copy->fileIds = state_->fileIds; copy->filePaths = state_->filePaths;
+        copy->map = state_->mapDocument; copy->mapBinding = state_->mapBinding; copy->mapOpaque = state_->mapOpaque;
+        const auto objects = [&] {
+            for (std::size_t i = 0; i < copy->records.size(); ++i) {
+                copy->objects[i] = state_->objects[i];
+                copy->records[i].assign(state_->objects[i].records.begin(), state_->objects[i].records.end());
+                copy->objects[i].records = copy->records[i];
+            }
+        };
+        const auto* live = project.triggerDocument_.get();
+        if (!live) { objects(); return Output::Success(std::move(copy)); }
+        // 只抄搜索要读的几张表。大地图的参数有二十几万个，几个线程同时抄，界面线程只等这一小会儿。
+        copy->triggers = std::make_shared<Trigger::TriggerDocument>();
+        copy->triggers->categories = live->categories; copy->triggers->variables = live->variables; copy->triggers->triggers = live->triggers;
+        const std::size_t parts = live->argumentNodes.size() > 8192 ? 6 : 1;
+        copy->actions.resize(parts); copy->arguments.resize(parts);
+        const auto part = [parts](const auto& from, auto& to, std::size_t index) {
+            const auto at = [&](std::size_t i) { return from.begin() + static_cast<std::ptrdiff_t>(from.size() * i / parts); };
+            to[index].assign(at(index), at(index + 1));
+        };
+        ParallelForIndex(parts * 2 + 1, [&](std::size_t task) {
+            if (task < parts) part(live->argumentNodes, copy->arguments, task);
+            else if (task < parts * 2) part(live->ecaNodes, copy->actions, task - parts);
+            else objects();
+        }, parts == 1 ? 1 : 0);
+        return Output::Success(std::move(copy));
+    } catch (const std::bad_alloc&) {
+        return Output::Failure("Qt.Search.Capture", "SEARCH_CAPTURE_ALLOCATION", "内存不足，没有整理搜索内容。");
+    }
+}
+
+Result<std::shared_ptr<const Services::ProjectSearchIndex>> ProjectSearchCopy::Build(std::stop_token stop) {
+    using Output = Result<std::shared_ptr<const Services::ProjectSearchIndex>>;
+    try {
+        std::optional<Trigger::TriggerTypeSystem> types;
+        if (catalog) types.emplace(*catalog);
+        context.types = types ? &*types : nullptr;
+        const auto join = [](auto& parts, auto& into) {
+            std::size_t count = 0;
+            for (const auto& part : parts) count += part.size();
+            into.reserve(count);
+            for (auto& part : parts) into.insert(into.end(), std::make_move_iterator(part.begin()), std::make_move_iterator(part.end()));
+            parts.clear();
+        };
+        if (triggers) { join(actions, triggers->ecaNodes); join(arguments, triggers->argumentNodes); }
+        context.triggers = triggers.get();
+        context.triggerState = triggers ? SearchState::Ready : SearchState::Unavailable;
+        context.objects = objects;
+        for (std::size_t i = 0; i < fileIds.size(); ++i) files.push_back({fileIds[i], filePaths[i]});
+        context.currentFiles = files; context.usesImportedFiles = true;
+        AddSearchCatalogs(context, standard.get(), code.get());
+        std::optional<Services::MapDataQuerySnapshot> mapData;
+        if (map) {
+            auto captured = Services::CaptureMapDataSnapshot(map, mapBinding, mapOpaque);
+            if (captured.Succeeded() && captured.value) {
+                mapData = std::move(*captured.value);
+                context.mapData = &*mapData; context.mapDataBinding = mapBinding;
+                if (map->Strings()) context.strings = &*map->Strings();
+            }
+        }
+        auto built = Services::BuildProjectSearchIndex(context, std::move(stop));
+        context = {};
+        return built;
+    } catch (const std::bad_alloc&) {
+        return Output::Failure("Qt.Search.Capture", "SEARCH_CAPTURE_ALLOCATION", "内存不足，没有整理搜索内容。");
+    }
 }
 } // namespace War3Map::QtApp
