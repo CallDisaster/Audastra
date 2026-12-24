@@ -303,6 +303,11 @@ bool UpdateClient::SkipThisVersionInSession(QString* error) {
 void UpdateClient::ScheduleAutomaticCheck(int delayMs) {
     if (AutomaticCheckEnabled()) automaticTimer_->start(std::clamp(delayMs, 0, 600000));
 }
+QUrl UpdateClient::ReleasePage() const {
+    if (loopback_) return apiRoot_;
+    return configurationError_.isEmpty()
+        ? QUrl(QStringLiteral("https://github.com/%1/%2/releases/latest").arg(releaseOwner_, releaseRepository_)) : QUrl{};
+}
 QUrl UpdateClient::CheckEndpoint() const { return Endpoint(Channel()); }
 QUrl UpdateClient::Endpoint(Update::UpdateChannel channel) const {
     auto endpoint = apiRoot_;

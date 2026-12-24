@@ -2,6 +2,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QImage>
@@ -159,10 +160,12 @@ UpdateDialog::UpdateDialog(UpdateClient& client, std::optional<UpdatePreferences
     connect(&client_, &UpdateClient::PreferencesChanged, this, [this] { if (!draftPreferences_) RefreshPreferences(); });
     auto* buttons = new QHBoxLayout; buttons->setSpacing(8);
     check_ = new QPushButton(tr("检查更新"), this); check_->setObjectName(QStringLiteral("updateCheckButton")); buttons->addWidget(check_);
-    skip_ = new QPushButton(tr("跳过此版本"), this); skip_->setObjectName(QStringLiteral("updateSkipButton")); buttons->addWidget(skip_); buttons->addStretch();
+    skip_ = new QPushButton(tr("跳过此版本"), this); skip_->setObjectName(QStringLiteral("updateSkipButton")); buttons->addWidget(skip_);
+    page_ = new QPushButton(tr("打开发布页"), this); page_->setObjectName(QStringLiteral("updateReleasePageButton")); buttons->addWidget(page_); buttons->addStretch();
     primary_ = new QPushButton(tr("更新"), this); primary_->setObjectName(QStringLiteral("primaryButton")); buttons->addWidget(primary_);
     close_ = new QPushButton(tr("关闭"), this); close_->setObjectName(QStringLiteral("updateCloseButton")); buttons->addWidget(close_); layout->addLayout(buttons);
     connect(check_, &QPushButton::clicked, this, &UpdateDialog::CheckNow);
+    connect(page_, &QPushButton::clicked, this, [this] { QDesktopServices::openUrl(client_.ReleasePage()); });
     connect(skip_, &QPushButton::clicked, this, [this] {
         QString error;
         if (draftPreferences_) {
@@ -231,6 +234,9 @@ void UpdateDialog::Refresh(const UpdateStatus& status) {
     const bool busy = client_.IsBusy(); const bool progress = status.state == UpdateState::Checking || status.state == UpdateState::Downloading || status.state == UpdateState::Verifying;
     check_->setEnabled(!busy); check_->setText(status.state == UpdateState::Failed ? tr("重试检查") : tr("检查更新"));
     skip_->setVisible(channelMatches && status.state == UpdateState::Available); skip_->setEnabled(!busy);
+    // 检查、下载失败，或者这一版不能自动安装时，留一条自己下载的路。
+    page_->setVisible((status.state == UpdateState::Failed || (channelMatches && status.state == UpdateState::Available && !status.canDownload))
+        && client_.ReleasePage().isValid());
     primary_->setVisible(channelMatches && (status.state == UpdateState::Available || status.state == UpdateState::Ready));
     primary_->setText(status.state == UpdateState::Ready ? tr("安装并重启") : tr("更新"));
     primary_->setEnabled(!busy && (status.canDownload || (status.state == UpdateState::Ready && client_.Prepared().has_value())));

@@ -83,6 +83,8 @@ public:
     [[nodiscard]] const UpdatePreferences& Preferences() const noexcept { return preferences_; }
     [[nodiscard]] const std::optional<PreparedUpdate>& Prepared() const noexcept { return prepared_; }
     [[nodiscard]] QUrl CheckEndpoint() const;
+    // 自动更新走不通时，让人自己去下完整包的网页。
+    [[nodiscard]] QUrl ReleasePage() const;
 
     [[nodiscard]] static UpdatePreferences ReadPreferences(QSettings& rootSettings);
     [[nodiscard]] static bool ValidatePreferences(const UpdatePreferences& preferences, QString* error = nullptr);

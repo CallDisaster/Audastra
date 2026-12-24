@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
@@ -88,6 +89,15 @@ bool HasTable(const QTextDocument& document) {
     return false;
 }
 } // namespace
+
+// 接住“用浏览器打开”，测试不真的弹出浏览器。
+class OpenedPages final : public QObject {
+    Q_OBJECT
+public:
+    QList<QUrl> urls;
+public slots:
+    void Open(const QUrl& url) { urls.append(url); }
+};
 
 class UpdateDialogTests final : public QObject {
     Q_OBJECT
@@ -201,9 +211,15 @@ void UpdateDialogTests::FailedCheckStaysAnErrorAtNarrowWidthAndCanRetry() {
     QVERIFY(message->text().contains(QStringLiteral("404"))); QVERIFY(!message->text().contains(QStringLiteral("已是"))); QVERIFY(message->wordWrap());
     QCOMPARE(retry->text(), QStringLiteral("重试检查")); QVERIFY(retry->isEnabled()); QVERIFY(!dialog.findChild<QPushButton*>("primaryButton")->isVisible());
     QVERIFY(dialog.rect().contains(message->geometry())); QVERIFY(dialog.rect().contains(retry->geometry()));
+    auto* page = dialog.findChild<QPushButton*>("updateReleasePageButton"); OpenedPages opened;
+    QVERIFY(page && page->isVisible()); QVERIFY(dialog.rect().contains(page->geometry()));
+    QDesktopServices::setUrlHandler(QStringLiteral("http"), &opened, "Open"); QTest::mouseClick(page, Qt::LeftButton);
+    QDesktopServices::unsetUrlHandler(QStringLiteral("http"));
+    QCOMPARE(opened.urls, QList<QUrl>{client.ReleasePage()});
     Capture(dialog, QStringLiteral("update-error-narrow-graphite"));
     server.responder = {}; QTest::mouseClick(retry, Qt::LeftButton);
     QTRY_VERIFY_WITH_TIMEOUT(client.Status().state == UpdateState::Available, 3000); QCOMPARE(server.requests.size(), 2);
+    QVERIFY(!page->isVisible());
 }
 
 void UpdateDialogTests::DownloadShowsRealProgressAndTheCancelButtonStopsIt() {

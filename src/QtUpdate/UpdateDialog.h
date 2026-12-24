@@ -49,6 +49,7 @@ private:
     QLabel* progressText_ = nullptr;
     QPushButton* check_ = nullptr;
     QPushButton* skip_ = nullptr;
+    QPushButton* page_ = nullptr;
     QPushButton* primary_ = nullptr;
     QPushButton* close_ = nullptr;
 };
