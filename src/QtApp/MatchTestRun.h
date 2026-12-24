@@ -32,7 +32,8 @@ public:
         std::function<std::vector<War3Map::Match::GameHost::News>()> news; // 上次问过以后发生的
         std::function<War3Map::Match::GameHost::Tally()> count;
         std::function<bool()> going;   // 这台电脑上的游戏都关了以后，这一局是不是还在打；空的就是不在
-        std::function<void()> start;   // 不等没来的。空的：轮不到这台电脑说了算
+        std::function<void()> start;   // 不等没来的。空的：轮不到这台电脑说了算，下面一个也是
+        std::function<void()> goOn;    // 开局以后：不等图还没读完的
         std::function<void()> stop;    // 结束大家的这一局。空的：只能关掉自己的游戏
     };
     MatchTestRun(Match match, std::vector<Player> players, std::shared_ptr<Script::MapTestLaunchLease> lease, QWidget* parent);
@@ -44,6 +45,7 @@ public:
 
 signals:
     void OutOfStep(const QString& what); // 第一次不同步时
+    void GamesClosed();                  // 这台电脑上的游戏都关了，这一局可能还在打
 
 private:
     struct Game { // 一个玩家的游戏窗口
@@ -60,7 +62,9 @@ private:
     std::shared_ptr<Script::MapTestLaunchLease> lease_;
     MatchTestWindow* window_ = nullptr;
     std::vector<Game> games_;
-    bool told_ = false; // 不同步已经说过了
+    bool started_ = false; // 开局了
+    bool told_ = false;    // 不同步已经说过了
+    bool closed_ = false;  // GamesClosed 说过了
     QTimer timer_;
 };
 

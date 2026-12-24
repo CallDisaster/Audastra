@@ -3,8 +3,8 @@ qt_add_library(War3MapQtCollab STATIC
     AssetSource.cpp AssetSource.h
     GuestWorker.cpp
     MatchDesk.cpp MatchDesk.h
-    MatchFiles.cpp MatchFiles.h
     MatchGate.cpp MatchGate.h
+    MatchIntake.cpp MatchIntake.h
     RoomAssignments.cpp RoomAssignments.h
     RoomDocument.cpp RoomDocument.h
     RoomFolder.cpp RoomFolder.h

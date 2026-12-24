@@ -87,6 +87,7 @@ struct Room {
             seat.said += *fresh;
             return;
         }
+        if (MessageType(message) == RoomMessage::MatchFile) return; // 地图也是网络线程收的
         Require(seat.client.Received(message), seat.name + " refuses message " + std::to_string(static_cast<int>(static_cast<unsigned char>(message[0]))));
         if (MessageType(message) == RoomMessage::Match && !std::exchange(seat.greeted, true)) { seat.words.Again(); if (seat.Match().stage == Stage::Playing) Speak(seat); }
     }
@@ -106,6 +107,10 @@ struct Room {
         }
         for (auto& one : host.Matches().TakeWords()) words.push_back(std::move(one));
     }
+    void Pass(std::int64_t ms) { // 过了这么久，房主那边隔几秒看一次
+        for (const auto end = now + ms; now < end;) { now = (std::min)(end, now + 4'000); host.Matches().Beat(now); }
+        Talk();
+    }
     // 不经过 RoomClient 直接对房主说。
     template <class T> [[nodiscard]] bool Send(std::size_t i, const T& message) { return host.Received(seats[i]->connection, PackMessage(message), now); }
     [[nodiscard]] OfferMatchMessage Offer(const std::vector<std::size_t>& people) const {
@@ -113,11 +118,13 @@ struct Room {
         auto& terms = offer.terms;
         terms.map = {"arena.w3x", signature.sha256, signature.size};
         terms.game.version = "1.27.1.7085";
+        terms.extras = {Services::MapTestExtras::Engine::Ydwe, {{"lua53.dll", 3}, {"yd_jass_api.dll", 4}}};
+        terms.programs = "loader.dll";
         terms.check.size = static_cast<std::uint32_t>(signature.size);
         terms.table.layout = 3;
         terms.table.width = terms.table.height = 64;
-        for (std::uint8_t i = 0; i < 4; ++i) terms.table.seats.push_back({i, static_cast<std::uint8_t>(i % 2), 1, i == 3});
-        for (std::size_t i = 0; i < people.size(); ++i) terms.players.push_back({seats[people[i]]->Id(), static_cast<std::uint8_t>(i)});
+        for (std::uint8_t i = 0; i < 5; ++i) terms.table.seats.push_back({i, static_cast<std::uint8_t>(i % 2), 1, i == 3});
+        for (std::size_t i = 0; i < people.size(); ++i) terms.players.push_back({seats[people[i]]->Id(), static_cast<std::uint8_t>(i < 3 ? i : i + 1)});
         return offer;
     }
     void Begin(std::size_t starter, const std::vector<std::size_t>& people) {
@@ -213,7 +220,7 @@ void TestWhole() {
         return infos;
     };
     Require(asked() == 0 && asked() == 0, "said once");
-    two.Report(State::Unable, 0, false, "disk full");
+    two.Report(State::Unable, 0, "disk full");
     room.Talk();
     two.Answer(true);
     room.Talk();
@@ -222,15 +229,28 @@ void TestWhole() {
     room.Connect(2);
     room.Talk();
     Require(asked() == 1 && asked() == 0, "a new connection");
+    // 收到一半换了连接：他知道有哪些块，直接要缺的；旧连接上要的不再给。
+    const auto next = [&] {
+        const auto block = room.host.NextFileData(room.seats[2]->connection);
+        const auto data = block ? UnpackMessage<MatchBlockMessage>(*block->message) : std::nullopt;
+        return data ? static_cast<int>(data->block) : -1;
+    };
+    Require(room.Send(2, WantMatchBlocksMessage{fetch->sha256, {{0, 3}}}) && next() == 0, "the first block");
+    room.Cut(2);
+    room.Connect(2);
+    room.Talk();
+    Require(next() == -1, "nothing is pushed at him");
+    Require(room.Send(2, WantMatchBlocksMessage{fetch->sha256, {{2, 1}}}) && next() == 2 && next() == -1, "he goes on where he was");
+    Require(room.Send(3, WantMatchBlocksMessage{fetch->sha256, {{2, 1}}}) && !room.host.NextFileData(room.seats[3]->connection), "a stranger gets no blocks");
     // 没被请的人要不到地图；没答应的要等答应了才给。
     Require(room.Send(3, WantMatchFileMessage{}) && room.host.TakeOutgoing().empty() && room.Send(0, WantMatchFileMessage{}) && room.host.TakeOutgoing().empty(), "a stranger gets no map");
     two.Report(State::Fetching, 40);
     room.Talk();
     Require(room.seats[1]->Match().Find(room.seats[2]->Id())->percent == 40, "how far he is");
-    two.Report(State::Ready, 100, true);
+    two.Report(State::Ready, 100, "another patch");
     room.seats[1]->client.Matches().Report(State::Ready, 100);
     room.Talk();
-    Require(room.seats[3]->Match().Find(room.seats[2]->Id())->differs && !matches.TakeOpening(), "the host has not answered yet");
+    Require(room.seats[3]->Match().Find(room.seats[2]->Id())->note == "another patch" && !matches.TakeOpening(), "the host has not answered yet");
     room.seats[0]->client.Matches().Answer(true);
     for (auto& message : room.seats[0]->client.TakeOutgoing()) Require(room.host.Received(room.seats[0]->connection, message, room.now), "answer");
     std::size_t files = 0;
@@ -266,7 +286,7 @@ void TestWhole() {
     Require(room.Heard(2) == "hello" && room.seats[2]->said == "welcome" && room.seats[1]->said == "you too", "words");
     // 发生的事：主机按它自己的顺序数人，到房间里换成名单里的第几个。
     News apart{News::Kind::OutOfStep, Match::GameHost::kNobody, 0, 5'000, {{0, 1}, {2}}};
-    matches.Told(id, {{News::Kind::Playing, Match::GameHost::kNobody, 0, 0, {}}, apart}, {10, 9, 1});
+    matches.Told(id, {{News::Kind::Started, Match::GameHost::kNobody, 0, 0, {}}, apart}, {10, 9, 1});
     matches.Told(id, {}, {20, 19, 1});
     room.Talk();
     for (std::size_t i = 0; i < 3; ++i) {
@@ -304,7 +324,7 @@ void TestAnswers() {
     room.Talk();
     Require(room.StateOf(2) == State::Declined && !two.Agreed() && !matches.TakeOpening(), "declined; the starter decides");
     two.Answer(true);
-    two.Report(State::Unable, 0, false, std::string(280, 'x') + std::string(20, '\xe4') + "tail");
+    two.Report(State::Unable, 0, std::string(280, 'x') + std::string(20, '\xe4') + "tail");
     room.Talk();
     Require(room.StateOf(2) == State::Unable && room.seats[1]->Match().Find(room.seats[2]->Id())->note.size() <= MatchPlayer::kMaximumNote, "he cannot");
     two.Answer(true);
@@ -312,20 +332,35 @@ void TestAnswers() {
     room.Talk();
     Require(room.StateOf(2) == State::Ready && !matches.TakeOpening(), "he can now");
     // 只有发起的人和房主能说开始、结束。
-    two.Act(ActMatchMessage::Action::Start);
+    two.Act(ActMatchMessage::Action::Begin);
     two.Act(ActMatchMessage::Action::Stop);
     room.Talk();
     Require(room.seats[0]->Match().stage == Stage::Asking && !matches.TakeOpening(), "not his to start");
-    room.seats[1]->client.Matches().Act(ActMatchMessage::Action::Start);
+    // 答应以后还可以不参加；再答应从头来。
+    two.Answer(false);
+    Require(!two.Agreed() && two.Current().Find(room.seats[2]->Id())->state == State::Declined, "his own editor does not wait for the host");
+    room.Talk();
+    Require(room.StateOf(2) == State::Declined, "he withdraws");
+    room.seats[1]->client.Matches().Act(ActMatchMessage::Action::Start); // 这一句只在主机开了以后有用
+    room.Talk();
+    Require(!matches.TakeOpening(), "the wrong word");
+    two.Answer(true);
+    two.Report(State::Ready, 100);
+    room.Talk();
+    room.seats[1]->client.Matches().Act(ActMatchMessage::Action::Begin);
     room.Talk();
     const auto opening = matches.TakeOpening();
     Require(opening && opening->game.seats == std::vector<std::size_t>{0, 1} && room.StateOf(3) == State::Missed && room.StateOf(2) == State::Playing, "start without him");
-    // 开打以后：再说开始是告诉主机别等了；游戏没打开的人说一声；没答应的不会收到开始。
+    // 开打以后：再说开始是告诉主机别等了；游戏没打开的人说一声，主机就不等他；没答应的不会收到开始。
     matches.Opened(id, 1);
-    two.Report(State::Unable, 0, false, "no game");
-    room.seats[1]->client.Matches().Act(ActMatchMessage::Action::Start);
+    two.Report(State::Unable, 0, "no game");
+    room.seats[1]->client.Matches().Act(ActMatchMessage::Action::Begin);
     room.Talk();
-    Require(room.StateOf(2) == State::Unable && matches.TakeStart() && !matches.TakeStart() && !three.Go(), "after the start");
+    Require(room.StateOf(2) == State::Unable && room.Heard(2) == "|" && !matches.TakeStart() && !three.Go(), "his game did not open");
+    room.seats[1]->client.Matches().Act(ActMatchMessage::Action::Start);
+    room.seats[1]->client.Matches().Act(ActMatchMessage::Action::GoOn);
+    room.Talk();
+    Require(matches.TakeStart() && !matches.TakeStart() && matches.TakeGoOn() && !matches.TakeGoOn(), "after the start");
     // 房主结束它。
     room.seats[0]->client.Matches().Act(ActMatchMessage::Action::Stop);
     room.Talk();
@@ -337,7 +372,7 @@ void TestAnswers() {
     room.Talk();
     Require(room.seats[1]->Match().starter == room.seats[2]->Id(), "one at a time");
     // 发起的人做不成，这一局就算了。
-    two.Report(State::Unable, 0, false, "disk full");
+    two.Report(State::Unable, 0, "disk full");
     room.Talk();
     Require(room.seats[1]->Match().ending == Ending::Failed && room.seats[1]->Match().note == "disk full", "the starter cannot");
 }
@@ -353,10 +388,10 @@ void TestConnections() {
     room.Cut(2);
     room.Talk();
     Require(room.StateOf(2) == State::Asked && room.seats[1]->client.Matches().Invitable().size() == 3, "he is away");
-    room.seats[2]->client.Matches().Report(State::Ready, 100, true);
+    room.seats[2]->client.Matches().Report(State::Ready, 100, "another patch");
     room.Connect(2);
     room.Talk();
-    Require(room.StateOf(2) == State::Ready && room.seats[1]->Match().Find(room.seats[2]->Id())->differs, "said again");
+    Require(room.StateOf(2) == State::Ready && room.seats[1]->Match().Find(room.seats[2]->Id())->note == "another patch", "said again");
     // 发起的人换了一条路：没要完的地图再要。
     Require(matches.TakeFetch() && !matches.TakeFetch(), "fetch");
     const auto old = room.seats[1]->connection;
@@ -385,6 +420,18 @@ void TestConnections() {
     room.Connect(3);
     room.Talk();
     Require(room.seats[3]->client.Matches().Go() && room.seats[3]->said == "one " && room.seats[3]->client.Matches().Rows().size() == 1, "everything is told again");
+    // 补发的修改可能有几十 MB：一起测试的事都排在它们前面，紧跟着“欢迎”。
+    room.Cut(3);
+    room.Connect(3);
+    for (auto& message : room.seats[3]->client.TakeOutgoing()) Require(room.host.Received(room.seats[3]->connection, message, room.now), "hello");
+    std::vector<RoomMessage> heard;
+    for (const auto& out : room.host.TakeOutgoing()) for (auto& seat : room.seats) if (seat->connection == out.to) {
+        if (seat == room.seats[3]) heard.push_back(*MessageType(*out.message));
+        room.Hear(*seat, *out.message);
+    }
+    const auto list = std::ranges::find(heard, RoomMessage::Members);
+    Require(heard.size() > 4 && heard[0] == RoomMessage::Welcome && heard[1] == RoomMessage::Match && list != heard.end()
+        && std::ranges::count(heard.begin(), list, RoomMessage::MatchGo) == 1 && std::none_of(list, heard.end(), RoomMatchClient::Mine), "the match comes first");
     // 打的时候断开几次，话不缺也不重。
     std::string hostSaid = room.seats[3]->said, gameSaid;
     std::mt19937 random(5);
@@ -417,6 +464,15 @@ void TestConnections() {
     room.seats[1]->client.Leave();
     room.Talk();
     Require(room.seats[2]->Match().stage == Stage::Over && room.seats[2]->Match().ending == Ending::Failed, "nobody to start it");
+    // 发起的时候他正好断线：回来以后再问他一次，不会变成“不参加”。
+    Room away(3, "away");
+    away.Cut(2);
+    away.seats[1]->client.Matches().Offer(away.Offer({1, 2}));
+    away.Talk();
+    Require(away.StateOf(2) == State::Unable, "he is not here");
+    away.Connect(2);
+    away.Talk();
+    Require(away.StateOf(2) == State::Asked && away.StateOf(2, 2) == State::Asked, "asked when he comes");
     // 换了房主：新房主不知道有这一局。
     room.Begin(2, {2, 0});
     MatchMessage fresh;
@@ -425,7 +481,299 @@ void TestConnections() {
         && !room.seats[2]->Match().note.empty() && room.seats[2]->client.Matches().Invitable().size() == 1, "another host");
 }
 
-// 话太多、不合规则：只断开他的魔兽，不影响他在房间里。开打以后地图先不传。
+// 每个阶段都有时限和出路：谁不见了，都不会让别人一直等，也不会挡着别人发起新的。
+void TestWaiting() {
+    using Action = ActMatchMessage::Action;
+    Room room(4, "waiting");
+    auto& matches = room.host.Matches();
+    // 发起的人断线不回来：过一会儿提议就没了。
+    room.Begin(1, {1, 2, 3});
+    room.Cut(1);
+    room.Pass(50'000);
+    Require(room.StateOf(1) == State::Fetching && room.seats[0]->Match().stage == Stage::Asking, "he may come back");
+    room.Connect(1);
+    room.Talk();
+    room.Pass(50'000);
+    Require(room.seats[0]->Match().stage == Stage::Asking, "he came back in time");
+    room.Cut(1);
+    room.Pass(70'000);
+    Require(room.seats[2]->Match().stage == Stage::Over && room.seats[2]->Match().ending == Ending::Failed && room.seats[2]->Match().note == "发起的人断线了", "nobody waits for ever");
+    room.Connect(1);
+    room.Talk();
+    Require(room.seats[1]->Match().stage == Stage::Over && !room.seats[1]->client.Matches().Agreed(), "he hears of it");
+    // 答应了的人断线：先标成来不了；接上以后他会再说一遍。
+    room.Begin(2, {2, 1, 3});
+    matches.HaveFile(room.signature.sha256, room.root / "made.w3x");
+    auto& one = room.seats[1]->client.Matches();
+    one.Answer(true);
+    one.Report(State::Ready, 100);
+    room.seats[2]->client.Matches().Report(State::Ready, 100);
+    room.Talk();
+    room.Cut(1);
+    room.Pass(70'000);
+    Require(room.StateOf(1) == State::Unable && room.StateOf(3) == State::Asked && room.seats[2]->Match().stage == Stage::Asking, "he is gone, the others go on");
+    room.Connect(1);
+    room.Talk();
+    Require(room.StateOf(1) == State::Ready, "back again");
+    // 发起以后谁都不动：自己结束，别人才能发起新的。正在传地图就不算没有动静。
+    room.Pass(14 * 60'000);
+    Require(room.seats[0]->Match().stage == Stage::Asking, "somebody may still answer");
+    room.seats[3]->client.Matches().Answer(true);
+    Require(room.host.Matches().Current().stage == Stage::Asking, "still there");
+    room.Talk();
+    Require(room.Send(3, WantMatchFileMessage{}) && room.Send(3, WantMatchBlocksMessage{room.signature.sha256, {{0, 6}}}), "he fetches the map");
+    for (int i = 0; i < 3; ++i) { Require(room.host.NextFileData(room.seats[3]->connection).has_value(), "a block"); room.Pass(10 * 60'000); }
+    Require(room.seats[0]->Match().stage == Stage::Asking, "the map is on its way");
+    room.Pass(16 * 60'000);
+    Require(room.seats[0]->Match().stage == Stage::Over && room.seats[0]->Match().ending == Ending::Failed, "nobody cares any more");
+
+    // 开打以后，还在等大家的游戏进来的时候有人断线：主机不再等他，名单上写着。
+    auto opening = room.Play(1, {1, 0, 2, 3});
+    matches.Opened(opening.id, 1);
+    room.Talk();
+    room.Cut(2);
+    room.Pass(50'000);
+    Require(room.Heard(2).empty() && matches.Playing(room.seats[2]->Id()), "he may come back");
+    room.Pass(20'000);
+    Require(room.Heard(2) == "|" && room.StateOf(2) == State::Unable && !matches.Playing(room.seats[2]->Id()), "the game does not wait for him");
+    room.Connect(2);
+    room.Talk();
+    Require(room.StateOf(2) == State::Unable && room.seats[2]->words.Finished(), "his game is over");
+    // 房主自己的游戏没打开，也说得出来。
+    room.seats[0]->client.Matches().Report(State::Unable, 0, "no game");
+    room.Talk();
+    Require(room.words.size() == 1 && room.words.front().member == 0 && room.words.front().bytes.empty() && room.StateOf(0) == State::Unable, "the host's own game");
+    room.words.clear();
+    // 发起的人还在时，别人结束不了；他不在了，在打的人就可以。
+    auto& three = room.seats[3]->client.Matches();
+    three.Act(Action::Stop);
+    room.Talk();
+    Require(matches.Playing(), "not his to end");
+    room.Cut(1);
+    room.Pass(4'000);
+    room.seats[2]->client.Matches().Act(Action::Stop); // 他已经不在打了
+    room.Talk();
+    Require(matches.Playing(), "not his any more");
+    three.Act(Action::Stop);
+    room.Talk();
+    Require(room.seats[3]->Match().ending == Ending::Stopped && room.seats[3]->Match().endedBy == room.seats[3]->Id(), "nobody is left waiting");
+    room.Connect(1);
+    room.Talk();
+
+    // 一个人的游戏都没进来就完了：没测成。开了局再完的，才算打完；打过的人走了，名单上还是参加过。
+    opening = room.Play(1, {1, 2});
+    matches.Opened(opening.id, 1);
+    matches.Told(opening.id, {{News::Kind::WrongMap, 1, 0, 0, {}}}, {});
+    room.Talk();
+    Require(room.StateOf(2) == State::Unable && room.StateOf(1) == State::Playing && room.Heard(2) == "|", "his Warcraft has another map");
+    // 房主没有参加，也知道进展：发起的人不在时靠他决定还等不等。旁边看着的人不用知道。
+    Require(room.seats[0]->client.Matches().Rows().size() == 1 && room.seats[3]->client.Matches().Rows().empty(), "the host hears what happens");
+    matches.Told(opening.id, {{News::Kind::Over, Match::GameHost::kNobody, 0, 0, {}}}, {});
+    room.Talk();
+    Require(room.seats[1]->Match().ending == Ending::Failed && !room.seats[1]->Match().note.empty(), "nobody came in");
+    opening = room.Play(1, {1, 2});
+    matches.Opened(opening.id, 1);
+    matches.Told(opening.id, {{News::Kind::Started, Match::GameHost::kNobody, 0, 0, {}}}, {});
+    room.Talk();
+    room.seats[2]->client.Matches().Report(State::Unable, 0, "closed");
+    room.Cut(1);
+    room.Pass(70'000);
+    Require(room.StateOf(2) == State::Playing && room.Heard(2).empty() == false && !matches.Playing(room.seats[1]->Id()) && room.StateOf(1) == State::Playing, "they were in it");
+    matches.Told(opening.id, {{News::Kind::Over, Match::GameHost::kNobody, 0, 0, {}}}, {});
+    room.Talk();
+    Require(room.seats[2]->Match().ending == Ending::Played, "played");
+}
+
+// 同意只对这一局有效：旧的送回来不算，反悔的、没送到的都会对上。
+void TestConsent() {
+    using Action = ActMatchMessage::Action;
+    Room room(3, "consent");
+    auto& matches = room.host.Matches();
+    auto& two = room.seats[2]->client.Matches();
+    room.Begin(1, {1, 2});
+    two.Answer(true);
+    room.Talk();
+    const auto old = room.seats[2]->Match();
+    room.seats[1]->client.Matches().Act(Action::Stop);
+    room.Talk();
+    Require(!two.Agreed(), "the match is over, so is the consent");
+    room.Begin(1, {1, 2});
+    const auto now = room.seats[2]->Match();
+    // 被改过的房主把上一局又送来。
+    auto again = old;
+    const auto hear = [&](const RoomMatch& match) { return room.seats[2]->client.Received(PackMessage(MatchMessage{match, {}})); };
+    for (const auto stage : {Stage::Asking, Stage::Playing}) {
+        again.stage = stage;
+        Require(hear(again) && !two.Agreed() && two.Current().stage == Stage::Over && room.seats[2]->client.Received(PackMessage(MatchGoMessage{again.id, 5, "x", 6})) && !two.Go(), "an old consent is worth nothing");
+    }
+    Require(hear(now) && two.Current().stage == Stage::Over, "a match which was replaced does not come back either");
+    // 换了发起的人就不是原来那一局。
+    Room other(3, "starter");
+    other.Begin(1, {1, 2});
+    auto changed = other.seats[2]->Match();
+    changed.starter = other.seats[2]->Id();
+    Require(!other.seats[2]->client.Received(PackMessage(MatchMessage{changed, {}})), "somebody else started it");
+    // 名单里没有本机：叫本机开游戏也不开。
+    MatchMessage stranger{other.seats[0]->Match(), {}};
+    stranger.match.stage = Stage::Playing;
+    Require(other.seats[0]->client.Received(PackMessage(stranger)) && other.seats[0]->client.Received(PackMessage(MatchGoMessage{stranger.match.id, 5, "x", 6})) && !other.seats[0]->client.Matches().Go(), "he is not in it");
+
+    // 答应、反悔正好在断线的时候：接上以后和房主对一遍。
+    auto& ben = other.seats[2]->client.Matches();
+    ben.Answer(true);
+    other.Talk();
+    other.host.Matches().HaveFile(other.signature.sha256, other.root / "made.w3x");
+    ben.Report(State::Ready, 100);
+    other.Talk();
+    ben.Answer(false);
+    (void)other.seats[2]->client.TakeOutgoing(); // 没送到
+    other.Cut(2);
+    other.Talk();
+    Require(other.StateOf(2, 1) == State::Ready, "the host does not know yet"); // 从发起的人那里看：房主那个刚才被骗过了
+    other.Connect(2);
+    other.Talk();
+    Require(other.StateOf(2, 1) == State::Declined && !ben.Agreed(), "now he does");
+    // 他说不来的时候，那边正好开打了。
+    ben.Answer(true);
+    ben.Report(State::Ready, 100);
+    other.Talk();
+    ben.Answer(false);
+    const auto late = other.seats[2]->client.TakeOutgoing();
+    other.seats[1]->client.Matches().Report(State::Ready, 100);
+    for (auto& message : other.seats[1]->client.TakeOutgoing()) Require(other.host.Received(other.seats[1]->connection, message, other.now), "ready");
+    Require(other.host.Matches().TakeOpening().has_value(), "it opens");
+    for (const auto& message : late) Require(other.host.Received(other.seats[2]->connection, message, other.now), "too late");
+    other.Talk();
+    Require(other.StateOf(2, 1) == State::Unable && other.Heard(2) == "|" && !ben.Go() && other.host.Matches().Playing(), "the others need not wait for him");
+    // 断线时按的“结束测试”，接上以后算数。
+    other.Cut(1);
+    other.seats[1]->client.Matches().Act(Action::Stop);
+    other.Talk();
+    Require(other.host.Matches().Playing(), "not heard yet");
+    other.Connect(1);
+    other.Talk();
+    Require(other.seats[2]->Match().ending == Ending::Stopped, "heard after all");
+
+    // 两个人同时发起：没轮到的那个知道自己没成。没有发起过，却说是本机发起的：请房主撤掉。
+    matches.HaveFile({}, {});
+    room.seats[1]->client.Matches().Act(Action::Stop);
+    room.Talk();
+    room.seats[1]->client.Matches().Offer(room.Offer({1, 0}));
+    two.Offer(room.Offer({2, 0}));
+    room.Talk();
+    Require(room.seats[0]->Match().starter == room.seats[1]->Id() && two.TakeRefused() && !two.TakeRefused() && !room.seats[1]->client.Matches().TakeRefused() && room.seats[1]->client.Matches().Agreed(), "one of them is first");
+    room.seats[1]->client.Matches().Act(Action::Stop);
+    room.Talk();
+    Require(room.Send(2, room.Offer({2, 0})), "an offer his editor knows nothing of");
+    room.Talk();
+    Require(room.seats[2]->Match().stage == Stage::Over && room.seats[2]->Match().ending == Ending::Stopped, "called off");
+    // 提议在路上断了。
+    two.Offer(room.Offer({2, 0}));
+    (void)room.seats[2]->client.TakeOutgoing();
+    room.Cut(2);
+    room.Connect(2);
+    room.Talk();
+    Require(two.TakeRefused() && room.seats[0]->Match().stage == Stage::Over, "it never arrived");
+    // 旧版的编辑器接着开了房间：让人进来以后它不说一起测试的事，直接就是名单。不用等，这一局到此为止。
+    const auto older = [&](std::size_t who) {
+        room.Cut(who);
+        room.Connect(who);
+        for (auto& message : room.seats[who]->client.TakeOutgoing()) Require(room.host.Received(room.seats[who]->connection, message, room.now), "hello");
+        for (const auto& out : room.host.TakeOutgoing()) for (auto& seat : room.seats)
+            if (seat->connection == out.to && (seat != room.seats[who] || !RoomMatchClient::Mine(*MessageType(*out.message)))) room.Hear(*seat, *out.message);
+    };
+    room.now += 60'000; // 发起一局算很多句，见 TestLimits
+    room.Begin(2, {2, 1});
+    older(2);
+    Require(!two.Able() && two.Current().stage == Stage::Over && two.Current().ending == Ending::Failed && !two.Current().note.empty() && !two.Agreed(), "he is not kept in it");
+    // 又换回原来的房主：他还当这一局开着，这边告诉他不用等。还没开打，发起的人说了就是取消，别人说了只是少他一个。
+    const auto back = [&] { room.Cut(2); room.Connect(2); room.Talk(); };
+    Require(room.seats[0]->Match().stage == Stage::Asking, "the host knows nothing of it");
+    back();
+    Require(room.seats[0]->Match().stage == Stage::Over && room.seats[0]->Match().ending == Ending::Stopped, "nobody waits for who started it");
+    room.Begin(1, {1, 2});
+    two.Answer(true);
+    room.Talk();
+    older(2);
+    Require(room.StateOf(2) == State::Fetching, "he is expected");
+    back();
+    Require(room.StateOf(2) == State::Declined && room.seats[0]->Match().stage == Stage::Asking && two.Current().stage == Stage::Over, "nobody waits for him");
+    room.seats[1]->client.Matches().Act(Action::Stop);
+    room.Talk();
+    // 已经开打的，主机不再等他的游戏，别人接着打。
+    for (const std::size_t starter : {1, 2}) {
+        room.now += 60'000;
+        matches.Opened(room.Play(starter, {1, 2, 0}).id, 4);
+        room.Talk();
+        room.words.clear();
+        older(2);
+        Require(matches.Playing(room.seats[2]->Id()) && two.Current().stage == Stage::Over && !two.Go(), "his game is over, the host still waits");
+        back();
+        Require(matches.Playing() && !matches.Playing(room.seats[2]->Id()) && room.StateOf(2) == State::Unable && room.Heard(2) == "|", "the others go on");
+        two.Offer(room.Offer({2, 0})); // 在他这边早就完了，在房主那边还没有
+        room.Talk();
+        Require(!two.Current().Going() && two.Busy() && two.TakeRefused(), "he hears why nothing new begins");
+        room.seats[0]->client.Matches().Act(Action::Stop);
+        room.Talk();
+    }
+    // 发起的话正在路上，换成了旧版的房主：知道没有发起成。
+    two.Offer(room.Offer({2, 0}));
+    (void)room.seats[2]->client.TakeOutgoing();
+    older(2);
+    Require(two.TakeRefused(), "it never arrived either");
+}
+
+// 随便怎么说、怎么断：没有人因为别人说的话被赶出去，房间一直在。
+void TestNoise() {
+    std::size_t begun = 0, ended = 0;
+    for (unsigned seed = 1; seed <= 12; ++seed) {
+        Room room(5, "noise");
+        auto& matches = room.host.Matches();
+        std::mt19937 random(seed);
+        const auto pick = [&](std::size_t count) { return static_cast<std::size_t>(random() % count); };
+        const auto note = [&] { std::string text(pick(700), '\0'); for (auto& byte : text) byte = static_cast<char>(random()); return text; };
+        for (int round = 0; round < 2'000; ++round) {
+            const auto who = pick(5);
+            auto& seat = *room.seats[who];
+            auto& own = seat.client.Matches();
+            const auto id = pick(10) ? matches.Current().id : random();
+            const bool here = seat.connection != 0;
+            switch (pick(20)) {
+            case 0: { // 发起
+                std::vector<std::size_t> people{who};
+                for (std::size_t i = 0; i < 5; ++i) if (i != who && pick(2) && people.size() < 4) people.push_back(i);
+                if (pick(4) || !here) own.Offer(room.Offer(people)); else Require(room.Send(who, room.Offer(people)), "an offer");
+                break;
+            }
+            case 1: case 2: case 3: case 4: own.Answer(pick(8) != 0); break;
+            case 5: case 6: case 7: case 8: case 9: if (own.Agreed()) own.Report(pick(25) ? State::Ready : State::Unable, 100, note()); break;
+            case 10: if (here) Require(room.Send(who, ReportMatchMessage{id, static_cast<State>(2 + pick(3)), static_cast<std::uint8_t>(pick(101)), note()}), "a report"); break;
+            case 11: if (pick(4) == 0) own.Act(static_cast<ActMatchMessage::Action>(pick(5))); break;
+            case 12: case 13: if (matches.Current().Going()) matches.HaveFile(room.signature.sha256, room.root / "made.w3x"); break;
+            case 14: if (who && here && pick(2)) room.Cut(who); break;
+            case 15: case 16: if (!here) room.Connect(who); break;
+            case 17: room.Pass(static_cast<std::int64_t>(pick(40'000))); break;
+            case 18: if (auto opening = matches.TakeOpening()) { ++begun; if (pick(5)) matches.Opened(opening->id, 9); else matches.Failed(opening->id, note()); } break;
+            default: { // 主机那边发生的事
+                std::vector<News> news;
+                for (auto count = pick(4); count; --count) news.push_back({static_cast<News::Kind>(pick(9)), pick(6), static_cast<std::uint32_t>(random()), 5, {{0, pick(6)}, {pick(6)}}});
+                if (pick(12) == 0) news.push_back({News::Kind::Over, Match::GameHost::kNobody, 0, 0, {}});
+                const bool before = matches.Playing();
+                matches.Told(matches.Current().id, news, {random() % 100, 0, 0});
+                ended += before && !matches.Playing();
+            }
+            }
+            room.now += 200;
+            room.Talk(); // 有谁不接受，这里就会说出来
+        }
+        for (std::size_t i = 0; i < 5; ++i) { if (!room.seats[i]->connection) room.Connect(i); }
+        room.Talk();
+        for (const auto& seat : room.seats) Require(seat->client.CurrentStage() != RoomClient::Stage::Ended && seat->Match().id == matches.Current().id, "everybody is still here");
+    }
+    Require(begun > 60 && ended > 20, "nothing happened: " + std::to_string(begun) + "/" + std::to_string(ended));
+}
+
+// 话太多、不合规则：只断开他的魔兽，不影响他在房间里。
 void TestLimits() {
     Room room(3, "limits");
     auto& matches = room.host.Matches();
@@ -444,6 +792,15 @@ void TestLimits() {
     Require(room.Heard(2) == "|" && room.seats[2]->words.Finished(), "only his game is cut");
     Require(room.Send(2, MatchPlayMessage{opening.id, {0, 0, false, "x"}}) && room.Send(2, MatchPlayMessage{opening.id + 1, {0, 0, false, "x"}}), "words after that");
     Require(!room.host.Received(room.seats[2]->connection, PackMessage(MatchPlayMessage{opening.id, {0, 0, false, std::string(20'000, 'x')}}), room.now), "one part is small");
+    // 发起一局要房主花不少功夫：说一次顶很多句，接二连三地发起会被断开。
+    {
+        Room greedy(2, "greedy");
+        int offers = 0;
+        while (greedy.Send(1, greedy.Offer({1, 0}))) Require(++offers < 20, "he may offer for ever");
+        Require(offers >= 3 && offers <= 6 && greedy.host.Members().size() == 2, "only a few at once");
+        greedy.now += 10'000;
+        Require(greedy.Send(1, greedy.Offer({1, 0})), "later he may offer again");
+    }
     // 编辑器的话也不能说个不停：断开的只有他。过一会儿又可以说。
     int taken = 0;
     while (room.Send(2, ReportMatchMessage{opening.id, State::Unable, static_cast<std::uint8_t>(taken % 100)})) Require(++taken < 200, "he may go on for ever");
@@ -468,6 +825,7 @@ void TestRules() {
     const auto refused = [&](const auto& change) {
         auto offer = good;
         change(offer);
+        room.now += 10'000; // 不是因为说得太勤
         return !room.Send(1, offer);
     };
     Require(refused([](auto& offer) { offer.terms.map.name = "../x.w3x"; }) && refused([](auto& offer) { offer.terms.map.name = "x.exe"; })
@@ -478,7 +836,11 @@ void TestRules() {
     Require(refused([](auto& offer) { offer.terms.players[1].seat = 0; }) && refused([](auto& offer) { offer.terms.players[1].seat = 3; })
         && refused([](auto& offer) { offer.terms.players[1].member = offer.terms.players[0].member; }) && refused([](auto& offer) { offer.terms.players.erase(offer.terms.players.begin()); })
         && refused([](auto& offer) { offer.terms.players[1].seat = 9; }) && refused([](auto& offer) { offer.signature.pop_back(); }) && refused([](auto& offer) { offer.blockSize = 0; }), "the people");
+    Require(refused([](auto& offer) { offer.terms.extras.engine = static_cast<Services::MapTestExtras::Engine>(9); }) && refused([](auto& offer) { offer.terms.extras.files[0].name.clear(); })
+        && refused([](auto& offer) { offer.terms.extras.files[0].name = "a\nb"; }) && refused([](auto& offer) { offer.terms.extras.files.resize(200, {"a.dll", 1}); })
+        && refused([](auto& offer) { offer.terms.programs = "a\nb"; }) && refused([](auto& offer) { offer.terms.programs.assign(2'000, 'x'); }), "what goes into the game besides");
     Require(refused([](auto& offer) { offer.blockSize *= 2; offer.signature.resize(offer.signature.size() / 2); }), "blocks which no message can carry");
+    Require(refused([](auto& offer) { offer.blockSize = 1'024; offer.signature.assign((offer.terms.map.size + 1'023) / 1'024 * 12, 'x'); }), "blocks so small that looking for them takes for ever");
     room.Talk();
     Require(room.seats[0]->Match().stage == Stage::None, "nothing was started");
     // 请了一个不在的人：直接标明来不了。
@@ -543,6 +905,7 @@ void TestRules() {
     };
     Require(changed([](auto& match) { match.map.sha256 = std::string(64, 'b'); }) && changed([](auto& match) { match.table.seats[2].race = 2; })
         && changed([](auto& match) { match.players.pop_back(); }) && changed([](auto& match) { std::swap(match.players[0].seat, match.players[1].seat); }), "what was agreed to stays as it was");
+    Require(changed([](auto& match) { match.programs.clear(); }) && changed([](auto& match) { match.extras.files[1].mark = 5; }) && changed([](auto& match) { match.extras.engine = Services::MapTestExtras::Engine::Own; }), "neither do the programs");
     Require(changed([](auto& match) { match.id += 1; match.starter = 60'000; }) && changed([](auto& match) { match.players[0].seat = 40; }), "nonsense");
     Require(listener.Matches().Agreed() && listener.Received(PackMessage(MatchGoMessage{state.match.id, 5, "x", 6})) && listener.Matches().Go(), "the match he agreed to");
     state.match.stage = Stage::Over;
@@ -577,7 +940,7 @@ void TestReasons() {
     room.seats[2]->client.Matches().Answer(true);
     room.Talk();
     for (const std::string bad : {std::string("a\nb"), std::string("\t"), std::string("a\0b", 3), std::string("D:\\someone\\x.log\r\n"), std::string(9'000, '\n'), std::string(9'000, 'y')}) {
-        Require(room.Send(2, ReportMatchMessage{id, State::Unable, 0, false, bad}), "a note is only text");
+        Require(room.Send(2, ReportMatchMessage{id, State::Unable, 0, bad}), "a note is only text");
         room.Talk(); // 有谁收不下，这里就会说出来
         for (const auto& seat : room.seats) Require(seat->Match().Find(room.seats[2]->Id())->note == MatchNote(bad) && seat->client.CurrentStage() != RoomClient::Stage::Ended, "everybody reads it");
         Require(room.Send(2, AnswerMatchMessage{id, room.signature.sha256, true}), "he tries again");
@@ -596,7 +959,7 @@ void TestReasons() {
 
 int main() {
     int failed = 0;
-    for (const auto& [name, test] : {std::pair{"whole", TestWhole}, {"answers", TestAnswers}, {"connections", TestConnections}, {"limits", TestLimits}, {"rules", TestRules}, {"reasons", TestReasons}}) {
+    for (const auto& [name, test] : {std::pair{"whole", TestWhole}, {"answers", TestAnswers}, {"connections", TestConnections}, {"waiting", TestWaiting}, {"consent", TestConsent}, {"noise", TestNoise}, {"limits", TestLimits}, {"rules", TestRules}, {"reasons", TestReasons}}) {
         try { test(); std::cout << name << " ok\n"; }
         catch (const std::exception& error) { std::cerr << name << " FAILED: " << error.what() << '\n'; ++failed; }
     }

@@ -192,6 +192,7 @@ private:
     [[nodiscard]] int Unsent() const;
     [[nodiscard]] QString Stranded();    // 房主先结束时两边还差着的内容
     void MakeBase(std::function<void(std::optional<Collab::RoomHost::Base>)> done);
+    static void SweepLeftovers();
     void OpenDoors(quint16 port, Collab::RoomHost::Base base);
     // 换房主
     [[nodiscard]] Collab::RoomPlaces OwnPlaces() const;

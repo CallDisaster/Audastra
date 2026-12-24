@@ -98,6 +98,7 @@ private:
     template <class T> void Send(Connection to, const T& message) { outgoing_.push_back({to, std::make_shared<const std::string>(PackMessage(message)), true, WayOf(message)}); }
     template <class T> [[nodiscard]] MessageWay WayOf(const T& message) const;
     template <class T> void Broadcast(const T& message, Connection except = 0, bool liveOnly = false);
+    void SendMatches(); // 一起测试那边要说的，排到现在已经排好的后面
     void Admit(Connection connection, std::int64_t nowMs, RoomRights rights = kEveryArea);
     [[nodiscard]] std::uint32_t FreeSeat(); // 都有主了就收回离开最久的那个；全都在线时为 0
     void Refuse(Connection connection, RefuseReason reason);

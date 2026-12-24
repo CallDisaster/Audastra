@@ -3,6 +3,7 @@
 #include "../QtCommon/ApplicationPaths.h"
 #include "War3MapCore/Feedback/RunLog.h"
 #include "War3MapCore/IO/FileBytes.h"
+#include "War3MapCore/Script/MapTestToolchain.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -62,6 +63,15 @@ void MapTestFolder::Register(Services::MapTestCopyKind kind, const std::filesyst
     for (const auto id : processIds) registration.processes.push_back(Services::DescribeMapTestProcess(id));
     const auto registered = Services::RegisterMapTestCopies(registry, run, registration);
     if (!registered.Succeeded() && !registered.diagnostics.empty()) RunLog::Warning("测试", registered.diagnostics.front().message);
+}
+
+void MapTestFolder::Register(const Script::MapTestLaunchLease& game) const {
+    const auto state = game.InspectRetainedState();
+    Register(Services::MapTestCopyKind::Test, state.Succeeded() ? state.value->gameMapCopy : std::filesystem::path{}, game.ProcessIds());
+}
+
+void MapTestFolder::Clean() const {
+    if (files && files->Cleanup(true).Succeeded()) Services::ForgetMapTestCopies(registry, run);
 }
 
 } // namespace War3Map::QtApp

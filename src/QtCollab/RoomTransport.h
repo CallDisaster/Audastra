@@ -69,7 +69,7 @@ signals:
     void JoinRequestGone(quint64 connection);
     void ChatRecorded(const QByteArray& entries); // PackMessage(ChatMessage)，供落盘
     void MapUnreadable(); // 给别人下载的那份地图读不出来；换了新文件再重新开始
-    void MatchFileHere(const QString& file, const QString& sha256); // 见 MatchDesk
+    void MatchFileHere(quint64 match, const QString& file); // 见 MatchDesk
     void Stopped();
 
 private:
@@ -82,6 +82,8 @@ private:
     void Finish();
     void Pump();
     void Feed(quint64 connection);
+    [[nodiscard]] bool GiveBlock(quint64 connection, RoomLink& link); // 返回 false：他现在不要，或者塞不下了
+    void Trickle();
     void Beat();
     void Sign();
     void Rank(); // 接手的次序变了，重新登记
@@ -96,7 +98,8 @@ private:
     std::unique_ptr<MatchDesk> desk_; // 用着 host_ 里的规则，先于它销毁
     QTcpServer* listener_ = nullptr;
     RelayDoor* door_ = nullptr;
-    QTimer* beat_ = nullptr;
+    QTimer *beat_ = nullptr, *trickle_ = nullptr;
+    quint64 trickled_ = 0; // 上一块给了哪一条连接
     std::unique_ptr<Collab::PacketPort> port_; // 比 links_ 后销毁
     std::map<quint64, std::unique_ptr<RoomLink>> links_;
     std::map<Collab::PacketHub::Peer, quint64> peers_; // UDP 的连接在 links_ 里是哪一条
@@ -152,9 +155,10 @@ signals:
     void MapReady(const QString& file, const QString& sha256);
     void MapFailed(const QString& reason);
     void Measured(int latencyMs, bool relayed, bool packets); // packets：走的是 UDP
-    void MatchProgress(int percent); // 这几个见 MatchGate
-    void MatchFileHere(const QString& file);
-    void MatchFileFailed(const QString& reason);
+    void MatchProgress(quint64 number, int percent); // 这几个见 MatchGate
+    void MatchFileHere(quint64 number, const QString& file);
+    void MatchFileFailed(quint64 number, const QString& reason);
+    void MatchGiveFailed(const QString& reason);
     void MatchDoorOpen(quint64 match, quint16 port);
     void Stopped();
 

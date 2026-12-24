@@ -6,15 +6,10 @@
 namespace War3Map::Collab {
 namespace {
 constexpr std::uint64_t kLargestMap = 1024ull * 1024 * 1024;
+constexpr std::size_t kMaximumExtras = 128; // KKWE 有二三十个
 
 [[nodiscard]] bool PlainText(std::string_view text, std::size_t limit) {
     return text.size() <= limit && std::ranges::none_of(text, [](char one) { return static_cast<unsigned char>(one) < 0x20; });
-}
-[[nodiscard]] std::string Extension(const MapFile& map) {
-    if (map.name.size() < 5) return {};
-    auto extension = map.name.substr(map.name.size() - 4);
-    for (auto& one : extension) if (one >= 'A' && one <= 'Z') one = static_cast<char>(one - 'A' + 'a');
-    return extension;
 }
 [[nodiscard]] std::string WithoutFolders(std::string_view text) {
     const auto letter = [](char one) { return (one >= 'a' && one <= 'z') || (one >= 'A' && one <= 'Z'); };
@@ -48,12 +43,21 @@ bool HasAbility(std::string_view version, std::string_view ability) {
     }
 }
 
+std::string MatchExtension(const MapFile& map) {
+    if (map.name.size() < 5) return {};
+    auto extension = map.name.substr(map.name.size() - 4);
+    for (auto& one : extension) if (one >= 'A' && one <= 'Z') one = static_cast<char>(one - 'A' + 'a');
+    return extension;
+}
+
 bool MatchTerms::Reasonable() const {
-    const auto extension = Extension(map);
+    const auto extension = MatchExtension(map);
     if (!PlainText(map.name, 255) || map.name.find_first_of("/\\:") != map.name.npos || (extension != ".w3x" && extension != ".w3m")) return false;
     if (!map.size || map.size > kLargestMap || map.sha256.size() != 64
         || !std::ranges::all_of(map.sha256, [](char one) { return (one >= '0' && one <= '9') || (one >= 'a' && one <= 'f'); })) return false;
     if (!PlainText(game.version, 32) || game.tables.size() > 256 || lua > Lua::Whole) return false;
+    if (extras.engine > Services::MapTestExtras::Engine::Kkwe || extras.files.size() > kMaximumExtras || !PlainText(programs, MatchPlayer::kMaximumNote)
+        || !std::ranges::all_of(extras.files, [](const auto& file) { return !file.name.empty() && PlainText(file.name, 128); })) return false;
     const auto& seats = table.seats;
     if (seats.empty() || seats.size() > Match::kMaximumSeats || (table.layout != 0 && table.layout != 1 && table.layout != 3)) return false;
     if (!table.width || !table.height || table.width > 1024 || table.height > 1024) return false;
@@ -73,6 +77,8 @@ bool MatchTerms::Reasonable() const {
     }
     return true;
 }
+
+bool OfferMatchMessage::Reasonable() const { return terms.Reasonable() && blockSize == kFileBlockBytes && FileSignature::DecodeBlocks(signature, terms.map.size, blockSize).has_value(); }
 
 bool MatchTerms::SameMatch(const MatchTerms& other) const {
     const auto agreed = [](OfferMatchMessage message) {
@@ -99,7 +105,7 @@ std::string MatchFolder(const RoomMatch& match, std::uint32_t member) {
     std::snprintf(text.data(), text.size(), "%015llx%x", static_cast<unsigned long long>(match.id >> 4), static_cast<unsigned>(place));
     return text.data();
 }
-std::string MatchGamePath(const RoomMatch& match, std::uint32_t member) { return "Maps\\Audastra\\" + MatchFolder(match, member) + "\\test" + Extension(match.map); }
+std::string MatchGamePath(const RoomMatch& match, std::uint32_t member) { return "Maps\\Audastra\\" + MatchFolder(match, member) + "\\test" + MatchExtension(match.map); }
 
 std::string MatchAnnouncement(const RoomMatch& match, std::uint32_t member, std::uint32_t key, std::uint16_t port) {
     Match::GameHost::Setup setup;

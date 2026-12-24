@@ -239,6 +239,10 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, RoomRights right
     std::optional<std::vector<std::shared_ptr<const SharedChange>>> missed;
     if (common) missed = ledger_.Since(common->sequence);
     Welcome(connection, member, common.value_or(CommonPoint{}), missed.has_value());
+    // 一起测试的事接着就说，排在名单和补发的修改前面：他由此知道房主会这个，正在打的那一局也不用等几十 MB 的修改先送完。
+    match_.Meet(People());
+    match_.Arrived(id);
+    SendMatches();
     if (missed) {
         link.live = true;
         for (const auto& change : *missed) Send(connection, ChangeMessage{*change});
@@ -260,7 +264,6 @@ void RoomHost::Admit(Connection connection, std::int64_t nowMs, RoomRights right
     Send(connection, ChannelsMessage{channels_});
     for (const auto& [other, info] : members_)
         for (const auto& [agent, presence] : info.presence) Send(connection, PresenceMessage{other, agent, presence});
-    match_.Arrived(id);
     const bool expected = std::exchange(member.expected, false);
     if (link.own ? std::exchange(taken_, false) : !stayed && !expected)
         Say({0, 0, false, hello.profile.name, std::string(kRoomChannels[0]), link.own ? "host" : "joined", {}, nowMs});
@@ -292,10 +295,13 @@ std::vector<RoomMatchHost::Person> RoomHost::People() const {
     return people;
 }
 
-std::vector<RoomHost::Outgoing> RoomHost::TakeOutgoing() {
+void RoomHost::SendMatches() {
     for (auto& out : match_.TakeOutgoing())
         if (const auto member = members_.find(out.to); member != members_.end() && member->second.connection)
             outgoing_.push_back({member->second.connection, std::make_shared<const std::string>(std::move(out.message)), true, out.way});
+}
+std::vector<RoomHost::Outgoing> RoomHost::TakeOutgoing() {
+    SendMatches();
     return std::exchange(outgoing_, {});
 }
 
@@ -500,7 +506,7 @@ void RoomHost::SendFileInfo(Connection connection) {
 
 std::optional<RoomHost::Outgoing> RoomHost::NextFileData(Connection connection) {
     const auto link = links_.find(connection);
-    if (link == links_.end() || match_.Playing()) return std::nullopt;
+    if (link == links_.end()) return std::nullopt;
     // 地图本身已经压缩过，不再压一遍。
     if (auto block = match_.NextBlock(link->second.member)) return Outgoing{connection, std::make_shared<const std::string>(std::move(block->message)), false, block->way};
     auto& feed = link->second.feed;

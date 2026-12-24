@@ -382,6 +382,10 @@ bool RoomClient::Received(std::string_view bytes) {
     case RoomMessage::Members: {
         auto message = UnpackMessage<MembersMessage>(bytes);
         if (!message) return false;
+        if (welcomed_ && !match_.Able()) { // 会一起测试的房主，欢迎完先说那个，再说名单
+            match_.HostIsOlder();
+            news_.match = true;
+        }
         members_.clear();
         for (auto& member : message->members) members_[member.id] = std::move(member);
         if (workspace_) workspace_->UseRights(Rights());
@@ -472,20 +476,27 @@ bool RoomClient::Received(std::string_view bytes) {
     }
 }
 
-MapDownload::Step MapDownload::Received(std::string_view bytes, const KeepGoing& keepGoing) {
-    return kind_ == Kind::Match ? Take<RoomMessage::MatchFile, RoomMessage::MatchBlock, RoomMessage::WantMatchBlocks>(bytes, keepGoing)
-                                : Take<RoomMessage::FileInfo, RoomMessage::FileData, RoomMessage::WantBlocks>(bytes, keepGoing);
+std::string MapDownload::WantMissing() const {
+    WantBlocksMessage want{assembly_->Signature().sha256, {}};
+    const auto& have = assembly_->Have();
+    for (std::uint32_t i = 0; i < have.size(); ++i) {
+        if (have[i]) continue;
+        if (!want.ranges.empty() && want.ranges.back().first + want.ranges.back().count == i) ++want.ranges.back().count;
+        else want.ranges.push_back({i, 1});
+    }
+    return PackMessage(want);
 }
 
-template <RoomMessage Info, RoomMessage Data, RoomMessage Want> MapDownload::Step MapDownload::Take(std::string_view bytes, const KeepGoing& keepGoing) {
+
+MapDownload::Step MapDownload::Received(std::string_view bytes, const KeepGoing& keepGoing) {
     Step step;
     const auto fail = [&](std::string code, std::string message) {
         step.failed = Status::Failure("Collab", std::move(code), std::move(message)).diagnostics;
         return step;
     };
     if (MessageType(bytes) == RoomMessage::NoFile) return fail("COLLAB_FILE_UNREADABLE", "房主那边读不出这份地图，请他保存一次地图后再加入。");
-    if (MessageType(bytes) == Info) {
-        auto message = UnpackMessage<FileInfoOf<Info>>(bytes);
+    if (MessageType(bytes) == RoomMessage::FileInfo) {
+        auto message = UnpackMessage<FileInfoMessage>(bytes);
         auto blocks = message ? FileSignature::DecodeBlocks(message->signature, message->map.size, message->blockSize) : std::nullopt;
         if (!blocks || message->blockSize > 1024 * 1024) return fail("COLLAB_FILE_INFO", "房主发来的地图信息不完整。");
         const bool same = assembly_ && assembly_->Signature().sha256 == message->map.sha256; // 重连后还是同一份，接着收
@@ -500,9 +511,9 @@ template <RoomMessage Info, RoomMessage Data, RoomMessage Want> MapDownload::Ste
         }
         map_ = std::move(message->map);
         missing_ = assembly_->MissingBytes();
-        if (missing_) step.send.push_back(PackMessage(WantBlocksOf<Want>{map_.sha256, assembly_->Missing()}));
+        if (missing_) step.send.push_back(WantMissing());
     } else {
-        const auto message = UnpackMessage<FileDataOf<Data>>(bytes);
+        const auto message = UnpackMessage<FileDataMessage>(bytes);
         if (!message || !assembly_) return fail("COLLAB_FILE_DATA", "收到的地图数据不完整。");
         if (message->sha256 != assembly_->Signature().sha256) return step; // 换文件前的余量
         const bool had = message->block < assembly_->Have().size() && assembly_->Have()[message->block];

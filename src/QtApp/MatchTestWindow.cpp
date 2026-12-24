@@ -163,9 +163,11 @@ void MatchTestWindow::Refresh() {
         return QString();
     };
     for (std::size_t player = 0; player < steps_.size(); ++player) table_->item(static_cast<int>(player), 2)->setText(words(ended_ ? Step::Gone : steps_[player]));
-    // 有人进来了、还差人时才用得上。
-    const auto here = std::ranges::count(steps_, Step::Joined);
-    start_->setVisible(leads_ && !started_ && !ended_ && here > 0 && here < static_cast<std::ptrdiff_t>(steps_.size()));
+    // 有人好了、还差别人时才用得上：等人进来，或者等人读完图。
+    const auto count = [this](Step step) { return std::ranges::count(steps_, step); };
+    const auto ready = count(started_ ? Step::Loaded : Step::Joined), missing = started_ ? count(Step::Loading) : static_cast<std::ptrdiff_t>(steps_.size()) - ready;
+    start_->setVisible(leads_ && !ended_ && ready > 0 && missing > 0);
+    start_->setText(started_ ? tr("不等没读完图的，先开始") : tr("不等没来的，先开始"));
     stop_->setText(ended_ ? tr("关闭") : leads_ ? tr("结束测试") : tr("退出这一局"));
     if (!split_.isEmpty()) sync_->setText(split_ + tr("。真实对局到这里会掉线。"));
 }

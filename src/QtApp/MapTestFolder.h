@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+namespace War3Map::Script { class MapTestLaunchLease; }
+
 // 几种地图测试（普通的、几个窗口的、和房间里的人一起的）都要先做的事：读设置，占一个自己的文件夹。
 namespace War3Map::QtApp {
 
@@ -24,6 +26,8 @@ struct MapTestFolder {
     [[nodiscard]] std::filesystem::path Path() const { return registry / run; }
     // 登记本轮副本的身份和用着它的进程：编辑器在游戏结束前关掉时，下次启动或测试时在后台清理。
     void Register(Services::MapTestCopyKind kind, const std::filesystem::path& gameMapCopy = {}, const std::vector<std::uint32_t>& processIds = {}) const;
+    void Register(const Script::MapTestLaunchLease& game) const; // 游戏开起来以后：连放进游戏目录的那份、它的进程一起
+    void Clean() const; // 删掉这一次的副本和登记。要核对整份地图，放在后台做；有被改动过的就留着，等下次启动时再看
 };
 // 默认建在安装目录的 test-maps 里。编辑器装在游戏或 YDWE 目录里时，测试服务不许独占目录落在那些安装内，
 // 改用本用户应用数据目录下的 test-maps；判定与准备测试共用同一条规则。

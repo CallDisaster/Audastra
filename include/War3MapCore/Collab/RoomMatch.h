@@ -5,6 +5,7 @@
 #include "War3MapCore/Match/GameHost.h"
 #include "War3MapCore/Match/GameIdentity.h"
 #include "War3MapCore/Match/MatchPlan.h"
+#include "War3MapCore/Services/MapTestExtras.h"
 
 // 一起测试：房间里的几个人打一局，试现在这张地图。谁都能发起，被请到的人自己点同意才算参加，只对这一局、这一份地图有效。
 // 发起的人把地图做好，经房主转给同意的人；对局的主机开在房主的编辑器里，各人的魔兽只连自己电脑上的编辑器，
@@ -16,7 +17,7 @@ struct MatchPlayer { // 请来的一个人，发起的人自己也在里面
         Asked,    // 还没回答
         Declined, // 不参加
         Fetching, // 同意了，正在取地图
-        Ready,    // 地图到了，随时能开始
+        Ready,    // 地图到了，随时能开始。note 不空时是要大家知道的，例如 war3patch.mpq 和发起的人的不是同一份
         Unable,   // 来不了，原因在 note 里
         Playing,  // 开打的时候他在里面
         Missed,   // 开打的时候他还没准备好
@@ -25,14 +26,13 @@ struct MatchPlayer { // 请来的一个人，发起的人自己也在里面
     std::uint8_t seat = 0; // 坐 Table::seats 的哪一格
     State state = State::Asked;
     std::uint8_t percent = 0; // 地图取了多少
-    bool differs = false;     // 他的 war3patch.mpq 和发起的人的不是同一份，参加计算的资料一样
     std::string note;
-    static void Fields(auto& self, auto& archive) { archive(self.member, self.seat, self.state, self.percent, self.differs, self.note); }
+    static void Fields(auto& self, auto& archive) { archive(self.member, self.seat, self.state, self.percent, self.note); }
     bool operator==(const MatchPlayer&) const = default;
-    static constexpr std::size_t kMaximumNote = 480;
+    static constexpr std::size_t kMaximumNote = 480; // 整局的说明也一样
 };
 struct MatchTerms { // 打的是哪张图、谁坐哪里
-    enum class Lua : std::uint8_t { // 地图里的 Lua 用哪个环境跑。各人要一样，不然各算各的
+    enum class Lua : std::uint8_t { // 发起的人要地图里的 Lua 用哪个环境跑。真正用上的见 extras
         Owned, // 没有 Lua，或者手写的 Lua 用编辑器自带的环境
         Ydwe,  // 手写的 Lua 用 YDWE 的引擎
         Whole, // 整张图是编辑器生成的 Lua
@@ -43,11 +43,13 @@ struct MatchTerms { // 打的是哪张图、谁坐哪里
     Match::Table table; // 电脑的位子也定好了；没给人也不是电脑的空着
     std::vector<MatchPlayer> players; // 按座位的先后
     Lua lua = Lua::Owned;
+    Services::MapTestExtras extras; // 发起的人那边实际会装进游戏的。各人要一样，不然各算各的
+    std::string programs;           // 图里带着的程序文件，给人看的；没有时为空
     static void Fields(auto& self, auto& archive) {
         archive(self.map, self.game.version, self.game.library, self.game.patch, self.game.tables, self.check.size, self.check.crc, self.check.hash, self.check.sha1);
         archive(self.table.layout, self.table.width, self.table.height);
         SeatFields(self.table.seats, archive);
-        archive(self.players, self.lua);
+        archive(self.players, self.lua, self.extras, self.programs);
     }
     [[nodiscard]] const MatchPlayer* Find(std::uint32_t member) const {
         const auto found = std::ranges::find(players, member, &MatchPlayer::member);
@@ -87,7 +89,13 @@ struct RoomMatch : MatchTerms {
         archive(self.id, self.stage, self.starter, self.ending, self.endedBy, self.note);
     }
     [[nodiscard]] bool Going() const noexcept { return stage == Stage::Asking || stage == Stage::Playing; }
+    // 谁能让它先开始、能结束它：发起的人和房主；开打以后发起的人不在了，在打的人也可以，不能让他们干等。
+    [[nodiscard]] bool MayAct(std::uint32_t member, bool host, bool starterHere) const {
+        const auto* player = Find(member);
+        return Going() && (host || member == starter || (stage == Stage::Playing && !starterHere && player && player->state == MatchPlayer::State::Playing));
+    }
 };
+[[nodiscard]] std::string MatchExtension(const MapFile& map); // .w3x 或者 .w3m：每台电脑上、每个人的游戏里都用同一个
 // 测试地图放在这个人的游戏目录里的哪里：Maps\Audastra\<16 位十六进制>\test.w3x。各人的不一样，两个编辑器用着同一个游戏目录时也放得下。
 [[nodiscard]] std::string MatchFolder(const RoomMatch& match, std::uint32_t member);
 [[nodiscard]] std::string MatchGamePath(const RoomMatch& match, std::uint32_t member);
@@ -132,6 +140,7 @@ struct OfferMatchMessage {
     std::uint32_t blockSize = 0; // 地图各块的指纹，见 FileSignature
     std::string signature;
     static void Fields(auto& self, auto& archive) { archive(self.terms, self.blockSize, self.signature); }
+    [[nodiscard]] bool Reasonable() const; // 每块多大是定好的：太小的话，对方光是找相同的块就要算很久
 };
 struct AnswerMatchMessage {
     static constexpr auto kType = RoomMessage::AnswerMatch;
@@ -140,18 +149,22 @@ struct AnswerMatchMessage {
     bool agree = false;
     static void Fields(auto& self, auto& archive) { archive(self.id, self.sha256, self.agree); }
 };
-struct ReportMatchMessage { // 同意以后自己这边的进展：只有 Fetching、Ready、Unable。开打以后只有 Unable：他的游戏没能打开
+struct ReportMatchMessage { // 同意以后自己这边的进展：只有 Fetching、Ready、Unable。开打以后只有 Unable：他的游戏没能打开，或者已经关了
     static constexpr auto kType = RoomMessage::ReportMatch;
     std::uint64_t id = 0;
     MatchPlayer::State state = MatchPlayer::State::Fetching;
     std::uint8_t percent = 0;
-    bool differs = false;
     std::string note;
-    static void Fields(auto& self, auto& archive) { archive(self.id, self.state, self.percent, self.differs, self.note); }
+    static void Fields(auto& self, auto& archive) { archive(self.id, self.state, self.percent, self.note); }
 };
-struct ActMatchMessage { // 发起的人和房主才能说
+struct ActMatchMessage { // 谁能说见 RoomMatch::MayAct。每一句只在它那一段里有用，重连以后再说一遍也不会弄错
     static constexpr auto kType = RoomMessage::ActMatch;
-    enum class Action : std::uint8_t { Start, Stop }; // Start：不等没来的，准备好了的先开始。人都答应了、游戏还没都进来时也用它
+    enum class Action : std::uint8_t {
+        Stop,
+        Begin, // 还在问的时候：不等没准备好的
+        Start, // 主机开了以后：不等游戏还没进来的
+        GoOn,  // 开局以后：不等图还没读完的
+    };
     std::uint64_t id = 0;
     Action action = Action::Stop;
     static void Fields(auto& self, auto& archive) { archive(self.id, self.action); }

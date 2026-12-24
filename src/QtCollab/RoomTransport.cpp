@@ -15,6 +15,7 @@ namespace War3Map::QtCollab {
 namespace {
 using namespace Collab;
 constexpr std::size_t kMaximumLinks = 96;
+constexpr int kTrickleMs = 250;      // 有人正在一起测试时，每隔这么久传一块地图
 constexpr int kTakenEveryMs = 20000; // 服务器每次登记都会说房间已经有人接手，隔这么久才再出去找他一次
 
 QByteArray Bytes(std::string_view text) { return {text.data(), static_cast<qsizetype>(text.size())}; }
@@ -37,7 +38,7 @@ void HostWorker::Start() {
         host_->UseOwner(owner);
         host_->Open(std::move(setup_.items), setup_.base, std::move(setup_.past));
     }
-    desk_ = std::make_unique<MatchDesk>(host_->Matches(), setup_.matchFolder, [this] { Pump(); }, nullptr);
+    desk_ = std::make_unique<MatchDesk>(host_->Matches(), setup_.matchFolder, [this] { Pump(); });
     connect(desk_.get(), &MatchDesk::FileHere, this, &HostWorker::MatchFileHere);
     host_->Connected(kOwn, true);
     listener_ = new QTcpServer(this);
@@ -49,6 +50,8 @@ void HostWorker::Start() {
     beat_ = new QTimer(this);
     connect(beat_, &QTimer::timeout, this, &HostWorker::Beat);
     beat_->start(kHeartbeatMs);
+    trickle_ = new QTimer(this);
+    connect(trickle_, &QTimer::timeout, this, &HostWorker::Trickle);
     Sign();
     emit Started(listening ? listener_->serverPort() : 0, listening ? QString() : listener_->errorString());
     if (!listening) return;
@@ -227,11 +230,25 @@ void HostWorker::Pump() {
 void HostWorker::Feed(quint64 connection) {
     const auto found = links_.find(connection);
     if (found == links_.end() || !host_) return;
-    auto& link = *found->second;
-    while (link.HasRoom()) {
-        const auto data = host_->NextFileData(connection);
-        if (!data) return;
-        link.Write(PackedMessage::Of(*data->message, data->compress), data->way);
+    if (host_->Matches().Playing()) { if (!trickle_->isActive()) trickle_->start(kTrickleMs); return; }
+    while (GiveBlock(connection, *found->second)) {}
+}
+
+bool HostWorker::GiveBlock(quint64 connection, RoomLink& link) {
+    if (!link.HasRoom()) return false;
+    const auto data = host_->NextFileData(connection);
+    if (data) link.Write(PackedMessage::Of(*data->message, data->compress), data->way);
+    return data.has_value();
+}
+
+// 有人正在一起测试：上传的带宽先让给游戏说的话，地图每次只传一块，要的人轮着来。
+void HostWorker::Trickle() {
+    if (!host_) return;
+    if (!host_->Matches().Playing()) { trickle_->stop(); Pump(); return; }
+    auto next = links_.upper_bound(trickled_);
+    for (std::size_t i = 0; i < links_.size(); ++i, ++next) {
+        if (next == links_.end()) next = links_.begin();
+        if (GiveBlock(next->first, *next->second)) { trickled_ = next->first; return; }
     }
 }
 
@@ -239,6 +256,9 @@ void HostWorker::Beat() {
     std::vector<RoomLink*> silent;
     for (auto& [id, link] : links_) if (!link->Beat()) silent.push_back(link.get());
     for (auto* link : silent) link->Break();
+    if (!host_) return;
+    host_->Matches().Beat(Now());
+    Pump();
 }
 
 void HostWorker::FromOwn(const QByteArray& message) {
@@ -288,7 +308,7 @@ void HostWorker::Shut() {
 }
 
 void HostWorker::Stop() {
-    if (beat_) beat_->stop();
+    for (auto* timer : {beat_, trickle_}) if (timer) timer->stop();
     if (listener_) listener_->close();
     if (door_) door_->Shut();
     Shut();

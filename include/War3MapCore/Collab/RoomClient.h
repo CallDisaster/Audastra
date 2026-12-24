@@ -168,21 +168,19 @@ private:
 // 从房主那里下载地图：先用本机旧文件拼，再要缺的块。会读写磁盘，放在后台线程用。
 class MapDownload final {
 public:
-    enum class Kind { Room, Match }; // 房间用来对齐的那份；一起测试用的那份
-    MapDownload(std::filesystem::path target, std::filesystem::path oldFile, Kind kind = Kind::Room) : target_(std::move(target)), oldFile_(std::move(oldFile)), kind_(kind) {}
-    // 开始时、每次重连后都发一次；房主先说有哪些块，之后只要还缺的。
-    [[nodiscard]] std::string Request() const { return kind_ == Kind::Match ? PackMessage(WantMatchFileMessage{}) : PackMessage(WantFileMessage{}); }
+    MapDownload(std::filesystem::path target, std::filesystem::path oldFile) : target_(std::move(target)), oldFile_(std::move(oldFile)) {}
+    // 开始时、每次重连后都发一次；房主回 FileInfo，之后只要还缺的块。
+    [[nodiscard]] static std::string Request() { return PackMessage(WantFileMessage{}); }
     struct Step { std::vector<std::string> send; bool done = false; std::vector<Diagnostic> failed; };
-    // 只处理 FileInfo、FileData 和 NoFile，或者 MatchFile 和 MatchBlock。
+    // 只处理 FileInfo、FileData 和 NoFile。
     [[nodiscard]] Step Received(std::string_view message, const KeepGoing& keepGoing = {});
     [[nodiscard]] const MapFile& Map() const noexcept { return map_; }
     [[nodiscard]] std::uint64_t MissingBytes() const noexcept { return missing_; }
     [[nodiscard]] std::uint64_t ReusedBytes() const noexcept { return assembly_ ? assembly_->ReusedBytes() : 0; }
 
 private:
-    template <RoomMessage Info, RoomMessage Data, RoomMessage Want> [[nodiscard]] Step Take(std::string_view message, const KeepGoing& keepGoing);
+    [[nodiscard]] std::string WantMissing() const;
     std::filesystem::path target_, oldFile_;
-    Kind kind_;
     MapFile map_;
     std::optional<FileAssembly> assembly_;
     std::uint64_t missing_ = 0;

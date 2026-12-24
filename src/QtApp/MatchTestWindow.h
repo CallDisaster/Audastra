@@ -41,7 +41,7 @@ public:
     [[nodiscard]] QString Split() const { return split_; }
 
 signals:
-    void StartRequested(); // 不等没来的
+    void StartRequested(); // 不等没来的，或者图还没读完的
     void StopRequested();
 
 private:

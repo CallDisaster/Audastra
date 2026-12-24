@@ -705,7 +705,7 @@ void RoomController::NotifyMatch() {
     }
     if (std::exchange(invited_, matches.Current().id) == matches.Current().id) return;
     using Card = QtCollab::RoomMatchCard;
-    Notify("match", static_cast<int>(NotificationLevel::Decision), Card::Title(session_), Card::Map(session_) + QLatin1Char('\n') + Card::Caution(),
+    Notify("match", static_cast<int>(NotificationLevel::Decision), Card::Title(session_), Card::Map(session_) + QLatin1Char('\n') + Card::Caution(session_),
         {{"room.match-decline", tr("不参加")}, {"room.match-agree", tr("同意")}});
 }
 

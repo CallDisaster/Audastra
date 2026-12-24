@@ -404,7 +404,7 @@ bool MainWindow::EnableRoomProbe(const QString& role, const QString& directory) 
             if (invite && QFile::exists(probe->directory.filePath("relay.txt"))) invite->addresses.clear(); // 只留中转这一条路
             if (invite) session->StartGuest(*invite, {});
         }, 180000});
-        steps.push_back({"waiting", [session] { return session->CurrentPhase() == Phase::Waiting; }, [shot] { shot("1-waiting"); }, 60000, 200});
+        steps.push_back({"waiting", [session, live] { return session->CurrentPhase() == Phase::Waiting || live(); }, [shot] { shot("1-waiting"); }, 60000, 200}); // 房主一直让人进来时，一眨眼就过去了
         steps.push_back({"joined", live, [select] { select(0); }, 240000, 500});
     }
     if (has("world.txt")) { // 两边都开着世界页（要在有显卡的桌面上跑）：各改一轮，存下对方改完以后渲染器真正画完的那一帧

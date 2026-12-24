@@ -56,10 +56,11 @@ void GuestWorker::Start() {
     beat_->start(kHeartbeatMs);
     gate_ = std::make_unique<MatchGate>(MatchGate::Way{
         [this](const std::string& message, const MessageWay& way) { if (chosen_) chosen_->Write(PackedMessage::Of(message, way.kind != MessageWay::Kind::Bulk), way); },
-        [this] { return chosen_ && chosen_->HasRoom(); }}, nullptr);
+        [this] { return chosen_ && chosen_->HasRoom(); }});
     connect(gate_.get(), &MatchGate::Progress, this, &GuestWorker::MatchProgress);
     connect(gate_.get(), &MatchGate::MapHere, this, &GuestWorker::MatchFileHere);
     connect(gate_.get(), &MatchGate::MapFailed, this, &GuestWorker::MatchFileFailed);
+    connect(gate_.get(), &MatchGate::GiveFailed, this, &GuestWorker::MatchGiveFailed);
     connect(gate_.get(), &MatchGate::DoorOpen, this, &GuestWorker::MatchDoorOpen);
     PacketPort::Setup packets;
     packets.hub = {SecureChannel::Role::Guest, invite_.room, invite_.secret, {}};

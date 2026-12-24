@@ -18,8 +18,8 @@ public:
 
     // 卡片和通知上写的一样。
     [[nodiscard]] static QString Title(const RoomSession& room);
-    [[nodiscard]] static QString Map(const RoomSession& room);  // 哪张图、多大、指纹的头几位、坐哪里
-    [[nodiscard]] static QString Caution();
+    [[nodiscard]] static QString Map(const RoomSession& room);     // 哪张图、多大、指纹的头几位、要装什么运行库、坐哪里
+    [[nodiscard]] static QString Caution(const RoomSession& room); // 图里带着程序文件的话也写出来
 
 signals:
     void ShowRequested(); // 打的时候：看大家同步不同步

@@ -28,7 +28,10 @@ MatchTestRun::MatchTestRun(Match match, std::vector<Player> players, std::shared
     std::vector<MatchTestWindow::Player> rows;
     for (const auto& player : players_) rows.push_back({player.title, player.name});
     window_ = new MatchTestWindow(match_.title, std::move(rows), static_cast<bool>(match_.stop), parent);
-    connect(window_, &MatchTestWindow::StartRequested, this, [this] { Log(tr("不等没来的，先开始")); if (match_.start) match_.start(); });
+    connect(window_, &MatchTestWindow::StartRequested, this, [this] {
+        Log(started_ ? tr("不等没读完图的，先开始") : tr("不等没来的，先开始"));
+        if (const auto& go = started_ ? match_.goOn : match_.start) go();
+    });
     connect(window_, &MatchTestWindow::StopRequested, this, [this] {
         Log(match_.stop ? tr("结束测试") : tr("退出这一局"));
         if (match_.stop) match_.stop();
@@ -56,6 +59,7 @@ void MatchTestRun::Look() {
     for (const auto& news : match_.news()) Hear(news);
     const auto tally = match_.count();
     window_->SeeCount(tally);
+    if (!active && !std::exchange(closed_, true)) emit GamesClosed();
     if (active || (match_.going && match_.going())) return;
     timer_.stop();
     window_->SeeEnd();
@@ -106,7 +110,7 @@ void MatchTestRun::Hear(const GameHost::News& news) {
     switch (news.kind) {
     case Kind::Arrived: Log(tr("%1进来了").arg(who)); break;
     case Kind::WrongMap: Log(tr("%1的地图对不上").arg(who)); break;
-    case Kind::Started: Log(tr("开局")); break;
+    case Kind::Started: started_ = true; Log(tr("开局")); break;
     case Kind::Loaded: Log(tr("%1读完图了").arg(who)); break;
     case Kind::Playing: Log(tr("开打")); break;
     case Kind::Left: Log(tr("%1离开了，原因 %2").arg(who).arg(news.reason)); break;

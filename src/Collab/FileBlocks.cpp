@@ -15,6 +15,7 @@ constexpr const char* kSubsystem = "Collab";
 constexpr std::size_t kReadBytes = 4u * 1024u * 1024u;
 constexpr std::uint64_t kLargestMapBytes = 1024ull * 1024 * 1024; // 与 MapArchiveSession 能打开的一致
 constexpr std::uint64_t kSpareBytes = 256ull * 1024 * 1024;       // 放下地图以后还要能存盘
+constexpr std::uint64_t kSearchTimes = 4;                         // 找相同的块最多算旧文件的几倍，见 FileAssembly::Start
 
 // rsync 的滑动校验：移动一个字节只需加减一次。
 struct Rolling {
@@ -114,6 +115,9 @@ Result<FileAssembly> FileAssembly::Start(const std::filesystem::path& target, Fi
     const auto slot = [](std::uint32_t weak) { return (weak ^ (weak >> 13)) & ((1u << 20) - 1); };
     for (const auto& [weak, index] : wanted) likely[slot(weak)] = true;
 
+    // 指纹是别人给的，存心写成处处都像的话，每挪一个字节都要细算一遍：算够了就不找了，剩下的照常传。
+    const auto most = kSearchTimes * std::filesystem::file_size(oldFile, error) + 16 * kReadBytes;
+    std::uint64_t work = 0, asked = 0;
     std::ifstream input(oldFile, std::ios::binary);
     std::fstream output(target, std::ios::binary | std::ios::in | std::ios::out);
     std::string buffer;
@@ -121,7 +125,7 @@ Result<FileAssembly> FileAssembly::Start(const std::filesystem::path& target, Fi
     bool end = false;
     Rolling rolling;
     bool fresh = true;
-    while (input && output) {
+    while (input && output && work < most) {
         if (buffer.size() - at < size + 1 && !end) { // 保证窗口后面还有一个字节可以滑入
             buffer.erase(0, at);
             at = 0;
@@ -131,7 +135,11 @@ Result<FileAssembly> FileAssembly::Start(const std::filesystem::path& target, Fi
             buffer.resize(kept + static_cast<std::size_t>(input.gcount()));
             end = input.gcount() < static_cast<std::streamsize>(kReadBytes);
             if (end) input.clear();
+            asked = 0;
+        }
+        if (!asked || work >= asked + kReadBytes) {
             if (keepGoing && !keepGoing()) return Fail<FileAssembly>("COLLAB_CANCELLED", "已取消。");
+            asked = (std::max)(work, std::uint64_t{1});
         }
         if (buffer.size() - at < size) break;
         const auto* window = reinterpret_cast<const unsigned char*>(buffer.data()) + at;
@@ -143,6 +151,7 @@ Result<FileAssembly> FileAssembly::Start(const std::filesystem::path& target, Fi
             if (first != last) {
                 const std::string_view block(buffer.data() + at, size);
                 const auto strong = Strong(block);
+                work += size + 16 * static_cast<std::uint64_t>(std::distance(first, last));
                 for (auto entry = first; entry != last;) {
                     if (result.signature_.blocks[entry->second].strong != strong) { ++entry; continue; }
                     output.seekp(static_cast<std::streamoff>(static_cast<std::uint64_t>(entry->second) * size));

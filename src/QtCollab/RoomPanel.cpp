@@ -350,15 +350,12 @@ QWidget* RoomPanel::BuildProgress() {
 
 void RoomPanel::RefreshProgress() {
     const auto download = session_.Download();
-    if (session_.CurrentPhase() == Phase::Downloading && session_.Matches().Current().stage == RoomMatch::Stage::Playing) {
-        progress_->setRange(0, 0);
-        progressDetail_->setText(tr("房间里正在一起测试，地图等这一局打完再传"));
-        return;
-    }
     if (session_.CurrentPhase() != Phase::Downloading || !download.total) { progress_->setRange(0, 0); return; }
     progress_->setRange(0, 1000);
     progress_->setValue(static_cast<int>((download.total - (std::min)(download.missing, download.total)) * 1000 / download.total));
-    progressDetail_->setText(download.missing ? tr("还差 %1，共 %2").arg(Size(download.missing), Size(download.total)) : Size(download.total));
+    auto detail = download.missing ? tr("还差 %1，共 %2").arg(Size(download.missing), Size(download.total)) : Size(download.total);
+    if (download.missing && session_.Matches().Current().stage == RoomMatch::Stage::Playing) detail += QLatin1Char('\n') + tr("房间里正在一起测试，地图传得慢一些");
+    progressDetail_->setText(detail);
 }
 
 void RoomPanel::RefreshPhase() {

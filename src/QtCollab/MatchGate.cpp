@@ -1,25 +1,37 @@
 #include "MatchGate.h"
 
-#include <QFile>
-
 namespace War3Map::QtCollab {
 using namespace Collab;
-namespace {
-[[nodiscard]] std::filesystem::path PathOf(const QString& file) { return file.isEmpty() ? std::filesystem::path{} : std::filesystem::path(file.toStdWString()); }
-} // namespace
 
-MatchGate::MatchGate(Way way, QObject* parent) : QObject(parent), way_(std::move(way)) {}
+MatchGate::MatchGate(Way way) : way_(std::move(way)) {
+    // 房主还没开口的时候先不说，开口以后会再问一次。
+    connect(&intake_, &MatchIntake::Unknown, this, [this] { if (greeted_) way_.send(PackMessage(WantMatchFileMessage{}), {}); });
+    connect(&intake_, &MatchIntake::Missing, this, [this](const std::vector<BlockRange>& ranges) {
+        if (greeted_) way_.send(PackMessage(WantMatchBlocksMessage{intake_.Map().sha256, ranges}), {});
+    });
+    connect(&intake_, &MatchIntake::Progress, this, [this](int percent) { emit Progress(number_, percent); });
+    connect(&intake_, &MatchIntake::Here, this, [this](const QString& file) { emit MapHere(number_, file); });
+    connect(&intake_, &MatchIntake::Failed, this, [this](const QString& reason) { emit MapFailed(number_, reason); });
+}
 
 bool MatchGate::Received(RoomMessage type, const std::string& message) {
     switch (type) {
     case RoomMessage::Match:
         if (std::exchange(greeted_, true)) return false;
         // 换过连接了：没取完的接着取，没说到的再说。
-        if (download_) way_.send(download_->Request(), {});
+        intake_.Again();
         words_.Again();
         Speak();
         return false;
-    case RoomMessage::MatchFile: case RoomMessage::MatchBlock: Take(message); return true;
+    case RoomMessage::MatchFile: {
+        auto info = UnpackMessage<MatchFileMessage>(message);
+        auto blocks = info ? FileSignature::DecodeBlocks(info->signature, info->map.size, info->blockSize) : std::nullopt;
+        intake_.Describe(blocks ? std::optional(FileSignature{info->map.size, info->blockSize, std::move(info->map.sha256), std::move(*blocks)}) : std::nullopt);
+        return true;
+    }
+    case RoomMessage::MatchBlock:
+        if (const auto block = UnpackMessage<MatchBlockMessage>(message)) intake_.Write(block->sha256, block->block, block->bytes);
+        return true;
     case RoomMessage::AskMatchBlocks:
         if (const auto ask = UnpackMessage<AskMatchBlocksMessage>(message); ask && give_ && ask->sha256 == give_->Signature().sha256 && give_->Want(ask->ranges)) Feed();
         return true;
@@ -30,42 +42,31 @@ bool MatchGate::Received(RoomMessage type, const std::string& message) {
     }
 }
 
+void MatchGate::Moved() {
+    greeted_ = false;
+    if (give_) (void)give_->Want({}); // 旧的那条上要的不算了，房主会重新要
+}
+
 // ---- 地图 ----
-void MatchGate::Give(std::shared_ptr<const FileSignature> signature, const QString& file) { give_ = std::make_unique<BlockFeed>(std::move(signature), PathOf(file)); }
+void MatchGate::Give(std::shared_ptr<const FileSignature> signature, const QString& file) { give_ = std::make_unique<BlockFeed>(std::move(signature), std::filesystem::path(file.toStdWString())); }
 
 void MatchGate::Feed() {
-    while (give_ && give_->Waiting() && way_.hasRoom()) {
+    while (greeted_ && give_ && give_->Waiting() && way_.hasRoom()) {
         auto block = give_->Next();
-        if (!block) { give_.reset(); emit MapFailed(tr("测试地图读不出来了")); return; }
+        if (!block) { give_.reset(); emit GiveFailed(tr("测试地图读不出来了")); return; }
         way_.send(PackMessage(GiveMatchBlockMessage{give_->Signature().sha256, block->index, std::move(block->bytes)}), {MessageWay::Kind::Bulk, 0});
     }
 }
 
-void MatchGate::Fetch(const QString& target, const QString& like) {
-    target_ = target;
-    percent_ = -1;
-    download_ = std::make_unique<MapDownload>(PathOf(target), PathOf(like), MapDownload::Kind::Match);
-    if (greeted_) way_.send(download_->Request(), {});
-}
-
-void MatchGate::Take(const std::string& message) {
-    if (!download_) return;
-    const auto step = download_->Received(message);
-    if (!step.failed.empty()) {
-        download_.reset();
-        QFile::remove(target_);
-        emit MapFailed(QString::fromStdString(step.failed.front().message));
-        return;
-    }
-    for (const auto& reply : step.send) way_.send(reply, {});
-    if (step.done) { download_.reset(); emit MapHere(target_); return; }
-    const auto size = download_->Map().size;
-    const int percent = size ? static_cast<int>((size - (std::min)(size, download_->MissingBytes())) * 100 / size) : 0;
-    if (std::exchange(percent_, percent) != percent) emit Progress(percent);
+void MatchGate::Fetch(quint64 number, const MapFile& map, MatchIntake::Place place) {
+    intake_.Stop();
+    number_ = number;
+    intake_.Start(map, std::move(place));
 }
 
 // ---- 魔兽和主机 ----
 void MatchGate::OpenDoor(quint64 match, quint32 key) {
+    give_.reset(); // 开打了，房主早就收齐了。还开着这份文件的话，自己的游戏先关掉时删不掉它
     door_.reset();
     words_ = {};
     match_ = match;
@@ -97,7 +98,7 @@ void MatchGate::Speak() {
 
 void MatchGate::Forget() {
     give_.reset();
-    if (download_) { download_.reset(); QFile::remove(target_); }
+    intake_.Stop();
     match_ = 0;
     door_.reset();
     words_ = {};

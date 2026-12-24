@@ -126,7 +126,7 @@ void MainWindow::FollowMatch(Match::LocalMatch match) {
     std::vector<Match::Area> games;
     for (const auto& window : match.windows) games.push_back({window.left, window.top, window.width, window.height});
     const std::shared_ptr<Match::MatchServer> server = std::move(match.server);
-    auto* run = new Run({tr("多开测试"), [server] { return server->TakeNews(); }, [server] { return server->Count(); }, {}, [server] { server->Start(); }, [] {}},
+    auto* run = new Run({tr("多开测试"), [server] { return server->TakeNews(); }, [server] { return server->Count(); }, {}, [server] { server->Start(); }, [server] { server->GoOn(); }, [] {}},
         std::move(players), mapTestLease_, this);
     run->SitBeside(games);
     FollowMatch(run);

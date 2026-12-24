@@ -115,6 +115,7 @@ Status RoomSession::StartHost(quint16 port) {
     ++run_;
     role_ = Role::Host;
     folder_ = RoomFolder::ForMap(PathText(project_.sourceArchivePath_));
+    SweepLeftovers();
     started_ = std::move(*items.value);
     openedSha_ = Text(project_.archiveSession_->SourceSha256());
     AttachDocument(std::move(document));
@@ -177,6 +178,11 @@ void RoomSession::OpenDoors(quint16 port, RoomHost::Base base) {
     host_ = NewHost(std::move(setup));
 }
 
+// 编辑器上次被强行关掉时，收到一半的、收好了的测试地图会留在 Map 文件夹里。
+void RoomSession::SweepLeftovers() {
+    QThreadPool::globalInstance()->start([library = std::filesystem::path(RoomFolder::LibraryRoot().toStdWString())] { SweepMatchFiles(library); });
+}
+
 // ---- 网络线程 ----
 template <class Worker> RoomSession::Running<Worker> RoomSession::Launch(Worker* worker, quint64 id) {
     auto* thread = new QThread;
@@ -223,7 +229,7 @@ RoomSession::Running<HostWorker> RoomSession::NewHost(HostWorker::Setup setup) {
         if (std::erase_if(requests_, [&](const Request& request) { return request.connection == connection; })) emit RequestsChanged();
     });
     on(&HostWorker::MapUnreadable, [this] { emit MapUnreadable(); });
-    on(&HostWorker::MatchFileHere, [this](const QString& file, const QString& sha256) { matches_->HostFile(file, sha256); });
+    on(&HostWorker::MatchFileHere, [this](quint64 match, const QString& file) { matches_->HostFile(match, file); });
     on(&HostWorker::RelayChanged, [this, id](bool ready) {
         if (id != host_.id) { standbyRelay_ = ready; return; }
         relayState_ = ready ? RelayState::Ready : RelayState::Failed;
@@ -279,6 +285,7 @@ void RoomSession::StartGuest(const RoomInvite& invite, const QStringList& recent
     openedSha_.clear(); triedSha_.clear(); wantedFile_.clear();
     violations_ = 0;
     invite_ = invite;
+    SweepLeftovers();
     client_ = NewClient();
     guest_ = NewGuest();
     SetPhase(Phase::Connecting);
@@ -311,9 +318,10 @@ RoomSession::Running<GuestWorker> RoomSession::NewGuest(const std::vector<Member
     });
     own(&GuestWorker::MapReady, [this](const QString& file, const QString&) { PlaceGuestMap(file, true); });
     own(&GuestWorker::MapFailed, [this](const QString& reason) { End(tr("地图没有收下来：%1").arg(reason), true); });
-    own(&GuestWorker::MatchProgress, [this](int percent) { matches_->FileProgress(percent); });
-    own(&GuestWorker::MatchFileHere, [this](const QString& file) { matches_->FileHere(file); });
-    own(&GuestWorker::MatchFileFailed, [this](const QString& reason) { matches_->FileFailed(reason); });
+    own(&GuestWorker::MatchProgress, [this](quint64 number, int percent) { matches_->FileProgress(number, percent); });
+    own(&GuestWorker::MatchFileHere, [this](quint64 number, const QString& file) { matches_->FileHere(number, file); });
+    own(&GuestWorker::MatchFileFailed, [this](quint64 number, const QString& reason) { matches_->FileFailed(number, reason); });
+    own(&GuestWorker::MatchGiveFailed, [this](const QString& reason) { matches_->GiveFailed(reason); });
     own(&GuestWorker::MatchDoorOpen, [this](quint64 match, quint16 port) { matches_->DoorOpen(match, port); });
     own(&GuestWorker::Measured, [this](int ms, bool relayed, bool packets) { latency_ = ms; relayed_ = relayed; packets_ = packets; emit MembersChanged(); });
     return Launch(worker, id);
@@ -447,7 +455,10 @@ void RoomSession::ReadyToCompare() {
 
 void RoomSession::OnMessage(const QByteArray& message) {
     if (!client_) return;
-    if (!client_->Received({message.constData(), static_cast<std::size_t>(message.size())})) {
+    const std::string_view bytes(message.constData(), static_cast<std::size_t>(message.size()));
+    if (!client_->Received(bytes)) {
+        // 自己开的房间：一局测试出了问题就只丢掉那一局，房间不能跟着没了。
+        if (const auto type = MessageType(bytes); type && role_ == Role::Host && RoomMatchClient::Mine(*type)) { Log(QStringLiteral("一起测试的内容读不懂，结束这一局")); matches_->Stop(); return; }
         if (role_ == Role::Guest && ++violations_ <= 3) Ask(guest_, [](GuestWorker& guest) { guest.Reconnect(); });
         else { Log(QStringLiteral("内容读不懂")); End(tr("房间发来的内容读不懂，联机结束。"), true); }
         return;
@@ -493,7 +504,6 @@ void RoomSession::AfterClient() {
         emit ChannelsChanged();
     }
     if (news.edits && run == run_) emit EditsChanged();
-    if (news.match && run == run_) matches_->Refresh();
     if (run != run_) return; // 界面在上面的信号里离开了房间
     if (news.succession) Ask(guest_, [others = Others()](GuestWorker& guest) { guest.SetPlaces(others); });
     if (news.succession || news.members) PlanLook();
@@ -505,6 +515,7 @@ void RoomSession::AfterClient() {
         else edited_ = false;
     }
     if (news.stage) EnterStage();
+    if ((news.match || news.stage) && run == run_) matches_->Refresh();
 }
 
 void RoomSession::EnterStage() {

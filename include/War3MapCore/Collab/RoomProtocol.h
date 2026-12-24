@@ -56,7 +56,8 @@ struct MessageWay {
     case RoomMessage::WantItems: case RoomMessage::WantBlocks: return 16u * 1024 * 1024;
     case RoomMessage::Say: case RoomMessage::EditTask: case RoomMessage::OfferMatch: case RoomMessage::MatchFile: return 1024u * 1024;
     case RoomMessage::Hello: case RoomMessage::SetProfile: case RoomMessage::FileData: case RoomMessage::Succession:
-    case RoomMessage::GiveMatchBlock: case RoomMessage::MatchBlock: case RoomMessage::WantMatchBlocks: case RoomMessage::AskMatchBlocks: case RoomMessage::MatchNews: return 128u * 1024;
+    case RoomMessage::GiveMatchBlock: case RoomMessage::MatchBlock: case RoomMessage::WantMatchBlocks: case RoomMessage::AskMatchBlocks: case RoomMessage::MatchNews:
+    case RoomMessage::Match: return 128u * 1024;
     default: return 16u * 1024;
     }
 }
