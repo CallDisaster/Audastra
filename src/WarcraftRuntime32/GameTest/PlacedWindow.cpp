@@ -1,5 +1,7 @@
 #include "PlacedWindow.h"
 
+#include "War3MapCore/Runtime/MatchWindow.h"
+
 #include <detours.h>
 
 #include <atomic>
@@ -34,6 +36,11 @@ void Place(HWND window) {
     if (previous) set(previous);
 }
 
+constexpr UINT_PTR kFollowTimer = 0x41554431;
+void CALLBACK Follow(HWND window, UINT, UINT_PTR timer, DWORD) {
+    if (StandBehindFront(GetForegroundWindow())) KillTimer(window, timer);
+}
+
 HWND WINAPI Create(DWORD ex, LPCSTR type, LPCSTR name, DWORD style, int x, int y, int width, int height, HWND parent, HMENU menu, HINSTANCE instance, LPVOID parameter) {
     const auto window = originalCreate(ex, type, name, style, x, y, width, height, parent, menu, instance, parameter);
     if (!window || mainWindow || IS_INTRESOURCE(type) || std::strcmp(type, "Warcraft III") != 0) return window;
@@ -42,6 +49,7 @@ HWND WINAPI Create(DWORD ex, LPCSTR type, LPCSTR name, DWORD style, int x, int y
     // 游戏的窗口是 ANSI 的，直接交给系统的默认处理才写得进中文。
     if (!settings.title.empty()) DefWindowProcW(window, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(settings.title.c_str()));
     if (settings.quiet) SetWindowLongW(window, GWL_EXSTYLE, GetWindowLongW(window, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+    SetTimer(window, kFollowTimer, 250, Follow);
     return window;
 }
 
@@ -93,6 +101,13 @@ bool InstallPlacedWindow(const PlacedWindowOptions& options, std::string& error)
 }
 
 HWND GameWindow() noexcept { return mainWindow; }
+
+bool StandBehindFront(HWND front) noexcept {
+    const HWND window = mainWindow;
+    if (!window || front == window) return window != nullptr;
+    if (!front || !IsWindowVisible(window) || IsIconic(window) || !GetPropW(front, War3Map::Runtime::kMatchStageProperty)) return false;
+    return originalPosition(window, front, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) != FALSE;
+}
 
 void LetWindowActivate() noexcept {
     const HWND window = mainWindow;

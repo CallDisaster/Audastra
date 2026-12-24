@@ -115,6 +115,23 @@ void WindowIsPlaced() {
     Require(title == options.title, "标题没换上");
     Require(GetWindowLongW(window, GWL_STYLE) & WS_VISIBLE, "安静的窗口也要显示出来");
     Require(GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_NOACTIVATE, "进局以前系统也不能激活它");
+    // 露出来时排在别的程序后面：等这一局的窗口到了前台，才排到它的正后面；位置、大小和谁在前台都不变。
+    const auto below = [](HWND upper, HWND lower) {
+        for (HWND next = GetWindow(upper, GW_HWNDNEXT); next; next = GetWindow(next, GW_HWNDNEXT)) if (next == lower) return true;
+        return false;
+    };
+    const auto cover = CreateWindowExA(0, "AudastraMatchFixture", "cover", WS_POPUP, 0, 0, 900, 700, nullptr, nullptr, self, nullptr);
+    const auto front = CreateWindowExA(0, "AudastraMatchFixture", "front", WS_POPUP, 5, 6, 7, 8, nullptr, nullptr, self, nullptr);
+    for (const HWND one : {window, cover, front}) SetWindowPos(one, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    Require(below(front, cover) && below(cover, window), "准备好的前后次序不对");
+    Require(!GameTest::StandBehindFront(nullptr) && !GameTest::StandBehindFront(front) && below(cover, window), "前台不是这一局的窗口时不能动");
+    SetPropW(front, War3Map::Runtime::kMatchStageProperty, reinterpret_cast<HANDLE>(1));
+    Require(GameTest::StandBehindFront(front) && below(front, window) && below(window, cover), "应当排到前台那个窗口的后面、别的程序的前面");
+    GetWindowRect(window, &rect);
+    Require(EqualRect(&rect, &options.place) && GetForegroundWindow() == before, "只改前后次序");
+    Require(GameTest::StandBehindFront(window), "自己到了前台就不用再排");
+    DestroyWindow(front);
+    DestroyWindow(cover);
     GameTest::LetWindowActivate();
     Require(!(GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_NOACTIVATE) && (GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_APPWINDOW), "进局以后应当能激活");
     DestroyWindow(window);

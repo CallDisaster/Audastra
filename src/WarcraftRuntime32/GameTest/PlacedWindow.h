@@ -22,4 +22,9 @@ struct PlacedWindowOptions {
 // 进了这一局以后叫一次，从此作者可以点它。
 void LetWindowActivate() noexcept;
 
+// 窗口露出来的时候别的程序正在前台，Windows 就把它排在那个程序后面，会被整个挡住。
+// front 是前台窗口：它也是这一局的窗口时，自己排到它的正后面，不激活。自己开的计时器每隔一会儿试一次，
+// 排好了（或者自己到过前台）就再也不动，以后谁在前面听作者的。返回以后还用不用再试。
+bool StandBehindFront(HWND front) noexcept;
+
 } // namespace Audastra::Runtime32::GameTest
